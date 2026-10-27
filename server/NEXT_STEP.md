@@ -1066,3 +1066,35 @@ python3 tools/byte_proxy.py --listen 12380 --target 12381
   （ReadUINT8 + 5×(ReadUINT16,ReadUINT32)）一致但客户端仍重试 —— 需要对
   `TK_DataShowPic::sc_gather_get_list` 反汇编核对真实读取顺序/个数。
 - 无新 tombstone；画面仍停在实验室/详情卡（无确定按钮），未进主城。
+
+## Round 2026-10-28 ~06:50 (continuation #24)
+
+### 修复：初始精灵 gerID 恒 0 → 客户端 `UID:0 ger instance not exist` ×121
+
+- **现象**：加载后 logcat 连刷 `UID:0 ger instance not exist.`(121 次)，
+  客户端停在实验室不进主城。
+- **反编译依据**：`TK_GerManager::sc_ger_info (0x1eaf2c8)` 逐条
+  `ReadUINT64(uid)` → `getGerDataByUID(uid) (0x1ea131c)` → 空则
+  `CCLog("UID:%llu ger instance not exist.")`(字符串 @0x2402ee0)。
+- **根因(代码链)**：`OnRoleSelectGer` push 的 starter `Ger.id=0`(默认值)；
+  `Repository::SaveGers` 只做 `UPDATE ger ... WHERE id=?4`，id=0 **不命中任何行**，
+  精灵永远不落库、客户端看到的 gerID 恒 0 → 121 次 UID:0 查找失败。
+- **修复**：`SaveGers(Role&)` 对 `id==0` 的新精灵改走 INSERT 并回填
+  `sqlite3_last_insert_rowid`（与 CreateRole 相同）；签名从 const 改为可变。
+- **验证**：重建后 DB 中 `ger` 行 id=1/2 正常生成；`self-test`/`ctest`/`vertical_slice`
+  （新账号，跑在新二进制上）全绿；本轮客户端加载期 `ger instance not exist`
+  从持续刷屏变为仅在 06:46:57 一波后停止。
+
+### 本轮其余证据
+
+- 服务端重启（新二进制 PID 41912）+ `data/pkq.db` 重置（备份 data/pkq.db.bak_uid0，
+  旧 role 的精灵行已被 id=0 bug 永久丢失无法自愈）。
+- 真客户端流程：force-stop → am start → (562,1917) → forge（venv 重建 /tmp/pkq-venv
+  + frida 16.7.19）→ (539,1917) → (537,2070) → 选精灵 (525,960) → 确定 (525,2130)
+  → `session 3 cmd=0x27c6 in=2B -> out=1B`，加载链 497 条。
+- **仍未进主城**：画面停在实验室详情卡（无确定按钮）。加载期仍有一波
+  `UID:0`（121 次，06:46:57 集中爆发）+ 一条 `UID:516972769312`（垃圾指针值当 uid），
+  说明还有别的回包在引用 ger UID 0 —— `getGerDataByUID` 有 27 个调用点
+  （`0x113b998/0x113ccd4/0x11ad384/...`），下轮排查是哪个加载链回包
+  （候选：formation/pos/equip 类）引用了 uid 0。
+- 基线：self-test 全过、ctest 1/1、vertical_slice(新账号) ALL CHECKS PASSED。

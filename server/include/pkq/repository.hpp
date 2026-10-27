@@ -29,13 +29,14 @@ class Repository {
 
   std::optional<Role> LoadRoleByAccount(int64_t account_id);
   bool CreateRole(Role* role);           // assigns id, persists role + gers + items
-  bool SaveRole(const Role& role);       // role row + gers + items in one transaction
+  bool SaveRole(Role& role);             // role row + gers + items in one transaction;
+                                         // gers with id==0 are INSERTed and get rowids
 
   int64_t InsertBattle(int64_t role_id, uint32_t stage_id, uint64_t seed, bool win);
 
  private:
   bool Exec(const char* sql);
-  bool SaveGers(const Role& role);
+  bool SaveGers(Role& role);             // INSERTs gers with id==0 and assigns rowids
   bool SaveItems(const Role& role);
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);

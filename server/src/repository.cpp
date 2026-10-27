@@ -218,8 +218,23 @@ bool Repository::CreateRole(Role* role) {
   return true;
 }
 
-bool Repository::SaveGers(const Role& role) {
-  for (const Ger& ger : role.gers) {
+bool Repository::SaveGers(Role& role) {
+  for (Ger& ger : role.gers) {
+    // New gers (e.g. the starter created in OnRoleSelectGer) carry id==0;
+    // UPDATE with id=0 matches no row, so the row (and the client-visible
+    // gerID) never materializes -- the client then logs
+    // "UID:0 ger instance not exist" and cannot leave the create scene.
+    if (ger.id == 0) {
+      Statement insert(db_, "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?1,?2,?3,?4,?5)");
+      insert.BindInt64(1, role.id);
+      insert.BindInt64(2, ger.type_id);
+      insert.BindInt(3, ger.star);
+      insert.BindInt(4, ger.level);
+      insert.BindInt64(5, ger.exp);
+      sqlite3_step(insert.stmt);
+      ger.id = sqlite3_last_insert_rowid(db_);
+      continue;
+    }
     Statement stmt(db_, "UPDATE ger SET level=?1,exp=?2,star=?3 WHERE id=?4");
     stmt.BindInt(1, ger.level);
     stmt.BindInt64(2, ger.exp);
@@ -243,7 +258,7 @@ bool Repository::SaveItems(const Role& role) {
   return true;
 }
 
-bool Repository::SaveRole(const Role& role) {
+bool Repository::SaveRole(Role& role) {
   if (!Exec("BEGIN")) return false;
   Statement stmt(db_,
                  "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,highest_stage=?6 "
