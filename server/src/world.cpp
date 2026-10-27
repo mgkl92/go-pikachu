@@ -92,7 +92,11 @@ bool World::ShouldAnswer(uint16_t cmd) {
   // Until a command's real reply layout is implemented, silence is the safer
   // answer: the shipped client builds its objects straight out of these replies
   // and several handlers crash on a mostly-zero payload.
+  //   cs_activity_get_list -> getShowArray->getOpeNum->getNowBuyLimit dereferences
+  //   the vip config object, which is null for our vip=0 role snapshot.
   switch (cmd) {
+    case 0x2E7D:  // cs_activity_get_list
+      return false;
     default:
       return true;
   }
