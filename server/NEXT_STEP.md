@@ -1052,3 +1052,17 @@ python3 tools/byte_proxy.py --listen 12380 --target 12381
   客户端还在等的加载项（候选：0x3a9c magicbook / 0x3b61 trSpecial_info /
   0x4cf7 / 0x4cfd / 0x4dbd 的真回包布局）。
 - 基线：self-test 全过、ctest 1/1、vertical_slice(新账号) 13 项 ALL CHECKS PASSED。
+
+## Round 2026-10-28 ~03:20 (continuation #21)
+
+- 选精灵转盘：点精灵 (525,960) → 详情卡 → 确定 (525,2130) →
+  `session 3 cmd=0x27c6 in=2B -> out=1B` 触发，加载链 ~219 条命令全部应答。
+- **新发现（重试信号）**：加载链尾部客户端**重复发送**同一命令 ——
+  `cs_gather_get_list(0x2d51 in=1B out=31B) ×5`、
+  `cs_gather_manual_info_for_tag(0x2d54) ×5`、`cs_pkqBook_bit_flag(0x608e) ×5`、
+  `cs_race2_knockout_fighter(0x348b in=4B out=2B) ×4`。
+  重复 = 客户端 handler 没接受我们的回包（读到布局不匹配/EOF 丢弃后重试）。
+- 我方 `0x2d51` 回包 = `u8 0` + 5×(`u16 0`+`u32 0`) = 31B，与 protocol.yaml 契约
+  （ReadUINT8 + 5×(ReadUINT16,ReadUINT32)）一致但客户端仍重试 —— 需要对
+  `TK_DataShowPic::sc_gather_get_list` 反汇编核对真实读取顺序/个数。
+- 无新 tombstone；画面仍停在实验室/详情卡（无确定按钮），未进主城。
