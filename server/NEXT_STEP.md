@@ -1,0 +1,1012 @@
+# NEXT_STEP —— 实验记录（按时间倒序，最新在最前）
+
+> ⚠️ 这是一份**证据流水账**，用来查"为什么这样判断"。
+> 要开工请看 `HANDOFF.md`（现状 + 怎么跑 + 卡在哪 + 下一步）。
+> 目标始终是「补全协议数据」，不是做可玩客户端。
+
+---
+
+## 当前机器状态（应该还活着，先确认）
+
+```bash
+export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
+adb devices                        # emulator-5554
+adb shell pidof net.crimoon.pm.quickgame
+adb shell "ps -A | grep frida"     # frida-server 应为 root 运行
+adb reverse --list                 # 需有 80 / 11010 / 12380 三条
+pgrep -fl "pkq-server|byte_proxy"  # 服务端 12381 + 代理 12380
+```
+
+若 frida-server 没了：
+
+```bash
+nohup adb shell /data/local/tmp/frida-server > /tmp/pkq_fs.log 2>&1 &
+```
+
+若服务端/代理没了（当前推荐形态，服务端在 12381，代理在 12380）：
+
+```bash
+cd ~/pi-cwd/20261023/pkq/server
+nohup ./build/pkq-server --port 12381 --http-ports 80,11010 --advertise-ip 127.0.0.1 \
+      --db data/pkq.db > /tmp/pkq_srv.log 2>&1 &
+nohup python3 tools/byte_proxy.py --listen 12380 --target 12381 \
+      > /tmp/pkq_proxy.log 2>&1 &
+```
+
+> `mock_http.py` 已被 `pkq-server` 的 HTTP 前端取代（同端口嗅探 HTTP / 二进制帧），
+> 不再需要单独跑桩。
+
+---
+
+## 2026-10-27 ★ 加载链打通到 70+ 命令：三个崩溃点逐个消掉
+
+### 结论
+
+角色创建后客户端会一口气发 70+ 条命令。桩回包不是“零值安全”：有三个 handler 会
+把零字段的对象拿去解引用。逐个定位并修完后，客户端能跑完整个加载链、
+`loading index 0..14` 全部就绪，进程存活 30 分钟不崩（只剩心跳）。
+
+### 三个崩溃点（都来自 tombstone 调用链，不是猜的）
+
+| # | 调用链 | 原因 | 处置 |
+|---|---|---|---|
+| 1 | `CCArray::lastObject()` ← `TK_ChatDataManager::sc_talk_recent_list+148` | 旧桩把 `u8 0 + 命令名 + 零字段` 当回包：handler 先读 `u8 type`、再读 `u16 count`，count 变成了命令名长度 `0x0012 = 18` → 循环 18 次 → 对空 CCArray 取 `lastObject()` | 桩改成**只输出零字段** |
+| 2 | `ItemManager::sendTheDataToArray` ← `sc_item_equip+468` | 改成零字段时我用了 `out->WriteBytes(tmp.raw())`，而 **`WriteBytes` 会自动加 `u16` 长度前缀** → count 从 0 变 2 → 进入循环 → `getItemDataByUID` 返回 null | 改成逐字节 `WriteU8` |
+| 3 | `TK_MailsOperator::sort()` ← `insertHist` ← `sc_hist_get_list+0xa8` | 邮件对象字段全零，排序时解引用 | **不回包**（新增 `World::ShouldAnswer()` 丢弃名单）|
+
+### 字节级验证（修 #2 前后的同一条命令）
+
+```
+修前 0x2ced 回包: 00 00 00 0d | 00 | 2c ee | 00 04 00 00 00 00    ← 多了 00 04 长度前缀
+修后 0x2ced 回包: 00 00 00 0b | 00 | 2c ee | 00 00 00 00          ← 4 字节字段，正确对齐
+```
+
+### 修完后的实际进度
+
+加载链最后一条是 `0x4dbd`（约 70 条全部应答成功），之后只剩 10s 一次的心跳：
+
+```
+cs_role_info / cs_ger_info / cs_item_bag / cs_item_equip / cs_ger_pos_list /
+cs_daily_get_list / cs_message_notice / cs_message_notice2 / cs_mail_unread_num /
+cs_activity_get_list / cs_hron_open_time / cs_hula_open_time / cs_nanm_open_time /
+cs_huarong_info / … / 0x3a9c / … / 0x4dbd
+```
+
+客户端日志：`loading index 0..14` 逐个就绪，此后 `PM_TimerManager` 每 3 分钟刷一次。
+
+### 卡在哪
+
+`loading index 14` 之后再无动静。目前唯一被静默丢弃的命令是 `0x2ced`，下一个怀疑对象。
+`sc_hist_get_list` 的真实布局已读到：`u8 类型(1..5，否则走断言)` + `u8 是否清空` +
+`u16 条数` + 每条交给 `insertHist` → 空列表回 `01 00 00 00` 即可（type 不能回 0）。
+
+### 踩到的两个环境坑
+
+- 模拟器屏幕超时：黑屏后 `input tap` 不进入游戏，看起来像“点击坐标错了”。
+  先 `adb shell settings put system screen_off_timeout 1800000`。
+- `adb root` / 模拟器重启会重启 adbd，`adb reverse` 全丢，必须重新映射 80/11010/12380。
+
+### 本轮改的文件
+
+| 文件 | 改动 |
+|---|---|
+| `src/world.cpp` | 桩回包改成纯零字段；新增 `World::ShouldAnswer()` + 丢弃名单（`0x2ced`）|
+| `include/pkq/world.hpp` | `Submit(..., bool* reply)`、`Request::reply`、`ShouldAnswer` 声明 |
+| `src/main.cpp` | 不回包时打印 `-> (no reply)` 并继续读下一帧 |
+
+---
+
+## 2026-10-26 ★★ 卡点破了：服务端 → 客户端是另一种帧头
+
+### 结论（一句话）
+
+客户端**发请求**用 `[u16 BE 总长][u8 flag][u16 BE cmd]`，
+但**收响应**用 `[u32 BE 总长][u8 kind][u16 BE cmd]`。以前一直按发送侧布局回包，
+所以每个回包都被读成一个几十万字节的长度，帧永远进不了分发器。
+
+### 字节级证据（`objdump -d`，`libgame.so`）
+
+`SocketClient` recv 线程体 `0x112ac98` 每轮调 `0x112a744` 读一帧：
+
+```
+112a7b4: recv(fd, buf, 4, 0)                     ; 先读 4 字节
+112a8b4: w1 = (b1<<16) + (b0<<24)                ; 拼 u32 BE
+112a8bc: w1 += (b2<<8); w26 = w1 + b3            ; w26 = 总长
+112a8dc: cmp w26, w22(=4); if <= -> 空 body
+112a8e4: w2 = w26 - 4                            ; 还要读多少
+112a900: recv(fd, buf, min(w2,1024), 0)           ; 分块读完
+112a96c: b = body[0]; if (b == 1) -> 0x112abc0   ; kind 1 = zlib
+112a984: w20 = (body[1]<<8) | body[2]            ; cmd
+112a9a8: CCLog("proto rev %d", w20)             ; ← 这行日志来自 recv 线程
+112a9b4: new CCObject(0x40)                      ; SocketResponse
+112aa00: strh w20, [obj+0x20]                    ; proto 字段
+112aa84: SerBuffer::Write(body, len)             ; 包一层 [u16 len] 前缀
+```
+
+`SerBuffer::Write(void*,u32)` @ `0x11288e8` 先 `strh SwapInt16(len)` 再 `memcpy`，
+所以 handler 看到的是 `[u16 len][kind][cmd][payload]`，这也解释了为什么
+`SocketHeartBit::onServerMsgRecv`（`0x112b5a8`）开头是
+`SkipUINT16 → SkipUINT8 → ReadUINT16(cmd)`。
+
+### 旧日志里的那个数字早就是答案
+
+之前一直出现的 `error get 327719`：`327719 = 0x00050027`，正是**心跳回包**
+`00 05 00 27 1e` 的前 4 字节按 u32 读出来的值。当时把它当"未知错误码"，
+实际上是"我以为这帧有 327719 字节"。
+
+### 改完立刻通了（`tools/byte_proxy.py` 逐字节）
+
+```
+#3 C->S  17B  00 0c 00 30 0d 00 05 "9.7.1" | 00 05 00 27 1d
+#3 S->C  10B  00 00 00 0a 00 30 0e 01 00 32          ← 新帧头
+#3 C->S 158B  00 9e 00 27 11 ...                     ← 客户端终于发登录了
+#3 S->C  94B  00 00 00 5e 00 27 12 ...               ← sc_account_login
+```
+
+### 同时修掉的另外两个问题
+
+1. **心跳回包必须带 `u32 服务器时间`**：`SocketHeartBit::onServerMsgRecv` 在
+   `0x112b6bc` 读 `UINT32`，为 0 打 `server time < 0: 0`，心跳计数不清零，
+   最终弹「服务器断开,请重新连接」。之前"回空载荷"的结论作废。
+2. **`byte_proxy.py` 的 5 秒超时**：`socket.create_connection(..., timeout=5)` 的
+   超时会跟着 socket 走，空闲 >5 秒就 `timed out` → 关读半边 → 客户端看到 EOF。
+   心跳间隔正好 10 秒，等于每次心跳前都把连接砍了。改 `settimeout(None)` 后
+   会话可以一直活着（实测 10 分钟+）。
+
+### 解锁的新链路（全部来自真客户端点击）
+
+```
+cs_version(12301)          -> u8 1 + u16 50
+cs_account_login(10001)    -> 158B 请求 / 94B 回包 -> 客户端进 TK_SceneRoleCreate
+cs_rolename_check(10016)   -> u8 1 -> 客户端自动发 cs_account_create
+cs_account_create(10003)   -> u8 1 -> 客户端自动发 cs_trSpecial_select
+cs_trSpecial_select(15203) -> 桩 -> 客户端显示 4 只初始精灵（本地表渲染）
+cs_role_info(10101)        -> 62 字段快照（客户端接受）
+cs_role_select_ger(10182)  -> 请求 u16 type_id(5020)，回 u8 1 -> 进加载
+```
+
+### 新的卡点：加载链回包布局不对 → SIGSEGV
+
+进加载场景后客户端一秒内发 ~40 条命令，随后崩溃（推断是桩里的命令名字节被当成字段解析）：
+
+```
+Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x18 in tid (GLThread)
+proto rev 13351 / 13380 / 13375 之后崩
+```
+
+涉及命令（顺序即日志顺序）：`0x3a9c`、`0x28cf`、`0x4fb1`、`0x3426`、`0x3443`、
+`0x343e`、13350、13374、13379、`0x3b61`、`0x27b1` ……
+下一位就从这里开始，用 `protocol.yaml` 的 `response_fields` + 对应 `sc_*` 反编译补真回包。
+
+### 本轮改的文件
+
+| 文件 | 改动 |
+|---|---|
+| `src/frame.cpp` / `include/pkq/frame.hpp` | 新增 `EncodeResponseFrame()`（u32 总长 + kind + cmd）+ 自检断言 |
+| `src/main.cpp` | 回包默认用新帧；`PKQ_REPLY_FRAME=legacy` 保留旧行为 |
+| `src/world.cpp` | 心跳回 `u32 时间`；新增 `OnRoleNameCheck` / `OnAccountCreate` / `OnRoleSelectGer` |
+| `include/pkq/domain.hpp` | `SessionState::pending_role_name`（建号名字在 rolename_check 里选的）|
+| `tools/byte_proxy.py` | 不再 5 秒超时；打印 EOF/错误方向；hexdump 放宽到 200B |
+| `tools/vertical_slice.py` / `tools/test_client.py` | 兼容两种帧头；`cs_version` 断言改成真实契约 |
+| `tools/frida_forge_once.py` | 无需改动 |
+
+---
+
+## 2026-10-25 12:10 更新：真客户端已经说二进制协议了 ★
+
+这一轮越过了「客户端不连接」的墙，并**用真客户端验证了逆向出来的帧格式**。
+
+### 关键突破：地址补丁
+
+`tools/patch_so.py`（新增）把服地址直接钉进 `libgame.so`，不需要 frida：
+
+```
+getServerIP / getServerIP6   -> adrp/add/ret 指向 "127.0.0.1"
+getServerPort / getServerPort6 -> movz w0, #12380; ret
+```
+
+字符串写在改短 URL 留下的 NUL 空洞里（`0x237004a`）。补丁后客户端**真的连上**
+`:12380` 并发帧，服务端日志：
+
+```
+[net] session 1 open from 127.0.0.1
+[net] session 1 cmd=0x300d in=7B -> out=9B     ← cs_version（手写真实现，被接受）
+[net] session 1 cmd=0x271d in=0B -> out=19B    ← cs_account_heart（当时还是桩）
+```
+
+**这是全项目最关键的一次验证**：`[u16 BE len][u8 flag][u16 BE cmd]` 的帧格式、
+`cmd+1` 的应答约定，都在真客户端上跑通了。
+
+### 实测得到的三个必要修正
+
+| 问题 | 现象 | 修正 |
+|---|---|---|
+| `/update_new` 回包缺 `type` | 客户端崩在 `onVersionHttpMsgRecv+284`（`atoi(nullptr)`） | 回包必须含 `"type":"0"`（已加 `BuildVersionReply()`） |
+| `cs_account_heart`(0x271d) 用生成桩 | 客户端 `error get ...` 刷屏 | 改成真实现：只回 `u8 0` |
+| `server_list` 记录字段数不对 | 客户端日志「**列表ip 数据错误**」 | 解析器读 `status→display→id→port→**ip**`，每步都要求后跟逗号 → 记录是 **5 个字段，IP 是最后那个字符串** |
+
+`parseServerList2` 里判定「列表ip 数据错误」的位置：`0x1e5d9a8`（读完
+`atoi → struct+0x8` 之后 `cmn w0,#0x1` 跳 `0x1e5ddc0`）。
+
+现在 `--advertise-ip` 控制写进 `server_list` 的 IP，默认 `127.0.0.1`：
+
+```
+server_list = "0,1,1,<port>,<ip>"
+```
+
+### 服务端本轮新增能力
+
+```bash
+./build/pkq-server --port 12380 --http-ports 80,11010 --advertise-ip 127.0.0.1
+```
+
+- 同一端口（12380）先答 HTTP 登录，再走二进制帧（首字节嗅探区分）
+- 80 / 11010 作为纯 HTTP 口（资源 CDN、账号服务）
+- 账号/ticket 与二进制会话共用 SQLite 同一条记录
+- 每条命令都打印 `cmd / in / out` 字节数，便于对拍
+
+### 13:20 更新：全链路已验证通过 ✅
+
+按上面的修正重跑（模拟器重启后），客户端表现：
+
+```
+界面：1区 | 1 | 新                 ← server_list 5 字段 + status=2 生效
+日志：Client connect OK ！ IP: 127.0.0.1:12380
+      socket is connect : 1
+      socket recieve succeed!
+客户端 proto 日志：
+      proto sent 12301, expect rev 12302     ← cs_version   (0x300D / 0x300E)
+      proto sent 10013, expect rev 10014     ← cs_account_heart (0x271D / 0x271E)
+```
+
+服务端统计：`cmd=0x300d`（2 次）、`cmd=0x271d`（44 次），全部应答成功。
+
+**这验证了三件事**：
+1. `server_list` 记录 = `status,display,id,port,ip`（5 字段）；
+2. 帧格式 `[u16 BE len][u8 flag][u16 BE cmd]` 与 `cmd+1` 应答约定，在真客户端上成立；
+3. `cs_version` / `cs_account_heart` 两条命令的响应格式正确。
+
+### 状态字段语义（实测）
+
+| 值 | 界面显示 |
+|---|---|
+| 0 | 爆满 |
+| 1 | 维护 |
+| **2** | **新（正常）** |
+
+### 17:05 更新：心跳回包必须为空
+
+`protocol.yaml` 里 `cs_account_heart` 的 `response_fields: []` —— 实测证明**回空载荷才对**。
+之前回 `u8 0` 会让客户端刷 `No Heart Bit Recive:N` 并反复重连；改成空载荷后：
+
+```
+[net] cmd=0x271d in=0B -> out=0B     ← 每 10 秒一次，稳定，不再重连
+```
+
+界面稳定在 `1区 | 1 | 新`，服务端日志干净。
+
+### 19:35 更新：帧格式逐字节对齐，但版本回包没被分发
+
+用 `PKQ_DUMP=1` 打印原始字节，客户端请求与服务端回包对比：
+
+```
+客户端 cs_version : 00 0c | 00 | 30 0d | 00 05 "9.7.1"     len=12 = 5 + 7 ✓
+服务端回包        : 00 08 | 00 | 30 0e | 01 00 32          len=8  = 5 + 3 ✓
+客户端心跳        : 00 05 | 00 | 27 1d                     len=5  = 5 + 0 ✓
+服务端心跳回包    : 00 05 | 00 | 27 1e                     ✓ 客户端接受
+```
+
+**帧格式完全一致**（长度含自身 2 字节、flag=0、cmd 与 `cmd+1`）——心跳链路已证明。
+
+`12302` 的处理逻辑也挖到了（`onServerMsgRecv` @ `0x1d07f3c`）：
+
+```
+ReadUINT8(result)
+  result == 1 -> TK_LayerFirstLogin::cs_account_login()   ← 我们需要的分支
+  result == 2 -> 显示更新弹窗
+  其他        -> 注销 12302 处理器后返回
+```
+
+已把回包改成 `u8 1 + u16 50`。**但客户端仍然不调 `cs_account_login`**，
+而且钩 `onServerMsgRecv` / `testResponse` / `dispatchResponseCallbacks` **全都没触发** ——
+说明这个回包根本没进分发器（心跳却能进）。
+
+会话时序显示：session 1 收到 `cs_version` → 我们回包 → 客户端又发了 4 次心跳
+（约 40 秒）→ 才重连。回包是在活连接上发出的，所以不是"写到死连接"。
+
+### 23:00 更新：★★ 根因锁定 —— 注册被 `isAlive()` 门控
+
+`12302` 的处理器是在 **`TK_LayerFirstLogin::cs_version()`** 里注册的，
+但那段代码被 `SocketClient::isAlive()` 门控：
+
+```
+1d0689c: bl  isAlive
+1d068a4: cbnz w0, 0x1d06a18      ; socket 已连接 -> 跳过注册，直接走发送
+...
+1d068c0: getInstance
+1d068d8: bl  registerResponseObject(12302, onServerMsgRecv, this)   ; 仅在未连接时执行
+1d068dc: setServerIP(...)        ; 服务器地址也是在这里设置的
+1d068e8: setServerPort(...)
+```
+
+**这解释了全部现象**：
+- 我们的流程里，HTTP 登录回包后客户端立刻建立 socket 并开始心跳；
+- 等玩家点「进入游戏」时 socket 已 alive → 走 `0x1d06a18` 分支，**处理器不注册**；
+- 于是版本回包到达时注册表里没有 12302，`testResponse` 查不到回调，静默丢弃
+  （`proto rev` 日志从不出现）；
+- 心跳不受影响，因为 `SocketHeartBit` 每条心跳都会自己注册 10014。
+
+真实流程是「**未连接时**点进入游戏 → 注册 12302 → 设置 IP/端口 → 连接 → 发版本」。
+
+### 23:00 状态：注册问题已修好，分发仍未打通
+
+`tools/patch_so.py` 现在会把 `cs_version()` 里**三处** `isAlive()` 守卫
+（`0x1d068a4 / 0x1d068b0 / 0x1d068bc`）改成 `nop`，强制每次都走
+「注册 12302 + setServerIP/Port」分支。
+
+补丁后客户端日志里 **`The proto (12302) doesn't exist, unregist fail` 消失**
+—— 证明注册确实发生了。但回包仍未进分发器（`proto rev 12302` 依旧不出现）。
+
+已排除的额外变量：
+- 回包 flag 改成 1（`PKQ_REPLY_FLAG=1`）→ 无效
+- 回包载荷换成空 / `u8 1 + u16 50` → 都无效
+- 回包延迟 0 / 2.5s / 9s → 都无效
+
+### 23:15 更新：收包侧的切帧字节序和发送侧不同（强假设）
+
+读 `0x112a960`–`0x112a9a8` 这段（recv 线程体内）：
+
+```
+112a96c: ldrb w2, [x0]          ; byte0
+112a970: cmp  w2, #0x1
+112a974: b.eq 0x112abc0         ; byte0 == 1 -> 另一条分支
+112a984: ldrb w20, [x0, #1]     ; byte1
+112a988: ldrb w0,  [x0, #2]     ; byte2
+112a98c: lsl  w20, w20, #8
+112a990: add  w20, w20, w0
+112a994: uxth w20, w20          ; len = (byte1 << 8) | byte2
+112a9a8: CCLog(...)             ; 打印这个长度
+112aa00: strh w20, [x19, #0x20] ; 作为 SocketResponse 的长度字段
+```
+
+也就是**收包侧把长度读在 byte1..2**，并且 **byte0 是"种类"字节（==1 走另一条路）**；
+而我们发送用的是 `[u16 len][u8 flag][u16 cmd]`（长度在 byte0..1）。
+
+这正好解释：客户端能解析它自己发出的帧（那是 send 侧的另一套拼装），
+但**收不了我们的回包** —— 它按 `len=(byte1<<8)|byte2` 算长度，
+我们回包 `00 08 00 30 0e ...` 会被算成 `len=0x0800`，于是丢帧。
+
+**验证结果：假设不成立**。加了 `PKQ_FRAME_KIND=1` 按
+`[u8 kind][u16 len][u16 cmd]` 编码回包，客户端仍然不打 `proto rev` / `version result`。
+
+也就是说我读到的那段 `0x112a96c` 解析（`len=(byte1<<8)|byte2`）**不是**这条 TCP 链路
+的切帧路径（更可能是另一个 transport / "6" 变体），真正的切帧还在别处。
+
+### 23:30 更新：底到 `recv/read` 层，仍看不到我们的帧
+
+同时 hook 了 libc 的 `recv` / `read` / `recvfrom` / `readv`，并把每次读到的
+字节打出来。结果：
+
+- 唯一一次 `recv` 是 **302B 的 `HTTP/1.1 200 OK`**（libcurl 的 HTTP 层）；
+- 其余 `read`/`recvfrom` 的调用者都在别的模块里（`+0x836c2da8`、`+0x36cbcbb08` …）；
+- **没有任何一次读到我们发的二进制帧**（`00 05 00 27 1e` / `00 08 00 30 0e …`）。
+
+也就是说：客户端那次 `socket recieve succeed!` 并不是"收到了我们的帧"，
+游戏 socket 的收包路径**不在这些 libc 入口上**（可能走 `syscall` 直调，
+或在另一层封装里）。
+
+### 已经排除的全部变量（不要再试）
+
+| 变量 | 取值 | 结果 |
+|---|---|---|
+| 回包载荷 | 空 / `u8 1` / `u8 1 + u16 50` | ✗ |
+| 回包 flag | 0 / 1 | ✗ |
+| 回包延迟 | 0 / 2.5s / 9s | ✗ |
+| 帧头字节序 | `[u16 len][u8 flag]` / `[u8 kind][u16 len]` | ✗ |
+| 12302 注册 | 三处 `isAlive` 守卫已 NOP | ✓ 注册成功，但回包仍不分发 |
+
+所以最后一块在**收包线程切帧**：`SocketClient` 的 recv 线程体在
+`0x112a268 + 0x92c ≈ 0x112ab94` 附近（代码被 Ghidra 并入 `getInstance` 的
+函数体），它按 `byte0..byte3` 读长度/flag/cmd 后决定是否调用
+`testResponse`。下一步就是把这 200 行读完，确认它接受的帧边界条件。
+
+### 修法（两条，第一条已实现）
+
+1. **时序**：让「进入游戏」的点击发生在 socket 建立之前 —— HTTP 登录回包一出现就点
+   （需要毫秒级编排，本机模拟器抖动大，还没卡准）；
+2. **补丁**（更稳）：把 `0x1d068a4` 的 `cbnz w0, 0x1d06a18` 改成不跳，
+   强制每次都走「注册 + 设置地址」分支。这是 4 字节补丁，比抢时序可靠得多。
+
+---
+
+### 20:55 更新：真正的原因 —— 客户端在发版本请求前就注销了 12302 处理器
+
+把 `CCLog` 全量打印（不过滤），客户端在连接建立瞬间说：
+
+```
+The proto (10002) doesn't exist, unregist fail.
+The proto (12302) doesn't exist, unregist fail.     ← 我们的回包没有处理器可接
+The proto (15202) doesn't exist, unregist fail.
+>>> proto sent 12301, expect rev 12302
+```
+
+也就是说：**发 `cs_version` 时 `12302` 的处理器并不存在**，所以我们的回包在
+`SocketClient::testResponse` 里查不到回调，被静默丢弃（`proto rev` 那行日志从不出现）。
+
+这也解释了为什么：
+- 心跳能工作（客户端每次重连都会重新 `already registed proto:10014`）；
+- 版本回包永远无效（handler 在别处、更晚才注册）。
+
+`testResponse` 的伪代码（REA 反编译确认）就是"按 proto 查注册表 → 查不到就什么都不做"：
+
+```c
+CCLog("proto rev %d", proto);
+find(this+0x28, proto);
+if (found && callbacks.count) { ...invoke callbacks... }
+```
+
+### 结论：不是回包格式问题，是**时序/场景**问题
+
+真实流程里 `cs_version` 的交换发生在**登录层（TK_LayerFirstLogin）还活着**的时候；
+我们伪造登录后客户端直接跳到 `TK_SceneServerList`，登录层已销毁，
+`12302` 的处理器随之消失，于是回包无人接收。
+
+**下一步**：让版本交换发生在登录层存活期间 ——
+要么把伪造登录的时机推到连接之后（先连、再伪造），
+要么找到注册 12302 的那段代码（`frida_proto_map` 已经能在某些时机抓到它），
+看它是谁、在什么条件下注册。
+
+---
+
+### 19:57 更新：延迟回包无效
+
+加了 `PKQ_REPLY_DELAY_MS`（回包前 sleep），试了 2500ms —— **仍然没用**：
+客户端只有一个 `proto sent 12301`，从不打 `version result`，也不发登录。
+
+所以不是"注册晚于回包"的竞态。
+
+**下一步**（按成本排序）：
+1. **把 `SocketClient::testResponse`（`0x112b838`, 0x374 字节）读完** —— 它是回包进入
+   分发器前的唯一校验点，里面必然有"长度/命令/标志"的判定条件；这是最确定的路；
+2. 试"回包 cmd 用 12301（回显请求 id）"；
+3. 试"回包 flag 回显请求的 flag（0x00）"（目前也是 0，但要确认客户端是否按 flag 分流）。
+
+另外可以顺带确认：客户端收到我们的帧后，`socket recieve succeed!` 有打印，
+但 `dispatchResponseCallbacks` 钩子不触发 —— 说明帧在 **recv 线程里就被丢弃**，
+甚至没进响应队列。这也是为什么 `testResponse` 的钩子同样没触发。
+
+---
+
+### 18:45 更新：拿到了客户端的 proto→handler 表（新工具）
+
+`tools/frida_proto_map.py`：hook `SocketClient::registerResponseObject`
+(`0x112bcec`, 签名 `(int proto, member-fn, CCObject*)`），运行时 dump 出客户端
+**自己注册的完整协议表**。挂上后点了两次进游戏，收到 89 条：
+
+```
+10014 (0x271E) -> +0x112b5a8    心跳回包
+12302 (0x300E) -> +0x1d07d04    版本回包  ← 目标
+10102..10160   -> +0x1e3bbd8    一批共享处理器
+```
+
+**12302 的处理器是 `TK_LayerFirstLogin::onServerMsgRecv`**，它内部会调
+`TK_LayerFirstLogin::cs_account_login()` —— 也就是我们一直等的登录请求。
+
+它的读取顺序（`0x1d07d48` 起）：
+
+```
+SkipUINT16   ← 跳过帧头长度
+SkipUINT8    ← 跳过帧头 flag
+ReadUINT16   → 读回 cmd（12302），据此分发
+ReadUINT8    → payload 第一个字节 = result；**为 0 直接走错误分支**
+```
+
+所以版本回包 = `u8 result(≠0)` + 其余字段。已按此改为 `u8 1 + u16 50`（3B）。
+
+改完后客户端稳定：`proto sent 12301 → rev 12302` ✓、心跳正常，**但仍不发
+`cs_account_login`**。说明 12302 分支里还有其他判定（版本号比较？），
+需要把 result 字节之后的逻辑读完。
+
+### 之前的卡点
+
+客户端连上、版本、心跳都通了，但**始终不发 `cs_account_login`（0x2711）**，
+而且持续一段时间后会开始刷 `error get 327719` 并重连。可能原因：
+
+1. `cs_version` 的回包布局不对（我们现在是 `u8 0 + u16 1 + u16 1 + u32 50` = 9B），
+   客户端可能只取了其中一部分就停止推进；
+2. 客户端在等服务端**主动下发**某个握手包（`sc_*`）才开始登录；
+3. 需要 UI 上真正的「选服」动作（点服务器条目）而不仅是按钮。
+
+### 下一步（很小的增量）
+
+1. 客户端反复打 `No Heart Bit Recive:N` 并重连 —— 说明它**还期望服务端主动发心跳**。
+   在 World 的 tick 里给在线会话定时推一帧心跳即可；
+2. 之后应能看到 `cs_account_login`（0x2711 = 10001）；现在还没触发，
+   可能是被「未收到服务端心跳」挡住，也可能要额外的 UI 动作。
+
+---
+
+## 2026-10-25 09:55 更新：服地址到底存在哪（已定位到字节级）
+
+### `/select` 的回包是被忽略的
+
+`http_cs_server_info`（`0x1d06430`）在 `send` 之前把请求的回调字段清空：
+
+```
+1d0660c: str xzr, [x19, #0x48]     ; target   = null
+1d06614: str xzr, [x19, #0x50]     ; selector = null
+```
+
+所以**无论 `/select` 返回什么，客户端都不会解析**。之前一直往它身上找是不对的。
+
+### 服地址的真正存储（全局，非实例成员）
+
+`SocketClient` 的地址放在基址 `0x2c45020` 的全局块里：
+
+| 全局偏移 | 绝对地址 | 类型 | 写入者 |
+|---|---|---|---|
+| +0x80 | `0x2c450a0` | `std::string` | `setServerIP` (`0x1129e34`) |
+| +0x88 | `0x2c450a8` | `std::string` | `setServerIP6` (`0x1129e74`) |
+| +0x94 | `0x2c450b4` | `int` | 重连循环按 `ldr w1,[x21,#0x94]` 读 |
+| +0xb0 | `0x2c450d0` | `int` | `setServerPort` (`0x1129eb4`) |
+
+重连循环在 `0x112a33c ~ 0x112a390`：`sleep(1)` → 直接读 `[x21,#0x88]` 打日志
+（所以日志永远显示空）→ 再调 `getServerIP6()` / `getServerPort6()` 去连。
+
+### 真正设置 IP 的两个调用点（关键）
+
+抓 `CCLog("SocketClient::setServerIP:%s")` 的调用者，只有两处：
+
+```
+caller = +0x1d05250   → 在 TK_LayerFirstLogin::onGuestHttpMsgRecv (0x1d050ec) 里
+caller = +0x1d068e4   → http_cs_server_info 之后的另一个函数
+```
+
+**`onGuestHttpMsgRecv` 会设置 IP** —— 说明「游客登录」那条路（`guest?macaddr=`）
+才是带服地址的分支。这才是下一步该挖的地方，而不是 `/select`。
+
+### 系统调用级证据（09:58）
+
+在 libc `connect()` 上挂钩，实测客户端这一轮只发起了三个 IPv4 连接：
+
+```
+connect -> 127.0.0.1:12380   x2     ← 登录 + /select 两个 HTTP
+connect -> 127.0.0.1:11010   x1     ← /update_new
+connect -> 120.27.88.205:80  x1     ← 光环/字节 SDK 的外部上报
+```
+
+**没有任何一次是二进制协议连接** —— 说明重连循环在地址为空时直接跳过，没走到 connect。
+即使把 `getServerIP6()/getServerPort6()` 的返回值替换成 `127.0.0.1:12380`
+（`retval.replace`）也一样，所以那个循环的地址很可能在**线程启动时**就取好放进了局部变量。
+
+### 下一步（二选一）
+
+1. **重连循环入口**：hook `0x112a2d0` 附近（`sleep(1)` 之前）拿到线程栈帧，直接改它的局部变量；
+   或者干脆在 frida 里自己起一个线程调 `SocketClient::Send(SocketRequest*)`，
+   喂一个手搓的登录帧，看服务端是否回应 —— 这条能绕开 iOS/网络层的坑；
+2. **换杠杆**：真机联调的价值已挖到收益递减点（协议静态已 81.5%，
+   剩下的变长战斗报文本来就要抓包）。可以转去把服务端按已确认的契约补完
+   （`server_list`、`select` 都是明牌了）。
+
+### 试过但不生效的手段（别再试）
+
+- 直接写 `0x2c450a8` 为指针 / 写 SSO std::string → 日志仍空
+- 400ms 定时调用 4 个 setter → 有效但随后被客户端自己覆盖
+- `Interceptor.attach(...onLeave){ retval.replace(...) }` 覆盖
+  `getServerIP`/`getServerIP6`/`getServerPort`/`getServerPort6` → 仍不连
+
+---
+
+## 2026-10-25 09:00 更新：客户端已经进入「每秒重连」状态，只差服地址
+
+链路现在稳定走到：
+
+```
+received server list response! → ServerList::initList
+→ 登录界面渲染出我们的服务器（0,1,1,12380 → 显示「1区 / 1 / 正常」）
+→ 点「进入游戏」→ GET /select?accid=0&serverID=1
+→ socket send thread start!
+→ 每秒打一次 connect ip:   ← 地址是空的，所以在原地重试
+```
+
+`/select` 的发送者是 **`TK_LayerFirstLogin::http_cs_server_info(int)`（`0x1d06430`）**，
+发送点 `0x1d06660`（用 hook `CCHttpClient::send` 抓 return address 定位到的）。
+
+### 已确认的接口清单
+
+| 接口 | 端口 | 触发时机 |
+|---|---|---|
+| `GET /&devid=<uni>&version=<ver>&qdevid=<devid>` | 12380 | 登录回调 |
+| `GET /update_new?name=<pkg>&projectID=0` | 11010 | 进登录界面 |
+| **`GET /select?accid=<accid>&serverID=<id>`** | 12380 | 点「进入游戏」 |
+
+### 卡点：`/select` 回包里的服地址
+
+试过把 `ip/port/serverip/serverport/serverIP/serverPort/addr/address/host` 全塞进回包
+（232 字节），客户端仍然 `connect ip:`（空）。也试过：
+
+- 用 frida 改写 `setServerIP/setServerPort` 的寄存器参数 → **不生效**
+- 在 setter `onLeave` 里回调真实 API → 只对早期调用有效
+- 每 400ms 定时给 4 个 setter（含 `setServerIP6/setServerPort6`）写回 `127.0.0.1:12380`
+  → `connect ip:` 依旧为空（说明重连线程读的不是这几个 setter 写的字段/实例）
+
+**下一步**：反编译 `http_cs_server_info`（`0x1d06430`）后半段（`0x1d06580`~`0x1d066a0`），
+看它在 send 之前把回包里的哪个字段写进哪个偏移；或者直接 hook `connect ip:` 那行日志
+所在的函数，读它取 IP 的来源偏移。
+
+---
+
+## 2026-10-25 08:25 更新：登录界面已经能显示我们造的服务器，并走到了 /select
+
+### 完整可用回包（实测界面已渲染）
+
+```json
+{"result":0,"accid":"a","uid":"a","valid_time":1,
+ "server_list":"0,1,1,12380","login_history":"","age":0,"login_ticket":"t"}
+```
+
+`server_list` 每 4 个字段一台服，实测语义（看界面 + 日志反推）：
+
+| 字段 | 含义 | 证据 |
+|---|---|---|
+| f0 | 状态：0=正常，1=维护 | `1,1,1,1` 显示"维护"；`0,1,1,12380` 可进 |
+| f1 | 显示用的数字列 | 界面第二列 |
+| f2 | 服名（`N区`） | `127.0.0.1` → 界面显示"127区" |
+| f3 | 端口 | 待确认 |
+
+`login_history` 必须留空（非空会让 `parseLatestServerIDs2` 返回非 0 并中断
+`initList`）。`server %s` 打印的是 `login_history` 而不是服名。
+
+### 新发现的接口（客户端真正往前走之后才暴露）
+
+```
+GET /select?accid=<accid>&serverID=<id>        ← 点「进入游戏」后发出
+GET /update_new?name=<pkg>&projectID=0         ← 进登录界面时发出
+```
+
+答完 `/select` 之后客户端会打印 **`socket send thread start!`**，即已经启动二进制协议
+发送线程；但紧接着：
+
+```
+SocketClient::setServerIP:      (空)
+SocketClient::setServerPort:0
+```
+
+说明 **`/select` 的回包里应该带游戏服 ip/port**（我们给的 `{"result":0,"ip":...}` 没被采用）。
+把 `/select` 的解析函数挖出来就已到终点。
+
+### 没work的小技巧（别再试）
+
+- frida 里改 `this.context.x1` 覆盖 `setServerIP/setServerPort` 参数：**不生效**
+  （函数体内重新取参）。
+- 在 setter 的 `onLeave` 里再调一次真实 API：只对早期调用生效，`/select` 之后的
+  赋值不经过这两个函数。
+- 连续多次 forge：客户端会 destroy 单例然后崩，**每轮只能 forge 一次**。
+
+---
+
+## 2026-10-25 01:45 更新：客户端已经能解析我们的回包并进 TK_SceneServerList
+
+### 决定性前提（之前所有失败的总原因）
+
+QuickSDK 的 `LoginActivity` 盖在游戏前面时，cocos 主循环是**暂停**的，而
+`CCHttpClient::dispatchResponseCallbacks` 由主循环驱动 —— 所以回包永远不派发。
+**把 `com.crimoon.common.ProjectTK` 拉回前台**（在 forge 之后）就通了：
+
+```
+forge → onHttpMsgRecv(0.5s) → received server list response! → PARSE_BLOCK
+      → ServerList::initList → server %s → socket is new → go to : TK_SceneServerList!
+      → onLoginSuccess → couldn't connect to the account server.（因为 serverIP 还是空）
+```
+
+### 回包 JSON 的确切 key（静态确认，`initList` @0x1e5e9fc）
+
+| key | 含义 |
+|---|---|
+| `result` | `asInt()`，成败 |
+| `accid` / `uid` / `valid_time` | 账号信息 |
+| **`server_list`** | 服务器列表，**字符串**，逗号分隔，**每 4 个字段一台** |
+| `login_history` | 上次登录记录（`parseLatestServerIDs2`）|
+| `age` | `asInt()` |
+| `login_ticket` | 登录票据 |
+
+`server_list` 的 4 个字段在 `parseServerList2`（`0x1e5d670`）里的落点：
+
+```
+field0 -> atoi -> struct+0x18
+field1 -> atoi -> struct+0x1c
+field2 -> std::string（IP 或名字）
+field3 -> atoi -> struct+0x8
+```
+
+实测 `"1,S1,127.0.0.1,12380"` 时日志出现 `serverID:%d <- 127`、`server %s` 为空、
+`setServerIP` 空 —— 说明字段顺序/含义还没对上（大概率 field1 是显示名、
+field2 才是 IP，或前两个 int 的顺序相反）。
+
+### 02:05 更新：槽位映射实测出来了
+
+用一个「全是不同数字」的 `server_list`（`"1000,2000,3000,4000"`）一次定位槽位，
+客户端日志给出：
+
+```
+serverID:3000        ← id 来自 index 2
+SocketClient::setServerIP:   (空)
+SocketClient::setServerPort:0
+```
+
+结合 `parseServerList2` 的写回偏移（f0→+0x18, f1→+0x1c, f2→string, f3→+0x8）：
+
+| 索引 | 落点 | 实测证据 |
+|---|---|---|
+| 0 | int +0x18 | — |
+| 1 | int +0x1c | — |
+| **2** | **id**（`serverID:%d` 打出 3000） | ✅ |
+| 3 | int +0x8 | 端口仍是 0，说明不在 3 |
+
+`login_history` 必须留空 —— 非空时 `parseLatestServerIDs2` 返回非 0，
+`initList` 里那条 `cbnz w0, 0x1e5ec74` 会直接中断整条链。
+
+**注意**：`server %s` 打印的是 `login_history` 的值，不是服务器名（之前被它误导）。
+
+### 下一步（很小了）
+
+1. **反编译 `setSelectInfo`（`0x1e5e950`）**，确认「当前服」是按什么挑的
+   （哪个字段、和 `age` / `login_history` 怎么配合）。现在 `serverID` 有值但
+   IP/端口为空，说明**没匹配到任何一台服**；
+2. 试 `"ip,port,id,?"` 类排列（ip 是 `std::string`，落在 index 2 之后的写回点）；
+3. serverIP/Port 一旦非空，`couldn't connect` 消失，客户端就会连 `:12380` 走二进制协议。
+
+### 快速迭代工具
+
+```bash
+adb shell am start -n net.crimoon.pm.quickgame/com.crimoon.common.SplashActivity
+sleep 32; adb shell input tap 562 1917      # 进入游戏
+/tmp/pkq-venv/bin/python tools/frida_forge_once.py --refire 0 --settle 20
+grep -aE 'seq\[|GAME|CHECK' /tmp/pkq_http.log | tail -8
+```
+
+`frida_forge_once.py` 会 attach → forge（纯 native 调 `TK_SDKManager::login`）→
+把游戏 Activity 拉回前台 → 打印客户端自己的 `CCLog` 链路。
+
+---
+
+## 2026-10-24 23:50 更新：找到一个污染了所有早期结论的桩 bug
+
+**`tools/mock_http.py` 的 sequence 分支忘了给 `status` 赋值**，发响应时抛
+`NameError`，处理线程直接死掉 —— 客户端**什么都没收到**，libcurl 干等 60 秒超时
+（实测 `getinfo` 返回 28 = CURLE_OPERATION_TIMEDOUT）。已修（分支里补 `status = "200 OK"`）。
+
+影响：**之前所有"回包 200 已送达、客户端无反应"的结论都不可信**，需要重跑。
+桩现在已被独立验证，原始 socket 抓到的响应是合法 HTTP：
+
+```
+HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 76\r\n
+Connection: close\r\n\r\n{"result":0,"accid":...,"uid":...,"valid_time":...}
+```
+
+### 新的时序事实
+
+| 观测 | 值 |
+|---|---|
+| `TK_SDKManager::login` → 请求真正到达服务端 | **约 40 秒**（`onLoginWithPath` 立即执行，TCP 却晚 38~42s） |
+| 单次传输超时 | **60 秒**（libcurl `CURLOPT_TIMEOUT`） |
+| HTTP 实现 | **libcurl**（`processGetTask` 调 `configureCURL`，符号被剥成 `stopEffectJNIj+0x...`） |
+| 观察窗口要求 | 至少 **100 秒**，否则必然漏掉回调 |
+
+### 00:40 更新：反编译坐实了 HTTP 层，但发现请求不是它发的
+
+REA 反编译 `processGetTask`（`0x1f0af24`）得到 libcurl 的真实入口：
+
+| 函数 | 地址 | 说明 |
+|---|---|---|
+| `curl_easy_init` | `0x2010080` | |
+| `configureCURL` | `0x1f0aeac` | 设 `CURLOPT_PROXY`(10010)、`TIMEOUT`(13)、`CONNECTTIMEOUT`(78) |
+| `curl_easy_setopt` | `0x2011128` | `URL`=10002，`WRITEFUNCTION`=20011，`WRITEDATA`=10001 |
+| **`curl_easy_perform`** | **`0x20011bc`** | 返回 CURLcode；之前观测到 **28 = 超时** |
+| `curl_easy_getinfo` | `0x2010490` | `CURLINFO_RESPONSE_CODE`=0x200002 |
+
+成功条件（伪代码）：`perform()==0 && RESPONSE_CODE==200`，否则置错误码 `0x16`。
+
+**但**：`TK_LayerFirstLogin::onLoginWithPath` 确实调了 `CCHttpClient::send`（0x1d04334），
+而我们抓到的那个 `/&devid=...` 请求到达桩时，**`curl_easy_perform` 钩子没有触发**
+（整轮只触发过一次，是 `minres.json`）。所以那个请求要么来自别的路径，
+要么是 worker 派发被卡住。这是下一步要定位的点。
+
+### 已排除的假设（23:55 更新）
+
+| 假设 | 验证方式 | 结果 |
+|---|---|---|
+| 桩的响应 framing 有问题 | 独立 socket + 真实 `curl` 读同一响应 | ❌ 两者都正常，`HTTP/1.1 200` + 合法 JSON |
+| 立刻关连接导致读不到 body | `--linger` 0.3/0.5/1/2 秒、`--keepalive` | ❌ 都无变化 |
+| 观察窗口太短 | 窗口拉到 120~125 秒（超时只有 60 秒） | ❌ 仍无回调 |
+| 回包内容不对 | 按 `0x1d0872c` 的 schema 逐字段填 | ❌ 成功/失败分支都没进 |
+
+现象：请求到达桩、桩回 200，但客户端**既不走成功分支也不走失败分支**
+（`onHttpMsgRecv`、`notice_request` 都不触发），像是卡在传输调用里。
+
+### 下一步（按性价比）
+
+1. 用修好的桩重跑一遍回包扫描，窗口给 120 秒，看 `onHttpMsgRecv`(`0x1d08dc0`) 是否触发；
+2. ~~若仍不触发~~（已确认不触发），改用 **REA 反编译 `processGetTask`**（`0x1f0af24`）确认 libcurl 的
+   perform/getinfo 到底是哪几个地址（我按调用序猜的 `0x20011bc`/`0x20013f8`/`0x2010f80`
+   都在 0.0s 返回 0，显然不是真正的传输调用）；
+3. 顺便让桩支持 HTTP/1.0 与不带 `Connection: close` 两种响应，排除 framing 因素。
+
+---
+
+## 2026-10-24 18:25 更新：回包契约已完全拿到
+
+```
+GET /&devid=<uni>&version=<ver>&qdevid=<devid>      (由 TK_LayerFirstLogin::onLoginWithPath 发出)
+回包 JSON:
+  result      (int)      成败
+  accid       (string)
+  uid
+  valid_time
+  + 服务器列表（TK_ServerList::initList(Json&,bool) 解析）
+```
+
+接受后客户端会 `log("go to : TK_SceneServerList!")`、调 `onLoginSuccess()`、
+**新建 SocketClient 连 :12380 的二进制协议**。之后还有：
+
+```
+check_unify_account?accid=<accid>&valid_time=<%ld>&ticket=<ticket>
+privacy_policy?accid=<accid>&opt_type=1
+```
+
+**触发方式已简化**：不需要 `Java.perform` 了，直接在 frida 里
+`Interceptor.replace` 掉 `getUniString`/`getQDevid` 后，纯 native 调用
+`TK_SDKManager::login(CCArray)` 即可（实测请求成功发出）。
+
+### 仍然卡住的一点
+
+回包 200 送达、内容正确，但 `TK_LayerFirstLogin::onHttpMsgRecv`（`0x1d08dc0`）
+**不被派发**。下一步就查这一层：
+
+```js
+// 看 HTTP worker 是否完成、返回了什么状态
+Interceptor.attach(at(0x1f0af24), {            // processGetTask
+  onLeave(r) { send({ ret: r.toInt32() }); }   // 第 4 个参数 int* 里还有状态码
+});
+Interceptor.attach(at(0x1f0ab20), {            // dispatchResponseCallbacks
+  onEnter(args) { /* 记录队列长度 */ }
+});
+```
+
+排查方向（按可能性排序）：
+1. 我们 mock 的连接关闭时机 → 换 `keep-alive` / 延后 close / 用 HTTP/1.0；
+2. 客户端读 body 需要额外头（如 `Content-Type`、`Accept-Ranges`）；
+3. `dispatchResponseCallbacks` 的队列被别的失败请求卡住（先清空 mock 的其他 404）。
+
+---
+
+## 未解的问题（唯一的一个）
+
+登录回调已经能伪造，客户端会发出真实请求：
+
+```
+GET http://10.0.2.2:12380/&devid=pkqtest001&version=9.7.1&qdevid=fakedevid0001
+```
+
+回包 schema 已从 `TK_SceneLoginBackground::onHttpMsgRecv`（`0x1e4dbf8`）挖出：
+
+```json
+{"type": <int>, "title": ..., "url": ..., "content": ..., "button1": ..., "button2": ...}
+```
+
+**但回了 `{"type":"0"}` 之后客户端不再发任何请求**，且 `TK_ServerList::*` 的那些解析函数
+一个都没命中。所以还没确定：
+
+1. `type` 的取值语义（0 vs 1/2/3）；
+2. 这个回包到底是"更新提示"还是"登录/服务器列表"；
+3. 客户端真正的响应处理者是谁（`onHttpMsgRecv` 也没被 hook 到，说明连它都不是）。
+
+---
+
+## 直接跑这一步
+
+```bash
+cd ~/pi-cwd/20261023/pkq/server
+adb shell am force-stop net.crimoon.pm.quickgame
+adb shell am start -n net.crimoon.pm.quickgame/com.crimoon.common.SplashActivity
+sleep 34; adb shell input tap 562 1917     # 进入游戏
+sleep 4
+/tmp/pkq-venv/bin/python tools/frida_version_sweep.py --attempts 6 --gap 4 --first-wait 95
+grep -aE '^\[|  ->|  seq' /tmp/pkq_http.log | tail -20
+adb exec-out screencap -p > /tmp/pkq_type_scan.png
+```
+
+- `frida_version_sweep.py` 会抓住 `sendMainVersionCheck`（`0x1e4d704`）第一次自然调用时的
+  `this`，之后**手动反复调用** —— 把每轮 60 秒的冷却压到 2~4 秒。
+- 桩会按 `data/client_http/index.html.seq` 逐行回 `type=0/1/2/3`（带完整字段）。
+- 观察点：每个 attempt 后 `screencap` 有没有弹更新框 / `/tmp/pkq_http.log` 有没有新请求。
+
+### 如果还是没有后续请求
+
+改用**统一入口**拦截，别再猜函数：
+
+- hook `cocos2d::extension::CCHttpClient::send`（`0x1f0b8a8`）看客户端都发了什么；
+- hook `cocos2d::extension::CCHttpClient::dispatchResponseCallbacks(float)`，在里面的
+  回调目标上取 `CCHttpResponse`，直接读回包 body 与状态码；
+- 或者用 REA MCP 对 `0x1e4dd40` 那段（`cmp w0, #0x1` 附近）做伪代码，看 `type==0`
+  和 `type==1` 分别跳去哪。
+
+---
+
+## 已知不work的路（别重复踩）
+
+| 思路 | 结果 |
+|---|---|
+| 改 `platform_config.xb` 把渠道改成 `ACCOUNT_TYPE_NORMAL` | 无效，Java 侧 `getSrcType()` 仍返回 100 |
+| 打补丁让 `getStringForKeyJNI` 直接返回空串 | 启动即 SIGSEGV |
+| 补丁 `NSGameHelper::getSrcType()` 返回 0 | 仍走 `Begin Sdk Login` |
+| 改已安装 `base.apk` 的资产（即使修 CRC） | 下次开机整包被删（v1 签名失效） |
+| frida `Java.perform`/`scheduleOnMainThread`/hook framework 类 | `FindClass` 走 boot loader，必然 abort |
+
+---
+
+## 2026-10-25 23:40 ★ 双向字节代理确证：帧**确实送达了客户端**
+
+新工具 `tools/byte_proxy.py`（串在客户端与服务端之间的双向日志代理，无需 root），
+把服务端挪到 12381，代理监听 12380：
+
+```bash
+./build/pkq-server --port 12381 --http-ports 80,11010 --advertise-ip 127.0.0.1
+python3 tools/byte_proxy.py --listen 12380 --target 12381
+```
+
+抓到的完整会话（逐字节）：
+
+```
+#2 C->S 17B  00 0c 00 30 0d 00 05 "9.7.1"  |  00 05 00 27 1d
+#2 S->C  8B  00 08 00 30 0e 01 00 32
+#2 S->C  5B  00 05 00 27 1e
+#2 closed
+```
+
+**结论有三条**：
+
+1. 客户端把 `cs_version` 和第一次心跳**放在同一个 TCP 段里**发出（17 字节）；
+2. 我们的两帧（版本回包 8B、心跳回包 5B）**都完整送达**，长度/命令号/载荷都对；
+3. **客户端收到后立刻关闭连接**（`#2 closed`），既没有打印 `proto rev 12302`，
+   也没有发 `cs_account_login`。
+
+所以问题**完全在客户端侧的解析/分发**，不在网络、不在我们的编码。
+
+### 下一步
+
+既然送达已确证，接下来只需回答"为什么收到后立刻关闭"。候选：
+
+1. 版本回包需要一个**更长/不同**的载荷（我们只给 3 字节，也许它还要读别的字段）；
+2. 客户端把"版本回包 + 心跳回包"两帧连续到达，但它的分发器处理完第一帧后
+   状态被破坏，于是关闭；
+3. 它要求版本回包在**心跳之前**单独到达（我们的两个回包紧邻发出）。
+
+最小验证：让服务端**把心跳回包延迟 1 秒**（`PKQ_REPLY_DELAY_MS` 只管统一延迟，
+可以加一个只延迟 0x271d 的开关），看客户端是否就不再关闭。
+
+### 23:55 更新：两帧相邻假设已排除；长度扫描需要每次点击
+
+- 加了 `PKQ_HEART_DELAY_MS`（只延迟心跳回包）：版本回包 8B 单独到达（08 秒），
+  心跳回包 1.5 秒后到 —— 客户端**仍然立刻关闭**。所以"两帧相邻"不是原因。
+- 加了 `PKQ_VERSION_LEN_SWEEP`（回包载荷按 3/9/17/33/65 字节轮转）。
+  但客户端**每次重连只发心跳、不再发 cs_version**，所以每轮扫描都需要重新点一次
+  「进入游戏」。一次跑只覆盖了一个长度。
+
+### 本轮结束时的状态
+
+| 环节 | 状态 |
+|---|---|
+| HTTP 登录 / 选服 / 资源检查 | ✅ 真契约实现，客户端正常渲染 |
+| TCP 连接、`cs_version`、心跳（双向） | ✅ 代理逐字节确证 |
+| 版本回包送达 | ✅ 代理确证（8B，`00 08 00 30 0e 01 00 32`） |
+| 版本回包被分发 | ❌ 客户端收到后立即关闭连接，无 `proto rev 12302` |
+| `cs_account_login` | ❌ 未触发 |
+
+### 下一次要做的（明确、可执行）
+
+1. **长度扫描改成多轮点击**：每轮点一次「进入游戏」再读日志，
+   依次覆盖 3/9/17/33/65 字节（脚本化，约 5 分钟）；
+2. 若长度都不是原因，就把 `SocketClient` 收包线程里"关闭连接"的那条路径找出来
+   （搜 `shutdown`/`close` 调用点，看它在什么条件下触发），
+   它会直接告诉我们客户端在哪一步判定失败。

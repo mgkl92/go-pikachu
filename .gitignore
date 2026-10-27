@@ -1,0 +1,15 @@
+# Build outputs and local toolchains
+server/build/
+server/.venv/
+*.o
+*.a
+
+# Runtime state
+server/data/*.db
+server/data/*.db-*
+
+# Large / derived reverse artifacts (reproducible from the APK + tools)
+reverse/*.apk
+reverse/work/libgame_arm64.so
+reverse/work/decoded_xb/
+reverse/work/libgame.snapshot

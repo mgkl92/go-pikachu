@@ -1,0 +1,419 @@
+# 客户端联调环境（跑真 APK 来验证服务端）
+
+> 目标：用**原版客户端**验证自建服务端，而不是靠猜协议。
+> 本文件记录实测通过的每一步、抓到的原始请求、以及当前精确的卡点。
+
+---
+
+## 0. 结论摘要
+
+| 项 | 状态 |
+|---|---|
+| APK 能在本机跑起来 | ✅ Android 12 / arm64 模拟器，软件渲染 |
+| 客户端全部后端地址改指向本机 | ✅ 已实现，**不需要** hosts / iptables / 重签名 |
+| 客户端发起真实网络请求并与本机交互 | ✅ 已抓到 `minres.json` 请求 |
+| 走到游戏服 `:12380` 二进制协议 | ✅ 版本 / 心跳 / 登录 / 建号 / 选初始精灵 全部真机跑通 |
+| 用 frida 伪造登录回调 | ✅ `frida_forge_once.py` 每轮一次，稳定 |
+| 进入主城 | ❌ 加载场景里桩回包布局不对，客户端 SIGSEGV |
+
+**一句话**：渠道登录靠 frida 伪造回调绕过；二进制协议双向都已对齐（**两个方向帧头不同**，
+见 §3.5）；目前卡在"加载场景那 40 条命令需要真回包布局"。
+
+---
+
+## 1. 环境
+
+```bash
+export SDK=$HOME/android-sdk
+export PATH="$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH"
+export ANDROID_HOME=$SDK ANDROID_SDK_ROOT=$SDK
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+```
+
+组件（`sdkmanager` 装，走代理）：
+
+```
+platform-tools / emulator / system-images;android-31;google_apis;arm64-v8a
+```
+
+AVD：
+
+```bash
+echo no | avdmanager create avd -n pkq -k "system-images;android-31;google_apis;arm64-v8a" -d pixel_5
+# ~/.android/avd/pkq.avd/config.ini
+#   disk.dataPartition.size=8G   (APK 1.37GB，默认 800M 装不下)
+#   hw.ramSize=3072
+```
+
+启动 —— **`-gpu` 必须是软件渲染**：
+
+```bash
+cd $SDK/emulator
+nohup ./emulator -avd pkq -writable-system -no-snapshot -no-boot-anim \
+      -gpu swiftshader_indirect > /tmp/pkq_emu.log 2>&1 &
+```
+
+> **踩坑**：默认 `-gpu host` 下 EGL 正常出帧（57fps），但 `glGetUniformLocation`
+> 报 `GL error 0x501`，全屏纯黑、只有系统浮层可见。换 `swiftshader_indirect` 后
+> 画面完全正常。这个现象会伪装成"游戏卡死"，实际是渲染层。
+
+安装：
+
+```bash
+adb root && adb remount
+adb install -r -t -g ~/pi-cwd/20261023/pkq/reverse/rxjlw_971_quickgame.apk
+adb shell am start -n net.crimoon.pm.quickgame/com.crimoon.common.SplashActivity
+```
+
+包名 `net.crimoon.pm.quickgame`，启动 Activity 是 `com.crimoon.common.SplashActivity`
+（`monkey -c LAUNCHER` 找不到，必须用 `cmd package resolve-activity` 问）。
+
+---
+
+## 2. 把客户端指向自建服
+
+客户端把后端地址写成 **`.rodata` 里的明文字符串**，且原生库未加固（DEX 才加固）：
+
+```
+http://pmcheck.crimoon.net:11010/            账号/配置服务（server_list、reg_unify_*、notice）
+http://pm101.crimoon.net:12380/              游戏服（二进制帧协议）
+http://pmdownload.crimoon.net/pm/chn/        资源 CDN（NewRes/minres.json）
+http://pmpay.crimoon.net                     支付
+```
+
+原服域名**已不解析**（停服），所以必须全部重定向。
+
+### 2.1 方式 A：hosts（最省事，但拦不住硬编码/三方域名）
+
+```bash
+adb shell 'cat > /system/etc/hosts <<EOF
+127.0.0.1 localhost
+10.0.2.2 pmcheck.crimoon.net
+10.0.2.2 pm101.crimoon.net
+10.0.2.2 pmdownload.crimoon.net
+EOF'
+```
+
+### 2.2 方式 B：iptables DNAT（能抓到全部流量，包括三方 SDK）
+
+```bash
+adb shell "iptables -t nat -F OUTPUT
+iptables -t nat -A OUTPUT -p tcp --dport 12380 -j DNAT --to-destination 10.0.2.2:12380
+iptables -t nat -A OUTPUT -p tcp --dport 11010 -j DNAT --to-destination 10.0.2.2:11010
+iptables -t nat -A OUTPUT -p tcp --dport 80    -j DNAT --to-destination 10.0.2.2:18080
+iptables -t nat -A OUTPUT -p tcp --dport 443   -j DNAT --to-destination 10.0.2.2:18443
+iptables -t nat -A OUTPUT -p tcp -j DNAT --to-destination 10.0.2.2:19999"
+```
+
+注意规则顺序：**具体端口在前，兜底在后**（`-A` 顺序即匹配顺序）。
+
+### 2.3 方式 C：改 APK（已实现，推荐）
+
+`tools/patch_client.py` 把 `libgame.so` 里的 URL 做**等长原地替换**（替换串更短时补 NUL，
+下一个字符串各自独立结尾，不会串），端口保持不变以便服务端按端口区分角色：
+
+```bash
+python3 tools/patch_client.py --host 10.0.2.2 --out build/libgame_patched.so
+```
+
+然后直接替换**已安装**的那份 `.so`（不必重签 APK）：
+
+```bash
+TARGET=$(adb shell pm path net.crimoon.pm.quickgame | tr -d '\r' | sed 's/^package://; s#/base.apk$##')/lib/arm64/libgame.so
+adb push build/libgame_patched.so "$TARGET"
+adb shell "chown system:system $TARGET; chmod 0644 $TARGET; restorecon $TARGET"
+```
+
+> Android 只在**安装时**校验签名，改已安装的 `lib/*.so` 不影响启动（实测通过）。
+
+> ⚠️ **不要改 `base.apk`**：即使只改 STORED 资产并修好 CRC，v1 签名会失效，
+> 系统在**下次开机**时把整个包删掉（实测：重启后 `pm path` 为空、进程变僵尸）。
+> 要改 APK 内容必须重新签名；只想改地址就改 `lib/*.so`，它是独立文件，持久有效。
+
+`tools/patch_apk_asset.py` 用于改 APK 内的 `assets/xml/*.xb`：这 1,033 张表是 **STORED**
+（不压缩），可以原地改写 + 同步两处 CRC-32，同样不需要重签。
+`tools/patch_platform_config.py` 用它改渠道表（见 §4）。
+
+---
+
+## 3. 实测启动链路（抓到的原文）
+
+```
+1) GET  http://10.0.2.2/pm/chn/NewRes/minres.json
+        RANGE: bytes=0-
+   -> 返回 `{}` 即可通过资源版本检查
+
+2) 本地缓存：/storage/emulated/0/Android/data/<pkg>/files/data/res.json
+
+3) log: Begin Sdk Login / unSkipLogin / TK_SDKManager onSdkLogin
+   -> 弹出 QuickSDK「用户登录」（账号+密码 / 一键注册 / 手机一键登录）
+
+4) 【关键】登录回调之后，游戏服 :12380 走的是 **HTTP GET**，参数直接拼在 `/` 后面：
+
+   GET /&devid=<uniString>&version=<version>&qdevid=<qdevid>   HTTP/1.1
+   Host: 10.0.2.2:12380
+   Accept: */*
+
+   实测抓到（用 frida 伪造账号后）：
+   GET /&devid=pkqtest001&version=9.7.1&qdevid=fakedevid0001
+
+   服务端 URL 模板 = `getLOGIN_SERVER_URL()` + `&devid=` + uni + `&version=` + ver + `&qdevid=` + devid
+   （三个字面量分别在 .rodata 0x23ef720 / 0x23ef760 / 0x23ef770）
+
+   响应体是 **JSON**，`onVersionHttpMsgRecv` 里读到的 key 只有三个：
+
+     | key | 用法 |
+     |---|---|
+     | `type` | `Json::Value["type"].asCString()` -> `atoi`，日志 `updateType:%d` |
+     | `version` | 版本串，交给 `compareVersion(std::string, std::string)` |
+     | `"url"` | 字面量里**带引号**（`.rodata 0x23f2898`），说明是直接在原文里搜 `"url"` 取下载地址 |
+
+   实测：`{"type":"0"}` 与 `{"type":"0","version":"9.7.1","url":""}` 都被接受（200），
+   但**之后没有再发出任何请求**，游戏停在原地。说明要推进还缺字段（`type` 的取值语义
+   未知，可能是 0=不更新 / 1=强制更新 …），或者它把服务器列表放在同一个回包里。
+
+   出错时的提示串：`版本检测连接超时，检查网路` / `couldn't connect to the account server.`
+
+5) 客户端内置、尚未触发的接口（静态提取）：
+
+   server_list?srctype=%d&version=%s              (check 服 :11010)
+   reg_unify_android?accid=…&valid_time=…&ticket=…&new_account=…&new_password=…
+   check_unify_account?accid=…&valid_time=…&ticket=…
+   loginquick?uid=…   select?accid=…   notice?type=1|2|4   privacy_policy?accid=…
+```
+
+### 3.0 登录回包契约（静态确认 + 实测 200 送达）
+
+登录请求由 `TK_LayerFirstLogin::onLoginWithPath` 自己发出（它内部的
+`CCLog("post:%s")` 在 `0x1d042f0`），并把回调登记为
+`TK_LayerFirstLogin::onHttpMsgRecv`（`0x1d08dc0`，GOT `0x2c0d7f0` 里存的就是它）。
+
+`onHttpMsgRecv` 只有 33 条指令，逻辑是：
+
+```
+log("received server list response!")
+if (response->code != 200)  -> 报错 "couldn't connect to the account server." -> cs_http_notice_request()
+else                        -> 跳到 0x1d0872c（sendMainVersionCheck 内联块）
+```
+
+`0x1d0872c` 那段才是真正的解析器，它做：
+
+```
+Json::Reader::parse(body)
+  value["result"].asInt()          // 成败
+  value["accid"].asString()
+  value["uid"]
+  value["valid_time"]
+  TK_ServerList::initList(value, bool)      // 服务器列表（内部读 "age"，日志 "server %s"）
+  -> log("go to : TK_SceneServerList!\n")
+  -> TK_LayerFirstLogin::onLoginSuccess()
+  -> new SocketClient   (日志 "socket is new" / "socket is old")
+```
+
+所以回包至少要是：
+
+```json
+{"result": 0, "accid": "pkqtest001", "uid": "pkqtest001", "valid_time": 1999999999}
+```
+
+一旦被接受，客户端会进 `TK_SceneServerList` 并**新建 SocketClient 去连 :12380 的二进制协议**
+——那就是我们还没抓到的最后一块。
+
+登录成功后的后续接口（同一函数里硬编码）：
+
+```
+check_unify_account?accid=<accid>&valid_time=<%ld>&ticket=<ticket>     （在 sendISBindCheck 里）
+privacy_policy?accid=<accid>&opt_type=1                                （sendPrivacyPolicyGet）
+```
+
+### 3.0.1 frida 伪造登录的可靠性问题
+
+伪造能稳定发出请求，但**回包回调的派发对时机敏感**：观测窗口只有 8~12 秒时经常
+`handler hits: 0`，把窗口放到 60~75 秒才偶尔能看到 `onHttpMsgRecv` 命中一次。
+另外 `Java.perform` 里那套 trigger 在加固环境下时好时坏（偶尔 `illegal instruction`
+或直接不触发）。稳定做法尚未找到——若继续这条线，建议改成「patch 一段代码让它自己调
+`TK_SDKManager::login`」，而不是依赖运行时注入。
+
+### 3.1 关键符号（libgame.so）
+
+```
+TK_LayerFirstLogin::onLoginWithPath(char const*, char const*)   0x1d040f0   "已登录"的 native 入口
+TK_LayerFirstLogin::cs_version()                                0x1d0678c
+TK_LayerFirstLogin::onVersionHttpMsgRecv(CCNode*, CCHttpResponse*) 0x1d0990c
+TK_LayerFirstLogin::cs_http_getServerList()                     0x1d02814
+TK_LayerFirstLogin::onAppHttpMsgRecv / onGuestHttpMsgRecv       HTTP 回调
+TK_LayerFirstLogin::onGusetLoginClicked / onClickInputAccountGuest   游客登录入口
+TK_LayerFirstLogin::compareVersion(std::string, std::string)    0x1d09628
+TK_SDKManager::goLogin()                                        0x1161e94
+TK_SDKManager::login(cocos2d::CCArray*)                         0x116161c   Java 回调进来 (path, uid)
+OCandCppHelper::getUniString()  -> const char*                  0x111f690   JNI 取值
+OCandCppHelper::getQDevid()     -> const char*                  0x111f820   JNI 取值
+```
+
+> 注意：把上面这些 `TK_LayerFirstLogin::*` 都挂上钩子后，实测**都没有被调用**，
+> 但版本请求确实发出去了 —— 说明这条请求不是 `cs_version()` 发的，
+> 下一个会话应当改用 `CCHttpClient::send` 做统一拦截，而不是逐个猜函数。
+
+## 3.5 服务端 → 客户端的帧头（真机确证，与请求方向不同）
+
+```
+客户端 → 服务端：[u16 BE 总长][u8 flag][u16 BE cmd][payload]   总长含自身 2 字节
+服务端 → 客户端：[u32 BE 总长][u8 kind][u16 BE cmd][payload]   总长含自身 4 字节
+```
+
+依据：recv 线程体 `0x112ac98` → 读帧函数 `0x112a744`（反编译原文见
+`../reverse/work/FRAME_FORMAT.md` §7）。要点：
+
+- 前 4 字节按 **u32 BE** 读成总长，再读 `总长-4` 字节（分 1024 分段）；
+- `body[0]` = kind（`0` 明文 / `1` zlib），`body[1..2]` = cmd；
+- `SerBuffer::Write` 会加 `[u16 len]` 前缀，所以 handler 里是
+  `SkipUINT16 → SkipUINT8 → ReadUINT16(cmd) → 字段…`；
+- 客户端打 `proto rev <cmd>` 就说明切帧成功（这行日志来自 recv 线程，不是 `testResponse`）。
+
+两个真机结论：
+
+| 项 | 结论 |
+|---|---|
+| `cs_version` 回包 | `u8 result(=1)` + `u16 等级上限` |
+| `cs_account_heart` 回包 | **`u32 服务器时间`**（为 0 会刷 `server time < 0` 并丢心跳计数）|
+
+> ⚠️ `tools/byte_proxy.py` 的 `create_connection(timeout=5)` **超时会跟着 socket 走**：
+> 空闲超过 5 秒就 `timed out` 并关读半边，客户端收到 EOF，看起来像"服务器踢人"。
+> 心跳间隔 10 秒 ⇒ 旧代理版本会让每个会话必定在第二次心跳前断掉。
+> 现已改为接完后 `settimeout(None)`，并在断开时打印 `C->S eof` / `S->C eof` 以区分方向。
+
+---
+
+## 4. 卡点：渠道登录
+
+### 4.1 渠道由表决定
+
+`assets/xml/platform_config.xb`（`nibble_swap ^ 0xA1` / 解码 `nibble_swap ^ 0x1A`）是
+「包名 → 账号类型」映射表：
+
+```
+82  ACCOUNT_TYPE_QUICK   100  net.crimoon.pm.quickgame   1 1 1
+1   ACCOUNT_TYPE_NORMAL    1  (空)                        0 1 0     ← 官方自有账号
+```
+
+`tools/patch_platform_config.py` 把包名从 QUICK 行搬到 NORMAL 行（一增一减，字节数不变），
+再用 `patch_apk_asset.py` 写回 APK。**实测**：改完仍然是 `Begin Sdk Login` → QuickSDK，
+说明账号类型不是唯一开关（Java 侧 `getChannelID()` 另有判断）。
+
+### 4.2 native 侧的登录回调
+
+```
+TK_SDKManager::goLogin()            JNI 调用 Java，弹渠道登录
+TK_SDKManager::login(CCArray*)      Java 回调进来：(path, uid)
+  └─ TK_LayerFirstLogin::onLoginWithPath(path, uid)     ← 真正的"已登录"入口
+       └─ OCandCppHelper::getUniString()
+            └─ CCUserDefault::getStringForKey()
+                 └─ getStringForKeyJNI() → JNI FindClass("org/cocos2dx/lib/Cocos2dxHelper")
+```
+
+用 frida 手工构造 `CCArray([path, uid])` 调 `TK_SDKManager::login`，
+参数**正确送达**（hook 到 `onLoginWithPath(path='', uid='pkqtest001')`），
+但接下来必然 abort：
+
+```
+JNI DETECTED ERROR IN APPLICATION: java_class == null
+  in call to GetStaticMethodID
+TK_LayerFirstLogin::onLoginWithPath+168
+```
+
+### 4.3 为什么 `FindClass` 一定失败
+
+ART 的 `JNIEnv->FindClass` 用**当前 Java 方法**的 ClassLoader；从 frida 线程 / 普通 native
+调用进来只有 boot loader，找不到 app 类。
+
+试过且**无效**的绕法：
+
+| 尝试 | 结果 |
+|---|---|
+| `Java.perform(...)` 里调 | 仍然 `ClassNotFoundException` |
+| `Java.scheduleOnMainThread(...)` | 同上 |
+| hook `android.os.Handler.dispatchMessage` 在其实现里调 | 同上（framework 类 → boot loader） |
+| hook `com.crimoon.common.CommonSdkManager.getSrcType`（app 类帧）里调 | 仍然 `java_class == null` |
+| 调 Java `CommonSdkManager.login(uid, token)` | 不报错，但没走到 native 回调 |
+| 调 Java native `SDKManager.toGetLoginRepost(uid)` | 不报错，但没走到 native 回调 |
+| 强制 `NSGameHelper::getSrcType()` 返回 0 | 仍走 `Begin Sdk Login` |
+| 补丁 `getStringForKeyJNI` 直接返回空串 | 启动即 SIGSEGV（`JavaCppHelper::getMem`，调用方只清零 8/24 字节）|
+| **frida `Interceptor.replace` 换掉 `getUniString`/`getQDevid`** | ✅ **成功**，登录回调跑通并发出了真实请求 |
+
+加固包把真实类放在自定义 `DexClassLoader` 里，`Cocos2dxHelper` 与业务类不同源，
+所以即使拿到 app 类的帧也解析不到目标类。
+
+---
+
+## 5. 工具
+
+| 工具 | 用途 |
+|---|---|
+| `tools/capture_probe.py` | 多端口裸 TCP 抓包（hexdump + TLS SNI），看客户端到底发什么 |
+| `tools/mock_http.py` | 文件驱动的 HTTP 桩：`--root data/client_http`，把 fixture 放进去即应答 |
+| `tools/patch_client.py` | 等长改写 `libgame.so` 的后端 URL |
+| `tools/patch_apk_asset.py` | 原地改写 APK 内 STORED 资产（含 CRC 修复），无需重签 |
+| `tools/patch_platform_config.py` | 改渠道表（包名 → 账号类型） |
+| `tools/patch_so.py` | 小而精确的 arm64 代码补丁（符号 + 偏移 + 字节） |
+| `tools/frida_forge_login.py` | 在进程内伪造渠道登录回调（走到 `onLoginWithPath`） |
+
+frida：
+
+```bash
+python3 -m venv /tmp/pkq-venv && /tmp/pkq-venv/bin/pip install "frida==16.7.19" "frida-tools==13.7.0"
+# server: https://github.com/frida/frida/releases/download/16.7.19/frida-server-16.7.19-android-arm64.xz
+adb push frida-server /data/local/tmp/ && adb shell chmod 755 /data/local/tmp/frida-server
+nohup adb shell /data/local/tmp/frida-server > /tmp/pkq_fs.log 2>&1 &
+```
+
+> frida 必须用 **16.x**：17.x 把 Java bridge 从 agent 运行时里挪走了（`typeof Java === "undefined"`）。
+> 另外 `frida.get_device(...).attach(名字)` 查不到本进程（加固壳改了进程名），要用 `adb shell pidof` 取 PID 后按 PID attach。
+
+---
+
+## 6. 复现一轮
+
+```bash
+export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
+
+# 1) 服务端（12381）+ 逐字节代理（12380），客户端连 12380
+cd ~/pi-cwd/20261023/pkq/server
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j
+nohup ./build/pkq-server --port 12381 --http-ports 80,11010 --advertise-ip 127.0.0.1 \
+      --db data/pkq.db > /tmp/pkq_srv.log 2>&1 &
+nohup python3 tools/byte_proxy.py --listen 12380 --target 12381 \
+      > /tmp/pkq_proxy.log 2>&1 &
+
+# 2) 打补丁并装进设备（只需做一次；重装 APK 后要重做）
+python3 tools/patch_client.py --host 127.0.0.1 --out build/libgame_patched.so
+python3 tools/patch_so.py --host 127.0.0.1 --port 12380 --out build/libgame_local.so --push
+
+# 3) 启动 → 进游戏 → forge → 选服 → 建号 → 选初始精灵
+adb shell am force-stop net.crimoon.pm.quickgame
+adb shell am start -n net.crimoon.pm.quickgame/com.crimoon.common.SplashActivity
+sleep 40; adb shell input tap 562 1917        # 标题界面「进入游戏」
+sleep 4
+/tmp/pkq-venv/bin/python tools/frida_forge_once.py --refire 0 --settle 4
+sleep 2; adb shell input tap 539 1917         # 选服界面「进入游戏」
+sleep 10; adb shell input tap 537 2070        # 「创建角色」→ cs_rolename_check
+sleep 5; adb shell input tap 486 971          # 左上初始精灵 → 详情页
+sleep 3; adb shell input tap 538 2106         # 「确定」→ cs_role_select_ger
+
+# 4) 对拍
+tail -40 /tmp/pkq_srv.log
+tail -40 /tmp/pkq_proxy.log       # 逐字节，含 EOF 方向
+adb logcat -d | grep cocos2d-x    # proto sent / proto rev
+```
+
+---
+
+## 7. 走下去的选项
+
+| 方向 | 说明 | 难度 |
+|---|---|---|
+| A. 继续破登录 | 需要让 native 登录闭包在"有 app ClassLoader 的 Java 帧"里执行。可行路径：找到**真正**触发 `TK_SDKManager::login` 的 Java 入口（把 Java 层 dump 出来看 `SDKManager` 如何拼 CCArray），从那条路伪造 | 中高，需解包 DEX 或用 frida 细读 Java 层 |
+| B. 绕过登录 | 补丁 `TK_LayerFirstLogin::onLoginWithPath` 的调用点，直接跳到"发 `server_list` 请求"的那段；等于自己重写这一小段原生逻辑 | 高 |
+| C. 放弃真机联调 | 用已抓到的真实请求形态继续完善服务端 + 自研 Web 客户端验证玩法 | 低 |
+| D. 找官方渠道包 | 官方/其它渠道包走天象自有账号（`ACCOUNT_TYPE_NORMAL`），不经 QuickSDK，本机可直接对接 | 需要资源（现有两个残包是下载失败的 HTML） |
+
+> 现有两个 `qubapikaqiu_*.apk` 只有 199KB / 393KB，是下载失败的 HTML，不是 APK。

@@ -1,0 +1,776 @@
+#include "pkq/world.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+#include <random>
+#include <string>
+
+#include "pkq/battle.hpp"
+#include "pkq/generated_handlers.hpp"
+
+namespace pkq {
+namespace {
+
+std::string MakeToken(uint64_t seed) {
+  std::mt19937_64 rng(seed);
+  static constexpr char kAlphabet[] = "0123456789abcdef";
+  std::string token;
+  token.reserve(32);
+  for (int i = 0; i < 32; ++i) token.push_back(kAlphabet[rng() % 16]);
+  return token;
+}
+
+}  // namespace
+
+World::World(const Catalog* catalog, Repository* repository)
+    : catalog_(catalog), repository_(repository) {
+  RegisterGeneratedCommands(&generated_);
+  std::printf("[world] %zu generated command stubs registered\n", generated_.size());
+}
+
+World::~World() { Stop(); }
+
+void World::Start() {
+  running_.store(true);
+  tick_thread_ = std::thread(&World::TickLoop, this);
+}
+
+void World::Stop() {
+  if (!running_.exchange(false)) return;
+  cv_.notify_all();
+  if (tick_thread_.joinable()) tick_thread_.join();
+  // Flush any logged-in role one last time.
+  std::lock_guard<std::mutex> guard(mutex_);
+  for (auto& [id, role] : roles_) {
+    (void)id;
+    repository_->SaveRole(*role);
+  }
+}
+
+void World::OpenSession(uint64_t session_id, std::string peer) {
+  std::lock_guard<std::mutex> guard(mutex_);
+  SessionState session;
+  session.id = session_id;
+  session.peer = std::move(peer);
+  sessions_[session_id] = std::move(session);
+}
+
+void World::CloseSession(uint64_t session_id) {
+  std::lock_guard<std::mutex> guard(mutex_);
+  const auto it = sessions_.find(session_id);
+  if (it == sessions_.end()) return;
+  if (it->second.role_id != 0) {
+    const auto role_it = roles_.find(it->second.role_id);
+    if (role_it != roles_.end()) repository_->SaveRole(*role_it->second);
+  }
+  sessions_.erase(it);
+}
+
+std::vector<uint8_t> World::Submit(uint64_t session_id, uint16_t cmd,
+                                   std::span<const uint8_t> payload, bool* ok, bool* reply) {
+  auto request = std::make_shared<Request>();
+  request->session_id = session_id;
+  request->cmd = cmd;
+  request->payload.assign(payload.begin(), payload.end());
+  request->reply = ShouldAnswer(cmd);
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    inbox_.push_back(request);
+  }
+  cv_.notify_one();
+
+  std::unique_lock<std::mutex> lock(mutex_);
+  cv_.wait(lock, [&request] { return request->done; });
+  if (ok != nullptr) *ok = request->ok;
+  if (reply != nullptr) *reply = request->reply;
+  return std::move(request->response);
+}
+
+bool World::ShouldAnswer(uint16_t cmd) {
+  // Until a command's real reply layout is implemented, silence is the safer
+  // answer: the shipped client builds its objects straight out of these replies
+  // and several handlers crash on a mostly-zero payload.
+  switch (cmd) {
+    default:
+      return true;
+  }
+}
+
+void World::TickLoop() {
+  using clock = std::chrono::steady_clock;
+  const auto period = std::chrono::milliseconds(50);  // 20 TPS
+  auto next = clock::now();
+
+  while (running_.load()) {
+    std::deque<std::shared_ptr<Request>> batch;
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      cv_.wait_until(lock, next, [this] { return !inbox_.empty() || !running_.load(); });
+      const size_t limit = std::min<size_t>(inbox_.size(), 128);
+      for (size_t i = 0; i < limit; ++i) {
+        batch.push_back(std::move(inbox_.front()));
+        inbox_.pop_front();
+      }
+    }
+
+    for (auto& request : batch) {
+      HandleRequest(request.get());
+      std::lock_guard<std::mutex> guard(mutex_);
+      request->done = true;
+      cv_.notify_all();
+    }
+
+    ++tick_;
+    if (tick_ % kTicksPerEnergy == 0) {
+      std::lock_guard<std::mutex> guard(mutex_);
+      for (auto& [id, role] : roles_) {
+        (void)id;
+        if (role->energy < kEnergyCap) ++role->energy;
+      }
+    }
+    if (tick_ % kTicksPerAutosave == 0) {
+      std::lock_guard<std::mutex> guard(mutex_);
+      for (auto& [id, role] : roles_) {
+        repository_->SaveRole(*role);
+        (void)id;
+      }
+    }
+
+    next += period;
+    const auto now = clock::now();
+    if (next < now) next = now;  // fall behind: resync instead of spinning
+  }
+}
+
+void World::HandleRequest(Request* request) {
+  std::lock_guard<std::mutex> guard(mutex_);
+  SerBuffer in;
+  in.raw() = request->payload;
+  SerBuffer out;
+
+  const auto it = sessions_.find(request->session_id);
+  if (it == sessions_.end()) {
+    request->ok = false;
+    return;
+  }
+  HandleCommand(&it->second, request->cmd, &in, &out);
+  request->response = out.raw();
+  request->ok = true;
+}
+
+void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, SerBuffer* out) {
+  switch (cmd) {
+    case kCmdVersion: OnVersion(session, in, out); break;
+    case kCmdAccountHeart: OnAccountHeart(session, in, out); break;
+    case kCmdAccountLogin: OnLogin(session, in, out); break;
+    case kCmdRoleNameCheck: OnRoleNameCheck(session, in, out); break;
+    case kCmdAccountCreate: OnAccountCreate(session, in, out); break;
+    case kCmdRoleSelectGer: OnRoleSelectGer(session, in, out); break;
+    case kCmdHistGetList: OnHistGetList(session, in, out); break;
+    case kCmdRoleInfo: OnRoleInfo(session, in, out); break;
+    case kCmdGerInfo: OnGerInfo(session, in, out); break;
+    case kCmdGerDetail: OnGerDetail(session, in, out); break;
+    case kCmdBattleProgress: OnBattleProgress(session, in, out); break;
+    case kCmdBattleInfo: OnBattleInfo(session, in, out); break;
+    case kCmdBattleChallenge: OnBattleChallenge(session, in, out); break;
+    case kCmdBattleResetDungeon: OnBattleResetDungeon(session, in, out); break;
+    case kCmdItemBag: OnItemBag(session, in, out); break;
+    case kCmdItemUse: OnItemUse(session, in, out); break;
+    case kHeartbeat: OnHeartbeat(session, in, out); break;
+    case kCmdBattleReplay: OnBattleReplay(session, in, out); break;
+    default: {
+      // Fall through to the generated stubs: they decode the request using the
+      // parameter types recovered from the client and answer with zeroed fields.
+      const CommandInfo* info = generated_.Find(cmd);
+      if (info == nullptr) {
+        std::printf("[world] unknown cmd 0x%04x\n", cmd);
+        out->WriteU8(1);  // 1 = unknown command
+        break;
+      }
+      SerBuffer tmp;
+      info->handler(session, in, &tmp);
+      // Emit the zeroed fields only. An earlier version prefixed the payload with
+      // `u8 0` + the command name; handlers that read a count then loop (e.g.
+      // TK_ChatDataManager::sc_talk_recent_list) interpreted the name's length as
+      // that count and dereferenced a null CCArray. Bare zeros keep every
+      // precondition at its "nothing to do" value.
+      //
+      // Note: WriteBytes() would prepend a u16 length - that shifts every field by
+      // two bytes and is just as fatal, so append the stub bytes one by one.
+      for (uint8_t byte : tmp.raw()) out->WriteU8(byte);
+      break;
+    }
+  }
+}
+
+Role* World::RoleOf(SessionState* session) {
+  if (session == nullptr || session->role_id == 0) return nullptr;
+  const auto it = roles_.find(session->role_id);
+  return it == roles_.end() ? nullptr : it->second.get();
+}
+
+void World::WriteRoleSummary(const Role& role, SerBuffer* out) {
+  out->WriteU64(static_cast<uint64_t>(role.id));
+  out->WriteString(role.name);
+  out->WriteU16(role.level);
+  out->WriteU32(role.exp);
+  out->WriteU64(static_cast<uint64_t>(role.gold));
+  out->WriteU64(static_cast<uint64_t>(role.diamond));
+  out->WriteU16(role.energy);
+  out->WriteU32(role.highest_stage);
+  out->WriteU16(static_cast<uint16_t>(role.gers.size()));
+}
+
+
+void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
+  // Field order and types are reversed from TK_RoleData::sc_role_info (62 fields).
+  // Fields the MVP does not model are written as zero.
+  out->WriteU32(static_cast<uint32_t>(role.id));        //  1 setUID
+  out->WriteString(role.name);                          //  2 setName
+  out->WriteU8(0);                                      //  3 setSex
+  out->WriteString("");                                 //  4 setDescription
+  out->WriteU32(0);                                     //  5 (unnamed)
+  out->WriteU16(role.level);                            //  6 setLevel
+  out->WriteU64(static_cast<uint64_t>(role.gold));      //  7 setCoin
+  out->WriteU64(static_cast<uint64_t>(role.diamond));   //  8 setGold
+  out->WriteU32(0);                                     //  9 setGoldUsed
+  out->WriteU8(0);                                      // 10 setGoldPay
+  out->WriteU16(0);                                     // 11 setEnergyBuyTimes
+  out->WriteU32(0);                                     // 12 setDiscoveryTimes
+  out->WriteU32(0);                                     // 13 setPVPTimes
+  out->WriteU16(0);                                     // 14 setRandomPVPTime
+  out->WriteU8(0);                                      // 15 setTitle
+  out->WriteU8(0);                                      // 16 (unnamed)
+  out->WriteU8(0);                                      // 17 (unnamed)
+  out->WriteU8(0);                                      // 18 setDiscoveryBuyTimes
+  out->WriteU16(0);                                     // 19 setPlunderBuyTimes
+  out->WriteU16(0);                                     // 20 setWeiboCount
+  out->WriteU32(0);                                     // 21 setClan
+  out->WriteU16(static_cast<uint16_t>(role.exp));       // 22 setEXP (u16!)
+  out->WriteU64(0);                                     // 23 setReputation
+  out->WriteU32(0);                                     // 24 setGoldBoune
+  out->WriteU32(0);                                     // 25 setVipLevel
+  out->WriteU32(role.energy);                           // 26 setEnergy (u32)
+  out->WriteU16(0);                                     // 27 setNextEnergyTime
+  out->WriteU16(0);                                     // 28 setNextDscvTime
+  out->WriteU16(0);                                     // 29 setPlunderTimes
+  out->WriteU8(0);                                      // 30 setSinglePVPTime
+  out->WriteU8(0);                                      // 31 setEnCounterFreeNum
+  out->WriteU8(0);                                      // 32 (unnamed)
+  out->WriteU8(0);                                      // 33 (unnamed)
+  out->WriteU16(0);                                     // 34 setPvpBuyTimes
+  out->WriteU16(0);                                     // 35 setCoinBuyTimes
+  out->WriteU8(0);                                      // 36 setNextPvpcvTime
+  out->WriteU32(0);                                     // 37 setNextPlundercvTime
+  out->WriteU16(0);                                     // 38 setChallengeGodTimes
+  out->WriteU16(0);                                     // 39 setChallengePayTimes
+  out->WriteU32(0);                                     // 40 setHead
+  out->WriteU32(0);                                     // 41 setPayInfoId
+  out->WriteU8(0);                                      // 42 setPveHasFailed
+  out->WriteU8(0);                                      // 43 setUnionCoin
+  out->WriteU16(0);                                     // 44 setTalentstudyBuyTimes
+  out->WriteU32(0);                                     // 45 setResolveCoin
+  out->WriteU32(0);                                     // 46 setHonor
+  out->WriteU32(0);                                     // 47 setPvpPoint
+  out->WriteU16(0);                                     // 48 setTeamPkTimes
+  out->WriteU16(0);                                     // 49 setTeamPkBuyTimes
+  out->WriteU32(0);                                     // 50 setNextTeamPkTime
+  out->WriteU32(0);                                     // 51 setHomelandPoint
+  out->WriteU16(role.gers.empty() ? 0
+                                  : static_cast<uint16_t>(role.gers.front().type_id));  // 52 setFirstGerID
+  out->WriteU32(0);                                     // 53 setTicket
+  out->WriteU32(0);                                     // 54 setFlyStone
+  out->WriteU32(0);                                     // 55 setRoleRank
+  out->WriteU32(0);                                     // 56 (unnamed)
+  out->WriteU8(0);                                      // 57 (unnamed)
+  out->WriteU32(0);                                     // 58 setPracticelandScore
+  out->WriteU32(0);                                     // 59 setTowerCoin
+  out->WriteU32(0);                                     // 60 setPetCoin
+  out->WriteU32(0);                                     // 61 setLeagueCoin
+  out->WriteU32(role.highest_stage);                    // 62 (MVP: stage progress)
+}
+
+
+void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
+  (void)role;
+  const GerProto* proto = catalog_->FindGer(ger.type_id);
+  const uint32_t attack = proto == nullptr ? 0 : ScaleStat(proto->attack, ger.level);
+  const uint32_t hp = proto == nullptr ? 0 : ScaleStat(proto->hp, ger.level);
+  // Wire order reversed from GerData::copyData; field offsets come from the
+  // getter/setter table in PROTOCOL_REAL.md (0x138 gerID, 0x140 typeID,
+  // 0x142 quality, 0x130 level, 0x148 attack, 0x150 hpMax, 0x158 fightPower,
+  // 0x168 exp, ...). Unresolved slots are zero-filled to keep the record length.
+  out->WriteU64(static_cast<uint64_t>(ger.id));       //  1 0x138 gerID
+  out->WriteU16(static_cast<uint16_t>(ger.type_id));  //  2 0x140 gerTypeID
+  out->WriteU16(ger.star);                            //  3 0x142 gerQuallity
+  out->WriteU16(ger.level);                           //  4 0x130 gerLevel
+  out->WriteU64(attack);                              //  5 0x148 gerAttack
+  out->WriteU64(hp);                                  //  6 0x150 gerHpMax
+  out->WriteU32(0); out->WriteU32(0);                 //  7 0x158 fightPower (u128)
+  out->WriteU32(0); out->WriteU32(0);
+  out->WriteU64(ger.exp);                             //  8 0x168 gerExp
+  out->WriteU16(0);                                   //  9 (breakLevel / templateStar)
+  out->WriteU16(0);                                   // 10
+  out->WriteU64(0);                                   // 11 0x188 gerAttackOld
+  out->WriteU64(0);                                   // 12 0x198 gerProMeanOld
+  out->WriteU32(0); out->WriteU32(0);                 // 13 (u128)
+  out->WriteU32(0); out->WriteU32(0);
+  out->WriteU64(0);                                   // 14 0x1b0 intelligenceExp
+  out->WriteU64(0);                                   // 15 0x1b8 enormousExp
+  out->WriteU16(0);                                   // 16
+  out->WriteU8(0);                                    // 17
+  out->WriteU32(0);                                   // 18 0x180 speed
+  out->WriteU8(0);                                    // 19
+  out->WriteU16(0);                                   // 20
+  out->WriteU32(0);                                   // 21 0x1a4 skinID
+  out->WriteU16(0);                                   // 22
+  out->WriteU8(0);                                    // 23
+  out->WriteU32(0);                                   // 24
+  out->WriteU32(0);                                   // 25
+  out->WriteU32(0);                                   // 26
+  out->WriteU32(0);                                   // 27
+  out->WriteU8(0);                                    // 28
+  out->WriteU8(0);                                    // 29
+  out->WriteU64(0);                                   // 30
+  out->WriteU16(0);                                   // 31
+}
+
+void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out) {
+  // sc_item_new reads the UID separately, then ReadFromItemSteam(param_2 = true)
+  // skips the duplicate UID field, so the record here starts at itemID.
+  (void)uid;
+  out->WriteU16(static_cast<uint16_t>(stack.item_id));  //  2 setItemID
+  out->WriteU16(0);                                     //  3 setItemLevel
+  out->WriteU8(0);                                      //  4 setItemRank
+  out->WriteU32(stack.count);                           //  5 setItemNumber
+  out->WriteU32(0);                                     //  6 setItemRankOverTim
+  out->WriteU32(0);                                     //  7
+  out->WriteU8(0); out->WriteU8(0); out->WriteU8(0);    //  8-10
+  out->WriteU16(0);                                     // 11 setItemUpStar
+  out->WriteU16(0); out->WriteU16(0); out->WriteU16(0); // 12-14
+  out->WriteU64(0);                                     // 15
+  out->WriteU16(0); out->WriteU16(0);                   // 16-17
+  out->WriteU64(0);                                     // 18
+}
+
+void World::OnVersion(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // Layout read by TK_LayerFirstLogin::onServerMsgRecv for proto 12302:
+  //   SkipUINT16, SkipUINT8, ReadUINT16(value), ReadUINT8(result)
+  // A zero `result` takes the error branch, so the client never sends
+  // cs_account_login - that was the reason the login command never appeared.
+  // The handler skips the frame header, reads the command id back out of the
+  // buffer, then reads the first payload byte as the result: zero means failure
+  // and the client never proceeds to cs_account_login.
+  // The client closes the connection right after this reply, which suggests a
+  // length mismatch rather than a bad field. PKQ_VERSION_LEN_SWEEP cycles the
+  // payload size across reconnects so one run covers several guesses.
+  int extra = 0;
+  if (const char* sweep = std::getenv("PKQ_VERSION_LEN_SWEEP"); sweep != nullptr) {
+    static std::atomic<int> attempt{0};
+    static constexpr int kSizes[] = {3, 9, 17, 33, 65};
+    extra = kSizes[attempt.fetch_add(1) % (sizeof(kSizes) / sizeof(kSizes[0]))] - 3;
+    std::printf("[world] cs_version reply size sweep -> %d bytes\n", 3 + extra);
+  }
+  out->WriteU8(1);           // result: 1 = ok (client then calls cs_account_login)
+  out->WriteU16(kMaxLevel);  // level cap
+  for (int i = 0; i < extra; ++i) out->WriteU8(0);
+}
+
+void World::OnAccountHeart(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // SocketHeartBit::onServerMsgRecv reads one UINT32 (server time) and logs
+  // "server time < 0" when it is zero, so an empty payload keeps the missed-heart
+  // counter climbing until the client drops to TK_SceneReconnect.
+  out->WriteU32(static_cast<uint32_t>(std::time(nullptr)));
+}
+
+void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  std::string account_name;
+  if (!in->ReadString(&account_name) || account_name.empty()) {
+    account_name = "guest_" + std::to_string(session->id);
+  }
+
+  auto account = repository_->FindAccount(account_name);
+  if (!account.has_value()) {
+    const std::string token = MakeToken(session->id * 7919 + tick_);
+    account = repository_->CreateAccount(account_name, token);
+    if (!account.has_value()) {
+      out->WriteU16(2);  // 2 = account creation failed
+      return;
+    }
+  }
+
+  auto role = repository_->LoadRoleByAccount(account->id);
+  if (!role.has_value()) {
+    Role created;
+    created.account_id = account->id;
+    created.name = account_name;
+    created.energy = kEnergyCap;
+    if (const GerProto* proto = catalog_->FindGer(kStarterTypeId)) {
+      Ger starter;
+      starter.type_id = proto->type_id;
+      starter.star = proto->star;
+      created.gers.push_back(starter);
+    }
+    created.AddItem(kExpPotionItemId, 5);
+    if (!repository_->CreateRole(&created)) {
+      out->WriteU16(3);  // 3 = role creation failed
+      return;
+    }
+    role = std::move(created);
+  }
+
+  session->account_id = account->id;
+  session->role_id = role->id;
+  roles_[role->id] = std::make_shared<Role>(*role);
+
+  // Real layout (TK_LayerFirstLogin::sc_account_login): u16 code, then u8 flags.
+  out->WriteU16(1);  // 1 = ok
+  out->WriteU8(0);   // flag1: isCreateRole
+  out->WriteU8(0);   // flag2
+  out->WriteU8(0);   // flag3
+  out->WriteString(account->token);
+  WriteRoleSummary(*roles_[role->id], out);
+  std::printf("[world] login account=%s role=%lld\n", account_name.c_str(),
+              static_cast<long long>(role->id));
+}
+
+void World::OnRoleNameCheck(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // TK_SceneRoleCreate::sc_rolename_check reads one UINT8: 1 = name accepted,
+  // and on 1 the client immediately fires cs_account_create().
+  std::string name;
+  const bool read = in->ReadString(&name);
+  if (read && !name.empty()) session->pending_role_name = name;
+  std::printf("[world] rolename_check name=%s -> 1\n", name.c_str());
+  out->WriteU8(1);
+}
+
+void World::OnAccountCreate(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // The name was chosen in cs_rolename_check; this request carries no fields.
+  // sc_account_create reads one UINT8 and, on 1, asks for the starter spirit.
+  Role* role = RoleOf(session);
+  if (role != nullptr && !session->pending_role_name.empty() &&
+      role->name != session->pending_role_name) {
+    role->name = session->pending_role_name;
+    repository_->SaveRole(*role);
+  }
+  std::printf("[world] account_create role=%lld name=%s -> 1\n",
+              static_cast<long long>(session->role_id),
+              role == nullptr ? "?" : role->name.c_str());
+  out->WriteU8(1);
+}
+
+void World::OnRoleSelectGer(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_role_select_ger carries the chosen starter's type id (u16).
+  // sc_role_select_ger reads one UINT8; on 1 the client asks for
+  // cs_role_info + cs_ger_info + cs_ger_pos_list and leaves the create scene.
+  uint16_t type_id = 0;
+  if (!in->ReadU16(&type_id)) type_id = static_cast<uint16_t>(kStarterTypeId);
+  Role* role = RoleOf(session);
+  if (role != nullptr && role->gers.empty()) {
+    if (const GerProto* proto = catalog_->FindGer(type_id)) {
+      Ger starter;
+      starter.type_id = proto->type_id;
+      starter.star = proto->star;
+      role->gers.push_back(starter);
+      repository_->SaveRole(*role);
+    }
+  }
+  std::printf("[world] role_select_ger role=%lld type=%u -> 1\n",
+              static_cast<long long>(session->role_id), static_cast<unsigned>(type_id));
+  out->WriteU8(1);
+}
+
+void World::OnHistGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  // TK_MailData::sc_hist_get_list (0x1d813b8):
+  //   u8  type (1..5; anything else trips cc_assert_script_compatible)
+  //   u8  clear_first (non-zero -> TK_MailsOperator::removeAll)
+  //   u16 count -> TK_MailsOperator::insertHist reads its own u16 count
+  //   u16 unread count
+  // The request carries the mail type, so echo it; an empty list is safe because
+  // insertHist returns immediately when its count is zero.
+  uint8_t type = 4;
+  (void)in->ReadU8(&type);
+  if (type < 1 || type > 5) type = 4;
+  out->WriteU8(type);  // mail type
+  out->WriteU8(0);     // do not clear the existing list
+  out->WriteU16(0);    // zero mails
+  out->WriteU16(0);    // zero unread
+}
+
+void World::OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
+  // Full 62-field snapshot; the client parses this in one pass.
+  out->WriteU8(0);
+  WriteRoleSnapshot(*role, out);
+}
+
+void World::OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
+  // Real prefix (TK_GerManager::sc_ger_info): u16 a, u16 b, u16 count, then per
+  // spirit u64 uid followed by GerData::copyData's 31 fields (MVP writes 5).
+  out->WriteU8(0);
+  out->WriteU16(0);   // a
+  out->WriteU16(0);   // b (b <= a required by the client)
+  out->WriteU16(static_cast<uint16_t>(role->gers.size()));
+  for (const Ger& ger : role->gers) {
+    WriteGerSnapshot(*role, ger, out);
+  }
+}
+
+void World::OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_id = 0;
+  if (role == nullptr || !in->ReadU64(&ger_id)) {
+    out->WriteU8(1);
+    return;
+  }
+  // Client refers to spirits by slot index (0-based) in the MVP.
+  if (ger_id >= role->gers.size()) {
+    out->WriteU8(2);
+    return;
+  }
+  const Ger& ger = role->gers[static_cast<size_t>(ger_id)];
+  const GerProto* proto = catalog_->FindGer(ger.type_id);
+  // Real prefix (TK_GerManager::sc_ger_detail): u64 uid, u16, then copyData.
+  out->WriteU8(0);
+  out->WriteU64(static_cast<uint64_t>(ger.id));
+  out->WriteU16(0);
+  WriteGerSnapshot(*role, ger, out);
+  out->WriteU32(ExpToNext(ger.level));  // MVP extension: exp needed for next level
+}
+
+void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
+  // Real layout (PM_AbsolvedInterface::sc_battle_progress): u16,u16,u16,u16,
+  // u16 x3, u8, u8. The MVP maps the first four to progress counters.
+  out->WriteU8(0);
+  out->WriteU16(static_cast<uint16_t>(role->highest_stage));
+  out->WriteU16(static_cast<uint16_t>(catalog_->stages().size()));
+  out->WriteU16(0);
+  out->WriteU16(0);
+  out->WriteU16(0);
+  out->WriteU16(0);
+  out->WriteU16(0);
+  out->WriteU8(0);
+  out->WriteU8(0);
+  out->WriteU32(role->highest_stage);  // MVP extension
+  out->WriteU16(static_cast<uint16_t>(catalog_->stages().size()));
+}
+
+void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  uint32_t stage_id = 0;
+  if (!in->ReadU32(&stage_id)) {
+    out->WriteU8(1);
+    return;
+  }
+  const StageProto* stage = catalog_->FindStage(stage_id);
+  if (stage == nullptr) {
+    out->WriteU8(2);
+    return;
+  }
+  const BattleActor enemy = MakeEnemy(*catalog_, *stage);
+  // Real prefix (PM_ChapterInterface::sc_battle_info): u8, u16, then nested.
+  out->WriteU8(0);
+  out->WriteU16(static_cast<uint16_t>(stage->id));
+  out->WriteU32(stage->id);
+  out->WriteString(stage->name);
+  out->WriteU32(stage->need_level);
+  out->WriteU32(stage->reward_exp);
+  out->WriteU32(stage->reward_gold);
+  out->WriteString(enemy.name);
+  out->WriteU16(enemy.level);
+  out->WriteU32(enemy.max_hp);
+  out->WriteU32(enemy.attack);
+}
+
+void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint32_t stage_id = 0;
+  if (role == nullptr || !in->ReadU32(&stage_id)) {
+    out->WriteU8(1);
+    return;
+  }
+  const StageProto* stage = catalog_->FindStage(stage_id);
+  if (stage == nullptr) {
+    out->WriteU8(2);
+    return;
+  }
+  if (role->energy < kEnergyPerBattle) {
+    out->WriteU8(3);  // 3 = not enough energy
+    return;
+  }
+  if (role->gers.empty()) {
+    out->WriteU8(4);  // 4 = no spirits
+    return;
+  }
+
+  const Ger& ger = role->gers.front();
+  const GerProto* proto = catalog_->FindGer(ger.type_id);
+  if (proto == nullptr) {
+    out->WriteU8(5);
+    return;
+  }
+  const BattleActor player = MakeActor(*proto, ger.level);
+  const BattleActor enemy = MakeEnemy(*catalog_, *stage);
+
+  role->energy = static_cast<uint16_t>(role->energy - kEnergyPerBattle);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
+  const BattleResult result = ResolveBattle(player, enemy, seed, stage->reward_exp, stage->reward_gold);
+
+  role->AddGerExp(ger.id, result.exp, &ExpToNext);
+  role->AddExp(result.exp, &ExpToNext);
+  role->gold += result.gold;
+  if (result.win && stage->number > role->highest_stage) role->highest_stage = stage->number;
+  repository_->InsertBattle(role->id, stage->id, seed, result.win);
+
+  // Real prefix (TK_NetStructFight::sc_battle_challenge): u8, u16, then nested.
+  out->WriteU8(0);
+  out->WriteU16(static_cast<uint16_t>(stage->id));
+  out->WriteU32(stage->id);
+  out->WriteU64(seed);
+  out->WriteU8(result.win ? 1 : 0);
+  out->WriteU32(result.exp);
+  out->WriteU32(result.gold);
+  out->WriteU16(static_cast<uint16_t>(result.log.size()));
+  for (const BattleLogEntry& entry : result.log) {
+    out->WriteU8(entry.round);
+    out->WriteU8(entry.actor);
+    out->WriteU32(entry.damage);
+    out->WriteU32(entry.hp_left);
+  }
+  std::printf("[world] battle role=%lld stage=%u seed=%llu win=%d exp=%u gold=%u rounds=%zu\n",
+              static_cast<long long>(role->id), stage->id,
+              static_cast<unsigned long long>(seed), result.win ? 1 : 0,
+              result.exp, result.gold, result.log.size());
+}
+
+void World::OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
+  role->highest_stage = 0;
+  out->WriteU8(0);
+  out->WriteU16(0);
+}
+
+void World::OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
+  // Real layout (ItemManager::sc_item_bag -> sc_item_new): u16 a, u16 b,
+  // then u16 count and per item u64 uid + ReadFromItemSteam(17 fields).
+  out->WriteU8(0);
+  out->WriteU16(static_cast<uint16_t>(role->items.size()));  // a
+  out->WriteU16(1);                                          // b == 1: full refresh
+  out->WriteU16(static_cast<uint16_t>(role->items.size()));  // count
+  for (const ItemStack& stack : role->items) {
+    out->WriteU64(static_cast<uint64_t>(stack.item_id));     // item UID (MVP: id as uid)
+    WriteItemRecord(static_cast<uint64_t>(stack.item_id), stack, out);
+  }
+}
+
+void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint32_t item_id = 0;
+  uint32_t count = 0;
+  uint64_t ger_slot = 0;
+  if (role == nullptr || !in->ReadU32(&item_id) || !in->ReadU32(&count) || !in->ReadU64(&ger_slot)) {
+    out->WriteU8(1);
+    return;
+  }
+  if (!role->ConsumeItem(item_id, count)) {
+    out->WriteU8(2);  // 2 = not enough items
+    return;
+  }
+  uint32_t gained = 0;
+  if (item_id == kExpPotionItemId) {
+    if (ger_slot >= role->gers.size()) {
+      role->AddItem(item_id, count);
+      out->WriteU8(3);
+      return;
+    }
+    Ger& ger = role->gers[static_cast<size_t>(ger_slot)];
+    const uint32_t amount = kExpPotionValue * count;
+    role->AddGerExp(ger.id, amount, &ExpToNext);
+    gained = amount;
+  }
+  // Real layout (ItemManager::sc_item_use): u8, u64, u32.
+  out->WriteU8(0);
+  out->WriteU64(static_cast<uint64_t>(ger_slot));
+  out->WriteU32(gained);
+}
+
+void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // Test-only: rerun a stage with an explicit seed and return the log without
+  // touching role state. Used to prove the battle engine is deterministic.
+  Role* role = RoleOf(session);
+  uint32_t stage_id = 0;
+  uint64_t seed = 0;
+  if (role == nullptr || !in->ReadU32(&stage_id) || !in->ReadU64(&seed)) {
+    out->WriteU8(1);
+    return;
+  }
+  const StageProto* stage = catalog_->FindStage(stage_id);
+  if (stage == nullptr || role->gers.empty()) {
+    out->WriteU8(2);
+    return;
+  }
+  const Ger& ger = role->gers.front();
+  const GerProto* proto = catalog_->FindGer(ger.type_id);
+  if (proto == nullptr) {
+    out->WriteU8(3);
+    return;
+  }
+  const BattleResult result = ResolveBattle(MakeActor(*proto, ger.level),
+                                            MakeEnemy(*catalog_, *stage), seed,
+                                            stage->reward_exp, stage->reward_gold);
+  out->WriteU8(0);
+  out->WriteU64(seed);
+  out->WriteU8(result.win ? 1 : 0);
+  out->WriteU16(static_cast<uint16_t>(result.log.size()));
+  for (const BattleLogEntry& entry : result.log) {
+    out->WriteU8(entry.round);
+    out->WriteU8(entry.actor);
+    out->WriteU32(entry.damage);
+    out->WriteU32(entry.hp_left);
+  }
+}
+
+void World::OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  out->WriteU8(0);
+  out->WriteU64(tick_);
+}
+
+}  // namespace pkq

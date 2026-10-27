@@ -1,0 +1,74 @@
+#include "pkq/domain.hpp"
+
+#include <algorithm>
+
+#include "pkq/catalog.hpp"
+
+namespace pkq {
+
+Ger* Role::FindGer(int64_t ger_id) {
+  const auto it = std::find_if(gers.begin(), gers.end(),
+                               [ger_id](const Ger& ger) { return ger.id == ger_id; });
+  return it == gers.end() ? nullptr : &*it;
+}
+
+const Ger* Role::FindGer(int64_t ger_id) const {
+  const auto it = std::find_if(gers.begin(), gers.end(),
+                               [ger_id](const Ger& ger) { return ger.id == ger_id; });
+  return it == gers.end() ? nullptr : &*it;
+}
+
+ItemStack* Role::FindItem(uint32_t item_id) {
+  const auto it = std::find_if(items.begin(), items.end(),
+                               [item_id](const ItemStack& s) { return s.item_id == item_id; });
+  return it == items.end() ? nullptr : &*it;
+}
+
+const ItemStack* Role::FindItem(uint32_t item_id) const {
+  const auto it = std::find_if(items.begin(), items.end(),
+                               [item_id](const ItemStack& s) { return s.item_id == item_id; });
+  return it == items.end() ? nullptr : &*it;
+}
+
+bool Role::AddItem(uint32_t item_id, uint32_t count) {
+  if (count == 0) return false;
+  if (ItemStack* stack = FindItem(item_id)) {
+    stack->count += count;
+    return true;
+  }
+  items.push_back(ItemStack{item_id, count});
+  return true;
+}
+
+bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
+  ItemStack* stack = FindItem(item_id);
+  if (stack == nullptr || stack->count < count) return false;
+  stack->count -= count;
+  if (stack->count == 0) {
+    items.erase(std::remove_if(items.begin(), items.end(),
+                               [item_id](const ItemStack& s) { return s.item_id == item_id; }),
+                items.end());
+  }
+  return true;
+}
+
+void Role::AddExp(uint32_t amount, ExpCurve exp_to_next) {
+  exp += amount;
+  while (level < kMaxLevel && exp >= exp_to_next(level)) {
+    exp -= exp_to_next(level);
+    ++level;
+  }
+}
+
+bool Role::AddGerExp(int64_t ger_id, uint32_t amount, ExpCurve exp_to_next) {
+  Ger* ger = FindGer(ger_id);
+  if (ger == nullptr) return false;
+  ger->exp += amount;
+  while (ger->level < kMaxLevel && ger->exp >= exp_to_next(ger->level)) {
+    ger->exp -= exp_to_next(ger->level);
+    ++ger->level;
+  }
+  return true;
+}
+
+}  // namespace pkq

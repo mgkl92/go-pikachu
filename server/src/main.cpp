@@ -1,0 +1,507 @@
+// pkq-server: minimal viable server for the reversed wire protocol.
+//
+// The client's login exchange is plain HTTP on the *game* port; only afterwards
+// does it switch to framed packets on the same connection. Both are handled here:
+// the first bytes decide which one a connection is (see LooksLikeHttp).
+//
+//   client -> server: [u16 BE total_len][u8 flag][u16 BE cmd][payload]
+//   server -> client: [u32 BE total_len][u8 kind][u16 BE cmd][payload]
+//   response cmd = request cmd + 1
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <random>
+#include <string>
+#include <thread>
+#include <chrono>
+#include <vector>
+
+#include "pkq/catalog.hpp"
+#include "pkq/frame.hpp"
+#include "pkq/http_gateway.hpp"
+#include "pkq/repository.hpp"
+#include "pkq/tables.hpp"
+#include "pkq/world.hpp"
+
+namespace {
+
+std::atomic<uint64_t> g_session_counter{1};
+
+bool ReadExactly(int fd, uint8_t* buffer, size_t size) {
+  size_t done = 0;
+  while (done < size) {
+    const ssize_t got = ::read(fd, buffer + done, size - done);
+    if (got == 0) return false;
+    if (got < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    done += static_cast<size_t>(got);
+  }
+  return true;
+}
+
+bool WriteExactly(int fd, const uint8_t* buffer, size_t size) {
+  size_t done = 0;
+  while (done < size) {
+    const ssize_t put = ::write(fd, buffer + done, size - done);
+    if (put <= 0) {
+      if (put < 0 && errno == EINTR) continue;
+      return false;
+    }
+    done += static_cast<size_t>(put);
+  }
+  return true;
+}
+
+std::string MakeToken(const std::string& seed) {
+  std::random_device device;
+  std::mt19937_64 rng(device() ^ std::hash<std::string>{}(seed));
+  static constexpr char kAlphabet[] = "0123456789abcdef";
+  std::string token;
+  token.reserve(32);
+  for (int i = 0; i < 32; ++i) token.push_back(kAlphabet[rng() % 16]);
+  return token;
+}
+
+// --- HTTP side ---------------------------------------------------------------
+
+pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* repository,
+                            uint16_t game_port, const std::string& advertise_ip) {
+  pkq::HttpResponse response;
+  const std::string& path = request.path;
+
+  // Resource manifest: a bare object means "nothing to download".
+  if (path == "/pm/chn/NewRes/minres.json") {
+    response.body = "{}";
+    return response;
+  }
+  // Version check on the account service. The client only looks at `result`.
+  if (path == "/update_new") {
+    response.body = pkq::BuildVersionReply();
+    return response;
+  }
+  // `/select` is sent with no response callback at all - the client ignores the
+  // body, it only matters that the request succeeds.
+  if (path == "/select") {
+    response.body = "{}";
+    return response;
+  }
+  if (path == "/notice" || path == "/privacy_policy") {
+    response.body = "{}";
+    return response;
+  }
+  // Account-service server list, same 4-field string as the login reply.
+  if (path == "/server_list") {
+    response.body = "{\"result\":0,\"server_list\":\"" +
+                    pkq::BuildServerListField(game_port, advertise_ip) + "\"}";
+    return response;
+  }
+  // Login: "/&devid=<uni>&version=<ver>&qdevid=<qdevid>".
+  if (path == "/") {
+    const std::string* devid = request.Query("devid");
+    std::string accid = (devid != nullptr && !devid->empty()) ? *devid : "guest";
+
+    // Reuse the same account the binary protocol logs in with, so HTTP and framed
+    // sessions agree on the identity and the ticket stays valid.
+    std::string ticket;
+    if (const auto existing = repository->FindAccount(accid); existing.has_value()) {
+      ticket = existing->token;
+    } else if (const auto created = repository->CreateAccount(accid, MakeToken(accid));
+               created.has_value()) {
+      ticket = created->token;
+    } else {
+      response.status = 500;
+      response.body = "{\"result\":1}";
+      return response;
+    }
+
+    const int64_t valid_time =
+        static_cast<int64_t>(std::time(nullptr)) + 24 * 60 * 60;
+    response.body = pkq::BuildLoginReply(accid, ticket, game_port, advertise_ip, valid_time);
+    return response;
+  }
+
+  response.status = 404;
+  response.body = "{}";
+  return response;
+}
+
+// `head` holds the bytes already read from the socket.
+void ServeHttpConnection(int fd, const uint8_t* head, size_t head_size, const std::string& peer,
+                         pkq::Repository* repository, uint16_t game_port, std::string advertise_ip,
+                         bool http_only) {
+  std::string pending(reinterpret_cast<const char*>(head), head_size);
+  char buffer[8192];
+
+  while (true) {
+    pkq::HttpRequest request;
+    size_t consumed = 0;
+    while (!pkq::ParseHttpRequest(pending, &request, &consumed)) {
+      if (pending.size() > 64 * 1024) return;
+      const ssize_t got = ::read(fd, buffer, sizeof(buffer));
+      if (got <= 0) return;
+      pending.append(buffer, static_cast<size_t>(got));
+    }
+    pending.erase(0, consumed);
+
+    const pkq::HttpResponse response = RouteHttp(request, repository, game_port, advertise_ip);
+    const std::string encoded = pkq::EncodeHttpResponse(response);
+    if (!WriteExactly(fd, reinterpret_cast<const uint8_t*>(encoded.data()), encoded.size())) {
+      return;
+    }
+    std::printf("[http] %s %s -> %d (%zuB) peer=%s\n", request.method.c_str(),
+                request.target.c_str(), response.status, response.body.size(), peer.c_str());
+    (void)http_only;
+  }
+}
+
+// --- framed game protocol ----------------------------------------------------
+
+void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const std::string& peer,
+                           pkq::World* world) {
+  const uint64_t session_id = g_session_counter.fetch_add(1);
+  world->OpenSession(session_id, peer);
+  std::printf("[net] session %llu open from %s\n",
+              static_cast<unsigned long long>(session_id), peer.c_str());
+
+  std::vector<uint8_t> packet;
+  bool first_packet = true;
+
+  while (true) {
+    uint8_t length_bytes[2];
+    if (first_packet) {
+      // The sniffing step already consumed the start of this packet.
+      std::memcpy(length_bytes, head, 2);
+    } else if (!ReadExactly(fd, length_bytes, 2)) {
+      break;
+    }
+    const uint16_t total = static_cast<uint16_t>((length_bytes[0] << 8) | length_bytes[1]);
+    if (total < pkq::kHeaderSize) break;
+
+    packet.assign(total, 0);
+    if (first_packet) {
+      if (head_size > total) break;
+      std::memcpy(packet.data(), head, head_size);
+      if (!ReadExactly(fd, packet.data() + head_size, total - head_size)) break;
+      first_packet = false;
+    } else {
+      std::memcpy(packet.data(), length_bytes, 2);
+      if (!ReadExactly(fd, packet.data() + 2, total - 2)) break;
+    }
+
+    pkq::Frame request;
+    if (!pkq::DecodeFrame(packet, &request)) break;
+
+    bool ok = false;
+    bool reply = true;
+    std::vector<uint8_t> payload =
+        world->Submit(session_id, request.cmd, request.payload, &ok, &reply);
+    if (!ok) break;
+    if (!reply) {
+      // Deliberately unanswered: the client's handler for this command crashes on
+      // a stub payload, and staying silent is safer than a wrong answer.
+      std::printf("[net] session %llu cmd=0x%04x in=%zuB -> (no reply)\n",
+                  static_cast<unsigned long long>(session_id), request.cmd,
+                  request.payload.size());
+      continue;
+    }
+
+    // The client often bundles cs_version and the first heartbeat into one TCP
+    // segment; delaying only the heartbeat reply makes the version reply arrive on
+    // its own, which is one of the hypotheses for the immediate disconnect.
+    if (request.cmd == pkq::kCmdAccountHeart) {
+      if (const char* delay = std::getenv("PKQ_HEART_DELAY_MS"); delay != nullptr) {
+        const int milliseconds = std::atoi(delay);
+        if (milliseconds > 0) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+        }
+      }
+    }
+
+    // The client registers its 12302 handler while the login scene is being
+    // built; a reply that arrives first is dropped. PKQ_REPLY_DELAY_MS lets us
+    // wait that out.
+    if (const char* delay = std::getenv("PKQ_REPLY_DELAY_MS"); delay != nullptr) {
+      const int milliseconds = std::atoi(delay);
+      if (milliseconds > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+      }
+    }
+
+    pkq::Frame response;
+    // The flag byte only exists in the client -> server header; PKQ_REPLY_FLAG
+    // keeps the legacy encoder tweakable for experiments.
+    response.flag = 0;
+    if (const char* flag = std::getenv("PKQ_REPLY_FLAG"); flag != nullptr) {
+      response.flag = static_cast<uint8_t>(std::atoi(flag));
+    }
+    response.cmd = pkq::ResponseCommandFor(request.cmd);
+    response.payload = std::move(payload);
+    // Replies must use the header the client's recv thread parses:
+    // [u32 BE total_len][u8 kind][u16 BE cmd][payload]. PKQ_REPLY_FRAME=legacy
+    // restores the old [u16 len][u8 flag] header for tooling that needs it.
+    std::vector<uint8_t> encoded;
+    const char* reply_frame = std::getenv("PKQ_REPLY_FRAME");
+    if (reply_frame != nullptr && std::strcmp(reply_frame, "legacy") == 0) {
+      encoded = pkq::EncodeFrame(response);
+    } else {
+      encoded = pkq::EncodeResponseFrame(response);
+    }
+    std::printf("[net] session %llu cmd=0x%04x in=%zuB -> out=%zuB\n",
+                static_cast<unsigned long long>(session_id), request.cmd,
+                request.payload.size(), response.payload.size());
+    if (std::getenv("PKQ_DUMP") != nullptr) {
+      std::printf("[raw] in :");
+      for (size_t i = 0; i < packet.size() && i < 24; ++i) std::printf(" %02x", packet[i]);
+      std::printf("\n[raw] out:");
+      for (size_t i = 0; i < encoded.size() && i < 24; ++i) std::printf(" %02x", encoded[i]);
+      std::printf("\n");
+    }
+    if (!WriteExactly(fd, encoded.data(), encoded.size())) break;
+  }
+
+  world->CloseSession(session_id);
+  std::printf("[net] session %llu closed\n", static_cast<unsigned long long>(session_id));
+}
+
+void ServeConnection(int fd, std::string peer, pkq::World* world, pkq::Repository* repository,
+                     uint16_t game_port, std::string advertise_ip, bool http_only) {
+  uint8_t head[4];
+  if (!ReadExactly(fd, head, sizeof(head))) {
+    ::close(fd);
+    return;
+  }
+
+  const std::span<const uint8_t> head_span(head, sizeof(head));
+  if (pkq::LooksLikeHttp(head_span)) {
+    ServeHttpConnection(fd, head, sizeof(head), peer, repository, game_port, advertise_ip,
+                        http_only);
+  } else if (!http_only) {
+    ServeFramedConnection(fd, head, sizeof(head), peer, world);
+  }
+  ::close(fd);
+}
+
+int SelfTest() {
+  int failures = 0;
+  auto expect = [&failures](bool condition, const char* what) {
+    if (!condition) {
+      std::fprintf(stderr, "FAIL: %s\n", what);
+      ++failures;
+    }
+  };
+
+  pkq::SerBuffer buffer;
+  buffer.WriteBegin();
+  buffer.WriteU8(0);
+  buffer.WriteU16(pkq::kCmdBattleChallenge);
+  buffer.WriteU16(1);
+  buffer.WriteU64(0x1122334455667788ULL);
+  buffer.WriteU32(0xAABBCCDDu);
+  buffer.WriteString("hello");
+  buffer.WriteEnd();
+
+  const auto encoded = buffer.data();
+  const size_t declared = (static_cast<size_t>(encoded[0]) << 8) | encoded[1];
+  expect(encoded.size() == declared, "length prefix equals total size");
+
+  pkq::Frame frame;
+  frame.cmd = pkq::kCmdBattleChallenge;
+  frame.payload = {0x00, 0x02, 0x00, 0x01};
+  const auto packet = pkq::EncodeFrame(frame);
+  pkq::Frame decoded;
+  expect(pkq::DecodeFrame(packet, &decoded), "frame round trip");
+  expect(decoded.cmd == frame.cmd, "cmd preserved");
+  expect(pkq::ResponseCommandFor(0x27DE) == 0x27DF, "response cmd = request + 1");
+
+  // Server -> client header: 32-bit length, kind byte, then the command id.
+  const auto reply_packet = pkq::EncodeResponseFrame(frame);
+  const size_t reply_total = reply_packet.size();
+  expect(reply_total == pkq::kResponseHeaderSize + frame.payload.size(),
+         "response frame size");
+  expect((static_cast<uint32_t>(reply_packet[0]) << 24 |
+          static_cast<uint32_t>(reply_packet[1]) << 16 |
+          static_cast<uint32_t>(reply_packet[2]) << 8 | reply_packet[3]) == reply_total,
+         "response length prefix counts itself");
+  expect(reply_packet[4] == pkq::kResponseKindPlain, "response kind is plain");
+  expect((static_cast<uint16_t>(reply_packet[5]) << 8 | reply_packet[6]) == frame.cmd,
+         "response cmd placed after kind");
+
+  expect(pkq::ExpToNext(1) > 0, "exp curve positive");
+  expect(pkq::TotalExpToLevel(50) > pkq::TotalExpToLevel(10), "exp curve monotonic");
+
+  const auto decoded_xb = pkq::DecodeXb(std::vector<uint8_t>{0x62, 0x52, 0x26, 0x77});
+  expect(decoded_xb.size() == 4 && decoded_xb[0] == '<', "xb decode nibble swap + xor");
+
+  // --- HTTP front end, contract measured from the shipped client ------------
+  const std::string login_request =
+      "GET /&devid=pkqtest001&version=9.7.1&qdevid=abc HTTP/1.1\r\n"
+      "Host: 10.0.2.2:12380\r\n"
+      "Accept: */*\r\n\r\n";
+  pkq::HttpRequest request;
+  size_t consumed = 0;
+  expect(pkq::ParseHttpRequest(login_request, &request, &consumed), "parse login request");
+  expect(request.path == "/", "params appended without '?' still yield path /");
+  expect(request.Query("devid") != nullptr && *request.Query("devid") == "pkqtest001",
+         "devid query parsed");
+  expect(request.Query("qdevid") != nullptr && *request.Query("qdevid") == "abc",
+         "qdevid query parsed");
+
+  const std::string select_request = "GET /select?accid=0&serverID=1 HTTP/1.1\r\n\r\n";
+  expect(pkq::ParseHttpRequest(select_request, &request, &consumed), "parse select request");
+  expect(request.path == "/select", "select path");
+
+  const std::string reply = pkq::BuildLoginReply("acc1", "tok", 12380, "127.0.0.1", 1000);
+  for (const char* key : {"\"result\":0", "\"accid\":\"acc1\"", "\"uid\":\"acc1\"",
+                          "\"valid_time\":1000", "\"server_list\":\"2,1,1,12380,127.0.0.1\"",
+                          "\"login_history\":\"\"", "\"age\":0", "\"login_ticket\":\"tok\""}) {
+    expect(reply.find(key) != std::string::npos, key);
+  }
+  // The version reply must carry `type`: the client calls atoi() on it without a
+  // null check, so a reply without that key segfaults it.
+  {
+    pkq::HttpRequest version_request;
+    version_request.path = "/update_new";
+    const pkq::HttpResponse version_reply = RouteHttp(version_request, nullptr, 12380, "127.0.0.1");
+    expect(version_reply.status == 200, "update_new answered");
+    expect(version_reply.body.find("\"type\":\"0\"") != std::string::npos,
+           "update_new reply carries type");
+  }
+  expect(pkq::LooksLikeHttp(std::span<const uint8_t>(
+             reinterpret_cast<const uint8_t*>("GET "), 4)),
+         "http sniff positive");
+  expect(!pkq::LooksLikeHttp(std::vector<uint8_t>{0x00, 0x05, 0x00, 0x27}), "http sniff negative");
+
+  if (failures == 0) std::printf("self-test: all checks passed\n");
+  return failures == 0 ? 0 : 1;
+}
+
+void PrintUsage(const char* argv0) {
+  std::printf(
+      "usage: %s [--port N] [--http-ports 80,11010] [--db PATH] [--tables DIR]\n"
+      "         [--self-test]\n"
+      "  --port        game port; serves both the HTTP login and framed packets\n"
+      "  --http-ports  extra HTTP-only ports (resource CDN, account service)\n"
+      "  --db          SQLite file (default data/pkq.db)\n"
+      "  --tables      decoded .xb directory\n",
+      argv0);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
+  int port = 12380;
+  std::string db_path = "data/pkq.db";
+  std::string tables_dir =
+      std::string(std::getenv("HOME") == nullptr ? "." : std::getenv("HOME")) +
+      "/pi-cwd/20261023/pkq/reverse/work/decoded_xb";
+  std::vector<int> http_ports;
+  std::string advertise_ip = "127.0.0.1";
+
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--self-test") return SelfTest();
+    if (arg == "--port" && i + 1 < argc) port = std::atoi(argv[++i]);
+    else if (arg == "--http-ports" && i + 1 < argc) {
+      std::string list = argv[++i];
+      size_t start = 0;
+      while (start < list.size()) {
+        const size_t comma = list.find(',', start);
+        const std::string item =
+            comma == std::string::npos ? list.substr(start) : list.substr(start, comma - start);
+        if (!item.empty()) http_ports.push_back(std::atoi(item.c_str()));
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+      }
+    } else if (arg == "--advertise-ip" && i + 1 < argc) advertise_ip = argv[++i];
+    else if (arg == "--db" && i + 1 < argc) db_path = argv[++i];
+    else if (arg == "--tables" && i + 1 < argc) tables_dir = argv[++i];
+    else if (arg == "--help" || arg == "-h") { PrintUsage(argv[0]); return 0; }
+  }
+
+  pkq::Catalog catalog;
+  if (!catalog.LoadFrom(tables_dir)) {
+    std::fprintf(stderr, "cannot load data tables from %s\n", tables_dir.c_str());
+    return 1;
+  }
+
+  std::filesystem::create_directories(std::filesystem::path(db_path).parent_path());
+  pkq::Repository repository;
+  if (!repository.Open(db_path)) {
+    std::fprintf(stderr, "cannot open database %s\n", db_path.c_str());
+    return 1;
+  }
+
+  pkq::World world(&catalog, &repository);
+  world.Start();
+
+  auto listen_on = [](int listen_port) -> int {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int reuse = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(static_cast<uint16_t>(listen_port));
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) return -1;
+    if (::listen(fd, 16) < 0) return -1;
+    return fd;
+  };
+
+  auto serve_forever = [&](int listen_fd, bool http_only, const char* label) {
+    while (true) {
+      sockaddr_in peer{};
+      socklen_t peer_len = sizeof(peer);
+      const int fd = ::accept(listen_fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+      if (fd < 0) {
+        if (errno == EINTR) continue;
+        std::perror("accept");
+        return;
+      }
+      char peer_text[64];
+      ::inet_ntop(AF_INET, &peer.sin_addr, peer_text, sizeof(peer_text));
+      std::thread(ServeConnection, fd, std::string(peer_text), &world, &repository,
+                  static_cast<uint16_t>(port), advertise_ip, http_only)
+          .detach();
+      (void)label;
+    }
+  };
+
+  const int game_fd = listen_on(port);
+  if (game_fd < 0) {
+    std::perror("bind game port");
+    return 1;
+  }
+  std::printf("pkq-server listening on 0.0.0.0:%d (http + framed)  db=%s  tables=%s\n", port,
+              db_path.c_str(), tables_dir.c_str());
+
+  for (const int http_port : http_ports) {
+    if (http_port == port) continue;
+    const int fd = listen_on(http_port);
+    if (fd < 0) {
+      std::perror("bind http port");
+      continue;
+    }
+    std::printf("pkq-server http listener on 0.0.0.0:%d\n", http_port);
+    std::thread(serve_forever, fd, true, "http").detach();
+  }
+
+  serve_forever(game_fd, false, "game");
+
+  world.Stop();
+  ::close(game_fd);
+  return 0;
+}

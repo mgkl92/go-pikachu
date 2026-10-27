@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""MVP acceptance test: 登录 -> 角色 -> 精灵 -> 战斗 -> 结算 -> 道具 -> 存档/重放.
+
+Wire format (reversed from libgame.so):
+  [u16 BE total_len][u8 flag][u16 BE cmd][payload]
+  response cmd = request cmd + 1, all integers big-endian.
+"""
+import socket
+import struct
+import sys
+
+CMD_VERSION = 0x300D
+CMD_LOGIN = 0x2711
+CMD_ROLE_INFO = 0x2775
+CMD_GER_INFO = 0x28A1
+CMD_GER_DETAIL = 0x28B0
+CMD_BATTLE_PROGRESS = 0x27D9
+CMD_BATTLE_INFO = 0x27DB
+CMD_BATTLE_CHALLENGE = 0x27DE
+CMD_ITEM_BAG = 0x2969
+CMD_ITEM_USE = 0x2979
+CMD_REPLAY = 0xF003
+EXP_POTION = 32128
+STAGE_ID = 1001
+
+
+class Client:
+    def __init__(self, port: int, timeout: float = 10.0):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        self.sock.settimeout(timeout)
+
+    def close(self):
+        self.sock.close()
+
+    def _read_exact(self, n: int) -> bytes:
+        data = b""
+        while len(data) < n:
+            chunk = self.sock.recv(n - len(data))
+            if not chunk:
+                raise ConnectionError("server closed")
+            data += chunk
+        return data
+
+    def _read_response(self) -> "Response":
+        # The client sends [u16 len][u8 flag][u16 cmd] but accepts replies in
+        # [u32 len][u8 kind][u16 cmd] form, so the server emits the latter.
+        head = self._read_exact(2)
+        if head == b"\x00\x00":
+            total = struct.unpack(">I", head + self._read_exact(2))[0]
+            body = self._read_exact(total - 4)
+            kind = body[0]
+            resp_cmd = struct.unpack(">H", body[1:3])[0]
+            assert kind == 0, f"kind must be 0 (plain), got {kind}"
+            return Response(resp_cmd, body[3:])
+        total = struct.unpack(">H", head)[0]
+        rest = self._read_exact(total - 2)
+        flag, resp_cmd = struct.unpack(">BH", rest[:3])
+        assert flag == 0, f"flag must be 0, got {flag}"
+        return Response(resp_cmd, rest[3:])
+
+    def call(self, cmd: int, payload: bytes = b"") -> dict:
+        body = bytes([0]) + struct.pack(">H", cmd) + payload
+        self.sock.sendall(struct.pack(">H", 2 + len(body)) + body)
+        response = self._read_response()
+        assert response.cmd == (cmd + 1) & 0xFFFF, \
+            f"response cmd 0x{response.cmd:04x} != request+1 0x{(cmd + 1) & 0xFFFF:04x}"
+        return response
+
+
+class Response:
+    __slots__ = ("cmd", "payload")
+
+    def __init__(self, cmd: int, payload: bytes):
+        self.cmd = cmd
+        self.payload = payload
+
+
+class Reader:
+    def __init__(self, data: bytes):
+        self.data = data
+        self.pos = 0
+
+    def u8(self) -> int:
+        value = self.data[self.pos]
+        self.pos += 1
+        return value
+
+    def u16(self) -> int:
+        value = struct.unpack_from(">H", self.data, self.pos)[0]
+        self.pos += 2
+        return value
+
+    def u32(self) -> int:
+        value = struct.unpack_from(">I", self.data, self.pos)[0]
+        self.pos += 4
+        return value
+
+    def u64(self) -> int:
+        value = struct.unpack_from(">Q", self.data, self.pos)[0]
+        self.pos += 8
+        return value
+
+    def u128(self) -> int:
+        value = int.from_bytes(self.data[self.pos:self.pos + 16], "big")
+        self.pos += 16
+        return value
+
+    def string(self) -> str:
+        length = self.u16()
+        value = self.data[self.pos:self.pos + length].decode("utf-8")
+        self.pos += length
+        return value
+
+
+def read_ger_record(r: "Reader") -> dict:
+    """Consume one 31-field spirit record (GerData::copyData)."""
+    rec = {}
+    rec["ger_id"] = r.u64(); rec["type_id"] = r.u16(); rec["star"] = r.u16(); rec["level"] = r.u16()
+    rec["attack"] = r.u64(); rec["hp"] = r.u64()
+    r.u128()                       # fight power
+    rec["exp"] = r.u64()
+    r.u16(); r.u16()
+    r.u64(); r.u64(); r.u128(); r.u64(); r.u64()   # 11,12,13,14,15
+    r.u16(); r.u8(); r.u32(); r.u8(); r.u16(); r.u32(); r.u16(); r.u8()
+    r.u32(); r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u64(); r.u16()
+    return rec
+
+
+def step(name: str, condition: bool, detail: str = "") -> bool:
+    mark = "PASS" if condition else "FAIL"
+    print(f"  [{mark}] {name}{(' — ' + detail) if detail else ''}")
+    return condition
+
+
+def run(port: int, account: str) -> bool:
+    failures = 0
+    client = Client(port)
+
+    # 1. version
+    r = Reader(client.call(CMD_VERSION).payload)
+    # The client's 12302 handler reads one UINT8 result and only proceeds when it
+    # is non-zero; the level cap follows as u16.
+    result = r.u8()
+    max_level = r.u16()
+    failures += not step("cs_version", result != 0, f"result={result} maxLevel={max_level}")
+
+    # 2. login
+    name = account.encode()
+    r = Reader(client.call(CMD_LOGIN, struct.pack(">H", len(name)) + name).payload)
+    code = r.u16()          # real layout: u16 code
+    r.u8(); r.u8(); r.u8()  # flag1..3
+    token = r.string()
+    role_id = r.u64()
+    role_name = r.string()
+    level, exp = r.u16(), r.u32()
+    gold, diamond = r.u64(), r.u64()
+    energy, highest, ger_count = r.u16(), r.u32(), r.u16()
+    failures += not step("cs_account_login", code == 1 and role_id > 0 and len(token) == 32,
+                         f"role={role_id} name={role_name} token={token[:8]}…")
+    failures += not step("initial state", level == 1 and energy == 120 and ger_count >= 1,
+                         f"level={level} energy={energy} gers={ger_count}")
+
+    # 3. role info
+    # 62-field snapshot, order reversed from TK_RoleData::sc_role_info.
+    r = Reader(client.call(CMD_ROLE_INFO).payload)
+    code = r.u8()
+    uid = r.u32(); name_real = r.string(); sex = r.u8(); desc = r.string(); unnamed = r.u32()
+    level_real = r.u16(); coin = r.u64(); gold = r.u64(); gold_used = r.u32(); gold_pay = r.u8()
+    r.u16(); r.u32(); r.u32(); r.u16(); r.u8(); r.u8(); r.u8(); r.u8(); r.u16(); r.u16()
+    clan = r.u32(); exp16 = r.u16(); reputation = r.u64(); gold_boune = r.u32()
+    vip = r.u32(); energy = r.u32(); r.u16(); r.u16(); r.u16(); r.u8(); r.u8(); r.u8(); r.u8()
+    r.u16(); r.u16(); r.u8(); r.u32(); r.u16(); r.u16(); r.u32(); r.u32(); r.u8(); r.u8()
+    r.u16(); r.u32(); r.u32(); r.u32(); r.u16(); r.u16(); r.u32(); r.u32()
+    first_ger = r.u16(); r.u32(); r.u32(); r.u32(); r.u32(); r.u8()
+    r.u32(); r.u32(); r.u32(); r.u32()
+    stage_progress = r.u32()
+    level, exp, highest, gers = level_real, exp16, stage_progress, 0
+    failures += not step("cs_role_info (62 fields)",
+                         code == 0 and level == 1 and coin == 0 and gold == 0
+                         and energy == 120 and first_ger == 5020,
+                         f"uid={uid} name={name_real} lv={level} coin={coin} gold={gold} "
+                         f"vip={vip} energy={energy} firstGer={first_ger} stage={stage_progress}")
+
+    # 4. ger list
+    r = Reader(client.call(CMD_GER_INFO).payload)
+    code = r.u8()
+    r.u16(); r.u16()   # real prefix: a, b
+    count = r.u16()
+    first = None
+    for _ in range(count):
+        rec = read_ger_record(r)
+        if first is None:
+            first = rec
+    failures += not step("cs_ger_info (31-field record)", code == 0 and count >= 1,
+                         f"count={count} uid={first['ger_id'] if first else '?'} "
+                         f"type={first['type_id'] if first else '?'} "
+                         f"star={first['star'] if first else '?'} lv={first['level'] if first else '?'}")
+
+    # 5. ger detail (slot index)
+    r = Reader(client.call(CMD_GER_DETAIL, struct.pack(">Q", 0)).payload)
+    code = r.u8()
+    ger_id = r.u64(); r.u16()
+    rec = read_ger_record(r)
+    need = r.u32()
+    failures += not step("cs_ger_detail (31-field record)",
+                         code == 0 and rec["attack"] > 0 and rec["hp"] > 0,
+                         f"uid={rec['ger_id']} type={rec['type_id']} star={rec['star']} "
+                         f"lv={rec['level']} atk={rec['attack']} hp={rec['hp']} next={need}")
+
+    # 6. battle progress
+    r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
+    code = r.u8()
+    for _ in range(7): r.u16()
+    r.u8(); r.u8()
+    highest_before, stage_count = r.u32(), r.u16()
+    failures += not step("cs_battle_progress", code == 0 and stage_count > 0,
+                         f"highest={highest_before} stages={stage_count}")
+
+    # 7. battle info
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">I", STAGE_ID)).payload)
+    code = r.u8()
+    r.u16()  # real prefix
+    stage_id, stage_name = r.u32(), r.string()
+    need_level, reward_exp, reward_gold = r.u32(), r.u32(), r.u32()
+    enemy_name, enemy_level, enemy_hp, enemy_atk = r.string(), r.u16(), r.u32(), r.u32()
+    failures += not step("cs_battle_info", code == 0,
+                         f"stage={stage_id} {stage_name} enemy={enemy_name} lv{enemy_level} hp={enemy_hp}")
+
+    # 8. battle challenge
+    r = Reader(client.call(CMD_BATTLE_CHALLENGE, struct.pack(">I", STAGE_ID)).payload)
+    code = r.u8()
+    if code != 0:
+        failures += not step("cs_battle_challenge", False, f"error code {code}")
+        client.close()
+        return failures == 0
+    r.u16()  # real prefix
+    stage_id, seed, win = r.u32(), r.u64(), r.u8()
+    exp_gain, gold_gain, log_count = r.u32(), r.u32(), r.u16()
+    log = []
+    for _ in range(log_count):
+        log.append((r.u8(), r.u8(), r.u32(), r.u32()))
+    failures += not step("cs_battle_challenge", log_count > 0,
+                         f"seed={seed} win={win} exp={exp_gain} gold={gold_gain} rounds={log_count}")
+
+    # 9. replay determinism
+    request = struct.pack(">I", STAGE_ID) + struct.pack(">Q", seed)
+    r1 = Reader(client.call(CMD_REPLAY, request).payload)
+    code1 = r1.u8(); r1.u64(); win1 = r1.u8(); n1 = r1.u16()
+    log1 = [(r1.u8(), r1.u8(), r1.u32(), r1.u32()) for _ in range(n1)]
+    r2 = Reader(client.call(CMD_REPLAY, request).payload)
+    code2 = r2.u8(); r2.u64(); win2 = r2.u8(); n2 = r2.u16()
+    log2 = [(r2.u8(), r2.u8(), r2.u32(), r2.u32()) for _ in range(n2)]
+    failures += not step("same seed replays identically",
+                         code1 == 0 and code2 == 0 and win1 == win2 and log1 == log2,
+                         f"rounds={n1} win={win1}")
+
+    # 10. progress advanced (if won)
+    r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
+    r.u8()
+    for _ in range(7): r.u16()
+    r.u8(); r.u8()
+    highest_after = r.u32()
+    if win:
+        failures += not step("progress advanced", highest_after >= 1,
+                             f"highest {highest_before} -> {highest_after}")
+
+    # 11. item bag
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    code = r.u8()
+    a = r.u16(); b = r.u16(); item_count = r.u16()
+    items = []
+    for _ in range(item_count):
+        uid = r.u64()
+        item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
+        r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16(); r.u16(); r.u16(); r.u64(); r.u16(); r.u16(); r.u64()
+        items.append((item_id, count))
+    potions = next((c for i, c in items if i == EXP_POTION), 0)
+    failures += not step("cs_item_bag (18-field records)", code == 0 and potions > 0 and b == 1,
+                         f"a={a} b={b} items={items}")
+
+    # 12. use exp potion on slot 0
+    request = struct.pack(">IIQ", EXP_POTION, 1, 0)
+    r = Reader(client.call(CMD_ITEM_USE, request).payload)
+    code = r.u8()
+    r.u64()   # real layout: u64
+    gained = r.u32()
+    r = Reader(client.call(CMD_GER_DETAIL, struct.pack(">Q", 0)).payload)
+    r.u8(); r.u64(); r.u16()
+    rec2 = read_ger_record(r)
+    new_level, new_exp = rec2["level"], rec2["exp"]
+    failures += not step("cs_item_use", code == 0 and gained > 0,
+                         f"+{gained} exp -> lv{new_level} exp={new_exp}")
+
+    client.close()
+    print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
+    return failures == 0
+
+
+def main() -> int:
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 12380
+    account = sys.argv[2] if len(sys.argv) > 2 else "tester"
+    return 0 if run(port, account) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,48 @@
+// SQLite persistence for the MVP: account / role / ger / item / battle_log.
+#ifndef PKQ_REPOSITORY_HPP_
+#define PKQ_REPOSITORY_HPP_
+
+#include <cstdint>
+#include <optional>
+#include <string>
+
+#include "pkq/domain.hpp"
+
+struct sqlite3;
+
+namespace pkq {
+
+class Repository {
+ public:
+  Repository() = default;
+  ~Repository();
+  Repository(const Repository&) = delete;
+  Repository& operator=(const Repository&) = delete;
+
+  bool Open(const std::string& path);
+  void Close();
+
+  std::optional<Account> FindAccount(const std::string& name);
+  std::optional<Account> FindAccountById(int64_t account_id);
+  std::optional<Account> FindAccountByToken(const std::string& token);
+  std::optional<Account> CreateAccount(const std::string& name, const std::string& token);
+
+  std::optional<Role> LoadRoleByAccount(int64_t account_id);
+  bool CreateRole(Role* role);           // assigns id, persists role + gers + items
+  bool SaveRole(const Role& role);       // role row + gers + items in one transaction
+
+  int64_t InsertBattle(int64_t role_id, uint32_t stage_id, uint64_t seed, bool win);
+
+ private:
+  bool Exec(const char* sql);
+  bool SaveGers(const Role& role);
+  bool SaveItems(const Role& role);
+  bool LoadGers(Role* role);
+  bool LoadItems(Role* role);
+
+  sqlite3* db_ = nullptr;
+};
+
+}  // namespace pkq
+
+#endif  // PKQ_REPOSITORY_HPP_

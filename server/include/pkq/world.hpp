@@ -1,0 +1,138 @@
+// World: tick loop, session registry and the MVP command handlers.
+#ifndef PKQ_WORLD_HPP_
+#define PKQ_WORLD_HPP_
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "pkq/catalog.hpp"
+#include "pkq/domain.hpp"
+#include "pkq/repository.hpp"
+#include "pkq/dispatcher.hpp"
+#include "pkq/ser_buffer.hpp"
+
+namespace pkq {
+
+// Command ids recovered from the client (see protocol.yaml).
+inline constexpr uint16_t kCmdVersion = 0x300D;
+inline constexpr uint16_t kCmdAccountHeart = 0x271D;  // keep-alive, reply is status only
+inline constexpr uint16_t kCmdAccountLogin = 0x2711;
+inline constexpr uint16_t kCmdAccountCreate = 0x2713;
+inline constexpr uint16_t kCmdRoleNameCheck = 0x2720;
+inline constexpr uint16_t kCmdRoleSelectGer = 0x27C6;
+inline constexpr uint16_t kCmdHistGetList = 0x2CED;
+inline constexpr uint16_t kCmdRoleInfo = 0x2775;
+inline constexpr uint16_t kCmdGerInfo = 0x28A1;
+inline constexpr uint16_t kCmdGerDetail = 0x28B0;
+inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
+inline constexpr uint16_t kCmdBattleInfo = 0x27DB;
+inline constexpr uint16_t kCmdBattleChallenge = 0x27DE;
+inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
+inline constexpr uint16_t kCmdItemBag = 0x2969;
+inline constexpr uint16_t kCmdItemUse = 0x2979;
+inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
+inline constexpr uint16_t kCmdBattleReplay = 0xF003;  // test-only: rerun with a seed
+
+inline constexpr uint32_t kStarterTypeId = 5020;      // 妙蛙种子
+inline constexpr uint32_t kExpPotionItemId = 32128;   // 经验果
+inline constexpr uint32_t kExpPotionValue = 500;
+inline constexpr uint16_t kEnergyPerBattle = 6;
+inline constexpr uint16_t kEnergyCap = 120;
+inline constexpr uint64_t kTicksPerEnergy = 20ULL * 60 * 6;  // 6 minutes at 20 TPS
+inline constexpr uint64_t kTicksPerAutosave = 20;            // 1 s
+
+class World {
+ public:
+  World(const Catalog* catalog, Repository* repository);
+  ~World();
+
+  void Start();
+  void Stop();
+
+  // Blocks the calling IO thread until the tick thread produced the response.
+  // `reply` is false for commands we deliberately leave unanswered: several
+  // loading-time handlers dereference objects built from the reply, so a
+  // half-implemented answer is worse than silence (see ShouldAnswer).
+  std::vector<uint8_t> Submit(uint64_t session_id, uint16_t cmd, std::span<const uint8_t> payload,
+                              bool* ok, bool* reply = nullptr);
+
+  void OpenSession(uint64_t session_id, std::string peer);
+  void CloseSession(uint64_t session_id);
+
+ private:
+  struct Request {
+    uint64_t session_id = 0;
+    uint16_t cmd = 0;
+    std::vector<uint8_t> payload;
+    std::vector<uint8_t> response;
+    bool ok = false;
+    bool reply = true;
+    bool done = false;
+  };
+
+  // Commands whose reply layout is not implemented yet. Answering them with a
+  // stub makes the shipped client build half-empty objects and crash (e.g.
+  // TK_MailsOperator::sort on a null mail); staying silent keeps it alive.
+  static bool ShouldAnswer(uint16_t cmd);
+
+  void TickLoop();
+  void HandleRequest(Request* request);
+  void HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, SerBuffer* out);
+
+  // Command handlers.
+  void OnVersion(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAccountHeart(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleNameCheck(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAccountCreate(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleSelectGer(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHistGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
+
+  Role* RoleOf(SessionState* session);
+  void WriteRoleSummary(const Role& role, SerBuffer* out);
+  // Full 62-field snapshot matching TK_RoleData::sc_role_info.
+  void WriteRoleSnapshot(const Role& role, SerBuffer* out);
+  // 31-field spirit record matching GerData::copyData.
+  void WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out);
+  // 18-field item record matching ItemData::ReadFromItemSteam.
+  void WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out);
+  [[nodiscard]] size_t generated_command_count() const { return generated_.size(); }
+
+  Dispatcher generated_;
+  const Catalog* catalog_;
+  Repository* repository_;
+
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::deque<std::shared_ptr<Request>> inbox_;
+  std::unordered_map<uint64_t, SessionState> sessions_;
+  std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
+
+  std::atomic<bool> running_{false};
+  std::thread tick_thread_;
+  uint64_t tick_ = 0;
+  uint64_t next_ger_id_ = 1;
+};
+
+}  // namespace pkq
+
+#endif  // PKQ_WORLD_HPP_

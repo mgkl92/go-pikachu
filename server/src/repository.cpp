@@ -1,0 +1,278 @@
+#include "pkq/repository.hpp"
+
+#include <sqlite3.h>
+
+#include <cstdio>
+#include <vector>
+
+namespace pkq {
+namespace {
+
+constexpr const char* kSchema = R"SQL(
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS account(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  token TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+CREATE TABLE IF NOT EXISTS role(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES account(id),
+  name TEXT NOT NULL,
+  level INTEGER NOT NULL DEFAULT 1,
+  exp INTEGER NOT NULL DEFAULT 0,
+  gold INTEGER NOT NULL DEFAULT 0,
+  diamond INTEGER NOT NULL DEFAULT 0,
+  energy INTEGER NOT NULL DEFAULT 120,
+  highest_stage INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ger(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role_id INTEGER NOT NULL REFERENCES role(id),
+  type_id INTEGER NOT NULL,
+  star INTEGER NOT NULL DEFAULT 0,
+  level INTEGER NOT NULL DEFAULT 1,
+  exp INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS item(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role_id INTEGER NOT NULL REFERENCES role(id),
+  item_id INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(role_id, item_id));
+CREATE TABLE IF NOT EXISTS battle_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role_id INTEGER NOT NULL,
+  stage_id INTEGER NOT NULL,
+  seed INTEGER NOT NULL,
+  win INTEGER NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_account_name ON account(name);
+CREATE INDEX IF NOT EXISTS idx_ger_role ON ger(role_id);
+)SQL";
+
+}  // namespace
+
+Repository::~Repository() { Close(); }
+
+bool Repository::Open(const std::string& path) {
+  Close();
+  if (sqlite3_open(path.c_str(), &db_) != SQLITE_OK) {
+    std::fprintf(stderr, "[db] open failed: %s\n", sqlite3_errmsg(db_));
+    Close();
+    return false;
+  }
+  return Exec(kSchema);
+}
+
+void Repository::Close() {
+  if (db_ != nullptr) {
+    sqlite3_close(db_);
+    db_ = nullptr;
+  }
+}
+
+bool Repository::Exec(const char* sql) {
+  char* error = nullptr;
+  if (sqlite3_exec(db_, sql, nullptr, nullptr, &error) != SQLITE_OK) {
+    std::fprintf(stderr, "[db] exec failed: %s\n", error == nullptr ? "?" : error);
+    sqlite3_free(error);
+    return false;
+  }
+  return true;
+}
+
+namespace {
+
+struct Statement {
+  sqlite3_stmt* stmt = nullptr;
+  Statement(sqlite3* db, const char* sql) { sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr); }
+  ~Statement() { if (stmt) sqlite3_finalize(stmt); }
+  Statement(const Statement&) = delete;
+  Statement& operator=(const Statement&) = delete;
+
+  void BindText(int index, const std::string& value) {
+    sqlite3_bind_text(stmt, index, value.c_str(), -1, SQLITE_TRANSIENT);
+  }
+  void BindInt64(int index, int64_t value) { sqlite3_bind_int64(stmt, index, value); }
+  void BindInt(int index, int value) { sqlite3_bind_int(stmt, index, value); }
+};
+
+Account ReadAccount(sqlite3_stmt* stmt) {
+  Account account;
+  account.id = sqlite3_column_int64(stmt, 0);
+  const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+  const auto* token = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+  account.name = name == nullptr ? "" : name;
+  account.token = token == nullptr ? "" : token;
+  return account;
+}
+
+}  // namespace
+
+std::optional<Account> Repository::FindAccount(const std::string& name) {
+  Statement stmt(db_, "SELECT id,name,token FROM account WHERE name=?1");
+  stmt.BindText(1, name);
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
+  return ReadAccount(stmt.stmt);
+}
+
+std::optional<Account> Repository::FindAccountById(int64_t account_id) {
+  Statement stmt(db_, "SELECT id,name,token FROM account WHERE id=?1");
+  stmt.BindInt64(1, account_id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
+  return ReadAccount(stmt.stmt);
+}
+
+std::optional<Account> Repository::FindAccountByToken(const std::string& token) {
+  Statement stmt(db_, "SELECT id,name,token FROM account WHERE token=?1");
+  stmt.BindText(1, token);
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
+  return ReadAccount(stmt.stmt);
+}
+
+std::optional<Account> Repository::CreateAccount(const std::string& name, const std::string& token) {
+  Statement stmt(db_, "INSERT INTO account(name,token) VALUES(?1,?2)");
+  stmt.BindText(1, name);
+  stmt.BindText(2, token);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] create account failed: %s\n", sqlite3_errmsg(db_));
+    return std::nullopt;
+  }
+  Account account;
+  account.id = sqlite3_last_insert_rowid(db_);
+  account.name = name;
+  account.token = token;
+  return account;
+}
+
+std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
+  Statement stmt(db_,
+                 "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage "
+                 "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1");
+  stmt.BindInt64(1, account_id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
+
+  Role role;
+  role.id = sqlite3_column_int64(stmt.stmt, 0);
+  role.account_id = sqlite3_column_int64(stmt.stmt, 1);
+  const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 2));
+  role.name = name == nullptr ? "" : name;
+  role.level = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
+  role.exp = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 4));
+  role.gold = sqlite3_column_int64(stmt.stmt, 5);
+  role.diamond = sqlite3_column_int64(stmt.stmt, 6);
+  role.energy = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 7));
+  role.highest_stage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 8));
+
+  LoadGers(&role);
+  LoadItems(&role);
+  return role;
+}
+
+bool Repository::LoadGers(Role* role) {
+  Statement stmt(db_, "SELECT id,type_id,star,level,exp FROM ger WHERE role_id=?1 ORDER BY id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    Ger ger;
+    ger.id = sqlite3_column_int64(stmt.stmt, 0);
+    ger.type_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+    ger.star = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 2));
+    ger.level = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
+    ger.exp = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 4));
+    role->gers.push_back(ger);
+  }
+  return true;
+}
+
+bool Repository::LoadItems(Role* role) {
+  Statement stmt(db_, "SELECT item_id,count FROM item WHERE role_id=?1 ORDER BY item_id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->items.push_back(ItemStack{static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)),
+                                    static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1))});
+  }
+  return true;
+}
+
+bool Repository::CreateRole(Role* role) {
+  Statement stmt(db_, "INSERT INTO role(account_id,name) VALUES(?1,?2)");
+  stmt.BindInt64(1, role->account_id);
+  stmt.BindText(2, role->name);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] create role failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  role->id = sqlite3_last_insert_rowid(db_);
+
+  for (Ger& ger : role->gers) {
+    Statement insert(db_, "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?1,?2,?3,?4,?5)");
+    insert.BindInt64(1, role->id);
+    insert.BindInt64(2, ger.type_id);
+    insert.BindInt(3, ger.star);
+    insert.BindInt(4, ger.level);
+    insert.BindInt64(5, ger.exp);
+    sqlite3_step(insert.stmt);
+    ger.id = sqlite3_last_insert_rowid(db_);
+  }
+  SaveItems(*role);
+  return true;
+}
+
+bool Repository::SaveGers(const Role& role) {
+  for (const Ger& ger : role.gers) {
+    Statement stmt(db_, "UPDATE ger SET level=?1,exp=?2,star=?3 WHERE id=?4");
+    stmt.BindInt(1, ger.level);
+    stmt.BindInt64(2, ger.exp);
+    stmt.BindInt(3, ger.star);
+    stmt.BindInt64(4, ger.id);
+    sqlite3_step(stmt.stmt);
+  }
+  return true;
+}
+
+bool Repository::SaveItems(const Role& role) {
+  for (const ItemStack& stack : role.items) {
+    Statement stmt(db_,
+                   "INSERT INTO item(role_id,item_id,count) VALUES(?1,?2,?3) "
+                   "ON CONFLICT(role_id,item_id) DO UPDATE SET count=?3");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, stack.item_id);
+    stmt.BindInt(3, static_cast<int>(stack.count));
+    sqlite3_step(stmt.stmt);
+  }
+  return true;
+}
+
+bool Repository::SaveRole(const Role& role) {
+  if (!Exec("BEGIN")) return false;
+  Statement stmt(db_,
+                 "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,highest_stage=?6 "
+                 "WHERE id=?7");
+  stmt.BindInt(1, role.level);
+  stmt.BindInt64(2, role.exp);
+  stmt.BindInt64(3, role.gold);
+  stmt.BindInt64(4, role.diamond);
+  stmt.BindInt(5, role.energy);
+  stmt.BindInt64(6, role.highest_stage);
+  stmt.BindInt64(7, role.id);
+  const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
+  const bool gers_ok = SaveGers(role);
+  const bool items_ok = SaveItems(role);
+  if (!row_ok || !gers_ok || !items_ok) {
+    Exec("ROLLBACK");
+    return false;
+  }
+  return Exec("COMMIT");
+}
+
+int64_t Repository::InsertBattle(int64_t role_id, uint32_t stage_id, uint64_t seed, bool win) {
+  Statement stmt(db_, "INSERT INTO battle_log(role_id,stage_id,seed,win) VALUES(?1,?2,?3,?4)");
+  stmt.BindInt64(1, role_id);
+  stmt.BindInt64(2, stage_id);
+  stmt.BindInt64(3, static_cast<int64_t>(seed));
+  stmt.BindInt(4, win ? 1 : 0);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) return 0;
+  return sqlite3_last_insert_rowid(db_);
+}
+
+}  // namespace pkq
