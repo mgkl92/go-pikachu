@@ -1010,3 +1010,45 @@ python3 tools/byte_proxy.py --listen 12380 --target 12381
 2. 若长度都不是原因，就把 `SocketClient` 收包线程里"关闭连接"的那条路径找出来
    （搜 `shutdown`/`close` 调用点，看它在什么条件下触发），
    它会直接告诉我们客户端在哪一步判定失败。
+
+## Round 2026-10-28 ~02:30 (真客户端第 N 轮, continuation #16-#18)
+
+### HTTP 登录链修复：`accounttype` 字段缺失
+
+- **现象**：客户端点「进入游戏」后卡在 title/选服，logcat 报
+  `org.json.JSONException: No value for accounttype`（00:42:06.207）。
+- **反编译依据**：`classes2.dex` → `SDKManager.toGetLoginRepost`（SDKManager.java:408）
+  用 `JSONObject.getString("accounttype")` 读登录回报，**无 fallback**，
+  异常直接打断 SDK 登录回报流程，后面的选服/连 TCP 都不会发生。
+- **修复**：`src/http_gateway.cpp` `BuildLoginReply` 增加 `"accounttype":"0"`；
+  同步更新 `src/main.cpp` self-test 断言。
+- **验证**：修复后整份 logcat 中该异常出现 **0 次**；HTTP 登录 POST 200（209B），
+  客户端推进到服务器列表并建立 TCP 会话。
+
+### 模拟器环境恢复（非协议问题）
+
+- GLThread 全部休眠、点击无响应 → `adb reboot` 恢复；
+- 重启后 DNS 配置丢失（`configcdn.quicksdk.net` 解析失败）→ 补 `net.dns1` 类 props；
+- `adb reverse tcp:80` 需要先 `adb root` 才能绑 80 端口。
+
+### 本轮真客户端最远进度（srv.log 字节级）
+
+```
+[net] session 1 cmd=0x300d in=7B  -> out=3B      cs_version
+[net] session 1 cmd=0x2711 in=153B -> out=86B    cs_account_login
+[net] session 1 cmd=0x2720 in=20B -> out=1B      cs_rolename_check
+[net] session 1 cmd=0x2713 in=21B -> out=1B      cs_account_create
+（选精灵界面, 点确定 (560,2110)）
+[world] role_select_ger role=4 type=5020 -> 1
+[net] session 1 cmd=0x27c6 in=2B -> out=1B       cs_role_select_ger
+（随后 ~1027 条加载命令全部应答：0x2e19/0x28a1/0x2969/0x296c/0x5b09/
+ 0x490d/0x48a9/0x28ab/0x2af9/0x283e/0x285e/0x285c/0x4cfd/0x265b/0x4d59/
+ 0x4d5b/0x4d5d/0x5ea3/0x266a/0x4dbd ... 然后回到 10s 心跳）
+```
+
+- **崩溃检查**：tombstone 最新仍是 tombstone_27（本轮无新崩溃）。
+- **当前卡点**：加载链跑完后客户端画面停在实验室选精灵场景，
+  **没有进入主城**，只剩心跳。下一步要找 loading index 14 之后
+  客户端还在等的加载项（候选：0x3a9c magicbook / 0x3b61 trSpecial_info /
+  0x4cf7 / 0x4cfd / 0x4dbd 的真回包布局）。
+- 基线：self-test 全过、ctest 1/1、vertical_slice(新账号) 13 项 ALL CHECKS PASSED。

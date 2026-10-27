@@ -21,9 +21,11 @@
 不是客户端发请求时的 `[u16 总长][u8 flag][u16 cmd]`。
 详见 §4 与 `../reverse/work/FRAME_FORMAT.md` §7。
 
-**当前卡点**：加载链 70+ 条命令已经能全部应答、客户端 `loading index 0..14` 全部就绪且不再崩，
-但之后不再推进（只剩 10s 一次的心跳）。下一个对象是被静默丢弃的 `0x2ced`（cs_hist_get_list）
-以及其余回零的加载项 —— 按真实布局补齐即可继续往前走。
+**当前卡点**：加载链已能全部应答（单次登录最多 ~1027 条命令全部 out>0 或按名单静默），
+HTTP 层的 `accounttype` 缺字段卡点也已修掉（见 §4.2b）。客户端流程能走完
+forge 登录 → 选服 → TCP 登录链 → 选精灵 → `cs_role_select_ger`，但画面停在
+实验室选精灵场景，**尚未进入主城**。下一个动作：把加载链里回零/静默的命令
+按真实布局补真回包（候选 0x3a9c / 0x3b61 / 0x4cf7 / 0x4cfd / 0x4dbd）。
 
 ---
 
@@ -256,6 +258,17 @@ proto rev 10014                              ← 心跳回包已进分发器（�
 | 心跳回包缺 `u32 服务器时间` | 客户端刷 `No Heart Bit Recive:N`，10 秒一重连，最后弹「服务器断开」 | `OnAccountHeart` 回 `u32 time(nullptr)` |
 | `tools/byte_proxy.py` 的 5 秒 recv 超时 | 连接空闲 >5 秒就被代理断开（心跳间隔 10 秒）→ 客户端看到 EOF → 表现为"服务器踢人" | 接完连接后 `settimeout(None)` |
 
+### 4.2b 已解决：HTTP 登录回报缺 `accounttype` 字段
+
+**现象**：点「进入游戏」后卡在 title/选服，logcat 报
+`org.json.JSONException: No value for accounttype`。
+
+**反编译依据**：`classes2.dex` → `SDKManager.toGetLoginRepost`（SDKManager.java:408）
+调 `JSONObject.getString("accounttype")`，无 fallback，异常直接中断 SDK 回报流程。
+
+**修法**：`src/http_gateway.cpp` `BuildLoginReply` 加 `"accounttype":"0"`；
+self-test 同步更新。验证：修复后整份 logcat 该异常 **0 次**，登录 POST 200。
+
 ### 4.3 当前卡点：加载链的回包还不能让客户端完整跑完
 
 角色创建完成后客户端进入资源加载，**一口气发 70+ 条命令**。桩回包（纯零字段）
@@ -314,14 +327,13 @@ loading index 0..14    （客户端加载表逐个就绪）
 
 ## 5. 下一步（按成本排序）
 
-1. **把 `0x2ced`（cs_hist_get_list）的真回包补上**，看是不是它卡住了 `loading index 14`：
-   格式已摸清（`0x1d813b8`）：`u8 邮件类型(1..5)` → `u8 是否先清空` → `u16 条数` → 每条交给
-   `TK_MailsOperator::insertHist`；空列表就回 `类型, 0, 0`（**不要把 type 回 0**，会走断言分支）。
-2. **逐个把加载链命令转成真回包**：顺序就是 `/tmp/pkq_srv.log` 里的 `cmd=` 顺序；
-   优先那些“客户端会建对象/循环计数”的（`0x3a9c` magicbook、`0x3b61` trSpecial_info、
-   `0x4cf7`、`0x4cfd`、`0x4dbd` …）。
+1. **重跑一轮真客户端，确认加载链尾部停在哪个画面**：本轮（2026-10-28）跑完后客户端
+   停在实验室选精灵场景不进主城，srv.log 显示 ~1027 条命令全部应答后只剩心跳；
+   需要用 `frida_forge_once` 再跑一轮，重点观察 `loading index` 日志停在几号。
+2. **把加载链里回零/静默的命令转成真回包**：优先
+   `0x3a9c` magicbook、`0x3b61` trSpecial_info、`0x4cf7`、`0x4cfd`、`0x4dbd`。
 3. **给静默丢弃加开关**：现在 `World::ShouldAnswer()` 是硬编码列表；并发测试时可以改成
-   环境变量 `PKQ_DROP_CMDS=0x2ced,...`，方便一键回到“全回包”对照。
+   环境变量 `PKQ_DROP_CMDS=0x2e7d,...`，方便一键回到“全回包”对照。
 4. **`cs_trSpecial_info`(15201) / `cs_trSpecial_select`(15203) 补真回包**：初始精灵列表目前
    100% 是客户端本地表（`chooseger` + `general`），服务端没参与。
 5. **把已跑通的那几条写成回归断言**：`vertical_slice.py` 已经盖了 `cs_version`/`cs_account_login`；

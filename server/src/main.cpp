@@ -363,9 +363,12 @@ int SelfTest() {
   expect(request.path == "/select", "select path");
 
   const std::string reply = pkq::BuildLoginReply("acc1", "tok", 12380, "127.0.0.1", 1000);
+  // `accounttype` is read with getString() and no fallback by
+  // SDKManager.toGetLoginRepost (classes2.dex, SDKManager.java:408).
   for (const char* key : {"\"result\":0", "\"accid\":\"acc1\"", "\"uid\":\"acc1\"",
                           "\"valid_time\":1000", "\"server_list\":\"2,1,1,12380,127.0.0.1\"",
-                          "\"login_history\":\"\"", "\"age\":0", "\"login_ticket\":\"tok\""}) {
+                          "\"accounttype\":\"0\"", "\"login_history\":\"\"", "\"age\":0",
+                          "\"login_ticket\":\"tok\""}) {
     expect(reply.find(key) != std::string::npos, key);
   }
   // The version reply must carry `type`: the client calls atoi() on it without a

@@ -220,7 +220,11 @@ std::string BuildLoginReply(std::string_view accid, std::string_view ticket,
   out += FormatInt(valid_time);
   out += ",\"server_list\":\"";
   out += BuildServerListField(game_port, advertise_ip);
-  out += "\",\"login_history\":\"\",\"age\":0,\"login_ticket\":\"";
+  // SDKManager.toGetLoginRepost (classes2.dex, SDKManager.java:408) reads
+  // JSONObject.getString("accounttype") with no optString fallback: a reply
+  // without it throws JSONException and the channel login repost flow dies,
+  // leaving the title/server-list flow stuck. "0" is the normal-account type.
+  out += "\",\"accounttype\":\"0\",\"login_history\":\"\",\"age\":0,\"login_ticket\":\"";
   out += ticket;
   out += "\"}";
   return out;
