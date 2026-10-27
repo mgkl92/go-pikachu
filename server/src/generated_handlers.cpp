@@ -9703,7 +9703,10 @@ bool Handle_PM_PokedexManager__cs_gather_manual_info_for_tag(SessionContext* ses
   uint8_t arg0 = 0;
   in->ReadU8(&arg0);
   std::printf("[cs_gather_manual_info_for_tag] %llu\n", static_cast<unsigned long long>(arg0));
-  out->WriteU8(0);
+  // Real layout (PM_PokedexManager::sc_gather_manual_info_for_tag @0x1b8e09c):
+  // ReadUINT8(tag) -> tag must be 1..5 (b.hi -> return 1, reply discarded);
+  // tag 0 indexes out of bounds (tag-1). Echo the requested tag.
+  out->WriteU8(arg0);
   out->WriteU16(0);
   out->WriteU16(0);
   return true;
@@ -14019,7 +14022,13 @@ bool Handle_TK_DataShowPic__cs_gather_get_list(SessionContext* session, SerBuffe
   uint8_t arg0 = 0;
   in->ReadU8(&arg0);
   std::printf("[cs_gather_get_list] %llu\n", static_cast<unsigned long long>(arg0));
-  out->WriteU8(0);
+  // Real layout (TK_DataShowPic::sc_gather_get_list @0x1c785b4, libgame_arm64.so):
+  // ReadUINT8(tag) -> switch tag 1..5 (default: CCLog + return 1 => reply is
+  // silently discarded and the client retries the same command forever).
+  // Per branch: ReadUINT16(count); count==0 -> normal exit; else count x ReadUINT32.
+  // So the reply must ECHO the requested tag, not 0.
+  out->WriteU8(arg0);
+  out->WriteU16(0);   // count = 0 (empty list is accepted)
   out->WriteU16(0);
   out->WriteU32(0);
   out->WriteU16(0);
