@@ -1600,3 +1600,44 @@ TouchStates: <no displays touched>      ← 触摸事件根本没形成 touch st
 2. 用 `sendevent` 直接写触摸设备（绕开 `InputManager.injectInputEvent`），
    区分「注入 API 坏」与「设备驱动坏」；
 3. 杀掉 emulator 进程重启（不是 `adb reboot`），它是目前唯一还没试过的复位手段。
+
+### 跟进 2：三种注入方式 + emulator 进程级重启，全部无效
+```
+input -d 0 tap 540 1600          -> 无触摸
+input touchscreen swipe ...      -> 无触摸
+input swipe 540 1600 540 1500 300 -> 无触摸
+```
+`adb emu kill` 后重新拉起 emulator（不是 `adb reboot`）再走
+`tools/restart_env.sh`，`Cocos2dxGLSurfaceView.onTouchEvent` 依旧零调用。
+所以既不是模拟器运行状态，也不是注入 API 的 display/参数问题。
+
+`dumpsys input` 的 window 列表（同一 display 内，索引越大越靠下）：
+```
+[4] id=137 SubPanel:net.crimoon.pm.quickgame/ProjectTK
+[5] id=125 net.crimoon.pm.quickgame/ProjectTK
+[6] id=130 SurfaceView[net.crimoon.pm.quickgame/ProjectTK](BLAST)#0
+```
+层级合理，SubPanel 已被我们标成 NOT_TOUCHABLE（WMS 显示在 `fl=` 里），
+但 `TouchStates` 始终是 `<no displays touched>` —— 触摸连 touch state 都没形成。
+
+### 到目前为止已排除的原因
+| 假设 | 排除依据 |
+|---|---|
+| 坐标点错 | 场景树算出按钮世界坐标后换算，仍然无效 |
+| 屏幕熄屏 | `mWakefulness=Awake`，`screen_off_timeout=2147483647` |
+| 分辨率变化 | `wm size` 仍是 1080x2340 |
+| 客户端卡死 | EGL 60fps、心跳正常 |
+| QuickSDK 遮罩 | 已改 `FLAG_NOT_TOUCHABLE`，WMS 接受，仍无效 |
+| emulator 运行状态 | `adb emu kill` + 重启整个 emulator，仍无效 |
+| 注入 API 用法 | `tap`/`-d 0 tap`/`touchscreen swipe`/`swipe` 四种都试过 |
+
+### 下一个具体检查点
+1. 把 `dumpsys input` 里 `SubPanel`（id=137）**整行**取全（含
+   `touchableRegion=` 与 `inputConfig=`），确认 InputDispatcher 眼里它是否
+   真的不可触摸；我们改的是 WMS 侧 `fl=`，两者不一定同步。
+2. 用 `sendevent` 直接写触摸设备，完全绕开 `InputManager.injectInputEvent`：
+   若这样能触发触摸，说明注入路径坏了；若也不能，则问题在 WFX/WMS 的
+   touchable 计算。
+3. 对照实验：全新安装未打补丁的原始 APK（`reverse/rxjlw_971_quickgame.apk`）
+   点一下标题界面，确认触摸在该模拟器上对**任何**应用都正常 ——
+   这一步能把「模拟器/镜像问题」和「我们这个补丁版的问题」彻底分开。
