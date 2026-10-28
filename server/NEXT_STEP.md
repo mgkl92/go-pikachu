@@ -3664,3 +3664,61 @@ CALL CCScene::create        ← scene() 内部又建了一个 CCScene
 3. 无论哪条，**先让 `TK_SDKManager` 能安全构造**是当前的关键路径 ——
    它同时卡住 `PM_LayerStart`、`TK_SceneLoginBackground` 和
    `createSlectGer` 三条链路。
+
+## #75：SDKManager 其实构造正常 —— 撤回「半构造」假设
+
+### 直接读对象（frida attach）
+```
+instance = 0x7666d7c2c0
+vtable   = 0x755bd4d360          ← 有效
+obj+0x18 = 0x0                    ← ★ login layer 为空
+obj+0xd0 = 0x7cfb000000060106     ← 垃圾值（未初始化字段）
+obj+0xd8 = 0x0
+obj+0x148= 0x0
+vt+0xd8  = 0x755a5b6238           ← 虚表项有效，不是 null
+```
+再反汇编 `TK_SDKManager::TK_SDKManager() @0x1165348`：里面**没有任何 JNI 调用**
+（只有 `CCObject` 基类构造 + std::string 初始化 + `getServerType()`）。
+
+**所以「SDKManager 半构造」这个假设要撤回**：对象和 vtable 都是好的，
+真正为空的是 **`+0x18`（login layer）** —— 那是 `TK_LayerFirstLogin` 实例，
+只在登录场景创建时才被赋值。
+
+### 这带来一个必须记下的隐患
+我们现有的 patch（`cs_version` / `goLogin2` / `SceneLoginBackground::onEnter`）
+都会执行：
+```
+ldr x0, [inst, #0x18]     ; 取 layer
+bl onLoginWithPath(layer, ...)
+```
+**当前 `+0x18` 恒为 0**，也就是这些 patch 实际传的是 `nullptr`。它们没让进程崩
+（因为还没走到），但一旦走到就会崩 —— 这是下一个必踩的坑。
+
+### 新的确切卡点：`scene()` 成功返回，但 `replaceScene` 没被调用
+spawn 探针（hook `PM_LayerStart::scene` 的 onLeave + `CCDirector::replaceScene`）：
+```
+hooked
+PM_LayerStart::scene entered
+scene returned 0x76c6c86270        ← 返回有效指针
+（没有 replaceScene 调用）
+```
+`CheckOver` 的对应代码是：
+```
+1576c80: bl PM_LayerStart::scene
+1576c84: mov x1, x0
+1576c88: mov x0, x19        ; x19 = CCDirector::sharedDirector() 的返回值
+1576c8c: bl replaceScene
+```
+返回有效、却走不到 `bl replaceScene`，说明 `x19`（director）在这一步之前就被
+破坏了，或者我们那条 `b 0x1576c6c` 的 patch 让 `x19` 从未被正确赋值
+（原代码在 `0x1576c78` 才 `mov x19, x0`，而我们从 `0x1576c54` 直接跳到
+`0x1576c6c`，跳过了它前面的 `bl sharedDirector`）。
+
+### 下一步（非常具体）
+1. 先验证 `0x1576c6c` 真的是 `bl CCDirector::sharedDirector`（若不是，就是我跳错了位置）；
+2. 把 CheckOver 的 patch 改成**只跳过 SDK 查询、但保留 `x19` 赋值**：
+   在 `0x1576c54` 处放 `b 0x1576c78`（跳到 `bl sharedDirector` 之前那条）
+   而不是 `0x1576c6c`；
+3. 同时准备好 layer 的兜底：如果 `[inst+0x18]` 为空，就先调
+   `TK_LayerFirstLogin` 的创建入口（或跳过 `onLoginWithPath` 直接调
+   `cs_account_login`），避免下一步踩 null。
