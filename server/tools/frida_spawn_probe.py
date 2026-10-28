@@ -94,6 +94,39 @@ try {
     }
   });
   send({ e: '[probe] CCBReader hooked' });
+
+  // Drive the flow: poll until TK_SceneRoleCreate is the running scene's child,
+  // then activate it and ask for trSpecial_info so 0x3b62 switches the scene.
+  // Without this the probe only waits and never reaches the campaign CCB parse.
+  const pollDirector = new NativeFunction(base.add(0x1f35100), 'pointer', []);
+  const pollGetChildren = new NativeFunction(base.add(0x1f29940), 'pointer', ['pointer']);
+  const pollArrCount = new NativeFunction(base.add(0x1f3311c), 'int', ['pointer']);
+  const pollArrAt = new NativeFunction(base.add(0x1f3313c), 'pointer', ['pointer', 'uint']);
+  const pollOnEnter = new NativeFunction(base.add(0x1f2c740), 'void', ['pointer']);
+  const pollTrainer = new NativeFunction(base.add(0x1c0f284), 'pointer', []);
+  const pollTrSpecial = new NativeFunction(base.add(0x1c0f984), 'void', ['pointer']);
+  let drove = false;
+  const poll = setInterval(function () {
+    if (drove) return;
+    try {
+      const sc = pollDirector().add(0xb0).readPointer();
+      const kids = pollGetChildren(sc);
+      const n = kids.isNull() ? 0 : pollArrCount(kids);
+      for (let i = 0; i < n; i++) {
+        const c = pollArrAt(kids, i);
+        let name = '';
+        try { name = c.readPointer().sub(8).readPointer().add(8).readPointer().readCString(); } catch (e) {}
+        if (name.indexOf('TK_SceneRoleCreate') >= 0) {
+          drove = true;
+          clearInterval(poll);
+          send({ e: '[drive] RoleCreate found -> activate + trSpecial' });
+          pollOnEnter(sc);
+          setTimeout(function () { try { pollTrSpecial(pollTrainer()); } catch (e) {} }, 900);
+          return;
+        }
+      }
+    } catch (e) {}
+  }, 1500);
 } catch (e) { send({ e: '[probe] CCBReader hook failed: ' + e.message }); }
 
   send({ e: '[probe] onAssignCCBMemberVariable hooked (single hook)' });

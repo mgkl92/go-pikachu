@@ -3049,3 +3049,44 @@ FIRST CCNode::onEnter <CCScene> / <PM_LayerStart>
 把 `frida_late_init.py` 里的「激活 + `cs_trSpecial_info` + 等 `m_pNodeGer` +
 init + 算坐标」整段**搬进 spawn probe**，一次 spawn 跑完全流程。
 这才是前面几轮一直想要的组合：spawn 时序 + 主动驱动。
+
+## #58：★ 全流程可以 spawn 自动跑通了，而且定位到「精灵容器是空的」
+
+### 一次 spawn 跑完全部环节
+把「轮询到 `TK_SceneRoleCreate` 就自动激活 + 请求 `cs_trSpecial_info`」加进
+spawn probe（不再依赖外部 tap 时序），一次 spawn 就得到：
+```
+[probe] lifecycle hooks installed / CCBReader hooked / onAssignCCBMemberVariable hooked
+[drive] RoleCreate found -> activate + trSpecial        ← 自动驱动
+[bind] #1  "m_pNodeLoadPoint"     [bind] #2  "m_pNodeMap"
+[bind] #3  "m_pNodeRole"          [bind] #4  "m_pNodeGer"   ← 精灵容器
+[ger]  container = 0x7081025b50
+[bind] #5  "m_pEventStart0"       [bind] #6  "m_pEventEnd0"
+[bind] #7  "m_pEventStart1"       [bind] #8  "m_pEventStartGer1"
+[bind] #9  "m_pEventEnd1"         [bind] #10 "m_pEventEndGer1"
+[bind] #11 "m_pEventStart2"       [bind] #12 "m_pEventEnd2"
+```
+这是第一次「spawn 时序 + 主动驱动」完整组合成功，整条准备链可以一键复现。
+
+### 但精灵容器是空的
+```
+[ger] children = 0
+```
+`m_pNodeGer`（CCB 里绑定的精灵容器）**一个子节点都没有** ——
+所以不是「点不中精灵」，而是**精灵根本没被创建**。
+这也解释了为什么 `convertToUI` 之前拿不到有效坐标：没有节点可转。
+
+可能原因（按可能性）：
+1. 精灵是在 `PM_LayerCampaign::init` 的**后续异步流程**里创建的，我们在 init
+   之后只等了 1.2 秒就 dump，太早；
+2. 精灵挂在别的容器上（`m_pEventStartGer1` / `m_pEventEndGer1` 这两个名字
+   明显是「某事件的精灵」）；
+3. 创建精灵需要某条服务端数据（`chooseger` 表是本地表，但也可能需要
+   `cs_trSpecial_info` 之外的列表命令）。
+
+### 下一步
+1. 把 dump 延迟拉到 3~5 秒，再数一次 `m_pNodeGer` 的 children；
+2. 同时 dump `m_pEventStartGer1` / `m_pEventEndGer1` 两个容器的 children ——
+   如果精灵在那边，选精灵的点击目标就换过去；
+3. 若两处都空 → 精灵创建依赖协议数据，回到「哪条命令负责下发可选精灵」
+   （这比继续试按钮有方向得多）。
