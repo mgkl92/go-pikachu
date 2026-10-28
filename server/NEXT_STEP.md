@@ -2285,3 +2285,46 @@ cs_role_select_ger() returned
 下一步就集中在这一处：反汇编 `TK_SceneRoleCreate` 里
 `cs_role_select_ger` 的**应答处理**（`sc_role_select_ger`），看它收到 `u8 1`
 之后应该做什么动作 / 期待什么后续数据，再对照我们的回包。
+
+### `sc_role_select_ger` 的真实逻辑（`0x1e56c94`）
+```
+ReadUINT8(&result)
+result == 1 -> 0x1e56d34:
+      TK_Message::showMessage(msg, 20.0)      ← 又一处提示
+      TK_RoleData::getInstance()->cs_role_info()       -> 0x2775
+      TK_GerManager::getInstance()->cs_ger_info()      -> 0x28a1
+      TK_TeamData::getInstance()->cs_ger_pos_list()    -> 0x28ab
+result == 2 / 3 / 4 -> 另外三个分支（0x1e56d88 / 0x1e56da0 / ...）
+```
+**所以客户端本来就会在 27c6 成功后自动发这三条命令** —— 我们不需要自己调，
+这也解释了历史上的加载链是怎么起来的。
+
+### 但它没走完：渲染线程崩了
+这一轮 `27c6` 成功后只看到 6 条命令，随后客户端退回
+`go to : TK_SceneServerList`，并产生了新 tombstone：
+```
+tombstone_30
+#00 0x1ee2c84  libgame.so
+#01 0x1ee2d08  libgame.so
+#02 0x1f31b18  libgame.so
+#03 0x1fa8ca8  libgame.so
+#04 0x1f2e1a4  libgame.so
+#05 0x1f743f0  libgame.so
+#06 art_jni_trampoline+88
+#07 org.cocos2dx.lib.Cocos2dxRenderer.onDrawFrame+80   ← 渲染线程
+```
+崩在**渲染线程**而不是我们调用的线程：发包确实成功了，但客户端随后要更新
+这个场景的 UI，而 UI 本身是不完整的（我们从来没让它正常初始化过）。
+
+### 结论：`27c6` 这一环已经打通，卡点回到「角色创建场景的 UI 为什么是残缺的」
+现在的证据链很完整：
+- 发包路径可用（禁用 `showMessage` 后 `cs_role_select_ger()` 正常返回）；
+- 服务端逻辑正确（`type=5020` 落到 `role=6`）；
+- 客户端应答处理也会正确触发 `cs_role_info`/`cs_ger_info`/`cs_ger_pos_list`；
+- 但渲染线程紧接着崩，说明这个场景的节点树在此时是坏的。
+
+也就是说：**问题不在协议，而在这个场景的创建过程被跳过/中断**。
+下一步应该反汇编 `TK_SceneRoleCreate` 的构造链
+（`create @?` → `init @0x1e57a08` → `onEnter @0x1e57bf4`），
+确认正常流程里是谁把它 `replaceScene` 进来、以及在进来之前
+必须完成哪些初始化 —— 而不是继续从协议侧找原因。
