@@ -107,10 +107,41 @@ def emit_return_int(value: int) -> bytes:
 # takes the good branch whenever its login layer (this+0x18) is non-null, so we
 # jump straight there with a literal account name instead.
 CS_VERSION_VADDR = 0x1D0678C
+SCENE_LOGIN_ONENTER = 0x1E4E6F8
+SDK_MANAGER_GET_INSTANCE = 0x1165820
 GOLOGIN2_VADDR = 0x1162054
 ON_LOGIN_WITH_PATH = 0x1D040F0
 ACCOUNT_LITERAL_VADDR = 0x2370091   # 8 NUL bytes right after "setZBURL\0"
 ACCOUNT_LITERAL = b"guest\x00"
+
+
+def build_onenter_login(insn_addr: int, literal_addr: int, get_instance: int,
+                        target: int) -> bytes:
+    """Login-scene onEnter stub: layer = manager->[0x18]; onLoginWithPath(layer, lit, lit)."""
+    def adrp(ins, tgt, rd):
+        d = ((tgt & ~0xFFF) - (ins & ~0xFFF)) >> 12
+        im = d & 0x1FFFFF
+        return 0x90000000 | ((im & 3) << 29) | (((im >> 2) & 0x7FFFF) << 5) | rd
+
+    def add_i(rd, rn, imm):
+        return 0x91000000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd
+
+    def bl(ins, tgt):
+        return 0x94000000 | (((tgt - ins) >> 2) & 0x3FFFFFF)
+
+    words = [
+        0xA9BE7BFD,                       # stp x29,x30,[sp,#-0x20]!
+        0x910003FD,                       # mov x29,sp
+        bl(insn_addr + 8, get_instance),
+        0xF9400C00,                       # ldr x0,[x0,#0x18]
+        adrp(insn_addr + 16, literal_addr, 1),
+        add_i(1, 1, literal_addr & 0xFFF),
+        0xAA0103E2,                       # mov x2,x1
+        bl(insn_addr + 28, target),
+        0xA8C27BFD,                       # ldp x29,x30,[sp],#0x20
+        0xD65F03C0,                       # ret
+    ]
+    return b"".join(struct.pack("<I", w) for w in words)
 
 
 def build_auto_login(insn_addr: int, literal_addr: int, target: int) -> bytes:
@@ -218,6 +249,17 @@ def main() -> int:
                 print(f"[patch] cs_version() isAlive guard @ {addr:#x} -> nop")
             else:
                 print(f"[patch] guard @ {addr:#x} bytes differ ({original.hex()}); skipped")
+
+    # The client never reaches cs_version() on its own: tapping "enter game" makes
+    # the Java SDK open its own Activity and the flow stalls there. onEnter of the
+    # login background scene fires much earlier, so hand the flow to
+    # onLoginWithPath right there (this is the earliest native hook available).
+    if not args.no_auto_login_patch:
+        code = build_onenter_login(SCENE_LOGIN_ONENTER, ACCOUNT_LITERAL_VADDR,
+                                   SDK_MANAGER_GET_INSTANCE, ON_LOGIN_WITH_PATH)
+        blob[vaddr_to_file(SCENE_LOGIN_ONENTER):
+             vaddr_to_file(SCENE_LOGIN_ONENTER) + len(code)] = code
+        print("[patch] SceneLoginBackground::onEnter -> auto onLoginWithPath")
 
     # cs_version() runs once the socket is up and `this` is the login layer, so it
     # is the earliest safe point to hand the flow to onLoginWithPath without the

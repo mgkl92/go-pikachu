@@ -3430,3 +3430,37 @@ adb shell am start .../SplashActivity  -> pid 存活
   这可能是渲染卡住的原因，下一步先切 `-gpu swiftshader_indirect` 重启模拟器复测；
 - 若渲染正常后点击仍无反应，则回到 #58 那条已验证的路径：用
   `TK_SceneRoleCreate` 的自动驱动思路，把「进入游戏」也 patch 成自动触发。
+
+## #69：GL 用 SwiftShader 修好了，但客户端卡在「场景根本没创建」
+
+### 本轮验证的三件事
+1. **SwiftShader 能消除 GL 报错**（`-gpu swiftshader_indirect`）：
+   `Failed to link program` / `OpenGL error 0x0501` 归零。但 SwiftShader 太慢，
+   加载 spine 资源要数分钟，不适合作为迭代环境。Metal 下的 GL 报错**是良性的**，
+   客户端照样能跑到 ProjectTK。
+2. **so patch 的自动登录钩子顺序有问题**：
+   `TK_SceneLoginBackground::onEnter @0x1e4e6f8` 已被 patch 成
+   「layer = TK_SDKManager+0x18 → onLoginWithPath(layer,"guest","guest")」，
+   但 frida 诊断显示 **onEnter / onLoginWithPath / cs_version 一次都没被调用**。
+3. **根因：cocos 场景从未创建**
+   ```
+   mResumedActivity = ProjectTK
+   logcat "go to : ..." 出现次数 = 0
+   [http] /v1/system/init -> 200, /v1/api/init -> 200   (有)
+   [net]  cmd=0x... 数量 = 0                            (无)
+   ```
+   客户端停在 ProjectTK 的 native 初始化，连第一个场景都没建，
+   所以挂在 onEnter 上的自动登录永远不会触发 —— 这是个**循环依赖**：
+   场景等 SDK 登录，登录钩子等场景。
+
+### 下一步（具体到可验证）
+用 frida 诊断 ProjectTK 启动后**实际调用了哪些 native 入口**：
+```
+hook TK_SDKManager::getInstance (0x1165820)、goLogin (0x1161e94)、
+     goLogin2 (0x1162054)、TK_SceneLoginBackground::scene、
+     TK_LayerFirstLogin::onLoginWithPath (0x1d040f0)
+→ 看哪个先被调用、调用时参数是什么
+```
+如果 `goLogin2` 被调用但我们的 patch 没生效，说明 patch 落点不对；
+如果这些都没被调用，就要 hook `JNI_OnLoad` / `JavaCppHelper` 找真正的启动入口，
+把自动登录挂到**比场景更早**的位置（比如 ProjectTK 的 native 初始化）。
