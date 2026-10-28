@@ -2953,3 +2953,38 @@ FIRST CCNode::onEnter <14TK_MessageBox3>
 哪条文案（`TK_TextMgr::getText` 的 key），而文案对应的就是「它在等什么」。
 比继续猜按钮位置更有信息量 —— 因为这是我们第一次看到**客户端自己说出
 它在等什么**。
+
+## #55：`TK_TextMgr::getText` 也未命中（探针窗口问题）
+
+`/tmp/probe_textkey.py` hook `TK_TextMgr::getText(std::string const&) @0x115f550`，
+想抓出客户端「在等什么」的文案 key。14 秒窗口内**零命中**，说明：
+- 要么文案在探针挂上之前就已经取过了（提示框早就弹出来了）；
+- 要么 `std::string` 的 data 读取方式不对（libc++ 短串用 SSO，指针不在 +0）。
+
+要抓到它必须**在弹框那一刻正好挂着**，也就是又是 spawn 模式 + 全流程时序控制。
+这是第四次因为「探针窗口/时序」没抓到目标了（#49 `CCBReader`、#52 `startWalking`、
+#54 精灵坐标、本次），已经形成一个明确的工程结论：
+
+> 这套代码里凡是与「场景创建 / CCB 加载 / 提示框弹出」相关的一次性观测，
+> **都必须走 spawn 模式并提前挂好 hook**，attach-then-do 的方式几乎必定错过。
+
+### 项目当前状态（截至本轮，供下次接手）
+**已确证并修复的机制**（都有 spawn 级或反汇编级证据）：
+1. `m_pNextScene(+0xb8) == 0` → `setNextScene` 不跑 → 场景只渲染不 `onEnter`；
+   手动 `CCNode::onEnter(running)` 可修复（`tools/frida_activate_and_select.py`）。
+2. 激活后 `0x3b62` 才能送达 `TK_SceneRoleCreate::onServerMsgRecv`
+   → 真正触发 `PM_LayerCampaign::createSlectGer()` + `replaceScene`，**场景切换成功**。
+3. `PM_LayerCampaign::init` 必须在对应 CCB 加载**之后**调用，否则 48 个
+   `strcmp` 匹配不到成员；就绪信号用 `onAssignCCBMemberVariable` 收到
+   `m_pNodeGer`（`tools/frida_late_init.py`）。
+4. 绑定成功后 `CCMenuItem::activate` 可用（能触发 `0x3fc6` 等业务命令），
+   不再是「必崩」。
+5. 选精灵是**两步**：先选中 `m_pNodeGer` 里的 `CCSprite`，再 activate 确认按钮
+   —— 我们只做了第二步（`tools/frida_select_starter.py`，6 个大按钮全试过，无 `27c6`）。
+
+**已知的下一步方向**（按信息量排序）：
+1. 抓 `TK_MessageBox3` / `TK_TextMgr::getText` 的文案 key —— 客户端会自己说出
+   它在等什么（需 spawn 模式 + 全流程时序）；
+2. 选中精灵的模拟：`m_pNodeGer` 容器的子节点 + `convertToUI` 坐标 → `input tap`
+   （场景激活后 transform 才有效）；
+3. 若两者都通，则应能发出 `cs_role_select_ger (0x27c6)` → 加载链 → 主城。
