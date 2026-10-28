@@ -1,0 +1,104 @@
+"""Spawn the client and make QuickSDK report success without its servers.
+
+The channel SDK never finishes init() here (logcat: `login failed content：
+请先初始化`), so every forge attempt in native code is rejected before it can
+reach the login flow. This script spawns the process, hooks the Java entry
+points and answers them as if the channel had worked:
+
+* QGManager.init(...)  -> callback.onSuccess()
+* QGManager.login(...) -> callback.onSuccess()
+* the identity getters -> fixed values, so native never sees a null token
+
+Nothing talks to quicksdk.net, which is what makes this independent of DNS,
+hosts or adb reverse.
+"""
+
+import subprocess
+import sys
+import time
+
+import frida
+
+PACKAGE = "net.crimoon.pm.quickgame"
+ACTIVITY = "com.crimoon.common.SplashActivity"
+ACCOUNT = "pkqtest001"
+TOKEN = "pkqtesttoken0001"
+
+SCRIPT = r"""
+const ACCOUNT = '%s';
+const TOKEN = '%s';
+
+function ok(cb) {
+  try {
+    const QGCallBack = Java.use('com.quickgamesdk.callback.QGCallBack');
+    const obj = Java.cast(cb, QGCallBack);
+    setTimeout(function () {
+      try { obj.onSuccess(); } catch (e) { send({ e: 'onSuccess threw: ' + e.message }); }
+    }, 120);
+  } catch (e) { send({ e: 'callback cast failed: ' + e.message }); }
+}
+
+Java.perform(function () {
+  const QG = Java.use('com.quickgamesdk.QGManager');
+
+  QG.init.overload('android.app.Activity', 'java.lang.String',
+                   'com.quickgamesdk.callback.QGCallBack').implementation = function (act, code, cb) {
+    send({ e: 'init(' + code + ') -> forced success' });
+    ok(cb);
+  };
+
+  QG.login.overload('android.app.Activity',
+                    'com.quickgamesdk.callback.QGCallBack').implementation = function (act, cb) {
+    send({ e: 'login() -> forced success' });
+    ok(cb);
+  };
+
+  QG.slienceLogin.overload('android.app.Activity',
+                           'com.quickgamesdk.callback.QGCallBack').implementation = function (act, cb) {
+    send({ e: 'slienceLogin() -> forced success' });
+    ok(cb);
+  };
+
+  const fakes = {
+    getUID: ACCOUNT, getUserName: ACCOUNT, getLoginToken: TOKEN,
+    getAuthToken: TOKEN, getChannelId: '0', getLoginType: 'guest',
+    getOaid: '', getProductCode: 'pkq', getSDKOrderID: ''
+  };
+  Object.keys(fakes).forEach(function (name) {
+    try {
+      QG[name].overload().implementation = function () {
+        send({ e: name + ' -> ' + fakes[name] });
+        return fakes[name];
+      };
+    } catch (e) {}
+  });
+  [['isGuest', true], ['getRealName', true], ['isBindPhone', false], ['getAge', 20]].forEach(function (pair) {
+    try {
+      QG[pair[0]].overload().implementation = function () { return pair[1]; };
+    } catch (e) {}
+  });
+  send({ e: 'sdk hooks installed' });
+});
+""" % (ACCOUNT, TOKEN)
+
+
+def main() -> int:
+    device = frida.get_device("emulator-5554", timeout=10)
+    subprocess.run(["adb", "shell", "am", "force-stop", PACKAGE], capture_output=True)
+    time.sleep(2)
+    # Android spawn takes the package only; the launcher activity comes from
+    # the manifest, which is what SplashActivity is.
+    pid = device.spawn([PACKAGE])
+    session = device.attach(pid)
+    script = session.create_script(SCRIPT)
+    script.on("message", lambda m, d: print("  ", (m.get("payload") or m).get("e", m)))
+    script.load()
+    device.resume(pid)
+    print(f"[sdk-forge] spawned pid {pid}, hooks installed")
+    seconds = int(sys.argv[1]) if len(sys.argv) > 1 else 60
+    time.sleep(seconds)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

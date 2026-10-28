@@ -108,8 +108,14 @@ pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* re
     return response;
   }
   // Login: "/&devid=<uni>&version=<ver>&qdevid=<qdevid>".
-  if (path == "/") {
-    const std::string* devid = request.Query("devid");
+  //
+  // TK_SDKManager::getLOGIN_SERVER_URL (+0x38) is http://127.0.0.1:12380/, and the
+  // client's flow ends with GET /loginquick?uid=...&access_code=... -- the
+  // "quick login" that trades the channel identity for a game ticket. Both
+  // endpoints answer with the same envelope, only the account parameter differs
+  // (`devid` for the raw login, `uid` for loginquick).
+  if (path == "/" || path == "/loginquick") {
+    const std::string* devid = request.Query(path == "/" ? "devid" : "uid");
     std::string accid = (devid != nullptr && !devid->empty()) ? *devid : "guest";
 
     // Reuse the same account the binary protocol logs in with, so HTTP and framed
@@ -509,7 +515,14 @@ int main(int argc, char** argv) {
       continue;
     }
     std::printf("pkq-server http listener on 0.0.0.0:%d\n", http_port);
-    std::thread(serve_forever, fd, true, "http").detach();
+    // These listeners also have to accept framed traffic. The client derives its
+    // account URL from TK_SDKManager::getLOGIN_SERVER_URL (which is
+    // http://127.0.0.1:12380/) and then dials what it believes to be the game
+    // server on that same port; with an HTTP-only listener the frames are eaten
+    // and the client logs "socket recv thread start" immediately followed by
+    // "socketRecvThread Error: 0 0". ServeConnection already tells the two
+    // apart by the first four bytes, so simply stop forbidding frames here.
+    std::thread(serve_forever, fd, false, "http").detach();
   }
 
   serve_forever(game_fd, false, "game");

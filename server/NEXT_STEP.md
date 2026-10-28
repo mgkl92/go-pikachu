@@ -1292,3 +1292,85 @@ for p in 80 11010 12380 12381; do adb reverse tcp:$p tcp:$p; done
 的 connect/send（`0x1129ba8` 附近有 destroyInstance 等符号），
 把客户端真正要连的 `host:port` 打出来，再决定是改 `server_list` 的端口
 还是再补一条 `adb reverse`。
+
+## #25：TCP 协议链首次打通（本项目的分水岭）
+
+### 三个根因，缺一个都到不了这里
+
+**1. 渠道 SDK 从未初始化，任何 native 伪造都会被它拒绝**
+```
+E channel.quickgame: login failed content：请先初始化
+```
+`QGManager.init(Activity, String, QGCallBack)` 依赖真实渠道服务器，
+在我们这套本地 mock 下必然失败；于是 `TK_SDKManager::login` 与直接调
+`TK_LayerFirstLogin::onLoginWithPath` 都拿不到有效身份。
+坏消息是这条错误只出现在 Java 日志里，native 层只表现为
+`access violation`（fire 崩）或静默不动。
+
+**解法**：`tools/frida_forge_sdk.py` 用 `device.spawn` 在进程启动时 hook
+`com.quickgamesdk.QGManager`：
+- `init(...)` → 立刻 `callback.onSuccess()`
+- `login(...)` / `slienceLogin(...)` → 立刻 `callback.onSuccess()`
+- `getUID/getUserName/getLoginToken/getAuthToken/getChannelId/getLoginType/...`
+  → 固定值（`pkqtest001` / `pkqtesttoken0001`）
+完全不碰 quicksdk.net，因此与 DNS、hosts、adb reverse 都解耦。
+实测日志：`init(...) -> forced success` / `login() -> forced success` /
+`getUID -> pkqtest001`。
+
+**2. `/loginquick` 未实现**
+客户端拿到渠道身份后请求：
+```
+GET /loginquick?uid=pkqtest001&access_code=5375...|||134|||0125...|||pkqtest001|||43d4...&accounttype=134&devid=...&version=9.7.1
+```
+原来返回 404。`src/main.cpp` 现在让它与 `"/"` 共用同一套应答
+（`BuildLoginReply`：`result/accid/uid/valid_time/server_list/accounttype/
+login_history/age/login_ticket/...`），只是账号参数取 `uid` 而不是 `devid`。
+
+**3. 游戏帧全打到 12380，被 HTTP 监听器吃掉**
+客户端内置的登录地址是 `http://127.0.0.1:12380/`
+（`TK_SDKManager::getLOGIN_SERVER_URL @0x11613d8` = `ldr x0,[x0,#0x38]`），
+但它的**游戏 socket 也连 12380**，不是 `server_list` 里给的 12381。
+旧代码把 HTTP 端口设成 `http_only`，于是出现：
+```
+E cocos2d-x debug info: socket recv thread start!
+E cocos2d-x debug info: >>> proto sent 10013, expect rev 10014
+E cocos2d-x debug info: socket send succeed!
+E cocos2d-x debug info: socketRecvThread Error: 0 0
+E cocos2d-x debug info: socket is connect : 0
+```
+`ServeConnection` 本来就会用前 4 字节区分 HTTP 与帧，所以把 HTTP 监听
+从 `serve_forever(fd, true, ...)` 改成 `false` 即可同时接两种协议。
+
+### 打通后的完整链路（一次会话，220 条命令）
+```
+[net] session 2 cmd=0x300d in=7B  -> out=3B     cs_version
+[net] session 2 cmd=0x2711 in=153B-> out=86B    cs_account_login
+[net] session 2 cmd=0x2720 in=26B -> out=1B     cs_rolename_check
+[net] session 2 cmd=0x2713 in=27B -> out=1B     cs_account_create
+[net] session 2 cmd=0x3b63 in=2B  -> out=1B
+[net] session 2 cmd=0x2775 in=0B  -> out=205B   cs_role_info
+[net] session 2 cmd=0x3b61 in=0B  -> out=6B     cs_trSpecial_info
+[net] session 2 cmd=0x27b1 in=0B  -> out=7B
+...                                             (加载链)
+[net] session 2 cmd=0x27c6 in=2B  -> out=1B     cs_role_select_ger（选初始精灵）
+[net] session 2 cmd=0x28a1 in=0B  -> out=158B   cs_ger_info
+[net] session 2 cmd=0x28ab in=0B  -> out=17B    cs_ger_pos_list（本轮新真回包生效）
+```
+客户端侧同时能看到 `proto rev 10014`（心跳往返成功）与
+`loading index 12 TRSPECIAL_INFO / 13 GALACTICA_WAR / 14 SC_MAINTASK_INFO`
+（15 个加载阶段全部走完）。
+
+### 仍未解决：`UID:0 ger instance not exist` 121 次
+DB 侧是干净的：
+```
+ger: id=1..4, role_id=1..4, type_id=5020   （没有 id=0 的行）
+```
+0x28ab 回的 17 字节正是新实现的
+`u16 flag + u64 ger.id + u8 pos + u16 0 + u8 + u8 + u16`（2+8+1+2+1+1+2=17），
+所以它引用的 uid 是真实的 4，不是 0。**说明还有另一条回包在写 uid 0**。
+
+定位工具已就绪：`tools/frida_trace_uid0.py` 会 hook
+`TK_GerManager::getGerDataByUID @0x1ea131c`、在 uid 命中 0 时取
+`Thread.backtrace(6)` 并去重统计调用方。下一轮的操作顺序是：
+起客户端 → **先把探针 attach 上** → 再走选精灵触发加载链
+（本轮是先跑完加载才 attach，`total=0`，抓了个空）。
