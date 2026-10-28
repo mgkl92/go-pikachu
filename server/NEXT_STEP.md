@@ -2652,3 +2652,39 @@ selector 是否已绑定、`CCTableView` 是否已经 `reloadData` 都还没确�
 下一步应该先做一件事：切到 `PM_LayerCampaign` 后**只读不写**——等几秒，
 dump 场景树 + item 的 `m_obPosition` 链 + tombstone 是否产生，
 确认这个界面到底是「可交互」还是「同样缺初始化」，再决定下一步动作。
+
+## #47：只读观察 —— 切换成功且稳定，但选精灵层的 item 仍未绑定
+
+`tools/frida_switch_and_inspect.py`：激活 → 重新请求 `cs_trSpecial_info`
+→ 等 4 秒 → **只读** dump，不碰任何 UI 方法。
+
+```
+scene before=CCScene
+cs_trSpecial_info sent
+after switch: scene=CCScene children=1
+  child[0] PM_LayerCampaign
+    item world=732,1237 size=4x4
+    item world=640,1639 size=188x70      ← 主按钮
+    item world=640,1551 size=208x64      ← 主按钮
+    item world=910,1773 size=135x139
+    item world=640,1566 size=188x70
+    ...（共 24 个）
+```
+**客户端没有崩**，进程存活。所以 #46 之后那次崩溃确实是 `activate` 触发的：
+这些 item 的 selector 没绑定，`activate()` 调到空的 `m_pfnSelector` 就崩。
+
+### 两个结论
+1. **切换流程可以稳定重复**：激活 + `cs_trSpecial_info` → 稳定进入
+   `PM_LayerCampaign`，不再需要碰 UI。
+2. **item 的 `m_obPosition` 累加值就是这些数**（`640,1639` 等），
+   在 `640x1223` 的 scene 之外 —— 说明内容层的设计尺寸本来就比 scene 大，
+   所以「按 scene 换算屏幕坐标」注定失败。坐标不是问题，`selector`
+   没绑定才是问题。
+
+### 下一步
+hook `PM_LayerCampaign::init` / `onEnter` / `createSlectGer`，确认这个层被
+`replaceScene` 之后到底有没有跑过初始化：
+- 如果 `init` 没跑 → 和 `TK_SceneRoleCreate` 一样的问题，需要在切换后补一次
+  `onEnter`（`frida_switch_and_inspect.py` 里已经证明补 `onEnter` 是安全的）；
+- 如果 `init` 跑了 → 那就是 CCB 里「选精灵单元」的数据源为空，
+  回到协议侧找填充这个列表的命令。
