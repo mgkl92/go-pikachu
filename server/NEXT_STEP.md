@@ -1720,3 +1720,24 @@ cocos2d::CCNode::convertToWorldSpaceAR(CCPoint const&) @0x1f2ca84
 **教训**：探针必须可证伪。以后判断「事件有没有到达」时，
 探针只许读（`onEnter` 里 `send`），不许改转发 —— 要改就必须同时跑一个
 「不装任何 hook」的对照实验，就像这次用空脚本做的那样。
+
+### convertToUI 方案：已实现，但返回值还不对
+写了临时脚本（未入库）对每个 `CCMenuItemImage` 调：
+```
+CCNode::convertToWorldSpaceAR(CCPoint const&)  @0x1f2ca84   x0=this, x1=&p, 结果在 x0
+CCDirector::convertToUI(CCPoint const&)        @0x1f35a44
+```
+返回约定确认过了：两条路径都以 `mov x0, x22` / `mov x0, x13` 之类把 8 字节的
+`CCPoint` 打包进 `x0` 返回，**不是 sret**，所以 `NativeFunction(..., 'uint64', ...)`
+的调用形式是对的。
+
+但实测拿到的值是 `236233670262784`（= `0xD6D000000000`）这类地址样数字，
+不是合理的坐标。两个可疑点：
+1. `Memory.alloc(8)` 传进去的 `CCPoint` 是否被引擎当成有效引用（可能需要
+   节点 transform 已 `update`，或在渲染线程外调用导致脏读）；
+2. frida 对 `uint64` 返回值的处理（`Int64.and(0xFFFFFFFF).toNumber()` 再
+   `Float32Array` 重解释）是否在我们这一步丢了数据。
+
+下一步：先只用 `toWorldAR` 单步验证（打印原始 `x0` 与拆解结果），
+确认单步正确后再串 `convertToUI`；必要时改成在 `send` 里直接回传两个
+`u32` 而不是在 JS 里做 Float32 重解释。
