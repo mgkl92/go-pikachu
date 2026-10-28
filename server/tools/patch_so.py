@@ -116,12 +116,27 @@ STARTCHECK_OVER = 0x1576C4C
 STARTCHECK_OVER_SDKCHECK = 0x1576C54
 STARTCHECK_OVER_SCENE = 0x1576C6C
 STARTCHECK_OVER_NULLGUARD = 0x1576C74
+STARTCHECK_TICK = 0x1577094
 STARTCHECK_INIT_BRANCH = 0x1576E90
 SDK_MANAGER_GET_INSTANCE = 0x1165820
 GOLOGIN2_VADDR = 0x1162054
 ON_LOGIN_WITH_PATH = 0x1D040F0
 ACCOUNT_LITERAL_VADDR = 0x2370091   # 8 NUL bytes right after "setZBURL\0"
 ACCOUNT_LITERAL = b"guest\x00"
+
+
+def build_tick_checkover(insn_addr: int, check_over: int) -> bytes:
+    """tick(float) -> frame; bl CheckOver(this); ret."""
+    def bl(ins, tgt):
+        return 0x94000000 | (((tgt - ins) >> 2) & 0x3FFFFFF)
+    words = [
+        0xA9BF7BFD,
+        0x910003FD,
+        bl(insn_addr + 8, check_over),
+        0xA8C17BFD,
+        0xD65F03C0,
+    ]
+    return b"".join(struct.pack("<I", w) for w in words)
 
 
 def build_init_checkover(insn_addr: int, check_over: int) -> bytes:
@@ -285,6 +300,29 @@ def main() -> int:
     # sanity test we can safely skip.
     # (The running-scene null guard at 0x1576c74 must stay: NOP-ing it makes
     # replaceScene run before runWithScene and the process dies immediately.)
+
+    # Second setServerIP call site: TK_LayerFirstLogin::setDefaultServerInfo
+    # (0x1d05234) loads the literal through [[this+0x1c8]+0x30], another member that
+    # is never filled in our flow, so setServerIP gets null and strlen faults.
+    # Point it at the patched accessor instead.
+    if not args.no_cs_version_patch:
+        for insn, target in ((0x1D05244, "getServerIP"), (0x1D05248, None)):
+            if target is None:
+                blob[vaddr_to_file(insn):vaddr_to_file(insn) + 4] = bytes.fromhex("1f2003d5")
+            else:
+                delta = (SYMBOL_VADDR[target] - insn) >> 2
+                blob[vaddr_to_file(insn):vaddr_to_file(insn) + 4] = struct.pack(
+                    "<I", 0x94000000 | (delta & 0x3FFFFFF))
+        print("[patch] setDefaultServerInfo setServerIP argument -> bl getServerIP")
+
+    # CheckOver needs a running scene, but nothing calls it once the modal is gone.
+    # PM_LayerGameStartCheck::tick(float) runs every frame, and by then cocos has
+    # set +0xb0, so invoking CheckOver from tick lets its own guard decide when to
+    # switch; after the scene changes this layer stops ticking, so it fires once.
+    if not args.no_startcheck_patch:
+        code = build_tick_checkover(STARTCHECK_TICK, STARTCHECK_OVER)
+        blob[vaddr_to_file(STARTCHECK_TICK):vaddr_to_file(STARTCHECK_TICK) + len(code)] = code
+        print(f"[patch] PM_LayerGameStartCheck::tick -> CheckOver()")
 
     # CheckOver() asks TK_SDKManager for the login state through a virtual call
     # (vtable+0x148) before choosing a scene. The manager object is only half

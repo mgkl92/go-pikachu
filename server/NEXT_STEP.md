@@ -3759,3 +3759,44 @@ grep -nE "(bl|b)\s+[0-9a-f]+ <_ZN22PM_LayerGameStartCheck9CheckOverEv>" libgame_
    `CCDirector::sharedDirector()->getScheduler()->scheduleSelector(...)`
    安排一帧后调 CheckOver —— 需要写一小段 stub，但只调一次即可。
    （`CCScheduler::scheduleSelector` 有导出符号，可以照 `emit_*` 的方式生成 stub。）
+
+## #77：补上第二个 `setServerIP` 崩溃点；`tick → CheckOver` 生效但场景栈变空
+
+### 找到 `tick`（每帧回调），用它解决「CheckOver 调太早」
+`PM_LayerGameStartCheck::tick(float) @0x1577094` —— 每帧调用，此时 cocos 已经
+`runWithScene`（`+0xb0` 有值）。patch 成 `bl CheckOver; ret`：
+场景切走后这个层不再 tick，所以只会触发一次。
+（`init` 里的 CheckOver 调用保留，它在早期会被 `+0xb0 == null` 的守卫挡掉，无害。）
+
+### 第二个 `setServerIP` 崩溃点（tombstone_33 指出）
+```bash
+grep -n "0x1129e34 <...setServerIP" libgame_dis.txt
+# 3345313: 1d0524c   ← 新发现
+# 3346772: 1d068e0   ← 早已 patch
+```
+`0x1d0524c` 在 `TK_LayerFirstLogin::setDefaultServerInfo @0x1d05234`：
+```
+1d05244: ldr x0, [x19, #0x1c8]    ; 成员，未初始化
+1d05248: ldr x0, [x0,  #0x30]     ; 再解引用 → null
+1d0524c: bl setServerIP(x0)       ; strlen(null) → SIGSEGV fault -24
+```
+同样改成 `bl getServerIP` + nop 填空（`patch_so.py` 里新增一条）。
+
+### 当前状态
+```
+pid 存活（8859），无新 tombstone
+running scene = null, next = null      ← 场景栈是空的
+[net] cmd=0x... = 0
+```
+两处 setServerIP 都修了、`tick→CheckOver` 也生效了，但 running scene 变成 null：
+说明 `replaceScene` 执行过（旧场景被销毁），而新场景没留下来
+（`PM_LayerStart::scene()` 生成的对象可能创建失败，或随后被销毁）。
+
+### 下一步（具体）
+1. 用 spawn 探针 hook `CCDirector::replaceScene` 的 onLeave，读 `+0xb0` 和 `+0xb8`，
+   确认 replaceScene 是被"立即切换"还是"排队到下一帧"（cocos 有 `m_pNextScene` 机制）；
+2. 如果 `+0xb8` 被设了但 `drawScene` 里的 `setNextScene` 没跑，那就是
+   `drawScene` 的调用链断了 —— 这与 #67 那条「`m_pNextScene` 为空导致场景不激活」
+   是同一处机制，可以直接复用当时的分析；
+3. 同时确认 `PM_LayerStart::scene()` 返回的对象在 `replaceScene` 之后是否被 release
+   （引用计数问题会让新场景立刻销毁）。
