@@ -1917,3 +1917,40 @@ screen_y =        1639  * (1080/640) =  2766      (y 向下)
    + UID:0 修复）本身是可交付的成果，可以把它们固化成回归测试
    （`vertical_slice.py` 扩展覆盖 `cs_role_info` / `cs_ger_info` /
    `cs_ger_pos_list` / `cs_mirage_gerlist`），而不是继续在 UI 上耗。
+
+## #32：选精灵的入口找到了，但直接调用不划算
+
+`PM_LayerSelectGerConfirm`（选精灵确认弹窗，历史上点「确定」后发出
+`cs_role_select_ger (0x27c6)` 的就是它）：
+```
+PM_LayerSelectGerConfirm::create(unsigned short)          @0x17e5088 附近
+PM_LayerSelectGerConfirm::init(unsigned short)             @0x17e5060
+PM_LayerSelectGerConfirm::onConfirmClicked(CCObject*)      @0x17e4dd4
+PM_LayerSelectGerConfirm::onCancelClicked(CCObject*)
+```
+反汇编 `onConfirmClicked`：
+```
+17e4dec: blr x2        ; 虚调用
+17e4e38: bl __dynamic_cast
+17e4e4c: blr x1        ; 再一次虚调用
+```
+它没有直接调用任何 `send/xxx` 函数，而是 `dynamic_cast` 出某个对象后再走
+虚函数 —— 也就是说它完全依赖该层被 `create()`/`init()` 正常构造过
+（`m_pfnSelector`、CCB 成员变量、父层引用都要就绪）。凭空 `new` 一个出来
+再调 `onConfirmClicked` 大概率像之前 `onGusetLoginClicked` 那样崩在
+未初始化成员上（那次是 `access violation accessing 0xd0`）。
+
+**结论**：协议侧「让客户端自己进入选精灵」仍然没有找到干净的触发点。
+要继续只能走 UI（而这些按钮不在视口内，见 #31），或者去读懂
+`PM_LayerCampaign` 的状态机（它的 `initSelectGer`/`enterSelect` 为什么
+不改变可见层）。这两条都比继续硬调 native 更贵。
+
+## 本轮可交付的部分（已完成）
+`tools/vertical_slice.py` 从 13 项扩到 **15 项**，新增两条回归断言，
+覆盖前几轮修好的两个命令：
+```
+[PASS] cs_ger_pos_list (flag + fielded ger + icons) — flag=1 uid=14 pos=1 tag=0 icons=0
+[PASS] cs_mirage_gerlist (u16 count only)           — count=0
+```
+这样 `0x28ab` 的 17 字节布局和 `0x4dbd` 的「必须回 u16 count」都不会再被
+无意改坏（后者正是 121 次 UID:0 的根因）。
