@@ -3262,3 +3262,39 @@ const addChildLog = [];       // 只记录 (parent, child)，不在回调里比�
 那说明 `PM_LayerCampaign::onEnter` 里那 39 处 addChild 加的全是别的东西
 （UI/背景/按钮），精灵创建另有其人。下一步就逐个打印那 39 处的 parent 类名
 和 child 类名，看它们在组装什么。
+
+## #64：★ 定案 —— 3651 条 addChild 记录里没有一条落在精灵容器上
+
+把记录上限提到 4000 后重跑同一条驱动：
+```
+[box] m_pNodeGer      = 0x7081037110
+[box] m_pEventStartGer1 = 0x7081035850
+[box] m_pEventEndGer1   = 0x7080ff20f0
+[boxes +1.5s / +4.5s] {"m_pNodeGer":0,"m_pEventStartGer1":0,"m_pEventEndGer1":0}
+[addchilds] {"total":3651,"hits":[...]}      ← 无 <<m_pNodeGer>> 之类的标记
+```
+
+`total = 3651`，远大于 `onEnter` 那 39 处 addChild，说明**记录已经覆盖了整个流程**，
+而其中**没有任何一条**的 parent 是这三个容器。
+
+### 结论（这次可以定案）
+`PM_LayerCampaign::onEnter` 里那 39 处 `addChild` 加的全是**别的东西**
+（UI / 背景 / 按钮 / 对话节点），精灵的创建**另有入口**。
+所以「选精灵界面没有精灵」不是因为
+- 协议缺数据（#60 已排除）、
+- init 时序错（#51 已修）、
+- 或者 addChild 被条件拦住（#64 已排除）。
+
+而是**根本没人调用创建精灵的代码**。
+
+### 下一步（候选入口，按可能性）
+1. `PM_LayerCampaign::eventType1..4` / `endEvent1..4` / `eventTypeN` ——
+   这批方法名字就是「事件类型 / 事件结束」，选精灵很可能挂在某个事件回调里；
+2. `PM_NodeCampaignConversation`（对话节点，`onEnter` 时出现过）——
+   剧情对话推进到某一步才生成精灵；
+3. `PM_CampaignManager` 里与 `chooseger` / `trSpecial` 相关的逻辑 ——
+   `cs_trSpecial_info` 的应答里那个 `this+0xdc`（我们回的就是 1）
+   可能才是"有几个可选精灵"的开关。
+
+验证方式很直接：给这几个方法各加一个 hook，跑一次 #60 的驱动，
+看哪一个在「切到 PM_LayerCampaign」之后被调用。
