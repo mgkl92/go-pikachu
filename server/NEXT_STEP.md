@@ -1569,3 +1569,34 @@ Window #7 Window{4f6f7aa u0 SubPanel:net.crimoon.pm.quickgame/com.crimoon.common
    遮罩就不会出现。
 3. 兜底：从 `dumpsys` 拿到的窗口层级判断遮罩是否可见，必要时用
    `adb shell am start` 重新聚焦游戏窗口来重建窗口栈。
+
+### 跟进：遮罩已修掉，触摸仍未恢复 → 问题在注入路径
+`tools/frida_forge_sdk.py` 现在 hook `ViewRootImpl.setView`，在 QuickSDK 添加
+`FLAG_DIM_BEHIND | FLAG_NOT_FOCUSABLE` 的窗口时把它改成 `FLAG_NOT_TOUCHABLE`
+（不移除，避免 SDK 引用悬空）。WMS 确实接受了：
+
+```
+fl=DIM_BEHIND NOT_FOCUSABLE NOT_TOUCHABLE FULLSCREEN SPLIT_TOUCH HARDWARE_ACCELERATED
+```
+
+但 `Cocos2dxGLSurfaceView.onTouchEvent` 依旧零调用。`dumpsys input` 显示：
+
+```
+FocusedApplications: ... ProjectTK      FocusedWindows: ... ProjectTK
+FocusRequests:       ... result='OK'
+TouchStates: <no displays touched>      ← 触摸事件根本没形成 touch state
+```
+
+所以焦点和遮罩都不再是原因，剩下的可能集中在**触摸注入路径**本身：
+
+- `input keyevent` 有效（`VOLUME_DOWN` 有反应）、`cmd statusbar` 有效，
+  但这些**不走触摸注入**，所以不能证明触摸通道正常。
+- `input tap` 退出码 0，`/dev/input` 有 12 个设备、`getevent -pl` 有 22 个
+  `ABS_MT_POSITION` 特性 —— 设备侧看着正常。
+
+下一步（按成本）：
+1. `adb shell input -d 0 tap 540 1600`（显式指定 display）和
+   `input swipe`，排除 display id 问题；
+2. 用 `sendevent` 直接写触摸设备（绕开 `InputManager.injectInputEvent`），
+   区分「注入 API 坏」与「设备驱动坏」；
+3. 杀掉 emulator 进程重启（不是 `adb reboot`），它是目前唯一还没试过的复位手段。

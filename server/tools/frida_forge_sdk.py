@@ -63,6 +63,38 @@ function ok(cb) {
 }
 
 Java.perform(function () {
+  // Every window goes through ViewRootImpl.setView. QuickSDK's login/loading
+  // overlay is a full-screen window with FLAG_DIM_BEHIND | FLAG_NOT_FOCUSABLE;
+  // its dismissal lives in the callbacks we short-circuit below, so it would
+  // stay on screen forever and swallow every touch. Watch for it here and take
+  // it down right after it is attached.
+  try {
+    const VRI = Java.use('android.view.ViewRootImpl');
+    VRI.setView.overload('android.view.View', 'android.view.WindowManager$LayoutParams',
+                         'android.view.View', 'int').implementation = function (view, attrs, panel, uid) {
+      // QuickSDK's overlay is DIM_BEHIND | NOT_FOCUSABLE | FULLSCREEN. Removing it
+      // makes removeViewImmediate() reject the view, and it would also break the
+      // SDK's own reference to it. Adding FLAG_NOT_TOUCHABLE keeps the window in
+      // place while letting touches fall through to the game underneath, which is
+      // exactly what the short-circuited callbacks failed to do.
+      try {
+        const flags = attrs.flags.value;
+        const dims = (flags & 0x2) !== 0;          // FLAG_DIM_BEHIND
+        const notFocus = (flags & 0x8) !== 0;      // FLAG_NOT_FOCUSABLE
+        if (dims && notFocus) {
+          attrs.flags.value = flags | 0x10;        // FLAG_NOT_TOUCHABLE
+          let title = '?';
+          try { title = String(attrs.getTitle()); } catch (e) {}
+          send({ e: 'overlay -> NOT_TOUCHABLE: ' + title });
+        }
+      } catch (e) { send({ e: 'flag patch failed: ' + e.message }); }
+      return this.setView(view, attrs, panel, uid);
+    };
+    send({ e: 'ViewRootImpl.setView hooked' });
+  } catch (e) { send({ e: 'setView hook failed: ' + e.message }); }
+});
+
+Java.perform(function () {
   const QG = Java.use('com.quickgamesdk.QGManager');
 
   QG.init.overload('android.app.Activity', 'java.lang.String',
