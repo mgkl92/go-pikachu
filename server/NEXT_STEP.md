@@ -2799,3 +2799,54 @@ ccbfiles/obj_hangup_chat.ccbi
 2. `PM_LayerCampaign` 用的是 `PM_NodeCampaignMap` / `PM_NodeCampaignConversation`
    这些子节点来绑定，绑定目标是它们而不是 layer 自己 —— 需要看 bind 的真实
    变量名（修好 args[2] 之后）。
+
+## #51：★ 中间层打通 —— 等 CCB 加载后再 init，selector 绑定成功、activate 可用
+
+### 做法（`tools/frida_late_init.py`）
+1. hook `CCBReader::readNodeGraphFromFile @0x1ebce68`，**等它读完
+   `ccbfiles/efc_gerpick_appear.ccbi`**（选精灵界面自己的 CCB）；
+2. 600ms 后再调 `PM_LayerCampaign::init @0x13d1d70`；
+3. 同时把 `onAssignCCBMemberVariable` 的变量名改读 **`args[2]`**（之前误读 `args[1]`）。
+
+### 结果：绑定真的有内容了
+```
+bind #1 "m_pNodeLoadPoint"
+bind #2 "m_pNodeMap"
+bind #3 "m_pNodeRole"
+bind #4 "m_pNodeGer"
+bind #5 "m_pEventStart0"
+bind #6 "m_pEventEnd0"
+bind #7 "m_pEventStart1"
+bind #8 "m_pEventStartGer1"
+graph loaded: ccbfiles/efc_gerpick_appear.ccbi -> calling init in 600ms
+init() after graph load OK
+```
+这些正是 `PM_LayerCampaign` 里那 48 个 `strcmp` 要匹配的成员名。
+
+### 而且 `activate` 终于有效了
+```
+scene before: PM_LayerCampaign, items: 24
+#4 -> scene unchanged
+#5 -> scene unchanged
+#6 -> scene unchanged
+...
+新命令: cmd=0x3fc6 in=0B        ← cs_xbattle_rank，客户端存活（pid 16853）
+```
+之前 `activate` 会直接把进程打死（tombstone_31），现在**能正常执行并触发业务命令**。
+这一轮点到的按钮是「战役排行」（`0x3fc6`），不是选精灵 —— 但机制已经通了。
+
+## 四层因果链，全部打通
+```
+① m_pNextScene == 0        -> setNextScene 不跑 -> 场景不 onEnter      [已修：手动 onEnter]
+② 场景没激活               -> 无 socket 回调   -> 0x3b62 收不到        [同上，已解]
+③ init 调得太早             -> CCB 成员没绑定  -> selector 全空        [已修：等 CCB 加载后 init]
+④ selector 空              -> activate 崩溃    -> UI 完全不可交互      [同上，已解]
+```
+
+## 下一步
+机制通了，剩下就是**找对按钮**：逐个 `activate` 那 24 个 item，看哪个触发
+`cs_role_select_ger (0x27c6)`。已知 #4~#8 是别的东西（`0x3fc6`），
+应该继续往后试，并留意 `m_pEventStartGer1` / `m_pNodeGer` 这类名字暗示的
+「选择精灵」入口。
+
+一旦 `27c6` 发出并被服务端正常应答，就是加载链 → 主城。
