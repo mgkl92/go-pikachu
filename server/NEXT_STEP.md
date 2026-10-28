@@ -3464,3 +3464,39 @@ hook TK_SDKManager::getInstance (0x1165820)、goLogin (0x1161e94)、
 如果 `goLogin2` 被调用但我们的 patch 没生效，说明 patch 落点不对；
 如果这些都没被调用，就要 hook `JNI_OnLoad` / `JavaCppHelper` 找真正的启动入口，
 把自动登录挂到**比场景更早**的位置（比如 ProjectTK 的 native 初始化）。
+
+## #70：卡点前移到「资源热更新」—— minres.json 被请求 82 次
+
+### 诊断结果（原版 APK + patch so，无 frida）
+```
+mResumedActivity = ProjectTK
+logcat "go to : ..."          = 0
+[http] GET /pm/chn/NewRes/minres.json  = 82 次      ← 无限重试
+[net]  cmd=0x...              = 0
+frida 探针：rescheckovergoLogin / onGuestToNormal / goLogin / login /
+            SceneLoginBg::onEnter  全部 0 次调用
+```
+**客户端根本没进 cocos 业务逻辑**，卡在 `ProjectTKHotUpdateManager` 的资源检查里。
+
+### 反编译证据（`smali_classes2/com/crimoon/common/ProjectTKHotUpdateManager.smali`）
+```
+hoturlminres = "http://10.10.13.10:8000/update/NewRes/minres.json"   ← 失效的内网地址
+hoturlres    = "http://10.10.13.10:8000/update/NewRes/Res/res.json"
+resPath      = "http://10.10.13.10:8000/update/NewRes/Res"
+field public minresID:J   / networkResID:J / perFileID:J
+```
+两套更新系统并存：
+1. 这个 `ProjectTKHotUpdateManager` 打 `10.10.13.10:8000`（开发机内网，肯定不通）；
+2. `/pm/chn/NewRes/minres.json` 打我们的 mock（返回 `{}`，2 字节）。
+
+`ProjectTKHotUpdateManager$2` 里用 `minresID` 与响应里的 id 比较决定是否下载，
+我们回的 `{}` 解析不出 id，于是**每次都判定需要更新 → 重试 → 82 次循环**。
+
+### 下一步（明确）
+1. 反编译 `ProjectTKHotUpdateManager` 里处理 minres.json 的方法（`dealResponse`
+   / `$2.run` 附近），列出它读取的 JSON 字段（`minresID`、文件列表等）；
+2. 让 `RouteHttp` 的 `/pm/chn/NewRes/minres.json` 返回匹配这些字段的
+   **"无更新"** 响应；
+3. 如果仍有 `10.10.13.10:8000` 的请求超时阻塞，就在 `patch_so.py` 里把
+   `TK_SDKManager::goCheckRes @0x1165ae0`（它走 JNI）的调用点跳过，
+   或者把该 URL 字符串改写成 `127.0.0.1`。
