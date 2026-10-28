@@ -3722,3 +3722,40 @@ scene returned 0x76c6c86270        ← 返回有效指针
 3. 同时准备好 layer 的兜底：如果 `[inst+0x18]` 为空，就先调
    `TK_LayerFirstLogin` 的创建入口（或跳过 `onLoginWithPath` 直接调
    `cs_account_login`），避免下一步踩 null。
+
+## #76：CheckOver 被我们调得太早 —— 场景还没 run
+
+### 精确定位：`cbz` 跳走了
+hook `CheckOver` 内部三个位置：
+```
+at 0x1576c6c (bl sharedDirector)
+at 0x1576c70 (ldr running scene)
+JUMPED to 0x1576cd4            ← running scene 为 null，走 "跳过切换" 分支
+```
+`0x1576c70: ldr x0, [x0, #0xb0]` + `0x1576c74: cbz x0, 0x1576cd4`。
+`+0xb0` 是 cocos 的 running scene，而 `CheckOver` 是在
+`PM_LayerGameStartCheck::init()` 里被我们调起来的 —— 那一刻 cocos 还没
+`runWithScene`，所以 `+0xb0 == 0`，直接跳到"不切场景"分支。
+
+### 试过 `nop` 那个守卫 —— 立刻崩
+把 `0x1576c74` 改成 nop 后进程直接死（pid 为空）。
+所以那个 `cbz` 是**有意义的保护**：场景没 run 就 `replaceScene`
+会让 cocos 崩。**已从 patch 集里移除**（代码里留了注释说明原因）。
+
+### `CheckOver` 没有静态调用者
+```bash
+grep -nE "(bl|b)\s+[0-9a-f]+ <_ZN22PM_LayerGameStartCheck9CheckOverEv>" libgame_dis.txt
+# 无结果
+```
+它是通过**按钮回调**（`onButtonClick1/2/3` / `onControlButton1..4`）或虚表触发的。
+原版流程是「用户点同意 → CheckOver」，而我们 patch 掉弹框之后，
+就**没有任何东西再去调它**了 —— 这正是 #73 里"跳过 UI 后流程不推进"的真正原因。
+
+### 下一步（两条具体路径）
+1. **找延迟调用点**：`PM_LayerGameStartCheck` 是否有 `update(float)` 或
+   `onEnter`（符号表里没有 onEnter，但可能有 `update`），在那里判断
+   `+0xb0 != 0` 后再调一次 `CheckOver`；
+2. **或者用 cocos 的调度器**：在 `init` 里用
+   `CCDirector::sharedDirector()->getScheduler()->scheduleSelector(...)`
+   安排一帧后调 CheckOver —— 需要写一小段 stub，但只调一次即可。
+   （`CCScheduler::scheduleSelector` 有导出符号，可以照 `emit_*` 的方式生成 stub。）

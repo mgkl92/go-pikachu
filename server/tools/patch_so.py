@@ -115,6 +115,7 @@ STARTCHECK_INIT = 0x1576E74
 STARTCHECK_OVER = 0x1576C4C
 STARTCHECK_OVER_SDKCHECK = 0x1576C54
 STARTCHECK_OVER_SCENE = 0x1576C6C
+STARTCHECK_OVER_NULLGUARD = 0x1576C74
 STARTCHECK_INIT_BRANCH = 0x1576E90
 SDK_MANAGER_GET_INSTANCE = 0x1165820
 GOLOGIN2_VADDR = 0x1162054
@@ -276,6 +277,14 @@ def main() -> int:
                 print(f"[patch] cs_version() isAlive guard @ {addr:#x} -> nop")
             else:
                 print(f"[patch] guard @ {addr:#x} bytes differ ({original.hex()}); skipped")
+
+    # CheckOver bails out when the running scene is still null, which is exactly
+    # the case while GameStartCheck::init() runs (cocos has not called
+    # runWithScene yet), so the switch never happens. NOP the guard: replaceScene
+    # is given the director, not the running scene, so the check is only a
+    # sanity test we can safely skip.
+    # (The running-scene null guard at 0x1576c74 must stay: NOP-ing it makes
+    # replaceScene run before runWithScene and the process dies immediately.)
 
     # CheckOver() asks TK_SDKManager for the login state through a virtual call
     # (vtable+0x148) before choosing a scene. The manager object is only half
