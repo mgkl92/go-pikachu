@@ -1641,3 +1641,33 @@ input swipe 540 1600 540 1500 300 -> 无触摸
 3. 对照实验：全新安装未打补丁的原始 APK（`reverse/rxjlw_971_quickgame.apk`）
    点一下标题界面，确认触摸在该模拟器上对**任何**应用都正常 ——
    这一步能把「模拟器/镜像问题」和「我们这个补丁版的问题」彻底分开。
+
+### 跟进 3：尝试绕开触摸直接调 native 回调（失败，但有新事实）
+
+**事实 1：设计分辨率是 640x1223，不是 1280x720**
+场景树里 `CCScene` 的 contentSize 是 `640x1223`：
+```
+0|tag=-1|world=0,0|640x1223|N7cocos2d7CCSceneE
+1|tag=-1|world=0,0|640x1223|23TK_SceneLoginBackground
+```
+所以之前用「设计宽 1280 → 屏 1080，scale=0.84375」换算出来的坐标
+（`640,1639 → 540,957`）**是错的**，正确 scale 是 `1080/640 = 1.6875`。
+这条只影响坐标换算，不是触摸失效的主因（触摸在 view 层就没到）。
+
+**事实 2：候选按钮回调名（`strings` 里形如 `onXxxClick(ed)` 的 selector）**
+```
+onGameStartClick   -> PM_NodeCrossFogExplore::onGameStartClick
+onGusetLoginClicked-> TK_LayerFirstLogin::onGusetLoginClicked  @0x1d06a6c
+onLoginCompleteClick-> PM_NodeSevenGrowUnit::onLoginCompleteClick
+onLoginClicked / onLocalServerClick / onAnotherServerClick / onEnterClick ...
+```
+注意 `onGameStartClick` 属于迷雾探索节点，**不是**登录/选服按钮；
+`TK_SceneServerList` 的按钮走 `onResolveCCBCCMenuItemSelector` /
+`onResolveCCBCCControlSelector` 分发，没有独立的 `onXxxClick` 符号。
+
+**事实 3：直接调 `TK_LayerFirstLogin::onGusetLoginClicked` 会崩**
+`tools/frida_tap_native.py guest_login` →
+`access violation accessing 0xd0`。receiver 取的是
+`*(TK_SDKManager+0x18)`（同一个 layer `onLoginWithPath` 用的那个），
+说明该 handler 读的是 `this` 里某个尚未初始化的成员（偏移 0xd0 链路），
+必须在真正的登录层初始化完成后再调，不能凭空触发。
