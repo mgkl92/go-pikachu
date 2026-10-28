@@ -28,12 +28,36 @@ SCRIPT = r"""
 const ACCOUNT = '%s';
 const TOKEN = '%s';
 
+// QuickSDK's own login/loading window is a full-screen SubPanel with
+// FLAG_DIM_BEHIND | FLAG_NOT_FOCUSABLE. Its dismissal lives in the SDK
+// callbacks we are short-circuiting, so it stays up forever and swallows every
+// touch (key events still reach the game, which makes the client look frozen).
+// Suppress the dialogs and dismiss anything already showing.
+function squashDialogs() {
+  Java.perform(function () {
+    try {
+      const Dialog = Java.use('android.app.Dialog');
+      Java.choose('android.app.Dialog', {
+        onMatch: function (d) {
+          try {
+            const n = d.getClass().getName();
+            d.dismiss();
+            send({ e: 'dismissed ' + n });
+          } catch (e) {}
+        },
+        onComplete: function () {}
+      });
+    } catch (e) { send({ e: 'dialog sweep failed: ' + e.message }); }
+  });
+}
+
 function ok(cb) {
   try {
     const QGCallBack = Java.use('com.quickgamesdk.callback.QGCallBack');
     const obj = Java.cast(cb, QGCallBack);
     setTimeout(function () {
       try { obj.onSuccess(); } catch (e) { send({ e: 'onSuccess threw: ' + e.message }); }
+      setTimeout(squashDialogs, 400);
     }, 120);
   } catch (e) { send({ e: 'callback cast failed: ' + e.message }); }
 }

@@ -1516,3 +1516,56 @@ scene = CCScene
    如果进了，说明是节点不可交互（引导态）。
 2. 若有触摸但无响应，直接调用 `PM_LayerCampaign::conversationOver(nullptr)` 或
    `enterSelect()` 跳过对话态，看是否能推进到主城。
+
+## #26：触摸被 QuickSDK 的遮罩窗口吃掉（当前真正的阻塞）
+
+### 证据链：触摸根本没进应用
+三层 hook 全部零事件，而同时键事件与系统输入都正常：
+
+| 探针 | 结果 |
+|---|---|
+| `android.app.Activity.dispatchTouchEvent` | 无调用 |
+| `android.view.View.dispatchTouchEvent` | 无调用 |
+| `org.cocos2dx.lib.Cocos2dxGLSurfaceView.onTouchEvent` | 无调用 |
+| `input tap` 退出码 | `0`（注入成功） |
+| `getevent -pl` | 22 个 `ABS_MT_POSITION`，`/dev/input/` 12 个设备（设备正常） |
+| `input keyevent VOLUME_DOWN` | 有反应（键通道正常） |
+| `cmd statusbar expand-notifications` | 通知栏能展开（系统输入正常） |
+| 客户端渲染 | EGL 稳定 60fps，心跳 `proto rev 10014` 正常 |
+
+所以故障点在「系统把触摸投给谁」这一层，不在应用内部。
+
+### 元凶：`SubPanel` 遮罩窗口
+```
+Window #7 Window{4f6f7aa u0 SubPanel:net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK}
+  mOwnerUid=10146   package=net.crimoon.pm.quickgame
+  mAttrs={(540,1170)(wrapxwrap) gr=TOP START CENTER ty=APPLICATION_SUB_PANEL
+          fmt=TRANSPARENT ...}
+  fl=DIM_BEHIND NOT_FOCUSABLE FULLSCREEN SPLIT_TOUCH HARDWARE_ACCELERATED
+  mParentWindow=Window{... ProjectTK}  mLayoutAttached=true
+```
+`DIM_BEHIND` + `NOT_FOCUSABLE` + `FULLSCREEN` 正好解释全部现象：
+它全屏、吃掉触摸、但不拿焦点，所以 `mCurrentFocus` 一直是 ProjectTK，
+键事件也照样进游戏 —— 客户端看上去「卡住」，其实是被遮罩挡着。
+
+它是 **QuickSDK 的登录/加载遮罩**。SDK 的关闭动作在自己的回调里，
+而 `tools/frida_forge_sdk.py` 把 `init`/`login` 直接答成 `onSuccess`，
+那段关闭逻辑永远不会执行，遮罩就永久留在屏幕上。
+（所以「重启客户端」也没用：每次 forge 都重新制造一次。）
+
+### 已试过、无效的解法
+- `Java.choose('android.app.Dialog')` 全部 `dismiss()`：抓不到（它不是 Dialog）。
+- `WindowManagerGlobal.mViews` 里只有 2 个 `DecorView`、`flags` 读出 0。
+- `WindowManagerGlobal.mRoots` 的 `mWindowAttributes` 读不到（`undefined`）。
+- 直接调 `LoginActivity.finish()` 的脚本 JS 编译报错，尚未验证。
+
+### 下一步（按可行性）
+1. **hook `android.view.WindowManager.addView`**，在 SDK 添加
+   `FLAG_DIM_BEHIND` 窗口时把返回的 `View` 记下来（或直接抛异常拒绝），
+   这样之后可以精确 `removeView`，也不影响游戏自己的窗口。
+2. **不调用 SDK 的 login**：只 hook `QGManager.init` 让它认为已初始化，
+   然后直接调 native 的 `TK_LayerFirstLogin::onLoginWithPath @0x1d040f0`
+   （`tools/frida_forge_direct.py` 已经会用这个入口）。SDK 不弹登录框，
+   遮罩就不会出现。
+3. 兜底：从 `dumpsys` 拿到的窗口层级判断遮罩是否可见，必要时用
+   `adb shell am start` 重新聚焦游戏窗口来重建窗口栈。
