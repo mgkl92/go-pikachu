@@ -2545,3 +2545,47 @@ FIRST CCNode::onEnter <15CCMenuItemImageE> / <N5spine17SkeletonAnimationE> ...
 验证很简单：在 frida 里读 `director+0xb8`，并手动调一次
 `CCDirector::setNextScene @0x1f36290`，看 RoleCreate 是否随之 `onEnter`
 （如果 onEnter 跑起来，UI 就该正常布局、点击和 `0x3b62` 也会开始工作）。
+
+## #45：根因确认并已手动修复 —— `m_pNextScene` 为空，场景从未被激活
+
+### 读数
+```js
+director = CCDirector::sharedDirector()
+running(+0xb0) = 0x7080fc2470  <CCScene>
+next   (+0xb8) = 0x0            ← 空
+```
+配合 `CCDirector::drawScene @0x1f36748` 的逻辑：
+```
+1f36768: ldr x0, [x19, #0xb8]
+1f3676c: cbz x0, 0x1f36778      ; 为空 -> 直接跳过 setNextScene
+```
+**`m_pNextScene` 是空的，`setNextScene` 从来到没被调用过** —— 这正是
+「节点在渲染但 `onEnter` 从未执行」的原因：
+
+- `visit` 走 `m_pRunningScene (+0xb0)`，所以画面能出来；
+- `onEnter`（激活：注册 touch、启动 action、注册 socket 回调）挂在
+  `setNextScene` 流程里，而那条路根本没走。
+
+### 手动激活成功
+```js
+new NativeFunction(base.add(0x1f2c740), 'void', ['pointer'])(running)   // CCNode::onEnter
+```
+调用后 `onEnter` 递归整棵子树：
+```
+onEnter fired: CCScene
+onEnter fired: TK_SceneRoleCreate      ← 第一次
+onEnter fired: CCLayer / CCNode / CCNode / CCSprite …
+```
+而且精灵的世界坐标也随之发生位移（`-130,684` → `-98,684`），说明
+action 开始跑了 —— 之前「坐标永远不变、堆在一起」就是因为 action 没启动。
+
+### 还没发生的事
+激活后这一轮**没有**产生新命令，场景也没切走，7 个精灵仍落在
+`781,865` 附近（可能还需要 `CCTableView::reloadData` 才有真正的布局）。
+
+所以下一步：在「手动 `onEnter` 激活」之后再触发一次加载链
+（`tools/frida_trigger_load.py` 或轮询 `cs_role_select_ger`），
+观察这次 `0x3b62` 能不能真正送达 `onServerMsgRecv` 并触发
+`PM_LayerCampaign::createSlectGer` + `replaceScene`。
+
+如果那条链这次能走通，「客户端进主城」就只剩补协议的工作量了。
