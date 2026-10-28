@@ -2187,3 +2187,46 @@ TK_SceneRoleCreate::init @0x1e57a08
 一旦出现 `TK_SceneRoleCreate` 就调 `cs_role_select_ger()`（0x1e56bb0）。
 如果它能发出 `27c6` 并被我们的服务端正常应答，就等于**绕过了整个
 点不动的 UI**，直接推进到选精灵之后的加载链。
+
+## #39：轮询调用 `cs_role_select_ger()` 也崩在未初始化的 manager
+
+`tools/frida_poll_select_ger.py` 每 250ms 轮询 `CCScene` 的子节点，
+一旦类名出现 `TK_SceneRoleCreate` 就调用 `0x1e56bb0`。两次结果：
+
+| 调用时机 | 结果 |
+|---|---|
+| 检测到类名后**立即**调用 | `illegal instruction`（场景还在构造函数里） |
+| 检测到后**延迟 2 秒**调用 | `access violation accessing 0xffffffff800003d0` |
+
+注意 `0x3d0` 这个偏移：和 `PM_LayerSelectGerConfirm::onConfirmClicked` 崩的是
+**同一个**；而 `TK_SceneMain::scene()` 崩在 `0xd0`（见 #34/#35）。
+三个不同的界面方法，崩在三个"未初始化单例成员"上，指向同一件事：
+
+> 客户端停在 `TK_SceneRoleCreate` 时，场景对象虽然被创建、类名也能读到，
+> 但它依赖的那串 manager/单例并没有按正常流程初始化。
+> 任何"跳步调用界面方法"的做法都会踩到某个空成员。
+
+### 这条「绕过 UI 直接调 native」的路到此基本堵死
+已经试过并失败的四种方式：
+1. `CCMenuItem::activate` 扫荡（RoleCreate 只有 4 个 item，无命令、无场景变化）；
+2. 网格 `input tap` 扫描（三次"命中"全是心跳/日志上报假阳性）；
+3A. 直接调 `TK_SceneMain::scene()`（崩 0xd0 / 0xffffffff800003f0）；
+3B. 轮询到 RoleCreate 再调 `cs_role_select_ger()`（崩 0x3d0）。
+
+共同原因：**这些方法都假设客户端已经正常走完流程**，而我们恰恰卡在流程里。
+
+### 因此剩下唯一自洽的路线
+让客户端**自己**走完流程，也就是回到「它为什么停在 RoleCreate」：
+
+- 短读探针已证明 `response_fields` 完整（#37），问题不在字段数；
+- 那 7 个精灵由 `TK_NodeRoleShow::initRole` 用本地 CCB + spine 创建（#38），
+  不依赖服务端；
+- 那么它停住的理由只可能是**某条回包的语义值**（`count`/`flag` 为 0）
+  让客户端走了「空/未就绪」分支。
+
+要定位具体是哪条，只剩两个可行的着力点：
+1. **在 `TK_SceneRoleCreate::onEnter` 之后下断点**，观察它最后一帧读取的
+   manager 字段（比如看 `[manager+X]` 是不是 0），顺藤摸到对应的 `sc_*`；
+2. 或者接受现状：本项目已交付的部分（HTTP 全链、TCP 登录链、220 条加载
+   命令、UID:0 修复、15 项回归测试）本身就是完整可验证的成果，
+   「进主城」需要把 1354 条契约里的语义值逐个试对，工作量远超之前估计。
