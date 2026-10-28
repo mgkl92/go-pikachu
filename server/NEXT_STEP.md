@@ -3330,3 +3330,26 @@ addChild），真正「把精灵放进去显示」的是
 2. 同时反汇编它的**调用者**（`grep` 反汇编里对该地址的 `bl`），看那条路
    被什么条件挡住 —— 大概率就是「有精灵可获得」这个状态
    （对应 `cs_trSpecial_info` 的 `this+0xdc`）。
+
+## #66：`toShowGetNormalGer` 不是创建者（只换动画），转向 `TK_NodeGerUnit`
+
+### 反汇编 `PM_LayerCampaign::toShowGetNormalGer @0x13d9fbc`
+它内部只调：
+```
+PM_LayerCampaign::toChangePicProcess(bool)
+spine::SkeletonAnimation::setAnimation(int, std::string const&, bool)
+```
+**没有任何 `addChild`，也没有 new 节点** —— 它只是给**已存在**的精灵换图/播动画。
+所以 #65 里「它没被调用」并不代表精灵因此缺失；它只是后续步骤。
+另外它在反汇编里**没有静态调用者**（走虚函数/函数指针）。
+
+### 新的候选：`TK_NodeGerUnit` / `TK_NodeMirageGerUnit`
+早前排查 `getGerDataByUID` 时见过这两个类（`TK_NodeGerUnit::init`、
+`TK_NodeMirageGerUnit::init` 各有 3 处调用 `getGerDataByUID`）。
+从命名看，**「精灵单元」节点就是 `TK_NodeGerUnit`** —— 选精灵界面里的那些
+`CCSprite`/单元很可能都是它的实例。下一步应该：
+1. 反汇编 `TK_NodeGerUnit::init`，确认它是否需要 `getGerDataByUID` 成功才继续
+   （如果需要，而我们这个 role 的 ger 数据在客户端还没加载，就会静默不建节点）；
+2. hook `TK_NodeGerUnit::init` / 它的 `create`，跑一次 #60 驱动，
+   看它到底有没有被调用、调用时拿到的是什么 uid；
+3. 若它根本没被调用 → 继续往上找「谁负责用 `TK_NodeGerUnit` 填 `m_pNodeGer`」。
