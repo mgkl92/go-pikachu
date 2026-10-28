@@ -1170,3 +1170,73 @@ E cocos2d-x debug info: couldn't connect to the account server.
 - `tools/frida_forge_once.py` 的首次 `fire()` 原来是裸调用，SDK 未就绪时
   直接抛 `RPCException` 退出。现已改为最多 5 次、间隔 4s 的抑制重试，
   全部失败才返回 1 并 detach。
+
+## #24 续：forge 路径与账号服务回调的真实依据
+
+### `TK_SDKManager::login(CCArray*)` 有两条完全不同的分支
+`@0x116161c`（`libgame_device.so` 与 `reverse/work/libgame_arm64.so` 同址）：
+
+```
+1161638: bl CCArray::objectAtIndex(0)      ; x21 = 元素 0
+116164c: bl CCString::getCString           ; 元素 1 -> strlen -> 存到 this+0x20
+1161668: ldr x0, [x19, #0x18]              ; this->m_pLoginLayer
+116166c: cbz x0, 0x11616b4                 ; 空 -> 走「重置」分支
+1161684: bl __dynamic_cast                 ; 转成 TK_LayerFirstLogin*
+11616b0: b TK_LayerFirstLogin::onLoginWithPath(cstr0, this+0x20)
+```
+- `[this+0x18]` **非空** → 直接 `TK_LayerFirstLogin::onLoginWithPath(arg0, arg1)`。
+- `[this+0x18]` **为空** → `0x11616b4` 起：`getChildByTag(101)` 后
+  `TK_RoleData::destroyInstance` / `TK_ServerList::destroyInstance` /
+  `SocketClient::destroyInstance`、`CCUserDefault::setBoolForKey(..., false)`、
+  `TK_SceneLoginBackground::scene()` —— 即**把已建立的连接全部销毁回登录背景**。
+
+frida 实测（2026-10-28 08:3x，客户端刚启动）：
+```
+inst=0x74bb3733a0 [inst+0x18]=0x754b306eb0
+onLoginWithPath this=0x754b306eb0 arg0= arg1=pkqtest001
+```
+→ `tools/frida_forge_once.py` 的 fire 确实走对了分支，`arg0` 为空串，会回落到被
+`Interceptor.replace` 掉的两个 JNI 字符串（`GET_UNI_STRING` / `GET_QDEVID`）。
+
+### "couldn't connect to the account server." 的触发条件
+字符串在 `.rodata @0x2377c98`，唯一带 `#0xc98` 的打印站点是
+`TK_LayerFirstLogin::onGuestHttpMsgRecv` 内：
+```
+1d05124: ldr w1, [x2, #0x40]     ; CCHttpResponse::m_nStatusCode
+1d05128: cmp w1, #0xc8           ; 200
+1d0512c: b.eq 0x1d051f8          ; 200 -> 成功分支
+1d05130: TK_Message::removeALLMessage()
+1d0516c: TK_Message::showMessage(TK_TextMgr::getText(...))
+1d05188: CCLog("couldn't connect to the account server.")
+1d051cc: TK_LayerFirstLogin::onLoadingProgress(...)
+```
+**即：只要游客 HTTP 的状态码不是 200 就打印这条**。之前我们看到它，是因为
+`/v1/api/init`、`/v2/users/checkVersion` 都返回 404。
+
+### 三个条件同时就绪后的结果
+`hosts` 把这些域名指到 `127.0.0.1` + `adb reverse tcp:80` + gateway 对
+`/v1/*`、`/v2/*` 回 `{"result":0}`，三者**同时**生效后：
+```
+[http] POST /v1/api/init -> 200   (×3)
+```
+但这轮客户端仍然**没有**发出 `cs_version`（`cmd=` 计数 0），并且进程在 forge
+期间崩成了 SIGABRT（见下）。注意：只改 hosts 或只改 gateway 都不行，
+这一条是三者必须同时具备的验证。
+
+### 新崩溃：tombstone_28（SIGABRT，不是段错误）
+```
+Abort message: 'JNI DETECTED ERROR IN APPLICATION: java_class == null'
+#05 art::Runtime::DetachCurrentThread
+#06 art::JII::DetachCurrentThread
+#07 libgame.so 0x1f747f0   ; cocos2d::JniHelper::getJavaVM 内 vtable+0x28 = DetachCurrentThread
+#08 pthread_key_clean_all -> pthread_exit -> __pthread_start
+```
+`0x1f747ec: ldr x1,[x1,#0x28]` → `0x1f747f0: blr x1`，就是线程退出时调
+`DetachCurrentThread`。既然 abort 原因是 `java_class == null`，说明**有 JNI 调用
+带着空 class 挂起了 pending exception**，线程一退就 abort。
+
+下一个动作：把 `/v1/api/init`、`/v2/users/checkVersion` 的响应字段补全
+（现在只有 `{"result":0}`）。路径字符串在 `classes2.dex` 里
+（`/v1/api/init`、`/v2/users/checkVersion`、`/v2/users/checkLogin`、
+`/v2/users/getdeviceuser` 等），需要反编译 dex 找解析这些响应的 Java 类，
+按它 `getString/getInt` 的 key 逐个补。
