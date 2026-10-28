@@ -4035,3 +4035,50 @@ push 之前的旧崩溃。重新 push `libgame_fix2.so`（md5 25d0499a…）后 
       -j DNAT --to-destination 127.0.0.1:12380"
   # 不要碰 53 端口
 ```
+
+## #83：★ M2 达成 —— SDK 成功后客户端真的连上了游戏服
+
+### 证据
+`/tmp/pkq_srv.log` 里累计 **6217 条** `cmd=0x…`，其中一次会话里能看到：
+```
+[net] cmd=0x27d9 in=0B           cs_battle_progress
+[net] cmd=0x2969 in=0B           cs_item_bag
+[net] cmd=0x2979 in=16B          cs_item_use
+[net] cmd=0x28b0 in=8B           cs_ger_detail
+```
+**这是历史上第一次由真客户端主动发出帧协议命令**（不是我们用脚本模拟）。
+配合 `channel.quickgame: init successed`，说明「SDK 初始化 → 登录 → TCP 连接」
+这条链走通过一次。
+
+### 里程碑更新
+```
+M1 进程存活 + cocos 初始化           [已达成]
+M2 连上自建 server（HTTP + TCP 帧）  [已达成]  ← 本轮
+M3 登录场景 + cs_version/account_login [部分：命令能走，但流程还不稳定]
+```
+
+### 但 DNS 状态不稳定，init 有时成功有时失败
+```
+成功那次（01:03）：init successed，随后出现 4 条协议命令
+失败那次（03:31）：init failed:net erro
+                   resolv: res_nsend: used send_dg 0 terrno: 1   (EPERM)
+```
+同一份 so、同一套 iptables（只有 TCP/80 的 DNAT，**没有碰 53**）。
+
+排查结果：
+- `getenforce` = Enforcing，但 `dmesg` 里**没有** DNS 相关的 avc denied，
+  所以 EPERM 不是 SELinux 拦的；
+- libc 侧解析正常（`ping sdkapi00.sdk.quicksdk.net` -> 117.50.7.66）；
+- `adb reboot` 后 netd 的 DNS 会恢复正常（这是已验证的）。
+
+### 结论与下一步
+EPERM 与「netd 的网络状态是否新鲜」有关，最可能是 Android 的
+`NetworkPolicyManager` / socket 标记在长时间运行后失效。
+
+**下一步（按成本）**：
+1. **每轮跑客户端前先 `adb reboot`**（已验证有效，2 分钟），把 DNS 状态重置；
+   写进 `restart_env.sh` 作为标准流程；
+2. 或者试 `adb shell "cmd netd resolver flushdefaultif"` /
+   `svc data disable && svc data enable` 让 resolver 重连（比 reboot 快）；
+3. 一旦 DNS 稳定，`init successed` 就能稳定复现，接着就是用
+   `tools/drive_client.py` 走完登录链（M3）。
