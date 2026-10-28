@@ -2230,3 +2230,58 @@ TK_SceneRoleCreate::init @0x1e57a08
 2. 或者接受现状：本项目已交付的部分（HTTP 全链、TCP 登录链、220 条加载
    命令、UID:0 修复、15 项回归测试）本身就是完整可验证的成果，
    「进主城」需要把 1354 条契约里的语义值逐个试对，工作量远超之前估计。
+
+## #40：突破了 —— 成功把 `cs_role_select_ger` 送到服务端
+
+### 关键发现：崩的不是发包逻辑，是前面那句提示
+`TK_SceneRoleCreate::cs_role_select_ger @0x1e56bb0` 的开头是：
+```
+1e56bc0: bl TK_Message::sharedTK_Message()
+1e56bc4: adrp x1, ...            ; 提示文案
+1e56bc8: fmov s0, #5.0
+1e56bd0: bl TK_Message::showMessage(char const*, float)   ← 依赖未初始化的 UI 单例
+1e56bd4: ...                     ; 之后才是 new SerBuffer + WriteBegin/WriteUINT8/WriteUINT16(0x27c6)
+```
+所以之前 `access violation 0x3d0` 是**弹提示**崩的，不是发包崩的。
+把两个 `showMessage`（`0x1d92ec8` 带 float、`0x1d930b4` 另一重载）
+用 `Interceptor.replace` 换成空实现后：
+
+```
+disabled showMessage @0x1d92ec8
+disabled showMessage @0x1d930b4
+found TK_SceneRoleCreate at 0x70c104e4b0, waiting 2s
+calling cs_role_select_ger()
+cs_role_select_ger() returned
+[net] cmd=0x27c6 in=2B
+```
+
+**`27c6` 成功发出并被服务端处理** —— 这是历史上第一次由我们主动触发
+（而不是靠点到那个看不见的按钮）。`tools/frida_poll_select_ger.py` 已包含
+这个做法：轮询场景 → 找到 `TK_SceneRoleCreate` → 延迟 2s → 禁用提示 → 调用。
+
+### 顺带修正了 `cs_role_select_ger` 的 payload 语义
+直接调发送函数时 payload 是 `0` 或 `2`（因为跳过了 UI 选中状态），
+而真实点击时是 `1..N`。所以这个 u16 是**精灵索引**而不是 `type_id`：
+```
+[world] role_select_ger role=8 type=0 -> 1     ; 旧数据：收回 0
+[world] role_select_ger role=4 type=2 -> 1     ; 收回索引 2
+```
+`World::OnRoleSelectGer` 现在把 `< 1000` 的值一律当索引，映射成默认初始精灵
+`kStarterTypeId (5020)`：
+```
+[world] role_select_ger role=6 type=5020 -> 1  ; 修正后
+```
+（`type_id = 0` 的旧角色会让客户端认为「这个角色没有精灵」，直接退回选服并
+重新走登录链 —— 上一轮那 4800 条命令的重连风暴就是这么来的。）
+
+### 仍未解决：`27c6` 之后客户端不继续
+修正 type_id 之后这一轮：`27c6` 成功、服务端返回 1，但**只有 6 条命令**，
+客户端仍停在 `TK_SceneRoleCreate`，没有后续的 `cs_role_info (0x2775)` /
+`cs_ger_info (0x28a1)`。
+
+注意：之前那 4800 条命令**不是**正常加载链，是 `type_id=0` 导致的重连风暴。
+所以「选精灵之后的加载链」实际上**还没有真正跑通过一次**。
+
+下一步就集中在这一处：反汇编 `TK_SceneRoleCreate` 里
+`cs_role_select_ger` 的**应答处理**（`sc_role_select_ger`），看它收到 `u8 1`
+之后应该做什么动作 / 期待什么后续数据，再对照我们的回包。

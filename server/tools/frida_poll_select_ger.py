@@ -22,6 +22,17 @@ const arrCount = new NativeFunction(base.add(0x1f3311c), 'int', ['pointer']);
 const arrAt = new NativeFunction(base.add(0x1f3313c), 'pointer', ['pointer', 'uint']);
 const sendSelect = new NativeFunction(base.add(0x1e56bb0), 'void', ['pointer']);
 
+// cs_role_select_ger() starts with TK_Message::showMessage(msg, 5.0) before it
+// builds the frame, and that toast path needs UI singletons we never built by
+// jumping into the scene. Replace both showMessage overloads with no-ops so the
+// send itself can run.
+[0x1d92ec8, 0x1d930b4].forEach(function (addr) {
+  try {
+    Interceptor.replace(base.add(addr), new NativeCallback(function () {}, 'void', []));
+    send({ e: 'disabled showMessage @0x' + addr.toString(16) });
+  } catch (e) { send({ e: 'replace failed 0x' + addr.toString(16) + ': ' + e.message }); }
+});
+
 function cls(o) {
   try { return o.readPointer().sub(8).readPointer().add(8).readPointer().readCString(); }
   catch (e) { return '?'; }
