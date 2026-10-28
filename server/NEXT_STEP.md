@@ -2736,3 +2736,27 @@ PM_LayerCampaign::init() called      ← 执行成功，客户端没有崩
 2. 若从未触发 → CCB 根本没加载，要找 `createSlectGer @0x13d9e14` 里
    `CCBReader::readNodeGraphFromFile` 的那条路径；
 3. 若触发了但 `init` 里匹配失败 → 是 CCB 文件名/版本不匹配。
+
+## #49：CCB 探针两次失败（记录踩的坑，避免重复）
+
+想验证 `PM_LayerCampaign` 的 CCB 成员是否被回填，探针目标：
+```
+PM_LayerCampaign::onAssignCCBMemberVariable  @0x13d2178
+CCBReader::readNodeGraphFromFile             @0x1ebce68
+```
+两次都失败：
+1. **地址打错**：写成 `0x1d2178`（少一位），漏掉了 `0x13d2178` 里的 `3`；
+2. **修正后脚本无任何输出**（连 `ccb probe ready` 都没有）——说明 attach
+   阶段就出问题了，不是 hook 没触发。
+
+教训：这类一次性探针脚本要么加 `try/catch` 把异常 `send` 出来，要么先
+跑一个最小版本（只 `send('ready')`）确认 attach 通路，再挂 hook。
+
+### 下一步（用 spawn 模式，别用 attach）
+`PM_LayerCampaign` 的 CCB 是在**场景创建时**加载的，`attach` 到已经跑起来
+的进程会错过它。应该把这两个 hook 加进 `tools/frida_spawn_probe.py`
+（spawn + resume，已经能稳定工作），然后走「激活 → cs_trSpecial_info →
+切场景」流程，观察：
+- `readNodeGraphFromFile` 收到的文件名是什么（确认用的是哪个 CCB）；
+- `onAssignCCBMemberVariable` 被调用多少次、传进来的节点名有哪些
+  （与 `init` 里那 48 个 `strcmp` 的期望值对比，就能知道是"没加载"还是"名字对不上"）。
