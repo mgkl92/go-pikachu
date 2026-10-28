@@ -3898,3 +3898,46 @@ POST /v1/system/init -> 200
    那就该把 `QGManager.init` 的失败分支也 patch 掉（但那是 dex，改不了）——
    所以更可能还是响应格式问题，值得把 `system/init` 的响应也补成同样的
    `{"result":true,"error":{}}` 结构再试。
+
+## #80：frida 抓到 SDK 的真实请求 —— 响应格式已完全对齐，但仍报 net erro
+
+### frida hook `java.net.URL.openConnection`（spawn 模式）
+```
+http://sdkapi00.sdk.quicksdk.net/v1/api/init                         ← SDK 自己的 init
+http://configcdn.quicksdk.net/53752059781200865378427066764600/134.html
+http://serverip.sdk.quicksdk.net/53752059781200865378427066764600-134.html
+http://sdk.api.oaid.wocloud.cn/stat?sv=10012&av=9.7.1&…
+https://toblog.ctobsnssdk.com/service/2/device_register/?aid=…
+```
+**结论：SDK 请求的就是我们 gateway 已经在处理的 `/v1/api/init`**，不是什么未知端口。
+（`configcdn` / `serverip` 那两个 404 是实名与服务器列表配置，与 init 无关。）
+
+### 响应格式已按 `ApiResult` 三处读法补全
+```smali
+getBoolean("result")        -> 必须是 boolean
+getJSONObject("error")      -> 必须存在
+getJSONArray/Object/String("data")  -> 三者有 try/catch 链，存在即可
+```
+`curl -D-` 验证我们的响应：
+```
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 36
+
+{"result":true,"error":{},"data":{}}
+```
+
+### 但 SDK 仍然 `init failed:net erro`
+`net erro` 是 `Connect$10.run` 里 catch 的默认文案，说明**某处仍抛异常**。
+响应体/头都对，所以异常不在解析我们的响应这一步，更可能是：
+1. `Connect$10` 在 `getResult() == true` 之后还会读**别的字段**（比如
+   `AppConfig` 里期望的某个配置），缺失就抛；
+2. 或者 POST 的**请求体**里有参数被我们的 gateway 忽略，SDK 拿不到回显。
+
+### 下一步（具体）
+1. 反汇编 `Connect$10.run` 的**成功分支**（`getResult()` 为 true 之后那段），
+   列出它继续读的字段；
+2. 或者直接 hook `com.quicksdk.net.ApiResult` 的三个 getter，看哪一个抛异常
+   （frida `Java.use('com.quicksdk.net.ApiResult')` + `getData`/`getResult`）；
+3. 最快的验证：把 `/v1/api/init` 的响应换成 SDK 文档里常见的
+   `{"result":true,"error":{},"data":{"xxx":...}}`，逐步加字段直到不再报错。

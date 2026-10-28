@@ -147,7 +147,9 @@ pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* re
     // ApiResult calls getBoolean("result") and then getJSONObject("error"); the
     // first throws on a number and the second throws when the key is missing, and
     // either way the channel SDK reports `init failed:net erro`.
-    response.body = "{\"result\":true,\"error\":{}}";
+    // ApiResult also reads "data" (JSONArray, JSONObject or String depending on the
+    // overload), so it has to be present as well.
+    response.body = "{\"result\":true,\"error\":{},\"data\":{}}";
     return response;
   }
 
