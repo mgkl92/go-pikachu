@@ -2850,3 +2850,34 @@ scene before: PM_LayerCampaign, items: 24
 「选择精灵」入口。
 
 一旦 `27c6` 发出并被服务端正常应答，就是加载链 → 主城。
+
+## #52：遍历选精灵按钮的脚本有 bug（记录，待修）
+
+`tools/frida_select_starter.py` 想一次跑完「激活 → 等 CCB → init → 逐个 activate」，
+但第一次跑出来是坏的：
+
+```
+graph ccbfiles/efc_gerpick_appear.ccbi loaded      ← 反复触发
+graph ccbfiles/efc_gerpick_selected.ccbi loaded
+init OK          ×5（重复）
+（没有 walking / ACT 输出）
+```
+
+两个 bug：
+1. **去重标志放错了**：`started` 只在 `startWalking()` 里置位，而
+   `onLeave` 只检查 `started` —— 于是每次 `gerpick` CCB 读完都会再排一次
+   `init + walking`（`efc_gerpick_appear` / `efc_gerpick_selected` 会各读多次）。
+   应该在 `onLeave` 一进来就置一个 `scheduled` 标志。
+2. **`walking … items` 没打印** = `startWalking()` 里提前 return 了：
+   要么 `campaignLayer()` 返回 null（场景还没切好就跑了），要么
+   `items` 为空（`w > 100 && h > 30` 过滤结果为空）。需要把这两个值
+   都 `send` 出来定位。
+
+这一轮服务端只看到 `0x300d / 0x2711 / 0x3b61`，没有 `0x27c6`，
+符合「walk 根本没跑」的判断。
+
+### 下一步
+修这两个 bug 后重跑；另外注意 `efc_gerpick_appear` / `efc_gerpick_selected`
+是**每个精灵各读一次**的，所以「读完第一个 gerpick」并不等于「整个选精灵
+界面就绪」—— 更稳的信号是 `onAssignCCBMemberVariable` 收到 `m_pNodeGer`
+（那才是精灵容器）之后再去 init。
