@@ -3985,3 +3985,53 @@ adb shell "ndc resolver setnetdns 100 '' 10.0.2.3 8.8.8.8"
    本机（现在是 DNAT 到 10.0.2.2:15353，只对 libc 生效，因为 netd 自己发查询时
    走的是它自己的 socket）；
 3. 修好后重跑，观察 `channel.quickgame: init` 后是否不再出现 `net erro`。
+
+## #82：★ SDK 初始化成功了！（`init successed`）
+
+### 突破：DNS 必须用「真实解析 + DNAT 80」，不能劫持 53
+这一轮试出来的关键是：**不要劫持 DNS**。
+```
+# 错误做法（之前几轮）：iptables DNAT udp/53 -> 10.0.2.2:15353
+#   netd 的 socket 带 SO_MARK，DNAT 后报 EPERM：
+#   resolv: send_dg: send: : Operation not permitted
+#   resolv: res_nsend: used send_dg 0 terrno: 1
+
+# 正确做法：让 DNS 正常解析（10.0.2.3），只在 TCP 层劫持 80
+iptables -t nat -A OUTPUT -p tcp --dport 80 -j DNAT --to-destination 127.0.0.1:12380
+```
+`adb reboot` 后 DNS 自动恢复（`ping serverip.sdk.quicksdk.net` -> 106.75.17.3
+真实 IP），此时 **SDK 能自己想清楚域名，再被 DNAT 到我们的 gateway**。
+
+### 结果
+```
+D channel.quickgame: init
+D channel.quickgame: init successed          ← ★ 第一次成功
+UnknownHost = 0
+[http] POST /v1/system/init -> 200
+[http] POST /v1/api/init    -> 200
+```
+配合 #79 修好的 `ApiResult` 三个字段（`result`/`error`/`data`），SDK 终于认为
+初始化成功。**M2 -> M3 的大门开了。**
+
+### 但进程随后仍退出
+`pid` 变空，`tombstone_34` 显示崩在 `0x1d068e0`（`setServerIP`）—— 但那是
+push 之前的旧崩溃。重新 push `libgame_fix2.so`（md5 25d0499a…）后 SDK 依然
+`init successed`，进程仍旧退出，需要看**新**的 tombstone 才能定位。
+
+### 下一步
+1. 抓新 tombstone（`ls -lt /data/tombstones`）确认崩溃点；
+2. 如果仍在 `setServerIP`，说明还有**第三个**调用点（目前 grep 只找到两个，
+   都在 patch 里），可以用 `frida` 在 `SocketClient::setServerIP` 下断点抓 backtrace；
+3. 注意 `adb reboot` 会把 `/data/app/**/libgame.so` 恢复成 APK 里的原版，
+   **每次 reboot 后必须重新 push patch 过的 so**（本轮就踩了这个坑，
+   一度以为 patch 失效）。
+
+### 环境要点（记住）
+```
+每次 adb reboot 后：
+  bash tools/restart_env.sh            # root / frida / dns props / reverse
+  adb push build/libgame_fix2.so ...   # ★ so 会被恢复，必须重推
+  adb shell "iptables -t nat -A OUTPUT -p tcp --dport 80 \
+      -j DNAT --to-destination 127.0.0.1:12380"
+  # 不要碰 53 端口
+```
