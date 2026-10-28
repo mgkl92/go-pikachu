@@ -3115,3 +3115,47 @@ spawn probe（不再依赖外部 tap 时序），一次 spawn 就得到：
 建议下次直接用「等场景变化」的驱动脚本重跑 #58 的流程，
 预期能稳定拿到 `m_pNodeGer` / `m_pEventStartGer1` / `m_pEventEndGer1`
 三处的 children 数量，从而判定精灵到底由谁创建。
+
+## #60：★ 驱动脚本已稳定（RPC + 状态机），并得到确定性诊断
+
+### 新工具（取代原来满是 sleep 的 round 脚本）
+- `tools/frida_driver.py`：`spawn` 客户端 + 装 QuickSDK forge + 暴露 RPC
+  （`scene()` / `childcount()` / `activate()` / `trspecial()` /
+  `initlayer()` / `boxes()`）。RPC 在 `libgame.so` 映射前就导出会抛错，
+  所以先等模块就绪，期间返回 `loading`。
+- `tools/drive_client.py`：轮询 RPC、**只在期望场景真的出现时才推进**，
+  没有任何固定 sleep。注意 RTTI 类名带长度前缀（`18TK_SceneRoleCreate`），
+  必须按子串匹配。
+
+一次实跑输出：
+```
+[after-tap0] scene=23TK_SceneLoginBackground
+[after-tap0] scene=18TK_SceneRoleCreate
+[drive] activate -> True
+[drive] trspecial -> True
+ [box] m_pNodeGer = 0x7081019ad0
+ [box] layer this = 0x70d0fc13d0
+ [box] m_pEventStartGer1 = 0x70810259f0
+ [box] m_pEventEndGer1 = 0x70810359b0
+[switch] scene=16PM_LayerCampaign
+[boxes +1.5s] {"m_pNodeGer":0,"m_pEventStartGer1":0,"m_pEventEndGer1":0}
+[boxes +4.5s] {"m_pNodeGer":0,"m_pEventStartGer1":0,"m_pEventEndGer1":0}
+```
+
+### 确定性诊断：三个精灵容器全是空的
+`m_pNodeGer`、`m_pEventStartGer1`、`m_pEventEndGer1` 在 init 之后
+1.5 秒和 4.5 秒**都是 0 个子节点**。
+
+所以选精灵界面里**没有任何精灵对象**。不是点不中、也不是布局错位，
+而是这些节点从未被创建。剩下唯一的方向就是：
+**哪个环节负责创建精灵** —— 要么是 `PM_LayerCampaign` 里另一条异步路径，
+要么依赖某条服务端命令下发的可选精灵列表（`chooseger` 是本地表，
+但列表的「有哪些可选项」可能来自服务端）。
+
+### 下一步
+1. 反汇编 `PM_LayerCampaign::initSelectGer` / `createSlectGer`（若符号存在）
+   或 init 里调用 `m_pNodeGer->addChild(...)` 的地方，看它在什么条件下才加节点；
+2. 在 `PM_LayerCampaign` 里找 `CCNode::addChild` 的调用点并下断点，
+   确认它到底有没有被调用过；
+3. 如果确实没被调用 → 用 `checkIsIn` / `checkIsSelect` 这两个已有符号
+   反查条件（它们名字上就是「是否进入 / 是否选择」）。
