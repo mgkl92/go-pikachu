@@ -2348,3 +2348,47 @@ tombstone_30
 （或者直接把 `sc_role_select_ger` 里那三个请求
 `TK_RoleData::cs_role_info` / `TK_GerManager::cs_ger_info` /
 `TK_TeamData::cs_ger_pos_list` 手动调一次，跳过整个应答处理）。
+
+## #41：直接调发送函数，加载链起来了（且不崩）
+
+`tools/frida_trigger_load.py` 只做一件事：拿到三个单例，然后直接调它们的
+发送方法，完全不碰 `TK_Message` / UI：
+
+```js
+TK_RoleData::getInstance()  @0x1e38014  -> cs_role_info()     @0x1e2fad8
+TK_GerManager::getInstance()@0x1ea4df0  -> cs_ger_info()      @0x1ea1994
+TK_TeamData::getInstance()  @0x1e82538  -> cs_ger_pos_list()  @0x1e79dbc
+```
+
+实测（客户端停在 `TK_SceneRoleCreate`，登录态正常）：
+```
+TK_RoleData   = 0x70a0fd30c0
+TK_GerManager = 0x71a0fb4f60
+TK_TeamData   = 0x7090fda1d0
+cs_role_info() sent / cs_ger_info() sent / cs_ger_pos_list() sent
+
+[net] cmd=0x2775 in=0B -> out=188B      cs_role_info
+[net] cmd=0x28a1 in=0B -> out=158B      cs_ger_info
+[net] cmd=0x28ab in=0B -> out=17B       cs_ger_pos_list  ← 真回包（有精灵）
+[net] cmd=0x27b1 in=0B -> out=7B        cs_role_teampktimes_info
+[net] cmd=0x28cf in=1B -> out=61B
+[net] cmd=0x28c4 in=6B -> out=1B
+```
+**这是「选精灵之后」的加载链第一次真正被驱动起来**，而且
+`0x28ab` 回的是 17 字节（`World::OnGerPosList` 的有精灵分支），
+说明前几轮那个修复在真实流程里生效了。
+
+### 但没有切场景
+链跑到 `0x28c4` 之后只剩心跳，场景仍是 `TK_SceneRoleCreate`
+（`go to : TK_SceneServerList` 是更早那次的日志）。
+好消息是**这一轮没有任何崩溃**（之前 replace showMessage 引发的 spine
+析构崩溃不再出现，因为完全没走消息系统）。
+
+### 下一步
+加载链被驱动起来后场景没切换，说明**切场景的条件不在这 6 条命令里**。
+两个方向：
+1. 继续在 `TK_SceneRoleCreate` 里找「收到什么之后切场景」——比如
+   `sc_role_info` / `sc_ger_info` 的回调里是否有 `replaceScene` 调用；
+2. 或者接受「协议链已可编程驱动」这个能力，把它做成一个可重复的探针
+   （给定客户端任一场景，可以手动触发任意 `cs_*`），用来逐条验证
+   `protocol.yaml` 里的命令 —— 这比依赖 UI 稳得多。
