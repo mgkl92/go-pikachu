@@ -34,7 +34,8 @@ rpc.exports = {
   activate: function () { return HANDLERS.activate ? HANDLERS.activate() : 'loading'; },
   trspecial: function () { return HANDLERS.trspecial ? HANDLERS.trspecial() : 'loading'; },
   initlayer: function (p) { return HANDLERS.initlayer ? HANDLERS.initlayer(p) : 'loading'; },
-  boxes: function () { return HANDLERS.boxes ? HANDLERS.boxes() : '{}'; }
+  boxes: function () { return HANDLERS.boxes ? HANDLERS.boxes() : '{}'; },
+  addchilds: function () { return HANDLERS.addchilds ? HANDLERS.addchilds() : '[]'; }
 };
 
 function whenLibReady(fn) {
@@ -71,25 +72,23 @@ function firstChild() {
 
 const containers = {};
 
-// Watch every addChild and report when the parent is one of the spirit
-// containers: that tells us whether the picker ever tries to fill them.
+// Record every addChild instead of comparing in real time: containers is only
+// filled by onAssignCCBMemberVariable, which may run AFTER onEnter (where the
+// spirits are created), so a live comparison silently skips everything.
+const addChildLog = [];
 [0x1f29e54, 0x1f29dc4, 0x1f2b9dc].forEach(function (addr) {
   try {
     Interceptor.attach(base.add(addr), {
       onEnter(args) {
-        const parent = args[0];
-        Object.keys(containers).forEach(function (k) {
-          try {
-            if (containers[k].equals(parent)) {
-              send({ e: '[addChild] into ' + k + ' child=' + args[1] });
-            }
-          } catch (e) {}
-        });
+        if (addChildLog.length >= 4000) return;
+        let childName = '?';
+        try { childName = args[1].readPointer().sub(8).readPointer().add(8).readPointer().readCString(); } catch (e) {}
+        addChildLog.push({ parent: args[0], child: childName });
       }
     });
   } catch (e) { send({ e: '[addChild] hook failed: ' + e.message }); }
 });
-send({ e: '[driver] addChild hooks installed' });
+send({ e: '[driver] addChild recorder installed' });
 
 Interceptor.attach(base.add(0x13d2178), {          // onAssignCCBMemberVariable
   onEnter(args) {
@@ -122,6 +121,18 @@ HANDLERS.boxes = function () {
       } catch (e) { out[k] = -1; }
     });
     return JSON.stringify(out);
+};
+HANDLERS.addchilds = function () {
+  const names = Object.keys(containers);
+  const out = [];
+  addChildLog.forEach(function (rec) {
+    let hits = [];
+    names.forEach(function (k) {
+      try { if (containers[k].equals(rec.parent)) hits.push(k); } catch (e) {}
+    });
+    out.push((hits.length ? '<<' + hits.join('|') + '>> ' : '') + rec.child);
+  });
+  return JSON.stringify({ total: addChildLog.length, hits: out });
 };
 send({ e: '[driver] rpc ready' });
 });

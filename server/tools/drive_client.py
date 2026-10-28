@@ -65,6 +65,8 @@ def main() -> int:
         for delay in (1.5, 4.5):
             time.sleep(delay)
             print(f"  [boxes +{delay}s] {script.exports_sync.boxes()}")
+        report = script.exports_sync.addchilds()
+        print("  [addchilds]", report[:600])
 
     print("  [final] scene =", script.exports_sync.scene())
     return 0

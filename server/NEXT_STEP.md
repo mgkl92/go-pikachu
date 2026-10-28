@@ -3234,3 +3234,31 @@ Object.keys(containers).forEach(k => if (containers[k].equals(parent)) send(...)
    「为什么 children 数读出来是 0」（可能读的时机/指针不同）；
 3. 如果记录里依然没有 → 才说明 onEnter 里的 39 次 addChild 都加在了别处，
    那就要看 `onEnter` 里那 39 处分别加了什么（打印 child 的类名即可）。
+
+## #63：addChild 改成「先记录后比对」，400 条里没有命中精灵容器
+
+### 修好的探针
+```js
+const addChildLog = [];       // 只记录 (parent, child)，不在回调里比较
+[0x1f29e54, 0x1f29dc4, 0x1f2b9dc].forEach(... Interceptor.attach(...) ...)
+// RPC addchilds(): 事后把每条记录的 parent 与 containers 对比，命中加 <<name>> 前缀
+```
+
+一次驱动跑完：
+```
+[boxes +1.5s] {"m_pNodeGer":0,"m_pEventStartGer1":0,"m_pEventEndGer1":0}
+[boxes +4.5s] {"m_pNodeGer":0,"m_pEventStartGer1":0,"m_pEventEndGer1":0}
+[addchilds] {"total":400,"hits":["N7cocos2d8CCSpriteE","N7cocos2d6CCNodeE", ...]}
+```
+`total` 到了上限 400，`hits` 里**没有任何一条带 `<<m_pNodeGer>>` 之类的前缀**
+—— 也就是说这 400 条 addChild 全加在别处。
+
+### 但这个结论还不能定案
+记录上限是 400，而整个流程里的 addChild 远多于这个数（`onEnter` 一个函数就有
+39 处）。如果精灵的 addChild 排在第 400 条之后，就会被漏掉。
+**已把上限提到 4000**，需要再跑一轮确认。
+
+### 如果 4000 条里仍然没有命中
+那说明 `PM_LayerCampaign::onEnter` 里那 39 处 addChild 加的全是别的东西
+（UI/背景/按钮），精灵创建另有其人。下一步就逐个打印那 39 处的 parent 类名
+和 child 类名，看它们在组装什么。
