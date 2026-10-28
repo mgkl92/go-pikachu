@@ -1741,3 +1741,33 @@ CCDirector::convertToUI(CCPoint const&)        @0x1f35a44
 下一步：先只用 `toWorldAR` 单步验证（打印原始 `x0` 与拆解结果），
 确认单步正确后再串 `convertToUI`；必要时改成在 `send` 里直接回传两个
 `u32` 而不是在 JS 里做 Float32 重解释。
+
+## #28：绕开坐标 —— 直接激活菜单项（可行）
+
+坐标路线反复失败（`convertToUI` 返回地址样数字），改走引擎自己的点击路径：
+`cocos2d::CCMenuItem::activate @0x1f560cc` —— 真实点击最终调用的就是它，
+它内部会 `m_pfnSelector` 回调，完全不需要坐标。
+
+`tools/frida_activate_menu.py` 遍历场景树收集所有 `CCMenuItem*`，逐个
+`activate()`，每次比较场景类名是否变化。实测（`PM_LayerCampaign`，24 个 item）：
+
+```
+#0..#3  4x4 尺寸 -> activate 抛异常（abort / access violation 0x3d0）
+        → 这些是无内容的占位项，跳过即可
+#4..#10 正常执行，场景不变
+```
+
+**关键证据**：整轮激活后服务端出现了一条新命令
+```
+[net] session N cmd=0x3fc6
+```
+说明 `activate()` 确实把点击送到了业务逻辑里 —— 这条路是通的，
+只是还需要挑对 item（以及可能要先关掉实验室的对话态）。
+
+下一步：
+1. 只激活「大尺寸」item（`188x70` / `208x64` / `135x139`），一个一个来，
+   每次 `activate` 后同时看 `srv.log` 的新命令与场景类名；
+2. 把 `0x3fc6` 在 `protocol.yaml` 里的归属查出来，判断它属于哪条业务链
+   （实验室对话 / 选精灵 / 进城）；
+3. 若单独激活某个 item 能触发 `cs_role_select_ger (0x27c6)`，就说明之前的
+   「卡在实验室」只是没点对按钮，之后再顺着加载链验证进主城。
