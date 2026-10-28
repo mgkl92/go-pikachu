@@ -2433,3 +2433,42 @@ cmd == 0x3b64 (15204) -> sc_trspecial_select(0x1e56758)
 验证手段：hook `TK_SceneRoleCreate::onServerMsgRecv @0x1e56940` 的入口，
 把 `ReadUINT16` 读到的 cmd 打出来 —— 如果压根没看到 `0x3b62`，就是原因 1；
 如果看到了但没切场景，就是原因 2（那时再读它后续的成员判断）。
+
+## #43：闭环 —— `TK_SceneRoleCreate` 是一个从未初始化过的空壳
+
+### 两次探针的结果
+1. **`0x3b62` 从未进入 `onServerMsgRecv`**
+   hook `0x1e56940` 入口 + `SerBuffer::ReadUINT16`，只在
+   `onServerMsgRecv` 执行期间记录读到的 cmd。跑完一整轮（含
+   `0x3b61 -> out=10B` 那条应答）：**一条 cmd 都没记录到**，
+   连 `0x2721`/`0x2714` 都没有。
+2. **场景的方法一个都没跑过**
+   ```
+   TK_SceneRoleCreate::onEnter          @0x1e57bf4   calls = 0
+   TK_SceneRoleCreate::onServerMsgRecv  @0x1e56940   calls = 0
+   TK_SceneRoleCreate::init             @0x1e57a08   calls = 0
+   SocketClient::addResponseCallback    @0x112b2c0   calls = 0
+   ```
+   而与此同时，`frida_dump_scene.py` 能从 `CCScene` 的子节点读到
+   `18TK_SceneRoleCreate` 这个类名 —— 对象是存在的。
+
+### 这一个事实解释了之前所有的怪现象
+| 现象 | 解释 |
+|---|---|
+| 7 个精灵全堆在同一个坐标 | `init` 没跑，`CCTableView` 从未布局 |
+| 点哪儿都没反应（tap / activate 都无效） | 菜单项没绑定 selector（CCB 绑定在 `init` 里做） |
+| `0x3b62` 到了客户端也不切场景 | `onEnter` 没跑，回调没注册，消息进不到这个场景 |
+| 调 `cs_role_select_ger()` / `scene()` / `onConfirmClicked()` 都崩 | 成员全是未初始化内存（0xd0 / 0x3d0 那些偏移） |
+| 客户端一直停在角色创建画面 | 它其实是一个**还没开始初始化的壳**，只是恰好被 `CCScene` 挂上了 |
+
+### 所以真正的问题变成：正常流程里谁负责初始化这个场景？
+不是协议问题，也不是坐标问题 —— 是**场景初始化被跳过**。
+下一步要查的是：
+1. 谁调用 `TK_SceneRoleCreate::create()`（或 `CCScene::create` + `addChild`），
+   以及 `CCNode::onEnter` 的调用链为什么没有继续下去；
+2. 客户端是否有「等某个条件才 commit 场景」的机制（比如 loading 完成回调、
+   或者 `TK_SceneLoading` 的进度）；
+3. 如果是 `replaceScene` 之后 `onEnter` 被延迟到下一帧而下一帧永远没来
+   （渲染线程崩过一次），那就是**渲染/主循环层面**的问题，而不是协议层。
+
+这是目前最可能的根因方向，也解释了为什么补协议/改坐标都没有效果。
