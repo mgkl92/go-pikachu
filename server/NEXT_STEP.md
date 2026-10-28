@@ -2760,3 +2760,42 @@ CCBReader::readNodeGraphFromFile             @0x1ebce68
 - `readNodeGraphFromFile` 收到的文件名是什么（确认用的是哪个 CCB）；
 - `onAssignCCBMemberVariable` 被调用多少次、传进来的节点名有哪些
   （与 `init` 里那 48 个 `strcmp` 的期望值对比，就能知道是"没加载"还是"名字对不上"）。
+
+## #50：CCB 其实全都加载了 —— 撤回「CCB 未加载」的假设
+
+### 探针（已并入 `tools/frida_spawn_probe.py`，spawn 模式）
+hook `CCBReader::readNodeGraphFromFile @0x1ebce68` + `onAssignCCBMemberVariable @0x13d2178`，
+走「激活 → cs_trSpecial_info → 切场景」流程，抓到 12+ 个 CCB：
+
+```
+ccbfiles/gui_login_first.ccbi        ccbfiles/gui_login_second.ccbi
+ccbfiles/gui_login_main_rxjlw.ccbi   ccbfiles/gui_start_launcher.ccbi
+ccbfiles/efc_logo_new.ccbi           ccbfiles/anm_role_spine.ccbi
+ccbfiles/gui_role_create.ccbi        ccbfiles/gui_warning_wait.ccbi
+ccbfiles/efc_gerpick_appear.ccbi     ← 选精灵「出现」动画
+ccbfiles/efc_gerpick_selected.ccbi   ← 选精灵「被选中」
+ccbfiles/gui_main_hangup.ccbi        ← 主城挂机界面
+ccbfiles/obj_hangup_chat.ccbi
+```
+
+**`onAssignCCBMemberVariable` 也被调用了 10 次**（不是 0）。
+
+所以 #48 里「CCB 根本没加载、`init` 的 48 个 strcmp 匹配不到」这个推测
+**是错的**，撤回。CCB 加载链路是通的，连主城界面 `gui_main_hangup.ccbi`
+都读进来了 —— 这也说明客户端确实是在为主城做准备。
+
+### 探针自身的 bug（待修）
+`bind` 打印出来的变量名全是 `"?"`：因为
+`onAssignCCBMemberVariable(CCObject* target, const char* name, CCNode* node)`
+的**变量名在 `args[2]`**，我读的是 `args[1]`（target 对象指针，不是字符串）。
+修掉之后就能看到实际绑定的节点名，和 `init` 里 48 个 `strcmp` 的期望值对比。
+
+### 现在的位置
+四层假设里，前三层已确证（`m_pNextScene` → `onEnter` → `init`），
+第四层「CCB 未加载」**被否定**。所以 `PM_LayerCampaign` 的 selector 为空
+另有原因，候选：
+1. `init` 是在 CCB 加载**之前**被我们手动调的（时序反了），需要等
+   `readNodeGraphFromFile("ccbfiles/efc_gerpick_*.ccbi")` 之后**再**调一次 `init`；
+2. `PM_LayerCampaign` 用的是 `PM_NodeCampaignMap` / `PM_NodeCampaignConversation`
+   这些子节点来绑定，绑定目标是它们而不是 layer 自己 —— 需要看 bind 的真实
+   变量名（修好 args[2] 之后）。

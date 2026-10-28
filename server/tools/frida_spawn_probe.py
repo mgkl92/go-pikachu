@@ -82,6 +82,32 @@ TARGETS.forEach(function (t) {
   } catch (e) { send({ e: 'hook ' + t[0] + ' failed: ' + e.message }); }
 });
 send({ e: '[probe] lifecycle hooks installed' });
+
+// CCB loading: which graph file is read, and whether the campaign layer gets its
+// member variables bound (that is what leaves every menu selector null).
+try {
+  Interceptor.attach(base.add(0x1ebce68), {
+    onEnter(args) {
+      let f = '?';
+      try { f = args[1].readUtf8String(); } catch (e) {}
+      send({ e: '[ccb] readNodeGraphFromFile("' + f + '")' });
+    }
+  });
+  send({ e: '[probe] CCBReader hooked' });
+} catch (e) { send({ e: '[probe] CCBReader hook failed: ' + e.message }); }
+
+try {
+  let bound = 0;
+  Interceptor.attach(base.add(0x13d2178), {
+    onEnter(args) {
+      bound++;
+      let name = '?';
+      try { name = args[1].readUtf8String(); } catch (e) {}
+      if (bound <= 10) send({ e: '[ccb] bind #' + bound + ' "' + name + '"' });
+    }
+  });
+  send({ e: '[probe] onAssignCCBMemberVariable hooked' });
+} catch (e) { send({ e: '[probe] assign hook failed: ' + e.message }); }
 });
 """
 
