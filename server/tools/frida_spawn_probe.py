@@ -63,6 +63,8 @@ const TARGETS = [
   ['TK_SceneRoleCreate::init',           0x1e57a08],
   ['TK_SceneRoleCreate::onEnter',        0x1e57bf4],
   ['TK_SceneRoleCreate::onServerMsgRecv',0x1e56940],
+  ['PM_LayerCampaign::init',             0x13d1d70],
+  ['PM_LayerCampaign::onEnter',          0x13de6b8],
   ['CCNode::onEnter',                    0x1f2c740],
 ];
 const seen = {};

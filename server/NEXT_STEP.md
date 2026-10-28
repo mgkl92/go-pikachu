@@ -2688,3 +2688,51 @@ hook `PM_LayerCampaign::init` / `onEnter` / `createSlectGer`，确认这个层�
   `onEnter`（`frida_switch_and_inspect.py` 里已经证明补 `onEnter` 是安全的）；
 - 如果 `init` 跑了 → 那就是 CCB 里「选精灵单元」的数据源为空，
   回到协议侧找填充这个列表的命令。
+
+## #48：`PM_LayerCampaign::init` 从未被调用，补调可用但还不够
+
+### 生命周期探针（spawn 模式，`tools/frida_spawn_probe.py` 新增两个 hook）
+```
+FIRST TK_SceneRoleCreate::init           ← 由我们手动 onEnter 触发
+FIRST TK_SceneRoleCreate::onEnter        ← 手动调用
+FIRST TK_SceneRoleCreate::onServerMsgRecv← 激活后回调才注册上
+FIRST PM_LayerCampaign::onEnter          ← 切换后正常调用
+FIRST CCNode::onEnter <PM_LayerCampaign> / <PM_NodeCampaignMap>
+                                        / <PM_NodeCampaignConversation>
+（没有 FIRST PM_LayerCampaign::init）
+```
+**这是决定性的一条**：切换路径只做了 `create` + `addChild` + `onEnter`，
+**`init` 从来没跑**。而 `PM_LayerCampaign::init @0x13d1d70` 里正是那 48 个
+`strcmp`（CCB 成员变量绑定）+ `NSGameHelper::adjustScrollNode` ——
+`init` 不跑，所有 `CCMenuItem` 的 selector 就是空的，
+这也正是 `activate` 崩溃（`tombstone_31`）和"点不动"的最后一块拼图。
+
+### 补调 `init` 的结果
+在切换完成后手动调 `PM_LayerCampaign::init(layer)`：
+```
+PM_LayerCampaign::init() called      ← 执行成功，客户端没有崩
+```
+但随后 `activate` 那 24 个 item 仍然没有产生任何 `cs_*` 命令
+（客户端这次**没有**崩，pid 存活，比 tombstone_31 那次好）。
+
+## 现在的完整因果链（三层，全部已确认）
+```
+① m_pNextScene(+0xb8) == 0  -> setNextScene 不执行
+                             -> 场景树只 visit 不 onEnter
+                             -> 无 socket 回调 / 无 action / selector 空
+② 手动 CCNode::onEnter       -> RoleCreate 的 init/onEnter/onServerMsgRecv 终于跑
+                             -> 0x3b62 送达 -> createSlectGer + replaceScene ✓
+③ PM_LayerCampaign::init 缺失 -> CCB 成员没绑定 -> item selector 仍为空
+                             -> activate 无效/崩溃
+```
+
+## 下一步
+`PM_LayerCampaign::init` 补调后 UI 仍不可用，说明它的 CCB 绑定还需要前置条件
+（`init` 里那 48 个 `strcmp` 是为了匹配 `onAssignCCBMemberVariable` 回填的
+节点名，如果 CCB 文件是 `createSlectGer` 那条路径异步加载的，`init` 就会
+在节点还没就绪时返回）。下一步应该：
+1. 用 `onAssignCCBMemberVariable` 的探针看回调是否被触发过、触发了多少次
+   （它是 CCB 读取器在解析节点时调用的）；
+2. 若从未触发 → CCB 根本没加载，要找 `createSlectGer @0x13d9e14` 里
+   `CCBReader::readNodeGraphFromFile` 的那条路径；
+3. 若触发了但 `init` 里匹配失败 → 是 CCB 文件名/版本不匹配。

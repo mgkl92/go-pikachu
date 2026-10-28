@@ -19,6 +19,7 @@ const base = Process.getModuleByName('libgame.so').base;
 const sharedDirector = new NativeFunction(base.add(0x1f35100), 'pointer', []);
 const onEnter = new NativeFunction(base.add(0x1f2c740), 'void', ['pointer']);
 const trainerInst = new NativeFunction(base.add(0x1c0f284), 'pointer', []);
+const campaignInit = new NativeFunction(base.add(0x13d1d70), 'void', ['pointer']);
 const csTrSpecialInfo = new NativeFunction(base.add(0x1c0f984), 'void', ['pointer']);
 const getChildren = new NativeFunction(base.add(0x1f29940), 'pointer', ['pointer']);
 const arrCount = new NativeFunction(base.add(0x1f3311c), 'int', ['pointer']);
@@ -40,6 +41,16 @@ setTimeout(function () { csTrSpecialInfo(trainerInst()); send({ e: 'cs_trSpecial
 setTimeout(function () {
   const running = director.add(0xb0).readPointer();
   const kids = getChildren(running);
+  // PM_LayerCampaign::init is never called by the switch path (only create +
+  // addChild + onEnter happen), so the CCB member variables are never bound and
+  // every menu selector stays null. Bind them now if the layer matches.
+  for (let i = 0; i < arrCount(kids); i++) {
+    const layer = arrAt(kids, i);
+    if (cls(layer).indexOf('PM_LayerCampaign') >= 0) {
+      try { campaignInit(layer); send({ e: 'PM_LayerCampaign::init() called' }); }
+      catch (e) { send({ e: 'init threw: ' + e.message }); }
+    }
+  }
   send({ e: 'after switch: scene=' + cls(running) + ' children=' + arrCount(kids) });
   for (let i = 0; i < arrCount(kids); i++) {
     const layer = arrAt(kids, i);
