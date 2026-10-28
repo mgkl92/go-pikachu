@@ -1994,3 +1994,43 @@ PM_LayerSelectGerConfirm::onCancelClicked(CCObject*)
 1. **有老账号** → 立刻抓包对照（一条命令 1 分钟，最高效）；
 2. **没有老账号** → 继续反汇编补协议（现成方法论 + 15 项回归测试兜底），
    或考虑降级目标（把已打通的链路作为交付，而不是「进主城」）。
+
+## #34：走 patch 路线（B）的起点与第一个阻塞
+
+### 摸到的两个入口
+```
+主城场景:     TK_SceneMain::scene()                       @0x1e50488
+              TK_SceneMain::scene(bool)                   @0x1e5039c
+              TK_SceneMain::create(CCScene*, bool)        @0x1e502e4
+实验室层创建: PM_LayerCampaign::create()                   @0x13d9efc
+              ↑ 唯一静态调用点 0x11f989c，位于
+                PM_CampaignInterface::createFunctionDialog()
+              PM_CampaignInterface::onLoadingScene() @0x11f98a0 会调
+                PM_CampaignManager::cs_xbattle_info()
+```
+`createFunctionDialog` 本身没有静态调用者 —— 它是通过接口/vtable 被调的，
+所以「改调用点」这条路只能靠运行时断点定位。
+
+### 运行时直接切主城：崩在 0xd0
+```js
+new NativeFunction(base.add(0x1e50488), 'pointer', [])()   // TK_SceneMain::scene()
+-> access violation accessing 0xd0
+before/after scene 都是 TK_SceneLoginBackground
+```
+注意那个偏移：**`0xd0` 和之前 `TK_LayerFirstLogin::onGusetLoginClicked` 崩的是同一个**
+（见 #28 续）。说明这些界面方法都会读某个全局 manager 的 0xd0 成员，
+而当前进程里它没初始化 —— 这一轮客户端连的是**真服**（为了试注册，DNAT 被撤掉了），
+没有登录态，所以任何场景切换都必然崩。
+
+### 结论 / 下一步
+1. 先恢复 mock 链路（DNAT 已加回 `80 -> 127.0.0.1:12380`）并用
+   `tools/frida_forge_sdk.py` 建立完整登录态，让客户端真正走到
+   `PM_LayerCampaign`，再试 `TK_SceneMain::scene()` —— 那时 0xd0 指向的
+   manager 应该已经初始化。
+2. 如果那时仍然崩，说明 0xd0 那个成员需要别的初始化路径，
+   就在 `scene()` 入口下断点、读 x0/成员，反查是谁写它。
+3. 永久 patch 的落点有两个候选：
+   - 把 `PM_CampaignInterface::createFunctionDialog()` 的 tail call
+     （`0x11f989c: b 0x13d9efc`）改成 `b 0x1e50488`（切主城）——
+     两者都是无参调用、Tail call，改 4 字节即可；
+   - 或者运行时只在启动后调用一次 `scene()`，不改 so（先用 frida 验证行为）。
