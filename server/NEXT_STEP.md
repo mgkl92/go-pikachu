@@ -2328,3 +2328,23 @@ tombstone_30
 （`create @?` → `init @0x1e57a08` → `onEnter @0x1e57bf4`），
 确认正常流程里是谁把它 `replaceScene` 进来、以及在进来之前
 必须完成哪些初始化 —— 而不是继续从协议侧找原因。
+
+#### tombstone_30 的确切崩点
+```
+0x1ee2c84  ->  spine::SkeletonAnimation::~SkeletonAnimation
+              （0x1ee2bb0 之后，内部 bl SkeletonRenderer::~SkeletonRenderer）
+```
+**是 spine 动画对象在析构时崩的**。结合同时出现的
+`go to : TK_SceneServerList`，可以确定：客户端收到 27c6 应答后**切走了场景**
+（销毁 RoleCreate），在销毁它的 spine 角色动画时踩到了不一致的状态。
+
+最可能的诱因是我们把 `TK_Message::showMessage` 换成了空实现：
+原逻辑里 `removeALLMessage()` + `showMessage(msg, 20.0)` 是配套的消息队列操作，
+把它变 no-op 之后，`sc_role_select_ger` 后续的三个请求与场景切换就在
+「消息系统还没走完」的状态下发生了。
+
+所以下一次尝试应该**不要 replace showMessage**，而是让消息系统可用：
+在调用 `cs_role_select_ger()` 之前先初始化 `TK_Message` 所需的 UI
+（或者直接把 `sc_role_select_ger` 里那三个请求
+`TK_RoleData::cs_role_info` / `TK_GerManager::cs_ger_info` /
+`TK_TeamData::cs_ger_pos_list` 手动调一次，跳过整个应答处理）。
