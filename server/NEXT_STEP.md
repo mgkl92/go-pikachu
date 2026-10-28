@@ -2589,3 +2589,55 @@ action 开始跑了 —— 之前「坐标永远不变、堆在一起」就是�
 `PM_LayerCampaign::createSlectGer` + `replaceScene`。
 
 如果那条链这次能走通，「客户端进主城」就只剩补协议的工作量了。
+
+## #46：★ 突破 —— 场景成功切换（RoleCreate → PM_LayerCampaign）
+
+### 做法
+`tools/frida_activate_and_select.py`：
+1. 读 `director+0xb0` 拿 running scene，调用 `CCNode::onEnter`（`0x1f2c740`）
+   把整棵树激活 —— **这正是 `setNextScene` 本该做的事**，而
+   `m_pNextScene (+0xb8) = 0` 导致它从未发生；
+2. 800ms 后调 `PM_TrainerData::getInstance()->cs_trSpecial_info()`
+   （`0x1c0f284` / `0x1c0f984`），让客户端**重新请求** `0x3b61`；
+3. 服务端正常回 `0x3b61 -> out=10B`（应答命令号 `0x3b62`）。
+
+### 结果：场景真的切了
+```
+before:  running <CCScene>  next=0x0
+onEnter(scene) done
+PM_TrainerData = 0x7070fdc6d0
+cs_trSpecial_info() sent
+after:   running <CCScene>
+
+场景树前后对比：
+  前: 0|CCScene      1|TK_SceneRoleCreate
+  后: 0|CCScene      1|PM_LayerCampaign      ← ★ 切到选精灵界面
+```
+服务端同步记录到 `cmd=0x3b61 in=0B -> out=10B`。
+
+### 因果链终于完整
+```
+m_pNextScene(+0xb8) == 0
+  -> setNextScene 从未执行
+  -> 场景树只被 visit（渲染），从未 onEnter（激活）
+  -> 没有注册 SocketClient 回调
+  -> 0x3b62 送达也进不了 TK_SceneRoleCreate::onServerMsgRecv
+  -> createSlectGer + replaceScene 不执行
+  -> 客户端永远停在角色创建画面（空壳）
+```
+而且这条链**解释了之前所有失败**：补协议无效（消息收不到）、
+坐标无效（action 没启动）、native 调用崩（成员未初始化）、
+`activate` 无效（selector 没绑定）。
+
+### 现在的状态
+客户端已经进入 `PM_LayerCampaign`（选精灵界面），这次是**正常
+`replaceScene` 进来的**，所以 `onEnter` 走过了。但 `dump_buttons.py`
+读到的按钮 UI 坐标仍是 0 —— 那是 `convertToWorldSpaceAR` 依赖的
+transform 还没被 visit 更新（刚切换完），需要再等一帧或改成读
+`m_obPosition` 链。
+
+### 下一步
+1. 在 `PM_LayerCampaign` 里选中精灵并触发 `cs_role_select_ger (0x27c6)`
+   —— 现在场景是激活的，`CCMenuItem::activate` 或轮询调
+   `cs_role_select_ger()` 都可能真正生效；
+2. 走通后就是加载链 → 主城。
