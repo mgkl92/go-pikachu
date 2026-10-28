@@ -2494,3 +2494,54 @@ cmd == 0x3b64 (15204) -> sc_trspecial_select(0x1e56758)
 - 如果 RoleCreate 的 `init`/`onEnter` 在启动早期跑过 → 那 #43 的结论
   要撤回，问题回到「回调为什么没收到 0x3b62」（比如注册被覆盖）；
 - 如果从头到尾都没跑过 → #43 成立，继续查谁该初始化它。
+
+## #44：spawn 版探针一锤定音 —— 场景树在渲染，但 onEnter 从未跑到 RoleCreate
+
+### 探针（`tools/frida_spawn_probe.py`）
+`spawn` → 装 hook → `resume`，同时挂 QuickSDK forge 和场景生命周期。
+第一版因为 `Process.getModuleByName('libgame.so')` 在 spawn 早期会抛异常
+（so 还没加载），改成轮询 `findModuleByName` 才对。
+
+**第一次修正踩的坑**：`TK_SceneRoleCreate::create` 没有导出符号，
+我猜的地址 `0x1e55c00` 是错的，已从探针里删掉（只有 `init @0x1e57a08`、
+`onEnter @0x1e57bf4`、`onServerMsgRecv @0x1e56940` 是符号表里的真实地址）。
+
+### 结果
+`CCNode::onEnter @0x1f2c740` 按类名去重，从头记录到：
+```
+FIRST CCNode::onEnter <7CCSceneE>
+FIRST CCNode::onEnter <13PM_LayerStart>
+FIRST CCNode::onEnter <23TK_SceneLoginBackground>
+FIRST CCNode::onEnter <7CCLayerE> / <6CCNodeE> / <8CCSpriteE> / <6CCMenuE>
+FIRST CCNode::onEnter <15CCMenuItemImageE> / <N5spine17SkeletonAnimationE> ...
+```
+**`TK_SceneRoleCreate` 一次都没有**；它的 `init` / `onEnter` /
+`onServerMsgRecv` 也全部为零调用。
+
+所以 #43 的结论成立（不是探针挂晚了），而且现在能精确描述状态：
+
+> **场景树正在被渲染（`visit` 在跑），但 `onEnter` 从未在整个子树上跑过。**
+> 节点没有「进入运行状态」，于是：action 不跑（列表不布局）、
+> touch 不注册（点不到）、`SocketClient` 回调不注册（收不到 `0x3b62`）、
+> 成员停留未初始化（调用即崩）。
+
+### 顺便确认了坐标系相关的一个基本假设
+`CCDirector::drawScene @0x1f36748`：
+```
+1f36768: ldr x0, [x19, #0xb8]   ; m_pNextScene
+1f3676c: cbz x0, 0x1f36778
+1f36770-74: bl CCDirector::setNextScene
+1f36784: ldr x0, [x19, #0xb0]   ; m_pRunningScene
+1f36794: blr x1                 ; vtable+0x280 = visit
+```
+→ `+0xb0` 确实是 running scene（一直被 visit），之前 dump 场景用它是**对的**。
+
+### 下一步（非常具体）
+`drawScene` 里只有当 `m_pNextScene (+0xb8)` **非空**时才会调 `setNextScene`，
+而 `setNextScene` 正是触发新场景 `onEnter` 的地方。既然节点在渲染却从未
+`onEnter`，最可能就是 **`m_pNextScene` 为空 / `setNextScene` 没被调到**，
+场景被直接塞进了 `+0xb0`（`runWithScene` 或直接赋值）却没有走激活流程。
+
+验证很简单：在 frida 里读 `director+0xb8`，并手动调一次
+`CCDirector::setNextScene @0x1f36290`，看 RoleCreate 是否随之 `onEnter`
+（如果 onEnter 跑起来，UI 就该正常布局、点击和 `0x3b62` 也会开始工作）。
