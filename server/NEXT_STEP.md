@@ -2392,3 +2392,44 @@ cs_role_info() sent / cs_ger_info() sent / cs_ger_pos_list() sent
 2. 或者接受「协议链已可编程驱动」这个能力，把它做成一个可重复的探针
    （给定客户端任一场景，可以手动触发任意 `cs_*`），用来逐条验证
    `protocol.yaml` 里的命令 —— 这比依赖 UI 稳得多。
+
+## #42：切场景的触发命令是 `0x3b62`（trSpecial_info 的应答）
+
+### `TK_SceneRoleCreate::onServerMsgRecv @0x1e56940` 的分发逻辑
+```
+ReadUINT16(&cmd)                        ; 从 SocketResponse 的数据里读命令号
+cmd == 0x2721 (10017) -> 0x1e56b10      ; sc_rolename_check 的应答
+cmd  < 0x2721         -> 0x1e56af4      ; 里面再比 0x2714
+cmd == 0x3b62 (15202) -> 0x1e56a00      ; ★ trSpecial_info 的应答
+cmd == 0x3b64 (15204) -> sc_trspecial_select(0x1e56758)
+```
+`0x3b62` 分支：
+```
+1e56a00: bl SocketClient::isAlive()
+1e56a08: cbnz w0, 0x1e56b20
+1e56b20:   SocketClient::getInstance()
+1e56b2c:   SocketClient::unregisterResponseCallback(cmd, …)
+           → 0x1e56a0c（两条路都汇合到这里）
+1e56ac0: bl CCScene::create()
+1e56acc: bl PM_LayerCampaign::createSlectGer()     ★ 建选精灵界面
+1e56aec: bl CCDirector::replaceScene(…)            ★ 切场景
+```
+
+**这就是「客户端为什么停在角色创建场景」的答案**：
+它一直在等 `0x3b62`。`cs_trSpecial_info (0x3b61)` 我们确实回了
+（`out=10B`，应答命令号 0x3b62），但**场景没有切换** —— 说明这条应答
+没有按预期送到 `TK_SceneRoleCreate::onServerMsgRecv`，或者它的
+`ReadUINT16(&cmd)` 读到的不是 `0x3b62`。
+
+### 两个最可能的原因（下一步验证）
+1. **同一命令有多个监听者**：`0x3b61` 在 `protocol.yaml` 里 owner 是
+   `PM_TrainerData`，但 `TK_SceneRoleCreate` 也在监听 `0x3b62`。如果
+   `PM_TrainerData::sc_trSpecial_info` 先消费/中断了分发，场景这边就收不到。
+2. **回包内容让客户端提前 return**：`sc_trSpecial_info` 读
+   `u16 + u32 + PM_RewardInfo(count)`，我们回 `1 / 5020 / 0`；
+   若它对这个组合有额外判断（例如要求数量在某个范围），就会走别的分支
+   而不触发换场景。
+
+验证手段：hook `TK_SceneRoleCreate::onServerMsgRecv @0x1e56940` 的入口，
+把 `ReadUINT16` 读到的 cmd 打出来 —— 如果压根没看到 `0x3b62`，就是原因 1；
+如果看到了但没切场景，就是原因 2（那时再读它后续的成员判断）。
