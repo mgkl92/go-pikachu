@@ -2148,3 +2148,42 @@ b.ls 0x1128de4         ; 不足 -> 安全分支（静默读到 0，不崩）
    `cs_trSpecial_info (0x3b61)` 的两个字段，但上一轮给了 1/5020 也没生效，
    说明数据源在别处 —— 也可能是 `cs_mirage_gerlist (0x4dbd)` 之外的
    某个 `*_gerlist`）。
+
+## #38：找到发送 `27c6` 的确切入口 —— `TK_SceneRoleCreate::cs_role_select_ger()`
+
+### 从点击回调一路追到发送点
+```
+TK_SceneRoleCreate::init @0x1e57a08
+  -> TK_ServerList::getInstance()
+  -> randomName()
+  -> TK_NodeRoleShow::createRole(int, int)      ; 建 7 个精灵
+       -> TK_NodeRoleShow::initRole(int, int)   ; 只做 CCB + spine，纯本地资源
+```
+所以那 7 个精灵**不依赖服务端数据**，它们的静态 `position` 全为 0 也可能是
+正常的（选择器用 action 动态定位，`onFlipLeft`/`onFlipRight`/`swap` 都在）。
+
+真正的发送点在场景自己身上：
+```
+1e56c2c: bl  SerBuffer::WriteBegin()
+1e56c38: bl  SerBuffer::WriteUINT8(0)          ; flag
+1e56c40: mov w1, #0x27c6
+1e56c44: bl  SerBuffer::WriteUINT16(0x27c6)    ; cmd
+                                  ↓
+        TK_SceneRoleCreate::cs_role_select_ger()  @0x1e56bb0
+```
+同一个场景里另外两个发送点：`0x1e563fc` 发 `2720`、`0x1e56578` 发 `2713`。
+全工程只有三处 `mov w1, #0x27c6`（`0x13d83dc`、`0x17e8d64`、`0x1e56c40`），
+`0x1e56c40` 就是角色创建场景这一处。
+
+### 调用结果：当时场景不对
+`#38` 这次调用时 `CCScene` 的唯一子节点是 `PM_LayerCampaign`（不是
+`RoleCreate`），脚本报 `RoleCreate not found`，自然没有命令发出。
+**这不是失败，是时机问题** —— 客户端每轮停在哪个场景并不稳定
+（有时 `TK_SceneServerList`、有时 `TK_SceneRoleCreate`、有时
+`PM_LayerCampaign`）。
+
+### 下一步（很明确）
+把调用做成「等场景」而不是「立即调」：轮询 `CCScene` 的子节点类名，
+一旦出现 `TK_SceneRoleCreate` 就调 `cs_role_select_ger()`（0x1e56bb0）。
+如果它能发出 `27c6` 并被我们的服务端正常应答，就等于**绕过了整个
+点不动的 UI**，直接推进到选精灵之后的加载链。
