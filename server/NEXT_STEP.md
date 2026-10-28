@@ -1868,3 +1868,52 @@ world=(0.0, 0.0)   ui=(0.0, 0.0)   size=640x1223
 2. 或者更直接：先让实验室层变成可交互状态（`enterSelect()` 后 dump），
    再对那时**可见**的 item 调 `convertToWorldSpaceAR` —— 可见节点的
    transform 是有效的，坐标就能一次算准。
+
+## #31：方案 2 无效，方案 1 揭示了真相 —— 按钮根本不在可视区域
+
+### 方案 2（enterSelect 后取可见节点坐标）：无效
+`PM_LayerCampaign::enterSelect()` 调用成功，但场景树不变
+（仍是 `CCScene / PM_LayerCampaign / CCLayer`），24 个 `CCMenuItemImage`
+的 `convertToWorldSpaceAR` 依旧全部返回 (0,0) —— 它们的 transform 仍然
+没被 visit 过，说明 `enterSelect()` 并没有让这一层变成可见可交互。
+
+### 方案 1（读父链 position 累加）：解开了 1639 的来历
+对第一个 `size>100` 的 `CCMenuItemImage` 逐层向上打印
+`m_obPosition`（`this+0x2c`，`getPosition` 就是 `add x0,x0,#0x2c`）：
+
+```
+0 CCMenuItemImage pos=0,0
+1 CCMenu         pos=0,0
+2 CCNode         pos=0,-27
+3 CCNode         pos=320,444
+4 CCNode         pos=320,1222
+5 CCLayer        pos=0,0
+6 PM_LayerCampaign pos=0,0
+7 CCScene        pos=0,0
+```
+累加 y = `-27 + 444 + 1222 = 1639`，与 `frida_dump_scene.py` 的 `world=` 列完全一致
+—— **累加逻辑是对的，1639 来自 #2/#3/#4 三层**。
+
+但 scene 的 contentSize 是 `640x1223`，所以按两种常见换算都落在屏幕外：
+```
+screen_y = (1223 - 1639) * (1080/640) = -701      (cocos y 向上)
+screen_y =        1639  * (1080/640) =  2766      (y 向下)
+```
+用前者筛选「可见的 MenuItem」（`x` 在 ±宽、`y` 在 ±高 之内）得到 **0 个**。
+也就是说：**这个实验室层里的所有菜单项都在可视区域之外**，
+这正好解释了为什么它们的 transform 从未更新、为什么点哪都不生效。
+
+### 结论
+坐标路线到此为止 —— 不是算不出来，而是这些按钮当前**不在屏幕上**。
+客户端停在 `PM_LayerCampaign` 时，屏幕上显示的应该只是背景/剧情，
+可以点的元素还没被创建或不在视口内。
+
+下一轮建议换方向（按性价比）：
+1. **从协议侧找出「进入选精灵」的触发**：历史上的 `cs_role_select_ger (0x27c6)`
+   都是在真正的选精灵界面发出的，而不是实验室。找 `PM_LayerCampaign`
+   之外创建该界面的入口（如 `createSlectGer` / `initSelectGer` 的调用者），
+   或看服务端哪条回包会让客户端切场景。
+2. **接受现状做验收**：已打通的部分（HTTP 全链 + TCP 登录链 + 220 条加载命令
+   + UID:0 修复）本身是可交付的成果，可以把它们固化成回归测试
+   （`vertical_slice.py` 扩展覆盖 `cs_role_info` / `cs_ger_info` /
+   `cs_ger_pos_list` / `cs_mirage_gerlist`），而不是继续在 UI 上耗。
