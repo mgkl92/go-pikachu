@@ -101,6 +101,51 @@ def emit_return_int(value: int) -> bytes:
     return struct.pack("<II", movz, 0xD65F03C0)
 
 
+# goLogin2 (0x1162054) is what the client calls when the player taps "enter game".
+# It builds a JNI call into QuickSDK; against a dead backend that path ends with
+# `login failed: 请先初始化` and the client exits. TK_SDKManager::login already
+# takes the good branch whenever its login layer (this+0x18) is non-null, so we
+# jump straight there with a literal account name instead.
+CS_VERSION_VADDR = 0x1D0678C
+GOLOGIN2_VADDR = 0x1162054
+ON_LOGIN_WITH_PATH = 0x1D040F0
+ACCOUNT_LITERAL_VADDR = 0x2370091   # 8 NUL bytes right after "setZBURL\0"
+ACCOUNT_LITERAL = b"guest\x00"
+
+
+def build_auto_login(insn_addr: int, literal_addr: int, target: int) -> bytes:
+    """stp/mov frame, load the literal into x1, x2 = x1, call onLoginWithPath, ret."""
+    def adrp(insn, tgt, rd):
+        delta = ((tgt & ~0xFFF) - (insn & ~0xFFF)) >> 12
+        imm = delta & 0x1FFFFF
+        return 0x90000000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7FFFF) << 5) | rd
+
+    def add_i(rd, rn, imm):
+        return 0x91000000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd
+
+    words = [
+        0xA9BF7BFD,
+        0x910003FD,
+        adrp(insn_addr + 8, literal_addr, 1),
+        add_i(1, 1, literal_addr & 0xFFF),
+        0xAA0103E2,
+        0x94000000 | (((target - (insn_addr + 20)) >> 2) & 0x3FFFFFF),
+        0xA8C17BFD,
+        0xD65F03C0,
+    ]
+    return b"".join(struct.pack("<I", w) for w in words)
+
+
+def emit_go_login2(insn_addr: int, literal_addr: int, target: int) -> bytes:
+    """ldr x0,[x0,#0x18] / adrp+add x1,literal / mov x2,x1 / b onLoginWithPath."""
+    page_delta = ((literal_addr & ~0xFFF) - (insn_addr + 4 & ~0xFFF)) >> 12
+    imm = page_delta & 0x1FFFFF
+    adrp = 0x90000000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7FFFF) << 5) | 1
+    add = 0x91000000 | ((literal_addr & 0xFFF) << 10) | (1 << 5) | 1
+    b = 0x14000000 | (((target - (insn_addr + 16)) >> 2) & 0x3FFFFFF)
+    return struct.pack("<IIIII", 0xF9400C00, adrp, add, 0xAA0103E2, b)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--so", default="build/libgame_patched.so")
@@ -108,6 +153,10 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=12380)
     parser.add_argument("--push", action="store_true")
+    parser.add_argument("--no-auto-login-patch", action="store_true",
+                        help="leave cs_version() alone instead of auto-logging in")
+    parser.add_argument("--no-login-patch", action="store_true",
+                        help="leave goLogin2() calling the channel SDK")
     parser.add_argument("--no-cs-version-patch", action="store_true",
                         help="leave cs_version()'s isAlive branch untouched")
     parser.add_argument("--package", default="net.crimoon.pm.quickgame")
@@ -141,6 +190,23 @@ def main() -> int:
         blob[vaddr_to_file(addr):vaddr_to_file(addr) + len(code)] = code
         print(f"[patch] {name} -> movz w0, #{args.port}; ret")
 
+    # Feed SocketClient::setServerIP/setServerPort the patched accessors instead
+    # of TK_LayerFirstLogin's own members. In cs_version():
+    #   1d068dc  ldr x0, [x19, #0x10]   <- server IP member, never initialised in
+    #                                      our flow, so setServerIP(null) ends in
+    #                                      strlen() and SIGSEGV at fault -24
+    #   1d068e4  ldr w0, [x19, #0x18]   <- same story for the port
+    # Both are single 4-byte instructions, so a `bl <accessor>` replaces them
+    # exactly and reuses the getters patched just above.
+    if not args.no_cs_version_patch:
+        for insn, target, label in (
+                (0x1D068DC, "getServerIP", "setServerIP argument"),
+                (0x1D068E4, "getServerPort", "setServerPort argument")):
+            delta = (SYMBOL_VADDR[target] - insn) >> 2
+            blob[vaddr_to_file(insn):vaddr_to_file(insn) + 4] = struct.pack(
+                "<I", 0x94000000 | (delta & 0x3FFFFFF))
+            print(f"[patch] {label} @ {insn:#x} -> bl {target}")
+
     # Force cs_version() to register the 12302 handler even when the socket is
     # already connected. There are three `isAlive()` guards, one per branch, so
     # all of them become nop.
@@ -152,6 +218,24 @@ def main() -> int:
                 print(f"[patch] cs_version() isAlive guard @ {addr:#x} -> nop")
             else:
                 print(f"[patch] guard @ {addr:#x} bytes differ ({original.hex()}); skipped")
+
+    # cs_version() runs once the socket is up and `this` is the login layer, so it
+    # is the earliest safe point to hand the flow to onLoginWithPath without the
+    # channel SDK. The whole entry is replaced: the version request is redundant
+    # because onLoginWithPath starts the account login itself.
+    if not args.no_auto_login_patch:
+        code = build_auto_login(CS_VERSION_VADDR, ACCOUNT_LITERAL_VADDR, ON_LOGIN_WITH_PATH)
+        blob[vaddr_to_file(CS_VERSION_VADDR):vaddr_to_file(CS_VERSION_VADDR) + len(code)] = code
+        print(f"[patch] cs_version -> onLoginWithPath auto login")
+
+    # Bypass the channel SDK login entirely (see GOLOGIN2_VADDR comment).
+    if not args.no_login_patch:
+        file_off = vaddr_to_file(ACCOUNT_LITERAL_VADDR)
+        blob[file_off:file_off + len(ACCOUNT_LITERAL)] = ACCOUNT_LITERAL
+        print(f"[patch] account literal {ACCOUNT_LITERAL!r} @ {ACCOUNT_LITERAL_VADDR:#x}")
+        blob[vaddr_to_file(GOLOGIN2_VADDR):vaddr_to_file(GOLOGIN2_VADDR) + 20] = emit_go_login2(
+            GOLOGIN2_VADDR, ACCOUNT_LITERAL_VADDR, ON_LOGIN_WITH_PATH)
+        print(f"[patch] goLogin2 -> onLoginWithPath")
 
     with open(args.out, "wb") as handle:
         handle.write(blob)

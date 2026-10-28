@@ -3379,3 +3379,54 @@ TK_NodeGerUnit::init(unsigned long, bool, bool)           @0x1dafbac
    那条路就是真正负责「列出可选精灵」的代码，再看它被什么条件挡住；
 3. 如果被调用了但 `m_pNodeGer` 仍然空 → 说明单元创建了却没 addChild 到容器，
    那就去 `TK_NodeGerUnit` 的父级找挂载点。
+
+## #68：★ 不靠 frida 也能连上自建 server（so patch 绕过渠道 SDK）
+
+### 本轮定位到的三个真问题（都不是协议问题）
+1. **`SocketClient::setServerIP` 收到未初始化指针**
+   `TK_LayerFirstLogin::cs_version @0x1d0678c` 里：
+   ```
+   1d068dc  ldr x0, [x19, #0x10]   ; server IP 成员，我们这个流程里从未赋值
+   1d068e0  bl  SocketClient::setServerIP
+                                  ; -> strlen(null) -> SIGSEGV, fault addr -24
+   1d068e4  ldr w0, [x19, #0x18]   ; port 同理
+   ```
+   这解释了为什么**原版客户端 + 我们的 server 必然崩**（与协议无关）。
+   修复：把这两条 `ldr` 换成 `bl getServerIP` / `bl getServerPort`（patch 过的 getter
+   返回固定 "127.0.0.1" / 12380）。见 `patch_so.py` 的
+   `setServerIP argument` / `setServerPort argument`。
+
+2. **改 APK 会让客户端退出（签名校验）**
+   严格 A/B 验证：
+   ```
+   原版 APK（官方签名）              -> 正常启动到 ProjectTK ✓
+   原版 APK + apksigner 重签（v1）   -> 进程 141ms 后被 Force removing，无 tombstone、无 Java 异常
+   原版 APK + 重打包 + 重签          -> 同上
+   ```
+   条目对比（25666 个）只有签名文件不同，所以**内容没变、就是签名**。
+   结论：**不能改 APK 里的 dex**，所有 patch 必须落在 `libgame.so` 里并用
+   `adb push` 部署（不动 APK 就不动签名）。
+
+3. **渠道 SDK 登录无法在 dex 层绕过**
+   所以改成在 so 里**绕过**而不是 patch SDK：
+   ```
+   cs_version @0x1d0678c  -> 直接 bl TK_LayerFirstLogin::onLoginWithPath(this,"guest","guest")
+   goLogin2   @0x1162054  -> ldr x0,[x0,#0x18] / x1="guest" / x2=x1 / b onLoginWithPath
+   ```
+   账号字面量 "guest\0" 复用 `setZBURL\0` 之后的 8 字节 NUL padding（`0x2370091`）。
+
+### 效果（不装 frida）
+```
+adb shell am start .../SplashActivity  -> pid 存活
+[http] POST /v1/system/init  -> 200
+[http] POST /v1/api/init     -> 200
+```
+**客户端已经在连我们的服务端了**，且完全不需要 frida 运行时注入。
+
+### 仍未打通 & 下一步
+- 点击后没有继续发请求，logcat 里有
+  `cocos2d: ERROR: Failed to link program: 61` + `OpenGL error 0x0501`
+  （GPU 是 "Android Emulator OpenGL ES Translator (Apple M4) / Metal"）。
+  这可能是渲染卡住的原因，下一步先切 `-gpu swiftshader_indirect` 重启模拟器复测；
+- 若渲染正常后点击仍无反应，则回到 #58 那条已验证的路径：用
+  `TK_SceneRoleCreate` 的自动驱动思路，把「进入游戏」也 patch 成自动触发。
