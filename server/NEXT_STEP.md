@@ -2034,3 +2034,42 @@ before/after scene 都是 TK_SceneLoginBackground
      （`0x11f989c: b 0x13d9efc`）改成 `b 0x1e50488`（切主城）——
      两者都是无参调用、Tail call，改 4 字节即可；
    - 或者运行时只在启动后调用一次 `scene()`，不改 so（先用 frida 验证行为）。
+
+## #35：B 路线的真实难度（比预估高）
+
+### 试过的两种「绕过交互」手段都失败
+1. **网格扫描找按钮**：以 150px 间隔扫 `x=120..960 / y=1500..2250`，
+   用「srv.log 新增行数」判定命中。三次"命中"全部是心跳（`0x271d`）和
+   阿里日志上报（`/logstores/...` 常驻重试）造成的**假阳性**，
+   实际上没有任何一次点击产生业务命令。
+2. **`CCMenuItem::activate` 扫荡**：`TK_SceneRoleCreate` 只有 4 个 item，
+   逐个 activate 之后没有业务命令、场景也不变（在 `PM_LayerCampaign`
+   那层至少还触发过一次 `0x3fc6`，这层连这个都没有）。
+
+### 客户端当前停在 `TK_SceneRoleCreate`
+`frida_dump_scene.py` 显示 `18TK_SceneRoleCreate`，`srv.log` 里该会话只有心跳。
+之前 `clean round` 能产生 `cs_account_create (0x2713)` / `cs_role_info (0x2775)`，
+但点击「选精灵 + 确定」后**并没有**发出 `cs_role_select_ger (0x27c6)`，
+所以客户端一直留在创建角色场景。
+
+### `TK_SceneMain::scene()` 仍然崩
+在 RoleCreate 场景下调用：`access violation accessing 0xffffffff800003f0`；
+在 LoginBackground 场景下调用：`access violation accessing 0xd0`。
+两次崩的地址不同、都不是有效指针 —— 说明 `scene()` 依赖一串按顺序初始化的
+单例，我们跳步调用拿到的是未初始化内存。
+
+### 对 B 路线的修正评估
+「改 4 字节 tail call 跳主城」这个想法**过于乐观**。真实约束是：
+主城场景需要 `TK_RoleData` / `PM_*Manager` 等一串对象处于已初始化状态，
+而这些对象是在**正常流程**（登录 → 选角色 → 加载链）里逐个建起来的。
+跳过任何一步，后面的 `scene()` 就崩在某个未初始化成员上。
+
+所以 B 路线的前提是：**先让客户端把正常流程走完**（也就是解决「点不动」），
+否则 patch 主城入口也没有可依附的状态。
+
+下一步只剩两个选择：
+1. 读 `TK_SceneRoleCreate` 的状态机，找到它「完成创建」的判定条件
+   （大概率是某条服务端回包或某个 flag），把条件补上让客户端自己前进 ——
+   这实际上又回到 A（补协议）；
+2. 接受现状：把「登录 + 角色数据 + 220 条加载命令」作为交付冻结，
+   主城不再作为目标。
