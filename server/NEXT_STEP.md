@@ -1438,3 +1438,23 @@ logcat "ger instance not exist": 121 次 -> 2 次
 修完这轮客户端停在 `go to : TK_SceneServerList!`（选服场景），
 `tap 539,1917` 没再触发 `cs_version`。下一步要么换坐标，要么用
 cocos 场景树找按钮的真实 bounding box。
+
+### 加载链走完后客户端退回 `TK_SceneServerList`
+`0x4dbd` 修好后那轮：`cs_role_select_ger` 成功、加载链 220 条、
+`loading index 12/13/14` 全过、`getGerDataByUID` 只被调 2 次且都成功，
+但随后 logcat 出现 `go to : TK_SceneServerList!`，之后只有一个会话在发心跳
+（`0x271d`），`tap 539,1917` 与 540,{2000,2070,2130,2170} 都不再产生
+`cs_version`。
+
+排查记录：
+- `PM_CommonDataManager::sc_pkqBook_bit_flag @0x12185f8` 只有一条 `ret`，
+  `0x608e` 的 ×5 是客户端轮询，不是回包被拒。
+- `TK_SceneServerList::onChangeAffirmClicked @0x1cb6de8` 读的是 `CCEditBox::getText()`
+  （改名确认），**不是**「进入游戏」按钮，别拿它当入口。
+- 客户端全程在重试 `POST /logstores/plugin_main/shards/lb`（阿里日志 SDK），
+  每秒数次且一直 404。虽然它不该影响协议，但确实在刷 socket 线程，
+  因此现在对 `/logstores/*` 返回 `{}`、对 `/generate_204` 返回 204。
+
+下一步优先级：先确认退回选服是不是**某条加载链命令回包内容不对**导致的
+（比如 `0x266a out=1B`、`0x4dbd` 之后的收尾包），再看是否需要
+`cs_mirage_platz`/队伍相关命令的真回包。

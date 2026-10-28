@@ -148,6 +148,18 @@ pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* re
     return response;
   }
 
+  // Telemetry and connectivity probes are not part of the protocol, but the
+  // bundled log SDK retries a 404 several times a second forever, which floods
+  // the socket threads while the client is loading. Answer them cheaply.
+  if (path.rfind("/logstores/", 0) == 0) {
+    response.body = "{}";
+    return response;
+  }
+  if (path == "/generate_204") {
+    response.status = 204;
+    return response;
+  }
+
   response.status = 404;
   response.body = "{}";
   return response;
