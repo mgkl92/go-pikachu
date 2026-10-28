@@ -1797,3 +1797,31 @@ CCDirector::convertToUI(CCPoint const&)        @0x1f35a44
    或 `endEvent1..4`，逐个试并观察场景。
 3. 注意：`activate` 那 4 个 `4x4` item 会让进程 abort（`access violation
    0x3d0`），任何批量扫描都必须先把它们过滤掉，否则客户端会被打死。
+
+## #29：`cs_trSpecial_info (0x3b61)` 缺 PM_RewardInfo 的 count
+
+### 反汇编依据
+```
+PM_TrainerData::sc_trSpecial_info @0x1c0fa44
+  ReadUINT16                          -> this+0xdc
+  ReadUINT32                          -> this+0xd8
+  PM_RewardInfo::create(SerBuffer*)   <- 无条件调用
+PM_RewardInfo::create @0x11e9ce0
+  new(0x40) 后调 PM_RewardInfo::Read
+PM_RewardInfo::Read @0x11e9adc
+  ReadUINT32(&count)                  <- 第一个字段
+  ... 把 count 交给一个 setter（vtable+0x48），count==0 时不再循环读
+```
+协议表原来只声明 `['ReadUINT16', 'ReadUINT32']`，于是回包只有 6 字节，
+`PM_RewardInfo::Read` 的那个 `ReadUINT32` 就读到了缓冲区之外。
+
+### 修复与验证
+`protocol.yaml` 补成 `['ReadUINT16', 'ReadUINT32', 'ReadUINT32']`，
+重新生成后 handler 写 3 个字段（2+4+4 = 10B）。重启服务端后：
+```
+[net] session 1 cmd=0x3b61 in=0B -> out=10B      （旧会话仍是 out=6B）
+```
+`self-test` / `ctest` 全绿。
+
+**但客户端仍然停在 `TK_SceneServerList`**，没有因为这条补全而推进到选精灵。
+说明实验室那一步的阻塞不是 `trSpecial_info` 的数据缺失。

@@ -8145,7 +8145,13 @@ commands:
     owner: PM_TrainerData
     cmd: 0x3b61
     request_params: []
-    response_fields: ['ReadUINT16', 'ReadUINT32']
+    # PM_TrainerData::sc_trSpecial_info @0x1c0fa44 reads ReadUINT16 (->this+0xdc),
+    # ReadUINT32 (->this+0xd8) and then unconditionally calls
+    # PM_RewardInfo::create @0x11e9ce0, which allocates an object and runs
+    # PM_RewardInfo::Read @0x11e9adc whose first field is a ReadUINT32 count
+    # (it only feeds a setter, so 0 means "no rewards" and reads nothing more).
+    # The old 2-field declaration left that count unread past the end of the body.
+    response_fields: ['ReadUINT16', 'ReadUINT32', 'ReadUINT32']
 
 
 

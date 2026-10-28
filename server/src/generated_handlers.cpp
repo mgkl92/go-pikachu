@@ -11965,6 +11965,7 @@ bool Handle_PM_TrainerData__cs_trSpecial_info(SessionContext* session, SerBuffer
   std::printf("[cs_trSpecial_info] (no params)\n");
   out->WriteU16(0);
   out->WriteU32(0);
+  out->WriteU32(0);
   return true;
 }
 
