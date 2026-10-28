@@ -1825,3 +1825,46 @@ PM_RewardInfo::Read @0x11e9adc
 
 **但客户端仍然停在 `TK_SceneServerList`**，没有因为这条补全而推进到选精灵。
 说明实验室那一步的阻塞不是 `trSpecial_info` 的数据缺失。
+
+## #30：坐标转换的返回约定搞对了，但仍拿不到按钮位置
+
+### 修正：这两个函数返回指针，不是打包的 CCPoint
+```
+CCNode::convertToWorldSpaceAR @0x1f2ca84   结尾 mov x0, x22
+CCDirector::convertToUI       @0x1f35a44   结尾 mov x0, x13/x16/x1
+```
+`x22` 等是**栈上临时 CCPoint 的地址**，所以必须按 `pointer` 接收再 `readFloat`：
+
+```js
+const toWorldAR = new NativeFunction(addr, 'pointer', ['pointer','pointer']);
+const p = toWorldAR(node, zeroPoint);
+x = p.readFloat(); y = p.add(4).readFloat();
+```
+之前用 `'uint64'` 接收，拿到的是 `0x6fa6c245c0` 这种指针值（当时误以为
+是「地址样垃圾」），再用 `Float32Array` 重解释自然全是错的。
+
+### 验证结果
+对 `CCScene` 的第一个子节点（`PM_LayerCampaign`）：
+```
+world=(0.0, 0.0)   ui=(0.0, 0.0)   size=640x1223
+```
+—— 转换链路本身是对的。
+
+### 但 MenuItem 拿不到位置
+对 24 个 `CCMenuItemImage` 逐个转换，`world`/`ui` **全是 (0,0)**，
+即便先调 `CCNode::updateTransform @0x1f29c58` 强制刷新也一样。
+原因：这些 item 不在可见渲染路径上（实验室层当前状态不可交互），
+它们的 `m_sTransform` 从未被 visit 更新过，
+`convertToWorldSpaceAR` 于是退化成 identity。
+
+而直接读 `m_obPosition` 并沿父链累加（`frida_dump_scene.py` 的 `world=` 列）
+能拿到 `640,1639` / `910,1773` 这类真实数值 —— 说明**item 自身 position 是 0，
+偏移全在父节点上**，且累加结果是可信的，只是还不知道怎么映射到 1080x2340。
+
+### 下一轮
+1. 把 `world=` 累加值与 `640x1223` 的关系搞清楚：打印每层父节点的
+   `position` / `scaleX/Y` / `anchorPoint`，找出 1639 这个数是怎么来的
+   （怀疑某一层 `CCLayer` 自身有 position 或 scale 偏移）。
+2. 或者更直接：先让实验室层变成可交互状态（`enterSelect()` 后 dump），
+   再对那时**可见**的 item 调 `convertToWorldSpaceAR` —— 可见节点的
+   transform 是有效的，坐标就能一次算准。
