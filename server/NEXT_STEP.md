@@ -3198,3 +3198,39 @@ PM_LayerCampaign::checkIsSelect
 ```
 它们很可能就是 createSlectGer 里的守卫条件。若它们依赖某个状态位
 （比如事件是否已开始 / 是否已选过），找到那个状态位的来源即可。
+
+## #62：精灵创建在 `onEnter` 里（39 次 addChild），而我的探针有「时序比较」bug
+
+### 结构性发现
+按符号统计 `PM_LayerCampaign` 各方法里的 `CCNode::addChild` 调用数：
+```
+PM_LayerCampaign::onEnter            39 次 addChild   ← 精灵在这里创建
+PM_LayerCampaign::init                0
+PM_LayerCampaign::createSlectGer       0（只 new layer 对象）
+PM_LayerCampaign::enterSelect          0
+PM_LayerCampaign::initTask             0
+PM_LayerCampaign::initTrainingRoom     0
+PM_LayerCampaign::eventType1           0
+```
+所以「往 `m_pNodeGer` 加精灵」的代码在 **`onEnter`**，不在 `init`。
+这也解释了为什么 #61 里 `init` 之后容器全空 —— 我们等的时机就不对。
+
+### 但 #61 的结论要打个折扣：探针有时序 bug
+`#61` 的 addChild hook 是**实时比较**：
+```js
+Object.keys(containers).forEach(k => if (containers[k].equals(parent)) send(...))
+```
+而 `containers` 只有在 `onAssignCCBMemberVariable` 回调时才被填充。
+如果 `PM_LayerCampaign::onEnter`（挂 addChild 的地方）**先于** CCB 绑定执行，
+那么比较时 `containers` 还是空对象 —— **所有 addChild 都会被静默跳过**，
+于是 "没有任何一条 `[addChild] into …`" 这个结论**不可靠**。
+
+正确做法：addChild hook 只**记录** `(parent, child)` 指针到一个数组，
+等容器指针拿到之后再回头对比，而不是在回调里实时比较。
+
+### 下一步（很具体）
+1. 把 addChild 探针改成「先记录、后比对」，重跑 #60 那条驱动；
+2. 如果确实有 addChild 落在这三个容器上 → 精灵是存在的，问题回到
+   「为什么 children 数读出来是 0」（可能读的时机/指针不同）；
+3. 如果记录里依然没有 → 才说明 onEnter 里的 39 次 addChild 都加在了别处，
+   那就要看 `onEnter` 里那 39 处分别加了什么（打印 child 的类名即可）。
