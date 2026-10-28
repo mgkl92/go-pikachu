@@ -2073,3 +2073,40 @@ before/after scene 都是 TK_SceneLoginBackground
    这实际上又回到 A（补协议）；
 2. 接受现状：把「登录 + 角色数据 + 220 条加载命令」作为交付冻结，
    主城不再作为目标。
+
+## #36：`cs_trSpecial_info` 非零值尝试失败，但发现了「列表未布局」这条硬线索
+
+### 尝试
+按字段语义推断，把 `cs_trSpecial_info (0x3b61)` 从「全零」改成
+`u16 1 + u32 5020 + u32 0`（一个可选初始精灵 + 类型 id + 空奖励表），
+怀疑那两个字段（`sc_trSpecial_info` 的 `this+0xdc` / `this+0xd8`）就是
+「可选精灵数 / 精灵类型」，回 0 导致选精灵列表为空。
+
+结果：`3b61 -> out=10B` 已生效，但那一轮**仍然没有** `cs_role_select_ger`，
+客户端依旧停在 `TK_SceneServerList`。所以这两个字段不是选精灵列表的数据源。
+（改动保留在 `World::OnTrSpecialInfo`，因为它有反汇编依据、且回的是合理值。）
+
+### 但有价值得多的发现：`TK_SceneRoleCreate` 的精灵列表**没有布局**
+dump 该场景的节点世界坐标：
+```
+d2  CCLayer        world=0,0        size=640x1222
+d5  CCSprite       world=-130,684   size=712x536
+d5  CCSprite       world=722,684    size=712x536
+d4  CCSprite       world=781,865    size=128x256    ← 连续 7 个完全相同的坐标
+d4  CCSprite       world=781,865    size=128x256
+   ... (共 7 个)
+```
+7 个精灵项**全部堆在同一个坐标** `781,865`。这不是「按钮在视口外」，
+而是 `CCTableView` 的 cell 从未执行布局 —— 也就是列表数据源是空的。
+这解释了为什么 `activate` 和任何坐标点击都无效：**屏幕上根本没有排布好的可点元素**。
+
+### 下一步（目前最系统的一种做法）
+不要再去猜「哪条命令缺字段」，改成让客户端自己告诉我们：
+1. hook `SerBuffer::ReadUINT8/16/32/64`（`0x1128d48/0x1128d84/0x1128ee0/0x1128f40`），
+   在 dispatch 时把「当前正在处理的 cmd」记到全局，然后记录每条 cmd 的
+   **完整读取序列**；
+2. 对照反汇编：如果某条命令的读取序列在某个 `Read*` 之后突然停止
+   （本应继续读），就说明是我们的回包在那里读到了空缓冲区 ——
+   这条命令就是要补的目标；
+3. 拿 `TK_SceneRoleCreate` 的初始化路径做验证：反汇编它的 `init`/`onEnter`，
+   看它从哪个 manager 取列表，再把那个 manager 的 `sc_*` 找出来。

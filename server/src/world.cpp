@@ -175,6 +175,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHistGetList: OnHistGetList(session, in, out); break;
     case kCmdRoleInfo: OnRoleInfo(session, in, out); break;
     case kCmdGerInfo: OnGerInfo(session, in, out); break;
+    case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdBattleProgress: OnBattleProgress(session, in, out); break;
@@ -538,6 +539,19 @@ void World::OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   for (const Ger& ger : role->gers) {
     WriteGerSnapshot(*role, ger, out);
   }
+}
+
+void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // PM_TrainerData::sc_trSpecial_info @0x1c0fa44 reads:
+  //   u16 -> this+0xdc, u32 -> this+0xd8, then PM_RewardInfo (u32 count).
+  // The client builds its starter-spirit list from these two values; while they
+  // were both zero the list stayed empty, which is why TK_SceneRoleCreate showed
+  // seven sprites stacked at one point and never sent cs_role_select_ger.
+  out->WriteU16(1);            // one selectable starter
+  out->WriteU32(kStarterTypeId);
+  out->WriteU32(0);            // reward list: empty
 }
 
 void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
