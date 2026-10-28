@@ -43,12 +43,10 @@ function campaignLayer() {
   return null;
 }
 
-let started = false;
+let scheduled = false;
 function startWalking() {
-  if (started) return;
-  started = true;
   const layer = campaignLayer();
-  if (layer === null) { send({ e: 'no campaign layer' }); return; }
+  if (layer === null) { send({ e: 'campaignLayer() returned null' }); return; }
   const items = [];
   (function walk(node, depth) {
     if (node.isNull() || depth > 8) return;
@@ -61,26 +59,32 @@ function startWalking() {
     if (kids.isNull()) return;
     for (let i = 0; i < arrCount(kids) && i < 120; i++) walk(arrAt(kids, i), depth + 1);
   })(layer, 0);
-  send({ e: 'walking ' + items.length + ' sized items' });
+  send({ e: 'walking ' + items.length + ' sized items on ' + cls(layer) });
   items.forEach(function (it, i) {
     setTimeout(function () {
       send({ e: 'ACT ' + i + ' (' + it.w.toFixed(0) + 'x' + it.h.toFixed(0) + ')' });
       try { activate(it.node); } catch (e) { send({ e: 'ACT ' + i + ' threw: ' + e.message }); }
-    }, i * 1500);
+    }, i * 1600);
   });
 }
 
-Interceptor.attach(base.add(0x13d2178), { onEnter(args) { this.n = args[2]; } });   // no-op, keeps JIT warm
-Interceptor.attach(base.add(0x1ebce68), {
-  onEnter(args) { try { this.file = args[1].readUtf8String(); } catch (e) { this.file = ''; } },
-  onLeave() {
-    if (started || !/gerpick/.test(this.file)) return;
-    send({ e: 'graph ' + this.file + ' loaded' });
+// m_pNodeGer is the spirit container: binding it means the picker's nodes exist.
+// appear/selected graphs are read once per spirit, so they are not a ready signal.
+Interceptor.attach(base.add(0x13d2178), {
+  onEnter(args) {
+    if (scheduled) return;
+    let name = '';
+    try { name = args[2].readUtf8String(); } catch (e) { return; }
+    if (name !== 'm_pNodeGer') return;
+    scheduled = true;
+    send({ e: 'm_pNodeGer bound -> init + walk in 800ms' });
     setTimeout(function () {
       const layer = campaignLayer();
-      if (layer !== null) { try { campaignInit(layer); send({ e: 'init OK' }); } catch (e) {} }
-      setTimeout(startWalking, 1200);
-    }, 600);
+      if (layer === null) { send({ e: 'no campaign layer at init time' }); return; }
+      try { campaignInit(layer); send({ e: 'init OK' }); }
+      catch (e) { send({ e: 'init threw: ' + e.message }); return; }
+      setTimeout(startWalking, 900);
+    }, 800);
   }
 });
 

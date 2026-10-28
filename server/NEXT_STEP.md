@@ -2881,3 +2881,44 @@ init OK          ×5（重复）
 是**每个精灵各读一次**的，所以「读完第一个 gerpick」并不等于「整个选精灵
 界面就绪」—— 更稳的信号是 `onAssignCCBMemberVariable` 收到 `m_pNodeGer`
 （那才是精灵容器）之后再去 init。
+
+## #53：按钮扫荡跑通了，但发现选精灵是「两步」的
+
+### 修好后的脚本输出（`tools/frida_select_starter.py`）
+就绪信号改成「`onAssignCCBMemberVariable` 收到 `m_pNodeGer`」，去重标志挪到
+`onEnter` 里，并补上诊断输出：
+```
+scene=CCScene -> activate + request trSpecial
+m_pNodeGer bound -> init + walk in 800ms      ← 正确的就绪信号
+init OK
+walking 6 sized items on PM_LayerCampaign     ← 之前 bug 就在这一步没跑到
+ACT 0 (188x70)
+ACT 1 (135x139)
+ACT 2 (135x139)
+ACT 3 (208x64)
+ACT 4 (188x70)
+ACT 5 (188x71)
+ACT 5 threw: access violation accessing 0x6f1c970180
+```
+
+### 但 6 个按钮点完，服务端只有 `300d / 2711 / 3b61` —— 没有 `27c6`
+对比 #51 那轮（`frida_activate_menu` 扫到过 `0x3fc6`），说明**这些
+menu item 的 selector 本身没问题**（能触发别的业务），
+但**没有一个是「选精灵」**。
+
+### 结论：选精灵是两步操作
+```
+① 点中某个精灵（精灵是 m_pNodeGer 容器里的 CCSprite，不是 CCMenuItem）
+② 点「确认」按钮 -> 才发 cs_role_select_ger (27c6)
+```
+我们一直在做②，从没做① —— 所以确认按钮的 handler 里检不出"已选中"，
+自然不会发 `27c6`（这也和 `PM_LayerCampaign::checkIsSelect` /
+`checkIsIn` 这两个符号名对得上）。
+
+### 下一步（第一次有了明确的可执行路径）
+1. 用 `CCNode::getChildByName` 或遍历拿到 `m_pNodeGer` 容器的子节点；
+2. **现在场景是激活的**，`convertToWorldSpaceAR` + `convertToUI` 应该终于
+   能给出有效坐标（之前它们返回 0 是因为 transform 从未更新）；
+3. 算出每个精灵的屏幕坐标 → `input tap` 选中一个 → 再 `activate` 确认按钮。
+
+如果这条路通了，`27c6` 就会被发出，然后是加载链 → 主城。
