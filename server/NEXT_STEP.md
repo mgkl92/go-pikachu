@@ -3577,3 +3577,53 @@ onButtonClick1..3 / onControlButton1..4
    （frida `Thread.backtrace`），直接拿到"谁弹的框"；
 3. 若确认是 `spine_emo` 渲染失败引起，那就把该演示动画的加载点跳过
    （Metal 下 GL 链接失败是环境限制，SwiftShader 又太慢）。
+
+## #73：弹框来源锁定到 `PM_LayerGameStartCheck::init`，但绕过后仍卡住
+
+### 诊断工具先修好
+`/tmp/pkq-venv` 的 frida 导入失败（Python 3.14 环境损坏）。重建为
+`/tmp/pkq-venv2`（frida 16.7.19）。**后续所有 frida 脚本请用 venv2。**
+
+### 弹框来源（frida backtrace，spawn 模式）
+```
+TK_MessageBox3::ctor bt = libgame.so+1576eb8  +1576b8c  +1576c20  +1576c14
+```
+`0x1576eb8` 落在：
+```
+PM_LayerGameStartCheck::init(bool) @0x1576e74
+  1576e84  uxtb w21, w1                  ; 参数
+  1576e88  bl CCLayer::init()            ; 返回 w0
+  1576e8c  uxtb w20, w0
+  1576e90  cbnz w20, 0x1576ea8           ; 成功才继续建 UI
+  ...
+  1576eb4  bl NSGameHelper::createDisableTouchLayer   ; 全屏遮罩
+  1576eb8  ← MessageBox3::ctor 的返回点
+  1576ed0  "onPrivacyPolicyClicked" @0x239f840
+  1576edc  bl PM_LayerCCBWindow::AddMenuEvent          ; 绑定同意按钮
+```
+所以这就是**隐私政策 + 权限确认界面**，且它是 cocos 层遮罩（`adb tap` 点不到，
+`uiautomator` 也看不到），必须 patch。
+
+### 试过的两种 patch
+| 做法 | 结果 |
+|---|---|
+| `CheckPermission @0x1576d0c` → `mov w0,#1; ret` | 仍弹框 |
+| `CheckPrivacy @0x1576df0` → 同上 | 仍弹框 |
+| **`0x1576e90` 的 `cbnz` → nop**（走"CCLayer::init 失败"分支，整段 UI 不建） | **不弹框了，但流程也不再推进**（goto 仍为 0） |
+
+第三种说明：把整个 `init` 的 UI 部分砍掉之后，没有人去调 `CheckOver()`，
+启动检查层变成空壳，流程照样停住。
+
+### 顺带确认：签名校验是真的
+用**只含地址 patch** 的 so（`--no-auto-login-patch --no-startcheck-patch
+--no-rescheck-patch --no-login-patch`）配**重签过的 APK** → 进程直接死
+（无 tombstone、无 cocos 日志）。配上原版 APK 的同一份 so 则能跑。
+→ **改 APK 签名必死，与我们的 patch 无关**，dex 路线彻底关闭。
+
+### 下一步（明确）
+不是"跳过 UI"，而是"**替它完成检查**"：
+1. 先撤回 `0x1576e90` 的 nop（保留弹框代码路径）；
+2. 在 `init(bool)` 的 `AddMenuEvent` 之后（或 `CheckOver` 的入口）打点，
+   确认 `CheckOver @0x1576c4c` 需要什么前置状态；
+3. 直接把 `CheckOver` 的**首个判断** patch 成"通过"，让启动检查自己走完，
+   而不是把整段 UI 砍掉 —— 后者会让层变成空壳。

@@ -111,6 +111,7 @@ SCENE_LOGIN_ONENTER = 0x1E4E6F8
 GO_CHECK_RES = 0x1165AE0
 STARTCHECK_PERMISSION = 0x1576D0C
 STARTCHECK_PRIVACY = 0x1576DF0
+STARTCHECK_INIT_BRANCH = 0x1576E90
 SDK_MANAGER_GET_INSTANCE = 0x1165820
 GOLOGIN2_VADDR = 0x1162054
 ON_LOGIN_WITH_PATH = 0x1D040F0
@@ -256,6 +257,18 @@ def main() -> int:
                 print(f"[patch] cs_version() isAlive guard @ {addr:#x} -> nop")
             else:
                 print(f"[patch] guard @ {addr:#x} bytes differ ({original.hex()}); skipped")
+
+    # PM_LayerGameStartCheck::init(bool) builds a full-screen touch-blocking layer
+    # plus a TK_MessageBox3 privacy dialog and only returns early when
+    # CCLayer::init() reports failure (`cbnz w20, 0x1576ea8` after
+    # `uxtb w20, w0`). NOP-ing that branch skips the whole modal, which no tap can
+    # dismiss because it is a cocos overlay rather than a Java dialog.
+    if not args.no_startcheck_patch:
+        addr = STARTCHECK_INIT_BRANCH
+        original = blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4]
+        blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4] = bytes.fromhex("1f2003d5")
+        print(f"[patch] PM_LayerGameStartCheck::init modal branch @ {addr:#x} -> nop "
+              f"(was {original.hex()})")
 
     # PM_LayerGameStartCheck gates startup behind a runtime-permission prompt that
     # cannot be tapped from outside (it is a cocos modal, see TK_MessageBox3).
