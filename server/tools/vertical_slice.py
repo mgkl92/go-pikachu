@@ -19,6 +19,8 @@ CMD_BATTLE_INFO = 0x27DB
 CMD_BATTLE_CHALLENGE = 0x27DE
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
+CMD_GER_POS_LIST = 0x28AB
+CMD_MIRAGE_GERLIST = 0x4DBD
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
 STAGE_ID = 1001
@@ -195,6 +197,37 @@ def run(port: int, account: str) -> bool:
                          f"count={count} uid={first['ger_id'] if first else '?'} "
                          f"type={first['type_id'] if first else '?'} "
                          f"star={first['star'] if first else '?'} lv={first['level'] if first else '?'}")
+
+    # 4b. fielded-ger list: TK_TeamData::sc_ger_pos_list @0x1e80b14 reads a u16
+    # flag; non-zero means one record follows (u64 uid, u8 slot, u16 sub-count),
+    # then saved_tag u8, u8 and the icon block (u16 count + 2 bytes per icon).
+    # Answering only two bytes left saved_tag and the icons past the end of the
+    # body, so the client never learned which spirit is fielded.
+    r = Reader(client.call(CMD_GER_POS_LIST).payload)
+    flag = r.u16()
+    pos_uid = pos_slot = None
+    if flag != 0:
+        pos_uid = r.u64()
+        pos_slot = r.u8()
+        r.u16()
+    saved_tag = r.u8()
+    r.u8()
+    icon_count = r.u16()
+    failures += not step("cs_ger_pos_list (flag + fielded ger + icons)",
+                         flag == 1 and pos_uid == first["ger_id"] and pos_slot == 1
+                         and saved_tag == 0 and icon_count == 0,
+                         f"flag={flag} uid={pos_uid} pos={pos_slot} "
+                         f"tag={saved_tag} icons={icon_count}")
+
+    # 4c. shadow-team ger list: PM_TeamShadowManager::sc_miriage_gerlist
+    # @0x1bfd810 reads a single u16 count and jumps straight to the epilogue when
+    # it is zero. This command used to answer with an empty body, so the client
+    # read past the buffer, invented a non-zero count and then looked up garbage
+    # ger uids -- the source of the 121 "ger instance not exist" log lines.
+    r = Reader(client.call(CMD_MIRAGE_GERLIST).payload)
+    mirage_count = r.u16()
+    failures += not step("cs_mirage_gerlist (u16 count only)", mirage_count == 0,
+                         f"count={mirage_count}")
 
     # 5. ger detail (slot index)
     r = Reader(client.call(CMD_GER_DETAIL, struct.pack(">Q", 0)).payload)
