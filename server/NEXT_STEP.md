@@ -1098,3 +1098,75 @@ python3 tools/byte_proxy.py --listen 12380 --target 12381
   （`0x113b998/0x113ccd4/0x11ad384/...`），下轮排查是哪个加载链回包
   （候选：formation/pos/equip 类）引用了 uid 0。
 - 基线：self-test 全过、ctest 1/1、vertical_slice(新账号) ALL CHECKS PASSED。
+
+## #24 续：`cs_ger_pos_list` 真回包（0x28ab）
+
+### 现象
+上一轮修掉 `SaveGers` 的 id=0 后，DB 里 ger 行已有 id=1/2，但客户端仍在加载期
+刷 `UID:0 ger instance not exist.`，且服务端对 `0x28ab` 只回 2 字节。
+
+### 反编译依据（`libgame_arm64.so`）
+- `TK_TeamData::sc_ger_pos_list @0x1e80b14` 的读序：
+  1. `sc_ger_pos_list_readList @0x1e806d8`：
+     `ReadUINT16`(flag) —— **flag==0 直接 `return 1`**（空阵位，不读后续）；
+     flag!=0 时 `ReadUINT64`(uid) → `TK_GerManager::getGerDataByUID(uid)`，
+     然后 `ReadUINT8`(pos，客户端按 pos-1 取下标)，再 `ReadUINT16`(子组数)；
+     `0x1e80980: uxtb w0` 后 `cbz w0 → 0x1e80a80 (return 0)`。
+  2. 回到主函数：`ReadUINT8`(saved_tag) → `PM_NewTeamManager::cs_ger_saved_tag`
+     → `ReadUINT8` → `PM_NewTeamManager::recieve_icon @0x191764c`
+     （`ReadUINT16` 图标数 + 每条 2 字节）。
+- 旧桩只回 `u8 0 + u8 0`（2B）：flag 读成 0 就 return，`saved_tag` 与图标块全部
+  越界读，客户端也就永远不知道哪个精灵上阵。
+
+### 修复
+`src/world.cpp` 新增 `World::OnGerPosList`（`kCmdGerPosList = 0x28AB`，在
+`HandleCommand` 里优先于 generated 桩），用 `RoleOf(session)` 回真实数据：
+- 有精灵：`u16 flag=1` + `u64 ger.id` + `u8 pos=1` + `u16 0`（子组为空；
+  `readList` 的返回值被主函数忽略，因此 return 0 无害）
+- 无精灵：`u16 0`
+- 尾部固定 `u8 saved_tag=0` + `u8 0` + `u16 0`（图标数 0）
+
+### 验证
+- 构建绿；`self-test` 全过、`ctest` 1/1、`vertical_slice(新账号)` ALL CHECKS PASSED。
+- 直连探测（未登录会话）：`0x28ab -> 6B 000000000000`（= u16 0 + u8 0 + u8 0 + u16 0），
+  确认走的是新 handler 而不是旧 2B 桩。
+
+## #24 续：账号服务 HTTP 兜底（`/v1/*`、`/v2/*`）
+
+### 现象
+真客户端 forge 登录后完全不发 `cs_version`，logcat 里 native 层打：
+```
+E cocos2d-x debug info: received server list response!
+E cocos2d-x debug info: couldn't connect to the account server.
+```
+服务端日志显示客户端在此之前请求了两个我们没实现的接口：
+```
+[http] POST /v1/api/init          -> 404
+[http] POST /v2/users/checkVersion -> 404   (×4)
+```
+
+### 修复
+`src/main.cpp` `RouteHttp`：`path` 前缀为 `/v1/` 或 `/v2/` 时返回
+`{"result":0}`（客户端对这两个引导接口只看 `result`），不再落到 404。
+
+### 验证
+构建 + 三套基线全绿。客户端 `couldn't connect to the account server`
+是否消失、是否重新发出 `cs_version` **仍未确认**（见下）。
+
+## #24 续：模拟器环境（本轮最大时间消耗）
+
+- `adb reboot` 后 GLThread 恢复、QuickSDK `LoginActivity` 正常弹出，
+  `TK_SDKManager::getInstance @0x1165820` 返回有效指针
+  （打印 `instance=0x74bb254a30 [p+0x18]=0x754b30b9b0`）。
+- **reboot 前**的状态是坏的：`getInstance` 内部 `ldr x19,[0x2c20000+0xc40]`
+  拿到的是字符串样垃圾（`0x6972632f6d6f73` = "som/rici"），
+  `fire()` 与直接调 `getInstance()` 都在同一条指令上 access violation。
+  → 该全局槽非 0 说明进程运行时状态已被破坏，不是我们服务端的问题。
+- **DNS/hosts 结论（重要）**：把 QuickSDK 域名写进 `/system/etc/hosts` 指向
+  **真实 IP** 会让客户端拿到**真实服务器列表**（`received server list response!`），
+  然后它去连真服、再也不会连我们的 12380。正确做法是让这些域名
+  解析失败或指向本机 mock；本轮最后已恢复原始 hosts（`127.0.0.1 localhost` +
+  `::1 ip6-localhost`），SDK 依然能初始化并弹登录框。
+- `tools/frida_forge_once.py` 的首次 `fire()` 原来是裸调用，SDK 未就绪时
+  直接抛 `RPCException` 退出。现已改为最多 5 次、间隔 4s 的抑制重试，
+  全部失败才返回 1 并 detach。

@@ -175,6 +175,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHistGetList: OnHistGetList(session, in, out); break;
     case kCmdRoleInfo: OnRoleInfo(session, in, out); break;
     case kCmdGerInfo: OnGerInfo(session, in, out); break;
+    case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdBattleProgress: OnBattleProgress(session, in, out); break;
     case kCmdBattleInfo: OnBattleInfo(session, in, out); break;
@@ -537,6 +538,33 @@ void World::OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   for (const Ger& ger : role->gers) {
     WriteGerSnapshot(*role, ger, out);
   }
+}
+
+void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // TK_TeamData::sc_ger_pos_list (0x1e80b14) reads, in order:
+  //   sc_ger_pos_list_readList (0x1e806d8) -> u16 flag; flag == 0 returns early,
+  //     otherwise u64 ger uid (looked up with TK_GerManager::getGerDataByUID,
+  //     which logs "UID:%llu ger instance not exist" on a miss), u8 pos where the
+  //     client indexes pos - 1, then a u16 sub-group count
+  //   u8 saved_tag, u8 team flag, then PM_NewTeamManager::recieve_icon
+  //     (0x191764c) -> u16 icon count + count * (u8, u8)
+  // The old 2-byte stub stopped after the flag, so the client read saved_tag and
+  // the icon list past the end of the buffer and never learned which ger is
+  // fielded.
+  Role* role = RoleOf(session);
+  const Ger* fielded = (role != nullptr && !role->gers.empty()) ? &role->gers.front() : nullptr;
+  if (fielded == nullptr) {
+    out->WriteU16(0);
+  } else {
+    out->WriteU16(1);
+    out->WriteU64(static_cast<uint64_t>(fielded->id));
+    out->WriteU8(1);
+    out->WriteU16(0);
+  }
+  out->WriteU8(0);
+  out->WriteU8(0);
+  out->WriteU16(0);
 }
 
 void World::OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {

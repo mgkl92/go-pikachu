@@ -132,6 +132,16 @@ pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* re
     return response;
   }
 
+  // Account-service bootstrap endpoints the client calls before it opens the game
+  // socket: POST /v1/api/init and POST /v2/users/checkVersion. Both are native
+  // side calls (CCHttpClient); a 404 makes TK_AccountManager log "couldn't
+  // connect to the account server" and it never dials us, so answer with the
+  // minimal success envelope. The client only inspects `result` for these.
+  if (path.rfind("/v1/", 0) == 0 || path.rfind("/v2/", 0) == 0) {
+    response.body = "{\"result\":0}";
+    return response;
+  }
+
   response.status = 404;
   response.body = "{}";
   return response;

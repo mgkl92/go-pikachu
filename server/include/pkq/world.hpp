@@ -31,6 +31,7 @@ inline constexpr uint16_t kCmdRoleSelectGer = 0x27C6;
 inline constexpr uint16_t kCmdHistGetList = 0x2CED;
 inline constexpr uint16_t kCmdRoleInfo = 0x2775;
 inline constexpr uint16_t kCmdGerInfo = 0x28A1;
+inline constexpr uint16_t kCmdGerPosList = 0x28AB;
 inline constexpr uint16_t kCmdGerDetail = 0x28B0;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 inline constexpr uint16_t kCmdBattleInfo = 0x27DB;
@@ -97,6 +98,7 @@ class World {
   void OnHistGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);

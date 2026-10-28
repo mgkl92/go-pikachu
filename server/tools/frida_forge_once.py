@@ -57,8 +57,29 @@ def main() -> int:
     script.load()
     print(f"[forge] attached to pid {pid}")
 
-    print("[forge] fire 1")
-    print("[forge] ->", script.exports_sync.fire())
+    # SDK initialisation is asynchronous: QuickSDK finishes its own bootstrap
+    # (config download, guest account) only after the login dialog appears, and
+    # TK_SDKManager::login() dereferences a garbage manager until then -- it fails
+    # with an access violation on a pointer that is really string data. Retrying
+    # is the documented way to drive this, so the first fire must not be fatal.
+    def try_fire(attempt: int) -> bool:
+        try:
+            print(f"[forge] fire {attempt} ->", script.exports_sync.fire())
+            return True
+        except frida.core.RPCException as exc:
+            print(f"[forge] fire {attempt} failed: {exc}")
+            return False
+
+    fired = False
+    for attempt in range(1, 6):
+        if try_fire(attempt):
+            fired = True
+            break
+        time.sleep(4)
+    if not fired:
+        print("[forge] SDK never accepted the forged login; leaving the client alone")
+        session.detach()
+        return 1
 
     # Resume the game so the main loop (and therefore HTTP dispatch) runs. Must
     # happen after the forge: resuming rebuilds the scene and invalidates the
