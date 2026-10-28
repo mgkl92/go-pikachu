@@ -1240,3 +1240,55 @@ Abort message: 'JNI DETECTED ERROR IN APPLICATION: java_class == null'
 （`/v1/api/init`、`/v2/users/checkVersion`、`/v2/users/checkLogin`、
 `/v2/users/getdeviceuser` 等），需要反编译 dex 找解析这些响应的 Java 类，
 按它 `getString/getInt` 的 key 逐个补。
+
+## #24 续：客户端 HTTP 全通（本轮最大进展）
+
+### 客户端内置的三条服务器 URL（frida 直接读出来）
+`TK_SDKManager::getLOGIN_SERVER_URL @0x11613d8` 就是 `ldr x0,[x0,#0x38]; ret`，
+所以可以直接读成员。实测（实例 `0x74bb372990`）：
+
+```
+login    (+0x38) = http://127.0.0.1:12380/
+resource (+0x30) = ""
+update   (+0x40) = http://127.0.0.1/pm/chn/
+notice   (+0x50) = http://127.0.0.1:11010/notice?type=1
+```
+
+→ 客户端**用 12380 端口做账号 HTTP**，不是 80。之前一直把 12380 留给
+`tools/byte_proxy.py`（TCP 转发到 12381），于是登录 HTTP 被当成游戏帧解析掉，
+客户端只会得到 `couldn't connect to the account server.`。
+
+### 三条设置必须同时成立
+`adb reboot` 会清掉 `adb reverse`，这一点之前漏了，导致「改了 gateway 也不生效」：
+
+```bash
+# 1) gateway 必须同时在 12380 上听 HTTP（12380 原来是 byte_proxy 占着）
+pkill -f byte_proxy
+./build/pkq-server --port 12381 --http-ports 80,11010,12380 \
+    --advertise-ip 127.0.0.1 --db data/pkq.db
+# 2) reboot 后所有 reverse 都要重设
+for p in 80 11010 12380 12381; do adb reverse tcp:$p tcp:$p; done
+# 3) QuickSDK 域名指向本机（不能指向真实 IP，否则客户端拿真服列表）
+#    /system/etc/hosts: 127.0.0.1 sdkapi00.quicksdk.net / sdkapi00.sdk.quicksdk.net
+#    / serverip.sdk.quicksdk.net / configcdn.quicksdk.net / sdkreport.quickapi.net
+#    / and-api.ghzs.com
+```
+
+### 结果：登录 HTTP 链全部 200
+```
+[http] POST /v1/api/init      -> 200 (12B)
+[http] POST /v2/users/checkVersion -> 200 (12B)   (×2)
+[http] GET  /&devid=pkqtest001&version=9.7.1&qdevid=fakedevid0001 -> 200 (209B)
+[http] GET  /update_new?name=net.crimoon.pm.quickgame&projectID=0   -> 200 (82B)
+[http] GET  /select?accid=0&serverID=1                              -> 200 (2B)
+```
+`GET /&devid=...` 就是游客登录回报（`BuildLoginReply`，209 字节），
+`/select` 说明客户端已经接受了这台服务器。**这是第一次在同一条链上全部拿到 200。**
+
+### 仍未跨过的一步：TCP 没有建立
+`srv.log` 里 `cmd=` 计数为 0，没有 `session N open`；客户端焦点仍在
+`com.quickgamesdk.activity.LoginActivity`，且进程号在几轮里变化
+（说明它被杀/重启过）。下一步要 hook `cocos2d::extension::SocketClient`
+的 connect/send（`0x1129ba8` 附近有 destroyInstance 等符号），
+把客户端真正要连的 `host:port` 打出来，再决定是改 `server_list` 的端口
+还是再补一条 `adb reverse`。
