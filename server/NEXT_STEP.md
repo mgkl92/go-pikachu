@@ -2641,3 +2641,14 @@ transform 还没被 visit 更新（刚切换完），需要再等一帧或改成
    —— 现在场景是激活的，`CCMenuItem::activate` 或轮询调
    `cs_role_select_ger()` 都可能真正生效；
 2. 走通后就是加载链 → 主城。
+
+### #46 之后的即时状态
+切到 `PM_LayerCampaign` 之后再去 `activate` 那 24 个菜单项，frida 连接直接断掉
+（`TransportError: the connection is closed`），客户端进程消失并留下新 tombstone。
+所以「激活 → 切场景」这一步是成功的，但**激活之后紧接着操作 UI 会崩**：
+`PM_LayerCampaign` 虽然是正常 `replaceScene` 进来的，它的 24 个 item 的
+selector 是否已绑定、`CCTableView` 是否已经 `reloadData` 都还没确认。
+
+下一步应该先做一件事：切到 `PM_LayerCampaign` 后**只读不写**——等几秒，
+dump 场景树 + item 的 `m_obPosition` 链 + tombstone 是否产生，
+确认这个界面到底是「可交互」还是「同样缺初始化」，再决定下一步动作。
