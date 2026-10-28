@@ -1771,3 +1771,29 @@ CCDirector::convertToUI(CCPoint const&)        @0x1f35a44
    （实验室对话 / 选精灵 / 进城）；
 3. 若单独激活某个 item 能触发 `cs_role_select_ger (0x27c6)`，就说明之前的
    「卡在实验室」只是没点对按钮，之后再顺着加载链验证进主城。
+
+### #28 续：逐个激活大 item 与 enterSelect
+- 逐个 `activate` 大尺寸项（#5 `188x70`、#12 `208x64`、#10/#11 `135x139`、#14
+  `188x70`）：全部执行成功，但**场景不变、`srv.log` 无新命令**。
+  说明这些 item 的 selector 在当前「实验室对话态」下不产生协议行为
+  （之前整轮扫描时出现过一次 `0x3fc6`，对应 `cs_xbattle_rank`，
+  属于 `PM_CampaignManager` 的战役排行，不是选精灵）。
+- 场景树里 `PM_LayerCampaign` 是 `CCScene` 的**唯一子节点**，
+  可以直接作为 this 传给它的方法：
+  ```
+  PM_LayerCampaign::enterSelect()            @0x13d9ec8  (无参)
+  PM_LayerCampaign::conversationOver(CCObject*) @0x13d4bc0
+  ```
+  `enterSelect(layer)` 调用成功、客户端不崩，但同样不发命令 ——
+  它只是把 UI 切到选精灵界面，真正触发 `cs_role_select_ger (0x27c6)`
+  还需要选中具体精灵并确认。
+
+### 下一轮起点
+1. 调 `enterSelect()` 之后**立刻 dump 场景树**，确认是否出现了新的选精灵层
+   （找 `CCMenuItemImage` 或 `TK_NodeGerUnit` 之类），再对那里的 item 逐个
+   `activate` —— 这次有明确的目标命令 `0x27c6` 可以对照。
+2. 若 `enterSelect()` 后场景没变，说明实验室仍卡在某个前置条件
+   （对话未结束 / 引导步骤未推进），此时改调 `conversationOver(nullptr)`
+   或 `endEvent1..4`，逐个试并观察场景。
+3. 注意：`activate` 那 4 个 `4x4` item 会让进程 abort（`access violation
+   0x3d0`），任何批量扫描都必须先把它们过滤掉，否则客户端会被打死。

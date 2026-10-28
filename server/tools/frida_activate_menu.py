@@ -63,25 +63,29 @@ items.forEach(function (it, i) {
   send({ e: '#' + i + ' ' + it.cls.split('2d').pop() + ' tag=' + it.tag +
            ' ' + it.w.toFixed(0) + 'x' + it.h.toFixed(0) });
 });
+const ONLY = %(only)d;
 for (let i = 0; i < items.length; i++) {
+  if (ONLY >= 0 && i !== ONLY) continue;
   const before = sceneName();
   try { activate(items[i].node); } catch (e) { send({ e: '#' + i + ' activate threw: ' + e.message }); continue; }
   const after = sceneName();
   send({ e: '#' + i + ' -> scene ' + before + ' => ' + after });
   if (before !== after) { send({ e: 'scene changed at #' + i + '; stopping' }); break; }
+  if (ONLY >= 0) break;
   if (i >= 24) { send({ e: 'gave up after 25 items' }); break; }
 }
 """
 
 
 def main() -> int:
+    only = int(sys.argv[1]) if len(sys.argv) > 1 else -1
     pid = subprocess.run(["adb", "shell", "pidof", PACKAGE],
                          capture_output=True, text=True).stdout.split()
     if not pid:
         print("client not running")
         return 1
     session = frida.get_device("emulator-5554", timeout=10).attach(int(pid[0]))
-    script = session.create_script(SCRIPT)
+    script = session.create_script(SCRIPT % {"only": only})
     script.on("message", lambda m, d: print("  ", (m.get("payload") or m).get("e", m)))
     script.load()
     time.sleep(6)
