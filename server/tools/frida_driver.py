@@ -35,7 +35,8 @@ rpc.exports = {
   trspecial: function () { return HANDLERS.trspecial ? HANDLERS.trspecial() : 'loading'; },
   initlayer: function (p) { return HANDLERS.initlayer ? HANDLERS.initlayer(p) : 'loading'; },
   boxes: function () { return HANDLERS.boxes ? HANDLERS.boxes() : '{}'; },
-  addchilds: function () { return HANDLERS.addchilds ? HANDLERS.addchilds() : '[]'; }
+  addchilds: function () { return HANDLERS.addchilds ? HANDLERS.addchilds() : '[]'; },
+  entries: function () { return HANDLERS.entries ? HANDLERS.entries() : '[]'; }
 };
 
 function whenLibReady(fn) {
@@ -89,6 +90,28 @@ const addChildLog = [];
   } catch (e) { send({ e: '[addChild] hook failed: ' + e.message }); }
 });
 send({ e: '[driver] addChild recorder installed' });
+
+// Which of the candidate spirit-creation entry points ever runs?
+const CALLED = {};
+[[0x13d8324, 'onSelectGerClick'],
+ [0x13d9fbc, 'toShowGetNormalGer'],
+ [0x13d9fb4, 'toShowGetLigntGer'],
+ [0x13d9e14, 'createSlectGer'],
+ [0x13da188, 'eventType2'],
+ [0x13dac38, 'endEvent2'],
+ [0x13daf10, 'endEvent3'],
+ [0x13d4854, 'endEvent4']].forEach(function (t) {
+  try {
+    Interceptor.attach(base.add(t[0]), {
+      onEnter() {
+        if (CALLED[t[1]]) return;
+        CALLED[t[1]] = 1;
+        send({ e: '[entry] ' + t[1] + ' called' });
+      }
+    });
+  } catch (e) {}
+});
+HANDLERS.entries = function () { return JSON.stringify(Object.keys(CALLED)); };
 
 Interceptor.attach(base.add(0x13d2178), {          // onAssignCCBMemberVariable
   onEnter(args) {

@@ -3298,3 +3298,35 @@ const addChildLog = [];       // 只记录 (parent, child)，不在回调里比�
 
 验证方式很直接：给这几个方法各加一个 hook，跑一次 #60 的驱动，
 看哪一个在「切到 PM_LayerCampaign」之后被调用。
+
+## #65：★ 定位到从未被调用的「显示精灵」入口
+
+给 8 个候选入口加「首次调用」探针，跑一次 #60 的驱动：
+```
+[entry] createSlectGer called
+[entries] ["createSlectGer"]
+```
+也就是说这 7 个**一次都没有**被调用：
+```
+onSelectGerClick   @0x13d8324   选精灵点击
+toShowGetNormalGer @0x13d9fbc   显示获得的普通精灵   ← 名字最像创建精灵
+toShowGetLigntGer  @0x13d9fb4   显示获得的光之精灵   ← 同上
+eventType2         @0x13da188
+endEvent2 / 3 / 4
+```
+
+### 结论
+`PM_LayerCampaign::createSlectGer` 只负责 `new` 一个 layer 对象（#62 已确认里面没有
+addChild），真正「把精灵放进去显示」的是
+`toShowGetNormalGer` / `toShowGetLigntGer`，而**它们从未被调用**。
+
+这就把「选精灵界面没有精灵」的根因追到了最后一环：
+**创建 layer → 显示精灵** 之间的那条调用没有发生。
+
+### 下一步（两条都很具体）
+1. 反汇编 `toShowGetNormalGer @0x13d9fbc`，看它的参数和它内部是否就是
+   `m_pNodeGer->addChild(gerNode)`；若是，直接调用它即可验证：
+   `toShowGetNormalGer(layer, nullptr)`；
+2. 同时反汇编它的**调用者**（`grep` 反汇编里对该地址的 `bl`），看那条路
+   被什么条件挡住 —— 大概率就是「有精灵可获得」这个状态
+   （对应 `cs_trSpecial_info` 的 `this+0xdc`）。

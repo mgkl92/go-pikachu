@@ -68,6 +68,7 @@ def main() -> int:
         report = script.exports_sync.addchilds()
         print("  [addchilds]", report[:600])
 
+    print("  [entries]", script.exports_sync.entries())
     print("  [final] scene =", script.exports_sync.scene())
     return 0
 
