@@ -3941,3 +3941,47 @@ Content-Length: 36
    （frida `Java.use('com.quicksdk.net.ApiResult')` + `getData`/`getResult`）；
 3. 最快的验证：把 `/v1/api/init` 的响应换成 SDK 文档里常见的
    `{"result":true,"error":{},"data":{"xxx":...}}`，逐步加字段直到不再报错。
+
+## #81：链路定位到「Java 层 DNS 没配」—— netd 的 resolver 是空的
+
+### frida 抓到的真实请求（spawn 模式，hook `java.net.URL.openConnection`）
+```
+http://sdkapi00.sdk.quicksdk.net/v1/api/init                      ← SDK init 真的打这里
+http://configcdn.quicksdk.net/53752059781200865378427066764600/134.html
+http://serverip.sdk.quicksdk.net/53752059781200865378427066764600-134.html
+http://sdk.api.oaid.wocloud.cn/stat?sv=10012&…
+```
+所以 SDK 用的就是 `/v1/api/init`，**不是未知端口**。之前「请求没发出来」的猜测撤回。
+
+### 响应格式已按 `ApiResult` 补全（三个字段都必需）
+```smali
+getBoolean("result")               -> 必须是 boolean（数字会抛）
+getJSONObject("error")             -> 必须存在
+getJSONArray/Object/String("data") -> 有 try/catch 链，存在即可
+```
+现在 `/v1/*` 返回：
+```json
+{"result":true,"error":{},"data":{}}
+```
+`curl -D-` 验证头与长度都正常（36 字节，`application/json; charset=utf-8`）。
+
+### 真正的阻塞：Java 层的 DNS 是空的
+```
+adb shell "cmd netd resolver getnetdns 100"   -> 空
+adb shell "ndc resolver setnetdns 100 '' 10.0.2.3 8.8.8.8"
+    -> 500 0 Command not recognized        ← Android 12 不再支持该 ndc 语法
+```
+而 **libc 侧是通的**（`ping serverip.sdk.quicksdk.net` → 127.0.0.1，因为
+`net.dns1` + `iptables DNAT udp/53` 对 libc 有效），**Java 走 netd，看不到这些配置**。
+
+所以这一轮 `init failed:net erro` 的异常栈是
+`java.net.UnknownHostException: Unable to resolve host "serverip.sdk.quicksdk.net"`。
+
+### 下一步（具体）
+1. 用 Android 12 支持的方式配 netd DNS：`cmd netd resolver setnetdns`（不带 ndc 前缀，
+   参数顺序 `<netId> <domains> <dns1> [dns2]`），或直接
+   `adb shell settings put global private_dns_mode off` + 重启网络让 DHCP 下发；
+2. 也可以绕开：让 fake_dns 监听 **53** 端口并在 `iptables` 里把 udp/53 REDIRECT 到
+   本机（现在是 DNAT 到 10.0.2.2:15353，只对 libc 生效，因为 netd 自己发查询时
+   走的是它自己的 socket）；
+3. 修好后重跑，观察 `channel.quickgame: init` 后是否不再出现 `net erro`。
