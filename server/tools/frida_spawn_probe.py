@@ -156,32 +156,42 @@ try {
 
   let prepared = false;
   let bindCount = 0;
+  const containers = {};
   Interceptor.attach(base.add(0x13d2178), {
     onEnter(args) {
       let name = '';
       try { name = args[2].readUtf8String(); } catch (e) { return; }
       bindCount++;
       if (bindCount <= 20) send({ e: '[bind] #' + bindCount + ' "' + name + '"' });
+      if (/m_pNodeGer|m_pEventStartGer1|m_pEventEndGer1/.test(name)) {
+        containers[name] = args[3];
+        send({ e: '[box] ' + name + ' = ' + args[3] });
+      }
       if (name !== 'm_pNodeGer') return;
       const box = args[3];
-      send({ e: '[ger] container = ' + box });
       if (prepared) return;
       prepared = true;
       setTimeout(function () {
         try { campaignInit(args[0]); send({ e: '[ger] layer init after graph load' }); } catch (e) {}
-        setTimeout(function () {
-          const kids = getChildren(box);
-          const n = kids.isNull() ? 0 : arrCount(kids);
-          send({ e: '[ger] children = ' + n });
-          for (let i = 0; i < n && i < 12; i++) {
-            const node = arrAt(kids, i);
-            let w = 0, h = 0;
-            try { const s = getSize(node); w = s.readFloat(); h = s.add(4).readFloat(); } catch (e) {}
-            const p = screenOf(node);
-            send({ e: '[ger] ' + i + ' size=' + w.toFixed(0) + 'x' + h.toFixed(0) +
-                     ' screen=' + p[0].toFixed(0) + ',' + p[1].toFixed(0) });
-          }
-        }, 1200);
+        // spirits may be created asynchronously after init, so sample twice
+        [1500, 4500].forEach(function (delay) {
+          setTimeout(function () {
+            Object.keys(containers).forEach(function (key) {
+              const cbox = containers[key];
+              const kids = getChildren(cbox);
+              const n = kids.isNull() ? 0 : arrCount(kids);
+              send({ e: '[box] +' + delay + 'ms ' + key + ' children=' + n });
+              for (let i = 0; i < n && i < 12; i++) {
+                const node = arrAt(kids, i);
+                let w = 0, h = 0;
+                try { const s2 = getSize(node); w = s2.readFloat(); h = s2.add(4).readFloat(); } catch (e) {}
+                const p = screenOf(node);
+                send({ e: '[box]   ' + i + ' ' + w.toFixed(0) + 'x' + h.toFixed(0) +
+                         ' screen=' + p[0].toFixed(0) + ',' + p[1].toFixed(0) });
+              }
+            });
+          }, delay);
+        });
       }, 900);
     }
   });

@@ -3090,3 +3090,28 @@ spawn probe（不再依赖外部 tap 时序），一次 spawn 就得到：
    如果精灵在那边，选精灵的点击目标就换过去；
 3. 若两处都空 → 精灵创建依赖协议数据，回到「哪条命令负责下发可选精灵」
    （这比继续试按钮有方向得多）。
+
+## #59：同一探针这轮没触发 `[drive]`（时序不稳定）
+
+同一份脚本（`node --check` 通过），上一轮（#58）成功跑到 `[bind] #12` +
+`[ger] container`，这一轮却连 `[drive] RoleCreate found` 都没有 ——
+说明轮询期间 `TK_SceneRoleCreate` 从没成为 running scene 的子节点。
+
+差别只在外部 tap 的时机（这轮 `sleep 30` 后才点，上轮 `26`）：
+客户端启动速度不稳定，点早了/点晚了都会让流程停在别的界面，
+于是轮询空转到超时。
+
+### 这类不稳定该怎么根治
+把「驱动」和「等待」解耦：
+1. 轮询窗口拉长（比如 120 秒）而不是跟着固定 `sleep` 走；
+2. 或者轮询里同时接受 `TK_SceneServerList`，一旦出现就 `input tap` 那个
+   「进入游戏」位置（tap 由 frida 侧发起，或用 `Java.perform` 直接调
+   `Instrumentation.sendPointerSync`），彻底摆脱外部脚本的时序；
+3. 最省事的做法：让 `pkq_round.sh` 里的每一步都等到「场景类名变化」再继续，
+   而不是固定 `sleep`（这个脚本目前全是 `sleep`）。
+
+### 结论
+**方法已验证可行**（#58 成功），**剩下的只是执行时序**。
+建议下次直接用「等场景变化」的驱动脚本重跑 #58 的流程，
+预期能稳定拿到 `m_pNodeGer` / `m_pEventStartGer1` / `m_pEventEndGer1`
+三处的 children 数量，从而判定精灵到底由谁创建。
