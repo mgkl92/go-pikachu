@@ -2472,3 +2472,25 @@ cmd == 0x3b64 (15204) -> sc_trspecial_select(0x1e56758)
    （渲染线程崩过一次），那就是**渲染/主循环层面**的问题，而不是协议层。
 
 这是目前最可能的根因方向，也解释了为什么补协议/改坐标都没有效果。
+
+### 探针的一个局限（重要，别踩重复坑）
+这一轮 hook `CCNode::onEnter @0x1f2c740`（基类）时**零调用**，同时读到
+`running scene = CCScene, children = 1`。但这**不能**证明场景没 onEnter 过：
+探针是 `attach` 到**已经跑起来**的进程，而客户端启动早期的场景切换
+（包括 splash → RoleCreate）都发生在 attach 之前。所以：
+
+- `#43` 里「`TK_SceneRoleCreate::onEnter` calls = 0」这个结论，
+  严格来说只说明**在探针挂上之后**没被调用 —— 场景可能在更早就已经
+  初始化过了，也可能是空壳，需要换一种方式区分。
+- 正确的验证方式：用 `device.spawn()` 从头启动，在 `resume` 之前就
+  装好 hook（`tools/frida_forge_sdk.py` 已经是这个模式，可以复用），
+  然后观察整轮启动里 `onEnter` / `init` / `onServerMsgRecv` 各被调了几次、
+  分别在什么场景类上。
+
+### 所以下一步（唯一还剩的干净验证）
+写一个 spawn 版探针：`spawn` → 装 hook → `resume`，记录
+`TK_SceneRoleCreate` 的 `create`/`init`/`onEnter`/`onServerMsgRecv`
+以及 `CCNode::onEnter`（按类名去重）的调用序列。
+- 如果 RoleCreate 的 `init`/`onEnter` 在启动早期跑过 → 那 #43 的结论
+  要撤回，问题回到「回调为什么没收到 0x3b62」（比如注册被覆盖）；
+- 如果从头到尾都没跑过 → #43 成立，继续查谁该初始化它。
