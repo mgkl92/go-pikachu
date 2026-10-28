@@ -111,12 +111,31 @@ SCENE_LOGIN_ONENTER = 0x1E4E6F8
 GO_CHECK_RES = 0x1165AE0
 STARTCHECK_PERMISSION = 0x1576D0C
 STARTCHECK_PRIVACY = 0x1576DF0
+STARTCHECK_INIT = 0x1576E74
+STARTCHECK_OVER = 0x1576C4C
+STARTCHECK_OVER_SDKCHECK = 0x1576C54
+STARTCHECK_OVER_SCENE = 0x1576C6C
 STARTCHECK_INIT_BRANCH = 0x1576E90
 SDK_MANAGER_GET_INSTANCE = 0x1165820
 GOLOGIN2_VADDR = 0x1162054
 ON_LOGIN_WITH_PATH = 0x1D040F0
 ACCOUNT_LITERAL_VADDR = 0x2370091   # 8 NUL bytes right after "setZBURL\0"
 ACCOUNT_LITERAL = b"guest\x00"
+
+
+def build_init_checkover(insn_addr: int, check_over: int) -> bytes:
+    """stp frame; bl CheckOver(this); mov w0,#1; ldp; ret."""
+    def bl(ins, tgt):
+        return 0x94000000 | (((tgt - ins) >> 2) & 0x3FFFFFF)
+    words = [
+        0xA9BF7BFD,                       # stp x29,x30,[sp,#-0x10]!
+        0x910003FD,                       # mov x29,sp
+        bl(insn_addr + 8, check_over),
+        0x52800020,                       # mov w0,#1
+        0xA8C17BFD,                       # ldp x29,x30,[sp],#0x10
+        0xD65F03C0,                       # ret
+    ]
+    return b"".join(struct.pack("<I", w) for w in words)
 
 
 def build_onenter_login(insn_addr: int, literal_addr: int, get_instance: int,
@@ -257,6 +276,26 @@ def main() -> int:
                 print(f"[patch] cs_version() isAlive guard @ {addr:#x} -> nop")
             else:
                 print(f"[patch] guard @ {addr:#x} bytes differ ({original.hex()}); skipped")
+
+    # CheckOver() asks TK_SDKManager for the login state through a virtual call
+    # (vtable+0x148) before choosing a scene. The manager object is only half
+    # constructed in our flow, so that call returns garbage and the scene never
+    # switches. Skipping straight to the "not logged in -> PM_LayerStart" arm is
+    # exactly the behaviour we want anyway.
+    if not args.no_startcheck_patch:
+        addr = STARTCHECK_OVER_SDKCHECK
+        blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4] = struct.pack(
+            "<I", 0x14000000 | (((STARTCHECK_OVER_SCENE - addr) >> 2) & 0x3FFFFFF))
+        print(f"[patch] CheckOver login-state probe @ {addr:#x} -> b {STARTCHECK_OVER_SCENE:#x}")
+
+    # init(bool) builds the privacy modal and never calls CheckOver(), so the
+    # startup check stalls. Replacing init's body with `CheckOver(); return true`
+    # lets the layer report success immediately and lets CheckOver pick the next
+    # scene (PM_LayerStart when the login state is not 2).
+    if not args.no_startcheck_patch:
+        code = build_init_checkover(STARTCHECK_INIT, STARTCHECK_OVER)
+        blob[vaddr_to_file(STARTCHECK_INIT):vaddr_to_file(STARTCHECK_INIT) + len(code)] = code
+        print(f"[patch] PM_LayerGameStartCheck::init -> CheckOver()")
 
     # PM_LayerGameStartCheck::init(bool) builds a full-screen touch-blocking layer
     # plus a TK_MessageBox3 privacy dialog and only returns early when

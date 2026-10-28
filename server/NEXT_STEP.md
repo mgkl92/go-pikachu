@@ -3627,3 +3627,40 @@ PM_LayerGameStartCheck::init(bool) @0x1576e74
    确认 `CheckOver @0x1576c4c` 需要什么前置状态；
 3. 直接把 `CheckOver` 的**首个判断** patch 成"通过"，让启动检查自己走完，
    而不是把整段 UI 砍掉 —— 后者会让层变成空壳。
+
+## #74：启动检查能走完 `CheckOver` 了，但场景构造因 SDKManager 半成品而中断
+
+### 落地的两个 patch（`patch_so.py`，默认开启）
+1. **`PM_LayerGameStartCheck::init @0x1576e74` → `CheckOver(); return true`**
+   把整段隐私弹框（`createDisableTouchLayer` + `TK_MessageBox3` +
+   `AddMenuEvent("onPrivacyPolicyClicked")`）换成直接完成检查。
+   验证（frida spawn）：`create` / `init` / `CheckOver` 三个都被调用到。
+2. **`CheckOver @0x1576c54` → `b 0x1576c6c`**
+   跳过 `TK_SDKManager` 的虚调用（vtable+0x148 取登录状态）。那个调用在我们
+   流程里返回垃圾，会让分支走错。跳过它 = 强制"未登录 → `PM_LayerStart`"。
+
+### 但 `PM_LayerStart::scene()` 内部中断
+诊断序列（frida spawn）：
+```
+CALL CCScene::create
+CALL CheckOver
+CALL PM_LayerStart::scene
+CALL CCScene::create        ← scene() 内部又建了一个 CCScene
+（没有 CALL replaceScene）   ← 说明 scene() 没返回
+```
+所以 `PM_LayerStart::scene()` 在构造场景层时崩掉（`replaceScene` 那一步没到）。
+这与之前 `TK_SceneLoginBackground::scene()` 崩在 `0xd0` 是**同一类问题**：
+场景构造函数会读 `TK_SDKManager` 的成员/虚表，而该对象在我们流程里只是
+**半成品**（`getInstance` 会懒创建 96 字节对象，但构造函数里的 JNI 调用
+拿不到 Java 侧状态）。
+
+### 下一步（具体）
+1. 反汇编 `TK_SDKManager::TK_SDKManager() @0x1165xxx`，找出它内部对
+   `JavaCppHelper` / JNI 的依赖点，把那些调用 patch 成跳过（让对象至少
+   字段可用而不是半构造）；
+2. 或者更省事：给 `PM_LayerStart::scene()` 里的层构造换成
+   `TK_SceneLoginBackground::scene()`（登录场景依赖更少，之前崩在 0xd0
+   也是同一个 SDKManager 问题，同样需要先修构造函数）；
+3. 无论哪条，**先让 `TK_SDKManager` 能安全构造**是当前的关键路径 ——
+   它同时卡住 `PM_LayerStart`、`TK_SceneLoginBackground` 和
+   `createSlectGer` 三条链路。
