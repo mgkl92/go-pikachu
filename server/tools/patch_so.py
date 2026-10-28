@@ -108,6 +108,7 @@ def emit_return_int(value: int) -> bytes:
 # jump straight there with a literal account name instead.
 CS_VERSION_VADDR = 0x1D0678C
 SCENE_LOGIN_ONENTER = 0x1E4E6F8
+GO_CHECK_RES = 0x1165AE0
 SDK_MANAGER_GET_INSTANCE = 0x1165820
 GOLOGIN2_VADDR = 0x1162054
 ON_LOGIN_WITH_PATH = 0x1D040F0
@@ -184,6 +185,8 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=12380)
     parser.add_argument("--push", action="store_true")
+    parser.add_argument("--no-rescheck-patch", action="store_true",
+                        help="leave the hot-update resource check enabled")
     parser.add_argument("--no-auto-login-patch", action="store_true",
                         help="leave cs_version() alone instead of auto-logging in")
     parser.add_argument("--no-login-patch", action="store_true",
@@ -249,6 +252,16 @@ def main() -> int:
                 print(f"[patch] cs_version() isAlive guard @ {addr:#x} -> nop")
             else:
                 print(f"[patch] guard @ {addr:#x} bytes differ ({original.hex()}); skipped")
+
+    # The hot-update check blocks startup: it asks for NewRes/minres.json and
+    # retries on a timer when the reply has no usable minresID, so the client
+    # never reaches the first scene. Resources ship inside the APK, so skipping
+    # the incremental update entirely is safe here.
+    if not args.no_rescheck_patch:
+        addr = GO_CHECK_RES
+        original = blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4]
+        blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4] = bytes.fromhex("c0035fd6")
+        print(f"[patch] TK_SDKManager::goCheckRes @ {addr:#x} -> ret (was {original.hex()})")
 
     # The client never reaches cs_version() on its own: tapping "enter game" makes
     # the Java SDK open its own Activity and the flow stalls there. onEnter of the

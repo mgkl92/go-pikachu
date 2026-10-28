@@ -3500,3 +3500,40 @@ field public minresID:J   / networkResID:J / perFileID:J
 3. 如果仍有 `10.10.13.10:8000` 的请求超时阻塞，就在 `patch_so.py` 里把
    `TK_SDKManager::goCheckRes @0x1165ae0`（它走 JNI）的调用点跳过，
    或者把该 URL 字符串改写成 `127.0.0.1`。
+
+## #71：`goCheckRes` patch 生效（资源循环消失），但场景仍未创建
+
+### 本轮改动
+`patch_so.py` 新增 `--no-rescheck-patch`（默认开启）：把
+`TK_SDKManager::goCheckRes @0x1165ae0` 首条指令改成 `ret`。
+依据：它走 JNI 触发
+`ProjectTKHotUpdateManager.downResJson()`，而后者按 `hoturlminres =
+baseUrl + "NewRes/minres.json"` 下载并在 `minresID` 对不上时用 Timer 重试；
+APK 里已自带全部资源（`spine_emo` 等 30 个文件都在），增量更新可以整段跳过。
+
+### 效果
+```
+minres 请求次数: 82 -> 0      ✓ 资源检查循环消失
+```
+（这是实打实的进展：之前客户端 100% 卡在这。）
+
+### 但仍未进场景
+```
+pid 存活, logcat "go to :" = 0, [net] cmd = 0
+Metal:      cocos 报 `Failed to link program: 61` + OpenGL error 0x0501
+SwiftShader: GL 错误归零，但日志停在 `skeletonData++:spine_emo`（资源加载中），
+             等了 135 秒仍未继续 —— 软件渲染太慢，不适合迭代
+```
+资源本身存在（APK 内 `assets/resources-iphonehd/spine_emo/` 有 30 个文件），
+所以不是缺文件。
+
+### 下一步（具体）
+1. **回 Metal**，hook `TK_SceneLoginBackground::scene` 的**调用者**：
+   ```bash
+   grep -nE "bl[ \t]+1e4cc4c" /tmp/libgame_dis.txt   # 谁创建登录场景
+   ```
+   看是谁在什么条件下调它 —— 场景不建，说明那个调用点没被执行；
+2. 同时 hook `cocos2d::CCTextureCache::addImageAsync` / `CCSpriteFrameCache`
+   看资源加载是否真的完成（`spine_emo` 日志之后没有任何输出，可疑）；
+3. 若确认卡在 GL program 链接（Metal 特有），试 `-gpu guest` 或
+   换一个更老的 AVD 系统镜像验证是否与渲染器版本有关。
