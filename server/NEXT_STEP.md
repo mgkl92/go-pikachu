@@ -3353,3 +3353,29 @@ spine::SkeletonAnimation::setAnimation(int, std::string const&, bool)
 2. hook `TK_NodeGerUnit::init` / 它的 `create`，跑一次 #60 驱动，
    看它到底有没有被调用、调用时拿到的是什么 uid；
 3. 若它根本没被调用 → 继续往上找「谁负责用 `TK_NodeGerUnit` 填 `m_pNodeGer`」。
+
+## #67：★ 精灵的创建函数找到了 —— `TK_NodeGerUnit::create(u64, bool, bool, bool)`
+
+### 反汇编 `TK_NodeGerUnit::init @0x1dafbac`
+```
+CCNodeLoaderLibrary::sharedCCNodeLoaderLibrary()
+CCBReader(...)                                 ; 每个单元自带一个 CCB
+CCBReader::readNodeGraphFromFile(...)
+TK_NodeGer::create(unsigned long)              ← ★ 真正的「创建一张精灵卡」
+TK_NodeGer::setMenuTouch(bool)
+```
+对应符号：
+```
+TK_NodeGerUnit::create(unsigned long, bool, bool, bool)   @0x1daedbc
+TK_NodeGerUnit::init(unsigned long, bool, bool)           @0x1dafbac
+```
+所以选精灵界面里每一个可选精灵 = 一个 `TK_NodeGerUnit`，
+它内部用 `TK_NodeGer::create(gerId)` 生成真正的卡片节点。
+
+### 下一步（第一次有了明确的「创建者」可以观测）
+1. hook `TK_NodeGerUnit::create @0x1daedbc` 和 `init @0x1dafbac`，
+   跑一次 #60 的驱动，看它们有没有被调用、参数里的 `gerId` 是多少；
+2. 如果没被调用 → `grep` 反汇编里对 `0x1daedbc` 的 `bl`，找它的调用者，
+   那条路就是真正负责「列出可选精灵」的代码，再看它被什么条件挡住；
+3. 如果被调用了但 `m_pNodeGer` 仍然空 → 说明单元创建了却没 addChild 到容器，
+   那就去 `TK_NodeGerUnit` 的父级找挂载点。
