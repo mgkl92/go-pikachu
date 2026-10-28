@@ -70,6 +70,27 @@ function firstChild() {
 }
 
 const containers = {};
+
+// Watch every addChild and report when the parent is one of the spirit
+// containers: that tells us whether the picker ever tries to fill them.
+[0x1f29e54, 0x1f29dc4, 0x1f2b9dc].forEach(function (addr) {
+  try {
+    Interceptor.attach(base.add(addr), {
+      onEnter(args) {
+        const parent = args[0];
+        Object.keys(containers).forEach(function (k) {
+          try {
+            if (containers[k].equals(parent)) {
+              send({ e: '[addChild] into ' + k + ' child=' + args[1] });
+            }
+          } catch (e) {}
+        });
+      }
+    });
+  } catch (e) { send({ e: '[addChild] hook failed: ' + e.message }); }
+});
+send({ e: '[driver] addChild hooks installed' });
+
 Interceptor.attach(base.add(0x13d2178), {          // onAssignCCBMemberVariable
   onEnter(args) {
     let name = '';

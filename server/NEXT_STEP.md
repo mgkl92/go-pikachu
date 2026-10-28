@@ -3159,3 +3159,42 @@ spawn probe（不再依赖外部 tap 时序），一次 spawn 就得到：
    确认它到底有没有被调用过；
 3. 如果确实没被调用 → 用 `checkIsIn` / `checkIsSelect` 这两个已有符号
    反查条件（它们名字上就是「是否进入 / 是否选择」）。
+
+## #61：★ 诊断到底 —— `addChild` 从未往精灵容器里加过任何节点
+
+给 driver 加上三个 `CCNode::addChild` 重载的 hook
+（`0x1f29e54` / `0x1f29dc4` / `0x1f2b9dc`），在 `onEnter` 里比较
+`args[0]` 与已知容器指针，命中就打印。
+
+一次完整驱动跑完：
+```
+[driver] addChild hooks installed
+ [box] m_pNodeGer = 0x7081008510
+ [box] layer this = 0x70d0fc6780
+ [box] m_pEventStartGer1 = 0x7081009f30
+ [box] m_pEventEndGer1 = 0x7080fe1fd0
+[boxes +1.5s] {"m_pNodeGer":0,"m_pEventStartGer1":0,"m_pEventEndGer1":0}
+[boxes +4.5s] {"m_pNodeGer":0,"m_pEventStartGer1":0,"m_pEventEndGer1":0}
+```
+**没有任何一条 `[addChild] into …`** —— `addChild` 从未被调用到这三个容器。
+
+### 三层证据合起来的结论
+| 观测 | 含义 |
+|---|---|
+| 三个容器 children 恒为 0（1.5s / 4.5s） | 精灵确实不存在 |
+| `addChild` 从未作用于这三个容器 | 不是「加了又删」，是从没加过 |
+| `m_pNodeGer` / `m_pEventStartGer1` / `m_pEventEndGer1` 的指针都非空 | 容器本身是 CCB 建好的，只是空的 |
+
+**所以创建精灵的那段代码路径根本没被执行。** 不是协议缺数据导致的"空列表渲染"，
+而是客户端压根没调用创建逻辑。
+
+### 下一步（唯一方向）
+反汇编 `PM_LayerCampaign::init @0x13d1d70`（那 48 个 `strcmp` 附近）以及
+`createSlectGer @0x13d9e14`，找**调用 `m_pNodeGer->addChild(...)` 的那段代码
+被什么条件包住**。重点看这两个已存在的符号名：
+```
+PM_LayerCampaign::checkIsIn
+PM_LayerCampaign::checkIsSelect
+```
+它们很可能就是 createSlectGer 里的守卫条件。若它们依赖某个状态位
+（比如事件是否已开始 / 是否已选过），找到那个状态位的来源即可。
