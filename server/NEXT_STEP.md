@@ -1458,3 +1458,61 @@ cocos 场景树找按钮的真实 bounding box。
 下一步优先级：先确认退回选服是不是**某条加载链命令回包内容不对**导致的
 （比如 `0x266a out=1B`、`0x4dbd` 之后的收尾包），再看是否需要
 `cs_mirage_platz`/队伍相关命令的真回包。
+
+## #26：客户端停在 `PM_LayerCampaign`（实验室/教学层）且不吃点击
+
+### 新工具：`tools/frida_dump_scene.py`（场景树 + 世界坐标）
+uiautomator 对 cocos 渲染的界面完全无效（`null root node`），
+Accessibility 也拿不到任何按钮。改成直接遍历 cocos 场景树：
+
+```
+director = cocos2d::CCDirector::sharedDirector()        # 0x1f35100
+scene    = *(director + 0xb0)                            # 与 login 里 getChildByTag(101) 同源
+children = CCNode::getChildren()  -> CCArray*            # 0x1f29940
+```
+
+两个坑（都踩过）：
+1. `CCNode::getPosition @0x1f29938` 和 `CCNode::getContentSize @0x1f299c0`
+   只是 `add x0,x0,#0x2c` / `#0x4c` 然后 `ret` —— **返回指针，不是 sret**。
+   按 out-parameter 声明会读出未初始化内存，所有节点都显示 0x0 @ 0,0。
+2. `position` 是相对父节点的，必须沿路径累加才能得到世界坐标。
+
+类名可以从 vtable-8 的 `type_info` 取出（`typeinfo+8` 是 mangled name）。
+
+### 实测结果
+```
+scene = CCScene
+  └ PM_LayerCampaign            ← 不是 TK_SceneServerList
+       └ CCLayer
+            ├ CCScale9Sprite / CCSpriteBatchNode / 多个 CCSprite
+            └ CCNode(tag=2001)
+```
+`PM_LayerCampaign` 的符号里有 `initTrainingRoom` / `createSlectGer` /
+`enterSelect` / `conversationOver` / `onBattleClick` —— 这就是一直卡住的那个
+「实验室」界面，不是主城。
+
+按钮的世界坐标（cocos 坐标系，原点左下、y 向上）：
+```
+640,1639  188x70     ← 正中央，最像主按钮
+640,1551  208x64     ← 正中央
+910,1773  135x139
+920,1802   82x82
+```
+按设计宽 1280 → 屏 1080 换算（scale=0.84375），`640,1639` 约对应屏幕
+`(540, 957)`。
+
+### 卡点：点击完全没有响应
+试过的屏幕坐标全部无效（既无 `cs_*` 命令，也没有触摸相关日志）：
+`540,{701,957,1031,1300,1800,1900,2000,2070,2130,2170,2200,2250}`、
+`100,2200`、`980,2200`、`540,900`。
+排查过的可能性：
+- 屏幕熄屏 → **排除**（`mWakefulness=Awake`，`screen_off_timeout=2147483647`）
+- 分辨率变化 → **排除**（`wm size` 仍是 1080x2340）
+- 客户端崩溃/卡死 → **排除**（EGL 60fps 持续渲染、心跳 `proto rev 10014` 正常）
+
+下一步：
+1. hook `cocos2d::CCTouchDispatcher::touchesBegan`（或 `CCLayer::onTouchBegan`），
+   先确定「点击到底有没有进到 cocos 输入层」；如果没进，问题在 Activity/窗口层；
+   如果进了，说明是节点不可交互（引导态）。
+2. 若有触摸但无响应，直接调用 `PM_LayerCampaign::conversationOver(nullptr)` 或
+   `enterSelect()` 跳过对话态，看是否能推进到主城。
