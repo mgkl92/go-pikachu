@@ -2922,3 +2922,20 @@ menu item 的 selector 本身没问题**（能触发别的业务），
 3. 算出每个精灵的屏幕坐标 → `input tap` 选中一个 → 再 `activate` 确认按钮。
 
 如果这条路通了，`27c6` 就会被发出，然后是加载链 → 主城。
+
+## #54：精灵坐标探针无输出（记录待查）
+
+`tools/frida_spirit_coords.py` 想拿「精灵的屏幕坐标」：遍历 `PM_LayerCampaign`，
+对 `w>80 && h>80` 的 `CCSprite` 调
+`convertToWorldSpaceAR` → `convertToUI`，再按 `1080/640` 换算。
+
+**结果：脚本零输出**（连 `sprites: N` 都没有）。两种可能：
+1. 触发条件没满足 —— `m_pNodeGer` 那次 `onAssignCCBMemberVariable` 没在
+   探针挂上之后发生（这个脚本是 `attach` 模式，而 #52 的经验是应该用
+   `spawn` 模式，否则会错过 CCB 加载与绑定）；
+2. `campaignLayer()` 找不到层，脚本在第一个 `send` 之前就 return 了。
+
+**这个脚本必须改成 spawn 模式**（和 `frida_spawn_probe.py` 合并），
+否则时序上必然错过 `m_pNodeGer` 的绑定时刻 —— 这已经是第三次踩同一个坑
+（#49 的 `CCBReader`、#52 的 `startWalking`、这次），教训固定下来：
+**凡是依赖「CCB 加载 / 成员绑定」时序的探针，一律用 spawn 模式**。
