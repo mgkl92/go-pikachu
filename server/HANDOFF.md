@@ -24,8 +24,22 @@
 **当前卡点**：加载链已能全部应答（单次登录最多 ~1027 条命令全部 out>0 或按名单静默），
 HTTP 层的 `accounttype` 缺字段卡点也已修掉（见 §4.2b）。客户端流程能走完
 forge 登录 → 选服 → TCP 登录链 → 选精灵 → `cs_role_select_ger`，但画面停在
-实验室选精灵场景，**尚未进入主城**。下一个动作：把加载链里回零/静默的命令
-按真实布局补真回包（候选 0x3a9c / 0x3b61 / 0x4cf7 / 0x4cfd / 0x4dbd）。
+实验室选精灵场景，**尚未进入主城**。
+
+**2026-10-28 #24 续的状态**（重要，别被上一段误导）：
+- 初始精灵 `gerID` 恒 0 的根因已修（`SaveGers` 新行改走 INSERT 回填 rowid），
+  `cs_ger_pos_list (0x28ab)` 也从 2 字节桩换成了按 `sc_ger_pos_list @0x1e80b14`
+  真实布局的应答（`World::OnGerPosList`）。两项都有字节级依据，见 `NEXT_STEP.md`。
+- 但**最近两轮真客户端都没能重新进到加载链**：forge 报 `fire 1 -> ok` 后，焦点
+  一直留在 `com.quickgamesdk.activity.LoginActivity`，服务端新日志只有
+  `minres.json`，`cmd=` 计数 0。这是环境/交互问题，不是协议问题，
+  已写成 §5 的第 0 条待办。
+- 模拟器重启（`adb reboot`）可修「`TK_SDKManager::getInstance` 全局槽是垃圾值
+  → 同一条指令 access violation」；但 `reboot` 后需要重跑 `adb root`、
+  重起 frida-server、重设 `net.dns1`、重做 `adb reverse tcp:80`。
+- **不要把 QuickSDK 域名写进 hosts 指向真实 IP**：客户端会拿到真实服务器列表，
+  然后去连真服，再也不连我们的 12380。正确状态是保持原始 hosts，
+  让这些域名解析失败，SDK 依然能初始化并弹登录框。
 
 ---
 
@@ -327,11 +341,21 @@ loading index 0..14    （客户端加载表逐个就绪）
 
 ## 5. 下一步（按成本排序）
 
-1. **重跑一轮真客户端，确认加载链尾部停在哪个画面**：本轮（2026-10-28）跑完后客户端
+0. **（当前最高优先级）查清 forge 之后客户端为何停在 QuickSDK `LoginActivity`**：
+   2026-10-28 #24 续那一轮，`frida_forge_once` 报 `fire 1 -> ok`、
+   `TK_SDKManager::getInstance` 返回有效指针，但焦点一直留在
+   `com.quickgamesdk.activity.LoginActivity`，服务端新日志里**只有**
+   `GET /pm/chn/NewRes/minres.json -> 200`，`cmd=` 计数为 0 ——
+   客户端根本没建 TCP。`uiautomator dump` 对该界面返回
+   `null root node`，拿不到按钮坐标，需要换手段（截图/触控事件日志/hook
+   SDK 的登录成功回调）。
+1. **重跑一轮真客户端，确认加载链尾部停在哪个画面**：上一轮跑完后客户端
    停在实验室选精灵场景不进主城，srv.log 显示 ~1027 条命令全部应答后只剩心跳；
-   需要用 `frida_forge_once` 再跑一轮，重点观察 `loading index` 日志停在几号。
+   重点观察 `loading index` 日志停在几号。
 2. **把加载链里回零/静默的命令转成真回包**：优先
    `0x3a9c` magicbook、`0x3b61` trSpecial_info、`0x4cf7`、`0x4cfd`、`0x4dbd`。
+   已完成的参照 `0x28ab`（`World::OnGerPosList`）：**凡是客户端 `ReadUINT16`
+   当 flag 用的命令，回 0 会让它提前 return，后续字段全越界**。
 3. **给静默丢弃加开关**：现在 `World::ShouldAnswer()` 是硬编码列表；并发测试时可以改成
    环境变量 `PKQ_DROP_CMDS=0x2e7d,...`，方便一键回到“全回包”对照。
 4. **`cs_trSpecial_info`(15201) / `cs_trSpecial_select`(15203) 补真回包**：初始精灵列表目前
