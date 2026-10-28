@@ -3846,3 +3846,55 @@ adb shell "ping -c1 sdkapi00.sdk.quicksdk.net"
 `running scene` 仍是 null，那 3 次超时说明还有别的主机/端口没被覆盖。
 下一步：从 logcat 把剩下 3 次超时的目标 host:port 抓出来（`failed to connect
 to …`），补上对应的 reverse 或 DNAT 规则。
+
+## #79：DNS 通了，但 SDK 的响应格式不对 —— 已按 `ApiResult` 的真实读法修正
+
+### 反编译证据（`com/quicksdk/net/ApiResult.smali`）
+```
+.method ...a(JSONObject)
+    const-string v1, "result"
+    invoke-virtual {p1, v1}, Lorg/json/JSONObject;->getBoolean(Ljava/lang/String;)Z
+    ...
+    const-string v1, "error"
+    invoke-virtual {p1, v1}, Lorg/json/JSONObject;->getJSONObject(Ljava/lang/String;)Lorg/json/JSONObject;
+```
+也就是说 SDK 期望的是：
+```json
+{"result": true, "error": {}}
+```
+- `getBoolean("result")` 对**数字**会抛 JSONException（我们原来返回 `"result":0`）；
+- `getJSONObject("error")` 在字段**缺失**时也会抛。
+
+`Connect$10` 里还能看到它随后读 `error.message` / `error.id` 来决定错误分支。
+
+### 已修正
+`src/main.cpp` 的 `/v1/*` 兜底从 `{"result":0}` 改成
+```json
+{"result":true,"error":{}}
+```
+（15 -> 22 字节，`self-test` 仍全过。）
+
+### 但 SDK 仍然 `init failed:net erro`
+```
+D channel.quickgame: init
+E channel.quickgame: init failed:net erro
+```
+而 gateway 这段时间只收到了：
+```
+POST /v1/api/init   -> 200   (多次)
+POST /v1/system/init -> 200
+```
+**没有看到 SDK 自己的 sdkapi 请求**（也没有 404）。结合 DNS 已确认解析到
+127.0.0.1、`adb reverse` 四条都在，说明 SDK 的那个请求**根本没发出来**，
+或者发到了一个我们不认识的端口。
+
+### 下一步（具体）
+1. 把 gateway 的请求日志扩大到**所有端口**（现在是 80/11010/12380 三个
+   HTTP 监听），并临时加一条 `iptables -t nat -A OUTPUT -p tcp -j LOG` 看
+   SDK 到底连哪；
+2. 或者直接在 `Connect$10.run` 里用 frida hook `HttpURLConnection.connect`
+   打印 URL —— 这是最直接的办法（frida 仅用于诊断）；
+3. 如果确认 SDK 根本不需要网络就能"初始化成功"（比如它只看本地配置），
+   那就该把 `QGManager.init` 的失败分支也 patch 掉（但那是 dex，改不了）——
+   所以更可能还是响应格式问题，值得把 `system/init` 的响应也补成同样的
+   `{"result":true,"error":{}}` 结构再试。

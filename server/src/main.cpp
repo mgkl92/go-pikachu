@@ -144,7 +144,10 @@ pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* re
   // connect to the account server" and it never dials us, so answer with the
   // minimal success envelope. The client only inspects `result` for these.
   if (path.rfind("/v1/", 0) == 0 || path.rfind("/v2/", 0) == 0) {
-    response.body = "{\"result\":0}";
+    // ApiResult calls getBoolean("result") and then getJSONObject("error"); the
+    // first throws on a number and the second throws when the key is missing, and
+    // either way the channel SDK reports `init failed:net erro`.
+    response.body = "{\"result\":true,\"error\":{}}";
     return response;
   }
 
