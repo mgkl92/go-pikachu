@@ -3800,3 +3800,49 @@ running scene = null, next = null      ← 场景栈是空的
    是同一处机制，可以直接复用当时的分析；
 3. 同时确认 `PM_LayerStart::scene()` 返回的对象在 `replaceScene` 之后是否被 release
    （引用计数问题会让新场景立刻销毁）。
+
+## #78：★ 重新评估后转向「让 SDK 真正成功」—— DNS 劫持打通了 SDK 请求
+
+### 止损评估结论（连续三轮 #75–#77 无里程碑进展）
+继续 patch native 是**逐层填坑**（每修一个就露出下一个），因为原版流程里
+native 到处依赖「SDK 已初始化」这个前提。所以换方向：**不再绕过 SDK，
+而是让它真正初始化成功**。SDK 走的是 Java 层 HTTP，只要能连上我们的 mock
+就不用改 dex（改 dex 会触发签名校验，已再次确认）。
+
+### 再次确认签名校验（这次用的是完全未 patch 的原版 so）
+```
+重签 APK + 原版 libgame.so (md5 45a368b9…)  -> 进程直接死，pid 为空
+```
+所以「重签即死」与我们的 patch 无关，**dex 路线确定关闭**。
+
+### 关键发现：SDK 从来没连上我们，因为 DNS 解析失败
+```
+E BaseLib ExU: java.net.UnknownHostException: Unable to resolve host "sdkapi00…
+```
+之前一直用 `iptables DNAT 80 -> 127.0.0.1:12380` 劫持 HTTP，但 **DNAT 只在
+TCP 连接时生效**，名字解析失败就根本没有连接。
+
+**解法**：`tools/fake_dns.py`（对所有 A 查询返回 127.0.0.1）+ 设备上
+```bash
+adb shell "iptables -t nat -A OUTPUT -p udp --dport 53 \
+    --to-destination 10.0.2.2:15353 -j DNAT"
+```
+（5353 被 adb 自己占用，所以用 15353。）
+
+验证：
+```bash
+adb shell "ping -c1 sdkapi00.sdk.quicksdk.net"
+# PING sdkapi00.sdk.quicksdk.net (127.0.0.1)  ✓
+```
+
+### 效果：SDK 的请求终于打到我们的 gateway
+```
+[http] POST /v1/system/init -> 200
+[http] POST /v1/api/init    -> 200
+```
+`UnknownHostException` 消失，`SocketTimeoutException` 从刷屏降到 3 次。
+
+### 但仍未进场景
+`running scene` 仍是 null，那 3 次超时说明还有别的主机/端口没被覆盖。
+下一步：从 logcat 把剩下 3 次超时的目标 host:port 抓出来（`failed to connect
+to …`），补上对应的 reverse 或 DNAT 规则。

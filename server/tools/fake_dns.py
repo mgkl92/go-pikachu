@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Answer every DNS query with 127.0.0.1.
+
+The channel SDK resolves names like sdkapi00.sdk.quicksdk.net before it opens a
+TCP connection, so the existing "DNAT port 80" trick never fires: the request
+dies at name resolution (`UnknownHostException`). Pointing the resolver at this
+server makes every SDK hostname resolve to the loopback, where the mock gateway
+already answers.
+
+Run it on the host and redirect the device's DNS (port 5353 -> host) with:
+  adb shell "iptables -t nat -A OUTPUT -p udp --dport 53 -j DNAT \
+      --to-destination 10.0.2.2:5353"
+"""
+import socket
+import struct
+import sys
+
+
+def parse_question(data: bytes):
+    """Return (question_bytes, qtype) for the first question, or (None, 0)."""
+    i = 12
+    while i < len(data):
+        length = data[i]
+        if length == 0:
+            i += 1
+            break
+        i += 1 + length
+    if i + 4 > len(data):
+        return None, 0
+    qtype = struct.unpack(">H", data[i:i + 2])[0]
+    return data[12:i + 4], qtype
+
+
+def answer(data: bytes) -> bytes:
+    question, qtype = parse_question(data)
+    if question is None:
+        return b""
+    tid = data[0:2]
+    # QR=1, RD=1, RA=1, no error
+    header = tid + b"\x81\x80" + struct.pack(">HHHH", 1, 1, 0, 0)
+    if qtype != 1:  # only A records
+        header = tid + b"\x81\x80" + struct.pack(">HHHH", 1, 0, 0, 0)
+        return header + question
+    # name pointer to offset 12, type A, class IN, ttl 60, rdlength 4, 127.0.0.1
+    rr = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([127, 0, 0, 1])
+    return header + question + rr
+
+
+def main() -> int:
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 5353
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("0.0.0.0", port))
+    print(f"[dns] answering every A query with 127.0.0.1 on udp/{port}")
+    while True:
+        data, addr = sock.recvfrom(512)
+        reply = answer(data)
+        if reply:
+            sock.sendto(reply, addr)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
