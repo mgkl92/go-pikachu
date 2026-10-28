@@ -2110,3 +2110,41 @@ d4  CCSprite       world=781,865    size=128x256
    这条命令就是要补的目标；
 3. 拿 `TK_SceneRoleCreate` 的初始化路径做验证：反汇编它的 `init`/`onEnter`，
    看它从哪个 manager 取列表，再把那个 manager 的 `sc_*` 找出来。
+
+## #37：短读探针 0 命中 —— 问题不是「字段缺失」，而是「语义值是 0」
+
+### 探针实现与结果
+`SerBuffer::ReadUINT16 @0x1128d84` 的边界计算（公开的读序）：
+```
+ldr x4, [x0, #0x8]     ; data
+ldr x2, [x0, #0x10]    ; end
+ldr w3, [x0, #0x20]    ; offset
+sub x2, x2, x4
+sub x2, x2, x3         ; remaining = (end-data) - offset
+cmp x2, #0x1
+b.ls 0x1128de4         ; 不足 -> 安全分支（静默读到 0，不崩）
+```
+`tools/frida_short_reads.py` 用同样的三个偏移（+0x8/+0x10/+0x20）挂在
+`ReadUINT8/UINT16/UINT32/UINT64`（`0x1128d48/84/ee0/f40`）上，
+当 `remaining < size` 时报告 `total/remaining/need`，可拿 `total`
+直接对 `srv.log` 的 `out=NB`。
+
+**跑完一整轮真客户端，0 次命中。**
+
+### 这说明什么（很重要）
+1. `protocol.yaml` 的 `response_fields` 是**完整的** —— 回包长度与客户端要读的
+   字段数量是匹配的，不存在「读越界 / 少字段」。之前 0x4dbd、0x3b61 那种
+   问题已经修干净了。
+2. 所以 `TK_SceneRoleCreate` 里 7 个精灵 cell 全堆在一个坐标，**不是**因为
+   回包短了，而是因为**回包的语义值是 0**：客户端读到 `count = 0` / `flag = 0`
+   就走了「空列表」分支，UI 自然不会布局。
+3. 结论修正：继续找「缺字段」是白费力气，要找的是「**哪些 0 应该非 0**」。
+
+### 下一步：从 RoleCreate 的列表填充反推
+1. 反汇编 `TK_SceneRoleCreate` 的 `init` / `onEnter` / 任何 `initSelect*`，
+   看它把哪个 manager 的数据灌进 `CCTableView`；
+2. 找到那个 manager 的 `sc_*` handler，看它从回包里读的哪个字段决定 list 长度；
+3. 那条命令就是需要回非 0 的目标（当前最可疑的仍是
+   `cs_trSpecial_info (0x3b61)` 的两个字段，但上一轮给了 1/5020 也没生效，
+   说明数据源在别处 —— 也可能是 `cs_mirage_gerlist (0x4dbd)` 之外的
+   某个 `*_gerlist`）。
