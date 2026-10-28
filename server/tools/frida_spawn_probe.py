@@ -107,6 +107,58 @@ try {
     }
   });
   send({ e: '[probe] onAssignCCBMemberVariable hooked' });
+
+  // The third argument of onAssignCCBMemberVariable is the node being bound, so
+  // when the name is m_pNodeGer that node IS the spirit container. Prepare the
+  // layer (init after the graph is loaded) and report each spirit's screen
+  // position, all from the same spawn-time probe.
+  const getChildren = new NativeFunction(base.add(0x1f29940), 'pointer', ['pointer']);
+  const arrCount = new NativeFunction(base.add(0x1f3311c), 'int', ['pointer']);
+  const arrAt = new NativeFunction(base.add(0x1f3313c), 'pointer', ['pointer', 'uint']);
+  const getSize = new NativeFunction(base.add(0x1f299c0), 'pointer', ['pointer']);
+  const toWorldAR = new NativeFunction(base.add(0x1f2ca84), 'pointer', ['pointer', 'pointer']);
+  const toUI = new NativeFunction(base.add(0x1f35a44), 'pointer', ['pointer', 'pointer']);
+  const campaignInit = new NativeFunction(base.add(0x13d1d70), 'void', ['pointer']);
+  const sharedDirector = new NativeFunction(base.add(0x1f35100), 'pointer', []);
+  const zeroPt = Memory.alloc(8); zeroPt.writeFloat(0); zeroPt.add(4).writeFloat(0);
+
+  function screenOf(node) {
+    const w = toWorldAR(node, zeroPt);
+    const t = Memory.alloc(8);
+    t.writeFloat(w.readFloat()); t.add(4).writeFloat(w.add(4).readFloat());
+    const ui = toUI(sharedDirector(), t);
+    const SCALE = 1080 / 640;
+    return [ui.readFloat() * SCALE, ui.add(4).readFloat() * SCALE];
+  }
+
+  let prepared = false;
+  const assignHook = Interceptor.attach(base.add(0x13d2178), {
+    onEnter(args) {
+      let name = '';
+      try { name = args[2].readUtf8String(); } catch (e) { return; }
+      if (name !== 'm_pNodeGer') return;
+      const box = args[3];
+      send({ e: '[ger] container = ' + box });
+      if (prepared) return;
+      prepared = true;
+      setTimeout(function () {
+        try { campaignInit(args[0]); send({ e: '[ger] layer init after graph load' }); } catch (e) {}
+        setTimeout(function () {
+          const kids = getChildren(box);
+          const n = kids.isNull() ? 0 : arrCount(kids);
+          send({ e: '[ger] children = ' + n });
+          for (let i = 0; i < n && i < 12; i++) {
+            const node = arrAt(kids, i);
+            let w = 0, h = 0;
+            try { const s = getSize(node); w = s.readFloat(); h = s.add(4).readFloat(); } catch (e) {}
+            const p = screenOf(node);
+            send({ e: '[ger] ' + i + ' size=' + w.toFixed(0) + 'x' + h.toFixed(0) +
+                     ' screen=' + p[0].toFixed(0) + ',' + p[1].toFixed(0) });
+          }
+        }, 1200);
+      }, 900);
+    }
+  });
 } catch (e) { send({ e: '[probe] assign hook failed: ' + e.message }); }
 });
 """

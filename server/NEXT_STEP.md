@@ -2988,3 +2988,24 @@ FIRST CCNode::onEnter <14TK_MessageBox3>
 2. 选中精灵的模拟：`m_pNodeGer` 容器的子节点 + `convertToUI` 坐标 → `input tap`
    （场景激活后 transform 才有效）；
 3. 若两者都通，则应能发出 `cs_role_select_ger (0x27c6)` → 加载链 → 主城。
+
+## #56：`m_pNodeGer` 捕获又没成（双重 hook 冲突）
+
+把「捕获 `m_pNodeGer` 容器 + init + 算精灵坐标」合并进 spawn probe 后，
+`[ger]` 一行都没输出。同一地址 `0x13d2178` 上现在挂了**两个**
+`Interceptor.attach`（一个来自 TARGETS 表的简单版、一个来自新加的详细版），
+frida 允许这样做，但容易在时序/回调顺序上出问题，本轮具体原因还没定位。
+
+### 建议的修法
+1. 把 `onAssignCCBMemberVariable` 的 hook **只保留一个**（详细版），
+   TARGETS 表里那条删掉；
+2. 详细版里把每次回调的 `name` 都 `send` 出来（不限次数、加序号），
+   先确认 `m_pNodeGer` 到底有没有被绑定、第几次绑定；
+3. 如果没绑定 → 说明本轮客户端没走到选精灵层的 CCB 解析
+   （回到 #54 的「提示框」线索：客户端可能卡在等待状态，CCB 根本没读到）；
+4. 如果绑定了但 `[ger] container` 没打印 → 是 `args[3]` 的取值问题。
+
+**连续两轮（#54/#56）都在「拿不到 m_pNodeGer」上卡住，而这本身可能是线索**：
+`efc_gerpick_*` 的 CCB 在 #50 是加载过的，说明绑定曾经发生过；
+本轮没发生，说明**流程状态不同**（客户端在等待/超时态）。
+下一步应该先解决「客户端为什么停在等待态」，而不是继续追坐标。
