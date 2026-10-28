@@ -7852,7 +7852,12 @@ commands:
     owner: PM_TeamShadowManager
     cmd: 0x4dbd
     request_params: []
-    response_fields: []
+    # PM_TeamShadowManager::sc_miriage_gerlist @0x1bfd810 starts with
+    #   ReadUINT16(&count); cbz count -> 0x1bfd9c8 (straight to the epilogue)
+    # so an empty list must still answer with the u16 count. An empty payload
+    # made the client read past the buffer, see a non-zero count and then look
+    # up garbage ger uids (the UID:0 "ger instance not exist" burst).
+    response_fields: ['ReadUINT16']
 
 
 

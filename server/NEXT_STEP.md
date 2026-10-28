@@ -1384,3 +1384,57 @@ ger: id=1..4, role_id=1..4, type_id=5020   （没有 id=0 的行）
 所以 UID:0 的复现条件是完整走完
 `562,1917 → 539,1917 → 540,2070 → 540,1300 → 486,971 → 538,2106`，
 并且探针必须在 `486,971` 之前 attach。
+
+## #25：UID:0 根因 = `cs_mirage_gerlist (0x4dbd)` 回空包
+
+### 定位手段（frida backtrace 探针）
+`tools/frida_trace_uid0.py` hook `TK_GerManager::getGerDataByUID @0x1ea131c`，
+uid 命中 0 时取 `Thread.backtrace(6)` 并按调用方去重。抓到的唯一调用方：
+
+```
+0x...dc978  PM_TeamShadowManager::sc_miriage_gerlist(SerBuffer*)+0x168
+0x...dcb0c  PM_TeamShadowManager::onServerMsgRecv(...)
+0x...1e0a238 cocos2d::extension::SocketClient::dispatchResponseCallbacks
+```
+复现条件（很重要，两次踩坑）：
+1. 完整走完六步点击 `562,1917 → 539,1917 → 540,2070 → 540,1300 → 486,971 → 538,2106`；
+2. 探针必须在 `486,971` **之前** attach —— 否则 `total=0`，抓空。
+
+### 反汇编依据
+`PM_TeamShadowManager::sc_miriage_gerlist @0x1bfd810`：
+```
+1bfd850: bl  SerBuffer::ReadUINT16(&count)     ; [sp+0x74]
+1bfd858: ldrh w0, [sp, #0x74]
+1bfd85c: cbz w0, 0x1bfd9c8                     ; count == 0 -> 直接走函数尾声
+1bfd9c8: (栈保护检查 + 恢复寄存器 + ret)        ; 空分支不再读任何字段
+```
+`protocol.yaml` 里这条命令的 `response_fields` 原来是 **`[]`**，于是
+`generated_handlers.cpp` 回了 **0 字节**。客户端 `ReadUINT16` 越界读，
+拿到的不是 0，就进了循环去读 uid，读出来全是垃圾 → 27 次
+`UID:%llu ger instance not exist`。
+
+### 修复
+`protocol.yaml` 的 `cs_mirage_gerlist` 改成 `response_fields: ['ReadUINT16']`
+并注明依据；重新跑 `tools/gen_stubs.py` 生成
+`Handle_PM_TeamShadowManager__cs_mirage_gerlist` → `out->WriteU16(0)`。
+
+### 验证（探针直接对比）
+```
+修复前: stats getGerDataByUID total=29 missing=27
+修复后: stats getGerDataByUID total=2  missing=0
+logcat "ger instance not exist": 121 次 -> 2 次
+```
+`loading index` 依然走满 12/13/14，`srv.log` 里 `0x4dbd -> out=2B`，
+之后只剩心跳 —— 加载链没有因此停摆。
+
+### 顺带确认的两条
+- `PM_CommonDataManager::sc_pkqBook_bit_flag @0x12185f8` 就是一条 `ret`
+  （`d65f03c0`），`response_fields: []` 是**对的**，空包不会越界。
+  它的 `0x608e` 重复 5 次是客户端自己的轮询，不是回包被拒。
+- `PM_LayerKingRaceInterface::sc_race2_knockout_fighter @0x16669c0`
+  开头读一个 `ReadUINT16`，当前 `out=2B` 已经够用。
+
+### 当前停在哪
+修完这轮客户端停在 `go to : TK_SceneServerList!`（选服场景），
+`tap 539,1917` 没再触发 `cs_version`。下一步要么换坐标，要么用
+cocos 场景树找按钮的真实 bounding box。
