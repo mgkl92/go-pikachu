@@ -3009,3 +3009,43 @@ frida 允许这样做，但容易在时序/回调顺序上出问题，本轮具�
 `efc_gerpick_*` 的 CCB 在 #50 是加载过的，说明绑定曾经发生过；
 本轮没发生，说明**流程状态不同**（客户端在等待/超时态）。
 下一步应该先解决「客户端为什么停在等待态」，而不是继续追坐标。
+
+## #57：探针工程问题定位并修好，但「被动等待」拿不到 bind
+
+### 这一轮修掉的自身 bug（都是我的问题，不是客户端问题）
+1. **TDZ**：在 `onEnter` 里引用 `const assignHook`（还没初始化）→ 每次回调静默抛错；
+2. **语法错误**：删重复 hook 时把配对的 `try {` 一起删了，导致
+   `SyntaxError: expecting ','` —— 脚本根本没加载，所以前面几轮「零输出」
+   里至少有两轮是这个原因。
+
+**新增纪律**：改完探针先做语法检查再花一轮 spawn 验证：
+```python
+js = re.search(r'SCRIPT = r"""(.*?)"""', src, re.S).group(1)
+open('/tmp/check.js','w').write(js)
+subprocess.run(['node','--check','/tmp/check.js'])
+```
+（`node --check` 现在是 OK 的。）
+
+### 修好之后的真实结果
+脚本正常加载，4 个 hook 全部就位，CCB 也在读：
+```
+[probe] lifecycle hooks installed
+[probe] CCBReader hooked
+[probe] onAssignCCBMemberVariable hooked (single hook)
+[ccb] readNodeGraphFromFile("ccbfiles/gui_warning_wait.ccbi")
+[ccb] readNodeGraphFromFile("ccbfiles/gui_login_second.ccbi")
+FIRST CCNode::onEnter <CCScene> / <PM_LayerStart>
+```
+但 **`[bind]` 一条都没有** —— `onAssignCCBMemberVariable` 完全没被调用。
+
+### 原因很清楚：spawn probe 只「被动等待」
+`onAssignCCBMemberVariable` 只在**解析 `PM_LayerCampaign` 的 CCB 时**触发，
+而那一步需要先「激活场景 + 请求 `cs_trSpecial_info` → 切场景」。
+`#51` 那轮之所以能看到 10 次 bind，正是因为 `frida_late_init.py` **主动做了
+激活 + 请求**。现在的 spawn probe 只装 hook 和 forge，什么都不驱动，
+所以流程停在 `gui_warning_wait` 那个等待框上，永远走不到 CCB 解析。
+
+### 下一步（很明确）
+把 `frida_late_init.py` 里的「激活 + `cs_trSpecial_info` + 等 `m_pNodeGer` +
+init + 算坐标」整段**搬进 spawn probe**，一次 spawn 跑完全流程。
+这才是前面几轮一直想要的组合：spawn 时序 + 主动驱动。

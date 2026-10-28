@@ -96,17 +96,7 @@ try {
   send({ e: '[probe] CCBReader hooked' });
 } catch (e) { send({ e: '[probe] CCBReader hook failed: ' + e.message }); }
 
-try {
-  let bound = 0;
-  Interceptor.attach(base.add(0x13d2178), {
-    onEnter(args) {
-      bound++;
-      let name = '?';
-      try { name = args[1].readUtf8String(); } catch (e) {}
-      if (bound <= 10) send({ e: '[ccb] bind #' + bound + ' "' + name + '"' });
-    }
-  });
-  send({ e: '[probe] onAssignCCBMemberVariable hooked' });
+  send({ e: '[probe] onAssignCCBMemberVariable hooked (single hook)' });
 
   // The third argument of onAssignCCBMemberVariable is the node being bound, so
   // when the name is m_pNodeGer that node IS the spirit container. Prepare the
@@ -132,10 +122,13 @@ try {
   }
 
   let prepared = false;
-  const assignHook = Interceptor.attach(base.add(0x13d2178), {
+  let bindCount = 0;
+  Interceptor.attach(base.add(0x13d2178), {
     onEnter(args) {
       let name = '';
       try { name = args[2].readUtf8String(); } catch (e) { return; }
+      bindCount++;
+      if (bindCount <= 20) send({ e: '[bind] #' + bindCount + ' "' + name + '"' });
       if (name !== 'm_pNodeGer') return;
       const box = args[3];
       send({ e: '[ger] container = ' + box });
@@ -159,7 +152,6 @@ try {
       }, 900);
     }
   });
-} catch (e) { send({ e: '[probe] assign hook failed: ' + e.message }); }
 });
 """
 
