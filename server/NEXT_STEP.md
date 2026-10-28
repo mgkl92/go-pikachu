@@ -2939,3 +2939,17 @@ menu item 的 selector 本身没问题**（能触发别的业务），
 否则时序上必然错过 `m_pNodeGer` 的绑定时刻 —— 这已经是第三次踩同一个坑
 （#49 的 `CCBReader`、#52 的 `startWalking`、这次），教训固定下来：
 **凡是依赖「CCB 加载 / 成员绑定」时序的探针，一律用 spawn 模式**。
+
+### 顺带发现：客户端一直在弹「等待/提示」框
+`/tmp/sp10.log` 里反复出现：
+```
+[ccb] readNodeGraphFromFile("ccbfiles/gui_warning_wait.ccbi")
+FIRST CCNode::onEnter <14TK_MessageBox3>
+```
+`TK_MessageBox3` + `gui_warning_wait.ccbi` 就是那个「请稍候 / 网络异常」提示框。
+它反复出现说明客户端**不断在等某个服务端响应，等到超时就弹提示**。
+
+这条线索值得单独查：`TK_MessageBox3` 的 `onEnter` 附近应该能读到它显示的是
+哪条文案（`TK_TextMgr::getText` 的 key），而文案对应的就是「它在等什么」。
+比继续猜按钮位置更有信息量 —— 因为这是我们第一次看到**客户端自己说出
+它在等什么**。
