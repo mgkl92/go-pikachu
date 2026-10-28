@@ -1671,3 +1671,52 @@ onLoginClicked / onLocalServerClick / onAnotherServerClick / onEnterClick ...
 `*(TK_SDKManager+0x18)`（同一个 layer `onLoginWithPath` 用的那个），
 说明该 handler 读的是 `this` 里某个尚未初始化的成员（偏移 0xd0 链路），
 必须在真正的登录层初始化完成后再调，不能凭空触发。
+
+## #27：重大纠正 —— 触摸从来没有坏过
+
+上一节（#26 及其跟进 1/2/3）关于「触摸注入失效」的全部结论**是错的**，
+是我们自己的探针造成的假象。证据：
+
+```
+# 1) 别的应用能正常点
+打开 Settings，uiautomator 拿到 "Network & internet" bounds=[198,860][651,934]
+-> input tap 424 897 -> 页面真的跳到了 Internet
+# 2) 游戏自己也能正常点，只要 frida 不装 hook
+frida attach 一个空脚本（只有 send，没有任何 Interceptor/implementation）
+-> input tap 562,1917 + 539,1917 -> srv.log 立刻多出 8 条日志
+   包括 [http] POST /v2/users/checkVersion
+```
+
+**假象的来源**：所有「触摸没到」的判定都用了 `probe_gl.py`，它 hook 了
+`org.cocos2dx.lib.Cocos2dxGLSurfaceView.onTouchEvent` 并把
+`m.call(this, ...arguments)` 当作转发。这个 hook 本身就吞掉了事件，
+于是无论怎么点都「零调用」，我们据此一路去查遮罩、注入方式、emulator
+重启 —— 全都在追一个不存在的问题。
+
+**被牵连的结论**：
+- 「QuickSDK 遮罩吃掉触摸」：遮罩窗口确实存在（`DIM_BEHIND NOT_FOCUSABLE
+  FULLSCREEN`），但它不是触摸失效的原因。`frida_forge_sdk.py` 里把它改成
+  `FLAG_NOT_TOUCHABLE` 的改动**已撤回**（hook `ViewRootImpl.setView` 也一并移除）。
+- 「三种注入方式无效」「emulator 重启无效」：都是在带 hook 的探针下测的，无效结论。
+
+**当前真实状态**：
+- 点击有效；`frida_forge_sdk.py` 的 QGManager hook 不影响触摸。
+- 客户端停在 `PM_LayerCampaign`（实验室）。点击 `540,1300` 之类既不产生
+  `cs_*` 命令、也不改变场景（`frida_dump_scene.py` 前后一致），说明点在了
+  非交互区域 —— 是**坐标不对**，不是点击不生效。
+- 坐标系仍未解开：`CCScene` 的 contentSize 是 `640x1223`，但按钮世界坐标
+  累加出来是 `640,1639` / `910,1773`，超出 scene 高度，说明内容层有自己的
+  设计尺寸，按 640x1223 或 1280x2200 直接换算都不对。
+
+**下一步（唯一的正解）**：用引擎自己的转换函数，不再手算 scale
+```
+cocos2d::CCDirector::convertToUI(CCPoint const&) @0x1f35a44
+cocos2d::CCNode::convertToWorldSpaceAR(CCPoint const&) @0x1f2ca84
+```
+先反汇编这两个确认 `CCPoint`（8 字节）的返回约定（寄存器还是 sret），
+然后在 `frida_dump_scene.py` 里对每个 `CCMenuItemImage` 输出
+「屏幕坐标 + 尺寸」，点击就变成查表而不是猜。
+
+**教训**：探针必须可证伪。以后判断「事件有没有到达」时，
+探针只许读（`onEnter` 里 `send`），不许改转发 —— 要改就必须同时跑一个
+「不装任何 hook」的对照实验，就像这次用空脚本做的那样。
