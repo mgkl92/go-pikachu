@@ -3537,3 +3537,43 @@ SwiftShader: GL 错误归零，但日志停在 `skeletonData++:spine_emo`（资�
    看资源加载是否真的完成（`spine_emo` 日志之后没有任何输出，可疑）；
 3. 若确认卡在 GL program 链接（Metal 特有），试 `-gpu guest` 或
    换一个更老的 AVD 系统镜像验证是否与渲染器版本有关。
+
+## #72：启动检查层找到了（`PM_LayerGameStartCheck` + `TK_MessageBox3`），但 patch 不掉
+
+### 关键发现：客户端建的第一个场景不是登录，而是启动检查
+spawn 探针（Metal，`-gpu guest`）抓到 onEnter 序列：
+```
+CCScene::create -> runWithScene -> CCNode::onEnter <CCScene>
+  -> PM_LayerGameStartCheck      ← 启动检查层
+  -> TK_MessageBox3              ← 模态提示框，流程停在这里
+```
+`PM_LayerGameStartCheck` 的符号很直白：
+```
+CheckOver() / CheckPermission() / CheckPrivacy()
+onButtonClick1..3 / onControlButton1..4
+```
+`CheckPrivacy` 读 `CCUserDefault` 的 **"PrivacyAgreed"**（字符串 @0x239f830），
+`CheckPermission` 调 `OCandCppHelper::isPermissionGranted()`。
+
+### 三个尝试，都没过
+1. **写偏好文件**：往
+   `/data/data/net.crimoon.pm.quickgame/shared_prefs/Cocos2dxPrefsFile.xml`
+   插入 `<boolean name="PrivacyAgreed" value="true"/>` —— 写入成功（grep 到 1 条），
+   但提示框照旧。
+2. **patch `CheckPermission @0x1576d0c`**（它返回 bool，反汇编里能看到 `uxtb w20,w0`）
+   → `mov w0,#1; ret`，已确认写进 so，仍然弹框。
+3. **patch `CheckPrivacy @0x1576df0`** 同上 → 仍然弹框。
+
+### 所以 `TK_MessageBox3` 的触发源不是这两个检查
+三条路都堵住，说明提示框是**别处**弹的（可能是权限系统的回调、
+或者 GameStartCheck 里另一条分支）。`spine_emo` 加载失败（`num:0`）也可能
+是它弹框的原因 —— Metal 下 `Failed to link program: 61` 会让演示动画的
+渲染器初始化失败。
+
+### 下一步（具体）
+1. `grep -nE "bl[ \t]+[0-9a-f]+ <_ZN14TK_MessageBox36create" /tmp/libgame_dis.txt`
+   → 找所有弹框调用点，对照它们在哪个函数里，看哪个属于启动路径；
+2. 同时给 `TK_MessageBox3::create/init` 下断点，打印调用者的返回地址
+   （frida `Thread.backtrace`），直接拿到"谁弹的框"；
+3. 若确认是 `spine_emo` 渲染失败引起，那就把该演示动画的加载点跳过
+   （Metal 下 GL 链接失败是环境限制，SwiftShader 又太慢）。

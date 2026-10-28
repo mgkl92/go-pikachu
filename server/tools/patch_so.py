@@ -109,6 +109,8 @@ def emit_return_int(value: int) -> bytes:
 CS_VERSION_VADDR = 0x1D0678C
 SCENE_LOGIN_ONENTER = 0x1E4E6F8
 GO_CHECK_RES = 0x1165AE0
+STARTCHECK_PERMISSION = 0x1576D0C
+STARTCHECK_PRIVACY = 0x1576DF0
 SDK_MANAGER_GET_INSTANCE = 0x1165820
 GOLOGIN2_VADDR = 0x1162054
 ON_LOGIN_WITH_PATH = 0x1D040F0
@@ -185,6 +187,8 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=12380)
     parser.add_argument("--push", action="store_true")
+    parser.add_argument("--no-startcheck-patch", action="store_true",
+                        help="leave the runtime-permission gate enabled")
     parser.add_argument("--no-rescheck-patch", action="store_true",
                         help="leave the hot-update resource check enabled")
     parser.add_argument("--no-auto-login-patch", action="store_true",
@@ -252,6 +256,22 @@ def main() -> int:
                 print(f"[patch] cs_version() isAlive guard @ {addr:#x} -> nop")
             else:
                 print(f"[patch] guard @ {addr:#x} bytes differ ({original.hex()}); skipped")
+
+    # PM_LayerGameStartCheck gates startup behind a runtime-permission prompt that
+    # cannot be tapped from outside (it is a cocos modal, see TK_MessageBox3).
+    # CheckPermission returns a bool (`uxtb w20, w0` right after the call), so
+    # forcing it true lets the layer continue to privacy/login.
+    if not args.no_startcheck_patch:
+        for name, addr in (("CheckPermission", STARTCHECK_PERMISSION),
+                           ("CheckPrivacy", STARTCHECK_PRIVACY)):
+            original = blob[vaddr_to_file(addr):vaddr_to_file(addr) + 8]
+            # Both are void/bool-ish gates: permission returns a bool, privacy just
+            # decides whether to show the agreement dialog. Returning immediately
+            # skips the modal, and PrivacyAgreed is already true in
+            # Cocos2dxPrefsFile.xml so the rest of the flow is consistent.
+            blob[vaddr_to_file(addr):vaddr_to_file(addr) + 8] = bytes.fromhex(
+                "20008052" "c0035fd6")   # mov w0, #1 ; ret
+            print(f"[patch] PM_LayerGameStartCheck::{name} @ {addr:#x} -> true")
 
     # The hot-update check blocks startup: it asks for NewRes/minres.json and
     # retries on a timer when the reply has no usable minresID, so the client
