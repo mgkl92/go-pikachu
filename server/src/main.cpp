@@ -80,6 +80,7 @@ pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* re
                             uint16_t game_port, const std::string& advertise_ip) {
   pkq::HttpResponse response;
   const std::string& path = request.path;
+  std::fprintf(stderr, "[dbg] route path=%s\n", path.c_str());
 
   // Resource manifest: a bare object means "nothing to download".
   if (path == "/pm/chn/NewRes/minres.json") {
@@ -114,7 +115,7 @@ pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* re
   // "quick login" that trades the channel identity for a game ticket. Both
   // endpoints answer with the same envelope, only the account parameter differs
   // (`devid` for the raw login, `uid` for loginquick).
-  if (path == "/" || path == "/loginquick") {
+  if (path == "/" || path == "/loginquick" || path == "/guest") {
     const std::string* devid = request.Query(path == "/" ? "devid" : "uid");
     std::string accid = (devid != nullptr && !devid->empty()) ? *devid : "guest";
 
@@ -149,18 +150,50 @@ pkq::HttpResponse RouteHttp(const pkq::HttpRequest& request, pkq::Repository* re
     // either way the channel SDK reports `init failed:net erro`.
     // ApiResult also reads "data" (JSONArray, JSONObject or String depending on the
     // overload), so it has to be present as well.
-    response.body = "{\"result\":true,\"error\":{},\"data\":{}}";
+    // InitManager$1.onSuccess chains InitData.getProductconfig().getLogo(), so a
+    // null productconfig throws NPE right after a successful init.
+    const char* qg_user =
+        "{\"id\":1,\"uAge\":18,\"checkRealName\":1,\"isAdult\":true,\"guestRealName\":1,"
+        "\"message\":\"\",\"ckPlayTime\":0,"
+        "\"authToken\":\"pkq_auth_token_0123456789abcdef0123456789abcdef\","
+        "\"userData\":{\"uid\":\"guest\",\"username\":\"guest\","
+        "\"upwd\":\"pkq_upwd_0123456789abcdef0123456789abcdef\","
+        "\"token\":\"pkq_user_token_0123456789abcdef0123456789abcdef\","
+        "\"isGuest\":1,\"isMbUser\":0,\"mobile\":\"\",\"siId\":\"0\","
+        "\"needActive\":0,\"activeTips\":\"\",\"bindUsers\":[]}}";
+    if (path == "/v1/user/registerVisitor" || path == "/v1/user/getUserInfo" ||
+        path.rfind("/v1/user/", 0) == 0) {
+      response.body =
+          std::string("{\"result\":true,\"error\":{},\"data\":") + qg_user + "}";;
+      return response;
+    }
+    response.body =
+        "{\"result\":true,\"error\":{},\"data\":{\"payTypes\":[],\"appAuthInfo\":{\"appLogo\":\"\",\"appPackage\":\"net.crimoon.pm.quickgame\",\"defaultAvatar\":\"\",\"theme\":\"0\"},\"productConfig\":{\"autoOpenAgreement\":\"0\",\"fcmTips\":{},\"floatLogo\":\"\",\"gift\":\"0\",\"idverifyTipTit\":\"\",\"isShowFloat\":\"0\",\"logo\":\"\",\"mainLoginType\":\"\",\"regVerifyCode\":\"0\",\"rpDialogSwitch\":\"0\",\"rpScrollSwitch\":\"0\",\"serviceInfo\":\"\",\"skinStyle\":\"\",\"switchWxAppPlug\":\"0\",\"title\":\"\",\"ucentUrl\":\"\",\"useAppAuth\":\"0\",\"useBBS\":\"0\",\"useCpLogin\":\"0\",\"useServiceCenter\":\"0\",\"useSms\":\"0\"}}}";
     return response;
   }
 
-  // Telemetry and connectivity probes are not part of the protocol, but the
-  // bundled log SDK retries a 404 several times a second forever, which floods
-  // the socket threads while the client is loading. Answer them cheaply.
-  if (path.rfind("/logstores/", 0) == 0) {
-    response.body = "{}";
+  // User-center webview page: a 404 here makes the channel SDK treat the
+  // post-login handshake as failed and abort the process. Serve a stub page.
+  if (path.rfind("/userCenter/", 0) == 0) {
+    response.status = 200;
+    response.content_type = "text/html";
+    response.body =
+        "<html><body><h3>PKQ</h3><p>local user center stub</p></body></html>";
     return response;
   }
-  if (path == "/generate_204") {
+  // QuickSDK server-ip config: GET /<productCode>[-]<channelType>.html must
+  // answer a JSON array of API server base URLs; the first entry is prepended
+  // to the API server list, so point it at our own gateway.
+  if (path.size() >= 8 && path.size() <= 64 &&
+      path.find(".html") == path.size() - 5) {
+    response.status = 200;
+    response.body = "[\"http://127.0.0.1:12380\"]";
+    return response;
+  }
+  if (path == "/generate_204" || path == "/gen_204") {
+    // Google's connectivity probe is /gen_204; until it answers 204 the
+    // ConnectivityManager marks the network unvalidated and the channel SDK's
+    // QGSdkUtils.isNetworkAvailable() returns false -> "init failed:net erro".
     response.status = 204;
     return response;
   }

@@ -4082,3 +4082,41 @@ EPERM 与「netd 的网络状态是否新鲜」有关，最可能是 Android 的
    `svc data disable && svc data enable` 让 resolver 重连（比 reboot 快）；
 3. 一旦 DNS 稳定，`init successed` 就能稳定复现，接着就是用
    `tools/drive_client.py` 走完登录链（M3）。
+
+## 2026-10-29 下午/晚：无 frida 完整登录链 + 角色创建 + 选精灵全部打通
+
+### Java SDK 全链修复（FATAL=0 稳定）
+- `/v1/api/init` 的 data 需 Gson **驼峰**字段：`productConfig`（21 字段全给）、`appAuthInfo`（appPackage 等）、`payTypes:[]`
+  （`productconfig` 全小写解析成 null → `InitManager$1.onSuccess` NPE 三连）
+- `QGManager$2` 的 "net erro" 分支来自 `QGSdkUtils.isNetworkAvailable()` → **`/gen_204` 也要 204**
+- netd DNS 反复 EPERM 的治法：`setprop ctl.restart netd` 后补
+  `ip route add default via 10.0.2.2 dev eth0 onlink table 98/99`（**onlink 必须**）
+
+### gateway 新路由
+- `/<productCode>[-]<channelType>.html` → `["http://127.0.0.1:12380"]`（QuickSDK serverip config，
+  ApiRequest 把数组头插 API servers；realNameConfig 解析失败被吞无碍）
+- `/v1/user/registerVisitor` → 完整 QGUserInfo（`userData.username/upwd ≥32 字符` 否则弹实名 UI；
+  authToken 也 ≥32）→ LoginManager$2.onSuccess → QGCallBack.onSuccess
+- `/userCenter/play/...` → stub HTML（404 会让 SDK abort）
+- `GET /guest&devid=...` 路由条件要含 `path == "/guest"`（此前 404 导致拿不到 server_list）
+
+### native patch（build_jni_login，替换 Java_ComSdkManager_login @0x111a7b0）
+- 原 body 构造 CCArray/CCString 时第三条 CCString 从未初始化的 helper 上下文取值 → `__cxa_throw` → terminate → abort
+- 新 stub 在 JNI 主线程：`JavaCppHelper::jstringTostring`（**成员函数**，this=getInstance()）×2 →
+  running scene `getChildByTag(101)` → 非空则 `onLoginWithPath(layer,user,token)`
+- 编码备忘：`LDR X1,[SP,#0x50]` = 0xF9402BE1（imm12=0x50/8=10，0xF9400000|10<<10|31<<5|1）；
+  imm 位域为 bits[21:10] **直接值**（无 scale）；`add sp,sp,#0x80` = 0x910203FF
+- `cs_version` 内 `TK_Message::showMessage`（0x1d067fc）已 nop —— socket 线程 JNI FindClass 失败会 abort
+
+### 主线程调度技巧（frida 侧，绕开 JNI classloader 限制）
+- `CCCallFunc::create(target, selector, 0)`：**SEL 按值传**（x1=函数地址，无需 alloc 间接）
+- `CCNode::runAction(node, action)` 登记，**render 循环 tick 时才在主线程执行** —— cs_version 用它调度成功
+- `TK_LayerFirstLogin` 在 running scene 的 tag=101 child（原 fallback 逻辑）
+
+### 当前状态
+- 无 frida：init → autoLogin → guest(loginquick) → ServerList → **需一次 tap**（「创建角色」→「确定」选精灵）
+- 已验证：`cs_version/cs_account_login(148B)/cs_rolename_check/account_create/role_select_ger(5100 杰尼卡)`
+  → 加载链命令群（0x4d59/4d5b/4d5d/5ea3/266a/4dbd）全通
+- 卡点：选精灵后的场景过渡动画停住，主城未出现；需查 TK_SceneRoleSelect → 主城的
+  replaceScene 链（可能又是 m_pNextScene 未激活 / 或需要继续 tap 剧情）
+- 红包弹窗（游戏自身 cocos UI）每场景弹一次，挡视线但不阻塞协议

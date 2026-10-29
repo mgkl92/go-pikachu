@@ -108,6 +108,11 @@ def emit_return_int(value: int) -> bytes:
 # jump straight there with a literal account name instead.
 CS_VERSION_VADDR = 0x1D0678C
 SCENE_LOGIN_ONENTER = 0x1E4E6F8
+JNI_LOGIN_VADDR = 0x111A7B0        # Java_com_crimoon_common_CommonSdkManager_login
+JSTRING_TOSTRING = 0x111CDF0       # JavaCppHelper::jstringTostring (member)
+JAVACPPHELPER_GET = 0x111CA34      # JavaCppHelper::getInstance
+CCDIRECTOR_SHARED = 0x1F35100
+CCNODE_GET_CHILD_BY_TAG = 0x1F2B6CC
 GO_CHECK_RES = 0x1165AE0
 STARTCHECK_PERMISSION = 0x1576D0C
 STARTCHECK_PRIVACY = 0x1576DF0
@@ -173,11 +178,157 @@ def build_onenter_login(insn_addr: int, literal_addr: int, get_instance: int,
         0x910003FD,                       # mov x29,sp
         bl(insn_addr + 8, get_instance),
         0xF9400C00,                       # ldr x0,[x0,#0x18]
-        adrp(insn_addr + 16, literal_addr, 1),
+        0xB40000A0,                       # cbz x0, epilogue(+36): layer not created
+                                          # yet -> the channel SDK has not finished;
+                                          # bail out so the stock onEnter keeps
+                                          # running and the SDK flow creates it.
+        adrp(insn_addr + 20, literal_addr, 1),
         add_i(1, 1, literal_addr & 0xFFF),
         0xAA0103E2,                       # mov x2,x1
-        bl(insn_addr + 28, target),
-        0xA8C27BFD,                       # ldp x29,x30,[sp],#0x20
+        bl(insn_addr + 32, target),
+        0xA8C27BFD,                       # epilogue: ldp x29,x30,[sp],#0x20
+        0xD65F03C0,                       # ret
+    ]
+    return b"".join(struct.pack("<I", w) for w in words)
+
+
+def build_auto_login(insn_addr: int, literal_addr: int, target: int) -> bytes:
+    """stp/mov frame, load the literal into x1, x2 = x1, call onLoginWithPath, ret."""
+    def adrp(insn, tgt, rd):
+        delta = ((tgt & ~0xFFF) - (insn & ~0xFFF)) >> 12
+        imm = delta & 0x1FFFFF
+        return 0x90000000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7FFFF) << 5) | rd
+
+    def add_i(rd, rn, imm):
+        return 0x91000000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd
+
+    words = [
+        0xA9BF7BFD,
+        0x910003FD,
+        adrp(insn_addr + 8, literal_addr, 1),
+        add_i(1, 1, literal_addr & 0xFFF),
+        0xAA0103E2,
+        0x94000000 | (((target - (insn_addr + 20)) >> 2) & 0x3FFFFFF),
+        0xA8C17BFD,
+        0xD65F03C0,
+    ]
+    return b"".join(struct.pack("<I", w) for w in words)
+
+
+def build_jni_login(insn_addr: int, tostring: int, java_cpp_helper: int,
+                    shared_director: int, get_child_by_tag: int,
+                    target: int) -> bytes:
+    """Java_CommonSdkManager_login stub. Runs on the JNI (main) thread:
+      user = tostring(env, jstr_user)
+      token = tostring(env, jstr_token)
+      scene = director->running scene
+      layer = scene->getChildByTag(101)
+      if layer: onLoginWithPath(layer, user, token)
+    """
+    def bl(ins, tgt):
+        return 0x94000000 | (((tgt - ins) >> 2) & 0x3FFFFFF)
+
+    o = insn_addr
+    words = []
+    p = o
+    def E(w):
+        nonlocal p
+        words.append(w)
+        p += 4
+
+    E(0xD10203FF)      # sub sp, sp, #0x80
+    E(0xA90053F3)      # stp x19, x20, [sp]
+    E(0xA9015BF5)      # stp x21, x22, [sp, #0x10]
+    E(0xA90263F7)      # stp x23, x24, [sp, #0x20]
+    E(0xF9001FFE)      # str x30, [sp, #0x38]
+    E(0xAA0003F4)      # mov x20, x0        env
+    E(0xAA0103F3)      # mov x19, x1        thiz (reuse as scratch later)
+    E(0xAA0203F5)      # mov x21, x2        user jstring
+    E(0xAA0303F6)      # mov x22, x3        token jstring
+
+    # user = helper->tostring(env, user)   (member fn: this, env, jstring)
+    E(bl(p, java_cpp_helper))
+    E(0xAA1403E1)      # mov x1, x20   env
+    E(0xAA1503E2)      # mov x2, x21   user jstring
+    E(bl(p, tostring))
+    E(0xF9002BE0)      # str x0, [sp, #0x50]   user cstr
+
+    # token = helper->tostring(env, token)
+    E(bl(p, java_cpp_helper))
+    E(0xAA1403E1)      # mov x1, x20   env
+    E(0xAA1603E2)      # mov x2, x22   token jstring
+    E(bl(p, tostring))
+    E(0xF9002FE0)      # str x0, [sp, #0x58]   token cstr
+
+    # scene = sharedDirector()
+    E(bl(p, shared_director))
+    E(0xAA0003F3)      # mov x19, x0           director
+    E(0xF9405A60)      # ldr x0, [x19, #0xb0]  running scene
+
+    # layer = getChildByTag(scene, 101): X0 = node, W1 = tag
+    E(0xD2800CA1)      # movz x1, #0x65 (101)
+    E(bl(p, get_child_by_tag))
+
+    # if (layer == 0) skip
+    E(0xB4000080)      # cbz x0, epilogue(+0x10)
+    # X1 = user, X2 = token
+    E(0xF9402BE1)      # ldr x1, [sp, #0x50]
+    E(0xF9402FE2)      # ldr x2, [sp, #0x58]
+    E(bl(p, target))
+
+    # epilogue
+    E(0xF9401FFE)      # ldr x30, [sp, #0x38]
+    E(0xA94053F3)      # ldp x19, x20, [sp]
+    E(0xA9415BF5)      # ldp x21, x22, [sp, #0x10]
+    E(0xA94263F7)      # ldp x23, x24, [sp, #0x20]
+    E(0x910203FF)      # add sp, sp, #0x80
+    E(0xD65F03C0)      # ret
+    return b"".join(struct.pack("<I", w) for w in words)
+
+
+def build_init_checkover(insn_addr: int, check_over: int) -> bytes:
+    """stp frame; bl CheckOver(this); mov w0,#1; ldp; ret."""
+    def bl(ins, tgt):
+        return 0x94000000 | (((tgt - ins) >> 2) & 0x3FFFFFF)
+    words = [
+        0xA9BF7BFD,                       # stp x29,x30,[sp,#-0x10]!
+        0x910003FD,                       # mov x29,sp
+        bl(insn_addr + 8, check_over),
+        0x52800020,                       # mov w0,#1
+        0xA8C17BFD,                       # ldp x29,x30,[sp],#0x10
+        0xD65F03C0,                       # ret
+    ]
+    return b"".join(struct.pack("<I", w) for w in words)
+
+
+def build_onenter_login(insn_addr: int, literal_addr: int, get_instance: int,
+                        target: int) -> bytes:
+    """Login-scene onEnter stub: layer = manager->[0x18]; onLoginWithPath(layer, lit, lit)."""
+    def adrp(ins, tgt, rd):
+        d = ((tgt & ~0xFFF) - (ins & ~0xFFF)) >> 12
+        im = d & 0x1FFFFF
+        return 0x90000000 | ((im & 3) << 29) | (((im >> 2) & 0x7FFFF) << 5) | rd
+
+    def add_i(rd, rn, imm):
+        return 0x91000000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd
+
+    def bl(ins, tgt):
+        return 0x94000000 | (((tgt - ins) >> 2) & 0x3FFFFFF)
+
+    words = [
+        0xA9BE7BFD,                       # stp x29,x30,[sp,#-0x20]!
+        0x910003FD,                       # mov x29,sp
+        bl(insn_addr + 8, get_instance),
+        0xF9400C00,                       # ldr x0,[x0,#0x18]
+        0xB40000A0,                       # cbz x0, epilogue(+36): layer not created
+                                          # yet -> the channel SDK has not finished;
+                                          # bail out so the stock onEnter keeps
+                                          # running and the SDK flow creates it.
+        adrp(insn_addr + 20, literal_addr, 1),
+        add_i(1, 1, literal_addr & 0xFFF),
+        0xAA0103E2,                       # mov x2,x1
+        bl(insn_addr + 32, target),
+        0xA8C27BFD,                       # epilogue: ldp x29,x30,[sp],#0x20
         0xD65F03C0,                       # ret
     ]
     return b"".join(struct.pack("<I", w) for w in words)
@@ -393,14 +544,42 @@ def main() -> int:
              vaddr_to_file(SCENE_LOGIN_ONENTER) + len(code)] = code
         print("[patch] SceneLoginBackground::onEnter -> auto onLoginWithPath")
 
-    # cs_version() runs once the socket is up and `this` is the login layer, so it
-    # is the earliest safe point to hand the flow to onLoginWithPath without the
-    # channel SDK. The whole entry is replaced: the version request is redundant
-    # because onLoginWithPath starts the account login itself.
-    if not args.no_auto_login_patch:
-        code = build_auto_login(CS_VERSION_VADDR, ACCOUNT_LITERAL_VADDR, ON_LOGIN_WITH_PATH)
-        blob[vaddr_to_file(CS_VERSION_VADDR):vaddr_to_file(CS_VERSION_VADDR) + len(code)] = code
-        print(f"[patch] cs_version -> onLoginWithPath auto login")
+    # cs_version() shows a TK_Message dialog ("fetching server list") on the
+    # socket thread; the message box reaches Java through
+    # org.cocos2dx.lib.Cocos2dxHelper.showDialog, but the multi-thread JNI
+    # classloader is never initialized on that thread, the FindClass fails and
+    # ART aborts the whole process. Nop the showMessage call out; the frame
+    # itself is what matters.
+    # enterVersionLayer() gates layer creation on an SDK virtual call
+    # (mgr->vtable[0xf8]() returning nonzero). With the channel SDK neutered that
+    # predicate is always false, so TK_LayerFirstLogin is never created and the
+    # login flow stalls. Force the create+addChild branch unconditionally.
+    SCENE_LOGIN_ENTERVERSION_CB = 0x1E4CD3C
+    # b (unconditional) from 0x1e4cd3c to 0x1e4cda4: off = 0x68
+    blob[vaddr_to_file(SCENE_LOGIN_ENTERVERSION_CB):
+         vaddr_to_file(SCENE_LOGIN_ENTERVERSION_CB) + 4] = bytes.fromhex("1a000014")
+    print(f"[patch] enterVersionLayer cbnz @ {SCENE_LOGIN_ENTERVERSION_CB:#x} -> b 0x1e4cda4")
+
+    CS_VERSION_SHOWMESSAGE = 0x1D067FC
+    if not args.no_cs_version_patch:
+        blob[vaddr_to_file(CS_VERSION_SHOWMESSAGE):
+             vaddr_to_file(CS_VERSION_SHOWMESSAGE) + 4] = bytes.fromhex("1f2003d5")
+        print(f"[patch] cs_version showMessage @ {CS_VERSION_SHOWMESSAGE:#x} -> nop")
+
+    # The autoLogin handshake ends in Java calling this JNI login with
+    # (url, empty-token); the original body builds a CCArray and schedules
+    # TK_SDKManager::login via addActionThreadSafe, but the third CCString is
+    # built from an uninitialized helper context and throws -> terminate -> abort.
+    # Replace the whole thing with the delegate==null fallback inlined:
+    # running scene child tag 101 == TK_LayerFirstLogin, straight to
+    # onLoginWithPath(layer, user, token).
+    if not args.no_login_patch:
+        code = build_jni_login(JNI_LOGIN_VADDR, JSTRING_TOSTRING, JAVACPPHELPER_GET,
+                               CCDIRECTOR_SHARED, CCNODE_GET_CHILD_BY_TAG,
+                               ON_LOGIN_WITH_PATH)
+        blob[vaddr_to_file(JNI_LOGIN_VADDR):
+             vaddr_to_file(JNI_LOGIN_VADDR) + len(code)] = code
+        print(f"[patch] Java_ComSdkManager_login @ {JNI_LOGIN_VADDR:#x} -> inline fallback")
 
     # Bypass the channel SDK login entirely (see GOLOGIN2_VADDR comment).
     if not args.no_login_patch:
