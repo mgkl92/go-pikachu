@@ -4213,3 +4213,32 @@ The proto (10028) doesn't exist, unregist fail.
    的 `__dynamic_cast`（`0x1d08bf4`，对象 `this+0x1c8`）是否通过。
 3. 若 `this+0x1c8` 的对象 RTTI 不匹配（`b.ne 0x1d08d80`）会走异常分支 ——
    这与此前 `TK_TextMgr` / `TK_ServerList` 的 RTTI 问题同源，可能同需 nop 或修数据。
+
+### 2026-10-30 续三：真正根因 —— onEnter patch 整段替换吞掉了 UI 初始化
+
+hook 结果（fix11，进程存活、HTTP 链正常）：
+```
+sendMainVersionCheck → updateType:0 → onVersionHttpMsgRecv → epilogue ret（正常，不是卡点）
+BRANCH_onLoginSuccess 被调用 ✓
+场景里：0 个 CCControlButton，TK_LayerFirstLogin 不在树中(tag101=0x0)，mgr+0x18=0x0
+onClickServerList(NULL) → access violation @0x1c8
+```
+
+**结论**：`build_onenter_login` 覆盖 `TK_SceneLoginBackground::onEnter` 的前 11 条
+指令后直接 `ret`，原 onEnter 里创建 CCB 按钮、注册 delegate、触发
+`enterVersionLayer`（它才 addChild tag=101 的 layer）的代码**全部没执行**。
+所以：
+- HTTP 登录链能跑（patch 自己调 onLoginWithPath）
+- 但**没有「进入游戏」按钮、没有 tag101 layer、mgr+0x18=0**
+- 后续 `onClickServerList / cs_version / 选服` 无人触发
+
+`updateType:0` 与 `TK_ServerList` 的 RTTI 检查（vtable+0x60/0x78）均已验证通过，
+`0x1d09978` 是正常 epilogue —— 那条不是卡点。
+
+**两条修法**：
+- **A（推荐）** 把 onEnter patch 改成 trampoline：第 1 条指令改为 `b stub`，
+  stub 里补执行原 `sub sp,sp,#0x20`、用静态标志保证 onLoginWithPath 只调一次，
+  再 `b 0x1e4e6fc` 跳回原第 2 条 —— 这样原 UI 初始化保留，登录仍自动触发。
+  需要一个**可执行的代码洞**（onEnter 函数尾部的对齐 padding）。
+- **B** 回落 `--no-onenter-patch`（UI 完整、按钮可见、可点），转去修
+  `SDKManager$5.onSuccess → login()` 那条 Java 链（此前 `access$000` 后没到 login）。
