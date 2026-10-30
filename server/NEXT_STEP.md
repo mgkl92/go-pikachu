@@ -4242,3 +4242,43 @@ onClickServerList(NULL) → access violation @0x1c8
   需要一个**可执行的代码洞**（onEnter 函数尾部的对齐 padding）。
 - **B** 回落 `--no-onenter-patch`（UI 完整、按钮可见、可点），转去修
   `SDKManager$5.onSuccess → login()` 那条 Java 链（此前 `access$000` 后没到 login）。
+
+### 2026-10-30 续四：fake_dns 域名分流（修掉 443 ECONNREFUSED）+ goLogin 链查清
+
+**fake_dns 改为分流**（`tools/fake_dns.py`）：
+- 含 `.quicksdk.net / .quicksdp.net / .crimoon.net / quick.crimoon.net / .quickgame`
+  → 127.0.0.1（配合下面的 DNAT 落到 gateway）
+- 其余域名 → **原样转发 223.5.5.5**（真解析）
+- 设备侧 tcp/80 DNAT 增加 `-d 127.0.0.1/32`，与 fake_dns 的输出**对称**，不再误伤
+  走真实 IP 的 80 流量
+
+修掉的实际错误：`java.net.ConnectException: Failed to connect to
+and-api.ghzs.com/127.0.0.1:443 (ECONNREFUSED)` —— 此前 fake_dns 把所有域名都指到
+127.0.0.1，游戏侧的风控/配置服务全部连不上。
+
+验证（重启 netd 清缓存后一次通过）：
+```
+init successed; EAI_NODATA=0; ghzs@127.0.0.1 错误=0;
+received server list → setServerIP/Port → go to TK_SceneServerList
+```
+
+**native 登录链已完整查清**（供后续选点）：
+```
+TK_LayerFirstLogin::onSdkLogin @0x1d03120
+  → TK_SDKManager::goLogin @0x1161e94   (mgr->vptr[+0x40])
+      → JNI CallStaticObjectMethod(CommonSdkManager.getInsance)   ; 名字 0x236fb28
+      → JNI CallVoidMethod(instance, "gologin") ()V               ; 名字 0x236fb38
+  → CommonSdkManager.gologin() = Handler.sendEmptyMessage(1)
+  → handler msg=1 → toSDKPay(); toSDKLogin()
+  → User.login(activity) → UserAdapter → loginSuccessed(...)
+  → Connect.login(...) → SDKManager$5.onSuccess(UserInfo) → SDKManager.login(url, uid)
+  → (JNI) CommonSdkManager.login → build_jni_login patch → onLoginWithPath → HTTP /guest
+```
+`goLogin2`(@0x1162054) 是 vtable[+0x48] 的**另一个**槽，与 `goLogin` 不同，别混。
+
+**本轮还发现的两条 Java NPE**（System.err，均在 UI 初始化，不一定阻断）：
+- `LoginActivity.checkUpdate(LoginActivity.java:90)` NPE
+- `AccountLoginFragment.initBaseFram` NPE（`java.lang.Object java.ut...`）
+
+**未解**：新 server 仍无新 TCP session —— 客户端到 ServerList 后没有 connect 触发者
+（根因见上一节：onEnter patch 吞掉 UI/回调注册）。下一步按 A/B 二选一实施。

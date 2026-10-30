@@ -16,6 +16,45 @@ import struct
 import sys
 
 
+UPSTREAM = ("223.5.5.5", 53)  # ali dns, reachable from the host
+# Hosts that must land on the local gateway (port 80 is DNATed to it). Everything
+# else is forwarded verbatim so services the game talks to over https keep working
+# instead of hitting 127.0.0.1:443 and getting ECONNREFUSED.
+HIJACK_MARKERS = (b".quicksdk.net", b".quicksdp.net", b"quick.crimoon.net",
+                  b".crimoon.net", b".quickgame")
+
+
+def domain_of(question: bytes) -> bytes:
+    """question section -> lowercase fqdn (no trailing dot)."""
+    labels = []
+    i = 0
+    while i < len(question):
+        n = question[i]
+        if n == 0 or n > 63:
+            break
+        labels.append(question[i + 1:i + 1 + n])
+        i += 1 + n
+    return b".".join(labels).lower()
+
+
+def should_hijack(name: bytes) -> bool:
+    return any(marker in name for marker in HIJACK_MARKERS)
+
+
+def forward(data: bytes):
+    """Send the original query upstream and return the raw response."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(3.0)
+    try:
+        sock.sendto(data, UPSTREAM)
+        reply, _ = sock.recvfrom(512)
+        return reply
+    except Exception:
+        return None
+    finally:
+        sock.close()
+
+
 def parse_question(data: bytes):
     """Return (question_bytes, qtype) for the first question, or (None, 0)."""
     i = 12
@@ -34,6 +73,11 @@ def parse_question(data: bytes):
 def answer(data: bytes) -> bytes:
     question, qtype = parse_question(data)
     if question is None:
+        return b""
+    if not should_hijack(domain_of(question)):
+        reply = forward(data)
+        if reply:
+            return reply
         return b""
     tid = data[0:2]
     # QR=1, RD=1, RA=1, no error
@@ -58,7 +102,7 @@ def main() -> int:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("0.0.0.0", port))
-    print(f"[dns] answering every A query with 127.0.0.1 on udp/{port}")
+    print(f"[dns] hijack quicksdk/crimoon -> 127.0.0.1, forward the rest to {UPSTREAM[0]}, udp/{port}", flush=True)
     while True:
         data, addr = sock.recvfrom(512)
         reply = answer(data)

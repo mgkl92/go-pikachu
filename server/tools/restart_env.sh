@@ -13,8 +13,12 @@ adb shell settings put system screen_off_timeout 1800000
 for p in 80 11010 12380 12381; do adb reverse tcp:$p tcp:$p >/dev/null 2>&1; done
 # QuickSDK domains must resolve locally, and the system partition is read-only,
 # so redirect port 80 with iptables instead of editing /system/etc/hosts.
+# Only redirect traffic aimed at 127.0.0.1 (the address fake_dns hands out for the
+# QuickSDK/crimoon hosts); other hosts keep their real IPs and must not be pulled
+# onto the gateway.
 adb shell "iptables -t nat -D OUTPUT -p tcp --dport 80 -j DNAT --to-destination 127.0.0.1:12380" 2>/dev/null
-adb shell "iptables -t nat -A OUTPUT -p tcp --dport 80 -j DNAT --to-destination 127.0.0.1:12380"
+adb shell "iptables -t nat -D OUTPUT -p tcp -d 127.0.0.1/32 --dport 80 -j DNAT --to-destination 127.0.0.1:12380" 2>/dev/null
+adb shell "iptables -t nat -A OUTPUT -p tcp -d 127.0.0.1/32 --dport 80 -j DNAT --to-destination 127.0.0.1:12380"
 
 # Name resolution is the fragile part: netd caches negative answers for minutes,
 # sdkapi00.sdk.quicksdk.net resolves through a CNAME the emulator resolver
