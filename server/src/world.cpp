@@ -441,11 +441,12 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU16(1);  // 1 = ok
   out->WriteU8(1);   // flag1: role exists -> skip the create-role scene
   // flag2 is read right after flag1 (TK_LayerFirstLogin::sc_account_login at
-  // 0x1d07a4c): when it is 1 the client calls TK_SceneLoading::create(false)
-  // and goes straight to the main city, otherwise it replays the
-  // "pick your starter" campaign scene. Gate it on having a spirit so a fresh
-  // role still walks through the starter selection.
-  out->WriteU8(role->gers.empty() ? 0 : 1);  // flag2: has a spirit
+  // 0x1d07a4c). flag2==1 makes the client call TK_SceneLoading::create(false)
+  // and jump straight to the main city; that path currently leaves the scene on
+  // the login background, so always take flag2==0 instead: it shows a message,
+  // registers 0x2776 and fires cs_role_info, which is the sequence that walks
+  // the loading chain (role_info -> ger_info -> ger_pos_list -> campaign).
+  out->WriteU8(0);   // flag2: replay the campaign/starter flow
   out->WriteU8(0);   // flag3
   out->WriteString(account->token);
   WriteRoleSummary(*roles_[role->id], out);

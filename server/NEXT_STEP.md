@@ -4161,3 +4161,20 @@ init successed → onEnter → onLoginWithPath → GET /guest 200
 不崩溃。下一步查 `TK_SceneLoading::create` 之后的 `replaceScene` 路径，或改让服务器
 回 flag2=0 走 `0x1d07a58`（弹消息 + `cs_role_info` + `cs_ger_info` + 选精灵）那条
 已验证能跑完的路径。
+
+### 2026-10-30 续：flag2=0 + 环境一键恢复
+
+- `OnLogin` 的 flag2 改为恒 0：`flag2==1`（TK_SceneLoading 直通）会让场景停在登录背景，
+  而 `flag2==0` 走 `showMessage + registerResponseObject(0x2776) + cs_role_info`，
+  这条链之前已验证能跑到 `role_select_ger`。
+- `restart_env.sh` 增加 `FORCE_NETD_RESTART=1`（清 netd 的 NODATA 负缓存），
+  并把 netd 专用的 `ip rule`（fwmark 0x10064/0x64 → table 1015）移到 `ensure_dns`
+  里，重启 netd 后立刻补，否则本地 DNS 查询会落到 unreachable 规则。
+- 默认 `LOCAL_SO` 指向 `build/libgame_fix11.so`（当前最佳组合）。
+
+**注意**：netd 重启后的 DNS 恢复在本机 emulator 上不稳定，`FORCE_NETD_RESTART=1`
+跑完若仍报 `dns: STILL BROKEN`，直接 `adb reboot` 再跑一次 `tools/restart_env.sh`
+（reboot 是唯一 100% 有效的清缓存方式）。
+
+**下一步**：reboot → `tools/restart_env.sh` → 启动客户端（不要中途重启 server），
+观察 `flag2=0` 链路是否走到 `cs_role_info(0x2775) → cs_ger_info → 选精灵 → PM_LayerCampaign`。

@@ -39,16 +39,25 @@ adb shell input keyevent KEYCODE_WAKEUP
 # routing tables that plain shell traffic uses. Both are cheap to repair, so do
 # it up front and verify with a real lookup instead of debugging it later.
 ensure_dns() {
-  if adb shell "ping -c1 -W2 baidu.com >/dev/null 2>&1"; then
+  # netd negative-caches NODATA answers for minutes, so a "ping works" check is
+  # not enough: the app can still fail with EAI_NODATA after the resolver has
+  # been fixed. FORCE_NETD_RESTART=1 clears that cache (and the rules are
+  # re-added below).
+  if [ "${FORCE_NETD_RESTART:-0}" != "1" ] && adb shell "ping -c1 -W2 baidu.com >/dev/null 2>&1"; then
     return 0
   fi
-  echo "dns: broken, restarting netd"
+  echo "dns: restarting netd (cache/rules)"
   adb shell "setprop ctl.restart netd" >/dev/null 2>&1
   sleep 8
   # "onlink" is required: the legacy tables have no connected route for the
   # emulator gateway, so a bare "via" is rejected with ENETUNREACH.
   adb shell "ip route add default via 10.0.2.2 dev eth0 onlink table 98" 2>/dev/null
   adb shell "ip route add default via 10.0.2.2 dev eth0 onlink table 99" 2>/dev/null
+  # netd marks its resolver traffic with the netId; the stock rules only match
+  # "iif lo", so local queries need unconditioned entries or they hit the
+  # unreachable rule at the end of the list.
+  adb shell "ip rule list | grep -q 'fwmark 0x10064/0x1ffff lookup 1015' || ip rule add fwmark 0x10064/0x1ffff table 1015 priority 16001" 2>/dev/null
+  adb shell "ip rule list | grep -q 'fwmark 0x64/0x1ffff lookup 1015' || ip rule add fwmark 0x64/0x1ffff table 1015 priority 23001" 2>/dev/null
   sleep 3
 }
 ensure_dns || true
@@ -60,7 +69,7 @@ fi
 
 # A reboot restores the stock libgame.so, so the patched one has to be pushed
 # again or the client falls back to the channel-SDK login and dies.
-LOCAL_SO=${LOCAL_SO:-build/libgame_fix6g.so}
+LOCAL_SO=${LOCAL_SO:-build/libgame_fix11.so}
 if [ -f "$LOCAL_SO" ]; then
   local_md5=$(md5 -q "$LOCAL_SO" 2>/dev/null || md5sum "$LOCAL_SO" | cut -d' ' -f1)
   device_md5=$(adb shell "md5sum /data/app/*/net.crimoon.pm.quickgame*/lib/arm64/libgame.so 2>/dev/null" | cut -d' ' -f1 | tr -d '\r')
