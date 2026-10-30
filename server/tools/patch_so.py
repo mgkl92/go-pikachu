@@ -108,6 +108,9 @@ def emit_return_int(value: int) -> bytes:
 # jump straight there with a literal account name instead.
 CS_VERSION_VADDR = 0x1D0678C
 SCENE_LOGIN_ONENTER = 0x1E4E6F8
+# 4 KiB-alignment fill inside .text between PM_KarosAirCraftTempleteD0Ev and
+# PM_AlubsBoatTempleteD0Ev; 4084 zero bytes we own, safe to turn into a stub.
+ONENTER_CAVE = 0x11B8178
 JNI_LOGIN_VADDR = 0x111A7B0        # Java_com_crimoon_common_CommonSdkManager_login
 JSTRING_TOSTRING = 0x111CDF0       # JavaCppHelper::jstringTostring (member)
 JAVACPPHELPER_GET = 0x111CA34      # JavaCppHelper::getInstance
@@ -157,6 +160,56 @@ def build_init_checkover(insn_addr: int, check_over: int) -> bytes:
         0xD65F03C0,                       # ret
     ]
     return b"".join(struct.pack("<I", w) for w in words)
+
+
+def build_onenter_trampoline(cave: int, insn0: int, literal_addr: int,
+                             get_instance: int, target: int):
+    """onEnter hook that keeps the original body.
+
+    TK_SceneLoginBackground::onEnter starts with `sub sp,sp,#0x20` /
+    `str x30,[sp,#0x10]` / `stp x19,x20,[sp]` / `mov x20,x0`, then calls the
+    base onEnter and registers two NotificationCenter observers -- all of it was
+    lost to the whole-function replacement (no buttons, no layer, no callbacks).
+
+    Only the first instruction becomes `b cave`; the cave reproduces that
+    `sub`, fires onLoginWithPath when the login layer exists, restores the
+    caller-saved registers and jumps back to instruction 2, so the original
+    prologue and body run untouched. The frame arithmetic is sub 0x50 / add 0x30
+    to end up exactly 0x20 below the entry sp, matching the instruction it
+    replaced.
+    """
+    def adrp(pc, tgt, rd):
+        d = ((tgt & ~0xFFF) - (pc & ~0xFFF)) >> 12
+        im = d & 0x1FFFFF
+        return 0x90000000 | ((im & 3) << 29) | (((im >> 2) & 0x7FFFF) << 5) | rd
+
+    def add_i(pc, rd, rn, imm):
+        return 0x91000000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd
+
+    def bl(pc, tgt):
+        return 0x94000000 | (((tgt - pc) >> 2) & 0x3FFFFFF)
+
+    def b(pc, tgt):
+        return 0x14000000 | (((tgt - pc) >> 2) & 0x3FFFFFF)
+
+    words = []
+    def E(w):
+        words.append(w)
+    E(0xD10143FF)              # sub  sp, sp, #0x50
+    E(0xA90007E0)              # stp  x0, x1, [sp]
+    E(0xA9017BE2)              # stp  x2, x30, [sp, #0x10]
+    E(bl(cave + 0x0C, get_instance))
+    E(0xF9400C00)              # ldr  x0, [x0, #0x18]
+    E(0xB40000A0)              # cbz  x0, cave+0x28 (skip the call)
+    E(adrp(cave + 0x18, literal_addr, 1))
+    E(add_i(cave + 0x1C, 1, 1, literal_addr & 0xFFF))
+    E(0xAA0103E2)              # mov  x2, x1
+    E(bl(cave + 0x24, target))
+    E(0xA9417BE2)              # ldp  x2, x30, [sp, #0x10]
+    E(0xA94007E0)              # ldp  x0, x1, [sp]
+    E(0x9100C3FF)              # add  sp, sp, #0x30   (net -0x20)
+    E(b(cave + 0x34, insn0 + 4))
+    return struct.pack("<" + "I" * len(words), *words), b(insn0, cave)
 
 
 def build_onenter_login(insn_addr: int, literal_addr: int, get_instance: int,
@@ -540,11 +593,15 @@ def main() -> int:
     # login background scene fires much earlier, so hand the flow to
     # onLoginWithPath right there (this is the earliest native hook available).
     if not args.no_onenter_patch:
-        code = build_onenter_login(SCENE_LOGIN_ONENTER, ACCOUNT_LITERAL_VADDR,
-                                   SDK_MANAGER_GET_INSTANCE, ON_LOGIN_WITH_PATH)
+        stub, branch = build_onenter_trampoline(
+            ONENTER_CAVE, SCENE_LOGIN_ONENTER, ACCOUNT_LITERAL_VADDR,
+            SDK_MANAGER_GET_INSTANCE, ON_LOGIN_WITH_PATH)
+        c = vaddr_to_file(ONENTER_CAVE)
+        blob[c:c + len(stub)] = stub
         blob[vaddr_to_file(SCENE_LOGIN_ONENTER):
-             vaddr_to_file(SCENE_LOGIN_ONENTER) + len(code)] = code
-        print("[patch] SceneLoginBackground::onEnter -> auto onLoginWithPath")
+             vaddr_to_file(SCENE_LOGIN_ONENTER) + 4] = struct.pack("<I", branch)
+        print(f"[patch] SceneLoginBackground::onEnter -> b trampoline @ {ONENTER_CAVE:#x}"
+              " (original body kept)")
 
     # cs_version() shows a TK_Message dialog ("fetching server list") on the
     # socket thread; the message box reaches Java through

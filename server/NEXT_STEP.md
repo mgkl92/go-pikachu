@@ -4282,3 +4282,37 @@ TK_LayerFirstLogin::onSdkLogin @0x1d03120
 
 **未解**：新 server 仍无新 TCP session —— 客户端到 ServerList 后没有 connect 触发者
 （根因见上一节：onEnter patch 吞掉 UI/回调注册）。下一步按 A/B 二选一实施。
+
+### 2026-10-30 续五：方案 A 落地 —— onEnter trampoline（build/libgame_fix12.so）
+
+原 `TK_SceneLoginBackground::onEnter`（0x1e4e6f8，仅 112 字节、无尾部 padding）的核心是：
+```
+sub sp,sp,#0x20 / str x30 / stp x19,x20 / mov x20,x0
+bl TK_LayerWindow::onEnter      ← 基类：UI 创建
+bl CCNotificationCenter::...×2  ← 注册 2 个通知观察者（onReciveMessage 回调）
+```
+整段替换（fix6g..fix11）把这些全部吞掉，因此**没有按钮、没有 tag101 layer、回调不注册**。
+
+**trampoline 实现**（`build_onenter_trampoline`）：
+- 代码洞 `ONENTER_CAVE = 0x11B8178`：.text 里 `PM_KarosAirCraftTempleteD0Ev` 与
+  `PM_AlubsBoatTempleteD0Ev` 之间的 4KB 对齐零填充（4084 字节）
+- 原第 1 条改 `b cave`；cave 里复刻 `sub sp,sp,#0x20`（实现为 sub 0x50 / 末尾 add 0x30，
+  净 -0x20）、保存 x0/x1/x2/x30、若 `mgr+0x18` 非空则调 `onLoginWithPath`、
+  恢复寄存器、`b 0x1e4e6fc` **跳回原第 2 条** → 原 prologue/基类 onEnter/观察者注册
+  全部照常执行
+- 反汇编已逐条校验（cbz 落点 0x11b81a0、ADRP 指向 ACCOUNT_LITERAL 0x2370091、
+  最终 `b 0x1e4e6fc`）
+
+**`onHttpMsgRecv` 分支也查清了**（供下一轮）：
+```
+1e4dc44 CCLog("onHttpMsgRecv::333")
+1e4dc50 ldr w0,[x21+0x40]  cmp #0xc8  → 200 走 1e4dcb4(JSON parse)，非 200 走错误路径
+1e4dd1c..1e4dd20 asCString→atoi → [this+0x1e8]
+1e4dd34 CCLog("updateType:")            ← updateType 日志的真实出处（在 onHttpMsgRecv 内）
+1e4dd3c sub w0,#1  cmp #1  b.ls 1e4de54  ← updateType∈{1,2,3} → 1e4de54
+1e4dd54 bl enterVersionLayer            ← 其余（含 0）→ 应调用
+```
+`updateType:0` 按代码**应当**走到 `1e4dd54`，但 logcat 没有
+`Test TK_SceneLoginBackground::enterVersionLayer()` —— 待下轮用 frida hook
+`0x1e4cd10 / 0x1e4dd54 / 0x1e4de54` 验证（本次验证被 `init failed` 的 DNS 抖动打断，
+注意这是假阴性）。
