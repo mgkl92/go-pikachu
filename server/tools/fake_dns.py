@@ -38,7 +38,14 @@ def answer(data: bytes) -> bytes:
     tid = data[0:2]
     # QR=1, RD=1, RA=1, no error
     header = tid + b"\x81\x80" + struct.pack(">HHHH", 1, 1, 0, 0)
-    if qtype != 1:  # only A records
+    if qtype == 28:  # AAAA: answer with "no such host" instead of NOERROR/0.
+        # An empty NOERROR answer makes getaddrinfo return EAI_NODATA for the
+        # whole lookup (netd reports "android_getaddrinfo failed"), which is what
+        # the SDK sees as "init failed:net erro"; NXDOMAIN falls back to the A
+        # record cleanly.
+        header = tid + b"\x81\x83" + struct.pack(">HHHH", 1, 1, 0, 0)
+        return header + question
+    if qtype != 1:  # anything else: NOERROR with no answer
         header = tid + b"\x81\x80" + struct.pack(">HHHH", 1, 0, 0, 0)
         return header + question
     # name pointer to offset 12, type A, class IN, ttl 60, rdlength 4, 127.0.0.1

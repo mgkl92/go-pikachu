@@ -378,6 +378,8 @@ def main() -> int:
                         help="leave the runtime-permission gate enabled")
     parser.add_argument("--no-rescheck-patch", action="store_true",
                         help="leave the hot-update resource check enabled")
+    parser.add_argument("--no-onenter-patch", action="store_true",
+                        help="keep the stock SceneLoginBackground::onEnter")
     parser.add_argument("--no-auto-login-patch", action="store_true",
                         help="leave cs_version() alone instead of auto-logging in")
     parser.add_argument("--no-login-patch", action="store_true",
@@ -537,7 +539,7 @@ def main() -> int:
     # the Java SDK open its own Activity and the flow stalls there. onEnter of the
     # login background scene fires much earlier, so hand the flow to
     # onLoginWithPath right there (this is the earliest native hook available).
-    if not args.no_auto_login_patch:
+    if not args.no_onenter_patch:
         code = build_onenter_login(SCENE_LOGIN_ONENTER, ACCOUNT_LITERAL_VADDR,
                                    SDK_MANAGER_GET_INSTANCE, ON_LOGIN_WITH_PATH)
         blob[vaddr_to_file(SCENE_LOGIN_ONENTER):
@@ -559,6 +561,39 @@ def main() -> int:
     blob[vaddr_to_file(SCENE_LOGIN_ENTERVERSION_CB):
          vaddr_to_file(SCENE_LOGIN_ENTERVERSION_CB) + 4] = bytes.fromhex("1a000014")
     print(f"[patch] enterVersionLayer cbnz @ {SCENE_LOGIN_ENTERVERSION_CB:#x} -> b 0x1e4cda4")
+
+    # TK_LayerFirstLogin::sc_account_login calls TK_TextMgr::release right before
+    # deciding between the main-city load and the starter-selection scene. With
+    # our stub resources the manager tears down a corrupt pointer and the client
+    # jumps to garbage (tombstone pc ffffffb058000050). Leaking the manager is
+    # harmless, so drop both release calls.
+    for addr, why in ((0x1D07428, "sc_account_login flag1!=1"),
+                      (0x1D07A3C, "sc_account_login flag1==1")):
+        original = blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4]
+        if original != bytes.fromhex("1f2003d5"):
+            blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4] = bytes.fromhex("1f2003d5")
+            print(f"[patch] TK_TextMgr::release @ {addr:#x} ({why}) -> nop")
+
+    # cs_version() resets the singletons right before it (re)connects:
+    # TK_TeamData/TK_RoleData/PM_TrainerData::destroyInstance. That is correct for
+    # the client's own flow, but we drive cs_version ourselves from frida while
+    # the ServerList scene is already live, so the destroys hand a dangling
+    # TK_ServerList to the sc_account_login handler and it jumps into freed
+    # memory (tombstone pc ffffffb058000050, fault addr ...58000050). Keep the
+    # singletons alive; the request itself does not depend on the reset.
+    for addr in (0x1D06844, 0x1D06848, 0x1D0684C):
+        blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4] = bytes.fromhex("1f2003d5")
+    print("[patch] cs_version singleton destroys -> nop (keeps ServerList alive)")
+
+    # TK_SceneLoginBackground::enterVersionLayer adds TK_LayerFirstLogin with
+    # tag 0 (`mov w2,#0` at 0x1e4cdc0). The stock login fallback and our
+    # build_jni_login stub both locate the layer with getChildByTag(101), so the
+    # layer was never found and the login callback did nothing. Add it with the
+    # tag the rest of the code expects.
+    ENTER_VERSION_ADD_TAG = 0x1E4CDC0
+    blob[vaddr_to_file(ENTER_VERSION_ADD_TAG):
+         vaddr_to_file(ENTER_VERSION_ADD_TAG) + 4] = bytes.fromhex("a20c8052")  # mov w2, #0x65
+    print(f"[patch] enterVersionLayer addChild tag 0 -> 101 @ {ENTER_VERSION_ADD_TAG:#x}")
 
     CS_VERSION_SHOWMESSAGE = 0x1D067FC
     if not args.no_cs_version_patch:

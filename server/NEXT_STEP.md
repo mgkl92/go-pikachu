@@ -4120,3 +4120,44 @@ EPERM 与「netd 的网络状态是否新鲜」有关，最可能是 Android 的
 - 卡点：选精灵后的场景过渡动画停住，主城未出现；需查 TK_SceneRoleSelect → 主城的
   replaceScene 链（可能又是 m_pNextScene 未激活 / 或需要继续 tap 剧情）
 - 红包弹窗（游戏自身 cocos UI）每场景弹一次，挡视线但不阻塞协议
+
+## 2026-10-30：完全自主的客户端登录链（fix11）+ 环境治本
+
+### 治本：DNS 不再反复坏
+根因三层，全部修掉并写进 `tools/restart_env.sh`：
+1. netd 的 resolver 包带 `fwmark 0x10064`（netId 100），而 stock 规则要求 `iif lo`
+   → 本地查询落到 `32000 unreachable`。补不带 iif 的规则指向有路由的 table 1015。
+2. netd 会**负缓存** NODATA 几分钟，每次失败又喂一次缓存。
+3. `sdkapi00.sdk.quicksdk.net` 走 CNAME，emulator resolver 有时返回 EAI_NODATA。
+**结论**：设备 DNS 全部 DNAT 到 `tools/fake_dns.py`（A→127.0.0.1，AAAA→NXDOMAIN
+以便回落到 A）。TCP/80 早已 DNAT 到 gateway，所以客户端只需要"某个地址"。
+reboot 后跑 `tools/restart_env.sh` 即自动恢复（含 so md5 校验重推）。
+
+### 关键 patch 组合（build/libgame_fix11.so）
+```
+--no-auto-login-patch   # 保留原生 cs_version（客户端自己发 0x300d）
+（默认开）onEnter patch  # 带 cbz 保护，触发 onLoginWithPath → HTTP /guest
+Java_ComSdkManager_login inline fallback
+enterVersionLayer addChild tag 0 -> 101   # 让 tag101 查找生效
+cs_version singleton destroys -> nop       # 防 UAF
+TK_TextMgr::release -> nop                 # 防释放坏指针
+cs_version showMessage -> nop              # 防 socket 线程 JNI abort
+```
+`patch_so.py` 新增 `--no-onenter-patch`，把 onEnter 与 cs_version 的开关拆开。
+
+### 成果：客户端完全自主（无需 frida）
+```
+init successed → onEnter → onLoginWithPath → GET /guest 200
+→ received server list → socket is new → setServerIP/Port
+→ go to TK_SceneServerList
+→ 客户端自己发 0x300d (cs_version) → 0x271d (rolename_check)
+→ 客户端自己发 0x2711 (cs_account_login, 148B) → 86B 应答
+```
+
+### 当前卡点
+`sc_account_login` 的 `flag2==1` 分支（`0x1d07cdc` → `TK_SceneLoading::create(false)`
++ `vtable+0x158` 调用）没有真正切换场景，场景仍停在 `TK_SceneLoginBackground`。
+已确认：RTTI 检查通过（`vtable+0x78 == typeinfo`）、role 有 starter（flag2 应为 1）、
+不崩溃。下一步查 `TK_SceneLoading::create` 之后的 `replaceScene` 路径，或改让服务器
+回 flag2=0 走 `0x1d07a58`（弹消息 + `cs_role_info` + `cs_ger_info` + 选精灵）那条
+已验证能跑完的路径。

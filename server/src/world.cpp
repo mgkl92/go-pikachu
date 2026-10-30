@@ -436,9 +436,16 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
   roles_[role->id] = std::make_shared<Role>(*role);
 
   // Real layout (TK_LayerFirstLogin::sc_account_login): u16 code, then u8 flags.
+  // flag1 is read as "role exists" (1): when 0 the client shows the role-create
+  // scene even for accounts that already have one.
   out->WriteU16(1);  // 1 = ok
-  out->WriteU8(0);   // flag1: isCreateRole
-  out->WriteU8(0);   // flag2
+  out->WriteU8(1);   // flag1: role exists -> skip the create-role scene
+  // flag2 is read right after flag1 (TK_LayerFirstLogin::sc_account_login at
+  // 0x1d07a4c): when it is 1 the client calls TK_SceneLoading::create(false)
+  // and goes straight to the main city, otherwise it replays the
+  // "pick your starter" campaign scene. Gate it on having a spirit so a fresh
+  // role still walks through the starter selection.
+  out->WriteU8(role->gers.empty() ? 0 : 1);  // flag2: has a spirit
   out->WriteU8(0);   // flag3
   out->WriteString(account->token);
   WriteRoleSummary(*roles_[role->id], out);
@@ -490,13 +497,20 @@ void World::OnRoleSelectGer(SessionState* session, SerBuffer* in, SerBuffer* out
     type_id = static_cast<uint16_t>(kStarterTypeId);
   }
   Role* role = RoleOf(session);
-  if (role != nullptr && role->gers.empty()) {
+  if (role != nullptr) {
     if (const GerProto* proto = catalog_->FindGer(type_id)) {
-      Ger starter;
-      starter.type_id = proto->type_id;
-      starter.star = proto->star;
-      role->gers.push_back(starter);
-      repository_->SaveRole(*role);
+      // The role is created with a default starter, so gating this on
+      // gers.empty() silently ignored the player's pick and never persisted it.
+      // A role that has not been through the picker has exactly the one default
+      // spirit, so replace that instead.
+      if (role->gers.size() <= 1) {
+        role->gers.clear();
+        Ger starter;
+        starter.type_id = proto->type_id;
+        starter.star = proto->star;
+        role->gers.push_back(starter);
+        repository_->SaveRole(*role);
+      }
     }
   }
   std::printf("[world] role_select_ger role=%lld type=%u -> 1\n",
