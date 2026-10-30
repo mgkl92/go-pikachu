@@ -4178,3 +4178,38 @@ init successed → onEnter → onLoginWithPath → GET /guest 200
 
 **下一步**：reboot → `tools/restart_env.sh` → 启动客户端（不要中途重启 server），
 观察 `flag2=0` 链路是否走到 `cs_role_info(0x2775) → cs_ger_info → 选精灵 → PM_LayerCampaign`。
+
+### 2026-10-30 续二：reboot 后全绿，卡点精确定位在 update_new 回调之后
+
+reboot + `tools/restart_env.sh`（含 udp/53 DNAT、netd fwmark 规则、fix11 so）后
+一次就达到：`init successed`、`EAI_NODATA=0`、`/guest 200`、
+`received server list → socket is new → setServerIP:127.0.0.1 → setServerPort`。
+
+然后 **卡在 `onHttpMsgRecv::333`（update_new 回调）**：
+
+```
+sendMainVersionCheck:http://127.0.0.1:11010/update_new?...
+{"result":0,"type":"0",...}
+updateType:0
+The proto (10002) doesn't exist, unregist fail.   # sc_account_login
+The proto (12302) doesn't exist, unregist fail.   # cs_version 应答
+The proto (15202) doesn't exist, unregist fail.   # trSpecial 应答
+The proto (10102) doesn't exist, unregist fail.   # 0x2776
+The proto (10028) doesn't exist, unregist fail.
+(之后 socket 永不 connect，gateway 无新 session)
+```
+
+**代码位置**：`TK_LayerFirstLogin::sendMainVersionCheck`，打印 `go to : TK_SceneServerList`
+在 `0x1d08948`，随后：
+- `NSGameHelper::getSrcType()` 与 `0x5c / 1 / 0x43 / 0x4a` 逐一比较，命中即 `b 0x1d08bc4`
+  （该分支做 `createAccInfo()`）
+- 都不命中则走 `0x1d089d8 TK_LayerFirstLogin::onLoginSuccess()`
+
+**下一步**：
+1. 确认 `updateType:0` 分支到底走了哪条（hook `0x1d08bc4` 与 `0x1d089d8`）；
+   若 `getSrcType()` 命中 `1`（本渠道 channelType=134），应走 `createAccInfo`。
+2. 查 `createAccInfo` 之后为什么没有 `SocketClient::connect`；`unregist fail`
+   可能只是良性警告（注销不存在的 proto），真正的缺口在 `createAccInfo`
+   的 `__dynamic_cast`（`0x1d08bf4`，对象 `this+0x1c8`）是否通过。
+3. 若 `this+0x1c8` 的对象 RTTI 不匹配（`b.ne 0x1d08d80`）会走异常分支 ——
+   这与此前 `TK_TextMgr` / `TK_ServerList` 的 RTTI 问题同源，可能同需 nop 或修数据。
