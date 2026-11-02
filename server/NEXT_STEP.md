@@ -4952,3 +4952,27 @@ d=3 i=1  pos=(131,717) w=200   ← 与上一条几乎重合
 **教训**：`adb shell input tap` 对 cocos 内 UI 有效（红包 toast 的 × 点掉过），
 但对**盖在上面的 Android 原生浮层**无效，且浮层会吞掉所有触摸 —— 判断"点击是否生效"
 前必须先确认浮层是否还在。
+
+### 2026-10-30 续二十七：Java 桥在本进程上不可用（perform 超时 / performNow 崩溃）
+
+为隐藏 QuickSDK 红包浮层，尝试 frida 的 Java 桥枚举 root views：
+```
+Java.perform(...)     -> script.load() 抛 frida.TransportError: timeout （等主线程被 cocos 渲染循环卡住）
+Java.performNow(...)  -> script.load() 抛 frida.TransportError: the connection is closed
+                         之后 app 进程消失（pidof 为空），logcat 无 FATAL/SIGSEGV
+```
+**结论：本 app 的 Java 桥不可靠** —— `perform` 会卡死，`performNow` 直接弄死进程。
+**不要再用 `Java.perform*` 去操作这个进程。**
+
+**替代方案（纯 native，已验证安全）**：
+1. 红包浮层是 Android View，但它的**显示/隐藏最终由 Java 侧决定**，而 Java 桥不可用 →
+   改为**从 so 侧阻断触发它的 JNI 调用**：在 `libgame.so` 里找调用
+   `com.quickgamesdk` 相关方法的 JNI 桩（`Java_...` 或 `JNIEnv->CallVoidMethod`），
+   patch 成直接 return。这条路与我们已成功的 `build_jni_login` 同一套路。
+2. 短期绕行：浮层只挡中间区域（约 display x 300-620 / y 350-670）。
+   **「1区」服务器条目在 display (40-440, 640-700)，左下角，未被浮层覆盖** ——
+   可以只在该区域点击。此前点击无效更可能是**坐标换算错**，而不是被拦截。
+3. 用 native 方式直接激活菜单项：按 RTTI 精确匹配 `CCMenuItem`，调
+   `CCMenuItem::activate`（`0x1f560cc`），完全绕开触摸。
+
+**注意**：app 已被 `performNow` 弄死，下次实验前需重新启动。
