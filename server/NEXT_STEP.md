@@ -5301,3 +5301,36 @@ table=0x7d8a0a3480 class=N7cocos2d9extension11CCTableViewE
 **下一轮**：读 `0x7d6a0c2f78` 的 vtable，找
 `tableCellTouched(CCTableView*, CCTableViewCell*)` 槽位 → 取 cell 0 → 调用。
 （注意指针每次运行都变，必须每次重新定位，不能硬编码。）
+
+### 2026-10-30 续三十九：★★ 服务器行的点击回调是空实现（`tableCellTouched` 只有 `ret`）
+
+**决定性证据**
+```
+_ZN18TK_SceneServerList16tableCellTouchedE @0x1e57c78:
+  1e57c78: d65f03c0      ret            ← 4 字节，空函数
+```
+即 `CCTableView::ccTouchEnded` 派发到 delegate 的 `tableCellTouched` 时，
+**`TK_SceneServerList` 什么也不做**。
+
+**唯一的 CCMenuItem 选择器也不是服务器行**
+```
+onResolveCCBCCMenuItemSelector @0x1e57cec
+  strcmp(name, "onCloseClick")        ← 选择器名 0x236f550 = "onCloseClick"
+  → SEL = *(0x2c2d990) = *ABS*+0x1e57c94 = onBackClicked
+```
+整个场景只有 **一个** CCB 菜单选择器 `onCloseClick`，映射到 `onBackClicked`（关闭面板）。
+也就是说：**服务器列表里没有任何"点击进入服务器"的菜单项回调。**
+
+**这解释了为什么所有点击尝试都失败** —— 不只是浮层挡触摸，
+**即使触摸能到达 cocos，「1区」那一行本身也没有绑定任何进入逻辑**。
+
+**策略必须调整**。三条新方向：
+1. **`TK_ServerList` 单例**（`TK_ServerList::getInstance @0x1e5de88`）—— 服务器行点击后本该
+   调它设置当前服务器并发协议。查它的方法（`setServerID` / `getCurrentServer` /
+   `onSelectServer` 之类），**直接调用**，绕开 UI。
+2. **找 `cs_enter_server` / `cs_select_server` 之类的协议发送点**：全局搜字符串
+   `enter_server` / `select_server` / `cs_` 前缀，定位发送函数后直接调用。
+3. **`TK_ServerList` 里存着服务器条目数据**（刚才 `+328` 的 delegate 是 scene，
+   但 `+198` 还有另一个 CCTableView 0x7d8a0a3760），可能真正可点的是那个。
+
+**下一步首选方向 2**：协议层是最终目标，绕开 UI 直接发协议最可靠。
