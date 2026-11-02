@@ -5442,3 +5442,42 @@ flag2==1 → TK_SceneLoading::create(false) → init(false)
 3. **`initDataOnFrame`**（0x914 字节）：逐帧加载，可能读本地配置或等资源。
 
 **建议先做 2**：它直接告诉我们服务端需要提供什么，不用猜。
+
+### 2026-10-30 续四十三：★★★ 主城入口就是 `TK_SceneMain::scene(true)` —— 可以自己跳进去
+
+**`TK_SceneLoading::toEngerGame @0x1e49d58` 全文就是 4 步**：
+```
+1e49d60: bl  CCDirector::sharedDirector          @0x1f35100
+1e49d68: mov w0, #0x1
+1e49d6c: bl  TK_SceneMain::scene(bool)           @0x1e5039c   ← ★ 主城场景
+1e49d78: bl  CCDirector::replaceScene            @0x1f35c9c
+1e49d7c: bl  TK_SDKManager::getInstance          @0x1165820
+1e49d84: ldr x1, [x1, #0x108]  →  blr x1        ← SDK 回调，可省
+```
+即 `toEngerGame()` 等价于：
+```c
+CCDirector::sharedDirector()->replaceScene(TK_SceneMain::scene(1));
+TK_SDKManager::getInstance()->vtable[0x108/8]();
+```
+
+**这就把 M5 变成和进服务器列表完全一样的操作**：
+在渲染线程（hook `CCDirector::drawScene @0x1f36748`）里调
+`TK_SceneMain::scene(1)` + `replaceScene` 即可直接进主城，不需要
+`TK_SceneLoading` 那一整套握手。
+
+**已加入工具** `tools/frida_goto_maincity.py`（与 `frida_goto_serverlist.py` 同构）。
+
+**本轮未能验证**：两次尝试都因环境退化失败——
+第一次客户端还停在 flag2=1 的黑屏态（drawScene 没跑，hook 未触发），
+第二次重启后 `init failed`（netd DNS 老问题）。
+**必须先 `bash tools/restart_env.sh` 再试。**
+
+**下一轮顺序（严格）**：
+1. `adb root` → `bash tools/restart_env.sh`
+2. `adb shell "nohup /data/local/tmp/frida-server >/dev/null 2>&1 &"`
+3. `logcat -c` → `am force-stop` → `am start SplashActivity`
+4. 等 95s，确认 `init successed`（**不要**要求 `go to :`，只要能渲染即可）
+5. `~/pkq-venv/bin/python -u tools/frida_goto_maincity.py`
+6. 截屏 + 服务端日志看主城是否发 `cs_*` 请求
+
+**若成功**：M5 达成（进入游戏世界），随后立刻做 M6（战斗/挂机）。
