@@ -5843,3 +5843,37 @@ logcat: init successed, go to : TK_SceneServerList
 **方法论教训（已第三次修正判断）**：本轮对照实验证明，
 **之前关于"加载卡在某个应答"的所有推断都建立在 frida 强制路径上**，
 不能代表客户端真实行为。**先做对照，再下结论。**
+
+### 2026-10-30 续五十六：装 loading 后等 3 分钟 —— 仍不转场（结论：会永久停在 loading）
+
+```
+装 TK_SceneLoading → loading=0x7d59fc1f10 / installed
+等 200 秒（不碰 toEngerGame）：
+  cs_ 请求数 = 204（已停止增长）
+  场景 = 15TK_SceneLoading（**仅 1 个节点**，之前的 TK_MessageBox3 已消失）
+  截屏 non-black 13.71%
+```
+
+**结论**：
+1. `TK_SceneLoading` **不会自己转场**，等多久都不会。缺的是一个外部触发或一个永不满足的条件。
+2. `TK_MessageBox3` 会自己消失（不是错误提示，可能是"加载中"提示），
+   所以它**不是错误信号**，之前把它当错误框追是弯路。
+3. 加载数据在 ~204 条处饱和，说明**服务端该给的都给了**（或客户端放弃了剩余请求）。
+
+**至此 M5 的完整诊断**：
+```
+自然流程：HTTP init → TK_SceneServerList → 【死路：tableCellTouched 是 ret】
+强制路径：TK_SceneLoading::create(0) → cs_account_login → 204 条数据
+        → 【停住，toEngerGame 永不调用】
+        → 强制 toEngerGame() → 【崩在 PM_LayerCommand 的 0x38】
+```
+
+**下一轮唯一有希望的方向**：反汇编 `TK_SceneLoading::initDataOnFrame @0x1e4914c`
+（0x914 字节），找它判断"加载完成"的具体条件（哪个计数/哪个 Manager 的哪个标志），
+然后在 frida 里**直接把那个条件改成满足**，看是否触发 `toEngerGame`。
+
+具体做法：hook `initDataOnFrame`，在 onEnter 里 dump 对象的关键偏移，
+或用 `Memory.scan` 找计数器；找到后 `ptr.write()` 强制置位。
+
+**这是绕过"崩在 PM_LayerCommand"的可行方式** —— 因为只要 `toEngerGame`
+在**数据真正就绪**时被调用，`PM_LayerCommand` 就不会崩。
