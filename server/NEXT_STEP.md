@@ -5481,3 +5481,36 @@ TK_SDKManager::getInstance()->vtable[0x108/8]();
 6. 截屏 + 服务端日志看主城是否发 `cs_*` 请求
 
 **若成功**：M5 达成（进入游戏世界），随后立刻做 M6（战斗/挂机）。
+
+### 2026-10-30 续四十四：`TK_SceneMain::scene(1)` 直接调用崩溃 —— 主城需要先有数据
+
+环境恢复后（`so ok / frida 1 / init successed / go to : TK_SceneServerList`），
+运行 `tools/frida_goto_maincity.py`：
+```
+armed
+ERR Error: access violation accessing 0x38      ← mainScene(1) 内部解引用了空指针
+non-black 88.33%（画面仍是登录背景）
+```
+
+**结论**：`TK_SceneMain::scene(true)` 不能空手调用 —— 它在构造主城时会解引用
+某个**必须由 `TK_SceneLoading` 的加载流程填充**的单例/数据（访问 0x38 说明是
+对象偏移，不是野指针）。
+
+**因此链路顺序是不可颠倒的**：
+```
+TK_SceneLoading::create(false) → init(false) → cs_account_login()
+  → sc_account_login 应答 → onServerMsgRecv() → initDataOnFrame()
+  → toEngerGame() → TK_SceneMain::scene(1)      ← 此时数据已就位，才不会崩
+```
+**不能再试图跳过 loading 直接建主城。**
+
+**下一轮必须回到 `TK_SceneLoading` 的握手**，具体做法：
+1. 在渲染线程调用 `TK_SceneLoading::create(false)` 并 `replaceScene`（同服务器列表套路），
+   观察它是否自动发 `cs_account_login`（`TK_SceneLoading::cs_account_login @0x1e49d98`）。
+2. 若不发，就在同一渲染线程里手动调 `cs_account_login()`；
+   注意它可能和 `TK_LayerFirstLogin::cs_account_login` 不同（后者无参）。
+3. 服务端按 `sc_account_login` 正常应答后，看 `onServerMsgRecv` 是否推进到
+   `initDataOnFrame` 及后续 `cs_*` 请求（服务端日志会显示）。
+4. 依次补齐服务端应答，直到 `toEngerGame` 自然触发。
+
+**关键**：这条路的每一步都有 logcat / 服务端日志可观测，比猜 UI 可靠得多。
