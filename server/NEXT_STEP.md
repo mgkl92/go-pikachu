@@ -5173,3 +5173,36 @@ app=6647                       ← 进程换号了 = 被弄死重启
 - `CCControlSwitch::ccTouchEnded @0x1edb154`
 - 场景 `18TK_SceneServerList` 内有 1 个 `CCTableView`、1 个 `CCControlButton`、
   1 个 `CCEditBox`
+
+### 2026-10-30 续三十五：`libgame.so` 没有弹浮层的 JNI 桩 → 浮层是纯 Java 侧行为
+
+`libgame.so` 的全部 `Java_` 导出（24 个，无 popup 相关）：
+```
+Cocos2dxRenderer_nativeInit
+CommonSdkManager_{login,payFail,payCancel,rescheckovergoLogin,downFiles,
+                   toGameStartNative,toSendGift,toGameLogout,onGuestToNormal}
+WeiboManager_{loginSucess,loginFail,onLogOutSuccess,shareSucess,shareFail,
+              shareFailRepeate,enterBackGround,enterFront,
+              sinaAppKey,sinaAppSeceret,sinaURL,sinaName,tcAppKey,tcAppSeceret}
+```
+**没有任何"显示浮层/弹窗"的桩** → 红包 PopupWindow 是 **QuickSDK 的 Java 代码自己弹的**
+（在登录成功 / onResume 时），不是 native 触发。
+
+**因此**：
+- ❌ 不能靠 patch JNI 桩来阻止它（没有桩可 patch）
+- ❌ 不能改 dex（签名校验，重签必死）
+- ✅ **只剩 native 注入 cocos 触摸一条路**
+
+**注入实现要点**（下一轮直接照做）：
+1. frida 里拿到 `CCTableView` 实例（RTTI 匹配 `CCTableView`），以及场景内
+   `CCControlButton`。
+2. 读实例 vtable，用已导出符号标定槽位：
+   - `CCControlButton::ccTouchMoved @0x1ed07a0`
+   - `CCControlSwitch::ccTouchEnded @0x1edb154` / `ccTouchBegan @0x1ed4a2c`(thunk)
+   槽位顺序在 cocos2d-x 3.x 里是 `ccTouchBegan/ccTouchMoved/ccTouchEnded/ccTouchCancelled`
+   连续四个，据此推出 `ccTouchEnded` 地址。
+3. `CCTouch` 无法方便构造 → **改走 delegate 路线**：
+   读 `CCTableView` 的 delegate 指针（`CCScrollView::getDelegate()` 或私有偏移），
+   再按 delegate 的 vtable 找 `tableCellTouched(CCTableView*, CCTableViewCell*)`，
+   直接以 (table, cell) 调用。
+4. cell 从 `CCTableView::cellAtIndex(0)`（或遍历 `getChildren` 里 tag 为 cell 的节点）拿。
