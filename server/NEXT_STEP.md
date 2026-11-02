@@ -4785,3 +4785,41 @@ OpenGL error 0x0501 (GL_INVALID_VALUE)
 **附带发现**：QuickSDK 的红包营销弹窗是 **Android 原生浮层**，会盖住游戏并拦截点击。
 它由 `com.quickgamesdk` 的 Java 代码弹出（**改 dex 不可行**，只能从 so 侧阻止触发，
 或直接点击其关闭按钮 ×）。进主城后若要自动化操作，需要先处理这个浮层。
+
+### 2026-10-30 续二十二：★★★ 黑屏彻底解决 —— GPU 后端必须用 swiftshader_indirect
+
+**换 GPU 后端后一次成功**：
+```
+emulator -avd pkq -gpu swiftshader_indirect -no-snapshot-save -no-audio
+```
+同一 so（fix12）、同一环境下：
+| 指标 | 之前（默认 Metal） | 现在（swiftshader） |
+|---|---|---|
+| `Failed to link program` 次数 | 1+ | **0** |
+| `OpenGL error 0x0501` | 有 | 无 |
+| 截屏非黑像素 | 13.72%（全是 Android 浮层） | **88.33%** |
+| 画面 | cocos 全黑 | **游戏完整渲染** |
+
+**实际画面内容**（截屏确认）：
+- 「热血精灵王」标题 logo（紫色龙形）
+- 右上角 `版本:9.7.1  Build:9.7.1  Res:2022122216`
+- 全屏立绘：烈空坐 + 满月 + 水晶场景（紫/蓝渐变，光影正常）
+- 右下角 `12+ CADPA 适龄提示`
+- 底部版号/出版信息完整可读
+- 顶部仍有 QuickSDK 红包 toast（Android 原生浮层）
+
+**同时 `init successed`、`go to : TK_SceneServerList` = 1**，逻辑链不受影响。
+
+**结论 / 永久配置**：
+- **本项目模拟器必须用 `-gpu swiftshader_indirect`**；默认 Metal 后端会因
+  `Failed to link program: 61` 导致 cocos 全部绘制失败（场景树正常但零像素）。
+- 此前记录的「不要换 GPU 模式」「Failed to link program 属良性」**两条均撤回**。
+- 标准启动命令改为：
+  ```
+  $HOME/android-sdk/emulator/emulator -avd pkq -gpu swiftshader_indirect \
+      -no-snapshot-save -no-audio &
+  ```
+  （`restart_env.sh` 不负责启动模拟器，此命令已写入本文档作为唯一启动方式。）
+
+**下一步**：画面通了，可以开始走真实交互 —— 点红包 toast 的 ×、点登录/开始按钮，
+朝 M5（进主城）推进。
