@@ -5237,3 +5237,26 @@ frida_dump_scene.py →
 不是——它可以自己 replaceScene，但它 hook 的是 `drawScene`，若 attach 时
 场景正处在 CheckOver 重建过程中，帧计数器可能已经错过。**更稳的做法是
 让客户端自然走到列表页，只在需要时用 frida 读，不用 frida 改场景。**
+
+### 2026-10-30 续三十七：环境退化 —— 客户端 `init failed`，需先修环境再谈进服
+
+按续三十六的顺序强制重启客户端后：
+```
+goto=0                              ← 没走到服务器列表
+frida: access violation @0xb8       ← director 还没有 running scene
+logcat: "init failed"               ← SDK 初始化失败
+emulator=up  server=up  dns=up      ← 进程都在，但客户端 init 仍失败
+```
+即**不是脚本问题，是环境问题**：三个后端进程都活着，但客户端 `init failed`。
+已知这类失败的根因是 **netd DNS**（负缓存 / `ctl.restart netd` 丢 resolver），
+以及 gateway 侧的 `/<productCode>[-]<channelType>.html` 响应。
+
+**下一轮第一步必须是修环境，而不是继续做 delegate 定位：**
+1. `adb root` → `bash tools/restart_env.sh`（会重推 so、修 DNS、重起 frida-server）
+2. `adb shell "nohup /data/local/tmp/frida-server >/dev/null 2>&1 &"`
+3. `adb logcat -c` → `am force-stop` → `am start SplashActivity`
+4. 等 80~100s，确认 `init successed` **且** `go to : TK_SceneServerList`
+5. 立刻跑 `tools/frida_find_table_delegate.py`
+
+**重要**：`restart_env.sh` 默认推 `build/libgame_fix12.so`（md5
+`2b7a1694b632ad42729773a8d522051a`），这是 3/3 稳定基线，不要换成 fix14。
