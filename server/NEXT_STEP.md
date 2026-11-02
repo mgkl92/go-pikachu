@@ -5623,3 +5623,32 @@ onResolveCCBCCControlSelector @0x1d8f3d8
   所以 MessageBox3 空壳是正常现象，不是错误提示。
 
 **当前状态**：客户端已崩溃，下轮需 `restart_env.sh` + 重启客户端。
+
+### 2026-10-30 续四十九：★ 加载停在 `cs_plane_equip_info`，且 session 反复重开
+
+清空服务端日志后重来（`restart_env.sh` → `init successed` → 装 `TK_SceneLoading::create(0)`）：
+```
+cs_ 数量：135 → 138（**停止增长**）
+session：34 → 35 → 36 → 37（**反复新建连接**）
+最后几条：
+  [net] session 37 open from 127.0.0.1
+  [cs_plane_equip_info] (no params)
+  [net] session 37 cmd=0x5b0b in=0B -> out=16B
+  （之后无任何输出）
+```
+
+**两个可操作结论**：
+1. **卡点是 `cs_plane_equip_info`（cmd `0x5b0b`）** —— 服务端回了个 16B 的
+   通用空应答，客户端拿到后不再继续。**这是第一个要补真实字段的 handler。**
+2. **session 反复新建（34→37）是不正常的** —— 正常应该在一条连接上跑完。
+   怀疑某条应答让客户端认为连接失效而重连。**需要先排除这个**，否则补了字段也会反复重置。
+
+**下一轮顺序**：
+1. 先看 `src/generated_handlers.cpp` 里 `cs_plane_equip_info` 的实现和
+   `sc_plane_equip_info` 的期望结构（客户端 `PM_PlaneManager::sc_plane_equip_info`）。
+2. 用 `objdump -T | grep plane_equip_info` 找客户端解析函数，反汇编看它读哪些字段。
+3. 补齐应答后再跑，观察 cs_ 是否继续增长。
+4. 若仍重连，则查 `[net] session N open` 的触发原因（可能是心跳/超时/协议不匹配）。
+
+**注意**：日志里出现了二进制内容（`grep` 报 "Binary file matches"），
+说明某条应答把二进制写进了日志；下轮读日志用 `grep -a` 或 `strings`。
