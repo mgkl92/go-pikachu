@@ -6152,3 +6152,46 @@ CCDirector::drawScene       0x1f36748  replaceScene 0x1f35c9c
    `0x1e49b04` 之后的流程并进入主城。
 
 **这一步是整条链的钥匙**：`seq` 停滞 = 加载流程根本没开始跑它的阶段机。
+
+### 2026-10-30 续六十五：`+0x188` 的写入点不在 `TK_SceneLoading` 自身代码里
+
+全库搜 `str w?, [x?, #0x188]` 只有 6 处，**没有一处在 `0x1e48xxx`–`0x1e4bxxx`
+（`TK_SceneLoading` 的地址范围）**：
+```
+1090518 / 11286ec / 1266da0 / 126cd74 / 134e290 / 1812bc8
+```
+说明：
+1. `+0x188` 很可能是**基类成员**（`CCLayer`/`TK_SceneBase`），由基类或外部代码写；
+2. 或者写入用了**非字面偏移**（`add x?, x?, #0x188` 后再 `str`）；
+3. 或者它由 `memset`/`memcpy` 初始化，之后再也不改 —— **这与"恒为 1"矛盾**，
+   所以更可能是经由指针别名写入。
+
+**下轮最快的办法（不改代码、只看运行）**：
+```js
+// hook tick，用 MemoryAccessMonitor 监视 this+0x188 的写入
+MemoryAccessMonitor.enable([{base: obj.add(0x188), size: 4}], {
+  onAccess: function (d) { send('write from ' + d.from); }
+});
+```
+或简单地**每帧读取并在变化时打印调用栈**（`Thread.backtrace`）——
+但注意约束：**不要在高频函数里调 backtrace**（会改时序）。
+改用：只在值变化的那一帧调一次 backtrace，且只调一次。
+
+**或者绕过根因直接验证可行性**：
+hook `tick`，把 `[+0x188]` 写成 18，观察是否推进 —— 这一步能确认
+"seq 就是唯一阻塞"，从而决定后续是修数据还是修流程。
+**建议先做这个（成本最低、信息量最大）。**
+
+---
+
+## 交接说明（会话结束）
+
+本会话把 M5 从"完全未知"推进到：**一个 int 字段 `TK_SceneLoading+0x188` 恒为 1**。
+完整链路、地址表、工具清单见续六十三的交接段落。
+
+**下轮第一件事**：
+```bash
+# hook tick @0x1e49a60，把 this+0x188 写 18，看是否进主城
+```
+若进了 → M5 达成，随后把该写入脚本化为 patch_so.py 的静态补丁。
+若没进 → 继续看 `0x1e49b04` 之后的 `+0x18e` / `canAutoConnect(2)` / `+0x18d` 三个条件。
