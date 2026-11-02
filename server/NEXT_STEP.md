@@ -4450,3 +4450,30 @@ return x19
 任何 hook 零命中都不能当证据（本阶段已两次踩这个假阴性）。
 若 fix14 确实进不去，就回退到 fix12（`LOCAL_SO=build/libgame_fix12.so`）作为对照基线，
 在 fix12 上逐项加回/去掉 patch 做二分。
+
+### 2026-10-30 续十一：对照实验结论 —— 流程跨 run 不稳定，是当前最大的验证障碍
+
+同一探针、同一环境，两次运行结果不同：
+
+| 运行 | 观测 |
+|---|---|
+| fix12（较早一次） | `ServerList::getInstance` → `replaceScene(from 0x1576c90)` → `enterVersionLayer` → `LayerFirstLogin::create` → `replaceScene` |
+| fix12（本轮对照） | 只有 `ServerList::getInstance ×3`，**没有** `CheckOver`/`enterVersionLayer`/`replaceScene` |
+| fix14 | 四个 hook 全零命中（logcat 无 `Test TK_`/`go to :`，进程随后 onPause/onStop） |
+
+**结论**：`0x1576c90` 那个 backtrace 的返回地址确实落在 `CheckOver` 内（证明当时 CheckOver
+被调用过），但本轮同样用 fix12 却没有再触发 —— 说明**流程推进依赖时序/环境**，
+不是每次启动都能到达同一位置。因此：
+
+1. 任何"hook 零命中"必须先证明流程到达（`grep -c "Test TK_\|go to :"` > 0）。
+2. 单次运行的结果不足以判定 patch 的因果，需要同一 patch 多次运行 + 对照。
+3. 目前**未验证**的假设：`tick→CheckOver` 是必要驱动还是抖动源（fix14 去掉后无法判定，
+   因为 fix14 根本没进游戏逻辑）。
+
+**下一步（按成本排序）**：
+1. 先解决"能不能稳定进到登录场景"：连续 3 次启动，统计
+   `grep -c "go to : TK_SceneServerList"` 的命中率；不稳定的主因怀疑是
+   Activity 失焦（`onPause/onStop`）与 GL `Failed to link program: 61`。
+2. 稳定后再做 fix12 vs fix14 的 A/B（同一 patch 各跑 3 次）。
+3. 若 `tick→CheckOver` 确属必要，把它改成**一次性驱动**（tick hook 内静态标志），
+   既保留驱动又避免每帧 replaceScene。
