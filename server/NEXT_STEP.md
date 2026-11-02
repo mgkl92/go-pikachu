@@ -5581,3 +5581,20 @@ onResolveCCBCCControlSelector @0x1d8f3d8
 渲染线程: TK_SceneLoading::create(0) @0x1e48ff8 + replaceScene @0x1f35c9c
 ```
 即可复现「179 请求 + MessageBox3 卡住」。
+
+### 2026-10-30 续四十七：新增 `tools/frida_dump_labels.py`（直接读出场景里所有 label 文本）
+
+`cocos2d::CCLabelTTF::getString @0x1f48c34` **已导出**，所以不需要 hook
+`setString` —— 直接遍历场景树，对每个 `CCLabelTTF` 调 `getString()` 取出文本。
+
+**用法**（配合前面可复现的状态）：
+1. 渲染线程装 `TK_SceneLoading::create(0)` + `replaceScene`（见续四十五）
+2. 立刻 `~/pkq-venv/bin/python -u tools/frida_dump_labels.py`
+3. 输出里找 `TK_MessageBox3` 的标题/正文 → 就知道是哪个应答不对
+
+**本轮跑时 `labels=0`**：客户端已不在 `TK_SceneLoading` 状态（上一轮结束后被重置），
+**必须先重装 loading 场景再跑**，两次操作要紧接着做。
+
+**注意**：`0x113aa08` 的 MessageBox3 构造点属于
+`NSGameHelper::createDisableTouchLayer`（遮罩层顺带建框），**不是错误弹框的来源**；
+真正弹框应看 `0x137c01c` 或 `0x148d4f0`。
