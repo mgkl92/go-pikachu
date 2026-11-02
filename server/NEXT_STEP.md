@@ -4890,3 +4890,40 @@ Android 原生红包浮层」，**没有登录按钮/输入框等任何交互 UI
 **重要（交互前提）**：QuickSDK 红包浮层会**反复弹出**（每次场景切换都弹），
 是 Android 原生 View，会拦截点击。自动化操作前必须先点掉它的 ×（约屏幕 880,271），
 或从 so 侧阻止触发。
+
+### 2026-10-30 续二十五：★★★ 路线 2 成功 —— 绕过登录 UI 直接进入「选择服务器」界面
+
+**做法**（`tools/frida_goto_serverlist.py`）：在**渲染线程**里调用
+`TK_SceneServerList::create()` 并 `CCDirector::replaceScene`，彻底跳过登录界面。
+```
+hook ok
+create()=0x7d6a01d140
+replaceScene done
+```
+**关键实现要点**：
+- `TK_SceneServerList` **没有 `scene()` 方法**，只有 `create() @0x1e58290`，它直接返回
+  一个可用的 `CCScene`。
+- **不能在 JS 线程直接调用 cocos 的 create/UI 函数** —— 会 hang 到 `script.load()`
+  超时（`frida.TransportError: timeout was reached`）。必须在**主/渲染线程**执行：
+  hook `CCDirector::drawScene @0x1f36748`，在 `onEnter` 里数帧（跳过前 2 帧）后执行。
+
+**实测画面（截屏确认，非黑 66.59%）**：
+```
+┌─ 选择服务器 ────────────────── × ┐
+│ [搜索服务器      ] [ 搜索 ]        │
+│            全部服务器              │
+│ ┌ 1区 │ 1 │ 新 ┐                  │
+│                                    │
+│        （中间是 QuickSDK 红包浮层） │
+└────────────────────────────────────┘
+```
+即 **M5 的关键一步达成**：服务器列表界面完整渲染且可交互（有 1区 服务器条目）。
+
+**下一步**：
+1. **点「1区」条目进主城**。坐标换算：条目在 display(230,668) → 原图 ≈(269,781)，
+   已尝试点击但**未生效**（可能因为红包浮层拦截触摸，或该行需要点右侧「新」按钮）。
+   建议：先用 frida 枚举该 `CCMenuItem` 并直接 `activate()`，绕开触摸坐标问题。
+2. **红包浮层必须处理**：它**没有可见的关闭按钮**，只有「立即领取」，且每次场景切换都弹。
+   它是 Android 原生 View → 会吞掉所有点击。**这现在是进主城最大的拦路虎。**
+   处理方式：从 so 侧阻止其弹出（找触发它的 JNI 调用），或用 frida hook 把它
+   `setVisibility(GONE)`（需要 Java hook，但**不改 dex**，frida 运行时 hook 是允许的）。
