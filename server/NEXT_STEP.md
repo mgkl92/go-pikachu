@@ -6226,3 +6226,37 @@ seq before=1
 **这比崩溃更根本**。下轮应先确认 `initDataOnFrame` 是否被调用过（hook 一下即可）。
 
 **当前状态**：客户端已崩溃，需 `restart_env.sh` + 重启。
+
+### 2026-10-30 续六十七：★★ `initDataOnFrame` 跑了 106 次，但 `seq` 不增长
+
+环境恢复 → `init successed` → 装 `TK_SceneLoading::create(0)` →
+hook `initDataOnFrame @0x1e4914c` 6 秒：
+```
+hooked
+initDataOnFrame calls=106      ← ★ 每帧都在跑
+（而 [TK_SceneLoading+0x188] 恒为 1，实测见续六十三）
+```
+
+**结论**：`initDataOnFrame` **确实在运行**（约每帧一次），但它内部
+**推进 `+0x188` 的条件永远不成立**。
+
+**这把问题定位到 `initDataOnFrame` 内部的一个具体判断**：
+它每帧发一批 `cs_*`（已实测：`cs_item_bag` / `cs_item_equip` / `cs_item_use_info` /
+`cs_daily_get_list` / `cs_plane_item_equip` / `cs_largefight_item_equip` /
+`cs_item_decompose_*` / `cs_hist_get_list` / `cs_mail_unread_num` / `cs_role_info`），
+但**永远在等某个应答/条件**，等不到就不 `++seq`。
+
+**下轮（最后一段路，明确）**：
+1. 反汇编 `initDataOnFrame` 里对 `str w?, [x?, #0x188]` 的位置 ——
+   虽然全库搜不到该偏移的写入（续六十五），但可以在 `initDataOnFrame`
+   范围内搜 `+= 1` 的加法（`ldr w?, [x?,#0x188]; add w?, w?, #1; str w?, [x?,#0x188]`
+   经寄存器间接写入，所以静态搜不到字面偏移）。
+2. 或在 frida 里 hook `initDataOnFrame`，用 `MemoryAccessMonitor` 监视
+   `TK_SceneLoading+0x188`（只需监视这一个地址，开销可接受）。
+3. 找到条件后，反推它依赖哪个 `sc_*` 字段 → 服务端补齐。
+
+**当前 M5 状态**：加载每帧在跑、发出 204+ 条请求、服务端零 unhandled，
+但客户端内部的"加载完成"判断永不成立。**这是内容层问题，不是流程层问题。**
+
+**注意**：本轮结束后客户端仍在 `TK_SceneLoading` 状态存活，
+可直接 hook 而无需重启（省 2 分钟）。
