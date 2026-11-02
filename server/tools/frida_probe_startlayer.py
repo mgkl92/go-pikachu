@@ -4,6 +4,8 @@ Hooks the two CheckOver arms plus PM_LayerStart::create's return value. Kept sho
 (one launch, 50s window) so the run stays well under tool timeouts, and it writes
 results as they arrive instead of only at the end.
 """
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -37,11 +39,25 @@ if (base === null) { send('NO-MODULE'); } else {
 '''
 
 
+HARD_TIMEOUT_S = 100
+
+
+def _die(msg):
+    print(msg, flush=True)
+    sys.stdout.flush()
+    os._exit(0)
+
+
 def main():
-    subprocess.run(['adb', 'shell', 'am', 'force-stop', PKG], timeout=60)
-    subprocess.run(['adb', 'shell', 'logcat', '-c'], timeout=60)
+    # Guarantee the process exits well inside tool timeouts: a blocked detach()
+    # or script.load() must never cost a whole turn again.
+    signal.signal(signal.SIGALRM, lambda *_: _die('HARD-TIMEOUT'))
+    signal.alarm(HARD_TIMEOUT_S)
+
+    subprocess.run(['adb', 'shell', 'am', 'force-stop', PKG], timeout=30)
+    subprocess.run(['adb', 'shell', 'logcat', '-c'], timeout=30)
     subprocess.run(['adb', 'shell', 'am', 'start', '-n', f'{PKG}/{ACT}'],
-                   timeout=60, stdout=subprocess.DEVNULL)
+                   timeout=30, stdout=subprocess.DEVNULL)
     dev = frida.get_usb_device(timeout=15)
     session = None
     for _ in range(90):
@@ -65,13 +81,9 @@ def main():
     script = session.create_script(JS)
     script.on('message', on_msg)
     script.load()
-    time.sleep(50)
+    time.sleep(40)
     print('--- done ---', flush=True)
-    try:
-        session.detach()
-    except Exception:
-        pass
-    return 0
+    _die('ok')
 
 
 if __name__ == '__main__':

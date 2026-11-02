@@ -4643,3 +4643,41 @@ Interceptor.attach(0x1576C6C / 0x1576CA0)   // 确认实际走哪条分支
 3. 单手跑：`~/pkq-venv/bin/python -u tools/frida_probe_startlayer.py > /tmp/p.log 2>&1 &`
    然后单独 `sleep 90; tail /tmp/p.log`，把"启动"和"读取"彻底解耦
    （nohup 后台跑不会被工具超时杀掉）。
+
+### 2026-10-30 续十八：★ 探针拿到数据 —— create 成功，但 CheckOver 走了两次、场景被建了两次
+
+给探针加硬超时（`signal.alarm(100)` + `os._exit`）并**后台 detached 运行**后，
+第一次稳定拿到数据：
+```
+attached
+hooks ok
+CheckOver arm=PM_LayerStart
+PM_LayerStart::scene called
+PM_LayerStart::create ret=0x7c546aa2a0      # 非 null
+CheckOver arm=PM_LayerStart
+PM_LayerStart::scene called
+PM_LayerStart::create ret=0x7c546adec0      # 又一次，非 null
+```
+
+**两个硬结论**：
+1. **`PM_LayerStart::create()` 成功，返回非 null** —— 黑屏**不是**它失败导致的。
+   上一节"create 可能返回 null"的猜测**撤回**。
+2. **`CheckOver` 的 `PM_LayerStart` 分支被执行了 2 次**，每次都会
+   `replaceScene(PM_LayerStart::scene())` —— 即**整套场景树被创建并替换了两遍**。
+   第二次替换会把第一次建立的树（包括期间挂上的任何 layer）整个丢弃。
+
+这解释了此前所有观察：
+- 场景类名是 `CCScene`（正常，PM_LayerStart 是 layer）
+- `enterVersionLayer` / `LayerFirstLogin::create` 确实执行，但随旧树被丢弃
+- 场景树里查不到 `TK_LayerFirstLogin`
+
+**下一步（明确）**：找出 `PM_LayerGameStartCheck` 为什么被创建/驱动两次。两个方向：
+- A. `init → CheckOver` 的 patch 若被两个不同实例各调用一次，就会出现两次；
+  可把 patch 改成"进程内只执行一次"（用 cave 里的静态标志）验证；
+- B. 也可能是 `SplashActivity` 重建导致两套场景。查 logcat 里
+  `onCreate`/`onResume` 次数即可区分。
+
+**基建已修好（重要，后续都靠它）**：
+- 探针必须自带 `signal.alarm(100)` + `os._exit(0)` 硬超时；
+- 必须 `nohup ... > /tmp/x.log 2>&1 &` 后台跑，另起一条命令 `sleep 75; cat` 读结果。
+  这样彻底绕开工具 400s 超时。
