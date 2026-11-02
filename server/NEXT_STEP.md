@@ -4477,3 +4477,31 @@ return x19
 2. 稳定后再做 fix12 vs fix14 的 A/B（同一 patch 各跑 3 次）。
 3. 若 `tick→CheckOver` 确属必要，把它改成**一次性驱动**（tick hook 内静态标志），
    既保留驱动又避免每帧 replaceScene。
+
+### 2026-10-30 续十二：★ fix12 是确定性的（3/3），frida 注入才是干扰源
+
+不挂 frida，连续 3 次冷启动（fix12，同一环境）：
+```
+run1: init=successed  goTo=1  enterVersion=1
+run2: init=successed  goTo=1  enterVersion=1
+run3: init=successed  goTo=1  enterVersion=1
+```
+即 `go to : TK_SceneServerList` 与 `Test TK_SceneLoginBackground::enterVersionLayer()`
+**每次都出现**。此前"探针零命中"的几次，是 **frida 注入 + replaceScene hook 里调用
+`Thread.backtrace()` 改变了启动时序**导致的假阴性，不是 patch 或流程的问题。
+
+**操作规则（此后遵守）**：
+1. 判定流程是否推进，**只用 logcat 判据**（`grep -c "Test TK_"` /
+   `grep -c "go to : TK_SceneServerList"`），不要用 hook 命中与否判断。
+2. frida 只在需要读内存/调用函数时用，且**不要在高频函数（如 replaceScene、tick）
+   里调用 `Thread.backtrace()`**，那会显著改变时序。
+3. A/B 比较必须不挂 frida 跑 logcat 统计。
+
+**当前状态（fix12，3/3 稳定）**：
+```
+init successed → go to : TK_SceneServerList → enterVersionLayer 执行
+场景树 = TK_SceneLoginBackground，但其中 0 个 TK_LayerFirstLogin / 0 个 CCControlButton
+```
+即 `enterVersionLayer` 跑了、`create` 也跑过（此前 trace 证实），但 layer 不在
+`TK_SceneLoginBackground` 的树里 —— 下一步要查 `create` 返回的 layer 被 addChild 到了
+哪个父节点（我们 patch 成 tag=101 的那次 addChild），以及该父节点是否就是当前场景。
