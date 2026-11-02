@@ -5,6 +5,77 @@
 
 ---
 
+## 0. 2026-11-02 更正（覆盖 4.8 / 5.1，先读这一节）
+
+前一版把 `+0x188` 当成 `initData` 写一次、此后永不变的"阶段号"，这个前提是错的。
+本轮用反汇编 + 实机把整条计数链跑通了：
+
+### 0.1 `+0x188` 是在 `onServerMsgRecv` 里逐条递增的
+
+`initData` 里的 `str w19,[x20,#0x188]` 中 `w19 = 0`（`mov x19,#0`），只是清零。
+真正的写入在 `onServerMsgRecv @0x1e4abdc`，共 5 段 `ldr/add #1/str`：
+
+```
+0x1e4aff8  ldr w0,[x22,#0x188]; add w0,w0,#1; str w0,[x22,#0x188]
+0x1e4b128  同上（公共 log 块）
+0x1e4b1c8  同上
+0x1e4b220  同上
+0x1e4b334  同上
+```
+
+每条被跟踪的应答处理完都会 `unregisterResponseObject`，所以同一条命令只计一次。
+`tick` 的 `cmp w0,#0x11; b.le ret` 语义是 **"18 条数据全到才继续"**（>17）。
+
+**会 +1 的 18 条命令**（这就是 M5 的完整等待集）：
+
+```
+0x2776 0x27AA 0x27DA 0x283F 0x28AC 0x28BB 0x28D3 0x296D 0x2984
+0x298E 0x2A32 0x2A96 0x2AFA 0x2D52 0x3B62 0x3B67 0x3C9F 0x4012
+```
+
+另有 7 条虽被 `initData` 注册、但 `onServerMsgRecv` 的分发里没有分支，
+**不会 +1**：`0x28DC 0x28E6 0x2917 0x296A 0x2B5E 0x2F46 0x2F47`。
+
+### 0.2 真正缺的只有 3 个协议点（不是 9 个 handler）
+
+| 命令 | 实际情况 | 服务端原来的问题 |
+|---|---|---|
+| `0x28BB` | 是 `cs_ger_info 0x28A1` 的应答；客户端请求对象的 `+0x20` 就是 `0x28BB` | `ResponseCommandFor` 一律 `+1`，回成了 `0x28A2` |
+| `0x2984` | `ItemManager::sc_item_bag`，是全量背包快照，客户端不发对应的 `cs_*` | 从不发送；`cs_item_bag 0x2969` 的 `+1` 应答 `0x296A` 是 `sc_item_new` |
+| `0x3B67` | 团队战力广播，`TK_TeamData` / 加载场景都等它，没有发送方 | 从不发送 |
+
+`0x3B62` **不是**缺失：它就是 `cs_trSpecial_info 0x3B61` 的 `+1` 应答，handler 早就存在。
+`0x28BB` 的 handler（`Handle_TK_GerManager__cs_ger_info`）也存在，只是应答号错。
+
+### 0.3 已改（`pkq/server`）
+
+- `include/pkq/frame.hpp`：`ResponseCommandFor(0x28A1) -> 0x28BB`，并加自检。
+- `src/world.cpp`：`OnItemBag` 追加 `0x2984` push；`OnGerPosList` 追加 `0x3B67` push；
+  新增 `TakePushes()`，`src/main.cpp` 在正常应答后按序写出。
+- `src/world.cpp` / `src/repository.cpp`：新增 `EnsureRoleBound()` + `LoadFirstRole()`。
+  强制加载走的是新 socket、不发 `cs_account_login`，没有角色时所有 role 应答都是
+  1 字节错误包；现在自动绑定 DB 里第一条角色。
+- `tools/vertical_slice.py`：跳过 `0x2984/0x3B67` 这两条 push；`cs_ger_info` 允许 `0x28BB`。
+
+### 0.4 实测结果与新的卡点
+
+修完后单会话实测：`+0x188` 从 0 涨到 **12**（修前只有 1~2），
+`0x28BB / 0x2984 / 0x3B67` 三条都在 `onServerMsgRecv` 里被观察到并 +1。
+
+**新卡点（客户端侧，不再是 sc_* 缺失）**：
+
+- `SocketHeartBit::cs_autoconnect @0x112c270` 会调用
+  `SocketClient::clearResponseObjects @0x112ada8`，**把所有 24 个加载回调清空**。
+  客户端一重连，`+0x188` 就停在当前值。
+- 客户端会并行开 8 个 recv 线程，但都从 `[SocketClient+0x20]` 读同一个 fd；
+  多个线程抢同一个流，日志里出现成片的 `error get <巨大数字>`（把 kind/cmd/payload
+  当成了长度）。这才是"应答发了但场景收不到"的直接原因。
+
+下一步要么让连接不再重连（保持单会话、心跳及时），要么在重连后重新触发一次
+`initData`（注册 24 个回调）再补齐剩余 6 条。
+
+---
+
 ## 1. 目标与当前状态
 
 **总目标**：`pkq/server`（自建 C++ 服务端）+ 原版真客户端 `net.crimoon.pm.quickgame`
@@ -393,6 +464,9 @@ SocketClient::registerResponseObject 0x112bcec   (第 2 参数 w1 = sc cmd id)
 | `frida_goto_serverlist.py` | 渲染线程装 `TK_SceneServerList` |
 | `frida_goto_loading.py` | 渲染线程装 `TK_SceneLoading::create(0)`（**本轮起点**） |
 | `frida_watch_stage.py` | 监视 `TK_SceneLoading+0x188` 变化 + 每个 `onServerMsgRecv`，用来定位哪个应答推进阶段 |
+| `frida_probe_loading_stage.py` | 附着到已存在的加载场景，打印 `+0x188/+0x190` 与每个应答的 cmd（注意 cmd 要按大端读 wire 字节） |
+| `frida_loading_trace.py` | 单会话内安装场景 + trace；**不要**和 `frida_goto_loading.py` 分两个会话跑，Interceptor 会互相覆盖 |
+| `frida_loading_trace2.py` | 纯安装 + trace（不发登录/握手），`CREATE_ARG=0/1` 控制 `create(bool)` |
 | `frida_goto_maincity.py` | 渲染线程调 `TK_SceneMain::scene(1)`（**会崩，见 4.6**） |
 | `frida_find_table_delegate.py` | 找 `CCTableView` 的 delegate/dataSource |
 | `frida_list_menu_items.py` | 枚举 `CCMenuItem` 及位置 |

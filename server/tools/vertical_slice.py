@@ -30,6 +30,7 @@ class Client:
     def __init__(self, port: int, timeout: float = 10.0):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
         self.sock.settimeout(timeout)
+        self.pushes: list[Response] = []
 
     def close(self):
         self.sock.close()
@@ -64,8 +65,17 @@ class Client:
         body = bytes([0]) + struct.pack(">H", cmd) + payload
         self.sock.sendall(struct.pack(">H", 2 + len(body)) + body)
         response = self._read_response()
-        assert response.cmd == (cmd + 1) & 0xFFFF, \
-            f"response cmd 0x{response.cmd:04x} != request+1 0x{(cmd + 1) & 0xFFFF:04x}"
+        # The loading protocol has server-initiated frames that have no matching
+        # request (0x2984 full bag, 0x3B67 team fight power). They may arrive
+        # between request/reply pairs; buffer them instead of failing the call.
+        while response.cmd in (0x2984, 0x3B67):
+            self.pushes.append(response)
+            response = self._read_response()
+        # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
+        # for request 0x28A1 (see ResponseCommandFor in include/pkq/frame.hpp).
+        expected = 0x28BB if cmd == 0x28A1 else (cmd + 1) & 0xFFFF
+        assert response.cmd == expected, \
+            f"response cmd 0x{response.cmd:04x} != expected 0x{expected:04x}"
         return response
 
 

@@ -66,6 +66,7 @@ void World::CloseSession(uint64_t session_id) {
     if (role_it != roles_.end()) repository_->SaveRole(*role_it->second);
   }
   sessions_.erase(it);
+  pushes_.erase(session_id);
 }
 
 std::vector<uint8_t> World::Submit(uint64_t session_id, uint16_t cmd,
@@ -86,6 +87,23 @@ std::vector<uint8_t> World::Submit(uint64_t session_id, uint16_t cmd,
   if (ok != nullptr) *ok = request->ok;
   if (reply != nullptr) *reply = request->reply;
   return std::move(request->response);
+}
+
+std::vector<Frame> World::TakePushes(uint64_t session_id) {
+  std::lock_guard<std::mutex> guard(mutex_);
+  std::vector<Frame> out;
+  const auto it = pushes_.find(session_id);
+  if (it == pushes_.end()) return out;
+  out = std::move(it->second);
+  pushes_.erase(it);
+  return out;
+}
+
+void World::QueuePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> payload) {
+  Frame frame;
+  frame.cmd = cmd;
+  frame.payload = std::move(payload);
+  pushes_[session_id].push_back(std::move(frame));
 }
 
 bool World::ShouldAnswer(uint16_t cmd) {
@@ -164,7 +182,23 @@ void World::HandleRequest(Request* request) {
   request->ok = true;
 }
 
+void World::EnsureRoleBound(SessionState* session) {
+  if (session == nullptr || session->LoggedIn()) return;
+  auto role = repository_->LoadFirstRole();
+  if (!role.has_value()) return;
+  session->account_id = role->account_id;
+  session->role_id = role->id;
+  roles_[role->id] = std::make_shared<Role>(*role);
+  std::printf("[world] session %llu bound to role %lld without cs_account_login\n",
+              static_cast<unsigned long long>(session->id),
+              static_cast<long long>(role->id));
+}
+
 void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, SerBuffer* out) {
+  // The forced TK_SceneLoading path opens a fresh socket and never sends
+  // cs_account_login, so without this every role-based handler answers with the
+  // one-byte error stub and the loading scene has no data to build the city.
+  EnsureRoleBound(session);
   switch (cmd) {
     case kCmdVersion: OnVersion(session, in, out); break;
     case kCmdAccountHeart: OnAccountHeart(session, in, out); break;
@@ -606,6 +640,14 @@ void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(0);
   out->WriteU8(0);
   out->WriteU16(0);
+
+  // 0x3B67 is a broadcast, not a reply: TK_TeamData::onServerMsgRecv and
+  // TK_SceneLoading::onServerMsgRecv (loading index TRFIGHTPOWER) both wait for
+  // it, but no cs_* sender exists. Push the current (MVP) team power after the
+  // position list so the loading index can advance.
+  SerBuffer power;
+  power.WriteU64(0);
+  QueuePush(session->id, 0x3B67, power.raw());
 }
 
 void World::OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -770,6 +812,21 @@ void World::OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU64(static_cast<uint64_t>(stack.item_id));     // item UID (MVP: id as uid)
     WriteItemRecord(static_cast<uint64_t>(stack.item_id), stack, out);
   }
+
+  // TK_SceneLoading::initData also registers 0x2984 (ItemManager::sc_item_bag)
+  // and its loading index only advances on that command. cs_item_bag's normal
+  // reply is 0x296A = sc_item_new, which is a different handler, so the full
+  // bag snapshot has to follow as a separate server-initiated frame.
+  SerBuffer bag;
+  const auto count = static_cast<uint16_t>(role->items.size());
+  bag.WriteU16(static_cast<uint16_t>(count + 1));  // a >= b is required
+  bag.WriteU16(1);                                 // b == 1: replace the whole bag
+  bag.WriteU16(count);
+  for (const ItemStack& stack : role->items) {
+    bag.WriteU64(static_cast<uint64_t>(stack.item_id));
+    WriteItemRecord(static_cast<uint64_t>(stack.item_id), stack, &bag);
+  }
+  QueuePush(session->id, 0x2984, bag.raw());
 }
 
 void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {

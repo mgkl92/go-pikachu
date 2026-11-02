@@ -15,6 +15,7 @@
 
 #include "pkq/catalog.hpp"
 #include "pkq/domain.hpp"
+#include "pkq/frame.hpp"
 #include "pkq/repository.hpp"
 #include "pkq/dispatcher.hpp"
 #include "pkq/ser_buffer.hpp"
@@ -66,6 +67,12 @@ class World {
   std::vector<uint8_t> Submit(uint64_t session_id, uint16_t cmd, std::span<const uint8_t> payload,
                               bool* ok, bool* reply = nullptr);
 
+  // Frames queued by a handler that must follow the normal reply on the same
+  // socket (the client waits for a few server-initiated `sc_*` messages that
+  // have no matching `cs_*`). The IO thread drains and writes them after the
+  // reply so the wire order matches the real server.
+  std::vector<Frame> TakePushes(uint64_t session_id);
+
   void OpenSession(uint64_t session_id, std::string peer);
   void CloseSession(uint64_t session_id);
 
@@ -112,6 +119,11 @@ class World {
   void OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
 
   Role* RoleOf(SessionState* session);
+  // A socket that skips cs_account_login (the forced loading scene does) has no
+  // role, so every role-based reply degrades to the one-byte error stub. Bind
+  // the first persisted role so a fresh socket can load real data.
+  void EnsureRoleBound(SessionState* session);
+  void QueuePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> payload);
   void WriteRoleSummary(const Role& role, SerBuffer* out);
   // Full 62-field snapshot matching TK_RoleData::sc_role_info.
   void WriteRoleSnapshot(const Role& role, SerBuffer* out);
@@ -129,6 +141,7 @@ class World {
   std::condition_variable cv_;
   std::deque<std::shared_ptr<Request>> inbox_;
   std::unordered_map<uint64_t, SessionState> sessions_;
+  std::unordered_map<uint64_t, std::vector<Frame>> pushes_;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
 
   std::atomic<bool> running_{false};

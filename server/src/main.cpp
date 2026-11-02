@@ -245,6 +245,7 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
   bool first_packet = true;
 
   while (true) {
+    bool push_failed = false;
     uint8_t length_bytes[2];
     if (first_packet) {
       // The sniffing step already consumed the start of this packet.
@@ -335,6 +336,22 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
       std::printf("\n");
     }
     if (!WriteExactly(fd, encoded.data(), encoded.size())) break;
+
+    // A few protocol steps are server-initiated: the client's loading scene
+    // registers them but never sends a matching cs_* request (full item bag
+    // 0x2984, team fight power 0x3B67). They must follow the normal reply on the
+    // same socket, in the order the handlers queued them.
+    for (const pkq::Frame& push : world->TakePushes(session_id)) {
+      std::vector<uint8_t> push_encoded = pkq::EncodeResponseFrame(push);
+      std::printf("[net] session %llu push cmd=0x%04x out=%zuB\n",
+                  static_cast<unsigned long long>(session_id), push.cmd,
+                  push.payload.size());
+      if (!WriteExactly(fd, push_encoded.data(), push_encoded.size())) {
+        push_failed = true;
+        break;
+      }
+    }
+    if (push_failed) break;
   }
 
   world->CloseSession(session_id);
@@ -390,6 +407,9 @@ int SelfTest() {
   expect(pkq::DecodeFrame(packet, &decoded), "frame round trip");
   expect(decoded.cmd == frame.cmd, "cmd preserved");
   expect(pkq::ResponseCommandFor(0x27DE) == 0x27DF, "response cmd = request + 1");
+  // cs_ger_info is the one known pair the client waits for under a non-adjacent
+  // id: request 0x28A1, registered reply 0x28BB.
+  expect(pkq::ResponseCommandFor(0x28A1) == 0x28BB, "cs_ger_info reply is 0x28BB");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

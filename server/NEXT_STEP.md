@@ -6336,3 +6336,56 @@ b.le 0x1e49c50       ; 1 <= 17 → 跳到收尾块 → ret
 
 **当前 M5 状态**：`initData` 已跑、204+ 条请求已发、应答回调已注册，
 但触发"mode > 17"的那个应答条件未满足。**这是最后一个未知点。**
+
+### 2026-11-02 续七十：`+0x188` 的真相与 M5 的三个协议缺口
+
+**推翻续六十八/六十九的前提**：`initData` 的 `str w19,[x20,#0x188]` 里 `w19=0`
+（`mov x19,#0`），只是清零。真正的递增在 `onServerMsgRecv @0x1e4abdc`：
+
+```
+0x1e4aff8 / 0x1e4b128 / 0x1e4b1c8 / 0x1e4b220 / 0x1e4b334
+  ldr w0,[x22,#0x188]; add w0,w0,#1; str w0,[x22,#0x188]
+```
+
+每处理一条被跟踪的应答就 +1，并立刻 `unregisterResponseObject`，所以只计一次。
+`tick` 的 `cmp w0,#0x11; b.le ret` = “18 条全到才继续”。
+
+**完整等待集（18 条，全部 +1）**：
+
+```
+0x2776 0x27AA 0x27DA 0x283F 0x28AC 0x28BB 0x28D3 0x296D 0x2984
+0x298E 0x2A32 0x2A96 0x2AFA 0x2D52 0x3B62 0x3B67 0x3C9F 0x4012
+```
+
+注册但不分发、不 +1 的 7 条：`0x28DC 0x28E6 0x2917 0x296A 0x2B5E 0x2F46 0x2F47`。
+
+**协议映射更正**：
+
+- `0x28BB` = `cs_ger_info 0x28A1` 的应答（请求对象 `+0x20` 存的就是 0x28BB），
+  不是 `0x28BA+1`。服务端原来一律 `+1` 回 `0x28A2`，客户端不认。
+- `0x2984` = `ItemManager::sc_item_bag` 全量快照，没有对应 `cs_*`；
+  `cs_item_bag 0x2969` 的 `+1` 应答 `0x296A` 是 `sc_item_new`。
+- `0x3B67` = 团队战力广播，无发送方，必须服务端 push。
+- `0x3B62` 不是缺失，就是 `cs_trSpecial_info 0x3B61` 的 `+1` 应答。
+
+**已改服务端**：
+
+- `ResponseCommandFor(0x28A1) -> 0x28BB`（frame.hpp + self-test）。
+- `World::TakePushes()`：`OnItemBag` 后推 `0x2984`，`OnGerPosList` 后推 `0x3B67`
+  (u64)，main.cpp 在正常应答后按序写出。
+- `EnsureRoleBound` + `Repository::LoadFirstRole`：强制加载的新 socket 不发登录，
+  没有角色时所有 role 应答都是 1 字节错误包；现在自动绑 DB 第一条角色。
+
+**实测**：`+0x188` 从 0 涨到 12（修前 1~2），0x28BB/0x2984/0x3B67 都被观察到 +1。
+
+**新卡点（客户端侧）**：
+
+- `SocketHeartBit::cs_autoconnect @0x112c270` 会调 `clearResponseObjects @0x112ada8`，
+  一次重连就把 24 个加载回调全部清空。
+- 客户端并行开 8 个 recv 线程，但都从 `[SocketClient+0x20]` 读同一个 fd，
+  日志成片 `error get <巨大数字>`（把 kind/cmd 当长度），流被读串。
+
+工具：`tools/frida_loading_trace.py`（单会话安装+trace）、
+`tools/frida_loading_trace2.py`（不调用登录/握手，纯安装+trace，支持 `CREATE_ARG=0/1`）、
+`tools/frida_probe_loading_stage.py`（附着到已有场景读 idx）。
+跨 Frida 会话的 Interceptor 会互相覆盖，`create` 必须和 trace 在同一个脚本里。

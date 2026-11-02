@@ -28,6 +28,10 @@ class Repository {
   std::optional<Account> CreateAccount(const std::string& name, const std::string& token);
 
   std::optional<Role> LoadRoleByAccount(int64_t account_id);
+  // Used when a socket reaches the game protocol without cs_account_login (the
+  // forced loading scene opens a fresh socket and never logs in). Single-player
+  // server: any persisted role is better than the one-byte "no role" reply.
+  std::optional<Role> LoadFirstRole();
   bool CreateRole(Role* role);           // assigns id, persists role + gers + items
   bool SaveRole(Role& role);             // role row + gers + items in one transaction;
                                          // gers with id==0 are INSERTed and get rowids

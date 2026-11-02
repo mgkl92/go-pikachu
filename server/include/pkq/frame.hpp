@@ -32,8 +32,13 @@ struct Frame {
   std::vector<uint8_t> payload;
 };
 
-// Response command id is always request command id + 1 (reversed from SocketClient).
+// Response command id is normally request command id + 1, but the client's
+// request object stores the id it actually waits for, and a few pairs are not
+// consecutive. `TK_GerManager::cs_ger_info` sends 0x28A1 and registers 0x28BB
+// for `sc_ger_info`; answering 0x28A2 leaves that callback (and the loading
+// scene's index counter) waiting forever.
 inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
+  if (request_cmd == 0x28A1) return 0x28BB;
   return static_cast<uint16_t>(request_cmd + 1);
 }
 

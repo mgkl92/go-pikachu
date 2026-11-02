@@ -169,6 +169,12 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   return role;
 }
 
+std::optional<Role> Repository::LoadFirstRole() {
+  Statement stmt(db_, "SELECT account_id FROM role ORDER BY id LIMIT 1");
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
+  return LoadRoleByAccount(sqlite3_column_int64(stmt.stmt, 0));
+}
+
 bool Repository::LoadGers(Role* role) {
   Statement stmt(db_, "SELECT id,type_id,star,level,exp FROM ger WHERE role_id=?1 ORDER BY id");
   stmt.BindInt64(1, role->id);
