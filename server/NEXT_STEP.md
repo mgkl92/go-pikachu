@@ -4713,3 +4713,41 @@ mResumedActivity: .../com.crimoon.common.ProjectTK        ← 最终在前台的
      `..._gologin`，让它立刻触发 `onLoginWithPath` 而不进 Java UI）。
 3. 验证判据（纯 logcat，无需 frida）：`grep -c "quickgamesdk.activity.LoginActivity"`
    期望为 0，同时 `go to : TK_SceneServerList` 仍为 1。
+
+### 2026-10-30 续二十：★ 场景树有实质内容，黑屏转向「渲染」而非「逻辑」
+
+当前 running scene 的完整 dump（fix12，流程跑完后的稳定态）：
+```
+0|640x1223|N7cocos2d7CCSceneE
+1|640x1223|23TK_SceneLoginBackground      ← 登录背景场景（12 字符类名）
+2|640x1222|N7cocos2d7CCLayerE
+4|1000x1000|CCSprite    (world=334,1185)
+3|113x22|CCLabelTTF      (world=580,1186)
+3|tag=0|146x22|CCLabelTTF
+3|768x1600|CCSprite      (world=320,611)
+7|256x256|CCSprite       (world=328,755)
+6|811x663|CCSprite
+6|418x418|CCSprite  ×2
+```
+即**场景树结构完整**：有 layer、有整屏 sprite（768x1600 背景）、有 4 个角色/装饰 sprite、
+有 3 个 label（其中一个是版本号）。**逻辑层是活的**，不是空场景。
+
+**因此黑屏的归因要改**：不再是"场景没建/被丢弃"，而是**有节点但没画出来**。
+最可能的解释是渲染管线：
+```
+cocos2d: ERROR: Failed to link program: 61
+OpenGL error 0x0501 in ... (GL_INVALID_VALUE)
+```
+此前把 `Failed to link program: 61` 标为"Metal 下良性"——**这个判断现在需要撤回/重审**：
+若自定义 shader program 链接失败，所有依赖它的 sprite 都不会渲染 → 场景树完整但屏幕全黑，
+与观察**完全一致**。
+
+**下一步（新方向，优先级最高）**：
+1. 确认黑屏是否渲染问题：截屏后统计非黑像素比例；若 > 0 说明部分能画，若 =0 则是渲染全挂。
+2. 查 `Failed to link program: 61` 的具体 program（哪个 shader）以及失败原因
+   （GLSL 版本/精度/attribute 不匹配）。`61` = `GL_LINK_STATUS` 相关错误码，
+   `0x0501` = `GL_INVALID_VALUE`。
+3. 若确认是 shader 链接失败，考虑：
+   - 换模拟器 GPU 模式（`-gpu swiftshader_indirect` / `-gpu host`）——此前记录"不要换 GPU 模式"，
+     但那是在"逻辑未通"阶段下的结论，现在要重审；
+   - 或降低 GLES 版本 / 关闭自定义 shader 的 patch。
