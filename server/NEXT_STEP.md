@@ -4556,3 +4556,40 @@ adb shell pidof net.crimoon.pm.quickgame  -> pid -> dev.attach(pid)
 **本轮已验证**：探针跑过的那次，logcat 里 `go to : TK_SceneServerList` 与 `Test TK_`
 各命中 1 次 —— 说明 force-stop + am start + attach(pid) 这条链路可用，
 只是输出因缓冲丢失，尚未看到 addChild 的 parent/scene 数据。
+
+### 2026-10-30 续十五：addChild 的 parent ≠ running scene，但这属正常结构
+
+用 `python3 -u` 跑 `tools/frida_probe_addchild.py`（附成功后数据）：
+```
+> addChild parent=0x7c546a6b20 child=0x7c646b8930 scene=0x7c346aaf50 same=false
+```
+**解读（重要，避免误判）**：cocos 的正常层级是
+`CCScene → 某个 Layer(this) → 新 layer(child)`，所以 `parent` 本来就是中层 layer
+而不是 scene，`same=false` **是预期结果，不是 bug**。这次 hook 恰好落在
+`enterVersionLayer` 里 `this->addChild(layer, 0, 101)` 上，parent 就是那个 this。
+
+**因此结论**：addChild 挂载点是合理的，layer 之所以"看不见"，不是挂错父节点，
+而是**这整棵树所在的场景在此后又被 replaceScene 换掉**（trace 里两次
+`replaceScene -> N7cocos2d7CCSceneE`）。
+
+**剩余的真正问题**缩小为一个：为什么 `TK_SceneLoginBackground` 的场景被替换后，
+`TK_LayerFirstLogin` 没有随之出现在新场景里。两种可能：
+1. 替换发生在 addChild **之前**（则 layer 加到了已脱离的旧树上）；
+2. 替换发生在 **之后**，但新场景 `PM_LayerStart::scene()` 只 addChild 了
+   `PM_LayerStart` layer，登录 layer 自然不在其中 —— 也就是**流程走错了分支**：
+   本该留在登录场景等 SDK 登录完成，却直接跳去了 `PM_LayerStart`。
+
+结合早前 `CheckOver` 的判断（`TK_SDKManager` 登录态虚调用被 patch 成直接跳
+"未登录 → PM_LayerStart"），**第 2 种可能性的证据更强**：我们为了让启动检查通过，
+强行让它走"未登录"分支去 `PM_LayerStart`，而 `enterVersionLayer` 是登录场景的路径，
+两条路径互相打架。
+
+**下一步候选**：
+- A. 让 `CheckOver` 走"已登录"分支（`cmp w0,#2` → 恒等），直接进
+  `PM_LayerStart`，**不再经过** `TK_SceneLoginBackground` 的 SDK 登录 UI；
+- B. 反过来，让登录场景流程完整走完（不跳 PM_LayerStart），靠我们已打通的
+  自动登录链（`build_jni_login` → `onLoginWithPath` → `/guest`）推进。
+
+A 更符合"客户端自主可控"（跳过整个 QuickSDK UI），且已经具备条件
+（`goLogin` 链 + tag101 已验证）。建议下轮先试 A：改 `0x1576c68` 的
+`b.eq 0x1576ca0`（已登录分支）为无条件 `b`。
