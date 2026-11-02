@@ -5802,3 +5802,44 @@ vtable+0x40 → init()               ← 返回 0 就跳过
 它的行为不能代表客户端正常流程。这一点在续四十五~五十三里没有说清，现在补上。
 
 **建议**：下轮先做"自然流程能走多远"的基线测试，再决定后续方向。
+
+### 2026-10-30 续五十五：★ 对照实验结果 —— 自然流程一个协议请求都不发
+
+不挂任何 frida、清空服务端日志、冷启动 110 秒后：
+```
+cs_ 协议请求数 = 0
+服务端日志里只有 HTTP：
+  GET  /<productCode>-<channel>.html   -> 200
+  POST /v1/api/init                    -> 200
+  POST /v1/system/init                 -> 200
+  POST /v1/system/getNotice            -> 200
+  POST /v2/users/checkVersion
+logcat: init successed, go to : TK_SceneServerList
+截屏:   non-black 88.33%（登录背景正常渲染）
+```
+
+**这是本会话最重要的对照结论**：
+1. **自然流程只走 HTTP（QuickSDK 初始化），从不打开游戏 TCP 协议连接。**
+   之前所有 `cs_*`（179 / 511 / 172 条）**全部来自 frida 强制
+   `TK_SceneLoading::create(0)`**，因为 `TK_SceneLoading::cs_account_login`
+   会自己发登录。
+2. 结合续三十九（`tableCellTouched` 是空 `ret`）：**客户端根本没有"点服务器→登录"
+   这条路径**，所以它停在服务器列表、零协议请求。
+3. 因此**历史里程碑 M3/M4 描述的行为（客户端自主发 cs_version/cs_account_login）
+   在当前 fix12 上并不成立** —— 需要重新核实（可能是更早的 fix11 + auto-login patch
+   时期的现象）。
+
+**推论（下一步方向）**：
+既然 `TK_SceneLoading` 能自己完成登录+拉数据（511 条），那么
+**"进入主城"的唯一缺口就是 `TK_SceneMain` 构造所需的数据**。
+而那个 `0x38` 崩溃可能确实是我们跳过正常资源加载导致的（续五十四）。
+
+**建议下一轮**（成本从低到高）：
+1. **让 `TK_SceneLoading` 自然完成**：强制装上后**不去调 toEngerGame**，
+   耐心等 3~5 分钟，看它是否会自己转场（本轮只等了 40s）。
+2. 若一直不转场，再查 `initDataOnFrame` 的完成条件。
+3. 最后才考虑"主城数据缺失"方向。
+
+**方法论教训（已第三次修正判断）**：本轮对照实验证明，
+**之前关于"加载卡在某个应答"的所有推断都建立在 frida 强制路径上**，
+不能代表客户端真实行为。**先做对照，再下结论。**
