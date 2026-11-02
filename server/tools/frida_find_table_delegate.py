@@ -49,10 +49,11 @@ if (base === null) { send('NO-MODULE'); } else {
     // The delegate sits somewhere in the object header; report every member that
     // resolves to an object with a usable RTTI name.
     var seen = [];
-    for (var off = 0; off < 0x120; off += 8) {
+    for (var off = 0; off < 0x400; off += 8) {
       try {
         var v = table.add(off).readPointer();
-        if (!inModule(v)) continue;
+        // Objects live on the heap, so test the target's vtable instead.
+        if (!inModule(v.readPointer())) continue;
         var nm = cname(v);
         if (nm === null || nm === '?') continue;
         seen.push('+' + off.toString(16) + '=' + v + ' ' + nm);

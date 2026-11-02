@@ -5260,3 +5260,44 @@ emulator=up  server=up  dns=up      ← 进程都在，但客户端 init 仍失�
 
 **重要**：`restart_env.sh` 默认推 `build/libgame_fix12.so`（md5
 `2b7a1694b632ad42729773a8d522051a`），这是 3/3 稳定基线，不要换成 fix14。
+
+### 2026-10-30 续三十八：★ 找到了 CCTableView 和 delegate 子对象
+
+环境修复后（`restart_env.sh`，so=fix12）→ `init successed` +
+`go to : TK_SceneServerList`，但**自然流程只打日志不真进场景**（dump 出的仍是
+裸 CCScene，112 节点、无 TK_ 类名）。用 `frida_goto_serverlist.py` 强制装场景后成功：
+```
+hook ok
+create()=0x7d6a0c2db0
+replaceScene done
+table=0x7d8a0a3480 class=N7cocos2d9extension11CCTableViewE
+```
+
+**关键坑（已修）**：扫成员指针时不能判 `inModule(v)` —— 对象在**堆**上，
+只有它的 **vtable** 在模块里。改成 `inModule(v.readPointer())` 后立刻有数据，
+扫描范围也从 0x120 扩到 0x400。
+
+**CCTableView 成员布局（实测）**：
+```
++c0  CCNode                  
++f8  CCScheduler
++100 CCActionManager
++198 CCTableView      0x7d8a0a3760   ← 另一个关联 table view
++1b0 CCLayer          0x7d59fc4750
++1e8 CCArray
++218 self             0x7d8a0a3480
++288 self             0x7d8a0a3480
++318 CCArrayForObjectSorting
++320 CCArrayForObjectSorting
++328 18TK_SceneServerList  0x7d6a0c2f78   ← ★ delegate
++330 18TK_SceneServerList  0x7d6a0c2f80   ← ★ dataSource
+```
+
+**结论**：`CCTableView` 的 **delegate 就是 `TK_SceneServerList` 自身**
+（多继承子对象，`scene + 0x1c8`，因为 scene=0x7d6a0c2db0）。
+`+328`/`+330` 两个指针相差 8 字节，正是多继承下 `CCTableViewDelegate` 与
+`CCTableViewDataSource` 两个基类子对象的位置。
+
+**下一轮**：读 `0x7d6a0c2f78` 的 vtable，找
+`tableCellTouched(CCTableView*, CCTableViewCell*)` 槽位 → 取 cell 0 → 调用。
+（注意指针每次运行都变，必须每次重新定位，不能硬编码。）
