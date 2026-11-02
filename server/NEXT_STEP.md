@@ -6022,3 +6022,36 @@ send('stage='+this.context.x0.add(0x188).readS32()
 - 若 `stage <= 17` → 已进转场块，说明问题在块内更深处（0x1e49c50 之后到 0x1e49c90 之间）
 
 **这一步把"不知道卡在哪"变成了"读三个整数/布尔值"。**
+
+### 2026-10-30 续六十二：★★★ 真正的进入点 = `PM_LoadingManager::onEnterGame()` @0x18d9774
+
+**实测 tick 的三个字段每帧都是 `seq=1 f18e=1 f18c=0`** —— 即 `seq=1 <= 17`，
+所以 `0x1e49b00` 的 `b.le 0x1e49c50` **确实被走了**。
+
+**但 `0x1e49c50` 不是转场块，而是函数退出前的收尾**（0x1e49c64–0x1e49c78
+恢复寄存器 + `ret`）。真正的进入块在 **`0x1e49c7c`**：
+```
+1e49c7c: bl   PM_LoadingManager::getInstance()   @0x18d9680
+1e49c80: bl   PM_LoadingManager::onEnterGame()   @0x18d9774   ← ★★★ 进入游戏
+1e49c84: bl   CCDirector::sharedDirector()
+1e49c88: mov  x20, x0
+1e49c8c: mov  w0, w19
+1e49c90: bl   TK_SceneMain::scene(bool)          @0x1e5039c   ← 建主城
+```
+
+**进入条件是 `0x1e49b40: cbnz w0, 0x1e49c7c`** —— 即 `0x1e49b40` 处的 w0 必须非 0。
+（`0x1e49b40` 之前是 `0x1e49b0c: ldrb w0,[x20,#0x18c]` 和
+`0x1e49b10: cbnz w0, 0x1e49cb4` 等分支链。）
+
+**而且发现了一个新的关键类：`PM_LoadingManager`**（`getInstance @0x18d9680`、
+`onEnterGame @0x18d9774`）。它是加载流程的管理者，**比 `TK_SceneLoading` 更接近根**。
+
+**下轮（明确且短）**：
+1. hook `0x1e49b40` 或直接在 `tick` 里判断 w0 来源 —— 看 `0x1e49b28–0x1e49b40`
+   之间哪条路径被走、w0 是什么。
+2. **直接调用 `PM_LoadingManager::getInstance()->onEnterGame()`**（`0x18d9774`），
+   **在渲染线程**。如果它自己会完成"设数据 + 建主城"，那 M5 就成了。
+3. 反汇编 `PM_LoadingManager::onEnterGame`（先查它大小）看它做什么 ——
+   很可能就是"把加载好的数据灌进各 Manager"的收尾函数。
+
+**这是本会话最接近 M5 的发现。**
