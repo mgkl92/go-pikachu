@@ -44,7 +44,10 @@ def should_hijack(name: bytes) -> bool:
 def forward(data: bytes):
     """Send the original query upstream and return the raw response."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(3.0)
+    # Short timeout: a slow upstream must not block the client's DNS thread (that
+    # surfaced as EAI_NODATA and a failing channel-SDK init). We fall back to the
+    # loopback answer below instead.
+    sock.settimeout(0.8)
     try:
         sock.sendto(data, UPSTREAM)
         reply, _ = sock.recvfrom(512)
@@ -78,7 +81,9 @@ def answer(data: bytes) -> bytes:
         reply = forward(data)
         if reply:
             return reply
-        return b""
+        # Upstream unavailable: answer with the loopback instead of silence so the
+        # caller gets *an* address immediately rather than an EAI_NODATA failure.
+        pass
     tid = data[0:2]
     # QR=1, RD=1, RA=1, no error
     header = tid + b"\x81\x80" + struct.pack(">HHHH", 1, 1, 0, 0)

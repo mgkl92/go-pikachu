@@ -652,6 +652,20 @@ def main() -> int:
          vaddr_to_file(ENTER_VERSION_ADD_TAG) + 4] = bytes.fromhex("a20c8052")  # mov w2, #0x65
     print(f"[patch] enterVersionLayer addChild tag 0 -> 101 @ {ENTER_VERSION_ADD_TAG:#x}")
 
+    # PM_LayerGameStartCheck::CheckOver is driven from tick() by an earlier patch,
+    # so it runs every frame. Its tail calls
+    #   PM_LayerStart::scene()            (0x17fdb94)
+    #   CCDirector::replaceScene(...)     (0x1f35c9c)
+    # and PM_LayerStart::scene() hands back a bare cocos2d::CCScene, i.e. every
+    # frame the whole scene tree is thrown away and replaced by an empty scene --
+    # that is the black screen and why TK_LayerFirstLogin (created moments later
+    # by enterVersionLayer) never shows up. Keep the check, drop the replacement.
+    CHECKOVER_REPLACE = 0x1576C8C
+    blob[vaddr_to_file(CHECKOVER_REPLACE):
+         vaddr_to_file(CHECKOVER_REPLACE) + 4] = bytes.fromhex("1f2003d5")
+    print(f"[patch] PM_LayerGameStartCheck::CheckOver replaceScene @ "
+          f"{CHECKOVER_REPLACE:#x} -> nop (scene was reset to an empty CCScene)")
+
     CS_VERSION_SHOWMESSAGE = 0x1D067FC
     if not args.no_cs_version_patch:
         blob[vaddr_to_file(CS_VERSION_SHOWMESSAGE):

@@ -4373,3 +4373,33 @@ adb shell "nohup /data/local/tmp/frida-server &"
 `Thread.backtrace(...).slice(0,6)` 打印 native 调用链，用来定位是谁传了裸 CCScene。
 优先怀疑：`TK_SceneServerList::scene()` 失败回退、或 `PM_CampaignInterface`
 相关 create 返回空。
+
+### 2026-10-30 续八：★ backtrace 定位黑屏真因（PM_LayerGameStartCheck::CheckOver）
+
+探针带 backtrace 后拿到调用链：
+```
+replaceScene -> 裸 CCScene  from 0x1576c90, 0x1576c90, 0x1f0dbe8, 0x1f0eba0, ...
+replaceScene -> 裸 CCScene  from 0x1f1ae18, 0x1f1ae18          (CCCallFunc::execute 内)
+```
+`0x1576c8c` 的上下文（`PM_LayerGameStartCheck::CheckOver`）：
+```
+1576c6c  bl  CCDirector::sharedDirector
+1576c70  ldr x0,[x0,#0xb0]           ; running scene
+1576c74  cbz x0, 0x1576cd4           ; 无场景则跳过
+1576c80  bl  PM_LayerStart::scene()  ; ← 返回裸 cocos2d::CCScene
+1576c8c  bl  CCDirector::replaceScene(那个裸 scene)
+```
+
+**根因**：`PM_LayerStart::scene()` 返回的是**空 CCScene**，而它又是进入开始场景的
+**唯一入口**。加上我们早前的 patch 把 `CheckOver` 挂到 `tick` 上（每帧调用），于是
+**每帧都会把整个场景树换成空场景** → 黑屏、`TK_LayerFirstLogin`（稍后由
+`enterVersionLayer` 创建）随之被丢弃、`mgr+0x18` 恒为 0。
+
+**尝试与结论**：nop 掉 `0x1576c8c` 的 `replaceScene`（`libgame_fix13.so`）后
+不再黑屏循环，但也**不进任何场景**（连 `go to : TK_SceneServerList` 都不再出现）——
+证明这条 replaceScene 是必要入口。所以**不能 nop，要修 `PM_LayerStart::scene()`**。
+
+**下一步**：反汇编 `PM_LayerStart::scene()`（`0x17fdb94`）看它为何返回空 scene
+（大概率是 CCB 加载失败或某个成员为空导致提前 return 裸 scene），
+修好后再验证 `Test TK_SceneLoginBackground::enterVersionLayer()` 与
+`TK_LayerFirstLogin` 能否留在场景里。
