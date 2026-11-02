@@ -5060,3 +5060,36 @@ cocos 一个都没收到。只要那个浮层在，任何基于 `adb shell input
 
 **当前状态**：场景稳定停在 `18TK_SceneServerList`，UI 完整渲染，只有 1 个
 `CCMenuItemImage@(0,3)`（无效）。服务器行是自定义控件。
+
+### 2026-10-30 续三十一：服务器列表的控件构成（决定注入方式）
+
+`18TK_SceneServerList` 的 57 个节点按类型统计：
+```
+37  CCNode/CCSprite
+ 8  extension::CCScale9Sprite
+ 3  CCLabelTTF
+ 2  CCLayer
+ 1  extension::CCEditBox        ← 搜索输入框
+ 1  extension::CCControlButton  ← 唯一的高层按钮
+ 1  extension::CCTableView      ← 服务器行是表格 cell
+ 1  CCMenuItemImage             ← 已验证无效(0,3)
+```
+**关键结论**：「1区」服务器行是 **`CCTableView` 的一个 cell**，不是按钮。
+进入游戏需要触发 `CCTableView` 的 cell 点击回调（delegate 的 `tableCellTouched`），
+或对 cell 派发触摸。
+
+**符号情况**：
+- `CCTableViewDelegate::tableCellTouched` **未导出**（`objdump -T` 里查不到基类实现）
+- `CCControl::sendActionsForControlEvents`、`CCControl::ccTouchEnded` 基类实现**未导出**
+- `CCControlButton::ccTouchMoved @0x1ed07a0`、`D2Ev @0x1ecfbf4` 有导出
+
+**因此可行的注入方式（按难度）**：
+1. **vtable 派发**：从 `CCControlButton`/cell 实例读 vtable，找到 `ccTouchBegan`/`ccTouchEnded`
+   槽位直接调用（需先确定槽位索引，可从 `CCControlSwitch::ccTouchEnded @0x1edb154`
+   等已导出符号交叉比对）。
+2. **手动派发触摸**：`CCDirector::getTouchDispatcher()` → `dispatchTouchEvent`，
+   构造一个 `CCTouch` 对象投到 cell 的坐标。需要 `CCTouch` 构造/`setTouchInfo` 地址。
+3. **最省事**：先解决 Android 浮层（native 层 `setVisibility(8)`），
+   让 `adb input tap` 恢复正常 —— 这条如果成功，后面所有 UI 交互都不用再折腾注入。
+
+**建议**：优先做 3（一次投入，长期受益），失败再回落到 2。
