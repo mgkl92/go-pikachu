@@ -4823,3 +4823,35 @@ emulator -avd pkq -gpu swiftshader_indirect -no-snapshot-save -no-audio
 
 **下一步**：画面通了，可以开始走真实交互 —— 点红包 toast 的 ×、点登录/开始按钮，
 朝 M5（进主城）推进。
+
+### 2026-10-30 续二十三：渲染通了之后的实际状态 —— 登录背景可见，但登录 UI 仍缺
+
+关掉红包 toast（点击 ≈(880,271)）后截屏：**标题背景正常显示**（热血精灵王 logo、
+烈空坐立绘、满月、版号文本、右上版本号），说明渲染问题已彻底解决。
+
+场景树 dump（当前稳定态，共 100 个 sprite/label/menu 节点）：
+```
+0|CCScene
+1|TK_SceneLoginBackground
+2|CCLayer
+3|CCLayerColor  1500x1500  world=(-435,-199)   ← 超大全屏色块（疑似遮罩/背景底色）
+3|CCNode  640x1222
+5|CCLayer  world=(640,1659)                    ← 位于屏幕之外的 layer（y=1659 > 1223）
+3|CCNode 640x1222 / 640x960 ×2
+5|CCMenuItemImage  82x106  world=(591,161)     ← 唯一的菜单按钮，右下角
+3|CCLayer
+```
+**观察**：
+1. 有 **100 个节点**，UI 资源已加载（不是空场景）。
+2. 唯一的 `CCMenuItemImage` 在 `world=(591,161)`，换算到屏幕像素约 `(997,1792)`
+   （640x1223 → 1080x2340 比例 1.6875，y 需翻转）。
+3. 另有 `CCLayer world=(640,1659)` —— **y 超出场景高度 1223，位于屏幕外**，
+   疑似本应上滑出现的登录面板（`TK_LayerFirstLogin`？）被放在了屏幕外。
+4. `CCLayerColor 1500x1500 world=(-435,-199)` 是超大全屏色块，可能是遮挡层。
+
+**下一步**：
+1. 先点 `world=(591,161)` 那个 `CCMenuItemImage`（屏幕 ≈(997,1792)），看是否触发下一步；
+2. 若无效，重点查那个 **y=1659 屏幕外的 CCLayer** —— 很可能登录面板就该在那里，
+   只是没有执行上移动画（`CCMoveTo`/`CCEaseBackOut`），把它移进屏幕即可（可用
+   frida 直接 `setPosition` 验证，或 patch 对应 action）；
+3. 用 `frida` 枚举 `CCMenuItemImage` 的 target/selector，确认它绑的是什么功能。
