@@ -4431,3 +4431,22 @@ return x19
 **下一步**：hook `PM_LayerGameStartCheck::init`(0x1576e74) 与 `CheckOver`(0x1576c54)
 确认它们是否被调用；若没被调用，往回追是谁创建 `PM_LayerGameStartCheck`
 （它应由 `PM_LayerStart`/启动场景创建），把断点前移到那一步。
+
+### 2026-10-30 续十：fix14 下流程未到达登录场景（停在 cocos 初始化 / 进程被切到后台）
+
+探针新增 hook（`PM_LayerGameStartCheck::init` / `CheckOver` /
+`PM_PlatformManager::getInstance` / `PM_LayerStart::scene`）后跑 fix14：
+- 四个 hook **全部零命中**
+- logcat 只到 `cocos2d: GL supports ...` / `Failed to link program: 61`（已知良性 GL 限制），
+  随后 `channel.quickgame: init successed`，**没有任何** `Test TK_` / `go to :` 记录
+- 15:25:28 进程 `onPause` → `onStop`（Activity 被切到后台，进程仍存活 pid 不变）
+
+即这一轮客户端**没有走到游戏逻辑**，所以 hook 零命中是"流程没到"，不是"函数没被调用"。
+对比 fix12 曾稳定跑到 `enterVersionLayer` + `go to : TK_SceneServerList`，
+差异只有"去掉 tick→CheckOver"与"不再 nop CheckOver 的 replaceScene"。
+
+**下轮先做环境判据再下结论**：跑之前确认
+`grep -c "Test TK_\|go to :"` 在 logcat 里 > 0，否则说明没进游戏逻辑，
+任何 hook 零命中都不能当证据（本阶段已两次踩这个假阴性）。
+若 fix14 确实进不去，就回退到 fix12（`LOCAL_SO=build/libgame_fix12.so`）作为对照基线，
+在 fix12 上逐项加回/去掉 patch 做二分。

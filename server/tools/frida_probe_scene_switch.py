@@ -44,6 +44,12 @@ hook(0x1f35c9c, 'replaceScene', function (a) {
   send('> replaceScene -> ' + cls(a[1]) + ' from ' + bt.join(','));
 });
 hook(0x1e5de88, 'ServerList::getInstance');
+// Who is supposed to drive the startup check? If neither of these fires, the
+// layer is never created and the chain must be traced one step earlier.
+hook(0x1576e74, 'GameStartCheck::init');
+hook(0x1576c54, 'GameStartCheck::CheckOver');
+hook(0x1b86478, 'PM_PlatformManager::getInstance');
+hook(0x17fdb94, 'PM_LayerStart::scene');
 send('hooks ok');
 }
 """
