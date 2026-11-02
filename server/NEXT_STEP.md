@@ -5369,3 +5369,37 @@ switch sent
 - 也可以在 `PM_CommonDataManager` 里找角色进入相关的 `cs_*`
 
 **这一步的真正价值**：UI 完全不再是瓶颈。只要知道协议名，就能发出去看服务端反应。
+
+### 2026-10-30 续四十一：★★★ 找到进入世界的真正分支，但 `TK_SceneLoading` 需要额外握手
+
+**反汇编 `sc_account_login` 的 flag2==1 分支（`0x1d07cdc`）**：
+```
+1d07cdc: mov  w0, #0x0
+1d07ce0: bl   TK_SceneLoading::create(bool)   @0x1e48ff8   ← 进入世界的入口
+1d07ce4: mov  x1, x0
+1d07cec: ldr  x2, [x20, #0x158]               ← addChild (vtable 偏移)
+1d07cf4: blr  x2
+1d07cf8: strb wzr, [x20, #0x1d1]              ← 清一个标志位
+```
+对比 flag2==0 分支（`0x1d07a58`）：只发 `cs_role_info`，**不进 isLoading** ——
+这就是之前一直停在服务器列表的原因。
+
+**实测 flag2=1（服务端 `src/world.cpp` 改 `WriteU8(1)`）**：
+```
+logcat:   init successed        （唯一一条，没有任何 go to :）
+服务端:    0 个 cs_ 请求
+截屏:      non-black 0.0%（全黑）
+```
+→ `TK_SceneLoading` 场景建起来了，但**全黑且不发任何请求**，说明它需要一次
+资源/数据握手（加载进度、`cs_*` 拉取）我们没有提供。
+
+**已回滚**：`src/world.cpp` 恢复 `WriteU8(0)`，并写明原因。
+
+**下一步（明确）**：
+1. 反汇编 `TK_SceneLoading::create @0x1e48ff8` 看 `bool` 参数的含义（false 可能是
+   "不播放动画/直接完成"）。
+2. 找 `TK_SceneLoading` 的 `init` / `onEnter` / `update`：它多半在等一个进度回调，
+   或在等某个 `sc_*` 数据到位。
+3. 看 `PM_LayerStart::scene()` 与 `TK_SceneLoading` 的关系 —— 也许正确顺序是
+   `TK_SceneLoading` → 加载完 → `PM_LayerStart::scene()`（主城），而我们缺了后者。
+4. 一旦 loading 能过，主城（M5）即达成，随后是 M6 战斗/M7 持久化。

@@ -441,11 +441,12 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU16(1);  // 1 = ok
   out->WriteU8(1);   // flag1: role exists -> skip the create-role scene
   // flag2 is read right after flag1 (TK_LayerFirstLogin::sc_account_login at
-  // 0x1d07a4c). flag2==1 makes the client call TK_SceneLoading::create(false)
-  // and jump straight to the main city; that path currently leaves the scene on
-  // the login background, so always take flag2==0 instead: it shows a message,
-  // registers 0x2776 and fires cs_role_info, which is the sequence that walks
-  // the loading chain (role_info -> ger_info -> ger_pos_list -> campaign).
+  // 0x1d07a4c). The two arms are very different: flag2==1 reaches
+  // TK_SceneLoading::create(false) at 0x1d07ce0 and enters the game world, while
+  // flag2==0 only fires cs_role_info and leaves the client on the server list.
+  // flag2==1 reaches TK_SceneLoading::create(false) at 0x1d07ce0, but in
+  // practice that scene comes up fully black and the client issues zero requests,
+  // so it needs a resource/data handshake we do not serve yet. Keep 0 for now.
   out->WriteU8(0);   // flag2: replay the campaign/starter flow
   out->WriteU8(0);   // flag3
   out->WriteString(account->token);
