@@ -5652,3 +5652,33 @@ session：34 → 35 → 36 → 37（**反复新建连接**）
 
 **注意**：日志里出现了二进制内容（`grep` 报 "Binary file matches"），
 说明某条应答把二进制写进了日志；下轮读日志用 `grep -a` 或 `strings`。
+
+### 2026-10-30 续五十：`cs_plane_equip_info` 格式**完全正确**，卡点不在字段
+
+客户端 `PM_PlaneEquipManager::sc_plane_equip_info @0x1b85cbc` 的读取顺序：
+```
+ReadUINT16 ×3
+ReadUINT8  ×2
+ReadUINT64 ×1
+→ map insert (PlaneEquipKey → PlaneEquipSlot)
+→ ItemManager::getItemDataByUID(u64)      ← 用刚读的 u64 查物品
+```
+服务端 `Handle_PM_PlaneEquipManager__cs_plane_equip_info` 写入：
+```
+WriteU16(0) ×3, WriteU8(0) ×2, WriteU64(0)   = 16 字节
+```
+**顺序、宽度、总长（16B）全部吻合** —— 日志里的 `out=16B` 就是它。
+
+**所以 `cs_plane_equip_info` 不是问题所在**（至少格式没错）。唯一的可疑点：
+`getItemDataByUID(0)` 传 0 查不到物品，若客户端不判空会崩/中断；
+但这属于"内容"而非"格式"。
+
+**真正的嫌疑回到 session 反复新建（34→37）**。下一轮必须查这个：
+1. `grep -a "session" /tmp/pkq_srv.log | head -20` 看每次 open 前后发生了什么
+2. 服务端是否在某条应答后关闭了连接（`close`/异常/长度不匹配）
+3. 帧格式：`S->C: [u32 BE len][u8 kind][u16 BE cmd][payload]` ——
+   **检查是否有 handler 写出的 payload 长度与 len 字段不一致**，这会让客户端解帧错位、
+   认为连接失效而重连。**这是最可能的根因。**
+4. 特别检查那些 `out=0B` 的命令：客户端会尝试读字段但读到 0 字节 → 越界/错位。
+
+**结论**：不要再盯 `plane_equip_info`，转向「帧长度一致性 + 空应答（0B）」的排查。
