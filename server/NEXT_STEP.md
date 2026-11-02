@@ -5334,3 +5334,38 @@ onResolveCCBCCMenuItemSelector @0x1e57cec
    但 `+198` 还有另一个 CCTableView 0x7d8a0a3760），可能真正可点的是那个。
 
 **下一步首选方向 2**：协议层是最终目标，绕开 UI 直接发协议最可靠。
+
+### 2026-10-30 续四十：★★★ 打通「直接调 cs_* 发送函数」的能力（绕开全部 UI）
+
+从服务端 handler 名反推出客户端类名，是这次的关键技巧：
+```
+server: Handle_PM_ClassicServerManager__cs_account_classic_server_switch
+        ↓ 类名直接来自 handler 名
+lib:    _ZN23PM_ClassicServerManager11getInstanceEv          @0x1216d3c
+        _ZN23PM_ClassicServerManager32cs_account_classic_server_switchEv @0x1216f40
+```
+frida 调用结果：
+```
+instance=0x7cba173490
+switch sent
+```
+**服务端日志确认收到**（`grep -c classic_server /tmp/pkq_srv.log` = 1）。
+
+**即：以后任何客户端协议都可以这样发**——
+1. 在 `src/generated_handlers.cpp` 里找 `Handle_<类名>__<cs_命令名>` 拿到类名
+2. `objdump -T build/libgame_fix12.so | grep <类名>` 拿到 `getInstance` 和 `cs_*` 地址
+3. frida 里 `getInstance()` → `cs_xxx(instance, ...)` 直接发送
+
+**注意**：发送函数不碰 cocos，**可以直接在 JS 线程调用**（不像 create/activate
+必须进渲染线程）—— 这是一条重要的区别。
+
+**但 `cs_account_classic_server_switch` 不是"进入世界"**：场景没变
+（仍是 `go to : TK_SceneServerList`），且客户端**没有** `sc_..._switch` 回复处理器
+→ 它只是"切换经典服"的设置命令。
+
+**下一步**：用同一套方法找真正的"进入游戏世界"协议。候选：
+- `cs_account_classic_server`（@0x1216dc8，拉服务器列表）
+- 查 `generated_handlers.cpp` 里 `Handle_*` 名含 `enter`/`game`/`world` 的
+- 也可以在 `PM_CommonDataManager` 里找角色进入相关的 `cs_*`
+
+**这一步的真正价值**：UI 完全不再是瓶颈。只要知道协议名，就能发出去看服务端反应。
