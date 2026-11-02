@@ -80,6 +80,17 @@
 3. `lazyInitThreadSemphore` 的检查改成 `ldaxrb/stxrb` CAS：
    只有第一个调用者创建连接，其余等待并复用。
 
+复现（已验证）：
+
+```bash
+python3 tools/patch_client_loading.py --in build/libgame_fix12.so \
+    --out build/libgame_fix20.so
+LOCAL_SO=build/libgame_fix20.so bash tools/restart_env.sh
+./build/pkq-server --port 12381 --http-ports 80,11010,12380 \
+    --advertise-ip 127.0.0.1 --db data/pkq.db      # 正常模式，不要加 PKQ_LOADING_SILENT
+CREATE_ARG=1 ~/pkq-venv/bin/python -u tools/frida_loading_trace2.py
+```
+
 实测（**正常服务端、`CREATE_ARG=1`、无注入**）：
 
 ```
