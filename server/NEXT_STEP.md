@@ -5403,3 +5403,42 @@ logcat:   init successed        （唯一一条，没有任何 go to :）
 3. 看 `PM_LayerStart::scene()` 与 `TK_SceneLoading` 的关系 —— 也许正确顺序是
    `TK_SceneLoading` → 加载完 → `PM_LayerStart::scene()`（主城），而我们缺了后者。
 4. 一旦 loading 能过，主城（M5）即达成，随后是 M6 战斗/M7 持久化。
+
+### 2026-10-30 续四十二：★ `TK_SceneLoading` 内部结构 —— `toEngerGame` 才是真入口
+
+`TK_SceneLoading` 的成员（全部已导出）：
+```
+create(bool)              @0x1e48ff8   ← flag2==1 分支调用它（传 false）
+init(bool)                @0x1e4a2ac   ← bool 存在 w22，先 CCLayer::init 再建
+                                          createDisableTouchLayer，然后加子节点
+cs_account_login()        @0x1e49d98   ← ★ loading 场景自己发 cs_account_login
+onServerMsgRecv()         @0x1e4abdc   ← 收应答
+toEngerGame()             @0x1e49d58   ← ★★ 真正的"进入游戏"（0x40 字节）
+initDataOnFrame()         @0x1e4914c   ← 逐帧初始化数据（0x914 字节，很长）
+goUpdate(CCObject*)       @0x1e487bc
+clearData()               @0x1e489f0
+initConnect()             @0x1e4a2a8   ← 只有 4 字节 = ret，空实现
+```
+
+**推断的完整链路**：
+```
+flag2==1 → TK_SceneLoading::create(false) → init(false)
+        → cs_account_login()            ← 重新登录（这次带服务器上下文）
+        → onServerMsgRecv()             ← 收 sc_account_login
+        → initDataOnFrame()（多帧加载数据）
+        → toEngerGame()                 ← 切换到主城
+```
+
+**为什么 flag2=1 实测全黑 + 0 请求**：`cs_account_login()` 没被触发，说明
+`init(false)` 之后有一步没走通。`initConnect` 是空 `ret`，可能正常；
+更可能是 `create(false)` 的 `false` 表示"不自动启动"，需要外部驱动。
+
+**下一轮三个候选（按成本排序）**：
+1. **直接调 `toEngerGame()`**：先让客户端自然走到任意有 scene 的状态，
+   用 frida 找到 `TK_SceneLoading` 实例（若存在），或在渲染线程里
+   `create(false)` 后手动调 `cs_account_login()` / `toEngerGame()`。
+2. **看 `onServerMsgRecv`**（0x990 字节）：它处理 `sc_account_login` 的应答，
+   里面应该有"数据齐了 → toEngerGame()"的判断条件，从而反推出服务端该发什么。
+3. **`initDataOnFrame`**（0x914 字节）：逐帧加载，可能读本地配置或等资源。
+
+**建议先做 2**：它直接告诉我们服务端需要提供什么，不用猜。
