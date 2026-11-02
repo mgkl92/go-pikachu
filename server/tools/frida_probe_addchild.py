@@ -52,13 +52,19 @@ def main():
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     dev = frida.get_usb_device(timeout=30)
+    # NOTE: enumerate_processes() does not list this package (frida hides it here),
+    # but attaching by pid works, so resolve the pid through adb instead.
     session = None
     for _ in range(120):
-        try:
-            session = dev.attach(PKG)
-            break
-        except Exception:
-            time.sleep(0.5)
+        out = subprocess.run(ADB + ['pidof', PKG], capture_output=True,
+                             text=True, timeout=30).stdout.strip()
+        if out:
+            try:
+                session = dev.attach(int(out.split()[0]))
+                break
+            except Exception:
+                session = None
+        time.sleep(0.5)
     if session is None:
         print('no pid')
         return 1
@@ -68,7 +74,7 @@ def main():
     script.on('message', lambda m, d: seen.append(m['payload']
                                                   if m['type'] == 'message' else m))
     script.load()
-    time.sleep(95)
+    time.sleep(70)
     print('--- trace ---')
     for s in seen:
         print(' ', s)

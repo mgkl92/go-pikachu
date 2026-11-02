@@ -4532,3 +4532,27 @@ SELinux 已 permissive，仍无效。
 
 **重要**：在 frida 恢复之前，所有需要读内存/调用函数的验证都做不了。但**logcat 判据不受影响**
 （本轮 3/3 命中率就是这样测出来的），所以可以先靠 logcat + patch A/B 推进。
+
+### 2026-10-30 续十四：★ frida 看不到进程的真相 —— 只是 enumerate 不列出，attach(pid) 正常
+
+上一节记的"frida 看不到 app"实际是**误判**，实测：
+```
+d.enumerate_processes()                      -> 120 个进程，不含 net.crimoon.pm.quickgame
+d.attach(4541)                               -> OK      # 用 adb pidof 拿到的 pid
+```
+即 **frida 的枚举过滤掉了本包，但按 pid attach 完全正常**。
+`tools/frida_probe_addchild.py` 已改为用 `adb shell pidof <pkg>` 解析 pid 后
+`dev.attach(pid)`，不再依赖枚举或按名字 attach。
+
+**操作规则**：本项目的所有 frida 脚本一律用
+```
+adb shell pidof net.crimoon.pm.quickgame  -> pid -> dev.attach(pid)
+```
+不要用 `dev.attach('<pkg>')` 或 `enumerate_processes()` 找进程。
+
+**另一个坑**：`nohup python3 script.py > log` 时 Python 会缓冲 stdout，日志文件可能一直是
+0 字节。要落盘观察必须用 `python3 -u`（或 `PYTHONUNBUFFERED=1`）。
+
+**本轮已验证**：探针跑过的那次，logcat 里 `go to : TK_SceneServerList` 与 `Test TK_`
+各命中 1 次 —— 说明 force-stop + am start + attach(pid) 这条链路可用，
+只是输出因缓冲丢失，尚未看到 addChild 的 parent/scene 数据。
