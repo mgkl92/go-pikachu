@@ -6123,3 +6123,32 @@ CCDirector::drawScene       0x1f36748  replaceScene 0x1f35c9c
 `tools/` 下：`restart_env.sh`、`frida_goto_serverlist.py`、`frida_goto_maincity.py`、
 `frida_dump_scene.py`、`frida_dump_labels.py`、`frida_find_table_delegate.py`、
 `frida_list_menu_items.py`、`frida_activate_server.py`、`frida_probe_*.py`
+
+### 2026-10-30 续六十四：★★★ 真相 —— `seq=1` 时 `tick` **提前 return**，永远到不了进入块
+
+在 `0x1e49b40` 挂 hook 强制改 PC → **hook 一次都没触发**（14 秒内 <300 次）。
+
+**原因（对比 `0x1e49b00`）**：
+```
+0x1e49af8: ldr   w0, [x20, #0x188]    ← seq
+0x1e49afc: cmp   w0, #0x11            ← 与 17 比
+0x1e49b00: b.le  0x1e49c50            ← seq <= 17 → 跳到 0x1e49c50
+0x1e49c50: ... 恢复寄存器 ...
+0x1e49c78: ret                        ← ★ 直接返回！tick 这一帧就结束了
+```
+**`0x1e49c50` 是函数收尾块，不是转场块。** 所以 `seq <= 17` 的语义是
+**"加载还没开始/没推进，本帧什么都不做，直接返回"**。
+
+**因此 M5 的真正阻塞 = `[TK_SceneLoading+0x188]`（seq）恒为 1，从不增长。**
+只有 `seq > 17` 时才会继续执行到 `0x1e49b04` 之后的流程（检查 `+0x18e`、
+`canAutoConnect(2)`、最终 `+0x18d`），才可能进入 `0x1e49c7c` 的主城块。
+
+**下轮（非常明确）**：
+1. **找谁写 `+0x188`**：在 `0x1e4xxxx` 范围内搜 `str w?, [x?, #0x188]`，
+   或在 frida 里 hook `tick` 时用 `MemoryAccessMonitor` 监视该地址的写入。
+2. 追踪这个计数的来源 —— 极可能在 `initDataOnFrame`（每帧发一批 `cs_*`）
+   完成后 `++`，或由某个 `sc_*` 应答增加。
+3. **最快的验证**：hook `tick`，把 `[+0x188]` 写成 18（>17），看是否立刻走
+   `0x1e49b04` 之后的流程并进入主城。
+
+**这一步是整条链的钥匙**：`seq` 停滞 = 加载流程根本没开始跑它的阶段机。
