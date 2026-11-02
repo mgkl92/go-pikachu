@@ -5206,3 +5206,34 @@ WeiboManager_{loginSucess,loginFail,onLogOutSuccess,shareSucess,shareFail,
    再按 delegate 的 vtable 找 `tableCellTouched(CCTableView*, CCTableViewCell*)`，
    直接以 (table, cell) 调用。
 4. cell 从 `CCTableView::cellAtIndex(0)`（或遍历 `getChildren` 里 tag 为 cell 的节点）拿。
+
+### 2026-10-30 续三十六：新增 delegate 定位工具；本轮未取到数据（app 状态不对）
+
+新增 `tools/frida_find_table_delegate.py`：在场景图里按 RTTI 找 `CCTableView`，
+然后扫描对象头 0x120 字节里所有「指向模块内且有合法 RTTI」的成员指针，
+打印 `+偏移 = 指针 类名` —— 用来认出 delegate / dataSource 等成员。
+
+**本轮失败原因是 app 状态不对**，不是脚本问题：
+```
+frida_dump_scene.py →
+  0|tag=-1|...|N7cocos2d7CCSceneE          ← 运行的是裸 CCScene
+  1|tag=-1|...|23TK_SceneLoginBackground   ← 里面是登录背景
+```
+即当前停在**登录背景**，不在 `TK_SceneServerList`（logcat 里的
+`go to : TK_SceneServerList` 是上一轮的残留，不是本轮）。同时
+`frida_goto_serverlist.py` 本轮只打印了 `hook ok`，**没有**打印
+`create()=… / replaceScene done`，说明渲染线程的 replaceScene 没执行到。
+
+**下一轮的正确顺序**（必须严格按此，否则状态会错）：
+1. `adb shell am force-stop net.crimoon.pm.quickgame`
+2. `am start -n net.crimoon.pm.quickgame/com.crimoon.common.SplashActivity`
+3. 等 ~80s，确认 `adb logcat -c` 后新日志里出现 `go to : TK_SceneServerList`
+4. **立刻**跑 `tools/frida_find_table_delegate.py`（此时场景就在列表页，
+   不需要再 replaceScene）
+5. 拿到 delegate 的 `+offset` 与类名后，读它的 vtable 找
+   `tableCellTouched(CCTableView*, CCTableViewCell*)` 槽位并调用
+
+**教训**：`frida_goto_serverlist.py` 依赖"客户端已自然走到列表页"这个前提吗？
+不是——它可以自己 replaceScene，但它 hook 的是 `drawScene`，若 attach 时
+场景正处在 CheckOver 重建过程中，帧计数器可能已经错过。**更稳的做法是
+让客户端自然走到列表页，只在需要时用 frida 读，不用 frida 改场景。**
