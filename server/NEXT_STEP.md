@@ -5545,3 +5545,39 @@ logcat：无新 go to :
 3. 拿到文本后，回到服务端对应 handler 补齐字段。
 
 **这是 M5 的决定性进展**：从"不知道要发什么"变成"数据已经在流动，只差某一项不满足"。
+
+### 2026-10-30 续四十六：`TK_MessageBox3` 的构造调用点（下轮从这里读文本）
+
+`TK_MessageBox3` 可用符号：
+```
+ctor  C1Ev @0x1d92488       init    @0x1d94334
+ccTouchBegan @0x1d90648     MessageOver @0x1d901ac
+onResolveCCBCCControlSelector @0x1d8f3d8
+```
+（**没有** 导出 `create`/`setText`，所以不能直接 hook 文本）
+
+**全部 3 个构造调用点**（`objdump -d | grep -B1 "bl 0x1d92488"`）：
+```
+0x113aa08   （在 0x113a9e0 NSGameHelper::createDisableTouchLayer 附近）
+0x137c01c
+0x148d4f0
+```
+`TK_SceneLoading::init @0x1e4a2ec` 正好调 `NSGameHelper::createDisableTouchLayer`，
+说明 `0x113aa08` 很可能是"通用错误提示"的封装，和我们看到的框有关。
+
+**下一轮顺序**：
+1. 反汇编 `0x113a9e0` 附近的函数（含 `0x113aa08`），看它取消息文本的来源
+   —— 通常是 `__cxa` 之外的一个字符串常量 `adrp+add`，读出来就知道提示内容。
+2. 同样看 `0x137c000` / `0x148d4e0` 两个调用点所在函数。
+3. 定位到具体文本后，回到服务端找对应 handler 的应答字段。
+
+**备选（更省事）**：hook `CCLabelTTF::setString`（或 `initWithString`），在
+`TK_SceneLoading` 场景里过滤出不含中文数字/常规 UI 的短字符串，直接打印弹框文本。
+需要 `objdump -T | grep CCLabelTTF` 拿地址。
+
+**当前可复现状态**：`tools/frida_goto_serverlist.py` 装列表 → 但不必要；
+直接
+```
+渲染线程: TK_SceneLoading::create(0) @0x1e48ff8 + replaceScene @0x1f35c9c
+```
+即可复现「179 请求 + MessageBox3 卡住」。
