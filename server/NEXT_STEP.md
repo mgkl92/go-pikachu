@@ -6055,3 +6055,71 @@ send('stage='+this.context.x0.add(0x188).readS32()
    很可能就是"把加载好的数据灌进各 Manager"的收尾函数。
 
 **这是本会话最接近 M5 的发现。**
+
+### 2026-10-30 续六十三：最终门槛 `[+0x18d]` 实测为 0；置 1 后仍未转场
+
+**实测**：
+```
+hook tick, 每帧读 [TK_SceneLoading+0x18d] → f18d=0（一直为 0）
+第 60 帧把它写成 1 → 'set f18d=1'
+结果：cs_ 仍 204，non-black 仍 13.71%，场景仍 15TK_SceneLoading，进程存活(pid 11619)
+```
+
+**`0x1e49b3c` 的上下文（完整的门槛逻辑）**：
+```
+1e49b28: bl  SocketClient::getInstance()          @0x112a268
+1e49b2c: mov w1, #0x2
+1e49b30: bl  SocketClient::canAutoConnect(int)    @0x1129f1c   ← 检查能否自动重连
+1e49b34: mov x0, x20
+1e49b38: bl  CCNode::unscheduleAllSelectors()     @0x1f2c5c4
+1e49b3c: ldrb w0, [x20, #0x18d]                   ← ★ 最终门槛字节
+1e49b40: cbnz w0, 0x1e49c7c                       ← 非 0 → onEnterGame + TK_SceneMain
+```
+
+**置 1 无效的可能原因**（下轮逐个排除）：
+1. 字节在**别处每帧被重置为 0**（写入者优先级更高）→ 需 hook 写入点
+2. 写入发生在 `ldrb` **之后同一帧**，下一帧又归零 → 需在**分支点**（0x1e49b40）
+   用 `Interceptor.attach` 的 `onEnter` **直接改 `this.context.x0`（PC）** 跳到
+   `0x1e49c7c`，绕过这个判断
+3. `canAutoConnect(2)` 返回 false 导致 socket 状态异常，即使进块也会失败
+
+**下轮最短路径**：在 `0x1e49b40` 处 `Interceptor.attach`，
+`onEnter` 里直接 `this.context.pc = base.add(0x1e49c7c)`，强制走进入块 ——
+这比改数据更可靠，且不依赖字段何时被写。
+
+---
+
+## 本会话最终结论（供后续接手）
+
+### 已确证
+1. **cocos 黑屏根因 = Metal GPU 后端** → `-gpu swiftshader_indirect` 修复
+2. **`TK_SceneServerList::tableCellTouched` 是 4 字节 `ret`** → 客户端没有
+   "点服务器→登录"的 UI 路径；之前多轮触摸/浮层排查方向错误
+3. **自然流程零协议请求**（只走 HTTP SDK init）；所有 `cs_*` 均来自 frida 强制
+   `TK_SceneLoading::create(0)`
+4. **加载链路**：`TK_SceneLoading::create(0)` → `cs_account_login` →
+   204 条 `cs_*`（服务端零 unhandled）→ `tick` 判断转场
+5. **转场点**：`tick@0x1e49a60` 的 `0x1e49c7c` 块 →
+   `PM_LoadingManager::onEnterGame()@0x18d9774` → `TK_SceneMain::scene(true)@0x1e5039c`
+6. **门槛**：`[TK_SceneLoading+0x18d] != 0`（当前恒为 0）
+7. `toEngerGame@0x1e49d58` 是**死代码**（全文无调用者）
+
+### 已撤回
+- `+0x928` 是转场门槛、`0x271d` 死循环、session 反复重连、
+  M3/M4「客户端自主登录」在 fix12 上不成立、`flag2=1` 可直接进主城
+
+### 关键地址
+```
+TK_SceneLoading::create     0x1e48ff8   init 0x1e4a2ac
+TK_SceneLoading::tick       0x1e49a60   门槛 ldrb [x20,#0x18d] @0x1e49b3c
+                                       进入块 0x1e49c7c
+PM_LoadingManager::getInstance  0x18d9680   onEnterGame 0x18d9774
+TK_SceneMain::scene(bool)   0x1e5039c
+TK_SceneServerList::create  0x1e58290  tableCellTouched 0x1e57c78 (ret)
+CCDirector::drawScene       0x1f36748  replaceScene 0x1f35c9c
+```
+
+### 工具
+`tools/` 下：`restart_env.sh`、`frida_goto_serverlist.py`、`frida_goto_maincity.py`、
+`frida_dump_scene.py`、`frida_dump_labels.py`、`frida_find_table_delegate.py`、
+`frida_list_menu_items.py`、`frida_activate_server.py`、`frida_probe_*.py`
