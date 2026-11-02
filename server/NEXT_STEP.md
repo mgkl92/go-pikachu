@@ -5877,3 +5877,34 @@ logcat: init successed, go to : TK_SceneServerList
 
 **这是绕过"崩在 PM_LayerCommand"的可行方式** —— 因为只要 `toEngerGame`
 在**数据真正就绪**时被调用，`PM_LayerCommand` 就不会崩。
+
+### 2026-10-30 续五十七：★★ 转场发生在 `TK_SceneLoading::tick(float)`，不是 `toEngerGame`
+
+`TK_SceneMain::scene` 在全文只被调用 **2 次**：
+```
+0x1e49c90   ← 在 TK_SceneLoading::tick(float) @0x1e49a60 里  ★ 真正的转场点
+0x1e49d6c   ← 在 toEngerGame @0x1e49d58 里（而 toEngerGame 全文无调用者 = 死代码）
+```
+
+**`tick` 里的关键代码**：
+```
+1e49bfc: bl   TK_GameInfo::GetConfigValue(Ss, t, Ss)   ← 读配置
+1e49c14: ldr  x2, [sp, #0x60]
+1e49c18: ldr  x1, [x19, #0x928]        ← ★ TK_SceneLoading 的 +0x928 成员
+1e49c1c: sub  x0, x2, #0x18
+1e49c20: cmp  x0, x1
+1e49c24: b.ne 0x1e49d28                ← 不相等就跳过转场
+```
+
+**判断**：`tick` 每帧比较某个节点/状态与 `[this+0x928]` 是否一致，
+一致才走 `TK_SceneMain::scene`。**`+0x928` 就是"加载完成"的标志位或当前阶段索引。**
+
+**下一轮（最直接）**：
+1. hook `TK_SceneLoading::tick @0x1e49a60`，在 onEnter 里读 `this+0x928`
+   以及 `sp+0x60` 处参与比较的值，**打印出来就能知道卡在哪个阶段**。
+2. 若 `+0x928` 是阶段索引，可以直接 `write` 成期望值，让 `tick` 走进转场分支 ——
+   **这比强制 `toEngerGame()` 好，因为这是客户端自己的正常转场路径，
+   `PM_LayerCommand` 不会因为跳过初始化而崩。**
+3. 也可先看 `TK_SceneLoading::init(float)` 里哪个字段被写进 `+0x928`。
+
+**这是本会话找到的最有希望的一条路**：走 `tick` 的正常分支，而不是硬调死代码。
