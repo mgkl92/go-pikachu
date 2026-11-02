@@ -5741,3 +5741,41 @@ dispatcher->Register(0x271D, "cs_account_heart", Handle_cocos2d__cs_account_hear
 
 **本轮连续两次修正判断**（session 重连、0x271d 循环），教训：
 **看到重复日志先确认频率是否符合正常协议行为，再判定为异常。**
+
+### 2026-10-30 续五十三：`toEngerGame` 从未被调用；强制调用时崩在 `PM_LayerCommand` 构造
+
+**hook `TK_SceneLoading::toEngerGame @0x1e49d58` 8 秒**：
+```
+scene=15TK_SceneLoading
+calls=0                    ← ★ 从未被调用
+```
+即加载的"完成条件"**永远不满足**，`toEngerGame` 是死代码路径（至少在当前数据下）。
+
+**在渲染线程强制调用 `toEngerGame(currentScene)`**：
+```
+calling toEngerGame on 0x7d59fbdc90
+ERR Error: access violation accessing 0x38      ← 与裸调 scene(1) 完全相同的崩溃
+non-black 13.71%（画面有轻微变化，可能弹了崩溃框）
+服务端 cs_ 仍为 172
+```
+
+**`TK_SceneMain::scene(bool) @0x1e5039c` 的开头**：
+```
+CCScene::create()
+new (0x1f8)                        ← 504 字节
+PM_LayerCommand::PM_LayerCommand() @0x13fec70
+vtable+0x40 → init()               ← 返回 0 就跳过
+```
+**崩溃点就在 `PM_LayerCommand` 的构造/init 里** —— 它需要一批 `PM_*Manager`
+单例的数据，而其中有某个还是空的（访问 `0x38` 是对象内偏移）。
+
+**下一轮（收尾链路）**：
+1. `objdump -d --start-address=0x13fec70 --stop-address=0x13fed40` 看
+   `PM_LayerCommand` 构造里取哪些 `getInstance()`，逐个检查是否为空。
+2. 找到空的 `PM_*Manager` 后，回到服务端看哪个 `cs_*` 负责填充它
+   （对照 172 条请求清单，找出**没被请求**的那个）。
+3. 补齐该 `cs_*` 的应答 → `PM_LayerCommand` 能构造 → `TK_SceneMain` 建成 → **M5 达成**。
+
+**当前的判断**：加载不是"卡在某个应答"，而是**客户端认为数据齐了（所以只发心跳），
+但主城 UI 层需要的一个 Manager 没人填充**。这意味着某个 `cs_*` 我们返回了
+"空但合法"的数据，客户端接受了，却没拿到真正的内容。
