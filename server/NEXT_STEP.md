@@ -4751,3 +4751,37 @@ OpenGL error 0x0501 in ... (GL_INVALID_VALUE)
    - 换模拟器 GPU 模式（`-gpu swiftshader_indirect` / `-gpu host`）——此前记录"不要换 GPU 模式"，
      但那是在"逻辑未通"阶段下的结论，现在要重审；
    - 或降低 GLES 版本 / 关闭自定义 shader 的 patch。
+
+### 2026-10-30 续二十一：★★ 黑屏定性完成 —— cocos 画不出来，Android 原生浮层正常
+
+截屏量化 + 目视结果：
+```
+非黑像素占比 13.72%，最亮像素 (255,255,255)
+画面内容：① QuickSDK 红包营销弹窗（"恭喜您获得一个幸运红包…立即领取"，纯红渐变）
+         ② 顶部 toast "139****8901 领取了 6元 的红包" + 关闭按钮 ×
+         ③ 左边缘返回箭头
+```
+
+**这是决定性的对照实验**：同一帧里
+- **Android 原生 View（红包弹窗 / toast）渲染完全正常**（颜色饱满、文字清晰）
+- **cocos2d 的整个场景树（scene + layer + 5 个 sprite + 3 个 label）一个像素都没画**
+
+而续二十已证实场景树结构完整、`PM_LayerStart::create()` 返回非 null、逻辑链跑通。
+**结论：黑屏 = cocos 的 GL 渲染管线失效，与游戏逻辑无关。**
+
+对应 logcat：
+```
+cocos2d: ERROR: Failed to link program: 61
+OpenGL error 0x0501 (GL_INVALID_VALUE)
+```
+**因此「Metal 下 Failed to link program: 61 属良性」这条旧结论正式撤回** —— 它就是黑屏原因。
+
+**下一步（方向明确，优先级最高）**：
+1. 换 GPU 后端验证：`emulator -avd pkq -gpu swiftshader_indirect`（软件渲染），
+   若 cocos 能画出来即证实是 Metal/GLES shader 兼容问题；
+2. 若 swiftshader 有效，则长期方案是固定该 GPU 模式并写入 `restart_env.sh`；
+3. 若仍黑，则查具体失败的 program（哪个 shader、GLSL 版本/精度/attribute 不匹配）。
+
+**附带发现**：QuickSDK 的红包营销弹窗是 **Android 原生浮层**，会盖住游戏并拦截点击。
+它由 `com.quickgamesdk` 的 Java 代码弹出（**改 dex 不可行**，只能从 so 侧阻止触发，
+或直接点击其关闭按钮 ×）。进主城后若要自动化操作，需要先处理这个浮层。
