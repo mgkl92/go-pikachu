@@ -4625,3 +4625,21 @@ Interceptor.attach(0x1576C6C / 0x1576CA0)   // 确认实际走哪条分支
 注意：frida 探针脚本整体运行时间在 400s 上限附近容易超时，**应把
 `am force-stop` + `logcat -c` + attach 与观察窗口拆成两步**（先启动并 attach、
 再单独等待读结果），或把观察窗口降到 45s。
+
+### 2026-10-30 续十七：探针运行反复超时 —— 必须先解决"能不能稳定取到一次数据"
+
+`tools/frida_probe_startlayer.py`（hook 两条 CheckOver 分支 + `PM_LayerStart::create`
+返回值 + `scene()` 调用，50s 观察窗）写了两次、两次都超过工具超时（300s/400s），
+**没拿到数据**。对照：`frida_probe_addchild.py`（70s 观察窗）那次 ~170s 成功。
+
+差异可疑点：脚本里 `script.load()` 之后可能卡住（app 进程在观察窗内重启/崩溃时
+`session.detach()` 会阻塞），以及 `logcat -c` 在设备忙时会拖很久。
+
+**下轮先做基建，不要再直接跑业务探针**：
+1. 给探针加**硬超时**：`signal.alarm(120)` 或 `threading.Timer` 强制 `os._exit(0)`，
+   保证脚本一定在 2 分钟内退出并 flush 已有输出；
+2. 输出**逐条 flush**（已做）并且**先 attach 再启动 app**（spawn 模式
+   `frida -U -f <pkg>`），避免 attach 竞争；
+3. 单手跑：`~/pkq-venv/bin/python -u tools/frida_probe_startlayer.py > /tmp/p.log 2>&1 &`
+   然后单独 `sleep 90; tail /tmp/p.log`，把"启动"和"读取"彻底解耦
+   （nohup 后台跑不会被工具超时杀掉）。
