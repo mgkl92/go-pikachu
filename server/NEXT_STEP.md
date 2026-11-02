@@ -4403,3 +4403,31 @@ replaceScene -> 裸 CCScene  from 0x1f1ae18, 0x1f1ae18          (CCCallFunc::exe
 （大概率是 CCB 加载失败或某个成员为空导致提前 return 裸 scene），
 修好后再验证 `Test TK_SceneLoginBackground::enterVersionLayer()` 与
 `TK_LayerFirstLogin` 能否留在场景里。
+
+### 2026-10-30 续九：`PM_LayerStart::scene()` 是正常的；tick 驱动才是抖动源
+
+反汇编 `PM_LayerStart::scene()` @0x17fdb94：
+```
+bl CCScene::create()          ; x19 = 一个普通 CCScene
+bl PM_LayerStart::create()    ; x1 = layer
+blr [x19->vtable+0x158]       ; scene->addChild(layer)
+return x19
+```
+**结论：返回裸 `CCScene` 是正常的** —— `PM_LayerStart` 是一个 **Layer**，挂在普通
+`CCScene` 下。探针打印 `N7cocos2d7CCSceneE` 属误读（cocos 场景几乎都是 CCScene 容器）。
+
+**真问题**：`CheckOver` 尾部 `replaceScene(PM_LayerStart::scene())` 是**正确**的，
+但早前的 patch 把它挂到 `tick(float)` 上 → **每帧重建整个场景树** →
+期间创建的 `TK_LayerFirstLogin` 立即被丢弃。
+
+**已改**：`patch_so.py` 的 tick→CheckOver hook 改为 **opt-in**
+（`--tick-checkover`，默认关闭），`init → CheckOver()` 的一次性调用保留
+（`libgame_fix14.so`）。
+
+**fix14 实测**：`init successed`，但**完全没有** `Test TK_...` / `go to :` 日志，
+画面仍黑。说明去掉 tick 后 `PM_LayerGameStartCheck` 这一层根本没有被创建/驱动，
+`CheckOver` 也就没跑过 —— 即 `init → CheckOver` 这条也依赖某个未满足的前提。
+
+**下一步**：hook `PM_LayerGameStartCheck::init`(0x1576e74) 与 `CheckOver`(0x1576c54)
+确认它们是否被调用；若没被调用，往回追是谁创建 `PM_LayerGameStartCheck`
+（它应由 `PM_LayerStart`/启动场景创建），把断点前移到那一步。

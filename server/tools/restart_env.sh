@@ -73,7 +73,7 @@ fi
 
 # A reboot restores the stock libgame.so, so the patched one has to be pushed
 # again or the client falls back to the channel-SDK login and dies.
-LOCAL_SO=${LOCAL_SO:-build/libgame_fix13.so}
+LOCAL_SO=${LOCAL_SO:-build/libgame_fix14.so}
 if [ -f "$LOCAL_SO" ]; then
   local_md5=$(md5 -q "$LOCAL_SO" 2>/dev/null || md5sum "$LOCAL_SO" | cut -d' ' -f1)
   device_md5=$(adb shell "md5sum /data/app/*/net.crimoon.pm.quickgame*/lib/arm64/libgame.so 2>/dev/null" | cut -d' ' -f1 | tr -d '\r')

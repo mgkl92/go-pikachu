@@ -431,6 +431,9 @@ def main() -> int:
                         help="leave the runtime-permission gate enabled")
     parser.add_argument("--no-rescheck-patch", action="store_true",
                         help="leave the hot-update resource check enabled")
+    parser.add_argument("--tick-checkover", action="store_true",
+                        help="drive CheckOver from tick() (rebuilds the scene "
+                             "every frame; usually harmful)")
     parser.add_argument("--no-onenter-patch", action="store_true",
                         help="keep the stock SceneLoginBackground::onEnter")
     parser.add_argument("--no-auto-login-patch", action="store_true",
@@ -525,7 +528,12 @@ def main() -> int:
     # PM_LayerGameStartCheck::tick(float) runs every frame, and by then cocos has
     # set +0xb0, so invoking CheckOver from tick lets its own guard decide when to
     # switch; after the scene changes this layer stops ticking, so it fires once.
-    if not args.no_startcheck_patch:
+    # NOTE: driving CheckOver from tick() makes it run *every frame*, and
+    # CheckOver's tail does replaceScene(PM_LayerStart::scene()) -- so the whole
+    # scene tree is rebuilt each frame and anything created in between (e.g. the
+    # TK_LayerFirstLogin that enterVersionLayer adds) is discarded. init() already
+    # calls CheckOver once, which is enough, so this hook is opt-in only.
+    if args.tick_checkover:
         code = build_tick_checkover(STARTCHECK_TICK, STARTCHECK_OVER)
         blob[vaddr_to_file(STARTCHECK_TICK):vaddr_to_file(STARTCHECK_TICK) + len(code)] = code
         print(f"[patch] PM_LayerGameStartCheck::tick -> CheckOver()")
