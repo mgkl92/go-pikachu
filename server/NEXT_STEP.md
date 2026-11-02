@@ -4593,3 +4593,35 @@ adb shell pidof net.crimoon.pm.quickgame  -> pid -> dev.attach(pid)
 A 更符合"客户端自主可控"（跳过整个 QuickSDK UI），且已经具备条件
 （`goLogin` 链 + tag101 已验证）。建议下轮先试 A：改 `0x1576c68` 的
 `b.eq 0x1576ca0`（已登录分支）为无条件 `b`。
+
+### 2026-10-30 续十六：方案 A 被否决 —— `0x1576ca0` 分支创建的是彻底空的 CCScene
+
+用户选了方案 A（强制走 `w0==2` 分支）。反汇编 `0x1576ca0` 后发现**必须撤回该方案**：
+```
+1576ca0  bl CCDirector::sharedDirector
+1576ca4  ldr x0,[x0,#0xb0]        ; running scene
+1576ca8  cbz x0, 0x1576cf0
+1576cac  bl CCDirector::sharedDirector
+1576cb4  bl CCScene::create()     ; ← 只创建一个空场景
+1576cc0  bl CCDirector::replaceScene
+1576cc4  mov w0,#0 ; ret
+```
+这个分支**只 replaceScene 一个空 `CCScene`，不 addChild 任何 layer** → 走它必然黑屏，
+比现状更差。**结论：方案 A 放弃。**
+
+两条分支的真实语义因此更清楚：
+- `w0==2` → 空场景（占位/等待态）
+- 否则（我们 patch 强制走的）→ `PM_LayerStart::scene()`
+  = `CCScene::create()` + `addChild(PM_LayerStart::create())`
+
+所以黑屏的直接嫌疑转移到 **`PM_LayerStart::create()` 是否返回 null**
+（若返回 null，`addChild(null)` 后场景就是空的 → 黑屏，且完全符合观察）。
+
+**待验证（探针已写好但运行超时未拿到数据）**：
+```
+Interceptor.attach(0x17FDAFC /* PM_LayerStart::create */, {onLeave: r => print(r)})
+Interceptor.attach(0x1576C6C / 0x1576CA0)   // 确认实际走哪条分支
+```
+注意：frida 探针脚本整体运行时间在 400s 上限附近容易超时，**应把
+`am force-stop` + `logcat -c` + attach 与观察窗口拆成两步**（先启动并 attach、
+再单独等待读结果），或把观察窗口降到 45s。
