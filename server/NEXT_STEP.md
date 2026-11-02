@@ -4505,3 +4505,30 @@ init successed → go to : TK_SceneServerList → enterVersionLayer 执行
 即 `enterVersionLayer` 跑了、`create` 也跑过（此前 trace 证实），但 layer 不在
 `TK_SceneLoginBackground` 的树里 —— 下一步要查 `create` 返回的 layer 被 addChild 到了
 哪个父节点（我们 patch 成 tag=101 的那次 addChild），以及该父节点是否就是当前场景。
+
+### 2026-10-30 续十三：frida 突然看不到 app 进程（attach 全部失败）—— 新的环境阻塞
+
+现象（fix12，app 正常在跑并持续打日志）：
+```
+adb shell pidof net.crimoon.pm.quickgame   -> 9043       # 进程存在
+adb shell ps -A | grep frida               -> root frida-server
+adb shell id                               -> uid=0(root)
+setenforce 0 已执行
+frida get_usb_device().enumerate_processes() -> 107 个进程，**不含该 pid**，也不含任何 crimoon
+dev.attach('net.crimoon.pm.quickgame')      -> ProcessNotFoundError
+```
+要点：**frida 能连上设备、能枚举其它进程，唯独看不到本 app**。本轮稍早还能正常
+attach（pid 7089/6689/6174/…），是在我 `kill -9 frida-server` 重启之后开始失败的。
+`adb root` 报 `adbd is already running as root`，frida-server 确实以 root 运行，
+SELinux 已 permissive，仍无效。
+
+**已排除**：不是 adb root 丢失、不是 SELinux、不是 app 未启动（9043 持续打日志）、
+不是 frida-server 未运行（9369 root）。
+
+**恢复手段（按顺序试）**：
+1. `adb reboot` 后重跑 `tools/restart_env.sh`（历史上 reboot 能清掉这类奇怪状态）；
+2. reboot 后**先**启动 frida-server、**再**启动 app；
+3. 若仍不行，改用 `frida -U -f <pkg> --no-pause`（spawn 模式，历史上更稳）。
+
+**重要**：在 frida 恢复之前，所有需要读内存/调用函数的验证都做不了。但**logcat 判据不受影响**
+（本轮 3/3 命中率就是这样测出来的），所以可以先靠 logcat + patch A/B 推进。
