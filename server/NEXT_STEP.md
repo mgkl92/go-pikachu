@@ -5598,3 +5598,28 @@ onResolveCCBCCControlSelector @0x1d8f3d8
 **注意**：`0x113aa08` 的 MessageBox3 构造点属于
 `NSGameHelper::createDisableTouchLayer`（遮罩层顺带建框），**不是错误弹框的来源**；
 真正弹框应看 `0x137c01c` 或 `0x148d4f0`。
+
+### 2026-10-30 续四十八：`TK_SceneLoading::create(bool)` 的 bool 只能是 0
+
+| 参数 | 结果 |
+|---|---|
+| `create(0)` | 场景装上，**cs_ 请求从 179 涨到 511**（加载非常活跃），但场景只有 2 个节点：`15TK_SceneLoading` + `14TK_MessageBox3`（**空壳，无子节点**），画面 non-black 3.2%（黑） |
+| `create(1)` | **进程崩溃**（`pidof` 为空，`client not running`） |
+
+**结论**：
+1. `bool` 是"是否需要某前置数据"，传 `true` 会解引用未初始化的对象 → 崩。
+   **只能用 `create(0)`**，与 `toEngerGame` 里 `mov w0,#0x0` 一致。
+2. `create(0)` 状态下客户端确实在**疯狂拉数据（511 条请求）**，说明它没有真的"卡死"，
+   而是**在等某个条件满足后才推进**；`TK_MessageBox3` 是空壳说明它还没被填充内容。
+3. 画面黑 = 这个 loading 场景本身不画东西（资源没加载/进度 UI 由 MessageBox3 承担）。
+
+**下一轮方向（更靠谱）**：
+- **不要再用截图判断进度**，改用 **`initDataOnFrame @0x1e4914c`（0x914 字节）** 反汇编，
+  找它检查的"完成条件"（通常是某个 `PM_*Manager` 的 `isLoaded()` 或计数器）。
+- 同时**盯服务端日志的最后几条请求**：`tail -20 /tmp/pkq_srv.log` ——
+  客户端停在哪个 `cs_*` 之后不再发，那一条就是它等待的应答。
+  **这是最省力的定位法**（本轮 cs_=511 时未记录尾部，下轮务必先记录）。
+- 服务端对某条 `sc_*` 应答内容不满足时，客户端可能**静默等待而不是弹框**，
+  所以 MessageBox3 空壳是正常现象，不是错误提示。
+
+**当前状态**：客户端已崩溃，下轮需 `restart_env.sh` + 重启客户端。
