@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <random>
 #include <string>
@@ -107,6 +108,10 @@ void World::QueuePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> pa
 }
 
 bool World::ShouldAnswer(uint16_t cmd) {
+  // Offline-loading harness: keep every framed reply off the wire so the client's
+  // shared-fd recv threads never see a burst. The loading data is injected through
+  // SocketClient::testResponse instead (tools/frida_offline_loading.py).
+  if (std::getenv("PKQ_LOADING_SILENT") != nullptr) return false;
   // Until a command's real reply layout is implemented, silence is the safer
   // answer: the shipped client builds its objects straight out of these replies
   // and several handlers crash on a mostly-zero payload.

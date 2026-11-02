@@ -6389,3 +6389,42 @@ b.le 0x1e49c50       ; 1 <= 17 → 跳到收尾块 → ret
 `tools/frida_loading_trace2.py`（不调用登录/握手，纯安装+trace，支持 `CREATE_ARG=0/1`）、
 `tools/frida_probe_loading_stage.py`（附着到已有场景读 idx）。
 跨 Frida 会话的 Interceptor 会互相覆盖，`create` 必须和 trace 在同一个脚本里。
+
+### 2026-11-03 续七十一：M5 达成——CAS 修掉 recv fd 竞态，主城渲染成功
+
+**根因**：`SocketClient::lazyInitThreadSemphore @0x1129cbc` 是 check-then-set
+竞态。20 个模块同时 `Send`，每个都看到 +4 的"已初始化"字节为 0，各自创建
+connect/recv 线程；所有 recv 线程都从 `[SocketClient+0x20]` 读同一个 fd，
+第一帧长度被抢走后其余线程把 kind/cmd 当长度，日志成片
+`error get <巨大数字>`，18 条加载应答永远到不齐。
+
+**客户端补丁**（`tools/patch_client_loading.py`，fix12 -> fix20）：
+
+1. `PM_AbsolvedInterface::allowShow @0x118762c` -> 0：
+   跳过空 Spine 路径的"解封入口"，避免 `spSkeleton_create(NULL)`。
+2. `NSGameHelper::setRoleHeadFrame @0x11421e8` -> ret：
+   动态表 82（头像框）未由加载应答填充，保留图层只跳过头像框。
+3. `lazyInitThreadSemphore` 的 `ldrb/cbz` 改成代码洞穴里的
+   `ldaxrb/stxrb` CAS（洞穴 0x1219078，未被任何符号覆盖）：
+   只有第一个调用者创建连接，其余走原返回块 0x1129cd4。
+
+**实测（正常服务端 + `CREATE_ARG=1` + 无注入）**：
+
+```
+error get = 0
+recv #1..#20 全部按序到达（0x296A/0x28DC 不计数，18 条 +1）
+idx = 18
+TK_SceneMain::init loading time 0.556256
+画面：货币栏、功能入口、扭蛋/商店、角色、剧情提示，进程稳定存活
+```
+
+**仍然需要 frida 安装加载场景**：`TK_LayerFirstLogin::sc_account_login
+@0x1d07cdc` 调的是 `create(false)`，而 tick 的 `+0x18d==0` 分支只建
+`TK_LoginNotice`；主城必须 `create(true)`。自然流程的 server list 行点击是空函数，
+所以要么保留 frida 安装（`CREATE_ARG=1`），要么把 0x1d07cdc 的
+`mov w0,#0` 改成 `#1` 并给 server list 加自动进入逻辑。
+
+离线验证工具链（完整记录在 HANDOFF_M5 0.5 / 工具表）：
+`frida_record_requests.py` 录请求 -> `capture_all_replies.py` 抓 218 条应答 ->
+`frida_offline_full.py` 注入；`frida_offline_silent.py` 是 18 条最小注入版。
+注意 `testResponse` 会自动加 u16 len，输入 SerBuffer 从 kind/cmd 开始。

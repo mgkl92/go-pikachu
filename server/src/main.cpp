@@ -272,8 +272,21 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
 
     bool ok = false;
     bool reply = true;
-    std::vector<uint8_t> payload =
-        world->Submit(session_id, request.cmd, request.payload, &ok, &reply);
+    std::vector<uint8_t> payload;
+    // Answer the keep-alive on the IO thread. During the loading burst the world
+    // tick can sit behind dozens of handlers, and a heartbeat that misses its
+    // window makes the client close the socket and reconnect, which wipes every
+    // registered loading callback (see SocketHeartBit::cs_autoconnect). The env
+    // override keeps the old delayed path available for timing experiments.
+    if (request.cmd == pkq::kCmdAccountHeart &&
+        std::getenv("PKQ_HEART_DELAY_MS") == nullptr) {
+      pkq::SerBuffer heartbeat;
+      heartbeat.WriteU32(static_cast<uint32_t>(std::time(nullptr)));
+      payload = heartbeat.raw();
+      ok = true;
+    } else {
+      payload = world->Submit(session_id, request.cmd, request.payload, &ok, &reply);
+    }
     if (!ok) break;
     if (!reply) {
       // Deliberately unanswered: the client's handler for this command crashes on
@@ -352,6 +365,16 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
       }
     }
     if (push_failed) break;
+
+    // Optional pacing for the 200-reply loading burst: the client has one slow
+    // render thread and several recv threads that share its socket fd, so a
+    // smaller backlog makes the stream corruption much less likely.
+    if (const char* pace = std::getenv("PKQ_REPLY_PACE_MS"); pace != nullptr) {
+      const int milliseconds = std::atoi(pace);
+      if (milliseconds > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+      }
+    }
   }
 
   world->CloseSession(session_id);

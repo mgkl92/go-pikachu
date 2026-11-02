@@ -62,17 +62,38 @@
 修完后单会话实测：`+0x188` 从 0 涨到 **12**（修前只有 1~2），
 `0x28BB / 0x2984 / 0x3B67` 三条都在 `onServerMsgRecv` 里被观察到并 +1。
 
-**新卡点（客户端侧，不再是 sc_* 缺失）**：
+**真正的根因（客户端侧）**：`SocketClient::lazyInitThreadSemphore @0x1129cbc`
+是 check-then-set 竞态。20 个模块同时 `Send`，每个都看到"已初始化"字节为 0，
+于是各自创建 connect/recv 线程；所有 recv 线程都从 `[SocketClient+0x20]`
+读同一个 fd，互相抢字节，日志里成片 `error get <巨大数字>`
+（把 kind/cmd/payload 当成了长度）。这是"应答发了但场景收不到"的唯一原因。
 
-- `SocketHeartBit::cs_autoconnect @0x112c270` 会调用
-  `SocketClient::clearResponseObjects @0x112ada8`，**把所有 24 个加载回调清空**。
-  客户端一重连，`+0x188` 就停在当前值。
-- 客户端会并行开 8 个 recv 线程，但都从 `[SocketClient+0x20]` 读同一个 fd；
-  多个线程抢同一个流，日志里出现成片的 `error get <巨大数字>`（把 kind/cmd/payload
-  当成了长度）。这才是"应答发了但场景收不到"的直接原因。
+### 0.5 M5 达成（2026-11-03）
 
-下一步要么让连接不再重连（保持单会话、心跳及时），要么在重连后重新触发一次
-`initData`（注册 24 个回调）再补齐剩余 6 条。
+客户端补丁（`tools/patch_client_loading.py`，从 `libgame_fix12.so` 生成
+`libgame_fix20.so`）：
+
+1. `PM_AbsolvedInterface::allowShow @0x118762c` 返回 false：
+   跳过会加载空 Spine 路径的"解封入口"，否则 `spSkeleton_create(NULL)` 崩。
+2. `NSGameHelper::setRoleHeadFrame @0x11421e8` 直接 ret：
+   头像框查动态表 82，该表未由加载应答填充；保留图层，只跳过头像框。
+3. `lazyInitThreadSemphore` 的检查改成 `ldaxrb/stxrb` CAS：
+   只有第一个调用者创建连接，其余等待并复用。
+
+实测（**正常服务端、`CREATE_ARG=1`、无注入**）：
+
+```
+error get = 0
+recv #1..#20 全部按序到达（0x296A/0x28DC 不计数，其余 18 条 +1）
+idx = 18
+TK_SceneMain::init loading time 0.556256
+主城画面：货币栏、功能入口、扭蛋/商店、角色、剧情提示
+```
+
+现在只剩一个"去 frida"的问题：`TK_LayerFirstLogin::sc_account_login @0x1d07cdc`
+调用的是 `create(false)`，而 tick 的 `+0x18d==0` 分支只建 `TK_LoginNotice`；
+主城必须 `create(true)`。自然流程的服务器列表行点击是空函数，所以加载场景仍需
+frida 安装（或把 0x1d07cdc 的 `mov w0,#0` 改成 `#1`，并让 server list 自动进入）。
 
 ---
 
@@ -467,6 +488,17 @@ SocketClient::registerResponseObject 0x112bcec   (第 2 参数 w1 = sc cmd id)
 | `frida_probe_loading_stage.py` | 附着到已存在的加载场景，打印 `+0x188/+0x190` 与每个应答的 cmd（注意 cmd 要按大端读 wire 字节） |
 | `frida_loading_trace.py` | 单会话内安装场景 + trace；**不要**和 `frida_goto_loading.py` 分两个会话跑，Interceptor 会互相覆盖 |
 | `frida_loading_trace2.py` | 纯安装 + trace（不发登录/握手），`CREATE_ARG=0/1` 控制 `create(bool)` |
+| `frida_loading_trace3.py` | 安装 + 检查 `+0x188`、recv fd；带 `lazyInitThreadSemphore` 互斥实验 |
+| `frida_recv_trace.py` | 只记录每个 recv 线程读到的 4 字节长度，用来抓流错位 |
+| `frida_force_maincity.py` | 等 idx 稳定后强写 `+0x18d/+0x18e/+0x188`，看 `onEnterGame`/`TK_SceneMain` |
+| `capture_loading_replies.py` | 用 Python 客户端抓 18 条加载应答的真实 payload（含两条 push） |
+| `capture_all_replies.py` | 回放 217 条录制的请求，抓完整 218 条应答 |
+| `frida_record_requests.py` | 在 `SocketClient::Send` 上录制客户端真实请求（cmd + payload） |
+| `frida_offline_loading.py` | 吞 send + 注入 18 条，最小离线验证（18 条版本） |
+| `frida_offline_silent.py` | 服务端 `PKQ_LOADING_SILENT=1` 时注入 18 条（不替换 libc send） |
+| `frida_offline_full.py` | 注入完整 218 条（会触发内存压力，4GB AVD 仍可能被 LMK 杀） |
+| `frida_inject_loading.py` | 直接 `testResponse` 注入 19 条；`testResponse` 会自己加 u16 len |
+| `patch_client_loading.py` | 从 fix12 生成 fix20（allowShow=0、headFrame=ret、CAS 竞态修复） |
 | `frida_goto_maincity.py` | 渲染线程调 `TK_SceneMain::scene(1)`（**会崩，见 4.6**） |
 | `frida_find_table_delegate.py` | 找 `CCTableView` 的 delegate/dataSource |
 | `frida_list_menu_items.py` | 枚举 `CCMenuItem` 及位置 |
