@@ -6301,3 +6301,38 @@ b.le 0x1e49c50       ; 1 <= 17 → 跳到收尾块 → ret
 /usr/bin/objdump -T build/libgame_fix12.so | awk '$1>="0000000001e48d00" && $1<="0000000001e49000"'
 ```
 （确认 0x1e48fc0 所属函数名，再查它的调用点）
+
+### 2026-10-30 续六十九：写 `+0x188` 的函数是 `TK_SceneLoading::initData @0x1e48d28`
+
+```
+1e48f98: bl  SocketClient::registerResponseObject(int, CCObject*, SEL, CCNode*, void*)
+1e48f9c: bl  TK_NotificationManager::getInstence()
+1e48fa0: bl  TK_NotificationManager::removeTips()
+1e48fa4: str w19, [x20, #0x190]      ← 另一个成员
+1e48fac: strb w19, [x20, #0x18e]     ← 标志
+1e48fb4: bl  TK_Message::sharedTK_Message()
+...
+1e48fc0: str w19, [x20, #0x188]      ← ★ seq
+```
+
+**`initData` 的职责**：注册协议应答回调（`registerResponseObject`）、清提示、
+设定 `+0x188/+0x18e/+0x190` 三个初始状态。
+
+**因此 `seq=1` 是 `initData` 设定的初始值，语义不是"进度"，而是
+"当前加载模式/阶段编号的初始档位"。**
+
+**`tick` 的 `cmp w0,#0x11; b.le → ret` 真实语义**：
+`if (mode <= 17) { /* 本模式不做阶段推进，直接返回 */ }`。
+而要让 `mode` 变成 >17，需要**某个应答回调改它**，或在另一个模式里被设成更大的值。
+
+**下一轮（最后一段，明确）**：
+1. 反汇编 `initData` 里 `registerResponseObject` 的参数 ——
+   **第二个参数是注册的 `sc_*` 命令号**（`int`），把这一串命令号列出来，
+   就知道 `TK_SceneLoading` 在等哪些应答。
+2. 这些应答的解析函数（`onServerMsgRecv @0x1e4abdc`）里应该有一个会改 `+0x188`。
+   反汇编 `onServerMsgRecv`（0x990 字节）找 `str ..., [x?, #0x188]` 的**间接写法**
+   （先 `add x?, x?, #0x188` 再 `str`）。
+3. 找到后确定是哪个 `sc_*`，把服务端该应答补成"触发推进"的内容。
+
+**当前 M5 状态**：`initData` 已跑、204+ 条请求已发、应答回调已注册，
+但触发"mode > 17"的那个应答条件未满足。**这是最后一个未知点。**
