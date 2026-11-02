@@ -5030,3 +5030,33 @@ CCLayer/CCScrollView），所以 `CCMenuItem::activate` 对它无效。
 2. **找触摸处理入口**：hook `CCLayer`/`CCScrollView` 的触摸回调
    （`ccTouchBegan`/`onTouchBegan`），或用 frida 枚举该行的子节点找到真正的
    `CCControlButton`。
+
+### 2026-10-30 续三十：★ 触摸确实全被 Android 浮层吃掉（结论恢复并有了证据链）
+
+三次点击实验，结果截然不同：
+| 点击目标 | 坐标 | 结果 |
+|---|---|---|
+| 红包 **toast** 的 ×（Android 原生） | (880,271) | **立即生效**（toast 消失） |
+| 服务器行「1区」（cocos UI） | (269,781) | 无任何反应 |
+| 服务器行左侧避开浮层处（cocos UI） | (200,784) | 无任何反应 |
+| 面板右上 ×（cocos UI） | (1016,390) | 无任何反应，场景未变 |
+
+**结论（此前"浮层只挡中间"的推测撤回）**：触摸事件**全部被 Android 层的 View 消费**，
+cocos 一个都没收到。只要那个浮层在，任何基于 `adb shell input tap` 的 cocos 交互都不可能成功。
+
+**因此进主城的前置条件变成：必须先移除 Android 浮层。** 三条候选：
+1. **native 侧阻断**：找触发浮层的 JNI 调用并 patch（与 `build_jni_login` 同一套路，
+   已验证可行）。查 `libgame.so` 里 `Java_*` 导出符号与 `CallVoidMethod` 调用点。
+2. **让浮层不可见**：Java 桥不可用，但可以在 native 层找到浮层对应的
+   `android.view.View` 对象并调用 `setVisibility(8)` —— 需要 `JNIEnv` 的
+   `GetObjectClass`/`GetMethodID`/`CallVoidMethod`，native 里可做。
+3. **用 frida 注入 native 触摸**：绕过 Android 层，直接调 cocos 的触摸入口
+   （`CCLayer::ccTouchBegan` 等），或找到服务器行控件的回调函数直接调用。
+   **这条路不依赖浮层，最稳。**
+
+**建议下一步走 3**：用 RTTI 找到真正的控件类型（不是 CCMenuItem），
+再找它的触摸/点击回调地址直接调用；或用 `CCDirector::sharedDirector()
+->getTouchDispatcher()` 手动派发一次 touch。
+
+**当前状态**：场景稳定停在 `18TK_SceneServerList`，UI 完整渲染，只有 1 个
+`CCMenuItemImage@(0,3)`（无效）。服务器行是自定义控件。
