@@ -5682,3 +5682,35 @@ WriteU16(0) ×3, WriteU8(0) ×2, WriteU64(0)   = 16 字节
 4. 特别检查那些 `out=0B` 的命令：客户端会尝试读字段但读到 0 字节 → 越界/错位。
 
 **结论**：不要再盯 `plane_equip_info`，转向「帧长度一致性 + 空应答（0B）」的排查。
+
+### 2026-10-30 续五十一：★ 真正的循环是 `cmd=0x271d`，被重发 36 次
+
+**先修正上一个判断**：session 36 之后"每个请求一个新连接"**不是重连循环**，
+而是客户端按模块并行加载的正常行为（`cs_puzzle_info`→s36、`cs_plane_equip_info`→s37、
+`cs_gerBook_info`→s38、`cs_gerPark_time`→s39…），请求在稳步推进。
+
+**真正的死循环**（等待 40s 后观察）：
+```
+cs_ 数量 138 → 172（还在涨）
+最后几条：
+  [net] session 43 cmd=0x271d in=0B -> out=4B
+  [net] session 43 cmd=0x271d in=0B -> out=4B     ← 连续重发
+  [net] session 43 cmd=0x271d in=0B -> out=4B
+  [net] session 43 cmd=0x271d in=0B -> out=4B
+
+全日志中 cmd=0x271d 出现 36 次
+```
+**`0x271d`（十进制 10013）被反复请求，服务端回 4B，客户端不满意 → 立即重发**。
+这就是"重复重连循环"的实际形态（同一 cmd 轮询），也是必须解决的那个 loop。
+
+**下一轮（最直接）**：
+1. 找 `0x271d` 对应哪个 handler：日志里**没有打印 `[cs_xxx]` 名字**，说明该命令的
+   handler 不打印（或是我们没实现的通用应答）。在 `src/generated_handlers.cpp` 里
+   搜 `0x271d` / 十进制 `10013`，或用客户端反查：
+   `objdump -T build/libgame_fix12.so | grep -iE "cs_.*10013"` 不行，改用
+   **在服务端 dispatch 表里按 cmd 值反查 handler 名**（`grep -rn "0x271d" src/`）。
+2. 拿到 handler 名后用「handler 名 → 客户端类名」套路，反汇编客户端的 `sc_` 解析，
+   补齐应答字段（4B 显然不够）。
+3. 该循环消失后，客户端应继续加载并把 `cs_` 数量推过 511、直至 `toEngerGame`。
+
+**这是当前唯一阻塞点**，且定位手段明确。
