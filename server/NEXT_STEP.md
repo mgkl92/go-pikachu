@@ -5908,3 +5908,39 @@ logcat: init successed, go to : TK_SceneServerList
 3. 也可先看 `TK_SceneLoading::init(float)` 里哪个字段被写进 `+0x928`。
 
 **这是本会话找到的最有希望的一条路**：走 `tick` 的正常分支，而不是硬调死代码。
+
+### 2026-10-30 续五十八：★★★ 根因确认 —— `[TK_SceneLoading + 0x928]` 是空指针
+
+hook `TK_SceneLoading::tick @0x1e49a60`（每帧调用）打印成员：
+```
+tick this=0x7d59fc1f10  ptr928=0x0  val928=0
+（连续 4 帧全部为 0）
+```
+
+**这就是为什么永远不转场**：`tick` 里
+```
+ldr  x1, [x19, #0x928]     ← x1 = 0（空）
+cmp  x0, x1
+b.ne 0x1e49d28             ← 0 != 期望值 → 永远跳过转场
+```
+`+0x928` 是一个**从未被创建的对象/节点**（加载完成标志、或等待加载的子场景）。
+
+**下一轮（最后一步）**：
+1. 找**写入** `TK_SceneLoading+0x928` 的地方：以 `TK_SceneLoading` 为 `this` 的
+   `str x?, [x?, #0x928]`。建议在 frida 里 hook `tick`，用
+   `Memory.scan` / 逐帧比对谁把这个字段从 0 改成非 0；
+   或反汇编 `TK_SceneLoading::init @0x1e4a2ac` 与 `initDataOnFrame @0x1e4914c`
+   找 `str ..., #0x928`（用 `grep "#0x928"` 在 0x1e48xxx–0x1e4bxxx 范围内找不到，
+   说明写入发生在**别的对象**上再赋给本字段，或由回调设置）。
+2. 找到后确认它依赖哪个 `cs_*` 应答 → 服务端补齐 → `+0x928` 非空 →
+   `tick` 走进转场 → **M5 达成**。
+3. **快速验证路线**：既然 `+0x928` 只用于比较，可以尝试
+   `obj.add(0x928).writePointer(<期望值>)`。但 `x0` 那边是 `sp+0x60` 的派生值，
+   需要先 hook 打印 `sp+0x60` 才能知道该写什么 —— **下轮先打印这个值**。
+
+**本会话到此为止的完整根因链**：
+```
+cocos 黑屏 ← Metal GPU          → 已修（swiftshader）
+UI 点不动 ← tableCellTouched=ret → UI 路径不存在，必须走协议/场景注入
+登录后停服务器列表 ← +0x928 为空 → tick 永不转场 ★ 当前根因
+```
