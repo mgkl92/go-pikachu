@@ -5122,3 +5122,25 @@ cocos 一个都没收到。只要那个浮层在，任何基于 `adb shell input
 3. 或利用"按键可达"这一点：很多 cocos 界面支持方向键/回车操作，可尝试
    `KEYCODE_DPAD_DOWN` + `KEYCODE_ENTER` 来选中服务器并确认 —— **这是当前
    最便宜、最可能立即生效的一条**。
+
+### 2026-10-30 续三十三：D-pad 与 HOME 两个绕行方案都失败
+
+| 尝试 | 结果 |
+|---|---|
+| `DPAD_DOWN ×2` + `DPAD_CENTER` | 无变化（场景仍 `TK_SceneServerList`，截图 69.13%） |
+| `KEYCODE_HOME` → 重新 `am start ProjectTK` | SubPanel 数量反而从 3 变 5，画面 66.41%，浮层仍在 |
+
+**结论**：
+- cocos 的 `CCTableView`/`CCControlButton` **不响应 D-pad 导航**（按键虽能到达
+  应用，但游戏没实现焦点系统）。
+- `HOME` 进出**不会**销毁 `PopupWindow`，反而会再弹更多（每次回前台都弹一次）。
+
+**因此按键通道不可行**，只剩两条：
+1. **native 侧阻止 PopupWindow**：找 `libgame.so` 里触发它的 JNI 调用并 patch
+   （与 `build_jni_login` 同套路，已验证可行）。这是唯一确定性的路。
+2. **native 侧注入 cocos 触摸**：构造 `CCTouch` + `touchDispatcher->dispatchTouchEvent`，
+   或定位 `CCTableView` delegate 的 `tableCellTouched` 槽位直接调用。
+
+**下一步唯一建议**：走 1。定位方法：在 libgame.so 里找 `Java_` 导出符号或
+`GetMethodID`/`CallVoidMethod` 的调用点，搜索字符串如 `show` / `popup` / `红包` /
+`quickgame`；命中后再决定 patch 哪一处 `bl`。
