@@ -4855,3 +4855,38 @@ emulator -avd pkq -gpu swiftshader_indirect -no-snapshot-save -no-audio
    只是没有执行上移动画（`CCMoveTo`/`CCEaseBackOut`），把它移进屏幕即可（可用
    frida 直接 `setPosition` 验证，或 patch 对应 action）；
 3. 用 `frida` 枚举 `CCMenuItemImage` 的 target/selector，确认它绑的是什么功能。
+
+### 2026-10-30 续二十四：移动屏幕外节点无效 —— 登录 UI 真的不存在于本场景
+
+写 `tools/frida_move_layer.py`（走场景树、找出 y 超界的节点并 `setPositionY(0)`，
+`CCNode::setPositionY @0x1f2b4e8`），实测：
+```
+offscreen y=-423.6 depth=4 -> setPositionY(0)
+offscreen y=-401.8 depth=6 ×4
+offscreen y=-432.5 depth=5
+moved=9
+```
+截屏非黑仍为 88.33%，画面**没有出现任何登录 UI** —— 被移动的 9 个节点都只是
+装饰性元素（负 y 的挂件/特效）。
+
+**修正一个坐标误读**：dump 里 `CCLayer world=(640,1659)` 的 **local 是 (0,0)**，
+1659 是**世界坐标**（父节点被移动过）。我的探针按 **local y** 判定超界，所以没匹配到它，
+`local=(0,0)` 的层本来就在正确位置。**「登录面板被放在屏幕外」这个假设撤回。**
+
+**当前确定状态**：`TK_SceneLoginBackground` 场景的内容就是「背景美术 + 版本号 +
+Android 原生红包浮层」，**没有登录按钮/输入框等任何交互 UI**。即
+`TK_LayerFirstLogin` 要么根本没被创建，要么创建后未被 addChild（此前 addChild 探针
+抓到的 parent 是中层 layer，但那次 hook 命中的可能是另一处 addChild）。
+
+**下一步建议**：
+1. hook `TK_LayerFirstLogin::create`（`0x1d02674`）的 **onLeave 返回值**，确认它返回
+   非 null 且被 `addChild` —— 之前只确认了"被调用"，没确认"被挂上"；
+2. 若确认已挂上却不可见，查它的 `setVisible`/`opacity`/`scale`；
+3. 另一条更快的路：**放弃登录 UI**。我们的目的是进主城，而 SDK 登录链已由
+   `build_jni_login` 打通。可直接 hook `TK_SceneServerList::getInstance` 之后，
+   用 frida 调用 `PM_LayerCampaign` / 服务器列表场景的 `scene()` 并 `replaceScene`，
+   跳过登录界面直接进服务器列表 → 选服 → 主城。
+
+**重要（交互前提）**：QuickSDK 红包浮层会**反复弹出**（每次场景切换都弹），
+是 Android 原生 View，会拦截点击。自动化操作前必须先点掉它的 ×（约屏幕 880,271），
+或从 so 侧阻止触发。
