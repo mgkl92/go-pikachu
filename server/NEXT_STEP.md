@@ -4681,3 +4681,35 @@ PM_LayerStart::create ret=0x7c546adec0      # 又一次，非 null
 - 探针必须自带 `signal.alarm(100)` + `os._exit(0)` 硬超时；
 - 必须 `nohup ... > /tmp/x.log 2>&1 &` 后台跑，另起一条命令 `sleep 75; cat` 读结果。
   这样彻底绕开工具 400s 超时。
+
+### 2026-10-30 续十九：★ Activity 实际走向 —— SplashActivity → QuickSDK LoginActivity → ProjectTK
+
+logcat 里的 Activity 启动序列（fix12，一次冷启动）：
+```
+START cmp=.../com.crimoon.common.SplashActivity
+START cmp=.../com.quickgamesdk.activity.LoginActivity     ← QuickSDK 登录界面被拉起来了
+START cmp=.../com.crimoon.common.ProjectTK                ← 游戏渲染 Activity
+mResumedActivity: .../com.crimoon.common.ProjectTK        ← 最终在前台的是游戏
+```
+生命周期计数：`onCreate ×1`、`onResume ×2`、`onPause ×1`（channel.quickgame）。
+
+**结论（修正假设 B）**：
+- 不是"SplashActivity 被重建"，而是**流程中间确实拉起了一次
+  `com.quickgamesdk.activity.LoginActivity`**，随后才进入 `ProjectTK`（游戏渲染层）。
+- 最终前台是 `ProjectTK`，所以**黑屏不是被 SDK 登录界面盖住**，
+  而是游戏自己的 cocos 场景没画出来。
+- 但这解释了"`CheckOver` 走两次"：Activity 切换会让 cocos 的 scene 重新建立
+  （`onResume ×2`）。
+
+**下一步**：
+1. 让流程**完全不拉起 `LoginActivity`**（Java 侧 `SDKManager.login` 之前就由
+   `build_jni_login` 打通了 native 回调，登录 UI 其实不需要）。这是"黑屏 + 两次建场景"
+   的共同上游，修掉它两个问题可能一起消失。
+2. 具体做法候选：
+   - patch Java 侧 `QGManager.login/LoginActivity` 的启动点（但**不能改 dex**——
+     签名校验只允许改 so），所以要在 so 里阻止触发登录 Activity 的那次 JNI 调用；
+   - 或让 `CommonSdkManager.gologin()` 直接走 success 回调路径（我们已 patch
+     `Java_com_crimoon_common_CommonSdkManager_login`，可考虑同样处理
+     `..._gologin`，让它立刻触发 `onLoginWithPath` 而不进 Java UI）。
+3. 验证判据（纯 logcat，无需 frida）：`grep -c "quickgamesdk.activity.LoginActivity"`
+   期望为 0，同时 `go to : TK_SceneServerList` 仍为 1。
