@@ -6428,3 +6428,25 @@ TK_SceneMain::init loading time 0.556256
 `frida_record_requests.py` 录请求 -> `capture_all_replies.py` 抓 218 条应答 ->
 `frida_offline_full.py` 注入；`frida_offline_silent.py` 是 18 条最小注入版。
 注意 `testResponse` 会自动加 u16 len，输入 SerBuffer 从 kind/cmd 开始。
+
+### 2026-11-03 续七十二：自然流程自动进加载场景的四条尝试（均未成）
+
+目标：不装加载场景，冷启动后自动进主城。四条客户端补丁都试过：
+
+1. `fix21` `TK_SceneServerList::tableCellTouched` -> `create(true)+replaceScene`：
+   启动时 QuickSDK 红包浮层盖屏，`go to : TK_SceneServerList` 之后场景树仍是
+   `TK_SceneLoginBackground`，行点击未验证。
+2. `fix22` `TK_SceneLoginBackground::scene` -> `TK_SceneLoading::scene(true)`：
+   启动过早，随后登录背景/版本层又把场景盖回去。
+3. `fix23` 在 `TK_SceneServerList::create` 返回前把 `TK_SceneLoading::create(true)`
+   作为子节点挂上：客户端只到 `go to : TK_SceneServerList`，加载层没有 tick。
+4. `fix24` 在 fix23 基础上把 `TK_SceneLoading::init` 的 `canAutoConnect>1` 分支
+   改成无条件 `initData`：仍然没有加载层 tick。
+
+**结论**：本环境下 `TK_SceneServerList`/`TK_LayerFirstLogin` 层并没有真正加入
+运行场景（`frida_dump_scene.py` 根节点始终是 `23TK_SceneLoginBackground`），
+所以从那里挂加载层不会执行。自然流程的下一步是先修 UI 层（谁负责 addChild /
+红包浮层怎么关），不是协议或 18 条应答。
+
+**已验证可用的路径仍是 HANDOFF_M5 0.5**：fix20 + `CREATE_ARG=1` 的 Frida 安装，
+正常服务端、零注入、`error get=0`、idx=18、`TK_SceneMain::init loading time 0.556`。
