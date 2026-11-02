@@ -4348,3 +4348,28 @@ cd server && bash tools/restart_env.sh          # 修 DNS/规则/推 fix12/rever
 adb shell "nohup /data/local/tmp/frida-server &"
 ~/pkq-venv/bin/python tools/frida_probe_scene_switch.py
 ```
+
+### 2026-10-30 续七：★ 探针结论 —— 黑屏根因是 replaceScene 被换成裸 CCScene
+
+`tools/frida_probe_scene_switch.py` 首次跑通，trace（fix12，无人工干预）：
+```
+> ServerList::getInstance
+> replaceScene -> N7cocos2d7CCSceneE      ← 裸 CCScene（黑屏从这里开始）
+> enterVersionLayer
+> LayerFirstLogin::create                 ← ✓ create 确实执行了（方案 A 有效）
+> replaceScene -> N7cocos2d7CCSceneE      ← 又被换成裸 CCScene
+```
+
+**三个确定结论**：
+1. **方案 A（onEnter trampoline）有效** —— `enterVersionLayer` 与
+   `TK_LayerFirstLogin::create` 都真实执行了（fix6g..fix11 从未走到）。
+2. **黑屏根因**：`CCDirector::replaceScene` 被调用两次，目标都是**裸
+   `cocos2d::CCScene`**，而不是 `TK_SceneServerList` 等有内容的场景。裸场景没有子节点
+   → 黑屏，只剩 Android 层红包浮层。
+3. 因此"场景树里没有 TK_LayerFirstLogin / mgr+0x18=0"不是 create 失败，而是
+   **create 之后场景被换成了空场景**，layer 随旧场景一起被丢弃。
+
+**下一步（已改好探针，待环境稳定后跑）**：探针的 `replaceScene` hook 已加
+`Thread.backtrace(...).slice(0,6)` 打印 native 调用链，用来定位是谁传了裸 CCScene。
+优先怀疑：`TK_SceneServerList::scene()` 失败回退、或 `PM_CampaignInterface`
+相关 create 返回空。

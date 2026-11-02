@@ -36,7 +36,13 @@ function hook(addr, name, fn) {
 }
 hook(0x1e4cd10, 'enterVersionLayer');
 hook(0x1d02674, 'LayerFirstLogin::create');
-hook(0x1f35c9c, 'replaceScene', function (a) { send('> replaceScene -> ' + cls(a[1])); });
+hook(0x1f35c9c, 'replaceScene', function (a) {
+  // A bare cocos2d::CCScene target means someone replaced the scene with an
+  // empty one (black screen); print the native caller chain to find them.
+  const bt = Thread.backtrace(this.context, Backtracer.ACCURATE)
+      .slice(0, 6).map(x => x.sub(base).toString());
+  send('> replaceScene -> ' + cls(a[1]) + ' from ' + bt.join(','));
+});
 hook(0x1e5de88, 'ServerList::getInstance');
 send('hooks ok');
 }
