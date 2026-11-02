@@ -5093,3 +5093,32 @@ cocos 一个都没收到。只要那个浮层在，任何基于 `adb shell input
    让 `adb input tap` 恢复正常 —— 这条如果成功，后面所有 UI 交互都不用再折腾注入。
 
 **建议**：优先做 3（一次投入，长期受益），失败再回落到 2。
+
+### 2026-10-30 续三十二：★ 窗口层级 —— 浮层是 PopupWindow(SubPanel)，且 BACK 能被游戏收到
+
+`dumpsys window windows` 里本 app 有 4 个窗口：
+```
+#7  net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK
+#8  net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK
+#9  SubPanel:net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK   ← 红包浮层
+#11 net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK
+```
+即红包浮层是 **`PopupWindow`（窗口类型 SubPanel）**，独立于游戏主窗口。
+
+**BACK 键实验（重要）**：`adb shell input keyevent KEYCODE_BACK`
+→ 游戏弹出**「提示 / 确认退出游戏吗？ / 确认 取消」**的 **Android 原生对话框**。
+
+**这证明**：
+1. **按键事件能到达游戏**（`KEYCODE_BACK` 生效），说明 Activity 有焦点；
+2. 但**触摸事件被 SubPanel 消费**，cocos 收不到；
+3. 游戏的退出确认框也是 **Android 原生 UI**（不是 cocos），说明该游戏的 Java 层
+   承担了相当一部分 UI —— 这也是为什么红包浮层能盖住 cocos 并吃掉触摸。
+
+**结论与下一步**：PopupWindow 通常响应 BACK 关闭，但这里 BACK 先被游戏消费成了
+"退出确认"。可行方向：
+1. 先点「取消」回到游戏，再尝试**点击 SubPanel 自己区域外**是否会让它消失
+   （PopupWindow 常设 `setOutsideTouchable(true)`）；
+2. 或从 native 侧找 `PopupWindow.showAtLocation` 对应的 JNI 调用并 patch 掉；
+3. 或利用"按键可达"这一点：很多 cocos 界面支持方向键/回车操作，可尝试
+   `KEYCODE_DPAD_DOWN` + `KEYCODE_ENTER` 来选中服务器并确认 —— **这是当前
+   最便宜、最可能立即生效的一条**。
