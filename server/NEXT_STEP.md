@@ -4316,3 +4316,35 @@ bl CCNotificationCenter::...×2  ← 注册 2 个通知观察者（onReciveMessa
 `Test TK_SceneLoginBackground::enterVersionLayer()` —— 待下轮用 frida hook
 `0x1e4cd10 / 0x1e4dd54 / 0x1e4de54` 验证（本次验证被 `init failed` 的 DNS 抖动打断，
 注意这是假阴性）。
+
+### 2026-10-30 续六：探针脚本入仓 + 环境稳定性问题（重要）
+
+**已入仓** `tools/frida_probe_scene_switch.py`：一次性 hook 四个点并自带
+"重启 app → 等 pid → attach → 轮询 libgame.so 加载 → 装 hook" 的流程：
+```
+0x1e4cd10 enterVersionLayer     0x1d02674 TK_LayerFirstLogin::create
+0x1f35c9c CCDirector::replaceScene（打印目标场景 RTTI 类名）
+0x1e5de88 TK_ServerList::getInstance
+```
+两个已踩过的坑已内置：**必须等 libgame.so 加载**（`Process.findModuleByName` 轮询）、
+**hook 必须在流程到达前装上**（脚本自己重启 app）。
+
+**环境稳定性是本阶段最大的成本来源**，实测规律：
+1. `setprop ctl.restart netd` 有时会把 resolver 配置彻底弄丢（所有域名 `unknown host`，
+   连 DNAT 和 fake_dns 都在也没用）——此时**只能 reboot**。
+2. 模拟器进程本身会挂（本轮 3 次），`pgrep -f qemu-system` 判断，用
+   `$HOME/android-sdk/emulator/emulator -avd pkq -no-snapshot-save -no-audio` 重启。
+3. 之后 `adb shell` 全挂（framework 卡死）也需要重启模拟器。
+4. **`/tmp` 会被定期清理**：frida venv 已迁到 `~/pkq-venv`（frida 16.7.19），
+   探针脚本一律放 `server/tools/`，不要再写 /tmp。
+5. `restart_env.sh` 的 DNS 检查已改为探测 `sdkapi00.sdk.quicksdk.net`（此前测
+   `baidu.com` 走 fake_dns 转发，在新模拟器上会误报 `STILL BROKEN`）。
+
+**恢复一条命令**：
+```
+pgrep -f qemu-system || ($HOME/android-sdk/emulator/emulator -avd pkq -no-snapshot-save -no-audio &)
+adb wait-for-device; adb root
+cd server && bash tools/restart_env.sh          # 修 DNS/规则/推 fix12/reverse
+adb shell "nohup /data/local/tmp/frida-server &"
+~/pkq-venv/bin/python tools/frida_probe_scene_switch.py
+```

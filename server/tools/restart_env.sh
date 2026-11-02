@@ -47,7 +47,7 @@ ensure_dns() {
   # not enough: the app can still fail with EAI_NODATA after the resolver has
   # been fixed. FORCE_NETD_RESTART=1 clears that cache (and the rules are
   # re-added below).
-  if [ "${FORCE_NETD_RESTART:-0}" != "1" ] && adb shell "ping -c1 -W2 baidu.com >/dev/null 2>&1"; then
+  if [ "${FORCE_NETD_RESTART:-0}" != "1" ] && adb shell "ping -c1 -W2 sdkapi00.sdk.quicksdk.net >/dev/null 2>&1"; then
     return 0
   fi
   echo "dns: restarting netd (cache/rules)"
@@ -65,7 +65,7 @@ ensure_dns() {
   sleep 3
 }
 ensure_dns || true
-if adb shell "ping -c1 -W2 baidu.com >/dev/null 2>&1"; then
+if adb shell "ping -c1 -W2 sdkapi00.sdk.quicksdk.net >/dev/null 2>&1"; then
   echo "dns: ok"
 else
   echo "dns: STILL BROKEN (reboot the emulator)"
@@ -73,7 +73,7 @@ fi
 
 # A reboot restores the stock libgame.so, so the patched one has to be pushed
 # again or the client falls back to the channel-SDK login and dies.
-LOCAL_SO=${LOCAL_SO:-build/libgame_fix11.so}
+LOCAL_SO=${LOCAL_SO:-build/libgame_fix12.so}
 if [ -f "$LOCAL_SO" ]; then
   local_md5=$(md5 -q "$LOCAL_SO" 2>/dev/null || md5sum "$LOCAL_SO" | cut -d' ' -f1)
   device_md5=$(adb shell "md5sum /data/app/*/net.crimoon.pm.quickgame*/lib/arm64/libgame.so 2>/dev/null" | cut -d' ' -f1 | tr -d '\r')
