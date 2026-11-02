@@ -5003,3 +5003,30 @@ scene=N7cocos2d7CCSceneE menuItems=2
 
 **下一步**：把 `activate(0x7d59fc2ed0)` 放进 drawScene 的 onEnter 里执行，
 然后截屏 + 看 logcat 是否出现新的 `go to :` 场景名。
+
+### 2026-10-30 续二十九：服务器列表可稳定进入，但「1区」行不是 CCMenuItem
+
+一条脚本内完成两步（先装场景、等 60 帧再枚举激活）：
+```
+armed
+scene installed=0x7d6a0b84e0
+now scene=18TK_SceneServerList      ← 成功进入服务器列表
+menuItems=1 0x7d59fc0310@0,3        ← 只有 1 个，位于原点 = 面板关闭按钮
+activate ok 0x7d59fc0310
+```
+激活后 logcat 无新 `go to :`，画面仍是服务器列表（截屏确认：选择服务器 /
+搜索服务器 / 全部服务器 / **1区 | 1 | 新** 全部正常渲染）。
+
+**结论**：「1区」那一行**不是 `CCMenuItem`**，而是自定义控件（或带触摸监听的
+CCLayer/CCScrollView），所以 `CCMenuItem::activate` 对它无效。
+
+**另一条好消息**：场景可稳定进入（`18TK_SceneServerList`，注意类名带长度前缀 18），
+且进场景后 UI 需要约 60 帧才建好 —— 早于 60 帧枚举会得到 `no target`。
+
+**下一步（两条）**：
+1. **触摸点击**：行在 display(40-440, 640-700) → 原图 x≈47-515、y≈749-819，
+   中心约 **(280, 784)**。此前点 (269,781) 无效，可能是浮层遮挡（浮层 display x 300+
+   与原图 x 351+ 与其重叠）→ **先点浮层的关闭区或移到 x<330 再点**。
+2. **找触摸处理入口**：hook `CCLayer`/`CCScrollView` 的触摸回调
+   （`ccTouchBegan`/`onTouchBegan`），或用 frida 枚举该行的子节点找到真正的
+   `CCControlButton`。
