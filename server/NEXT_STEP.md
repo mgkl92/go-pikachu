@@ -5144,3 +5144,32 @@ cocos 一个都没收到。只要那个浮层在，任何基于 `adb shell input
 **下一步唯一建议**：走 1。定位方法：在 libgame.so 里找 `Java_` 导出符号或
 `GetMethodID`/`CallVoidMethod` 的调用点，搜索字符串如 `show` / `popup` / `红包` /
 `quickgame`；命中后再决定 patch 哪一处 `bl`。
+
+### 2026-10-30 续三十四：Java 桥最终结论 —— 延迟执行也不行，且会导致进程重启
+
+用 `setImmediate` 包裹后，`script.load()` 终于能立即返回（解决超时），但：
+```
+pid 5867
+loaded
+  java.available=true          ← 桥本身是可用的
+（无 'hooked PopupWindow.showAtLocation'）
+app=6647                       ← 进程换号了 = 被弄死重启
+```
+即 `Java.perform`（延迟）**静默挂起**，`Java.performNow`（延迟）**杀死进程**。
+
+**最终结论：本 app 上不能用 frida 的 Java 桥做任何事。** 三次不同写法
+（`perform` 直接调 / `performNow` 直接调 / `setImmediate` 延迟调）全部失败。
+**不要再尝试。**
+
+**剩下的唯一路径：native 侧注入 cocos 触摸。**
+具体方案：
+1. `CCDirector::sharedDirector()` → 取 touch dispatcher
+2. 构造/复用 `CCTouch`，`setTouchInfo(id, x, y)`
+3. `dispatchTouchEvent` 派发到 `CCTableView` 的 cell
+4. 或直接定位 `CCTableView` 的 delegate 对象，读 vtable 找 `tableCellTouched` 槽位调用
+
+**辅助信息**：
+- `CCControlButton::ccTouchMoved @0x1ed07a0`（可据此反推 `CCControl` 家族 vtable 槽位）
+- `CCControlSwitch::ccTouchEnded @0x1edb154`
+- 场景 `18TK_SceneServerList` 内有 1 个 `CCTableView`、1 个 `CCControlButton`、
+  1 个 `CCEditBox`
