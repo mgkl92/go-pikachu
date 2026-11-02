@@ -5991,3 +5991,34 @@ sp+0x70 = 0x7c73c39960   （堆指针）
 然后 hook `tick` 打印这两个浮点值 —— **就知道加载进度停在多少**。
 
 **这是继续推进 M5 的正确切入点**，且观测成本极低（hook 一次即可）。
+
+### 2026-10-30 续六十一：★★★ 找到加载阶段计数器 `[TK_SceneLoading+0x188]`（与 17 比较）
+
+`tick` 里决定走向的**真实条件**（`0x1e49af8` 起）：
+```
+1e49af8: ldr   w0, [x20, #0x188]     ← ★ 加载阶段计数器（int）
+1e49afc: cmp   w0, #0x11             ← 与 17 比较
+1e49b00: b.le  0x1e49c50             ← stage <= 17 → 进入 0x1e49c50 块
+1e49b04: ldrb  w0, [x20, #0x18e]     ← ★ 另一个标志（byte）
+1e49b08: cbz   w0, 0x1e49c50         ← flag == 0 → 也进 0x1e49c50
+1e49b0c: ldrb  w0, [x20, #0x18c]     ← 第三个标志
+1e49b10: cbnz  w0, 0x1e49cb4         ← 非 0 → 走 0x1e49cb4
+1e49b14: bl    TK_Message::removeALLMessage()
+```
+
+**两个可观测的成员**：
+- `+0x188`：int，加载阶段/剩余项计数，**阈值 17**
+- `+0x18e`：byte，完成标志
+- `+0x18c`：byte，另一标志
+
+**下轮（一条命令就能出结果）**：hook `tick @0x1e49a60`，
+```
+send('stage='+this.context.x0.add(0x188).readS32()
+   +' f18e='+this.context.x0.add(0x18e).readU8()
+   +' f18c='+this.context.x0.add(0x18c).readU8());
+```
+打印十几帧，看 `stage` 停在哪、两个 flag 是 0 还是 1。
+- 若 `stage > 17` 且 `+0x18e == 1` → 走的是 0x1e49cb4 分支（另一条路，需继续看）
+- 若 `stage <= 17` → 已进转场块，说明问题在块内更深处（0x1e49c50 之后到 0x1e49c90 之间）
+
+**这一步把"不知道卡在哪"变成了"读三个整数/布尔值"。**
