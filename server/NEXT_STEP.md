@@ -6443,10 +6443,17 @@ TK_SceneMain::init loading time 0.556256
 4. `fix24` 在 fix23 基础上把 `TK_SceneLoading::init` 的 `canAutoConnect>1` 分支
    改成无条件 `initData`：仍然没有加载层 tick。
 
+5. `fix25` 把 `TK_SceneLoginBackground::enterVersionLayer @0x1e4cd10`
+   直接替换成 `TK_SceneLoading::scene(true)+replaceScene`，并强制
+   `TK_SceneLoading::init` 走 `initData`：客户端 170 秒仍停在登录背景，
+   `enterVersionLayer` 根本没被调用——QuickSDK 的设备 ID 获取
+   (`tt_fetch_did_error`) 一直在重试，版本检查没走完。
+
 **结论**：本环境下 `TK_SceneServerList`/`TK_LayerFirstLogin` 层并没有真正加入
 运行场景（`frida_dump_scene.py` 根节点始终是 `23TK_SceneLoginBackground`），
-所以从那里挂加载层不会执行。自然流程的下一步是先修 UI 层（谁负责 addChild /
-红包浮层怎么关），不是协议或 18 条应答。
+而且 SDK 登录/设备 ID 流程会长时间卡住，所以从那里挂加载层不会执行。
+自然流程的下一步是先修 SDK 启动/UI 层（设备 ID、红包浮层、谁负责 addChild），
+不是协议或 18 条应答。
 
 **已验证可用的路径仍是 HANDOFF_M5 0.5**：fix20 + `CREATE_ARG=1` 的 Frida 安装，
 正常服务端、零注入、`error get=0`、idx=18、`TK_SceneMain::init loading time 0.556`。
