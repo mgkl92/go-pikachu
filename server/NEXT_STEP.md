@@ -4976,3 +4976,30 @@ Java.performNow(...)  -> script.load() 抛 frida.TransportError: the connection 
    `CCMenuItem::activate`（`0x1f560cc`），完全绕开触摸。
 
 **注意**：app 已被 `performNow` 弄死，下次实验前需重新启动。
+
+### 2026-10-30 续二十八：RTTI 识别成功 —— 服务器列表场景只有 2 个 CCMenuItemImage
+
+**正确取类名的方法**（之前写错，导致 `scene=?`）：
+```js
+var vt = obj.readPointer();               // vtable
+var ti = vt.sub(8).readPointer();         // type_info
+var np = ti.add(8).readPointer();         // ← 必须二次解引用
+return np.readUtf8String();               // 'N7cocos2d7CCSceneE'
+```
+
+**服务器列表场景实测**（`tools/frida_list_menu_items.py`）：
+```
+scene=N7cocos2d7CCSceneE menuItems=2
+  N7cocos2d15CCMenuItemImageE@0,0     ptr=0x7d59fbc250
+  N7cocos2d15CCMenuItemImageE@320,480 ptr=0x7d59fc2ed0
+```
+即整个场景**只有 2 个可点菜单项**，其中 `@320,480` 位于画面中心，最可能是
+「1区」服务器条目或「进入游戏」按钮。
+
+**踩到的坑（与 create() 同一类）**：直接在 JS 线程调
+`CCMenuItem::activate(0x1f560cc)` → `script.load()` 抛 `TransportError: timeout`。
+**cocos 的任何 UI 调用都必须放在渲染线程**（hook `CCDirector::drawScene @0x1f36748`
+的 onEnter 里执行），这条规律现在已在 `create()`、`activate()` 上各验证一次。
+
+**下一步**：把 `activate(0x7d59fc2ed0)` 放进 drawScene 的 onEnter 里执行，
+然后截屏 + 看 logcat 是否出现新的 `go to :` 场景名。
