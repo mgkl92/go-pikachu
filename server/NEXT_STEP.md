@@ -5514,3 +5514,34 @@ TK_SceneLoading::create(false) → init(false) → cs_account_login()
 4. 依次补齐服务端应答，直到 `toEngerGame` 自然触发。
 
 **关键**：这条路的每一步都有 logcat / 服务端日志可观测，比猜 UI 可靠得多。
+
+### 2026-10-30 续四十五：★★★ 装上 TK_SceneLoading 后触发 179 个 cs_ 请求 —— 加载握手真的跑起来了
+
+在渲染线程执行 `TK_SceneLoading::create(0)` + `replaceScene`：
+```
+loading=0x7d59fba9d0
+installed
+服务端：cs_ 计数 before=0 → after=179    ← ★ 爆发式拉取
+        117 个不同命令（cs_task_get_info / cs_combine_info / cs_team_new_status / ...）
+        0 个 unhandled / unknown cmd
+场景：  scene=0x7d59fba9d0  15TK_SceneLoading
+        子节点 14TK_MessageBox3        ← ★ 卡在消息框
+截屏：  non-black 3.2%（基本全黑）
+logcat：无新 go to :
+```
+
+**结论**：
+1. **`TK_SceneLoading` 是正确入口**，它会自动发起整套主城数据请求（179 条），
+   说明服务端只要能正确应答，加载就能推进。
+2. 服务端**没有报任何 unhandled cmd**，117 个命令都有 handler。
+3. 但客户端**弹了 `TK_MessageBox3`** 且不再推进 → 某个应答的内容不满足客户端期望
+   （很可能某个 `sc_*` 字段缺失/为 0 导致校验失败），于是弹框阻断。
+
+**下一轮（明确）**：
+1. **看 `TK_MessageBox3` 的文本**：hook `TK_MessageBox3::create`（或它的 setText /
+   `CCLabelTTF::setString`），把消息内容打出来 —— 这是最快确定"哪个应答不对"的方法。
+   `strings -a libgame.so | grep -i message` 找相关符号。
+2. 也可从 `initDataOnFrame @0x1e4914c`（0x914 字节）反推它在等哪个数据、超时后弹框。
+3. 拿到文本后，回到服务端对应 handler 补齐字段。
+
+**这是 M5 的决定性进展**：从"不知道要发什么"变成"数据已经在流动，只差某一项不满足"。
