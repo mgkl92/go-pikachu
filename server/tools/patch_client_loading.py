@@ -53,6 +53,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--in", dest="src", default="build/libgame_fix12.so")
     parser.add_argument("--out", dest="dst", default="build/libgame_fix20.so")
+    parser.add_argument("--m6", action="store_true",
+                        help="also skip PM_LayerAllResult::showHarm2 (enemy harm chart)")
     args = parser.parse_args()
 
     data = bytearray(open(args.src, "rb").read())
@@ -70,6 +72,13 @@ def main():
 
     # 2. NSGameHelper::setRoleHeadFrame -> ret
     patch(0x11421E8, "ffc301d1", bytes.fromhex("c0035fd6"), "setRoleHeadFrame")
+
+    if args.m6:
+        # PM_LayerAllResult::showHarm2 dereferences the first p_fighter of the
+        # enemy array unconditionally. With a world-boss payload that only has a
+        # player-side army that array is null, so skip the optional enemy harm
+        # chart; the result/reward screen still renders.
+        patch(0x1363C24, "ff8302d1", bytes.fromhex("c0035fd6"), "showHarm2")
 
     # 3. lazyInitThreadSemphore: branch to the CAS stub.
     patch(0x1129CD0, "93124039", struct.pack("<I", b_enc(0x1129CD0, CAVE)),

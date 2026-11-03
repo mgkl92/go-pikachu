@@ -173,8 +173,8 @@ u32 <damage> u32 <boss hp> u32 <reward>
 
 先确认 `loadArmy` 不崩、能进战斗场景；再加 `actionCount` 的最小动作。
 
-`src/world.cpp::OnNanmFight` 默认仍返回 15 个 0（失败分支，保证不崩）；
-空战斗实验在 `PKQ_NANM_EMPTY_FIGHT=1` 下开启。
+`src/world.cpp::OnNanmFight` 现在默认返回 2 单位胜利包；旧 fix20 客户端
+用 `PKQ_NANM_SAFE_FIGHT=1` 强制回失败分支。
 
 ## 7. 2 单位战斗包实测（2026-11-03）
 
@@ -209,5 +209,26 @@ PM_LayerAllResult::showHarm2(p_fighter**, int, long)+72
 - 或者 `sc_nanm_fight` 的第三个 u16 前缀不是 count，而是 **队伍/阵营**，
   真正的 fighter 数组由另一个字段提供。
 
-`src/world.cpp::OnNanmFight` 默认仍是 15 个 0 的安全失败；2 单位实验在
-`PKQ_NANM_FIGHT_ARMY=1` 下开启。服务端默认不要带这个 env 运行。
+2 单位包已验证能跑完整场战斗；`showHarm2` 已加入客户端补丁（fix26）。
+
+## 8. 世界BOSS 胜利达成（2026-11-03）
+
+客户端补丁：`python3 tools/patch_client_loading.py --in build/libgame_fix12.so \
+  --out build/libgame_fix26.so --m6`
+
+`--m6` 在 fix20 基础上把 `PM_LayerAllResult::showHarm2 @0x1363c24` 改成 `ret`：
+该函数无条件解引用敌方 `p_fighter**` 首元素，而世界BOSS 只有我方军队；
+跳过这个可选的敌方伤害图表，结算/奖励界面仍正常显示。
+
+实测（fix26 + 默认 2 单位 `OnNanmFight`，无 Frida replace）：
+
+```
+剩余3回合 / 第1回合 / 推荐等级120 / 3星评价（无任何精灵死亡）
+造成伤害: 0
+强化装备 / 升级精灵 / 奖章升级 / 佩戴高级奖章
+```
+
+进程存活，世界BOSS “挑战” 已能完整打完并进入结算。
+
+`tools/m5_launch.sh` 默认改用 fix26；M5 仍可用 fix20，只是世界BOSS 胜利包需要
+`PKQ_NANM_SAFE_FIGHT=1` 才不会在 showHarm2 崩溃。

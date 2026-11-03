@@ -898,10 +898,10 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // fighter list, while 0 skips it and reads a u32 actionCount. Both must be
   // zero for the empty-battle path; otherwise the action loop hits
   // p_actionComplete with a null action and crashes.
-  if (std::getenv("PKQ_NANM_FIGHT_ARMY") == nullptr) {
-    // Safe default: the client's default failure branch. A win needs a
-    // non-empty fighter list, otherwise TK_SceneGame::loadArmy dereferences a
-    // null army node.
+  if (std::getenv("PKQ_NANM_SAFE_FIGHT") != nullptr) {
+    // Older clients (fix20) crash in PM_LayerAllResult::showHarm2 on this win
+    // payload because the enemy p_fighter array is empty. fix26 patches that
+    // function to a no-op; set PKQ_NANM_SAFE_FIGHT=1 when running fix20.
     for (int i = 0; i < 15; ++i) out->WriteU8(0);
     return;
   }
@@ -910,7 +910,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // give TK_SceneGame::loadArmy something to build.
   auto write_unit = [out](uint64_t uid, uint16_t type, uint8_t level,
                           uint64_t actions, uint64_t a, uint64_t b, uint64_t c,
-                          uint16_t pos) {
+                          uint16_t pos, uint8_t camp) {
     out->WriteU64(uid);
     out->WriteU16(type);
     out->WriteU8(level);
@@ -920,7 +920,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU64(c);
     out->WriteU16(pos);
     out->WriteU16(pos);
-    out->WriteU8(0);
+    out->WriteU8(camp);
     out->WriteU8(0);
     out->WriteU8(0);
     out->WriteU32(0);
@@ -929,8 +929,9 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(1);        // result: 1 = win
   out->WriteU16(0);       // sc_nanm_fight prefix
   out->WriteU16(2);       // structDatas fighter count
-  write_unit(1, 5020, 10, 0, 1000000, 1000000, 1000, 1);
-  write_unit(2, 5020, 10, 0, 1000000, 1000000, 1000, 2);
+  write_unit(1, 5020, 10, 0, 1000000, 1000000, 1000, 1, 0);
+  // The client sign-extends the u16 position; negative positions are the enemy side.
+  write_unit(2, 5020, 10, 0, 1000000, 1000000, 1000, 0xFFFF, 1);
   out->WriteU32(0);       // actionCount: no actions
   out->WriteU32(123456);  // damage dealt
   out->WriteU32(500000);  // boss HP left

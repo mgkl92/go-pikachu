@@ -56,6 +56,7 @@
   强制加载走的是新 socket、不发 `cs_account_login`，没有角色时所有 role 应答都是
   1 字节错误包；现在自动绑定 DB 里第一条角色。
 - `tools/vertical_slice.py`：跳过 `0x2984/0x3B67` 这两条 push；`cs_ger_info` 允许 `0x28BB`。
+- M6 起客户端用 `fix26`（fix20 + `showHarm2` 空实现）；`m5_launch.sh` 默认生成 fix26。
 
 ### 0.4 实测结果与新的卡点
 
