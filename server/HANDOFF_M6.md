@@ -183,8 +183,22 @@ type 0x5fc -> id 1532    type 0x640 -> id 1600
 
 ### 5.1 结算“造成伤害/剩余回合”（首选）
 
-上一轮已确认：世界BOSS 结算**不走** `initWithReward`（hook 零命中）。
-候选是 `initHulao/createHulao`（南蛮/虎牢结算）。
+**本轮实测：世界BOSS 结算走 `createHulao`**（`initHulao`/`initWithReward`
+都没有命中）。探针输出：
+
+```
+RESULT createHulao x1=0x4c387000 x2=0x0 x3=0x0 x4=0x5 x5=0x7568023095
+SET [星级评价：3星（无任何精灵死亡）] in createHulao
+SET [失败获得勇气值：10] in createHulao
+SET [可以让自己变得更强！] in createHulao
+...
+LABELS [... "造成伤害:  0" ...]
+```
+
+注意：即使 `sc_nanm_fight` 首字节是 1，结算文案仍出现“失败获得勇气值：10”，
+说明 `createHulao` 的胜负/结果类型不是由这个字节直接决定，或者 case 1 不是
+“胜利”而是别的分支。下一轮先看 `createHulao @0x1361678` 的 x1..x5 和
+`sc_nanm_fight` 的 case 分支，再动 `OnNanmFight` 尾部的 3 个 u32。
 
 已准备好探针：
 
@@ -334,5 +348,6 @@ fc9647f feat(m6): finish the world-boss battle with a two-unit result
 ## 10. 一句话开工
 
 > `bash tools/m5_launch.sh` → 点 继续/跳过引导/试炼/世界BOSS →
-> 跑 `tools/frida_result_probe.py` → 看 `initHulao` 的 `x4` 和
-> `SET` 的 backtrace → 把 `OnNanmFight` 尾部 3 个 u32 和结算字段对上。
+> 跑 `tools/frida_result_probe.py > /tmp/result_probe.log 2>&1` →
+> 看 `createHulao` 的 x1..x5 和 `SET` 的 backtrace →
+> 把 `OnNanmFight` 尾部 3 个 u32 和结算字段对上。
