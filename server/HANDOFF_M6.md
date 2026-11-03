@@ -104,3 +104,74 @@ m5_launch.sh
   把游戏拉回前台；不要按 BACK（会弹退出确认）。
 - 屏幕会休眠，休眠时 `drawScene` 不跑，Frida 的渲染线程调用会“没反应”；
   先 `adb shell input keyevent KEYCODE_WAKEUP`。
+
+## 6. `structDatas` 最小战斗流（2026-11-03）
+
+### 已确认的解析路径
+
+`TK_NetStructFight::structDatas @0x1d9b334`：
+
+```
+u16 subtype
+  == 0 -> 跳过单位列表，直接读 u32 actionCount
+  == 1 -> CCLog("only one fighter")，然后仍然走单位列表
+  else -> 单位列表（按 subtype 数量循环）
+u32 actionCount
+  == 0 -> 安全返回
+  > 0  -> 逐 action 读变长位流；字段不完整会崩在 p_actionComplete
+```
+
+单位记录（0x1d9b438 起，按读取顺序）：
+
+```
+u64 uid
+u16 type id
+u8  level
+u64 hp
+u64 max_hp
+u64 attack
+u64 speed
+u16 pos (sign-extended)
+u16 pos2 (sign-extended)
+u8  state
+u8  state2
+u8  state3
+u32 flag
+u64 extra
+```
+
+### 实测结果
+
+- `sc_nanm_fight` 前缀：`u8 result` + `u16 未知`，之后才是 `structDatas`。
+- `result=1` + `structDatas subtype=0` + `actionCount=0` 已经**绕过**
+  `p_actionComplete`，但新崩溃在：
+
+```
+TK_SceneGame::loadArmy+468
+  <- TK_SceneGame::init(sc_fight*, bool)+800
+  <- TK_SceneGame::init(sc_fight*)
+  <- TK_SceneGame::create(sc_fight*)
+  <- TK_SceneGame::scene(sc_fight*, int, int)
+  <- TK_NodeNanMan::sc_nanm_fight+1224
+```
+
+即空军队列表不行，`loadArmy` 必须至少有一个战斗单位。
+
+### 下一步
+
+构造 `subtype=2` + 两个单位记录（玩家 5020 / 敌方 boss 类型）+ `actionCount=0`：
+
+```
+u8 1
+u16 0            // sc_nanm_fight 前缀
+u16 2            // structDatas 单位数
+  unit 1: uid=1 type=5020 level=10 hp/maxhp/atk/speed...
+  unit 2: uid=2 type=<boss> level=10 hp/maxhp/atk/speed...
+u32 0            // actionCount
+u32 <damage> u32 <boss hp> u32 <reward>
+```
+
+先确认 `loadArmy` 不崩、能进战斗场景；再加 `actionCount` 的最小动作。
+
+`src/world.cpp::OnNanmFight` 默认仍返回 15 个 0（失败分支，保证不崩）；
+空战斗实验在 `PKQ_NANM_EMPTY_FIGHT=1` 下开启。

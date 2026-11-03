@@ -893,12 +893,27 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
   (void)in;
   // TK_NodeNanMan::sc_nanm_fight switches on the first byte (1..6). Case 1 is
-  // the win path, but it then calls TK_NetStructFight::sc_fight_request, which
-  // parses the full structDatas stream (fighter list + bit-packed actions, see
-  // PROTOCOL_REAL.md). A 15-byte win payload crashes in p_actionComplete, so
-  // stay on the default failure branch until that stream is generated.
-  // TODO(m6): emit structDatas with both fighters and an empty action list.
-  for (int i = 0; i < 15; ++i) out->WriteU8(0);
+  // the win path and then calls TK_NetStructFight::sc_fight_request. structDatas
+  // starts with a u16 subtype: 1 logs "only one fighter" and still parses the
+  // fighter list, while 0 skips it and reads a u32 actionCount. Both must be
+  // zero for the empty-battle path; otherwise the action loop hits
+  // p_actionComplete with a null action and crashes.
+  if (std::getenv("PKQ_NANM_EMPTY_FIGHT") == nullptr) {
+    // Safe default: the client's default failure branch. The win path needs a
+    // non-empty fighter list, otherwise TK_SceneGame::loadArmy dereferences a
+    // null army node.
+    for (int i = 0; i < 15; ++i) out->WriteU8(0);
+    return;
+  }
+  // Experimental empty battle: gets past p_actionComplete but crashes later in
+  // TK_SceneGame::loadArmy. Kept behind an env flag for the next step.
+  out->WriteU8(1);        // result: 1 = win
+  out->WriteU16(0);       // sc_nanm_fight prefix (unused by the client here)
+  out->WriteU16(0);       // structDatas subtype: 0 = no fighter list
+  out->WriteU32(0);       // structDatas actionCount: 0 = no actions
+  out->WriteU32(123456);  // damage dealt
+  out->WriteU32(500000);  // boss HP left
+  out->WriteU32(1000);    // reward / contribution
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {
