@@ -232,3 +232,24 @@ PM_LayerAllResult::showHarm2(p_fighter**, int, long)+72
 
 `tools/m5_launch.sh` 默认改用 fix26；M5 仍可用 fix20，只是世界BOSS 胜利包需要
 `PKQ_NANM_SAFE_FIGHT=1` 才不会在 showHarm2 崩溃。
+
+## 9. 动作流尝试（未成）
+
+`TK_ActionData::getActionByID` 扫描到有效 actionID：1..17, 21..28, 31..38,
+40..45, 51...（`xml/action/action.xb` 的运行时表）。
+
+尝试在 `structDatas` 后追加一条最小动作：
+
+```
+u32 actionCount = 1
+u8 0x00, u8 0x01   // actionID = 1（高字节在前）
+u8 flags1 = 0
+u8 flags2 = 0
+```
+
+结果：**栈溢出**，`TK_SceneGame::tickAniamtion+144` 递归 250+ 帧。
+actionID 1 + 零 flags 不是 no-op，动作的参数/目标/持续帧还需要从
+`action.xb` 或 `TK_ActionData` 的字段里解出来。
+
+在此之前保持 `actionCount=0`：世界BOSS 能完整打完并进结算，
+只是伤害/回合是固定的（3 回合、0 伤害、3 星）。

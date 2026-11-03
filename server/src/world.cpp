@@ -932,6 +932,9 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   write_unit(1, 5020, 10, 0, 1000000, 1000000, 1000, 1, 0);
   // The client sign-extends the u16 position; negative positions are the enemy side.
   write_unit(2, 5020, 10, 0, 1000000, 1000000, 1000, 0xFFFF, 1);
+  // actionCount=0 is the verified path. A single actionID=1 with zero flags
+  // recurses forever in TK_SceneGame::tickAniamtion+144; decoding the action
+  // flags/action.xb is the next task before enabling actions.
   out->WriteU32(0);       // actionCount: no actions
   out->WriteU32(123456);  // damage dealt
   out->WriteU32(500000);  // boss HP left
