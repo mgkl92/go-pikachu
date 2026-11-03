@@ -43,6 +43,7 @@ inline constexpr uint16_t kCmdItemBag = 0x2969;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
 inline constexpr uint16_t kCmdBattleReplay = 0xF003;  // test-only: rerun with a seed
+inline constexpr uint16_t kCmdNanmOpen = 0x3071;      // world boss panel open
 
 inline constexpr uint32_t kStarterTypeId = 5020;      // 妙蛙种子
 inline constexpr uint32_t kExpPotionItemId = 32128;   // 经验果
@@ -117,6 +118,7 @@ class World {
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out);
 
   Role* RoleOf(SessionState* session);
   // A socket that skips cs_account_login (the forced loading scene does) has no

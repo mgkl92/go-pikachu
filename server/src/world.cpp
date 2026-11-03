@@ -225,6 +225,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemUse: OnItemUse(session, in, out); break;
     case kHeartbeat: OnHeartbeat(session, in, out); break;
     case kCmdBattleReplay: OnBattleReplay(session, in, out); break;
+    case kCmdNanmOpen: OnNanmOpen(session, in, out); break;
     default: {
       // Fall through to the generated stubs: they decode the request using the
       // parameter types recovered from the client and answer with zeroed fields.
@@ -863,6 +864,28 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(0);
   out->WriteU64(static_cast<uint64_t>(ger_slot));
   out->WriteU32(gained);
+}
+
+void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // TK_EventManager::sc_nanm_open @0x1c693d0 stores:
+  //   u8 -> +0x32   u32 -> +0x34   u64 -> +0x40   u16 -> +0x48
+  //   u8 -> +0x4a   u16 -> +0x4c   u8 -> +0x4e/+0x38
+  //   u32 -> +0x6c  u8 -> +0x70
+  // TK_NodeNanMan renders Lv from +0x48, the HP bar from +0x40/+0x4c and the
+  // countdown from +0x6c. The old stub wrote 24 zero bytes, which is why the
+  // panel showed Lv:0, 0/0 and 00:00:00.
+  const uint64_t max_hp = 1000000;
+  out->WriteU8(1);                                   // state: open
+  out->WriteU32(1);                                  // boss id
+  out->WriteU64(max_hp);                             // max HP
+  out->WriteU16(10);                                 // boss level
+  out->WriteU8(0);                                   // (unnamed)
+  out->WriteU16(static_cast<uint16_t>(max_hp));      // current HP (u16 in the client)
+  out->WriteU8(0);                                   // (unnamed)
+  out->WriteU32(static_cast<uint32_t>(std::time(nullptr)) + 3600);  // end time
+  out->WriteU8(0);                                   // (unnamed)
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {
