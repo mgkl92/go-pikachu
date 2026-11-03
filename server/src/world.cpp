@@ -898,19 +898,40 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // fighter list, while 0 skips it and reads a u32 actionCount. Both must be
   // zero for the empty-battle path; otherwise the action loop hits
   // p_actionComplete with a null action and crashes.
-  if (std::getenv("PKQ_NANM_EMPTY_FIGHT") == nullptr) {
-    // Safe default: the client's default failure branch. The win path needs a
+  if (std::getenv("PKQ_NANM_FIGHT_ARMY") == nullptr) {
+    // Safe default: the client's default failure branch. A win needs a
     // non-empty fighter list, otherwise TK_SceneGame::loadArmy dereferences a
     // null army node.
     for (int i = 0; i < 15; ++i) out->WriteU8(0);
     return;
   }
-  // Experimental empty battle: gets past p_actionComplete but crashes later in
-  // TK_SceneGame::loadArmy. Kept behind an env flag for the next step.
+  // Experimental two-unit battle. structDatas: u16 count, per unit 14 fields,
+  // then u32 actionCount. actions=0 keeps p_actionComplete away; the two units
+  // give TK_SceneGame::loadArmy something to build.
+  auto write_unit = [out](uint64_t uid, uint16_t type, uint8_t level,
+                          uint64_t actions, uint64_t a, uint64_t b, uint64_t c,
+                          uint16_t pos) {
+    out->WriteU64(uid);
+    out->WriteU16(type);
+    out->WriteU8(level);
+    out->WriteU64(actions);
+    out->WriteU64(a);
+    out->WriteU64(b);
+    out->WriteU64(c);
+    out->WriteU16(pos);
+    out->WriteU16(pos);
+    out->WriteU8(0);
+    out->WriteU8(0);
+    out->WriteU8(0);
+    out->WriteU32(0);
+    out->WriteU64(0);
+  };
   out->WriteU8(1);        // result: 1 = win
-  out->WriteU16(0);       // sc_nanm_fight prefix (unused by the client here)
-  out->WriteU16(0);       // structDatas subtype: 0 = no fighter list
-  out->WriteU32(0);       // structDatas actionCount: 0 = no actions
+  out->WriteU16(0);       // sc_nanm_fight prefix
+  out->WriteU16(2);       // structDatas fighter count
+  write_unit(1, 5020, 10, 0, 1000000, 1000000, 1000, 1);
+  write_unit(2, 5020, 10, 0, 1000000, 1000000, 1000, 2);
+  out->WriteU32(0);       // actionCount: no actions
   out->WriteU32(123456);  // damage dealt
   out->WriteU32(500000);  // boss HP left
   out->WriteU32(1000);    // reward / contribution

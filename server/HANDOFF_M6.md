@@ -175,3 +175,39 @@ u32 <damage> u32 <boss hp> u32 <reward>
 
 `src/world.cpp::OnNanmFight` 默认仍返回 15 个 0（失败分支，保证不崩）；
 空战斗实验在 `PKQ_NANM_EMPTY_FIGHT=1` 下开启。
+
+## 7. 2 单位战斗包实测（2026-11-03）
+
+`PKQ_NANM_FIGHT_ARMY=1` 时 `OnNanmFight` 返回：
+
+```
+u8 1, u16 0, u16 count=2
+  unit1: uid=1 type=5020 level=10 actions=0 hp/max/atk...
+  unit2: uid=2 type=5020 level=10 actions=0 hp/max/atk...
+u32 actionCount=0
+u32 damage u32 bossHp u32 reward
+```
+
+结果：
+
+- `TK_SceneGame::loadArmy` **不再崩**，战斗场景正常创建并跑到 `delayOver`；
+- 新崩溃：
+
+```
+PM_LayerAllResult::showHarm2(p_fighter**, int, long)+72
+  <- TK_SceneGame::delayOver()+952
+  <- CCCallFunc::execute()
+```
+
+`showHarm2+72` 是 `ldrb w1,[x0,#0x39]`，`x0 = [p_fighter**]` 为 null：
+结算界面拿到的 `p_fighter**` 数组首元素是空的。也就是说 `structDatas` 解析出的
+两个 fighter 没有进入 `sc_fight` 的结算数组（或数组槽位/队伍标记不对）。
+
+下一步需要看 `structDatas` 如何把 fighter 链接到 `sc_fight`（`+0x58` 链表）以及
+`TK_SceneGame::delayOver` 从哪里取 `p_fighter**`：
+- 可能是 fighter 的 `pos`/team 字段（`+0x30/+0x34`）需要特定值；
+- 或者 `sc_nanm_fight` 的第三个 u16 前缀不是 count，而是 **队伍/阵营**，
+  真正的 fighter 数组由另一个字段提供。
+
+`src/world.cpp::OnNanmFight` 默认仍是 15 个 0 的安全失败；2 单位实验在
+`PKQ_NANM_FIGHT_ARMY=1` 下开启。服务端默认不要带这个 env 运行。
