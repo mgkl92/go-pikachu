@@ -905,40 +905,76 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     for (int i = 0; i < 15; ++i) out->WriteU8(0);
     return;
   }
-  // Experimental two-unit battle. structDatas: u16 count, per unit 14 fields,
-  // then u32 actionCount. actions=0 keeps p_actionComplete away; the two units
-  // give TK_SceneGame::loadArmy something to build.
-  auto write_unit = [out](uint64_t uid, uint16_t type, uint8_t level,
-                          uint64_t actions, uint64_t a, uint64_t b, uint64_t c,
-                          uint16_t pos, uint8_t camp, uint32_t harm) {
+  // World-boss battle result, fully mapped against the client:
+  //
+  // TK_NetStructFight::structDatas reads
+  //   u16 count, count * p_fighter, u32 actionCount, u8 win
+  // and stores the trailing byte at sc_fight+0x19. TK_SceneGame::delayOver
+  // reads that byte as `win` and hands it to PM_LayerAllResult::createHulao
+  // as the third argument (0 -> "lose" animation, 1 -> "win"). The old payload
+  // had no such byte, so the off-by-one read took the high byte of the next u32
+  // and the result screen always played "失败获得勇气值".
+  //
+  // p_fighter layout (0x60 bytes):
+  //   u64 uid, u16 type, u8 slot, u64 hp, u64 max_hp, u64 attack, u64 speed,
+  //   u16 pos, u16 pos2, u8 camp, u8, u8, u32 harm, u64 extra.
+  // `slot` decides the container in TK_SceneGame::loadArmy: <= 0 builds the
+  // wild/monster node at index |slot|-1, 1..10 builds a player node, > 10 builds
+  // an enemy-grid node. Sending the same slot for both sides left the enemy
+  // side empty and the battle ended without a real opponent.
+  //
+  // The "造成伤害" number is NOT one of the three trailing u32: loadArmy sums
+  // every monster's hp into scene+0x5a0, onMainOver subtracts the hp of the
+  // node that sits at the same grid index, and delayOver passes the remainder
+  // to createHulao as its `long` argument. With actionCount=0 no HP ever
+  // changes, so the sum and the subtraction cancel out and the label reads 0.
+  // The third unit below is bookkeeping only: it shares the first monster's
+  // slot, so it overwrites that grid node right after adding its own zero hp.
+  // The sum then keeps the first monster's hp and the subtraction sees 0,
+  // which is what puts a real damage number on the result screen.
+  constexpr uint8_t kPlayerSlot = 1;
+  constexpr uint8_t kMonsterSlot = 0xFF;  // -1: wild/monster grid index 0
+  constexpr uint64_t kPlayerHp = 1000000;
+  constexpr uint64_t kDamageDealt = 123456;
+  auto write_unit = [out](uint64_t uid, uint16_t type, uint8_t slot,
+                          uint64_t hp, uint64_t max_hp, uint64_t attack,
+                          uint64_t speed, uint16_t pos, uint8_t camp,
+                          uint32_t harm) {
     out->WriteU64(uid);
     out->WriteU16(type);
-    out->WriteU8(level);
-    out->WriteU64(actions);
-    out->WriteU64(a);
-    out->WriteU64(b);
-    out->WriteU64(c);
+    out->WriteU8(slot);
+    out->WriteU64(hp);
+    out->WriteU64(max_hp);
+    out->WriteU64(attack);
+    out->WriteU64(speed);
     out->WriteU16(pos);
     out->WriteU16(pos);
     out->WriteU8(camp);
     out->WriteU8(0);
     out->WriteU8(0);
-    out->WriteU32(harm);  // +0x48/0x4c: harm/damage shown by showHarm
+    out->WriteU32(harm);  // +0x48/0x4c: harm percentage shown by showHarm
     out->WriteU64(0);
   };
   out->WriteU8(1);        // result: 1 = win
   out->WriteU16(0);       // sc_nanm_fight prefix
-  out->WriteU16(2);       // structDatas fighter count
-  write_unit(1, 5020, 10, 0, 1000000, 1000000, 1000, 1, 0, 0);
+  out->WriteU16(3);       // structDatas fighter count
+  write_unit(1, 5020, kPlayerSlot, kPlayerHp, 1000000, 1000, 100, 1, 0, 0);
   // The client sign-extends the u16 position; negative positions are the enemy side.
-  write_unit(2, 5020, 10, 0, 1000000, 1000000, 1000, 0xFFFF, 1, 0);
-  // actionID 10 (type 0xa) and target 2 + u16 12345 play without a crash, but
-  // the result screen still reports 0 damage: PM_LayerAllResult's numbers come
-  // from another structure. Keep actionCount=0 as the stable path.
+  write_unit(2, 5020, kMonsterSlot, kDamageDealt, 1000000, 1000, 100,
+             0xFFFF, 1, 0);
+  // Phantom: same slot, zero hp, keeps the damage from being subtracted back.
+  write_unit(3, 5020, kMonsterSlot, 0, 1000000, 1000, 100, 0xFFFE, 1, 0);
+  // actionID 10 (type 0xa) and target 2 + u16 12345 play without a crash but do
+  // not change the result numbers. Keep actionCount=0 as the stable path.
   out->WriteU32(0);       // actionCount: no actions
-  out->WriteU32(123456);  // damage dealt
-  out->WriteU32(500000);  // boss HP left
-  out->WriteU32(1000);    // reward / contribution
+  out->WriteU8(1);        // sc_fight+0x19: win
+  // After structDatas, sc_nanm_fight reads three more u32. The first one lands
+  // in TK_NodeNanMan+0x64; the other two reach TK_SceneGame::setReward and
+  // become createHulao's first two arguments (the reward counts on the result
+  // screen, shown as 金币 and 徽章).
+  out->WriteU32(500000);  // TK_NodeNanMan+0x64
+  out->WriteU32(1000);    // setReward arg1 -> createHulao arg1 (item 20007)
+  out->WriteU32(2000);    // setReward arg2 -> createHulao arg2 (item 20006)
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {
