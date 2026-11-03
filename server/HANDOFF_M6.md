@@ -58,3 +58,49 @@ curHp=1,000,000、endTime=now+3600。面板实测显示 `Lv:100`、
 - 红包弹窗：点“立即领取” → `adb shell am start -n net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK`
   把游戏拉回前台，弹窗消失；不要按 BACK（会弹退出确认）。
 - “跳过引导”在左上角，点掉后主城按钮才可正常点。
+
+## 5. 世界BOSS 实测（2026-11-03）
+
+主城路径（已验证）：
+
+```
+m5_launch.sh
+点击底部“点击继续” -> 左上“跳过引导” -> 右下“试炼” -> 第一张卡“世界BOSS”
+```
+
+面板读取的 `sc_nanm_open` 24B（`TK_EventManager::sc_nanm_open`）字段实测：
+
+| 字段 | 偏移 | 实测语义 |
+|---|---|---|
+| u8 | +0x32 | 阶段：1=准备阶段，3=战斗/结束（`距离准备阶段` → `距离战斗结束`） |
+| u32 | +0x34 | boss id |
+| u64 | +0x40 | 当前/最大 HP（面板 HP 条） |
+| u16 | +0x48 | Lv |
+| u16 | +0x4c | “全体加攻”百分比（写 1e6 的低 16 位会显示 +16960%） |
+| u32 | +0x6c | 倒计时的时间字段；单位还没对上（写 now+3600 显示过 20:58:39 / 276738:02:49） |
+
+目前 `OnNanmOpen` 写 state=1、bossId=1、HP=1e6、Lv=10、buff=0、endTime=now+3600；
+面板显示 `1000000/1000000`、`Lv:10`、准备阶段 00:59:58，已经可读。
+
+### `cs_nanm_fight`（0x308F → 0x3090）
+
+- 客户端发送函数：`TK_NodeNanMan::cs_nanm_fight @0x1de7158`，请求 cmd **0x308F**。
+- 应答解析：`TK_NodeNanMan::sc_nanm_fight @0x1de92a4`，首字节 1..6 分支；
+  **case 1（胜利）** 会继续调用 `TK_NetStructFight::sc_fight_request` 解析完整
+  `structDatas`（战斗单位列表 + 位压缩 action 列表）。
+- 只回 15B（u8=1 + 4 个字段）会在
+  `TK_NetStructFight::p_actionComplete` 空指针崩溃（本次实测栈：
+  `p_actionComplete+20 <- structDatas+1104 <- sc_fight_request+160 <- sc_nanm_fight+1080`）。
+- `src/world.cpp::OnNanmFight` 目前故意返回 15 个 0（默认失败分支），保证不崩；
+  真正的胜利需要按 `PROTOCOL_REAL.md` 追加三/九的 `structDatas` 生成：
+  `u16 count` + 每单位 14 字段 + `u32 actionCount` + action 位流。
+  可以先试 `count=2, actionCount=0`（无动作），确认不崩后再加动作。
+
+### 其他已确认
+
+- “队伍”（左下）会崩 `PM_LayerFormationMain::RefreshCurrentLayer+3904`，
+  空 vtable，需要阵型/队伍数据（`sc_ger_lieu_pos_list` / `sc_ger_lieu_info_list`）。
+- 红包弹窗：点“立即领取” → `am start -n net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK`
+  把游戏拉回前台；不要按 BACK（会弹退出确认）。
+- 屏幕会休眠，休眠时 `drawScene` 不跑，Frida 的渲染线程调用会“没反应”；
+  先 `adb shell input keyevent KEYCODE_WAKEUP`。

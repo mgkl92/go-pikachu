@@ -226,6 +226,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kHeartbeat: OnHeartbeat(session, in, out); break;
     case kCmdBattleReplay: OnBattleReplay(session, in, out); break;
     case kCmdNanmOpen: OnNanmOpen(session, in, out); break;
+    case kCmdNanmFight: OnNanmFight(session, in, out); break;
     default: {
       // Fall through to the generated stubs: they decode the request using the
       // parameter types recovered from the client and answer with zeroed fields.
@@ -886,6 +887,18 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU32(static_cast<uint32_t>(std::time(nullptr)) + 3600);  // end time
   out->WriteU8(0);                                   // (unnamed)
+}
+
+void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // TK_NodeNanMan::sc_nanm_fight switches on the first byte (1..6). Case 1 is
+  // the win path, but it then calls TK_NetStructFight::sc_fight_request, which
+  // parses the full structDatas stream (fighter list + bit-packed actions, see
+  // PROTOCOL_REAL.md). A 15-byte win payload crashes in p_actionComplete, so
+  // stay on the default failure branch until that stream is generated.
+  // TODO(m6): emit structDatas with both fighters and an empty action list.
+  for (int i = 0; i < 15; ++i) out->WriteU8(0);
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {
