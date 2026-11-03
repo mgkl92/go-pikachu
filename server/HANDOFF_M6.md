@@ -253,3 +253,17 @@ actionID 1 + 零 flags 不是 no-op，动作的参数/目标/持续帧还需要�
 
 在此之前保持 `actionCount=0`：世界BOSS 能完整打完并进结算，
 只是伤害/回合是固定的（3 回合、0 伤害、3 星）。
+
+## 10. 世界BOSS 自然入口尝试（未成）
+
+把 `OnNanmOpen` 的阶段字节从 1（准备）改成 2（战斗）后，打开世界BOSS 面板直接崩：
+
+```
+TK_NodeNanMan::onResetWnd()+3864
+  <- CCCallFunc::execute()
+```
+
+战斗阶段还依赖排名/buff/次数等字段，当前 24B 里没有这些值。
+因此保持 `state=1`：面板能显示（准备阶段），战斗通过直接调用
+`TK_NodeNanMan::cs_nanm_fight` 启动；等补齐 `sc_nanm_open` 的战斗阶段字段后
+再启用 state=2 和“挑战”按钮。

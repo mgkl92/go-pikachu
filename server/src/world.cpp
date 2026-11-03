@@ -878,7 +878,7 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // countdown from +0x6c. The old stub wrote 24 zero bytes, which is why the
   // panel showed Lv:0, 0/0 and 00:00:00.
   const uint64_t max_hp = 1000000;
-  out->WriteU8(1);                                   // state: open
+  out->WriteU8(1);                                   // state: prepare (2 crashes onResetWnd)
   out->WriteU32(1);                                  // boss id
   out->WriteU64(max_hp);                             // max HP
   out->WriteU16(10);                                 // boss level
