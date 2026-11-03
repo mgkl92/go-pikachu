@@ -267,3 +267,30 @@ TK_NodeNanMan::onResetWnd()+3864
 因此保持 `state=1`：面板能显示（准备阶段），战斗通过直接调用
 `TK_NodeNanMan::cs_nanm_fight` 启动；等补齐 `sc_nanm_open` 的战斗阶段字段后
 再启用 state=2 和“挑战”按钮。
+
+## 11. 有效动作找到（actionID=10）
+
+扫描 `TK_ActionData::getActionByID(1..20000)` 并读配置 `+0xdc` 的 action type，
+能过 `TK_SceneGame::LoadOneFight` 的类型/ID：
+
+```
+type 0x0a  -> id 10
+type 0x117 -> id 279
+type 0x1ae -> id 430
+type 0x2b5 -> id 693
+type 0x2b7 -> id 695
+type 0x2d2 -> id 722
+type 0x2d3 -> id 723
+type 0x5f8 -> id 1528
+type 0x5fc -> id 1532
+type 0x640 -> id 1600
+type 0x642 -> id 1602
+```
+
+用 actionID=10 + `flags1=0x01` + 额外 u16（12345）注入一条动作：
+**不再递归、客户端存活、结算正常**，但“造成伤害”仍显示 0。
+说明 `PM_LayerAllResult` 的伤害/回合数值来自 `sc_fight` 的结果字段，
+不是动作参数；下一步要解 `TK_SceneGame::delayOver` 读的 fighter/结果字段。
+
+当前默认保持 `actionCount=0`（已验证）；动作流的下一个起点是
+actionID=10/type 0xa + 结果字段映射。
