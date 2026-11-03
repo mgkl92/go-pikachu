@@ -877,15 +877,26 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // TK_NodeNanMan renders Lv from +0x48, the HP bar from +0x40/+0x4c and the
   // countdown from +0x6c. The old stub wrote 24 zero bytes, which is why the
   // panel showed Lv:0, 0/0 and 00:00:00.
+  //
+  // State 2 shows the boss card and a "距离战斗阶段还剩" countdown. onResetWnd
+  // builds that card with TK_GerManager::getGerTempleteByID(nanm+0x34), so +0x34
+  // must be a real ger type: the old value 1 is not one, the map lookup returned
+  // null and onResetWnd dereferenced it at +3864 (the SIGSEGV that kept the
+  // panel on state 1). Answering state 3 later does not re-render the panel
+  // (onResetWnd only runs when the layer is created), so keep a rolling hour
+  // here and start the fight with cs_nanm_fight.
+  constexpr uint32_t kBossTypeId = 5020;  // 妙蛙种子, present in xml/general
   const uint64_t max_hp = 1000000;
-  out->WriteU8(1);                                   // state: prepare (2 crashes onResetWnd)
-  out->WriteU32(1);                                  // boss id
+  const uint32_t end_time =
+      static_cast<uint32_t>(std::time(nullptr)) + 3600;  // countdown end
+  out->WriteU8(2);                                   // state: prepare phase
+  out->WriteU32(kBossTypeId);                        // boss ger type id
   out->WriteU64(max_hp);                             // max HP
   out->WriteU16(10);                                 // boss level
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU16(0);                                  // +0x4c is the "all attack" percent
   out->WriteU8(0);                                   // (unnamed)
-  out->WriteU32(static_cast<uint32_t>(std::time(nullptr)) + 3600);  // end time
+  out->WriteU32(end_time);                           // countdown end (server clock)
   out->WriteU8(0);                                   // (unnamed)
 }
 
