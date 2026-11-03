@@ -20,8 +20,12 @@
     怪物槽位的 `p_fighter+0x10`（HP）、`onMainOver` 再减去敌方格位的同一字段；
   - 尾部的 3 个 u32 **不是**伤害：依次是 `TK_NodeNanMan+0x64`、金币、徽章；
   - 结算层不显示回合；“剩余3回合/第1回合”是战斗场景的静态/天气文本。
+- 世界BOSS 面板（详见 5.2）：
+  - state=2 的 SIGSEGV 已修：根因是 `bossId` 不是合法 ger 类型；
+  - 现在面板显示 Boss 卡 + `距离战斗阶段还剩 00:59:xx`，不再崩；
+  - 自然“挑战”按钮还差一个“数据变更后重绘面板”的触发点。
 - 未完成：
-  1. 世界BOSS 自然“挑战”按钮（state=2 会崩 `onResetWnd`）；
+  1. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
   2. “队伍”阵型崩溃（`PM_LayerFormationMain::RefreshCurrentLayer`）；
   3. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
@@ -94,19 +98,29 @@ adb shell input tap 540 500      # 试炼窟第一张卡“世界BOSS”
 `TK_EventManager::sc_nanm_open @0x1c693d0` 的读取顺序：
 
 ```
-u8  -> +0x32   阶段（1=准备；2 会崩 onResetWnd；3 显示战斗结束）
-u32 -> +0x34   boss id
+u8  -> +0x32   阶段：1=准备倒计时，2=战斗前倒计时，3=战斗中，4=领奖倒计时
+u32 -> +0x34   boss 的 ger 类型 id（必须是 xml/general 里的 gertypeid）
 u64 -> +0x40   HP（面板 HP 条）
 u16 -> +0x48   Lv
-u8  -> +0x4a
+u8  -> +0x4a   客户端存成 bool（==1）；2 阶段里控制“已参战”UI
 u16 -> +0x4c   “全体加攻”百分比（不是 HP；写 16960 会显示 +16960%）
-u8  -> +0x4e / +0x38
-u32 -> +0x6c   倒计时字段（单位还没完全对上）
-u8  -> +0x70
+u8  -> +0x4e / +0x38   客户端存成 100/0 与 bool
+u32 -> +0x6c   倒计时结束时间（与客户端 serverTime 比较）
+u8  -> +0x70   子状态（4 阶段里 ==3 会切到领奖 UI）
 ```
 
-`World::OnNanmOpen` 现在写：state=1、bossId=1、HP=1,000,000、Lv=10、
-buff=0、endTime=now+3600。面板显示 `1000000/1000000`、`Lv:10`、准备阶段。
+各阶段的倒计时文案（`tickCountToStart @0x1de7cd8`）：
+
+| state | 文案 |
+|---|---|
+| 1 | 距离准备阶段还剩 |
+| 2 | 距离战斗阶段还剩 |
+| 3 | 距离战斗结束还剩 |
+| 4 | 距离领奖结束还剩 |
+
+`World::OnNanmOpen` 现在写：state=2、bossId=5020、HP=1,000,000、Lv=10、
+buff=0、endTime=now+3600。面板显示 `1000000/1000000`、`Lv:10`、Boss 卡和
+`距离战斗阶段还剩 00:59:xx`。
 
 ### 4.2 `cs_nanm_fight`（`0x308F → 0x3090`）
 
@@ -268,16 +282,34 @@ u32 #3 -> setReward arg2（徽章）
 要让伤害/排名真正逐单位变化，需要按这套位域补一两条能命中敌方的动作，
 让客户端自己扣 HP。
 
-### 5.2 世界BOSS 自然挑战按钮
+### 5.2 世界BOSS 自然挑战按钮（state=2 已不崩，按钮仍缺）
 
-`OnNanmOpen` state=2 会崩：
+**本轮结论**：state=2 的 SIGSEGV 根因不是“缺排名/buff 字段”，而是
+`bossId` 不是合法 ger 类型：
 
 ```
-TK_NodeNanMan::onResetWnd+3864
+TK_NodeNanMan::onResetWnd+3864  (0x1de8eb8)
+  getGerTempleteByID(nanm+0x34)  -> null (log "ID:%d ger not exist.")
+  ldr x0,[x20]                   -> SIGSEGV
 ```
 
-战斗阶段还缺排名/buff/挑战次数等字段。补齐 `sc_nanm_open` 后再启用 state=2；
-当前 state=1 + 直接调用 `cs_nanm_fight`。
+把 `+0x34` 改成 `5020`（`xml/general` 里存在）后，state 2/3/4 都能渲染：
+state 2 显示 Boss 卡 + “距离战斗阶段还剩”，不再崩溃。
+
+**仍卡住的地方**：
+
+- 面板只在**创建时**跑一次 `onResetWnd`，之后收到 `sc_nanm_open` 只更新字段，
+  不会重绘（hook `onResetWnd` 在关/开面板时一次都没命中）；
+- 直接在 state=3 创建面板会跳过 Boss 卡节点，`onResetWnd` 中途返回，
+  只显示一个等待转圈；
+- 手动在 GL 线程上补调一次 `onResetWnd`（state 2 渲染过之后）能完整显示
+  `+0x208` 挑战面板和 `+0x238` 自动挑战（后者需要 `TK_RoleData+0xbc > 2`），
+  并且 `[nanm+0x2f0]`(=自动挑战) 与 `[nanm+0x360]` 置 1 时客户端会自己发出
+  `cs_nanm_fight`（已实测）。
+
+所以下一步要找出“数据变更后重绘面板”的触发点（或由服务端推动一个
+重新创建的流程），才能真正做到点按钮开战；当前仍用 Frida 调
+`TK_NodeNanMan::cs_nanm_fight`（见 `tools/frida_damage_probe.py`）。
 
 ### 5.3 “队伍”阵型崩溃
 
@@ -313,6 +345,9 @@ PM_LayerFormationMain::RefreshCurrentLayer+3904  (空 vtable)
 | `p_fighter+0xc` 是 level | 是 slot：<=0 怪物槽（索引 `abs(slot)-1`）、1..10 玩家、>10 敌方格位 |
 | 两单位都用 slot=10 就能打 | 两边都进玩家容器，敌方为空，开战即结束 |
 | `slot=0` 是“世界BOSS 槽” | 索引 -1 越界写、`slot=-10` 写坏 `scene+0x4198`，都会崩 |
+| state=2 崩是因为排名/buff 字段缺失 | 是 `bossId` 不是 ger 类型，`getGerTempleteByID` 返回 null |
+| `sc_nanm_open` 到达后面板会自己重绘 | 不重绘；`onResetWnd` 只在面板创建时跑一次 |
+| state=3 就一定是战中 UI | 直接以 state=3 创建面板会缺 Boss 卡节点，只显示等待转圈 |
 | 全局替换 libc `send` 做离线注入 | 会崩 gdbus；用 `PKQ_LOADING_SILENT` |
 | `+0x188` 只写一次 | 实际在 `onServerMsgRecv` 逐条 +1；见 HANDOFF_M5 |
 
@@ -345,6 +380,11 @@ TK_SceneGame::changeTurnNum           0x1e44180  ← "第%d回合"
 # 世界BOSS
 TK_EventManager::sc_nanm_open         0x1c693d0
 TK_NodeNanMan::cs_nanm_fight          0x1de7158
+TK_NodeNanMan::onResetWnd             0x1de7fa0  ← +3864 = 0x1de8eb8 空 ger 模板崩溃
+TK_NodeNanMan::tickCountToStart       0x1de7cd8  ← 倒计时与重请求
+TK_NodeNanMan::onBattleClick          0x1de7348  ← 只调 cs_nanm_fight
+TK_NodeNanMan::onAutoBattleClick      0x1de7218  ← 自动挑战开关
+TK_GerManager::getGerTempleteByID     0x1ea67ec  ← bossId 查表，找不到就返回 null
 TK_NodeNanMan::sc_nanm_fight          0x1de92a4
 TK_NodeNanMan::init                   0x1de769c
 TK_NodeNanMan::onResetWnd             0x1de7fa0
@@ -370,6 +410,8 @@ CCLabelTTF::setString                 0x1f4ab28
 | `tools/patch_client_loading.py --m6` | fix12 → fix26（allowShow、headFrame、CAS、showHarm2） |
 | `tools/frida_result_probe.py` | hook 结算函数 + setString + 自动打世界BOSS |
 | `tools/frida_damage_probe.py` | 打印 `loadArmy` 的 p_fighter 列表、`+0x5a0` 与 `createHulao` 参数 |
+| `tools/frida_nanm_state.py` | 读世界BOSS 面板 state/boss/HP/倒计时和各 CCBI 成员的 visible |
+| `tools/frida_label_chain.py` | 按文案（如 `挑战`）打印 CCLabelTTF 的祖先链及 visible |
 | `tools/frida_dump_labels.py` | 读当前场景所有 CCLabelTTF |
 | `tools/frida_dump_scene.py` | 场景树/RTTI/位置 |
 | `tools/frida_probe_loading_stage.py` | M5 加载 idx/recv 调试 |
