@@ -302,3 +302,13 @@ actionID=10 + `flags1=0x09`（bits2-6 target=2，bit0 额外 u16）+ u16 12345�
 `TK_SceneGame` 的 `+0x550/+0x558`（传给 showHarm 的总量）只在构造函数清零，
 结果数值不是由这条 action 直接写入；下一轮需要反 `PM_LayerAllResult` 的
 伤害/回合来源，或找真正会改 fighter HP 的 action 类型。
+
+### `+0x48/+0x4c` 是百分比，不是绝对伤害
+
+把 fighter 记录的 `u32 +0x48`（解析器复制到 `+0x4c`）设成 12345 后，
+客户端直接 **SIGABRT**（`showHarm`/`PM_NodeGerHarmPercent` 的百分比断言）。
+该字段是 0..100 的伤害占比；结算的“造成伤害: 0”是另一条标签，
+来自 `PM_LayerAllResult::initWithReward` 的 `int` 参数或 `TK_SceneGame` 的
+奖励/结果字段，不是 `p_fighter+0x4c`。
+
+保持 `harm=0`、`actionCount=0`，战斗结算稳定。

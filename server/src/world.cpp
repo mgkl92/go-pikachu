@@ -910,7 +910,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // give TK_SceneGame::loadArmy something to build.
   auto write_unit = [out](uint64_t uid, uint16_t type, uint8_t level,
                           uint64_t actions, uint64_t a, uint64_t b, uint64_t c,
-                          uint16_t pos, uint8_t camp) {
+                          uint16_t pos, uint8_t camp, uint32_t harm) {
     out->WriteU64(uid);
     out->WriteU16(type);
     out->WriteU8(level);
@@ -923,15 +923,15 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU8(camp);
     out->WriteU8(0);
     out->WriteU8(0);
-    out->WriteU32(0);
+    out->WriteU32(harm);  // +0x48/0x4c: harm/damage shown by showHarm
     out->WriteU64(0);
   };
   out->WriteU8(1);        // result: 1 = win
   out->WriteU16(0);       // sc_nanm_fight prefix
   out->WriteU16(2);       // structDatas fighter count
-  write_unit(1, 5020, 10, 0, 1000000, 1000000, 1000, 1, 0);
+  write_unit(1, 5020, 10, 0, 1000000, 1000000, 1000, 1, 0, 0);
   // The client sign-extends the u16 position; negative positions are the enemy side.
-  write_unit(2, 5020, 10, 0, 1000000, 1000000, 1000, 0xFFFF, 1);
+  write_unit(2, 5020, 10, 0, 1000000, 1000000, 1000, 0xFFFF, 1, 0);
   // actionID 10 (type 0xa) and target 2 + u16 12345 play without a crash, but
   // the result screen still reports 0 damage: PM_LayerAllResult's numbers come
   // from another structure. Keep actionCount=0 as the stable path.
