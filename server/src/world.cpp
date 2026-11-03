@@ -932,10 +932,9 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   write_unit(1, 5020, 10, 0, 1000000, 1000000, 1000, 1, 0);
   // The client sign-extends the u16 position; negative positions are the enemy side.
   write_unit(2, 5020, 10, 0, 1000000, 1000000, 1000, 0xFFFF, 1);
-  // actionID 10 (config type 0xa) passes TK_SceneGame::LoadOneFight without
-  // recursion, but the result screen still shows 0 damage: that value comes
-  // from the sc_fight result fields, not from this action. Keep actionCount=0
-  // as the stable path until the result/damage mapping is decoded.
+  // actionID 10 (type 0xa) and target 2 + u16 12345 play without a crash, but
+  // the result screen still reports 0 damage: PM_LayerAllResult's numbers come
+  // from another structure. Keep actionCount=0 as the stable path.
   out->WriteU32(0);       // actionCount: no actions
   out->WriteU32(123456);  // damage dealt
   out->WriteU32(500000);  // boss HP left

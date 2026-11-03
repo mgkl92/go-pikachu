@@ -294,3 +294,11 @@ type 0x642 -> id 1602
 
 当前默认保持 `actionCount=0`（已验证）；动作流的下一个起点是
 actionID=10/type 0xa + 结果字段映射。
+
+### 目标/数值参数实测
+
+actionID=10 + `flags1=0x09`（bits2-6 target=2，bit0 额外 u16）+ u16 12345：
+动作正常播放、客户端存活，但结算仍是 `剩余3回合 / 造成伤害:0 / 3星`。
+`TK_SceneGame` 的 `+0x550/+0x558`（传给 showHarm 的总量）只在构造函数清零，
+结果数值不是由这条 action 直接写入；下一轮需要反 `PM_LayerAllResult` 的
+伤害/回合来源，或找真正会改 fighter HP 的 action 类型。
