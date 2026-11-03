@@ -67,6 +67,8 @@ echo "waiting 100s for SDK init"
 sleep 100
 
 echo "installing loading scene (CREATE_ARG=1)"
+adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+adb shell input keyevent KEYCODE_MENU >/dev/null 2>&1 || true
 CREATE_ARG=1 "$PY" -u tools/frida_loading_trace2.py > /tmp/m5_trace.log 2>&1 || true
 
 for _ in $(seq 1 40); do
