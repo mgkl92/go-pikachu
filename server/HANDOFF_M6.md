@@ -1,314 +1,338 @@
-# M6 交接：主城、试炼窟与世界BOSS
+# M6 交接：主城 → 试炼窟 → 世界BOSS
 
-M5 已达成（主城可进），本文件从 M6 开始。先读 `HANDOFF_M5.md` 0.5 和本节。
+> 给下一个会话的自包含提示词。M5 已完成；M6 已打通
+> “世界BOSS → 战斗 → 结算”，但结算里的“造成伤害/剩余回合”仍是固定值。
+> 下一轮从 `PM_LayerAllResult` 的结算入口开始，**先跑现成探针**，不要重新猜。
 
-## 1. 当前状态
+---
 
-- 一键启动：`bash tools/m5_launch.sh`，成功判据 `TK_SceneMain::init loading time` + `error get=0`。
-- 客户端补丁：`tools/patch_client_loading.py` 从 fix12 生成 fix20
-  （allowShow=0、setRoleHeadFrame=ret、lazyInitThreadSemphore CAS）。
-  **不要再用 fix21–25**，那些自然流程自动入口的尝试都失败了，记录在 `NEXT_STEP.md` 续七十二。
-- 服务端正常模式（不要 `PKQ_LOADING_SILENT`），`src/world.cpp` 的 `OnNanmOpen`
-  已实现世界BOSS的 24B 应答。
+## 1. 目标与当前状态
 
-## 2. 主城可交互性
+- 里程碑：M1✓ M2✓ M3✓ M4✓ M5✓ **M6 进行中**。
+- 已验证：
+  - `bash tools/m5_launch.sh` 一键进主城（`M5 PASS`，`TK_SceneMain::init`）；
+  - 主城 → 试炼 → 试炼窟 → 世界BOSS 面板；
+  - `cs_nanm_fight 0x308F` → 2 单位 `structDatas` → 战斗 → 结算；
+  - fix26 跳过 `showHarm2` 后，结算界面稳定、进程存活；
+  - 结算显示：`剩余3回合 / 第1回合 / 推荐等级120 / 3星 / 造成伤害:0`。
+- 未完成：
+  1. 结算“造成伤害/剩余回合”的真实数值（**本轮首选**）；
+  2. 世界BOSS 自然“挑战”按钮（state=2 会崩 `onResetWnd`）；
+  3. “队伍”阵型崩溃（`PM_LayerFormationMain::RefreshCurrentLayer`）；
+  4. 动作伤害（actionID=10 能播放，但结算仍 0）。
+- 服务端当前默认：2 单位胜利包、`actionCount=0`、`harm=0`，**无 env**。
+- 客户端当前：`fix26`（fix20 + `showHarm2` 空实现），md5 `81aca58b8e1fa4a07ea32bd3a3c5972f`。
 
-已实测：
+---
 
-- “试炼”（右下）→ “试炼窟”面板：世界BOSS / 道馆 / 挑战 / 无尽深渊 / 次元空间 / 史诗副本。
-- 点“世界BOSS” → `cs_nanm_open 0x3071` → `sc_nanm_open 0x3072` 24B。
-- 点“队伍”（左下）→ 客户端崩溃在
-  `PM_LayerFormationMain::RefreshCurrentLayer+3904`（空 vtable），
-  需要补阵型/队伍数据，优先级低于世界BOSS战斗。
+## 2. 环境（每次开工）
 
-## 3. 世界BOSS 字段（`TK_EventManager::sc_nanm_open @0x1c693d0`）
+```bash
+cd ~/pi-cwd/20261023/pkq/server
+export PATH="$HOME/android-sdk/platform-tools:$PATH"
 
-```
-u8  -> this+0x32
-u32 -> this+0x34
-u64 -> this+0x40
-u16 -> this+0x48   ; 客户端显示 Lv
-u8  -> this+0x4a
-u16 -> this+0x4c   ; 客户端显示 HP 的另一半
-u8  -> this+0x4e / this+0x38
-u32 -> this+0x6c   ; 倒计时
-u8  -> this+0x70
-```
+# 模拟器（必须 swiftshader；Metal 会黑屏）
+$HOME/android-sdk/emulator/emulator -avd pkq -gpu swiftshader_indirect \
+    -no-snapshot-save -no-audio &
 
-`OnNanmOpen` 目前写：state=1、bossId=1、maxHp=1,000,000、level=10、
-curHp=1,000,000、endTime=now+3600。面板实测显示 `Lv:100`、
-`100000000/10000000`、`20:58:39`，说明**客户端对 HP/等级有 10/100 倍显示倍率**，
-且当前值大于最大值时 HP 条为空。
-
-下一步：
-
-1. 把 bossId 换成配置里真实的世界BOSS类型（看 `xml/` 或 `PM_...` 配置表的 boss 列表）；
-2. 调整 HP 字段，让显示为 `max/max`（先试 maxHp=100、curHp=100 这种小值观察倍率）；
-3. 找到“挑战”按钮出现条件（可能需要 boss 存活/HP>0/排名数据），点它抓
-   `cs_nanm_attack` / `cs_nanm_fight` 等新命令，补战斗回包；
-4. 再处理“队伍”阵型崩溃（`PM_LayerFormationMain` 需要 `TK_TeamData` 的
-   `sc_ger_lieu_pos_list` / `sc_ger_lieu_info_list` 完整数据）。
-
-## 4. 工具
-
-- `bash tools/m5_launch.sh`：一键进主城。
-- `tools/frida_dump_labels.py`：读当前场景文字（找面板标题/按钮）。
-- `tools/frida_dump_scene.py`：场景树/RTTI。
-- `tools/frida_probe_loading_stage.py`：看加载 idx/recv（M5 调试用）。
-- 红包弹窗：点“立即领取” → `adb shell am start -n net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK`
-  把游戏拉回前台，弹窗消失；不要按 BACK（会弹退出确认）。
-- “跳过引导”在左上角，点掉后主城按钮才可正常点。
-
-## 5. 世界BOSS 实测（2026-11-03）
-
-主城路径（已验证）：
-
-```
-m5_launch.sh
-点击底部“点击继续” -> 左上“跳过引导” -> 右下“试炼” -> 第一张卡“世界BOSS”
+# 服务端（正常模式，不要加 PKQ_LOADING_SILENT）
+./build/pkq-server --port 12381 --http-ports 80,11010,12380 \
+    --advertise-ip 127.0.0.1 --db data/pkq.db > /tmp/pkq_srv.log 2>&1 &
 ```
 
-面板读取的 `sc_nanm_open` 24B（`TK_EventManager::sc_nanm_open`）字段实测：
+客户端补丁 / 设备环境：
 
-| 字段 | 偏移 | 实测语义 |
-|---|---|---|
-| u8 | +0x32 | 阶段：1=准备阶段，3=战斗/结束（`距离准备阶段` → `距离战斗结束`） |
-| u32 | +0x34 | boss id |
-| u64 | +0x40 | 当前/最大 HP（面板 HP 条） |
-| u16 | +0x48 | Lv |
-| u16 | +0x4c | “全体加攻”百分比（写 1e6 的低 16 位会显示 +16960%） |
-| u32 | +0x6c | 倒计时的时间字段；单位还没对上（写 now+3600 显示过 20:58:39 / 276738:02:49） |
+```bash
+# fix26 = fix20 + showHarm2 空实现
+python3 tools/patch_client_loading.py --in build/libgame_fix12.so \
+    --out build/libgame_fix26.so --m6
+LOCAL_SO=build/libgame_fix26.so bash tools/restart_env.sh
+```
 
-目前 `OnNanmOpen` 写 state=1、bossId=1、HP=1e6、Lv=10、buff=0、endTime=now+3600；
-面板显示 `1000000/1000000`、`Lv:10`、准备阶段 00:59:58，已经可读。
+`m5_launch.sh` 默认就是 fix26，会自动校验/推送 so、启服务端、冷启动、
+安装加载场景；需要换 so 时用 `PKQ_CLIENT_SO=build/xxx.so bash tools/m5_launch.sh`。
 
-### `cs_nanm_fight`（0x308F → 0x3090）
+**屏幕休眠会导致 `drawScene` 不跑，Frida 安装/调用“没反应”**；
+`m5_launch.sh` 已在安装前发 WAKEUP/MENU。手工跑探针前先确认：
 
-- 客户端发送函数：`TK_NodeNanMan::cs_nanm_fight @0x1de7158`，请求 cmd **0x308F**。
-- 应答解析：`TK_NodeNanMan::sc_nanm_fight @0x1de92a4`，首字节 1..6 分支；
-  **case 1（胜利）** 会继续调用 `TK_NetStructFight::sc_fight_request` 解析完整
-  `structDatas`（战斗单位列表 + 位压缩 action 列表）。
-- 只回 15B（u8=1 + 4 个字段）会在
-  `TK_NetStructFight::p_actionComplete` 空指针崩溃（本次实测栈：
-  `p_actionComplete+20 <- structDatas+1104 <- sc_fight_request+160 <- sc_nanm_fight+1080`）。
-- `src/world.cpp::OnNanmFight` 目前故意返回 15 个 0（默认失败分支），保证不崩；
-  真正的胜利需要按 `PROTOCOL_REAL.md` 追加三/九的 `structDatas` 生成：
-  `u16 count` + 每单位 14 字段 + `u32 actionCount` + action 位流。
-  可以先试 `count=2, actionCount=0`（无动作），确认不崩后再加动作。
+```bash
+adb shell dumpsys power | grep mWakefulness
+```
 
-### 其他已确认
+---
 
-- “队伍”（左下）会崩 `PM_LayerFormationMain::RefreshCurrentLayer+3904`，
-  空 vtable，需要阵型/队伍数据（`sc_ger_lieu_pos_list` / `sc_ger_lieu_info_list`）。
-- 红包弹窗：点“立即领取” → `am start -n net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK`
-  把游戏拉回前台；不要按 BACK（会弹退出确认）。
-- 屏幕会休眠，休眠时 `drawScene` 不跑，Frida 的渲染线程调用会“没反应”；
-  先 `adb shell input keyevent KEYCODE_WAKEUP`。
+## 3. 一键启动 + 到世界BOSS
 
-## 6. `structDatas` 最小战斗流（2026-11-03）
+```bash
+bash tools/m5_launch.sh          # 看到 M5 PASS + TK_SceneMain::init
 
-### 已确认的解析路径
+adb shell input tap 930 2120     # 底部“点击继续”（剧情提示）
+adb shell input tap 129 222      # 左上“跳过引导”
+adb shell input tap 760 2150     # 右下“试炼”
+adb shell input tap 540 500      # 试炼窟第一张卡“世界BOSS”
+```
+
+要点：
+
+- 红包弹窗：点“立即领取”→
+  `adb shell am start -n net.crimoon.pm.quickgame/com.crimoon.common.ProjectTK`
+  把游戏拉回前台；**不要按 BACK**（会弹退出确认）。
+- 世界BOSS 面板当前是 `state=1` 准备阶段，能显示 Lv/HP/倒计时；
+  战斗通过直接调用 `TK_NodeNanMan::cs_nanm_fight` 启动（探针会做）。
+
+---
+
+## 4. 已验证的协议（可直接依赖）
+
+### 4.1 `sc_nanm_open`（`0x3071 → 0x3072`，24B）
+
+`TK_EventManager::sc_nanm_open @0x1c693d0` 的读取顺序：
+
+```
+u8  -> +0x32   阶段（1=准备；2 会崩 onResetWnd；3 显示战斗结束）
+u32 -> +0x34   boss id
+u64 -> +0x40   HP（面板 HP 条）
+u16 -> +0x48   Lv
+u8  -> +0x4a
+u16 -> +0x4c   “全体加攻”百分比（不是 HP；写 16960 会显示 +16960%）
+u8  -> +0x4e / +0x38
+u32 -> +0x6c   倒计时字段（单位还没完全对上）
+u8  -> +0x70
+```
+
+`World::OnNanmOpen` 现在写：state=1、bossId=1、HP=1,000,000、Lv=10、
+buff=0、endTime=now+3600。面板显示 `1000000/1000000`、`Lv:10`、准备阶段。
+
+### 4.2 `cs_nanm_fight`（`0x308F → 0x3090`）
+
+`TK_NodeNanMan::cs_nanm_fight @0x1de7158` 发送；`sc_nanm_fight @0x1de92a4`
+按首字节 1..6 分支。首字节 1（胜利）会进入
+`TK_NetStructFight::sc_fight_request` → `structDatas`。
+
+当前 `World::OnNanmFight` 的 145B 胜利包：
+
+```
+u8  1                  ; result = win
+u16 0                  ; sc_nanm_fight 前缀
+u16 2                  ; structDatas 单位数
+
+unit 1（玩家）:
+  u64 uid=1
+  u16 type=5020
+  u8  level=10
+  u64 f1=0             ; actions 位域（0 = 无动作）
+  u64 f2=1000000
+  u64 f3=1000000
+  u64 f4=1000
+  u16 pos=1
+  u16 pos2=1
+  u8  camp=0
+  u8  0
+  u8  0
+  u32 harm=0           ; +0x48/0x4c：伤害百分比（0..100，12345 会 SIGABRT）
+  u64 0
+
+unit 2（敌方）:
+  同上，uid=2，pos=0xFFFF（-1），camp=1，harm=0
+
+u32 0                  ; actionCount = 0（唯一稳定值）
+u32 123456             ; 结果字段 1（待映射）
+u32 500000             ; 结果字段 2（待映射）
+u32 1000               ; 结果字段 3（待映射）
+```
+
+`PKQ_NANM_SAFE_FIGHT=1` 会强制回 15 个 0 的失败分支，给旧 fix20 客户端用；
+正常 fix26 不需要。
+
+### 4.3 `structDatas` 单位记录
 
 `TK_NetStructFight::structDatas @0x1d9b334`：
 
 ```
-u16 subtype
-  == 0 -> 跳过单位列表，直接读 u32 actionCount
-  == 1 -> CCLog("only one fighter")，然后仍然走单位列表
-  else -> 单位列表（按 subtype 数量循环）
+u16 subtype（单位数；0=空军队，1 会打印 only one fighter）
+per unit: u64 uid, u16 type, u8 level,
+          u64 f1, u64 f2, u64 f3, u64 f4,
+          u16 pos, u16 pos2, u8 camp, u8, u8,
+          u32 harm, u64 extra
 u32 actionCount
   == 0 -> 安全返回
-  > 0  -> 逐 action 读变长位流；字段不完整会崩在 p_actionComplete
+  > 0  -> 变长 action 位流；字段不完整会崩在 p_actionComplete
 ```
 
-单位记录（0x1d9b438 起，按读取顺序）：
+### 4.4 动作流（可选，当前关闭）
+
+`TK_SceneGame::LoadOneFight @0x1e44fec` 读 action 配置 `+0xdc` 的 type；
+能通过的类型/ID：
 
 ```
-u64 uid
-u16 type id
-u8  level
-u64 hp
-u64 max_hp
-u64 attack
-u64 speed
-u16 pos (sign-extended)
-u16 pos2 (sign-extended)
-u8  state
-u8  state2
-u8  state3
-u32 flag
-u64 extra
+type 0x0a -> id 10       type 0x2b5 -> id 693
+type 0x117 -> id 279     type 0x2b7 -> id 695
+type 0x1ae -> id 430     type 0x2d2 -> id 722
+type 0x5f8 -> id 1528    type 0x2d3 -> id 723
+type 0x5fc -> id 1532    type 0x640 -> id 1600
+                         type 0x642 -> id 1602
 ```
 
-### 实测结果
+- actionID=1 + 零 flags → `TK_SceneGame::tickAniamtion+144` 无限递归（栈溢出）；
+- actionID=10 + flags1=0x01/0x09 + u16 12345 → 能播放、不崩，
+  但结算伤害仍 0。**当前保持 actionCount=0**。
 
-- `sc_nanm_fight` 前缀：`u8 result` + `u16 未知`，之后才是 `structDatas`。
-- `result=1` + `structDatas subtype=0` + `actionCount=0` 已经**绕过**
-  `p_actionComplete`，但新崩溃在：
+---
 
-```
-TK_SceneGame::loadArmy+468
-  <- TK_SceneGame::init(sc_fight*, bool)+800
-  <- TK_SceneGame::init(sc_fight*)
-  <- TK_SceneGame::create(sc_fight*)
-  <- TK_SceneGame::scene(sc_fight*, int, int)
-  <- TK_NodeNanMan::sc_nanm_fight+1224
-```
+## 5. 下一轮任务
 
-即空军队列表不行，`loadArmy` 必须至少有一个战斗单位。
+### 5.1 结算“造成伤害/剩余回合”（首选）
 
-### 下一步
+上一轮已确认：世界BOSS 结算**不走** `initWithReward`（hook 零命中）。
+候选是 `initHulao/createHulao`（南蛮/虎牢结算）。
 
-构造 `subtype=2` + 两个单位记录（玩家 5020 / 敌方 boss 类型）+ `actionCount=0`：
+已准备好探针：
 
-```
-u8 1
-u16 0            // sc_nanm_fight 前缀
-u16 2            // structDatas 单位数
-  unit 1: uid=1 type=5020 level=10 hp/maxhp/atk/speed...
-  unit 2: uid=2 type=<boss> level=10 hp/maxhp/atk/speed...
-u32 0            // actionCount
-u32 <damage> u32 <boss hp> u32 <reward>
+```bash
+# 先按第 3 节到世界BOSS 面板
+~/pkq-venv/bin/python -u tools/frida_result_probe.py
 ```
 
-先确认 `loadArmy` 不崩、能进战斗场景；再加 `actionCount` 的最小动作。
+探针会：
 
-`src/world.cpp::OnNanmFight` 现在默认返回 2 单位胜利包；旧 fix20 客户端
-用 `PKQ_NANM_SAFE_FIGHT=1` 强制回失败分支。
+1. hook `initHulao @0x1361220`、`createHulao @0x1361678`、
+   `initWithReward @0x1361760`、`createWithReward @0x1361dd0`；
+2. 打印每个函数的 `x1..x5`（`x4` 是 long，最可能是总伤害）；
+3. 在结算函数执行期间 hook `CCLabelTTF::setString @0x1f4ab28`，
+   打印字符串 + backtrace；
+4. 找到 `TK_NodeNanMan` 并在渲染线程调用 `cs_nanm_fight`；
+5. 9 秒后 dump 场景里所有 `CCLabelTTF` 文本。
 
-## 7. 2 单位战斗包实测（2026-11-03）
+判读：
 
-`PKQ_NANM_FIGHT_ARMY=1` 时 `OnNanmFight` 返回：
+- 先看 `RESULT` 行是哪个函数（大概率 `initHulao`）；
+- 看 `x4`（long）和 `SET [...]` 的数值；
+- 找到“造成伤害”标签的 setString 调用点和成员偏移；
+- 把 `OnNanmFight` 尾部 3 个 u32 逐个改成不同值（如 111/222/333），
+  重跑探针，看 `initHulao` 的哪个参数/标签变化；
+- 确定映射后在 `OnNanmFight` 写真实值。
 
-```
-u8 1, u16 0, u16 count=2
-  unit1: uid=1 type=5020 level=10 actions=0 hp/max/atk...
-  unit2: uid=2 type=5020 level=10 actions=0 hp/max/atk...
-u32 actionCount=0
-u32 damage u32 bossHp u32 reward
-```
+### 5.2 世界BOSS 自然挑战按钮
 
-结果：
-
-- `TK_SceneGame::loadArmy` **不再崩**，战斗场景正常创建并跑到 `delayOver`；
-- 新崩溃：
-
-```
-PM_LayerAllResult::showHarm2(p_fighter**, int, long)+72
-  <- TK_SceneGame::delayOver()+952
-  <- CCCallFunc::execute()
-```
-
-`showHarm2+72` 是 `ldrb w1,[x0,#0x39]`，`x0 = [p_fighter**]` 为 null：
-结算界面拿到的 `p_fighter**` 数组首元素是空的。也就是说 `structDatas` 解析出的
-两个 fighter 没有进入 `sc_fight` 的结算数组（或数组槽位/队伍标记不对）。
-
-下一步需要看 `structDatas` 如何把 fighter 链接到 `sc_fight`（`+0x58` 链表）以及
-`TK_SceneGame::delayOver` 从哪里取 `p_fighter**`：
-- 可能是 fighter 的 `pos`/team 字段（`+0x30/+0x34`）需要特定值；
-- 或者 `sc_nanm_fight` 的第三个 u16 前缀不是 count，而是 **队伍/阵营**，
-  真正的 fighter 数组由另一个字段提供。
-
-2 单位包已验证能跑完整场战斗；`showHarm2` 已加入客户端补丁（fix26）。
-
-## 8. 世界BOSS 胜利达成（2026-11-03）
-
-客户端补丁：`python3 tools/patch_client_loading.py --in build/libgame_fix12.so \
-  --out build/libgame_fix26.so --m6`
-
-`--m6` 在 fix20 基础上把 `PM_LayerAllResult::showHarm2 @0x1363c24` 改成 `ret`：
-该函数无条件解引用敌方 `p_fighter**` 首元素，而世界BOSS 只有我方军队；
-跳过这个可选的敌方伤害图表，结算/奖励界面仍正常显示。
-
-实测（fix26 + 默认 2 单位 `OnNanmFight`，无 Frida replace）：
+`OnNanmOpen` state=2 会崩：
 
 ```
-剩余3回合 / 第1回合 / 推荐等级120 / 3星评价（无任何精灵死亡）
-造成伤害: 0
-强化装备 / 升级精灵 / 奖章升级 / 佩戴高级奖章
+TK_NodeNanMan::onResetWnd+3864
 ```
 
-进程存活，世界BOSS “挑战” 已能完整打完并进入结算。
+战斗阶段还缺排名/buff/挑战次数等字段。补齐 `sc_nanm_open` 后再启用 state=2；
+当前 state=1 + 直接调用 `cs_nanm_fight`。
 
-`tools/m5_launch.sh` 默认改用 fix26；M5 仍可用 fix20，只是世界BOSS 胜利包需要
-`PKQ_NANM_SAFE_FIGHT=1` 才不会在 showHarm2 崩溃。
+### 5.3 “队伍”阵型崩溃
 
-## 9. 动作流尝试（未成）
-
-`TK_ActionData::getActionByID` 扫描到有效 actionID：1..17, 21..28, 31..38,
-40..45, 51...（`xml/action/action.xb` 的运行时表）。
-
-尝试在 `structDatas` 后追加一条最小动作：
+点主城左下“队伍”：
 
 ```
-u32 actionCount = 1
-u8 0x00, u8 0x01   // actionID = 1（高字节在前）
-u8 flags1 = 0
-u8 flags2 = 0
+PM_LayerFormationMain::RefreshCurrentLayer+3904  (空 vtable)
+  <- onResetWnd <- init <- TK_LayerGerCommand::enterGerEquip
 ```
 
-结果：**栈溢出**，`TK_SceneGame::tickAniamtion+144` 递归 250+ 帧。
-actionID 1 + 零 flags 不是 no-op，动作的参数/目标/持续帧还需要从
-`action.xb` 或 `TK_ActionData` 的字段里解出来。
+服务端 `cs_ger_lieu_pos_list 0x28D2` / `cs_ger_lieu_info_list 0x28DB`
+目前是 1B/12B 的 generated stub；需要按
+`TK_TeamData::sc_ger_lieu_pos_list_readList @0x1e7ec28` /
+`sc_ger_lieu_info_list @0x1e7a158` 补完整列表。
 
-在此之前保持 `actionCount=0`：世界BOSS 能完整打完并进结算，
-只是伤害/回合是固定的（3 回合、0 伤害、3 星）。
+---
 
-## 10. 世界BOSS 自然入口尝试（未成）
+## 6. 不要重复的判断
 
-把 `OnNanmOpen` 的阶段字节从 1（准备）改成 2（战斗）后，打开世界BOSS 面板直接崩：
+| 判断 | 实际 |
+|---|---|
+| fix21 行点击自动进加载场景 | 红包浮层/场景层级问题，未成 |
+| fix22 启动场景直接换 loading | 过早，被登录/版本层盖回 |
+| fix23/24 在 server list 挂 loading / 强制 initData | server list 层未加入运行场景，无 tick |
+| fix25 `enterVersionLayer` 换 loading | QuickSDK 设备 ID 重试，函数根本没到 |
+| actionID=1 零 flags 是 no-op | 栈溢出 |
+| actionID=10 能改结算伤害 | 能播放，伤害仍 0 |
+| `+0x48/+0x4c` 是绝对伤害 | 是 0..100 百分比，12345 会 SIGABRT |
+| `+0x550/+0x558` 是结果伤害 | 只在构造函数清零 |
+| 全局替换 libc `send` 做离线注入 | 会崩 gdbus；用 `PKQ_LOADING_SILENT` |
+| `+0x188` 只写一次 | 实际在 `onServerMsgRecv` 逐条 +1；见 HANDOFF_M5 |
+
+---
+
+## 7. 关键地址（`libgame_fix20/26.so`）
 
 ```
-TK_NodeNanMan::onResetWnd()+3864
-  <- CCCallFunc::execute()
+# 结算
+PM_LayerAllResult::initHulao          0x1361220
+PM_LayerAllResult::createHulao        0x1361678
+PM_LayerAllResult::initWithReward     0x1361760
+PM_LayerAllResult::createWithReward   0x1361dd0
+PM_LayerAllResult::showHarm           0x1363674
+PM_LayerAllResult::showHarm2          0x1363c24  ← fix26 已改 ret
+PM_LayerAllResult::initPve            0x135edc0
+PM_LayerAllResult::initElite          0x135f684
+
+# 战斗场景
+TK_SceneGame::delayOver               0x1e46e28
+TK_SceneGame::onAllover               0x1e46de0
+TK_SceneGame::loadArmy                0x1e432c4
+TK_SceneGame::tickAniamtion           0x1e45be8
+TK_SceneGame::LoadOneFight            0x1e44fec
+
+# 世界BOSS
+TK_EventManager::sc_nanm_open         0x1c693d0
+TK_NodeNanMan::cs_nanm_fight          0x1de7158
+TK_NodeNanMan::sc_nanm_fight          0x1de92a4
+TK_NodeNanMan::init                   0x1de769c
+TK_NodeNanMan::onResetWnd             0x1de7fa0
+
+# 通用战斗流
+TK_NetStructFight::structDatas        0x1d9b334
+TK_NetStructFight::sc_fight_request   0x1d9bcb4
+TK_NetStructFight::p_actionComplete   0x1d9b148
+
+# 动作/标签
+TK_ActionData::getInstance            0x1c5b61c
+TK_ActionData::getActionByID          0x1c57194
+CCLabelTTF::setString                 0x1f4ab28
 ```
 
-战斗阶段还依赖排名/buff/次数等字段，当前 24B 里没有这些值。
-因此保持 `state=1`：面板能显示（准备阶段），战斗通过直接调用
-`TK_NodeNanMan::cs_nanm_fight` 启动；等补齐 `sc_nanm_open` 的战斗阶段字段后
-再启用 state=2 和“挑战”按钮。
+---
 
-## 11. 有效动作找到（actionID=10）
+## 8. 工具
 
-扫描 `TK_ActionData::getActionByID(1..20000)` 并读配置 `+0xdc` 的 action type，
-能过 `TK_SceneGame::LoadOneFight` 的类型/ID：
+| 脚本 | 用途 |
+|---|---|
+| `tools/m5_launch.sh` | 一键进主城（默认 fix26，自动唤醒屏幕） |
+| `tools/patch_client_loading.py --m6` | fix12 → fix26（allowShow、headFrame、CAS、showHarm2） |
+| `tools/frida_result_probe.py` | **下一轮首选**：hook 结算函数 + setString + 自动打世界BOSS |
+| `tools/frida_dump_labels.py` | 读当前场景所有 CCLabelTTF |
+| `tools/frida_dump_scene.py` | 场景树/RTTI/位置 |
+| `tools/frida_probe_loading_stage.py` | M5 加载 idx/recv 调试 |
+| `tools/frida_record_requests.py` / `capture_all_replies.py` / `frida_offline_full.py` | M5 离线请求/应答工具链 |
+
+---
+
+## 9. 基线自检
+
+```bash
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/vertical_slice.py 12384 vsi$RANDOM   # 需要另起 12384 服务端
+```
+
+当前最近提交：
 
 ```
-type 0x0a  -> id 10
-type 0x117 -> id 279
-type 0x1ae -> id 430
-type 0x2b5 -> id 693
-type 0x2b7 -> id 695
-type 0x2d2 -> id 722
-type 0x2d3 -> id 723
-type 0x5f8 -> id 1528
-type 0x5fc -> id 1532
-type 0x640 -> id 1600
-type 0x642 -> id 1602
+3865e4c fix(m6): keep the fighter harm percentage at zero
+adbe6ee fix(m6): keep the world-boss battle on actionCount=0
+2a67bda docs(m6): record the first accepted battle action
+de23814 fix(m6): keep the world-boss panel in the preparation phase
+fc9647f feat(m6): finish the world-boss battle with a two-unit result
+56654c6 feat(m5): add a one-command launch script
 ```
 
-用 actionID=10 + `flags1=0x01` + 额外 u16（12345）注入一条动作：
-**不再递归、客户端存活、结算正常**，但“造成伤害”仍显示 0。
-说明 `PM_LayerAllResult` 的伤害/回合数值来自 `sc_fight` 的结果字段，
-不是动作参数；下一步要解 `TK_SceneGame::delayOver` 读的 fighter/结果字段。
+---
 
-当前默认保持 `actionCount=0`（已验证）；动作流的下一个起点是
-actionID=10/type 0xa + 结果字段映射。
+## 10. 一句话开工
 
-### 目标/数值参数实测
-
-actionID=10 + `flags1=0x09`（bits2-6 target=2，bit0 额外 u16）+ u16 12345：
-动作正常播放、客户端存活，但结算仍是 `剩余3回合 / 造成伤害:0 / 3星`。
-`TK_SceneGame` 的 `+0x550/+0x558`（传给 showHarm 的总量）只在构造函数清零，
-结果数值不是由这条 action 直接写入；下一轮需要反 `PM_LayerAllResult` 的
-伤害/回合来源，或找真正会改 fighter HP 的 action 类型。
-
-### `+0x48/+0x4c` 是百分比，不是绝对伤害
-
-把 fighter 记录的 `u32 +0x48`（解析器复制到 `+0x4c`）设成 12345 后，
-客户端直接 **SIGABRT**（`showHarm`/`PM_NodeGerHarmPercent` 的百分比断言）。
-该字段是 0..100 的伤害占比；结算的“造成伤害: 0”是另一条标签，
-来自 `PM_LayerAllResult::initWithReward` 的 `int` 参数或 `TK_SceneGame` 的
-奖励/结果字段，不是 `p_fighter+0x4c`。
-
-保持 `harm=0`、`actionCount=0`，战斗结算稳定。
+> `bash tools/m5_launch.sh` → 点 继续/跳过引导/试炼/世界BOSS →
+> 跑 `tools/frida_result_probe.py` → 看 `initHulao` 的 `x4` 和
+> `SET` 的 backtrace → 把 `OnNanmFight` 尾部 3 个 u32 和结算字段对上。

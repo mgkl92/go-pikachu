@@ -883,7 +883,7 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU64(max_hp);                             // max HP
   out->WriteU16(10);                                 // boss level
   out->WriteU8(0);                                   // (unnamed)
-  out->WriteU16(static_cast<uint16_t>(max_hp));      // current HP (u16 in the client)
+  out->WriteU16(0);                                  // +0x4c is the "all attack" percent
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU32(static_cast<uint32_t>(std::time(nullptr)) + 3600);  // end time
   out->WriteU8(0);                                   // (unnamed)
@@ -937,8 +937,6 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // from another structure. Keep actionCount=0 as the stable path.
   out->WriteU32(0);       // actionCount: no actions
   out->WriteU32(123456);  // damage dealt
-  out->WriteU32(500000);  // boss HP left
-  out->WriteU32(1000);    // reward / contribution
   out->WriteU32(500000);  // boss HP left
   out->WriteU32(1000);    // reward / contribution
 }
