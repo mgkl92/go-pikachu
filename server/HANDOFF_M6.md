@@ -418,13 +418,43 @@ active=1 时把 `desc1` 里的占位符用参数值填好（`%lld` 之类），
 所以现在 effect 1 发 `{value=10, type=1}` 后界面显示
 `全体精灵破甲+10`，其余 4 个仍是 `解锁后全体精灵获得…`。
 
-**仍未做：阵型宝石/星级**
+**仍未做：阵型宝石/星级（本轮只逆到数据结构）**
 
 界面上的 `0/4`、`0/2`… 和 `有效星级：0` 不是来自这个包，而是
 `PM_NodeFormationTeamEffect::onResetWnd+0x1e4` 那段：客户端把玩家的阵型宝石
-按星级排序（`__introsort_loop`），取前 `stypeneed` 个求和当“有效星级”。
-宝石数组来自阵型装备的养成系统（`cs_formationequip_refine/levelup/
-confirm_attr` 那几组包），MVP 还没建模，所以星级恒为 0、进度恒为 0/N。
+按星级排序（`__introsort_loop`），取前 `stypeneed1` 个求和当“有效星级”。
+宝石数组的来源：
+
+```
+for (team slot 0..7)
+  team = TK_TeamData+0x20+slot*8
+  PM_DataHelper::getItemDataByPos(team, 33, &item)   ; 位置 33 = 阵型宝石槽
+  if (!item) continue
+  template = ItemManager::getItemTempleteByID(item->itemID)
+  if (template->+0x1b != stype1) continue             ; 宝石类型
+  push(star)                                          ; 星级进数组
+sort desc; sum top stypeneed1
+```
+
+相关表（客户端 `PM_FormationEquipManager` 构造时加载）：
+
+- 表 59 `xml/formation/formation_slot`：`(stype 1..4, star 1..7)` → 槽位/属性池 id
+  （1001、2001/2002、…、8001）
+- 表 60 `xml/formation/formation_poor`：属性池 id → 9 组 `(attr, min, max)`
+- 表 61 `xml/formation/formation_effect`：见上
+
+宝石是 `ItemData`，装备位置存在 `ItemData+0x48`（`setItemPos`），由
+`ItemData::ReadFromEquipSteam @0x1ca8a28` 从**装备流**解析；`sc_item_bag`
+走的是普通 `ReadFromItemSteam`，不带位置。装备到队伍结构则由
+`sc_ger_pos_list` 的装备列表 → `TK_TeamData::equipUpByItemUID` →
+`TeamDataStruct::equipUpItem(item, item->pos)` 完成。
+
+所以要补这块，需要：
+1. 找到阵型宝石的 itemID/模板（客户端 item 表里类型字段 `+0x1b` 为 1..4）；
+2. 在 `sc_item_bag`/`sc_item_new` 里用装备流把宝石发给客户端（带位置 33）；
+3. 用 `sc_ger_pos_list` 的装备列表把它们挂到对应队伍槽位。
+
+MVP 目前只发普通物品（位置恒 0），所以星级恒 0、进度恒 `0/N`。
 
 ---
 
