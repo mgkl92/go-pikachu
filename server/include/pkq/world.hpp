@@ -35,6 +35,8 @@ inline constexpr uint16_t kCmdGerInfo = 0x28A1;
 inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
 inline constexpr uint16_t kCmdGerDetail = 0x28B0;
+inline constexpr uint16_t kCmdGerLieuPosList = 0x28D2;
+inline constexpr uint16_t kCmdGerLieuInfoList = 0x28DB;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 inline constexpr uint16_t kCmdBattleInfo = 0x27DB;
 inline constexpr uint16_t kCmdBattleChallenge = 0x27DE;
@@ -111,6 +113,8 @@ class World {
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* out);

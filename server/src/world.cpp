@@ -217,6 +217,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
+    case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
+    case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
     case kCmdBattleProgress: OnBattleProgress(session, in, out); break;
     case kCmdBattleInfo: OnBattleInfo(session, in, out); break;
     case kCmdBattleChallenge: OnBattleChallenge(session, in, out); break;
@@ -355,8 +357,13 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   out->WriteU16(ger.level);                           //  4 0x130 gerLevel
   out->WriteU64(attack);                              //  5 0x148 gerAttack
   out->WriteU64(hp);                                  //  6 0x150 gerHpMax
-  out->WriteU32(0); out->WriteU32(0);                 //  7 0x158 fightPower (u128)
-  out->WriteU32(0); out->WriteU32(0);
+  // 7 0x158 fightPower (u128). SerBuffer::ReadUINT128 @0x1128fa0 splits the
+  // field into two 64-bit limbs and uint128_t keeps the high limb first, so the
+  // value goes into the second half; writing it first made the formation
+  // screen show 39.03十亿兆 instead of 1512.
+  const uint64_t fight_power = static_cast<uint64_t>(attack) * 2 + hp;
+  out->WriteU64(0);                                   //    high 64 bits
+  out->WriteU64(fight_power);                         //    low 64 bits
   out->WriteU64(ger.exp);                             //  8 0x168 gerExp
   out->WriteU16(0);                                   //  9 (breakLevel / templateStar)
   out->WriteU16(0);                                   // 10
@@ -685,6 +692,29 @@ void World::OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU16(0);
   WriteGerSnapshot(*role, ger, out);
   out->WriteU32(ExpToNext(ger.level));  // MVP extension: exp needed for next level
+}
+
+void World::OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // TK_TeamData::sc_ger_lieu_pos_list @0x1e7eef4 reads the lieutenant list with
+  // sc_ger_lieu_pos_list_readList @0x1e7ec28 (u16 count, then per record
+  // u64 gerUID, u8 slot-1, u16 equipCount + equipCount * u64 itemUID,
+  // u16 extraCount + extraCount * (u8, u16)), then a u8 into TK_TeamData+0x150
+  // and finally TK_GerManager::sortGerDataArray. The old one-byte stub left the
+  // u16 count read past the end of the buffer, so the client looped over stack
+  // garbage; the MVP has no lieutenants, so answer a well-formed empty list.
+  out->WriteU16(0);  // lieutenant count
+  out->WriteU8(0);   // saved flag stored at TK_TeamData+0x150
+}
+
+void World::OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // TK_TeamData::sc_ger_lieu_info_list @0x1e7a158 reads a u16 count and then per
+  // lieutenant: u8 index-1, u16 specialID, u8 lock1, u16 atkID, u8 lock2,
+  // u16 hp, u8 lock3. No lieutenants in the MVP, so the count alone is enough.
+  out->WriteU16(0);
 }
 
 void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out) {
