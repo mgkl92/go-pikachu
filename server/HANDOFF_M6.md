@@ -24,10 +24,14 @@
   - state=2 的 SIGSEGV 已修：根因是 `bossId` 不是合法 ger 类型；
   - 现在面板显示 Boss 卡 + `距离战斗阶段还剩 00:59:xx`，不再崩；
   - 自然“挑战”按钮还差一个“数据变更后重绘面板”的触发点。
+- 队伍界面（详见 5.3）：
+  - 已修：`sc_ger_info`/`sc_ger_detail` 多一个字节导致 GerManager 为空；
+  - 已修：神器等级 0 让 `objectAtIndex(-1)` 崩溃；
+  - 现在“队伍”能正常打开（卡片、属性、装备页签）。
 - 未完成：
   1. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
-  2. “队伍”阵型崩溃（`PM_LayerFormationMain::RefreshCurrentLayer`）；
-  3. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名。
+  2. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名；
+  3. 队伍细节：战力 0、副将/羁绊列表（0x28D2/0x28DB 仍是空 stub）。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
   `harm=0`，**无 env**。
 - 客户端当前：`fix26`（fix20 + `showHarm2` 空实现），md5 `81aca58b8e1fa4a07ea32bd3a3c5972f`。
@@ -311,19 +315,47 @@ state 2 显示 Boss 卡 + “距离战斗阶段还剩”，不再崩溃。
 重新创建的流程），才能真正做到点按钮开战；当前仍用 Frida 调
 `TK_NodeNanMan::cs_nanm_fight`（见 `tools/frida_damage_probe.py`）。
 
-### 5.3 “队伍”阵型崩溃
+### 5.3 “队伍”阵型崩溃（已修）
 
-点主城左下“队伍”：
+点主城左下“队伍”原来的崩溃链：
 
 ```
 PM_LayerFormationMain::RefreshCurrentLayer+3904  (空 vtable)
   <- onResetWnd <- init <- TK_LayerGerCommand::enterGerEquip
 ```
 
-服务端 `cs_ger_lieu_pos_list 0x28D2` / `cs_ger_lieu_info_list 0x28DB`
-目前是 1B/12B 的 generated stub；需要按
-`TK_TeamData::sc_ger_lieu_pos_list_readList @0x1e7ec28` /
-`sc_ger_lieu_info_list @0x1e7a158` 补完整列表。
+**根因 1：`sc_ger_info` / `sc_ger_detail` 的应答多了一个字节。**
+`TK_GerManager::onServerMsgRecv @0x1eafc40` 先 `SkipUINT16 + SkipUINT8` 再读
+`u16 cmd`，payload 从 cmd 之后开始；`sc_ger_info @0x1eaf2c8` 依次读
+`u16 a, u16 b, u16 count`。旧的 `WriteU8(0)` 让客户端把 count 读成 0，
+GerManager 里一个 `GerData` 都没建；于是 `sc_ger_pos_list` 的
+`getGerDataByUID` 全部 miss，`TK_TeamData+0x20[slot]->ger` 为 null，
+`RefreshCurrentLayer` 拿它当对象解引用就崩了。
+去掉这个 `u8` 后（`sc_ger_detail` 同样去掉），崩溃点后移。
+
+**根因 2：神器等级为 0。**
+修完 1 之后崩在：
+
+```
+PM_LayerFormationGerEquip::onResetWnd+2576  (0x152aaa8)
+  w21 = [ger+0x184]        ; 神器等级
+  objectAtIndex(w21 - 1)   ; 0 - 1 = 0xFFFFFFFF
+```
+
+`GerData::copyData @0x1eae0a8` 在字段 12 和 13 之间还读两个变长列表
+（awake map、damage-rate map，各一个 u16 count）。两个 count 保持 0 时，
+神器等级就是记录偏移 66 的那个 u8（快照偏移 74 = 第 13 个 u128 的首字节）。
+把它写成 1（`WriteU32(0x01000000)`）即可。
+
+结果：队伍界面完整显示（卡片、名字/等级/攻击/生命/速度、装备页签）。
+
+仍未完成：战力显示 0（`fightPower` u128 还是 0）；`sc_ger_lieu_pos_list`
+（0x28D2，1B stub）和 `sc_ger_lieu_info_list`（0x28DB，12B stub）还是空列表，
+副将/羁绊页签需要时再按
+`sc_ger_lieu_pos_list_readList @0x1e7ec28` / `sc_ger_lieu_info_list @0x1e7a158`
+补：pos_list 每条 `u64 gerUID, u8 slot(-1), u16 equipCount, equipCount×u64 itemUID,
+u16 extraCount, extraCount×(u8,u16)`；info_list 每条
+`u8 index(-1), u16 specialID, u8 lock1, u16 atkID, u8 lock2, u16 hp, u8 lock3`。
 
 ---
 
@@ -345,6 +377,7 @@ PM_LayerFormationMain::RefreshCurrentLayer+3904  (空 vtable)
 | `p_fighter+0xc` 是 level | 是 slot：<=0 怪物槽（索引 `abs(slot)-1`）、1..10 玩家、>10 敌方格位 |
 | 两单位都用 slot=10 就能打 | 两边都进玩家容器，敌方为空，开战即结束 |
 | `slot=0` 是“世界BOSS 槽” | 索引 -1 越界写、`slot=-10` 写坏 `scene+0x4198`，都会崩 |
+| 队伍崩溃是 `cs_ger_lieu_pos_list` stub 导致 | 先是 `sc_ger_info` 多一个字节导致 GerManager 为空，再是神器等级 0 |
 | state=2 崩是因为排名/buff 字段缺失 | 是 `bossId` 不是 ger 类型，`getGerTempleteByID` 返回 null |
 | `sc_nanm_open` 到达后面板会自己重绘 | 不重绘；`onResetWnd` 只在面板创建时跑一次 |
 | state=3 就一定是战中 UI | 直接以 state=3 创建面板会缺 Boss 卡节点，只显示等待转圈 |
