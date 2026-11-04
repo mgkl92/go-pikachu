@@ -31,7 +31,7 @@
 - 未完成：
   1. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
   2. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名；
-  3. 队伍细节：战力 0、副将/羁绊列表（0x28D2/0x28DB 仍是空 stub）。
+  3. 队伍“布阵”入口（阵型特效查表返回 NULL，见 5.3）。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
   `harm=0`，**无 env**。
 - 客户端当前：`fix26`（fix20 + `showHarm2` 空实现），md5 `81aca58b8e1fa4a07ea32bd3a3c5972f`。
@@ -349,13 +349,31 @@ PM_LayerFormationGerEquip::onResetWnd+2576  (0x152aaa8)
 
 结果：队伍界面完整显示（卡片、名字/等级/攻击/生命/速度、装备页签）。
 
-仍未完成：战力显示 0（`fightPower` u128 还是 0）；`sc_ger_lieu_pos_list`
-（0x28D2，1B stub）和 `sc_ger_lieu_info_list`（0x28DB，12B stub）还是空列表，
-副将/羁绊页签需要时再按
-`sc_ger_lieu_pos_list_readList @0x1e7ec28` / `sc_ger_lieu_info_list @0x1e7a158`
-补：pos_list 每条 `u64 gerUID, u8 slot(-1), u16 equipCount, equipCount×u64 itemUID,
-u16 extraCount, extraCount×(u8,u16)`；info_list 每条
-`u8 index(-1), u16 specialID, u8 lock1, u16 atkID, u8 lock2, u16 hp, u8 lock3`。
+**本轮补的队伍细节**：
+
+- `fightPower`（u128，`GerData+0x158`）以前两半都写 0，队伍界面显示 `战力 0`。
+  `SerBuffer::ReadUINT128 @0x1128fa0` 把 16 字节拆成两个 64 位 limb，
+  `uint128_t` 高位在前，所以值要写在**后 8 字节**；现在按
+  `attack*2 + hp` 写，界面显示 `2.11千`。
+- `cs_ger_lieu_pos_list`（0x28D2）从 1B stub 改成 `u16 0 + u8 0`：
+  `sc_ger_lieu_pos_list_readList @0x1e7ec28` 先读 u16 count，旧 stub 让客户端
+  拿栈垃圾当 count 循环；MVP 没有副将，回空列表即可。
+- `cs_ger_lieu_info_list`（0x28DB）改成 `u16 0`（空副将属性表）。
+  字段格式备查：pos_list 每条 `u64 gerUID, u8 slot(-1), u16 equipCount,
+  equipCount×u64 itemUID, u16 extraCount, extraCount×(u8,u16)`；info_list 每条
+  `u8 index(-1), u16 specialID, u8 lock1, u16 atkID, u8 lock2, u16 hp, u8 lock3`。
+
+**仍会崩的入口：布阵（`PM_LayerFormationTeam`）**
+
+```
+PM_NodeFormationTeamEffect::onResetWnd+128  (0x15457f0)
+  NSGameHelper::createSpriteFrame(NULL)     ; strnlen(NULL)
+```
+
+`getFormationEffectTableIDEii([PM_FormationEquipManager+0x21],
+[effect+0x2f0])` 在表 61 里找不到匹配行，`PM_TableGetString(61, id, ...)`
+返回 NULL。要修得让这两个输入对上表 61 的一行（服务端补阵型数据），
+或者先不点布阵。
 
 ---
 
