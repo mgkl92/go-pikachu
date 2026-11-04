@@ -31,7 +31,7 @@
 - 未完成：
   1. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
   2. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名；
-  3. 队伍“布阵”入口（阵型特效查表返回 NULL，见 5.3）。
+  3. 阵型效果的实际解锁/参数（现在全部按未解锁返回，见 5.3）。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
   `harm=0`，**无 env**。
 - 客户端当前：`fix26`（fix20 + `showHarm2` 空实现），md5 `81aca58b8e1fa4a07ea32bd3a3c5972f`。
@@ -363,17 +363,42 @@ PM_LayerFormationGerEquip::onResetWnd+2576  (0x152aaa8)
   equipCount×u64 itemUID, u16 extraCount, extraCount×(u8,u16)`；info_list 每条
   `u8 index(-1), u16 specialID, u8 lock1, u16 atkID, u8 lock2, u16 hp, u8 lock3`。
 
-**仍会崩的入口：布阵（`PM_LayerFormationTeam`）**
+**布阵（`PM_LayerFormationTeam`）也已修**
+
+原来点布阵崩在两处：
 
 ```
 PM_NodeFormationTeamEffect::onResetWnd+128  (0x15457f0)
   NSGameHelper::createSpriteFrame(NULL)     ; strnlen(NULL)
 ```
 
-`getFormationEffectTableIDEii([PM_FormationEquipManager+0x21],
-[effect+0x2f0])` 在表 61 里找不到匹配行，`PM_TableGetString(61, id, ...)`
-返回 NULL。要修得让这两个输入对上表 61 的一行（服务端补阵型数据），
-或者先不点布阵。
+`PM_FormationEquipManager+0x21`（阵型 id）来自 `sc_formationequip_effect`
+（0x46BC）应答的第 1 个字节；生成 stub 全 0，于是
+`getFormationEffectTableIDEii(0, effectId)` 在表 61 里找不到行，
+`PM_TableGetString(61, 0, "iconpath")` 返回 NULL。
+
+把 0x46BC 改成自定义应答后，崩溃后移到 +1028：`PM_LayerFormationTeam::init`
+固定建 5 个特效节点（effectId 1..5），每个节点调
+`getActiveState(id)` / `getEffectParam(id)`；这两个函数在 map 里查不到时
+会退回 `[manager+0x60]`（map 的 end 节点），把它的 `+0x29` 和首 8 字节
+当数据读，越界后就崩。
+
+最终应答（34B）：
+
+```
+u8  1      ; 阵型 id（回显请求里的值，0 则取 1）
+u16 5      ; 5 个特效
+5 × { u8 effectId(1..5), u8 active=0, u16 0, u16 0 }
+u8  0      ; 列表后的尾字节
+```
+
+active=0 时客户端走“未解锁”分支，只碰表里的文案/图标，不再解引用参数
+vector。布阵界面现在完整显示：队形、战斗力 2.11千、8 个队伍槽位、
+超天火阵的 4 个特效（0/4、0/2、0/1、0/1）和终极效果说明。
+
+表 61 = `xml/formation/formation_effect`（列：ID/formationid/effectid/
+desc0/desc1/stype1/stypeneed1/stype2/stypeneed2/iconpath），
+formation 1..4 各有 effect 1..5，effect 5 的 iconpath 为空（客户端容忍空串）。
 
 ---
 
