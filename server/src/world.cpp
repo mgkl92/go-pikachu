@@ -219,6 +219,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
     case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
+    case kCmdFormationEffect: OnFormationEffect(session, in, out); break;
     case kCmdBattleProgress: OnBattleProgress(session, in, out); break;
     case kCmdBattleInfo: OnBattleInfo(session, in, out); break;
     case kCmdBattleChallenge: OnBattleChallenge(session, in, out); break;
@@ -715,6 +716,37 @@ void World::OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* o
   // lieutenant: u8 index-1, u16 specialID, u8 lock1, u16 atkID, u8 lock2,
   // u16 hp, u8 lock3. No lieutenants in the MVP, so the count alone is enough.
   out->WriteU16(0);
+}
+
+void World::OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  // PM_FormationEquipManager::sc_formationequip_effect @0x12a4a60 reads:
+  //   u8 formation id -> manager+0x21, u16 effect count, per effect a variable
+  //   record, then one trailing u8.
+  // The generated zero stub left manager+0x21 at 0; PM_LayerFormationTeam::
+  // onResetWnd then builds "formation_equip_name0" and
+  // getFormationEffectTableIDEii(0, effectId) finds no row in table 61, so
+  // PM_TableGetString returns null and createSpriteFrame(null) crashes at
+  // PM_NodeFormationTeamEffect::onResetWnd+128.
+  // The formation_effect table has rows for formation id 1 with effect ids
+  // 1..5, so echo the requested id (default 1) and an empty effect list.
+  uint8_t requested = 0;
+  in->ReadU8(&requested);
+  const uint8_t formation_id = requested == 0 ? 1 : requested;
+  out->WriteU8(formation_id);
+  // PM_LayerFormationTeam::init builds five effect nodes (ids 1..5). Each node
+  // calls PM_FormationEquipManager::getActiveState/getEffectParam, and both fall
+  // back to the map end node when the id is missing, which reads past the
+  // manager object. Send all five ids with the "locked" flag; the inactive path
+  // only touches table strings and labels.
+  out->WriteU16(5);
+  for (uint8_t id = 1; id <= 5; ++id) {
+    out->WriteU8(id);  // effect id (map key)
+    out->WriteU8(0);   // active flag -> FormationEquip_Effect+0x29
+    out->WriteU16(0);  // param value count
+    out->WriteU16(0);  // param type count
+  }
+  out->WriteU8(0);     // trailing byte read after the list
 }
 
 void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out) {
