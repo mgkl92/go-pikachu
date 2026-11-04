@@ -31,7 +31,7 @@
 - 未完成：
   1. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
   2. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名；
-  3. 阵型效果的实际解锁/参数（现在全部按未解锁返回，见 5.3）。
+  3. 阵型宝石/星级（决定 `有效星级` 和 `x/N` 进度，见 5.3）。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
   `harm=0`，**无 env**。
 - 客户端当前：`fix26`（fix20 + `showHarm2` 空实现），md5 `81aca58b8e1fa4a07ea32bd3a3c5972f`。
@@ -399,6 +399,32 @@ vector。布阵界面现在完整显示：队形、战斗力 2.11千、8 个队�
 表 61 = `xml/formation/formation_effect`（列：ID/formationid/effectid/
 desc0/desc1/stype1/stypeneed1/stype2/stypeneed2/iconpath），
 formation 1..4 各有 effect 1..5，effect 5 的 iconpath 为空（客户端容忍空串）。
+
+**阵型效果的解锁与参数**
+
+`FormationEquip_Effect` 的应答记录（`sc_formationequip_effect @0x12a4a60`）：
+
+```
+u8  effectId（map key）
+u8  active（0/1，存到 +0x29，getActiveState 直接返回它）
+u16 valueCount
+valueCount × u64            ; 参数值，写进 param vector 的前 8 字节
+u16 typeCount
+typeCount × u8              ; 参数类型，写进 param vector 元素 +8
+```
+
+active=0 时客户端走“未解锁”分支：显示表里的 `desc0` 和 `暂未开启`；
+active=1 时把 `desc1` 里的占位符用参数值填好（`%lld` 之类），
+所以现在 effect 1 发 `{value=10, type=1}` 后界面显示
+`全体精灵破甲+10`，其余 4 个仍是 `解锁后全体精灵获得…`。
+
+**仍未做：阵型宝石/星级**
+
+界面上的 `0/4`、`0/2`… 和 `有效星级：0` 不是来自这个包，而是
+`PM_NodeFormationTeamEffect::onResetWnd+0x1e4` 那段：客户端把玩家的阵型宝石
+按星级排序（`__introsort_loop`），取前 `stypeneed` 个求和当“有效星级”。
+宝石数组来自阵型装备的养成系统（`cs_formationequip_refine/levelup/
+confirm_attr` 那几组包），MVP 还没建模，所以星级恒为 0、进度恒为 0/N。
 
 ---
 
