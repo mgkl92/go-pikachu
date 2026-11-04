@@ -194,8 +194,9 @@ def run(port: int, account: str) -> bool:
                          f"vip={vip} energy={energy} firstGer={first_ger} stage={stage_progress}")
 
     # 4. ger list
+    # TK_GerManager::sc_ger_info @0x1eaf2c8 reads u16 a, u16 b, u16 count with no
+    # leading result byte; the old server wrote one and every field shifted.
     r = Reader(client.call(CMD_GER_INFO).payload)
-    code = r.u8()
     r.u16(); r.u16()   # real prefix: a, b
     count = r.u16()
     first = None
@@ -203,7 +204,7 @@ def run(port: int, account: str) -> bool:
         rec = read_ger_record(r)
         if first is None:
             first = rec
-    failures += not step("cs_ger_info (31-field record)", code == 0 and count >= 1,
+    failures += not step("cs_ger_info (31-field record)", count >= 1,
                          f"count={count} uid={first['ger_id'] if first else '?'} "
                          f"type={first['type_id'] if first else '?'} "
                          f"star={first['star'] if first else '?'} lv={first['level'] if first else '?'}")
@@ -240,13 +241,14 @@ def run(port: int, account: str) -> bool:
                          f"count={mirage_count}")
 
     # 5. ger detail (slot index)
+    # TK_GerManager::sc_ger_detail @0x1eaf8c0 starts with the u64 uid (no
+    # leading result byte either).
     r = Reader(client.call(CMD_GER_DETAIL, struct.pack(">Q", 0)).payload)
-    code = r.u8()
     ger_id = r.u64(); r.u16()
     rec = read_ger_record(r)
     need = r.u32()
     failures += not step("cs_ger_detail (31-field record)",
-                         code == 0 and rec["attack"] > 0 and rec["hp"] > 0,
+                         rec["attack"] > 0 and rec["hp"] > 0,
                          f"uid={rec['ger_id']} type={rec['type_id']} star={rec['star']} "
                          f"lv={rec['level']} atk={rec['attack']} hp={rec['hp']} next={need}")
 
@@ -329,7 +331,7 @@ def run(port: int, account: str) -> bool:
     r.u64()   # real layout: u64
     gained = r.u32()
     r = Reader(client.call(CMD_GER_DETAIL, struct.pack(">Q", 0)).payload)
-    r.u8(); r.u64(); r.u16()
+    r.u64(); r.u16()
     rec2 = read_ger_record(r)
     new_level, new_exp = rec2["level"], rec2["exp"]
     failures += not step("cs_item_use", code == 0 and gained > 0,

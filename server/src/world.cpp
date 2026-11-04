@@ -362,7 +362,13 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   out->WriteU16(0);                                   // 10
   out->WriteU64(0);                                   // 11 0x188 gerAttackOld
   out->WriteU64(0);                                   // 12 0x198 gerProMeanOld
-  out->WriteU32(0); out->WriteU32(0);                 // 13 (u128)
+  // GerData::copyData reads the awake list (u16 count) and the damage-rate list
+  // (u16 count) between fields 12 and 13, so both count slots must stay zero;
+  // the u8 right after them is the artifact level. Level 0 makes the formation
+  // screen index the artifact table with -1 (PM_LayerFormationGerEquip::
+  // onResetWnd+2576), so keep it at 1.
+  out->WriteU32(0x01000000);  // 13 artifact level (u8) + padding
+  out->WriteU32(0);           // 13 (u128 continues)
   out->WriteU32(0); out->WriteU32(0);
   out->WriteU64(0);                                   // 14 0x1b0 intelligenceExp
   out->WriteU64(0);                                   // 15 0x1b8 enormousExp
@@ -598,9 +604,11 @@ void World::OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU8(1);
     return;
   }
-  // Real prefix (TK_GerManager::sc_ger_info): u16 a, u16 b, u16 count, then per
-  // spirit u64 uid followed by GerData::copyData's 31 fields (MVP writes 5).
-  out->WriteU8(0);
+  // Real prefix (TK_GerManager::sc_ger_info @0x1eaf2c8): u16 a, u16 b, u16
+  // count, then per spirit u64 uid followed by GerData::copyData's 31 fields.
+  // A stray leading u8 here shifted every field by one byte: the client read
+  // count as 0, never created a GerData, and the formation screen crashed on
+  // the null team entry.
   out->WriteU16(0);   // a
   out->WriteU16(0);   // b (b <= a required by the client)
   out->WriteU16(static_cast<uint16_t>(role->gers.size()));
@@ -671,8 +679,8 @@ void World::OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
   const Ger& ger = role->gers[static_cast<size_t>(ger_id)];
   const GerProto* proto = catalog_->FindGer(ger.type_id);
-  // Real prefix (TK_GerManager::sc_ger_detail): u64 uid, u16, then copyData.
-  out->WriteU8(0);
+  // Real prefix (TK_GerManager::sc_ger_detail @0x1eaf8c0): u64 uid, u16, then
+  // copyData (the same one-byte shift bug as sc_ger_info).
   out->WriteU64(static_cast<uint64_t>(ger.id));
   out->WriteU16(0);
   WriteGerSnapshot(*role, ger, out);
