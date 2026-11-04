@@ -742,9 +742,20 @@ void World::OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* o
   out->WriteU16(5);
   for (uint8_t id = 1; id <= 5; ++id) {
     out->WriteU8(id);  // effect id (map key)
-    out->WriteU8(0);   // active flag -> FormationEquip_Effect+0x29
-    out->WriteU16(0);  // param value count
-    out->WriteU16(0);  // param type count
+    if (id == 1) {
+      // One unlocked effect so the slot shows its real description and value.
+      // FormationEquip_Effect param elements are {u64 value, u8 type}: the
+      // value count and the type count must both be 1 for a single param.
+      out->WriteU8(1);     // active flag -> FormationEquip_Effect+0x29
+      out->WriteU16(1);    // param value count
+      out->WriteU64(10);   // param value (shows as +10)
+      out->WriteU16(1);    // param type count
+      out->WriteU8(1);     // param type
+    } else {
+      out->WriteU8(0);     // locked
+      out->WriteU16(0);    // param value count
+      out->WriteU16(0);    // param type count
+    }
   }
   out->WriteU8(0);     // trailing byte read after the list
 }
