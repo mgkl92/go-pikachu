@@ -1269,17 +1269,26 @@ void World::OnNanmGetReward(SessionState* session, SerBuffer* in, SerBuffer* out
   // A count of 0 still pops TK_LayerRewardMore, so the caller sees a 获得奖励
   // dialog; the per-record layout (u8 + five u32) is not reproduced yet, so the
   // dialog lists no icons.
+  // A count of 0 still pops TK_LayerRewardMore, and a record is a u8 type
+  // followed by a type-specific body: type 1 is the 金币 icon, which forces id
+  // 20007 into the icon (0x1de9f00 strh) and reads a single u32 amount into
+  // +0x20. 3..7 are other icon kinds with their own bodies.
   Role* role = RoleOf(session);
   if (role == nullptr) return;
-  if (nanm_claimed_.insert(session->role_id).second) {
+  const bool granted = nanm_claimed_.insert(session->role_id).second;
+  if (granted) {
     role->gold += kNanmRewardGold;
     repository_->SaveRole(*role);
     std::printf("[world] role %lld claimed the world-boss reward (+%lld gold)\n",
                 static_cast<long long>(role->id),
                 static_cast<long long>(kNanmRewardGold));
   }
-  out->WriteU8(1);  // success
-  out->WriteU16(0);  // no reward icons
+  out->WriteU8(1);                    // success
+  out->WriteU16(granted ? 1 : 0);     // one reward icon, none on a repeat claim
+  if (granted) {
+    out->WriteU8(1);                  // type 1: 金币 (id 20007)
+    out->WriteU32(static_cast<uint32_t>(kNanmRewardGold));
+  }
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

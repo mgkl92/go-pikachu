@@ -463,19 +463,23 @@ def run(port: int, account: str) -> bool:
     before_gold = read_gold(client)
     r = Reader(client.call(CMD_NANM_GET_REWARD).payload)
     status, icons = r.u8(), r.u16()
-    failures += not step("cs_nanm_get_reward (claim accepted)",
-                         status == 1 and icons == 0,
-                         f"status={status} icons={icons}")
+    icon_type, icon_amount = (r.u8(), r.u32()) if icons else (0, 0)
+    failures += not step("cs_nanm_get_reward (claim + 金币 icon)",
+                         status == 1 and icons == 1 and icon_type == 1
+                         and icon_amount == 5000,
+                         f"status={status} icons={icons} "
+                         f"type={icon_type} amount={icon_amount}")
     after_gold = read_gold(client)
     failures += not step("claim granted the world-boss reward",
                          after_gold - before_gold == 5000,
                          f"gold {before_gold} -> {after_gold}")
     r = Reader(client.call(CMD_NANM_GET_REWARD).payload)
-    again = r.u8()
+    again, again_icons = r.u8(), r.u16()
     now_gold = read_gold(client)
     failures += not step("claim is idempotent",
-                         again == 1 and now_gold == after_gold,
-                         f"status={again} gold {after_gold} -> {now_gold}")
+                         again == 1 and again_icons == 0 and now_gold == after_gold,
+                         f"status={again} icons={again_icons} "
+                         f"gold {after_gold} -> {now_gold}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
