@@ -25,6 +25,7 @@ CMD_NANM_FIGHT = 0x308F
 CMD_NANM_LAST_INFO = 0x307B
 CMD_NANM_LAST_INFO_IGNORE = 0x307C
 CMD_NANM_LAST_INFO_WIN = 0x307D
+CMD_NANM_GET_REWARD = 0x30A4
 CMD_MIRAGE_GERLIST = 0x4DBD
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -151,6 +152,18 @@ def read_ger_record(r: "Reader") -> dict:
     r.u16(); r.u8(); r.u32(); r.u8(); r.u16(); r.u32(); r.u16(); r.u8()
     r.u32(); r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u64(); r.u16()
     return rec
+
+
+def read_gold(client: "Client") -> int:
+    """Parse just far enough into cs_role_info to read the 金币 field.
+
+    WriteRoleSnapshot maps client field 7 (setCoin) to role.gold and field 8
+    (setGold) to role.diamond, so the value the bag shows as 金币 is setCoin.
+    """
+    r = Reader(client.call(CMD_ROLE_INFO).payload)
+    r.u8(); r.u32(); r.string(); r.u8(); r.string(); r.u32()
+    r.u16()            # level
+    return r.u64()     # setCoin == role.gold
 
 
 def step(name: str, condition: bool, detail: str = "") -> bool:
@@ -433,6 +446,26 @@ def run(port: int, account: str) -> bool:
             and rows == 1 and harm == 123456 and lucky == 0 and interval == 3600,
             f"lv={boss_lv} boss={boss_id} hp={boss_hp} rows={rows} "
             f"name={name!r} harm={harm} lucky={lucky} interval={interval}")
+
+    # 18. 领奖: TK_NodeNanMan::OnGetRewardClick sends cs_nanm_get_reward (0x30A4)
+    # and waits for 0x30A5, whose payload is a u8 status followed by a u16 count
+    # of reward-icon records (see World::OnNanmGetReward).
+    before_gold = read_gold(client)
+    r = Reader(client.call(CMD_NANM_GET_REWARD).payload)
+    status, icons = r.u8(), r.u16()
+    failures += not step("cs_nanm_get_reward (claim accepted)",
+                         status == 1 and icons == 0,
+                         f"status={status} icons={icons}")
+    after_gold = read_gold(client)
+    failures += not step("claim granted the world-boss reward",
+                         after_gold - before_gold == 5000,
+                         f"gold {before_gold} -> {after_gold}")
+    r = Reader(client.call(CMD_NANM_GET_REWARD).payload)
+    again = r.u8()
+    now_gold = read_gold(client)
+    failures += not step("claim is idempotent",
+                         again == 1 and now_gold == after_gold,
+                         f"status={again} gold {after_gold} -> {now_gold}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

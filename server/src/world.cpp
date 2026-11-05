@@ -253,6 +253,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdNanmOpen: OnNanmOpen(session, in, out); break;
     case kCmdNanmFight: OnNanmFight(session, in, out); break;
     case kCmdNanmLastInfo: OnNanmLastInfo(session, in, out); break;
+    case kCmdNanmGetReward: OnNanmGetReward(session, in, out); break;
     default: {
       // Fall through to the generated stubs: they decode the request using the
       // parameter types recovered from the client and answer with zeroed fields.
@@ -1239,6 +1240,34 @@ void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
   report.WriteU16(0);  // no lucky roles
   report.WriteU32(kNanmDurationSec);
   QueuePush(session->id, kScNanmLastInfoWin, report.raw());
+}
+
+void World::OnNanmGetReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // The 领取 button (TK_NodeNanMan::OnGetRewardClick @0x1de3628) sends
+  // cs_nanm_get_reward (0x30A4) with no payload and waits for 0x30A5, which it
+  // stores at SocketRequest+0x20 before sending.
+  //
+  // TK_NodeNanMan::onServerMsgRecv dispatches through the jump table at
+  // 0x23fbf44 (index = cmd - 0x3072, 0x34 entries); 0x30A5 lands on 0x1de9a88,
+  // which reads a single u8 status:
+  //   1 -> success, then a u16 count of reward-icon records
+  //   2 -> same, but shows text 60000064 first
+  //   3 / 4 / 5 -> texts 60000065 / 66 / 67
+  // A count of 0 still pops TK_LayerRewardMore, so the caller sees a 获得奖励
+  // dialog; the per-record layout (u8 + five u32) is not reproduced yet, so the
+  // dialog lists no icons.
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  if (nanm_claimed_.insert(session->role_id).second) {
+    role->gold += kNanmRewardGold;
+    repository_->SaveRole(*role);
+    std::printf("[world] role %lld claimed the world-boss reward (+%lld gold)\n",
+                static_cast<long long>(role->id),
+                static_cast<long long>(kNanmRewardGold));
+  }
+  out->WriteU8(1);  // success
+  out->WriteU16(0);  // no reward icons
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

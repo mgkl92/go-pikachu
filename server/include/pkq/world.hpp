@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "pkq/catalog.hpp"
@@ -51,6 +52,7 @@ inline constexpr uint16_t kCmdBattleReplay = 0xF003;  // test-only: rerun with a
 inline constexpr uint16_t kCmdNanmOpen = 0x3071;      // world boss panel open
 inline constexpr uint16_t kCmdNanmFight = 0x308F;     // world boss battle request
 inline constexpr uint16_t kCmdNanmLastInfo = 0x307B;  // world boss 战报 request
+inline constexpr uint16_t kCmdNanmGetReward = 0x30A4;  // world boss 领奖
 // cs_nanm_last_info is answered with one of these instead of request+1: the
 // client dispatch keys on the frame cmd and subscribes to both, see
 // TK_NodeHuLaoPreReport::onServerMsgRecv.
@@ -63,6 +65,11 @@ inline constexpr uint32_t kNanmBossTypeId = 5020;  // 妙蛙种子, present in x
 inline constexpr uint64_t kNanmBossMaxHp = 1000000;
 inline constexpr uint16_t kNanmBossLevel = 10;
 inline constexpr uint32_t kNanmDurationSec = 3600;
+
+// Claimed once per session lifetime when the 领奖 reply comes back: the client's
+// status codes for "already claimed" are only known by text id, so the server
+// stays idempotent instead of guessing a code.
+inline constexpr int64_t kNanmRewardGold = 5000;
 
 inline constexpr uint32_t kStarterTypeId = 5020;      // 妙蛙种子
 inline constexpr uint32_t kExpPotionItemId = 32128;   // 经验果
@@ -149,6 +156,7 @@ class World {
   void OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnNanmGetReward(SessionState* session, SerBuffer* in, SerBuffer* out);
 
   Role* RoleOf(SessionState* session);
   // A socket that skips cs_account_login (the forced loading scene does) has no
@@ -187,6 +195,7 @@ class World {
   // Accumulated world-boss damage per role, reported to the panel through
   // TK_EventManager::sc_nanm_hp_sync (0x3084) on the next cs_nanm_open.
   std::unordered_map<int64_t, uint64_t> nanm_damage_;
+  std::unordered_set<int64_t> nanm_claimed_;
 
   std::atomic<bool> running_{false};
   std::thread tick_thread_;
