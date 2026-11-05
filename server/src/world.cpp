@@ -1043,6 +1043,7 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
 }
 
 void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
   (void)in;
   // TK_EventManager::sc_nanm_open @0x1c693d0 stores:
   //   u8 -> +0x32   u32 -> +0x34   u64 -> +0x40   u16 -> +0x48
@@ -1072,27 +1073,10 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU32(end_time);                           // countdown end (server clock)
   out->WriteU8(0);                                   // (unnamed)
-
-  // The panel's "累计伤害" line and HP bar come from the same state object, but
-  // sc_nanm_open only writes +0x40 (max HP). Two extra frames make the numbers
-  // real:
-  //   0x3073 TK_EventManager::sc_nanm_init_state -> u64 +0x50 accumulated
-  //          damage, u64 +0x58, u32 +0x60, u32 +0x64
-  //   0x3084 TK_NodeNanMan::sc_nanm_hp_sync reads no buffer bytes at all, it
-  //          sprintf's "%lld/%lld" from +0x50/+0x40 into the label at
-  //          nanm+0x258 and sets the bar progress to +0x50*100/+0x40.
-  if (session != nullptr && session->role_id != 0) {
-    SerBuffer state;
-    state.WriteU64(nanm_damage_[session->role_id]);  // +0x50 accumulated damage
-    state.WriteU64(0);                               // +0x58
-    state.WriteU32(0);                               // +0x60 (16-bit setter)
-    state.WriteU32(0);                               // +0x64
-    QueuePush(session->id, 0x3073, state.raw());
-    QueuePush(session->id, 0x3084, {});
-  }
 }
 
 void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
   (void)in;
   // TK_NodeNanMan::sc_nanm_fight switches on the first byte (1..6). Case 1 is
   // the win path and then calls TK_NetStructFight::sc_fight_request. structDatas
@@ -1177,12 +1161,6 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU32(500000);  // TK_NodeNanMan+0x64
   out->WriteU32(1000);    // setReward arg1 -> createHulao arg1 (item 20007)
   out->WriteU32(2000);    // setReward arg2 -> createHulao arg2 (item 20006)
-
-  // Remember what this fight contributed; the next cs_nanm_open reports the
-  // running total (see OnNanmOpen).
-  if (session != nullptr && session->role_id != 0) {
-    nanm_damage_[session->role_id] += kDamageDealt;
-  }
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

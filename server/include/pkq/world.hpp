@@ -170,10 +170,6 @@ class World {
   std::unordered_map<uint64_t, SessionState> sessions_;
   std::unordered_map<uint64_t, std::vector<Frame>> pushes_;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
-  // World-boss accumulated damage per role. TK_EventManager::sc_nanm_init_state
-  // (0x3073) is the only frame that writes state+0x50, and the panel's
-  // "累计伤害" line plus its HP bar are rendered from that byte range.
-  std::unordered_map<int64_t, uint64_t> nanm_damage_;
 
   std::atomic<bool> running_{false};
   std::thread tick_thread_;

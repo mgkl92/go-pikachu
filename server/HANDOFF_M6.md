@@ -436,43 +436,9 @@ UI 渲染，于是“挑战”按钮自然出现且可点。副作用只有文�
 `+0x2f0`（自动挑战）与 `+0x360` 置 1 时客户端会自己发 `cs_nanm_fight`
 （`onAutoBattleClick` 只置标志），所以自动挑战不需要服务端额外配合。
 
-**世界BOSS 的面板数字（累计伤害/血条）已接通**
-
-`onResetWnd` 只负责搭节点，面板上 `累计伤害:N X.XX%` 和 HP 条的数值来自
-state 对象（和 `sc_nanm_open` 写的同一个）：
-
-| 字段 | 写入者 |
-|---|---|
-| `+0x40` max HP | `TK_EventManager::sc_nanm_open`（0x3072） |
-| `+0x50` 累计伤害 | **只有** `sc_nanm_init_state`（0x3073） |
-| `+0x58/+0x60/+0x64` | 同上（`u64,u32,u32`） |
-
-`sc_nanm_hp_sync`（0x3084）**不读 buffer**：它把 `+0x50/+0x40` 用
-`"%lld/%lld"` 塞进 `nanm+0x258` 那个 label，再把血条 progress 设成
-`+0x50*100/+0x40`。所以服务端现在的做法是：
-
-```
-cs_nanm_fight(0x308F) → 结算包，并把本次伤害累加进 World::nanm_damage_[role]
-cs_nanm_open(0x3071)  → 应答 state=2 之后 push
-                         0x3073 + (u64 累计, u64 0, u32 0, u32 0)
-                         0x3084 + 空
-```
-
-`tools/vertical_slice.py` 已经覆盖这条链（`sc_nanm_init_state push
-(accumulated damage) — 0x3073=yes total=123456 0x3084=yes`）。**客户端视觉
-未验证**：打完点“确定”会进 `TK_SceneReconnect`（见下），没法再打开面板，
-下次可以用“先打一场 → 重启客户端 → 打开面板”来确认 label 变成
-`123456/1000000`、血条 12.35%。
-
-**已知死路：结算页点“确定”后客户端停在 `TK_SceneReconnect`**
-
-`tools/frida_dump_scene.py` 显示场景树只剩
-`TK_SceneReconnect / CCLayer / CCSprite` + 一个空的 `TK_SceneLoading`，
-`tools/frida_dump_labels.py` 报 `labels=0`；之后只会不停开新 socket 发
-心跳（`0x271d`），不再走登录链。加推送前后表现一致，所以不是推送导致的。
-要回到面板只能冷启动（`m5_launch.sh`）。
-
-**剩下的“真实数值”缺口是逐单位排名**，见 §5.1 的结论。
+剩下的“真实数值”缺口是**排名**：结算里的 `我方伤害排名` 来自
+`sc_nanm_rank_sync`，MVP 没发，所以显示 `妙蛙种子 0 (0%)`；要让逐单位伤害
+排名真实，仍然只能靠动作流（见 §5.1）。
 
 工具：`tools/frida_nanm_hooks.py`（init/onEnter/onResetWnd/sc_nanm_open 时序）、
 `tools/frida_nanm_redraw.py`（从 GL 线程改 state 后补调一次 onResetWnd，
@@ -758,11 +724,6 @@ TK_SceneGame::changeTurnNum           0x1e44180  ← "第%d回合"
 
 # 世界BOSS
 TK_EventManager::sc_nanm_open         0x1c693d0  ← 只写 state/字段，尾部 ret，无回调
-TK_EventManager::sc_nanm_init_state   0x1c6967c  ← cmd 0x3073：u64 +0x50 累计伤害,
-                                                     u64 +0x58, u32 +0x60, u32 +0x64
-TK_NodeNanMan::sc_nanm_hp_sync        0x1de6ac0  ← cmd 0x3084：不读 buffer，
-                                                     "%lld/%lld" 写 nanm+0x258
-TK_NodeNanMan::sc_nanm_rank_sync      0x1de68fc  ← cmd 0x308b：同样不读 buffer
 TK_NodeNanMan::onResetWnd 虚表槽      +0x428     ← init 槽 +0x40，onEnter 槽 +0x250
 TK_NodeNanMan::onResetWnd state 分支  0x1de8380 (3) / 0x1de8b8c (4) / 0x1de8b44 (1) / 0x1de8e20 (2)
 TK_LayerWindow::onEnter               0x1d7ada0  ← 基类 onEnter，之后才跑 onResetWnd
@@ -772,12 +733,6 @@ TK_NodeNanMan::tickCountToStart       0x1de7cd8  ← 倒计时与重请求
 TK_NodeNanMan::onBattleClick          0x1de7348  ← 只调 cs_nanm_fight
 TK_NodeNanMan::onAutoBattleClick      0x1de7218  ← 自动挑战开关
 TK_GerManager::getGerTempleteByID     0x1ea67ec  ← bossId 查表，找不到就返回 null
-TK_NodeNanMan::onServerMsgRecv cmd 表（cmd - 0x3072 跳转，范围 0x3072..0x30a5）：
-  0x3072 sc_nanm_open(节点侧)  0x3073 清消息    0x3076 sc_nanm_buff
-  0x307c last_info_ignore      0x307d last_info_win   0x307e last_info_fail
-  0x3081 cur_info_ignore       0x3082 cur_info        0x3084 hp_sync
-  0x3085 harm_broadcast        0x3088 buff_sync       0x3089 stop
-  0x308b rank_sync             0x3090 fight           0x309a reborn
 TK_NodeNanMan::sc_nanm_fight          0x1de92a4
 TK_NodeNanMan::init                   0x1de769c
 TK_NodeNanMan::onResetWnd             0x1de7fa0
@@ -878,10 +833,10 @@ dcaca5b feat(m6): unlock the first formation effect with a real parameter
 > 排名，只有两条路：给客户端打补丁让它显示服务端下发的数字，或改用
 > `sc_nanm_last_info_win @0x1de70d0` 的“战报”面板。
 >
-> 已接通：`累计伤害` 走 0x3073 + 0x3084（服务端侧已由 vertical_slice 验证）。
-> 下一步优先修 **结算页“确定”后停在 `TK_SceneReconnect`**（现在只能冷启动），
-> 否则世界BOSS 的连打/领奖流程都走不完；之后再做 state 4 领奖和
-> `sc_nanm_last_info_win`(0x307d) 的战报。
+> 更划算的下一步：把世界BOSS 收尾补齐——`sc_nanm_hp_sync`（打完扣 Boss
+> 血量、面板上的 `累计伤害/0.00%` 动起来）、state 4 领奖、以及
+> `sc_nanm_last_info_win` 的战报。这些全是服务端能决定的字段，不依赖
+> 客户端模拟。
 >
 > 阵型星级想更大：给 role 多几个 ger + 更高 Star 的宝石即可，链路已经通了
 > （`EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发）。
