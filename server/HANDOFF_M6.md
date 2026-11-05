@@ -42,10 +42,10 @@
   - 阵型宝石已打通（详见 5.3 末）：`有效星级: 1`、效果 1 进度 `1/4`，
     宝石 `3105` 在“背包 → 神器 → 技能宝石”里显示 ×1，队伍/背包都不崩。
 - 未完成：
-  1. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名（结算里的
-     `我方伤害排名` 现在显示 `妙蛙种子 0 (0%)`，因为没发 `sc_nanm_rank_sync`）；
-  2. 世界BOSS 的排名/伤害同步（`sc_nanm_rank_sync`、`sc_nanm_hp_sync`），
-     依赖上面那条。
+  1. 结算的**逐单位伤害排名**：已确认客户端不跑战斗模拟、不改 HP（见 5.1），
+     所以靠服务端线字段做不到；要么打客户端补丁让它显示下发的数字，要么改
+     用 `sc_nanm_last_info_win` 的“战报”面板；
+  2. 世界BOSS 的 `sc_nanm_hp_sync` / 战报 / 领奖（state 4）都还没发。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
   `harm=0`，`sc_nanm_open` 恒定 state=2，**无 env**。
 - 客户端当前：`fix27`（fix26 + `onResetWnd` 的 state2→state3 分支重定向），
@@ -328,17 +328,51 @@ u8  d
 `p_actionComplete @0x1d9b148` 把这 0x40 字节原样拷进链表节点，并在
 `+0x38` 串起来（`complete64BitCode` 管变长解码）。
 
-**仍未解决**：哪一类 actionID（`10/279/430/693/695/722/723/1528/1532/
-1600/1602`，见 §4.4）带“扣目标 HP”的效果，以及它的配置参数从哪个字段取。
-方向：`TK_SceneGame::tickAniamtion @0x1e45be8` 里对 `p_action+0x20/+0x28`
-的使用，以及动作表（`xml/action`）里 id 10 的 `effect` 列。
+**结论：客户端根本不会因为动作流改 HP（本轮已验证到底）**
 
-**结算排名不来自网络包**：`TK_NodeNanMan::sc_nanm_rank_sync @0x1de68fc`
-**一个字节都不读** SerBuffer，只用 `TK_TextMgr` + `sprintf` 重新格式化
-`当前排名:%d` 这类文本，所以“我方伤害排名”只能是 fight 数据自己算出来的。
-结算行里的 `0 (0%)` = 该单位的 `p_fighter+0x48` 伤害百分比（0..100，超过
-100 会 SIGABRT）和它自己的伤害值；`harm` 一栏可以独立调，但左边那个数字
-要靠动作流真的扣 HP。
+- `xml/action` 表只有**演出**（`actionName` 动画、`effectName` ccb），没有
+  伤害数值列；`PM_ActionLogicManger`（`getInstance 0x119ea90`）用两张 map
+  做逻辑分发：管理器的 `+0x48` 是 `map<u32, vector<string>>`（key = 动作
+  配置 `+0xdc`），`+0x20` 是 `map<string, PM_ActionLogicBase*>`；
+  `onLoadOneFight @0x1197278` 按 `config+0xdc` 查表，再对每个逻辑名调
+  `vtable[0x10](logic, node, p_action)`。
+- 名字里看起来会改血的三类逻辑**全是空 stub**（只有 `ret 0`）：
+  `PM_ActionLogicChangeCommonHpAndProHp`（actionID 1101）、
+  `PM_ActionLogicChangeMaxHPAndProHp`（1103）、
+  `PM_ActionLogicChangeAllHPAndProHP`（1439）。
+- 唯一非空的伤害相关逻辑 `PM_ActionLogicRealHarm`（actionID 924，
+  `onActionPlay @0x1192c18`）只弹一个随机位置的伤害飘字，不碰 HP 判定。
+- `PM_NodeFightProcessBar::checkmoves @0x1a02c68` 只读配置的
+  `+0xdc/+0x108/+0xd8`（`+0xd8` 是 float 数组下标）和 `p_action` 的
+  `+0x00/+0x30/+0x38`，是行动条计时，不是伤害。
+- `TK_NodeShow::startAction @0x1df6ee0` 把 `p_action` 的
+  `+0x10/+0x18/+0x30` 与 `+0x20/+0x28` 抄进节点（飘字/演出用），
+  也不写 `p_fighter+0x10`(hp)。
+
+所以 `scene+0x5a0`（造成伤害）只能是 `loadArmy` 求和 / `onMainOver` 相减
+的结果，逐单位数字必须由 fighter 记录本身给出。
+
+**结算排名也不是网络包给的**：
+
+- `TK_NodeNanMan::sc_nanm_rank_sync @0x1de68fc` **一个字节都不读**
+  SerBuffer，只用 `TK_TextMgr` + `sprintf` 重新格式化 `当前排名:%d`。
+- 结算行是 `PM_LayerAllResult::showHarm(p_fighter** list, int count,
+  long damage) @0x1363674` → 每行 `PM_NodeGerHarmPercent::create(f, l, i)`；
+  `showHarm` 开头还会把**第一个** fighter 的 `+0x4c` 抄进 `+0x48`，
+  而 `+0x4c` 不是线字段（线上只写 `+0x48` 那个 u32），所以那栏百分比
+  恒为 0。
+- `PM_NodeGerHarmPercent::init @0x1a3f0b8` 从 `f+0x8`(type) / `f+0x38`(camp)
+  / `f+0x48` 取卡面，行内数字与条来自 `l` 与 fighter 自身。
+
+**因此“结算逐单位伤害排名”这个 M6 目标，靠现有客户端 + 服务端线字段做不到**：
+客户端是纯演出层，既不跑战斗模拟也不扣血。可选的三条路：
+
+1. 客户端补丁：把行内数字改成读服务端下发的字段（例如复用 `+0x20/+0x28`
+   那条链路，或直接改 `PM_NodeGerHarmPercent::init` 取字段），副作用是
+   `我方伤害排名` 变成“服务端说什么就是什么”；
+2. 换目标：世界BOSS 的排名展示改用 `sc_nanm_last_info_win`（0x1de70d0）
+   那套“战报”面板，它天然是服务端下发；
+3. 放弃逐单位排名，只保留已经真实的 `造成伤害`（`scene+0x5a0`）。
 
 ### 5.2 世界BOSS 自然挑战（已打通，客户端 fix27）
 
@@ -656,6 +690,11 @@ tpl(3105) type=65 stype=1 star=1     # 存在；xml 里 5943 条全部入表
 | 倒计时归零会刷新面板 | 只 `showMessage` + 重发 `cs_nanm_open` + `unschedule` |
 | 关/开世界BOSS 面板会重跑 `onResetWnd` | 节点被缓存，不重跑；只有新建节点时跑一次 |
 | 挑战按钮靠 `TK_RoleData+0xbc` 控制 | `+0xbc > 2` 只控制 `+0x238` 自动挑战；`+0x208` 挑战面板由 state 3 分支直接 show |
+| 动作流能扣敌方 HP | 客户端的改血 action logic 全是空 stub，动作只做演出 |
+| `PM_ActionLogicRealHarm` 会扣血 | 只弹随机位置的伤害飘字 |
+| `sc_nanm_rank_sync` 会下发排名 | 一个字节都不读 buffer，只重排文本 |
+| `p_fighter+0x48` 能改结算百分比 | `showHarm` 开头会用 `+0x4c` 覆盖它，而 `+0x4c` 不是线字段 |
+| 动作表 `xml/action` 带伤害数值 | 只有 actionName/effect 演出配置 |
 
 ---
 
@@ -790,11 +829,14 @@ dcaca5b feat(m6): unlock the first formation effect with a real parameter
 
 ## 10. 一句话开工
 
-> 下轮唯一主线：动作流（`actionCount>0` 的真实回放，见 5.1），它是结算
-> 逐单位伤害排名和回合数的唯一真实来源；世界BOSS 的 `我方伤害排名` 现在
-> 恒为 `妙蛙种子 0 (0%)`，就是因为既没有动作流也没有 `sc_nanm_rank_sync`。
+> 动作流不用再试了（5.1 已确认客户端不改 HP）。要在结算里看到逐单位伤害
+> 排名，只有两条路：给客户端打补丁让它显示服务端下发的数字，或改用
+> `sc_nanm_last_info_win @0x1de70d0` 的“战报”面板。
 >
-> 世界BOSS 的挑战按钮已经自然可用（fix27 + state=2），不用再碰。
+> 更划算的下一步：把世界BOSS 收尾补齐——`sc_nanm_hp_sync`（打完扣 Boss
+> 血量、面板上的 `累计伤害/0.00%` 动起来）、state 4 领奖、以及
+> `sc_nanm_last_info_win` 的战报。这些全是服务端能决定的字段，不依赖
+> 客户端模拟。
 >
 > 阵型星级想更大：给 role 多几个 ger + 更高 Star 的宝石即可，链路已经通了
 > （`EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发）。
