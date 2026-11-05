@@ -436,9 +436,34 @@ UI 渲染，于是“挑战”按钮自然出现且可点。副作用只有文�
 `+0x2f0`（自动挑战）与 `+0x360` 置 1 时客户端会自己发 `cs_nanm_fight`
 （`onAutoBattleClick` 只置标志），所以自动挑战不需要服务端额外配合。
 
-剩下的“真实数值”缺口是**排名**：结算里的 `我方伤害排名` 来自
-`sc_nanm_rank_sync`，MVP 没发，所以显示 `妙蛙种子 0 (0%)`；要让逐单位伤害
-排名真实，仍然只能靠动作流（见 §5.1）。
+**世界BOSS 面板数字（累计伤害/血条）：字段已定位，但还没接通**
+
+HP 那行是 `"%lld/%lld"`，左值累计伤害、右值最大 HP，两者都在 state 对象里
+（和 `sc_nanm_open` 写的同一个）：
+
+| 字段 | 写入者 |
+|---|---|
+| `+0x40` max HP | `TK_EventManager::sc_nanm_open`（0x3072） |
+| `+0x50` 累计伤害 | 设计上只有 `sc_nanm_init_state`（0x3073）写它 |
+| `+0x58` / `+0x60` / `+0x64` | 同上（`u64` / `u16` / `u32`） |
+
+`sc_nanm_hp_sync`（0x3084）**不读 buffer**：它把 `+0x50/+0x40` 用
+`"%lld/%lld"` 塞进 `nanm+0x258`，再把血条 progress 设成 `+0x50*100/+0x40`。
+
+**实测结论（改动已回退，别照抄）**：在 `cs_nanm_open` 应答后 push
+`0x3073`（24B 全 0）+ `0x3084`（空），`hp_sync` 确实执行了（文本被重写、
+血条被重设），但显示 `485.45十亿/1.00百万` —— 说明 **`0x3073` 没真正生效，
+`state+0x50` 在客户端是未初始化的垃圾值**，`hp_sync` 照着垃圾值渲染。
+所以只 push `0x3084` 比不推更糟。
+
+下一步要查 `sc_nanm_init_state` 为什么不吃这个包：它先
+`ldr x0,[x0,#0x18]; objectAtIndex:2` 取 state，再按
+`u64(+0x50) / u64(+0x58) / u32(+0x60，只存低 16 位) / u32(+0x64)` 读；
+怀疑 EventManager 当时没注册 0x3073，或包还差一个前缀字段。验证办法：
+Frida 直接读 `state+0x50` 前后对比，或在 `cs_nanm_open` 之后手动调一次
+`TK_EventManager::sc_nanm_init_state`。
+
+剩下的“真实数值”缺口是**逐单位排名**：见 §5.1 的结论（客户端不跑模拟）。
 
 工具：`tools/frida_nanm_hooks.py`（init/onEnter/onResetWnd/sc_nanm_open 时序）、
 `tools/frida_nanm_redraw.py`（从 GL 线程改 state 后补调一次 onResetWnd，
@@ -833,10 +858,13 @@ dcaca5b feat(m6): unlock the first formation effect with a real parameter
 > 排名，只有两条路：给客户端打补丁让它显示服务端下发的数字，或改用
 > `sc_nanm_last_info_win @0x1de70d0` 的“战报”面板。
 >
-> 更划算的下一步：把世界BOSS 收尾补齐——`sc_nanm_hp_sync`（打完扣 Boss
-> 血量、面板上的 `累计伤害/0.00%` 动起来）、state 4 领奖、以及
-> `sc_nanm_last_info_win` 的战报。这些全是服务端能决定的字段，不依赖
-> 客户端模拟。
+> 两个已知拦路石，按顺序做：
+> 1. `sc_nanm_init_state`(0x3073) 为什么没生效（`state+0x50` 是垃圾值，
+>    一推 `hp_sync` 就把 `485.45十亿` 画到面板上）；
+> 2. 结算页“确定”后停在 `TK_SceneReconnect`（只发心跳、不重新登录），
+>    世界BOSS 的连打/领奖流程因此走不完，只能冷启动。
+>
+> 这两条通了再做 state 4 领奖和 `sc_nanm_last_info_win`(0x307d) 的战报。
 >
 > 阵型星级想更大：给 role 多几个 ger + 更高 Star 的宝石即可，链路已经通了
 > （`EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发）。
