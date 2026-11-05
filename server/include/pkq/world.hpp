@@ -58,6 +58,7 @@ inline constexpr uint16_t kCmdNanmGetReward = 0x30A4;  // world boss 领奖
 // TK_NodeHuLaoPreReport::onServerMsgRecv.
 inline constexpr uint16_t kScNanmLastInfoIgnore = 0x307C;  // no record yet
 inline constexpr uint16_t kScNanmLastInfoWin = 0x307D;     // record + ranking
+inline constexpr uint16_t kScNanmCurInfo = 0x3082;         // 当前排名 line
 
 // The world boss is one fixed encounter for M6. These values are shared by
 // sc_nanm_open and sc_nanm_last_info_win so the panel and the 战报 agree.

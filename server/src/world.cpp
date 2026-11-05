@@ -1109,6 +1109,18 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
     SerBuffer hp;
     hp.WriteU64(nanm_damage_[session->role_id]);
     QueuePush(session->id, 0x3084, hp.raw());
+
+    // The 当前排名 line is fed by sc_nanm_cur_info (0x3082):
+    // TK_EventManager::sc_nanm_cur_info @0x1c6a180 reads a u16 rank, a
+    // ReadString name and a u64 harm, while TK_NodeNanMan's own handler
+    // (0x1de6184) reads nothing and only re-formats the label.
+    if (Role* role = RoleOf(session); role != nullptr) {
+      SerBuffer rank;
+      rank.WriteU16(1);
+      rank.WriteString(role->name);
+      rank.WriteU64(nanm_damage_[session->role_id]);
+      QueuePush(session->id, kScNanmCurInfo, rank.raw());
+    }
   }
 }
 
