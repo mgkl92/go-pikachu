@@ -170,6 +170,9 @@ class World {
   std::unordered_map<uint64_t, SessionState> sessions_;
   std::unordered_map<uint64_t, std::vector<Frame>> pushes_;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
+  // Accumulated world-boss damage per role, reported to the panel through
+  // TK_EventManager::sc_nanm_hp_sync (0x3084) on the next cs_nanm_open.
+  std::unordered_map<int64_t, uint64_t> nanm_damage_;
 
   std::atomic<bool> running_{false};
   std::thread tick_thread_;

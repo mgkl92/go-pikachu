@@ -1073,6 +1073,21 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU32(end_time);                           // countdown end (server clock)
   out->WriteU8(0);                                   // (unnamed)
+
+  // The panel's HP line is "%lld/%lld": left = accumulated damage (state+0x50),
+  // right = max HP (state+0x40, written by sc_nanm_open above). 0x3084 has two
+  // subscribers: TK_EventManager::sc_nanm_hp_sync (0x1c6a2b8) reads one u64 and
+  // stores it at +0x50, and TK_NodeNanMan::sc_nanm_hp_sync (0x1de6ac0) then
+  // re-renders the label and bar without touching the buffer. So the frame must
+  // carry the u64 - an empty payload makes the EventManager read fail and store
+  // a stale stack pointer, which renders as a nonsense number.
+  // 0x3073 (sc_nanm_init_state) is not needed: its +0x50 write is overwritten by
+  // the EventManager's own hp_sync in the same dispatch.
+  if (session != nullptr && session->role_id != 0) {
+    SerBuffer hp;
+    hp.WriteU64(nanm_damage_[session->role_id]);
+    QueuePush(session->id, 0x3084, hp.raw());
+  }
 }
 
 void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -1161,6 +1176,12 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU32(500000);  // TK_NodeNanMan+0x64
   out->WriteU32(1000);    // setReward arg1 -> createHulao arg1 (item 20007)
   out->WriteU32(2000);    // setReward arg2 -> createHulao arg2 (item 20006)
+
+  // The next cs_nanm_open (the client sends one right after a fight) reports this
+  // running total back to the panel, see OnNanmOpen.
+  if (session != nullptr && session->role_id != 0) {
+    nanm_damage_[session->role_id] += kDamageDealt;
+  }
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {
