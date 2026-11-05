@@ -1053,13 +1053,13 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // countdown from +0x6c. The old stub wrote 24 zero bytes, which is why the
   // panel showed Lv:0, 0/0 and 00:00:00.
   //
-  // State 2 shows the boss card and a "距离战斗阶段还剩" countdown. onResetWnd
-  // builds that card with TK_GerManager::getGerTempleteByID(nanm+0x34), so +0x34
-  // must be a real ger type: the old value 1 is not one, the map lookup returned
-  // null and onResetWnd dereferenced it at +3864 (the SIGSEGV that kept the
-  // panel on state 1). Answering state 3 later does not re-render the panel
-  // (onResetWnd only runs when the layer is created), so keep a rolling hour
-  // here and start the fight with cs_nanm_fight.
+  // State 2 (prepare phase) is what onResetWnd renders into a boss card plus a
+  // "距离战斗阶段还剩" countdown (branch at 0x1de8e20); state 3 (fighting) takes
+  // 0x1de8380 and would show the challenge panel, but the node only runs
+  // onResetWnd once, when the layer is created, so the state has to be the one
+  // the panel should render. Both branches build the boss card with
+  // TK_GerManager::getGerTempleteByID(nanm+0x34), so +0x34 must stay a real ger
+  // type (1 is not in xml/general and crashed at +3864).
   constexpr uint32_t kBossTypeId = 5020;  // 妙蛙种子, present in xml/general
   const uint64_t max_hp = 1000000;
   const uint32_t end_time =

@@ -17,7 +17,17 @@ Three independent fixes, all discovered while driving TK_SceneLoading:
    Return immediately: the role-info layer is still built, only the avatar frame
    is left empty.
 
-3. `SocketClient::lazyInitThreadSemphore` has a check-then-set race: ~20 modules
+3. `--m6`: `PM_LayerAllResult::showHarm2` dereferences the enemy army's first
+   p_fighter, which the world-boss payload does not carry. Skip that optional
+   chart; the result/reward screen still renders.
+
+4. `--m6b`: `TK_NodeNanMan::onResetWnd` only shows the fight panel (+0x208
+   挑战, +0x238 自动挑战) for state 3, but it runs once, when the layer is
+   created, and never again when `sc_nanm_open` updates the state. Answering
+   state 3 makes the panel skip onResetWnd entirely (raw CCB with a spinner),
+   so the state-2 arm is redirected into the state-3 arm instead.
+
+5. `SocketClient::lazyInitThreadSemphore` has a check-then-set race: ~20 modules
    call Send at once, every caller sees the "started" byte as 0 and creates another
    connect/recv thread. All recv threads read the same `[SocketClient+0x20]` fd, so
    they steal each other's bytes and the 200-reply loading burst desynchronises
@@ -27,6 +37,8 @@ Three independent fixes, all discovered while driving TK_SceneLoading:
 Usage:
   python3 tools/patch_client_loading.py --in build/libgame_fix12.so \
       --out build/libgame_fix20.so
+  python3 tools/patch_client_loading.py --in build/libgame_fix12.so \
+      --out build/libgame_fix27.so --m6 --m6b
 """
 import argparse
 import struct
@@ -55,6 +67,8 @@ def main():
     parser.add_argument("--out", dest="dst", default="build/libgame_fix20.so")
     parser.add_argument("--m6", action="store_true",
                         help="also skip PM_LayerAllResult::showHarm2 (enemy harm chart)")
+    parser.add_argument("--m6b", action="store_true",
+                        help="also render the world-boss fight panel for state 2")
     args = parser.parse_args()
 
     data = bytearray(open(args.src, "rb").read())
@@ -79,6 +93,20 @@ def main():
         # player-side army that array is null, so skip the optional enemy harm
         # chart; the result/reward screen still renders.
         patch(0x1363C24, "ff8302d1", bytes.fromhex("c0035fd6"), "showHarm2")
+
+    if args.m6b:
+        # TK_NodeNanMan::onResetWnd renders the prepare UI for state 2 (boss card
+        # plus "距离战斗阶段还剩", branch at 0x1de8e20) and only shows the fight
+        # panel (+0x208 挑战, +0x238 自动挑战) for state 3 (branch at 0x1de8380).
+        # The node runs onResetWnd once, when the layer is created, and nothing
+        # re-runs it when sc_nanm_open later updates the state, so answering
+        # state 3 makes the panel skip onResetWnd altogether and stay on the raw
+        # CCB (spinner + Lv:100 placeholders). Pointing the state-2 arm at the
+        # state-3 arm gives the fight UI from the prepare-phase payload the
+        # server sends:
+        #   0x1de8100  b.eq 0x1de8e20  ->  b.eq 0x1de8380
+        patch(0x1DE8100, "00690054", struct.pack("<I", 0x54001400),
+              "world-boss fight panel")
 
     # 3. lazyInitThreadSemphore: branch to the CAS stub.
     patch(0x1129CD0, "93124039", struct.pack("<I", b_enc(0x1129CD0, CAVE)),

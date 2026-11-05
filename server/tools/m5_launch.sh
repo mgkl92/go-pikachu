@@ -12,14 +12,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
 
-SO=${PKQ_CLIENT_SO:-build/libgame_fix26.so}
+SO=${PKQ_CLIENT_SO:-build/libgame_fix27.so}
 PY=~/pkq-venv/bin/python
 PORT=12381
 
 if [ ! -f "$SO" ]; then
   echo "generating $SO from fix12"
-  if [ "$SO" = "build/libgame_fix26.so" ]; then
-    python3 tools/patch_client_loading.py --in build/libgame_fix12.so --out "$SO" --m6
+  if [ "$SO" = "build/libgame_fix27.so" ]; then
+    python3 tools/patch_client_loading.py --in build/libgame_fix12.so --out "$SO" --m6 --m6b
   else
     python3 tools/patch_client_loading.py --in build/libgame_fix12.so --out "$SO"
   fi

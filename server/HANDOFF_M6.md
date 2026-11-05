@@ -14,6 +14,7 @@
   - 主城 → 试炼 → 试炼窟 → 世界BOSS 面板；
   - `cs_nanm_fight 0x308F` → 3 单位 `structDatas` → 战斗 → 结算；
   - fix26 跳过 `showHarm2` 后，结算界面稳定、进程存活；
+  - fix27 把 `onResetWnd` 的 state2 分支指向 state3 分支，面板直接出“挑战”；
   - 结算显示 `胜利 / 造成伤害: 123.45千 / 金币1.00千 / 徽章2000`。
 - 本轮结论（详见 4.5）：
   - `createHulao` 的伤害参数 = `TK_SceneGame+0x5a0`，由 `loadArmy` 累加
@@ -22,8 +23,11 @@
   - 结算层不显示回合；“剩余3回合/第1回合”是战斗场景的静态/天气文本。
 - 世界BOSS 面板（详见 5.2）：
   - state=2 的 SIGSEGV 已修：根因是 `bossId` 不是合法 ger 类型；
-  - 现在面板显示 Boss 卡 + `距离战斗阶段还剩 00:59:xx`，不再崩；
-  - 自然“挑战”按钮还差一个“数据变更后重绘面板”的触发点。
+  - 面板现在显示 Boss 卡、`0/1.00百万`、`累计伤害`、`全体加攻`、
+    **挑战按钮 + 自动挑战 + 当前排名**；
+  - **自然挑战已打通**：主城 → 试炼 → 试炼窟 → 世界BOSS → 点“挑战” →
+    `cs_nanm_fight` → 战斗 → 结算（胜利 / 造成伤害 123.45千 / 金币1千 /
+    徽章2000），全程不用 Frida。客户端为此打了 fix27（见 5.2）。
 - 队伍界面（详见 5.3）：
   - 已修：`sc_ger_info`/`sc_ger_detail` 多一个字节导致 GerManager 为空；
   - 已修：神器等级 0 让 `objectAtIndex(-1)` 崩溃；
@@ -38,11 +42,14 @@
   - 阵型宝石已打通（详见 5.3 末）：`有效星级: 1`、效果 1 进度 `1/4`，
     宝石 `3105` 在“背包 → 神器 → 技能宝石”里显示 ×1，队伍/背包都不崩。
 - 未完成：
-  1. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
-  2. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名。
+  1. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名（结算里的
+     `我方伤害排名` 现在显示 `妙蛙种子 0 (0%)`，因为没发 `sc_nanm_rank_sync`）；
+  2. 世界BOSS 的排名/伤害同步（`sc_nanm_rank_sync`、`sc_nanm_hp_sync`），
+     依赖上面那条。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
-  `harm=0`，**无 env**。
-- 客户端当前：`fix26`（fix20 + `showHarm2` 空实现），md5 `81aca58b8e1fa4a07ea32bd3a3c5972f`。
+  `harm=0`，`sc_nanm_open` 恒定 state=2，**无 env**。
+- 客户端当前：`fix27`（fix26 + `onResetWnd` 的 state2→state3 分支重定向），
+  md5 `64e87d88f2ceff93a39505c58d798c50`。
 
 ---
 
@@ -68,13 +75,13 @@ $HOME/android-sdk/emulator/emulator -avd pkq -gpu swiftshader_indirect \
 客户端补丁 / 设备环境：
 
 ```bash
-# fix26 = fix20 + showHarm2 空实现
+# fix27 = fix20 + showHarm2 空实现 + onResetWnd 的 state2→state3 分支重定向
 python3 tools/patch_client_loading.py --in build/libgame_fix12.so \
-    --out build/libgame_fix26.so --m6
-LOCAL_SO=build/libgame_fix26.so bash tools/restart_env.sh
+    --out build/libgame_fix27.so --m6 --m6b
+LOCAL_SO=build/libgame_fix27.so bash tools/restart_env.sh
 ```
 
-`m5_launch.sh` 默认就是 fix26，会自动校验/推送 so、启服务端、冷启动、
+`m5_launch.sh` 默认就是 fix27，会自动校验/推送 so、启服务端、冷启动、
 安装加载场景；需要换 so 时用 `PKQ_CLIENT_SO=build/xxx.so bash tools/m5_launch.sh`。
 
 **屏幕休眠会导致 `drawScene` 不跑，Frida 安装/调用“没反应”**；
@@ -177,7 +184,7 @@ u32 2000               ; setReward arg2 → createHulao a2 → 徽章
 ```
 
 `PKQ_NANM_SAFE_FIGHT=1` 会强制回 15 个 0 的失败分支，给旧 fix20 客户端用；
-正常 fix26 不需要。
+正常 fix27 不需要。
 
 > 关键：`structDatas` 在 `actionCount` 之后**还会读 1 个 u8**（win）。
 > 旧包少了这个字节，客户端把下一个 u32 的最高字节当成 win，
@@ -298,10 +305,10 @@ u32 #3 -> setReward arg2（徽章）
 要让伤害/排名真正逐单位变化，需要按这套位域补一两条能命中敌方的动作，
 让客户端自己扣 HP。
 
-### 5.2 世界BOSS 自然挑战按钮（state=2 已不崩，按钮仍缺）
+### 5.2 世界BOSS 自然挑战（已打通，客户端 fix27）
 
-**本轮结论**：state=2 的 SIGSEGV 根因不是“缺排名/buff 字段”，而是
-`bossId` 不是合法 ger 类型：
+**state=2 的 SIGSEGV** 根因不是“缺排名/buff 字段”，而是 `bossId` 不是合法
+ger 类型：
 
 ```
 TK_NodeNanMan::onResetWnd+3864  (0x1de8eb8)
@@ -309,23 +316,64 @@ TK_NodeNanMan::onResetWnd+3864  (0x1de8eb8)
   ldr x0,[x20]                   -> SIGSEGV
 ```
 
-把 `+0x34` 改成 `5020`（`xml/general` 里存在）后，state 2/3/4 都能渲染：
-state 2 显示 Boss 卡 + “距离战斗阶段还剩”，不再崩溃。
+把 `+0x34` 改成 `5020`（`xml/general` 里存在）后不再崩。
 
-**仍卡住的地方**：
+**`onResetWnd` 的 state 分支**（`0x1de7fa0`，虚表槽 `+0x428`）：
 
-- 面板只在**创建时**跑一次 `onResetWnd`，之后收到 `sc_nanm_open` 只更新字段，
-  不会重绘（hook `onResetWnd` 在关/开面板时一次都没命中）；
-- 直接在 state=3 创建面板会跳过 Boss 卡节点，`onResetWnd` 中途返回，
-  只显示一个等待转圈；
-- 手动在 GL 线程上补调一次 `onResetWnd`（state 2 渲染过之后）能完整显示
-  `+0x208` 挑战面板和 `+0x238` 自动挑战（后者需要 `TK_RoleData+0xbc > 2`），
-  并且 `[nanm+0x2f0]`(=自动挑战) 与 `[nanm+0x360]` 置 1 时客户端会自己发出
-  `cs_nanm_fight`（已实测）。
+| state | 分支 | 内容 |
+|---|---|---|
+| 3 | `0x1de8380` | Boss 卡 + `累计伤害` + **`+0x208` 挑战面板** + `+0x238` 自动挑战（`TK_RoleData+0xbc > 2` 才 show）+ `当前排名` |
+| 4 | `0x1de8b8c` | 领奖 |
+| 1 | `0x1de8b44` | 准备 |
+| 2 | `0x1de8e20` | Boss 卡 + `距离战斗阶段还剩`（hide `+0x3c8`，show `+0x368`/`+0x3a8`） |
+| 其它 | 默认 | show `+0x1f8`，其余全部 hide |
 
-所以下一步要找出“数据变更后重绘面板”的触发点（或由服务端推动一个
-重新创建的流程），才能真正做到点按钮开战；当前仍用 Frida 调
-`TK_NodeNanMan::cs_nanm_fight`（见 `tools/frida_damage_probe.py`）。
+**唯一真正的阻塞**：面板只在**创建时**跑一次 `onResetWnd`（`init` → 约 50ms
+后一次，`TK_LayerWindow::onEnter` 之后），之后 `sc_nanm_open` 只往 state
+对象写字段，不会重绘。而“数据变更后重绘”的触发点并不存在：
+
+- `TK_EventManager::sc_nanm_open @0x1c693d0` 全程只有字段 setter，函数尾部
+  是栈保护 + `ret`，没有任何回调/通知；
+- `tickCountToStart @0x1de7cd8` 倒计时归零只做 `showMessage` +
+  重新发 `cs_nanm_open` + `unschedule`，不重绘；
+- 关面板/重开面板（节点被缓存）不会重跑 `onResetWnd`。
+
+**结论**：服务器回 **state=3 会让 `onResetWnd` 完全不跑**（两次实测：面板停在
+原始 CCB，只显示转圈 + `Lv:100` / `10000000/10000000` 这类 CCB 默认值，
+`+0x208` 不可见）。所以不能靠“服务端直接报战斗中”拿到按钮。
+
+**fix27 的做法**：把 `onResetWnd` 里 state=2 的分支目标指向 state=3 的分支：
+
+```
+0x1de8100  b.eq 0x1de8e20  (0x54006900)
+        -> b.eq 0x1de8380  (0x54001400)
+```
+
+服务端继续报 state=2（`距离战斗阶段还剩` 文案保持准备期），面板按战斗中
+UI 渲染，于是“挑战”按钮自然出现且可点。副作用只有文案：
+面板上是 `距离战斗阶段还剩`，但下面已经是挑战面板。
+
+**实测（fix27，全程无 Frida）**：
+
+```
+主城 → 试炼 → 试炼窟 → 世界BOSS
+面板：Lv:10 / 0/1.00百万 / 累计伤害:0 0.00% / 全体加攻+0% / 未鼓舞
+      挑战按钮 + 自动挑战 + 当前排名:0
+点“挑战” → cs_nanm_fight 0x308F → 208B 胜利包 → 战斗 → 结算
+结算：胜利 / 我方伤害排名 妙蛙种子 0 (0%) / 造成伤害 123.45千 /
+      金币 1.00千 / 徽章 2000
+```
+
+`+0x2f0`（自动挑战）与 `+0x360` 置 1 时客户端会自己发 `cs_nanm_fight`
+（`onAutoBattleClick` 只置标志），所以自动挑战不需要服务端额外配合。
+
+剩下的“真实数值”缺口是**排名**：结算里的 `我方伤害排名` 来自
+`sc_nanm_rank_sync`，MVP 没发，所以显示 `妙蛙种子 0 (0%)`；要让逐单位伤害
+排名真实，仍然只能靠动作流（见 §5.1）。
+
+工具：`tools/frida_nanm_hooks.py`（init/onEnter/onResetWnd/sc_nanm_open 时序）、
+`tools/frida_nanm_redraw.py`（从 GL 线程改 state 后补调一次 onResetWnd，
+用来验证 state→UI 的映射）。
 
 ### 5.3 “队伍”阵型崩溃（已修）
 
@@ -568,6 +616,11 @@ tpl(3105) type=65 stype=1 star=1     # 存在；xml 里 5943 条全部入表
 | `cs_item_bag` 的应答是 `sc_item_new` | `0x296A` = `sc_item_bag`（先读 `u16 a, u16 b`），前面不能有任何 `u8` |
 | `sc_item_bag` 前可以有别的前缀字节 | `b != 1` 就不重置整包，`count` 会被读成 `件数 << 8` |
 | 装备流和 item 流字段一样 | 装备流多 uid/gerID/pos，且没有技能列表 |
+| 服务端回 state=3 就能出挑战按钮 | `onResetWnd` 在 state=3 下一次都不跑（原始 CCB + 转圈），必须靠客户端分支重定向 |
+| `sc_nanm_open` 到达后客户端会重绘面板 | 只写字段；`TK_EventManager::sc_nanm_open` 尾部就是 `ret`，没有任何回调 |
+| 倒计时归零会刷新面板 | 只 `showMessage` + 重发 `cs_nanm_open` + `unschedule` |
+| 关/开世界BOSS 面板会重跑 `onResetWnd` | 节点被缓存，不重跑；只有新建节点时跑一次 |
+| 挑战按钮靠 `TK_RoleData+0xbc` 控制 | `+0xbc > 2` 只控制 `+0x238` 自动挑战；`+0x208` 挑战面板由 state 3 分支直接 show |
 
 ---
 
@@ -596,7 +649,10 @@ TK_SceneGame::displayWeatherRound     0x1e42548  ← "剩余%d回合"
 TK_SceneGame::changeTurnNum           0x1e44180  ← "第%d回合"
 
 # 世界BOSS
-TK_EventManager::sc_nanm_open         0x1c693d0
+TK_EventManager::sc_nanm_open         0x1c693d0  ← 只写 state/字段，尾部 ret，无回调
+TK_NodeNanMan::onResetWnd 虚表槽      +0x428     ← init 槽 +0x40，onEnter 槽 +0x250
+TK_NodeNanMan::onResetWnd state 分支  0x1de8380 (3) / 0x1de8b8c (4) / 0x1de8b44 (1) / 0x1de8e20 (2)
+TK_LayerWindow::onEnter               0x1d7ada0  ← 基类 onEnter，之后才跑 onResetWnd
 TK_NodeNanMan::cs_nanm_fight          0x1de7158
 TK_NodeNanMan::onResetWnd             0x1de7fa0  ← +3864 = 0x1de8eb8 空 ger 模板崩溃
 TK_NodeNanMan::tickCountToStart       0x1de7cd8  ← 倒计时与重请求
@@ -657,11 +713,13 @@ TK_ZItemAttribute::Read               0x1c91684  ← u8,u8,u32
 
 | 脚本 | 用途 |
 |---|---|
-| `tools/m5_launch.sh` | 一键进主城（默认 fix26，自动唤醒屏幕） |
-| `tools/patch_client_loading.py --m6` | fix12 → fix26（allowShow、headFrame、CAS、showHarm2） |
+| `tools/m5_launch.sh` | 一键进主城（默认 fix27，自动唤醒屏幕） |
+| `tools/patch_client_loading.py --m6 --m6b` | fix12 → fix27（allowShow、headFrame、CAS、showHarm2、世界BOSS 分支重定向） |
 | `tools/frida_result_probe.py` | hook 结算函数 + setString + 自动打世界BOSS |
 | `tools/frida_damage_probe.py` | 打印 `loadArmy` 的 p_fighter 列表、`+0x5a0` 与 `createHulao` 参数 |
 | `tools/frida_nanm_state.py` | 读世界BOSS 面板 state/boss/HP/倒计时和各 CCBI 成员的 visible |
+| `tools/frida_nanm_hooks.py` | 打 init/onEnter/onResetWnd/onServerMsgRecv/sc_nanm_open 的时序与当时 state |
+| `tools/frida_nanm_redraw.py` | 在 GL 线程上改 state 再补调一次 onResetWnd（验证 state→UI 映射） |
 | `tools/frida_label_chain.py` | 按文案（如 `挑战`）打印 CCLabelTTF 的祖先链及 visible |
 | `tools/frida_item_template.py` | 登录期间打印 `getItemTempleteByID` 的 id 与返回（抢 100s 窗口） |
 | `tools/frida_item_probe.py` | 直接读模板 map：条数 + 任意 id 的 Type/SType/Star（进主城后随时可跑） |
@@ -686,23 +744,22 @@ bag 里 38 字节记录、以及 `0x296D` 装备 push 的 `pos=33`。
 当前最近提交：
 
 ```
+1aeb562 feat(m6): equip the formation gem so the layout stars are real
 3abb627 docs(m6): hand off the formation gem blocker and the item probe
 51c2673 docs(m6): map the formation gem data path
 b853e68 docs(m6): record the formation effect record layout and the gem gap
 dcaca5b feat(m6): unlock the first formation effect with a real parameter
-43258c4 docs(m6): record the formation effect reply and the map fallback crash
-77b19c2 feat(m6): open the formation screen with a valid effect reply
 ```
 
 ---
 
 ## 10. 一句话开工
 
-> 下轮首选：世界BOSS 自然“挑战”按钮（5.2）——state=2 已能渲染，
-> 缺的只是“数据变更后重绘面板”的触发点。
+> 下轮唯一主线：动作流（`actionCount>0` 的真实回放，见 5.1），它是结算
+> 逐单位伤害排名和回合数的唯一真实来源；世界BOSS 的 `我方伤害排名` 现在
+> 恒为 `妙蛙种子 0 (0%)`，就是因为既没有动作流也没有 `sc_nanm_rank_sync`。
 >
-> 主线仍是动作流（`actionCount>0` 的真实回放），它是结算逐单位伤害
-> 排名和回合数的唯一真实来源。
+> 世界BOSS 的挑战按钮已经自然可用（fix27 + state=2），不用再碰。
 >
 > 阵型星级想更大：给 role 多几个 ger + 更高 Star 的宝石即可，链路已经通了
 > （`EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发）。
