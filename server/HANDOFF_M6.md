@@ -27,11 +27,19 @@
 - 队伍界面（详见 5.3）：
   - 已修：`sc_ger_info`/`sc_ger_detail` 多一个字节导致 GerManager 为空；
   - 已修：神器等级 0 让 `objectAtIndex(-1)` 崩溃；
-  - 现在“队伍”能正常打开（卡片、属性、装备页签）。
+  - 已修：`fightPower` 的 u128 高低位写反（现在显示 `2.11千`）；
+  - 已修：`cs_ger_lieu_pos_list`/`cs_ger_lieu_info_list` 的畸形 stub；
+  - 现在“队伍”能正常打开（卡片、属性、符文页签）。
+- 布阵界面（详见 5.3）：
+  - 已修：`cs_formationequip_effect`（0x46BC）阵型 id 为 0 导致查表 NULL；
+  - 已修：5 个特效 id 必须都在 manager map 里，否则越界读；
+  - 现在“布阵”显示队形、战斗力、8 个槽位、超天火阵 4 个特效；
+  - 效果 1 已按 active=1 + `{10,1}` 参数显示 `全体精灵破甲+10`。
 - 未完成：
-  1. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
-  2. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名；
-  3. 阵型宝石/星级（决定 `有效星级` 和 `x/N` 进度，见 5.3）。
+  1. 阵型宝石/星级（决定 `有效星级` 和 `x/N` 进度，见 5.3；当前卡在
+     “客户端模板表查不到 3105”，改动已回退）；
+  2. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
+  3. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
   `harm=0`，**无 env**。
 - 客户端当前：`fix26`（fix20 + `showHarm2` 空实现），md5 `81aca58b8e1fa4a07ea32bd3a3c5972f`。
@@ -47,6 +55,10 @@ export PATH="$HOME/android-sdk/platform-tools:$PATH"
 # 模拟器（必须 swiftshader；Metal 会黑屏）
 $HOME/android-sdk/emulator/emulator -avd pkq -gpu swiftshader_indirect \
     -no-snapshot-save -no-audio &
+
+# 模拟器会偶发直接退出（qemu 进程消失），表现为 adb "no devices"、
+# m5_launch 卡在 adb wait-for-device。重新跑上面这条，等
+# `adb shell getprop sys.boot_completed` 为 1 再执行 m5_launch。
 
 # 服务端（正常模式，不要加 PKQ_LOADING_SILENT）
 ./build/pkq-server --port 12381 --http-ports 80,11010,12380 \
@@ -447,14 +459,59 @@ sort desc; sum top stypeneed1
 `ItemData::ReadFromEquipSteam @0x1ca8a28` 从**装备流**解析；`sc_item_bag`
 走的是普通 `ReadFromItemSteam`，不带位置。装备到队伍结构则由
 `sc_ger_pos_list` 的装备列表 → `TK_TeamData::equipUpByItemUID` →
-`TeamDataStruct::equipUpItem(item, item->pos)` 完成。
+`TeamDataStruct::equipUpItem(item, item->pos)`（pos 必须 1..65）。
 
-所以要补这块，需要：
-1. 找到阵型宝石的 itemID/模板（客户端 item 表里类型字段 `+0x1b` 为 1..4）；
-2. 在 `sc_item_bag`/`sc_item_new` 里用装备流把宝石发给客户端（带位置 33）；
-3. 用 `sc_ger_pos_list` 的装备列表把它们挂到对应队伍槽位。
+**装备流字段顺序**（`ReadFromEquipSteam(buf, b=0)`，即 `sc_item_equip`
+0x296D 用的路径）：
 
-MVP 目前只发普通物品（位置恒 0），所以星级恒 0、进度恒 `0/N`。
+```
+u64 itemUID            -> +0x20
+u16 itemID             -> +0x28   （getItemTempleteByID 的 key）
+u16 itemLevel          -> +0x2a
+u8  rank               -> +0x2c
+u64 gerID              -> +0x38
+u8  pos                -> +0x48   （33 = 阵型宝石槽）
+u32 f4c / u32 f5c
+u8  f60 / f61 / f62
+u16 upStar             -> +0x64
+u16 attrCount
+  attrCount × (u8, u8, u32)       （TK_ZItemAttribute::Read）
+u16 f6a / u16 f6c / u64 f70
+```
+
+`sc_item_equip`（`0x1ca9a44`）读 `u16 count` 后逐条 `ReadFromEquipSteam`：
+按 uid 找已有物品并 `setItemGerID/setItemPos`，找不到就新建 ItemData 并
+`sendTheDataToArray`。
+
+**本轮实现尝试与阻塞**
+
+在 bag 里加入 `3105`（`1级眩晕宝石`，item.xb 里 `SType=1 Star=1`）+ 给
+`sc_item_equip`/`sc_ger_pos_list` 补了宝石记录后，客户端在登录时崩在：
+
+```
+ItemManager::sendTheDataToArray+140  (0x1ca7184)
+  ldr x0,[x21]        ; x21 = getItemTempleteByID(3105) 的返回，为 null
+  <- sc_item_new <- sc_item_bag
+```
+
+即客户端的 `m_mapItemTemplete` 里查不到 3105（虽然设备 APK 的
+`assets/xml/item/item.xb` 里确实有它）。`initItemTemplete @0x1ca0834`
+解析 `xml/item/item.xml` 的 `<Item>` 节点并无条件插入 map，理论上应该有，
+所以下一步必须先确认这一点。改动已全部回退，仓库停在 `51c2673`。
+
+**下一步（下轮第一件事）**
+
+```bash
+# 冷启动后、登录前 attach（m5_launch 等 SDK 的 100s 窗口内）
+~/pkq-venv/bin/python -u tools/frida_item_template.py 3105 32128
+```
+
+看 `tpl(32128)` / `tpl(3105)` 是否非空：
+
+- 32128 非空、3105 空 → 模板表确实缺宝石，换一个存在的 SType 1..4 物品，
+  或查 `initItemTemplete` 是否过滤了 Type 65/66；
+- 两个都非空 → 崩溃另有原因，重新检查 bag 的字段对齐（`WriteItemRecord`
+  的 18 个字段 vs `ReadFromItemSteam`）。
 
 ---
 
@@ -530,6 +587,38 @@ TK_NetStructFight::p_actionComplete   0x1d9b148
 TK_ActionData::getInstance            0x1c5b61c
 TK_ActionData::getActionByID          0x1c57194
 CCLabelTTF::setString                 0x1f4ab28
+
+# 队伍 / 阵型 / 物品
+PM_LayerFormationMain::RefreshCurrentLayer  0x1536680
+PM_LayerFormationGerEquip::onResetWnd       0x152a098  ← +2576 神器等级越界
+PM_LayerFormationTeam::init                 0x1544e1c  ← 建 5 个特效节点
+PM_NodeFormationTeamEffect::onResetWnd      0x1545770
+PM_FormationEquipManager::getFormationEffectTableIDEii 0x12a451c
+PM_FormationEquipManager::getActiveState    0x12a47e8
+PM_FormationEquipManager::getEffectParam    0x12a4774
+PM_FormationEquipManager::sc_formationequip_effect 0x12a4a60
+PM_DataHelper::getItemDataByPos             0x12550c8
+TeamDataStruct::equipUpItem                 0x1e7ffb4
+TK_TeamData::equipUpByItemUID               0x1e802c4
+TK_TeamData::sc_ger_pos_list_readList       0x1e806d8
+TK_TeamData::sc_ger_lieu_pos_list_readList  0x1e7ec28
+TK_TeamData::sc_ger_lieu_info_list          0x1e7a158
+
+# 物品 / 装备
+ItemManager::getItemTempleteByID      0x1c9b734  ← 模板 map 查询（宝石阻塞点）
+ItemManager::initItemTemplete         0x1ca0834  ← 解析 xml/item/item.xml
+ItemManager::sendTheDataToArray       0x1ca70f8  ← +140 模板 null 时崩
+ItemManager::sc_item_bag              0x1cb0094
+ItemManager::sc_item_new              0x1caa6f8
+ItemManager::sc_item_equip            0x1ca9a44  ← 0x296D，装备流入口
+ItemData::ReadFromEquipSteam          0x1ca8a28  ← 装备流字段表
+ItemData::setItemPos                  0x1ca2bf4  ← +0x48
+ItemData::ReadFromItemSteam           0x1c91aa8
+ItemData::setItemUID                  0x1b68a34  ← +0x20
+ItemData::setItemLevel                0x11ac8a8  ← +0x2a
+ItemData::setItemRank                 0x1636738  ← +0x2c
+ItemData::setItemUpStar               0x1c90e8c  ← +0x64
+TK_ZItemAttribute::Read               0x1c91684  ← u8,u8,u32
 ```
 
 ---
@@ -544,6 +633,7 @@ CCLabelTTF::setString                 0x1f4ab28
 | `tools/frida_damage_probe.py` | 打印 `loadArmy` 的 p_fighter 列表、`+0x5a0` 与 `createHulao` 参数 |
 | `tools/frida_nanm_state.py` | 读世界BOSS 面板 state/boss/HP/倒计时和各 CCBI 成员的 visible |
 | `tools/frida_label_chain.py` | 按文案（如 `挑战`）打印 CCLabelTTF 的祖先链及 visible |
+| `tools/frida_item_template.py` | 登录期间打印 `getItemTempleteByID` 的 id 与返回（宝石模板是否存在） |
 | `tools/frida_dump_labels.py` | 读当前场景所有 CCLabelTTF |
 | `tools/frida_dump_scene.py` | 场景树/RTTI/位置 |
 | `tools/frida_probe_loading_stage.py` | M5 加载 idx/recv 调试 |
@@ -562,18 +652,23 @@ python3 tools/vertical_slice.py 12384 vsi$RANDOM   # 需要另起 12384 服务�
 当前最近提交：
 
 ```
-64da032 docs(m6): record the createHulao result path
-de378f3 docs(m6): add the self-contained handoff and result probe
-3865e4c fix(m6): keep the fighter harm percentage at zero
-adbe6ee fix(m6): keep the world-boss battle on actionCount=0
-2a67bda docs(m6): record the first accepted battle action
+51c2673 docs(m6): map the formation gem data path
+b853e68 docs(m6): record the formation effect record layout and the gem gap
+dcaca5b feat(m6): unlock the first formation effect with a real parameter
+43258c4 docs(m6): record the formation effect reply and the map fallback crash
+77b19c2 feat(m6): open the formation screen with a valid effect reply
+08c6c79 docs(m6): record the team fight power, lieutenant lists and 布阵 crash
+960cbaa feat(m6): fill the team screen fight power and lieutenant lists
 ```
 
 ---
 
 ## 10. 一句话开工
 
-> `bash tools/m5_launch.sh` → 点 继续/跳过引导/试炼/世界BOSS →
-> `tools/frida_damage_probe.py` 看 `+0x5a0` 和 `createHulao` 参数。
-> 结算数值由客户端用 HP 差算：改 payload 里的 `kDamageDealt`
-> （怪物槽 `hp`）即可，尾部 3 个 u32 只控制 `+0x64` 与金币/徽章。
+> 下轮首选：阵型宝石（5.3 末尾）。
+> `bash tools/m5_launch.sh` 后在 SDK 等待期 attach
+> `tools/frida_item_template.py 3105 32128`，确认宝石模板是否存在，
+> 再决定是补 bag+equip 还是换物品 id。
+>
+> 备选主线：动作流（`actionCount>0` 的真实回放），它是结算逐单位伤害
+> 排名和回合数的唯一真实来源。
