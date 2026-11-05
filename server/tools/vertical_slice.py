@@ -20,6 +20,8 @@ CMD_BATTLE_CHALLENGE = 0x27DE
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
+CMD_NANM_OPEN = 0x3071
+CMD_NANM_FIGHT = 0x308F
 CMD_MIRAGE_GERLIST = 0x4DBD
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -71,7 +73,7 @@ class Client:
         # request (0x2984 full bag, 0x296D item equipment, 0x3B67 team fight
         # power). They may arrive between request/reply pairs; buffer them
         # instead of failing the call.
-        while response.cmd in (0x2984, 0x296D, 0x3B67):
+        while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -369,6 +371,40 @@ def run(port: int, account: str) -> bool:
                              and equip_pos == FORMATION_GEM_POS,
                              f"count={equip_count} uid={equip_uid} id={equip_id} "
                              f"ger={equip_ger} pos={equip_pos}")
+
+    # 14. world boss: a fight adds damage and the next panel open reports it
+    # cs_nanm_fight -> 0x3090 reads u8 result, u16 prefix, u16 fighter count.
+    r = Reader(client.call(CMD_NANM_FIGHT).payload)
+    fight_result = r.u8()
+    r.u16()
+    fighters = r.u16()
+    failures += not step("cs_nanm_fight (win packet)",
+                         fight_result == 1 and fighters == 3,
+                         f"result={fight_result} fighters={fighters}")
+
+    # The panel's 累计伤害 line is rendered from the world-boss state object and
+    # only TK_EventManager::sc_nanm_init_state (0x3073) writes that field, so the
+    # server answers cs_nanm_open and then pushes 0x3073 + 0x3084.
+    r = Reader(client.call(CMD_NANM_OPEN).payload)
+    state = r.u8()
+    boss = r.u32()
+    boss_hp = r.u64()
+    level = r.u16()
+    r.u8(); r.u16(); r.u8()
+    r.u32()
+    r.u8()
+    failures += not step("cs_nanm_open (prepare phase + boss card)",
+                         state == 2 and boss > 0 and boss_hp > 0 and level > 0,
+                         f"state={state} boss={boss} hp={boss_hp} lv={level}")
+
+    client.call(CMD_BATTLE_PROGRESS)  # flush the pushes queued by cs_nanm_open
+    init = next((p for p in client.pushes if p.cmd == 0x3073), None)
+    sync = next((p for p in client.pushes if p.cmd == 0x3084), None)
+    total = Reader(init.payload).u64() if init is not None else 0
+    failures += not step("sc_nanm_init_state push (accumulated damage)",
+                         init is not None and total > 0 and sync is not None,
+                         f"0x3073={'yes' if init else 'no'} total={total} "
+                         f"0x3084={'yes' if sync else 'no'}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
