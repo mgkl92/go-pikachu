@@ -244,6 +244,23 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
   std::vector<uint8_t> packet;
   bool first_packet = true;
 
+  // Server-initiated frames queued by a handler (0x2984 full bag, 0x296D item
+  // equipment, 0x3B67 team fight power, 0x3084 hp sync) follow the reply on the
+  // same socket, in the order the handlers queued them. They must also go out
+  // when the reply itself is suppressed: cs_nanm_last_info is answered with
+  // 0x307C or 0x307D instead of request+1, which is exactly why ShouldAnswer()
+  // silences the generic reply for it. Returns false when the socket died.
+  auto flush_pushes = [fd, world](uint64_t session) {
+    for (const pkq::Frame& push : world->TakePushes(session)) {
+      std::vector<uint8_t> push_encoded = pkq::EncodeResponseFrame(push);
+      std::printf("[net] session %llu push cmd=0x%04x out=%zuB\n",
+                  static_cast<unsigned long long>(session), push.cmd,
+                  push.payload.size());
+      if (!WriteExactly(fd, push_encoded.data(), push_encoded.size())) return false;
+    }
+    return true;
+  };
+
   while (true) {
     bool push_failed = false;
     uint8_t length_bytes[2];
@@ -294,6 +311,11 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
       std::printf("[net] session %llu cmd=0x%04x in=%zuB -> (no reply)\n",
                   static_cast<unsigned long long>(session_id), request.cmd,
                   request.payload.size());
+      // PKQ_LOADING_SILENT also silences every push, otherwise the offline
+      // loading harness gets the same recv-thread burst it is avoiding.
+      if (std::getenv("PKQ_LOADING_SILENT") == nullptr && !flush_pushes(session_id)) {
+        break;
+      }
       continue;
     }
 
@@ -354,16 +376,7 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
     // registers them but never sends a matching cs_* request (full item bag
     // 0x2984, team fight power 0x3B67). They must follow the normal reply on the
     // same socket, in the order the handlers queued them.
-    for (const pkq::Frame& push : world->TakePushes(session_id)) {
-      std::vector<uint8_t> push_encoded = pkq::EncodeResponseFrame(push);
-      std::printf("[net] session %llu push cmd=0x%04x out=%zuB\n",
-                  static_cast<unsigned long long>(session_id), push.cmd,
-                  push.payload.size());
-      if (!WriteExactly(fd, push_encoded.data(), push_encoded.size())) {
-        push_failed = true;
-        break;
-      }
-    }
+    if (!flush_pushes(session_id)) push_failed = true;
     if (push_failed) break;
 
     // Optional pacing for the 200-reply loading burst: the client has one slow

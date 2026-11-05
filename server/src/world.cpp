@@ -120,6 +120,12 @@ bool World::ShouldAnswer(uint16_t cmd) {
   switch (cmd) {
     case 0x2E7D:  // cs_activity_get_list
       return false;
+    // cs_nanm_last_info is answered with 0x307C or 0x307D (see
+    // World::OnNanmLastInfo). Letting the transport also send the generic
+    // request+1 reply would deliver 0x307C *and* the chosen frame, and the
+    // client creates the report node once per frame.
+    case kCmdNanmLastInfo:
+      return false;
     default:
       return true;
   }
@@ -246,6 +252,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleReplay: OnBattleReplay(session, in, out); break;
     case kCmdNanmOpen: OnNanmOpen(session, in, out); break;
     case kCmdNanmFight: OnNanmFight(session, in, out); break;
+    case kCmdNanmLastInfo: OnNanmLastInfo(session, in, out); break;
     default: {
       // Fall through to the generated stubs: they decode the request using the
       // parameter types recovered from the client and answer with zeroed fields.
@@ -1060,19 +1067,33 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // the panel should render. Both branches build the boss card with
   // TK_GerManager::getGerTempleteByID(nanm+0x34), so +0x34 must stay a real ger
   // type (1 is not in xml/general and crashed at +3864).
-  constexpr uint32_t kBossTypeId = 5020;  // 妙蛙种子, present in xml/general
-  const uint64_t max_hp = 1000000;
+  constexpr uint32_t kBossTypeId = kNanmBossTypeId;
+  const uint64_t max_hp = kNanmBossMaxHp;
   const uint32_t end_time =
-      static_cast<uint32_t>(std::time(nullptr)) + 3600;  // countdown end
-  out->WriteU8(2);                                   // state: prepare phase
+      static_cast<uint32_t>(std::time(nullptr)) + kNanmDurationSec;
+  // The panel renders its phase-dependent layout only once, when the layer is
+  // created (TK_NodeNanMan::onResetWnd branches on +0x32 at 0x1de7fa0), so the
+  // phase has to be chosen before the client opens it. PKQ_NANM_STATE lets us
+  // exercise a phase without changing the code; state 4 (领奖) additionally
+  // needs the +0x70 sub-state at 3 to reach its reward UI (0x1de8b8c).
+  uint8_t state = 2;
+  uint8_t sub_state = 0;
+  if (const char* requested = std::getenv("PKQ_NANM_STATE"); requested != nullptr) {
+    const int phase = std::atoi(requested);
+    if (phase >= 1 && phase <= 4) {
+      state = static_cast<uint8_t>(phase);
+      if (state == 4) sub_state = 3;
+    }
+  }
+  out->WriteU8(state);                               // phase, see below
   out->WriteU32(kBossTypeId);                        // boss ger type id
   out->WriteU64(max_hp);                             // max HP
-  out->WriteU16(10);                                 // boss level
+  out->WriteU16(kNanmBossLevel);                     // boss level
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU16(0);                                  // +0x4c is the "all attack" percent
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU32(end_time);                           // countdown end (server clock)
-  out->WriteU8(0);                                   // (unnamed)
+  out->WriteU8(sub_state);                           // +0x70
 
   // The panel's HP line is "%lld/%lld": left = accumulated damage (state+0x50),
   // right = max HP (state+0x40, written by sc_nanm_open above). 0x3084 has two
@@ -1182,6 +1203,42 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   if (session != nullptr && session->role_id != 0) {
     nanm_damage_[session->role_id] += kDamageDealt;
   }
+}
+
+void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  (void)out;
+  // The 战报 button sends cs_nanm_last_info (0x307B) and expects one of two
+  // frames back, not request+1. Both create the report node
+  // (TK_NodeHuLaoPreReport::create(2, true) in TK_NodeNanMan::sc_nanm_last_info_*
+  // at 0x1de70d0/0x1de7114), but only 0x307D also fills TK_EventLastReport,
+  // which is what the panel renders; 0x307C means "no record".
+  //
+  // TK_EventManager::sc_nanm_last_info_win @0x1c69cd0 reads:
+  //   u16 -> setBossLevel   u32 -> setGerTypeID   u64 -> setBossMaxHp
+  //   u16 count, then count * { ReadString name, u64 -> TK_EventHarm::setHarm }
+  //     (the list is getHuaInfoList(), rendered as 累计伤害 + percent of max HP)
+  //   u16 count, then count * { ReadString name }        (getLuckyRoleList())
+  //   u32 -> setInterValSec
+  if (session == nullptr || session->role_id == 0) return;
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  const uint64_t damage = nanm_damage_[session->role_id];
+  SerBuffer report;
+  if (damage == 0) {
+    // Nothing fought yet: the panel shows 暂无战报 instead of an empty ranking.
+    QueuePush(session->id, kScNanmLastInfoIgnore, report.raw());
+    return;
+  }
+  report.WriteU16(kNanmBossLevel);
+  report.WriteU32(kNanmBossTypeId);
+  report.WriteU64(kNanmBossMaxHp);
+  report.WriteU16(1);  // one recorded role: this one
+  report.WriteString(role->name);
+  report.WriteU64(damage);
+  report.WriteU16(0);  // no lucky roles
+  report.WriteU32(kNanmDurationSec);
+  QueuePush(session->id, kScNanmLastInfoWin, report.raw());
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

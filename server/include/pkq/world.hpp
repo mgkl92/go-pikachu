@@ -50,6 +50,19 @@ inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
 inline constexpr uint16_t kCmdBattleReplay = 0xF003;  // test-only: rerun with a seed
 inline constexpr uint16_t kCmdNanmOpen = 0x3071;      // world boss panel open
 inline constexpr uint16_t kCmdNanmFight = 0x308F;     // world boss battle request
+inline constexpr uint16_t kCmdNanmLastInfo = 0x307B;  // world boss 战报 request
+// cs_nanm_last_info is answered with one of these instead of request+1: the
+// client dispatch keys on the frame cmd and subscribes to both, see
+// TK_NodeHuLaoPreReport::onServerMsgRecv.
+inline constexpr uint16_t kScNanmLastInfoIgnore = 0x307C;  // no record yet
+inline constexpr uint16_t kScNanmLastInfoWin = 0x307D;     // record + ranking
+
+// The world boss is one fixed encounter for M6. These values are shared by
+// sc_nanm_open and sc_nanm_last_info_win so the panel and the 战报 agree.
+inline constexpr uint32_t kNanmBossTypeId = 5020;  // 妙蛙种子, present in xml/general
+inline constexpr uint64_t kNanmBossMaxHp = 1000000;
+inline constexpr uint16_t kNanmBossLevel = 10;
+inline constexpr uint32_t kNanmDurationSec = 3600;
 
 inline constexpr uint32_t kStarterTypeId = 5020;      // 妙蛙种子
 inline constexpr uint32_t kExpPotionItemId = 32128;   // 经验果
@@ -135,6 +148,7 @@ class World {
   void OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
 
   Role* RoleOf(SessionState* session);
   // A socket that skips cs_account_login (the forced loading scene does) has no

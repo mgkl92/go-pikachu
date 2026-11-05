@@ -22,6 +22,9 @@ CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
 CMD_NANM_OPEN = 0x3071
 CMD_NANM_FIGHT = 0x308F
+CMD_NANM_LAST_INFO = 0x307B
+CMD_NANM_LAST_INFO_IGNORE = 0x307C
+CMD_NANM_LAST_INFO_WIN = 0x307D
 CMD_MIRAGE_GERLIST = 0x4DBD
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -78,6 +81,13 @@ class Client:
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
         # for request 0x28A1 (see ResponseCommandFor in include/pkq/frame.hpp).
+        # cs_nanm_last_info is answered with 0x307C (no record) or 0x307D (record)
+        # because the client dispatches on the frame cmd, not on request+1.
+        if cmd == CMD_NANM_LAST_INFO:
+            assert response.cmd in (CMD_NANM_LAST_INFO_IGNORE,
+                                    CMD_NANM_LAST_INFO_WIN), \
+                f"response cmd 0x{response.cmd:04x} is not a last-info frame"
+            return response
         expected = 0x28BB if cmd == 0x28A1 else (cmd + 1) & 0xFFFF
         assert response.cmd == expected, \
             f"response cmd 0x{response.cmd:04x} != expected 0x{expected:04x}"
@@ -403,6 +413,26 @@ def run(port: int, account: str) -> bool:
     failures += not step("sc_nanm_hp_sync push (accumulated damage)",
                          sync is not None and total == 123456,
                          f"0x3084={'yes' if sync else 'no'} total={total}")
+
+    # 17. 战报: cs_nanm_last_info is answered with 0x307D because one fight is on
+    # record. TK_EventManager::sc_nanm_last_info_win fills TK_EventLastReport,
+    # which is the ranking the report node renders.
+    last = client.call(CMD_NANM_LAST_INFO)
+    failures += not step("cs_nanm_last_info (win record)",
+                         last.cmd == CMD_NANM_LAST_INFO_WIN,
+                         f"cmd=0x{last.cmd:04x}")
+    if last.cmd == CMD_NANM_LAST_INFO_WIN:
+        r = Reader(last.payload)
+        boss_lv, boss_id, boss_hp = r.u16(), r.u32(), r.u64()
+        rows = r.u16()
+        name, harm = (r.string(), r.u64()) if rows else ("", 0)
+        lucky, interval = r.u16(), r.u32()
+        failures += not step(
+            "sc_nanm_last_info_win (boss card + ranking row)",
+            boss_lv == 10 and boss_id == 5020 and boss_hp == 1000000
+            and rows == 1 and harm == 123456 and lucky == 0 and interval == 3600,
+            f"lv={boss_lv} boss={boss_id} hp={boss_hp} rows={rows} "
+            f"name={name!r} harm={harm} lucky={lucky} interval={interval}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
