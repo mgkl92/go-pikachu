@@ -27,7 +27,9 @@
     **挑战按钮 + 自动挑战 + 当前排名**；
   - **自然挑战已打通**：主城 → 试炼 → 试炼窟 → 世界BOSS → 点“挑战” →
     `cs_nanm_fight` → 战斗 → 结算（胜利 / 造成伤害 123.45千 / 金币1千 /
-    徽章2000），全程不用 Frida。客户端为此打了 fix27（见 5.2）。
+    徽章2000），全程不用 Frida。客户端为此打了 fix27（见 5.2）；
+  - **累计伤害/血条已接通**：`0x3084` 带 `u64` 推送，真机 `123.45千` →
+    `246.91千` 连打累加，血条同步；结算点「确定」回到面板，可连打（见 5.2）。
 - 队伍界面（详见 5.3）：
   - 已修：`sc_ger_info`/`sc_ger_detail` 多一个字节导致 GerManager 为空；
   - 已修：神器等级 0 让 `objectAtIndex(-1)` 崩溃；
@@ -45,7 +47,8 @@
   1. 结算的**逐单位伤害排名**：已确认客户端不跑战斗模拟、不改 HP（见 5.1），
      所以靠服务端线字段做不到；要么打客户端补丁让它显示下发的数字，要么改
      用 `sc_nanm_last_info_win` 的“战报”面板；
-  2. 世界BOSS 的 `sc_nanm_hp_sync` / 战报 / 领奖（state 4）都还没发。
+  2. 世界BOSS 的**战报**（`sc_nanm_last_info_win` 0x307d）与**领奖**（state 4）
+     还没发；`sc_nanm_hp_sync`（0x3084）已接通。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
   `harm=0`，`sc_nanm_open` 恒定 state=2，**无 env**。
 - 客户端当前：`fix27`（fix26 + `onResetWnd` 的 state2→state3 分支重定向），
@@ -436,32 +439,43 @@ UI 渲染，于是“挑战”按钮自然出现且可点。副作用只有文�
 `+0x2f0`（自动挑战）与 `+0x360` 置 1 时客户端会自己发 `cs_nanm_fight`
 （`onAutoBattleClick` 只置标志），所以自动挑战不需要服务端额外配合。
 
-**世界BOSS 面板数字（累计伤害/血条）：字段已定位，但还没接通**
+**世界BOSS 面板数字（累计伤害/血条）：已接通（真机验证）**
 
 HP 那行是 `"%lld/%lld"`，左值累计伤害、右值最大 HP，两者都在 state 对象里
 （和 `sc_nanm_open` 写的同一个）：
 
-| 字段 | 写入者 |
-|---|---|
-| `+0x40` max HP | `TK_EventManager::sc_nanm_open`（0x3072） |
-| `+0x50` 累计伤害 | 设计上只有 `sc_nanm_init_state`（0x3073）写它 |
-| `+0x58` / `+0x60` / `+0x64` | 同上（`u64` / `u16` / `u32`） |
+| 字段 | 写入者 | 证据 |
+|---|---|---|
+| `+0x40` max HP | `TK_EventManager::sc_nanm_open`（0x3072） | |
+| `+0x50` 累计伤害 | **`TK_EventManager::sc_nanm_hp_sync`（0x3084）读一个 `u64` 后写** | `0x1c6a2f0 ReadUINT64` → `0x1c6a310 str x1,[x20,#0x50]` |
+| `+0x58` / `+0x60` / `+0x64` | `sc_nanm_init_state`（0x3073） | |
 
-`sc_nanm_hp_sync`（0x3084）**不读 buffer**：它把 `+0x50/+0x40` 用
-`"%lld/%lld"` 塞进 `nanm+0x258`，再把血条 progress 设成 `+0x50*100/+0x40`。
+关键：**`0x3084` 有两个订阅者**，EventManager 在前、节点在后：
 
-**实测结论（改动已回退，别照抄）**：在 `cs_nanm_open` 应答后 push
-`0x3073`（24B 全 0）+ `0x3084`（空），`hp_sync` 确实执行了（文本被重写、
-血条被重设），但显示 `485.45十亿/1.00百万` —— 说明 **`0x3073` 没真正生效，
-`state+0x50` 在客户端是未初始化的垃圾值**，`hp_sync` 照着垃圾值渲染。
-所以只 push `0x3084` 比不推更糟。
+1. `TK_EventManager::sc_nanm_hp_sync @0x1c6a2b8` —— 读 `u64`，写 `+0x50`；
+2. `TK_NodeNanMan::sc_nanm_hp_sync @0x1de6ac0` —— **不读 buffer**，只把
+   `+0x50/+0x40` 用 `"%lld/%lld"` 塞进 `nanm+0x258`，再把血条 progress
+   设成 `+0x50*100/+0x40`。
 
-下一步要查 `sc_nanm_init_state` 为什么不吃这个包：它先
-`ldr x0,[x0,#0x18]; objectAtIndex:2` 取 state，再按
-`u64(+0x50) / u64(+0x58) / u32(+0x60，只存低 16 位) / u32(+0x64)` 读；
-怀疑 EventManager 当时没注册 0x3073，或包还差一个前缀字段。验证办法：
-Frida 直接读 `state+0x50` 前后对比，或在 `cs_nanm_open` 之后手动调一次
-`TK_EventManager::sc_nanm_init_state`。
+所以 `0x3084` 必须**带 u64 数据**：空包会让 EventManager 的 `ReadUINT64`
+失败、把栈残值写进 `+0x50`，渲染成 `485.45十亿/1.00百万`。
+
+**纠错（上一版结论作废）**：不是「`0x3073` 没生效」。Frida 抓 STORE 证明
+`sc_nanm_init_state` 确实执行、确实写入了 `4242`（store 在 `0x1c696dc`），
+但**同一次派发里后到的 `0x3084` 空包**又把它盖掉了。结论：`0x3073` 可以不发，
+`+0x50` 的正主就是 `0x3084`。
+
+实现（`src/world.cpp`）：`OnNanmFight` 里 `nanm_damage_[role_id] += kDamageDealt`，
+`OnNanmOpen` 应答后 push `0x3084`（payload = `u64` 累计伤害）。打完一场客户端会
+自己再发一次 `cs_nanm_open`，所以连打时数字自动刷新，不用重启。
+
+**真机结果**：面板 `123.45千/1.00百万` → 再打一场 `246.91千/1.00百万`，
+血条按比例变色增长；`tools/vertical_slice.py` 增加了第 14–16 步做断言
+（`0x3084=yes total=123456`）。
+
+坑：`0x3073` 还有第二个订阅者
+`TK_NodeHuLaoPreReport::onServerMsgRecv @0x1dc02c8`（战报节点，先读一个 `u8`
+前缀再分支），所以发 `0x3073` 时别指望只有 EventManager 一个消费者。
 
 剩下的“真实数值”缺口是**逐单位排名**：见 §5.1 的结论（客户端不跑模拟）。
 
@@ -858,13 +872,15 @@ dcaca5b feat(m6): unlock the first formation effect with a real parameter
 > 排名，只有两条路：给客户端打补丁让它显示服务端下发的数字，或改用
 > `sc_nanm_last_info_win @0x1de70d0` 的“战报”面板。
 >
-> 两个已知拦路石，按顺序做：
-> 1. `sc_nanm_init_state`(0x3073) 为什么没生效（`state+0x50` 是垃圾值，
->    一推 `hp_sync` 就把 `485.45十亿` 画到面板上）；
-> 2. 结算页“确定”后停在 `TK_SceneReconnect`（只发心跳、不重新登录），
->    世界BOSS 的连打/领奖流程因此走不完，只能冷启动。
+> 上一版列的两个拦路石**都已清掉**（详见 5.2）：
+> 1. `state+0x50` 的正主是 `0x3084`，带一个 `u64` 就够了，`0x3073` 不必发；
+> 2. 结算页「确定」**本来就回得到世界BOSS 面板**。上次卡在
+>    `TK_SceneReconnect` 是在**战斗应答之后立刻 push** 把 socket 弄坏导致的；
+>    把 push 挪到 `cs_nanm_open` 应答之后就没有了，可以连打。
 >
-> 这两条通了再做 state 4 领奖和 `sc_nanm_last_info_win`(0x307d) 的战报。
+> 所以现在直接做这两件：
+> 1. state 4 领奖流程；
+> 2. `sc_nanm_last_info_win`(0x307d) 的战报面板。
 >
 > 阵型星级想更大：给 role 多几个 ger + 更高 Star 的宝石即可，链路已经通了
 > （`EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发）。
