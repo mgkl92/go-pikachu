@@ -23,6 +23,8 @@ CMD_GER_POS_LIST = 0x28AB
 CMD_MIRAGE_GERLIST = 0x4DBD
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
+FORMATION_GEM = 3105
+FORMATION_GEM_POS = 33
 STAGE_ID = 1001
 
 
@@ -66,9 +68,10 @@ class Client:
         self.sock.sendall(struct.pack(">H", 2 + len(body)) + body)
         response = self._read_response()
         # The loading protocol has server-initiated frames that have no matching
-        # request (0x2984 full bag, 0x3B67 team fight power). They may arrive
-        # between request/reply pairs; buffer them instead of failing the call.
-        while response.cmd in (0x2984, 0x3B67):
+        # request (0x2984 full bag, 0x296D item equipment, 0x3B67 team fight
+        # power). They may arrive between request/reply pairs; buffer them
+        # instead of failing the call.
+        while response.cmd in (0x2984, 0x296D, 0x3B67):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -217,17 +220,23 @@ def run(port: int, account: str) -> bool:
     r = Reader(client.call(CMD_GER_POS_LIST).payload)
     flag = r.u16()
     pos_uid = pos_slot = None
+    gem_uid = 0
     if flag != 0:
         pos_uid = r.u64()
         pos_slot = r.u8()
-        r.u16()
+        # Per-slot equipment list: u16 count + one u64 item uid each. The gem
+        # only shows up here after sc_item_equip gave it position 33.
+        for _ in range(r.u16()):
+            gem_uid = r.u64()
+    r.u16()   # extra count
     saved_tag = r.u8()
     r.u8()
     icon_count = r.u16()
-    failures += not step("cs_ger_pos_list (flag + fielded ger + icons)",
+    failures += not step("cs_ger_pos_list (flag + fielded ger + formation gem + icons)",
                          flag == 1 and pos_uid == first["ger_id"] and pos_slot == 1
+                         and gem_uid == FORMATION_GEM
                          and saved_tag == 0 and icon_count == 0,
-                         f"flag={flag} uid={pos_uid} pos={pos_slot} "
+                         f"flag={flag} uid={pos_uid} pos={pos_slot} gem={gem_uid} "
                          f"tag={saved_tag} icons={icon_count}")
 
     # 4c. shadow-team ger list: PM_TeamShadowManager::sc_miriage_gerlist
@@ -310,18 +319,23 @@ def run(port: int, account: str) -> bool:
                              f"highest {highest_before} -> {highest_after}")
 
     # 11. item bag
+    # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts
+    # with its u16 pair and continues with the sc_item_new count and one
+    # ItemData::ReadFromItemSteam(b=1) record per item - 38 bytes, not 48: the
+    # three trailing u16 of the old record shifted the next one.
     r = Reader(client.call(CMD_ITEM_BAG).payload)
-    code = r.u8()
     a = r.u16(); b = r.u16(); item_count = r.u16()
     items = []
     for _ in range(item_count):
         uid = r.u64()
         item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
         r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u64(); r.u16(); r.u16(); r.u64()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
         items.append((item_id, count))
     potions = next((c for i, c in items if i == EXP_POTION), 0)
-    failures += not step("cs_item_bag (18-field records)", code == 0 and potions > 0 and b == 1,
+    gems = next((c for i, c in items if i == FORMATION_GEM), 0)
+    failures += not step("cs_item_bag (a/b pair + 38-byte records)",
+                         b == 1 and potions > 0 and gems > 0,
                          f"a={a} b={b} items={items}")
 
     # 12. use exp potion on slot 0
@@ -336,6 +350,25 @@ def run(port: int, account: str) -> bool:
     new_level, new_exp = rec2["level"], rec2["exp"]
     failures += not step("cs_item_use", code == 0 and gained > 0,
                          f"+{gained} exp -> lv{new_level} exp={new_exp}")
+
+    # 13. sc_item_equip push: the only frame that carries ItemData+0x48, the
+    # equipment position PM_DataHelper::getItemDataByPos(team, 33) resolves.
+    equip = next((p for p in client.pushes if p.cmd == 0x296D), None)
+    if equip is None:
+        failures += not step("sc_item_equip push", False, "no 0x296D frame")
+    else:
+        er = Reader(equip.payload)
+        equip_count = er.u16()
+        equip_uid = er.u64()
+        equip_id = er.u16(); er.u16(); er.u8()
+        equip_ger = er.u64()
+        equip_pos = er.u8()
+        failures += not step("sc_item_equip push (formation gem at pos 33)",
+                             equip_count == 1 and equip_uid == FORMATION_GEM
+                             and equip_id == FORMATION_GEM and equip_ger == first["ger_id"]
+                             and equip_pos == FORMATION_GEM_POS,
+                             f"count={equip_count} uid={equip_uid} id={equip_id} "
+                             f"ger={equip_ger} pos={equip_pos}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

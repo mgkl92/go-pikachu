@@ -34,12 +34,12 @@
   - 已修：`cs_formationequip_effect`（0x46BC）阵型 id 为 0 导致查表 NULL；
   - 已修：5 个特效 id 必须都在 manager map 里，否则越界读；
   - 现在“布阵”显示队形、战斗力、8 个槽位、超天火阵 4 个特效；
-  - 效果 1 已按 active=1 + `{10,1}` 参数显示 `全体精灵破甲+10`。
+  - 效果 1 已按 active=1 + `{10,1}` 参数显示 `全体精灵破甲+10`；
+  - 阵型宝石已打通（详见 5.3 末）：`有效星级: 1`、效果 1 进度 `1/4`，
+    宝石 `3105` 在“背包 → 神器 → 技能宝石”里显示 ×1，队伍/背包都不崩。
 - 未完成：
-  1. 阵型宝石/星级（决定 `有效星级` 和 `x/N` 进度，见 5.3；当前卡在
-     “客户端模板表查不到 3105”，改动已回退）；
-  2. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
-  3. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名。
+  1. 世界BOSS 自然“挑战”按钮（面板不重绘，见 5.2）；
+  2. 动作流：`actionCount>0` 的真实回放与逐单位伤害排名。
 - 服务端当前默认：3 单位胜利包（玩家 + 怪物 + 影子单位）、`actionCount=0`、
   `harm=0`，**无 env**。
 - 客户端当前：`fix26`（fix20 + `showHarm2` 空实现），md5 `81aca58b8e1fa4a07ea32bd3a3c5972f`。
@@ -430,7 +430,7 @@ active=1 时把 `desc1` 里的占位符用参数值填好（`%lld` 之类），
 所以现在 effect 1 发 `{value=10, type=1}` 后界面显示
 `全体精灵破甲+10`，其余 4 个仍是 `解锁后全体精灵获得…`。
 
-**仍未做：阵型宝石/星级（本轮只逆到数据结构）**
+**阵型宝石/星级（已打通）**
 
 界面上的 `0/4`、`0/2`… 和 `有效星级：0` 不是来自这个包，而是
 `PM_NodeFormationTeamEffect::onResetWnd+0x1e4` 那段：客户端把玩家的阵型宝石
@@ -462,7 +462,7 @@ sort desc; sum top stypeneed1
 `TeamDataStruct::equipUpItem(item, item->pos)`（pos 必须 1..65）。
 
 **装备流字段顺序**（`ReadFromEquipSteam(buf, b=0)`，即 `sc_item_equip`
-0x296D 用的路径）：
+0x296D 用的路径，`attrCount=0` 时 49 字节）：
 
 ```
 u64 itemUID            -> +0x20
@@ -479,39 +479,63 @@ u16 attrCount
 u16 f6a / u16 f6c / u64 f70
 ```
 
+注意：装备流**没有**技能列表（`+0x80` 那个 CCArray 只有 `ReadFromItemSteam`
+才填）。
+
 `sc_item_equip`（`0x1ca9a44`）读 `u16 count` 后逐条 `ReadFromEquipSteam`：
 按 uid 找已有物品并 `setItemGerID/setItemPos`，找不到就新建 ItemData 并
-`sendTheDataToArray`。
+`sendTheDataToArray`（新建路径的 `itemNumber` 被显式置 0）。
 
-**本轮实现尝试与阻塞**
-
-在 bag 里加入 `3105`（`1级眩晕宝石`，item.xb 里 `SType=1 Star=1`）+ 给
-`sc_item_equip`/`sc_ger_pos_list` 补了宝石记录后，客户端在登录时崩在：
+**模板确认结果（`tools/frida_item_probe.py`，冷启动进主城后直接读）**
 
 ```
-ItemManager::sendTheDataToArray+140  (0x1ca7184)
-  ldr x0,[x21]        ; x21 = getItemTempleteByID(3105) 的返回，为 null
-  <- sc_item_new <- sc_item_bag
+map=0x704730f1d8 templates=5943      # [[libgame.so+0x2c1ee48]]，count 在 map+0x28
+tpl(3105) type=65 stype=1 star=1     # 存在；xml 里 5943 条全部入表
 ```
 
-即客户端的 `m_mapItemTemplete` 里查不到 3105（虽然设备 APK 的
-`assets/xml/item/item.xb` 里确实有它）。`initItemTemplete @0x1ca0834`
-解析 `xml/item/item.xml` 的 `<Item>` 节点并无条件插入 map，理论上应该有，
-所以下一步必须先确认这一点。改动已全部回退，仓库停在 `51c2673`。
+`ItemTemplete` 字段：`+0x18` u16 id、`+0x1a` Type(u8)、`+0x1b` SType(u8)、
+`+0x20` Star(u8)。`initItemTemplete @0x1ca0834` 对每个 `<Item>` 节点无条件
+`_M_insert_unique`，没有任何 Type 过滤，所以上一轮“模板缺失”的判断是错的。
 
-**下一步（下轮第一件事）**
+**真正的原因：两条 bag 记录的字节数不对**
 
-```bash
-# 冷启动后、登录前 attach（m5_launch 等 SDK 的 100s 窗口内）
-~/pkq-venv/bin/python -u tools/frida_item_template.py 3105 32128
-```
+1. `ItemData::ReadFromItemSteam(buf, b=1)`（`0x1c91aa8`）只吃 **15 字段 /
+   38 字节**，旧的 `WriteItemRecord` 写了 18 字段 / 48 字节。它读失败时
+   **既不前进也不清零**，所以：
+   - 只有 1 件物品时，多余的 10 字节没人读，读失败后 itemID 还留着上一次的
+     合法值 → 看起来正常；
+   - 有 2 件物品时，第 2 条的 uid 落进第 1 条的尾巴，`getItemTempleteByID`
+     拿到垃圾 id → 崩在 `sendTheDataToArray+140`。
+2. `cs_item_bag` 的**应答本身**是 `0x296A = sc_item_bag`（`0x1cb0094`），
+   不是 `sc_item_new`：它先读 `u16 a, u16 b`（`a < b` 直接返回，`b == 1`
+   整包重置），再交给 `sc_item_new` 读 `u16 count`。旧 payload 前面多写了一个
+   `u8 0`，于是 `b` 读成 `0x0100`（不重置）、`count` 读成 `件数 << 8`：
+   1 件靠“读失败保留旧值”混过去，2 件时 count=512，越界读进垃圾 → 同一个崩溃点。
 
-看 `tpl(32128)` / `tpl(3105)` 是否非空：
+修法：`WriteItemRecord` 按 38 字节重写；bag payload 统一由 `WriteItemBag`
+生成（`u16 count+1, u16 1, u16 count, 每件 u64 uid + 38 字节`），应答和
+`0x2984` push 共用同一份字节。
 
-- 32128 非空、3105 空 → 模板表确实缺宝石，换一个存在的 SType 1..4 物品，
-  或查 `initItemTemplete` 是否过滤了 Type 65/66；
-- 两个都非空 → 崩溃另有原因，重新检查 bag 的字段对齐（`WriteItemRecord`
-  的 18 个字段 vs `ReadFromItemSteam`）。
+**已验证的接线**
+
+| 帧 | 内容 | 作用 |
+|---|---|---|
+| `sc_item_bag` 0x296A | `u16 count+1, u16 1, u16 count, items` | 建 ItemData |
+| push 0x2984 | 同上 | 加载门的 item bag 索引 |
+| push 0x296D | `u16 1` + `WriteEquipRecord(3105, 3105, gerID, pos=33)` | 唯一能写 `ItemData+0x48` 的帧 |
+| `sc_ger_pos_list` 0x28AB | `u16 1, u64 gerUID, u8 pos=1, u16 1, u64 3105, …` | `equipUpByItemUID` → `equipUpItem(item, 33)` |
+
+顺序要求：`sc_item_bag` 会 `removeAllObjects` 并清空 item map，所以 **0x296D
+必须排在 bag 之后**（`OnItemBag` 依次 push 0x2984、0x296D）。登录实测顺序是
+`cs_role_info → cs_item_bag → cs_ger_pos_list`，所以 ger_pos_list 一定能看到
+已经带 pos 的宝石。
+
+效果 1（超天火阵，`stype1=1 stypeneed1=4`）与 `3105`（SType=1, Star=1）匹配：
+布阵界面显示 `有效星级: 1`、进度 `1/4`；其余 3 个特效仍是 0/2、0/1、0/1。
+宝石在“背包 → 神器 → 技能宝石”里显示 ×1（Type 65 归“技能宝石”桶）。
+
+> 想要更大的星级得用更高 Star 的宝石（`3205` Star=2、`3303` Star=3…），
+> 但一个队伍槽的 pos 33 只能放一颗，8 个槽要 8 个 ger，MVP 只有 1 个。
 
 ---
 
@@ -539,6 +563,11 @@ ItemManager::sendTheDataToArray+140  (0x1ca7184)
 | state=3 就一定是战中 UI | 直接以 state=3 创建面板会缺 Boss 卡节点，只显示等待转圈 |
 | 全局替换 libc `send` 做离线注入 | 会崩 gdbus；用 `PKQ_LOADING_SILENT` |
 | `+0x188` 只写一次 | 实际在 `onServerMsgRecv` 逐条 +1；见 HANDOFF_M5 |
+| bag 里加宝石崩是因为模板表缺 3105 | 模板表 5943 条全在，`tpl(3105)` 非空；是 bag 记录长度和应答前缀两个 bug |
+| `WriteItemRecord` 写 18 字段 | `ReadFromItemSteam(b=1)` 只读 15 字段 / 38 字节，多出来的 10 字节会错位下一条 |
+| `cs_item_bag` 的应答是 `sc_item_new` | `0x296A` = `sc_item_bag`（先读 `u16 a, u16 b`），前面不能有任何 `u8` |
+| `sc_item_bag` 前可以有别的前缀字节 | `b != 1` 就不重置整包，`count` 会被读成 `件数 << 8` |
+| 装备流和 item 流字段一样 | 装备流多 uid/gerID/pos，且没有技能列表 |
 
 ---
 
@@ -605,15 +634,16 @@ TK_TeamData::sc_ger_lieu_pos_list_readList  0x1e7ec28
 TK_TeamData::sc_ger_lieu_info_list          0x1e7a158
 
 # 物品 / 装备
-ItemManager::getItemTempleteByID      0x1c9b734  ← 模板 map 查询（宝石阻塞点）
-ItemManager::initItemTemplete         0x1ca0834  ← 解析 xml/item/item.xml
+ItemManager::getItemTempleteByID      0x1c9b734  ← 模板 map 查询（未过滤 Type）
+ItemManager::m_mapItemTemplete        0x2c1ee48  ← 全局槽，`[[base+slot]]` = map，count 在 map+0x28
+ItemManager::initItemTemplete         0x1ca0834  ← 解析 xml/item 并无条件插入 5943 条
 ItemManager::sendTheDataToArray       0x1ca70f8  ← +140 模板 null 时崩
-ItemManager::sc_item_bag              0x1cb0094
-ItemManager::sc_item_new              0x1caa6f8
-ItemManager::sc_item_equip            0x1ca9a44  ← 0x296D，装备流入口
-ItemData::ReadFromEquipSteam          0x1ca8a28  ← 装备流字段表
+ItemManager::sc_item_bag              0x1cb0094  ← 0x296A，读 u16 a, u16 b（b==1 整包重置）
+ItemManager::sc_item_new              0x1caa6f8  ← 读 u16 count，然后 uid + ReadFromItemSteam(b=1)
+ItemManager::sc_item_equip            0x1ca9a44  ← 0x296D，读 u16 count + ReadFromEquipSteam(b=0)
+ItemData::ReadFromItemSteam           0x1c91aa8  ← 15 字段 / 38 字节（b=1 时）
+ItemData::ReadFromEquipSteam          0x1ca8a28  ← 同上加 uid/gerID/pos，无技能列表
 ItemData::setItemPos                  0x1ca2bf4  ← +0x48
-ItemData::ReadFromItemSteam           0x1c91aa8
 ItemData::setItemUID                  0x1b68a34  ← +0x20
 ItemData::setItemLevel                0x11ac8a8  ← +0x2a
 ItemData::setItemRank                 0x1636738  ← +0x2c
@@ -633,7 +663,8 @@ TK_ZItemAttribute::Read               0x1c91684  ← u8,u8,u32
 | `tools/frida_damage_probe.py` | 打印 `loadArmy` 的 p_fighter 列表、`+0x5a0` 与 `createHulao` 参数 |
 | `tools/frida_nanm_state.py` | 读世界BOSS 面板 state/boss/HP/倒计时和各 CCBI 成员的 visible |
 | `tools/frida_label_chain.py` | 按文案（如 `挑战`）打印 CCLabelTTF 的祖先链及 visible |
-| `tools/frida_item_template.py` | 登录期间打印 `getItemTempleteByID` 的 id 与返回（宝石模板是否存在） |
+| `tools/frida_item_template.py` | 登录期间打印 `getItemTempleteByID` 的 id 与返回（抢 100s 窗口） |
+| `tools/frida_item_probe.py` | 直接读模板 map：条数 + 任意 id 的 Type/SType/Star（进主城后随时可跑） |
 | `tools/frida_dump_labels.py` | 读当前场景所有 CCLabelTTF |
 | `tools/frida_dump_scene.py` | 场景树/RTTI/位置 |
 | `tools/frida_probe_loading_stage.py` | M5 加载 idx/recv 调试 |
@@ -649,26 +680,29 @@ ctest --test-dir build --output-on-failure
 python3 tools/vertical_slice.py 12384 vsi$RANDOM   # 需要另起 12384 服务端
 ```
 
+`vertical_slice.py` 现在也校验阵型宝石这条链：`cs_ger_pos_list` 的装备槽、
+bag 里 38 字节记录、以及 `0x296D` 装备 push 的 `pos=33`。
+
 当前最近提交：
 
 ```
+3abb627 docs(m6): hand off the formation gem blocker and the item probe
 51c2673 docs(m6): map the formation gem data path
 b853e68 docs(m6): record the formation effect record layout and the gem gap
 dcaca5b feat(m6): unlock the first formation effect with a real parameter
 43258c4 docs(m6): record the formation effect reply and the map fallback crash
 77b19c2 feat(m6): open the formation screen with a valid effect reply
-08c6c79 docs(m6): record the team fight power, lieutenant lists and 布阵 crash
-960cbaa feat(m6): fill the team screen fight power and lieutenant lists
 ```
 
 ---
 
 ## 10. 一句话开工
 
-> 下轮首选：阵型宝石（5.3 末尾）。
-> `bash tools/m5_launch.sh` 后在 SDK 等待期 attach
-> `tools/frida_item_template.py 3105 32128`，确认宝石模板是否存在，
-> 再决定是补 bag+equip 还是换物品 id。
+> 下轮首选：世界BOSS 自然“挑战”按钮（5.2）——state=2 已能渲染，
+> 缺的只是“数据变更后重绘面板”的触发点。
 >
-> 备选主线：动作流（`actionCount>0` 的真实回放），它是结算逐单位伤害
+> 主线仍是动作流（`actionCount>0` 的真实回放），它是结算逐单位伤害
 > 排名和回合数的唯一真实来源。
+>
+> 阵型星级想更大：给 role 多几个 ger + 更高 Star 的宝石即可，链路已经通了
+> （`EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发）。

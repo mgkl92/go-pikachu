@@ -197,6 +197,21 @@ void World::EnsureRoleBound(SessionState* session) {
   std::printf("[world] session %llu bound to role %lld without cs_account_login\n",
               static_cast<unsigned long long>(session->id),
               static_cast<long long>(role->id));
+  EnsureStarterInventory(roles_[role->id].get());
+}
+
+void World::EnsureStarterInventory(Role* role) {
+  if (role == nullptr) return;
+  // The formation screen scores every team slot by the Star of the ItemData
+  // equipped at position 33 (ItemData+0x48), so the MVP role needs one gem in
+  // the bag; sc_item_equip then attaches it to the fielded team slot. Roles
+  // persisted before the gem existed are backfilled here.
+  if (role->FindItem(kFormationGemItemId) != nullptr) return;
+  if (!role->AddItem(kFormationGemItemId, 1)) return;
+  repository_->SaveRole(*role);
+  std::printf("[world] role %lld backfilled with formation gem %u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(kFormationGemItemId));
 }
 
 void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, SerBuffer* out) {
@@ -225,6 +240,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleChallenge: OnBattleChallenge(session, in, out); break;
     case kCmdBattleResetDungeon: OnBattleResetDungeon(session, in, out); break;
     case kCmdItemBag: OnItemBag(session, in, out); break;
+    case kCmdItemEquip: OnItemEquip(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
     case kHeartbeat: OnHeartbeat(session, in, out); break;
     case kCmdBattleReplay: OnBattleReplay(session, in, out); break;
@@ -399,21 +415,68 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
 }
 
 void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out) {
-  // sc_item_new reads the UID separately, then ReadFromItemSteam(param_2 = true)
-  // skips the duplicate UID field, so the record here starts at itemID.
+  // ItemData::ReadFromItemSteam(buf, b=1) @0x1c91aa8 - sc_item_new reads the u64
+  // uid itself, so the record starts at itemID and takes exactly 38 bytes:
+  //   u16 itemID, u16 level, u8 rank, u32 number, u32, u32, u8, u8, u8,
+  //   u16 upStar, u16 attributeCount(+ (u8,u8,u32) each), u16 skillCount
+  //   (+ (u16,u64) each), u16, u16, u64
+  // ItemData::ReadFromItemSteam never aborts on a short buffer (a failed read
+  // leaves the destination untouched), so an over-long record only showed up
+  // with two bag items: the second record started ten bytes early and the client
+  // looked up a garbage itemID in sendTheDataToArray.
   (void)uid;
-  out->WriteU16(static_cast<uint16_t>(stack.item_id));  //  2 setItemID
-  out->WriteU16(0);                                     //  3 setItemLevel
-  out->WriteU8(0);                                      //  4 setItemRank
-  out->WriteU32(stack.count);                           //  5 setItemNumber
-  out->WriteU32(0);                                     //  6 setItemRankOverTim
-  out->WriteU32(0);                                     //  7
-  out->WriteU8(0); out->WriteU8(0); out->WriteU8(0);    //  8-10
-  out->WriteU16(0);                                     // 11 setItemUpStar
-  out->WriteU16(0); out->WriteU16(0); out->WriteU16(0); // 12-14
-  out->WriteU64(0);                                     // 15
-  out->WriteU16(0); out->WriteU16(0);                   // 16-17
-  out->WriteU64(0);                                     // 18
+  out->WriteU16(static_cast<uint16_t>(stack.item_id));  //  1 0x28 setItemID
+  out->WriteU16(0);                                     //  2 0x2a setItemLevel
+  out->WriteU8(0);                                      //  3 0x2c setItemRank
+  out->WriteU32(stack.count);                           //  4 0x30 setItemNumber
+  out->WriteU32(0);                                     //  5 0x4c
+  out->WriteU32(0);                                     //  6 0x5c
+  out->WriteU8(0);                                      //  7 0x60
+  out->WriteU8(0);                                      //  8 0x61
+  out->WriteU8(0);                                      //  9 0x62
+  out->WriteU16(0);                                     // 10 0x64 setItemUpStar
+  out->WriteU16(0);                                     // 11 attribute count
+  out->WriteU16(0);                                     // 12 skill count
+  out->WriteU16(0);                                     // 13 0x6a
+  out->WriteU16(0);                                     // 14 0x6c
+  out->WriteU64(0);                                     // 15 0x70
+}
+
+void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
+  // ItemManager::sc_item_bag @0x1cb0094 reads u16 a, u16 b, returns early when
+  // a < b and replaces the whole bag when b == 1 (it then calls sc_item_new,
+  // which reads the u16 count and one WriteItemRecord per item).
+  const auto count = static_cast<uint16_t>(items.size());
+  out->WriteU16(static_cast<uint16_t>(count + 1));  // a: total, must be >= b
+  out->WriteU16(1);                                 // b: 1 = full refresh
+  out->WriteU16(count);
+  for (const ItemStack& stack : items) {
+    out->WriteU64(static_cast<uint64_t>(stack.item_id));  // uid (MVP: id as uid)
+    WriteItemRecord(static_cast<uint64_t>(stack.item_id), stack, out);
+  }
+}
+
+void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
+                             SerBuffer* out) {
+  // ItemData::ReadFromEquipSteam(buf, b=0) @0x1ca8a28 - unlike the bag record the
+  // equip record carries the uid, the owning ger and the equipment position, and
+  // it has no skill list. 49 bytes when attributeCount is zero.
+  out->WriteU64(item_uid);  //  0 0x20 setItemUID
+  out->WriteU16(item_id);   //  1 0x28 setItemID
+  out->WriteU16(0);         //  2 0x2a setItemLevel
+  out->WriteU8(0);          //  3 0x2c setItemRank
+  out->WriteU64(ger_id);    //  4 0x38 setItemGerID
+  out->WriteU8(pos);        //  5 0x48 setItemPos
+  out->WriteU32(0);         //  6 0x4c
+  out->WriteU32(0);         //  7 0x5c
+  out->WriteU8(0);          //  8 0x60
+  out->WriteU8(0);          //  9 0x61
+  out->WriteU8(0);          // 10 0x62
+  out->WriteU16(0);         // 11 0x64 setItemUpStar
+  out->WriteU16(0);         // 12 attribute count
+  out->WriteU16(0);         // 13 0x6a
+  out->WriteU16(0);         // 14 0x6c
+  out->WriteU64(0);         // 15 0x70
 }
 
 void World::OnVersion(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -479,6 +542,7 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
       created.gers.push_back(starter);
     }
     created.AddItem(kExpPotionItemId, 5);
+    created.AddItem(kFormationGemItemId, 1);
     if (!repository_->CreateRole(&created)) {
       out->WriteU16(3);  // 3 = role creation failed
       return;
@@ -489,6 +553,7 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
   session->account_id = account->id;
   session->role_id = role->id;
   roles_[role->id] = std::make_shared<Role>(*role);
+  EnsureStarterInventory(roles_[role->id].get());
 
   // Real layout (TK_LayerFirstLogin::sc_account_login): u16 code, then u8 flags.
   // flag1 is read as "role exists" (1): when 0 the client shows the role-create
@@ -652,17 +717,29 @@ void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // fielded.
   Role* role = RoleOf(session);
   const Ger* fielded = (role != nullptr && !role->gers.empty()) ? &role->gers.front() : nullptr;
+  const bool has_gem = role != nullptr && role->FindItem(kFormationGemItemId) != nullptr;
   if (fielded == nullptr) {
     out->WriteU16(0);
   } else {
     out->WriteU16(1);
     out->WriteU64(static_cast<uint64_t>(fielded->id));
     out->WriteU8(1);
-    out->WriteU16(0);
+    // Per-team-slot equipment list: u16 count, then one u64 item uid each.
+    // TK_TeamData::equipUpByItemUID (0x1e802c4) resolves the uid against
+    // ItemManager and stores it with TeamDataStruct::equipUpItem(item, item->pos),
+    // so the gem only reaches team slot 1 when its ItemData carries pos 33
+    // (that comes from sc_item_equip, queued right after the bag).
+    if (has_gem) {
+      out->WriteU16(1);
+      out->WriteU64(static_cast<uint64_t>(kFormationGemItemId));
+    } else {
+      out->WriteU16(0);
+    }
   }
-  out->WriteU8(0);
-  out->WriteU8(0);
-  out->WriteU16(0);
+  out->WriteU16(0);  // extra count
+  out->WriteU8(0);   // saved tag
+  out->WriteU8(0);   // team flag
+  out->WriteU16(0);  // icon count
 
   // 0x3B67 is a broadcast, not a reply: TK_TeamData::onServerMsgRecv and
   // TK_SceneLoading::onServerMsgRecv (loading index TRFIGHTPOWER) both wait for
@@ -890,31 +967,48 @@ void World::OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU8(1);
     return;
   }
-  // Real layout (ItemManager::sc_item_bag -> sc_item_new): u16 a, u16 b,
-  // then u16 count and per item u64 uid + ReadFromItemSteam(17 fields).
-  out->WriteU8(0);
-  out->WriteU16(static_cast<uint16_t>(role->items.size()));  // a
-  out->WriteU16(1);                                          // b == 1: full refresh
-  out->WriteU16(static_cast<uint16_t>(role->items.size()));  // count
-  for (const ItemStack& stack : role->items) {
-    out->WriteU64(static_cast<uint64_t>(stack.item_id));     // item UID (MVP: id as uid)
-    WriteItemRecord(static_cast<uint64_t>(stack.item_id), stack, out);
-  }
+  // Real layout (ItemManager::sc_item_bag -> sc_item_new): u16 a, u16 b == 1,
+  // then u16 count and per item u64 uid + ReadFromItemSteam(b=1). The old reply
+  // prefixed a stray u8, so sc_item_bag read b as 0x0100 (no refresh) and
+  // sc_item_new read count = items << 8: one item survived on stale stack
+  // values, two items made it look up a garbage itemID and crash.
+  WriteItemBag(role->items, out);
 
   // TK_SceneLoading::initData also registers 0x2984 (ItemManager::sc_item_bag)
-  // and its loading index only advances on that command. cs_item_bag's normal
-  // reply is 0x296A = sc_item_new, which is a different handler, so the full
-  // bag snapshot has to follow as a separate server-initiated frame.
+  // and its loading index only advances on that command, so the same bag has to
+  // follow as a separate server-initiated frame.
   SerBuffer bag;
-  const auto count = static_cast<uint16_t>(role->items.size());
-  bag.WriteU16(static_cast<uint16_t>(count + 1));  // a >= b is required
-  bag.WriteU16(1);                                 // b == 1: replace the whole bag
-  bag.WriteU16(count);
-  for (const ItemStack& stack : role->items) {
-    bag.WriteU64(static_cast<uint64_t>(stack.item_id));
-    WriteItemRecord(static_cast<uint64_t>(stack.item_id), stack, &bag);
-  }
+  WriteItemBag(role->items, &bag);
   QueuePush(session->id, 0x2984, bag.raw());
+
+  // sc_item_equip (0x296D) is the only frame that carries ItemData+0x48, the
+  // equipment position the formation screen looks up. It must arrive after the
+  // bag (sc_item_bag erases every ItemData when it refreshes).
+  const uint64_t ger_id = role->gers.empty() ? 0 : static_cast<uint64_t>(role->gers.front().id);
+  if (role->FindItem(kFormationGemItemId) != nullptr) {
+    SerBuffer equip;
+    equip.WriteU16(1);
+    WriteEquipRecord(kFormationGemItemId, static_cast<uint16_t>(kFormationGemItemId), ger_id,
+                     kFormationGemPos, &equip);
+    QueuePush(session->id, 0x296D, equip.raw());
+  }
+}
+
+void World::OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // ItemManager::sc_item_equip @0x1ca9a44 reads u16 count and then one
+  // ReadFromEquipSteam(b=0) record per item; it looks each uid up with
+  // getItemDataByUID and calls setItemGerID/setItemPos on the existing ItemData.
+  // The MVP has a single formation gem, so the request payload is ignored.
+  Role* role = RoleOf(session);
+  if (role == nullptr || role->FindItem(kFormationGemItemId) == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  const uint64_t ger_id = role->gers.empty() ? 0 : static_cast<uint64_t>(role->gers.front().id);
+  out->WriteU16(1);
+  WriteEquipRecord(kFormationGemItemId, static_cast<uint16_t>(kFormationGemItemId), ger_id,
+                   kFormationGemPos, out);
 }
 
 void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {

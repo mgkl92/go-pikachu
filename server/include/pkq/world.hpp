@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +44,7 @@ inline constexpr uint16_t kCmdBattleInfo = 0x27DB;
 inline constexpr uint16_t kCmdBattleChallenge = 0x27DE;
 inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
 inline constexpr uint16_t kCmdItemBag = 0x2969;
+inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
 inline constexpr uint16_t kCmdBattleReplay = 0xF003;  // test-only: rerun with a seed
@@ -52,6 +54,11 @@ inline constexpr uint16_t kCmdNanmFight = 0x308F;     // world boss battle reque
 inline constexpr uint32_t kStarterTypeId = 5020;      // 妙蛙种子
 inline constexpr uint32_t kExpPotionItemId = 32128;   // 经验果
 inline constexpr uint32_t kExpPotionValue = 500;
+// 1级眩晕宝石: Type 65 / SType 1 / Star 1 in xml/item. The formation screen
+// scores a team slot by the Star of the item equipped at position 33, so this
+// is what makes 有效星级 and the effect progress non-zero.
+inline constexpr uint32_t kFormationGemItemId = 3105;
+inline constexpr uint8_t kFormationGemPos = 33;
 inline constexpr uint16_t kEnergyPerBattle = 6;
 inline constexpr uint16_t kEnergyCap = 120;
 inline constexpr uint64_t kTicksPerEnergy = 20ULL * 60 * 6;  // 6 minutes at 20 TPS
@@ -122,6 +129,7 @@ class World {
   void OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -139,8 +147,17 @@ class World {
   void WriteRoleSnapshot(const Role& role, SerBuffer* out);
   // 31-field spirit record matching GerData::copyData.
   void WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out);
-  // 18-field item record matching ItemData::ReadFromItemSteam.
+  // 15-field item record matching ItemData::ReadFromItemSteam(buf, b=1).
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out);
+  // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
+  // the sc_item_new list (u16 count + one WriteItemRecord per item).
+  void WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out);
+  // 16-field item record matching ItemData::ReadFromEquipSteam(buf, b=0).
+  void WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
+                        SerBuffer* out);
+  // Gives the bound role the MVP starter stack; roles persisted before the
+  // formation gem existed are backfilled so the 布阵 screen scores something.
+  void EnsureStarterInventory(Role* role);
   [[nodiscard]] size_t generated_command_count() const { return generated_.size(); }
 
   Dispatcher generated_;
