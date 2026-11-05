@@ -299,11 +299,46 @@ u32 #3 -> setReward arg2（徽章）
 
 ### 5.1 动作流（唯一剩下的“真实数值”来源）
 
-`actionCount>0` 时 `structDatas` 会进入变长 action 位流（`0x1d9b6a8`）：
-读到 `p_action`（0x40 字节）后按位域拆 target/targetType/效果，再
-`TK_ActionData::getActionByID`。已试过 actionID=10 能播放但不改 HP；
-要让伤害/排名真正逐单位变化，需要按这套位域补一两条能命中敌方的动作，
-让客户端自己扣 HP。
+**动作记录线格式（已逆，`TK_NetStructFight::structDatas` 的 action 循环
+`0x1d9b6a8`）**。`actionCount` 之后，每条动作依次是：
+
+```
+u8  id_lo, u8 id_hi          ; actionID = (hi<<8)|lo → TK_ActionData::getActionByID
+u8  c
+    target = sxtb( ((c>>2)&0x1f) * (c>>7 ? -1 : 1) )   -> p_action+0x00
+    flag_u16 = c & 1         ; 置位则多读 1 个 u16
+    flag_u8  = c & 2         ; 置位则多读 1 个 u8
+u8  d
+    n28 = d & 0x7            ; 置位则多读 n28 个字节，按大端累加进 +0x28
+    n20 = (d>>3) & 0x7       ; 置位则多读 n20 个字节，按大端累加进 +0x20
+    blk = d >> 6             ; 1 或 2：给 +0x10 那 8 字节打标记/读长度+字节
+[flag_u8  ? u8  -> +0x19]
+[flag_u16 ? u16 -> +0x30]
+[blk      ? +0x10 的字节块]
+[n20      ? n20 字节 -> +0x20]
+[n28      ? n28 字节 -> +0x28]
+```
+
+`+0x20` / `+0x28` 是**变长整数**（读 n 字节，`acc = acc<<8 | byte`），不是
+定长 u64；`+0x00` 是目标格位（5 位有符号，负数=敌方）。`+0x08` 是
+`getActionByID` 得到的配置指针，真正的效果在 `tickAniamtion` 里按配置
+（`+0xdc` 的 type → id）执行，所以“能播放但不改 HP”只说明配置里的伤害
+分支没被走到，不是格式不对。
+
+`p_actionComplete @0x1d9b148` 把这 0x40 字节原样拷进链表节点，并在
+`+0x38` 串起来（`complete64BitCode` 管变长解码）。
+
+**仍未解决**：哪一类 actionID（`10/279/430/693/695/722/723/1528/1532/
+1600/1602`，见 §4.4）带“扣目标 HP”的效果，以及它的配置参数从哪个字段取。
+方向：`TK_SceneGame::tickAniamtion @0x1e45be8` 里对 `p_action+0x20/+0x28`
+的使用，以及动作表（`xml/action`）里 id 10 的 `effect` 列。
+
+**结算排名不来自网络包**：`TK_NodeNanMan::sc_nanm_rank_sync @0x1de68fc`
+**一个字节都不读** SerBuffer，只用 `TK_TextMgr` + `sprintf` 重新格式化
+`当前排名:%d` 这类文本，所以“我方伤害排名”只能是 fight 数据自己算出来的。
+结算行里的 `0 (0%)` = 该单位的 `p_fighter+0x48` 伤害百分比（0..100，超过
+100 会 SIGABRT）和它自己的伤害值；`harm` 一栏可以独立调，但左边那个数字
+要靠动作流真的扣 HP。
 
 ### 5.2 世界BOSS 自然挑战（已打通，客户端 fix27）
 
