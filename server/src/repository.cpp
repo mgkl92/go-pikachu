@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS world_boss(
   name TEXT NOT NULL,
   damage INTEGER NOT NULL DEFAULT 0,
   claimed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS world_boss_season(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  end_time INTEGER NOT NULL,
+  last_hitter_role_id INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_account_name ON account(name);
 CREATE INDEX IF NOT EXISTS idx_ger_role ON ger(role_id);
 )SQL";
@@ -329,6 +333,35 @@ bool Repository::SaveWorldBoss(const WorldBossEntry& entry) {
     std::fprintf(stderr, "[db] save world boss failed: %s\n", sqlite3_errmsg(db_));
     return false;
   }
+  return true;
+}
+
+Repository::WorldBossSeason Repository::LoadWorldBossSeason() {
+  WorldBossSeason season;
+  Statement stmt(db_, "SELECT end_time,last_hitter_role_id FROM world_boss_season WHERE id=1");
+  if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    season.end_time = sqlite3_column_int64(stmt.stmt, 0);
+    season.last_hitter_role_id = sqlite3_column_int64(stmt.stmt, 1);
+  }
+  return season;
+}
+
+bool Repository::SaveWorldBossSeason(const WorldBossSeason& season) {
+  Statement stmt(db_,
+                 "INSERT INTO world_boss_season(id,end_time,last_hitter_role_id) "
+                 "VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET "
+                 "end_time=?1,last_hitter_role_id=?2");
+  stmt.BindInt64(1, season.end_time);
+  stmt.BindInt64(2, season.last_hitter_role_id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save world boss season failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
+bool Repository::ResetWorldBoss() {
+  if (!Exec("DELETE FROM world_boss")) return false;
   return true;
 }
 

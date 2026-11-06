@@ -20,6 +20,7 @@
 | `85f0772` | 领奖图标（`type 1` = 金币 20007）| 断言，**无截图** |
 | 贡献榜提交 | `0x307D` 按「最后一击 + 累计伤害降序」下发，`0x3082` 报真实名次 | **真机截图**（三条探针）+ 断言 |
 | 持久化提交 | 世界BOSS 榜单 + 领奖标记落 `world_boss` 表，重启不丢 | 断言（`tools/persistence_check.py`）|
+| 赛季状态提交 | `end_time` / 最后一击也落库，到期自动翻篇清榜 | 断言（同上，阶段 2–4）|
 | 真伤害提交 | `cs_nanm_fight` 的伤害改由 `ResolveBattle` 算，结算与榜单同一个数 | 断言（面板/战报/排名三处一致）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
@@ -115,6 +116,8 @@ PreReadString          0x1129074
 - `PKQ_NANM_STATE=4` 让 `sc_nanm_open` 报 state=4 且 `+0x70=3`，面板渲染
   「距离领奖结束还剩」+ 金光宝箱（state 4 分支 `0x1de8b8c`）。面板只渲染一次，
   **必须冷启动**。
+- 赛季倒计时来自 `sc_nanm_open` 的 `+0x6c`，现在读的是库里的 `end_time`，
+  重启不再回到 59:59（`PKQ_NANM_RESET=1` 强制翻篇，给下个赛季计时）。
 - 点宝箱 = `TK_NodeNanMan::OnGetRewardClick @0x1de3628` → `cs_nanm_get_reward`
   **0x30A4**（无参数），把期望回应 0x30A5 写进 `SocketRequest+0x20`。
 - 回应由节点跳转表（`0x23fbf44`，index = cmd−0x3072，`0x34` 项）落在
@@ -183,18 +186,31 @@ PreReadString          0x1129074
 
 ### 5.3 M7 持久化（已开第一刀）
 
-**验收点**（就是本轮写进 `tools/persistence_check.py` 的四条）：重启服务端后
-① 角色金币不变；② 世界BOSS 累计伤害/榜单还在；③ `0x307D` 战报仍有行；
-④ 重复领奖被拒（`0 icons`、金币不变）。
+**验收点**（`tools/persistence_check.py`，四阶段 12 条断言，末行
+`ALL CHECKS PASSED`）：
+
+1. 打一场 + 领奖：伤害非 0、领奖给 5000、战报有行；
+2. 重启：金币不变、累计伤害还在、战报行不变、二次领奖被拒（`0 icons`）、
+   **赛季结束时间没变**（旧实现每次启动都重建成 `now+3600`）；
+3. 换个角色打最后一下 + 重启：`最后一击` 仍是那个角色（不是退回调用者）；
+4. `PKQ_NANM_RESET=1` 重启 = 赛季翻篇：榜单清空、结束时间重建为 `now+3600`、
+   金币不动。
 
 已落库：`role` / `ger` / `item` / `battle_log`（既有，每个改状态的 handler 都
-`SaveRole`，另外 tick 每秒自动存档），新增 `world_boss(role_id,name,damage,claimed)`
-（打架时 upsert、领奖时置 `claimed=1`，启动时 `LoadNanmState()` 回復）。
+`SaveRole`，另外 tick 每秒自动存档）+ 本轮新增两张表：
+
+- `world_boss(role_id,name,damage,claimed)`：打架 upsert、领奖置 `claimed=1`；
+- `world_boss_season(id=1,end_time,last_hitter_role_id)`：单行。`end_time` 让
+  重启不再白送一小时，`last_hitter_role_id` 让「最后一击」不退回调用者。
+  赛季到期（定时或启动时发现 `end_time` 已过）→ `ResetWorldBoss()` 清空榜单+
+  领奖标记、`last_hitter=0`、`end_time=now+3600`；`PKQ_NANM_RESET=1` 强制翻篇。
 
 仍是内存态（重启会退化，但目前可接受）：
 
-- `nanm_last_hitter_`：重启后「最后一击」退化成“调用者自己”；
-- 赛季本体（`bossLevel/maxHp/endTime`）是常量，没落库；
+- 战斗种子计数 `nanm_fights_`：重启后同一角色第一场的伤害和上次一样；
+- `bossLevel/maxHp/奖励/时长` 是常量，不是每赛季一行配置；
+- **前回战报没有留档**：翻篇后客户端「前回战报」页签是空的（真游戏要留上一赛季
+  的榜单，得再开一张历史表）；
 - 会话与推送队列（本来就该断）。
 
 下一刀可以拿它当模板：把“背包/最高关卡/能量恢复”也过一遍同一个验收脚本，

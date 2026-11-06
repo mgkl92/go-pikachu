@@ -45,6 +45,16 @@ class Repository {
   };
   std::vector<WorldBossEntry> LoadWorldBoss();
   bool SaveWorldBoss(const WorldBossEntry& entry);
+  bool ResetWorldBoss();                 // new season: drop every damage/claim row
+  // Everything about the season that is not per role. Keeping end_time here
+  // stops a restart from handing out a fresh hour, and last_hitter_role_id keeps
+  // the report's 最后一击 row pointing at the role that really fought last.
+  struct WorldBossSeason {
+    int64_t end_time = 0;                // unix seconds, 0 = never written
+    int64_t last_hitter_role_id = 0;
+  };
+  [[nodiscard]] WorldBossSeason LoadWorldBossSeason();
+  bool SaveWorldBossSeason(const WorldBossSeason& season);
   bool CreateRole(Role* role);           // assigns id, persists role + gers + items
   bool SaveRole(Role& role);             // role row + gers + items in one transaction;
                                          // gers with id==0 are INSERTed and get rowids

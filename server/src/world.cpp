@@ -49,6 +49,37 @@ void World::LoadNanmState() {
   if (loaded != 0) {
     std::printf("[world] restored %zu world-boss entries\n", loaded);
   }
+
+  const Repository::WorldBossSeason season = repository_->LoadWorldBossSeason();
+  nanm_end_time_ = season.end_time;
+  nanm_last_hitter_ = season.last_hitter_role_id;
+  // A missing row means this database has never run a season: keep whatever the
+  // leaderboard already holds and start the clock now. A row whose end_time has
+  // passed means the season ended while the server was down.
+  const bool force_roll = std::getenv("PKQ_NANM_RESET") != nullptr;
+  RollNanmSeasonIfDue(/*force=*/force_roll);
+  SaveNanmSeason();
+}
+
+void World::SaveNanmSeason() {
+  Repository::WorldBossSeason season;
+  season.end_time = nanm_end_time_;
+  season.last_hitter_role_id = nanm_last_hitter_;
+  repository_->SaveWorldBossSeason(season);
+}
+
+void World::RollNanmSeasonIfDue(bool force) {
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (!force && nanm_end_time_ != 0 && now < nanm_end_time_) return;
+  // The reward, the ranking and the claim flags all belong to one season, so
+  // rolling over has to clear all three before the next one starts.
+  if (nanm_end_time_ != 0 && !nanm_ranks_.empty()) {
+    repository_->ResetWorldBoss();
+    nanm_ranks_.clear();
+    std::printf("[world] world-boss season ended, board reset\n");
+  }
+  nanm_end_time_ = now + kNanmDurationSec;
+  nanm_last_hitter_ = 0;
 }
 
 void World::SaveNanmEntry(int64_t role_id) {
@@ -198,6 +229,7 @@ void World::TickLoop() {
         repository_->SaveRole(*role);
         (void)id;
       }
+      RollNanmSeasonIfDue(/*force=*/false);
     }
 
     next += period;
@@ -1099,8 +1131,7 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // type (1 is not in xml/general and crashed at +3864).
   constexpr uint32_t kBossTypeId = kNanmBossTypeId;
   const uint64_t max_hp = kNanmBossMaxHp;
-  const uint32_t end_time =
-      static_cast<uint32_t>(std::time(nullptr)) + kNanmDurationSec;
+  const uint32_t end_time = static_cast<uint32_t>(nanm_end_time_);
   // The panel renders its phase-dependent layout only once, when the layer is
   // created (TK_NodeNanMan::onResetWnd branches on +0x32 at 0x1de7fa0), so the
   // phase has to be chosen before the client opens it. PKQ_NANM_STATE lets us
@@ -1277,6 +1308,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     entry.damage += damage_dealt;
     nanm_last_hitter_ = session->role_id;
     SaveNanmEntry(session->role_id);
+    SaveNanmSeason();
   }
 }
 
@@ -1314,6 +1346,11 @@ void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
   // 最后一击 is the role that fought most recently; the battle model has no
   // killing-blow state, so "the last one to attack" is the honest stand-in.
   const int64_t last_hitter = nanm_last_hitter_ != 0 ? nanm_last_hitter_ : session->role_id;
+  // Resolve the entry once: nanm_ranks_[...] would silently insert an empty row
+  // for a role whose season has already been rolled over.
+  const auto last_it = nanm_ranks_.find(last_hitter);
+  const NanmRankEntry* last_entry =
+      last_it == nanm_ranks_.end() || last_it->second.damage == 0 ? nullptr : &last_it->second;
   // Contribution ranking: damage descending, name ascending so equal damage
   // still renders deterministically.
   std::vector<const NanmRankEntry*> ranked;
@@ -1329,13 +1366,13 @@ void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
   constexpr size_t kContributionCells = 10;  // 贡献第一..贡献第十
   std::vector<const NanmRankEntry*> rows;
   rows.reserve(1 + kContributionCells);
-  rows.push_back(&nanm_ranks_[last_hitter]);
+  if (last_entry != nullptr) rows.push_back(last_entry);
   size_t contribution_rows = 0;
   for (const NanmRankEntry* entry : ranked) {
     if (contribution_rows == kContributionCells) break;
     // The last hitter already owns the first cell; skipping it here keeps the
     // ranking free of a duplicate row.
-    if (entry == &nanm_ranks_[last_hitter]) continue;
+    if (entry == last_entry) continue;
     rows.push_back(entry);
     ++contribution_rows;
   }

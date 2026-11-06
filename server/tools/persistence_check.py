@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Acceptance check for the first slice of M7: world-boss state survives a restart.
+"""Acceptance check for M7: world-boss state survives a restart.
 
 What the check owns:
   1. start the server on a throwaway db, log a fresh account in, hit the boss once
@@ -10,7 +10,13 @@ What the check owns:
        - the leaderboard still reports the same accumulated damage (0x3084),
        - 0x307D still lists the role (report is not empty),
        - a second claim answers status 1 with zero icons and no gold change
-         (the claim flag is persisted instead of living in a process-local set).
+         (the claim flag is persisted instead of living in a process-local set),
+       - the season end time did not move (it used to be rebuilt as now + an hour
+         on every start);
+  4. a second account fights last, then another restart: the report must still
+     put that account on the 最后一击 row instead of falling back to the caller;
+  5. a restart with PKQ_NANM_RESET=1 rolls the season: the board is empty and the
+     next end time is a fresh hour.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -49,11 +55,13 @@ class Server:
         self.db = db
         self.proc: subprocess.Popen | None = None
 
-    def start(self) -> None:
+    def start(self, env: dict[str, str] | None = None) -> None:
+        full_env = dict(os.environ)
+        full_env.update(env or {})
         self.proc = subprocess.Popen(
             [self.binary, "--port", str(self.port), "--http-ports", str(self.port + 100),
              "--advertise-ip", "127.0.0.1", "--db", self.db],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=full_env)
         if not wait_for_port(self.port):
             raise RuntimeError(f"server did not listen on {self.port}")
 
@@ -83,6 +91,17 @@ def damage_of(client: Client) -> int:
     client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
     sync = next((p for p in client.pushes if p.cmd == 0x3084), None)
     return Reader(sync.payload).u64() if sync is not None else 0
+
+
+def season_end(client: Client) -> int:
+    """Read the season end time out of the sc_nanm_open (0x3072) reply."""
+    reply = Reader(client.call(CMD_NANM_OPEN).payload)
+    reply.u8()   # state
+    reply.u32()  # boss ger type
+    reply.u64()  # boss max hp
+    reply.u16()  # boss level
+    reply.u8(); reply.u16(); reply.u8()
+    return reply.u32()
 
 
 def report_rows(client: Client) -> list[tuple[str, int]]:
@@ -127,6 +146,7 @@ def main() -> int:
         client = login(args.port, account)
         client.call(CMD_NANM_FIGHT)
         damage_1 = damage_of(client)
+        end_1 = season_end(client)
         gold_before = read_gold(client)
         status_1, icons_1, gold_after = claim(client)
         rows_1 = report_rows(client)
@@ -148,6 +168,7 @@ def main() -> int:
         client = login(args.port, account)
         gold_restored = read_gold(client)
         damage_2 = damage_of(client)
+        end_2 = season_end(client)
         rows_2 = report_rows(client)
         status_2, icons_2, gold_2 = claim(client)
         client.close()
@@ -161,6 +182,48 @@ def main() -> int:
                              status_2 == 1 and icons_2 == 0 and gold_2 == gold_restored,
                              f"status={status_2} icons={icons_2} "
                              f"gold {gold_restored} -> {gold_2}")
+        failures += not step("season end time survived the restart", end_2 == end_1,
+                             f"end {end_1} -> {end_2}")
+
+        print("phase 3: a second role takes 最后一击, then a restart")
+        rival = account + "_b"
+        client = login(args.port, account)
+        client.call(CMD_NANM_FIGHT)      # the owner fights again, damage grows
+        rival_client = login(args.port, rival)
+        rival_client.call(CMD_NANM_FIGHT)  # ... and then the rival fights last
+        rival_client.close()
+        rows_before = report_rows(client)
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        rows_after = report_rows(client)
+        end_3 = season_end(client)
+        client.close()
+        failures += not step("最后一击 is the role that fought last",
+                             len(rows_before) == 2 and rows_before[0][0] == rival,
+                             f"rows={rows_before}")
+        failures += not step("最后一击 survived the restart", rows_after == rows_before,
+                             f"rows {rows_before} -> {rows_after}")
+        failures += not step("third restart kept the season end time", end_3 == end_1,
+                             f"end {end_1} -> {end_3}")
+
+        print("phase 4: PKQ_NANM_RESET=1 rolls the season")
+        server.stop()
+        server.start({"PKQ_NANM_RESET": "1"})
+        client = login(args.port, account)
+        rows_reset = report_rows(client)
+        end_4 = season_end(client)
+        gold_reset = read_gold(client)
+        client.close()
+        failures += not step("rollover clears the board", rows_reset == [], f"rows={rows_reset}")
+        # A rollover rebuilds the deadline from the wall clock, so comparing it
+        # with now is what proves the season really restarted.
+        failures += not step("rollover starts a new hour",
+                             abs(end_4 - (time.time() + 3600)) <= 10,
+                             f"end {end_1} -> {end_4} now={int(time.time())}")
+        failures += not step("rollover keeps gold", gold_reset == gold_2,
+                             f"gold {gold_2} -> {gold_reset}")
     finally:
         server.stop()
 
