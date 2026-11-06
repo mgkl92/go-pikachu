@@ -263,6 +263,41 @@ PreReadString          0x1129074
 `pkill` 服务端 → 重启（日志 `[world] restored 1 world-boss entries`）→ 冷启动
 客户端 → 前回战报显示 `最后一击 vsh11106 / 总伤害:992（0.10%）`。
 
+### 5.4 下一个里程碑（M8）候选 —— **没有规格，先选方向**
+
+M7 已经收口。下面三条按“可见收益 / 风险”排序，选定后先写规格再动手。
+
+**A. 副本进度与奖励（推荐）**
+
+现状：`xml/chapter/chapterlist` 有 **100 章**（`activeneedpass` 把 `1002 → 1001`
+串成链），我们把它当“关卡表”用；但 `role.highest_stage` 只是一个计数器，
+`cs_battle_progress` 返回的是合成数字（`stages().size()`），没有首通奖励、
+没有星级、没有“哪一章已通关”的独立状态。
+
+第一刀：`cs_battle_progress` 按 `activeneedpass` 链真实下发（第 N 章只有前 N-1 章
+通了才解锁），首通写 `battle_log` 去重后发奖（金币/经验取章节行），
+断言：连打 3 章 → 重启 → 解锁状态与首通奖励都不重复。
+判据脚本：扩 `persistence_check` 一段，或新写 `tools/stage_chain_check.py`。
+
+**B. 战斗表现（逐回合 action 流）**
+
+现状：`cs_battle_challenge` 下发的 `structDatas` 是 `actionCount=0` 的“一帧秒杀”，
+客户端不播动作（结算页右上角「第1回合」是静态文本）。服务端已经有
+`BattleResult::log`（回合 × 攻击记录），把它编成客户端 action 流就能播。
+风险最高：客户端 action logic 在 fix 版里是空 stub，格式要靠反编译
+`TK_NetStructFight` 的解析函数；收益也最高（这是与真游戏最大的观感差距）。
+
+**C. 当前战报 / Boss 状态**
+
+`当前战报` 页签目前恒显示「（Boss重生中）」+「战斗还未开始」，因为
+`sc_nanm_reborn`(0x309A) / `sc_nanm_stop`(0x3089) 这两个包我们从不发。
+照着 `TK_EventManager::sc_nanm_reborn` 的字段填一帧即可，工作量最小，
+但纯粹是补一个页签。
+
+推荐 **A**：它把“100 章内容”真正接上（现在等于只有 1 条可打），
+而且判据是协议级、可断言，不依赖真机观感。
+
+
 ---
 
 ## 6. 文档地图（别再全文读）
