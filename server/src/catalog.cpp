@@ -281,6 +281,87 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // Shops: xml/shop/shop lists each page's GoodsIDs, xml/shop/goods holds the
+  // price/currency/limit and the <Reward> rows of every goods. The client owns
+  // both tables (TK_ShopManager::initShopGoods), so the server only needs them
+  // to resolve cs_shop_buy and to answer cs_shop_buy_num.
+  const std::string goods_text = ReadFile(decoded_dir + "/xml/shop/goods");
+  size_t goods_pos = 0;
+  while (goods_pos < goods_text.size()) {
+    const size_t open = goods_text.find("<GoodsItem ", goods_pos);
+    if (open == std::string::npos) break;
+    const size_t open_close = goods_text.find('>', open);
+    if (open_close == std::string::npos) break;
+    const size_t close = goods_text.find("</GoodsItem>", open_close);
+    if (close == std::string::npos) break;
+    const std::string head = goods_text.substr(open, open_close - open + 1);
+    ShopGoodsProto goods;
+    goods.id = AttrU32(head, "GoodsID");
+    if (goods.id != 0) {
+      const std::vector<XmlRow> head_rows = ParseXmlRows(head, "GoodsItem");
+      if (!head_rows.empty()) {
+        if (const std::string* name = head_rows.front().Get("GoodsName")) goods.name = *name;
+      }
+      goods.goods_type = static_cast<uint16_t>(AttrU32(head, "GoodsType"));
+      goods.star = static_cast<uint8_t>(AttrU32(head, "Star"));
+      goods.money_type = static_cast<uint8_t>(AttrU32(head, "MoneyType"));
+      goods.price = AttrU32(head, "Price");
+      // BuyNum is -1 for unlimited; AttrU32 wraps that to 0xFFFFFFFF.
+      const uint32_t limit = AttrU32(head, "BuyNum");
+      goods.limit = limit == 0xFFFFFFFFu ? -1 : static_cast<int32_t>(limit);
+      const uint32_t vip = AttrU32(head, "needVipLevel");
+      goods.need_vip = static_cast<int16_t>(vip == 0xFFFFFFFFu ? -1 : static_cast<int32_t>(vip));
+      const std::string block = goods_text.substr(open_close + 1, close - open_close - 1);
+      for (const XmlRow& row : ParseXmlRows(block, "Reward")) {
+        RewardEntry entry;
+        entry.type = static_cast<uint8_t>(ToU32(row.Get("RewardType")));
+        entry.value = ToU32(row.Get("RewardValue"));
+        entry.count = ToU32(row.Get("BuyNumOnce"));
+        if (entry.value == 0 || entry.count == 0) continue;
+        goods.rewards.push_back(entry);
+      }
+      shop_goods_.emplace(goods.id, std::move(goods));
+    }
+    goods_pos = close + 12;
+  }
+
+  const std::string shop_text = ReadFile(decoded_dir + "/xml/shop/shop");
+  size_t shop_pos = 0;
+  while (shop_pos < shop_text.size()) {
+    const size_t open = shop_text.find("<ShopItem ", shop_pos);
+    if (open == std::string::npos) break;
+    const size_t open_close = shop_text.find('>', open);
+    if (open_close == std::string::npos) break;
+    const size_t close = shop_text.find("</ShopItem>", open_close);
+    if (close == std::string::npos) break;
+    const std::string head = shop_text.substr(open, open_close - open + 1);
+    ShopProto shop;
+    shop.id = AttrU32(head, "ShopId");
+    if (const std::vector<XmlRow> head_rows = ParseXmlRows(head, "ShopItem");
+        !head_rows.empty()) {
+      if (const std::string* name = head_rows.front().Get("ShopName")) shop.name = *name;
+    }
+    const std::string block = shop_text.substr(open_close + 1, close - open_close - 1);
+    size_t id_pos = 0;
+    while ((id_pos = block.find("<GoodsID>", id_pos)) != std::string::npos) {
+      const size_t id_close = block.find("</GoodsID>", id_pos);
+      if (id_close == std::string::npos) break;
+      const uint32_t goods_id = static_cast<uint32_t>(
+          std::strtoul(block.substr(id_pos + 9, id_close - id_pos - 9).c_str(), nullptr, 10));
+      const auto goods_it = shop_goods_.find(goods_id);
+      if (goods_id != 0 && goods_it != shop_goods_.end()) {
+        goods_it->second.shop_id = shop.id;
+        shop.goods_ids.push_back(goods_id);
+      }
+      id_pos = id_close + 10;
+    }
+    if (shop.id != 0) {
+      shop_index_[shop.id] = shops_.size();
+      shops_.push_back(std::move(shop));
+    }
+    shop_pos = close + 11;
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -290,6 +371,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               "%zu star boxes, %zu boss boxes, %zu energy prices\n",
               gers_.size(), stages_.size(), dungeon_count, special_count, box_count,
               boss_count, energy_buy_prices_.size());
+  std::printf("[catalog] %zu shops, %zu goods\n", shops_.size(), shop_goods_.size());
   return !gers_.empty();
 }
 
@@ -316,6 +398,16 @@ const ChapterRewardProto* Catalog::FindChapterReward(uint32_t id) const {
 const SpecialDungeonProto* Catalog::FindSpecialDungeon(uint32_t id) const {
   const auto it = special_dungeon_index_.find(id);
   return it == special_dungeon_index_.end() ? nullptr : &special_dungeons_[it->second];
+}
+
+const ShopProto* Catalog::FindShop(uint32_t id) const {
+  const auto it = shop_index_.find(id);
+  return it == shop_index_.end() ? nullptr : &shops_[it->second];
+}
+
+const ShopGoodsProto* Catalog::FindShopGoods(uint32_t id) const {
+  const auto it = shop_goods_.find(id);
+  return it == shop_goods_.end() ? nullptr : &it->second;
 }
 
 const std::vector<uint32_t>& Catalog::DungeonsOfChapter(uint32_t chapter_id) const {

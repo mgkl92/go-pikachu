@@ -447,6 +447,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleEliteGet: OnBattleEliteGet(session, in, out); break;
     case kCmdBattleEliteRefresh: OnBattleEliteRefresh(session, in, out); break;
     case kCmdBattleDungeonRaids: OnBattleDungeonRaids(session, in, out); break;
+    case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
+    case kCmdShopBuy: OnShopBuy(session, in, out); break;
     case kCmdItemBag: OnItemBag(session, in, out); break;
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
@@ -2148,6 +2150,148 @@ void World::OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out
   std::printf("[world] buy energy role=%lld count=%u cost=%u energy=%u times=%u\n",
               static_cast<long long>(role->id), count, cost, role->energy,
               role->energy_buy_times);
+}
+
+void World::OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_shop_buy_num (0x29CD) has no body and is sent once while the loading
+  // scene runs, so this is the frame that teaches the client how many units of
+  // every goods the role already bought. The client only keeps a per-goods
+  // counter, so answering with the persisted rows is enough; goods that were
+  // never bought are left out and stay at the client's default of 0.
+  Role* role = RoleOf(session);
+  std::vector<std::pair<const ShopGoodsProto*, uint32_t>> rows;
+  if (role != nullptr) {
+    for (const auto& [goods_id, bought] : role->shop_purchases) {
+      if (bought == 0) continue;
+      if (const ShopGoodsProto* goods = catalog_->FindShopGoods(goods_id)) {
+        rows.emplace_back(goods, bought);
+      }
+    }
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+      return a.first->id < b.first->id;
+    });
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const auto& [goods, bought] : rows) {
+    out->WriteU16(static_cast<uint16_t>(goods->shop_id));
+    out->WriteU16(static_cast<uint16_t>(goods->id));
+    out->WriteU16(static_cast<uint16_t>(bought));
+    // The client reads this slot and drops it (see world.hpp); send BuyNum so a
+    // future parser still sees the table's limit.
+    out->WriteU16(goods->limit < 0 ? 0xFFFF : static_cast<uint16_t>(goods->limit));
+    out->WriteU8(0);  // refreshType (TK_ShopGoodsItem+0x34)
+  }
+}
+
+void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint16_t shop_id = 0;
+  uint16_t goods_id = 0;
+  uint16_t num = 0;
+  Role* role = RoleOf(session);
+  // cs_shop_buy (0x29D0) is {u16 shopId, u16 goodsId, u16 num}. The reply
+  // 0x29D1 is a single status byte; the client then updates its local counter
+  // with the values it cached when sending, which is why a partial purchase
+  // must never answer 1.
+  if (role == nullptr || !in->ReadU16(&shop_id) || !in->ReadU16(&goods_id) ||
+      !in->ReadU16(&num)) {
+    out->WriteU8(0);
+    return;
+  }
+  const ShopProto* shop = catalog_->FindShop(shop_id);
+  const ShopGoodsProto* goods = catalog_->FindShopGoods(goods_id);
+  if (shop == nullptr || goods == nullptr || goods->shop_id != shop_id || num == 0) {
+    out->WriteU8(0);
+    return;
+  }
+  // BuyNum is the per-role cap; -1 means unlimited. The client refuses to send
+  // past the cap (TK_ShopManager::shopGoodsCanBuy @0x1e61b60), so this guard is
+  // only for callers that bypass the UI.
+  const uint32_t bought = role->ShopBought(goods_id);
+  if (goods->limit >= 0 && bought + num > static_cast<uint32_t>(goods->limit)) {
+    out->WriteU8(kShopBuyLimit);
+    return;
+  }
+  // needVipLevel: -1/0 = no requirement. The role snapshot still writes vip 0
+  // (TK_RoleData+0xd8 field 25), so every VIP shop stays closed for now.
+  if (goods->need_vip > 0) {
+    out->WriteU8(kShopBuyNoVip);
+    return;
+  }
+  const int64_t cost = static_cast<int64_t>(goods->price) * static_cast<int64_t>(num);
+  switch (goods->money_type) {
+    case kCurrencyDiamond:
+      if (role->diamond < cost) {
+        out->WriteU8(kShopBuyNoDiamond);
+        return;
+      }
+      break;
+    case kCurrencyGold:
+      if (role->gold < cost) {
+        out->WriteU8(kShopBuyNoGold);
+        return;
+      }
+      break;
+    // Every other currency id (3 徽章, 4 积分, 6 公会货币, 9 奥义结晶, 10 荣誉,
+    // 11 竞技场奖章, 12 砸蛋积分, 13 飞行石, 14 修行积分, 15 精灵印记,
+    // 16 联盟金币) has no Role field yet and reads as 0 on the client too.
+    default:
+      std::printf("[world] shop buy refused: goods=%u money_type=%u not modelled\n",
+                  static_cast<unsigned>(goods_id),
+                  static_cast<unsigned>(goods->money_type));
+      out->WriteU8(kShopBuyNoOtherCurrency);
+      return;
+  }
+
+  // Rewards pay out per unit: BuyNumOnce is the amount of one purchase and the
+  // client can ask for several at once (PM_LayerMultiBuy). The count is a u32 on
+  // the wire and in pItemView, so a huge `num` must not wrap it into a cheap
+  // stack -- price 0 goods (种子商店) would otherwise cost nothing. Build (and
+  // validate) the list before charging anything so a refused purchase leaves no
+  // trace in memory.
+  std::vector<RewardEntry> scaled;
+  scaled.reserve(goods->rewards.size());
+  for (const RewardEntry& entry : goods->rewards) {
+    const uint64_t total = static_cast<uint64_t>(entry.count) * num;
+    if (total > UINT32_MAX) {
+      out->WriteU8(0);
+      return;
+    }
+    scaled.push_back(RewardEntry{entry.type, entry.value, static_cast<uint32_t>(total)});
+  }
+
+  if (goods->money_type == kCurrencyDiamond) {
+    role->diamond -= cost;
+  } else {
+    role->gold -= cost;
+  }
+  const GrantedRewards granted = GrantRewards(role, scaled);
+  for (const RewardEntry& entry : scaled) {
+    if (entry.type != 0) continue;  // type 1 was handled by GrantRewards
+    const GerProto* proto = catalog_->FindGer(entry.value);
+    if (proto == nullptr) {
+      std::printf("[world] shop goods=%u wants ger %u that is not in xml/general\n",
+                  static_cast<unsigned>(goods_id), static_cast<unsigned>(entry.value));
+      continue;
+    }
+    for (uint32_t i = 0; i < entry.count; ++i) {
+      Ger ger;
+      ger.type_id = proto->type_id;
+      ger.star = proto->star;
+      role->gers.push_back(ger);
+    }
+  }
+  const uint32_t total = role->RecordShopPurchase(goods_id, num);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kShopBuyOk);
+  std::printf("[world] shop buy role=%lld shop=%u goods=%u num=%u cost=%lld "
+              "money_type=%u bought=%u coin=%lld gold=%lld items=%zu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(shop_id),
+              static_cast<unsigned>(goods_id), static_cast<unsigned>(num),
+              static_cast<long long>(cost), static_cast<unsigned>(goods->money_type),
+              static_cast<unsigned>(total), static_cast<long long>(role->gold),
+              static_cast<long long>(role->diamond), granted.items.size());
 }
 
 void World::OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out) {

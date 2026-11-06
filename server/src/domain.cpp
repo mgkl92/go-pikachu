@@ -139,4 +139,16 @@ bool Role::RecordDungeonClear(uint32_t dungeon_id, uint8_t stars, uint8_t rounds
   return true;
 }
 
+uint32_t Role::ShopBought(uint32_t goods_id) const {
+  const auto it = shop_purchases.find(goods_id);
+  return it == shop_purchases.end() ? 0 : it->second;
+}
+
+uint32_t Role::RecordShopPurchase(uint32_t goods_id, uint32_t count) {
+  uint32_t& bought = shop_purchases[goods_id];
+  bought += count;
+  shop_purchases_dirty = true;
+  return bought;
+}
+
 }  // namespace pkq

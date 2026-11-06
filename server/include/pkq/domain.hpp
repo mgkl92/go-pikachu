@@ -84,6 +84,11 @@ struct Role {
   // dungeon_id -> today's attempts. Rows whose `day` is not today read as zero.
   std::unordered_map<uint32_t, DungeonAttempt> dungeon_attempts;
   bool dungeon_attempts_dirty = false;
+  // goods_id -> units bought so far (xml/shop/goods `BuyNum` is the cap; -1 is
+  // unlimited). The client keys its own counter by shop+goods, but a goods id
+  // belongs to exactly one shop in the table, so one map is enough.
+  std::unordered_map<uint32_t, uint32_t> shop_purchases;
+  bool shop_purchases_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
@@ -101,6 +106,10 @@ struct Role {
   bool ConsumeDungeonAttempt(uint32_t dungeon_id, uint16_t max_times, uint32_t day);
   // Clears today's usage and counts one paid reset.
   void ResetDungeonAttempt(uint32_t dungeon_id, uint32_t day);
+
+  [[nodiscard]] uint32_t ShopBought(uint32_t goods_id) const;
+  // Records `count` more units of a goods. Returns the new total.
+  uint32_t RecordShopPurchase(uint32_t goods_id, uint32_t count);
 
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;

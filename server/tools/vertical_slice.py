@@ -25,6 +25,10 @@ CMD_BATTLE_ELITE = 0x27FE
 CMD_BATTLE_ELITE_GET = 0x2801
 CMD_BATTLE_ELITE_REFRESH = 0x2803
 CMD_BATTLE_DUNGEON_RAIDS = 0x27E6
+# Shop: 0x29CD (no body) asks how many units of every goods the role bought,
+# 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
+CMD_SHOP_BUY_NUM = 0x29CD
+CMD_SHOP_BUY = 0x29D0
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
@@ -61,6 +65,22 @@ DUNGEON_1 = 30001   # 阿柏蛇 lv1, the first dungeon of the game
 DUNGEON_2 = 30002   # 果然翁 lv1, needs DUNGEON_1
 DUNGEON_3 = 30011   # 皮宝宝 lv1, chapter 1002, needs DUNGEON_2
 DUNGEON_COST = 1    # costenergy of these rows
+# Shop rows used by the purchase step (xml/shop/shop + xml/shop/goods):
+#   22001 4星武器商店 / 12001 天使权杖, 500 金币, BuyNum 1, reward item 10613
+#   53001 砸蛋道具 / 53002 金锤, 80 钻石, unlimited
+#   21000 公会固定商店 / 40725 金币*1M, 300 公会货币 (unmodelled currency)
+#   10001 VIP礼包商店 / 30001 VIP1大礼包, 998 钻石, needVipLevel 1
+SHOP_WEAPON_ID = 22001
+SHOP_GOODS_WEAPON = 12001
+SHOP_GOODS_WEAPON_REWARD = 10613
+SHOP_GOODS_WEAPON_PRICE = 500
+SHOP_EGG_ID = 53001
+SHOP_GOODS_EGG_DIAMOND = 53002
+SHOP_GOODS_EGG_DIAMOND_PRICE = 80
+SHOP_UNION_ID = 21000
+SHOP_GOODS_UNION = 40725
+SHOP_VIP_ID = 10001
+SHOP_GOODS_VIP = 30001
 # Kept for the callers that still talk about "the stage under test".
 STAGE_ID = CHAPTER_ID
 
@@ -251,6 +271,24 @@ def bag_items(client: "Client") -> list[tuple[int, int]]:
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
         items.append((item_id, count))
     return items
+
+
+def shop_buy_num(client: "Client") -> list[tuple[int, int, int, int, int]]:
+    """cs_shop_buy_num (0x29CD) -> 0x29CE.
+
+    TK_ShopManager::sc_shop_buy_num @0x1e62cc8 reads a u16 count and then per
+    record u16 shopId, u16 goodsId, u16 bought, u16 (read and dropped), u8
+    refreshType; bought goes into TK_ShopGoodsItem+0x20, which is what
+    shopGoodsCanBuy @0x1e61b60 compares against the table's BuyNum.
+    """
+    r = Reader(client.call(CMD_SHOP_BUY_NUM).payload)
+    return [(r.u16(), r.u16(), r.u16(), r.u16(), r.u8()) for _ in range(r.u16())]
+
+
+def shop_buy(client: "Client", shop_id: int, goods_id: int, num: int = 1) -> int:
+    """cs_shop_buy (0x29D0) -> 0x29D1: a single status byte (1 = success)."""
+    return Reader(
+        client.call(CMD_SHOP_BUY, struct.pack(">HHH", shop_id, goods_id, num)).payload).u8()
 
 
 def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
@@ -938,6 +976,58 @@ def run(port: int, account: str) -> bool:
         f"status={code} diamond={role_snapshot(client)['gold']}")
     code = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 0)).payload).u8()
     failures += not step("a zero refill is refused", code == 0, f"status={code}")
+
+    # 13c. Shop purchase: cs_shop_buy_num (0x29CD) and cs_shop_buy (0x29D0).
+    # MoneyType is xml/description/currency's `Type` (== kmCurrency_Type of
+    # TK_RoleData::getCurrency @0x1e2f7c8): 1 = 钻石 (role.diamond), 2 = 金币
+    # (role.gold). The role only models those two, so every other currency has to
+    # be refused instead of being charged against the wrong field.
+    coin_before_shop = role_snapshot(client)["coin"]
+    diamond_before_shop = role_snapshot(client)["gold"]
+    bag_before_shop = dict(bag_items(client))
+    rows_before = shop_buy_num(client)
+    failures += not step("cs_shop_buy_num starts empty for a fresh role",
+                         rows_before == [], f"rows={rows_before}")
+    buy_weapon = shop_buy(client, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON)
+    after_shop = role_snapshot(client)
+    bag_after_shop = dict(bag_items(client))
+    failures += not step(
+        "cs_shop_buy charges 金币 and pays the goods' item",
+        buy_weapon == 1
+        and after_shop["coin"] == coin_before_shop - SHOP_GOODS_WEAPON_PRICE
+        and after_shop["gold"] == diamond_before_shop
+        and bag_after_shop.get(SHOP_GOODS_WEAPON_REWARD, 0)
+        == bag_before_shop.get(SHOP_GOODS_WEAPON_REWARD, 0) + 1,
+        f"status={buy_weapon} coin {coin_before_shop} -> {after_shop['coin']} "
+        f"diamond {diamond_before_shop} -> {after_shop['gold']} "
+        f"bag={sorted(bag_after_shop.items())}")
+    rows_after = shop_buy_num(client)
+    failures += not step(
+        "cs_shop_buy_num reports the counter and the BuyNum cap",
+        rows_after == [(SHOP_WEAPON_ID, SHOP_GOODS_WEAPON, 1, 1, 0)], f"rows={rows_after}")
+    coin_before_refuse = role_snapshot(client)["coin"]
+    refused_one = shop_buy(client, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON)
+    refused_two = shop_buy(client, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON, 2)
+    failures += not step(
+        "BuyNum 1 refuses more units and leaves the coins alone",
+        refused_one == 8 and refused_two == 8
+        and role_snapshot(client)["coin"] == coin_before_refuse,
+        f"status={refused_one}/{refused_two} coin={role_snapshot(client)['coin']}")
+    union_status = shop_buy(client, SHOP_UNION_ID, SHOP_GOODS_UNION)
+    failures += not step("an unmodelled currency is refused instead of charging 金币",
+                         union_status == 6, f"status={union_status}")
+    diamonds = role_snapshot(client)["gold"]
+    egg_status = shop_buy(client, SHOP_EGG_ID, SHOP_GOODS_EGG_DIAMOND)
+    failures += not step(
+        "a diamond-priced goods is refused once the diamonds ran out",
+        diamonds < SHOP_GOODS_EGG_DIAMOND_PRICE and egg_status == 2,
+        f"diamond={diamonds} status={egg_status}")
+    vip_status = shop_buy(client, SHOP_VIP_ID, SHOP_GOODS_VIP)
+    failures += not step("a VIP-gated goods is refused while the role is vip 0",
+                         vip_status == 7, f"status={vip_status}")
+    unknown_status = shop_buy(client, SHOP_WEAPON_ID, 9999)
+    failures += not step("an unknown goods answers the generic status 0",
+                         unknown_status == 0, f"status={unknown_status}")
 
     # 14. world boss: a fight adds damage and the next panel open reports it.
     # cs_nanm_fight -> 0x3090 reads u8 result, u16 prefix, u16 fighter count.

@@ -71,6 +71,38 @@ inline constexpr uint8_t kRaidStatusLocked = 5;     // 该关卡未解锁
 inline constexpr uint8_t kRaidStatusNoVip = 6;      // vip等级不足
 inline constexpr uint8_t kRaidStatusNoLevel = 7;    // 等级不足
 
+// Shop (M9 slice 2). cs_shop_buy_num (0x29CD, empty body) is sent once from
+// PM_LoadingManager::onEnterGame and the reply 0x29CE
+// (TK_ShopManager::sc_shop_buy_num @0x1e62cc8) is u16 n followed by n records:
+// u16 shopId, u16 goodsId, u16 bought, u16 limit, u8 refreshType. The 4th u16 is
+// read into a stack slot and dropped by this client; send the table's BuyNum so
+// the record keeps its shape. cs_shop_buy (0x29D0) is {u16 shopId, u16 goodsId,
+// u16 num} (TK_ShopManager::cs_shop_buy @0x1e62dfc) and 0x29D1
+// (sc_shop_buy @0x1e62ffc) reads a single u8 status: 1 = success (the client then
+// adds num to its local counter), 2..18 = a text from the purchase error block.
+inline constexpr uint16_t kCmdShopBuyNum = 0x29CD;
+inline constexpr uint16_t kCmdShopBuy = 0x29D0;
+// sc_shop_buy status bytes. The client's switch maps each of them to its own
+// text id; the meanings come from xml/description/shopresult (`Type`):
+//   1 成功, 2 元宝/钻石不足, 3 银两/金币不足, 4 声望不足, 5 积分不足,
+//   6 其它货币不足, 7 vip等级不足, 8 购买次数超过上限, 9 奇遇商店, 10 位置错误.
+// 0 and anything above 18 fall through to the generic 60000002 message.
+inline constexpr uint8_t kShopBuyOk = 1;
+inline constexpr uint8_t kShopBuyNoDiamond = 2;
+inline constexpr uint8_t kShopBuyNoGold = 3;
+inline constexpr uint8_t kShopBuyNoReputation = 4;
+inline constexpr uint8_t kShopBuyNoPoints = 5;
+inline constexpr uint8_t kShopBuyNoOtherCurrency = 6;
+inline constexpr uint8_t kShopBuyNoVip = 7;
+inline constexpr uint8_t kShopBuyLimit = 8;
+
+// Shop currency ids, i.e. xml/shop/goods `MoneyType` == xml/description/currency
+// `Type` == kmCurrency_Type of TK_RoleData::getCurrency @0x1e2f7c8. The role
+// only models the first two so far; the rest are refused with
+// kShopBuyNoOtherCurrency until they get a field of their own.
+inline constexpr uint8_t kCurrencyDiamond = 1;  // 钻石, Role::diamond
+inline constexpr uint8_t kCurrencyGold = 2;     // 金币, Role::gold
+
 // sc_battle_challenge status bytes, from the switch in
 // TK_NetStructFight::sc_battle_challenge @0x1d9bfa4: 1 = resolved battle plus
 // reward, 2 = "此关卡已经达到今日的冒险上限", 3 = recharge window,
@@ -239,6 +271,8 @@ class World {
   void OnBattleEliteGet(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleEliteRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);

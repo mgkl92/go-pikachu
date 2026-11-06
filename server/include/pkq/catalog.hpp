@@ -99,6 +99,39 @@ struct SpecialDungeonProto {
   uint16_t max_times = 0;      // `maxtimes`
 };
 
+// One row of xml/shop/goods. `money_type` is the shop's currency id, which is
+// the same enum as `xml/description/currency` (`Type`) and
+// TK_RoleData::getCurrency(kmCurrency_Type) @0x1e2f7c8:
+//   1 钻石 (+0x88 getGold)      2 金币 (+0x78 getCoin)
+//   3 徽章 (+0x80 getReputation) 4 积分 (+0x90 getGoldUsed)
+//   6 公会货币 (+0x94)           9 奥义结晶 (+0x98)
+//   10 荣誉 (+0x9c)  11 竞技场奖章 (+0xa0)  12 砸蛋积分  13 飞行石 (+0x1a0)
+//   14 修行积分 (+0xa4)  15 精灵印记 (+0xa8)  16 联盟金币
+// Currency 5 (勇气) and 7/8 return 0 from getCurrency, i.e. no role field.
+// `limit` is `BuyNum` (-1 = unlimited), `price` is per unit and `need_vip` is
+// `needVipLevel` (-1/0 = no requirement).
+struct ShopGoodsProto {
+  uint32_t id = 0;
+  uint32_t shop_id = 0;
+  std::string name;
+  uint16_t goods_type = 0;
+  uint8_t star = 0;
+  int32_t limit = -1;
+  uint8_t money_type = 0;
+  uint32_t price = 0;
+  int16_t need_vip = -1;
+  // One entry per <Reward RewardType RewardValue BuyNumOnce level/>: type 0 is
+  // a spirit (value = ger type id) and type 1 an item (value = item id).
+  std::vector<RewardEntry> rewards;
+};
+
+// One row of xml/shop/shop: a shop page and the goods it lists, in table order.
+struct ShopProto {
+  uint32_t id = 0;
+  std::string name;
+  std::vector<uint32_t> goods_ids;
+};
+
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.
 // The original table (`general_exp`) goes to level 600 with a 15-trillion total
 // and is unusable for a self-hosted server (see UPGRADE_COST.md).
@@ -118,6 +151,10 @@ class Catalog {
   [[nodiscard]] const DungeonProto* FindDungeon(uint32_t id) const;
   [[nodiscard]] const SpecialDungeonProto* FindSpecialDungeon(uint32_t id) const;
   [[nodiscard]] const ChapterRewardProto* FindChapterReward(uint32_t id) const;
+  [[nodiscard]] const ShopProto* FindShop(uint32_t id) const;
+  [[nodiscard]] const ShopGoodsProto* FindShopGoods(uint32_t id) const;
+  [[nodiscard]] const std::vector<ShopProto>& shops() const { return shops_; }
+  [[nodiscard]] size_t shop_goods_count() const { return shop_goods_.size(); }
   // Dungeon ids of one chapter in table order; empty when the chapter file is
   // missing.
   [[nodiscard]] const std::vector<uint32_t>& DungeonsOfChapter(uint32_t chapter_id) const;
@@ -146,6 +183,9 @@ class Catalog {
   std::unordered_map<uint32_t, std::vector<uint32_t>> chapter_dungeons_;
   std::vector<SpecialDungeonProto> special_dungeons_;
   std::unordered_map<uint32_t, size_t> special_dungeon_index_;
+  std::vector<ShopProto> shops_;
+  std::unordered_map<uint32_t, size_t> shop_index_;
+  std::unordered_map<uint32_t, ShopGoodsProto> shop_goods_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
 };

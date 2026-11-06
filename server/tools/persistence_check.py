@@ -36,19 +36,20 @@ import sys
 import time
 
 from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
-                            CMD_ROLE_BUY_ENERGY,
+                            CMD_ROLE_BUY_ENERGY, CMD_SHOP_BUY_NUM,
                             CMD_BATTLE_ELITE, CMD_BATTLE_INFO, CMD_BATTLE_OBTAIN_BOSS_REWARD,
                             CMD_BATTLE_RESET_DUNGEON, CMD_BATTLE_STAR_REWARD, CMD_ITEM_BAG,
                             CMD_LOGIN, CMD_NANM_FIGHT,
                             CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN,
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
-                            bag_items, battle_progress, read_gold, role_snapshot, CHAPTER_ID,
-                            DUNGEON_1, DUNGEON_2)
+                            bag_items, battle_progress, read_gold, role_snapshot, shop_buy,
+                            shop_buy_num, CHAPTER_ID, DUNGEON_1, DUNGEON_2,
+                            SHOP_GOODS_WEAPON, SHOP_WEAPON_ID)
 
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -620,11 +621,20 @@ def main() -> int:
         r = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload)
         buy_status, buy_flag, buy_energy, buy_times = r.u8(), r.u8(), r.u16(), r.u16()
         buy_after = role_snapshot(client)
+        # The shop counter is the fourth handler that must save inline: the
+        # client asks for it with cs_shop_buy_num while loading, so a restart
+        # that lost the row would hand out the BuyNum-1 goods a second time.
+        shop_buy_before = role_snapshot(client)
+        shop_status = shop_buy(client, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON)
+        shop_after = role_snapshot(client)
         server.kill()
         server.start()
         client = login(args.port, account)
         stored = role_snapshot(client)
         bag_stored = bag_items(client)
+        shop_rows = shop_buy_num(client)
+        shop_repeat = shop_buy(client, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON)
+        shop_stored = role_snapshot(client)
         client.close()
         failures += not step("the potion was consumed and the stage was cleared",
                              used == 0 and fight_code == 1
@@ -660,6 +670,16 @@ def main() -> int:
             f"status={buy_status} times={buy_times} "
             f"energy {buy_before['energy']}->{buy_after['energy']}->{stored['energy']} "
             f"diamond {buy_before['gold']}->{buy_after['gold']}->{stored['gold']}")
+        failures += not step(
+            "SIGKILL keeps the shop counter (cs_shop_buy saved)",
+            shop_status == 1
+            and shop_after["coin"] == shop_buy_before["coin"] - 500
+            and stored["coin"] == shop_after["coin"]
+            and shop_rows == [(SHOP_WEAPON_ID, SHOP_GOODS_WEAPON, 1, 1, 0)]
+            and shop_repeat == 8
+            and shop_stored["coin"] == shop_after["coin"],
+            f"status={shop_status} rows={shop_rows} repeat={shop_repeat} "
+            f"coin {shop_buy_before['coin']}->{shop_after['coin']}->{stored['coin']}")
 
         print("phase 9: the season parameters come from the database")
         server.stop()

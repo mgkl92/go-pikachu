@@ -67,7 +67,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 9;
+constexpr int kSchemaVersion = 10;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -268,6 +268,21 @@ bool Repository::Migrate() {
     version = 9;
     if (!SetUserVersion(version)) return false;
   }
+  // v9 -> v10: shop purchase counters. `BuyNum` in xml/shop/goods caps how many
+  // units a role may buy; the client asks for the counters with cs_shop_buy_num
+  // (0x29CD) while loading, so they have to outlive a restart.
+  if (version < 10) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS shop_purchase("
+              "role_id INTEGER NOT NULL,"
+              "goods_id INTEGER NOT NULL,"
+              "bought INTEGER NOT NULL DEFAULT 0,"
+              "updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, goods_id))")) {
+      return false;
+    }
+    version = 10;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -350,6 +365,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadDungeonClears(&role);
   LoadChapterRewards(&role);
   LoadDungeonAttempts(&role);
+  LoadShopPurchases(&role);
   return role;
 }
 
@@ -420,6 +436,33 @@ bool Repository::LoadDungeonAttempts(Role* role) {
     attempt.used = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
     attempt.reset_times = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
     role->dungeon_attempts[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] = attempt;
+  }
+  return true;
+}
+
+bool Repository::LoadShopPurchases(Role* role) {
+  Statement stmt(db_, "SELECT goods_id,bought FROM shop_purchase WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->shop_purchases[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] =
+        static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+  }
+  return true;
+}
+
+bool Repository::SaveShopPurchases(const Role& role) {
+  if (!role.shop_purchases_dirty) return true;
+  for (const auto& [goods_id, bought] : role.shop_purchases) {
+    Statement stmt(db_,
+                   "INSERT INTO shop_purchase(role_id,goods_id,bought) VALUES(?1,?2,?3) "
+                   "ON CONFLICT(role_id,goods_id) DO UPDATE SET bought=?3");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, goods_id);
+    stmt.BindInt(3, static_cast<int>(bought));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save shop purchase failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
   }
   return true;
 }
@@ -510,7 +553,9 @@ bool Repository::SaveRole(Role& role) {
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
-  if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok) {
+  const bool shop_ok = SaveShopPurchases(role);
+  if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
+      !shop_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -518,6 +563,7 @@ bool Repository::SaveRole(Role& role) {
   role.dungeon_clears_dirty = false;
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
+  role.shop_purchases_dirty = false;
   return true;
 }
 

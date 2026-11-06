@@ -81,11 +81,13 @@ class Repository {
   bool SaveDungeonClears(const Role& role);  // upserts dungeon_clear inside SaveRole's transaction
   bool SaveChapterRewards(const Role& role);  // upserts chapter_reward, same transaction
   bool SaveDungeonAttempts(const Role& role);  // upserts dungeon_attempt, same transaction
+  bool SaveShopPurchases(const Role& role);   // upserts shop_purchase, same transaction
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);
   bool LoadDungeonAttempts(Role* role);
+  bool LoadShopPurchases(Role* role);
 
   sqlite3* db_ = nullptr;
 };
