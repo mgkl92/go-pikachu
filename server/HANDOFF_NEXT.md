@@ -9,7 +9,8 @@
 
 **M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）；
 **M9（经济系统）切片 1–2 已落地**（买体力、商店购买，规格见 `M9_ECONOMY.md`）；
-**M10（邮件）切片 1 已落地并真机验过**（收件箱 / 领取，规格见 `M10_MAIL.md`）。
+**M10（邮件）切片 1–2 已落地并真机验过**（收件箱 / 领取 / 批量领取 / 删除，
+规格见 `M10_MAIL.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -44,10 +45,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `8e9859a` | **M9 切片 1 买体力**：`cs_role_buy_energy` 0x2779→0x277A + `role_buyenergy` 价格曲线 + schema v9 | 断言（50/50/100 钻石曲线、拒绝、SIGKILL 存活）|
 | `6bfba72` | **M9 切片 2 商店**：`cs_shop_buy` 0x29D0→0x29D1 + `cs_shop_buy_num` 0x29CD→0x29CE + `MoneyType` 钉死（currency.xml）+ schema v10 | 断言（500 金币买 12001、限购 8、货币 2/3/6、VIP 7、SIGKILL 存活）|
 | `30e381a` | **M10 切片 1 邮件**：`cs_mail_unread_num` 0x2C9C / `cs_mail_info` 0x2C89 / `cs_mail_draw_reward` 0x2C8E + `sMailCell` 记录布局（`TK_MailsOperator::insert`）+ schema v11 | **真机**（列表 / 详情 / 获得图标 / 领取 / 红点）+ 断言（7 条 + SIGKILL 3 条）|
+| `32cf920` | **M10 切片 2 邮件**：`cs_mail_draw_all` 0x2CB6→0x2CB7（聚合一个 `p_reward` 块）+ `cs_mail_delete` 0x2C90→0x2C91 + `p_reward`/`TK_RewardData` 布局 | **真机**（批量领取弹窗 + `经验果实*3` + 「没有邮件可领取了」+ 详情「关闭」删信）+ 断言（7 条 + SIGKILL 1 条）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（99 条断言）+
-`python3 tools/persistence_check.py`（九阶段 50 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（104 条断言）+
+`python3 tools/persistence_check.py`（九阶段 51 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -86,10 +88,13 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > `MoneyType` 已钉死：1 钻石 / 2 金币 / 3 徽章 / 4 积分 / 6 公会货币 / 9 奥义结晶 /
 > 10 荣誉 / 11 竞技场奖章 / 12 砸蛋积分 / 13 飞行石 / 14 修行积分 / 15 精灵印记 /
 > 16 联盟金币；服务端只建模了 1/2，其余回 status 6）。
-> M10 切片 1 已落地：邮件（`cs_mail_unread_num` 0x2C9C / `cs_mail_info` 0x2C89 /
-> `cs_mail_draw_reward` 0x2C8E，`mail` 表 schema v11）。`sMailCell` 的线上布局从
-> `TK_MailsOperator::insert @0x1d8b48c` 逐字段解出；**tid 0 = 无模板**，客户端用固定
-> 标题「系统信息」+ 服务端自带正文渲染，真机已确认（含 `获得:` 段与图标）。
+> M10 切片 1–2 已落地：邮件（`cs_mail_unread_num` 0x2C9C / `cs_mail_info` 0x2C89 /
+> `cs_mail_draw_reward` 0x2C8E / `cs_mail_draw_all` 0x2CB6 / `cs_mail_delete` 0x2C90，
+> `mail` 表 schema v11）。`sMailCell` 的线上布局从 `TK_MailsOperator::insert
+> @0x1d8b48c` 逐字段解出；**tid 0 = 无模板**，客户端用固定标题「系统信息」+ 服务端
+> 自带正文渲染，真机已确认（含 `获得:` 段与图标）。批量领取回的是 `p_reward` 块
+> （`TK_RewardData::init`：coin/roleExp/gerExp/gold/reputation + 两张表），和
+> `PM_RewardInfo` 同一格式，服务端只有一份 `WriteRewardInfo`。
 > 规格与缺口见 `M10_MAIL.md`。
 > 下一步：动作流、其余货币渠道、充值、邮件线上产出渠道（首领/竞技场改走邮件）。
 
@@ -426,8 +431,9 @@ M9 切片 2（`6bfba72`）：**商店购买**。`cs_shop_buy`（0x29D0）请求
 否则买完会看到价格/余额没变（背包和库里的数是对的）。
 
 下一刀候选（按收益/风险）：
-1. ~~邮件~~ **已做**（`30e381a`：0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取，
-   `sMailCell` 布局见 `M10_MAIL.md`，真机验过）。
+1. ~~邮件~~ **切片 1–2 已做**（`30e381a` 收件箱/领取、`32cf920` 批量领取/删除；
+   0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取 / 0x2CB6 批量 / 0x2C90 删除，
+   `sMailCell` 与 `p_reward` 布局见 `M10_MAIL.md`，真机验过）。
 2. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/修行/
    精灵印记/联盟金币 —— 角色快照里已有槽位（现在写 0），但得先有产出渠道
    （任务/活动/副本），否则加了字段也永远买不起。
@@ -472,7 +478,7 @@ M9 切片 2（`6bfba72`）：**商店购买**。`cs_shop_buy`（0x29D0）请求
 | `HANDOFF_M6.md` §8–§10 | 4 KB | 工具表 + 基线自检 + 开工提示词 |
 | `M8_DUNGEONS.md` | 3 KB | M8 规格：副本/章节链、`sc_battle_progress` 真实布局、验收表 |
 | `M9_ECONOMY.md` | 9 KB | M9 规格：`MoneyType` 证据表、买体力/商店切片、验收表 |
-| `M10_MAIL.md` | 7 KB | M10 规格：`sMailCell` 逐字段布局、tid 0 渲染路径、真机验收、缺口 |
+| `M10_MAIL.md` | 13 KB | M10 规格：`sMailCell` 逐字段布局、`p_reward` 布局、tid 0 渲染路径、批量领取/删除、真机验收、缺口 |
 | `M7_PERSISTENCE.md` | 6 KB | M7 规格：迁移/存档时机/验收矩阵（已完成） |
 | `PROTOCOL_REAL.md` | 19 KB | `sc_*` 字段序列（反编译证据） |
 | `protocol.yaml` | 262 KB | 1,354 条命令契约，**用 grep 查，不要读** |
@@ -541,23 +547,29 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `vsi*` / `guest_*` 角色，别再往上写；要测就起临时服 + 临时 db。
 - **商店未真机验**：协议层已断言（第 13c 步 / 阶段 8），但商店入口的点击坐标、
   货币图标/限购文案都还没在模拟器上看过。进店前先确认当前在哪一层。
-- **邮件已真机验**（`30e381a`）：信封 `(100,1828)`、`查看` `(889,647)`、
-  `领取` `(538,1437)`、面板 `✕` `(991,358)`。分类页签 = 系统 / 邀请请求 / 私人，
+- **邮件已真机验**（`30e381a`、`32cf920`）：信封 `(100,1828)`、`查看` `(889,647)`、
+  `领取` `(538,1437)`、`批量领取` `(538,2006)`、奖励弹窗 `确定` `(538,1380)`、
+  详情 `关闭` `(538,1194)`、面板 `✕` `(991,358)`。分类页签 = 系统 / 邀请请求 / 私人，
   1 号箱就是「系统」。红点在**重开面板**后才会清零（客户端只在自己发
-  `cs_mail_info` 时刷），不是 bug。
+  `cs_mail_info` 时刷），不是 bug。**系统邮件详情页只有一个按钮**：有奖励时是
+  「领取」（0x2C8E），无奖励时写着「关闭」但实际绑 `OnClickDelete` → 发
+  0x2C90 把邮件删掉（真机两次确认）；标题栏的 ✕ 才只关窗。
+  批量领取后客户端会先 `removeALLMessage` 再弹窗，所以列表会瞬间清空、
+  红点滞后，重开面板才回正。
 - 服务端 `12381` 跑的是**最新二进制**（schema v11：`dungeon_clear` +
   `chapter_reward` + `dungeon_attempt` + `shop_purchase` + `mail`；载入日志
   `230 chapters, 2267 dungeons, 39 special dungeons` 后跟
   `101 shops, 1336 goods`），带 `PKQ_NANM_STATE=4` 和 `PKQ_MAIL_DEMO=1`
-  （后者只在登录时、1 号箱为空时塞一封带 3 个经验果的「系统信息」邮件，
-  真机验收全靠它），没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，
+  （后者只在登录时、1 号箱为空时塞**两封**「系统信息」邮件：一封带 3 个经验果、
+  一封没奖励，真机验收全靠它），没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，
   真实领奖走 `cs_nanm_get_reward`）。
   `data/pkq.db`：`world_boss` 为空（见下），
   `world_boss_season = (1, <now+3600>, 0, 5020, 10, 1000000, 3600, 5000)`（v3 参数列）；
   `user_version = 11`（本轮从 v10 迁移，新建空的 `mail`；
   v10 备份在 `/tmp/pkq-v10-backup.db`，v9/v8/v7/v6/v5/v4 也在 `/tmp`）。
-  48 个角色、`dungeon_clear` 0 行、`shop_purchase` 0 行、`mail` 0 行（demo 邮件
-  已在真机上领掉，行随之删除；角色 1 的经验果 4 → 7）——`vsh11106` 的
+  48 个角色、`dungeon_clear` 0 行、`shop_purchase` 0 行、`mail` 0 行（两封演示
+  邮件都被真机操作消掉了：一封批量领取、一封点「关闭」删掉；角色 1 的经验果
+  4 → 7 → 13）——`vsh11106` 的
   `highest_stage=1` 是旧语义（一个章节=一场），要看到副本界面的星级得重打第 1 章的
   30001/30002。
   **榜单现在是空的**：上一届在 v3 迁移那次启动时正好到期，

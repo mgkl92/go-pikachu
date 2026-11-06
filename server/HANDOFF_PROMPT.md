@@ -8,7 +8,8 @@
 接手 `pkq-server`：《去吧皮卡丘 / 热血精灵王》的 C++20 单机服务端（协议 framing、
 SQLite 持久化、真机联调）。**M6、M7 已完成，M8（副本与章节链）已收口，
 M9（经济系统）切片 1–2 已落地**（买体力、商店购买），
-**M10（邮件）切片 1 已落地并真机验过**（收件箱 / 领取），schema 已到 v11。
+**M10（邮件）切片 1–2 已落地并真机验过**（收件箱 / 领取 / 批量领取 / 删除），
+schema 已到 v11。
 
 ## 先读（按顺序；大文件禁止整读）
 
@@ -16,8 +17,8 @@ M9（经济系统）切片 1–2 已落地**（买体力、商店购买），
    §8 环境与坑。
 2. `server/M8_DUNGEONS.md` —— M8 规格：客户端真实布局（已反编译确认）、切片、
    验收表。`server/M9_ECONOMY.md` —— 经济系统（买体力、商店已做）。
-   `server/M10_MAIL.md` —— 邮件（`sMailCell` 逐字段布局、tid 0 的渲染路径、
-   真机截图与缺口）。M7 的规格 `M7_PERSISTENCE.md` 只在改持久化时才看。
+   `server/M10_MAIL.md` —— 邮件（`sMailCell` 逐字段布局、`p_reward`/`TK_RewardData`
+   布局、tid 0 的渲染路径、批量领取/删除、真机截图与缺口）。M7 的规格 `M7_PERSISTENCE.md` 只在改持久化时才看。
 3. 需要细节时 `grep`：`server/HANDOFF_M6.md`（§6 是 40 条“不要重复的判断”）、
    `server/PROTOCOL_REAL.md`、`server/protocol.yaml`（327 KB / 262 KB，**不要整读**）。
 
@@ -30,10 +31,10 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1    # 99 条断言
+python3 tools/vertical_slice.py 12384 vs1    # 104 条断言
 python3 tools/vertical_slice.py 12384 vs2    # 同一 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 50 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 51 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 用 vs1、vs2 各跑一遍全绿**：状态已持久化，**同一
@@ -68,10 +69,11 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 50 条�
 12. ~~商店购买~~（`6bfba72`，M9 切片 2）：`cs_shop_buy` 0x29D0→0x29D1、
     `cs_shop_buy_num` 0x29CD→0x29CE、`shop_purchase` schema v10；`MoneyType`
     已钉死（`currency.xml` 的 `Type`，服务端只建模 1 钻石 / 2 金币，其余回 6）。
-13. ~~邮件~~（`30e381a`，M10 切片 1）：0x2C9C 红点 / 0x2C89 列表 /
-    0x2C8E 领取，`sMailCell` 布局从 `TK_MailsOperator::insert` 解出，
-    `mail` 表 schema v11，真机验过（规格 `M10_MAIL.md`）。
-    剩下的：批量领取、精灵附件图标、首领/竞技场改走邮件。
+13. ~~邮件~~（`30e381a` + `32cf920`，M10 切片 1–2）：0x2C9C 红点 / 0x2C89 列表 /
+    0x2C8E 领取 / 0x2CB6 批量领取 / 0x2C90 删除，`sMailCell` 布局从
+    `TK_MailsOperator::insert` 解出，`mail` 表 schema v11，真机验过
+    （规格 `M10_MAIL.md`）。剩下的：精灵附件图标（客户端只画道具表）、
+    首领/竞技场改走邮件、`expire_time` 过期清理。
 14. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/
     修行/精灵印记/联盟金币——快照里已有槽位（现在写 0），但得先有产出渠道。
 15. **动作流**：`structDatas` mode 非 0 的 96 字节动作对象（真机标高风险）。
@@ -86,8 +88,8 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 50 条�
 - 服务端已在跑：`PKQ_NANM_STATE=4 PKQ_MAIL_DEMO=1 ./build/pkq-server --port 12381
   --http-ports 80,11010,12380 --advertise-ip 127.0.0.1 --db data/pkq.db`
   （schema **v11**，迁移备份 `/tmp/pkq-v10-backup.db`；没开 `PKQ_NANM_REWARD_DEMO`；
-  `PKQ_MAIL_DEMO` 只影响“登录时 1 号箱为空就补一封带 3 个经验果的系统邮件”，
-  真机验邮件靠它，不想再种就别带）。
+  `PKQ_MAIL_DEMO` 只影响“登录时 1 号箱为空就补两封系统邮件（一封带 3 个经验果、
+  一封无奖励）”，真机验邮件靠它，不想再种就别带）。
 - 模拟器 `emulator-5554`（`-gpu swiftshader_indirect`），客户端
   `net.crimoon.pm.quickgame`（fix27，md5 `64e87d88f2ceff93a39505c58d798c50`）。
   **会话已死**（服务端重启过）：动手前先 `bash tools/m5_launch.sh` 冷启动。

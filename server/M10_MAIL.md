@@ -1,4 +1,4 @@
-# M10 邮件系统（切片 1：收件箱 / 领取）
+# M10 邮件系统（切片 1：收件箱 / 领取；切片 2：批量领取 / 删除）
 
 反编译对象：`reverse/work/libgame_arm64.so`（客户端 fix27）。所有偏移都是文件偏移
 = 虚拟地址。
@@ -10,6 +10,8 @@
 | 未读数 | `cs_mail_unread_num` **0x2C9C**（空包，`PM_LoadingManager::onEnterGame` 发一次）→ **0x2C9D** |
 | 列表 | `cs_mail_info` **0x2C89** `{u8 table}` → **0x2C8A** |
 | 领取 | `cs_mail_draw_reward` **0x2C8E** `{u64 mailId}` → **0x2C8F** `{u8 status}` |
+| 批量领取 | `cs_mail_draw_all` **0x2CB6**（空包）→ **0x2CB7** `{u16 n, n × p_reward}`，n=0 时末尾再一个 `u8`（2 = 「没有邮件可领取了」）|
+| 删除 | `cs_mail_delete` **0x2C90** `{u64 mailId, u8 table}` → **0x2C91** `{u8 status}`，1 = 成功、2 = 不存在、3 = 不能删除（`mail_delete_result`）|
 | 邮件对象 | 客户端 `sMailCell` 184 字节（`0xb8`），线上紧凑编码（见 §3） |
 | 分类 | `kmMailsTable` 1..5；真机标签页 = **系统 / 邀请请求 / 私人**（1 = 系统）|
 | status | 1 = 成功；2 = 「该邮件不存在、或者已被领过了」（同时删行）；3 = 只弹提示不删行 |
@@ -50,6 +52,56 @@ u8 status
 删邮件用的是 TK_MailData+0x48（= 发请求时缓存的 mailId），所以服务端只回一个字节
 就够，不用回显 id。
 ```
+
+### 2.4 `cs_mail_draw_all` (0x2CB6) / `0x2CB7`
+
+`批量领取` 按钮 = `TK_MailMainView::onOneKeyClick` @0x1d86910：它 new 一个
+`SerBuffer`，只写 `u8 0` + `u16 0x2CB6`，**没有任何参数**（不区分分类，也不带
+邮件 id）。应答在 `TK_MailMainView::onServerMsgRecv` @0x1d874a8 的 0x2CB7 分支：
+
+```
+removeALLMessage()            // 先把本地列表清空，不管服务端回了什么
+u16 n
+n × TK_RewardData::create(buf)
+  -> convert2TemplateValueArray -> TK_LayerRewardMore::create(array) + setCallBack
+if n == 0:
+  u8 status                   // 2 -> 「没有邮件可领取了！」
+```
+
+也就是说：服务端把整批奖励**聚合成一个 p_reward 块**回过去，客户端就弹一次
+「恭喜主人获得」；回 0 块 + `2` 才是“没有可领”的提示。这条分支不发
+`cs_mail_info`，所以面板空白/红点不刷新是客户端自己的流程，重开面板才回正。
+
+`p_reward` = `TK_RewardData::init` @0x1e2c97c 读的那块（**和 §3 的邮件记录无关**）：
+
+```
+u32 ×5   coin(+0x18 金币) roleExp(+0x1c) gerExp(+0x20) gold(+0x24 钻石) reputation(+0x28)
+u16 n_items, n_items × {u16 typeId, u16 level, u8 rank, u16 num}
+u16 n_gers,  n_gers  × {u16 typeId, u16 level, u16 star}
+```
+
+同一个编码也是 `PM_RewardInfo::Read` @0x11e9adc 的格式（战斗奖励、关卡预览都在
+用它），所以服务端只有一份 `WriteRewardInfo`。注意游戏里的措辞：
+`coin` = 金币、`gold` = 钻石 —— 正好和 `role.gold`/`role.diamond` 反着来。
+
+### 2.5 `cs_mail_delete` (0x2C90) / `sc_mail_delete` (0x2C91)
+
+`TK_MailSubItem::OnClickDelete` @0x1d8976c → `TK_MailData::cs_mail_delete`
+@0x1d80380 写 `u8 0` + `u16 0x2C90` + `u64 mailId` + `u8 queryMailTabel(mailId)`，
+请求 id 0x2C91。`sc_mail_delete` @0x1d80570：
+
+```
+removeALLMessage()  // 注意：清的是全部，不只是这一封
+u8 status -> TK_GameInfo::ShowWndTipLite("mail_delete_result.xml", status)
+removeMailEl(mailId)
+```
+
+status 只影响提示文案，**邮件在客户端一律被删掉**。所以服务端回 3（不能删除）
+只会让列表和服务端不一致（下次 `cs_mail_info` 又冒出来），服务端只用 1 / 2。
+
+真机两次确认了按钮的分布（见 §5）：系统邮件详情页只有**一个**按钮 —— 有奖励时
+文案是「领取」（`OnClickTake`），**没奖励时文案是「关闭」但绑的仍是
+`OnClickDelete`**，点下去就发 `0x2C90`。标题栏右上角的 ✕ 只关窗、不发任何请求。
 
 ## 3. `sMailCell` 线上编码（`TK_MailsOperator::insert` @0x1d8b48c 逐字段读出）
 
@@ -101,17 +153,37 @@ u8   ?                 -> +0xb0
 - 测试钩子 `0xF004 kCmdMailGrant`（仅本地测试/真机验证用）：`{u8 box, u16 tid,
   str content, u16 itemId, u32 itemCount}` → `{u8 status, u64 mailId}`。
   线上邮件来源（世界首领、竞技场结算）以后可以直接 `Role::AddMail`。
-- `PKQ_MAIL_DEMO=1`：登录时若分类 1 为空，塞一封带 3 个经验果的系统邮件 ——
-  真机验收全靠它（客户端自己没有任何“给自己发系统邮件”的入口）。
+- `OnMailDrawAll`（切片 2）：遍历所有分类里“有奖励”的邮件，把道具/货币按 id
+  合并（20007/20008 累加进回包的 `coin`/`gold` 两个计数器，其余进 `items`），
+  `GrantRewards` 一次入账，再 `RemoveMail` + `SaveRole`。回包固定 1 个
+  `p_reward` 块 + 末尾 `u8 1`；一封可领的都没有时回 `u16 0` + `u8 2`。
+- `OnMailDelete`（切片 2）：`{u64 id, u8 table}` 里的 table 只是 id 所在的分类，
+  真正的键是 id；删到了回 1，没删到（已领/已删）回 2。
+- `PKQ_MAIL_DEMO=1`：登录时若分类 1 为空，塞两封系统邮件 —— 一封带 3 个经验果，
+  一封没奖励（真机上「删除」只对有权限的邮件出现，见 §6）。真机验收全靠它
+  （客户端自己没有任何“给自己发系统邮件”的入口）。
 
 ## 5. 验收
 
 | 判据 | 手段 |
 |---|---|
 | 三个命令的包体 | `vertical_slice.py` 13d（7 条断言：空收件箱、计数、记录字段、空分类、领取到账、领完消失、重复领取回 2）|
-| 邮件跨重启存活、id 不变 | `persistence_check.py` 阶段 8（grant → SIGKILL → 同 id 仍在 → 领取到账 → 再重启不复活）|
+| 批量领取 / 删除 | `vertical_slice.py` 13e（7 条断言：删除成功且计数归零、重复删除回 2、两封待领计数=2、批量领取合并成一个 p_reward 块且背包到账、领完清空、二次批量领取回 `u16 0`+`u8 2`）|
+| 邮件跨重启存活、id 不变 | `persistence_check.py` 阶段 8（grant → SIGKILL → 同 id 仍在 → 领取到账 → 再重启不复活；再 grant → 删除 → SIGKILL → 仍是删掉的状态）|
 | 表结构升级 | 阶段 6（v1 旧库直升 v11）+ `SCHEMA_VERSION=11` |
 | **真机** | 2026-11-06，12381（`PKQ_MAIL_DEMO=1`）+ fix27：信封红点 → 系统页 `1` → 列表「系统信息 / 来自: 系统 / 时间」→ 详情正文 + `获得: 经验果实*3` + 图标 `x3` → 领取 → 邮件消失 + 背包 4→7 个经验果 → 重开面板红点清零 |
+
+切片 2 的真机验收（2026-11-07，同一环境，两封演示邮件）：
+
+| 操作 | 结果 |
+|---|---|
+| 打开邮箱 | 系统页两行、红点 `2` |
+| 按「批量领取」 | 「恭喜主人获得」弹窗 + 经验果实*3 + `确定`；DB 里带奖励那封消失、背包 7→10 |
+| 关弹窗后看列表 | **整列表被清空**（客户端 `removeALLMessage` 的副作用），红点仍显示 2 |
+| 关面板重开 | 剩 1 封、红点变 `1`（`cs_mail_info` / `cs_mail_unread_cnt` 重新拉过） |
+| 再按「批量领取」 | 「没有邮件可领取了！」提示，DB 不变 |
+| 打开无奖励那封的详情 | 只有一个按钮「关闭」，点下去客户端发 `0x2C90`（9 字节 `{u64 id, u8 box}`），服务端回 1 → 邮件从列表和库里都消失 |
+| 详情右上角 ✕ | 只关窗，不发请求（与上面的「关闭」不是同一个节点） |
 
 真机同时确认了几件只能看的事：分类 1 就是「系统」页；tid 0 的固定标题是
 「系统信息」；`来自: 系统` 由客户端自己填；`获得:` 段和图标完全由奖励表生成
@@ -124,7 +196,15 @@ u8   ?                 -> +0xb0
 2. **未读 ≠ 已读**：客户端没有“标记已读”的请求，红点只在领取/删信后才会掉。
 3. **附件图标上限**：`updateRewardNode` 只把第一张表（道具）转成图标，精灵表
    不画；要发精灵奖励得先确认真机上怎么显示。
-4. **批量领取**（`批量领取` 按钮）没实现，它走的应该是 `cs_mail_draw_reward`
-   逐封或另一个命令（`cs_mail_more`/`cs_mail_delete` 在本次范围内没解）。
-5. **线上产出渠道**：世界首领/竞技场仍然直接发奖，没有改走邮件。
-6. **有效期**：`expire_time` 已落库但服务端不做过期清理（客户端也不看这个字段）。
+4. **批量领取后红点会滞后**：0x2CB7 分支先 `removeALLMessage` 再去拉数据，所以
+   领完必须重开面板才一致；服务端这边一领完就删信，没有别的手段。
+5. **「关闭」= 删除**：fix27 的详情页只有一个按钮，无奖励时写着「关闭」却绑
+   `OnClickDelete`，玩家以为只是关窗、实际邮件被删掉了（真机确认，非服务端问题）。
+   带同意/拒绝/回复按钮的是好友/邀请那类邮件，本次没碰。
+6. **`cs_mail_more`（0x2CA6）还是桩**：请求体也是 `{u8 table, u64 cursor}`（9 字节，
+   真机抓到），桩回一个空页 `{0,0,u16 0,0}`，客户端会退回去重发 `cs_mail_info`。
+   我们的列表一页就够，所以只是“翻页无定义”，不影响正常流程。
+7. **线上产出渠道**：世界首领/竞技场仍然直接发奖，没有改走邮件。
+8. **有效期**：`expire_time` 已落库但服务端不做过期清理（客户端也不看这个字段）。
+9. **精灵附件不画图标**：批量领取会把精灵塞进回包的精灵表（`{typeId, level,
+   star}`，按数量展开），但 `updateRewardNode` 只用第一张表，真机看不到。
