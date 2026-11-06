@@ -7,7 +7,7 @@
 
 ## 1. 现状（一句话）
 
-**M7 已收口，M8（副本与章节链）切片 1–10 已落地**（规格见 `M8_DUNGEONS.md`）。
+**M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -38,9 +38,10 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `11e53cb` | 困难页/群岛页：`chapterlist2`（页 2）+ `chapterlist3`（页 4），`type` 改成**页 id**（1/2/4），每页一条前沿 | 断言（三页各一行、两页副本可挑战、`highest_stage` 不动）|
 | `4e1436f` | 扫荡：`cs_battle_dungeon_raids`（0x27E6→0x27E7）+ `p_reward` 格式 + 3 星门槛 | 断言（扫荡给奖励、扣体力/次数、没 3 星回 4、未知副本回 5）|
 | `7e8f752` | 战斗包体改成 `structDatas` 布局（`u16 mode`，mode 0 = 空动作流）| 断言（`mode == 0`、`count == 0`，全部挑战解析走新 `challenge()`）|
+| `8ccb10f` | **结算包体**：status 1 + `sc_fight_request`(mode 0) + `sc_fight_reward` + `sc_fight_sore`；修扫荡 `p_reward` 尾字段 | 断言（`score == 3`、`win == 1`、`status == 1`）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（79 条断言）+
+`python3 tools/vertical_slice.py <port> <account>`（80 条断言）+
 `python3 tools/persistence_check.py`（九阶段 46 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
@@ -72,9 +73,10 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > 切片 8 已落地（**页 id**：`chapterlist2`/`chapterlist3` 载入，`type` = 1/2/4，
 > 每页一条前沿；切片 1–7 把恒为 0 的章节 `type` 当页 id 发，真机会空）。
 > 切片 9 已落地（**扫荡**：0x27E6/0x27E7、`p_reward` 格式、3 星门槛）。
-> 切片 10 已落地（**战斗包体**：status 0 后是 `structDatas` 的 `u16 mode`，
-> mode 0 = 空动作流 + 结果字节；真机未验）。
-> 下一步：动作流（mode 非 0 的 96 字节动作序列）、结算包体（status 1）。
+> 切片 10/11 已落地：status 0 在客户端**没有分支**（返回 null，包体被丢弃），
+> 真正开战的是 **status 1**（`sc_fight_request` mode 0 + `sc_fight_reward` +
+> `sc_fight_sore`）；真机未验。
+> 下一步：动作流（mode 非 0 的 96 字节动作序列）、真机验证结算页。
 
 ---
 
@@ -381,9 +383,16 @@ u16 n2 + n2×pItemView}`。status 2–7 的文案从客户端字符串读出（�
 的 MVP 包体让客户端从 `dungeonId` 低 16 位开始解析，全错位；现在按 mode 0 发，
 遥测字段（seed/exp/gold/log）留在结果字节之后，客户端不读。
 
-下一刀：**动作流**（mode 非 0 的动作序列，M9 主体）或**结算包体**（status 1 的
-`sc_fight_request` + `sc_fight_reward` + `sc_fight_sore`，读取顺序已解出）。
-`sc_battle_elite_update`（0x2806）反编译里**没有注册点**，确认不实现。
+切片 11（`8ccb10f`）：**结算包体**。反编译 `TK_NetStructFight::sc_battle_challenge
+@0x1d9bfa4` 的 switch 只有 1/2/3/4 四个分支，status 0 直接返回 `nullptr`；
+`PM_LayerDungeonUnit::sc_battle_challenge @0x149e6d0` 缓存包体后 `toFight
+@0x149da64` 再解析一次，拿到 null 就销毁缓存——所以 status 0 客户端什么都不做。
+现在发 status 1：`sc_fight_request`（mode 0 空动作流）+ `sc_fight_reward`
+（`u16 hasReward, u32 exp, u32 coin, u16 精灵行, u32 reputation, u16 道具行, u32 尾`）
++ `sc_fight_sore`（星级 u8）。顺带修了扫荡 `p_reward` 漏发的尾字段。
+
+下一刀：**动作流**（`structDatas` mode 非 0 的 96 字节动作对象），或真机验证
+结算页。`sc_battle_elite_update`（0x2806）反编译里**没有注册点**，确认不实现。
 
 **B. 战斗表现（逐回合 action 流）**
 
