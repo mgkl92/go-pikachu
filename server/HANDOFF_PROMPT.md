@@ -26,9 +26,9 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 29 条断言
+python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 34 条断言
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 32 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 35 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 连跑两遍全绿**：榜单和赛季都已持久化，断言不许
@@ -38,14 +38,16 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 32 条�
 ## 任务（M8，按顺序，一块一个提交）
 
 1. ~~切片 1：`cs_battle_progress` 按真布局~~（已提交 `b4808c3`）。
-2. ~~星级~~（已提交 `6990667`）：`stage_clear` 表（schema v4）+ perfect 列表 +
-   `PM_ChapterRewardState.totalScore`；判据（满星第 1 章 perfect 出现 `1001`、
-   重启后仍在）已进两个脚本。
-3. **接链**（建议下一刀）：`OnBattleChallenge` 校验 `activeneedpass` / `activeneedlevel`
-   （锁定提示的错误码要先用真机确认客户端弹哪句）。
-4. **首通奖励**：首通额外发一份章节奖励，重复打只发基础奖励；断言“同一关打两次，
-   金币第二次不增加，重启后仍不重复发”。
-5. **章节奖励领取**、**精英副本**（`type=1`，表在 `xml/exchapter`）。
+2. ~~星级~~（已提交 `6990667`）：星级按剩余血量，`PM_ChapterRewardState.totalScore`。
+3. ~~接链~~（已提交 `e8881eb`）：目录改成以副本为单位（`DungeonProto` 967 个），
+   `cs_battle_challenge` 校验 `activeneedlevel` + `activeneedpass`，拒绝回 `u8 4`；
+   星级表换成 `dungeon_clear`（schema v5）；能量按副本 `costenergy` 扣。
+   判据（30002/30011 回 status 4、30001→30002→第 2 章解锁、`bestScore` 逐副本）已进
+   两个脚本；真机提示语还没看。
+4. **首通奖励**（建议下一刀）：整章第一次清完发章节奖励，重复打只发基础奖励；
+   断言“同一关打两次，金币第二次不增加，重启后仍不重复发”。
+5. **章节奖励领取**、**每日次数/`cs_battle_reset_dungeon`**、**精英副本**
+   （`type=1`，表在 `xml/exchapter`）、**星级送结算页**（`sc_fight_sore`）。
 
 规矩：**一个会话 = 一个可交付**（实现 + 断言 + 文档 + 提交），不要攒着。
 提交信息用英文 Conventional Commits：一行标题 + 空行 + `-` 列表正文。
