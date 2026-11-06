@@ -26,9 +26,9 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 55 条断言
+python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 66 条断言
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 43 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 46 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 连跑两遍全绿**：榜单和赛季都已持久化，断言不许
@@ -51,8 +51,10 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 43 条�
    `cs_battle_obtain_boss_reward`（0x27F1）+ `hasBossReward`，schema v7。
 6. ~~每日次数~~（已提交 `cd96488`）：`dungeon_attempt`（schema v8）+
    `restTimes`/`resetTimes` + `cs_battle_reset_dungeon`（0x27EB，1000 金币）。
-7. **精英副本**（建议下一刀）：`type=1`，`chapterpage2/4/5` + `exchapter` +
-   `boss_reward` 的 3xxx 行；然后**星级送结算页**（`sc_fight_sore`）。
+7. ~~特殊副本~~（已提交 `7823e27`）：`chapter_special.xml` 39 行 +
+   `cs_battle_elite`/`get`/`refresh`（0x27FE/0x2801/0x2803）。
+8. **特殊副本刷新语义**（建议下一刀）：`refresh` 现在幂等，`sc_battle_elite_update`
+   （0x2806）也没发；然后**星级送结算页**（`sc_fight_sore`）。
 
 规矩：**一个会话 = 一个可交付**（实现 + 断言 + 文档 + 提交），不要攒着。
 提交信息用英文 Conventional Commits：一行标题 + 空行 + `-` 列表正文。

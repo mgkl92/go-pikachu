@@ -7,7 +7,7 @@
 
 ## 1. 现状（一句话）
 
-**M7 已收口，M8（副本与章节链）切片 1–6 已落地**（规格见 `M8_DUNGEONS.md`）。
+**M7 已收口，M8（副本与章节链）切片 1–7 已落地**（规格见 `M8_DUNGEONS.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -34,10 +34,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `d2ace77` | 星级宝箱：`cs_battle_star_reward`（0x27E9）+ `chapter_reward`（schema v6）+ `rewardState` 位图 | 断言（10101 到账、重领拒绝、重启后仍在）|
 | `23e6922` | 章节 boss 宝箱：`boss_reward` 表 + `cs_battle_obtain_boss_reward`（0x27F1）+ `hasBossReward`（schema v7）| 断言（500000 金币 + 8 组道具、重领拒绝、重启后仍在）|
 | `cd96488` | 每日次数 + 付费重置：`dungeon_attempt`（schema v8）+ `restTimes`/`resetTimes` + `cs_battle_reset_dungeon`（0x27EB）| 断言（用光回 status 2、重置回满、跨天回满、重启后仍在）|
+| `7823e27` | 特殊副本：`chapter_special.xml` 39 行 + `cs_battle_elite`（0x27FE→0x2800）/`get`（0x2801→0x2802）/`refresh`（0x2803→0x2804）+ 挑战复用 | 断言（列表 39 项、预览奖励、rank 记通关、重启后仍在、type 不符被拒）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（55 条断言）+
-`python3 tools/persistence_check.py`（九阶段 43 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（66 条断言）+
+`python3 tools/persistence_check.py`（九阶段 46 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -63,7 +64,9 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > `cs_battle_obtain_boss_reward` 0x27F1，`hasBossReward` 红点，schema v7）；
 > 切片 6 已落地（**每日次数**：`maxtimes` 上限、`restTimes`/`resetTimes`、
 > status 2、`dungeon_attempt` schema v8；**付费重置** 0x27EB，1000 金币）。
-> 下一步：精英副本、星级送结算页。
+> 切片 7 已落地（**特殊副本**：`chapter_special.xml` 39 行、`cs_battle_elite`
+> 列表/get/refresh、挑战复用 `cs_battle_challenge`，type = specialType）。
+> 下一步：特殊副本刷新语义、星级送结算页。
 
 ---
 
@@ -343,8 +346,16 @@ u16 chapterId, u16 dungeonId`（status 和 flag 都要 1）；`hasBossReward` �
 跨天读取即归零）。价格是服务端自定的（反编译没有价格表），真机看到确认框文案后
 再对齐。
 
-下一刀：**精英副本**（`type=1`，`chapterpage2/4/5` + `exchapter` +
-`boss_reward` 的 3xxx 行），然后星级送结算页（`sc_fight_sore`）、动作流。
+切片 7（`7823e27`）：**特殊副本**。`chapter_special.xml` 39 行（13 组 × 精英/
+宝藏/奇遇）载入 `SpecialDungeonProto`；三条新命令 `cs_battle_elite`（0x27FE →
+0x2800，`u16 n × PM_EliteInfo{chapterID, dungeonID, rank, PM_RewardInfo}`）、
+`cs_battle_elite_get`（0x2801 → 0x2802）、`cs_battle_elite_refresh`（0x2803 →
+0x2804）；挑战仍走 `cs_battle_challenge`，type = `specialType`（1/2/3），只校验
+`activeneedpass`，能量/次数/结算/`dungeon_clear` 全复用。刷新语义表里查不到，
+服务端做成幂等只回 rank。
+
+下一刀：**特殊副本刷新语义**（`sc_battle_elite_update` 0x2806 也没发）、星级送
+结算页（`sc_fight_sore`）、动作流。
 
 **B. 战斗表现（逐回合 action 流）**
 
@@ -447,7 +458,8 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   跑在 `12381` 上（那是手机在用的库）。这个库里还留着历史遗留的几十个
   `vsi*` / `guest_*` 角色，别再往上写；要测就起临时服 + 临时 db。
 - 服务端 `12381` 跑的是**最新二进制**（schema v8：`dungeon_clear` +
-  `chapter_reward` + `dungeon_attempt`），带 `PKQ_NANM_STATE=4`，
+  `chapter_reward` + `dungeon_attempt`；载入日志含 `39 special dungeons`），
+  带 `PKQ_NANM_STATE=4`，
   没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，真实领奖走 `cs_nanm_get_reward`）。
   `data/pkq.db`：`world_boss` 为空（见下），
   `world_boss_season = (1, <now+3600>, 0, 5020, 10, 1000000, 3600, 5000)`（v3 参数列）；
