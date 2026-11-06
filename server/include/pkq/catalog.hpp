@@ -70,6 +70,29 @@ struct DungeonProto {
   uint16_t max_times = 0;     // `maxtimes`, sent back as PM_DungeonInfo.restTimes
 };
 
+// A special dungeon from `xml/chapter/chapter_special.xml`. The file holds three
+// kinds of one-off dungeons (the header comment: 1 = elite, 2 = treasure,
+// 3 = adventure); they belong to the 4xxx chapters but no `chapter_<id>` file or
+// chapterlist row exists for those, so they are not part of the chapter chain.
+// Their protocol is the `cs_battle_elite` family, not `cs_battle_info`.
+struct SpecialDungeonProto {
+  uint32_t id = 0;
+  uint32_t belong_chapter_id = 0;  // `belongChapterID`, 4001-4080
+  uint16_t special_type = 0;       // `specialType`: 1 elite, 2 treasure, 3 adventure
+  uint32_t number = 0;             // `Number`
+  std::string name;
+  uint32_t need_pass = 0;    // `activeneedpass`, another dungeon id; 0 = open
+  uint32_t energy_cost = 1;  // `costenergy`
+  uint32_t reward_exp = 0;   // `exprole`
+  uint32_t reward_general_exp = 0;  // `expgeneral`
+  uint32_t reward_gold = 0;  // `coin`
+  uint32_t drop_item1 = 0;   // `dropitem1`, a preview item for PM_RewardInfo
+  uint32_t drop_item2 = 0;   // `dropitem2`
+  uint32_t enemy_type_id = 0;  // `dungeon_icon`, a `general` type id
+  uint16_t enemy_level = 1;    // `dungeon_level`
+  uint16_t max_times = 0;      // `maxtimes`
+};
+
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.
 // The original table (`general_exp`) goes to level 600 with a 15-trillion total
 // and is unusable for a self-hosted server (see UPGRADE_COST.md).
@@ -87,11 +110,15 @@ class Catalog {
   [[nodiscard]] const GerProto* FindGer(uint32_t type_id) const;
   [[nodiscard]] const StageProto* FindStage(uint32_t id) const;
   [[nodiscard]] const DungeonProto* FindDungeon(uint32_t id) const;
+  [[nodiscard]] const SpecialDungeonProto* FindSpecialDungeon(uint32_t id) const;
   [[nodiscard]] const ChapterRewardProto* FindChapterReward(uint32_t id) const;
   // Dungeon ids of one chapter in table order; empty when the chapter file is
   // missing.
   [[nodiscard]] const std::vector<uint32_t>& DungeonsOfChapter(uint32_t chapter_id) const;
   [[nodiscard]] const std::vector<DungeonProto>& dungeons() const { return dungeons_; }
+  [[nodiscard]] const std::vector<SpecialDungeonProto>& special_dungeons() const {
+    return special_dungeons_;
+  }
   [[nodiscard]] const std::vector<StageProto>& stages() const { return stages_; }
   [[nodiscard]] size_t ger_count() const { return gers_.size(); }
 
@@ -105,6 +132,8 @@ class Catalog {
   std::vector<DungeonProto> dungeons_;
   std::unordered_map<uint32_t, size_t> dungeon_index_;
   std::unordered_map<uint32_t, std::vector<uint32_t>> chapter_dungeons_;
+  std::vector<SpecialDungeonProto> special_dungeons_;
+  std::unordered_map<uint32_t, size_t> special_dungeon_index_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
 };
 

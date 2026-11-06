@@ -97,6 +97,41 @@ chapterId/dungeonId 取 `+0x220`/`+0x224`）。应答 0x27F2
 `19997295 + status`。反编译里**没有重置价格表**，客户端也只显示 `resetTimes`
 计数，所以价格是服务端自己定的（见切片 6）。
 
+**特殊副本**（精英 / 宝藏 / 奇遇）不在章节链里，它们有自己的表
+`xml/chapter/chapter_special.xml` 和协议家族。表头注释写明
+`specialType`：1 = 精英、2 = 宝藏、3 = 奇遇；39 行，13 组（每组三种各一个），
+`belongChapterID` 指向 4001–4080 这些只在 `chapterpage5` 里出现的章节。
+每行字段：`ID`（11xxx/12xxx/13xxx）、`Number`、`Name`、`activeneedpass`、
+`costenergy`、`maxtimes`、`coin`、`exprole`、`expgeneral`、`dropitem1/2`、
+`dungeon_icon`、`dungeon_level`、`belongChapterID`、`specialType`、`specialDes`。
+
+协议（`PM_AbsolvedInterface`，都在 0x27FE–0x2806 段）：
+
+| 命令 | 方向 | 格式 |
+|---|---|---|
+| 0x27FE `cs_battle_elite` | C→S | 空体 |
+| 0x2800 `sc_battle_elite` | S→C | `u16 n × PM_EliteInfo{u16 chapterID, u16 dungeonID, u8 rank, PM_RewardInfo}` |
+| 0x2801 `cs_battle_elite_get` | C→S | `u16 dungeonId` |
+| 0x2802 `sc_battle_elite_get` | S→C | `u8 status`（0 = 成功）+ `u16` 回显 + `PM_RewardInfo` |
+| 0x2803 `cs_battle_elite_refresh` | C→S | `u16 dungeonId` |
+| 0x2804 `sc_battle_elite_refresh` | S→C | `u8 status`，0 后接 `u16` 回显 + `u8 rank` |
+| 0x2806 `sc_battle_elite_update` | S→C 推送 | `u8 status` + 一项 `PM_EliteInfo` |
+
+`PM_EliteInfo` 的字段顺序由 setter 钉死：`setChapterID @0x1187564` → +0x18、
+`setDungeonID @0x1187574` → +0x1a、`setRank @0x1187584` → +0x1c；
+`sc_battle_elite @0x118a894` 按 +0x18/+0x1a/+0x1c 顺序读，再读一个
+`PM_RewardInfo`（`PM_RewardInfo::Read @0x11e9adc`：5×u32 + `u16 n × pItemView` +
+`u16 m × p_ger_view`，和 `p_reward_info2` 同形）。`sc_battle_elite_get
+@0x1188b14` 只读 status / echo / 一个 `PM_RewardInfo`，后面全是 UI；
+`sc_battle_elite_refresh @0x118aa68` 在 status 0 时读 echo 和 rank，
+非 0 直接走提示分支。挑战仍然复用 `cs_battle_challenge`（type = `specialType`）：
+`PM_LayerDoungenDetail_Essence::onFightClick @0x1479674`、`..._Adventure::onFightClick
+@0x1479714` 都走它；宝藏是 `PM_LayerDoungenDetail_Treasure::onGetClick
+@0x147991c` → `cs_battle_elite_get`。
+
+刷新没有价格表也没有本地扣费（`onRefreshClick @0x147987c` 直接发 id），
+刷新到底重掷什么在表里找不到，所以服务端暂时做成幂等：只回当前 rank。
+
 另外两条命令的请求体（都在 `PM_AbsolvedInterface`）：
 
 - `cs_battle_info @0x1189c88`（0x27DB）：`u8 type + u16 dungeonId`；应答
@@ -300,17 +335,47 @@ updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD�
 
 ---
 
+### 切片 7（本轮）：特殊副本目录与列表
+
+**表**：`chapter_special.xml` 的 39 行全部载入成 `SpecialDungeonProto`，
+`Catalog::FindSpecialDungeon` / `special_dungeons()`；载入日志变成
+`39 special dungeons`。这些副本**不进**章节链（没有 `chapter_<id>` 文件、
+`chapterlist` 里也没有 4xxx 行），所以 `highest_stage` 和 `sc_battle_progress`
+都不受影响。
+
+**协议**：新增 `cs_battle_elite`（0x27FE → 0x2800）、`cs_battle_elite_get`
+（0x2801 → 0x2802）、`cs_battle_elite_refresh`（0x2803 → 0x2804）三条。列表里
+`rank` = `dungeon_clear` 里该副本的星级，`PM_RewardInfo` 的预览 =
+`coin` / `exprole` / `expgeneral` + `dropitem1/2` 各 1 个（金币和声望列不存在，
+发 0）。
+
+**挑战**：`cs_battle_challenge` 先查章节副本，查不到再查特殊副本；特殊副本只校验
+`type == specialType` 和 `activeneedpass`（都是 0），跳过章节等级门槛，能量 /
+每日次数 / 结算 / `dungeon_clear` 全部复用同一条路径，敌人同样取
+`dungeon_icon` + `dungeon_level`（`MakeEnemy` 新增按 type/level 的重载）。
+输赢都扣次数，星级照旧按剩余血量。
+
+**断言**：`vertical_slice` 第 10g 步 11 条——列表 39 项、首项
+`(4001, 11001, 0)`、预览 `(12, 12, 0, 0, 0)` + 两个掉落、三类同属 4001、
+`get` 回显、未知副本回 1、`refresh` 回当前 rank、挑战扣 1 能量且 rank 变 ≥1、
+`refresh` 跟随新 rank、type 0/2 都被拒。`persistence_check` 阶段 5b 加 3 条：
+列表里 11001 rank 0、通关后 rank ≥ 1、重启后 rank 仍在。
+
+---
+
 ## 3. 后续切片
 
-1. **精英副本**：`type=1` 的章节表（`chapterpage2/4/5`、`exchapter`、
-   `boss_reward` 里的 3xxx 行）走同一套链路。
-2. **`cs_battle_get_boss_reward_info`（0x27F3）**：反编译里找不到调用点，
+1. **特殊副本的刷新语义**：`cs_battle_elite_refresh` 目前是幂等的，只回当前
+   rank；刷新该重掷什么（怪物？奖励？是否花钻石）表里没有，需要真机或更多反编译。
+2. **`sc_battle_elite_update`（0x2806）**：挑战/刷新后客户端可能需要这条推送来
+   更新单张卡片，现在没发（客户端会重新拉列表）。
+3. **`cs_battle_get_boss_reward_info`（0x27F3）**：反编译里找不到调用点，
    应答 0x27F4 的解析函数也没导出；客户端预览走本地表，所以暂时留 stub。
-3. **重置价格**：现在是服务端自定的 1000 金币，真机上看到确认框文案后对齐。
-4. **星级送到结算页**：客户端有 `TK_NetStructFight::sc_fight_sore(SerBuffer*,
+4. **重置价格**：现在是服务端自定的 1000 金币，真机上看到确认框文案后对齐。
+5. **星级送到结算页**：客户端有 `TK_NetStructFight::sc_fight_sore(SerBuffer*,
    p_reward*)`（只读一个 `u8`，像是评分），但命令号还没从跳表里解出来，目前星级
    只在副本界面可见。解出来后把 `BattleStars` 的结果发过去即可。
-5. **战斗包体**：`cs_battle_challenge` 的 `status 0` 之后那段 `structDatas` 仍是
+6. **战斗包体**：`cs_battle_challenge` 的 `status 0` 之后那段 `structDatas` 仍是
    MVP 占位（客户端按动作流解析），属于动作流那个里程碑。
 
 ---
@@ -327,3 +392,4 @@ updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD�
 | 6 | 领星级宝箱 | 金币/钻石/背包道具到账，`rewardState` 变位，重领与条件不足都拒绝 | ✅ 第 10d 步 + 阶段 5 |
 | 7 | 领章节 boss 宝箱 | `hasBossReward` 变 1/0，500000 金币与 8 组道具到账，重领拒绝 | ✅ 第 10e 步 + 阶段 5 |
 | 8 | 每日次数用光 | 挑战回 `status 2`、`restTimes = 0`；重置后回满、跨天自动回满 | ✅ 第 10f 步 + 阶段 5b |
+| 9 | 特殊副本列表 | 39 项、预览奖励对得上、`get`/`refresh` 回显、挑战记 rank、重启后仍在 | ✅ 第 10g 步 + 阶段 5b |

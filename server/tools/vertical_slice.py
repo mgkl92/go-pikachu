@@ -20,6 +20,9 @@ CMD_BATTLE_CHALLENGE = 0x27DE
 CMD_BATTLE_STAR_REWARD = 0x27E9
 CMD_BATTLE_OBTAIN_BOSS_REWARD = 0x27F1
 CMD_BATTLE_RESET_DUNGEON = 0x27EB
+CMD_BATTLE_ELITE = 0x27FE
+CMD_BATTLE_ELITE_GET = 0x2801
+CMD_BATTLE_ELITE_REFRESH = 0x2803
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
@@ -246,6 +249,19 @@ def bag_items(client: "Client") -> list[tuple[int, int]]:
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
         items.append((item_id, count))
     return items
+
+
+def elite_list(client: "Client") -> list[tuple[int, int, int, tuple, list]]:
+    """cs_battle_elite (0x27FE): [(chapterID, dungeonID, rank, counters, items)]."""
+    r = Reader(client.call(CMD_BATTLE_ELITE).payload)
+    rows = []
+    for _ in range(r.u16()):
+        chapter_id, dungeon_id, rank = r.u16(), r.u16(), r.u8()
+        counters = tuple(r.u32() for _ in range(5))
+        items = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+        r.u16()  # ger list, always empty today
+        rows.append((chapter_id, dungeon_id, rank, counters, items))
+    return rows
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
@@ -522,10 +538,14 @@ def run(port: int, account: str) -> bool:
     bag_before_claim = dict(bag_items(client))
     r = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                            struct.pack(">HH", CHAPTER_ID, 1)).payload)
-    status, echo = r.u8(), r.u16()
-    coin, role_exp, ger_exp, gold, reputation = r.u32(), r.u32(), r.u32(), r.u32(), r.u32()
-    box_items = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
-    box_ger_count = r.u16()
+    status = r.u8()
+    # A refused claim replies with the status byte alone.
+    echo = r.u16() if status == 1 else 0
+    coin, role_exp, ger_exp, gold, reputation = (
+        (r.u32(), r.u32(), r.u32(), r.u32(), r.u32()) if status == 1 else (0,) * 5)
+    box_items = ([(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+                 if status == 1 else [])
+    box_ger_count = r.u16() if status == 1 else 0
     failures += not step(
         "cs_battle_star_reward (chapter 1001 box 1 pays 10101)",
         status == 1 and echo == CHAPTER_ID and coin == 10000 and gold == 100
@@ -620,7 +640,10 @@ def run(port: int, account: str) -> bool:
     coin_before_reset = role_snapshot(client)["coin"]
     r = Reader(client.call(CMD_BATTLE_RESET_DUNGEON,
                            struct.pack(">BH", 0, DUNGEON_1)).payload)
-    reset_status, reset_echo = r.u8(), r.u16()
+    reset_status = r.u8()
+    # A refused reset replies with the status byte alone (the client's error
+    # branch never reads the echo), so only a success has the u16 behind it.
+    reset_echo = r.u16() if reset_status == 1 else 0
     failures += not step(
         "cs_battle_reset_dungeon refills 30001 for 1000 coin",
         reset_status == 1 and reset_echo == DUNGEON_1
@@ -640,6 +663,80 @@ def run(port: int, account: str) -> bool:
     failures += not step("a refused reset costs nothing",
                          role_snapshot(client)["coin"] == coin_before_refusals,
                          f"coin {coin_before_refusals} -> {role_snapshot(client)['coin']}")
+
+    # 10g. Special dungeons (xml/chapter/chapter_special.xml: elite, treasure,
+    # adventure) live on their own protocol instead of the chapter page. The
+    # list is cs_battle_elite (0x27FE) -> 0x2800: u16 n x PM_EliteInfo
+    # {u16 chapterID, u16 dungeonID, u8 rank, PM_RewardInfo}.
+    elite = elite_list(client)
+    specials = {dungeon_id: (chapter_id, rank, counters, items)
+                for chapter_id, dungeon_id, rank, counters, items in elite}
+    failures += not step(
+        "cs_battle_elite lists the 39 special dungeons",
+        len(elite) == 39 and elite[0][:3] == (4001, 11001, 0),
+        f"count={len(elite)} first={elite[0][:3] if elite else None}")
+    failures += not step(
+        "the elite preview carries coin/exprole/expgeneral and both drops",
+        specials.get(11001) is not None
+        and specials[11001][2] == (12, 12, 0, 0, 0)
+        and specials[11001][3] == [(150, 0, 0, 1), (151, 0, 0, 1)],
+        f"entry={specials.get(11001)}")
+    failures += not step(
+        "the three special kinds share one chapter 4001",
+        [specials.get(d, (0,))[0] for d in (11001, 12001, 13001)] == [4001, 4001, 4001],
+        f"chapters={[specials.get(d, (0,))[0] for d in (11001, 12001, 13001)]}")
+    r = Reader(client.call(CMD_BATTLE_ELITE_GET, struct.pack(">H", 11001)).payload)
+    get_status, get_echo = r.u8(), r.u16()
+    get_counters = tuple(r.u32() for _ in range(5))
+    get_items = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    r.u16()
+    failures += not step(
+        "cs_battle_elite_get echoes the reward preview",
+        get_status == 0 and get_echo == 11001 and get_counters == (12, 12, 0, 0, 0)
+        and get_items == [(150, 0, 0, 1), (151, 0, 0, 1)],
+        f"status={get_status} echo={get_echo} counters={get_counters} items={get_items}")
+    failures += not step(
+        "cs_battle_elite_get rejects an unknown dungeon",
+        Reader(client.call(CMD_BATTLE_ELITE_GET, struct.pack(">H", 65535)).payload).u8() == 1,
+        "")
+    r = Reader(client.call(CMD_BATTLE_ELITE_REFRESH, struct.pack(">H", 11001)).payload)
+    refresh_status, refresh_echo, refresh_rank = r.u8(), r.u16(), r.u8()
+    failures += not step(
+        "cs_battle_elite_refresh reports the current rank",
+        (refresh_status, refresh_echo, refresh_rank) == (0, 11001, 0),
+        f"status={refresh_status} echo={refresh_echo} rank={refresh_rank}")
+    energy_before_special = role_snapshot(client)["energy"]
+    r = Reader(client.call(CMD_BATTLE_CHALLENGE, struct.pack(">BH", 1, 11001)).payload)
+    special_status = r.u8()
+    if special_status == 0:
+        r.u16(); r.u32(); r.u64()
+        special_win = r.u8()
+        r.u32(); r.u32()
+        for _ in range(r.u16()):
+            r.u8(); r.u8(); r.u32(); r.u32()
+    else:
+        special_win = -1
+    failures += not step(
+        "an elite dungeon runs through cs_battle_challenge",
+        special_status == 0 and special_win == 1
+        and role_snapshot(client)["energy"] == energy_before_special - 1,
+        f"status={special_status} win={special_win} energy {energy_before_special} -> "
+        f"{role_snapshot(client)['energy']}")
+    elite_after = {row[1]: row[2] for row in elite_list(client)}
+    failures += not step("the cleared elite dungeon reports its rank",
+                         elite_after.get(11001, 0) >= 1,
+                         f"rank={elite_after.get(11001)}")
+    r = Reader(client.call(CMD_BATTLE_ELITE_REFRESH, struct.pack(">H", 11001)).payload)
+    refresh_status, refresh_echo, refresh_rank = r.u8(), r.u16(), r.u8()
+    failures += not step(
+        "cs_battle_elite_refresh follows the new rank",
+        refresh_status == 0 and refresh_echo == 11001 and refresh_rank == elite_after.get(11001),
+        f"rank={refresh_rank} want={elite_after.get(11001)}")
+    for wrong_type in (0, 2):
+        code = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                                  struct.pack(">BH", wrong_type, 11001)).payload).u8()
+        failures += not step(f"an elite dungeon rejects type {wrong_type}",
+                             code == 4, f"status={code}")
 
     # 11. item bag
     # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts

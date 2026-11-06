@@ -36,7 +36,7 @@ import sys
 import time
 
 from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
-                            CMD_BATTLE_INFO, CMD_BATTLE_OBTAIN_BOSS_REWARD,
+                            CMD_BATTLE_ELITE, CMD_BATTLE_INFO, CMD_BATTLE_OBTAIN_BOSS_REWARD,
                             CMD_BATTLE_RESET_DUNGEON, CMD_BATTLE_STAR_REWARD, CMD_ITEM_BAG,
                             CMD_LOGIN, CMD_NANM_FIGHT,
                             CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN,
@@ -183,6 +183,23 @@ def dungeon_clear_row(db: str, account: str, dungeon_id: int) -> tuple[int, int]
             (account, dungeon_id)).fetchone()
     finally:
         con.close()
+
+
+def elite_rank(client: "Client", dungeon_id: int) -> int | None:
+    """rank of one special dungeon from cs_battle_elite (0x27FE -> 0x2800)."""
+    r = Reader(client.call(CMD_BATTLE_ELITE).payload)
+    for _ in range(r.u16()):
+        r.u16()  # chapterID
+        entry_id = r.u16()
+        rank = r.u8()
+        for _ in range(5):
+            r.u32()
+        for _ in range(r.u16()):
+            r.u16(); r.u16(); r.u8(); r.u16()
+        r.u16()  # ger list
+        if entry_id == dungeon_id:
+            return rank
+    return None
 
 
 def battle_info_rest(client: "Client", dungeon_id: int) -> int | None:
@@ -502,6 +519,24 @@ def main() -> int:
         client.close()
         failures += not step("a new day refills the attempts", rest_new_day == 30,
                              f"rest={rest_new_day}")
+        client = login(args.port, account)
+        failures += not step("the special dungeon list is served before the fight",
+                             elite_rank(client, 11001) == 0,
+                             f"rank={elite_rank(client, 11001)}")
+        code = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                                  struct.pack(">BH", 1, 11001)).payload).u8()
+        rank = elite_rank(client, 11001)
+        failures += not step("an elite clear records its rank",
+                             code == 0 and rank is not None and rank >= 1,
+                             f"status={code} rank={rank}")
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        rank_restart = elite_rank(client, 11001)
+        client.close()
+        failures += not step("the elite rank survived the restart", rank_restart == rank,
+                             f"rank={rank_restart} want={rank}")
 
         print("phase 6: a v1 database migrates in place")
         legacy_path = args.db + ".legacy"

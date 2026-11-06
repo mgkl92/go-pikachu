@@ -26,8 +26,11 @@ BattleActor MakeActor(const GerProto& proto, uint16_t level) {
 BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon) {
   // The dungeon row names the spirit it spawns (`dungeon_icon` is a general
   // type id); a row without one keeps the old starter encounter.
-  const uint32_t type_id = dungeon.enemy_type_id != 0 ? dungeon.enemy_type_id : 5020;
-  const uint16_t level = dungeon.enemy_type_id != 0 ? dungeon.enemy_level : 1;
+  if (dungeon.enemy_type_id == 0) return MakeEnemy(catalog, 5020, 1);
+  return MakeEnemy(catalog, dungeon.enemy_type_id, dungeon.enemy_level);
+}
+
+BattleActor MakeEnemy(const Catalog& catalog, uint32_t type_id, uint16_t level) {
   if (const GerProto* proto = catalog.FindGer(type_id)) return MakeActor(*proto, level);
   BattleActor fallback;
   fallback.name = "野生精灵";

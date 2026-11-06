@@ -82,6 +82,36 @@ GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries)
   return granted;
 }
 
+// PM_RewardInfo::Read @0x11e9adc: five u32 counters, then a pItemView list and a
+// p_ger_view list. pItemView::read @0x1e9cab4 is typeID/level/rank/num.
+void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp, uint32_t ger_exp,
+                     uint32_t gold, uint32_t reputation,
+                     const std::vector<std::pair<uint32_t, uint32_t>>& items) {
+  out->WriteU32(coin);
+  out->WriteU32(role_exp);
+  out->WriteU32(ger_exp);
+  out->WriteU32(gold);
+  out->WriteU32(reputation);
+  out->WriteU16(static_cast<uint16_t>(items.size()));
+  for (const auto& [item_id, count] : items) {
+    out->WriteU16(static_cast<uint16_t>(item_id));
+    out->WriteU16(0);  // level
+    out->WriteU8(0);   // rank
+    out->WriteU16(static_cast<uint16_t>(count));
+  }
+  out->WriteU16(0);  // ger count
+}
+
+// The preview the special-dungeon UI shows: `coin`/`exprole`/`expgeneral` and
+// the two drop items. Gold and reputation have no column in chapter_special.
+void WriteSpecialRewardInfo(SerBuffer* out, const SpecialDungeonProto& dungeon) {
+  std::vector<std::pair<uint32_t, uint32_t>> items;
+  if (dungeon.drop_item1 != 0) items.emplace_back(dungeon.drop_item1, 1);
+  if (dungeon.drop_item2 != 0) items.emplace_back(dungeon.drop_item2, 1);
+  WriteRewardInfo(out, dungeon.reward_gold, dungeon.reward_exp, dungeon.reward_general_exp, 0,
+                  0, items);
+}
+
 bool ChapterPerfect(const Role* role, const Catalog& catalog, const StageProto& chapter) {
   const std::vector<uint32_t>& dungeons = catalog.DungeonsOfChapter(chapter.id);
   if (dungeons.empty()) return false;
@@ -411,6 +441,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleStarReward: OnBattleStarReward(session, in, out); break;
     case kCmdBattleObtainBossReward: OnBattleObtainBossReward(session, in, out); break;
     case kCmdBattleResetDungeon: OnBattleResetDungeon(session, in, out); break;
+    case kCmdBattleElite: OnBattleElite(session, in, out); break;
+    case kCmdBattleEliteGet: OnBattleEliteGet(session, in, out); break;
+    case kCmdBattleEliteRefresh: OnBattleEliteRefresh(session, in, out); break;
     case kCmdItemBag: OnItemBag(session, in, out); break;
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
@@ -1158,29 +1191,55 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU8(kBattleStatusLocked);
     return;
   }
+  // Two catalogues share cs_battle_challenge: the chapter dungeons (type 0) and
+  // the special dungeons from chapter_special.xml (type 1 elite, 2 treasure,
+  // 3 adventure). The latter have no chapter row, so they only check their own
+  // activeneedpass and skip the chapter level gate.
   const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
+  const SpecialDungeonProto* special =
+      dungeon == nullptr ? catalog_->FindSpecialDungeon(dungeon_id) : nullptr;
   const StageProto* chapter =
       dungeon == nullptr ? nullptr : catalog_->FindStage(dungeon->chapter_id);
-  if (dungeon == nullptr || chapter == nullptr || type != chapter->type) {
+  if (dungeon != nullptr) {
+    if (chapter == nullptr || type != chapter->type) {
+      out->WriteU8(kBattleStatusLocked);
+      return;
+    }
+    // The chain: this dungeon's own activeneedpass, plus the chapter's level gate.
+    if (role->level < chapter->need_level || !DungeonUnlocked(role, *dungeon)) {
+      out->WriteU8(kBattleStatusLocked);
+      return;
+    }
+  } else if (special != nullptr) {
+    if (type != special->special_type) {
+      out->WriteU8(kBattleStatusLocked);
+      return;
+    }
+    if (special->need_pass != 0 && role->DungeonStars(special->need_pass) == 0) {
+      out->WriteU8(kBattleStatusLocked);
+      return;
+    }
+  } else {
     out->WriteU8(kBattleStatusLocked);
     return;
   }
-  // The chain: this dungeon's own activeneedpass, plus the chapter's level gate.
-  if (role->level < chapter->need_level || !DungeonUnlocked(role, *dungeon)) {
-    out->WriteU8(kBattleStatusLocked);
-    return;
-  }
+  const uint32_t energy_cost = dungeon != nullptr ? dungeon->energy_cost : special->energy_cost;
+  const uint16_t max_times = dungeon != nullptr ? dungeon->max_times : special->max_times;
+  const uint32_t reward_exp = dungeon != nullptr ? dungeon->reward_exp : special->reward_exp;
+  const uint32_t reward_gold = dungeon != nullptr ? dungeon->reward_gold : special->reward_gold;
+  const uint32_t enemy_type_id =
+      dungeon != nullptr ? dungeon->enemy_type_id : special->enemy_type_id;
+  const uint16_t enemy_level = dungeon != nullptr ? dungeon->enemy_level : special->enemy_level;
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
   const uint32_t today = LocalDay(now);
   // `maxtimes` is the daily attempt budget; the client shows the remainder as
   // PM_DungeonInfo.restTimes and status 2 pops 此关卡已经达到今日的冒险上限.
-  if (dungeon->max_times != 0 &&
-      role->DungeonUsed(dungeon->id, today) >= dungeon->max_times) {
+  if (max_times != 0 && role->DungeonUsed(dungeon_id, today) >= max_times) {
     out->WriteU8(kBattleStatusDailyLimit);
     return;
   }
   RegenerateEnergy(role, now);
-  if (role->energy < dungeon->energy_cost) {
+  if (role->energy < energy_cost) {
     out->WriteU8(kBattleStatusEnergy);
     return;
   }
@@ -1196,14 +1255,13 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     return;
   }
   const BattleActor player = MakeActor(*proto, ger.level);
-  const BattleActor enemy = MakeEnemy(*catalog_, *dungeon);
+  const BattleActor enemy = MakeEnemy(*catalog_, enemy_type_id, enemy_level);
 
-  role->energy = static_cast<uint16_t>(role->energy - dungeon->energy_cost);
+  role->energy = static_cast<uint16_t>(role->energy - energy_cost);
   // Attempts are spent on entering, win or lose, exactly like the energy.
-  role->ConsumeDungeonAttempt(dungeon->id, dungeon->max_times, today);
+  role->ConsumeDungeonAttempt(dungeon_id, max_times, today);
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
-  const BattleResult result =
-      ResolveBattle(player, enemy, seed, dungeon->reward_exp, dungeon->reward_gold);
+  const BattleResult result = ResolveBattle(player, enemy, seed, reward_exp, reward_gold);
 
   role->AddGerExp(ger.id, result.exp, &ExpToNext);
   role->AddExp(result.exp, &ExpToNext);
@@ -1214,12 +1272,15 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // snapshot; the chapter chain itself reads dungeon_clear.
   const uint8_t stars = BattleStars(result);
   if (result.win) {
-    role->RecordDungeonClear(dungeon->id, stars, result.rounds);
-    if (ChapterCompleted(role, *catalog_, *chapter) && chapter->number > role->highest_stage) {
+    role->RecordDungeonClear(dungeon_id, stars, result.rounds);
+    // highest_stage counts completed chapters, so the special dungeons (no
+    // chapter row) never move it.
+    if (dungeon != nullptr && ChapterCompleted(role, *catalog_, *chapter) &&
+        chapter->number > role->highest_stage) {
       role->highest_stage = chapter->number;
     }
   }
-  repository_->InsertBattle(role->id, dungeon->id, seed, result.win);
+  repository_->InsertBattle(role->id, dungeon_id, seed, result.win);
   // Energy, exp, gold and the clear all changed. The 1 Hz autosave would pick
   // them up a second later, but a restart in between silently refunded the
   // energy and dropped the reward, so save while still holding the lock.
@@ -1230,8 +1291,8 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // structDatas from here; that layout is still the MVP placeholder and belongs
   // to the action-stream milestone.
   out->WriteU8(kBattleStatusOk);
-  out->WriteU16(static_cast<uint16_t>(dungeon->id));
-  out->WriteU32(dungeon->id);
+  out->WriteU16(static_cast<uint16_t>(dungeon_id));
+  out->WriteU32(dungeon_id);
   out->WriteU64(seed);
   out->WriteU8(result.win ? 1 : 0);
   out->WriteU32(result.exp);
@@ -1243,9 +1304,10 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU32(entry.damage);
     out->WriteU32(entry.hp_left);
   }
+  const uint32_t log_chapter = dungeon != nullptr ? chapter->id : special->belong_chapter_id;
   std::printf("[world] battle role=%lld dungeon=%u chapter=%u seed=%llu win=%d stars=%u "
               "exp=%u gold=%u rounds=%u hp=%u/%u\n",
-              static_cast<long long>(role->id), dungeon->id, chapter->id,
+              static_cast<long long>(role->id), dungeon_id, log_chapter,
               static_cast<unsigned long long>(seed), result.win ? 1 : 0, stars, result.exp,
               result.gold, result.rounds, result.player_hp_left, result.player_max_hp);
 }
@@ -1847,6 +1909,61 @@ void World::OnNanmGetReward(SessionState* session, SerBuffer* in, SerBuffer* out
     out->WriteU8(1);                  // type 1: 金币 (id 20007)
     out->WriteU32(static_cast<uint32_t>(nanm_reward_gold_));
   }
+}
+
+void World::OnBattleElite(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  const Role* role = RoleOf(session);
+  // cs_battle_elite (0x27FE) has an empty body. Reply 0x2800
+  // (PM_AbsolvedInterface::sc_battle_elite @0x118a894): u16 n, then n x
+  // PM_EliteInfo {u16 chapterID, u16 dungeonID, u8 rank, PM_RewardInfo}. The
+  // setters @0x1187564/0x1187574/0x1187584 fix the field order and `rank` is the
+  // cleared star count (0 = not cleared yet).
+  const std::vector<SpecialDungeonProto>& dungeons = catalog_->special_dungeons();
+  out->WriteU16(static_cast<uint16_t>(dungeons.size()));
+  for (const SpecialDungeonProto& dungeon : dungeons) {
+    out->WriteU16(static_cast<uint16_t>(dungeon.belong_chapter_id));
+    out->WriteU16(static_cast<uint16_t>(dungeon.id));
+    out->WriteU8(role == nullptr ? 0 : role->DungeonStars(dungeon.id));
+    WriteSpecialRewardInfo(out, dungeon);
+  }
+}
+
+void World::OnBattleEliteGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  uint16_t dungeon_id = 0;
+  // cs_battle_elite_get (0x2801) is {u16 dungeonId}; reply 0x2802
+  // (PM_AbsolvedInterface::sc_battle_elite_get @0x1188b14) reads u8 status,
+  // u16 echo and one PM_RewardInfo (nothing else). Status 0 is the success path.
+  const SpecialDungeonProto* dungeon =
+      in->ReadU16(&dungeon_id) ? catalog_->FindSpecialDungeon(dungeon_id) : nullptr;
+  if (dungeon == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
+  out->WriteU8(0);
+  out->WriteU16(dungeon_id);
+  WriteSpecialRewardInfo(out, *dungeon);
+}
+
+void World::OnBattleEliteRefresh(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  const Role* role = RoleOf(session);
+  uint16_t dungeon_id = 0;
+  // cs_battle_elite_refresh (0x2803) is {u16 dungeonId}; reply 0x2804
+  // (PM_AbsolvedInterface::sc_battle_elite_refresh @0x118aa68) reads u8 status,
+  // and on status 0 a u16 echo plus the dungeon's new u8 rank. What a refresh is
+  // supposed to reroll is not in the tables (the click handler
+  // PM_LayerDoungenDetail_Essence::onRefreshClick @0x147987c just sends the id
+  // with no local price check), so this stays idempotent and reports the rank.
+  const SpecialDungeonProto* dungeon =
+      in->ReadU16(&dungeon_id) ? catalog_->FindSpecialDungeon(dungeon_id) : nullptr;
+  if (dungeon == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
+  out->WriteU8(0);
+  out->WriteU16(dungeon_id);
+  out->WriteU8(role == nullptr ? 0 : role->DungeonStars(dungeon_id));
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

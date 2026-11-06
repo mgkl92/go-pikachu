@@ -46,6 +46,9 @@ uint32_t ScaleStat(uint32_t base, uint16_t level);
 
 BattleActor MakeActor(const GerProto& proto, uint16_t level);
 BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon);
+// Shared with the special dungeons, which carry the same `dungeon_icon` /
+// `dungeon_level` pair without a DungeonProto.
+BattleActor MakeEnemy(const Catalog& catalog, uint32_t enemy_type_id, uint16_t enemy_level);
 
 // Deterministic for a given (player, enemy, seed).
 BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,

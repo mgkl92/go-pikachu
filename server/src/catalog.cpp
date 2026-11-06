@@ -117,6 +117,37 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // Special dungeons (chapter_special.xml). 39 rows: 13 groups of an elite, a
+  // treasure and an adventure dungeon, each group belonging to one 4xxx chapter.
+  // The client lists them through cs_battle_elite (0x27FE), not the chapter page.
+  size_t special_count = 0;
+  if (const std::string text = ReadFile(decoded_dir + "/xml/chapter/chapter_special");
+      !text.empty()) {
+    for (const XmlRow& row : ParseXmlRows(text, "Dungeon")) {
+      SpecialDungeonProto dungeon;
+      dungeon.id = ToU32(row.Get("ID"));
+      if (dungeon.id == 0) continue;
+      dungeon.belong_chapter_id = ToU32(row.Get("belongChapterID"));
+      dungeon.special_type = static_cast<uint16_t>(ToU32(row.Get("specialType")));
+      dungeon.number = ToU32(row.Get("Number"));
+      if (const std::string* name = row.Get("Name")) dungeon.name = *name;
+      dungeon.need_pass = ToU32(row.Get("activeneedpass"));
+      dungeon.energy_cost = std::max<uint32_t>(1, ToU32(row.Get("costenergy")));
+      dungeon.reward_exp = ToU32(row.Get("exprole"));
+      dungeon.reward_general_exp = ToU32(row.Get("expgeneral"));
+      dungeon.reward_gold = ToU32(row.Get("coin"));
+      dungeon.drop_item1 = ToU32(row.Get("dropitem1"));
+      dungeon.drop_item2 = ToU32(row.Get("dropitem2"));
+      dungeon.enemy_type_id = ToU32(row.Get("dungeon_icon"));
+      dungeon.enemy_level =
+          static_cast<uint16_t>(std::max<uint32_t>(1, ToU32(row.Get("dungeon_level"))));
+      dungeon.max_times = static_cast<uint16_t>(ToU32(row.Get("maxtimes")));
+      special_dungeon_index_[dungeon.id] = special_dungeons_.size();
+      special_dungeons_.push_back(std::move(dungeon));
+      ++special_count;
+    }
+  }
+
   for (size_t i = 0; i < stages_.size(); ++i) stage_index_[stages_[i].id] = i;
 
   // Star boxes: the chapter page owns the mapping (chapter -> ordered reward
@@ -227,9 +258,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
     }
   }
-  std::printf("[catalog] %zu spirits, %zu chapters, %zu dungeons, %zu star boxes, "
-              "%zu boss boxes\n",
-              gers_.size(), stages_.size(), dungeon_count, box_count, boss_count);
+  std::printf("[catalog] %zu spirits, %zu chapters, %zu dungeons, %zu special dungeons, "
+              "%zu star boxes, %zu boss boxes\n",
+              gers_.size(), stages_.size(), dungeon_count, special_count, box_count,
+              boss_count);
   return !gers_.empty();
 }
 
@@ -251,6 +283,11 @@ const DungeonProto* Catalog::FindDungeon(uint32_t id) const {
 const ChapterRewardProto* Catalog::FindChapterReward(uint32_t id) const {
   const auto it = chapter_rewards_.find(id);
   return it == chapter_rewards_.end() ? nullptr : &it->second;
+}
+
+const SpecialDungeonProto* Catalog::FindSpecialDungeon(uint32_t id) const {
+  const auto it = special_dungeon_index_.find(id);
+  return it == special_dungeon_index_.end() ? nullptr : &special_dungeons_[it->second];
 }
 
 const std::vector<uint32_t>& Catalog::DungeonsOfChapter(uint32_t chapter_id) const {

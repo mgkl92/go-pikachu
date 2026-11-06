@@ -45,6 +45,14 @@ inline constexpr uint16_t kCmdBattleChallenge = 0x27DE;
 inline constexpr uint16_t kCmdBattleStarReward = 0x27E9;
 inline constexpr uint16_t kCmdBattleObtainBossReward = 0x27F1;
 inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
+// Special dungeons (xml/chapter/chapter_special.xml: elite/treasure/adventure)
+// use their own family instead of cs_battle_info. The client sends 0x27FE with
+// an empty body and gets the whole list on 0x2800
+// (PM_AbsolvedInterface::sc_battle_elite @0x118a894); 0x2801/0x2803 ask for one
+// dungeon's reward preview (0x2802) or a refresh (0x2804).
+inline constexpr uint16_t kCmdBattleElite = 0x27FE;
+inline constexpr uint16_t kCmdBattleEliteGet = 0x2801;
+inline constexpr uint16_t kCmdBattleEliteRefresh = 0x2803;
 
 // sc_battle_challenge status bytes, from the switch in
 // TK_NetStructFight::sc_battle_challenge @0x1d9bfa4: 1 = resolved battle plus
@@ -200,6 +208,9 @@ class World {
   void OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleElite(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleEliteGet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleEliteRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
