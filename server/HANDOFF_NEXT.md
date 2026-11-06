@@ -368,9 +368,13 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- 服务端 `12381` 跑的是**最新二进制**（schema v3），带 `PKQ_NANM_STATE=4`，
+- **验收脚本已加闸门**：`vertical_slice.py` / `persistence_check.py` 现在拒绝
+  跑在 `12381` 上（那是手机在用的库）。这个库里还留着历史遗留的几十个
+  `vsi*` / `guest_*` 角色，别再往上写；要测就起临时服 + 临时 db。
+- 服务端 `12381` 跑的是**最新二进制**（schema v3 + M8 的 `cs_battle_progress`），
+  带 `PKQ_NANM_STATE=4`，
   没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，真实领奖走 `cs_nanm_get_reward`）。
-  `data/pkq.db`：`world_boss = (1, vsh11106, 992, 0)`，
+  `data/pkq.db`：`world_boss` 为空（见下），
   `world_boss_season = (1, <now+3600>, 0, 5020, 10, 1000000, 3600, 5000)`（v3 参数列）；
   `user_version = 3`。**榜单现在是空的**：上一届在 v3 迁移那次启动时正好到期，
   按设计自动翻篇清榜；`role.energy_updated_at = 0`（迁移默认值，首次登录起算）。
