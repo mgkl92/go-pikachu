@@ -429,6 +429,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleSelectGer: OnRoleSelectGer(session, in, out); break;
     case kCmdHistGetList: OnHistGetList(session, in, out); break;
     case kCmdRoleInfo: OnRoleInfo(session, in, out); break;
+    case kCmdRoleBuyEnergy: OnRoleBuyEnergy(session, in, out); break;
     case kCmdGerInfo: OnGerInfo(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
@@ -2099,6 +2100,54 @@ void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out)
     out->WriteU32(entry.damage);
     out->WriteU32(entry.hp_left);
   }
+}
+
+void World::OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t count = 0;
+  // cs_role_buy_energy (0x2779) is {u8 count} (TK_RoleData::cs_role_buy_energy
+  // @0x1e2fd8c writes the refill count). Reply 0x277A
+  // (sc_role_buy_energy @0x1e2fefc): u8 status, then on non-zero a u8 flag; both
+  // 1 means success and the payload continues with u16 energy, u16 buyTimes.
+  // status 0 is "failed" and ends the parse, any other status shows a text.
+  if (role == nullptr || !in->ReadU8(&count)) {
+    out->WriteU8(0);
+    return;
+  }
+  if (count == 0) {
+    out->WriteU8(0);
+    return;
+  }
+  // role_buyenergy prices each refill by how many were already bought today;
+  // when the table runs out the refill is not for sale.
+  uint32_t cost = 0;
+  for (uint16_t i = 0; i < count; ++i) {
+    const uint32_t price = catalog_->EnergyBuyPrice(
+        static_cast<uint16_t>(role->energy_buy_times + i));
+    if (price == 0) {
+      out->WriteU8(0);
+      return;
+    }
+    cost += price;
+  }
+  if (role->diamond < static_cast<int64_t>(cost)) {
+    out->WriteU8(2);  // not enough diamonds: the client maps 2..18 to texts
+    return;
+  }
+  role->diamond -= cost;
+  role->energy_buy_times = static_cast<uint16_t>(role->energy_buy_times + count);
+  const uint32_t energy =
+      static_cast<uint32_t>(role->energy) + static_cast<uint32_t>(count) * kEnergyPerBuy;
+  role->energy = static_cast<uint16_t>(std::min<uint32_t>(energy, 65535));
+  repository_->SaveRole(*role);
+
+  out->WriteU8(1);  // status: success
+  out->WriteU8(1);  // flag: payload follows
+  out->WriteU16(role->energy);
+  out->WriteU16(role->energy_buy_times);
+  std::printf("[world] buy energy role=%lld count=%u cost=%u energy=%u times=%u\n",
+              static_cast<long long>(role->id), count, cost, role->energy,
+              role->energy_buy_times);
 }
 
 void World::OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out) {

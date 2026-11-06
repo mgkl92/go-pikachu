@@ -57,6 +57,9 @@ struct Role {
   int64_t gold = 0;
   int64_t diamond = 0;
   uint16_t energy = 120;
+  // Refills bought with diamonds (role_buyenergy's `times` counter). Persisted so
+  // the price curve does not restart on every login.
+  uint16_t energy_buy_times = 0;
   // Unix seconds the current energy interval started from (schema v2). The
   // offline regeneration divides the elapsed time by kEnergyRegenSeconds and
   // keeps the remainder here; 0 means "clock never ran" (legacy rows).

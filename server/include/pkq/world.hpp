@@ -32,6 +32,10 @@ inline constexpr uint16_t kCmdRoleNameCheck = 0x2720;
 inline constexpr uint16_t kCmdRoleSelectGer = 0x27C6;
 inline constexpr uint16_t kCmdHistGetList = 0x2CED;
 inline constexpr uint16_t kCmdRoleInfo = 0x2775;
+// cs_role_buy_energy (0x2779) is {u8 count}; the reply 0x277A
+// (TK_RoleData::sc_role_buy_energy @0x1e2fefc) is u8 status, then on non-zero a
+// u8 flag, and when both are 1 a u16 energy and a u16 buyTimes.
+inline constexpr uint16_t kCmdRoleBuyEnergy = 0x2779;
 inline constexpr uint16_t kCmdGerInfo = 0x28A1;
 inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
@@ -156,6 +160,9 @@ inline constexpr uint32_t kGoldItemId = 20007;
 inline constexpr uint32_t kDiamondItemId = 20008;
 inline constexpr uint8_t kFormationGemPos = 33;
 inline constexpr uint16_t kEnergyCap = 120;
+// One diamond refill tops the bar up by a full tank. role_buyenergy only prices
+// the refill (times -> gold), it does not say how much energy one buys.
+inline constexpr uint16_t kEnergyPerBuy = 120;
 // One energy point per six minutes, online or off: the tick and the login path
 // both call World::RegenerateEnergy, which divides the elapsed wall time by this.
 inline constexpr int64_t kEnergyRegenSeconds = 360;
@@ -214,6 +221,7 @@ class World {
   void OnRoleSelectGer(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHistGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);

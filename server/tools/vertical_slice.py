@@ -17,6 +17,7 @@ CMD_GER_DETAIL = 0x28B0
 CMD_BATTLE_PROGRESS = 0x27D9
 CMD_BATTLE_INFO = 0x27DB
 CMD_BATTLE_CHALLENGE = 0x27DE
+CMD_ROLE_BUY_ENERGY = 0x2779
 CMD_BATTLE_STAR_REWARD = 0x27E9
 CMD_BATTLE_OBTAIN_BOSS_REWARD = 0x27F1
 CMD_BATTLE_RESET_DUNGEON = 0x27EB
@@ -900,6 +901,43 @@ def run(port: int, account: str) -> bool:
                              and equip_pos == FORMATION_GEM_POS,
                              f"count={equip_count} uid={equip_uid} id={equip_id} "
                              f"ger={equip_ger} pos={equip_pos}")
+
+    # 13b. Buying energy: cs_role_buy_energy (0x2779) is {u8 count}; the reply
+    # 0x277A (TK_RoleData::sc_role_buy_energy @0x1e2fefc) is u8 status, then on
+    # non-zero a u8 flag, and when both are 1 a u16 energy and a u16 buyTimes.
+    # Prices come from role_buyenergy's times column (0..2 = 50 diamonds,
+    # 3..4 = 100), so the first two refills cost 50 each. The star box in step 10
+    # left 100 diamonds, which pays for exactly two.
+    diamond_before_buy = role_snapshot(client)["gold"]
+    energy_before_buy = role_snapshot(client)["energy"]
+    r = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload)
+    buy_status, buy_flag, buy_energy, buy_times = r.u8(), r.u8(), r.u16(), r.u16()
+    failures += not step(
+        "cs_role_buy_energy refills the bar for 50 diamonds",
+        (buy_status, buy_flag, buy_times) == (1, 1, 1)
+        and buy_energy == energy_before_buy + 120
+        and role_snapshot(client)["gold"] == diamond_before_buy - 50,
+        f"status={buy_status} flag={buy_flag} energy={buy_energy} times={buy_times} "
+        f"diamond {diamond_before_buy} -> {role_snapshot(client)['gold']}")
+    r = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload)
+    buy_status2, buy_flag2, buy_energy2, buy_times2 = r.u8(), r.u8(), r.u16(), r.u16()
+    failures += not step(
+        "the second refill still costs 50",
+        (buy_status2, buy_flag2, buy_times2) == (1, 1, 2)
+        and buy_energy2 == buy_energy + 120
+        and role_snapshot(client)["gold"] == diamond_before_buy - 100,
+        f"status={buy_status2} times={buy_times2} energy={buy_energy2} "
+        f"diamond -> {role_snapshot(client)['gold']}")
+    diamond_before_refuse = role_snapshot(client)["gold"]
+    energy_before_refuse = role_snapshot(client)["energy"]
+    code = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload).u8()
+    failures += not step(
+        "the third refill needs 100 diamonds and is refused",
+        code == 2 and role_snapshot(client)["gold"] == diamond_before_refuse
+        and role_snapshot(client)["energy"] == energy_before_refuse,
+        f"status={code} diamond={role_snapshot(client)['gold']}")
+    code = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 0)).payload).u8()
+    failures += not step("a zero refill is refused", code == 0, f"status={code}")
 
     # 14. world boss: a fight adds damage and the next panel open reports it.
     # cs_nanm_fight -> 0x3090 reads u8 result, u16 prefix, u16 fighter count.

@@ -36,6 +36,7 @@ import sys
 import time
 
 from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
+                            CMD_ROLE_BUY_ENERGY,
                             CMD_BATTLE_ELITE, CMD_BATTLE_INFO, CMD_BATTLE_OBTAIN_BOSS_REWARD,
                             CMD_BATTLE_RESET_DUNGEON, CMD_BATTLE_STAR_REWARD, CMD_ITEM_BAG,
                             CMD_LOGIN, CMD_NANM_FIGHT,
@@ -47,7 +48,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -613,6 +614,12 @@ def main() -> int:
         after = role_snapshot(client)
         bag_after = bag_items(client)
         clear_after = dungeon_clear_row(args.db, account, DUNGEON_1)
+        # The energy refill is the third handler that must save inline: the bar,
+        # the diamonds and the times counter all move in one request.
+        buy_before = role_snapshot(client)
+        r = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload)
+        buy_status, buy_flag, buy_energy, buy_times = r.u8(), r.u8(), r.u16(), r.u16()
+        buy_after = role_snapshot(client)
         server.kill()
         server.start()
         client = login(args.port, account)
@@ -631,16 +638,28 @@ def main() -> int:
                              and dict(bag_stored).get(EXP_POTION, 0) ==
                              dict(bag_before).get(EXP_POTION, 0) - 1,
                              f"items {bag_before} -> {bag_stored}")
+        # The refill above moves the bar again, so compare against its own
+        # snapshot rather than the post-fight one.
         failures += not step("SIGKILL keeps energy and stage (cs_battle_challenge saved)",
-                             stored["energy"] == after["energy"]
+                             stored["energy"] == buy_after["energy"]
                              and stored["stage"] == after["stage"]
                              and stored["exp"] == after["exp"],
-                             f"energy {after['energy']}->{stored['energy']} "
+                             f"energy {after['energy']}->{buy_after['energy']}->{stored['energy']} "
                              f"stage {after['stage']}->{stored['stage']} "
                              f"exp {after['exp']}->{stored['exp']}")
         failures += not step("a replay keeps the best star rating",
                              clear_after == clear_before,
                              f"dungeon_clear {clear_before} -> {clear_after}")
+        failures += not step(
+            "SIGKILL keeps the energy refill (cs_role_buy_energy saved)",
+            buy_status == 1 and buy_flag == 1 and buy_times == 1
+            and buy_energy == buy_before["energy"] + 120
+            and buy_after["gold"] == buy_before["gold"] - 50
+            and stored["energy"] == buy_after["energy"]
+            and stored["gold"] == buy_after["gold"],
+            f"status={buy_status} times={buy_times} "
+            f"energy {buy_before['energy']}->{buy_after['energy']}->{stored['energy']} "
+            f"diamond {buy_before['gold']}->{buy_after['gold']}->{stored['gold']}")
 
         print("phase 9: the season parameters come from the database")
         server.stop()

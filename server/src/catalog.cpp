@@ -265,15 +265,31 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     pos = close + 13;
   }
 
+  // role_buyenergy is one <rolebuyenergy> block of <energybuy times="N" gold="P"/>
+  // rows: the diamond price of each successive refill that day.
+  const std::string energy_text = ReadFile(decoded_dir + "/xml/role_buyenergy");
+  if (!energy_text.empty()) {
+    std::vector<std::pair<uint32_t, uint32_t>> rows;
+    for (const XmlRow& row : ParseXmlRows(energy_text, "energybuy")) {
+      rows.emplace_back(ToU32(row.Get("times")), ToU32(row.Get("gold")));
+    }
+    if (!rows.empty()) {
+      uint32_t max_times = 0;
+      for (const auto& [times, price] : rows) max_times = std::max(max_times, times);
+      energy_buy_prices_.assign(max_times + 1, 0);
+      for (const auto& [times, price] : rows) energy_buy_prices_[times] = price;
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
     }
   }
   std::printf("[catalog] %zu spirits, %zu chapters, %zu dungeons, %zu special dungeons, "
-              "%zu star boxes, %zu boss boxes\n",
+              "%zu star boxes, %zu boss boxes, %zu energy prices\n",
               gers_.size(), stages_.size(), dungeon_count, special_count, box_count,
-              boss_count);
+              boss_count, energy_buy_prices_.size());
   return !gers_.empty();
 }
 

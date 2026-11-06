@@ -126,6 +126,12 @@ class Catalog {
     return special_dungeons_;
   }
   [[nodiscard]] const std::vector<StageProto>& stages() const { return stages_; }
+  // Diamond price of the N-th energy refill, from role_buyenergy's
+  // <energybuy times="N" gold="P"/> rows. Zero when the table ran out.
+  [[nodiscard]] uint32_t EnergyBuyPrice(uint16_t times) const {
+    return times < energy_buy_prices_.size() ? energy_buy_prices_[times] : 0;
+  }
+  [[nodiscard]] size_t energy_buy_prices() const { return energy_buy_prices_.size(); }
   [[nodiscard]] size_t ger_count() const { return gers_.size(); }
 
   // First N stages, ordered by their table order, for the initial progression.
@@ -141,6 +147,7 @@ class Catalog {
   std::vector<SpecialDungeonProto> special_dungeons_;
   std::unordered_map<uint32_t, size_t> special_dungeon_index_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
+  std::vector<uint32_t> energy_buy_prices_;
 };
 
 }  // namespace pkq

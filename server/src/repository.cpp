@@ -67,7 +67,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 8;
+constexpr int kSchemaVersion = 9;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -261,6 +261,13 @@ bool Repository::Migrate() {
     version = 8;
     if (!SetUserVersion(version)) return false;
   }
+  if (version < 9) {
+    if (!Exec("ALTER TABLE role ADD COLUMN energy_buy_times INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    version = 9;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -319,7 +326,7 @@ std::optional<Account> Repository::CreateAccount(const std::string& name, const 
 std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   Statement stmt(db_,
                  "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
-                 "energy_updated_at "
+                 "energy_updated_at,energy_buy_times "
                  "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1");
   stmt.BindInt64(1, account_id);
   if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
@@ -336,6 +343,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   role.energy = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 7));
   role.highest_stage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 8));
   role.energy_updated_at = sqlite3_column_int64(stmt.stmt, 9);
+  role.energy_buy_times = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 10));
 
   LoadGers(&role);
   LoadItems(&role);
@@ -486,7 +494,7 @@ bool Repository::SaveRole(Role& role) {
   if (!Exec("BEGIN")) return false;
   Statement stmt(db_,
                  "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,"
-                 "highest_stage=?6,energy_updated_at=?7 WHERE id=?8");
+                 "highest_stage=?6,energy_updated_at=?7,energy_buy_times=?8 WHERE id=?9");
   stmt.BindInt(1, role.level);
   stmt.BindInt64(2, role.exp);
   stmt.BindInt64(3, role.gold);
@@ -494,7 +502,8 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt(5, role.energy);
   stmt.BindInt64(6, role.highest_stage);
   stmt.BindInt64(7, role.energy_updated_at);
-  stmt.BindInt64(8, role.id);
+  stmt.BindInt(8, role.energy_buy_times);
+  stmt.BindInt64(9, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
