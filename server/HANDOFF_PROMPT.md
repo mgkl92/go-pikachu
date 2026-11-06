@@ -26,9 +26,9 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 43 条断言
+python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 49 条断言
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 36 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 38 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 连跑两遍全绿**：榜单和赛季都已持久化，断言不许
@@ -47,10 +47,11 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 36 条�
 4. ~~首通奖励~~ → **星级宝箱**（已提交 `d2ace77`）：反编译确认客户端是手动领
    （`cs_battle_star_reward` 0x27E9），奖励表 `chapterpage1` + `chapterreward`，
    已领位图落 `chapter_reward`（schema v6）；判据已进两个脚本。
-5. **章节 boss 奖励**（`hasBossReward` / `cs_battle_get_boss_reward_info` 0x27F3，
-   建议下一刀）或**每日次数/`cs_battle_reset_dungeon`**（现在 reset 是 no-op），
-   然后**精英副本**（`type=1`，`chapterpage2/4/5`）、**星级送结算页**
-   （`sc_fight_sore`）。
+5. ~~章节 boss 奖励~~（已提交 `23e6922`）：`boss_reward` 表 +
+   `cs_battle_obtain_boss_reward`（0x27F1）+ `hasBossReward`，schema v7。
+6. **每日次数**（建议下一刀）：`restTimes`/`resetTimes` 还只是把 `maxtimes` 原样
+   发回，`cs_battle_reset_dungeon`（0x27EB）是 no-op；然后**精英副本**
+   （`type=1`，`chapterpage2/4/5`）、**星级送结算页**（`sc_fight_sore`）。
 
 规矩：**一个会话 = 一个可交付**（实现 + 断言 + 文档 + 提交），不要攒着。
 提交信息用英文 Conventional Commits：一行标题 + 空行 + `-` 列表正文。
