@@ -26,7 +26,7 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 73 条断言
+python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 78 条断言
 pkill -f "port 12384"
 python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 46 条断言（自起自停）
 ```
@@ -55,9 +55,10 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 46 条�
    `cs_battle_elite`/`get`/`refresh`（0x27FE/0x2801/0x2803）。
 8. ~~页 id~~（已提交 `11e53cb`）：`chapterlist2`/`chapterlist3` 载入，
    `type` = 页 id（1/2/4）。
-9. **结算包体**（建议下一刀）：`cs_battle_challenge` 的 status 1 分支
-   （`sc_fight_request` 动作流 + `sc_fight_reward` + `sc_fight_sore` 评分 u8）；
-   `sc_battle_elite_update`（0x2806）没有注册点，不实现。
+9. ~~扫荡~~（已提交 `4e1436f`）：0x27E6/0x27E7、`p_reward`、3 星门槛。
+10. **结算包体**（建议下一刀）：`cs_battle_challenge` 的 status 1 分支
+    （`sc_fight_request` 动作流 + `sc_fight_reward` + `sc_fight_sore` 评分 u8）；
+    `sc_battle_elite_update`（0x2806）没有注册点，不实现。
 
 规矩：**一个会话 = 一个可交付**（实现 + 断言 + 文档 + 提交），不要攒着。
 提交信息用英文 Conventional Commits：一行标题 + 空行 + `-` 列表正文。

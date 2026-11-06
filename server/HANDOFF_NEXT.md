@@ -7,7 +7,7 @@
 
 ## 1. 现状（一句话）
 
-**M7 已收口，M8（副本与章节链）切片 1–8 已落地**（规格见 `M8_DUNGEONS.md`）。
+**M7 已收口，M8（副本与章节链）切片 1–9 已落地**（规格见 `M8_DUNGEONS.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -36,9 +36,10 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `cd96488` | 每日次数 + 付费重置：`dungeon_attempt`（schema v8）+ `restTimes`/`resetTimes` + `cs_battle_reset_dungeon`（0x27EB）| 断言（用光回 status 2、重置回满、跨天回满、重启后仍在）|
 | `7823e27` | 特殊副本：`chapter_special.xml` 39 行 + `cs_battle_elite`（0x27FE→0x2800）/`get`（0x2801→0x2802）/`refresh`（0x2803→0x2804）+ 挑战复用 | 断言（列表 39 项、预览奖励、rank 记通关、重启后仍在、type 不符被拒）|
 | `11e53cb` | 困难页/群岛页：`chapterlist2`（页 2）+ `chapterlist3`（页 4），`type` 改成**页 id**（1/2/4），每页一条前沿 | 断言（三页各一行、两页副本可挑战、`highest_stage` 不动）|
+| `4e1436f` | 扫荡：`cs_battle_dungeon_raids`（0x27E6→0x27E7）+ `p_reward` 格式 + 3 星门槛 | 断言（扫荡给奖励、扣体力/次数、没 3 星回 4、未知副本回 5）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（73 条断言）+
+`python3 tools/vertical_slice.py <port> <account>`（78 条断言）+
 `python3 tools/persistence_check.py`（九阶段 46 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
@@ -69,7 +70,9 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > 列表/get/refresh、挑战复用 `cs_battle_challenge`，type = specialType）。
 > 切片 8 已落地（**页 id**：`chapterlist2`/`chapterlist3` 载入，`type` = 1/2/4，
 > 每页一条前沿；切片 1–7 把恒为 0 的章节 `type` 当页 id 发，真机会空）。
-> 下一步：星级送结算页（要 status 1 的结算包体）、动作流。
+> 切片 9 已落地（**扫荡**：0x27E6/0x27E7、`p_reward` 格式、3 星门槛）。
+> 下一步：结算包体（status 1 的 `sc_fight_request`/`sc_fight_reward`/`sc_fight_sore`）、
+> 动作流。
 
 ---
 
@@ -362,6 +365,13 @@ u16 chapterId, u16 dungeonId`（status 和 flag 都要 1）；`hasBossReward` �
 而章节表的 `type` 列恒为 0——切片 1–7 发的 type=0 客户端一条都匹配不上。现在
 `StageProto::page` 按文件赋 1/2/4，所有协议的 type 都发页 id，`OnBattleProgress`
 每页一条前沿（`chapterlist2` 的 2001 `activeneedpass=0`），`highest_stage` 只跟页 1。
+
+切片 9（`4e1436f`）：**扫荡**。`cs_battle_dungeon_raids`（0x27E6 → 0x27E7）
+请求 `{u16 dungeonId}`，应答 `u8 status + u8 体力 + u16 n + n × p_reward`；
+`p_reward` = `{u32 exp, u32 coin, u16 n1 + n1×{u8,u32,u8}, u32 reputation,
+u16 n2 + n2×pItemView}`。status 2–7 的文案从客户端字符串读出（体力不足 / 冒险次数
+不足 / 该关卡没完成3星通过 / 该关卡未解锁 / vip等级不足 / 等级不足）。服务端要求
+3 星通过、扣 1 体力 + 1 次数、发 exp/coin，不写 `dungeon_clear`。
 
 下一刀：**结算包体**（`cs_battle_challenge` 的 status 1 分支：`sc_fight_request`
 动作流 + `sc_fight_reward` + `sc_fight_sore` 评分 u8），然后动作流。`sc_battle_elite_update`
