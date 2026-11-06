@@ -37,7 +37,9 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > （阶段 1–9，28 条断言）。P1-1 定性为“客户端只有一份 `TK_EventLastReport`，
 > 「前回战报」是上一场战斗的战报，不是赛季留档” → 不需要实现。
 > **M8 = 副本与章节链**：规格 `M8_DUNGEONS.md`。切片 1 已落地
-> （`cs_battle_progress` 按真布局重写）。
+> （`cs_battle_progress` 按 `PM_AbsolvedInterface` 的真实三段列表重写——
+> 之前那个布局是错的，副本界面从 M1 起就是乱码）。下一步：接链
+> （`activeneedpass` 校验）、首通奖励去重、星级/满星表。
 
 ---
 
