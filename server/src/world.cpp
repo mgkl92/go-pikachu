@@ -1206,7 +1206,29 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   constexpr uint8_t kPlayerSlot = 1;
   constexpr uint8_t kMonsterSlot = 0xFF;  // -1: wild/monster grid index 0
   constexpr uint64_t kPlayerHp = 1000000;
-  constexpr uint64_t kDamageDealt = 123456;
+  // Damage comes from the deterministic battle engine instead of a magic number:
+  // the role's first spirit fights the boss at kNanmBossLevel and the sum of the
+  // player's hits is what the result screen shows and what the leaderboard
+  // accumulates. The sprout's own hp (not the panel's 1M) is what drives the
+  // mitigation term, otherwise a level-6 team would be floored to 1 per hit.
+  uint32_t damage_dealt = 0;
+  if (Role* role = RoleOf(session); role != nullptr && !role->gers.empty()) {
+    const Ger& ger = role->gers.front();
+    const GerProto* proto = catalog_->FindGer(ger.type_id);
+    const GerProto* boss_proto = catalog_->FindGer(kNanmBossTypeId);
+    if (proto != nullptr && boss_proto != nullptr) {
+      const BattleActor player = MakeActor(*proto, ger.level);
+      const BattleActor boss = MakeActor(*boss_proto, kNanmBossLevel);
+      const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++nanm_fights_);
+      const BattleResult battle = ResolveBattle(player, boss, seed, 0, 0);
+      uint64_t total = 0;
+      for (const BattleLogEntry& entry : battle.log) {
+        if (entry.actor == 0) total += entry.damage;
+      }
+      damage_dealt = static_cast<uint32_t>(std::min<uint64_t>(total, kNanmBossMaxHp));
+    }
+  }
+  if (damage_dealt == 0) damage_dealt = 1;  // the boss has to take something
   auto write_unit = [out](uint64_t uid, uint16_t type, uint8_t slot,
                           uint64_t hp, uint64_t max_hp, uint64_t attack,
                           uint64_t speed, uint16_t pos, uint8_t camp,
@@ -1231,7 +1253,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU16(3);       // structDatas fighter count
   write_unit(1, 5020, kPlayerSlot, kPlayerHp, 1000000, 1000, 100, 1, 0, 0);
   // The client sign-extends the u16 position; negative positions are the enemy side.
-  write_unit(2, 5020, kMonsterSlot, kDamageDealt, 1000000, 1000, 100,
+  write_unit(2, 5020, kMonsterSlot, damage_dealt, 1000000, 1000, 100,
              0xFFFF, 1, 0);
   // Phantom: same slot, zero hp, keeps the damage from being subtracted back.
   write_unit(3, 5020, kMonsterSlot, 0, 1000000, 1000, 100, 0xFFFE, 1, 0);
@@ -1252,7 +1274,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   if (session != nullptr && session->role_id != 0) {
     NanmRankEntry& entry = nanm_ranks_[session->role_id];
     if (Role* role = RoleOf(session); role != nullptr) entry.name = role->name;
-    entry.damage += kDamageDealt;
+    entry.damage += damage_dealt;
     nanm_last_hitter_ = session->role_id;
     SaveNanmEntry(session->role_id);
   }

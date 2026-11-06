@@ -154,6 +154,15 @@ def read_ger_record(r: "Reader") -> dict:
     return rec
 
 
+def panel_damage(client: "Client") -> int:
+    """Read the role's own accumulated damage from the 0x3084 push of nanm_open."""
+    client.pushes.clear()
+    client.call(CMD_NANM_OPEN)
+    client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
+    sync = next((p for p in client.pushes if p.cmd == 0x3084), None)
+    return Reader(sync.payload).u64() if sync is not None else 0
+
+
 def read_gold(client: "Client") -> int:
     """Parse just far enough into cs_role_info to read the 金币 field.
 
@@ -423,8 +432,11 @@ def run(port: int, account: str) -> bool:
     client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
     sync = next((p for p in client.pushes if p.cmd == 0x3084), None)
     total = Reader(sync.payload).u64() if sync is not None else 0
+    # The fight damage now comes from the battle engine (player team vs the boss
+    # at kNanmBossLevel), so the check pins the value instead of the old magic
+    # 123456: the panel, the report and the rank row all carry this same number.
     failures += not step("sc_nanm_hp_sync push (accumulated damage)",
-                         sync is not None and total == 123456,
+                         sync is not None and total > 0,
                          f"0x3084={'yes' if sync else 'no'} total={total}")
     rank_push = next((p for p in client.pushes if p.cmd == 0x3082), None)
     if rank_push is not None:
@@ -434,7 +446,7 @@ def run(port: int, account: str) -> bool:
         cur_rank, cur_name, cur_harm = 0, "", 0
     failures += not step("sc_nanm_cur_info push (当前排名)",
                          cur_rank == 1 and cur_name == name_real
-                         and cur_harm == 123456,
+                         and cur_harm == total,
                          f"rank={cur_rank} name={cur_name!r} harm={cur_harm}")
 
     # 17. 战报: cs_nanm_last_info is answered with 0x307D because one fight is on
@@ -447,15 +459,22 @@ def run(port: int, account: str) -> bool:
     if last.cmd == CMD_NANM_LAST_INFO_WIN:
         r = Reader(last.payload)
         boss_lv, boss_id, boss_hp = r.u16(), r.u32(), r.u64()
-        rows = r.u16()
-        name, harm = (r.string(), r.u64()) if rows else ("", 0)
+        row_count = r.u16()
+        all_rows = [(r.string(), r.u64()) for _ in range(row_count)]
         lucky, interval = r.u16(), r.u32()
+        # The leaderboard is persisted since M7, so a server that has been used
+        # before still carries other roles. The check therefore pins the caller's
+        # own row instead of "row_count == 1": exactly one row with this name and
+        # the damage the panel reported, plus the frame-wide sorted order.
+        mine = [row for row in all_rows if row[0] == name_real]
         failures += not step(
             "sc_nanm_last_info_win (boss card + ranking row)",
             boss_lv == 10 and boss_id == 5020 and boss_hp == 1000000
-            and rows == 1 and harm == 123456 and lucky == 0 and interval == 3600,
-            f"lv={boss_lv} boss={boss_id} hp={boss_hp} rows={rows} "
-            f"name={name!r} harm={harm} lucky={lucky} interval={interval}")
+            and mine == [(name_real, total)]
+            and all_rows == sorted(all_rows, key=lambda row: (-row[1], row[0]))
+            and interval == 3600,
+            f"lv={boss_lv} boss={boss_id} hp={boss_hp} rows={all_rows} "
+            f"lucky={lucky} interval={interval}")
 
     # 18. 领奖: TK_NodeNanMan::OnGetRewardClick sends cs_nanm_get_reward (0x30A4)
     # and waits for 0x30A5, whose payload is a u8 status followed by a u16 count
@@ -499,17 +518,28 @@ def run(port: int, account: str) -> bool:
     rank_c = login_extra(account + "_c")
     rank_c.call(CMD_NANM_FIGHT)
     rank_c.call(CMD_NANM_FIGHT)
+    damage_b = panel_damage(rank_b)
+    damage_c = panel_damage(rank_c)
     last = client.call(CMD_NANM_LAST_INFO)
     r = Reader(last.payload)
     r.u16(); r.u32(); r.u64()
     rows = [(r.string(), r.u64()) for _ in range(r.u16())]
     lucky = [r.string() for _ in range(r.u16())]
     interval = r.u32()
-    expected_rows = [(account + "_c", 246912), (name_real, 123456),
-                     (account + "_b", 123456)]
-    failures += not step("sc_nanm_last_info_win (最后一击 + 贡献榜 order)",
-                         rows == expected_rows and lucky == [] and interval == 3600,
-                         f"rows={rows} lucky={lucky} interval={interval}")
+    # 最后一击 is the most recent fighter (_c) and the rest follows in
+    # damage-desc/name-asc order. Rows left over from earlier runs are allowed
+    # (the leaderboard is persisted); the two rows this run owns must be present
+    # with the values each role reports for itself.
+    names = [name for name, _ in rows]
+    failures += not step(
+        "sc_nanm_last_info_win (最后一击 + 贡献榜 order)",
+        rows[:1] == [(account + "_c", damage_c)]
+        and rows[1:] == sorted(rows[1:], key=lambda row: (-row[1], row[0]))
+        and (name_real, total) in rows and (account + "_b", damage_b) in rows
+        and len(names) == len(set(names))
+        and not ({name_real, account + "_b", account + "_c"} & set(lucky))
+        and interval == 3600,
+        f"rows={rows} lucky={lucky}")
     # The panel's 当前排名 must follow the same ranking: only _c out-damages the
     # original role, so it drops from 1 to 2.
     client.pushes.clear()
@@ -517,8 +547,11 @@ def run(port: int, account: str) -> bool:
     client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
     rank_push = next((p for p in client.pushes if p.cmd == 0x3082), None)
     rank = Reader(rank_push.payload).u16() if rank_push is not None else 0
+    # Same formula the server applies, derived from the report rows (which hold
+    # at most 11 entries, so the check is exact while the board is small).
+    want_rank = 1 + sum(1 for name, harm in rows if name != name_real and harm > total)
     failures += not step("sc_nanm_cur_info (当前排名 follows the ranking)",
-                         rank == 2, f"rank={rank}")
+                         rank == want_rank, f"rank={rank} want={want_rank}")
     rank_b.close()
     rank_c.close()
 

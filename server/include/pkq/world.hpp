@@ -206,6 +206,8 @@ class World {
   std::unordered_map<int64_t, NanmRankEntry> nanm_ranks_;
   // Role that ran cs_nanm_fight most recently: the report's 最后一击 row.
   int64_t nanm_last_hitter_ = 0;
+  // Fight counter, only used to seed the deterministic boss battle.
+  uint64_t nanm_fights_ = 0;
   // Restores nanm_ranks_ from the repository; called from the constructor.
   void LoadNanmState();
   void SaveNanmEntry(int64_t role_id);

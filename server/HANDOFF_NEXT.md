@@ -20,9 +20,12 @@
 | `85f0772` | 领奖图标（`type 1` = 金币 20007）| 断言，**无截图** |
 | 贡献榜提交 | `0x307D` 按「最后一击 + 累计伤害降序」下发，`0x3082` 报真实名次 | **真机截图**（三条探针）+ 断言 |
 | 持久化提交 | 世界BOSS 榜单 + 领奖标记落 `world_boss` 表，重启不丢 | 断言（`tools/persistence_check.py`）|
+| 真伤害提交 | `cs_nanm_fight` 的伤害改由 `ResolveBattle` 算，结算与榜单同一个数 | 断言（面板/战报/排名三处一致）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（23 步，末行 `ALL CHECKS PASSED`）。
+`python3 tools/vertical_slice.py <port> <account>`（27 条断言，末行
+`ALL CHECKS PASSED`；榜单现在会持久化，所以**同一个 db 连跑两遍也要全绿**——
+断言只钉本轮的账号，不假设榜单是空的）+ `python3 tools/persistence_check.py`。
 
 > **M7 = 持久化**，但全仓只在 `HANDOFF_M5.md:117` 提过一句，**没有规格**。
 > 本轮已开了第一刀（世界BOSS 状态），验收点与剩余项见 §5.3。
@@ -134,7 +137,8 @@ PreReadString          0x1129074
   必须 `ShouldAnswer()` 静音 + handler 自己 `QueuePush` 0x307C/0x307D。
 - 静音会连带吞掉队列里的推送，已把推送抽成 `flush_pushes()`（`main.cpp`）两条
   路径都调。
-- 真机：`vsh11106 / 总伤害:123.45千（12.35%）`，百分比 = harm / bossMaxHp。
+- 真机：`vsh11106 / 总伤害:123.45千（12.35%）`，百分比 = harm / bossMaxHp
+  （这张图是伤害还写死成 123456 时截的；现在数字来自战斗引擎）。
 - 请求 0x307B 带 **4 字节** payload（当前忽略）。
 
 **当前排名**（`42d048c`）：`cs_nanm_open` 后紧随 hp_sync push `0x3082`
@@ -169,8 +173,9 @@ PreReadString          0x1129074
    不依赖面板在不在）。
 3. **阵型星级更大**：给 role 多加 ger + 更高 Star 宝石即可（链路已通）：
    `EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发。
-4. **世界BOSS 的伤害不是真打出来的**：`cs_nanm_fight` 固定 `kDamageDealt=123456`，
-   战斗结果也不影响累计伤害；要做成“按队伍战斗力算”得接 `ResolveBattle`。
+4. **战斗过程还是假的**：伤害已经是 `ResolveBattle` 算的，但下发的 `structDatas`
+   仍是 `actionCount=0` 的“一帧秒杀”，客户端不播动作；要做成逐回合动画得把
+   `BattleResult::log` 编成 action 流（客户端侧 action logic 是空 stub，风险高）。
 5. **M7 后续**：见 §5.3。
 
 ### 5.3 M7 持久化（已开第一刀）

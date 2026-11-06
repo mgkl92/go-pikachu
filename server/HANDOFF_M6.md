@@ -490,13 +490,19 @@ HP 那行是 `"%lld/%lld"`，左值累计伤害、右值最大 HP，两者都在
 但**同一次派发里后到的 `0x3084` 空包**又把它盖掉了。结论：`0x3073` 可以不发，
 `+0x50` 的正主就是 `0x3084`。
 
-实现（`src/world.cpp`）：`OnNanmFight` 里 `nanm_damage_[role_id] += kDamageDealt`，
-`OnNanmOpen` 应答后 push `0x3084`（payload = `u64` 累计伤害）。打完一场客户端会
-自己再发一次 `cs_nanm_open`，所以连打时数字自动刷新，不用重启。
+实现（`src/world.cpp`）：`OnNanmFight` 里把战斗引擎算出的伤害加进
+`nanm_ranks_[role_id]`，`OnNanmOpen` 应答后 push `0x3084`（payload = `u64` 累计伤害）。
+打完一场客户端会自己再发一次 `cs_nanm_open`，所以连打时数字自动刷新，不用重启。
 
-**真机结果**：面板 `123.45千/1.00百万` → 再打一场 `246.91千/1.00百万`，
-血条按比例变色增长；`tools/vertical_slice.py` 增加了第 14–16 步做断言
-（`0x3084=yes total=123456`）。
+伤害不再是写死的：`OnNanmFight` 用 `ResolveBattle`（队伍第一只精灵 vs
+`kNanmBossLevel` 的 boss）算出“我方命中总和”，同一个数既写进结算包的怪物 HP
+（就是结算界面那个“造成伤害”），也加进排行榜。种子 = `role_id << 32 | 打架次数`，
+所以同一角色的第 N 场伤害是确定的。
+
+**真机结果**（旧版写死值时代的图，数字仍成立）：面板 `123.45千/1.00百万` →
+再打一场 `246.91千/1.00百万`，血条按比例变色增长；
+`tools/vertical_slice.py` 增加第 14–16 步做断言（`0x3084=yes total>0`，
+且面板/战报/排名三处必须是同一个数）。
 
 坑：`0x3073` 还有第二个订阅者
 `TK_NodeHuLaoPreReport::onServerMsgRecv @0x1dc02c8`（战报节点，先读一个 `u8`
