@@ -57,7 +57,14 @@ inline constexpr uint16_t kCmdNanmGetReward = 0x30A4;  // world boss 领奖
 // TK_NodeHuLaoPreReport::onServerMsgRecv.
 inline constexpr uint16_t kScNanmLastInfoIgnore = 0x307C;  // no record yet
 inline constexpr uint16_t kScNanmLastInfoWin = 0x307D;     // record + ranking
-inline constexpr uint16_t kScNanmCurInfo = 0x3082;         // 当前排名 line
+// 当前排名 line. TK_EventManager::sc_nanm_rank_sync @0x1c6a354 reads a single
+// u16 into TK_RoleData+0x60 and TK_NodeNanMan::sc_nanm_rank_sync @0x1de68fc
+// re-renders the label from it. 0x3082 is NOT this line: that handler
+// (TK_NodeNanMan::sc_nanm_cur_info @0x1de6184) calls TK_Message::removeALLMessage
+// and then builds TK_NodeHuLaoPreReport, i.e. it tears the panel down and shows
+// the 战报 window - pushing it was what made the panel unreachable.
+inline constexpr uint16_t kScNanmRankSync = 0x308B;        // 当前排名 line
+inline constexpr uint16_t kScNanmGetReward = 0x30A5;       // reward icons
 
 // The world boss is one fixed encounter for M6. These values are shared by
 // sc_nanm_open and sc_nanm_last_info_win so the panel and the 战报 agree.

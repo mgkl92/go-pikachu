@@ -1184,10 +1184,20 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
       }
       SerBuffer info;
       info.WriteU16(rank);
-      info.WriteString(role->name);
-      info.WriteU64(damage);
-      QueuePush(session->id, kScNanmCurInfo, info.raw());
+      QueuePush(session->id, kScNanmRankSync, info.raw());
     }
+  }
+  // PROBE: TK_LayerRewardMore is a global popup, so a 0x30A5 frame pushed right
+  // after the panel opens should show the 获得奖励 dialog even though the panel
+  // itself is torn down by the client a moment later. Kept behind an env var
+  // because it hands out a reward the caller did not earn.
+  if (std::getenv("PKQ_NANM_REWARD_DEMO") != nullptr) {
+    SerBuffer demo;
+    demo.WriteU8(1);                            // status 1: success
+    demo.WriteU16(1);                           // one icon
+    demo.WriteU8(1);                            // type 1: 金币 (id 20007)
+    demo.WriteU32(static_cast<uint32_t>(kNanmRewardGold));
+    QueuePush(session->id, kScNanmGetReward, demo.raw());
   }
 }
 

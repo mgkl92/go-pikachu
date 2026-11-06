@@ -77,7 +77,7 @@ class Client:
         # request (0x2984 full bag, 0x296D item equipment, 0x3B67 team fight
         # power). They may arrive between request/reply pairs; buffer them
         # instead of failing the call.
-        while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3084, 0x3082):
+        while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3084, 0x308B):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -438,16 +438,12 @@ def run(port: int, account: str) -> bool:
     failures += not step("sc_nanm_hp_sync push (accumulated damage)",
                          sync is not None and total > 0,
                          f"0x3084={'yes' if sync else 'no'} total={total}")
-    rank_push = next((p for p in client.pushes if p.cmd == 0x3082), None)
-    if rank_push is not None:
-        r = Reader(rank_push.payload)
-        cur_rank, cur_name, cur_harm = r.u16(), r.string(), r.u64()
-    else:
-        cur_rank, cur_name, cur_harm = 0, "", 0
-    failures += not step("sc_nanm_cur_info push (当前排名)",
-                         cur_rank == 1 and cur_name == name_real
-                         and cur_harm == total,
-                         f"rank={cur_rank} name={cur_name!r} harm={cur_harm}")
+    rank_push = next((p for p in client.pushes if p.cmd == 0x308B), None)
+    cur_rank = Reader(rank_push.payload).u16() if rank_push is not None else 0
+    # 0x308B is a bare u16: TK_EventManager::sc_nanm_rank_sync writes it into the
+    # role data and the panel re-renders 当前排名 from there.
+    failures += not step("sc_nanm_rank_sync push (当前排名)",
+                         cur_rank == 1, f"rank={cur_rank}")
 
     # 17. 战报: cs_nanm_last_info is answered with 0x307D because one fight is on
     # record. TK_EventManager::sc_nanm_last_info_win fills TK_EventLastReport,
@@ -545,12 +541,12 @@ def run(port: int, account: str) -> bool:
     client.pushes.clear()
     client.call(CMD_NANM_OPEN)
     client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
-    rank_push = next((p for p in client.pushes if p.cmd == 0x3082), None)
+    rank_push = next((p for p in client.pushes if p.cmd == 0x308B), None)
     rank = Reader(rank_push.payload).u16() if rank_push is not None else 0
     # Same formula the server applies, derived from the report rows (which hold
     # at most 11 entries, so the check is exact while the board is small).
     want_rank = 1 + sum(1 for name, harm in rows if name != name_real and harm > total)
-    failures += not step("sc_nanm_cur_info (当前排名 follows the ranking)",
+    failures += not step("sc_nanm_rank_sync (当前排名 follows the ranking)",
                          rank == want_rank, f"rank={rank} want={want_rank}")
     rank_b.close()
     rank_c.close()
