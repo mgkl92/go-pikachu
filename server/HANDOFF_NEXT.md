@@ -325,14 +325,17 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=4`（领奖形态），
+- 服务端 `12381` 跑的是**最新二进制**（schema v3），带 `PKQ_NANM_STATE=4`，
   没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，真实领奖走 `cs_nanm_get_reward`）。
   `data/pkq.db`：`world_boss = (1, vsh11106, 992, 0)`，
-  `world_boss_season = (1, <now+3600>, 0)`（重启后已建行，倒计时不再重置）。
+  `world_boss_season = (1, <now+3600>, 0, 5020, 10, 1000000, 3600, 5000)`（v3 参数列）；
+  `user_version = 3`。**榜单现在是空的**：上一届在 v3 迁移那次启动时正好到期，
+  按设计自动翻篇清榜；`role.energy_updated_at = 0`（迁移默认值，首次登录起算）。
   想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
-- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）现在停在**队伍 → 布阵
-  （阵型）界面**，显示 `有效星级: 5`，会话是活的；这个界面的返回箭头点不动，
-  要回主城得冷启动。之前冷启动后停在**主城**时，
+- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在**队伍 → 布阵
+  （阵型）界面**，显示 `有效星级: 5`；服务端后来重启过 → **会话是死的**，下次
+  动手先 `bash tools/m5_launch.sh` 冷启动。这个界面的返回箭头点不动，要回主城
+  也只能冷启动。之前冷启动后停在**主城**时，
   但服务端刚又重启过一次 → 会话是死的（客户端只会重连发 `0x271d`，不会重发
   `cs_account_login`），**下次动手前先 `bash tools/m5_launch.sh`**。
 - Frida 现在按名字找不到进程（`enumerate_processes` 里没有 app），要
