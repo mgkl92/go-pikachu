@@ -209,7 +209,8 @@ std::optional<Account> Repository::CreateAccount(const std::string& name, const 
 
 std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   Statement stmt(db_,
-                 "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage "
+                 "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
+                 "energy_updated_at "
                  "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1");
   stmt.BindInt64(1, account_id);
   if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
@@ -225,6 +226,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   role.diamond = sqlite3_column_int64(stmt.stmt, 6);
   role.energy = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 7));
   role.highest_stage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 8));
+  role.energy_updated_at = sqlite3_column_int64(stmt.stmt, 9);
 
   LoadGers(&role);
   LoadItems(&role);
@@ -263,9 +265,11 @@ bool Repository::LoadItems(Role* role) {
 }
 
 bool Repository::CreateRole(Role* role) {
-  Statement stmt(db_, "INSERT INTO role(account_id,name) VALUES(?1,?2)");
+  Statement stmt(db_,
+                 "INSERT INTO role(account_id,name,energy_updated_at) VALUES(?1,?2,?3)");
   stmt.BindInt64(1, role->account_id);
   stmt.BindText(2, role->name);
+  stmt.BindInt64(3, role->energy_updated_at);
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] create role failed: %s\n", sqlite3_errmsg(db_));
     return false;
@@ -329,15 +333,16 @@ bool Repository::SaveItems(const Role& role) {
 bool Repository::SaveRole(Role& role) {
   if (!Exec("BEGIN")) return false;
   Statement stmt(db_,
-                 "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,highest_stage=?6 "
-                 "WHERE id=?7");
+                 "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,"
+                 "highest_stage=?6,energy_updated_at=?7 WHERE id=?8");
   stmt.BindInt(1, role.level);
   stmt.BindInt64(2, role.exp);
   stmt.BindInt64(3, role.gold);
   stmt.BindInt64(4, role.diamond);
   stmt.BindInt(5, role.energy);
   stmt.BindInt64(6, role.highest_stage);
-  stmt.BindInt64(7, role.id);
+  stmt.BindInt64(7, role.energy_updated_at);
+  stmt.BindInt64(8, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);

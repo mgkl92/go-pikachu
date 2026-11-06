@@ -40,6 +40,10 @@ struct Role {
   int64_t gold = 0;
   int64_t diamond = 0;
   uint16_t energy = 120;
+  // Unix seconds the current energy interval started from (schema v2). The
+  // offline regeneration divides the elapsed time by kEnergyRegenSeconds and
+  // keeps the remainder here; 0 means "clock never ran" (legacy rows).
+  int64_t energy_updated_at = 0;
   uint32_t highest_stage = 0;
   std::vector<Ger> gers;
   std::vector<ItemStack> items;

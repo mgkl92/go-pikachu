@@ -216,11 +216,12 @@ void World::TickLoop() {
     }
 
     ++tick_;
-    if (tick_ % kTicksPerEnergy == 0) {
+    {
       std::lock_guard<std::mutex> guard(mutex_);
+      const int64_t now = static_cast<int64_t>(std::time(nullptr));
       for (auto& [id, role] : roles_) {
         (void)id;
-        if (role->energy < kEnergyCap) ++role->energy;
+        RegenerateEnergy(role.get(), now);
       }
     }
     if (tick_ % kTicksPerAutosave == 0) {
@@ -252,6 +253,27 @@ void World::HandleRequest(Request* request) {
   HandleCommand(&it->second, request->cmd, &in, &out);
   request->response = out.raw();
   request->ok = true;
+}
+
+void World::RegenerateEnergy(Role* role, int64_t now) {
+  if (role == nullptr) return;
+  if (role->energy >= kEnergyCap) {
+    // Full bar: park the clock at now, so a later spend starts a fresh interval
+    // instead of cashing in the whole time the bar sat full.
+    role->energy_updated_at = now;
+    return;
+  }
+  if (role->energy_updated_at <= 0) {
+    // Legacy row (pre-v2) or first sight of the role: start the clock quietly,
+    // nobody earns energy for time nobody was counting.
+    role->energy_updated_at = now;
+    return;
+  }
+  const int64_t gained = (now - role->energy_updated_at) / kEnergyRegenSeconds;
+  if (gained <= 0) return;
+  role->energy =
+      static_cast<uint16_t>(std::min<int64_t>(kEnergyCap, role->energy + gained));
+  role->energy_updated_at += gained * kEnergyRegenSeconds;  // keep the remainder
 }
 
 void World::EnsureRoleBound(SessionState* session) {
@@ -604,6 +626,7 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
     created.account_id = account->id;
     created.name = account_name;
     created.energy = kEnergyCap;
+    created.energy_updated_at = static_cast<int64_t>(std::time(nullptr));
     if (const GerProto* proto = catalog_->FindGer(kStarterTypeId)) {
       Ger starter;
       starter.type_id = proto->type_id;
@@ -619,6 +642,7 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
     role = std::move(created);
   }
 
+  RegenerateEnergy(&*role, std::time(nullptr));
   session->account_id = account->id;
   session->role_id = role->id;
   roles_[role->id] = std::make_shared<Role>(*role);
@@ -968,6 +992,7 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU8(2);
     return;
   }
+  RegenerateEnergy(role, static_cast<int64_t>(std::time(nullptr)));
   if (role->energy < kEnergyPerBattle) {
     out->WriteU8(3);  // 3 = not enough energy
     return;

@@ -26,7 +26,7 @@
 | `battle_log` | stage_id, seed, win | `OnBattleChallenge` | vertical_slice（回放） |
 | `world_boss` | role_id, name, damage, claimed | 打架、领奖 | 阶段 1–4 |
 | `world_boss_season` | end_time, last_hitter_role_id | 开服、打架、翻篇 | 阶段 2–4 |
-| `role`.**energy_updated_at** | unix 秒，0 = 从未记 | （P0-3 接手）| 阶段 6（列存在 + 旧行为 0）|
+| `role`.**energy_updated_at** | unix 秒，0 = 从未记 | 登录、每次 tick、扣能量 | 阶段 6（迁移默认 0）/ 阶段 7（离线补）|
 
 验收脚本：`python3 tools/persistence_check.py`（五阶段 18 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
@@ -61,20 +61,24 @@
 规矩：以后每次加列/加表 = `kSchemaVersion`+1 + `Migrate()` 加一步 +
 阶段 6 式断言 + 本文件表格加一行，**同一个提交**。
 
-### P0-3 离线能量恢复
+### P0-3 离线能量恢复 —— **已完成**
 
-现状：tick 每 6 分钟给**在线**角色 +1（`kTicksPerEnergy`），下线/重启期间不恢复，
-所以“关掉服务器睡一晚”等于什么都没发生。
+现状（改前）：tick 每 6 分钟给**在线**角色 +1（`kTicksPerEnergy`），下线/重启期间
+不恢复，“关掉服务器睡一晚”等于什么都没发生。
 
-设计：
+现在：`World::RegenerateEnergy(role, now)` 一个函数，在线 tick、登录、扣能量前
+三处共用：
 
-- `role.energy_updated_at`（unix 秒）；每次扣能量、每次 tick 加能量都更新。
-- 登录时：`gained = (now - energy_updated_at) / 360`，`energy = min(cap, energy + gained)`，
-  再把 `energy_updated_at += gained * 360`（余数留着，避免抖动丢时间）。
-- 在线 tick 复用同一套算法，删掉 `tick_ % kTicksPerEnergy` 那条特例。
+- `gained = (now - energy_updated_at) / 360`，`energy = min(120, energy + gained)`，
+  `energy_updated_at += gained * 360`（余数留着，不丢时间）；
+- 满能量时把时钟钉在 `now`，之后扣能量重新起算，不补“满着的那段时间”；
+- `energy_updated_at == 0`（v2 迁移出来的老行）只把时钟起在 `now`，不倒贴；
+- tick 里不再是“每 7200 tick +1”的特例，而是每 tick 做一次除法（角色数很少，
+  代价可忽略）；`kTicksPerEnergy` 已删除，换成 `kEnergyRegenSeconds = 360`。
 
-判据：`persistence_check` 里直接把 `energy_updated_at` 往前改 3 小时（或用
-`--time-warp` 参数），重启后能量按 360s/点 补齐，且不超过上限。
+判据（阶段 7，已绿）：服务端停着的时候把 `energy=10 / energy_updated_at=-3h`
+写进库 → 启动登录 → `energy=40`（30 点按 360s 补齐）；再把时钟拨到 −100h →
+`energy=120`（封顶）。
 
 ### P1-1 「前回战报」需要留档
 
@@ -117,8 +121,8 @@
 | 7 | 强制翻篇 → 看两个页签 | 当前为空、前回有上一届（P1-1） |
 | 8 | 改库里的 `max_hp` → 重启 | 面板 HP/百分比跟着变（P1-2） |
 
-前 1–3、5 已有断言（`persistence_check` 阶段 1–6，18+3 条）；4、6–8 是 M7 要补的活
-（4 需要 kill -9 式验证，6 属于 P0-3，7 属于 P1-1，8 属于 P1-2）。
+前 1–3、5、6 已有断言（`persistence_check` 阶段 1–7，23 条）；剩下 4（kill -9）、
+7（P1-1 前回战报）、8（P1-2 赛季参数），以及 7 之外的 P2 健壮性。
 
 ## 纪律
 

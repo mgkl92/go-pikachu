@@ -91,7 +91,9 @@ inline constexpr uint32_t kFormationGemItemId = 3503;
 inline constexpr uint8_t kFormationGemPos = 33;
 inline constexpr uint16_t kEnergyPerBattle = 6;
 inline constexpr uint16_t kEnergyCap = 120;
-inline constexpr uint64_t kTicksPerEnergy = 20ULL * 60 * 6;  // 6 minutes at 20 TPS
+// One energy point per six minutes, online or off: the tick and the login path
+// both call World::RegenerateEnergy, which divides the elapsed wall time by this.
+inline constexpr int64_t kEnergyRegenSeconds = 360;
 inline constexpr uint64_t kTicksPerAutosave = 20;            // 1 s
 
 class World {
@@ -226,6 +228,9 @@ class World {
   void LoadNanmState();
   void SaveNanmEntry(int64_t role_id);
   void SaveNanmSeason();
+  // Tops the bar up from the wall clock: same math for the online tick and the
+  // login path, so offline time regenerates energy exactly like online time.
+  static void RegenerateEnergy(Role* role, int64_t now);
   // Ends the season when end_time is due: the board and its claims belong to one
   // season, so both restart from empty.
   void RollNanmSeasonIfDue(bool force);

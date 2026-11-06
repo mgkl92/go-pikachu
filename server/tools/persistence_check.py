@@ -19,7 +19,9 @@ What the check owns:
      next end time is a fresh hour,
   6. a v1 database (built here with the pre-migration DDL) upgrades in place:
      user_version climbs to the binary's version, the role row survives and a
-     login still reads the stored gold.
+     login still reads the stored gold,
+  7. energy regenerates from role.energy_updated_at while the server is down:
+     a three hour rewind pays 30 points (360s each) and a long rewind is capped.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -332,6 +334,33 @@ def main() -> int:
                              row == ("老角色", 7, 1234, 55, 3, 0), f"row={row}")
         failures += not step("login after migration reads the stored gold",
                              legacy_gold == 1234, f"gold={legacy_gold}")
+
+        print("phase 7: offline energy regenerates from the wall clock")
+        # The server is down here: the whole point is that the clock column
+        # answers for the time the process did not run.
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET energy=10, "
+                    "energy_updated_at=strftime('%s','now')-10800")  # 3h earlier
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        three_hours = role_snapshot(client)["energy"]
+        client.close()
+        failures += not step("three offline hours refill 30 energy (360s each)",
+                             three_hours == 40, f"energy={three_hours} want=40")
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET energy=5, "
+                    "energy_updated_at=strftime('%s','now')-100*3600")  # way back
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        capped = role_snapshot(client)["energy"]
+        client.close()
+        failures += not step("regeneration caps at the energy cap",
+                             capped == 120, f"energy={capped} want=120")
     finally:
         server.stop()
 
