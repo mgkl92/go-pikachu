@@ -25,7 +25,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
 `python3 tools/vertical_slice.py <port> <account>`（27 条断言）+ 
-`python3 tools/persistence_check.py`（五阶段 18 条断言）。两个脚本都必须
+`python3 tools/persistence_check.py`（九阶段 28 条断言）。两个脚本都必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不再允许“假设空榜”）。
 
 > **M7 = 持久化**：规格 `M7_PERSISTENCE.md`（目标 / 差距 P0-P2 / 八条验收矩阵）。
@@ -36,7 +36,8 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > **M7 已收口**：P0-1/2/3 + P1-2 + P2 全部落地，验收矩阵 1–6、8 全绿
 > （阶段 1–9，28 条断言）。P1-1 定性为“客户端只有一份 `TK_EventLastReport`，
 > 「前回战报」是上一场战斗的战报，不是赛季留档” → 不需要实现。
-> 下一步得开新里程碑（没有规格，见 §5.4 的候选）。
+> **M8 = 副本与章节链**：规格 `M8_DUNGEONS.md`。切片 1 已落地
+> （`cs_battle_progress` 按真布局重写）。
 
 ---
 
@@ -267,17 +268,19 @@ PreReadString          0x1129074
 
 M7 已经收口。下面三条按“可见收益 / 风险”排序，选定后先写规格再动手。
 
-**A. 副本进度与奖励（推荐）**
+**A. 副本进度与奖励（推荐，已开工）**
 
-现状：`xml/chapter/chapterlist` 有 **100 章**（`activeneedpass` 把 `1002 → 1001`
-串成链），我们把它当“关卡表”用；但 `role.highest_stage` 只是一个计数器，
-`cs_battle_progress` 返回的是合成数字（`stages().size()`），没有首通奖励、
-没有星级、没有“哪一章已通关”的独立状态。
+规格：`M8_DUNGEONS.md`（客户端布局、切片、验收表都在里面）。
 
-第一刀：`cs_battle_progress` 按 `activeneedpass` 链真实下发（第 N 章只有前 N-1 章
-通了才解锁），首通写 `battle_log` 去重后发奖（金币/经验取章节行），
-断言：连打 3 章 → 重启 → 解锁状态与首通奖励都不重复。
-判据脚本：扩 `persistence_check` 一段，或新写 `tools/stage_chain_check.py`。
+切片 1（`0c2e4e0` 之后这一刀，已提交）：`cs_battle_progress` 原来是错的布局
+（`u8 状态 + 7×u16`），客户端把状态字节当列表长度 → 副本界面一直是乱码。
+现在按 `PM_AbsolvedInterface::sc_battle_progress` 的真实三段列表下发
+（`PM_ChapterProgress{type,chapterId,dungeonId,dungeonCount}` +
+满星 id 列表 + `PM_ChapterRewardState`），`StageProto` 也解析了
+`type` / `activeneedpass`。
+
+剩下的切片：接链（`activeneedpass` 校验 + 锁定提示码）、首通奖励去重、
+星级 + 满星表、章节奖励领取、精英副本。
 
 **B. 战斗表现（逐回合 action 流）**
 
@@ -311,6 +314,8 @@ M7 已经收口。下面三条按“可见收益 / 风险”排序，选定后�
 | `HANDOFF_M6.md` §6 | 6 KB | **40 条「不要重复的判断」** —— 动手前扫一眼 |
 | `HANDOFF_M6.md` §7 | 8 KB | 关键地址表（结算/战斗/世界BOSS/队伍/物品） |
 | `HANDOFF_M6.md` §8–§10 | 4 KB | 工具表 + 基线自检 + 开工提示词 |
+| `M8_DUNGEONS.md` | 3 KB | M8 规格：副本/章节链、`sc_battle_progress` 真实布局、验收表 |
+| `M7_PERSISTENCE.md` | 6 KB | M7 规格：迁移/存档时机/验收矩阵（已完成） |
 | `PROTOCOL_REAL.md` | 19 KB | `sc_*` 字段序列（反编译证据） |
 | `protocol.yaml` | 262 KB | 1,354 条命令契约，**用 grep 查，不要读** |
 | `NEXT_STEP.md` | 327 KB | 实验日志（`续一`…`续七十二`），**只 grep** |

@@ -946,24 +946,31 @@ void World::OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* o
 void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
   Role* role = RoleOf(session);
-  if (role == nullptr) {
-    out->WriteU8(1);
-    return;
+  // Real layout, decoded from PM_AbsolvedInterface::sc_battle_progress: the reply
+  // carries no status byte, it is three lists.
+  //   u16 n, n x {u8 type, u16 chapterId, u16 dungeonId, u16 dungeonCount}
+  //   u16 n, n x u16 perfectDungeonId
+  //   u16 n, n x {u16 chapterId, u16 totalScore, u16 rewardState, u8 hasBossReward}
+  // The MVP has one dungeon per chapter and no stars yet, so the perfect and
+  // reward lists stay empty and each chapter reports itself as its dungeon.
+  const uint32_t highest = role == nullptr ? 0 : role->highest_stage;
+  const uint32_t frontier = highest + 1;  // the chapter the player may enter next
+  std::vector<const StageProto*> reached;
+  for (const StageProto& stage : catalog_->stages()) {
+    if (stage.number <= frontier) reached.push_back(&stage);
   }
-  // Real layout (PM_AbsolvedInterface::sc_battle_progress): u16,u16,u16,u16,
-  // u16 x3, u8, u8. The MVP maps the first four to progress counters.
-  out->WriteU8(0);
-  out->WriteU16(static_cast<uint16_t>(role->highest_stage));
-  out->WriteU16(static_cast<uint16_t>(catalog_->stages().size()));
-  out->WriteU16(0);
-  out->WriteU16(0);
-  out->WriteU16(0);
-  out->WriteU16(0);
-  out->WriteU16(0);
-  out->WriteU8(0);
-  out->WriteU8(0);
-  out->WriteU32(role->highest_stage);  // MVP extension
-  out->WriteU16(static_cast<uint16_t>(catalog_->stages().size()));
+  std::sort(reached.begin(), reached.end(),
+            [](const StageProto* a, const StageProto* b) { return a->number < b->number; });
+
+  out->WriteU16(static_cast<uint16_t>(reached.size()));
+  for (const StageProto* stage : reached) {
+    out->WriteU8(stage->type);
+    out->WriteU16(static_cast<uint16_t>(stage->id));
+    out->WriteU16(static_cast<uint16_t>(stage->id));
+    out->WriteU16(1);  // one dungeon per chapter
+  }
+  out->WriteU16(0);  // no perfect (full-star) dungeons yet
+  out->WriteU16(0);  // no chapter rewards yet
 }
 
 void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

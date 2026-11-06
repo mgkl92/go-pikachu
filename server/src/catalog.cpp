@@ -62,6 +62,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       stage.number = ToU32(row.Get("number"));
       if (const std::string* name = row.Get("name")) stage.name = *name;
       stage.need_level = ToU32(row.Get("activeneedlevel"));
+      stage.type = static_cast<uint16_t>(ToU32(row.Get("type")));
+      stage.need_pass = static_cast<uint16_t>(ToU32(row.Get("activeneedpass")));
       // Reward scale is a design choice for the MVP; the client tables only
       // carry chapter-level reward ids, not per-battle exp/gold.
       stage.reward_exp = 500 * (stage.number == 0 ? 1 : stage.number);

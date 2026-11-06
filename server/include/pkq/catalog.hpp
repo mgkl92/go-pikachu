@@ -22,6 +22,8 @@ struct StageProto {
   uint32_t number = 0;
   std::string name;
   uint32_t need_level = 1;
+  uint16_t type = 0;        // chapterlist `type`: 0 = normal, 1 = elite
+  uint16_t need_pass = 0;   // chapterlist `activeneedpass`: chapter that unlocks this
   uint32_t reward_exp = 0;
   uint32_t reward_gold = 0;
 };

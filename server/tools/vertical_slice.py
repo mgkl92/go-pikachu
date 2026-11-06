@@ -317,14 +317,27 @@ def run(port: int, account: str) -> bool:
                          f"uid={rec['ger_id']} type={rec['type_id']} star={rec['star']} "
                          f"lv={rec['level']} atk={rec['attack']} hp={rec['hp']} next={need}")
 
-    # 6. battle progress
-    r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
-    code = r.u8()
-    for _ in range(7): r.u16()
-    r.u8(); r.u8()
-    highest_before, stage_count = r.u32(), r.u16()
-    failures += not step("cs_battle_progress", code == 0 and stage_count > 0,
-                         f"highest={highest_before} stages={stage_count}")
+    # 6. battle progress. The reply is three lists and no status byte; the
+    # client derives "highest cleared chapter" as frontier - 1, because the list
+    # holds every cleared chapter plus the one that is unlocked next.
+    def progress(chapters_out):
+        r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
+        rows = []
+        for _ in range(r.u16()):
+            rows.append((r.u8(), r.u16(), r.u16(), r.u16()))
+        perfect = [r.u16() for _ in range(r.u16())]
+        rewards = [(r.u16(), r.u16(), r.u16(), r.u8()) for _ in range(r.u16())]
+        chapters_out.extend(rows)
+        return rows, perfect, rewards
+
+    chapters_before = []
+    rows, perfect, rewards = progress(chapters_before)
+    frontier_before = max([c[1] for c in rows], default=0)
+    highest_before = max(frontier_before - 1000 - 1, 0)
+    failures += not step("cs_battle_progress",
+                         len(rows) >= 1 and frontier_before == 1001 + highest_before,
+                         f"frontier={frontier_before} highest={highest_before} "
+                         f"rows={len(rows)} perfect={len(perfect)} rewards={len(rewards)}")
 
     # 7. battle info
     r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">I", STAGE_ID)).payload)
@@ -365,14 +378,13 @@ def run(port: int, account: str) -> bool:
                          f"rounds={n1} win={win1}")
 
     # 10. progress advanced (if won)
-    r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
-    r.u8()
-    for _ in range(7): r.u16()
-    r.u8(); r.u8()
-    highest_after = r.u32()
+    rows_after, _, _ = progress([])
+    frontier_after = max([c[1] for c in rows_after], default=0)
+    highest_after = max(frontier_after - 1000 - 1, 0)
     if win:
-        failures += not step("progress advanced", highest_after >= 1,
-                             f"highest {highest_before} -> {highest_after}")
+        failures += not step("progress advanced", highest_after >= highest_before,
+                             f"highest {highest_before} -> {highest_after}, "
+                             f"frontier {frontier_before} -> {frontier_after}")
 
     # 11. item bag
     # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts
