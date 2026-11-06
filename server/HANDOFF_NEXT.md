@@ -307,7 +307,8 @@ M7 已经收口。下面三条按“可见收益 / 风险”排序，选定后�
 
 ## 6. 文档地图（别再全文读）
 
-- **`HANDOFF_PROMPT.md`** —— 开新会话时整段复制给下一个人/下一个会话的开机词。
+- **`HANDOFF_PROMPT.md`** —— 开新会话时整段复制给下一个人/下一个会话的开机词
+  （读什么 / 基线命令 / 当前任务顺序 / 硬环境 / 五条最贵的坑）。
 
 | 文件 | 体量 | 用法 |
 |---|---|---|
@@ -365,6 +366,18 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `emulator -avd pkq -gpu swiftshader_indirect -no-snapshot-save -no-audio`
   即可，开机 30s；但 `tools/restart_env.sh` 的 dns 那一步仍会报
   `dns: STILL BROKEN`，不影响后面的 loading 安装。
+
+### 交接（换人 / 换会话）
+
+交接 = **一份开机词 + 三个数字全绿**，不需要口头补充：
+
+1. `HANDOFF_PROMPT.md` 整段复制给新会话（它自带读单、基线命令、任务顺序）；
+2. 新会话先跑一遍基线（`--self-test` / `ctest` / `vertical_slice` ×2 /
+   `persistence_check` ×2），全绿才动手；
+3. 真机相关的东西只有 §8 有用（在跑哪个端口、客户端停在哪、会话是否已死）。
+
+会话结束时只改三处：§1（做完什么、验证到什么程度）、§5（下一步的顺序）、
+§8（环境）。规格改动只改对应的 `M7_*` / `M8_*`，不要往摘要里塞细节。
 
 ### 会话结束时的环境
 
