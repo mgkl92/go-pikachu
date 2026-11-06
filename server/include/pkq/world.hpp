@@ -53,6 +53,9 @@ inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
 inline constexpr uint8_t kBattleStatusOk = 0;
 inline constexpr uint8_t kBattleStatusEnergy = 3;
 inline constexpr uint8_t kBattleStatusLocked = 4;
+// Status 2 is the "此关卡已经达到今日的冒险上限" branch of
+// TK_NetStructFight::sc_battle_challenge @0x1d9bfa4.
+inline constexpr uint8_t kBattleStatusDailyLimit = 2;
 
 // sc_battle_star_reward status byte (PM_ChapterInterface::sc_battle_star_reward
 // @0x12101cc): 1 = success, followed by the echo and p_reward_info2; any other
@@ -60,6 +63,11 @@ inline constexpr uint8_t kBattleStatusLocked = 4;
 // "cannot claim" message.
 inline constexpr uint8_t kStarRewardOk = 1;
 inline constexpr uint8_t kStarRewardRefused = 2;
+
+// sc_battle_reset_dungeon status (PM_ChapterInterface::sc_battle_reset_dungeon
+// @0x12103f8): 1 = success plus a u16 echo, anything else maps to a text id.
+inline constexpr uint8_t kResetDungeonOk = 1;
+inline constexpr uint8_t kResetDungeonRefused = 2;
 
 // sc_battle_obtain_boss_reward (0x27F2) is u8 status, u8 ok-flag, u16 chapterId,
 // u16 dungeonId; PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c
@@ -113,6 +121,10 @@ inline constexpr uint32_t kExpPotionValue = 500;
 inline constexpr uint32_t kFormationGemItemId = 3503;
 // The two currency items of `xml/item/item`: chapter rewards hand out 20007
 // (金币) and 20008 (钻石) as role fields, not as bag stacks.
+// Resetting a dungeon's daily attempts has no client-side price table (only the
+// `resetTimes` counter is sent), so this MVP charges a flat 1000 金币. Revisit
+// once the real confirmation dialog text is read off the device.
+inline constexpr int64_t kDungeonResetCost = 1000;
 inline constexpr uint32_t kGoldItemId = 20007;
 inline constexpr uint32_t kDiamondItemId = 20008;
 inline constexpr uint8_t kFormationGemPos = 33;

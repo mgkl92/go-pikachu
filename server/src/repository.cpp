@@ -67,7 +67,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 7;
+constexpr int kSchemaVersion = 8;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -245,6 +245,22 @@ bool Repository::Migrate() {
     version = 7;
     if (!SetUserVersion(version)) return false;
   }
+  // v7 -> v8: per-dungeon daily attempts (`maxtimes`). `day` is the local date
+  // the counters belong to, so a new day just resets them on read.
+  if (version < 8) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS dungeon_attempt("
+              "role_id INTEGER NOT NULL,"
+              "dungeon_id INTEGER NOT NULL,"
+              "day INTEGER NOT NULL DEFAULT 0,"
+              "used INTEGER NOT NULL DEFAULT 0,"
+              "reset_times INTEGER NOT NULL DEFAULT 0,"
+              "updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, dungeon_id))")) {
+      return false;
+    }
+    version = 8;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -325,6 +341,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadItems(&role);
   LoadDungeonClears(&role);
   LoadChapterRewards(&role);
+  LoadDungeonAttempts(&role);
   return role;
 }
 
@@ -381,6 +398,20 @@ bool Repository::LoadChapterRewards(Role* role) {
     const uint32_t chapter_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
     role->chapter_rewards[chapter_id] = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
     if (sqlite3_column_int(stmt.stmt, 2) != 0) role->boss_claimed.insert(chapter_id);
+  }
+  return true;
+}
+
+bool Repository::LoadDungeonAttempts(Role* role) {
+  Statement stmt(db_,
+                 "SELECT dungeon_id,day,used,reset_times FROM dungeon_attempt WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    DungeonAttempt attempt;
+    attempt.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+    attempt.used = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
+    attempt.reset_times = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
+    role->dungeon_attempts[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] = attempt;
   }
   return true;
 }
@@ -469,13 +500,15 @@ bool Repository::SaveRole(Role& role) {
   const bool items_ok = SaveItems(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
-  if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok) {
+  const bool attempts_ok = SaveDungeonAttempts(role);
+  if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok) {
     Exec("ROLLBACK");
     return false;
   }
   if (!Exec("COMMIT")) return false;
   role.dungeon_clears_dirty = false;
   role.chapter_rewards_dirty = false;
+  role.dungeon_attempts_dirty = false;
   return true;
 }
 
@@ -511,6 +544,26 @@ bool Repository::SaveChapterRewards(const Role& role) {
     stmt.BindInt(4, role.BossRewardClaimed(chapter_id) ? 1 : 0);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save chapter reward failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::SaveDungeonAttempts(const Role& role) {
+  if (!role.dungeon_attempts_dirty) return true;
+  for (const auto& [dungeon_id, attempt] : role.dungeon_attempts) {
+    Statement stmt(db_,
+                   "INSERT INTO dungeon_attempt(role_id,dungeon_id,day,used,reset_times) "
+                   "VALUES(?1,?2,?3,?4,?5) "
+                   "ON CONFLICT(role_id,dungeon_id) DO UPDATE SET day=?3,used=?4,reset_times=?5");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, dungeon_id);
+    stmt.BindInt64(3, attempt.day);
+    stmt.BindInt(4, attempt.used);
+    stmt.BindInt(5, attempt.reset_times);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save dungeon attempt failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

@@ -36,7 +36,8 @@ import sys
 import time
 
 from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
-                            CMD_BATTLE_OBTAIN_BOSS_REWARD, CMD_BATTLE_STAR_REWARD, CMD_ITEM_BAG,
+                            CMD_BATTLE_INFO, CMD_BATTLE_OBTAIN_BOSS_REWARD,
+                            CMD_BATTLE_RESET_DUNGEON, CMD_BATTLE_STAR_REWARD, CMD_ITEM_BAG,
                             CMD_LOGIN, CMD_NANM_FIGHT,
                             CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN,
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
@@ -46,7 +47,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -182,6 +183,19 @@ def dungeon_clear_row(db: str, account: str, dungeon_id: int) -> tuple[int, int]
             (account, dungeon_id)).fetchone()
     finally:
         con.close()
+
+
+def battle_info_rest(client: "Client", dungeon_id: int) -> int | None:
+    """restTimes of one dungeon from cs_battle_info (PM_BattleInfo.updateInfo)."""
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, dungeon_id)).payload)
+    r.u8(); r.u16(); r.u8()
+    for _ in range(r.u16()):
+        entry_id = r.u16()
+        rest = r.u16()
+        r.u8(); r.u16()
+        if entry_id == dungeon_id:
+            return rest
+    return None
 
 
 def claim(client: Client) -> tuple[int, int, int]:
@@ -437,6 +451,57 @@ def main() -> int:
                              again_boss == 2 and coin_after_restart == coin_after_boss,
                              f"status={again_boss} coin {coin_after_boss} -> "
                              f"{coin_after_restart}")
+
+        print("phase 5b: daily attempts are capped, resettable and daily")
+        con = sqlite3.connect(args.db)
+        role_id = con.execute("SELECT id FROM role WHERE name=?", (account,)).fetchone()[0]
+        used = con.execute(
+            "SELECT used FROM dungeon_attempt WHERE role_id=? AND dungeon_id=?",
+            (role_id, DUNGEON_1)).fetchone()
+        con.execute("UPDATE dungeon_attempt SET used=30 WHERE role_id=? AND dungeon_id=?",
+                    (role_id, DUNGEON_1))
+        con.commit()
+        con.close()
+        failures += not step("the two clears were counted in dungeon_attempt",
+                             used is not None and used[0] == 1, f"used={used}")
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        code = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                                  struct.pack(">BH", 0, DUNGEON_1)).payload).u8()
+        rest = battle_info_rest(client, DUNGEON_1)
+        failures += not step("a used-up dungeon refuses the challenge",
+                             code == 2 and rest == 0, f"status={code} rest={rest}")
+        gold_before_reset = read_gold(client)
+        r = Reader(client.call(CMD_BATTLE_RESET_DUNGEON,
+                               struct.pack(">BH", 0, DUNGEON_1)).payload)
+        reset_status, reset_echo = r.u8(), r.u16()
+        rest_after = battle_info_rest(client, DUNGEON_1)
+        failures += not step(
+            "the reset refills the day for 1000 coin",
+            reset_status == 1 and reset_echo == DUNGEON_1 and rest_after == 30
+            and read_gold(client) == gold_before_reset - 1000,
+            f"status={reset_status} echo={reset_echo} rest={rest_after} "
+            f"coin {gold_before_reset} -> {read_gold(client)}")
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        rest_restart = battle_info_rest(client, DUNGEON_1)
+        client.close()
+        failures += not step("the reset survived the restart", rest_restart == 30,
+                             f"rest={rest_restart}")
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE dungeon_attempt SET day=20000101 WHERE role_id=?", (role_id,))
+        con.commit()
+        con.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        rest_new_day = battle_info_rest(client, DUNGEON_1)
+        client.close()
+        failures += not step("a new day refills the attempts", rest_new_day == 30,
+                             f"rest={rest_new_day}")
 
         print("phase 6: a v1 database migrates in place")
         legacy_path = args.db + ".legacy"

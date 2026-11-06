@@ -100,6 +100,35 @@ bool Role::ClaimBossReward(uint32_t chapter_id) {
   return true;
 }
 
+uint16_t Role::DungeonUsed(uint32_t dungeon_id, uint32_t day) const {
+  const auto it = dungeon_attempts.find(dungeon_id);
+  if (it == dungeon_attempts.end() || it->second.day != day) return 0;
+  return it->second.used;
+}
+
+uint16_t Role::DungeonResetTimes(uint32_t dungeon_id, uint32_t day) const {
+  const auto it = dungeon_attempts.find(dungeon_id);
+  if (it == dungeon_attempts.end() || it->second.day != day) return 0;
+  return it->second.reset_times;
+}
+
+bool Role::ConsumeDungeonAttempt(uint32_t dungeon_id, uint16_t max_times, uint32_t day) {
+  DungeonAttempt& attempt = dungeon_attempts[dungeon_id];
+  if (attempt.day != day) attempt = DungeonAttempt{day, 0, 0};
+  if (max_times != 0 && attempt.used >= max_times) return false;
+  ++attempt.used;
+  dungeon_attempts_dirty = true;
+  return true;
+}
+
+void Role::ResetDungeonAttempt(uint32_t dungeon_id, uint32_t day) {
+  DungeonAttempt& attempt = dungeon_attempts[dungeon_id];
+  if (attempt.day != day) attempt = DungeonAttempt{day, 0, 0};
+  attempt.used = 0;
+  ++attempt.reset_times;
+  dungeon_attempts_dirty = true;
+}
+
 bool Role::RecordDungeonClear(uint32_t dungeon_id, uint8_t stars, uint8_t rounds) {
   if (stars == 0) return false;
   DungeonClear& clear = dungeon_clears[dungeon_id];

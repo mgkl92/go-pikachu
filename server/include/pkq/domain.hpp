@@ -30,6 +30,15 @@ struct DungeonClear {
   uint8_t best_rounds = 0;  // rounds of the clear that earned it
 };
 
+// Today's attempt counter of one dungeon (xml/chapter/chapter_<id> `maxtimes`).
+// `day` is the local date the counters belong to, so a new day simply resets
+// `used`; `reset_times` counts the paid resets of that day.
+struct DungeonAttempt {
+  uint32_t day = 0;  // YYYYMMDD
+  uint16_t used = 0;
+  uint16_t reset_times = 0;
+};
+
 struct Account {
   int64_t id = 0;
   std::string name;
@@ -69,6 +78,9 @@ struct Role {
   // clear, so the chapter_reward row may not exist yet.
   std::unordered_set<uint32_t> boss_claimed;
   bool chapter_rewards_dirty = false;
+  // dungeon_id -> today's attempts. Rows whose `day` is not today read as zero.
+  std::unordered_map<uint32_t, DungeonAttempt> dungeon_attempts;
+  bool dungeon_attempts_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
@@ -80,6 +92,12 @@ struct Role {
   [[nodiscard]] bool BossRewardClaimed(uint32_t chapter_id) const;
   // Returns false when the boss box was already claimed.
   bool ClaimBossReward(uint32_t chapter_id);
+  [[nodiscard]] uint16_t DungeonUsed(uint32_t dungeon_id, uint32_t day) const;
+  [[nodiscard]] uint16_t DungeonResetTimes(uint32_t dungeon_id, uint32_t day) const;
+  // Spends one attempt. Returns false when today's `max_times` is used up.
+  bool ConsumeDungeonAttempt(uint32_t dungeon_id, uint16_t max_times, uint32_t day);
+  // Clears today's usage and counts one paid reset.
+  void ResetDungeonAttempt(uint32_t dungeon_id, uint32_t day);
 
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;

@@ -85,6 +85,18 @@ chapterId/dungeonId 取 `+0x220`/`+0x224`）。应答 0x27F2
 「boss 副本已通关且未领」时发 1。预览不经过服务端：`onBossBoxClick @0x1497fac`
 和 `initBossBoxReward @0x1499a68` 直接读本地 `boss_reward` 表。
 
+**每日次数与重置**：副本表 `maxtimes` 是每日上限（1001–1100 的 967 个副本里
+873 个 30 次、94 个 10 次），`PM_BattleInfo.updateInfo` 每副本下发
+`restTimes`（+0x1a，剩余次数）和 `resetTimes`（+0x1e，当日已重置次数）。
+次数用光后 `sc_battle_challenge` 回 **status 2**，客户端弹
+「此关卡已经达到今日的冒险上限」（`TK_NetStructFight::sc_battle_challenge
+@0x1d9bfa4` 的 status 2 分支）。重置是 `cs_battle_reset_dungeon`（**0x27EB**）
+`{u8 type, u16 dungeonId}`（发送点 `PM_LayerDungeonUnit::goRestDungeon
+@0x1497ca0`），应答 0x27EC（`PM_ChapterInterface::sc_battle_reset_dungeon
+@0x12103f8`）：`u8 status`，1 = 成功并后接 `u16` 回显，其它值 → 文本 id
+`19997295 + status`。反编译里**没有重置价格表**，客户端也只显示 `resetTimes`
+计数，所以价格是服务端自己定的（见切片 6）。
+
 另外两条命令的请求体（都在 `PM_AbsolvedInterface`）：
 
 - `cs_battle_info @0x1189c88`（0x27DB）：`u8 type + u16 dungeonId`；应答
@@ -264,14 +276,37 @@ PRIMARY KEY(role_id, chapter_id))`，`claimed` 就是发给客户端的位图。
 
 ---
 
+### 切片 6（本轮）：每日次数与付费重置
+
+**表**（schema v8）：`dungeon_attempt(role_id, dungeon_id, day, used, reset_times,
+updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD，
+读的时候 `day != today` 就按 0 算（跨天不写库，下一次消耗才落新行）。
+
+**应答**：`sc_battle_info` 的 `restTimes = maxtimes - used`（用光为 0）、
+`resetTimes` = 当日重置次数。`cs_battle_challenge` 在扣能量同一处扣一次次数
+（**输赢都扣**），用光回 `status 2`。`cs_battle_reset_dungeon` 校验副本与
+`type`、扣 **1000 金币**（`kDungeonResetCost`，反编译没有价格表，MVP 定价，
+真机确认后再改）、`used = 0`、`reset_times + 1`，回 `status 1 + 回显`；
+金币不足 / 未知副本 / type 不符回 `status 2`。
+
+**断言**：
+
+- `vertical_slice` 第 10f 步：清完第 1 章后两只副本各 `restTimes = 29`；
+  重置 30001 → `status 1`、金币 -1000、`restTimes = 30`、`resetTimes = 1`；
+  未知副本 65535 和 type=1 的重置都回 2 且不扣钱。
+- `persistence_check` 阶段 5b：`dungeon_attempt` 记到 `used = 1`；把 `used` 改成
+  30 重启 → 挑战回 `status 2`、`restTimes = 0`；重置 → 金币 -1000、`restTimes = 30`；
+  重启后仍是 30；把 `day` 改成旧日期再重启 → 次数自动回满。
+
+---
+
 ## 3. 后续切片
 
-1. **每日次数**：`restTimes` / `resetTimes` 现在只是把 `maxtimes` 原样发回，
-   `cs_battle_reset_dungeon`（0x27EB）是 no-op；要做就得按天记每副本的已打次数。
-2. **精英副本**：`type=1` 的章节表（`chapterpage2/4/5`、`exchapter`、
+1. **精英副本**：`type=1` 的章节表（`chapterpage2/4/5`、`exchapter`、
    `boss_reward` 里的 3xxx 行）走同一套链路。
-3. **`cs_battle_get_boss_reward_info`（0x27F3）**：反编译里找不到调用点，
+2. **`cs_battle_get_boss_reward_info`（0x27F3）**：反编译里找不到调用点，
    应答 0x27F4 的解析函数也没导出；客户端预览走本地表，所以暂时留 stub。
+3. **重置价格**：现在是服务端自定的 1000 金币，真机上看到确认框文案后对齐。
 4. **星级送到结算页**：客户端有 `TK_NetStructFight::sc_fight_sore(SerBuffer*,
    p_reward*)`（只读一个 `u8`，像是评分），但命令号还没从跳表里解出来，目前星级
    只在副本界面可见。解出来后把 `BattleStars` 的结果发过去即可。
@@ -291,3 +326,4 @@ PRIMARY KEY(role_id, chapter_id))`，`claimed` 就是发给客户端的位图。
 | 5 | 章节链跨章 | 清完 1001 后 1002 作为下一章出现 | ✅ 第 10c 步 |
 | 6 | 领星级宝箱 | 金币/钻石/背包道具到账，`rewardState` 变位，重领与条件不足都拒绝 | ✅ 第 10d 步 + 阶段 5 |
 | 7 | 领章节 boss 宝箱 | `hasBossReward` 变 1/0，500000 金币与 8 组道具到账，重领拒绝 | ✅ 第 10e 步 + 阶段 5 |
+| 8 | 每日次数用光 | 挑战回 `status 2`、`restTimes = 0`；重置后回满、跨天自动回满 | ✅ 第 10f 步 + 阶段 5b |

@@ -27,6 +27,20 @@ std::string MakeToken(uint64_t seed) {
 // the previous dungeon, and the first dungeon of a chapter needs the last
 // dungeon of the previous chapter (30011 needs 30002), so this one rule chains
 // both dungeons and chapters.
+// Local calendar day as YYYYMMDD; the dungeon attempt counters are daily and
+// the server has no timezone setting, so it follows the host clock.
+uint32_t LocalDay(int64_t now) {
+  const std::time_t seconds = static_cast<std::time_t>(now);
+  std::tm local{};
+#if defined(_WIN32)
+  localtime_s(&local, &seconds);
+#else
+  localtime_r(&seconds, &local);
+#endif
+  return static_cast<uint32_t>((local.tm_year + 1900) * 10000 + (local.tm_mon + 1) * 100 +
+                               local.tm_mday);
+}
+
 bool DungeonUnlocked(const Role* role, const DungeonProto& dungeon) {
   if (dungeon.need_pass == 0) return true;
   return role != nullptr && role->DungeonStars(dungeon.need_pass) > 0;
@@ -1115,14 +1129,17 @@ void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
     return;
   }
   const std::vector<uint32_t>& dungeons = catalog_->DungeonsOfChapter(chapter->id);
+  const uint32_t today = LocalDay(std::time(nullptr));
   out->WriteU8(ChapterPerfect(role, *catalog_, *chapter) ? 1 : 0);
   out->WriteU16(static_cast<uint16_t>(dungeons.size()));
   for (uint32_t id : dungeons) {
     const DungeonProto* entry = catalog_->FindDungeon(id);
+    const uint16_t max_times = entry == nullptr ? 0 : entry->max_times;
+    const uint16_t used = role == nullptr ? 0 : role->DungeonUsed(id, today);
     out->WriteU16(static_cast<uint16_t>(id));
-    out->WriteU16(entry == nullptr ? 0 : entry->max_times);  // restTimes
+    out->WriteU16(max_times > used ? max_times - used : 0);  // restTimes
     out->WriteU8(role == nullptr ? 0 : role->DungeonStars(id));  // bestScore
-    out->WriteU16(0);                                           // resetTimes
+    out->WriteU16(role == nullptr ? 0 : role->DungeonResetTimes(id, today));  // resetTimes
   }
   out->WriteU16(static_cast<uint16_t>(dungeons.size()));  // totalDungeon
   out->WriteU16(0);                                       // starRewarded
@@ -1153,7 +1170,16 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU8(kBattleStatusLocked);
     return;
   }
-  RegenerateEnergy(role, static_cast<int64_t>(std::time(nullptr)));
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  // `maxtimes` is the daily attempt budget; the client shows the remainder as
+  // PM_DungeonInfo.restTimes and status 2 pops 此关卡已经达到今日的冒险上限.
+  if (dungeon->max_times != 0 &&
+      role->DungeonUsed(dungeon->id, today) >= dungeon->max_times) {
+    out->WriteU8(kBattleStatusDailyLimit);
+    return;
+  }
+  RegenerateEnergy(role, now);
   if (role->energy < dungeon->energy_cost) {
     out->WriteU8(kBattleStatusEnergy);
     return;
@@ -1173,6 +1199,8 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   const BattleActor enemy = MakeEnemy(*catalog_, *dungeon);
 
   role->energy = static_cast<uint16_t>(role->energy - dungeon->energy_cost);
+  // Attempts are spent on entering, win or lose, exactly like the energy.
+  role->ConsumeDungeonAttempt(dungeon->id, dungeon->max_times, today);
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
   const BattleResult result =
       ResolveBattle(player, enemy, seed, dungeon->reward_exp, dungeon->reward_gold);
@@ -1335,19 +1363,33 @@ void World::OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBu
 }
 
 void World::OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  (void)in;
-  // cs_battle_reset_dungeon(type, dungeonId) buys back a dungeon's daily
-  // attempts (PM_ChapterInterface::cs_battle_reset_dungeon @0x1210310), not the
-  // clear itself. Attempts are not tracked yet, so answer "nothing to reset"
-  // instead of touching progress: the old handler zeroed highest_stage, which
-  // made the role snapshot claim a lower chapter than dungeon_clear holds.
   Role* role = RoleOf(session);
-  if (role == nullptr) {
+  uint8_t type = 0;
+  uint16_t dungeon_id = 0;
+  // cs_battle_reset_dungeon (0x27EB) is {u8 type, u16 dungeonId}, sent by
+  // PM_LayerDungeonUnit::goRestDungeon @0x1497ca0. Reply 0x27EC
+  // (PM_ChapterInterface::sc_battle_reset_dungeon @0x12103f8): u8 status; 1 means
+  // success and is followed by a u16 echo, any other value maps to a text id.
+  if (role == nullptr || !in->ReadU8(&type) || !in->ReadU16(&dungeon_id)) {
     out->WriteU8(1);
     return;
   }
-  out->WriteU8(0);
-  out->WriteU16(0);
+  const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
+  const StageProto* chapter =
+      dungeon == nullptr ? nullptr : catalog_->FindStage(dungeon->chapter_id);
+  if (dungeon == nullptr || chapter == nullptr || type != chapter->type ||
+      dungeon->max_times == 0 || role->gold < kDungeonResetCost) {
+    out->WriteU8(kResetDungeonRefused);
+    return;
+  }
+  role->gold -= kDungeonResetCost;
+  role->ResetDungeonAttempt(dungeon_id, LocalDay(std::time(nullptr)));
+  repository_->SaveRole(*role);
+  out->WriteU8(kResetDungeonOk);
+  out->WriteU16(dungeon_id);
+  std::printf("[world] reset dungeon role=%lld dungeon=%u cost=%lld gold=%lld\n",
+              static_cast<long long>(role->id), dungeon_id,
+              static_cast<long long>(kDungeonResetCost), static_cast<long long>(role->gold));
 }
 
 void World::OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out) {

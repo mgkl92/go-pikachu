@@ -19,6 +19,7 @@ CMD_BATTLE_INFO = 0x27DB
 CMD_BATTLE_CHALLENGE = 0x27DE
 CMD_BATTLE_STAR_REWARD = 0x27E9
 CMD_BATTLE_OBTAIN_BOSS_REWARD = 0x27F1
+CMD_BATTLE_RESET_DUNGEON = 0x27EB
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
@@ -505,9 +506,9 @@ def run(port: int, account: str) -> bool:
     info_dungeons2 = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     r.u16(); r.u16()
     failures += not step(
-        "cs_battle_info now reports bestScore for both dungeons",
+        "cs_battle_info now reports bestScore and the spent attempts",
         info_perfect2 == 1
-        and info_dungeons2 == [(DUNGEON_1, 30, 3, 0), (DUNGEON_2, 30, 3, 0)],
+        and info_dungeons2 == [(DUNGEON_1, 29, 3, 0), (DUNGEON_2, 29, 3, 0)],
         f"perfect={info_perfect2} dungeons={info_dungeons2}")
 
     # 10d. star box. Chapter 1001 has one box (chapterpage1 lists reward 10101)
@@ -606,6 +607,39 @@ def run(port: int, account: str) -> bool:
                                   struct.pack(">BHH", 0, chapter, dungeon)).payload).u8()
         failures += not step(f"boss box {chapter}/{dungeon} is refused",
                              code == 2, f"status={code}")
+
+    # 10f. daily attempts. maxtimes is 30 and each challenge spends one, so the
+    # two clears left 29 on each dungeon. Resetting buys the day back for 1000
+    # 金币 and bumps resetTimes.
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_1)).payload)
+    r.u8(); r.u16(); r.u8()
+    dungeons_before = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    failures += not step("the two clears spent one attempt each",
+                         dungeons_before == [(DUNGEON_1, 29, 3, 0), (DUNGEON_2, 29, 3, 0)],
+                         f"dungeons={dungeons_before}")
+    coin_before_reset = role_snapshot(client)["coin"]
+    r = Reader(client.call(CMD_BATTLE_RESET_DUNGEON,
+                           struct.pack(">BH", 0, DUNGEON_1)).payload)
+    reset_status, reset_echo = r.u8(), r.u16()
+    failures += not step(
+        "cs_battle_reset_dungeon refills 30001 for 1000 coin",
+        reset_status == 1 and reset_echo == DUNGEON_1
+        and role_snapshot(client)["coin"] == coin_before_reset - 1000,
+        f"status={reset_status} echo={reset_echo} coin {coin_before_reset} -> "
+        f"{role_snapshot(client)['coin']}")
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_1)).payload)
+    r.u8(); r.u16(); r.u8()
+    dungeons_after = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    failures += not step("the reset restored 30 attempts and counted resetTimes",
+                         dungeons_after == [(DUNGEON_1, 30, 3, 1), (DUNGEON_2, 29, 3, 0)],
+                         f"dungeons={dungeons_after}")
+    coin_before_refusals = role_snapshot(client)["coin"]
+    for request in (struct.pack(">BH", 0, 65535), struct.pack(">BH", 1, DUNGEON_1)):
+        code = Reader(client.call(CMD_BATTLE_RESET_DUNGEON, request).payload).u8()
+        failures += not step(f"reset {request.hex()} is refused", code == 2, f"status={code}")
+    failures += not step("a refused reset costs nothing",
+                         role_snapshot(client)["coin"] == coin_before_refusals,
+                         f"coin {coin_before_refusals} -> {role_snapshot(client)['coin']}")
 
     # 11. item bag
     # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts
