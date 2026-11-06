@@ -72,6 +72,7 @@ class Repository {
   bool Exec(const char* sql);
   // Versioned schema: Open() walks Migrate() so an old database file upgrades
   // in place instead of forcing a rebuild. See M7_PERSISTENCE.md (P0-2).
+  void CheckIntegrity();                  // PRAGMA quick_check, log-only
   [[nodiscard]] int UserVersion();
   bool SetUserVersion(int version);
   bool Migrate();

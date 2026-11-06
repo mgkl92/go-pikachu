@@ -82,8 +82,14 @@ bool Repository::Open(const std::string& path) {
     Close();
     return false;
   }
-  return Migrate();
+  if (!Migrate()) {
+    Close();
+    return false;
+  }
+  CheckIntegrity();
+  return true;
 }
+
 
 void Repository::Close() {
   if (db_ != nullptr) {
@@ -185,6 +191,21 @@ bool Repository::Migrate() {
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
+}
+
+void Repository::CheckIntegrity() {
+  // Log-only: a corrupt page should not stop a single-player server from trying
+  // to run, but it has to show up in the log instead of surfacing later as a
+  // mysterious missing row.
+  Statement stmt(db_, "PRAGMA quick_check");
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) {
+    std::fprintf(stderr, "[db] quick_check did not run: %s\n", sqlite3_errmsg(db_));
+    return;
+  }
+  const auto* result = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 0));
+  if (result == nullptr || std::string(result) != "ok") {
+    std::fprintf(stderr, "[db] quick_check failed: %s\n", result == nullptr ? "?" : result);
+  }
 }
 
 std::optional<Account> Repository::FindAccount(const std::string& name) {

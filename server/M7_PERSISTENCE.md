@@ -115,14 +115,18 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 判据（阶段 9，已绿）：库里改成 `max_hp=2000000, boss_level=20, reward_gold=7000`
 → 重启后面板 `maxHp=2000000 / level=20`，领奖 `+7000`。
 
-### P2 存档健壮性
+### P2 存档健壮性 —— **基本完成**
 
-- `PRAGMA journal_mode=WAL`（现在就是，确认没被覆盖）+ 启动时
-  `PRAGMA integrity_check` 只打日志不阻断。
-- 退出时（SIGTERM）把 `roles_` 全量存一遍（现在只存 tick 里加载着的）。
-- 断线重连（`session` 换 socket）不再把角色当新角色处理。
+- `PRAGMA journal_mode=WAL` 每次打开都设（在文件里，但设一次不亏）；
+  `foreign_keys=ON` 是**每连接**设置，必须每次打开都设。
+- 启动 `PRAGMA quick_check`（`Repository::CheckIntegrity`），只打日志不阻断：
+  单机服不该因为一页坏数据就起不来，但必须留在日志里。
+- 退出时（SIGTERM）把 `roles_` 全量存一遍 —— 早已在 `World::Stop()` 里，
+  现在确认过（`Stop()` 在 join tick 线程后加锁遍历 `roles_`）。
+- 断线重连：`EnsureRoleBound` 会把没有 `cs_account_login` 的会话绑到第一个角色，
+  行为明确，保持。
 
-判据：`kill -TERM` 后立刻重启，`persistence_check` 阶段 2–5 全绿。
+判据：`persistence_check` 阶段 2–5（SIGTERM 重启）+ 阶段 8（SIGKILL）已绿。
 
 ## 验收矩阵（M7 完成 = 全绿）
 
