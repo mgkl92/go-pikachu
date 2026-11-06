@@ -23,13 +23,11 @@ BattleActor MakeActor(const GerProto& proto, uint16_t level) {
   return actor;
 }
 
-BattleActor MakeEnemy(const Catalog& catalog, const StageProto& stage) {
-  // The chapter's first dungeon names the spirit it spawns; chapters without a
-  // dungeon row keep the old starter encounter so older saves still work.
-  const uint32_t type_id = stage.enemy_type_id != 0 ? stage.enemy_type_id : 5020;
-  const uint16_t level = stage.enemy_type_id != 0
-                             ? stage.enemy_level
-                             : static_cast<uint16_t>(std::max<uint32_t>(1, stage.need_level));
+BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon) {
+  // The dungeon row names the spirit it spawns (`dungeon_icon` is a general
+  // type id); a row without one keeps the old starter encounter.
+  const uint32_t type_id = dungeon.enemy_type_id != 0 ? dungeon.enemy_type_id : 5020;
+  const uint16_t level = dungeon.enemy_type_id != 0 ? dungeon.enemy_level : 1;
   if (const GerProto* proto = catalog.FindGer(type_id)) return MakeActor(*proto, level);
   BattleActor fallback;
   fallback.name = "野生精灵";

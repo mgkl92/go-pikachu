@@ -23,8 +23,8 @@ struct ItemStack {
   uint32_t count = 0;
 };
 
-// One cleared stage (chapter, in the MVP's one-dungeon-per-chapter model).
-struct StageClear {
+// One cleared dungeon.
+struct DungeonClear {
   uint8_t stars = 0;        // 1-3, the best rating earned so far
   uint8_t best_rounds = 0;  // rounds of the clear that earned it
 };
@@ -54,17 +54,17 @@ struct Role {
   uint32_t highest_stage = 0;
   std::vector<Ger> gers;
   std::vector<ItemStack> items;
-  // stage_id -> best clear. Kept out of highest_stage because the star rating
+  // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
-  std::unordered_map<uint32_t, StageClear> stage_clears;
-  // Set by RecordStageClear and cleared after a successful SaveRole, so the 1 Hz
-  // autosave does not rewrite every row once a second for nothing.
-  bool stage_clears_dirty = false;
+  std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
+  // Set by RecordDungeonClear and cleared after a successful SaveRole, so the
+  // 1 Hz autosave does not rewrite every row once a second for nothing.
+  bool dungeon_clears_dirty = false;
 
-  [[nodiscard]] uint8_t StageStars(uint32_t stage_id) const;
+  [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
   // more stars); a repeat with the same or fewer stars leaves the row alone.
-  bool RecordStageClear(uint32_t stage_id, uint8_t stars, uint8_t rounds);
+  bool RecordDungeonClear(uint32_t dungeon_id, uint8_t stars, uint8_t rounds);
 
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;

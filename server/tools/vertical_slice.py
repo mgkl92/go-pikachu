@@ -45,7 +45,16 @@ def refuse_live_port(*ports):
                 "start a throwaway server on another port")
 
 
-STAGE_ID = 1001
+# Chapter 1001 has two dungeons; chapter 1002's first dungeon needs 30002, the
+# last dungeon of 1001 (xml/chapter/chapter_1001, chapter_1002).
+CHAPTER_ID = 1001
+CHAPTER_2_ID = 1002
+DUNGEON_1 = 30001   # 阿柏蛇 lv1, the first dungeon of the game
+DUNGEON_2 = 30002   # 果然翁 lv1, needs DUNGEON_1
+DUNGEON_3 = 30011   # 皮宝宝 lv1, chapter 1002, needs DUNGEON_2
+DUNGEON_COST = 1    # costenergy of these rows
+# Kept for the callers that still talk about "the stage under test".
+STAGE_ID = CHAPTER_ID
 
 
 class Client:
@@ -347,45 +356,69 @@ def run(port: int, account: str) -> bool:
                          f"uid={rec['ger_id']} type={rec['type_id']} star={rec['star']} "
                          f"lv={rec['level']} atk={rec['attack']} hp={rec['hp']} next={need}")
 
-    # 6. battle progress. The reply is three lists and no status byte; the
-    # client derives "highest cleared chapter" as frontier - 1, because the list
-    # holds every cleared chapter plus the one that is unlocked next.
+    # 6. battle progress. Three lists, no status byte; each chapter row is
+    # (type, dungeonId, chapterId, dungeonCount). A fresh role has only the
+    # chapter it may enter, with no cleared dungeon yet.
     rows, perfect, rewards = battle_progress(client)
-    frontier_before = max([c[1] for c in rows], default=0)
-    highest_before = max(frontier_before - 1000 - 1, 0)
-    failures += not step("cs_battle_progress",
-                         len(rows) >= 1 and frontier_before == 1001 + highest_before,
-                         f"frontier={frontier_before} highest={highest_before} "
-                         f"rows={len(rows)} perfect={len(perfect)} rewards={len(rewards)}")
+    failures += not step(
+        "cs_battle_progress (fresh role unlocks chapter 1 only)",
+        rows == [(0, 0, CHAPTER_ID, 0)] and perfect == [] and rewards == [],
+        f"rows={rows} perfect={perfect} rewards={rewards}")
+    energy_before = role_snapshot(client)["energy"]
 
-    # 7. battle info
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">I", STAGE_ID)).payload)
-    code = r.u8()
-    r.u16()  # real prefix
-    stage_id, stage_name = r.u32(), r.string()
-    need_level, reward_exp, reward_gold = r.u32(), r.u32(), r.u32()
-    enemy_name, enemy_level, enemy_hp, enemy_atk = r.string(), r.u16(), r.u32(), r.u32()
-    failures += not step("cs_battle_info", code == 0,
-                         f"stage={stage_id} {stage_name} enemy={enemy_name} lv{enemy_level} hp={enemy_hp}")
+    # 6b. the chain: a dungeon whose activeneedpass is not cleared is refused
+    # with status 4, which the client renders as 训练师，您还不能挑战这个关卡！
+    # (TK_NetStructFight::sc_battle_challenge @0x1d9bfa4, status 4 branch).
+    for locked in (DUNGEON_2, DUNGEON_3):
+        code = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                                  struct.pack(">BH", 0, locked)).payload).u8()
+        failures += not step(f"the chain refuses dungeon {locked}",
+                             code == 4, f"status={code}")
+    failures += not step("a refused challenge costs nothing",
+                         role_snapshot(client)["energy"] == energy_before,
+                         f"energy {energy_before} -> {role_snapshot(client)['energy']}")
 
-    # 8. battle challenge
-    r = Reader(client.call(CMD_BATTLE_CHALLENGE, struct.pack(">I", STAGE_ID)).payload)
+    # 7. battle info (0x27DB) is {u8 type, u16 dungeonId}; the reply is
+    # PM_BattleInfo::read: u8 type, u16 chapterId, u8 perfect, u16 n x
+    # PM_DungeonInfo{u16 dungeonID, u16 restTimes, u8 bestScore, u16 resetTimes},
+    # u16 totalDungeon, u16 starRewarded.
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_1)).payload)
+    info_type, info_chapter, info_perfect = r.u8(), r.u16(), r.u8()
+    info_dungeons = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    total_dungeon, star_rewarded = r.u16(), r.u16()
+    failures += not step(
+        "cs_battle_info (chapter 1001's two dungeons, no stars yet)",
+        info_type == 0 and info_chapter == CHAPTER_ID and info_perfect == 0
+        and info_dungeons == [(DUNGEON_1, 30, 0, 0), (DUNGEON_2, 30, 0, 0)]
+        and total_dungeon == 2 and star_rewarded == 0,
+        f"type={info_type} chapter={info_chapter} perfect={info_perfect} "
+        f"dungeons={info_dungeons} total={total_dungeon} rewarded={star_rewarded}")
+
+    # 8. battle challenge: {u8 type, u16 dungeonId} -> status 0 + the battle body.
+    r = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                           struct.pack(">BH", 0, DUNGEON_1)).payload)
     code = r.u8()
     if code != 0:
-        failures += not step("cs_battle_challenge", False, f"error code {code}")
+        failures += not step("cs_battle_challenge", False, f"status {code}")
         client.close()
         return failures == 0
     r.u16()  # real prefix
-    stage_id, seed, win = r.u32(), r.u64(), r.u8()
+    dungeon_id, seed, win = r.u32(), r.u64(), r.u8()
     exp_gain, gold_gain, log_count = r.u32(), r.u32(), r.u16()
     log = []
     for _ in range(log_count):
         log.append((r.u8(), r.u8(), r.u32(), r.u32()))
-    failures += not step("cs_battle_challenge", log_count > 0,
-                         f"seed={seed} win={win} exp={exp_gain} gold={gold_gain} rounds={log_count}")
+    failures += not step("cs_battle_challenge",
+                         log_count > 0 and dungeon_id == DUNGEON_1,
+                         f"dungeon={dungeon_id} seed={seed} win={win} exp={exp_gain} "
+                         f"gold={gold_gain} rounds={log_count}")
+    failures += not step("the fight costs the dungeon's costenergy",
+                         role_snapshot(client)["energy"] == energy_before - DUNGEON_COST,
+                         f"energy {energy_before} -> {role_snapshot(client)['energy']} "
+                         f"want -{DUNGEON_COST}")
 
-    # 9. replay determinism
-    request = struct.pack(">I", STAGE_ID) + struct.pack(">Q", seed)
+    # 9. replay determinism (test-only command, still a u32 dungeon id)
+    request = struct.pack(">I", DUNGEON_1) + struct.pack(">Q", seed)
     r1 = Reader(client.call(CMD_REPLAY, request).payload)
     code1 = r1.u8(); r1.u64(); win1 = r1.u8(); n1 = r1.u16()
     log1 = [(r1.u8(), r1.u8(), r1.u32(), r1.u32()) for _ in range(n1)]
@@ -396,36 +429,66 @@ def run(port: int, account: str) -> bool:
                          code1 == 0 and code2 == 0 and win1 == win2 and log1 == log2,
                          f"rounds={n1} win={win1}")
 
-    # 10. progress advanced (if won)
+    # 10. progress after the first clear: chapter 1001 reports the cleared
+    # dungeon and its count; 1002 stays hidden because 30002 is still open.
     rows_after, perfect_after, rewards_after = battle_progress(client)
-    frontier_after = max([c[1] for c in rows_after], default=0)
-    highest_after = max(frontier_after - 1000 - 1, 0)
-    if win:
-        failures += not step("progress advanced", highest_after >= highest_before,
-                             f"highest {highest_before} -> {highest_after}, "
-                             f"frontier {frontier_before} -> {frontier_after}")
+    failures += not step(
+        "progress advanced (30001 cleared, chapter 1001 reports 1/2)",
+        rows_after == [(0, DUNGEON_1, CHAPTER_ID, 1)] and perfect_after == [DUNGEON_1],
+        f"rows={rows_after} perfect={perfect_after} rewards={rewards_after}")
 
     # 10b. star rating. BattleStars scores the HP the team kept (>=80% three
-    # stars, >=40% two, otherwise one), the rating is persisted in stage_clear
+    # stars, >=40% two, otherwise one), the rating is persisted in dungeon_clear
     # and comes back as the perfect list plus PM_ChapterRewardState.totalScore.
-    # Chapter 1 spawns the table's own 阿柏蛇 (attack 13), so the starter keeps
-    # nearly all of its HP and the first clear is a clean three stars.
-    enemy_hits = [entry for entry in log if entry[1] == 1]
-    player_hp_left = enemy_hits[-1][3] if enemy_hits else rec["hp"]
-    stars = 0
-    if win:
-        if player_hp_left * 100 >= rec["hp"] * 80:
-            stars = 3
-        elif player_hp_left * 100 >= rec["hp"] * 40:
-            stars = 2
-        else:
-            stars = 1
+    # Dungeon 30001 spawns the table's own 阿柏蛇 (attack 13), so the starter
+    # keeps nearly all of its HP and the first clear is a clean three stars.
+    def stars_of(battle_log, max_hp):
+        hits = [entry for entry in battle_log if entry[1] == 1]
+        hp_left = hits[-1][3] if hits else max_hp
+        if hp_left * 100 >= max_hp * 80:
+            return 3, hp_left
+        if hp_left * 100 >= max_hp * 40:
+            return 2, hp_left
+        return 1, hp_left
+
+    stars, player_hp_left = stars_of(log, rec["hp"]) if win else (0, 0)
     failures += not step(
-        "stage_clear stars (chapter 1 is a clean 3-star clear)",
-        win and stars == 3 and perfect_after == [STAGE_ID]
-        and rewards_after == [(STAGE_ID, 3, 0, 0)],
+        "dungeon_clear stars (30001 is a clean 3-star clear)",
+        win and stars == 3 and rewards_after == [(CHAPTER_ID, 3, 0, 0)],
         f"win={win} hp={player_hp_left}/{rec['hp']} stars={stars} "
-        f"perfect={perfect_after} rewards={rewards_after}")
+        f"rewards={rewards_after}")
+
+    # 10c. clearing 30001 unlocks 30002 (its activeneedpass); clearing 30002 then
+    # exposes chapter 1002's first dungeon as the next row, which is the chapter
+    # chain working off the dungeon chain.
+    r = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                           struct.pack(">BH", 0, DUNGEON_2)).payload)
+    code = r.u8()
+    r.u16(); r.u32(); seed_b = r.u64(); win_b = r.u8()
+    r.u32(); r.u32(); log_count_b = r.u16()
+    log_b = [(r.u8(), r.u8(), r.u32(), r.u32()) for _ in range(log_count_b)]
+    failures += not step("clearing 30001 unlocked 30002",
+                         code == 0 and win_b == 1 and log_count_b > 0,
+                         f"status={code} win={win_b} rounds={log_count_b}")
+    stars2, hp2 = stars_of(log_b, rec["hp"]) if win_b else (0, 0)
+    rows_after2, perfect_after2, rewards_after2 = battle_progress(client)
+    failures += not step(
+        "chapter 1001 is complete and 1002 is unlocked",
+        stars2 == 3
+        and rows_after2 == [(0, DUNGEON_2, CHAPTER_ID, 2), (0, 0, CHAPTER_2_ID, 0)]
+        and perfect_after2 == [DUNGEON_1, DUNGEON_2]
+        and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 0)],
+        f"hp={hp2} stars={stars2} rows={rows_after2} perfect={perfect_after2} "
+        f"rewards={rewards_after2}")
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_2)).payload)
+    r.u8(); r.u16(); info_perfect2 = r.u8()
+    info_dungeons2 = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    r.u16(); r.u16()
+    failures += not step(
+        "cs_battle_info now reports bestScore for both dungeons",
+        info_perfect2 == 1
+        and info_dungeons2 == [(DUNGEON_1, 30, 3, 0), (DUNGEON_2, 30, 3, 0)],
+        f"perfect={info_perfect2} dungeons={info_dungeons2}")
 
     # 11. item bag
     # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts

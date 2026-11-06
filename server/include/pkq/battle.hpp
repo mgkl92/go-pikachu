@@ -45,7 +45,7 @@ struct BattleResult {
 uint32_t ScaleStat(uint32_t base, uint16_t level);
 
 BattleActor MakeActor(const GerProto& proto, uint16_t level);
-BattleActor MakeEnemy(const Catalog& catalog, const StageProto& stage);
+BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon);
 
 // Deterministic for a given (player, enemy, seed).
 BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,

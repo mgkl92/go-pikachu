@@ -43,6 +43,14 @@ inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 inline constexpr uint16_t kCmdBattleInfo = 0x27DB;
 inline constexpr uint16_t kCmdBattleChallenge = 0x27DE;
 inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
+
+// sc_battle_challenge status bytes, from the switch in
+// TK_NetStructFight::sc_battle_challenge @0x1d9bfa4: 1 = resolved battle plus
+// reward, 2 = "此关卡已经达到今日的冒险上限", 3 = recharge window,
+// 4 = "训练师，您还不能挑战这个关卡！", 0 = play the battle.
+inline constexpr uint8_t kBattleStatusOk = 0;
+inline constexpr uint8_t kBattleStatusEnergy = 3;
+inline constexpr uint8_t kBattleStatusLocked = 4;
 inline constexpr uint16_t kCmdItemBag = 0x2969;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
@@ -89,7 +97,6 @@ inline constexpr uint32_t kExpPotionValue = 500;
 // old 有效星级:1 into 5 with a single fielded spirit.
 inline constexpr uint32_t kFormationGemItemId = 3503;
 inline constexpr uint8_t kFormationGemPos = 33;
-inline constexpr uint16_t kEnergyPerBattle = 6;
 inline constexpr uint16_t kEnergyCap = 120;
 // One energy point per six minutes, online or off: the tick and the login path
 // both call World::RegenerateEnergy, which divides the elapsed wall time by this.

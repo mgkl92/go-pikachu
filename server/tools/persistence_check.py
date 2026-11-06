@@ -39,12 +39,12 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_ITEM_BAG, CMD_LOGIN, CMD_NANM_FIGHT, CMD_NANM_GET_REWARD,
                             CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN, CMD_NANM_OPEN,
                             CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader, battle_progress,
-                            read_gold, role_snapshot, STAGE_ID)
+                            read_gold, role_snapshot, DUNGEON_1, DUNGEON_2)
 
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -170,14 +170,14 @@ def report_rows(client: Client) -> list[tuple[str, int]]:
     return rows
 
 
-def stage_clear_row(db: str, account: str, stage_id: int) -> tuple[int, int] | None:
+def dungeon_clear_row(db: str, account: str, dungeon_id: int) -> tuple[int, int] | None:
     """The persisted star rating, read straight out of the database."""
     con = sqlite3.connect(db)
     try:
         return con.execute(
-            "SELECT s.stars, s.best_rounds FROM stage_clear s "
-            "JOIN role r ON r.id = s.role_id WHERE r.name = ? AND s.stage_id = ?",
-            (account, stage_id)).fetchone()
+            "SELECT d.stars, d.best_rounds FROM dungeon_clear d "
+            "JOIN role r ON r.id = d.role_id WHERE r.name = ? AND d.dungeon_id = ?",
+            (account, dungeon_id)).fetchone()
     finally:
         con.close()
 
@@ -300,53 +300,57 @@ def main() -> int:
         failures += not step("rollover keeps gold", gold_reset == gold_2,
                              f"gold {gold_2} -> {gold_reset}")
 
-        print("phase 5: bag, energy and stage progress survive a restart")
+        print("phase 5: bag, energy and dungeon progress survive a restart")
         server.stop()
         server.start()
         client = login(args.port, account)
         before = role_snapshot(client)
         bag_before = bag_items(client)
-        # Clear one stage: that costs energy and advances the highest stage, so a
-        # single fight moves three of the fields M7 has to keep.
-        win = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                                 struct.pack(">I", STAGE_ID)).payload).u8()
+        # Chapter 1001 has two dungeons. Clearing both costs one energy each,
+        # 30001 unlocks 30002 (its activeneedpass) and the chapter completion is
+        # what moves highest_stage, so two fights move every field M7 has to keep.
+        codes = []
+        for dungeon_id in (DUNGEON_1, DUNGEON_2):
+            codes.append(Reader(client.call(
+                CMD_BATTLE_CHALLENGE,
+                struct.pack(">BH", 0, dungeon_id)).payload).u8())
         after_fight = role_snapshot(client)
         bag_after_fight = bag_items(client)
-        # The rating lands in stage_clear and in the perfect list of the next
-        # sc_battle_progress (the chapter is full-star, so it appears there).
-        clear_after_fight = stage_clear_row(args.db, account, STAGE_ID)
+        # The ratings land in dungeon_clear and in the perfect list of the next
+        # sc_battle_progress.
+        clears = [dungeon_clear_row(args.db, account, dungeon_id)
+                  for dungeon_id in (DUNGEON_1, DUNGEON_2)]
         progress_after_fight = battle_progress(client)
         client.close()
-        failures += not step("a cleared stage costs energy and advances progress",
-                             win == 0 and after_fight["energy"] == before["energy"] - 6
-                             and after_fight["stage"] >= 1,
-                             f"win={win} energy {before['energy']} -> "
-                             f"{after_fight['energy']} stage {before['stage']} -> "
-                             f"{after_fight['stage']}")
-        failures += not step("the clear earned 1-3 stars and they were saved",
-                             clear_after_fight is not None
-                             and 1 <= clear_after_fight[0] <= 3
-                             and clear_after_fight[1] >= 1,
-                             f"stage_clear={clear_after_fight}")
-        failures += not step("a full-star chapter is in the perfect list",
-                             clear_after_fight is not None
-                             and (progress_after_fight[1] == [STAGE_ID])
-                             == (clear_after_fight[0] == 3),
-                             f"stars={clear_after_fight and clear_after_fight[0]} "
-                             f"perfect={progress_after_fight[1]}")
+        failures += not step(
+            "two cleared dungeons cost 2 energy and complete chapter 1",
+            codes == [0, 0] and after_fight["energy"] == before["energy"] - 2
+            and after_fight["stage"] == before["stage"] + 1,
+            f"status={codes} energy {before['energy']} -> {after_fight['energy']} "
+            f"stage {before['stage']} -> {after_fight['stage']}")
+        failures += not step(
+            "the clears earned 1-3 stars each and they were saved",
+            all(clear is not None and 1 <= clear[0] <= 3 and clear[1] >= 1
+                for clear in clears),
+            f"dungeon_clear={clears}")
+        failures += not step(
+            "both dungeons are in the perfect list",
+            progress_after_fight[1] == [DUNGEON_1, DUNGEON_2],
+            f"perfect={progress_after_fight[1]} clears={clears}")
         server.stop()
         server.start()
         client = login(args.port, account)
         stored = role_snapshot(client)
         bag_stored = bag_items(client)
         progress_stored = battle_progress(client)
-        clear_stored = stage_clear_row(args.db, account, STAGE_ID)
+        clears_stored = [dungeon_clear_row(args.db, account, dungeon_id)
+                         for dungeon_id in (DUNGEON_1, DUNGEON_2)]
         client.close()
         failures += not step("stars survived the restart",
-                             clear_stored == clear_after_fight
+                             clears_stored == clears
                              and progress_stored[1] == progress_after_fight[1]
                              and progress_stored[2] == progress_after_fight[2],
-                             f"stage_clear {clear_after_fight} -> {clear_stored} "
+                             f"dungeon_clear {clears} -> {clears_stored} "
                              f"perfect {progress_after_fight[1]} -> {progress_stored[1]}")
         failures += not step("energy survived the restart",
                              stored["energy"] == after_fight["energy"],
@@ -420,18 +424,18 @@ def main() -> int:
         client = login(args.port, account)
         before = role_snapshot(client)
         bag_before = bag_items(client)
-        clear_before = stage_clear_row(args.db, account, STAGE_ID)
+        clear_before = dungeon_clear_row(args.db, account, DUNGEON_1)
         # Two different handlers, both of which used to lean on the autosave:
         # cs_item_use (bag + spirit exp) and cs_battle_challenge (energy + stage).
         used = Reader(client.call(CMD_ITEM_USE,
                                   struct.pack(">IIQ", EXP_POTION, 1, 0)).payload).u8()
-        # Phase 5 already put the highest stage at 1, so re-clearing STAGE_ID only
-        # pays out again: energy and exp move, the stage number does not.
+        # Phase 5 already completed chapter 1, so re-clearing DUNGEON_1 only pays
+        # out again: energy and exp move, the stage number and stars do not.
         fight_code = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                                        struct.pack(">I", STAGE_ID)).payload).u8()
+                                        struct.pack(">BH", 0, DUNGEON_1)).payload).u8()
         after = role_snapshot(client)
         bag_after = bag_items(client)
-        clear_after = stage_clear_row(args.db, account, STAGE_ID)
+        clear_after = dungeon_clear_row(args.db, account, DUNGEON_1)
         server.kill()
         server.start()
         client = login(args.port, account)
@@ -440,7 +444,7 @@ def main() -> int:
         client.close()
         failures += not step("the potion was consumed and the stage was cleared",
                              used == 0 and fight_code == 0
-                             and after["energy"] == before["energy"] - 6
+                             and after["energy"] == before["energy"] - 1
                              and after["stage"] >= before["stage"],
                              f"used={used} fight={fight_code} "
                              f"energy {before['energy']} -> {after['energy']} "
@@ -459,7 +463,7 @@ def main() -> int:
                              f"exp {after['exp']}->{stored['exp']}")
         failures += not step("a replay keeps the best star rating",
                              clear_after == clear_before,
-                             f"stage_clear {clear_before} -> {clear_after}")
+                             f"dungeon_clear {clear_before} -> {clear_after}")
 
         print("phase 9: the season parameters come from the database")
         server.stop()

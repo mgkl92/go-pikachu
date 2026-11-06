@@ -67,7 +67,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 4;
+constexpr int kSchemaVersion = 5;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -204,6 +204,24 @@ bool Repository::Migrate() {
     version = 4;
     if (!SetUserVersion(version)) return false;
   }
+  // v4 -> v5: ratings moved from chapters to dungeons. The v4 rows were keyed by
+  // chapter id (1001...) and can never match a dungeon id (30001...), so they
+  // are dropped instead of being translated: only this binary ever wrote them
+  // and the demo database has none.
+  if (version < 5) {
+    if (!Exec("DROP TABLE IF EXISTS stage_clear")) return false;
+    if (!Exec("CREATE TABLE IF NOT EXISTS dungeon_clear("
+              "role_id INTEGER NOT NULL,"
+              "dungeon_id INTEGER NOT NULL,"
+              "stars INTEGER NOT NULL DEFAULT 0,"
+              "best_rounds INTEGER NOT NULL DEFAULT 0,"
+              "updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, dungeon_id))")) {
+      return false;
+    }
+    version = 5;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -282,7 +300,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
 
   LoadGers(&role);
   LoadItems(&role);
-  LoadStageClears(&role);
+  LoadDungeonClears(&role);
   return role;
 }
 
@@ -317,16 +335,16 @@ bool Repository::LoadItems(Role* role) {
   return true;
 }
 
-bool Repository::LoadStageClears(Role* role) {
+bool Repository::LoadDungeonClears(Role* role) {
   Statement stmt(db_,
-                 "SELECT stage_id,stars,best_rounds FROM stage_clear WHERE role_id=?1 "
-                 "ORDER BY stage_id");
+                 "SELECT dungeon_id,stars,best_rounds FROM dungeon_clear WHERE role_id=?1 "
+                 "ORDER BY dungeon_id");
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
-    StageClear clear;
+    DungeonClear clear;
     clear.stars = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
     clear.best_rounds = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 2));
-    role->stage_clears[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] = clear;
+    role->dungeon_clears[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] = clear;
   }
   return true;
 }
@@ -413,29 +431,29 @@ bool Repository::SaveRole(Role& role) {
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
-  const bool clears_ok = SaveStageClears(role);
+  const bool clears_ok = SaveDungeonClears(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok) {
     Exec("ROLLBACK");
     return false;
   }
   if (!Exec("COMMIT")) return false;
-  role.stage_clears_dirty = false;
+  role.dungeon_clears_dirty = false;
   return true;
 }
 
-bool Repository::SaveStageClears(const Role& role) {
-  if (!role.stage_clears_dirty) return true;
-  for (const auto& [stage_id, clear] : role.stage_clears) {
+bool Repository::SaveDungeonClears(const Role& role) {
+  if (!role.dungeon_clears_dirty) return true;
+  for (const auto& [dungeon_id, clear] : role.dungeon_clears) {
     Statement stmt(db_,
-                   "INSERT INTO stage_clear(role_id,stage_id,stars,best_rounds) "
+                   "INSERT INTO dungeon_clear(role_id,dungeon_id,stars,best_rounds) "
                    "VALUES(?1,?2,?3,?4) "
-                   "ON CONFLICT(role_id,stage_id) DO UPDATE SET stars=?3,best_rounds=?4");
+                   "ON CONFLICT(role_id,dungeon_id) DO UPDATE SET stars=?3,best_rounds=?4");
     stmt.BindInt64(1, role.id);
-    stmt.BindInt64(2, stage_id);
+    stmt.BindInt64(2, dungeon_id);
     stmt.BindInt(3, clear.stars);
     stmt.BindInt(4, clear.best_rounds);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
-      std::fprintf(stderr, "[db] save stage clear failed: %s\n", sqlite3_errmsg(db_));
+      std::fprintf(stderr, "[db] save dungeon clear failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

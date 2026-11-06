@@ -23,6 +23,33 @@ std::string MakeToken(uint64_t seed) {
   return token;
 }
 
+// A dungeon is enterable when its own chain says so: `activeneedpass` points at
+// the previous dungeon, and the first dungeon of a chapter needs the last
+// dungeon of the previous chapter (30011 needs 30002), so this one rule chains
+// both dungeons and chapters.
+bool DungeonUnlocked(const Role* role, const DungeonProto& dungeon) {
+  if (dungeon.need_pass == 0) return true;
+  return role != nullptr && role->DungeonStars(dungeon.need_pass) > 0;
+}
+
+bool ChapterCompleted(const Role* role, const Catalog& catalog, const StageProto& chapter) {
+  const std::vector<uint32_t>& dungeons = catalog.DungeonsOfChapter(chapter.id);
+  if (dungeons.empty()) return false;
+  for (uint32_t dungeon_id : dungeons) {
+    if (role == nullptr || role->DungeonStars(dungeon_id) == 0) return false;
+  }
+  return true;
+}
+
+bool ChapterPerfect(const Role* role, const Catalog& catalog, const StageProto& chapter) {
+  const std::vector<uint32_t>& dungeons = catalog.DungeonsOfChapter(chapter.id);
+  if (dungeons.empty()) return false;
+  for (uint32_t dungeon_id : dungeons) {
+    if (role == nullptr || role->DungeonStars(dungeon_id) != 3) return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 World::World(const Catalog* catalog, Repository* repository)
@@ -946,135 +973,201 @@ void World::OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* o
 void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
   Role* role = RoleOf(session);
-  // Real layout, decoded from PM_AbsolvedInterface::sc_battle_progress: the reply
-  // carries no status byte, it is three lists.
-  //   u16 n, n x {u8 type, u16 chapterId, u16 dungeonId, u16 dungeonCount}
+  // Real layout, decoded from PM_AbsolvedInterface::sc_battle_progress @0x118b0d8.
+  // There is no status byte; the reply is three lists.
+  //   u16 n, n x {u8 type, u16 dungeonId, u16 chapterId, u16 dungeonCount}
   //   u16 n, n x u16 perfectDungeonId
   //   u16 n, n x {u16 chapterId, u16 totalScore, u16 rewardState, u8 hasBossReward}
-  // The MVP has one dungeon per chapter, so a chapter is its own dungeon and its
-  // totalScore is the star rating of that single clear.
-  const uint32_t highest = role == nullptr ? 0 : role->highest_stage;
-  const uint32_t frontier = highest + 1;  // the chapter the player may enter next
-  std::vector<const StageProto*> reached;
-  for (const StageProto& stage : catalog_->stages()) {
-    if (stage.number <= frontier) reached.push_back(&stage);
+  // PM_ChapterProgress::read fills +0x18/+0x1a/+0x1c/+0x1e and the getters say
+  // getDungeonId is +0x1a while getChapterId is +0x1c, so dungeonId comes before
+  // chapterId (the first M8 slice had the two swapped).
+  struct ChapterRow {
+    const StageProto* chapter = nullptr;
+    uint16_t last_dungeon = 0;  // last cleared dungeon of the chapter, 0 if none
+    uint16_t cleared = 0;       // how many of its dungeons are cleared
+    uint16_t total_stars = 0;   // sum of their star ratings
+  };
+  std::vector<ChapterRow> rows;
+  const DungeonProto* next = nullptr;  // first unlocked, uncleared dungeon
+  for (const StageProto& chapter : catalog_->stages()) {
+    ChapterRow row;
+    row.chapter = &chapter;
+    for (uint32_t dungeon_id : catalog_->DungeonsOfChapter(chapter.id)) {
+      const uint8_t stars = role == nullptr ? 0 : role->DungeonStars(dungeon_id);
+      if (stars > 0) {
+        ++row.cleared;
+        row.last_dungeon = static_cast<uint16_t>(dungeon_id);
+        row.total_stars = static_cast<uint16_t>(row.total_stars + stars);
+        continue;
+      }
+      if (next == nullptr) {
+        const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
+        if (dungeon != nullptr && DungeonUnlocked(role, *dungeon)) next = dungeon;
+      }
+    }
+    // Every chapter with progress, plus the chapter the next dungeon lives in so
+    // the page can be entered before its first clear.
+    if (row.cleared > 0 || (next != nullptr && next->chapter_id == chapter.id)) {
+      rows.push_back(row);
+    }
   }
-  std::sort(reached.begin(), reached.end(),
-            [](const StageProto* a, const StageProto* b) { return a->number < b->number; });
 
-  out->WriteU16(static_cast<uint16_t>(reached.size()));
-  for (const StageProto* stage : reached) {
-    out->WriteU8(stage->type);
-    out->WriteU16(static_cast<uint16_t>(stage->id));
-    out->WriteU16(static_cast<uint16_t>(stage->id));
-    out->WriteU16(1);  // one dungeon per chapter
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const ChapterRow& row : rows) {
+    out->WriteU8(static_cast<uint8_t>(row.chapter->type));
+    out->WriteU16(row.last_dungeon);
+    out->WriteU16(static_cast<uint16_t>(row.chapter->id));
+    out->WriteU16(row.cleared);
   }
 
   // PM_AbsolvedInterface::addPerfectDungeonID feeds a std::set<u16> that
-  // isDungeonPerfect() looks up, so a full-star chapter is one entry here.
-  std::vector<const StageProto*> perfect;
-  std::vector<const StageProto*> scored;
-  for (const StageProto* stage : reached) {
-    const uint8_t stars = role == nullptr ? 0 : role->StageStars(stage->id);
-    if (stars > 0) scored.push_back(stage);
-    if (stars == 3) perfect.push_back(stage);
+  // isDungeonPerfect(dungeonId) looks up, so these have to be dungeon ids.
+  std::vector<uint16_t> perfect;
+  for (const DungeonProto& dungeon : catalog_->dungeons()) {
+    if (role != nullptr && role->DungeonStars(dungeon.id) == 3) {
+      perfect.push_back(static_cast<uint16_t>(dungeon.id));
+    }
   }
   out->WriteU16(static_cast<uint16_t>(perfect.size()));
-  for (const StageProto* stage : perfect) {
-    out->WriteU16(static_cast<uint16_t>(stage->id));
-  }
+  for (uint16_t dungeon_id : perfect) out->WriteU16(dungeon_id);
+
   // PM_ChapterRewardState::read is {u16 chapterId, u16 totalScore, u16
   // rewardState, u8 hasBossReward}. Claiming is a later M8 slice, so rewardState
   // stays 0 (nothing to claim) and hasBossReward stays false.
+  std::vector<const ChapterRow*> scored;
+  for (const ChapterRow& row : rows) {
+    if (row.cleared > 0) scored.push_back(&row);
+  }
   out->WriteU16(static_cast<uint16_t>(scored.size()));
-  for (const StageProto* stage : scored) {
-    out->WriteU16(static_cast<uint16_t>(stage->id));
-    out->WriteU16(role == nullptr ? 0 : role->StageStars(stage->id));
+  for (const ChapterRow* row : scored) {
+    out->WriteU16(static_cast<uint16_t>(row->chapter->id));
+    out->WriteU16(row->total_stars);
     out->WriteU16(0);  // rewardState
     out->WriteU8(0);   // hasBossReward
   }
 }
 
 void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  (void)session;
-  uint32_t stage_id = 0;
-  if (!in->ReadU32(&stage_id)) {
-    out->WriteU8(1);
+  Role* role = RoleOf(session);
+  uint8_t type = 0;
+  uint16_t dungeon_id = 0;
+  // cs_battle_info (0x27DB) is {u8 type, u16 dungeonId}, exactly what
+  // PM_AbsolvedInterface::cs_battle_info @0x1189c88 writes. The old handler read
+  // a u32 here and answered a made-up layout.
+  if (!in->ReadU8(&type) || !in->ReadU16(&dungeon_id)) {
+    out->WriteU8(0);
+    out->WriteU16(0);
+    out->WriteU8(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
     return;
   }
-  const StageProto* stage = catalog_->FindStage(stage_id);
-  if (stage == nullptr) {
-    out->WriteU8(2);
+  const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
+  const StageProto* chapter =
+      dungeon == nullptr ? nullptr : catalog_->FindStage(dungeon->chapter_id);
+  // PM_BattleInfo::read @0x1bca220: u8 type, u16 chapterId, then updateInfo:
+  // u8 perfect, u16 n + n x PM_DungeonInfo{u16 dungeonID, u16 restTimes,
+  // u8 bestScore, u16 resetTimes}, u16 totalDungeon, u16 starRewarded.
+  out->WriteU8(chapter == nullptr ? 0 : static_cast<uint8_t>(chapter->type));
+  out->WriteU16(chapter == nullptr ? 0 : static_cast<uint16_t>(chapter->id));
+  if (chapter == nullptr) {
+    out->WriteU8(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
     return;
   }
-  const BattleActor enemy = MakeEnemy(*catalog_, *stage);
-  // Real prefix (PM_ChapterInterface::sc_battle_info): u8, u16, then nested.
-  out->WriteU8(0);
-  out->WriteU16(static_cast<uint16_t>(stage->id));
-  out->WriteU32(stage->id);
-  out->WriteString(stage->name);
-  out->WriteU32(stage->need_level);
-  out->WriteU32(stage->reward_exp);
-  out->WriteU32(stage->reward_gold);
-  out->WriteString(enemy.name);
-  out->WriteU16(enemy.level);
-  out->WriteU32(enemy.max_hp);
-  out->WriteU32(enemy.attack);
+  const std::vector<uint32_t>& dungeons = catalog_->DungeonsOfChapter(chapter->id);
+  out->WriteU8(ChapterPerfect(role, *catalog_, *chapter) ? 1 : 0);
+  out->WriteU16(static_cast<uint16_t>(dungeons.size()));
+  for (uint32_t id : dungeons) {
+    const DungeonProto* entry = catalog_->FindDungeon(id);
+    out->WriteU16(static_cast<uint16_t>(id));
+    out->WriteU16(entry == nullptr ? 0 : entry->max_times);  // restTimes
+    out->WriteU8(role == nullptr ? 0 : role->DungeonStars(id));  // bestScore
+    out->WriteU16(0);                                           // resetTimes
+  }
+  out->WriteU16(static_cast<uint16_t>(dungeons.size()));  // totalDungeon
+  out->WriteU16(0);                                       // starRewarded
 }
 
 void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* out) {
   Role* role = RoleOf(session);
-  uint32_t stage_id = 0;
-  if (role == nullptr || !in->ReadU32(&stage_id)) {
-    out->WriteU8(1);
+  uint8_t type = 0;
+  uint16_t dungeon_id = 0;
+  // cs_battle_challenge (0x27DE) is {u8 type, u16 dungeonId}
+  // (PM_AbsolvedInterface::cs_battle_challenge @0x1189e50). The status bytes the
+  // client maps to UI (TK_NetStructFight::sc_battle_challenge @0x1d9bfa4):
+  // 1 = resolved battle + reward, 2 = daily limit text, 3 = recharge window,
+  // 4 = "训练师，您还不能挑战这个关卡！", 0 = play the battle.
+  if (role == nullptr || !in->ReadU8(&type) || !in->ReadU16(&dungeon_id)) {
+    out->WriteU8(kBattleStatusLocked);
     return;
   }
-  const StageProto* stage = catalog_->FindStage(stage_id);
-  if (stage == nullptr) {
-    out->WriteU8(2);
+  const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
+  const StageProto* chapter =
+      dungeon == nullptr ? nullptr : catalog_->FindStage(dungeon->chapter_id);
+  if (dungeon == nullptr || chapter == nullptr || type != chapter->type) {
+    out->WriteU8(kBattleStatusLocked);
+    return;
+  }
+  // The chain: this dungeon's own activeneedpass, plus the chapter's level gate.
+  if (role->level < chapter->need_level || !DungeonUnlocked(role, *dungeon)) {
+    out->WriteU8(kBattleStatusLocked);
     return;
   }
   RegenerateEnergy(role, static_cast<int64_t>(std::time(nullptr)));
-  if (role->energy < kEnergyPerBattle) {
-    out->WriteU8(3);  // 3 = not enough energy
+  if (role->energy < dungeon->energy_cost) {
+    out->WriteU8(kBattleStatusEnergy);
     return;
   }
   if (role->gers.empty()) {
-    out->WriteU8(4);  // 4 = no spirits
+    out->WriteU8(kBattleStatusLocked);
     return;
   }
 
   const Ger& ger = role->gers.front();
   const GerProto* proto = catalog_->FindGer(ger.type_id);
   if (proto == nullptr) {
-    out->WriteU8(5);
+    out->WriteU8(kBattleStatusLocked);
     return;
   }
   const BattleActor player = MakeActor(*proto, ger.level);
-  const BattleActor enemy = MakeEnemy(*catalog_, *stage);
+  const BattleActor enemy = MakeEnemy(*catalog_, *dungeon);
 
-  role->energy = static_cast<uint16_t>(role->energy - kEnergyPerBattle);
+  role->energy = static_cast<uint16_t>(role->energy - dungeon->energy_cost);
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
-  const BattleResult result = ResolveBattle(player, enemy, seed, stage->reward_exp, stage->reward_gold);
+  const BattleResult result =
+      ResolveBattle(player, enemy, seed, dungeon->reward_exp, dungeon->reward_gold);
 
   role->AddGerExp(ger.id, result.exp, &ExpToNext);
   role->AddExp(result.exp, &ExpToNext);
   role->gold += result.gold;
-  if (result.win && stage->number > role->highest_stage) role->highest_stage = stage->number;
-  // Stars are the best rating ever earned on this stage, so a worse replay must
-  // not overwrite a better one (RecordStageClear only keeps improvements).
+  // Stars are the best rating ever earned on this dungeon, so a worse replay
+  // must not overwrite a better one (RecordDungeonClear only keeps
+  // improvements). highest_stage counts completed chapters for the role
+  // snapshot; the chapter chain itself reads dungeon_clear.
   const uint8_t stars = BattleStars(result);
-  if (result.win) role->RecordStageClear(stage->id, stars, result.rounds);
-  repository_->InsertBattle(role->id, stage->id, seed, result.win);
-  // Energy, exp, gold and the highest stage all changed. The 1 Hz autosave would
-  // pick them up a second later, but a restart in between silently refunded the
+  if (result.win) {
+    role->RecordDungeonClear(dungeon->id, stars, result.rounds);
+    if (ChapterCompleted(role, *catalog_, *chapter) && chapter->number > role->highest_stage) {
+      role->highest_stage = chapter->number;
+    }
+  }
+  repository_->InsertBattle(role->id, dungeon->id, seed, result.win);
+  // Energy, exp, gold and the clear all changed. The 1 Hz autosave would pick
+  // them up a second later, but a restart in between silently refunded the
   // energy and dropped the reward, so save while still holding the lock.
   repository_->SaveRole(*role);
 
-  // Real prefix (TK_NetStructFight::sc_battle_challenge): u8, u16, then nested.
-  out->WriteU8(0);
-  out->WriteU16(static_cast<uint16_t>(stage->id));
-  out->WriteU32(stage->id);
+  // Real prefix (TK_NetStructFight::sc_battle_challenge): u8 status, then the
+  // battle payload. Status 0 sends the client into the fight scene, which parses
+  // structDatas from here; that layout is still the MVP placeholder and belongs
+  // to the action-stream milestone.
+  out->WriteU8(kBattleStatusOk);
+  out->WriteU16(static_cast<uint16_t>(dungeon->id));
+  out->WriteU32(dungeon->id);
   out->WriteU64(seed);
   out->WriteU8(result.win ? 1 : 0);
   out->WriteU32(result.exp);
@@ -1086,9 +1179,9 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU32(entry.damage);
     out->WriteU32(entry.hp_left);
   }
-  std::printf("[world] battle role=%lld stage=%u seed=%llu win=%d stars=%u exp=%u gold=%u "
-              "rounds=%u hp=%u/%u\n",
-              static_cast<long long>(role->id), stage->id,
+  std::printf("[world] battle role=%lld dungeon=%u chapter=%u seed=%llu win=%d stars=%u "
+              "exp=%u gold=%u rounds=%u hp=%u/%u\n",
+              static_cast<long long>(role->id), dungeon->id, chapter->id,
               static_cast<unsigned long long>(seed), result.win ? 1 : 0, stars, result.exp,
               result.gold, result.rounds, result.player_hp_left, result.player_max_hp);
 }
@@ -1567,14 +1660,14 @@ void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out)
   // Test-only: rerun a stage with an explicit seed and return the log without
   // touching role state. Used to prove the battle engine is deterministic.
   Role* role = RoleOf(session);
-  uint32_t stage_id = 0;
+  uint32_t dungeon_id = 0;
   uint64_t seed = 0;
-  if (role == nullptr || !in->ReadU32(&stage_id) || !in->ReadU64(&seed)) {
+  if (role == nullptr || !in->ReadU32(&dungeon_id) || !in->ReadU64(&seed)) {
     out->WriteU8(1);
     return;
   }
-  const StageProto* stage = catalog_->FindStage(stage_id);
-  if (stage == nullptr || role->gers.empty()) {
+  const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
+  if (dungeon == nullptr || role->gers.empty()) {
     out->WriteU8(2);
     return;
   }
@@ -1585,8 +1678,8 @@ void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out)
     return;
   }
   const BattleResult result = ResolveBattle(MakeActor(*proto, ger.level),
-                                            MakeEnemy(*catalog_, *stage), seed,
-                                            stage->reward_exp, stage->reward_gold);
+                                            MakeEnemy(*catalog_, *dungeon), seed,
+                                            dungeon->reward_exp, dungeon->reward_gold);
   out->WriteU8(0);
   out->WriteU64(seed);
   out->WriteU8(result.win ? 1 : 0);

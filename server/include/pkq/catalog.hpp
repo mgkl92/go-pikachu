@@ -24,14 +24,24 @@ struct StageProto {
   uint32_t need_level = 1;
   uint16_t type = 0;        // chapterlist `type`: 0 = normal, 1 = elite
   uint16_t need_pass = 0;   // chapterlist `activeneedpass`: chapter that unlocks this
-  uint32_t reward_exp = 0;
-  uint32_t reward_gold = 0;
-  // First dungeon of the chapter (xml/chapter/chapter_<id>). The MVP fights one
-  // dungeon per chapter; `dungeon_icon` is the `general` type id it spawns and
-  // `dungeon_level` is the enemy's level. 0 = no dungeon row, MakeEnemy falls
-  // back to the old starter encounter.
-  uint32_t enemy_type_id = 0;
-  uint16_t enemy_level = 1;
+};
+
+// One dungeon of a chapter (xml/chapter/chapter_<chapterId>). The chapter page
+// lists these, cs_battle_info/cs_battle_challenge carry the dungeon id, and the
+// dungeon's own activeneedpass is what chains them (the first dungeon of the
+// next chapter needs the last dungeon of the previous one).
+struct DungeonProto {
+  uint32_t id = 0;
+  uint32_t chapter_id = 0;
+  uint32_t number = 0;        // 1-based position inside the chapter
+  std::string name;
+  uint32_t need_pass = 0;     // dungeon id that unlocks this one; 0 = first
+  uint32_t energy_cost = 1;   // `costenergy`
+  uint32_t reward_exp = 0;    // `exprole`
+  uint32_t reward_gold = 0;   // `coin`
+  uint32_t enemy_type_id = 0; // `dungeon_icon`, a `general` type id
+  uint16_t enemy_level = 1;   // `dungeon_level`
+  uint16_t max_times = 0;     // `maxtimes`, sent back as PM_DungeonInfo.restTimes
 };
 
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.
@@ -50,6 +60,11 @@ class Catalog {
 
   [[nodiscard]] const GerProto* FindGer(uint32_t type_id) const;
   [[nodiscard]] const StageProto* FindStage(uint32_t id) const;
+  [[nodiscard]] const DungeonProto* FindDungeon(uint32_t id) const;
+  // Dungeon ids of one chapter in table order; empty when the chapter file is
+  // missing.
+  [[nodiscard]] const std::vector<uint32_t>& DungeonsOfChapter(uint32_t chapter_id) const;
+  [[nodiscard]] const std::vector<DungeonProto>& dungeons() const { return dungeons_; }
   [[nodiscard]] const std::vector<StageProto>& stages() const { return stages_; }
   [[nodiscard]] size_t ger_count() const { return gers_.size(); }
 
@@ -60,6 +75,9 @@ class Catalog {
   std::unordered_map<uint32_t, GerProto> gers_;
   std::vector<StageProto> stages_;
   std::unordered_map<uint32_t, size_t> stage_index_;
+  std::vector<DungeonProto> dungeons_;
+  std::unordered_map<uint32_t, size_t> dungeon_index_;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> chapter_dungeons_;
 };
 
 }  // namespace pkq

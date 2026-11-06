@@ -71,18 +71,18 @@ bool Role::AddGerExp(int64_t ger_id, uint32_t amount, ExpCurve exp_to_next) {
   return true;
 }
 
-uint8_t Role::StageStars(uint32_t stage_id) const {
-  const auto it = stage_clears.find(stage_id);
-  return it == stage_clears.end() ? 0 : it->second.stars;
+uint8_t Role::DungeonStars(uint32_t dungeon_id) const {
+  const auto it = dungeon_clears.find(dungeon_id);
+  return it == dungeon_clears.end() ? 0 : it->second.stars;
 }
 
-bool Role::RecordStageClear(uint32_t stage_id, uint8_t stars, uint8_t rounds) {
+bool Role::RecordDungeonClear(uint32_t dungeon_id, uint8_t stars, uint8_t rounds) {
   if (stars == 0) return false;
-  StageClear& clear = stage_clears[stage_id];
+  DungeonClear& clear = dungeon_clears[dungeon_id];
   if (stars <= clear.stars) return false;
   clear.stars = stars;
   clear.best_rounds = rounds;
-  stage_clears_dirty = true;
+  dungeon_clears_dirty = true;
   return true;
 }
 

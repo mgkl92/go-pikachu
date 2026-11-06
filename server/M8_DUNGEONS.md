@@ -16,18 +16,30 @@
 | 段 | 内容 |
 |---|---|
 | `u16 n` | `n × PM_ChapterProgress` |
-| | `{u8 type, u16 chapterId, u16 dungeonId, u16 dungeonCount}` |
+| | `{u8 type, u16 dungeonId, u16 chapterId, u16 dungeonCount}` |
 | `u16 n2` | `n2 × u16` 满星副本 id（`addPerfectDungeonID`）|
 | `u16 n3` | `n3 × PM_ChapterRewardState` `{u16 chapterId, u16 totalScore, u16 rewardState, u8 hasBossReward}` |
 
 字段偏移已由 getter 证实：`PM_ChapterProgress::getType@+0x18`、
-`getChapterId@+0x1a`、`getDungeonId@+0x1c`、`getDungeonCount@+0x1e`；
+`getDungeonId@+0x1a`、`getChapterId@+0x1c`、`getDungeonCount@+0x1e`
+（**注意顺序**：`dungeonId` 在前，切片 1/2 把它和 `chapterId` 写反了）；
 `PM_ChapterRewardState::getChapterID@+0x18`、`getTotalScore@+0x1a`、
 `getRewardState@+0x1c`、`getHasBossReward@+0x1e`。
 
 满星列表的去向也确认了：`addPerfectDungeonID @0x118afdc` 往
 `PM_AbsolvedInterface+0x70` 的 `std::set<u16>` 插值，`isDungeonPerfect
-@0x1187b28` 就是一次 set 查找，所以一个满星章节 = 一条 `u16`。
+@0x1187b28` 就是一次 set 查找，所以一条 `u16` 是**副本** id，不是章节 id。
+
+另外两条命令的请求体（都在 `PM_AbsolvedInterface`）：
+
+- `cs_battle_info @0x1189c88`（0x27DB）：`u8 type + u16 dungeonId`；应答
+  `PM_BattleInfo::read @0x1bca220` 是 `u8 type, u16 chapterId`，再
+  `updateInfo`：`u8 perfect, u16 n × PM_DungeonInfo{u16 dungeonID, u16 restTimes,
+  u8 bestScore, u16 resetTimes}, u16 totalDungeon, u16 starRewarded`。
+- `cs_battle_challenge @0x1189e50`（0x27DE）：`u8 type + u16 dungeonId`（**不是 u32**）。
+  应答 `TK_NetStructFight::sc_battle_challenge @0x1d9bfa4` 先读 `u8 status`：
+  `1` = 已结算战斗+奖励、`2` = 今日上限提示、`3` = 充值弹窗、
+  `4` = 「训练师，您还不能挑战这个关卡！」、`0` = 进战斗场景。
 
 `chapterlist` 的列：`id` = 1000 + `number`（1001…1100 ↔ 1…100），全部 `type="0"`，
 `activeneedpass` 指向上一章 id（`1001` 的为 `0`），`activeneedlevel` 是最低等级。
@@ -44,6 +56,9 @@ Name」，其余是 `猛毒瓦斯1` 这类截断名），`dungeon_level` 是敌�
 ---
 
 ## 2. 已完成
+
+切片 1、2 的字段顺序、`stage_clear` 和「一个章节 = 一个副本」的假设都已在切片 3
+被替换，下面保留当时的记录，读的时候以 §1 和切片 3 为准。
 
 ### 切片 1（`b4808c3`）：应答按真布局
 
@@ -92,18 +107,61 @@ updated_at, PRIMARY KEY(role_id, stage_id))`。只有**变好**才覆盖（
 
 ---
 
+### 切片 3（本轮）：以副本为单位的接链
+
+**目录层**：新增 `DungeonProto`（`id / chapter_id / number / name / need_pass /
+energy_cost / reward_exp / reward_gold / enemy_type_id / enemy_level / max_times`），
+`Catalog` 提供 `dungeons()`、`FindDungeon()`、`DungeonsOfChapter()`；`StageProto`
+只留章节字段。967 个副本全部载入。
+
+**接链**：`DungeonUnlocked(dungeon) = need_pass == 0 || DungeonStars(need_pass) > 0`。
+副本表的 `activeneedpass` 本来就跨章（`30011` 需要 `30002`，即第 2 章第一关需要
+第 1 章最后一关），所以这一条规则同时接住「副本→副本」和「章→章」。
+
+**校验**（`OnBattleChallenge`）：先查 `chapter->need_level`（`activeneedlevel`）和
+`DungeonUnlocked`，拒绝回 `u8 4`；能量不足回 `u8 3`；可以打回 `u8 0`。
+拒绝路径不扣能量、不写库。能量消耗改成副本的 `costenergy`（第 1 章 = 1），
+不再固定 `kEnergyPerBattle = 6`。
+
+**表**（schema v5）：`stage_clear` 换成 `dungeon_clear(role_id, dungeon_id, stars,
+best_rounds, updated_at)`。迁移链保留 v4 建 `stage_clear`、v5 `DROP` 后重建，
+v1 旧库照样一路升到 `user_version = 5`。
+
+**`highest_stage` 改成「已通关的章数」**：只有整章所有副本都清掉才前进（就是角色
+快照里的 `stage` 字段）；章节链本身只读 `dungeon_clear`，不再依赖它。
+
+**应答**：`sc_battle_progress` 每行 `dungeonId` = 本章最后一个已通关副本、
+`dungeonCount` = 已通关副本数；perfect = 三星**副本** id；`totalScore` = 本章副本
+星级之和。`cs_battle_info` 按真布局重写（`restTimes` 先发副本表的 `maxtimes`，
+`resetTimes` 恒 0，重置还没做）。
+
+**断言**（`vertical_slice` 同 db 连跑两遍全绿，34 条）：
+
+- 新角色 progress 只有 `[(0, 0, 1001, 0)]`。
+- 没通关 30001 时打 30002、没通关 30002 时打 30011 都回 `status 4`，且能量不变。
+- 打 30001：能量 -1，progress `[(0, 30001, 1001, 1)]`、perfect `[30001]`、
+  rewards `[(1001, 3, 0, 0)]`。
+- 打 30002：progress `[(0, 30002, 1001, 2), (0, 0, 1002, 0)]`、
+  perfect `[30001, 30002]`、`totalScore = 6`；`cs_battle_info` 两只副本
+  `bestScore = 3`、`perfect = 1`。
+- `persistence_check` 阶段 5：两场清完第 1 章，`dungeon_clear = [(3, 2), (3, 2)]`、
+  `stage 0 → 1`，重启后逐项不变；阶段 8 重打 30001 星级不回退。
+
+---
+
 ## 3. 后续切片
 
-1. **接链**：`OnBattleChallenge` 拒绝 `need_pass` 未通关的章节（错误码要先用真机
-   确认客户端弹哪句提示），并把 `activeneedlevel` 一起校验。
-2. **首通奖励**：`battle_log` 已有每场记录，首通（`highest_stage` 前进的那一场）
-   额外发一份章节奖励，重复打只发基础奖励；断言「同一关打两次，金币第二次不增加，
-   重启后仍不重复发」。
-3. **章节奖励领取**：`rewardState` 三态（不可领/可领/已领）落表，配 `cs` 命令。
-4. **精英副本**：`type=1` 的章节表（`exchapter`）走同一套链路。
+1. **首通奖励**：首通（整章第一次清完的那一场）额外发一份章节奖励，重复打只发
+   基础奖励；断言「同一关打两次，金币第二次不增加，重启后仍不重复发」。
+2. **章节奖励领取**：`rewardState` 三态（不可领/可领/已领）落表，配 `cs` 命令。
+3. **精英副本**：`type=1` 的章节表（`exchapter`）走同一套链路。
+4. **每日次数**：`restTimes` / `resetTimes` 现在只是把 `maxtimes` 原样发回，
+   `cs_battle_reset_dungeon`（0x27EB）也还没接；要做就得按天记每副本的已打次数。
 5. **星级送到结算页**：客户端有 `TK_NetStructFight::sc_fight_sore(SerBuffer*,
    p_reward*)`（只读一个 `u8`，像是评分），但命令号还没从跳表里解出来，目前星级
    只在副本界面可见。解出来后把 `BattleStars` 的结果发过去即可。
+6. **战斗包体**：`cs_battle_challenge` 的 `status 0` 之后那段 `structDatas` 仍是
+   MVP 占位（客户端按动作流解析），属于动作流那个里程碑。
 
 ---
 
@@ -111,7 +169,8 @@ updated_at, PRIMARY KEY(role_id, stage_id))`。只有**变好**才覆盖（
 
 | # | 场景 | 判据 | 状态 |
 |---|---|---|---|
-| 1 | 新角色打开副本界面 | 只解锁第 1 章，`cs_battle_progress` 一条记录 | ✅ `vertical_slice` 第 6 步 |
-| 2 | 通关第 1 章后重启 | 第 2 章解锁，首通奖励只发过一次 | 解锁 ✅（第 10 步）；首通奖励待做（§3.2） |
-| 3 | 跳过第 1 章直接打第 2 章 | 服务端拒绝，客户端有提示 | 待做（§3.1） |
-| 4 | 满星第 1 章 | perfect 列表出现 1001，`totalScore` 对得上，重启后仍在 | ✅ 第 10b 步 + `persistence_check` 阶段 5 |
+| 1 | 新角色打开副本界面 | 只解锁第 1 章，`cs_battle_progress` 一条记录 | ✅ 第 6 步 |
+| 2 | 通关第 1 章后重启 | 第 2 章解锁，首通奖励只发过一次 | 解锁 ✅（第 10c 步）；首通奖励待做（§3.1） |
+| 3 | 跳过前置直接打后面的副本 | 服务端回 `status 4`，客户端弹「还不能挑战」 | ✅ 第 6b 步（真机提示未看） |
+| 4 | 满星第 1 章 | perfect 列表出现 30001/30002，`totalScore` 对得上，重启后仍在 | ✅ 第 10b/10c 步 + `persistence_check` 阶段 5 |
+| 5 | 章节链跨章 | 清完 1001 后 1002 作为下一章出现 | ✅ 第 10c 步 |
