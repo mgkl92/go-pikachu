@@ -12,7 +12,6 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "pkq/catalog.hpp"
@@ -198,14 +197,18 @@ class World {
   struct NanmRankEntry {
     std::string name;
     uint64_t damage = 0;
+    bool claimed = false;
   };
   // Accumulated damage per role, reported through TK_EventManager::
   // sc_nanm_hp_sync (0x3084) on the next cs_nanm_open and used as the report's
-  // contribution ranking (0x307D).
+  // contribution ranking (0x307D). Mirrored into the world_boss table so a
+  // restart keeps both the ranking and the reward claim.
   std::unordered_map<int64_t, NanmRankEntry> nanm_ranks_;
   // Role that ran cs_nanm_fight most recently: the report's 最后一击 row.
   int64_t nanm_last_hitter_ = 0;
-  std::unordered_set<int64_t> nanm_claimed_;
+  // Restores nanm_ranks_ from the repository; called from the constructor.
+  void LoadNanmState();
+  void SaveNanmEntry(int64_t role_id);
 
   std::atomic<bool> running_{false};
   std::thread tick_thread_;

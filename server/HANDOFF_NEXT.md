@@ -18,14 +18,14 @@
 | `b858daa` | 领奖 `0x30A4` → `0x30A5`（status + 图标数）| **真机截图** + 断言 |
 | `42d048c` | 当前排名 push `0x3082` | 断言；**真机图仍缺**（面板进不去） |
 | `85f0772` | 领奖图标（`type 1` = 金币 20007）| 断言，**无截图** |
-| 本轮 | 贡献榜：`0x307D` 按「最后一击 + 累计伤害降序」下发，`0x3082` 报真实名次 | **真机截图**（三条探针）+ 断言 |
+| 贡献榜提交 | `0x307D` 按「最后一击 + 累计伤害降序」下发，`0x3082` 报真实名次 | **真机截图**（三条探针）+ 断言 |
+| 持久化提交 | 世界BOSS 榜单 + 领奖标记落 `world_boss` 表，重启不丢 | 断言（`tools/persistence_check.py`）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
 `python3 tools/vertical_slice.py <port> <account>`（23 步，末行 `ALL CHECKS PASSED`）。
 
 > **M7 = 持久化**，但全仓只在 `HANDOFF_M5.md:117` 提过一句，**没有规格**。
-> 要开 M7 前先定验收点（例如：重启服务端后 role/gold/最高关卡/背包一致），
-> 否则容易做成“已有的 `repository_->SaveRole` + 自动存档”就不了了之。
+> 本轮已开了第一刀（世界BOSS 状态），验收点与剩余项见 §5.3。
 
 ---
 
@@ -41,6 +41,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ./build/pkq-server --port 12384 --db /tmp/vs.db >/tmp/vs.log 2>&1 &
 python3 tools/vertical_slice.py 12384 vsi$RANDOM     # 末行应是 ALL CHECKS PASSED
+python3 tools/persistence_check.py                   # 自己起/停服务端，重启后比状态
 
 # ② 客户端（模拟器必须 swiftshader，Metal 黑屏）
 $HOME/android-sdk/emulator/emulator -avd pkq -gpu swiftshader_indirect \
@@ -52,7 +53,7 @@ bash tools/m5_launch.sh                                       # 看到 M5 PASS
 adb shell input tap 930 2120   # “点击继续”
 adb shell input tap 129 222    # 跳过引导
 adb shell input tap 760 2150   # 试炼
-adb shell input tap 540 500    # 试炼窟第一张卡：世界BOSS
+adb shell input tap 540 340    # 试炼窟第一张卡：世界BOSS（注意：现在只能到战报窗）
 ```
 
 三个硬约束：
@@ -168,9 +169,28 @@ PreReadString          0x1129074
    不依赖面板在不在）。
 3. **阵型星级更大**：给 role 多加 ger + 更高 Star 宝石即可（链路已通）：
    `EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发。
-4. **M7（持久化）**：见 §1 的提醒，先定验收点再动手。
-5. **世界BOSS 的伤害不是真打出来的**：`cs_nanm_fight` 固定 `kDamageDealt=123456`，
+4. **世界BOSS 的伤害不是真打出来的**：`cs_nanm_fight` 固定 `kDamageDealt=123456`，
    战斗结果也不影响累计伤害；要做成“按队伍战斗力算”得接 `ResolveBattle`。
+5. **M7 后续**：见 §5.3。
+
+### 5.3 M7 持久化（已开第一刀）
+
+**验收点**（就是本轮写进 `tools/persistence_check.py` 的四条）：重启服务端后
+① 角色金币不变；② 世界BOSS 累计伤害/榜单还在；③ `0x307D` 战报仍有行；
+④ 重复领奖被拒（`0 icons`、金币不变）。
+
+已落库：`role` / `ger` / `item` / `battle_log`（既有，每个改状态的 handler 都
+`SaveRole`，另外 tick 每秒自动存档），新增 `world_boss(role_id,name,damage,claimed)`
+（打架时 upsert、领奖时置 `claimed=1`，启动时 `LoadNanmState()` 回復）。
+
+仍是内存态（重启会退化，但目前可接受）：
+
+- `nanm_last_hitter_`：重启后「最后一击」退化成“调用者自己”；
+- 赛季本体（`bossLevel/maxHp/endTime`）是常量，没落库；
+- 会话与推送队列（本来就该断）。
+
+下一刀可以拿它当模板：把“背包/最高关卡/能量恢复”也过一遍同一个验收脚本，
+看还有没有漏存（目前能量恢复的 tick 只在内存里算，重启会回满/回到 db 值）。
 
 ---
 
@@ -222,6 +242,9 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   战报窗 `✕` `(1030,459)`、页签 `当前战报` `(129,550)` / `前回战报` `(312,552)`、
   试炼 `(760,2150)`、世界BOSS 卡 `(540,340)`。**战报窗会盖住旧内容**，顺序错时
   坐标落在弹窗上，表现为“点了没反应”。动作前先截屏确认当前在哪一层。
+- **别用 frida 强拆 UI 节点**：`tools/frida_close_layer.py` 能跑通枚举，但
+  `CCNode::removeFromParent` 之后客户端会崩（本例黑屏）。它只能当“枚举用”，
+  不能当“关窗用”；要关窗就冷启动。
 - 模拟器会自己死（qemu 进程消失 → `adb: no devices`）。重跑
   `emulator -avd pkq -gpu swiftshader_indirect -no-snapshot-save -no-audio`
   即可，开机 30s；但 `tools/restart_env.sh` 的 dns 那一步仍会报
@@ -229,13 +252,15 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=2`（准备期形态）。
+- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=4`（领奖形态）。
   想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
-- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在**战报窗的
-  `当前战报` 页签**，且服务端重启过 → 这条会话已经不能发命令，下一步要先冷启动。
-- 设备上 `nanm_ranks_` 已清零（服务端重启过），点战报回 `0x307C`；
-  打一场（或用 `tools/nanm_inject_damage.py 12381 vsh11106 1`）才回 `0x307D`。
-- `data/pkq.db` 里 `vsh11106` 金币已到 6000（领过奖）。
+- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）**已黑屏/崩了**：
+  用 `tools/frida_close_layer.py` 强拆场景节点时 `CCNode::getChildren` 读到坏指针
+  （`access violation accessing 0x18`）。下次先 `bash tools/m5_launch.sh` 冷启动。
+- `data/pkq.db` 里 `vsh11106` 金币 6000；`world_boss` 表从本轮开始才有行，
+  所以这个角色下次打架前榜单仍是空的（旧数据没回填）。
+- `nanm_ranks_` 现在从 db 读，**重启不再丢榜单/领奖标记**；
+  验证直接用 `python3 tools/persistence_check.py`（自起自停，不碰 12381）。
 
 ---
 

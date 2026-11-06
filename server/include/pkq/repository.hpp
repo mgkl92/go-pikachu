@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "pkq/domain.hpp"
 
@@ -32,6 +33,18 @@ class Repository {
   // forced loading scene opens a fresh socket and never logs in). Single-player
   // server: any persisted role is better than the one-byte "no role" reply.
   std::optional<Role> LoadFirstRole();
+
+  // World-boss season state. It has to outlive the process: the leaderboard is
+  // what 0x307D renders, and the claim flag is what keeps a restart from paying
+  // the reward a second time.
+  struct WorldBossEntry {
+    int64_t role_id = 0;
+    std::string name;
+    uint64_t damage = 0;
+    bool claimed = false;
+  };
+  std::vector<WorldBossEntry> LoadWorldBoss();
+  bool SaveWorldBoss(const WorldBossEntry& entry);
   bool CreateRole(Role* role);           // assigns id, persists role + gers + items
   bool SaveRole(Role& role);             // role row + gers + items in one transaction;
                                          // gers with id==0 are INSERTed and get rowids

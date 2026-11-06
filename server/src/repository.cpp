@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS battle_log(
   seed INTEGER NOT NULL,
   win INTEGER NOT NULL,
   created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+CREATE TABLE IF NOT EXISTS world_boss(
+  role_id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  damage INTEGER NOT NULL DEFAULT 0,
+  claimed INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_account_name ON account(name);
 CREATE INDEX IF NOT EXISTS idx_ger_role ON ger(role_id);
 )SQL";
@@ -294,6 +299,37 @@ int64_t Repository::InsertBattle(int64_t role_id, uint32_t stage_id, uint64_t se
   stmt.BindInt(4, win ? 1 : 0);
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) return 0;
   return sqlite3_last_insert_rowid(db_);
+}
+
+std::vector<Repository::WorldBossEntry> Repository::LoadWorldBoss() {
+  std::vector<WorldBossEntry> entries;
+  Statement stmt(db_, "SELECT role_id,name,damage,claimed FROM world_boss ORDER BY role_id");
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    WorldBossEntry entry;
+    entry.role_id = sqlite3_column_int64(stmt.stmt, 0);
+    const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 1));
+    entry.name = name == nullptr ? "" : name;
+    entry.damage = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 2));
+    entry.claimed = sqlite3_column_int(stmt.stmt, 3) != 0;
+    entries.push_back(std::move(entry));
+  }
+  return entries;
+}
+
+bool Repository::SaveWorldBoss(const WorldBossEntry& entry) {
+  Statement stmt(db_,
+                 "INSERT INTO world_boss(role_id,name,damage,claimed) VALUES(?1,?2,?3,?4) "
+                 "ON CONFLICT(role_id) DO UPDATE SET "
+                 "name=?2,damage=?3,claimed=?4");
+  stmt.BindInt64(1, entry.role_id);
+  stmt.BindText(2, entry.name);
+  stmt.BindInt64(3, static_cast<int64_t>(entry.damage));
+  stmt.BindInt(4, entry.claimed ? 1 : 0);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save world boss failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
 }
 
 }  // namespace pkq

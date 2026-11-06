@@ -76,8 +76,8 @@ function walk(n, depth, ox, oy, sx, sy) {
                '|scale=' + (sx * sxn).toFixed(3) + ',' + (sy * syn).toFixed(3) +
                '|size=' + w.toFixed(0) + 'x' + h.toFixed(0) + '|vis=' + vis);
     }
-  } else if (cls.indexOf('CCMenuItemImage') >= 0 || cls.indexOf('TK_Node') >= 0 ||
-             cls.indexOf('TK_Layer') >= 0) {
+  } else if (cls.indexOf('CCMenuItem') >= 0 || cls.indexOf('TK_') >= 0 ||
+             cls.indexOf('PM_') >= 0) {
     out.push('N|' + cls + '|' + wx.toFixed(1) + ',' + wy.toFixed(1) +
              '|' + w.toFixed(0) + 'x' + h.toFixed(0) + '|vis=' + vis);
   }

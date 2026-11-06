@@ -29,9 +29,38 @@ World::World(const Catalog* catalog, Repository* repository)
     : catalog_(catalog), repository_(repository) {
   RegisterGeneratedCommands(&generated_);
   std::printf("[world] %zu generated command stubs registered\n", generated_.size());
+  LoadNanmState();
 }
 
 World::~World() { Stop(); }
+
+void World::LoadNanmState() {
+  // Restoring the leaderboard here keeps the report populated across restarts
+  // and makes the claim flag survive them: without it a restart paid out the
+  // world-boss reward again.
+  size_t loaded = 0;
+  for (const Repository::WorldBossEntry& row : repository_->LoadWorldBoss()) {
+    NanmRankEntry& entry = nanm_ranks_[row.role_id];
+    entry.name = row.name;
+    entry.damage = row.damage;
+    entry.claimed = row.claimed;
+    ++loaded;
+  }
+  if (loaded != 0) {
+    std::printf("[world] restored %zu world-boss entries\n", loaded);
+  }
+}
+
+void World::SaveNanmEntry(int64_t role_id) {
+  const auto it = nanm_ranks_.find(role_id);
+  if (it == nanm_ranks_.end()) return;
+  Repository::WorldBossEntry row;
+  row.role_id = role_id;
+  row.name = it->second.name;
+  row.damage = it->second.damage;
+  row.claimed = it->second.claimed;
+  repository_->SaveWorldBoss(row);
+}
 
 void World::Start() {
   running_.store(true);
@@ -1225,6 +1254,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     if (Role* role = RoleOf(session); role != nullptr) entry.name = role->name;
     entry.damage += kDamageDealt;
     nanm_last_hitter_ = session->role_id;
+    SaveNanmEntry(session->role_id);
   }
 }
 
@@ -1363,8 +1393,12 @@ void World::OnNanmGetReward(SessionState* session, SerBuffer* in, SerBuffer* out
   // +0x20. 3..7 are other icon kinds with their own bodies.
   Role* role = RoleOf(session);
   if (role == nullptr) return;
-  const bool granted = nanm_claimed_.insert(session->role_id).second;
+  NanmRankEntry& entry = nanm_ranks_[session->role_id];
+  if (entry.name.empty()) entry.name = role->name;
+  const bool granted = !entry.claimed;
   if (granted) {
+    entry.claimed = true;
+    SaveNanmEntry(session->role_id);
     role->gold += kNanmRewardGold;
     repository_->SaveRole(*role);
     std::printf("[world] role %lld claimed the world-boss reward (+%lld gold)\n",
