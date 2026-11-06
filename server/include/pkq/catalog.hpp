@@ -41,7 +41,13 @@ struct StageProto {
   uint32_t number = 0;
   std::string name;
   uint32_t need_level = 1;
-  uint16_t type = 0;        // chapterlist `type`: 0 = normal, 1 = elite
+  // Difficulty page: 1 = chapterpage1 (normal, chapterlist), 2 = chapterpage2
+  // (hard, chapterlist2), 4 = chapterpage4 (archipelago, chapterlist3).
+  // PM_AbsolvedConfigure keeps five page lists indexed by `type - 1`
+  // (queryChapterPage @0x1185040 rejects anything outside 1..5), so this page id
+  // is the `type` byte sc_battle_progress and cs_battle_info must carry; the
+  // chapter rows' own `type` column is 0 for every chapter.
+  uint16_t page = 1;
   uint16_t need_pass = 0;   // chapterlist `activeneedpass`: chapter that unlocks this
   // chapterreward ids of this chapter's star boxes, in box order (1-based box
   // index = position + 1). Chapter 1001 has one box, 1003 has two.

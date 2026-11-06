@@ -68,16 +68,28 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     gers_[proto.type_id] = std::move(proto);
   }
 
-  const std::string chapters = ReadFile(decoded_dir + "/xml/chapter/chapterlist");
-  if (!chapters.empty()) {
-    for (const XmlRow& row : ParseXmlRows(chapters, "chapter")) {
+  // Three chapter lists, one per difficulty page: chapterlist is the normal page
+  // (1), chapterlist2 the hard page (2) and chapterlist3 the archipelago page
+  // (4). The page id, not the row's own `type` column, is what the client groups
+  // progress by (see StageProto::page). chapterpage5's 4xxx chapters have no
+  // chapterlist and belong to the special dungeons, so they stay out.
+  struct ChapterList {
+    const char* file;
+    uint16_t page;
+  };
+  for (const ChapterList& list :
+       {ChapterList{"chapterlist", 1}, ChapterList{"chapterlist2", 2},
+        ChapterList{"chapterlist3", 4}}) {
+    const std::string text = ReadFile(decoded_dir + "/xml/chapter/" + list.file);
+    if (text.empty()) continue;
+    for (const XmlRow& row : ParseXmlRows(text, "chapter")) {
       StageProto stage;
       stage.id = ToU32(row.Get("id"));
       if (stage.id == 0) continue;
       stage.number = ToU32(row.Get("number"));
       if (const std::string* name = row.Get("name")) stage.name = *name;
       stage.need_level = ToU32(row.Get("activeneedlevel"));
-      stage.type = static_cast<uint16_t>(ToU32(row.Get("type")));
+      stage.page = list.page;
       stage.need_pass = static_cast<uint16_t>(ToU32(row.Get("activeneedpass")));
       stages_.push_back(std::move(stage));
     }

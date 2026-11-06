@@ -1,6 +1,7 @@
 #include "pkq/world.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1064,7 +1065,11 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
     uint16_t total_stars = 0;   // sum of their star ratings
   };
   std::vector<ChapterRow> rows;
-  const DungeonProto* next = nullptr;  // first unlocked, uncleared dungeon
+  // One frontier per difficulty page: the first unlocked, uncleared dungeon.
+  // Each page restarts at chapter 1 (chapterlist2's 2001 needs nothing), so a
+  // single global frontier would hide the hard and archipelago pages until the
+  // whole normal page is cleared.
+  std::array<const DungeonProto*, 6> next_by_page{};
   for (const StageProto& chapter : catalog_->stages()) {
     ChapterRow row;
     row.chapter = &chapter;
@@ -1076,21 +1081,24 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
         row.total_stars = static_cast<uint16_t>(row.total_stars + stars);
         continue;
       }
-      if (next == nullptr) {
+      const size_t page = std::min<size_t>(chapter.page, next_by_page.size() - 1);
+      if (next_by_page[page] == nullptr) {
         const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
-        if (dungeon != nullptr && DungeonUnlocked(role, *dungeon)) next = dungeon;
+        if (dungeon != nullptr && DungeonUnlocked(role, *dungeon)) next_by_page[page] = dungeon;
       }
     }
-    // Every chapter with progress, plus the chapter the next dungeon lives in so
-    // the page can be entered before its first clear.
-    if (row.cleared > 0 || (next != nullptr && next->chapter_id == chapter.id)) {
+    // Every chapter with progress, plus the chapter each page's frontier dungeon
+    // lives in so the page can be entered before its first clear.
+    const size_t page = std::min<size_t>(chapter.page, next_by_page.size() - 1);
+    if (row.cleared > 0 ||
+        (next_by_page[page] != nullptr && next_by_page[page]->chapter_id == chapter.id)) {
       rows.push_back(row);
     }
   }
 
   out->WriteU16(static_cast<uint16_t>(rows.size()));
   for (const ChapterRow& row : rows) {
-    out->WriteU8(static_cast<uint8_t>(row.chapter->type));
+    out->WriteU8(static_cast<uint8_t>(row.chapter->page));
     out->WriteU16(row.last_dungeon);
     out->WriteU16(static_cast<uint16_t>(row.chapter->id));
     out->WriteU16(row.cleared);
@@ -1152,7 +1160,7 @@ void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // PM_BattleInfo::read @0x1bca220: u8 type, u16 chapterId, then updateInfo:
   // u8 perfect, u16 n + n x PM_DungeonInfo{u16 dungeonID, u16 restTimes,
   // u8 bestScore, u16 resetTimes}, u16 totalDungeon, u16 starRewarded.
-  out->WriteU8(chapter == nullptr ? 0 : static_cast<uint8_t>(chapter->type));
+  out->WriteU8(chapter == nullptr ? 0 : static_cast<uint8_t>(chapter->page));
   out->WriteU16(chapter == nullptr ? 0 : static_cast<uint16_t>(chapter->id));
   if (chapter == nullptr) {
     out->WriteU8(0);
@@ -1201,7 +1209,7 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   const StageProto* chapter =
       dungeon == nullptr ? nullptr : catalog_->FindStage(dungeon->chapter_id);
   if (dungeon != nullptr) {
-    if (chapter == nullptr || type != chapter->type) {
+    if (chapter == nullptr || type != chapter->page) {
       out->WriteU8(kBattleStatusLocked);
       return;
     }
@@ -1275,7 +1283,10 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     role->RecordDungeonClear(dungeon_id, stars, result.rounds);
     // highest_stage counts completed chapters, so the special dungeons (no
     // chapter row) never move it.
-    if (dungeon != nullptr && ChapterCompleted(role, *catalog_, *chapter) &&
+    // highest_stage is the number of cleared normal chapters; the hard and
+    // archipelago pages restart their numbering at 1, so only page 1 moves it.
+    if (dungeon != nullptr && chapter->page == 1 &&
+        ChapterCompleted(role, *catalog_, *chapter) &&
         chapter->number > role->highest_stage) {
       role->highest_stage = chapter->number;
     }
@@ -1401,7 +1412,7 @@ void World::OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBu
   const StageProto* chapter = catalog_->FindStage(chapter_id);
   // The boss box belongs to the chapter's last dungeon and only opens once that
   // dungeon has been cleared; claiming is once per chapter.
-  if (chapter == nullptr || type != chapter->type ||
+  if (chapter == nullptr || type != chapter->page ||
       dungeon_id != chapter->boss_dungeon_id || chapter->boss_rewards.empty() ||
       role->DungeonStars(dungeon_id) == 0 || role->BossRewardClaimed(chapter_id)) {
     out->WriteU8(kBossRewardRefused);
@@ -1439,7 +1450,7 @@ void World::OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer
   const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
   const StageProto* chapter =
       dungeon == nullptr ? nullptr : catalog_->FindStage(dungeon->chapter_id);
-  if (dungeon == nullptr || chapter == nullptr || type != chapter->type ||
+  if (dungeon == nullptr || chapter == nullptr || type != chapter->page ||
       dungeon->max_times == 0 || role->gold < kDungeonResetCost) {
     out->WriteU8(kResetDungeonRefused);
     return;

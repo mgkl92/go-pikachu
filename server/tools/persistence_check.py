@@ -204,7 +204,7 @@ def elite_rank(client: "Client", dungeon_id: int) -> int | None:
 
 def battle_info_rest(client: "Client", dungeon_id: int) -> int | None:
     """restTimes of one dungeon from cs_battle_info (PM_BattleInfo.updateInfo)."""
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, dungeon_id)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, dungeon_id)).payload)
     r.u8(); r.u16(); r.u8()
     for _ in range(r.u16()):
         entry_id = r.u16()
@@ -346,7 +346,7 @@ def main() -> int:
         for dungeon_id in (DUNGEON_1, DUNGEON_2):
             codes.append(Reader(client.call(
                 CMD_BATTLE_CHALLENGE,
-                struct.pack(">BH", 0, dungeon_id)).payload).u8())
+                struct.pack(">BH", 1, dungeon_id)).payload).u8())
         after_fight = role_snapshot(client)
         bag_after_fight = bag_items(client)
         # The ratings land in dungeon_clear and in the perfect list of the next
@@ -380,7 +380,7 @@ def main() -> int:
         coin_before_boss = role_snapshot(client)["coin"]
         bag_before_boss = dict(bag_items(client))
         boss = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
-                                  struct.pack(">BHH", 0, CHAPTER_ID, DUNGEON_2)).payload)
+                                  struct.pack(">BHH", 1, CHAPTER_ID, DUNGEON_2)).payload)
         boss_status, boss_flag = boss.u8(), boss.u8()
         boss.u16(); boss.u16()
         bag_after_boss = bag_items(client)
@@ -435,7 +435,7 @@ def main() -> int:
         again = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                                    struct.pack(">HH", CHAPTER_ID, 1)).payload).u8()
         again_boss = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
-                                        struct.pack(">BHH", 0, CHAPTER_ID,
+                                        struct.pack(">BHH", 1, CHAPTER_ID,
                                                     DUNGEON_2)).payload).u8()
         coin_after_restart = role_snapshot(client)["coin"]
         client.close()
@@ -485,13 +485,13 @@ def main() -> int:
         server.start()
         client = login(args.port, account)
         code = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                                  struct.pack(">BH", 0, DUNGEON_1)).payload).u8()
+                                  struct.pack(">BH", 1, DUNGEON_1)).payload).u8()
         rest = battle_info_rest(client, DUNGEON_1)
         failures += not step("a used-up dungeon refuses the challenge",
                              code == 2 and rest == 0, f"status={code} rest={rest}")
         gold_before_reset = read_gold(client)
         r = Reader(client.call(CMD_BATTLE_RESET_DUNGEON,
-                               struct.pack(">BH", 0, DUNGEON_1)).payload)
+                               struct.pack(">BH", 1, DUNGEON_1)).payload)
         reset_status, reset_echo = r.u8(), r.u16()
         rest_after = battle_info_rest(client, DUNGEON_1)
         failures += not step(
@@ -609,7 +609,7 @@ def main() -> int:
         # Phase 5 already completed chapter 1, so re-clearing DUNGEON_1 only pays
         # out again: energy and exp move, the stage number and stars do not.
         fight_code = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                                        struct.pack(">BH", 0, DUNGEON_1)).payload).u8()
+                                        struct.pack(">BH", 1, DUNGEON_1)).payload).u8()
         after = role_snapshot(client)
         bag_after = bag_items(client)
         clear_after = dungeon_clear_row(args.db, account, DUNGEON_1)

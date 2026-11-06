@@ -399,7 +399,8 @@ def run(port: int, account: str) -> bool:
     rows, perfect, rewards = battle_progress(client)
     failures += not step(
         "cs_battle_progress (fresh role unlocks chapter 1 only)",
-        rows == [(0, 0, CHAPTER_ID, 0)] and perfect == [] and rewards == [],
+        rows == [(1, 0, CHAPTER_ID, 0), (2, 0, 2001, 0), (4, 0, 3001, 0)]
+        and perfect == [] and rewards == [],
         f"rows={rows} perfect={perfect} rewards={rewards}")
     energy_before = role_snapshot(client)["energy"]
 
@@ -408,7 +409,7 @@ def run(port: int, account: str) -> bool:
     # (TK_NetStructFight::sc_battle_challenge @0x1d9bfa4, status 4 branch).
     for locked in (DUNGEON_2, DUNGEON_3):
         code = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                                  struct.pack(">BH", 0, locked)).payload).u8()
+                                  struct.pack(">BH", 1, locked)).payload).u8()
         failures += not step(f"the chain refuses dungeon {locked}",
                              code == 4, f"status={code}")
     failures += not step("a refused challenge costs nothing",
@@ -419,13 +420,13 @@ def run(port: int, account: str) -> bool:
     # PM_BattleInfo::read: u8 type, u16 chapterId, u8 perfect, u16 n x
     # PM_DungeonInfo{u16 dungeonID, u16 restTimes, u8 bestScore, u16 resetTimes},
     # u16 totalDungeon, u16 starRewarded.
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_1)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_1)).payload)
     info_type, info_chapter, info_perfect = r.u8(), r.u16(), r.u8()
     info_dungeons = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     total_dungeon, star_rewarded = r.u16(), r.u16()
     failures += not step(
         "cs_battle_info (chapter 1001's two dungeons, no stars yet)",
-        info_type == 0 and info_chapter == CHAPTER_ID and info_perfect == 0
+        info_type == 1 and info_chapter == CHAPTER_ID and info_perfect == 0
         and info_dungeons == [(DUNGEON_1, 30, 0, 0), (DUNGEON_2, 30, 0, 0)]
         and total_dungeon == 2 and star_rewarded == 0,
         f"type={info_type} chapter={info_chapter} perfect={info_perfect} "
@@ -433,7 +434,7 @@ def run(port: int, account: str) -> bool:
 
     # 8. battle challenge: {u8 type, u16 dungeonId} -> status 0 + the battle body.
     r = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                           struct.pack(">BH", 0, DUNGEON_1)).payload)
+                           struct.pack(">BH", 1, DUNGEON_1)).payload)
     code = r.u8()
     if code != 0:
         failures += not step("cs_battle_challenge", False, f"status {code}")
@@ -471,7 +472,8 @@ def run(port: int, account: str) -> bool:
     rows_after, perfect_after, rewards_after = battle_progress(client)
     failures += not step(
         "progress advanced (30001 cleared, chapter 1001 reports 1/2)",
-        rows_after == [(0, DUNGEON_1, CHAPTER_ID, 1)] and perfect_after == [DUNGEON_1],
+        rows_after == [(1, DUNGEON_1, CHAPTER_ID, 1), (2, 0, 2001, 0), (4, 0, 3001, 0)]
+        and perfect_after == [DUNGEON_1],
         f"rows={rows_after} perfect={perfect_after} rewards={rewards_after}")
 
     # 10b. star rating. BattleStars scores the HP the team kept (>=80% three
@@ -499,7 +501,7 @@ def run(port: int, account: str) -> bool:
     # exposes chapter 1002's first dungeon as the next row, which is the chapter
     # chain working off the dungeon chain.
     r = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                           struct.pack(">BH", 0, DUNGEON_2)).payload)
+                           struct.pack(">BH", 1, DUNGEON_2)).payload)
     code = r.u8()
     r.u16(); r.u32(); seed_b = r.u64(); win_b = r.u8()
     r.u32(); r.u32(); log_count_b = r.u16()
@@ -512,12 +514,13 @@ def run(port: int, account: str) -> bool:
     failures += not step(
         "chapter 1001 is complete and 1002 is unlocked",
         stars2 == 3
-        and rows_after2 == [(0, DUNGEON_2, CHAPTER_ID, 2), (0, 0, CHAPTER_2_ID, 0)]
+        and rows_after2 == [(1, DUNGEON_2, CHAPTER_ID, 2), (1, 0, CHAPTER_2_ID, 0),
+                            (2, 0, 2001, 0), (4, 0, 3001, 0)]
         and perfect_after2 == [DUNGEON_1, DUNGEON_2]
         and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 1)],
         f"hp={hp2} stars={stars2} rows={rows_after2} perfect={perfect_after2} "
         f"rewards={rewards_after2}")
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_2)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_2)).payload)
     r.u8(); r.u16(); info_perfect2 = r.u8()
     info_dungeons2 = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     r.u16(); r.u16()
@@ -595,7 +598,7 @@ def run(port: int, account: str) -> bool:
     coin_before_boss = role_snapshot(client)["coin"]
     bag_before_boss = dict(bag_items(client))
     r = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
-                           struct.pack(">BHH", 0, CHAPTER_ID, DUNGEON_2)).payload)
+                           struct.pack(">BHH", 1, CHAPTER_ID, DUNGEON_2)).payload)
     boss_status, boss_flag, boss_chapter, boss_dungeon = r.u8(), r.u8(), r.u16(), r.u16()
     bag_after_boss = dict(bag_items(client))
     boss_item_ids = [10313, 10314, 10315, 10316, 10317, 10318, 20072, 20073]
@@ -615,7 +618,7 @@ def run(port: int, account: str) -> bool:
         rewards_boss2 == [(CHAPTER_ID, 6, 1, 0)],
         f"rewards={rewards_boss2}")
     again_boss = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
-                                    struct.pack(">BHH", 0, CHAPTER_ID, DUNGEON_2)).payload).u8()
+                                    struct.pack(">BHH", 1, CHAPTER_ID, DUNGEON_2)).payload).u8()
     failures += not step(
         "a second boss claim is refused",
         again_boss == 2 and role_snapshot(client)["coin"] == coin_before_boss + 500000,
@@ -631,7 +634,7 @@ def run(port: int, account: str) -> bool:
     # 10f. daily attempts. maxtimes is 30 and each challenge spends one, so the
     # two clears left 29 on each dungeon. Resetting buys the day back for 1000
     # 金币 and bumps resetTimes.
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_1)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_1)).payload)
     r.u8(); r.u16(); r.u8()
     dungeons_before = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     failures += not step("the two clears spent one attempt each",
@@ -639,7 +642,7 @@ def run(port: int, account: str) -> bool:
                          f"dungeons={dungeons_before}")
     coin_before_reset = role_snapshot(client)["coin"]
     r = Reader(client.call(CMD_BATTLE_RESET_DUNGEON,
-                           struct.pack(">BH", 0, DUNGEON_1)).payload)
+                           struct.pack(">BH", 1, DUNGEON_1)).payload)
     reset_status = r.u8()
     # A refused reset replies with the status byte alone (the client's error
     # branch never reads the echo), so only a success has the u16 behind it.
@@ -650,14 +653,14 @@ def run(port: int, account: str) -> bool:
         and role_snapshot(client)["coin"] == coin_before_reset - 1000,
         f"status={reset_status} echo={reset_echo} coin {coin_before_reset} -> "
         f"{role_snapshot(client)['coin']}")
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_1)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_1)).payload)
     r.u8(); r.u16(); r.u8()
     dungeons_after = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     failures += not step("the reset restored 30 attempts and counted resetTimes",
                          dungeons_after == [(DUNGEON_1, 30, 3, 1), (DUNGEON_2, 29, 3, 0)],
                          f"dungeons={dungeons_after}")
     coin_before_refusals = role_snapshot(client)["coin"]
-    for request in (struct.pack(">BH", 0, 65535), struct.pack(">BH", 1, DUNGEON_1)):
+    for request in (struct.pack(">BH", 1, 65535), struct.pack(">BH", 2, DUNGEON_1)):
         code = Reader(client.call(CMD_BATTLE_RESET_DUNGEON, request).payload).u8()
         failures += not step(f"reset {request.hex()} is refused", code == 2, f"status={code}")
     failures += not step("a refused reset costs nothing",
@@ -737,6 +740,55 @@ def run(port: int, account: str) -> bool:
                                   struct.pack(">BH", wrong_type, 11001)).payload).u8()
         failures += not step(f"an elite dungeon rejects type {wrong_type}",
                              code == 4, f"status={code}")
+
+    # 10h. Difficulty pages: chapterlist2 is page 2 (hard, 2001-2040) and
+    # chapterlist3 is page 4 (archipelago, 3001-3090). PM_AbsolvedConfigure keeps
+    # five page lists indexed by `type - 1` (queryChapterPage @0x1185040), so the
+    # page id is the type byte everywhere; the chapter rows' own type is 0.
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 2, 10001)).payload)
+    page2_type, page2_chapter, page2_perfect = r.u8(), r.u16(), r.u8()
+    page2_dungeons = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    page2_total, page2_rewarded = r.u16(), r.u16()
+    failures += not step(
+        "cs_battle_info on the hard page reports chapter 2001",
+        page2_type == 2 and page2_chapter == 2001 and page2_perfect == 0
+        and len(page2_dungeons) == 10 and page2_total == 10 and page2_rewarded == 0,
+        f"type={page2_type} chapter={page2_chapter} dungeons={len(page2_dungeons)} "
+        f"total={page2_total}")
+    stage_before_pages = role_snapshot(client)["stage"]
+    energy_before_pages = role_snapshot(client)["energy"]
+    r = Reader(client.call(CMD_BATTLE_CHALLENGE, struct.pack(">BH", 2, 10001)).payload)
+    hard_status = r.u8()
+    if hard_status == 0:
+        r.u16(); r.u32(); r.u64()
+        hard_win = r.u8()
+        r.u32(); r.u32()
+        for _ in range(r.u16()):
+            r.u8(); r.u8(); r.u32(); r.u32()
+    else:
+        hard_win = -1
+    failures += not step("a hard-page dungeon runs through cs_battle_challenge",
+                         hard_status == 0 and hard_win == 1,
+                         f"status={hard_status} win={hard_win}")
+    r = Reader(client.call(CMD_BATTLE_CHALLENGE, struct.pack(">BH", 4, 33001)).payload)
+    island_status = r.u8()
+    failures += not step("an archipelago dungeon runs through cs_battle_challenge",
+                         island_status == 0, f"status={island_status}")
+    rows_pages, _, _ = battle_progress(client)
+    failures += not step(
+        "each page keeps its own progress row",
+        (2, 10001, 2001, 1) in rows_pages and (4, 33001, 3001, 1) in rows_pages,
+        f"rows={rows_pages}")
+    failures += not step("the hard and archipelago clears leave highest_stage alone",
+                         role_snapshot(client)["stage"] == stage_before_pages,
+                         f"stage {stage_before_pages} -> {role_snapshot(client)['stage']}")
+    failures += not step("the two page battles cost two energy",
+                         role_snapshot(client)["energy"] == energy_before_pages - 2,
+                         f"energy {energy_before_pages} -> {role_snapshot(client)['energy']}")
+    code = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                              struct.pack(">BH", 1, 10001)).payload).u8()
+    failures += not step("a hard-page dungeon rejects the normal page type",
+                         code == 4, f"status={code}")
 
     # 11. item bag
     # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts

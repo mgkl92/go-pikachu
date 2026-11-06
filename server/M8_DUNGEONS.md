@@ -16,7 +16,7 @@
 | 段 | 内容 |
 |---|---|
 | `u16 n` | `n × PM_ChapterProgress` |
-| | `{u8 type, u16 dungeonId, u16 chapterId, u16 dungeonCount}` |
+| | `{u8 type, u16 dungeonId, u16 chapterId, u16 dungeonCount}`（`type` 是**页 id**，见下）|
 | `u16 n2` | `n2 × u16` 满星副本 id（`addPerfectDungeonID`）|
 | `u16 n3` | `n3 × PM_ChapterRewardState` `{u16 chapterId, u16 totalScore, u16 rewardState, u8 hasBossReward}` |
 
@@ -25,6 +25,27 @@
 （**注意顺序**：`dungeonId` 在前，切片 1/2 把它和 `chapterId` 写反了）；
 `PM_ChapterRewardState::getChapterID@+0x18`、`getTotalScore@+0x1a`、
 `getRewardState@+0x1c`、`getHasBossReward@+0x1e`。
+
+**`type` 是页 id，不是章节表的 `type` 列**。`PM_AbsolvedConfigure` 持有 5 个
+`PM_ChapterPageList`（对应 `chapterpage1..5.xml`），所有查询都用 `type - 1` 索引，
+且 `queryChapterPage @0x1185040` / `getChapterPageListByType @0x1185068` 把
+`type - 1 > 4` 直接当非法（返回 0）。`getChapterData @0x1184fa4` 用
+`type - 1` 定位表、`getChapterProgressByType @0x11884a0` 用 `type` 过滤
+`PM_ChapterProgress`，`PM_AbsolvedInterface::hasPassed @0x1188678` 固定查
+`type = 1`（普通页）。章节表 `chapterlist`/`chapterlist2`/`chapterlist3` 里的
+`type` 列**全是 0**，所以页 id 只能由文件决定：
+
+| 页 id | 文件 | 章节 |
+|---|---|---|
+| 1 | `chapterlist` | 1001–1100（普通）|
+| 2 | `chapterlist2` | 2001–2040（困难，`[困难]`）|
+| 3 | `chapterpage3` | 1001–1040（与页 1 重复，客户端旧页，服务端不发）|
+| 4 | `chapterlist3` | 3001–3090（群岛，`[普通]` 群岛之旅）|
+| 5 | `chapterpage5` | 4001–4080（特殊副本的容器，走 elite 协议）|
+
+切片 1–7 把章节表的 `type`（恒为 0）当页 id 发出去，客户端按
+`getChapterProgressByType` 过滤时一条都匹配不上——真机上副本界面会空。切片 8
+改成按文件赋页 id。
 
 满星列表的去向也确认了：`addPerfectDungeonID @0x118afdc` 往
 `PM_AbsolvedInterface+0x70` 的 `std::set<u16>` 插值，`isDungeonPerfect
@@ -363,6 +384,28 @@ updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD�
 
 ---
 
+### 切片 8（本轮）：困难页与群岛页
+
+**表**：`LoadFrom` 依次读 `chapterlist`（页 1）、`chapterlist2`（页 2）、
+`chapterlist3`（页 4），`StageProto::page` 记页 id；载入日志变成
+`230 chapters, 2267 dungeons`（967 + 400 + 900），星级宝箱
+`292 + 120 + 270 = 682`、boss 宝箱 `190`（`boss_reward` 里 2xxx/3xxx 的行现在
+也能命中）。4xxx 没有 chapterlist，不进章节链。
+
+**协议**：`sc_battle_progress` 的 `PM_ChapterProgress.type`、`cs_battle_info` 的
+请求/应答 `type`、`cs_battle_challenge` 的 `type`、`cs_battle_obtain_boss_reward`
+的 `type` 全部改成页 id（普通 = 1）。`OnBattleProgress` 的前沿从"全局一个"
+改成"每页一个"：三个页各自从第 1 章起步（`chapterlist2` 的 2001 的
+`activeneedpass` 是 0），全局前沿会让困难/群岛页在普通页清完前一直空着。
+`highest_stage` 只在页 1 前进，因为 2xxx/3xxx 的 `number` 也从 1 开始。
+
+**断言**：`vertical_slice` 第 10h 步 7 条——困难页 `cs_battle_info(2, 10001)`
+回 2001 的 10 个副本、困难/群岛副本都能挑战、`sc_battle_progress` 里
+`(2, 10001, 2001, 1)` 与 `(4, 33001, 3001, 1)` 各占一行、`highest_stage` 不动、
+各扣 1 能量、困难副本拒绝页 1 的 type。
+
+---
+
 ## 3. 后续切片
 
 1. **特殊副本的刷新语义**：`cs_battle_elite_refresh` 目前是幂等的，只回当前
@@ -393,3 +436,4 @@ updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD�
 | 7 | 领章节 boss 宝箱 | `hasBossReward` 变 1/0，500000 金币与 8 组道具到账，重领拒绝 | ✅ 第 10e 步 + 阶段 5 |
 | 8 | 每日次数用光 | 挑战回 `status 2`、`restTimes = 0`；重置后回满、跨天自动回满 | ✅ 第 10f 步 + 阶段 5b |
 | 9 | 特殊副本列表 | 39 项、预览奖励对得上、`get`/`refresh` 回显、挑战记 rank、重启后仍在 | ✅ 第 10g 步 + 阶段 5b |
+| 10 | 困难页与群岛页 | 三页各有一条进度行、都能挑战、`highest_stage` 只跟普通页 | ✅ 第 10h 步 |
