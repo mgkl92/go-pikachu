@@ -26,6 +26,7 @@
 #include <chrono>
 #include <vector>
 
+#include "pkq/battle.hpp"
 #include "pkq/catalog.hpp"
 #include "pkq/frame.hpp"
 #include "pkq/http_gateway.hpp"
@@ -462,6 +463,32 @@ int SelfTest() {
 
   expect(pkq::ExpToNext(1) > 0, "exp curve positive");
   expect(pkq::TotalExpToLevel(50) > pkq::TotalExpToLevel(10), "exp curve monotonic");
+
+  // Star rating: no stars for a loss, otherwise the HP the team kept.
+  pkq::BattleResult star_result;
+  star_result.win = true;
+  star_result.player_max_hp = 100;
+  star_result.player_hp_left = 80;
+  expect(pkq::BattleStars(star_result) == 3, "three stars at 80% hp");
+  star_result.player_hp_left = 79;
+  expect(pkq::BattleStars(star_result) == 2, "two stars below 80% hp");
+  star_result.player_hp_left = 39;
+  expect(pkq::BattleStars(star_result) == 1, "one star below 40% hp");
+  star_result.win = false;
+  expect(pkq::BattleStars(star_result) == 0, "no stars for a loss");
+
+  // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
+  // the rows in `<Dungeons>`: both used to leave the attribute names empty and
+  // make the container parse as a row.
+  const auto dungeon_rows = pkq::ParseXmlRows(
+      "<Dungeons>\n<Dungeon ID = \"30001\" Name = \"阿柏蛇\" dungeon_icon = \"22125\"/>"
+      "\n</Dungeons>",
+      "Dungeon");
+  expect(dungeon_rows.size() == 1 && dungeon_rows[0].Get("ID") != nullptr &&
+             *dungeon_rows[0].Get("ID") == "30001" &&
+             dungeon_rows[0].Get("dungeon_icon") != nullptr &&
+             *dungeon_rows[0].Get("dungeon_icon") == "22125",
+         "xml rows survive spaces around '=' and the container tag");
 
   const auto decoded_xb = pkq::DecodeXb(std::vector<uint8_t>{0x62, 0x52, 0x26, 0x77});
   expect(decoded_xb.size() == 4 && decoded_xb[0] == '<', "xb decode nibble swap + xor");

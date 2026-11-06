@@ -72,8 +72,28 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // Each chapter file lists its dungeons; the MVP fights the first one, so take
+  // the spawn from there instead of reusing the player's own starter. Evidence
+  // that `dungeon_icon` is a `general` type id: of the 967 dungeon rows under
+  // chapters 1001-1100, 953 have a `general` row with that id whose gername
+  // equals the dungeon Name (the other 14 are truncated names such as
+  // "猛毒瓦斯1" vs "猛毒瓦斯"). `dungeon_level` is the enemy level.
+  size_t spawns = 0;
+  for (StageProto& stage : stages_) {
+    const std::string dungeons =
+        ReadFile(decoded_dir + "/xml/chapter/chapter_" + std::to_string(stage.id));
+    if (dungeons.empty()) continue;
+    const std::vector<XmlRow> rows = ParseXmlRows(dungeons, "Dungeon");
+    if (rows.empty()) continue;
+    stage.enemy_type_id = ToU32(rows.front().Get("dungeon_icon"));
+    const uint32_t level = ToU32(rows.front().Get("dungeon_level"));
+    stage.enemy_level = static_cast<uint16_t>(level == 0 ? 1 : level);
+    if (stage.enemy_type_id != 0) ++spawns;
+  }
+
   for (size_t i = 0; i < stages_.size(); ++i) stage_index_[stages_[i].id] = i;
-  std::printf("[catalog] %zu spirits, %zu stages\n", gers_.size(), stages_.size());
+  std::printf("[catalog] %zu spirits, %zu stages, %zu with a dungeon spawn\n", gers_.size(),
+              stages_.size(), spawns);
   return !gers_.empty();
 }
 

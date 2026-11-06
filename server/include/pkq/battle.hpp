@@ -34,6 +34,10 @@ struct BattleResult {
   uint64_t seed = 0;
   uint32_t exp = 0;
   uint32_t gold = 0;
+  // Star rating inputs: the HP the team kept and the number of rounds fought.
+  uint8_t rounds = 0;
+  uint32_t player_hp_left = 0;
+  uint32_t player_max_hp = 0;
   std::vector<BattleLogEntry> log;
 };
 
@@ -46,6 +50,12 @@ BattleActor MakeEnemy(const Catalog& catalog, const StageProto& stage);
 // Deterministic for a given (player, enemy, seed).
 BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
                            uint64_t seed, uint32_t reward_exp, uint32_t reward_gold);
+
+// 0 for a loss, 1-3 for a win. None of the decrypted tables carries the real
+// star formula, so the server scores what the settlement page can show: the HP
+// the team kept (>= 80% is three stars, >= 40% two, anything else one). The
+// round count is persisted alongside but does not score yet.
+uint8_t BattleStars(const BattleResult& result);
 
 }  // namespace pkq
 

@@ -38,13 +38,13 @@ import time
 from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_ITEM_BAG, CMD_LOGIN, CMD_NANM_FIGHT, CMD_NANM_GET_REWARD,
                             CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN, CMD_NANM_OPEN,
-                            CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader, read_gold,
-                            role_snapshot, STAGE_ID)
+                            CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader, battle_progress,
+                            read_gold, role_snapshot, STAGE_ID)
 
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -168,6 +168,18 @@ def report_rows(client: Client) -> list[tuple[str, int]]:
     r.u16(); r.u32(); r.u64()
     rows = [(r.string(), r.u64()) for _ in range(r.u16())]
     return rows
+
+
+def stage_clear_row(db: str, account: str, stage_id: int) -> tuple[int, int] | None:
+    """The persisted star rating, read straight out of the database."""
+    con = sqlite3.connect(db)
+    try:
+        return con.execute(
+            "SELECT s.stars, s.best_rounds FROM stage_clear s "
+            "JOIN role r ON r.id = s.role_id WHERE r.name = ? AND s.stage_id = ?",
+            (account, stage_id)).fetchone()
+    finally:
+        con.close()
 
 
 def claim(client: Client) -> tuple[int, int, int]:
@@ -300,6 +312,10 @@ def main() -> int:
                                  struct.pack(">I", STAGE_ID)).payload).u8()
         after_fight = role_snapshot(client)
         bag_after_fight = bag_items(client)
+        # The rating lands in stage_clear and in the perfect list of the next
+        # sc_battle_progress (the chapter is full-star, so it appears there).
+        clear_after_fight = stage_clear_row(args.db, account, STAGE_ID)
+        progress_after_fight = battle_progress(client)
         client.close()
         failures += not step("a cleared stage costs energy and advances progress",
                              win == 0 and after_fight["energy"] == before["energy"] - 6
@@ -307,12 +323,31 @@ def main() -> int:
                              f"win={win} energy {before['energy']} -> "
                              f"{after_fight['energy']} stage {before['stage']} -> "
                              f"{after_fight['stage']}")
+        failures += not step("the clear earned 1-3 stars and they were saved",
+                             clear_after_fight is not None
+                             and 1 <= clear_after_fight[0] <= 3
+                             and clear_after_fight[1] >= 1,
+                             f"stage_clear={clear_after_fight}")
+        failures += not step("a full-star chapter is in the perfect list",
+                             clear_after_fight is not None
+                             and (progress_after_fight[1] == [STAGE_ID])
+                             == (clear_after_fight[0] == 3),
+                             f"stars={clear_after_fight and clear_after_fight[0]} "
+                             f"perfect={progress_after_fight[1]}")
         server.stop()
         server.start()
         client = login(args.port, account)
         stored = role_snapshot(client)
         bag_stored = bag_items(client)
+        progress_stored = battle_progress(client)
+        clear_stored = stage_clear_row(args.db, account, STAGE_ID)
         client.close()
+        failures += not step("stars survived the restart",
+                             clear_stored == clear_after_fight
+                             and progress_stored[1] == progress_after_fight[1]
+                             and progress_stored[2] == progress_after_fight[2],
+                             f"stage_clear {clear_after_fight} -> {clear_stored} "
+                             f"perfect {progress_after_fight[1]} -> {progress_stored[1]}")
         failures += not step("energy survived the restart",
                              stored["energy"] == after_fight["energy"],
                              f"energy {after_fight['energy']} -> {stored['energy']}")
@@ -385,6 +420,7 @@ def main() -> int:
         client = login(args.port, account)
         before = role_snapshot(client)
         bag_before = bag_items(client)
+        clear_before = stage_clear_row(args.db, account, STAGE_ID)
         # Two different handlers, both of which used to lean on the autosave:
         # cs_item_use (bag + spirit exp) and cs_battle_challenge (energy + stage).
         used = Reader(client.call(CMD_ITEM_USE,
@@ -395,6 +431,7 @@ def main() -> int:
                                         struct.pack(">I", STAGE_ID)).payload).u8()
         after = role_snapshot(client)
         bag_after = bag_items(client)
+        clear_after = stage_clear_row(args.db, account, STAGE_ID)
         server.kill()
         server.start()
         client = login(args.port, account)
@@ -420,6 +457,9 @@ def main() -> int:
                              f"energy {after['energy']}->{stored['energy']} "
                              f"stage {after['stage']}->{stored['stage']} "
                              f"exp {after['exp']}->{stored['exp']}")
+        failures += not step("a replay keeps the best star rating",
+                             clear_after == clear_before,
+                             f"stage_clear {clear_before} -> {clear_after}")
 
         print("phase 9: the season parameters come from the database")
         server.stop()

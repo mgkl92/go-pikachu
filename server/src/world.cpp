@@ -951,8 +951,8 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
   //   u16 n, n x {u8 type, u16 chapterId, u16 dungeonId, u16 dungeonCount}
   //   u16 n, n x u16 perfectDungeonId
   //   u16 n, n x {u16 chapterId, u16 totalScore, u16 rewardState, u8 hasBossReward}
-  // The MVP has one dungeon per chapter and no stars yet, so the perfect and
-  // reward lists stay empty and each chapter reports itself as its dungeon.
+  // The MVP has one dungeon per chapter, so a chapter is its own dungeon and its
+  // totalScore is the star rating of that single clear.
   const uint32_t highest = role == nullptr ? 0 : role->highest_stage;
   const uint32_t frontier = highest + 1;  // the chapter the player may enter next
   std::vector<const StageProto*> reached;
@@ -969,8 +969,30 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
     out->WriteU16(static_cast<uint16_t>(stage->id));
     out->WriteU16(1);  // one dungeon per chapter
   }
-  out->WriteU16(0);  // no perfect (full-star) dungeons yet
-  out->WriteU16(0);  // no chapter rewards yet
+
+  // PM_AbsolvedInterface::addPerfectDungeonID feeds a std::set<u16> that
+  // isDungeonPerfect() looks up, so a full-star chapter is one entry here.
+  std::vector<const StageProto*> perfect;
+  std::vector<const StageProto*> scored;
+  for (const StageProto* stage : reached) {
+    const uint8_t stars = role == nullptr ? 0 : role->StageStars(stage->id);
+    if (stars > 0) scored.push_back(stage);
+    if (stars == 3) perfect.push_back(stage);
+  }
+  out->WriteU16(static_cast<uint16_t>(perfect.size()));
+  for (const StageProto* stage : perfect) {
+    out->WriteU16(static_cast<uint16_t>(stage->id));
+  }
+  // PM_ChapterRewardState::read is {u16 chapterId, u16 totalScore, u16
+  // rewardState, u8 hasBossReward}. Claiming is a later M8 slice, so rewardState
+  // stays 0 (nothing to claim) and hasBossReward stays false.
+  out->WriteU16(static_cast<uint16_t>(scored.size()));
+  for (const StageProto* stage : scored) {
+    out->WriteU16(static_cast<uint16_t>(stage->id));
+    out->WriteU16(role == nullptr ? 0 : role->StageStars(stage->id));
+    out->WriteU16(0);  // rewardState
+    out->WriteU8(0);   // hasBossReward
+  }
 }
 
 void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -1039,6 +1061,10 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   role->AddExp(result.exp, &ExpToNext);
   role->gold += result.gold;
   if (result.win && stage->number > role->highest_stage) role->highest_stage = stage->number;
+  // Stars are the best rating ever earned on this stage, so a worse replay must
+  // not overwrite a better one (RecordStageClear only keeps improvements).
+  const uint8_t stars = BattleStars(result);
+  if (result.win) role->RecordStageClear(stage->id, stars, result.rounds);
   repository_->InsertBattle(role->id, stage->id, seed, result.win);
   // Energy, exp, gold and the highest stage all changed. The 1 Hz autosave would
   // pick them up a second later, but a restart in between silently refunded the
@@ -1060,10 +1086,11 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU32(entry.damage);
     out->WriteU32(entry.hp_left);
   }
-  std::printf("[world] battle role=%lld stage=%u seed=%llu win=%d exp=%u gold=%u rounds=%zu\n",
+  std::printf("[world] battle role=%lld stage=%u seed=%llu win=%d stars=%u exp=%u gold=%u "
+              "rounds=%u hp=%u/%u\n",
               static_cast<long long>(role->id), stage->id,
-              static_cast<unsigned long long>(seed), result.win ? 1 : 0,
-              result.exp, result.gold, result.log.size());
+              static_cast<unsigned long long>(seed), result.win ? 1 : 0, stars, result.exp,
+              result.gold, result.rounds, result.player_hp_left, result.player_max_hp);
 }
 
 void World::OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out) {

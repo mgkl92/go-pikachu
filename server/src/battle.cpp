@@ -24,18 +24,16 @@ BattleActor MakeActor(const GerProto& proto, uint16_t level) {
 }
 
 BattleActor MakeEnemy(const Catalog& catalog, const StageProto& stage) {
-  // Enemy uses the first spirit in the catalog with a matching lineage; the MVP
-  // picks the stage number modulo the catalog size to vary encounters.
-  const size_t index = (stage.number == 0 ? 1 : stage.number) % std::max<size_t>(1, catalog.ger_count());
-  (void)index;
-  const StageProto* self = catalog.FindStage(stage.id);
-  const uint32_t level = self == nullptr ? 1 : std::max<uint32_t>(1, self->need_level);
-  if (const GerProto* proto = catalog.FindGer(5020)) {  // 妙蛙种子 as the default encounter
-    return MakeActor(*proto, static_cast<uint16_t>(level));
-  }
+  // The chapter's first dungeon names the spirit it spawns; chapters without a
+  // dungeon row keep the old starter encounter so older saves still work.
+  const uint32_t type_id = stage.enemy_type_id != 0 ? stage.enemy_type_id : 5020;
+  const uint16_t level = stage.enemy_type_id != 0
+                             ? stage.enemy_level
+                             : static_cast<uint16_t>(std::max<uint32_t>(1, stage.need_level));
+  if (const GerProto* proto = catalog.FindGer(type_id)) return MakeActor(*proto, level);
   BattleActor fallback;
   fallback.name = "野生精灵";
-  fallback.level = static_cast<uint16_t>(level);
+  fallback.level = level;
   fallback.max_hp = 200 + 40 * level;
   fallback.hp = fallback.max_hp;
   fallback.attack = 40 + 8 * level;
@@ -58,10 +56,16 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
     const uint32_t spread = std::max<uint32_t>(1, attacker.attack / 4);
     std::uniform_int_distribution<uint32_t> roll(0, spread);
     const uint32_t mitigation = defender.max_hp / 40;
-    return std::max<uint32_t>(1, base + roll(rng) - mitigation);
+    // Signed on purpose: a low-attack enemy (chapter 1 spawns attack 13) has
+    // base + spread below the defender's mitigation, and the unsigned wrap
+    // turned that into a 4-billion hit that one-shot the player.
+    const int64_t raw = static_cast<int64_t>(base) + static_cast<int64_t>(roll(rng)) -
+                        static_cast<int64_t>(mitigation);
+    return raw <= 0 ? 1u : static_cast<uint32_t>(raw);
   };
 
   for (uint8_t round = 1; round <= 20; ++round) {
+    result.rounds = round;
     for (int turn = 0; turn < 2; ++turn) {
       const bool self_attacks = (turn == 0) == player_first;
       BattleActor& attacker = self_attacks ? self : foe;
@@ -76,6 +80,8 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
   }
 
   result.win = foe.hp == 0 && self.hp > 0;
+  result.player_hp_left = self.hp;
+  result.player_max_hp = self.max_hp;
   if (result.win) {
     result.exp = reward_exp;
     result.gold = reward_gold;
@@ -84,6 +90,15 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
     result.gold = reward_gold / 4;
   }
   return result;
+}
+
+uint8_t BattleStars(const BattleResult& result) {
+  if (!result.win || result.player_max_hp == 0) return 0;
+  const uint64_t kept = static_cast<uint64_t>(result.player_hp_left) * 100;
+  const uint64_t max_hp = result.player_max_hp;
+  if (kept >= max_hp * 80) return 3;
+  if (kept >= max_hp * 40) return 2;
+  return 1;
 }
 
 }  // namespace pkq

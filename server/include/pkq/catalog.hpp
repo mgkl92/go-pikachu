@@ -26,6 +26,12 @@ struct StageProto {
   uint16_t need_pass = 0;   // chapterlist `activeneedpass`: chapter that unlocks this
   uint32_t reward_exp = 0;
   uint32_t reward_gold = 0;
+  // First dungeon of the chapter (xml/chapter/chapter_<id>). The MVP fights one
+  // dungeon per chapter; `dungeon_icon` is the `general` type id it spawns and
+  // `dungeon_level` is the enemy's level. 0 = no dungeon row, MakeEnemy falls
+  // back to the old starter encounter.
+  uint32_t enemy_type_id = 0;
+  uint16_t enemy_level = 1;
 };
 
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.

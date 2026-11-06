@@ -87,6 +87,16 @@ std::vector<XmlRow> ParseXmlRows(std::string_view text, std::string_view row_tag
   const std::string open = "<" + std::string(row_tag);
   size_t pos = 0;
   while ((pos = text.find(open, pos)) != std::string_view::npos) {
+    // The container element shares the row tag as a prefix (`<Dungeons>` vs
+    // `<Dungeon ...>`): without a delimiter check it parses as an empty row and
+    // becomes rows.front().
+    const size_t after = pos + open.size();
+    if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+        text[after] != '\r' && text[after] != '\n' && text[after] != '>' &&
+        text[after] != '/') {
+      pos = after;
+      continue;
+    }
     const size_t tag_end = text.find('>', pos);
     if (tag_end == std::string_view::npos) break;
     const std::string_view tag = text.substr(pos, tag_end - pos);
@@ -95,7 +105,13 @@ std::vector<XmlRow> ParseXmlRows(std::string_view text, std::string_view row_tag
     while (true) {
       const size_t eq = tag.find('=', cursor);
       if (eq == std::string_view::npos) break;
-      size_t name_start = eq;
+      // Some tables write `ID = "30001"` and some `id="1001"`: skip the space
+      // before the '=' or the name scan starts on it and comes back empty.
+      size_t name_end = eq;
+      while (name_end > 0 && std::isspace(static_cast<unsigned char>(tag[name_end - 1])) != 0) {
+        --name_end;
+      }
+      size_t name_start = name_end;
       while (name_start > 0 && (std::isalnum(static_cast<unsigned char>(tag[name_start - 1])) != 0 ||
                                 tag[name_start - 1] == '_')) {
         --name_start;
@@ -104,8 +120,9 @@ std::vector<XmlRow> ParseXmlRows(std::string_view text, std::string_view row_tag
       if (quote == std::string_view::npos) break;
       const size_t quote_end = tag.find('"', quote + 1);
       if (quote_end == std::string_view::npos) break;
-      row.attributes.emplace_back(std::string(Trim(tag.substr(name_start, eq - name_start))),
-                                  std::string(tag.substr(quote + 1, quote_end - quote - 1)));
+      row.attributes.emplace_back(
+          std::string(Trim(tag.substr(name_start, name_end - name_start))),
+          std::string(tag.substr(quote + 1, quote_end - quote - 1)));
       cursor = quote_end + 1;
     }
     rows.push_back(std::move(row));

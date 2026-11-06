@@ -218,6 +218,22 @@ def read_gold(client: "Client") -> int:
     return r.u64()     # setCoin == role.gold
 
 
+def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
+                                               list[tuple[int, int, int, int]]]:
+    """Parse sc_battle_progress: three lists and no status byte.
+
+    The first list holds every cleared chapter plus the one unlocked next (the
+    frontier), each as (type, chapterId, dungeonId, dungeonCount). The second
+    holds the full-star dungeon ids, the third one (chapterId, totalScore,
+    rewardState, hasBossReward) per chapter that has a rating.
+    """
+    r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
+    rows = [(r.u8(), r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
+    perfect = [r.u16() for _ in range(r.u16())]
+    rewards = [(r.u16(), r.u16(), r.u16(), r.u8()) for _ in range(r.u16())]
+    return rows, perfect, rewards
+
+
 def step(name: str, condition: bool, detail: str = "") -> bool:
     mark = "PASS" if condition else "FAIL"
     print(f"  [{mark}] {name}{(' — ' + detail) if detail else ''}")
@@ -334,18 +350,7 @@ def run(port: int, account: str) -> bool:
     # 6. battle progress. The reply is three lists and no status byte; the
     # client derives "highest cleared chapter" as frontier - 1, because the list
     # holds every cleared chapter plus the one that is unlocked next.
-    def progress(chapters_out):
-        r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
-        rows = []
-        for _ in range(r.u16()):
-            rows.append((r.u8(), r.u16(), r.u16(), r.u16()))
-        perfect = [r.u16() for _ in range(r.u16())]
-        rewards = [(r.u16(), r.u16(), r.u16(), r.u8()) for _ in range(r.u16())]
-        chapters_out.extend(rows)
-        return rows, perfect, rewards
-
-    chapters_before = []
-    rows, perfect, rewards = progress(chapters_before)
+    rows, perfect, rewards = battle_progress(client)
     frontier_before = max([c[1] for c in rows], default=0)
     highest_before = max(frontier_before - 1000 - 1, 0)
     failures += not step("cs_battle_progress",
@@ -392,13 +397,35 @@ def run(port: int, account: str) -> bool:
                          f"rounds={n1} win={win1}")
 
     # 10. progress advanced (if won)
-    rows_after, _, _ = progress([])
+    rows_after, perfect_after, rewards_after = battle_progress(client)
     frontier_after = max([c[1] for c in rows_after], default=0)
     highest_after = max(frontier_after - 1000 - 1, 0)
     if win:
         failures += not step("progress advanced", highest_after >= highest_before,
                              f"highest {highest_before} -> {highest_after}, "
                              f"frontier {frontier_before} -> {frontier_after}")
+
+    # 10b. star rating. BattleStars scores the HP the team kept (>=80% three
+    # stars, >=40% two, otherwise one), the rating is persisted in stage_clear
+    # and comes back as the perfect list plus PM_ChapterRewardState.totalScore.
+    # Chapter 1 spawns the table's own 阿柏蛇 (attack 13), so the starter keeps
+    # nearly all of its HP and the first clear is a clean three stars.
+    enemy_hits = [entry for entry in log if entry[1] == 1]
+    player_hp_left = enemy_hits[-1][3] if enemy_hits else rec["hp"]
+    stars = 0
+    if win:
+        if player_hp_left * 100 >= rec["hp"] * 80:
+            stars = 3
+        elif player_hp_left * 100 >= rec["hp"] * 40:
+            stars = 2
+        else:
+            stars = 1
+    failures += not step(
+        "stage_clear stars (chapter 1 is a clean 3-star clear)",
+        win and stars == 3 and perfect_after == [STAGE_ID]
+        and rewards_after == [(STAGE_ID, 3, 0, 0)],
+        f"win={win} hp={player_hp_left}/{rec['hp']} stars={stars} "
+        f"perfect={perfect_after} rewards={rewards_after}")
 
     # 11. item bag
     # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts

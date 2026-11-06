@@ -78,8 +78,10 @@ class Repository {
   bool Migrate();
   bool SaveGers(Role& role);             // INSERTs gers with id==0 and assigns rowids
   bool SaveItems(const Role& role);
+  bool SaveStageClears(const Role& role);  // upserts stage_clear inside SaveRole's transaction
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);
+  bool LoadStageClears(Role* role);
 
   sqlite3* db_ = nullptr;
 };

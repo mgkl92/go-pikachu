@@ -67,7 +67,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 3;
+constexpr int kSchemaVersion = 4;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -189,6 +189,21 @@ bool Repository::Migrate() {
     version = 3;
     if (!SetUserVersion(version)) return false;
   }
+  // v3 -> v4: the star rating of every cleared stage. It is its own table
+  // because a replay can beat the old result and only the best one counts.
+  if (version < 4) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS stage_clear("
+              "role_id INTEGER NOT NULL,"
+              "stage_id INTEGER NOT NULL,"
+              "stars INTEGER NOT NULL DEFAULT 0,"
+              "best_rounds INTEGER NOT NULL DEFAULT 0,"
+              "updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, stage_id))")) {
+      return false;
+    }
+    version = 4;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -267,6 +282,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
 
   LoadGers(&role);
   LoadItems(&role);
+  LoadStageClears(&role);
   return role;
 }
 
@@ -297,6 +313,20 @@ bool Repository::LoadItems(Role* role) {
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     role->items.push_back(ItemStack{static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)),
                                     static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1))});
+  }
+  return true;
+}
+
+bool Repository::LoadStageClears(Role* role) {
+  Statement stmt(db_,
+                 "SELECT stage_id,stars,best_rounds FROM stage_clear WHERE role_id=?1 "
+                 "ORDER BY stage_id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    StageClear clear;
+    clear.stars = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
+    clear.best_rounds = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 2));
+    role->stage_clears[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] = clear;
   }
   return true;
 }
@@ -383,11 +413,30 @@ bool Repository::SaveRole(Role& role) {
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
-  if (!row_ok || !gers_ok || !items_ok) {
+  const bool clears_ok = SaveStageClears(role);
+  if (!row_ok || !gers_ok || !items_ok || !clears_ok) {
     Exec("ROLLBACK");
     return false;
   }
   return Exec("COMMIT");
+}
+
+bool Repository::SaveStageClears(const Role& role) {
+  for (const auto& [stage_id, clear] : role.stage_clears) {
+    Statement stmt(db_,
+                   "INSERT INTO stage_clear(role_id,stage_id,stars,best_rounds) "
+                   "VALUES(?1,?2,?3,?4) "
+                   "ON CONFLICT(role_id,stage_id) DO UPDATE SET stars=?3,best_rounds=?4");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, stage_id);
+    stmt.BindInt(3, clear.stars);
+    stmt.BindInt(4, clear.best_rounds);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save stage clear failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
 }
 
 int64_t Repository::InsertBattle(int64_t role_id, uint32_t stage_id, uint64_t seed, bool win) {
