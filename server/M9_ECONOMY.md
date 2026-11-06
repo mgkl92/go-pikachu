@@ -27,23 +27,65 @@ M8 收口后客户端还有一整套经济入口没有服务端：体力条的�
 - **每管体力值表里没有**：客户端只显示价格，加多少由服务端定。MVP 用
   `kEnergyPerBuy = 120`（一管），允许溢出 `kEnergyCap`。
 
-### 1.2 商店（未实现）
+### 1.2 商店（切片 2 已实现）
 
 - `TK_ShopManager::cs_shop_buy @0x1e62dfc`：命令 **0x29D0**，
   请求体 `u16 shopId, u16 goodsId, u16 num`；应答 **0x29D1**
   （`sc_shop_buy @0x1e62ffc`）= `u8 status`，1 = 成功（客户端用发送时缓存的
-  shopId/goodsId/num 本地更新 `autoAddShopGoodsRealNum`），2..18 = 文案。
+  shopId/goodsId/num 本地更新 `autoAddShopGoodsRealNum`），2..18 = 文案；
+  0 和 >18 落到通用文案 `60000002`。
+- **限购同步**：`cs_shop_buy_num` **0x29CD**（空体，只在
+  `PM_LoadingManager::onEnterGame` 发一次）→ **0x29CE**
+  （`TK_ShopManager::sc_shop_buy_num @0x1e62cc8`）：`u16 n` + n 条
+  `{u16 shopId, u16 goodsId, u16 bought, u16 被读后丢弃, u8 refreshType}`；
+  `bought` 写进 `TK_ShopGoodsItem+0x20`（`updateShopGoodsRealNum`），
+  `refreshType` 写 `+0x34`（`setRefreshType`），商品表里没有这一列所以恒 0。
 - 前置检查 `shopGoodsCanBuy @0x1e61b60`：`[TK_ShopGoodsItem+0x1c]` 是限购上限
-  （-1 = 无限）、`+0x20` 是已购数，`bought >= limit` 就买不了。
+  （`BuyNum`，-1 = 无限）、`+0x20` 是已购数，`bought >= limit` 就买不了；
+  `+0x38` 是 `MoneyType`、`+0x39` 是 `needVipLevel`、`+0x24` 是 `price`。
+- 状态码语义来自 `xml/description/shopresult` 的 `Type`：1 成功、2 元宝不足、
+  3 银两不足、4 声望不足、5 积分不足、6 其它货币不足、7 vip等级不足、
+  8 购买次数超过上限、9 不拥有奇遇商店、10 位置错误。
 - 数据表：`xml/shop/shop`（`ShopItem ShopId` + 若干 `GoodsID`）+ `xml/shop/goods`
   （`GoodsItem GoodsID/GoodsName/GoodsType/Star/BuyNum/MoneyType/Price/
   needVipLevel` + 若干 `Reward RewardType/RewardValue/BuyNumOnce/level`）。
   1336 个商品，`RewardType` 0 = 精灵、1 = 道具；`BuyNum` 是限购次数（-1 无限）。
-- **`MoneyType` 语义未确认**（`TK_ShopGoodsItem::setCoinType @0x12d938c` 只写
-  `+0x38`，`getCoinType` 全被内联）。取值 1/2/3/6/9/10..15，从数据看：
-  `MoneyType 6` 是充值档位（40006 魔法金豆 60/120/240/300/600），
-  `MoneyType 10` 像钻石（51001 十万金币卖 10），`MoneyType 3` 可能是金币
-  （11001 武将招募 38200）。**做购买前必须先钉死这张映射**，否则会扣错货币。
+- **`MoneyType` 已钉死**（`TK_ShopGoodsItem::setCoinType @0x12d938c` 只写
+  `+0x38`，`getCoinType` 全被内联，所以换了两条别的证据）：
+
+  1. `TK_ShopSubItem::onResetWnd @0x1e74d64` 把 `+0x38` 直接喂给
+     `TK_GameInfo::GetConfigValue("currency.xml", coinType, "Icon"/"Name")`
+     （`0x1c7eca0`，签名 `(std::string file, unsigned short id, std::string
+     field)`），也就是**商品卡上的货币图标和名字就是按 `MoneyType` 查
+     `xml/description/currency` 的 `Type`**。
+  2. `TK_RoleData::getCurrency(kmCurrency_Type) @0x1e2f7c8` 对 1..9 做跳转表
+     （switch 表在 `0x23fea60`，9 个字节，`b.ls` 卡 `type-1 <= 8`，5/7/8 直接
+     返回 0），每个分支读的字段与 getter 对得上：
+
+  | `Type` | 名称（currency.xml） | 角色字段 | getter |
+  |---|---|---|---|
+  | 1 | 钻石 | `+0x88` | `getGold` |
+  | 2 | 金币 | `+0x78` | `getCoin` |
+  | 3 | 徽章 | `+0x80` | `getReputation` |
+  | 4 | 积分 | `+0x90` | `getGoldUsed` |
+  | 5 | 勇气 | —（返回 0）| — |
+  | 6 | 公会货币 | `+0x94` | `getUnionCoin` |
+  | 7/8 | （表里没有）| —（返回 0）| — |
+  | 9 | 奥义结晶 | `+0x98` | `getResolveCoin` |
+  | 10 | 荣誉 | `+0x9c` | `getHonor` |
+  | 11 | 竞技场奖章 | `+0xa0` | `getPvpPoint` |
+  | 12 | 砸蛋积分 | — | — |
+  | 13 | 飞行石 | `+0x1a0` | `getFlyStone` |
+  | 14 | 修行积分 | `+0xa4` | `getPracticelandScore` |
+  | 15 | 精灵印记 | `+0xa8` | `getPetCoin` |
+  | 16 | 联盟金币 | — | — |
+
+  数据侧也全部对得上：`22001` 装备店（`MoneyType 2`）卖 500 金币的量产武器，
+  `21001` 将帅之才店（`3`）用徽章，`21000` 公会固定店（`6`）用公会货币，
+  `50001` 卡洛斯（`10`/`13`）用荣誉/飞行石，`53002` 积分店（`12`）用砸蛋积分。
+  → **不要**再把 6 当成“充值档位”：那批 `40001 钻石 / 40006 魔法金豆` 根本没被
+  任何 `ShopItem` 引用（1336 个商品里 874 个没进任何店），充值走 `xml/shop/pay`
+  那几张表，和 `cs_shop_buy` 无关。
 
 ### 1.3 邮件（未实现）
 
@@ -75,19 +117,41 @@ M8 收口后客户端还有一整套经济入口没有服务端：体力条的�
   100 钻石不够回 2、count 0 回 0）；`persistence_check` 阶段 8 加 1 条
   （SIGKILL 后体力/钻石/次数都存活）。
 
+### 切片 2（本轮）：商店购买
+
+- 目录层：`ShopGoodsProto`（`id/shop_id/name/goods_type/star/limit/money_type/
+  price/need_vip/rewards`）+ `ShopProto`（`id/name/goods_ids`），
+  `Catalog::FindShop` / `FindShopGoods`。载入 101 个店、1336 个商品（商品 id
+  全局唯一，且 874 个商品不属于任何店，`cs_shop_buy` 也买不到）。
+- 货币：只建模了 `MoneyType 1/2`（钻石/金币）；其余 3/4/6/9/10..16 在客户端
+  也是 0（`WriteRoleSnapshot` 的 23/43/45/46/47/54/58/59/60/61 尚未填），
+  统回 status 6「其它货币不足」，并打一行日志说明是哪种货币。
+- `OnShopBuy`（0x29D0）：店/商品不匹配或 `num == 0` → 0；`BuyNum` 超限 → 8；
+  `needVipLevel > 0`（角色 vip 恒 0）→ 7；货币不足 → 2/3；其余货币 → 6；
+  通过则扣钱、按 `num` 倍发奖（`20007/20008` 走角色字段，其余进背包，
+  `RewardType 0` 加精灵）、`RecordShopPurchase`、`SaveRole`、回 1。
+- `OnShopBuyNum`（0x29CD）：把 `shop_purchase` 里的非零行按 goods id 排序后
+  下发（店 id 从目录反查），`limit` 那格发 `BuyNum`（-1 → 0xFFFF）。
+- 表：`shop_purchase(role_id, goods_id, bought, updated_at)`，schema v10。
+- 两个防线：奖励条数用 u64 乘完再卡 `UINT32_MAX`（`price 0` 的种子店否则可以
+  用一个巨大 `num` 把 `BuyNumOnce*num` 溢成便宜货）；`num` 走 int64 算价。
+
 ### 后续切片
 
-1. **商店购买**：先钉死 `MoneyType` 映射，再做 `cs_shop_buy` + 限购表
-   （`shop_purchase`）。限购上限来自 `goods.BuyNum`。
-2. **邮件**：`mail` 表 + 新手礼包 + `cs_mail_unread_num` / `cs_mail_info` /
+1. **邮件**：`mail` 表 + 新手礼包 + `cs_mail_unread_num` / `cs_mail_info` /
    `cs_mail_draw_reward`。`TK_MailsOperator::insert` 的 184 字节邮件对象要先解。
-3. **充值**：`MoneyType 6` 的 735 个商品是充值档位，单机服可以全部按「不可用」
-   拒绝，或做成「点击即发货」的假充值。
+2. **其余货币**：徽章 (3) / 积分 (4) / 公会货币 (6) / 奥义 (9) / 荣誉 (10) /
+   竞技场奖章 (11) / 砸蛋积分 (12) / 飞行石 (13) / 修行积分 (14) /
+   精灵印记 (15) / 联盟金币 (16) —— 角色快照里已经有这些槽位（现在写 0），
+   要先有产出（任务/活动/副本），否则加字段也只是永远买不起。
+3. **充值**：`xml/shop/pay` 的 8 个档位 + 未被任何店引用的 `40001..40005`
+   钻石商品；单机服可以全部拒绝，或做成「点击即发货」的假充值。
+4. **真机**：商店入口/货币图标/限购文案未验（协议已断言）。
 
 ## 3. 验收
 
 | # | 切片 | 断言 | 状态 |
 |---|---|---|---|
 | 1 | 买体力 | 首管 50 钻石、体力 +120、次数 +1、SIGKILL 存活 | ✅ 第 13b 步 / 阶段 8 |
-| 2 | 商店购买 | — | 待做 |
+| 2 | 商店购买 | 500 金币买 12001 → 背包多 10613、`0x29CE` 回 1/1、重买回 8、公会货币回 6、钻石不足回 2、VIP 回 7、未知商品回 0、SIGKILL 存活 | ✅ 第 13c 步 / 阶段 8 |
 | 3 | 邮件 | — | 待做 |

@@ -7,7 +7,7 @@
 
 接手 `pkq-server`：《去吧皮卡丘 / 热血精灵王》的 C++20 单机服务端（协议 framing、
 SQLite 持久化、真机联调）。**M6、M7 已完成，M8（副本与章节链）已收口，
-M9（经济系统）切片 1 已落地**（买体力），schema 已到 v9。
+M9（经济系统）切片 1–2 已落地**（买体力、商店购买），schema 已到 v10。
 
 ## 先读（按顺序；大文件禁止整读）
 
@@ -28,10 +28,10 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1    # 84 条断言
+python3 tools/vertical_slice.py 12384 vs1    # 91 条断言
 python3 tools/vertical_slice.py 12384 vs2    # 同一 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 47 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 48 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 用 vs1、vs2 各跑一遍全绿**：状态已持久化，**同一
@@ -63,10 +63,14 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 47 条�
     没有分支，真正开战的是 status 1（mode 0 空动作流 + `p_reward` + 星级）。
 11. ~~买体力~~（`8e9859a`，M9 切片 1）：`cs_role_buy_energy` 0x2779→0x277A +
     `role_buyenergy` 价格曲线 + schema v9。
-12. **商店购买**（建议下一刀）：`cs_shop_buy` 0x29D0→0x29D1 `u8 status`，
-    但**先钉死 `MoneyType` 映射**；规格在 `M9_ECONOMY.md`。
-13. **邮件**：0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取。
-14. **动作流**：`structDatas` mode 非 0 的 96 字节动作对象（真机标高风险）。
+12. ~~商店购买~~（`6bfba72`，M9 切片 2）：`cs_shop_buy` 0x29D0→0x29D1、
+    `cs_shop_buy_num` 0x29CD→0x29CE、`shop_purchase` schema v10；`MoneyType`
+    已钉死（`currency.xml` 的 `Type`，服务端只建模 1 钻石 / 2 金币，其余回 6）。
+13. **邮件**（建议下一刀）：0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取；
+    `TK_MailsOperator::insert` 的 184 字节邮件对象要先解。
+14. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/
+    修行/精灵印记/联盟金币——快照里已有槽位（现在写 0），但得先有产出渠道。
+15. **动作流**：`structDatas` mode 非 0 的 96 字节动作对象（真机标高风险）。
 
 规矩：**一个会话 = 一个可交付**（实现 + 断言 + 文档 + 提交），不要攒着。
 提交信息用英文 Conventional Commits：一行标题 + 空行 + `-` 列表正文。
@@ -77,7 +81,7 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 47 条�
 - 仓库 `~/pi-cwd/20261023/pkq`，服务端在 `server/`；分支 `main`（HEAD 以 `git log --oneline -1` 为准）。
 - 服务端已在跑：`PKQ_NANM_STATE=4 ./build/pkq-server --port 12381
   --http-ports 80,11010,12380 --advertise-ip 127.0.0.1 --db data/pkq.db`
-  （schema **v9**，迁移备份 `/tmp/pkq-v9-backup.db`；没开 `PKQ_NANM_REWARD_DEMO`）。
+  （schema **v10**，迁移备份 `/tmp/pkq-v9-backup.db`；没开 `PKQ_NANM_REWARD_DEMO`）。
 - 模拟器 `emulator-5554`（`-gpu swiftshader_indirect`），客户端
   `net.crimoon.pm.quickgame`（fix27，md5 `64e87d88f2ceff93a39505c58d798c50`）。
   **会话已死**（服务端重启过）：动手前先 `bash tools/m5_launch.sh` 冷启动。

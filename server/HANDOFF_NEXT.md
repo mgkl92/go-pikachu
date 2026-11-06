@@ -8,7 +8,7 @@
 ## 1. 现状（一句话）
 
 **M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）；
-**M9（经济系统）切片 1 已落地**（买体力，规格见 `M9_ECONOMY.md`）。
+**M9（经济系统）切片 1–2 已落地**（买体力、商店购买，规格见 `M9_ECONOMY.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -41,10 +41,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `7e8f752` | 战斗包体改成 `structDatas` 布局（`u16 mode`，mode 0 = 空动作流）| 断言（`mode == 0`、`count == 0`，全部挑战解析走新 `challenge()`）|
 | `8ccb10f` | **结算包体**：status 1 + `sc_fight_request`(mode 0) + `sc_fight_reward` + `sc_fight_sore`；修扫荡 `p_reward` 尾字段 | 断言（`score == 3`、`win == 1`、`status == 1`）|
 | `8e9859a` | **M9 切片 1 买体力**：`cs_role_buy_energy` 0x2779→0x277A + `role_buyenergy` 价格曲线 + schema v9 | 断言（50/50/100 钻石曲线、拒绝、SIGKILL 存活）|
+| `6bfba72` | **M9 切片 2 商店**：`cs_shop_buy` 0x29D0→0x29D1 + `cs_shop_buy_num` 0x29CD→0x29CE + `MoneyType` 钉死（currency.xml）+ schema v10 | 断言（500 金币买 12001、限购 8、货币 2/3/6、VIP 7、SIGKILL 存活）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（84 条断言）+
-`python3 tools/persistence_check.py`（九阶段 46 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（91 条断言）+
+`python3 tools/persistence_check.py`（九阶段 48 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -79,6 +80,10 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > 真正开战的是 **status 1**（`sc_fight_request` mode 0 + `sc_fight_reward` +
 > `sc_fight_sore`）；真机未验。
 > M9 切片 1 已落地：买体力（0x2779→0x277A、`role_buyenergy` 价格曲线、schema v9）。
+> M9 切片 2 已落地：商店（0x29D0→0x29D1、0x29CD→0x29CE、`shop_purchase` schema v10，
+> `MoneyType` 已钉死：1 钻石 / 2 金币 / 3 徽章 / 4 积分 / 6 公会货币 / 9 奥义结晶 /
+> 10 荣誉 / 11 竞技场奖章 / 12 砸蛋积分 / 13 飞行石 / 14 修行积分 / 15 精灵印记 /
+> 16 联盟金币；服务端只建模了 1/2，其余回 status 6）。
 > 下一步：商店购买（先钉 `MoneyType`）、邮件、动作流。
 
 ---
@@ -399,14 +404,29 @@ M9 切片 1（`8e9859a`）：**买体力**。`cs_role_buy_energy`（0x2779）请
 `xml/role_buyenergy` 46 行（times 0..2 = 50 钻石、3..4 = 100…），每管体力表里没写，
 MVP 定 120（允许溢出）。schema v9 加 `role.energy_buy_times`。
 
+M9 切片 2（`6bfba72`）：**商店购买**。`cs_shop_buy`（0x29D0）请求
+`{u16 shopId, u16 goodsId, u16 num}`，应答 0x29D1 只有一个 `u8 status`（1 = 成功，
+2..18 是文案，0/>18 落通用文案）；`cs_shop_buy_num`（0x29CD，空体，只在
+`onEnterGame` 发一次）应答 0x29CE = `u16 n` + n 条
+`{u16 shopId, u16 goodsId, u16 bought, u16 丢弃, u8 refreshType}`。限购上限 = `BuyNum`
+（-1 无限），表 `shop_purchase`（schema v10）。**`MoneyType` 已钉死**：
+`TK_ShopSubItem::onResetWnd` 把 `+0x38` 直接喂 `GetConfigValue("currency.xml")`，
+`xml/description/currency` 的 `Type` 就是它，`getCurrency` 的分支字段也对得上，
+数据侧每个店的货币全部自洽。服务端目前只建模 1 钻石 / 2 金币，其余发 6
+（其它货币不足）。**已知缺口**：买完不发货币同步包——客户端顶栏的金币/钻石要等到
+下次 `cs_role_info` 才刷新（`sc_shop_buy` 只回一个 status，自己不改货币）。
+`TK_RoleData::sc_role_update_coin` 的命令号和包体还没解，真机验商店前先补这个，
+否则买完会看到价格/余额没变（背包和库里的数是对的）。
+
 下一刀候选（按收益/风险）：
-1. **商店购买**（`cs_shop_buy` 0x29D0 → 0x29D1 `u8 status`）——**先钉死
-   `MoneyType` 映射**（`TK_ShopGoodsItem::setCoinType` 写 `+0x38`，getter 全内联；
-   数据看 6 = 充值档位、10 像钻石、3 可能金币），否则会扣错货币。
-2. **邮件**（0x2C9C 红点、0x2C89 列表、0x2C8E 领取），`TK_MailsOperator::insert`
+1. **邮件**（0x2C9C 红点、0x2C89 列表、0x2C8E 领取），`TK_MailsOperator::insert`
    的 184 字节邮件对象要先解。
-3. **动作流**（`structDatas` mode 非 0 的 96 字节动作对象）——真机标记为高风险。
-4. 真机验证结算页。
+2. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/修行/
+   精灵印记/联盟金币 —— 角色快照里已有槽位（现在写 0），但得先有产出渠道
+   （任务/活动/副本），否则加了字段也永远买不起。
+3. **充值**：`xml/shop/pay` 8 个档位；单机服可全部拒绝或做假发货。
+4. **动作流**（`structDatas` mode 非 0 的 96 字节动作对象）——真机标记为高风险。
+5. 真机验证商店/结算页。
 
 `sc_battle_elite_update`（0x2806）反编译里**没有注册点**，确认不实现。
 
@@ -510,16 +530,20 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 - **验收脚本已加闸门**：`vertical_slice.py` / `persistence_check.py` 现在拒绝
   跑在 `12381` 上（那是手机在用的库）。这个库里还留着历史遗留的几十个
   `vsi*` / `guest_*` 角色，别再往上写；要测就起临时服 + 临时 db。
-- 服务端 `12381` 跑的是**最新二进制**（schema v8：`dungeon_clear` +
-  `chapter_reward` + `dungeon_attempt`；载入日志
-  `230 chapters, 2267 dungeons, 39 special dungeons`），带 `PKQ_NANM_STATE=4`，
+- **商店未真机验**：协议层已断言（第 13c 步 / 阶段 8），但商店入口的点击坐标、
+  货币图标/限购文案都还没在模拟器上看过。进店前先确认当前在哪一层。
+- 服务端 `12381` 跑的是**最新二进制**（schema v10：`dungeon_clear` +
+  `chapter_reward` + `dungeon_attempt` + `shop_purchase`；载入日志
+  `230 chapters, 2267 dungeons, 39 special dungeons` 后跟
+  `101 shops, 1336 goods`），带 `PKQ_NANM_STATE=4`，
   没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，真实领奖走 `cs_nanm_get_reward`）。
   `data/pkq.db`：`world_boss` 为空（见下），
   `world_boss_season = (1, <now+3600>, 0, 5020, 10, 1000000, 3600, 5000)`（v3 参数列）；
-  `user_version = 8`（本轮重启时从 v7 迁移，新建空的 `dungeon_attempt`；
-  v7 备份在 `/tmp/pkq-v7-backup.db`，v6/v5/v4 也在 `/tmp`）。
-  48 个角色、`dungeon_clear` 0 行——`vsh11106` 的 `highest_stage=1` 是旧语义
-  （一个章节=一场），要看到副本界面的星级得重打第 1 章的 30001/30002。
+  `user_version = 10`（本轮从 v9 迁移，新建空的 `shop_purchase`；
+  v9 备份在 `/tmp/pkq-v9-backup.db`，v8/v7/v6/v5/v4 也在 `/tmp`）。
+  48 个角色、`dungeon_clear` 0 行、`shop_purchase` 0 行——`vsh11106` 的
+  `highest_stage=1` 是旧语义（一个章节=一场），要看到副本界面的星级得重打第 1 章的
+  30001/30002。
   **榜单现在是空的**：上一届在 v3 迁移那次启动时正好到期，
   按设计自动翻篇清榜；`role.energy_updated_at = 0`（迁移默认值，首次登录起算）。
   想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
