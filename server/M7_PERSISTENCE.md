@@ -1,0 +1,128 @@
+# M7 · 持久化规格（唯一权威）
+
+> 之前全仓只有 `HANDOFF_M5.md:117` 一句“M7 = 持久化”。本文把 M7 定死：
+> 要做到什么、怎么算过、怎么验。**动手前先读这一份**，
+> 进度与坑仍记在 `HANDOFF_NEXT.md`（§1/§5/§8）。
+
+## 目标
+
+1. 关服/重启/进程被杀，**玩家看到的状态不倒退**：等级、经验、金币、钻石、
+   能量、最高关卡、精灵、背包、装备位置、世界BOSS 榜单与领奖标记。
+2. 每条**改变状态**的请求在应答前落库，不依赖定时存档。
+3. 下线期间**该长的东西照常长**（能量恢复、赛季倒计时）。
+4. 赛季翻篇后「前回战报」仍能看上一届榜单。
+5. 新加字段能安全升级旧库（迁移），不用删库重来。
+
+非目标（留给后面的里程碑）：跨服/排行、交易审计、多角色、备份轮转。
+
+## 现状盘点
+
+| 表 | 关键列 | 谁写 | 谁验 |
+|---|---|---|---|
+| `account` | name / token | 登录、注册 | vertical_slice |
+| `role` | level, exp, gold, diamond, energy, highest_stage | 各 handler + 1 Hz 自动存档 | persistence_check 阶段 2/5 |
+| `ger` | type_id, star, level, exp | `SaveRole` 事务内 | vertical_slice / 阶段 5 |
+| `item` | item_id, count | `SaveRole` 事务内 | 阶段 5 |
+| `battle_log` | stage_id, seed, win | `OnBattleChallenge` | vertical_slice（回放） |
+| `world_boss` | role_id, name, damage, claimed | 打架、领奖 | 阶段 1–4 |
+| `world_boss_season` | end_time, last_hitter_role_id | 开服、打架、翻篇 | 阶段 2–4 |
+
+验收脚本：`python3 tools/persistence_check.py`（五阶段 18 条断言，末行
+`ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
+
+## 差距（按优先级）
+
+### P0-1 状态变更必须落库
+
+已修：`OnBattleChallenge`（能量/经验/金币/最高关卡）与
+`cs_battle_reset_dungeon` 原来只靠 1 Hz 自动存档，重启落在那一秒里会**退能量、
+丢奖励**。
+
+待办：给每个 mutating handler 补 `SaveRole`（或确认已有），并加断言：
+“请求 → 立刻 kill -9 → 重启 → 值还在”。建议写进 `persistence_check` 的
+阶段 6（用 `SIGKILL` 而不是 `SIGTERM`，才能证明不是退出钩子救的）。
+
+判据：`grep -n "role->" src/world.cpp` 里每条赋值附近都有 Save，或断言覆盖到。
+
+### P0-2 新列要能升级旧库
+
+现在建表全是 `CREATE TABLE IF NOT EXISTS`，**给旧库加列不会生效**：
+`data/pkq.db` 已经存在，将来 `ALTER TABLE role ADD COLUMN energy_updated_at`
+必须由代码执行，否则 `UPDATE role SET energy_updated_at=?` 直接报错。
+
+设计：
+
+```
+PRAGMA user_version;            // 当前架构版本，0 = 老库
+migrate():
+  v0 -> v1: 建 world_boss / world_boss_season（已有）
+  v1 -> v2: ALTER TABLE role ADD COLUMN energy_updated_at INTEGER NOT NULL DEFAULT 0
+  ...      每步一个事务，成功后设置 user_version
+```
+
+判据：拿一份**旧格式** db（可以 `git stash` 出老二进制跑一次生成）启动新二进制，
+数据不丢、新列有默认值、`user_version` 单调递增。
+
+### P0-3 离线能量恢复
+
+现状：tick 每 6 分钟给**在线**角色 +1（`kTicksPerEnergy`），下线/重启期间不恢复，
+所以“关掉服务器睡一晚”等于什么都没发生。
+
+设计：
+
+- `role.energy_updated_at`（unix 秒）；每次扣能量、每次 tick 加能量都更新。
+- 登录时：`gained = (now - energy_updated_at) / 360`，`energy = min(cap, energy + gained)`，
+  再把 `energy_updated_at += gained * 360`（余数留着，避免抖动丢时间）。
+- 在线 tick 复用同一套算法，删掉 `tick_ % kTicksPerEnergy` 那条特例。
+
+判据：`persistence_check` 里直接把 `energy_updated_at` 往前改 3 小时（或用
+`--time-warp` 参数），重启后能量按 360s/点 补齐，且不超过上限。
+
+### P1-1 「前回战报」需要留档
+
+客户端有两个页签（`当前战报` / `前回战报`），现在翻篇就把榜单删了，
+`前回战报` 永远是空的。
+
+设计：`world_boss_history(season_id, role_id, name, damage, rank)`，
+翻篇时把当前榜单整批拷进去（rank 用现有的排序规则算一次），
+`0x307B` 按参数选当前/上一届。
+
+判据：`PKQ_NANM_RESET=1` 翻篇后，`0x307D` 的“当前”为空、“前回”仍是上一届的行。
+
+### P1-2 世界BOSS 赛季参数进表
+
+`bossLevel / maxHp / 奖励 / 时长` 现在是常量（`world.hpp` 的 `kNanm*`）。
+做成 `world_boss_season(boss_type, level, max_hp, duration, reward)` 之后，
+换赛季只要改行，不用改代码。
+
+判据：改库里的 `max_hp`，重启后面板 HP 条和百分比跟着变。
+
+### P2 存档健壮性
+
+- `PRAGMA journal_mode=WAL`（现在就是，确认没被覆盖）+ 启动时
+  `PRAGMA integrity_check` 只打日志不阻断。
+- 退出时（SIGTERM）把 `roles_` 全量存一遍（现在只存 tick 里加载着的）。
+- 断线重连（`session` 换 socket）不再把角色当新角色处理。
+
+判据：`kill -TERM` 后立刻重启，`persistence_check` 阶段 2–5 全绿。
+
+## 验收矩阵（M7 完成 = 全绿）
+
+| # | 场景 | 期望 |
+|---|---|---|
+| 1 | 打一场 + 领奖 → 重启 | 金币、榜单、战报、领奖标记不变，赛季结束时间不变 |
+| 2 | 换角色打最后一下 → 重启 | 「最后一击」仍是那个角色 |
+| 3 | 打一关 → 重启 | 能量 −6、最高关卡 +1、背包不变 |
+| 4 | 请求后立刻 `kill -9` → 重启 | 该请求的效果在（P0-1） |
+| 5 | 旧库 → 新二进制 | 数据不丢，新列有默认值，`user_version` 升级（P0-2） |
+| 6 | 时间往前拨 3 小时 → 重启 | 能量按 360s/点补齐（P0-3） |
+| 7 | 强制翻篇 → 看两个页签 | 当前为空、前回有上一届（P1-1） |
+| 8 | 改库里的 `max_hp` → 重启 | 面板 HP/百分比跟着变（P1-2） |
+
+前三条已经有断言（`persistence_check` 阶段 1–5）；4–8 是 M7 要补的活。
+
+## 纪律
+
+- 任何新表/新列，**同一提交里**必须有：迁移步骤 + 断言 + 文档表格的一行。
+- 断言只认“重启后仍成立”的事实，不认内存状态。
+- 不再用“删库重来”当迁移方案。

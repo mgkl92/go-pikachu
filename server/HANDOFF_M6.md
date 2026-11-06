@@ -652,6 +652,12 @@ sort desc; sum top stypeneed1
 - 表 60 `xml/formation/formation_poor`：属性池 id → 9 组 `(attr, min, max)`
 - 表 61 `xml/formation/formation_effect`：见上
 
+**真机（本轮）**：阵型宝石从 `3105`（1级眩晕宝石 / Star 1）换成 `3503`
+（7级眩晕宝石 / Star 5），队伍 → 布阵 的「全体精灵破甲+10」面板从
+`有效星级：1` 变成 **`有效星级：5`**（`1/4` 的宝石计数不变，因为只有 1 颗）。
+想再大就得给角色多配几只精灵，让 4 个槽位各带一颗 stype-1 宝石
+（`formation_effect.stypeneed1 = 4` 才是求和上限 4×7=28）。
+
 宝石是 `ItemData`，装备位置存在 `ItemData+0x48`（`setItemPos`），由
 `ItemData::ReadFromEquipSteam @0x1ca8a28` 从**装备流**解析；`sc_item_bag`
 走的是普通 `ReadFromItemSteam`，不带位置。装备到队伍结构则由

@@ -28,7 +28,8 @@
 `ALL CHECKS PASSED`；榜单现在会持久化，所以**同一个 db 连跑两遍也要全绿**——
 断言只钉本轮的账号，不假设榜单是空的）+ `python3 tools/persistence_check.py`。
 
-> **M7 = 持久化**，但全仓只在 `HANDOFF_M5.md:117` 提过一句，**没有规格**。
+> **M7 = 持久化**：规格已写定，见 **`M7_PERSISTENCE.md`**（目标、差距 P0/P1/P2、
+> 八条验收矩阵、纪律）。动手前先读它，进度仍记在 §5.3。
 > 本轮已开了第一刀（世界BOSS 状态），验收点与剩余项见 §5.3。
 
 ---
@@ -171,8 +172,9 @@ PreReadString          0x1129074
 2. ~~`当前排名` 拿不到图~~ **已拿到**（`state 2` 面板：`Lv:10 / 992/1.00百万 /
    累计伤害 / 全体加攻+0% / 未鼓舞 / 挑战 / 自动挑战 / 当前排名`）。
    真机还顺带验了真伤害：结算 `造成伤害: 992`，再打一场面板血条 `992 → 1.98千`。
-3. **阵型星级更大**：给 role 多加 ger + 更高 Star 宝石即可（链路已通）：
-   `EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发。
+3. ~~阵型星级更大~~ **已做**：阵型宝石 `3105`(Star 1) → `3503`(Star 5)，
+   真机 队伍 → 布阵 的「有效星级: 1 → 5」。再往上只能靠多只精灵占满 4 个槽位
+   （`formation_effect.stypneed1 = 4`）。
 4. **战斗过程还是假的**：下发的 `structDatas` 仍是 `actionCount=0` 的
    “一帧秒杀”，客户端不播动作（结算页右上角「第1回合」是静态文本）。要做成
    逐回合动画得把 `BattleResult::log` 编成 action 流，客户端 action logic 是
@@ -204,8 +206,9 @@ PreReadString          0x1129074
 这次是我自己把面板推死的，白追了两轮反编译。留了一个旁证：把 push 全关掉
 （`PKQ_NANM_NO_PUSH=1`，已在修复里删掉）时面板能留住。
 
-3. **阵型星级更大**：给 role 多加 ger + 更高 Star 宝石即可（链路已通）：
-   `EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发。
+3. ~~阵型星级更大~~ **已做**：阵型宝石 `3105`(Star 1) → `3503`(Star 5)，
+   真机 队伍 → 布阵 的「有效星级: 1 → 5」。再往上只能靠多只精灵占满 4 个槽位
+   （`formation_effect.stypneed1 = 4`）。
 4. **战斗过程还是假的**：伤害已经是 `ResolveBattle` 算的，但下发的 `structDatas`
    仍是 `actionCount=0` 的“一帧秒杀”，客户端不播动作；要做成逐回合动画得把
    `BattleResult::log` 编成 action 流（客户端侧 action logic 是空 stub，风险高）。

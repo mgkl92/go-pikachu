@@ -81,10 +81,13 @@ inline constexpr int64_t kNanmRewardGold = 5000;
 inline constexpr uint32_t kStarterTypeId = 5020;      // 妙蛙种子
 inline constexpr uint32_t kExpPotionItemId = 32128;   // 经验果
 inline constexpr uint32_t kExpPotionValue = 500;
-// 1级眩晕宝石: Type 65 / SType 1 / Star 1 in xml/item. The formation screen
-// scores a team slot by the Star of the item equipped at position 33, so this
-// is what makes 有效星级 and the effect progress non-zero.
-inline constexpr uint32_t kFormationGemItemId = 3105;
+// 7级眩晕宝石: Type 65 / SType 1 / Star 5 in xml/item (3105 is the Star 1 one).
+// PM_NodeFormationTeamEffect::onResetWnd collects the Star of every item equipped
+// at position 33 whose template SType is 1, keeps the highest
+// formation_effect.stypeneed1 (4 for 阵型 1) of them and sums them into 有效星级,
+// so the gem's Star is exactly what the team screen shows. A 5-star gem turns the
+// old 有效星级:1 into 5 with a single fielded spirit.
+inline constexpr uint32_t kFormationGemItemId = 3503;
 inline constexpr uint8_t kFormationGemPos = 33;
 inline constexpr uint16_t kEnergyPerBattle = 6;
 inline constexpr uint16_t kEnergyCap = 120;
