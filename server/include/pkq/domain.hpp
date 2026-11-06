@@ -57,6 +57,9 @@ struct Role {
   // stage_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, StageClear> stage_clears;
+  // Set by RecordStageClear and cleared after a successful SaveRole, so the 1 Hz
+  // autosave does not rewrite every row once a second for nothing.
+  bool stage_clears_dirty = false;
 
   [[nodiscard]] uint8_t StageStars(uint32_t stage_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or

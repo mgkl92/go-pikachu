@@ -418,10 +418,13 @@ bool Repository::SaveRole(Role& role) {
     Exec("ROLLBACK");
     return false;
   }
-  return Exec("COMMIT");
+  if (!Exec("COMMIT")) return false;
+  role.stage_clears_dirty = false;
+  return true;
 }
 
 bool Repository::SaveStageClears(const Role& role) {
+  if (!role.stage_clears_dirty) return true;
   for (const auto& [stage_id, clear] : role.stage_clears) {
     Statement stmt(db_,
                    "INSERT INTO stage_clear(role_id,stage_id,stars,best_rounds) "

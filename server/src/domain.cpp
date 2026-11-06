@@ -82,6 +82,7 @@ bool Role::RecordStageClear(uint32_t stage_id, uint8_t stars, uint8_t rounds) {
   if (stars <= clear.stars) return false;
   clear.stars = stars;
   clear.best_rounds = rounds;
+  stage_clears_dirty = true;
   return true;
 }
 
