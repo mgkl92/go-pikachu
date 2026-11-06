@@ -113,6 +113,41 @@ void WriteSpecialRewardInfo(SerBuffer* out, const SpecialDungeonProto& dungeon) 
                   0, items);
 }
 
+// One sMailCell, in the order TK_MailsOperator::insert @0x1d8b48c reads it (see
+// the field map in world.hpp). A wrong byte here does not fail a check, it makes
+// the client walk the rest of the frame at the wrong offset, so the shape is the
+// whole point of this function.
+void WriteMailRecord(const Mail& mail, SerBuffer* out) {
+  out->WriteU64(static_cast<uint64_t>(mail.id));
+  out->WriteU8(0);  // sMailCell+0x08: 2 is the 好友 mail title, 0 = plain
+  // +0x0c: a non-zero value makes PM_LayerSystemMailDetail skip its title and
+  // content fallback, so it stays 0 for a mail we author ourselves.
+  out->WriteU32(0);
+  out->WriteString(mail.title);
+  out->WriteString(mail.content);
+  out->WriteU32(mail.send_time);
+  out->WriteU16(mail.tid);
+  // ParamListParser: the @(0)@ values a template can reference. Only a mail that
+  // uses an xml/email_system tid would need entries, and the server sends tid 0.
+  out->WriteU16(0);
+  const bool has_reward = !mail.items.empty() || !mail.gers.empty();
+  out->WriteU16(has_reward ? 1 : 0);
+  if (has_reward) {
+    out->WriteU16(static_cast<uint16_t>(mail.items.size()));
+    for (const ItemStack& stack : mail.items) {
+      out->WriteU16(static_cast<uint16_t>(stack.item_id));
+      out->WriteU32(stack.count);
+    }
+    out->WriteU16(static_cast<uint16_t>(mail.gers.size()));
+    for (const ItemStack& stack : mail.gers) {
+      out->WriteU16(static_cast<uint16_t>(stack.item_id));
+      out->WriteU32(stack.count);
+    }
+  }
+  out->WriteU32(0);  // sMailCell+0xac
+  out->WriteU8(0);   // sMailCell+0xb0
+}
+
 bool ChapterPerfect(const Role* role, const Catalog& catalog, const StageProto& chapter) {
   const std::vector<uint32_t>& dungeons = catalog.DungeonsOfChapter(chapter.id);
   if (dungeons.empty()) return false;
@@ -399,6 +434,7 @@ void World::EnsureRoleBound(SessionState* session) {
               static_cast<unsigned long long>(session->id),
               static_cast<long long>(role->id));
   EnsureStarterInventory(roles_[role->id].get());
+  EnsureDemoMail(roles_[role->id].get());
 }
 
 void World::EnsureStarterInventory(Role* role) {
@@ -413,6 +449,25 @@ void World::EnsureStarterInventory(Role* role) {
   std::printf("[world] role %lld backfilled with formation gem %u\n",
               static_cast<long long>(role->id),
               static_cast<unsigned>(kFormationGemItemId));
+}
+
+void World::EnsureDemoMail(Role* role) {
+  // PROBE: the shipped client has no way to author a system mail, so a real
+  // device would show an empty mailbox and the record layout would stay
+  // unverified. Behind an env var this plants one 系统信息 mail with a claimable
+  // stack, which is exactly what the phone needs to exercise 0x2C8A/0x2C8F.
+  if (role == nullptr || std::getenv("PKQ_MAIL_DEMO") == nullptr) return;
+  if (role->MailCount(1) != 0) return;
+  Mail mail;
+  mail.box = 1;
+  mail.tid = 0;  // no xml/email_system template: the client shows 系统信息
+  mail.content = "Demo mail from the MVP server.";
+  mail.send_time = static_cast<uint32_t>(std::time(nullptr));
+  mail.expire_time = mail.send_time + 30u * 24u * 3600u;
+  mail.items.push_back(ItemStack{kExpPotionItemId, 3});
+  role->AddMail(std::move(mail));
+  repository_->SaveRole(*role);
+  std::printf("[world] demo mail seeded for role %lld\n", static_cast<long long>(role->id));
 }
 
 void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, SerBuffer* out) {
@@ -449,6 +504,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleDungeonRaids: OnBattleDungeonRaids(session, in, out); break;
     case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
+    case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
+    case kCmdMailInfo: OnMailInfo(session, in, out); break;
+    case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
+    case kCmdMailGrant: OnMailGrant(session, in, out); break;
     case kCmdItemBag: OnItemBag(session, in, out); break;
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
@@ -768,6 +827,7 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
   session->role_id = role->id;
   roles_[role->id] = std::make_shared<Role>(*role);
   EnsureStarterInventory(roles_[role->id].get());
+  EnsureDemoMail(roles_[role->id].get());
 
   // Real layout (TK_LayerFirstLogin::sc_account_login): u16 code, then u8 flags.
   // flag1 is read as "role exists" (1): when 0 the client shows the role-create
@@ -2292,6 +2352,140 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(cost), static_cast<unsigned>(goods->money_type),
               static_cast<unsigned>(total), static_cast<long long>(role->gold),
               static_cast<long long>(role->diamond), granted.items.size());
+}
+
+void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_mail_unread_num has no body: the client asks once while loading and the
+  // counters it gets back feed the mail button's red dot.
+  Role* role = RoleOf(session);
+  out->WriteU16(kMailBoxCount);
+  for (uint8_t box = 1; box <= kMailBoxCount; ++box) {
+    const size_t count = role == nullptr ? 0 : role->MailCount(box);
+    out->WriteU8(static_cast<uint8_t>(std::min<size_t>(count, 255)));
+  }
+}
+
+void World::OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t box = 0;
+  uint64_t cursor = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU8(&box) || box < 1 || box > kMailBoxCount) {
+    out->WriteU8(0);  // status != 1 makes the client drop the rest of the frame
+    return;
+  }
+  // The cursor is the id of the first mail the client already has; replying with
+  // the whole box keeps the two sides in sync whatever the cursor says.
+  (void)in->ReadU64(&cursor);
+  out->WriteU8(1);  // status
+  out->WriteU8(box);
+  out->WriteU8(1);  // flag: a mail list follows
+  std::vector<const Mail*> mails;
+  if (role != nullptr) {
+    for (const Mail& mail : role->mails) {
+      if (mail.box == box) mails.push_back(&mail);
+    }
+  }
+  // insert() re-sorts by id anyway; sending them in id order keeps the wire
+  // order equal to what the list shows.
+  std::sort(mails.begin(), mails.end(),
+            [](const Mail* a, const Mail* b) { return a->id < b->id; });
+  out->WriteU16(static_cast<uint16_t>(mails.size()));
+  for (const Mail* mail : mails) WriteMailRecord(*mail, out);
+  // The trailing unread block has the same shape as 0x2C9D and re-arms every
+  // tab's red dot in one go.
+  out->WriteU16(kMailBoxCount);
+  for (uint8_t box_index = 1; box_index <= kMailBoxCount; ++box_index) {
+    const size_t count = role == nullptr ? 0 : role->MailCount(box_index);
+    out->WriteU8(static_cast<uint8_t>(std::min<size_t>(count, 255)));
+  }
+}
+
+void World::OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint64_t mail_id = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU64(&mail_id)) {
+    out->WriteU8(kMailDrawMissing);
+    return;
+  }
+  const Mail* mail = role->FindMail(static_cast<int64_t>(mail_id));
+  if (mail == nullptr) {
+    // Status 2 is the client's "该邮件不存在、或者已被领过了" text and also makes it
+    // drop the row, so a stale list heals itself.
+    out->WriteU8(kMailDrawMissing);
+    return;
+  }
+  // Copy what is needed before the mail is erased: RemoveMail invalidates the
+  // pointer, and the reward has to be paid from the very row that is dropped.
+  const std::vector<ItemStack> items = mail->items;
+  const std::vector<ItemStack> gers = mail->gers;
+  std::vector<RewardEntry> entries;
+  entries.reserve(items.size() + gers.size());
+  for (const ItemStack& stack : items) {
+    entries.push_back(RewardEntry{1, stack.item_id, stack.count});
+  }
+  for (const ItemStack& stack : gers) {
+    entries.push_back(RewardEntry{2, stack.item_id, stack.count});
+  }
+  const GrantedRewards granted = GrantRewards(role, entries);
+  for (const ItemStack& stack : gers) {
+    const GerProto* proto = catalog_->FindGer(stack.item_id);
+    if (proto == nullptr) {
+      std::printf("[world] mail %llu wants ger %u that is not in xml/general\n",
+                  static_cast<unsigned long long>(mail_id),
+                  static_cast<unsigned>(stack.item_id));
+      continue;
+    }
+    // Same cap the shop uses: the row is server-authored, but a corrupted reply
+    // must not spin here either.
+    for (uint32_t i = 0; i < stack.count && role->gers.size() < 200; ++i) {
+      Ger ger;
+      ger.type_id = proto->type_id;
+      ger.star = proto->star;
+      role->gers.push_back(ger);
+    }
+  }
+  role->RemoveMail(static_cast<int64_t>(mail_id));
+  // One transaction: the reward and the delete it was paid for land together.
+  repository_->SaveRole(*role);
+  out->WriteU8(kMailDrawOk);
+  std::printf("[world] mail claim role=%lld mail=%llu items=%zu gers=%zu gold=%lld "
+              "diamond=%lld\n",
+              static_cast<long long>(role->id), static_cast<unsigned long long>(mail_id),
+              granted.items.size(), gers.size(), static_cast<long long>(role->gold),
+              static_cast<long long>(role->diamond));
+}
+
+void World::OnMailGrant(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // Test-only (kCmdMailGrant): authoring a mail is not something the shipped
+  // client can do for a system mailbox, so the slice test creates its own.
+  uint8_t box = 0;
+  uint16_t tid = 0;
+  std::string content;
+  uint16_t item_id = 0;
+  uint32_t item_count = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU8(&box) || !in->ReadU16(&tid) ||
+      !in->ReadString(&content) || !in->ReadU16(&item_id) || !in->ReadU32(&item_count) ||
+      box < 1 || box > kMailBoxCount) {
+    out->WriteU8(0);
+    out->WriteU64(0);
+    return;
+  }
+  Mail mail;
+  mail.box = box;
+  mail.tid = tid;
+  mail.content = content;
+  mail.send_time = static_cast<uint32_t>(std::time(nullptr));
+  if (item_id != 0 && item_count != 0) mail.items.push_back(ItemStack{item_id, item_count});
+  Mail* added = role->AddMail(std::move(mail));
+  repository_->SaveRole(*role);  // assigns the row id the client will claim with
+  out->WriteU8(1);
+  out->WriteU64(static_cast<uint64_t>(added->id));
+  std::printf("[world] mail grant role=%lld mail=%lld box=%u tid=%u item=%u x%u\n",
+              static_cast<long long>(role->id), static_cast<long long>(added->id),
+              static_cast<unsigned>(box), static_cast<unsigned>(tid),
+              static_cast<unsigned>(item_id), static_cast<unsigned>(item_count));
 }
 
 void World::OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out) {

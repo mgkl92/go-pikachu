@@ -3,6 +3,9 @@
 #include <sqlite3.h>
 
 #include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace pkq {
@@ -67,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 10;
+constexpr int kSchemaVersion = 11;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -132,6 +135,41 @@ Account ReadAccount(sqlite3_stmt* stmt) {
   account.name = name == nullptr ? "" : name;
   account.token = token == nullptr ? "" : token;
   return account;
+}
+
+// The two reward maps of a mail are stored as "id:count,id:count" in one TEXT
+// column each. They hold a handful of entries at most, so a flat list is easier
+// to inspect with sqlite3 than a second table would be.
+std::string EncodeStacks(const std::vector<ItemStack>& stacks) {
+  std::string out;
+  for (const ItemStack& stack : stacks) {
+    if (!out.empty()) out.push_back(',');
+    out += std::to_string(stack.item_id);
+    out.push_back(':');
+    out += std::to_string(stack.count);
+  }
+  return out;
+}
+
+std::vector<ItemStack> DecodeStacks(const char* text) {
+  std::vector<ItemStack> stacks;
+  if (text == nullptr) return stacks;
+  const std::string raw(text);
+  size_t pos = 0;
+  while (pos < raw.size()) {
+    const size_t end = raw.find(',', pos);
+    const std::string entry = raw.substr(pos, end == std::string::npos ? end : end - pos);
+    const size_t colon = entry.find(':');
+    if (colon != std::string::npos) {
+      ItemStack stack;
+      stack.item_id = static_cast<uint32_t>(std::strtoul(entry.substr(0, colon).c_str(), nullptr, 10));
+      stack.count = static_cast<uint32_t>(std::strtoul(entry.substr(colon + 1).c_str(), nullptr, 10));
+      if (stack.item_id != 0 && stack.count != 0) stacks.push_back(stack);
+    }
+    if (end == std::string::npos) break;
+    pos = end + 1;
+  }
+  return stacks;
 }
 
 }  // namespace
@@ -283,6 +321,29 @@ bool Repository::Migrate() {
     version = 10;
     if (!SetUserVersion(version)) return false;
   }
+  // v10 -> v11: the mailbox. A mail is owned by a role, carries its template id
+  // (xml/email_system) and its two reward maps, and is deleted once claimed, so
+  // the table only ever holds what cs_mail_info still has to hand out.
+  if (version < 11) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS mail("
+              "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+              "role_id INTEGER NOT NULL,"
+              "box INTEGER NOT NULL DEFAULT 1,"
+              "tid INTEGER NOT NULL DEFAULT 0,"
+              "title TEXT NOT NULL DEFAULT '',"
+              "content TEXT NOT NULL DEFAULT '',"
+              "send_time INTEGER NOT NULL DEFAULT 0,"
+              "expire_time INTEGER NOT NULL DEFAULT 0,"
+              "is_read INTEGER NOT NULL DEFAULT 0,"
+              "items TEXT NOT NULL DEFAULT '',"
+              "gers TEXT NOT NULL DEFAULT '',"
+              "created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')))")) {
+      return false;
+    }
+    if (!Exec("CREATE INDEX IF NOT EXISTS idx_mail_role ON mail(role_id)")) return false;
+    version = 11;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -366,6 +427,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadChapterRewards(&role);
   LoadDungeonAttempts(&role);
   LoadShopPurchases(&role);
+  LoadMails(&role);
   return role;
 }
 
@@ -554,8 +616,9 @@ bool Repository::SaveRole(Role& role) {
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
   const bool shop_ok = SaveShopPurchases(role);
+  const bool mails_ok = SaveMails(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
-      !shop_ok) {
+      !shop_ok || !mails_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -567,7 +630,90 @@ bool Repository::SaveRole(Role& role) {
   return true;
 }
 
-bool Repository::SaveDungeonClears(const Role& role) {
+bool Repository::SaveMails(Role& role) {
+  if (!role.mails_dirty) return true;
+  for (int64_t mail_id : role.mails_removed) {
+    Statement stmt(db_, "DELETE FROM mail WHERE id=?1");
+    stmt.BindInt64(1, mail_id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] delete mail failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  role.mails_removed.clear();
+  for (Mail& mail : role.mails) {
+    const std::string items = EncodeStacks(mail.items);
+    const std::string gers = EncodeStacks(mail.gers);
+    if (mail.id == 0) {
+      Statement stmt(db_,
+                     "INSERT INTO mail(role_id,box,tid,title,content,send_time,"
+                     "expire_time,is_read,items,gers) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)");
+      stmt.BindInt64(1, role.id);
+      stmt.BindInt(2, mail.box);
+      stmt.BindInt(3, mail.tid);
+      stmt.BindText(4, mail.title);
+      stmt.BindText(5, mail.content);
+      stmt.BindInt64(6, mail.send_time);
+      stmt.BindInt64(7, mail.expire_time);
+      stmt.BindInt(8, mail.is_read);
+      stmt.BindText(9, items);
+      stmt.BindText(10, gers);
+      if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+        std::fprintf(stderr, "[db] insert mail failed: %s\n", sqlite3_errmsg(db_));
+        return false;
+      }
+      // The id has to be stable from here on: the client keeps it and claims the
+      // mail with it, so a renumber on the next save would lose the claim.
+      mail.id = sqlite3_last_insert_rowid(db_);
+      continue;
+    }
+    Statement stmt(db_,
+                   "UPDATE mail SET box=?1,tid=?2,title=?3,content=?4,send_time=?5,"
+                   "expire_time=?6,is_read=?7,items=?8,gers=?9 WHERE id=?10");
+    stmt.BindInt(1, mail.box);
+    stmt.BindInt(2, mail.tid);
+    stmt.BindText(3, mail.title);
+    stmt.BindText(4, mail.content);
+    stmt.BindInt64(5, mail.send_time);
+    stmt.BindInt64(6, mail.expire_time);
+    stmt.BindInt(7, mail.is_read);
+    stmt.BindText(8, items);
+    stmt.BindText(9, gers);
+    stmt.BindInt64(10, mail.id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] update mail failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  role.mails_dirty = false;
+  return true;
+}
+
+bool Repository::LoadMails(Role* role) {
+  Statement stmt(db_,
+                 "SELECT id,box,tid,title,content,send_time,expire_time,is_read,items,gers "
+                 "FROM mail WHERE role_id=?1 ORDER BY id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    Mail mail;
+    mail.id = sqlite3_column_int64(stmt.stmt, 0);
+    mail.box = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
+    mail.tid = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
+    const auto* title = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 3));
+    const auto* content = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 4));
+    mail.title = title == nullptr ? "" : title;
+    mail.content = content == nullptr ? "" : content;
+    mail.send_time = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+    mail.expire_time = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 6));
+    mail.is_read = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 7));
+    mail.items = DecodeStacks(
+        reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 8)));
+    mail.gers = DecodeStacks(
+        reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 9)));
+    role->mails.push_back(std::move(mail));
+  }
+  return true;
+}bool Repository::SaveDungeonClears(const Role& role) {
   if (!role.dungeon_clears_dirty) return true;
   for (const auto& [dungeon_id, clear] : role.dungeon_clears) {
     Statement stmt(db_,

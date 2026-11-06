@@ -1,6 +1,7 @@
 #include "pkq/domain.hpp"
 
 #include <algorithm>
+#include <utility>
 
 #include "pkq/catalog.hpp"
 
@@ -149,6 +150,40 @@ uint32_t Role::RecordShopPurchase(uint32_t goods_id, uint32_t count) {
   bought += count;
   shop_purchases_dirty = true;
   return bought;
+}
+
+size_t Role::MailCount(uint8_t box) const {
+  size_t count = 0;
+  for (const Mail& mail : mails) {
+    if (mail.box == box) ++count;
+  }
+  return count;
+}
+
+Mail* Role::FindMail(int64_t mail_id) {
+  for (Mail& mail : mails) {
+    if (mail.id == mail_id) return &mail;
+  }
+  return nullptr;
+}
+
+Mail* Role::AddMail(Mail mail) {
+  mails.push_back(std::move(mail));
+  mails_dirty = true;
+  return &mails.back();
+}
+
+bool Role::RemoveMail(int64_t mail_id) {
+  for (auto it = mails.begin(); it != mails.end(); ++it) {
+    if (it->id != mail_id) continue;
+    // A mail that was never saved has no row to delete; keeping 0 out of the
+    // list stops SaveMails from issuing a DELETE that matches nothing.
+    if (it->id != 0) mails_removed.push_back(it->id);
+    mails.erase(it);
+    mails_dirty = true;
+    return true;
+  }
+  return false;
 }
 
 }  // namespace pkq

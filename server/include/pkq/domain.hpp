@@ -39,6 +39,27 @@ struct DungeonAttempt {
   uint16_t reset_times = 0;
 };
 
+// One mail of a role's mailbox (schema v11). `box` is the kmMailsTable category
+// the client asks cs_mail_info (0x2C89) for, 1..5; `tid` indexes the client's
+// xml/email_system template. tid 0 means "no template": the client then falls
+// back to its own "系统信息" title and renders `content` verbatim, which is what
+// the server uses for mails whose text it invents. `items` and `gers` are the
+// two reward maps of sMailCell (+0x48 and +0x78 on the client): item id -> count
+// and spirit type id -> count. A mail is deleted once it is claimed, so there is
+// no claimed flag.
+struct Mail {
+  int64_t id = 0;  // wire id; assigned by the repository on first save
+  uint8_t box = 1;
+  uint16_t tid = 0;
+  std::string title;
+  std::string content;
+  uint32_t send_time = 0;
+  uint32_t expire_time = 0;
+  uint8_t is_read = 0;
+  std::vector<ItemStack> items;
+  std::vector<ItemStack> gers;
+};
+
 struct Account {
   int64_t id = 0;
   std::string name;
@@ -89,6 +110,12 @@ struct Role {
   // belongs to exactly one shop in the table, so one map is enough.
   std::unordered_map<uint32_t, uint32_t> shop_purchases;
   bool shop_purchases_dirty = false;
+  // Mailbox, ordered by id the way the client re-sorts it after insert().
+  // `mails_removed` carries the ids a claim dropped so the delete lands in the
+  // same transaction as the reward that was paid for it.
+  std::vector<Mail> mails;
+  std::vector<int64_t> mails_removed;
+  bool mails_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
@@ -110,6 +137,14 @@ struct Role {
   [[nodiscard]] uint32_t ShopBought(uint32_t goods_id) const;
   // Records `count` more units of a goods. Returns the new total.
   uint32_t RecordShopPurchase(uint32_t goods_id, uint32_t count);
+
+  [[nodiscard]] size_t MailCount(uint8_t box) const;
+  [[nodiscard]] Mail* FindMail(int64_t mail_id);
+  // Appends a mail with id 0 (the repository assigns the real one) and marks
+  // the mailbox dirty.
+  Mail* AddMail(Mail mail);
+  // Drops a mail and remembers the id so SaveRole deletes the row.
+  bool RemoveMail(int64_t mail_id);
 
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;

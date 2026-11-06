@@ -29,6 +29,10 @@ CMD_BATTLE_DUNGEON_RAIDS = 0x27E6
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
 CMD_SHOP_BUY = 0x29D0
+CMD_MAIL_UNREAD_NUM = 0x2C9C
+CMD_MAIL_INFO = 0x2C89
+CMD_MAIL_DRAW_REWARD = 0x2C8E
+CMD_MAIL_GRANT = 0xF004
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
@@ -81,6 +85,13 @@ SHOP_UNION_ID = 21000
 SHOP_GOODS_UNION = 40725
 SHOP_VIP_ID = 10001
 SHOP_GOODS_VIP = 30001
+# Mail step. The item is one the other checks already consume, so a claim that
+# hands out three of them cannot break any later absolute count.
+MAIL_BOX = 1
+MAIL_TID = 0  # tid 0 = no xml/email_system template: the client shows 系统信息
+MAIL_ITEM = 32128  # 经验果
+MAIL_ITEM_COUNT = 3
+MAIL_TEXT = "vertical slice mail"
 # Kept for the callers that still talk about "the stage under test".
 STAGE_ID = CHAPTER_ID
 
@@ -289,6 +300,69 @@ def shop_buy(client: "Client", shop_id: int, goods_id: int, num: int = 1) -> int
     """cs_shop_buy (0x29D0) -> 0x29D1: a single status byte (1 = success)."""
     return Reader(
         client.call(CMD_SHOP_BUY, struct.pack(">HHH", shop_id, goods_id, num)).payload).u8()
+
+
+def mail_unread(client: "Client") -> list[int]:
+    """cs_mail_unread_num (0x2C9C, empty body) -> 0x2C9D: u16 n + n u8 counts."""
+    r = Reader(client.call(CMD_MAIL_UNREAD_NUM).payload)
+    return [r.u8() for _ in range(r.u16())]
+
+
+def mail_info(client: "Client", box: int) -> dict:
+    """cs_mail_info (0x2C89) -> 0x2C8A, decoded per TK_MailsOperator::insert.
+
+    The request is {u8 table, u64 cursor}: TK_MailData::cs_mail_info @0x1d7fc28
+    sends the id of the first mail it already cached (0 for an empty box), and the
+    server answers with the whole box regardless.
+    """
+    r = Reader(client.call(CMD_MAIL_INFO, struct.pack(">BQ", box, 0)).payload)
+    status = r.u8()
+    result = {"status": status, "mailbox": None, "flag": None, "mails": [], "unread": []}
+    if status != 1:
+        return result
+    result["mailbox"] = r.u8()
+    result["flag"] = r.u8()
+    for _ in range(r.u16()):
+        mail = {}
+        mail["id"] = r.u64()
+        mail["kind"] = r.u8()
+        r.u32()
+        mail["title"] = r.string()
+        mail["content"] = r.string()
+        mail["time"] = r.u32()
+        mail["tid"] = r.u16()
+        for _ in range(r.u16()):  # ParamListParser entries
+            mail.setdefault("params", 0)
+            mail["params"] += 1
+            raise AssertionError("the server never sends mail params")
+        mail["items"] = []
+        mail["gers"] = []
+        if r.u16():
+            mail["items"] = [(r.u16(), r.u32()) for _ in range(r.u16())]
+            mail["gers"] = [(r.u16(), r.u32()) for _ in range(r.u16())]
+        r.u32()
+        r.u8()
+        result["mails"].append(mail)
+    result["unread"] = [r.u8() for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"mail_info left {len(r.data) - r.pos} bytes"
+    return result
+
+
+def mail_grant(client: "Client", box: int, tid: int, content: str, item_id: int,
+               item_count: int) -> int:
+    """Server-local kCmdMailGrant (0xF004) -> {u8 status, u64 mailId}."""
+    text = content.encode("utf-8")
+    body = struct.pack(">BH", box, tid) + struct.pack(">H", len(text)) + text
+    body += struct.pack(">HI", item_id, item_count)
+    r = Reader(client.call(CMD_MAIL_GRANT, body).payload)
+    assert r.u8() == 1, "mail grant refused"
+    return r.u64()
+
+
+def mail_draw(client: "Client", mail_id: int) -> int:
+    """cs_mail_draw_reward (0x2C8E, u64 mailId) -> 0x2C8F: one status byte."""
+    return Reader(
+        client.call(CMD_MAIL_DRAW_REWARD, struct.pack(">Q", mail_id)).payload).u8()
 
 
 def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
@@ -1028,6 +1102,46 @@ def run(port: int, account: str) -> bool:
     unknown_status = shop_buy(client, SHOP_WEAPON_ID, 9999)
     failures += not step("an unknown goods answers the generic status 0",
                          unknown_status == 0, f"status={unknown_status}")
+
+    # 13d. Mail: cs_mail_unread_num (0x2C9C), cs_mail_info (0x2C89) and
+    # cs_mail_draw_reward (0x2C8E). The record layout is the one
+    # TK_MailsOperator::insert @0x1d8b48c parses (see world.hpp), so a wrong
+    # field width would desync every following mail in the same frame.
+    failures += not step("cs_mail_unread_num starts with five empty boxes",
+                         mail_unread(client) == [0] * 5, f"unread={mail_unread(client)}")
+    bag_before_mail = dict(bag_items(client))
+    mail_id = mail_grant(client, MAIL_BOX, MAIL_TID, MAIL_TEXT, MAIL_ITEM, MAIL_ITEM_COUNT)
+    failures += not step("the mailbox counter follows a granted mail",
+                         mail_id > 0 and mail_unread(client) == [1, 0, 0, 0, 0],
+                         f"id={mail_id} unread={mail_unread(client)}")
+    inbox = mail_info(client, MAIL_BOX)
+    mail = inbox["mails"][0] if inbox["mails"] else {}
+    failures += not step(
+        "cs_mail_info returns the mail as an sMailCell record",
+        inbox["status"] == 1 and inbox["mailbox"] == MAIL_BOX and inbox["flag"] == 1
+        and len(inbox["mails"]) == 1 and mail.get("id") == mail_id
+        and mail.get("tid") == MAIL_TID and mail.get("content") == MAIL_TEXT
+        and mail.get("items") == [(MAIL_ITEM, MAIL_ITEM_COUNT)] and mail.get("gers") == []
+        and mail.get("time", 0) > 0 and inbox["unread"] == [1, 0, 0, 0, 0],
+        f"status={inbox['status']} mail={mail} unread={inbox['unread']}")
+    failures += not step("an empty mailbox answers an empty list, not an error",
+                         mail_info(client, MAIL_BOX + 1)["mails"] == [],
+                         f"box2={mail_info(client, MAIL_BOX + 1)}")
+    claim = mail_draw(client, mail_id)
+    bag_after_mail = dict(bag_items(client))
+    failures += not step(
+        "cs_mail_draw_reward pays the reward map into the bag",
+        claim == 1 and bag_after_mail.get(MAIL_ITEM, 0)
+        == bag_before_mail.get(MAIL_ITEM, 0) + MAIL_ITEM_COUNT,
+        f"status={claim} item {bag_before_mail.get(MAIL_ITEM, 0)} -> "
+        f"{bag_after_mail.get(MAIL_ITEM, 0)}")
+    failures += not step("a claimed mail leaves the box and the counter",
+                         mail_unread(client) == [0] * 5
+                         and mail_info(client, MAIL_BOX)["mails"] == [],
+                         f"unread={mail_unread(client)}")
+    again = mail_draw(client, mail_id)
+    failures += not step("claiming twice answers the client's 领取失败 text",
+                         again == 2, f"status={again}")
 
     # 14. world boss: a fight adds damage and the next panel open reports it.
     # cs_nanm_fight -> 0x3090 reads u8 result, u16 prefix, u16 fighter count.

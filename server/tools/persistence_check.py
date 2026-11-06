@@ -44,12 +44,14 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
                             bag_items, battle_progress, read_gold, role_snapshot, shop_buy,
                             shop_buy_num, CHAPTER_ID, DUNGEON_1, DUNGEON_2,
-                            SHOP_GOODS_WEAPON, SHOP_WEAPON_ID)
+                            SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
+                            MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
+                            mail_draw, mail_grant, mail_info)
 
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -627,6 +629,11 @@ def main() -> int:
         shop_buy_before = role_snapshot(client)
         shop_status = shop_buy(client, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON)
         shop_after = role_snapshot(client)
+        # The mailbox is the fifth inline save. The row id has to survive too:
+        # the client claims with the id it was handed, so a renumber would leave
+        # a mail nobody can ever collect.
+        mail_id = mail_grant(client, MAIL_BOX, MAIL_TID, MAIL_TEXT, MAIL_ITEM, MAIL_ITEM_COUNT)
+        bag_mail_before = dict(bag_items(client))
         server.kill()
         server.start()
         client = login(args.port, account)
@@ -635,6 +642,9 @@ def main() -> int:
         shop_rows = shop_buy_num(client)
         shop_repeat = shop_buy(client, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON)
         shop_stored = role_snapshot(client)
+        mail_stored = mail_info(client, MAIL_BOX)
+        mail_claim = mail_draw(client, mail_id)
+        bag_mail_after = dict(bag_items(client))
         client.close()
         failures += not step("the potion was consumed and the stage was cleared",
                              used == 0 and fight_code == 1
@@ -680,6 +690,27 @@ def main() -> int:
             and shop_stored["coin"] == shop_after["coin"],
             f"status={shop_status} rows={shop_rows} repeat={shop_repeat} "
             f"coin {shop_buy_before['coin']}->{shop_after['coin']}->{stored['coin']}")
+        failures += not step(
+            "SIGKILL keeps the mail (cs_mail_grant saved)",
+            [m["id"] for m in mail_stored["mails"]] == [mail_id]
+            and [m["content"] for m in mail_stored["mails"]] == [MAIL_TEXT],
+            f"id={mail_id} mails={mail_stored['mails']}")
+        failures += not step(
+            "the stored mail still pays its reward map",
+            mail_claim == 1
+            and bag_mail_after.get(MAIL_ITEM, 0)
+            == bag_mail_before.get(MAIL_ITEM, 0) + MAIL_ITEM_COUNT,
+            f"status={mail_claim} item {bag_mail_before.get(MAIL_ITEM, 0)} -> "
+            f"{bag_mail_after.get(MAIL_ITEM, 0)}")
+        # The delete has to be as durable as the reward: a restart that brought
+        # the mail back would hand out the same item a second time.
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        mail_gone = mail_info(client, MAIL_BOX)["mails"]
+        client.close()
+        failures += not step("a claimed mail stays deleted after a restart",
+                             mail_gone == [], f"mails={mail_gone}")
 
         print("phase 9: the season parameters come from the database")
         server.stop()

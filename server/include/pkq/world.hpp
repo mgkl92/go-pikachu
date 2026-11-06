@@ -103,6 +103,53 @@ inline constexpr uint8_t kShopBuyLimit = 8;
 inline constexpr uint8_t kCurrencyDiamond = 1;  // 钻石, Role::diamond
 inline constexpr uint8_t kCurrencyGold = 2;     // 金币, Role::gold
 
+// Mail (M9 slice 3). cs_mail_unread_num (0x2C9C, empty body) is sent once by
+// PM_LoadingManager::onEnterGame; reply 0x2C9D
+// (TK_MailData::sc_mail_unread_num @0x1d80d2c) is u16 n + n u8 unread counters,
+// one per mailbox table 1..5 (n > 5 is ignored past the fifth).
+// cs_mail_info is sent when the mail panel opens and when a tab is clicked:
+// TK_MailData::cs_mail_info @0x1d7fc28 writes {u8 table, u64 cursor} and reads
+// 0x2C89. `cursor` is the id of the first mail the client already cached for that
+// table (0 when it has none), i.e. an incremental-sync hint; the server ignores
+// it and always answers with the whole box, which insert()'s remove-by-id makes
+// harmless. The reply (TK_MailData::sc_mail_info @0x1d7fe5c) is
+//   u8 status   (anything but 1 aborts the parse)
+//   u8 table    (1..5, selects the TK_MailsOperator instance)
+//   u8 flag     (1 = a mail list follows, anything else leaves the box alone)
+//   u16 n + n mail records  (TK_MailsOperator::insert @0x1d8b48c)
+//   u16 n + n u8 unread counters (same shape as 0x2C9D)
+// One record, in this order (offsets are into the client's 184-byte sMailCell):
+//   u64 id (+0x00), u8 kind (+0x08, 2 selects the 好友 mail title), u32 (+0x0c,
+//   non-zero skips the title/content fallback), string title (+0x10), string
+//   content (+0x18), u32 send_time (+0x20, rendered as the list row's time),
+//   u16 tid (+0x24, xml/email_system), param list (+0x28, u16 count then the
+//   ParamListParser entries), u16 has_reward, and, when has_reward is non-zero,
+//   u16 n_items + n_items x {u16 itemId, u32 count} (map at +0x48) and
+//   u16 n_gers + n_gers x {u16 gerTypeId, u32 count} (map at +0x78), then
+//   u32 (+0xac) and u8 (+0xb0). insert() drops any earlier mail with the same
+//   id and re-sorts by id.
+// tid 0 leaves queryMailDataByMailTid empty, and PM_LayerMailDetail then shows
+// the fixed title 系统信息 plus the record's own content string, which is how a
+// server-authored mail gets arbitrary text without a template.
+// cs_mail_draw_reward (0x2C8E, `u64 mailId`; TK_MailData::cs_mail_draw_reward
+// @0x1d7ffc4) is answered by 0x2C8F (sc_mail_draw_reward @0x1d8019c) with one
+// u8 status: 1 = success, 2 = text 2 of xml/description/mail_rewardget_result
+// ("该邮件不存在、或者已被领过了"), 3 = the same lookup with id 3. Any status
+// other than 3 makes the client drop the mail from its list.
+inline constexpr uint16_t kCmdMailUnreadNum = 0x2C9C;
+inline constexpr uint16_t kCmdMailInfo = 0x2C89;
+inline constexpr uint16_t kCmdMailDrawReward = 0x2C8E;
+inline constexpr uint8_t kMailDrawOk = 1;
+inline constexpr uint8_t kMailDrawMissing = 2;  // already claimed / gone
+// Mailbox categories (kmMailsTable). Only the width matters for now: the server
+// hands every mail a box and the client asks for one box at a time.
+inline constexpr uint8_t kMailBoxCount = 5;
+// Test-only hook used by tools/vertical_slice.py: body is
+// {u8 box, u16 tid, string content, u16 itemId, u32 itemCount}; the reply is
+// {u8 status, u64 mailId}. Keeping it a separate command means the checks can
+// drive a real claim without the server inventing mail out of thin air.
+inline constexpr uint16_t kCmdMailGrant = 0xF004;
+
 // sc_battle_challenge status bytes, from the switch in
 // TK_NetStructFight::sc_battle_challenge @0x1d9bfa4: 1 = resolved battle plus
 // reward, 2 = "此关卡已经达到今日的冒险上限", 3 = recharge window,
@@ -273,6 +320,10 @@ class World {
   void OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMailGrant(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -305,6 +356,9 @@ class World {
   // Gives the bound role the MVP starter stack; roles persisted before the
   // formation gem existed are backfilled so the 布阵 screen scores something.
   void EnsureStarterInventory(Role* role);
+  // Plants one claimable mail when PKQ_MAIL_DEMO is set, so a real device can
+  // exercise 0x2C8A/0x2C8F without a mail source in the game loop.
+  void EnsureDemoMail(Role* role);
   [[nodiscard]] size_t generated_command_count() const { return generated_.size(); }
 
   Dispatcher generated_;
