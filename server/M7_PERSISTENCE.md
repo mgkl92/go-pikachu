@@ -25,10 +25,10 @@
 | `item` | item_id, count | `SaveRole` 事务内 | 阶段 5 |
 | `battle_log` | stage_id, seed, win | `OnBattleChallenge` | vertical_slice（回放） |
 | `world_boss` | role_id, name, damage, claimed | 打架、领奖 | 阶段 1–4 |
-| `world_boss_season` | end_time, last_hitter_role_id | 开服、打架、翻篇 | 阶段 2–4 |
+| `world_boss_season` | end_time, last_hitter_role_id, **boss_type / boss_level / max_hp / duration / reward_gold** | 开服、打架、翻篇 | 阶段 2–4、9 |
 | `role`.**energy_updated_at** | unix 秒，0 = 从未记 | 登录、每次 tick、扣能量 | 阶段 6（迁移默认 0）/ 阶段 7（离线补）|
 
-验收脚本：`python3 tools/persistence_check.py`（八阶段 26 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（九阶段 28 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）
@@ -86,24 +86,34 @@
 写进库 → 启动登录 → `energy=40`（30 点按 360s 补齐）；再把时钟拨到 −100h →
 `energy=120`（封顶）。
 
-### P1-1 「前回战报」需要留档
+### P1-1 「前回战报」需要留档 —— **需要先定性**
 
-客户端有两个页签（`当前战报` / `前回战报`），现在翻篇就把榜单删了，
-`前回战报` 永远是空的。
+原本以为两个页签 = 当前赛季 / 上一赛季。反编译后这个前提站不住：
 
-设计：`world_boss_history(season_id, role_id, name, damage, rank)`，
-翻篇时把当前榜单整批拷进去（rank 用现有的排序规则算一次），
-`0x307B` 按参数选当前/上一届。
+- `cs_nanm_last_info`(0x307B) 的 4 字节参数是客户端自己数据对象 `+0x68` 的 u32，
+  而**没有任何一处写 `+0x68`**（`sc_nanm_open` 只写 `+0x6c`，`sc_nanm_init_state`
+  只写 `+0x64`），所以这个 tag 恒为 0，服务端分不出页签。
+- 名字本身更像“上一场战斗的战报”（`last_info`），而不是“上一赛季”。
 
-判据：`PKQ_NANM_RESET=1` 翻篇后，`0x307D` 的“当前”为空、“前回”仍是上一届的行。
+在没定性之前**不要**擅自加历史表：加了反而可能把「前回战报」从“上一场”变成
+“上一赛季”，语义就错了。要定性的办法：真机在面板里打一场 → 切到 `前回战报` →
+看它显示的是“上一场这场战斗”还是“上一赛季榜单”（现在两者都等于聚合榜，看不出来），
+或者找 `TK_NodeHuLaoPreReport::onResetWnd` 里两个页签各自读哪个字段。
 
-### P1-2 世界BOSS 赛季参数进表
+确定的待办：`0x307B` → `0x307D` 现在是聚合榜，翻篇后变空（阶段 4 已断言）。
+真要做历史，schema 需要 `world_boss_history(season_id, role_id, name, damage, rank)`
+并在翻篇时整批拷贝。
 
-`bossLevel / maxHp / 奖励 / 时长` 现在是常量（`world.hpp` 的 `kNanm*`）。
-做成 `world_boss_season(boss_type, level, max_hp, duration, reward)` 之后，
-换赛季只要改行，不用改代码。
+### P1-2 世界BOSS 赛季参数进表 —— **已完成**
 
-判据：改库里的 `max_hp`，重启后面板 HP 条和百分比跟着变。
+`world_boss_season` 在 schema v3 多了 `boss_type / boss_level / max_hp /
+duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
+`nanm_boss_level_` / `nanm_max_hp_` / `nanm_duration_` / `nanm_reward_gold_`，
+面板（0x3072）、战报（0x307D）、伤害封顶、翻篇时长、领奖金额全部读这几个成员。
+`world.hpp` 的 `kNanm*` 只剩“新赛季默认值”一个用途。
+
+判据（阶段 9，已绿）：库里改成 `max_hp=2000000, boss_level=20, reward_gold=7000`
+→ 重启后面板 `maxHp=2000000 / level=20`，领奖 `+7000`。
 
 ### P2 存档健壮性
 
@@ -127,8 +137,8 @@
 | 7 | 强制翻篇 → 看两个页签 | 当前为空、前回有上一届（P1-1） |
 | 8 | 改库里的 `max_hp` → 重启 | 面板 HP/百分比跟着变（P1-2） |
 
-1–6 全部有断言（`persistence_check` 阶段 1–8，26 条）；只剩 7（P1-1 前回战报）
-和 8（P1-2 赛季参数），外加 P2 健壮性。
+1–6、8 全部有断言（`persistence_check` 阶段 1–9，28 条）；只剩 7（P1-1，需先定性）
+和 P2 健壮性（退出全量存档、启动 integrity_check）。
 
 ## 纪律
 

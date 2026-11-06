@@ -67,7 +67,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -165,6 +165,22 @@ bool Repository::Migrate() {
       return false;
     }
     version = 2;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v2 -> v3: the season's own parameters. They used to be compile-time
+  // constants, so changing the boss meant rebuilding the server.
+  if (version < 3) {
+    const char* const kSeasonColumns[] = {
+        "ALTER TABLE world_boss_season ADD COLUMN boss_type INTEGER NOT NULL DEFAULT 5020",
+        "ALTER TABLE world_boss_season ADD COLUMN boss_level INTEGER NOT NULL DEFAULT 10",
+        "ALTER TABLE world_boss_season ADD COLUMN max_hp INTEGER NOT NULL DEFAULT 1000000",
+        "ALTER TABLE world_boss_season ADD COLUMN duration INTEGER NOT NULL DEFAULT 3600",
+        "ALTER TABLE world_boss_season ADD COLUMN reward_gold INTEGER NOT NULL DEFAULT 5000",
+    };
+    for (const char* sql : kSeasonColumns) {
+      if (!Exec(sql)) return false;
+    }
+    version = 3;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -396,21 +412,34 @@ bool Repository::SaveWorldBoss(const WorldBossEntry& entry) {
 
 Repository::WorldBossSeason Repository::LoadWorldBossSeason() {
   WorldBossSeason season;
-  Statement stmt(db_, "SELECT end_time,last_hitter_role_id FROM world_boss_season WHERE id=1");
+  Statement stmt(db_,
+                 "SELECT end_time,last_hitter_role_id,boss_type,boss_level,max_hp,duration,"
+                 "reward_gold FROM world_boss_season WHERE id=1");
   if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     season.end_time = sqlite3_column_int64(stmt.stmt, 0);
     season.last_hitter_role_id = sqlite3_column_int64(stmt.stmt, 1);
+    season.boss_type = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+    season.boss_level = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
+    season.max_hp = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 4));
+    season.duration = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+    season.reward_gold = static_cast<int64_t>(sqlite3_column_int64(stmt.stmt, 6));
   }
   return season;
 }
 
 bool Repository::SaveWorldBossSeason(const WorldBossSeason& season) {
   Statement stmt(db_,
-                 "INSERT INTO world_boss_season(id,end_time,last_hitter_role_id) "
-                 "VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET "
-                 "end_time=?1,last_hitter_role_id=?2");
+                 "INSERT INTO world_boss_season(id,end_time,last_hitter_role_id,boss_type,"
+                 "boss_level,max_hp,duration,reward_gold) VALUES(1,?1,?2,?3,?4,?5,?6,?7) "
+                 "ON CONFLICT(id) DO UPDATE SET end_time=?1,last_hitter_role_id=?2,"
+                 "boss_type=?3,boss_level=?4,max_hp=?5,duration=?6,reward_gold=?7");
   stmt.BindInt64(1, season.end_time);
   stmt.BindInt64(2, season.last_hitter_role_id);
+  stmt.BindInt64(3, static_cast<int64_t>(season.boss_type));
+  stmt.BindInt(4, season.boss_level);
+  stmt.BindInt64(5, static_cast<int64_t>(season.max_hp));
+  stmt.BindInt64(6, static_cast<int64_t>(season.duration));
+  stmt.BindInt64(7, season.reward_gold);
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] save world boss season failed: %s\n", sqlite3_errmsg(db_));
     return false;

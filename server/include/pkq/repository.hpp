@@ -52,6 +52,13 @@ class Repository {
   struct WorldBossSeason {
     int64_t end_time = 0;                // unix seconds, 0 = never written
     int64_t last_hitter_role_id = 0;
+    // Season parameters (schema v3). Defaults match the values that used to be
+    // compile-time constants in world.hpp, so an upgraded row behaves the same.
+    uint32_t boss_type = 5020;
+    uint16_t boss_level = 10;
+    uint64_t max_hp = 1000000;
+    uint32_t duration = 3600;
+    int64_t reward_gold = 5000;
   };
   [[nodiscard]] WorldBossSeason LoadWorldBossSeason();
   bool SaveWorldBossSeason(const WorldBossSeason& season);

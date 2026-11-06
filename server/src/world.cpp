@@ -53,6 +53,14 @@ void World::LoadNanmState() {
   const Repository::WorldBossSeason season = repository_->LoadWorldBossSeason();
   nanm_end_time_ = season.end_time;
   nanm_last_hitter_ = season.last_hitter_role_id;
+  if (season.boss_type != 0) {
+    // A brand-new file returns the struct defaults, which equal the constants.
+    nanm_boss_type_ = season.boss_type;
+    nanm_boss_level_ = season.boss_level;
+    nanm_max_hp_ = season.max_hp == 0 ? kNanmBossMaxHp : season.max_hp;
+    nanm_duration_ = season.duration == 0 ? kNanmDurationSec : season.duration;
+    nanm_reward_gold_ = season.reward_gold;
+  }
   // A missing row means this database has never run a season: keep whatever the
   // leaderboard already holds and start the clock now. A row whose end_time has
   // passed means the season ended while the server was down.
@@ -65,6 +73,11 @@ void World::SaveNanmSeason() {
   Repository::WorldBossSeason season;
   season.end_time = nanm_end_time_;
   season.last_hitter_role_id = nanm_last_hitter_;
+  season.boss_type = nanm_boss_type_;
+  season.boss_level = nanm_boss_level_;
+  season.max_hp = nanm_max_hp_;
+  season.duration = nanm_duration_;
+  season.reward_gold = nanm_reward_gold_;
   repository_->SaveWorldBossSeason(season);
 }
 
@@ -78,7 +91,7 @@ void World::RollNanmSeasonIfDue(bool force) {
     nanm_ranks_.clear();
     std::printf("[world] world-boss season ended, board reset\n");
   }
-  nanm_end_time_ = now + kNanmDurationSec;
+  nanm_end_time_ = now + nanm_duration_;
   nanm_last_hitter_ = 0;
 }
 
@@ -1163,8 +1176,8 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // the panel should render. Both branches build the boss card with
   // TK_GerManager::getGerTempleteByID(nanm+0x34), so +0x34 must stay a real ger
   // type (1 is not in xml/general and crashed at +3864).
-  constexpr uint32_t kBossTypeId = kNanmBossTypeId;
-  const uint64_t max_hp = kNanmBossMaxHp;
+  const uint32_t kBossTypeId = nanm_boss_type_;
+  const uint64_t max_hp = nanm_max_hp_;
   const uint32_t end_time = static_cast<uint32_t>(nanm_end_time_);
   // The panel renders its phase-dependent layout only once, when the layer is
   // created (TK_NodeNanMan::onResetWnd branches on +0x32 at 0x1de7fa0), so the
@@ -1183,7 +1196,7 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(state);                               // phase, see below
   out->WriteU32(kBossTypeId);                        // boss ger type id
   out->WriteU64(max_hp);                             // max HP
-  out->WriteU16(kNanmBossLevel);                     // boss level
+  out->WriteU16(nanm_boss_level_);                   // boss level
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU16(0);                                  // +0x4c is the "all attack" percent
   out->WriteU8(0);                                   // (unnamed)
@@ -1230,7 +1243,7 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
     demo.WriteU8(1);                            // status 1: success
     demo.WriteU16(1);                           // one icon
     demo.WriteU8(1);                            // type 1: 金币 (id 20007)
-    demo.WriteU32(static_cast<uint32_t>(kNanmRewardGold));
+    demo.WriteU32(static_cast<uint32_t>(nanm_reward_gold_));
     QueuePush(session->id, kScNanmGetReward, demo.raw());
   }
 }
@@ -1282,7 +1295,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   constexpr uint8_t kMonsterSlot = 0xFF;  // -1: wild/monster grid index 0
   constexpr uint64_t kPlayerHp = 1000000;
   // Damage comes from the deterministic battle engine instead of a magic number:
-  // the role's first spirit fights the boss at kNanmBossLevel and the sum of the
+  // the role's first spirit fights the boss at nanm_boss_level_ and the sum of the
   // player's hits is what the result screen shows and what the leaderboard
   // accumulates. The sprout's own hp (not the panel's 1M) is what drives the
   // mitigation term, otherwise a level-6 team would be floored to 1 per hit.
@@ -1290,17 +1303,17 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   if (Role* role = RoleOf(session); role != nullptr && !role->gers.empty()) {
     const Ger& ger = role->gers.front();
     const GerProto* proto = catalog_->FindGer(ger.type_id);
-    const GerProto* boss_proto = catalog_->FindGer(kNanmBossTypeId);
+    const GerProto* boss_proto = catalog_->FindGer(nanm_boss_type_);
     if (proto != nullptr && boss_proto != nullptr) {
       const BattleActor player = MakeActor(*proto, ger.level);
-      const BattleActor boss = MakeActor(*boss_proto, kNanmBossLevel);
+      const BattleActor boss = MakeActor(*boss_proto, nanm_boss_level_);
       const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++nanm_fights_);
       const BattleResult battle = ResolveBattle(player, boss, seed, 0, 0);
       uint64_t total = 0;
       for (const BattleLogEntry& entry : battle.log) {
         if (entry.actor == 0) total += entry.damage;
       }
-      damage_dealt = static_cast<uint32_t>(std::min<uint64_t>(total, kNanmBossMaxHp));
+      damage_dealt = static_cast<uint32_t>(std::min<uint64_t>(total, nanm_max_hp_));
     }
   }
   if (damage_dealt == 0) damage_dealt = 1;  // the boss has to take something
@@ -1420,9 +1433,9 @@ void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
     rows.push_back(entry);
     ++contribution_rows;
   }
-  report.WriteU16(kNanmBossLevel);
-  report.WriteU32(kNanmBossTypeId);
-  report.WriteU64(kNanmBossMaxHp);
+  report.WriteU16(nanm_boss_level_);
+  report.WriteU32(nanm_boss_type_);
+  report.WriteU64(nanm_max_hp_);
   // PKQ_NANM_REPORT_DEMO exists to map the report cells: with a single real
   // role every row but 最后一击 stays empty, so the layout probe has to invent
   // rows. The names and harms are chosen so order and sorting both show up:
@@ -1445,7 +1458,7 @@ void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
     }
     report.WriteU16(1);  // one lucky role, to see whether it lands on 幸运奖
     report.WriteString("LUCKY1");
-    report.WriteU32(kNanmDurationSec);
+    report.WriteU32(nanm_duration_);
     QueuePush(session->id, kScNanmLastInfoWin, report.raw());
     return;
   }
@@ -1471,7 +1484,7 @@ void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
   for (const int64_t id : lucky_ids) {
     report.WriteString(nanm_ranks_[id].name);
   }
-  report.WriteU32(kNanmDurationSec);
+  report.WriteU32(nanm_duration_);
   QueuePush(session->id, kScNanmLastInfoWin, report.raw());
 }
 
@@ -1502,17 +1515,17 @@ void World::OnNanmGetReward(SessionState* session, SerBuffer* in, SerBuffer* out
   if (granted) {
     entry.claimed = true;
     SaveNanmEntry(session->role_id);
-    role->gold += kNanmRewardGold;
+    role->gold += nanm_reward_gold_;
     repository_->SaveRole(*role);
     std::printf("[world] role %lld claimed the world-boss reward (+%lld gold)\n",
                 static_cast<long long>(role->id),
-                static_cast<long long>(kNanmRewardGold));
+                static_cast<long long>(nanm_reward_gold_));
   }
   out->WriteU8(1);                    // success
   out->WriteU16(granted ? 1 : 0);     // one reward icon, none on a repeat claim
   if (granted) {
     out->WriteU8(1);                  // type 1: 金币 (id 20007)
-    out->WriteU32(static_cast<uint32_t>(kNanmRewardGold));
+    out->WriteU32(static_cast<uint32_t>(nanm_reward_gold_));
   }
 }
 

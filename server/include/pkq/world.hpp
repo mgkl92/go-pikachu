@@ -222,6 +222,15 @@ class World {
   // Persisted together with nanm_last_hitter_ so a restart neither restarts the
   // countdown nor forgets who fought last.
   int64_t nanm_end_time_ = 0;
+  // Season parameters, loaded from world_boss_season (schema v3). The kNanm*
+  // constants in this header are only the defaults a brand-new season starts
+  // with; everything below reads these members, so editing the row is enough to
+  // change the boss without a rebuild.
+  uint32_t nanm_boss_type_ = kNanmBossTypeId;
+  uint16_t nanm_boss_level_ = kNanmBossLevel;
+  uint64_t nanm_max_hp_ = kNanmBossMaxHp;
+  uint32_t nanm_duration_ = kNanmDurationSec;
+  int64_t nanm_reward_gold_ = kNanmRewardGold;
   // Fight counter, only used to seed the deterministic boss battle.
   uint64_t nanm_fights_ = 0;
   // Restores nanm_ranks_ and the season state; called from the constructor.

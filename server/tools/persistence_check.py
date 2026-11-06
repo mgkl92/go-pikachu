@@ -42,6 +42,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             role_snapshot, STAGE_ID)
 
 REWARD = 5000
+# Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
+# database ends up stamped with exactly this.
+SCHEMA_VERSION = 3
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -338,7 +341,7 @@ def main() -> int:
         os.remove(legacy_path)
         server.db = args.db
         failures += not step("legacy database lands on the current schema version",
-                             version == 2, f"user_version={version}")
+                             version == SCHEMA_VERSION, f"user_version={version}")
         failures += not step("migration keeps the role row",
                              row == ("老角色", 7, 1234, 55, 3, 0), f"row={row}")
         failures += not step("login after migration reads the stored gold",
@@ -410,6 +413,33 @@ def main() -> int:
                              f"energy {after['energy']}->{stored['energy']} "
                              f"stage {after['stage']}->{stored['stage']} "
                              f"exp {after['exp']}->{stored['exp']}")
+
+        print("phase 9: the season parameters come from the database")
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE world_boss_season SET max_hp=2000000, boss_level=20, "
+                    "reward_gold=7000")
+        con.commit()
+        con.close()
+        server.start()
+        edited = account + "_c"
+        client = login(args.port, edited)
+        panel = Reader(client.call(CMD_NANM_OPEN).payload)
+        panel.u8()
+        boss_type = panel.u32()
+        max_hp = panel.u64()
+        boss_level = panel.u16()
+        client.call(CMD_NANM_FIGHT)
+        gold_before = read_gold(client)
+        status, icons, gold_after = claim(client)
+        client.close()
+        failures += not step("the panel reads max_hp / level from the season row",
+                             max_hp == 2000000 and boss_level == 20 and boss_type == 5020,
+                             f"type={boss_type} maxHp={max_hp} level={boss_level}")
+        failures += not step("the claim pays the configured reward",
+                             status == 1 and icons == 1 and gold_after - gold_before == 7000,
+                             f"status={status} icons={icons} "
+                             f"gold {gold_before} -> {gold_after}")
     finally:
         server.stop()
 
