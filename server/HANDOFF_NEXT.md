@@ -155,6 +155,9 @@ PreReadString          0x1129074
   客户端**不排序、不去重**，所以顺序必须服务端给。
 - `lucky` 名字列表 → `幸运奖`（表格裁在框里，第 11 行以后看不见，要验得少发行）。
 - 假数据探针：`PKQ_NANM_REPORT_DEMO=1` 时发 `<本角色>`/AAA/ZZZ 三行 + `LUCKY1`。
+- **真机（本轮）**：`最后一击 vsh11106 / 总伤害:992（0.10%）` —— 992 是战斗引擎
+  算出来的（旧版固定 123456），而且这一帧是在**服务端重启之后**取到的，
+  榜单来自 `world_boss` 表。
 
 ### 5.2 真正剩下的
 
@@ -196,6 +199,10 @@ PreReadString          0x1129074
 
 下一刀可以拿它当模板：把“背包/最高关卡/能量恢复”也过一遍同一个验收脚本，
 看还有没有漏存（目前能量恢复的 tick 只在内存里算，重启会回满/回到 db 值）。
+
+**真机闭环（本轮）**：python 侧打一场（`world_boss` 写入 `(1,vsh11106,992,0)`）→
+`pkill` 服务端 → 重启（日志 `[world] restored 1 world-boss entries`）→ 冷启动
+客户端 → 前回战报显示 `最后一击 vsh11106 / 总伤害:992（0.10%）`。
 
 ---
 
@@ -257,13 +264,14 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=4`（领奖形态）。
+- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=4`（领奖形态），
+  `data/pkq.db` 的 `world_boss` 已有 1 行：`(1, vsh11106, 992, claimed=0)`。
   想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
-- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）**已黑屏/崩了**：
-  用 `tools/frida_close_layer.py` 强拆场景节点时 `CCNode::getChildren` 读到坏指针
-  （`access violation accessing 0x18`）。下次先 `bash tools/m5_launch.sh` 冷启动。
-- `data/pkq.db` 里 `vsh11106` 金币 6000；`world_boss` 表从本轮开始才有行，
-  所以这个角色下次打架前榜单仍是空的（旧数据没回填）。
+- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在**战报窗的
+  `前回战报` 页签**（就是那张 992 的图），会话还活着；但战报窗关不掉，要回面板
+  得冷启动。
+- `data/pkq.db` 里 `vsh11106` 金币 6000；`world_boss` 里 `claimed=0`（这张表
+  是本轮新建的，历史领奖没回填），所以下次点宝箱**还会再给 5000**——只此一次。
 - `nanm_ranks_` 现在从 db 读，**重启不再丢榜单/领奖标记**；
   验证直接用 `python3 tools/persistence_check.py`（自起自停，不碰 12381）。
 
