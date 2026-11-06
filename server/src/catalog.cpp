@@ -24,6 +24,20 @@ uint32_t ToU32(const std::string* text) {
   return static_cast<uint32_t>(std::strtoul(text->c_str(), nullptr, 10));
 }
 
+// Numeric value of `name="123"` inside one raw tag. The tables write
+// `rewardid= "10101"` (space before the quote), so the search starts after the
+// attribute name and skips to the first quote.
+uint32_t AttrU32(const std::string& tag, const std::string& name) {
+  const size_t at = tag.find(name);
+  if (at == std::string::npos) return 0;
+  const size_t quote = tag.find('"', at + name.size());
+  if (quote == std::string::npos) return 0;
+  const size_t end = tag.find('"', quote + 1);
+  if (end == std::string::npos) return 0;
+  const std::string value = tag.substr(quote + 1, end - quote - 1);
+  return static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+}
+
 }  // namespace
 
 uint32_t ExpToNext(uint32_t level) {
@@ -104,8 +118,81 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   }
 
   for (size_t i = 0; i < stages_.size(); ++i) stage_index_[stages_[i].id] = i;
-  std::printf("[catalog] %zu spirits, %zu chapters, %zu dungeons\n", gers_.size(),
-              stages_.size(), dungeon_count);
+
+  // Star boxes: the chapter page owns the mapping (chapter -> ordered reward
+  // ids), the chapterreward table owns the contents. The page files also list
+  // elite chapters (2001...) that chapterlist does not have; they are skipped
+  // by the stage_index_ lookup.
+  size_t box_count = 0;
+  for (int page = 1; page <= 5; ++page) {
+    const std::string text =
+        ReadFile(decoded_dir + "/xml/chapter/chapterpage" + std::to_string(page));
+    if (text.empty()) continue;
+    // `<chapter id="1001" ...>` opens a block, `<reward id="10101" .../>` rows
+    // inside its <rewards> section belong to it. ParseXmlRows would flatten the
+    // nesting, so walk the text and remember the last chapter tag.
+    size_t pos = 0;
+    uint32_t chapter_id = 0;
+    StageProto* stage = nullptr;
+    while (pos < text.size()) {
+      const size_t chapter_at = text.find("<chapter ", pos);
+      const size_t reward_at = text.find("<reward ", pos);
+      if (chapter_at == std::string::npos && reward_at == std::string::npos) break;
+      if (chapter_at != std::string::npos &&
+          (reward_at == std::string::npos || chapter_at < reward_at)) {
+        const size_t close = text.find('>', chapter_at);
+        if (close == std::string::npos) break;
+        chapter_id = AttrU32(text.substr(chapter_at, close - chapter_at + 1), "id");
+        const auto it = stage_index_.find(chapter_id);
+        stage = it == stage_index_.end() ? nullptr : &stages_[it->second];
+        pos = close + 1;
+        continue;
+      }
+      const size_t close = text.find('>', reward_at);
+      if (close == std::string::npos) break;
+      const uint32_t reward_id = AttrU32(text.substr(reward_at, close - reward_at + 1), "id");
+      // The pages overlap (chapterpage3 repeats 1001-1040 of chapterpage1), so a
+      // chapter can list the same box twice; keep the first occurrence.
+      if (stage != nullptr && reward_id != 0 &&
+          std::find(stage->reward_ids.begin(), stage->reward_ids.end(), reward_id) ==
+              stage->reward_ids.end()) {
+        stage->reward_ids.push_back(reward_id);
+      }
+      pos = close + 1;
+    }
+  }
+
+  const std::string reward_text = ReadFile(decoded_dir + "/xml/chapter/chapterreward");
+  size_t pos = 0;
+  while (pos < reward_text.size()) {
+    const size_t open = reward_text.find("<chapterreward ", pos);
+    if (open == std::string::npos) break;
+    const size_t open_close = reward_text.find('>', open);
+    if (open_close == std::string::npos) break;
+    const size_t close = reward_text.find("</chapterreward>", open_close);
+    if (close == std::string::npos) break;
+    ChapterRewardProto reward;
+    reward.id = AttrU32(reward_text.substr(open, open_close - open + 1), "rewardid");
+    const std::string block = reward_text.substr(open_close + 1, close - open_close - 1);
+    for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+      RewardEntry entry;
+      entry.type = static_cast<uint8_t>(ToU32(row.Get("rewardtype")));
+      entry.value = ToU32(row.Get("rewardvalue"));
+      entry.count = ToU32(row.Get("rewardnum"));
+      if (entry.value == 0 || entry.count == 0) continue;
+      reward.entries.push_back(entry);
+    }
+    if (reward.id != 0) chapter_rewards_[reward.id] = std::move(reward);
+    pos = close + 13;
+  }
+
+  for (const StageProto& stage : stages_) {
+    for (uint32_t reward_id : stage.reward_ids) {
+      if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
+    }
+  }
+  std::printf("[catalog] %zu spirits, %zu chapters, %zu dungeons, %zu star boxes\n",
+              gers_.size(), stages_.size(), dungeon_count, box_count);
   return !gers_.empty();
 }
 
@@ -122,6 +209,11 @@ const StageProto* Catalog::FindStage(uint32_t id) const {
 const DungeonProto* Catalog::FindDungeon(uint32_t id) const {
   const auto it = dungeon_index_.find(id);
   return it == dungeon_index_.end() ? nullptr : &dungeons_[it->second];
+}
+
+const ChapterRewardProto* Catalog::FindChapterReward(uint32_t id) const {
+  const auto it = chapter_rewards_.find(id);
+  return it == chapter_rewards_.end() ? nullptr : &it->second;
 }
 
 const std::vector<uint32_t>& Catalog::DungeonsOfChapter(uint32_t chapter_id) const {

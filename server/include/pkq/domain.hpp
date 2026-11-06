@@ -60,11 +60,18 @@ struct Role {
   // Set by RecordDungeonClear and cleared after a successful SaveRole, so the
   // 1 Hz autosave does not rewrite every row once a second for nothing.
   bool dungeon_clears_dirty = false;
+  // chapter_id -> claimed star-box bits (bit 0 = box 1 ... bit 2 = box 3).
+  // PM_ChapterRewardState.rewardState carries these back to the client.
+  std::unordered_map<uint32_t, uint16_t> chapter_rewards;
+  bool chapter_rewards_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
   // more stars); a repeat with the same or fewer stars leaves the row alone.
   bool RecordDungeonClear(uint32_t dungeon_id, uint8_t stars, uint8_t rounds);
+  [[nodiscard]] uint16_t ChapterRewardState(uint32_t chapter_id) const;
+  // Marks one star box claimed. Returns false when the bit was already set.
+  bool ClaimChapterReward(uint32_t chapter_id, uint16_t bit);
 
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;

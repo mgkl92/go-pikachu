@@ -67,7 +67,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 5;
+constexpr int kSchemaVersion = 6;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -222,6 +222,20 @@ bool Repository::Migrate() {
     version = 5;
     if (!SetUserVersion(version)) return false;
   }
+  // v5 -> v6: chapter star boxes. `claimed` is a bitmask (bit 0 = box 1) that is
+  // sent back as PM_ChapterRewardState.rewardState.
+  if (version < 6) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS chapter_reward("
+              "role_id INTEGER NOT NULL,"
+              "chapter_id INTEGER NOT NULL,"
+              "claimed INTEGER NOT NULL DEFAULT 0,"
+              "updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, chapter_id))")) {
+      return false;
+    }
+    version = 6;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -301,6 +315,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadGers(&role);
   LoadItems(&role);
   LoadDungeonClears(&role);
+  LoadChapterRewards(&role);
   return role;
 }
 
@@ -345,6 +360,16 @@ bool Repository::LoadDungeonClears(Role* role) {
     clear.stars = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
     clear.best_rounds = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 2));
     role->dungeon_clears[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] = clear;
+  }
+  return true;
+}
+
+bool Repository::LoadChapterRewards(Role* role) {
+  Statement stmt(db_, "SELECT chapter_id,claimed FROM chapter_reward WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->chapter_rewards[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] =
+        static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
   }
   return true;
 }
@@ -432,12 +457,14 @@ bool Repository::SaveRole(Role& role) {
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
   const bool clears_ok = SaveDungeonClears(role);
-  if (!row_ok || !gers_ok || !items_ok || !clears_ok) {
+  const bool rewards_ok = SaveChapterRewards(role);
+  if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok) {
     Exec("ROLLBACK");
     return false;
   }
   if (!Exec("COMMIT")) return false;
   role.dungeon_clears_dirty = false;
+  role.chapter_rewards_dirty = false;
   return true;
 }
 
@@ -454,6 +481,23 @@ bool Repository::SaveDungeonClears(const Role& role) {
     stmt.BindInt(4, clear.best_rounds);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save dungeon clear failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::SaveChapterRewards(const Role& role) {
+  if (!role.chapter_rewards_dirty) return true;
+  for (const auto& [chapter_id, claimed] : role.chapter_rewards) {
+    Statement stmt(db_,
+                   "INSERT INTO chapter_reward(role_id,chapter_id,claimed) VALUES(?1,?2,?3) "
+                   "ON CONFLICT(role_id,chapter_id) DO UPDATE SET claimed=?3");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, chapter_id);
+    stmt.BindInt(3, claimed);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save chapter reward failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

@@ -76,6 +76,19 @@ uint8_t Role::DungeonStars(uint32_t dungeon_id) const {
   return it == dungeon_clears.end() ? 0 : it->second.stars;
 }
 
+uint16_t Role::ChapterRewardState(uint32_t chapter_id) const {
+  const auto it = chapter_rewards.find(chapter_id);
+  return it == chapter_rewards.end() ? 0 : it->second;
+}
+
+bool Role::ClaimChapterReward(uint32_t chapter_id, uint16_t bit) {
+  uint16_t& claimed = chapter_rewards[chapter_id];
+  if ((claimed & bit) != 0) return false;
+  claimed = static_cast<uint16_t>(claimed | bit);
+  chapter_rewards_dirty = true;
+  return true;
+}
+
 bool Role::RecordDungeonClear(uint32_t dungeon_id, uint8_t stars, uint8_t rounds) {
   if (stars == 0) return false;
   DungeonClear& clear = dungeon_clears[dungeon_id];

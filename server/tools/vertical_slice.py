@@ -17,6 +17,7 @@ CMD_GER_DETAIL = 0x28B0
 CMD_BATTLE_PROGRESS = 0x27D9
 CMD_BATTLE_INFO = 0x27DB
 CMD_BATTLE_CHALLENGE = 0x27DE
+CMD_BATTLE_STAR_REWARD = 0x27E9
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
@@ -225,6 +226,24 @@ def read_gold(client: "Client") -> int:
     r.u8(); r.u32(); r.string(); r.u8(); r.string(); r.u32()
     r.u16()            # level
     return r.u64()     # setCoin == role.gold
+
+
+def bag_items(client: "Client") -> list[tuple[int, int]]:
+    """Parse cs_item_bag into (item id, count) pairs.
+
+    The reply is sc_item_bag itself: u16 a, u16 b, then the sc_item_new count and
+    one 38-byte ItemData::ReadFromItemSteam record per item.
+    """
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    items = []
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
+        r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        items.append((item_id, count))
+    return items
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
@@ -489,6 +508,59 @@ def run(port: int, account: str) -> bool:
         info_perfect2 == 1
         and info_dungeons2 == [(DUNGEON_1, 30, 3, 0), (DUNGEON_2, 30, 3, 0)],
         f"perfect={info_perfect2} dungeons={info_dungeons2}")
+
+    # 10d. star box. Chapter 1001 has one box (chapterpage1 lists reward 10101)
+    # and PM_NodeChapterReward::on1Click gates box 1 at one star per dungeon
+    # (max/3 = 2 stars here), so the completed chapter can claim it. 10101 pays
+    # 10000 金币, 100 徽章, 100 钻石 and 3 装备神石.
+    # role_snapshot maps setCoin to role.gold (金币) and setGold to role.diamond
+    # (钻石), matching p_reward_info2's coin/gold fields.
+    coin_before_claim = role_snapshot(client)["coin"]
+    diamond_before_claim = role_snapshot(client)["gold"]
+    bag_before_claim = dict(bag_items(client))
+    r = Reader(client.call(CMD_BATTLE_STAR_REWARD,
+                           struct.pack(">HH", CHAPTER_ID, 1)).payload)
+    status, echo = r.u8(), r.u16()
+    coin, role_exp, ger_exp, gold, reputation = r.u32(), r.u32(), r.u32(), r.u32(), r.u32()
+    box_items = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    box_ger_count = r.u16()
+    failures += not step(
+        "cs_battle_star_reward (chapter 1001 box 1 pays 10101)",
+        status == 1 and echo == CHAPTER_ID and coin == 10000 and gold == 100
+        and role_exp == 0 and ger_exp == 0 and reputation == 0
+        and box_items == [(20006, 0, 0, 100), (20002, 0, 0, 3)]
+        and box_ger_count == 0,
+        f"status={status} echo={echo} coin={coin} gold={gold} items={box_items} "
+        f"gers={box_ger_count}")
+    bag_after_claim = dict(bag_items(client))
+    failures += not step(
+        "the box paid the currencies and the two bag items",
+        role_snapshot(client)["coin"] == coin_before_claim + 10000
+        and role_snapshot(client)["gold"] == diamond_before_claim + 100
+        and bag_after_claim.get(20006) == bag_before_claim.get(20006, 0) + 100
+        and bag_after_claim.get(20002) == bag_before_claim.get(20002, 0) + 3,
+        f"coin {coin_before_claim} -> {role_snapshot(client)['coin']} "
+        f"diamond {diamond_before_claim} -> {role_snapshot(client)['gold']} "
+        f"bag {bag_before_claim} -> {bag_after_claim}")
+    rows_claimed, perfect_claimed, rewards_claimed = battle_progress(client)
+    failures += not step(
+        "progress reports rewardState = 1 for chapter 1001",
+        rewards_claimed == [(CHAPTER_ID, 6, 1, 0)],
+        f"rewards={rewards_claimed}")
+    coin_after_claim = role_snapshot(client)["coin"]
+    again = Reader(client.call(CMD_BATTLE_STAR_REWARD,
+                               struct.pack(">HH", CHAPTER_ID, 1)).payload).u8()
+    failures += not step(
+        "a second claim is refused and pays nothing",
+        again == 2 and role_snapshot(client)["coin"] == coin_after_claim,
+        f"status={again} coin {coin_after_claim} -> {role_snapshot(client)['coin']}")
+    # Chapter 1001 has only one box, and chapter 1002's box 1 needs two stars
+    # while it has none, so both are refused.
+    for chapter, box in ((CHAPTER_ID, 2), (CHAPTER_2_ID, 1)):
+        code = Reader(client.call(CMD_BATTLE_STAR_REWARD,
+                                  struct.pack(">HH", chapter, box)).payload).u8()
+        failures += not step(f"box {box} of chapter {chapter} is refused",
+                             code == 2, f"status={code}")
 
     # 11. item bag
     # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts

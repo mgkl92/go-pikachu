@@ -42,6 +42,7 @@ inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 inline constexpr uint16_t kCmdBattleInfo = 0x27DB;
 inline constexpr uint16_t kCmdBattleChallenge = 0x27DE;
+inline constexpr uint16_t kCmdBattleStarReward = 0x27E9;
 inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
 
 // sc_battle_challenge status bytes, from the switch in
@@ -51,6 +52,13 @@ inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
 inline constexpr uint8_t kBattleStatusOk = 0;
 inline constexpr uint8_t kBattleStatusEnergy = 3;
 inline constexpr uint8_t kBattleStatusLocked = 4;
+
+// sc_battle_star_reward status byte (PM_ChapterInterface::sc_battle_star_reward
+// @0x12101cc): 1 = success, followed by the echo and p_reward_info2; any other
+// value is turned into a text id (19997290 + status), so 2 is a generic
+// "cannot claim" message.
+inline constexpr uint8_t kStarRewardOk = 1;
+inline constexpr uint8_t kStarRewardRefused = 2;
 inline constexpr uint16_t kCmdItemBag = 0x2969;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
@@ -96,6 +104,10 @@ inline constexpr uint32_t kExpPotionValue = 500;
 // so the gem's Star is exactly what the team screen shows. A 5-star gem turns the
 // old 有效星级:1 into 5 with a single fielded spirit.
 inline constexpr uint32_t kFormationGemItemId = 3503;
+// The two currency items of `xml/item/item`: chapter rewards hand out 20007
+// (金币) and 20008 (钻石) as role fields, not as bag stacks.
+inline constexpr uint32_t kGoldItemId = 20007;
+inline constexpr uint32_t kDiamondItemId = 20008;
 inline constexpr uint8_t kFormationGemPos = 33;
 inline constexpr uint16_t kEnergyCap = 120;
 // One energy point per six minutes, online or off: the tick and the login path
@@ -166,6 +178,7 @@ class World {
   void OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);

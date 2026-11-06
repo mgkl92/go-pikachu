@@ -17,6 +17,25 @@ struct GerProto {
   uint32_t hp = 0;
 };
 
+// One line of a chapterreward block (xml/chapter/chapterreward). `type` is the
+// table's rewardtype: 1 = item. 20007 and 20008 are the gold and diamond
+// currencies (they live on the role, not in the bag); everything else is a bag
+// item.
+struct RewardEntry {
+  uint8_t type = 0;
+  uint32_t value = 0;  // `rewardvalue`: item id
+  uint32_t count = 0;  // `rewardnum`
+};
+
+// A star box of one chapter. `id` is the chapterreward `rewardid`:
+// 10000 + tier * 100 + chapter number, so 10101 = tier 1 chapter 1 and
+// 10301 = tier 3 chapter 1. The chapter page lists which boxes a chapter has,
+// in box order (chapterpage1 <chapter><rewards><reward id=.../>).
+struct ChapterRewardProto {
+  uint32_t id = 0;
+  std::vector<RewardEntry> entries;
+};
+
 struct StageProto {
   uint32_t id = 0;
   uint32_t number = 0;
@@ -24,6 +43,9 @@ struct StageProto {
   uint32_t need_level = 1;
   uint16_t type = 0;        // chapterlist `type`: 0 = normal, 1 = elite
   uint16_t need_pass = 0;   // chapterlist `activeneedpass`: chapter that unlocks this
+  // chapterreward ids of this chapter's star boxes, in box order (1-based box
+  // index = position + 1). Chapter 1001 has one box, 1003 has two.
+  std::vector<uint32_t> reward_ids;
 };
 
 // One dungeon of a chapter (xml/chapter/chapter_<chapterId>). The chapter page
@@ -61,6 +83,7 @@ class Catalog {
   [[nodiscard]] const GerProto* FindGer(uint32_t type_id) const;
   [[nodiscard]] const StageProto* FindStage(uint32_t id) const;
   [[nodiscard]] const DungeonProto* FindDungeon(uint32_t id) const;
+  [[nodiscard]] const ChapterRewardProto* FindChapterReward(uint32_t id) const;
   // Dungeon ids of one chapter in table order; empty when the chapter file is
   // missing.
   [[nodiscard]] const std::vector<uint32_t>& DungeonsOfChapter(uint32_t chapter_id) const;
@@ -78,6 +101,7 @@ class Catalog {
   std::vector<DungeonProto> dungeons_;
   std::unordered_map<uint32_t, size_t> dungeon_index_;
   std::unordered_map<uint32_t, std::vector<uint32_t>> chapter_dungeons_;
+  std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
 };
 
 }  // namespace pkq
