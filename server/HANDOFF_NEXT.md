@@ -7,7 +7,8 @@
 
 ## 1. 现状（一句话）
 
-**M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）。
+**M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）；
+**M9（经济系统）切片 1 已落地**（买体力，规格见 `M9_ECONOMY.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -39,9 +40,10 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `4e1436f` | 扫荡：`cs_battle_dungeon_raids`（0x27E6→0x27E7）+ `p_reward` 格式 + 3 星门槛 | 断言（扫荡给奖励、扣体力/次数、没 3 星回 4、未知副本回 5）|
 | `7e8f752` | 战斗包体改成 `structDatas` 布局（`u16 mode`，mode 0 = 空动作流）| 断言（`mode == 0`、`count == 0`，全部挑战解析走新 `challenge()`）|
 | `8ccb10f` | **结算包体**：status 1 + `sc_fight_request`(mode 0) + `sc_fight_reward` + `sc_fight_sore`；修扫荡 `p_reward` 尾字段 | 断言（`score == 3`、`win == 1`、`status == 1`）|
+| `8e9859a` | **M9 切片 1 买体力**：`cs_role_buy_energy` 0x2779→0x277A + `role_buyenergy` 价格曲线 + schema v9 | 断言（50/50/100 钻石曲线、拒绝、SIGKILL 存活）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（80 条断言）+
+`python3 tools/vertical_slice.py <port> <account>`（84 条断言）+
 `python3 tools/persistence_check.py`（九阶段 46 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
@@ -76,7 +78,8 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > 切片 10/11 已落地：status 0 在客户端**没有分支**（返回 null，包体被丢弃），
 > 真正开战的是 **status 1**（`sc_fight_request` mode 0 + `sc_fight_reward` +
 > `sc_fight_sore`）；真机未验。
-> 下一步：动作流（mode 非 0 的 96 字节动作序列）、真机验证结算页。
+> M9 切片 1 已落地：买体力（0x2779→0x277A、`role_buyenergy` 价格曲线、schema v9）。
+> 下一步：商店购买（先钉 `MoneyType`）、邮件、动作流。
 
 ---
 
@@ -391,8 +394,21 @@ u16 n2 + n2×pItemView}`。status 2–7 的文案从客户端字符串读出（�
 （`u16 hasReward, u32 exp, u32 coin, u16 精灵行, u32 reputation, u16 道具行, u32 尾`）
 + `sc_fight_sore`（星级 u8）。顺带修了扫荡 `p_reward` 漏发的尾字段。
 
-下一刀：**动作流**（`structDatas` mode 非 0 的 96 字节动作对象），或真机验证
-结算页。`sc_battle_elite_update`（0x2806）反编译里**没有注册点**，确认不实现。
+M9 切片 1（`8e9859a`）：**买体力**。`cs_role_buy_energy`（0x2779）请求 `u8 count`，
+应答 0x277A = `u8 status, u8 flag, u16 energy, u16 buyTimes`；价格表
+`xml/role_buyenergy` 46 行（times 0..2 = 50 钻石、3..4 = 100…），每管体力表里没写，
+MVP 定 120（允许溢出）。schema v9 加 `role.energy_buy_times`。
+
+下一刀候选（按收益/风险）：
+1. **商店购买**（`cs_shop_buy` 0x29D0 → 0x29D1 `u8 status`）——**先钉死
+   `MoneyType` 映射**（`TK_ShopGoodsItem::setCoinType` 写 `+0x38`，getter 全内联；
+   数据看 6 = 充值档位、10 像钻石、3 可能金币），否则会扣错货币。
+2. **邮件**（0x2C9C 红点、0x2C89 列表、0x2C8E 领取），`TK_MailsOperator::insert`
+   的 184 字节邮件对象要先解。
+3. **动作流**（`structDatas` mode 非 0 的 96 字节动作对象）——真机标记为高风险。
+4. 真机验证结算页。
+
+`sc_battle_elite_update`（0x2806）反编译里**没有注册点**，确认不实现。
 
 **B. 战斗表现（逐回合 action 流）**
 

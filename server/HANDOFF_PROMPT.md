@@ -26,7 +26,7 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 80 条断言
+python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 84 条断言
 pkill -f "port 12384"
 python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 46 条断言（自起自停）
 ```
@@ -58,8 +58,12 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 46 条�
 9. ~~扫荡~~（已提交 `4e1436f`）：0x27E6/0x27E7、`p_reward`、3 星门槛。
 10. ~~战斗包体~~（`7e8f752`）、~~结算包体~~（`8ccb10f`）：status 0 客户端
     没有分支，真正开战的是 status 1（mode 0 空动作流 + `p_reward` + 星级）。
-11. **动作流**（建议下一刀）：`structDatas` mode 非 0 的 96 字节动作对象，
-    动作 id 0 是「组合动作」（`+0x10` 的 8 个字节各是一个子动作 id）。
+11. ~~买体力~~（`8e9859a`，M9 切片 1）：`cs_role_buy_energy` 0x2779→0x277A +
+    `role_buyenergy` 价格曲线 + schema v9。
+12. **商店购买**（建议下一刀）：`cs_shop_buy` 0x29D0→0x29D1 `u8 status`，
+    但**先钉死 `MoneyType` 映射**；规格在 `M9_ECONOMY.md`。
+13. **邮件**：0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取。
+14. **动作流**：`structDatas` mode 非 0 的 96 字节动作对象（真机标高风险）。
 
 规矩：**一个会话 = 一个可交付**（实现 + 断言 + 文档 + 提交），不要攒着。
 提交信息用英文 Conventional Commits：一行标题 + 空行 + `-` 列表正文。
