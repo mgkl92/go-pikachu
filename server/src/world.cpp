@@ -445,6 +445,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleElite: OnBattleElite(session, in, out); break;
     case kCmdBattleEliteGet: OnBattleEliteGet(session, in, out); break;
     case kCmdBattleEliteRefresh: OnBattleEliteRefresh(session, in, out); break;
+    case kCmdBattleDungeonRaids: OnBattleDungeonRaids(session, in, out); break;
     case kCmdItemBag: OnItemBag(session, in, out); break;
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
@@ -1975,6 +1976,72 @@ void World::OnBattleEliteRefresh(SessionState* session, SerBuffer* in, SerBuffer
   out->WriteU8(0);
   out->WriteU16(dungeon_id);
   out->WriteU8(role == nullptr ? 0 : role->DungeonStars(dungeon_id));
+}
+
+void World::OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint16_t dungeon_id = 0;
+  // cs_battle_dungeon_raids (0x27E6) is {u16 dungeonId}. Reply 0x27E7
+  // (PM_LayerDungeonUnit::sc_battle_dungeon_raids @0x149b568): u8 status; on 1 a
+  // u8 energy spent, u16 n and n p_reward blocks (PM_LayerDungeonUnit::onSetReward
+  // @0x149b2dc reads u32, u32, u16 n1 + n1 x {u8, u32, u8}, u32, u16 n2 +
+  // n2 x pItemView). Status 2..7 are the texts 体力不足 / 冒险次数不足 /
+  // 该关卡没完成3星通过 / 该关卡未解锁 / vip等级不足 / 等级不足.
+  if (role == nullptr || !in->ReadU16(&dungeon_id)) {
+    out->WriteU8(kRaidStatusLocked);
+    return;
+  }
+  const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
+  const SpecialDungeonProto* special =
+      dungeon == nullptr ? catalog_->FindSpecialDungeon(dungeon_id) : nullptr;
+  if (dungeon == nullptr && special == nullptr) {
+    out->WriteU8(kRaidStatusLocked);
+    return;
+  }
+  const uint32_t energy_cost = dungeon != nullptr ? dungeon->energy_cost : special->energy_cost;
+  const uint16_t max_times = dungeon != nullptr ? dungeon->max_times : special->max_times;
+  const uint32_t reward_exp = dungeon != nullptr ? dungeon->reward_exp : special->reward_exp;
+  const uint32_t reward_gold = dungeon != nullptr ? dungeon->reward_gold : special->reward_gold;
+  // Sweeping only unlocks on a three-star clear, and only for dungeons the chain
+  // has already opened.
+  if (role->DungeonStars(dungeon_id) < 3) {
+    out->WriteU8(kRaidStatusNotPerfect);
+    return;
+  }
+  if (dungeon != nullptr && !DungeonUnlocked(role, *dungeon)) {
+    out->WriteU8(kRaidStatusLocked);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  if (max_times != 0 && role->DungeonUsed(dungeon_id, today) >= max_times) {
+    out->WriteU8(kRaidStatusNoTimes);
+    return;
+  }
+  RegenerateEnergy(role, now);
+  if (role->energy < energy_cost) {
+    out->WriteU8(kRaidStatusNoEnergy);
+    return;
+  }
+  role->energy = static_cast<uint16_t>(role->energy - energy_cost);
+  role->ConsumeDungeonAttempt(dungeon_id, max_times, today);
+  role->gold += reward_gold;
+  role->AddExp(reward_exp, &ExpToNext);
+  if (!role->gers.empty()) role->AddGerExp(role->gers.front().id, reward_exp, &ExpToNext);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kRaidStatusOk);
+  out->WriteU8(static_cast<uint8_t>(energy_cost));
+  out->WriteU16(1);  // one reward block per sweep
+  // p_reward: exp, coin, no spirit rows, no reputation, no items.
+  out->WriteU32(reward_exp);
+  out->WriteU32(reward_gold);
+  out->WriteU16(0);
+  out->WriteU32(0);
+  out->WriteU16(0);
+  std::printf("[world] raid role=%lld dungeon=%u energy=%u exp=%u gold=%u\n",
+              static_cast<long long>(role->id), dungeon_id, energy_cost, reward_exp,
+              reward_gold);
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

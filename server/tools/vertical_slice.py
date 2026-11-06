@@ -23,6 +23,7 @@ CMD_BATTLE_RESET_DUNGEON = 0x27EB
 CMD_BATTLE_ELITE = 0x27FE
 CMD_BATTLE_ELITE_GET = 0x2801
 CMD_BATTLE_ELITE_REFRESH = 0x2803
+CMD_BATTLE_DUNGEON_RAIDS = 0x27E6
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
@@ -789,6 +790,45 @@ def run(port: int, account: str) -> bool:
                               struct.pack(">BH", 1, 10001)).payload).u8()
     failures += not step("a hard-page dungeon rejects the normal page type",
                          code == 4, f"status={code}")
+
+    # 10i. Sweeping: cs_battle_dungeon_raids (0x27E6) is {u16 dungeonId} and the
+    # reply is u8 status, then on 1 a u8 energy spent, u16 n and n p_reward
+    # blocks {u32 exp, u32 coin, u16 spirit rows, u32, u16 item rows}.
+    coin_before_raid = role_snapshot(client)["coin"]
+    energy_before_raid = role_snapshot(client)["energy"]
+    r = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
+                           struct.pack(">H", DUNGEON_1)).payload)
+    raid_status, raid_energy, raid_blocks = r.u8(), r.u8(), r.u16()
+    raid_exp, raid_coin = r.u32(), r.u32()
+    raid_spirits = r.u16()
+    r.u32()
+    raid_items = r.u16()
+    failures += not step(
+        "cs_battle_dungeon_raids sweeps a three-star dungeon",
+        raid_status == 1 and raid_energy == DUNGEON_COST and raid_blocks == 1
+        and raid_spirits == 0 and raid_items == 0 and raid_coin > 0,
+        f"status={raid_status} energy={raid_energy} blocks={raid_blocks} "
+        f"exp={raid_exp} coin={raid_coin}")
+    failures += not step(
+        "the sweep paid its coin and energy",
+        role_snapshot(client)["coin"] == coin_before_raid + raid_coin
+        and role_snapshot(client)["energy"] == energy_before_raid - DUNGEON_COST,
+        f"coin {coin_before_raid} -> {role_snapshot(client)['coin']} (want +{raid_coin}) "
+        f"energy {energy_before_raid} -> {role_snapshot(client)['energy']}")
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_1)).payload)
+    r.u8(); r.u16(); r.u8()
+    rest_after_raid = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    failures += not step(
+        "the sweep spent one daily attempt",
+        rest_after_raid[0] == (DUNGEON_1, 29, 3, 1),
+        f"dungeons={rest_after_raid}")
+    code = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
+                              struct.pack(">H", DUNGEON_3)).payload).u8()
+    failures += not step("a dungeon that is not three-star cannot be swept",
+                         code == 4, f"status={code}")
+    code = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
+                              struct.pack(">H", 65535)).payload).u8()
+    failures += not step("an unknown dungeon cannot be swept", code == 5, f"status={code}")
 
     # 11. item bag
     # The reply to cs_item_bag is sc_item_bag itself (0x296A), so the body starts

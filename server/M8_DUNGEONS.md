@@ -4,7 +4,8 @@
 `activeneedpass` 成链解锁、星级/满星有地方存、每章的星级宝箱能领、
 副本界面（`PM_AbsolvedInterface`）显示的是真实进度而不是乱码。
 
-非目标：精英副本（`type=1`）、扫荡/挂机、多难度重复掉落。
+非目标：挂机收益、多难度重复掉落、结算页的动作流（`cs_battle_challenge` 的
+status 0/1 包体，属于 M9）。
 
 ---
 
@@ -152,6 +153,27 @@ chapterId/dungeonId 取 `+0x220`/`+0x224`）。应答 0x27F2
 
 刷新没有价格表也没有本地扣费（`onRefreshClick @0x147987c` 直接发 id），
 刷新到底重掷什么在表里找不到，所以服务端暂时做成幂等：只回当前 rank。
+
+**扫荡**：`cs_battle_dungeon_raids`（**0x27E6**）`{u16 dungeonId}`
+（发送点 `PM_LayerDungeonUnit::onSweepClicked @0x149b06c`），应答 0x27E7
+（`sc_battle_dungeon_raids @0x149b568`）：`u8 status`，`1` = 成功，后接
+`u8`（扣掉的体力，客户端自己从本地能量里减）+ `u16 n` + `n × p_reward`。
+status 2–7 分别对应文案 `体力不足` / `冒险次数不足` / `该关卡没完成3星通过` /
+`该关卡未解锁` / `vip等级不足` / `等级不足`（字符串地址
+`0x2377000`/`0x2394f88`/`0x2394fa0`/`0x2394fc0`/`0x2394fd8`/`0x2384190`）。
+
+`p_reward`（`PM_LayerDungeonUnit::onSetReward @0x149b2dc` 与
+`TK_NetStructFight::sc_fight_reward @0x1d9ae5c` 读法一致）：
+
+```
+u32 exp
+u32 coin
+u16 n1, n1 × {u8, u32, u8}          // 精灵经验明细
+u32 reputation
+u16 n2, n2 × {u16 typeID, u16 level, u8 rank, u16 num}   // pItemView
+```
+
+扫荡要求该副本**已经 3 星通过**（status 4），扣 1 次体力与 1 次每日次数。
 
 另外两条命令的请求体（都在 `PM_AbsolvedInterface`）：
 
@@ -406,6 +428,19 @@ updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD�
 
 ---
 
+### 切片 9（本轮）：扫荡
+
+**协议**：新增 `cs_battle_dungeon_raids`（0x27E6 → 0x27E7）。校验顺序按客户端的
+文案表排：副本不存在 → 5（未解锁）、星级 < 3 → 4（没完成 3 星）、每日次数用光
+→ 3、体力不足 → 2。通过后扣 1 次体力与 1 次次数，按副本的 `exprole` / `coin`
+发角色经验与金币（首发精灵也拿同样经验），回 `u8 1 + u8 体力 + u16 1 +
+p_reward{exp, coin, 0, 0, 0}`。扫荡不写 `dungeon_clear`（星级不会因为扫荡变化）。
+
+**断言**：`vertical_slice` 第 10i 步 5 条——3 星副本扫荡成功、金币与体力按应答
+变化、次数从 30 掉到 29、没 3 星的副本回 4、未知副本回 5。
+
+---
+
 ## 3. 后续切片
 
 1. **特殊副本的刷新语义**：`cs_battle_elite_refresh` 目前是幂等的，只回当前
@@ -437,3 +472,4 @@ updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD�
 | 8 | 每日次数用光 | 挑战回 `status 2`、`restTimes = 0`；重置后回满、跨天自动回满 | ✅ 第 10f 步 + 阶段 5b |
 | 9 | 特殊副本列表 | 39 项、预览奖励对得上、`get`/`refresh` 回显、挑战记 rank、重启后仍在 | ✅ 第 10g 步 + 阶段 5b |
 | 10 | 困难页与群岛页 | 三页各有一条进度行、都能挑战、`highest_stage` 只跟普通页 | ✅ 第 10h 步 |
+| 11 | 扫荡 | 3 星副本扫荡扣体力/次数并给奖励，没 3 星回 4，未知副本回 5 | ✅ 第 10i 步 |

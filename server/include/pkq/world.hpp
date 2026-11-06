@@ -53,6 +53,19 @@ inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
 inline constexpr uint16_t kCmdBattleElite = 0x27FE;
 inline constexpr uint16_t kCmdBattleEliteGet = 0x2801;
 inline constexpr uint16_t kCmdBattleEliteRefresh = 0x2803;
+// Sweeping a cleared dungeon: cs_battle_dungeon_raids (0x27E6) is {u16
+// dungeonId} (PM_LayerDungeonUnit::onSweepClicked @0x149b06c), reply 0x27E7
+// (PM_LayerDungeonUnit::sc_battle_dungeon_raids @0x149b568) is u8 status, and on
+// status 1 a u8 energy spent plus u16 n and n p_reward blocks. The status codes
+// are the text ids the client maps them to.
+inline constexpr uint16_t kCmdBattleDungeonRaids = 0x27E6;
+inline constexpr uint8_t kRaidStatusOk = 1;
+inline constexpr uint8_t kRaidStatusNoEnergy = 2;   // 体力不足
+inline constexpr uint8_t kRaidStatusNoTimes = 3;    // 冒险次数不足
+inline constexpr uint8_t kRaidStatusNotPerfect = 4; // 该关卡没完成3星通过
+inline constexpr uint8_t kRaidStatusLocked = 5;     // 该关卡未解锁
+inline constexpr uint8_t kRaidStatusNoVip = 6;      // vip等级不足
+inline constexpr uint8_t kRaidStatusNoLevel = 7;    // 等级不足
 
 // sc_battle_challenge status bytes, from the switch in
 // TK_NetStructFight::sc_battle_challenge @0x1d9bfa4: 1 = resolved battle plus
@@ -211,6 +224,7 @@ class World {
   void OnBattleElite(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleEliteGet(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleEliteRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
