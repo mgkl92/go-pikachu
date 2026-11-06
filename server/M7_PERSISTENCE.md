@@ -86,23 +86,31 @@
 写进库 → 启动登录 → `energy=40`（30 点按 360s 补齐）；再把时钟拨到 −100h →
 `energy=120`（封顶）。
 
-### P1-1 「前回战报」需要留档 —— **需要先定性**
+### P1-1 「前回战报」—— **已定性：不是赛季留档，不需要历史表**
 
-原本以为两个页签 = 当前赛季 / 上一赛季。反编译后这个前提站不住：
+原本的假设（两个页签 = 当前赛季 / 上一赛季）被反编译否掉：
 
-- `cs_nanm_last_info`(0x307B) 的 4 字节参数是客户端自己数据对象 `+0x68` 的 u32，
-  而**没有任何一处写 `+0x68`**（`sc_nanm_open` 只写 `+0x6c`，`sc_nanm_init_state`
-  只写 `+0x64`），所以这个 tag 恒为 0，服务端分不出页签。
-- 名字本身更像“上一场战斗的战报”（`last_info`），而不是“上一赛季”。
+- `0x307D`（`TK_EventManager::sc_nanm_last_info_win @0x1c69cd0`）把解析结果写进
+  `TK_EventData::getEventLastReport()` 返回的 **`TK_EventLastReport`**；
+- `TK_EventLastReport` 全文只有**一份**数据：`setBossLevel/setBossMaxHp/
+  setGerTypeID/setInterValSec` + `getHuaInfoList()` + `getLuckyRoleList()`，
+  没有任何“赛季 id”或第二套列表；
+- `TK_NodeHuLaoPreReport::onResetWnd @0x1dbeb40` 里所有行、幸运奖、
+  Boss 三件套都从这一个对象取；`create(int,bool)` 的 int 落在 `+0x2f0`，
+  只用来选“哪个活动的事件模板”（`0` = 胡老/试炼、`2` = nanm），不是页签；
+- `cs_nanm_last_info`(0x307B) 那 4 字节是客户端数据对象 `+0x68`，全客户端
+  **没有一处写它**，恒为 0。
 
-在没定性之前**不要**擅自加历史表：加了反而可能把「前回战报」从“上一场”变成
-“上一赛季”，语义就错了。要定性的办法：真机在面板里打一场 → 切到 `前回战报` →
-看它显示的是“上一场这场战斗”还是“上一赛季榜单”（现在两者都等于聚合榜，看不出来），
-或者找 `TK_NodeHuLaoPreReport::onResetWnd` 里两个页签各自读哪个字段。
+结论：`前回战报` = **上一场战斗的战报**（`last_info` 的字面意思），
+`当前战报` 显示的是当前赛季的 Boss 状态（Boss 卡 + 「（Boss重生中）」+「战斗还未开始」，
+数据来自 `0x3072` 与 reborn/stop 系列）。所以：
 
-确定的待办：`0x307B` → `0x307D` 现在是聚合榜，翻篇后变空（阶段 4 已断言）。
-真要做历史，schema 需要 `world_boss_history(season_id, role_id, name, damage, rank)`
-并在翻篇时整批拷贝。
+- 不需要 `world_boss_history`，客户端也**没有地方**显示“上一赛季”；
+- 我们现在的 `0x307D` 发的是赛季聚合榜（最后一击 + 贡献榜），填的就是
+  `前回战报` 那一页——语义上是“最近一次战报”的合理近似；
+- 赛季翻篇后 `前回战报` 变空是**符合**客户端能力的（阶段 4 已断言）；
+- 真要更贴合，需要按“每一场战斗”记录伤害（`battle_log` 加一列或新表），
+  属于内容增强，不属于持久化。
 
 ### P1-2 世界BOSS 赛季参数进表 —— **已完成**
 
@@ -141,8 +149,8 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 | 7 | 强制翻篇 → 看两个页签 | 当前为空、前回有上一届（P1-1） |
 | 8 | 改库里的 `max_hp` → 重启 | 面板 HP/百分比跟着变（P1-2） |
 
-1–6、8 全部有断言（`persistence_check` 阶段 1–9，28 条）；只剩 7（P1-1，需先定性）
-和 P2 健壮性（退出全量存档、启动 integrity_check）。
+**M7 完成**：1–6、8 有断言（`persistence_check` 阶段 1–9，28 条）；7 定性为
+“客户端没有第二套榜单”，不需要实现；P2 的 quick_check 与退出全量存档已落地。
 
 ## 纪律
 
