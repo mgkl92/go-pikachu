@@ -7,7 +7,7 @@
 
 ## 1. 现状（一句话）
 
-**M7 已收口，M8（副本与章节链）切片 1–5 已落地**（规格见 `M8_DUNGEONS.md`）。
+**M7 已收口，M8（副本与章节链）切片 1–6 已落地**（规格见 `M8_DUNGEONS.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -33,10 +33,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `e8881eb` | 副本接链：`DungeonProto`（967 个）+ `dungeon_clear`（schema v5）+ `cs_battle_info` 真布局 + 按副本扣能量 | 断言（status 4 拒锁、30001→30002→1002 解锁、重启后星级不变）|
 | `d2ace77` | 星级宝箱：`cs_battle_star_reward`（0x27E9）+ `chapter_reward`（schema v6）+ `rewardState` 位图 | 断言（10101 到账、重领拒绝、重启后仍在）|
 | `23e6922` | 章节 boss 宝箱：`boss_reward` 表 + `cs_battle_obtain_boss_reward`（0x27F1）+ `hasBossReward`（schema v7）| 断言（500000 金币 + 8 组道具、重领拒绝、重启后仍在）|
+| `cd96488` | 每日次数 + 付费重置：`dungeon_attempt`（schema v8）+ `restTimes`/`resetTimes` + `cs_battle_reset_dungeon`（0x27EB）| 断言（用光回 status 2、重置回满、跨天回满、重启后仍在）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（49 条断言）+
-`python3 tools/persistence_check.py`（九阶段 38 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（55 条断言）+
+`python3 tools/persistence_check.py`（九阶段 43 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -59,8 +60,10 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > 被反编译推翻——客户端是手动点箱子的 `cs_battle_star_reward`，奖励表在
 > `chapterpage1` + `chapterreward`，已领位图落 `chapter_reward` schema v6）；
 > 切片 5 已落地（**章节 boss 宝箱**：`boss_reward` 表 100 条，
-> `cs_battle_obtain_boss_reward` 0x27F1，`hasBossReward` 红点，schema v7）。
-> 下一步：每日次数/重置、精英副本、星级送结算页。
+> `cs_battle_obtain_boss_reward` 0x27F1，`hasBossReward` 红点，schema v7）；
+> 切片 6 已落地（**每日次数**：`maxtimes` 上限、`restTimes`/`resetTimes`、
+> status 2、`dungeon_attempt` schema v8；**付费重置** 0x27EB，1000 金币）。
+> 下一步：精英副本、星级送结算页。
 
 ---
 
@@ -332,9 +335,16 @@ u16 chapterId, u16 dungeonId`（status 和 flag 都要 1）；`hasBossReward` �
 `chapter_reward.boss_claimed`（schema v7）。`cs_battle_get_boss_reward_info`
 （0x27F3）反编译里没有调用点（预览走本地表），暂时留 stub。
 
-下一刀：**每日次数**（`restTimes`/`resetTimes` 还只是把 `maxtimes` 原样发回，
-`cs_battle_reset_dungeon` 是 no-op），然后精英副本（`chapterpage2/4/5` +
-`boss_reward` 的 3xxx 行）、星级送结算页。
+切片 6（`cd96488`）：**每日次数 + 付费重置**。`maxtimes` 是每日上限
+（967 个副本里 873 个 30 次、94 个 10 次），挑战进入战斗扣一次（输赢都扣），
+用光回 `status 2`；`cs_battle_info` 发 `restTimes`/`resetTimes`；
+`cs_battle_reset_dungeon`（0x27EB，应答 0x27EC = `u8 status + u16 回显`）扣
+1000 金币清空当日用量。表 `dungeon_attempt`（schema v8，`day` 用本地 YYYYMMDD，
+跨天读取即归零）。价格是服务端自定的（反编译没有价格表），真机看到确认框文案后
+再对齐。
+
+下一刀：**精英副本**（`type=1`，`chapterpage2/4/5` + `exchapter` +
+`boss_reward` 的 3xxx 行），然后星级送结算页（`sc_fight_sore`）、动作流。
 
 **B. 战斗表现（逐回合 action 流）**
 
@@ -436,13 +446,13 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 - **验收脚本已加闸门**：`vertical_slice.py` / `persistence_check.py` 现在拒绝
   跑在 `12381` 上（那是手机在用的库）。这个库里还留着历史遗留的几十个
   `vsi*` / `guest_*` 角色，别再往上写；要测就起临时服 + 临时 db。
-- 服务端 `12381` 跑的是**最新二进制**（schema v7：`dungeon_clear` +
-  `chapter_reward.boss_claimed`），带 `PKQ_NANM_STATE=4`，
+- 服务端 `12381` 跑的是**最新二进制**（schema v8：`dungeon_clear` +
+  `chapter_reward` + `dungeon_attempt`），带 `PKQ_NANM_STATE=4`，
   没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，真实领奖走 `cs_nanm_get_reward`）。
   `data/pkq.db`：`world_boss` 为空（见下），
   `world_boss_season = (1, <now+3600>, 0, 5020, 10, 1000000, 3600, 5000)`（v3 参数列）；
-  `user_version = 7`（本轮重启时从 v6 迁移，`ALTER TABLE chapter_reward ADD
-  COLUMN boss_claimed`；v6 备份在 `/tmp/pkq-v6-backup.db`，v5/v4 也在 `/tmp`）。
+  `user_version = 8`（本轮重启时从 v7 迁移，新建空的 `dungeon_attempt`；
+  v7 备份在 `/tmp/pkq-v7-backup.db`，v6/v5/v4 也在 `/tmp`）。
   48 个角色、`dungeon_clear` 0 行——`vsh11106` 的 `highest_stage=1` 是旧语义
   （一个章节=一场），要看到副本界面的星级得重打第 1 章的 30001/30002。
   **榜单现在是空的**：上一届在 v3 迁移那次启动时正好到期，
