@@ -489,9 +489,12 @@ def run(port: int, account: str) -> bool:
     rank_push = next((p for p in client.pushes if p.cmd == 0x308B), None)
     cur_rank = Reader(rank_push.payload).u16() if rank_push is not None else 0
     # 0x308B is a bare u16: TK_EventManager::sc_nanm_rank_sync writes it into the
-    # role data and the panel re-renders 当前排名 from there.
+    # role data and the panel re-renders 当前排名 from there. The board is
+    # persisted, so a second run on the same db still lists the earlier roles and
+    # the value is not necessarily 1; the exact number is pinned below against
+    # the report rows that arrive a few frames later.
     failures += not step("sc_nanm_rank_sync push (当前排名)",
-                         cur_rank == 1, f"rank={cur_rank}")
+                         rank_push is not None and cur_rank >= 1, f"rank={cur_rank}")
 
     # 17. 战报: cs_nanm_last_info is answered with 0x307D because one fight is on
     # record. TK_EventManager::sc_nanm_last_info_win fills TK_EventLastReport,
@@ -509,16 +512,27 @@ def run(port: int, account: str) -> bool:
         # The leaderboard is persisted since M7, so a server that has been used
         # before still carries other roles. The check therefore pins the caller's
         # own row instead of "row_count == 1": exactly one row with this name and
-        # the damage the panel reported, plus the frame-wide sorted order.
+        # the damage the panel reported. 0x307D puts the last hitter in the first
+        # cell (the caller just fought) and the contribution ranking, damage
+        # descending with ties by name, in every cell after it - only that tail is
+        # sorted, so the whole frame must not be compared as one sorted list.
         mine = [row for row in all_rows if row[0] == name_real]
+        # 1 + the roles that out-damage the caller. Every role on the board is in
+        # the frame as long as there are at most ten of them (the test uses six).
+        want_rank = 1 + sum(1 for row_name, harm in all_rows
+                            if row_name != name_real and harm > total)
         failures += not step(
             "sc_nanm_last_info_win (boss card + ranking row)",
             boss_lv == 10 and boss_id == 5020 and boss_hp == 1000000
             and mine == [(name_real, total)]
-            and all_rows == sorted(all_rows, key=lambda row: (-row[1], row[0]))
+            and all_rows[0][0] == name_real
+            and all_rows[1:] == sorted(all_rows[1:], key=lambda row: (-row[1], row[0]))
             and interval == 3600,
             f"lv={boss_lv} boss={boss_id} hp={boss_hp} rows={all_rows} "
             f"lucky={lucky} interval={interval}")
+        failures += not step("sc_nanm_rank_sync (当前排名 matches the board)",
+                             cur_rank == want_rank,
+                             f"rank={cur_rank} want={want_rank}")
 
     # 18. 领奖: TK_NodeNanMan::OnGetRewardClick sends cs_nanm_get_reward (0x30A4)
     # and waits for 0x30A5, whose payload is a u8 status followed by a u16 count
