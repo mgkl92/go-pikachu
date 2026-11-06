@@ -36,7 +36,8 @@ import sys
 import time
 
 from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
-                            CMD_BATTLE_STAR_REWARD, CMD_ITEM_BAG, CMD_LOGIN, CMD_NANM_FIGHT,
+                            CMD_BATTLE_OBTAIN_BOSS_REWARD, CMD_BATTLE_STAR_REWARD, CMD_ITEM_BAG,
+                            CMD_LOGIN, CMD_NANM_FIGHT,
                             CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN,
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
                             bag_items, battle_progress, read_gold, role_snapshot, CHAPTER_ID,
@@ -45,7 +46,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -343,6 +344,17 @@ def main() -> int:
         coin_after_claim = role_snapshot(client)["coin"]
         diamond_after_claim = role_snapshot(client)["gold"]
         progress_after_claim = battle_progress(client)
+        # The chapter's boss box (30002) is separate: it pays 500000 coin and
+        # eight stacks once, and hasBossReward drops back to 0.
+        coin_before_boss = role_snapshot(client)["coin"]
+        bag_before_boss = dict(bag_items(client))
+        boss = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
+                                  struct.pack(">BHH", 0, CHAPTER_ID, DUNGEON_2)).payload)
+        boss_status, boss_flag = boss.u8(), boss.u8()
+        boss.u16(); boss.u16()
+        bag_after_boss = bag_items(client)
+        coin_after_boss = role_snapshot(client)["coin"]
+        progress_after_boss = battle_progress(client)
         client.close()
         failures += not step(
             "the star box paid 10101 and marked chapter 1 claimed",
@@ -351,11 +363,10 @@ def main() -> int:
             and coin_after_claim == coin_before_claim + 10000
             and diamond_after_claim == diamond_before_claim + 100
             and dict(bag_after_claim).get(20006) == dict(bag_before).get(20006, 0) + 100
-            and progress_after_claim[2] == [(CHAPTER_ID, 6, 1, 0)],
+            and progress_after_claim[2] == [(CHAPTER_ID, 6, 1, 1)],
             f"status={box_status} coin={box_coin} gold={box_gold} items={box_items} "
             f"role coin={coin_after_claim} diamond={diamond_after_claim} "
             f"rewards={progress_after_claim[2]}")
-        client.close()
         failures += not step(
             "two cleared dungeons cost 2 energy and complete chapter 1",
             codes == [0, 0] and after_fight["energy"] == before["energy"] - 2
@@ -371,6 +382,15 @@ def main() -> int:
             "both dungeons are in the perfect list",
             progress_after_fight[1] == [DUNGEON_1, DUNGEON_2],
             f"perfect={progress_after_fight[1]} clears={clears}")
+        failures += not step(
+            "the boss box paid 500000 coin and eight stacks",
+            boss_status == 1 and boss_flag == 1
+            and coin_after_boss == coin_before_boss + 500000
+            and dict(bag_after_boss).get(20072) == dict(bag_before_boss).get(20072, 0) + 60
+            and dict(bag_after_boss).get(10313) == dict(bag_before_boss).get(10313, 0) + 1
+            and progress_after_boss[2] == [(CHAPTER_ID, 6, 1, 0)],
+            f"status={boss_status}/{boss_flag} coin {coin_before_boss} -> {coin_after_boss} "
+            f"rewards={progress_after_boss[2]}")
         server.stop()
         server.start()
         client = login(args.port, account)
@@ -383,15 +403,18 @@ def main() -> int:
         # session is still open.
         again = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                                    struct.pack(">HH", CHAPTER_ID, 1)).payload).u8()
+        again_boss = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
+                                        struct.pack(">BHH", 0, CHAPTER_ID,
+                                                    DUNGEON_2)).payload).u8()
         coin_after_restart = role_snapshot(client)["coin"]
         client.close()
         failures += not step("stars survived the restart",
                              clears_stored == clears
                              and progress_stored[1] == progress_after_fight[1]
-                             and progress_stored[2] == progress_after_claim[2],
+                             and progress_stored[2] == progress_after_boss[2],
                              f"dungeon_clear {clears} -> {clears_stored} "
                              f"perfect {progress_after_fight[1]} -> {progress_stored[1]} "
-                             f"rewards {progress_after_claim[2]} -> {progress_stored[2]}")
+                             f"rewards {progress_after_boss[2]} -> {progress_stored[2]}")
         failures += not step("energy survived the restart",
                              stored["energy"] == after_fight["energy"],
                              f"energy {after_fight['energy']} -> {stored['energy']}")
@@ -399,19 +422,21 @@ def main() -> int:
                              stored["stage"] == after_fight["stage"],
                              f"stage {after_fight['stage']} -> {stored['stage']}")
         failures += not step("bag survived the restart",
-                             dict(bag_stored) == dict(bag_after_claim),
-                             f"items {bag_after_claim} -> {bag_stored}")
+                             dict(bag_stored) == dict(bag_after_boss),
+                             f"items {bag_after_boss} -> {bag_stored}")
         failures += not step(
-            "the claimed star box survived the restart",
-            stored["coin"] == coin_after_claim
-            and stored["gold"] == diamond_after_claim
-            and progress_stored[2] == progress_after_claim[2],
-            f"coin {coin_after_claim} -> {stored['coin']} "
-            f"diamond {diamond_after_claim} -> {stored['gold']} "
-            f"rewards {progress_after_claim[2]} -> {progress_stored[2]}")
+            "the claimed boxes survived the restart",
+            stored["coin"] == coin_after_boss
+            and stored["gold"] == diamond_after_claim,
+            f"coin {coin_after_boss} -> {stored['coin']} "
+            f"diamond {diamond_after_claim} -> {stored['gold']}")
         failures += not step("a claimed box cannot be claimed again after a restart",
-                             again == 2 and coin_after_restart == coin_after_claim,
-                             f"status={again} coin {coin_after_claim} -> {coin_after_restart}")
+                             again == 2 and coin_after_restart == coin_after_boss,
+                             f"status={again} coin {coin_after_boss} -> {coin_after_restart}")
+        failures += not step("a claimed boss box cannot be claimed again after a restart",
+                             again_boss == 2 and coin_after_restart == coin_after_boss,
+                             f"status={again_boss} coin {coin_after_boss} -> "
+                             f"{coin_after_restart}")
 
         print("phase 6: a v1 database migrates in place")
         legacy_path = args.db + ".legacy"

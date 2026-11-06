@@ -43,6 +43,7 @@ inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 inline constexpr uint16_t kCmdBattleInfo = 0x27DB;
 inline constexpr uint16_t kCmdBattleChallenge = 0x27DE;
 inline constexpr uint16_t kCmdBattleStarReward = 0x27E9;
+inline constexpr uint16_t kCmdBattleObtainBossReward = 0x27F1;
 inline constexpr uint16_t kCmdBattleResetDungeon = 0x27EB;
 
 // sc_battle_challenge status bytes, from the switch in
@@ -59,6 +60,12 @@ inline constexpr uint8_t kBattleStatusLocked = 4;
 // "cannot claim" message.
 inline constexpr uint8_t kStarRewardOk = 1;
 inline constexpr uint8_t kStarRewardRefused = 2;
+
+// sc_battle_obtain_boss_reward (0x27F2) is u8 status, u8 ok-flag, u16 chapterId,
+// u16 dungeonId; PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c
+// only acts when both the status and the flag are 1.
+inline constexpr uint8_t kBossRewardOk = 1;
+inline constexpr uint8_t kBossRewardRefused = 2;
 inline constexpr uint16_t kCmdItemBag = 0x2969;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
@@ -179,6 +186,7 @@ class World {
   void OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);

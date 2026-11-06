@@ -41,6 +41,33 @@ bool ChapterCompleted(const Role* role, const Catalog& catalog, const StageProto
   return true;
 }
 
+// What one reward list paid out, in the shape p_reward_info2 needs.
+struct GrantedRewards {
+  uint32_t coin = 0;  // 20007, also added to role.gold
+  uint32_t gold = 0;  // 20008, also added to role.diamond
+  std::vector<const RewardEntry*> items;
+};
+
+// 20007 is 金币 and 20008 is 钻石: both live on the role (the client shows them
+// in p_reward_info2's coin/gold fields and the top bar, not in the bag); every
+// other item id goes to the bag and into the item list.
+GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries) {
+  GrantedRewards granted;
+  for (const RewardEntry& entry : entries) {
+    if (entry.type != 1) continue;  // the tables only have type 1 today
+    if (entry.value == kGoldItemId) {
+      granted.coin += entry.count;
+      role->gold += entry.count;
+    } else if (entry.value == kDiamondItemId) {
+      granted.gold += entry.count;
+      role->diamond += entry.count;
+    } else if (role->AddItem(entry.value, entry.count)) {
+      granted.items.push_back(&entry);
+    }
+  }
+  return granted;
+}
+
 bool ChapterPerfect(const Role* role, const Catalog& catalog, const StageProto& chapter) {
   const std::vector<uint32_t>& dungeons = catalog.DungeonsOfChapter(chapter.id);
   if (dungeons.empty()) return false;
@@ -368,6 +395,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleInfo: OnBattleInfo(session, in, out); break;
     case kCmdBattleChallenge: OnBattleChallenge(session, in, out); break;
     case kCmdBattleStarReward: OnBattleStarReward(session, in, out); break;
+    case kCmdBattleObtainBossReward: OnBattleObtainBossReward(session, in, out); break;
     case kCmdBattleResetDungeon: OnBattleResetDungeon(session, in, out); break;
     case kCmdItemBag: OnItemBag(session, in, out); break;
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
@@ -1044,9 +1072,14 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
     out->WriteU16(static_cast<uint16_t>(row->chapter->id));
     out->WriteU16(row->total_stars);
     // rewardState is the claimed star-box bitmask (bit 0 = box 1), which is
-    // exactly what cs_battle_star_reward sets.
+    // exactly what cs_battle_star_reward sets. hasBossReward flags a cleared but
+    // unclaimed boss box (xml/chapter/boss_reward).
     out->WriteU16(role == nullptr ? 0 : role->ChapterRewardState(row->chapter->id));
-    out->WriteU8(0);  // hasBossReward
+    const bool boss_ready =
+        role != nullptr && row->chapter->boss_dungeon_id != 0 &&
+        role->DungeonStars(row->chapter->boss_dungeon_id) > 0 &&
+        !role->BossRewardClaimed(row->chapter->id);
+    out->WriteU8(boss_ready ? 1 : 0);
   }
 }
 
@@ -1229,24 +1262,7 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
     return;
   }
 
-  // Grant: 20007 is 金币 and 20008 is 钻石, both live on the role (the client
-  // shows them in p_reward_info2's coin/gold fields and the top bar, not in the
-  // bag); every other item id goes to the bag and into the item list.
-  uint32_t coin = 0;
-  uint32_t gold = 0;
-  std::vector<const RewardEntry*> items;
-  for (const RewardEntry& entry : reward->entries) {
-    if (entry.type != 1) continue;  // the table only has type 1 today
-    if (entry.value == kGoldItemId) {
-      coin += entry.count;
-      role->gold += entry.count;
-    } else if (entry.value == kDiamondItemId) {
-      gold += entry.count;
-      role->diamond += entry.count;
-    } else if (role->AddItem(entry.value, entry.count)) {
-      items.push_back(&entry);
-    }
-  }
+  const GrantedRewards granted = GrantRewards(role, reward->entries);
   repository_->SaveRole(*role);
 
   out->WriteU8(kStarRewardOk);
@@ -1255,13 +1271,13 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
   // then pItemView items and p_ger_view spirits (none here). pItemView::read
   // @0x1e9cab4 fills +0x18/+0x1a/+0x1c/+0x1e and the setters say that is
   // typeID, level, rank, num - the count is the last u16, not the second one.
-  out->WriteU32(coin);
+  out->WriteU32(granted.coin);
   out->WriteU32(0);  // role exp
   out->WriteU32(0);  // ger exp
-  out->WriteU32(gold);
+  out->WriteU32(granted.gold);
   out->WriteU32(0);  // reputation
-  out->WriteU16(static_cast<uint16_t>(items.size()));
-  for (const RewardEntry* entry : items) {
+  out->WriteU16(static_cast<uint16_t>(granted.items.size()));
+  for (const RewardEntry* entry : granted.items) {
     out->WriteU16(static_cast<uint16_t>(entry->value));  // item type id
     out->WriteU16(0);                                    // item level
     out->WriteU8(0);                                     // item rank
@@ -1269,7 +1285,53 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
   }
   out->WriteU16(0);  // ger count
   std::printf("[world] star reward role=%lld chapter=%u box=%u coin=%u gold=%u items=%zu\n",
-              static_cast<long long>(role->id), chapter_id, box, coin, gold, items.size());
+              static_cast<long long>(role->id), chapter_id, box, granted.coin, granted.gold,
+              granted.items.size());
+}
+
+void World::OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t type = 0;
+  uint16_t chapter_id = 0;
+  uint16_t dungeon_id = 0;
+  // cs_battle_obtain_boss_reward (0x27F1) is {u8 type, u16 chapterId, u16
+  // dungeonId}: PM_LayerDungeonUnit::onBossBoxConmmit @0x1497ef0 sends the
+  // chapter type, the chapter id and the current dungeon id.
+  // Reply 0x27F2 (PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c):
+  // u8 status, u8 flag, u16 chapterId, u16 dungeonId; the client only reacts when
+  // status and flag are both 1.
+  if (role == nullptr || !in->ReadU8(&type) || !in->ReadU16(&chapter_id) ||
+      !in->ReadU16(&dungeon_id)) {
+    out->WriteU8(kBossRewardRefused);
+    out->WriteU8(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    return;
+  }
+  const StageProto* chapter = catalog_->FindStage(chapter_id);
+  // The boss box belongs to the chapter's last dungeon and only opens once that
+  // dungeon has been cleared; claiming is once per chapter.
+  if (chapter == nullptr || type != chapter->type ||
+      dungeon_id != chapter->boss_dungeon_id || chapter->boss_rewards.empty() ||
+      role->DungeonStars(dungeon_id) == 0 || role->BossRewardClaimed(chapter_id)) {
+    out->WriteU8(kBossRewardRefused);
+    out->WriteU8(0);
+    out->WriteU16(chapter_id);
+    out->WriteU16(dungeon_id);
+    return;
+  }
+  const GrantedRewards granted = GrantRewards(role, chapter->boss_rewards);
+  role->ClaimBossReward(chapter_id);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kBossRewardOk);
+  out->WriteU8(kBossRewardOk);
+  out->WriteU16(chapter_id);
+  out->WriteU16(dungeon_id);
+  std::printf("[world] boss reward role=%lld chapter=%u dungeon=%u coin=%u gold=%u "
+              "items=%zu\n",
+              static_cast<long long>(role->id), chapter_id, dungeon_id, granted.coin,
+              granted.gold, granted.items.size());
 }
 
 void World::OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer* out) {

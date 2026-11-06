@@ -46,6 +46,10 @@ struct StageProto {
   // chapterreward ids of this chapter's star boxes, in box order (1-based box
   // index = position + 1). Chapter 1001 has one box, 1003 has two.
   std::vector<uint32_t> reward_ids;
+  // Boss box (xml/chapter/boss_reward): the last dungeon of the chapter pays
+  // these once, after it has been cleared. 0 when the chapter has no boss row.
+  uint32_t boss_dungeon_id = 0;
+  std::vector<RewardEntry> boss_rewards;
 };
 
 // One dungeon of a chapter (xml/chapter/chapter_<chapterId>). The chapter page

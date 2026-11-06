@@ -18,6 +18,7 @@ CMD_BATTLE_PROGRESS = 0x27D9
 CMD_BATTLE_INFO = 0x27DB
 CMD_BATTLE_CHALLENGE = 0x27DE
 CMD_BATTLE_STAR_REWARD = 0x27E9
+CMD_BATTLE_OBTAIN_BOSS_REWARD = 0x27F1
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
@@ -496,7 +497,7 @@ def run(port: int, account: str) -> bool:
         stars2 == 3
         and rows_after2 == [(0, DUNGEON_2, CHAPTER_ID, 2), (0, 0, CHAPTER_2_ID, 0)]
         and perfect_after2 == [DUNGEON_1, DUNGEON_2]
-        and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 0)],
+        and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 1)],
         f"hp={hp2} stars={stars2} rows={rows_after2} perfect={perfect_after2} "
         f"rewards={rewards_after2}")
     r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 0, DUNGEON_2)).payload)
@@ -545,7 +546,7 @@ def run(port: int, account: str) -> bool:
     rows_claimed, perfect_claimed, rewards_claimed = battle_progress(client)
     failures += not step(
         "progress reports rewardState = 1 for chapter 1001",
-        rewards_claimed == [(CHAPTER_ID, 6, 1, 0)],
+        rewards_claimed == [(CHAPTER_ID, 6, 1, 1)],
         f"rewards={rewards_claimed}")
     coin_after_claim = role_snapshot(client)["coin"]
     again = Reader(client.call(CMD_BATTLE_STAR_REWARD,
@@ -560,6 +561,50 @@ def run(port: int, account: str) -> bool:
         code = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                                   struct.pack(">HH", chapter, box)).payload).u8()
         failures += not step(f"box {box} of chapter {chapter} is refused",
+                             code == 2, f"status={code}")
+
+    # 10e. boss box. xml/chapter/boss_reward makes 30002 (the chapter's last
+    # dungeon) the boss of 1001; clearing it turns hasBossReward on, and claiming
+    # pays 500000 金币 plus eight item stacks.
+    rows_boss, perfect_boss, rewards_boss = battle_progress(client)
+    failures += not step(
+        "the cleared boss box reports hasBossReward = 1",
+        rewards_boss == [(CHAPTER_ID, 6, 1, 1)],
+        f"rewards={rewards_boss}")
+    coin_before_boss = role_snapshot(client)["coin"]
+    bag_before_boss = dict(bag_items(client))
+    r = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
+                           struct.pack(">BHH", 0, CHAPTER_ID, DUNGEON_2)).payload)
+    boss_status, boss_flag, boss_chapter, boss_dungeon = r.u8(), r.u8(), r.u16(), r.u16()
+    bag_after_boss = dict(bag_items(client))
+    boss_item_ids = [10313, 10314, 10315, 10316, 10317, 10318, 20072, 20073]
+    failures += not step(
+        "cs_battle_obtain_boss_reward pays 500000 coin and eight stacks",
+        boss_status == 1 and boss_flag == 1 and boss_chapter == CHAPTER_ID
+        and boss_dungeon == DUNGEON_2
+        and role_snapshot(client)["coin"] == coin_before_boss + 500000
+        and all(bag_after_boss.get(item_id) == bag_before_boss.get(item_id, 0) + count
+                for item_id, count in [(10313, 1), (20072, 60)]),
+        f"status={boss_status}/{boss_flag} chapter={boss_chapter} dungeon={boss_dungeon} "
+        f"coin {coin_before_boss} -> {role_snapshot(client)['coin']} "
+        f"new items={ {k: v for k, v in bag_after_boss.items() if k not in bag_before_boss} }")
+    rows_boss2, perfect_boss2, rewards_boss2 = battle_progress(client)
+    failures += not step(
+        "the claimed boss box reports hasBossReward = 0",
+        rewards_boss2 == [(CHAPTER_ID, 6, 1, 0)],
+        f"rewards={rewards_boss2}")
+    again_boss = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
+                                    struct.pack(">BHH", 0, CHAPTER_ID, DUNGEON_2)).payload).u8()
+    failures += not step(
+        "a second boss claim is refused",
+        again_boss == 2 and role_snapshot(client)["coin"] == coin_before_boss + 500000,
+        f"status={again_boss} coin={role_snapshot(client)['coin']}")
+    # Chapter 1002's boss (30012) has not been cleared, and 30001 is not a boss
+    # at all, so both are refused.
+    for chapter, dungeon in ((CHAPTER_2_ID, 30012), (CHAPTER_ID, DUNGEON_1)):
+        code = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
+                                  struct.pack(">BHH", 0, chapter, dungeon)).payload).u8()
+        failures += not step(f"boss box {chapter}/{dungeon} is refused",
                              code == 2, f"status={code}")
 
     # 11. item bag

@@ -162,6 +162,42 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // Boss boxes: one <bossreward chapterID="1001"><dungeon dungeonID="30002"> per
+  // chapter, with the same reward rows as chapterreward. The dungeon is always
+  // the last dungeon of the chapter.
+  const std::string boss_text = ReadFile(decoded_dir + "/xml/chapter/boss_reward");
+  size_t boss_pos = 0;
+  size_t boss_count = 0;
+  while (boss_pos < boss_text.size()) {
+    const size_t open = boss_text.find("<bossreward ", boss_pos);
+    if (open == std::string::npos) break;
+    const size_t open_close = boss_text.find('>', open);
+    if (open_close == std::string::npos) break;
+    const size_t close = boss_text.find("</bossreward>", open_close);
+    if (close == std::string::npos) break;
+    const std::string block = boss_text.substr(open_close + 1, close - open_close - 1);
+    const uint32_t chapter_id = AttrU32(boss_text.substr(open, open_close - open + 1), "chapterID");
+    const auto stage_it = stage_index_.find(chapter_id);
+    const size_t dungeon_open = block.find("<dungeon ");
+    const size_t dungeon_close = block.find('>', dungeon_open == std::string::npos ? 0 : dungeon_open);
+    if (stage_it != stage_index_.end() && dungeon_open != std::string::npos &&
+        dungeon_close != std::string::npos) {
+      StageProto& stage = stages_[stage_it->second];
+      stage.boss_dungeon_id =
+          AttrU32(block.substr(dungeon_open, dungeon_close - dungeon_open + 1), "dungeonID");
+      for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+        RewardEntry entry;
+        entry.type = static_cast<uint8_t>(ToU32(row.Get("rewardtype")));
+        entry.value = ToU32(row.Get("rewardvalue"));
+        entry.count = ToU32(row.Get("rewardnum"));
+        if (entry.value == 0 || entry.count == 0) continue;
+        stage.boss_rewards.push_back(entry);
+      }
+      if (stage.boss_dungeon_id != 0) ++boss_count;
+    }
+    boss_pos = close + 13;
+  }
+
   const std::string reward_text = ReadFile(decoded_dir + "/xml/chapter/chapterreward");
   size_t pos = 0;
   while (pos < reward_text.size()) {
@@ -191,8 +227,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
     }
   }
-  std::printf("[catalog] %zu spirits, %zu chapters, %zu dungeons, %zu star boxes\n",
-              gers_.size(), stages_.size(), dungeon_count, box_count);
+  std::printf("[catalog] %zu spirits, %zu chapters, %zu dungeons, %zu star boxes, "
+              "%zu boss boxes\n",
+              gers_.size(), stages_.size(), dungeon_count, box_count, boss_count);
   return !gers_.empty();
 }
 

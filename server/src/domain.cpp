@@ -89,6 +89,17 @@ bool Role::ClaimChapterReward(uint32_t chapter_id, uint16_t bit) {
   return true;
 }
 
+bool Role::BossRewardClaimed(uint32_t chapter_id) const {
+  return boss_claimed.find(chapter_id) != boss_claimed.end();
+}
+
+bool Role::ClaimBossReward(uint32_t chapter_id) {
+  if (!boss_claimed.insert(chapter_id).second) return false;
+  chapter_rewards.try_emplace(chapter_id, 0);  // make sure the row is written
+  chapter_rewards_dirty = true;
+  return true;
+}
+
 bool Role::RecordDungeonClear(uint32_t dungeon_id, uint8_t stars, uint8_t rounds) {
   if (stars == 0) return false;
   DungeonClear& clear = dungeon_clears[dungeon_id];

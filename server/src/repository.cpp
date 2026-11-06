@@ -67,7 +67,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 6;
+constexpr int kSchemaVersion = 7;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -236,6 +236,15 @@ bool Repository::Migrate() {
     version = 6;
     if (!SetUserVersion(version)) return false;
   }
+  // v6 -> v7: the per-chapter boss box (xml/chapter/boss_reward) is claimed once
+  // and shares the chapter_reward row with the star-box bitmask.
+  if (version < 7) {
+    if (!Exec("ALTER TABLE chapter_reward ADD COLUMN boss_claimed INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    version = 7;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -365,11 +374,13 @@ bool Repository::LoadDungeonClears(Role* role) {
 }
 
 bool Repository::LoadChapterRewards(Role* role) {
-  Statement stmt(db_, "SELECT chapter_id,claimed FROM chapter_reward WHERE role_id=?1");
+  Statement stmt(db_,
+                 "SELECT chapter_id,claimed,boss_claimed FROM chapter_reward WHERE role_id=?1");
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
-    role->chapter_rewards[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] =
-        static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
+    const uint32_t chapter_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+    role->chapter_rewards[chapter_id] = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
+    if (sqlite3_column_int(stmt.stmt, 2) != 0) role->boss_claimed.insert(chapter_id);
   }
   return true;
 }
@@ -491,11 +502,13 @@ bool Repository::SaveChapterRewards(const Role& role) {
   if (!role.chapter_rewards_dirty) return true;
   for (const auto& [chapter_id, claimed] : role.chapter_rewards) {
     Statement stmt(db_,
-                   "INSERT INTO chapter_reward(role_id,chapter_id,claimed) VALUES(?1,?2,?3) "
-                   "ON CONFLICT(role_id,chapter_id) DO UPDATE SET claimed=?3");
+                   "INSERT INTO chapter_reward(role_id,chapter_id,claimed,boss_claimed) "
+                   "VALUES(?1,?2,?3,?4) "
+                   "ON CONFLICT(role_id,chapter_id) DO UPDATE SET claimed=?3,boss_claimed=?4");
     stmt.BindInt64(1, role.id);
     stmt.BindInt64(2, chapter_id);
     stmt.BindInt(3, claimed);
+    stmt.BindInt(4, role.BossRewardClaimed(chapter_id) ? 1 : 0);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save chapter reward failed: %s\n", sqlite3_errmsg(db_));
       return false;

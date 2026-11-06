@@ -69,6 +69,22 @@ rewardnum="10000"/>…` 是内容。`rewardid = 10000 + box*100 + 章号`
 2 个，第 10 章起 3 个（共 292 个）。`rewardvalue` 里 **20007 = 金币、20008 = 钻石**
 （`xml/item/item` 的 `Name`），其余是背包道具。
 
+**章节 boss 宝箱**：`xml/chapter/boss_reward` 每章一行
+`<bossreward chapterID="1001"><dungeon dungeonID="30002"><reward .../>…`，dungeon
+恒为该章**最后一个副本**（1001→30002、1002→30012、1003→30023，逐章核对过）。
+领取是 `cs_battle_obtain_boss_reward`（**0x27F1**）
+`{u8 type, u16 chapterId, u16 dungeonId}`，发送点
+`PM_LayerDungeonUnit::onBossBoxConmmit @0x1497ef0`（type 取功能 303 的 `+0x24`，
+chapterId/dungeonId 取 `+0x220`/`+0x224`）。应答 0x27F2
+（`PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c`）：
+`u8 status, u8 flag, u16 chapterId, u16 dungeonId`，**status 和 flag 都等于 1**
+客户端才认；随后把 `PM_AbsolvedInterface+0xd0` 置 1，并与
+`getNormalLastChapter()->+0x18` 比对（顺带证明 `PM_ChapterData+0x18` 是章节 id）。
+
+`PM_ChapterRewardState.hasBossReward`（+0x1e，u8）就是 boss 宝箱红点，服务端在
+「boss 副本已通关且未领」时发 1。预览不经过服务端：`onBossBoxClick @0x1497fac`
+和 `initBossBoxReward @0x1499a68` 直接读本地 `boss_reward` 表。
+
 另外两条命令的请求体（都在 `PM_AbsolvedInterface`）：
 
 - `cs_battle_info @0x1189c88`（0x27DB）：`u8 type + u16 dungeonId`；应答
@@ -221,13 +237,41 @@ PRIMARY KEY(role_id, chapter_id))`，`claimed` 就是发给客户端的位图。
 
 ---
 
+### 切片 5（本轮）：章节 boss 宝箱
+
+**目录层**：`StageProto` 加 `boss_dungeon_id` + `boss_rewards`，从
+`xml/chapter/boss_reward` 载入 **100 个 boss 宝箱**（1001–1100；表里另有 90 个
+3xxx 精英章，chapterlist 没有，跳过）。
+
+**表**（schema v7）：`chapter_reward` 加一列 `boss_claimed`，和星级位图共用一行；
+`Role::boss_claimed` 单独一个 set（领 boss 时星级行可能还不存在，
+`ClaimBossReward` 会 `try_emplace` 出这一行），脏标记沿用
+`chapter_rewards_dirty`。
+
+**应答**：`cs_battle_obtain_boss_reward` 校验章存在、`type` 与章类型一致、
+`dungeonId == boss_dungeon_id`、该副本已通关、未领过；通过后发奖励
+（第 1 章 = 500000 金币 + 6 件装备 + 2 组材料）、`ClaimBossReward`、
+`SaveRole`，回 `status 1 + flag 1 + 回显`。`sc_battle_progress` 的
+`hasBossReward` = boss 副本已通关且未领。
+
+**断言**：
+
+- `vertical_slice` 第 10e 步：清完第 1 章后 `hasBossReward = 1`；领取 → `1/1`、
+  金币 +500000、背包多出 8 组（10313–10318、20072×60、20073×60）；`hasBossReward`
+  回到 0；重领、未通关的第 2 章 boss、非 boss 副本 30001 全部回 2。
+- `persistence_check` 阶段 5：boss 领取后重启，金币、背包、`hasBossReward`、
+  位图逐项不变，重启后再领仍回 2；阶段 6 的 v1 旧库升到 `user_version = 7`。
+
+---
+
 ## 3. 后续切片
 
-1. **章节 boss 奖励**：`PM_ChapterRewardState.hasBossReward` 还是恒 0，
-   `cs_battle_get_boss_reward_info`（0x27F3）也还没接；要做先解出章节 boss 表。
-2. **每日次数**：`restTimes` / `resetTimes` 现在只是把 `maxtimes` 原样发回，
-   `cs_battle_reset_dungeon`（0x27EB）也还没接；要做就得按天记每副本的已打次数。
-3. **精英副本**：`type=1` 的章节表（`exchapter` / chapterpage2、4、5）走同一套链路。
+1. **每日次数**：`restTimes` / `resetTimes` 现在只是把 `maxtimes` 原样发回，
+   `cs_battle_reset_dungeon`（0x27EB）是 no-op；要做就得按天记每副本的已打次数。
+2. **精英副本**：`type=1` 的章节表（`chapterpage2/4/5`、`exchapter`、
+   `boss_reward` 里的 3xxx 行）走同一套链路。
+3. **`cs_battle_get_boss_reward_info`（0x27F3）**：反编译里找不到调用点，
+   应答 0x27F4 的解析函数也没导出；客户端预览走本地表，所以暂时留 stub。
 4. **星级送到结算页**：客户端有 `TK_NetStructFight::sc_fight_sore(SerBuffer*,
    p_reward*)`（只读一个 `u8`，像是评分），但命令号还没从跳表里解出来，目前星级
    只在副本界面可见。解出来后把 `BattleStars` 的结果发过去即可。
@@ -246,3 +290,4 @@ PRIMARY KEY(role_id, chapter_id))`，`claimed` 就是发给客户端的位图。
 | 4 | 满星第 1 章 | perfect 列表出现 30001/30002，`totalScore` 对得上，重启后仍在 | ✅ 第 10b/10c 步 + `persistence_check` 阶段 5 |
 | 5 | 章节链跨章 | 清完 1001 后 1002 作为下一章出现 | ✅ 第 10c 步 |
 | 6 | 领星级宝箱 | 金币/钻石/背包道具到账，`rewardState` 变位，重领与条件不足都拒绝 | ✅ 第 10d 步 + 阶段 5 |
+| 7 | 领章节 boss 宝箱 | `hasBossReward` 变 1/0，500000 金币与 8 组道具到账，重领拒绝 | ✅ 第 10e 步 + 阶段 5 |

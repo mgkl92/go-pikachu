@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pkq {
@@ -63,6 +64,10 @@ struct Role {
   // chapter_id -> claimed star-box bits (bit 0 = box 1 ... bit 2 = box 3).
   // PM_ChapterRewardState.rewardState carries these back to the client.
   std::unordered_map<uint32_t, uint16_t> chapter_rewards;
+  // Chapters whose boss box has been claimed (one per chapter, xml/chapter/
+  // boss_reward). Kept beside the box bits because a boss claim always follows a
+  // clear, so the chapter_reward row may not exist yet.
+  std::unordered_set<uint32_t> boss_claimed;
   bool chapter_rewards_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
@@ -72,6 +77,9 @@ struct Role {
   [[nodiscard]] uint16_t ChapterRewardState(uint32_t chapter_id) const;
   // Marks one star box claimed. Returns false when the bit was already set.
   bool ClaimChapterReward(uint32_t chapter_id, uint16_t bit);
+  [[nodiscard]] bool BossRewardClaimed(uint32_t chapter_id) const;
+  // Returns false when the boss box was already claimed.
+  bool ClaimBossReward(uint32_t chapter_id);
 
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;
