@@ -141,6 +141,26 @@ inline constexpr uint16_t kCmdMailInfo = 0x2C89;
 inline constexpr uint16_t kCmdMailDrawReward = 0x2C8E;
 inline constexpr uint8_t kMailDrawOk = 1;
 inline constexpr uint8_t kMailDrawMissing = 2;  // already claimed / gone
+// cs_mail_delete (0x2C90, {u64 mailId, u8 table}) is what the detail view's 删除
+// button sends (TK_MailSubItem::OnClickDelete @0x1d8976c; the table byte comes
+// from queryMailTabel). Reply 0x2C91 (sc_mail_delete @0x1d80570) is one u8
+// status: 1 删除成功, 2 该邮件不存在, 3 该邮件不能删除 (xml/description/
+// mail_delete_result). The client drops the mail from its list whatever the
+// status is, so answering 3 would leave a row that reappears on the next
+// cs_mail_info -- the server only ever sends 1 or 2.
+inline constexpr uint16_t kCmdMailDelete = 0x2C90;
+inline constexpr uint8_t kMailDeleteOk = 1;
+inline constexpr uint8_t kMailDeleteMissing = 2;
+// cs_mail_draw_all (0x2CB6, empty body) is the panel's 批量领取 button
+// (TK_MailMainView::onOneKeyClick @0x1d86910, which registers 0x2CB7).
+// The reply (the 0x2CB7 branch of TK_MailMainView::onServerMsgRecv @0x1d874a8)
+// is u16 n followed by n p_reward blocks (TK_RewardData::create per block); a
+// trailing u8 is only read when n == 0, where 2 shows the 没有邮件可领取了 tip.
+// The branch calls removeALLMessage first, so the panel goes blank either way and
+// only refetches cs_mail_info when it is reopened -- the red dot then still
+// carries the pre-claim count until the whole panel is rebuilt.
+inline constexpr uint16_t kCmdMailDrawAll = 0x2CB6;
+inline constexpr uint8_t kMailDrawAllNothing = 2;
 // Mailbox categories (kmMailsTable). Only the width matters for now: the server
 // hands every mail a box and the client asks for one box at a time.
 inline constexpr uint8_t kMailBoxCount = 5;
@@ -323,6 +343,8 @@ class World {
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMailDrawAll(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMailDelete(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailGrant(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);

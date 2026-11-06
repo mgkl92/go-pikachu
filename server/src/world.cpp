@@ -85,9 +85,16 @@ GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries)
 
 // PM_RewardInfo::Read @0x11e9adc: five u32 counters, then a pItemView list and a
 // p_ger_view list. pItemView::read @0x1e9cab4 is typeID/level/rank/num.
+// This is also the `p_reward` block TK_RewardData::init @0x1e2c97c reads: the
+// five counters land on +0x18/+0x1c/+0x20/+0x24/+0x28, which
+// TK_RewardData's setCoin/setRoleExp/setGerExp/setGold/setReputation name
+// (note the game's split: coin = 金币, gold = 钻石). Item rows are 7 bytes
+// (typeID u16, level u16, rank u8, num u16) and ger rows 3 x u16
+// (typeID, level, star).
 void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp, uint32_t ger_exp,
                      uint32_t gold, uint32_t reputation,
-                     const std::vector<std::pair<uint32_t, uint32_t>>& items) {
+                     const std::vector<std::pair<uint32_t, uint32_t>>& items,
+                     const std::vector<std::pair<uint32_t, uint32_t>>& gers = {}) {
   out->WriteU32(coin);
   out->WriteU32(role_exp);
   out->WriteU32(ger_exp);
@@ -100,7 +107,22 @@ void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp, uint32_t 
     out->WriteU8(0);   // rank
     out->WriteU16(static_cast<uint16_t>(count));
   }
-  out->WriteU16(0);  // ger count
+  // A p_ger_view row has no count, so a stack of three spirits is three rows.
+  // No mail carries a spirit today; the cap keeps a bad row from flooding the
+  // popup if one ever does.
+  size_t ger_rows = 0;
+  for (const auto& [ger_type, count] : gers) {
+    (void)ger_type;
+    ger_rows += std::min<size_t>(count, 20);
+  }
+  out->WriteU16(static_cast<uint16_t>(ger_rows));
+  for (const auto& [ger_type, count] : gers) {
+    for (uint32_t i = 0; i < count && i < 20; ++i) {
+      out->WriteU16(static_cast<uint16_t>(ger_type));
+      out->WriteU16(1);  // level
+      out->WriteU16(0);  // star: mail rewards do not carry one yet
+    }
+  }
 }
 
 // The preview the special-dungeon UI shows: `coin`/`exprole`/`expgeneral` and
@@ -458,16 +480,27 @@ void World::EnsureDemoMail(Role* role) {
   // stack, which is exactly what the phone needs to exercise 0x2C8A/0x2C8F.
   if (role == nullptr || std::getenv("PKQ_MAIL_DEMO") == nullptr) return;
   if (role->MailCount(1) != 0) return;
-  Mail mail;
-  mail.box = 1;
-  mail.tid = 0;  // no xml/email_system template: the client shows 系统信息
-  mail.content = "Demo mail from the MVP server.";
-  mail.send_time = static_cast<uint32_t>(std::time(nullptr));
-  mail.expire_time = mail.send_time + 30u * 24u * 3600u;
-  mail.items.push_back(ItemStack{kExpPotionItemId, 3});
-  role->AddMail(std::move(mail));
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  Mail rewarded;
+  rewarded.box = 1;
+  rewarded.tid = 0;  // no xml/email_system template: the client shows 系统信息
+  rewarded.content = "Demo mail from the MVP server.";
+  rewarded.send_time = now;
+  rewarded.expire_time = now + 30u * 24u * 3600u;
+  rewarded.items.push_back(ItemStack{kExpPotionItemId, 3});
+  role->AddMail(std::move(rewarded));
+  // A second, reward-less mail so the detail view's 删除 button has something to
+  // delete: the client only offers it for mails it is allowed to drop.
+  Mail plain;
+  plain.box = 1;
+  plain.tid = 0;
+  plain.content = "Delete me: no reward attached.";
+  plain.send_time = now;
+  plain.expire_time = now + 30u * 24u * 3600u;
+  role->AddMail(std::move(plain));
   repository_->SaveRole(*role);
-  std::printf("[world] demo mail seeded for role %lld\n", static_cast<long long>(role->id));
+  std::printf("[world] demo mail seeded for role %lld (2 mails)\n",
+              static_cast<long long>(role->id));
 }
 
 void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, SerBuffer* out) {
@@ -507,6 +540,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
+    case kCmdMailDrawAll: OnMailDrawAll(session, in, out); break;
+    case kCmdMailDelete: OnMailDelete(session, in, out); break;
     case kCmdMailGrant: OnMailGrant(session, in, out); break;
     case kCmdItemBag: OnItemBag(session, in, out); break;
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
@@ -2454,6 +2489,91 @@ void World::OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* ou
               static_cast<long long>(role->id), static_cast<unsigned long long>(mail_id),
               granted.items.size(), gers.size(), static_cast<long long>(role->gold),
               static_cast<long long>(role->diamond));
+}
+
+void World::OnMailDrawAll(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // The 批量领取 button carries no body: it means "every mail that has something
+  // to claim", across boxes, in one reply. The client turns the p_reward blocks
+  // into a TK_LayerRewardMore popup and does not refresh its list afterwards.
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    out->WriteU8(kMailDrawAllNothing);
+    return;
+  }
+  std::vector<int64_t> claimed;
+  std::vector<RewardEntry> entries;
+  uint32_t coin = 0;
+  uint32_t diamond = 0;
+  std::vector<std::pair<uint32_t, uint32_t>> gers;
+  for (const Mail& mail : role->mails) {
+    if (mail.items.empty() && mail.gers.empty()) continue;
+    for (const ItemStack& stack : mail.items) {
+      // 20007/20008 are the gold and diamond currencies: they live on the role
+      // and get their own two counters in the reply block.
+      if (stack.item_id == kGoldItemId) coin += stack.count;
+      else if (stack.item_id == kDiamondItemId) diamond += stack.count;
+      entries.push_back(RewardEntry{1, stack.item_id, stack.count});
+    }
+    for (const ItemStack& stack : mail.gers) {
+      entries.push_back(RewardEntry{2, stack.item_id, stack.count});
+      gers.emplace_back(stack.item_id, stack.count);
+    }
+    claimed.push_back(mail.id);
+  }
+  if (claimed.empty()) {
+    out->WriteU16(0);
+    out->WriteU8(kMailDrawAllNothing);  // the client shows its "nothing" tip
+    return;
+  }
+  // GrantRewards credits the non-currency items and the two currencies; coin and
+  // diamond were accumulated above only for the reply, which needs them as
+  // numbers rather than as bag stacks.
+  const GrantedRewards granted = GrantRewards(role, entries);
+  std::vector<std::pair<uint32_t, uint32_t>> items;
+  items.reserve(granted.items.size());
+  for (const RewardEntry* entry : granted.items) items.emplace_back(entry->value, entry->count);
+  for (const auto& [ger_type, ger_count] : gers) {
+    const GerProto* proto = catalog_->FindGer(ger_type);
+    if (proto == nullptr) continue;
+    for (uint32_t i = 0; i < ger_count && role->gers.size() < 200; ++i) {
+      Ger ger;
+      ger.type_id = proto->type_id;
+      ger.star = proto->star;
+      role->gers.push_back(ger);
+    }
+  }
+  for (int64_t mail_id : claimed) role->RemoveMail(mail_id);
+  repository_->SaveRole(*role);
+  out->WriteU16(1);  // one p_reward block for the whole batch
+  WriteRewardInfo(out, coin, 0, 0, diamond, 0, items, gers);
+  out->WriteU8(kMailDrawOk);
+  std::printf("[world] mail claim all role=%lld mails=%zu coin=%u diamond=%u items=%zu "
+              "gers=%zu\n",
+              static_cast<long long>(role->id), claimed.size(), coin, diamond, items.size(),
+              gers.size());
+}
+
+void World::OnMailDelete(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint64_t mail_id = 0;
+  uint8_t box = 0;
+  Role* role = RoleOf(session);
+  // The body is {u64 mailId, u8 table}: the table byte is only the id's box, the
+  // id is what identifies the mail.
+  if (role == nullptr || !in->ReadU64(&mail_id) || !in->ReadU8(&box)) {
+    out->WriteU8(kMailDeleteMissing);
+    return;
+  }
+  if (!role->RemoveMail(static_cast<int64_t>(mail_id))) {
+    out->WriteU8(kMailDeleteMissing);
+    return;
+  }
+  repository_->SaveRole(*role);
+  out->WriteU8(kMailDeleteOk);
+  std::printf("[world] mail delete role=%lld mail=%llu box=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned long long>(mail_id),
+              static_cast<unsigned>(box));
 }
 
 void World::OnMailGrant(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -46,7 +46,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             shop_buy_num, CHAPTER_ID, DUNGEON_1, DUNGEON_2,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
-                            mail_draw, mail_grant, mail_info)
+                            mail_delete, mail_draw, mail_grant, mail_info)
 
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
@@ -645,6 +645,10 @@ def main() -> int:
         mail_stored = mail_info(client, MAIL_BOX)
         mail_claim = mail_draw(client, mail_id)
         bag_mail_after = dict(bag_items(client))
+        # cs_mail_delete is the other way a row disappears; it has to be as
+        # durable as the claim, otherwise the mail reappears on the next login.
+        deleted_id = mail_grant(client, MAIL_BOX, MAIL_TID, "delete me", 0, 0)
+        delete_status = mail_delete(client, deleted_id)
         client.close()
         failures += not step("the potion was consumed and the stage was cleared",
                              used == 0 and fight_code == 1
@@ -711,6 +715,10 @@ def main() -> int:
         client.close()
         failures += not step("a claimed mail stays deleted after a restart",
                              mail_gone == [], f"mails={mail_gone}")
+        failures += not step(
+            "SIGKILL keeps a manually deleted mail deleted",
+            delete_status == 1 and deleted_id not in [m["id"] for m in mail_gone],
+            f"status={delete_status} id={deleted_id} mails={mail_gone}")
 
         print("phase 9: the season parameters come from the database")
         server.stop()

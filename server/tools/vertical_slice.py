@@ -32,6 +32,8 @@ CMD_SHOP_BUY = 0x29D0
 CMD_MAIL_UNREAD_NUM = 0x2C9C
 CMD_MAIL_INFO = 0x2C89
 CMD_MAIL_DRAW_REWARD = 0x2C8E
+CMD_MAIL_DELETE = 0x2C90
+CMD_MAIL_DRAW_ALL = 0x2CB6
 CMD_MAIL_GRANT = 0xF004
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
@@ -91,6 +93,7 @@ MAIL_BOX = 1
 MAIL_TID = 0  # tid 0 = no xml/email_system template: the client shows 系统信息
 MAIL_ITEM = 32128  # 经验果
 MAIL_ITEM_COUNT = 3
+MAIL_ITEM_2 = 20002  # second stack, so the batch reply has to merge two items
 MAIL_TEXT = "vertical slice mail"
 # Kept for the callers that still talk about "the stage under test".
 STAGE_ID = CHAPTER_ID
@@ -363,6 +366,42 @@ def mail_draw(client: "Client", mail_id: int) -> int:
     """cs_mail_draw_reward (0x2C8E, u64 mailId) -> 0x2C8F: one status byte."""
     return Reader(
         client.call(CMD_MAIL_DRAW_REWARD, struct.pack(">Q", mail_id)).payload).u8()
+
+
+def mail_delete(client: "Client", mail_id: int, box: int = 1) -> int:
+    """cs_mail_delete (0x2C90, {u64 mailId, u8 table}) -> 0x2C91: one status byte.
+
+    The client drops the mail locally whatever the status is, so 1 = deleted and
+    2 = not found are the only answers that keep the list honest.
+    """
+    return Reader(
+        client.call(CMD_MAIL_DELETE, struct.pack(">QB", mail_id, box)).payload).u8()
+
+
+def mail_draw_all(client: "Client") -> tuple[list[dict], int | None]:
+    """cs_mail_draw_all (0x2CB6, empty) -> 0x2CB7.
+
+    TK_MailMainView::onServerMsgRecv reads u16 n and then n p_reward blocks
+    (TK_RewardData::init: coin/role_exp/ger_exp/gold/reputation, item rows of
+    typeID/level/rank/num, ger rows of three u16). The trailing status byte is
+    only read when n == 0, where 2 means "nothing to claim".
+    """
+    r = Reader(client.call(CMD_MAIL_DRAW_ALL).payload)
+    blocks = []
+    for _ in range(r.u16()):
+        block = {"coin": r.u32(), "role_exp": r.u32(), "ger_exp": r.u32(), "gold": r.u32(),
+                 "reputation": r.u32(), "items": [], "gers": []}
+        for _ in range(r.u16()):
+            item_id = r.u16()
+            r.u16()
+            r.u8()
+            block["items"].append((item_id, r.u16()))
+        for _ in range(r.u16()):
+            r.u16()
+            r.u16()
+            r.u16()
+        blocks.append(block)
+    return blocks, (r.u8() if r.pos < len(r.data) else None)
 
 
 def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
@@ -1142,6 +1181,45 @@ def run(port: int, account: str) -> bool:
     again = mail_draw(client, mail_id)
     failures += not step("claiming twice answers the client's 领取失败 text",
                          again == 2, f"status={again}")
+
+    # 13e. cs_mail_delete (0x2C90) and cs_mail_draw_all (0x2CB6). The delete
+    # byte the detail view sends is {u64 mailId, u8 table}; the batch claim has
+    # no body and answers with p_reward blocks, one for the whole batch.
+    doomed = mail_grant(client, MAIL_BOX, MAIL_TID, "delete me", 0, 0)
+    delete_status = mail_delete(client, doomed)
+    failures += not step(
+        "cs_mail_delete drops the mail",
+        delete_status == 1 and mail_info(client, MAIL_BOX)["mails"] == []
+        and mail_unread(client) == [0] * 5,
+        f"status={delete_status} unread={mail_unread(client)}")
+    second_delete = mail_delete(client, doomed)
+    failures += not step("deleting it again answers 2 (不存在)",
+                         second_delete == 2, f"status={second_delete}")
+    mail_grant(client, MAIL_BOX, MAIL_TID, "batch a", MAIL_ITEM, 2)
+    mail_grant(client, MAIL_BOX, MAIL_TID, "batch b", MAIL_ITEM_2, 1)
+    failures += not step("two mails are queued for the batch claim",
+                         len(mail_info(client, MAIL_BOX)["mails"]) == 2
+                         and mail_unread(client) == [2, 0, 0, 0, 0],
+                         f"unread={mail_unread(client)}")
+    bag_before_batch = dict(bag_items(client))
+    blocks, batch_status = mail_draw_all(client)
+    bag_after_batch = dict(bag_items(client))
+    block = blocks[0] if blocks else {}
+    failures += not step(
+        "cs_mail_draw_all merges both mails into one p_reward block",
+        len(blocks) == 1 and batch_status == 1
+        and block.get("items") == [(MAIL_ITEM, 2), (MAIL_ITEM_2, 1)]
+        and bag_after_batch.get(MAIL_ITEM, 0) == bag_before_batch.get(MAIL_ITEM, 0) + 2
+        and bag_after_batch.get(MAIL_ITEM_2, 0) == bag_before_batch.get(MAIL_ITEM_2, 0) + 1,
+        f"blocks={blocks} status={batch_status} bag {bag_before_batch} -> {bag_after_batch}")
+    failures += not step("the batch claim emptied the box",
+                         mail_info(client, MAIL_BOX)["mails"] == []
+                         and mail_unread(client) == [0] * 5,
+                         f"unread={mail_unread(client)}")
+    empty_blocks, empty_status = mail_draw_all(client)
+    failures += not step("a second batch claim answers the nothing tip",
+                         empty_blocks == [] and empty_status == 2,
+                         f"blocks={empty_blocks} status={empty_status}")
 
     # 14. world boss: a fight adds damage and the next panel open reports it.
     # cs_nanm_fight -> 0x3090 reads u8 result, u16 prefix, u16 fighter count.
