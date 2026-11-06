@@ -995,6 +995,10 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   role->gold += result.gold;
   if (result.win && stage->number > role->highest_stage) role->highest_stage = stage->number;
   repository_->InsertBattle(role->id, stage->id, seed, result.win);
+  // Energy, exp, gold and the highest stage all changed. The 1 Hz autosave would
+  // pick them up a second later, but a restart in between silently refunded the
+  // energy and dropped the reward, so save while still holding the lock.
+  repository_->SaveRole(*role);
 
   // Real prefix (TK_NetStructFight::sc_battle_challenge): u8, u16, then nested.
   out->WriteU8(0);
@@ -1025,6 +1029,7 @@ void World::OnBattleResetDungeon(SessionState* session, SerBuffer* in, SerBuffer
     return;
   }
   role->highest_stage = 0;
+  repository_->SaveRole(*role);
   out->WriteU8(0);
   out->WriteU16(0);
 }

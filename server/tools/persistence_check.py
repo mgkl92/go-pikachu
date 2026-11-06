@@ -29,10 +29,10 @@ import subprocess
 import sys
 import time
 
-from vertical_slice import (Client, CMD_BATTLE_PROGRESS, CMD_LOGIN, CMD_NANM_FIGHT,
-                            CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO,
-                            CMD_NANM_LAST_INFO_WIN, CMD_NANM_OPEN, CMD_VERSION, Reader,
-                            read_gold)
+from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
+                            CMD_ITEM_BAG, CMD_LOGIN, CMD_NANM_FIGHT, CMD_NANM_GET_REWARD,
+                            CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN, CMD_NANM_OPEN,
+                            CMD_VERSION, Reader, read_gold, role_snapshot, STAGE_ID)
 
 REWARD = 5000
 
@@ -102,6 +102,19 @@ def season_end(client: Client) -> int:
     reply.u16()  # boss level
     reply.u8(); reply.u16(); reply.u8()
     return reply.u32()
+
+
+def bag_items(client: Client) -> list[tuple[int, int]]:
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    items = []
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
+        r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        items.append((item_id, count))
+    return items
 
 
 def report_rows(client: Client) -> list[tuple[str, int]]:
@@ -224,6 +237,40 @@ def main() -> int:
                              f"end {end_1} -> {end_4} now={int(time.time())}")
         failures += not step("rollover keeps gold", gold_reset == gold_2,
                              f"gold {gold_2} -> {gold_reset}")
+
+        print("phase 5: bag, energy and stage progress survive a restart")
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        before = role_snapshot(client)
+        bag_before = bag_items(client)
+        # Clear one stage: that costs energy and advances the highest stage, so a
+        # single fight moves three of the fields M7 has to keep.
+        win = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                                 struct.pack(">I", STAGE_ID)).payload).u8()
+        after_fight = role_snapshot(client)
+        bag_after_fight = bag_items(client)
+        client.close()
+        failures += not step("a cleared stage costs energy and advances progress",
+                             win == 0 and after_fight["energy"] == before["energy"] - 6
+                             and after_fight["stage"] >= 1,
+                             f"win={win} energy {before['energy']} -> "
+                             f"{after_fight['energy']} stage {before['stage']} -> "
+                             f"{after_fight['stage']}")
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        stored = role_snapshot(client)
+        bag_stored = bag_items(client)
+        client.close()
+        failures += not step("energy survived the restart",
+                             stored["energy"] == after_fight["energy"],
+                             f"energy {after_fight['energy']} -> {stored['energy']}")
+        failures += not step("highest stage survived the restart",
+                             stored["stage"] == after_fight["stage"],
+                             f"stage {after_fight['stage']} -> {stored['stage']}")
+        failures += not step("bag survived the restart", bag_stored == bag_after_fight,
+                             f"items {bag_after_fight} -> {bag_stored}")
     finally:
         server.stop()
 

@@ -163,6 +163,35 @@ def panel_damage(client: "Client") -> int:
     return Reader(sync.payload).u64() if sync is not None else 0
 
 
+def role_snapshot(client: "Client") -> dict:
+    """Parse the 62-field cs_role_info snapshot.
+
+    TK_RoleData::sc_role_info writes the fields in the reverse of the order the
+    server emits them, so this mirrors WriteRoleSnapshot(). Keep this the only
+    copy: persistence_check reads energy and stage progress from it too.
+    """
+    r = Reader(client.call(CMD_ROLE_INFO).payload)
+    snap = {}
+    snap["code"] = r.u8()
+    snap["uid"] = r.u32(); snap["name"] = r.string(); snap["sex"] = r.u8()
+    snap["desc"] = r.string(); snap["unnamed"] = r.u32()
+    snap["level"] = r.u16(); snap["coin"] = r.u64(); snap["gold"] = r.u64()
+    snap["gold_used"] = r.u32(); snap["gold_pay"] = r.u8()
+    r.u16(); r.u32(); r.u32(); r.u16(); r.u8(); r.u8(); r.u8(); r.u8(); r.u16(); r.u16()
+    snap["clan"] = r.u32(); snap["exp"] = r.u16(); snap["reputation"] = r.u64()
+    snap["gold_boune"] = r.u32()
+    snap["vip"] = r.u32(); snap["energy"] = r.u32()
+    r.u16(); r.u16(); r.u16(); r.u8(); r.u8(); r.u8(); r.u8()
+    r.u16(); r.u16(); r.u8(); r.u32(); r.u16(); r.u16(); r.u32(); r.u32(); r.u8(); r.u8()
+    r.u16(); r.u32(); r.u32(); r.u32(); r.u16(); r.u16(); r.u32(); r.u32()
+    snap["first_ger"] = r.u16()
+    r.u32(); r.u32(); r.u32(); r.u32()
+    r.u8()
+    r.u32(); r.u32(); r.u32(); r.u32()
+    snap["stage"] = r.u32()
+    return snap
+
+
 def read_gold(client: "Client") -> int:
     """Parse just far enough into cs_role_info to read the 金币 field.
 
@@ -211,24 +240,17 @@ def run(port: int, account: str) -> bool:
 
     # 3. role info
     # 62-field snapshot, order reversed from TK_RoleData::sc_role_info.
-    r = Reader(client.call(CMD_ROLE_INFO).payload)
-    code = r.u8()
-    uid = r.u32(); name_real = r.string(); sex = r.u8(); desc = r.string(); unnamed = r.u32()
-    level_real = r.u16(); coin = r.u64(); gold = r.u64(); gold_used = r.u32(); gold_pay = r.u8()
-    r.u16(); r.u32(); r.u32(); r.u16(); r.u8(); r.u8(); r.u8(); r.u8(); r.u16(); r.u16()
-    clan = r.u32(); exp16 = r.u16(); reputation = r.u64(); gold_boune = r.u32()
-    vip = r.u32(); energy = r.u32(); r.u16(); r.u16(); r.u16(); r.u8(); r.u8(); r.u8(); r.u8()
-    r.u16(); r.u16(); r.u8(); r.u32(); r.u16(); r.u16(); r.u32(); r.u32(); r.u8(); r.u8()
-    r.u16(); r.u32(); r.u32(); r.u32(); r.u16(); r.u16(); r.u32(); r.u32()
-    first_ger = r.u16(); r.u32(); r.u32(); r.u32(); r.u32(); r.u8()
-    r.u32(); r.u32(); r.u32(); r.u32()
-    stage_progress = r.u32()
-    level, exp, highest, gers = level_real, exp16, stage_progress, 0
+    snap = role_snapshot(client)
+    code = snap["code"]
+    name_real = snap["name"]
+    level, exp, highest = snap["level"], snap["exp"], snap["stage"]
+    coin, gold, energy, first_ger = snap["coin"], snap["gold"], snap["energy"], snap["first_ger"]
     failures += not step("cs_role_info (62 fields)",
                          code == 0 and level == 1 and coin == 0 and gold == 0
                          and energy == 120 and first_ger == 5020,
-                         f"uid={uid} name={name_real} lv={level} coin={coin} gold={gold} "
-                         f"vip={vip} energy={energy} firstGer={first_ger} stage={stage_progress}")
+                         f"uid={snap['uid']} name={name_real} lv={level} coin={coin} "
+                         f"gold={gold} vip={snap['vip']} energy={energy} "
+                         f"firstGer={first_ger} stage={highest}")
 
     # 4. ger list
     # TK_GerManager::sc_ger_info @0x1eaf2c8 reads u16 a, u16 b, u16 count with no
