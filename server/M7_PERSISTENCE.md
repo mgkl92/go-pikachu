@@ -28,22 +28,28 @@
 | `world_boss_season` | end_time, last_hitter_role_id | 开服、打架、翻篇 | 阶段 2–4 |
 | `role`.**energy_updated_at** | unix 秒，0 = 从未记 | 登录、每次 tick、扣能量 | 阶段 6（迁移默认 0）/ 阶段 7（离线补）|
 
-验收脚本：`python3 tools/persistence_check.py`（五阶段 18 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（八阶段 26 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）
 
-### P0-1 状态变更必须落库
+### P0-1 状态变更必须落库 —— **已完成**
 
-已修：`OnBattleChallenge`（能量/经验/金币/最高关卡）与
-`cs_battle_reset_dungeon` 原来只靠 1 Hz 自动存档，重启落在那一秒里会**退能量、
-丢奖励**。
+审计过的 mutating handler（`grep -n "role->" src/world.cpp` 逐条看）：
 
-待办：给每个 mutating handler 补 `SaveRole`（或确认已有），并加断言：
-“请求 → 立刻 kill -9 → 重启 → 值还在”。建议写进 `persistence_check` 的
-阶段 6（用 `SIGKILL` 而不是 `SIGTERM`，才能证明不是退出钩子救的）。
+| handler | 改什么 | 现在 |
+|---|---|---|
+| `OnBattleChallenge` | 能量、经验、金币、最高关卡、battle_log | 应答前 `SaveRole` |
+| `OnBattleResetDungeon` | 最高关卡 | 应答前 `SaveRole` |
+| `OnItemUse` | 背包、精灵经验（**原来漏存**）| 应答前 `SaveRole` |
+| `OnNanmGetReward` | 金币、`claimed` | 应答前 `SaveRole` / `SaveNanmEntry` |
+| `OnRoleSelectGer` | 新建精灵 | 立即 `SaveRole` |
+| `EnsureStarterInventory` | 补阵型宝石 | 立即 `SaveRole` |
+| `OnNanmFight` | 榜单、最后一击 | `SaveNanmEntry` + `SaveNanmSeason` |
+| tick | 能量恢复、自动存档 | 每 20 tick 全量 `SaveRole` |
 
-判据：`grep -n "role->" src/world.cpp` 里每条赋值附近都有 Save，或断言覆盖到。
+判据（阶段 8，已绿）：喝完经验果 + 打一关 → **`SIGKILL`**（不是 SIGTERM，
+否则证明不了不是退出钩子救的）→ 重启 → 背包 −1、能量 −6、经验不变。
 
 ### P0-2 新列要能升级旧库 —— **已完成**
 
@@ -115,14 +121,14 @@
 | 1 | 打一场 + 领奖 → 重启 | 金币、榜单、战报、领奖标记不变，赛季结束时间不变 |
 | 2 | 换角色打最后一下 → 重启 | 「最后一击」仍是那个角色 |
 | 3 | 打一关 → 重启 | 能量 −6、最高关卡 +1、背包不变 |
-| 4 | 请求后立刻 `kill -9` → 重启 | 该请求的效果在（P0-1） |
+| 4 | 请求后立刻 `kill -9` → 重启 | 该请求的效果在（**已绿**，阶段 8）|
 | 5 | 旧库 → 新二进制 | 数据不丢，新列有默认值，`user_version` 升级（P0-2） |
 | 6 | 时间往前拨 3 小时 → 重启 | 能量按 360s/点补齐（P0-3） |
 | 7 | 强制翻篇 → 看两个页签 | 当前为空、前回有上一届（P1-1） |
 | 8 | 改库里的 `max_hp` → 重启 | 面板 HP/百分比跟着变（P1-2） |
 
-前 1–3、5、6 已有断言（`persistence_check` 阶段 1–7，23 条）；剩下 4（kill -9）、
-7（P1-1 前回战报）、8（P1-2 赛季参数），以及 7 之外的 P2 健壮性。
+1–6 全部有断言（`persistence_check` 阶段 1–8，26 条）；只剩 7（P1-1 前回战报）
+和 8（P1-2 赛季参数），外加 P2 健壮性。
 
 ## 纪律
 

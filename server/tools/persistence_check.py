@@ -38,7 +38,8 @@ import time
 from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_ITEM_BAG, CMD_LOGIN, CMD_NANM_FIGHT, CMD_NANM_GET_REWARD,
                             CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN, CMD_NANM_OPEN,
-                            CMD_VERSION, Reader, read_gold, role_snapshot, STAGE_ID)
+                            CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader, read_gold,
+                            role_snapshot, STAGE_ID)
 
 REWARD = 5000
 
@@ -70,6 +71,14 @@ class Server:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=full_env)
         if not wait_for_port(self.port):
             raise RuntimeError(f"server did not listen on {self.port}")
+
+    def kill(self) -> None:
+        """SIGKILL: no shutdown hooks, no autosave, only what the handler wrote."""
+        if self.proc is None:
+            return
+        self.proc.kill()
+        self.proc.wait(timeout=10)
+        self.proc = None
 
     def stop(self) -> None:
         if self.proc is None:
@@ -361,6 +370,46 @@ def main() -> int:
         client.close()
         failures += not step("regeneration caps at the energy cap",
                              capped == 120, f"energy={capped} want=120")
+
+        print("phase 8: a request's effect outlives SIGKILL")
+        client = login(args.port, account)
+        before = role_snapshot(client)
+        bag_before = bag_items(client)
+        # Two different handlers, both of which used to lean on the autosave:
+        # cs_item_use (bag + spirit exp) and cs_battle_challenge (energy + stage).
+        used = Reader(client.call(CMD_ITEM_USE,
+                                  struct.pack(">IIQ", EXP_POTION, 1, 0)).payload).u8()
+        # Phase 5 already put the highest stage at 1, so re-clearing STAGE_ID only
+        # pays out again: energy and exp move, the stage number does not.
+        fight_code = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                                        struct.pack(">I", STAGE_ID)).payload).u8()
+        after = role_snapshot(client)
+        bag_after = bag_items(client)
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        stored = role_snapshot(client)
+        bag_stored = bag_items(client)
+        client.close()
+        failures += not step("the potion was consumed and the stage was cleared",
+                             used == 0 and fight_code == 0
+                             and after["energy"] == before["energy"] - 6
+                             and after["stage"] >= before["stage"],
+                             f"used={used} fight={fight_code} "
+                             f"energy {before['energy']} -> {after['energy']} "
+                             f"stage {before['stage']} -> {after['stage']}")
+        failures += not step("SIGKILL keeps the bag (cs_item_use saved)",
+                             bag_stored != bag_before
+                             and dict(bag_stored).get(EXP_POTION, 0) ==
+                             dict(bag_before).get(EXP_POTION, 0) - 1,
+                             f"items {bag_before} -> {bag_stored}")
+        failures += not step("SIGKILL keeps energy and stage (cs_battle_challenge saved)",
+                             stored["energy"] == after["energy"]
+                             and stored["stage"] == after["stage"]
+                             and stored["exp"] == after["exp"],
+                             f"energy {after['energy']}->{stored['energy']} "
+                             f"stage {after['stage']}->{stored['stage']} "
+                             f"exp {after['exp']}->{stored['exp']}")
     finally:
         server.stop()
 

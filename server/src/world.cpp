@@ -1126,7 +1126,8 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
   uint32_t gained = 0;
   if (item_id == kExpPotionItemId) {
     if (ger_slot >= role->gers.size()) {
-      role->AddItem(item_id, count);
+      role->AddItem(item_id, count);  // put it back: the slot does not exist
+      repository_->SaveRole(*role);
       out->WriteU8(3);
       return;
     }
@@ -1135,6 +1136,9 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
     role->AddGerExp(ger.id, amount, &ExpToNext);
     gained = amount;
   }
+  // The bag and the spirit's exp changed: save before answering, otherwise a
+  // reload inside the 1 Hz autosave window hands the item back or drops the exp.
+  repository_->SaveRole(*role);
   // Real layout (ItemManager::sc_item_use): u8, u64, u32.
   out->WriteU8(0);
   out->WriteU64(static_cast<uint64_t>(ger_slot));
