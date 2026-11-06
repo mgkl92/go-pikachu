@@ -57,7 +57,7 @@ bash tools/m5_launch.sh                                       # 看到 M5 PASS
 adb shell input tap 930 2120   # “点击继续”
 adb shell input tap 129 222    # 跳过引导
 adb shell input tap 760 2150   # 试炼
-adb shell input tap 540 340    # 试炼窟第一张卡：世界BOSS（注意：现在只能到战报窗）
+adb shell input tap 540 340    # 试炼窟第一张卡：世界BOSS → 面板（挑战/自动挑战/当前排名）
 ```
 
 三个硬约束：
@@ -164,29 +164,46 @@ PreReadString          0x1129074
 
 ### 5.2 真正剩下的
 
-1. **补一张真机图**（唯一欠的验证）：`state 4` 冷启动 → 点宝箱 → 弹窗里的
-   **金币图标**（协议断言 `type=1 amount=5000` 已过，点是点得到的）。
-   `当前排名` 行也没拿到图：它只在 `TK_NodeNanMan` 面板里，而本轮从试炼窟
-   点卡只能到战报窗（见下一条）。
-2. **客户端战报窗是个死胡同**：从试炼窟点世界BOSS 卡进的是
-   `TK_NodeHuLaoPreReport`（两个页签），同一次点击里客户端先发 `0x3071`
-   再发 `0x3074` 把 `TK_NodeNanMan` 关掉；战报窗的 `✕ (1006,450)` 也是
-   同一串 `0x3071 0x3071 0x3074`（等于刷新，窗不会消失）。服务端回空 payload
-   的 `0x3075` 也一样没反应。试过的无效坐标：`(540,700)`、`(300,800)`、
-   `(540,150)`、`(527,1228)`；`(234,520)` 会切到 `当前战报`（发 `0x307B`）。
-   → 想验领奖图标，要么把 `0x3075` 改成带 `u8 status` 试，要么在
-   `cs_nanm_open` 后直接 push 一帧 `0x30A5`（`TK_LayerRewardMore` 是全局弹窗，
-   不依赖面板在不在）。
-   **绕过点击也没用**：Frida 直调 `TK_EventManager::cs_nanm_open`
-   （`getInstence @0x1c663c8` → `cs_nanm_open @0x1c69310`）面板照样关掉，
-   客户端直接掉进重连循环（连发 `0x271d`），只能冷启动。
-   Frida 侧两个坑：按名字 attach 不到（要 `adb shell pidof` 拿 pid 再
-   `d.attach(pid)`，因为 `enumerate_processes` 里没有 app）；模块名是
-   `libgame.so`（`libgame_arm64.so` 只是本地那份的改名）。
-   查谁发 `cs_nanm_close` 的办法：`movz wN,#0x3074` 的机器码是 `52860e80|Rd`
-   （小端 `80 0e 86 52`），扫到后反查 `bl` 目标 → 只有
-   `TK_NodeNanMan::~TK_NodeNanMan` 和 `onCloseClick` 两处，所以“面板被销毁”
-   而不是“面板自己关的”。
+1. ~~补一张真机图：金币图标~~ **已拿到**（`state 4` 冷启动 → 点卡 → 面板上直接
+   弹出「恭喜主人获得 / 金币*5.00千 / 领取」，`0x30A5` 的
+   `u8 status, u16 count, u8 type=1, u32 amount` 就是这么渲染的）。
+   同一张图上还有 state 4 面板的「距离领奖结束还剩 00:09:34」。
+2. ~~`当前排名` 拿不到图~~ **已拿到**（`state 2` 面板：`Lv:10 / 992/1.00百万 /
+   累计伤害 / 全体加攻+0% / 未鼓舞 / 挑战 / 自动挑战 / 当前排名`）。
+   真机还顺带验了真伤害：结算 `造成伤害: 992`，再打一场面板血条 `992 → 1.98千`。
+3. **阵型星级更大**：给 role 多加 ger + 更高 Star 宝石即可（链路已通）：
+   `EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发。
+4. **战斗过程还是假的**：下发的 `structDatas` 仍是 `actionCount=0` 的
+   “一帧秒杀”，客户端不播动作（结算页右上角「第1回合」是静态文本）。要做成
+   逐回合动画得把 `BattleResult::log` 编成 action 流，客户端 action logic 是
+   空 stub，风险高。
+5. **M7 后续**：见 §5.3。
+
+### 5.2.1 教训：面板“关不掉”是我们自己的 `0x3082` push 干的
+
+上一轮把「当前排名」错当成 `0x3082` 推送，导致**每次 `cs_nanm_open` 之后面板
+立刻被换成战报窗**，于是“从试炼窟点卡只能到战报窗”被记成了一个客户端死胡同。
+真相：
+
+- `0x3082` 的 handler 是 `TK_NodeNanMan::sc_nanm_cur_info @0x1de6184`：
+  `TK_Message::removeALLMessage()` → `TK_NodeHuLaoPreReport::create(2, false)` →
+  `addChild`。**它是「弹战报」，不是排名行**，而且会把面板一起清掉。
+- 真正的排名行是 `0x308B`：`TK_EventManager::sc_nanm_rank_sync @0x1c6a354`
+  读一个 `u16` 写进 `TK_RoleData+0x60`，`TK_NodeNanMan::sc_nanm_rank_sync
+  @0x1de68fc` 再用 `sprintf` 刷 label（payload 就一个 u16，没有名字/伤害）。
+- 面板的命令跳表在 `0x23fbf44`（`u16` 相对偏移，`anchor=0x1de9a88`，
+  `index = cmd - 0x3072`，共 `0x34` 项）。已解出的映射：
+  `0x3076 sc_nanm_buff`、`0x307c/0x307d/0x307e last_info(_ignore/_win/_fail)`、
+  `0x3081/0x3082 cur_info(_ignore/win)`、`0x3084 hp_sync`、`0x3085 harm_broadcast`、
+  `0x3088 buff_sync`、`0x3089 stop`、`0x308b rank_sync`、`0x3090 fight`、
+  `0x309a reborn`。
+- 面板入口：`PM_ResearchInstituteInterface::createFunctionDialog @0x1de5c44`
+  是唯一 new `TK_NodeNanMan` 的地方（`createEntryDialog` 建的是列表卡片）。
+
+**结论**：以后判定「客户端坏了」之前，先确认最近几轮自己往下推了什么包——
+这次是我自己把面板推死的，白追了两轮反编译。留了一个旁证：把 push 全关掉
+（`PKQ_NANM_NO_PUSH=1`，已在修复里删掉）时面板能留住。
+
 3. **阵型星级更大**：给 role 多加 ger + 更高 Star 宝石即可（链路已通）：
    `EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发。
 4. **战斗过程还是假的**：伤害已经是 `ResolveBattle` 算的，但下发的 `structDatas`
@@ -277,9 +294,10 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `cs_account_login`，此后所有点击都不发命令（日志里一片安静）。改服务端 =
   必须跟一次冷启动，否则会以为“点了没反应”。
 - 点击坐标（1080×2340）：挑战 `(532,1872)`、结算确定 `(537,1546)`、
-  战报窗 `✕` `(1030,459)`、页签 `当前战报` `(129,550)` / `前回战报` `(312,552)`、
-  试炼 `(760,2150)`、世界BOSS 卡 `(540,340)`。**战报窗会盖住旧内容**，顺序错时
-  坐标落在弹窗上，表现为“点了没反应”。动作前先截屏确认当前在哪一层。
+  试炼 `(760,2150)`、世界BOSS 卡 `(540,340)`；战报窗 `✕` `(1030,459)`、
+  页签 `当前战报` `(129,550)` / `前回战报` `(312,552)`；面板 `战报` 按钮
+  `(241,462)`。**弹窗会盖住下层**，顺序错时坐标落在弹窗上，表现为“点了没反应”。
+  动作前先截屏确认当前在哪一层。
 - **别用 frida 强拆 UI 节点**：`tools/frida_close_layer.py` 能跑通枚举，但
   `CCNode::removeFromParent` 之后客户端会崩（本例黑屏）。它只能当“枚举用”，
   不能当“关窗用”；要关窗就冷启动。
@@ -294,7 +312,10 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `data/pkq.db`：`world_boss = (1, vsh11106, 992, 0)`，
   `world_boss_season = (1, <now+3600>, 0)`（重启后已建行，倒计时不再重置）。
   想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
-- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）冷启动后停在**主城**，
+- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）现在停在**世界BOSS 面板
+  上（state 4，压着「恭喜主人获得 / 金币*5.00千」弹窗）**，会话是活的；
+  `PKQ_NANM_REWARD_DEMO=1` 让每次 `cs_nanm_open` 后都补一帧 `0x30A5`（只是探针，
+  真正领奖走 `cs_nanm_get_reward` 0x30A4）。之前冷启动后停在**主城**时，
   但服务端刚又重启过一次 → 会话是死的（客户端只会重连发 `0x271d`，不会重发
   `cs_account_login`），**下次动手前先 `bash tools/m5_launch.sh`**。
 - Frida 现在按名字找不到进程（`enumerate_processes` 里没有 app），要

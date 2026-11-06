@@ -441,12 +441,22 @@ UI 渲染，于是“挑战”按钮自然出现且可点。副作用只有文�
 
 **战报面板（0x307D）的格子映射：已解开（真机三条探针）**
 
-在试炼窟点世界BOSS 卡，客户端会打开 `TK_NodeHuLaoPreReport`（标题「战报」，
-两个页签 `当前战报` / `前回战报`），不是 `TK_NodeNanMan`。同一次点击的命令是
-`cs_nanm_open`(0x3071) 紧跟 `cs_nanm_close`(0x3074)：面板被建出来后立刻自己
-关掉，战报窗留在最上层。实测这个窗的 `✕` 也发 `cs_nanm_close`，服务端回
-空 payload 时窗不会消失，所以**点完卡片就回不到面板**，要拿挑战/领奖 UI
-必须先冷启动客户端。
+在试炼窟点世界BOSS 卡，正常会打开 `TK_NodeNanMan` 面板。**曾经**观察到同一次
+点击变成 `cs_nanm_open`(0x3071) 紧跟 `cs_nanm_close`(0x3074) + 弹出
+`TK_NodeHuLaoPreReport`（标题「战报」，两个页签 `当前战报` / `前回战报`），
+一度被当成客户端死胡同；根因是服务端在 `cs_nanm_open` 之后多推了一帧
+**`0x3082`**：
+
+- `TK_NodeNanMan::sc_nanm_cur_info @0x1de6184` = `TK_Message::removeALLMessage()`
+  → `TK_NodeHuLaoPreReport::create(2, false)` → `addChild`，既清场又盖战报窗；
+- 真正的「当前排名」是 **`0x308B`**（`TK_EventManager::sc_nanm_rank_sync
+  @0x1c6a354` 读一个 `u16` 写进 `TK_RoleData+0x60`，节点侧
+  `sc_nanm_rank_sync @0x1de68fc` 只负责重刷 label）。
+
+改用 0x308B 后面板稳定：`Lv:10 / 992/1.00百万 / 全体加攻+0% / 未鼓舞 /
+挑战 / 自动挑战 / 当前排名`，点「挑战」→ 结算 `造成伤害: 992` → 确定回面板
+（血条 `992 → 1.98千`）。面板的 `战报` 按钮 = `cs_nanm_last_info`(0x307B)，
+state≠3 时客户端会先 `showMessage` 提示再发。
 
 `前回战报` 页签（点它会发 `cs_nanm_last_info` 0x307B）才是 0x307D 的消费者，
 `当前战报` 只显示 boss 卡 + 「战斗还未开始」，不吃这条帧。格子映射用
