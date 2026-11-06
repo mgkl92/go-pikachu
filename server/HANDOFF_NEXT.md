@@ -177,6 +177,16 @@ PreReadString          0x1129074
    → 想验领奖图标，要么把 `0x3075` 改成带 `u8 status` 试，要么在
    `cs_nanm_open` 后直接 push 一帧 `0x30A5`（`TK_LayerRewardMore` 是全局弹窗，
    不依赖面板在不在）。
+   **绕过点击也没用**：Frida 直调 `TK_EventManager::cs_nanm_open`
+   （`getInstence @0x1c663c8` → `cs_nanm_open @0x1c69310`）面板照样关掉，
+   客户端直接掉进重连循环（连发 `0x271d`），只能冷启动。
+   Frida 侧两个坑：按名字 attach 不到（要 `adb shell pidof` 拿 pid 再
+   `d.attach(pid)`，因为 `enumerate_processes` 里没有 app）；模块名是
+   `libgame.so`（`libgame_arm64.so` 只是本地那份的改名）。
+   查谁发 `cs_nanm_close` 的办法：`movz wN,#0x3074` 的机器码是 `52860e80|Rd`
+   （小端 `80 0e 86 52`），扫到后反查 `bl` 目标 → 只有
+   `TK_NodeNanMan::~TK_NodeNanMan` 和 `onCloseClick` 两处，所以“面板被销毁”
+   而不是“面板自己关的”。
 3. **阵型星级更大**：给 role 多加 ger + 更高 Star 宝石即可（链路已通）：
    `EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发。
 4. **战斗过程还是假的**：伤害已经是 `ResolveBattle` 算的，但下发的 `structDatas`
@@ -280,12 +290,16 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=4`（领奖形态），
-  `data/pkq.db` 的 `world_boss` 已有 1 行：`(1, vsh11106, 992, claimed=0)`。
+- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=4`（领奖形态）。
+  `data/pkq.db`：`world_boss = (1, vsh11106, 992, 0)`，
+  `world_boss_season = (1, <now+3600>, 0)`（重启后已建行，倒计时不再重置）。
   想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
-- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在**战报窗的
-  `前回战报` 页签**（就是那张 992 的图），会话还活着；但战报窗关不掉，要回面板
-  得冷启动。
+- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）冷启动后停在**主城**，
+  但服务端刚又重启过一次 → 会话是死的（客户端只会重连发 `0x271d`，不会重发
+  `cs_account_login`），**下次动手前先 `bash tools/m5_launch.sh`**。
+- Frida 现在按名字找不到进程（`enumerate_processes` 里没有 app），要
+  `d.attach(<pid>)`（pid 用 `adb shell pidof`）；模块名是 `libgame.so`，不是
+  `libgame_arm64.so`（那是本地那份的改名）。
 - `data/pkq.db` 里 `vsh11106` 金币 6000；`world_boss` 里 `claimed=0`（这张表
   是本轮新建的，历史领奖没回填），所以下次点宝箱**还会再给 5000**——只此一次。
 - `nanm_ranks_` 现在从 db 读，**重启不再丢榜单/领奖标记**；
