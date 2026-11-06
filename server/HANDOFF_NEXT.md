@@ -262,6 +262,8 @@ PreReadString          0x1129074
 
 ## 6. 文档地图（别再全文读）
 
+- **`HANDOFF_PROMPT.md`** —— 开新会话时整段复制给下一个人/下一个会话的开机词。
+
 | 文件 | 体量 | 用法 |
 |---|---|---|
 | `HANDOFF_M6.md` §1–§4 | 12 KB | 协议线格式（`sc_nanm_open`/`cs_nanm_fight`/`structDatas`） |
