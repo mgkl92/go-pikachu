@@ -13,3 +13,7 @@ reverse/*.apk
 reverse/work/libgame_arm64.so
 reverse/work/decoded_xb/
 reverse/work/libgame.snapshot
+
+# Python bytecode
+__pycache__/
+*.pyc

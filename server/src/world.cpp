@@ -1107,7 +1107,7 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // the EventManager's own hp_sync in the same dispatch.
   if (session != nullptr && session->role_id != 0) {
     SerBuffer hp;
-    hp.WriteU64(nanm_damage_[session->role_id]);
+    hp.WriteU64(nanm_ranks_[session->role_id].damage);
     QueuePush(session->id, 0x3084, hp.raw());
 
     // The 当前排名 line is fed by sc_nanm_cur_info (0x3082):
@@ -1115,11 +1115,18 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
     // ReadString name and a u64 harm, while TK_NodeNanMan's own handler
     // (0x1de6184) reads nothing and only re-formats the label.
     if (Role* role = RoleOf(session); role != nullptr) {
-      SerBuffer rank;
-      rank.WriteU16(1);
-      rank.WriteString(role->name);
-      rank.WriteU64(nanm_damage_[session->role_id]);
-      QueuePush(session->id, kScNanmCurInfo, rank.raw());
+      const auto self = nanm_ranks_.find(session->role_id);
+      const uint64_t damage = self == nanm_ranks_.end() ? 0 : self->second.damage;
+      // 1 + the number of roles that out-damaged this one. Ties share a rank.
+      uint16_t rank = 1;
+      for (const auto& [id, entry] : nanm_ranks_) {
+        if (id != session->role_id && entry.damage > damage) ++rank;
+      }
+      SerBuffer info;
+      info.WriteU16(rank);
+      info.WriteString(role->name);
+      info.WriteU64(damage);
+      QueuePush(session->id, kScNanmCurInfo, info.raw());
     }
   }
 }
@@ -1214,7 +1221,10 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // The next cs_nanm_open (the client sends one right after a fight) reports this
   // running total back to the panel, see OnNanmOpen.
   if (session != nullptr && session->role_id != 0) {
-    nanm_damage_[session->role_id] += kDamageDealt;
+    NanmRankEntry& entry = nanm_ranks_[session->role_id];
+    if (Role* role = RoleOf(session); role != nullptr) entry.name = role->name;
+    entry.damage += kDamageDealt;
+    nanm_last_hitter_ = session->role_id;
   }
 }
 
@@ -1233,23 +1243,101 @@ void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
   //     (the list is getHuaInfoList(), rendered as 累计伤害 + percent of max HP)
   //   u16 count, then count * { ReadString name }        (getLuckyRoleList())
   //   u32 -> setInterValSec
+  //
+  // Cell mapping, verified on the device with a three-row probe
+  // (PKQ_NANM_REPORT_DEMO): the first harm row lands on 最后一击 and every
+  // following row fills 贡献第一, 贡献第二, ... in the order sent. The client
+  // neither sorts nor deduplicates, so the frame has to carry the order.
   if (session == nullptr || session->role_id == 0) return;
   Role* role = RoleOf(session);
   if (role == nullptr) return;
-  const uint64_t damage = nanm_damage_[session->role_id];
+  const auto self = nanm_ranks_.find(session->role_id);
+  const uint64_t damage = self == nanm_ranks_.end() ? 0 : self->second.damage;
   SerBuffer report;
   if (damage == 0) {
     // Nothing fought yet: the panel shows 暂无战报 instead of an empty ranking.
     QueuePush(session->id, kScNanmLastInfoIgnore, report.raw());
     return;
   }
+  // 最后一击 is the role that fought most recently; the battle model has no
+  // killing-blow state, so "the last one to attack" is the honest stand-in.
+  const int64_t last_hitter = nanm_last_hitter_ != 0 ? nanm_last_hitter_ : session->role_id;
+  // Contribution ranking: damage descending, name ascending so equal damage
+  // still renders deterministically.
+  std::vector<const NanmRankEntry*> ranked;
+  ranked.reserve(nanm_ranks_.size());
+  for (const auto& [id, entry] : nanm_ranks_) {
+    if (entry.damage > 0) ranked.push_back(&entry);
+  }
+  std::sort(ranked.begin(), ranked.end(),
+            [](const NanmRankEntry* lhs, const NanmRankEntry* rhs) {
+              if (lhs->damage != rhs->damage) return lhs->damage > rhs->damage;
+              return lhs->name < rhs->name;
+            });
+  constexpr size_t kContributionCells = 10;  // 贡献第一..贡献第十
+  std::vector<const NanmRankEntry*> rows;
+  rows.reserve(1 + kContributionCells);
+  rows.push_back(&nanm_ranks_[last_hitter]);
+  size_t contribution_rows = 0;
+  for (const NanmRankEntry* entry : ranked) {
+    if (contribution_rows == kContributionCells) break;
+    // The last hitter already owns the first cell; skipping it here keeps the
+    // ranking free of a duplicate row.
+    if (entry == &nanm_ranks_[last_hitter]) continue;
+    rows.push_back(entry);
+    ++contribution_rows;
+  }
   report.WriteU16(kNanmBossLevel);
   report.WriteU32(kNanmBossTypeId);
   report.WriteU64(kNanmBossMaxHp);
-  report.WriteU16(1);  // one recorded role: this one
-  report.WriteString(role->name);
-  report.WriteU64(damage);
-  report.WriteU16(0);  // no lucky roles
+  // PKQ_NANM_REPORT_DEMO exists to map the report cells: with a single real
+  // role every row but 最后一击 stays empty, so the layout probe has to invent
+  // rows. The names and harms are chosen so order and sorting both show up:
+  // order-preserving renders this role/AAA/ZZZ, harm-sorted renders AAA first.
+  if (std::getenv("PKQ_NANM_REPORT_DEMO") != nullptr) {
+    struct DemoRow {
+      const char* name;
+      uint64_t harm;
+    };
+    constexpr DemoRow kRows[] = {
+        {nullptr, 123456},  // placeholder for the real role, filled below
+        {"AAA", 654321},
+        {"ZZZ", 1},
+    };
+    constexpr uint16_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
+    report.WriteU16(kRowCount);
+    for (uint16_t i = 0; i < kRowCount; ++i) {
+      report.WriteString(i == 0 ? role->name : kRows[i].name);
+      report.WriteU64(i == 0 ? damage : kRows[i].harm);
+    }
+    report.WriteU16(1);  // one lucky role, to see whether it lands on 幸运奖
+    report.WriteString("LUCKY1");
+    report.WriteU32(kNanmDurationSec);
+    QueuePush(session->id, kScNanmLastInfoWin, report.raw());
+    return;
+  }
+  report.WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const NanmRankEntry* entry : rows) {
+    report.WriteString(entry->name);
+    report.WriteU64(entry->damage);
+  }
+  // 幸运奖 is a draw among the participants that miss the contribution list.
+  // Deterministic pick (role id order) until the season has a real lottery.
+  std::vector<int64_t> lucky_ids;
+  for (const auto& [id, entry] : nanm_ranks_) {
+    if (entry.damage == 0) continue;
+    const bool in_rows = std::any_of(rows.begin(), rows.end(), [&entry](const NanmRankEntry* r) {
+      return r == &entry;
+    });
+    if (!in_rows) lucky_ids.push_back(id);
+  }
+  std::sort(lucky_ids.begin(), lucky_ids.end());
+  constexpr size_t kLuckyCells = 10;
+  if (lucky_ids.size() > kLuckyCells) lucky_ids.resize(kLuckyCells);
+  report.WriteU16(static_cast<uint16_t>(lucky_ids.size()));
+  for (const int64_t id : lucky_ids) {
+    report.WriteString(nanm_ranks_[id].name);
+  }
   report.WriteU32(kNanmDurationSec);
   QueuePush(session->id, kScNanmLastInfoWin, report.raw());
 }

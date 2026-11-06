@@ -1,0 +1,247 @@
+# 开工只读这一页（3 KB）
+
+> 这是摘要，不是历史。细节按行号去 `HANDOFF_M6.md` 取；推导过程**不要读**，
+> 用 §7 的 grep 定位（`NEXT_STEP.md` 有 327 KB / 72 条，读了会吃光上下文）。
+
+---
+
+## 1. 现状（一句话）
+
+里程碑 M1–M5 完成；**M6 的目标全部打通**：主城 → 试炼 → 试炼窟 → 世界BOSS →
+挑战 → 战斗 → 结算 → 连打 → 战报 → 领奖。
+
+本轮五个提交（全部已合入 `main`）：
+
+| 提交 | 内容 | 验证程度 |
+|---|---|---|
+| `a228a9c` | 战报 `0x307B` → `0x307C`/`0x307D`，服务端下发排名 | **真机截图** |
+| `b858daa` | 领奖 `0x30A4` → `0x30A5`（status + 图标数）| **真机截图** + 断言 |
+| `42d048c` | 当前排名 push `0x3082` | 断言；**真机图仍缺**（面板进不去） |
+| `85f0772` | 领奖图标（`type 1` = 金币 20007）| 断言，**无截图** |
+| 本轮 | 贡献榜：`0x307D` 按「最后一击 + 累计伤害降序」下发，`0x3082` 报真实名次 | **真机截图**（三条探针）+ 断言 |
+
+基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
+`python3 tools/vertical_slice.py <port> <account>`（23 步，末行 `ALL CHECKS PASSED`）。
+
+> **M7 = 持久化**，但全仓只在 `HANDOFF_M5.md:117` 提过一句，**没有规格**。
+> 要开 M7 前先定验收点（例如：重启服务端后 role/gold/最高关卡/背包一致），
+> 否则容易做成“已有的 `repository_->SaveRole` + 自动存档”就不了了之。
+
+---
+
+## 2. 开工三步（复制即用）
+
+```bash
+cd ~/pi-cwd/20261023/pkq/server
+export PATH="$HOME/android-sdk/platform-tools:$PATH"
+
+# ① 基线（全绿才动代码）
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+./build/pkq-server --port 12384 --db /tmp/vs.db >/tmp/vs.log 2>&1 &
+python3 tools/vertical_slice.py 12384 vsi$RANDOM     # 末行应是 ALL CHECKS PASSED
+
+# ② 客户端（模拟器必须 swiftshader，Metal 黑屏）
+$HOME/android-sdk/emulator/emulator -avd pkq -gpu swiftshader_indirect \
+    -no-snapshot-save -no-audio &
+adb wait-for-device && adb shell getprop sys.boot_completed   # 等到 1
+bash tools/m5_launch.sh                                       # 看到 M5 PASS
+
+# ③ 到世界BOSS（tap 坐标写死，直接抄）
+adb shell input tap 930 2120   # “点击继续”
+adb shell input tap 129 222    # 跳过引导
+adb shell input tap 760 2150   # 试炼
+adb shell input tap 540 500    # 试炼窟第一张卡：世界BOSS
+```
+
+三个硬约束：
+
+- **屏幕休眠 = Frida 没反应**。手工跑探针前先 `adb shell dumpsys power | grep mWakefulness`，
+  `m5_launch.sh` 已在安装前发 WAKEUP/MENU。
+- **模拟器会自己死**（qemu 进程消失 → `adb: no devices`）。重跑 ② 第一行即可。
+- 客户端是 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）。换 so 用
+  `PKQ_CLIENT_SO=build/xxx.so bash tools/m5_launch.sh`。
+
+---
+
+## 3. `SerBuffer` 地址表（`libgame_fix20/26/27.so` 通用）
+
+hook 这一层就能拿到任何一条命令的字段布局，不用读反编译。
+
+```
+ReadUINT8    0x1128d48      WriteUINT8    0x1128a74
+ReadUINT16   0x1128d84      WriteUINT16   0x1128b08
+ReadUINT32   0x1128ee0      WriteUINT32   0x1128ba4
+ReadUINT64   0x1128f40      WriteUINT64   0x1128c40
+ReadUINT128  0x1128fa0      WriteBegin    0x11289b0
+ReadString   0x1128df8      WriteEnd      0x1128a40
+
+PreReadUINT8/16/32/64  0x1129140 / 0x1129170 / 0x11291d0 / 0x1129220
+PreReadString          0x1129074
+```
+
+> 注意：这些是**导出符号**（`objdump -T libgame_arm64.so`），地址与
+> `HANDOFF_M6.md §7` 的 `ReadUINT128 @0x1128fa0` 一致，可放心交叉引用。
+> `ParamListParser` 一族（0x1120a38 起）说明协议里还有参数列表格式，遇到再说。
+
+---
+
+## 4. 五条会当场坑死你的结论
+
+| 结论 | 后果 |
+|---|---|
+| `0x3084` 必须带一个 `u64` | 空包会把栈残值写进 `+0x50`，面板显示 `485.45十亿/1.00百万` |
+| `sc_item_bag (0x296A)` 前面**不能**有 `u8` | 前缀错位使 `count = 件数 << 8`，2 件必崩 |
+| `WriteItemRecord` 必须是 **15 字段 / 38 字节** | 多写 10 字节会让下一条 uid 错位，`getItemTempleteByID` 拿到垃圾 |
+| `slot` 语义：`<=0` 怪物槽（索引 `abs(slot)-1`）、`1..10` 玩家、`>10` 敌方 | 两个单位都写 10 → 敌方空 → 开战即结束 |
+| `onResetWnd` **只在面板创建时跑一次** | 服务端回 `state=3` 不会出挑战按钮，靠 fix27 的分支重定向 |
+
+另外两条别再试：**动作流不会改 HP**（客户端的改血 action logic 全是空 stub）；
+**`sc_nanm_rank_sync` 一个字节都不读**，只重排文本。
+
+---
+
+## 5. 下一步（带判据）
+
+### 5.1 已完成（**不要重做**，只差两张截图）
+
+**state 4 领奖**（`b858daa` + `85f0772`）：
+
+- `PKQ_NANM_STATE=4` 让 `sc_nanm_open` 报 state=4 且 `+0x70=3`，面板渲染
+  「距离领奖结束还剩」+ 金光宝箱（state 4 分支 `0x1de8b8c`）。面板只渲染一次，
+  **必须冷启动**。
+- 点宝箱 = `TK_NodeNanMan::OnGetRewardClick @0x1de3628` → `cs_nanm_get_reward`
+  **0x30A4**（无参数），把期望回应 0x30A5 写进 `SocketRequest+0x20`。
+- 回应由节点跳转表（`0x23fbf44`，index = cmd−0x3072，`0x34` 项）落在
+  `0x1de9a88`：**`u8 status` + `u16 图标数` + 图标记录**。
+  status 1/2 = 成功（2 会先弹文案 60000064），3/4/5 = 60000065/66/67；
+  **count=0 也会弹 `TK_LayerRewardMore`**。
+- 图标记录 = `u8 type` + 按 type 分支的字段（`0x1de9e98` 上 switch 1..7）：
+  **type 1 = 金币**，客户端把 id 固定成 `20007`（`0x1de9f00`）再读一个 `u32`
+  数额。服务端现在就发 `type 1 / 5000`。
+- 服务端发 `kNanmRewardGold=5000`，按 role 幂等；重复领取回 `1 + 0`（不给图标）。
+- **真机已验**：宝箱可点、弹窗「恭喜主人获得」、金币 1000→6000。
+- **未验**：图标格里是否真的画出金币（协议断言 `type=1 amount=5000` 已过）。
+
+**战报 0x307D**（`a228a9c`）：帧格式
+`u16 bossLevel, u32 gerTypeID, u64 bossMaxHp, u16 harmCount,
+{string name, u64 harm}×N, u16 luckyCount, {string name}×N, u32 interValSec`，
+解析器 `TK_EventManager::sc_nanm_last_info_win @0x1c69cd0`。
+
+- **`ResponseCommandFor` 只特判 0x28A1 → 0x28BB**，所以 0x307B 不能靠 request+1：
+  必须 `ShouldAnswer()` 静音 + handler 自己 `QueuePush` 0x307C/0x307D。
+- 静音会连带吞掉队列里的推送，已把推送抽成 `flush_pushes()`（`main.cpp`）两条
+  路径都调。
+- 真机：`vsh11106 / 总伤害:123.45千（12.35%）`，百分比 = harm / bossMaxHp。
+- 请求 0x307B 带 **4 字节** payload（当前忽略）。
+
+**当前排名**（`42d048c`）：`cs_nanm_open` 后紧随 hp_sync push `0x3082`
+（`u16 rank, string name, u64 harm`）；节点侧 `0x1de6184` 只重排文本。
+现在是**真实名次**：`1 + 伤害比自己高的角色数`（并列同名次），不再是写死的 1。
+
+**贡献榜**（本轮）：服务端把 `nanm_damage_` 换成
+`nanm_ranks_`（role → 名字 + 累计伤害）+ `nanm_last_hitter_`，`0x307D` 发
+「最近出手的角色」+「按伤害降序的前 10 名」，`幸运奖` 发没进前 10 的参与者
+（按 role id 取前 10）。
+
+- **格子映射已量出**（真机三条探针，`PKQ_NANM_REPORT_DEMO=1`）：
+  harm 列表**第 0 条 → `最后一击`**，第 1、2…条 → `贡献第一`、`贡献第二`…；
+  客户端**不排序、不去重**，所以顺序必须服务端给。
+- `lucky` 名字列表 → `幸运奖`（表格裁在框里，第 11 行以后看不见，要验得少发行）。
+- 假数据探针：`PKQ_NANM_REPORT_DEMO=1` 时发 `<本角色>`/AAA/ZZZ 三行 + `LUCKY1`。
+
+### 5.2 真正剩下的
+
+1. **补一张真机图**（唯一欠的验证）：`state 4` 冷启动 → 点宝箱 → 弹窗里的
+   **金币图标**（协议断言 `type=1 amount=5000` 已过，点是点得到的）。
+   `当前排名` 行也没拿到图：它只在 `TK_NodeNanMan` 面板里，而本轮从试炼窟
+   点卡只能到战报窗（见下一条）。
+2. **客户端战报窗是个死胡同**：从试炼窟点世界BOSS 卡进的是
+   `TK_NodeHuLaoPreReport`（两个页签），同一次点击里客户端先发 `0x3071`
+   再发 `0x3074` 把 `TK_NodeNanMan` 关掉；战报窗的 `✕ (1006,450)` 也是
+   同一串 `0x3071 0x3071 0x3074`（等于刷新，窗不会消失）。服务端回空 payload
+   的 `0x3075` 也一样没反应。试过的无效坐标：`(540,700)`、`(300,800)`、
+   `(540,150)`、`(527,1228)`；`(234,520)` 会切到 `当前战报`（发 `0x307B`）。
+   → 想验领奖图标，要么把 `0x3075` 改成带 `u8 status` 试，要么在
+   `cs_nanm_open` 后直接 push 一帧 `0x30A5`（`TK_LayerRewardMore` 是全局弹窗，
+   不依赖面板在不在）。
+3. **阵型星级更大**：给 role 多加 ger + 更高 Star 宝石即可（链路已通）：
+   `EnsureStarterInventory` 里加 id，`OnItemEquip`/`OnGerPosList` 按槽发。
+4. **M7（持久化）**：见 §1 的提醒，先定验收点再动手。
+5. **世界BOSS 的伤害不是真打出来的**：`cs_nanm_fight` 固定 `kDamageDealt=123456`，
+   战斗结果也不影响累计伤害；要做成“按队伍战斗力算”得接 `ResolveBattle`。
+
+---
+
+## 6. 文档地图（别再全文读）
+
+| 文件 | 体量 | 用法 |
+|---|---|---|
+| `HANDOFF_M6.md` §1–§4 | 12 KB | 协议线格式（`sc_nanm_open`/`cs_nanm_fight`/`structDatas`） |
+| `HANDOFF_M6.md` §5 | 20 KB | 每个崩溃的根因（5.1 动作流 / 5.2 面板 / 5.3 队伍阵型） |
+| `HANDOFF_M6.md` §6 | 6 KB | **40 条「不要重复的判断」** —— 动手前扫一眼 |
+| `HANDOFF_M6.md` §7 | 8 KB | 关键地址表（结算/战斗/世界BOSS/队伍/物品） |
+| `HANDOFF_M6.md` §8–§10 | 4 KB | 工具表 + 基线自检 + 开工提示词 |
+| `PROTOCOL_REAL.md` | 19 KB | `sc_*` 字段序列（反编译证据） |
+| `protocol.yaml` | 262 KB | 1,354 条命令契约，**用 grep 查，不要读** |
+| `NEXT_STEP.md` | 327 KB | 实验日志（`续一`…`续七十二`），**只 grep** |
+| `README.md` | 3 KB | **已过期**：还写着「卡在 loading index 14」，M5/M6 之后不成立 |
+
+---
+
+## 7. 检索（比通读快 100 倍）
+
+```bash
+grep -n "续六十八" NEXT_STEP.md              # 按条目号定位历史结论
+grep -n "^### 2026-11-0" NEXT_STEP.md        # 按日期列条目
+grep -n "0x3084" HANDOFF_M6.md PROTOCOL_REAL.md
+grep -n -A3 "^  - name: sc_item_bag" protocol.yaml
+grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
+```
+
+---
+
+## 8. 并发写者 / 环境状态（重要）
+
+**工作区干净**：M6 的四个提交都已入 `main`
+（`a228a9c` / `b858daa` / `42d048c` / `85f0772`），外加本轮的贡献榜提交。
+没有别的会话在改这些文件。
+
+### 四个会误判的坑
+
+- `m5_launch.sh` 只在服务端进程不存在（或处于 `PKQ_LOADING_SILENT`）时才重启，
+  **改完服务端代码要先 `pkill -f "pkq-server --port 12381"`**，否则真机连的
+  还是旧二进制，会误判成“实现没生效”。
+- `state 4` 与 `state 2` 的 UI 都只在**面板创建时**渲染一次，切换 state 必须
+  **冷启动客户端**（`bash tools/m5_launch.sh`，约 2 分钟），热重开无效。
+- **服务端重启会搞死手机这条会话**：客户端心跳会重连，但不会再发
+  `cs_account_login`，此后所有点击都不发命令（日志里一片安静）。改服务端 =
+  必须跟一次冷启动，否则会以为“点了没反应”。
+- 点击坐标（1080×2340）：挑战 `(532,1872)`、结算确定 `(537,1546)`、
+  战报窗 `✕` `(1030,459)`、页签 `当前战报` `(129,550)` / `前回战报` `(312,552)`、
+  试炼 `(760,2150)`、世界BOSS 卡 `(540,340)`。**战报窗会盖住旧内容**，顺序错时
+  坐标落在弹窗上，表现为“点了没反应”。动作前先截屏确认当前在哪一层。
+- 模拟器会自己死（qemu 进程消失 → `adb: no devices`）。重跑
+  `emulator -avd pkq -gpu swiftshader_indirect -no-snapshot-save -no-audio`
+  即可，开机 30s；但 `tools/restart_env.sh` 的 dns 那一步仍会报
+  `dns: STILL BROKEN`，不影响后面的 loading 安装。
+
+### 会话结束时的环境
+
+- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=2`（准备期形态）。
+  想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
+- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在**战报窗的
+  `当前战报` 页签**，且服务端重启过 → 这条会话已经不能发命令，下一步要先冷启动。
+- 设备上 `nanm_ranks_` 已清零（服务端重启过），点战报回 `0x307C`；
+  打一场（或用 `tools/nanm_inject_damage.py 12381 vsh11106 1`）才回 `0x307D`。
+- `data/pkq.db` 里 `vsh11106` 金币已到 6000（领过奖）。
+
+---
+
+## 9. 上下文纪律
+
+- 一个会话 = 一条命令：实现 + 断言 + **当场提交**，然后换会话。
+  历史教训：`01a1aa79` 真机验证完成后被 60 MB 请求体上限打死，成果没提交就丢了。
+- 会话超过 ~40 MB 就主动换，别等超时。
+- 交接只更新本文件的三节：§1 现状 / §5 下一步 / §8 并发状态。

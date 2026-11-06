@@ -481,6 +481,47 @@ def run(port: int, account: str) -> bool:
                          f"status={again} icons={again_icons} "
                          f"gold {after_gold} -> {now_gold}")
 
+    # 19. 贡献榜: on the device the first row of 0x307D lands on 最后一击 and the
+    # following rows fill 贡献第一..第十 in wire order (verified with
+    # PKQ_NANM_REPORT_DEMO). The server therefore sends the most recent fighter
+    # first, then the damage ranking descending. Two extra accounts prove both
+    # halves: _c fights twice (top damage and last hitter) and _b once.
+    def login_extra(name: str) -> "Client":
+        extra = Client(port)
+        extra.call(CMD_VERSION)
+        raw = name.encode()
+        head = Reader(extra.call(CMD_LOGIN, struct.pack(">H", len(raw)) + raw).payload)
+        head.u16(); head.u8(); head.u8(); head.u8(); head.string(); head.u64()
+        return extra
+
+    rank_b = login_extra(account + "_b")
+    rank_b.call(CMD_NANM_FIGHT)
+    rank_c = login_extra(account + "_c")
+    rank_c.call(CMD_NANM_FIGHT)
+    rank_c.call(CMD_NANM_FIGHT)
+    last = client.call(CMD_NANM_LAST_INFO)
+    r = Reader(last.payload)
+    r.u16(); r.u32(); r.u64()
+    rows = [(r.string(), r.u64()) for _ in range(r.u16())]
+    lucky = [r.string() for _ in range(r.u16())]
+    interval = r.u32()
+    expected_rows = [(account + "_c", 246912), (name_real, 123456),
+                     (account + "_b", 123456)]
+    failures += not step("sc_nanm_last_info_win (最后一击 + 贡献榜 order)",
+                         rows == expected_rows and lucky == [] and interval == 3600,
+                         f"rows={rows} lucky={lucky} interval={interval}")
+    # The panel's 当前排名 must follow the same ranking: only _c out-damages the
+    # original role, so it drops from 1 to 2.
+    client.pushes.clear()
+    client.call(CMD_NANM_OPEN)
+    client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
+    rank_push = next((p for p in client.pushes if p.cmd == 0x3082), None)
+    rank = Reader(rank_push.payload).u16() if rank_push is not None else 0
+    failures += not step("sc_nanm_cur_info (当前排名 follows the ranking)",
+                         rank == 2, f"rank={rank}")
+    rank_b.close()
+    rank_c.close()
+
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
     return failures == 0

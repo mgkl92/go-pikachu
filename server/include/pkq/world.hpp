@@ -193,9 +193,18 @@ class World {
   std::unordered_map<uint64_t, SessionState> sessions_;
   std::unordered_map<uint64_t, std::vector<Frame>> pushes_;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
-  // Accumulated world-boss damage per role, reported to the panel through
-  // TK_EventManager::sc_nanm_hp_sync (0x3084) on the next cs_nanm_open.
-  std::unordered_map<int64_t, uint64_t> nanm_damage_;
+  // World-boss leaderboard. The name is captured when the role fights because
+  // an idle role is no longer in roles_, and 0x307D has to name every row.
+  struct NanmRankEntry {
+    std::string name;
+    uint64_t damage = 0;
+  };
+  // Accumulated damage per role, reported through TK_EventManager::
+  // sc_nanm_hp_sync (0x3084) on the next cs_nanm_open and used as the report's
+  // contribution ranking (0x307D).
+  std::unordered_map<int64_t, NanmRankEntry> nanm_ranks_;
+  // Role that ran cs_nanm_fight most recently: the report's 最后一击 row.
+  int64_t nanm_last_hitter_ = 0;
   std::unordered_set<int64_t> nanm_claimed_;
 
   std::atomic<bool> running_{false};
