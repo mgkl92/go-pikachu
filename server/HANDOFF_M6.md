@@ -8,7 +8,7 @@
 
 ## 1. 目标与当前状态
 
-- 里程碑：M1✓ M2✓ M3✓ M4✓ M5✓ **M6 进行中**。
+- 里程碑：M1✓ M2✓ M3✓ M4✓ M5✓ **M6✓**（收尾见 `HANDOFF_NEXT.md` §1/§5）。
 - 已验证：
   - `bash tools/m5_launch.sh` 一键进主城（`M5 PASS`，`TK_SceneMain::init`）；
   - 主城 → 试炼 → 试炼窟 → 世界BOSS 面板；
