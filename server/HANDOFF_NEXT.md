@@ -318,14 +318,14 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=4`（领奖形态）。
+- 服务端 `12381` 跑的是**最新二进制**，带 `PKQ_NANM_STATE=4`（领奖形态），
+  没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，真实领奖走 `cs_nanm_get_reward`）。
   `data/pkq.db`：`world_boss = (1, vsh11106, 992, 0)`，
   `world_boss_season = (1, <now+3600>, 0)`（重启后已建行，倒计时不再重置）。
   想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
-- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）现在停在**世界BOSS 面板
-  上（state 4，压着「恭喜主人获得 / 金币*5.00千」弹窗）**，会话是活的；
-  `PKQ_NANM_REWARD_DEMO=1` 让每次 `cs_nanm_open` 后都补一帧 `0x30A5`（只是探针，
-  真正领奖走 `cs_nanm_get_reward` 0x30A4）。之前冷启动后停在**主城**时，
+- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）现在停在**队伍 → 布阵
+  （阵型）界面**，显示 `有效星级: 5`，会话是活的；这个界面的返回箭头点不动，
+  要回主城得冷启动。之前冷启动后停在**主城**时，
   但服务端刚又重启过一次 → 会话是死的（客户端只会重连发 `0x271d`，不会重发
   `cs_account_login`），**下次动手前先 `bash tools/m5_launch.sh`**。
 - Frida 现在按名字找不到进程（`enumerate_processes` 里没有 app），要
