@@ -1298,15 +1298,20 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // energy and dropped the reward, so save while still holding the lock.
   repository_->SaveRole(*role);
 
-  // Real prefix (TK_NetStructFight::sc_battle_challenge): u8 status, then the
-  // battle payload. Status 0 sends the client into the fight scene, which parses
-  // structDatas from here; that layout is still the MVP placeholder and belongs
-  // to the action-stream milestone.
+  // Real prefix (TK_NetStructFight::sc_battle_challenge @0x1d9bfa4): u8 status,
+  // then for status 0 the payload TK_NetStructFight::sc_fight_request
+  // @0x1d9bcb4 hands to structDatas @0x1d9b334. structDatas starts with a u16
+  // mode: 0 means "no action stream", and that branch reads a u32 count and then
+  // one result byte into sc_fight+0x19. The client stops there, so everything
+  // after the result byte is server-only telemetry for the tests.
   out->WriteU8(kBattleStatusOk);
   out->WriteU16(static_cast<uint16_t>(dungeon_id));
+  out->WriteU16(0);  // structDatas mode: no actions
+  out->WriteU32(0);  // action count
+  out->WriteU8(result.win ? 1 : 0);
+  // Telemetry (never read by the client).
   out->WriteU32(dungeon_id);
   out->WriteU64(seed);
-  out->WriteU8(result.win ? 1 : 0);
   out->WriteU32(result.exp);
   out->WriteU32(result.gold);
   out->WriteU16(static_cast<uint16_t>(result.log.size()));

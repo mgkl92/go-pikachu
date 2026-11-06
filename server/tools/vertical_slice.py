@@ -252,6 +252,29 @@ def bag_items(client: "Client") -> list[tuple[int, int]]:
     return items
 
 
+def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
+    """cs_battle_challenge (0x27DE): u8 status, and on 0 the sc_fight payload.
+
+    TK_NetStructFight::sc_fight_request @0x1d9bcb4 hands the buffer to
+    structDatas @0x1d9b334, which starts with u16 mode. Mode 0 is the empty
+    action stream: u32 count (0) and then the result byte that lands in
+    sc_fight+0x19. The fields after it are server-only telemetry.
+    """
+    r = Reader(client.call(CMD_BATTLE_CHALLENGE,
+                           struct.pack(">BH", page, dungeon_id)).payload)
+    out = {"status": r.u8(), "mode": None, "actions": None, "win": -1,
+           "dungeon": 0, "seed": 0, "exp": 0, "gold": 0, "log": []}
+    if out["status"] != 0:
+        return out
+    r.u16()  # dungeon echo
+    out["mode"], out["actions"] = r.u16(), r.u32()
+    out["win"] = r.u8()
+    out["dungeon"], out["seed"] = r.u32(), r.u64()
+    out["exp"], out["gold"] = r.u32(), r.u32()
+    out["log"] = [(r.u8(), r.u8(), r.u32(), r.u32()) for _ in range(r.u16())]
+    return out
+
+
 def elite_list(client: "Client") -> list[tuple[int, int, int, tuple, list]]:
     """cs_battle_elite (0x27FE): [(chapterID, dungeonID, rank, counters, items)]."""
     r = Reader(client.call(CMD_BATTLE_ELITE).payload)
@@ -433,20 +456,20 @@ def run(port: int, account: str) -> bool:
         f"type={info_type} chapter={info_chapter} perfect={info_perfect} "
         f"dungeons={info_dungeons} total={total_dungeon} rewarded={star_rewarded}")
 
-    # 8. battle challenge: {u8 type, u16 dungeonId} -> status 0 + the battle body.
-    r = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                           struct.pack(">BH", 1, DUNGEON_1)).payload)
-    code = r.u8()
+    # 8. battle challenge: {u8 type, u16 dungeonId} -> status 0 + the sc_fight
+    # payload (structDatas mode 0 = no action stream).
+    fight = challenge(client, 1, DUNGEON_1)
+    code = fight["status"]
     if code != 0:
         failures += not step("cs_battle_challenge", False, f"status {code}")
         client.close()
         return failures == 0
-    r.u16()  # real prefix
-    dungeon_id, seed, win = r.u32(), r.u64(), r.u8()
-    exp_gain, gold_gain, log_count = r.u32(), r.u32(), r.u16()
-    log = []
-    for _ in range(log_count):
-        log.append((r.u8(), r.u8(), r.u32(), r.u32()))
+    dungeon_id, seed, win = fight["dungeon"], fight["seed"], fight["win"]
+    exp_gain, gold_gain, log = fight["exp"], fight["gold"], fight["log"]
+    log_count = len(log)
+    failures += not step("the fight payload is an empty action stream",
+                         fight["mode"] == 0 and fight["actions"] == 0,
+                         f"mode={fight['mode']} actions={fight['actions']}")
     failures += not step("cs_battle_challenge",
                          log_count > 0 and dungeon_id == DUNGEON_1,
                          f"dungeon={dungeon_id} seed={seed} win={win} exp={exp_gain} "
@@ -501,12 +524,9 @@ def run(port: int, account: str) -> bool:
     # 10c. clearing 30001 unlocks 30002 (its activeneedpass); clearing 30002 then
     # exposes chapter 1002's first dungeon as the next row, which is the chapter
     # chain working off the dungeon chain.
-    r = Reader(client.call(CMD_BATTLE_CHALLENGE,
-                           struct.pack(">BH", 1, DUNGEON_2)).payload)
-    code = r.u8()
-    r.u16(); r.u32(); seed_b = r.u64(); win_b = r.u8()
-    r.u32(); r.u32(); log_count_b = r.u16()
-    log_b = [(r.u8(), r.u8(), r.u32(), r.u32()) for _ in range(log_count_b)]
+    fight_b = challenge(client, 1, DUNGEON_2)
+    code, win_b, log_b = fight_b["status"], fight_b["win"], fight_b["log"]
+    log_count_b = len(log_b)
     failures += not step("clearing 30001 unlocked 30002",
                          code == 0 and win_b == 1 and log_count_b > 0,
                          f"status={code} win={win_b} rounds={log_count_b}")
@@ -710,16 +730,8 @@ def run(port: int, account: str) -> bool:
         (refresh_status, refresh_echo, refresh_rank) == (0, 11001, 0),
         f"status={refresh_status} echo={refresh_echo} rank={refresh_rank}")
     energy_before_special = role_snapshot(client)["energy"]
-    r = Reader(client.call(CMD_BATTLE_CHALLENGE, struct.pack(">BH", 1, 11001)).payload)
-    special_status = r.u8()
-    if special_status == 0:
-        r.u16(); r.u32(); r.u64()
-        special_win = r.u8()
-        r.u32(); r.u32()
-        for _ in range(r.u16()):
-            r.u8(); r.u8(); r.u32(); r.u32()
-    else:
-        special_win = -1
+    fight_special = challenge(client, 1, 11001)
+    special_status, special_win = fight_special["status"], fight_special["win"]
     failures += not step(
         "an elite dungeon runs through cs_battle_challenge",
         special_status == 0 and special_win == 1
@@ -758,21 +770,12 @@ def run(port: int, account: str) -> bool:
         f"total={page2_total}")
     stage_before_pages = role_snapshot(client)["stage"]
     energy_before_pages = role_snapshot(client)["energy"]
-    r = Reader(client.call(CMD_BATTLE_CHALLENGE, struct.pack(">BH", 2, 10001)).payload)
-    hard_status = r.u8()
-    if hard_status == 0:
-        r.u16(); r.u32(); r.u64()
-        hard_win = r.u8()
-        r.u32(); r.u32()
-        for _ in range(r.u16()):
-            r.u8(); r.u8(); r.u32(); r.u32()
-    else:
-        hard_win = -1
+    fight_hard = challenge(client, 2, 10001)
+    hard_status, hard_win = fight_hard["status"], fight_hard["win"]
     failures += not step("a hard-page dungeon runs through cs_battle_challenge",
                          hard_status == 0 and hard_win == 1,
                          f"status={hard_status} win={hard_win}")
-    r = Reader(client.call(CMD_BATTLE_CHALLENGE, struct.pack(">BH", 4, 33001)).payload)
-    island_status = r.u8()
+    island_status = challenge(client, 4, 33001)["status"]
     failures += not step("an archipelago dungeon runs through cs_battle_challenge",
                          island_status == 0, f"status={island_status}")
     rows_pages, _, _ = battle_progress(client)

@@ -175,6 +175,22 @@ u16 n2, n2 × {u16 typeID, u16 level, u8 rank, u16 num}   // pItemView
 
 扫荡要求该副本**已经 3 星通过**（status 4），扣 1 次体力与 1 次每日次数。
 
+**`cs_battle_challenge` 的应答包体**（0x27DF）：`u8 status`，status 0 之后交给
+`TK_NetStructFight::sc_fight_request @0x1d9bcb4`，它把 buffer 转给
+`structDatas @0x1d9b334`。`structDatas` 第一个字段是 `u16 mode`：
+
+| mode | 后续 |
+|---|---|
+| 0 | `u32 count`，count 为 0 时直接读一个 `u8` 写进 `sc_fight+0x19`（结果字节），没有动作流 |
+| 1 | 打一行日志后走动作流循环 |
+| 其它 | 直接走动作流循环，每个动作是一个 96 字节对象（`u64` id、`u16` 动作 id、`u8` 阵营、若干 `u64`/`u8` 子字段）|
+
+status 1（已结算）那条分支（`0x1d9c048`）依次读 `sc_fight_request`、
+`sc_fight_reward @0x1d9ae5c`、`sc_fight_sore @0x1d9b11c`（一个 `u8` 写进
+`p_reward+0x24`，结算页的评分），最后创建结算界面；status 0 走
+`PM_LayerDungeonUnit::sc_battle_challenge @0x149e6d0`，它把整个包体缓存到
+`+0x500` 后 `toFight()` 进战斗场景。两条路都不读 status 之后的 u16 回显。
+
 另外两条命令的请求体（都在 `PM_AbsolvedInterface`）：
 
 - `cs_battle_info @0x1189c88`（0x27DB）：`u8 type + u16 dungeonId`；应答
@@ -441,6 +457,28 @@ p_reward{exp, coin, 0, 0, 0}`。扫荡不写 `dungeon_clear`（星级不会因�
 
 ---
 
+### 切片 10（本轮）：战斗包体改成真实动作流格式
+
+切片 3 起 status 0 后面跟的是一段自造的 MVP 包体（`u32 dungeonId, u64 seed,
+u8 win, u32 exp, u32 gold, u16 n, ...`），客户端按 `structDatas` 解析时从
+`u16 mode` 开始读，第一个 `u16` 拿到的是 `dungeonId` 的低 16 位，后面全错位。
+现在改成：
+
+```
+u8  status = 0
+u16 dungeonId            // 回显，客户端读而不用
+u16 mode = 0             // structDatas：没有动作流
+u32 count = 0
+u8  win                  // 写进 sc_fight+0x19
+u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 服务端遥测，客户端不读
+```
+
+`vertical_slice` 新增一个 `challenge()` 解析器（按 `structDatas` 的 mode 0 路径
+读），所有挑战断言改用它，并新增一条“空动作流”断言（`mode == 0`、
+`count == 0`）。79 条断言全绿。
+
+---
+
 ## 3. 后续切片
 
 1. **特殊副本的刷新语义**：`cs_battle_elite_refresh` 目前是幂等的，只回当前
@@ -453,8 +491,11 @@ p_reward{exp, coin, 0, 0, 0}`。扫荡不写 `dungeon_clear`（星级不会因�
 5. **星级送到结算页**：客户端有 `TK_NetStructFight::sc_fight_sore(SerBuffer*,
    p_reward*)`（只读一个 `u8`，像是评分），但命令号还没从跳表里解出来，目前星级
    只在副本界面可见。解出来后把 `BattleStars` 的结果发过去即可。
-6. **战斗包体**：`cs_battle_challenge` 的 `status 0` 之后那段 `structDatas` 仍是
-   MVP 占位（客户端按动作流解析），属于动作流那个里程碑。
+6. **动作流**：`structDatas` 的 mode 0 路径（空动作流）已经对上格式，但正常战斗
+   需要 mode 非 0 的动作序列（96 字节一个动作），这是 M9 的主体。
+7. **结算包体**：status 1 分支（`sc_fight_request` + `sc_fight_reward` +
+   `sc_fight_sore`）的读取顺序已经解出，`p_reward` 格式在扫荡那节；要落地还差
+   动作流。
 
 ---
 
@@ -473,3 +514,4 @@ p_reward{exp, coin, 0, 0, 0}`。扫荡不写 `dungeon_clear`（星级不会因�
 | 9 | 特殊副本列表 | 39 项、预览奖励对得上、`get`/`refresh` 回显、挑战记 rank、重启后仍在 | ✅ 第 10g 步 + 阶段 5b |
 | 10 | 困难页与群岛页 | 三页各有一条进度行、都能挑战、`highest_stage` 只跟普通页 | ✅ 第 10h 步 |
 | 11 | 扫荡 | 3 星副本扫荡扣体力/次数并给奖励，没 3 星回 4，未知副本回 5 | ✅ 第 10i 步 |
+| 12 | 战斗包体 | status 0 后是 `structDatas` mode 0（空动作流），字段不再错位 | ✅ 第 8 步（真机未验）|
