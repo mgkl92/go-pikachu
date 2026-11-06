@@ -7,7 +7,7 @@
 
 ## 1. 现状（一句话）
 
-**M6 收尾完成，M7 可以直接开工**（规格见 `M7_PERSISTENCE.md`）。
+**M7 已收口，M8（副本与章节链）切片 1 已落地**（规格见 `M8_DUNGEONS.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -22,6 +22,12 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `2baf827` | 修 `0x3082`→`0x308B`：面板被自己的 push 推死过 | **真机**（面板可达） |
 | `27ace7f` | 战斗结果立即落库（原来只靠 1 Hz 自动存档）| 断言（阶段 5）|
 | `292e479` | 阵型宝石 1 星 → 5 星 | **真机**（`有效星级: 1 → 5`）|
+| `1dc278a` | schema 迁移（`user_version` + 分步 `Migrate()`）| 断言（阶段 6，v1 旧库原地升级）|
+| `c3fbadd` | 离线能量恢复（`energy_updated_at`，在线/登录/扣能量共用一套）| 断言（阶段 7）|
+| `7493db6` | `cs_item_use` 应答前落库（原来漏存）| 断言（阶段 8，**SIGKILL**）|
+| `0c2e4e0` | 赛季参数进表（schema v3：boss/level/max_hp/duration/reward）| 断言（阶段 9，改库即改面板）|
+| `200e257` | P1-1 定性：`TK_EventLastReport` 只有一份，「前回战报」= 上一场 | 反编译证据 |
+| `b4808c3` | `cs_battle_progress` 改真布局（原来整段错位，副本界面一直是乱码）| 断言（frontier 1001→1002）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
 `python3 tools/vertical_slice.py <port> <account>`（27 条断言）+ 
