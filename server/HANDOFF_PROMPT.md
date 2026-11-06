@@ -6,14 +6,16 @@
 ---
 
 接手 `pkq-server`：《去吧皮卡丘 / 热血精灵王》的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6、M7 已完成，现在做 M8（副本与章节链）**。
+SQLite 持久化、真机联调）。**M6、M7 已完成，M8（副本与章节链）已收口，
+M9（经济系统）切片 1 已落地**（买体力），schema 已到 v9。
 
 ## 先读（按顺序；大文件禁止整读）
 
 1. `server/HANDOFF_NEXT.md` —— 唯一上手摘要（约 22 KB）：§1 现状、§5 下一步、
    §8 环境与坑。
 2. `server/M8_DUNGEONS.md` —— M8 规格：客户端真实布局（已反编译确认）、切片、
-   4 条验收表。M7 的规格 `M7_PERSISTENCE.md` 只在改持久化时才看。
+   验收表。`server/M9_ECONOMY.md` —— 经济系统（买体力已做，商店/邮件的反编译
+   事实与拦路石）。M7 的规格 `M7_PERSISTENCE.md` 只在改持久化时才看。
 3. 需要细节时 `grep`：`server/HANDOFF_M6.md`（§6 是 40 条“不要重复的判断”）、
    `server/PROTOCOL_REAL.md`、`server/protocol.yaml`（327 KB / 262 KB，**不要整读**）。
 
@@ -26,13 +28,14 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 84 条断言
+python3 tools/vertical_slice.py 12384 vs1    # 84 条断言
+python3 tools/vertical_slice.py 12384 vs2    # 同一 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 46 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 47 条断言（自起自停）
 ```
 
-`vertical_slice` 要**同一个 db 连跑两遍全绿**：榜单和赛季都已持久化，断言不许
-假设空榜（`f79c1ca` 之前这条不成立）。`persistence_check` 自起自停、每次清库。
+`vertical_slice` 要**同一个 db 用 vs1、vs2 各跑一遍全绿**：状态已持久化，**同一
+账号重复跑会红**（副本/次数/宝箱都已领过）。`persistence_check` 自起自停、每次清库。
 **两个脚本都拒绝 `12381`**（那是手机在用的库，历史上被打进几十个 `vsi*` 账号）。
 
 ## 任务（M8，按顺序，一块一个提交）
@@ -71,10 +74,10 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 46 条�
 
 ## 硬环境
 
-- 仓库 `~/pi-cwd/20261023/pkq`，服务端在 `server/`；分支 `main`，HEAD `d65bebb`。
+- 仓库 `~/pi-cwd/20261023/pkq`，服务端在 `server/`；分支 `main`（HEAD 以 `git log --oneline -1` 为准）。
 - 服务端已在跑：`PKQ_NANM_STATE=4 ./build/pkq-server --port 12381
   --http-ports 80,11010,12380 --advertise-ip 127.0.0.1 --db data/pkq.db`
-  （schema v3；没开 `PKQ_NANM_REWARD_DEMO`）。
+  （schema **v9**，迁移备份 `/tmp/pkq-v9-backup.db`；没开 `PKQ_NANM_REWARD_DEMO`）。
 - 模拟器 `emulator-5554`（`-gpu swiftshader_indirect`），客户端
   `net.crimoon.pm.quickgame`（fix27，md5 `64e87d88f2ceff93a39505c58d798c50`）。
   **会话已死**（服务端重启过）：动手前先 `bash tools/m5_launch.sh` 冷启动。
