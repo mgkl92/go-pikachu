@@ -181,6 +181,11 @@ def step(name: str, ok: bool, detail: str = "") -> bool:
     return ok
 
 
+# Port 12381 is the demo server the phone talks to; its database carries the
+# curated state. This script creates and deletes roles, so it must never run there.
+LIVE_PORT = 12381
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=12387)
@@ -190,6 +195,8 @@ def main() -> int:
                             os.path.abspath(__file__))), "build", "pkq-server"))
     parser.add_argument("--account", default=None)
     args = parser.parse_args()
+    if int(args.port) == LIVE_PORT:
+        parser.error(f"refusing to run against port {LIVE_PORT} (the phone's server)")
 
     if os.path.exists(args.db):
         os.remove(args.db)

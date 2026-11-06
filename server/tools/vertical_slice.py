@@ -31,6 +31,20 @@ CMD_REPLAY = 0xF003
 EXP_POTION = 32128
 FORMATION_GEM = 3503
 FORMATION_GEM_POS = 33
+# Port 12381 is the demo server the phone talks to; its database carries the
+# curated state. Test scripts must never write there (that is how dozens of
+# vsi*/guest_* roles ended up in data/pkq.db).
+LIVE_PORT = 12381
+
+
+def refuse_live_port(*ports):
+    for port in ports:
+        if int(port) == LIVE_PORT:
+            raise SystemExit(
+                f"refusing to run against port {LIVE_PORT} (the phone's server); "
+                "start a throwaway server on another port")
+
+
 STAGE_ID = 1001
 
 
@@ -592,6 +606,7 @@ def run(port: int, account: str) -> bool:
 
 def main() -> int:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 12380
+    refuse_live_port(port)
     account = sys.argv[2] if len(sys.argv) > 2 else "tester"
     return 0 if run(port, account) else 1
 
