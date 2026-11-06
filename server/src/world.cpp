@@ -1298,17 +1298,32 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // energy and dropped the reward, so save while still holding the lock.
   repository_->SaveRole(*role);
 
-  // Real prefix (TK_NetStructFight::sc_battle_challenge @0x1d9bfa4): u8 status,
-  // then for status 0 the payload TK_NetStructFight::sc_fight_request
-  // @0x1d9bcb4 hands to structDatas @0x1d9b334. structDatas starts with a u16
-  // mode: 0 means "no action stream", and that branch reads a u32 count and then
-  // one result byte into sc_fight+0x19. The client stops there, so everything
-  // after the result byte is server-only telemetry for the tests.
-  out->WriteU8(kBattleStatusOk);
+  // Status 1 is the settlement reply. TK_NetStructFight::sc_battle_challenge
+  // @0x1d9bfa4 reads three payloads in order and then pushes
+  // TK_SceneGame::scene: sc_fight_request @0x1d9bcb4 (the replay),
+  // sc_fight_reward @0x1d9ae5c (the loot) and sc_fight_sore @0x1d9b11c (the
+  // star rating). Status 0 has no branch in that switch - it returns nullptr and
+  // PM_LayerDungeonUnit::toFight @0x149da64 drops the cached buffer - so this is
+  // the only reply the client acts on.
+  out->WriteU8(kBattleStatusSettle);
   out->WriteU16(static_cast<uint16_t>(dungeon_id));
-  out->WriteU16(0);  // structDatas mode: no actions
+  // sc_fight_request -> structDatas @0x1d9b334, mode 0: no action stream, just
+  // the u32 count and the result byte that lands in sc_fight+0x19.
+  out->WriteU16(0);  // mode
   out->WriteU32(0);  // action count
   out->WriteU8(result.win ? 1 : 0);
+  // sc_fight_reward -> p_reward: u16 hasReward (its low byte must be non-zero,
+  // 0 ends the parse), u32 exp, u32 coin, u16 spirit rows, u32 reputation,
+  // u16 item rows, u32 trailer. We send no spirit rows and no items.
+  out->WriteU16(1);
+  out->WriteU32(result.exp);
+  out->WriteU32(result.gold);
+  out->WriteU16(0);  // spirit rows
+  out->WriteU32(0);  // reputation
+  out->WriteU16(0);  // item rows
+  out->WriteU32(0);  // trailer
+  // sc_fight_sore: the star rating the settlement page shows.
+  out->WriteU8(stars);
   // Telemetry (never read by the client).
   out->WriteU32(dungeon_id);
   out->WriteU64(seed);
@@ -1990,7 +2005,7 @@ void World::OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer
   // (PM_LayerDungeonUnit::sc_battle_dungeon_raids @0x149b568): u8 status; on 1 a
   // u8 energy spent, u16 n and n p_reward blocks (PM_LayerDungeonUnit::onSetReward
   // @0x149b2dc reads u32, u32, u16 n1 + n1 x {u8, u32, u8}, u32, u16 n2 +
-  // n2 x pItemView). Status 2..7 are the texts 体力不足 / 冒险次数不足 /
+  // n2 x pItemView, u32 trailer). Status 2..7 are the texts 体力不足 / 冒险次数不足 /
   // 该关卡没完成3星通过 / 该关卡未解锁 / vip等级不足 / 等级不足.
   if (role == nullptr || !in->ReadU16(&dungeon_id)) {
     out->WriteU8(kRaidStatusLocked);
@@ -2038,12 +2053,13 @@ void World::OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer
   out->WriteU8(kRaidStatusOk);
   out->WriteU8(static_cast<uint8_t>(energy_cost));
   out->WriteU16(1);  // one reward block per sweep
-  // p_reward: exp, coin, no spirit rows, no reputation, no items.
+  // p_reward: exp, coin, no spirit rows, no reputation, no items, trailer.
   out->WriteU32(reward_exp);
   out->WriteU32(reward_gold);
   out->WriteU16(0);
   out->WriteU32(0);
   out->WriteU16(0);
+  out->WriteU32(0);
   std::printf("[world] raid role=%lld dungeon=%u energy=%u exp=%u gold=%u\n",
               static_cast<long long>(role->id), dungeon_id, energy_cost, reward_exp,
               reward_gold);

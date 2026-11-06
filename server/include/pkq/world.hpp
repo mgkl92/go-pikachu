@@ -70,10 +70,16 @@ inline constexpr uint8_t kRaidStatusNoLevel = 7;    // 等级不足
 // sc_battle_challenge status bytes, from the switch in
 // TK_NetStructFight::sc_battle_challenge @0x1d9bfa4: 1 = resolved battle plus
 // reward, 2 = "此关卡已经达到今日的冒险上限", 3 = recharge window,
-// 4 = "训练师，您还不能挑战这个关卡！", 0 = play the battle.
+// 4 = "训练师，您还不能挑战这个关卡！". Status 0 has no branch in that switch
+// (it falls through to `return nullptr`), so the only reply that actually
+// starts a fight is 1.
 inline constexpr uint8_t kBattleStatusOk = 0;
 inline constexpr uint8_t kBattleStatusEnergy = 3;
 inline constexpr uint8_t kBattleStatusLocked = 4;
+// Status 1 is the settlement reply: sc_fight_request (the replay payload),
+// sc_fight_reward (the loot) and sc_fight_sore (the star rating) are read in
+// that order before TK_SceneGame::scene is pushed.
+inline constexpr uint8_t kBattleStatusSettle = 1;
 // Status 2 is the "此关卡已经达到今日的冒险上限" branch of
 // TK_NetStructFight::sc_battle_challenge @0x1d9bfa4.
 inline constexpr uint8_t kBattleStatusDailyLimit = 2;

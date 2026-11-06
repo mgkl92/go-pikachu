@@ -400,7 +400,7 @@ def main() -> int:
             f"rewards={progress_after_claim[2]}")
         failures += not step(
             "two cleared dungeons cost 2 energy and complete chapter 1",
-            codes == [0, 0] and after_fight["energy"] == before["energy"] - 2
+            codes == [1, 1] and after_fight["energy"] == before["energy"] - 2
             and after_fight["stage"] == before["stage"] + 1,
             f"status={codes} energy {before['energy']} -> {after_fight['energy']} "
             f"stage {before['stage']} -> {after_fight['stage']}")
@@ -527,7 +527,7 @@ def main() -> int:
                                   struct.pack(">BH", 1, 11001)).payload).u8()
         rank = elite_rank(client, 11001)
         failures += not step("an elite clear records its rank",
-                             code == 0 and rank is not None and rank >= 1,
+                             code == 1 and rank is not None and rank >= 1,
                              f"status={code} rank={rank}")
         client.close()
         server.stop()
@@ -620,7 +620,7 @@ def main() -> int:
         bag_stored = bag_items(client)
         client.close()
         failures += not step("the potion was consumed and the stage was cleared",
-                             used == 0 and fight_code == 0
+                             used == 0 and fight_code == 1
                              and after["energy"] == before["energy"] - 1
                              and after["stage"] >= before["stage"],
                              f"used={used} fight={fight_code} "

@@ -253,24 +253,36 @@ def bag_items(client: "Client") -> list[tuple[int, int]]:
 
 
 def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
-    """cs_battle_challenge (0x27DE): u8 status, and on 0 the sc_fight payload.
+    """cs_battle_challenge (0x27DE): u8 status, and on 1 the settlement payload.
 
-    TK_NetStructFight::sc_fight_request @0x1d9bcb4 hands the buffer to
-    structDatas @0x1d9b334, which starts with u16 mode. Mode 0 is the empty
-    action stream: u32 count (0) and then the result byte that lands in
-    sc_fight+0x19. The fields after it are server-only telemetry.
+    TK_NetStructFight::sc_battle_challenge @0x1d9bfa4 reads three payloads in
+    order: sc_fight_request (structDatas mode 0 = u32 count then the result
+    byte), sc_fight_reward (p_reward) and sc_fight_sore (the star rating).
+    Status 0 has no branch there, so only 1 starts a fight on the client.
     """
     r = Reader(client.call(CMD_BATTLE_CHALLENGE,
                            struct.pack(">BH", page, dungeon_id)).payload)
     out = {"status": r.u8(), "mode": None, "actions": None, "win": -1,
-           "dungeon": 0, "seed": 0, "exp": 0, "gold": 0, "log": []}
-    if out["status"] != 0:
+           "exp": 0, "gold": 0, "score": 0, "dungeon": 0, "seed": 0, "log": []}
+    if out["status"] != 1:
         return out
     r.u16()  # dungeon echo
     out["mode"], out["actions"] = r.u16(), r.u32()
     out["win"] = r.u8()
-    out["dungeon"], out["seed"] = r.u32(), r.u64()
+    # p_reward: u16 hasReward, u32 exp, u32 coin, u16 spirit rows,
+    # u32 reputation, u16 item rows, u32 trailer.
+    r.u16()
     out["exp"], out["gold"] = r.u32(), r.u32()
+    for _ in range(r.u16()):
+        r.u8(); r.u32(); r.u8()
+    r.u32()
+    for _ in range(r.u16()):
+        r.u16(); r.u16(); r.u8(); r.u16()
+    r.u32()
+    out["score"] = r.u8()
+    # Telemetry the client never reads.
+    out["dungeon"], out["seed"] = r.u32(), r.u64()
+    r.u32(); r.u32()
     out["log"] = [(r.u8(), r.u8(), r.u32(), r.u32()) for _ in range(r.u16())]
     return out
 
@@ -456,11 +468,11 @@ def run(port: int, account: str) -> bool:
         f"type={info_type} chapter={info_chapter} perfect={info_perfect} "
         f"dungeons={info_dungeons} total={total_dungeon} rewarded={star_rewarded}")
 
-    # 8. battle challenge: {u8 type, u16 dungeonId} -> status 0 + the sc_fight
-    # payload (structDatas mode 0 = no action stream).
+    # 8. battle challenge: {u8 type, u16 dungeonId} -> status 1 (the settlement
+    # reply) + the sc_fight payload (structDatas mode 0 = no action stream).
     fight = challenge(client, 1, DUNGEON_1)
     code = fight["status"]
-    if code != 0:
+    if code != 1:
         failures += not step("cs_battle_challenge", False, f"status {code}")
         client.close()
         return failures == 0
@@ -470,6 +482,9 @@ def run(port: int, account: str) -> bool:
     failures += not step("the fight payload is an empty action stream",
                          fight["mode"] == 0 and fight["actions"] == 0,
                          f"mode={fight['mode']} actions={fight['actions']}")
+    failures += not step("the settlement reply carries the star rating",
+                         fight["score"] == 3 and win == 1,
+                         f"score={fight['score']} win={win}")
     failures += not step("cs_battle_challenge",
                          log_count > 0 and dungeon_id == DUNGEON_1,
                          f"dungeon={dungeon_id} seed={seed} win={win} exp={exp_gain} "
@@ -528,7 +543,7 @@ def run(port: int, account: str) -> bool:
     code, win_b, log_b = fight_b["status"], fight_b["win"], fight_b["log"]
     log_count_b = len(log_b)
     failures += not step("clearing 30001 unlocked 30002",
-                         code == 0 and win_b == 1 and log_count_b > 0,
+                         code == 1 and win_b == 1 and log_count_b > 0,
                          f"status={code} win={win_b} rounds={log_count_b}")
     stars2, hp2 = stars_of(log_b, rec["hp"]) if win_b else (0, 0)
     rows_after2, perfect_after2, rewards_after2 = battle_progress(client)
@@ -734,7 +749,7 @@ def run(port: int, account: str) -> bool:
     special_status, special_win = fight_special["status"], fight_special["win"]
     failures += not step(
         "an elite dungeon runs through cs_battle_challenge",
-        special_status == 0 and special_win == 1
+        special_status == 1 and special_win == 1
         and role_snapshot(client)["energy"] == energy_before_special - 1,
         f"status={special_status} win={special_win} energy {energy_before_special} -> "
         f"{role_snapshot(client)['energy']}")
@@ -773,11 +788,11 @@ def run(port: int, account: str) -> bool:
     fight_hard = challenge(client, 2, 10001)
     hard_status, hard_win = fight_hard["status"], fight_hard["win"]
     failures += not step("a hard-page dungeon runs through cs_battle_challenge",
-                         hard_status == 0 and hard_win == 1,
+                         hard_status == 1 and hard_win == 1,
                          f"status={hard_status} win={hard_win}")
     island_status = challenge(client, 4, 33001)["status"]
     failures += not step("an archipelago dungeon runs through cs_battle_challenge",
-                         island_status == 0, f"status={island_status}")
+                         island_status == 1, f"status={island_status}")
     rows_pages, _, _ = battle_progress(client)
     failures += not step(
         "each page keeps its own progress row",
@@ -796,7 +811,7 @@ def run(port: int, account: str) -> bool:
 
     # 10i. Sweeping: cs_battle_dungeon_raids (0x27E6) is {u16 dungeonId} and the
     # reply is u8 status, then on 1 a u8 energy spent, u16 n and n p_reward
-    # blocks {u32 exp, u32 coin, u16 spirit rows, u32, u16 item rows}.
+    # blocks {u32 exp, u32 coin, u16 spirit rows, u32, u16 item rows, u32}.
     coin_before_raid = role_snapshot(client)["coin"]
     energy_before_raid = role_snapshot(client)["energy"]
     r = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
@@ -806,6 +821,7 @@ def run(port: int, account: str) -> bool:
     raid_spirits = r.u16()
     r.u32()
     raid_items = r.u16()
+    r.u32()  # p_reward trailer
     failures += not step(
         "cs_battle_dungeon_raids sweeps a three-star dungeon",
         raid_status == 1 and raid_energy == DUNGEON_COST and raid_blocks == 1

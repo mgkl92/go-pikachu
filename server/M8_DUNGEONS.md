@@ -175,9 +175,24 @@ u16 n2, n2 × {u16 typeID, u16 level, u8 rank, u16 num}   // pItemView
 
 扫荡要求该副本**已经 3 星通过**（status 4），扣 1 次体力与 1 次每日次数。
 
-**`cs_battle_challenge` 的应答包体**（0x27DF）：`u8 status`，status 0 之后交给
-`TK_NetStructFight::sc_fight_request @0x1d9bcb4`，它把 buffer 转给
-`structDatas @0x1d9b334`。`structDatas` 第一个字段是 `u16 mode`：
+**`cs_battle_challenge` 的应答包体**（0x27DF）：`u8 status` 加一个 `u16` 回显，
+之后按 status 分派（`TK_NetStructFight::sc_battle_challenge @0x1d9bfa4`）：
+
+| status | 分支 |
+|---|---|
+| 1 | 结算：`sc_fight_request` + `sc_fight_reward` + `sc_fight_sore`，然后 `TK_SceneGame::scene` + `pushScene` |
+| 2 | 今日上限文案 |
+| 3 | 充值窗口 |
+| 4 | 「训练师，您还不能挑战这个关卡！」弹框 |
+| 0 | **没有分支**：`x20` 保持 0，函数返回 `nullptr` |
+
+status 0 那条路：`PM_LayerDungeonUnit::sc_battle_challenge @0x149e6d0` 把整个包体
+缓存到 `+0x500`，`toFight @0x149da64` 再把它喂给
+`TK_NetStructFight::sc_battle_challenge`，拿到 `nullptr` 后直接销毁缓存返回
+（`0x149df30`）。所以 **status 0 客户端什么都不做**，真正开战的是 status 1。
+
+`sc_fight_request @0x1d9bcb4` 把 buffer 转给 `structDatas @0x1d9b334`，第一个字段
+是 `u16 mode`：
 
 | mode | 后续 |
 |---|---|
@@ -185,11 +200,17 @@ u16 n2, n2 × {u16 typeID, u16 level, u8 rank, u16 num}   // pItemView
 | 1 | 打一行日志后走动作流循环 |
 | 其它 | 直接走动作流循环，每个动作是一个 96 字节对象（`u64` id、`u16` 动作 id、`u8` 阵营、若干 `u64`/`u8` 子字段）|
 
-status 1（已结算）那条分支（`0x1d9c048`）依次读 `sc_fight_request`、
-`sc_fight_reward @0x1d9ae5c`、`sc_fight_sore @0x1d9b11c`（一个 `u8` 写进
-`p_reward+0x24`，结算页的评分），最后创建结算界面；status 0 走
-`PM_LayerDungeonUnit::sc_battle_challenge @0x149e6d0`，它把整个包体缓存到
-`+0x500` 后 `toFight()` 进战斗场景。两条路都不读 status 之后的 u16 回显。
+status 1 的三个子包体：
+
+- `sc_fight_request`：`u16 mode` + 动作流。mode 0 = `u32 count` + 一个结果字节
+  （写进 `sc_fight+0x19`，1 = 胜）。
+- `sc_fight_reward @0x1d9ae5c`：`u16 hasReward`（低字节为 0 就整个返回）、
+  `u32 exp`、`u32 coin`、`u16 n1` + n1 × `{u8, u32, u8}`（精灵经验行）、
+  `u32 reputation`、`u16 n2` + n2 × pItemView、`u32` 尾字段。
+- `sc_fight_sore @0x1d9b11c`：一个 `u8` 写进 `p_reward+0x24`，结算页的星级。
+
+扫荡那条路的 `p_reward` 少了 `u16 hasReward`（外层 `u16 n` 已经在计数），但**同样
+有那个 `u32` 尾字段**（`onSetReward @0x149b2dc` 的 `0x149b528`）。
 
 另外两条命令的请求体（都在 `PM_AbsolvedInterface`）：
 
@@ -457,7 +478,39 @@ p_reward{exp, coin, 0, 0, 0}`。扫荡不写 `dungeon_clear`（星级不会因�
 
 ---
 
-### 切片 10（本轮）：战斗包体改成真实动作流格式
+### 切片 11（本轮）：结算包体
+
+切片 10 把 status 0 的包体对齐了 `structDatas`，但 status 0 在
+`TK_NetStructFight::sc_battle_challenge` 里**没有分支**，客户端拿到 `nullptr`
+就把缓存丢掉了。真正开战的是 status 1：
+
+```
+u8  1                    // kBattleStatusSettle
+u16 dungeonId            // 回显
+u16 mode = 0             // sc_fight_request：无动作流
+u32 count = 0
+u8  win
+u16 1                    // sc_fight_reward：有奖励
+u32 exp
+u32 coin
+u16 0                    // 精灵经验行
+u32 0                    // reputation
+u16 0                    // 道具行
+u32 0                    // p_reward 尾字段
+u8  stars                // sc_fight_sore：星级
+u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 遥测
+```
+
+客户端拿到 status 1 后走 `TK_SceneGame::scene(sc_fight, p_reward, u16, char*,
+bool)` + `pushScene`：mode 0 的空动作流意味着「没有回放动作」，结算页直接出奖励。
+
+顺带修一个真 bug：扫荡的 `p_reward` 少了结尾那个 `u32`（`onSetReward`
+`0x149b528` 会读它），客户端会越界读 4 字节。
+
+`vertical_slice` 的 `challenge()` 改按 status 1 解析，新增一条星级断言（80 条）；
+`persistence_check` 里两处 `status == 0` 改成 `== 1`（46 条）。
+
+### 切片 10：战斗包体改成真实动作流格式
 
 切片 3 起 status 0 后面跟的是一段自造的 MVP 包体（`u32 dungeonId, u64 seed,
 u8 win, u32 exp, u32 gold, u16 n, ...`），客户端按 `structDatas` 解析时从
@@ -492,10 +545,10 @@ u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 服务端遥测
    p_reward*)`（只读一个 `u8`，像是评分），但命令号还没从跳表里解出来，目前星级
    只在副本界面可见。解出来后把 `BattleStars` 的结果发过去即可。
 6. **动作流**：`structDatas` 的 mode 0 路径（空动作流）已经对上格式，但正常战斗
-   需要 mode 非 0 的动作序列（96 字节一个动作），这是 M9 的主体。
-7. **结算包体**：status 1 分支（`sc_fight_request` + `sc_fight_reward` +
-   `sc_fight_sore`）的读取顺序已经解出，`p_reward` 格式在扫荡那节；要落地还差
-   动作流。
+   需要 mode 非 0 的动作序列（96 字节一个动作：`u64` uid、`u16` 动作 id、`u8` 阵营、
+   `u64` ×4、`i32` ×2、`u8` ×3、`u64`、`u32` ×2），动作 id 0 还是「组合动作」
+   （`+0x10` 的 8 个字节各是一个子动作 id），这是 M9 的主体。
+7. **真机验证结算页**：mode 0 的空动作流是否让 `TK_SceneGame` 正常结算。
 
 ---
 
@@ -515,3 +568,4 @@ u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 服务端遥测
 | 10 | 困难页与群岛页 | 三页各有一条进度行、都能挑战、`highest_stage` 只跟普通页 | ✅ 第 10h 步 |
 | 11 | 扫荡 | 3 星副本扫荡扣体力/次数并给奖励，没 3 星回 4，未知副本回 5 | ✅ 第 10i 步 |
 | 12 | 战斗包体 | status 0 后是 `structDatas` mode 0（空动作流），字段不再错位 | ✅ 第 8 步（真机未验）|
+| 13 | 结算包体 | status 1 + `sc_fight_request`(mode 0) + `sc_fight_reward` + `sc_fight_sore`，星级随包发 | ✅ 第 8 步（真机未验）|
