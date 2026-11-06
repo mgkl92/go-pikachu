@@ -54,7 +54,7 @@ Name」，其余是 `猛毒瓦斯1` 这类截断名），`dungeon_level` 是敌�
 - 断言（`tools/vertical_slice.py` 第 6、10 步）：按客户端布局解析，
   `frontier == 1001 + highest`，打完一场 `highest 0 → 1`、`frontier 1001 → 1002`。
 
-### 切片 2（本轮）：星级 + 满星表
+### 切片 2（`6990667`）：星级 + 满星表
 
 **星级规则**（`BattleStars`，`src/battle.cpp`）：输 = 0 星；赢按队伍剩余血量比例，
 `≥80%` 三星、`≥40%` 两星、其余一星。回合数只落库（`best_rounds`）不参与判定——

@@ -26,22 +26,22 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 27 条断言
+python3 tools/vertical_slice.py 12384 vsi$RANDOM    # 29 条断言
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 28 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 32 条断言（自起自停）
 ```
 
-两个脚本都要**同一个 db 连跑两遍全绿**：榜单和赛季都已持久化，断言不许假设空榜。
+`vertical_slice` 要**同一个 db 连跑两遍全绿**：榜单和赛季都已持久化，断言不许
+假设空榜（`f79c1ca` 之前这条不成立）。`persistence_check` 自起自停、每次清库。
 **两个脚本都拒绝 `12381`**（那是手机在用的库，历史上被打进几十个 `vsi*` 账号）。
 
 ## 任务（M8，按顺序，一块一个提交）
 
 1. ~~切片 1：`cs_battle_progress` 按真布局~~（已提交 `b4808c3`）。
-2. **星级**（建议下一刀）：按剩余血量/回合数算 1–3 星 → 新表
-   `stage_clear(role_id, stage_id, stars)` → 满星章节填 `sc_battle_progress`
-   的 perfect 列表与 `PM_ChapterRewardState.totalScore`。
-   判据：满星第 1 章后 perfect 列表出现 `1001`，重启后仍在。
-3. **接链**：`OnBattleChallenge` 校验 `activeneedpass` / `activeneedlevel`
+2. ~~星级~~（已提交 `6990667`）：`stage_clear` 表（schema v4）+ perfect 列表 +
+   `PM_ChapterRewardState.totalScore`；判据（满星第 1 章 perfect 出现 `1001`、
+   重启后仍在）已进两个脚本。
+3. **接链**（建议下一刀）：`OnBattleChallenge` 校验 `activeneedpass` / `activeneedlevel`
    （锁定提示的错误码要先用真机确认客户端弹哪句）。
 4. **首通奖励**：首通额外发一份章节奖励，重复打只发基础奖励；断言“同一关打两次，
    金币第二次不增加，重启后仍不重复发”。

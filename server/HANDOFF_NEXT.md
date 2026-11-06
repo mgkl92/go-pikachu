@@ -7,7 +7,7 @@
 
 ## 1. 现状（一句话）
 
-**M7 已收口，M8（副本与章节链）切片 1 已落地**（规格见 `M8_DUNGEONS.md`）。
+**M7 已收口，M8（副本与章节链）切片 1、2 已落地**（规格见 `M8_DUNGEONS.md`）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -28,11 +28,14 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `0c2e4e0` | 赛季参数进表（schema v3：boss/level/max_hp/duration/reward）| 断言（阶段 9，改库即改面板）|
 | `200e257` | P1-1 定性：`TK_EventLastReport` 只有一份，「前回战报」= 上一场 | 反编译证据 |
 | `b4808c3` | `cs_battle_progress` 改真布局（原来整段错位，副本界面一直是乱码）| 断言（frontier 1001→1002）|
+| `f79c1ca` | 修 `vertical_slice` 两条“假设空榜”的断言（同一 db 连跑两遍才真绿）| 断言 |
+| `6990667` | 星级：`stage_clear` 表（schema v4）+ perfect/totalScore；敌人改成副本表里那只 | 断言（三星 1001、重启后仍在）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（27 条断言）+ 
-`python3 tools/persistence_check.py`（九阶段 28 条断言）。两个脚本都必须
-**同一个 db 连跑两遍全绿**（榜单持久化后不再允许“假设空榜”）。
+`python3 tools/vertical_slice.py <port> <account>`（29 条断言）+
+`python3 tools/persistence_check.py`（九阶段 32 条断言）。`vertical_slice` 必须
+**同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
+`f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
 > **M7 = 持久化**：规格 `M7_PERSISTENCE.md`（目标 / 差距 P0-P2 / 八条验收矩阵）。
 > 已落地：榜单与赛季、战斗结果立即存档、背包/能量/最高关卡的验收断言、
@@ -40,12 +43,15 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > `role.energy_updated_at`，阶段 6 验收）、**P0-3 离线能量恢复**
 > （`RegenerateEnergy` 在线/登录/扣能量三处共用，阶段 7 验收）。
 > **M7 已收口**：P0-1/2/3 + P1-2 + P2 全部落地，验收矩阵 1–6、8 全绿
-> （阶段 1–9，28 条断言）。P1-1 定性为“客户端只有一份 `TK_EventLastReport`，
+> （阶段 1–9，32 条断言）。P1-1 定性为“客户端只有一份 `TK_EventLastReport`，
 > 「前回战报」是上一场战斗的战报，不是赛季留档” → 不需要实现。
 > **M8 = 副本与章节链**：规格 `M8_DUNGEONS.md`。切片 1 已落地
 > （`cs_battle_progress` 按 `PM_AbsolvedInterface` 的真实三段列表重写——
-> 之前那个布局是错的，副本界面从 M1 起就是乱码）。下一步：接链
-> （`activeneedpass` 校验）、首通奖励去重、星级/满星表。
+> 之前那个布局是错的，副本界面从 M1 起就是乱码）；切片 2 已落地
+> （星级按剩余血量算、`stage_clear` 表 schema v4、perfect 列表 + `totalScore`、
+> 敌人改成 `chapter_<id>` 里的副本刷新）。下一步：接链
+> （`activeneedpass`/`activeneedlevel` 校验 + 锁定提示码）、首通奖励去重、
+> 章节奖励领取、精英副本。
 
 ---
 
@@ -276,19 +282,25 @@ PreReadString          0x1129074
 
 M7 已经收口。下面三条按“可见收益 / 风险”排序，选定后先写规格再动手。
 
-**A. 副本进度与奖励（推荐，已开工）**
+**A. 副本进度与奖励（进行中）**
 
 规格：`M8_DUNGEONS.md`（客户端布局、切片、验收表都在里面）。
 
-切片 1（`0c2e4e0` 之后这一刀，已提交）：`cs_battle_progress` 原来是错的布局
+切片 1（`b4808c3`）：`cs_battle_progress` 原来是错的布局
 （`u8 状态 + 7×u16`），客户端把状态字节当列表长度 → 副本界面一直是乱码。
 现在按 `PM_AbsolvedInterface::sc_battle_progress` 的真实三段列表下发
 （`PM_ChapterProgress{type,chapterId,dungeonId,dungeonCount}` +
 满星 id 列表 + `PM_ChapterRewardState`），`StageProto` 也解析了
 `type` / `activeneedpass`。
 
-剩下的切片：接链（`activeneedpass` 校验 + 锁定提示码）、首通奖励去重、
-星级 + 满星表、章节奖励领取、精英副本。
+切片 2（`6990667`）：星级 = 胜场按剩余血量比例（80%/40% 两档），输 0 星；
+`stage_clear` 表只存最好成绩；满星章节进 perfect 列表，
+`PM_ChapterRewardState.totalScore` = 本章星数。敌人改成 `chapter_<id>` 里
+第一个 `<Dungeon>` 的 `dungeon_icon`/`dungeon_level`（第 1 章 = 阿柏蛇 lv1），
+否则第 1 章是“同种同级对打”，永远拿不到三星。
+
+下一刀：接链（`activeneedpass` / `activeneedlevel` 校验 + 锁定提示码），
+然后首通奖励去重、章节奖励领取、精英副本。
 
 **B. 战斗表现（逐回合 action 流）**
 
@@ -390,14 +402,19 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 - **验收脚本已加闸门**：`vertical_slice.py` / `persistence_check.py` 现在拒绝
   跑在 `12381` 上（那是手机在用的库）。这个库里还留着历史遗留的几十个
   `vsi*` / `guest_*` 角色，别再往上写；要测就起临时服 + 临时 db。
-- 服务端 `12381` 跑的是**最新二进制**（schema v3 + M8 的 `cs_battle_progress`），
-  带 `PKQ_NANM_STATE=4`，
+- 服务端 `12381` 跑的是**最新二进制**（schema v4 + M8 的 `cs_battle_progress` 与
+  星级），带 `PKQ_NANM_STATE=4`，
   没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，真实领奖走 `cs_nanm_get_reward`）。
   `data/pkq.db`：`world_boss` 为空（见下），
   `world_boss_season = (1, <now+3600>, 0, 5020, 10, 1000000, 3600, 5000)`（v3 参数列）；
-  `user_version = 3`。**榜单现在是空的**：上一届在 v3 迁移那次启动时正好到期，
+  `user_version = 4`（本轮重启时从 v3 迁移，新建了空的 `stage_clear`）。
+  **榜单现在是空的**：上一届在 v3 迁移那次启动时正好到期，
   按设计自动翻篇清榜；`role.energy_updated_at = 0`（迁移默认值，首次登录起算）。
   想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
+- **`vsh11106` 有 `highest_stage=1` 但 `stage_clear` 是空的**（星级是本轮新增的）：
+  副本界面会显示第 1、2 章但 perfect 为空，重打一次第 1 章才会拿到三星。
+  另外章节战斗的敌人已改成 `chapter_<id>` 里的副本刷新（第 1 章 = 阿柏蛇 lv1），
+  结算数字会和之前的“妙蛙种子 lv1 / 15 条日志”不同，看到别当成回退。
 - 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在**队伍 → 布阵
   （阵型）界面**，显示 `有效星级: 5`；服务端后来重启过 → **会话是死的**，下次
   动手先 `bash tools/m5_launch.sh` 冷启动。这个界面的返回箭头点不动，要回主城
