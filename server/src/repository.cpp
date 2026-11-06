@@ -8,9 +8,10 @@
 namespace pkq {
 namespace {
 
+// Schema v1: the layout every database before the version stamp already has
+// (the CREATE TABLE IF NOT EXISTS script below is idempotent, so it also tops up
+// anything an older binary left out).
 constexpr const char* kSchema = R"SQL(
-PRAGMA journal_mode=WAL;
-PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS account(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
@@ -63,6 +64,11 @@ CREATE INDEX IF NOT EXISTS idx_ger_role ON ger(role_id);
 
 Repository::~Repository() { Close(); }
 
+// The highest schema version this binary understands. Every bump needs a step in
+// Migrate(), an assertion in tools/persistence_check.py and a row in
+// M7_PERSISTENCE.md.
+constexpr int kSchemaVersion = 2;
+
 bool Repository::Open(const std::string& path) {
   Close();
   if (sqlite3_open(path.c_str(), &db_) != SQLITE_OK) {
@@ -70,7 +76,13 @@ bool Repository::Open(const std::string& path) {
     Close();
     return false;
   }
-  return Exec(kSchema);
+  // journal_mode lives in the file, but foreign_keys is a per-connection
+  // setting: it has to be re-enabled on every open, whatever the version.
+  if (!Exec("PRAGMA journal_mode=WAL") || !Exec("PRAGMA foreign_keys=ON")) {
+    Close();
+    return false;
+  }
+  return Migrate();
 }
 
 void Repository::Close() {
@@ -117,6 +129,47 @@ Account ReadAccount(sqlite3_stmt* stmt) {
 }
 
 }  // namespace
+
+int Repository::UserVersion() {
+  Statement stmt(db_, "PRAGMA user_version");
+  return sqlite3_step(stmt.stmt) == SQLITE_ROW ? sqlite3_column_int(stmt.stmt, 0) : 0;
+}
+
+bool Repository::SetUserVersion(int version) {
+  // PRAGMAs cannot take bound parameters and the value is an int we formatted
+  // ourselves, so concatenation is safe here.
+  const std::string sql = "PRAGMA user_version = " + std::to_string(version);
+  Statement stmt(db_, sql.c_str());
+  return sqlite3_step(stmt.stmt) == SQLITE_DONE;
+}
+
+bool Repository::Migrate() {
+  const int from = UserVersion();
+  if (from > kSchemaVersion) {
+    std::fprintf(stderr, "[db] schema version %d is newer than this binary (%d)\n",
+                 from, kSchemaVersion);
+    return false;
+  }
+  int version = from;
+  // v0 -> v1. A brand-new file and every pre-stamp database both land here: the
+  // script creates what is missing and leaves what exists alone.
+  if (version < 1) {
+    if (!Exec(kSchema)) return false;
+    version = 1;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v1 -> v2: energy bookkeeping for the offline regeneration (P0-3). Old rows
+  // get 0, which the regeneration treats as "the clock never ran".
+  if (version < 2) {
+    if (!Exec("ALTER TABLE role ADD COLUMN energy_updated_at INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    version = 2;
+    if (!SetUserVersion(version)) return false;
+  }
+  std::printf("[db] schema at version %d (was %d)\n", version, from);
+  return true;
+}
 
 std::optional<Account> Repository::FindAccount(const std::string& name) {
   Statement stmt(db_, "SELECT id,name,token FROM account WHERE name=?1");

@@ -16,13 +16,17 @@ What the check owns:
   4. a second account fights last, then another restart: the report must still
      put that account on the 最后一击 row instead of falling back to the caller;
   5. a restart with PKQ_NANM_RESET=1 rolls the season: the board is empty and the
-     next end time is a fresh hour.
+     next end time is a fresh hour,
+  6. a v1 database (built here with the pre-migration DDL) upgrades in place:
+     user_version climbs to the binary's version, the role row survives and a
+     login still reads the stored gold.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
 import argparse
 import os
 import signal
+import sqlite3
 import socket
 import struct
 import subprocess
@@ -115,6 +119,31 @@ def bag_items(client: Client) -> list[tuple[int, int]]:
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
         items.append((item_id, count))
     return items
+
+
+# The v1 layout: exactly what the server created before schema versioning
+# existed (no energy_updated_at, no user_version stamp). Phase 6 builds a
+# database in this shape and expects the binary to upgrade it in place.
+LEGACY_SCHEMA = """
+CREATE TABLE account(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+  token TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+CREATE TABLE role(id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL,
+  name TEXT NOT NULL, level INTEGER NOT NULL DEFAULT 1, exp INTEGER NOT NULL DEFAULT 0,
+  gold INTEGER NOT NULL DEFAULT 0, diamond INTEGER NOT NULL DEFAULT 0,
+  energy INTEGER NOT NULL DEFAULT 120, highest_stage INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE ger(id INTEGER PRIMARY KEY AUTOINCREMENT, role_id INTEGER NOT NULL,
+  type_id INTEGER NOT NULL, star INTEGER NOT NULL DEFAULT 0,
+  level INTEGER NOT NULL DEFAULT 1, exp INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE item(id INTEGER PRIMARY KEY AUTOINCREMENT, role_id INTEGER NOT NULL,
+  item_id INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0, UNIQUE(role_id, item_id));
+CREATE TABLE battle_log(id INTEGER PRIMARY KEY AUTOINCREMENT, role_id INTEGER NOT NULL,
+  stage_id INTEGER NOT NULL, seed INTEGER NOT NULL, win INTEGER NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+CREATE TABLE world_boss(role_id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  damage INTEGER NOT NULL DEFAULT 0, claimed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE world_boss_season(id INTEGER PRIMARY KEY CHECK(id = 1),
+  end_time INTEGER NOT NULL, last_hitter_role_id INTEGER NOT NULL DEFAULT 0);
+"""
 
 
 def report_rows(client: Client) -> list[tuple[str, int]]:
@@ -271,6 +300,38 @@ def main() -> int:
                              f"stage {after_fight['stage']} -> {stored['stage']}")
         failures += not step("bag survived the restart", bag_stored == bag_after_fight,
                              f"items {bag_after_fight} -> {bag_stored}")
+
+        print("phase 6: a v1 database migrates in place")
+        legacy_path = args.db + ".legacy"
+        if os.path.exists(legacy_path):
+            os.remove(legacy_path)
+        con = sqlite3.connect(legacy_path)
+        con.executescript(LEGACY_SCHEMA)
+        con.execute("INSERT INTO account(name, token) VALUES('legacyacc', 'tok')")
+        con.execute("INSERT INTO role(account_id, name, level, gold, energy, highest_stage) "
+                    "VALUES(1, '老角色', 7, 1234, 55, 3)")
+        con.commit()
+        con.close()
+        server.stop()
+        server.db = legacy_path
+        server.start()
+        client = login(args.port, "legacyacc")
+        legacy_gold = read_gold(client)
+        client.close()
+        server.stop()
+        con = sqlite3.connect(legacy_path)
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+        row = con.execute("SELECT name, level, gold, energy, highest_stage, "
+                          "energy_updated_at FROM role").fetchone()
+        con.close()
+        os.remove(legacy_path)
+        server.db = args.db
+        failures += not step("legacy database lands on the current schema version",
+                             version == 2, f"user_version={version}")
+        failures += not step("migration keeps the role row",
+                             row == ("老角色", 7, 1234, 55, 3, 0), f"row={row}")
+        failures += not step("login after migration reads the stored gold",
+                             legacy_gold == 1234, f"gold={legacy_gold}")
     finally:
         server.stop()
 

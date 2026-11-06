@@ -63,6 +63,11 @@ class Repository {
 
  private:
   bool Exec(const char* sql);
+  // Versioned schema: Open() walks Migrate() so an old database file upgrades
+  // in place instead of forcing a rebuild. See M7_PERSISTENCE.md (P0-2).
+  [[nodiscard]] int UserVersion();
+  bool SetUserVersion(int version);
+  bool Migrate();
   bool SaveGers(Role& role);             // INSERTs gers with id==0 and assigns rowids
   bool SaveItems(const Role& role);
   bool LoadGers(Role* role);

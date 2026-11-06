@@ -26,6 +26,7 @@
 | `battle_log` | stage_id, seed, win | `OnBattleChallenge` | vertical_slice（回放） |
 | `world_boss` | role_id, name, damage, claimed | 打架、领奖 | 阶段 1–4 |
 | `world_boss_season` | end_time, last_hitter_role_id | 开服、打架、翻篇 | 阶段 2–4 |
+| `role`.**energy_updated_at** | unix 秒，0 = 从未记 | （P0-3 接手）| 阶段 6（列存在 + 旧行为 0）|
 
 验收脚本：`python3 tools/persistence_check.py`（五阶段 18 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
@@ -44,24 +45,21 @@
 
 判据：`grep -n "role->" src/world.cpp` 里每条赋值附近都有 Save，或断言覆盖到。
 
-### P0-2 新列要能升级旧库
+### P0-2 新列要能升级旧库 —— **已完成**
 
-现在建表全是 `CREATE TABLE IF NOT EXISTS`，**给旧库加列不会生效**：
-`data/pkq.db` 已经存在，将来 `ALTER TABLE role ADD COLUMN energy_updated_at`
-必须由代码执行，否则 `UPDATE role SET energy_updated_at=?` 直接报错。
+`Repository::Open` 现在走 `Migrate()`：
 
-设计：
+- `PRAGMA user_version` 记架构版本（`kSchemaVersion = 2`），高于本二进制的库拒开；
+- v0 → v1：跑一遍幂等 DDL（建缺的表，旧库等于盖章）；
+- v1 → v2：`ALTER TABLE role ADD COLUMN energy_updated_at INTEGER NOT NULL DEFAULT 0`；
+- `journal_mode=WAL` 在文件里、`foreign_keys=ON` 是**每连接**设置，两者每次打开都执行。
 
-```
-PRAGMA user_version;            // 当前架构版本，0 = 老库
-migrate():
-  v0 -> v1: 建 world_boss / world_boss_season（已有）
-  v1 -> v2: ALTER TABLE role ADD COLUMN energy_updated_at INTEGER NOT NULL DEFAULT 0
-  ...      每步一个事务，成功后设置 user_version
-```
+判据（已写进 `persistence_check` 阶段 6）：脚本用 v1 DDL 现场造一个旧库
+（`老角色 / 7级 / 1234金币 / 55能量 / 最高关卡3`）→ 新二进制启动 →
+`user_version == 2`、整行原样、`energy_updated_at = 0`、登录后金币仍是 1234。
 
-判据：拿一份**旧格式** db（可以 `git stash` 出老二进制跑一次生成）启动新二进制，
-数据不丢、新列有默认值、`user_version` 单调递增。
+规矩：以后每次加列/加表 = `kSchemaVersion`+1 + `Migrate()` 加一步 +
+阶段 6 式断言 + 本文件表格加一行，**同一个提交**。
 
 ### P0-3 离线能量恢复
 
@@ -119,7 +117,8 @@ migrate():
 | 7 | 强制翻篇 → 看两个页签 | 当前为空、前回有上一届（P1-1） |
 | 8 | 改库里的 `max_hp` → 重启 | 面板 HP/百分比跟着变（P1-2） |
 
-前三条已经有断言（`persistence_check` 阶段 1–5）；4–8 是 M7 要补的活。
+前 1–3、5 已有断言（`persistence_check` 阶段 1–6，18+3 条）；4、6–8 是 M7 要补的活
+（4 需要 kill -9 式验证，6 属于 P0-3，7 属于 P1-1，8 属于 P1-2）。
 
 ## 纪律
 
