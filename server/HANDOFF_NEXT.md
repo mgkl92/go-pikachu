@@ -196,7 +196,7 @@ PreReadString          0x1129074
 
 ### 5.3 M7 持久化（已开第一刀）
 
-**验收点**（`tools/persistence_check.py`，四阶段 12 条断言，末行
+**验收点**（`tools/persistence_check.py`，四阶段 14 条断言，末行
 `ALL CHECKS PASSED`）：
 
 1. 打一场 + 领奖：伤害非 0、领奖给 5000、战报有行；
