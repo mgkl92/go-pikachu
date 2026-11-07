@@ -47,6 +47,15 @@ bool DungeonUnlocked(const Role* role, const DungeonProto& dungeon) {
   return role != nullptr && role->DungeonStars(dungeon.need_pass) > 0;
 }
 
+// Absolute unix time at which the next energy point lands, or 0 when the bar is
+// full. TK_LayerRoleDetail::tick @0x1d40d04 renders
+// max(0, nextEnergyTime - SocketClient::getServerTime()) as mm:ss, so the value
+// has to be an absolute timestamp, not a duration.
+uint32_t NextEnergyTime(const Role& role) {
+  if (role.energy >= kEnergyCap || role.energy_updated_at <= 0) return 0;
+  return static_cast<uint32_t>(role.energy_updated_at + kEnergyRegenSeconds);
+}
+
 bool ChapterCompleted(const Role* role, const Catalog& catalog, const StageProto& chapter) {
   const std::vector<uint32_t>& dungeons = catalog.DungeonsOfChapter(chapter.id);
   if (dungeons.empty()) return false;
@@ -351,6 +360,18 @@ void World::PushCurrency(SessionState* session) {
   QueuePush(session->id, kScRoleUpdateGold, diamond.raw());
 }
 
+void World::PushEnergy(SessionState* session) {
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  // 0x2782 -> TK_RoleData::sc_role_update_energy @0x1e32140: u16 energy into
+  // +0xc4 (setEnergy) then u32 nextEnergyTime into +0xdc. Both reads are guarded,
+  // so the frame has to carry both fields or the countdown keeps its old value.
+  SerBuffer energy;
+  energy.WriteU16(role->energy);
+  energy.WriteU32(NextEnergyTime(*role));
+  QueuePush(session->id, kScRoleUpdateEnergy, energy.raw());
+}
+
 bool World::ShouldAnswer(uint16_t cmd) {
   // Offline-loading harness: keep every framed reply off the wire so the client's
   // shared-fd recv threads never see a burst. The loading data is injected through
@@ -612,113 +633,117 @@ void World::WriteRoleSummary(const Role& role, SerBuffer* out) {
 
 
 void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
-  // TK_RoleData::sc_role_info @0x1e38450 reads exactly this sequence of 93 fields
-  // (one SerBuffer::Read* per field, 0x14 bytes of code each, straight down the
-  // function). Trust this list over protocol.yaml: the yaml was auto-extracted and
-  // disagrees from field 34 on (it claims u16 there where the client reads u32 and
-  // puts the three u64 in the wrong slots), which is what made the earlier writer
-  // drift. The old 62-field version was already 4 bytes short at field 9.
+  // TK_RoleData::sc_role_info @0x1e38450 reads exactly 62 fields, one
+  // SerBuffer::Read* per field, each guarded by "if the read failed, skip the
+  // store but keep going". The authoritative table below came from following the
+  // success edge of every read (the compiler hoisted each store into an
+  // out-of-line block that then reads the *next* field, so a plain linear scan
+  // of the function gets the order wrong) and from resolving the expected setter
+  // pointer of every store block against the dynamic symbol table:
   //
-  // Only the slots the MVP models are filled. The money ones are anchored by
-  // TK_RoleData::getCurrency @0x1e2f7c8 (jump table at 0x23fea60): 金币 -> +0x78,
-  // 徽章 -> +0x80, 钻石 -> +0x88, and by sc_role_update_exp (+0x70),
-  // sc_role_update_energy (+0xdc) and setVipLevel (+0xc0). Those stores are what
-  // pins 金币 to field 66 rather than to the "obvious" field 7.
-  // Fields the MVP does not model go out as zero so the frame length stays right.
-  out->WriteU32(static_cast<uint32_t>(role.id));            //  1 setUID
-  out->WriteString(role.name);                              //  2 setName
-  out->WriteU8(0);                                          //  3 setSex
-  out->WriteString("");                                     //  4 setDescription
-  out->WriteU32(0);                                         //  5
-  out->WriteU16(role.level);                                //  6 setLevel -- 等级
-  out->WriteU64(0);                                         //  7
-  out->WriteU64(0);                                         //  8
-  out->WriteU64(0);                                         //  9
-  out->WriteU32(0);                                         // 10
-  out->WriteU32(0);                                         // 11
-  out->WriteU32(0);                                         // 12
-  out->WriteU8(0);                                          // 13
-  out->WriteU32(0);                                         // 14
-  out->WriteU16(0);                                         // 15
-  out->WriteU16(0);                                         // 16
-  out->WriteU32(0);                                         // 17
-  out->WriteU16(0);                                         // 18
-  out->WriteU32(0);                                         // 19
-  out->WriteU16(0);                                         // 20
-  out->WriteU16(0);                                         // 21
-  out->WriteU8(0);                                          // 22
-  out->WriteU8(0);                                          // 23
-  out->WriteU8(0);                                          // 24
-  out->WriteU8(0);                                          // 25
-  out->WriteU8(0);                                          // 26
-  out->WriteU8(0);                                          // 27
-  out->WriteU16(0);                                         // 28
-  out->WriteU16(0);                                         // 29
-  out->WriteU16(0);                                         // 30
-  out->WriteU16(0);                                         // 31
-  out->WriteU8(0);                                          // 32
-  out->WriteU32(0);                                         // 33
-  out->WriteU32(0);                                         // 34
-  out->WriteU16(0);                                         // 35
-  out->WriteU16(0);                                         // 36
-  out->WriteU32(0);                                         // 37
-  out->WriteU32(0);                                         // 38
-  out->WriteU32(0);                                         // 39
-  out->WriteU8(0);                                          // 40
-  out->WriteU8(0);                                          // 41
-  out->WriteU32(0);                                         // 42
-  out->WriteU32(0);                                         // 43
-  out->WriteU16(0);                                         // 44
-  out->WriteU32(0);                                         // 45
-  out->WriteU32(0);                                         // 46
-  out->WriteU32(0);                                         // 47
-  out->WriteU16(0);                                         // 48
-  out->WriteU16(0);                                         // 49
-  out->WriteU32(0);                                         // 50
-  out->WriteU32(0);                                         // 51
-  out->WriteU16(0);                                         // 52
-  out->WriteU32(0);                                         // 53
-  out->WriteU32(0);                                         // 54
-  out->WriteU32(0);                                         // 55
-  out->WriteU32(0);                                         // 56
-  out->WriteU8(0);                                          // 57
-  out->WriteU32(0);                                         // 58
-  out->WriteU32(0);                                         // 59
-  out->WriteU32(0);                                         // 60
-  out->WriteU32(0);                                         // 61
-  out->WriteU32(0);                                         // 62
-  out->WriteU32(0);                                         // 63
-  out->WriteU16(0);                                         // 64
-  out->WriteU64(static_cast<uint64_t>(role.exp));           // 65 setEXP -- +0x70
-  out->WriteU64(static_cast<uint64_t>(role.gold));          // 66 setCoin -- 金币 +0x78
-  out->WriteU64(0);                                         // 67 徽章 +0x80 (no source yet)
-  out->WriteU32(static_cast<uint32_t>(role.diamond));       // 68 setGold -- 钻石 +0x88
-  out->WriteU32(0);                                         // 69
-  out->WriteU32(0);                                         // 70
-  out->WriteU8(0);                                          // 71
-  out->WriteU32(0);                                         // 72 setVipLevel -- +0xc0
-  out->WriteU16(0);                                         // 73
-  out->WriteU16(0);                                         // 74
-  out->WriteU32(role.energy);                               // 75 setEnergy -- +0xdc
-  out->WriteU16(0);                                         // 76
-  out->WriteU32(0);                                         // 77
-  out->WriteU16(0);                                         // 78
-  out->WriteU16(0);                                         // 79
-  out->WriteU8(0);                                          // 80
-  out->WriteU8(0);                                          // 81
-  out->WriteU8(0);                                          // 82
-  out->WriteU8(0);                                          // 83
-  out->WriteU8(0);                                          // 84
-  out->WriteU8(0);                                          // 85
-  out->WriteU16(0);                                         // 86
-  out->WriteU16(0);                                         // 87
-  out->WriteU16(0);                                         // 88
-  out->WriteU16(0);                                         // 89
-  out->WriteU8(0);                                          // 90
-  out->WriteU32(0);                                         // 91
-  out->WriteU32(role.highest_stage);                        // 92 MVP: stage progress -- +0xac
-  out->WriteU32(0);                                         // 93
+  //   1 u32 setUID, 2 str setName, 3 u8 setSex, 4 str setDescription,
+  //   5 u32 setClan, 6 u16 setLevel(+0x68), 7 u64 setEXP(+0x70),
+  //   8 u64 setCoin(+0x78 金币), 9 u64 setReputation(+0x80 徽章),
+  //  10 u32 setGold(+0x88 钻石), 11 u32 setGoldBoune, 12 u32 setGoldUsed,
+  //  13 u8 setVipLevel(+0xbc), 14 u32 setGoldPay, 15 u16 setEnergy(+0xc4),
+  //  16 u16 setEnergyBuyTimes, 17 u32 setNextEnergyTime(+0xdc),
+  //  18 u16 setDiscoveryTimes, 19 u32 setNextDscvTime, 20 u16 setPVPTimes,
+  //  21 u16 setPlunderTimes, 22 u8 setRandomPVPTime, 23 u8 setSinglePVPTime,
+  //  24 u8 setTitle, 25 u8 setEnCounterFreeNum, 26 u8 ?, 27 u8 ?,
+  //  28 u16 setDiscoveryBuyTimes, 29 u16 setPvpBuyTimes,
+  //  30 u16 setPlunderBuyTimes, 31 u16 setCoinBuyTimes, 32 u8 setWeiboCount,
+  //  33 u32 setNextPvpcvTime, 34 u32 setNextPlundercvTime,
+  //  35 u16 setChallengeGodTimes, 36 u16 setChallengePayTimes,
+  //  37 u32 (read and dropped), 38 u32 setHead, 39 u32 setPayInfoId,
+  //  40 u8 (bool, +0x15c), 41 u8 + 42 u32 (read into the PM_Function 207 object),
+  //  43 u32 setUnionCoin(+0x94 公会货币), 44 u16 setTalentstudyBuyTimes,
+  //  45 u32 setResolveCoin(+0x98 奥义结晶), 46 u32 setHonor,
+  //  47 u32 setPvpPoint, 48 u16 setTeamPkTimes, 49 u16 setTeamPkBuyTimes,
+  //  50 u32 setNextTeamPkTime, 51 u32 setHomelandPoint, 52 u16 setFirstGerID,
+  //  53 u32 setTicket, 54 u32 setFlyStone, 55 u32 setRoleRank,
+  //  56 u32 setsGoldTotalPaid, 57 u8 setsvipLevel, 58 u32 setPracticelandScore,
+  //  59 u32 setPetCoin, 60 u32 setTowerCoin, 61 u32 setLeagueCoin,
+  //  62 u32 setCandyCoin.
+  //
+  // Two traps this table settles. First, the money slots sit right behind exp
+  // (7/8/9/10), not at the end of the frame: the old 62-field writer put 金币 at
+  // field 7 and 钻石 at field 8, so the client showed exp=金币, 金币=钻石 and
+  // had nothing at all in 徽章/积分. Second, the previous "93 field" version
+  // pushed those slots out to 66/68/72/75, past the end of the real frame, which
+  // is why the top bar kept showing 0 for 金币 and 体力 while 等级 (field 6,
+  // before the drift) looked fine. TK_RoleData+0xac is setTowerCoin, not the
+  // stage progress the old comment claimed.
+  //
+  // Fields the MVP does not model go out as zero: the reads are guarded, so a
+  // zero simply leaves the client's member at whatever it already had.
+  out->WriteU32(static_cast<uint32_t>(role.id));         //  1 setUID
+  out->WriteString(role.name);                           //  2 setName
+  out->WriteU8(0);                                       //  3 setSex
+  out->WriteString("");                                  //  4 setDescription
+  out->WriteU32(0);                                      //  5 setClan
+  out->WriteU16(role.level);                             //  6 setLevel  +0x68
+  out->WriteU64(static_cast<uint64_t>(role.exp));        //  7 setEXP    +0x70
+  out->WriteU64(static_cast<uint64_t>(role.gold));       //  8 setCoin   +0x78 金币
+  out->WriteU64(0);                                      //  9 setReputation +0x80 徽章
+  out->WriteU32(static_cast<uint32_t>(role.diamond));    // 10 setGold   +0x88 钻石
+  out->WriteU32(0);                                      // 11 setGoldBoune
+  out->WriteU32(0);                                      // 12 setGoldUsed
+  out->WriteU8(0);                                       // 13 setVipLevel +0xbc
+  out->WriteU32(0);                                      // 14 setGoldPay
+  out->WriteU16(role.energy);                            // 15 setEnergy +0xc4
+  out->WriteU16(role.energy_buy_times);                  // 16 setEnergyBuyTimes
+  // 17 setNextEnergyTime is an absolute server timestamp: TK_LayerRoleDetail::
+  // tick @0x1d40d04 does max(0, value - SocketClient::getServerTime()) and turns
+  // the remainder into mm:ss, so 0 means "no countdown".
+  out->WriteU32(NextEnergyTime(role));                   // 17 setNextEnergyTime
+  out->WriteU16(0);                                      // 18 setDiscoveryTimes
+  out->WriteU32(0);                                      // 19 setNextDscvTime
+  out->WriteU16(0);                                      // 20 setPVPTimes
+  out->WriteU16(0);                                      // 21 setPlunderTimes
+  out->WriteU8(0);                                       // 22 setRandomPVPTime
+  out->WriteU8(0);                                       // 23 setSinglePVPTime
+  out->WriteU8(0);                                       // 24 setTitle
+  out->WriteU8(0);                                       // 25 setEnCounterFreeNum
+  out->WriteU8(0);                                       // 26 (unnamed)
+  out->WriteU8(0);                                       // 27 (unnamed)
+  out->WriteU16(0);                                      // 28 setDiscoveryBuyTimes
+  out->WriteU16(0);                                      // 29 setPvpBuyTimes
+  out->WriteU16(0);                                      // 30 setPlunderBuyTimes
+  out->WriteU16(0);                                      // 31 setCoinBuyTimes
+  out->WriteU8(0);                                       // 32 setWeiboCount
+  out->WriteU32(0);                                      // 33 setNextPvpcvTime
+  out->WriteU32(0);                                      // 34 setNextPlundercvTime
+  out->WriteU16(0);                                      // 35 setChallengeGodTimes
+  out->WriteU16(0);                                      // 36 setChallengePayTimes
+  out->WriteU32(0);                                      // 37 (read and dropped)
+  out->WriteU32(0);                                      // 38 setHead
+  out->WriteU32(0);                                      // 39 setPayInfoId
+  out->WriteU8(0);                                       // 40 setPveHasFailed
+  out->WriteU8(0);                                       // 41 (function 207 +0x30)
+  out->WriteU32(0);                                      // 42 (function 207 +0x3c)
+  out->WriteU32(0);                                      // 43 setUnionCoin  +0x94
+  out->WriteU16(0);                                      // 44 setTalentstudyBuyTimes
+  out->WriteU32(0);                                      // 45 setResolveCoin +0x98
+  out->WriteU32(0);                                      // 46 setHonor
+  out->WriteU32(0);                                      // 47 setPvpPoint
+  out->WriteU16(0);                                      // 48 setTeamPkTimes
+  out->WriteU16(0);                                      // 49 setTeamPkBuyTimes
+  out->WriteU32(0);                                      // 50 setNextTeamPkTime
+  out->WriteU32(0);                                      // 51 setHomelandPoint
+  out->WriteU16(role.gers.empty() ? 0
+                                  : static_cast<uint16_t>(role.gers.front().type_id));  // 52 setFirstGerID
+  out->WriteU32(0);                                      // 53 setTicket
+  out->WriteU32(0);                                      // 54 setFlyStone
+  out->WriteU32(0);                                      // 55 setRoleRank
+  out->WriteU32(0);                                      // 56 setsGoldTotalPaid
+  out->WriteU8(0);                                       // 57 setsvipLevel
+  out->WriteU32(0);                                      // 58 setPracticelandScore
+  out->WriteU32(0);                                      // 59 setPetCoin
+  out->WriteU32(0);                                      // 60 setTowerCoin  +0xac
+  out->WriteU32(0);                                      // 61 setLeagueCoin
+  out->WriteU32(0);                                      // 62 setCandyCoin
 }
+
 
 
 
@@ -1457,6 +1482,10 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // them up a second later, but a restart in between silently refunded the
   // energy and dropped the reward, so save while still holding the lock.
   repository_->SaveRole(*role);
+  // The battle reply carries no money or energy, so the top bar has to be told:
+  // 0x277D/0x277F for the gold the fight paid and 0x2782 for the energy it cost.
+  PushCurrency(session);
+  PushEnergy(session);
 
   // Status 1 is the settlement reply. TK_NetStructFight::sc_battle_challenge
   // @0x1d9bfa4 reads three payloads in order and then pushes
@@ -2224,6 +2253,8 @@ void World::OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer
   out->WriteU32(0);
   out->WriteU16(0);
   out->WriteU32(0);
+  PushCurrency(session);  // the sweep paid gold and cost energy
+  PushEnergy(session);
   std::printf("[world] raid role=%lld dungeon=%u energy=%u exp=%u gold=%u\n",
               static_cast<long long>(role->id), dungeon_id, energy_cost, reward_exp,
               reward_gold);
@@ -2309,6 +2340,7 @@ void World::OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out
   out->WriteU16(role->energy);
   out->WriteU16(role->energy_buy_times);
   PushCurrency(session);  // the diamonds just went down
+  PushEnergy(session);    // and the bar grew, so its countdown restarts
   std::printf("[world] buy energy role=%lld count=%u cost=%u energy=%u times=%u\n",
               static_cast<long long>(role->id), count, cost, role->energy,
               role->energy_buy_times);

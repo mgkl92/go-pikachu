@@ -42,7 +42,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_LOGIN, CMD_NANM_FIGHT,
                             CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN,
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
-                            bag_items, battle_progress, read_gold, role_snapshot, shop_buy,
+                            bag_items, battle_progress, login_summary, read_gold,
+                            role_snapshot, shop_buy,
                             shop_buy_num, CHAPTER_ID, DUNGEON_1, DUNGEON_2,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
@@ -343,6 +344,9 @@ def main() -> int:
         client = login(args.port, account)
         before = role_snapshot(client)
         bag_before = bag_items(client)
+        # highest_stage lives in the login reply (WriteRoleSummary), not in the
+        # 62-field role snapshot: that frame ends at setCandyCoin.
+        stage_before = login_summary(client, account)["highest_stage"]
         # Chapter 1001 has two dungeons. Clearing both costs one energy each,
         # 30001 unlocks 30002 (its activeneedpass) and the chapter completion is
         # what moves highest_stage, so two fights move every field M7 has to keep.
@@ -352,6 +356,7 @@ def main() -> int:
                 CMD_BATTLE_CHALLENGE,
                 struct.pack(">BH", 1, dungeon_id)).payload).u8())
         after_fight = role_snapshot(client)
+        stage_after = login_summary(client, account)["highest_stage"]
         bag_after_fight = bag_items(client)
         # The ratings land in dungeon_clear and in the perfect list of the next
         # sc_battle_progress.
@@ -405,9 +410,9 @@ def main() -> int:
         failures += not step(
             "two cleared dungeons cost 2 energy and complete chapter 1",
             codes == [1, 1] and after_fight["energy"] == before["energy"] - 2
-            and after_fight["stage"] == before["stage"] + 1,
+            and stage_after == stage_before + 1,
             f"status={codes} energy {before['energy']} -> {after_fight['energy']} "
-            f"stage {before['stage']} -> {after_fight['stage']}")
+            f"stage {stage_before} -> {stage_after}")
         failures += not step(
             "the clears earned 1-3 stars each and they were saved",
             all(clear is not None and 1 <= clear[0] <= 3 and clear[1] >= 1
@@ -442,6 +447,7 @@ def main() -> int:
                                         struct.pack(">BHH", 1, CHAPTER_ID,
                                                     DUNGEON_2)).payload).u8()
         coin_after_restart = role_snapshot(client)["coin"]
+        stage_stored = login_summary(client, account)["highest_stage"]
         client.close()
         failures += not step("stars survived the restart",
                              clears_stored == clears
@@ -454,8 +460,8 @@ def main() -> int:
                              stored["energy"] == after_fight["energy"],
                              f"energy {after_fight['energy']} -> {stored['energy']}")
         failures += not step("highest stage survived the restart",
-                             stored["stage"] == after_fight["stage"],
-                             f"stage {after_fight['stage']} -> {stored['stage']}")
+                             stage_stored == stage_after,
+                             f"stage {stage_after} -> {stage_stored}")
         failures += not step("bag survived the restart",
                              dict(bag_stored) == dict(bag_after_boss),
                              f"items {bag_after_boss} -> {bag_stored}")
@@ -584,10 +590,18 @@ def main() -> int:
         con.close()
         server.start()
         client = login(args.port, account)
-        three_hours = role_snapshot(client)["energy"]
+        snapshot_three_hours = role_snapshot(client)
+        three_hours = snapshot_three_hours["energy"]
+        # 40/120 energy means the next point is due 360s after the last one the
+        # role was credited for, so the countdown the top bar shows must be a
+        # real timestamp in the future (0 would freeze the label at 00:00).
+        next_energy = snapshot_three_hours["next_energy_time"]
         client.close()
         failures += not step("three offline hours refill 30 energy (360s each)",
                              three_hours == 40, f"energy={three_hours} want=40")
+        failures += not step("the countdown points at the next 360s interval",
+                             next_energy == 0 or next_energy > int(time.time()),
+                             f"nextEnergyTime={next_energy} now={int(time.time())}")
         server.stop()
         con = sqlite3.connect(args.db)
         con.execute("UPDATE role SET energy=5, "
@@ -604,6 +618,7 @@ def main() -> int:
         print("phase 8: a request's effect outlives SIGKILL")
         client = login(args.port, account)
         before = role_snapshot(client)
+        stage_before = login_summary(client, account)["highest_stage"]
         bag_before = bag_items(client)
         clear_before = dungeon_clear_row(args.db, account, DUNGEON_1)
         # Two different handlers, both of which used to lean on the autosave:
@@ -615,6 +630,7 @@ def main() -> int:
         fight_code = Reader(client.call(CMD_BATTLE_CHALLENGE,
                                         struct.pack(">BH", 1, DUNGEON_1)).payload).u8()
         after = role_snapshot(client)
+        stage_after = login_summary(client, account)["highest_stage"]
         bag_after = bag_items(client)
         clear_after = dungeon_clear_row(args.db, account, DUNGEON_1)
         # The energy refill is the third handler that must save inline: the bar,
@@ -638,6 +654,7 @@ def main() -> int:
         server.start()
         client = login(args.port, account)
         stored = role_snapshot(client)
+        stage_stored = login_summary(client, account)["highest_stage"]
         bag_stored = bag_items(client)
         shop_rows = shop_buy_num(client)
         shop_repeat = shop_buy(client, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON)
@@ -653,10 +670,10 @@ def main() -> int:
         failures += not step("the potion was consumed and the stage was cleared",
                              used == 0 and fight_code == 1
                              and after["energy"] == before["energy"] - 1
-                             and after["stage"] >= before["stage"],
+                             and stage_after >= stage_before,
                              f"used={used} fight={fight_code} "
                              f"energy {before['energy']} -> {after['energy']} "
-                             f"stage {before['stage']} -> {after['stage']}")
+                             f"stage {stage_before} -> {stage_after}")
         failures += not step("SIGKILL keeps the bag (cs_item_use saved)",
                              bag_stored != bag_before
                              and dict(bag_stored).get(EXP_POTION, 0) ==
@@ -666,10 +683,10 @@ def main() -> int:
         # snapshot rather than the post-fight one.
         failures += not step("SIGKILL keeps energy and stage (cs_battle_challenge saved)",
                              stored["energy"] == buy_after["energy"]
-                             and stored["stage"] == after["stage"]
+                             and stage_stored == stage_after
                              and stored["exp"] == after["exp"],
                              f"energy {after['energy']}->{buy_after['energy']}->{stored['energy']} "
-                             f"stage {after['stage']}->{stored['stage']} "
+                             f"stage {stage_after}->{stage_stored} "
                              f"exp {after['exp']}->{stored['exp']}")
         failures += not step("a replay keeps the best star rating",
                              clear_after == clear_before,

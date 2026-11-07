@@ -174,6 +174,12 @@ inline constexpr uint8_t kMailDrawAllNothing = 2;
 // handler carries 金币.
 inline constexpr uint16_t kScRoleUpdateCoin = 0x277D;  // {u64 金币, u64 徽章}
 inline constexpr uint16_t kScRoleUpdateGold = 0x277F;  // {u32 钻石}
+// TK_RoleData::onServerMsgRecv @0x1e3bbd8 dispatches 0x2782 to
+// sc_role_update_energy @0x1e32140, which reads {u16 energy (-> +0xc4),
+// u32 nextEnergyTime (-> +0xdc)}. nextEnergyTime is an absolute server
+// timestamp (see NextEnergyTime in world.cpp), so the top bar renders a real
+// countdown instead of keeping a stale number after a battle spends energy.
+inline constexpr uint16_t kScRoleUpdateEnergy = 0x2782;  // {u16 体力, u32 下一点时间}
 // Mailbox categories (kmMailsTable). Only the width matters for now: the server
 // hands every mail a box and the client asks for one box at a time.
 inline constexpr uint8_t kMailBoxCount = 5;
@@ -379,6 +385,9 @@ class World {
   // handler that spends or pays 金币/钻石 calls this right before returning, so
   // the top bar follows the numbers without waiting for the next cs_role_info.
   void PushCurrency(SessionState* session);
+  // Queues 0x2782 (体力 + 下一点体力到达的绝对时间) so the top bar's energy
+  // counter and its countdown follow a spent or bought refill immediately.
+  void PushEnergy(SessionState* session);
   void WriteRoleSummary(const Role& role, SerBuffer* out);
   // Full 62-field snapshot matching TK_RoleData::sc_role_info.
   void WriteRoleSnapshot(const Role& role, SerBuffer* out);

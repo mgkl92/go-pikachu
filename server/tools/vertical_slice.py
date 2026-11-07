@@ -8,6 +8,7 @@ Wire format (reversed from libgame.so):
 import socket
 import struct
 import sys
+import time
 
 CMD_VERSION = 0x300D
 CMD_LOGIN = 0x2711
@@ -143,7 +144,7 @@ class Client:
         # power). They may arrive between request/reply pairs; buffer them
         # instead of failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3084, 0x308B,
-                               0x277D, 0x277F):
+                               0x277D, 0x277F, 0x2782):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -230,13 +231,20 @@ def panel_damage(client: "Client") -> int:
 
 
 def role_snapshot(client: "Client") -> dict:
-    """Parse the 93-field cs_role_info snapshot.
+    """Parse the 62-field cs_role_info snapshot.
 
     The sequence is the one TK_RoleData::sc_role_info @0x1e38450 reads, one
-    SerBuffer::Read* per field. protocol.yaml is NOT reliable here: from field 34
-    on it disagrees with the disassembly, so the field numbers below (金币 == 66,
-    钻石 == 68) come from the stores the client makes into TK_RoleData
-    (getCurrency @0x1e2f7c8 maps 金币 to +0x78, 钻石 to +0x88).
+    SerBuffer::Read* per field, taking the success edge of every guarded read.
+    The setter each field lands in (and therefore the struct offset) comes from
+    the out-of-line store block the read jumps to, resolved against the dynamic
+    symbol table: field 6 setLevel (+0x68), 7 setEXP (+0x70), 8 setCoin (+0x78
+    金币), 9 setReputation (+0x80 徽章), 10 setGold (+0x88 钻石), 13 setVipLevel
+    (+0xbc), 15 setEnergy (+0xc4), 17 setNextEnergyTime (+0xdc), 43 setUnionCoin
+    (+0x94), 45 setResolveCoin (+0x98), 52 setFirstGerID (+0x1d8).
+
+    The money slots therefore sit right behind exp; the earlier "93 field" list
+    pushed them out to 66/68/72/75, past the end of the real frame, which is why
+    the top bar showed 0 for 金币 and 体力.
     """
     r = Reader(client.call(CMD_ROLE_INFO).payload)
     snap = {}
@@ -244,32 +252,61 @@ def role_snapshot(client: "Client") -> dict:
     snap["name"] = r.string()
     snap["sex"] = r.u8()
     snap["desc"] = r.string()
-    r.u32()
+    r.u32()                                           #  5 setClan
+    snap["level"] = r.u16()                           #  6
+    snap["exp"] = r.u64()                             #  7
+    snap["coin"] = r.u64()                            #  8 setCoin (金币)
+    snap["badge"] = r.u64()                           #  9 setReputation (徽章)
+    snap["gold"] = r.u32()                            # 10 setGold (钻石)
+    r.u32(); r.u32()                                  # 11 setGoldBoune, 12 setGoldUsed
+    snap["vip"] = r.u8()                              # 13 setVipLevel
+    r.u32()                                           # 14 setGoldPay
+    snap["energy"] = r.u16()                          # 15 setEnergy
+    snap["energy_buy_times"] = r.u16()                # 16
+    snap["next_energy_time"] = r.u32()                # 17 setNextEnergyTime
+    r.u16(); r.u32(); r.u16(); r.u16(); r.u8(); r.u8()  # 18..23
+    r.u8(); r.u8(); r.u8(); r.u8()                    # 24..27
+    r.u16(); r.u16(); r.u16(); r.u16(); r.u8()        # 28..32
+    r.u32(); r.u32(); r.u16(); r.u16()                # 33..36
+    r.u32(); r.u32(); r.u32(); r.u8()                 # 37 setPveHasFailed, 38 setHead,
+                                                      # 39 setPayInfoId, 40 bool
+    r.u8(); r.u32()                                   # 41..42 (function 207 object)
+    snap["union_coin"] = r.u32()                      # 43 setUnionCoin (公会货币)
+    r.u16()                                           # 44
+    snap["resolve_coin"] = r.u32()                    # 45 setResolveCoin (奥义结晶)
+    r.u32(); r.u32()                                  # 46 setHonor, 47 setPvpPoint
+    r.u16(); r.u16(); r.u32(); r.u32()                # 48..51
+    snap["first_ger"] = r.u16()                       # 52 setFirstGerID
+    r.u32(); r.u32(); r.u32(); r.u32(); r.u8()        # 53..57
+    r.u32(); r.u32(); r.u32(); r.u32(); r.u32()       # 58..62
+    snap["pos"] = r.pos
+    snap["consumed"] = r.pos == len(r.data)
+    return snap
+
+
+def login_summary(client: "Client", account: str) -> dict:
+    """Re-send cs_account_login (0x2711) and parse WriteRoleSummary.
+
+    The real 62-field role snapshot ends at setCandyCoin, so highest_stage has no
+    slot there; the login reply is the only place the client is told about it.
+    Body after the header: u64 uid, string name, u16 level, u32 exp, u64 gold,
+    u64 diamond, u16 energy, u32 highest_stage, u16 ger count.
+    """
+    name = account.encode()
+    r = Reader(client.call(CMD_LOGIN, struct.pack(">H", len(name)) + name).payload)
+    r.u16()  # code
+    r.u8(); r.u8(); r.u8()  # flag1..3
+    r.string()  # token
+    snap = {}
+    snap["uid"] = r.u64()
+    snap["name"] = r.string()
     snap["level"] = r.u16()
-    r.u64(); r.u64(); r.u64(); r.u32(); r.u32(); r.u32()
-    r.u8(); r.u32(); r.u16(); r.u16(); r.u32(); r.u16()
-    r.u32(); r.u16(); r.u16(); r.u8(); r.u8(); r.u8()
-    r.u8(); r.u8(); r.u8(); r.u16(); r.u16(); r.u16()
-    r.u16(); r.u8(); r.u32(); r.u32(); r.u16(); r.u16()
-    r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u32()
-    r.u32(); r.u16(); r.u32(); r.u32(); r.u32(); r.u16()
-    r.u16(); r.u32(); r.u32(); r.u16(); r.u32(); r.u32()
-    r.u32(); r.u32(); r.u8(); r.u32(); r.u32(); r.u32()
-    r.u32(); r.u32(); r.u32(); r.u16()
-    snap["exp"] = r.u64()
-    snap["coin"] = r.u64()
-    snap["badge"] = r.u64()
-    snap["gold"] = r.u32()
-    r.u32(); r.u32(); r.u8()
-    snap["vip"] = r.u32()
-    r.u16(); r.u16()
-    snap["energy"] = r.u32()
-    r.u16(); r.u32(); r.u16(); r.u16(); r.u8(); r.u8()
-    r.u8(); r.u8(); r.u8(); r.u8(); r.u16(); r.u16()
-    r.u16(); r.u16(); r.u8(); r.u32()
-    snap["stage"] = r.u32()
-    r.u32()
-    snap["first_ger"] = 0  # no anchored slot in this reply yet
+    snap["exp"] = r.u32()
+    snap["gold"] = r.u64()
+    snap["diamond"] = r.u64()
+    snap["energy"] = r.u16()
+    snap["highest_stage"] = r.u32()
+    snap["gers"] = r.u16()
     return snap
 
 
@@ -532,21 +569,25 @@ def run(port: int, account: str) -> bool:
                          f"level={level} energy={energy} gers={ger_count}")
 
     # 3. role info
-    # 93-field snapshot, in the order TK_RoleData::sc_role_info reads it.
+    # 62-field snapshot, in the order TK_RoleData::sc_role_info reads it.
     snap = role_snapshot(client)
     name_real = snap["name"]
-    level, exp, highest = snap["level"], snap["exp"], snap["stage"]
+    level, exp = snap["level"], snap["exp"]
     coin, gold, energy = snap["coin"], snap["gold"], snap["energy"]
     # No status byte in this reply (see OnRoleInfo): the uid and name echo are
     # the proof that fields 1 and 2 start at byte 0 of the payload -- a leading
     # u8 would turn the uid into (0 << 24) and the name length into 0x0100.
-    failures += not step("cs_role_info (93 fields, no status byte)",
+    # `consumed` proves the 62-field table is exactly the frame length; the money
+    # slots are the ones the client stores into getCurrency's +0x78/+0x88, so a
+    # mismatch here is the top bar showing the wrong number.
+    failures += not step("cs_role_info (62 fields, no status byte)",
                          snap["uid"] == role_id and name_real == role_name and level == 1
-                         and coin == 0 and gold == 0
-                         and energy == 120 and exp == 0,
+                         and coin == 0 and gold == 0 and energy == 120 and exp == 0
+                         and snap["next_energy_time"] == 0 and snap["consumed"],
                          f"uid={snap['uid']} name={name_real} lv={level} coin={coin} "
                          f"gold={gold} badge={snap['badge']} vip={snap['vip']} "
-                         f"energy={energy} exp={exp} stage={highest}")
+                         f"energy={energy} exp={exp} next={snap['next_energy_time']} "
+                         f"consumed={snap['consumed']} pos={snap['pos']}/{len(client.call(CMD_ROLE_INFO).payload)}")
 
     # 4. ger list
     # TK_GerManager::sc_ger_info @0x1eaf2c8 reads u16 a, u16 b, u16 count with no
@@ -967,7 +1008,7 @@ def run(port: int, account: str) -> bool:
         and len(page2_dungeons) == 10 and page2_total == 10 and page2_rewarded == 0,
         f"type={page2_type} chapter={page2_chapter} dungeons={len(page2_dungeons)} "
         f"total={page2_total}")
-    stage_before_pages = role_snapshot(client)["stage"]
+    stage_before_pages = login_summary(client, account)["highest_stage"]
     energy_before_pages = role_snapshot(client)["energy"]
     fight_hard = challenge(client, 2, 10001)
     hard_status, hard_win = fight_hard["status"], fight_hard["win"]
@@ -982,9 +1023,10 @@ def run(port: int, account: str) -> bool:
         "each page keeps its own progress row",
         (2, 10001, 2001, 1) in rows_pages and (4, 33001, 3001, 1) in rows_pages,
         f"rows={rows_pages}")
+    stage_after_pages = login_summary(client, account)["highest_stage"]
     failures += not step("the hard and archipelago clears leave highest_stage alone",
-                         role_snapshot(client)["stage"] == stage_before_pages,
-                         f"stage {stage_before_pages} -> {role_snapshot(client)['stage']}")
+                         stage_after_pages == stage_before_pages,
+                         f"stage {stage_before_pages} -> {stage_after_pages}")
     failures += not step("the two page battles cost two energy",
                          role_snapshot(client)["energy"] == energy_before_pages - 2,
                          f"energy {energy_before_pages} -> {role_snapshot(client)['energy']}")
@@ -1293,6 +1335,39 @@ def run(port: int, account: str) -> bool:
         f"status={egg_bought} push coin/badge/diamond={egg_coin}/{egg_badge}/"
         f"{egg_diamond} snapshot {snapshot_before_egg['gold']} -> "
         f"{snapshot_after_egg['gold']}")
+
+    # 13g. 0x2782 is the energy push: TK_RoleData::onServerMsgRecv @0x1e3bbd8
+    # routes it to sc_role_update_energy @0x1e32140, which reads {u16 体力 -> +0xc4,
+    # u32 下一点体力到达的时间 -> +0xdc}. The top bar renders
+    # max(0, nextEnergyTime - serverTime) as mm:ss, so the value has to be an
+    # absolute timestamp and it has to move when a fight spends the bar.
+    client.pushes.clear()
+    energy_before_push = role_snapshot(client)["energy"]
+    energy_fight = challenge(client, 1, DUNGEON_1)
+    # The push rides behind the settlement reply, so it is only read while waiting
+    # for the *next* reply -- the role snapshot call is that next reply.
+    snapshot_after_energy = role_snapshot(client)
+    energy_frame = next((p for p in client.pushes if p.cmd == 0x2782), None)
+    pushed_energy = pushed_next = None
+    if energy_frame is not None:
+        r = Reader(energy_frame.payload)
+        pushed_energy, pushed_next = r.u16(), r.u32()
+    now = int(time.time())
+    # The countdown only exists while the bar is below the cap; a role that
+    # bought refills above kEnergyCap keeps nextEnergyTime at 0.
+    countdown_ok = (pushed_next == 0 if pushed_energy >= 120
+                    else now < pushed_next <= now + 360)
+    failures += not step(
+        "0x2782 carries the 体力 the fight just spent and the next-point time",
+        energy_fight["status"] == 1
+        and pushed_energy >= 0
+        and pushed_energy <= energy_before_push - DUNGEON_COST
+        and snapshot_after_energy["energy"] == pushed_energy
+        and pushed_next == snapshot_after_energy["next_energy_time"]
+        and countdown_ok,
+        f"status={energy_fight['status']} push={pushed_energy}/{pushed_next} "
+        f"snapshot {energy_before_push} -> {snapshot_after_energy['energy']} "
+        f"next={snapshot_after_energy['next_energy_time']} now={now}")
 
     # 14. world boss: a fight adds damage and the next panel open reports it.
     # cs_nanm_fight -> 0x3090 reads u8 result, u16 prefix, u16 fighter count.
