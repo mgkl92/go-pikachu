@@ -562,15 +562,19 @@ def main() -> int:
         server.stop()
         server.db = legacy_path
         server.start()
-        client = login(args.port, "legacyacc")
-        legacy_gold = read_gold(client)
-        client.close()
-        server.stop()
+        # Read the row straight after the migration and before any login: the
+        # first login starts the energy clock (RegenerateEnergy stamps
+        # energy_updated_at when the column is 0), and the 1 Hz autosave then
+        # persists it, so a post-login read races the tick.
         con = sqlite3.connect(legacy_path)
         version = con.execute("PRAGMA user_version").fetchone()[0]
         row = con.execute("SELECT name, level, gold, energy, highest_stage, "
                           "energy_updated_at FROM role").fetchone()
         con.close()
+        client = login(args.port, "legacyacc")
+        legacy_gold = read_gold(client)
+        client.close()
+        server.stop()
         os.remove(legacy_path)
         server.db = args.db
         failures += not step("legacy database lands on the current schema version",

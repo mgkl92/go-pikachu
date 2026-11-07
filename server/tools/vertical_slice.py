@@ -588,6 +588,22 @@ def run(port: int, account: str) -> bool:
                          f"gold={gold} badge={snap['badge']} vip={snap['vip']} "
                          f"energy={energy} exp={exp} next={snap['next_energy_time']} "
                          f"consumed={snap['consumed']} pos={snap['pos']}/{len(client.call(CMD_ROLE_INFO).payload)}")
+    # 3b. The snapshot has no energy-cap slot, so the login also pushes 0x2782
+    # ({u16 体力, u32 下一点时间}) to rebuild the header's 体力 label. The cap
+    # itself only travels in 0x27CB, which the client does not dispatch (see the
+    # kScRoleBaseConfig note), so it is not sent and the denominator stays at the
+    # value the role struct was born with.
+    client.pushes.clear()
+    client.call(CMD_VERSION)  # flush the pushes queued behind the snapshot
+    bar_frame = next((p for p in client.pushes if p.cmd == 0x2782), None)
+    bar_energy = bar_next = None
+    if bar_frame is not None:
+        r = Reader(bar_frame.payload)
+        bar_energy, bar_next = r.u16(), r.u32()
+    failures += not step(
+        "0x2782 carries the 体力 the snapshot just reported",
+        bar_energy == snap["energy"] and bar_next == snap["next_energy_time"],
+        f"push={bar_energy}/{bar_next} snapshot={snap['energy']}/{snap['next_energy_time']}")
 
     # 4. ger list
     # TK_GerManager::sc_ger_info @0x1eaf2c8 reads u16 a, u16 b, u16 count with no
@@ -1341,13 +1357,17 @@ def run(port: int, account: str) -> bool:
     # u32 下一点体力到达的时间 -> +0xdc}. The top bar renders
     # max(0, nextEnergyTime - serverTime) as mm:ss, so the value has to be an
     # absolute timestamp and it has to move when a fight spends the bar.
-    client.pushes.clear()
     energy_before_push = role_snapshot(client)["energy"]
+    # cs_role_info itself pushes 0x27CB + 0x2782, so drain those first: the frame
+    # this step is after is the one the settlement queues.
+    client.call(CMD_VERSION)
+    client.pushes.clear()
     energy_fight = challenge(client, 1, DUNGEON_1)
     # The push rides behind the settlement reply, so it is only read while waiting
-    # for the *next* reply -- the role snapshot call is that next reply.
-    snapshot_after_energy = role_snapshot(client)
+    # for the *next* reply; CMD_VERSION is that reply and queues nothing itself.
+    client.call(CMD_VERSION)
     energy_frame = next((p for p in client.pushes if p.cmd == 0x2782), None)
+    snapshot_after_energy = role_snapshot(client)
     pushed_energy = pushed_next = None
     if energy_frame is not None:
         r = Reader(energy_frame.payload)

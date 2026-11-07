@@ -1064,6 +1064,11 @@ void World::OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // the client read the uid as 0 and the name length as 0x0100: that is why the
   // top bar showed 等级 300 / garbage 钻石 ever since the first slice.
   WriteRoleSnapshot(*role, out);
+  // The snapshot has no energy-cap slot (the client keeps it in TK_RoleData+0x100
+  // and fills it from sc_role_base_config 0x27CB, which the client never asks for
+  // and does not dispatch when pushed -- see the 0x27CB note in world.hpp), so all
+  // this push does is rebuild the 体力 label from the snapshot's value.
+  PushEnergy(session);
 }
 
 void World::OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

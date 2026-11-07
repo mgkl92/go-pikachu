@@ -180,6 +180,17 @@ inline constexpr uint16_t kScRoleUpdateGold = 0x277F;  // {u32 钻石}
 // timestamp (see NextEnergyTime in world.cpp), so the top bar renders a real
 // countdown instead of keeping a stale number after a battle spends energy.
 inline constexpr uint16_t kScRoleUpdateEnergy = 0x2782;  // {u16 体力, u32 下一点时间}
+// Do NOT bother pushing 0x27CB. TK_RoleData::sc_role_base_config @0x1e346f4
+// would read {u8 energyMax -> +0x100 (u16 store), u8 discoveryTimesMax -> +0x102}
+// and +0x100 is the denominator of the header's 体力：%hd/%d label
+// (TK_LayerRoleInfoHeader::updateBuffs @0x1d446e4), but the frame never reaches
+// that handler: frida shows sc_role_update_energy (0x2782) firing while
+// sc_role_base_config stays silent, even though TK_RoleData::C2 @0x1e37a4c does
+// registerResponseObject(0x27CB). Countersign: PM_LayerHonorShop::C2 @0x16279b8
+// registers 0x27CB as well, so the slot is contested. The cap therefore stays at
+// whatever uninitialised value the role struct was born with (真机 120/41728 与
+// 120/52528 两次不同), and nothing we send can fix it without a client patch.
+inline constexpr uint16_t kScRoleBaseConfig = 0x27CB;  // 未接: 推了也不 dispatch
 // Mailbox categories (kmMailsTable). Only the width matters for now: the server
 // hands every mail a box and the client asks for one box at a time.
 inline constexpr uint8_t kMailBoxCount = 5;
