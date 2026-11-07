@@ -142,7 +142,8 @@ class Client:
         # request (0x2984 full bag, 0x296D item equipment, 0x3B67 team fight
         # power). They may arrive between request/reply pairs; buffer them
         # instead of failing the call.
-        while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3084, 0x308B):
+        while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3084, 0x308B,
+                               0x277D, 0x277F):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -229,44 +230,52 @@ def panel_damage(client: "Client") -> int:
 
 
 def role_snapshot(client: "Client") -> dict:
-    """Parse the 62-field cs_role_info snapshot.
+    """Parse the 93-field cs_role_info snapshot.
 
-    TK_RoleData::sc_role_info writes the fields in the reverse of the order the
-    server emits them, so this mirrors WriteRoleSnapshot(). Keep this the only
-    copy: persistence_check reads energy and stage progress from it too.
+    The sequence is the one TK_RoleData::sc_role_info @0x1e38450 reads, one
+    SerBuffer::Read* per field. protocol.yaml is NOT reliable here: from field 34
+    on it disagrees with the disassembly, so the field numbers below (金币 == 66,
+    钻石 == 68) come from the stores the client makes into TK_RoleData
+    (getCurrency @0x1e2f7c8 maps 金币 to +0x78, 钻石 to +0x88).
     """
     r = Reader(client.call(CMD_ROLE_INFO).payload)
     snap = {}
-    snap["code"] = r.u8()
-    snap["uid"] = r.u32(); snap["name"] = r.string(); snap["sex"] = r.u8()
-    snap["desc"] = r.string(); snap["unnamed"] = r.u32()
-    snap["level"] = r.u16(); snap["coin"] = r.u64(); snap["gold"] = r.u64()
-    snap["gold_used"] = r.u32(); snap["gold_pay"] = r.u8()
-    r.u16(); r.u32(); r.u32(); r.u16(); r.u8(); r.u8(); r.u8(); r.u8(); r.u16(); r.u16()
-    snap["clan"] = r.u32(); snap["exp"] = r.u16(); snap["reputation"] = r.u64()
-    snap["gold_boune"] = r.u32()
-    snap["vip"] = r.u32(); snap["energy"] = r.u32()
-    r.u16(); r.u16(); r.u16(); r.u8(); r.u8(); r.u8(); r.u8()
-    r.u16(); r.u16(); r.u8(); r.u32(); r.u16(); r.u16(); r.u32(); r.u32(); r.u8(); r.u8()
-    r.u16(); r.u32(); r.u32(); r.u32(); r.u16(); r.u16(); r.u32(); r.u32()
-    snap["first_ger"] = r.u16()
-    r.u32(); r.u32(); r.u32(); r.u32()
-    r.u8()
-    r.u32(); r.u32(); r.u32(); r.u32()
+    snap["uid"] = r.u32()
+    snap["name"] = r.string()
+    snap["sex"] = r.u8()
+    snap["desc"] = r.string()
+    r.u32()
+    snap["level"] = r.u16()
+    r.u64(); r.u64(); r.u64(); r.u32(); r.u32(); r.u32()
+    r.u8(); r.u32(); r.u16(); r.u16(); r.u32(); r.u16()
+    r.u32(); r.u16(); r.u16(); r.u8(); r.u8(); r.u8()
+    r.u8(); r.u8(); r.u8(); r.u16(); r.u16(); r.u16()
+    r.u16(); r.u8(); r.u32(); r.u32(); r.u16(); r.u16()
+    r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u32()
+    r.u32(); r.u16(); r.u32(); r.u32(); r.u32(); r.u16()
+    r.u16(); r.u32(); r.u32(); r.u16(); r.u32(); r.u32()
+    r.u32(); r.u32(); r.u8(); r.u32(); r.u32(); r.u32()
+    r.u32(); r.u32(); r.u32(); r.u16()
+    snap["exp"] = r.u64()
+    snap["coin"] = r.u64()
+    snap["badge"] = r.u64()
+    snap["gold"] = r.u32()
+    r.u32(); r.u32(); r.u8()
+    snap["vip"] = r.u32()
+    r.u16(); r.u16()
+    snap["energy"] = r.u32()
+    r.u16(); r.u32(); r.u16(); r.u16(); r.u8(); r.u8()
+    r.u8(); r.u8(); r.u8(); r.u8(); r.u16(); r.u16()
+    r.u16(); r.u16(); r.u8(); r.u32()
     snap["stage"] = r.u32()
+    r.u32()
+    snap["first_ger"] = 0  # no anchored slot in this reply yet
     return snap
 
 
 def read_gold(client: "Client") -> int:
-    """Parse just far enough into cs_role_info to read the 金币 field.
-
-    WriteRoleSnapshot maps client field 7 (setCoin) to role.gold and field 8
-    (setGold) to role.diamond, so the value the bag shows as 金币 is setCoin.
-    """
-    r = Reader(client.call(CMD_ROLE_INFO).payload)
-    r.u8(); r.u32(); r.string(); r.u8(); r.string(); r.u32()
-    r.u16()            # level
-    return r.u64()     # setCoin == role.gold
+    """The 金币 number the top bar shows (field 66 == TK_RoleData+0x78)."""
+    return role_snapshot(client)["coin"]
 
 
 def bag_items(client: "Client") -> list[tuple[int, int]]:
@@ -404,6 +413,26 @@ def mail_draw_all(client: "Client") -> tuple[list[dict], int | None]:
     return blocks, (r.u8() if r.pos < len(r.data) else None)
 
 
+def currency_pushes(client: "Client") -> tuple[int | None, int | None, int | None]:
+    """Read the two top-bar pushes queued by the last call.
+
+    TK_RoleData::onServerMsgRecv @0x1e3bbd8 sends 0x277D to sc_role_update_coin
+    ({u64 金币, u64 徽章}) and 0x277F to sc_role_update_gold ({u32 钻石}). Neither
+    is in protocol.yaml: they are pure pushes, so the client only sees them when
+    they arrive after a reply. A cheap request flushes the socket.
+    """
+    client.call(CMD_VERSION)  # flush: pushes ride behind the next reply
+    coin_frame = next((p for p in client.pushes if p.cmd == 0x277D), None)
+    gold_frame = next((p for p in client.pushes if p.cmd == 0x277F), None)
+    coin = badge = diamond = None
+    if coin_frame is not None:
+        r = Reader(coin_frame.payload)
+        coin, badge = r.u64(), r.u64()
+    if gold_frame is not None:
+        diamond = Reader(gold_frame.payload).u32()
+    return coin, badge, diamond
+
+
 def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
     """cs_battle_challenge (0x27DE): u8 status, and on 1 the settlement payload.
 
@@ -503,18 +532,21 @@ def run(port: int, account: str) -> bool:
                          f"level={level} energy={energy} gers={ger_count}")
 
     # 3. role info
-    # 62-field snapshot, order reversed from TK_RoleData::sc_role_info.
+    # 93-field snapshot, in the order TK_RoleData::sc_role_info reads it.
     snap = role_snapshot(client)
-    code = snap["code"]
     name_real = snap["name"]
     level, exp, highest = snap["level"], snap["exp"], snap["stage"]
-    coin, gold, energy, first_ger = snap["coin"], snap["gold"], snap["energy"], snap["first_ger"]
-    failures += not step("cs_role_info (62 fields)",
-                         code == 0 and level == 1 and coin == 0 and gold == 0
-                         and energy == 120 and first_ger == 5020,
+    coin, gold, energy = snap["coin"], snap["gold"], snap["energy"]
+    # No status byte in this reply (see OnRoleInfo): the uid and name echo are
+    # the proof that fields 1 and 2 start at byte 0 of the payload -- a leading
+    # u8 would turn the uid into (0 << 24) and the name length into 0x0100.
+    failures += not step("cs_role_info (93 fields, no status byte)",
+                         snap["uid"] == role_id and name_real == role_name and level == 1
+                         and coin == 0 and gold == 0
+                         and energy == 120 and exp == 0,
                          f"uid={snap['uid']} name={name_real} lv={level} coin={coin} "
-                         f"gold={gold} vip={snap['vip']} energy={energy} "
-                         f"firstGer={first_ger} stage={highest}")
+                         f"gold={gold} badge={snap['badge']} vip={snap['vip']} "
+                         f"energy={energy} exp={exp} stage={highest}")
 
     # 4. ger list
     # TK_GerManager::sc_ger_info @0x1eaf2c8 reads u16 a, u16 b, u16 count with no
@@ -1220,6 +1252,47 @@ def run(port: int, account: str) -> bool:
     failures += not step("a second batch claim answers the nothing tip",
                          empty_blocks == [] and empty_status == 2,
                          f"blocks={empty_blocks} status={empty_status}")
+
+    # 13f. Top-bar currency pushes. 0x277D (金币 + 徽章, two u64) and 0x277F
+    # (钻石, one u32) have no request of their own; the client's handler names
+    # mirror ours (its "gold" is 钻石, its "coin" is 金币). A mail carrying the
+    # two currency item ids moves both counters at once, which is the cheapest way
+    # to check that each frame carries the right number.
+    snapshot_before_push = role_snapshot(client)
+    client.pushes.clear()
+    mail_grant(client, MAIL_BOX, MAIL_TID, "gold mail", 20007, 1000)
+    mail_grant(client, MAIL_BOX, MAIL_TID, "diamond mail", 20008, 500)
+    blocks_currency, status_currency = mail_draw_all(client)
+    coin, badge, diamond = currency_pushes(client)
+    snapshot_after_push = role_snapshot(client)
+    failures += not step(
+        "0x277D carries the 金币 the claim just paid (and 徽章 stays 0)",
+        status_currency == 1 and len(blocks_currency) == 1
+        and coin == snapshot_before_push["coin"] + 1000 and badge == 0
+        and snapshot_after_push["coin"] == coin,
+        f"status={status_currency} push={coin}/{badge} "
+        f"snapshot {snapshot_before_push['coin']} -> {snapshot_after_push['coin']}")
+    failures += not step(
+        "0x277F carries the 钻石 the claim just paid",
+        diamond == snapshot_before_push["gold"] + 500
+        and snapshot_after_push["gold"] == diamond,
+        f"push={diamond} snapshot {snapshot_before_push['gold']} -> "
+        f"{snapshot_after_push['gold']}")
+    # A spend has to refresh the bar as well, not just a payout: the egg costs
+    # diamonds, so the same frame must report the reduced number.
+    snapshot_before_egg = role_snapshot(client)
+    client.pushes.clear()
+    egg_bought = shop_buy(client, SHOP_EGG_ID, SHOP_GOODS_EGG_DIAMOND)
+    egg_coin, egg_badge, egg_diamond = currency_pushes(client)
+    snapshot_after_egg = role_snapshot(client)
+    failures += not step(
+        "0x277D/0x277F follow a spend too (cs_shop_buy with diamonds)",
+        egg_bought == 1 and egg_diamond == snapshot_after_egg["gold"]
+        == snapshot_before_egg["gold"] - SHOP_GOODS_EGG_DIAMOND_PRICE
+        and egg_coin == snapshot_before_egg["coin"] and egg_badge == 0,
+        f"status={egg_bought} push coin/badge/diamond={egg_coin}/{egg_badge}/"
+        f"{egg_diamond} snapshot {snapshot_before_egg['gold']} -> "
+        f"{snapshot_after_egg['gold']}")
 
     # 14. world boss: a fight adds damage and the next panel open reports it.
     # cs_nanm_fight -> 0x3090 reads u8 result, u16 prefix, u16 fighter count.

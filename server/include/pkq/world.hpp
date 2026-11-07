@@ -161,6 +161,19 @@ inline constexpr uint8_t kMailDeleteMissing = 2;
 // carries the pre-claim count until the whole panel is rebuilt.
 inline constexpr uint16_t kCmdMailDrawAll = 0x2CB6;
 inline constexpr uint8_t kMailDrawAllNothing = 2;
+// Top-bar currency pushes. TK_RoleData::onServerMsgRecv @0x1e3bbd8 dispatches
+// 0x277D to sc_role_update_coin @0x1e31e54 and 0x277F to sc_role_update_gold
+// @0x1e31f7c. Neither has an entry in protocol.yaml: they are pure server pushes,
+// which is how the bag/coin labels refresh without another cs_role_info.
+// Widths and slot names come from TK_RoleData::getCurrency @0x1e2f7c8, whose jump
+// table at 0x23fea60 maps kmCurrency_Type 1..9 onto the role struct:
+//   1 钻石 +0x88 u32, 2 金币 +0x78 u64, 3 徽章 +0x80 u64, 4 积分 +0x90 u32,
+//   6 公会货币 +0x94 u32, 9 奥义结晶 +0x98 u32; 5/7/8 fall through to 0.
+// So 0x277D = {u64 金币, u64 徽章} and 0x277F = {u32 钻石}. Note the client's
+// naming is the mirror of ours: its "gold" handler carries 钻石 and its "coin"
+// handler carries 金币.
+inline constexpr uint16_t kScRoleUpdateCoin = 0x277D;  // {u64 金币, u64 徽章}
+inline constexpr uint16_t kScRoleUpdateGold = 0x277F;  // {u32 钻石}
 // Mailbox categories (kmMailsTable). Only the width matters for now: the server
 // hands every mail a box and the client asks for one box at a time.
 inline constexpr uint8_t kMailBoxCount = 5;
@@ -362,6 +375,10 @@ class World {
   // the first persisted role so a fresh socket can load real data.
   void EnsureRoleBound(SessionState* session);
   void QueuePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> payload);
+  // Queues 0x277D (金币 + 徽章) and 0x277F (钻石) for the session's role. Every
+  // handler that spends or pays 金币/钻石 calls this right before returning, so
+  // the top bar follows the numbers without waiting for the next cs_role_info.
+  void PushCurrency(SessionState* session);
   void WriteRoleSummary(const Role& role, SerBuffer* out);
   // Full 62-field snapshot matching TK_RoleData::sc_role_info.
   void WriteRoleSnapshot(const Role& role, SerBuffer* out);
