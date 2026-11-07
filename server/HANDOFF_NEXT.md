@@ -470,6 +470,39 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
 另外补了体力推送 0x2782 = `{u16 体力, u32 下一点绝对时间}`（`sc_role_update_energy`
 @0x1e32140），战斗/扫荡/买体力后顶栏体力条和倒计时立刻刷新。
 
+**已知流程断点：试炼窟/世界BOSS 的返回箭头（未修完，2026-11-08 01:2x）**
+
+现状：点右上角返回箭头没反应，只能系统返回键 → 弹「确认退出游戏」。
+
+已确认（frida / 反编译）：
+- 箭头**有**接线：`PM_LayerProvingMain::onCloseClicked @0x17741fc` →
+  `PM_FunctionManager::goFunction(301, this)`；它的
+  `onResolveCCBCCMenuItemSelector @0x1774250` 只认三个名字
+  `onCloseClicked` / `OnMoneyClick` / `OnPaoHuanClick`（字符串在
+  `0x2378950 / 0x23b8ca0 / 0x23b8cb0`），都不匹配就返回 null。
+- 世界BOSS 面板：`TK_NodeNanMan::onCloseClick @0x1de5464`，resolver
+  `onResolveCCBCCMenuItemSelector @0x1de3a8c`（另有
+  `onResolveCCBCCControlSelector @0x1de55a8`）。
+- 真机点箭头位置会激活一个 **listener=null** 的 `CCMenuItemImage`
+  （frida 打印 `item=CCMenuItemImage target=None`）——也就是 CCB 里的 selector
+  名字没被 resolver 认出来，`m_pListener` 留空，点了什么也不做。
+
+下一步（很便宜）：hook `0x1774250` / `0x1de3a8c` 在建层时打印进来的
+`pSelectorName` 和返回值，确认 CCB 用的名字到底叫什么；若确实不匹配，把
+`0x17742b0` 的 `cbnz w0, 0x1774260`（不匹配→返回 null）改成
+`b 0x17742c0`（不匹配→按 `onCloseClicked` 处理），一条指令就能让箭头复活。
+需要的话给 `patch_client_loading.py` 加 `--m11`。
+
+**坐标换算（踩过的坑）**：客户端设计分辨率 640×1223 被**非等比**拉伸到
+1080×2340，所以 `device_x = logical_x × 1.6875`、`device_y = y_from_top × 1.9131`
+（**不是**等比 + 黑边）。之前一堆「点了没反应」是算错 y（把箭头点在 223 而不是
+约 226~335），别照抄旧坐标。
+
+**另一个坑**：面板层（`PM_LayerProvingMain`、`TK_NodeNanMan` …）**不在**
+`CCDirector::getRunningScene()` 的子树里，`frida_dump_scene.py` 走树看不到它们；
+要抓实例就 hook 它的 `C2`（`PM_LayerProvingMain::C2 @0x17749e4`、
+`TK_NodeNanMan::C2 @0x1de5c44`）。
+
 下一刀候选（按收益/风险）：
 1. ~~邮件~~ **切片 1–2 已做**（`30e381a` 收件箱/领取、`32cf920` 批量领取/删除；
    0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取 / 0x2CB6 批量 / 0x2C90 删除，
