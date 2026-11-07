@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-command M5 launch: fix20 client + normal server + loading scene install.
+# One-command M5 launch: fix28 client (fix20 patches + --m6 --m6b --m10) + normal server + loading scene install.
 #
 # Verified path (HANDOFF_M5 0.5):
 #   fix20 (allowShow=0, setRoleHeadFrame=ret, lazyInit CAS)
@@ -12,14 +12,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
 
-SO=${PKQ_CLIENT_SO:-build/libgame_fix27.so}
+SO=${PKQ_CLIENT_SO:-build/libgame_fix28.so}
 PY=~/pkq-venv/bin/python
 PORT=12381
 
 if [ ! -f "$SO" ]; then
   echo "generating $SO from fix12"
-  if [ "$SO" = "build/libgame_fix27.so" ]; then
-    python3 tools/patch_client_loading.py --in build/libgame_fix12.so --out "$SO" --m6 --m6b
+  if [ "$SO" = "build/libgame_fix28.so" ]; then
+    python3 tools/patch_client_loading.py --in build/libgame_fix12.so --out "$SO" \
+        --m6 --m6b --m10
   else
     python3 tools/patch_client_loading.py --in build/libgame_fix12.so --out "$SO"
   fi

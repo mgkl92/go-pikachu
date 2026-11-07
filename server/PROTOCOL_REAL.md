@@ -297,7 +297,9 @@ repeat count:
 推 0x27CB 时 `sc_role_base_config @0x1e346f4` 不命中（本地
 `SocketClient::testResponse` 注入也一样）。所以顶栏 `体力：%hd/%d` 的分母
 （`TK_RoleData+0x100`）永远是 `TK_RoleData` 构造时那块未初始化内存，每次启动
-不同（真机见过 41728 / 52528 / 53104）。服务端无解，只能改客户端。
+不同（真机见过 41728 / 52528 / 53104）。服务端无解，只能用客户端补丁
+（`patch_client_loading.py --m10` 在 `TK_RoleData::C2` 里写 120，真机已验
+`120/120`）。
 
 三个推论：
 

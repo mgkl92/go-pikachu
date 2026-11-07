@@ -440,16 +440,21 @@ M9 切片 2（`6bfba72`）：**商店购买**。`cs_shop_buy`（0x29D0）请求
 「等级 300 / 钻石乱数」的根因，真机已确认等级/经验条恢复。`feac5e2` 当时写下的
 「93 字段」是错的，见下面 62 字段的正解。
 
-**真机已验（2026-11-07 23:30，冷启动后主城）**：顶栏
-`金币 6.00千 / 徽章 0 / 钻石 0 / 体力 120/53104`，等级 5、经验条 99%。
-金币和体力分子都对了（之前是 0）。**遗留**：体力的分母（`TK_RoleData+0x100`
-`energyMax`）仍是垃圾值，每次启动不同（41728 / 52528 / 53104）。它只能由
-`sc_role_base_config`（0x27CB）写入，而客户端**不 dispatch** 这个包（frida 对照：
-0x2782 的 `sc_role_update_energy` 会命中，0x27CB 的 `sc_role_base_config`
-不命中，即使 `TK_RoleData::C2 @0x1e37a4c` 确实
-`registerResponseObject(0x27CB)`；同一个 cmd 还被
-`PM_LayerHonorShop::C2 @0x16279b8` 注册，槽位是争用的）。要修只能改客户端
-（fix 版 so 里给 +0x100 一个常量），服务端侧无解。
+**真机已验（2026-11-08 00:39，冷启动后主城）**：顶栏
+`金币 6.00千 / 徽章 0 / 钻石 0 / 体力 120/120`，等级 5、经验条 99%。
+金币和体力分子都由 62 字段快照提供，体力的分母由**客户端补丁**提供：
+`sc_role_base_config`（0x27CB）虽然被 `TK_RoleData::C2 @0x1e37a4c`
+`registerResponseObject` 过，但客户端**不 dispatch** 这个包（frida 对照：0x2782
+的 `sc_role_update_energy` 命中，0x27CB 的 `sc_role_base_config` 不命中；同一个
+cmd 还被 `PM_LayerHonorShop::C2 @0x16279b8` 注册，槽位争用），所以
+`TK_RoleData+0x100` 一直是构造时的未初始化堆（三次启动见过 41728 / 52528 /
+53104）。既然改客户端是允许的，`patch_client_loading.py --m10` 在
+`TK_RoleData::C2` 里把 120 直接写进 `+0x100`，一次解决。
+
+**踩坑**：补丁桩里的返回跳转必须是真 `bl`（0x94xxxxxx）。用 `b_enc()` 发出的 `b`
+不会回到桩，构造函数在 `str CCObject vtable` 之前就返回，下一个跑起来的
+`PM_GalacticaManager::C2` 会在 `blr x3` 上 SIGSEGV（`pc=0x2bf1200`，零填充区）。
+`b_enc` 只适合纯跳转。
 
 **顶栏金币/体力显示 0 的根因已找到并修掉**（`cs_role_info` 的帧本来就只有 62
 字段，`feac5e2` 的「93 字段」是错的）。旧版按函数地址线性扫 `Read*` 调用，看到的是
@@ -470,8 +475,8 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
    0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取 / 0x2CB6 批量 / 0x2C90 删除，
    `sMailCell` 与 `p_reward` 布局见 `M10_MAIL.md`，真机验过）。
 1b. ~~顶栏金币/体力~~ **已做并真机验过**（本轮）：62 字段真实布局 + 体力推送
-   0x2782；断言在 `vertical_slice` 3b/13f/13g、`persistence_check` 阶段 7。
-   唯一遗留是体力分母（见 §1 的 0x27CB 结论，服务端无解）。
+   0x2782 + 客户端补丁 `--m10`（体力上限 120）；断言在 `vertical_slice`
+   3b/13f/13g、`persistence_check` 阶段 7。真机顶栏 `120/120`。
 2. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/修行/
    精灵印记/联盟金币 —— 槽位现已按真实偏移接上（9 徽章 +0x80、12 积分 +0x90、
    43 公会货币 +0x94、45 奥义 +0x98、46 荣誉 +0x9c、47 竞技场积分 +0xa0、

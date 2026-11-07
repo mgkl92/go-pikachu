@@ -187,9 +187,9 @@ inline constexpr uint16_t kScRoleUpdateEnergy = 0x2782;  // {u16 体力, u32 下
 // that handler: frida shows sc_role_update_energy (0x2782) firing while
 // sc_role_base_config stays silent, even though TK_RoleData::C2 @0x1e37a4c does
 // registerResponseObject(0x27CB). Countersign: PM_LayerHonorShop::C2 @0x16279b8
-// registers 0x27CB as well, so the slot is contested. The cap therefore stays at
-// whatever uninitialised value the role struct was born with (真机 120/41728 与
-// 120/52528 两次不同), and nothing we send can fix it without a client patch.
+// registers 0x27CB as well, so the slot is contested. The cap is seeded on the
+// client side instead -- `patch_client_loading.py --m10` stores 120 into +0x100
+// in TK_RoleData::C2, and the 真机 bar now reads 120/120.
 inline constexpr uint16_t kScRoleBaseConfig = 0x27CB;  // 未接: 推了也不 dispatch
 // Mailbox categories (kmMailsTable). Only the width matters for now: the server
 // hands every mail a box and the client asks for one box at a time.

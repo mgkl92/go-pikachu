@@ -27,7 +27,19 @@ Three independent fixes, all discovered while driving TK_SceneLoading:
    state 3 makes the panel skip onResetWnd entirely (raw CCB with a spinner),
    so the state-2 arm is redirected into the state-3 arm instead.
 
-5. `SocketClient::lazyInitThreadSemphore` has a check-then-set race: ~20 modules
+5. `--m10`: the top bar renders 体力 as "%hd/%d" from `TK_RoleData+0xc4`
+   (energy, sent by cs_role_info) and `+0x100` (energyMax). Only
+   `sc_role_base_config` (0x27CB) writes `+0x100`, and the client both never
+   sends `cs_role_base_config` (0x27CA) and does not dispatch 0x27CB when the
+   server pushes it, so the denominator was uninitialised heap: the label read
+   120/52528, 120/41728 and 120/53104 on three launches. Seed the cap in
+   `TK_RoleData::C2` instead, by redirecting its `bl CCObject::C2` through a stub
+   that does `movz w1,#120; strh w1,[x19,#0x100]` first. Note the stub's return
+   jump has to be a real `bl` (0x94...), not the `b` that b_enc() emits --
+   a `b` never comes back, so the ctor returns before the vtable store and the
+   next manager to run (`PM_GalacticaManager::C2`) segfaults at `blr x3`.
+
+6. `SocketClient::lazyInitThreadSemphore` has a check-then-set race: ~20 modules
    call Send at once, every caller sees the "started" byte as 0 and creates another
    connect/recv thread. All recv threads read the same `[SocketClient+0x20]` fd, so
    they steal each other's bytes and the 200-reply loading burst desynchronises
@@ -45,6 +57,7 @@ import struct
 import sys
 
 CAVE = 0x1219078           # zero-filled, not covered by any dynamic symbol
+CAVE2 = 0x10B5140          # another alignment gap, for the --m10 ctor stub
 CREATE = 0x1129CF0         # lazyInitThreadSemphore: bl _Znwm
 RET_BLOCK = 0x1129CD4      # original return path (restores x19/x20 and sp)
 
@@ -53,6 +66,12 @@ def b_enc(pc, target):
     offset = (target - pc) >> 2
     assert -(1 << 25) <= offset < (1 << 25), (hex(pc), hex(target))
     return 0x14000000 | (offset & 0x03FFFFFF)
+
+
+def bl_enc(pc, target):
+    offset = (target - pc) >> 2
+    assert -(1 << 25) <= offset < (1 << 25), (hex(pc), hex(target))
+    return 0x94000000 | (offset & 0x03FFFFFF)
 
 
 def cbnz(pc, target, rt):
@@ -69,6 +88,8 @@ def main():
                         help="also skip PM_LayerAllResult::showHarm2 (enemy harm chart)")
     parser.add_argument("--m6b", action="store_true",
                         help="also render the world-boss fight panel for state 2")
+    parser.add_argument("--m10", action="store_true",
+                        help="also seed TK_RoleData+0x100 (体力上限) with 120")
     args = parser.parse_args()
 
     data = bytearray(open(args.src, "rb").read())
@@ -107,6 +128,28 @@ def main():
         #   0x1de8100  b.eq 0x1de8e20  ->  b.eq 0x1de8380
         patch(0x1DE8100, "00690054", struct.pack("<I", 0x54001400),
               "world-boss fight panel")
+
+    if args.m10:
+        # The top bar renders 体力 as "%hd/%d": the numerator is +0xc4 (energy,
+        # carried by cs_role_info), the denominator is +0x100 (energyMax), which
+        # only TK_RoleData::sc_role_base_config writes. The client never sends
+        # cs_role_base_config (0x27CA) and does not dispatch the reply 0x27CB when
+        # the server pushes it, so +0x100 keeps whatever uninitialised heap the
+        # ctor landed on -- the label read 120/52528 on device, and 41728 and
+        # 53104 on two other launches. Seed it in the ctor instead: TK_RoleData::C2
+        # keeps `this` in x19 and the bl at 0x1e3789c is its third instruction, so
+        # redirect it through a stub that stores the cap first.
+        patch(0x1E3789C, "eee80394", struct.pack("<I", b_enc(0x1E3789C, CAVE2)),
+              "role ctor energy cap")
+        assert data[CAVE2:CAVE2 + 0x10] == b"\x00" * 0x10, "cave2 is not empty"
+        stub2 = [
+            (0x00, 0x52800F01),                                # movz w1, #120
+            (0x04, 0x79020261),                                # strh w1, [x19,#0x100]
+            (0x08, bl_enc(CAVE2 + 0x08, 0x1F31C54)),           # bl CCObject::C2
+            (0x0C, b_enc(CAVE2 + 0x0C, 0x1E378A0)),            # b  0x1e378a0
+        ]
+        for off, ins in stub2:
+            data[CAVE2 + off:CAVE2 + off + 4] = struct.pack("<I", ins)
 
     # 3. lazyInitThreadSemphore: branch to the CAS stub.
     patch(0x1129CD0, "93124039", struct.pack("<I", b_enc(0x1129CD0, CAVE)),
