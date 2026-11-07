@@ -291,6 +291,14 @@ repeat count:
 | 61 | u32 | `setLeagueCoin` | +0xb0 | 联赛币 |
 | 62 | u32 | `setCandyCoin` | +0xb4 | 砸蛋积分 |
 
+一条**反向**结论：`0x27CB`（`sc_role_base_config`，`{u8 体力上限, u8 探索上限}`）
+虽然被 `TK_RoleData::C2 @0x1e37a4c` `registerResponseObject` 过，但客户端
+**不会 dispatch 它**——frida 实测：推 0x2782 时 `sc_role_update_energy` 命中，
+推 0x27CB 时 `sc_role_base_config @0x1e346f4` 不命中（本地
+`SocketClient::testResponse` 注入也一样）。所以顶栏 `体力：%hd/%d` 的分母
+（`TK_RoleData+0x100`）永远是 `TK_RoleData` 构造时那块未初始化内存，每次启动
+不同（真机见过 41728 / 52528 / 53104）。服务端无解，只能改客户端。
+
 三个推论：
 
 - **货币挨着经验**（7/8/9/10），不在帧尾。`TK_RoleData::getCurrency @0x1e2f7c8`

@@ -48,6 +48,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `6bfba72` | **M9 切片 2 商店**：`cs_shop_buy` 0x29D0→0x29D1 + `cs_shop_buy_num` 0x29CD→0x29CE + `MoneyType` 钉死（currency.xml）+ schema v10 | 断言（500 金币买 12001、限购 8、货币 2/3/6、VIP 7、SIGKILL 存活）|
 | `30e381a` | **M10 切片 1 邮件**：`cs_mail_unread_num` 0x2C9C / `cs_mail_info` 0x2C89 / `cs_mail_draw_reward` 0x2C8E + `sMailCell` 记录布局（`TK_MailsOperator::insert`）+ schema v11 | **真机**（列表 / 详情 / 获得图标 / 领取 / 红点）+ 断言（7 条 + SIGKILL 3 条）|
 | `feac5e2` | **顶栏货币推送**：`sc_role_update_coin` 0x277D `{u64 金币,u64 徽章}` / 0x277F `{u32 钻石}`（当时误改成 93 字段，已由本轮修正） | 断言（ payout/spend 两路推送）+ 真机（等级 5 / 经验条 99% 恢复）|
+| `4302c36` | 登录时补一帧 0x2782（体力条随快照刷新）；`0x27CB` 证明推不动（frida 对照）写进 `world.hpp` | 断言（3b）+ 真机（120/53104）+ frida |
 | `7c02178` | **顶栏收口**：`cs_role_info` 按真实 **62 字段**下发（旧「93 字段」是线性扫描误读，金币/体力落在帧外）+ 体力推送 0x2782 `{u16 体力, u32 下一点绝对时间}` | 断言（62 字段全消费、13f/13g 推送、阶段 7 倒计时）+ SIGKILL；**真机待验** |
 | `32cf920` | **M10 切片 2 邮件**：`cs_mail_draw_all` 0x2CB6→0x2CB7（聚合一个 `p_reward` 块）+ `cs_mail_delete` 0x2C90→0x2C91 + `p_reward`/`TK_RewardData` 布局 | **真机**（批量领取弹窗 + `经验果实*3` + 「没有邮件可领取了」+ 详情「关闭」删信）+ 断言（7 条 + SIGKILL 1 条）|
 
@@ -438,6 +439,17 @@ M9 切片 2（`6bfba72`）：**商店购买**。`cs_shop_buy`（0x29D0）请求
 @0x1e38450 序言直接 ReadUINT32，没有 skip）—— 旧 62 字段 + 状态字节是顶栏
 「等级 300 / 钻石乱数」的根因，真机已确认等级/经验条恢复。
 
+**真机已验（2026-11-07 23:30，冷启动后主城）**：顶栏
+`金币 6.00千 / 徽章 0 / 钻石 0 / 体力 120/53104`，等级 5、经验条 99%。
+金币和体力分子都对了（之前是 0）。**遗留**：体力的分母（`TK_RoleData+0x100`
+`energyMax`）仍是垃圾值，每次启动不同（41728 / 52528 / 53104）。它只能由
+`sc_role_base_config`（0x27CB）写入，而客户端**不 dispatch** 这个包（frida 对照：
+0x2782 的 `sc_role_update_energy` 会命中，0x27CB 的 `sc_role_base_config`
+不命中，即使 `TK_RoleData::C2 @0x1e37a4c` 确实
+`registerResponseObject(0x27CB)`；同一个 cmd 还被
+`PM_LayerHonorShop::C2 @0x16279b8` 注册，槽位是争用的）。要修只能改客户端
+（fix 版 so 里给 +0x100 一个常量），服务端侧无解。
+
 **顶栏金币/体力显示 0 的根因已找到并修掉**（`cs_role_info` 的帧本来就只有 62
 字段，`feac5e2` 的「93 字段」是错的）。旧版按函数地址线性扫 `Read*` 调用，看到的是
 失败路径里的重复读，于是把 7/8/9/10（经验/金币/徽章/钻石）之后的东西整体后移，
@@ -456,9 +468,9 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
 1. ~~邮件~~ **切片 1–2 已做**（`30e381a` 收件箱/领取、`32cf920` 批量领取/删除；
    0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取 / 0x2CB6 批量 / 0x2C90 删除，
    `sMailCell` 与 `p_reward` 布局见 `M10_MAIL.md`，真机验过）。
-1b. ~~顶栏金币/体力~~ **已做**（本轮）：62 字段真实布局 + 体力推送 0x2782；
-   协议断言已过（`vertical_slice` 13f/13g、`persistence_check` 阶段 7），
-   **真机待验**（下次冷启动看顶栏）。
+1b. ~~顶栏金币/体力~~ **已做并真机验过**（本轮）：62 字段真实布局 + 体力推送
+   0x2782；断言在 `vertical_slice` 3b/13f/13g、`persistence_check` 阶段 7。
+   唯一遗留是体力分母（见 §1 的 0x27CB 结论，服务端无解）。
 2. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/修行/
    精灵印记/联盟金币 —— 槽位现已按真实偏移接上（9 徽章 +0x80、12 积分 +0x90、
    43 公会货币 +0x94、45 奥义 +0x98、46 荣誉 +0x9c、47 竞技场积分 +0xa0、
@@ -583,9 +595,8 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   0x2C90 把邮件删掉（真机两次确认）；标题栏的 ✕ 才只关窗。
   批量领取后客户端会先 `removeALLMessage` 再弹窗，所以列表会瞬间清空、
   红点滞后，重开面板才回正。
-- **本轮改了 `sc_role_info` / 新增 0x2782**，`12381` 上跑的还是旧进程：真机验收
-  前先 `pkill -f "pkq-server --port 12381"` 再起（否则顶栏金币/体力仍是 0，会
-  误判成没修好）。
+- `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
+  以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
 - 服务端 `12381` 跑的是**最新二进制**（schema v11：`dungeon_clear` +
   `chapter_reward` + `dungeon_attempt` + `shop_purchase` + `mail`；载入日志
   `230 chapters, 2267 dungeons, 39 special dungeons` 后跟
