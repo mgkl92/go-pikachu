@@ -6,10 +6,17 @@
 ---
 
 接手 `pkq-server`：《去吧皮卡丘 / 热血精灵王》的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6、M7 已完成，M8（副本与章节链）已收口，
-M9（经济系统）切片 1–2 已落地**（买体力、商店购买），
-**M10（邮件）切片 1–2 已落地并真机验过**（收件箱 / 领取 / 批量领取 / 删除），
-schema 已到 v11。
+SQLite 持久化、真机联调）。**M6、M7 已完成，M8（副本与章节链，切片 1–11）收口，
+M9（经济系统）切片 1–2 落地**（买体力、商店购买），
+**M10（邮件）切片 1–2 落地并真机验过**，**顶栏金币/体力归零已收口并真机验过**
+（62 字段快照 + 0x277D/0x277F 货币推送 + 0x2782 体力推送 + 客户端补丁 `--m10`
+把体力上限写成 120，真机 `120/120`），schema 已到 v11。
+
+**当前唯一在做的任务**：试炼窟/世界BOSS 的返回箭头点不动 —— 已排除"处理器缺失"
+和"CCB selector 解析失败"，定位到**触摸路由**（标题条没有触摸目标，点击穿透到
+下层 `CCTableView` 被吞）。下一步是开面板前 hook `C2` 拿实例、带 scale 遍历子节点
+定位箭头节点。细节见 `HANDOFF_NEXT.md` §5「已知流程断点」和 `NEXT_STEP.md`
+末尾 2026-11-08 两条。
 
 ## 先读（按顺序；大文件禁止整读）
 
@@ -31,10 +38,10 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1    # 107 条断言
+python3 tools/vertical_slice.py 12384 vs1    # 109 条断言
 python3 tools/vertical_slice.py 12384 vs2    # 同一 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 51 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 52 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 用 vs1、vs2 各跑一遍全绿**：状态已持久化，**同一

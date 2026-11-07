@@ -1,8 +1,9 @@
-# NEXT_STEP —— 实验记录（按时间倒序，最新在最前）
+# NEXT_STEP —— 实验记录（**按时间正序**，新条目追加在末尾）
 
 > ⚠️ 这是一份**证据流水账**，用来查"为什么这样判断"。
-> 要开工请看 `HANDOFF.md`（现状 + 怎么跑 + 卡在哪 + 下一步）。
-> 目标始终是「补全协议数据」，不是做可玩客户端。
+> 要开工请看 `HANDOFF_PROMPT.md`（开机词）+ `HANDOFF_NEXT.md`（唯一现状摘要）；
+> 本文件不再是入口，也不要只读开头几节（那里是 2026-10-27 的内容）。
+> 目标始终是「补全协议数据 + 让真客户端流程跑通」，不是做可玩客户端。
 
 ---
 
@@ -6457,3 +6458,91 @@ TK_SceneMain::init loading time 0.556256
 
 **已验证可用的路径仍是 HANDOFF_M5 0.5**：fix20 + `CREATE_ARG=1` 的 Frida 安装，
 正常服务端、零注入、`error get=0`、idx=18、`TK_SceneMain::init loading time 0.556`。
+
+---
+
+## 2026-11-08 ★ 顶栏金币/体力归零收口 + 体力上限改成客户端补丁
+
+### 结论
+
+顶栏 `金币 0 / 体力 0` 的根因是 `cs_role_info` 的帧只有 **62 个字段**，不是
+2026-11-07 那轮写的 93 个（那轮按函数地址线性扫 `Read*`，把失败路径上的重复读
+也算进去了，导致 7/8/9/10 之后整体后移）。沿**成功边**遍历（`cbnz w0,T` 走 T，
+`cbz w0,T` 走 fall-through）再按 `.rela.dyn` addend 反查 setter 名，得到真实槽位：
+`6 等级 +0x68`、`7 经验 +0x70`、`8 金币 +0x78`、`9 徽章 +0x80`、`10 钻石 +0x88`、
+`15 体力 +0xc4`、`17 下一点体力绝对时间 +0xdc`、`52 首发精灵 +0x1d8`。
+
+### `sc_role_base_config`（0x27CB）推不动
+
+`TK_RoleData::sc_role_base_config @0x1e346f4` 会读 `{u8 体力上限, u8 探索上限}`
+写 `+0x100` / `+0x102`，而 `+0x100` 就是顶栏 `体力：%hd/%d` 的分母。但：
+
+- frida 对照：推 0x2782 时 `sc_role_update_energy @0x1e32140` **命中**，
+  推 0x27CB 时 `sc_role_base_config` **不命中**（本地 `testResponse` 注入也一样）；
+- 尽管 `TK_RoleData::C2 @0x1e37a4c` 确实 `registerResponseObject(0x27CB)`，
+  同一个 cmd 还被 `PM_LayerHonorShop::C2 @0x16279b8` 注册，槽位争用；
+- 结果 `TK_RoleData+0x100` 一直是构造时的未初始化堆，三次启动见过
+  41728 / 52528 / 53104。
+
+### 处置：`patch_client_loading.py --m10`
+
+在 `TK_RoleData::C2` 里把 120 直接写进 `+0x100`（`bl CCObject::C2` 改道走桩：
+`movz w1,#120; strh w1,[x19,#0x100]; bl CCObject::C2; b 0x1e378a0`）。
+真机顶栏变成 `金币 6.00千 / 体力 120/120`，等级 5、经验条 99%。
+
+**代价最大的坑**：桩里返回原流程必须是真 `bl`（0x94xxxxxx）。第一版用 `b_enc()`
+发出的是 `b`，桩不返回 → 构造函数在 `str CCObject vtable` 之前就 `ret` →
+下一个跑起来的 `PM_GalacticaManager::C2` 在 `blr x3` 上 SIGSEGV
+（`pc=0x2bf1200`，零填充区）。`b_enc` 只能发纯跳转，已加 `bl_enc()`。
+
+### 顺带真机验过
+
+试炼窟 → 世界BOSS → `cs_nanm_fight`(0x308F) → 胜利结算窗正常渲染
+（累计伤害 992/1.00百万、金币/徽章奖励位、`确定`、右下 `x2`），说明 M8 切片
+10/11 的 `structDatas` mode 0 包体不会被判成 `nullptr`。
+
+---
+
+## 2026-11-08 ★ 返回箭头点不动：不是处理器缺失，是触摸路由
+
+### 现象
+
+试炼窟 / 世界BOSS 面板右上角的返回箭头点了没反应，只能用系统返回键（弹"确认退出游戏"）。
+
+### 排除掉的可能
+
+1. **处理器缺失**：排除。`PM_LayerProvingMain::onCloseClicked @0x17741fc` →
+   `PM_FunctionManager::goFunction(301, this)`；`TK_NodeNanMan::onCloseClick
+   @0x1de5464` 也存在。
+2. **CCB selector 名字解析失败**：排除。hook 两个 resolver
+   （`0x1774250` / `0x1de3a8c`，**selector 名在 x2，不是 x1**）打印真实名字：
+   试炼窟只来了 `onDetailClicked`（→ NULL，卡片模板用）和 `onCloseClicked`
+   （→ 正常解析）；世界BOSS 来了 9 个名字全部解析成功
+   （`downinfoClose`/`onRuleClicked`/`onReportClicked`/`onAchivmentClick`/
+   `onAutoBattleClick`/`onBattleClick`/`onRelifeClick`/`OnGetRewardClick`/
+   `onAddBuffClick`），里面**没有 back/close**。
+
+### 目前的结论
+
+真机在「世界BOSS」标题条上竖着扫（x=870，y=200/240/280/320/360）**没有任何
+CCMenuItem 被激活**；而同一点在试炼窟里曾经激活过它下面的
+`PM_NodeEntranceIndexUnit`（列表行）。→ 标题条那一条没有触摸目标，点击**穿透**
+到下层被吞掉，所以箭头永远收不到点击。
+
+### 两个工具坑（比结论更值钱）
+
+- **坐标换算**：设计分辨率 640×1223 被**非等比**拉伸到 1080×2340，
+  `device_x = logical_x × 1.6875`、`device_y = y_from_top × 1.9131`。
+  不是"等比 + 黑边"。之前一堆"点了没反应"是 y 算错。
+- **面板不在 running scene 的子树里**：`frida_dump_scene.py` 走
+  `CCDirector+0xb0` 有时能摸到 `TK_NodeNanMan`（depth=2, 640x1223），有时摸不到；
+  要稳就拿实例必须 hook `PM_LayerProvingMain::C2 @0x17749e4` /
+  `TK_NodeNanMan::C2 @0x1de5c44`。
+
+### 下一步
+
+开面板**之前**挂 C2 hook 拿实例 → 带 scale/anchor 遍历子节点 → 找画在
+(1080×0.81, 2340×0.095) 附近的节点，看它是 `CCMenuItemImage` /
+`CCControlButton` / 普通 sprite，rect 在哪。三种可能：rect 错位（补丁改
+position）、节点根本不存在（箭头是共享 header 画的，要补触摸目标）、
+被下层 `CCTableView` 盖住（缩 view size / 提触摸优先级）。
