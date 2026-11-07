@@ -10,7 +10,7 @@
 | cmd | 响应函数 | 字段序列（前缀） |
 |---|---|---|
 | `0x2711` | `TK_LayerFirstLogin::sc_account_login` | `u16 code`, `u8 flag1`, `u8 flag2`, `u8 flag3`… |
-| `0x2775` | `TK_RoleData::sc_role_info` | `u32 uid`, `str name`, `u8 sex`, `str desc`, `u32`, `u16 level`, `u64`×3, `u32`×3, `u8`, … |
+| `0x2775` | `TK_RoleData::sc_role_info` | `u32 uid`, `str name`, `u8 sex`, `str desc`, `u32`, `u16 level`, `u64`×3（经验/金币/徽章）, `u32`（钻石）, … 共 62 字段，见「追加四」 |
 | `0x28a1` | `TK_GerManager::sc_ger_info` | `u16 a`, `u16 b`, `u16 count`, 每只 `u64 uid` + `GerData::copyData` 31 字段 |
 | `0x28b0` | `TK_GerManager::sc_ger_detail` | `u64 uid`, `u16` |
 | `0x27d9` | `PM_AbsolvedInterface::sc_battle_progress` | `u16`, `u16`, `u16`, `u16`, `u16`×3, `u8`, `u8` |
@@ -131,7 +131,7 @@ u8, u64, u32
 
 - `TK_NetStructFight` 的 15 个 `sc_fight_*` 方法（战斗报文完整结构）
 - `GerData::copyData` 31 字段的语义（需结合 `GerData` 的 setter 交叉推断）
-- `sc_role_info` 100 字段的语义（同上，工作量最大）
+- ~~`sc_role_info` 字段语义~~ **已完成**：真实帧只有 62 个字段，见「追加四」
 
 ---
 
@@ -182,7 +182,7 @@ u8, u64, u32
 ## 仍未还原
 
 1. `structDatas` 里各字段的确切语义（需要交叉 `sc_fight_*` 的 setter，工作量约 1–2 小时）
-2. `sc_role_info` 剩余 ~90 字段（最大一块）
+2. ~~`sc_role_info` 剩余字段~~ **已完成**：62 字段全解，见「追加四」
 3. `sc_item_bag` 的逐项结构（`u16, u16` 之后的元素布局）
 
 ---
@@ -214,74 +214,110 @@ repeat count:
 
 单个单位 0x60 字节。前 14 个字段是核心属性，后 14 个（u32 + 13×u8）是状态位图。
 
-## 追加四：`sc_role_info` 全字段（62 个，含 setter 语义）
+## 追加四：`sc_role_info` 全字段（62 个，权威顺序 + setter 偏移）
 
-反编译 678 行，读序列去重后 **62 个字段**（原 93 次读取，重复来自 if/else 双分支）：
+**这一节在 2026-11 被重写**。旧版（按函数地址线性扫 `Read*` 调用得到）把顺序搞错了：
+`sc_role_info @0x1e38450` 的每个字段都是「读 → 成功则跳到函数尾部的 store 块 → store 完再
+跳回下一条读」，线性扫描看到的是失败路径里的重复读，于是把金币推到第 7 位之后的某个位置，
+最后拼出「93 字段」。用户侧可观察的后果就是顶栏金币/体力一直显示 0（等级在第 6 位、漂移之前，
+所以看着是对的）。
 
-| # | 类型 | setter | 语义 |
-|---|---|---|---|
-| 1 | u32 | `setUID` | 角色 UID |
-| 2 | str | `setName` | 昵称 |
-| 3 | u8 | `setSex` | 性别 |
-| 4 | str | `setDescription` | 签名 |
-| 5 | u32 | — | 未命名 |
-| 6 | u16 | `setLevel` | 等级 |
-| 7 | u64 | `setCoin` | 金币 |
-| 8 | u64 | `setGold` | 钻石 |
-| 9 | u32 | `setGoldUsed` | 已消费钻石 |
-| 10 | u8 | `setGoldPay` | 付费标记 |
-| 11 | u16 | `setEnergyBuyTimes` | 体力购买次数 |
-| 12 | u32 | `setDiscoveryTimes` | 探索次数 |
-| 13 | u32 | `setPVPTimes` | PVP 次数 |
-| 14 | u16 | `setRandomPVPTime` | 随机 PVP 次数 |
-| 15 | u8 | `setTitle` | 称号 |
-| 16-17 | u8 ×2 | — | 未命名 |
-| 18 | u8 | `setDiscoveryBuyTimes` | 探索购买次数 |
-| 19 | u16 | `setPlunderBuyTimes` | 掠夺购买次数 |
-| 20 | u16 | `setWeiboCount` | 微博分享次数 |
-| 21 | u32 | `setClan` | 公会 ID |
-| 22 | **u16** | `setEXP` | 经验（注意是 u16） |
-| 23 | u64 | `setReputation` | 声望 |
-| 24 | u32 | `setGoldBoune` | 钻石奖励 |
-| 25 | u32 | `setVipLevel` | VIP 等级 |
-| 26 | **u32** | `setEnergy` | 体力（u32） |
-| 27 | u16 | `setNextEnergyTime` | 下次体力恢复时间 |
-| 28 | u16 | `setNextDscvTime` | 下次探索恢复 |
-| 29 | u16 | `setPlunderTimes` | 掠夺次数 |
-| 30 | u8 | `setSinglePVPTime` | 单挑次数 |
-| 31 | u8 | `setEnCounterFreeNum` | 免费挑战次数 |
-| 32-33 | u8 ×2 | — | 未命名 |
-| 34 | u16 | `setPvpBuyTimes` | PVP 购买次数 |
-| 35 | u16 | `setCoinBuyTimes` | 金币购买次数 |
-| 36 | u8 | `setNextPvpcvTime` | PVP 恢复时间 |
-| 37 | u32 | `setNextPlundercvTime` | 掠夺恢复时间 |
-| 38 | u16 | `setChallengeGodTimes` | 挑战神次数 |
-| 39 | u16 | `setChallengePayTimes` | 付费挑战次数 |
-| 40 | u32 | `setHead` | 头像 ID |
-| 41 | u32 | `setPayInfoId` | 付费档位 |
-| 42 | u8 | `setPveHasFailed` | PVE 失败标记 |
-| 43 | u8 | `setUnionCoin` | 公会币（u8？） |
-| 44 | u16 | `setTalentstudyBuyTimes` | 天赋研习购买 |
-| 45 | u32 | `setResolveCoin` | 分解币 |
-| 46 | u32 | `setHonor` | 荣誉 |
-| 47 | u32 | `setPvpPoint` | PVP 积分 |
-| 48 | u16 | `setTeamPkTimes` | 团队 PK 次数 |
-| 49 | u16 | `setTeamPkBuyTimes` | 团队 PK 购买 |
-| 50 | u32 | `setNextTeamPkTime` | 团队 PK 恢复 |
-| 51 | u32 | `setHomelandPoint` | 家园点数 |
-| 52 | u16 | `setFirstGerID` | 首发精灵 |
-| 53 | u32 | `setTicket` | 券 |
-| 54 | u32 | `setFlyStone` | 飞行石 |
-| 55 | u32 | `setRoleRank` | 角色排名 |
-| 56 | u32 | — | 未命名 |
-| 57 | u8 | — | 未命名 |
-| 58 | u32 | `setPracticelandScore` | 修炼场积分 |
-| 59 | u32 | `setTowerCoin` | 爬塔币 |
-| 60 | u32 | `setPetCoin` | 宠物币 |
-| 61 | u32 | `setLeagueCoin` | 联赛币 |
-| 62 | u32 | — | 未命名（MVP 用作关卡进度） |
+正确的做法是**沿成功边遍历**（`cbnz w0,T` 走 T，`cbz w0,T` 走 fall-through），再把每个 store
+块的期望函数指针（`adrp/ldr` 取的 GOT 项）按 `.rela.dyn` 的相对重定位 addend 对到
+`dynsym` 上，得到 setter 名与目标偏移。结果：**62 个字段，读完即返回**。
 
-> 这解释了为什么 `cs_role_info` 的响应这么大：一次下发**完整角色快照**（货币、体力、各类次数与恢复时间、VIP、排名、各种玩法代币）。
+| # | 类型 | setter | 偏移 | 语义 |
+|---|---|---|---|---|
+| 1 | u32 | `setUID` | +0x5c | 角色 UID |
+| 2 | str | `setName` | — | 昵称 |
+| 3 | u8 | `setSex` | +0x60 | 性别 |
+| 4 | str | `setDescription` | — | 签名 |
+| 5 | u32 | `setClan` | +0x64 | 公会 ID |
+| 6 | u16 | `setLevel` | +0x68 | 等级 |
+| 7 | u64 | `setEXP` | +0x70 | 经验 |
+| 8 | u64 | `setCoin` | +0x78 | **金币**（`getCurrency` case 2） |
+| 9 | u64 | `setReputation` | +0x80 | **徽章**（`getCurrency` case 3） |
+| 10 | u32 | `setGold` | +0x88 | **钻石**（`getCurrency` case 1） |
+| 11 | u32 | `setGoldBoune` | +0x8c | 钻石奖励 |
+| 12 | u32 | `setGoldUsed` | +0x90 | 已消费钻石（`getCurrency` case 4 积分） |
+| 13 | u8 | `setVipLevel` | +0xbc | VIP 等级（`sc_role_update_viplevel` 同源） |
+| 14 | u32 | `setGoldPay` | +0xc0 | 付费额度 |
+| 15 | u16 | `setEnergy` | +0xc4 | **体力**（`sc_role_update_energy` 第一个字段） |
+| 16 | u16 | `setEnergyBuyTimes` | +0xc6 | 体力购买次数 |
+| 17 | u32 | `setNextEnergyTime` | +0xdc | 下一点体力的**绝对**时间戳 |
+| 18 | u16 | `setDiscoveryTimes` | +0xe0 | 探索次数 |
+| 19 | u32 | `setNextDscvTime` | +0xe4 | 下次探索恢复 |
+| 20 | u16 | `setPVPTimes` | +0xf0 | PVP 次数 |
+| 21 | u16 | `setPlunderTimes` | +0xf2 | 掠夺次数 |
+| 22 | u8 | `setRandomPVPTime` | +0xf4 | 随机 PVP 次数 |
+| 23 | u8 | `setSinglePVPTime` | +0xf5 | 单挑次数 |
+| 24 | u8 | `setTitle` | +0x107 | 称号 |
+| 25 | u8 | `setEnCounterFreeNum` | +0x10c | 免费挑战次数 |
+| 26 | u8 | — | +0x114 | 未命名 |
+| 27 | u8 | — | +0x115 | 未命名 |
+| 28 | u16 | `setDiscoveryBuyTimes` | +0xc8 | 探索购买次数 |
+| 29 | u16 | `setPvpBuyTimes` | +0xca | PVP 购买次数 |
+| 30 | u16 | `setPlunderBuyTimes` | +0xcc | 掠夺购买次数 |
+| 31 | u16 | `setCoinBuyTimes` | +0xce | 金币购买次数 |
+| 32 | u8 | `setWeiboCount` | +0x144 | 微博分享次数 |
+| 33 | u32 | `setNextPvpcvTime` | +0xe8 | PVP 恢复时间 |
+| 34 | u32 | `setNextPlundercvTime` | +0xec | 掠夺恢复时间 |
+| 35 | u16 | `setChallengeGodTimes` | +0xf6 | 挑战神次数 |
+| 36 | u16 | `setChallengePayTimes` | +0xf8 | 付费挑战次数 |
+| 37 | u32 | — | — | 读了就丢 |
+| 38 | u32 | `setHead` | +0x158 | 头像 ID |
+| 39 | u32 | `setPayInfoId` | +0x160 | 付费档位 |
+| 40 | u8 | （bool） | +0x15c | `setPveHasFailed` |
+| 41 | u8 | — | 功能 207 对象 +0x30 | 不落 `TK_RoleData` |
+| 42 | u32 | — | 功能 207 对象 +0x3c | 同上 |
+| 43 | u32 | `setUnionCoin` | +0x94 | **公会货币**（`getCurrency` case 6） |
+| 44 | u16 | `setTalentstudyBuyTimes` | +0x166 | 天赋研习购买 |
+| 45 | u32 | `setResolveCoin` | +0x98 | **奥义结晶**（`getCurrency` case 9） |
+| 46 | u32 | `setHonor` | +0x9c | 荣誉 |
+| 47 | u32 | `setPvpPoint` | +0xa0 | PVP 积分 |
+| 48 | u16 | `setTeamPkTimes` | +0x16e | 团队 PK 次数 |
+| 49 | u16 | `setTeamPkBuyTimes` | +0x170 | 团队 PK 购买 |
+| 50 | u32 | `setNextTeamPkTime` | +0x174 | 团队 PK 恢复 |
+| 51 | u32 | `setHomelandPoint` | +0xb8 | 家园点数 |
+| 52 | u16 | `setFirstGerID` | +0x1d8 | 首发精灵 |
+| 53 | u32 | `setTicket` | +0x19c | 券 |
+| 54 | u32 | `setFlyStone` | +0x1a0 | 飞行石 |
+| 55 | u32 | `setRoleRank` | +0x1a4 | 角色排名 |
+| 56 | u32 | `setsGoldTotalPaid` | +0x1c4 | 累计充值 |
+| 57 | u8 | `setsvipLevel` | +0x1c8 | SVIP 等级 |
+| 58 | u32 | `setPracticelandScore` | +0xa4 | 修炼场积分 |
+| 59 | u32 | `setPetCoin` | +0xa8 | 宠物币 |
+| 60 | u32 | `setTowerCoin` | +0xac | 爬塔币（**不是关卡进度**，旧注释错了） |
+| 61 | u32 | `setLeagueCoin` | +0xb0 | 联赛币 |
+| 62 | u32 | `setCandyCoin` | +0xb4 | 砸蛋积分 |
+
+三个推论：
+
+- **货币挨着经验**（7/8/9/10），不在帧尾。`TK_RoleData::getCurrency @0x1e2f7c8`
+  的跳转表（`0x23fea60`）与这里一一对应，两处独立证据一致。
+- `TK_RoleData+0xac` 是 `setTowerCoin`，不是「关卡进度」；`highest_stage` 只在
+  `sc_account_login`（`WriteRoleSummary`）里下发。
+- `nextEnergyTime` 是**绝对时间戳**：`TK_LayerRoleDetail::tick @0x1d40d04` 做
+  `max(0, value - SocketClient::getServerTime())` 再拆成 mm:ss。体力满时发 0。
+
+推送通道（`TK_RoleData::onServerMsgRecv @0x1e3bbd8` 的二分派发表）：
+
+| cmd | handler | 包体 |
+|---|---|---|
+| 0x2776 | `sc_role_info` | 同本表 62 字段 |
+| 0x2777 | `sc_role_update_list` | 列表 |
+| 0x2778 | `sc_role_update_unioncoin` | 公会货币 |
+| 0x277A | `sc_role_buy_energy` | 买体力应答 |
+| 0x277B | `sc_role_update_level` | 等级 |
+| 0x277D | `sc_role_update_coin` | `{u64 金币, u64 徽章}` |
+| 0x277E | `sc_role_update_reputation` | `{u64 徽章}` |
+| 0x277F | `sc_role_update_gold` | `{u32 钻石}` |
+| 0x2780 | `sc_role_update_goldbonus` | 钻石奖励 |
+| 0x2782 | `sc_role_update_energy` | `{u16 体力, u32 下一点绝对时间}` |
+| 0x2784/85/87/8a/8b | pvp/plunder/singlepvp/encounter/weibo | 次数 |
+| 0x27a2/0x27a5 | towercoin / leagueCoin | 塔币 / 联赛币 |
+| 0x27b3 | `sc_role_update_ticket` | 券 |
+| 0x27c0/0x27c3/0x27cb | practiceland / pvppoint / honor | 各自代币 |
 
 ## 追加五：`GerData` 31 字段的读取类型序列（权威顺序）
 

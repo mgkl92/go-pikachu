@@ -10,8 +10,9 @@
 **M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）；
 **M9（经济系统）切片 1–2 已落地**（买体力、商店购买，规格见 `M9_ECONOMY.md`）；
 **M10（邮件）切片 1–2 已落地并真机验过**（收件箱 / 领取 / 批量领取 / 删除，
-规格见 `M10_MAIL.md`）；顶栏货币推送（0x277D/0x277F）已接，`cs_role_info` 改为
-93 字段真实布局并去掉多余状态字节（真机已确认等级/经验条恢复显示）。
+规格见 `M10_MAIL.md`）；顶栏同步已收口：0x277D/0x277F 推货币，0x2782 推体力 +
+倒计时，`cs_role_info` 按**真实的 62 字段**下发（旧「93 字段」是线性扫描的误读，
+金币/体力因此一直是 0）。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -46,12 +47,13 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `8e9859a` | **M9 切片 1 买体力**：`cs_role_buy_energy` 0x2779→0x277A + `role_buyenergy` 价格曲线 + schema v9 | 断言（50/50/100 钻石曲线、拒绝、SIGKILL 存活）|
 | `6bfba72` | **M9 切片 2 商店**：`cs_shop_buy` 0x29D0→0x29D1 + `cs_shop_buy_num` 0x29CD→0x29CE + `MoneyType` 钉死（currency.xml）+ schema v10 | 断言（500 金币买 12001、限购 8、货币 2/3/6、VIP 7、SIGKILL 存活）|
 | `30e381a` | **M10 切片 1 邮件**：`cs_mail_unread_num` 0x2C9C / `cs_mail_info` 0x2C89 / `cs_mail_draw_reward` 0x2C8E + `sMailCell` 记录布局（`TK_MailsOperator::insert`）+ schema v11 | **真机**（列表 / 详情 / 获得图标 / 领取 / 红点）+ 断言（7 条 + SIGKILL 3 条）|
-| `feac5e2` | **顶栏货币推送**：`sc_role_update_coin` 0x277D `{u64 金币,u64 徽章}` / 0x277F `{u32 钻石}` + `WriteRoleSnapshot` 重写为 93 字段（去状态字节） | 断言（ payout/spend 两路推送）+ 真机（等级 5 / 经验条 99% 恢复）|
+| `feac5e2` | **顶栏货币推送**：`sc_role_update_coin` 0x277D `{u64 金币,u64 徽章}` / 0x277F `{u32 钻石}`（当时误改成 93 字段，已由本轮修正） | 断言（ payout/spend 两路推送）+ 真机（等级 5 / 经验条 99% 恢复）|
+| `7c02178` | **顶栏收口**：`cs_role_info` 按真实 **62 字段**下发（旧「93 字段」是线性扫描误读，金币/体力落在帧外）+ 体力推送 0x2782 `{u16 体力, u32 下一点绝对时间}` | 断言（62 字段全消费、13f/13g 推送、阶段 7 倒计时）+ SIGKILL；**真机待验** |
 | `32cf920` | **M10 切片 2 邮件**：`cs_mail_draw_all` 0x2CB6→0x2CB7（聚合一个 `p_reward` 块）+ `cs_mail_delete` 0x2C90→0x2C91 + `p_reward`/`TK_RewardData` 布局 | **真机**（批量领取弹窗 + `经验果实*3` + 「没有邮件可领取了」+ 详情「关闭」删信）+ 断言（7 条 + SIGKILL 1 条）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（107 条断言）+
-`python3 tools/persistence_check.py`（九阶段 51 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（108 条断言）+
+`python3 tools/persistence_check.py`（九阶段 52 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -436,23 +438,32 @@ M9 切片 2（`6bfba72`）：**商店购买**。`cs_shop_buy`（0x29D0）请求
 @0x1e38450 序言直接 ReadUINT32，没有 skip）—— 旧 62 字段 + 状态字节是顶栏
 「等级 300 / 钻石乱数」的根因，真机已确认等级/经验条恢复。
 
-**下一会话从这里接：顶栏金币/体力仍显示 0**（等级/经验条已对）。字段 66（金币
-+0x78）和 75（体力 +0xdc）没落到客户端槽位上，而 6（等级 +0x68）落对了。计划
-过的取证手段：`PKQ_ROLE_PROBE=1` 的探针代码在 `/tmp/role_probe_note.txt`
-（每个字段写自己的序号），配合 `/tmp/dump_role2.py`（挂 `sc_role_info`
-@0x1e38450 的 onEnter/onLeave，把 TK_RoleData 前后快照 diff 出来）。注意：
-probe 会让 `PM_CommandHome::createFunctionDialog` 崩（应答先于场景被解析），
-所以 dump 必须挂在 m5_launch 的 SDK 等待窗口里、登录帧到达前；且这台模拟器
-冷启动后标题页不一定自己进 loading（2026-11-07 晚卡标题，点屏幕/等待都无效，
-需重启模拟器重试）。
+**顶栏金币/体力显示 0 的根因已找到并修掉**（`cs_role_info` 的帧本来就只有 62
+字段，`feac5e2` 的「93 字段」是错的）。旧版按函数地址线性扫 `Read*` 调用，看到的是
+失败路径里的重复读，于是把 7/8/9/10（经验/金币/徽章/钻石）之后的东西整体后移，
+金币被放到 66 位（帧外）、体力放到 75 位；等级在第 6 位、漂移之前，所以看着是对的。
+正解：沿**成功边**遍历（`cbnz w0,T` 走 T，`cbz w0,T` 走 fall-through），再把每个
+store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym`，得到 setter 名
+与偏移。完整 62 字段表已在 `PROTOCOL_REAL.md`「追加四」；关键槽位：
+6 等级 +0x68、7 经验 +0x70、8 金币 +0x78、9 徽章 +0x80、10 钻石 +0x88、
+13 VIP +0xbc、15 体力 +0xc4、17 下一点体力绝对时间 +0xdc、52 首发精灵 +0x1d8。
+`TK_RoleData+0xac` 是 `setTowerCoin`（塔币），不是关卡进度；`highest_stage`
+只在 `sc_account_login` 的 `WriteRoleSummary` 里下发。
+另外补了体力推送 0x2782 = `{u16 体力, u32 下一点绝对时间}`（`sc_role_update_energy`
+@0x1e32140），战斗/扫荡/买体力后顶栏体力条和倒计时立刻刷新。
 
 下一刀候选（按收益/风险）：
 1. ~~邮件~~ **切片 1–2 已做**（`30e381a` 收件箱/领取、`32cf920` 批量领取/删除；
    0x2C9C 红点 / 0x2C89 列表 / 0x2C8E 领取 / 0x2CB6 批量 / 0x2C90 删除，
    `sMailCell` 与 `p_reward` 布局见 `M10_MAIL.md`，真机验过）。
+1b. ~~顶栏金币/体力~~ **已做**（本轮）：62 字段真实布局 + 体力推送 0x2782；
+   协议断言已过（`vertical_slice` 13f/13g、`persistence_check` 阶段 7），
+   **真机待验**（下次冷启动看顶栏）。
 2. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/修行/
-   精灵印记/联盟金币 —— 角色快照里已有槽位（现在写 0），但得先有产出渠道
-   （任务/活动/副本），否则加了字段也永远买不起。
+   精灵印记/联盟金币 —— 槽位现已按真实偏移接上（9 徽章 +0x80、12 积分 +0x90、
+   43 公会货币 +0x94、45 奥义 +0x98、46 荣誉 +0x9c、47 竞技场积分 +0xa0、
+   53 券 +0x19c、54 飞行石 +0x1a0、58 修行积分 +0xa4、62 砸蛋积分 +0xb4），
+   但 `Role` 里一个都没有字段、也没有产出渠道，加之前先定产出（任务/活动/副本）。
 3. **充值**：`xml/shop/pay` 8 个档位；单机服可全部拒绝或做假发货。
 4. **动作流**（`structDatas` mode 非 0 的 96 字节动作对象）——真机标记为高风险。
 5. 真机验证商店/结算页。
@@ -572,6 +583,9 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   0x2C90 把邮件删掉（真机两次确认）；标题栏的 ✕ 才只关窗。
   批量领取后客户端会先 `removeALLMessage` 再弹窗，所以列表会瞬间清空、
   红点滞后，重开面板才回正。
+- **本轮改了 `sc_role_info` / 新增 0x2782**，`12381` 上跑的还是旧进程：真机验收
+  前先 `pkill -f "pkq-server --port 12381"` 再起（否则顶栏金币/体力仍是 0，会
+  误判成没修好）。
 - 服务端 `12381` 跑的是**最新二进制**（schema v11：`dungeon_clear` +
   `chapter_reward` + `dungeon_attempt` + `shop_purchase` + `mail`；载入日志
   `230 chapters, 2267 dungeons, 39 special dungeons` 后跟
