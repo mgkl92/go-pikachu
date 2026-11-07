@@ -487,11 +487,31 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
   （frida 打印 `item=CCMenuItemImage target=None`）——也就是 CCB 里的 selector
   名字没被 resolver 认出来，`m_pListener` 留空，点了什么也不做。
 
-下一步（很便宜）：hook `0x1774250` / `0x1de3a8c` 在建层时打印进来的
-`pSelectorName` 和返回值，确认 CCB 用的名字到底叫什么；若确实不匹配，把
-`0x17742b0` 的 `cbnz w0, 0x1774260`（不匹配→返回 null）改成
-`b 0x17742c0`（不匹配→按 `onCloseClicked` 处理），一条指令就能让箭头复活。
-需要的话给 `patch_client_loading.py` 加 `--m11`。
+**已做**：hook 两个 resolver（`0x1774250` / `0x1de3a8c`，selector 名在 **x2**
+不是 x1）打印真实名字与返回值，结论变了：
+
+- 试炼窟 `PM_LayerProvingMain`：CCB 只送 `onDetailClicked`（→ **NULL**，这是给
+  卡片模板用的）和 `onCloseClicked`（→ 正常解析）。箭头的处理器是好的。
+- 世界BOSS `TK_NodeNanMan`：9 个名字全部解析成功
+  （`downinfoClose` / `onRuleClicked` / `onReportClicked` / `onAchivmentClick` /
+  `onAutoBattleClick` / `onBattleClick` / `onRelifeClick` / `OnGetRewardClick` /
+  `onAddBuffClick`），**根本没有 close/back 选择器** —— 也就是说这个面板的顶部
+  箭头不是 `TK_NodeNanMan` 的选择器节点。
+- 真机在「世界BOSS」面板的标题条上竖着扫（x=870，y=200/240/280/320/360）
+  **一个 CCMenuItem 都没被激活**，而同一点在试炼窟里曾经激活过下面的
+  `PM_NodeEntranceIndexUnit`（列表行）。→ 结论：不是「处理器缺失」，是
+  **触摸路由**：标题条那一条没有触摸目标，点击穿透到下层（试炼窟的
+  `CCTableView`）被吞掉。
+
+下一步（要抓实例，必须在**开面板之前**挂 hook）：
+1. hook `PM_LayerProvingMain::C2 @0x17749e4` / `TK_NodeNanMan::C2 @0x1de5c44`
+   拿实例指针；
+2. 从实例往下遍历子节点（带 scale/anchor，别用旧 dump 的加法），找出画在
+   (1080×0.81, 2340×0.095) 附近那个节点的类、tag、rect，看它到底是不是
+   `CCMenuItemImage`/`CCControlButton`，rect 在哪；
+3. 三种可能：rect 错位（补丁改 position）、节点不存在（箭头是共享 header 画的，
+   要给它补触摸）、或者它在下层被 `CCTableView` 盖住（改 view size / 触摸优先级）。
+   都能落到 `patch_client_loading.py --m11`。
 
 **坐标换算（踩过的坑）**：客户端设计分辨率 640×1223 被**非等比**拉伸到
 1080×2340，所以 `device_x = logical_x × 1.6875`、`device_y = y_from_top × 1.9131`
