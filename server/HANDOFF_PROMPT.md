@@ -31,7 +31,7 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1    # 104 条断言
+python3 tools/vertical_slice.py 12384 vs1    # 107 条断言
 python3 tools/vertical_slice.py 12384 vs2    # 同一 db 换账号再跑一遍
 pkill -f "port 12384"
 python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 51 条断言（自起自停）
