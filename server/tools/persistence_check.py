@@ -52,7 +52,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
 REWARD = 5000
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -306,6 +306,9 @@ def main() -> int:
         rival_client.call(CMD_NANM_FIGHT)  # ... and then the rival fights last
         rival_client.close()
         rows_before = report_rows(client)
+        # Fights now pay damage/10 gold (kNanmGoldPerDamage), so the rollover
+        # check below has to compare against the balance after this fight.
+        gold_3 = read_gold(client)
         client.close()
         server.stop()
         server.start()
@@ -335,8 +338,8 @@ def main() -> int:
         failures += not step("rollover starts a new hour",
                              abs(end_4 - (time.time() + 3600)) <= 10,
                              f"end {end_1} -> {end_4} now={int(time.time())}")
-        failures += not step("rollover keeps gold", gold_reset == gold_2,
-                             f"gold {gold_2} -> {gold_reset}")
+        failures += not step("rollover keeps gold", gold_reset == gold_3,
+                             f"gold {gold_3} -> {gold_reset}")
 
         print("phase 5: bag, energy and dungeon progress survive a restart")
         server.stop()

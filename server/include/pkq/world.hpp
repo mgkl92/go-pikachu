@@ -258,10 +258,23 @@ inline constexpr uint16_t kScNanmRankSync = 0x308B;        // 当前排名 line
 inline constexpr uint16_t kScNanmGetReward = 0x30A5;       // reward icons
 
 // The world boss is one fixed encounter for M6. These values are shared by
-// sc_nanm_open and sc_nanm_last_info_win so the panel and the 战报 agree.
+// sc_nanm_open, sc_nanm_fight and sc_nanm_last_info_win so the panel, the health
+// bars and the 战报 agree.
 inline constexpr uint32_t kNanmBossTypeId = 5020;  // 妙蛙种子, present in xml/general
-inline constexpr uint64_t kNanmBossMaxHp = 1000000;
 inline constexpr uint16_t kNanmBossLevel = 10;
+// The HP pool is a multiple of the same-level spirit's table HP, because a
+// world boss is a shared target rather than a single duel: 妙蛙种子 has
+// gerHpMax 986, so level 10 is 1,695 and the pool is 12 * 1,695 = 20,340.
+// One challenge deals ~1,000, so one role needs about twenty fights and the
+// panel's percentage stays meaningful across a 60 minute season.
+inline constexpr uint32_t kNanmBossHpScale = 12;
+// Per-challenge pay-out: one gold per this much damage, and only while the
+// season pool still has HP. A level-1 spirit deals ~1,000 per challenge, so one
+// fight pays ~100 gold (a 樱桃果 in the item shop costs 500) and a whole season
+// is capped at 20,340 / 10 = 2,034 gold on top of the 5,000 claim reward.
+inline constexpr uint32_t kNanmGoldPerDamage = 10;
+// Used only when xml/general has no row for kNanmBossTypeId.
+inline constexpr uint64_t kNanmBossMaxHpFallback = 20000;
 inline constexpr uint32_t kNanmDurationSec = 3600;
 
 // Claimed once per session lifetime when the 领奖 reply comes back: the client's
@@ -385,6 +398,11 @@ class World {
   void OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmGetReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // The season's HP pool. A season row may pin it (`max_hp != 0`); otherwise it
+  // is `MakeActor(boss, level).max_hp * kNanmBossHpScale`, i.e. derived from
+  // xml/general instead of a magic number. The panel bar, the fight frame and
+  // the accumulated-damage cap all read this one function.
+  uint64_t NanmMaxHp() const;
 
   Role* RoleOf(SessionState* session);
   // A socket that skips cs_account_login (the forced loading scene does) has no
@@ -454,7 +472,7 @@ class World {
   // change the boss without a rebuild.
   uint32_t nanm_boss_type_ = kNanmBossTypeId;
   uint16_t nanm_boss_level_ = kNanmBossLevel;
-  uint64_t nanm_max_hp_ = kNanmBossMaxHp;
+  uint64_t nanm_max_hp_ = 0;  // 0 = derive from the boss table, see NanmMaxHp()
   uint32_t nanm_duration_ = kNanmDurationSec;
   int64_t nanm_reward_gold_ = kNanmRewardGold;
   // Fight counter, only used to seed the deterministic boss battle.

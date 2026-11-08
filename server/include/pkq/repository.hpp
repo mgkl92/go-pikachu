@@ -54,9 +54,11 @@ class Repository {
     int64_t last_hitter_role_id = 0;
     // Season parameters (schema v3). Defaults match the values that used to be
     // compile-time constants in world.hpp, so an upgraded row behaves the same.
+    // max_hp 0 = "derive from xml/general" (World::NanmMaxHp); schema v12
+    // rewrites the old 1,000,000 placeholder to it.
     uint32_t boss_type = 5020;
     uint16_t boss_level = 10;
-    uint64_t max_hp = 1000000;
+    uint64_t max_hp = 0;
     uint32_t duration = 3600;
     int64_t reward_gold = 5000;
   };

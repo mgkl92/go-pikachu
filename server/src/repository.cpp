@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 11;
+constexpr int kSchemaVersion = 12;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -342,6 +342,17 @@ bool Repository::Migrate() {
     }
     if (!Exec("CREATE INDEX IF NOT EXISTS idx_mail_role ON mail(role_id)")) return false;
     version = 11;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v11 -> v12: the world-boss HP pool becomes table derived. The old column
+  // default was a 1,000,000 placeholder that no xml row carried; 0 now means
+  // "derive from xml/general" (World::NanmMaxHp). Only the placeholder is
+  // rewritten, so a deliberately pinned pool survives.
+  if (version < 12) {
+    if (!Exec("UPDATE world_boss_season SET max_hp = 0 WHERE max_hp = 1000000")) {
+      return false;
+    }
+    version = 12;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);

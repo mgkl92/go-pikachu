@@ -1391,13 +1391,32 @@ def run(port: int, account: str) -> bool:
 
     # 14. world boss: a fight adds damage and the next panel open reports it.
     # cs_nanm_fight -> 0x3090 reads u8 result, u16 prefix, u16 fighter count.
-    r = Reader(client.call(CMD_NANM_FIGHT).payload)
+    coin_before_fight = role_snapshot(client)["coin"]
+    fight = client.call(CMD_NANM_FIGHT)
+    r = Reader(fight.payload)
     fight_result = r.u8()
     r.u16()
     fighters = r.u16()
     failures += not step("cs_nanm_fight (win packet)",
                          fight_result == 1 and fighters == 3,
                          f"result={fight_result} fighters={fighters}")
+    # The trailing three u32 of the frame: TK_NodeNanMan+0x64 (0 = boss alive),
+    # then the counts of the two reward icons initHulao always builds, 金币
+    # (item 20007) and 徽章 (item 20006). They have to be the amounts the server
+    # really paid, otherwise the result screen advertises a reward nobody got.
+    # Layout before them: 3 x p_fighter (62 wire bytes; the client's struct is
+    # 0x60 but the frame carries only the fields it reads), u32 actionCount, u8 win.
+    reward = Reader(fight.payload)
+    reward.pos = 1 + 2 + 2 + 3 * 62 + 4 + 1
+    boss_killed_flag, shown_gold, shown_badge = reward.u32(), reward.u32(), reward.u32()
+    coin_after_fight = role_snapshot(client)["coin"]
+    paid_gold = coin_after_fight - coin_before_fight
+    failures += not step(
+        "cs_nanm_fight pays exactly what the result screen shows",
+        boss_killed_flag == 0 and shown_gold == paid_gold and shown_badge == 0
+        and shown_gold > 0,
+        f"flag={boss_killed_flag} shown={shown_gold}/{shown_badge} "
+        f"paid={paid_gold} (coin {coin_before_fight} -> {coin_after_fight})")
 
     # cs_nanm_open -> 0x3072; the panel's accumulated damage arrives as a
     # separate 0x3084 push whose payload is the u64 TK_EventManager::sc_nanm_hp_sync
@@ -1458,9 +1477,13 @@ def run(port: int, account: str) -> bool:
         # the frame as long as there are at most ten of them (the test uses six).
         want_rank = 1 + sum(1 for row_name, harm in all_rows
                             if row_name != name_real and harm > total)
+        # The pool is table derived since schema v12: 妙蛙种子 gerHpMax 986 scales
+        # to 1,695 at level 10 (8% per level) and kNanmBossHpScale is 12, so the
+        # panel must report 12 * 1,695 = 20,340 - the same number the fight frame
+        # and the accumulated-damage cap use.
         failures += not step(
             "sc_nanm_last_info_win (boss card + ranking row)",
-            boss_lv == 10 and boss_id == 5020 and boss_hp == 1000000
+            boss_lv == 10 and boss_id == 5020 and boss_hp == 20340
             and mine == [(name_real, total)]
             and all_rows[0][0] == name_real
             and all_rows[1:] == sorted(all_rows[1:], key=lambda row: (-row[1], row[0]))

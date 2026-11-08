@@ -222,7 +222,7 @@ void World::LoadNanmState() {
     // A brand-new file returns the struct defaults, which equal the constants.
     nanm_boss_type_ = season.boss_type;
     nanm_boss_level_ = season.boss_level;
-    nanm_max_hp_ = season.max_hp == 0 ? kNanmBossMaxHp : season.max_hp;
+    nanm_max_hp_ = season.max_hp;  // 0 = derive, see NanmMaxHp()
     nanm_duration_ = season.duration == 0 ? kNanmDurationSec : season.duration;
     nanm_reward_gold_ = season.reward_gold;
   }
@@ -244,6 +244,15 @@ void World::SaveNanmSeason() {
   season.duration = nanm_duration_;
   season.reward_gold = nanm_reward_gold_;
   repository_->SaveWorldBossSeason(season);
+}
+
+uint64_t World::NanmMaxHp() const {
+  if (nanm_max_hp_ != 0) return nanm_max_hp_;
+  if (const GerProto* boss = catalog_->FindGer(nanm_boss_type_)) {
+    return static_cast<uint64_t>(ScaleStat(boss->hp, nanm_boss_level_)) *
+           kNanmBossHpScale;
+  }
+  return kNanmBossMaxHpFallback;
 }
 
 void World::RollNanmSeasonIfDue(bool force) {
@@ -1788,7 +1797,7 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // TK_GerManager::getGerTempleteByID(nanm+0x34), so +0x34 must stay a real ger
   // type (1 is not in xml/general and crashed at +3864).
   const uint32_t kBossTypeId = nanm_boss_type_;
-  const uint64_t max_hp = nanm_max_hp_;
+  const uint64_t max_hp = NanmMaxHp();
   const uint32_t end_time = static_cast<uint32_t>(nanm_end_time_);
   // The panel renders its phase-dependent layout only once, when the layer is
   // created (TK_NodeNanMan::onResetWnd branches on +0x32 at 0x1de7fa0), so the
@@ -1904,30 +1913,56 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // which is what puts a real damage number on the result screen.
   constexpr uint8_t kPlayerSlot = 1;
   constexpr uint8_t kMonsterSlot = 0xFF;  // -1: wild/monster grid index 0
-  constexpr uint64_t kPlayerHp = 1000000;
   // Damage comes from the deterministic battle engine instead of a magic number:
   // the role's first spirit fights the boss at nanm_boss_level_ and the sum of the
   // player's hits is what the result screen shows and what the leaderboard
-  // accumulates. The sprout's own hp (not the panel's 1M) is what drives the
-  // mitigation term, otherwise a level-6 team would be floored to 1 per hit.
+  // accumulates. Both actors come from xml/general (MakeActor), so the fight
+  // frame carries the stats the tables actually give at that level and the boss
+  // pool is the same NanmMaxHp() the panel bar shows.
+  const uint64_t pool = NanmMaxHp();
+  // HP the pool still had before this challenge. The per-challenge reward stops
+  // once the pool is empty, so one season cannot pay more than
+  // pool / kNanmGoldPerDamage.
+  uint64_t dealt_before = 0;
+  for (const auto& [id, entry] : nanm_ranks_) {
+    (void)id;
+    dealt_before += entry.damage;
+  }
+  BattleActor player;
+  BattleActor boss;
+  uint64_t reward_gold = 0;
   uint32_t damage_dealt = 0;
   if (Role* role = RoleOf(session); role != nullptr && !role->gers.empty()) {
     const Ger& ger = role->gers.front();
     const GerProto* proto = catalog_->FindGer(ger.type_id);
     const GerProto* boss_proto = catalog_->FindGer(nanm_boss_type_);
     if (proto != nullptr && boss_proto != nullptr) {
-      const BattleActor player = MakeActor(*proto, ger.level);
-      const BattleActor boss = MakeActor(*boss_proto, nanm_boss_level_);
+      player = MakeActor(*proto, ger.level);
+      boss = MakeActor(*boss_proto, nanm_boss_level_);
       const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++nanm_fights_);
       const BattleResult battle = ResolveBattle(player, boss, seed, 0, 0);
       uint64_t total = 0;
       for (const BattleLogEntry& entry : battle.log) {
         if (entry.actor == 0) total += entry.damage;
       }
-      damage_dealt = static_cast<uint32_t>(std::min<uint64_t>(total, nanm_max_hp_));
+      damage_dealt = static_cast<uint32_t>(std::min<uint64_t>(total, pool));
+      // Same rate the panel advertises on the result screen (see the trailing
+      // write_unit/WriteU32 calls below): kNanmGoldPerDamage damage per gold.
+      const uint64_t room = pool > dealt_before ? pool - dealt_before : 0;
+      reward_gold = std::min<uint64_t>(damage_dealt, room) / kNanmGoldPerDamage;
+      if (reward_gold != 0) {
+        role->gold += static_cast<int64_t>(reward_gold);
+        repository_->SaveRole(*role);
+        PushCurrency(session);
+      }
     }
   }
   if (damage_dealt == 0) damage_dealt = 1;  // the boss has to take something
+  // Fall back to the table-less defaults of MakeEnemy so the frame is still
+  // well formed when the role or the boss row is missing.
+  if (player.max_hp == 0) player = MakeEnemy(*catalog_, kNanmBossTypeId, 1);
+  if (boss.max_hp == 0) boss = MakeEnemy(*catalog_, nanm_boss_type_, nanm_boss_level_);
+  const uint32_t player_hp = player.max_hp;
   auto write_unit = [out](uint64_t uid, uint16_t type, uint8_t slot,
                           uint64_t hp, uint64_t max_hp, uint64_t attack,
                           uint64_t speed, uint16_t pos, uint8_t camp,
@@ -1950,23 +1985,36 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(1);        // result: 1 = win
   out->WriteU16(0);       // sc_nanm_fight prefix
   out->WriteU16(3);       // structDatas fighter count
-  write_unit(1, 5020, kPlayerSlot, kPlayerHp, 1000000, 1000, 100, 1, 0, 0);
+  write_unit(1, player.type_id, kPlayerSlot, player_hp, player_hp,
+             player.attack, player.speed, 1, 0, 0);
   // The client sign-extends the u16 position; negative positions are the enemy side.
-  write_unit(2, 5020, kMonsterSlot, damage_dealt, 1000000, 1000, 100,
-             0xFFFF, 1, 0);
+  // Unit 2 keeps `damage_dealt` as its hp on purpose: the result screen's
+  // 造成伤害 is (sum of every monster hp) - (hp left on that grid node), and the
+  // phantom below owns the same slot with hp 0, so the subtraction cancels and
+  // the label reads exactly this number. Only the pool (max_hp) is table data.
+  write_unit(2, boss.type_id, kMonsterSlot, damage_dealt, pool, boss.attack,
+             boss.speed, 0xFFFF, 1, 0);
   // Phantom: same slot, zero hp, keeps the damage from being subtracted back.
-  write_unit(3, 5020, kMonsterSlot, 0, 1000000, 1000, 100, 0xFFFE, 1, 0);
+  write_unit(3, boss.type_id, kMonsterSlot, 0, pool, boss.attack, boss.speed,
+             0xFFFE, 1, 0);
   // actionID 10 (type 0xa) and target 2 + u16 12345 play without a crash but do
   // not change the result numbers. Keep actionCount=0 as the stable path.
   out->WriteU32(0);       // actionCount: no actions
   out->WriteU8(1);        // sc_fight+0x19: win
   // After structDatas, sc_nanm_fight reads three more u32. The first one lands
   // in TK_NodeNanMan+0x64; the other two reach TK_SceneGame::setReward and
-  // become createHulao's first two arguments (the reward counts on the result
-  // screen, shown as 金币 and 徽章).
-  out->WriteU32(500000);  // TK_NodeNanMan+0x64
-  out->WriteU32(1000);    // setReward arg1 -> createHulao arg1 (item 20007)
-  out->WriteU32(2000);    // setReward arg2 -> createHulao arg2 (item 20006)
+  // become initHulao's first two arguments, i.e. the counts of the two reward
+  // icons it always builds (TK_NodeItem 20007 金币 and 20006 徽章, see
+  // 0x1361350/0x13613e8). +0x64 is the "boss is dead" flag: onResetWnd
+  // (0x1de88a8) shows m_pNodeDie (+0x220) and hides m_pNodeLife (+0x218) when it
+  // is > 0, and onAutoBattleClick (0x1de7298) refuses to fight when it is
+  // non-zero. 0 therefore means "boss alive", which is the state this MVP keeps
+  // for the whole season. The badge icon stays at 0: the role has no 徽章
+  // currency yet (PushCurrency always sends 0), so claiming otherwise on the
+  // result screen would be a lie.
+  out->WriteU32(0);                    // TK_NodeNanMan+0x64: boss alive
+  out->WriteU32(static_cast<uint32_t>(reward_gold));  // 金币 actually paid
+  out->WriteU32(0);                    // 徽章 actually paid
 
   // The next cs_nanm_open (the client sends one right after a fight) reports this
   // running total back to the panel, see OnNanmOpen.
@@ -2046,7 +2094,7 @@ void World::OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
   }
   report.WriteU16(nanm_boss_level_);
   report.WriteU32(nanm_boss_type_);
-  report.WriteU64(nanm_max_hp_);
+  report.WriteU64(NanmMaxHp());
   // PKQ_NANM_REPORT_DEMO exists to map the report cells: with a single real
   // role every row but 最后一击 stays empty, so the layout probe has to invent
   // rows. The names and harms are chosen so order and sorting both show up:
