@@ -55,6 +55,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `7c02178` | **顶栏收口**：`cs_role_info` 按真实 **62 字段**下发（旧「93 字段」是线性扫描误读，金币/体力落在帧外）+ 体力推送 0x2782 `{u16 体力, u32 下一点绝对时间}` | 断言（62 字段全消费、13f/13g 推送、阶段 7 倒计时）+ SIGKILL；**真机待验** |
 | `32cf920` | **M10 切片 2 邮件**：`cs_mail_draw_all` 0x2CB6→0x2CB7（聚合一个 `p_reward` 块）+ `cs_mail_delete` 0x2C90→0x2C91 + `p_reward`/`TK_RewardData` 布局 | **真机**（批量领取弹窗 + `经验果实*3` + 「没有邮件可领取了」+ 详情「关闭」删信）+ 断言（7 条 + SIGKILL 1 条）|
 | `932fa4e` | **世界BOSS 面板数值**：新增 `0x3073`（`sc_nanm_init_state`）推 `u64 血池已掉` + `u64 个人累计`，`0x3084` 改发血池值；血量池 `NanmMaxHp()` 表推导 20,340，每场奖励 `伤害/10` 金币 | **真机**（结算 造成伤害 992 / 金币 99，面板 `992/20.34千` + `累计伤害:992 4.87%`，关掉重开仍是 992）+ 断言 |
+| `8240f66` | **`frida_ui_text.py` 坐标可用**：`world()` 补上 scale/anchor/`ignoreAnchorPointForPosition` 三段折叠（原来只累加 position），tap 改成内容框中心；逻辑→设备映射改成 CCEGLView 的 `frameSize 1080x2063 + 窗口 y=145 + 均匀 1.6875`（旧公式 `1.9131` 在屏幕顶部差 ~110 px）；新增 `--nodes` 列 `PM_/TK_/CCMenuItem` | **真机逐像素**（顶栏 `5.89千(363,360) / 120/120(996,360) / vsh11106(309,247) / 99%(1026,298)`，底栏 `队伍(94,2119) / 背包(282,2119) / 试炼(798,2119) / 竞技场(984,2119)`）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
 `python3 tools/vertical_slice.py <port> <account>`（109 条断言）+
@@ -240,6 +241,12 @@ PreReadString          0x1129074
 
 ### 5.2 真正剩下的
 
+**结论先行（2026-11-09 真机）：本客户端（fix28 = fix12 + `--m6/--m6b/--m10`）
+里「副本 / 星级宝箱 / 章节宝箱 / 扫荡」这条链的 UI 进不去**，所以这四项只能停在
+协议级断言。证据在 §5.2.3；下一步要么接受 M8 只做协议，要么去接
+campaign(`cs_xbattle_*`)。**道馆面板能开**（`剩余扫荡次数:0` + 8 张道馆卡），
+但卡片点不动，因为 `cs_battle_dojang_info` 还是零填充的 stub——布局已解出，见 §5.2.4。
+
 1. ~~补一张真机图：金币图标~~ **已拿到**（`state 4` 冷启动 → 点卡 → 面板上直接
    弹出「恭喜主人获得 / 金币*5.00千 / 领取」，`0x30A5` 的
    `u8 status, u16 count, u8 type=1, u32 amount` 就是这么渲染的）。
@@ -297,6 +304,79 @@ PreReadString          0x1129074
    仍是 `actionCount=0` 的“一帧秒杀”，客户端不播动作；要做成逐回合动画得把
    `BattleResult::log` 编成 action 流（客户端侧 action logic 是空 stub，风险高）。
 5. **M7 后续**：见 §5.3。
+
+### 5.2.3 副本 UI 在本客户端里是「死按钮」（2026-11-09）
+
+四条互相独立的证据，别再重复试：
+
+1. `xml/functions` 的 page「下放功能按钮」里，**type 303 = 冒险（副本）的
+   `enable/select/disable/activateccbi` 四个属性全是空串**（type 402 = 副本的图标
+   `btn_index0_40.png` 在，但没有任何 interface 的 `getFunctionType()` 返回 402）。
+2. `PM_LayerCommand::initFunctions @0x13fe9f0` 把 303 绑到成员 `+0x1d8`；那个节点是
+   一个 `CCNode`，世界坐标 `(540,2119)`（底栏正中间），size 0、没有子节点、没有贴图、
+   没有监听器。点它的结果是：服务端无包、logcat 无输出、面板无变化。
+   同一次扫描里其余五个槽位都是有内容的：`+0x1c0`→301 主页 `(95,2119)`、
+   `+0x1c8`→108 背包 `(282,2119)`、`+0x1d0`→306 队形 `(96,2119)`、
+   `+0x1e0`→724 赛场 `(984,2119)`、`+0x1e8`→723 试炼窟 `(798,2119)`。
+3. 直接调 `PM_FunctionManager::goFunction(303, nullptr)`（`getInstance @0x12b5370`、
+   `goFunction @0x12b6558`）**在客户端里 abort**（frida 报 `abort was called`），
+   而同一条路对 723 不 abort——303 的工厂分支/CCB 是缺的。
+4. `unzip -l rxjlw_971_quickgame.apk | grep -i absolved` 一条都没有：
+   `PM_AbsolvedEntranceWnd` / `PM_LayerAbsolvedIland` 的 ccbi 不存在。
+   `gui_main_chapter*.ccbi` 那套属于 `PM_ChapterInterface`（章节详情页）。
+
+另外两条相关的实测：`functions.xml` 里 type 303 的注释就是「开放等级关系新手引导
+触发…需要修改 tutorial.xml 的阶段12」，而 `tutorial.xml` 的 id=2 正是
+「pos 指向【冒险】按钮」。所以新手引导第 2 阶段就是卡在这个死按钮上：
+`TK_TutorialManager`（字段 `curTypeID+0x1c` / `statusID+0x20` / `skip+0x2c`）
+在 `curTypeID=2,statusID=1` 时点它只发 `cs_role_log_guide_state(1)`，状态不前进；
+按「跳过引导」后 `statusID=189`，按钮仍然是死的。
+
+**顺带一个服务端缺口**：`cs_role_get_guide_state`（0x27A9）现在恒回 `u16 0`，
+所以每次登录客户端都从第 1 步重放引导（真机表现为每次冷启动都弹
+「新的冒险开启了…」）。要给它一个真实/可配置的值，得先定「189 = 已跳过」这种语义。
+
+### 5.2.4 道馆：面板能开，卡片点不动（2026-11-09）
+
+路径：`试炼 (798,2119)` → 试炼窟第二张卡「道馆」`(540,750)` →
+`PM_LayerDojangMain` 打开，显示 `剩余扫荡次数:0` + 8 张卡（枯叶/彩虹/红莲/华蓝/
+尼比/常磐/金黄/桔梗），`cs_battle_dojang_info` 0x27F5 有请求。**点卡片无任何反应**
+（服务端无包）。
+
+根因：info 的 stub 回的是 16 字节零填充，章节状态表为空 → 每张卡的
+`PM_NodeDojangUnit::onResetWnd @0x1992584` 走「未解锁」分支，点击被吞。
+
+`PM_DojangManager::sc_battle_dojang_info @0x1262bc8` 解出的真实布局：
+
+| 顺序 | 类型 | 落点 |
+|---|---|---|
+| 1 | `u32` | 剩余次数 `+0x1c`（面板那行「剩余扫荡次数:%d」就是它）|
+| 2 | `u32` | 今日已买次数 `+0x24` |
+| 3 | `u16 n` | 章节状态条数 |
+| 4 | `n × {u8 chapterId, u8 state}` | `std::map<int,int>` 章节状态，`state` 在卡的 `onResetWnd` 里按 1/2/3 分支 |
+| 5 | `u32` | 可买次数 `+0x20` |
+| 6 | `u32` | 仅当 `+0x2c`（openLayer）非 0 时后面还有一块，未解 |
+
+**坑**：`PM_LayerDojangMain::onResetWnd @0x1465ad4` 只跑一次（面板创建时），
+所以 info 必须在**同一个回包里**把章节状态带上来，晚一帧就再也不重画
+（和 §5.2.2 的「累计伤害只画一次」同一类）。
+
+道馆剩下的三条（`cs_battle_dojang_fight` 0x27F7 / `_harvest` 0x27F9 /
+`_buy` 0x27FB）应答布局见 `protocol.yaml`，配置在 `xml/dojangchapter`（8 章 +
+`unlockchapterid` 链 / `dojangchapter` 里每章两个 reward id）。
+
+### 5.2.5 `frida_ui_text.py` 已修好（`8240f66`），用它找坐标
+
+```bash
+~/pkq-venv/bin/python -u tools/frida_ui_text.py --depth 12          # label + tap
+~/pkq-venv/bin/python -u tools/frida_ui_text.py --depth 12 --nodes  # 再加 PM_/TK_/CCMenuItem
+```
+
+输出末行带 `view=` 和 `window=`，坐标算法是
+`device_x = win_x + ui_x*scaleX`、`device_y = win_y + frameH - ui_y*scaleY`
+（本机 `frame=1080x2063, scale=1.6875, window=(0,145)`）。
+**面板层不在 running scene 里**（试炼窟 / 道馆 / 世界BOSS 都是），所以
+tool 只给主城那一层的坐标；面板里的按钮还是靠截图量（§8 有常驻坐标）。
 
 ### 5.2.2 教训：「累计伤害」只画一次
 
@@ -680,6 +760,13 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
+- **角色等级被拉到 12**（2026-11-09）：`vsh11106` 原来是 5，为了探「副本」入口
+  改成了 12（`update role set level=12 where id=1`，改前备份在
+  `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态
+  就 `cp /tmp/pkq-db-before-level.db data/pkq.db`（记得先停服）。
+- **客户端现在停在试炼窟 / 主城**：最后一次冷启动是 `m5_launch.sh`（04:47），
+  之后按过 试炼(798,2119) → 道馆卡(540,750) → 返回 (990,240)，**会话还活着**。
+  再动手前先截屏确认在哪一层。
 - **验收脚本已加闸门**：`vertical_slice.py` / `persistence_check.py` 现在拒绝
   跑在 `12381` 上（那是手机在用的库）。这个库里还留着历史遗留的几十个
   `vsi*` / `guest_*` 角色，别再往上写；要测就起临时服 + 临时 db。

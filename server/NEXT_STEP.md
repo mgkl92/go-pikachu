@@ -6754,3 +6754,106 @@ pos/camp`，`+0x48/+0x4c` 是特效、`+0x50` 起的 `extra` 也没验证过，�
   `logcat -b crash` 无新记录。
 - 「我方伤害排名」仍是 `妙蛙种子 0（0%）`：`actionCount = 0`，动作流没发，
   这一行没有数据源，属于已知限制而不是回归。
+
+## 2026-11-09 ★ 副本流程走不通：客户端里「冒险」是个死按钮；道馆只差 info
+
+这一轮的目标是「按 §5.2 把没跑过的流程（副本/星级宝箱/章节宝箱/扫荡/道馆）跑一遍」。
+结果是：**前四项在本客户端里没有入口**，道馆面板能开但卡片点不动。顺带把
+`tools/frida_ui_text.py` 的坐标修到逐像素可用（`8240f66`）。
+
+### 1. 找入口的三条弯路（别再走）
+
+- 底栏中间那个大圆按钮**不是**副本：它是**新手引导**画出来的指针环。引导在
+  第 2 步（`tutorial.xml` id=2「pos 指向【冒险】按钮」），点它只发
+  `cs_role_log_guide_state(1)`，`TK_TutorialManager` 的 `curTypeID` 不动
+  （字段：`curTypeID+0x1c`、`statusID+0x20`、`skip+0x2c`；刚登录是 2/1/0，
+  点完「跳过引导」变 189/189/1）。
+- 直接调 `PM_FunctionManager::goFunction(type, nullptr)` 只能用来**探测**：
+  `getInstance @0x12b5370`、`goFunction @0x12b6558`。303 直接 `abort was called`，
+  723 不 abort（但也不开面板，它需要 entry 的 data source）。
+- 试炼窟里的卡片按等级锁：`挑战/无尽深渊/次元空间` 20 级、`史诗副本` 30 级、
+  `修行之地` 55、`符文争夺` 60、`消消乐` 65；道馆和世界BOSS 不锁。
+  把角色拉到 12 级后底栏**没有**多出任何按钮，所以等级不是副本的卡点。
+
+### 2. 「冒险」= function type 303，绑在一个空节点上
+
+```
+PM_LayerCommand::initFunctions @0x13fe9f0
+   +0x1c0 -> bindEntry2Target(301) 主页   95,2119
+   +0x1c8 -> bindEntry2Target(108) 背包   282,2119
+   +0x1d0 -> bindEntry2Target(306) 队形   96,2119
+   +0x1d8 -> bindEntry2Target(303) 冒险   540,2119   ← 副本，空节点
+   +0x1e0 -> bindEntry2Target(724) 赛场   984,2119
+   +0x1e8 -> bindEntry2Target(723) 试炼窟 798,2119
+```
+
+`+0x1d8` 那个节点：`CCNode`、size 0、无子节点、无贴图。frida 直接 dump
+（`tools/frida_ui_text.py --nodes` 看不到它，因为它没有 PM_/TK_ 类名，得用
+`/tmp/dbg_cmd2.py` 那种「先取 PM_LayerCommand，再读成员」的写法）。
+
+点它的现场：服务端零包、`adb logcat` 零输出、面板零变化。而 `xml/functions` 的
+page「下放功能按钮」里 type 303 的 `enable/select/disable/activateccbi`
+**四个属性全是空串**——贴图和 CCB 都没配，所以它本来就没东西可画、也没监听器。
+
+补充：type 303 在 `getFunctionType()` 里对应**两个**类
+（`PM_AbsolvedInterface` 和 `PM_CampaignInterface`），后者是 `cs_xbattle_*`
+那套挂机战役。APK 里 `unzip -l rxjlw_971_quickgame.apk | grep -i absolved` 为 0，
+即 `PM_AbsolvedEntranceWnd` / `PM_LayerAbsolvedIland` 的 ccbi 根本没打包；
+`gui_main_chapter*.ccbi` 属于 `PM_ChapterInterface`（章节详情页，得先有
+iland 才能进去）。
+
+⇒ M8 的「副本 / 星级宝箱 / 章节宝箱 / 扫荡」在这台客户端上无法真机验收，
+协议级断言（`vertical_slice.py` 4–13 段）就是现有最高证据。要真机继续只有两条路：
+接 `cs_xbattle_*`（campaign），或者改客户端补一个入口（风险高，不推荐）。
+
+### 3. 道馆（813）能开，卡片点不动
+
+真机：主城 `试炼 (798,2119)` → 试炼窟第二张卡「道馆」`(540,750)` →
+`PM_LayerDojangMain` 打开：`剩余扫荡次数:0` + 8 张卡（枯叶/彩虹/红莲/华蓝/
+尼比/常磐/金黄/桔梗）+ 右上返回 `(990,240)`。服务端收到 `cs_battle_dojang_info`
+（0x27F5）。点卡片：零包、零变化。
+
+`PM_DojangManager::sc_battle_dojang_info @0x1262bc8` 的真实布局：
+
+```
+u32  -> +0x1c  setFightTimes      (面板「剩余扫荡次数:%d」@0x1465b70 读它)
+u32  -> +0x24  setAlreadyBuyTimes
+u16 n ; n x { u8 chapterId, u8 state }   -> std::map<int,int>（getChapterState）
+u32  -> +0x20  setCanBuyTimes
+u32  -> +0x2c  setOpenLayer（非 0 时后面还有一块，未解）
+```
+
+`PM_NodeDojangUnit::onResetWnd @0x1992584` 对 `getChapterState(chapter)` 按
+`1/2/3` 分支（其余走未解锁），所以章节表为空时卡片必然不可点。
+`PM_LayerDojangMain::onResetWnd @0x1465ad4` **只跑一次**（面板创建时），info 必须
+在同一个回包里带上章节状态，晚一帧不会再重画。
+
+现状：`src/generated_handlers.cpp` 里 dojang 四个命令还是 16 字节零填充的 stub，
+所以 UI 停在「能开、点不动」。下一刀 = 按上表实现 info（`fightTimes` 取每日 3 次），
+再补 `fight`(0x27F7) / `harvest`(0x27F9) / `buy`(0x27FB)。
+
+### 4. `frida_ui_text.py`：坐标两个 bug，都修了
+
+- `world()` 只累加 `position`，忽略 `scale` 与 `anchorInPoints`。反编译
+  `CCNode::nodeToParentTransform @0x1f2a148` 得到真公式
+  `(p - anchor)*scale + position (+ anchor if ignoreAnchorPointForPosition)`；
+  主城每个全屏 `CCLayer` 都是 `anchor=(320,611)` + `ignoreAnchor=1`，所以顶栏坐标
+  全体跑飞。`convertToWorldSpace @0x1f2c99c` 只做 node→parent，不能直接用。
+- 逻辑→设备映射错在顶部：`CCEGLViewProtocol` 的 frame 是 **1080x2063**（不是
+  1080x2340），design 640x1222.5，`scaleX=scaleY=1.6875`（+0x64/+0x68），
+  窗口原点 `(0,145)`（`dumpsys window` 里状态栏高度）。旧公式
+  `(1223 - y)*1.9131` 在屏幕底部几乎对、到顶栏差 ~110 px。
+  现在 `frameH/scale` 从客户端读、`win_y` 从 adb 读，末行打印
+  `view={...} window=(0,145)`。
+
+逐像素核对（1080x2340 截图，量的是文字中心）：
+顶栏 `5.89千 (363,360)/(实测 357)`、`120/120 (996,360)`、`vsh11106 (309,247)/(242)`、
+`99% (1026,298)/(297)`；底栏 `队伍 (94,2119)/(90)`、`背包 (282,2119)/(262，含图标偏移)`、
+`试炼 (798,2119)/(798)`、`竞技场 (984,2119)/(985)`。`--nodes` 新加的类名过滤就是靠这一项
+找到 `PM_NodeProvingEntry` 等底栏节点的。
+
+### 5. 顺带发现的服务端缺口
+
+`cs_role_get_guide_state`（0x27A9）恒回 `u16 0`，所以每次登录客户端都把新手引导
+从第 1 步重放（每次冷启动都会弹「新的冒险开启了…」）。要收掉得先定义
+「189 = 已跳过」之类的语义并落库。

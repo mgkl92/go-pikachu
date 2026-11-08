@@ -569,3 +569,26 @@ u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 服务端遥测
 | 11 | 扫荡 | 3 星副本扫荡扣体力/次数并给奖励，没 3 星回 4，未知副本回 5 | ✅ 第 10i 步 |
 | 12 | 战斗包体 | status 0 后是 `structDatas` mode 0（空动作流），字段不再错位 | ✅ 第 8 步（真机未验）|
 | 13 | 结算包体 | status 1 + `sc_fight_request`(mode 0) + `sc_fight_reward` + `sc_fight_sore`，星级随包发 | ✅ 第 8 步（真机未验）|
+
+---
+
+## 5. 真机不可达（2026-11-09，重要）
+
+M8 的协议全部实现并有断言，但这台客户端（`fix28` = `fix12` + `--m6/--m6b/--m10`）
+**没有进入副本 UI 的入口**，所以第 1–13 项都停在「协议级断言」，不是漏验：
+
+- `xml/functions` 的 page「下放功能按钮」里 `type="303" name="冒险"`（就是
+  `PM_AbsolvedInterface` / `PM_ChapterInterface` 的入口）的
+  `enable/select/disable/activateccbi` **四个属性全是空串**。
+- `PM_LayerCommand::initFunctions @0x13fe9f0` 把这个 type 绑到底栏中间那个成员
+  `+0x1d8`；该节点是空 `CCNode`（size 0、无子节点、无贴图、无监听器），
+  点它服务端零包、logcat 零输出。
+- 直接 `PM_FunctionManager::goFunction(303, nullptr)` 在客户端里 abort。
+- `PM_AbsolvedEntranceWnd` / `PM_LayerAbsolvedIland` 的 ccbi **不在 APK 里**
+  （`unzip -l | grep -i absolved` 为空）；`gui_main_chapter*.ccbi` 属于
+  `PM_ChapterInterface`，得先进 iland 才看得到。
+
+⇒ 「副本 / 星级宝箱 / 章节宝箱 / 扫荡」这四项在真机上无法验收；要真机继续只能
+接 campaign（`cs_xbattle_info` / `cs_xbattle_challenge` / `cs_xbattle_raid`，
+`PM_CampaignManager`，function type 也是 303），或改客户端补入口（风险高）。
+证据细节见 `NEXT_STEP.md` 2026-11-09「副本流程走不通」。
