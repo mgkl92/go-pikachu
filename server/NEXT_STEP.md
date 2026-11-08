@@ -6585,3 +6585,63 @@ nohup adb shell /data/local/tmp/frida-server > /tmp/pkq_fs.log 2>&1 &
    `CREATE_ARG=1 ~/pkq-venv/bin/python tools/frida_loading_trace2.py`）。
 4. `tools/frida_forge_once.py` 这轮直接 `abort was called`（它假设脚本里那几个
    地址能直接 fire），暂时不可用——别在这上面耗时间，走第 2 步。
+
+---
+
+## 2026-11-08 ★ 三件事收尾：箭头能点、商店买得通、世界BOSS 数值换成表推导
+
+### 1. 返回箭头「点不动」是坐标错，不是客户端问题
+
+设备坐标 `(990, 247)`，试炼窟 / 世界BOSS / 商店三个面板都点得动。之前记的
+`x=870` 是把 640×1223 设计分辨率换算到 1080×2340 时算错的 x。`HANDOFF_NEXT.md`
+里那段「触摸路由被 CCTableView 吞掉」的推演已标注撤销（反编译记录保留）。
+
+同轮真机验完**商店购买**：樱桃果 500 金币，顶栏 `6.00千 → 5.50千`。
+限购字段也对上了：客户端 `shopGoodsCanBuy @0x1e61b60` 读
+`TK_ShopGoodsItem+0x1c`（上限，`-1` = 无限）、`+0x20`（已买），服务端
+`world.cpp` 的 `cs_shop_buy` 回包就是 `shop_id, goods_id, bought, limit, u8 refreshType`。
+
+### 2. 世界BOSS：血量池和每场奖励都不再是魔法数
+
+- **血量池**：`NanmMaxHp()` = `ScaleStat(boss.hp, boss_level) × kNanmBossHpScale`，
+  `kNanmBossHpScale = 12` → boss 妙蛙种子（`general:1429`，gerHpMax 986，
+  SpeedGrow 0.28）10 级 = 1695 × 12 = **20,340**；表里没有专门的 nanm boss 表
+  （`themeboss_boss` 只映射 spine），所以系数留在代码里并写明理由：共享血池、
+  单场约 1000 伤害 → 一季 60 分钟约 20 场。回退值 20000；赛季行 `max_hp != 0`
+  时优先用库里的值。schema v12 迁移只重写旧的 1,000,000 占位。
+- **每场奖励**：`kNanmGoldPerDamage = 10`，即 `伤害/10` 金币（受赛季剩余血量池
+  封顶）→ 单场约 95~100 金币，整季上限 2,034 金币，叠在领奖 5,000 之上。
+- **回包尾三个 u32 不再写死 500000 / 1000 / 2000**：
+  `+0x64` 是「boss 已死」标志 —— `TK_NodeNanMan::onAssignCCBMemberVariable
+  @0x1de3c9c` 里 `+0x218 = m_pNodeLife`、`+0x220 = m_pNodeDie`，`onResetWnd
+  @0x1de88a8` 在 `+0x64 > 0` 时把 life 藏起来、die 亮出来，`onAutoBattleClick
+  @0x1de7298` 也会改成只弹一句话。旧值 500000 等于对外宣布「boss 已死」，所以
+  现在发 0。后两个 u32 是 `TK_SceneGame::setReward` → `PM_LayerAllResult::createHulao
+  → initHulao @0x1361220` 的两个图标数量（`0x1361350 mov w0,#0x4e27` = 金币
+  20007、`0x13613e8 mov w0,#0x4e26` = 徽章 20006，表见 `xml/item/item` 第 8543/8545
+  行）。金币格发**实际付出去的数额**，徽章格恒 0（角色还没有徽章货币，
+  `PushCurrency` 也只发 0），结算页不可能虚报。
+
+### 3. 断言跟着改
+
+- `vertical_slice.py` 新增 `cs_nanm_fight pays exactly what the result screen
+  shows`：开打前记 `coin`，按 `1+2+2+3*62+4+1` 定位回包尾三个 u32，要求
+  `shown == coin_after - coin_before`。注意 **`p_fighter` 线上是 62 字节**，
+  不是客户端结构体的 0x60，用 0x60 会 `struct.error: requires a buffer of at
+  least 302 bytes`。
+- `persistence_check.py`：第二场之后现在会加金币，翻篇检查改成比
+  `gold_reset == gold_3`（之前误报 `gold 5034 -> 5068`）。
+
+### 4. 新工具：`tools/frida_ui_text.py`
+
+按场景树打印所有 label 的文本 + 算好的 `tap=(x,y)`，找不到按钮时先跑它，别猜坐标。
+两个坑记一下：
+
+- `CCLabelTTF`/`CCLabelBMFont::getString` 返回的 `CCString` 里是 libc++ `std::string`，
+  data 在 **+0**，但**必须逐字节读到 NUL**：`Memory.readUtf8String(48)` 会先读满
+  48 字节，跨页就抛异常，表现成「所有 label 文本都是空」。
+- `convertToWorldSpaceAR @0x1f2ca84` 用不了：它把 8 字节 `CCPoint` 放在
+  **s0/s1**（浮点聚合）返回，x0 里没有可用值；Frida 也不接受把它的返回值塞进
+  `DataView.setBigUint64`（`cannot convert to bigint`）。改成沿父链累加
+  `getPositionX/Y @0x1f2b46c/0x1f2b474` 得到近似世界坐标——够用来点按钮，
+  但地图层有平移，主城那些建筑 label 算出来会偏。
