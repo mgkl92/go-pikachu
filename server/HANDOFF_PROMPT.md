@@ -1,7 +1,8 @@
 # 交接提示词（开新会话时整段复制）
 
-> 这份是给下一个人（或下一个会话）的“开机词”。与 `HANDOFF_NEXT.md` §2 冲突时以
-> §2 为准；状态与下一步只看 §1/§5/§8。
+> 这份是贴给新会话的**开机词**（复制整段即可）。
+> 入口索引是 `HANDOFF.md`；状态与下一步以 `HANDOFF_NEXT.md` 的 §1/§5/§8 为准，
+> 冲突时信 `HANDOFF_NEXT.md`，并把这份改过来。
 
 ---
 
@@ -48,7 +49,23 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 52 条�
 账号重复跑会红**（副本/次数/宝箱都已领过）。`persistence_check` 自起自停、每次清库。
 **两个脚本都拒绝 `12381`**（那是手机在用的库，历史上被打进几十个 `vsi*` 账号）。
 
-## 任务（M8，按顺序，一块一个提交）
+## 当前任务（一块一个提交）
+
+**唯一在做的**：试炼窟 / 世界BOSS 的**返回箭头点不动**。已排除「处理器缺失」和
+「CCB selector 解析失败」，定位到**触摸路由**（标题条无触摸目标，点击穿透到下层
+`CCTableView`）。三步走：
+
+1. 开面板**之前** hook `PM_LayerProvingMain::C2 @0x17749e4` /
+   `TK_NodeNanMan::C2 @0x1de5c44` 拿实例；
+2. 带 scale/anchor 遍历子节点，找画在 `(1080×0.81, 2340×0.095)` 附近的节点，
+   看它是 `CCMenuItemImage` / `CCControlButton` / 纯 sprite，rect 在哪；
+3. 三种可能各自对应：rect 错位（补丁改 position）、节点不存在（箭头由共享
+   header 画，要补触摸目标）、被下层 `CCTableView` 盖住（缩 view size / 提优先级）。
+   都落成 `patch_client_loading.py --m11`。
+
+细节与证据：`HANDOFF_NEXT.md` §5「已知流程断点」、`NEXT_STEP.md` 2026-11-08 两条。
+
+### 已经做完的（M8 记录，别重做）
 
 1. ~~切片 1：`cs_battle_progress` 按真布局~~（已提交 `b4808c3`）。
 2. ~~星级~~（已提交 `6990667`）：星级按剩余血量，`PM_ChapterRewardState.totalScore`。

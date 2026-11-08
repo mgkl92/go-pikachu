@@ -1,8 +1,9 @@
 # NEXT_STEP —— 实验记录（**按时间正序**，新条目追加在末尾）
 
 > ⚠️ 这是一份**证据流水账**，用来查"为什么这样判断"。
-> 要开工请看 `HANDOFF_PROMPT.md`（开机词）+ `HANDOFF_NEXT.md`（唯一现状摘要）；
-> 本文件不再是入口，也不要只读开头几节（那里是 2026-10-27 的内容）。
+> 入口是 `HANDOFF.md`；现状是 `HANDOFF_NEXT.md`；开机词是 `HANDOFF_PROMPT.md`。
+> 本文件不是入口，也不要只读开头几节（那里是 2026-10-27 的内容），
+> **新条目一律追加到文件末尾**。
 > 目标始终是「补全协议数据 + 让真客户端流程跑通」，不是做可玩客户端。
 
 ---
@@ -6554,7 +6555,7 @@ position）、节点根本不存在（箭头是共享 header 画的，要补触�
 ### 发生了什么
 
 跑返回箭头那轮，`adb devices` 突然空了（qemu 进程退出），`m5_launch.sh` 卡在
-`adb wait-for-device`。按 `HANDOFF.md` §3.1 重启：
+`adb wait-for-device`。按 `HANDOFF_ARCHIVE_2026-10.md` §3.1 重启：
 
 ```bash
 emulator -avd pkq -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect &
