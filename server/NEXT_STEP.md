@@ -6546,3 +6546,41 @@ CCMenuItem 被激活**；而同一点在试炼窟里曾经激活过它下面的
 `CCControlButton` / 普通 sprite，rect 在哪。三种可能：rect 错位（补丁改
 position）、节点根本不存在（箭头是共享 header 画的，要补触摸目标）、
 被下层 `CCTableView` 盖住（缩 view size / 提触摸优先级）。
+
+---
+
+## 2026-11-08 ★ 环境：模拟器掉线重启后，冷启动卡在 QuickSDK 登录框
+
+### 发生了什么
+
+跑返回箭头那轮，`adb devices` 突然空了（qemu 进程退出），`m5_launch.sh` 卡在
+`adb wait-for-device`。按 `HANDOFF.md` §3.1 重启：
+
+```bash
+emulator -avd pkq -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect &
+adb wait-for-device && adb root && sleep 5
+adb reverse tcp:12380 tcp:12380; adb reverse tcp:11010 tcp:11010; adb reverse tcp:80 tcp:80
+nohup adb shell /data/local/tmp/frida-server > /tmp/pkq_fs.log 2>&1 &
+```
+
+`frida.get_usb_device()` 能连上，reverse 三条齐了，**但冷启动连着两次 `M5 FAIL
+(error get=0)`**：`am start SplashActivity` 之后画面停在 QuickSDK「用户登录」
+（guest/密码已填），点「登录」无反应，`logcat` 里连 `cocos2d-x` 的日志都没有
+（cocos 主循环被 LoginActivity 挡着，`CCHttpClient` 的回调也就不会派发）。
+
+### 结论
+
+不是协议/补丁问题，是 QuickSDK 的登录态在模拟器重装/重启后丢了，
+而 `m5_launch.sh` 假设「已经登录过」——它只做
+`am force-stop` + `am start SplashActivity` + 等 100s + 装加载层。
+
+### 下次恢复顺序
+
+1. 先确认设备侧齐了（`adb devices` / `adb reverse --list` 三条 / `frida-server`）；
+2. 手动点一次 QuickSDK 登录（点「登录」）；**点不动就说明 HTTP 出不去**，
+   检查 `adb reverse tcp:80` 和后端 `/guest` 有没有被打到（`/tmp/pkq_srv.log`）；
+3. 登录态恢复后再跑 `bash tools/m5_launch.sh`（它会 force-stop 重来，所以
+   登录这一步必须在它之前完成，或者在登录成功后直接手动装加载层：
+   `CREATE_ARG=1 ~/pkq-venv/bin/python tools/frida_loading_trace2.py`）。
+4. `tools/frida_forge_once.py` 这轮直接 `abort was called`（它假设脚本里那几个
+   地址能直接 fire），暂时不可用——别在这上面耗时间，走第 2 步。
