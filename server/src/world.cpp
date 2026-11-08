@@ -2006,6 +2006,13 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(1);        // result: 1 = win
   out->WriteU16(0);       // sc_nanm_fight prefix
   out->WriteU16(3);       // structDatas fighter count
+  // `harm` (+0x48) is NOT a damage number: TK_NodeShow::init (0x1df74f4) loads it
+  // and hands it to NSGameHelper::setGerEffect @0x1143fa8 as the ger's effect id.
+  // Sending the fight damage there aborts the client (uncaught C++ exception
+  // inside TK_GerManager::getGerRealNameWithType, caught in logcat at
+  // TK_SceneGame::loadArmy -> TK_NodeShow::init+1104), so it stays 0. The result
+  // screen's 我方伤害排名 rows are filled from the action log instead, which this
+  // server does not send yet (actionCount = 0), hence "0（0%）".
   write_unit(1, player.type_id, kPlayerSlot, player_hp, player_hp,
              player.attack, player.speed, 1, 0, 0);
   // The client sign-extends the u16 position; negative positions are the enemy side.
