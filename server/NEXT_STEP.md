@@ -6742,3 +6742,15 @@ F libc: Fatal signal 6 (SIGABRT) in tid (GLThread 51)
 
 顺带确认：`p_fighter` 里能安全使用的只有 `uid/type/slot/hp/max_hp/attack/speed/
 pos/camp`，`+0x48/+0x4c` 是特效、`+0x50` 起的 `extra` 也没验证过，别碰。
+
+### 5.1 回归（`e6a1c3c` 之后，真机）
+
+同一套冷启动流程再打一场（本次赛季已翻篇：面板倒计时从 00:49:18 起算，
+库 `world_boss.damage` 从 1984 重置后重新记 992）：
+
+- 结算页：**胜利** / `造成伤害 992` / 金币格子 `99`；库 `role.gold 5797 → 5896`。
+- 回到面板：`992/20.34千`、`累计伤害:992 4.87%`、`当前排名:1`，血条红色填充约 5%。
+- `adb shell pidof net.crimoon.pm.quickgame` 前后都是 10469，**没有再 abort**；
+  `logcat -b crash` 无新记录。
+- 「我方伤害排名」仍是 `妙蛙种子 0（0%）`：`actionCount = 0`，动作流没发，
+  这一行没有数据源，属于已知限制而不是回归。
