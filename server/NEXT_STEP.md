@@ -6645,3 +6645,69 @@ nohup adb shell /data/local/tmp/frida-server > /tmp/pkq_fs.log 2>&1 &
   `DataView.setBigUint64`（`cannot convert to bigint`）。改成沿父链累加
   `getPositionX/Y @0x1f2b46c/0x1f2b474` 得到近似世界坐标——够用来点按钮，
   但地图层有平移，主城那些建筑 label 算出来会偏。
+
+## 世界 BOSS 面板「累计伤害:0」修复（真机验证通过）
+
+上一轮在真机上看到血量条是 `992/20.34千`，但下面那行「累计伤害」永远是 0。根因和
+修法如下，全部用 frida 在设备上确认过。
+
+### 1. 两个字段、两种渲染时机
+
+- **HP 条**（`%lld/%lld`，左 = 已掉血量，右 = 血量池）由
+  `TK_NodeNanMan::sc_nanm_hp_sync @0x1de6ac0` 实时重画，读 `data+0x50` / `+0x40`。
+- **累计伤害**在 `TK_NodeNanMan::onResetWnd @0x1de7fa0` 里只画一次：
+  `0x1de85e0 ldr x1,[x0,#0x58]` → `NSGameHelper::FormatNumber @0x114012c` →
+  `sprintf("累计伤害:%s", …)`（字面量在 va `0x23fc1f8`）。之后没有任何路径会重画它。
+- 写这两个字段的只有 `TK_EventManager::sc_nanm_init_state @0x1c6967c`（cmd
+  **0x3073**）：`u64→+0x50`、`u64→+0x58`、`u32→+0x60`、`u32→+0x64`。数据对象就是
+  `[manager+0x18] objectAtIndex:2`，和面板 `+0x298` 指向同一个。
+
+### 2. 顺序实测（`tools/frida_nanm_hooks.py` 新加的 hook）
+
+点开面板时客户端自己发 `cs_nanm_open`，服务端回包后依次推 `0x3073` / `0x3084`，
+frida 打出来的时间戳是：
+
+```
+[48.927] TK_EventManager::sc_nanm_open
+[48.933] TK_EventManager::sc_nanm_init_state buf=0x…
+[48.934] TK_EventManager::sc_nanm_hp_sync  buf=0x…
+[48.993] TK_NodeNanMan::onResetWnd self=0x… state=2 boss=5020 hp=20340
+```
+
+也就是说节点是**在这几帧之后 ~40ms** 才建的，所以「跟回包一起推」就足够，
+不需要登录时提前推（登录时推会被 `World::OnLogin` 后面紧接的测试帧当成回包，
+`vertical_slice` 的严格配对会直接报 `0x3073 != 0x27da`，这条路已经放弃）。
+
+### 3. 改了什么
+
+- `World::NanmTakenDamage()`：赛季血池已掉血量 = `Σ nanm_ranks_[].damage`，
+  按 `NanmMaxHp()` 封顶；`World::PushNanmDamageState()` 用它填 `+0x50`，
+  用「自己这一行」的 damage 填 `+0x58`，再补一帧 `0x3084`。
+- `OnNanmOpen` 原来是把**自己的** damage 写进 `0x3084`（HP 条），等于把全服血池
+  当成个人伤害；现在 `0x3084` 发血池值，个人值走 `0x3073` 的第二个 u64。
+- `vertical_slice.py`：`0x3073/0x3084/0x308B` 登记为无请求的推送帧；
+  `面板 damage` 改从 `0x3073` 的第二个 u64 读（`own_damage()`），
+  并断言 `taken >= own`（血池是合服口径，单人板上两者相等）。
+
+### 4. 真机回归（1080×2340，emulator-5554）
+
+冷启动（`m5_launch.sh` 100s + `frida_forge_direct.py --uid vsh11106` +
+`am start …ProjectK` + `CREATE_ARG=1 frida_loading_trace2.py`，本机
+`TK_SceneMain::init loading time 1.238518`）→ 跳引导 `(181,230)` → 试炼
+`(800,2090)` → 世界BOSS `(539,445)` → 挑战 `(540,1729)` → 结算 确定 `(542,1582)`：
+
+- 结算页：造成伤害 **992**，奖励 金币 **99**；库 `role.gold 5599 → 5698`，
+  `world_boss.damage = 992`。
+- 回到面板：`992/20.34千`、`累计伤害:992 4.87%`（992/20340 = 4.877%，
+  战报窗写 4.88%，四舍五入口径差一格）。
+- 关掉面板再开一次（不打架）：仍然是 `992/20.34千` + `累计伤害:992 4.87%`，
+  说明 `+0x58` 是随 `cs_nanm_open` 的回包一起到的，不是打完才补上。
+- 中途发现服务启动日志里有 `[world] world-boss season ended, board reset`：
+  上一季的 `end_time` 已过，赛季翻篇后血池归零，所以第一次进面板看到的
+  `0/20.34千`、`累计伤害:0` 是**正确**的，不是同一个 bug。
+
+### 5. 还没做
+
+- 结算页「我方伤害排名」那一行仍是 `妙蛙种子 0（0%）`：`p_fighter` 里的
+  `harm` 字段还发 0，需要按 `initHulao` 读的那个字段把单场伤害填进去。
+- 面板顶部「全体加攻 +0%」同理，要 `0x3076`（buff）帧。
