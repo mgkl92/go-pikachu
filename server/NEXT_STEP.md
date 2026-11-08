@@ -6711,3 +6711,34 @@ frida 打出来的时间戳是：
 - 结算页「我方伤害排名」那一行仍是 `妙蛙种子 0（0%）`：`p_fighter` 里的
   `harm` 字段还发 0，需要按 `initHulao` 读的那个字段把单场伤害填进去。
 - 面板顶部「全体加攻 +0%」同理，要 `0x3076`（buff）帧。
+
+## 「我方伤害排名: 妙蛙种子 0（0%）」——`p_fighter+0x48` 不是伤害
+
+想给结算页那一行填数字，先把 `harm` 填成了单场伤害，结果**客户端直接 abort**：
+
+```
+F libc: Fatal signal 6 (SIGABRT) in tid (GLThread 51)
+#04 __cxa_throw
+#08 TK_GerManager::getGerRealNameWithType(char*, u16, short, int)+372
+#09 TK_NodeShow::init(p_fighter*, int, CCNode*, bool)+1104
+#11 TK_SceneGame::loadArmy()+792  ← 收 sc_nanm_fight 建战斗场景时崩
+```
+
+反编译对上了：`TK_NodeShow::init @0x1df74f4` 把 `[fighter+0x48]` 取出来，和
+`[+0x38]`(属性)、`[+0x8]`(type) 一起传给
+
+```
+0x1df7668  bl NSGameHelper::setGerEffect @0x1143fa8      (u16 type, u8 attr, int value)
+0x1df7680  bl NSGameHelper::setBgGerEffect @0x1144170
+```
+
+也就是说 **`+0x48 = 精灵特效 id`**，不是累计伤害。填 992 等于让它去查一个不存在的
+特效，内部 `std::string` 长度炸掉 → 未捕获异常 → SIGABRT。同理 `+0x4c` 也是特效相关。
+
+所以 `harm` 恢复成 0，并在 `src/world.cpp` 里把这段写死成注释，避免下一轮又试一次。
+结算页那一行的数字来自**动作流**（`onMainOver` 按 action 累加），我们发的
+`actionCount = 0`，所以它只能显示 `0（0%）`——这与「战斗过程还是假的」是同一件事，
+要做真数字就得先编 action 流。
+
+顺带确认：`p_fighter` 里能安全使用的只有 `uid/type/slot/hp/max_hp/attack/speed/
+pos/camp`，`+0x48/+0x4c` 是特效、`+0x50` 起的 `extra` 也没验证过，别碰。
