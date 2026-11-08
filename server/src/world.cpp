@@ -255,6 +255,38 @@ uint64_t World::NanmMaxHp() const {
   return kNanmBossMaxHpFallback;
 }
 
+uint64_t World::NanmTakenDamage() const {
+  uint64_t total = 0;
+  for (const auto& [id, entry] : nanm_ranks_) {
+    (void)id;
+    total += entry.damage;
+  }
+  const uint64_t pool = NanmMaxHp();
+  return total > pool ? pool : total;
+}
+
+void World::PushNanmDamageState(SessionState* session) {
+  if (session == nullptr || session->role_id == 0) return;
+  const auto self = nanm_ranks_.find(session->role_id);
+  const uint64_t own = self == nanm_ranks_.end() ? 0 : self->second.damage;
+  const uint64_t taken = NanmTakenDamage();
+  SerBuffer init;
+  init.WriteU64(taken);  // +0x50: HP bar, shared across roles
+  init.WriteU64(own);    // +0x58: 累计伤害 for this role
+  init.WriteU32(0);      // +0x60: unnamed u16 pair
+  init.WriteU32(0);      // +0x64: boss alive, same flag as sc_nanm_fight
+  QueuePush(session->id, kScNanmInitState, init.raw());
+
+  // 0x3084 has two subscribers: TK_EventManager::sc_nanm_hp_sync (0x1c6a2b8)
+  // reads one u64 and stores it at +0x50, and TK_NodeNanMan::sc_nanm_hp_sync
+  // (0x1de6ac0) then re-renders the label and bar without touching the buffer.
+  // So the frame must carry the u64 - an empty payload makes the EventManager
+  // read fail and store a stale stack pointer, which renders as nonsense.
+  SerBuffer hp;
+  hp.WriteU64(taken);
+  QueuePush(session->id, 0x3084, hp.raw());
+}
+
 void World::RollNanmSeasonIfDue(bool force) {
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
   if (!force && nanm_end_time_ != 0 && now < nanm_end_time_) return;
@@ -1823,20 +1855,13 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU32(end_time);                           // countdown end (server clock)
   out->WriteU8(sub_state);                           // +0x70
 
-  // The panel's HP line is "%lld/%lld": left = accumulated damage (state+0x50),
-  // right = max HP (state+0x40, written by sc_nanm_open above). 0x3084 has two
-  // subscribers: TK_EventManager::sc_nanm_hp_sync (0x1c6a2b8) reads one u64 and
-  // stores it at +0x50, and TK_NodeNanMan::sc_nanm_hp_sync (0x1de6ac0) then
-  // re-renders the label and bar without touching the buffer. So the frame must
-  // carry the u64 - an empty payload makes the EventManager read fail and store
-  // a stale stack pointer, which renders as a nonsense number.
-  // 0x3073 (sc_nanm_init_state) is not needed: its +0x50 write is overwritten by
-  // the EventManager's own hp_sync in the same dispatch.
+  // The panel's HP line is "%lld/%lld": left = damage already taken off the
+  // pool (+0x50), right = max HP (+0x40, written by sc_nanm_open above).
+  // 累计伤害 (+0x58) is rendered once, in onResetWnd, but that happens ~40ms
+  // after these frames are dispatched (measured with frida_nanm_hooks), so the
+  // values have to be pushed here, with the reply, not at login.
+  PushNanmDamageState(session);
   if (session != nullptr && session->role_id != 0) {
-    SerBuffer hp;
-    hp.WriteU64(nanm_ranks_[session->role_id].damage);
-    QueuePush(session->id, 0x3084, hp.raw());
-
     // The 当前排名 line is fed by sc_nanm_cur_info (0x3082):
     // TK_EventManager::sc_nanm_cur_info @0x1c6a180 reads a u16 rank, a
     // ReadString name and a u64 harm, while TK_NodeNanMan's own handler
@@ -1923,11 +1948,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // HP the pool still had before this challenge. The per-challenge reward stops
   // once the pool is empty, so one season cannot pay more than
   // pool / kNanmGoldPerDamage.
-  uint64_t dealt_before = 0;
-  for (const auto& [id, entry] : nanm_ranks_) {
-    (void)id;
-    dealt_before += entry.damage;
-  }
+  const uint64_t dealt_before = NanmTakenDamage();
   BattleActor player;
   BattleActor boss;
   uint64_t reward_gold = 0;

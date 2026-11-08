@@ -141,9 +141,11 @@ class Client:
         response = self._read_response()
         # The loading protocol has server-initiated frames that have no matching
         # request (0x2984 full bag, 0x296D item equipment, 0x3B67 team fight
-        # power). They may arrive between request/reply pairs; buffer them
-        # instead of failing the call.
-        while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3084, 0x308B,
+        # power, and the world-boss season snapshot 0x3073/0x3084/0x308B that
+        # sc_nanm_open pushes so the panel's HP bar and 累计伤害 line render).
+        # They may arrive between request/reply pairs; buffer them instead of
+        # failing the call.
+        while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
                                0x277D, 0x277F, 0x2782):
             self.pushes.append(response)
             response = self._read_response()
@@ -221,13 +223,21 @@ def read_ger_record(r: "Reader") -> dict:
     return rec
 
 
+def own_damage(frame: "Response | None") -> int:
+    """Second u64 of 0x3073: the role's own accumulated damage (state+0x58)."""
+    if frame is None:
+        return 0
+    reader = Reader(frame.payload)
+    reader.u64()  # taken: the season-wide damage the HP bar renders (state+0x50)
+    return reader.u64()
+
+
 def panel_damage(client: "Client") -> int:
-    """Read the role's own accumulated damage from the 0x3084 push of nanm_open."""
+    """Read the role's own accumulated damage from the 0x3073 push of nanm_open."""
     client.pushes.clear()
     client.call(CMD_NANM_OPEN)
     client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
-    sync = next((p for p in client.pushes if p.cmd == 0x3084), None)
-    return Reader(sync.payload).u64() if sync is not None else 0
+    return own_damage(next((p for p in client.pushes if p.cmd == 0x3073), None))
 
 
 def role_snapshot(client: "Client") -> dict:
@@ -1418,9 +1428,12 @@ def run(port: int, account: str) -> bool:
         f"flag={boss_killed_flag} shown={shown_gold}/{shown_badge} "
         f"paid={paid_gold} (coin {coin_before_fight} -> {coin_after_fight})")
 
-    # cs_nanm_open -> 0x3072; the panel's accumulated damage arrives as a
-    # separate 0x3084 push whose payload is the u64 TK_EventManager::sc_nanm_hp_sync
-    # stores at state+0x50 (the node's handler then renders "%lld/%lld" with +0x40).
+    # cs_nanm_open -> 0x3072; the panel's HP bar and 累计伤害 line arrive as two
+    # extra pushes. TK_EventManager::sc_nanm_init_state (0x3073) carries
+    # u64 taken / u64 own / u32 0 / u32 0 and lands in state+0x50 and state+0x58,
+    # sc_nanm_hp_sync (0x3084) carries the u64 taken again. onResetWnd renders
+    # 累计伤害 from +0x58 once, so the frame has to be pushed with the reply -
+    # measured on the device, the node is built ~40ms later.
     r = Reader(client.call(CMD_NANM_OPEN).payload)
     state = r.u8()
     boss = r.u32()
@@ -1434,14 +1447,20 @@ def run(port: int, account: str) -> bool:
                          f"state={state} boss={boss} hp={boss_hp} lv={level}")
 
     client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
+    init_push = next((p for p in client.pushes if p.cmd == 0x3073), None)
+    total = own_damage(init_push)
     sync = next((p for p in client.pushes if p.cmd == 0x3084), None)
-    total = Reader(sync.payload).u64() if sync is not None else 0
+    taken = Reader(sync.payload).u64() if sync is not None else 0
     # The fight damage now comes from the battle engine (player team vs the boss
     # at kNanmBossLevel), so the check pins the value instead of the old magic
     # 123456: the panel, the report and the rank row all carry this same number.
-    failures += not step("sc_nanm_hp_sync push (accumulated damage)",
-                         sync is not None and total > 0,
-                         f"0x3084={'yes' if sync else 'no'} total={total}")
+    # 累计伤害 is per role (+0x58), the HP bar is per season (+0x50): the bar
+    # sums every role on the board, so it can only be at least the caller's own
+    # damage (equal on a board this run owns alone).
+    failures += not step("sc_nanm_init_state push (累计伤害 + hp bar)",
+                         init_push is not None and total > 0 and taken >= total,
+                         f"0x3073={'yes' if init_push else 'no'} own={total} "
+                         f"0x3084={'yes' if sync else 'no'} taken={taken}")
     rank_push = next((p for p in client.pushes if p.cmd == 0x308B), None)
     cur_rank = Reader(rank_push.payload).u16() if rank_push is not None else 0
     # 0x308B is a bare u16: TK_EventManager::sc_nanm_rank_sync writes it into the
@@ -1557,7 +1576,8 @@ def run(port: int, account: str) -> bool:
         and len(names) == len(set(names))
         and not ({name_real, account + "_b", account + "_c"} & set(lucky))
         and interval == 3600,
-        f"rows={rows} lucky={lucky}")
+        f"rows={rows} lucky={lucky} self=({name_real},{total}) "
+        f"b=({account}_b,{damage_b}) c=({account}_c,{damage_c})")
     # The panel's 当前排名 must follow the same ranking: only _c out-damages the
     # original role, so it drops from 1 to 2.
     client.pushes.clear()

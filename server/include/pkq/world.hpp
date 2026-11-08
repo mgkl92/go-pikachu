@@ -254,6 +254,15 @@ inline constexpr uint16_t kScNanmLastInfoWin = 0x307D;     // record + ranking
 // (TK_NodeNanMan::sc_nanm_cur_info @0x1de6184) calls TK_Message::removeALLMessage
 // and then builds TK_NodeHuLaoPreReport, i.e. it tears the panel down and shows
 // the 战报 window - pushing it was what made the panel unreachable.
+// Season damage snapshot. TK_EventManager::sc_nanm_init_state @0x1c6967c reads
+//   u64 -> data+0x50  (damage already taken off the shared pool; the HP bar)
+//   u64 -> data+0x58  (this role's 累计伤害)
+//   u32 -> data+0x60  then u32 -> data+0x64 (the "boss already killed" flag)
+// The panel renders 累计伤害 in onResetWnd from +0x58 (0x1de85e0), i.e. only when
+// the layer is built, while the HP bar is re-rendered live by sc_nanm_hp_sync
+// (0x1de6b04). Without this frame +0x58 stays 0 and the panel says 累计伤害:0
+// even though the bar and the 战报 show the real number.
+inline constexpr uint16_t kScNanmInitState = 0x3073;
 inline constexpr uint16_t kScNanmRankSync = 0x308B;        // 当前排名 line
 inline constexpr uint16_t kScNanmGetReward = 0x30A5;       // reward icons
 
@@ -403,6 +412,11 @@ class World {
   // xml/general instead of a magic number. The panel bar, the fight frame and
   // the accumulated-damage cap all read this one function.
   uint64_t NanmMaxHp() const;
+  // Total damage every role dealt to the current boss, capped at the pool.
+  uint64_t NanmTakenDamage() const;
+  // Pushes sc_nanm_init_state (+0x50/+0x58) and sc_nanm_hp_sync so the panel's
+  // HP bar and 累计伤害 line agree with the season board.
+  void PushNanmDamageState(SessionState* session);
 
   Role* RoleOf(SessionState* session);
   // A socket that skips cs_account_login (the forced loading scene does) has no
