@@ -11,6 +11,7 @@ so calling that directly -- with layer taken from TK_SDKManager+0x18 -- keeps th
 same effect and skips the fragile preamble.
 """
 
+import argparse
 import subprocess
 import sys
 import time
@@ -38,7 +39,7 @@ if (inst.isNull() || layer === null || layer.isNull()) {
   // The two Interceptor.replace hooks in frida_forge_once.js (GET_UNI_STRING /
   // GET_QDEVID) are what make an empty account id resolve to our fake one, so
   // they have to be installed here too.
-  const FAKE = Memory.allocUtf8String('pkqtest001');
+  const FAKE = Memory.allocUtf8String(__UID__);
   const FAKEDEV = Memory.allocUtf8String('fakedevid0001');
   const GET_UNI_STRING = 0x111f690;
   const GET_QDEVID = 0x111f820;
@@ -53,12 +54,18 @@ if (inst.isNull() || layer === null || layer.isNull()) {
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--uid", default="pkqtest001",
+                        help="account id handed to onLoginWithPath (default: pkqtest001)")
+    args = parser.parse_args()
+
     pid = adb("shell", "pidof", PACKAGE).split()
     if not pid:
         print("[forge2] client not running")
         return 1
     session = frida.get_device("emulator-5554", timeout=10).attach(int(pid[0]))
-    script = session.create_script(SCRIPT)
+    script = session.create_script(
+        SCRIPT.replace("__UID__", f"'{args.uid}'"))
     script.on("message", lambda m, d: print("  ", (m.get("payload") or m).get("e", m)))
     script.load()
     time.sleep(2)

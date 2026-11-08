@@ -59,18 +59,71 @@ if (!nanm) {
        ' end=' + data.add(0x6c).readU32() +
        ' b70=' + data.add(0x70).readU8());
   send('role+0xbc=' + roleGet().add(0xbc).readU8());
-  const offs = [0x1f8, 0x200, 0x208, 0x220, 0x228, 0x230, 0x238, 0x258, 0x278,
-                0x2b8, 0x2c0, 0x2c8, 0x2d0, 0x328, 0x368, 0x370, 0x380, 0x388,
-                0x390, 0x398, 0x3a8, 0x3c8, 0x3d0];
+  // Member offsets come from TK_NodeNanMan::onAssignCCBMemberVariable
+  // (0x1de3c9c): each strcmp against a CCB name stores into one member, so the
+  // name list below is exact, not guessed. Visibility is read straight off the
+  // node; a tap target is only computed for the ones that are visible.
+  // convertToWorldSpaceAR could give the world position directly, but it
+  // returns its CCPoint as a float aggregate (s0/s1) so x0 holds nothing
+  // usable. Rebuild the world position from the ancestor position chain
+  // instead, then map the client's 640x1223 canvas onto
+  // the 1080x2340 device: device_x = ui_x * 1.6875,
+  // device_y = (1223 - ui_y) * 1.9131.
+  const posX = new NativeFunction(base.add(0x1f2b46c), 'float', ['pointer']);
+  const posY = new NativeFunction(base.add(0x1f2b474), 'float', ['pointer']);
+  const parentOf = new NativeFunction(base.add(0x1f299d0), 'pointer', ['pointer']);
+  function worldOf(node) {
+    let x = 0, y = 0, n = node, guard = 0;
+    try {
+      while (n && !n.isNull() && guard++ < 24) {
+        x += posX(n);
+        y += posY(n);
+        n = parentOf(n);
+      }
+    } catch (e) { return null; }
+    return [x, y];
+  }
+  const members = [
+    [0x1d8, 'm_pChapterTile'], [0x1e0, 'm_pTimeStart'],
+    [0x1e8, 'm_pAutoRellifeTime'], [0x1f0, 'm_pNodeBoss'],
+    [0x1f8, 'm_pNotAcive'], [0x208, 'm_pNodeActive'],
+    [0x218, 'm_pNodeLife'], [0x220, 'm_pNodeDie'],
+    [0x228, 'm_pNodeAddBuff'], [0x230, 'm_pNodeAddBuffYuanJun'],
+    [0x238, 'm_pAutoVip'], [0x240, 'm_pBloodBar'],
+    [0x250, 'm_pBossLevel'], [0x258, 'm_pBossBlood'],
+    [0x260, 'm_pReward'], [0x268, 'm_pOfflineCost'],
+    [0x270, 'm_pRelifeCost'], [0x278, 'm_pNowTotalDamage'],
+    [0x280, 'm_pNowRank'], [0x288, 'm_pBossSprite'],
+    [0x290, 'damagezone'], [0x2a0, 'm_pAutoOffLineBt'],
+    [0x2a8, 'm_pAutoFight'], [0x2b0, 'm_pAutoFight2'],
+    [0x2b8, 'm_pWillDo'], [0x2c0, 'm_pDone'],
+    [0x2c8, 'm_pBuffNum'], [0x2d0, 'm_pBuffMenu'],
+    [0x2d8, 'm_pBloodBar3'], [0x2e0, 'm_pBloodBar2'],
+    [0x2e8, 'm_pBloodBar1'], [0x328, 'm_pDamageBack'],
+    [0x368, 'm_pNewBossNode'], [0x370, 'm_pBeatBossRewardNode'],
+    [0x380, 'm_pBeatBossEffect'], [0x388, 'm_pVirtualBossEffect'],
+    [0x390, 'm_pRewardImage'], [0x398, 'm_pTimeStartText'],
+    [0x3a8, 'm_pHpNode'], [0x3c8, 'm_pCloseStatusEffectNode'],
+    [0x3d0, 'm_pFailNode'],
+  ];
   const out = [];
-  for (const o of offs) {
+  for (const [o, name] of members) {
     let p = null;
     try { p = nanm.add(o).readPointer(); } catch (e) {}
-    if (p && !p.isNull()) {
-      let v = false;
-      try { v = vis(p); } catch (e) {}
-      out.push('+0x' + o.toString(16) + ' vis=' + (v ? 1 : 0) + ' ' + cls(p));
+    if (!p || p.isNull()) continue;
+    let v = false;
+    try { v = vis(p); } catch (e) {}
+    let ui = '';
+    if (v) {
+      const w = worldOf(p);
+      if (w) {
+        ui = ' ui=(' + w[0].toFixed(1) + ',' + w[1].toFixed(1) +
+             ') tap=(' + Math.round(w[0] * 1.6875) + ',' +
+             Math.round((1223 - w[1]) * 1.9131) + ')';
+      }
     }
+    out.push('+0x' + o.toString(16) + ' vis=' + (v ? 1 : 0) + ' ' + name +
+             ' ' + cls(p) + ui);
   }
   send(out.join('\n'));
 }
