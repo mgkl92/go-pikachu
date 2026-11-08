@@ -56,6 +56,10 @@ if (!nanm) {
        ' b4a=' + data.add(0x4a).readU8() +
        ' pct=' + data.add(0x4c).readU16() +
        ' b4e=' + data.add(0x4e).readU16() +
+       ' hpSync50=' + data.add(0x50).readU64() +
+       ' total58=' + data.add(0x58).readU64() +
+       ' b60=' + data.add(0x60).readU16() +
+       ' b64=' + data.add(0x64).readU32() +
        ' end=' + data.add(0x6c).readU32() +
        ' b70=' + data.add(0x70).readU8());
   send('role+0xbc=' + roleGet().add(0xbc).readU8());

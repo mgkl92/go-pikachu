@@ -24,6 +24,8 @@ const kEnter = base.add(0x1de5510);
 const kReset = base.add(0x1de7fa0);
 const kRecv = base.add(0x1de99f0);
 const kOpen = base.add(0x1c693d0);       // TK_EventManager::sc_nanm_open
+const kInitState = base.add(0x1c6967c);  // TK_EventManager::sc_nanm_init_state (0x3073)
+const kHpSync = base.add(0x1c6a2b8);     // TK_EventManager::sc_nanm_hp_sync (0x3084)
 const kCurInfo = base.add(0x1de6184);
 
 function cls(p) {
@@ -69,6 +71,18 @@ Interceptor.attach(kOpen, {
     send('[' + ((Date.now() % 100000) / 1000).toFixed(3) + '] TK_EventManager::sc_nanm_open');
   },
 });
+// 0x3073 / 0x3084: both write +0x50 (HP bar) and +0x58 (累计伤害) on the data
+// object at [manager+0x18] objectAtIndex:2. Logging the call is enough to tell
+// "the frame was routed" from "the frame was dropped".
+for (const [addr, name] of [[kInitState, 'sc_nanm_init_state'],
+                            [kHpSync, 'sc_nanm_hp_sync']]) {
+  Interceptor.attach(addr, {
+    onEnter: function (args) {
+      send('[' + ((Date.now() % 100000) / 1000).toFixed(3) + '] TK_EventManager::' + name +
+           ' buf=' + args[1]);
+    },
+  });
+}
 send('armed');
 """
 
