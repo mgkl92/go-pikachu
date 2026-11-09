@@ -40,6 +40,10 @@ CMD_GUIDE_SET = 0x27AB
 # {u32 roleID, u8 isMale, u16 level, u8 title, string name, u128 fightPower,
 # u16 rank, u32 head, u8 vip}, u16 bestRank}.
 CMD_PVP_GET_LIST = 0x2A31
+# cs_pvp_fight (0x2A34) is {u32 targetRoleID, u16 targetRank} and answers 0x2A35:
+# u8 status, and on 1: u16 flag, structDatas, u16 newRank, u32 exp, u32 gold,
+# u32 rewardGold.
+CMD_PVP_FIGHT = 0x2A34
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -165,7 +169,7 @@ class Client:
         # They may arrive between request/reply pairs; buffer them instead of
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
-                               0x277D, 0x277F, 0x2782):
+                               0x277D, 0x277F, 0x2782, 0x2784):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -305,7 +309,8 @@ def role_snapshot(client: "Client") -> dict:
     snap["union_coin"] = r.u32()                      # 43 setUnionCoin (公会货币)
     r.u16()                                           # 44
     snap["resolve_coin"] = r.u32()                    # 45 setResolveCoin (奥义结晶)
-    r.u32(); r.u32()                                  # 46 setHonor, 47 setPvpPoint
+    r.u32()                                           # 46 setHonor
+    snap["pvp_point"] = r.u32()                       # 47 setPvpPoint (+0xa0 竞技场奖章)
     r.u16(); r.u16(); r.u32(); r.u32()                # 48..51
     snap["first_ger"] = r.u16()                       # 52 setFirstGerID
     r.u32(); r.u32()                                  # 53, 54
@@ -700,6 +705,39 @@ def pvp_get_list(client: "Client") -> tuple[int, list[dict], int, bool]:
         })
     best = r.u16()
     return rank, rows, best, r.pos == len(r.data)
+
+
+def pvp_fight(client: "Client", target_id: int, target_rank: int) -> dict:
+    """cs_pvp_fight (0x2A34) -> the 0x2A35 settlement payload.
+
+    TK_DataPVPManager::sc_pvp_fight @0x1c76278 reads u8 status and, only for 1,
+    a u16 flag (0 = no scene), the structDatas fight packet, the new rank, then
+    exp / gold / reward gold. Status 2 means the displayed rank went stale, 4 is
+    the generic failure, 3 is silent and 5/6 are "can't fight yourself"/"busy".
+    """
+    r = Reader(client.call(CMD_PVP_FIGHT,
+                           struct.pack(">IH", target_id, target_rank)).payload)
+    out = {"status": r.u8(), "fighters": [], "actions": None, "win": -1,
+           "new_rank": 0, "medal": 0, "badge": 0, "reward_gold": 0}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    out["has_fight"] = r.u16()
+    for _ in range(r.u16()):
+        uid, type_id, slot = r.u64(), r.u16(), r.u8()
+        hp, max_hp, attack, speed = r.u64(), r.u64(), r.u64(), r.u64()
+        pos, pos2, camp = r.u16(), r.u16(), r.u8()
+        r.u8(); r.u8()
+        harm, extra = r.u32(), r.u64()
+        out["fighters"].append({"uid": uid, "type": type_id, "slot": slot,
+                                "hp": hp, "max_hp": max_hp, "attack": attack,
+                                "speed": speed, "pos": pos, "pos2": pos2,
+                                "camp": camp, "harm": harm, "extra": extra})
+    out["actions"], out["win"] = r.u32(), r.u8()
+    out["new_rank"] = r.u16()
+    out["medal"], out["badge"], out["reward_gold"] = r.u32(), r.u32(), r.u32()
+    out["trailing"] = len(r.data) - r.pos
+    return out
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
@@ -1858,6 +1896,58 @@ def run(port: int, account: str) -> bool:
                          rank == want_rank, f"rank={rank} want={want_rank}")
     rank_b.close()
     rank_c.close()
+
+    # 20. Arena fight (M13 13.2). The reply has to start a fight scene, so it
+    # carries a non-empty fighter list (TK_SceneGame::loadArmy SIGSEGVs on an
+    # empty one), the new rank and the two reward numbers. It runs last because
+    # it pays exp and can level the role up.
+    arena_rank_before, arena_rows, arena_best, _ = pvp_get_list(client)
+    snap_before_arena = role_snapshot(client)
+    target = arena_rows[2]
+    arena = pvp_fight(client, target["role_id"], target["rank"])
+    snap_after_arena = role_snapshot(client)
+    want_rank = target["rank"] if arena.get("win") == 1 else arena_rank_before
+    failures += not step(
+        "cs_pvp_fight (settlement with a fighter list, new rank, rewards)",
+        arena["status"] == 1 and arena["has_fight"] == 1
+        and len(arena["fighters"]) == 3 and arena["actions"] == 0
+        and arena["win"] in (0, 1) and arena["new_rank"] == want_rank
+        and arena["trailing"] == 0
+        and (arena["win"] == 0 or (arena["medal"] > 0 and arena["badge"] > 0)),
+        f"status={arena['status']} flag={arena.get('has_fight')} "
+        f"fighters={len(arena['fighters'])} win={arena.get('win')} "
+        f"rank={arena_rank_before}->{arena['new_rank']} want={want_rank} "
+        f"medal={arena['medal']} badge={arena['badge']} trailing={arena['trailing']}")
+    failures += not step(
+        "the fight spends one arena attempt (role_info 15 -> 14)",
+        snap_after_arena["pvp_times"] == 14,
+        f"times={snap_after_arena['pvp_times']}")
+    # The two numbers on the result page are 竞技场奖章 / 徽章, and the server has
+    # to pay exactly those two currencies (role_info field 47 / field 9).
+    failures += not step(
+        "the win pays the 竞技场奖章 and 徽章 the result page shows",
+        snap_after_arena["pvp_point"] == snap_before_arena["pvp_point"] + arena["medal"]
+        and snap_after_arena["badge"] == snap_before_arena["badge"] + arena["badge"],
+        f"medal {snap_before_arena['pvp_point']} -> {snap_after_arena['pvp_point']} "
+        f"(+{arena['medal']}) badge {snap_before_arena['badge']} -> "
+        f"{snap_after_arena['badge']} (+{arena['badge']})")
+    rank_after_arena, rows_after_arena, best_after_arena, _ = pvp_get_list(client)
+    failures += not step(
+        "0x2A32 reflects the new rank / 历史最高 and the moved ladder",
+        rank_after_arena == want_rank
+        and best_after_arena == min(arena_best, want_rank),
+        f"rank={rank_after_arena} best={best_after_arena} "
+        f"before={arena_rank_before}/{arena_best} rows={[r['rank'] for r in rows_after_arena]}")
+    # A stale rank (the row the client rendered before the ladder moved) is
+    # refused with status 2 and costs nothing.
+    stale = pvp_fight(client, target["role_id"], (target["rank"] + 7) & 0xFFFF)
+    bogus = pvp_fight(client, 123456, 2000)
+    failures += not step(
+        "stale rank and unknown target are refused without spending an attempt",
+        stale["status"] == 2 and bogus["status"] == 4
+        and role_snapshot(client)["pvp_times"] == 14,
+        f"stale={stale['status']} bogus={bogus['status']} "
+        f"times={role_snapshot(client)['pvp_times']}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

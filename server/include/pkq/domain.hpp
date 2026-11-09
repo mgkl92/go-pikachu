@@ -50,6 +50,14 @@ struct DojangDaily {
   uint32_t bought = 0;
 };
 
+// Today's 竞技场 fight counter (schema v17). The panel's 「剩余次数: %d/15」
+// label caps at 15 in client code and the allowance resets when the local day
+// changes, so one row per role carrying the day is enough.
+struct ArenaDaily {
+  uint32_t day = 0;
+  uint16_t used = 0;
+};
+
 // One mail of a role's mailbox (schema v11). `box` is the kmMailsTable category
 // the client asks cs_mail_info (0x2C89) for, 1..5; `tid` indexes the client's
 // xml/email_system template. tid 0 means "no template": the client then falls
@@ -88,6 +96,11 @@ struct Role {
   uint32_t exp = 0;
   int64_t gold = 0;
   int64_t diamond = 0;
+  // 徽章 (currency type 3, TK_RoleData::getReputation +0x80) and 竞技场奖章
+  // (type 11, getPvpPoint +0xa0). The arena win is their only source today; the
+  // panel shows them as the settlement's two reward icons.
+  uint64_t badge = 0;
+  uint32_t pvp_point = 0;
   uint16_t energy = 120;
   // Refills bought with diamonds (role_buyenergy's `times` counter). Persisted so
   // the price curve does not restart on every login.
@@ -146,6 +159,10 @@ struct Role {
   // 道馆 daily sweep/buy counters. Rows whose `day` is not today read as zero.
   DojangDaily dojang_daily;
   bool dojang_daily_dirty = false;
+  // 竞技场 daily fight counter (schema v17). A row whose `day` is not today
+  // reads as zero fights, which is what reopens the 15 attempts.
+  ArenaDaily arena_daily;
+  bool arena_daily_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
@@ -175,6 +192,11 @@ struct Role {
   // Counts `count` purchased sweeps for `day` (cs_battle_dojang_buy). Returns the
   // new total bought today.
   uint32_t RecordDojangBuy(uint32_t count, uint32_t day);
+
+  [[nodiscard]] uint16_t ArenaFightsUsed(uint32_t day) const;
+  // Spends one arena attempt of `day`. Returns false when `allowance` is used
+  // up; a fight costs an attempt whether it is won or lost.
+  bool ConsumeArenaFight(uint16_t allowance, uint32_t day);
 
   [[nodiscard]] uint32_t ShopBought(uint32_t goods_id) const;
   // Records `count` more units of a goods. Returns the new total.

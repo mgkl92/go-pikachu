@@ -110,6 +110,18 @@ uint32_t Role::RecordDojangBuy(uint32_t count, uint32_t day) {
   return dojang_daily.bought;
 }
 
+uint16_t Role::ArenaFightsUsed(uint32_t day) const {
+  return arena_daily.day == day ? arena_daily.used : 0;
+}
+
+bool Role::ConsumeArenaFight(uint16_t allowance, uint32_t day) {
+  if (arena_daily.day != day) arena_daily = ArenaDaily{day, 0};
+  if (arena_daily.used >= allowance) return false;
+  ++arena_daily.used;
+  arena_daily_dirty = true;
+  return true;
+}
+
 uint16_t Role::ChapterRewardState(uint32_t chapter_id) const {
   const auto it = chapter_rewards.find(chapter_id);
   return it == chapter_rewards.end() ? 0 : it->second;

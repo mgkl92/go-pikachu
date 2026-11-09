@@ -41,7 +41,11 @@ What the check owns:
      step 1 on every cold start);
   13. arena rank: a fresh role starts at 2000 with a five-row ladder from
      cs_pvp_get_list (0x2A31), and a pvp_rank/pvp_best_rank written straight
-     into the role row comes back in the snapshot and in the list.
+     into the role row comes back in the snapshot and in the list;
+  14. arena fight: cs_pvp_fight (0x2A34) spends one of the 15 daily attempts
+     (pvp_day/pvp_used, schema v17), a win climbs to the beaten row's rank and
+     pays the 竞技场奖章/徽章 the result page draws (schema v18), and all of it
+     survives a SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -70,7 +74,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             mail_delete, mail_draw, mail_grant, mail_info,
                             dojang_buy, dojang_fight, dojang_harvest, dojang_info,
                             guide_state, log_guide_state, set_guide_state,
-                            pvp_get_list)
+                            pvp_get_list, pvp_fight)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -78,7 +82,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 18
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1138,6 +1142,46 @@ def main() -> int:
             and [row["rank"] for row in after_rows] == [1233, 1232, 1231, 1230, 1229],
             f"snapshot={after_snap['pvp_rank']} rank={after_rank} "
             f"best={after_best} rows={[row['rank'] for row in after_rows]}")
+
+        print("phase 16: arena attempts and rank survive a restart")
+        # cs_pvp_fight (0x2A34) spends one of the 15 daily attempts (role row
+        # pvp_day/pvp_used, schema v17) and a win climbs to the beaten row's rank.
+        client = login(args.port, account)
+        before_fight = role_snapshot(client)
+        target = after_rows[4]
+        arena = pvp_fight(client, target["role_id"], target["rank"])
+        after_fight = role_snapshot(client)
+        expected_rank = target["rank"] if arena["win"] == 1 else 1234
+        client.close()
+        failures += not step(
+            "cs_pvp_fight spends an attempt, moves the rank and pays 奖章/徽章",
+            before_fight["pvp_times"] == 15 and arena["status"] == 1
+            and arena["trailing"] == 0 and len(arena["fighters"]) == 3
+            and after_fight["pvp_times"] == 14
+            and after_fight["pvp_rank"] == expected_rank
+            and after_fight["pvp_point"] == before_fight["pvp_point"] + arena["medal"]
+            and after_fight["badge"] == before_fight["badge"] + arena["badge"],
+            f"status={arena['status']} win={arena['win']} fighters={len(arena['fighters'])}"
+            f" trailing={arena['trailing']} times={after_fight['pvp_times']} "
+            f"rank=1234->{after_fight['pvp_rank']} want={expected_rank} "
+            f"medal={arena['medal']} badge={arena['badge']}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        restart_snap = role_snapshot(client)
+        restart_rank, restart_rows, restart_best, _ = pvp_get_list(client)
+        client.close()
+        failures += not step(
+            "the spent attempt, the new rank and both currencies survive a SIGKILL",
+            restart_snap["pvp_times"] == 14 and restart_rank == expected_rank
+            and restart_best == 1200
+            and restart_snap["pvp_point"] == after_fight["pvp_point"]
+            and restart_snap["badge"] == after_fight["badge"]
+            and [row["rank"] for row in restart_rows]
+            == [expected_rank - i for i in range(1, 6)],
+            f"times={restart_snap['pvp_times']} rank={restart_rank} "
+            f"best={restart_best} medal={restart_snap['pvp_point']} "
+            f"badge={restart_snap['badge']} rows={[row['rank'] for row in restart_rows]}")
     finally:
         server.stop()
 

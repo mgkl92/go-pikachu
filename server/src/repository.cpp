@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 16;
+constexpr int kSchemaVersion = 18;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -410,6 +410,29 @@ bool Repository::Migrate() {
     version = 16;
     if (!SetUserVersion(version)) return false;
   }
+  // v16 -> v17: 竞技场's daily attempt counter. The panel shows 剩余次数 15/15 and
+  // cs_pvp_fight (0x2A34) spends one; like the dungeon/dojang counters the row
+  // carries the local date, so a row from an older day reads as zero used.
+  if (version < 17) {
+    if (!Exec("ALTER TABLE role ADD COLUMN pvp_day INTEGER NOT NULL DEFAULT 0") ||
+        !Exec("ALTER TABLE role ADD COLUMN pvp_used INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    version = 17;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v17 -> v18: the arena's two rewards. sc_pvp_fight's result page labels the
+  // two u32 it carries 竞技场奖章 (currency type 11, TK_RoleData+0xa0) and 徽章
+  // (type 3, +0x80), so both need a home in the role row before the fight pays
+  // them.
+  if (version < 18) {
+    if (!Exec("ALTER TABLE role ADD COLUMN badge INTEGER NOT NULL DEFAULT 0") ||
+        !Exec("ALTER TABLE role ADD COLUMN pvp_point INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    version = 18;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -468,7 +491,8 @@ std::optional<Account> Repository::CreateAccount(const std::string& name, const 
 std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   Statement stmt(db_,
                  "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
-                 "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank "
+                 "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
+                 "pvp_day,pvp_used,badge,pvp_point "
                  "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1");
   stmt.BindInt64(1, account_id);
   if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
@@ -489,6 +513,10 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   role.guide_state = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 11));
   role.pvp_rank = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 12));
   role.pvp_best_rank = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 13));
+  role.arena_daily.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 14));
+  role.arena_daily.used = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 15));
+  role.badge = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 16));
+  role.pvp_point = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 17));
 
   LoadGers(&role);
   LoadItems(&role);
@@ -671,7 +699,8 @@ bool Repository::SaveRole(Role& role) {
   Statement stmt(db_,
                  "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,"
                  "highest_stage=?6,energy_updated_at=?7,energy_buy_times=?8,"
-                 "guide_state=?9,pvp_rank=?10,pvp_best_rank=?11 WHERE id=?12");
+                 "guide_state=?9,pvp_rank=?10,pvp_best_rank=?11,pvp_day=?12,pvp_used=?13,"
+                 "badge=?14,pvp_point=?15 WHERE id=?16");
   stmt.BindInt(1, role.level);
   stmt.BindInt64(2, role.exp);
   stmt.BindInt64(3, role.gold);
@@ -683,7 +712,11 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt(9, role.guide_state);
   stmt.BindInt(10, role.pvp_rank);
   stmt.BindInt(11, role.pvp_best_rank);
-  stmt.BindInt64(12, role.id);
+  stmt.BindInt64(12, role.arena_daily.day);
+  stmt.BindInt(13, role.arena_daily.used);
+  stmt.BindInt64(14, static_cast<int64_t>(role.badge));
+  stmt.BindInt64(15, role.pvp_point);
+  stmt.BindInt64(16, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
@@ -706,6 +739,7 @@ bool Repository::SaveRole(Role& role) {
   role.shop_purchases_dirty = false;
   role.dojang_clears_dirty = false;
   role.dojang_daily_dirty = false;
+  role.arena_daily_dirty = false;
   return true;
 }
 

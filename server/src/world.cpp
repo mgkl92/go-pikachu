@@ -42,6 +42,41 @@ uint32_t LocalDay(int64_t now) {
                                local.tm_mday);
 }
 
+// The fabricated arena ladder (M13): a single-player server has no other real
+// roles, so cs_pvp_get_list answers with these five. `rank_offset` is how many
+// places above the player each one sits (1..5 is exactly the window
+// TK_DataPVPRank::getCanFight @0x1c76488 accepts), `power_percent` scales the
+// player's own team strength so the numbers look plausible at any level.
+struct ArenaNpc {
+  const char* name;
+  uint8_t is_male;
+  uint16_t level_offset;
+  uint8_t vip;
+  uint32_t rank_offset;
+  uint32_t power_percent;
+};
+
+constexpr std::array<ArenaNpc, kArenaOpponentCount> kArenaNpcs = {{
+    {"小智", 1, 1, 0, 1, 92},
+    {"小遥", 0, 0, 1, 2, 98},
+    {"小刚", 1, 0, 0, 3, 104},
+    {"小霞", 0, 1, 2, 4, 110},
+    {"阿渡", 1, 2, 3, 5, 116},
+}};
+
+// The rank a ladder row advertises: `rank_offset` places above the player,
+// never below 1. cs_pvp_get_list and cs_pvp_fight have to use the same formula
+// or the row's 决斗 would be refused as "rank changed" right after it rendered.
+uint16_t ArenaOpponentRank(uint16_t rank, uint32_t offset) {
+  return rank > offset ? static_cast<uint16_t>(rank - offset) : 1;
+}
+
+// The panel's 剩余次数 numerator: 15 fights a day, reset when LocalDay changes.
+uint16_t ArenaTimesLeft(const Role& role, uint32_t day) {
+  const uint16_t used = role.ArenaFightsUsed(day);
+  return used >= kArenaDailyTimes ? 0 : static_cast<uint16_t>(kArenaDailyTimes - used);
+}
+
 bool DungeonUnlocked(const Role* role, const DungeonProto& dungeon) {
   if (dungeon.need_pass == 0) return true;
   return role != nullptr && role->DungeonStars(dungeon.need_pass) > 0;
@@ -441,12 +476,11 @@ void World::QueuePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> pa
 void World::PushCurrency(SessionState* session) {
   Role* role = RoleOf(session);
   if (role == nullptr) return;
-  // See kScRoleUpdateCoin in world.hpp for the field map. 徽章 (+0x80) has no
-  // Role field yet, so it always goes out as 0 -- the same value the client reads
-  // from getCurrency today.
+  // See kScRoleUpdateCoin in world.hpp for the field map. 徽章 (+0x80) had no
+  // Role field until the arena started paying it (M13 slice 2).
   SerBuffer coin;
   coin.WriteU64(static_cast<uint64_t>(role->gold));  // 金币 (+0x78, u64)
-  coin.WriteU64(0);                                  // 徽章 (+0x80, u64)
+  coin.WriteU64(role->badge);                        // 徽章 (+0x80, u64)
   QueuePush(session->id, kScRoleUpdateCoin, coin.raw());
   SerBuffer diamond;
   diamond.WriteU32(static_cast<uint32_t>(role->diamond));  // 钻石 (+0x88, u32)
@@ -672,6 +706,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleLogGuideState: OnRoleLogGuideState(session, in, out); break;
     case kCmdRoleSetGuideState: OnRoleSetGuideState(session, in, out); break;
     case kCmdPvpGetList: OnPvpGetList(session, in, out); break;
+    case kCmdPvpFight: OnPvpFight(session, in, out); break;
     case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
     case kCmdDojangFight: OnDojangFight(session, in, out); break;
     case kCmdDojangHarvest: OnDojangHarvest(session, in, out); break;
@@ -789,7 +824,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU16(role.level);                             //  6 setLevel  +0x68
   out->WriteU64(static_cast<uint64_t>(role.exp));        //  7 setEXP    +0x70
   out->WriteU64(static_cast<uint64_t>(role.gold));       //  8 setCoin   +0x78 金币
-  out->WriteU64(0);                                      //  9 setReputation +0x80 徽章
+  out->WriteU64(role.badge);                             //  9 setReputation +0x80 徽章
   out->WriteU32(static_cast<uint32_t>(role.diamond));    // 10 setGold   +0x88 钻石
   out->WriteU32(0);                                      // 11 setGoldBoune
   out->WriteU32(0);                                      // 12 setGoldUsed
@@ -803,10 +838,11 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU32(NextEnergyTime(role));                   // 17 setNextEnergyTime
   out->WriteU16(0);                                      // 18 setDiscoveryTimes
   out->WriteU32(0);                                      // 19 setNextDscvTime
-  // 20 setPVPTimes (+0xf0) is the arena panel's 「剩余次数」. 13.1 has no fight
-  // command yet, so the counter is always full; 15 is the cap the client's own
-  // label hard-codes (PM_ChampionshipFunctionDialog::init @0x1205af4).
-  out->WriteU16(kArenaDailyTimes);                        // 20 setPVPTimes +0xf0
+  // 20 setPVPTimes (+0xf0) is the arena panel's 「剩余次数」. The allowance is 15
+  // fights a day (the cap the client's own label hard-codes in
+  // PM_ChampionshipFunctionDialog::init @0x1205af4); cs_pvp_fight spends one and
+  // pushes the remainder with 0x2784.
+  out->WriteU16(ArenaTimesLeft(role, LocalDay(std::time(nullptr))));  // 20 setPVPTimes +0xf0
   out->WriteU16(0);                                      // 21 setPlunderTimes
   out->WriteU8(0);                                       // 22 setRandomPVPTime
   out->WriteU8(0);                                       // 23 setSinglePVPTime
@@ -833,7 +869,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU16(0);                                      // 44 setTalentstudyBuyTimes
   out->WriteU32(0);                                      // 45 setResolveCoin +0x98
   out->WriteU32(0);                                      // 46 setHonor
-  out->WriteU32(0);                                      // 47 setPvpPoint
+  out->WriteU32(role.pvp_point);                         // 47 setPvpPoint +0xa0 竞技场奖章
   out->WriteU16(0);                                      // 48 setTeamPkTimes
   out->WriteU16(0);                                      // 49 setTeamPkBuyTimes
   out->WriteU32(0);                                      // 50 setNextTeamPkTime
@@ -2457,32 +2493,6 @@ void World::OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer*
   out->WriteU8(1);  // 0x27AC: sc_role_set_guide_state only logs when != 1
 }
 
-namespace {
-
-// The fabricated arena ladder: a single-player server has no other real roles,
-// so cs_pvp_get_list answers with these. `rank_offset` is how many places above
-// the player each one sits (1..5 is exactly the window TK_DataPVPRank::
-// getCanFight @0x1c76488 accepts), `power_percent` scales the player's own team
-// strength so the numbers look plausible at any level.
-struct ArenaNpc {
-  const char* name;
-  uint8_t is_male;
-  uint16_t level_offset;
-  uint8_t vip;
-  uint32_t rank_offset;
-  uint32_t power_percent;
-};
-
-constexpr std::array<ArenaNpc, kArenaOpponentCount> kArenaNpcs = {{
-    {"小智", 1, 1, 0, 1, 92},
-    {"小遥", 0, 0, 1, 2, 98},
-    {"小刚", 1, 0, 0, 3, 104},
-    {"小霞", 0, 1, 2, 4, 110},
-    {"阿渡", 1, 2, 3, 5, 116},
-}};
-
-}  // namespace
-
 void World::OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;  // cs_pvp_get_list carries no parameters
   // TK_DataPVPManager::sc_pvp_get_list @0x1c764dc reads, in this order:
@@ -2517,8 +2527,7 @@ void World::OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
     const ArenaNpc& npc = kArenaNpcs[i];
     const uint16_t npc_level =
         static_cast<uint16_t>(role == nullptr ? 1 : role->level + npc.level_offset);
-    const uint16_t npc_rank =
-        static_cast<uint16_t>(rank > npc.rank_offset ? rank - npc.rank_offset : 1);
+    const uint16_t npc_rank = ArenaOpponentRank(rank, npc.rank_offset);
     out->WriteU32(900001u + static_cast<uint32_t>(i));  // synthetic role id
     out->WriteU8(npc.is_male);
     out->WriteU16(npc_level == 0 ? 1 : npc_level);
@@ -2532,6 +2541,118 @@ void World::OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
 
   out->WriteU16(best_rank);
+}
+
+void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint32_t target_id = 0;
+  uint16_t target_rank = 0;
+  // Body: {u32 targetRoleID, u16 targetRank}, both written by
+  // TK_DataPVPManager::cs_pvp_fight @0x1c7617c. protocol.yaml's 6-field reply
+  // guess matches nothing past the status byte, see kCmdPvpFight.
+  if (role == nullptr || !in->ReadU32(&target_id) || !in->ReadU16(&target_rank)) {
+    out->WriteU8(kPvpFightFailed);
+    return;
+  }
+  if (target_id == static_cast<uint32_t>(role->id)) {
+    out->WriteU8(5);  // 发起决斗失败，不能决斗自己
+    return;
+  }
+  // The ladder is fabricated, so the only valid targets are the five ids
+  // cs_pvp_get_list handed out.
+  int npc_index = -1;
+  for (size_t i = 0; i < kArenaNpcs.size(); ++i) {
+    if (target_id == 900001u + static_cast<uint32_t>(i)) npc_index = static_cast<int>(i);
+  }
+  if (npc_index < 0) {
+    out->WriteU8(kPvpFightFailed);
+    return;
+  }
+  const ArenaNpc& npc = kArenaNpcs[static_cast<size_t>(npc_index)];
+  const uint16_t npc_rank = ArenaOpponentRank(role->pvp_rank, npc.rank_offset);
+  // The client sends the rank its row displayed; a mismatch means the ladder
+  // moved under it, which is exactly the status-2 text.
+  if (target_rank != npc_rank) {
+    out->WriteU8(kPvpFightRankChanged);
+    return;
+  }
+  if (role->gers.empty()) {
+    out->WriteU8(kPvpFightSilent);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  // A fight costs an attempt win or lose, and 0 left is refused silently (the
+  // client already greys the button at 0).
+  if (role->ArenaFightsUsed(today) >= kArenaDailyTimes) {
+    out->WriteU8(kPvpFightSilent);
+    return;
+  }
+  const Ger& ger = role->gers.front();
+  const GerProto* proto = catalog_->FindGer(ger.type_id);
+  if (proto == nullptr) {
+    out->WriteU8(kPvpFightSilent);
+    return;
+  }
+  const int npc_level_raw = static_cast<int>(ger.level) + static_cast<int>(npc.level_offset);
+  const uint16_t npc_level = static_cast<uint16_t>(npc_level_raw <= 0 ? 1 : npc_level_raw);
+  const BattleActor player = MakeActor(*proto, ger.level);
+  // A mirror duel: the opponent fields the same spirit at its own level. The
+  // level hangs off the player's *spirit* (not the role) so the ladder stays
+  // winnable while the role and its spirits level up at different speeds - the
+  // arena panel's 等级 is the trainer's role level, which is only cosmetic.
+  const BattleActor enemy = MakeEnemy(*catalog_, ger.type_id, npc_level);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
+  const BattleResult result = ResolveBattle(player, enemy, seed, 0, 0);
+
+  role->ConsumeArenaFight(kArenaDailyTimes, today);
+  // The result page's two reward icons are 竞技场奖章 and 徽章, not exp/金币: the
+  // fight itself pays no exp. A loss still pays nothing (the client shows the
+  // same two icons with 0/0 in that case).
+  const uint32_t medal = result.win ? kArenaMedalPerLevel * npc_level : 0;
+  const uint32_t badge = result.win ? kArenaBadgePerLevel * npc_level : 0;
+  role->pvp_point += medal;
+  role->badge += badge;
+  // A win climbs to the beaten row's rank (every row is 1..5 places above), and
+  // 历史最高 only improves. A loss leaves both alone.
+  if (result.win && npc_rank < role->pvp_rank) {
+    role->pvp_rank = npc_rank;
+    if (role->pvp_rank < role->pvp_best_rank) role->pvp_best_rank = role->pvp_rank;
+  }
+  repository_->SaveRole(*role);
+
+  uint32_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) damage_dealt += entry.damage;
+  }
+  damage_dealt = std::min<uint32_t>(damage_dealt, enemy.max_hp);
+  if (damage_dealt == 0) damage_dealt = 1;
+
+  out->WriteU8(kPvpFightOk);
+  // u16 flag: 0 makes sc_pvp_fight return without building the scene (the
+  // 0x1c7633c `cbz` branch), 1 means "the fight packet follows".
+  out->WriteU16(1);
+  WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
+  out->WriteU16(role->pvp_rank);  // new rank (manager+0x18)
+  out->WriteU32(medal);           // 竞技场奖章: TK_SceneGame::setReward(w1, w2)
+  out->WriteU32(badge);           // 徽章 (both drawn on the result page)
+  out->WriteU32(medal);           // TK_DataPVPManager+0x1c getRewardGold
+
+  // The reply carries no currency and no attempt counter, so the top bar and the
+  // panel's 剩余次数 line need their own frames: 0x277D carries the new 徽章
+  // (the top bar shows it next to 金币), 0x2784 carries {u16 times, u32 next
+  // refill time} (0 = daily reset, no countdown).
+  PushCurrency(session);
+  SerBuffer times;
+  times.WriteU16(ArenaTimesLeft(*role, today));
+  times.WriteU32(0);
+  QueuePush(session->id, kScRoleUpdatePvpTimes, times.raw());
+
+  std::printf("[world] arena fight role=%lld target=%u rank=%u->%u win=%d rounds=%u "
+              "medal=%u badge=%u times_left=%u\n",
+              static_cast<long long>(role->id), target_id, npc_rank, role->pvp_rank,
+              result.win ? 1 : 0, result.rounds, medal, badge,
+              ArenaTimesLeft(*role, today));
 }
 
 void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

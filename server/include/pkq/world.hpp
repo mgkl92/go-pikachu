@@ -127,6 +127,43 @@ inline constexpr uint16_t kArenaDefaultRank = 2000;
 // client's canFight window accepts every one of them.
 inline constexpr uint16_t kArenaOpponentCount = 5;
 
+// cs_pvp_fight (0x2A34): TK_DataPVPManager::cs_pvp_fight @0x1c7617c writes
+// {u32 targetRoleID, u16 targetRank} and waits for 0x2A35.
+//
+// `targetRank` is the rank the row displayed (TK_NodePVPInfo::onFightClicked
+// @0x1dee674 passes TK_DataPVPRank+0x18 and +0x38), so a mismatch means the
+// ladder moved before the click. Reply 0x2A35
+// (TK_DataPVPManager::sc_pvp_fight @0x1c76278) reads:
+//   u8 status
+//   status 1 only:
+//     u16 flag (0 aborts without a scene; 1 = the fight packet follows)
+//     structDatas (u16 count + fighters, i.e. WriteStructDatas)
+//     u16 new rank (stored in TK_DataPVPManager+0x18 and shown on the result
+//                  page, together with the target's name/level, only on a win)
+//     u32 竞技场奖章, u32 徽章 (TK_SceneGame::setReward; the result page draws
+//                             them with the currency-11 and currency-3 icons)
+//     u32 reward gold     (TK_DataPVPManager+0x1c getRewardGold)
+// Status meanings come from the strings the branches print:
+//   2 = 发起决斗失败，对方训练师的排位已经变化，请重新选择。
+//   3 = silent (returns 1, no scene)
+//   4 = generic "sc_pvp_fight fail. errcode:%d" log
+//   5 = 发起决斗失败，不能决斗自己
+//   6 = 发起决斗失败，点的太快了，上一次战斗还在计算中
+// The panel's 剩余次数 label is TK_RoleData::getPVPTimes (+0xf0), refreshed by
+// sc_role_update_pvptimes (0x2784) = {u16 times, u32 next refill time}.
+inline constexpr uint16_t kCmdPvpFight = 0x2A34;
+inline constexpr uint16_t kScRoleUpdatePvpTimes = 0x2784;
+inline constexpr uint8_t kPvpFightOk = 1;
+inline constexpr uint8_t kPvpFightRankChanged = 2;
+inline constexpr uint8_t kPvpFightSilent = 3;  // no UI at all
+inline constexpr uint8_t kPvpFightFailed = 4;
+// The arena tables carry no reward columns, so a win pays 100 徽章 and 20 竞技场
+// 奖章 per opponent level. 竞技场奖章 is currency type 11 (TK_RoleData+0xa0,
+// setPvpPoint) and 徽章 is type 3 (+0x80, setReputation); the result page labels
+// the reply's two u32 with exactly those two icons.
+inline constexpr uint32_t kArenaBadgePerLevel = 100;
+inline constexpr uint32_t kArenaMedalPerLevel = 20;
+
 // 道馆 (function type 813, xml/dojangchapter). cs_battle_dojang_info (0x27F5,
 // empty body; PM_DojangManager::cs_battle_dojang_info @0x1261438) is answered by
 // 0x27F6 (sc_battle_dojang_info @0x1262bc8) with exactly four fields:
@@ -544,6 +581,7 @@ class World {
   void OnRoleLogGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);
