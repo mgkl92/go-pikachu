@@ -57,13 +57,14 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `932fa4e` | **世界BOSS 面板数值**：新增 `0x3073`（`sc_nanm_init_state`）推 `u64 血池已掉` + `u64 个人累计`，`0x3084` 改发血池值；血量池 `NanmMaxHp()` 表推导 20,340，每场奖励 `伤害/10` 金币 | **真机**（结算 造成伤害 992 / 金币 99，面板 `992/20.34千` + `累计伤害:992 4.87%`，关掉重开仍是 992）+ 断言 |
 | `8240f66` | **`frida_ui_text.py` 坐标可用**：`world()` 补上 scale/anchor/`ignoreAnchorPointForPosition` 三段折叠（原来只累加 position），tap 改成内容框中心；逻辑→设备映射改成 CCEGLView 的 `frameSize 1080x2063 + 窗口 y=145 + 均匀 1.6875`（旧公式 `1.9131` 在屏幕顶部差 ~110 px）；新增 `--nodes` 列 `PM_/TK_/CCMenuItem` | **真机逐像素**（顶栏 `5.89千(363,360) / 120/120(996,360) / vsh11106(309,247) / 99%(1026,298)`，底栏 `队伍(94,2119) / 背包(282,2119) / 试炼(798,2119) / 竞技场(984,2119)`）|
 | `4f96c42` | **M11 切片 1 道馆 info**：`cs_battle_dojang_info` 0x27F5→0x27F6 按真实布局（`u32 剩余扫荡次数` / `u32 已买` / `u16 n + n×{u8 章节,u8 状态}` / `u32 可买`，**没有第五块**）+ `xml/dojangchapter`（16 行，`unlockchapterid=1006` 门槛）+ `DojangFeatureOpen`/链式解锁 + `tools/seed_chapter_progress.py` | **真机**（`剩余扫荡次数:3`、枯叶道馆出来 `挑战`、点它服务端收到 `0x27F7 in=1B`）+ 断言（vs 6c：16 章全 1；persistence 阶段 10：清完 1006 → 1 号章 = 2）|
+| `f5af11e` | **M12 切片 1 引导状态**：`cs_role_get_guide_state` 0x27A9→0x27AA（单个 `u16`，不是 status+state）+ `0x2798`（`u16`，**不回包**，客户端跳过引导报 189）+ `0x27AB`→0x27AC（`u8 1`）+ `role.guide_state`（schema v15）| **真机**（冷启动 #1 弹引导 → 跳过（`0x2798=189`、库 `guide_state=189`）→ 冷启动 #2 直接进主城，不再重放）+ 断言（vs 3c、persistence 阶段 14）|
 | `00c0372` | **M11 切片 4 道馆买次数**：`cs_battle_dojang_buy` 0x27FB→0x27FC（`u32 次数`，不是价格）+ `xml/allbuy` 第 1 行价格表（`PM_BuyChanceManager::getCost`，20008 钻石 200/400/600，下标 = 今日已买）+ 扣钻石/`dojang_daily.bought` 同一事务 | **真机**（`+` → 对话框 `消耗 200` + `今日还可购买 3 次` → 购买 → 剩余 2→3、钻石 10000→9800；再买一次对话框变 `400`/可买 2 → 剩余 4、钻石 9400）+ 断言（vs 6f、persistence 阶段 13）|
 | `b216cb7` | **M11 切片 3 道馆扫荡**：`cs_battle_dojang_harvest` 0x27F9→0x27FA（`u8 章节`）+ `dojang_daily`（schema v14，`day`/`sweeps_used`/`bought`）+ `剩余扫荡次数` 由该行推导（跨天自动回满）+ 只允许扫已通关章节、奖励与战斗胜利同款两个碎片、应答前落库 | **真机**（`剩余扫荡次数:3` → 点 `扫荡` → 服务端 `0x27f9 in=1B` → 面板变 `2` + 「大翼黑龙石碎片*1 / 炎系键石碎片*1」→ 返回再进仍是 `2`；库 `dojang_daily=(1,20261109,1,0)`、背包各 1→2、`user_version=14`）+ 断言（vs 6e、persistence 阶段 12）|
 | `743746c` | **M11 切片 2 道馆战斗**：`cs_battle_dojang_fight` 0x27F7→0x27F8（`u8 章节`，不是 int）+ `dojang_clear`（schema v13）+ 链式解锁 + 一部分`WriteStructDatas`（**兵表不能为空，否则 `TK_SceneGame::loadArmy+468` SIGSEGV**，副本结算同一个坑一起修）+ 敌人由 `gerImage` 反查 `general`（第1章 7200 大翼黑龙）| **真机**（挑战 → 胜利页 + 两个碎片 → 确定 → 卡片变扫荡 → 重开面板下一章变挑战；世界BOSS 结算复验 `造成伤害 992 / 金币 99`）+ 断言（vs 6d、persistence 阶段 11）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（114 条断言）+
-`python3 tools/persistence_check.py`（十三阶段 74 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（115 条断言）+
+`python3 tools/persistence_check.py`（十四阶段 77 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -110,8 +111,8 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > （`TK_RewardData::init`：coin/roleExp/gerExp/gold/reputation + 两张表），和
 > `PM_RewardInfo` 同一格式，服务端只有一份 `WriteRewardInfo`。
 > 规格与缺口见 `M10_MAIL.md`。
-> 下一步：**道馆线 4/4 已收口**，下一个模块待选（转生 / 竞技场 / 充值 / 动作流 /
-> 邮件线上产出渠道）；
+> 下一步：**道馆线 4/4、引导状态（M12 切片 1）已收口**，下一个模块待选
+> （转生 / 竞技场 / 充值 / 动作流 / 邮件线上产出渠道）；
 > 再往后是动作流、其余货币渠道、充值、邮件线上产出渠道（首领/竞技场改走邮件）。
 
 ---
@@ -339,9 +340,10 @@ PreReadString          0x1129074
 在 `curTypeID=2,statusID=1` 时点它只发 `cs_role_log_guide_state(1)`，状态不前进；
 按「跳过引导」后 `statusID=189`，按钮仍然是死的。
 
-**顺带一个服务端缺口**：`cs_role_get_guide_state`（0x27A9）现在恒回 `u16 0`，
-所以每次登录客户端都从第 1 步重放引导（真机表现为每次冷启动都弹
-「新的冒险开启了…」）。要给它一个真实/可配置的值，得先定「189 = 已跳过」这种语义。
+~~**顺带一个服务端缺口**：`cs_role_get_guide_state`（0x27A9）恒回 `u16 0`，
+每次登录都从第 1 步重放引导~~ —— **已修（M12 切片 1，`f5af11e`）**：
+`role.guide_state`（schema v15）存客户端报的标记（跳过 = 189），登录原样还回去；
+真机两次冷启动验过（第二次不再弹「新的冒险开启了…」）。规格 `M12_GUIDE.md`。
 
 ### 5.2.4 道馆：**卡片已能点**（2026-11-09，M11 切片 1 已收口）
 
@@ -825,14 +827,16 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   红点滞后，重开面板才回正。
 - `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
-- 服务端 `12381` 现在跑的是**本轮最终二进制（schema v14 + buy）**，`data/pkq.db` 已是
-  v14。真机刚验完道馆扫荡 + 买次数：`dojang_daily` 一行
-  `(role 1, day 20261109, sweeps_used 1, bought 2)`，钻石被脚本垫到 10000 后买两次
-  花掉 200+400 → **9400**（test fixture，不是作弊奖励），背包 `7804/7230` 各 2，
-  `user_version = 14`。**客户端现在停在道馆面板**（`剩余扫荡次数: 4`），会话还活着。
-  买次数前的整库备份：`/tmp/pkq-db-before-dojang-buy.db`。要接着做别的模块，
-  改服务端就必须 `pkill -f "pkq-server --port 12381"` 重起 + `bash tools/m5_launch.sh`
-  冷启动。载入日志
+- 服务端 `12381` 现在跑的是**本轮最终二进制（schema v15：+ `role.guide_state`）**，
+  `data/pkq.db` 已是 v15。真机刚验完引导持久化：`role.guide_state = 189`
+  （角色 1，客户端「跳过引导」自己报的值），`dojang_daily` 一行
+  `(role 1, day 20261109, sweeps_used 1, bought 2)`，钻石 **9400**（脚本垫 10000
+  后买两次花掉 600，test fixture），背包 `7804/7230` 各 2。**客户端现在停在主城**
+  （第二次冷启动后没再弹引导），会话还活着。整库备份：
+  买次数前 `/tmp/pkq-db-before-dojang-buy.db`、引导状态前
+  `/tmp/pkq-db-before-guide-state.db`。要接着做别的模块，改服务端就必须
+  `pkill -f "pkq-server --port 12381"` 重起 + `bash tools/m5_launch.sh` 冷启动。
+  载入日志
   `230 chapters, 2267 dungeons, 39 special dungeons` / `101 shops, 1336 goods` /
   `16 dojang chapters, unlocked at chapter 1006`），**本轮不带任何 `PKQ_*` env**
   （旧记录里的 `PKQ_NANM_STATE=4` 和 `PKQ_MAIL_DEMO=1` 是上一轮的形态）

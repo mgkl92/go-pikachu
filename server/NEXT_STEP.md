@@ -7161,3 +7161,44 @@ initTemplate @0x11f146c` 读的就是 `xml/allbuy.xml`（字符串在 `0x23766a0
   面板 `剩余 3`、顶栏钻石 `10000→9800`、日志 `dojang buy ... cost=200 bought=1
   sweeps=3` + `0x277d/0x277f` 推送；再点 `+` → `消耗 400` + `今日还可购买 2 次`
   → 购买 → `剩余 4`、钻石 9400、库 `dojang_daily.bought=2`。
+
+## 2026-11-09 —— M12 切片 1：引导状态持久化（`f5af11e`）
+
+### 1. 为什么每次冷启动都在放「新的冒险开启了…」
+
+`cs_role_get_guide_state`（0x27A9）之前走的是 `gen_stubs` 的零回包：`u16 0`。
+客户端 `sc_role_get_guide_state @0x1e89a38` 只读**一个** `u16`（没有 status 字节），
+把它写进 `TK_TutorialManager+0x28`，然后 `initData @0x1e89578` 用它决定从哪一步
+继续——0 就是从第 1 步。于是每次冷启动都要手点「点击继续 / 跳过引导」。
+
+`protocol.yaml`/stub 生成器把 0x27A9 的回包猜成 `u16` 是对的，但没人给它真值。
+
+### 2. 客户端会主动报状态，服务端只要存
+
+- `cs_role_log_guide_state`（0x2798）：`WriteUINT16(state)`，**请求期望 cmd = 0**，
+  即客户端不等回包。真机日志（本轮新二进制）在跳过时打出了三次：
+  `0x2798 = 1`（点继续）→ `0x27AB = 36`（阶段推进）→ `0x2798 = 189`（跳过）。
+- `cs_role_set_guide_state`（0x27AB）：`WriteUINT16(state)`，回包 0x27AC =
+  `u8 status`；`sc_role_set_guide_state @0x1e858c8` 只在非 1 时打日志。
+- 值本身是 opaque 的（189 = 客户端自己的「已跳过」），服务端不解释、只存。
+
+所以实现在 `world.cpp`：`role.guide_state`（schema v15）+
+`OnRoleGetGuideState`（回 u16）/ `OnRoleLogGuideState`（存、不回包）/
+`OnRoleSetGuideState`（存、回 1）。0x2798 在 `ShouldAnswer` 里静音，避免多一帧
+0x2799（客户端没注册它）。
+
+### 3. 真机验收（两次冷启动）
+
+- 冷启动 #1：主城弹「新的冒险开启了…」→ 点 `点击继续`（`0x2798=1`）→
+  `跳过引导`（`0x27AB=36`、`0x2798=189`）→ 库 `role.guide_state = 189`、
+  `user_version = 15`。
+- 冷启动 #2：直接进主城，**没有再弹引导**（同一台模拟器、同一账号）。
+- 新角色仍然是 0（`vertical_slice` 3c 断言 `0x27A9 = 0`），所以不是「一刀切关闭
+  引导」，只是把客户端报过的进度记住。
+
+### 4. 断言
+
+- `vertical_slice` 3c（现在 115 条）：`get=0` → `log=189` → `get=189` →
+  `set(7)=1` → `get=7`。
+- `persistence_check` 阶段 14（现在十四阶段 77 条）：记 189 → SIGKILL → 仍 189；
+  `set(42)` → get 42 → 重启仍 42。

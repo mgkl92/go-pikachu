@@ -29,8 +29,9 @@
 | `role`.**energy_updated_at** | unix 秒，0 = 从未记 | 登录、每次 tick、扣能量 | 阶段 6（迁移默认 0）/ 阶段 7（离线补）|
 | `dojang_clear` (v13) | role_id, chapter_id | `OnDojangFight` 胜利 | 阶段 11 |
 | `dojang_daily` (v14) | day (YYYYMMDD), sweeps_used, bought | `OnDojangHarvest` / `OnDojangBuy` | 阶段 12/13 |
+| `role`.**guide_state** (v15) | 客户端自报的引导标记（189 = 跳过）| `OnRoleLogGuideState` / `OnRoleSetGuideState` | 阶段 14 |
 
-验收脚本：`python3 tools/persistence_check.py`（十三阶段 74 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（十四阶段 77 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）

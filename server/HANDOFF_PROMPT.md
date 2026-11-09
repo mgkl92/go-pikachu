@@ -9,7 +9,7 @@
 接手 `pkq-server`：《去吧皮卡丘 / 热血精灵王》的 C++20 单机服务端（协议 framing、
 SQLite 持久化、真机联调）。**M6、M7 已完成，M8（副本与章节链，切片 1–11）收口，
 M9（经济系统）切片 1–2 落地**（买体力、商店购买），
-**M10（邮件）切片 1–2、M11（道馆）切片 1–4 全部落地并真机验过**，**顶栏金币/体力归零已收口并真机验过**
+**M10（邮件）切片 1–2、M11（道馆）切片 1–4、M12（引导）切片 1 全部落地并真机验过**，**顶栏金币/体力归零已收口并真机验过**
 （62 字段快照 + 0x277D/0x277F 货币推送 + 0x2782 体力推送 + 客户端补丁 `--m10`
 把体力上限写成 120，真机 `120/120`），schema 已到 v14。
 
@@ -18,6 +18,8 @@ M9（经济系统）切片 1–2 落地**（买体力、商店购买），
 buy（0x27FB）。面板 `剩余扫荡次数:3`、挑战 → 胜利页 + 章节碎片 → 卡片变 `扫荡` →
 下一章解锁（`dojang_clear` schema v13）→ 扫荡扣次数 3→2 并弹两个碎片 →
 `+` 买次数（`xml/allbuy` 第 1 行 200/400/600 钻石，`dojang_daily` schema v14）。
+**M12 切片 1 也收了**：`role.guide_state`（schema v15）存客户端报的引导标记，
+跳过引导后冷启动不再重放（真机两次冷启动验过）。规格 `M12_GUIDE.md`。
 **下一个模块待选，没有开工**：转生（才能打开道馆 11–16 章）/ 竞技场 / 充值 /
 逐回合动作流 / 邮件线上产出渠道。
 **别再把结算包体的兵表发成空**：`TK_SceneGame::loadArmy` 会 SIGSEGV。
@@ -48,7 +50,7 @@ buy（0x27FB）。面板 `剩余扫荡次数:3`、挑战 → 胜利页 + 章节�
 1. `server/HANDOFF_NEXT.md` —— 唯一上手摘要（约 22 KB）：§1 现状、§5 下一步、
    §8 环境与坑。
 2. `server/M8_DUNGEONS.md` —— M8 规格：客户端真实布局（已反编译确认）、切片、
-   验收表。`server/M9_ECONOMY.md` —— 经济系统（买体力、商店已做）。
+   验收表。`server/M12_GUIDE.md` —— 引导状态（三个命令的布局 + 189 语义）。`server/M9_ECONOMY.md` —— 经济系统（买体力、商店已做）。
    `server/M10_MAIL.md` —— 邮件（`sMailCell` 逐字段布局、`p_reward`/`TK_RewardData`
    布局、tid 0 的渲染路径、批量领取/删除、真机截图与缺口）。M7 的规格 `M7_PERSISTENCE.md` 只在改持久化时才看。
 3. 需要细节时 `grep`：`server/HANDOFF_M6.md`（§6 是 40 条“不要重复的判断”）、
@@ -63,10 +65,10 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1    # 114 条断言
+python3 tools/vertical_slice.py 12384 vs1    # 115 条断言
 python3 tools/vertical_slice.py 12384 vs2    # 同一 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十三阶段 74 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十四阶段 77 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 用 vs1、vs2 各跑一遍全绿**：状态已持久化，**同一
@@ -78,7 +80,7 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十三阶段 74 �
 就是上面「当前任务」那一段：**先和用户选下一个模块**（转生 / 竞技场 / 充值 /
 动作流 / 邮件产出渠道），再写规格开工。已经真机验过的：世界BOSS 全链、邮件、商店、
 买体力、顶栏、**道馆全链（info → fight → 胜利页/碎片/下一章 → 扫荡 3→2 →
-买次数 200/400 钻石）**。
+买次数 200/400 钻石）**、**引导状态持久化（跳过一次后冷启动不再重放）**。
 **不要再花时间去啃副本入口**（三条弯路写在 `HANDOFF_NEXT.md` §5.2.3）。
 
 旧的「返回箭头点不动」已作废（箭头能点，坐标 `(990,247)`），别接这个活。
