@@ -57,7 +57,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `932fa4e` | **世界BOSS 面板数值**：新增 `0x3073`（`sc_nanm_init_state`）推 `u64 血池已掉` + `u64 个人累计`，`0x3084` 改发血池值；血量池 `NanmMaxHp()` 表推导 20,340，每场奖励 `伤害/10` 金币 | **真机**（结算 造成伤害 992 / 金币 99，面板 `992/20.34千` + `累计伤害:992 4.87%`，关掉重开仍是 992）+ 断言 |
 | `8240f66` | **`frida_ui_text.py` 坐标可用**：`world()` 补上 scale/anchor/`ignoreAnchorPointForPosition` 三段折叠（原来只累加 position），tap 改成内容框中心；逻辑→设备映射改成 CCEGLView 的 `frameSize 1080x2063 + 窗口 y=145 + 均匀 1.6875`（旧公式 `1.9131` 在屏幕顶部差 ~110 px）；新增 `--nodes` 列 `PM_/TK_/CCMenuItem` | **真机逐像素**（顶栏 `5.89千(363,360) / 120/120(996,360) / vsh11106(309,247) / 99%(1026,298)`，底栏 `队伍(94,2119) / 背包(282,2119) / 试炼(798,2119) / 竞技场(984,2119)`）|
 | `4f96c42` | **M11 切片 1 道馆 info**：`cs_battle_dojang_info` 0x27F5→0x27F6 按真实布局（`u32 剩余扫荡次数` / `u32 已买` / `u16 n + n×{u8 章节,u8 状态}` / `u32 可买`，**没有第五块**）+ `xml/dojangchapter`（16 行，`unlockchapterid=1006` 门槛）+ `DojangFeatureOpen`/链式解锁 + `tools/seed_chapter_progress.py` | **真机**（`剩余扫荡次数:3`、枯叶道馆出来 `挑战`、点它服务端收到 `0x27F7 in=1B`）+ 断言（vs 6c：16 章全 1；persistence 阶段 10：清完 1006 → 1 号章 = 2）|
-| `b216cb7` | **M11 切片 3 道馆扫荡**：`cs_battle_dojang_harvest` 0x27F9→0x27FA（`u8 章节`）+ `dojang_daily`（schema v14，`day`/`sweeps_used`/`bought`）+ `剩余扫荡次数` 由该行推导（跨天自动回满）+ 只允许扫已通关章节、奖励与战斗胜利同款两个碎片、应答前落库 | 断言（vs 6e、persistence 阶段 12）；**真机未验** |
+| `b216cb7` | **M11 切片 3 道馆扫荡**：`cs_battle_dojang_harvest` 0x27F9→0x27FA（`u8 章节`）+ `dojang_daily`（schema v14，`day`/`sweeps_used`/`bought`）+ `剩余扫荡次数` 由该行推导（跨天自动回满）+ 只允许扫已通关章节、奖励与战斗胜利同款两个碎片、应答前落库 | **真机**（`剩余扫荡次数:3` → 点 `扫荡` → 服务端 `0x27f9 in=1B` → 面板变 `2` + 「大翼黑龙石碎片*1 / 炎系键石碎片*1」→ 返回再进仍是 `2`；库 `dojang_daily=(1,20261109,1,0)`、背包各 1→2、`user_version=14`）+ 断言（vs 6e、persistence 阶段 12）|
 | `743746c` | **M11 切片 2 道馆战斗**：`cs_battle_dojang_fight` 0x27F7→0x27F8（`u8 章节`，不是 int）+ `dojang_clear`（schema v13）+ 链式解锁 + 一部分`WriteStructDatas`（**兵表不能为空，否则 `TK_SceneGame::loadArmy+468` SIGSEGV**，副本结算同一个坑一起修）+ 敌人由 `gerImage` 反查 `general`（第1章 7200 大翼黑龙）| **真机**（挑战 → 胜利页 + 两个碎片 → 确定 → 卡片变扫荡 → 重开面板下一章变挑战；世界BOSS 结算复验 `造成伤害 992 / 金币 99`）+ 断言（vs 6d、persistence 阶段 11）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
@@ -368,14 +368,16 @@ PreReadString          0x1129074
 （schema v13）并解锁下一章。真机验：挑战 → 胜利页 + 两个碎片 → 确定 → 卡片变
 `扫荡`；重开面板下一章变 `挑战`。
 
-**切片 3 已落地（`b216cb7`）**：`cs_battle_dojang_harvest`（0x27F9，`u8 章节`）只接受
-`state == 3` 的章节，status 1 时客户端自己把 `+0x1c` 减 1、随后读一个**被丢弃的
-`u16`** 和一个 `TK_RewardData` 块；服务端先扣额度（`dojang_daily`，schema v14，
-`day`/`sweeps_used`/`bought`，跨天自动回满）再发这一章的 `reward1/reward2` 并
-`SaveRole`。真机还没点过 `扫荡`（旧 stub 回的 `u8 0` 什么都不做），只有协议断言。
+**切片 3 已落地并真机验（`b216cb7`）**：`cs_battle_dojang_harvest`（0x27F9，`u8 章节`）
+只接受 `state == 3` 的章节，status 1 时客户端自己把 `+0x1c` 减 1、随后读一个
+**被丢弃的 `u16`** 和一个 `TK_RewardData` 块；服务端先扣额度（`dojang_daily`，
+schema v14，`day`/`sweeps_used`/`bought`，跨天自动回满）再发这一章的
+`reward1/reward2` 并 `SaveRole`。真机：面板 `3` → 点 `扫荡` → `2` + 两个碎片弹窗，
+返回再进仍是 `2`（重新发的 0x27f5 读的是库）。
 
 **下一步 = M11 切片 4**：`cs_battle_dojang_buy`（0x27FB，`u32`），
-`dojang_daily.bought` 已经就位；顺带在真机上补一次 `扫荡` 验收。
+`dojang_daily.bought` 已经就位；客户端的 `+` 号（面板左上）还没有价目表，
+`PM_DojangManager::setBuyCost` 由服务端下发，先按固定价实现。
 
 ### 5.2.5 `frida_ui_text.py` 已修好（`8240f66`），用它找坐标
 
@@ -814,11 +816,13 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   红点滞后，重开面板才回正。
 - `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
-- 服务端 `12381` **还在跑上一轮的二进制**（schema v13）：本轮（M11 切片 3，`b216cb7`）
-  只改了仓库和基线脚本，没重启也没碰 `data/pkq.db`。新二进制是 **schema v14**
-  （多了 `dojang_daily`），下次动手真机前先 `pkill -f "pkq-server --port 12381"`
-  再用新二进制起，`data/pkq.db` 会原地 v13→v14 迁移（旧的 `剩余扫荡次数` 不入库，
-  迁移后第一次读就是满 3 次）。载入日志
+- 服务端 `12381` 现在跑的是**本轮新二进制（schema v14）**，`data/pkq.db` 已在原地
+  v13→v14 迁移（前面的整库备份：`/tmp/pkq-db-before-dojang-harvest.db`）。真机刚验完
+  道馆扫荡，`dojang_daily` 一行 `(role 1, day 20261109, sweeps_used 1, bought 0)`，
+  背包 `7804/7230` 各 2，`user_version = 14`。**客户端现在停在道馆面板**
+  （`剩余扫荡次数: 2`，枯叶/彩虹两张卡是 `扫荡`，红莲是 `挑战`），会话还活着。
+  下次要验 `buy` 直接点 `+`（面板左上，设备坐标约 `(323,243)`），不用冷启动；
+  但**改了服务端就必须 `pkill -f "pkq-server --port 12381"` 重起 + 冷启动**。载入日志
   `230 chapters, 2267 dungeons, 39 special dungeons` / `101 shops, 1336 goods` /
   `16 dojang chapters, unlocked at chapter 1006`），**本轮不带任何 `PKQ_*` env**
   （旧记录里的 `PKQ_NANM_STATE=4` 和 `PKQ_MAIL_DEMO=1` 是上一轮的形态）
