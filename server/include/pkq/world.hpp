@@ -285,10 +285,25 @@ inline constexpr uint8_t kShopBuyLimit = 8;
 
 // Shop currency ids, i.e. xml/shop/goods `MoneyType` == xml/description/currency
 // `Type` == kmCurrency_Type of TK_RoleData::getCurrency @0x1e2f7c8. The role
-// only models the first two so far; the rest are refused with
+// only models three of them so far; the rest are refused with
 // kShopBuyNoOtherCurrency until they get a field of their own.
 inline constexpr uint8_t kCurrencyDiamond = 1;  // 钻石, Role::diamond
 inline constexpr uint8_t kCurrencyGold = 2;     // 金币, Role::gold
+// 竞技场奖章 is kmCurrency_Type 11: xml/description/currency row 11 is
+// `Icon = ico_jjc_0.png, Name = 竞技场奖章`, the icon the shop card draws, and
+// TK_RoleData::getCurrency @0x1e2f7c8 maps 11 onto +0xa0 (getPvpPoint). The only
+// goods that use it are 竞技场商店's 30 rows: ShopId 20000 of xml/shop/shop, every
+// row MoneyType 11 (price 30..5750, BuyNum -1..3).
+//
+// The panel opens it through PM_ChampionshipFunctionDialog::OnClickPvpShop
+// @0x13037c0, which is nothing but `PM_LayerCommonShop::create(20000)`, and the
+// card's 购买 button is PM_CommonShopUnit::onBuy @0x1500860 -- the same
+// cs_shop_buy (0x29D0) the 金币/钻石 shops already send, so the arena shop needs
+// no command of its own. The layer builds its list from the local tables
+// (PM_LayerCommonShop::init @0x1501e9c stores 20000 into +0x1f0 and
+// PM_ShopPageBase::onResetWnd looks it up with TK_ShopManager::getShopInfoByID)
+// and asks the server for nothing until a purchase.
+inline constexpr uint8_t kCurrencyPvpPoint = 11;  // 竞技场奖章, Role::pvp_point
 
 // Mail (M9 slice 3). cs_mail_unread_num (0x2C9C, empty body) is sent once by
 // PM_LoadingManager::onEnterGame; reply 0x2C9D
@@ -367,8 +382,18 @@ inline constexpr uint16_t kScRoleUpdateGold = 0x277F;  // {u32 钻石}
 // timestamp (see NextEnergyTime in world.cpp), so the top bar renders a real
 // countdown instead of keeping a stale number after a battle spends energy.
 inline constexpr uint16_t kScRoleUpdateEnergy = 0x2782;  // {u16 体力, u32 下一点时间}
+// TK_RoleData::onServerMsgRecv @0x1e3bbd8 dispatches 0x27C3 to
+// sc_role_update_pvppoint @0x1f3265c, which reads one u32 into +0xa0
+// (setPvpPoint) -- the same slot getCurrency(11) and the arena shop's 拥有 label
+// read. Like 0x277D/0x277F it has no protocol.yaml entry: it is a pure push. The
+// shop's 拥有 number is written by PM_LayerCommonShop::onResetWnd @0x150202c
+// (sprintf of getPvpPoint into the node at +0x220), i.e. only when the panel is
+// rebuilt, so a purchase needs this frame to carry the new balance.
+inline constexpr uint16_t kScRoleUpdatePvpPoint = 0x27C3;  // {u32 竞技场奖章}
 // Do NOT bother pushing 0x27CB. TK_RoleData::sc_role_base_config @0x1e346f4
-// would read {u8 energyMax -> +0x100 (u16 store), u8 discoveryTimesMax -> +0x102}
+// would read (the dispatch chain above maps it to 0x27CA, not 0x27CB -- whoever
+// sends 0x27CB reaches sc_role_update_honor instead, which is the other half of
+// why the cap never landed) {u8 energyMax -> +0x100 (u16 store), u8 discoveryTimesMax -> +0x102}
 // and +0x100 is the denominator of the header's 体力：%hd/%d label
 // (TK_LayerRoleInfoHeader::updateBuffs @0x1d446e4), but the frame never reaches
 // that handler: frida shows sc_role_update_energy (0x2782) firing while

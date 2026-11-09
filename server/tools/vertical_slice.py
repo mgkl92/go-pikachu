@@ -95,6 +95,7 @@ DUNGEON_COST = 1    # costenergy of these rows
 #   53001 砸蛋道具 / 53002 金锤, 80 钻石, unlimited
 #   21000 公会固定商店 / 40725 金币*1M, 300 公会货币 (unmodelled currency)
 #   10001 VIP礼包商店 / 30001 VIP1大礼包, 998 钻石, needVipLevel 1
+#   20000 竞技场商店 / 52003 月亮精华, 30 竞技场奖章 (MoneyType 11), reward 20018
 SHOP_WEAPON_ID = 22001
 SHOP_GOODS_WEAPON = 12001
 SHOP_GOODS_WEAPON_REWARD = 10613
@@ -106,6 +107,15 @@ SHOP_UNION_ID = 21000
 SHOP_GOODS_UNION = 40725
 SHOP_VIP_ID = 10001
 SHOP_GOODS_VIP = 30001
+# 竞技场商店 (ShopId 20000, xml/shop/shop). Every one of its 30 rows is priced in
+# 竞技场奖章 (MoneyType 11) and the panel reaches it through
+# PM_ChampionshipFunctionDialog::OnClickPvpShop -> PM_LayerCommonShop::create(20000),
+# whose 购买 button sends the same cs_shop_buy this file already uses for the
+# 金币/钻石 shops. Rows are (goodsId, price, reward itemId, BuyNum); the test
+# takes the cheapest one the role can afford after one arena win.
+SHOP_ARENA_ID = 20000
+SHOP_ARENA_GOODS = ((52003, 30, 20018), (52007, 40, 20022), (52004, 75, 20019))
+SHOP_ARENA_UNPAYABLE = 52030  # 暗金转生礼盒(暴鲤龙), 1,000,000 竞技场奖章
 # Mail step. The item is one the other checks already consume, so a claim that
 # hands out three of them cannot break any later absolute count.
 MAIL_BOX = 1
@@ -169,7 +179,7 @@ class Client:
         # They may arrive between request/reply pairs; buffer them instead of
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
-                               0x277D, 0x277F, 0x2782, 0x2784):
+                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -506,6 +516,19 @@ def currency_pushes(client: "Client") -> tuple[int | None, int | None, int | Non
     if gold_frame is not None:
         diamond = Reader(gold_frame.payload).u32()
     return coin, badge, diamond
+
+
+def pvppoint_push(client: "Client") -> int | None:
+    """Read the 竞技场奖章 push queued by the last call.
+
+    TK_RoleData::onServerMsgRecv @0x1e3bbd8 dispatches 0x27C3 to
+    sc_role_update_pvppoint @0x1f3265c, which reads one u32 into +0xa0 -- the
+    slot getCurrency(11) and the arena shop's 拥有 label read. Pure push, no
+    protocol.yaml entry, so it only shows up behind the next reply.
+    """
+    client.call(CMD_VERSION)  # flush: pushes ride behind the next reply
+    frame = next((p for p in client.pushes if p.cmd == 0x27C3), None)
+    return None if frame is None else Reader(frame.payload).u32()
 
 
 def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
@@ -1948,6 +1971,74 @@ def run(port: int, account: str) -> bool:
         and role_snapshot(client)["pvp_times"] == 14,
         f"stale={stale['status']} bogus={bogus['status']} "
         f"times={role_snapshot(client)['pvp_times']}")
+
+    # 20b. Arena shop (M13 slice 3). xml/shop/shop's ShopId 20000 prices all 30
+    # rows in MoneyType 11 (竞技场奖章), the field TK_RoleData::getCurrency maps
+    # onto +0xa0, and the panel reaches it through
+    # PM_ChampionshipFunctionDialog::OnClickPvpShop -> PM_LayerCommonShop::create(20000)
+    # whose 购买 button sends the same cs_shop_buy (0x29D0) the 金币 shops use.
+    # The wallet comes from the fights above; if step 20 lost, duel the top row
+    # again (a win pays 20 x the opponent's level, a loss pays nothing).
+    cheapest = min(row[1] for row in SHOP_ARENA_GOODS)
+    extra_fights = 0
+    while role_snapshot(client)["pvp_point"] < cheapest and extra_fights < 5:
+        _, rows_to_fight, _, _ = pvp_get_list(client)
+        pvp_fight(client, rows_to_fight[0]["role_id"], rows_to_fight[0]["rank"])
+        extra_fights += 1
+    snap_before_arena_shop = role_snapshot(client)
+    affordable = next((row for row in SHOP_ARENA_GOODS
+                       if row[1] * 2 <= snap_before_arena_shop["pvp_point"]), None)
+    failures += not step(
+        "the arena fights leave enough 竞技场奖章 for the cheapest arena goods",
+        affordable is not None,
+        f"pvp_point={snap_before_arena_shop['pvp_point']} "
+        f"extra_fights={extra_fights} prices={[row[1] for row in SHOP_ARENA_GOODS]}")
+    goods_id, price, reward_item = affordable if affordable else SHOP_ARENA_GOODS[0]
+    bag_before_arena_shop = dict(bag_items(client))
+    client.pushes.clear()
+    arena_buy = shop_buy(client, SHOP_ARENA_ID, goods_id, 2)
+    push_pvp_point = pvppoint_push(client)
+    snap_after_arena_shop = role_snapshot(client)
+    bag_after_arena_shop = dict(bag_items(client))
+    rows_after_arena_shop = shop_buy_num(client)
+    failures += not step(
+        "cs_shop_buy spends 竞技场奖章 and pays the goods' item",
+        arena_buy == 1
+        and push_pvp_point == snap_after_arena_shop["pvp_point"]
+        == snap_before_arena_shop["pvp_point"] - price * 2
+        and bag_after_arena_shop.get(reward_item, 0)
+        == bag_before_arena_shop.get(reward_item, 0) + 2
+        and snap_after_arena_shop["coin"] == snap_before_arena_shop["coin"]
+        and snap_after_arena_shop["gold"] == snap_before_arena_shop["gold"],
+        f"status={arena_buy} goods={goods_id} price={price} "
+        f"pvp_point {snap_before_arena_shop['pvp_point']} -> "
+        f"{snap_after_arena_shop['pvp_point']} push={push_pvp_point} "
+        f"bag {bag_before_arena_shop.get(reward_item, 0)} -> "
+        f"{bag_after_arena_shop.get(reward_item, 0)} "
+        f"coin={snap_after_arena_shop['coin']} gold={snap_after_arena_shop['gold']}")
+    failures += not step(
+        "cs_shop_buy_num reports the arena purchase under ShopId 20000",
+        any(row[0] == SHOP_ARENA_ID and row[1] == goods_id and row[2] == 2
+            for row in rows_after_arena_shop),
+        f"rows={rows_after_arena_shop}")
+    # A short wallet is refused with the generic 其它货币不足, the only status
+    # xml/description/shopresult offers for a currency it does not name, and the
+    # refusal must not charge anything.
+    wallet_before_refusal = role_snapshot(client)["pvp_point"]
+    arena_refused = shop_buy(client, SHOP_ARENA_ID, SHOP_ARENA_UNPAYABLE)
+    failures += not step(
+        "a goods past the 竞技场奖章 balance is refused with status 6",
+        arena_refused == 6
+        and role_snapshot(client)["pvp_point"] == wallet_before_refusal,
+        f"status={arena_refused} pvp_point={wallet_before_refusal} -> "
+        f"{role_snapshot(client)['pvp_point']}")
+    # The goods id alone does not buy: the shopId must be the one that lists it
+    # (the same guard the 金币 shops already rely on).
+    misfiled = shop_buy(client, SHOP_WEAPON_ID, goods_id)
+    failures += not step(
+        "arena goods cannot be bought through another shop id",
+        misfiled == 0,
+        f"status={misfiled} shop={SHOP_WEAPON_ID} goods={goods_id}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

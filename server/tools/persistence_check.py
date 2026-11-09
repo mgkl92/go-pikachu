@@ -45,7 +45,11 @@ What the check owns:
   14. arena fight: cs_pvp_fight (0x2A34) spends one of the 15 daily attempts
      (pvp_day/pvp_used, schema v17), a win climbs to the beaten row's rank and
      pays the 竞技场奖章/徽章 the result page draws (schema v18), and all of it
-     survives a SIGKILL.
+     survives a SIGKILL;
+  15. arena shop: 竞技场商店 (ShopId 20000 of xml/shop/shop, every row priced in
+     MoneyType 11) is bought through the same cs_shop_buy (0x29D0) as the 金币
+     shops, charging Role::pvp_point and paying the goods' item, and both the
+     balance and the per-goods counter survive a SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -70,11 +74,12 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             role_snapshot, shop_buy,
                             shop_buy_num, CHAPTER_ID, DUNGEON_1, DUNGEON_2,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
+                            SHOP_ARENA_ID, SHOP_ARENA_GOODS,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
                             mail_delete, mail_draw, mail_grant, mail_info,
                             dojang_buy, dojang_fight, dojang_harvest, dojang_info,
                             guide_state, log_guide_state, set_guide_state,
-                            pvp_get_list, pvp_fight)
+                            pvp_get_list, pvp_fight, pvppoint_push)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -1182,6 +1187,57 @@ def main() -> int:
             f"times={restart_snap['pvp_times']} rank={restart_rank} "
             f"best={restart_best} medal={restart_snap['pvp_point']} "
             f"badge={restart_snap['badge']} rows={[row['rank'] for row in restart_rows]}")
+
+        print("phase 17: the arena shop spends and keeps 竞技场奖章")
+        # 竞技场商店 = ShopId 20000: all 30 goods are priced in MoneyType 11
+        # (竞技场奖章), which is Role::pvp_point / TK_RoleData+0xa0, and the panel's
+        # 购买 button goes through the same cs_shop_buy (0x29D0) the 金币 shops use.
+        # The wallet is seeded straight into the role row so the check does not
+        # depend on a duel's dice.
+        goods_id, goods_price, goods_item = SHOP_ARENA_GOODS[0]
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET pvp_point = 100 WHERE id = ?", (role_id[0],))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        shop_before = role_snapshot(client)
+        bag_before_shop = dict(bag_items(client))
+        client.pushes.clear()
+        shop_status = shop_buy(client, SHOP_ARENA_ID, goods_id, 2)
+        shop_push = pvppoint_push(client)
+        shop_after = role_snapshot(client)
+        bag_after_shop = dict(bag_items(client))
+        shop_rows = shop_buy_num(client)
+        client.close()
+        failures += not step(
+            "cs_shop_buy charges 竞技场奖章 and pays the arena goods' item",
+            shop_status == 1 and shop_before["pvp_point"] == 100
+            and shop_push == shop_after["pvp_point"] == 100 - goods_price * 2
+            and bag_after_shop.get(goods_item, 0)
+            == bag_before_shop.get(goods_item, 0) + 2
+            and any(row[0] == SHOP_ARENA_ID and row[1] == goods_id and row[2] == 2
+                    for row in shop_rows),
+            f"status={shop_status} pvp_point {shop_before['pvp_point']} -> "
+            f"{shop_after['pvp_point']} (push={shop_push}) goods={goods_id} "
+            f"price={goods_price} bag {bag_before_shop.get(goods_item, 0)} -> "
+            f"{bag_after_shop.get(goods_item, 0)} rows={shop_rows}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        shop_restart = role_snapshot(client)
+        bag_restart = dict(bag_items(client))
+        rows_restart = shop_buy_num(client)
+        client.close()
+        failures += not step(
+            "the medal balance and the purchase counter survive a SIGKILL",
+            shop_restart["pvp_point"] == shop_after["pvp_point"]
+            and bag_restart.get(goods_item, 0) == bag_after_shop.get(goods_item, 0)
+            and any(row[0] == SHOP_ARENA_ID and row[1] == goods_id and row[2] == 2
+                    for row in rows_restart),
+            f"pvp_point={shop_restart['pvp_point']} "
+            f"bag={bag_restart.get(goods_item, 0)} rows={rows_restart}")
     finally:
         server.stop()
 

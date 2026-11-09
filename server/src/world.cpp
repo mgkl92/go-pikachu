@@ -477,7 +477,8 @@ void World::PushCurrency(SessionState* session) {
   Role* role = RoleOf(session);
   if (role == nullptr) return;
   // See kScRoleUpdateCoin in world.hpp for the field map. 徽章 (+0x80) had no
-  // Role field until the arena started paying it (M13 slice 2).
+  // Role field until the arena started paying it (M13 slice 2), and 竞技场奖章
+  // (+0xa0) got one with the arena shop (M13 slice 3).
   SerBuffer coin;
   coin.WriteU64(static_cast<uint64_t>(role->gold));  // 金币 (+0x78, u64)
   coin.WriteU64(role->badge);                        // 徽章 (+0x80, u64)
@@ -485,6 +486,13 @@ void World::PushCurrency(SessionState* session) {
   SerBuffer diamond;
   diamond.WriteU32(static_cast<uint32_t>(role->diamond));  // 钻石 (+0x88, u32)
   QueuePush(session->id, kScRoleUpdateGold, diamond.raw());
+  // 0x27C3 carries 竞技场奖章 (kScRoleUpdatePvpPoint). It goes out with every
+  // currency change so the arena shop's 拥有 label has a fresh value the next
+  // time PM_LayerCommonShop::onResetWnd rebuilds it -- the buy reply itself only
+  // bumps the client's local per-goods counter.
+  SerBuffer pvp_point;
+  pvp_point.WriteU32(role->pvp_point);  // 竞技场奖章 (+0xa0, u32)
+  QueuePush(session->id, kScRoleUpdatePvpPoint, pvp_point.raw());
 }
 
 void World::PushEnergy(SessionState* session) {
@@ -3039,9 +3047,21 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
         return;
       }
       break;
+    // 竞技场商店 (ShopId 20000) is the only table priced in 竞技场奖章, and
+    // Role::pvp_point is the field TK_RoleData::getCurrency(11) reads, so this is
+    // the arena shop's whole server side. xml/description/shopresult has no
+    // dedicated "medal short" status (2..10 are 元宝/银两/声望/积分/其它货币/vip/
+    // limit/奇遇/位置), so a short wallet answers 6 like every other unlisted
+    // currency; that is the text the client shows for kShopBuyNoOtherCurrency.
+    case kCurrencyPvpPoint:
+      if (role->pvp_point < static_cast<uint64_t>(cost)) {
+        out->WriteU8(kShopBuyNoOtherCurrency);
+        return;
+      }
+      break;
     // Every other currency id (3 徽章, 4 积分, 6 公会货币, 9 奥义结晶, 10 荣誉,
-    // 11 竞技场奖章, 12 砸蛋积分, 13 飞行石, 14 修行积分, 15 精灵印记,
-    // 16 联盟金币) has no Role field yet and reads as 0 on the client too.
+    // 12 砸蛋积分, 13 飞行石, 14 修行积分, 15 精灵印记, 16 联盟金币) has no Role
+    // field, so it reads as 0 on the client too.
     default:
       std::printf("[world] shop buy refused: goods=%u money_type=%u not modelled\n",
                   static_cast<unsigned>(goods_id),
@@ -3067,10 +3087,18 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
     scaled.push_back(RewardEntry{entry.type, entry.value, static_cast<uint32_t>(total)});
   }
 
-  if (goods->money_type == kCurrencyDiamond) {
-    role->diamond -= cost;
-  } else {
-    role->gold -= cost;
+  switch (goods->money_type) {
+    case kCurrencyDiamond:
+      role->diamond -= static_cast<uint32_t>(cost);
+      break;
+    case kCurrencyGold:
+      role->gold -= cost;
+      break;
+    case kCurrencyPvpPoint:
+      role->pvp_point -= static_cast<uint32_t>(cost);
+      break;
+    default:
+      break;  // unreachable: the switch above refused every other currency
   }
   const GrantedRewards granted = GrantRewards(role, scaled);
   for (const RewardEntry& entry : scaled) {
@@ -3092,14 +3120,15 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
   repository_->SaveRole(*role);
 
   out->WriteU8(kShopBuyOk);
-  PushCurrency(session);  // coin or diamond, whichever the goods cost
+  PushCurrency(session);  // coin, diamond or 竞技场奖章, whichever the goods cost
   std::printf("[world] shop buy role=%lld shop=%u goods=%u num=%u cost=%lld "
-              "money_type=%u bought=%u coin=%lld gold=%lld items=%zu\n",
+              "money_type=%u bought=%u coin=%lld gold=%lld pvp_point=%u items=%zu\n",
               static_cast<long long>(role->id), static_cast<unsigned>(shop_id),
               static_cast<unsigned>(goods_id), static_cast<unsigned>(num),
               static_cast<long long>(cost), static_cast<unsigned>(goods->money_type),
               static_cast<unsigned>(total), static_cast<long long>(role->gold),
-              static_cast<long long>(role->diamond), granted.items.size());
+              static_cast<long long>(role->diamond), role->pvp_point,
+              granted.items.size());
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

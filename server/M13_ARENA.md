@@ -11,7 +11,8 @@
 |---|---|---|---|
 | 13.1 | 对手列表 `cs_pvp_get_list` 0x2A31 → 0x2A32 | 面板里出现 5 个对手（名字/等级/战力/排名），`当前排名`/`历史最高`/`剩余次数 15/15` 有值 | **已落地** |
 | 13.2 | 挑战 `cs_pvp_fight` 0x2A34 → 0x2A35 | 点「决斗」进结算页（胜利/失败 + 徽章/奖章 + 排名变化），排名前移、次数 -1，重启后仍在 | **已落地并真机验** |
-| 13.3 | 免费挑战 `cs_pvp_free_fight` 0x2A3B / `cs_pvp_get_free_fight_level` 0x2A3D | 45 级才开；面板按钮只在解锁后出现 | 待做（低优先）|
+| 13.3 | 挑战商店 `cs_shop_buy` 0x29D0（ShopId 20000，MoneyType 11）| 竞技场面板 `商店` → 竞技场商店面板 → 点商品 → `购买`，扣 `pvp_point`、道具进包；重启后余额/限购计数仍在 | **已落地并真机验** |
+| 13.4 | 免费挑战 `cs_pvp_free_fight` 0x2A3B / `cs_pvp_get_free_fight_level` 0x2A3D | 45 级才开；面板按钮只在解锁后出现 | 待做（低优先）|
 
 ## 2. 入口（真机已探通）
 
@@ -123,7 +124,7 @@ status == 1:
   客户端回到面板后会弹一个假的「2000 ➡ 0 提升了2000名」→ **失败必现的客户端
   显示 bug**，服务端无法修（见 §6）。
 
-## 4. 服务端模型（13.1 / 13.2）
+## 4. 服务端模型（13.1 / 13.2 / 13.3）
 
 单机服没有别的真人，对手是**服务端造的阶梯 NPC**：
 
@@ -135,9 +136,10 @@ status == 1:
 - `剩余次数`：`role.pvp_day`/`role.pvp_used`（schema v17）记当天已打次数，
   基础 15 次，跨天自动回满；`role_info` 第 20 字段发 `15-used`。
 - 13.2 开战：对手 = 玩家首发精灵的同种精灵、等级 = 首发精灵等级 + 该行
-  `level_offset`(0/0/1/1/2)，所以第 1 行同等级（先手必赢），越往后越难；
-  面板上的 `等级` 是「训练师等级」（角色等级 + offset），和决斗用的精灵等级
-  不是一回事（单机服的自造阶梯，见 §6）。
+  `level_offset`(0/0/1/1/2)，所以第 1 行同等级（先手**不一定**赢：胜负由
+  `seed = role_id<<32 ^ ++next_ger_id_` 决定，真机/断言都见过同等级打输），
+  越往后越难；面板上的 `等级` 是「训练师等级」（角色等级 + offset），和决斗用的
+  精灵等级不是一回事（单机服的自造阶梯，见 §6）。
 - 胜负：胜则 `pvp_rank = 对手排名`（每行只比我们高 1..5 名），
   `pvp_best_rank = min(...)`；败则都不动。无论胜负扣 1 次。
 - 奖励：胜 = `100×对手等级` 徽章 + `20×对手等级` 竞技场奖章，落到
@@ -150,6 +152,35 @@ status == 1:
   不显示徽章。
 - `World::OnPvpGetList` 只读不写，所以不落库、不需要脏标记。
 
+### 4.1 13.3 竞技场商店（复用 `cs_shop_buy`，没有新命令）
+
+- 入口：`PM_ChampionshipFunctionDialog::OnClickPvpShop @0x13037c0` 只有一句
+  `PM_LayerCommonShop::create(20000)`（`mov w0, #0x4e20`），店号就是
+  `xml/shop/shop` 的 **20000 竞技场商店**；`PM_LayerCommonShop::init
+  @0x1501e9c` 把 20000 存 `+0x1f0`，`PM_ShopPageBase::onResetWnd` 用
+  `TK_ShopManager::getShopInfoByID` 查本地表 —— **开店不发任何包**。
+- 货架：30 个商品，**每一行都是 `MoneyType 11`**（竞技场奖章），价格 30..1,000,000，
+  `BuyNum` -1..3；最便宜的 52003 月亮精华（30 奖章 → 道具 20018 ×1）。
+  第二个页签「转生材料」就是这批转生材料，第一个页签「通用」是碎片/礼盒。
+- 购买：卡片的 `购买` 是 `PM_CommonShopUnit::onBuy @0x1500860`，`BuyNum >= 2`
+  时先弹 `PM_LayerMultiBuy`（`onMultiBuyClick` 里先 `NSGameHelper::isEngouCost`
+  本地判断够不够，**不够就根本不发包**），够就走
+  `TK_ShopManager::cs_shop_buy(shopId, goodsId, num)` —— 和金币/钻石商店同一个
+  0x29D0/0x29D1。所以服务端零新协议，只在 `OnShopBuy` 里加一个货币分支。
+- 货币：`MoneyType 11` → `xml/description/currency` 的
+  `Type 11 = 竞技场奖章, Icon ico_jjc_0.png` → `TK_RoleData::getCurrency
+  @0x1e2f7c8` 的 11 号分支读 `+0xa0`（`getPvpPoint`），服务端就是
+  `role.pvp_point`（schema v18，13.2 已经在发）。
+- 余额刷新：`PM_LayerCommonShop::onResetWnd @0x150202c` 把
+  `getPvpPoint()` `sprintf` 进右上角的「拥有」label（`+0x220`），只在面板重画时
+  读一次；`sc_shop_buy` 的成功分支只 `autoAddShopGoodsRealNum` 加本地计数、
+  不动余额。所以买完必须推 **0x27C3**（`TK_RoleData::onServerMsgRecv
+  @0x1e3bbd8` → `sc_role_update_pvppoint @0x1f3265c`，一个 `u32` → `+0xa0`），
+  否则「拥有」还停在旧数字。`PushCurrency` 现在和 0x277D/0x277F 一起发它。
+- 服务端：`OnShopBuy` 的 `switch (goods->money_type)` 加 `kCurrencyPvpPoint`
+  分支（不足回 6，够就扣 `pvp_point`），扣款/发奖/`RecordShopPurchase`/
+  `SaveRole` 全走原来那条路；`shop_purchase` 表不加列（`goods_id` 已经够）。
+
 ## 5. 验收
 
 | 位置 | 断言 |
@@ -158,6 +189,9 @@ status == 1:
 | `tools/persistence_check.py`（阶段 15）| 改 `pvp_rank=1234`/`pvp_best_rank=1200` → SIGKILL 重启 → `role_info` 第 55 字段仍是 1234、`0x2A31` 的 rank/best 仍是 1234/1200 |
 | `tools/vertical_slice.py`（步骤 20）| `0x2A34` 回 status 1 + 3 兵 + 排名变化 + 徽章/奖章；`role_info` 次数 15→14、第 9/47 字段按回包数额增长；陈旧排名回 2、未知目标回 4 且不扣次数 |
 | `tools/persistence_check.py`（阶段 16）| 打一场 → 次数 14、名次/徽章/奖章落库 → SIGKILL 重启全部仍在 |
+| `tools/vertical_slice.py`（步骤 20b）| `0x29D0` 用 ShopId 20000 买 52003×2：status 1、`pvp_point` -60、背包 20018 +2、金币/钻石不动、`0x27C3` 推的数额等于快照；`0x29CE` 出现 `(20000, 52003, 2)`；100 万奖章的商品回 6 且不扣钱；同一 goods 走 22001 回 0 |
+| `tools/persistence_check.py`（阶段 17）| 把 `pvp_point=100` 写进库 → 买 52003×2（-60）→ SIGKILL 重启：余额 40、背包 20018 两个、`0x29CE` 仍报 2 |
+| 真机 | 竞技场面板 `商店` (250,390) → 竞技场商店（标题「竞技场商店」，右上「拥有 140」）→ `转生材料` 页签 → 月亮精华 30 → 数量框 → `购买` (450,1400) → 服务端 `shop=20000 goods=52003 money_type=11 cost=30 pvp_point=140->110`，面板「拥有」**当场变 110**，库 `role.pvp_point=110` / `item 20018 ×1` / `shop_purchase (1,52003,1)` |
 | 真机 | 竞技场面板 5 行对手、`当前排名 1996 / 历史最高 1996 / 剩余次数 11/15`；点 `决斗` → 战斗 → 结算页 `胜利 / 徽章 700 / 竞技场奖章 140 / 排名变化 1998→1996` → `确定` → 排名提升弹窗 → 退出重进面板数字全部对上 |
 
 ## 6. 缺口
@@ -183,3 +217,12 @@ status == 1:
 9. 结算页的 `确定` 命中区在 y≈1580（不是按钮上沿 1500）；点到 `阵容对比`
    会把 `RoleData+0x140` 设成 4，回主城时走 `onChangeLayer(306)`
    （`+0x1d8` 数组为空）→ SIGSEGV，这是客户端的老坑，别点错。
+10. **买完东西背包不刷新**：`sc_shop_buy` 只回一个 status，`ItemManager` 的
+    背包只由 `cs_item_bag`(0x2969)/`0x2984` 重建，而客户端进背包面板**不重发**
+    0x2969（真机：开店前 9 件、买完再进背包还是 6 件，日志里没有 0x2969）。
+    这是 13.3 与 M9 商店共有的缺口，要么学 0x277D 在购买后推一次
+    `0x2984`/`0x296A`（风险：`sc_item_bag` 会先清空所有 `ItemData`，得先确认
+    非 loading 场景下推它不会踩空指针），要么接受“重登才看到”。
+11. **奖章不够时客户端不发包**：`PM_LayerMultiBuy::onMultiBuyClick` 先用
+    `NSGameHelper::isEngouCost` 本地判断，余额不足时总价变红、点击只打一行
+    `onMultiBuyClick` 日志，服务端的 status 6 只有协议层能触发（断言覆盖）。
