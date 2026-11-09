@@ -102,6 +102,12 @@ struct Role {
   // (cs_role_get_guide_state, 0x27A9). 0 = never reported, 189 = the client's own
   // "skipped" marker; the value is opaque here and only round-trips.
   uint16_t guide_state = 0;
+  // 竞技场 ladder position (schema v16). `pvp_rank` is what the arena panel
+  // calls 当前排名 (TK_RoleData+0xa0 via role_info field 55) and what the 0x2A32
+  // list frame heads with; `pvp_best_rank` is 历史最高. Both are u16 on the wire
+  // and start at kArenaDefaultRank (2000).
+  uint16_t pvp_rank = 2000;
+  uint16_t pvp_best_rank = 2000;
   std::vector<Ger> gers;
   std::vector<ItemStack> items;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating

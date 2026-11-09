@@ -36,6 +36,10 @@ CMD_DOJANG_BUY = 0x27FB
 CMD_GUIDE_GET = 0x27A9
 CMD_GUIDE_LOG = 0x2798
 CMD_GUIDE_SET = 0x27AB
+# Arena (M13): 0x2A31 is empty and 0x2A32 answers {u16 rank, u16 count, count x
+# {u32 roleID, u8 isMale, u16 level, u8 title, string name, u128 fightPower,
+# u16 rank, u32 head, u8 vip}, u16 bestRank}.
+CMD_PVP_GET_LIST = 0x2A31
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -289,7 +293,9 @@ def role_snapshot(client: "Client") -> dict:
     snap["energy"] = r.u16()                          # 15 setEnergy
     snap["energy_buy_times"] = r.u16()                # 16
     snap["next_energy_time"] = r.u32()                # 17 setNextEnergyTime
-    r.u16(); r.u32(); r.u16(); r.u16(); r.u8(); r.u8()  # 18..23
+    r.u16(); r.u32()                                  # 18, 19
+    snap["pvp_times"] = r.u16()                       # 20 setPVPTimes (+0xf0)
+    r.u16(); r.u8(); r.u8()                           # 21..23
     r.u8(); r.u8(); r.u8(); r.u8()                    # 24..27
     r.u16(); r.u16(); r.u16(); r.u16(); r.u8()        # 28..32
     r.u32(); r.u32(); r.u16(); r.u16()                # 33..36
@@ -302,7 +308,9 @@ def role_snapshot(client: "Client") -> dict:
     r.u32(); r.u32()                                  # 46 setHonor, 47 setPvpPoint
     r.u16(); r.u16(); r.u32(); r.u32()                # 48..51
     snap["first_ger"] = r.u16()                       # 52 setFirstGerID
-    r.u32(); r.u32(); r.u32(); r.u32(); r.u8()        # 53..57
+    r.u32(); r.u32()                                  # 53, 54
+    snap["pvp_rank"] = r.u32()                        # 55 setRoleRank (+0xa0)
+    r.u32(); r.u8()                                   # 56, 57
     r.u32(); r.u32(); r.u32(); r.u32(); r.u32()       # 58..62
     snap["pos"] = r.pos
     snap["consumed"] = r.pos == len(r.data)
@@ -668,6 +676,32 @@ def set_guide_state(client: "Client", state: int) -> int:
     return Reader(client.call(CMD_GUIDE_SET, struct.pack(">H", state)).payload).u8()
 
 
+def pvp_get_list(client: "Client") -> tuple[int, list[dict], int, bool]:
+    """cs_pvp_get_list (0x2A31, empty) -> the 0x2A32 opponent list.
+
+    TK_DataPVPManager::sc_pvp_get_list @0x1c764dc reads the player's rank, the
+    opponent count, one 9-field TK_DataPVPRank record each, and the best rank
+    (read even when the count is 0). No status byte anywhere.
+    """
+    r = Reader(client.call(CMD_PVP_GET_LIST).payload)
+    rank = r.u16()
+    rows = []
+    for _ in range(r.u16()):
+        rows.append({
+            "role_id": r.u32(),
+            "is_male": r.u8(),
+            "level": r.u16(),
+            "title": r.u8(),
+            "name": r.string(),
+            "fight_power": r.u128(),
+            "rank": r.u16(),
+            "head": r.u32(),
+            "vip": r.u8(),
+        })
+    best = r.u16()
+    return rank, rows, best, r.pos == len(r.data)
+
+
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
                                                list[tuple[int, int, int, int]]]:
     """Parse sc_battle_progress: three lists and no status byte.
@@ -771,6 +805,26 @@ def run(port: int, account: str) -> bool:
         and guide_after_set == 7,
         f"before={guide_before} afterLog={guide_after_log} "
         f"setStatus={set_status} afterSet={guide_after_set}")
+
+    # 3d. Arena opponent list. cs_pvp_get_list (0x2A31) used to hit the generated
+    # 26-byte zero stub, which left the 竞技场 panel's list empty. The server now
+    # fabricates a five-row ladder: ranks rank-1..rank-5 sit inside the client's
+    # canFight window (TK_DataPVPRank::getCanFight @0x1c76488), and the player's
+    # own 当前排名/剩余次数 come from the role snapshot (fields 55 and 20).
+    snap = role_snapshot(client)
+    arena_rank, arena_rows, arena_best, arena_consumed = pvp_get_list(client)
+    failures += not step(
+        "cs_pvp_get_list (5 opponents, rank 2000, best 2000)",
+        arena_rank == 2000 and arena_best == 2000 and arena_consumed
+        and [row["rank"] for row in arena_rows] == [1999, 1998, 1997, 1996, 1995]
+        and all(row["role_id"] and row["level"] and row["name"]
+                and row["fight_power"] for row in arena_rows),
+        f"rank={arena_rank} best={arena_best} consumed={arena_consumed} "
+        f"rows={[(row['rank'], row['level'], row['name'], row['fight_power']) for row in arena_rows]}")
+    failures += not step(
+        "role_info carries 剩余次数 15/15 and 当前排名 2000",
+        snap["pvp_times"] == 15 and snap["pvp_rank"] == 2000,
+        f"pvp_times={snap['pvp_times']} pvp_rank={snap['pvp_rank']}")
 
     # 4. ger list
     # TK_GerManager::sc_ger_info @0x1eaf2c8 reads u16 a, u16 b, u16 count with no

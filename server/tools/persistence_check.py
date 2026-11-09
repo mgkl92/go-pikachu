@@ -38,7 +38,10 @@ What the check owns:
      counters across a SIGKILL and an older-day rollover;
   12. tutorial state: 0x2798 stores the client's marker, 0x27A9 hands it back
      after a SIGKILL, and 0x27AB overwrites it (the guide used to restart from
-     step 1 on every cold start).
+     step 1 on every cold start);
+  13. arena rank: a fresh role starts at 2000 with a five-row ladder from
+     cs_pvp_get_list (0x2A31), and a pvp_rank/pvp_best_rank written straight
+     into the role row comes back in the snapshot and in the list.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -66,7 +69,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
                             mail_delete, mail_draw, mail_grant, mail_info,
                             dojang_buy, dojang_fight, dojang_harvest, dojang_info,
-                            guide_state, log_guide_state, set_guide_state)
+                            guide_state, log_guide_state, set_guide_state,
+                            pvp_get_list)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -74,7 +78,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1098,6 +1102,42 @@ def main() -> int:
         failures += not step(
             "the overwritten guide marker is persisted too",
             guide_final == 42, f"guide={guide_final}")
+
+        print("phase 15: arena rank round-trips and survives a restart")
+        # cs_pvp_get_list (0x2A31) heads its frame with 当前排名 and tails it with
+        # 历史最高 (both u16), and the arena panel's 当前排名 line reads the role
+        # snapshot's setRoleRank slot (+0xa0 -> field 55). Both live in the role
+        # row (schema v16), so writing the database and restarting must show up
+        # in the snapshot and in the list.
+        client = login(args.port, account)
+        before_snap = role_snapshot(client)
+        before_rank, before_rows, before_best, _ = pvp_get_list(client)
+        client.close()
+        failures += not step(
+            "a fresh role starts at rank 2000 with a five-row ladder",
+            before_snap["pvp_rank"] == 2000 and before_rank == 2000
+            and before_best == 2000 and [row["rank"] for row in before_rows]
+            == [1999, 1998, 1997, 1996, 1995],
+            f"snapshot={before_snap['pvp_rank']} rank={before_rank} "
+            f"best={before_best} rows={[row['rank'] for row in before_rows]}")
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET pvp_rank = 1234, pvp_best_rank = 1200 WHERE id = ?",
+                    (role_id[0],))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        after_snap = role_snapshot(client)
+        after_rank, after_rows, after_best, _ = pvp_get_list(client)
+        client.close()
+        failures += not step(
+            "the stored arena rank reaches both the snapshot and 0x2A32",
+            after_snap["pvp_rank"] == 1234 and after_rank == 1234
+            and after_best == 1200
+            and [row["rank"] for row in after_rows] == [1233, 1232, 1231, 1230, 1229],
+            f"snapshot={after_snap['pvp_rank']} rank={after_rank} "
+            f"best={after_best} rows={[row['rank'] for row in after_rows]}")
     finally:
         server.stop()
 

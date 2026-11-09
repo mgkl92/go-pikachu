@@ -671,6 +671,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleGetGuideState: OnRoleGetGuideState(session, in, out); break;
     case kCmdRoleLogGuideState: OnRoleLogGuideState(session, in, out); break;
     case kCmdRoleSetGuideState: OnRoleSetGuideState(session, in, out); break;
+    case kCmdPvpGetList: OnPvpGetList(session, in, out); break;
     case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
     case kCmdDojangFight: OnDojangFight(session, in, out); break;
     case kCmdDojangHarvest: OnDojangHarvest(session, in, out); break;
@@ -802,7 +803,10 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU32(NextEnergyTime(role));                   // 17 setNextEnergyTime
   out->WriteU16(0);                                      // 18 setDiscoveryTimes
   out->WriteU32(0);                                      // 19 setNextDscvTime
-  out->WriteU16(0);                                      // 20 setPVPTimes
+  // 20 setPVPTimes (+0xf0) is the arena panel's 「剩余次数」. 13.1 has no fight
+  // command yet, so the counter is always full; 15 is the cap the client's own
+  // label hard-codes (PM_ChampionshipFunctionDialog::init @0x1205af4).
+  out->WriteU16(kArenaDailyTimes);                        // 20 setPVPTimes +0xf0
   out->WriteU16(0);                                      // 21 setPlunderTimes
   out->WriteU8(0);                                       // 22 setRandomPVPTime
   out->WriteU8(0);                                       // 23 setSinglePVPTime
@@ -838,7 +842,9 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
                                   : static_cast<uint16_t>(role.gers.front().type_id));  // 52 setFirstGerID
   out->WriteU32(0);                                      // 53 setTicket
   out->WriteU32(0);                                      // 54 setFlyStone
-  out->WriteU32(0);                                      // 55 setRoleRank
+  // 55 setRoleRank (+0xa0) is 当前排名 on the arena panel and the u16
+  // TK_DataPVPManager+0x18 the 0x2A32 frame repeats.
+  out->WriteU32(role.pvp_rank);                           // 55 setRoleRank +0xa0
   out->WriteU32(0);                                      // 56 setsGoldTotalPaid
   out->WriteU8(0);                                       // 57 setsvipLevel
   out->WriteU32(0);                                      // 58 setPracticelandScore
@@ -2449,6 +2455,83 @@ void World::OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer*
                 static_cast<long long>(role->id), state);
   }
   out->WriteU8(1);  // 0x27AC: sc_role_set_guide_state only logs when != 1
+}
+
+namespace {
+
+// The fabricated arena ladder: a single-player server has no other real roles,
+// so cs_pvp_get_list answers with these. `rank_offset` is how many places above
+// the player each one sits (1..5 is exactly the window TK_DataPVPRank::
+// getCanFight @0x1c76488 accepts), `power_percent` scales the player's own team
+// strength so the numbers look plausible at any level.
+struct ArenaNpc {
+  const char* name;
+  uint8_t is_male;
+  uint16_t level_offset;
+  uint8_t vip;
+  uint32_t rank_offset;
+  uint32_t power_percent;
+};
+
+constexpr std::array<ArenaNpc, kArenaOpponentCount> kArenaNpcs = {{
+    {"小智", 1, 1, 0, 1, 92},
+    {"小遥", 0, 0, 1, 2, 98},
+    {"小刚", 1, 0, 0, 3, 104},
+    {"小霞", 0, 1, 2, 4, 110},
+    {"阿渡", 1, 2, 3, 5, 116},
+}};
+
+}  // namespace
+
+void World::OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_pvp_get_list carries no parameters
+  // TK_DataPVPManager::sc_pvp_get_list @0x1c764dc reads, in this order:
+  //   u16 当前排名, u16 count,
+  //   count x {u32 roleID, u8 isMale, u16 level, u8 title, string name,
+  //            u128 fightPower (high 64 first), u16 rank, u32 head, u8 vip},
+  //   u16 历史最高  (read even when count == 0).
+  // The client clears TK_DataPVPManager+0x20 (its CCArray of TK_DataPVPRank)
+  // before parsing, then appends one extra record built from local data when
+  // the rank is 11 or above 15, so the list only ever needs the opponents.
+  const Role* role = RoleOf(session);
+  const uint16_t rank = role == nullptr ? kArenaDefaultRank : role->pvp_rank;
+  const uint16_t best_rank = role == nullptr ? kArenaDefaultRank : role->pvp_best_rank;
+
+  out->WriteU16(rank);
+  out->WriteU16(kArenaOpponentCount);
+
+  uint64_t team_power = 0;
+  if (role != nullptr) {
+    for (const Ger& ger : role->gers) {
+      const GerProto* proto = catalog_->FindGer(ger.type_id);
+      if (proto == nullptr) continue;
+      // Same fight-power formula WriteGerSnapshot puts on the wire: attack*2+hp
+      // at the spirit's current level.
+      team_power += static_cast<uint64_t>(ScaleStat(proto->attack, ger.level)) * 2 +
+                    ScaleStat(proto->hp, ger.level);
+    }
+  }
+  if (team_power == 0) team_power = 1000;  // no spirits yet: still show numbers
+
+  for (size_t i = 0; i < kArenaNpcs.size(); ++i) {
+    const ArenaNpc& npc = kArenaNpcs[i];
+    const uint16_t npc_level =
+        static_cast<uint16_t>(role == nullptr ? 1 : role->level + npc.level_offset);
+    const uint16_t npc_rank =
+        static_cast<uint16_t>(rank > npc.rank_offset ? rank - npc.rank_offset : 1);
+    out->WriteU32(900001u + static_cast<uint32_t>(i));  // synthetic role id
+    out->WriteU8(npc.is_male);
+    out->WriteU16(npc_level == 0 ? 1 : npc_level);
+    out->WriteU8(0);  // title (称号): 0 = none
+    out->WriteString(npc.name);
+    out->WriteU64(0);  // fightPower high 64 bits
+    out->WriteU64(team_power * npc.power_percent / 100);
+    out->WriteU16(npc_rank);
+    out->WriteU32(0);  // head (avatar id): 0 keeps the client's default
+    out->WriteU8(npc.vip);
+  }
+
+  out->WriteU16(best_rank);
 }
 
 void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

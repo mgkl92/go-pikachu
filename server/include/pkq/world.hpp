@@ -97,6 +97,36 @@ inline constexpr uint16_t kCmdRoleGetGuideState = 0x27A9;
 inline constexpr uint16_t kCmdRoleLogGuideState = 0x2798;
 inline constexpr uint16_t kCmdRoleSetGuideState = 0x27AB;
 
+// 竞技场 (function type 724 「赛场」, M13_ARENA.md). cs_pvp_get_list (0x2A31,
+// empty body; TK_DataPVPManager::cs_pvp_get_list @0x1c760bc) is answered by
+// 0x2A32 (TK_DataPVPManager::sc_pvp_get_list @0x1c764dc) with:
+//   u16 当前排名  -> TK_DataPVPManager+0x18 (setRoleRank)
+//   u16 count
+//   count x { u32 roleID, u8 isMale, u16 level, u8 title, string name,
+//             u128 fightPower (high 64 first), u16 rank, u32 head, u8 vip }
+//   u16 历史最高  -> TK_DataPVPManager+0x1a (setBestRank)
+// The field order comes from the read sequence; each destination is a
+// TK_DataPVPRank setter (+0x18 roleID, +0x1c isMale, +0x1e level, +0x20 title,
+// +0x28 fightPower, +0x38 rank, +0x3c head, +0x40 vip). best_rank is read even
+// when count is 0. PM_ChampionshipFunctionDialog::OnClickScramble @0x12036e4
+// sends the request when the panel opens.
+// TK_DataPVPRank::getCanFight decides whether a row's 挑战 button is live:
+// with own rank > 6 the target must sit 1..5 places above us (0x1c76488).
+inline constexpr uint16_t kCmdPvpGetList = 0x2A31;
+// The panel's 「剩余次数: %d/15」 line reads TK_RoleData::getPVPTimes (+0xf0),
+// and 15 is hard-coded by PM_ChampionshipFunctionDialog::init @0x1205af4.
+// The snapshot carries it as field 20 (setPVPTimes) and the rank as field 55
+// (setRoleRank, +0xa0). sc_role_update_pvptimes (0x2784) rewrites
+// {u16 times, u32 next refill time} at runtime (13.2).
+inline constexpr uint16_t kArenaDailyTimes = 15;
+// Everyone starts in the > 6 bracket, which is also the branch where the
+// client appends the player's own TK_DataPVPRank to the list (0x1c7699c).
+inline constexpr uint16_t kArenaDefaultRank = 2000;
+// How many fabricated opponents cs_pvp_get_list answers with (single-player
+// server: no other real roles exist). Their ranks are rank-1 .. rank-N so the
+// client's canFight window accepts every one of them.
+inline constexpr uint16_t kArenaOpponentCount = 5;
+
 // 道馆 (function type 813, xml/dojangchapter). cs_battle_dojang_info (0x27F5,
 // empty body; PM_DojangManager::cs_battle_dojang_info @0x1261438) is answered by
 // 0x27F6 (sc_battle_dojang_info @0x1262bc8) with exactly four fields:
@@ -513,6 +543,7 @@ class World {
   void OnRoleGetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleLogGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);
