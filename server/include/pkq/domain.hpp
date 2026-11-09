@@ -97,6 +97,11 @@ struct Role {
   // keeps the remainder here; 0 means "clock never ran" (legacy rows).
   int64_t energy_updated_at = 0;
   uint32_t highest_stage = 0;
+  // Tutorial progress as the client reports it (cs_role_log_guide_state /
+  // cs_role_set_guide_state, u16) and reads back on login
+  // (cs_role_get_guide_state, 0x27A9). 0 = never reported, 189 = the client's own
+  // "skipped" marker; the value is opaque here and only round-trips.
+  uint16_t guide_state = 0;
   std::vector<Ger> gers;
   std::vector<ItemStack> items;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating

@@ -484,6 +484,10 @@ bool World::ShouldAnswer(uint16_t cmd) {
     // client creates the report node once per frame.
     case kCmdNanmLastInfo:
       return false;
+    // cs_role_log_guide_state asks for no reply (the request's expected cmd is
+    // 0), and the handler stores the value; a stray 0x2799 would only add noise.
+    case kCmdRoleLogGuideState:
+      return false;
     default:
       return true;
   }
@@ -664,6 +668,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleEliteGet: OnBattleEliteGet(session, in, out); break;
     case kCmdBattleEliteRefresh: OnBattleEliteRefresh(session, in, out); break;
     case kCmdBattleDungeonRaids: OnBattleDungeonRaids(session, in, out); break;
+    case kCmdRoleGetGuideState: OnRoleGetGuideState(session, in, out); break;
+    case kCmdRoleLogGuideState: OnRoleLogGuideState(session, in, out); break;
+    case kCmdRoleSetGuideState: OnRoleSetGuideState(session, in, out); break;
     case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
     case kCmdDojangFight: OnDojangFight(session, in, out); break;
     case kCmdDojangHarvest: OnDojangHarvest(session, in, out); break;
@@ -2402,6 +2409,46 @@ BattleActor World::DojangBossActor(const DojangChapterProto& chapter, uint16_t l
   boss.hp = boss.max_hp;
   boss.attack = std::max<uint32_t>(1, boss.attack / kDojangBossWeakening);
   return boss;
+}
+
+void World::OnRoleGetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_role_get_guide_state carries no parameters
+  // sc_role_get_guide_state @0x1e89a38 reads exactly one u16 (no status byte):
+  // it lands in TK_TutorialManager+0x28 and initData() decides where to resume.
+  const Role* role = RoleOf(session);
+  out->WriteU16(role == nullptr ? 0 : role->guide_state);
+}
+
+void World::OnRoleLogGuideState(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)out;  // the client expects no reply for this command (see ShouldAnswer)
+  Role* role = RoleOf(session);
+  uint16_t state = 0;
+  // cs_role_log_guide_state (0x2798) is {u16} (TK_TutorialManager::
+  // cs_role_log_guide_state @0x1e857fc writes one UINT16). The value is opaque
+  // to the server - the client sends 189 once the player skips the guide - so it
+  // is stored verbatim and handed back by OnRoleGetGuideState on the next login.
+  if (role == nullptr || !in->ReadU16(&state)) return;
+  if (role->guide_state == state) return;
+  role->guide_state = state;
+  repository_->SaveRole(*role);
+  std::printf("[world] guide state role=%lld = %u\n", static_cast<long long>(role->id),
+              state);
+}
+
+void World::OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint16_t state = 0;
+  if (role == nullptr || !in->ReadU16(&state)) {
+    out->WriteU8(0);
+    return;
+  }
+  if (role->guide_state != state) {
+    role->guide_state = state;
+    repository_->SaveRole(*role);
+    std::printf("[world] guide state role=%lld set to %u\n",
+                static_cast<long long>(role->id), state);
+  }
+  out->WriteU8(1);  // 0x27AC: sc_role_set_guide_state only logs when != 1
 }
 
 void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -30,6 +30,12 @@ CMD_DOJANG_INFO = 0x27F5
 CMD_DOJANG_FIGHT = 0x27F7
 CMD_DOJANG_HARVEST = 0x27F9
 CMD_DOJANG_BUY = 0x27FB
+# Tutorial state: 0x27A9 -> 0x27AA (u16), 0x2798 (u16, no reply), 0x27AB -> 0x27AC
+# (u8 status). TK_TutorialManager keeps the value opaque; the client sends 189
+# once the player skips the guide and reads it back on every login.
+CMD_GUIDE_GET = 0x27A9
+CMD_GUIDE_LOG = 0x2798
+CMD_GUIDE_SET = 0x27AB
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -138,6 +144,11 @@ class Client:
         flag, resp_cmd = struct.unpack(">BH", rest[:3])
         assert flag == 0, f"flag must be 0, got {flag}"
         return Response(resp_cmd, rest[3:])
+
+    def send(self, cmd: int, payload: bytes = b"") -> None:
+        """Fire-and-forget: a few commands expect no reply (e.g. 0x2798)."""
+        body = bytes([0]) + struct.pack(">H", cmd) + payload
+        self.sock.sendall(struct.pack(">H", 2 + len(body)) + body)
 
     def call(self, cmd: int, payload: bytes = b"") -> dict:
         body = bytes([0]) + struct.pack(">H", cmd) + payload
@@ -641,6 +652,22 @@ def dojang_buy(client: "Client", count: int) -> dict:
     return out
 
 
+def guide_state(client: "Client") -> int:
+    """cs_role_get_guide_state (0x27A9) -> u16; sc_role_get_guide_state reads one
+    ReadUINT16 into TK_TutorialManager+0x28, with no status byte."""
+    return Reader(client.call(CMD_GUIDE_GET).payload).u16()
+
+
+def log_guide_state(client: "Client", state: int) -> None:
+    """cs_role_log_guide_state (0x2798, u16) asks for no reply."""
+    client.send(CMD_GUIDE_LOG, struct.pack(">H", state))
+
+
+def set_guide_state(client: "Client", state: int) -> int:
+    """cs_role_set_guide_state (0x27AB, u16) -> u8 status (1 is silent)."""
+    return Reader(client.call(CMD_GUIDE_SET, struct.pack(">H", state)).payload).u8()
+
+
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
                                                list[tuple[int, int, int, int]]]:
     """Parse sc_battle_progress: three lists and no status byte.
@@ -727,6 +754,23 @@ def run(port: int, account: str) -> bool:
         "0x2782 carries the 体力 the snapshot just reported",
         bar_energy == snap["energy"] and bar_next == snap["next_energy_time"],
         f"push={bar_energy}/{bar_next} snapshot={snap['energy']}/{snap['next_energy_time']}")
+
+    # 3c. Tutorial state round-trip. The server used to answer the get with a
+    # hard-coded 0, so every cold start replayed 新的冒险开启了 from step 1. The
+    # value itself is the client's (189 after 跳过引导), so the server only has to
+    # store what 0x2798 reports and hand it back on the next login.
+    guide_before = guide_state(client)
+    log_guide_state(client, 189)          # no reply: fire-and-forget
+    guide_after_log = guide_state(client)  # also flushes the socket
+    set_status = set_guide_state(client, 7)
+    guide_after_set = guide_state(client)
+    log_guide_state(client, 189)
+    failures += not step(
+        "guide state round-trips (0x2798 log -> 0x27A9 get, 0x27AB set)",
+        guide_before == 0 and guide_after_log == 189 and set_status == 1
+        and guide_after_set == 7,
+        f"before={guide_before} afterLog={guide_after_log} "
+        f"setStatus={set_status} afterSet={guide_after_set}")
 
     # 4. ger list
     # TK_GerManager::sc_ger_info @0x1eaf2c8 reads u16 a, u16 b, u16 count with no

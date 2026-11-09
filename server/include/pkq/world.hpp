@@ -82,6 +82,21 @@ inline constexpr uint8_t kRaidStatusNoLevel = 7;    // 等级不足
 // adds num to its local counter), 2..18 = a text from the purchase error block.
 inline constexpr uint16_t kCmdShopBuyNum = 0x29CD;
 inline constexpr uint16_t kCmdShopBuy = 0x29D0;
+// Tutorial state (M12 slice). TK_TutorialManager keeps three commands:
+//   cs_role_get_guide_state (0x27A9, empty; @0x1e8566c) is answered with
+//     0x27AA = one u16 (TK_TutorialManager::sc_role_get_guide_state @0x1e89a38
+//     reads a single ReadUINT16 and stores it at +0x28 before initData()).
+//   cs_role_log_guide_state (0x2798, u16; @0x1e857fc) expects **no reply**
+//     (expected cmd 0), and the client sends its own progress marker (189 after
+//     「跳过引导」).
+//   cs_role_set_guide_state (0x27AB, u16; @0x1e8572c) is answered with
+//     0x27AC = u8 status (only 1 is silent; @0x1e858c8).
+// The server used to answer the get with a hard-coded 0, so every cold start
+// replayed the tutorial from step 1. It now stores whatever the client logged.
+inline constexpr uint16_t kCmdRoleGetGuideState = 0x27A9;
+inline constexpr uint16_t kCmdRoleLogGuideState = 0x2798;
+inline constexpr uint16_t kCmdRoleSetGuideState = 0x27AB;
+
 // 道馆 (function type 813, xml/dojangchapter). cs_battle_dojang_info (0x27F5,
 // empty body; PM_DojangManager::cs_battle_dojang_info @0x1261438) is answered by
 // 0x27F6 (sc_battle_dojang_info @0x1262bc8) with exactly four fields:
@@ -495,6 +510,9 @@ class World {
   void OnBattleEliteGet(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleEliteRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleGetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleLogGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);

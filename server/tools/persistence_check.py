@@ -35,7 +35,10 @@ What the check owns:
   11. 道馆 buy: the 200/400/600 diamond ladder from xml/allbuy row 1 charges for
      the requested count, raises 剩余扫荡次数 and lowers 今日可买, answers status 2
      when the wallet is short, refuses a count past the daily cap, and keeps both
-     counters across a SIGKILL and an older-day rollover.
+     counters across a SIGKILL and an older-day rollover;
+  12. tutorial state: 0x2798 stores the client's marker, 0x27A9 hands it back
+     after a SIGKILL, and 0x27AB overwrites it (the guide used to restart from
+     step 1 on every cold start).
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -62,7 +65,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
                             mail_delete, mail_draw, mail_grant, mail_info,
-                            dojang_buy, dojang_fight, dojang_harvest, dojang_info)
+                            dojang_buy, dojang_fight, dojang_harvest, dojang_info,
+                            guide_state, log_guide_state, set_guide_state)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -70,7 +74,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1059,6 +1063,41 @@ def main() -> int:
         failures += not step(
             "an older dojang_daily row also reopens the three purchases",
             (left, bought, can_buy) == (3, 0, 3), f"info=({left},{bought},{can_buy})")
+
+        print("phase 14: tutorial state round-trips and survives a restart")
+        # cs_role_get_guide_state (0x27A9) is answered with one u16, and
+        # cs_role_log_guide_state (0x2798) is fire-and-forget: the client reports
+        # its own marker (189 after 跳过引导) and expects that value back on the
+        # next login. Before this the server always said 0 and the tutorial
+        # replayed from step 1 on every cold start.
+        client = login(args.port, account)
+        guide_before = guide_state(client)
+        log_guide_state(client, 189)
+        guide_logged = guide_state(client)
+        client.close()
+        failures += not step(
+            "the guide marker the client logs (189) comes back on login",
+            guide_before == 0 and guide_logged == 189,
+            f"before={guide_before} after={guide_logged}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        guide_restart = guide_state(client)
+        set_status = set_guide_state(client, 42)
+        guide_set = guide_state(client)
+        client.close()
+        failures += not step(
+            "the guide marker survives a SIGKILL and 0x27AB overwrites it",
+            guide_restart == 189 and set_status == 1 and guide_set == 42,
+            f"restart={guide_restart} setStatus={set_status} afterSet={guide_set}")
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        guide_final = guide_state(client)
+        client.close()
+        failures += not step(
+            "the overwritten guide marker is persisted too",
+            guide_final == 42, f"guide={guide_final}")
     finally:
         server.stop()
 
