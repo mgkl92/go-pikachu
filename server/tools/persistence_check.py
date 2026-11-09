@@ -31,7 +31,11 @@ What the check owns:
   10. 道馆 sweep: it refuses an unpassed chapter, spends one of the three daily
      sweeps per success (paying the same two fragments), keeps 剩余扫荡次数 and
      the bag across a SIGKILL, and reopens the allowance when the stored
-     dojang_daily row belongs to an older day.
+     dojang_daily row belongs to an older day;
+  11. 道馆 buy: the 200/400/600 diamond ladder from xml/allbuy row 1 charges for
+     the requested count, raises 剩余扫荡次数 and lowers 今日可买, answers status 2
+     when the wallet is short, refuses a count past the daily cap, and keeps both
+     counters across a SIGKILL and an older-day rollover.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -58,7 +62,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
                             mail_delete, mail_draw, mail_grant, mail_info,
-                            dojang_fight, dojang_harvest, dojang_info)
+                            dojang_buy, dojang_fight, dojang_harvest, dojang_info)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -957,6 +961,104 @@ def main() -> int:
         failures += not step(
             "a dojang_daily row from an older day reopens all three sweeps",
             sweep_next_day == 3, f"sweep={sweep_next_day}")
+        print("phase 13: 道馆 buy charges the allbuy ladder and raises the cap")
+        # cs_battle_dojang_buy (0x27FB) carries the **number of purchases**; the
+        # price comes from xml/allbuy row 1 (costType 20008 = 钻石, costArray
+        # 200/400/600) indexed by today's purchases, exactly what
+        # PM_BuyChanceManager::getCost @0x11f0fac feeds the dialog.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET diamond = 10000 WHERE id = ?", (role_id[0],))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        diamond_before = role_snapshot(client)["gold"]
+        first_buy = dojang_buy(client, 1)
+        left, bought, chapters, can_buy, trailing = dojang_info(client)
+        client.close()
+        failures += not step(
+            "one purchase costs 200 钻石 and raises 剩余扫荡次数 3 -> 4",
+            first_buy["status"] == 1 and first_buy["sweep_left"] == 4
+            and first_buy["bought"] == 1 and first_buy["can_buy"] == 2
+            and first_buy["trailing"] == 0 and left == 4 and bought == 1
+            and can_buy == 2 and trailing == 0,
+            f"status={first_buy.get('status')} reply={first_buy} "
+            f"info=({left},{bought},{can_buy},{trailing})")
+        client = login(args.port, account)
+        diamond_after = role_snapshot(client)["gold"]
+        client.close()
+        failures += not step(
+            "the purchase charged role.diamond (10000 - 200)",
+            diamond_after == diamond_before - 200,
+            f"diamond {diamond_before} -> {diamond_after} want -200")
+        # A wallet that cannot pay answers status 2 (the client's 钻石不足 text)
+        # and touches neither counter nor diamond.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET diamond = 100 WHERE id = ?", (role_id[0],))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        poor_buy = dojang_buy(client, 1)
+        left, bought, chapters, can_buy, _ = dojang_info(client)
+        diamond_poor = role_snapshot(client)["gold"]
+        client.close()
+        failures += not step(
+            "a purchase without enough 钻石 answers status 2 and pays nothing",
+            poor_buy["status"] == 2 and (left, bought, can_buy) == (4, 1, 2)
+            and diamond_poor == 100,
+            f"status={poor_buy['status']} info=({left},{bought},{can_buy}) "
+            f"diamond={diamond_poor}")
+        # Back to a funded wallet: buying the remaining two costs 400 + 600.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET diamond = 10000 WHERE id = ?", (role_id[0],))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        big_buy = dojang_buy(client, 2)
+        left, bought, chapters, can_buy, _ = dojang_info(client)
+        diamond_full = role_snapshot(client)["gold"]
+        over_buy = dojang_buy(client, 1)
+        diamond_over = role_snapshot(client)["gold"]
+        client.close()
+        failures += not step(
+            "two purchases cost 400 + 600 and leave 剩余 6 / 可买 0",
+            big_buy["status"] == 1 and big_buy["sweep_left"] == 6
+            and big_buy["bought"] == 3 and big_buy["can_buy"] == 0
+            and (left, bought, can_buy) == (6, 3, 0) and diamond_full == 9000,
+            f"status={big_buy.get('status')} reply={big_buy} "
+            f"info=({left},{bought},{can_buy}) diamond={diamond_full}")
+        failures += not step(
+            "a purchase past the daily cap is refused silently",
+            over_buy["status"] == 0 and diamond_over == diamond_full,
+            f"status={over_buy['status']} diamond {diamond_full} -> {diamond_over}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        left, bought, chapters, can_buy, _ = dojang_info(client)
+        client.close()
+        failures += not step(
+            "the bought attempts and the diamond spend survive a SIGKILL",
+            (left, bought, can_buy) == (6, 3, 0),
+            f"info=({left},{bought},{can_buy})")
+        # dojang_daily carries the day, so an older row reopens both the sweeps
+        # and the three purchases (same rule phase 12 uses for sweeps).
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE dojang_daily SET day = 20000101 WHERE role_id = ?", (role_id[0],))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        left, bought, chapters, can_buy, _ = dojang_info(client)
+        client.close()
+        failures += not step(
+            "an older dojang_daily row also reopens the three purchases",
+            (left, bought, can_buy) == (3, 0, 3), f"info=({left},{bought},{can_buy})")
     finally:
         server.stop()
 

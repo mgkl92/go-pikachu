@@ -112,7 +112,8 @@ inline constexpr uint8_t kDojangStatePassed = 3;
 // Daily sweep allowance (the card in 试炼窟 renders 「剩余次数: 0/3」 from its own
 // CCB, and PM_LayerDojangMain's 剩余扫荡次数 label is the same counter). The
 // counters live in dojang_daily (schema v14) and reset when LocalDay() changes;
-// cs_battle_dojang_buy (0x27FB) will raise the allowance through the same row.
+// cs_battle_dojang_buy (0x27FB) raises the allowance through the same row. The
+// buy price ladder is `xml/allbuy` row 1 (200/400/600 钻石), see kCmdDojangBuy.
 inline constexpr uint32_t kDojangSweepPerDay = 3;
 inline constexpr uint32_t kDojangBuyPerDay = 3;
 // cs_battle_dojang_fight (0x27F7) is a **one byte** body, not the `int`
@@ -152,6 +153,28 @@ inline constexpr uint8_t kDojangFightRefused = 2;  // locked / already passed
 inline constexpr uint16_t kCmdDojangHarvest = 0x27F9;
 inline constexpr uint8_t kDojangHarvestOk = 1;
 inline constexpr uint8_t kDojangHarvestRefused = 2;  // not passed / no sweep left
+// Buying sweep attempts: cs_battle_dojang_buy (0x27FB) is the only dojang
+// request with a u32 body (PM_DojangManager::cs_battle_dojang_buy @0x12617e8
+// writes a UINT32), and it is the **number of purchases**, not a price:
+// PM_LayerDojangMain::onConfirmBuy @0x14658b8 forwards the argument of
+// PM_LayerBuyChance's callback unchanged. The dialog itself
+// (PM_LayerDojangMain::onBuyChance @0x1465bdc) opens PM_LayerBuyChance with
+// id 1 of `xml/allbuy`: costType 20008 = 钻石, costArray 200/400/600, indexed by
+// how many were already bought today (PM_BuyChanceManager::getCost @0x11f0fac).
+// Reply 0x27FC (PM_DojangManager::sc_battle_dojang_buy @0x12618b4):
+//   u8 status
+//   status 1 -> u32 剩余扫荡次数 (+0x1c), u32 今日已买 (+0x24), u32 今日可买
+//               (+0x20), then the success text 21000073.
+//   status 2 -> text 10000127 (钻石不足); anything else is silent.
+inline constexpr uint16_t kCmdDojangBuy = 0x27FB;
+inline constexpr uint8_t kDojangBuyOk = 1;
+inline constexpr uint8_t kDojangBuyNoDiamond = 2;  // client shows its 钻石不足 text
+// Anything else makes sc_battle_dojang_buy return without UI. The client guards
+// the dialog itself (PM_LayerBuyChance::onMultiBuyClick checks the price against
+// the wallet and the per-day cap), so 0 only answers protocol misuse.
+inline constexpr uint8_t kDojangBuyRefused = 0;
+// PM_LayerDojangMain::onBuyChance always uses this `xml/allbuy` row.
+inline constexpr uint32_t kDojangBuyChanceId = 1;
 // The dojang tables carry no enemy stats, only the 馆长's picture (`gerImage`,
 // which Catalog::FindGerByCardImage maps onto a `general` row: chapter 1's
 // car_ger_17183 is 大翼黑龙 = 7200). The duel is therefore "your own spirit level
@@ -475,6 +498,7 @@ class World {
   void OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDojangBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);

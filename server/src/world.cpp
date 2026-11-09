@@ -667,6 +667,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
     case kCmdDojangFight: OnDojangFight(session, in, out); break;
     case kCmdDojangHarvest: OnDojangHarvest(session, in, out); break;
+    case kCmdDojangBuy: OnDojangBuy(session, in, out); break;
     case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
@@ -2561,6 +2562,64 @@ void World::OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out
   std::printf("[world] dojang harvest role=%lld chapter=%u sweeps=%u/%u items=%zu\n",
               static_cast<long long>(role->id), chapter_id, role->DojangSweepsUsed(today),
               allowance, granted.items.size());
+}
+
+void World::OnDojangBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint32_t count = 0;
+  // cs_battle_dojang_buy is the only dojang request with a u32 body
+  // (PM_DojangManager::cs_battle_dojang_buy @0x12617e8): the number of purchases
+  // the confirm dialog asked for, not a price.
+  if (role == nullptr || !in->ReadU32(&count)) {
+    out->WriteU8(kDojangBuyRefused);
+    return;
+  }
+  // The + button only exists on the panel, which only opens once the feature is
+  // open (first dojang's unlockchapterid is cleared), so this is protocol misuse.
+  if (!DojangFeatureOpen(role)) {
+    out->WriteU8(kDojangBuyRefused);
+    return;
+  }
+  const uint32_t today = LocalDay(std::time(nullptr));
+  const uint32_t bought = role->DojangBought(today);
+  const uint32_t can_buy = kDojangBuyPerDay > bought ? kDojangBuyPerDay - bought : 0;
+  // PM_LayerBuyChance::onMultiBuyClick @0x13bbaf4 already refuses to send when
+  // today's cap is reached; keep the same bound server side.
+  if (count == 0 || count > can_buy) {
+    out->WriteU8(kDojangBuyRefused);
+    return;
+  }
+  // Price ladder from `xml/allbuy` row 1 (PM_BuyChanceManager::getCost
+  // @0x11f0fac): costArray[bought + i], clamped to the last entry.
+  const BuyChanceProto* chance = catalog_->FindBuyChance(kDojangBuyChanceId);
+  if (chance == nullptr || chance->prices.empty() || chance->cost_type != kDiamondItemId) {
+    std::printf("[world] dojang buy: xml/allbuy row %u missing or not diamond-priced\n",
+                kDojangBuyChanceId);
+    out->WriteU8(kDojangBuyRefused);
+    return;
+  }
+  uint64_t cost = 0;
+  for (uint32_t i = 0; i < count; ++i) cost += chance->PriceAt(bought + i);
+  if (role->diamond < static_cast<int64_t>(cost)) {
+    out->WriteU8(kDojangBuyNoDiamond);
+    return;
+  }
+  role->diamond -= static_cast<int64_t>(cost);
+  const uint32_t now_bought = role->RecordDojangBuy(count, today);
+  // The diamond spend and the counter have to land together: the reply is what
+  // draws the new remaining count, and a SIGKILL right after it must not pay the
+  // purchase back.
+  repository_->SaveRole(*role);
+  const uint32_t used = role->DojangSweepsUsed(today);
+  const uint32_t allowance = kDojangSweepPerDay + now_bought;
+  out->WriteU8(kDojangBuyOk);
+  out->WriteU32(allowance > used ? allowance - used : 0);  // 剩余扫荡次数
+  out->WriteU32(now_bought);                              // 今日已买次数
+  out->WriteU32(kDojangBuyPerDay > now_bought ? kDojangBuyPerDay - now_bought : 0);
+  PushCurrency(session);  // the diamonds just went down
+  std::printf("[world] dojang buy role=%lld count=%u cost=%llu bought=%u sweeps=%u\n",
+              static_cast<long long>(role->id), count, static_cast<unsigned long long>(cost),
+              now_bought, allowance > used ? allowance - used : 0);
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

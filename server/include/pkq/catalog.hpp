@@ -101,6 +101,24 @@ struct DojangChapterProto {
   uint32_t boss_type_id = 0;
 };
 
+// One row of `xml/allbuy`: the price ladder behind PM_LayerBuyChance, the generic
+// 「买次数」 dialog. PM_BuyChanceManager::initTemplate @0x11f146c reads
+// `id`/`costType`/`costArray`; getCost @0x11f0fac returns costArray[index] and
+// clamps to the last entry once the array runs out. PM_LayerDojangMain::
+// onBuyChance @0x1465bdc always opens the dialog with id 1, which is
+// `costType="20008"` (钻石) and `costArray="200,400,600"`: three purchases a
+// day, priced by how many were already bought today.
+struct BuyChanceProto {
+  uint32_t id = 0;
+  uint32_t cost_type = 0;        // 20008 = 钻石, 20007 = 金币 (xml/item/item ids)
+  std::vector<uint32_t> prices;  // `costArray`, index = purchases made today
+  [[nodiscard]] uint32_t PriceAt(uint32_t index) const {
+    if (prices.empty()) return 0;
+    const size_t i = index < prices.size() ? index : prices.size() - 1;
+    return prices[i];
+  }
+};
+
 // A special dungeon from `xml/chapter/chapter_special.xml`. The file holds three
 // kinds of one-off dungeons (the header comment: 1 = elite, 2 = treasure,
 // 3 = adventure); they belong to the 4xxx chapters but no `chapter_<id>` file or
@@ -203,6 +221,11 @@ class Catalog {
   // `xml/dojangchapter` root `unlockchapterid` (1006 = 普通第6章): the normal
   // chapter that has to be cleared before the first 道馆 opens. 0 = no gate.
   [[nodiscard]] uint32_t dojang_unlock_chapter() const { return dojang_unlock_chapter_; }
+  // `xml/allbuy` rows, keyed by `id`. The dojang's buy-attempts dialog uses 1.
+  [[nodiscard]] const BuyChanceProto* FindBuyChance(uint32_t id) const {
+    const auto it = buy_chances_.find(id);
+    return it == buy_chances_.end() ? nullptr : &it->second;
+  }
   [[nodiscard]] const std::vector<StageProto>& stages() const { return stages_; }
   // Diamond price of the N-th energy refill, from role_buyenergy's
   // <energybuy times="N" gold="P"/> rows. Zero when the table ran out.
@@ -230,6 +253,7 @@ class Catalog {
   std::unordered_map<uint32_t, size_t> special_dungeon_index_;
   std::vector<DojangChapterProto> dojang_chapters_;
   uint32_t dojang_unlock_chapter_ = 0;
+  std::unordered_map<uint32_t, BuyChanceProto> buy_chances_;
   std::vector<ShopProto> shops_;
   std::unordered_map<uint32_t, size_t> shop_index_;
   std::unordered_map<uint32_t, ShopGoodsProto> shop_goods_;

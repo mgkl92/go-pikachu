@@ -103,6 +103,13 @@ bool Role::ConsumeDojangSweep(uint32_t allowance, uint32_t day) {
   return true;
 }
 
+uint32_t Role::RecordDojangBuy(uint32_t count, uint32_t day) {
+  if (dojang_daily.day != day) dojang_daily = DojangDaily{day, 0, 0};
+  dojang_daily.bought += count;
+  dojang_daily_dirty = true;
+  return dojang_daily.bought;
+}
+
 uint16_t Role::ChapterRewardState(uint32_t chapter_id) const {
   const auto it = chapter_rewards.find(chapter_id);
   return it == chapter_rewards.end() ? 0 : it->second;

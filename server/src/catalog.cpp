@@ -209,6 +209,33 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // `xml/allbuy` is the price ladder of the generic 「买次数」 dialog
+  // (PM_BuyChanceManager::initTemplate @0x11f146c reads id/costType/costArray).
+  // PM_LayerDojangMain::onBuyChance @0x1465bdc always opens it with id 1, which
+  // is the dojang's 200/400/600 diamond ladder; every row is kept so the same
+  // lookup can serve the other modules later.
+  if (const std::string text = ReadFile(decoded_dir + "/xml/allbuy"); !text.empty()) {
+    for (const XmlRow& row : ParseXmlRows(text, "Buy")) {
+      BuyChanceProto chance;
+      chance.id = ToU32(row.Get("id"));
+      if (chance.id == 0) continue;
+      chance.cost_type = ToU32(row.Get("costType"));
+      if (const std::string* list = row.Get("costArray")) {
+        size_t pos = 0;
+        while (pos <= list->size()) {
+          const size_t comma = list->find(',', pos);
+          const std::string piece =
+              list->substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+          chance.prices.push_back(static_cast<uint32_t>(std::strtoul(piece.c_str(), nullptr, 10)));
+          if (comma == std::string::npos) break;
+          pos = comma + 1;
+        }
+      }
+      if (chance.prices.empty()) continue;
+      buy_chances_[chance.id] = std::move(chance);
+    }
+  }
+
   // Star boxes: the chapter page owns the mapping (chapter -> ordered reward
   // ids), the chapterreward table owns the contents. The page files also list
   // elite chapters (2001...) that chapterlist does not have; they are skipped
@@ -421,6 +448,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu shops, %zu goods\n", shops_.size(), shop_goods_.size());
   std::printf("[catalog] %zu dojang chapters, unlocked at chapter %u\n",
               dojang_chapters_.size(), dojang_unlock_chapter_);
+  if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
+    std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
+                chance->cost_type, chance->prices.size(), chance->prices.front());
+  }
   return !gers_.empty();
 }
 

@@ -29,6 +29,7 @@ CMD_BATTLE_DUNGEON_RAIDS = 0x27E6
 CMD_DOJANG_INFO = 0x27F5
 CMD_DOJANG_FIGHT = 0x27F7
 CMD_DOJANG_HARVEST = 0x27F9
+CMD_DOJANG_BUY = 0x27FB
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -620,6 +621,26 @@ def dojang_harvest(client: "Client", chapter_id: int) -> dict:
     return out
 
 
+def dojang_buy(client: "Client", count: int) -> dict:
+    """cs_battle_dojang_buy (0x27FB, one u32 count) -> the purchase reply.
+
+    PM_DojangManager::sc_battle_dojang_buy @0x12618b4 reads
+      u8 status
+      1 -> u32 剩余扫荡次数, u32 今日已买次数, u32 今日可买次数 + success text
+      2 -> the 钻石不足 text (10000127); anything else returns silently
+    The client never sends a price: PM_LayerDojangMain::onConfirmBuy @0x14658b8
+    forwards the count the buy-chance dialog collected, and the dialog's ladder
+    comes from xml/allbuy row 1 (200/400/600 diamonds).
+    """
+    r = Reader(client.call(CMD_DOJANG_BUY, struct.pack(">I", count)).payload)
+    out = {"status": r.u8()}
+    if out["status"] != 1:
+        return out
+    out["sweep_left"], out["bought"], out["can_buy"] = r.u32(), r.u32(), r.u32()
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
                                                list[tuple[int, int, int, int]]]:
     """Parse sc_battle_progress: three lists and no status byte.
@@ -831,6 +852,20 @@ def run(port: int, account: str) -> bool:
         "cs_battle_dojang_harvest refuses an unpassed chapter and keeps 剩余扫荡次数",
         locked_sweep["status"] == 2 and sweep_after == sweep_left,
         f"status={locked_sweep['status']} sweep={sweep_left} -> {sweep_after}")
+
+    # 6f. Buying attempts needs the dojang to be open (the + lives on the panel),
+    # so a fresh role is refused with the silent status 0 and pays nothing. The
+    # reply is u8 status + three u32 (剩余/已买/可买) only on status 1.
+    diamond_before_buy = role_snapshot(client)["gold"]
+    closed_buy = dojang_buy(client, 1)
+    sweep_after_buy, bought_after_buy, _, _, _ = dojang_info(client)
+    diamond_after_buy = role_snapshot(client)["gold"]
+    failures += not step(
+        "cs_battle_dojang_buy refuses a role without the dojang open",
+        closed_buy["status"] == 0 and sweep_after_buy == sweep_left
+        and bought_after_buy == 0 and diamond_after_buy == diamond_before_buy,
+        f"status={closed_buy['status']} sweep={sweep_after_buy} "
+        f"bought={bought_after_buy} diamond {diamond_before_buy} -> {diamond_after_buy}")
 
     # 7. battle info (0x27DB) is {u8 type, u16 dungeonId}; the reply is
     # PM_BattleInfo::read: u8 type, u16 chapterId, u8 perfect, u16 n x

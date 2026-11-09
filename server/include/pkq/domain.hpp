@@ -161,6 +161,9 @@ struct Role {
   // Spends one sweep of `day`. `allowance` is the day's total (base plus what
   // was bought); returns false when it is already used up.
   bool ConsumeDojangSweep(uint32_t allowance, uint32_t day);
+  // Counts `count` purchased sweeps for `day` (cs_battle_dojang_buy). Returns the
+  // new total bought today.
+  uint32_t RecordDojangBuy(uint32_t count, uint32_t day);
 
   [[nodiscard]] uint32_t ShopBought(uint32_t goods_id) const;
   // Records `count` more units of a goods. Returns the new total.
