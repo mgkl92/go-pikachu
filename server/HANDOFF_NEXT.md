@@ -831,8 +831,9 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `data/pkq.db` 已是 v15。真机刚验完引导持久化：`role.guide_state = 189`
   （角色 1，客户端「跳过引导」自己报的值），`dojang_daily` 一行
   `(role 1, day 20261109, sweeps_used 1, bought 2)`，钻石 **9400**（脚本垫 10000
-  后买两次花掉 600，test fixture），背包 `7804/7230` 各 2。**客户端现在停在主城**
-  （第二次冷启动后没再弹引导），会话还活着。整库备份：
+  后买两次花掉 600，test fixture），背包 `7804/7230` 各 2。**客户端现在停在
+  「竞技场」面板**（做完引导持久化后探路点的：赛场 → 竞技场，`0x2a31` 已被发过、
+  对手列表空白；返回箭头 `(990,247)` 可回赛场），会话还活着。整库备份：
   买次数前 `/tmp/pkq-db-before-dojang-buy.db`、引导状态前
   `/tmp/pkq-db-before-guide-state.db`。要接着做别的模块，改服务端就必须
   `pkill -f "pkq-server --port 12381"` 重起 + `bash tools/m5_launch.sh` 冷启动。
