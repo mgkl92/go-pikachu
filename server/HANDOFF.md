@@ -11,9 +11,10 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》(v9.7.1) 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、真机联调）。**M6、M7 完成；M8 切片 1–11、M9 切片 1–2、M10 切片 1–2、
-M11 切片 1 已落地**，schema v12。真机冷启动可以进主城，已真机验过：建号 / 选精灵 /
+M11 切片 1–2 已落地**，schema v13。真机冷启动可以进主城，已真机验过：建号 / 选精灵 /
 世界BOSS（面板+结算+战报+领奖）/ 邮件（列表/领取/批量/删除）/ 商店购买 /
-买体力 / **道馆面板（`剩余扫荡次数:3`，枯叶道馆卡片可点、有 `挑战`）**；顶栏
+买体力 / **道馆（面板 `剩余扫荡次数:3`，挑战 → 胜利页 + 碎片奖励 → 卡片变 `扫荡`
+→ 下一章解锁）**；顶栏
 `金币 5.89千 / 体力 120/120` 正常（体力上限由**客户端补丁**
 `patch_client_loading.py --m10` 写入，服务端无解，见 `HANDOFF_NEXT.md` §1）。
 **副本链路（副本/星级宝箱/章节宝箱/扫荡）在客户端里没有入口**，只有协议与断言，
@@ -24,13 +25,12 @@ M11 切片 1 已落地**，schema v12。真机冷启动可以进主城，已真�
 见 `NEXT_STEP.md` 2026-11-08「箭头能点」。同轮真机验完**商店购买**
 （樱桃果 500 金币，顶栏 6.00千 → 5.50千）。
 
-**当前任务**（2026-11-09 更新，M11 切片 1 之后）：用户选了“道馆”这条线。
-`cs_battle_dojang_info`（0x27F5）已按真实布局实现（规格 `M11_DOJANG.md` §2.2）：
-面板 `剩余扫荡次数:3`、枯叶道馆卡片显示馆长/精灵卡/奖励 + `挑战`、其余 15 张显示
-各自的 `lockdesc`，点 `挑战` 服务端能收到 `cs_battle_dojang_fight`（0x27F7，
-**payload 是 1 字节的章节 id**，`protocol.yaml` 写的 `int` 是错的）。
-下一步就是 **M11 切片 2：`cs_battle_dojang_fight`**（开战 + 结算 + 通关落库
-`dojang_clear` schema v13 + 解锁下一章），然后 `harvest`（0x27F9）/`buy`（0x27FB）。
+**当前任务**（2026-11-09 更新，M11 切片 2 之后）：用户选了“道馆”这条线，
+info（0x27F5）和 fight（0x27F7）都已落地并真机验过（规格 `M11_DOJANG.md`）：
+面板能开、卡片能点、挑战 → 胜利页 + 章节碎片奖励 → 卡片变 `扫荡` → 下一章解锁，
+通关落 `dojang_clear`（schema v13）。下一步是 **M11 切片 3：`cs_battle_dojang_harvest`**
+（0x27F9，body 也是 **1 字节章节 id**，`剩余扫荡次数` 要按天落库），然后 `buy`
+（0x27FB，`u32`）。
 「副本 / 星级宝箱 / 章节宝箱 / 扫荡」在本客户端（fix28）里**仍然没有入口**
 （“冒险”按钮是空的死节点，证据见 `HANDOFF_NEXT.md` §5.2.3 / `M8_DUNGEONS.md` §5），
 只能停在协议级断言；campaign 是另一条可选路线，用户这轮没选。
@@ -71,10 +71,10 @@ ctest --test-dir build
 
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1     # 111 条断言
+python3 tools/vertical_slice.py 12384 vs1     # 112 条断言
 python3 tools/vertical_slice.py 12384 vs2     # 同一个 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十阶段 55 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 条断言（自起自停）
 ```
 
 `vertical_slice` 必须**同一个 db 用两个账号各跑一遍全绿**（状态是持久化的）；

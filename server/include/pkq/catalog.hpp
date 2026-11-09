@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -93,6 +94,11 @@ struct DojangChapterProto {
   // two reward icons from them (PM_NodeDojangItem::init(tid) @0x199276c).
   uint32_t reward_item1 = 0;
   uint32_t reward_item2 = 0;
+  // The spirit the card shows is resolved from `gerImage` (chapter 1's
+  // car_ger_17183 is 大翼黑龙 = general 7200): the table has no numeric enemy
+  // column, but every `car_ger_*.pvr.ccz` doubles as a `general.gercard*`, so the
+  // dojang fight can field the 馆长's real spirit. 0 = not resolvable.
+  uint32_t boss_type_id = 0;
 };
 
 // A special dungeon from `xml/chapter/chapter_special.xml`. The file holds three
@@ -166,6 +172,10 @@ class Catalog {
   bool LoadFrom(const std::string& decoded_dir);
 
   [[nodiscard]] const GerProto* FindGer(uint32_t type_id) const;
+  // Spirit that uses `image` (a `gerImage`/`gercard` value such as
+  // "car_ger/car_ger_17183.pvr.ccz") as one of its card images. 0 when no row
+  // carries it.
+  [[nodiscard]] uint32_t FindGerByCardImage(std::string_view image) const;
   [[nodiscard]] const StageProto* FindStage(uint32_t id) const;
   [[nodiscard]] const DungeonProto* FindDungeon(uint32_t id) const;
   [[nodiscard]] const SpecialDungeonProto* FindSpecialDungeon(uint32_t id) const;
@@ -184,6 +194,12 @@ class Catalog {
   [[nodiscard]] const std::vector<DojangChapterProto>& dojang_chapters() const {
     return dojang_chapters_;
   }
+  [[nodiscard]] const DojangChapterProto* FindDojangChapter(uint32_t id) const {
+    for (const DojangChapterProto& chapter : dojang_chapters_) {
+      if (chapter.id == id) return &chapter;
+    }
+    return nullptr;
+  }
   // `xml/dojangchapter` root `unlockchapterid` (1006 = 普通第6章): the normal
   // chapter that has to be cleared before the first 道馆 opens. 0 = no gate.
   [[nodiscard]] uint32_t dojang_unlock_chapter() const { return dojang_unlock_chapter_; }
@@ -201,6 +217,10 @@ class Catalog {
 
  private:
   std::unordered_map<uint32_t, GerProto> gers_;
+  // basename of every general row's gercard/gercard2/3/4/gerchangecard* ->
+  // type id. Built while parsing `xml/general` so the dojang table can name its
+  // 馆长 by picture instead of by a numeric column it does not have.
+  std::unordered_map<std::string, uint32_t> ger_card_index_;
   std::vector<StageProto> stages_;
   std::unordered_map<uint32_t, size_t> stage_index_;
   std::vector<DungeonProto> dungeons_;

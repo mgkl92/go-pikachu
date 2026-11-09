@@ -116,6 +116,11 @@ struct Role {
   std::vector<Mail> mails;
   std::vector<int64_t> mails_removed;
   bool mails_dirty = false;
+  // 道馆 chapters this role has beaten (xml/dojangchapter `id`). The client only
+  // needs the resulting state byte (3 = passed) in cs_battle_dojang_info, and the
+  // chain opens chapter N+1 off it, so a set is all the server keeps.
+  std::unordered_set<uint32_t> dojang_clears;
+  bool dojang_clears_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
@@ -133,6 +138,10 @@ struct Role {
   bool ConsumeDungeonAttempt(uint32_t dungeon_id, uint16_t max_times, uint32_t day);
   // Clears today's usage and counts one paid reset.
   void ResetDungeonAttempt(uint32_t dungeon_id, uint32_t day);
+
+  [[nodiscard]] bool DojangCleared(uint32_t chapter_id) const;
+  // Records a dojang win. Returns false when the chapter was already passed.
+  bool RecordDojangClear(uint32_t chapter_id);
 
   [[nodiscard]] uint32_t ShopBought(uint32_t goods_id) const;
   // Records `count` more units of a goods. Returns the new total.

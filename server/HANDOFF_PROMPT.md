@@ -9,15 +9,16 @@
 接手 `pkq-server`：《去吧皮卡丘 / 热血精灵王》的 C++20 单机服务端（协议 framing、
 SQLite 持久化、真机联调）。**M6、M7 已完成，M8（副本与章节链，切片 1–11）收口，
 M9（经济系统）切片 1–2 落地**（买体力、商店购买），
-**M10（邮件）切片 1–2、M11（道馆）切片 1 落地并真机验过**，**顶栏金币/体力归零已收口并真机验过**
+**M10（邮件）切片 1–2、M11（道馆）切片 1–2 落地并真机验过**，**顶栏金币/体力归零已收口并真机验过**
 （62 字段快照 + 0x277D/0x277F 货币推送 + 0x2782 体力推送 + 客户端补丁 `--m10`
-把体力上限写成 120，真机 `120/120`），schema 已到 v12。
+把体力上限写成 120，真机 `120/120`），schema 已到 v13。
 
-**当前任务**（2026-11-09，M11 切片 1 之后）：用户选了「道馆」这条线，
-`cs_battle_dojang_info` 已实现并真机验过（规格 `M11_DOJANG.md`）：
-面板 `剩余扫荡次数:3`、枯叶道馆卡片可点、点 `挑战` 服务端收到 `0x27F7`（**1 字节**）。
-**下一步 = M11 切片 2 `cs_battle_dojang_fight`**（开战 + 结算 + 通关落 `dojang_clear`
-schema v13 + 解锁下一章），然后 `harvest`（0x27F9）/`buy`（0x27FB，`u32`）。
+**当前任务**（2026-11-09，M11 切片 2 之后）：用户选了「道馆」这条线，info 和 fight
+都已实现并真机验过（规格 `M11_DOJANG.md`）：面板 `剩余扫荡次数:3`、卡片可点、
+`挑战` → 胜利页 + 章节碎片 → 卡片变 `扫荡` → 下一章解锁（`dojang_clear` schema v13）。
+**下一步 = M11 切片 3 `cs_battle_dojang_harvest`**（0x27F9，body 也是 **1 字节章节 id**，
+`剩余扫荡次数` 按天落库），然后 `buy`（0x27FB，`u32`）。
+**别再把结算包体的兵表发成空**：`TK_SceneGame::loadArmy` 会 SIGSEGV。
 
 先说结论，别重走：
 
@@ -28,7 +29,8 @@ schema v13 + 解锁下一章），然后 `harvest`（0x27F9）/`buy`（0x27FB，
   `PM_AbsolvedEntranceWnd`/`PM_LayerAbsolvedIland` 的 ccbi 不在 APK 里。
   所以这四项只能停在协议断言（证据：`HANDOFF_NEXT.md` §5.2.3、`M8_DUNGEONS.md` §5）。
 - 「道馆」（主城 `试炼(798,2119)` → 试炼窟「道馆」卡 `(540,750)`）：
-  **info 已实现**，卡片已能点（`挑战` 在 `(439,711)`），细节全在 `M11_DOJANG.md`。
+  **info + fight 都已实现**，`挑战` 在 `(439,711)`、结算页 `确定` 在 `(538,1547)`、
+  已通关的卡按钮位置变成 `扫荡`。细节全在 `M11_DOJANG.md`。
   旧的「`onResetWnd` 只跑一次、必须同一帧」是**错的**：`PM_LayerDojangMain::
   onServerMsgRecv @0x1465cc0` 收到 0x27F6 会重画面板。
 - campaign (`cs_xbattle_*`，`PM_CampaignManager`，function type 也是 303) 仍是
@@ -59,10 +61,10 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1    # 111 条断言
+python3 tools/vertical_slice.py 12384 vs1    # 112 条断言
 python3 tools/vertical_slice.py 12384 vs2    # 同一 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十阶段 55 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 用 vs1、vs2 各跑一遍全绿**：状态已持久化，**同一

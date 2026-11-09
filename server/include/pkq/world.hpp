@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "pkq/battle.hpp"
 #include "pkq/catalog.hpp"
 #include "pkq/domain.hpp"
 #include "pkq/frame.hpp"
@@ -114,6 +115,37 @@ inline constexpr uint8_t kDojangStatePassed = 3;
 // reported as 0/kDojangBuyPerDay and the buy button stays disabled.
 inline constexpr uint32_t kDojangSweepPerDay = 3;
 inline constexpr uint32_t kDojangBuyPerDay = 3;
+// cs_battle_dojang_fight (0x27F7) is a **one byte** body, not the `int`
+// protocol.yaml claims: PM_DojangManager::cs_battle_dojang_fight @0x1261508
+// writes the command and then WriteUINT8(chapterId). cs_battle_dojang_harvest
+// (0x27F9) is the same u8; cs_battle_dojang_buy (0x27FB) is the only u32. The
+// device log agrees: `cmd=0x27f7 in=1B`.
+// Reply 0x27F8 (PM_DojangManager::sc_battle_dojang_fight @0x126289c):
+//   u8 status    (only 1 continues; anything else returns without UI)
+//   u8 chapterId (echo; also the key whose map value is replaced)
+//   u8 state     (the chapter's new state -> 3 after a win, 2 after a loss)
+//   u16 1 + PM_RewardInfo   (5 x u32 + item table + spirit table). The block is
+//                           converted into the pushed scene's reward array
+//                           (0x1262ac4), so this is the settlement loot.
+//   u16 1 + structDatas     (sc_fight_request: u16 mode, u32 count, u8 win)
+//   u16 0                   (the third flag gates PM_LayerDoubleBattle = 2v2)
+// Sending 1 + 1 + 0 is the single-battle shape: the handler builds
+// TK_SceneGame::create from the second block and pushes it.
+inline constexpr uint16_t kCmdDojangFight = 0x27F7;
+inline constexpr uint8_t kDojangFightOk = 1;
+inline constexpr uint8_t kDojangFightRefused = 2;  // locked / already passed
+// The dojang tables carry no enemy stats, only the 馆长's picture (`gerImage`,
+// which Catalog::FindGerByCardImage maps onto a `general` row: chapter 1's
+// car_ger_17183 is 大翼黑龙 = 7200). The duel is therefore "your own spirit level
+// against the 馆长's spirit, weakened": the game's hall rules describe hall
+// bosses as weakened copies of a player's team (常磐 99% ... 红莲 70%,
+// xml/function_rule functionType 859), and a 7-star spirit at full strength
+// (attack 1156 / hp 10380) cannot be beaten by anyone who can reach the first
+// dojo. Keeping 1/8 of attack and HP makes a same-level duel winnable.
+inline constexpr uint32_t kDojangBossWeakening = 8;
+// Used when a row's `gerImage` does not resolve. 妙蛙种子, the same stand-in the
+// world boss uses.
+inline constexpr uint32_t kDojangBossFallbackTypeId = 5020;
 // sc_shop_buy status bytes. The client's switch maps each of them to its own
 // text id; the meanings come from xml/description/shopresult (`Type`):
 //   1 成功, 2 元宝/钻石不足, 3 银两/金币不足, 4 声望不足, 5 积分不足,
@@ -423,6 +455,7 @@ class World {
   void OnBattleEliteRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -455,6 +488,13 @@ class World {
   // `unlockchapterid` has to be fully cleared (World::ChapterCompleted). Returns
   // false when the table names a chapter the stage list does not have.
   [[nodiscard]] bool DojangFeatureOpen(const Role* role) const;
+  // State of one dojang chapter for this role, walking the table in order: 3 when
+  // the role beat it, 2 when it is the next one on the chain (the first needs
+  // DojangFeatureOpen), 1 otherwise. 0 when the id is not in the table.
+  [[nodiscard]] uint8_t DojangChapterState(const Role* role, uint32_t chapter_id) const;
+  // The 馆长's spirit, weakened (kDojangBossWeakening) and fought at `level`.
+  [[nodiscard]] BattleActor DojangBossActor(const DojangChapterProto& chapter,
+                                           uint16_t level) const;
 
   Role* RoleOf(SessionState* session);
   // A socket that skips cs_account_login (the forced loading scene does) has no

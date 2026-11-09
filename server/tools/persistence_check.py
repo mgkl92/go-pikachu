@@ -24,7 +24,10 @@ What the check owns:
      a three hour rewind pays 30 points (360s each) and a long rewind is capped,
   8. 道馆 chapter states follow the database: with chapter 1006's dungeons
      inserted into dungeon_clear (the `unlockchapterid` gate of
-     xml/dojangchapter) chapter 1 must report state 2 while 2..16 stay locked.
+     xml/dojangchapter) chapter 1 must report state 2 while 2..16 stay locked,
+  9. 道馆 fight: beating chapter 1 pays the two items the card advertises, flips
+     the chapter to state 3, opens chapter 2, refuses a re-fight and survives a
+     restart.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -51,7 +54,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
                             mail_delete, mail_draw, mail_grant, mail_info,
-                            dojang_info)
+                            dojang_fight, dojang_info)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -59,7 +62,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -814,6 +817,66 @@ def main() -> int:
             and all(state == 1 for _, state in chapters[1:]),
             f"sweep={sweep_left} bought={bought} canBuy={can_buy} "
             f"chapters={chapters} trailing={trailing}")
+
+        print("phase 11: 道馆 fight pays the chapter's items and opens the next one")
+        # PM_DojangManager::sc_battle_dojang_fight @0x126289c: status, chapter,
+        # state, then a reward block and a fighter block. The fighter list cannot
+        # be empty (TK_SceneGame::loadArmy dereferences it), which is why this
+        # reply carries three units even though no action stream is played.
+        client = login(args.port, account)
+        bag_before = dict(bag_items(client))
+        fight = dojang_fight(client, 1)
+        client.close()
+        fighters = fight.get("fighters", [])
+        failures += not step(
+            "cs_battle_dojang_fight settles chapter 1 (state 3, two items)",
+            fight["status"] == 1 and fight["chapter"] == 1 and fight["state"] == 3
+            and fight["has_reward"] == 1
+            and [(row[0], row[3]) for row in fight["items"]] == [(7804, 1), (7230, 1)]
+            and fight["reward"] == [0, 0, 0, 0, 0] and fight["gers"] == [],
+            f"status={fight.get('status')} chapter={fight.get('chapter')} "
+            f"state={fight.get('state')} items={fight.get('items')} "
+            f"reward={fight.get('reward')}")
+        failures += not step(
+            "the settlement carries a non-empty fighter list (loadArmy crash guard)",
+            fight["has_fight"] == 1 and len(fighters) == 3 and fight["actions"] == 0
+            and fight["win"] == 1 and fight["has_double"] == 0 and fight["trailing"] == 0
+            and [(unit["slot"], unit["camp"]) for unit in fighters]
+            == [(1, 0), (0xFF, 1), (0xFF, 1)],
+            f"has_fight={fight.get('has_fight')} units={len(fighters)} "
+            f"slots={[(u['slot'], u['camp']) for u in fighters]} "
+            f"actions={fight.get('actions')} win={fight.get('win')} "
+            f"double={fight.get('has_double')} trailing={fight.get('trailing')}")
+        client = login(args.port, account)
+        bag_after = dict(bag_items(client))
+        repeat = dojang_fight(client, 1)
+        chapters_after = dojang_info(client)[2]
+        client.close()
+        failures += not step(
+            "the win paid the two fragments into the bag",
+            bag_after.get(7804, 0) == bag_before.get(7804, 0) + 1
+            and bag_after.get(7230, 0) == bag_before.get(7230, 0) + 1,
+            f"7804 {bag_before.get(7804, 0)} -> {bag_after.get(7804, 0)}, "
+            f"7230 {bag_before.get(7230, 0)} -> {bag_after.get(7230, 0)}")
+        failures += not step("a passed chapter refuses a re-fight",
+                             repeat["status"] == 2, f"status={repeat['status']}")
+        failures += not step(
+            "beating chapter 1 opens chapter 2 (1 = passed, 2 = open)",
+            chapters_after[0] == (1, 3) and chapters_after[1] == (2, 2)
+            and all(state == 1 for _, state in chapters_after[2:]),
+            f"chapters={chapters_after[:3]}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        chapters_restart = dojang_info(client)[2]
+        bag_restart = dict(bag_items(client))
+        client.close()
+        failures += not step(
+            "the dojang progress survives a SIGKILL",
+            chapters_restart[:2] == [(1, 3), (2, 2)]
+            and bag_restart.get(7804, 0) == bag_after.get(7804, 0)
+            and bag_restart.get(7230, 0) == bag_after.get(7230, 0),
+            f"chapters={chapters_restart[:2]} bag7804={bag_restart.get(7804, 0)}")
     finally:
         server.stop()
 

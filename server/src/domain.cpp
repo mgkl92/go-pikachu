@@ -77,6 +77,16 @@ uint8_t Role::DungeonStars(uint32_t dungeon_id) const {
   return it == dungeon_clears.end() ? 0 : it->second.stars;
 }
 
+bool Role::DojangCleared(uint32_t chapter_id) const {
+  return dojang_clears.find(chapter_id) != dojang_clears.end();
+}
+
+bool Role::RecordDojangClear(uint32_t chapter_id) {
+  if (!dojang_clears.insert(chapter_id).second) return false;
+  dojang_clears_dirty = true;
+  return true;
+}
+
 uint16_t Role::ChapterRewardState(uint32_t chapter_id) const {
   const auto it = chapter_rewards.find(chapter_id);
   return it == chapter_rewards.end() ? 0 : it->second;

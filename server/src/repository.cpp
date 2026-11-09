@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 12;
+constexpr int kSchemaVersion = 13;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -355,6 +355,20 @@ bool Repository::Migrate() {
     version = 12;
     if (!SetUserVersion(version)) return false;
   }
+  // v12 -> v13: 道馆 progress. The panel only shows three states per chapter
+  // (locked / open / passed) and the chain opens the next one off `passed`, so
+  // one row per beaten chapter is all that has to survive a restart.
+  if (version < 13) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS dojang_clear("
+              "role_id INTEGER NOT NULL,"
+              "chapter_id INTEGER NOT NULL,"
+              "cleared_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, chapter_id))")) {
+      return false;
+    }
+    version = 13;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -439,6 +453,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadDungeonAttempts(&role);
   LoadShopPurchases(&role);
   LoadMails(&role);
+  LoadDojangClears(&role);
   return role;
 }
 
@@ -628,8 +643,9 @@ bool Repository::SaveRole(Role& role) {
   const bool attempts_ok = SaveDungeonAttempts(role);
   const bool shop_ok = SaveShopPurchases(role);
   const bool mails_ok = SaveMails(role);
+  const bool dojang_ok = SaveDojangClears(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
-      !shop_ok || !mails_ok) {
+      !shop_ok || !mails_ok || !dojang_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -638,6 +654,7 @@ bool Repository::SaveRole(Role& role) {
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;
+  role.dojang_clears_dirty = false;
   return true;
 }
 
@@ -724,7 +741,34 @@ bool Repository::LoadMails(Role* role) {
     role->mails.push_back(std::move(mail));
   }
   return true;
-}bool Repository::SaveDungeonClears(const Role& role) {
+}
+
+bool Repository::LoadDojangClears(Role* role) {
+  Statement stmt(db_, "SELECT chapter_id FROM dojang_clear WHERE role_id=?1 ORDER BY chapter_id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->dojang_clears.insert(static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)));
+  }
+  return true;
+}
+
+bool Repository::SaveDojangClears(const Role& role) {
+  if (!role.dojang_clears_dirty) return true;
+  for (uint32_t chapter_id : role.dojang_clears) {
+    Statement stmt(db_,
+                   "INSERT INTO dojang_clear(role_id,chapter_id) VALUES(?1,?2) "
+                   "ON CONFLICT(role_id,chapter_id) DO NOTHING");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, chapter_id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save dojang clear failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::SaveDungeonClears(const Role& role) {
   if (!role.dungeon_clears_dirty) return true;
   for (const auto& [dungeon_id, clear] : role.dungeon_clears) {
     Statement stmt(db_,

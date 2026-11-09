@@ -57,10 +57,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `932fa4e` | **世界BOSS 面板数值**：新增 `0x3073`（`sc_nanm_init_state`）推 `u64 血池已掉` + `u64 个人累计`，`0x3084` 改发血池值；血量池 `NanmMaxHp()` 表推导 20,340，每场奖励 `伤害/10` 金币 | **真机**（结算 造成伤害 992 / 金币 99，面板 `992/20.34千` + `累计伤害:992 4.87%`，关掉重开仍是 992）+ 断言 |
 | `8240f66` | **`frida_ui_text.py` 坐标可用**：`world()` 补上 scale/anchor/`ignoreAnchorPointForPosition` 三段折叠（原来只累加 position），tap 改成内容框中心；逻辑→设备映射改成 CCEGLView 的 `frameSize 1080x2063 + 窗口 y=145 + 均匀 1.6875`（旧公式 `1.9131` 在屏幕顶部差 ~110 px）；新增 `--nodes` 列 `PM_/TK_/CCMenuItem` | **真机逐像素**（顶栏 `5.89千(363,360) / 120/120(996,360) / vsh11106(309,247) / 99%(1026,298)`，底栏 `队伍(94,2119) / 背包(282,2119) / 试炼(798,2119) / 竞技场(984,2119)`）|
 | `4f96c42` | **M11 切片 1 道馆 info**：`cs_battle_dojang_info` 0x27F5→0x27F6 按真实布局（`u32 剩余扫荡次数` / `u32 已买` / `u16 n + n×{u8 章节,u8 状态}` / `u32 可买`，**没有第五块**）+ `xml/dojangchapter`（16 行，`unlockchapterid=1006` 门槛）+ `DojangFeatureOpen`/链式解锁 + `tools/seed_chapter_progress.py` | **真机**（`剩余扫荡次数:3`、枯叶道馆出来 `挑战`、点它服务端收到 `0x27F7 in=1B`）+ 断言（vs 6c：16 章全 1；persistence 阶段 10：清完 1006 → 1 号章 = 2）|
+| `TBD-DOJANG-FIGHT` | **M11 切片 2 道馆战斗**：`cs_battle_dojang_fight` 0x27F7→0x27F8（`u8 章节`，不是 int）+ `dojang_clear`（schema v13）+ 链式解锁 + 一部分`WriteStructDatas`（**兵表不能为空，否则 `TK_SceneGame::loadArmy+468` SIGSEGV**，副本结算同一个坑一起修）+ 敌人由 `gerImage` 反查 `general`（第1章 7200 大翼黑龙）| **真机**（挑战 → 胜利页 + 两个碎片 → 确定 → 卡片变扫荡 → 重开面板下一章变挑战；世界BOSS 结算复验 `造成伤害 992 / 金币 99`）+ 断言（vs 6d、persistence 阶段 11）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（111 条断言）+
-`python3 tools/persistence_check.py`（十阶段 55 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（112 条断言）+
+`python3 tools/persistence_check.py`（十一阶段 61 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -107,7 +108,8 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > （`TK_RewardData::init`：coin/roleExp/gerExp/gold/reputation + 两张表），和
 > `PM_RewardInfo` 同一格式，服务端只有一份 `WriteRewardInfo`。
 > 规格与缺口见 `M10_MAIL.md`。
-> 下一步：**M11 切片 2 道馆战斗**（`cs_battle_dojang_fight`），然后 `harvest`/`buy`；
+> 下一步：**M11 切片 3 道馆扫荡**（`cs_battle_dojang_harvest` 0x27F9，请求体也是
+> `u8 章节`，`剩余扫荡次数` 要按天落库），然后 `buy`（0x27FB，`u32`）；
 > 再往后是动作流、其余货币渠道、充值、邮件线上产出渠道（首领/竞技场改走邮件）。
 
 ---
@@ -360,9 +362,15 @@ PreReadString          0x1129074
   把 27 个副本写进 `dungeon_clear` 即可打开（写入的就是 `cs_battle_challenge`
   会写的同一张表）。
 
-**下一步 = M11 切片 2**：`cs_battle_dojang_fight`（0x27F7，`u8 章节`）→ status 1 +
-`u8 章节, u8 状态(3)` + 开战块；通关落 `dojang_clear`（schema v13）并解锁下一章。
-之后 `harvest`（0x27F9，次数按天落库）/`buy`（0x27FB，`u32`）。
+**战斗已经通了**（M11 切片 2）：`cs_battle_dojang_fight`（0x27F7，body 是 **u8 章节**）
+→ status 1 + `u8 章节, u8 状态(3)` + 奖励块 + 兵表块；通关落 `dojang_clear`
+（schema v13）并解锁下一章。真机验：挑战 → 胜利页 + 两个碎片 → 确定 → 卡片变
+`扫荡`；重开面板下一章变 `挑战`。
+
+**下一步 = M11 切片 3**：`cs_battle_dojang_harvest`（0x27F9，`u8 章节`，`剩余扫荡次数`
+按天落库，status 1 时客户端自己把 `+0x1c` 减 1 再读 `u16 n + 奖励块`），然后
+`buy`（0x27FB，`u32`）。真机已经点过 `扫荡`：服务端收到 `0x27f9 in=1B`，回的 stub
+`u8 0` 什么都不做。
 
 ### 5.2.5 `frida_ui_text.py` 已修好（`8240f66`），用它找坐标
 
@@ -763,13 +771,17 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   改成了 12（`update role set level=12 where id=1`，改前备份在
   `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态
   就 `cp /tmp/pkq-db-before-level.db data/pkq.db`（记得先停服）。
-- **客户端现在停在「道馆」面板里**（2026-11-09 10:0x，本轮的冷启动）：主城 →
-  试炼(798,2119) → 道馆卡(540,750)，面板上是 `剩余扫荡次数:3` + 8 张卡
-  （枯叶道馆解锁、有 `挑战`；其余 7 张显示 `lockdesc`，再往下还有 8 张要滚动），
-  点过 `挑战`(439,711) → 服务端收到 `0x27F7`。**会话大概率是活的**，再动手前先截屏；
+- **客户端现在停在「世界BOSS 结算页」**（2026-11-09 11:4x，本轮最后一次冷启动）：
+  那次是复验 `WriteStructDatas` 重构后世界BOSS 没坏（`造成伤害:992 / 金币×99`）。
+  再动手前先截屏确认在哪一层。**道馆的真机状态**：第 1 章（枯叶）和第 2 章（彩虹）
+  已通关，卡片都是 `扫荡`；第 3 章（红莲）是 `挑战`；背包里有
+  `7804/7230/7805/7270` 各 1。
   服务端一重启就必须重跑 `bash tools/m5_launch.sh`（本轮模拟器中途死过一次，
   重跑 `emulator -avd pkq -writable-system -no-snapshot -no-boot-anim
   -gpu swiftshader_indirect` 30s 就能回来）。
+- **道馆进度也在 `data/pkq.db`**：`dojang_clear` 两行 `(role 1, 1)`、`(role 1, 2)`
+  （真机打出来的，不是夹具）；v12→v13 迁移前的整库备份在
+  `/tmp/pkq-db-before-dojang-fight.db`。
 - **道馆演示状态已写进 `data/pkq.db`**：`tools/seed_chapter_progress.py
   --db data/pkq.db --account vsh11106 --through 1006` 给 id=1 的角色写了 27 行
   `dungeon_clear`（三章…六章的 27 个副本，全 3 星）并把 `highest_stage` 提到 6；
@@ -797,8 +809,9 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   红点滞后，重开面板才回正。
 - `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
-- 服务端 `12381` 跑的是**最新二进制**（schema v12：`dungeon_clear` +
-  `chapter_reward` + `dungeon_attempt` + `shop_purchase` + `mail`；载入日志
+- 服务端 `12381` 跑的是**最新二进制**（schema v13：`dungeon_clear` +
+  `chapter_reward` + `dungeon_attempt` + `shop_purchase` + `mail` + `dojang_clear`；
+  载入日志
   `230 chapters, 2267 dungeons, 39 special dungeons` / `101 shops, 1336 goods` /
   `16 dojang chapters, unlocked at chapter 1006`），**本轮不带任何 `PKQ_*` env**
   （旧记录里的 `PKQ_NANM_STATE=4` 和 `PKQ_MAIL_DEMO=1` 是上一轮的形态）

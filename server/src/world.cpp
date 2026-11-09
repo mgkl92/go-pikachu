@@ -188,6 +188,58 @@ bool ChapterPerfect(const Role* role, const Catalog& catalog, const StageProto& 
   return true;
 }
 
+// One `p_fighter` record (0x60 bytes), in the order
+// TK_NetStructFight::structDatas @0x1d9b334 reads it. `slot` decides where
+// TK_SceneGame::loadArmy puts the node: <= 0 is the wild/monster grid (index
+// |slot|-1), 1..10 a player position, > 10 the enemy grid. `harm` (+0x48) is the
+// spirit's effect id, NOT a damage number: TK_NodeShow::init hands it to
+// NSGameHelper::setGerEffect, and a non-zero garbage value aborts the client.
+void WriteFighter(SerBuffer* out, uint64_t uid, uint16_t type, uint8_t slot, uint64_t hp,
+                  uint64_t max_hp, uint64_t attack, uint64_t speed, uint16_t pos,
+                  uint8_t camp) {
+  out->WriteU64(uid);
+  out->WriteU16(type);
+  out->WriteU8(slot);
+  out->WriteU64(hp);
+  out->WriteU64(max_hp);
+  out->WriteU64(attack);
+  out->WriteU64(speed);
+  out->WriteU16(pos);
+  out->WriteU16(pos);
+  out->WriteU8(camp);
+  out->WriteU8(0);
+  out->WriteU8(0);
+  out->WriteU32(0);  // +0x48 harm: must stay 0, see above
+  out->WriteU64(0);
+}
+
+// A one-round `structDatas` for TK_NetStructFight::sc_fight_request: the fighter
+// list, then an empty action stream and the result byte (sc_fight+0x19, read by
+// TK_SceneGame::delayOver). The list cannot be empty: TK_SceneGame::loadArmy
+// dereferences `**sc_fight` and crashes on a null first fighter (logcat:
+// TK_SceneGame::loadArmy+468 SIGSEGV), which is what the old `u16 0` payload
+// did — every settlement reply this server sent before M11 slice 2 was a
+// client-side crash waiting for the first real fight.
+// The enemy is written three times for the reason documented in OnNanmFight:
+// the result screen's 造成伤害 is (sum of the monsters' hp) - (hp left on that
+// grid node), so a phantom with the same slot and 0 hp keeps the number.
+// `enemy_max_hp` is separate from `enemy.max_hp` because the world boss draws its
+// bar from the season pool (NanmMaxHp), not from the spirit's table HP.
+void WriteStructDatas(SerBuffer* out, const BattleActor& player, const BattleActor& enemy,
+                      uint32_t enemy_damage, uint64_t enemy_max_hp, bool win) {
+  constexpr uint8_t kPlayerSlot = 1;
+  constexpr uint8_t kMonsterSlot = 0xFF;  // -1: wild/monster grid index 0
+  out->WriteU16(3);                       // fighter count
+  WriteFighter(out, 1, player.type_id, kPlayerSlot, player.max_hp, player.max_hp,
+               player.attack, player.speed, 1, 0);
+  WriteFighter(out, 2, enemy.type_id, kMonsterSlot, enemy_damage, enemy_max_hp, enemy.attack,
+               enemy.speed, 0xFFFF, 1);
+  WriteFighter(out, 3, enemy.type_id, kMonsterSlot, 0, enemy_max_hp, enemy.attack, enemy.speed,
+               0xFFFE, 1);
+  out->WriteU32(0);  // action stream: none (the client's action logic is a stub anyway)
+  out->WriteU8(win ? 1 : 0);
+}
+
 }  // namespace
 
 World::World(const Catalog* catalog, Repository* repository)
@@ -613,6 +665,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleEliteRefresh: OnBattleEliteRefresh(session, in, out); break;
     case kCmdBattleDungeonRaids: OnBattleDungeonRaids(session, in, out); break;
     case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
+    case kCmdDojangFight: OnDojangFight(session, in, out); break;
     case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
@@ -1543,11 +1596,19 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // the only reply the client acts on.
   out->WriteU8(kBattleStatusSettle);
   out->WriteU16(static_cast<uint16_t>(dungeon_id));
-  // sc_fight_request -> structDatas @0x1d9b334, mode 0: no action stream, just
-  // the u32 count and the result byte that lands in sc_fight+0x19.
-  out->WriteU16(0);  // mode
-  out->WriteU32(0);  // action count
-  out->WriteU8(result.win ? 1 : 0);
+  // sc_fight_request -> structDatas @0x1d9b334. The fighter list cannot be
+  // empty: TK_SceneGame::loadArmy dereferences it and the old `u16 0` payload
+  // was a guaranteed SIGSEGV the first time a real fight reached the scene
+  // (M11 slice 2 found it through the dojang; the dungeon UI is unreachable on
+  // this client, so nothing ever got here). The action stream stays empty.
+  uint64_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) damage_dealt += entry.damage;
+  }
+  damage_dealt = std::min<uint64_t>(damage_dealt, enemy.max_hp);
+  if (damage_dealt == 0) damage_dealt = 1;
+  WriteStructDatas(out, player, enemy, static_cast<uint32_t>(damage_dealt), enemy.max_hp,
+                   result.win);
   // sc_fight_reward -> p_reward: u16 hasReward (its low byte must be non-zero,
   // 0 ends the parse), u32 exp, u32 coin, u16 spirit rows, u32 reputation,
   // u16 item rows, u32 trailer. We send no spirit rows and no items.
@@ -1969,7 +2030,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
       }
       damage_dealt = static_cast<uint32_t>(std::min<uint64_t>(total, pool));
       // Same rate the panel advertises on the result screen (see the trailing
-      // write_unit/WriteU32 calls below): kNanmGoldPerDamage damage per gold.
+      // WriteU32 calls below): kNanmGoldPerDamage damage per gold.
       const uint64_t room = pool > dealt_before ? pool - dealt_before : 0;
       reward_gold = std::min<uint64_t>(damage_dealt, room) / kNanmGoldPerDamage;
       if (reward_gold != 0) {
@@ -1984,52 +2045,11 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // well formed when the role or the boss row is missing.
   if (player.max_hp == 0) player = MakeEnemy(*catalog_, kNanmBossTypeId, 1);
   if (boss.max_hp == 0) boss = MakeEnemy(*catalog_, nanm_boss_type_, nanm_boss_level_);
-  const uint32_t player_hp = player.max_hp;
-  auto write_unit = [out](uint64_t uid, uint16_t type, uint8_t slot,
-                          uint64_t hp, uint64_t max_hp, uint64_t attack,
-                          uint64_t speed, uint16_t pos, uint8_t camp,
-                          uint32_t harm) {
-    out->WriteU64(uid);
-    out->WriteU16(type);
-    out->WriteU8(slot);
-    out->WriteU64(hp);
-    out->WriteU64(max_hp);
-    out->WriteU64(attack);
-    out->WriteU64(speed);
-    out->WriteU16(pos);
-    out->WriteU16(pos);
-    out->WriteU8(camp);
-    out->WriteU8(0);
-    out->WriteU8(0);
-    out->WriteU32(harm);  // +0x48/0x4c: harm percentage shown by showHarm
-    out->WriteU64(0);
-  };
   out->WriteU8(1);        // result: 1 = win
   out->WriteU16(0);       // sc_nanm_fight prefix
-  out->WriteU16(3);       // structDatas fighter count
-  // `harm` (+0x48) is NOT a damage number: TK_NodeShow::init (0x1df74f4) loads it
-  // and hands it to NSGameHelper::setGerEffect @0x1143fa8 as the ger's effect id.
-  // Sending the fight damage there aborts the client (uncaught C++ exception
-  // inside TK_GerManager::getGerRealNameWithType, caught in logcat at
-  // TK_SceneGame::loadArmy -> TK_NodeShow::init+1104), so it stays 0. The result
-  // screen's 我方伤害排名 rows are filled from the action log instead, which this
-  // server does not send yet (actionCount = 0), hence "0（0%）".
-  write_unit(1, player.type_id, kPlayerSlot, player_hp, player_hp,
-             player.attack, player.speed, 1, 0, 0);
-  // The client sign-extends the u16 position; negative positions are the enemy side.
-  // Unit 2 keeps `damage_dealt` as its hp on purpose: the result screen's
-  // 造成伤害 is (sum of every monster hp) - (hp left on that grid node), and the
-  // phantom below owns the same slot with hp 0, so the subtraction cancels and
-  // the label reads exactly this number. Only the pool (max_hp) is table data.
-  write_unit(2, boss.type_id, kMonsterSlot, damage_dealt, pool, boss.attack,
-             boss.speed, 0xFFFF, 1, 0);
-  // Phantom: same slot, zero hp, keeps the damage from being subtracted back.
-  write_unit(3, boss.type_id, kMonsterSlot, 0, pool, boss.attack, boss.speed,
-             0xFFFE, 1, 0);
-  // actionID 10 (type 0xa) and target 2 + u16 12345 play without a crash but do
-  // not change the result numbers. Keep actionCount=0 as the stable path.
-  out->WriteU32(0);       // actionCount: no actions
-  out->WriteU8(1);        // sc_fight+0x19: win
+  // structDatas: the player, the 馆长/boss and the phantom that keeps
+  // 造成伤害 honest (see WriteStructDatas for why the third unit exists).
+  WriteStructDatas(out, player, boss, damage_dealt, pool, true);
   // After structDatas, sc_nanm_fight reads three more u32. The first one lands
   // in TK_NodeNanMan+0x64; the other two reach TK_SceneGame::setReward and
   // become initHulao's first two arguments, i.e. the counts of the two reward
@@ -2356,6 +2376,32 @@ bool World::DojangFeatureOpen(const Role* role) const {
   return ChapterCompleted(role, *catalog_, *chapter);
 }
 
+uint8_t World::DojangChapterState(const Role* role, uint32_t chapter_id) const {
+  // The chain walks the table in row order: the first chapter needs the feature
+  // gate, every later one needs its predecessor beaten. Beating a chapter never
+  // closes the ones behind it, so the walk only ever opens forward.
+  bool open = DojangFeatureOpen(role);
+  for (const DojangChapterProto& chapter : catalog_->dojang_chapters()) {
+    const bool passed = role != nullptr && role->DojangCleared(chapter.id);
+    if (chapter.id == chapter_id) {
+      if (passed) return kDojangStatePassed;
+      return open ? kDojangStateOpen : kDojangStateLocked;
+    }
+    open = passed;
+  }
+  return 0;
+}
+
+BattleActor World::DojangBossActor(const DojangChapterProto& chapter, uint16_t level) const {
+  const uint32_t type_id =
+      chapter.boss_type_id != 0 ? chapter.boss_type_id : kDojangBossFallbackTypeId;
+  BattleActor boss = MakeEnemy(*catalog_, type_id, level);
+  boss.max_hp = std::max<uint32_t>(1, boss.max_hp / kDojangBossWeakening);
+  boss.hp = boss.max_hp;
+  boss.attack = std::max<uint32_t>(1, boss.attack / kDojangBossWeakening);
+  return boss;
+}
+
 void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;  // cs_battle_dojang_info carries no parameters
   // PM_DojangManager::sc_battle_dojang_info @0x1262bc8, in wire order:
@@ -2370,22 +2416,91 @@ void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
 
   const std::vector<DojangChapterProto>& chapters = catalog_->dojang_chapters();
   out->WriteU16(static_cast<uint16_t>(chapters.size()));
-  // Chapter N only opens once N-1 has been beaten, and the first one needs the
-  // feature gate. No table records a beaten dojang chapter yet (that arrives
-  // with cs_battle_dojang_fight / schema v13), so today the chain stops after its
-  // first chapter: 1 = 2 and 2..16 stay locked with their lockdesc text.
-  bool open = DojangFeatureOpen(role);
   for (const DojangChapterProto& chapter : chapters) {
-    const uint8_t state = open ? kDojangStateOpen : kDojangStateLocked;
     out->WriteU8(static_cast<uint8_t>(chapter.id));
-    out->WriteU8(state);
-    open = false;
+    out->WriteU8(DojangChapterState(role, chapter.id));
   }
 
   out->WriteU32(kDojangBuyPerDay);
   if (chapters.empty()) {
     std::printf("[world] dojang info: xml/dojangchapter missing, sent an empty table\n");
   }
+}
+
+void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t chapter_id = 0;
+  // The body is one byte (see kCmdDojangFight). Reading it as an int, as
+  // protocol.yaml suggests, is what made the device log show chapter 0.
+  if (role == nullptr || !in->ReadU8(&chapter_id)) {
+    out->WriteU8(kDojangFightRefused);
+    return;
+  }
+  const DojangChapterProto* chapter = catalog_->FindDojangChapter(chapter_id);
+  // Only the chapter the chain has opened can be fought: a passed one shows the
+  // 扫荡 button instead (state 3), and a locked one has no controls at all.
+  if (chapter == nullptr || DojangChapterState(role, chapter_id) != kDojangStateOpen ||
+      role->gers.empty()) {
+    out->WriteU8(kDojangFightRefused);
+    return;
+  }
+  const Ger& ger = role->gers.front();
+  const GerProto* proto = catalog_->FindGer(ger.type_id);
+  if (proto == nullptr) {
+    out->WriteU8(kDojangFightRefused);
+    return;
+  }
+
+  const BattleActor player = MakeActor(*proto, ger.level);
+  const BattleActor boss = DojangBossActor(*chapter, ger.level);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
+  // The dojang tables carry no exp/coin columns, so the loot is the two items the
+  // card already advertises (chapter 1: 大翼黑龙石碎片 + 炎系键石碎片).
+  const BattleResult result = ResolveBattle(player, boss, seed, 0, 0);
+  std::vector<RewardEntry> loot;
+  if (result.win) {
+    if (chapter->reward_item1 != 0) {
+      loot.push_back(RewardEntry{1, chapter->reward_item1, 1});
+    }
+    if (chapter->reward_item2 != 0) {
+      loot.push_back(RewardEntry{1, chapter->reward_item2, 1});
+    }
+  }
+  uint32_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) damage_dealt += entry.damage;
+  }
+  // The last hit can overkill, and the scene puts this number on the boss unit's
+  // HP, so keep it inside the pool the same way the world-boss frame does.
+  damage_dealt = std::min<uint32_t>(damage_dealt, boss.max_hp);
+  if (damage_dealt == 0) damage_dealt = 1;  // the settlement shows a real number
+  const GrantedRewards granted = GrantRewards(role, loot);
+  // A win is what opens the next chapter, so it has to survive a restart: the
+  // state rides in dojang_clear (schema v13) and the SaveRole below also carries
+  // the loot into the bag.
+  const bool first_clear = result.win && role->RecordDojangClear(chapter_id);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kDojangFightOk);
+  out->WriteU8(chapter_id);
+  out->WriteU8(result.win ? kDojangStatePassed : kDojangStateOpen);
+  // u16 flag + PM_RewardInfo (five u32, item rows, spirit rows): the same block
+  // WriteRewardInfo emits for the mail and star-box rewards.
+  out->WriteU16(1);
+  std::vector<std::pair<uint32_t, uint32_t>> items;
+  for (const RewardEntry* entry : granted.items) items.emplace_back(entry->value, entry->count);
+  WriteRewardInfo(out, granted.coin, 0, 0, granted.gold, 0, items);
+  // u16 flag + structDatas. The fighter list cannot be empty: TK_SceneGame::
+  // loadArmy dereferences the first fighter and the old `u16 0` payload was a
+  // SIGSEGV in loadArmy+468 (logcat, first device run of this slice).
+  out->WriteU16(1);
+  WriteStructDatas(out, player, boss, damage_dealt, boss.max_hp, result.win);
+  // No second (2v2) replay.
+  out->WriteU16(0);
+  std::printf("[world] dojang fight role=%lld chapter=%u boss=%u lv=%u win=%d "
+              "first_clear=%d rounds=%u\n",
+              static_cast<long long>(role->id), chapter_id, boss.type_id, boss.level,
+              result.win ? 1 : 0, first_clear ? 1 : 0, result.rounds);
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

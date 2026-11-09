@@ -27,6 +27,7 @@ CMD_BATTLE_ELITE_GET = 0x2801
 CMD_BATTLE_ELITE_REFRESH = 0x2803
 CMD_BATTLE_DUNGEON_RAIDS = 0x27E6
 CMD_DOJANG_INFO = 0x27F5
+CMD_DOJANG_FIGHT = 0x27F7
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -485,18 +486,30 @@ def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
     """cs_battle_challenge (0x27DE): u8 status, and on 1 the settlement payload.
 
     TK_NetStructFight::sc_battle_challenge @0x1d9bfa4 reads three payloads in
-    order: sc_fight_request (structDatas mode 0 = u32 count then the result
-    byte), sc_fight_reward (p_reward) and sc_fight_sore (the star rating).
-    Status 0 has no branch there, so only 1 starts a fight on the client.
+    order: sc_fight_request (structDatas: u16 fighter count, the fighters, u32
+    action count, u8 win), sc_fight_reward (p_reward) and sc_fight_sore (the star
+    rating). Status 0 has no branch there, so only 1 starts a fight on the
+    client. The fighter count must be non-zero - TK_SceneGame::loadArmy
+    dereferences the first unit and an empty list is a SIGSEGV (M11_DOJANG.md).
     """
     r = Reader(client.call(CMD_BATTLE_CHALLENGE,
                            struct.pack(">BH", page, dungeon_id)).payload)
-    out = {"status": r.u8(), "mode": None, "actions": None, "win": -1,
+    out = {"status": r.u8(), "actions": None, "win": -1, "fighters": [],
            "exp": 0, "gold": 0, "score": 0, "dungeon": 0, "seed": 0, "log": []}
     if out["status"] != 1:
         return out
     r.u16()  # dungeon echo
-    out["mode"], out["actions"] = r.u16(), r.u32()
+    for _ in range(r.u16()):
+        uid, type_id, slot = r.u64(), r.u16(), r.u8()
+        hp, max_hp, attack, speed = r.u64(), r.u64(), r.u64(), r.u64()
+        pos, pos2, camp = r.u16(), r.u16(), r.u8()
+        r.u8(); r.u8()
+        harm, extra = r.u32(), r.u64()
+        out["fighters"].append({"uid": uid, "type": type_id, "slot": slot, "hp": hp,
+                                "max_hp": max_hp, "attack": attack, "speed": speed,
+                                "pos": pos, "pos2": pos2, "camp": camp,
+                                "harm": harm, "extra": extra})
+    out["actions"] = r.u32()
     out["win"] = r.u8()
     # p_reward: u16 hasReward, u32 exp, u32 coin, u16 spirit rows,
     # u32 reputation, u16 item rows, u32 trailer.
@@ -543,6 +556,46 @@ def dojang_info(client: "Client") -> tuple[int, int, list[tuple[int, int]], int,
     chapters = [(r.u8(), r.u8()) for _ in range(r.u16())]
     can_buy = r.u32()
     return sweep_left, bought, chapters, can_buy, len(r.data) - r.pos
+
+
+def dojang_fight(client: "Client", chapter_id: int) -> dict:
+    """cs_battle_dojang_fight (0x27F7, one u8 chapter id) -> the settlement reply.
+
+    PM_DojangManager::sc_battle_dojang_fight @0x126289c reads
+      u8 status, u8 chapterId, u8 state,
+      u16 1 + PM_RewardInfo (5 x u32, item rows, spirit rows),
+      u16 1 + structDatas (u16 fighter count, fighters, u32 actionCount, u8 win),
+      u16 0 (the third flag gates PM_LayerDoubleBattle).
+    The fighter list must not be empty: TK_SceneGame::loadArmy dereferences the
+    first fighter, and an empty list is a SIGSEGV on the device (M11_DOJANG.md).
+    """
+    r = Reader(client.call(CMD_DOJANG_FIGHT, bytes([chapter_id])).payload)
+    out = {"status": r.u8()}
+    if out["status"] != 1:
+        return out
+    out["chapter"], out["state"] = r.u8(), r.u8()
+    out["has_reward"] = r.u16()
+    out["reward"] = [r.u32() for _ in range(5)]
+    out["items"] = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    out["gers"] = [(r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
+    out["has_fight"] = r.u16()
+    fighters = []
+    for _ in range(r.u16()):
+        uid, type_id, slot = r.u64(), r.u16(), r.u8()
+        hp, max_hp, attack, speed = r.u64(), r.u64(), r.u64(), r.u64()
+        pos, pos2, camp = r.u16(), r.u16(), r.u8()
+        r.u8()   # padding
+        r.u8()   # padding
+        harm, extra = r.u32(), r.u64()
+        fighters.append({"uid": uid, "type": type_id, "slot": slot, "hp": hp,
+                         "max_hp": max_hp, "attack": attack, "speed": speed,
+                         "pos": pos, "pos2": pos2, "camp": camp,
+                         "harm": harm, "extra": extra})
+    out["fighters"] = fighters
+    out["actions"], out["win"] = r.u32(), r.u8()
+    out["has_double"] = r.u16()
+    out["trailing"] = len(r.data) - r.pos
+    return out
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
@@ -737,6 +790,14 @@ def run(port: int, account: str) -> bool:
         f"sweep={sweep_left} bought={dj_bought} canBuy={dj_can_buy} "
         f"chapters={dj_chapters} trailing={dj_trailing}")
 
+    # 6d. The fight is only legal for the chapter the chain has opened: a locked
+    # one answers a non-1 status and PM_DojangManager::sc_battle_dojang_fight
+    # returns without touching the UI. The body is one byte, so a u32 read (what
+    # protocol.yaml suggests) would answer for chapter 0 instead.
+    locked_fight = dojang_fight(client, 1)
+    failures += not step("cs_battle_dojang_fight refuses a locked chapter",
+                         locked_fight["status"] == 2, f"status={locked_fight['status']}")
+
     # 7. battle info (0x27DB) is {u8 type, u16 dungeonId}; the reply is
     # PM_BattleInfo::read: u8 type, u16 chapterId, u8 perfect, u16 n x
     # PM_DungeonInfo{u16 dungeonID, u16 restTimes, u8 bestScore, u16 resetTimes},
@@ -764,9 +825,13 @@ def run(port: int, account: str) -> bool:
     dungeon_id, seed, win = fight["dungeon"], fight["seed"], fight["win"]
     exp_gain, gold_gain, log = fight["exp"], fight["gold"], fight["log"]
     log_count = len(log)
-    failures += not step("the fight payload is an empty action stream",
-                         fight["mode"] == 0 and fight["actions"] == 0,
-                         f"mode={fight['mode']} actions={fight['actions']}")
+    failures += not step(
+        "the settlement carries a fighter list and no action stream",
+        fight["actions"] == 0 and len(fight["fighters"]) == 3
+        and [(unit["slot"], unit["camp"]) for unit in fight["fighters"]]
+        == [(1, 0), (0xFF, 1), (0xFF, 1)],
+        f"actions={fight['actions']} "
+        f"units={[(u['slot'], u['camp']) for u in fight['fighters']]}")
     failures += not step("the settlement reply carries the star rating",
                          fight["score"] == 3 and win == 1,
                          f"score={fight['score']} win={win}")

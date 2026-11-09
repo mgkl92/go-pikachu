@@ -6927,3 +6927,84 @@ state 1 会把 `lockdesc` 写进 `m_pTTFLockDesc`：那张「通关普通副本�
   真机用的是 `--through 1006`，27 个副本、`highest_stage` 提到 6；
   整库备份在 `/tmp/pkq-db-before-dojang.db`。
 - 客户端补丁/服务端都不用改：本次全部是协议与表驱动。
+
+---
+
+## 2026-11-09 ★ M11 切片 2：道馆能打了（`cs_battle_dojang_fight`），顺带修掉结算包体的崩溃
+
+这一轮把「挑战 → 战斗 → 胜利/奖励 → 下一章解锁」真机跑通了，但也第一次让
+`structDatas` 那条“空动作流”包体真正进了客户端 —— 它**会崩**。
+
+### 1. 第一次点「挑战」把客户端打回桌面
+
+```
+F DEBUG: backtrace:
+ #00 pc 0000000001e43498 libgame.so (TK_SceneGame::loadArmy()+468)
+ #01 pc 0000000001e44528 libgame.so (TK_SceneGame::init(sc_fight*, bool)+800)
+ #03 pc 0000000001e464a0 libgame.so (TK_SceneGame::create(sc_fight*)+44)
+ #04 pc 0000000001262a98 libgame.so (PM_DojangManager::sc_battle_dojang_fight(SerBuffer*)+508)
+```
+
+原因：`TK_SceneGame::loadArmy @0x1e432c4` 先 `ldr x0,[scene+0x4360]`（就是
+`TK_SceneGame::init` 存进去的 `sc_fight*`），再 `ldr x21,[x0]`（`sc_fight+0` =
+战数数组）→ `ldrh w19,[x21,#8]`（兵数）。我们的包体是
+`u16 0 + u32 动作数 0 + u8 win`，`sc_fight+0` 是空指针 → `+468` 处 SIGSEGV。
+
+**这条对整个项目都成立**：`cs_battle_challenge`（副本结算）一直发的是同一个空列表，
+只是副本界面在本客户端不可达，一直没人点过。世界BOSS 那条（`cs_nanm_fight`）发
+3 个单位所以没崩——`world.cpp` 里那段 `p_fighter` 注释就是 M6 的结论，这次把
+`write_unit` 提成 `WriteFighter` / `WriteStructDatas`，副本和道馆共用。
+
+### 2. 请求体与回包（实测）
+
+- `cs_battle_dojang_fight` 0x27F7 的 body 是 **1 字节**（`u8 章节`），
+  `cs_battle_dojang_harvest` 0x27F9 也是；只有 `_buy` 0x27FB 是 `u32`。
+  真机日志 `cmd=0x27f7 in=1B`、服务端日志 `[cs_battle_dojang_fight] 0`（按 u32 读
+  读到 0）都是证据。
+- 回包 0x27F8 = `u8 status(1)` + `u8 章节` + `u8 状态` + `u16 1` + `PM_RewardInfo`
+  + `u16 1` + `structDatas` + `u16 0`。`PM_RewardInfo::Read @0x11e9adc` 没有前导
+  u16（5×u32 直接开始），所以那两个 `u16 1` 是独立开关；第三个 `u16` 非 0 会走
+  `PM_LayerDoubleBattle`（2v2）。
+- 状态字节直接写 `state`：赢 = 3（卡片变 `扫荡`）、输 = 2。
+
+### 3. 敌人从哪来：`gerImage` 反查 `general`
+
+`xml/dojangchapter` 没有敌人数值列，每行只有馆长的图。但 `general` 表里
+`gercard/gercard2/3/4/gerchangecard*` 用的就是同一个 `car_ger_*.pvr.ccz` 命名：
+
+```
+第1章 gerImage=car_ger_17183  → general 7200 大翼黑龙（7星, atk 1156, hp 10380）
+第2章 gerImage=car_ger_17133  → general 7130 暴走皮神
+```
+
+所以 `Catalog` 里建了一张「图名 → type id」的索引（`FindGerByCardImage`），道馆
+直接用这张图对应的精灵当馆长。数值上按玩家出战精灵的等级出场、攻防各留 1/8
+（`kDojangBossWeakening`）：不给弱化的话 7 星精灵对刚进道馆的号是必输的。
+真机第 2 章：`boss=7130 lv=6 win=1 rounds=3`。
+
+### 4. 真机验收
+
+- 点 `挑战`(439,711)：进战斗场景 → **胜利** 页 → `我方伤害排名 妙蛙种子 0（0%）`
+  （动作流还是空的，与世界BOSS 同一个缺口）+ `获得奖励: 暴走皮神石碎片 雷系键石碎片`
+  + `确定`。
+- 点 `确定`(538,1547)：回道馆面板，被挑战那张卡变成 `扫荡`；`返回(990,247)` →
+  再进道馆，下一章（红莲）变成 `挑战`。**面板只在收到 0x27F6 时整片重画**，
+  打完一场后其余卡要重开面板才刷新（客户端行为，不是 bug）。
+- 库：`dojang_clear` 两行 `(1,1) (1,2)`，背包里有 `7804/7230/7805/7270` 各 1。
+
+### 5. 断言
+
+- `vertical_slice` 6d：新角色 `cs_battle_dojang_fight(1)` 回 status 2（未解锁不
+  发包），解析器按真实布局读回包（现在共 112 条）。
+- `persistence_check` 阶段 11：打完第 1 章的四段断言（结算内容、战斗单位
+  slot `1/0xFF/0xFF` + 尾部 0 字节、碎片进背包、重打被拒、`(1,3)/(2,2)`、
+  SIGKILL 后不变），现在共 61 条。
+
+### 6. 顺带修掉副本结算的同一个崩溃
+
+`cs_battle_challenge` 的 status 1 分支一直发 `u16 0 + u32 0 + u8 win`，也就是同一个
+空战斗列表。副本界面在本客户端不可达（§5.2.3），所以它从没被真机点过、也就没暴露
+——但任何人接 campaign 或补入口都会第一次就崩。本轮把它也换成
+`WriteStructDatas`（3 个单位、动作流仍为空），`vertical_slice` 的 `challenge()`
+同步改成解析兵表；世界BOSS 那条路径重构成同一个 helper 后**真机复验过**
+（`造成伤害: 992`、`金币 ×99`，和重构前一致）。

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#include <string_view>
 
 #include "pkq/tables.hpp"
 
@@ -22,6 +23,18 @@ std::string ReadFile(const std::string& path) {
 uint32_t ToU32(const std::string* text) {
   if (text == nullptr || text->empty()) return 0;
   return static_cast<uint32_t>(std::strtoul(text->c_str(), nullptr, 10));
+}
+
+// `car_ger/car_ger_17183.pvr.ccz` and `car_ger_17183.pvr.ccz` are the same
+// picture, so the index is keyed by the basename without the texture suffix.
+std::string CardImageKey(std::string_view image) {
+  const size_t slash = image.find_last_of('/');
+  if (slash != std::string_view::npos) image.remove_prefix(slash + 1);
+  constexpr std::string_view kSuffix = ".pvr.ccz";
+  if (image.size() > kSuffix.size() && image.substr(image.size() - kSuffix.size()) == kSuffix) {
+    image.remove_suffix(kSuffix.size());
+  }
+  return std::string(image);
 }
 
 // Numeric value of `name="123"` inside one raw tag. The tables write
@@ -65,6 +78,14 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
     proto.attack = ToU32(row.Get("gerAttack"));
     proto.hp = ToU32(row.Get("gerHpMax"));
+    // Every form of the spirit, so a dojang row's `gerImage` (which is the 3rd
+    // card of the 馆长's spirit) resolves back to the type id.
+    for (const char* key : {"gercard", "gercard2", "gercard3", "gercard4", "gerchangecard1",
+                            "gerchangecard2"}) {
+      if (const std::string* image = row.Get(key); image != nullptr && !image->empty()) {
+        ger_card_index_.try_emplace(CardImageKey(*image), proto.type_id);
+      }
+    }
     gers_[proto.type_id] = std::move(proto);
   }
 
@@ -181,6 +202,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       if (const std::string* desc = row.Get("lockdesc")) chapter.lock_desc = *desc;
       chapter.reward_item1 = ToU32(row.Get("reward1"));
       chapter.reward_item2 = ToU32(row.Get("reward2"));
+      if (const std::string* image = row.Get("gerImage")) {
+        chapter.boss_type_id = FindGerByCardImage(*image);
+      }
       dojang_chapters_.push_back(std::move(chapter));
     }
   }
@@ -403,6 +427,11 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
 const GerProto* Catalog::FindGer(uint32_t type_id) const {
   const auto it = gers_.find(type_id);
   return it == gers_.end() ? nullptr : &it->second;
+}
+
+uint32_t Catalog::FindGerByCardImage(std::string_view image) const {
+  const auto it = ger_card_index_.find(CardImageKey(image));
+  return it == ger_card_index_.end() ? 0 : it->second;
 }
 
 const StageProto* Catalog::FindStage(uint32_t id) const {
