@@ -56,10 +56,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `32cf920` | **M10 切片 2 邮件**：`cs_mail_draw_all` 0x2CB6→0x2CB7（聚合一个 `p_reward` 块）+ `cs_mail_delete` 0x2C90→0x2C91 + `p_reward`/`TK_RewardData` 布局 | **真机**（批量领取弹窗 + `经验果实*3` + 「没有邮件可领取了」+ 详情「关闭」删信）+ 断言（7 条 + SIGKILL 1 条）|
 | `932fa4e` | **世界BOSS 面板数值**：新增 `0x3073`（`sc_nanm_init_state`）推 `u64 血池已掉` + `u64 个人累计`，`0x3084` 改发血池值；血量池 `NanmMaxHp()` 表推导 20,340，每场奖励 `伤害/10` 金币 | **真机**（结算 造成伤害 992 / 金币 99，面板 `992/20.34千` + `累计伤害:992 4.87%`，关掉重开仍是 992）+ 断言 |
 | `8240f66` | **`frida_ui_text.py` 坐标可用**：`world()` 补上 scale/anchor/`ignoreAnchorPointForPosition` 三段折叠（原来只累加 position），tap 改成内容框中心；逻辑→设备映射改成 CCEGLView 的 `frameSize 1080x2063 + 窗口 y=145 + 均匀 1.6875`（旧公式 `1.9131` 在屏幕顶部差 ~110 px）；新增 `--nodes` 列 `PM_/TK_/CCMenuItem` | **真机逐像素**（顶栏 `5.89千(363,360) / 120/120(996,360) / vsh11106(309,247) / 99%(1026,298)`，底栏 `队伍(94,2119) / 背包(282,2119) / 试炼(798,2119) / 竞技场(984,2119)`）|
+| `d1e07c5` | **M11 切片 1 道馆 info**：`cs_battle_dojang_info` 0x27F5→0x27F6 按真实布局（`u32 剩余扫荡次数` / `u32 已买` / `u16 n + n×{u8 章节,u8 状态}` / `u32 可买`，**没有第五块**）+ `xml/dojangchapter`（16 行，`unlockchapterid=1006` 门槛）+ `DojangFeatureOpen`/链式解锁 + `tools/seed_chapter_progress.py` | **真机**（`剩余扫荡次数:3`、枯叶道馆出来 `挑战`、点它服务端收到 `0x27F7 in=1B`）+ 断言（vs 6c：16 章全 1；persistence 阶段 10：清完 1006 → 1 号章 = 2）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（109 条断言）+
-`python3 tools/persistence_check.py`（九阶段 52 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（111 条断言）+
+`python3 tools/persistence_check.py`（十阶段 55 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -106,7 +107,8 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > （`TK_RewardData::init`：coin/roleExp/gerExp/gold/reputation + 两张表），和
 > `PM_RewardInfo` 同一格式，服务端只有一份 `WriteRewardInfo`。
 > 规格与缺口见 `M10_MAIL.md`。
-> 下一步：动作流、其余货币渠道、充值、邮件线上产出渠道（首领/竞技场改走邮件）。
+> 下一步：**M11 切片 2 道馆战斗**（`cs_battle_dojang_fight`），然后 `harvest`/`buy`；
+> 再往后是动作流、其余货币渠道、充值、邮件线上产出渠道（首领/竞技场改走邮件）。
 
 ---
 
@@ -243,9 +245,10 @@ PreReadString          0x1129074
 
 **结论先行（2026-11-09 真机）：本客户端（fix28 = fix12 + `--m6/--m6b/--m10`）
 里「副本 / 星级宝箱 / 章节宝箱 / 扫荡」这条链的 UI 进不去**，所以这四项只能停在
-协议级断言。证据在 §5.2.3；下一步要么接受 M8 只做协议，要么去接
-campaign(`cs_xbattle_*`)。**道馆面板能开**（`剩余扫荡次数:0` + 8 张道馆卡），
-但卡片点不动，因为 `cs_battle_dojang_info` 还是零填充的 stub——布局已解出，见 §5.2.4。
+协议级断言。证据在 §5.2.3；campaign(`cs_xbattle_*`) 仍是备选路线。
+**道馆已经走通第一步**（§5.2.4 / `M11_DOJANG.md`）：`剩余扫荡次数:3`，枯叶道馆
+卡片可点（`挑战`），点它服务端能收到 `cs_battle_dojang_fight`。下一步是它的
+切片 2（开战 + 通关落库 + 解锁下一章）。
 
 1. ~~补一张真机图：金币图标~~ **已拿到**（`state 4` 冷启动 → 点卡 → 面板上直接
    弹出「恭喜主人获得 / 金币*5.00千 / 领取」，`0x30A5` 的
@@ -336,34 +339,30 @@ campaign(`cs_xbattle_*`)。**道馆面板能开**（`剩余扫荡次数:0` + 8 �
 所以每次登录客户端都从第 1 步重放引导（真机表现为每次冷启动都弹
 「新的冒险开启了…」）。要给它一个真实/可配置的值，得先定「189 = 已跳过」这种语义。
 
-### 5.2.4 道馆：面板能开，卡片点不动（2026-11-09）
+### 5.2.4 道馆：**卡片已能点**（2026-11-09，M11 切片 1 已收口）
 
-路径：`试炼 (798,2119)` → 试炼窟第二张卡「道馆」`(540,750)` →
-`PM_LayerDojangMain` 打开，显示 `剩余扫荡次数:0` + 8 张卡（枯叶/彩虹/红莲/华蓝/
-尼比/常磐/金黄/桔梗），`cs_battle_dojang_info` 0x27F5 有请求。**点卡片无任何反应**
-（服务端无包）。
+规格与证据全部搬到 `M11_DOJANG.md`（本文件不再复述）。一句话：
 
-根因：info 的 stub 回的是 16 字节零填充，章节状态表为空 → 每张卡的
-`PM_NodeDojangUnit::onResetWnd @0x1992584` 走「未解锁」分支，点击被吞。
+- `cs_battle_dojang_info`（0x27F5 → 0x27F6）已按真实布局实现：
+  `u32 剩余扫荡次数`、`u32 今日已买`、`u16 n + n×{u8 章节, u8 状态}`、`u32 今日可买`。
+  **没有第五块**（旧文档的「`+0x2c` openLayer 之后还有一块」是把客户端自己的成员
+  当成了回包字段）。
+- 状态语义：`1` = 未解锁（显示该行 `lockdesc`）、`2` = 可挑战（`m_pNodeUnPassed`，
+  `挑战`/`扫荡` 在这层）、`3` = 已通关（`m_pNodePassed`）、`0`/缺项 = 什么都不显示
+  （旧 stub 的现场，点击被吞）。
+- **旧结论「`onResetWnd` 只跑一次」是错的**：`PM_LayerDojangMain::onServerMsgRecv
+  @0x1465cc0` 收到 0x27F6 会重跑 `onResetWnd`，面板会重画。只跑一次的是
+  `剩余扫荡次数` 那一行（只在 0x27FA/0x27FC 时刷）。
+- **请求体是 1 字节**：`cs_battle_dojang_fight`/`_harvest` 发 `u8 chapterId`
+  （`protocol.yaml` 写的 `int` 是错的），`_buy` 才是 `u32`。真机 `0x27f7 in=1B` 已证。
+- 门槛：第一座道馆要 `xml/dojangchapter` 的 `unlockchapterid`（1006 = 普通第6章）
+  整章通关，之后链式。演示库用 `tools/seed_chapter_progress.py --through 1006`
+  把 27 个副本写进 `dungeon_clear` 即可打开（写入的就是 `cs_battle_challenge`
+  会写的同一张表）。
 
-`PM_DojangManager::sc_battle_dojang_info @0x1262bc8` 解出的真实布局：
-
-| 顺序 | 类型 | 落点 |
-|---|---|---|
-| 1 | `u32` | 剩余次数 `+0x1c`（面板那行「剩余扫荡次数:%d」就是它）|
-| 2 | `u32` | 今日已买次数 `+0x24` |
-| 3 | `u16 n` | 章节状态条数 |
-| 4 | `n × {u8 chapterId, u8 state}` | `std::map<int,int>` 章节状态，`state` 在卡的 `onResetWnd` 里按 1/2/3 分支 |
-| 5 | `u32` | 可买次数 `+0x20` |
-| 6 | `u32` | 仅当 `+0x2c`（openLayer）非 0 时后面还有一块，未解 |
-
-**坑**：`PM_LayerDojangMain::onResetWnd @0x1465ad4` 只跑一次（面板创建时），
-所以 info 必须在**同一个回包里**把章节状态带上来，晚一帧就再也不重画
-（和 §5.2.2 的「累计伤害只画一次」同一类）。
-
-道馆剩下的三条（`cs_battle_dojang_fight` 0x27F7 / `_harvest` 0x27F9 /
-`_buy` 0x27FB）应答布局见 `protocol.yaml`，配置在 `xml/dojangchapter`（8 章 +
-`unlockchapterid` 链 / `dojangchapter` 里每章两个 reward id）。
+**下一步 = M11 切片 2**：`cs_battle_dojang_fight`（0x27F7，`u8 章节`）→ status 1 +
+`u8 章节, u8 状态(3)` + 开战块；通关落 `dojang_clear`（schema v13）并解锁下一章。
+之后 `harvest`（0x27F9，次数按天落库）/`buy`（0x27FB，`u32`）。
 
 ### 5.2.5 `frida_ui_text.py` 已修好（`8240f66`），用它找坐标
 
@@ -764,9 +763,18 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   改成了 12（`update role set level=12 where id=1`，改前备份在
   `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态
   就 `cp /tmp/pkq-db-before-level.db data/pkq.db`（记得先停服）。
-- **客户端现在停在试炼窟 / 主城**：最后一次冷启动是 `m5_launch.sh`（04:47），
-  之后按过 试炼(798,2119) → 道馆卡(540,750) → 返回 (990,240)，**会话还活着**。
-  再动手前先截屏确认在哪一层。
+- **客户端现在停在「道馆」面板里**（2026-11-09 10:0x，本轮的冷启动）：主城 →
+  试炼(798,2119) → 道馆卡(540,750)，面板上是 `剩余扫荡次数:3` + 8 张卡
+  （枯叶道馆解锁、有 `挑战`；其余 7 张显示 `lockdesc`，再往下还有 8 张要滚动），
+  点过 `挑战`(439,711) → 服务端收到 `0x27F7`。**会话大概率是活的**，再动手前先截屏；
+  服务端一重启就必须重跑 `bash tools/m5_launch.sh`（本轮模拟器中途死过一次，
+  重跑 `emulator -avd pkq -writable-system -no-snapshot -no-boot-anim
+  -gpu swiftshader_indirect` 30s 就能回来）。
+- **道馆演示状态已写进 `data/pkq.db`**：`tools/seed_chapter_progress.py
+  --db data/pkq.db --account vsh11106 --through 1006` 给 id=1 的角色写了 27 行
+  `dungeon_clear`（三章…六章的 27 个副本，全 3 星）并把 `highest_stage` 提到 6；
+  改前整库备份在 `/tmp/pkq-db-before-dojang.db`。这是打开道馆第一座（枯叶）的
+  前置，**不是**作弊代码——写的就是 `cs_battle_challenge` 会写的那张表。
 - **验收脚本已加闸门**：`vertical_slice.py` / `persistence_check.py` 现在拒绝
   跑在 `12381` 上（那是手机在用的库）。这个库里还留着历史遗留的几十个
   `vsi*` / `guest_*` 角色，别再往上写；要测就起临时服 + 临时 db。
@@ -789,10 +797,11 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   红点滞后，重开面板才回正。
 - `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
-- 服务端 `12381` 跑的是**最新二进制**（schema v11：`dungeon_clear` +
+- 服务端 `12381` 跑的是**最新二进制**（schema v12：`dungeon_clear` +
   `chapter_reward` + `dungeon_attempt` + `shop_purchase` + `mail`；载入日志
-  `230 chapters, 2267 dungeons, 39 special dungeons` 后跟
-  `101 shops, 1336 goods`），带 `PKQ_NANM_STATE=4` 和 `PKQ_MAIL_DEMO=1`
+  `230 chapters, 2267 dungeons, 39 special dungeons` / `101 shops, 1336 goods` /
+  `16 dojang chapters, unlocked at chapter 1006`），**本轮不带任何 `PKQ_*` env**
+  （旧记录里的 `PKQ_NANM_STATE=4` 和 `PKQ_MAIL_DEMO=1` 是上一轮的形态）
   （后者只在登录时、1 号箱为空时塞**两封**「系统信息」邮件：一封带 3 个经验果、
   一封没奖励，真机验收全靠它），没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，
   真实领奖走 `cs_nanm_get_reward`）。

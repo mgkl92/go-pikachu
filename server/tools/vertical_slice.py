@@ -26,6 +26,7 @@ CMD_BATTLE_ELITE = 0x27FE
 CMD_BATTLE_ELITE_GET = 0x2801
 CMD_BATTLE_ELITE_REFRESH = 0x2803
 CMD_BATTLE_DUNGEON_RAIDS = 0x27E6
+CMD_DOJANG_INFO = 0x27F5
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -528,6 +529,22 @@ def elite_list(client: "Client") -> list[tuple[int, int, int, tuple, list]]:
     return rows
 
 
+def dojang_info(client: "Client") -> tuple[int, int, list[tuple[int, int]], int, int]:
+    """cs_battle_dojang_info (0x27F5): the panel's four fields and no trailer.
+
+    PM_DojangManager::sc_battle_dojang_info @0x1262bc8 reads
+    u32 剩余扫荡次数, u32 今日已买次数, u16 n + n x {u8 chapterId, u8 state} and
+    u32 今日可买次数. The leftover byte count is what proves there is no fifth
+    field (the handoff docs used to claim an `openLayer` u32 came last).
+    """
+    r = Reader(client.call(CMD_DOJANG_INFO).payload)
+    sweep_left = r.u32()
+    bought = r.u32()
+    chapters = [(r.u8(), r.u8()) for _ in range(r.u16())]
+    can_buy = r.u32()
+    return sweep_left, bought, chapters, can_buy, len(r.data) - r.pos
+
+
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
                                                list[tuple[int, int, int, int]]]:
     """Parse sc_battle_progress: three lists and no status byte.
@@ -702,6 +719,23 @@ def run(port: int, account: str) -> bool:
     failures += not step("a refused challenge costs nothing",
                          role_snapshot(client)["energy"] == energy_before,
                          f"energy {energy_before} -> {role_snapshot(client)['energy']}")
+
+    # 6c. 道馆 (function type 813) card states. PM_LayerDojangMain builds one card
+    # per xml/dojangchapter row before the reply lands and PM_LayerDojangMain::
+    # onServerMsgRecv @0x1465cc0 re-runs onResetWnd when 0x27F6 arrives. A card is
+    # only clickable in state 2 (m_pNodeUnPassed + 挑战/扫荡) or 3 (m_pNodePassed);
+    # state 1 shows m_pNodeLocked and the row's lockdesc, and a missing key (0)
+    # hides every control, which is why the old zero stub made clicks dead.
+    # A fresh role has not cleared chapter 1006 (xml/dojangchapter
+    # `unlockchapterid`), so all 16 chapters are locked.
+    sweep_left, dj_bought, dj_chapters, dj_can_buy, dj_trailing = dojang_info(client)
+    failures += not step(
+        "cs_battle_dojang_info (16 chapters, all locked before chapter 1006)",
+        sweep_left == 3 and dj_bought == 0 and dj_can_buy == 3 and dj_trailing == 0
+        and [chapter for chapter, _ in dj_chapters] == list(range(1, 17))
+        and all(state == 1 for _, state in dj_chapters),
+        f"sweep={sweep_left} bought={dj_bought} canBuy={dj_can_buy} "
+        f"chapters={dj_chapters} trailing={dj_trailing}")
 
     # 7. battle info (0x27DB) is {u8 type, u16 dungeonId}; the reply is
     # PM_BattleInfo::read: u8 type, u16 chapterId, u8 perfect, u16 n x

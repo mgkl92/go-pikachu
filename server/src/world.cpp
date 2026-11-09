@@ -612,6 +612,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleEliteGet: OnBattleEliteGet(session, in, out); break;
     case kCmdBattleEliteRefresh: OnBattleEliteRefresh(session, in, out); break;
     case kCmdBattleDungeonRaids: OnBattleDungeonRaids(session, in, out); break;
+    case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
     case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
@@ -2339,6 +2340,52 @@ void World::OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer
   std::printf("[world] raid role=%lld dungeon=%u energy=%u exp=%u gold=%u\n",
               static_cast<long long>(role->id), dungeon_id, energy_cost, reward_exp,
               reward_gold);
+}
+
+bool World::DojangFeatureOpen(const Role* role) const {
+  // xml/dojangchapter's root `unlockchapterid` (1006) is the only machine-readable
+  // gate in the table: it names the normal chapter that has to be fully cleared
+  // before the first 道馆 opens. The per-row `lockdesc` strings describe a later,
+  // per-chapter gate (第15/20/25/…章) that has no numeric column, so they stay a
+  // display text for locked cards; the chapter chain is the dojang itself (see
+  // OnDojangInfo).
+  const uint32_t gate = catalog_->dojang_unlock_chapter();
+  if (gate == 0) return true;
+  const StageProto* chapter = catalog_->FindStage(gate);
+  if (chapter == nullptr) return false;
+  return ChapterCompleted(role, *catalog_, *chapter);
+}
+
+void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_battle_dojang_info carries no parameters
+  // PM_DojangManager::sc_battle_dojang_info @0x1262bc8, in wire order:
+  //   u32 剩余扫荡次数, u32 今日已买次数, u16 n + n x {u8 chapterId, u8 state},
+  //   u32 今日可买次数 (see the kCmdDojangInfo comment for the offsets).
+  // PM_LayerDojangMain::onServerMsgRecv @0x1465cc0 re-runs the panel's
+  // onResetWnd when this frame arrives, so the states only have to be right in
+  // this one reply - the cards are built from the template map before it lands.
+  const Role* role = RoleOf(session);
+  out->WriteU32(kDojangSweepPerDay);
+  out->WriteU32(0);  // 今日已买次数: cs_battle_dojang_buy is not implemented yet
+
+  const std::vector<DojangChapterProto>& chapters = catalog_->dojang_chapters();
+  out->WriteU16(static_cast<uint16_t>(chapters.size()));
+  // Chapter N only opens once N-1 has been beaten, and the first one needs the
+  // feature gate. No table records a beaten dojang chapter yet (that arrives
+  // with cs_battle_dojang_fight / schema v13), so today the chain stops after its
+  // first chapter: 1 = 2 and 2..16 stay locked with their lockdesc text.
+  bool open = DojangFeatureOpen(role);
+  for (const DojangChapterProto& chapter : chapters) {
+    const uint8_t state = open ? kDojangStateOpen : kDojangStateLocked;
+    out->WriteU8(static_cast<uint8_t>(chapter.id));
+    out->WriteU8(state);
+    open = false;
+  }
+
+  out->WriteU32(kDojangBuyPerDay);
+  if (chapters.empty()) {
+    std::printf("[world] dojang info: xml/dojangchapter missing, sent an empty table\n");
+  }
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

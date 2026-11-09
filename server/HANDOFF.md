@@ -10,26 +10,30 @@
 ## 1. 一句话现状
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》(v9.7.1) 的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6、M7 完成；M8 切片 1–11、M9 切片 1–2、M10 切片 1–2
-已落地**，schema v11。真机冷启动可以进主城，已真机验过：建号 / 选精灵 /
+SQLite 持久化、真机联调）。**M6、M7 完成；M8 切片 1–11、M9 切片 1–2、M10 切片 1–2、
+M11 切片 1 已落地**，schema v12。真机冷启动可以进主城，已真机验过：建号 / 选精灵 /
 世界BOSS（面板+结算+战报+领奖）/ 邮件（列表/领取/批量/删除）/ 商店购买 /
-买体力 / 道馆面板（能开）**；顶栏 `金币 6.00千 / 体力 120/120` 正常（体力上限由
-**客户端补丁** `patch_client_loading.py --m10` 写入，服务端无解，见
-`HANDOFF_NEXT.md` §1）。**副本链路（副本/星级宝箱/章节宝箱/扫荡）在客户端里
-没有入口**，只有协议与断言，见下方「当前任务」。
+买体力 / **道馆面板（`剩余扫荡次数:3`，枯叶道馆卡片可点、有 `挑战`）**；顶栏
+`金币 5.89千 / 体力 120/120` 正常（体力上限由**客户端补丁**
+`patch_client_loading.py --m10` 写入，服务端无解，见 `HANDOFF_NEXT.md` §1）。
+**副本链路（副本/星级宝箱/章节宝箱/扫荡）在客户端里没有入口**，只有协议与断言，
+见下方「当前任务」。
 
 **返回箭头的“流程断点”已撤销**（2026-11-08）：试炼窟 / 世界BOSS / 商店三个面板的
 右上箭头都**能点**（设备坐标 `(990, 247)`），旧结论是上一轮把 x 写成 870 造成的误判，
 见 `NEXT_STEP.md` 2026-11-08「箭头能点」。同轮真机验完**商店购买**
 （樱桃果 500 金币，顶栏 6.00千 → 5.50千）。
 
-**当前任务**（2026-11-09 更新）：真机路线已经走到头 —— 「副本 / 星级宝箱 /
-章节宝箱 / 扫荡」这四项在本客户端（fix28）里**没有入口**（“冒险”按钮是空的死节点，
-证据见 `HANDOFF_NEXT.md` §5.2.3 / `M8_DUNGEONS.md` §5），只能停在协议级断言；
-「道馆」面板能开但卡片点不动，因为 `cs_battle_dojang_info` 还是零填充 stub
-（布局已解出，见 `HANDOFF_NEXT.md` §5.2.4）。所以下一步是二选一：
-**① 实现道馆协议（`dojang_info` 先行）→ 让卡片能点；② 接 campaign
-(`cs_xbattle_*`) 作为副本的真机出口**。开工前先问用户选哪条。
+**当前任务**（2026-11-09 更新，M11 切片 1 之后）：用户选了“道馆”这条线。
+`cs_battle_dojang_info`（0x27F5）已按真实布局实现（规格 `M11_DOJANG.md` §2.2）：
+面板 `剩余扫荡次数:3`、枯叶道馆卡片显示馆长/精灵卡/奖励 + `挑战`、其余 15 张显示
+各自的 `lockdesc`，点 `挑战` 服务端能收到 `cs_battle_dojang_fight`（0x27F7，
+**payload 是 1 字节的章节 id**，`protocol.yaml` 写的 `int` 是错的）。
+下一步就是 **M11 切片 2：`cs_battle_dojang_fight`**（开战 + 结算 + 通关落库
+`dojang_clear` schema v13 + 解锁下一章），然后 `harvest`（0x27F9）/`buy`（0x27FB）。
+「副本 / 星级宝箱 / 章节宝箱 / 扫荡」在本客户端（fix28）里**仍然没有入口**
+（“冒险”按钮是空的死节点，证据见 `HANDOFF_NEXT.md` §5.2.3 / `M8_DUNGEONS.md` §5），
+只能停在协议级断言；campaign 是另一条可选路线，用户这轮没选。
 另外 `tools/frida_ui_text.py` 的坐标已修到逐像素可用，找按钮先跑它（§5.2.5）。
 
 **用户定的方向**：先把真客户端的所有流程跑通，之后再改 UI / 加新功能模块。
@@ -49,7 +53,7 @@ SQLite 持久化、真机联调）。**M6、M7 完成；M8 切片 1–11、M9 �
 | `HANDOFF_M6.md` | ~20 KB | **§6 四十条「不要重复的判断」**、§5 崩溃根因、§7 地址表 | **已归档，不改** |
 | `HANDOFF_ARCHIVE_2026-10.md` | 中 | 2026-10 的环境与逆向记录（模拟器、帧头差异、24 个工具） | **已冻结，不改** |
 | `CLIENT_HARNESS.md` | 中 | 客户端联调环境细节（SO 补丁、frida、adb reverse） | 环境变了再改 |
-| `M7_PERSISTENCE.md` / `M8_DUNGEONS.md` / `M9_ECONOMY.md` / `M10_MAIL.md` | 中 | 改对应模块时看规格与验收表 | 改模块时同步 |
+| `M7_PERSISTENCE.md` / `M8_DUNGEONS.md` / `M9_ECONOMY.md` / `M10_MAIL.md` / `M11_DOJANG.md` | 中 | 改对应模块时看规格与验收表 | 改模块时同步 |
 | `PROTOCOL_REAL.md` | 中 | 反编译出来的真实布局（`cs_role_info` 62 字段等） | 有新的反编译结论时 |
 | `protocol.yaml` | 327 KB | 只 `grep`，**禁止整读** | 不用改 |
 
@@ -67,10 +71,10 @@ ctest --test-dir build
 
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1     # 109 条断言
+python3 tools/vertical_slice.py 12384 vs1     # 111 条断言
 python3 tools/vertical_slice.py 12384 vs2     # 同一个 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 52 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十阶段 55 条断言（自起自停）
 ```
 
 `vertical_slice` 必须**同一个 db 用两个账号各跑一遍全绿**（状态是持久化的）；

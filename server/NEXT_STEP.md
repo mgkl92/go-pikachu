@@ -6857,3 +6857,73 @@ u32  -> +0x2c  setOpenLayer（非 0 时后面还有一块，未解）
 `cs_role_get_guide_state`（0x27A9）恒回 `u16 0`，所以每次登录客户端都把新手引导
 从第 1 步重放（每次冷启动都会弹「新的冒险开启了…」）。要收掉得先定义
 「189 = 已跳过」之类的语义并落库。
+
+---
+
+## 2026-11-09 ★ M11 切片 1：道馆卡片能点了（`cs_battle_dojang_info`）
+
+用户二选一里选了「道馆」。这一轮只做 info（`M11_DOJANG.md` 有完整规格），但它把
+上一轮卡住的两件事一起解决了：面板数值、卡片可点。
+
+### 1. 为什么卡片点不动——两个错误叠加
+
+`cs_battle_dojang_info` 的 stub 回的是 16 字节零填充，而
+`PM_NodeDojangUnit::onResetWnd @0x1992584` 对 `getChapterState(chapter)` 只认
+1/2/3 三个分支：查不到时 `PM_DojangManager::getChapterState @0x1262754` 会**插入 0**，
+0 走 default 分支 —— 精灵卡和馆长 spine 显示，`m_pNodeLocked`/`m_pNodeUnPassed`/
+`m_pNodePassed` 全部 `setVisible(0)`，而 `挑战`/`扫荡` 两个 CCControl 就在后两个节点
+里，于是点击被吞、服务端零包。
+
+成员名→偏移是这一轮新解的（`onAssignCCBMemberVariable @0x19917c4` 的 strcmp 表）：
+`m_pNodeTrainer+0x1d0`、`m_pNodeGer+0x1d8`、`m_pNodeLocked+0x1e0`、
+`m_pNodeUnPassed+0x1e8`、`m_pNodePassed+0x1f0`、`m_pNodeItem1/2+0x1f8/0x200`、
+`m_pNodeReward+0x208`、`m_pGerCard+0x210`、`m_pSpriteBG+0x218`、
+`m_pTTFLockDesc+0x220`、`m_pTTFName+0x228`、`cellsize+0x1c8`。所以
+state 1 会把 `lockdesc` 写进 `m_pTTFLockDesc`：那张「通关普通副本第20章解锁」
+就是这条路径画出来的。
+
+### 2. 两条旧结论被推翻
+
+- **「`PM_LayerDojangMain::onResetWnd` 只跑一次、info 必须同一帧到达」是错的。**
+  `PM_LayerDojangMain::onServerMsgRecv @0x1465cc0` 收到 0x27F6 就调自己的
+  `onResetWnd`，面板会整片重画；只跑一次的是 `剩余扫荡次数` 那一行
+  （只在 0x27FA/0x27FC 时刷）。入口顺序也印证：`onEntryClicked @0x1260e70`
+  是「先 createFunctionDialog() 建面板 → 再发 `cs_battle_dojang_info`」。
+- **info 回包没有第五块。** 旧文档写「`u32 → +0x2c`（openLayer），非 0 时后面还有
+  一块」。真机反编译看 `0x1262d54` 读的是**客户端自己的成员** `+0x2c`：非 0 时由
+  handler 自己 `PM_LayerDojangMain::create()` + `replaceMainSceneSubLayer`（另一条
+  入口的分支），和回包无关。`protocol.yaml` 的 6 个字段正好是
+  `U32 剩余扫荡次数 / U32 已买 / U16 n / (U8,U8)×n / U32 可买`。
+
+### 3. `protocol.yaml` 的请求体类型也错了一个
+
+`cs_battle_dojang_fight`(0x27F7)、`_harvest`(0x27F9) 写的 `['int']`，实际客户端
+`WriteUINT8`（`@0x1261508` / `@0x12615e8`），只有 `_buy`(0x27FB) 是 `WriteUINT32`
+（`@0x12617e8`）。真机日志 `cmd=0x27f7 in=1B` 直接证实：解析成 u32 会读到 0，于是
+「点挑战服务端拿到 chapterId=0」——下一刀必须先按 u8 解析。
+
+### 4. 门槛：用 `unlockchapterid`，不用 `lockdesc` 文案
+
+`xml/dojangchapter` 根元素 `unlockchapterid="1006"`（普通第6章）是唯一机器可读的
+门槛，客户端 `initTemplate @0x1261fcc` 也会把它读进 `PM_DojangManager+0x30`
+（虽然没人用）。每行的 `lockdesc`（第15/20/25/30/40/55/70/80/90/100 章）只是
+锁住时的显示文案，没有数值列，而且和 1006 互相矛盾（功能第6章开、第一座第15章开）。
+本轮先按 1006 做「功能门槛 + 链式解锁」，并把矛盾点记在 `M11_DOJANG.md` §4。
+
+### 5. 真机验收（1080×2340）
+
+- 试炼窟卡片：`剩余次数: 3/3` + 红点（旧为 `0/3`）——`PM_NodeDojangEntry` 读的是
+  `+0x1c` 和 `+0x38`。
+- 道馆面板：`剩余扫荡次数:3`；枯叶道馆显示馆长 + 精灵卡 + 两个奖励图标 +
+  `挑战`；彩虹/红莲/华蓝/尼比/常磐/金黄/桔梗 显示各自的 `lockdesc` 和锁图标。
+- 点 `挑战`（设备 `(439,711)`）：服务端 `[cs_battle_dojang_fight] 0` +
+  `cmd=0x27f7 in=1B`，别无反应（stub status=0 没有分支）——**点击不再被吞**，
+  这就是切片 1 的判据。
+
+### 6. 顺带
+
+- `tools/seed_chapter_progress.py`：把「已通关到第 N 章」写进 `dungeon_clear`
+  （和 `cs_battle_challenge` 同表同列，三颗星），用来打开被章节进度卡住的面板。
+  真机用的是 `--through 1006`，27 个副本、`highest_stage` 提到 6；
+  整库备份在 `/tmp/pkq-db-before-dojang.db`。
+- 客户端补丁/服务端都不用改：本次全部是协议与表驱动。

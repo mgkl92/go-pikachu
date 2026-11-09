@@ -21,7 +21,10 @@ What the check owns:
      user_version climbs to the binary's version, the role row survives and a
      login still reads the stored gold,
   7. energy regenerates from role.energy_updated_at while the server is down:
-     a three hour rewind pays 30 points (360s each) and a long rewind is capped.
+     a three hour rewind pays 30 points (360s each) and a long rewind is capped,
+  8. 道馆 chapter states follow the database: with chapter 1006's dungeons
+     inserted into dungeon_clear (the `unlockchapterid` gate of
+     xml/dojangchapter) chapter 1 must report state 2 while 2..16 stay locked.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -47,9 +50,13 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             shop_buy_num, CHAPTER_ID, DUNGEON_1, DUNGEON_2,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
-                            mail_delete, mail_draw, mail_grant, mail_info)
+                            mail_delete, mail_draw, mail_grant, mail_info,
+                            dojang_info)
 
 REWARD = 5000
+# xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
+# root `unlockchapterid` names. Phase 10 inserts these as three-star clears.
+CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
 SCHEMA_VERSION = 12
@@ -770,6 +777,43 @@ def main() -> int:
                              status == 1 and icons == 1 and gold_after - gold_before == 7000,
                              f"status={status} icons={icons} "
                              f"gold {gold_before} -> {gold_after}")
+
+        print("phase 10: the 道馆 unlock follows the cleared chapter")
+        # PM_LayerDojangMain builds a card per xml/dojangchapter row and only a
+        # state of 2 or 3 makes it clickable (PM_NodeDojangUnit::onResetWnd
+        # @0x1992584), so a missing/empty state map is what used to swallow every
+        # click. The gate is the table's own `unlockchapterid` (= 1006, 普通第6章):
+        # every dungeon of that chapter has to be cleared. Seeding those rows is
+        # the same "edit the database, re-read the panel" move phase 9 makes for
+        # the season parameters.
+        client = login(args.port, account)
+        locked_before = dojang_info(client)[2]
+        failures += not step("a role that has not cleared 第6章 sees 16 locked chapters",
+                             all(state == 1 for _, state in locked_before),
+                             f"chapters={locked_before}")
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        role_id = con.execute("SELECT id FROM role WHERE name = ?", (account,)).fetchone()
+        failures += not step("the account under test owns a role row",
+                             role_id is not None, f"account={account}")
+        for dungeon_id in CHAPTER_6_DUNGEONS:
+            con.execute("INSERT OR REPLACE INTO dungeon_clear"
+                        "(role_id, dungeon_id, stars, best_rounds) VALUES (?, ?, 3, 1)",
+                        (role_id[0], dungeon_id))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        sweep_left, bought, chapters, can_buy, trailing = dojang_info(client)
+        client.close()
+        failures += not step(
+            "clearing 第6章 opens 道馆 chapter 1 (state 2) and nothing else",
+            sweep_left == 3 and bought == 0 and can_buy == 3 and trailing == 0
+            and chapters[0] == (1, 2) and [c for c, _ in chapters] == list(range(1, 17))
+            and all(state == 1 for _, state in chapters[1:]),
+            f"sweep={sweep_left} bought={bought} canBuy={can_buy} "
+            f"chapters={chapters} trailing={trailing}")
     finally:
         server.stop()
 

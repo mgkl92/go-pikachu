@@ -71,8 +71,7 @@ inline constexpr uint8_t kRaidStatusLocked = 5;     // 该关卡未解锁
 inline constexpr uint8_t kRaidStatusNoVip = 6;      // vip等级不足
 inline constexpr uint8_t kRaidStatusNoLevel = 7;    // 等级不足
 
-// Shop (M9 slice 2). cs_shop_buy_num (0x29CD, empty body) is sent once from
-// PM_LoadingManager::onEnterGame and the reply 0x29CE
+// Shop (M9 slice 2). cs_shop_buy_num (0x29CD, empty body) is sent once from// PM_LoadingManager::onEnterGame and the reply 0x29CE
 // (TK_ShopManager::sc_shop_buy_num @0x1e62cc8) is u16 n followed by n records:
 // u16 shopId, u16 goodsId, u16 bought, u16 limit, u8 refreshType. The 4th u16 is
 // read into a stack slot and dropped by this client; send the table's BuyNum so
@@ -82,6 +81,39 @@ inline constexpr uint8_t kRaidStatusNoLevel = 7;    // 等级不足
 // adds num to its local counter), 2..18 = a text from the purchase error block.
 inline constexpr uint16_t kCmdShopBuyNum = 0x29CD;
 inline constexpr uint16_t kCmdShopBuy = 0x29D0;
+// 道馆 (function type 813, xml/dojangchapter). cs_battle_dojang_info (0x27F5,
+// empty body; PM_DojangManager::cs_battle_dojang_info @0x1261438) is answered by
+// 0x27F6 (sc_battle_dojang_info @0x1262bc8) with exactly four fields:
+//   u32 剩余扫荡次数  -> PM_DojangManager+0x1c (the panel's 「剩余扫荡次数:%d」
+//                        line is sprintf'ed from it at 0x1465b70)
+//   u32 今日已买次数  -> +0x24
+//   u16 n + n x {u8 chapterId, u8 state} -> std::map<int,int> at +0x78
+//   u32 今日可买次数  -> +0x20
+// There is no trailing openLayer field, despite the `+0x2c` read at 0x1262d54:
+// that is the manager's own flag (setOpenLayer), and when it is non-zero the
+// handler builds PM_LayerDojangMain itself instead of the entrance doing it.
+// The 16-byte zero stub this replaced left the state map empty, so every card
+// fell into PM_NodeDojangUnit::onResetWnd's default branch (no lock node, no
+// buttons) and clicks were dropped.
+inline constexpr uint16_t kCmdDojangInfo = 0x27F5;
+// Chapter states, read by PM_NodeDojangUnit::onResetWnd @0x1992584 through
+// PM_DojangManager::getChapterState (a missing key inserts 0, which behaves like
+// "locked"):
+//   1 = locked:      m_pNodeLocked (+0x1e0) visible, m_pTTFLockDesc (+0x220) set
+//                    to the row's `lockdesc`, trainer art and 精灵卡 hidden
+//   2 = not passed:  m_pNodeUnPassed (+0x1e8) + m_pNodeReward (+0x208) visible,
+//                    which is where the 挑战/扫荡 controls live
+//   3 = passed:      m_pNodePassed (+0x1f0) instead of m_pNodeUnPassed
+// Only 2 and 3 make a card clickable: 0/1 leave every control hidden.
+inline constexpr uint8_t kDojangStateLocked = 1;
+inline constexpr uint8_t kDojangStateOpen = 2;
+inline constexpr uint8_t kDojangStatePassed = 3;
+// Daily sweep allowance (the card in 试炼窟 renders 「剩余次数: 0/3」 from its own
+// CCB, and PM_LayerDojangMain's 剩余扫荡次数 label is the same counter). Buying
+// more (cs_battle_dojang_buy 0x27FB) is not implemented yet, so 今日已买/可买 are
+// reported as 0/kDojangBuyPerDay and the buy button stays disabled.
+inline constexpr uint32_t kDojangSweepPerDay = 3;
+inline constexpr uint32_t kDojangBuyPerDay = 3;
 // sc_shop_buy status bytes. The client's switch maps each of them to its own
 // text id; the meanings come from xml/description/shopresult (`Type`):
 //   1 成功, 2 元宝/钻石不足, 3 银两/金币不足, 4 声望不足, 5 积分不足,
@@ -390,6 +422,7 @@ class World {
   void OnBattleEliteGet(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleEliteRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -417,6 +450,11 @@ class World {
   // Pushes sc_nanm_init_state (+0x50/+0x58) and sc_nanm_hp_sync so the panel's
   // HP bar and 累计伤害 line agree with the season board.
   void PushNanmDamageState(SessionState* session);
+
+  // Normal chapter that opens the 道馆 chain: xml/dojangchapter's
+  // `unlockchapterid` has to be fully cleared (World::ChapterCompleted). Returns
+  // false when the table names a chapter the stage list does not have.
+  [[nodiscard]] bool DojangFeatureOpen(const Role* role) const;
 
   Role* RoleOf(SessionState* session);
   // A socket that skips cs_account_login (the forced loading scene does) has no

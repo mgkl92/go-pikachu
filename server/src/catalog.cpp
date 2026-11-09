@@ -162,6 +162,29 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
 
   for (size_t i = 0; i < stages_.size(); ++i) stage_index_[stages_[i].id] = i;
 
+  // 道馆 (function type 813). One row per card of PM_LayerDojangMain. The root
+  // carries the feature gate: `unlockchapterid="1006"` is 第6章 of the normal
+  // page, i.e. the chapter that has to be cleared before the first 道馆 opens.
+  // Note that each row's `lockdesc` names its own (later) chapter
+  // (第15/20/25/…章); the server follows this root attribute and treats
+  // `lockdesc` as the text a locked card shows (M11_DOJANG.md §4).
+  if (const std::string text = ReadFile(decoded_dir + "/xml/dojangchapter"); !text.empty()) {
+    for (const XmlRow& row : ParseXmlRows(text, "chapters")) {
+      dojang_unlock_chapter_ = ToU32(row.Get("unlockchapterid"));
+      break;  // one root element
+    }
+    for (const XmlRow& row : ParseXmlRows(text, "chapter")) {
+      DojangChapterProto chapter;
+      chapter.id = ToU32(row.Get("id"));
+      if (chapter.id == 0) continue;
+      if (const std::string* name = row.Get("name")) chapter.name = *name;
+      if (const std::string* desc = row.Get("lockdesc")) chapter.lock_desc = *desc;
+      chapter.reward_item1 = ToU32(row.Get("reward1"));
+      chapter.reward_item2 = ToU32(row.Get("reward2"));
+      dojang_chapters_.push_back(std::move(chapter));
+    }
+  }
+
   // Star boxes: the chapter page owns the mapping (chapter -> ordered reward
   // ids), the chapterreward table owns the contents. The page files also list
   // elite chapters (2001...) that chapterlist does not have; they are skipped
@@ -372,6 +395,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               gers_.size(), stages_.size(), dungeon_count, special_count, box_count,
               boss_count, energy_buy_prices_.size());
   std::printf("[catalog] %zu shops, %zu goods\n", shops_.size(), shop_goods_.size());
+  std::printf("[catalog] %zu dojang chapters, unlocked at chapter %u\n",
+              dojang_chapters_.size(), dojang_unlock_chapter_);
   return !gers_.empty();
 }
 

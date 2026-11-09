@@ -76,6 +76,25 @@ struct DungeonProto {
   uint16_t max_times = 0;     // `maxtimes`, sent back as PM_DungeonInfo.restTimes
 };
 
+// One row of `xml/dojangchapter` (道馆, function type 813). The table holds 16
+// rows; PM_DojangManager::initTemplate @0x1261fcc reads exactly these attributes
+// (unlockchapterid on the root, then id/reward1/reward2/spine/animation/
+// gerImage/lockdesc/name/bgimg per <chapter>) and PM_LayerDojangMain::init
+// @0x1466144 builds one card per row from that template map.
+struct DojangChapterProto {
+  uint32_t id = 0;
+  std::string name;      // name="枯叶道馆"
+  // lockdesc="通关普通副本第15章解锁". PM_NodeDojangUnit::onResetWnd @0x1992584
+  // writes it into m_pTTFLockDesc (+0x220) when the chapter's state is 1, so it
+  // is the text a locked card shows.
+  std::string lock_desc;
+  // reward1/reward2 are `xml/item/item` ids, not reward-table ids:
+  // 7804 = 大翼黑龙石碎片, 7230 = 炎系键石碎片. PM_NodeDojangUnit::init builds the
+  // two reward icons from them (PM_NodeDojangItem::init(tid) @0x199276c).
+  uint32_t reward_item1 = 0;
+  uint32_t reward_item2 = 0;
+};
+
 // A special dungeon from `xml/chapter/chapter_special.xml`. The file holds three
 // kinds of one-off dungeons (the header comment: 1 = elite, 2 = treasure,
 // 3 = adventure); they belong to the 4xxx chapters but no `chapter_<id>` file or
@@ -162,6 +181,12 @@ class Catalog {
   [[nodiscard]] const std::vector<SpecialDungeonProto>& special_dungeons() const {
     return special_dungeons_;
   }
+  [[nodiscard]] const std::vector<DojangChapterProto>& dojang_chapters() const {
+    return dojang_chapters_;
+  }
+  // `xml/dojangchapter` root `unlockchapterid` (1006 = 普通第6章): the normal
+  // chapter that has to be cleared before the first 道馆 opens. 0 = no gate.
+  [[nodiscard]] uint32_t dojang_unlock_chapter() const { return dojang_unlock_chapter_; }
   [[nodiscard]] const std::vector<StageProto>& stages() const { return stages_; }
   // Diamond price of the N-th energy refill, from role_buyenergy's
   // <energybuy times="N" gold="P"/> rows. Zero when the table ran out.
@@ -183,6 +208,8 @@ class Catalog {
   std::unordered_map<uint32_t, std::vector<uint32_t>> chapter_dungeons_;
   std::vector<SpecialDungeonProto> special_dungeons_;
   std::unordered_map<uint32_t, size_t> special_dungeon_index_;
+  std::vector<DojangChapterProto> dojang_chapters_;
+  uint32_t dojang_unlock_chapter_ = 0;
   std::vector<ShopProto> shops_;
   std::unordered_map<uint32_t, size_t> shop_index_;
   std::unordered_map<uint32_t, ShopGoodsProto> shop_goods_;
