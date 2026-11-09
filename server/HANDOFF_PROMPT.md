@@ -13,11 +13,28 @@ M9（经济系统）切片 1–2 落地**（买体力、商店购买），
 （62 字段快照 + 0x277D/0x277F 货币推送 + 0x2782 体力推送 + 客户端补丁 `--m10`
 把体力上限写成 120，真机 `120/120`），schema 已到 v11。
 
-**当前唯一在做的任务**：试炼窟/世界BOSS 的返回箭头点不动 —— 已排除"处理器缺失"
-和"CCB selector 解析失败"，定位到**触摸路由**（标题条没有触摸目标，点击穿透到
-下层 `CCTableView` 被吞）。下一步是开面板前 hook `C2` 拿实例、带 scale 遍历子节点
-定位箭头节点。细节见 `HANDOFF_NEXT.md` §5「已知流程断点」和 `NEXT_STEP.md`
-末尾 2026-11-08 两条。
+**当前任务**（2026-11-09）：真机路线已走到头。先说结论，别重走：
+
+- 「副本 / 星级宝箱 / 章节宝箱 / 扫荡」在本客户端（fix28）里**没有入口**：
+  `xml/functions` 里 type 303「冒险」的四个贴图/CCB 属性全空，`PM_LayerCommand::initFunctions
+  @0x13fe9f0` 把它绑到一个 size 0、无监听器的空 `CCNode`（底栏正中
+  `(540,2119)`），直调 `PM_FunctionManager::goFunction(303)` 会 abort，
+  `PM_AbsolvedEntranceWnd`/`PM_LayerAbsolvedIland` 的 ccbi 不在 APK 里。
+  所以这四项只能停在协议断言（证据：`HANDOFF_NEXT.md` §5.2.3、`M8_DUNGEONS.md` §5）。
+- 「道馆」面板**能开**（主城 `试炼(798,2119)` → 试炼窟「道馆」卡 `(540,750)`）：
+  `剩余扫荡次数:0` + 8 张卡，但卡片点不动——`cs_battle_dojang_info` 还是零填充
+  stub，章节状态表为空。真实布局已解出（`HANDOFF_NEXT.md` §5.2.4）：
+  `u32 fightTimes(+0x1c)`、`u32 alreadyBuy(+0x24)`、`u16 n`、`n×{u8 chapter,u8 state}`、
+  `u32 canBuy(+0x20)`；而且 `PM_LayerDojangMain::onResetWnd` 只跑一次，必须同一帧到达。
+
+⇒ 下一步二选一（**先问用户**）：① 实现道馆协议（`dojang_info` 先行，再 `fight`
+0x27F7 / `harvest` 0x27F9 / `buy` 0x27FB），让卡片能点；② 接 campaign
+(`cs_xbattle_*`，`PM_CampaignManager`，function type 也是 303) 给副本一条真机出口。
+
+工具：`tools/frida_ui_text.py` 的坐标已修到逐像素可用（`8240f66`）：
+`~/pkq-venv/bin/python -u tools/frida_ui_text.py --depth 12 [--nodes]`，
+末行打印 `view={...} window=(0,145)`；但它只看得见 running scene（主城），
+面板层（试炼窟/道馆/世界BOSS）还得靠截图量。
 
 ## 先读（按顺序；大文件禁止整读）
 
@@ -51,19 +68,11 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 52 条�
 
 ## 当前任务（一块一个提交）
 
-**唯一在做的**：试炼窟 / 世界BOSS 的**返回箭头点不动**。已排除「处理器缺失」和
-「CCB selector 解析失败」，定位到**触摸路由**（标题条无触摸目标，点击穿透到下层
-`CCTableView`）。三步走：
+就是上面「当前任务」那一段：道馆协议 或 campaign 二选一（先问用户）。
+已经真机验过的：世界BOSS 全链、邮件、商店、买体力、顶栏、道馆面板能开。
+**不要再花时间去啃副本入口**（三条弯路写在 §5.2.3）。
 
-1. 开面板**之前** hook `PM_LayerProvingMain::C2 @0x17749e4` /
-   `TK_NodeNanMan::C2 @0x1de5c44` 拿实例；
-2. 带 scale/anchor 遍历子节点，找画在 `(1080×0.81, 2340×0.095)` 附近的节点，
-   看它是 `CCMenuItemImage` / `CCControlButton` / 纯 sprite，rect 在哪；
-3. 三种可能各自对应：rect 错位（补丁改 position）、节点不存在（箭头由共享
-   header 画，要补触摸目标）、被下层 `CCTableView` 盖住（缩 view size / 提优先级）。
-   都落成 `patch_client_loading.py --m11`。
-
-细节与证据：`HANDOFF_NEXT.md` §5「已知流程断点」、`NEXT_STEP.md` 2026-11-08 两条。
+旧的「返回箭头点不动」已作废（箭头能点，坐标 `(990,247)`），别接这个活。
 
 ### 已经做完的（M8 记录，别重做）
 
@@ -109,14 +118,18 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 九阶段 52 条�
 ## 硬环境
 
 - 仓库 `~/pi-cwd/20261023/pkq`，服务端在 `server/`；分支 `main`（HEAD 以 `git log --oneline -1` 为准）。
-- 服务端已在跑：`PKQ_NANM_STATE=4 PKQ_MAIL_DEMO=1 ./build/pkq-server --port 12381
-  --http-ports 80,11010,12380 --advertise-ip 127.0.0.1 --db data/pkq.db`
-  （schema **v11**，迁移备份 `/tmp/pkq-v10-backup.db`；没开 `PKQ_NANM_REWARD_DEMO`；
-  `PKQ_MAIL_DEMO` 只影响“登录时 1 号箱为空就补两封系统邮件（一封带 3 个经验果、
-  一封无奖励）”，真机验邮件靠它，不想再种就别带）。
+- 服务端已在跑：`./build/pkq-server --port 12381 --http-ports 80,11010,12380
+  --advertise-ip 127.0.0.1 --db data/pkq.db`（**本轮是不带任何 `PKQ_*` env 起的**，
+  schema v11，迁移备份 `/tmp/pkq-v10-backup.db`）。想验邮件就带
+  `PKQ_MAIL_DEMO=1`（登录时 1 号箱为空就补两封系统邮件），想验世界BOSS 领奖画面就带
+  `PKQ_NANM_STATE=4`；两个都会把库改成“演示形态”。
+- `data/pkq.db` 里 `vsh11106` 的等级被拉到 **12**（原 5，为了探副本入口；
+  改前备份 `/tmp/pkq-db-before-level.db`）。
 - 模拟器 `emulator-5554`（`-gpu swiftshader_indirect`），客户端
-  `net.crimoon.pm.quickgame`（fix27，md5 `64e87d88f2ceff93a39505c58d798c50`）。
-  **会话已死**（服务端重启过）：动手前先 `bash tools/m5_launch.sh` 冷启动。
+  `net.crimoon.pm.quickgame`，设备上的 `libgame.so` = `build/libgame_fix28.so`
+  （md5 `2d6b99981ddfaff0a91794853dd6b0a7`；fix12 + `--m6 --m6b --m10`）。
+  **本轮会话还活着**（停在试炼窟/主城）：动手前先截屏确认在哪一层，
+  服务端一重启就必须跟一次 `bash tools/m5_launch.sh` 冷启动（约 3 分钟）。
 - `export PATH="$HOME/android-sdk/platform-tools:$PATH"`；Frida 用 `~/pkq-venv/bin/python`。
 
 ## 会浪费你半天的坑
