@@ -666,6 +666,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBattleDungeonRaids: OnBattleDungeonRaids(session, in, out); break;
     case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
     case kCmdDojangFight: OnDojangFight(session, in, out); break;
+    case kCmdDojangHarvest: OnDojangHarvest(session, in, out); break;
     case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
@@ -2411,8 +2412,15 @@ void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // onResetWnd when this frame arrives, so the states only have to be right in
   // this one reply - the cards are built from the template map before it lands.
   const Role* role = RoleOf(session);
-  out->WriteU32(kDojangSweepPerDay);
-  out->WriteU32(0);  // 今日已买次数: cs_battle_dojang_buy is not implemented yet
+  const uint32_t today = LocalDay(std::time(nullptr));
+  // 剩余扫荡次数 = the day's base allowance plus what was bought, minus what was
+  // swept. The client keeps the same number in PM_DojangManager+0x1c and only
+  // trusts this frame (0x27F6) plus its own decrement on 0x27FA.
+  const uint32_t bought = role == nullptr ? 0 : role->DojangBought(today);
+  const uint32_t used = role == nullptr ? 0 : role->DojangSweepsUsed(today);
+  const uint32_t allowance = kDojangSweepPerDay + bought;
+  out->WriteU32(allowance > used ? allowance - used : 0);
+  out->WriteU32(bought);  // 今日已买次数 (0 until cs_battle_dojang_buy lands)
 
   const std::vector<DojangChapterProto>& chapters = catalog_->dojang_chapters();
   out->WriteU16(static_cast<uint16_t>(chapters.size()));
@@ -2421,7 +2429,7 @@ void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU8(DojangChapterState(role, chapter.id));
   }
 
-  out->WriteU32(kDojangBuyPerDay);
+  out->WriteU32(kDojangBuyPerDay > bought ? kDojangBuyPerDay - bought : 0);
   if (chapters.empty()) {
     std::printf("[world] dojang info: xml/dojangchapter missing, sent an empty table\n");
   }
@@ -2501,6 +2509,58 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
               "first_clear=%d rounds=%u\n",
               static_cast<long long>(role->id), chapter_id, boss.type_id, boss.level,
               result.win ? 1 : 0, first_clear ? 1 : 0, result.rounds);
+}
+
+void World::OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t chapter_id = 0;
+  // cs_battle_dojang_harvest is a one byte body like the fight
+  // (PM_DojangManager::cs_battle_dojang_harvest @0x12615e8 writes a UINT8), so
+  // protocol.yaml's `int` would shift the field into the wrong byte.
+  if (role == nullptr || !in->ReadU8(&chapter_id)) {
+    out->WriteU8(kDojangHarvestRefused);
+    return;
+  }
+  const DojangChapterProto* chapter = catalog_->FindDojangChapter(chapter_id);
+  // A sweep repeats a chapter that is already passed: that is the card the
+  // 扫荡 control belongs to (state 3, PM_NodeDojangUnit::onSweepClick). An open
+  // but unpassed chapter has to be fought once, and a locked one is refused.
+  if (chapter == nullptr || DojangChapterState(role, chapter_id) != kDojangStatePassed) {
+    out->WriteU8(kDojangHarvestRefused);
+    return;
+  }
+  const uint32_t today = LocalDay(std::time(nullptr));
+  const uint32_t allowance = kDojangSweepPerDay + role->DojangBought(today);
+  if (!role->ConsumeDojangSweep(allowance, today)) {
+    out->WriteU8(kDojangHarvestRefused);
+    return;
+  }
+  // Same loot as a fight win: the two fragments the card advertises. The dojang
+  // tables have no exp/coin columns, so the five p_reward counters stay 0.
+  std::vector<RewardEntry> loot;
+  if (chapter->reward_item1 != 0) {
+    loot.push_back(RewardEntry{1, chapter->reward_item1, 1});
+  }
+  if (chapter->reward_item2 != 0) {
+    loot.push_back(RewardEntry{1, chapter->reward_item2, 1});
+  }
+  const GrantedRewards granted = GrantRewards(role, loot);
+  // The sweep consumed a daily counter and paid items, so both have to land
+  // before the reply: the 1 Hz autosave would otherwise lose a sweep if the
+  // process is killed right after the popup appears.
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kDojangHarvestOk);
+  // The client decrements its own 剩余扫荡次数 as soon as it sees status 1; the
+  // u16 after it is read into a stack slot and never used again (0x126173c), so
+  // its value only has to be present. Then one TK_RewardData block.
+  out->WriteU16(1);
+  std::vector<std::pair<uint32_t, uint32_t>> items;
+  for (const RewardEntry* entry : granted.items) items.emplace_back(entry->value, entry->count);
+  WriteRewardInfo(out, granted.coin, 0, 0, granted.gold, 0, items);
+  std::printf("[world] dojang harvest role=%lld chapter=%u sweeps=%u/%u items=%zu\n",
+              static_cast<long long>(role->id), chapter_id, role->DojangSweepsUsed(today),
+              allowance, granted.items.size());
 }
 
 void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {

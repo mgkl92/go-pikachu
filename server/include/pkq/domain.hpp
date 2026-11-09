@@ -39,6 +39,17 @@ struct DungeonAttempt {
   uint16_t reset_times = 0;
 };
 
+// Today's 道馆 counters (schema v14). The two numbers the panel shows are
+// 剩余扫荡次数 and 今日已买次数/今日可买次数: sweeps are a daily allowance that a
+// purchase raises, and both counters restart when the calendar day changes.
+// `day` is a local YYYYMMDD like DungeonAttempt, so a row from yesterday reads
+// as zero usage / zero purchases.
+struct DojangDaily {
+  uint32_t day = 0;
+  uint32_t sweeps_used = 0;
+  uint32_t bought = 0;
+};
+
 // One mail of a role's mailbox (schema v11). `box` is the kmMailsTable category
 // the client asks cs_mail_info (0x2C89) for, 1..5; `tid` indexes the client's
 // xml/email_system template. tid 0 means "no template": the client then falls
@@ -121,6 +132,9 @@ struct Role {
   // chain opens chapter N+1 off it, so a set is all the server keeps.
   std::unordered_set<uint32_t> dojang_clears;
   bool dojang_clears_dirty = false;
+  // 道馆 daily sweep/buy counters. Rows whose `day` is not today read as zero.
+  DojangDaily dojang_daily;
+  bool dojang_daily_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
@@ -142,6 +156,11 @@ struct Role {
   [[nodiscard]] bool DojangCleared(uint32_t chapter_id) const;
   // Records a dojang win. Returns false when the chapter was already passed.
   bool RecordDojangClear(uint32_t chapter_id);
+  [[nodiscard]] uint32_t DojangSweepsUsed(uint32_t day) const;
+  [[nodiscard]] uint32_t DojangBought(uint32_t day) const;
+  // Spends one sweep of `day`. `allowance` is the day's total (base plus what
+  // was bought); returns false when it is already used up.
+  bool ConsumeDojangSweep(uint32_t allowance, uint32_t day);
 
   [[nodiscard]] uint32_t ShopBought(uint32_t goods_id) const;
   // Records `count` more units of a goods. Returns the new total.

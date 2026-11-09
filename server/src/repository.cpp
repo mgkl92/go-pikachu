@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 13;
+constexpr int kSchemaVersion = 14;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -369,6 +369,24 @@ bool Repository::Migrate() {
     version = 13;
     if (!SetUserVersion(version)) return false;
   }
+  // v13 -> v14: 道馆's daily counters. The panel shows 剩余扫荡次数 and
+  // 今日已买/可买次数; both are a daily allowance, so the row is keyed by role and
+  // carries the local date it belongs to (`day`, YYYYMMDD). `bought` is already
+  // here so cs_battle_dojang_buy does not need another migration. A row from an
+  // older day reads as zero usage on every load.
+  if (version < 14) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS dojang_daily("
+              "role_id INTEGER NOT NULL,"
+              "day INTEGER NOT NULL DEFAULT 0,"
+              "sweeps_used INTEGER NOT NULL DEFAULT 0,"
+              "bought INTEGER NOT NULL DEFAULT 0,"
+              "updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id))")) {
+      return false;
+    }
+    version = 14;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -454,6 +472,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadShopPurchases(&role);
   LoadMails(&role);
   LoadDojangClears(&role);
+  LoadDojangDaily(&role);
   return role;
 }
 
@@ -644,8 +663,9 @@ bool Repository::SaveRole(Role& role) {
   const bool shop_ok = SaveShopPurchases(role);
   const bool mails_ok = SaveMails(role);
   const bool dojang_ok = SaveDojangClears(role);
+  const bool dojang_daily_ok = SaveDojangDaily(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
-      !shop_ok || !mails_ok || !dojang_ok) {
+      !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -655,6 +675,7 @@ bool Repository::SaveRole(Role& role) {
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;
   role.dojang_clears_dirty = false;
+  role.dojang_daily_dirty = false;
   return true;
 }
 
@@ -764,6 +785,34 @@ bool Repository::SaveDojangClears(const Role& role) {
       std::fprintf(stderr, "[db] save dojang clear failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
+  }
+  return true;
+}
+
+bool Repository::LoadDojangDaily(Role* role) {
+  Statement stmt(db_, "SELECT day,sweeps_used,bought FROM dojang_daily WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return true;  // no row: both counters are 0
+  role->dojang_daily.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+  role->dojang_daily.sweeps_used =
+      static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+  role->dojang_daily.bought = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+  return true;
+}
+
+bool Repository::SaveDojangDaily(const Role& role) {
+  if (!role.dojang_daily_dirty) return true;
+  Statement stmt(db_,
+                 "INSERT INTO dojang_daily(role_id,day,sweeps_used,bought) "
+                 "VALUES(?1,?2,?3,?4) "
+                 "ON CONFLICT(role_id) DO UPDATE SET day=?2,sweeps_used=?3,bought=?4");
+  stmt.BindInt64(1, role.id);
+  stmt.BindInt64(2, role.dojang_daily.day);
+  stmt.BindInt64(3, role.dojang_daily.sweeps_used);
+  stmt.BindInt64(4, role.dojang_daily.bought);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save dojang daily failed: %s\n", sqlite3_errmsg(db_));
+    return false;
   }
   return true;
 }

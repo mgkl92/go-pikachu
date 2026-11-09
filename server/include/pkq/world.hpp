@@ -110,9 +110,9 @@ inline constexpr uint8_t kDojangStateLocked = 1;
 inline constexpr uint8_t kDojangStateOpen = 2;
 inline constexpr uint8_t kDojangStatePassed = 3;
 // Daily sweep allowance (the card in 试炼窟 renders 「剩余次数: 0/3」 from its own
-// CCB, and PM_LayerDojangMain's 剩余扫荡次数 label is the same counter). Buying
-// more (cs_battle_dojang_buy 0x27FB) is not implemented yet, so 今日已买/可买 are
-// reported as 0/kDojangBuyPerDay and the buy button stays disabled.
+// CCB, and PM_LayerDojangMain's 剩余扫荡次数 label is the same counter). The
+// counters live in dojang_daily (schema v14) and reset when LocalDay() changes;
+// cs_battle_dojang_buy (0x27FB) will raise the allowance through the same row.
 inline constexpr uint32_t kDojangSweepPerDay = 3;
 inline constexpr uint32_t kDojangBuyPerDay = 3;
 // cs_battle_dojang_fight (0x27F7) is a **one byte** body, not the `int`
@@ -134,6 +134,24 @@ inline constexpr uint32_t kDojangBuyPerDay = 3;
 inline constexpr uint16_t kCmdDojangFight = 0x27F7;
 inline constexpr uint8_t kDojangFightOk = 1;
 inline constexpr uint8_t kDojangFightRefused = 2;  // locked / already passed
+// Sweeping a passed chapter: cs_battle_dojang_harvest (0x27F9) is the same one
+// byte body (PM_DojangManager::cs_battle_dojang_harvest @0x12615e8 does
+// WriteUINT8(chapterId)), and reply 0x27FA
+// (PM_DojangManager::sc_battle_dojang_harvest @0x12616c8) reads:
+//   u8 status    - anything but 1 returns without UI
+//   if status == 1:
+//     the handler decrements its own 剩余扫荡次数 (+0x1c) by one,
+//     u16          - read into a stack slot and never loaded again (a leftover
+//                    count from the shared reward frame; the client ignores it),
+//     p_reward     - one TK_RewardData block (TK_RewardData::init @0x1e2c97c:
+//                    five u32, u16 item rows{u16 id,u16 level,u8 rank,u16
+//                    count}, u16 spirit rows{u16 type,u16 level,u16 star}),
+//                    which the handler turns into TK_LayerRewardMore.
+// The server decrements its own copy first, so the panel's counter and the
+// stored one cannot drift.
+inline constexpr uint16_t kCmdDojangHarvest = 0x27F9;
+inline constexpr uint8_t kDojangHarvestOk = 1;
+inline constexpr uint8_t kDojangHarvestRefused = 2;  // not passed / no sweep left
 // The dojang tables carry no enemy stats, only the 馆长's picture (`gerImage`,
 // which Catalog::FindGerByCardImage maps onto a `general` row: chapter 1's
 // car_ger_17183 is 大翼黑龙 = 7200). The duel is therefore "your own spirit level
@@ -456,6 +474,7 @@ class World {
   void OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);

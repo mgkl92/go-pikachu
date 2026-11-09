@@ -27,7 +27,11 @@ What the check owns:
      xml/dojangchapter) chapter 1 must report state 2 while 2..16 stay locked,
   9. 道馆 fight: beating chapter 1 pays the two items the card advertises, flips
      the chapter to state 3, opens chapter 2, refuses a re-fight and survives a
-     restart.
+     restart;
+  10. 道馆 sweep: it refuses an unpassed chapter, spends one of the three daily
+     sweeps per success (paying the same two fragments), keeps 剩余扫荡次数 and
+     the bag across a SIGKILL, and reopens the allowance when the stored
+     dojang_daily row belongs to an older day.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -54,7 +58,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
                             mail_delete, mail_draw, mail_grant, mail_info,
-                            dojang_fight, dojang_info)
+                            dojang_fight, dojang_harvest, dojang_info)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -62,7 +66,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -877,6 +881,82 @@ def main() -> int:
             and bag_restart.get(7804, 0) == bag_after.get(7804, 0)
             and bag_restart.get(7230, 0) == bag_after.get(7230, 0),
             f"chapters={chapters_restart[:2]} bag7804={bag_restart.get(7804, 0)}")
+
+        print("phase 12: 道馆 sweep spends the daily counter and pays the loot")
+        # PM_DojangManager::sc_battle_dojang_harvest @0x12616c8: status 1 makes the
+        # client decrement its own 剩余扫荡次数, then it reads a u16 it never uses
+        # and one TK_RewardData block. A sweep only repeats a passed chapter (the
+        # 扫荡 control lives on the state-3 card), so chapter 2 (state 2) must be
+        # refused and cost nothing.
+        client = login(args.port, account)
+        bag_before_sweep = dict(bag_items(client))
+        refused_sweep = dojang_harvest(client, 2)
+        first_sweep = dojang_harvest(client, 1)
+        sweep_left, sweep_bought, _, sweep_can_buy, sweep_trailing = dojang_info(client)
+        client.close()
+        failures += not step(
+            "a sweep of an unpassed chapter is refused (status 2, no loot)",
+            refused_sweep["status"] == 2, f"status={refused_sweep['status']}")
+        failures += not step(
+            "a sweep pays the chapter's two fragments and spends one sweep",
+            first_sweep["status"] == 1 and first_sweep["flag"] == 1
+            and first_sweep["reward"] == [0, 0, 0, 0, 0]
+            and [(row[0], row[3]) for row in first_sweep["items"]] == [(7804, 1), (7230, 1)]
+            and first_sweep["gers"] == [] and first_sweep["trailing"] == 0
+            and sweep_left == 2 and sweep_bought == 0 and sweep_can_buy == 3
+            and sweep_trailing == 0,
+            f"status={first_sweep.get('status')} flag={first_sweep.get('flag')} "
+            f"items={first_sweep.get('items')} reward={first_sweep.get('reward')} "
+            f"gers={first_sweep.get('gers')} trailing={first_sweep.get('trailing')} "
+            f"sweep={sweep_left} bought={sweep_bought} canBuy={sweep_can_buy}")
+        client = login(args.port, account)
+        bag_after_sweep = dict(bag_items(client))
+        client.close()
+        failures += not step(
+            "the sweep paid the fragments into the bag",
+            bag_after_sweep.get(7804, 0) == bag_before_sweep.get(7804, 0) + 1
+            and bag_after_sweep.get(7230, 0) == bag_before_sweep.get(7230, 0) + 1,
+            f"7804 {bag_before_sweep.get(7804, 0)} -> {bag_after_sweep.get(7804, 0)}, "
+            f"7230 {bag_before_sweep.get(7230, 0)} -> {bag_after_sweep.get(7230, 0)}")
+        client = login(args.port, account)
+        dojang_harvest(client, 1)
+        dojang_harvest(client, 1)
+        empty_sweep = dojang_harvest(client, 1)
+        sweep_left, _, _, _, _ = dojang_info(client)
+        client.close()
+        failures += not step(
+            "the fourth sweep of the day is refused and the counter stays at 0",
+            empty_sweep["status"] == 2 and sweep_left == 0,
+            f"status={empty_sweep['status']} sweep={sweep_left}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        sweep_restart = dojang_info(client)[0]
+        bag_restart = dict(bag_items(client))
+        client.close()
+        failures += not step(
+            "the used sweeps and the swept loot survive a SIGKILL",
+            sweep_restart == 0
+            and bag_restart.get(7804, 0) == bag_before_sweep.get(7804, 0) + 3
+            and bag_restart.get(7230, 0) == bag_before_sweep.get(7230, 0) + 3,
+            f"sweep={sweep_restart} bag7804={bag_restart.get(7804, 0)} "
+            f"bag7230={bag_restart.get(7230, 0)}")
+        # A new calendar day is a row whose `day` no longer matches today; the
+        # counters read as zero without any explicit reset job (same rule as
+        # dungeon_attempt). This is the "edit the database, re-read the panel"
+        # move the earlier phases use for season parameters and chapter clears.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE dojang_daily SET day = 20000101 WHERE role_id = ?", (role_id[0],))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        sweep_next_day = dojang_info(client)[0]
+        client.close()
+        failures += not step(
+            "a dojang_daily row from an older day reopens all three sweeps",
+            sweep_next_day == 3, f"sweep={sweep_next_day}")
     finally:
         server.stop()
 

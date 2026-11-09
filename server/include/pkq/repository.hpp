@@ -86,6 +86,7 @@ class Repository {
   bool SaveShopPurchases(const Role& role);   // upserts shop_purchase, same transaction
   bool SaveMails(Role& role);                // insert/update/delete mail, same transaction
   bool SaveDojangClears(const Role& role);   // upserts dojang_clear, same transaction
+  bool SaveDojangDaily(const Role& role);    // upserts the role's dojang_daily row
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);
   bool LoadDungeonClears(Role* role);
@@ -94,6 +95,7 @@ class Repository {
   bool LoadShopPurchases(Role* role);
   bool LoadMails(Role* role);
   bool LoadDojangClears(Role* role);
+  bool LoadDojangDaily(Role* role);
 
   sqlite3* db_ = nullptr;
 };

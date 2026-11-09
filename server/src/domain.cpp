@@ -87,6 +87,22 @@ bool Role::RecordDojangClear(uint32_t chapter_id) {
   return true;
 }
 
+uint32_t Role::DojangSweepsUsed(uint32_t day) const {
+  return dojang_daily.day == day ? dojang_daily.sweeps_used : 0;
+}
+
+uint32_t Role::DojangBought(uint32_t day) const {
+  return dojang_daily.day == day ? dojang_daily.bought : 0;
+}
+
+bool Role::ConsumeDojangSweep(uint32_t allowance, uint32_t day) {
+  if (dojang_daily.day != day) dojang_daily = DojangDaily{day, 0, 0};
+  if (dojang_daily.sweeps_used >= allowance) return false;
+  ++dojang_daily.sweeps_used;
+  dojang_daily_dirty = true;
+  return true;
+}
+
 uint16_t Role::ChapterRewardState(uint32_t chapter_id) const {
   const auto it = chapter_rewards.find(chapter_id);
   return it == chapter_rewards.end() ? 0 : it->second;

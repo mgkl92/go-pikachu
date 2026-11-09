@@ -28,6 +28,7 @@ CMD_BATTLE_ELITE_REFRESH = 0x2803
 CMD_BATTLE_DUNGEON_RAIDS = 0x27E6
 CMD_DOJANG_INFO = 0x27F5
 CMD_DOJANG_FIGHT = 0x27F7
+CMD_DOJANG_HARVEST = 0x27F9
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -598,6 +599,27 @@ def dojang_fight(client: "Client", chapter_id: int) -> dict:
     return out
 
 
+def dojang_harvest(client: "Client", chapter_id: int) -> dict:
+    """cs_battle_dojang_harvest (0x27F9, one u8 chapter id) -> the sweep reply.
+
+    PM_DojangManager::sc_battle_dojang_harvest @0x12616c8 reads
+      u8 status                     (only 1 continues and decrements +0x1c)
+      u16                           (read into a stack slot, never loaded again)
+      TK_RewardData                 (5 x u32, item rows, spirit rows; @0x1e2c97c)
+    and turns the block into TK_LayerRewardMore. Nothing follows it.
+    """
+    r = Reader(client.call(CMD_DOJANG_HARVEST, bytes([chapter_id])).payload)
+    out = {"status": r.u8()}
+    if out["status"] != 1:
+        return out
+    out["flag"] = r.u16()
+    out["reward"] = [r.u32() for _ in range(5)]
+    out["items"] = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    out["gers"] = [(r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
                                                list[tuple[int, int, int, int]]]:
     """Parse sc_battle_progress: three lists and no status byte.
@@ -797,6 +819,18 @@ def run(port: int, account: str) -> bool:
     locked_fight = dojang_fight(client, 1)
     failures += not step("cs_battle_dojang_fight refuses a locked chapter",
                          locked_fight["status"] == 2, f"status={locked_fight['status']}")
+
+    # 6e. The sweep is the passed-card control, so it refuses a chapter that was
+    # never beaten. Status 1 is the only branch
+    # PM_DojangManager::sc_battle_dojang_harvest @0x12616c8 continues with; every
+    # other byte returns before the counter is decremented and before the reward
+    # popup is built, so a refusal costs nothing.
+    locked_sweep = dojang_harvest(client, 1)
+    sweep_after, _, _, _, _ = dojang_info(client)
+    failures += not step(
+        "cs_battle_dojang_harvest refuses an unpassed chapter and keeps 剩余扫荡次数",
+        locked_sweep["status"] == 2 and sweep_after == sweep_left,
+        f"status={locked_sweep['status']} sweep={sweep_left} -> {sweep_after}")
 
     # 7. battle info (0x27DB) is {u8 type, u16 dungeonId}; the reply is
     # PM_BattleInfo::read: u8 type, u16 chapterId, u8 perfect, u16 n x
