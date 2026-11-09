@@ -7223,3 +7223,89 @@ initTemplate @0x11f146c` 读的就是 `xml/allbuy.xml`（字符串在 `0x23766a0
 `cs_pvp_get_free_fight_level()` 0x2A3D；冠军赛的 `eight_replay` 是另一个模块
 （45 级才开）。所以「竞技场」是一个入口真实、面板已开、只差协议的模块，
 适合当成 M13。
+
+## 2026-11-09 —— M13 切片 1：竞技场对手列表（`c8bce43`）
+
+### 1. 先钉 0x2A32 的真布局（`sc_pvp_get_list @0x1c764dc`）
+
+反编译整段（0x1c764dc–0x1c76cdc），读的顺序就是线上的顺序：
+
+```
+u16 -> TK_DataPVPManager+0x18   (getRoleRank；PM_ChampionshipFunctionDialog 的 当前排名 也用它)
+u16 count
+count x {
+  ReadUINT32 -> TK_DataPVPRank+0x18  setRoleID        @0x18a17d4
+  ReadUINT8  -> +0x1c               setIsMale        @0x18a17e4
+  ReadUINT16 -> +0x1e               setRoleLevel     @0x18a17f4
+  ReadUINT8  -> +0x20               setRoleTitle     @0x18a1804
+  ReadString -> +0x48  (u16 长度 + 字节)
+  ReadUINT128-> +0x28               setRoleFightPower@0x18a1934
+  ReadUINT16 -> +0x38               setRoleRank      @0x18a180c
+  ReadUINT32 -> +0x3c               setHead          @0x18a181c
+  ReadUINT8  -> +0x40               setVip           @0x18a182c
+}
+u16 -> TK_DataPVPManager+0x1a   (setBestRank / 历史最高；count==0 也读)
+```
+
+两个容易看错的点：
+
+1. 编译器把每个 store 挪到 out-of-line 块里，`Read*` 返回 1 时**跳到 store 块**，
+   块尾再跳回“下一个读”。线性扫函数会把顺序读反，必须跟成功边。
+2. `ReadUINT128 @0x1128fa0` 先读 8 字节再读 8 字节、各自 `SwapInt64`；
+   `uint128_t+0` 是高 64 位（`uint128_t(u64) @0x115fa14` 把参数写 `+8`，
+   `operator double @0x115fa30` 做 `high*2^64+low`）。所以战力是**高 64 位在前**，
+   和 `WriteGerSnapshot` 的写法一致。
+
+另外：只有 `rank == 11 || rank > 15` 时客户端才用本地数据给自己补一行
+（`0x1c7699c` 的 `cmp #0xb` / `cmp #0xf`），这一行不走网络。
+`canFight(own,target) @0x1c76488`：`own > 6` 时要求 `0 < own-target-1 <= 4`，
+`own <= 6` 时要求 `target <= 6 && target != own`；不满足的卡标灰（`+0x41=0`）。
+
+补充确认（之前一直没对上的“handler 为什么 skip 3 再读 cmd”）：
+socket 收包先吃掉 4 字节长度，把 `[kind][cmd][payload]` 交给
+`SerBuffer::Write`，而 `Write` 自己会**加一个 u16 长度前缀**，所以 handler 里的
+`SkipUINT16`+`SkipUINT8` 正好跳过 `[len][kind]`，`ReadUINT16` 读到的就是
+`[cmd]`，之后 `sc_*` 读到的第一条数据就是 payload 起点。**回包不需要在 payload
+里再回显 cmd**，现有写法是对的。
+
+### 2. 面板其余两行数字的来源
+
+- `剩余次数: %d/15`：`PM_ChampionshipFunctionDialog::init @0x1205af4` 读
+  `TK_RoleData::getPVPTimes`（`+0xf0`），15 是写死的。
+  `+0xf0` 就是 `cs_role_info` 的第 20 字段 `setPVPTimes`。
+- `当前排名`：同一个 init 读 `TK_RoleData+0xa0`（`setRoleRank`，第 55 字段）；
+  `0x2A32` 到来后 handler 再用 `TK_DataPVPManager+0x18` 重刷一次。
+- `历史最高`：`TK_DataPVPManager+0x1a`，也就是回包尾部那个 u16。
+- `下次恢复`：`+0xe8`（第 33 字段 `setNextPvpcvTime`），运行期由
+  `sc_role_update_pvptimes`（**0x2784**，`{u16 times, u32 time}`，
+  解析器 `@0x1e322f0`）刷新；0x277A 是买体力的回包，别混。
+
+### 3. 服务端
+
+- `World::OnPvpGetList`：rank/best 取 `role.pvp_rank`/`pvp_best_rank`
+  （schema v16，默认 2000），5 个 NPC 的排名 `rank-1..rank-5`，等级 = 角色 ±2，
+  战力 = 本队 `Σ(attack*2+hp) × 92/98/104/110/116%`。
+- `WriteRoleSnapshot` 第 20 字段改 `kArenaDailyTimes = 15`、第 55 字段改
+  `role.pvp_rank`（只读，不落库）。
+- 不动的：`ShouldAnswer` 不需要特判，0x2A32 = 0x2A31 + 1。
+
+### 4. 真机（2026-11-09 17:5x）
+
+服务端重起（v15→v16 迁移）→ 冷启动 → 赛场 `(984,2119)` → 竞技场卡 `(540,340)`：
+
+- 赛场卡片上 `剩余次数` 已经变 `15/15`（之前 `0/15`）——role_info 第 20 字段生效；
+- 竞技场面板：`当前排名: 2000`、`历史最高: 2000`、`剩余次数:15/15`；
+- 5 行对手：小智 rank1999 lv13 战力1.94千、小遥 1998 lv12 2.07千、小刚 1997 lv12
+  2.20千、小霞 1996 lv13 2.32千、阿渡 1995 lv14 2.45千，`决斗` 按钮全亮；
+- 列表末尾客户端自补的一行 `vsh11106 排名:2000 战力2.11千`（本地数据，符合预期）；
+- 头像位显示 `会员1/会员2/会员3` 兜底图：`head=0` 时客户端用默认头像。要换成
+  真实头像得先找到 `head` 的取值表，13.2 再做。
+
+### 5. 断言
+
+- `vertical_slice` 3d（117 条）：`0x2A31` 的 rank/best/count、5 行 rank
+  递减 1..5、每行 role_id/level/name/fight_power 非 0、`Reader` 正好读完；
+  role_info 第 20 字段 = 15、第 55 字段 = 2000。
+- `persistence_check` 阶段 15（79 条）：原名次 2000 的阶梯 → 直接改库
+  `pvp_rank=1234/pvp_best_rank=1200` → SIGKILL 重启 → 快照 1234、`0x2A32`
+  rank 1234 / best 1200 / 阶梯 1233..1229。
