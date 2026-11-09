@@ -73,11 +73,23 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 �
 
 ## 当前任务（一块一个提交）
 
-就是上面「当前任务」那一段：道馆协议 或 campaign 二选一（先问用户）。
-已经真机验过的：世界BOSS 全链、邮件、商店、买体力、顶栏、道馆面板能开。
-**不要再花时间去啃副本入口**（三条弯路写在 §5.2.3）。
+就是上面「当前任务」那一段：**M11 切片 3 `cs_battle_dojang_harvest`（0x27F9）**，
+然后 `buy`（0x27FB）。已经真机验过的：世界BOSS 全链、邮件、商店、买体力、顶栏、
+**道馆 info + fight（挑战 → 胜利页 → 碎片 → 卡片变扫荡 → 下一章解锁）**。
+**不要再花时间去啃副本入口**（三条弯路写在 `HANDOFF_NEXT.md` §5.2.3）。
 
 旧的「返回箭头点不动」已作废（箭头能点，坐标 `(990,247)`），别接这个活。
+
+道馆切片 3 的已知事实（细节 `M11_DOJANG.md` §2.6）：
+
+- `cs_battle_dojang_harvest` / `cs_battle_dojang_fight` 的 body 都是 **`u8 章节`**，
+  只有 `cs_battle_dojang_buy` 是 `u32`（`protocol.yaml` 写的 `int` 是错的）。
+- 回包 `0x27FA`：`u8 status`（只有 1 继续），status==1 时客户端**先自己把
+  `剩余扫荡次数(+0x1c)` 减 1**，再读 `u16 n` + 奖励块（`TK_RewardData::create`）。
+  status != 1 直接 return，一点提示都没有。
+- `剩余扫荡次数` 现在恒等于 `kDojangSweepPerDay`(3)，不落库、不递减；切片 3 要给它
+  一张按天的表（`dojang_daily`/`dojang_attempt` 之类，schema v14），并让
+  `剩余次数不足` 走「非 1」分支（客户端在本 UI 里没给文案表，别指望提示语）。
 
 ### 已经做完的（M8 记录，别重做）
 
@@ -101,7 +113,9 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 �
    `type` = 页 id（1/2/4）。
 9. ~~扫荡~~（已提交 `4e1436f`）：0x27E6/0x27E7、`p_reward`、3 星门槛。
 10. ~~战斗包体~~（`7e8f752`）、~~结算包体~~（`8ccb10f`）：status 0 客户端
-    没有分支，真正开战的是 status 1（mode 0 空动作流 + `p_reward` + 星级）。
+    没有分支，真正开战的是 status 1。**注意**：原始的「`u16 0` 空兵表」包体会让
+    `TK_SceneGame::loadArmy` SIGSEGV（M11 切片 2 真机撞到），现在统一走
+    `world.cpp` 的 `WriteStructDatas`（3 个单位：slot 1 / 0xFF / 0xFF）。
 11. ~~买体力~~（`8e9859a`，M9 切片 1）：`cs_role_buy_energy` 0x2779→0x277A +
     `role_buyenergy` 价格曲线 + schema v9。
 12. ~~商店购买~~（`6bfba72`，M9 切片 2）：`cs_shop_buy` 0x29D0→0x29D1、
@@ -112,9 +126,17 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 �
     `TK_MailsOperator::insert` 解出，`mail` 表 schema v11，真机验过
     （规格 `M10_MAIL.md`）。剩下的：精灵附件图标（客户端只画道具表）、
     首领/竞技场改走邮件、`expire_time` 过期清理。
-14. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/
+14. ~~道馆 info~~（`4f96c42`，M11 切片 1）：`cs_battle_dojang_info` 0x27F5→0x27F6
+    + `xml/dojangchapter`（16 行，`unlockchapterid=1006`）+ `tools/seed_chapter_progress.py`。
+    旧结论「`onResetWnd` 只跑一次」是错的：`PM_LayerDojangMain::onServerMsgRecv`
+    收到 0x27F6 会重画面板。
+15. ~~道馆战斗~~（`743746c`，M11 切片 2）：0x27F7→0x27F8（body `u8 章节`）+
+    `dojang_clear`（schema v13）+ 链式解锁；馆长 = `gerImage` 反查 `general`
+    （第1章 7200 大翼黑龙 / 第2章 7130 暴走皮神），同级出场、攻防留 1/8。
+16. **其余货币**：徽章/积分/公会货币/奥义/荣誉/竞技场奖章/砸蛋积分/飞行石/
     修行/精灵印记/联盟金币——快照里已有槽位（现在写 0），但得先有产出渠道。
-15. **动作流**：`structDatas` mode 非 0 的 96 字节动作对象（真机标高风险）。
+17. **动作流**：`structDatas` 的 `actionCount > 0`（96 字节动作对象，真机标高风险）。
+    道馆/世界BOSS 的结算页「我方伤害排名 0（0%）」就是缺这个。
 
 规矩：**一个会话 = 一个可交付**（实现 + 断言 + 文档 + 提交），不要攒着。
 提交信息用英文 Conventional Commits：一行标题 + 空行 + `-` 列表正文。
@@ -124,17 +146,24 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 �
 
 - 仓库 `~/pi-cwd/20261023/pkq`，服务端在 `server/`；分支 `main`（HEAD 以 `git log --oneline -1` 为准）。
 - 服务端已在跑：`./build/pkq-server --port 12381 --http-ports 80,11010,12380
-  --advertise-ip 127.0.0.1 --db data/pkq.db`（**本轮是不带任何 `PKQ_*` env 起的**，
-  schema v11，迁移备份 `/tmp/pkq-v10-backup.db`）。想验邮件就带
+  --advertise-ip 127.0.0.1 --db data/pkq.db`（**不带任何 `PKQ_*` env**，schema v13，
+  整库备份 `/tmp/pkq-db-before-dojang-fight.db`）。想验邮件就带
   `PKQ_MAIL_DEMO=1`（登录时 1 号箱为空就补两封系统邮件），想验世界BOSS 领奖画面就带
   `PKQ_NANM_STATE=4`；两个都会把库改成“演示形态”。
+- `data/pkq.db` 里的道馆进度：`dojang_clear` 有 `(role 1, 第1章)`、`(role 1, 第2章)`
+  （真机打出来的），所以面板上枯叶/彩虹是 `扫荡`、红莲是 `挑战`，背包里有
+  `7804/7230/7805/7270` 各 1；第 6 章（`unlockchapterid` 门槛）是
+  `tools/seed_chapter_progress.py --through 1006` 写进 `dungeon_clear` 的。
 - `data/pkq.db` 里 `vsh11106` 的等级被拉到 **12**（原 5，为了探副本入口；
   改前备份 `/tmp/pkq-db-before-level.db`）。
 - 模拟器 `emulator-5554`（`-gpu swiftshader_indirect`），客户端
   `net.crimoon.pm.quickgame`，设备上的 `libgame.so` = `build/libgame_fix28.so`
   （md5 `2d6b99981ddfaff0a91794853dd6b0a7`；fix12 + `--m6 --m6b --m10`）。
-  **本轮会话还活着**（停在试炼窟/主城）：动手前先截屏确认在哪一层，
-  服务端一重启就必须跟一次 `bash tools/m5_launch.sh` 冷启动（约 3 分钟）。
+  **本轮会话还活着**（停在**世界BOSS 结算页**，那是最后一步复验）：动手前先截屏
+  确认在哪一层，服务端一重启就必须跟一次 `bash tools/m5_launch.sh` 冷启动（约 3 分钟）。
+  模拟器自己会死（qemu 消失 → `adb: no devices`），重跑
+  `emulator -avd pkq -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect`
+  30s 回来。
 - `export PATH="$HOME/android-sdk/platform-tools:$PATH"`；Frida 用 `~/pkq-venv/bin/python`。
 
 ## 会浪费你半天的坑
@@ -148,6 +177,12 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 �
   模块名是 `libgame.so`。
 - 服务端推 **`0x3082` 会把世界BOSS 面板推成战报窗**（那个 handler 是
   `removeALLMessage` + 建战报）；排名行是 **`0x308B`**（就一个 `u16`）。
+- **结算类回包的兵表不能为空**：`TK_SceneGame::loadArmy+468` 会
+  `sc_fight+0 → +8` 取兵数，空列表直接 SIGSEGV（M11 切片 2 第一次点 `挑战`就是这么
+  崩回桌面的）。要发 `u16 3` + 3 个 `p_fighter`（slot 1 / 0xFF / 0xFF），用
+  `world.cpp` 的 `WriteStructDatas`，别自己拼。
+- **道馆的面板只在拿到 `0x27F6` 时整片重画**：打完一场只有被挑战那张卡会变，
+  下一章要重开面板（返回再进）才显示 `挑战`。服务端状态是对的，别误判。
 - **发协议前先反编译客户端的解析函数**：`cs_battle_progress` 我们发错过整整七个
   里程碑（多了个状态字节，客户端把状态当列表长度），副本界面一直是乱码，
   只因没人打开过就没暴露。`objdump -d --start-address=… --stop-address=…`，
