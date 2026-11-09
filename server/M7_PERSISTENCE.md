@@ -27,8 +27,10 @@
 | `world_boss` | role_id, name, damage, claimed | 打架、领奖 | 阶段 1–4 |
 | `world_boss_season` | end_time, last_hitter_role_id, **boss_type / boss_level / max_hp / duration / reward_gold** | 开服、打架、翻篇 | 阶段 2–4、9 |
 | `role`.**energy_updated_at** | unix 秒，0 = 从未记 | 登录、每次 tick、扣能量 | 阶段 6（迁移默认 0）/ 阶段 7（离线补）|
+| `dojang_clear` (v13) | role_id, chapter_id | `OnDojangFight` 胜利 | 阶段 11 |
+| `dojang_daily` (v14) | day (YYYYMMDD), sweeps_used, bought | `OnDojangHarvest` | 阶段 12 |
 
-验收脚本：`python3 tools/persistence_check.py`（九阶段 28 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（十二阶段 67 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）

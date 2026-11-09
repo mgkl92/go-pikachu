@@ -9,15 +9,17 @@
 接手 `pkq-server`：《去吧皮卡丘 / 热血精灵王》的 C++20 单机服务端（协议 framing、
 SQLite 持久化、真机联调）。**M6、M7 已完成，M8（副本与章节链，切片 1–11）收口，
 M9（经济系统）切片 1–2 落地**（买体力、商店购买），
-**M10（邮件）切片 1–2、M11（道馆）切片 1–2 落地并真机验过**，**顶栏金币/体力归零已收口并真机验过**
+**M10（邮件）切片 1–2、M11（道馆）切片 1–2 落地并真机验过、切片 3 落地**，**顶栏金币/体力归零已收口并真机验过**
 （62 字段快照 + 0x277D/0x277F 货币推送 + 0x2782 体力推送 + 客户端补丁 `--m10`
-把体力上限写成 120，真机 `120/120`），schema 已到 v13。
+把体力上限写成 120，真机 `120/120`），schema 已到 v14。
 
-**当前任务**（2026-11-09，M11 切片 2 之后）：用户选了「道馆」这条线，info 和 fight
+**当前任务**（2026-11-09，M11 切片 3 之后）：用户选了「道馆」这条线，info 和 fight
 都已实现并真机验过（规格 `M11_DOJANG.md`）：面板 `剩余扫荡次数:3`、卡片可点、
 `挑战` → 胜利页 + 章节碎片 → 卡片变 `扫荡` → 下一章解锁（`dojang_clear` schema v13）。
-**下一步 = M11 切片 3 `cs_battle_dojang_harvest`**（0x27F9，body 也是 **1 字节章节 id**，
-`剩余扫荡次数` 按天落库），然后 `buy`（0x27FB，`u32`）。
+**切片 3 `cs_battle_dojang_harvest`**（0x27F9，body 也是 **1 字节章节 id**）已落地：
+只接受已通关章节，`剩余扫荡次数` 按天落 `dojang_daily`（schema v14），status 1 回
+奖励块（客户端自己把计数减 1）；目前只有**协议断言**，真机还没点过 `扫荡`。
+**下一步 = M11 切片 4 `buy`**（0x27FB，`u32`），顺带补一次真机 `扫荡` 验收。
 **别再把结算包体的兵表发成空**：`TK_SceneGame::loadArmy` 会 SIGSEGV。
 
 先说结论，别重走：
@@ -61,10 +63,10 @@ cmake --build build -j
 ctest --test-dir build
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1    # 112 条断言
+python3 tools/vertical_slice.py 12384 vs1    # 113 条断言
 python3 tools/vertical_slice.py 12384 vs2    # 同一 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十二阶段 67 条断言（自起自停）
 ```
 
 `vertical_slice` 要**同一个 db 用 vs1、vs2 各跑一遍全绿**：状态已持久化，**同一
@@ -73,9 +75,10 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 十一阶段 61 �
 
 ## 当前任务（一块一个提交）
 
-就是上面「当前任务」那一段：**M11 切片 3 `cs_battle_dojang_harvest`（0x27F9）**，
-然后 `buy`（0x27FB）。已经真机验过的：世界BOSS 全链、邮件、商店、买体力、顶栏、
-**道馆 info + fight（挑战 → 胜利页 → 碎片 → 卡片变扫荡 → 下一章解锁）**。
+就是上面「当前任务」那一段：**M11 切片 4 `cs_battle_dojang_buy`（0x27FB，u32）**，
+顺带真机点一次 `扫荡`（切片 3 只有协议断言）。已经真机验过的：世界BOSS 全链、邮件、
+商店、买体力、顶栏、**道馆 info + fight（挑战 → 胜利页 → 碎片 → 卡片变扫荡 →
+下一章解锁）**。
 **不要再花时间去啃副本入口**（三条弯路写在 `HANDOFF_NEXT.md` §5.2.3）。
 
 旧的「返回箭头点不动」已作废（箭头能点，坐标 `(990,247)`），别接这个活。

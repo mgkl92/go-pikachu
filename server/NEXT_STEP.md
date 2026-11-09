@@ -7008,3 +7008,61 @@ F DEBUG: backtrace:
 `WriteStructDatas`（3 个单位、动作流仍为空），`vertical_slice` 的 `challenge()`
 同步改成解析兵表；世界BOSS 那条路径重构成同一个 helper 后**真机复验过**
 （`造成伤害: 992`、`金币 ×99`，和重构前一致）。
+
+## 2026-11-09 —— M11 切片 3：道馆扫荡（`b216cb7`）
+
+### 1. 先反编译，再相信 `protocol.yaml`
+
+`protocol.yaml` 把 `cs_battle_dojang_harvest` 写成 `['int']`。反编译
+`PM_DojangManager::cs_battle_dojang_harvest @0x12615e8`：`WriteBegin` → `WriteUINT8(0)`
+→ `WriteUINT16(0x27F9)` → **`WriteUINT8(chapterId)`**，即请求体 1 字节（和 fight 一样）。
+按 int 读会把第 2–4 字节当成 id，章节恒为 0。真机日志的 `0x27f9 in=1B` 是佐证。
+
+### 2. 回包布局：`u16` 是被丢弃的，不是数组长度
+
+`PM_DojangManager::sc_battle_dojang_harvest @0x12616c8`：
+
+```
+0x12616f4  ReadUINT8(&status)       ; 只有 ==1 继续
+0x1261728  ldr w2,[x21,#0x1c]       ; 客户端自己的剩余扫荡次数
+0x1261734  sub w2,w2,#1 / str      ; 先自己减 1（服务端必须同步减）
+0x126173c  ReadUINT16(&sp+0x36)     ; ← 此后再也没有引用
+0x1261744  TK_RewardData::create(in); convert2TemplateValueArray;
+           count? TK_LayerRewardMore::create(...) : 什么也不弹
+```
+
+所以 status 1 的包体 = `u8 1` + `u16`（占位）+ **一个** `TK_RewardData` 块。
+`TK_RewardData::init @0x1e2c97c` 逐字段读：5×`u32`（coin/roleExp/gerExp/gold/
+reputation）、`u16` 道具数 + 每行 `{u16 id,u16 level,u8 rank,u16 count}`、`u16`
+精灵数 + 每行 `{u16 type,u16 level,u16 star}`——和 `WriteRewardInfo` 完全一致，
+所以直接复用它（邮件/战斗/扫荡同一份序列化）。
+
+### 3. 为什么只能扫已通关的章节
+
+`扫荡` 按钮在 `PM_NodeDojangUnit::onResetWnd @0x1992584` 的 state 3 分支
+（`m_pNodePassed`）上；state 2 是 `m_pNodeUnPassed`（挑战）。真机上第 1、2 章
+卡片是 `扫荡`，第 3 章是 `挑战`。服务端因此要求 `DojangChapterState == 3`，
+否则回 status 2（客户端没有文案，直接 return）。额度用完同理。
+
+### 4. `dojang_daily`（schema v14）
+
+`Role` 里一个 `DojangDaily{day, sweeps_used, bought}`，落库一张按角色的表；
+`day` 用 `LocalDay()` 的本地 `YYYYMMDD`（和 `dungeon_attempt` 同一套规则）：
+读的时候 `day != today` 就当 0，所以跨天自动回满，不需要定时任务、也不需要
+登录时重置。`剩余扫荡次数 = 3 + bought - used`，`今日可买 = 3 - bought`。
+`bought` 这一列现在就建好，切片 4（`cs_battle_dojang_buy` 0x27FB）不需要再迁移。
+
+`kSchemaVersion` 从 13 提到 14：忘了这一步的第一个症状是重启后
+`[db] schema version 14 is newer than this binary (13)` + 服务端起不来
+（persistence_check 阶段 2 直接超时）——迁移步骤本身会跑，是版本闸门先拒。
+
+### 5. 断言
+
+- `vertical_slice` 6e（现在 113 条）：新角色扫未通关的第 1 章回 status 2，
+  `剩余扫荡次数` 不变。
+- `persistence_check` 阶段 12（现在十二阶段 67 条）：未通关的第 2 章回 2；
+  扫第 1 章回 `status=1 / flag=1 / 7804+7230 各 1 / gers 空 / 尾部 0 字节`，
+  面板计数 3→2、背包 +1/+1；再扫两次后第四次回 2 且计数停 0；SIGKILL 后计数 0、
+  背包 +3/+3；把 `dojang_daily.day` 改成 `20000101` 重启 → 计数回 3。
+- 真机**还没点过** `扫荡`（旧 stub 的 `u8 0` 什么都不做）。验收要冷启动客户端
+  并重启 12381（换新二进制，库会 v13→v14 原地迁移）。

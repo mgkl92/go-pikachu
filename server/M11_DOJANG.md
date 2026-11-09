@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 11.1 | `cs_battle_dojang_info`（0x27F5）真实布局 + 章节状态 | 面板 `剩余扫荡次数:3`、已通关章的卡出现 `挑战`/`扫荡`、未解锁的卡显示自己的 `lockdesc` | **已落地并真机验** |
 | 11.2 | `cs_battle_dojang_fight`（0x27F7）开战 + 结算 + 解锁下一章 | 点 `挑战` → 胜利页 + `获得奖励` 两个碎片 → `确定` 回面板该卡变 `扫荡`，重开面板下一章变 `挑战` | **已落地并真机验** |
-| 11.3 | `cs_battle_dojang_harvest`（0x27F9）扫荡 | `剩余扫荡次数` 递减并落库，奖励进背包 | 待做 |
+| 11.3 | `cs_battle_dojang_harvest`（0x27F9）扫荡 | `剩余扫荡次数` 递减并落库，奖励进背包 | **已落地（协议级断言）** |
 | 11.4 | `cs_battle_dojang_buy`（0x27FB）买次数 | `+` 号买次数，钻石/金币扣款 | 待做 |
 
 ## 2. 客户端证据（`libgame_fix28.so`，地址相对 `reverse/work/libgame_arm64.so`）
@@ -125,8 +125,12 @@
   和 `cs_battle_challenge` 的 status 1 同构。`PM_NodeDojangUnit::onServerMsgRecv
   @0x19924e8` 收到 0x27F8 会重画自己那张卡。
 - `sc_battle_dojang_harvest`（0x27FA，`@0x12616c8`）：`u8 status`，status==1 时
-  先把 `+0x1c` 减 1，然后 `u16 n` + `p_reward` 块（`TK_RewardData::create`）。
-  status != 1 直接 return（无文案）。
+  先把 `+0x1c` 减 1，然后 `ReadUINT16` 读进 `sp+0x36`（**此后再也不读**，是共用
+  奖励帧留下的计数，值无所谓），再 `TK_RewardData::create` 读**一个** `p_reward`
+  块（`TK_RewardData::init @0x1e2c97c`：5×`u32` + `u16` 道具行 + `u16` 精灵行），
+  转成 `TK_LayerRewardMore` 弹出。status != 1 直接 return（无文案），也不会减
+  计数。**请求体**同样是 1 字节：`cs_battle_dojang_harvest @0x12615e8` 是
+  `WriteUINT8(chapterId)`。
 - `sc_battle_dojang_buy`（0x27FC，`@0x12618b4`）：`u8 status`；status==1 时
   `u32→+0x1c`、`u32→+0x24`、`u32→+0x20` 后弹成功文案；status==2 弹
   「钻石不足」类文案。
@@ -147,7 +151,7 @@
 - 每行的 `lockdesc`（第15/20/25/30/40/55/70/80/90/100 章、11–16 是转生后）
   只是**锁住时显示的文案**，没有对应的数值列。
 
-## 4. 服务端模型（11.1 已实现）
+## 4. 服务端模型（11.1–11.3 已实现）
 
 `Catalog` 读 `xml/dojangchapter` → `DojangChapterProto{id, name, lock_desc,
 reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
@@ -155,8 +159,11 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
 `World::OnDojangInfo`（`world.cpp`）：
 
 - `剩余扫荡次数` = `kDojangSweepPerDay`（3，试炼窟卡片的 `剩余次数: N/3` 是同一
-  个计数器），`今日已买` = 0、`今日可买` = `kDojangBuyPerDay`（3）——买次数没做，
-  所以 `+` 号是死的。
+  个计数器）**+ 今日已买 − 今日已用**，`今日已买` = `dojang_daily.bought`、
+  `今日可买` = `kDojangBuyPerDay`（3）− 已买。两个计数按 `day`（本地
+  `YYYYMMDD`，和 `dungeon_attempt` 同一套）落库（`dojang_daily`，schema v14）；
+  `day` 不是今天时读出来就是 0，所以跨天自动回满，不需要定时任务。买次数（11.4）
+  没做，所以 `bought` 恒为 0、`+` 号还是死的，但列已经在表里。
 - 章节状态：`3` = 已通关（`dojang_clear` 表，schema v13）；`2` = 可挑战；
   `1` = 未解锁。
 - 门槛：第一座道馆要 `xml/dojangchapter` 的 `unlockchapterid`（1006）**整章通关**
@@ -168,6 +175,10 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
   7130），按玩家出战精灵的等级出场、攻防各留 1/8（`kDojangBossWeakening`，
   参照 `xml/function_rule` 里道馆馆长"弱化 99%…70%"的说法）。赢了掉这一章的
   `reward1`/`reward2` 各 1 个；exp/coin 表里没有，先给 0。
+- 扫荡（11.3）：`World::OnDojangHarvest` 只接受 `state == 3` 的章节（`扫荡` 按钮
+  本来就在已通关的卡上），status 1 时先扣一次额度（`Role::ConsumeDojangSweep`，
+  额度 = 3 + 今日已买）再发同一章的 `reward1`/`reward2` 各 1 个，并立即
+  `SaveRole`（计数和背包同一个事务）。额度用完 / 章节没通关都回 status 2。
 - 每行 `lockdesc` 与这个门槛是两套说法（文案写「第20章」，实际是「打完第 1 座道
   馆」）。11.2 落地后要么把文案改成真实链条，要么把门槛改成 `lockdesc` 的章节数
   —— 到那时再定，先按机器可读的 `unlockchapterid` 走。
@@ -181,6 +192,8 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
 | 真机（2026-11-09，11.1）| `剩余扫荡次数:3`（旧为 0）；试炼窟卡片 `剩余次数: 3/3` + 红点；枯叶道馆显示馆长/精灵卡/两个奖励图标 + `挑战`；其余 15 张显示各自 `lockdesc`；点 `挑战` 服务端收到 `0x27F7 in=1B`（章节 id = 1，u8）|
 | `tools/persistence_check.py`（阶段 11）| 打完第 1 章：`status=1 / state=3`、奖励块恰好是 `7804×1 + 7230×1`、三个战斗单位 slot `1/0xFF/0xFF`、`actions=0`、`win=1`、尾部 0 字节；碎片进背包；再打一次回 2；info 变 `(1,3)/(2,2)`；SIGKILL 后仍然是 `(1,3)/(2,2)` |
 | 真机（2026-11-09，11.2）| `挑战` → 战斗场景 → **胜利** 页 + `获得奖励: 暴走皮神石碎片 雷系键石碎片`（第 2 章的 7805/7270）→ `确定` → 回面板该卡变 `扫荡`；返回再进道馆，第 3 章（红莲）变 `挑战` |
+| `tools/vertical_slice.py`（步骤 6e）| 新角色扫荡未通关的第 1 章：`status=2`，`剩余扫荡次数` 仍是 3 |
+| `tools/persistence_check.py`（阶段 12）| 未通关的第 2 章回 2；扫第 1 章回 `status=1`、夹带 `7804×1 + 7230×1`、尾部 0 字节、`剩余扫荡次数 3→2`、背包 +1/+1；再扫两次后第四次回 2 且计数停在 0；SIGKILL 后计数 0、背包 +3/+3 都在；把 `dojang_daily.day` 改成旧日期重启，计数回 3 |
 
 `tools/seed_chapter_progress.py` 是把「已通关到某章」写进 `dungeon_clear` 的夹具
 （真机验收用 `--through 1006`），写入的行和 `cs_battle_challenge` 写的是同一张表，
@@ -188,17 +201,16 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
 
 ## 5. 缺口（按顺序）
 
-1. **11.3 `dojang_harvest`**（0x27F9，请求体同样是 `u8 章节`）：`剩余扫荡次数` 要
-   按天落库（`dojang_daily`），status 1 时客户端自己把 `+0x1c` 减 1，然后读
-   `u16 n + …` 的奖励块。真机已经点过 `扫荡`：服务端收到 `0x27f9 in=1B`，回的
-   stub `u8 0` 什么都不做（status != 1 直接 return）。
-2. **11.4 `dojang_buy`**（0x27FB，`u32`）：价格表客户端没有
+1. **11.4 `dojang_buy`**（0x27FB，`u32`）：价格表客户端没有
    （`PM_DojangManager::setBuyCost` 由服务端下发），先按固定价实现；返回
-   `u8 status` + `u32 剩余次数` / `u32 已买` / `u32 可买`。
+   `u8 status` + `u32 剩余次数` / `u32 已买` / `u32 可买`。`dojang_daily.bought`
+   已经就位，扣款后把剩余次数一起写回去即可。
+2. 扫荡的真机验收（11.3）：协议层已经断言，真机还没点过——需要冷启动后进道馆，
+   在 `扫荡` 卡上点一下，看 `剩余扫荡次数` 是否 3→2 且弹出两个碎片。
 3. 转生后的 11–16 章（`lockdesc` 写「通关转生后…」）：服务端还没有转生系统，
    这 6 章保持 state 1。
-4. `剩余扫荡次数` 现在恒为 3（不落库、不递减），11.3 一并处理。
-5. 打完一场后**只有被挑战那张卡会刷新**：`PM_NodeDojangUnit::onServerMsgRecv`
-   只重画自己，其余卡要等下一次 `cs_battle_dojang_info`（即重开面板）——
-   服务端状态是对的，这是客户端行为，别误判成解锁没生效。
-6. 「造成伤害排名」那行仍是 `0（0%）`：和世界BOSS 一样，要真数字得编动作流。
+4. 打完一场后**只有被挑战那张卡会刷新**：
+   `PM_NodeDojangUnit::onServerMsgRecv` 只重画自己，其余卡要等下一次
+   `cs_battle_dojang_info`（即重开面板）——服务端状态是对的，这是客户端行为，
+   别误判成解锁没生效。
+5. 「造成伤害排名」那行仍是 `0（0%）`：和世界BOSS 一样，要真数字得编动作流。
