@@ -7309,3 +7309,95 @@ socket 收包先吃掉 4 字节长度，把 `[kind][cmd][payload]` 交给
 - `persistence_check` 阶段 15（79 条）：原名次 2000 的阶梯 → 直接改库
   `pvp_rank=1234/pvp_best_rank=1200` → SIGKILL 重启 → 快照 1234、`0x2A32`
   rank 1234 / best 1200 / 阶梯 1233..1229。
+
+## 2026-11-09 —— M13 切片 2：竞技场能打了（`cs_pvp_fight`）
+
+### 1. 0x2A35 的真布局（`TK_DataPVPManager::sc_pvp_fight @0x1c76278`）
+
+```
+u8 status
+status == 1:
+  u16 flag            (0x1c7633c cbz -> return 1，不建场景；1 = 后面跟 fight 包)
+  structDatas        (TK_NetStructFight::sc_fight_request @0x1d9bcb4 -> structDatas
+                      @0x1d9b334：u16 兵表数 + 每兵 13 字段 + u32 动作数 + u8 win)
+  u16 new_rank       (-> TK_DataPVPManager+0x18；**只有 win 才**写 p_result_ranking+0x10)
+  u32 竞技场奖章      (TK_SceneGame::scene(fight, ranking, w2, w3, bg) 的 w2)
+  u32 徽章            (w3)
+  u32 reward gold    (-> TK_DataPVPManager+0x1c，getRewardGold)
+```
+
+请求体 `cs_pvp_fight @0x1c7617c`：`WriteUINT32(target)` + `WriteUINT16(rank)`。
+`rank` 是那一行显示的排名（`TK_NodePVPInfo::onFightClicked @0x1dee674` 传
+`TK_DataPVPRank+0x18` 和 `+0x38`），服务端拿它判「排位已经变化」。
+
+status 语义（字符串在 rodata 里）：
+
+| status | 客户端行为 | 字符串 |
+|---|---|---|
+| 1 | 建 TK_SceneGame + 结算页 | — |
+| 2 | `TK_Message::showMessage(3 个参数)` | `发起决斗失败，对方训练师的排位已经变化，请重新选择。` + `确定` |
+| 3 | 静默 return 1 | — |
+| 4 | 只打日志 | `sc_pvp_fight fail. errcode:%d` |
+| 5 | 提示 | `发起决斗失败，不能决斗自己` |
+| 6 | 提示 | `发起决斗失败，点的太快了，上一次战斗还在计算中` |
+
+结算页的两个奖励图标：`徽章`（currency type 3 = `setReputation +0x80`）和
+`竞技场奖章`（type 11 = `setPvpPoint +0xa0`）。所以回复里的两个 u32 是
+**奖章 / 徽章**，不是经验/金币——M9_ECONOMY 那张 currency 表就是这么对上的。
+
+顺带修正一个旧误读：`setRoleRank` 写的是 `+0x1a4`（不是 `+0xa0`），
+`+0xa0` 是 `setPvpPoint`；`role_info` 第 55 字段（`setRoleRank`）驱动面板的
+`当前排名`，第 47 字段（`setPvpPoint`）才是竞技场奖章。
+
+### 2. 服务端
+
+- `role.pvp_day` / `role.pvp_used`（schema v17）：每天 15 场，跨天回满；
+  `role_info` 第 20 字段发 `15-used`。
+- `role.badge` / `role.pvp_point`（schema v18）：胜 = `100×等级` 徽章 +
+  `20×等级` 奖章；`role_info` 第 9 字段发徽章、第 47 字段发奖章；
+  `0x277D` 的第二个 u64 现在发真的徽章（顶栏第三格是积分，不显示徽章）。
+- 对手 = 玩家首发精灵的同种精灵，等级 = 首发精灵等级 + 该行 `level_offset`
+  (0/0/1/1/2)（面板显示的 `等级` 是角色等级 + offset，是「训练师等级」）。
+- 胜：`pvp_rank = 对手排名`、`pvp_best_rank = min(...)`；败：都不动；
+  无论胜负扣 1 次，扣完 status 3。
+- 回包后推 `0x2784 {u16 次数, u32 0}`：面板 `timeTick` 每秒重读
+  `getPVPTimes`，所以 `剩余次数` 实时变；`当前排名/历史最高/列表` 只在
+  面板重建（init 重发 0x2A31）时刷新。
+
+### 3. 真机（2026-11-09 19:2x）
+
+- 冷启动 → 赛场 → 竞技场：`剩余次数:12/15`（上一轮输的那场也算），
+  `当前排名:1998 / 历史最高:1998`（切片 1 的 2000 已经被打赢两场）。
+- 点第 2 行 `小遥` 的 `决斗`（(894,930)）→ 战斗 → **胜利** 结算页：
+  `徽章 700 / 竞技场奖章 140 / 排名变化 1998→1996`（服务端日志
+  `arena fight ... win=1 medal=140 badge=700 times_left=11` 一致）。
+- `确定`(540,1580) → 回面板 → 弹「恭喜你！竞技场排名提升！1998 ➡ 1996
+  提升了2名」→ `确认`(500,1425) → 面板 `剩余次数:11/15`（实时），
+  `当前排名` 还是 1998（旧值）。
+- 退出面板再进：`当前排名:1996 / 历史最高:1996`，列表 1995..1991，
+  自己那行 1996；赛场卡片也变 `11/15`。库：
+  `role 1 = pvp_rank 1996, pvp_best_rank 1996, pvp_day 20261109, pvp_used 4,
+  badge 700, pvp_point 140`，`user_version=18`。
+- 顶栏：`0x277d out=16B` 推了（金币 + 徽章），但顶栏第三格是积分，仍然显示 0；
+  徽章要去看商店/成就里的余额。
+
+### 4. 踩到的坑（写进 M13_ARENA.md §6）
+
+1. **失败必现的假「排名提升」弹窗**：`p_result_ranking+0x10` 只在 win 时被写，
+   失败时是 0，回面板后客户端弹「2000 ➡ 0 提升了2000名」。客户端逻辑，服务端
+   改不了（回包里发当前名次没用，那条路径只在 win=1 时消费）。
+2. **结算页 `确定` 的命中区在 y≈1580**，不是按钮上沿 1500；我按 1500 时
+   点到过 `阵容对比`：它把 `RoleData+0x140` 设成 4 再 popScene，
+   `TK_SceneMain::onEnter` 的 `w21==4` 分支调 `onChangeLayer(306)`，
+   而 `PM_LayerCommand+0x1d8` 这个数组是空的 → SIGSEGV
+   （tombstone_23：`CCArray::objectAtIndex+24` ← `onChangeLayer+248` ←
+   `onEnter+1012`）。别点错按钮，正常 `确定` 不会崩。
+3. 世界BOSS 的 `确定` 同样在 y≈1560-1580（同一套 PM_LayerAllResult 布局）。
+
+### 5. 断言
+
+- `vertical_slice` 步骤 20（122 条）：status 1 + flag 1 + 3 兵 + 动作数 0 +
+  排名按胜负变化 + 奖章/徽章 > 0（胜场）+ 无尾字节；次数 15→14；
+  `role_info` 第 9/47 字段正好涨回包数额；陈旧排名回 2、未知目标回 4 且不扣次数。
+- `persistence_check` 阶段 16（81 条）：打一场 → 次数 14、名次/徽章/奖章落库 →
+  SIGKILL 重启后全部仍在。

@@ -15,8 +15,8 @@
 **M10（邮件）切片 1–2 已落地并真机验过**（收件箱 / 领取 / 批量领取 / 删除，
 规格见 `M10_MAIL.md`）；顶栏同步已收口：0x277D/0x277F 推货币，0x2782 推体力 +
 倒计时，`cs_role_info` 按**真实的 62 字段**下发（旧「93 字段」是线性扫描的误读，
-金币/体力因此一直是 0）。**M11 道馆 4/4、M12 引导状态、M13 竞技场切片 1**
-也已落地（`M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md`）；当前 schema v16。
+金币/体力因此一直是 0）。**M11 道馆 4/4、M12 引导状态、M13 竞技场切片 1–2**
+也已落地（`M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md`）；当前 schema v18。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -61,6 +61,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `f5af11e` | **M12 切片 1 引导状态**：`cs_role_get_guide_state` 0x27A9→0x27AA（单个 `u16`，不是 status+state）+ `0x2798`（`u16`，**不回包**，客户端跳过引导报 189）+ `0x27AB`→0x27AC（`u8 1`）+ `role.guide_state`（schema v15）| **真机**（冷启动 #1 弹引导 → 跳过（`0x2798=189`、库 `guide_state=189`）→ 冷启动 #2 直接进主城，不再重放）+ 断言（vs 3c、persistence 阶段 14）|
 | `00c0372` | **M11 切片 4 道馆买次数**：`cs_battle_dojang_buy` 0x27FB→0x27FC（`u32 次数`，不是价格）+ `xml/allbuy` 第 1 行价格表（`PM_BuyChanceManager::getCost`，20008 钻石 200/400/600，下标 = 今日已买）+ 扣钻石/`dojang_daily.bought` 同一事务 | **真机**（`+` → 对话框 `消耗 200` + `今日还可购买 3 次` → 购买 → 剩余 2→3、钻石 10000→9800；再买一次对话框变 `400`/可买 2 → 剩余 4、钻石 9400）+ 断言（vs 6f、persistence 阶段 13）|
 | `c8bce43` | **M13 切片 1 竞技场列表**：`cs_pvp_get_list` 0x2A31→0x2A32 按 `TK_DataPVPManager::sc_pvp_get_list @0x1c764dc` 真布局（u16 当前排名 + u16 数量 + 每行 `u32 roleID/u8 isMale/u16 level/u8 title/string name/u128 战力(高 64 位在前)/u16 排名/u32 head/u8 vip` + u16 历史最高）+ 5 个 NPC 阶梯（排名 -1..-5，落在 `canFight` 窗口）+ `role.pvp_rank`/`pvp_best_rank`（schema v16）+ role_info 第 20 字段 = 15/15、第 55 字段 = 排名 | **真机**（竞技场面板 5 行对手 + 自己的行 + `当前排名 2000 / 历史最高 2000 / 剩余次数 15/15`，`决斗` 按钮全亮）+ 断言（vs 3d 两条、persistence 阶段 15 两条）|
+| `f2b2d28` | **M13 切片 2 竞技场开战**：`cs_pvp_fight` 0x2A34→0x2A35 按 `TK_DataPVPManager::sc_pvp_fight @0x1c76278` 真布局（`u8 status` / `u16 flag` / `structDatas` / `u16 新排名` / `u32 奖章` / `u32 徽章` / `u32 reward`）+ 5 个状态码语义 + `pvp_day/pvp_used`（schema v17，每天 15 场）+ `badge/pvp_point`（schema v18，胜场按对手等级发 100/20）+ 胜则名次前移、败则不动、0x2784 推剩余次数 | **真机**（`决斗` → 战斗 → 胜利页 `徽章 700 / 竞技场奖章 140 / 排名变化 1998→1996` → `确定` → 排名提升弹窗 → 退出重进面板 `当前排名 1996 / 历史最高 1996 / 剩余次数 11/15`）+ 断言（vs 步骤 20 五条、persistence 阶段 16 两条）|
 | `b216cb7` | **M11 切片 3 道馆扫荡**：`cs_battle_dojang_harvest` 0x27F9→0x27FA（`u8 章节`）+ `dojang_daily`（schema v14，`day`/`sweeps_used`/`bought`）+ `剩余扫荡次数` 由该行推导（跨天自动回满）+ 只允许扫已通关章节、奖励与战斗胜利同款两个碎片、应答前落库 | **真机**（`剩余扫荡次数:3` → 点 `扫荡` → 服务端 `0x27f9 in=1B` → 面板变 `2` + 「大翼黑龙石碎片*1 / 炎系键石碎片*1」→ 返回再进仍是 `2`；库 `dojang_daily=(1,20261109,1,0)`、背包各 1→2、`user_version=14`）+ 断言（vs 6e、persistence 阶段 12）|
 | `743746c` | **M11 切片 2 道馆战斗**：`cs_battle_dojang_fight` 0x27F7→0x27F8（`u8 章节`，不是 int）+ `dojang_clear`（schema v13）+ 链式解锁 + 一部分`WriteStructDatas`（**兵表不能为空，否则 `TK_SceneGame::loadArmy+468` SIGSEGV**，副本结算同一个坑一起修）+ 敌人由 `gerImage` 反查 `general`（第1章 7200 大翼黑龙）| **真机**（挑战 → 胜利页 + 两个碎片 → 确定 → 卡片变扫荡 → 重开面板下一章变挑战；世界BOSS 结算复验 `造成伤害 992 / 金币 99`）+ 断言（vs 6d、persistence 阶段 11）|
 
@@ -195,24 +196,32 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-### 5.0 M13 竞技场（进行中）
+### 5.0 M13 竞技场（13.1–13.2 已收口）
 
-**13.1 对手列表已收口**（`c8bce43`，规格见 `M13_ARENA.md`）：`0x2A31 → 0x2A32`
-按 `sc_pvp_get_list @0x1c764dc` 的真布局下发，面板出 5 个阶梯 NPC + 自己那行，
-`当前排名/历史最高/剩余次数 15/15` 全部有值，5 个 `决斗` 按钮可点（**只到按钮，
-点了还没有回包**）。
+**13.1 对手列表**（`c8bce43`）+ **13.2 开战**（`f2b2d28`），规格全在
+`M13_ARENA.md`（§3.2/§3.4 是两份逐字段反编译，别再反一遍）：
 
-**下一步是 13.2 `cs_pvp_fight`（0x2A34）**，做之前先反编译，别信 `protocol.yaml`：
+- `0x2A31 → 0x2A32`：`u16 当前排名, u16 count, count×9 字段, u16 历史最高`；
+  面板出 5 个阶梯 NPC + 自己那行。
+- `0x2A34 → 0x2A35`：`u8 status, u16 flag, structDatas, u16 新排名,
+  u32 竞技场奖章, u32 徽章, u32 reward`；status 2/3/4/5/6 各有文案；
+  兵表不能空（`WriteStructDatas`）。
+- 次数：`pvp_day/pvp_used`（v17，每天 15）；胜 = `pvp_rank=对手排名`、
+  `pvp_best_rank=min`，败不动；奖励 = `100×等级` 徽章 + `20×等级` 奖章
+  （`role.badge` / `role.pvp_point`，v18）。
+- 回包后推 `0x2784`：`剩余次数` 实时；`当前排名/历史最高/列表` 要退出重进面板。
 
-1. `TK_DataPVPManager::cs_pvp_fight @0x1c7617c` 的请求体（yaml 写的是
-   `u32 target, u16`，要先看是不是真 u32/u16）；
-2. 回包 0x2A35 的解析器 `TK_DataPVPManager::sc_pvp_fight @0x1c76278`（yaml 给了
-   6 个 `Read*`，道馆 fight 就错过一次，按 read 成功边逐字段对 setter）；
-3. 结算窗口要不要兵表（`PKQ_DOJANG` 那条坑：`WriteStructDatas` 不能空）；
-4. 服务端把 `pvp_rank` 按胜负前移/后移、`pvp_best_rank` 取最小值、次数 -1
-   （`kArenaDailyTimes = 15`，需要新开 `pvp_day/pvp_used` 两列或一张日表）。
+**真机已知的两个客户端毛病**（服务端改不了，别再追）：
 
-判据：真机点 `决斗` → 进战斗/结算 → 回面板排名变化且次数 -1 → 重启后仍在。
+1. **失败必现假弹窗**「2000 ➡ 0 提升了2000名」——`p_result_ranking+0x10` 只在
+   win 时写；胜场弹窗是对的。
+2. 结算页 `确定` 命中区在 y≈1580；点到 `阵容对比` 会 `setWillShowLayer(4)`，
+   回主城时 `onChangeLayer(306)` 空数组 SIGSEGV（tombstone_23）。
+
+**下一个可做的**（按性价比）：13.3 免费挑战/等级查询（45 级才开，低优先）→
+邮件线上产出渠道（半天，M10 缺口 7）→ 转生（打开道馆 11–16 章，需
+`ger_rank`/`superger`）→ 竞技场商店（用 `pvp_point` 买货，`0x29D0` 那一套
+已经能复用）→ 充值 → 动作流。
 
 ### 5.1 已完成（**不要重做**，只差两张截图）
 
@@ -810,12 +819,12 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   改成了 12（`update role set level=12 where id=1`，改前备份在
   `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态
   就 `cp /tmp/pkq-db-before-level.db data/pkq.db`（记得先停服）。
-- **客户端现在停在「竞技场」面板**（2026-11-09 17:5x，M13 切片 1 收尾的冷启动）：
-  赛场 `(984,2119)` → 竞技场卡 `(540,340)`，面板上 5 行对手（小智/小遥/小刚/小霞/阿渡）
-  + 自己那行，`当前排名 2000 / 历史最高 2000 / 剩余次数 15/15`，返回箭头 `(990,247)`
-  回赛场。会话活着（服务端没重启）。**道馆的真机状态**：第 1 章（枯叶）和第 2 章
-  （彩虹）已通关，卡片都是 `扫荡`；第 3 章（红莲）是 `挑战`；背包里有
-  `7804/7230/7805/7270` 各 1。
+- **客户端现在停在「主城」**（2026-11-09 19:3x，M13 切片 2 收尾）：竞技场打过
+  3 场，面板/结算/排名弹窗都验过，最后返回主城看顶栏。赛场 `(984,2119)` →
+  竞技场卡 `(540,340)`，返回箭头 `(990,247)`；结算页 `确定` 的命中区在
+  `(540,1580)`（不是 1500），排名弹窗 `确认` 在 `(500,1425)`。会话活着。
+  **道馆的真机状态**：第 1 章（枯叶）和第 2 章（彩虹）已通关，卡片都是 `扫荡`；
+  第 3 章（红莲）是 `挑战`；背包里有 `7804/7230/7805/7270` 各 1。
   服务端一重启就必须重跑 `bash tools/m5_launch.sh`（本轮模拟器中途死过一次，
   重跑 `emulator -avd pkq -writable-system -no-snapshot -no-boot-anim
   -gpu swiftshader_indirect` 30s 就能回来）。
@@ -849,15 +858,19 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   红点滞后，重开面板才回正。
 - `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
-- 服务端 `12381` 现在跑的是**本轮最终二进制（schema v16：+ `pvp_rank`/`pvp_best_rank`）**，
-  `data/pkq.db` 已是 v16（从 v15 原地迁移，角色 1 的 `pvp_rank=2000`）。真机刚验完
-  竞技场列表（见上），`role.guide_state = 189`（客户端「跳过引导」自己报的值），
-  `dojang_daily` 一行 `(role 1, day 20261109, sweeps_used 1, bought 2)`，钻石 **9400**
-  （脚本垫 10000 后买两次花掉 600，test fixture），背包 `7804/7230` 各 2。整库备份：
-  买次数前 `/tmp/pkq-db-before-dojang-buy.db`、引导状态前
-  `/tmp/pkq-db-before-guide-state.db`、v16 现状备份 `/tmp/pkq-db-v16.db`。
+- 服务端 `12381` 现在跑的是**本轮最终二进制（schema v18）**：
+  `+ pvp_rank/pvp_best_rank/pvp_day/pvp_used/badge/pvp_point`，`data/pkq.db` 已
+  原地迁到 v18。角色 1 现状：`pvp_rank=1996`、`pvp_best_rank=1996`、
+  `pvp_day=20261109`、`pvp_used=4`（今天还剩 11 场）、`badge=700`、
+  `pvp_point=140`、`guide_state=189`，钻石 **9400**、金币 7.19千；
+  `dojang_daily` 一行 `(role 1, day 20261109, sweeps_used 1, bought 2)`，
+  背包 `7804/7230` 各 2。整库备份：买次数前
+  `/tmp/pkq-db-before-dojang-buy.db`、引导状态前
+  `/tmp/pkq-db-before-guide-state.db`、v16 快照 `/tmp/pkq-db-v16.db`。
   要接着做别的模块，改服务端就必须
   `pkill -f "pkq-server --port 12381"` 重起 + `bash tools/m5_launch.sh` 冷启动。
+  模拟器这次自己死过一次，`$HOME/android-sdk/emulator/emulator -avd pkq
+  -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect` 起回来。
   载入日志
   `230 chapters, 2267 dungeons, 39 special dungeons` / `101 shops, 1336 goods` /
   `16 dojang chapters, unlocked at chapter 1006`），**本轮不带任何 `PKQ_*` env**
