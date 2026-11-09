@@ -13,7 +13,7 @@
 | 11.1 | `cs_battle_dojang_info`（0x27F5）真实布局 + 章节状态 | 面板 `剩余扫荡次数:3`、已通关章的卡出现 `挑战`/`扫荡`、未解锁的卡显示自己的 `lockdesc` | **已落地并真机验** |
 | 11.2 | `cs_battle_dojang_fight`（0x27F7）开战 + 结算 + 解锁下一章 | 点 `挑战` → 胜利页 + `获得奖励` 两个碎片 → `确定` 回面板该卡变 `扫荡`，重开面板下一章变 `挑战` | **已落地并真机验** |
 | 11.3 | `cs_battle_dojang_harvest`（0x27F9）扫荡 | `剩余扫荡次数` 递减并落库，奖励进背包 | **已落地并真机验** |
-| 11.4 | `cs_battle_dojang_buy`（0x27FB）买次数 | `+` 号买次数，钻石/金币扣款 | 待做 |
+| 11.4 | `cs_battle_dojang_buy`（0x27FB）买次数 | `+` 号买次数，钻石/金币扣款 | **已落地并真机验** |
 
 ## 2. 客户端证据（`libgame_fix28.so`，地址相对 `reverse/work/libgame_arm64.so`）
 
@@ -132,8 +132,18 @@
   计数。**请求体**同样是 1 字节：`cs_battle_dojang_harvest @0x12615e8` 是
   `WriteUINT8(chapterId)`。
 - `sc_battle_dojang_buy`（0x27FC，`@0x12618b4`）：`u8 status`；status==1 时
-  `u32→+0x1c`、`u32→+0x24`、`u32→+0x20` 后弹成功文案；status==2 弹
-  「钻石不足」类文案。
+  `u32→+0x1c`（剩余扫荡次数）、`u32→+0x24`（今日已买）、`u32→+0x20`（今日可买），
+  再弹文案 `21000073`；status==2 弹 `10000127`（钻石不足）；其余 status 直接
+  return，无文案。**请求体是唯一的 `u32`**，而且它是**买几次**、不是价格：
+  `PM_LayerDojangMain::onConfirmBuy @0x14658b8` 把 `PM_LayerBuyChance` 回调的
+  参数原样转给 `cs_battle_dojang_buy`。
+- 价格不在 `PM_DojangManager` 里（`setBuyCost` 是死代码）：`onBuyChance
+  @0x1465bdc` 打开 `PM_LayerBuyChance` 时传的 id 是 **1**，价格由
+  `PM_BuyChanceManager` 从 `xml/allbuy` 的 `<Buy id="1" costType="20008"
+  costArray="200,400,600"/>` 读——`getCost @0x11f0fac` 用**今日已买次数**做下标，
+  数组用完就取最后一项。20008 = 钻石（`xml/item/item`），所以三次的价格是
+  200 / 400 / 600 钻石。对话框里「今日还可购买 N 次」的 N 就是 info 的
+  `今日可买次数`。
 
 ## 3. 配置表（`xml/dojangchapter`）
 
@@ -151,7 +161,7 @@
 - 每行的 `lockdesc`（第15/20/25/30/40/55/70/80/90/100 章、11–16 是转生后）
   只是**锁住时显示的文案**，没有对应的数值列。
 
-## 4. 服务端模型（11.1–11.3 已实现）
+## 4. 服务端模型（11.1–11.4 已实现）
 
 `Catalog` 读 `xml/dojangchapter` → `DojangChapterProto{id, name, lock_desc,
 reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
@@ -179,6 +189,12 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
   本来就在已通关的卡上），status 1 时先扣一次额度（`Role::ConsumeDojangSweep`，
   额度 = 3 + 今日已买）再发同一章的 `reward1`/`reward2` 各 1 个，并立即
   `SaveRole`（计数和背包同一个事务）。额度用完 / 章节没通关都回 status 2。
+- 买次数（11.4）：`World::OnDojangBuy` 先验功能已开、`1 ≤ count ≤ 今日可买`，
+  再按 `xml/allbuy` 第 1 行的价格表累加 `costArray[今日已买 + i]`（末项封顶），
+  钻石不够回 status 2；成功时扣钻石、`Role::RecordDojangBuy` 加计数并
+  `SaveRole`，回「剩余扫荡次数 = 3 + 已买 − 已用」「今日已买」「今日可买」。
+  额度不足/参数不对回 status 0（客户端不画任何东西；真客户端自己会先拦，
+  只有钻石不足会走到 2）。
 - 每行 `lockdesc` 与这个门槛是两套说法（文案写「第20章」，实际是「打完第 1 座道
   馆」）。11.2 落地后要么把文案改成真实链条，要么把门槛改成 `lockdesc` 的章节数
   —— 到那时再定，先按机器可读的 `unlockchapterid` 走。
@@ -195,6 +211,9 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
 | `tools/vertical_slice.py`（步骤 6e）| 新角色扫荡未通关的第 1 章：`status=2`，`剩余扫荡次数` 仍是 3 |
 | `tools/persistence_check.py`（阶段 12）| 未通关的第 2 章回 2；扫第 1 章回 `status=1`、夹带 `7804×1 + 7230×1`、尾部 0 字节、`剩余扫荡次数 3→2`、背包 +1/+1；再扫两次后第四次回 2 且计数停在 0；SIGKILL 后计数 0、背包 +3/+3 都在；把 `dojang_daily.day` 改成旧日期重启，计数回 3 |
 | 真机（2026-11-09，11.3）| 试炼窟卡片 `剩余次数: 3/3` → 道馆面板 `剩余扫荡次数: 3`；点枯叶道馆 `扫荡` → 服务端 `0x27f9 in=1B`（章节 1）+ `dojang harvest ... sweeps=1/3 items=2` → 面板头部当场变 `2` + 弹窗「恭喜主人获得 / 大翼黑龙石碎片*1 / 炎系键石碎片*1」；`data/pkq.db`：`dojang_daily=(role 1, day 20261109, used 1, bought 0)`、背包 `7804/7230` 各 1→2、`user_version=14`；返回再进道馆（重新发 0x27f5）仍是 `2` |
+| `tools/vertical_slice.py`（步骤 6f）| 新角色（功能未开）买次数：`status=0`，`剩余/已买` 不变，钻石不变 |
+| `tools/persistence_check.py`（阶段 13）| 钻石设为 10000：买 1 次回 `status=1` + `4/1/2`、钻石 10000→9800、面板 `(4,1,2)`；钻石压到 100 再买回 status 2 且计数与钻石不动；补回 10000 买 2 次 = 400+600 → `6/3/0`、钻石 9000；第 4 次回 status 0 且不再扣款；SIGKILL 后仍 `(6,3,0)`；`dojang_daily.day` 改成旧日期后回 `(3,0,3)` |
+| 真机（2026-11-09，11.4）| 面板 `剩余扫荡次数: 2` → 点 `+` 弹「请选择购买次数」：`1` 次、`消耗 钻石 200`、`今日还可购买 3 次` → `购买` → 面板变 `3`、顶栏钻石 `10000→9800`，服务端 `0x27fb in=4B -> out=13B` + `dojang buy ... cost=200 bought=1 sweeps=3` + `0x277d/0x277f` 推送；再点 `+` 对话框变 `400` + `今日还可购买 2 次` → `购买` → `剩余 4`、钻石 `9400`、库 `dojang_daily.bought=2` |
 
 `tools/seed_chapter_progress.py` 是把「已通关到某章」写进 `dungeon_clear` 的夹具
 （真机验收用 `--through 1006`），写入的行和 `cs_battle_challenge` 写的是同一张表，
@@ -202,12 +221,10 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
 
 ## 5. 缺口（按顺序）
 
-1. **11.4 `dojang_buy`**（0x27FB，`u32`）：价格表客户端没有
-   （`PM_DojangManager::setBuyCost` 由服务端下发），先按固定价实现；返回
-   `u8 status` + `u32 剩余次数` / `u32 已买` / `u32 可买`。`dojang_daily.bought`
-   已经就位，扣款后把剩余次数一起写回去即可。
-2. 转生后的 11–16 章（`lockdesc` 写「通关转生后…」）：服务端还没有转生系统，
-   这 6 章保持 state 1。
+1. 转生后的 11–16 章（`lockdesc` 写「通关转生后…」）：服务端还没有转生系统，
+   这 6 章保持 state 1。要打开它们得先做转生（`cs_role_reborn*` 一族）。
+2. `dojang_buy` 的价格全部来自 `xml/allbuy` 第 1 行（200/400/600 钻石），
+   服务端已经按表走；如果以后要调价改表即可，**不要**在 `world.cpp` 里写死。
 3. 打完一场后**只有被挑战那张卡会刷新**：
    `PM_NodeDojangUnit::onServerMsgRecv` 只重画自己，其余卡要等下一次
    `cs_battle_dojang_info`（即重开面板）——服务端状态是对的，这是客户端行为，

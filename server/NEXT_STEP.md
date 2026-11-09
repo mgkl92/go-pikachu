@@ -7088,3 +7088,76 @@ reputation）、`u16` 道具数 + 每行 `{u16 id,u16 level,u8 rank,u16 count}`�
 
 备份：动手前整库在 `/tmp/pkq-db-before-dojang-harvest.db`。客户端现在停在道馆面板，
 会话是活的；要验 `buy` 不用冷启动，但**改服务端后必须 pkill 12381 + 冷启动**。
+
+## 2026-11-09 —— M11 切片 4：道馆买次数（`00c0372`）
+
+### 1. 请求体是 `u32 次数`，不是价格
+
+`PM_DojangManager::cs_battle_dojang_buy @0x12617e8` → `WriteUINT32(w1)`，命令
+0x27FB；唯一的调用点是 `PM_LayerDojangMain::onConfirmBuy @0x14658b8`：
+
+```
+14658b8  onConfirmBuy(int n)
+  ...  getInstance()
+  b  0x12617e8                 ; tail-call cs_battle_dojang_buy(n)
+```
+
+而 `n` 来自买次数对话框的回调（`PM_LayerBuyChance::setBuyCallBack`），所以它就是
+「买几次」。回包 `sc_battle_dojang_buy @0x12618b4`：
+
+```
+ReadUINT8(&status)
+status == 1: ReadUINT32(+0x1c)  ; 剩余扫荡次数
+             ReadUINT32(+0x24)  ; 今日已买
+             ReadUINT32(+0x20)  ; 今日可买
+             文本 21000073（成功）
+status == 2: 文本 10000127（钻石不足）
+其它:        直接 return（无文案）
+```
+
+真机 `0x27fb in=4B -> out=13B`：4 字节请求、1+4×3 = 13 字节回包，完全对上。
+
+### 2. 价格表在 `xml/allbuy`，不在 `PM_DojangManager`
+
+`PM_LayerDojangMain::onBuyChance @0x1465bdc` 的流程是：
+`PM_LayerBuyChance::create()`（全局通用「买次数」层）→
+`setData(1, getAlreadyBuyTimes(), getCanBuyTimes())` → 推层。
+这里的 **1 是 `xml/allbuy` 的行 id**，不是金币/钻石。`PM_BuyChanceManager::
+initTemplate @0x11f146c` 读的就是 `xml/allbuy.xml`（字符串在 `0x23766a0`）：
+
+```
+<Buy id="1" costType="20008" costArray="200,400,600" /> <!--道馆次数-->
+```
+
+`getCost @0x11f0fac` = `costArray[index]`，index 是**今日已买次数**，
+下标越界取最后一项；`costType` 20008 = 钻石（`xml/item/item`，和项目里
+`kDiamondItemId` 同一个 id）。所以一天三次是 200 / 400 / 600 钻石。
+`PM_DojangManager::setBuyCost/getBuyCost` 在整条链路里没有被调用，
+旧文档「价格由服务端下发」是**错的**——现在服务端按表算，改价改表即可。
+
+对话框的「今日还可购买 N 次」也直接读 info 的 `今日可买次数`；真机上第二次开框
+看到 `消耗 400` + `今日还可购买 2 次`，说明服务端回的 `bought` 和客户端的价格
+下标是同一个数。
+
+### 3. 服务端规则
+
+`World::OnDojangBuy`：功能未开 / 参数越界 / 当天额度用完 → status 0（客户端
+`sc_battle_dojang_buy` 对 0 没有分支，静默）；钻石不足 → status 2（客户端弹
+`10000127`）；成功 → 扣钻石 + `Role::RecordDojangBuy`（`dojang_daily.bought`，
+`day` 变了先归零）→ 同一个 `SaveRole` 事务 → 回三个计数 + `PushCurrency`。
+`剩余扫荡次数 = 3 + 今日已买 − 今日已用`，所以买一次就从 2 变 3（真机）。
+
+### 4. 断言与真机
+
+- `vertical_slice` 6f（现在 114 条）：功能未开的角色买次数回 status 0，计数和
+  钻石都不动。
+- `persistence_check` 阶段 13（现在十三阶段 74 条）：钻石 10000 → 买 1 次
+  （-200、`(4,1,2)`）→ 压到 100 买不动（status 2）→ 补回 10000 买 2 次
+  （-1000，`(6,3,0)`）→ 第 4 次 status 0 不扣款 → SIGKILL 后仍 `(6,3,0)` →
+  `dojang_daily.day` 改成旧日期 → `(3,0,3)`。
+- 真机（先 pkill 12381 换新二进制 + `m5_launch.sh` 冷启动，钻石用 SQL 垫到 10000，
+  整库备份 `/tmp/pkq-db-before-dojang-buy.db`）：道馆面板 `剩余 2` → 点 `+` →
+  「请选择购买次数 / 1 / 消耗 [钻石] 200 / 今日还可购买 3 次」→ `购买` →
+  面板 `剩余 3`、顶栏钻石 `10000→9800`、日志 `dojang buy ... cost=200 bought=1
+  sweeps=3` + `0x277d/0x277f` 推送；再点 `+` → `消耗 400` + `今日还可购买 2 次`
+  → 购买 → `剩余 4`、钻石 9400、库 `dojang_daily.bought=2`。
