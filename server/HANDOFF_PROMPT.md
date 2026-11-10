@@ -49,8 +49,8 @@ data/pkq.db：role 1（vsh11106）等级 12、钻石 9382、金币 14407、badge
 pvp_rank/best 1996、pvp 次数已翻新一天（15/15，`pvp_day=20261110`）、`nanm_buff_percent=0`
 （赛季翻篇已清）、guide_state 189、月亮精华(20018) ×2、邮箱只剩两封旧演示邮件（id 6/7）、
 `world_boss` 空、`world_boss_season.end_time` 是未来时间。
-模拟器 emulator-5554（-gpu swiftshader_indirect），客户端停在「世界BOSS」面板（`未鼓舞 / +0%`，
-新赛季），会话活着。
+模拟器 emulator-5554（-gpu swiftshader_indirect），客户端停在主城（顶栏
+`14.40千 / 9382 / 1820 / 120/120`），会话活着。
 改服务端必须 pkill 重起 + bash tools/m5_launch.sh 冷启动（约 3 分钟），否则会话是死的。
 
 坑：结算类回包的兵表不能空（loadArmy SIGSEGV），一律用 WriteStructDatas；protocol.yaml 的
