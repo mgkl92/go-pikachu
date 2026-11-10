@@ -23,8 +23,9 @@
 7 天箱 `cs_dSign_get_sevenReward` 0x420C / 月奖 `cs_dSign_get_monReward` 0x420E /
 喂养 `cs_dSign_mark_mon` 0x4210）也已落地并真机验**
 （`M15_DSIGN.md`）；**M16 任务切片 1（`cs_task_get_info` 0x4E87 六类下发 +
-`cs_task_operate` 0x4E89 领取状态机，规格 `M16_TASK.md`）也已落地并真机验**；
-当前 schema **v22**。
+`cs_task_operate` 0x4E89 领取状态机）与切片 2（**活跃度宝箱**：`xml/task`
+70001–70020、条件 `2222` 读背包 `20038`、日常条件 `2011`、每日重置）也已落地并真机验**
+（规格 `M16_TASK.md`）；当前 schema **v23**。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -80,10 +81,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `97ebb78` | **M15 新签到切片 1–2**：`cs_dSign_info` 0x4206 → 0x4207（**无 status**，`u32 BirthDay/SevenConDays/HistroySignTotal` + 当月 `{startTime,signBitmap,signedDays,claimed}` + `TodaySignedMon/LastMonSignDate` + 月奖/抽奖/筹码槽）+ `cs_dSign_sign` 0x4208 → 0x4209（**status 1 = 成功**，2 = 「已经签到过」）+ `cs_dSign_reSign` 0x420A → 0x420B（`{u32 monthStartTime, u16 day}`，2 = 钻石不足、3 = 已经补签过，按当天 `price` 扣钻）+ `p_rewardValue` 真布局（type 1/2/3 = 金币/钻石/徽章，**type 7 = u32 高 16 位道具 id、低 16 位数量**）+ `daily_sign`（schema **v20**，一行一个本地 YYYYMMDD）+ `xml/sign` 31 行载入 | **真机**（主城 `签到` `(692,466)` → `2026-11` 日历 + `累计签到: 0天`；点 10 号卡 → 服务端 `0x4208 out=12B` + 钻石 `9382→14382`；关掉再开变「已签」+ `累计签到: 1天`；再点回 status 2「已经签到过」；点 9 号卡补签 →「消耗200钻石」→ 继续 → 钻石 `14382→14182`、`20072 +10000`，重开 9 号「已签」+ `累计签到: 2天`）+ 断言（vs 步骤 21/21b 九条、persistence 阶段 21/22 八条）|
 | `9a166d1` | **M16 任务切片 1**：`cs_task_get_info` 0x4E87 → 0x4E88 六段（main/daily/achievement/union/**wor**/**positive**，每段 `u16 count` + `n × {u32 taskId, u8 status, u32 value}`）+ `cs_task_operate` 0x4E89 `{u8 op, u32 taskId}` → 0x4E8A `{u8 type, u32 taskId, u8 status, u16 n, n × p_rewardValue}`+ `xml/task` 308 行（condition 只认 `300` 等级 / `104` 通关整章，其余留桩）+ schema **v22**（`task` 表只存已领的行，`status` 4 = 已领取）+ 状态枚举修正（**2 进行中 / 3 可提交=可领取 / 4 已完成=已领取**，1 = 可接受、0 非法；第一版按 1 = 可领取 写完在真机上是反的）+ `PKQ_TASK_PROBE`（`cycle`/`lite`）探针 | **真机**（主城 `任务` (829,466) → `个人成就` (776,532)：205 条全来自 `xml/task`；`战无不胜6` 的 `领取` (883,807) → `task operate task=20090 type=3 claim diamond=500` → 弹「获得钻石*500」、卡片变绿字**「已领取」**、顶栏 14682→15182、库 `task=(1,20090,4,1)`；`每日任务` 页 76 条 + 活跃值宝箱）+ 断言（vs 步骤 22a–22d 四条、persistence 阶段 27 三条）|
 | `29e1a48` | **M15 新签到切片 3**：`cs_dSign_get_sevenReward` 0x420C → 0x420D（`u8 status` + `u16 n` + `n × p_rewardValue`，**没有 chips**；连签 `streak/7` 决定还能领几次，`dsign_progress.seven_claimed/seven_streak` 记周期、断签自动清零）+ `cs_dSign_get_monReward` 0x420E → 0x420F（status 2/3/4 = 已经领取 / 没有该月信息 / 签到天数不足最低奖励；每个本地月一次，门槛当月已签 ≥ 2 天，发 `<rewardmouth>` 的三件碎片）+ `cs_dSign_mark_mon` 0x4210 → 0x4211（一天一次，status 2 弹「已经签到过」）+ schema **v21**（`dsign_progress` / `dsign_month`）+ `sc_dSign_info` 补 `monthRewardClaimed` 与当月 `<rewardmouth>` 图标数组；**修掉 `p_rewardValue` 的 6/7 误用**（6 = 道具、7 = 精灵，道具按 7 发时面板只有「获得 *1」+ 空格子） | **真机**（月奖 `领取` → `0x420e out=18B` → 三条「获得 百变怪碎片*1 / 珍珠兽碎片*1 / 珍珠兽碎片*1」，再点回 status 2；7 天箱/喂养的按钮在本 CCB 里被盖住，用 `tools/frida_dsign_box.py` 调 `cs_*`：`0x420c out=18B` → 三条带名字的礼盒、`0x4211` status 1→2 弹「已经签到过」）+ 断言（vs 步骤 21c 四条、persistence 阶段 23–26 十条）|
+| `dcba87e` | **M16 任务切片 2 活跃度宝箱**：`xml/task_box` 只是三张贴图（close/open/empty），奖励来自 `xml/task` **70001–70020**（`name=宝箱1..5`、`display=0`、条件 `2222` 活跃度，每 5 行一个等级段，`updateTaskBoxStatus @0x18200c0` 按等级 ≤24/25–44/45–59/60+ 选段）；**点盒子不发命令**（`onMenu1Click..5Click` → `TK_LayerRewardMore::createTaskBox(rewards, status浮点, taskId@+0x260)`），预览里的「领取」才是 `cs_task_operate(2, taskId)`（`onCommitClicked @0x1d34158`）→ 零新命令；条件 `2222` = 背包 `xml/item` **20038**（Name 活跃度，`ItemManager::getItemEntityCount` 就是面板上那个「活跃值」）+ 日常条件 `2011`（今日 `arena_daily.used`，四行 40021/40035/40049/40067 共 70 活跃度）+ **每日重置**（schema **v23**：`task.day`，type 2 的领取过夜即失效，type 3 永久）| **真机**（`item 20038=90` 播种 → 冷启动 → `任务` (829,466) → `每日任务` (537,528)：`活跃值: 90`、第 1/2 个盒子是打开的宝箱、3/4/5 关闭；点盒子 1 (248,1690) → 「当前活跃度宝箱」预览 `钻石*200 / 金币*100.00千 / 体力药剂(小)*5` → `领取` (505,1375) → `task operate task=70001 type=2 claim value=40 box=1` + `0x277D/0x277F` → 飘「获得金币*100000」「获得体力药剂(小)*5」、顶栏 `2.23千→114.40千`、`15182→15382`、**盒子 1 当场变空**、盒子 2 仍开；再点盒子 1 只弹灰按钮「已领…」且服务端零收包；库 `task=(1,70001,4,40,20261111)`）+ 断言（vs 步骤 22e/22f 两条、persistence 阶段 28 三条，含跨天重置与 SIGKILL）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（152 条断言）+
-`python3 tools/persistence_check.py`（二十七阶段 114 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（154 条断言）+
+`python3 tools/persistence_check.py`（二十八阶段 117 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -218,6 +220,31 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
+### 5.0.0 M16 任务（切片 1–2 已收口，下一步：其余日常计数器）
+
+规格全在 `M16_TASK.md`（§2 是反编译证据、§3 服务端模型、§5 验收），别再反一遍。
+
+- 切片 1：`0x4E87 → 0x4E88` 六段（main/daily/achievement/union/wor/positive，
+  每段 `u16 n` + `n × {u32 id, u8 status, u32 value}`）+ `0x4E89 → 0x4E8A`
+  `{u8 type, u32 id, u8 status, u16 n, n × p_rewardValue}`；状态
+  **2 进行中 / 3 可领取 / 4 已领取**（1 = 可接受、0 非法）。
+- 切片 2：活跃度宝箱 = `xml/task` 70001–70020（条件 2222 读背包 20038），
+  **领盒子就是 `cs_task_operate(2, 盒子行)`**（点盒子只弹预览，预览的「领取」才发包）；
+  日常条件只实现了 `2011`（竞技场），`type=2` 的领取按 `task.day` 跨天失效。
+- **下一步（性价比最高）：把剩下 16 个日常条件接上**，四个区组 40021–40080 就能
+  真的把活跃度点到 200、五个盒子全开。它们各自需要的计数器大多已有：
+  - `131` 购买体力 = `role.energy_buy_times`（已有，按天的话要跟 `energy_updated_at` 对齐）；
+  - `2012` 完成 N 次招财 / `145` 消耗 1000 钻 / `2011` 竞技场 / `3003`/`3004` 世界首领时段
+    = 都要一个「今日累计」计数器（建议开一张 `role_daily(role_id, day, key, value)`）；
+  - `125` 膜拜 / `130` 活动中心领体力 / `140` 充值 / `600`/`601` 家园 /
+    `900`–`950` 龙穴·双子·排位 / `3009`/`115` 好友体力 = 各自玩法都还没做，先留桩。
+- 顺带可选：`0x4E8C sc_task_notify_change`（布局已解完，见 `M16_TASK.md` §4.2），
+  发一帧就能让开着的盒子/列表当场刷新，优先级低（真机上领完盒子自己会变空）。
+- 之后才是 **图鉴收藏/宝典**（`PM_LayerPokedex`，`onBox1/onBox2` 在
+  `0x4ce0c1` / `0x4ce2e3`），再之后才是**转生**（唯一卡住道馆 11–16 章的东西，
+  没有规格，先花一个会话反编译 `ger_rank_god` / `supergeneral` /
+  `cs_item_god_forge` / `PM_LayerGodForge`）。
+
 ### 5.0 M13 竞技场（13.1–13.3 已收口）
 
 **13.1 对手列表**（`c8bce43`）+ **13.2 开战**（`f2b2d28`）+ **13.3 竞技场商店**
@@ -246,9 +273,13 @@ PreReadString          0x1129074
 2. 结算页 `确定` 命中区在 y≈1580；点到 `阵容对比` 会 `setWillShowLayer(4)`，
    回主城时 `onChangeLayer(306)` 空数组 SIGSEGV（tombstone_23）。
 
-**下一个可做的**（按性价比）：**任务宝箱**（`xml/task_box` 5 档，还缺命令证据）→
+**下一个可做的**（按性价比）：**其余日常计数器**（把 `xml/task` 40012–40080 的 16 个
+condition type 接上，活跃度才能真的点到 200）→
 图鉴收藏/宝典 → 转生（打开道馆 11–16 章，需 `ger_rank`/`superger`）→
 13.4 免费挑战/等级查询（45 级才开，低优先）→ 充值 → 动作流。
+~~任务宝箱~~ **已做**（规格 `M16_TASK.md` §2.6）：盒子不发新命令，预览里
+「领取」就是 `cs_task_operate(2, 盒子行 id)`；活跃度 = 背包 20038；schema **v23**
+加 `task.day` 让日常跨天重生。
 ~~任务切片 1~~ **已做**（规格 `M16_TASK.md`）：`cs_task_get_info` 0x4E87（六段
 main/daily/achievement/union/**wor**/**positive**，每段 `u16 count` + 9 字节记录）+
 `cs_task_operate` 0x4E89（`{u8 op, u32 taskId}` → `{u8 type, u32 taskId, u8 status,
@@ -880,16 +911,29 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- **本轮（M16 任务切片 1，2026-11-10 23:3x）**：服务端 12381 = 本轮最终二进制
-  （schema **v22**，任务两条命令），**不带任何 `PKQ_*` env**（探针 `PKQ_TASK_PROBE`
-  已关；要看五种状态再来一次就 `PKQ_TASK_PROBE=lite` 起服务端 + 冷启动）。
+- **本轮（M16 任务切片 2 = 活跃度宝箱，2026-11-11 06:2x）**：服务端 12381 = 本轮最终
+  二进制（schema **v23**，`task.day`），`bash tools/m5_launch.sh` 自己起的，
+  **不带任何 `PKQ_*` env**。客户端停在**主城**、会话活着（顶栏
+  `114.40千 / 15382 / 1820 / 120/120`）。
+  真机操作：`任务` `(829,466)` → `每日任务` `(537,528)` → 盒子 1 `(248,1690)` →
+  预览的 `领取` `(505,1375)`（右半边被「光珠助手」浮标盖住）→ 弹出「获得金币*100000」
+  「获得体力药剂(小)*5」、盒子 1 变空、盒子 2 仍开着；再点盒子 1 只有灰按钮
+  「已领…」（不发包）。**库**：`task` 三行 `(1,20088,4,1,day0)` /
+  `(1,20090,4,1,day0)`（切片 1 领的，v23 迁移后 day=0，type 3 永久，不影响）/`(1,70001,4,40,20261111)`；`item 20038 = 90`（**手动播种的活跃度**，
+  老日常计数器还没做，见 §5.0.0）、`item 20009 = 5`、`role.gold 114407 / diamond 15382`。
+  冷启动前的整库备份：`/tmp/pkq-db-before-taskbox.db`（v22，没有任何 20038）。
+  想复现「活跃度 0、盒子全关」：停服 → `cp /tmp/pkq-db-before-taskbox.db data/pkq.db`
+  （它会自己迁到 v23）。想再开一次盒子：
+  `sqlite3 data/pkq.db "DELETE FROM task WHERE task_id=70001"` 再重启即可。
+- **旧记录（M16 任务切片 1，2026-11-10 23:3x）**：服务端 12381 = 那一轮的二进制
+  （schema **v22**，任务两条命令）。
   客户端停在**主城**、会话活着，任务面板没关（顶栏 `14.40千 / 15182 / 1820 / 120/120`）。
   真机操作：`任务` `(829,466)` → `个人成就` `(776,532)` → `战无不胜6` 的 `领取`
   `(883,807)`（同一行位置的 `战无不胜4` 是探针时代领的）→ 弹「获得钻石*500」、
   卡片变绿字「已领取」、钻石 `14682 → 15182`；库 `task` 两行 `(1,20088,4,1)` /
   `(1,20090,4,1)`。`每日任务` 页签 `(537,532)` 是 76 条 + 活跃值宝箱。
   **客户端不会再发 `0x4E87`**（面板重开只读缓存），所以「重登后还在」靠
-  `persistence_check` 阶段 27 验。
+  `persistence_check` 阶段 27/28 验。
   本轮模拟器自己死过一次（`adb: no devices`，m5_launch 卡在
   `- waiting for device -`），用
   `$HOME/android-sdk/emulator/emulator -avd pkq -writable-system -no-snapshot
