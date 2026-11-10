@@ -257,7 +257,7 @@ void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp, uint32_t 
 // an empty spirit icon (verified on device: the 7-day popup came up with an
 // empty grid before this fix). The daily-sign table's rows are all rewardtype=1
 // with an `xml/item` id, so the mapping has to happen here.
-void WriteDailySignReward(SerBuffer* out, const RewardEntry& entry) {
+void WriteRewardValue(SerBuffer* out, const RewardEntry& entry) {
   uint8_t kind = 6;  // 道具, packed
   if (entry.value == kGoldItemId) {
     kind = 1;
@@ -379,6 +379,77 @@ void WriteStructDatas(SerBuffer* out, const BattleActor& player, const BattleAct
                0xFFFE, 1);
   out->WriteU32(0);  // action stream: none (the client's action logic is a stub anyway)
   out->WriteU8(win ? 1 : 0);
+}
+
+// One xml/task row's state for one role, as `sc_task_get_info` (0x4E88) sends it
+// and as the 任务 panel's cells read it (PM_TaskServerData +0x1c status / +0x20
+// value).
+//
+// Only claims are persisted, so everything else is derived here: a claimed task
+// stays at 2 forever, and an unclaimed one is 1 as soon as its single condition
+// is met. Every row in this build carries exactly one `<condition>`, so there is
+// no need to fold a list; unknown condition types stay at 0 progress instead of
+// counting as met (that would let the 领取 button pay out for anything).
+struct TaskState {
+  uint8_t status = kTaskInProgress;
+  uint32_t value = 0;
+};
+
+TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto& task) {
+  const auto claimed = role.task_claims.find(task.id);
+  if (claimed != role.task_claims.end() && claimed->second.status != 0) {
+    return TaskState{claimed->second.status, claimed->second.value};
+  }
+  if (task.conditions.empty()) return TaskState{};
+  const TaskConditionProto& condition = task.conditions.front();
+  // The condition's `value` is the amount it wants; the cell prints
+  // `value / condition.value`, so the progress is capped at the target.
+  switch (condition.type) {
+    case kTaskConditionLevel: {
+      const uint32_t level = role.level;
+      const uint32_t progress = std::min(level, condition.value);
+      const bool met = level >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress, progress};
+    }
+    case kTaskConditionChapter: {
+      // 104 = 通关整章 (`target` is a chapter id, 1001-1100; the 100 rows are
+      // named 战无不胜N and say 通关第N章 in the description). ChapterCompleted
+      // already answers "every dungeon of this chapter has stars", which is
+      // exactly the 3-star-free clear the task means.
+      const StageProto* chapter = catalog.FindStage(condition.target);
+      const bool met =
+          chapter != nullptr && ChapterCompleted(&role, catalog, *chapter);
+      return TaskState{met ? kTaskClaimable : kTaskInProgress, met ? 1u : 0u};
+    }
+    default:
+      return TaskState{};
+  }
+}
+
+// PROBE (M16_TASK.md §6): `PKQ_TASK_PROBE=cycle` reports `taskId % 5` as the
+// status of every task instead of the real one, so all five status values can be
+// compared side by side on one screen and the one that renders a working 领取
+// button can be tapped. `PKQ_TASK_PROBE=lite` does the same but sends only the
+// seven tasks this role can actually claim (20001 + 20085..20090), because the
+// client sorts the list by status and 205 rows would need a lot of scrolling.
+// Without the env var this is a no-op.
+const char* TaskProbe() {
+  const char* probe = std::getenv("PKQ_TASK_PROBE");
+  if (probe == nullptr) return nullptr;
+  const std::string value(probe);
+  return value == "cycle" || value == "lite" ? probe : nullptr;
+}
+
+uint8_t ProbedStatus(uint32_t task_id, uint8_t status) {
+  if (TaskProbe() == nullptr) return status;
+  return static_cast<uint8_t>(task_id % 5);
+}
+
+bool TaskProbeLite(uint8_t type, uint32_t task_id) {
+  const char* probe = TaskProbe();
+  if (probe == nullptr || std::string(probe) != "lite") return false;
+  if (type != 3) return true;  // only the achievement list is trimmed
+  return !(task_id == 20001 || (task_id >= 20085 && task_id <= 20090));
 }
 
 }  // namespace
@@ -939,6 +1010,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDSignGetSevenReward: OnDSignGetSevenReward(session, in, out); break;
     case kCmdDSignGetMonReward: OnDSignGetMonReward(session, in, out); break;
     case kCmdDSignMarkMon: OnDSignMarkMon(session, in, out); break;
+    case kCmdTaskGetInfo: OnTaskGetInfo(session, in, out); break;
+    case kCmdTaskOperate: OnTaskOperate(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -3461,7 +3534,7 @@ void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(role != nullptr && role->HasDailySign(today.day) ? 1 : 0);  // TodaySignedMon
   out->WriteU32(0);  // LastMonSignDate
   out->WriteU16(static_cast<uint16_t>(month_rewards.size()));
-  for (const RewardEntry& entry : month_rewards) WriteDailySignReward(out, entry);
+  for (const RewardEntry& entry : month_rewards) WriteRewardValue(out, entry);
   out->WriteU16(0);  // LeftDrawCount (laohuji, slice 4)
   out->WriteU16(0);  // PoolLv
   out->WriteU16(0);  // PoolLvUpLeftTimes
@@ -3500,7 +3573,7 @@ void World::OnDSignSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
 
   out->WriteU8(kDSignOk);
   out->WriteU16(static_cast<uint16_t>(sign->rewards.size()));
-  for (const RewardEntry& entry : sign->rewards) WriteDailySignReward(out, entry);
+  for (const RewardEntry& entry : sign->rewards) WriteRewardValue(out, entry);
   out->WriteU32(0);  // ChipNum (laohuji currency, slice 2)
   PushCurrency(session);
   std::printf("[world] dsign role=%lld day=%u rewards=%zu coin=%u diamond=%u badge=%u "
@@ -3579,7 +3652,7 @@ void World::OnDSignReSign(SessionState* session, SerBuffer* in, SerBuffer* out) 
 
   out->WriteU8(kDSignOk);
   out->WriteU16(static_cast<uint16_t>(sign->rewards.size()));
-  for (const RewardEntry& entry : sign->rewards) WriteDailySignReward(out, entry);
+  for (const RewardEntry& entry : sign->rewards) WriteRewardValue(out, entry);
   out->WriteU32(0);  // ChipNum (laohuji currency, slice 3)
   PushCurrency(session);
   std::printf("[world] dsign ressign role=%lld day=%u price=%u coin=%u diamond=%u "
@@ -3615,7 +3688,7 @@ void World::OnDSignGetSevenReward(SessionState* session, SerBuffer* in, SerBuffe
 
   out->WriteU8(kDSignOk);
   out->WriteU16(static_cast<uint16_t>(rewards.size()));
-  for (const RewardEntry& entry : rewards) WriteDailySignReward(out, entry);
+  for (const RewardEntry& entry : rewards) WriteRewardValue(out, entry);
   if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0) PushCurrency(session);
   std::printf("[world] dsign seven role=%lld streak=%u cycle=%u rewards=%zu coin=%u "
               "diamond=%u badge=%u items=%zu\n",
@@ -3667,7 +3740,7 @@ void World::OnDSignGetMonReward(SessionState* session, SerBuffer* in, SerBuffer*
 
   out->WriteU8(kDSignOk);
   out->WriteU16(static_cast<uint16_t>(rewards.size()));
-  for (const RewardEntry& entry : rewards) WriteDailySignReward(out, entry);
+  for (const RewardEntry& entry : rewards) WriteRewardValue(out, entry);
   if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0) PushCurrency(session);
   std::printf("[world] dsign month role=%lld month=%u signed=%u rewards=%zu coin=%u "
               "diamond=%u badge=%u items=%zu ger=%u(not modelled)\n",
@@ -3698,6 +3771,101 @@ void World::OnDSignMarkMon(SessionState* session, SerBuffer* in, SerBuffer* out)
   out->WriteU8(kDSignOk);
   std::printf("[world] dsign feed role=%lld day=%u\n", static_cast<long long>(role->id),
               day);
+}
+
+void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_task_get_info (0x4E87) is empty-bodied. The answer has to carry all six
+  // sections whether or not there is anything in them: sc_task_get_info
+  // @0x1bfb170 reads six u16 counts unconditionally, and a short frame leaves
+  // the later lists empty instead of failing loudly.
+  Role* role = RoleOf(session);
+  for (uint8_t type : kTaskTypes) {
+    std::vector<const TaskProto*> rows;
+    for (uint32_t task_id : catalog_->TaskIdsOfType(type)) {
+      const TaskProto* task = catalog_->FindTask(task_id);
+      if (task == nullptr || TaskProbeLite(type, task_id)) continue;
+      rows.push_back(task);
+    }
+    out->WriteU16(static_cast<uint16_t>(rows.size()));
+    for (const TaskProto* task : rows) {
+      const TaskState state =
+          role == nullptr ? TaskState{} : EvaluateTask(*role, *catalog_, *task);
+      out->WriteU32(task->id);
+      out->WriteU8(ProbedStatus(task->id, state.status));
+      out->WriteU32(state.value);
+    }
+  }
+  std::printf("[world] task info role=%lld main=%zu daily=%zu achievement=%zu union=%zu "
+              "wor=%zu positive=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              catalog_->TaskIdsOfType(1).size(), catalog_->TaskIdsOfType(2).size(),
+              catalog_->TaskIdsOfType(3).size(), catalog_->TaskIdsOfType(4).size(),
+              catalog_->TaskIdsOfType(6).size(), catalog_->TaskIdsOfType(7).size());
+}
+
+void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_task_operate (0x4E89) body is {u8 op, u32 taskId} (PM_TaskSystemInterface::
+  // cs_task_operate @0x1bf9a6c). The reply is {u8 type, u32 taskId, u8 status,
+  // u16 count, count x p_rewardValue}; the status byte it carries is written
+  // back into the client's copy of the task (PM_TaskSystemInterface::
+  // sc_task_operate @0x1bfc134 -> setStatus), i.e. a successful claim answers 4
+  // (已领取, the green label on device) plus the reward list. A refusal answers
+  // the task's *current* status with count 0, which every parser tolerates (the
+  // reward popup comes up empty or not at all, and nothing is granted twice).
+  uint8_t op = 0;
+  uint32_t task_id = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU8(&op) || !in->ReadU32(&task_id)) {
+    out->WriteU8(0);
+    out->WriteU32(0);
+    out->WriteU8(kTaskInProgress);
+    out->WriteU16(0);
+    return;
+  }
+  const TaskProto* task = catalog_->FindTask(task_id);
+  if (task == nullptr) {
+    std::printf("[world] task operate role=%lld op=%u task=%u unknown\n",
+                static_cast<long long>(role->id), static_cast<unsigned>(op), task_id);
+    out->WriteU8(0);
+    out->WriteU32(task_id);
+    out->WriteU8(kTaskInProgress);
+    out->WriteU16(0);
+    return;
+  }
+  const TaskState state = EvaluateTask(*role, *catalog_, *task);
+  if (state.status != kTaskClaimable) {
+    std::printf("[world] task operate role=%lld op=%u task=%u refused status=%u\n",
+                static_cast<long long>(role->id), static_cast<unsigned>(op), task_id,
+                static_cast<unsigned>(state.status));
+    out->WriteU8(task->type);
+    out->WriteU32(task->id);
+    out->WriteU8(state.status);
+    out->WriteU16(0);
+    return;
+  }
+  role->RecordTaskClaim(task->id, kTaskClaimed, state.value);
+  const GrantedRewards granted = GrantRewards(role, task->rewards);
+  // Same rule as the other payout paths: the bag only refreshes on
+  // cs_item_bag, so a claim needs its own 0x2975 frame per new stack.
+  PushItems(session, granted.items);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(task->type);
+  out->WriteU32(task->id);
+  out->WriteU8(kTaskClaimed);
+  out->WriteU16(static_cast<uint16_t>(task->rewards.size()));
+  for (const RewardEntry& entry : task->rewards) WriteRewardValue(out, entry);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+      granted.medal != 0) {
+    PushCurrency(session);
+  }
+  std::printf("[world] task operate role=%lld op=%u task=%u type=%u claim value=%u "
+              "rewards=%zu coin=%u diamond=%u badge=%u medal=%u items=%zu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(op), task->id,
+              static_cast<unsigned>(task->type), state.value, task->rewards.size(),
+              granted.coin, granted.gold, granted.badge, granted.medal,
+              granted.items.size());
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

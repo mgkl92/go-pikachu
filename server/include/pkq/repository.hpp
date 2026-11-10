@@ -97,6 +97,9 @@ class Repository {
   // 新签到 slice 3: the 7-day counters + last feed day (dsign_progress) and the
   // claimed months (dsign_month), same transaction.
   bool SaveDailySignProgress(const Role& role);
+  // 任务 (schema v22): upserts the claimed rows of the `task` table, same
+  // transaction. Only claims are stored; see TaskRecord in domain.hpp.
+  bool SaveTaskClaims(const Role& role);
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);
   bool LoadDungeonClears(Role* role);
@@ -108,6 +111,7 @@ class Repository {
   bool LoadDojangDaily(Role* role);
   bool LoadDailySigns(Role* role);
   bool LoadDailySignProgress(Role* role);
+  bool LoadTaskClaims(Role* role);
 
   sqlite3* db_ = nullptr;
 };

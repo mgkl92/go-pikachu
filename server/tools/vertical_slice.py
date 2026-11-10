@@ -18,6 +18,57 @@ SIGN_XML = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "reverse", "work", "decoded_xb", "xml", "sign")
 
+# 任务 (M16) reads xml/task for the same reason: the six list sizes and each
+# task's condition/rewards are the client table's, not the test's assumptions.
+TASK_XML = os.path.join(os.path.dirname(SIGN_XML), "task")
+
+
+def task_table() -> dict[int, dict]:
+    """`xml/task` rows: id -> {type, display, condition, rewards}.
+
+    `condition` is (type, value) of the row's single `<condition/>` and
+    `rewards` is a list of (item id, count) from `<reward typeid rewardType
+    value/>` (the Catalog normalises those into RewardEntry{type=1}).
+    """
+    with open(TASK_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    rows = {}
+    for match in re.finditer(r'<task ([^>]*)>(.*?)</task>', text, re.S):
+        attrs = dict(re.findall(r'(\w+)="([^"]*)"', match.group(1)))
+        cond = re.search(r'<condition ([^>]*)/>', match.group(2))
+        cond_attrs = (dict(re.findall(r'(\w+)="([^"]*)"', cond.group(1)))
+                      if cond is not None else {})
+        rewards = []
+        for raw in re.findall(r'<reward ([^>]*)/>', match.group(2)):
+            entry = dict(re.findall(r'(\w+)="([^"]*)"', raw))
+            item_id = int(entry.get('typeid') or 0)
+            # `value` is normally the count, but task 64001 carries "???"; the
+            # Catalog drops that row, so the test has to as well.
+            raw_count = entry.get('value') or '0'
+            count = int(raw_count) if raw_count.isdigit() else 0
+            if item_id and count:
+                rewards.append((item_id, count))
+        rows[int(attrs['id'])] = {
+            "type": int(attrs.get('type') or 0),
+            "display": int(attrs.get('display') or 0),
+            "condition": (int(cond_attrs.get('type') or 0),
+                          int(cond_attrs.get('value') or 0)),
+            "rewards": rewards,
+        }
+    return rows
+
+
+def task_wire_rewards(items: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Expected (wire type, value) rows for one task's reward list.
+
+    Same mapping as the daily-sign rewards: 20007/20008/20006 are the three
+    currencies the client pins an id to, everything else is a packed 道具 row.
+    """
+    return [({20007: 1, 20008: 2, 20006: 3}.get(item_id, 6),
+             item_id if item_id not in (20007, 20008, 20006) else count)
+            for item_id, count in items]
+
+
 
 def sign_day_price(day: int) -> int:
     """The `price` (diamonds) of one xml/sign day, read from the client table."""
@@ -156,6 +207,10 @@ CMD_DSIGN_RESIGN = 0x420A
 CMD_DSIGN_SEVEN = 0x420C
 CMD_DSIGN_MON = 0x420E
 CMD_DSIGN_FEED = 0x4210
+# 任务 (M16): PM_TaskSystemInterface::cs_task_get_info @0x1bf99a4 (empty body)
+# and cs_task_operate @0x1bf9a6c ({u8 op, u32 taskId}).
+CMD_TASK_GET_INFO = 0x4E87
+CMD_TASK_OPERATE = 0x4E89
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
 FORMATION_GEM = 3503
@@ -1030,6 +1085,41 @@ def dsign_feed(client: "Client") -> dict:
     """cs_dSign_mark_mon (0x4210) -> 0x4211 {u8 status}."""
     r = Reader(client.call(CMD_DSIGN_FEED).payload)
     return {"status": r.u8(), "trailing": len(r.data) - r.pos}
+
+
+# The six lists sc_task_get_info answers, in wire order: main / daily /
+# achievement / union / wor / positive. The order comes from the CCArrays
+# sc_task_get_info @0x1bfb170 fills (+0xa0/+0xd8/+0x68/+0x110/+0x180/+0x1b8) and
+# the getters that name them; the values are xml/task's `type` column.
+TASK_WIRE_ORDER = [1, 2, 3, 4, 6, 7]
+
+
+def task_info(client: "Client") -> tuple[list[list[tuple[int, int, int]]], bool]:
+    """cs_task_get_info (0x4E87) -> six lists of (taskId, status, value).
+
+    0x4E88 is six `u16 count + count x PM_TaskServerData::read` sections with no
+    status byte and no list labels; only the position says which list is which.
+    """
+    r = Reader(client.call(CMD_TASK_GET_INFO).payload)
+    sections = []
+    for _ in range(len(TASK_WIRE_ORDER)):
+        sections.append([(r.u32(), r.u8(), r.u32()) for _ in range(r.u16())])
+    return sections, r.pos == len(r.data)
+
+
+def task_operate(client: "Client", op: int, task_id: int) -> dict:
+    """cs_task_operate (0x4E89) -> 0x4E8A.
+
+    {u8 type, u32 taskId, u8 status, u16 count, count x p_rewardValue}: the
+    status byte the server sends is written back into the client's task, so a
+    paid claim answers 2 (已领取) together with the reward rows.
+    """
+    r = Reader(client.call(CMD_TASK_OPERATE,
+                           struct.pack(">BI", op, task_id)).payload)
+    out = {"type": r.u8(), "task_id": r.u32(), "status": r.u8(), "rewards": []}
+    out["rewards"] = dsign_rewards(r, r.u16())
+    out["trailing"] = len(r.data) - r.pos
+    return out
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
@@ -2678,6 +2768,98 @@ def run(port: int, account: str) -> bool:
         feed_first["status"] == 1 and feed_first["trailing"] == 0
         and feed_repeat["status"] == 2 and feed_repeat["trailing"] == 0,
         f"first={feed_first['status']} repeat={feed_repeat['status']}")
+
+    # 22. 任务 (M16). cs_task_get_info (0x4E87) answered the generated zero stub
+    # until this slice, so the 任务 panel was empty. The reply is six lists in a
+    # fixed order (main / daily / achievement / union / wor / positive) and each
+    # row is 9 bytes. The sizes come from xml/task, so they follow the table.
+    tasks = task_table()
+    want_counts = [sum(1 for row in tasks.values() if row["type"] == kind)
+                   for kind in TASK_WIRE_ORDER]
+    sections, task_info_consumed = task_info(client)
+    got_counts = [len(section) for section in sections]
+    failures += not step(
+        "cs_task_get_info answers the six xml/task lists in wire order",
+        task_info_consumed and got_counts == want_counts
+        and len(tasks) == 308 and want_counts[0] == 0 and want_counts[5] == 0
+        and all(task_id in tasks for section in sections for task_id, _, _ in section),
+        f"got={got_counts} want={want_counts} consumed={task_info_consumed}")
+
+    # 22b. Condition evaluation. This account is level 1 and has cleared chapter
+    # 1001 (the battle steps above take both of its dungeons to 3 stars), so the
+    # two supported condition types are both observable on the same reply:
+    #   20001 冲级狂人 I  = 等级达到10  -> 进行中 (2), value = 等级
+    #   20085 战无不胜1   = 通关第1章   -> 可领取 (3), value = 1
+    # Every other condition type (2xxx/8xx/1xxx) stays at 0 progress.
+    by_id = {task_id: (status, value)
+             for section in sections for task_id, status, value in section}
+    level_task, chapter_task = tasks.get(20001), tasks.get(20085)
+    task_level = role_snapshot(client)["level"]
+    failures += not step(
+        "only the level and chapter-cleared conditions are evaluated",
+        level_task is not None and chapter_task is not None
+        and by_id.get(20001) == (2, min(task_level, level_task["condition"][1]))
+        and by_id.get(20085) == (3, 1)
+        and by_id.get(20002) == (2, min(task_level, tasks[20002]["condition"][1]))
+        and by_id.get(20086) == (2, 0),
+        f"level={task_level} 20001={by_id.get(20001)} 20002={by_id.get(20002)} "
+        f"20085={by_id.get(20085)} 20086={by_id.get(20086)}")
+
+    # 22c. Claim one task: 0x4E8A carries {u8 type, u32 taskId, u8 status,
+    # u16 count, count x p_rewardValue} and status becomes 4 (已领取, the green
+    # label on device; 2 would render as a progress line). The reward list is the
+    # table's, so the wallet delta is the table's too.
+    task_before = role_snapshot(client)
+    bag_before_task = dict(bag_items(client))
+    client.pushes.clear()
+    claim = task_operate(client, 2, 20085)
+    # The claim's currency pushes are flushed *after* the 0x4E8A reply, so one
+    # more round trip is needed before they land in client.pushes.
+    task_after = role_snapshot(client)
+    task_pushes = list(client.pushes)
+    bag_after_task = dict(bag_items(client))
+    want_task_rewards = task_wire_rewards(chapter_task["rewards"])
+    want_diamond = sum(count for item_id, count in chapter_task["rewards"]
+                       if item_id == 20008)
+    want_item_delta = {}
+    for item_id, count in chapter_task["rewards"]:
+        if item_id in (20006, 20007, 20008, 20041):
+            continue
+        want_item_delta[item_id] = want_item_delta.get(item_id, 0) + count
+    failures += not step(
+        "cs_task_operate pays one claimable task and answers 4 (已领取) + its rewards",
+        claim["type"] == chapter_task["type"] and claim["task_id"] == 20085
+        and claim["status"] == 4 and claim["trailing"] == 0
+        and [(kind, value) for kind, value, _ in claim["rewards"]] == want_task_rewards
+        and task_after["gold"] == task_before["gold"] + want_diamond
+        and all(bag_after_task.get(item, 0) == bag_before_task.get(item, 0) + count
+                for item, count in want_item_delta.items())
+        and any(p.cmd == 0x277F for p in task_pushes),
+        f"type={claim['type']} status={claim['status']} rewards={claim['rewards']} "
+        f"want={want_task_rewards} diamond={task_before['gold']}->{task_after['gold']} "
+        f"pushes={[hex(p.cmd) for p in task_pushes]}")
+
+    # 22d. A second claim has to be refused: same (type, taskId) frame, status
+    # stays 4 (已领取) and the count is 0, so nothing is granted twice.
+    repeat_claim = task_operate(client, 2, 20085)
+    task_after_repeat = role_snapshot(client)
+    bag_after_repeat = dict(bag_items(client))
+    info_after_claim, info_after_consumed = task_info(client)
+    claimed_row = next(((status, value) for section in info_after_claim
+                        for task_id, status, value in section if task_id == 20085),
+                       None)
+    failures += not step(
+        "a second cs_task_operate for the same task grants nothing",
+        repeat_claim["type"] == chapter_task["type"]
+        and repeat_claim["task_id"] == 20085
+        and repeat_claim["status"] == 4 and repeat_claim["rewards"] == []
+        and repeat_claim["trailing"] == 0
+        and task_after_repeat["gold"] == task_after["gold"]
+        and bag_after_repeat == bag_after_task
+        and info_after_consumed and claimed_row == (4, 1),
+        f"status={repeat_claim['status']} rewards={repeat_claim['rewards']} "
+        f"diamond={task_after['gold']}->{task_after_repeat['gold']} "
+        f"info={claimed_row}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

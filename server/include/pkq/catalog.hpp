@@ -199,6 +199,65 @@ struct ShopProto {
   std::vector<uint32_t> goods_ids;
 };
 
+// The six task lists `sc_task_get_info` (0x4E88) carries, in wire order. The
+// values are `xml/task`'s own `type` column, which is the same enum
+// PM_TaskSystemInterface::getTaskCountByType @0x1bfa954 and
+// getTaskServerData @0x1bfc0e0 switch on (1 main / 2 daily / 3 achievement /
+// 4 union / 6 wor / 7 positive; 5 is skipped, i.e. the positive list is 7).
+// The wire order is *not* 1..7: sc_task_get_info @0x1bfb170 appends to the six
+// CCArrays at PM_TaskSystemInterface+0xa0/+0xd8/+0x68/+0x110/+0x180/+0x1b8,
+// and the getters name those main / daily / achievement / union / wor /
+// positive, so `wor` comes before `positive`.
+inline constexpr uint8_t kTaskTypes[] = {1, 2, 3, 4, 6, 7};
+inline constexpr uint16_t kTaskTypeKind(uint8_t type) {
+  switch (type) {
+    case 1: return 0;
+    case 2: return 1;
+    case 3: return 2;
+    case 4: return 3;
+    case 6: return 4;
+    case 7: return 5;
+    default: return 0xFFFF;
+  }
+}
+
+// One `<condition type target value showType/>` of a xml/task row. `type` is the
+// client's condition enum (PM_TaskData::init @0x1bf8954): 300 = 等级, 104 =
+// 通关副本 (target = dungeon id), 800-803 = 家园/收集 counting, 2xxx = player
+// stats (2001 战力, 2002 竞技场排名, 2011/2012 金币/钻石消费, 2201-2208 组队/转生,
+// 2222/2224 活跃度/VIP, 3003/3004 ...). Only `300` is evaluated by M16 slice 1;
+// see M16_TASK.md §4.
+struct TaskConditionProto {
+  uint16_t type = 0;
+  uint32_t target = 0;
+  uint32_t value = 0;    // the amount the condition wants
+  uint8_t show_type = 0;  // `showType`, a display hint only
+};
+
+// One row of `xml/task`: 308 rows in this build. `type` picks one of the six
+// sc_task_get_info lists, `display` picks the tab inside the 任务 panel
+// (PM_LayerTaskMain's five onMenuXClick handlers filter the achievement array by
+// it), and `distype` is the client's "how to jump there" hint.
+//
+// The rewards are `<reward typeid rewardType value/>`, i.e. the opposite column
+// order from `xml/sign`'s `<reward rewardtype rewardvalue rewardnum/>`. Every
+// `typeid` is an `xml/item` id (20007 金币 / 20008 钻石 / 20006 徽章 / 20041
+// 竞技场奖章 / 2xxxx currency rows / 1xx gift boxes), so the row is normalised
+// to RewardEntry{type = 1, value = typeid, count = value} and flows through the
+// same GrantRewards path as every other table.
+struct TaskProto {
+  uint32_t id = 0;
+  uint8_t type = 0;     // kTaskTypes
+  uint8_t display = 0;  // tab inside PM_LayerTaskMain (0 = not listed there)
+  uint8_t quality = 0;
+  uint8_t distype = 0;
+  uint16_t sort = 0;
+  std::string name;
+  std::string description;
+  std::vector<TaskConditionProto> conditions;
+  std::vector<RewardEntry> rewards;
+};
+
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.
 // The original table (`general_exp`) goes to level 600 with a 15-trillion total
 // and is unusable for a self-hosted server (see UPGRADE_COST.md).
@@ -237,6 +296,18 @@ class Catalog {
     const auto it = daily_sign_months_.find(month);
     return it == daily_sign_months_.end() ? nullptr : &it->second;
   }
+  [[nodiscard]] const TaskProto* FindTask(uint32_t id) const {
+    const auto it = task_index_.find(id);
+    return it == task_index_.end() ? nullptr : &tasks_[it->second];
+  }
+  // Every `xml/task` row of one `type`, in table order (= `sort` order per
+  // type, because the client re-sorts each list itself).
+  [[nodiscard]] const std::vector<uint32_t>& TaskIdsOfType(uint8_t type) const {
+    static const std::vector<uint32_t> kEmpty;
+    const auto it = task_types_.find(type);
+    return it == task_types_.end() ? kEmpty : it->second;
+  }
+  [[nodiscard]] size_t task_count() const { return tasks_.size(); }
   [[nodiscard]] const std::vector<ShopProto>& shops() const { return shops_; }
   [[nodiscard]] size_t shop_goods_count() const { return shop_goods_.size(); }
   // Dungeon ids of one chapter in table order; empty when the chapter file is
@@ -297,6 +368,9 @@ class Catalog {
   std::unordered_map<uint8_t, DailySignProto> daily_signs_;
   std::vector<RewardEntry> daily_sign_seven_;
   std::unordered_map<uint8_t, DailySignMonthProto> daily_sign_months_;
+  std::vector<TaskProto> tasks_;
+  std::unordered_map<uint32_t, size_t> task_index_;
+  std::unordered_map<uint8_t, std::vector<uint32_t>> task_types_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
 };

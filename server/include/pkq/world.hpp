@@ -172,6 +172,53 @@ inline constexpr uint32_t kDSignMonthMinDays = 2;
 // (`changeBoxStatus` @0x124ad24 computes SevenConDays * 100 / 7).
 inline constexpr uint32_t kDSignSevenDays = 7;
 
+// 任务 (M16_TASK.md). Two commands, both owned by PM_TaskSystemInterface:
+//   cs_task_get_info (0x4E87, empty body; @0x1bf99a4 writes
+//     WriteUINT8(0) + WriteUINT16(0x4E87) + WriteEnd) -> 0x4E88
+//     sc_task_get_info @0x1bfb170 is six sections in the order
+//     main / daily / achievement / union / wor / positive, each
+//       u16 count, count x { u32 taskId, u8 status, u32 value }
+//     where the 9-byte record is PM_TaskServerData::read @0x1bf8110
+//     (taskId -> +0x18, status -> +0x1c, value -> +0x20). The six sections are
+//     told apart only by position: the client appends each to its own CCArray
+//     (+0xa0 main / +0xd8 daily / +0x68 achievement / +0x110 union / +0x180 wor /
+//     +0x1b8 positive) and then sorts each list by `sort`.
+//   cs_task_operate (0x4E89, body { u8 op, u32 taskId }; @0x1bf9a6c) -> 0x4E8A
+//     sc_task_operate is read by four different layers and they all agree on
+//       u8 type, u32 taskId, u8 status, u16 count, count x p_rewardValue
+//     (PM_TaskSystemInterface::sc_task_operate @0x1bfc134 reads only the first
+//     three and stores `status` into the task; PM_LayerTaskMain::sc_task_operate
+//     @0x1821100 compares `type` against the visible tab, skips the status byte
+//     and then builds the reward icons; TK_LayerUnionOrz::sc_task_operate
+//     @0x1d61ca4 reads all five). There is no second status field, so "the claim
+//     was accepted" and "the task is now 2 = 已领取" are the same byte.
+// Status values are the client's own task states, measured on device (M16_TASK.md
+// §2.4): 1 = 可接受, **2 = 进行中**, **3 = 可提交（可领取）**, **4 = 已完成（已领取）**,
+// 0 is not a valid state at all (`未知状态` in PM_NodeTaskItem). The achievement
+// list renders 3 as a working 领取 button, 4 as the green 「已领取」 label and 2 as
+// a `value/target` progress line; tapping 领取 on a status-3 card pays through
+// cs_task_operate and the reply's status byte becomes the new state, so a paid
+// claim must answer **4**.
+inline constexpr uint16_t kCmdTaskGetInfo = 0x4E87;
+inline constexpr uint16_t kCmdTaskOperate = 0x4E89;
+inline constexpr uint8_t kTaskInProgress = 2;
+inline constexpr uint8_t kTaskClaimable = 3;
+inline constexpr uint8_t kTaskClaimed = 4;
+// `xml/task` condition 300 = 等级达到 (value = the level). Every other condition
+// type needs a counter the server does not track yet (see M16_TASK.md §4), so
+// those tasks stay at 0 progress instead of silently paying out.
+inline constexpr uint16_t kTaskConditionLevel = 300;
+// 104 = 通关整章: target is the chapter id (1001-1100) and value is 1. The 100
+// rows are the 战无不胜N series ("通关第N章"), and "cleared" is what
+// World's ChapterCompleted already answers for the star boxes.
+inline constexpr uint16_t kTaskConditionChapter = 104;
+// The client's op byte of cs_task_operate. PM_NodeTaskItem::onStatusClicked and
+// the two panels' own status buttons all send 2 (the tail call at 0x1b2c098 into
+// PM_LayerUnionTaskMain::onStatusClicked); TK_LayerRewardMore::onCommitClicked
+// sends 101 after the reward popup. Slice 1 treats every op as "claim" and only
+// logs the byte, because the only claim path this client exercises is 2.
+inline constexpr uint8_t kTaskOpClaim = 2;
+
 // 竞技场 (function type 724 「赛场」, M13_ARENA.md). cs_pvp_get_list (0x2A31,
 // empty body; TK_DataPVPManager::cs_pvp_get_list @0x1c760bc) is answered by
 // 0x2A32 (TK_DataPVPManager::sc_pvp_get_list @0x1c764dc) with:
@@ -794,6 +841,12 @@ class World {
   void OnDSignGetMonReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 喂养 report (0x4210): one per local day, status-only reply.
   void OnDSignMarkMon(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 任务: 0x4E87 answers the six lists (main/daily/achievement/union/wor/
+  // positive) with each xml/task row's status and progress; 0x4E89 pays one
+  // claimable task through GrantRewards and answers the same
+  // {type, taskId, status, rewards} frame the reward popup reads.
+  void OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out);

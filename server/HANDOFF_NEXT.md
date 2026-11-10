@@ -22,7 +22,9 @@
 （`cs_dSign_info` 0x4206 / `cs_dSign_sign` 0x4208 / `cs_dSign_reSign` 0x420A /
 7 天箱 `cs_dSign_get_sevenReward` 0x420C / 月奖 `cs_dSign_get_monReward` 0x420E /
 喂养 `cs_dSign_mark_mon` 0x4210）也已落地并真机验**
-（`M15_DSIGN.md`）；当前 schema **v21**。
+（`M15_DSIGN.md`）；**M16 任务切片 1（`cs_task_get_info` 0x4E87 六类下发 +
+`cs_task_operate` 0x4E89 领取状态机，规格 `M16_TASK.md`）也已落地并真机验**；
+当前 schema **v22**。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -79,8 +81,8 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `29e1a48` | **M15 新签到切片 3**：`cs_dSign_get_sevenReward` 0x420C → 0x420D（`u8 status` + `u16 n` + `n × p_rewardValue`，**没有 chips**；连签 `streak/7` 决定还能领几次，`dsign_progress.seven_claimed/seven_streak` 记周期、断签自动清零）+ `cs_dSign_get_monReward` 0x420E → 0x420F（status 2/3/4 = 已经领取 / 没有该月信息 / 签到天数不足最低奖励；每个本地月一次，门槛当月已签 ≥ 2 天，发 `<rewardmouth>` 的三件碎片）+ `cs_dSign_mark_mon` 0x4210 → 0x4211（一天一次，status 2 弹「已经签到过」）+ schema **v21**（`dsign_progress` / `dsign_month`）+ `sc_dSign_info` 补 `monthRewardClaimed` 与当月 `<rewardmouth>` 图标数组；**修掉 `p_rewardValue` 的 6/7 误用**（6 = 道具、7 = 精灵，道具按 7 发时面板只有「获得 *1」+ 空格子） | **真机**（月奖 `领取` → `0x420e out=18B` → 三条「获得 百变怪碎片*1 / 珍珠兽碎片*1 / 珍珠兽碎片*1」，再点回 status 2；7 天箱/喂养的按钮在本 CCB 里被盖住，用 `tools/frida_dsign_box.py` 调 `cs_*`：`0x420c out=18B` → 三条带名字的礼盒、`0x4211` status 1→2 弹「已经签到过」）+ 断言（vs 步骤 21c 四条、persistence 阶段 23–26 十条）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（148 条断言）+
-`python3 tools/persistence_check.py`（二十六阶段 111 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（152 条断言）+
+`python3 tools/persistence_check.py`（二十七阶段 114 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -243,9 +245,22 @@ PreReadString          0x1129074
 2. 结算页 `确定` 命中区在 y≈1580；点到 `阵容对比` 会 `setWillShowLayer(4)`，
    回主城时 `onChangeLayer(306)` 空数组 SIGSEGV（tombstone_23）。
 
-**下一个可做的**（按性价比）：**任务切片 1** → 图鉴收藏/宝典 →
-转生（打开道馆 11–16 章，需 `ger_rank`/`superger`）→
+**下一个可做的**（按性价比）：**任务宝箱**（`xml/task_box` 5 档，还缺命令证据）→
+图鉴收藏/宝典 → 转生（打开道馆 11–16 章，需 `ger_rank`/`superger`）→
 13.4 免费挑战/等级查询（45 级才开，低优先）→ 充值 → 动作流。
+~~任务切片 1~~ **已做**（规格 `M16_TASK.md`）：`cs_task_get_info` 0x4E87（六段
+main/daily/achievement/union/**wor**/**positive**，每段 `u16 count` + 9 字节记录）+
+`cs_task_operate` 0x4E89（`{u8 op, u32 taskId}` → `{u8 type, u32 taskId, u8 status,
+u16 count, count × p_rewardValue}`）+ 条件只认 `300` 等级与 `104` 通关整章 +
+schema **v22**（`task` 表只存已领的行）。
+**两个反直觉的坑**（已写进规格）：
+1. 状态字节**不是** 1/2，而是 **2 进行中 / 3 可提交（可领取）/ 4 已完成（已领取）**；
+   1 = 可接受（接任务）、0 是非法值（每日页显示「未知状态」，成就页却因为落在
+   CCB 默认态而画出一个可点的「领取」按钮）。第一版按「1 = 可领取」写完，真机上
+   恰好是反的——用 `PKQ_TASK_PROBE=lite` 把五个值摆在同一屏才看出来。
+2. `sc_task_get_info` 的六段里第 5 段是 **wor**、第 6 段是 **positive**（早先记的
+   「positive/wor」是反的），依据是六个 CCArray 偏移（`+0xa0/+0xd8/+0x68/+0x110/
+   +0x180/+0x1b8`）与 `getTaskCountByType @0x1bfa954` 的 type→数组表。
 ~~每日签到切片 3~~ **已做**（上面 `29e1a48`，规格 `M15_DSIGN.md` §7）：7 天箱 /
 月奖 / 喂养三条命令 + schema v21；剩下的只有老虎机/筹码（性价比最低）和月奖的
 精灵（`gertypeid` 是 supergeneral，等转生模块）。
@@ -864,6 +879,22 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
+- **本轮（M16 任务切片 1，2026-11-10 23:3x）**：服务端 12381 = 本轮最终二进制
+  （schema **v22**，任务两条命令），**不带任何 `PKQ_*` env**（探针 `PKQ_TASK_PROBE`
+  已关；要看五种状态再来一次就 `PKQ_TASK_PROBE=lite` 起服务端 + 冷启动）。
+  客户端停在**主城**、会话活着，任务面板没关（顶栏 `14.40千 / 15182 / 1820 / 120/120`）。
+  真机操作：`任务` `(829,466)` → `个人成就` `(776,532)` → `战无不胜6` 的 `领取`
+  `(883,807)`（同一行位置的 `战无不胜4` 是探针时代领的）→ 弹「获得钻石*500」、
+  卡片变绿字「已领取」、钻石 `14682 → 15182`；库 `task` 两行 `(1,20088,4,1)` /
+  `(1,20090,4,1)`。`每日任务` 页签 `(537,532)` 是 76 条 + 活跃值宝箱。
+  **客户端不会再发 `0x4E87`**（面板重开只读缓存），所以「重登后还在」靠
+  `persistence_check` 阶段 27 验。
+  本轮模拟器自己死过一次（`adb: no devices`，m5_launch 卡在
+  `- waiting for device -`），用
+  `$HOME/android-sdk/emulator/emulator -avd pkq -writable-system -no-snapshot
+  -no-boot-anim -gpu swiftshader_indirect` 起回来（约 45s）再跑 m5_launch 就好。
+  整库备份：本轮**没有**做迁移前快照（v21 → v22 只新建一张空 `task` 表，
+  没有删改任何旧列；想回到切片 3 就把 `task` 表删掉并把 `user_version` 写回 21）。
 - **角色等级被拉到 12**（2026-11-09）：`vsh11106` 原来是 5，为了探「副本」入口
   改成了 12（`update role set level=12 where id=1`，改前备份在
   `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态

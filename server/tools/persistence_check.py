@@ -70,6 +70,10 @@ What the check owns:
      after a SIGKILL), the monthly box pays its `<rewardmouth>` fragments once per
      month (same restart check), 喂养 (0x4210) records one day, and a month with
      fewer than two signed days answers 4 (签到天数不足最低奖励).
+  21. 任务 (phase 27): 战无不胜1 (20085, condition 104 = 通关第1章, which phase 3
+     clears) is 可领取 after a login, claiming it pays xml/task's reward and
+     writes a `task` row (schema v22), and after a SIGKILL the claim is still
+     refused with status 4 (已领取) and nothing is paid twice.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -104,7 +108,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             dsign_info, dsign_sign, dsign_resign,
                             dsign_seven, dsign_mon, dsign_feed,
                             sign_day_price, sign_day_rewards, sign_month_items,
-                            sign_seven_rewards)
+                            sign_seven_rewards,
+                            CMD_TASK_GET_INFO, CMD_TASK_OPERATE, TASK_WIRE_ORDER,
+                            task_info, task_operate, task_table, task_wire_rewards)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -112,7 +118,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1843,6 +1849,67 @@ def main() -> int:
             f"signed_days={month_row_empty and month_row_empty['signed_days']} "
             f"status={month_short['status']} rows={month_rows_short} "
             f"bag={bag_before_short} -> {bag_after_short}")
+
+        print("phase 27: 任务 (0x4E87/0x4E89) pays one claim and survives a SIGKILL")
+        # Phase 3 cleared both dungeons of chapter 1001, which is exactly task
+        # 20085's condition (104 = 通关整章, target 1001), so this role always has
+        # one claimable task whose payout is in xml/task.
+        tasks = task_table()
+        client = login(args.port, account)
+        info_before, info_consumed = task_info(client)
+        counts_before = [len(section) for section in info_before]
+        want_counts = [sum(1 for row in tasks.values() if row["type"] == kind)
+                       for kind in TASK_WIRE_ORDER]
+        rows_before = {task_id: (status, value)
+                       for section in info_before
+                       for task_id, status, value in section}
+        want_diamond = sum(count for item_id, count in tasks[20085]["rewards"]
+                           if item_id == 20008)
+        diamond_before = role_snapshot(client)["gold"]
+        claim_result = task_operate(client, 2, 20085)
+        diamond_after = role_snapshot(client)["gold"]
+        client.close()
+        con = sqlite3.connect(args.db)
+        task_row = con.execute("SELECT status,value FROM task WHERE role_id=?1 AND task_id=20085",
+                               (role_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "cs_task_get_info reports the six xml/task lists and 20085 as 可领取 (3)",
+            info_consumed and counts_before == want_counts
+            and rows_before.get(20085) == (3, 1) and rows_before.get(20086) == (2, 0),
+            f"counts={counts_before} want={want_counts} "
+            f"20085={rows_before.get(20085)} 20086={rows_before.get(20086)}")
+        failures += not step(
+            "cs_task_operate pays 20085 once and stores the claim as a task row",
+            claim_result["type"] == tasks[20085]["type"]
+            and claim_result["task_id"] == 20085
+            and claim_result["status"] == 4 and claim_result["trailing"] == 0
+            and [(kind, value) for kind, value, _ in claim_result["rewards"]]
+            == task_wire_rewards(tasks[20085]["rewards"])
+            and diamond_after == diamond_before + want_diamond
+            and task_row is not None and task_row[0] == 4 and task_row[1] == 1,
+            f"type={claim_result['type']} status={claim_result['status']} "
+            f"rewards={claim_result['rewards']} diamond {diamond_before} -> {diamond_after} "
+            f"row={task_row}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        repeat_restart = task_operate(client, 2, 20085)
+        info_restart, info_restart_consumed = task_info(client)
+        diamond_restart = role_snapshot(client)["gold"]
+        client.close()
+        rows_restart = {task_id: (status, value)
+                        for section in info_restart
+                        for task_id, status, value in section}
+        failures += not step(
+            "the paid task survives a SIGKILL and is not paid twice",
+            info_restart_consumed
+            and rows_restart.get(20085) == (4, 1)
+            and repeat_restart["status"] == 4 and repeat_restart["rewards"] == []
+            and repeat_restart["trailing"] == 0
+            and diamond_restart == diamond_after,
+            f"info={rows_restart.get(20085)} status={repeat_restart['status']} "
+            f"rewards={repeat_restart['rewards']} diamond={diamond_after} -> {diamond_restart}")
     finally:
         server.stop()
 

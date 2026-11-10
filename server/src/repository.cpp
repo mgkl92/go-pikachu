@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 21;
+constexpr int kSchemaVersion = 22;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -479,6 +479,22 @@ bool Repository::Migrate() {
     version = 21;
     if (!SetUserVersion(version)) return false;
   }
+  // v21 -> v22: 任务 (xml/task, M16). One row per *claimed* task; everything
+  // below status 2 is recomputed from the table on every sc_task_get_info
+  // (0x4E88), so the table only has to remember which boxes were already paid.
+  if (version < 22) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS task("
+              "role_id INTEGER NOT NULL,"
+              "task_id INTEGER NOT NULL,"
+              "status INTEGER NOT NULL DEFAULT 0,"
+              "value INTEGER NOT NULL DEFAULT 0,"
+              "claimed_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, task_id))")) {
+      return false;
+    }
+    version = 22;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -576,6 +592,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
+  LoadTaskClaims(&role);
   return role;
 }
 
@@ -779,9 +796,10 @@ bool Repository::SaveRole(Role& role) {
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
+  const bool task_ok = SaveTaskClaims(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
-      !dsign_progress_ok) {
+      !dsign_progress_ok || !task_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -796,6 +814,7 @@ bool Repository::SaveRole(Role& role) {
   role.daily_sign_dirty = false;
   role.daily_sign_progress_dirty = false;
   role.daily_sign_months_dirty = false;
+  role.task_claims_dirty = false;
   return true;
 }
 
@@ -1010,6 +1029,36 @@ bool Repository::SaveDailySignProgress(const Role& role) {
     stmt.BindInt(3, claimed);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save dsign month failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadTaskClaims(Role* role) {
+  Statement stmt(db_, "SELECT task_id,status,value FROM task WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    TaskRecord record;
+    record.status = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
+    record.value = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+    role->task_claims[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] = record;
+  }
+  return true;
+}
+
+bool Repository::SaveTaskClaims(const Role& role) {
+  if (!role.task_claims_dirty) return true;
+  for (const auto& [task_id, record] : role.task_claims) {
+    Statement stmt(db_,
+                   "INSERT INTO task(role_id,task_id,status,value) VALUES(?1,?2,?3,?4) "
+                   "ON CONFLICT(role_id,task_id) DO UPDATE SET status=?3,value=?4");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, task_id);
+    stmt.BindInt(3, record.status);
+    stmt.BindInt64(4, record.value);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save task claim failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

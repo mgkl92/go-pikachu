@@ -503,6 +503,59 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     daily_sign_months_[month.month] = month;
   }
 
+  // 任务 (xml/task, M16). PM_TaskConfigure::initTaskTemplete @0x1bf5db4 loads
+  // the file into PM_TaskData rows; the client then pairs each row with the
+  // server's PM_TaskServerData by id. Every `<task>` block owns `<condition>`
+  // rows and a `<rewards>` list of `<reward typeid rewardType value/>`, so the
+  // file is scanned block by block (a flat ParseXmlRows pass would lose the
+  // parent/child relation).
+  const std::string task_text = ReadFile(decoded_dir + "/xml/task");
+  size_t task_pos = 0;
+  while ((task_pos = task_text.find("<task ", task_pos)) != std::string::npos) {
+    const size_t close = task_text.find("</task>", task_pos);
+    if (close == std::string::npos) break;
+    const std::string block = task_text.substr(task_pos, close - task_pos);
+    const std::vector<XmlRow> heads = ParseXmlRows(block, "task");
+    if (!heads.empty()) {
+      const XmlRow& head = heads.front();
+      TaskProto task;
+      task.id = ToU32(head.Get("id"));
+      task.type = static_cast<uint8_t>(ToU32(head.Get("type")));
+      task.display = static_cast<uint8_t>(ToU32(head.Get("display")));
+      task.quality = static_cast<uint8_t>(ToU32(head.Get("quality")));
+      task.distype = static_cast<uint8_t>(ToU32(head.Get("distype")));
+      task.sort = static_cast<uint16_t>(ToU32(head.Get("sort")));
+      if (const std::string* name = head.Get("name")) task.name = *name;
+      if (const std::string* desc = head.Get("description")) task.description = *desc;
+      for (const XmlRow& row : ParseXmlRows(block, "condition")) {
+        TaskConditionProto condition;
+        condition.type = static_cast<uint16_t>(ToU32(row.Get("type")));
+        condition.target = ToU32(row.Get("target"));
+        condition.value = ToU32(row.Get("value"));
+        condition.show_type = static_cast<uint8_t>(ToU32(row.Get("showType")));
+        task.conditions.push_back(condition);
+      }
+      for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+        // `typeid` is the item id and `value` the count; `rewardType` only
+        // tells the client which icon family to draw. A non-numeric `value`
+        // (`<reward typeid="20008" rewardType="2" value="???"/>` in task
+        // 64001) parses as 0 and is dropped instead of paying nothing.
+        RewardEntry entry;
+        entry.type = 1;
+        entry.value = ToU32(row.Get("typeid"));
+        entry.count = ToU32(row.Get("value"));
+        if (entry.value == 0 || entry.count == 0) continue;
+        task.rewards.push_back(entry);
+      }
+      if (task.id != 0) {
+        task_index_[task.id] = tasks_.size();
+        task_types_[task.type].push_back(task.id);
+        tasks_.push_back(std::move(task));
+      }
+    }
+    task_pos = close + 7;
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -516,6 +569,11 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu daily-sign days\n", daily_signs_.size());
   std::printf("[catalog] daily-sign 7-day box: %zu rewards, %zu month rows\n",
               daily_sign_seven_.size(), daily_sign_months_.size());
+  std::printf("[catalog] %zu tasks (%zu main, %zu daily, %zu achievement, %zu union, "
+              "%zu wor, %zu positive)\n",
+              tasks_.size(), TaskIdsOfType(1).size(), TaskIdsOfType(2).size(),
+              TaskIdsOfType(3).size(), TaskIdsOfType(4).size(), TaskIdsOfType(6).size(),
+              TaskIdsOfType(7).size());
   std::printf("[catalog] %zu dojang chapters, unlocked at chapter %u\n",
               dojang_chapters_.size(), dojang_unlock_chapter_);
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {

@@ -24,6 +24,14 @@ struct ItemStack {
   uint32_t count = 0;
 };
 
+// One `xml/task` claim of one role (schema v22, table `task`). `status` is the
+// client's PM_TaskServerData status byte: 0 = 进行中, 1 = 可领取, 2 = 已领取.
+// Only claimed rows are persisted - anything below 2 is recomputed.
+struct TaskRecord {
+  uint8_t status = 0;
+  uint32_t value = 0;
+};
+
 // One cleared dungeon.
 struct DungeonClear {
   uint8_t stars = 0;        // 1-3, the best rating earned so far
@@ -278,6 +286,25 @@ struct Role {
     if (feed_day == day) return false;
     feed_day = day;
     daily_sign_progress_dirty = true;
+    return true;
+  }
+
+  // 任务 (M16, schema v22). Only *claims* are stored: `sc_task_get_info` (0x4E88)
+  // recomputes every other task's progress from `xml/task` + the role, so a row
+  // here means "already paid" (status 2). `value` keeps the progress the claim
+  // was paid at, which is what the cell keeps showing after 领取.
+  std::unordered_map<uint32_t, TaskRecord> task_claims;
+  bool task_claims_dirty = false;
+  [[nodiscard]] bool TaskClaimed(uint32_t task_id) const {
+    const auto it = task_claims.find(task_id);
+    return it != task_claims.end() && it->second.status != 0;
+  }
+  // Marks `task_id` as paid with the status byte the client showed for it
+  // (`kTaskClaimed` = 4, 已领取). Returns false when it already was.
+  bool RecordTaskClaim(uint32_t task_id, uint8_t status, uint32_t value) {
+    if (TaskClaimed(task_id)) return false;
+    task_claims[task_id] = TaskRecord{status, value};
+    task_claims_dirty = true;
     return true;
   }
 

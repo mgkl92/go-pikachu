@@ -35,8 +35,10 @@
 | `role`.**badge / pvp_point** (v18) | 徽章 / 竞技场奖章 | `GrantRewards`、`OnPvpFight` | 阶段 16/17/18 |
 | `role`.**nanm_buff_percent** (v19) | 勇气鼓舞百分比，赛季翻篇清零 | `OnNanmBuff`、`RollNanmSeasonIfDue` | 阶段 20 |
 | `daily_sign` (v20) | role_id, day (本地 YYYYMMDD) | `OnDSignSign` + `SaveRole` | 阶段 21 |
+| `dsign_progress` / `dsign_month` (v21) | 7 天箱计数器 + 已领月份 | `OnDSignGetSevenReward` / `OnDSignGetMonReward` / `OnDSignMarkMon` | 阶段 23–26 |
+| `task` (v22) | role_id, task_id, status（4 = 已领取）, value | `OnTaskOperate`（只存已领的行）+ `SaveRole` | 阶段 27 |
 
-验收脚本：`python3 tools/persistence_check.py`（二十一阶段 98 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（二十七阶段 114 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）
