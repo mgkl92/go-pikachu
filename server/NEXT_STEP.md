@@ -7459,3 +7459,58 @@ status 语义（字符串在 rodata 里）：
   道具进背包/0x2975 → 同日重复 2 → bitmap/`today_signed`/`history_total`。
 - `persistence_check` 阶段 21（+5 条）：签到落 `daily_sign` 一行 + `user_version=20`
   → SIGKILL 后 bitmap/累计/货币不变 → 重复签仍 2。
+
+---
+
+## 2026-11-10 · M15 切片 2 补签（0x420A / 0x420B）
+
+### 请求
+
+`PM_NewNodeDailyReward::commit @0x1985e2c` 在客户端自己用
+`TK_RoleData+0x88/+0x8c` 和卡片 `price` 比过之后发：
+
+```
+u32 monthStartTime   // [layer+0x1d8] = PM_EveryMonthData+0x18（当月任意一天）
+u16 day              // [node+0x23c]
+```
+
+`monthStartTime` 只用来定位年/月；服务端按 `localtime(startTime)` + `day` 拼
+`YYYYMMDD`，并用 `mktime` 回读拒绝 31 号落在小月这类非法日期。
+
+### 应答 `sc_dSign_reSign @0x123ed1c`
+
+```
+u8  status   // 1 成功；2 = 钻石不足（0x2370c28）；3 = 已经补签过（0x2379c58）
+u16 n
+n × p_rewardValue      // 与 0x4209 同款
+u32 chips    // 同“获得游戏币”槽，写 0
+```
+
+价格 = `xml/sign` 该天 `price`（钻石）；服务端只接受 `<= 今天` 的日期。
+
+### 真机
+
+- 面板上 9 号卡仍写「补签」，点 `(243,807)` →「补签提示 / 补签将会消耗200钻石，
+  是否继续?」（客户端读 `price`，与 day 9 的 200 对上）。
+- 点「继续」`(538,1404)`：`0x420a in=6B -> out=12B`，日志
+  `dsign ressign role=1 day=20261109 price=200 ... items=1 total=2`；
+  顶栏钻石 `14382→14182`，库 `item 20072 = 10000`（补签奖励）。
+- 关面板再开：9 号卡「已签」、`累计签到: 2天`；库 `daily_sign` 两行
+  `20261109/20261110`。
+- 补签/签到的奖励弹窗都被签到面板盖住（`TK_MessageList::showMessageDetail`
+  父节点 null），奖励已到账；不是服务端漏发。
+
+### 坑
+
+- 测试里 `time.struct_time.tm_mon` 是 **1..12**，`time.mktime` 的入参也是
+  Python 的 `struct_time` 语义；别按 C 的 `tm_mon` 0..11 再 `+1`/`-1`，我第一次
+  算 `ykey` 多加了 1 个月，SELECT 自然 0 行。
+- 补签必须落**完整日期**，只存 `day` 会跨月串。
+
+### 断言
+
+- `vertical_slice` 步骤 21b（+4 条，合计 145）：补昨天 → 价格扣钻 + 奖励与
+  `xml/sign` 一致 + 道具 0x2975 → 同日重复 3 → `history_total=2`、本月时 bitmap
+  多一位。
+- `persistence_check` 阶段 22（+3 条，合计 101）：钻石 0 时补签回 2 且不落行；
+  充钱后回 1、扣费、落行；SIGKILL 后累计/拒绝/余额都在。

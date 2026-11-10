@@ -906,6 +906,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
     case kCmdDSignInfo: OnDSignInfo(session, in, out); break;
     case kCmdDSignSign: OnDSignSign(session, in, out); break;
+    case kCmdDSignReSign: OnDSignReSign(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -3465,6 +3466,85 @@ void World::OnDSignSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
               "items=%zu streak-total=%zu\n",
               static_cast<long long>(role->id), today.day, sign->rewards.size(),
               granted.coin, granted.gold, granted.badge, granted.items.size(),
+              role->daily_sign_days.size());
+}
+
+void World::OnDSignReSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_dSign_reSign (0x420A) is sent by PM_NewNodeDailyReward::commit
+  // @0x1985e2c after the client checked the card's xml/sign `price` against the
+  // wallet: {u32 monthStartTime, u16 day}. The month is startTime's local month
+  // (PM_EveryMonthData+0x18), not an index, so a past month works the same way
+  // as the current one. 0x420B status 2 = 钻石不足, 3 = 已经补签过.
+  uint32_t start_time = 0;
+  uint16_t day = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU32(&start_time) || !in->ReadU16(&day)) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const std::time_t seconds = static_cast<std::time_t>(start_time);
+  std::tm month_tm{};
+#if defined(_WIN32)
+  localtime_s(&month_tm, &seconds);
+#else
+  localtime_r(&seconds, &month_tm);
+#endif
+  if (day < 1 || day > 31) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  // Resolve the requested date through mktime so an impossible day (31 April)
+  // is rejected instead of rolling into the next month.
+  std::tm wanted = month_tm;
+  wanted.tm_mday = static_cast<int>(day);
+  wanted.tm_hour = 0;
+  wanted.tm_min = 0;
+  wanted.tm_sec = 0;
+  wanted.tm_isdst = -1;
+  std::tm resolved = wanted;
+  if (std::mktime(&resolved) == static_cast<std::time_t>(-1) ||
+      resolved.tm_mday != wanted.tm_mday || resolved.tm_mon != wanted.tm_mon ||
+      resolved.tm_year != wanted.tm_year) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const uint32_t year = static_cast<uint32_t>(wanted.tm_year + 1900);
+  const uint32_t month = static_cast<uint32_t>(wanted.tm_mon + 1);
+  const uint32_t key = year * 10000 + month * 100 + day;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const LocalDate today = LocalNow(now);
+  if (key > today.day) {  // 补签 only covers today and earlier
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const DailySignProto* sign = catalog_->FindDailySign(static_cast<uint8_t>(day));
+  if (sign == nullptr) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  if (role->HasDailySign(key)) {
+    out->WriteU8(kDSignReSignAlready);
+    return;
+  }
+  if (role->diamond < static_cast<int64_t>(sign->price)) {
+    out->WriteU8(kDSignReSignNoDiamond);
+    return;
+  }
+  role->diamond -= sign->price;
+  const GrantedRewards granted = GrantRewards(role, sign->rewards);
+  role->RecordDailySign(key);
+  PushItems(session, granted.items);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kDSignOk);
+  out->WriteU16(static_cast<uint16_t>(sign->rewards.size()));
+  for (const RewardEntry& entry : sign->rewards) WriteDailySignReward(out, entry);
+  out->WriteU32(0);  // ChipNum (laohuji currency, slice 3)
+  PushCurrency(session);
+  std::printf("[world] dsign ressign role=%lld day=%u price=%u coin=%u diamond=%u "
+              "badge=%u items=%zu total=%zu\n",
+              static_cast<long long>(role->id), key, sign->price, granted.coin,
+              granted.gold, granted.badge, granted.items.size(),
               role->daily_sign_days.size());
 }
 

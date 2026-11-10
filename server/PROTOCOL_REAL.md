@@ -578,3 +578,24 @@ cs_dSign_sign (0x4208, 空) -> 0x4209 sc_dSign_sign @0x123e5e4
 `p_rewardValue` = `PM_RewardView::readRewardTemplateValue @0x1bc9a58`（**不是**
 `p_reward` 块）：`u8 type` + 一个 `u32`。1=金币(20007)、2=钻石(20008)、3=徽章(20006)、
 4=20005、5=20004、6=exp；**7=道具，u32 的高 16 位是道具 id、低 16 位是数量**。
+
+### `cs_dSign_reSign` 0x420A -> `sc_dSign_reSign` 0x420B（补签）
+
+请求由 `PM_NewNodeDailyReward::commit @0x1985e2c` 在客户端自检钻石之后发出：
+
+```
+u32 monthStartTime   // PM_EveryMonthData+0x18（当月任意一天，只用来定位年/月）
+u16 day              // 卡片 +0x23c，1..31
+```
+
+应答 `sc_dSign_reSign @0x123ed1c`：
+
+```
+u8  status   // 1 成功；2 = 钻石不足（0x2370c28）；3 = 已经补签过（0x2379c58）
+u16 n
+n × p_rewardValue      // 与 0x4209 同款
+u32 chips    // 同“获得游戏币”槽，补签写 0
+```
+
+服务端用 `localtime(monthStartTime)` 取年/月，再拼 `year*10000+month*100+day`；
+只接受 `<= 今天` 的日期。价格就是 `xml/sign` 该天的 `price`（钻石）。

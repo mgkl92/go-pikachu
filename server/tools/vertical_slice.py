@@ -19,6 +19,14 @@ SIGN_XML = os.path.join(
     "reverse", "work", "decoded_xb", "xml", "sign")
 
 
+def sign_day_price(day: int) -> int:
+    """The `price` (diamonds) of one xml/sign day, read from the client table."""
+    with open(SIGN_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    match = re.search(r'<sign day="%d"[^>]*price="(\d+)"' % day, text)
+    return int(match.group(1)) if match else 0
+
+
 def sign_day_rewards(day: int) -> list[tuple[int, int]]:
     """Expected (wire type, value) for one xml/sign day.
 
@@ -106,6 +114,10 @@ CMD_MIRAGE_GERLIST = 0x4DBD
 # chips}; status 2 is the client's 「已经签到过」 message.
 CMD_DSIGN_INFO = 0x4206
 CMD_DSIGN_SIGN = 0x4208
+# cs_dSign_reSign (0x420A) {u32 monthStartTime, u16 day} -> 0x420B
+# {u8 status, u16 n, n x p_rewardValue, u32 chips}; status 2 = 钻石不足,
+# 3 = 已经补签过.
+CMD_DSIGN_RESIGN = 0x420A
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
 FORMATION_GEM = 3503
@@ -923,6 +935,20 @@ def dsign_info(client: "Client") -> dict:
 def dsign_sign(client: "Client") -> dict:
     """cs_dSign_sign (0x4208) -> 0x4209 {u8 status, u16 n, n x value, u32 chips}."""
     r = Reader(client.call(CMD_DSIGN_SIGN).payload)
+    out = {"status": r.u8(), "rewards": [], "chips": 0}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    out["rewards"] = dsign_rewards(r, r.u16())
+    out["chips"] = r.u32()
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
+def dsign_resign(client: "Client", month_start: int, day: int) -> dict:
+    """cs_dSign_reSign (0x420A) -> 0x420B (same reward list shape as sign)."""
+    r = Reader(client.call(CMD_DSIGN_RESIGN,
+                           struct.pack(">IH", month_start, day)).payload)
     out = {"status": r.u8(), "rewards": [], "chips": 0}
     if out["status"] != 1:
         out["trailing"] = len(r.data) - r.pos
@@ -2433,6 +2459,68 @@ def run(port: int, account: str) -> bool:
         f"total={sign_info_after['history_total']} today={sign_info_after['today_signed']} "
         f"bitmap={hex(month_after['bitmap']) if month_after else None} "
         f"want={hex(expected_bitmap)}")
+
+    # 21b. 补签 (cs_dSign_reSign 0x420A). The dialog charges the card's xml/sign
+    # `price` and pays that day's rewards; the request carries the month card's
+    # start time plus the day. A second claim answers 3 (已经补签过). Yesterday is
+    # used so the success path never depends on the future, and it may belong to
+    # the previous month (the server keys daily_sign by the full date).
+    yday_tm = time.localtime(time.time() - 86400)
+    yday = yday_tm.tm_mday
+    ystart = int(time.mktime((yday_tm.tm_year, yday_tm.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+    resign_before = role_snapshot(client)
+    bag_before_resign = dict(bag_items(client))
+    client.pushes.clear()
+    resign_result = dsign_resign(client, ystart, yday)
+    resign_after = role_snapshot(client)
+    resign_pushes = list(client.pushes)
+    bag_after_resign = dict(bag_items(client))
+    resign_repeat = dsign_resign(client, ystart, yday)
+    resign_info = dsign_info(client)
+    expected_resign = sign_day_rewards(yday)
+    resign_price = sign_day_price(yday)
+    resign_coin = sum(value for kind, value, _ in resign_result["rewards"] if kind == 1)
+    resign_diamond = sum(value for kind, value, _ in resign_result["rewards"] if kind == 2)
+    resign_badge = sum(value for kind, value, _ in resign_result["rewards"] if kind == 3)
+    resign_items = {value: count for kind, value, count in resign_result["rewards"]
+                    if kind == 7}
+    failures += not step(
+        "cs_dSign_reSign charges the day's price and pays its xml/sign row",
+        resign_result["status"] == 1 and resign_result["trailing"] == 0
+        and resign_result["chips"] == 0
+        and [(kind, value) for kind, value, _ in resign_result["rewards"]] == expected_resign
+        and resign_price > 0
+        and resign_after["gold"] == resign_before["gold"] - resign_price + resign_diamond
+        and resign_after["coin"] == resign_before["coin"] + resign_coin
+        and resign_after["badge"] == resign_before["badge"] + resign_badge,
+        f"status={resign_result['status']} rewards={resign_result['rewards']} "
+        f"want={expected_resign} price={resign_price} diamond "
+        f"{resign_before['gold']}->{resign_after['gold']} coin "
+        f"{resign_before['coin']}->{resign_after['coin']}")
+    failures += not step(
+        "the 补签 item rewards reach the bag (0x2975 push)",
+        all(bag_after_resign.get(item, 0) == bag_before_resign.get(item, 0) + count
+            for item, count in resign_items.items())
+        and (any(payload.cmd == 0x2975 for payload in resign_pushes)
+             if resign_items else not any(payload.cmd == 0x2975 for payload in resign_pushes)),
+        f"items={resign_items} bag={bag_before_resign} -> {bag_after_resign} "
+        f"pushes={[hex(p.cmd) for p in resign_pushes]}")
+    failures += not step(
+        "a second cs_dSign_reSign for the same day answers 3 (已经补签过)",
+        resign_repeat["status"] == 3, f"status={resign_repeat['status']}")
+    current_month_same = (yday_tm.tm_year == local_now.tm_year
+                          and yday_tm.tm_mon == local_now.tm_mon)
+    month_resign = resign_info["months"][0] if resign_info["months"] else None
+    want_resign_bitmap = expected_bitmap
+    if current_month_same:
+        want_resign_bitmap |= 1 << (yday - 1)
+    failures += not step(
+        "the 补签 day joins the history total (and the bitmap when in this month)",
+        resign_info["consumed"] and resign_info["history_total"] == 2
+        and month_resign is not None and month_resign["bitmap"] == want_resign_bitmap,
+        f"total={resign_info['history_total']} bitmap="
+        f"{hex(month_resign['bitmap']) if month_resign else None} "
+        f"want={hex(want_resign_bitmap)} sameMonth={current_month_same}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

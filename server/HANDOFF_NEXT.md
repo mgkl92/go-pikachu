@@ -18,8 +18,9 @@
 金币/体力因此一直是 0）。**M11 道馆 4/4、M12 引导状态、M13 竞技场切片 1–3 + 13.5 每日
 结算**也已落地（`M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md`）；顶栏/背包的道具
 同步也已收口（`0x2975` 增量帧，`PROTOCOL_REAL.md`「追加五」）；**M14 世界BOSS 勇气鼓舞
-（`cs_nanm_buff` 0x3075）已落地并真机验**（`M14_NANM_BUFF.md`）；**M15 新签到切片 1
-（`cs_dSign_info` 0x4206 / `cs_dSign_sign` 0x4208，`daily_sign`）也已落地并真机验**
+（`cs_nanm_buff` 0x3075）已落地并真机验**（`M14_NANM_BUFF.md`）；**M15 新签到切片 1–2
+（`cs_dSign_info` 0x4206 / `cs_dSign_sign` 0x4208 / `cs_dSign_reSign` 0x420A，
+`daily_sign`）也已落地并真机验**
 （`M15_DSIGN.md`）；当前 schema **v20**。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
@@ -73,11 +74,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 
 | `c6d3c9f` | **M10 切片 3 线上产出渠道**：`World::DeliverMail`（已加载走 `Role::AddMail`+`SaveRole`，**离线走 `Repository::InsertMail`**）+ 竞技场每日排名奖励（跨天登录/tick 寄 80 钻石 + 20 竞技场奖章 + 20 徽章，然后把 `arena_daily` 写成今天/used=0，天然幂等）+ 世界首领赛季结算（清榜**之前**给 `damage > 0 && !claimed` 的角色寄 `reward_gold`）+ `GrantRewards` 新增 `20006 → role.badge` / `20041 → role.pvp_point`（星级宝箱与 `cs_mail_draw_all` 的 reputation 跟着改）| **真机**（跨天登录信封红点自己亮 → 详情「竞技场每日结算：排名 1996，战斗 4 场」+ `徽章*20;钻石*80;竞技场奖章*20` 三个图标 → 领取后钻石 9400→9480 / 徽章 700→720 / 奖章 80→100；真机打一场世界BOSS 不点宝箱 → 停服把 `end_time` 改成过去 → 冷启动 `mail delivered role=1 mail=9 source=nanm-season` + `board reset` → 领取 5000 金币，顶栏 7.19千→12.29千）+ 断言（vs 13h 三条、persistence 阶段 18 四条 / 19 两条）|
 | `8b9e07f` | **M14 世界BOSS 勇气鼓舞**：`cs_nanm_buff` 0x3075 `{u8 tier}` → 0x3076 `{u8 tier, u8 status}`（**1 = 成功**）+ 成功时推 `sc_nanm_buff_sync` 0x3088 `{u16 percent}` + `role.nanm_buff_percent`（schema **v19**）+ `sc_nanm_open` 的 `+0x4a`（已鼓舞）/`+0x4c`（百分比）+ 伤害 `× (100+percent)/100` + 赛季翻篇清掉 | **真机**（对话框三张卡：金币 3000→+1%/徽章 100、钻石 98→+5%/徽章 1000、钻石 980→+30%/徽章 10000；买第 2 张后**对话框自己关**、卡片变 `已鼓舞 / 全体加攻 +5%`、结算 `造成伤害 1.09千`（= 1042×105/100）、金币 109；冷启动后仍 `已鼓舞 / +5%`；库 `nanm_buff_percent 5`）+ 断言（vs 19b 四条、persistence 阶段 20 四条，后者用**同种子**验证 ×1.30、并用 tick 翻篇写回 `end_time` 钉住重启不再二次翻篇）|
-| `415039e` | **M15 新签到切片 1**：`cs_dSign_info` 0x4206 → 0x4207（**无 status**，`u32 BirthDay/SevenConDays/HistroySignTotal` + 当月 `{startTime,signBitmap,signedDays,claimed}` + `TodaySignedMon/LastMonSignDate` + 月奖/抽奖/筹码槽）+ `cs_dSign_sign` 0x4208 → 0x4209（**status 1 = 成功**，2 = 「已经签到过」）+ `p_rewardValue` 真布局（type 1/2/3 = 金币/钻石/徽章，**type 7 = u32 高 16 位道具 id、低 16 位数量**）+ `daily_sign`（schema **v20**，一行一个本地 YYYYMMDD）+ `xml/sign` 31 行载入 | **真机**（主城 `签到` `(692,466)` → `2026-11` 日历 + `累计签到: 0天`；点 10 号卡 → 服务端 `0x4208 out=12B` + 钻石 `9382→14382`；关掉再开变「已签」+ `累计签到: 1天`；再点回 status 2「已经签到过」）+ 断言（vs 步骤 21 五条、persistence 阶段 21 五条）|
+| `415039e` | **M15 新签到切片 1–2**：`cs_dSign_info` 0x4206 → 0x4207（**无 status**，`u32 BirthDay/SevenConDays/HistroySignTotal` + 当月 `{startTime,signBitmap,signedDays,claimed}` + `TodaySignedMon/LastMonSignDate` + 月奖/抽奖/筹码槽）+ `cs_dSign_sign` 0x4208 → 0x4209（**status 1 = 成功**，2 = 「已经签到过」）+ `cs_dSign_reSign` 0x420A → 0x420B（`{u32 monthStartTime, u16 day}`，2 = 钻石不足、3 = 已经补签过，按当天 `price` 扣钻）+ `p_rewardValue` 真布局（type 1/2/3 = 金币/钻石/徽章，**type 7 = u32 高 16 位道具 id、低 16 位数量**）+ `daily_sign`（schema **v20**，一行一个本地 YYYYMMDD）+ `xml/sign` 31 行载入 | **真机**（主城 `签到` `(692,466)` → `2026-11` 日历 + `累计签到: 0天`；点 10 号卡 → 服务端 `0x4208 out=12B` + 钻石 `9382→14382`；关掉再开变「已签」+ `累计签到: 1天`；再点回 status 2「已经签到过」；点 9 号卡补签 →「消耗200钻石」→ 继续 → 钻石 `14382→14182`、`20072 +10000`，重开 9 号「已签」+ `累计签到: 2天`）+ 断言（vs 步骤 21/21b 九条、persistence 阶段 21/22 八条）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（141 条断言）+
-`python3 tools/persistence_check.py`（二十阶段 98 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（145 条断言）+
+`python3 tools/persistence_check.py`（二十二阶段 101 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -240,8 +241,8 @@ PreReadString          0x1129074
 2. 结算页 `确定` 命中区在 y≈1580；点到 `阵容对比` 会 `setWillShowLayer(4)`，
    回主城时 `onChangeLayer(306)` 空数组 SIGSEGV（tombstone_23）。
 
-**下一个可做的**（按性价比）：**每日签到切片 2**（补签 0x420A / 7 天 0x420C /
-上月累计 0x420E / 喂养 0x4210，都在 `M15_DSIGN.md` §7）→ **任务切片 1** →
+**下一个可做的**（按性价比）：**每日签到切片 3**（7 天 0x420C / 上月累计 0x420E /
+喂养 0x4210，都在 `M15_DSIGN.md` §7；补签已做）→ **任务切片 1** →
 图鉴收藏/宝典 → 转生（打开道馆 11–16 章，需 `ger_rank`/`superger`）→
 13.4 免费挑战/等级查询（45 级才开，低优先）→ 充值 → 动作流。
 ~~购买后的背包刷新~~ **已做**（`d2be3b2`：`0x2975` 增量帧，规格
@@ -944,10 +945,13 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
 - **新签到真机坐标**（2026-11-10 实测）：主城顶部 `签到` 图标 = `PM_NewDailyEntry`
   `(692,466)`；`frida_ui_text.py --nodes` 里的 `PM_DailyEntry (168,466)` 是旧的
-  「每日签到」113 面板，别点错。面板 `✕` `(1018,497)`、当月 10 号卡 `(440,840)`
-  （截图附件按 923×2000 显示，乘 1.17 才是设备坐标）、补签对话框 `✕` `(1018,848)`。
-  签完面板里 10 号卡先变「可领取」，**关掉再开**（重发 0x4206）才显示「已签」+
-  `累计签到: 1天`——这是客户端的瞬时状态，不是服务端漏存。
+  「每日签到」113 面板，别点错。面板 `✕` `(1018,497)`、当月 10 号卡 `(440,840)`、
+  9 号卡 `(243,807)`，补签对话框「继续」`(538,1404)` / `✕` `(1018,848)`
+  （截图附件按 923×2000 显示，乘 1.17 才是设备坐标）。
+  签/补签完面板里卡片先变「可领取/无变化」，**关掉再开**（重发 0x4206）才显示
+  「已签」+ 新的 `累计签到`——客户端的瞬时状态，不是服务端漏存；补签/签到的
+  奖励弹窗被签到面板盖住（`TK_MessageList::showMessageDetail` 父节点是 null），
+  奖励已到账（顶栏/背包/库都对）。
 - 服务端 `12381` 现在跑的是**本轮最终二进制（schema **v20**，M14 勇气鼓舞 +
   M15 新签到切片 1，由 `m5_launch.sh` 自己起的，日志在 `/tmp/pkq_srv.log`）**：
   `cs_shop_buy` 有 `MoneyType 11`（充 `role.pvp_point`），`PushCurrency` 多一帧
@@ -962,9 +966,10 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `pvp_rank=1996`、`pvp_best_rank=1996`、`badge=1820`、
   **`pvp_point=100`**、`pvp_day=20261110 / pvp_used=0`（每日结算已把今天标记掉，
   `剩余次数 15/15`）、`nanm_buff_percent=0`（赛季翻篇已清）、
-  `guide_state=189`，金币 **14407**、**钻石 14382**（本轮真机在 10 号签到
-  领了 `xml/sign day=10` 的 5000 钻石，9382→14382）；
-  **`daily_sign` 一行 `(role 1, day 20261110)`**（真机签的，累计签到 1 天）；
+  `guide_state=189`，金币 **14407**、**钻石 14182**（真机 10 号签到 +5000、
+  9 号补签 -200，9382→14382→14182）；
+  **`daily_sign` 两行 `(role 1, 20261109)` 与 `(role 1, 20261110)`**（真机签的，
+  累计签到 2 天）；背包 **`20072` ×10000**（9 号补签的奖励）；
   `shop_purchase` 两行 `(1, 20058, 1)`（更早）与 **`(1, 52003, 2)`**，
   背包 **`20018`（月亮精华）×2**；`mail` 只剩两封旧演示邮件（id 6/7）；
   `world_boss` **空**（赛季已翻篇，1094 伤害那场进了 `mail=10` 的赛季结算邮件），

@@ -94,7 +94,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             guide_state, log_guide_state, set_guide_state,
                             nanm_buff, nanm_buff_percent,
                             pvp_get_list, pvp_fight, pvppoint_push,
-                            dsign_info, dsign_sign, sign_day_rewards)
+                            dsign_info, dsign_sign, dsign_resign,
+                            sign_day_price, sign_day_rewards)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -1565,6 +1566,88 @@ def main() -> int:
             "the persisted day keeps the second sign refused after the restart",
             sign_again_restart["status"] == 2,
             f"status={sign_again_restart['status']}")
+
+        print("phase 22: 补签 (cs_dSign_reSign 0x420A) charge, reward and SIGKILL")
+        # The dialog sends the month card's start time + day and the client already
+        # compared the wallet with xml/sign's `price`; the server must charge that
+        # same price, pay the row once and answer 2 / 3 for "钻石不足" /
+        # "已经补签过". Yesterday may fall in the previous month, which is fine:
+        # daily_sign is keyed by the full local date.
+        yday_tm = time.localtime(time.time() - 86400)
+        yday = yday_tm.tm_mday
+        ystart = int(time.mktime((yday_tm.tm_year, yday_tm.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+        ykey = yday_tm.tm_year * 10000 + yday_tm.tm_mon * 100 + yday
+        con = sqlite3.connect(args.db)
+        resign_role_id = con.execute("SELECT id FROM role WHERE name=?1",
+                                     (account,)).fetchone()[0]
+        con.close()
+        # A short wallet: status 2 and the day must stay unwritten.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET diamond=0 WHERE id=?1", (resign_role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        broke_before = role_snapshot(client)
+        resign_broke = dsign_resign(client, ystart, yday)
+        client.close()
+        con = sqlite3.connect(args.db)
+        resign_rows_broke = con.execute(
+            "SELECT COUNT(*) FROM daily_sign WHERE role_id=?1 AND day=?2",
+            (resign_role_id, ykey)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "a 补签 without enough 钻石 answers 2 and does not write the day",
+            broke_before["gold"] == 0 and resign_broke["status"] == 2
+            and resign_rows_broke == 0,
+            f"diamond={broke_before['gold']} status={resign_broke['status']} "
+            f"rows={resign_rows_broke}")
+        # A funded wallet: status 1, the day's row paid and one daily_sign row.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET diamond=100000 WHERE id=?1", (resign_role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        resign_before = role_snapshot(client)
+        resign_ok = dsign_resign(client, ystart, yday)
+        resign_after = role_snapshot(client)
+        client.close()
+        want_resign = sign_day_rewards(yday)
+        resign_price = sign_day_price(yday)
+        resign_diamond = sum(value for kind, value, _ in resign_ok["rewards"] if kind == 2)
+        con = sqlite3.connect(args.db)
+        resign_rows = con.execute(
+            "SELECT COUNT(*) FROM daily_sign WHERE role_id=?1 AND day=?2",
+            (resign_role_id, ykey)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "a funded 补签 charges the price, pays the row and writes daily_sign",
+            resign_ok["status"] == 1 and resign_ok["trailing"] == 0
+            and [(kind, value) for kind, value, _ in resign_ok["rewards"]] == want_resign
+            and resign_price > 0 and resign_rows == 1
+            and resign_after["gold"] == resign_before["gold"] - resign_price + resign_diamond,
+            f"status={resign_ok['status']} rewards={resign_ok['rewards']} "
+            f"want={want_resign} price={resign_price} diamond "
+            f"{resign_before['gold']} -> {resign_after['gold']} rows={resign_rows}")
+        # SIGKILL: the total and the refusal both survive.
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        resign_info_restart = dsign_info(client)
+        resign_again = dsign_resign(client, ystart, yday)
+        resign_snap_restart = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "the 补签 day and its charge survive a SIGKILL",
+            resign_info_restart["history_total"] == 2
+            and resign_again["status"] == 3
+            and resign_snap_restart["gold"] == resign_after["gold"],
+            f"total={resign_info_restart['history_total']} "
+            f"status={resign_again['status']} diamond "
+            f"{resign_after['gold']} -> {resign_snap_restart['gold']}")
     finally:
         server.stop()
 

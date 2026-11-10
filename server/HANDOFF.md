@@ -10,7 +10,7 @@
 ## 1. 一句话现状
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》(v9.7.1) 的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6 → M15 已落地，schema v20**；真实现 **54 条命令**，
+SQLite 持久化、真机联调）。**M6 → M15 已落地，schema v20**；真实现 **55 条命令**，
 另有 1295 条逆向生成的零值桩（`generated_handlers.cpp`，`protocol.yaml` 共 1354 条 /
 216 个子系统）。真机冷启动能进主城，下面这些都**真机验过**：
 
@@ -23,7 +23,7 @@ SQLite 持久化、真机联调）。**M6 → M15 已落地，schema v20**；真
 | 道馆 | `剩余扫荡次数`、挑战 → 胜利 → 卡片变扫荡 → 解锁下一章、扫荡、`+` 买次数 | `M11_DOJANG.md` |
 | 竞技场 | 5 行对手、决斗（排名前移 / 每日 15 场 / 徽章+奖章）、商店、每日结算邮件 | `M13_ARENA.md` |
 | 引导状态 / 道具增量同步 | 跳过引导不再重放；买完不重登背包就刷新 | `M12_GUIDE.md`、`PROTOCOL_REAL.md` 追加五 |
-| **新签到** | 面板（2026-11 日历）、当天签到发奖、重开变「已签」+ 累计 1 天、同日重复签回「已经签到过」；补签/7 天/月奖/喂养未做 | `M15_DSIGN.md` |
+| **新签到** | 面板（2026-11 日历）、当天签到发奖、补签（按 `price` 扣钻）、重开变「已签」+ 累计天数、重复签/补签回「已经签到过」/「已经补签过」；7 天/月奖/喂养未做 | `M15_DSIGN.md` |
 
 **已完成但只能协议级验收**：副本 / 星级宝箱 / 章节宝箱 / 扫荡（`M8_DUNGEONS.md`）——
 本客户端（fix28）里「冒险」按钮是空的死节点，证据见 `HANDOFF_NEXT.md` §5.2.3。
@@ -32,7 +32,7 @@ SQLite 持久化、真机联调）。**M6 → M15 已落地，schema v20**；真
 所以判据优先「面板能开、流程能走、不崩」，而不是数值完美。
 
 **当前任务**：没有进行中的半成品。下一步按 `HANDOFF_NEXT.md` §5 选，建议顺序：
-① 每日签到切片 2（补签 0x420A / 7 天 / 月奖 / 喂养）→ ② 任务切片 1 →
+① 每日签到切片 3（7 天 0x420C / 月奖 0x420E / 喂养 0x4210）→ ② 任务切片 1 →
 ③ 图鉴收藏/宝典；
 之后才啃 **转生**（唯一卡住道馆 11–16 章的东西，**没有规格，要先花一个会话反编译**）。
 13.4 免费挑战 / 充值 / 动作流 的性价比评估见 `HANDOFF_NEXT.md` §5。
@@ -67,10 +67,10 @@ ctest --test-dir build
 
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1     # 141 条断言
+python3 tools/vertical_slice.py 12384 vs1     # 145 条断言
 python3 tools/vertical_slice.py 12384 vs2     # 同一个 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 二十阶段 98 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 二十二阶段 101 条断言（自起自停）
 ```
 
 `vertical_slice` 必须**同一个 db 用两个账号各跑一遍全绿**（状态是持久化的），

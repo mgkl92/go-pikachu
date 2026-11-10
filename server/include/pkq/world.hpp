@@ -123,10 +123,21 @@ inline constexpr uint16_t kCmdRoleSetGuideState = 0x27AB;
 // the low 16. See WriteDailySignReward.
 inline constexpr uint16_t kCmdDSignInfo = 0x4206;
 inline constexpr uint16_t kCmdDSignSign = 0x4208;
+// cs_dSign_reSign (0x420A) is the 补签 dialog's commit: request
+// {u32 monthStartTime, u16 day} (PM_NewNodeDailyReward::commit @0x1985e2c reads
+// the month data's +0x18 start time and the card's +0x23c day), answered by
+// 0x420B sc_dSign_reSign @0x123ed1c: {u8 status, u16 n, n x p_rewardValue, u32
+// chips}. Status 1 = paid, 2 = 钻石不足, 3 = 已经补签过; every other byte is
+// silent. The client already checked the wallet against the card's xml/sign
+// `price`, so the server re-checks and charges that same price.
+inline constexpr uint16_t kCmdDSignReSign = 0x420A;
 // Status byte of sc_dSign_sign. The client only branches on 1; 2 is the value
 // its own "签到失败" path shows for every other case.
 inline constexpr uint8_t kDSignOk = 1;
 inline constexpr uint8_t kDSignRefused = 2;
+// sc_dSign_reSign's two named failures (strings at 0x2370c28 / 0x2379c58).
+inline constexpr uint8_t kDSignReSignNoDiamond = 2;
+inline constexpr uint8_t kDSignReSignAlready = 3;
 
 // 竞技场 (function type 724 「赛场」, M13_ARENA.md). cs_pvp_get_list (0x2A31,
 // empty body; TK_DataPVPManager::cs_pvp_get_list @0x1c760bc) is answered by
@@ -738,6 +749,9 @@ class World {
   // daily_sign rows, 0x4208 pays today's xml/sign rewards once.
   void OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDSignSign(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 补签: charges the day's xml/sign `price` and pays its rewards for any past
+  // day of any month the client sends; a second claim answers 3.
+  void OnDSignReSign(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out);
