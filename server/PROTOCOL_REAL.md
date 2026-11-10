@@ -576,8 +576,23 @@ cs_dSign_sign (0x4208, 空) -> 0x4209 sc_dSign_sign @0x123e5e4
 日卡片的奖励内容由客户端自己从 `xml/sign` 画（`initDailyXml @0x12408d0`）。
 
 `p_rewardValue` = `PM_RewardView::readRewardTemplateValue @0x1bc9a58`（**不是**
-`p_reward` 块）：`u8 type` + 一个 `u32`。1=金币(20007)、2=钻石(20008)、3=徽章(20006)、
-4=20005、5=20004、6=exp；**7=道具，u32 的高 16 位是道具 id、低 16 位是数量**。
+`p_reward` 块）：`u8 type` + 一个 `u32`。
+
+| wire type | 后续 | 落到 `RewardTempleteValue` |
+|---|---|---|
+| 1 | `u32` 数额 | type 1（道具），id 固定 **20007 金币** |
+| 2 | `u32` | type 1，id 固定 **20008 钻石** |
+| 3 | `u32` | type 1，id 固定 **20006 徽章** |
+| 4 | `u32` | type 1，id 固定 20005 |
+| 5 | `u32` | type 1，id 固定 20004 |
+| 6 | `u32` = `id<<16 \| count` | type 1（**道具**），id = 高 16 位 |
+| 7 | `u32` = `id<<16 \| count` | type 2（**精灵**），id = 精灵 type id |
+
+**6 与 7 的区别是「道具 / 精灵」**，不是「exp / 道具」（旧版这里写错，真机抓到过：
+把道具按 7 发，`0x420D` 的奖励弹窗是一格空白，只有 `获得 *1` 没有名字/图标；
+改发 6 后立刻变成 `获得 百变怪碎片*1`）。判据：`sc_dSign_get_sevenReward @0x123f450`
+和 `sc_dSign_get_monReward @0x123f9c4` 建图标时按内层 type 分支——1 走
+`ItemManager::getItemTempleteByID`、2 走 `TK_GerManager::getGerRealNameWithType`。
 
 ### `cs_dSign_reSign` 0x420A -> `sc_dSign_reSign` 0x420B（补签）
 
@@ -599,3 +614,60 @@ u32 chips    // 同“获得游戏币”槽，补签写 0
 
 服务端用 `localtime(monthStartTime)` 取年/月，再拼 `year*10000+month*100+day`；
 只接受 `<= 今天` 的日期。价格就是 `xml/sign` 该天的 `price`（钻石）。
+
+## 追加十三：`0x420C/0x420E/0x4210` 新签到切片 3（7 天箱 / 月奖 / 喂养）
+
+三个请求都是空体（`WriteBegin/WriteUINT8(0)/WriteUINT16(cmd)/WriteEnd`），
+由 `PM_NewDailyRewardDataManager::onServerMsgRecv @0x1240620` 按 `cmd-0x4206` 分派。
+
+```
+cs_dSign_get_sevenReward 0x420C  @0x123f390（面板 onToGetReward @0x1244768）
+  -> 0x420D sc_dSign_get_sevenReward @0x123f450
+     u8  status            // 只认 1；其它立刻 return（连 count 都不读）
+     u16 n                 // 仅 status==1
+     n × p_rewardValue     // 没有 chips 尾巴
+  客户端拿这组奖励直接 TK_MessageList::showMessageDetail；7 天进度条的分母写死 7
+  （changeBoxStatus @0x124ad24: SevenConDays*100/7），>6 才把按钮变成「领取」。
+
+cs_dSign_get_monReward 0x420E    @0x123f904（面板 onGetClick @0x1244890）
+  -> 0x420F sc_dSign_get_monReward @0x123f9c4
+     u8  status   // 1 成功；2 已经领取(0x2379c68)；3 没有该月信息(0x2379c78)；
+                  // 4 签到天数不足最低奖励(0x2379c90)。同样没有 chips。
+     u16 n + n × p_rewardValue   // 仅 status==1
+  月奖图标画的是**服务端** sc_dSign_info 里 `monthRewardCount × p_rewardValue`
+  （manager+0x48 serverMonthRewardArray），客户端自己的 `xml/sign <rewardmouth>`
+  只贡献 `itemid`(=奖励框的 id) 与 `gertypeid`（画精灵大头贴）。
+
+cs_dSign_mark_mon 0x4210         @0x1240344（面板 onFeedClick @0x12448bc）
+  -> 0x4211 sc_dSign_mark_mon @0x1240404
+     u8  status   // 只有 2 会弹文案（0x2379c30「已经签到过」，和 0x4209 同一句）
+```
+
+`<rewardmouth mouth="1" itemid="4935" itemid1="4907" itemid2="4907" gertypeid="37350"/>`
+只有 12 行（每月一行），**没有数量、没有档位**；`gertypeid` 是 `supergeneral`
+的 id（37350 在 `xml/supergeneral` 里，`xml/general` 没有），服务端暂时发不了。
+
+### 面板 CCB 成员表（`gui_reward_daily_new.ccbi`）
+
+`onAssignCCBMemberVariable @0x1242e80` 逐条 strcmp 后落到这些偏移（改 UI 时按这张表找）：
+
+```
++0x1e0 m_pChouJiangMenuImage   +0x1e8 m_pChouJiangCoin    +0x1f0 m_pChouJiangRedPoint
++0x1f8 m_pFlashNode            +0x200 m_pBackFlashNode    +0x220 m_pContainer
++0x228 m_pDate                 +0x230 m_pLeftMenu         +0x238 m_pRightMenu
++0x240 m_pProgressBarBack1     +0x248 m_pProgressBarBack1 +0x250 m_pProgressBarFront1
++0x258 m_pMenuSevenDay         +0x260 m_pMenuItemSevenDay +0x268 m_pGoldNum
++0x270 m_pMonthReward1         +0x278 m_pMonthReward2     +0x280 m_pMonthReward
++0x288 m_pMonthRewardNum       +0x290 m_pMonthGer_Egg     +0x298 m_pMonthProgressBarBack1
++0x2a0 m_pMonthProgressBarFront1 +0x2a8 m_pMonthCheckDay  +0x2b0 m_pMonthGer
++0x2b8 m_pMonthGerNode         +0x2c0 m_pFeedNode         +0x2c8 m_pFeedMenuItem
++0x2d0 m_pGetNode              +0x2d8 m_pGetMenuItem      +0x2e0 m_pGetWarning
++0x2e8 m_pFeedWarning          +0x2f0 m_pGoldParNode      +0x2f8 m_pGoldParTexure
++0x308 m_pChipsParNode         +0x310 m_pChipsParTexure
+```
+
+**这个 CCB 里 `m_pMenuItemSevenDay`(773,1445) 和 `m_pFeedMenuItem`(952,1792)
+被别的节点盖住/压在下面**，手指点不到：前者落在 抽奖 图标旁边且没有可点区域，
+后者与月奖的 `m_pGetMenuItem` 几乎重叠（点下去一律发 0x420E）。
+所以 0x420C / 0x4210 的真机验收用 `tools/frida_dsign_box.py` 直接调那两个
+`cs_*` 函数（等价于点按钮），面板上的奖励文案/进度仍是客户端真解析出来的。

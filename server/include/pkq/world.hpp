@@ -117,10 +117,15 @@ inline constexpr uint16_t kCmdRoleSetGuideState = 0x27AB;
 //     rewardCount x p_rewardValue, u32 ChipNum. Any other status shows the
 //     client's generic failure text, so "already signed today" is status 2.
 // p_rewardValue is PM_RewardView::readRewardTemplateValue @0x1bc9a58, not the
-// p_reward block: u8 type 1 = 金币 20007 / 2 = 钻石 20008 / 3 = 徽章 20006 /
-// 4 = 20005 / 5 = 20004 / 6 = exp / 7 = item, where 1..6 carry a u32 amount and
-// 7 carries a single u32 with the item id in the high 16 bits and the count in
-// the low 16. See WriteDailySignReward.
+// p_reward block: u8 type 1 = 金币 (id 20007) / 2 = 钻石 (20008) / 3 = 徽章
+// (20006) / 4 = 20005 / 5 = 20004, each followed by a u32 amount; and two
+// packed types whose single u32 carries id<<16 | count:
+//   type 6 -> RewardTempleteValue type 1 = 道具 (id = item id)
+//   type 7 -> RewardTempleteValue type 2 = 精灵 (id = ger type id)
+// The 6/7 split matters: 0x420D/0x420F build their icons by branching on that
+// inner type (`getItemTempleteByID` vs `TK_GerManager::getGerRealNameWithType`
+// in sc_dSign_get_sevenReward @0x123f450), so sending an item as 7 draws an
+// empty spirit icon. See WriteDailySignReward.
 inline constexpr uint16_t kCmdDSignInfo = 0x4206;
 inline constexpr uint16_t kCmdDSignSign = 0x4208;
 // cs_dSign_reSign (0x420A) is the 补签 dialog's commit: request
@@ -138,6 +143,34 @@ inline constexpr uint8_t kDSignRefused = 2;
 // sc_dSign_reSign's two named failures (strings at 0x2370c28 / 0x2379c58).
 inline constexpr uint8_t kDSignReSignNoDiamond = 2;
 inline constexpr uint8_t kDSignReSignAlready = 3;
+// Slice 3: the 7-day box, the monthly box and 喂养. All three requests are
+// empty-bodied (`WriteBegin/WriteUINT8(0)/WriteUINT16(cmd)/WriteEnd` at
+// 0x123f390 / 0x123f904 / 0x1240344).
+//   cs_dSign_get_sevenReward 0x420C -> 0x420D
+//     sc_dSign_get_sevenReward @0x123f450: u8 status (1 only) + u16 n +
+//     n x p_rewardValue. Any other status is silent (the parser returns before
+//     reading the count), so a refusal must not append anything.
+//   cs_dSign_get_monReward 0x420E -> 0x420F
+//     sc_dSign_get_monReward @0x123f9c4: u8 status + on 1 a u16 n and n x
+//     p_rewardValue. 2 = 已经领取 (0x2379c68), 3 = 没有该月信息 (0x2379c78),
+//     4 = 签到天数不足最低奖励 (0x2379c90).
+//   cs_dSign_mark_mon 0x4210 -> 0x4211
+//     sc_dSign_mark_mon @0x1240404: u8 status only; 2 shows 已经签到过
+//     (0x2379c30, the same string 0x4209 uses).
+inline constexpr uint16_t kCmdDSignGetSevenReward = 0x420C;
+inline constexpr uint16_t kCmdDSignGetMonReward = 0x420E;
+inline constexpr uint16_t kCmdDSignMarkMon = 0x4210;
+inline constexpr uint8_t kDSignMonAlreadyClaimed = 2;
+inline constexpr uint8_t kDSignMonNoMonth = 3;
+inline constexpr uint8_t kDSignMonNotEnoughDays = 4;
+// The monthly box opens at the client's own lowest tier: `changeMonthRewardBox`
+// starts its first progress segment at 2 signed days (`cmp w23,#0x2` @0x1249f68)
+// and the box's reward rows in xml/sign have no threshold column of their own.
+inline constexpr uint32_t kDSignMonthMinDays = 2;
+// xml/sign's `<senvenreward>` pays one box per 7 consecutive signed days, which
+// is also the denominator of the client's own 7-day progress bar
+// (`changeBoxStatus` @0x124ad24 computes SevenConDays * 100 / 7).
+inline constexpr uint32_t kDSignSevenDays = 7;
 
 // 竞技场 (function type 724 「赛场」, M13_ARENA.md). cs_pvp_get_list (0x2A31,
 // empty body; TK_DataPVPManager::cs_pvp_get_list @0x1c760bc) is answered by
@@ -752,6 +785,15 @@ class World {
   // 补签: charges the day's xml/sign `price` and pays its rewards for any past
   // day of any month the client sends; a second claim answers 3.
   void OnDSignReSign(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 7-day box (0x420C): pays xml/sign's `<senvenreward>` once per completed
+  // 7-day streak; a refusal is a bare status byte because 0x420D's parser stops
+  // on anything but 1.
+  void OnDSignGetSevenReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // Monthly box (0x420E): one claim per local month, at least
+  // kDSignMonthMinDays signed days, paying the month's `<rewardmouth>` items.
+  void OnDSignGetMonReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 喂养 report (0x4210): one per local day, status-only reply.
+  void OnDSignMarkMon(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out);

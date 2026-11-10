@@ -1,7 +1,7 @@
 # M15 新签到（xml/sign）
 
-> 状态：**切片 1–2 已落地并真机验证**（`0x4206` 信息 + `0x4208` 签到 +
-> `0x420A` 补签，schema v20）。
+> 状态：**切片 1–3 已落地并真机验证**（`0x4206` 信息 + `0x4208` 签到 +
+> `0x420A` 补签 + `0x420C` 7 天箱 + `0x420E` 月奖 + `0x4210` 喂养，schema v21）。
 > 面板是主城悬浮页的 **818「新签到」**（`PM_NewDailyEntry`，图标
 > `new_btn_loginreward_new.png`），数据管理者 `PM_NewDailyRewardDataManager`，
 > 界面 `PM_NewDailyRewardMainLayer`（`ccbfiles/gui_reward_daily_new.ccbi`）。
@@ -21,13 +21,11 @@
 
 | 功能 | 命令 | 原因 |
 |---|---|---|
-| 7 天累计奖励 | `cs_dSign_get_sevenReward` 0x420C | 需要已领位图（连签天数已经在下发） |
-| 上月累计奖励 | `cs_dSign_get_monReward` 0x420E | 需要 `rewardmouth` 与次月领取状态 |
-| 喂养（蛋） | `cs_dSign_mark_mon` 0x4210 | 另一套每日计数，独立于签到 |
-| 老虎机 / 筹码 | `cs_dSign_laohuji` 0x4214、`cs_dSign_draw` 0x4212、`cs_dSign_convert_chip` 0x4216 | 玩法独立，性价比低 |
+| 老虎机 / 筹码 | `cs_dSign_laohuji` 0x4214、`cs_dSign_draw` 0x4212、`cs_dSign_convert_chip` 0x4216 | 玩法独立，性价比最低（切片 3 只把 ChipNum 继续发 0） |
+| 月奖的精灵 | `<rewardmouth gertypeid>` | 是 `supergeneral` id（37350），`xml/general` 里没有，等转生模块 |
 
-`sc_dSign_info` 里对应的槽位（7 天、上月奖励、筹码、抽奖次数）一律发 0，
-客户端显示 0 不会崩；点击未实现的按钮只会发到生成器的零值桩。
+`sc_dSign_info` 里仍是 0 的槽位：筹码/抽奖（`LeftDrawCount`/`PoolLv`/`PoolLvUpLeftTimes`/
+`ChipNum`）。客户端显示 0 不会崩；点击未实现的按钮只会发到生成器的零值桩。
 
 ---
 
@@ -112,10 +110,16 @@ status 不是 1 时客户端只弹一条固定文案，字符串在 `0x2379c30`�
 | 4 | 20005 | `u32` |
 | 5 | 20004 | `u32` |
 | 6 | exp | `u32`（无 id） |
-| 7 | 道具 | 一个 `u32`，**高 16 位 = 道具 id，低 16 位 = 数量** |
+| 6 | 道具 | 一个 `u32`，**高 16 位 = 道具 id，低 16 位 = 数量** |
+| 7 | 精灵 | 同上，高 16 位是精灵 type id（内层 type 2，客户端按精灵建图标） |
+
+6 和 7 的差别是「道具 / 精灵」，`0x420D`/`0x420F` 建图标时按内层 type 分支
+（1 → `ItemManager::getItemTempleteByID`、2 → `TK_GerManager::getGerRealNameWithType`）。
+把道具按 7 发，真机看到的是「获得 *1」+ 一格空白（`0x123f450` 的解析本身不报错，
+只是拿精灵表去查道具 id）；按 6 发才显示 `获得 百变怪碎片*1`。
 
 服务端的 `WriteDailySignReward` 把 `xml/sign` 的 `rewardvalue` 映射到这套 type：
-20007→1、20008→2、20006→3，其余→7。
+20007→1、20008→2、20006→3，其余→6（**道具**；7 是精灵，见 §6 第 4 条）。
 
 ### 2.5 `cs_dSign_reSign` 0x420A / `sc_dSign_reSign` 0x420B（补签）
 
@@ -175,6 +179,17 @@ u32 chips    // 与签到同款“获得游戏币”槽，补签不发筹码，�
 - `HistroySignTotal` = set 大小；当月 bitmap / 当月天数 / `TodaySignedMon` 都由
   这个集合推出来，不需要另存计数。
 
+切片 3 加的三个计数器（同样挂在 `Role` 上）：
+
+- `seven_claimed` / `seven_streak`：本连签周期已发的 7 天箱次数、上次发奖时的
+  连签长度。`SevenDayClaimable(streak)` / `ClaimSevenDay(streak)` 是唯一入口，
+  连签断掉（`streak < seven_streak`）会先把计数清零。
+- `daily_sign_months`：`YYYYMM -> 已领` 的 map，`MonthRewardClaimed(key)` /
+  `ClaimMonthReward(key)`。
+- `feed_day`：最后一次喂养的本地日期，`RecordDailyFeed(day)` 当天只成功一次。
+- 连签与当月已签天数都在 `World` 的匿名命名空间里算（`DailySignStreak` /
+  `MonthSignedDays`），`OnDSignInfo` 与 `OnDSignGetSevenReward` 共用一份。
+
 ### 4.2 SQLite（schema **v20**）
 
 ```sql
@@ -190,7 +205,7 @@ CREATE TABLE IF NOT EXISTS daily_sign(
   同一个事务；`LoadDailySigns` 在 `LoadRoleByAccount` 里读回。
 - 一条签到 = 一行；`累计签到` 是 `COUNT(*)`，跨月也不丢。
 
-### 4.3 三个 handler
+### 4.3 六个 handler
 
 `World::OnDSignInfo`（0x4206）：
 
@@ -222,11 +237,31 @@ CREATE TABLE IF NOT EXISTS daily_sign(
 5. 扣 `price` + `GrantRewards` + `RecordDailySign(key)` + `SaveRole`；
 6. 应答 status 1 + 奖励列表 + `u32 0`；`PushItems` / `PushCurrency` 同签到。
 
+`World::OnDSignGetSevenReward`（0x420C）：
+
+1. `DailySignStreak` 算连签，`SevenDayClaimable` 不成立就回 `u8 2`（一字节）；
+2. 成立则 `ClaimSevenDay` 记周期，`GrantRewards(<senvenreward>)` + `PushItems` +
+   `SaveRole`；
+3. 应答 `u8 1 + u16 n + n × p_rewardValue`（**没有 chips**）。
+
+`World::OnDSignGetMonReward`（0x420E）：
+
+1. 本地月 = `year*100+month`；`FindDailySignMonth(month)` 没有该行 → `u8 3`；
+2. 该月已领 → `u8 2`；当月已签 < 2 天 → `u8 4`；
+3. 否则 `ClaimMonthReward`，把 `rewardmouth` 的三列 `itemid*` 各发 1 个，
+   `PushItems` + `SaveRole`，应答 `u8 1 + u16 n + n × p_rewardValue`。
+
+`World::OnDSignMarkMon`（0x4210）：`RecordDailyFeed(今天)` 成功 → `u8 1`
++ `SaveRole`，当天第二次 → `u8 2`。
+
+三个 handler 都走 `WriteDailySignReward`（映射见 §2.4 的类型表），发奖后仍然
+`PushItems`（0x2975 增量帧），不要改成 `sc_item_bag`。
+
 ---
 
 ## 5. 验收
 
-### 5.1 `tools/vertical_slice.py`（每账号 +9 条）
+### 5.1 `tools/vertical_slice.py`（每账号 +13 条）
 
 步骤 21/21b（放最后，因为签到/补签会改货币/背包）：
 
@@ -241,7 +276,11 @@ CREATE TABLE IF NOT EXISTS daily_sign(
 8. 同一天第二次补签回 status 3；
 9. `history_total=2`，昨天在本月时 bitmap 多一位。
 
-### 5.2 `tools/persistence_check.py`（阶段 21 + 22，+8 条）
+步骤 21c（切片 3）：10. 7 天箱对短连签回 status 2 且一字节都不多；
+11. 月奖按当月已签天数走成功/status 4；12. 成功后奖励列表/背包/`claimed`/
+重复回 2 全对；13. 喂养 status 1 → 2。
+
+### 5.2 `tools/persistence_check.py`（阶段 21–26，+18 条；切片 3 是 23–26）
 
 1. 初始 info 空月；
 2. 签到成功 + 数据库 `daily_sign` 恰好 1 行 + `user_version = 20`；
@@ -281,8 +320,10 @@ CREATE TABLE IF NOT EXISTS daily_sign(
    日期差一天没关系，月份差一天就不是同一条。
 3. **日卡奖励不在线上**：客户端从自己的 `xml/sign` 画卡片，服务端只发
    bitmap/已签天数；不要试图在 info 里塞 31 份奖励。
-4. **`p_rewardValue` 的 type 7 是打包 u32**（id<<16|count），不是
-   `{u16 id,u16 count}`；写反了会变成道具 id = 数量。
+4. **`p_rewardValue` 的 6/7 都是打包 u32**（id<<16|count），不是
+   `{u16 id,u16 count}`；写反了会变成道具 id = 数量。更要命的是 6 = 道具、
+   7 = 精灵：道具按 7 发时面板不崩，只是「获得 *1」+ 一格空白（真机抓到过，
+   `0x420D`/`0x420F` 按内层 type 1/2 分别走 ItemManager / TK_GerManager）。
 5. **签到奖励是“发完即走”**：`sc_dSign_sign` 不会改客户端的 bitmap；面板要
    重开（重发 0x4206）才显示「已签」。签完立刻截图会看到「可领取」，那是
    客户端的瞬时状态，不是服务端漏存。
@@ -293,17 +334,118 @@ CREATE TABLE IF NOT EXISTS daily_sign(
    签错天。
 8. **补签也必须落 `daily_sign` 的完整日期**（`YYYYMMDD`），不能只存 `day`，
    否则跨月会重复/串月。
+9. **这个 CCB 里有点不到的按钮**：`m_pMenuItemSevenDay`（+0x260）和
+   `m_pFeedMenuItem`（+0x2c8）被别的节点压住，手指点不到（7 天箱落在抽奖图标
+   边上且没有可点区域，喂养按钮和月奖 `领取` 几乎重叠，点下去一律发 0x420E）。
+   真机验收用 `tools/frida_dsign_box.py` 调对应的 `cs_*` 函数，不要花时间挪坐标。
+10. **7 天箱的 `streak` 只有「今天已签」才非 0**：今天的卡没签时 `SevenConDays`
+    发 0，`0x420C` 一律回 2 —— 这是客户端的语义（断一天就归零），不是漏算。
 
 ---
 
-## 7. 下一刀（切片 3 候选，按性价比）
+## 7. 切片 3（7 天箱 / 月奖 / 喂养，已落地，schema v21）
 
-1. **7 天累计 `cs_dSign_get_sevenReward` 0x420C**：`SevenConDays` 已经在发，
-   奖励表是 `xml/sign` 的 `<senvenreward>`（3 条），需要一个已领标记。
-2. **上月累计 `cs_dSign_get_monReward` 0x420E**：`rewardmouth` 12 行 +
-   `<reward mouth=... itemid/itemid1/itemid2/gertypeid>`；领取后写“已领”。
-3. **喂养 `cs_dSign_mark_mon` 0x4210**：底部那条「喂养累积奖励」的进度。
-4. 老虎机/筹码整条线（`0x4212/0x4214/0x4216`）性价比最低。
+### 7.1 协议（逐字段见 `PROTOCOL_REAL.md` 追加十三）
+
+| 请求 | 应答 | 形状 |
+|---|---|---|
+| `cs_dSign_get_sevenReward` 0x420C（空体） | 0x420D | `u8 status` + `u16 n` + `n × p_rewardValue`，**没有 chips 尾巴**；status≠1 只发一个字节（解析器立刻 return） |
+| `cs_dSign_get_monReward` 0x420E（空体） | 0x420F | 同上；status 2 = 已经领取、3 = 没有该月信息、4 = 签到天数不足最低奖励 |
+| `cs_dSign_mark_mon` 0x4210（空体） | 0x4211 | `u8 status`，只有 2 弹「已经签到过」 |
+
+### 7.2 服务端规则
+
+- **7 天箱**：`DailySignStreak()`（见下）算出连签天数，`streak/7` 是已经该发的
+  周期数；`role.seven_claimed` 记已领周期、`seven_streak` 记领取时的连签长度。
+  连签断掉（`streak < seven_streak`）就把两个计数器清零重来。奖励取
+  `xml/sign <senvenreward>`（本表 3 条道具 81/84/63），改表即改奖励。
+- **月奖**：每个本地月（`YYYYMM`）只能领一次（`dsign_month`），门槛是
+  **当月已签 >= 2 天**（`kDSignMonthMinDays`）。2 这个数来自客户端自己的进度条
+  最低档：`changeMonthRewardBox` 在 `signedDays <= 1` 时画 `0/2`，>6 画 `0/8`，
+  >14 画 `0/10`（`0x1249f58` / `0x124a214` / `0x1249cdc`）；`rewardmouth` 行
+  本身没有档位列，所以服务端只做「最低档」这一道闸，一次发该月三件碎片。
+  `itemid/itemid1/itemid2` 是 `xml/item` 的碎片 id（11 月 = 4935 + 4931×2），
+  每列发 1 个；`gertypeid`（37350）是 `supergeneral`，`xml/general` 里没有，
+  暂时只记日志不发（转生模块的事）。
+- **喂养**：`cs_dSign_mark_mon` 一天只记一次（`dsign_progress.feed_day`），
+  回 status 1；当天第二次回 2。它只是「今天喂过」的上报，喂养本身的进度属于
+  另一套（面板底部那条读的是 0x42CD 系列，本切片不碰）。
+
+`sc_dSign_info` 跟着改了两处：月份行的 `+0x22 monthRewardClaimed` 现在回
+`MonthRewardClaimed(YYYYMM)`；`monthRewardCount × p_rewardValue` 现在发当月
+`<rewardmouth>` 的三件碎片（客户端用**这个**数组画月奖图标，自己的 xml 只用来
+画精灵和大头贴）。
+
+### 7.3 SQLite（schema **v21**）
+
+```sql
+CREATE TABLE IF NOT EXISTS dsign_progress(     -- 7 天箱 + 喂养
+    role_id       INTEGER PRIMARY KEY,
+    seven_claimed INTEGER NOT NULL DEFAULT 0,  -- 本连签周期内已发次数
+    seven_streak  INTEGER NOT NULL DEFAULT 0,  -- 上次发奖时的连签长度
+    feed_day      INTEGER NOT NULL DEFAULT 0); -- 最后一次喂养的本地 YYYYMMDD
+CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
+    role_id INTEGER NOT NULL,
+    month   INTEGER NOT NULL,                  -- 本地 YYYYMM
+    claimed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(role_id, month));
+```
+
+两张表都跟 `SaveRole` 同一个事务，`LoadRoleByAccount` 里读回；dirty 位分别是
+`daily_sign_progress_dirty` / `daily_sign_months_dirty`。
+
+### 7.4 验收
+
+`tools/vertical_slice.py` 步骤 21c（4 条）：7 天箱对 2 天连签回 status 2 且
+不发包；月奖按 `signed_days>=2` 走「成功」或「status 4」两条真分支（不比日期），
+成功时奖励/背包/`claimed`/重复回 2 全查；喂养 status 1 → 2。
+脚本还改了 `sign_day_rewards` 的映射（道具 6 而不是 7），这一步同时守住了 §6.4。
+
+`tools/persistence_check.py` 阶段 23–26（+10 条）：
+
+1. 往 `daily_sign` 直接补齐 5 天（相当于补签）→ 重启 → `SevenConDays=7`；
+2. `0x420C` 发 `<senvenreward>` 三件、`dsign_progress=(1,7)`、背包各 +1；
+3. 同一连签再领回 2；
+4. SIGKILL 后仍回 2、钻石没变；
+5. 月奖：`signed_days=7` → status 1、三件碎片、`dsign_month.claimed=1`、重复回 2；
+6. SIGKILL 后 `claimed` 还在、再领回 2；
+7. 喂养：status 1 → 2，`feed_day` = 今天，SIGKILL 后仍回 2；
+8. 删掉本月的 `daily_sign` 行和 `dsign_month` 行 → 重启 → 月奖回 4 且不发奖、
+   不写行。
+
+### 7.5 真机（2026-11-10，`vsh11106`，`data/pkq.db`，schema v21）
+
+- 面板坐标：签到入口 `(692,466)`；月奖 `领取` 那只手 `(935,1750)`；面板 `✕`
+  `(1026,488)`；月奖进度条 `0/2`+`8000`+碎片图标在 `y≈1630`；`抽奖`（777，
+  ChipNum=0 → `x0`）`(109,1444)`；`规则` `(773,1445)`。
+- 月奖：点 `领取` → `0x420e in=0B -> out=18B`，日志
+  `[world] dsign month role=1 month=202611 signed=7 rewards=3 items=3 ger=37350(not modelled)`，
+  面板弹三条「获得 百变怪碎片*1 / 珍珠兽碎片*1 / 珍珠兽碎片*1」；再点回 status 2
+  （1 字节）。
+- 7 天箱：`m_pMenuItemSevenDay` 被抽奖入口盖住点不到（见 §6.9），用
+  `tools/frida_dsign_box.py --cmd seven` 直接调 `cs_dSign_get_sevenReward
+  @0x123f390`（等价于点按钮）：`0x420c in=0B -> out=18B`，日志
+  `[world] dsign seven role=1 streak=7 cycle=1 rewards=3 items=3`，面板弹
+  「获得 5星一转礼盒*1 / 5星二转礼盒*1 / 五星符文盒*1」。
+- 喂养：`tools/frida_dsign_box.py --cmd feed` 两次 →
+  `[world] dsign feed role=1 day=20261110` 然后 `already fed`；第二次客户端顶部
+  绿条显示「已经签到过」（0x4211 status 2 的文案），`0x4211` 只回 1 字节。
+- 上一次（用 type 7 发道具时）同一个 7 天箱弹出的是**空格子**「恭喜主人获得」，
+  改 6 之后才变成上面那三行带名字的文案 —— 这是切片 3 抓到的真 bug（切片 1–2
+  的补签道具也一起修好了）。
+- `frida_ui_text.py --nodes` 能看到节点但看不到名字：面板成员表已补进
+  `PROTOCOL_REAL.md` 追加十三（`m_pGetMenuItem` = +0x2d8、`m_pFeedMenuItem` =
+  +0x2c8、`m_pMenuItemSevenDay` = +0x260 …）。
+
+---
+
+## 8. 还没做（下一刀候选）
+
+1. 老虎机/筹码整条线（`0x4212/0x4214/0x4216`）性价比最低。
+2. 月奖的精灵（`gertypeid` 37350，supergeneral）：等转生/超进化模块。
+3. 月奖的档位（2/7/15/25 天）：现在只按最低档发三件碎片；真游戏的档位差
+   大概率体现在 `senvenreward`/`rewardmouth` 的其它列里，本客户端的 xml 没有，
+   要做得先找别的版本的表对一下。
 
 旧的 **113「登陆礼包」**（`PM_DailyRewardDataManager`，0x50DD/0x50E0）是另一套
 月签到 + 累计签到，协议已解（`sc_sign_reward_info` 有 status、两张

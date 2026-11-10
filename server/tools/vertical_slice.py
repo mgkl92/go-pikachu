@@ -31,7 +31,7 @@ def sign_day_rewards(day: int) -> list[tuple[int, int]]:
     """Expected (wire type, value) for one xml/sign day.
 
     xml/sign rows are rewardtype=1 with an xml/item id; the wire type is the
-    client's PM_RewardView kind: 1 金币/20007, 2 钻石/20008, 3 徽章/20006 and 7
+    client's PM_RewardView kind: 1 金币/20007, 2 钻石/20008, 3 徽章/20006 and 6
     for every other item (id packed into the high 16 bits).
     """
     with open(SIGN_XML, encoding="utf-8", errors="replace") as handle:
@@ -43,9 +43,39 @@ def sign_day_rewards(day: int) -> list[tuple[int, int]]:
     for value, count in re.findall(
             r'rewardvalue="(\d+)" rewardnum="(\d+)"', match.group(0)):
         item_id = int(value)
-        wire_type = {20007: 1, 20008: 2, 20006: 3}.get(item_id, 7)
-        expected.append((wire_type, item_id if wire_type == 7 else int(count)))
+        wire_type = {20007: 1, 20008: 2, 20006: 3}.get(item_id, 6)
+        expected.append((wire_type, item_id if wire_type >= 6 else int(count)))
     return expected
+
+
+def sign_seven_rewards() -> list[tuple[int, int]]:
+    """The 7-day box's payout: xml/sign's `<senvenreward>` rows."""
+    with open(SIGN_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    match = re.search(r'<senvenreward.*?</senvenreward>', text, re.S)
+    if match is None:
+        return []
+    expected = []
+    for value in re.findall(r'rewardvalue="(\d+)" rewardnum="1"', match.group(0)):
+        item_id = int(value)
+        wire_type = {20007: 1, 20008: 2, 20006: 3}.get(item_id, 6)
+        expected.append((wire_type, item_id if wire_type >= 6 else 1))
+    return expected
+
+
+def sign_month_items(month: int) -> list[int]:
+    """The monthly box's items: xml/sign's `<rewardmouth mouth=N .../>` row."""
+    with open(SIGN_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    match = re.search(r'<rewardmouth mouth="%d"[^>]*>' % month, text)
+    if match is None:
+        return []
+    items = []
+    for key in ("itemid", "itemid1", "itemid2"):
+        found = re.search(r'\b%s="(\d+)"' % key, match.group(0))
+        if found is not None and int(found.group(1)) != 0:
+            items.append(int(found.group(1)))
+    return items
 
 CMD_VERSION = 0x300D
 CMD_LOGIN = 0x2711
@@ -118,6 +148,14 @@ CMD_DSIGN_SIGN = 0x4208
 # {u8 status, u16 n, n x p_rewardValue, u32 chips}; status 2 = 钻石不足,
 # 3 = 已经补签过.
 CMD_DSIGN_RESIGN = 0x420A
+# Slice 3. 0x420C -> 0x420D is the 7-day box: {u8 status, u16 n, n x
+# p_rewardValue} with no chips slot, and its parser returns on any status != 1.
+# 0x420E -> 0x420F is the monthly box with the same shape but four statuses
+# (1 paid, 2 已经领取, 3 没有该月信息, 4 签到天数不足最低奖励). 0x4210 -> 0x4211 is
+# the 喂养 report: a single status byte.
+CMD_DSIGN_SEVEN = 0x420C
+CMD_DSIGN_MON = 0x420E
+CMD_DSIGN_FEED = 0x4210
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
 FORMATION_GEM = 3503
@@ -894,15 +932,16 @@ def pvp_fight(client: "Client", target_id: int, target_rank: int) -> dict:
 def dsign_rewards(r: "Reader", count: int) -> list[tuple[int, int, int]]:
     """Read PM_RewardView::readRewardTemplateValue rows.
 
-    Returns (wire type, value, count): 1..6 carry a u32 amount, 7 packs the item
-    id in the high 16 bits and the count in the low 16 (see
-    WriteDailySignReward).
+    Returns (wire type, value, count): 1..5 carry a u32 amount, while 6 (道具)
+    and 7 (精灵) pack the id into the high 16 bits and the count into the low 16
+    (see WriteDailySignReward). The 6/7 split is the difference between an item
+    icon and a spirit icon in 0x420D/0x420F, so the checks compare it.
     """
     rows = []
     for _ in range(count):
         kind = r.u8()
         packed = r.u32()
-        if kind == 7:
+        if kind >= 6:
             rows.append((kind, packed >> 16, packed & 0xFFFF))
         else:
             rows.append((kind, packed, packed))
@@ -957,6 +996,40 @@ def dsign_resign(client: "Client", month_start: int, day: int) -> dict:
     out["chips"] = r.u32()
     out["trailing"] = len(r.data) - r.pos
     return out
+
+
+def dsign_seven(client: "Client") -> dict:
+    """cs_dSign_get_sevenReward (0x420C) -> 0x420D.
+
+    {u8 status, u16 n, n x p_rewardValue}; there is no chips slot after the
+    list, and every non-1 status is a bare byte.
+    """
+    r = Reader(client.call(CMD_DSIGN_SEVEN).payload)
+    out = {"status": r.u8(), "rewards": []}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    out["rewards"] = dsign_rewards(r, r.u16())
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
+def dsign_mon(client: "Client") -> dict:
+    """cs_dSign_get_monReward (0x420E) -> 0x420F (same shape as the 7-day box)."""
+    r = Reader(client.call(CMD_DSIGN_MON).payload)
+    out = {"status": r.u8(), "rewards": []}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    out["rewards"] = dsign_rewards(r, r.u16())
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
+def dsign_feed(client: "Client") -> dict:
+    """cs_dSign_mark_mon (0x4210) -> 0x4211 {u8 status}."""
+    r = Reader(client.call(CMD_DSIGN_FEED).payload)
+    return {"status": r.u8(), "trailing": len(r.data) - r.pos}
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
@@ -2407,20 +2480,23 @@ def run(port: int, account: str) -> bool:
     want_coin = sum(value for kind, value, _ in sign_result["rewards"] if kind == 1)
     want_diamond = sum(value for kind, value, _ in sign_result["rewards"] if kind == 2)
     want_badge = sum(value for kind, value, _ in sign_result["rewards"] if kind == 3)
+    want_month_rows = [(6, item_id) for item_id in sign_month_items(local_now.tm_mon)]
     failures += not step(
         "cs_dSign_info (one current month, empty bitmap)",
         sign_info_before["consumed"] and len(sign_info_before["months"]) == 1
         and sign_info_before["history_total"] == 0
         and sign_info_before["today_signed"] == 0
         and sign_info_before["seven_days"] == 0
-        and sign_info_before["month_rewards"] == []
+        and [(kind, value) for kind, value, _ in sign_info_before["month_rewards"]]
+        == want_month_rows
         and sign_info_before["chips"] == 0
         and month_before is not None and month_before["bitmap"] == 0
         and month_before["signed_days"] == 0
         and month_before["claimed"] == 0
         and time.localtime(month_before["start"])[:2] == local_now[:2],
         f"months={sign_info_before['months']} total={sign_info_before['history_total']} "
-        f"today={sign_info_before['today_signed']}")
+        f"today={sign_info_before['today_signed']} "
+        f"month_rewards={sign_info_before['month_rewards']} want={want_month_rows}")
     failures += not step(
         "cs_dSign_sign pays the xml/sign row of the day",
         sign_result["status"] == 1 and sign_result["trailing"] == 0
@@ -2436,7 +2512,7 @@ def run(port: int, account: str) -> bool:
     # The item half of the day reward rides on 0x2975, not on the bag frame.
     # On a day whose only reward is a currency the client gets no item push at
     # all, so the frame is required only when today's row names items.
-    want_items = {value: count for kind, value, count in sign_result["rewards"] if kind == 7}
+    want_items = {value: count for kind, value, count in sign_result["rewards"] if kind == 6}
     item_push_ok = any(payload.cmd == 0x2975 for payload in sign_pushes)
     failures += not step(
         "cs_dSign_sign puts its item rewards in the bag (0x2975 push)",
@@ -2483,7 +2559,7 @@ def run(port: int, account: str) -> bool:
     resign_diamond = sum(value for kind, value, _ in resign_result["rewards"] if kind == 2)
     resign_badge = sum(value for kind, value, _ in resign_result["rewards"] if kind == 3)
     resign_items = {value: count for kind, value, count in resign_result["rewards"]
-                    if kind == 7}
+                    if kind == 6}
     failures += not step(
         "cs_dSign_reSign charges the day's price and pays its xml/sign row",
         resign_result["status"] == 1 and resign_result["trailing"] == 0
@@ -2521,6 +2597,87 @@ def run(port: int, account: str) -> bool:
         f"total={resign_info['history_total']} bitmap="
         f"{hex(month_resign['bitmap']) if month_resign else None} "
         f"want={hex(want_resign_bitmap)} sameMonth={current_month_same}")
+
+    # 21c. Slice 3: the 7-day box (0x420C), the monthly box (0x420E) and the 喂养
+    # report (0x4210). This account has two consecutive signed days, so the 7-day
+    # box has to refuse with a bare status byte (its parser stops on anything but
+    # 1); the persistence check seeds a full week and covers the payout.
+    seven_info = dsign_info(client)
+    seven_before = role_snapshot(client)
+    bag_before_seven = dict(bag_items(client))
+    client.pushes.clear()
+    seven_result = dsign_seven(client)
+    seven_after = role_snapshot(client)
+    seven_pushes = list(client.pushes)
+    bag_after_seven = dict(bag_items(client))
+    want_seven = sign_seven_rewards()
+    reward_pushes = [p for p in seven_pushes if p.cmd in (0x2975, 0x277D, 0x277F, 0x27C3)]
+    failures += not step(
+        "cs_dSign_get_sevenReward refuses a short streak with a bare status",
+        seven_info["seven_days"] < 7 and len(want_seven) == 3
+        and seven_result["status"] == 2 and seven_result["trailing"] == 0
+        and seven_result["rewards"] == [] and not reward_pushes
+        and seven_after["coin"] == seven_before["coin"]
+        and seven_after["gold"] == seven_before["gold"]
+        and bag_after_seven == bag_before_seven,
+        f"streak={seven_info['seven_days']} status={seven_result['status']} "
+        f"reward_pushes={[hex(p.cmd) for p in reward_pushes]}")
+
+    # The monthly box needs kDSignMonthMinDays (2) signed days in the current
+    # month; this account has today plus yesterday, which is 2 unless "yesterday"
+    # was in the previous month. Both answers are asserted so the check does not
+    # depend on the day of the month it runs on.
+    month_claim_info = dsign_info(client)
+    signed_days = (month_claim_info["months"][0]["signed_days"]
+                   if month_claim_info["months"] else 0)
+    want_month_items = sign_month_items(time.localtime().tm_mon)
+    month_before_claim = role_snapshot(client)
+    bag_before_month = dict(bag_items(client))
+    client.pushes.clear()
+    month_result = dsign_mon(client)
+    month_after_claim = role_snapshot(client)
+    month_pushes = list(client.pushes)
+    bag_after_month = dict(bag_items(client))
+    month_repeat = dsign_mon(client)
+    month_info_after = dsign_info(client)
+    month_claimed_after = (month_info_after["months"][0]["claimed"]
+                           if month_info_after["months"] else None)
+    month_pays = signed_days >= 2
+    want_month_rewards = [(6, item_id) for item_id in want_month_items]
+    # The table can name the same fragment twice (month 11 is 4931/4931), and the
+    # server pays one per column, so the expected bag delta counts occurrences.
+    want_month_delta = {}
+    for item_id in want_month_items:
+        want_month_delta[item_id] = want_month_delta.get(item_id, 0) + 1
+    failures += not step(
+        "cs_dSign_get_monReward pays the month's fragment box once",
+        (month_result["status"] == 1 and month_result["trailing"] == 0
+         and [(kind, value) for kind, value, _ in month_result["rewards"]]
+         == want_month_rewards
+         and month_claimed_after == 1
+         and month_repeat["status"] == 2
+         and any(p.cmd == 0x2975 for p in month_pushes)
+         and all(bag_after_month.get(item, 0) == bag_before_month.get(item, 0) + count
+                 for item, count in want_month_delta.items())
+         and month_after_claim["coin"] == month_before_claim["coin"])
+        if month_pays else
+        (month_result["status"] == 4 and month_result["trailing"] == 0
+         and month_result["rewards"] == [] and month_claimed_after == 0
+         and month_repeat["status"] == 4
+         and bag_after_month == bag_before_month),
+        f"signed_days={signed_days} status={month_result['status']} rewards="
+        f"{month_result['rewards']} want={want_month_rewards} claimed={month_claimed_after} "
+        f"repeat={month_repeat['status']} bag={bag_before_month} -> {bag_after_month}")
+
+    # The 喂养 button only reports that today's 喂养 happened; 0x4211 is one status
+    # byte and 2 draws the client's 「已经签到过」 text.
+    feed_first = dsign_feed(client)
+    feed_repeat = dsign_feed(client)
+    failures += not step(
+        "cs_dSign_mark_mon records one 喂养 a day and answers 2 afterwards",
+        feed_first["status"] == 1 and feed_first["trailing"] == 0
+        and feed_repeat["status"] == 2 and feed_repeat["trailing"] == 0,
+        f"first={feed_first['status']} repeat={feed_repeat['status']}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

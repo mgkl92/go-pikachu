@@ -468,6 +468,41 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     sign_pos = close + 7;
   }
 
+  // `<senvenreward>` is the 7-day box (cs_dSign_get_sevenReward 0x420C): three
+  // `<reward rewardtype rewardvalue rewardnum/>` rows, i.e. item 81/84/63 x1 in
+  // this build. The box itself has no threshold column - the client's own
+  // progress bar counts SevenConDays out of 7 (see `changeBoxStatus`).
+  const size_t seven_open = sign_text.find("<senvenreward");
+  if (seven_open != std::string::npos) {
+    const size_t seven_close = sign_text.find("</senvenreward>", seven_open);
+    if (seven_close != std::string::npos) {
+      for (const XmlRow& row :
+           ParseXmlRows(sign_text.substr(seven_open, seven_close - seven_open), "reward")) {
+        RewardEntry entry;
+        entry.type = static_cast<uint8_t>(ToU32(row.Get("rewardtype")));
+        entry.value = ToU32(row.Get("rewardvalue"));
+        entry.count = ToU32(row.Get("rewardnum"));
+        if (entry.value == 0 || entry.count == 0) continue;
+        daily_sign_seven_.push_back(entry);
+      }
+    }
+  }
+
+  // `<rewardmouth mouth=... itemid=... itemid1=... itemid2=... gertypeid=.../>`:
+  // one row per month, the monthly box's payout (0x420E). The rows are flat (no
+  // counts, no tier column), so the server decides the counts; `gertypeid` is a
+  // `supergeneral` id that has no `general` row yet.
+  for (const XmlRow& row : ParseXmlRows(sign_text, "rewardmouth")) {
+    DailySignMonthProto month;
+    month.month = static_cast<uint8_t>(ToU32(row.Get("mouth")));
+    if (month.month == 0) continue;
+    month.item_ids[0] = ToU32(row.Get("itemid"));
+    month.item_ids[1] = ToU32(row.Get("itemid1"));
+    month.item_ids[2] = ToU32(row.Get("itemid2"));
+    month.ger_type_id = ToU32(row.Get("gertypeid"));
+    daily_sign_months_[month.month] = month;
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -479,6 +514,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               boss_count, energy_buy_prices_.size());
   std::printf("[catalog] %zu shops, %zu goods\n", shops_.size(), shop_goods_.size());
   std::printf("[catalog] %zu daily-sign days\n", daily_signs_.size());
+  std::printf("[catalog] daily-sign 7-day box: %zu rewards, %zu month rows\n",
+              daily_sign_seven_.size(), daily_sign_months_.size());
   std::printf("[catalog] %zu dojang chapters, unlocked at chapter %u\n",
               dojang_chapters_.size(), dojang_unlock_chapter_);
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {

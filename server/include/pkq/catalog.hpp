@@ -154,6 +154,18 @@ struct DailySignProto {
   std::vector<RewardEntry> rewards;
 };
 
+// One row of xml/sign's `<rewardmouth mouth="1" itemid=".." itemid1=".."
+// itemid2=".." gertypeid=".."/>`: the monthly box (cs_dSign_get_monReward
+// 0x420E). `item_ids` are the three fragment items the box pays and shows;
+// `ger_type_id` is the month's spirit, which in this client is a
+// `supergeneral` id (37350) rather than a `general` row, so the server cannot
+// grant it yet - see M15_DSIGN.md §7.
+struct DailySignMonthProto {
+  uint8_t month = 0;          // `mouth`, 1..12
+  uint32_t item_ids[3] = {0, 0, 0};  // `itemid` / `itemid1` / `itemid2`
+  uint32_t ger_type_id = 0;   // `gertypeid`
+};
+
 // One row of xml/shop/goods. `money_type` is the shop's currency id, which is
 // the same enum as `xml/description/currency` (`Type`) and
 // TK_RoleData::getCurrency(kmCurrency_Type) @0x1e2f7c8:
@@ -216,6 +228,15 @@ class Catalog {
     const auto it = daily_signs_.find(day);
     return it == daily_signs_.end() ? nullptr : &it->second;
   }
+  // xml/sign `<senvenreward>`: the 7-day box's payout
+  // (cs_dSign_get_sevenReward 0x420C). Three rows in this build.
+  [[nodiscard]] const std::vector<RewardEntry>& daily_sign_seven() const {
+    return daily_sign_seven_;
+  }
+  [[nodiscard]] const DailySignMonthProto* FindDailySignMonth(uint8_t month) const {
+    const auto it = daily_sign_months_.find(month);
+    return it == daily_sign_months_.end() ? nullptr : &it->second;
+  }
   [[nodiscard]] const std::vector<ShopProto>& shops() const { return shops_; }
   [[nodiscard]] size_t shop_goods_count() const { return shop_goods_.size(); }
   // Dungeon ids of one chapter in table order; empty when the chapter file is
@@ -274,6 +295,8 @@ class Catalog {
   std::unordered_map<uint32_t, size_t> shop_index_;
   std::unordered_map<uint32_t, ShopGoodsProto> shop_goods_;
   std::unordered_map<uint8_t, DailySignProto> daily_signs_;
+  std::vector<RewardEntry> daily_sign_seven_;
+  std::unordered_map<uint8_t, DailySignMonthProto> daily_sign_months_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
 };

@@ -84,6 +84,30 @@ uint32_t FirstDayOfMonth(uint32_t year, uint32_t month) {
   return static_cast<uint32_t>(std::mktime(&local));
 }
 
+// Consecutive signed days ending today, i.e. what sc_dSign_info sends as
+// SevenConDays and what the 7-day box counts. 0 when today is not signed yet,
+// because a missed day breaks the chain. The loop bounds the walk at 400 days so
+// a corrupt set cannot spin.
+uint32_t DailySignStreak(const Role& role, int64_t now) {
+  if (!role.HasDailySign(LocalNow(now).day)) return 0;
+  uint32_t streak = 0;
+  for (uint32_t i = 0; i < 400; ++i) {
+    if (!role.HasDailySign(LocalDay(now - static_cast<int64_t>(i) * 86400))) break;
+    ++streak;
+  }
+  return streak;
+}
+
+// Signed days belonging to one local month, keyed `YYYYMM` (the same
+// year*100+month prefix daily_sign rows carry).
+uint32_t MonthSignedDays(const Role& role, uint32_t month_key) {
+  uint32_t days = 0;
+  for (uint32_t key : role.daily_sign_days) {
+    if (key / 100 == month_key) ++days;
+  }
+  return days;
+}
+
 // The fabricated arena ladder (M13): a single-player server has no other real
 // roles, so cs_pvp_get_list answers with these five. `rank_offset` is how many
 // places above the player each one sits (1..5 is exactly the window
@@ -223,13 +247,18 @@ void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp, uint32_t 
 }
 
 // One p_rewardValue as PM_RewardView::readRewardTemplateValue @0x1bc9a58 reads
-// it. The client's type is *not* the table's rewardtype: type 1 means 金币 and
-// pins the id to 20007, 2 钻石/20008, 3 徽章/20006, 4 20005, 5 20004, 6 an
-// exp counter and 7 an item packed into one u32 (id << 16 | count). The daily-sign
-// table's own rows are all rewardtype=1 with an `xml/item` id, so the mapping
-// has to be done here instead of forwarding entry.type.
+// it. The wire type is *not* the table's rewardtype: 1 = 金币 (id pinned to
+// 20007), 2 = 钻石/20008, 3 = 徽章/20006, 4 = 20005 and 5 = 20004, each followed
+// by a u32 amount. Types 6 and 7 take one packed u32 (`id << 16 | count`) and
+// differ only in the inner RewardTempleteValue type the parser stores:
+//   6 -> item (`getItemTempleteByID`), 7 -> spirit
+// (`TK_GerManager::getGerRealNameWithType`). Both 0x420D and 0x420F branch on
+// that inner type while they build the reward icons, so an item sent as 7 shows
+// an empty spirit icon (verified on device: the 7-day popup came up with an
+// empty grid before this fix). The daily-sign table's rows are all rewardtype=1
+// with an `xml/item` id, so the mapping has to happen here.
 void WriteDailySignReward(SerBuffer* out, const RewardEntry& entry) {
-  uint8_t kind = 7;
+  uint8_t kind = 6;  // 道具, packed
   if (entry.value == kGoldItemId) {
     kind = 1;
   } else if (entry.value == kDiamondItemId) {
@@ -238,7 +267,7 @@ void WriteDailySignReward(SerBuffer* out, const RewardEntry& entry) {
     kind = 3;
   }
   out->WriteU8(kind);
-  if (kind == 7) {
+  if (kind >= 6) {
     const uint32_t count = std::min<uint32_t>(entry.count, 0xFFFFu);
     out->WriteU32((entry.value << 16) | count);
   } else {
@@ -907,6 +936,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDSignInfo: OnDSignInfo(session, in, out); break;
     case kCmdDSignSign: OnDSignSign(session, in, out); break;
     case kCmdDSignReSign: OnDSignReSign(session, in, out); break;
+    case kCmdDSignGetSevenReward: OnDSignGetSevenReward(session, in, out); break;
+    case kCmdDSignGetMonReward: OnDSignGetMonReward(session, in, out); break;
+    case kCmdDSignMarkMon: OnDSignMarkMon(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -3397,18 +3429,25 @@ void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
       if (mday >= 1 && mday <= 31) sign_bitmap |= 1u << (mday - 1);
       ++month_days;
     }
-    // 连续签到天数 for the 7-day box (cs_dSign_get_sevenReward, slice 2). The
-    // streak only counts when today is already signed; a missed day resets it.
-    if (role->HasDailySign(today.day)) {
-      for (uint32_t i = 0; i < 400; ++i) {
-        if (!role->HasDailySign(LocalDay(now - static_cast<int64_t>(i) * 86400))) break;
-        ++streak;
-      }
-    }
+    // 连续签到天数 for the 7-day box (cs_dSign_get_sevenReward 0x420C). A missed
+    // day resets it, and the box pays once per completed 7-day cycle.
+    streak = DailySignStreak(*role, now);
   }
   out->WriteU32(0);  // BirthDay (not modelled)
   out->WriteU32(streak);
   out->WriteU32(role == nullptr ? 0 : static_cast<uint32_t>(role->daily_sign_days.size()));
+  // The monthly box's reward icons are drawn from this list (the client walks
+  // its own serverMonthRewardArray while it lays out the box), so send the local
+  // month's `<rewardmouth>` items even before the claim is available. A missing
+  // row simply means "no icons", which the parser tolerates.
+  const DailySignMonthProto* month_proto =
+      catalog_->FindDailySignMonth(static_cast<uint8_t>(today.month));
+  std::vector<RewardEntry> month_rewards;
+  if (month_proto != nullptr) {
+    for (uint32_t item_id : month_proto->item_ids) {
+      if (item_id != 0) month_rewards.push_back(RewardEntry{1, item_id, 1});
+    }
+  }
   if (role == nullptr) {
     out->WriteU16(0);  // no month rows
   } else {
@@ -3416,12 +3455,14 @@ void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU32(FirstDayOfMonth(today.year, today.month));
     out->WriteU32(sign_bitmap);
     out->WriteU16(static_cast<uint16_t>(month_days));
-    out->WriteU8(0);  // month reward not claimed (cs_dSign_get_monReward, slice 2)
+    // +0x22 monthRewardClaimed, read by cs_dSign_get_monReward's own check.
+    out->WriteU8(role->MonthRewardClaimed(month_prefix) ? 1 : 0);
   }
   out->WriteU8(role != nullptr && role->HasDailySign(today.day) ? 1 : 0);  // TodaySignedMon
   out->WriteU32(0);  // LastMonSignDate
-  out->WriteU16(0);  // server month-reward rows (slice 2)
-  out->WriteU16(0);  // LeftDrawCount (laohuji, slice 2)
+  out->WriteU16(static_cast<uint16_t>(month_rewards.size()));
+  for (const RewardEntry& entry : month_rewards) WriteDailySignReward(out, entry);
+  out->WriteU16(0);  // LeftDrawCount (laohuji, slice 4)
   out->WriteU16(0);  // PoolLv
   out->WriteU16(0);  // PoolLvUpLeftTimes
   out->WriteU32(0);  // ChipNum
@@ -3546,6 +3587,117 @@ void World::OnDSignReSign(SessionState* session, SerBuffer* in, SerBuffer* out) 
               static_cast<long long>(role->id), key, sign->price, granted.coin,
               granted.gold, granted.badge, granted.items.size(),
               role->daily_sign_days.size());
+}
+
+void World::OnDSignGetSevenReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_dSign_get_sevenReward (0x420C) is the 7-day box behind the panel's
+  // 「7天」 icon (PM_NewDailyRewardMainLayer::onToGetReward @0x1244768). It has no
+  // body and is answered by 0x420D, whose parser (@0x123f450) returns the moment
+  // status != 1 - so a refusal must be a single byte and nothing else.
+  Role* role = RoleOf(session);
+  const std::vector<RewardEntry>& rewards = catalog_->daily_sign_seven();
+  if (role == nullptr || rewards.empty()) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t streak = DailySignStreak(*role, now);
+  if (!role->ClaimSevenDay(streak)) {
+    std::printf("[world] dsign seven role=%lld streak=%u claimed=%u refused\n",
+                static_cast<long long>(role->id), streak, role->seven_claimed);
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const GrantedRewards granted = GrantRewards(role, rewards);
+  PushItems(session, granted.items);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kDSignOk);
+  out->WriteU16(static_cast<uint16_t>(rewards.size()));
+  for (const RewardEntry& entry : rewards) WriteDailySignReward(out, entry);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0) PushCurrency(session);
+  std::printf("[world] dsign seven role=%lld streak=%u cycle=%u rewards=%zu coin=%u "
+              "diamond=%u badge=%u items=%zu\n",
+              static_cast<long long>(role->id), streak, role->seven_claimed,
+              rewards.size(), granted.coin, granted.gold, granted.badge,
+              granted.items.size());
+}
+
+void World::OnDSignGetMonReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_dSign_get_monReward (0x420E) is the monthly box (onGetClick @0x1244890).
+  // Empty body: the month is the local one. 0x420F (@0x123f9c4) reads a status
+  // first - 2 已经领取, 3 没有该月信息, 4 签到天数不足最低奖励 - and only on 1 a
+  // reward list, so the failures are a single byte too.
+  Role* role = RoleOf(session);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const LocalDate today = LocalNow(now);
+  const uint32_t month_key = today.year * 100 + today.month;
+  const DailySignMonthProto* month =
+      catalog_->FindDailySignMonth(static_cast<uint8_t>(today.month));
+  if (role == nullptr || month == nullptr) {
+    out->WriteU8(kDSignMonNoMonth);
+    return;
+  }
+  if (role->MonthRewardClaimed(month_key)) {
+    out->WriteU8(kDSignMonAlreadyClaimed);
+    return;
+  }
+  const uint32_t signed_days = MonthSignedDays(*role, month_key);
+  if (signed_days < kDSignMonthMinDays) {
+    std::printf("[world] dsign month role=%lld month=%u signed=%u need>=%u refused\n",
+                static_cast<long long>(role->id), month_key, signed_days,
+                kDSignMonthMinDays);
+    out->WriteU8(kDSignMonNotEnoughDays);
+    return;
+  }
+  // The table's three `itemid*` columns are the fragments the box pays and the
+  // icons it draws; `gertypeid` is a `supergeneral` id (37350) with no `general`
+  // row, so it stays out until the 转生/supergeneral tables are modelled.
+  std::vector<RewardEntry> rewards;
+  for (uint32_t item_id : month->item_ids) {
+    if (item_id == 0) continue;
+    rewards.push_back(RewardEntry{1, item_id, 1});
+  }
+  role->ClaimMonthReward(month_key);
+  const GrantedRewards granted = GrantRewards(role, rewards);
+  PushItems(session, granted.items);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kDSignOk);
+  out->WriteU16(static_cast<uint16_t>(rewards.size()));
+  for (const RewardEntry& entry : rewards) WriteDailySignReward(out, entry);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0) PushCurrency(session);
+  std::printf("[world] dsign month role=%lld month=%u signed=%u rewards=%zu coin=%u "
+              "diamond=%u badge=%u items=%zu ger=%u(not modelled)\n",
+              static_cast<long long>(role->id), month_key, signed_days,
+              rewards.size(), granted.coin, granted.gold, granted.badge,
+              granted.items.size(), month->ger_type_id);
+}
+
+void World::OnDSignMarkMon(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_dSign_mark_mon (0x4210) is sent by the panel's 喂养 button
+  // (onFeedClick @0x12448bc) right after it opens the cooking layer; 0x4211
+  // (@0x1240404) reads one status byte and shows a message only on 2. It is a
+  // daily report, so one write per local day and 2 afterwards.
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const uint32_t day = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  if (!role->RecordDailyFeed(day)) {
+    std::printf("[world] dsign feed role=%lld day=%u already fed\n",
+                static_cast<long long>(role->id), day);
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  repository_->SaveRole(*role);
+  out->WriteU8(kDSignOk);
+  std::printf("[world] dsign feed role=%lld day=%u\n", static_cast<long long>(role->id),
+              day);
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

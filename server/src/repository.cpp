@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 20;
+constexpr int kSchemaVersion = 21;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -459,6 +459,26 @@ bool Repository::Migrate() {
     version = 20;
     if (!SetUserVersion(version)) return false;
   }
+  // v20 -> v21: 新签到 slice 3 (7-day box 0x420C / monthly box 0x420E / 喂养
+  // 0x4210). `dsign_progress` holds the two 7-day counters and the last feed day;
+  // `dsign_month` one row per claimed month (local YYYYMM), because the monthly
+  // box pays once per calendar month and the claim has to survive a restart.
+  if (version < 21) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS dsign_progress("
+              "role_id INTEGER PRIMARY KEY,"
+              "seven_claimed INTEGER NOT NULL DEFAULT 0,"
+              "seven_streak INTEGER NOT NULL DEFAULT 0,"
+              "feed_day INTEGER NOT NULL DEFAULT 0)") ||
+        !Exec("CREATE TABLE IF NOT EXISTS dsign_month("
+              "role_id INTEGER NOT NULL,"
+              "month INTEGER NOT NULL,"
+              "claimed INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, month))")) {
+      return false;
+    }
+    version = 21;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -555,6 +575,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadDojangClears(&role);
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
+  LoadDailySignProgress(&role);
   return role;
 }
 
@@ -757,8 +778,10 @@ bool Repository::SaveRole(Role& role) {
   const bool dojang_ok = SaveDojangClears(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
+  const bool dsign_progress_ok = SaveDailySignProgress(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
-      !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok) {
+      !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
+      !dsign_progress_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -771,6 +794,8 @@ bool Repository::SaveRole(Role& role) {
   role.dojang_daily_dirty = false;
   role.arena_daily_dirty = false;
   role.daily_sign_dirty = false;
+  role.daily_sign_progress_dirty = false;
+  role.daily_sign_months_dirty = false;
   return true;
 }
 
@@ -931,6 +956,60 @@ bool Repository::SaveDailySigns(const Role& role) {
     stmt.BindInt64(2, day);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save daily sign failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadDailySignProgress(Role* role) {
+  {
+    Statement stmt(db_,
+                   "SELECT seven_claimed,seven_streak,feed_day FROM dsign_progress "
+                   "WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      role->seven_claimed =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+      role->seven_streak = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+      role->feed_day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+    }
+  }
+  Statement stmt(db_, "SELECT month,claimed FROM dsign_month WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->daily_sign_months[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] =
+        static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
+  }
+  return true;
+}
+
+bool Repository::SaveDailySignProgress(const Role& role) {
+  if (role.daily_sign_progress_dirty) {
+    Statement stmt(db_,
+                   "INSERT INTO dsign_progress(role_id,seven_claimed,seven_streak,feed_day) "
+                   "VALUES(?1,?2,?3,?4) "
+                   "ON CONFLICT(role_id) DO UPDATE SET seven_claimed=?2,seven_streak=?3,"
+                   "feed_day=?4");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, role.seven_claimed);
+    stmt.BindInt64(3, role.seven_streak);
+    stmt.BindInt64(4, role.feed_day);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save dsign progress failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  if (!role.daily_sign_months_dirty) return true;
+  for (const auto& [month, claimed] : role.daily_sign_months) {
+    Statement stmt(db_,
+                   "INSERT INTO dsign_month(role_id,month,claimed) VALUES(?1,?2,?3) "
+                   "ON CONFLICT(role_id,month) DO UPDATE SET claimed=?3");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, month);
+    stmt.BindInt(3, claimed);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save dsign month failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

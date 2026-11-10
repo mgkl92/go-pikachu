@@ -62,7 +62,14 @@ What the check owns:
      stores the percent on the role (schema v19); because a restart resets the
      fight seed, the same seed is fought with 0% and with 50% and the damage has
      to be exactly 1.5x, the percent comes back through sc_nanm_open's +0x4c
-     after a SIGKILL, and a new season clears it again.
+     after a SIGKILL, and a new season clears it again;
+  19. 新签到 slice 1-2 (phases 21/22): the month bitmap, the day payout and the
+     补签 charge all survive a SIGKILL;
+  20. 新签到 slice 3 (phases 23-26): a seeded 7-day streak pays
+     xml/sign's `<senvenreward>` once per cycle (and keeps refusing a second claim
+     after a SIGKILL), the monthly box pays its `<rewardmouth>` fragments once per
+     month (same restart check), 喂养 (0x4210) records one day, and a month with
+     fewer than two signed days answers 4 (签到天数不足最低奖励).
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -95,7 +102,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             nanm_buff, nanm_buff_percent,
                             pvp_get_list, pvp_fight, pvppoint_push,
                             dsign_info, dsign_sign, dsign_resign,
-                            sign_day_price, sign_day_rewards)
+                            dsign_seven, dsign_mon, dsign_feed,
+                            sign_day_price, sign_day_rewards, sign_month_items,
+                            sign_seven_rewards)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -103,7 +112,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1648,6 +1657,192 @@ def main() -> int:
             f"total={resign_info_restart['history_total']} "
             f"status={resign_again['status']} diamond "
             f"{resign_after['gold']} -> {resign_snap_restart['gold']}")
+
+        print("phase 23: 新签到 7 天箱 (0x420C) pays once per cycle and survives a SIGKILL")
+        # The 7-day box wants seven consecutive signed days, which would cost real
+        # 钻 through 补签, so the five missing days are seeded straight into
+        # daily_sign (the same rows cs_dSign_reSign would write) and the server
+        # recomputes SevenConDays on login.
+        role_id = resign_role_id
+        con = sqlite3.connect(args.db)
+        for back in range(2, 7):
+            seeded = time.localtime(time.time() - back * 86400)
+            con.execute("INSERT OR IGNORE INTO daily_sign(role_id,day) VALUES(?1,?2)",
+                        (role_id, seeded.tm_year * 10000 + seeded.tm_mon * 100 + seeded.tm_mday))
+        con.commit()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        seven_info = dsign_info(client)
+        seven_before = role_snapshot(client)
+        seven_bag_before = dict(bag_items(client))
+        want_seven = sign_seven_rewards()
+        want_seven_items = [value for kind, value in want_seven if kind == 6]
+        want_seven_delta = {}
+        for item_id in want_seven_items:
+            want_seven_delta[item_id] = want_seven_delta.get(item_id, 0) + 1
+        seven_result = dsign_seven(client)
+        seven_after = role_snapshot(client)
+        seven_bag_after = dict(bag_items(client))
+        seven_again = dsign_seven(client)
+        seven_snap_before_restart = role_snapshot(client)
+        client.close()
+        con = sqlite3.connect(args.db)
+        seven_progress = con.execute(
+            "SELECT seven_claimed,seven_streak FROM dsign_progress WHERE role_id=?1",
+            (role_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "a seven-day streak pays xml/sign's <senvenreward> and records the cycle",
+            seven_info["seven_days"] >= 7
+            and seven_result["status"] == 1 and seven_result["trailing"] == 0
+            and [(kind, value) for kind, value, _ in seven_result["rewards"]] == want_seven
+            and seven_progress == (1, seven_info["seven_days"])
+            and seven_after["coin"] == seven_before["coin"]
+            and seven_after["gold"] == seven_before["gold"],
+            f"streak={seven_info['seven_days']} status={seven_result['status']} "
+            f"rewards={seven_result['rewards']} want={want_seven} "
+            f"dsign_progress={seven_progress}")
+        failures += not step(
+            "the seven-day box puts its items in the bag",
+            all(seven_bag_after.get(item, 0) == seven_bag_before.get(item, 0) + count
+                for item, count in want_seven_delta.items()),
+            f"items={want_seven_items} bag={seven_bag_before} -> {seven_bag_after}")
+        failures += not step(
+            "a second 7-day claim in the same streak answers 2",
+            seven_again["status"] == 2 and seven_again["rewards"] == [],
+            f"status={seven_again['status']}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        seven_again_restart = dsign_seven(client)
+        seven_snap_restart = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "the paid 7-day cycle survives a SIGKILL",
+            seven_again_restart["status"] == 2
+            and seven_snap_restart["gold"] == seven_snap_before_restart["gold"],
+            f"status={seven_again_restart['status']} diamond "
+            f"{seven_snap_before_restart['gold']} -> {seven_snap_restart['gold']}")
+
+        print("phase 24: 新签到 月奖 (0x420E) pays once per month and survives a SIGKILL")
+        # The seeded week also satisfies the monthly box's lowest tier (2 days).
+        client = login(args.port, account)
+        month_info_before = dsign_info(client)
+        month_row_before = (month_info_before["months"][0]
+                            if month_info_before["months"] else None)
+        want_month = [(6, item_id) for item_id in sign_month_items(local_now.tm_mon)]
+        # xml/sign can name the same fragment twice in one month (11 月 is
+        # 4931/4931), and the server pays one per column.
+        want_month_delta = {}
+        for item_id in sign_month_items(local_now.tm_mon):
+            want_month_delta[item_id] = want_month_delta.get(item_id, 0) + 1
+        month_bag_before = dict(bag_items(client))
+        month_result = dsign_mon(client)
+        month_bag_after = dict(bag_items(client))
+        month_repeat = dsign_mon(client)
+        month_info_after = dsign_info(client)
+        month_row_after = (month_info_after["months"][0]
+                           if month_info_after["months"] else None)
+        client.close()
+        con = sqlite3.connect(args.db)
+        month_row = con.execute(
+            "SELECT claimed FROM dsign_month WHERE role_id=?1 AND month=?2",
+            (role_id, local_now.tm_year * 100 + local_now.tm_mon)).fetchone()
+        con.close()
+        failures += not step(
+            "the monthly box pays the month's fragments and marks the month claimed",
+            month_row_before is not None and month_row_before["signed_days"] >= 2
+            and month_row_before["claimed"] == 0
+            and month_result["status"] == 1 and month_result["trailing"] == 0
+            and [(kind, value) for kind, value, _ in month_result["rewards"]] == want_month
+            and month_row is not None and month_row[0] == 1
+            and month_row_after is not None and month_row_after["claimed"] == 1
+            and all(month_bag_after.get(item_id, 0) == month_bag_before.get(item_id, 0) + count
+                    for item_id, count in want_month_delta.items()),
+            f"signed_days={month_row_before and month_row_before['signed_days']} "
+            f"status={month_result['status']} rewards={month_result['rewards']} "
+            f"want={want_month} row={month_row} claimed="
+            f"{month_row_after and month_row_after['claimed']} "
+            f"bag={month_bag_before} -> {month_bag_after}")
+        failures += not step(
+            "a second monthly claim answers 2 (已经领取)",
+            month_repeat["status"] == 2 and month_repeat["rewards"] == [],
+            f"status={month_repeat['status']}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        month_again_restart = dsign_mon(client)
+        month_info_restart = dsign_info(client)
+        month_row_restart = (month_info_restart["months"][0]
+                             if month_info_restart["months"] else None)
+        client.close()
+        failures += not step(
+            "the claimed month survives a SIGKILL",
+            month_again_restart["status"] == 2
+            and month_row_restart is not None and month_row_restart["claimed"] == 1,
+            f"status={month_again_restart['status']} claimed="
+            f"{month_row_restart and month_row_restart['claimed']}")
+
+        print("phase 25: 新签到 喂养 (0x4210) records one day and survives a SIGKILL")
+        client = login(args.port, account)
+        feed_first = dsign_feed(client)
+        feed_repeat = dsign_feed(client)
+        client.close()
+        con = sqlite3.connect(args.db)
+        feed_row = con.execute("SELECT feed_day FROM dsign_progress WHERE role_id=?1",
+                               (role_id,)).fetchone()
+        con.close()
+        today_key = int(time.strftime("%Y%m%d"))
+        failures += not step(
+            "cs_dSign_mark_mon records today once and answers 2 afterwards",
+            feed_first["status"] == 1 and feed_first["trailing"] == 0
+            and feed_repeat["status"] == 2 and feed_repeat["trailing"] == 0
+            and feed_row is not None and feed_row[0] == today_key,
+            f"first={feed_first['status']} repeat={feed_repeat['status']} "
+            f"feed_day={feed_row and feed_row[0]} want={today_key}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        feed_restart = dsign_feed(client)
+        client.close()
+        failures += not step(
+            "the 喂养 day survives a SIGKILL",
+            feed_restart["status"] == 2, f"status={feed_restart['status']}")
+
+        print("phase 26: 月奖 refuses a month below the lowest tier (status 4)")
+        # Drop this month's sign rows and the claim flag: the box must answer 4
+        # (签到天数不足最低奖励) without paying anything or writing a claim row.
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM daily_sign WHERE role_id=?1 AND day/100=?2",
+                    (role_id, local_now.tm_year * 100 + local_now.tm_mon))
+        con.execute("DELETE FROM dsign_month WHERE role_id=?1", (role_id,))
+        con.commit()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        month_info_empty = dsign_info(client)
+        month_row_empty = (month_info_empty["months"][0]
+                           if month_info_empty["months"] else None)
+        bag_before_short = dict(bag_items(client))
+        month_short = dsign_mon(client)
+        bag_after_short = dict(bag_items(client))
+        client.close()
+        con = sqlite3.connect(args.db)
+        month_rows_short = con.execute(
+            "SELECT COUNT(*) FROM dsign_month WHERE role_id=?1", (role_id,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "a month below the lowest tier answers 4 and pays nothing",
+            month_row_empty is not None and month_row_empty["signed_days"] == 0
+            and month_short["status"] == 4 and month_short["trailing"] == 0
+            and month_short["rewards"] == [] and month_rows_short == 0
+            and bag_after_short == bag_before_short,
+            f"signed_days={month_row_empty and month_row_empty['signed_days']} "
+            f"status={month_short['status']} rows={month_rows_short} "
+            f"bag={bag_before_short} -> {bag_after_short}")
     finally:
         server.stop()
 

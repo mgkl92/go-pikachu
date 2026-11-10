@@ -228,6 +228,59 @@ struct Role {
     return true;
   }
 
+  // 新签到 slice 3 (schema v21): the 7-day box and the monthly box. The 7-day
+  // box pays `<senvenreward>` once per completed 7-day streak, so the pair
+  // (cycles paid, streak length when the last one was paid) is enough: a streak
+  // that recovers to 7 again after a gap resets `seven_claimed`. `feed_day` is
+  // the local YYYYMMDD of the last 喂养 report (cs_dSign_mark_mon 0x4210).
+  uint32_t seven_claimed = 0;
+  uint32_t seven_streak = 0;
+  uint32_t feed_day = 0;
+  bool daily_sign_progress_dirty = false;
+  // Months (`YYYYMM`, local) whose monthly box was already claimed, 1 byte each.
+  std::unordered_map<uint32_t, uint8_t> daily_sign_months;
+  bool daily_sign_months_dirty = false;
+  [[nodiscard]] bool MonthRewardClaimed(uint32_t month_key) const {
+    const auto it = daily_sign_months.find(month_key);
+    return it != daily_sign_months.end() && it->second != 0;
+  }
+  // Marks the month's box as claimed. Returns false when it already was.
+  bool ClaimMonthReward(uint32_t month_key) {
+    if (MonthRewardClaimed(month_key)) return false;
+    daily_sign_months[month_key] = 1;
+    daily_sign_months_dirty = true;
+    return true;
+  }
+  // True when `streak` still owes a 7-day box. A streak shorter than the one the
+  // last claim was paid at means the chain broke, so the count restarts.
+  [[nodiscard]] bool SevenDayClaimable(uint32_t streak) const {
+    if (streak < seven_streak) return false;
+    return streak / 7 > seven_claimed;
+  }
+  // Pays one 7-day box: records the cycle the streak reached. Returns false when
+  // this streak has no unclaimed cycle yet.
+  bool ClaimSevenDay(uint32_t streak) {
+    if (streak < seven_streak) {  // the chain broke: count from zero again
+      seven_claimed = 0;
+      seven_streak = 0;
+      daily_sign_progress_dirty = true;
+    }
+    if (streak < 7) return false;
+    const uint32_t cycles = streak / 7;
+    if (cycles <= seven_claimed) return false;
+    seven_claimed = cycles;
+    seven_streak = streak;
+    daily_sign_progress_dirty = true;
+    return true;
+  }
+  // Records a 喂养 of `day`. Returns false when `day` was already recorded.
+  bool RecordDailyFeed(uint32_t day) {
+    if (feed_day == day) return false;
+    feed_day = day;
+    daily_sign_progress_dirty = true;
+    return true;
+  }
+
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;
   [[nodiscard]] ItemStack* FindItem(uint32_t item_id);

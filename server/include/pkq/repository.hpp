@@ -94,6 +94,9 @@ class Repository {
   bool SaveDojangClears(const Role& role);   // upserts dojang_clear, same transaction
   bool SaveDojangDaily(const Role& role);    // upserts the role's dojang_daily row
   bool SaveDailySigns(const Role& role);     // inserts the signed days, same transaction
+  // 新签到 slice 3: the 7-day counters + last feed day (dsign_progress) and the
+  // claimed months (dsign_month), same transaction.
+  bool SaveDailySignProgress(const Role& role);
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);
   bool LoadDungeonClears(Role* role);
@@ -104,6 +107,7 @@ class Repository {
   bool LoadDojangClears(Role* role);
   bool LoadDojangDaily(Role* role);
   bool LoadDailySigns(Role* role);
+  bool LoadDailySignProgress(Role* role);
 
   sqlite3* db_ = nullptr;
 };
