@@ -18,10 +18,11 @@
 金币/体力因此一直是 0）。**M11 道馆 4/4、M12 引导状态、M13 竞技场切片 1–3 + 13.5 每日
 结算**也已落地（`M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md`）；顶栏/背包的道具
 同步也已收口（`0x2975` 增量帧，`PROTOCOL_REAL.md`「追加五」）；**M14 世界BOSS 勇气鼓舞
-（`cs_nanm_buff` 0x3075）已落地并真机验**（`M14_NANM_BUFF.md`）；**M15 新签到切片 1–2
-（`cs_dSign_info` 0x4206 / `cs_dSign_sign` 0x4208 / `cs_dSign_reSign` 0x420A，
-`daily_sign`）也已落地并真机验**
-（`M15_DSIGN.md`）；当前 schema **v20**。
+（`cs_nanm_buff` 0x3075）已落地并真机验**（`M14_NANM_BUFF.md`）；**M15 新签到切片 1–3
+（`cs_dSign_info` 0x4206 / `cs_dSign_sign` 0x4208 / `cs_dSign_reSign` 0x420A /
+7 天箱 `cs_dSign_get_sevenReward` 0x420C / 月奖 `cs_dSign_get_monReward` 0x420E /
+喂养 `cs_dSign_mark_mon` 0x4210）也已落地并真机验**
+（`M15_DSIGN.md`）；当前 schema **v21**。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -75,10 +76,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `c6d3c9f` | **M10 切片 3 线上产出渠道**：`World::DeliverMail`（已加载走 `Role::AddMail`+`SaveRole`，**离线走 `Repository::InsertMail`**）+ 竞技场每日排名奖励（跨天登录/tick 寄 80 钻石 + 20 竞技场奖章 + 20 徽章，然后把 `arena_daily` 写成今天/used=0，天然幂等）+ 世界首领赛季结算（清榜**之前**给 `damage > 0 && !claimed` 的角色寄 `reward_gold`）+ `GrantRewards` 新增 `20006 → role.badge` / `20041 → role.pvp_point`（星级宝箱与 `cs_mail_draw_all` 的 reputation 跟着改）| **真机**（跨天登录信封红点自己亮 → 详情「竞技场每日结算：排名 1996，战斗 4 场」+ `徽章*20;钻石*80;竞技场奖章*20` 三个图标 → 领取后钻石 9400→9480 / 徽章 700→720 / 奖章 80→100；真机打一场世界BOSS 不点宝箱 → 停服把 `end_time` 改成过去 → 冷启动 `mail delivered role=1 mail=9 source=nanm-season` + `board reset` → 领取 5000 金币，顶栏 7.19千→12.29千）+ 断言（vs 13h 三条、persistence 阶段 18 四条 / 19 两条）|
 | `8b9e07f` | **M14 世界BOSS 勇气鼓舞**：`cs_nanm_buff` 0x3075 `{u8 tier}` → 0x3076 `{u8 tier, u8 status}`（**1 = 成功**）+ 成功时推 `sc_nanm_buff_sync` 0x3088 `{u16 percent}` + `role.nanm_buff_percent`（schema **v19**）+ `sc_nanm_open` 的 `+0x4a`（已鼓舞）/`+0x4c`（百分比）+ 伤害 `× (100+percent)/100` + 赛季翻篇清掉 | **真机**（对话框三张卡：金币 3000→+1%/徽章 100、钻石 98→+5%/徽章 1000、钻石 980→+30%/徽章 10000；买第 2 张后**对话框自己关**、卡片变 `已鼓舞 / 全体加攻 +5%`、结算 `造成伤害 1.09千`（= 1042×105/100）、金币 109；冷启动后仍 `已鼓舞 / +5%`；库 `nanm_buff_percent 5`）+ 断言（vs 19b 四条、persistence 阶段 20 四条，后者用**同种子**验证 ×1.30、并用 tick 翻篇写回 `end_time` 钉住重启不再二次翻篇）|
 | `97ebb78` | **M15 新签到切片 1–2**：`cs_dSign_info` 0x4206 → 0x4207（**无 status**，`u32 BirthDay/SevenConDays/HistroySignTotal` + 当月 `{startTime,signBitmap,signedDays,claimed}` + `TodaySignedMon/LastMonSignDate` + 月奖/抽奖/筹码槽）+ `cs_dSign_sign` 0x4208 → 0x4209（**status 1 = 成功**，2 = 「已经签到过」）+ `cs_dSign_reSign` 0x420A → 0x420B（`{u32 monthStartTime, u16 day}`，2 = 钻石不足、3 = 已经补签过，按当天 `price` 扣钻）+ `p_rewardValue` 真布局（type 1/2/3 = 金币/钻石/徽章，**type 7 = u32 高 16 位道具 id、低 16 位数量**）+ `daily_sign`（schema **v20**，一行一个本地 YYYYMMDD）+ `xml/sign` 31 行载入 | **真机**（主城 `签到` `(692,466)` → `2026-11` 日历 + `累计签到: 0天`；点 10 号卡 → 服务端 `0x4208 out=12B` + 钻石 `9382→14382`；关掉再开变「已签」+ `累计签到: 1天`；再点回 status 2「已经签到过」；点 9 号卡补签 →「消耗200钻石」→ 继续 → 钻石 `14382→14182`、`20072 +10000`，重开 9 号「已签」+ `累计签到: 2天`）+ 断言（vs 步骤 21/21b 九条、persistence 阶段 21/22 八条）|
+| `29e1a48` | **M15 新签到切片 3**：`cs_dSign_get_sevenReward` 0x420C → 0x420D（`u8 status` + `u16 n` + `n × p_rewardValue`，**没有 chips**；连签 `streak/7` 决定还能领几次，`dsign_progress.seven_claimed/seven_streak` 记周期、断签自动清零）+ `cs_dSign_get_monReward` 0x420E → 0x420F（status 2/3/4 = 已经领取 / 没有该月信息 / 签到天数不足最低奖励；每个本地月一次，门槛当月已签 ≥ 2 天，发 `<rewardmouth>` 的三件碎片）+ `cs_dSign_mark_mon` 0x4210 → 0x4211（一天一次，status 2 弹「已经签到过」）+ schema **v21**（`dsign_progress` / `dsign_month`）+ `sc_dSign_info` 补 `monthRewardClaimed` 与当月 `<rewardmouth>` 图标数组；**修掉 `p_rewardValue` 的 6/7 误用**（6 = 道具、7 = 精灵，道具按 7 发时面板只有「获得 *1」+ 空格子） | **真机**（月奖 `领取` → `0x420e out=18B` → 三条「获得 百变怪碎片*1 / 珍珠兽碎片*1 / 珍珠兽碎片*1」，再点回 status 2；7 天箱/喂养的按钮在本 CCB 里被盖住，用 `tools/frida_dsign_box.py` 调 `cs_*`：`0x420c out=18B` → 三条带名字的礼盒、`0x4211` status 1→2 弹「已经签到过」）+ 断言（vs 步骤 21c 四条、persistence 阶段 23–26 十条）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（145 条断言）+
-`python3 tools/persistence_check.py`（二十二阶段 101 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（148 条断言）+
+`python3 tools/persistence_check.py`（二十六阶段 111 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -241,10 +243,15 @@ PreReadString          0x1129074
 2. 结算页 `确定` 命中区在 y≈1580；点到 `阵容对比` 会 `setWillShowLayer(4)`，
    回主城时 `onChangeLayer(306)` 空数组 SIGSEGV（tombstone_23）。
 
-**下一个可做的**（按性价比）：**每日签到切片 3**（7 天 0x420C / 上月累计 0x420E /
-喂养 0x4210，都在 `M15_DSIGN.md` §7；补签已做）→ **任务切片 1** →
-图鉴收藏/宝典 → 转生（打开道馆 11–16 章，需 `ger_rank`/`superger`）→
+**下一个可做的**（按性价比）：**任务切片 1** → 图鉴收藏/宝典 →
+转生（打开道馆 11–16 章，需 `ger_rank`/`superger`）→
 13.4 免费挑战/等级查询（45 级才开，低优先）→ 充值 → 动作流。
+~~每日签到切片 3~~ **已做**（上面 `29e1a48`，规格 `M15_DSIGN.md` §7）：7 天箱 /
+月奖 / 喂养三条命令 + schema v21；剩下的只有老虎机/筹码（性价比最低）和月奖的
+精灵（`gertypeid` 是 supergeneral，等转生模块）。
+**顺带修掉一个跨切片的 bug**：`p_rewardValue` 的 **6 = 道具、7 = 精灵**（旧文档把
+7 写成道具），道具按 7 发时 `0x420D/0x420F` 的奖励弹窗只有「获得 *1」+ 空格子，
+改 6 才显示名字/图标——补签（切片 2）与签到（切片 1）的道具奖励也被这一改修好。
 ~~购买后的背包刷新~~ **已做**（`d2be3b2`：`0x2975` 增量帧，规格
 `PROTOCOL_REAL.md`「追加五」）；`0x2984` 永远不要拿来刷，它会清空整个 `ItemData` 表。
 ~~邮件线上产出渠道~~ **已做**（`c6d3c9f`，M10 缺口 7）：竞技场每日排名奖励（13.5）
@@ -952,8 +959,18 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   「已签」+ 新的 `累计签到`——客户端的瞬时状态，不是服务端漏存；补签/签到的
   奖励弹窗被签到面板盖住（`TK_MessageList::showMessageDetail` 父节点是 null），
   奖励已到账（顶栏/背包/库都对）。
-- 服务端 `12381` 现在跑的是**本轮最终二进制（schema **v20**，M14 勇气鼓舞 +
-  M15 新签到切片 1，由 `m5_launch.sh` 自己起的，日志在 `/tmp/pkq_srv.log`）**：
+- **新签到切片 3 的真机坐标**（2026-11-10 实测，设备 1080×2340）：签到入口
+  `(692,466)`、面板 `✕` `(1026,488)`、月奖 `领取` 那只手 `(935,1750)`（点上去是
+  `0x420E`；同一位置往上 40px 是透明区，点了没反应）、月奖进度/图标行在
+  `y≈1630`（`0/2` `(650,1633)`、`8000` `(832,1631)`、碎片图标 `(928,1631)`，
+  点碎片图标会开道具详情，不是领取）、抽奖入口（777，ChipNum=0 时显示 `x0`）
+  `(109,1444)`、`规则` `(773,1445)`。**7 天箱和喂养按钮在本 CCB 里点不到**
+  （见 `M15_DSIGN.md` §6.9），真机验收用 `tools/frida_dsign_box.py --cmd seven|feed`。
+  面板成员偏移表在 `PROTOCOL_REAL.md`「追加十三」，查 UI 用
+  `tools/frida_ui_text.py --nodes` + `tools/frida_dsign_state.py`（后者直接读
+  `PM_NewDailyRewardDataManager` 的 3 个奖励数组与月份行）。
+- 服务端 `12381` 现在跑的是**本轮最终二进制（schema **v21**，M14 勇气鼓舞 +
+  M15 新签到切片 1–3，由 `m5_launch.sh` 自己起的，日志在 `/tmp/pkq_srv.log`）**：
   `cs_shop_buy` 有 `MoneyType 11`（充 `role.pvp_point`），`PushCurrency` 多一帧
   `0x27C3`，七个发奖点后面都跟一帧 `0x2975 sc_item_new`；邮件侧有
   `World::DeliverMail` / `SettleRoleMailbox`（竞技场每日结算）/ `SettleNanmSeasonBoard`
@@ -962,20 +979,28 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `0x3088` 推送 + `role.nanm_buff_percent`（v19）+ `sc_nanm_open` 的
   `+0x4a`/`+0x4c`；签到侧有 `cs_dSign_info` 0x4206 → 0x4207（**无 status**，
   发当前月 bitmap）与 `cs_dSign_sign` 0x4208 → 0x4209（status 1 + 奖励）+
-  `daily_sign`（v20）。角色 1 现状：
+  `cs_dSign_reSign` 0x420A + **切片 3**：`cs_dSign_get_sevenReward` 0x420C、
+  `cs_dSign_get_monReward` 0x420E、`cs_dSign_mark_mon` 0x4210，表
+  `daily_sign`（v20）/ `dsign_progress` / `dsign_month`（v21）。角色 1 现状：
   `pvp_rank=1996`、`pvp_best_rank=1996`、`badge=1820`、
   **`pvp_point=100`**、`pvp_day=20261110 / pvp_used=0`（每日结算已把今天标记掉，
   `剩余次数 15/15`）、`nanm_buff_percent=0`（赛季翻篇已清）、
   `guide_state=189`，金币 **14407**、**钻石 14182**（真机 10 号签到 +5000、
   9 号补签 -200，9382→14382→14182）；
-  **`daily_sign` 两行 `(role 1, 20261109)` 与 `(role 1, 20261110)`**（真机签的，
-  累计签到 2 天）；背包 **`20072` ×10000**（9 号补签的奖励）；
+  **`daily_sign` 七行 `20261104..20261110`**（9/10 两行是真机签的，4–8 这五行是
+  本轮为了验 7 天箱手动 seed 的；`累计签到 7 天`）；
+  **`dsign_progress = (1, 7, 20261110)`**（`seven_claimed=1` / `seven_streak=7` /
+  `feed_day=今天`）、**`dsign_month = (1, 202611, 1)`**（11 月月奖已领）；
+  背包 **`20072` ×10000**（9 号补签的奖励）、**`81/84/63` 各 ×2**（7 天箱，
+  验了两轮：改 type 前后各一次）、**`4935` ×2 / `4931` ×4**（月奖，同样两轮）；
   `shop_purchase` 两行 `(1, 20058, 1)`（更早）与 **`(1, 52003, 2)`**，
   背包 **`20018`（月亮精华）×2**；`mail` 只剩两封旧演示邮件（id 6/7）；
   `world_boss` **空**（赛季已翻篇，1094 伤害那场进了 `mail=10` 的赛季结算邮件），
   `world_boss_season = (1, <now+3600>, 0, 5020, 10, 0, 3600, 5000)`（tick 翻篇已写回）；
   `dojang_daily` 仍是旧那行（`day 20261109`），跨天后 `剩余扫荡次数` 会自己回满。
-  整库备份：`/tmp/pkq-db-before-dsign.db`（v19 → v20 迁移前的**重建**快照：
+  整库备份：`/tmp/pkq-db-before-dsign3.db`（v20 → v21 迁移**前**的完整快照，
+  `wal_checkpoint(TRUNCATE)` 之后拷的单文件；想回到切片 3 之前就停服覆盖回去）、
+  `/tmp/pkq-db-before-dsign.db`（v19 → v20 迁移前的**重建**快照：
   从真机后状态删掉 `daily_sign`、钻石改回 9382、`user_version` 写回 19）、`/tmp/pkq-db-before-buff.db`（v18 → v19 迁移前）、
   `/tmp/pkq-db-before-arena-shop.db`（买第 1 个之前）、
   `/tmp/pkq-db-before-item-push.db`（买第 2 个之前）、
@@ -1009,6 +1034,9 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   副本界面会显示第 1、2 章但 perfect 为空，重打一次第 1 章才会拿到三星。
   另外章节战斗的敌人已改成 `chapter_<id>` 里的副本刷新（第 1 章 = 阿柏蛇 lv1），
   结算数字会和之前的“妙蛙种子 lv1 / 15 条日志”不同，看到别当成回退。
+- **本轮结束状态（切片 3，2026-11-10 19:2x）**：客户端停在**主城**（顶栏
+  `14.40千 / 14182 / 1820 / 120/120`），会话活着；服务端就是本轮最终二进制
+  （schema v21）。签到面板验完就关掉了，没留下弹窗。
 - 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在**队伍 → 布阵
   （阵型）界面**，显示 `有效星级: 5`；服务端后来重启过 → **会话是死的**，下次
   动手先 `bash tools/m5_launch.sh` 冷启动。这个界面的返回箭头点不动，要回主城
