@@ -16,7 +16,8 @@
 规格见 `M10_MAIL.md`）；顶栏同步已收口：0x277D/0x277F 推货币，0x2782 推体力 +
 倒计时，`cs_role_info` 按**真实的 62 字段**下发（旧「93 字段」是线性扫描的误读，
 金币/体力因此一直是 0）。**M11 道馆 4/4、M12 引导状态、M13 竞技场切片 1–3**
-也已落地（`M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md`）；当前 schema v18。
+也已落地（`M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md`）；顶栏/背包的道具
+同步也已收口（`0x2975` 增量帧，`PROTOCOL_REAL.md`「追加五」）；当前 schema v18。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -65,9 +66,10 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `b216cb7` | **M11 切片 3 道馆扫荡**：`cs_battle_dojang_harvest` 0x27F9→0x27FA（`u8 章节`）+ `dojang_daily`（schema v14，`day`/`sweeps_used`/`bought`）+ `剩余扫荡次数` 由该行推导（跨天自动回满）+ 只允许扫已通关章节、奖励与战斗胜利同款两个碎片、应答前落库 | **真机**（`剩余扫荡次数:3` → 点 `扫荡` → 服务端 `0x27f9 in=1B` → 面板变 `2` + 「大翼黑龙石碎片*1 / 炎系键石碎片*1」→ 返回再进仍是 `2`；库 `dojang_daily=(1,20261109,1,0)`、背包各 1→2、`user_version=14`）+ 断言（vs 6e、persistence 阶段 12）|
 | `743746c` | **M11 切片 2 道馆战斗**：`cs_battle_dojang_fight` 0x27F7→0x27F8（`u8 章节`，不是 int）+ `dojang_clear`（schema v13）+ 链式解锁 + 一部分`WriteStructDatas`（**兵表不能为空，否则 `TK_SceneGame::loadArmy+468` SIGSEGV**，副本结算同一个坑一起修）+ 敌人由 `gerImage` 反查 `general`（第1章 7200 大翼黑龙）| **真机**（挑战 → 胜利页 + 两个碎片 → 确定 → 卡片变扫荡 → 重开面板下一章变挑战；世界BOSS 结算复验 `造成伤害 992 / 金币 99`）+ 断言（vs 6d、persistence 阶段 11）|
 | `9c0e0ad` | **M13 切片 3 竞技场商店**：`cs_shop_buy` 0x29D0 加 `MoneyType 11`（竞技场奖章 = `role.pvp_point`）+ `PushCurrency` 每次货币变化多推一帧 `0x27C3`（`sc_role_update_pvppoint @0x1f3265c`，`u32 → +0xa0`，商店右上「拥有」读它），零新命令（`OnClickPvpShop @0x13037c0` = `create(20000)`，`购买` 走原 `PM_CommonShopUnit::onBuy`）| **真机**（赛场 → 竞技场 → `商店` → `转生材料` → 月亮精华 30 → `购买` 1 个：服务端 `shop=20000 goods=52003 money_type=11 cost=30 pvp_point=140->110`、面板「拥有」140→**110**、库 `pvp_point=110` / `item 20018 ×1` / `shop_purchase (1,52003,1)`）+ 断言（vs 步骤 20b 五条、persistence 阶段 17 两条）|
+| `d2be3b2` | **道具增量同步**：`World::PushItems` 在 `GrantRewards` 的七个调用点后面跟一帧 **`0x2975 sc_item_new`**（`u16 count` + 每 stack `u64 uid` + 38 字节 record；命中 uid 就覆盖，不清包——`0x2984`/`sc_item_bag` 会先删光所有 `ItemData`，开着的面板会拿野指针），修掉「买完/领完背包要重登才看到」| **真机**（再买 1 个月亮精华：`push cmd=0x2975 out=48B` 紧跟 `0x29d0`，不重登开背包 `×1 → ×2`，库 `item 20018 = 2`、`pvp_point=80`）+ 断言（vs 13d、20b 各一条）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（127 条断言）+
+`python3 tools/vertical_slice.py <port> <account>`（129 条断言）+
 `python3 tools/persistence_check.py`（十七阶段 83 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
@@ -227,8 +229,9 @@ PreReadString          0x1129074
 
 **下一个可做的**（按性价比）：邮件线上产出渠道（半天，M10 缺口 7）→ 转生
 （打开道馆 11–16 章，需 `ger_rank`/`superger`）→ 13.4 免费挑战/等级查询
-（45 级才开，低优先）→ 购买后的背包刷新（`0x2984` 能不能在非 loading 场景推，
-见 `M13_ARENA.md` §6.10）→ 充值 → 动作流。
+（45 级才开，低优先）→ 充值 → 动作流。
+~~购买后的背包刷新~~ **已做**（`d2be3b2`：`0x2975` 增量帧，规格
+`PROTOCOL_REAL.md`「追加五」）；`0x2984` 永远不要拿来刷，它会清空整个 `ItemData` 表。
 
 ### 5.1 已完成（**不要重做**，只差两张截图）
 
@@ -831,13 +834,20 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   改成了 12（`update role set level=12 where id=1`，改前备份在
   `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态
   就 `cp /tmp/pkq-db-before-level.db data/pkq.db`（记得先停服）。
-- **客户端现在停在「主城」**（2026-11-09 20:4x，M13 切片 3 收尾）：竞技场商店
-  买过 1 个月亮精华，面板「拥有」140→110 已验，最后返回主城看顶栏
-  （`7.19千 / 9400 / 700 / 120/120`）。竞技场打过 3 场（+ 本轮 0 场），
-  面板/结算/排名弹窗都验过。赛场 `(984,2119)` →
+- **客户端现在停在「主城」**（2026-11-10 09:2x，道具增量同步收尾）：竞技场商店
+  买过 2 个月亮精华（「拥有」110→**80**），第 2 次买完**不重登**开背包看到
+  `20018 ×1 → ×2`（`0x2975` 真机验），最后返回主城看顶栏
+  （`7.19千 / 9400 / 700 / 120/120`）。竞技场打过 3 场（新的一天，`剩余次数` 已回
+  `15/15`，`距离下次领奖` 也重新计时）。赛场 `(984,2119)` →
   竞技场卡 `(540,340)` → `商店` `(250,390)`，返回箭头 `(990,247)`；
   结算页 `确定` 的命中区在 `(540,1580)`（不是 1500），排名弹窗 `确认` 在
   `(500,1425)`。会话活着。
+  本轮模拟器又自己死过一次，`$HOME/android-sdk/emulator/emulator -avd pkq
+  -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect` 起回来
+  （`-no-snapshot` 会丢掉快照，开机后必须重跑 `m5_launch.sh`）。**注意
+  `m5_launch.sh` 会自己起服务端**（`nohup ... > /tmp/pkq_srv.log`），所以改完代码
+  重启后先看 `pgrep -f "port 12381"` 和 `lsof -p <pid> | grep pkq_srv.log`，
+  别对着自己那份 `/tmp/pkq_*.log` 找日志。
   **道馆的真机状态**：第 1 章（枯叶）和第 2 章（彩虹）已通关，卡片都是 `扫荡`；
   第 3 章（红莲）是 `挑战`；背包里有 `7804/7230/7805/7270` 各 1。
   服务端一重启就必须重跑 `bash tools/m5_launch.sh`（本轮模拟器中途死过一次，
@@ -873,19 +883,19 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   红点滞后，重开面板才回正。
 - `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
-- 服务端 `12381` 现在跑的是**本轮最终二进制（schema v18，M13 切片 3）**：
-  `cs_shop_buy` 多了 `MoneyType 11`（充 `role.pvp_point`）+ `PushCurrency` 多了
-  一帧 `0x27C3`。角色 1 现状：`pvp_rank=1996`、`pvp_best_rank=1996`、
-  `pvp_day=20261109`、`pvp_used=4`（今天还剩 11 场）、`badge=700`、
-  **`pvp_point=110`**（本轮在竞技场商店花 30 买了 1 个月亮精华）、
+- 服务端 `12381` 现在跑的是**本轮最终二进制（schema v18，道具增量同步 `d2be3b2`，
+  由 `m5_launch.sh` 自己起的，日志在 `/tmp/pkq_srv.log`）**：`cs_shop_buy` 有
+  `MoneyType 11`（充 `role.pvp_point`），`PushCurrency` 多一帧 `0x27C3`，
+  七个发奖点后面都跟一帧 `0x2975 sc_item_new`。角色 1 现状：
+  `pvp_rank=1996`、`pvp_best_rank=1996`、`badge=700`、
+  **`pvp_point=80`**（本轮竞技场商店买了 2 次月亮精华，各 30）、
+  `pvp_day/pvp_used` 已翻到新一天（面板 `剩余次数 15/15`）、
   `guide_state=189`，钻石 **9400**、金币 7194；
-  `shop_purchase` 两行 `(1, 20058, 1)`（老）与 **`(1, 52003, 1)`**（本轮），
-  背包多一件 **`20018`（月亮精华）×1**；
-  `dojang_daily` 一行 `(role 1, day 20261109, sweeps_used 1, bought 2)`，
-  背包 `7804/7230` 各 2。整库备份：竞技场商店前
-  `/tmp/pkq-db-before-arena-shop.db`（另有买次数前/引导状态前/v16 快照）。
-  **买完东西背包不刷新**（`cs_shop_buy` 只回 status，客户端不重发 0x2969；
-  真机 9 件里只看到 6 件，重登才回正），见 `M13_ARENA.md` §6.10。
+  `shop_purchase` 两行 `(1, 20058, 1)`（更早）与 **`(1, 52003, 2)`**，
+  背包 **`20018`（月亮精华）×2**；
+  `dojang_daily` 仍是上一轮那行（`day 20261109`），跨天后 `剩余扫荡次数` 会自己回满。
+  整库备份：`/tmp/pkq-db-before-arena-shop.db`（买第 1 个之前）、
+  `/tmp/pkq-db-before-item-push.db`（买第 2 个之前）。
   要接着做别的模块，改服务端就必须
   `pkill -f "pkq-server --port 12381"` 重起 + `bash tools/m5_launch.sh` 冷启动。
   模拟器这次自己死过一次，`$HOME/android-sdk/emulator/emulator -avd pkq
