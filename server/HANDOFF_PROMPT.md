@@ -39,18 +39,18 @@ M12_GUIDE.md、M11_DOJANG.md、M9_ECONOMY.md、M10_MAIL.md、M8_DUNGEONS.md）�
   python3 tools/vertical_slice.py 12384 vs1   # 136 条
   python3 tools/vertical_slice.py 12384 vs2   # 同一个 db 换账号再跑
   pkill -f "port 12384"
-  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 二十阶段 92 条
+  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 二十阶段 93 条
 两个脚本都拒绝 12381（手机在用的库）。
 
 硬环境：服务端 12381 跑最新二进制（schema v19），由 m5_launch.sh 自己起，日志在
   ./build/pkq-server --port 12381 --http-ports 80,11010,12380 --advertise-ip 127.0.0.1 --db data/pkq.db
   → /tmp/pkq_srv.log（别对着自己重定向的那份找日志）
-data/pkq.db：role 1（vsh11106）等级 12、钻石 9382、金币 9407、badge 1820、pvp_point 100、
-pvp_rank/best 1996、pvp 次数已翻新一天（15/15，`pvp_day=20261110`）、`nanm_buff_percent=5`
-（世界BOSS 已鼓舞 +5%）、guide_state 189、月亮精华(20018) ×2、邮箱只剩两封旧演示邮件（id 6/7）、
-`world_boss=(1,vsh11106,1094,0)`。
-模拟器 emulator-5554（-gpu swiftshader_indirect），客户端停在「世界BOSS」面板（`已鼓舞 / +5%`），
-会话活着。
+data/pkq.db：role 1（vsh11106）等级 12、钻石 9382、金币 14407、badge 1820、pvp_point 100、
+pvp_rank/best 1996、pvp 次数已翻新一天（15/15，`pvp_day=20261110`）、`nanm_buff_percent=0`
+（赛季翻篇已清）、guide_state 189、月亮精华(20018) ×2、邮箱只剩两封旧演示邮件（id 6/7）、
+`world_boss` 空、`world_boss_season.end_time` 是未来时间。
+模拟器 emulator-5554（-gpu swiftshader_indirect），客户端停在「世界BOSS」面板（`未鼓舞 / +0%`，
+新赛季），会话活着。
 改服务端必须 pkill 重起 + bash tools/m5_launch.sh 冷启动（约 3 分钟），否则会话是死的。
 
 坑：结算类回包的兵表不能空（loadArmy SIGSEGV），一律用 WriteStructDatas；protocol.yaml 的

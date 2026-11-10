@@ -1473,6 +1473,26 @@ def main() -> int:
             "a new season clears the 鼓舞 buff",
             buff_after_season == 0 and buff_row_after == 0,
             f"open={buff_after_season} row={buff_row_after}")
+        # A rollover that happens while the server is *running* (the 1 Hz tick)
+        # has to write the new deadline back: it used to leave the expired
+        # end_time in the row, so the next startup rolled the season a second
+        # time and silently dropped the fresh board and the buff again.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE world_boss_season SET end_time = ? WHERE id = 1",
+                    (int(time.time()) + 2,))
+        con.commit()
+        con.close()
+        server.start()
+        time.sleep(5)  # let the tick (1 Hz) notice the deadline
+        con = sqlite3.connect(args.db)
+        tick_end = con.execute(
+            "SELECT end_time FROM world_boss_season WHERE id = 1").fetchone()[0]
+        con.close()
+        failures += not step(
+            "a tick rollover writes the new deadline back to the row",
+            tick_end > int(time.time()) + 3000,
+            f"end_time={tick_end} now={int(time.time())}")
     finally:
         server.stop()
 

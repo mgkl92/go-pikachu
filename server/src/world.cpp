@@ -407,6 +407,11 @@ void World::RollNanmSeasonIfDue(bool force) {
   }
   nanm_end_time_ = now + nanm_duration_;
   nanm_last_hitter_ = 0;
+  // Persist the new deadline here and not only in the startup path: the tick
+  // rolls a season too (every kTicksPerAutosave), and a row left holding the
+  // expired end_time made the next startup roll the season a *second* time -
+  // which silently cleared the fresh board and the 勇气鼓舞 percent again.
+  SaveNanmSeason();
 }
 
 void World::SettleNanmSeasonBoard() {

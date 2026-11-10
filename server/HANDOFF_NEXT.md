@@ -70,7 +70,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `d2be3b2` | **道具增量同步**：`World::PushItems` 在 `GrantRewards` 的七个调用点后面跟一帧 **`0x2975 sc_item_new`**（`u16 count` + 每 stack `u64 uid` + 38 字节 record；命中 uid 就覆盖，不清包——`0x2984`/`sc_item_bag` 会先删光所有 `ItemData`，开着的面板会拿野指针），修掉「买完/领完背包要重登才看到」| **真机**（再买 1 个月亮精华：`push cmd=0x2975 out=48B` 紧跟 `0x29d0`，不重登开背包 `×1 → ×2`，库 `item 20018 = 2`、`pvp_point=80`）+ 断言（vs 13d、20b 各一条）|
 
 | `c6d3c9f` | **M10 切片 3 线上产出渠道**：`World::DeliverMail`（已加载走 `Role::AddMail`+`SaveRole`，**离线走 `Repository::InsertMail`**）+ 竞技场每日排名奖励（跨天登录/tick 寄 80 钻石 + 20 竞技场奖章 + 20 徽章，然后把 `arena_daily` 写成今天/used=0，天然幂等）+ 世界首领赛季结算（清榜**之前**给 `damage > 0 && !claimed` 的角色寄 `reward_gold`）+ `GrantRewards` 新增 `20006 → role.badge` / `20041 → role.pvp_point`（星级宝箱与 `cs_mail_draw_all` 的 reputation 跟着改）| **真机**（跨天登录信封红点自己亮 → 详情「竞技场每日结算：排名 1996，战斗 4 场」+ `徽章*20;钻石*80;竞技场奖章*20` 三个图标 → 领取后钻石 9400→9480 / 徽章 700→720 / 奖章 80→100；真机打一场世界BOSS 不点宝箱 → 停服把 `end_time` 改成过去 → 冷启动 `mail delivered role=1 mail=9 source=nanm-season` + `board reset` → 领取 5000 金币，顶栏 7.19千→12.29千）+ 断言（vs 13h 三条、persistence 阶段 18 四条 / 19 两条）|
-| `8b9e07f` | **M14 世界BOSS 勇气鼓舞**：`cs_nanm_buff` 0x3075 `{u8 tier}` → 0x3076 `{u8 tier, u8 status}`（**1 = 成功**）+ 成功时推 `sc_nanm_buff_sync` 0x3088 `{u16 percent}` + `role.nanm_buff_percent`（schema **v19**）+ `sc_nanm_open` 的 `+0x4a`（已鼓舞）/`+0x4c`（百分比）+ 伤害 `× (100+percent)/100` + 赛季翻篇清掉 | **真机**（对话框三张卡：金币 3000→+1%/徽章 100、钻石 98→+5%/徽章 1000、钻石 980→+30%/徽章 10000；买第 2 张后**对话框自己关**、卡片变 `已鼓舞 / 全体加攻 +5%`、结算 `造成伤害 1.09千`（= 1042×105/100）、金币 109；冷启动后仍 `已鼓舞 / +5%`；库 `nanm_buff_percent 5`）+ 断言（vs 19b 四条、persistence 阶段 20 三条，后者用**同种子**验证 ×1.30）|
+| `8b9e07f` | **M14 世界BOSS 勇气鼓舞**：`cs_nanm_buff` 0x3075 `{u8 tier}` → 0x3076 `{u8 tier, u8 status}`（**1 = 成功**）+ 成功时推 `sc_nanm_buff_sync` 0x3088 `{u16 percent}` + `role.nanm_buff_percent`（schema **v19**）+ `sc_nanm_open` 的 `+0x4a`（已鼓舞）/`+0x4c`（百分比）+ 伤害 `× (100+percent)/100` + 赛季翻篇清掉 | **真机**（对话框三张卡：金币 3000→+1%/徽章 100、钻石 98→+5%/徽章 1000、钻石 980→+30%/徽章 10000；买第 2 张后**对话框自己关**、卡片变 `已鼓舞 / 全体加攻 +5%`、结算 `造成伤害 1.09千`（= 1042×105/100）、金币 109；冷启动后仍 `已鼓舞 / +5%`；库 `nanm_buff_percent 5`）+ 断言（vs 19b 四条、persistence 阶段 20 四条，后者用**同种子**验证 ×1.30、并用 tick 翻篇写回 `end_time` 钉住重启不再二次翻篇）|
 
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
 `python3 tools/vertical_slice.py <port> <account>`（136 条断言）+
@@ -252,7 +252,8 @@ PreReadString          0x1129074
 `role.nanm_buff_percent`（v19）同时填 `sc_nanm_open` 的 `+0x4a`（已鼓舞）和 `+0x4c`
 （百分比），伤害 `× (100+percent)/100`，赛季翻篇清掉。三张卡的价格/百分比是 CCB
 里写死的（金币 3000→+1%、钻石 98→+5%、钻石 980→+30%，各送徽章 100/1000/10000），
-用 `frida_ui_text.py` 读出来就能对。
+用 `frida_ui_text.py` 读出来就能对。**顺带修了** `RollNanmSeasonIfDue` 的 tick 翻篇
+不写回 `end_time`（原来重启会再翻一次，把新赛季榜单和刚买的鼓舞一起清掉）。
 
 ### 5.1 已完成（**不要重做**，只差两张截图）
 
@@ -855,16 +856,21 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   改成了 12（`update role set level=12 where id=1`，改前备份在
   `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态
   就 `cp /tmp/pkq-db-before-level.db data/pkq.db`（记得先停服）。
-- **客户端现在停在「世界BOSS」面板**（2026-11-10 14:1x，勇气鼓舞收尾）：面板左下
-  卡片是 `已鼓舞 / 全体加攻 +5%`，血条 `1.09千/20.34千`、`累计伤害 1.09千 5.37%`。
+- **客户端现在停在「世界BOSS」面板**（2026-11-10 14:3x，勇气鼓舞收尾）：面板左下
+  卡片是 `未鼓舞 / 全体加攻 +0%`（新赛季，见下），血条 `0/20.34千`、`累计伤害 0`。
+  本轮早些时候买卡时的面板是 `已鼓舞 / +5%`、血条 `1.09千/20.34千`（5.37%）。
   本轮真机买了两张卡（第 1 张金币 3000→+1%，第 2 张钻石 98→+5%），服务端日志：
   `nanm buff role=1 tier=1 percent=1 price=3000 currency=2 badge=+100 gold=9298
   diamond=9480 badge_total=820` / `tier=2 percent=5 price=98 currency=1 badge=+1000
   gold=9298 diamond=9382 badge_total=1820`；打一场 `造成伤害 1.09千`（= 1042×105/100）
   → 金币 +109。冷启动后面板仍是 `已鼓舞 / +5%`（`sc_nanm_open` 的 `+0x4a`/`+0x4c`）。
-  库：`role.gold 9407 / diamond 9382 / badge 1820 / pvp_point 100 /
-  nanm_buff_percent 5 / pvp_day 20261110`，`world_boss = (1,vsh11106,1094,0)`，
-  `mail` 只剩两封旧演示邮件（id 6/7）。
+  随后赛季在 tick 里翻篇（14:20，日志 `season settlement mailed 1 of 1 participants` +
+  `board reset`）：未领的宝箱变成邮件（`mail=10`，`金币*5000`，正文「世界首领赛季结束：
+  第 1 名，累计伤害 1094…」），真机领取后顶栏金币 `7.19千 → 14.40千`；同时鼓舞被清掉，
+  冷启动进面板是 `未鼓舞 / 全体加攻 +0%`、新赛季 `0/20.34千`、`距离战斗阶段还剩 00:52:20`。
+  库：`role.gold 14407 / diamond 9382 / badge 1820 / pvp_point 100 /
+  nanm_buff_percent 0 / pvp_day 20261110`，`world_boss` 空，
+  `world_boss_season.end_time` 是未来时间（tick 翻篇已写回），`mail` 只剩两封旧演示邮件（id 6/7）。
   **坐标**（本轮实测）：世界BOSS 卡 `(540,340)`、面板左下鼓舞卡 `(110,1570)`、
   对话框三张卡 `(228,1388)/(540,1388)/(852,1388)`（**中间那张被「光珠助手」浮标盖住
   一半，要点 `(430,1250)`**，点偏了会把助手面板弹出来）、对话框 `✕` `(994,644)`、
@@ -931,7 +937,7 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   红点滞后，重开面板才回正。
 - `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
-- 服务端 `12381` 现在跑的是**本轮最终二进制（schema **v19**，勇气鼓舞 M14，
+- 服务端 `12381` 现在跑的是**本轮最终二进制（schema **v19**，勇气鼓舞 M14 + tick 翻篇写回 `end_time`，
   由 `m5_launch.sh` 自己起的，日志在 `/tmp/pkq_srv.log`）**：`cs_shop_buy` 有
   `MoneyType 11`（充 `role.pvp_point`），`PushCurrency` 多一帧 `0x27C3`，
   七个发奖点后面都跟一帧 `0x2975 sc_item_new`；邮件侧有
@@ -942,12 +948,12 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `+0x4a`/`+0x4c`。角色 1 现状：
   `pvp_rank=1996`、`pvp_best_rank=1996`、`badge=1820`、
   **`pvp_point=100`**、`pvp_day=20261110 / pvp_used=0`（每日结算已把今天标记掉，
-  `剩余次数 15/15`）、**`nanm_buff_percent=5`**（已鼓舞 +5%）、
-  `guide_state=189`，钻石 **9382**、金币 **9407**；
+  `剩余次数 15/15`）、`nanm_buff_percent=0`（赛季翻篇已清）、
+  `guide_state=189`，钻石 **9382**、金币 **14407**（含赛季结算邮件那 5000）；
   `shop_purchase` 两行 `(1, 20058, 1)`（更早）与 **`(1, 52003, 2)`**，
   背包 **`20018`（月亮精华）×2**；`mail` 只剩两封旧演示邮件（id 6/7）；
-  `world_boss = (1, vsh11106, 1094, 0)`（本轮真机打的，带 +5% 鼓舞），
-  `world_boss_season = (1, <now+3600>, 0, 5020, 10, 0, 3600, 5000)`；
+  `world_boss` **空**（赛季已翻篇，1094 伤害那场进了 `mail=10` 的赛季结算邮件），
+  `world_boss_season = (1, <now+3600>, 0, 5020, 10, 0, 3600, 5000)`（tick 翻篇已写回）；
   `dojang_daily` 仍是旧那行（`day 20261109`），跨天后 `剩余扫荡次数` 会自己回满。
   整库备份：`/tmp/pkq-db-before-buff.db`（v18 → v19 迁移前）、
   `/tmp/pkq-db-before-arena-shop.db`（买第 1 个之前）、

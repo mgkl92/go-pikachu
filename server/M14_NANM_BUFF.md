@@ -77,6 +77,13 @@ u8  +0x4e   u32 +0x6c (倒计时)   u8 +0x70 (sub state)
 - 数值表：`kNanmBuffTiers`（`world.hpp`），每行 `{percent, currency, price, badge}`，
   与 §2.3 三张卡一一对应。
 
+**顺带修的坑**：`RollNanmSeasonIfDue` 以前只在启动路径（`LoadNanmState`）把新
+`end_time` 写回 `world_boss_season`，tick（1 Hz）翻篇时不写 → 库里留着已过期的
+`end_time`，**下一次启动会再翻一次**，把刚开的新赛季榜单和刚买的鼓舞一起清掉
+（本轮真机就撞上了：14:20 tick 翻篇 → 重启后 `nanm_buff_percent` 又变 0）。
+现在 `RollNanmSeasonIfDue` 自己调 `SaveNanmSeason()`，`persistence_check` 阶段 20
+最后一条把它钉住（把 `end_time` 改成 now+2，等 5 秒，库里必须是 now+3600）。
+
 ## 4. 验收
 
 | 位置 | 断言 |
@@ -84,6 +91,7 @@ u8  +0x4e   u32 +0x6c (倒计时)   u8 +0x70 (sub state)
 | `tools/vertical_slice.py` 步骤 19b（4 条）| tier 1：status 1、金币 -3000、徽章 +100、`0x3088` = 1、`sc_nanm_open` 的 `+0x4c` 0→1 且 `+0x4a` 0→1；再买 tier 1：status 2 且三个货币都不动；tier 2：status 1、钻石 -98、徽章 +1000、`+0x4c` = 5；tier 3（钱不够）：status 3 且不扣钱 |
 | `tools/persistence_check.py` 阶段 20（3 条）| 世界BOSS 战斗种子是 `(role_id << 32) ^ (++nanm_fights_)`，进程重启后 `nanm_fights_` 从 0 开始 → **同种子**可比：0% 与 30% 各打一场，伤害必须恰好 `×1.30`（484 → 629）；`cs_nanm_buff` 买 tier 2 后 SIGKILL，`+0x4c` 与库里的 `nanm_buff_percent` 都是 5、钻石 -98、徽章 +1000；赛季翻篇后两者都回 0 |
 | **真机**（2026-11-10，12381，schema v19）| 试炼窟 → 世界BOSS → 点左下 `未鼓舞` 卡（`(110,1570)`）→ 对话框三张卡（`(228,1388)/(540,1388)/(852,1388)`，注意中间那张被「光珠助手」浮标盖住一半，要点偏左的 `(430,1250)`）→ 点第 1 张：服务端 `nanm buff role=1 tier=1 percent=1 price=3000 currency=2 badge=+100 gold=9298 diamond=9480 badge_total=820`，面板 `全体加攻 +1%`；再点第 2 张：`tier=2 percent=5 price=98 currency=1 badge=+1000 gold=9298 diamond=9382 badge_total=1820`，**对话框自己关掉**、卡片变 `已鼓舞 / 全体加攻 +5%`；点 `挑战`（`(540,1760)`）→ 结算 `造成伤害 1.09千`（= 1042 × 105/100）、金币 `109`（= 伤害/10）；冷启动后再进面板仍是 `已鼓舞 / +5%`，库 `role.gold 9407 / diamond 9382 / badge 1820 / nanm_buff_percent 5`、`world_boss (1,vsh11106,1094,0)` |
+| **真机（赛季生命周期）** | 赛季在 tick 里翻篇（日志 `world-boss season settlement mailed 1 of 1 participants` + `board reset`）→ 未领的宝箱变成邮件（`mail=10`，`金币*5000`，正文「世界首领赛季结束：第 1 名，累计伤害 1094…」）→ 领取后顶栏金币 `7.19千 → 14.40千`（库 9407 → 14407）；同一时刻鼓舞被清掉：冷启动进面板是 `未鼓舞 / 全体加攻 +0%`、新赛季 `0/20.34千`、`距离战斗阶段还剩 00:52:20`，库 `nanm_buff_percent=0`、`world_boss` 空、`world_boss_season.end_time` 是**未来**时间（tick 翻篇已写回）|
 
 ## 5. 缺口
 
