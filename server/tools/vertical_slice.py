@@ -179,7 +179,7 @@ class Client:
         # They may arrive between request/reply pairs; buffer them instead of
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
-                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3):
+                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -516,6 +516,33 @@ def currency_pushes(client: "Client") -> tuple[int | None, int | None, int | Non
     if gold_frame is not None:
         diamond = Reader(gold_frame.payload).u32()
     return coin, badge, diamond
+
+
+def item_new_pushes(client: "Client") -> list[tuple[int, int, int]]:
+    """Read the sc_item_new (0x2975) frames queued by the last call.
+
+    ItemManager::onServerMsgRecv @0x1db01c0 dispatches 0x2975 to sc_item_new
+    @0x1daa6f8, which reads a u16 count and then, per item, a u64 uid plus
+    ReadFromItemSteam(b=1) -- the same 38-byte record WriteItemRecord emits. It
+    updates the ItemData it finds by uid instead of clearing the bag, so a grant
+    can reach an open bag panel without a relog.
+    """
+    client.call(CMD_VERSION)  # flush: pushes ride behind the next reply
+    out = []
+    for frame in client.pushes:
+        if frame.cmd != 0x2975:
+            continue
+        r = Reader(frame.payload)
+        for _ in range(r.u16()):
+            uid = r.u64()
+            record = r.pos
+            item_id = r.u16()
+            r.u16()   # level
+            r.u8()    # rank
+            count = r.u32()
+            r.pos = record + 38  # ItemData::ReadFromItemSteam(b=1) is 38 bytes
+            out.append((uid, item_id, count))
+    return out
 
 
 def pvppoint_push(client: "Client") -> int | None:
@@ -1593,14 +1620,23 @@ def run(port: int, account: str) -> bool:
     failures += not step("an empty mailbox answers an empty list, not an error",
                          mail_info(client, MAIL_BOX + 1)["mails"] == [],
                          f"box2={mail_info(client, MAIL_BOX + 1)}")
+    client.pushes.clear()   # the 0x2975 assertion below only trusts this claim
     claim = mail_draw(client, mail_id)
     bag_after_mail = dict(bag_items(client))
+    mail_items = dict((item_id, count) for _, item_id, count in item_new_pushes(client))
     failures += not step(
         "cs_mail_draw_reward pays the reward map into the bag",
         claim == 1 and bag_after_mail.get(MAIL_ITEM, 0)
         == bag_before_mail.get(MAIL_ITEM, 0) + MAIL_ITEM_COUNT,
         f"status={claim} item {bag_before_mail.get(MAIL_ITEM, 0)} -> "
         f"{bag_after_mail.get(MAIL_ITEM, 0)}")
+    # The bag only refreshes on cs_item_bag and the client never resends that
+    # while a panel is open, so the claim has to push sc_item_new (0x2975) with
+    # the stack's new count.
+    failures += not step(
+        "the claim announces the stack with sc_item_new (0x2975)",
+        mail_items.get(MAIL_ITEM) == bag_after_mail.get(MAIL_ITEM),
+        f"push={mail_items} bag={bag_after_mail.get(MAIL_ITEM)}")
     failures += not step("a claimed mail leaves the box and the counter",
                          mail_unread(client) == [0] * 5
                          and mail_info(client, MAIL_BOX)["mails"] == [],
@@ -1998,6 +2034,7 @@ def run(port: int, account: str) -> bool:
     client.pushes.clear()
     arena_buy = shop_buy(client, SHOP_ARENA_ID, goods_id, 2)
     push_pvp_point = pvppoint_push(client)
+    shop_item_pushes = dict((item_id, count) for _, item_id, count in item_new_pushes(client))
     snap_after_arena_shop = role_snapshot(client)
     bag_after_arena_shop = dict(bag_items(client))
     rows_after_arena_shop = shop_buy_num(client)
@@ -2021,6 +2058,10 @@ def run(port: int, account: str) -> bool:
         any(row[0] == SHOP_ARENA_ID and row[1] == goods_id and row[2] == 2
             for row in rows_after_arena_shop),
         f"rows={rows_after_arena_shop}")
+    failures += not step(
+        "the purchase announces the stack with sc_item_new (0x2975)",
+        shop_item_pushes.get(reward_item) == bag_after_arena_shop.get(reward_item),
+        f"push={shop_item_pushes} bag={bag_after_arena_shop.get(reward_item)}")
     # A short wallet is refused with the generic 其它货币不足, the only status
     # xml/description/shopresult offers for a currency it does not name, and the
     # refusal must not charge anything.

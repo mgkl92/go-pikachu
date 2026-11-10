@@ -447,6 +447,20 @@ inline constexpr uint8_t kResetDungeonRefused = 2;
 inline constexpr uint8_t kBossRewardOk = 1;
 inline constexpr uint8_t kBossRewardRefused = 2;
 inline constexpr uint16_t kCmdItemBag = 0x2969;
+// sc_item_new (0x2975) is the *incremental* item frame: ItemManager::onServerMsgRecv
+// @0x1db01c0 dispatches 0x2975 (the only command id in the `0x2974 < cmd < 0x2976`
+// branch) to sc_item_new @0x1daa6f8 after setting ItemManager+0x58 = 1, which is
+// the flag that marks the parsed ItemData as "new". The frame is
+//   u16 count, then per item u64 uid + ItemData::ReadFromItemSteam(buf, b=1),
+// i.e. exactly the per-item half of the bag frame (see WriteItemRecord). Unlike
+// 0x2984/sc_item_bag it does not call removeAllObjects/_M_erase first: it looks
+// the uid up and rewrites the ItemData it finds, creating one when the uid is
+// unknown (the getItemDataByUID miss at 0x1daa7b0 allocates a fresh ItemData).
+// That is why a grant can ride on this frame
+// while a panel is open -- the full bag refresh would drop every ItemData a
+// panel is holding. The MVP keeps uid == itemID, so a stack update is just
+// (itemID, new count).
+inline constexpr uint16_t kScItemNew = 0x2975;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
@@ -674,6 +688,10 @@ class World {
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out);
+  // 0x2975 sc_item_new: u16 count + one (u64 uid, WriteItemRecord) per granted
+  // stack, without the bag wipe. Called after a reward is credited so the bag
+  // panel shows it without a relog.
+  void PushItems(SessionState* session, const std::vector<const RewardEntry*>& items);
   // 16-field item record matching ItemData::ReadFromEquipSteam(buf, b=0).
   void WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
                         SerBuffer* out);

@@ -508,3 +508,32 @@ vtable 槽位给出**名字**和**声明顺序**，但服务端的**写入顺序
 | **两者都有**（可生成完整桩） | **1,077** | **79.5%** |
 
 匹配规则：`cs_xxx` → `sc_xxx`，优先**同一 owner 类**（如 `Proto_maze::cs_maze_buy` → `Proto_maze::sc_maze_buy`），否则取任意同名后缀。
+
+## 追加五：`0x2975 sc_item_new`（增量道具帧）
+
+**别用 `0x2984`/`0x296A` 刷背包**：`ItemManager::sc_item_bag @0x1db0094` 在 `b == 1` 时先
+`CCArray::removeAllObjects` + `_M_erase` 把**所有** `ItemData` 删掉重建
+（还会 `updateResolveCoin` + `sortItemDataArray`），任何正开着面板、手里握着 `ItemData*`
+的 UI 都会拿到野指针。它只适合 loading 场景（`TK_SceneLoading::initData` 注册 `0x2984`）。
+
+**增量帧是 `0x2975`**：`ItemManager::onServerMsgRecv @0x1db01c0` 里唯一落在
+`0x2974 < cmd < 0x2976` 分支的命令号，处理前先把 `ItemManager+0x58` 置 1（= 让新解析出来的
+`ItemData` `setIsNew(true)`，也就是背包红点），然后调 `sc_item_new @0x1daa6f8`：
+
+```
+u16 count
+count × {
+  u64 uid                              // getItemDataByUID 先查
+  ItemData::ReadFromItemSteam(b=1)     // 38 字节，字段见 WriteItemRecord
+}
+```
+
+- uid 命中 → 复用那个 `ItemData`，只按新 record 覆盖（`setItemNumber` 就是数量）；
+  uid 未命中 → `operator_new(0xa8)` 新建、插进 `+0x478` 的 map 和 `+0x170` 的数组
+  （`sendTheDataToArray` 再按 `getItemType` 分流）。
+- 所以「发奖」只要发**被改动的那几个 stack**（MVP 里 `uid == itemID`），不需要整包刷新。
+- 服务端入口是 `World::PushItems`（`kScItemNew` = 0x2975），`GrantRewards` 的**七个**调用点
+  （星级箱 / 章节 boss 箱 / 道馆打 / 道馆扫荡 / 商店 / 邮件领取 / 批量领取）都会跟一帧。
+  没它也照样能玩，只是**买完/领完东西背包要重登才看得到**（真机验过：9 件只显示 6 件）。
+- 回包顺序：`[net] cmd=0x29d0 -> out=1B` 之后紧跟 `push cmd=0x2975 out=48B`
+  （2 + 8 + 38 = 一个 stack），再是 `0x277d/0x277f/0x27c3` 三帧货币。

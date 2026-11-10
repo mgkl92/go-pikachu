@@ -998,6 +998,33 @@ void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
   }
 }
 
+void World::PushItems(SessionState* session, const std::vector<const RewardEntry*>& items) {
+  Role* role = RoleOf(session);
+  if (role == nullptr || items.empty()) return;
+  // See kScItemNew: the frame is u16 count + one (u64 uid, 38-byte record) per
+  // stack, and the handler rewrites the ItemData it already has instead of
+  // clearing the bag, so the panel open at the time keeps its nodes. A reward
+  // list can name the same item twice, and the count below has to match the
+  // number of records actually written, so collect the ids first.
+  std::vector<uint32_t> ids;
+  ids.reserve(items.size());
+  for (const RewardEntry* entry : items) {
+    if (entry == nullptr) continue;
+    if (std::find(ids.begin(), ids.end(), entry->value) != ids.end()) continue;
+    if (role->FindItem(entry->value) == nullptr) continue;
+    ids.push_back(entry->value);
+  }
+  if (ids.empty()) return;
+  SerBuffer frame;
+  frame.WriteU16(static_cast<uint16_t>(ids.size()));
+  for (uint32_t item_id : ids) {
+    const ItemStack* stack = role->FindItem(item_id);
+    frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
+    WriteItemRecord(static_cast<uint64_t>(item_id), *stack, &frame);
+  }
+  QueuePush(session->id, kScItemNew, frame.raw());
+}
+
 void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
                              SerBuffer* out) {
   // ItemData::ReadFromEquipSteam(buf, b=0) @0x1ca8a28 - unlike the bag record the
@@ -1741,6 +1768,9 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
   }
 
   const GrantedRewards granted = GrantRewards(role, reward->entries);
+  // The bag only refreshes on cs_item_bag (0x2969) and the client does not
+  // resend that while a panel is open, so a grant must say what it added.
+  PushItems(session, granted.items);
   repository_->SaveRole(*role);
 
   out->WriteU8(kStarRewardOk);
@@ -1800,6 +1830,9 @@ void World::OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBu
     return;
   }
   const GrantedRewards granted = GrantRewards(role, chapter->boss_rewards);
+  // The bag only refreshes on cs_item_bag (0x2969) and the client does not
+  // resend that while a panel is open, so a grant must say what it added.
+  PushItems(session, granted.items);
   role->ClaimBossReward(chapter_id);
   repository_->SaveRole(*role);
 
@@ -2743,6 +2776,9 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
   damage_dealt = std::min<uint32_t>(damage_dealt, boss.max_hp);
   if (damage_dealt == 0) damage_dealt = 1;  // the settlement shows a real number
   const GrantedRewards granted = GrantRewards(role, loot);
+  // The bag only refreshes on cs_item_bag (0x2969) and the client does not
+  // resend that while a panel is open, so a grant must say what it added.
+  PushItems(session, granted.items);
   // A win is what opens the next chapter, so it has to survive a restart: the
   // state rides in dojang_clear (schema v13) and the SaveRole below also carries
   // the loot into the bag.
@@ -2805,6 +2841,9 @@ void World::OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out
     loot.push_back(RewardEntry{1, chapter->reward_item2, 1});
   }
   const GrantedRewards granted = GrantRewards(role, loot);
+  // The bag only refreshes on cs_item_bag (0x2969) and the client does not
+  // resend that while a panel is open, so a grant must say what it added.
+  PushItems(session, granted.items);
   // The sweep consumed a daily counter and paid items, so both have to land
   // before the reply: the 1 Hz autosave would otherwise lose a sweep if the
   // process is killed right after the popup appears.
@@ -3101,6 +3140,9 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
       break;  // unreachable: the switch above refused every other currency
   }
   const GrantedRewards granted = GrantRewards(role, scaled);
+  // The bag only refreshes on cs_item_bag (0x2969) and the client does not
+  // resend that while a panel is open, so a grant must say what it added.
+  PushItems(session, granted.items);
   for (const RewardEntry& entry : scaled) {
     if (entry.type != 0) continue;  // type 1 was handled by GrantRewards
     const GerProto* proto = catalog_->FindGer(entry.value);
@@ -3205,6 +3247,9 @@ void World::OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* ou
     entries.push_back(RewardEntry{2, stack.item_id, stack.count});
   }
   const GrantedRewards granted = GrantRewards(role, entries);
+  // The bag only refreshes on cs_item_bag (0x2969) and the client does not
+  // resend that while a panel is open, so a grant must say what it added.
+  PushItems(session, granted.items);
   for (const ItemStack& stack : gers) {
     const GerProto* proto = catalog_->FindGer(stack.item_id);
     if (proto == nullptr) {
@@ -3274,6 +3319,9 @@ void World::OnMailDrawAll(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // diamond were accumulated above only for the reply, which needs them as
   // numbers rather than as bag stacks.
   const GrantedRewards granted = GrantRewards(role, entries);
+  // The bag only refreshes on cs_item_bag (0x2969) and the client does not
+  // resend that while a panel is open, so a grant must say what it added.
+  PushItems(session, granted.items);
   std::vector<std::pair<uint32_t, uint32_t>> items;
   items.reserve(granted.items.size());
   for (const RewardEntry* entry : granted.items) items.emplace_back(entry->value, entry->count);
