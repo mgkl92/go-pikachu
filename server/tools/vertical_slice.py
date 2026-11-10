@@ -2628,23 +2628,30 @@ def run(port: int, account: str) -> bool:
 
     # 21b. 补签 (cs_dSign_reSign 0x420A). The dialog charges the card's xml/sign
     # `price` and pays that day's rewards; the request carries the month card's
-    # start time plus the day. A second claim answers 3 (已经补签过). Yesterday is
-    # used so the success path never depends on the future, and it may belong to
-    # the previous month (the server keys daily_sign by the full date).
-    yday_tm = time.localtime(time.time() - 86400)
-    yday = yday_tm.tm_mday
-    ystart = int(time.mktime((yday_tm.tm_year, yday_tm.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+    # start time plus the day. A second claim answers 3 (已经补签过). The day is
+    # *chosen*, not hard-coded: xml/sign's prices are 100..10000 and this wallet is
+    # whatever the steps above left it, so the check picks the cheapest day of the
+    # current month that is still unsigned and that the wallet can pay for. When no
+    # card is affordable the reply has to be the 钻石不足 refusal (2) and nothing may
+    # move.
+    month_start = month_after["start"] if month_after else 0
+    unsigned_cost = sorted(
+        (sign_day_price(day), day) for day in range(1, 32)
+        if sign_day_price(day) > 0
+        and not expected_bitmap & (1 << (day - 1))
+        and sign_day_price(day) <= sign_before["gold"])
+    resign_day = unsigned_cost[0][1] if unsigned_cost else 0
     resign_before = role_snapshot(client)
     bag_before_resign = dict(bag_items(client))
     client.pushes.clear()
-    resign_result = dsign_resign(client, ystart, yday)
+    resign_result = dsign_resign(client, month_start, resign_day if resign_day else 1)
     resign_after = role_snapshot(client)
     resign_pushes = list(client.pushes)
     bag_after_resign = dict(bag_items(client))
-    resign_repeat = dsign_resign(client, ystart, yday)
+    resign_repeat = dsign_resign(client, month_start, resign_day if resign_day else 1)
     resign_info = dsign_info(client)
-    expected_resign = sign_day_rewards(yday)
-    resign_price = sign_day_price(yday)
+    expected_resign = sign_day_rewards(resign_day) if resign_day else []
+    resign_price = sign_day_price(resign_day) if resign_day else 0
     resign_coin = sum(value for kind, value, _ in resign_result["rewards"] if kind == 1)
     resign_diamond = sum(value for kind, value, _ in resign_result["rewards"] if kind == 2)
     resign_badge = sum(value for kind, value, _ in resign_result["rewards"] if kind == 3)
@@ -2652,16 +2659,16 @@ def run(port: int, account: str) -> bool:
                     if kind == 6}
     failures += not step(
         "cs_dSign_reSign charges the day's price and pays its xml/sign row",
-        resign_result["status"] == 1 and resign_result["trailing"] == 0
-        and resign_result["chips"] == 0
-        and [(kind, value) for kind, value, _ in resign_result["rewards"]] == expected_resign
-        and resign_price > 0
-        and resign_after["gold"] == resign_before["gold"] - resign_price + resign_diamond
-        and resign_after["coin"] == resign_before["coin"] + resign_coin
-        and resign_after["badge"] == resign_before["badge"] + resign_badge,
-        f"status={resign_result['status']} rewards={resign_result['rewards']} "
-        f"want={expected_resign} price={resign_price} diamond "
-        f"{resign_before['gold']}->{resign_after['gold']} coin "
+        (resign_result["status"] == 1 and resign_result["trailing"] == 0
+         and resign_result["chips"] == 0
+         and [(kind, value) for kind, value, _ in resign_result["rewards"]] == expected_resign
+         and resign_after["gold"] == resign_before["gold"] - resign_price + resign_diamond
+         and resign_after["coin"] == resign_before["coin"] + resign_coin
+         and resign_after["badge"] == resign_before["badge"] + resign_badge)
+        if resign_day else resign_result["status"] == 2,
+        f"day={resign_day} status={resign_result['status']} "
+        f"rewards={resign_result['rewards']} want={expected_resign} price={resign_price} "
+        f"diamond {resign_before['gold']}->{resign_after['gold']} coin "
         f"{resign_before['coin']}->{resign_after['coin']}")
     failures += not step(
         "the 补签 item rewards reach the bag (0x2975 push)",
@@ -2673,20 +2680,19 @@ def run(port: int, account: str) -> bool:
         f"pushes={[hex(p.cmd) for p in resign_pushes]}")
     failures += not step(
         "a second cs_dSign_reSign for the same day answers 3 (已经补签过)",
-        resign_repeat["status"] == 3, f"status={resign_repeat['status']}")
-    current_month_same = (yday_tm.tm_year == local_now.tm_year
-                          and yday_tm.tm_mon == local_now.tm_mon)
+        resign_repeat["status"] == 3 if resign_day else resign_repeat["status"] == 2,
+        f"day={resign_day} status={resign_repeat['status']}")
     month_resign = resign_info["months"][0] if resign_info["months"] else None
     want_resign_bitmap = expected_bitmap
-    if current_month_same:
-        want_resign_bitmap |= 1 << (yday - 1)
+    if resign_day:
+        want_resign_bitmap |= 1 << (resign_day - 1)
     failures += not step(
         "the 补签 day joins the history total (and the bitmap when in this month)",
-        resign_info["consumed"] and resign_info["history_total"] == 2
+        resign_info["consumed"] and resign_info["history_total"] == (2 if resign_day else 1)
         and month_resign is not None and month_resign["bitmap"] == want_resign_bitmap,
         f"total={resign_info['history_total']} bitmap="
         f"{hex(month_resign['bitmap']) if month_resign else None} "
-        f"want={hex(want_resign_bitmap)} sameMonth={current_month_same}")
+        f"want={hex(want_resign_bitmap)} day={resign_day}")
 
     # 21c. Slice 3: the 7-day box (0x420C), the monthly box (0x420E) and the 喂养
     # report (0x4210). This account has two consecutive signed days, so the 7-day
@@ -2787,10 +2793,11 @@ def run(port: int, account: str) -> bool:
 
     # 22b. Condition evaluation. This account is level 1 and has cleared chapter
     # 1001 (the battle steps above take both of its dungeons to 3 stars), so the
-    # two supported condition types are both observable on the same reply:
+    # two table-driven condition types are both observable on the same reply:
     #   20001 冲级狂人 I  = 等级达到10  -> 进行中 (2), value = 等级
     #   20085 战无不胜1   = 通关第1章   -> 可领取 (3), value = 1
-    # Every other condition type (2xxx/8xx/1xxx) stays at 0 progress.
+    # 活跃度 (2222) and 竞技场挑战 (2011) are exercised in 22e; every other
+    # condition type (2xxx/8xx/1xxx) stays at 0 progress.
     by_id = {task_id: (status, value)
              for section in sections for task_id, status, value in section}
     level_task, chapter_task = tasks.get(20001), tasks.get(20085)
@@ -2860,6 +2867,90 @@ def run(port: int, account: str) -> bool:
         f"status={repeat_claim['status']} rewards={repeat_claim['rewards']} "
         f"diamond={task_after['gold']}->{task_after_repeat['gold']} "
         f"info={claimed_row}")
+
+    # 22e. 活跃度 boxes (M16 slice 2). 活跃度 is the bag stack of `xml/item` 20038, so
+    # the boxes need a real source of it: condition 2011 (在竞技场中挑战 N 位对手) is
+    # the only daily family whose counter this server already tracks, and the arena
+    # fight in step 20 spent one attempt today. The four rows carrying it pay their
+    # 活跃度 (70 in this table), which opens the first box of the level-12 band
+    # (70001 = 40) and leaves 70002/70003 shut.)
+    activity_rows = sorted(task_id for task_id, row in tasks.items()
+                           if row["condition"][0] == 2011)
+    bag_before_activity = dict(bag_items(client))
+    activity_claims = [(task_id, task_operate(client, 2, task_id))
+                       for task_id in activity_rows]
+    bag_after_activity = dict(bag_items(client))
+    want_activity = sum(count for task_id in activity_rows
+                        for item_id, count in tasks[task_id]["rewards"]
+                        if item_id == 20038)
+    boxes_sections, boxes_consumed = task_info(client)
+    boxes_by_id = {task_id: (status, value) for section in boxes_sections
+                   for task_id, status, value in section}
+    box1, box2, box3 = tasks[70001], tasks[70002], tasks[70003]
+
+    def want_box_state(row: dict) -> tuple[int, int]:
+        """(status, value) the panel paints for one box at the current 活跃度.
+
+        PM_LayerTaskMain::updateTaskBoxStatus @0x18200c0 maps the row's status to
+        the sprite (3 = open, 1/2 = close, anything else = empty) and
+        updateOneTaskBoxStatus reads `value` for the popup, so the same
+        min(count, want) rule as every other condition applies.
+        """
+        want = row["condition"][1]
+        return (3 if want_activity >= want else 2, min(want_activity, want))
+
+    wallet_before_box = role_snapshot(client)
+    bag_before_box = dict(bag_items(client))
+    refused_box = task_operate(client, 2, 70003)
+    failures += not step(
+        "the 活跃度 daily family pays its stack and the boxes follow it",
+        len(activity_rows) == 4
+        and all(result["status"] == 4 for _, result in activity_claims)
+        and bag_after_activity.get(20038) == bag_before_activity.get(20038, 0) + want_activity
+        and want_activity >= box1["condition"][1]
+        and boxes_consumed
+        and boxes_by_id.get(70001) == want_box_state(box1)
+        and boxes_by_id.get(70002) == want_box_state(box2)
+        and boxes_by_id.get(70003) == want_box_state(box3)
+        and refused_box["status"] == want_box_state(box3)[0]
+        and refused_box["rewards"] == [],
+        f"rows={activity_rows} claims={[r['status'] for _, r in activity_claims]} "
+        f"activity={bag_after_activity.get(20038)} want={want_activity} "
+        f"70001={boxes_by_id.get(70001)}/{want_box_state(box1)} "
+        f"70002={boxes_by_id.get(70002)}/{want_box_state(box2)} "
+        f"70003={boxes_by_id.get(70003)}/{want_box_state(box3)} "
+        f"refused={refused_box['status']}")
+
+    # 22f. Claiming a box is the same cs_task_operate frame the reward popup sends
+    # (TK_LayerRewardMore::onCommitClicked @0x1d34158 -> cs_task_operate(2, taskId)),
+    # and its payout is the box row of xml/task. Status 4 from here on is what turns
+    # the sprite into the empty box on the next panel build.
+    box_claim = task_operate(client, 2, 70001)
+    wallet_after_box = role_snapshot(client)
+    bag_after_box = dict(bag_items(client))
+    want_box_rewards = task_wire_rewards(box1["rewards"])
+    want_box_gold = sum(count for item_id, count in box1["rewards"] if item_id == 20007)
+    want_box_diamond = sum(count for item_id, count in box1["rewards"] if item_id == 20008)
+    want_box_items = {item_id: count for item_id, count in box1["rewards"]
+                      if item_id not in (20006, 20007, 20008, 20041)}
+    boxes_after_claim, _ = task_info(client)
+    box1_after = next(((status, value) for section in boxes_after_claim
+                       for task_id, status, value in section if task_id == 70001), None)
+    failures += not step(
+        "a box claims through cs_task_operate and pays its xml/task row",
+        box_claim["type"] == box1["type"] and box_claim["task_id"] == 70001
+        and box_claim["status"] == 4 and box_claim["trailing"] == 0
+        and [(kind, value) for kind, value, _ in box_claim["rewards"]] == want_box_rewards
+        and wallet_after_box["gold"] == wallet_before_box["gold"] + want_box_diamond
+        and wallet_after_box["coin"] == wallet_before_box["coin"] + want_box_gold
+        and wallet_after_box["badge"] == wallet_before_box["badge"]
+        and all(bag_after_box.get(item, 0) == bag_before_box.get(item, 0) + count
+                for item, count in want_box_items.items())
+        and box1_after == (4, box1["condition"][1]),
+        f"status={box_claim['status']} rewards={box_claim['rewards']} "
+        f"want={want_box_rewards} diamond={wallet_before_box['gold']}->"
+        f"{wallet_after_box['gold']} coin={wallet_before_box['coin']}->"
+        f"{wallet_after_box['coin']} box1={box1_after}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

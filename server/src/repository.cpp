@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 22;
+constexpr int kSchemaVersion = 23;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -493,6 +493,16 @@ bool Repository::Migrate() {
       return false;
     }
     version = 22;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v22 -> v23: the local day a task claim was paid on (M16 slice 2). Daily rows
+  // (`xml/task` type 2, which now includes the 活跃度 boxes' sources) have to
+  // become claimable again when the day changes, and nothing else in the row can
+  // answer that. Old rows keep day 0, i.e. "paid before this column existed" and
+  // therefore already stale for daily tasks.
+  if (version < 23) {
+    if (!Exec("ALTER TABLE task ADD COLUMN day INTEGER NOT NULL DEFAULT 0")) return false;
+    version = 23;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -1036,12 +1046,13 @@ bool Repository::SaveDailySignProgress(const Role& role) {
 }
 
 bool Repository::LoadTaskClaims(Role* role) {
-  Statement stmt(db_, "SELECT task_id,status,value FROM task WHERE role_id=?1");
+  Statement stmt(db_, "SELECT task_id,status,value,day FROM task WHERE role_id=?1");
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     TaskRecord record;
     record.status = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
     record.value = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+    record.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 3));
     role->task_claims[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] = record;
   }
   return true;
@@ -1051,12 +1062,14 @@ bool Repository::SaveTaskClaims(const Role& role) {
   if (!role.task_claims_dirty) return true;
   for (const auto& [task_id, record] : role.task_claims) {
     Statement stmt(db_,
-                   "INSERT INTO task(role_id,task_id,status,value) VALUES(?1,?2,?3,?4) "
-                   "ON CONFLICT(role_id,task_id) DO UPDATE SET status=?3,value=?4");
+                   "INSERT INTO task(role_id,task_id,status,value,day) "
+                   "VALUES(?1,?2,?3,?4,?5) "
+                   "ON CONFLICT(role_id,task_id) DO UPDATE SET status=?3,value=?4,day=?5");
     stmt.BindInt64(1, role.id);
     stmt.BindInt64(2, task_id);
     stmt.BindInt(3, record.status);
     stmt.BindInt64(4, record.value);
+    stmt.BindInt64(5, record.day);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save task claim failed: %s\n", sqlite3_errmsg(db_));
       return false;

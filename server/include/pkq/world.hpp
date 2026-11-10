@@ -212,6 +212,40 @@ inline constexpr uint16_t kTaskConditionLevel = 300;
 // rows are the 战无不胜N series ("通关第N章"), and "cleared" is what
 // World's ChapterCompleted already answers for the star boxes.
 inline constexpr uint16_t kTaskConditionChapter = 104;
+// 2222 = 活跃度达到 (value = the amount). 活跃度 is not a role field: it is the bag
+// stack of `xml/item/item` 20038 (Type 19, Name 活跃度), which the daily tasks pay
+// (xml/task 40019-40080, `<reward typeid="20038" rewardType="6"/>`) and the 任务
+// page reads back from the client's own bag (PM_LayerTaskMain::onResetWnd
+// @0x1820798 calls ItemManager::getItemEntityCount(20038) for the 活跃值 bar and
+// the progress animation), so counting the stack is exactly the number the panel
+// shows. The 20 rows carrying it are the 5 boxes of every level band:
+// xml/task 70001-70020, name 宝箱1-5, display 0 (never listed as a task row).
+inline constexpr uint16_t kTaskConditionActivity = 2222;
+inline constexpr uint32_t kActivityItemId = 20038;
+// 2011 = 在竞技场中挑战1位对手. The counter is the same arena day row the panel's
+// 「剩余次数」 already uses (ArenaDaily), so this daily family needs no new state.
+// It is also the only *reachable* 活跃度 source today: 2011 is the sole daily
+// condition whose counter the server tracks (the other 18 families are
+// 家园/招财/膜拜/充值/好友体力/... and stay stubs), and the four rows that carry
+// it (40021/40035/40049/40067) pay 20 活跃度 each.
+inline constexpr uint16_t kTaskConditionArenaFight = 2011;
+// `xml/task` type 2 = 每日任务. Their claims carry the local day they were paid
+// on (schema v23) and read as unclaimed once that day is over; every other type
+// is a one-off. Nothing else resets, because the other daily conditions are
+// still stubs.
+inline constexpr uint8_t kTaskTypeDaily = 2;
+// The 20 活跃度 boxes of `xml/task_box` (5 per level band). The client resolves
+// band -> id itself (PM_LayerTaskMain::updateTaskBoxStatus @0x182016c reads
+// TK_RoleData's level: <=24 -> 70001-70005, 25-44 -> +5, 45-59 -> +10, 60+ ->
+// +15) and paints close/open/empty from the *task status* of that row (status 3
+// = open, 1/2 = close, anything else = empty). A tap opens the reward preview
+// popup (PM_LayerTaskMain::onMenu1Click..onMenu5Click ->
+// TK_LayerRewardMore::createTaskBox with the row id in its +0x260) and the
+// popup's 领取 is what sends cs_task_operate (TK_LayerRewardMore::onCommitClicked
+// @0x1d34158 -> PM_TaskSystemInterface::cs_task_operate(2, +0x260)), i.e. boxes
+// claim through the same command as an ordinary task and need no new packet.
+inline constexpr uint32_t kTaskBoxFirstId = 70001;
+inline constexpr uint32_t kTaskBoxLastId = 70020;
 // The client's op byte of cs_task_operate. PM_NodeTaskItem::onStatusClicked and
 // the two panels' own status buttons all send 2 (the tail call at 0x1b2c098 into
 // PM_LayerUnionTaskMain::onStatusClicked); TK_LayerRewardMore::onCommitClicked

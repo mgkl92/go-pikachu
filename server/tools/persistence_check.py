@@ -74,6 +74,11 @@ What the check owns:
      clears) is 可领取 after a login, claiming it pays xml/task's reward and
      writes a `task` row (schema v22), and after a SIGKILL the claim is still
      refused with status 4 (已领取) and nothing is paid twice.
+  22. 任务宝箱 (phase 28): the 活跃度 boxes read `xml/item` 20038 straight out of
+     the bag, so a seeded stack opens the level band's rows (schema v23), a box
+     claim pays its xml/task row and survives a SIGKILL, and once the stored
+     claim day is yesterday the same box is 可领取 again (type 2 = 每日任务 resets,
+     type 3 = 成就 does not).
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -118,7 +123,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1910,6 +1915,108 @@ def main() -> int:
             and diamond_restart == diamond_after,
             f"info={rows_restart.get(20085)} status={repeat_restart['status']} "
             f"rewards={repeat_restart['rewards']} diamond={diamond_after} -> {diamond_restart}")
+
+        print("phase 28: 任务宝箱 (活跃度 boxes) and the daily-task reset")
+        # The boxes of the 任务 page need 活跃度, which is nothing but a bag stack of
+        # `xml/item` 20038 (`<Item Id="20038" Type="19" Name="活跃度">`, paid by the
+        # daily tasks). The level of this role puts it in the first band, so rows
+        # 70001..70005 answer it; seeding the stack is the same "edit the database,
+        # re-read the panel" move phases 9/10 use, and it is the only way to reach
+        # them without the 19 daily condition families the server does not track.
+        activity = 90  # 70001 (40) and 70002 (80) open, 70003 (120) stays shut
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item(role_id,item_id,count) VALUES(?1,20038,?2) "
+                    "ON CONFLICT(role_id,item_id) DO UPDATE SET count=?2", (role_id, activity))
+        con.commit()
+        con.close()
+        server.kill()
+        server.start()
+        tasks = task_table()
+        client = login(args.port, account)
+        boxes_before = {task_id: (status, value) for section in task_info(client)[0]
+                        for task_id, status, value in section}
+        wallet_before = role_snapshot(client)
+        bag_before_box = dict(bag_items(client))
+        box_claim = task_operate(client, 2, 70001)
+        wallet_after = role_snapshot(client)
+        bag_after_box = dict(bag_items(client))
+        client.close()
+        con = sqlite3.connect(args.db)
+        box_row = con.execute("SELECT status,value,day FROM task WHERE role_id=?1 "
+                              "AND task_id=70001", (role_id,)).fetchone()
+        con.close()
+        want_gold = sum(count for item_id, count in tasks[70001]["rewards"] if item_id == 20007)
+        want_diamond = sum(count for item_id, count in tasks[70001]["rewards"]
+                           if item_id == 20008)
+        want_items = {item_id: count for item_id, count in tasks[70001]["rewards"]
+                      if item_id not in (20006, 20007, 20008, 20041)}
+        want_box_rows = {box: (3, tasks[box]["condition"][1]) for box in (70001, 70002)
+                         if activity >= tasks[box]["condition"][1]}
+        failures += not step(
+            "a seeded 活跃度 stack opens the band's boxes and one claim pays its row",
+            all(boxes_before.get(box) == state for box, state in want_box_rows.items())
+            and boxes_before.get(70003) == (2, min(activity, tasks[70003]["condition"][1]))
+            and box_claim["type"] == tasks[70001]["type"]
+            and box_claim["task_id"] == 70001 and box_claim["status"] == 4
+            and box_claim["trailing"] == 0
+            and [(kind, value) for kind, value, _ in box_claim["rewards"]]
+            == task_wire_rewards(tasks[70001]["rewards"])
+            and wallet_after["coin"] == wallet_before["coin"] + want_gold
+            and wallet_after["gold"] == wallet_before["gold"] + want_diamond
+            and all(bag_after_box.get(item, 0) == bag_before_box.get(item, 0) + count
+                    for item, count in want_items.items())
+            and box_row is not None and box_row[0] == 4
+            and box_row[1] == tasks[70001]["condition"][1]
+            and box_row[2] > 0,
+            f"boxes={ {box: boxes_before.get(box) for box in (70001, 70002, 70003)} } "
+            f"want={want_box_rows} claim=({box_claim['status']},{box_claim['rewards']}) "
+            f"coin {wallet_before['coin']}->{wallet_after['coin']} "
+            f"diamond {wallet_before['gold']}->{wallet_after['gold']} row={box_row}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        repeat_box = task_operate(client, 2, 70001)
+        boxes_restart = {task_id: (status, value) for section in task_info(client)[0]
+                         for task_id, status, value in section}
+        wallet_restart = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "the paid box survives a SIGKILL and stays closed",
+            boxes_restart.get(70001) == (4, tasks[70001]["condition"][1])
+            and repeat_box["status"] == 4 and repeat_box["rewards"] == []
+            and repeat_box["trailing"] == 0
+            and wallet_restart["gold"] == wallet_after["gold"]
+            and wallet_restart["coin"] == wallet_after["coin"],
+            f"70001={boxes_restart.get(70001)} status={repeat_box['status']} "
+            f"rewards={repeat_box['rewards']} coin={wallet_restart['coin']}")
+        # schema v23: a daily row (xml/task type 2) whose stored claim day is not
+        # today reads as unclaimed again, while the permanent claim of phase 27
+        # (20085, type 3) does not. Rewinding only day 70001 keeps both in one
+        # reply, which is what makes the "type 2 resets, type 3 does not" claim
+        # checkable without a second account.
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE task SET day = 20000101 WHERE role_id=?1 AND task_id=70001",
+                    (role_id,))
+        con.commit()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        boxes_next_day = {task_id: (status, value) for section in task_info(client)[0]
+                          for task_id, status, value in section}
+        reclaim = task_operate(client, 2, 70001)
+        wallet_reclaim = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "a daily claim from an older day is claimable again (schema v23)",
+            boxes_next_day.get(70001) == (3, tasks[70001]["condition"][1])
+            and boxes_next_day.get(20085) == (4, 1)
+            and reclaim["status"] == 4 and reclaim["rewards"] != []
+            and wallet_reclaim["gold"] == wallet_after["gold"] + want_diamond
+            and wallet_reclaim["coin"] == wallet_after["coin"] + want_gold,
+            f"70001={boxes_next_day.get(70001)} 20085={boxes_next_day.get(20085)} "
+            f"status={reclaim['status']} rewards={reclaim['rewards']} "
+            f"coin={wallet_reclaim['coin']} diamond={wallet_reclaim['gold']}")
     finally:
         server.stop()
 

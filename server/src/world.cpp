@@ -395,9 +395,25 @@ struct TaskState {
   uint32_t value = 0;
 };
 
-TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto& task) {
+// Total units of one `xml/item` id in the bag. Role keeps at most one stack per
+// id (AddItem/ConsumeItem fold on item_id), but summing is cheap and immune to a
+// future split.
+uint32_t ItemTotal(const Role& role, uint32_t item_id) {
+  uint32_t total = 0;
+  for (const ItemStack& stack : role.items) {
+    if (stack.item_id == item_id) total += stack.count;
+  }
+  return total;
+}
+
+TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto& task,
+                       uint32_t today) {
   const auto claimed = role.task_claims.find(task.id);
-  if (claimed != role.task_claims.end() && claimed->second.status != 0) {
+  // A claimed row stays claimed unless it is a daily task of an earlier day
+  // (schema v23). Daily rows are the only ones that reset, and their counters are
+  // per-day anyway, so re-deriving the status is enough.
+  if (claimed != role.task_claims.end() && claimed->second.status != 0 &&
+      (task.type != kTaskTypeDaily || claimed->second.day == today)) {
     return TaskState{claimed->second.status, claimed->second.value};
   }
   if (task.conditions.empty()) return TaskState{};
@@ -420,6 +436,21 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       const bool met =
           chapter != nullptr && ChapterCompleted(&role, catalog, *chapter);
       return TaskState{met ? kTaskClaimable : kTaskInProgress, met ? 1u : 0u};
+    }
+    case kTaskConditionActivity: {
+      // 2222 = 活跃度达到 N: the bag stack of 20038, which is also the number the
+      // panel's 活跃值 bar prints.
+      const uint32_t activity = ItemTotal(role, kActivityItemId);
+      const bool met = activity >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(activity, condition.value)};
+    }
+    case kTaskConditionArenaFight: {
+      // 2011 = 在竞技场中挑战 N 位对手: today's arena row (arena_daily.used).
+      const uint32_t fights = role.ArenaFightsUsed(today);
+      const bool met = fights >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(fights, condition.value)};
     }
     default:
       return TaskState{};
@@ -3780,6 +3811,7 @@ void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // @0x1bfb170 reads six u16 counts unconditionally, and a short frame leaves
   // the later lists empty instead of failing loudly.
   Role* role = RoleOf(session);
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
   for (uint8_t type : kTaskTypes) {
     std::vector<const TaskProto*> rows;
     for (uint32_t task_id : catalog_->TaskIdsOfType(type)) {
@@ -3790,7 +3822,7 @@ void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
     out->WriteU16(static_cast<uint16_t>(rows.size()));
     for (const TaskProto* task : rows) {
       const TaskState state =
-          role == nullptr ? TaskState{} : EvaluateTask(*role, *catalog_, *task);
+          role == nullptr ? TaskState{} : EvaluateTask(*role, *catalog_, *task, today);
       out->WriteU32(task->id);
       out->WriteU8(ProbedStatus(task->id, state.status));
       out->WriteU32(state.value);
@@ -3816,6 +3848,7 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
   uint8_t op = 0;
   uint32_t task_id = 0;
   Role* role = RoleOf(session);
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
   if (role == nullptr || !in->ReadU8(&op) || !in->ReadU32(&task_id)) {
     out->WriteU8(0);
     out->WriteU32(0);
@@ -3833,7 +3866,7 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
     out->WriteU16(0);
     return;
   }
-  const TaskState state = EvaluateTask(*role, *catalog_, *task);
+  const TaskState state = EvaluateTask(*role, *catalog_, *task, today);
   if (state.status != kTaskClaimable) {
     std::printf("[world] task operate role=%lld op=%u task=%u refused status=%u\n",
                 static_cast<long long>(role->id), static_cast<unsigned>(op), task_id,
@@ -3844,7 +3877,7 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
     out->WriteU16(0);
     return;
   }
-  role->RecordTaskClaim(task->id, kTaskClaimed, state.value);
+  role->RecordTaskClaim(task->id, kTaskClaimed, state.value, today);
   const GrantedRewards granted = GrantRewards(role, task->rewards);
   // Same rule as the other payout paths: the bag only refreshes on
   // cs_item_bag, so a claim needs its own 0x2975 frame per new stack.
@@ -3860,12 +3893,16 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
       granted.medal != 0) {
     PushCurrency(session);
   }
+  // 活跃度 boxes claim through this same command (M16 slice 2), so the log line
+  // says which one a tap on a box produced; open/close/empty is the client's
+  // painting of the status this reply carries.
+  const bool is_box = task->id >= kTaskBoxFirstId && task->id <= kTaskBoxLastId;
   std::printf("[world] task operate role=%lld op=%u task=%u type=%u claim value=%u "
-              "rewards=%zu coin=%u diamond=%u badge=%u medal=%u items=%zu\n",
+              "rewards=%zu coin=%u diamond=%u badge=%u medal=%u items=%zu%s\n",
               static_cast<long long>(role->id), static_cast<unsigned>(op), task->id,
               static_cast<unsigned>(task->type), state.value, task->rewards.size(),
               granted.coin, granted.gold, granted.badge, granted.medal,
-              granted.items.size());
+              granted.items.size(), is_box ? " box=1" : "");
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

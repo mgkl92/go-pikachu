@@ -25,11 +25,16 @@ struct ItemStack {
 };
 
 // One `xml/task` claim of one role (schema v22, table `task`). `status` is the
-// client's PM_TaskServerData status byte: 0 = 进行中, 1 = 可领取, 2 = 已领取.
-// Only claimed rows are persisted - anything below 2 is recomputed.
+// client's PM_TaskServerData status byte as measured on device (M16_TASK.md
+// §2.4): 2 = 进行中, 3 = 可提交（可领取）, 4 = 已完成（已领取）. Only claimed rows are
+// persisted - anything below 3 is recomputed on every sc_task_get_info.
+// `day` is the local YYYYMMDD the claim was paid on (schema v23). Daily rows
+// (`xml/task` type 2) are claimable again on the next day; everything else keeps
+// `day` as a record and stays claimed forever.
 struct TaskRecord {
   uint8_t status = 0;
   uint32_t value = 0;
+  uint32_t day = 0;
 };
 
 // One cleared dungeon.
@@ -300,10 +305,11 @@ struct Role {
     return it != task_claims.end() && it->second.status != 0;
   }
   // Marks `task_id` as paid with the status byte the client showed for it
-  // (`kTaskClaimed` = 4, 已领取). Returns false when it already was.
-  bool RecordTaskClaim(uint32_t task_id, uint8_t status, uint32_t value) {
+  // (`kTaskClaimed` = 4, 已领取) and the local day it was paid on. Returns false
+  // when it already was.
+  bool RecordTaskClaim(uint32_t task_id, uint8_t status, uint32_t value, uint32_t day) {
     if (TaskClaimed(task_id)) return false;
-    task_claims[task_id] = TaskRecord{status, value};
+    task_claims[task_id] = TaskRecord{status, value, day};
     task_claims_dirty = true;
     return true;
   }
