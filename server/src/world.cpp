@@ -102,14 +102,19 @@ bool ChapterCompleted(const Role* role, const Catalog& catalog, const StageProto
 
 // What one reward list paid out, in the shape p_reward_info2 needs.
 struct GrantedRewards {
-  uint32_t coin = 0;  // 20007, also added to role.gold
-  uint32_t gold = 0;  // 20008, also added to role.diamond
+  uint32_t coin = 0;   // 20007, also added to role.gold
+  uint32_t gold = 0;   // 20008, also added to role.diamond
+  uint32_t badge = 0;  // 20006, also added to role.badge
+  uint32_t medal = 0;  // 20041, also added to role.pvp_point
   std::vector<const RewardEntry*> items;
 };
 
 // 20007 is 金币 and 20008 is 钻石: both live on the role (the client shows them
 // in p_reward_info2's coin/gold fields and the top bar, not in the bag); every
-// other item id goes to the bag and into the item list.
+// other item id goes to the bag and into the item list. 20006 (徽章) and 20041
+// (竞技场奖章) are the two currencies `xml/item` also carries as item rows, and
+// the arena shop spends them through Role::badge / Role::pvp_point, so a reward
+// list that names them credits the currency instead of stacking a dead item.
 GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries) {
   GrantedRewards granted;
   for (const RewardEntry& entry : entries) {
@@ -120,6 +125,12 @@ GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries)
     } else if (entry.value == kDiamondItemId) {
       granted.gold += entry.count;
       role->diamond += entry.count;
+    } else if (entry.value == kBadgeItemId) {
+      granted.badge += entry.count;
+      role->badge += entry.count;
+    } else if (entry.value == kArenaMedalItemId) {
+      granted.medal += entry.count;
+      role->pvp_point += entry.count;
     } else if (role->AddItem(entry.value, entry.count)) {
       granted.items.push_back(&entry);
     }
@@ -380,12 +391,102 @@ void World::RollNanmSeasonIfDue(bool force) {
   // The reward, the ranking and the claim flags all belong to one season, so
   // rolling over has to clear all three before the next one starts.
   if (nanm_end_time_ != 0 && !nanm_ranks_.empty()) {
+    // Whatever is still in the board is about to be deleted, so a chest nobody
+    // opened has to leave as a mail first (see SettleNanmSeasonBoard).
+    SettleNanmSeasonBoard();
     repository_->ResetWorldBoss();
     nanm_ranks_.clear();
     std::printf("[world] world-boss season ended, board reset\n");
   }
   nanm_end_time_ = now + nanm_duration_;
   nanm_last_hitter_ = 0;
+}
+
+void World::SettleNanmSeasonBoard() {
+  if (nanm_ranks_.empty()) return;
+  // Rank by damage (ties by role id, so the mail text is stable across restarts)
+  // and mail every chest that is still unclaimed. Roles are paid by id: the
+  // settlement runs at season rollover, when the owner is usually offline.
+  std::vector<std::pair<int64_t, const NanmRankEntry*>> ranked;
+  ranked.reserve(nanm_ranks_.size());
+  for (const auto& [role_id, entry] : nanm_ranks_) ranked.emplace_back(role_id, &entry);
+  std::sort(ranked.begin(), ranked.end(),
+            [](const std::pair<int64_t, const NanmRankEntry*>& lhs,
+               const std::pair<int64_t, const NanmRankEntry*>& rhs) {
+              if (lhs.second->damage != rhs.second->damage) {
+                return lhs.second->damage > rhs.second->damage;
+              }
+              return lhs.first < rhs.first;
+            });
+  uint32_t rank = 0;
+  size_t mailed = 0;
+  for (const auto& [role_id, entry] : ranked) {
+    ++rank;
+    if (entry->damage == 0 || entry->claimed) continue;  // nothing earned / already paid
+    Mail mail;
+    mail.content = "世界首领赛季结束：第 " + std::to_string(rank) + " 名，累计伤害 " +
+                   std::to_string(entry->damage) + "。未领取的宝箱奖励 " +
+                   std::to_string(nanm_reward_gold_) + " 金币已存入邮箱。";
+    mail.items.push_back(ItemStack{kGoldItemId, static_cast<uint32_t>(nanm_reward_gold_)});
+    DeliverMail(role_id, std::move(mail), "nanm-season");
+    ++mailed;
+  }
+  std::printf("[world] world-boss season settlement mailed %zu of %zu participants\n", mailed,
+              ranked.size());
+}
+
+void World::DeliverMail(int64_t role_id, Mail mail, const char* source) {
+  if (role_id == 0) return;
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  // Defaults a producer may leave out: the system mailbox, no xml/email_system
+  // template (tid 0 makes the client render its own 系统信息 title plus our
+  // content verbatim), and the same 30-day validity the demo mail uses.
+  if (mail.box == 0) mail.box = 1;
+  if (mail.send_time == 0) mail.send_time = now;
+  if (mail.expire_time == 0) mail.expire_time = now + kMailExpireSeconds;
+  const size_t items = mail.items.size();
+  const std::string content = mail.content;
+  int64_t mail_id = 0;
+  const auto it = roles_.find(role_id);
+  if (it != roles_.end()) {
+    // Loaded role: go through the mailbox so the next cs_mail_info sees the mail
+    // without a reload, and let SaveRole assign the row id in its transaction.
+    Mail* added = it->second->AddMail(std::move(mail));
+    repository_->SaveRole(*it->second);
+    mail_id = added->id;
+  } else {
+    // Offline role: write the row directly, nothing else of that role changed.
+    if (!repository_->InsertMail(role_id, mail)) return;
+    mail_id = mail.id;
+  }
+  std::printf("[world] mail delivered role=%lld mail=%lld source=%s items=%zu content=%.60s\n",
+              static_cast<long long>(role_id), static_cast<long long>(mail_id), source, items,
+              content.c_str());
+}
+
+void World::SettleRoleMailbox(Role* role) {
+  if (role == nullptr) return;
+  const uint32_t today = LocalDay(std::time(nullptr));
+  // 竞技场每日排名奖励. The panel advertises 「今日奖励 80 钻石 / 20 / 20」 behind a
+  // 「距离下次领奖」 countdown, but the client has no claim command for it
+  // (M13_ARENA.md §6.3), so the day is settled into the mailbox instead.
+  // arena_daily carries the date its counters belong to, so stamping today with
+  // `used = 0` reads as "today's allowance, untouched": the settlement can never
+  // run twice for one day, and the next fight starts from a full 15.
+  const ArenaDaily daily = role->arena_daily;
+  if (daily.day == 0 || daily.day == today || daily.used == 0) return;
+  Mail mail;
+  mail.content = "竞技场每日结算：排名 " + std::to_string(role->pvp_rank) + "，战斗 " +
+                 std::to_string(daily.used) + " 场。今日奖励 " +
+                 std::to_string(kArenaDailyDiamond) + " 钻石、" +
+                 std::to_string(kArenaDailyMedal) + " 竞技场奖章、" +
+                 std::to_string(kArenaDailyBadge) + " 徽章。";
+  mail.items.push_back(ItemStack{kDiamondItemId, kArenaDailyDiamond});
+  mail.items.push_back(ItemStack{kArenaMedalItemId, kArenaDailyMedal});
+  mail.items.push_back(ItemStack{kBadgeItemId, kArenaDailyBadge});
+  role->arena_daily = ArenaDaily{today, 0};
+  role->arena_daily_dirty = true;  // saved by the DeliverMail transaction below
+  DeliverMail(role->id, std::move(mail), "arena-daily");
 }
 
 void World::SaveNanmEntry(int64_t role_id) {
@@ -566,6 +667,9 @@ void World::TickLoop() {
       for (auto& [id, role] : roles_) {
         (void)id;
         RegenerateEnergy(role.get(), now);
+        // Day rollover of an already loaded role: the arena reward is mailed as
+        // soon as the calendar day changes, without waiting for a relog.
+        SettleRoleMailbox(role.get());
       }
     }
     if (tick_ % kTicksPerAutosave == 0) {
@@ -632,6 +736,7 @@ void World::EnsureRoleBound(SessionState* session) {
               static_cast<long long>(role->id));
   EnsureStarterInventory(roles_[role->id].get());
   EnsureDemoMail(roles_[role->id].get());
+  SettleRoleMailbox(roles_[role->id].get());
 }
 
 void World::EnsureStarterInventory(Role* role) {
@@ -1126,6 +1231,9 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
   roles_[role->id] = std::make_shared<Role>(*role);
   EnsureStarterInventory(roles_[role->id].get());
   EnsureDemoMail(roles_[role->id].get());
+  // Pays the 竞技场 daily reward of the last day the role fought on (see
+  // SettleRoleMailbox) before the client asks for its unread counters.
+  SettleRoleMailbox(roles_[role->id].get());
 
   // Real layout (TK_LayerFirstLogin::sc_account_login): u16 code, then u8 flags.
   // flag1 is read as "role exists" (1): when 0 the client shows the role-create
@@ -1783,7 +1891,10 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
   out->WriteU32(0);  // role exp
   out->WriteU32(0);  // ger exp
   out->WriteU32(granted.gold);
-  out->WriteU32(0);  // reputation
+  // 徽章 (currency 3): the box tables hand out 20006 next to 20007/20008 (10101
+  // pays 10000 金币 + 100 徽章 + 100 钻石 + 3 装备神石), and GrantRewards routes it
+  // onto Role::badge, so the popup's reputation counter is where it belongs.
+  out->WriteU32(granted.badge);
   out->WriteU16(static_cast<uint16_t>(granted.items.size()));
   for (const RewardEntry* entry : granted.items) {
     out->WriteU16(static_cast<uint16_t>(entry->value));  // item type id
@@ -3271,12 +3382,13 @@ void World::OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* ou
   // One transaction: the reward and the delete it was paid for land together.
   repository_->SaveRole(*role);
   out->WriteU8(kMailDrawOk);
-  PushCurrency(session);  // 20007/20008 attachments land on the role, not the bag
+  PushCurrency(session);  // 20007/20008/20006/20041 attachments land on the role
   std::printf("[world] mail claim role=%lld mail=%llu items=%zu gers=%zu gold=%lld "
-              "diamond=%lld\n",
+              "diamond=%lld badge=%llu medal=%u\n",
               static_cast<long long>(role->id), static_cast<unsigned long long>(mail_id),
               granted.items.size(), gers.size(), static_cast<long long>(role->gold),
-              static_cast<long long>(role->diamond));
+              static_cast<long long>(role->diamond),
+              static_cast<unsigned long long>(role->badge), role->pvp_point);
 }
 
 void World::OnMailDrawAll(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -3315,16 +3427,19 @@ void World::OnMailDrawAll(SessionState* session, SerBuffer* in, SerBuffer* out) 
     out->WriteU8(kMailDrawAllNothing);  // the client shows its "nothing" tip
     return;
   }
-  // GrantRewards credits the non-currency items and the two currencies; coin and
+  // GrantRewards credits the non-currency items and the four currencies; coin and
   // diamond were accumulated above only for the reply, which needs them as
-  // numbers rather than as bag stacks.
+  // numbers rather than as bag stacks. 徽章 has a counter of its own in the block
+  // (reputation, the 5th u32 of TK_RewardData::init), while 竞技场奖章 has none, so
+  // it rides along as an item row and the popup draws its icon that way.
   const GrantedRewards granted = GrantRewards(role, entries);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
   // resend that while a panel is open, so a grant must say what it added.
   PushItems(session, granted.items);
   std::vector<std::pair<uint32_t, uint32_t>> items;
-  items.reserve(granted.items.size());
+  items.reserve(granted.items.size() + 1);
   for (const RewardEntry* entry : granted.items) items.emplace_back(entry->value, entry->count);
+  if (granted.medal != 0) items.emplace_back(kArenaMedalItemId, granted.medal);
   for (const auto& [ger_type, ger_count] : gers) {
     const GerProto* proto = catalog_->FindGer(ger_type);
     if (proto == nullptr) continue;
@@ -3338,13 +3453,15 @@ void World::OnMailDrawAll(SessionState* session, SerBuffer* in, SerBuffer* out) 
   for (int64_t mail_id : claimed) role->RemoveMail(mail_id);
   repository_->SaveRole(*role);
   out->WriteU16(1);  // one p_reward block for the whole batch
-  WriteRewardInfo(out, coin, 0, 0, diamond, 0, items, gers);
+  WriteRewardInfo(out, coin, 0, 0, diamond, granted.badge, items, gers);
   out->WriteU8(kMailDrawOk);
-  if (coin != 0 || diamond != 0) PushCurrency(session);
-  std::printf("[world] mail claim all role=%lld mails=%zu coin=%u diamond=%u items=%zu "
-              "gers=%zu\n",
-              static_cast<long long>(role->id), claimed.size(), coin, diamond, items.size(),
-              gers.size());
+  if (coin != 0 || diamond != 0 || granted.badge != 0 || granted.medal != 0) {
+    PushCurrency(session);
+  }
+  std::printf("[world] mail claim all role=%lld mails=%zu coin=%u diamond=%u badge=%u "
+              "medal=%u items=%zu gers=%zu\n",
+              static_cast<long long>(role->id), claimed.size(), coin, diamond, granted.badge,
+              granted.medal, items.size(), gers.size());
 }
 
 void World::OnMailDelete(SessionState* session, SerBuffer* in, SerBuffer* out) {

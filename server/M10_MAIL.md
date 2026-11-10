@@ -1,4 +1,4 @@
-# M10 邮件系统（切片 1：收件箱 / 领取；切片 2：批量领取 / 删除）
+# M10 邮件系统（切片 1：收件箱 / 领取；切片 2：批量领取 / 删除；切片 3：线上产出渠道）
 
 反编译对象：`reverse/work/libgame_arm64.so`（客户端 fix27）。所有偏移都是文件偏移
 = 虚拟地址。
@@ -204,7 +204,57 @@ u8   ?                 -> +0xb0
 6. **`cs_mail_more`（0x2CA6）还是桩**：请求体也是 `{u8 table, u64 cursor}`（9 字节，
    真机抓到），桩回一个空页 `{0,0,u16 0,0}`，客户端会退回去重发 `cs_mail_info`。
    我们的列表一页就够，所以只是“翻页无定义”，不影响正常流程。
-7. **线上产出渠道**：世界首领/竞技场仍然直接发奖，没有改走邮件。
+7. ~~**线上产出渠道**：世界首领/竞技场仍然直接发奖，没有改走邮件~~ **已落地**
+   （切片 3，见 §7）：竞技场每日排名奖励 + 世界首领赛季结算改走邮件。
 8. **有效期**：`expire_time` 已落库但服务端不做过期清理（客户端也不看这个字段）。
 9. **精灵附件不画图标**：批量领取会把精灵塞进回包的精灵表（`{typeId, level,
    star}`，按数量展开），但 `updateRewardNode` 只用第一张表，真机看不到。
+10. **奖励表里的 `20006` 现在算货币**：`GrantRewards` 把 `20006`（徽章）和
+    `20041`（竞技场奖章）记到 `role.badge` / `role.pvp_point`，不再进背包；受影响的
+    只有 `xml/chapter/chapterreward`（星级宝箱）与 `xml/shop/goods` 的 `52013`
+    （竞技场商店「1000徽章」，`MoneyType 11` 135 奖章换 1000 徽章），两处都是
+    货币兑换，真机邮件详情里 `徽章*20 / 钻石*80 / 竞技场奖章*20` 三个图标都画出来了。
+
+---
+
+## 7. 切片 3：线上产出渠道（2026-11-10）
+
+**问题**：邮箱在切片 1–2 里只有 `PKQ_MAIL_DEMO` 这一个来源。线上真正产出的两笔
+奖励都直接进角色字段，而且其中两笔根本领不到：
+
+- **竞技场每日排名奖励**：面板画着「今日奖励 80 钻石 / 20 / 20」+「距离下次领奖」
+  倒计时，但客户端**没有领奖命令**（`M13_ARENA.md` §6.3：0x2A35 只读一个 `u8`，
+  3 = 进战报）。
+- **世界首领赛季结算**：赛季到期时 `RollNanmSeasonIfDue` 直接清榜，没点过宝箱
+  （`cs_nanm_get_reward` 0x30A4）的角色，那份 `reward_gold` 就没了。
+
+**实现**（`world.cpp` / `world.hpp`）：
+
+- `World::DeliverMail(role_id, mail, source)` 是**唯一入口**：补默认值（box 1、
+tid 0 = 系统信息、`send_time`、30 天有效期），落库并打一行
+`[world] mail delivered role=.. source=..`。角色已加载就走 `Role::AddMail` +
+`SaveRole`（内存里的邮箱立刻一致）；**没加载就走 `Repository::InsertMail`**
+（只写 `mail` 一行，不把整个角色拖进事务）—— 赛季结算是在没人登录时发生的。
+- `World::SettleRoleMailbox(role)`：`arena_daily`（`role.pvp_day/pvp_used`，v17）
+  带的日期不是今天、且 `used > 0` 时，把「排名 / 战斗场次 / 80 钻石 + 20 竞技场
+  奖章 + 20 徽章」寄到分类 1，然后**把该行写成今天 + `used = 0`**（=「今天的额度
+  一次没用」，天然幂等，下一场也从满 15 开始）。登录路径（`OnLogin` /
+  `EnsureRoleBound`）和 1 Hz tick 都调，所以离线的那一天也算数。
+- `World::SettleNanmSeasonBoard()`：`RollNanmSeasonIfDue` 清榜**之前**按伤害排序，
+  给每个 `damage > 0 && !claimed` 的角色寄一封「第 N 名 / 累计伤害 / 未领取的宝箱
+  奖励 X 金币」（X = `world_boss_season.reward_gold`），再 `ResetWorldBoss()`。
+- `GrantRewards` 新增两个货币映射：**`20006` → `role.badge`**、**`20041` →
+  `role.pvp_point`**（两者都是 `xml/item` 里的 Type 19 行，同时又是客户端
+  currency 3 / 11 的槽位 `+0x80` / `+0xa0`）。没有这两条，邮件根本没法发奖章/徽章。
+  星级宝箱的回包同步把 `granted.badge` 写进 `p_reward_info2` 的 reputation 字段。
+- `OnMailDrawAll`：徽章进 `p_reward` 的 reputation 计数，竞技场奖章没有对应字段，
+  作为一条 `(20041, n)` 道具行随 `items` 发（弹窗按道具图标画）。
+
+**验收**：
+
+| 位置 | 断言 |
+|---|---|
+| `vertical_slice.py` 13h | `20006` 邮件领取后 `role.badge +25`、`0x277D` 推的徽章等于快照、背包里没有 `20006`；`20041` 邮件领取后 `pvp_point +7`、`0x27C3` 推送跟上、背包里没有 `20041`；批量领取回包 `reputation = 4` + 道具行 `(20041, 6)` |
+| `persistence_check.py` 阶段 18 | 把 `pvp_day` 改成昨天、`pvp_used = 5` → 重启登录：分类 1 出现一封 `[(20008,80),(20041,20),(20006,20)]` 的「竞技场每日结算」邮件、`剩余次数` 回 15；领取后钻石 +80 / 徽章 +20 / 奖章 +20 且邮件消失；SIGKILL 后不重发、余额不丢；「昨天但一场没打」不发信 |
+| `persistence_check.py` 阶段 19 | 打一场（`damage > 0`、`claimed = 0`）→ 把 `end_time` 改成过去 → 重启：赛季翻篇、榜单清空、分类 1 出现 `[(20007, reward_gold)]` 的「世界首领赛季结束」邮件；领取后金币 +`reward_gold`；`claimed = 1` 的宝箱不会二次发信 |
+| **真机**（2026-11-10，12381，新二进制 + 冷启动）| ① 库 `pvp_day = 20261109 / pvp_used = 4` → 冷启动登录后**信封红点自己亮了**，系统页第一封 `2026-11-10 11:15:50`；详情正文「竞技场每日结算：排名 1996，战斗 4 场。今日奖励 80 钻石、20 竞技场奖章、20 徽章。」+ `获得: 徽章*20;钻石*80;竞技场奖章*20;` **三个图标都画出来了**；`领取` 后服务端 `mail claim role=1 mail=8 items=0 gold=7194 diamond=9480 badge=720 medal=100`，顶栏钻石 9400→**9480**、徽章 700→**720**。② 真机打一场世界BOSS（`造成伤害 1.04千`，库 `world_boss = (1,vsh11106,1042,0)`，**不点宝箱**）→ 停服把 `end_time` 改成过去 → 再冷启动：启动日志 `mail delivered role=1 mail=9 source=nanm-season` + `world-boss season settlement mailed 1 of 1 participants` + `board reset`（**离线投递**，走的是 `InsertMail`）；邮箱里那封正文「世界首领赛季结束：第 1 名，累计伤害 1042。未领取的宝箱奖励 5000 金币已存入邮箱。」+ `金币*5000`；`领取` 后顶栏金币 **7.19千 → 12.29千**（库 `role.gold 7194 → 12298` = 7194 + 104 那场战斗 + 5000 宝箱）。|

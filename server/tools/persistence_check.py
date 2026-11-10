@@ -49,7 +49,15 @@ What the check owns:
   15. arena shop: 竞技场商店 (ShopId 20000 of xml/shop/shop, every row priced in
      MoneyType 11) is bought through the same cs_shop_buy (0x29D0) as the 金币
      shops, charging Role::pvp_point and paying the goods' item, and both the
-     balance and the per-goods counter survive a SIGKILL.
+     balance and the per-goods counter survive a SIGKILL;
+  16. 竞技场每日结算 (phase 18): a role whose arena day is stale and whose counter
+     is non-zero gets its 80 钻石 / 20 竞技场奖章 / 20 徽章 as a mail, the claim
+     pays the three currencies and drops the mail, a SIGKILL neither re-mails the
+     day nor loses the payout, and a stale day without a fight earns nothing;
+  17. 世界首领赛季结算 (phase 19): when a season expires the chest of a role that
+     never clicked 领奖 is mailed before the board is cleared (the settlement
+     reaches an offline role through Repository::InsertMail), and a chest that
+     was already claimed is not mailed again.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -407,6 +415,7 @@ def main() -> int:
         # coin, so the claim delta is measured from right before it.
         coin_before_claim = role_snapshot(client)["coin"]
         diamond_before_claim = role_snapshot(client)["gold"]
+        badge_before_claim = role_snapshot(client)["badge"]
         box = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                                  struct.pack(">HH", CHAPTER_ID, 1)).payload)
         box_status = box.u8()
@@ -415,12 +424,13 @@ def main() -> int:
         box.u32()  # role exp
         box.u32()  # ger exp
         box_gold = box.u32()
-        box.u32()  # reputation
+        box_badge = box.u32()  # 徽章 (currency 3): the box pays 20006 next to 20007/20008
         box_items = [(box.u16(), box.u16(), box.u8(), box.u16()) for _ in range(box.u16())]
         box.u16()
         bag_after_claim = bag_items(client)
         coin_after_claim = role_snapshot(client)["coin"]
         diamond_after_claim = role_snapshot(client)["gold"]
+        badge_after_claim = role_snapshot(client)["badge"]
         progress_after_claim = battle_progress(client)
         # The chapter's boss box (30002) is separate: it pays 500000 coin and
         # eight stacks once, and hasBossReward drops back to 0.
@@ -437,13 +447,16 @@ def main() -> int:
         failures += not step(
             "the star box paid 10101 and marked chapter 1 claimed",
             box_status == 1 and box_coin == 10000 and box_gold == 100
-            and box_items == [(20006, 0, 0, 100), (20002, 0, 0, 3)]
+            and box_badge == 100
+            and box_items == [(20002, 0, 0, 3)]
             and coin_after_claim == coin_before_claim + 10000
             and diamond_after_claim == diamond_before_claim + 100
-            and dict(bag_after_claim).get(20006) == dict(bag_before).get(20006, 0) + 100
+            and badge_after_claim == badge_before_claim + 100
+            and dict(bag_after_claim).get(20006) is None
             and progress_after_claim[2] == [(CHAPTER_ID, 6, 1, 1)],
-            f"status={box_status} coin={box_coin} gold={box_gold} items={box_items} "
-            f"role coin={coin_after_claim} diamond={diamond_after_claim} "
+            f"status={box_status} coin={box_coin} gold={box_gold} badge={box_badge} "
+            f"items={box_items} role coin={coin_after_claim} "
+            f"diamond={diamond_after_claim} badge={badge_after_claim} "
             f"rewards={progress_after_claim[2]}")
         failures += not step(
             "two cleared dungeons cost 2 energy and complete chapter 1",
@@ -1238,6 +1251,139 @@ def main() -> int:
                     for row in rows_restart),
             f"pvp_point={shop_restart['pvp_point']} "
             f"bag={bag_restart.get(goods_item, 0)} rows={rows_restart}")
+
+        print("phase 18: 竞技场每日结算 leaves its reward in the mailbox")
+        # The arena panel advertises 「今日奖励 80 钻石 / 20 / 20」 behind a
+        # 「距离下次领奖」 countdown, but the client has no claim command for it
+        # (M13_ARENA.md §6.3), so World::SettleRoleMailbox settles the last day the
+        # role fought on into box 1. arena_daily (role.pvp_day/pvp_used, schema v17)
+        # carries that date, which makes the settlement idempotent: the row is
+        # stamped with today and `used = 0`, i.e. "today's allowance, untouched".
+        yesterday = int(time.strftime("%Y%m%d", time.localtime(time.time() - 86400)))
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET pvp_day = ?, pvp_used = 5 WHERE id = ?",
+                    (yesterday, role_id[0]))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        settle_snap = role_snapshot(client)
+        settle_box = mail_info(client, MAIL_BOX)
+        settle_mail = next((m for m in settle_box["mails"] if 20008 in
+                            [item_id for item_id, _ in m["items"]]), None)
+        client.close()
+        failures += not step(
+            "a stale arena day is mailed as 80 钻石 / 20 奖章 / 20 徽章",
+            settle_mail is not None
+            and settle_mail["items"] == [(20008, 80), (20041, 20), (20006, 20)]
+            and "竞技场每日结算" in settle_mail["content"]
+            and settle_mail["tid"] == 0 and settle_mail["time"] > 0
+            and settle_snap["pvp_times"] == 15,
+            f"mail={settle_mail} times={settle_snap['pvp_times']}")
+        client = login(args.port, account)
+        settle_before = role_snapshot(client)
+        settle_claim = mail_draw(client, settle_mail["id"]) if settle_mail else 0
+        settle_after = role_snapshot(client)
+        settle_left = mail_info(client, MAIL_BOX)["mails"]
+        client.close()
+        failures += not step(
+            "claiming it pays the three currencies and drops the mail",
+            settle_claim == 1 and settle_left == []
+            and settle_after["gold"] == settle_before["gold"] + 80
+            and settle_after["badge"] == settle_before["badge"] + 20
+            and settle_after["pvp_point"] == settle_before["pvp_point"] + 20,
+            f"status={settle_claim} diamond {settle_before['gold']} -> "
+            f"{settle_after['gold']} badge {settle_before['badge']} -> "
+            f"{settle_after['badge']} medal {settle_before['pvp_point']} -> "
+            f"{settle_after['pvp_point']} left={settle_left}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        settle_restart = role_snapshot(client)
+        settle_box_restart = mail_info(client, MAIL_BOX)["mails"]
+        client.close()
+        failures += not step(
+            "the settled day is not mailed twice and survives a SIGKILL",
+            settle_box_restart == []
+            and settle_restart["gold"] == settle_after["gold"]
+            and settle_restart["badge"] == settle_after["badge"]
+            and settle_restart["pvp_point"] == settle_after["pvp_point"],
+            f"box={settle_box_restart} diamond={settle_restart['gold']} "
+            f"badge={settle_restart['badge']} medal={settle_restart['pvp_point']}")
+        # A day the role never fought on earns nothing: the date is stale but the
+        # counter is zero, so no mail may be produced.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET pvp_day = ?, pvp_used = 0 WHERE id = ?",
+                    (yesterday, role_id[0]))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        idle_box = mail_info(client, MAIL_BOX)["mails"]
+        client.close()
+        failures += not step(
+            "a day without a single arena fight is not settled",
+            idle_box == [], f"box={idle_box}")
+
+        print("phase 19: an unclaimed world-boss chest leaves as mail")
+        # RollNanmSeasonIfDue used to delete the board and with it the reward of
+        # every role that never clicked 领奖 (0x30A4). It now mails the season
+        # reward first (World::SettleNanmSeasonBoard), addressed by role id, so a
+        # role that is offline when the season ends still gets paid.
+        client = login(args.port, account)
+        client.call(CMD_NANM_FIGHT)  # a board row with damage > 0 and claimed = 0
+        season_damage = damage_of(client)
+        gold_before_season = read_gold(client)
+        client.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        # The season reward is whatever the row configures (phase 9 set 7000), so
+        # the expectation has to come from the database, not from the constant.
+        season_reward = con.execute(
+            "SELECT reward_gold FROM world_boss_season WHERE id = 1").fetchone()[0]
+        con.execute("UPDATE world_boss_season SET end_time = ? WHERE id = 1",
+                    (int(time.time()) - 60,))
+        con.commit()
+        con.close()
+        server.start()  # LoadNanmState rolls the expired season
+        client = login(args.port, account)
+        season_box = mail_info(client, MAIL_BOX)
+        season_mail = next(
+            (m for m in season_box["mails"] if m["items"] == [(20007, season_reward)]), None)
+        board_after_roll = damage_of(client)
+        season_claim = mail_draw(client, season_mail["id"]) if season_mail else 0
+        gold_after_season = read_gold(client)
+        season_left = mail_info(client, MAIL_BOX)["mails"]
+        client.close()
+        failures += not step(
+            "the expired season mails the unclaimed chest and clears the board",
+            season_damage > 0 and season_mail is not None and board_after_roll == 0
+            and "世界首领赛季结束" in season_mail["content"]
+            and season_claim == 1 and season_left == []
+            and gold_after_season == gold_before_season + season_reward,
+            f"damage={season_damage} reward={season_reward} mail={season_mail} "
+            f"board={board_after_roll} status={season_claim} "
+            f"gold {gold_before_season} -> {gold_after_season}")
+        # A chest that was already opened must not be paid twice.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT OR REPLACE INTO world_boss(role_id,name,damage,claimed) "
+                    "VALUES(?,?,?,1)", (role_id[0], account, 4321))
+        con.execute("UPDATE world_boss_season SET end_time = ? WHERE id = 1",
+                    (int(time.time()) - 60,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        claimed_box = mail_info(client, MAIL_BOX)["mails"]
+        claimed_gold = read_gold(client)
+        client.close()
+        failures += not step(
+            "a chest that was already claimed is not mailed again",
+            claimed_box == [] and claimed_gold == gold_after_season,
+            f"box={claimed_box} gold {gold_after_season} -> {claimed_gold}")
     finally:
         server.stop()
 

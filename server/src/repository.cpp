@@ -949,6 +949,33 @@ int64_t Repository::InsertBattle(int64_t role_id, uint32_t stage_id, uint64_t se
   return sqlite3_last_insert_rowid(db_);
 }
 
+bool Repository::InsertMail(int64_t role_id, Mail& mail) {
+  // Same row shape SaveMails writes, but addressed by role id: the mail payout
+  // channel also pays roles that are not loaded (nobody is logged in when a
+  // season ends), and loading the whole role just to append one mail would drag
+  // every other table through the transaction.
+  Statement stmt(db_,
+                 "INSERT INTO mail(role_id,box,tid,title,content,send_time,"
+                 "expire_time,is_read,items,gers) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)");
+  stmt.BindInt64(1, role_id);
+  stmt.BindInt(2, mail.box);
+  stmt.BindInt(3, mail.tid);
+  stmt.BindText(4, mail.title);
+  stmt.BindText(5, mail.content);
+  stmt.BindInt64(6, mail.send_time);
+  stmt.BindInt64(7, mail.expire_time);
+  stmt.BindInt(8, mail.is_read);
+  stmt.BindText(9, EncodeStacks(mail.items));
+  stmt.BindText(10, EncodeStacks(mail.gers));
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] insert mail for role %lld failed: %s\n",
+                 static_cast<long long>(role_id), sqlite3_errmsg(db_));
+    return false;
+  }
+  mail.id = sqlite3_last_insert_rowid(db_);
+  return true;
+}
+
 std::vector<Repository::WorldBossEntry> Repository::LoadWorldBoss() {
   std::vector<WorldBossEntry> entries;
   Statement stmt(db_, "SELECT role_id,name,damage,claimed FROM world_boss ORDER BY role_id");

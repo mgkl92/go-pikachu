@@ -69,6 +69,9 @@ class Repository {
                                          // gers with id==0 are INSERTed and get rowids
 
   int64_t InsertBattle(int64_t role_id, uint32_t stage_id, uint64_t seed, bool win);
+  // Writes one mail row for a role that may not be loaded (the mail payout
+  // channel delivers to offline roles). Assigns mail.id, like SaveRole does.
+  bool InsertMail(int64_t role_id, Mail& mail);
 
  private:
   bool Exec(const char* sql);

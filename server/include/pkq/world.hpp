@@ -412,6 +412,35 @@ inline constexpr uint8_t kMailBoxCount = 5;
 // drive a real claim without the server inventing mail out of thin air.
 inline constexpr uint16_t kCmdMailGrant = 0xF004;
 
+// 线上产出渠道 (M10 gap 7): the mailbox as the delivery channel of the online
+// loop. Two producers have no panel that can claim them, so their reward is
+// mailed instead of being dropped:
+//   * 竞技场每日排名奖励 - the panel renders 「今日奖励 80 钻石 / 20 / 20」 and a
+//     「距离下次领奖」 countdown, but the client never sends a claim command
+//     (M13_ARENA.md §6.3), so the day the role last fought on is settled into its
+//     mailbox;
+//   * 世界首领赛季结算 - when a season ends the board is cleared, and a chest
+//     that was never opened (0x30A4) used to vanish with it; the season reward of
+//     every unclaimed participant is mailed instead.
+// Both go through World::DeliverMail, which also reaches a role that is offline
+// (the row is written straight into `mail`); the client's cs_mail_unread_num
+// (0x2C9C) picks the red dot up on its next login, and the panel refetches
+// cs_mail_info whenever it opens.
+inline constexpr uint32_t kMailExpireSeconds = 30u * 24u * 3600u;  // same 30 days as the demo mail
+// 徽章 and 竞技场奖章 are rows of `xml/item` (20006 Type 19, 20041 Type 19), so a
+// mail attachment - or any reward list - can name them. GrantRewards routes them
+// onto the two role fields the currency slots live in (徽章 = currency 3,
+// TK_RoleData+0x80; 竞技场奖章 = currency 11, +0xa0) instead of the bag: the
+// arena shop spends pvp_point, and nothing in the client spends a 20041 stack.
+inline constexpr uint32_t kBadgeItemId = 20006;
+inline constexpr uint32_t kArenaMedalItemId = 20041;
+// The 竞技场 daily reward: exactly the numbers PM_ChampionshipFunctionDialog
+// renders at the default bracket (「今日奖励 80 钻石 / 20 / 20」). The client has no
+// table behind them, so the server pays what the panel advertises.
+inline constexpr uint32_t kArenaDailyDiamond = 80;
+inline constexpr uint32_t kArenaDailyMedal = 20;
+inline constexpr uint32_t kArenaDailyBadge = 20;
+
 // sc_battle_challenge status bytes, from the switch in
 // TK_NetStructFight::sc_battle_challenge @0x1d9bfa4: 1 = resolved battle plus
 // reward, 2 = "此关卡已经达到今日的冒险上限", 3 = recharge window,
@@ -701,6 +730,16 @@ class World {
   // Plants one claimable mail when PKQ_MAIL_DEMO is set, so a real device can
   // exercise 0x2C8A/0x2C8F without a mail source in the game loop.
   void EnsureDemoMail(Role* role);
+  // The one door a reward takes to reach a mailbox (see kMailExpireSeconds):
+  // fills the defaults (box 1, tid 0 = 系统信息, send/expire time), persists the
+  // row and keeps the in-memory mailbox of a loaded role in sync with it.
+  void DeliverMail(int64_t role_id, Mail mail, const char* source);
+  // Settles the 竞技场 daily reward into the mailbox once per day the role fought
+  // on. Called on login and from the tick, so an offline day still gets paid.
+  void SettleRoleMailbox(Role* role);
+  // Mails the season reward of every participant that never opened its chest;
+  // RollNanmSeasonIfDue calls it right before the board is cleared.
+  void SettleNanmSeasonBoard();
   [[nodiscard]] size_t generated_command_count() const { return generated_.size(); }
 
   Dispatcher generated_;

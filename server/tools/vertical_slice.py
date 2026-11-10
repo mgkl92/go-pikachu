@@ -1176,9 +1176,12 @@ def run(port: int, account: str) -> bool:
     # (max/3 = 2 stars here), so the completed chapter can claim it. 10101 pays
     # 10000 金币, 100 徽章, 100 钻石 and 3 装备神石.
     # role_snapshot maps setCoin to role.gold (金币) and setGold to role.diamond
-    # (钻石), matching p_reward_info2's coin/gold fields.
+    # (钻石), matching p_reward_info2's coin/gold fields; 徽章 (20006) is the
+    # fifth field (reputation) because GrantRewards credits it to the currency
+    # slot instead of stacking a bag item nothing spends.
     coin_before_claim = role_snapshot(client)["coin"]
     diamond_before_claim = role_snapshot(client)["gold"]
+    badge_before_claim = role_snapshot(client)["badge"]
     bag_before_claim = dict(bag_items(client))
     r = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                            struct.pack(">HH", CHAPTER_ID, 1)).payload)
@@ -1193,20 +1196,22 @@ def run(port: int, account: str) -> bool:
     failures += not step(
         "cs_battle_star_reward (chapter 1001 box 1 pays 10101)",
         status == 1 and echo == CHAPTER_ID and coin == 10000 and gold == 100
-        and role_exp == 0 and ger_exp == 0 and reputation == 0
-        and box_items == [(20006, 0, 0, 100), (20002, 0, 0, 3)]
+        and role_exp == 0 and ger_exp == 0 and reputation == 100
+        and box_items == [(20002, 0, 0, 3)]
         and box_ger_count == 0,
-        f"status={status} echo={echo} coin={coin} gold={gold} items={box_items} "
-        f"gers={box_ger_count}")
+        f"status={status} echo={echo} coin={coin} gold={gold} reputation={reputation} "
+        f"items={box_items} gers={box_ger_count}")
     bag_after_claim = dict(bag_items(client))
     failures += not step(
-        "the box paid the currencies and the two bag items",
+        "the box paid two currencies and the one bag item",
         role_snapshot(client)["coin"] == coin_before_claim + 10000
         and role_snapshot(client)["gold"] == diamond_before_claim + 100
-        and bag_after_claim.get(20006) == bag_before_claim.get(20006, 0) + 100
+        and role_snapshot(client)["badge"] == badge_before_claim + 100
+        and bag_after_claim.get(20006) is None
         and bag_after_claim.get(20002) == bag_before_claim.get(20002, 0) + 3,
         f"coin {coin_before_claim} -> {role_snapshot(client)['coin']} "
         f"diamond {diamond_before_claim} -> {role_snapshot(client)['gold']} "
+        f"badge {badge_before_claim} -> {role_snapshot(client)['badge']} "
         f"bag {bag_before_claim} -> {bag_after_claim}")
     rows_claimed, perfect_claimed, rewards_claimed = battle_progress(client)
     failures += not step(
@@ -1697,9 +1702,10 @@ def run(port: int, account: str) -> bool:
     coin, badge, diamond = currency_pushes(client)
     snapshot_after_push = role_snapshot(client)
     failures += not step(
-        "0x277D carries the 金币 the claim just paid (and 徽章 stays 0)",
+        "0x277D carries the 金币 the claim just paid (徽章 unchanged)",
         status_currency == 1 and len(blocks_currency) == 1
-        and coin == snapshot_before_push["coin"] + 1000 and badge == 0
+        and coin == snapshot_before_push["coin"] + 1000
+        and badge == snapshot_before_push["badge"]
         and snapshot_after_push["coin"] == coin,
         f"status={status_currency} push={coin}/{badge} "
         f"snapshot {snapshot_before_push['coin']} -> {snapshot_after_push['coin']}")
@@ -1720,10 +1726,66 @@ def run(port: int, account: str) -> bool:
         "0x277D/0x277F follow a spend too (cs_shop_buy with diamonds)",
         egg_bought == 1 and egg_diamond == snapshot_after_egg["gold"]
         == snapshot_before_egg["gold"] - SHOP_GOODS_EGG_DIAMOND_PRICE
-        and egg_coin == snapshot_before_egg["coin"] and egg_badge == 0,
+        and egg_coin == snapshot_before_egg["coin"]
+        and egg_badge == snapshot_before_egg["badge"],
         f"status={egg_bought} push coin/badge/diamond={egg_coin}/{egg_badge}/"
         f"{egg_diamond} snapshot {snapshot_before_egg['gold']} -> "
         f"{snapshot_after_egg['gold']}")
+
+    # 13h. The mailbox as a reward channel for the two currencies that are item
+    # rows in xml/item but role fields on the client: 20006 徽章 (currency 3,
+    # TK_RoleData+0x80) and 20041 竞技场奖章 (currency 11, +0xa0). GrantRewards
+    # credits them to the role, so a claim moves the top bar / the arena shop's
+    # 拥有 instead of stacking an item nothing spends. This is what lets the
+    # 竞技场每日结算 and 赛季结算 mails pay those two currencies at all.
+    badge_before_mail = role_snapshot(client)
+    bag_before_badge = dict(bag_items(client))
+    client.pushes.clear()
+    badge_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "badge mail", 20006, 25)
+    badge_claim = mail_draw(client, badge_mail)
+    _, badge_push, _ = currency_pushes(client)
+    badge_after_mail = role_snapshot(client)
+    failures += not step(
+        "a mail of 20006 pays the 徽章 currency, not a bag stack",
+        badge_claim == 1
+        and badge_after_mail["badge"] == badge_before_mail["badge"] + 25
+        and badge_push == badge_after_mail["badge"]
+        and bag_items(client) == list(bag_before_badge.items()),
+        f"status={badge_claim} badge {badge_before_mail['badge']} -> "
+        f"{badge_after_mail['badge']} (push={badge_push}) bag={bag_items(client)}")
+    medal_before_mail = role_snapshot(client)
+    bag_before_medal = dict(bag_items(client))
+    client.pushes.clear()
+    medal_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "medal mail", 20041, 7)
+    medal_claim = mail_draw(client, medal_mail)
+    medal_push = pvppoint_push(client)
+    medal_after_mail = role_snapshot(client)
+    failures += not step(
+        "a mail of 20041 pays the 竞技场奖章 currency and pushes 0x27C3",
+        medal_claim == 1
+        and medal_after_mail["pvp_point"] == medal_before_mail["pvp_point"] + 7
+        and medal_push == medal_after_mail["pvp_point"]
+        and bag_items(client) == list(bag_before_medal.items()),
+        f"status={medal_claim} pvp_point {medal_before_mail['pvp_point']} -> "
+        f"{medal_after_mail['pvp_point']} (push={medal_push}) bag={bag_items(client)}")
+    # 批量领取 has to report the same two currencies: 徽章 rides in the block's
+    # reputation counter and 竞技场奖章 as an item row (p_reward has no field for it).
+    batch_before = role_snapshot(client)
+    mail_grant(client, MAIL_BOX, MAIL_TID, "batch badge", 20006, 4)
+    mail_grant(client, MAIL_BOX, MAIL_TID, "batch medal", 20041, 6)
+    batch_blocks, batch_claim = mail_draw_all(client)
+    batch_after = role_snapshot(client)
+    batch_block = batch_blocks[0] if batch_blocks else {}
+    failures += not step(
+        "cs_mail_draw_all reports 徽章 and 竞技场奖章 in one p_reward block",
+        batch_claim == 1 and len(batch_blocks) == 1
+        and batch_block.get("reputation") == 4
+        and (20041, 6) in batch_block.get("items", [])
+        and batch_after["badge"] == batch_before["badge"] + 4
+        and batch_after["pvp_point"] == batch_before["pvp_point"] + 6,
+        f"status={batch_claim} block={batch_block} badge "
+        f"{batch_before['badge']} -> {batch_after['badge']} pvp_point "
+        f"{batch_before['pvp_point']} -> {batch_after['pvp_point']}")
 
     # 13g. 0x2782 is the energy push: TK_RoleData::onServerMsgRecv @0x1e3bbd8
     # routes it to sc_role_update_energy @0x1e32140, which reads {u16 体力 -> +0xc4,
