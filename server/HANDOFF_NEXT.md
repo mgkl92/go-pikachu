@@ -12,11 +12,11 @@
 
 **M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）；
 **M9（经济系统）切片 1–2 已落地**（买体力、商店购买，规格见 `M9_ECONOMY.md`）；
-**M10（邮件）切片 1–2 已落地并真机验过**（收件箱 / 领取 / 批量领取 / 删除，
-规格见 `M10_MAIL.md`）；顶栏同步已收口：0x277D/0x277F 推货币，0x2782 推体力 +
+**M10（邮件）切片 1–3 已落地并真机验过**（收件箱 / 领取 / 批量领取 / 删除 /
+**线上产出渠道**，规格见 `M10_MAIL.md`）；顶栏同步已收口：0x277D/0x277F 推货币，0x2782 推体力 +
 倒计时，`cs_role_info` 按**真实的 62 字段**下发（旧「93 字段」是线性扫描的误读，
-金币/体力因此一直是 0）。**M11 道馆 4/4、M12 引导状态、M13 竞技场切片 1–3**
-也已落地（`M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md`）；顶栏/背包的道具
+金币/体力因此一直是 0）。**M11 道馆 4/4、M12 引导状态、M13 竞技场切片 1–3 + 13.5 每日
+结算**也已落地（`M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md`）；顶栏/背包的道具
 同步也已收口（`0x2975` 增量帧，`PROTOCOL_REAL.md`「追加五」）；当前 schema v18。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
@@ -68,9 +68,11 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `9c0e0ad` | **M13 切片 3 竞技场商店**：`cs_shop_buy` 0x29D0 加 `MoneyType 11`（竞技场奖章 = `role.pvp_point`）+ `PushCurrency` 每次货币变化多推一帧 `0x27C3`（`sc_role_update_pvppoint @0x1f3265c`，`u32 → +0xa0`，商店右上「拥有」读它），零新命令（`OnClickPvpShop @0x13037c0` = `create(20000)`，`购买` 走原 `PM_CommonShopUnit::onBuy`）| **真机**（赛场 → 竞技场 → `商店` → `转生材料` → 月亮精华 30 → `购买` 1 个：服务端 `shop=20000 goods=52003 money_type=11 cost=30 pvp_point=140->110`、面板「拥有」140→**110**、库 `pvp_point=110` / `item 20018 ×1` / `shop_purchase (1,52003,1)`）+ 断言（vs 步骤 20b 五条、persistence 阶段 17 两条）|
 | `d2be3b2` | **道具增量同步**：`World::PushItems` 在 `GrantRewards` 的七个调用点后面跟一帧 **`0x2975 sc_item_new`**（`u16 count` + 每 stack `u64 uid` + 38 字节 record；命中 uid 就覆盖，不清包——`0x2984`/`sc_item_bag` 会先删光所有 `ItemData`，开着的面板会拿野指针），修掉「买完/领完背包要重登才看到」| **真机**（再买 1 个月亮精华：`push cmd=0x2975 out=48B` 紧跟 `0x29d0`，不重登开背包 `×1 → ×2`，库 `item 20018 = 2`、`pvp_point=80`）+ 断言（vs 13d、20b 各一条）|
 
+| `c6d3c9f` | **M10 切片 3 线上产出渠道**：`World::DeliverMail`（已加载走 `Role::AddMail`+`SaveRole`，**离线走 `Repository::InsertMail`**）+ 竞技场每日排名奖励（跨天登录/tick 寄 80 钻石 + 20 竞技场奖章 + 20 徽章，然后把 `arena_daily` 写成今天/used=0，天然幂等）+ 世界首领赛季结算（清榜**之前**给 `damage > 0 && !claimed` 的角色寄 `reward_gold`）+ `GrantRewards` 新增 `20006 → role.badge` / `20041 → role.pvp_point`（星级宝箱与 `cs_mail_draw_all` 的 reputation 跟着改）| **真机**（跨天登录信封红点自己亮 → 详情「竞技场每日结算：排名 1996，战斗 4 场」+ `徽章*20;钻石*80;竞技场奖章*20` 三个图标 → 领取后钻石 9400→9480 / 徽章 700→720 / 奖章 80→100；真机打一场世界BOSS 不点宝箱 → 停服把 `end_time` 改成过去 → 冷启动 `mail delivered role=1 mail=9 source=nanm-season` + `board reset` → 领取 5000 金币，顶栏 7.19千→12.29千）+ 断言（vs 13h 三条、persistence 阶段 18 四条 / 19 两条）|
+
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（129 条断言）+
-`python3 tools/persistence_check.py`（十七阶段 83 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（132 条断言）+
+`python3 tools/persistence_check.py`（十九阶段 89 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -117,9 +119,15 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > （`TK_RewardData::init`：coin/roleExp/gerExp/gold/reputation + 两张表），和
 > `PM_RewardInfo` 同一格式，服务端只有一份 `WriteRewardInfo`。
 > 规格与缺口见 `M10_MAIL.md`。
-> 下一步：**道馆线 4/4、引导状态（M12 切片 1）已收口**，下一个模块待选
-> （转生 / 竞技场 / 充值 / 动作流 / 邮件线上产出渠道）；
-> 再往后是动作流、其余货币渠道、充值、邮件线上产出渠道（首领/竞技场改走邮件）。
+> **M10 切片 3（线上产出渠道）已落地并真机验**：`World::DeliverMail` 是唯一入口
+> （已加载走 `Role::AddMail`，**离线走 `Repository::InsertMail`**），两个产出方：
+> 竞技场每日排名奖励（跨天登录/tick 时把 80 钻石 + 20 竞技场奖章 + 20 徽章寄到
+> 分类 1，然后把 `arena_daily` 写成今天/used=0，天然幂等）与 世界首领赛季结算
+> （清榜**之前**给 `damage > 0 && !claimed` 的角色寄 `reward_gold`）。`GrantRewards`
+> 新增 `20006 → role.badge` / `20041 → role.pvp_point`，否则邮件根本发不了这两个
+> 货币；星级宝箱与 `cs_mail_draw_all` 的 reputation 字段跟着改。
+> 下一步：**邮件线上产出渠道已收口**，剩下 转生（打开道馆 11–16 章）/ 13.4 免费挑战 /
+> 充值 / 动作流 / 其余货币渠道。
 
 ---
 
@@ -227,11 +235,16 @@ PreReadString          0x1129074
 2. 结算页 `确定` 命中区在 y≈1580；点到 `阵容对比` 会 `setWillShowLayer(4)`，
    回主城时 `onChangeLayer(306)` 空数组 SIGSEGV（tombstone_23）。
 
-**下一个可做的**（按性价比）：邮件线上产出渠道（半天，M10 缺口 7）→ 转生
+**下一个可做的**（按性价比）：转生
 （打开道馆 11–16 章，需 `ger_rank`/`superger`）→ 13.4 免费挑战/等级查询
 （45 级才开，低优先）→ 充值 → 动作流。
 ~~购买后的背包刷新~~ **已做**（`d2be3b2`：`0x2975` 增量帧，规格
 `PROTOCOL_REAL.md`「追加五」）；`0x2984` 永远不要拿来刷，它会清空整个 `ItemData` 表。
+~~邮件线上产出渠道~~ **已做**（`c6d3c9f`，M10 缺口 7）：竞技场每日排名奖励（13.5）
+与世界首领赛季结算都改走邮件，`World::DeliverMail` 也能寄给**离线**角色
+（`Repository::InsertMail`）。规格 `M10_MAIL.md` §7；发邮件前先想清楚两个坑：
+`GrantRewards` 现在把 `20006`/`20041` 当货币（不进背包），且 `arena_daily.day`
+同时是“结算已做过”的标记（写成今天 + `used = 0` 才是幂等的）。
 
 ### 5.1 已完成（**不要重做**，只差两张截图）
 
@@ -834,14 +847,30 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   改成了 12（`update role set level=12 where id=1`，改前备份在
   `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态
   就 `cp /tmp/pkq-db-before-level.db data/pkq.db`（记得先停服）。
-- **客户端现在停在「主城」**（2026-11-10 09:2x，道具增量同步收尾）：竞技场商店
+- **客户端现在停在「主城」**（2026-11-10 11:2x，邮件产出渠道收尾）：顶栏
+  `12.29千 / 9480 / 720 / 120/120`（金币 12298 / 钻石 9480 / 徽章 720 / 体力 120）。
+  本轮两封邮件都是**真机领的**：① 「竞技场每日结算」（`mail=8`，库 `pvp_day=20261109`
+  + `pvp_used=4` → 冷启动登录就自动发，信封红点自己亮）；② 「世界首领赛季结束」
+  （`mail=9`，真机打一场 `world_boss=(1,vsh11106,1042,0)` **不点宝箱**，停服把
+  `world_boss_season.end_time` 改成过去 → 再冷启动，服务端启动日志
+  `mail delivered role=1 mail=9 source=nanm-season` + `board reset`，走的是离线
+  `InsertMail`）。邮箱里现在只剩 2026-11-07 那两封演示邮件（id 6/7）。
+  真机观察：**徽章顶栏 label 会比推送晚一帧**（领完竞技场邮件时还显示 700，
+  下一次货币推送后才变 720）；钻石/金币是即时的，不是服务端问题。
+  **邮箱/详情坐标**（本轮实测）：信封 `(95,1810)`、列表 `查看` `(889,647)`、
+  详情 `领取` `(540,1480)`、面板 `✕` `(1032,334)`；世界BOSS `挑战` `(540,1760)`、
+  结算 `确定` `(540,1580)`。会话活着，服务端 12381 跑的是本轮二进制（由
+  `m5_launch.sh` 自己起的，日志 `/tmp/pkq_srv.log`）。
+  整库备份：`/tmp/pkq-db-before-mail-channel.db`（发第一封之前）、
+  `/tmp/pkq-db-before-season-mail.db`（把 `end_time` 改成过去之前）。
+- **客户端旧记录（道具增量同步那一轮，2026-11-10 09:2x）**：竞技场商店
   买过 2 个月亮精华（「拥有」110→**80**），第 2 次买完**不重登**开背包看到
   `20018 ×1 → ×2`（`0x2975` 真机验），最后返回主城看顶栏
   （`7.19千 / 9400 / 700 / 120/120`）。竞技场打过 3 场（新的一天，`剩余次数` 已回
   `15/15`，`距离下次领奖` 也重新计时）。赛场 `(984,2119)` →
   竞技场卡 `(540,340)` → `商店` `(250,390)`，返回箭头 `(990,247)`；
   结算页 `确定` 的命中区在 `(540,1580)`（不是 1500），排名弹窗 `确认` 在
-  `(500,1425)`。会话活着。
+  `(500,1425)`。
   本轮模拟器又自己死过一次，`$HOME/android-sdk/emulator/emulator -avd pkq
   -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect` 起回来
   （`-no-snapshot` 会丢掉快照，开机后必须重跑 `m5_launch.sh`）。**注意
@@ -883,23 +912,31 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   红点滞后，重开面板才回正。
 - `12381` 现在跑的就是本轮最终二进制（62 字段 + 0x2782 推送），真机已验顶栏。
   以后再改 `sc_role_info` 记得 pkill 重起，否则会误判成“没修好”。
-- 服务端 `12381` 现在跑的是**本轮最终二进制（schema v18，道具增量同步 `d2be3b2`，
+- 服务端 `12381` 现在跑的是**本轮最终二进制（schema v18，邮件产出渠道 `c6d3c9f`，
   由 `m5_launch.sh` 自己起的，日志在 `/tmp/pkq_srv.log`）**：`cs_shop_buy` 有
   `MoneyType 11`（充 `role.pvp_point`），`PushCurrency` 多一帧 `0x27C3`，
-  七个发奖点后面都跟一帧 `0x2975 sc_item_new`。角色 1 现状：
-  `pvp_rank=1996`、`pvp_best_rank=1996`、`badge=700`、
-  **`pvp_point=80`**（本轮竞技场商店买了 2 次月亮精华，各 30）、
-  `pvp_day/pvp_used` 已翻到新一天（面板 `剩余次数 15/15`）、
-  `guide_state=189`，钻石 **9400**、金币 7194；
+  七个发奖点后面都跟一帧 `0x2975 sc_item_new`；邮件侧新增
+  `World::DeliverMail` / `SettleRoleMailbox`（竞技场每日结算）/ `SettleNanmSeasonBoard`
+  （赛季结算）与 `Repository::InsertMail`（离线投递），`GrantRewards` 把
+  `20006`/`20041` 当货币。角色 1 现状：
+  `pvp_rank=1996`、`pvp_best_rank=1996`、`badge=720`、
+  **`pvp_point=100`**（本轮领了竞技场每日结算 +20）、
+  `pvp_day=20261110 / pvp_used=0`（每日结算已把今天标记掉，`剩余次数 15/15`）、
+  `guide_state=189`，钻石 **9480**、金币 **12298**；
   `shop_purchase` 两行 `(1, 20058, 1)`（更早）与 **`(1, 52003, 2)`**，
-  背包 **`20018`（月亮精华）×2**；
+  背包 **`20018`（月亮精华）×2**；`mail` 只剩两封旧演示邮件（id 6/7）；
+  `world_boss` **空**（赛季已翻篇），`world_boss_season = (1, <now+3600>, 0, 5020,
+  10, 0, 3600, 5000)`；
   `dojang_daily` 仍是上一轮那行（`day 20261109`），跨天后 `剩余扫荡次数` 会自己回满。
   整库备份：`/tmp/pkq-db-before-arena-shop.db`（买第 1 个之前）、
-  `/tmp/pkq-db-before-item-push.db`（买第 2 个之前）。
+  `/tmp/pkq-db-before-item-push.db`（买第 2 个之前）、
+  `/tmp/pkq-db-before-mail-channel.db`（发第一封邮件之前）、
+  `/tmp/pkq-db-before-season-mail.db`（把 `end_time` 改成过去之前）。
   要接着做别的模块，改服务端就必须
   `pkill -f "pkq-server --port 12381"` 重起 + `bash tools/m5_launch.sh` 冷启动。
-  模拟器这次自己死过一次，`$HOME/android-sdk/emulator/emulator -avd pkq
-  -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect` 起回来。
+  本轮模拟器没死（连跑了两次冷启动），下次死了就
+  `$HOME/android-sdk/emulator/emulator -avd pkq -writable-system -no-snapshot
+  -no-boot-anim -gpu swiftshader_indirect` 起回来（约 30s）。
   载入日志
   `230 chapters, 2267 dungeons, 39 special dungeons` / `101 shops, 1336 goods` /
   `16 dojang chapters, unlocked at chapter 1006`），**本轮不带任何 `PKQ_*` env**
