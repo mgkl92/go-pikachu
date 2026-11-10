@@ -46,6 +46,9 @@ class Repository {
   std::vector<WorldBossEntry> LoadWorldBoss();
   bool SaveWorldBoss(const WorldBossEntry& entry);
   bool ResetWorldBoss();                 // new season: drop every damage/claim row
+  // New season: the 勇气鼓舞 percent belongs to the boss that was fought, so
+  // every role's buff drops back to 0 with the board.
+  bool ResetNanmBuffs();
   // Everything about the season that is not per role. Keeping end_time here
   // stops a restart from handing out a fresh hour, and last_hitter_role_id keeps
   // the report's 最后一击 row pointing at the role that really fought last.

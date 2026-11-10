@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 18;
+constexpr int kSchemaVersion = 19;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -433,6 +433,17 @@ bool Repository::Migrate() {
     version = 18;
     if (!SetUserVersion(version)) return false;
   }
+  // v18 -> v19: 勇气鼓舞. The world-boss buff is a percent of extra damage for
+  // the current season (cs_nanm_buff 0x3075); the panel reads it back out of
+  // sc_nanm_open's +0x4c slot, so it has to outlive a restart and a new season
+  // clears it (World::RollNanmSeasonIfDue -> ResetNanmBuffs).
+  if (version < 19) {
+    if (!Exec("ALTER TABLE role ADD COLUMN nanm_buff_percent INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    version = 19;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -492,7 +503,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   Statement stmt(db_,
                  "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
                  "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
-                 "pvp_day,pvp_used,badge,pvp_point "
+                 "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent "
                  "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1");
   stmt.BindInt64(1, account_id);
   if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
@@ -517,6 +528,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   role.arena_daily.used = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 15));
   role.badge = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 16));
   role.pvp_point = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 17));
+  role.nanm_buff_percent = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 18));
 
   LoadGers(&role);
   LoadItems(&role);
@@ -700,7 +712,7 @@ bool Repository::SaveRole(Role& role) {
                  "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,"
                  "highest_stage=?6,energy_updated_at=?7,energy_buy_times=?8,"
                  "guide_state=?9,pvp_rank=?10,pvp_best_rank=?11,pvp_day=?12,pvp_used=?13,"
-                 "badge=?14,pvp_point=?15 WHERE id=?16");
+                 "badge=?14,pvp_point=?15,nanm_buff_percent=?16 WHERE id=?17");
   stmt.BindInt(1, role.level);
   stmt.BindInt64(2, role.exp);
   stmt.BindInt64(3, role.gold);
@@ -716,7 +728,8 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt(13, role.arena_daily.used);
   stmt.BindInt64(14, static_cast<int64_t>(role.badge));
   stmt.BindInt64(15, role.pvp_point);
-  stmt.BindInt64(16, role.id);
+  stmt.BindInt(16, role.nanm_buff_percent);
+  stmt.BindInt64(17, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
@@ -1047,6 +1060,10 @@ bool Repository::SaveWorldBossSeason(const WorldBossSeason& season) {
 bool Repository::ResetWorldBoss() {
   if (!Exec("DELETE FROM world_boss")) return false;
   return true;
+}
+
+bool Repository::ResetNanmBuffs() {
+  return Exec("UPDATE role SET nanm_buff_percent = 0 WHERE nanm_buff_percent != 0");
 }
 
 }  // namespace pkq

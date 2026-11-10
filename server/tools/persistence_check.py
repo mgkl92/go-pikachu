@@ -57,7 +57,12 @@ What the check owns:
   17. 世界首领赛季结算 (phase 19): when a season expires the chest of a role that
      never clicked 领奖 is mailed before the board is cleared (the settlement
      reaches an offline role through Repository::InsertMail), and a chest that
-     was already claimed is not mailed again.
+     was already claimed is not mailed again;
+  18. 勇气鼓舞 (phase 20): cs_nanm_buff (0x3075) charges the tier's currency and
+     stores the percent on the role (schema v19); because a restart resets the
+     fight seed, the same seed is fought with 0% and with 50% and the damage has
+     to be exactly 1.5x, the percent comes back through sc_nanm_open's +0x4c
+     after a SIGKILL, and a new season clears it again.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -87,6 +92,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             mail_delete, mail_draw, mail_grant, mail_info,
                             dojang_buy, dojang_fight, dojang_harvest, dojang_info,
                             guide_state, log_guide_state, set_guide_state,
+                            nanm_buff, nanm_buff_percent,
                             pvp_get_list, pvp_fight, pvppoint_push)
 
 REWARD = 5000
@@ -95,7 +101,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1384,6 +1390,89 @@ def main() -> int:
             "a chest that was already claimed is not mailed again",
             claimed_box == [] and claimed_gold == gold_after_season,
             f"box={claimed_box} gold {gold_after_season} -> {claimed_gold}")
+
+        print("phase 20: 勇气鼓舞 raises the damage and dies with the season")
+        # cs_nanm_buff (0x3075) stores its percent on the role row (schema v19) and
+        # OnNanmFight multiplies the engine's damage with it. The world-boss fight
+        # seed is (role_id << 32) ^ (++nanm_fights_) and nanm_fights_ restarts at 0
+        # with the process, so the first fight after a restart replays the *same*
+        # battle: 0% and 50% can be compared exactly instead of statistically.
+        # The leaderboard is cumulative and persisted, so every measurement below
+        # is the delta across the fight.
+        def one_fight(buff: int) -> tuple[int, int]:
+            """Set the stored percent, restart, fight once, return (delta, open %)."""
+            server.kill()
+            con = sqlite3.connect(args.db)
+            con.execute("UPDATE role SET nanm_buff_percent = ? WHERE id = ?",
+                        (buff, role_id[0]))
+            con.commit()
+            con.close()
+            server.start()
+            client = login(args.port, account)
+            opened = nanm_buff_percent(client)
+            before = damage_of(client)
+            client.call(CMD_NANM_FIGHT)
+            dealt = damage_of(client) - before
+            client.close()
+            return dealt, opened
+
+        damage_off, buff_open_off = one_fight(0)
+        damage_on, buff_open_on = one_fight(30)
+        failures += not step(
+            "the stored 鼓舞 percent reaches the panel and multiplies the damage",
+            buff_open_off == 0 and buff_open_on == 30 and damage_off > 0
+            and damage_on == damage_off * 130 // 100,
+            f"open {buff_open_off} -> {buff_open_on} damage {damage_off} -> "
+            f"{damage_on} want={damage_off * 130 // 100}")
+        # The purchase path itself: a tier is charged once and the percent it sets
+        # is what the next login reads back.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET nanm_buff_percent = 0 WHERE id = ?", (role_id[0],))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        buff_snap_before = role_snapshot(client)
+        buff_status = nanm_buff(client, 2)
+        buff_snap_after = role_snapshot(client)
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        buff_after_restart = nanm_buff_percent(client)
+        client.close()
+        con = sqlite3.connect(args.db)
+        buff_row = con.execute("SELECT nanm_buff_percent FROM role WHERE id = ?",
+                               (role_id[0],)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_nanm_buff charges the tier and survives a SIGKILL",
+            buff_status == 1 and buff_after_restart == 5 and buff_row == 5
+            and buff_snap_after["gold"] == buff_snap_before["gold"] - 98
+            and buff_snap_after["badge"] == buff_snap_before["badge"] + 1000,
+            f"status={buff_status} open={buff_after_restart} row={buff_row} "
+            f"diamond {buff_snap_before['gold']} -> {buff_snap_after['gold']} "
+            f"badge {buff_snap_before['badge']} -> {buff_snap_after['badge']}")
+        # A new season owns a new boss, so the buff does not carry over.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE world_boss_season SET end_time = ? WHERE id = 1",
+                    (int(time.time()) - 60,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        buff_after_season = nanm_buff_percent(client)
+        client.close()
+        con = sqlite3.connect(args.db)
+        buff_row_after = con.execute("SELECT nanm_buff_percent FROM role WHERE id = ?",
+                                     (role_id[0],)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "a new season clears the 鼓舞 buff",
+            buff_after_season == 0 and buff_row_after == 0,
+            f"open={buff_after_season} row={buff_row_after}")
     finally:
         server.stop()
 

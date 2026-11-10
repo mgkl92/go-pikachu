@@ -498,6 +498,53 @@ inline constexpr uint16_t kCmdNanmOpen = 0x3071;      // world boss panel open
 inline constexpr uint16_t kCmdNanmFight = 0x308F;     // world boss battle request
 inline constexpr uint16_t kCmdNanmLastInfo = 0x307B;  // world boss 战报 request
 inline constexpr uint16_t kCmdNanmGetReward = 0x30A4;  // world boss 领奖
+// 勇气鼓舞 (world-boss buff). cs_nanm_buff (0x3075) is
+// TK_EventManager::cs_nanm_buff @0x1c69a3c: WriteBegin -> WriteUINT8(0) ->
+// WriteUINT16(0x3075) -> WriteUINT8(tier) -> WriteEnd, and it registers 0x3076.
+// The three tiers are the panel's 鼓舞 buttons
+// (TK_NodeNanMan::onBufferOne/Two/ThreeClick @0x1de36f8/0x1de37e4/0x1de38d0,
+// which write 1/2/3 and remember the tier at node+0x35c).
+// Reply 0x3076 (TK_NodeNanMan::sc_nanm_buff @0x1de6358) is
+//   u8 (read and discarded), u8 status
+// where 1/2/3 pick the three "cannot buff" texts and anything else is success;
+// the panel then re-renders 全体加攻 from data+0x4c. That number is fed by
+// sc_nanm_buff_sync (0x3088, TK_EventManager::sc_nanm_buff_sync @0x1c6a3e8 reads
+// one u16 into data+0x4c, then the node re-formats it with "+%d%%" and plays an
+// animation) and by sc_nanm_open's own +0x4c slot, so a purchase pushes 0x3088
+// and a reopen reads the stored percent back out of the role row.
+inline constexpr uint16_t kCmdNanmBuff = 0x3075;
+inline constexpr uint16_t kScNanmBuff = 0x3076;
+inline constexpr uint16_t kScNanmBuffSync = 0x3088;
+// The three cards of the 勇气鼓舞 dialog (the layer TK_NodeNanMan::onAddBuffClick
+// opens) advertise their own numbers, read straight off the device with
+// tools/frida_ui_text.py:
+//   全体攻击+1%  消耗金币 3000   奖励徽章:100
+//   全体攻击+5%  消耗钻石 98     奖励徽章:1000
+//   全体攻击+30% 消耗钻石 980    奖励徽章:10000
+// so the server charges exactly that and pays the 徽章 on top (currency 3, which
+// GrantRewards/role.badge already models). `percent` is what the panel prints as
+// 全体加攻+%d%% and what OnNanmFight multiplies the damage with; `currency` is a
+// kmCurrency_Type (2 = 金币, 1 = 钻石), the same numbering cs_shop_buy uses.
+struct NanmBuffTier {
+  uint16_t percent;
+  uint8_t currency;
+  uint32_t price;
+  uint32_t badge;  // 徽章 paid on top of the buff
+};
+inline constexpr std::array<NanmBuffTier, 3> kNanmBuffTiers = {{
+    {1, kCurrencyGold, 3000, 100},
+    {5, kCurrencyDiamond, 98, 1000},
+    {30, kCurrencyDiamond, 980, 10000},
+}};
+// Status bytes of 0x3076. **1 is success**: TK_EventManager::sc_nanm_buff
+// @0x1c69b0c only stores the buff flag (data+0x4a = 1, which is what flips the
+// panel's 未鼓舞 to 已鼓舞) when the second byte is 1, and
+// TK_NodeNanMan::sc_nanm_buff then takes the 0x1de66d4 branch that closes the
+// pending dialog (node+0x2f8) and bumps data+0x4c. 2 and 3 are the two
+// "cannot buff" texts.
+inline constexpr uint8_t kNanmBuffOk = 1;
+inline constexpr uint8_t kNanmBuffLowerTier = 2;
+inline constexpr uint8_t kNanmBuffNoMoney = 3;
 // cs_nanm_last_info is answered with one of these instead of request+1: the
 // client dispatch keys on the frame cmd and subscribes to both, see
 // TK_NodeHuLaoPreReport::onServerMsgRecv.
@@ -671,6 +718,10 @@ class World {
   void OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmLastInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmGetReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // cs_nanm_buff (0x3075): 勇气鼓舞. Charges the tier's currency, raises
+  // Role::nanm_buff_percent and answers 0x3076, then pushes 0x3088 so the panel
+  // can redraw 全体加攻 without reopening.
+  void OnNanmBuff(SessionState* session, SerBuffer* in, SerBuffer* out);
   // The season's HP pool. A season row may pin it (`max_hp != 0`); otherwise it
   // is `MakeActor(boss, level).max_hp * kNanmBossHpScale`, i.e. derived from
   // xml/general instead of a magic number. The panel bar, the fight frame and

@@ -63,6 +63,10 @@ CMD_NANM_LAST_INFO = 0x307B
 CMD_NANM_LAST_INFO_IGNORE = 0x307C
 CMD_NANM_LAST_INFO_WIN = 0x307D
 CMD_NANM_GET_REWARD = 0x30A4
+# cs_nanm_buff (0x3075) {u8 tier} -> 0x3076 {u8 echo, u8 status}; success pushes
+# sc_nanm_buff_sync (0x3088) {u16 percent}, which is what moves 全体加攻+X%.
+CMD_NANM_BUFF = 0x3075
+CMD_NANM_BUFF_SYNC = 0x3088
 CMD_MIRAGE_GERLIST = 0x4DBD
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -174,12 +178,13 @@ class Client:
         response = self._read_response()
         # The loading protocol has server-initiated frames that have no matching
         # request (0x2984 full bag, 0x296D item equipment, 0x3B67 team fight
-        # power, and the world-boss season snapshot 0x3073/0x3084/0x308B that
-        # sc_nanm_open pushes so the panel's HP bar and 累计伤害 line render).
+        # power, the world-boss season snapshot 0x3073/0x3084/0x308B that
+        # sc_nanm_open pushes so the panel's HP bar and 累计伤害 line render, and
+        # 0x3088 sc_nanm_buff_sync after a 鼓舞 purchase).
         # They may arrive between request/reply pairs; buffer them instead of
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
-                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975):
+                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x3088):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -271,6 +276,52 @@ def panel_damage(client: "Client") -> int:
     client.call(CMD_NANM_OPEN)
     client.call(CMD_BATTLE_PROGRESS)  # flush the pushes cs_nanm_open queued
     return own_damage(next((p for p in client.pushes if p.cmd == 0x3073), None))
+
+
+def nanm_buff(client: "Client", tier: int) -> int:
+    """cs_nanm_buff (0x3075) {u8 tier} -> 0x3076 {u8 echo, u8 status}.
+
+    TK_EventManager::cs_nanm_buff @0x1c69a3c writes one byte and registers 0x3076;
+    TK_NodeNanMan::sc_nanm_buff @0x1de6358 reads a discarded byte and then the
+    status, where 1/2/3 are the three "cannot buff" texts and anything else is
+    success (the panel then redraws 全体加攻 from data+0x4c).
+    """
+    r = Reader(client.call(CMD_NANM_BUFF, struct.pack(">B", tier)).payload)
+    r.u8()
+    return r.u8()
+
+
+def nanm_buff_flag(client: "Client") -> int:
+    """data+0x4a of sc_nanm_open: 1 = the card renders 已鼓舞, 0 = 未鼓舞."""
+    r = Reader(client.call(CMD_NANM_OPEN).payload)
+    r.u8()    # phase
+    r.u32()   # boss ger type id
+    r.u64()   # max hp
+    r.u16()   # boss level
+    return r.u8()
+
+
+def nanm_buff_percent(client: "Client") -> int:
+    """data+0x4c of sc_nanm_open (0x3072): the 全体加攻 percent the panel prints."""
+    r = Reader(client.call(CMD_NANM_OPEN).payload)
+    r.u8()    # phase (2 = prepare)
+    r.u32()   # boss ger type id
+    r.u64()   # max hp
+    r.u16()   # boss level
+    r.u8()    # unnamed
+    return r.u16()
+
+
+def nanm_buff_sync(client: "Client") -> int | None:
+    """0x3088 sc_nanm_buff_sync {u16 percent}, queued behind the next reply.
+
+    TK_EventManager::sc_nanm_buff_sync @0x1c6a3e8 stores the u16 into data+0x4c
+    and TK_NodeNanMan::sc_nanm_buff_sync @0x1de6a0c re-formats it with "+%d%%",
+    so this is the frame that moves the panel's 全体加攻 line.
+    """
+    client.call(CMD_VERSION)  # flush: pushes ride behind the next reply
+    frame = next((p for p in client.pushes if p.cmd == 0x3088), None)
+    return None if frame is None else Reader(frame.payload).u16()
 
 
 def role_snapshot(client: "Client") -> dict:
@@ -2017,6 +2068,76 @@ def run(port: int, account: str) -> bool:
                          rank == want_rank, f"rank={rank} want={want_rank}")
     rank_b.close()
     rank_c.close()
+
+    # 19b. 勇气鼓舞 (cs_nanm_buff 0x3075). The world-boss panel's 鼓舞 dialog has
+    # three cards (read off the device with tools/frida_ui_text.py):
+    #   全体攻击+1%  消耗金币 3000  奖励徽章:100
+    #   全体攻击+5%  消耗钻石 98    奖励徽章:1000
+    #   全体攻击+30% 消耗钻石 980   奖励徽章:10000
+    # The server charges exactly that, pays the 徽章 (currency 3) and pushes
+    # 0x3088 so 全体加攻+X% moves without a reopen. sc_nanm_open's +0x4c is the
+    # same number, which is what a reopen reads. The damage side is asserted in
+    # persistence_check phase 20, where a restart resets the fight seed and makes
+    # the multiplier exactly comparable.
+    buff_open_before = nanm_buff_percent(client)
+    buff_flag_before = nanm_buff_flag(client)
+    snap_before_buff = role_snapshot(client)
+    client.pushes.clear()
+    buff_status = nanm_buff(client, 1)
+    buff_push = nanm_buff_sync(client)
+    snap_after_buff = role_snapshot(client)
+    buff_open_after = nanm_buff_percent(client)
+    buff_flag_after = nanm_buff_flag(client)
+    failures += not step(
+        "cs_nanm_buff tier 1 charges 3000 金币, pays 100 徽章 and pushes 0x3088",
+        buff_open_before == 0 and buff_status == 1 and buff_push == 1
+        and snap_after_buff["coin"] == snap_before_buff["coin"] - 3000
+        and snap_after_buff["gold"] == snap_before_buff["gold"]
+        and snap_after_buff["badge"] == snap_before_buff["badge"] + 100
+        and buff_open_after == 1 and buff_flag_before == 0 and buff_flag_after == 1,
+        f"status={buff_status} push={buff_push} open {buff_open_before} -> "
+        f"{buff_open_after} flag {buff_flag_before} -> {buff_flag_after} coin "
+        f"{snap_before_buff['coin']} -> {snap_after_buff['coin']} badge "
+        f"{snap_before_buff['badge']} -> {snap_after_buff['badge']}")
+    # Buying the same (or a weaker) tier again must not charge anything: the
+    # panel shows one number, so a purchase only ever raises it.
+    snap_before_repeat = role_snapshot(client)
+    repeat_status = nanm_buff(client, 1)
+    snap_after_repeat = role_snapshot(client)
+    failures += not step(
+        "a tier that is not better than the active buff is refused for free",
+        repeat_status == 2 and snap_after_repeat["coin"] == snap_before_repeat["coin"]
+        and snap_after_repeat["gold"] == snap_before_repeat["gold"]
+        and snap_after_repeat["badge"] == snap_before_repeat["badge"],
+        f"status={repeat_status} coin {snap_before_repeat['coin']} -> "
+        f"{snap_after_repeat['coin']}")
+    # The 5% card costs 98 钻石 and pays 1000 徽章.
+    client.pushes.clear()
+    buff_mid_status = nanm_buff(client, 2)
+    buff_mid_push = nanm_buff_sync(client)
+    snap_after_mid = role_snapshot(client)
+    failures += not step(
+        "cs_nanm_buff tier 2 charges 98 钻石, pays 1000 徽章 and sets 5%",
+        buff_mid_status == 1 and buff_mid_push == 5
+        and snap_after_mid["gold"] == snap_after_repeat["gold"] - 98
+        and snap_after_mid["badge"] == snap_after_repeat["badge"] + 1000
+        and nanm_buff_percent(client) == 5,
+        f"status={buff_mid_status} push={buff_mid_push} diamond "
+        f"{snap_after_repeat['gold']} -> {snap_after_mid['gold']} badge "
+        f"{snap_after_repeat['badge']} -> {snap_after_mid['badge']}")
+    # The 30% card costs 980 钻石, which a role that just paid 98 does not have:
+    # status 3 and nothing is charged.
+    snap_before_broke = role_snapshot(client)
+    broke_status = nanm_buff(client, 3)
+    snap_after_broke = role_snapshot(client)
+    failures += not step(
+        "a card the role cannot afford answers status 3 and charges nothing",
+        broke_status == 3
+        and snap_after_broke["gold"] == snap_before_broke["gold"]
+        and snap_after_broke["badge"] == snap_before_broke["badge"]
+        and nanm_buff_percent(client) == 5,
+        f"status={broke_status} diamond {snap_before_broke['gold']} -> "
+        f"{snap_after_broke['gold']}")
 
     # 20. Arena fight (M13 13.2). The reply has to start a fight scene, so it
     # carries a non-empty fighter list (TK_SceneGame::loadArmy SIGSEGVs on an

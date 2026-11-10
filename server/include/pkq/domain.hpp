@@ -163,6 +163,10 @@ struct Role {
   // reads as zero fights, which is what reopens the 15 attempts.
   ArenaDaily arena_daily;
   bool arena_daily_dirty = false;
+  // 勇气鼓舞 of the current world-boss season (schema v19): the percent the
+  // panel prints as 全体加攻+%d%% and the multiplier OnNanmFight applies. A new
+  // season clears it, so the buff never outlives the boss it was bought for.
+  uint16_t nanm_buff_percent = 0;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or

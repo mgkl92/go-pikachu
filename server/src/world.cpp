@@ -396,6 +396,13 @@ void World::RollNanmSeasonIfDue(bool force) {
     SettleNanmSeasonBoard();
     repository_->ResetWorldBoss();
     nanm_ranks_.clear();
+    // The 勇气鼓舞 percent was bought for this boss, so it dies with the board
+    // (the role rows are cleared in one statement; the loaded copies below).
+    repository_->ResetNanmBuffs();
+    for (auto& [id, role] : roles_) {
+      (void)id;
+      role->nanm_buff_percent = 0;
+    }
     std::printf("[world] world-boss season ended, board reset\n");
   }
   nanm_end_time_ = now + nanm_duration_;
@@ -841,6 +848,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdNanmFight: OnNanmFight(session, in, out); break;
     case kCmdNanmLastInfo: OnNanmLastInfo(session, in, out); break;
     case kCmdNanmGetReward: OnNanmGetReward(session, in, out); break;
+    case kCmdNanmBuff: OnNanmBuff(session, in, out); break;
     default: {
       // Fall through to the generated stubs: they decode the request using the
       // parameter types recovered from the client and answer with zeroed fields.
@@ -2076,7 +2084,6 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
 }
 
 void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  (void)session;
   (void)in;
   // TK_EventManager::sc_nanm_open @0x1c693d0 stores:
   //   u8 -> +0x32   u32 -> +0x34   u64 -> +0x40   u16 -> +0x48
@@ -2096,6 +2103,9 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   const uint32_t kBossTypeId = nanm_boss_type_;
   const uint64_t max_hp = NanmMaxHp();
   const uint32_t end_time = static_cast<uint32_t>(nanm_end_time_);
+  // 勇气鼓舞 is per role, so the panel of one player never shows another's buff.
+  const uint16_t role_buff_percent =
+      session != nullptr && RoleOf(session) != nullptr ? RoleOf(session)->nanm_buff_percent : 0;
   // The panel renders its phase-dependent layout only once, when the layer is
   // created (TK_NodeNanMan::onResetWnd branches on +0x32 at 0x1de7fa0), so the
   // phase has to be chosen before the client opens it. PKQ_NANM_STATE lets us
@@ -2114,8 +2124,12 @@ void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU32(kBossTypeId);                        // boss ger type id
   out->WriteU64(max_hp);                             // max HP
   out->WriteU16(nanm_boss_level_);                   // boss level
-  out->WriteU8(0);                                   // (unnamed)
-  out->WriteU16(0);                                  // +0x4c is the "all attack" percent
+  // +0x4a is the "already buffed" flag the card renders as 已鼓舞/未鼓舞 (it is
+  // the same byte TK_EventManager::sc_nanm_buff sets to 1 on a successful 鼓舞),
+  // and +0x4c is the 全体加攻 percent. Sending 0 here is what made a reopened
+  // panel show 未鼓舞 even though the buff was still active.
+  out->WriteU8(role_buff_percent != 0 ? 1 : 0);
+  out->WriteU16(role_buff_percent);
   out->WriteU8(0);                                   // (unnamed)
   out->WriteU32(end_time);                           // countdown end (server clock)
   out->WriteU8(sub_state);                           // +0x70
@@ -2231,6 +2245,10 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
       for (const BattleLogEntry& entry : battle.log) {
         if (entry.actor == 0) total += entry.damage;
       }
+      // 勇气鼓舞 (kCmdNanmBuff) adds its percent on top of what the engine rolled,
+      // so the panel's 全体加攻+X% is not a label that lies: the settlement, the
+      // leaderboard and the gold all grow with it.
+      total = total * (100 + role->nanm_buff_percent) / 100;
       damage_dealt = static_cast<uint32_t>(std::min<uint64_t>(total, pool));
       // Same rate the panel advertises on the result screen (see the trailing
       // WriteU32 calls below): kNanmGoldPerDamage damage per gold.
@@ -3515,6 +3533,73 @@ void World::OnMailGrant(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->id), static_cast<long long>(added->id),
               static_cast<unsigned>(box), static_cast<unsigned>(tid),
               static_cast<unsigned>(item_id), static_cast<unsigned>(item_count));
+}
+
+void World::OnNanmBuff(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // 勇气鼓舞. The three buttons send {u8 tier} (see kCmdNanmBuff) and the reply is
+  // {u8 (discarded by the client), u8 status}; success additionally pushes
+  // sc_nanm_buff_sync (0x3088) with the new percent, which is what makes the
+  // panel redraw 全体加攻+X% and play its animation without a reopen.
+  Role* role = RoleOf(session);
+  uint8_t tier = 0;
+  if (role == nullptr || !in->ReadU8(&tier)) {
+    out->WriteU8(0);
+    out->WriteU8(kNanmBuffNoMoney);
+    return;
+  }
+  if (tier < 1 || tier > kNanmBuffTiers.size()) {
+    out->WriteU8(tier);
+    out->WriteU8(kNanmBuffNoMoney);
+    return;
+  }
+  const NanmBuffTier& spec = kNanmBuffTiers[tier - 1];
+  // The panel shows one number, so a purchase only ever raises it: buying a
+  // weaker tier after a stronger one would charge for nothing.
+  if (spec.percent <= role->nanm_buff_percent) {
+    out->WriteU8(tier);
+    out->WriteU8(kNanmBuffLowerTier);
+    std::printf("[world] nanm buff role=%lld tier=%u refused: already at %u%%\n",
+                static_cast<long long>(role->id), static_cast<unsigned>(tier),
+                role->nanm_buff_percent);
+    return;
+  }
+  const bool affordable = spec.currency == kCurrencyDiamond
+                              ? role->diamond >= static_cast<int64_t>(spec.price)
+                              : role->gold >= static_cast<int64_t>(spec.price);
+  if (!affordable) {
+    out->WriteU8(tier);
+    out->WriteU8(kNanmBuffNoMoney);
+    std::printf("[world] nanm buff role=%lld tier=%u refused: price=%u currency=%u "
+                "gold=%lld diamond=%lld\n",
+                static_cast<long long>(role->id), static_cast<unsigned>(tier),
+                static_cast<unsigned>(spec.price), static_cast<unsigned>(spec.currency),
+                static_cast<long long>(role->gold),
+                static_cast<long long>(role->diamond));
+    return;
+  }
+  if (spec.currency == kCurrencyDiamond) {
+    role->diamond -= static_cast<int64_t>(spec.price);
+  } else {
+    role->gold -= static_cast<int64_t>(spec.price);
+  }
+  // The card also promises 徽章, and 徽章 is a currency the role already owns
+  // (role.badge, currency 3), so the purchase pays it like any other reward list.
+  role->badge += spec.badge;
+  role->nanm_buff_percent = spec.percent;
+  repository_->SaveRole(*role);
+  out->WriteU8(tier);
+  out->WriteU8(kNanmBuffOk);
+  SerBuffer sync;
+  sync.WriteU16(role->nanm_buff_percent);
+  QueuePush(session->id, kScNanmBuffSync, sync.raw());
+  PushCurrency(session);
+  std::printf("[world] nanm buff role=%lld tier=%u percent=%u price=%u currency=%u "
+              "badge=+%u gold=%lld diamond=%lld badge_total=%llu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(tier),
+              role->nanm_buff_percent, static_cast<unsigned>(spec.price),
+              static_cast<unsigned>(spec.currency), spec.badge,
+              static_cast<long long>(role->gold), static_cast<long long>(role->diamond),
+              static_cast<unsigned long long>(role->badge));
 }
 
 void World::OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out) {
