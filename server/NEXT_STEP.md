@@ -7401,3 +7401,61 @@ status 语义（字符串在 rodata 里）：
   `role_info` 第 9/47 字段正好涨回包数额；陈旧排名回 2、未知目标回 4 且不扣次数。
 - `persistence_check` 阶段 16（81 条）：打一场 → 次数 14、名次/徽章/奖章落库 →
   SIGKILL 重启后全部仍在。
+
+---
+
+## 2026-11-10 · M15 新签到切片 1（0x4206 / 0x4208，schema v20）
+
+### 入口与命令对
+
+- 主城顶部 `签到` 图标 = `PM_NewDailyEntry`（`frida_ui_text.py --nodes` 打出的
+  `tap=(692,466)`）；同屏的 `PM_DailyEntry (168,466)` 是旧的 113「每日签到」面板，
+  两套不是一个东西。
+- 面板 `PM_NewDailyRewardMainLayer`（`ccbfiles/gui_reward_daily_new.ccbi`），
+  数据管理者 `PM_NewDailyRewardDataManager`。
+- `cs_dSign_info 0x4206 / cs_dSign_sign 0x4208` 都在
+  `PM_NewDailyRewardDataManager::onServerMsgRecv @0x1240620` 的 `cmd-0x4206` 跳表里；
+  两者请求体都是空的，应答 = 请求 +1。
+- `cs_dSign_info` 不是面板打开才发：`TK_SceneLoading::initDataOnFrame @0x1e49920`
+  在登录时就调 `@0x123e198` 发一次，面板打开再发一次（真机日志两次 `cmd=0x4206`）。
+
+### 字段（`objdump` 逐条读 `Read*` 的目的地）
+
+`sc_dSign_info @0x123e258`：**没有 status 字节**，第一个 `u32` 就是 BirthDay。
+`u32,u32,u32` → `+0x18/+0x1c/+0x20`；`u16 monthCount`；每行
+`u32 startTime/u32 signBitmap/u16 signedDays/u8 monthRewardClaimed` → `+0x30` 数组；
+`u8 TodaySignedMon(+0x24)`、`u32 LastMonSignDate(+0x28)`、`u16 n + n×p_rewardValue`
+→ `+0x48`、`u16 +0x62`（LeftDrawCount）、`u16 +0x64`（PoolLv）、`u16 +0x66`
+（PoolLvUpLeftTimes）、`u32 +0x6c`（ChipNum）。
+
+`sc_dSign_sign @0x123e5e4`：`u8 status`（只认 1，其它 0x2379c30「已经签到过」）、
+`u16 n`、`n×p_rewardValue`、`u32 ChipNum`。
+
+`p_rewardValue` 是 `PM_RewardView::readRewardTemplateValue @0x1bc9a58`：
+`u8 type`+`u32`；1 金币/20007、2 钻石/20008、3 徽章/20006、4/5=20005/20004、
+6=exp、**7=道具（u32 高 16 位 id、低 16 位数量）**。
+
+### 真机
+
+- 面板：`2026-11`、周日起始日历、31 张日卡（奖励来自客户端自己的 `xml/sign`）、
+  `累计签到: 0天`。
+- 点 10 号卡 `(440,840)`：`0x4208 in=0B -> out=12B`，日志
+  `dsign role=1 day=20261110 rewards=1 diamond=5000`，顶栏钻石 `9382→14382`。
+- 关面板再开（重发 `0x4206`）：10 号卡「已签」、`累计签到: 1天`。
+- 再点 10 号卡：`already signed`，回 1 字节 status 2（客户端弹「已经签到过」）。
+- 过去未签日会弹「补签提示 / 消耗 N 钻石」（客户端读 `xml/sign` 的 `price`）；
+  `0x420A` 还是零值桩，留给切片 2。
+
+### 坑
+
+1. 面板签完当场是「可领取」，**必须关掉再开**才显示「已签」；`sc_dSign_sign`
+   不改客户端 bitmap，`0x4206` 才会。
+2. `startTime` 必须是当月（`findMonthData` 只比 `tm_year/tm_mon`）。
+3. 不要在 info 里发 31 份日奖励——日卡奖励是客户端本地表画的。
+
+### 断言
+
+- `vertical_slice` 步骤 21（+5 条）：空月 → 签到奖励与 `xml/sign` 一致 →
+  道具进背包/0x2975 → 同日重复 2 → bitmap/`today_signed`/`history_total`。
+- `persistence_check` 阶段 21（+5 条）：签到落 `daily_sign` 一行 + `user_version=20`
+  → SIGKILL 后 bitmap/累计/货币不变 → 重复签仍 2。

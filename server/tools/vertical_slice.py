@@ -5,10 +5,39 @@ Wire format (reversed from libgame.so):
   [u16 BE total_len][u8 flag][u16 BE cmd][payload]
   response cmd = request cmd + 1, all integers big-endian.
 """
+import os
+import re
 import socket
 import struct
 import sys
 import time
+
+# The server renders the day cards from this client table (see Catalog); the
+# check reads the same file so the expected amounts follow the real data.
+SIGN_XML = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "reverse", "work", "decoded_xb", "xml", "sign")
+
+
+def sign_day_rewards(day: int) -> list[tuple[int, int]]:
+    """Expected (wire type, value) for one xml/sign day.
+
+    xml/sign rows are rewardtype=1 with an xml/item id; the wire type is the
+    client's PM_RewardView kind: 1 金币/20007, 2 钻石/20008, 3 徽章/20006 and 7
+    for every other item (id packed into the high 16 bits).
+    """
+    with open(SIGN_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    match = re.search(r'<sign day="%d".*?</sign>' % day, text, re.S)
+    if match is None:
+        return []
+    expected = []
+    for value, count in re.findall(
+            r'rewardvalue="(\d+)" rewardnum="(\d+)"', match.group(0)):
+        item_id = int(value)
+        wire_type = {20007: 1, 20008: 2, 20006: 3}.get(item_id, 7)
+        expected.append((wire_type, item_id if wire_type == 7 else int(count)))
+    return expected
 
 CMD_VERSION = 0x300D
 CMD_LOGIN = 0x2711
@@ -68,6 +97,15 @@ CMD_NANM_GET_REWARD = 0x30A4
 CMD_NANM_BUFF = 0x3075
 CMD_NANM_BUFF_SYNC = 0x3088
 CMD_MIRAGE_GERLIST = 0x4DBD
+# 新签到 (function type 818). 0x4206 -> 0x4207 has no status byte: it starts
+# with u32 BirthDay, u32 SevenConDays, u32 HistroySignTotal, then a month list
+# {u32 startTime, u32 signBitmap, u16 signedDays, u8 monthRewardClaimed}, then
+# u8 TodaySignedMon, u32 LastMonSignDate, u16 monthRewardCount (plus its
+# p_rewardValue rows), u16 LeftDrawCount, u16 PoolLv, u16 PoolLvUpLeftTimes and
+# u32 ChipNum. 0x4208 -> 0x4209 is {u8 status, u16 n, n x p_rewardValue, u32
+# chips}; status 2 is the client's 「已经签到过」 message.
+CMD_DSIGN_INFO = 0x4206
+CMD_DSIGN_SIGN = 0x4208
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
 FORMATION_GEM = 3503
@@ -837,6 +875,60 @@ def pvp_fight(client: "Client", target_id: int, target_rank: int) -> dict:
     out["actions"], out["win"] = r.u32(), r.u8()
     out["new_rank"] = r.u16()
     out["medal"], out["badge"], out["reward_gold"] = r.u32(), r.u32(), r.u32()
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
+def dsign_rewards(r: "Reader", count: int) -> list[tuple[int, int, int]]:
+    """Read PM_RewardView::readRewardTemplateValue rows.
+
+    Returns (wire type, value, count): 1..6 carry a u32 amount, 7 packs the item
+    id in the high 16 bits and the count in the low 16 (see
+    WriteDailySignReward).
+    """
+    rows = []
+    for _ in range(count):
+        kind = r.u8()
+        packed = r.u32()
+        if kind == 7:
+            rows.append((kind, packed >> 16, packed & 0xFFFF))
+        else:
+            rows.append((kind, packed, packed))
+    return rows
+
+
+def dsign_info(client: "Client") -> dict:
+    """cs_dSign_info (0x4206) -> 0x4207 (no status byte)."""
+    r = Reader(client.call(CMD_DSIGN_INFO).payload)
+    out = {
+        "birth_day": r.u32(),
+        "seven_days": r.u32(),
+        "history_total": r.u32(),
+        "months": [],
+    }
+    for _ in range(r.u16()):
+        out["months"].append({"start": r.u32(), "bitmap": r.u32(),
+                              "signed_days": r.u16(), "claimed": r.u8()})
+    out["today_signed"] = r.u8()
+    out["last_month_date"] = r.u32()
+    out["month_rewards"] = dsign_rewards(r, r.u16())
+    out["left_draw"] = r.u16()
+    out["pool_lv"] = r.u16()
+    out["pool_lv_up_left"] = r.u16()
+    out["chips"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def dsign_sign(client: "Client") -> dict:
+    """cs_dSign_sign (0x4208) -> 0x4209 {u8 status, u16 n, n x value, u32 chips}."""
+    r = Reader(client.call(CMD_DSIGN_SIGN).payload)
+    out = {"status": r.u8(), "rewards": [], "chips": 0}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    out["rewards"] = dsign_rewards(r, r.u16())
+    out["chips"] = r.u32()
     out["trailing"] = len(r.data) - r.pos
     return out
 
@@ -2263,6 +2355,84 @@ def run(port: int, account: str) -> bool:
         "arena goods cannot be bought through another shop id",
         misfiled == 0,
         f"status={misfiled} shop={SHOP_WEAPON_ID} goods={goods_id}")
+
+    # 21. 新签到 (cs_dSign_info 0x4206 / cs_dSign_sign 0x4208). The panel is
+    # PM_NewDailyRewardMainLayer (gui_reward_daily_new.ccbi) and the day cards come
+    # from the client's own xml/sign; the server owns the month bitmap and pays
+    # today's row once. Run last because the payout moves 金币/钻石/徽章/背包.
+    local_now = time.localtime()
+    today_mday = local_now.tm_mday
+    sign_info_before = dsign_info(client)
+    sign_before = role_snapshot(client)
+    bag_before_sign = dict(bag_items(client))
+    client.pushes.clear()
+    sign_result = dsign_sign(client)
+    sign_after = role_snapshot(client)
+    # role_snapshot's read loop is what drains the frames queued behind 0x4209
+    # (0x277D/0x277F/0x27C3/0x2975), so capture them after that call.
+    sign_pushes = list(client.pushes)
+    bag_after_sign = dict(bag_items(client))
+    sign_repeat = dsign_sign(client)
+    sign_info_after = dsign_info(client)
+    expected_sign = sign_day_rewards(today_mday)
+    expected_bitmap = 1 << (today_mday - 1)
+    month_before = sign_info_before["months"][0] if sign_info_before["months"] else None
+    month_after = sign_info_after["months"][0] if sign_info_after["months"] else None
+    want_coin = sum(value for kind, value, _ in sign_result["rewards"] if kind == 1)
+    want_diamond = sum(value for kind, value, _ in sign_result["rewards"] if kind == 2)
+    want_badge = sum(value for kind, value, _ in sign_result["rewards"] if kind == 3)
+    failures += not step(
+        "cs_dSign_info (one current month, empty bitmap)",
+        sign_info_before["consumed"] and len(sign_info_before["months"]) == 1
+        and sign_info_before["history_total"] == 0
+        and sign_info_before["today_signed"] == 0
+        and sign_info_before["seven_days"] == 0
+        and sign_info_before["month_rewards"] == []
+        and sign_info_before["chips"] == 0
+        and month_before is not None and month_before["bitmap"] == 0
+        and month_before["signed_days"] == 0
+        and month_before["claimed"] == 0
+        and time.localtime(month_before["start"])[:2] == local_now[:2],
+        f"months={sign_info_before['months']} total={sign_info_before['history_total']} "
+        f"today={sign_info_before['today_signed']}")
+    failures += not step(
+        "cs_dSign_sign pays the xml/sign row of the day",
+        sign_result["status"] == 1 and sign_result["trailing"] == 0
+        and sign_result["chips"] == 0
+        and [(kind, value) for kind, value, _ in sign_result["rewards"]] == expected_sign
+        and sign_after["coin"] == sign_before["coin"] + want_coin
+        and sign_after["gold"] == sign_before["gold"] + want_diamond
+        and sign_after["badge"] == sign_before["badge"] + want_badge,
+        f"status={sign_result['status']} rewards={sign_result['rewards']} "
+        f"want={expected_sign} coin {sign_before['coin']}->{sign_after['coin']} "
+        f"diamond {sign_before['gold']}->{sign_after['gold']} "
+        f"badge {sign_before['badge']}->{sign_after['badge']}")
+    # The item half of the day reward rides on 0x2975, not on the bag frame.
+    # On a day whose only reward is a currency the client gets no item push at
+    # all, so the frame is required only when today's row names items.
+    want_items = {value: count for kind, value, count in sign_result["rewards"] if kind == 7}
+    item_push_ok = any(payload.cmd == 0x2975 for payload in sign_pushes)
+    failures += not step(
+        "cs_dSign_sign puts its item rewards in the bag (0x2975 push)",
+        all(bag_after_sign.get(item, 0) == bag_before_sign.get(item, 0) + count
+            for item, count in want_items.items())
+        and (item_push_ok if want_items else not item_push_ok),
+        f"items={want_items} bag={bag_before_sign} -> {bag_after_sign} "
+        f"pushes={[hex(p.cmd) for p in sign_pushes]}")
+    failures += not step(
+        "a second cs_dSign_sign the same day answers 2 (已经签到过)",
+        sign_repeat["status"] == 2,
+        f"status={sign_repeat['status']}")
+    failures += not step(
+        "cs_dSign_info now carries today's bit and the total",
+        sign_info_after["consumed"] and sign_info_after["today_signed"] == 1
+        and sign_info_after["history_total"] == 1
+        and sign_info_after["seven_days"] >= 1
+        and month_after is not None and month_after["bitmap"] == expected_bitmap
+        and month_after["signed_days"] == 1,
+        f"total={sign_info_after['history_total']} today={sign_info_after['today_signed']} "
+        f"bitmap={hex(month_after['bitmap']) if month_after else None} "
+        f"want={hex(expected_bitmap)}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

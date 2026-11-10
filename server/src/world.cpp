@@ -42,6 +42,48 @@ uint32_t LocalDay(int64_t now) {
                                local.tm_mday);
 }
 
+// The pieces cs_dSign_info needs to build the current month's bitmap. `day` is
+// the local YYYYMMDD of `now` (same key daily_sign stores) and `year`/`month`
+// are the local calendar values (month 1..12).
+struct LocalDate {
+  uint32_t day = 0;
+  uint32_t year = 0;
+  uint32_t month = 0;
+  uint32_t mday = 0;
+};
+
+LocalDate LocalNow(int64_t now) {
+  const std::time_t seconds = static_cast<std::time_t>(now);
+  std::tm local{};
+#if defined(_WIN32)
+  localtime_s(&local, &seconds);
+#else
+  localtime_r(&seconds, &local);
+#endif
+  LocalDate date;
+  date.year = static_cast<uint32_t>(local.tm_year + 1900);
+  date.month = static_cast<uint32_t>(local.tm_mon + 1);
+  date.mday = static_cast<uint32_t>(local.tm_mday);
+  date.day = date.year * 10000 + date.month * 100 + date.mday;
+  return date;
+}
+
+// Unix seconds of the first day of a local month at 00:00:00. cs_dSign_info's
+// PM_EveryMonthData.start_time is handed to localtime(), and findMonthData
+// matches tm_year/tm_mon against it, so the exact day does not matter as long as
+// it belongs to the month.
+uint32_t FirstDayOfMonth(uint32_t year, uint32_t month) {
+  std::tm local{};
+  local.tm_year = static_cast<int>(year) - 1900;
+  local.tm_mon = static_cast<int>(month) - 1;
+  local.tm_mday = 1;
+  local.tm_hour = 0;
+  local.tm_min = 0;
+  local.tm_sec = 0;
+  local.tm_isdst = -1;
+  return static_cast<uint32_t>(std::mktime(&local));
+}
+
 // The fabricated arena ladder (M13): a single-player server has no other real
 // roles, so cs_pvp_get_list answers with these five. `rank_offset` is how many
 // places above the player each one sits (1..5 is exactly the window
@@ -177,6 +219,30 @@ void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp, uint32_t 
       out->WriteU16(1);  // level
       out->WriteU16(0);  // star: mail rewards do not carry one yet
     }
+  }
+}
+
+// One p_rewardValue as PM_RewardView::readRewardTemplateValue @0x1bc9a58 reads
+// it. The client's type is *not* the table's rewardtype: type 1 means 金币 and
+// pins the id to 20007, 2 钻石/20008, 3 徽章/20006, 4 20005, 5 20004, 6 an
+// exp counter and 7 an item packed into one u32 (id << 16 | count). The daily-sign
+// table's own rows are all rewardtype=1 with an `xml/item` id, so the mapping
+// has to be done here instead of forwarding entry.type.
+void WriteDailySignReward(SerBuffer* out, const RewardEntry& entry) {
+  uint8_t kind = 7;
+  if (entry.value == kGoldItemId) {
+    kind = 1;
+  } else if (entry.value == kDiamondItemId) {
+    kind = 2;
+  } else if (entry.value == kBadgeItemId) {
+    kind = 3;
+  }
+  out->WriteU8(kind);
+  if (kind == 7) {
+    const uint32_t count = std::min<uint32_t>(entry.count, 0xFFFFu);
+    out->WriteU32((entry.value << 16) | count);
+  } else {
+    out->WriteU32(entry.count);
   }
 }
 
@@ -838,6 +904,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDojangBuy: OnDojangBuy(session, in, out); break;
     case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
+    case kCmdDSignInfo: OnDSignInfo(session, in, out); break;
+    case kCmdDSignSign: OnDSignSign(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -3305,6 +3373,99 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<unsigned>(total), static_cast<long long>(role->gold),
               static_cast<long long>(role->diamond), role->pvp_point,
               granted.items.size());
+}
+
+void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_dSign_info (0x4206) has no body and 0x4207 has *no status byte*: the
+  // first field is BirthDay (u32). A role-less socket still has to get the full
+  // shape, because the parser reads every slot unconditionally; an empty month
+  // list is the client's own "no data" case (findMonthData returns null and
+  // onResetWnd bails out before building the calendar).
+  Role* role = RoleOf(session);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const LocalDate today = LocalNow(now);
+  const uint32_t month_prefix = today.year * 100 + today.month;
+  uint32_t sign_bitmap = 0;
+  uint32_t month_days = 0;
+  uint32_t streak = 0;
+  if (role != nullptr) {
+    for (uint32_t key : role->daily_sign_days) {
+      if (key / 100 != month_prefix) continue;
+      const uint32_t mday = key % 100;
+      if (mday >= 1 && mday <= 31) sign_bitmap |= 1u << (mday - 1);
+      ++month_days;
+    }
+    // 连续签到天数 for the 7-day box (cs_dSign_get_sevenReward, slice 2). The
+    // streak only counts when today is already signed; a missed day resets it.
+    if (role->HasDailySign(today.day)) {
+      for (uint32_t i = 0; i < 400; ++i) {
+        if (!role->HasDailySign(LocalDay(now - static_cast<int64_t>(i) * 86400))) break;
+        ++streak;
+      }
+    }
+  }
+  out->WriteU32(0);  // BirthDay (not modelled)
+  out->WriteU32(streak);
+  out->WriteU32(role == nullptr ? 0 : static_cast<uint32_t>(role->daily_sign_days.size()));
+  if (role == nullptr) {
+    out->WriteU16(0);  // no month rows
+  } else {
+    out->WriteU16(1);
+    out->WriteU32(FirstDayOfMonth(today.year, today.month));
+    out->WriteU32(sign_bitmap);
+    out->WriteU16(static_cast<uint16_t>(month_days));
+    out->WriteU8(0);  // month reward not claimed (cs_dSign_get_monReward, slice 2)
+  }
+  out->WriteU8(role != nullptr && role->HasDailySign(today.day) ? 1 : 0);  // TodaySignedMon
+  out->WriteU32(0);  // LastMonSignDate
+  out->WriteU16(0);  // server month-reward rows (slice 2)
+  out->WriteU16(0);  // LeftDrawCount (laohuji, slice 2)
+  out->WriteU16(0);  // PoolLv
+  out->WriteU16(0);  // PoolLvUpLeftTimes
+  out->WriteU32(0);  // ChipNum
+}
+
+void World::OnDSignSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_dSign_sign (0x4208) has no body. The day is the local mday, and the
+  // rewards are xml/sign's row for that day (all rewardtype=1). One sign per
+  // calendar day: a second request answers 2, which is the client's
+  // 「已经签到过」 path (the only status it shows a message for).
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const LocalDate today = LocalNow(now);
+  const DailySignProto* sign = catalog_->FindDailySign(static_cast<uint8_t>(today.mday));
+  if (sign == nullptr || sign->rewards.empty()) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  if (!role->RecordDailySign(today.day)) {
+    std::printf("[world] dsign role=%lld day=%u already signed\n",
+                static_cast<long long>(role->id), today.day);
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const GrantedRewards granted = GrantRewards(role, sign->rewards);
+  // The bag only refreshes on cs_item_bag (0x2969) and the panel does not
+  // resend it while open, so each grant needs its own 0x2975 frame.
+  PushItems(session, granted.items);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kDSignOk);
+  out->WriteU16(static_cast<uint16_t>(sign->rewards.size()));
+  for (const RewardEntry& entry : sign->rewards) WriteDailySignReward(out, entry);
+  out->WriteU32(0);  // ChipNum (laohuji currency, slice 2)
+  PushCurrency(session);
+  std::printf("[world] dsign role=%lld day=%u rewards=%zu coin=%u diamond=%u badge=%u "
+              "items=%zu streak-total=%zu\n",
+              static_cast<long long>(role->id), today.day, sign->rewards.size(),
+              granted.coin, granted.gold, granted.badge, granted.items.size(),
+              role->daily_sign_days.size());
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

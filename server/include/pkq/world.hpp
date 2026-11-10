@@ -97,6 +97,37 @@ inline constexpr uint16_t kCmdRoleGetGuideState = 0x27A9;
 inline constexpr uint16_t kCmdRoleLogGuideState = 0x2798;
 inline constexpr uint16_t kCmdRoleSetGuideState = 0x27AB;
 
+// 新签到 (function type 818 「新签到」, xml/sign). The panel is
+// PM_NewDailyRewardMainLayer (ccbfiles/gui_reward_daily_new.ccbi) and the data
+// manager is PM_NewDailyRewardDataManager. Slice 1 implements the two commands
+// that draw the current month and pay one day:
+//   cs_dSign_info (0x4206, empty; @0x123e198) -> 0x4207
+//     sc_dSign_info @0x123e258 reads
+//       u32 BirthDay, u32 SevenConDays, u32 HistroySignTotal,
+//       u16 monthCount, monthCount x { u32 startTime, u32 signBitmap,
+//                                      u16 signedDays, u8 monthRewardClaimed },
+//       u8 TodaySignedMon (1 = today is signed), u32 LastMonSignDate,
+//       u16 monthRewardCount, monthRewardCount x p_rewardValue,
+//       u16 LeftDrawCount, u16 PoolLv, u16 PoolLvUpLeftTimes, u32 ChipNum.
+//     findMonthData @0x1241b34 matches an entry by localtime(startTime).tm_year /
+//     tm_mon; signBitmap bit (mday-1) is today's check mark. The day cards and
+//     their rewards come from the client's own xml/sign table.
+//   cs_dSign_sign (0x4208, empty; @0x123e524) -> 0x4209
+//     sc_dSign_sign @0x123e5e4 reads u8 status (1 only), u16 rewardCount,
+//     rewardCount x p_rewardValue, u32 ChipNum. Any other status shows the
+//     client's generic failure text, so "already signed today" is status 2.
+// p_rewardValue is PM_RewardView::readRewardTemplateValue @0x1bc9a58, not the
+// p_reward block: u8 type 1 = 金币 20007 / 2 = 钻石 20008 / 3 = 徽章 20006 /
+// 4 = 20005 / 5 = 20004 / 6 = exp / 7 = item, where 1..6 carry a u32 amount and
+// 7 carries a single u32 with the item id in the high 16 bits and the count in
+// the low 16. See WriteDailySignReward.
+inline constexpr uint16_t kCmdDSignInfo = 0x4206;
+inline constexpr uint16_t kCmdDSignSign = 0x4208;
+// Status byte of sc_dSign_sign. The client only branches on 1; 2 is the value
+// its own "签到失败" path shows for every other case.
+inline constexpr uint8_t kDSignOk = 1;
+inline constexpr uint8_t kDSignRefused = 2;
+
 // 竞技场 (function type 724 「赛场」, M13_ARENA.md). cs_pvp_get_list (0x2A31,
 // empty body; TK_DataPVPManager::cs_pvp_get_list @0x1c760bc) is answered by
 // 0x2A32 (TK_DataPVPManager::sc_pvp_get_list @0x1c764dc) with:
@@ -703,6 +734,10 @@ class World {
   void OnDojangBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 新签到: 0x4206 draws the current month from the local date + the persisted
+  // daily_sign rows, 0x4208 pays today's xml/sign rewards once.
+  void OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDSignSign(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out);

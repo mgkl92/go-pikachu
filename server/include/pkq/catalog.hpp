@@ -142,6 +142,18 @@ struct SpecialDungeonProto {
   uint16_t max_times = 0;      // `maxtimes`
 };
 
+// One day of `xml/sign` (新签到, function type 818). PM_NewDailyRewardDataManager::
+// initDailyXml @0x12408d0 loads that file; the client renders the day cards from
+// it locally and the server only sends which days are already signed. `price` is
+// the 补签 diamond cost of that day and `kind` is the table's own type column
+// (1 = normal day, 2 = mega fragment day 7/14/21/28).
+struct DailySignProto {
+  uint8_t day = 0;      // 1..31
+  uint8_t kind = 0;     // `type`
+  uint32_t price = 0;   // `price`, diamonds for cs_dSign_reSign
+  std::vector<RewardEntry> rewards;
+};
+
 // One row of xml/shop/goods. `money_type` is the shop's currency id, which is
 // the same enum as `xml/description/currency` (`Type`) and
 // TK_RoleData::getCurrency(kmCurrency_Type) @0x1e2f7c8:
@@ -200,6 +212,10 @@ class Catalog {
   [[nodiscard]] const ChapterRewardProto* FindChapterReward(uint32_t id) const;
   [[nodiscard]] const ShopProto* FindShop(uint32_t id) const;
   [[nodiscard]] const ShopGoodsProto* FindShopGoods(uint32_t id) const;
+  [[nodiscard]] const DailySignProto* FindDailySign(uint8_t day) const {
+    const auto it = daily_signs_.find(day);
+    return it == daily_signs_.end() ? nullptr : &it->second;
+  }
   [[nodiscard]] const std::vector<ShopProto>& shops() const { return shops_; }
   [[nodiscard]] size_t shop_goods_count() const { return shop_goods_.size(); }
   // Dungeon ids of one chapter in table order; empty when the chapter file is
@@ -257,6 +273,7 @@ class Catalog {
   std::vector<ShopProto> shops_;
   std::unordered_map<uint32_t, size_t> shop_index_;
   std::unordered_map<uint32_t, ShopGoodsProto> shop_goods_;
+  std::unordered_map<uint8_t, DailySignProto> daily_signs_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
 };

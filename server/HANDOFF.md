@@ -10,7 +10,7 @@
 ## 1. 一句话现状
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》(v9.7.1) 的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6 → M14 已落地，schema v19**；真实现 **52 条命令**，
+SQLite 持久化、真机联调）。**M6 → M15 已落地，schema v20**；真实现 **54 条命令**，
 另有 1295 条逆向生成的零值桩（`generated_handlers.cpp`，`protocol.yaml` 共 1354 条 /
 216 个子系统）。真机冷启动能进主城，下面这些都**真机验过**：
 
@@ -23,6 +23,7 @@ SQLite 持久化、真机联调）。**M6 → M14 已落地，schema v19**；真
 | 道馆 | `剩余扫荡次数`、挑战 → 胜利 → 卡片变扫荡 → 解锁下一章、扫荡、`+` 买次数 | `M11_DOJANG.md` |
 | 竞技场 | 5 行对手、决斗（排名前移 / 每日 15 场 / 徽章+奖章）、商店、每日结算邮件 | `M13_ARENA.md` |
 | 引导状态 / 道具增量同步 | 跳过引导不再重放；买完不重登背包就刷新 | `M12_GUIDE.md`、`PROTOCOL_REAL.md` 追加五 |
+| **新签到** | 面板（2026-11 日历）、当天签到发奖、重开变「已签」+ 累计 1 天、同日重复签回「已经签到过」；补签/7 天/月奖/喂养未做 | `M15_DSIGN.md` |
 
 **已完成但只能协议级验收**：副本 / 星级宝箱 / 章节宝箱 / 扫荡（`M8_DUNGEONS.md`）——
 本客户端（fix28）里「冒险」按钮是空的死节点，证据见 `HANDOFF_NEXT.md` §5.2.3。
@@ -31,7 +32,8 @@ SQLite 持久化、真机联调）。**M6 → M14 已落地，schema v19**；真
 所以判据优先「面板能开、流程能走、不崩」，而不是数值完美。
 
 **当前任务**：没有进行中的半成品。下一步按 `HANDOFF_NEXT.md` §5 选，建议顺序：
-① 每日签到（命令现成、真机可见）→ ② 任务切片 1 → ③ 图鉴收藏/宝典；
+① 每日签到切片 2（补签 0x420A / 7 天 / 月奖 / 喂养）→ ② 任务切片 1 →
+③ 图鉴收藏/宝典；
 之后才啃 **转生**（唯一卡住道馆 11–16 章的东西，**没有规格，要先花一个会话反编译**）。
 13.4 免费挑战 / 充值 / 动作流 的性价比评估见 `HANDOFF_NEXT.md` §5。
 
@@ -45,7 +47,7 @@ SQLite 持久化、真机联调）。**M6 → M14 已落地，schema v19**；真
 | `HANDOFF_NEXT.md` | ~90 KB | **每次开工必看**：§1 现状、§5 下一步、§8 环境 | 每轮结束前 |
 | `HANDOFF_PROMPT.md` | 小 | 贴给新会话当**开机词** | 与本文同步 |
 | `NEXT_STEP.md` | 大 | 查「为什么这么判断」（证据流水账，**正序，新条目追加末尾**） | 有结论就追加 |
-| `M7_PERSISTENCE.md` / `M8_DUNGEONS.md` / `M9_ECONOMY.md` / `M10_MAIL.md` / `M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md` / `M14_NANM_BUFF.md` | 中 | 改对应模块时看规格与验收表 | 改模块时同步 |
+| `M7_PERSISTENCE.md` / `M8_DUNGEONS.md` / `M9_ECONOMY.md` / `M10_MAIL.md` / `M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md` / `M14_NANM_BUFF.md` / `M15_DSIGN.md` | 中 | 改对应模块时看规格与验收表 | 改模块时同步 |
 | `PROTOCOL_REAL.md` | 中 | 反编译出来的真实布局（`cs_role_info` 62 字段、`0x2975` 增量帧…） | 有新结论时 |
 | `HANDOFF_M5.md` / `HANDOFF_M6.md` / `HANDOFF_ARCHIVE_2026-10.md` | 中 | 查旧地址表（`fix12`）、§6 四十条「不要重复的判断」、崩溃根因 | **已归档，不改** |
 | `CLIENT_HARNESS.md` | 中 | 客户端联调环境细节（SO 补丁、frida、adb reverse） | 环境变了再改 |
@@ -65,10 +67,10 @@ ctest --test-dir build
 
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1     # 136 条断言
+python3 tools/vertical_slice.py 12384 vs1     # 141 条断言
 python3 tools/vertical_slice.py 12384 vs2     # 同一个 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 二十阶段 93 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 二十阶段 98 条断言（自起自停）
 ```
 
 `vertical_slice` 必须**同一个 db 用两个账号各跑一遍全绿**（状态是持久化的），

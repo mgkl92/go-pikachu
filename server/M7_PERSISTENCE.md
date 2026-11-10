@@ -30,8 +30,13 @@
 | `dojang_clear` (v13) | role_id, chapter_id | `OnDojangFight` 胜利 | 阶段 11 |
 | `dojang_daily` (v14) | day (YYYYMMDD), sweeps_used, bought | `OnDojangHarvest` / `OnDojangBuy` | 阶段 12/13 |
 | `role`.**guide_state** (v15) | 客户端自报的引导标记（189 = 跳过）| `OnRoleLogGuideState` / `OnRoleSetGuideState` | 阶段 14 |
+| `role`.**pvp_rank / pvp_best_rank** (v16) | 竞技场当前排名 / 历史最高 | `OnPvpFight` + `SaveRole` | 阶段 15/16 |
+| `role`.**pvp_day / pvp_used** (v17) | 竞技场每日次数（15/天，跨天归零）| `ConsumeArenaFight` + `SaveRole` | 阶段 16 |
+| `role`.**badge / pvp_point** (v18) | 徽章 / 竞技场奖章 | `GrantRewards`、`OnPvpFight` | 阶段 16/17/18 |
+| `role`.**nanm_buff_percent** (v19) | 勇气鼓舞百分比，赛季翻篇清零 | `OnNanmBuff`、`RollNanmSeasonIfDue` | 阶段 20 |
+| `daily_sign` (v20) | role_id, day (本地 YYYYMMDD) | `OnDSignSign` + `SaveRole` | 阶段 21 |
 
-验收脚本：`python3 tools/persistence_check.py`（十四阶段 77 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（二十一阶段 98 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）

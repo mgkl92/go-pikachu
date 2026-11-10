@@ -537,3 +537,44 @@ count × {
   没它也照样能玩，只是**买完/领完东西背包要重登才看得到**（真机验过：9 件只显示 6 件）。
 - 回包顺序：`[net] cmd=0x29d0 -> out=1B` 之后紧跟 `push cmd=0x2975 out=48B`
   （2 + 8 + 38 = 一个 stack），再是 `0x277d/0x277f/0x27c3` 三帧货币。
+
+## 追加十二：`0x4206/0x4208` 新签到（`xml/sign`）
+
+两帧都从 `PM_NewDailyRewardDataManager` 的解析函数逐字节解出，已用真机面板验证
+（规格与验收见 `M15_DSIGN.md`）。**`sc_dSign_info` 没有 status 字节**，第一字段就是
+`u32 BirthDay`。
+
+```
+cs_dSign_info (0x4206, 空) -> 0x4207 sc_dSign_info @0x123e258
+  u32 BirthDay              +0x18
+  u32 SevenConDays          +0x1c
+  u32 HistroySignTotal      +0x20
+  u16 monthCount
+  monthCount × {
+      u32 startTime         // 当月任意一天（发当月 1 日 00:00 本地时间）
+      u32 signBitmap        // bit(n-1) = 当月第 n 天已签
+      u16 signedDays        // 当月已签天数
+      u8  monthRewardClaimed
+  }
+  u8  TodaySignedMon        +0x24（1 = 今天已签）
+  u32 LastMonSignDate       +0x28
+  u16 monthRewardCount
+  monthRewardCount × p_rewardValue   -> +0x48
+  u16 LeftDrawCount         +0x62
+  u16 PoolLv                +0x64
+  u16 PoolLvUpLeftTimes     +0x66
+  u32 ChipNum               +0x6c
+
+cs_dSign_sign (0x4208, 空) -> 0x4209 sc_dSign_sign @0x123e5e4
+  u8  status                // 只认 1；其它显示 0x2379c30「已经签到过」
+  u16 rewardCount
+  rewardCount × p_rewardValue
+  u32 ChipNum               // >0 再弹「获得游戏币*%d」
+```
+
+`findMonthData @0x1241b34` 只按 `localtime(startTime).tm_year/tm_mon` 匹配当前月；
+日卡片的奖励内容由客户端自己从 `xml/sign` 画（`initDailyXml @0x12408d0`）。
+
+`p_rewardValue` = `PM_RewardView::readRewardTemplateValue @0x1bc9a58`（**不是**
+`p_reward` 块）：`u8 type` + 一个 `u32`。1=金币(20007)、2=钻石(20008)、3=徽章(20006)、
+4=20005、5=20004、6=exp；**7=道具，u32 的高 16 位是道具 id、低 16 位是数量**。

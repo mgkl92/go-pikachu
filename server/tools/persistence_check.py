@@ -93,7 +93,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             dojang_buy, dojang_fight, dojang_harvest, dojang_info,
                             guide_state, log_guide_state, set_guide_state,
                             nanm_buff, nanm_buff_percent,
-                            pvp_get_list, pvp_fight, pvppoint_push)
+                            pvp_get_list, pvp_fight, pvppoint_push,
+                            dsign_info, dsign_sign, sign_day_rewards)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -101,7 +102,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1493,6 +1494,77 @@ def main() -> int:
             "a tick rollover writes the new deadline back to the row",
             tick_end > int(time.time()) + 3000,
             f"end_time={tick_end} now={int(time.time())}")
+
+        print("phase 21: 新签到 (cs_dSign_info / cs_dSign_sign) survives a SIGKILL")
+        # The panel reads the current month's bitmap from the role, and the sign
+        # flag is one row per local YYYYMMDD (schema v20). The rewards come from
+        # xml/sign's row for the day, and signing twice must answer 2 both before
+        # and after a restart.
+        local_now = time.localtime()
+        today_mday = local_now.tm_mday
+        today_key = int(time.strftime("%Y%m%d"))
+        client = login(args.port, account)
+        sign_info_before = dsign_info(client)
+        sign_snap_before = role_snapshot(client)
+        sign_result = dsign_sign(client)
+        sign_snap_after = role_snapshot(client)
+        sign_again_before = dsign_sign(client)
+        client.close()
+        con = sqlite3.connect(args.db)
+        sign_rows = con.execute(
+            "SELECT COUNT(*) FROM daily_sign WHERE role_id=(SELECT id FROM role WHERE name=?1) "
+            "AND day=?2", (account, today_key)).fetchone()[0]
+        sign_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        want_sign = sign_day_rewards(today_mday)
+        want_bitmap = 1 << (today_mday - 1)
+        sign_month_before = sign_info_before["months"][0] if sign_info_before["months"] else None
+        failures += not step(
+            "cs_dSign_info starts with an empty current month",
+            sign_info_before["consumed"] and sign_month_before is not None
+            and sign_month_before["bitmap"] == 0 and sign_info_before["history_total"] == 0
+            and sign_info_before["today_signed"] == 0,
+            f"info={sign_info_before}")
+        failures += not step(
+            "cs_dSign_sign pays today's xml/sign row and writes one daily_sign row",
+            sign_result["status"] == 1 and sign_result["trailing"] == 0
+            and [(kind, value) for kind, value, _ in sign_result["rewards"]] == want_sign
+            and sign_rows == 1 and sign_version == SCHEMA_VERSION
+            and sign_snap_after["coin"] >= sign_snap_before["coin"]
+            and sign_snap_after["gold"] >= sign_snap_before["gold"],
+            f"status={sign_result['status']} rewards={sign_result['rewards']} "
+            f"want={want_sign} rows={sign_rows} version={sign_version}")
+        failures += not step(
+            "a second cs_dSign_sign the same day answers 2",
+            sign_again_before["status"] == 2, f"status={sign_again_before['status']}")
+
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        sign_info_restart = dsign_info(client)
+        sign_snap_restart = role_snapshot(client)
+        sign_again_restart = dsign_sign(client)
+        client.close()
+        sign_month_restart = (sign_info_restart["months"][0]
+                              if sign_info_restart["months"] else None)
+        failures += not step(
+            "the signed day, bitmap and total survived a SIGKILL",
+            sign_info_restart["consumed"] and sign_info_restart["today_signed"] == 1
+            and sign_info_restart["history_total"] == 1
+            and sign_month_restart is not None
+            and sign_month_restart["bitmap"] == want_bitmap
+            and sign_month_restart["signed_days"] == 1
+            and sign_snap_restart["gold"] == sign_snap_after["gold"]
+            and sign_snap_restart["coin"] == sign_snap_after["coin"],
+            f"today={sign_info_restart['today_signed']} "
+            f"total={sign_info_restart['history_total']} "
+            f"bitmap={hex(sign_month_restart['bitmap']) if sign_month_restart else None} "
+            f"want={hex(want_bitmap)} diamond {sign_snap_after['gold']} -> "
+            f"{sign_snap_restart['gold']}")
+        failures += not step(
+            "the persisted day keeps the second sign refused after the restart",
+            sign_again_restart["status"] == 2,
+            f"status={sign_again_restart['status']}")
     finally:
         server.stop()
 

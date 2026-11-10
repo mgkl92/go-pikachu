@@ -214,6 +214,20 @@ struct Role {
   // Drops a mail and remembers the id so SaveRole deletes the row.
   bool RemoveMail(int64_t mail_id);
 
+  // 新签到 days (schema v20), keyed by the local date YYYYMMDD. One row per
+  // signed day: cs_dSign_info (0x4206) rebuilds the month bitmap from it and
+  // cs_dSign_sign (0x4208) refuses a second sign of the same day. The set also
+  // answers 累计签到天数 (HistroySignTotal) without another column.
+  std::unordered_set<uint32_t> daily_sign_days;
+  bool daily_sign_dirty = false;
+  [[nodiscard]] bool HasDailySign(uint32_t day) const { return daily_sign_days.count(day) != 0; }
+  // Returns false when `day` was already signed.
+  bool RecordDailySign(uint32_t day) {
+    if (!daily_sign_days.insert(day).second) return false;
+    daily_sign_dirty = true;
+    return true;
+  }
+
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;
   [[nodiscard]] ItemStack* FindItem(uint32_t item_id);

@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 19;
+constexpr int kSchemaVersion = 20;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -444,6 +444,21 @@ bool Repository::Migrate() {
     version = 19;
     if (!SetUserVersion(version)) return false;
   }
+  // v19 -> v20: 新签到 days (cs_dSign_info 0x4206 / cs_dSign_sign 0x4208).
+  // One row per signed day keeps the month bitmap, the 累计签到天数 and the
+  // "already signed today" check all derivable from the same set, and the local
+  // date survives a restart and a month rollover.
+  if (version < 20) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS daily_sign("
+              "role_id INTEGER NOT NULL,"
+              "day INTEGER NOT NULL,"
+              "signed_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, day))")) {
+      return false;
+    }
+    version = 20;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -539,6 +554,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadMails(&role);
   LoadDojangClears(&role);
   LoadDojangDaily(&role);
+  LoadDailySigns(&role);
   return role;
 }
 
@@ -740,8 +756,9 @@ bool Repository::SaveRole(Role& role) {
   const bool mails_ok = SaveMails(role);
   const bool dojang_ok = SaveDojangClears(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
+  const bool daily_sign_ok = SaveDailySigns(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
-      !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok) {
+      !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -753,6 +770,7 @@ bool Repository::SaveRole(Role& role) {
   role.dojang_clears_dirty = false;
   role.dojang_daily_dirty = false;
   role.arena_daily_dirty = false;
+  role.daily_sign_dirty = false;
   return true;
 }
 
@@ -890,6 +908,31 @@ bool Repository::SaveDojangDaily(const Role& role) {
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] save dojang daily failed: %s\n", sqlite3_errmsg(db_));
     return false;
+  }
+  return true;
+}
+
+bool Repository::LoadDailySigns(Role* role) {
+  Statement stmt(db_, "SELECT day FROM daily_sign WHERE role_id=?1 ORDER BY day");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->daily_sign_days.insert(static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)));
+  }
+  return true;
+}
+
+bool Repository::SaveDailySigns(const Role& role) {
+  if (!role.daily_sign_dirty) return true;
+  for (uint32_t day : role.daily_sign_days) {
+    Statement stmt(db_,
+                   "INSERT INTO daily_sign(role_id,day) VALUES(?1,?2) "
+                   "ON CONFLICT(role_id,day) DO NOTHING");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, day);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save daily sign failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
   }
   return true;
 }

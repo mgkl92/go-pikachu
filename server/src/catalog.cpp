@@ -436,6 +436,38 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     shop_pos = close + 11;
   }
 
+  // 新签到 (xml/sign, function type 818). PM_NewDailyRewardDataManager::
+  // initDailyXml @0x12408d0 reads `<signs>`; each `<sign day type price>` owns
+  // its `<reward rewardtype rewardvalue rewardnum/>` rows. The client renders the
+  // day cards from this table itself, so the server only needs the rewards to pay
+  // cs_dSign_sign (0x4208) and the 补签 price for the next slice.
+  const std::string sign_text = ReadFile(decoded_dir + "/xml/sign");
+  size_t sign_pos = 0;
+  while ((sign_pos = sign_text.find("<sign ", sign_pos)) != std::string::npos) {
+    const size_t close = sign_text.find("</sign>", sign_pos);
+    if (close == std::string::npos) break;
+    const std::string block = sign_text.substr(sign_pos, close - sign_pos);
+    const std::vector<XmlRow> head_rows = ParseXmlRows(block, "sign");
+    if (!head_rows.empty()) {
+      DailySignProto sign;
+      sign.day = static_cast<uint8_t>(ToU32(head_rows.front().Get("day")));
+      sign.kind = static_cast<uint8_t>(ToU32(head_rows.front().Get("type")));
+      sign.price = ToU32(head_rows.front().Get("price"));
+      for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+        RewardEntry entry;
+        entry.type = static_cast<uint8_t>(ToU32(row.Get("rewardtype")));
+        entry.value = ToU32(row.Get("rewardvalue"));
+        entry.count = ToU32(row.Get("rewardnum"));
+        if (entry.value == 0 || entry.count == 0) continue;
+        sign.rewards.push_back(entry);
+      }
+      if (sign.day != 0) {
+        daily_signs_.emplace(sign.day, std::move(sign));
+      }
+    }
+    sign_pos = close + 7;
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -446,6 +478,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               gers_.size(), stages_.size(), dungeon_count, special_count, box_count,
               boss_count, energy_buy_prices_.size());
   std::printf("[catalog] %zu shops, %zu goods\n", shops_.size(), shop_goods_.size());
+  std::printf("[catalog] %zu daily-sign days\n", daily_signs_.size());
   std::printf("[catalog] %zu dojang chapters, unlocked at chapter %u\n",
               dojang_chapters_.size(), dojang_unlock_chapter_);
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
