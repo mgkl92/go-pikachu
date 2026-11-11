@@ -281,7 +281,7 @@ PreReadString          0x1129074
      `xml/p_activity*` 类配置表认出来，再决定做哪一个个。
   2. `125` 膜拜 / `600` 家园种植 / `601` 家园首领 / `900`–`950` 龙穴·双子·排位 /
      `3009`·`115` 好友体力·符文 —— 玩法在本服务端完全不存在，收益最低。
-- **图鉴收藏（M17）切片 1 已落地**（规格 `M17_POKEDEX.md`，细节全在那里）：
+- **图鉴收藏（M17）切片 1 已落地**（`ace2c88`，规格 `M17_POKEDEX.md`，细节全在那里）：
   `cs_gather_manual_info` 0x2D59 → 0x2D5A（83 条 `p_collect_unit` +
   `u16 m + m×u8` 四个宝箱标记）与 `cs_gather_manual_info_for_tag` 0x2D54 → 0x2D55
   （`u8 tag` **回显** + `n×p_ger_manual_unit` + `u16 m` 空 collect 列表）。

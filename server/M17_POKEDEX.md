@@ -1,6 +1,6 @@
 # M17 图鉴收藏（PM_PokedexManager，`xml/description/pokedex`）
 
-> 状态：**切片 1 已落地**（`cs_gather_manual_info` 0x2D59 / `cs_gather_manual_info_for_tag`
+> 状态：**切片 1 已落地**（`ace2c88`；`cs_gather_manual_info` 0x2D59 / `cs_gather_manual_info_for_tag`
 > 0x2D54，只读，schema 不变 v24）。协议级断言在 `tools/vertical_slice.py` 22k/22l，
 > 真机用 `tools/frida_pokedex_state.py` 验客户端把两帧解析进了 `PM_PokedexManager`。
 > **窗口本身打不开**：`PM_LayerPokedex` 只有 `PM_LayerCampaign` 的精灵节点会 `create`
