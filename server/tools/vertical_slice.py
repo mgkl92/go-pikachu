@@ -211,6 +211,7 @@ CMD_DSIGN_FEED = 0x4210
 # and cs_task_operate @0x1bf9a6c ({u8 op, u32 taskId}).
 CMD_TASK_GET_INFO = 0x4E87
 CMD_TASK_OPERATE = 0x4E89
+CMD_TASK_NOTIFY_CHANGE = 0x4E8C
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
 FORMATION_GEM = 3503
@@ -323,11 +324,14 @@ class Client:
         # request (0x2984 full bag, 0x296D item equipment, 0x3B67 team fight
         # power, the world-boss season snapshot 0x3073/0x3084/0x308B that
         # sc_nanm_open pushes so the panel's HP bar and 累计伤害 line render, and
-        # 0x3088 sc_nanm_buff_sync after a 鼓舞 purchase).
+        # 0x3088 sc_nanm_buff_sync after a 鼓舞 purchase), and 0x4E8C
+        # sc_task_notify_change (M16: a daily counter moved, so the cached task
+        # list changed; see step 22j).
         # They may arrive between request/reply pairs; buffer them instead of
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
-                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x2976, 0x3088):
+                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x2976, 0x3088,
+                               0x4E8C):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -3114,6 +3118,46 @@ def run(port: int, account: str) -> bool:
         f"3003 rows={night_rows} state={night_state} "
         f"{ {t: rows_window.get(t) for t in night_rows} } "
         f"start={minute_of_day(run_started)} now={minute_of_day(time.time())}")
+
+    # 22j. sc_task_notify_change (0x4E8C). The client caches the six lists in
+    # PM_TaskSystemInterface, which is why a claim only repaints the claimed card
+    # and why a counter change used to need a client restart. The server now
+    # pushes the rows a counter move invalidated: `u8 type (ignored), u16 n,
+    # n x {u32 id, u8 status, u32 value}, u16 removed, removed x u32 id`
+    # (PM_TaskSystemInterface::sc_task_notify_change @0x1bfc968 -> updateTask,
+    # PM_LayerTaskMain::sc_task_notify_change @0x1821800 -> cells + box sprites).
+    # A refill moves 131 and 145, so exactly those eight rows must arrive, with
+    # the same state a fresh cs_task_get_info computes.
+    client.pushes.clear()
+    diamond_pre_notify = role_snapshot(client)["gold"]
+    notify_buy = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload).u8()
+    diamond_post_notify = role_snapshot(client)["gold"]
+    info_notify, _ = task_info(client)  # the call that flushes the queued push
+    rows_notify = {task_id: (status, value) for section in info_notify
+                   for task_id, status, value in section}
+    notify_frames = []
+    for push in client.pushes:
+        if push.cmd != 0x4E8C:
+            continue
+        r = Reader(push.payload)
+        kind = r.u8()
+        rows = [(r.u32(), r.u8(), r.u32()) for _ in range(r.u16())]
+        removed = [r.u32() for _ in range(r.u16())]
+        notify_frames.append((kind, dict((task_id, (status, value))
+                                         for task_id, status, value in rows),
+                              removed, r.pos == len(r.data)))
+    want_notify = {task_id: rows_notify.get(task_id)
+                   for task_id in buy_energy_rows + spend_rows}
+    failures += not step(
+        "a refill pushes the 131/145 rows through sc_task_notify_change",
+        notify_buy == 1 and diamond_post_notify < diamond_pre_notify
+        and len(notify_frames) == 1
+        and notify_frames[0][0] == 2  # task type 2 = 每日任务
+        and notify_frames[0][1] == want_notify
+        and notify_frames[0][2] == []  # no removed ids
+        and notify_frames[0][3],  # frame fully consumed
+        f"buy={notify_buy} diamond={diamond_pre_notify}->{diamond_post_notify} "
+        f"frames={notify_frames} want={want_notify}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

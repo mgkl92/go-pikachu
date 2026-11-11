@@ -118,7 +118,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             dsign_seven, dsign_mon, dsign_feed,
                             sign_day_price, sign_day_rewards, sign_month_items,
                             sign_seven_rewards,
-                            CMD_TASK_GET_INFO, CMD_TASK_OPERATE, TASK_WIRE_ORDER,
+                            CMD_TASK_GET_INFO, CMD_TASK_OPERATE, CMD_TASK_NOTIFY_CHANGE,
+                            TASK_WIRE_ORDER,
                             task_info, task_operate, task_table, task_wire_rewards)
 
 REWARD = 5000
@@ -2010,17 +2011,29 @@ def main() -> int:
                           for task_id, status, value in section}
         reclaim = task_operate(client, 2, 70001)
         wallet_reclaim = role_snapshot(client)
+        third_claim = task_operate(client, 2, 70001)
         client.close()
+        con = sqlite3.connect(args.db)
+        reclaimed_row = con.execute("SELECT status,value,day FROM task WHERE role_id=?1 "
+                                    "AND task_id=70001", (role_id,)).fetchone()
+        con.close()
         failures += not step(
             "a daily claim from an older day is claimable again (schema v23)",
             boxes_next_day.get(70001) == (3, tasks[70001]["condition"][1])
             and boxes_next_day.get(20085) == (4, 1)
             and reclaim["status"] == 4 and reclaim["rewards"] != []
             and wallet_reclaim["gold"] == wallet_after["gold"] + want_diamond
-            and wallet_reclaim["coin"] == wallet_after["coin"] + want_gold,
+            and wallet_reclaim["coin"] == wallet_after["coin"] + want_gold
+            # The reclaim has to re-stamp the day, otherwise the row stays
+            # "paid on an older day" (i.e. claimable) forever and pays the task
+            # on every later day without a second guard.
+            and reclaimed_row is not None and reclaimed_row[0] == 4
+            and reclaimed_row[2] == int(time.strftime("%Y%m%d"))
+            and third_claim["status"] == 4 and third_claim["rewards"] == [],
             f"70001={boxes_next_day.get(70001)} 20085={boxes_next_day.get(20085)} "
             f"status={reclaim['status']} rewards={reclaim['rewards']} "
-            f"coin={wallet_reclaim['coin']} diamond={wallet_reclaim['gold']}")
+            f"coin={wallet_reclaim['coin']} diamond={wallet_reclaim['gold']} "
+            f"row={reclaimed_row} third={third_claim['status']}/{third_claim['rewards']}")
 
         print("phase 29: 日常计数器 (购买体力 131 / 消耗钻石 145) and the day rollover")
         client = login(args.port, account)
@@ -2053,6 +2066,9 @@ def main() -> int:
                           for task_id, status, value in section}
         client.close()
         counters_post = counter_values()
+        # Only the two keys this phase moves: 3/4 (world-boss windows) are written
+        # by the nanm fights of the earlier phases whenever the suite happens to
+        # run inside 12:30-13:30 / 20:00-21:00, and phase 30 owns those.
         want_counters = {1: counters_pre.get(1, 0) + 1,
                          2: counters_pre.get(2, 0) + charged}
         want_state = lambda target, value: ((3 if value >= target else 2),
@@ -2060,11 +2076,12 @@ def main() -> int:
         failures += not step(
             "a refill feeds role_daily and the 131/145 rows read it back",
             buy_status == 1 and charged > 0
-            and counters_post == want_counters
+            and all(counters_post.get(key) == value for key, value in want_counters.items())
             and all(rows_after_ctr.get(tid)
-                    == want_state(1, counters_post[1]) for tid in buy_rows)
+                    == want_state(1, counters_post.get(1, 0)) for tid in buy_rows)
             and all(rows_after_ctr.get(tid)
-                    == want_state(spend_target, counters_post[2]) for tid in spend_rows)
+                    == want_state(spend_target, counters_post.get(2, 0))
+                    for tid in spend_rows)
             and all(rows_before_ctr.get(tid) == rows_before_ctr.get(buy_rows[0])
                     for tid in buy_rows),
             f"buy_status={buy_status} charged={charged} pre={counters_pre} "
@@ -2279,6 +2296,112 @@ def main() -> int:
             f"3004={[rows_window_stale.get(t) for t in noon_rows]} "
             f"3003={[rows_window_stale.get(t) for t in night_rows]} "
             f"claim={refused_night['status']}")
+
+        print("phase 31: sc_task_notify_change (0x4E8C) follows the daily counters")
+        # The client caches the six lists in PM_TaskSystemInterface, so before this
+        # frame a counter change only showed up after a client restart. The push
+        # is gated on the session having asked for the list once (the real client
+        # does that right after login), so every check below reads 0x4E87 and then
+        # inspects the frames it flushed.
+        def notify_frames(client) -> list[tuple[int, dict[int, tuple[int, int]], list[int], bool]]:
+            """0x4E8C frames as (type, {taskId: (status, value)}, removed, consumed)."""
+            frames = []
+            for push in client.pushes:
+                if push.cmd != CMD_TASK_NOTIFY_CHANGE:
+                    continue
+                r = Reader(push.payload)
+                kind = r.u8()
+                rows = {r.u32(): (r.u8(), r.u32()) for _ in range(r.u16())}
+                removed = [r.u32() for _ in range(r.u16())]
+                frames.append((kind, rows, removed, r.pos == len(r.data)))
+            return frames
+
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM role_daily WHERE role_id=?1 AND key IN (3,4)", (role_id,))
+        con.commit()
+        con.close()
+        server.start({"PKQ_DAILY_CLOCK": "12:45"})
+        client = login(args.port, account)
+        task_info(client)  # what the real client sends at login: enables the push
+        client.pushes.clear()
+        client.call(CMD_NANM_FIGHT)
+        info_notify_noon, _ = task_info(client)
+        rows_notify_noon = {tid: (status, value) for section in info_notify_noon
+                            for tid, status, value in section}
+        frames_noon = notify_frames(client)
+        client.close()
+        failures += not step(
+            "a 12:45 fight pushes the four 3004 rows",
+            len(frames_noon) == 1
+            and frames_noon[0][0] == 2
+            and frames_noon[0][1] == {tid: rows_notify_noon.get(tid) for tid in noon_rows}
+            and frames_noon[0][2] == [] and frames_noon[0][3],
+            f"frames={frames_noon} "
+            f"want={ {tid: rows_notify_noon.get(tid) for tid in noon_rows} }")
+
+        # A refill moves 131 (purchases) and 145 (diamonds), so one 0x4E8C must
+        # carry both families, exactly as a fresh 0x4E88 would report them.
+        client = login(args.port, account)
+        task_info(client)
+        client.pushes.clear()
+        notify_buy = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload).u8()
+        info_notify_buy, _ = task_info(client)
+        rows_notify_buy = {tid: (status, value) for section in info_notify_buy
+                           for tid, status, value in section}
+        frames_buy = notify_frames(client)
+        client.close()
+        failures += not step(
+            "a refill pushes the 131/145 rows",
+            notify_buy == 1 and len(frames_buy) == 1
+            and frames_buy[0][0] == 2
+            and frames_buy[0][1] == {tid: rows_notify_buy.get(tid)
+                                     for tid in buy_rows + spend_rows}
+            and frames_buy[0][2] == [] and frames_buy[0][3],
+            f"buy={notify_buy} frames={frames_buy} "
+            f"want={ {tid: rows_notify_buy.get(tid) for tid in buy_rows + spend_rows} }")
+
+        # A claim pays 活跃度 (20038), the only input of the 20 box rows, so the
+        # push has to carry their fresh statuses (3 = open, 2 = closed).
+        claimable_noon = next((tid for tid in noon_rows
+                               if rows_notify_buy.get(tid, (0,))[0] == 3), None)
+        client = login(args.port, account)
+        task_info(client)
+        client.pushes.clear()
+        notify_claim = (task_operate(client, 2, claimable_noon)
+                        if claimable_noon is not None else None)
+        info_notify_claim, _ = task_info(client)
+        rows_notify_claim = {tid: (status, value) for section in info_notify_claim
+                             for tid, status, value in section}
+        frames_claim = notify_frames(client)
+        client.close()
+        box_rows = sorted(tid for tid in task_window if 70001 <= tid <= 70020)
+        failures += not step(
+            "a claim pushes the 活跃度 box rows",
+            claimable_noon is not None and notify_claim["status"] == 4
+            and len(frames_claim) == 1 and frames_claim[0][0] == 2
+            and frames_claim[0][1] == {tid: rows_notify_claim.get(tid) for tid in box_rows}
+            and frames_claim[0][2] == [] and frames_claim[0][3]
+            and any(rows_notify_claim.get(tid, (0,))[0] == 3 for tid in box_rows),
+            f"claimable={claimable_noon} "
+            f"status={None if notify_claim is None else notify_claim['status']} "
+            f"frames={frames_claim} boxes={len(box_rows)}")
+
+        # The gate: a socket that has not asked for the six lists gets no frame.
+        # This is what makes the push safe before the client's task manager exists.
+        client = login(args.port, account)
+        client.pushes.clear()
+        client.call(CMD_NANM_FIGHT)
+        info_ungated, _ = task_info(client)  # the first 0x4E87 on this socket
+        rows_ungated = {tid: (status, value) for section in info_ungated
+                        for tid, status, value in section}
+        frames_ungated = notify_frames(client)
+        client.close()
+        failures += not step(
+            "the push is gated on the client having asked for the list",
+            frames_ungated == []
+            and any(rows_ungated.get(tid, (0,))[0] == 3 for tid in noon_rows),
+            f"frames={frames_ungated} 3004={[rows_ungated.get(t) for t in noon_rows]}")
     finally:
         server.stop()
 

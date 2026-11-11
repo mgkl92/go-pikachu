@@ -305,10 +305,17 @@ struct Role {
     return it != task_claims.end() && it->second.status != 0;
   }
   // Marks `task_id` as paid with the status byte the client showed for it
-  // (`kTaskClaimed` = 4, 已领取) and the local day it was paid on. Returns false
-  // when it already was.
-  bool RecordTaskClaim(uint32_t task_id, uint8_t status, uint32_t value, uint32_t day) {
-    if (TaskClaimed(task_id)) return false;
+  // (`kTaskClaimed` = 4, 已领取) and the local day it was paid on. A row paid on
+  // an earlier day is overwritten when `daily` (xml/task type 2): EvaluateTask
+  // treats that row as unclaimed again, so refusing the write here would pay the
+  // task on every later day without ever re-stamping the day.
+  bool RecordTaskClaim(uint32_t task_id, uint8_t status, uint32_t value, uint32_t day,
+                       bool daily) {
+    const auto it = task_claims.find(task_id);
+    if (it != task_claims.end() && it->second.status != 0 &&
+        (!daily || it->second.day == day)) {
+      return false;
+    }
     task_claims[task_id] = TaskRecord{status, value, day};
     task_claims_dirty = true;
     return true;
@@ -359,6 +366,11 @@ struct SessionState {
   // Name sent by cs_rolename_check: the role-create flow picks the name before
   // it asks for cs_account_create, which itself carries no name.
   std::string pending_role_name;
+  // Set once cs_task_get_info (0x4E87) has been answered on this socket: the
+  // client's PM_TaskSystemInterface then owns the six lists, so 0x4E8C
+  // sc_task_notify_change has something to update. Before that the push is
+  // dropped by the server side (see World::PushTaskChange).
+  bool task_info_sent = false;
   [[nodiscard]] bool LoggedIn() const { return role_id != 0; }
 };
 

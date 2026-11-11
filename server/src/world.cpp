@@ -1446,6 +1446,47 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
   }
 }
 
+void World::PushTaskChange(SessionState* session,
+                           std::initializer_list<uint16_t> condition_types, bool boxes) {
+  // The client's task cache is the thing this frame updates (updateTask /
+  // deleteTaskByTaskId in PM_TaskSystemInterface::sc_task_notify_change
+  // @0x1bfc968), so a socket that never asked for the six lists gets nothing.
+  if (session == nullptr || !session->task_info_sent) return;
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  // The wire layout puts the count before the rows, so the states are collected
+  // first: `u8 type (ignored), u16 n, n x {u32 id, u8 status, u32 value},
+  // u16 removed, removed x u32 id` (PM_TaskServerData::read @0x1bf8110).
+  std::vector<std::pair<uint32_t, TaskState>> rows;
+  rows.reserve(24);
+  for (uint32_t task_id : catalog_->TaskIdsOfType(kTaskTypeDaily)) {
+    const TaskProto* task = catalog_->FindTask(task_id);
+    if (task == nullptr || task->conditions.empty() || TaskProbeLite(kTaskTypeDaily, task_id)) {
+      continue;
+    }
+    const bool is_box = task_id >= kTaskBoxFirstId && task_id <= kTaskBoxLastId;
+    if (is_box) {
+      if (!boxes) continue;
+    } else if (std::find(condition_types.begin(), condition_types.end(),
+                         task->conditions.front().type) == condition_types.end()) {
+      continue;
+    }
+    rows.emplace_back(task_id, EvaluateTask(*role, *catalog_, *task, today));
+  }
+  if (rows.empty()) return;
+  SerBuffer frame;
+  frame.WriteU8(kTaskTypeDaily);
+  frame.WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const auto& [task_id, state] : rows) {
+    frame.WriteU32(task_id);
+    frame.WriteU8(ProbedStatus(task_id, state.status));
+    frame.WriteU32(state.value);
+  }
+  frame.WriteU16(0);  // removed ids: this server never deletes a daily row
+  QueuePush(session->id, kScTaskNotifyChange, frame.raw());
+}
+
 void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
                              SerBuffer* out) {
   // ItemData::ReadFromEquipSteam(buf, b=0) @0x1ca8a28 - unlike the bag record the
@@ -2612,11 +2653,13 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
         repository_->SaveRole(*role);
         std::printf("[world] nanm noon-window challenge role=%lld day=%u minute=%u\n",
                     static_cast<long long>(role->id), today, minute);
+        PushTaskChange(session, {kTaskConditionNanmNoon}, /*boxes=*/false);
       } else if (InWindow(kNanmNightWindow, minute)) {
         role->AddDailyCounter(today, kDailyNanmNight, 1);
         repository_->SaveRole(*role);
         std::printf("[world] nanm night-window challenge role=%lld day=%u minute=%u\n",
                     static_cast<long long>(role->id), today, minute);
+        PushTaskChange(session, {kTaskConditionNanmNight}, /*boxes=*/false);
       }
     }
     entry.damage += damage_dealt;
@@ -3118,6 +3161,9 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     if (role->pvp_rank < role->pvp_best_rank) role->pvp_best_rank = role->pvp_rank;
   }
   repository_->SaveRole(*role);
+  // The reply carries no task state, and the four 2011 rows (在竞技场中挑战1位对手)
+  // follow arena_daily.used, so an open 任务 panel needs the notify to repaint them.
+  PushTaskChange(session, {kTaskConditionArenaFight}, /*boxes=*/false);
 
   uint32_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
@@ -3366,6 +3412,8 @@ void World::OnDojangBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // draws the new remaining count, and a SIGKILL right after it must not pay the
   // purchase back.
   repository_->SaveRole(*role);
+  // 145 (消耗 N 钻) moved even though the reply draws only the sweep counts.
+  PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false);
   const uint32_t used = role->DojangSweepsUsed(today);
   const uint32_t allowance = kDojangSweepPerDay + now_bought;
   out->WriteU8(kDojangBuyOk);
@@ -3456,6 +3504,10 @@ void World::OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out
       static_cast<uint32_t>(role->energy) + static_cast<uint32_t>(count) * kEnergyPerBuy;
   role->energy = static_cast<uint16_t>(std::min<uint32_t>(energy, 65535));
   repository_->SaveRole(*role);
+  // 131 (购买 N 次体力) and 145 (消耗 N 钻) both moved; the reply only carries the
+  // energy bar, so the 每日任务 rows follow through the notify.
+  PushTaskChange(session, {kTaskConditionBuyEnergy, kTaskConditionSpendDiamond},
+                 /*boxes=*/false);
 
   out->WriteU8(1);  // status: success
   out->WriteU8(1);  // flag: payload follows
@@ -3624,6 +3676,10 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
   const uint32_t total = role->RecordShopPurchase(goods_id, num);
   repository_->SaveRole(*role);
+  // Only a diamond purchase (MoneyType 1) feeds 145 (消耗 N 钻).
+  if (goods->money_type == kCurrencyDiamond) {
+    PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false);
+  }
 
   out->WriteU8(kShopBuyOk);
   PushCurrency(session);  // coin, diamond or 竞技场奖章, whichever the goods cost
@@ -3807,6 +3863,8 @@ void World::OnDSignReSign(SessionState* session, SerBuffer* in, SerBuffer* out) 
   role->RecordDailySign(key);
   PushItems(session, granted.items, granted.new_items);
   repository_->SaveRole(*role);
+  // 补签 charges diamonds, so 145 (消耗 N 钻) moved.
+  PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false);
 
   out->WriteU8(kDSignOk);
   out->WriteU16(static_cast<uint16_t>(sign->rewards.size()));
@@ -3961,6 +4019,9 @@ void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
               catalog_->TaskIdsOfType(1).size(), catalog_->TaskIdsOfType(2).size(),
               catalog_->TaskIdsOfType(3).size(), catalog_->TaskIdsOfType(4).size(),
               catalog_->TaskIdsOfType(6).size(), catalog_->TaskIdsOfType(7).size());
+  // From here on the client owns the six lists, so a daily counter change can
+  // push 0x4E8C (see PushTaskChange) instead of waiting for the next login.
+  if (session != nullptr) session->task_info_sent = true;
 }
 
 void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -4004,12 +4065,17 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
     out->WriteU16(0);
     return;
   }
-  role->RecordTaskClaim(task->id, kTaskClaimed, state.value, today);
+  role->RecordTaskClaim(task->id, kTaskClaimed, state.value, today,
+                         /*daily=*/task->type == kTaskTypeDaily);
   const GrantedRewards granted = GrantRewards(role, task->rewards);
   // Same rule as the other payout paths: the bag only refreshes on
   // cs_item_bag, so a claim needs its own 0x2975 frame per new stack.
   PushItems(session, granted.items, granted.new_items);
   repository_->SaveRole(*role);
+  // A daily claim pays 活跃度 (20038), the only input of the 20 box rows
+  // (condition 2222), so push those rows and let the box sprites follow the new
+  // stack. The claimed row itself travels in the reply.
+  PushTaskChange(session, {}, /*boxes=*/true);
 
   out->WriteU8(task->type);
   out->WriteU32(task->id);
@@ -4319,6 +4385,10 @@ void World::OnNanmBuff(SessionState* session, SerBuffer* in, SerBuffer* out) {
   role->badge += spec.badge;
   role->nanm_buff_percent = spec.percent;
   repository_->SaveRole(*role);
+  // The diamond tiers feed 145 (消耗 N 钻); the gold tier does not.
+  if (spec.currency == kCurrencyDiamond) {
+    PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false);
+  }
   out->WriteU8(tier);
   out->WriteU8(kNanmBuffOk);
   SerBuffer sync;

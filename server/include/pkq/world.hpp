@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -201,6 +202,14 @@ inline constexpr uint32_t kDSignSevenDays = 7;
 // claim must answer **4**.
 inline constexpr uint16_t kCmdTaskGetInfo = 0x4E87;
 inline constexpr uint16_t kCmdTaskOperate = 0x4E89;
+// sc_task_notify_change, a push and not a reply: PM_TaskSystemInterface and
+// PM_LayerTaskMain both parse `u8 (ignored), u16 n, n x {u32 id, u8 status,
+// u32 value}, u16 removed, removed x u32 id` (M16_TASK.md §4). The manager caches
+// the new state, so the next panel build reads it without a cs_task_get_info;
+// the layer updates the open cells and, for ids 70001-70020, repaints the box
+// sprites (updateOneTaskBoxStatus). Pushed only after the session has asked for
+// the list once, see World::PushTaskChange.
+inline constexpr uint16_t kScTaskNotifyChange = 0x4E8C;
 inline constexpr uint8_t kTaskInProgress = 2;
 inline constexpr uint8_t kTaskClaimable = 3;
 inline constexpr uint8_t kTaskClaimed = 4;
@@ -991,6 +1000,13 @@ class World {
   // not have yet) and 0x2976 sc_item_update for the rest (see kScItemNew).
   void PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
                  const std::vector<uint32_t>& new_items);
+  // 0x4E8C sc_task_notify_change for the daily rows whose single xml/task
+  // condition is listed in `condition_types`, plus (when `boxes`) the 20 活跃度
+  // boxes, whose open/empty sprite follows the 活跃度 stack. No-op until the
+  // session has sent cs_task_get_info, because the client's task cache is what
+  // the frame updates.
+  void PushTaskChange(SessionState* session, std::initializer_list<uint16_t> condition_types,
+                      bool boxes);
   // 16-field item record matching ItemData::ReadFromEquipSteam(buf, b=0).
   void WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
                         SerBuffer* out);
