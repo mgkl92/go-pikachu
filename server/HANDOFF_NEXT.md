@@ -4,7 +4,7 @@
 > §1 现状、§5 下一步、§8 环境与坑。证据流水账在 `NEXT_STEP.md`。
 
 > 这是摘要，不是历史。细节按行号去 `HANDOFF_M6.md` 取；推导过程**不要读**，
-> 用 §7 的 grep 定位（`NEXT_STEP.md` 有 327 KB / 72 条，读了会吃光上下文）。
+> 用 §7 的 grep 定位（`NEXT_STEP.md` 有 390 KB / 110 节，读了会吃光上下文）。
 
 ---
 
@@ -29,6 +29,8 @@
 + `PKQ_DAILY_CLOCK`；**任务变化推送** 0x4E8C，计数器一动就推受影响的日常行 /
 20 个宝箱行，开着的面板和宝箱当场刷新，不用冷启动；顺带修了日常任务隔天重领
 不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v24**。
+图鉴收藏（`PM_PokedexManager`）只做了侦察：三条命令的帧、两条记录布局、三张表已解完，
+零行实现代码；入口和宝典（`PM_GerHandBookManager`）的区分见 §5.0.0。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -275,7 +277,8 @@ PreReadString          0x1129074
      `xml/p_activity*` 类配置表认出来，再决定做哪一个个。
   2. `125` 膜拜 / `600` 家园种植 / `601` 家园首领 / `900`–`950` 龙穴·双子·排位 /
      `3009`·`115` 好友体力·符文 —— 玩法在本服务端完全不存在，收益最低。
-- **再下一刀：图鉴收藏**（自包含的 3 条命令 + 1 条推送，已把字段全部解完，推荐先做）：
+- **下一刀（已定）：图鉴收藏**（自包含的 3 条命令 + 1 条推送，已把字段全部解完；
+  侦察提交 `8650930` / `5866bdf`，没有一行实现代码）：
   - `cs_gather_manual_info` **0x2D59 → 0x2D5A**：`u16 n + n×p_collect_unit`
     + `u16 m + m×u8`（布尔，写进 `manager+0x40+i`，客户端循环上限 4 = 另外四个
     宝箱/章节的领取标记；`sc_gather_manual_info @0x1b8e7c8`）；
@@ -305,6 +308,12 @@ PreReadString          0x1129074
     @0x1b8ed80` 里确认映射）。
   - 切片建议：先只实现两条 **info**（列表可从角色 `gers` 去重 + `ger_handbook`
     分类算出），把 state/box 奖励留给切片 2。
+  - **入口要先确认**：主城底栏右侧那个 `(241,1938)` 打开的是 **宝典/手帐**
+    （`PM_GerHandBookManager`），真机发的是 `cs_gerBook_info` 0x5AA1 +
+    `cs_gerBook_timeLimitInfo` 0x5AB6，`cs_gerBook_*` 十条命令全是零值桩，所以面板
+    只弹一下就空/没字；图鉴收藏（`PM_PokedexManager`）的入口不在底栏这一排的
+    已知坐标里，下一刀开头先跑 `tools/frida_ui_text.py --nodes` 把两个入口分开。
+    别把「宝典」当成「图鉴」重做一遍。
 - 再之后才是**转生**（唯一卡住道馆 11–16 章的东西，没有规格，先花一个会话反编译
   `ger_rank_god` / `supergeneral` / `cs_item_god_forge` / `PM_LayerGodForge`）。
 
@@ -902,10 +911,12 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
 | `M8_DUNGEONS.md` | 3 KB | M8 规格：副本/章节链、`sc_battle_progress` 真实布局、验收表 |
 | `M9_ECONOMY.md` | 9 KB | M9 规格：`MoneyType` 证据表、买体力/商店切片、验收表 |
 | `M10_MAIL.md` | 13 KB | M10 规格：`sMailCell` 逐字段布局、`p_reward` 布局、tid 0 渲染路径、批量领取/删除、真机验收、缺口 |
+| `M15_DSIGN.md` | 24 KB | M15 规格：签到/补签/7 天箱/月奖/喂养、`p_rewardValue` 真实 layout |
+| `M16_TASK.md` | 34 KB | M16 规格：六类下发/领取、宝箱 70001–70020、日常计数器（§2.7）、世界首领时段（§2.8）、0x4E8C 推送（§2.9） |
 | `M7_PERSISTENCE.md` | 6 KB | M7 规格：迁移/存档时机/验收矩阵（已完成） |
 | `PROTOCOL_REAL.md` | 19 KB | `sc_*` 字段序列（反编译证据） |
 | `protocol.yaml` | 262 KB | 1,354 条命令契约，**用 grep 查，不要读** |
-| `NEXT_STEP.md` | 327 KB | 实验日志（`续一`…`续七十二`），**只 grep** |
+| `NEXT_STEP.md` | 390 KB | 实验日志（110 节，新条目追加末尾），**只 grep** |
 | `README.md` | 3 KB | **已过期**：还写着「卡在 loading index 14」，M5/M6 之后不成立 |
 
 ---
@@ -913,19 +924,16 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
 ## 7. 检索（比通读快 100 倍）
 
 ```bash
-grep -n "续六十八" NEXT_STEP.md              # 按条目号定位历史结论
-grep -n "^### 2026-11-0" NEXT_STEP.md        # 按日期列条目
-grep -n "0x3084" HANDOFF_M6.md PROTOCOL_REAL.md
-grep -n -A3 "^  - name: sc_item_bag" protocol.yaml
-grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
+grep -n "^## 2026-11" NEXT_STEP.md         # 按日期列条目（最近的追加在末尾）
+grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 ```
 
 ---
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**工作区干净**：M6 的四个提交都已入 `main`
-（`a228a9c` / `b858daa` / `42d048c` / `85f0772`），外加本轮的贡献榜提交。
+**工作区干净**：M16 任务切片 1–5（`9a166d1` / `dcba87e` / `b53ab93` / `eda89c7` /
+`e5b440c`）与图鉴侦察（`8650930` / `5866bdf`）都已入 `main`，`git status` 空。
 没有别的会话在改这些文件。
 
 ### 四个会误判的坑
@@ -964,7 +972,8 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 交接 = **一份开机词 + 三个数字全绿**，不需要口头补充：
 
-1. `HANDOFF_PROMPT.md` 整段复制给新会话（它自带读单、基线命令、任务顺序）；
+1. `HANDOFF_PROMPT.md` 整段复制给新会话（它自带读单、基线命令、任务顺序，
+   已对本轮状态：schema v24 / 158 / 130 / 图鉴下一刀）；
 2. 新会话先跑一遍基线（`--self-test` / `ctest` / `vertical_slice` ×2 /
    `persistence_check` ×2），全绿才动手；
 3. 真机相关的东西只有 §8 有用（在跑哪个端口、客户端停在哪、会话是否已死）。
@@ -974,10 +983,10 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- **本轮（M16 任务切片 5 = 0x4E8C 任务推送，2026-11-11 13:0x）**：服务端 12381 = 本轮
+- **本轮（M16 任务切片 5 = 0x4E8C 任务推送，2026-11-11 15:3x）**：服务端 12381 = 本轮
   最终二进制（schema **v24**，无新表），`pkill` 后 `bash tools/m5_launch.sh` 自己起的，
-  **不带任何 `PKQ_*` env**（`ps eww | grep -c PKQ_` = 0）。客户端冷启动后停在**主城**、
-  会话活着（顶栏 `2.61百万 / 18382 / 1820 / 120/120`）。
+  **不带任何 `PKQ_*` env**（`ps eww | grep -c PKQ_` = 0）。当时客户端冷启动后停在**主城**、
+  会话活着（顶栏 `2.61百万 / 18382 / 1820 / 120/120`）；收尾时模拟器已退出，见下面「收尾实测」。
   本轮真机部分用 `PKQ_DAILY_CLOCK=12:45`（只影响服务端窗口判定）：先把 `task` 里
   `40019/40020/40033/40034/40047/40048/40065/40066` 与 `role_daily` 的 key 3/4 删掉
   重来 → 世界BOSS `挑战`（`nanm noon-window challenge ... minute=765`）→ 服务端紧跟
@@ -995,7 +1004,20 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   IN (40019,40020,40033,40034,40047,40048,40065,40066)"` + `"DELETE FROM role_daily
   WHERE key IN (3,4)"`（其他不动；想连活跃度一起回就再
   `"UPDATE item SET count=320 WHERE item_id=20038"`）。
-- **旧记录（M16 任务切片 4 = 世界首领时段，2026-11-11 09:4x）**：服务端 12381 = 那一轮
+- **同轮侦察（图鉴收藏，2026-11-11 16:4x–18:0x，纯文档）**：`8650930` / `5866bdf`
+  只改 `HANDOFF_NEXT.md`，把 `PM_PokedexManager` 三条命令 + 推送的帧、两条记录布局、
+  三张表解完；**没有改服务端、没动库、没动客户端**，所以上面那条真机状态仍然成立。
+  同一轮在真机上确认了主城底栏 `(241,1938)` 打开的是**宝典**（`cs_gerBook_info`
+  0x5AA1 + `cs_gerBook_timeLimitInfo` 0x5AB6，全部是零值桩，所以面板空），
+  不是图鉴收藏——入口还没找到，见 §5.0.0。
+- **收尾实测（2026-11-11 22:0x）**：12381 仍是上面那个进程（15:55 起、schema v24、
+  `ps eww` 里 `PKQ_*` = 0，日志 `/tmp/pkq_srv.log`）；**模拟器已退出**（`adb devices`
+  空），客户端那条会话不在了，下次先起模拟器 + `bash tools/m5_launch.sh`。
+  `data/pkq.db` 里有四封未领邮件：`6`/`7` 是旧演示，`11`/`12` 是两封赛季结算
+  （各 5000 金币，正文都写「第 1 名，累计伤害 1042」）。基线本轮复核全绿：`--self-test` /
+  `ctest 1/1` / `vertical_slice` 158 条 ×2（同一 db 两个账号）/ `persistence_check`
+  三十一阶段 130 条。
+- **旧记录（M16 任务切片 4 = 世界首领时段，2026-11-11 10:0x）**：服务端 12381 = 那一轮
   最终二进制（schema **v24**，无新表），`pkill` 后 `bash tools/m5_launch.sh` 自己起的，
   **不带任何 `PKQ_*` env**（`ps eww | grep -c PKQ_` = 0）。客户端冷启动后停在**主城**、
   会话活着（顶栏 `2.11百万 / 18382 / 1820 / 120/120`）。
@@ -1050,17 +1072,6 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   `persistence_check` 阶段 27/28/29 验。
   本轮模拟器自己死过一次（`adb: no devices`，m5_launch 卡在
   `- waiting for device -`），用
-- **旧记录（M16 任务切片 1，2026-11-10 23:3x）**：服务端 12381 = 那一轮的二进制
-  （schema **v22**，任务两条命令）。
-  客户端停在**主城**、会话活着，任务面板没关（顶栏 `14.40千 / 15182 / 1820 / 120/120`）。
-  真机操作：`任务` `(829,466)` → `个人成就` `(776,532)` → `战无不胜6` 的 `领取`
-  `(883,807)`（同一行位置的 `战无不胜4` 是探针时代领的）→ 弹「获得钻石*500」、
-  卡片变绿字「已领取」、钻石 `14682 → 15182`；库 `task` 两行 `(1,20088,4,1)` /
-  `(1,20090,4,1)`。`每日任务` 页签 `(537,532)` 是 76 条 + 活跃值宝箱。
-  **客户端不会再发 `0x4E87`**（面板重开只读缓存），所以「重登后还在」靠
-  `persistence_check` 阶段 27/28 验。
-  本轮模拟器自己死过一次（`adb: no devices`，m5_launch 卡在
-  `- waiting for device -`），用
   `$HOME/android-sdk/emulator/emulator -avd pkq -writable-system -no-snapshot
   -no-boot-anim -gpu swiftshader_indirect` 起回来（约 45s）再跑 m5_launch 就好。
   整库备份：本轮**没有**做迁移前快照（v21 → v22 只新建一张空 `task` 表，
@@ -1069,8 +1080,8 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   改成了 12（`update role set level=12 where id=1`，改前备份在
   `/tmp/pkq-db-before-level.db`）。结论是等级不是卡点，见 §5.2.3；想复现旧状态
   就 `cp /tmp/pkq-db-before-level.db data/pkq.db`（记得先停服）。
-- **客户端现在停在「主城」**（2026-11-10 14:5x，勇气鼓舞收尾，为跑最终二进制又冷启动了一次）：
-  顶栏 `14.40千 / 9382 / 1820 / 120/120`。本轮早些时候在「世界BOSS」面板上验的：买卡后面板是
+- **旧记录（勇气鼓舞收尾，2026-11-10 14:5x）**：客户端当时停在主城：
+  顶栏 `14.40千 / 9382 / 1820 / 120/120`。当时在「世界BOSS」面板上验的：买卡后面板是
   `已鼓舞 / 全体加攻 +5%`、血条 `1.09千/20.34千`（5.37%）；赛季翻篇后再进面板是
   `未鼓舞 / +0%`、新赛季 `0/20.34千`、`距离战斗阶段还剩 00:52:20`。
   本轮真机买了两张卡（第 1 张金币 3000→+1%，第 2 张钻石 98→+5%），服务端日志：
@@ -1170,85 +1181,35 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   面板成员偏移表在 `PROTOCOL_REAL.md`「追加十三」，查 UI 用
   `tools/frida_ui_text.py --nodes` + `tools/frida_dsign_state.py`（后者直接读
   `PM_NewDailyRewardDataManager` 的 3 个奖励数组与月份行）。
-- 服务端 `12381` 现在跑的是**本轮最终二进制（schema **v21**，M14 勇气鼓舞 +
-  M15 新签到切片 1–3，由 `m5_launch.sh` 自己起的，日志在 `/tmp/pkq_srv.log`）**：
-  `cs_shop_buy` 有 `MoneyType 11`（充 `role.pvp_point`），`PushCurrency` 多一帧
-  `0x27C3`，七个发奖点后面都跟一帧 `0x2975 sc_item_new`；邮件侧有
-  `World::DeliverMail` / `SettleRoleMailbox`（竞技场每日结算）/ `SettleNanmSeasonBoard`
-  （赛季结算）与 `Repository::InsertMail`（离线投递），`GrantRewards` 把
-  `20006`/`20041` 当货币；鼓舞侧有 `cs_nanm_buff` 0x3075 → 0x3076 +
-  `0x3088` 推送 + `role.nanm_buff_percent`（v19）+ `sc_nanm_open` 的
-  `+0x4a`/`+0x4c`；签到侧有 `cs_dSign_info` 0x4206 → 0x4207（**无 status**，
-  发当前月 bitmap）与 `cs_dSign_sign` 0x4208 → 0x4209（status 1 + 奖励）+
-  `cs_dSign_reSign` 0x420A + **切片 3**：`cs_dSign_get_sevenReward` 0x420C、
-  `cs_dSign_get_monReward` 0x420E、`cs_dSign_mark_mon` 0x4210，表
-  `daily_sign`（v20）/ `dsign_progress` / `dsign_month`（v21）。角色 1 现状：
-  `pvp_rank=1996`、`pvp_best_rank=1996`、`badge=1820`、
-  **`pvp_point=100`**、`pvp_day=20261110 / pvp_used=0`（每日结算已把今天标记掉，
-  `剩余次数 15/15`）、`nanm_buff_percent=0`（赛季翻篇已清）、
-  `guide_state=189`，金币 **14407**、**钻石 14182**（真机 10 号签到 +5000、
-  9 号补签 -200，9382→14382→14182）；
-  **`daily_sign` 七行 `20261104..20261110`**（9/10 两行是真机签的，4–8 这五行是
-  本轮为了验 7 天箱手动 seed 的；`累计签到 7 天`）；
-  **`dsign_progress = (1, 7, 20261110)`**（`seven_claimed=1` / `seven_streak=7` /
-  `feed_day=今天`）、**`dsign_month = (1, 202611, 1)`**（11 月月奖已领）；
-  背包 **`20072` ×10000**（9 号补签的奖励）、**`81/84/63` 各 ×2**（7 天箱，
-  验了两轮：改 type 前后各一次）、**`4935` ×2 / `4931` ×4**（月奖，同样两轮）；
-  `shop_purchase` 两行 `(1, 20058, 1)`（更早）与 **`(1, 52003, 2)`**，
-  背包 **`20018`（月亮精华）×2**；`mail` 只剩两封旧演示邮件（id 6/7）；
-  `world_boss` **空**（赛季已翻篇，1094 伤害那场进了 `mail=10` 的赛季结算邮件），
-  `world_boss_season = (1, <now+3600>, 0, 5020, 10, 0, 3600, 5000)`（tick 翻篇已写回）；
-  `dojang_daily` 仍是旧那行（`day 20261109`），跨天后 `剩余扫荡次数` 会自己回满。
-  整库备份：`/tmp/pkq-db-before-dsign3.db`（v20 → v21 迁移**前**的完整快照，
-  `wal_checkpoint(TRUNCATE)` 之后拷的单文件；想回到切片 3 之前就停服覆盖回去）、
-  `/tmp/pkq-db-before-dsign.db`（v19 → v20 迁移前的**重建**快照：
-  从真机后状态删掉 `daily_sign`、钻石改回 9382、`user_version` 写回 19）、`/tmp/pkq-db-before-buff.db`（v18 → v19 迁移前）、
-  `/tmp/pkq-db-before-arena-shop.db`（买第 1 个之前）、
-  `/tmp/pkq-db-before-item-push.db`（买第 2 个之前）、
-  `/tmp/pkq-db-before-mail-channel.db`（发第一封邮件之前）、
-  `/tmp/pkq-db-before-season-mail.db`（把 `end_time` 改成过去之前）。
-  要接着做别的模块，改服务端就必须
-  `pkill -f "pkq-server --port 12381"` 重起 + `bash tools/m5_launch.sh` 冷启动。
-  本轮模拟器没死（连跑了四次冷启动），下次死了就
-  `$HOME/android-sdk/emulator/emulator -avd pkq -writable-system -no-snapshot
-  -no-boot-anim -gpu swiftshader_indirect` 起回来（约 30s）。
-  载入日志
-  `230 chapters, 2267 dungeons, 39 special dungeons` / `101 shops, 1336 goods` /
-  `16 dojang chapters, unlocked at chapter 1006`），**本轮不带任何 `PKQ_*` env**
-  （旧记录里的 `PKQ_NANM_STATE=4` 和 `PKQ_MAIL_DEMO=1` 是上一轮的形态）
-  （后者只在登录时、1 号箱为空时塞**两封**「系统信息」邮件：一封带 3 个经验果、
-  一封没奖励，真机验收全靠它），没开 `PKQ_NANM_REWARD_DEMO`（那一帧是探针，
-  真实领奖走 `cs_nanm_get_reward`）。
-  `data/pkq.db`：`world_boss` 为空（见下），
-  `world_boss_season = (1, <now+3600>, 0, 5020, 10, 1000000, 3600, 5000)`（v3 参数列）；
-  `user_version = 11`（本轮从 v10 迁移，新建空的 `mail`；
-  v10 备份在 `/tmp/pkq-v10-backup.db`，v9/v8/v7/v6/v5/v4 也在 `/tmp`）。
-  48 个角色、`dungeon_clear` 0 行、`shop_purchase` 0 行、`mail` 0 行（两封演示
-  邮件都被真机操作消掉了：一封批量领取、一封点「关闭」删掉；角色 1 的经验果
-  4 → 7 → 13）——`vsh11106` 的
-  `highest_stage=1` 是旧语义（一个章节=一场），要看到副本界面的星级得重打第 1 章的
-  30001/30002。
-  **榜单现在是空的**：上一届在 v3 迁移那次启动时正好到期，
-  按设计自动翻篇清榜；`role.energy_updated_at = 0`（迁移默认值，首次登录起算）。
-  想回到常规形态：`pkill -f "pkq-server --port 12381"` 后不带 env 重起。
-- **`vsh11106` 有 `highest_stage=1` 但 `stage_clear` 是空的**（星级是本轮新增的）：
-  副本界面会显示第 1、2 章但 perfect 为空，重打一次第 1 章才会拿到三星。
-  另外章节战斗的敌人已改成 `chapter_<id>` 里的副本刷新（第 1 章 = 阿柏蛇 lv1），
-  结算数字会和之前的“妙蛙种子 lv1 / 15 条日志”不同，看到别当成回退。
-- **本轮结束状态（切片 3，2026-11-10 19:2x）**：客户端停在**主城**（顶栏
-  `14.40千 / 14182 / 1820 / 120/120`），会话活着；服务端就是本轮最终二进制
-  （schema v21）。签到面板验完就关掉了，没留下弹窗。
-- 客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在**队伍 → 布阵
-  （阵型）界面**，显示 `有效星级: 5`；服务端后来重启过 → **会话是死的**，下次
-  动手先 `bash tools/m5_launch.sh` 冷启动。这个界面的返回箭头点不动，要回主城
-  也只能冷启动。之前冷启动后停在**主城**时，
-  但服务端刚又重启过一次 → 会话是死的（客户端只会重连发 `0x271d`，不会重发
-  `cs_account_login`），**下次动手前先 `bash tools/m5_launch.sh`**。
+- **旧记录（M15 收尾，2026-11-10 19:2x，schema v21）**：`cs_shop_buy` 有
+  `MoneyType 11`（充 `role.pvp_point`），`PushCurrency` 多一帧 `0x27C3`，七个发奖点
+  后面都跟一帧 `0x2975 sc_item_new`；邮件侧有 `World::DeliverMail` /
+  `SettleRoleMailbox`（竞技场每日结算）/ `SettleNanmSeasonBoard`（赛季结算）
+  与 `Repository::InsertMail`（离线投递），`GrantRewards` 把 `20006`/`20041` 当货币；
+  鼓舞侧 0x3075 → 0x3076 + `0x3088` 推送 + `role.nanm_buff_percent`（v19）；签到侧
+  0x4206/0x4208/0x420A/0x420C/0x420E/0x4210 + `daily_sign`(v20) / `dsign_progress` /
+  `dsign_month`(v21)。当时的库事实（金币 14407 / 钻石 14182 / `daily_sign` 七行 /
+  `dsign_progress=(1,7,20261110)` / `dsign_month=(1,202611,1)`）已被 M16 那几轮覆盖，
+  只作历史参考；**别再照它重置库**，以本文件顶部「本轮」那条和 `data/pkq.db` 为准。
+  那一轮的整库快照：`/tmp/pkq-db-before-dsign3.db`（v20 → v21 前，完整）、
+  `/tmp/pkq-db-before-dsign.db`（v19 → v20 前）、`/tmp/pkq-db-before-buff.db`（v18 → v19 前）、
+  `/tmp/pkq-db-before-arena-shop.db`、`/tmp/pkq-db-before-item-push.db`、
+  `/tmp/pkq-db-before-mail-channel.db`、`/tmp/pkq-db-before-season-mail.db`。
+- **旧记录（星级刚加那一轮）**：`vsh11106` 当时 `highest_stage=1` 且 `dungeon_clear`
+  是空的，副本界面只显示章节、perfect 为空；现在 `highest_stage=6`、`dungeon_clear`
+  27 行（三章…六章全 3 星，`seed_chapter_progress.py` 写的）。章节战斗的敌人是
+  `chapter_<id>` 里的副本刷新（第 1 章 = 阿柏蛇 lv1），结算数字与更早的
+  “妙蛙种子 lv1 / 15 条日志”不同，看到别当成回退。
+- **旧记录（M15 切片 3 收尾，2026-11-10 19:2x）**：客户端停在**主城**（顶栏
+  `14.40千 / 14182 / 1820 / 120/120`），会话活着；服务端是那一轮二进制（schema v21）。
+  签到面板验完就关掉了，没留下弹窗。
+- **旧记录（M5 时代）**：客户端 `fix27`（md5 `64e87d88f2ceff93a39505c58d798c50`）停在
+  **队伍 → 布阵（阵型）界面**，显示 `有效星级: 5`；那个界面的返回箭头点不动，
+  要回主城只能冷启动。服务端重启过的会话是死的（客户端只会重连发 `0x271d`，
+  不会重发 `cs_account_login`），**动手前先 `bash tools/m5_launch.sh`**。
 - Frida 现在按名字找不到进程（`enumerate_processes` 里没有 app），要
   `d.attach(<pid>)`（pid 用 `adb shell pidof`）；模块名是 `libgame.so`，不是
   `libgame_arm64.so`（那是本地那份的改名）。
-- `data/pkq.db` 里 `vsh11106` 金币 6000；`world_boss` 里 `claimed=0`（这张表
-  是本轮新建的，历史领奖没回填），所以下次点宝箱**还会再给 5000**——只此一次。
 - `nanm_ranks_` 现在从 db 读，**重启不再丢榜单/领奖标记**；
   验证直接用 `python3 tools/persistence_check.py`（自起自停，不碰 12381）。
 

@@ -7514,3 +7514,66 @@ u32 chips    // 同“获得游戏币”槽，写 0
   多一位。
 - `persistence_check` 阶段 22（+3 条，合计 101）：钻石 0 时补签回 2 且不落行；
   充钱后回 1、扣费、落行；SIGKILL 后累计/拒绝/余额都在。
+
+---
+
+## 2026-11-11 · M16 切片 4–5（世界首领时段 / 0x4E8C 推送）与图鉴侦察
+
+> 证据链的完整版在 `M16_TASK.md` §2.8 / §2.9 / §5；这里只记「为什么这么判断」
+> 和当时真机看到的数。
+
+### 切片 4：世界首领时段（`eda89c7`）
+
+- `xml/task` 里 `3004`/`3003` 的 8 行（40019/40020/40033/40034/40047/40048/
+  40065/40066）`condition=3004/3003`，描述是「12：30～13：30 / 20：00～21：00
+  挑战一次世界首领」。条件本身不带窗口，窗口只能从描述里来——所以判定放在
+  `OnNanmFight`：`LocalMinuteOfDay` 算本地分钟，比较半开区间 `[start, end)`
+  （13:30 / 21:00 整点不算），命中才写 `role_daily(key=3/4)`。
+- 行本身只把当天计数器读回来（`min(计数, value)`），不在列表刷新时判窗口——
+  否则「12:45 打过、13:31 开面板」会显示可提交，真机对不上。
+- `PKQ_DAILY_CLOCK=HH:MM` 只钉时分，日期照旧来自宿主时钟：persistence 阶段 30
+  用它把 12:45 / 20:30 / 13:30 / 21:00 四个点钉死，跑测时刻与时区无关；非法值
+  打一行警告后退回真实时钟。
+- 真机：`PKQ_DAILY_CLOCK=12:45` 冷启动 → 世界BOSS 挑战 → 日志
+  `nanm noon-window challenge role=1 day=20261111 minute=765` → 库
+  `role_daily=(20261111,3,1)`；冷启动客户端后四张「可提交」，逐个领取后金币
+  `114.51千→2.11百万`、`活跃值: 320`、`item 20038=320`。收尾 `pkill` + 干净 env
+  再冷启动复验 320（持久化）。
+
+### 切片 5：`0x4E8C sc_task_notify_change`（`e5b440c`）
+
+- 布局用 `objdump` 反 `PM_TaskServerData::read @0x1bf8110` + 两个 handler 证实：
+  `u8 type`（客户端读了就丢）、`u16 n`、`n×{u32 id, u8 status, u32 value}`、
+  `u16 removed`、`removed×u32 id`。
+- 调用点选在**五个日常计数器出口**：世界首领时段（只推命中窗口的四行）、竞技场
+  `2011`、买体力 `131`+`145`、钻石出口 `145`（道馆买次数 / 钻石商店 / 补签 /
+  钻石鼓舞）、领取后 20 个宝箱行。全部在 `SaveRole` 之后推，避免回包先于落库。
+- 门控 `task_info_sent`：客户端没发过 `0x4E87` 的 socket 一帧都不推（persistence
+  阶段 31 用新 socket 验）。
+- 真机：12:45 打一场世界BOSS → `push cmd=0x4e8c out=41B`（四行 3004）→
+  **不冷启动**开 `任务`/`每日任务`，四张已是「可提交」（这一轮以前必须重登）→
+  领 40065 → 卡片当场「已完成」、金币 `2.11百万→2.61百万`、紧跟
+  `push cmd=0x4e8c out=185B`（20 个宝箱行）→ 重开面板 `活跃值: 330`。
+- **顺手修的 bug**：`RecordTaskClaim` 的幂等守卫是 `TaskClaimed()`（只看
+  `status != 0`），日常行隔天重领时被它拦下、`task.day` 停在昨天，于是
+  `EvaluateTask` 明天又算可领——**每天无限领**。改成 `daily` 行只要
+  `day != 今天` 就覆写；persistence 阶段 28 加了「隔天重领后 day = 今天、
+  第三次领被拒」。
+- 真机观察：领取瞬间盒子会放「开箱」动画，截图看起来像变回可领，别拿那一帧
+  当状态（重建面板回空箱）；`0x4E8C` 只重画宝箱，不重算「活跃值：N」文本。
+
+### 图鉴侦察（`8650930` / `5866bdf`，零行实现代码）
+
+- `PM_PokedexManager` 三条命令 + 一条推送的帧、两条记录布局、三张表全部解完，
+  细节在 `HANDOFF_NEXT.md` §5.0.0；这里只记两个还没定的点：
+  1. `p_collect_unit.state` 的枚举（0/1/2 还是 1/2/3）要在 `tableCellAtIndex`
+     的 switch 里找；
+  2. `pokedex_reward` 只有 12 个 rewardid（1001–1006、2001–2006），不是 `task_id`，
+     大概率是 onBox1/onBox2 的 6+6 宝箱奖励，需在
+     `PM_PokedexManager::getChapterRewardByIDEi @0x1b8eb2c` / `initReward @0x1b8ed80`
+     里确认映射。
+- **入口要小心**：主城底栅 `(241,1938)` 打开的是**宝典/手帐**
+  （`PM_GerHandBookManager`），真机发 `cs_gerBook_info` 0x5AA1 +
+  `cs_gerBook_timeLimitInfo` 0x5AB6；`cs_gerBook_*` 十条命令全是零值桩，所以
+  面板空。图鉴收藏的入口不在这一排已知坐标里，下一刀先跑
+  `tools/frida_ui_text.py --nodes` 把两个入口分开，别把宝典当图鉴重做。

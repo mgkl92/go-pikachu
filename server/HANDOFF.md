@@ -1,4 +1,4 @@
-# HANDOFF —— 唯一入口（2026-11-10 14:5x，M14 之后）
+# HANDOFF —— 唯一入口（2026-11-11 18:0x，M16 任务切片 5 之后）
 
 > 这个目录里有 6 份 `HANDOFF*`。**只有本文是入口**，其余各有明确分工（见 §2），
 > 任何一份都不许再写「新会话从这里开始」。
@@ -10,8 +10,9 @@
 ## 1. 一句话现状
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》(v9.7.1) 的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6 → M15 已落地，schema v21**；真实现 **58 条命令**，
-另有 1295 条逆向生成的零值桩（`generated_handlers.cpp`，`protocol.yaml` 共 1354 条 /
+SQLite 持久化、真机联调）。**M6 → M16 已落地，schema v24**；真实现 **60 条命令**
+（`World::Dispatch` 的 `case`，外加心跳），另有 1295 条逆向生成的零值桩
+（`generated_handlers.cpp`；`protocol.yaml` 1354 条条目 / 1253 个不同 cmd /
 216 个子系统）。真机冷启动能进主城，下面这些都**真机验过**：
 
 | 模块 | 真机验到的程度 | 规格 |
@@ -24,18 +25,24 @@ SQLite 持久化、真机联调）。**M6 → M15 已落地，schema v21**；真
 | 竞技场 | 5 行对手、决斗（排名前移 / 每日 15 场 / 徽章+奖章）、商店、每日结算邮件 | `M13_ARENA.md` |
 | 引导状态 / 道具增量同步 | 跳过引导不再重放；买完不重登背包就刷新 | `M12_GUIDE.md`、`PROTOCOL_REAL.md` 追加五 |
 | **新签到** | 面板（2026-11 日历）、当天签到发奖、补签（按 `price` 扣钻）、重开变「已签」+ 累计天数、重复签/补签回「已经签到过」/「已经补签过」；**7 天箱（连签 7 天一次）、月奖（每月一次，当月已签 ≥ 2 天，发三件碎片）、喂养（一天上报一次）** 也真机验过；只剩老虎机/筹码与月奖的 supergeneral 精灵 | `M15_DSIGN.md` |
+| **任务** | 六类下发（`0x4E87`）+ 领取状态机（`0x4E89`：2 进行中 / 3 可领取 / 4 已领取）、活跃度宝箱 70001–70020、日常计数器（`role_daily`：买体力 `131` / 消耗钻石 `145` / 竞技场 `2011` / 世界首领时段 `3004`/`3003`）、**`0x4E8C` 变化推送**（五个计数器出口各推一帧，开着的面板和宝箱当场刷新，不用冷启动）；顺手修了日常行隔天重领不重写 `task.day` 导致的「每天无限领」 | `M16_TASK.md` |
 
 **已完成但只能协议级验收**：副本 / 星级宝箱 / 章节宝箱 / 扫荡（`M8_DUNGEONS.md`）——
 本客户端（fix28）里「冒险」按钮是空的死节点，证据见 `HANDOFF_NEXT.md` §5.2.3。
 
+**只侦察、没实现**：图鉴收藏（`PM_PokedexManager`，`0x2D59`/`0x2D54`/`0x2D5B`
+三条命令 + `0x1b8e250` 推送）的帧和两条记录布局已经全部解完、表也认完了，
+实现是下一刀，见 `HANDOFF_NEXT.md` §5.0.0。
+
 **用户定的方向**：先把真客户端的所有流程跑通，之后再改 UI / 加新功能模块。
 所以判据优先「面板能开、流程能走、不崩」，而不是数值完美。
 
-**当前任务**：没有进行中的半成品。下一步按 `HANDOFF_NEXT.md` §5 选，建议顺序：
-① 每日签到切片 3（7 天 0x420C / 月奖 0x420E / 喂养 0x4210）→ ② 任务切片 1 →
-③ 图鉴收藏/宝典；
-之后才啃 **转生**（唯一卡住道馆 11–16 章的东西，**没有规格，要先花一个会话反编译**）。
-13.4 免费挑战 / 充值 / 动作流 的性价比评估见 `HANDOFF_NEXT.md` §5。
+**当前任务**：没有进行中的半成品；M16 五个切片全部收口（提交 + 断言 + 真机 + 文档）。
+下一步按 `HANDOFF_NEXT.md` §5.0.0 选，顺序是：
+① **图鉴收藏切片 1**（只做两条 info，字段已经解完，剩下两个未知见 §5.0.0）→
+② 招财 `2012` / 活动中心领体力 `130` / 充值 `140`（运营活动子系统 `TK_MoneyEevntManager`，
+要先把面板命令反编译出来）→ ③ 转生（唯一卡住道馆 11–16 章的东西，**没有规格，
+要先花一个会话反编译**）。13.4 免费挑战 / 动作流 的性价比评估见 `HANDOFF_NEXT.md` §5。
 
 ---
 
@@ -44,10 +51,10 @@ SQLite 持久化、真机联调）。**M6 → M15 已落地，schema v21**；真
 | 文件 | 体量 | 什么时候看 | 谁更新 |
 |---|---|---|---|
 | `HANDOFF.md`（本文） | 小 | 第一次接手、很久没来 | 分工/基线/当前任务变了才改 |
-| `HANDOFF_NEXT.md` | ~90 KB | **每次开工必看**：§1 现状、§5 下一步、§8 环境 | 每轮结束前 |
+| `HANDOFF_NEXT.md` | ~110 KB | **每次开工必看**：§1 现状、§5 下一步、§8 环境 | 每轮结束前 |
 | `HANDOFF_PROMPT.md` | 小 | 贴给新会话当**开机词** | 与本文同步 |
 | `NEXT_STEP.md` | 大 | 查「为什么这么判断」（证据流水账，**正序，新条目追加末尾**） | 有结论就追加 |
-| `M7_PERSISTENCE.md` / `M8_DUNGEONS.md` / `M9_ECONOMY.md` / `M10_MAIL.md` / `M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md` / `M14_NANM_BUFF.md` / `M15_DSIGN.md` | 中 | 改对应模块时看规格与验收表 | 改模块时同步 |
+| `M7_PERSISTENCE.md` / `M8_DUNGEONS.md` / `M9_ECONOMY.md` / `M10_MAIL.md` / `M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md` / `M14_NANM_BUFF.md` / `M15_DSIGN.md` / `M16_TASK.md` | 中 | 改对应模块时看规格与验收表（`M16_TASK.md` 最新也最重要：§2.7 计数器 / §2.8 时段 / §2.9 推送） | 改模块时同步 |
 | `PROTOCOL_REAL.md` | 中 | 反编译出来的真实布局（`cs_role_info` 62 字段、`0x2975` 增量帧…） | 有新结论时 |
 | `HANDOFF_M5.md` / `HANDOFF_M6.md` / `HANDOFF_ARCHIVE_2026-10.md` | 中 | 查旧地址表（`fix12`）、§6 四十条「不要重复的判断」、崩溃根因 | **已归档，不改** |
 | `CLIENT_HARNESS.md` | 中 | 客户端联调环境细节（SO 补丁、frida、adb reverse） | 环境变了再改 |
@@ -67,10 +74,10 @@ ctest --test-dir build
 
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1     # 148 条断言
+python3 tools/vertical_slice.py 12384 vs1     # 158 条断言
 python3 tools/vertical_slice.py 12384 vs2     # 同一个 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 二十六阶段 111 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 三十一阶段 130 条断言（自起自停）
 ```
 
 `vertical_slice` 必须**同一个 db 用两个账号各跑一遍全绿**（状态是持久化的），
@@ -104,7 +111,9 @@ export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
 1. **结算类回包的兵表不能空**：`TK_SceneGame::loadArmy` 会解引用第一个 fighter，
    一律用 `WriteStructDatas`；`p_fighter` 的 `harm`(+0x48) 是特效 id，不是伤害。
 2. **`0x2984` / `sc_item_bag` 会先删光所有 `ItemData`**，开着的面板会拿野指针；
-   发奖只用 `0x2975`（增量）。
+   发奖只用 `0x2975`（增量）；但**同一个 uid 已经有堆时必须走 `0x2976`**（只改数量）——
+   拿 `0x2975` 重发会在客户端背包数组里重复 append 同一个 `ItemData*`，
+   `getItemEntityCount` 是数组累加，活跃度直接翻倍（真机实测 290/600 vs 145/200）。
 3. **`protocol.yaml` 的 `int` 不可信**，发协议前先反编译那个解析函数（道馆 fight 就
    错成 `int`，世界BOSS 的 `0x3076` 更是「1 才是成功」）。
 4. **判定「客户端坏了」之前，先看自己最近推了什么包**：面板曾被我们自己的
