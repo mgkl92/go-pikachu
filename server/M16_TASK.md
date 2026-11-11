@@ -44,7 +44,7 @@
 | 成长任务 | `cs_maintask_draw` 0x4E? / `PM_SevenGrowManager` | 另一套表 `xml/growtask` + `maintasks`，状态码 1/2/3/4/5 =
 成功/任务不存在/已经领取/未完成/未开启（`PM_SevenGrowManager::sc_maintask_draw @0x1bcbbec`），
 和 `xml/task` 不是同一条链 |
-| 任务变化推送 | `sc_task_notify_change` **0x4E8C**（0x4E8B = `sc_task_error`） | 布局已解出（§4.2），
+| 任务变化推送 | `sc_task_notify_change` **0x4E8C**（0x4E8B = `sc_task_error`） | 布局已解出（§4 第 2 条），
 切片 2 没发：领取回包自己带新状态，盒子在 `TK_LayerRewardMore` 关闭后自己刷新（真机已验），
 开着的两个面板本来也只在 `cs_task_get_info` 时全量取 |
 | 其余日常条件 | 见上表 16 个 type | 计数器不在服务端（好友/充值/家园/招财/符文/时段），要先建各自的玩法 |
