@@ -947,7 +947,9 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
   (40019,40033,40047,40065)"` + `"UPDATE item SET count=255 WHERE item_id=20038"` +
   `"UPDATE role SET gold=114407 WHERE id=1"` + `"DELETE FROM role_daily WHERE key
   IN (3,4)"`（本轮开头就是这四个数：`20038=255`、`gold=114407`、`role_daily` 只有
-  `(20261111,2,2000)`；`world_boss` 里本轮那一场伤害留着不影响）。
+  `(20261111,2,2000)`；本轮那一场 1042 伤害在收尾时碰上了赛季翻篇，已按 M10 渠道
+  变成邮件（`mail=11`，正文「世界首领赛季结束：第 1 名，累计伤害 1042」+ 5000 金币，
+  未领），`world_boss` 表因此是空的，不影响那个重置）。
 - **旧记录（M16 任务切片 3 = 日常计数器，2026-11-11 08:2x）**：服务端 12381 = 那一轮
   最终二进制（schema **v24**，`role_daily`），`bash tools/m5_launch.sh` 自己起的，
   **不带任何 `PKQ_*` env**。客户端停在**主城**、会话活着（顶栏
