@@ -22,11 +22,13 @@
 （`cs_dSign_info` 0x4206 / `cs_dSign_sign` 0x4208 / `cs_dSign_reSign` 0x420A /
 7 天箱 `cs_dSign_get_sevenReward` 0x420C / 月奖 `cs_dSign_get_monReward` 0x420E /
 喂养 `cs_dSign_mark_mon` 0x4210）也已落地并真机验**
-（`M15_DSIGN.md`）；**M16 任务切片 1–3 均已落地并真机验**（`cs_task_get_info`
+（`M15_DSIGN.md`）；**M16 任务切片 1–5 均已落地并真机验**（`cs_task_get_info`
 0x4E87 六类下发 + `cs_task_operate` 0x4E89 领取状态机；**活跃度宝箱** `xml/task`
 70001–70020 + 条件 `2222` 读背包 `20038` + 日常条件 `2011` + 每日重置；**日常计数器**
-`role_daily` + 条件 `131` 买体力 / `145` 消耗钻石，规格 `M16_TASK.md`）；当前
-schema **v24**。
+`role_daily` + 条件 `131` 买体力 / `145` 消耗钻石；**世界首领时段** `3004`/`3003`
++ `PKQ_DAILY_CLOCK`；**任务变化推送** 0x4E8C，计数器一动就推受影响的日常行 /
+20 个宝箱行，开着的面板和宝箱当场刷新，不用冷启动；顺带修了日常任务隔天重领
+不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v24**。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -85,9 +87,10 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `dcba87e` | **M16 任务切片 2 活跃度宝箱**：`xml/task_box` 只是三张贴图（close/open/empty），奖励来自 `xml/task` **70001–70020**（`name=宝箱1..5`、`display=0`、条件 `2222` 活跃度，每 5 行一个等级段，`updateTaskBoxStatus @0x18200c0` 按等级 ≤24/25–44/45–59/60+ 选段）；**点盒子不发命令**（`onMenu1Click..5Click` → `TK_LayerRewardMore::createTaskBox(rewards, status浮点, taskId@+0x260)`），预览里的「领取」才是 `cs_task_operate(2, taskId)`（`onCommitClicked @0x1d34158`）→ 零新命令；条件 `2222` = 背包 `xml/item` **20038**（Name 活跃度，`ItemManager::getItemEntityCount` 就是面板上那个「活跃值」）+ 日常条件 `2011`（今日 `arena_daily.used`，四行 40021/40035/40049/40067 共 70 活跃度）+ **每日重置**（schema **v23**：`task.day`，type 2 的领取过夜即失效，type 3 永久）| **真机**（`item 20038=90` 播种 → 冷启动 → `任务` (829,466) → `每日任务` (537,528)：`活跃值: 90`、第 1/2 个盒子是打开的宝箱、3/4/5 关闭；点盒子 1 (248,1690) → 「当前活跃度宝箱」预览 `钻石*200 / 金币*100.00千 / 体力药剂(小)*5` → `领取` (505,1375) → `task operate task=70001 type=2 claim value=40 box=1` + `0x277D/0x277F` → 飘「获得金币*100000」「获得体力药剂(小)*5」、顶栏 `2.23千→114.40千`、`15182→15382`、**盒子 1 当场变空**、盒子 2 仍开；再点盒子 1 只弹灰按钮「已领…」且服务端零收包；库 `task=(1,70001,4,40,20261111)`）+ 断言（vs 步骤 22e/22f 两条、persistence 阶段 28 三条，含跨天重置与 SIGKILL）|
 | `b53ab93` | **M16 任务切片 3 日常计数器**：`role_daily(role_id, day, key, value)`（schema **v24**，只存当天，跨天读 0 → 日常卡自己重生）+ 条件 `131` 购买 N 次体力（`cs_role_buy_energy` 每次加 `count`）/ `145` 消耗 N 钻（买体力 / 道馆买次数 / 钻石商店 / 补签 / 勇气鼓舞 五个出口各记一笔）+ `World::PushItems` 按 `GrantedRewards::new_items` 把成组道具的同步拆成 **0x2975 sc_item_new**（新堆）/ **0x2976 sc_item_update**（已有堆只改数量）| **真机**（补签 2000 钻 → `role_daily=(20261111,2,2000)` → 冷启动后 `每日任务` 前排四张「消耗1000钻 / 可提交」→ 点 `可提交` → `task operate task=40015 claim value=1000 diamond=1000` → 连领后活跃值 200、盒子 2–5 全开；再领一张活跃值 255、只推 `0x2976 out=14B`；frida 读背包数组 17 项无重复指针、`getItemEntityCount(20038)=255` = 库） + 断言（vs 步骤 22g/22h、persistence 阶段 29）|
 | `eda89c7` | **M16 任务切片 4 世界首领时段**：条件 `3004`（12:30–13:30）/ `3003`（20:00–21:00），`OnNanmFight` 用 `LocalMinuteOfDay` 判半开窗口 `[start,end)`，命中才写 `role_daily(key=3/4)`，行只把计数器读回来；`PKQ_DAILY_CLOCK=HH:MM` 只钉时分（日期照旧来自宿主时钟），非法值打一行警告后退回真实时钟。8 行 = 40019/40020/40033/40034/40047/40048/40065/40066，共活跃度 65 + 400 万金币 | **真机**（`PKQ_DAILY_CLOCK=12:45` 冷启动 → 世界BOSS `挑战` → `nanm noon-window challenge role=1 day=20261111 minute=765` → `role_daily=(20261111,3,1)` → 冷启动客户端 → `任务`/`每日任务` 前排四张「12：30～13：30挑战一次世界首领 / 可提交」→ 逐个领取 → 卡片「已完成」、顶栏 `114.51千→2.11百万`、`活跃值: 320`、`item 20038=320`、`task` 四行 `(4,1,20261111)`；最后 `pkill` + 干净 env 冷启动复验 320）+ 断言（vs 22i、persistence 阶段 30 六条）|
+| `e5b440c` | **M16 任务切片 5 任务变化推送**：`sc_task_notify_change` **0x4E8C**（`u8 type, u16 n, n×{u32 id,u8 status,u32 value}, u16 removed, removed×u32 id`，type 客户端读了就丢）+ `World::PushTaskChange` 在五个日常计数器出口（世界首领时段 / 竞技场 / 买体力 131+145 / 钻石出口 145 / 领取后 20 个宝箱行）各推一帧，按 `task_info_sent` 门控；顺带修 `RecordTaskClaim`：日常行隔天重领必须重写 `task.day`（否则 `EvaluateTask` 一直当可领，**每天无限领**）| **真机**（`PKQ_DAILY_CLOCK=12:45` 冷启动 → 世界BOSS 打一场 → `push cmd=0x4e8c out=41B`（四行 `3004`）→ **不冷启动**直接开 `任务`/`每日任务`，四张「12：30～13：30挑战一次世界首领」全是 `可提交`（这一轮以前必须重登才看得到）→ 领 40065 → 卡片当场「已完成」、金币 `2.11百万→2.61百万`、`push cmd=0x4e8c out=185B`（20 个宝箱行）→ 关掉重开面板 `活跃值: 330`、盒子 1 仍是空箱）+ 断言（vs 22j、persistence 阶段 31 四条 + 阶段 28 追加的重领断言）|
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（157 条断言）+
-`python3 tools/persistence_check.py`（三十阶段 126 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（158 条断言）+
+`python3 tools/persistence_check.py`（三十一阶段 130 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -222,10 +225,11 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-### 5.0.0 M16 任务（切片 1–4 已收口，下一步：招财 / 活动中心 / 充值）
+### 5.0.0 M16 任务（切片 1–5 已收口，下一步：招财 / 活动中心 / 充值）
 
 规格全在 `M16_TASK.md`（§2 是反编译证据、§2.7 是日常计数器与 0x2976 的来历、
-§2.8 是世界首领时段与 `PKQ_DAILY_CLOCK`、§3 服务端模型、§5 验收），别再反一遍。
+§2.8 是世界首领时段与 `PKQ_DAILY_CLOCK`、§2.9 是 0x4E8C 推送与门控、§3 服务端
+模型、§5 验收），别再反一遍。
 
 - 切片 1：`0x4E87 → 0x4E88` 六段（main/daily/achievement/union/wor/positive，
   每段 `u16 n` + `n × {u32 id, u8 status, u32 value}`）+ `0x4E89 → 0x4E8A`
@@ -250,13 +254,27 @@ PreReadString          0x1129074
   四张「12：30～13：30挑战一次世界首领 / 可提交」→ 逐个领取 → 卡片「已完成」、
   顶栏 `114.51千→2.11百万`、`活跃值: 320`、库 `item 20038=320` + `task` 四行
   `(4,1,20261111)`；最后 `pkill` + 干净 env 冷启动复验 320。
+- 切片 5（`e5b440c`）：**0x4E8C `sc_task_notify_change`**（布局/两个客户端 handler/
+  门控见 `M16_TASK.md` §2.9）。五个计数器出口各推一帧：世界首领时段（只推命中
+  窗口的四行）、竞技场（`2011`）、买体力（`131`+`145`）、钻石出口（`145`：道馆
+  买次数 / 钻石商店 / 补签 / 钻石鼓舞）、领取后（20 个宝箱行）。真机在 12:45 打
+  一场后 **没冷启动**就开 `每日任务`，四张 `3004` 已是 `可提交`；领 40065 后面板
+  当场变「已完成」且紧跟 `push cmd=0x4e8c out=185B`。**顺手修的 bug**：日常行隔天
+  重领时 `RecordTaskClaim` 不重写 `task.day`（守卫只看 `status != 0`），于是
+  `EvaluateTask` 明天又算可领、每天无限领；现在 `daily` 行只要 `day != 今天`
+  就覆写（persistence 阶段 28 加了「重领后 day = 今天、第三次领被拒」）。
 - **下一步（性价比最高）：剩下慢的日常 type 只剩 14 个**，按「要多少活」分三档：
-  1. `2012` 招财 / `130` 活动中心领体力 / `140` 充值 —— 要做对应面板的命令，先反编译
-     （招财 = `TK_LayerMoneyDraw`？充值 `xml/shop/pay` 8 档）。
+  1. `2012` 招财 / `130` 活动中心领体力 / `140` 充值 —— 要做对应面板的命令。现成的
+     线索：这三个都在运营活动子系统 `TK_MoneyEevntManager` 下（`cs_activity_get_list` /
+     `cs_activity_info(activityId)` / `cs_activity_draw(activityId, index)` /
+     `cs_activity_energy` / `cs_role_get_energy(u8)`），面板入口是主城右上
+     `PM_NodeActivityEntryAll`（点一下会同时发 `cs_idolking_info` 0x4971 /
+     `cs_gerPark_time` 0x5A45 / `cs_punch_info` 0x5CF9 / `cs_evilIrrupt_time` 0x5E25，
+     全是零值桩，所以面板是空的）；招财的槽位是 `TK_MoneyEevntUnit`
+     （`setAlreadyDrawTimes`/`setCanDrawTimes`/`setGold`/`setCoin`）。先把
+     `xml/p_activity*` 类配置表认出来，再决定做哪一个个。
   2. `125` 膜拜 / `600` 家园种植 / `601` 家园首领 / `900`–`950` 龙穴·双子·排位 /
      `3009`·`115` 好友体力·符文 —— 玩法在本服务端完全不存在，收益最低。
-- 顺带可选：`0x4E8C sc_task_notify_change`（布局已解完，见 `M16_TASK.md` §4 第 2 条），
-  发一帧就能让开着的列表/盒子当场刷新（现在要冷启动客户端才看到新状态）。
 - 之后才是 **图鉴收藏/宝典**（`PM_LayerPokedex`，`onBox1/onBox2` 在
   `0x4ce0c1` / `0x4ce2e3`），再之后才是**转生**（唯一卡住道馆 11–16 章的东西，
   没有规格，先花一个会话反编译 `ger_rank_god` / `supergeneral` /
@@ -928,7 +946,28 @@ grep -n "SerBuffer::Read" ../reverse/work/symbols_demangled.txt
 
 ### 会话结束时的环境
 
-- **本轮（M16 任务切片 4 = 世界首领时段，2026-11-11 09:4x）**：服务端 12381 = 本轮
+- **本轮（M16 任务切片 5 = 0x4E8C 任务推送，2026-11-11 13:0x）**：服务端 12381 = 本轮
+  最终二进制（schema **v24**，无新表），`pkill` 后 `bash tools/m5_launch.sh` 自己起的，
+  **不带任何 `PKQ_*` env**（`ps eww | grep -c PKQ_` = 0）。客户端冷启动后停在**主城**、
+  会话活着（顶栏 `2.61百万 / 18382 / 1820 / 120/120`）。
+  本轮真机部分用 `PKQ_DAILY_CLOCK=12:45`（只影响服务端窗口判定）：先把 `task` 里
+  `40019/40020/40033/40034/40047/40048/40065/40066` 与 `role_daily` 的 key 3/4 删掉
+  重来 → 世界BOSS `挑战`（`nanm noon-window challenge ... minute=765`）→ 服务端紧跟
+  `push cmd=0x4e8c out=41B`（四行 `3004`）→ **不冷启动**回主城开 `任务`/`每日任务`：
+  四张「12：30～13：30挑战一次世界首领 / 可提交」、`活跃值: 320` → 领第一张
+  （`task=40065`）→ 卡片「已完成」、金币 `2.11百万→2.61百万`、`push cmd=0x4e8c
+  out=185B`（20 个宝箱行）→ 关掉重开面板 `活跃值: 330`、盒子 1 仍是空箱。
+  **库**：`task` 里 `40065=(4,1,20261111)`，`40019/40033/40047` 仍可领；`item 20038=330`、
+  `role.gold 2614615`、`role_daily=(20261111,3,1)` + `(20261111,2,2000)`。
+  **注意**：1) 领取瞬间盒子会放「开箱」动画，截图看起来像变成可领，别拿刚领完那
+  一帧当状态（重建面板就回空箱）；2) 「活跃值：N」文本仍然只在面板重建时刷新
+  （0x4E8C 不重算它）；3) 任务面板的 ✕ 节点中心 `(1031,492)`（画在 `(1067,437)`），
+  `BACK` 会弹退出确认（`取消` `(308,1301)`）。
+  想回到「四张都可领」：停服 → `sqlite3 data/pkq.db "DELETE FROM task WHERE task_id
+  IN (40019,40020,40033,40034,40047,40048,40065,40066)"` + `"DELETE FROM role_daily
+  WHERE key IN (3,4)"`（其他不动；想连活跃度一起回就再
+  `"UPDATE item SET count=320 WHERE item_id=20038"`）。
+- **旧记录（M16 任务切片 4 = 世界首领时段，2026-11-11 09:4x）**：服务端 12381 = 那一轮
   最终二进制（schema **v24**，无新表），`pkill` 后 `bash tools/m5_launch.sh` 自己起的，
   **不带任何 `PKQ_*` env**（`ps eww | grep -c PKQ_` = 0）。客户端冷启动后停在**主城**、
   会话活着（顶栏 `2.11百万 / 18382 / 1820 / 120/120`）。
