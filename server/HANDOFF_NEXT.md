@@ -275,21 +275,36 @@ PreReadString          0x1129074
      `xml/p_activity*` 类配置表认出来，再决定做哪一个个。
   2. `125` 膜拜 / `600` 家园种植 / `601` 家园首领 / `900`–`950` 龙穴·双子·排位 /
      `3009`·`115` 好友体力·符文 —— 玩法在本服务端完全不存在，收益最低。
-- **再下一刀：图鉴收藏**（四-2 条命令的自包含子系统，比运营活动好做，推荐先做）：
+- **再下一刀：图鉴收藏**（自包含的 3 条命令 + 1 条推送，已把字段全部解完，推荐先做）：
   - `cs_gather_manual_info` **0x2D59 → 0x2D5A**：`u16 n + n×p_collect_unit`
-    （`u32,u32,u8,u8,u8` = 11B，`p_collect_unit::create @0x1b8de7c`）
-    + `u16 m + m×u8`（布尔，写进 `manager+0x40+i`，客户端循环上限 4）；
-  - `cs_gather_manual_info_for_tag` **0x2D54 → 0x2D55**：`u8 tag` + 两段
-    `u16 n + n×record`（两个不同 CCArray，`sc_gather_manual_info_for_tag @0x1b8e09c`）；
-  - `cs_gather_manual_collect_draw` **0x2D5B → 0x2D5C**：请求 `u32`，应答只有一个
-    `u8` status；另有推送 `sc_gather_manual_update @0x1b8e250`；
-  - 表面板 `PM_LayerPokedex`（`onBox1/onBox2 @0x4ce0c1/0x4ce2e3`、`onTab1..5`），
-    数据管理者 `PM_PokedexManager`（`initReward @0x1b8ed80` 读 `xml/pokedex_reward`；
-    手册表 `ger_handbook` / `ger_handbook_flash` / `ger_handbook_source` /
-    `ger_handbook_task`，宝典 `magicbook` / `magicbook_box`）。
-  - 下一步：先把 `p_collect_unit` 的五个字段与 `ger_handbook` 的列对上，再确定
-    `collect_draw` 的 id 是图鉴行还是章节（`getChapterRewardByIDEi @0x1b8eb2c` 名
-    字暗示是章节/分组）。
+    + `u16 m + m×u8`（布尔，写进 `manager+0x40+i`，客户端循环上限 4 = 另外四个
+    宝箱/章节的领取标记；`sc_gather_manual_info @0x1b8e7c8`）；
+  - `cs_gather_manual_info_for_tag` **0x2D54 → 0x2D55**：`u8 tag`（1–5，客户端按
+    tag 索引 `manager+0x18+8*(tag-1)` 的 CCArray，>5 直接 return）
+    + `u16 n + n×p_ger_manual_unit` + `u16 m + m×p_ger_manual_unit`
+    （两个数组进 `GatherData+0x20` / `+0x28`，`sc_gather_manual_info_for_tag @0x1b8e09c`）；
+  - `cs_gather_manual_collect_draw` **0x2D5B → 0x2D5C**：请求 `u32`，应答只有
+    `u8` status；**id 就是选中那行收集任务的 `taskID`**
+    （`PM_LayerPokedex::onToGetReward @0x176325c` 把 `this+0x2b8` 直接当参数转调）；
+  - 推送 `sc_gather_manual_update @0x1b8e250` = `u16 n + n×p_ger_manual_unit`
+    + `u16 m + m×p_collect_unit`（两段都是“增量”）。
+  - **记录布局（已从 create 的 store 偏移确认）**：
+    - `p_collect_unit ::create @0x1b8de7c` = `u32 taskID, u32 finish, u8 type, u8 tag, u8 state`
+      （11B；对应 `ger_handbook_task` 的 `task_id` / 当前数量 / `task_type` / 标签 / 状态）；
+    - `p_ger_manual_unit ::create @0x1b8ddfc` = `u32 gerTypeID, u8 gerManual, u8 tag`
+      （6B；`gerManual` = 这只形态是否已收集，`tag` = `ger_handbook.label_id`）。
+  - **表**：`ger_handbook` 800 行 = 形态（`ger_id` + `rank` 0/10/20 + `normal_id` +
+    `label_id`）；`ger_handbook_task` = 79 条收集任务（`task_id` 1101–2307、
+    `task_type` 0..12 = 全部/2星…6星/7星普通/Mega/粉色/闪光/1–3转、`sum_max` = 需要数量，
+    描述如「累计收集18只2星不同形态的精灵」）；`pokedex_reward` 只有 **12 条**
+    （1001–1006 + 2001–2006，全是 rewardtype 1 = 道具，含 20008/20007/15813…）。
+  - **还没确定的只有两件事**：(1) `p_collect_unit.state` 的枚举（未完成/可领/已领是
+    0/1/2 还是 1/2/3，要在 `tableCellAtIndex` 里找 switch）；(2) `pokedex_reward`
+    的 12 个 rewardid 不是 `task_id`，大概率是 onBox1/onBox2 的 6+6 个宝箱奖励
+    （需在 `PM_PokedexManager::getChapterRewardByIDEi @0x1b8eb2c` / `initReward
+    @0x1b8ed80` 里确认映射）。
+  - 切片建议：先只实现两条 **info**（列表可从角色 `gers` 去重 + `ger_handbook`
+    分类算出），把 state/box 奖励留给切片 2。
 - 再之后才是**转生**（唯一卡住道馆 11–16 章的东西，没有规格，先花一个会话反编译
   `ger_rank_god` / `supergeneral` / `cs_item_god_forge` / `PM_LayerGodForge`）。
 
