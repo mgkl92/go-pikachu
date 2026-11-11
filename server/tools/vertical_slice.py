@@ -1159,6 +1159,10 @@ def step(name: str, condition: bool, detail: str = "") -> bool:
 
 def run(port: int, account: str) -> bool:
     failures = 0
+    # Wall clock at the start of the run: step 22i has to decide whether a world-boss
+    # challenge could have fallen inside a 12:30/20:00 window (the server judges that
+    # at fight time), and the run is far shorter than the 60-minute window.
+    run_started = time.time()
     client = Client(port)
 
     # 1. version
@@ -3068,6 +3072,48 @@ def run(port: int, account: str) -> bool:
         f"want_activity={want_daily_activity} boxes="
         f"{ {box: rows_after_daily.get(box) for box in box_expectations} } "
         f"item_pushes={daily_item_pushes} diamond={wallet_before_topup}")
+
+    # 22i. 世界首领时段日常 (3004 = 12:30-13:30 / 3003 = 20:00-21:00). OnNanmFight
+    # writes role_daily key 3 or 4 when the local clock is inside the matching
+    # window; the rows only read that counter back, so their state follows the
+    # clock and not the number of fights. Both windows are half-open [start, end).
+    # This server runs without PKQ_DAILY_CLOCK (the deterministic 12:45 / 20:30 /
+    # boundary cases are phase 30 of persistence_check), so the expectation comes
+    # from the host clock sampled at the start of the run and now: a run is much
+    # shorter than the 11.5-hour gap between the windows, which means "outside at
+    # both ends" rules out a challenge inside one.
+    noon_rows = sorted(task_id for task_id, row in tasks.items()
+                       if row["condition"][0] == 3004)
+    night_rows = sorted(task_id for task_id, row in tasks.items()
+                        if row["condition"][0] == 3003)
+    info_window, _ = task_info(client)
+    rows_window = {task_id: (status, value) for section in info_window
+                   for task_id, status, value in section}
+
+    def minute_of_day(stamp: float) -> int:
+        local = time.localtime(stamp)
+        return local.tm_hour * 60 + local.tm_min
+
+    def window_state(start: int, end: int, rows: list[int]) -> tuple[int, int]:
+        """(status, value) of one 世界首领 family if its window was ever open."""
+        hit = any(start <= minute < end
+                  for minute in (minute_of_day(run_started), minute_of_day(time.time())))
+        want = (3, 1) if hit else (2, 0)
+        return want if all(rows_window.get(task_id) == want for task_id in rows) else None
+
+    noon_state = window_state(12 * 60 + 30, 13 * 60 + 30, noon_rows)
+    night_state = window_state(20 * 60, 21 * 60, night_rows)
+    failures += not step(
+        "the 世界首领 window rows follow the local clock and role_daily 3/4",
+        len(noon_rows) == 4 and len(night_rows) == 4
+        and noon_state is not None and night_state is not None
+        and all(rows_window.get(task_id) == noon_state for task_id in noon_rows)
+        and all(rows_window.get(task_id) == night_state for task_id in night_rows),
+        f"3004 rows={noon_rows} state={noon_state} "
+        f"{ {t: rows_window.get(t) for t in noon_rows} } "
+        f"3003 rows={night_rows} state={night_state} "
+        f"{ {t: rows_window.get(t) for t in night_rows} } "
+        f"start={minute_of_day(run_started)} now={minute_of_day(time.time())}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

@@ -238,10 +238,22 @@ inline constexpr uint16_t kTaskConditionArenaFight = 2011;
 // 世界首领时段), see M16_TASK.md §4.
 inline constexpr uint16_t kTaskConditionBuyEnergy = 131;
 inline constexpr uint16_t kTaskConditionSpendDiamond = 145;
+// 3004 = 12:30-13:30 挑战一次世界首领 and 3003 = 20:00-21:00 挑战一次世界首领. These
+// are the only two 世界首领 daily families (xml/task 40019/40033/40047/40065 and
+// 40020/40034/40048/40066; 活跃度 20/20/15/10 + 500000 金币 each). Unlike the arena
+// family there is no pre-existing counter, so each fight writes one of the two
+// role_daily keys below when the local clock is inside that window. The window is
+// judged at fight time, not at display time: the row asks whether a challenge was
+// made then, while the boss panel itself is open around the clock here.
+inline constexpr uint16_t kTaskConditionNanmNoon = 3004;
+inline constexpr uint16_t kTaskConditionNanmNight = 3003;
 // `role_daily.key` values (schema v24). 购买体力 counts refills, 消耗钻石 counts the
 // diamonds themselves, so a 3-refill purchase moves both by 3 and by its price.
+// 3/4 count world-boss challenges made inside the 12:30-13:30 / 20:00-21:00 window.
 inline constexpr uint32_t kDailyBuyEnergy = 1;
 inline constexpr uint32_t kDailySpendDiamond = 2;
+inline constexpr uint32_t kDailyNanmNoon = 3;
+inline constexpr uint32_t kDailyNanmNight = 4;
 // `xml/task` type 2 = 每日任务. Their claims carry the local day they were paid
 // on (schema v23) and read as unclaimed once that day is over; every other type
 // is a one-off. Nothing else resets, because the other daily conditions are

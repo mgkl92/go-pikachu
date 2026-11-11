@@ -42,6 +42,49 @@ uint32_t LocalDay(int64_t now) {
                                local.tm_mday);
 }
 
+// Minutes since local midnight. `PKQ_DAILY_CLOCK=HH:MM` pins the time of day (the
+// calendar day still comes from the host clock), so the world-boss windows below
+// can be exercised at any hour: without it, verifying 3003/3004 means waiting for
+// 12:30 or 20:00. An unparsable value falls back to the host clock, and the probe
+// only moves the window test, never the day keys (`role_daily.day`).
+uint32_t LocalMinuteOfDay(int64_t now) {
+  if (const char* probe = std::getenv("PKQ_DAILY_CLOCK")) {
+    unsigned hour = 0;
+    unsigned minute = 0;
+    int consumed = 0;
+    if (std::sscanf(probe, "%u:%u%n", &hour, &minute, &consumed) == 2 &&
+        probe[consumed] == '\0' && hour < 24 && minute < 60) {
+      return static_cast<uint32_t>(hour * 60 + minute);
+    }
+    static const bool warned = [] {
+      std::printf("[world] ignoring malformed PKQ_DAILY_CLOCK (want HH:MM)\n");
+      return true;
+    }();
+    (void)warned;
+  }
+  const std::time_t seconds = static_cast<std::time_t>(now);
+  std::tm local{};
+#if defined(_WIN32)
+  localtime_s(&local, &seconds);
+#else
+  localtime_r(&seconds, &local);
+#endif
+  return static_cast<uint32_t>(local.tm_hour * 60 + local.tm_min);
+}
+
+// The two 世界首领 windows of xml/task 3003/3004 as [start, end) in minutes since
+// midnight: a challenge at 13:30 or 21:00 belongs to neither window.
+struct MinuteWindow {
+  uint32_t start;
+  uint32_t end;
+};
+constexpr MinuteWindow kNanmNoonWindow{12 * 60 + 30, 13 * 60 + 30};
+constexpr MinuteWindow kNanmNightWindow{20 * 60, 21 * 60};
+
+bool InWindow(const MinuteWindow& window, uint32_t minute) {
+  return minute >= window.start && minute < window.end;
+}
+
 // The pieces cs_dSign_info needs to build the current month's bitmap. `day` is
 // the local YYYYMMDD of `now` (same key daily_sign stores) and `year`/`month`
 // are the local calendar values (month 1..12).
@@ -476,6 +519,18 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       const bool met = spent >= condition.value;
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(spent, condition.value)};
+    }
+    case kTaskConditionNanmNoon:
+    case kTaskConditionNanmNight: {
+      // 3004/3003 = 挑战一次世界首领 inside the row's window. OnNanmFight already
+      // decided whether the challenge fell inside it and bumped the matching
+      // counter, so the row only has to read that counter back today.
+      const uint32_t key = condition.type == kTaskConditionNanmNoon ? kDailyNanmNoon
+                                                                    : kDailyNanmNight;
+      const uint32_t fights = role.DailyCounterValue(today, key);
+      const bool met = fights >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(fights, condition.value)};
     }
     default:
       return TaskState{};
@@ -2543,7 +2598,27 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // running total back to the panel, see OnNanmOpen.
   if (session != nullptr && session->role_id != 0) {
     NanmRankEntry& entry = nanm_ranks_[session->role_id];
-    if (Role* role = RoleOf(session); role != nullptr) entry.name = role->name;
+    if (Role* role = RoleOf(session); role != nullptr) {
+      entry.name = role->name;
+      // Daily conditions 3004 (12:30-13:30) / 3003 (20:00-21:00): one challenge
+      // made inside a window bumps that window's role_daily counter, which is
+      // what the task row reads back (kTaskConditionNanmNoon/Night). Save it
+      // here because a spent boss pool pays 0 gold and skips the SaveRole above.
+      const int64_t now = static_cast<int64_t>(std::time(nullptr));
+      const uint32_t minute = LocalMinuteOfDay(now);
+      const uint32_t today = LocalDay(now);
+      if (InWindow(kNanmNoonWindow, minute)) {
+        role->AddDailyCounter(today, kDailyNanmNoon, 1);
+        repository_->SaveRole(*role);
+        std::printf("[world] nanm noon-window challenge role=%lld day=%u minute=%u\n",
+                    static_cast<long long>(role->id), today, minute);
+      } else if (InWindow(kNanmNightWindow, minute)) {
+        role->AddDailyCounter(today, kDailyNanmNight, 1);
+        repository_->SaveRole(*role);
+        std::printf("[world] nanm night-window challenge role=%lld day=%u minute=%u\n",
+                    static_cast<long long>(role->id), today, minute);
+      }
+    }
     entry.damage += damage_dealt;
     nanm_last_hitter_ = session->role_id;
     SaveNanmEntry(session->role_id);

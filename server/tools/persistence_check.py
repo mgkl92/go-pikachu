@@ -2106,6 +2106,179 @@ def main() -> int:
             f"131={[rows_stale_ctr.get(t) for t in buy_rows]} "
             f"145={[rows_stale_ctr.get(t) for t in spend_rows]} "
             f"claim={refused_buy_row['status']}")
+
+        print("phase 30: 世界首领时段 (3004 12:30-13:30 / 3003 20:00-21:00) with a pinned clock")
+        # The two windows are judged at fight time against the local clock, and
+        # PKQ_DAILY_CLOCK=HH:MM pins only the time of day, so every branch below is
+        # reachable at any hour (the calendar day still comes from the host).
+        task_window = task_table()
+        noon_rows = sorted(tid for tid, row in task_window.items()
+                           if row["condition"][0] == 3004)
+        night_rows = sorted(tid for tid, row in task_window.items()
+                            if row["condition"][0] == 3003)
+
+        def window_rows(client) -> dict[int, tuple[int, int]]:
+            info, _ = task_info(client)
+            return {tid: (status, value) for section in info
+                    for tid, status, value in section}
+
+        def day_counters() -> dict[int, int]:
+            """role_daily as {key: value}, dropping rows from an older day."""
+            con = sqlite3.connect(args.db)
+            rows = con.execute("SELECT day,key,value FROM role_daily WHERE role_id=?1",
+                               (role_id,)).fetchall()
+            con.close()
+            today = int(time.strftime("%Y%m%d"))
+            return {key: value for day, key, value in rows if day == today}
+
+        # 09:00 sits outside both windows, so a challenge must not move keys 3/4.
+        # Phases 1-29 fight the boss at the host's real clock, so during a live
+        # 12:30/20:00 window they can already have written 3/4; drop those two
+        # counters (131/145 belong to phase 29) to start from a known zero. Phase
+        # 29 left counters 1/2 on a 2000-01-01 row, i.e. stale, which is also what
+        # proves a stale row cannot open a window task. The server is stopped
+        # before the delete so the shutdown save cannot write the old rows back.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM role_daily WHERE role_id=?1 AND key IN (3,4)", (role_id,))
+        con.commit()
+        con.close()
+        server.start({"PKQ_DAILY_CLOCK": "09:00"})
+        client = login(args.port, account)
+        client.call(CMD_NANM_FIGHT)
+        rows_off = window_rows(client)
+        counters_off = day_counters()
+        client.close()
+        failures += not step(
+            "a challenge outside both windows leaves 3003/3004 unclaimed",
+            len(noon_rows) == 4 and len(night_rows) == 4
+            and all(rows_off.get(tid) == (2, 0) for tid in noon_rows + night_rows)
+            and 3 not in counters_off and 4 not in counters_off,
+            f"3004={[rows_off.get(t) for t in noon_rows]} "
+            f"3003={[rows_off.get(t) for t in night_rows]} counters={counters_off}")
+
+        # 12:45 is inside 3004 only: one challenge makes the four 12:30 rows
+        # claimable and must leave the 20:00 family alone.
+        server.stop()
+        server.start({"PKQ_DAILY_CLOCK": "12:45"})
+        client = login(args.port, account)
+        client.call(CMD_NANM_FIGHT)
+        rows_noon = window_rows(client)
+        counters_noon = day_counters()
+        client.close()
+        failures += not step(
+            "a 12:45 challenge opens the 3004 rows and only them",
+            all(rows_noon.get(tid) == (3, 1) for tid in noon_rows)
+            and all(rows_noon.get(tid) == (2, 0) for tid in night_rows)
+            and counters_noon == {3: 1},
+            f"3004={[rows_noon.get(t) for t in noon_rows]} "
+            f"3003={[rows_noon.get(t) for t in night_rows]} counters={counters_noon}")
+
+        # The counter is a normal role_daily row, so it has to survive a SIGKILL
+        # and pay through the ordinary claim path (活跃度 + 500000 金币). The
+        # restart drops the probe: at 09:xx the stored counter is what keeps the
+        # rows claimable, not the clock.
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        rows_kept = window_rows(client)
+        wallet_before_nanm = role_snapshot(client)
+        bag_before_nanm = dict(bag_items(client))
+        noon_claim = task_operate(client, 2, noon_rows[0])
+        wallet_after_nanm = role_snapshot(client)
+        bag_after_nanm = dict(bag_items(client))
+        client.close()
+        noon_row = task_window[noon_rows[0]]
+        want_noon_activity = sum(count for item_id, count in noon_row["rewards"]
+                                 if item_id == 20038)
+        want_noon_gold = sum(count for item_id, count in noon_row["rewards"]
+                             if item_id == 20007)
+        failures += not step(
+            "the noon counter survives a SIGKILL and pays its row",
+            all(rows_kept.get(tid) == (3, 1) for tid in noon_rows)
+            and all(rows_kept.get(tid) == (2, 0) for tid in night_rows)
+            and noon_claim["type"] == noon_row["type"]
+            and noon_claim["task_id"] == noon_rows[0]
+            and noon_claim["status"] == 4 and noon_claim["trailing"] == 0
+            and [(kind, value) for kind, value, _ in noon_claim["rewards"]]
+            == task_wire_rewards(noon_row["rewards"])
+            and wallet_after_nanm["coin"] == wallet_before_nanm["coin"] + want_noon_gold
+            and bag_after_nanm.get(20038, 0)
+            == bag_before_nanm.get(20038, 0) + want_noon_activity,
+            f"3004={[rows_kept.get(t) for t in noon_rows]} "
+            f"3003={[rows_kept.get(t) for t in night_rows]} "
+            f"claim={noon_claim['status']} rewards={noon_claim['rewards']} "
+            f"coin {wallet_before_nanm['coin']}->{wallet_after_nanm['coin']} "
+            f"activity {bag_before_nanm.get(20038)}->{bag_after_nanm.get(20038)}")
+
+        # 20:30 opens 3003 on top of the 3004 counter, and the already-paid noon
+        # row stays paid (type 2 claims are per day, not per counter).
+        server.stop()
+        server.start({"PKQ_DAILY_CLOCK": "20:30"})
+        client = login(args.port, account)
+        client.call(CMD_NANM_FIGHT)
+        rows_night = window_rows(client)
+        counters_night = day_counters()
+        night_claim = task_operate(client, 2, night_rows[0])
+        client.close()
+        night_row = task_window[night_rows[0]]
+        want_night_activity = sum(count for item_id, count in night_row["rewards"]
+                                  if item_id == 20038)
+        failures += not step(
+            "a 20:30 challenge opens the 3003 rows and pays one",
+            all(rows_night.get(tid) == (3, 1) for tid in night_rows)
+            and rows_night.get(noon_rows[0]) == (4, 1)
+            and all(rows_night.get(tid) == (3, 1) for tid in noon_rows[1:])
+            and counters_night == {3: 1, 4: 1}
+            and night_claim["status"] == 4
+            and [(kind, value) for kind, value, _ in night_claim["rewards"]]
+            == task_wire_rewards(night_row["rewards"])
+            and want_night_activity == 20,
+            f"3003={[rows_night.get(t) for t in night_rows]} "
+            f"3004={[rows_night.get(t) for t in noon_rows]} counters={counters_night} "
+            f"claim={night_claim['status']} rewards={night_claim['rewards']}")
+
+        # 13:30 and 21:00 are the exclusive ends of the two windows: a challenge
+        # right on the boundary must not move either counter.
+        server.stop()
+        server.start({"PKQ_DAILY_CLOCK": "13:30"})
+        client = login(args.port, account)
+        client.call(CMD_NANM_FIGHT)
+        counters_edge = day_counters()
+        client.close()
+        server.stop()
+        server.start({"PKQ_DAILY_CLOCK": "21:00"})
+        client = login(args.port, account)
+        client.call(CMD_NANM_FIGHT)
+        counters_edge = day_counters()
+        client.close()
+        failures += not step(
+            "13:30 and 21:00 are outside their windows (half-open)",
+            counters_edge == {3: 1, 4: 1},
+            f"counters={counters_edge}")
+
+        # Ageing the counter row reopens the unclaimed window rows, exactly like
+        # the other daily families: the stored day is the only reset trigger.
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role_daily SET day = 20000101 WHERE role_id=?1", (role_id,))
+        con.commit()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        rows_window_stale = window_rows(client)
+        refused_night = task_operate(client, 2, night_rows[1])
+        client.close()
+        failures += not step(
+            "yesterday's window counters read as zero again",
+            all(rows_window_stale.get(tid) == (2, 0)
+                for tid in noon_rows[1:] + night_rows[1:])
+            and rows_window_stale.get(noon_rows[0]) == (4, 1)
+            and rows_window_stale.get(night_rows[0]) == (4, 1)
+            and refused_night["status"] == 2 and refused_night["rewards"] == [],
+            f"3004={[rows_window_stale.get(t) for t in noon_rows]} "
+            f"3003={[rows_window_stale.get(t) for t in night_rows]} "
+            f"claim={refused_night['status']}")
     finally:
         server.stop()
 
