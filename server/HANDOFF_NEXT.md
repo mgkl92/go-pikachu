@@ -275,10 +275,23 @@ PreReadString          0x1129074
      `xml/p_activity*` 类配置表认出来，再决定做哪一个个。
   2. `125` 膜拜 / `600` 家园种植 / `601` 家园首领 / `900`–`950` 龙穴·双子·排位 /
      `3009`·`115` 好友体力·符文 —— 玩法在本服务端完全不存在，收益最低。
-- 之后才是 **图鉴收藏/宝典**（`PM_LayerPokedex`，`onBox1/onBox2` 在
-  `0x4ce0c1` / `0x4ce2e3`），再之后才是**转生**（唯一卡住道馆 11–16 章的东西，
-  没有规格，先花一个会话反编译 `ger_rank_god` / `supergeneral` /
-  `cs_item_god_forge` / `PM_LayerGodForge`）。
+- **再下一刀：图鉴收藏**（四-2 条命令的自包含子系统，比运营活动好做，推荐先做）：
+  - `cs_gather_manual_info` **0x2D59 → 0x2D5A**：`u16 n + n×p_collect_unit`
+    （`u32,u32,u8,u8,u8` = 11B，`p_collect_unit::create @0x1b8de7c`）
+    + `u16 m + m×u8`（布尔，写进 `manager+0x40+i`，客户端循环上限 4）；
+  - `cs_gather_manual_info_for_tag` **0x2D54 → 0x2D55**：`u8 tag` + 两段
+    `u16 n + n×record`（两个不同 CCArray，`sc_gather_manual_info_for_tag @0x1b8e09c`）；
+  - `cs_gather_manual_collect_draw` **0x2D5B → 0x2D5C**：请求 `u32`，应答只有一个
+    `u8` status；另有推送 `sc_gather_manual_update @0x1b8e250`；
+  - 表面板 `PM_LayerPokedex`（`onBox1/onBox2 @0x4ce0c1/0x4ce2e3`、`onTab1..5`），
+    数据管理者 `PM_PokedexManager`（`initReward @0x1b8ed80` 读 `xml/pokedex_reward`；
+    手册表 `ger_handbook` / `ger_handbook_flash` / `ger_handbook_source` /
+    `ger_handbook_task`，宝典 `magicbook` / `magicbook_box`）。
+  - 下一步：先把 `p_collect_unit` 的五个字段与 `ger_handbook` 的列对上，再确定
+    `collect_draw` 的 id 是图鉴行还是章节（`getChapterRewardByIDEi @0x1b8eb2c` 名
+    字暗示是章节/分组）。
+- 再之后才是**转生**（唯一卡住道馆 11–16 章的东西，没有规格，先花一个会话反编译
+  `ger_rank_god` / `supergeneral` / `cs_item_god_forge` / `PM_LayerGodForge`）。
 
 ### 5.0 M13 竞技场（13.1–13.3 已收口）
 
