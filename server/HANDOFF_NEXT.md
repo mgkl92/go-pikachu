@@ -36,7 +36,14 @@
 `PM_LayerPokedex::create`，主城底栏开的是宝典），领取/推送/宝箱映射是下一刀，见
 `M17_POKEDEX.md` §4。
 
-**客户端侧多了一个新杠杆：可以在活着的客户端里自建 UI**（本轮最小验证已通过，
+**方向调整（本轮确认）：目标不是改 APK，而是把客户端代码取出来。**
+流水线已打通并实测（`reverse/CODE_MAP.md`）：`libgame.so` 88,395 个函数可批量
+反编译成可读 C（246 ms/函数，全库 ≈5.8 CPU 小时），mangled 名用现有 91,995 条
+demangled 表还原（未命中 0）。**第一个战果**：排队里的 ① 直接读出了布局——
+`cs_ger_intelligence_up_preview` = **0x2902 in 单个 u64 gerUID，期望应答 0x2903**。
+模拟器/frida 从此降级为回归验证。详见 §5.0.B。
+
+**客户端侧还有一个杠杆：可以在活着的客户端里自建 UI**（本轮最小验证已通过，
 `tools/frida_overlay_probe.py`，判据与符号表见 `CLIENT_HARNESS.md` §8）。
 实测：`CCLabelTTF::create` + `addChild(running scene)` 能把 `开发面板 1354 条命令`
 渲染在星空上，中文用客户端自带的 `hyxzyj.ttf`；拆自己的节点安全（对比 §4 里
@@ -105,6 +112,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `eda89c7` | **M16 任务切片 4 世界首领时段**：条件 `3004`（12:30–13:30）/ `3003`（20:00–21:00），`OnNanmFight` 用 `LocalMinuteOfDay` 判半开窗口 `[start,end)`，命中才写 `role_daily(key=3/4)`，行只把计数器读回来；`PKQ_DAILY_CLOCK=HH:MM` 只钉时分（日期照旧来自宿主时钟），非法值打一行警告后退回真实时钟。8 行 = 40019/40020/40033/40034/40047/40048/40065/40066，共活跃度 65 + 400 万金币 | **真机**（`PKQ_DAILY_CLOCK=12:45` 冷启动 → 世界BOSS `挑战` → `nanm noon-window challenge role=1 day=20261111 minute=765` → `role_daily=(20261111,3,1)` → 冷启动客户端 → `任务`/`每日任务` 前排四张「12：30～13：30挑战一次世界首领 / 可提交」→ 逐个领取 → 卡片「已完成」、顶栏 `114.51千→2.11百万`、`活跃值: 320`、`item 20038=320`、`task` 四行 `(4,1,20261111)`；最后 `pkill` + 干净 env 冷启动复验 320）+ 断言（vs 22i、persistence 阶段 30 六条）|
 | `e5b440c` | **M16 任务切片 5 任务变化推送**：`sc_task_notify_change` **0x4E8C**（`u8 type, u16 n, n×{u32 id,u8 status,u32 value}, u16 removed, removed×u32 id`，type 客户端读了就丢）+ `World::PushTaskChange` 在五个日常计数器出口（世界首领时段 / 竞技场 / 买体力 131+145 / 钻石出口 145 / 领取后 20 个宝箱行）各推一帧，按 `task_info_sent` 门控；顺带修 `RecordTaskClaim`：日常行隔天重领必须重写 `task.day`（否则 `EvaluateTask` 一直当可领，**每天无限领**）| **真机**（`PKQ_DAILY_CLOCK=12:45` 冷启动 → 世界BOSS 打一场 → `push cmd=0x4e8c out=41B`（四行 `3004`）→ **不冷启动**直接开 `任务`/`每日任务`，四张「12：30～13：30挑战一次世界首领」全是 `可提交`（这一轮以前必须重登才看得到）→ 领 40065 → 卡片当场「已完成」、金币 `2.11百万→2.61百万`、`push cmd=0x4e8c out=185B`（20 个宝箱行）→ 关掉重开面板 `活跃值: 330`、盒子 1 仍是空箱）+ 断言（vs 22j、persistence 阶段 31 四条 + 阶段 28 追加的重领断言）|
 | `2e93780` | **客户端运行时自建 UI（最小验证）**：`tools/frida_overlay_probe.py` —— `CCLabelTTF::create` + `CCNode::addChild(running scene, z=9999, tag=0x504B51)`，再从**场景树**读回字符串验证（`seen == requested`、`same_object == True`）；`--remove` 按 tag drain 拆除。踩出三条硬约束：① 必须在 `Interceptor.onEnter` 里**同步**执行（脚本顶层或 `setImmediate` 都会 `ClassNotFoundException: org.cocos2dx.lib.Cocos2dxBitmap` → abort，Frida 自建线程的 `FindClass` 走 boot classpath）；② 中文用客户端自带 `hyxzyj.ttf`，系统字体名不可靠；③ Frida 16.x 的 `bool` 形参要传 `0/1`（`true` 抛 `expected an integer`）| **真机**（`开发面板 1354 条命令` 渲染在 design `y=900`，中文正常；`--remove` 连拆 3 个自建 label，pid 不变、树干净）+ 全量基线全绿（未动服务端代码） |
+| `2108762` | **客户端代码还原流水线**：`ghidra-scripts/DecompileAll.java`（批量反编译 + reference-manager 调用图）+ `tools/elf_symbol_sizes.py`（ELF `st_size`，反编译的硬边界）+ `tools/decompile_index.py`（mangled→demangled，91,995 条表，未命中 0）+ `reverse/CODE_MAP.md`。实测 **246 ms/函数**，`TK_GerManager` 121 个函数 4 线程 10 s，全库 88,395 个 ≈5.8 CPU 小时 / 约 0.6 GB | **反编译验证**（`cs_ger_intelligence_up_preview` = `0x2902` in 单个 `u64` gerUID、期望应答 `0x2903`；`TK_GerManager` 全类 121 个函数 0 失败、mangled token 未命中 0）+ 全量基线仍全绿（未动服务端） |
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
 `python3 tools/vertical_slice.py <port> <account>`（160 条断言）+
 `python3 tools/persistence_check.py`（三十一阶段 130 条断言）。`vertical_slice` 必须
@@ -241,6 +249,39 @@ PreReadString          0x1129074
 ---
 
 ## 5. 下一步（带判据）
+
+### 5.0.B 客户端代码还原（流水线已通，长杆在跑）
+
+**目标改了**：改 APK 不是目的，**拿到客户端的代码**才是。所以不要重写客户端
+（那是用人类时间重造 51,639 个方法），而是把 `libgame.so` 反编译出来。
+依据与实测数字全在 `reverse/CODE_MAP.md`，几条结论抄在这里：
+
+- 88,395 个 `STT_FUNC` 符号（88,024 带 `st_size`）、2,771 个 `PM_*`/`TK_*` 类、
+  51,639 个方法、876 个 `Layer`/`Scene`。反编译 **246 ms/函数**，全库
+  ≈5.8 CPU 小时（4 线程 ≈1.4 h）。产出约 0.6 GB 可读 C。
+- 流水线：`-import -noanalysis` 建持久工程（`reverse/ghidra/`，已 gitignore）→
+  `tools/elf_symbol_sizes.py` 导长度 → `ghidra-scripts/DecompileAll.java` 批量
+  反编译 → `tools/decompile_index.py` 用已有的 91,995 条 demangled 表把名字换回
+  真名（未命中 0），落到 `readable/<Class>/<method>.c`。
+- **坑（都已写进 CODE_MAP §4）**：`st_size` 表必须以 Ghidra 地址为键
+  （`imageBase 0x100000 + st_value`），否则**静默命中别的符号的长度**；
+  `pkill -f analyzeHeadless` 杀不掉分析，要 `pkill -9 -f ghidra.Ghidra`
+  （本轮真出现过两个分析同时改一个工程）；`-noanalysis` 出来的名字是 mangled。
+
+**第一个战果（已落 `2108762`）**：`cs_ger_intelligence_up_preview` 的布局直接读出来了——
+
+```
+0x2902  in : u64 gerUID                     （只有一个字段）
+0x2903  out: 期望应答 cmd（SocketRequest+0x20）
+```
+
+这就是 §5.0.0 排队里的 ① 那个「详情页必 SIGSEGV」的命令。**下一步就是照它实现
+`0x2903` 的应答**，`sc_ger_intelligence_up_preview` 的字段顺序等完整分析跑完再取
+（它的反编译体在 `-noanalysis` 下会被非返回的 `__stack_chk_fail` 带串，别用那一版）。
+
+**下一步顺序**：等完整分析（日志 `/tmp/ghidra_analyze3.log`，完成标 `REPORT: Save
+succeeded`）→ 跑全库反编译 → 然后 `sc_*`/`cs_*` 布局 → `TK_RoleData` 字段偏移 →
+各 `PM_*Manager` 数据模型。模拟器/frida 从此是**回归验证**，不是唯一信息来源。
 
 ### 5.0.A 客户端侧自建 UI（最小验证已过，下一个真交付）
 
@@ -1012,7 +1053,18 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（客户端运行时自建 UI 最小验证，2026-11-12 01:0x）**：**没动服务端代码**、
+- **本轮（客户端代码还原流水线，2026-11-12 06:2x–07:xx）**：**没动服务端代码**、
+  没动库、没冷启动客户端。新增 `ghidra-scripts/{DecompileAll,Probe,NoreturnProbe}.java`
+  + `tools/{elf_symbol_sizes,decompile_index}.py` + `reverse/CODE_MAP.md`。
+  **Ghidra 工程 `reverse/ghidra/`（已 gitignore）里挂着一次完整分析**，07:0x 起，
+  日志 `/tmp/ghidra_analyze3.log`，完成标 `REPORT: Save succeeded`；跑完就能按
+  CODE_MAP §2 ③④ 出全库。**停分析必须 `pkill -9 -f ghidra.Ghidra`**
+  （`pkill -f analyzeHeadless` 只杀 bash 包装，本轮因此出现过两个分析同时改一个
+  工程，已清理并验过工程完好：`-process -noanalysis` + `Probe.java TK_GerManager 1`
+  仍报 84,368 个函数）。
+  需要的环境变量：`JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home`、
+  `GHIDRA_HEADLESS_MAXMEM=12G`（默认 2G 不够）。Ghidra 12.1.4 在 `~/tools/`。
+- **旧记录（客户端运行时自建 UI 最小验证，2026-11-12 01:0x）**：**没动服务端代码**、
   没动库（`data/pkq.db` 未被读写），只新增了 `tools/frida_overlay_probe.py`。
   服务端 12381 还是上一个二进制（schema v24），未重启。客户端**没冷启动**，pid 7212
   全程存活，仍停在**精灵详情**（`TK_LayerGerCommand`，会话活着）。
