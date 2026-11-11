@@ -1,9 +1,11 @@
 # M16 任务（xml/task, PM_TaskSystemInterface）
 
-> 状态：**切片 1–2 已落地**（`cs_task_get_info` 0x4E87 + `cs_task_operate` 0x4E89，
-> 六类下发 + 领取状态机 + 奖励走 `GrantRewards`/`0x2975`；切片 2 = **活跃度宝箱**
+> 状态：**切片 1–3 已落地**（`cs_task_get_info` 0x4E87 + `cs_task_operate` 0x4E89，
+> 六类下发 + 领取状态机 + 奖励走 `GrantRewards`/item 帧；切片 2 = **活跃度宝箱**
 > （`xml/task_box` 5 档 × 4 个等级段 = `xml/task` 70001–70020，条件 `2222` 活跃度）
-> + 日常条件 `2011`（竞技场挑战）+ **每日重置**，schema **v23**）。
+> + 日常条件 `2011`（竞技场挑战）+ **每日重置**（v23）；切片 3 = **日常计数器**
+> `role_daily`（v24）+ 条件 `131` 购买体力 / `145` 消耗钻石 + 把成组道具的同步从
+> 0x2975 拆到 **0x2976**（重复 append 会让 `getItemEntityCount` 翻倍，见 §2.7））。
 > 面板：成就/任务窗 `PM_LayerAchievementWnd`（功能号 101）与主线任务页
 > `PM_LayerTaskMain`（5 个页签 = `xml/task` 的 `display` 1/3/4/5/6），数据管理者
 > `PM_TaskSystemInterface`，表 `xml/task` 308 行。
@@ -171,6 +173,11 @@ count × p_rewardValue
 - `display` 是 `PM_LayerTaskMain` 的页签（1/3/4/5/6；`display=0` 的 103 条不进任务页）。
 - `distype` 是客户端「怎么跳过去」，服务端不用。
 
+> 补：`display=0` **只影响成就页**。每日任务页（`PM_LayerTaskMain` 的第 2 个页签）
+> 直接铺 `type=2` 的整个数组，所以 40012–40080 这些 `display=0` 的行在真机上是可见
+> 的（截图里的「完成1次充值 / 购买1次体力 / 在活动中心领取1次体力 / 向20位好友赠送
+> 体力」就是它们），领它们才拿得到活跃度。
+
 ### 2.6 任务宝箱（切片 2，证据链）
 
 一句话：**盒子不发新命令**，点盒子只弹奖励预览，预览里的「领取」走
@@ -215,6 +222,41 @@ count × p_rewardValue
    循环只能走一遍，所以 `task` 行带 `day`（schema v23），type 2 的行只在
    「同一天」算已领。
 
+### 2.7 日常计数器（切片 3）与 0x2976 的来历
+
+**条件 ↔ 计数器**（`xml/task` type=2 的 19 个 condition type，见 §1 表）：
+
+| type | 含义 | 服务端的答案 |
+|---|---|---|
+| `131` | 购买 N 次体力 | `role_daily(key=1)`，`cs_role_buy_energy` 每次加 `count` |
+| `145` | 消耗 N 钻 | `role_daily(key=2)`，五个钻石出口各加一笔：买体力 / 道馆买次数 / 商店（MoneyType 1）/ 补签 / 勇气鼓舞 |
+| `2011` | 竞技场挑战 N 位对手 | 复用 `arena_daily.used`（它先于本表存在，且面板的「剩余次数」也读它） |
+| 其余 16 个 | 好友体力/充值/家园/招财/膜拜/活动中心/世界首领时段/龙穴·双子·排位/符文 | 桩：各自玩法在本服务端不存在 |
+
+`role_daily(role_id, day, key, value)`（schema v24）**只存当天**：`AddDailyCounter`
+遇到新的一天先把旧行清掉，`DailyCounterValue(today, key)` 在 `daily_counters_day !=
+today` 时直接返回 0 —— 所以跨天不需要任何定时任务，日常卡片第二天自己就重新可领。
+`131/145` 的进度就是 `min(计数, value)`，状态到 `value` 就变 3（可提交）。
+
+**0x2976 是这一刀踩出来的**：先把活跃度种进背包、真机点「消耗1000钻」的卡片后，
+活跃值标签从 90 跳到 **290**，再领一次变 **600**，而库里只有 145 / 200。
+用 frida 读 `ItemManager+0x170` 的数组发现同一个 `ItemData*` 被 append 了 2–3 次：
+
+- `ItemManager::sc_item_new @0x1caa6f8`（0x2975）读完 uid 后先
+  `getItemDataByUID` 命中就覆写、未命中就新建，**两条路最后都执行
+  `[this+0x170]->addObject(ItemData)`**（0x1caa808），于是已存在的 uid 每推一次
+  就往背包数组里再塞一份同一个指针；
+- `ItemManager::getItemEntityCount @0x1c926b0`（活跃值标签、盒子阈值、商店「拥有」
+  都读它）是**按数组累加 `+0x30`**，不去重 → 290 / 600。
+
+所以拆成两帧（`ItemManager::onServerMsgRecv @0x1cb01c0` 的分支）：
+**0x2975 只推客户端还没有的堆**（`u16 count + (u64 uid + 38B record)`），
+**0x2976 `sc_item_update` @0x1ca3b14 推已有堆的新数量**（`u16 count + (u64 uid +
+u32 number)`，只在更大时生效，不动数组）。`GrantRewards` 因此多返回一个
+`new_items`（本次新建的堆），`World::PushItems` 按它分帧。真机复验：连领三张
+「消耗1000钻」后 frida 数组 17 项、无重复指针、`getItemEntityCount(20038)` = 255 =
+库里的 255。
+
 ---
 
 ## 3. 服务端模型
@@ -226,6 +268,8 @@ EvaluateTask(role, catalog, task, today) -> (status, value)
   104 通关整章   -> ChapterCompleted ? 3 : 2，进度 1 / 0
   2222 活跃度    -> 背包 20038 的总数 >= value ? 3 : 2，进度 min(总数, value)
   2011 竞技场    -> 今日 arena_daily.used >= value ? 3 : 2，进度 min(场次, value)
+  131 购买体力   -> 今日 role_daily(1) >= value ? 3 : 2，进度 min(次数, value)
+  145 消耗钻石   -> 今日 role_daily(2) >= value ? 3 : 2，进度 min(钻石, value)
   其它          -> (2, 0)          // 条件在桩里永远不成立
 ```
 
@@ -235,11 +279,12 @@ EvaluateTask(role, catalog, task, today) -> (status, value)
 和其余发奖点同一条规矩），应答的状态字节就是新的 4。拒绝时回当前状态 + `count = 0`。
 盒子行命中 70001–70020 时日志多打一个 `box=1`，方便对着真机认领的是哪个盒子。
 
-**落库**（schema v22 → v23 加 `day`）：
+**落库**（schema v22 → v23 加 `day`，v24 加 `role_daily`）：
 
 ```sql
 CREATE TABLE task(role_id, task_id, status, value, claimed_at, day,
                   PRIMARY KEY(role_id, task_id));
+CREATE TABLE role_daily(role_id, day, key, value, PRIMARY KEY(role_id, day, key));
 ```
 
 只存**已领取**的行（`status = 4`）：其余状态每次都由表 + 角色现算，所以表很小
@@ -250,10 +295,12 @@ CREATE TABLE task(role_id, task_id, status, value, claimed_at, day,
 
 ## 4. 缺口（下一个切片）
 
-1. **其余日常条件**：`2011`（竞技场）与 `2222`（活跃度）已实现，剩下 16 个 type
-   都缺计数器（好友体力 `3009`/`115`、充值 `140`/`125`、家园 `600`/`601`、
-   招财 `2012`、膜拜 `125`、领体力 `130`、买体力 `131`、消耗钻 `145`、
-   龙穴/双子/排位 `900`–`950`、世界首领时段 `3003`/`3004`）。
+1. **其余日常条件**：`2011`/`2222`/`131`/`145` 已实现（切片 2–3），剩下 15 个 type
+   都缺各自的玩法（好友体力 `3009`/`115`、充值 `140`/`125`、家园 `600`/`601`、
+   招财 `2012`、活动中心领体力 `130`、龙穴/双子/排位 `900`–`950`、世界首领时段
+   `3003`/`3004`）。其中 `3003`/`3004` 最可惜——数据只在世界首领面板，服务端只缺
+   「12:30–13:30 / 20:00–21:00 时段」判定（要对系统时间做窗口比较，测试得能注入
+   时钟，先留着）。
 2. **任务进度推送**（0x4E8C）——布局已解出，只是切片 2 没有必须发的场景：
    `PM_LayerTaskMain::onServerMsgRecv @0x1821c50` 的分支：0x4E88 = info、
    0x4E8A = operate、**0x4E8B = `sc_task_error`**、**0x4E8C = `sc_task_notify_change`**；
@@ -272,7 +319,7 @@ CREATE TABLE task(role_id, task_id, status, value, claimed_at, day,
 
 ## 5. 验收
 
-`tools/vertical_slice.py`（步骤 22a–22f，6 条）：
+`tools/vertical_slice.py`（步骤 22a–22h，8 条）：
 
 1. `cs_task_get_info` 六段计数 == `xml/task` 按 type 统计（`[0, 76, 205, 10, 17, 0]`），
    全集 308 条，帧被完整消费；
@@ -285,13 +332,21 @@ CREATE TABLE task(role_id, task_id, status, value, claimed_at, day,
    合计（本表 70），宝箱 70001 `= (3, 40)`、70002 `= (2, min(活跃度, 80))`、
    70003 同构，并且 70003 的领取被拒（`status = 2`、0 奖励）；
 6. 领 70001：`{type=2, taskId=70001, status=4, 3 × p_rewardValue}`（钻石 200 /
-   金币 100000 / 20009×5），钱包与背包的增量全来自表，`0x4E88` 里 70001 变 `(4, 40)`。
+   金币 100000 / 20009×5），钱包与背包的增量全来自表，`0x4E88` 里 70001 变 `(4, 40)`；
+7. 买一次体力后：四行 `131` 全 `(3, 1)`，四行 `145` 的进度**正好涨了这次扣的钻**
+   （`min(前值 + 实扣, 1000)`，状态跟着 1000 走）；
+8. 把 `145` 顶到 1000 再连领 `131`+`145` 八行：活跃度 +120+220，五个盒子全部可领
+   （70002–70005 = `(3, 40..200)`），并且这次 20038 的增长必须走 **0x2976**
+   （`daily_item_pushes[20038] == (0x2976, 活跃度总数)`）。
 
-`tools/persistence_check.py`（阶段 27–28，6 条）：阶段 27 验 20085（重启后
+`tools/persistence_check.py`（阶段 27–29，9 条）：阶段 27 验 20085（重启后
 `(4,1)`、再领 0 奖励）；阶段 28 往 `item` 里播 90 个 `20038` → 70001/70002 可领、
 70003 不可领 → 领 70001 发奖并落 `(4, 40, 今天)` → SIGKILL 后仍是 `(4, 40)` 且
 再领被拒 → 只把 70001 的 `day` 改回昨天 → 重启后 70001 又变 `(3, 40)` 可领，
-而 20085（type 3）仍 `(4, 1)`（即 v23 的「日常重置」）；`user_version = 23`。
+而 20085（type 3）仍 `(4, 1)`（即 v23 的「日常重置」）；阶段 29 买一次体力 →
+`role_daily` 的 `(1, 2)` 两行各涨 1 / 实扣钻（`131` 变 3、`145` 进度同步）→ SIGKILL
+后仍在 → 把 `role_daily.day` 改成 20000101 → 重启后两组都回到 `(2, 0)`；
+`user_version = 24`。
 
 **真机切片 1（2026-11-10 23:2x，`vsh11106` 等级 12、章节 1–6 全 3 星）**：
 主城顶栏 `任务` `(829,466)` → 面板三页签「主线任务 / 每日任务 / 个人成就」；
@@ -320,6 +375,18 @@ coin=100000 diamond=200 items=1 box=1` + `0x277D`/`0x277F` 两帧推送 → 界�
 按钮变灰「已领…」且服务端**一个包都收不到**（客户端 `status==4` 自己拦了）。
 库：`task=(1,70001,4,40,20261111)`、`item 20009=5`、`20038` 仍是 90（盒子不消耗活跃度）、
 `user_version=23`。
+
+**真机切片 3（2026-11-11 08:1x，同一个角色，库已 v24）**：先 `补签` 第 2 天
+（`签到` → 日卡 `(240,690)` → 对话框「补签将会消耗2000钻石」→ `继续` `(500,1410)`）：
+服务端 `dsign ressign day=20261102 price=2000`，`role_daily` 立刻出现
+`(20261111, 2, 2000)`。冷启动后再进 `任务` → `每日任务`：排在最前面的就是四张
+**「消耗1000钻 / 可提交」**（`status` 由 `145` 计数器算出 3），点
+`可提交` `(872,806)` → `task operate task=40015 type=2 claim value=1000
+diamond=1000 items=1`、卡片变「已完成」、顶栏钻石 `15382 → 16382`。连领三张后
+活跃值 = **200**、盒子 2/3/4/5 全部打开（`200` 到位），再领一张 → 活跃值 255、
+服务端只推 `push cmd=0x2976 out=14B`；frida 读背包数组 17 项（等于库里 17 个堆）、
+**无重复指针**、`getItemEntityCount(20038)` = 255 = 库里的 255（修 0x2975 翻倍前
+这里读到的是 290 和 600）。
 
 ---
 

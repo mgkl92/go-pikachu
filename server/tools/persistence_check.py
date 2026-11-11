@@ -79,6 +79,10 @@ What the check owns:
      claim pays its xml/task row and survives a SIGKILL, and once the stored
      claim day is yesterday the same box is 可领取 again (type 2 = 每日任务 resets,
      type 3 = 成就 does not).
+  23. 日常计数器 (phase 29): 131 (购买体力) and 145 (消耗钻石) read the role_daily
+     rows of schema v24, so one refill makes the four 131 rows 可领取 and moves the
+     145 progress by exactly its price; both survive a SIGKILL and both read 0
+     again once the stored day is not today.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -123,7 +127,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -2017,6 +2021,91 @@ def main() -> int:
             f"70001={boxes_next_day.get(70001)} 20085={boxes_next_day.get(20085)} "
             f"status={reclaim['status']} rewards={reclaim['rewards']} "
             f"coin={wallet_reclaim['coin']} diamond={wallet_reclaim['gold']}")
+
+        print("phase 29: 日常计数器 (购买体力 131 / 消耗钻石 145) and the day rollover")
+        client = login(args.port, account)
+        info_before_ctr, _ = task_info(client)
+        rows_before_ctr = {task_id: (status, value) for section in info_before_ctr
+                           for task_id, status, value in section}
+        tasks_all = task_table()
+        buy_rows = sorted(tid for tid, row in tasks_all.items() if row["condition"][0] == 131)
+        spend_rows = sorted(tid for tid, row in tasks_all.items()
+                            if row["condition"][0] == 145)
+        spend_target = tasks_all[spend_rows[0]]["condition"][1]
+
+        def counter_values() -> dict[int, int]:
+            """The role's role_daily rows as {key: value} (empty when stale)."""
+            con = sqlite3.connect(args.db)
+            rows = con.execute("SELECT day,key,value FROM role_daily WHERE role_id=?1",
+                               (role_id,)).fetchall()
+            con.close()
+            if not rows or any(day != int(time.strftime("%Y%m%d")) for day, _, _ in rows):
+                return {}
+            return {key: value for _, key, value in rows}
+
+        counters_pre = counter_values()
+        diamond_pre = role_snapshot(client)["gold"]
+        buy_status = Reader(client.call(CMD_ROLE_BUY_ENERGY,
+                                        struct.pack(">B", 1)).payload).u8()
+        charged = diamond_pre - role_snapshot(client)["gold"]
+        info_after_ctr, _ = task_info(client)
+        rows_after_ctr = {task_id: (status, value) for section in info_after_ctr
+                          for task_id, status, value in section}
+        client.close()
+        counters_post = counter_values()
+        want_counters = {1: counters_pre.get(1, 0) + 1,
+                         2: counters_pre.get(2, 0) + charged}
+        want_state = lambda target, value: ((3 if value >= target else 2),
+                                           min(value, target))
+        failures += not step(
+            "a refill feeds role_daily and the 131/145 rows read it back",
+            buy_status == 1 and charged > 0
+            and counters_post == want_counters
+            and all(rows_after_ctr.get(tid)
+                    == want_state(1, counters_post[1]) for tid in buy_rows)
+            and all(rows_after_ctr.get(tid)
+                    == want_state(spend_target, counters_post[2]) for tid in spend_rows)
+            and all(rows_before_ctr.get(tid) == rows_before_ctr.get(buy_rows[0])
+                    for tid in buy_rows),
+            f"buy_status={buy_status} charged={charged} pre={counters_pre} "
+            f"post={counters_post} want={want_counters} "
+            f"131 post={[rows_after_ctr.get(t) for t in buy_rows]} "
+            f"145 post={[rows_after_ctr.get(t) for t in spend_rows]}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_restart_ctr, _ = task_info(client)
+        rows_restart_ctr = {task_id: (status, value) for section in info_restart_ctr
+                            for task_id, status, value in section}
+        client.close()
+        failures += not step(
+            "the counters survive a SIGKILL",
+            all(rows_restart_ctr.get(tid) == (3, 1) for tid in buy_rows)
+            and all(rows_restart_ctr.get(tid) == rows_after_ctr.get(tid) for tid in spend_rows),
+            f"131={[rows_restart_ctr.get(t) for t in buy_rows]} "
+            f"145={[rows_restart_ctr.get(t) for t in spend_rows]}")
+        # A counter from an older day must read as zero (this is what reopens the
+        # daily task cards every morning); nothing has to rewrite the rows, the
+        # accessor compares the stored day against today.
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role_daily SET day = 20000101 WHERE role_id=?1", (role_id,))
+        con.commit()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_stale_ctr, _ = task_info(client)
+        rows_stale_ctr = {task_id: (status, value) for section in info_stale_ctr
+                          for task_id, status, value in section}
+        refused_buy_row = task_operate(client, 2, buy_rows[0])
+        client.close()
+        failures += not step(
+            "a counter from an older day reads as zero again",
+            all(rows_stale_ctr.get(tid) == (2, 0) for tid in buy_rows + spend_rows)
+            and refused_buy_row["status"] == 2 and refused_buy_row["rewards"] == [],
+            f"131={[rows_stale_ctr.get(t) for t in buy_rows]} "
+            f"145={[rows_stale_ctr.get(t) for t in spend_rows]} "
+            f"claim={refused_buy_row['status']}")
     finally:
         server.stop()
 

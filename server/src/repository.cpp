@@ -70,7 +70,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 23;
+constexpr int kSchemaVersion = 24;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -505,6 +505,21 @@ bool Repository::Migrate() {
     version = 23;
     if (!SetUserVersion(version)) return false;
   }
+  // v23 -> v24: per-day counters for the daily task conditions (M16 slice 3).
+  // `key` is a small enum in world.hpp (购买体力 / 消耗钻石 / ...); only the
+  // current day is stored, so the table holds a handful of rows per role.
+  if (version < 24) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_daily("
+              "role_id INTEGER NOT NULL,"
+              "day INTEGER NOT NULL,"
+              "key INTEGER NOT NULL,"
+              "value INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, day, key))")) {
+      return false;
+    }
+    version = 24;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -603,6 +618,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
   LoadTaskClaims(&role);
+  LoadDailyCounters(&role);
   return role;
 }
 
@@ -807,9 +823,10 @@ bool Repository::SaveRole(Role& role) {
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
   const bool task_ok = SaveTaskClaims(role);
+  const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
-      !dsign_progress_ok || !task_ok) {
+      !dsign_progress_ok || !task_ok || !daily_counters_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -825,6 +842,7 @@ bool Repository::SaveRole(Role& role) {
   role.daily_sign_progress_dirty = false;
   role.daily_sign_months_dirty = false;
   role.task_claims_dirty = false;
+  role.daily_counters_dirty = false;
   return true;
 }
 
@@ -1072,6 +1090,48 @@ bool Repository::SaveTaskClaims(const Role& role) {
     stmt.BindInt64(5, record.day);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save task claim failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadDailyCounters(Role* role) {
+  Statement stmt(db_, "SELECT day,key,value FROM role_daily WHERE role_id=?1 ORDER BY day");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const uint32_t day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+    if (day != role->daily_counters_day) {
+      // A row from an older day can only exist when the process died between a
+      // write and a rollover; keep the newest day, which is what ORDER BY gives.
+      role->daily_counters.clear();
+      role->daily_counters_day = day;
+    }
+    role->daily_counters[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1))] =
+        static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+  }
+  return true;
+}
+
+bool Repository::SaveDailyCounters(const Role& role) {
+  if (!role.daily_counters_dirty) return true;
+  {
+    Statement stmt(db_, "DELETE FROM role_daily WHERE role_id=?1");
+    stmt.BindInt64(1, role.id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] clear daily counters failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const auto& [key, value] : role.daily_counters) {
+    Statement stmt(db_,
+                   "INSERT INTO role_daily(role_id,day,key,value) VALUES(?1,?2,?3,?4)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, role.daily_counters_day);
+    stmt.BindInt64(3, key);
+    stmt.BindInt64(4, value);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save daily counter failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

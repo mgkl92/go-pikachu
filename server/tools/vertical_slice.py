@@ -327,7 +327,7 @@ class Client:
         # They may arrive between request/reply pairs; buffer them instead of
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
-                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x3088):
+                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x2976, 0x3088):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -712,31 +712,44 @@ def currency_pushes(client: "Client") -> tuple[int | None, int | None, int | Non
     return coin, badge, diamond
 
 
-def item_new_pushes(client: "Client") -> list[tuple[int, int, int]]:
-    """Read the sc_item_new (0x2975) frames queued by the last call.
+def item_pushes(client: "Client") -> list[tuple[int, int, int, int]]:
+    """Read the item frames queued by the last call: (cmd, uid, itemId, count).
 
-    ItemManager::onServerMsgRecv @0x1db01c0 dispatches 0x2975 to sc_item_new
-    @0x1daa6f8, which reads a u16 count and then, per item, a u64 uid plus
-    ReadFromItemSteam(b=1) -- the same 38-byte record WriteItemRecord emits. It
-    updates the ItemData it finds by uid instead of clearing the bag, so a grant
-    can reach an open bag panel without a relog.
+    Two frames carry the same job and the server picks by whether the stack is
+    new for the client:
+      * 0x2975 sc_item_new (ItemManager::sc_item_new @0x1caa6f8): u16 count, then
+        per item a u64 uid plus ReadFromItemSteam(b=1), i.e. the 38-byte record
+        WriteItemRecord emits. It *appends* the ItemData to the bag array even
+        for a known uid, and getItemEntityCount sums that array, so it is only
+        sent for stacks the client does not have yet.
+      * 0x2976 sc_item_update (ItemManager::sc_item_update @0x1ca3b14): u16
+        count, then per item a u64 uid plus u32 number. It only raises the count
+        of an existing ItemData, no array change.
     """
     client.call(CMD_VERSION)  # flush: pushes ride behind the next reply
     out = []
     for frame in client.pushes:
-        if frame.cmd != 0x2975:
+        if frame.cmd not in (0x2975, 0x2976):
             continue
         r = Reader(frame.payload)
         for _ in range(r.u16()):
             uid = r.u64()
+            if frame.cmd == 0x2976:
+                out.append((frame.cmd, uid, uid, r.u32()))
+                continue
             record = r.pos
             item_id = r.u16()
             r.u16()   # level
             r.u8()    # rank
             count = r.u32()
             r.pos = record + 38  # ItemData::ReadFromItemSteam(b=1) is 38 bytes
-            out.append((uid, item_id, count))
+            out.append((frame.cmd, uid, item_id, count))
     return out
+
+
+def item_counts(client: "Client") -> dict[int, tuple[int, int]]:
+    """{item id: (cmd, count)} from the frames queued by the last call."""
+    return {item_id: (cmd, count) for cmd, _, item_id, count in item_pushes(client)}
 
 
 def pvppoint_push(client: "Client") -> int | None:
@@ -1957,10 +1970,10 @@ def run(port: int, account: str) -> bool:
     failures += not step("an empty mailbox answers an empty list, not an error",
                          mail_info(client, MAIL_BOX + 1)["mails"] == [],
                          f"box2={mail_info(client, MAIL_BOX + 1)}")
-    client.pushes.clear()   # the 0x2975 assertion below only trusts this claim
+    client.pushes.clear()   # the item-frame assertion below only trusts this claim
     claim = mail_draw(client, mail_id)
     bag_after_mail = dict(bag_items(client))
-    mail_items = dict((item_id, count) for _, item_id, count in item_new_pushes(client))
+    mail_items = item_counts(client)
     failures += not step(
         "cs_mail_draw_reward pays the reward map into the bag",
         claim == 1 and bag_after_mail.get(MAIL_ITEM, 0)
@@ -1968,12 +1981,15 @@ def run(port: int, account: str) -> bool:
         f"status={claim} item {bag_before_mail.get(MAIL_ITEM, 0)} -> "
         f"{bag_after_mail.get(MAIL_ITEM, 0)}")
     # The bag only refreshes on cs_item_bag and the client never resends that
-    # while a panel is open, so the claim has to push sc_item_new (0x2975) with
-    # the stack's new count.
+    # while a panel is open, so the claim has to push the stack's new count --
+    # 0x2976 when the client already has the item (经验果 is in the starter bag),
+    # 0x2975 only for a stack it has never seen.
+    want_mail_cmd = 0x2975 if bag_before_mail.get(MAIL_ITEM, 0) == 0 else 0x2976
     failures += not step(
-        "the claim announces the stack with sc_item_new (0x2975)",
-        mail_items.get(MAIL_ITEM) == bag_after_mail.get(MAIL_ITEM),
-        f"push={mail_items} bag={bag_after_mail.get(MAIL_ITEM)}")
+        "the claim announces the stack count (0x2976 sc_item_update)",
+        mail_items.get(MAIL_ITEM) == (want_mail_cmd, bag_after_mail.get(MAIL_ITEM)),
+        f"push={mail_items} want_cmd={hex(want_mail_cmd)} "
+        f"bag={bag_after_mail.get(MAIL_ITEM)}")
     failures += not step("a claimed mail leaves the box and the counter",
                          mail_unread(client) == [0] * 5
                          and mail_info(client, MAIL_BOX)["mails"] == [],
@@ -2498,7 +2514,7 @@ def run(port: int, account: str) -> bool:
     client.pushes.clear()
     arena_buy = shop_buy(client, SHOP_ARENA_ID, goods_id, 2)
     push_pvp_point = pvppoint_push(client)
-    shop_item_pushes = dict((item_id, count) for _, item_id, count in item_new_pushes(client))
+    shop_item_pushes = item_counts(client)
     snap_after_arena_shop = role_snapshot(client)
     bag_after_arena_shop = dict(bag_items(client))
     rows_after_arena_shop = shop_buy_num(client)
@@ -2523,8 +2539,10 @@ def run(port: int, account: str) -> bool:
             for row in rows_after_arena_shop),
         f"rows={rows_after_arena_shop}")
     failures += not step(
-        "the purchase announces the stack with sc_item_new (0x2975)",
-        shop_item_pushes.get(reward_item) == bag_after_arena_shop.get(reward_item),
+        "the purchase announces the stack (0x2975 new / 0x2976 grown)",
+        shop_item_pushes.get(reward_item)
+        == (0x2975 if bag_before_arena_shop.get(reward_item, 0) == 0 else 0x2976,
+            bag_after_arena_shop.get(reward_item)),
         f"push={shop_item_pushes} bag={bag_after_arena_shop.get(reward_item)}")
     # A short wallet is refused with the generic 其它货币不足, the only status
     # xml/description/shopresult offers for a currency it does not name, and the
@@ -2603,9 +2621,9 @@ def run(port: int, account: str) -> bool:
     # On a day whose only reward is a currency the client gets no item push at
     # all, so the frame is required only when today's row names items.
     want_items = {value: count for kind, value, count in sign_result["rewards"] if kind == 6}
-    item_push_ok = any(payload.cmd == 0x2975 for payload in sign_pushes)
+    item_push_ok = any(payload.cmd in (0x2975, 0x2976) for payload in sign_pushes)
     failures += not step(
-        "cs_dSign_sign puts its item rewards in the bag (0x2975 push)",
+        "cs_dSign_sign puts its item rewards in the bag (item frame push)",
         all(bag_after_sign.get(item, 0) == bag_before_sign.get(item, 0) + count
             for item, count in want_items.items())
         and (item_push_ok if want_items else not item_push_ok),
@@ -2671,11 +2689,12 @@ def run(port: int, account: str) -> bool:
         f"diamond {resign_before['gold']}->{resign_after['gold']} coin "
         f"{resign_before['coin']}->{resign_after['coin']}")
     failures += not step(
-        "the 补签 item rewards reach the bag (0x2975 push)",
+        "the 补签 item rewards reach the bag (item frame push)",
         all(bag_after_resign.get(item, 0) == bag_before_resign.get(item, 0) + count
             for item, count in resign_items.items())
-        and (any(payload.cmd == 0x2975 for payload in resign_pushes)
-             if resign_items else not any(payload.cmd == 0x2975 for payload in resign_pushes)),
+        and (any(payload.cmd in (0x2975, 0x2976) for payload in resign_pushes)
+             if resign_items
+             else not any(payload.cmd in (0x2975, 0x2976) for payload in resign_pushes)),
         f"items={resign_items} bag={bag_before_resign} -> {bag_after_resign} "
         f"pushes={[hex(p.cmd) for p in resign_pushes]}")
     failures += not step(
@@ -2707,7 +2726,8 @@ def run(port: int, account: str) -> bool:
     seven_pushes = list(client.pushes)
     bag_after_seven = dict(bag_items(client))
     want_seven = sign_seven_rewards()
-    reward_pushes = [p for p in seven_pushes if p.cmd in (0x2975, 0x277D, 0x277F, 0x27C3)]
+    reward_pushes = [p for p in seven_pushes
+                     if p.cmd in (0x2975, 0x2976, 0x277D, 0x277F, 0x27C3)]
     failures += not step(
         "cs_dSign_get_sevenReward refuses a short streak with a bare status",
         seven_info["seven_days"] < 7 and len(want_seven) == 3
@@ -2752,7 +2772,7 @@ def run(port: int, account: str) -> bool:
          == want_month_rewards
          and month_claimed_after == 1
          and month_repeat["status"] == 2
-         and any(p.cmd == 0x2975 for p in month_pushes)
+         and any(p.cmd in (0x2975, 0x2976) for p in month_pushes)
          and all(bag_after_month.get(item, 0) == bag_before_month.get(item, 0) + count
                  for item, count in want_month_delta.items())
          and month_after_claim["coin"] == month_before_claim["coin"])
@@ -2951,6 +2971,103 @@ def run(port: int, account: str) -> bool:
         f"want={want_box_rewards} diamond={wallet_before_box['gold']}->"
         f"{wallet_after_box['gold']} coin={wallet_before_box['coin']}->"
         f"{wallet_after_box['coin']} box1={box1_after}")
+
+    # 22g. The two daily families this server can actually count: 131 (购买 N 次体力)
+    # and 145 (消耗 N 钻), both read from the role_daily counters of schema v24. The
+    # counters are fed by the diamond sinks (买体力/道馆买次数/商店/补签/鼓舞), so the
+    # steps above have already moved them; what this step pins is the *relation*: one
+    # more refill must raise the 145 progress by exactly the diamonds it charged, and
+    # the four rows of a family must always agree with each other.
+    buy_energy_rows = sorted(task_id for task_id, row in tasks.items()
+                             if row["condition"][0] == 131)
+    spend_rows = sorted(task_id for task_id, row in tasks.items()
+                        if row["condition"][0] == 145)
+    spend_target = tasks[spend_rows[0]]["condition"][1]
+    info_pre_spend, _ = task_info(client)
+    rows_pre_spend = {task_id: (status, value) for section in info_pre_spend
+                      for task_id, status, value in section}
+
+    def want_daily_state(progress: int, target: int) -> tuple[int, int]:
+        """(status, value) of a counter-backed daily row: 3 once the target is met."""
+        return (3 if progress >= target else 2, min(progress, target))
+
+    diamond_pre_buy = role_snapshot(client)["gold"]
+    bought = Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload)
+    bought_status = bought.u8()
+    diamond_post_buy = role_snapshot(client)["gold"]
+    charged = diamond_pre_buy - diamond_post_buy
+    info_post_buy, _ = task_info(client)
+    rows_post_buy = {task_id: (status, value) for section in info_post_buy
+                     for task_id, status, value in section}
+    pre_spend = rows_pre_spend[spend_rows[0]][1]
+    failures += not step(
+        "the 131/145 daily rows follow the role_daily counters",
+        len(buy_energy_rows) == 4 and len(spend_rows) == 4
+        and len({rows_pre_spend[task_id] for task_id in buy_energy_rows}) == 1
+        and len({rows_pre_spend[task_id] for task_id in spend_rows}) == 1
+        and all(rows_pre_spend[task_id]
+                == want_daily_state(pre_spend, spend_target) for task_id in spend_rows)
+        and bought_status == 1 and charged > 0
+        and all(rows_post_buy[task_id]
+                == want_daily_state(pre_spend + charged, spend_target)
+                for task_id in spend_rows)
+        and all(rows_post_buy[task_id] == (3, 1) for task_id in buy_energy_rows),
+        f"131={[rows_post_buy.get(t) for t in buy_energy_rows]} "
+        f"145 pre={pre_spend} post={[rows_post_buy.get(t) for t in spend_rows]} "
+        f"charged={charged} target={spend_target} buy_status={bought_status}")
+
+    # 22h. Spend up to 145's target and claim every counter-backed daily row: 131
+    # pays 120 活跃度 and 145 pays 220, so with the 70 from 22e the stack passes every
+    # box threshold (40/80/120/160/200) and boxes 2..5 turn open. Diamonds come from
+    # a granted mail, which is the same in-band path the mail steps use.
+    wallet_before_topup = role_snapshot(client)["gold"]
+    topup = mail_grant(client, MAIL_BOX, MAIL_TID, "diamond topup", 20008, 6000)
+    mail_draw(client, topup)
+    for _ in range(40):
+        spent_so_far = role_snapshot(client)
+        if spent_so_far["gold"] <= spend_target:
+            break
+        before = spent_so_far["gold"]
+        if Reader(client.call(CMD_ROLE_BUY_ENERGY, struct.pack(">B", 1)).payload).u8() != 1:
+            break
+        if role_snapshot(client)["gold"] == before:
+            break
+    info_capped, _ = task_info(client)
+    rows_capped = {task_id: (status, value) for section in info_capped
+                   for task_id, status, value in section}
+    bag_before_daily = dict(bag_items(client))
+    client.pushes.clear()
+    daily_claims = [(task_id, task_operate(client, 2, task_id))
+                    for task_id in buy_energy_rows + spend_rows]
+    daily_item_pushes = item_counts(client)
+    bag_after_daily = dict(bag_items(client))
+    info_after_daily, _ = task_info(client)
+    rows_after_daily = {task_id: (status, value) for section in info_after_daily
+                        for task_id, status, value in section}
+    want_daily_activity = sum(count for task_id in buy_energy_rows + spend_rows
+                              for item_id, count in tasks[task_id]["rewards"]
+                              if item_id == 20038)
+    activity_total = bag_after_daily.get(20038, 0)
+    box_expectations = {box: (3, tasks[box]["condition"][1]) for box in (70002, 70003, 70004, 70005)}
+    failures += not step(
+        "claiming the counter-backed daily rows opens the rest of the boxes",
+        rows_capped.get(spend_rows[0]) == (3, spend_target)
+        and all(result["status"] == 4 for _, result in daily_claims)
+        and bag_after_daily.get(20038) == bag_before_daily.get(20038, 0) + want_daily_activity
+        and want_daily_activity == 340
+        and activity_total >= tasks[70005]["condition"][1]
+        and all(rows_after_daily.get(box) == state
+                for box, state in box_expectations.items())
+        # 活跃度 already sat in the client's bag, so its growth must ride on
+        # 0x2976: 0x2975 appends the ItemData to the bag array again and
+        # getItemEntityCount sums that array, which is what made the 活跃值 label
+        # read 290 and 600 on device while the bag held 145 and 200.
+        and daily_item_pushes.get(20038) == (0x2976, activity_total),
+        f"145={rows_capped.get(spend_rows[0])} claims="
+        f"{[r['status'] for _, r in daily_claims]} activity={activity_total} "
+        f"want_activity={want_daily_activity} boxes="
+        f"{ {box: rows_after_daily.get(box) for box in box_expectations} } "
+        f"item_pushes={daily_item_pushes} diamond={wallet_before_topup}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

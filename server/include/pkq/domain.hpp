@@ -314,6 +314,31 @@ struct Role {
     return true;
   }
 
+  // 每日计数器 (M16 slice 3, schema v24). The daily rows of `xml/task` ask "how
+  // many times did you do X today" (购买体力 131 / 消耗钻石 145 / ...), which no
+  // role field answers once the day changes; the arena counter has its own table
+  // only because it predates this one. Only the current day is kept: a write for
+  // a new day drops what the previous day left behind, so the table never grows.
+  std::unordered_map<uint32_t, uint32_t> daily_counters;
+  uint32_t daily_counters_day = 0;
+  bool daily_counters_dirty = false;
+  [[nodiscard]] uint32_t DailyCounterValue(uint32_t day, uint32_t key) const {
+    if (daily_counters_day != day) return 0;
+    const auto it = daily_counters.find(key);
+    return it == daily_counters.end() ? 0 : it->second;
+  }
+  // Adds `amount` to `key` on `day` and returns the new total.
+  uint32_t AddDailyCounter(uint32_t day, uint32_t key, uint32_t amount) {
+    if (daily_counters_day != day) {
+      daily_counters.clear();
+      daily_counters_day = day;
+    }
+    const uint32_t total = daily_counters[key] + amount;
+    daily_counters[key] = total;
+    daily_counters_dirty = true;
+    return total;
+  }
+
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;
   [[nodiscard]] ItemStack* FindItem(uint32_t item_id);

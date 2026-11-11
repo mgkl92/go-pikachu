@@ -173,6 +173,11 @@ struct GrantedRewards {
   uint32_t badge = 0;  // 20006, also added to role.badge
   uint32_t medal = 0;  // 20041, also added to role.pvp_point
   std::vector<const RewardEntry*> items;
+  // Item ids whose stack this grant *created*. They have to go out as sc_item_new
+  // (0x2975); everything else already exists in the client's bag and must go out
+  // as sc_item_update (0x2976), because 0x2975 appends the ItemData to the bag
+  // array again and getItemEntityCount would then count it twice.
+  std::vector<uint32_t> new_items;
 };
 
 // 20007 is 金币 and 20008 is 钻石: both live on the role (the client shows them
@@ -197,8 +202,14 @@ GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries)
     } else if (entry.value == kArenaMedalItemId) {
       granted.medal += entry.count;
       role->pvp_point += entry.count;
-    } else if (role->AddItem(entry.value, entry.count)) {
-      granted.items.push_back(&entry);
+    } else {
+      // "New" has to be sampled before AddItem folds the stack in: a created stack
+      // is the only case the client may be told about with sc_item_new (0x2975).
+      const bool created = role->FindItem(entry.value) == nullptr;
+      if (role->AddItem(entry.value, entry.count)) {
+        granted.items.push_back(&entry);
+        if (created) granted.new_items.push_back(entry.value);
+      }
     }
   }
   return granted;
@@ -451,6 +462,20 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       const bool met = fights >= condition.value;
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(fights, condition.value)};
+    }
+    case kTaskConditionBuyEnergy: {
+      // 131 = 购买 N 次体力: today's refill purchases (kDailyBuyEnergy).
+      const uint32_t buys = role.DailyCounterValue(today, kDailyBuyEnergy);
+      const bool met = buys >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(buys, condition.value)};
+    }
+    case kTaskConditionSpendDiamond: {
+      // 145 = 消耗 N 钻: diamonds spent today on anything (kDailySpendDiamond).
+      const uint32_t spent = role.DailyCounterValue(today, kDailySpendDiamond);
+      const bool met = spent >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(spent, condition.value)};
     }
     default:
       return TaskState{};
@@ -1321,31 +1346,49 @@ void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
   }
 }
 
-void World::PushItems(SessionState* session, const std::vector<const RewardEntry*>& items) {
+void World::PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
+                      const std::vector<uint32_t>& new_items) {
   Role* role = RoleOf(session);
   if (role == nullptr || items.empty()) return;
-  // See kScItemNew: the frame is u16 count + one (u64 uid, 38-byte record) per
-  // stack, and the handler rewrites the ItemData it already has instead of
-  // clearing the bag, so the panel open at the time keeps its nodes. A reward
-  // list can name the same item twice, and the count below has to match the
-  // number of records actually written, so collect the ids first.
-  std::vector<uint32_t> ids;
-  ids.reserve(items.size());
+  // A reward list can name the same item twice, and each frame's count has to
+  // match the number of records written, so collect the ids first.
+  std::vector<uint32_t> created;
+  std::vector<uint32_t> grown;
   for (const RewardEntry* entry : items) {
     if (entry == nullptr) continue;
-    if (std::find(ids.begin(), ids.end(), entry->value) != ids.end()) continue;
     if (role->FindItem(entry->value) == nullptr) continue;
-    ids.push_back(entry->value);
+    const bool is_new = std::find(new_items.begin(), new_items.end(), entry->value) !=
+                        new_items.end();
+    std::vector<uint32_t>& bucket = is_new ? created : grown;
+    if (std::find(bucket.begin(), bucket.end(), entry->value) != bucket.end()) continue;
+    bucket.push_back(entry->value);
   }
-  if (ids.empty()) return;
-  SerBuffer frame;
-  frame.WriteU16(static_cast<uint16_t>(ids.size()));
-  for (uint32_t item_id : ids) {
-    const ItemStack* stack = role->FindItem(item_id);
-    frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
-    WriteItemRecord(static_cast<uint64_t>(item_id), *stack, &frame);
+  // 0x2975 sc_item_new for a stack the client does not have yet (u16 count + one
+  // u64 uid + 38-byte record per stack), 0x2976 sc_item_update for one that is
+  // already in its bag (u16 count + one u64 uid + u32 number per stack). Sending
+  // an existing uid through 0x2975 again would append the same ItemData to the
+  // bag array, and getItemEntityCount sums that array (see kScItemNew), so the
+  // 活跃值/背包 counts would drift. Both frames reach a panel that is already open.
+  if (!created.empty()) {
+    SerBuffer frame;
+    frame.WriteU16(static_cast<uint16_t>(created.size()));
+    for (uint32_t item_id : created) {
+      const ItemStack* stack = role->FindItem(item_id);
+      frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
+      WriteItemRecord(static_cast<uint64_t>(item_id), *stack, &frame);
+    }
+    QueuePush(session->id, kScItemNew, frame.raw());
   }
-  QueuePush(session->id, kScItemNew, frame.raw());
+  if (!grown.empty()) {
+    SerBuffer frame;
+    frame.WriteU16(static_cast<uint16_t>(grown.size()));
+    for (uint32_t item_id : grown) {
+      const ItemStack* stack = role->FindItem(item_id);
+      frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
+      frame.WriteU32(stack->count);
+    }
+    QueuePush(session->id, kScItemUpdate, frame.raw());
+  }
 }
 
 void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
@@ -2096,7 +2139,7 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
   const GrantedRewards granted = GrantRewards(role, reward->entries);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
   // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   repository_->SaveRole(*role);
 
   out->WriteU8(kStarRewardOk);
@@ -2161,7 +2204,7 @@ void World::OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBu
   const GrantedRewards granted = GrantRewards(role, chapter->boss_rewards);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
   // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   role->ClaimBossReward(chapter_id);
   repository_->SaveRole(*role);
 
@@ -3117,7 +3160,7 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
   const GrantedRewards granted = GrantRewards(role, loot);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
   // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   // A win is what opens the next chapter, so it has to survive a restart: the
   // state rides in dojang_clear (schema v13) and the SaveRole below also carries
   // the loot into the bag.
@@ -3182,7 +3225,7 @@ void World::OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out
   const GrantedRewards granted = GrantRewards(role, loot);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
   // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   // The sweep consumed a daily counter and paid items, so both have to land
   // before the reply: the 1 Hz autosave would otherwise lose a sweep if the
   // process is killed right after the popup appears.
@@ -3242,6 +3285,7 @@ void World::OnDojangBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
     return;
   }
   role->diamond -= static_cast<int64_t>(cost);
+  role->AddDailyCounter(today, kDailySpendDiamond, static_cast<uint32_t>(cost));
   const uint32_t now_bought = role->RecordDojangBuy(count, today);
   // The diamond spend and the counter have to land together: the reply is what
   // draws the new remaining count, and a SIGKILL right after it must not pay the
@@ -3311,6 +3355,7 @@ void World::OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out
     out->WriteU8(0);
     return;
   }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
   // role_buyenergy prices each refill by how many were already bought today;
   // when the table runs out the refill is not for sale.
   uint32_t cost = 0;
@@ -3328,6 +3373,9 @@ void World::OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out
     return;
   }
   role->diamond -= cost;
+  // 145 counts the diamonds, 131 counts the refills (xml/task 40026/40040/...).
+  role->AddDailyCounter(today, kDailySpendDiamond, cost);
+  role->AddDailyCounter(today, kDailyBuyEnergy, count);
   role->energy_buy_times = static_cast<uint16_t>(role->energy_buy_times + count);
   const uint32_t energy =
       static_cast<uint32_t>(role->energy) + static_cast<uint32_t>(count) * kEnergyPerBuy;
@@ -3468,6 +3516,8 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
   switch (goods->money_type) {
     case kCurrencyDiamond:
       role->diamond -= static_cast<uint32_t>(cost);
+      role->AddDailyCounter(LocalDay(static_cast<int64_t>(std::time(nullptr))),
+                            kDailySpendDiamond, static_cast<uint32_t>(cost));
       break;
     case kCurrencyGold:
       role->gold -= cost;
@@ -3481,7 +3531,7 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
   const GrantedRewards granted = GrantRewards(role, scaled);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
   // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   for (const RewardEntry& entry : scaled) {
     if (entry.type != 0) continue;  // type 1 was handled by GrantRewards
     const GerProto* proto = catalog_->FindGer(entry.value);
@@ -3599,7 +3649,7 @@ void World::OnDSignSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
   const GrantedRewards granted = GrantRewards(role, sign->rewards);
   // The bag only refreshes on cs_item_bag (0x2969) and the panel does not
   // resend it while open, so each grant needs its own 0x2975 frame.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   repository_->SaveRole(*role);
 
   out->WriteU8(kDSignOk);
@@ -3676,9 +3726,11 @@ void World::OnDSignReSign(SessionState* session, SerBuffer* in, SerBuffer* out) 
     return;
   }
   role->diamond -= sign->price;
+  role->AddDailyCounter(LocalDay(static_cast<int64_t>(std::time(nullptr))),
+                        kDailySpendDiamond, sign->price);
   const GrantedRewards granted = GrantRewards(role, sign->rewards);
   role->RecordDailySign(key);
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   repository_->SaveRole(*role);
 
   out->WriteU8(kDSignOk);
@@ -3714,7 +3766,7 @@ void World::OnDSignGetSevenReward(SessionState* session, SerBuffer* in, SerBuffe
     return;
   }
   const GrantedRewards granted = GrantRewards(role, rewards);
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   repository_->SaveRole(*role);
 
   out->WriteU8(kDSignOk);
@@ -3766,7 +3818,7 @@ void World::OnDSignGetMonReward(SessionState* session, SerBuffer* in, SerBuffer*
   }
   role->ClaimMonthReward(month_key);
   const GrantedRewards granted = GrantRewards(role, rewards);
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   repository_->SaveRole(*role);
 
   out->WriteU8(kDSignOk);
@@ -3881,7 +3933,7 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
   const GrantedRewards granted = GrantRewards(role, task->rewards);
   // Same rule as the other payout paths: the bag only refreshes on
   // cs_item_bag, so a claim needs its own 0x2975 frame per new stack.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   repository_->SaveRole(*role);
 
   out->WriteU8(task->type);
@@ -3981,7 +4033,7 @@ void World::OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* ou
   const GrantedRewards granted = GrantRewards(role, entries);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
   // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   for (const ItemStack& stack : gers) {
     const GerProto* proto = catalog_->FindGer(stack.item_id);
     if (proto == nullptr) {
@@ -4056,7 +4108,7 @@ void World::OnMailDrawAll(SessionState* session, SerBuffer* in, SerBuffer* out) 
   const GrantedRewards granted = GrantRewards(role, entries);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
   // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items);
+  PushItems(session, granted.items, granted.new_items);
   std::vector<std::pair<uint32_t, uint32_t>> items;
   items.reserve(granted.items.size() + 1);
   for (const RewardEntry* entry : granted.items) items.emplace_back(entry->value, entry->count);
@@ -4182,6 +4234,8 @@ void World::OnNanmBuff(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
   if (spec.currency == kCurrencyDiamond) {
     role->diamond -= static_cast<int64_t>(spec.price);
+    role->AddDailyCounter(LocalDay(static_cast<int64_t>(std::time(nullptr))),
+                          kDailySpendDiamond, spec.price);
   } else {
     role->gold -= static_cast<int64_t>(spec.price);
   }

@@ -100,6 +100,10 @@ class Repository {
   // 任务 (schema v22): upserts the claimed rows of the `task` table, same
   // transaction. Only claims are stored; see TaskRecord in domain.hpp.
   bool SaveTaskClaims(const Role& role);
+  // 每日计数器 (schema v24): rewrites the role's rows (they are pruned to the
+  // current day, so a DELETE + INSERT keeps the table at a handful of rows),
+  // same transaction.
+  bool SaveDailyCounters(const Role& role);
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);
   bool LoadDungeonClears(Role* role);
@@ -112,6 +116,7 @@ class Repository {
   bool LoadDailySigns(Role* role);
   bool LoadDailySignProgress(Role* role);
   bool LoadTaskClaims(Role* role);
+  bool LoadDailyCounters(Role* role);
 
   sqlite3* db_ = nullptr;
 };

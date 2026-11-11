@@ -229,6 +229,19 @@ inline constexpr uint32_t kActivityItemId = 20038;
 // 家园/招财/膜拜/充值/好友体力/... and stay stubs), and the four rows that carry
 // it (40021/40035/40049/40067) pay 20 活跃度 each.
 inline constexpr uint16_t kTaskConditionArenaFight = 2011;
+// 131 = 购买 N 次体力 (the row's description says 购买1次体力) and 145 = 消耗 N 钻
+// (消耗1000钻). Neither is a role field: 体力购买次数 is cumulative since the
+// first purchase and the diamond spend of a day has no owner, so both come from
+// the per-day counters below (schema v24). The other daily families are left as
+// stubs because their features do not exist here at all (好友体力 / 充值 /
+// 家园种植 / 招财 / 膜拜 / 活动中心领体力 / 龙穴·双子·排位赛 / 符文争夺战 /
+// 世界首领时段), see M16_TASK.md §4.
+inline constexpr uint16_t kTaskConditionBuyEnergy = 131;
+inline constexpr uint16_t kTaskConditionSpendDiamond = 145;
+// `role_daily.key` values (schema v24). 购买体力 counts refills, 消耗钻石 counts the
+// diamonds themselves, so a 3-refill purchase moves both by 3 and by its price.
+inline constexpr uint32_t kDailyBuyEnergy = 1;
+inline constexpr uint32_t kDailySpendDiamond = 2;
 // `xml/task` type 2 = 每日任务. Their claims carry the local day they were paid
 // on (schema v23) and read as unclaimed once that day is over; every other type
 // is a one-off. Nothing else resets, because the other daily conditions are
@@ -645,7 +658,22 @@ inline constexpr uint16_t kCmdItemBag = 0x2969;
 // while a panel is open -- the full bag refresh would drop every ItemData a
 // panel is holding. The MVP keeps uid == itemID, so a stack update is just
 // (itemID, new count).
+//
+// **but it duplicates the entry**: sc_item_new @0x1caa6f8 always ends with
+// `[ItemManager+0x170]->addObject(ItemData)` (0x1caa808) on both the found and
+// the create path, so sending an existing uid a second time appends the same
+// ItemData pointer to the bag array again. `ItemManager::getItemEntityCount
+// @0x1c926b0` sums `+0x30` over that array without deduplicating, so the 活跃值
+// label read 290 and then 600 while the bag really held 145 and 200 (device,
+// 2026-11-11). Count changes therefore ride on **0x2976** instead.
+//
+// sc_item_update (0x2976) = `{u16 count, count x {u64 uid, u32 number}}`
+// (ItemManager::sc_item_update @0x1ca3b14, dispatched from the 0x2976 branch of
+// ItemManager::onServerMsgRecv @0x1cb01c0): it looks the uid up in the
+// `std::map<u64, ItemData*>` at +0x478 and only raises `number` (`b.hs` skips a
+// smaller number), never touching the array -- exactly "this stack grew".
 inline constexpr uint16_t kScItemNew = 0x2975;
+inline constexpr uint16_t kScItemUpdate = 0x2976;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
@@ -946,10 +974,11 @@ class World {
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out);
-  // 0x2975 sc_item_new: u16 count + one (u64 uid, WriteItemRecord) per granted
-  // stack, without the bag wipe. Called after a reward is credited so the bag
-  // panel shows it without a relog.
-  void PushItems(SessionState* session, const std::vector<const RewardEntry*>& items);
+  // Announces a credited reward to an already-open bag panel without the bag
+  // wipe: 0x2975 sc_item_new for the ids in `new_items` (stacks the client does
+  // not have yet) and 0x2976 sc_item_update for the rest (see kScItemNew).
+  void PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
+                 const std::vector<uint32_t>& new_items);
   // 16-field item record matching ItemData::ReadFromEquipSteam(buf, b=0).
   void WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
                         SerBuffer* out);
