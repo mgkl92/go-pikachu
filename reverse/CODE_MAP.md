@@ -195,6 +195,59 @@ struct.unpack_from('<60i', elf, 0x247a4f8 - 0x100000)
 **下一步照这个实现 0x2903 即可**，`getGerDataByUID` 找不到时的分支还要再看一眼
 （`lVar2 + 0x120` 在 `lVar2 == 0` 时就是那个 `fault 0x120`）。
 
+---
+
+## 7. 协议表自动提取（`tools/proto_extract.py`）
+
+代码到手之后，**命令行布局不再需要"一个会话反一条"**。整张表从四个机械形状里读出来：
+
+| 形状 | 来源 | 用途 |
+|---|---|---|
+| `registerResponseObject(client,(fn*)0xNNNN,(CCObject*)handler)` | 43 个 `*::RegisterProto` | cmd → 派发函数（权威，但只覆盖 352 条） |
+| `WriteUINT16(buf,cmd)` + `*(req+0x20)=reply` | 1,255 个 `cs_*` | 请求方向：cmd / payload / 期望应答 |
+| `switch(id) { case 0xNNNN: … }` | **2,362 个 case** / 1,173 个函数 | cmd → 处理函数（真正的主力） |
+| handler 自身的 `Read*` 序列 | 1,405 个 handler | 应答 payload 的字段顺序与类型 |
+
+```bash
+python3 server/tools/proto_extract.py --code reverse/code          # 全表
+python3 server/tools/proto_extract.py --code reverse/code --cmd 0x2d5b
+python3 server/tools/proto_extract.py --code reverse/code --missing
+```
+
+产出 `reverse/code/protocol.{jsonl,md}`（已 gitignore，8 秒重建）。
+
+**实测覆盖**：1,255 个请求、1,416 个应答、**1,122 对请求↔应答通过 `expects` 完全对上**、
+2,670 个不同 cmd。
+
+**准确率**：拿已经真机验过的 14 条命令交叉核对，**13 对 / 1 错**。核对方式是
+`--cmd` 出来的 `handler` 和 `M13/M14/M15/M16/M17` 文档里写的处理函数比：
+
+```
+0x2a32 sc_pvp_get_list          OK     0x4e88 sc_task_get_info            OK
+0x2a35 sc_pvp_fight             OK     0x29d1 sc_shop_buy                 OK
+0x27f6 sc_battle_dojang_info    OK     0x2903 sc_ger_intelligence_up_...  OK
+0x2976 sc_item_update           OK     0x2d5c sc_gather_manual_collect_.. OK
+0x3073 sc_nanm_init_state       OK     0x2d55 sc_gather_manual_info_for_. OK
+0x4207 sc_dSign_info            OK     0x420d sc_dSign_get_sevenReward   OK
+0x420f sc_dSign_get_monReward   OK     0x2975 ItemManager::getInstance  WRONG
+```
+
+**已知限制（务必读）**：
+
+1. **同一个常量会出现在多个 switch 里**（层级自己的 `onServerMsgRecv` 会对少数推送
+   注册兴趣），所以每个 cmd 可能有多达 7 个候选：1 个候选的 712 条、2 个的 539 条、
+   3 个的 113 条，其余 52 条。排序打分是
+   `*onServerMsgRecv`(+4) > `RegisterProto` 登记过(+3) = 名字含 `sc_`(+3) >
+   真有 `Read*` 序列(+2)，但**不是证明**，只是启发。每条记录带
+   `confidence.candidates`，`protocol.md` 里多候选的会标「(歧义 N)」。
+2. **`0x2975` 是唯一的已知错例**：`PM_LayerFormationEquipGrow::onServerMsgRecv`
+   也有 `case 0x2975`，臂里先调 `ItemManager::getInstance()`，于是抢在全局的
+   `ItemManager::sc_item_new` 前面。要修得让"层级的 onServerMsgRecv"降权（它们的
+   臂通常只有一两个 case），这个还没做。
+3. **`RegisterProto` 只登记了 352 条**，别把它当全量清单——主力是 switch 的 case。
+4. payload 是**顶层**顺序；嵌套结构（`TK_ZItemAttribute::Read` 这种）在
+   `readable/<类>/Read.c` 里，工具不会自动展开。
+
 ## 6. 下一步
 
 1. ~~等完整分析~~ **已完成**（900 s）；~~跑全库反编译~~ **已完成**
