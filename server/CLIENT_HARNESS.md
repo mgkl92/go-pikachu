@@ -362,6 +362,7 @@ ART 的 `JNIEnv->FindClass` 用**当前 Java 方法**的 ClassLoader；从 frida
 | `tools/patch_platform_config.py` | 改渠道表（包名 → 账号类型） |
 | `tools/patch_so.py` | 小而精确的 arm64 代码补丁（符号 + 偏移 + 字节） |
 | `tools/frida_forge_login.py` | 在进程内伪造渠道登录回调（走到 `onLoginWithPath`） |
+| `tools/frida_overlay_probe.py` | **在运行中的进程里造 UI**（建 label / 挂到 running scene / 读回验证 / 拆掉），见 §8 |
 
 frida：
 
@@ -423,3 +424,82 @@ adb logcat -d | grep cocos2d-x    # proto sent / proto rev
 | D. 找官方渠道包 | 官方/其它渠道包走天象自有账号（`ACCOUNT_TYPE_NORMAL`），不经 QuickSDK，本机可直接对接 | 需要资源（现有两个残包是下载失败的 HTML） |
 
 > 现有两个 `qubapikaqiu_*.apk` 只有 199KB / 393KB，是下载失败的 HTML，不是 APK。
+
+---
+
+## 8. 运行时自建 UI（我们自己的面板）
+
+**结论：可以在活着的客户端里造 cocos2d 节点并渲染出来。** 这是"不再靠找像素"
+的前提——以后验证一个面板不必先冷启动、再猜坐标、再发现那个入口是死按钮。
+
+判据（2026-11-12，`tools/frida_overlay_probe.py`，全绿）：
+
+```
+mode         create
+ok           True
+requested    开发面板 1354 条命令
+seen         开发面板 1354 条命令        # 从场景树读回来的，不是留着的指针
+same_object  True
+design       [640, 1222.5185546875]
+at           [320, 900]
+```
+
+截图上 `开发面板 1354 条命令` 就压在星空上；拆除（`--remove`）后画面恢复原样、
+进程 pid 不变。
+
+### 8.1 三个必须知道的结论
+
+1. **必须在游戏自己的 GL 线程上、且必须在 `Interceptor.onEnter` 里同步执行。**
+   `CCLabelTTF::create` 走 JNI 到 Java 的光栅化器，Frida 自建线程调 `FindClass`
+   用的是 boot classpath，于是抛
+   `java.lang.ClassNotFoundException: org.cocos2dx.lib.Cocos2dxBitmap` →
+   `__cxa_abort`（Frida 会把 SIGABRT 吃掉，JS 侧只看到 `Error: abort was called`）。
+   两条**都不行**的写法：
+   - 脚本顶层直接调 → 上面那个 abort；
+   - `onEnter` 里用 `setImmediate(...)` → `setImmediate` 会跳回 Frida 的 JS 线程，
+     abort 一模一样。`onEnter` 的回调体本身已经在那条 GL 线程上了，活必须干在里面。
+
+2. **中文能渲染，用客户端自带的字体。** 字体名直接写 `hyxzyj.ttf`
+   （`assets/fonts/hyxzyj.ttf`，3.7 MB，客户端自己配好的搜索路径就有）。
+   `Helvetica` 之类系统字体名在 Android 这条路上不可靠，别用。
+
+3. **拆我们自己加的节点是安全的**，和 §8（`HANDOFF_NEXT.md`）里"别用 frida 拆游戏
+   节点、`removeFromParent` 之后黑屏"不冲突：那条说的是拆客户端自己建好的面板。
+   `getChildByTag` + `removeChild(...,1)` 连拆 3 个自建 label，进程存活、树上干净。
+
+### 8.2 符号表（arm64，`base + offset`）
+
+`artifacts/allsyms.txt` 与 `reverse/work/symbols_demangled.txt` 是同一份
+91,993 条 `llvm-nm -D` 导出的两种写法（一份带地址+修饰名，一份 demangle），
+**行号一一对应**，所以"按 demangled 名查行号 → 回 allsyms 拿地址"是最快的查法：
+
+```python
+d   = open('artifacts/allsyms.txt').read().splitlines()
+dem = open('../reverse/work/symbols_demangled.txt').read().splitlines()
+idx = {l: i for i, l in enumerate(dem)}
+print(d[idx['cocos2d::CCLabelTTF::create(char const*, char const*, float)']])
+```
+
+| 符号 | 偏移 |
+|---|---|
+| `cocos2d::CCDirector::sharedDirector()` | `0x1f35100`（running scene 在 `+0xb0`） |
+| `cocos2d::CCDirector::drawScene()` | `0x1f36748`（GL 线程 hook 点） |
+| `cocos2d::CCLabelTTF::create(const char*, const char*, float)` | `0x1f4b180` |
+| `cocos2d::CCNode::addChild(CCNode*, int z, int tag)` | `0x1f2b9dc` |
+| `cocos2d::CCNode::setPosition(float, float)` | `0x1f2b404` |
+| `cocos2d::CCNode::getChildByTag(int)` | `0x1f2b6cc` |
+| `cocos2d::CCNode::removeChild(CCNode*, bool)` | `0x1f2b918` |
+| `cocos2d::CCLabelTTF::getString()` | `0x1f48c34` |
+| `cocos2d::CCEGLView::sharedOpenGLView()` | `0x1f6eae4`（designRes `+0x18/+0x1c` = 640×1222.5） |
+
+### 8.3 两个 Frida 16.x 的坑
+
+- `bool` 形参要传 **`0/1`**，传 `true` 会抛 `expected an integer`。
+- 同一个 tag 会被多次运行叠加：`getChildByTag` 只返回第一个命中，所以拆除要
+  `while` 循环 drain，别指望一次 `removeChild`。
+
+### 8.4 光环浮层会盖住我们（而不是被我们盖住）
+
+`光珠助手` 是 Android `SYSTEM_ALERT_WINDOW` 视图，**合成在所有 cocos2d 内容之上**，
+而且吃触摸。所以自建面板要避开屏幕中部：design `y≈900`（顶栏下方那片星空）不会被
+它盖住；`y=611`（正中）会被"速度面板"整块压住。同一层还会挡住 `input tap`。

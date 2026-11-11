@@ -36,6 +36,16 @@
 `PM_LayerPokedex::create`，主城底栏开的是宝典），领取/推送/宝箱映射是下一刀，见
 `M17_POKEDEX.md` §4。
 
+**客户端侧多了一个新杠杆：可以在活着的客户端里自建 UI**（本轮最小验证已通过，
+`tools/frida_overlay_probe.py`，判据与符号表见 `CLIENT_HARNESS.md` §8）。
+实测：`CCLabelTTF::create` + `addChild(running scene)` 能把 `开发面板 1354 条命令`
+渲染在星空上，中文用客户端自带的 `hyxzyj.ttf`；拆自己的节点安全（对比 §4 里
+“别用 frida 拆游戏节点”）。**两个硬约束**：调用必须在 `Interceptor.onEnter` 里
+同步执行（脚本顶层或 `setImmediate` 都会 `ClassNotFoundException:
+org.cocos2dx.lib.Cocos2dxBitmap` → abort，因为 Frida 自建线程的 `FindClass` 走
+boot classpath）；`bool` 形参要传 `0/1`。**这意味着“找按钮”不再是唯一验证手段**——
+但面板本身还没做，见 §5.0.A。
+
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
 （`0x30A5` + 金币图标弹窗）；队伍 → 布阵 的 `有效星级: 5`。
@@ -230,6 +240,39 @@ PreReadString          0x1129074
 ---
 
 ## 5. 下一步（带判据）
+
+### 5.0.A 客户端侧自建 UI（最小验证已过，下一个真交付）
+
+**为什么它排在所有面板前面**：现在每个切片的验证成本 = `pkill` + 2–3 分钟冷启动 +
+截屏 + 猜坐标 + 撞上死按钮，坐标表已经攒了二十几条。面板做出来之后，
+`vertical_slice` 能发什么就能**在屏幕上看到什么**，不再依赖客户端有没有那个入口。
+规格与符号表：`CLIENT_HARNESS.md` §8（已经验过，不要再反一遍）。
+
+已确认能做到（本轮真机）：
+
+- 在 running scene 上造 `CCLabelTTF`，中文用 `hyxzyj.ttf`，从场景树读回验证；
+- 拆自己的节点安全（和“别拆游戏节点”不矛盾）；
+- `CCMenuItemImage`/`CCSprite` 同一条路（同一个 `CCNode::addChild`，只是子类不同，
+  **未验证**，下一步的第一件事就是把它验掉）。
+
+还没证的那一半，按顺序攻：
+
+1. **可点击**：`CCMenuItemImage::create` + `CCMenu`，或者给已有 `CCMenuItem` 改
+   `setTarget`/`setSelector` 指向我们注入的函数。判据：点一下能进我们的 native 回调
+   （回调里 `send()` 回 Frida 即可）。注意输入走 `CCMenuItem` 自己的 touch 判定，
+   而**礼光浮层会吃掉触摸**，测试时先把浮层收起来。
+2. **列表/滚动**：`CCScrollView` 或分页（一次画 8–10 行，翻页按钮），别尝试一次画 1354 行。
+3. **发命令**：面板不自己拼帧，Frida 里直接调客户端已有的 `Send`
+   （`SocketClient`，见 §3 的 `SerBuffer` 地址表），或干脆不经过客户端——
+   服务端已经有 `vertical_slice.py` 那套裸帧客户端，面板只要能显示结果。
+4. **面板线程模型**：所有构造都在 `Interceptor.onEnter` 里做，但一个 1354 行的
+   列表不能在一帧里建完。用一次性 hook（`CCDirector::drawScene`）分帧建，
+   或者建完就 detach。
+
+**判据（这一刀算完）**：主城上能看到一个我们自己的面板，里面至少能滚动并点击
+发出 _3_ 条命令（例如 `cs_mail_info` / `cs_task_get_info` / `cs_gather_manual_info`），
+回包内容直接显示在面板上，全程不碰游戏 UI。做完这一刀，§5.0.0 里剩下的面板类
+工作（图鉴领取、精灵成长、招财/活动中心）都会变快。
 
 ### 5.0.0 M16 任务（切片 1–5 已收口，下一步：招财 / 活动中心 / 充值）
 
@@ -968,7 +1011,17 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（M17 图鉴切片 1，2026-11-12 00:0x）**：服务端 12381 = 本轮最终二进制
+- **本轮（客户端运行时自建 UI 最小验证，2026-11-12 01:0x）**：**没动服务端代码**、
+  没动库（`data/pkq.db` 未被读写），只新增了 `tools/frida_overlay_probe.py`。
+  服务端 12381 还是上一个二进制（schema v24），未重启。客户端**没冷启动**，pid 7212
+  全程存活，仍停在**精灵详情**（`TK_LayerGerCommand`，会话活着）。
+  探针建的 label 已全部拆掉（`--remove` 拆了 3 个旧标签 + 1 个新标签，`gone=True`）。
+  **遗留**：光环浮层（`光珠助手`）现在是**展开状态**，停在「功能设置」页，盖着屏幕中部
+  （y≈900 那行不受影响）。它是 Android `SYSTEM_ALERT_WINDOW` 视图，`KEYCODE_BACK`
+  关不掉（BACK 会漏到游戏）；想干净就冷启动。下次跑 `frida_ui_text.py` 或点坐标
+  前先确认它没收走触摸。
+  全量基线跑过（build / self-test / ctest / vs ×2 / persistence），全绿。
+- **旧记录（M17 图鉴切片 1，2026-11-12 00:0x）**：服务端 12381 = 本轮最终二进制
   （schema **v24**，无新表、无写库路径），23:57 由 `pkill` + `bash tools/m5_launch.sh`
   自己起的，`ps eww` 里 `PKQ_*` = 0，启动日志有
   `[catalog] 346 pokedex forms over 104 spirits / 5 areas, 83 collect tasks`。
