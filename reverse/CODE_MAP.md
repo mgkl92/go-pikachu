@@ -115,7 +115,13 @@ reverse/code/
 4. `-noanalysis` 下 Ghidra 的名字是 **mangled**；不是坏了，用
    `tools/decompile_index.py` 还原（它复用了 `artifacts/allsyms.txt` 与
    `reverse/work/symbols_demangled.txt` 的行号对齐，91,995 条，未命中 token 数为 0）。
-5. `analyzeHeadless` 必须要 `JAVA_HOME`（Homebrew openjdk@21），否则报
+5. **重载函数会撞文件名。** 分析后的 index 里名字已经是 demangled 但没有参数表，
+   于是 `Class::foo(int)` 和 `Class::foo(char*)` 都落到 `foo.c`，互相覆盖
+   （第一版 91,819 个函数只剩 69,978 个文件）。`decompile_index.py` 现在只在
+   **撞名时**给文件名追加地址（`foo_01fa35a4.c`），所以常见情况仍是
+   `Class/method.c`，且一个都不丢（91,819 → 91,814，差的 5 个是 index 里
+   地址+名字完全重复的行）。
+6. `analyzeHeadless` 必须要 `JAVA_HOME`（Homebrew openjdk@21），否则报
    `Unable to prompt user for JDK path, no TTY detected`。
 
 ## 5. 第一个成果：`0x2902` / `0x2903` 的完整布局

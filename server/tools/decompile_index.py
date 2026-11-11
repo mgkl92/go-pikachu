@@ -146,6 +146,13 @@ def main() -> int:
 
     total_missing = collections.Counter()
     written = 0
+    # Overloads collapse to the same method name once the argument list is gone
+    # (the analysed index already carries demangled names without signatures),
+    # so a plain file-per-method layout silently overwrites them: 91,819
+    # functions became 69,978 files before this was caught.  Disambiguate by
+    # appending the address only when a name collides, so the common case stays
+    # `Class/method.c` and nothing is ever lost.
+    used = set()
     for row in rows:
         src = os.path.join(args.code, 'src',
                            sanitize_ghidra_ns(row['ns']),
@@ -162,6 +169,10 @@ def main() -> int:
         method = row['demangled'].rsplit('::', 1)[-1]
         dest = os.path.join(args.out, 'readable', sanitize(ns))
         os.makedirs(dest, exist_ok=True)
+        key = (sanitize(ns), sanitize(method))
+        if key in used:
+            key = (key[0], '%s_%s' % (key[1], row['addr']))
+        used.add(key)
         head = ('// %s\n// addr %s  size %s bytes  decompiled in %s ms\n'
                 % (row['demangled'], row['addr'], row['size'], row['ms']))
         if row['callers']:
@@ -170,7 +181,7 @@ def main() -> int:
         if row['callees']:
             head += '// callees: %s\n' % ', '.join(
                 table.get(c, c) for c in row['callees'][:16])
-        with open(os.path.join(dest, sanitize(method) + '.c'), 'w') as fh:
+        with open(os.path.join(dest, key[1] + '.c'), 'w') as fh:
             fh.write(head + '\n' + body)
         written += 1
 
