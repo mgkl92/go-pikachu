@@ -49,8 +49,16 @@ $GH reverse/ghidra libgame -process -noanalysis \
 python3 server/tools/decompile_index.py --code reverse/code --out reverse/code
 ```
 
-`DecompileAll.java` 的位置参数是 `filter limit threads out sizes`（**不能带 `--`
-前缀**，`analyzeHeadless` 会把以 `-` 开头的都当成自己的选项）。
+上面 ②③④ 已经封成脚本，别手打（参数是位置参数、**不能带 `--` 前缀**，
+`analyzeHeadless` 会把以 `-` 开头的当成自己的选项）：
+
+```bash
+bash server/tools/decompile_all.sh              # 全库
+bash server/tools/decompile_all.sh TK_RoleData  # 单类
+THREADS=8 bash server/tools/decompile_all.sh    # 8 个反编译器实例
+```
+
+脚本会在 `libgame.lock` 存在时**拒绝启动**——两个 headless 同时改一个工程会坏。
 
 产物：
 
