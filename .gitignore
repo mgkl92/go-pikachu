@@ -17,3 +17,7 @@ reverse/work/libgame.snapshot
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Ghidra project + decompiled trees (reproducible from the APK, see reverse/CODE_MAP.md)
+reverse/ghidra/
+reverse/code/
