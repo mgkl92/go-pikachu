@@ -14,6 +14,9 @@ struct GerProto {
   uint32_t type_id = 0;
   std::string name;
   uint8_t star = 0;
+  // `general.islight` = 1 for the 闪光 variant (22010 for 2010 etc.). The
+  // pokedex counts those separately (ger_handbook_task type 9).
+  bool is_light = false;
   uint32_t attack = 0;
   uint32_t hp = 0;
 };
@@ -258,6 +261,34 @@ struct TaskProto {
   std::vector<RewardEntry> rewards;
 };
 
+// One row of `xml/description/pokedex` (346 rows): one 形态 of one spirit.
+// PM_LayerPokedex builds one PokeDexData per row (`index`/`gerID`/`area`/
+// `shapecount`/`gerlight` map 1:1 onto setindex/setGerTypeID/setArea/
+// setShapecount/setLightid, see PokeDexData's getters at 0x1762ed0-0x1762ef4),
+// so `area` is the tab the cell lives on and `shapecount` is the form index
+// inside that spirit's row. A spirit has one row per form: 3 forms for 2-6 star
+// spirits, 4 for the 7-star ones (xml/ger_handbook carries the same set as
+// `rank` 0/10/20/30 and 0/4/7/10/13, i.e. the 转生 steps).
+struct PokedexFormProto {
+  uint32_t id = 0;         // `id`, PokeDexData.index
+  uint16_t ger_id = 0;     // `gerID`, a general type id
+  uint8_t area = 0;        // `area`, 1..5 (PokeDexData.area)
+  uint8_t shapecount = 0;  // `shapecount`, 1..4 (bit index = shapecount - 1)
+  uint16_t light_id = 0;   // `gerlight`, the 闪光 type id
+};
+
+// One row of `xml/ger_handbook_task` (79 rows): a 收集任务 shown in the 图鉴
+// panel. `type` is the table's `task_type` (0 = all forms, 1..6 = 2..7 star
+// forms, 7 = 7-star Mega, 8 = 7-star pink, 9 = 闪光, 10..12 = 1..3 转); `sum_max`
+// is the amount that completes the row. The server evaluates these from the
+// role's own spirits, not from a persisted counter.
+struct PokedexTaskProto {
+  uint32_t id = 0;     // `task_id`
+  uint8_t type = 0;    // `task_type`
+  uint32_t sum_max = 0;  // `sum_max`
+  std::string description;  // `task_des`
+};
+
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.
 // The original table (`general_exp`) goes to level 600 with a 15-trillion total
 // and is unusable for a self-hosted server (see UPGRADE_COST.md).
@@ -343,6 +374,28 @@ class Catalog {
   [[nodiscard]] size_t energy_buy_prices() const { return energy_buy_prices_.size(); }
   [[nodiscard]] size_t ger_count() const { return gers_.size(); }
 
+  // 图鉴收藏 (`cs_gather_manual_info` 0x2D59 / `cs_gather_manual_info_for_tag`
+  // 0x2D54). `pokedex_forms()` is the whole xml/description/pokedex table in
+  // table order; `PokedexFormsOfGer` is the shapecount list of one spirit (1..4)
+  // and `PokedexGersOfArea` the distinct spirit ids of one tab (1..5), both in
+  // table order. `pokedex_tasks()` is the 79 xml/ger_handbook_task rows.
+  [[nodiscard]] const std::vector<PokedexFormProto>& pokedex_forms() const {
+    return pokedex_forms_;
+  }
+  [[nodiscard]] const std::vector<uint8_t>& PokedexFormsOfGer(uint16_t ger_id) const {
+    static const std::vector<uint8_t> kEmpty;
+    const auto it = pokedex_forms_by_ger_.find(ger_id);
+    return it == pokedex_forms_by_ger_.end() ? kEmpty : it->second;
+  }
+  [[nodiscard]] const std::vector<uint16_t>& PokedexGersOfArea(uint8_t area) const {
+    static const std::vector<uint16_t> kEmpty;
+    const auto it = pokedex_area_gers_.find(area);
+    return it == pokedex_area_gers_.end() ? kEmpty : it->second;
+  }
+  [[nodiscard]] const std::vector<PokedexTaskProto>& pokedex_tasks() const {
+    return pokedex_tasks_;
+  }
+
   // First N stages, ordered by their table order, for the initial progression.
   [[nodiscard]] const StageProto* StageByIndex(size_t index) const;
 
@@ -371,6 +424,12 @@ class Catalog {
   std::vector<TaskProto> tasks_;
   std::unordered_map<uint32_t, size_t> task_index_;
   std::unordered_map<uint8_t, std::vector<uint32_t>> task_types_;
+  std::vector<PokedexFormProto> pokedex_forms_;
+  // ger id -> its shapecount values in table order.
+  std::unordered_map<uint16_t, std::vector<uint8_t>> pokedex_forms_by_ger_;
+  // area (1..5) -> distinct ger ids in table order.
+  std::unordered_map<uint8_t, std::vector<uint16_t>> pokedex_area_gers_;
+  std::vector<PokedexTaskProto> pokedex_tasks_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
 };

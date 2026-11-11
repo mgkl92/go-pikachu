@@ -29,8 +29,12 @@
 + `PKQ_DAILY_CLOCK`；**任务变化推送** 0x4E8C，计数器一动就推受影响的日常行 /
 20 个宝箱行，开着的面板和宝箱当场刷新，不用冷启动；顺带修了日常任务隔天重领
 不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v24**。
-图鉴收藏（`PM_PokedexManager`）只做了侦察：三条命令的帧、两条记录布局、三张表已解完，
-零行实现代码；入口和宝典（`PM_GerHandBookManager`）的区分见 §5.0.0。
+**M17 图鉴收藏切片 1 已落地**（`cs_gather_manual_info` 0x2D59 → 0x2D5A：83 条收集任务 +
+四个宝箱标记；`cs_gather_manual_info_for_tag` 0x2D54 → 0x2D55：一个 tab 的形态位图），
+只读、schema 不变；协议 160 条断言全绿，真机用 `tools/frida_pokedex_state.py` 验过
+客户端把两帧解析进 `PM_PokedexManager`。**面板本身仍打不开**（只有战役层会
+`PM_LayerPokedex::create`，主城底栏开的是宝典），领取/推送/宝箱映射是下一刀，见
+`M17_POKEDEX.md` §4。
 
 M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板 → 挑战 → 战斗 →
 结算（`造成伤害` 由 `ResolveBattle` 算）→ 连打 → 战报（`0x307D`）→ 领奖
@@ -91,7 +95,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `eda89c7` | **M16 任务切片 4 世界首领时段**：条件 `3004`（12:30–13:30）/ `3003`（20:00–21:00），`OnNanmFight` 用 `LocalMinuteOfDay` 判半开窗口 `[start,end)`，命中才写 `role_daily(key=3/4)`，行只把计数器读回来；`PKQ_DAILY_CLOCK=HH:MM` 只钉时分（日期照旧来自宿主时钟），非法值打一行警告后退回真实时钟。8 行 = 40019/40020/40033/40034/40047/40048/40065/40066，共活跃度 65 + 400 万金币 | **真机**（`PKQ_DAILY_CLOCK=12:45` 冷启动 → 世界BOSS `挑战` → `nanm noon-window challenge role=1 day=20261111 minute=765` → `role_daily=(20261111,3,1)` → 冷启动客户端 → `任务`/`每日任务` 前排四张「12：30～13：30挑战一次世界首领 / 可提交」→ 逐个领取 → 卡片「已完成」、顶栏 `114.51千→2.11百万`、`活跃值: 320`、`item 20038=320`、`task` 四行 `(4,1,20261111)`；最后 `pkill` + 干净 env 冷启动复验 320）+ 断言（vs 22i、persistence 阶段 30 六条）|
 | `e5b440c` | **M16 任务切片 5 任务变化推送**：`sc_task_notify_change` **0x4E8C**（`u8 type, u16 n, n×{u32 id,u8 status,u32 value}, u16 removed, removed×u32 id`，type 客户端读了就丢）+ `World::PushTaskChange` 在五个日常计数器出口（世界首领时段 / 竞技场 / 买体力 131+145 / 钻石出口 145 / 领取后 20 个宝箱行）各推一帧，按 `task_info_sent` 门控；顺带修 `RecordTaskClaim`：日常行隔天重领必须重写 `task.day`（否则 `EvaluateTask` 一直当可领，**每天无限领**）| **真机**（`PKQ_DAILY_CLOCK=12:45` 冷启动 → 世界BOSS 打一场 → `push cmd=0x4e8c out=41B`（四行 `3004`）→ **不冷启动**直接开 `任务`/`每日任务`，四张「12：30～13：30挑战一次世界首领」全是 `可提交`（这一轮以前必须重登才看得到）→ 领 40065 → 卡片当场「已完成」、金币 `2.11百万→2.61百万`、`push cmd=0x4e8c out=185B`（20 个宝箱行）→ 关掉重开面板 `活跃值: 330`、盒子 1 仍是空箱）+ 断言（vs 22j、persistence 阶段 31 四条 + 阶段 28 追加的重领断言）|
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（158 条断言）+
+`python3 tools/vertical_slice.py <port> <account>`（160 条断言）+
 `python3 tools/persistence_check.py`（三十一阶段 130 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
@@ -277,43 +281,23 @@ PreReadString          0x1129074
      `xml/p_activity*` 类配置表认出来，再决定做哪一个个。
   2. `125` 膜拜 / `600` 家园种植 / `601` 家园首领 / `900`–`950` 龙穴·双子·排位 /
      `3009`·`115` 好友体力·符文 —— 玩法在本服务端完全不存在，收益最低。
-- **下一刀（已定）：图鉴收藏**（自包含的 3 条命令 + 1 条推送，已把字段全部解完；
-  侦察提交 `8650930` / `5866bdf`，没有一行实现代码）：
-  - `cs_gather_manual_info` **0x2D59 → 0x2D5A**：`u16 n + n×p_collect_unit`
-    + `u16 m + m×u8`（布尔，写进 `manager+0x40+i`，客户端循环上限 4 = 另外四个
-    宝箱/章节的领取标记；`sc_gather_manual_info @0x1b8e7c8`）；
-  - `cs_gather_manual_info_for_tag` **0x2D54 → 0x2D55**：`u8 tag`（1–5，客户端按
-    tag 索引 `manager+0x18+8*(tag-1)` 的 CCArray，>5 直接 return）
-    + `u16 n + n×p_ger_manual_unit` + `u16 m + m×p_ger_manual_unit`
-    （两个数组进 `GatherData+0x20` / `+0x28`，`sc_gather_manual_info_for_tag @0x1b8e09c`）；
-  - `cs_gather_manual_collect_draw` **0x2D5B → 0x2D5C**：请求 `u32`，应答只有
-    `u8` status；**id 就是选中那行收集任务的 `taskID`**
-    （`PM_LayerPokedex::onToGetReward @0x176325c` 把 `this+0x2b8` 直接当参数转调）；
-  - 推送 `sc_gather_manual_update @0x1b8e250` = `u16 n + n×p_ger_manual_unit`
-    + `u16 m + m×p_collect_unit`（两段都是“增量”）。
-  - **记录布局（已从 create 的 store 偏移确认）**：
-    - `p_collect_unit ::create @0x1b8de7c` = `u32 taskID, u32 finish, u8 type, u8 tag, u8 state`
-      （11B；对应 `ger_handbook_task` 的 `task_id` / 当前数量 / `task_type` / 标签 / 状态）；
-    - `p_ger_manual_unit ::create @0x1b8ddfc` = `u32 gerTypeID, u8 gerManual, u8 tag`
-      （6B；`gerManual` = 这只形态是否已收集，`tag` = `ger_handbook.label_id`）。
-  - **表**：`ger_handbook` 800 行 = 形态（`ger_id` + `rank` 0/10/20 + `normal_id` +
-    `label_id`）；`ger_handbook_task` = 79 条收集任务（`task_id` 1101–2307、
-    `task_type` 0..12 = 全部/2星…6星/7星普通/Mega/粉色/闪光/1–3转、`sum_max` = 需要数量，
-    描述如「累计收集18只2星不同形态的精灵」）；`pokedex_reward` 只有 **12 条**
-    （1001–1006 + 2001–2006，全是 rewardtype 1 = 道具，含 20008/20007/15813…）。
-  - **还没确定的只有两件事**：(1) `p_collect_unit.state` 的枚举（未完成/可领/已领是
-    0/1/2 还是 1/2/3，要在 `tableCellAtIndex` 里找 switch）；(2) `pokedex_reward`
-    的 12 个 rewardid 不是 `task_id`，大概率是 onBox1/onBox2 的 6+6 个宝箱奖励
-    （需在 `PM_PokedexManager::getChapterRewardByIDEi @0x1b8eb2c` / `initReward
-    @0x1b8ed80` 里确认映射）。
-  - 切片建议：先只实现两条 **info**（列表可从角色 `gers` 去重 + `ger_handbook`
-    分类算出），把 state/box 奖励留给切片 2。
-  - **入口要先确认**：主城底栏右侧那个 `(241,1938)` 打开的是 **宝典/手帐**
-    （`PM_GerHandBookManager`），真机发的是 `cs_gerBook_info` 0x5AA1 +
-    `cs_gerBook_timeLimitInfo` 0x5AB6，`cs_gerBook_*` 十条命令全是零值桩，所以面板
-    只弹一下就空/没字；图鉴收藏（`PM_PokedexManager`）的入口不在底栏这一排的
-    已知坐标里，下一刀开头先跑 `tools/frida_ui_text.py --nodes` 把两个入口分开。
-    别把「宝典」当成「图鉴」重做一遍。
+- **图鉴收藏（M17）切片 1 已落地**（规格 `M17_POKEDEX.md`，细节全在那里）：
+  `cs_gather_manual_info` 0x2D59 → 0x2D5A（83 条 `p_collect_unit` +
+  `u16 m + m×u8` 四个宝箱标记）与 `cs_gather_manual_info_for_tag` 0x2D54 → 0x2D55
+  （`u8 tag` **回显** + `n×p_ger_manual_unit` + `u16 m` 空 collect 列表）。
+  只读、schema 不变；协议 160 条全绿，真机 `tools/frida_pokedex_state.py` 验过
+  客户端把两帧解析进 `PM_PokedexManager`（global n=83、五个 tab 20/22/23/19/20、
+  `5020` 在 tab 2 的 mask=1）。
+  **注意两个容易犯的错**：`p_collect_unit` 的线序是 `taskID, finish, state, type, tag`
+  （不是 type/tag/state）；`0x2D55` 必须以 tag 字节开头，否则客户端拿 `n` 的高字节
+  当 tag，索引到 `manager+0x10` 后直接 return（真机五个 tab 全空）。
+  剩下的缺口（`M17_POKEDEX.md` §4）：① 面板入口——`PM_LayerPokedex::create(1)` 只在
+  `PM_LayerCampaign::onGerClick/onLightGerClick`（战役层精灵节点），主城
+  `(241,1938)`/`PM_NodeGerHandBookEntry` 是**宝典**（`PM_GerHandBookInterface`，
+  `cs_gerBook_*` 十条全是桩），别混；② 领取 0x2D5B → 0x2D5C（请求 `u32` = 选中行的
+  `taskID`，应答 `u8 status`）+ `state` 枚举 + `pokedex_reward` 12 个 id 的映射；
+  ③ 推送 `sc_gather_manual_update @0x1b8e250`；④ per-tab collect 列表（表里没有
+  area 列，暂时发空）；⑤ 转生形态（目前只认基础形态 bit0）。
 - 再之后才是**转生**（唯一卡住道馆 11–16 章的东西，没有规格，先花一个会话反编译
   `ger_rank_god` / `supergeneral` / `cs_item_god_forge` / `PM_LayerGodForge`）。
 
@@ -913,6 +897,7 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
 | `M10_MAIL.md` | 13 KB | M10 规格：`sMailCell` 逐字段布局、`p_reward` 布局、tid 0 渲染路径、批量领取/删除、真机验收、缺口 |
 | `M15_DSIGN.md` | 24 KB | M15 规格：签到/补签/7 天箱/月奖/喂养、`p_rewardValue` 真实 layout |
 | `M16_TASK.md` | 34 KB | M16 规格：六类下发/领取、宝箱 70001–70020、日常计数器（§2.7）、世界首领时段（§2.8）、0x4E8C 推送（§2.9） |
+| `M17_POKEDEX.md` | 10 KB | M17 规格：图鉴两条 info 的帧/`pokedex` 表/形态位图、真机探针、缺口（领取/推送/入口） |
 | `M7_PERSISTENCE.md` | 6 KB | M7 规格：迁移/存档时机/验收矩阵（已完成） |
 | `PROTOCOL_REAL.md` | 19 KB | `sc_*` 字段序列（反编译证据） |
 | `protocol.yaml` | 262 KB | 1,354 条命令契约，**用 grep 查，不要读** |
@@ -973,7 +958,7 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 交接 = **一份开机词 + 三个数字全绿**，不需要口头补充：
 
 1. `HANDOFF_PROMPT.md` 整段复制给新会话（它自带读单、基线命令、任务顺序，
-   已对本轮状态：schema v24 / 158 / 130 / 图鉴下一刀）；
+   已对本轮状态：schema v24 / 160 / 130 / 图鉴切片 1 已落地）；
 2. 新会话先跑一遍基线（`--self-test` / `ctest` / `vertical_slice` ×2 /
    `persistence_check` ×2），全绿才动手；
 3. 真机相关的东西只有 §8 有用（在跑哪个端口、客户端停在哪、会话是否已死）。
@@ -983,7 +968,18 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（M16 任务切片 5 = 0x4E8C 任务推送，2026-11-11 15:3x）**：服务端 12381 = 本轮
+- **本轮（M17 图鉴切片 1，2026-11-12 00:0x）**：服务端 12381 = 本轮最终二进制
+  （schema **v24**，无新表、无写库路径），23:57 由 `pkill` + `bash tools/m5_launch.sh`
+  自己起的，`ps eww` 里 `PKQ_*` = 0，启动日志有
+  `[catalog] 346 pokedex forms over 104 spirits / 5 areas, 83 collect tasks`。
+  客户端冷启动后停在**主城**、会话活着（顶栏 `2.61百万 / 18382 / 1820 / 120/120`），
+  `data/pkq.db` 没被本轮动过（两条 info 只读）。
+  真机验证不靠面板（进不去，见 §5.0.0）：`~/pkq-venv/bin/python -u
+  tools/frida_pokedex_state.py` 直接调面板 `init` 会调的两个请求，输出
+  `global n=83 … flags=0000` + `tag1..5 manual=20/22/23/19/20`、`tag2 mask5020=1`。
+  协议基线：`vertical_slice` **160** 条 ×2 账号、`persistence_check` 三十一阶段 130 条，
+  全绿。想回到「什么都没发生」不需要改库；只想重跑探针就重跑上面那条 python。
+- **旧记录（M16 任务切片 5 = 0x4E8C 任务推送，2026-11-11 15:3x）**：服务端 12381 = 本轮
   最终二进制（schema **v24**，无新表），`pkill` 后 `bash tools/m5_launch.sh` 自己起的，
   **不带任何 `PKQ_*` env**（`ps eww | grep -c PKQ_` = 0）。当时客户端冷启动后停在**主城**、
   会话活着（顶栏 `2.61百万 / 18382 / 1820 / 120/120`）；收尾时模拟器已退出，见下面「收尾实测」。

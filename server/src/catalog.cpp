@@ -1,8 +1,10 @@
 #include "pkq/catalog.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string_view>
@@ -76,6 +78,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     if (proto.type_id == 0) continue;
     if (const std::string* name = row.Get("gername")) proto.name = *name;
     proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
+    proto.is_light = ToU32(row.Get("islight")) != 0;
     proto.attack = ToU32(row.Get("gerAttack"));
     proto.hp = ToU32(row.Get("gerHpMax"));
     // Every form of the spirit, so a dojang row's `gerImage` (which is the 3rd
@@ -556,6 +559,56 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     task_pos = close + 7;
   }
 
+  // 图鉴 (M17, PM_LayerPokedex). `xml/description/pokedex` holds one <index> per
+  // 形态: id/gerID/area/shapecount/gerlight map straight onto PokeDexData's five
+  // setters (0x1762ed0-0x1762ef4). The panel builds its 346 cells from this table
+  // locally, so the server only has to answer which forms the role owns; area is
+  // the tab (1..5) and shapecount the form index inside one spirit.
+  if (const std::string text = ReadFile(decoded_dir + "/xml/description/pokedex");
+      !text.empty()) {
+    for (const XmlRow& row : ParseXmlRows(text, "index")) {
+      PokedexFormProto form;
+      form.id = ToU32(row.Get("id"));
+      form.ger_id = static_cast<uint16_t>(ToU32(row.Get("gerID")));
+      form.area = static_cast<uint8_t>(ToU32(row.Get("area")));
+      form.shapecount = static_cast<uint8_t>(ToU32(row.Get("shapecount")));
+      form.light_id = static_cast<uint16_t>(ToU32(row.Get("gerlight")));
+      if (form.id == 0 || form.ger_id == 0 || form.area == 0 || form.shapecount == 0) {
+        continue;
+      }
+      std::vector<uint8_t>& shapes = pokedex_forms_by_ger_[form.ger_id];
+      if (std::find(shapes.begin(), shapes.end(), form.shapecount) == shapes.end()) {
+        shapes.push_back(form.shapecount);
+      }
+      std::vector<uint16_t>& area_gers = pokedex_area_gers_[form.area];
+      if (std::find(area_gers.begin(), area_gers.end(), form.ger_id) == area_gers.end()) {
+        area_gers.push_back(form.ger_id);
+      }
+      pokedex_forms_.push_back(form);
+    }
+  }
+
+  // `xml/ger_handbook_task` is a TSV (like xml/general's siblings, its rows are
+  // \r-terminated and the first three lines are header/中文名/INT|STRING types),
+  // so only rows whose first cell is numeric are data.
+  {
+    const TsvTable table = ParseTsv(ReadFile(decoded_dir + "/xml/ger_handbook_task"));
+    for (const std::vector<std::string>& row : table.rows) {
+      if (row.size() < 3 || row[0].empty() ||
+          std::any_of(row[0].begin(), row[0].end(),
+                      [](unsigned char c) { return std::isdigit(c) == 0; })) {
+        continue;
+      }
+      PokedexTaskProto task;
+      task.id = static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      task.type = static_cast<uint8_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+      task.sum_max = static_cast<uint32_t>(std::strtoul(row[2].c_str(), nullptr, 10));
+      if (row.size() > 3) task.description = row[3];
+      if (task.id == 0) continue;
+      pokedex_tasks_.push_back(std::move(task));
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -576,6 +629,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               TaskIdsOfType(7).size());
   std::printf("[catalog] %zu dojang chapters, unlocked at chapter %u\n",
               dojang_chapters_.size(), dojang_unlock_chapter_);
+  std::printf("[catalog] %zu pokedex forms over %zu spirits / %zu areas, %zu collect tasks\n",
+              pokedex_forms_.size(), pokedex_forms_by_ger_.size(), pokedex_area_gers_.size(),
+              pokedex_tasks_.size());
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
     std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
                 chance->cost_type, chance->prices.size(), chance->prices.front());

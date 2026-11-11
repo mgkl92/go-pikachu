@@ -58,6 +58,45 @@ def task_table() -> dict[int, dict]:
     return rows
 
 
+POKEDEX_XML = os.path.join(os.path.dirname(SIGN_XML), "description", "pokedex")
+HANDBOOK_TASK = os.path.join(os.path.dirname(SIGN_XML), "ger_handbook_task")
+
+
+def pokedex_table() -> tuple[list[tuple[int, int, int]], dict[int, set[int]]]:
+    """`xml/description/pokedex` rows and the spirits of every tab.
+
+    Returns (rows, area_gers): rows are (ger id, area, shapecount) in table order
+    and area_gers maps each area (1..5) to its distinct ger ids. The server sends
+    one manual unit per (area, ger), so both counts come from this file.
+    """
+    with open(POKEDEX_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    rows = []
+    area_gers: dict[int, set[int]] = {}
+    for match in re.finditer(
+            r'<index id="(\d+)" gerID="(\d+)" area="(\d+)" shapecount="(\d+)"', text):
+        ger_id, area, shape = int(match.group(2)), int(match.group(3)), int(match.group(4))
+        rows.append((ger_id, area, shape))
+        area_gers.setdefault(area, set()).add(ger_id)
+    return rows, area_gers
+
+
+def pokedex_tasks() -> list[tuple[int, int, int]]:
+    """`xml/ger_handbook_task` data rows as (task id, task_type, sum_max).
+
+    The file is a TSV whose second and third lines are the Chinese name row and
+    the INT/STRING type row; only the rows starting with a number are data.
+    """
+    with open(HANDBOOK_TASK, encoding="utf-8-sig", errors="replace") as handle:
+        text = handle.read()
+    rows = []
+    for row in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        cells = row.split("\t")
+        if len(cells) >= 3 and cells[0].isdigit() and cells[1].isdigit():
+            rows.append((int(cells[0]), int(cells[1]), int(cells[2])))
+    return rows
+
+
 def task_wire_rewards(items: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """Expected (wire type, value) rows for one task's reward list.
 
@@ -211,6 +250,9 @@ CMD_DSIGN_FEED = 0x4210
 # and cs_task_operate @0x1bf9a6c ({u8 op, u32 taskId}).
 CMD_TASK_GET_INFO = 0x4E87
 CMD_TASK_OPERATE = 0x4E89
+# 图鉴收藏 (M17): 0x2D59 is empty and 0x2D54 takes one u8 tag (1..5).
+CMD_GATHER_MANUAL_INFO = 0x2D59
+CMD_GATHER_MANUAL_INFO_FOR_TAG = 0x2D54
 CMD_TASK_NOTIFY_CHANGE = 0x4E8C
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -3158,6 +3200,65 @@ def run(port: int, account: str) -> bool:
         and notify_frames[0][3],  # frame fully consumed
         f"buy={notify_buy} diamond={diamond_pre_notify}->{diamond_post_notify} "
         f"frames={notify_frames} want={want_notify}")
+
+    # 22k. 图鉴收藏 (M17, PM_PokedexManager). cs_gather_manual_info (0x2D59,
+    # empty body) -> 0x2D5A: `u16 n, n x p_collect_unit, u16 m, m x u8` where
+    # p_collect_unit::create @0x1b8de7c reads u32 taskID, u32 finish, u8 state,
+    # u8 type, u8 tag. The panel builds its 346 cells from the client's own
+    # xml/description/pokedex; the list here is the 83 xml/ger_handbook_task rows
+    # and the four trailing bytes are the 图鉴宝箱 claim flags.
+    _pokedex_rows, pokedex_areas = pokedex_table()
+    task_rows = pokedex_tasks()
+    task_kind = {task_id: kind for task_id, kind, _cap in task_rows}
+    task_cap = {task_id: cap for task_id, _kind, cap in task_rows}
+    r = Reader(client.call(CMD_GATHER_MANUAL_INFO).payload)
+    collect = [(r.u32(), r.u32(), r.u8(), r.u8(), r.u8()) for _ in range(r.u16())]
+    flag_count = r.u16()
+    flags = [r.u8() for _ in range(flag_count)]
+    # The vertical slice's only spirit is the starter (5020, 5 star, area 2), so
+    # exactly the 5-star bucket (task_type 4) and the "all forms" bucket (0) show
+    # progress 1; every other bucket stays 0.
+    progress_ok = all(
+        finish == (1 if kind in (0, 4) else 0) and finish <= task_cap[task_id]
+        for task_id, finish, _state, kind, _tag in collect)
+    kinds_ok = all(task_kind.get(task_id) == kind
+                   for task_id, _f, _s, kind, _t in collect)
+    failures += not step(
+        "cs_gather_manual_info lists the 83 collect tasks with form progress",
+        len(collect) == len(task_rows) and kinds_ok and progress_ok
+        and all(state == 0 and tag == 0 for _id, _f, state, _kind, tag in collect)
+        and flag_count == 4 and flags == [0, 0, 0, 0] and r.pos == len(r.data),
+        f"rows={len(collect)}/{len(task_rows)} flags={flags} "
+        f"nonzero={[(t, f) for t, f, _s, _k, _c in collect if f][:4]}")
+
+    # 22l. cs_gather_manual_info_for_tag (0x2D54, one u8 tag 1..5) -> 0x2D55:
+    # `u8 tag (echo), u16 n, n x p_ger_manual_unit, u16 m, m x p_collect_unit`.
+    # The leading tag is not optional: sc_gather_manual_info_for_tag @0x1b8e09c
+    # reads it first and uses it to pick the manager slot. p_ger_manual_unit
+    # ::create @0x1b8ddec reads u32 gerTypeID, u8 gerManual, u8 tag; gerManual is
+    # the collected-form bitmask (bit 0 = shapecount 1) and tag is the tab. The
+    # client requests tags 1..5 at login and returns before parsing on >5, so the
+    # server has to answer all five with their area's spirits.
+    tag_frames = {}
+    for tag in range(1, 6):
+        r = Reader(client.call(CMD_GATHER_MANUAL_INFO_FOR_TAG, struct.pack(">B", tag)).payload)
+        echo = r.u8()
+        manual = [(r.u32(), r.u8(), r.u8()) for _ in range(r.u16())]
+        tag_collect = [(r.u32(), r.u32(), r.u8(), r.u8(), r.u8()) for _ in range(r.u16())]
+        tag_frames[tag] = (manual, tag_collect, echo == tag and r.pos == len(r.data))
+    starter = 5020
+    owned = [(ger, forms, tag) for tag, (manual, _c, _done) in tag_frames.items()
+             for ger, forms, unit_tag in manual if forms != 0 and unit_tag == tag]
+    frames_ok = all(
+        len(manual) == len(pokedex_areas.get(tag, ())) and not tag_collect and done
+        for tag, (manual, tag_collect, done) in tag_frames.items())
+    tab_sizes = {tag: len(manual) for tag, (manual, _c, _d) in tag_frames.items()}
+    failures += not step(
+        "cs_gather_manual_info_for_tag answers the five tabs with the owned forms",
+        frames_ok and owned == [(starter, 1, 2)]
+        and all(ger in pokedex_areas[tag] for tag, (manual, _c, _d) in tag_frames.items()
+                for ger, _f, _t in manual),
+        f"tabs={tab_sizes} owned={owned}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

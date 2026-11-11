@@ -7577,3 +7577,61 @@ u32 chips    // 同“获得游戏币”槽，写 0
   `cs_gerBook_timeLimitInfo` 0x5AB6；`cs_gerBook_*` 十条命令全是零值桩，所以
   面板空。图鉴收藏的入口不在这一排已知坐标里，下一刀先跑
   `tools/frida_ui_text.py --nodes` 把两个入口分开，别把宝典当图鉴重做。
+
+---
+
+## 2026-11-12 · M17 图鉴收藏切片 1（0x2D59 / 0x2D54，只读）
+
+> 规格与缺口全在 `M17_POKEDEX.md`；这里只记「为什么这么判断」和真机看到的东西。
+
+### 表与布局
+
+- 图鉴的表不是 `xml/ger_handbook` 而是一张**没被前一轮认出来**的表：
+  `xml/description/pokedex`（`pokedex2` 同内容）346 行 = 104 只精灵 × 3–4 个形态，
+  字段 `id/gerID/area/shapecount/gerlight` 与 `PokeDexData` 的五个 getter
+  （0x1762ed0–0x1762ef4：gerTypeID/area/shapecount/lightid/index）一一对应。
+  所以 346 个格子是**客户端自己按表建的**，服务端只回答「哪些形态收了」。
+- `p_collect_unit` 的线序用 getter 偏移钉死：`u32 taskID, u32 finish, u8 state,
+  u8 type, u8 tag`（+0x18/+0x1c/+0x20/+0x21/+0x22）。前一轮交接写的
+  `type, tag, state` 是反的；`create @0x1b8de7c` 的读取顺序也支持 state 在前。
+- `p_ger_manual_unit` = `u32 gerTypeID, u8 gerManual, u8 tag`（+0x18/+0x1c/+0x1d）。
+  `gerManual` 是形态位图（`shapecount` 1..4 → bit0..3），`gerTypeID` 是 general id
+  （`PM_NodePokedex::init` 拿它查 `TK_GerManager::getGerTempleteByID`）。
+- `xml/ger_handbook_task` 是 83 行（不是 79）：type 0 全部 / 1–6 二到七星 /
+  7 Mega / 8 粉色 / 9 闪光 / 10–12 一二三转；`sum_max` 是完成上限。
+- 主城底栏 `(241,1938)` 和 `PM_NodeGerHandBookEntry` 开的是**宝典**
+  （function type 848 → `PM_GerHandBookInterface`，`cs_gerBook_*` 全是零值桩），
+  不是 `PM_LayerPokedex`。图鉴窗口只有 `PM_LayerCampaign::onGerClick` /
+  `onLightGerClick` 两个 `create(1)` 调用点，主城没有入口——面板渲染这一轮验不到。
+
+### 真机踩到的坑：应答少一个 tag 字节
+
+第一版 `0x2D55` 直接以 `u16 n` 开头，真机上五个 tab 全是 null。原因：
+`sc_gather_manual_info_for_tag @0x1b8e09c` **先读一个 u8 tag** 再读数组，
+拿它算 `manager+0x18+8*(tag-1)`；`n=22` 的高字节 0 被当成 tag=0，索引成
+`manager+0x10`（那里非空）→ `cbz` 不跳 → 直接 return，一个字节都没解析。
+补上回显后同一发请求立刻拿到 20/22/23/19/20 条与 `5020` 的 mask=1。
+教训：`objdump` 读应答布局时，函数开头那次 `ReadUINT8` 也算字段，别只从第一个
+`ReadUINT16` 开始数。
+
+### 真机验证方式（面板入口不存在时）
+
+`tools/frida_pokedex_state.py` 直接调面板 `init` 会调的两个请求函数
+（`cs_gather_manual_info @0x1b8e6fc` / `cs_gather_manual_info_for_tag @0x1b8dfc0`，
+注意是成员函数，`this` 要作为第一个参数传给 NativeFunction），等 2s 后读
+`PM_PokedexManager` 自己的字段：
+
+```
+global n=83 [0]{id=1101 finish=0 state=0 type=1 tag=0} …   flags=0000
+tag1 manual=20  tag2 manual=22 mask5020=1  tag3 23  tag4 19  tag5 20
+```
+
+这证明客户端按真实布局吃下了两帧（长度/顺序错一个字节，n 或 tab 就会对不上）。
+
+### 断言
+
+- `vertical_slice` 步骤 22k：`0x2D59` → 83 条单位（id/type 与表一致、5 星与全形态两组
+  `finish=1`、`state=0`、`tag=0`）+ 4 个 0 标记 + 帧完整消费。
+- `vertical_slice` 步骤 22l：五个 tab 的 tag 回显、形态数与 `pokedex` 表的 area 分组一致、
+  只有 tab 2 的 `5020` 有 mask、collect 列表为空、帧完整消费。
+- 合计 160 条（原 158 + 2）；`persistence_check` 仍 31 阶段 130 条（本轮不改库）。

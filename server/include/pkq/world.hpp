@@ -213,6 +213,38 @@ inline constexpr uint16_t kScTaskNotifyChange = 0x4E8C;
 inline constexpr uint8_t kTaskInProgress = 2;
 inline constexpr uint8_t kTaskClaimable = 3;
 inline constexpr uint8_t kTaskClaimed = 4;
+
+// 图鉴收藏 (M17, PM_PokedexManager / PM_LayerPokedex). The panel builds its cells
+// from the client's own xml/description/pokedex table (346 rows, one per 形态);
+// the server only answers which forms the role owns and how far the 79 collect
+// tasks have got.
+//   cs_gather_manual_info 0x2D59 (empty; PM_PokedexManager @0x1b8e6fc) -> 0x2D5A
+//     sc_gather_manual_info @0x1b8e7c8 reads
+//       u16 n, n x p_collect_unit, u16 m, m x u8 (claim flags, m capped at 4
+//     mid-loop, they land in manager+0x40..0x43; the units go to manager+0x78,
+//     getTotalCollecList @0x1762ef8).
+//   cs_gather_manual_info_for_tag 0x2D54 {u8 tag} (>5 returns before parsing;
+//     @0x1b8dfc0) -> 0x2D55 sc_gather_manual_info_for_tag @0x1b8e09c reads
+//       u8 tag (echoed), u16 n, n x p_ger_manual_unit, u16 m,
+//       m x p_collect_unit
+//     into GatherData{tag @+0x18, manual list @+0x20, collect list @+0x28} at
+//     manager+0x18+8*(tag-1).
+// p_collect_unit::create @0x1b8de7c reads u32 taskID, u32 finish, u8 state,
+// u8 type, u8 tag (getters @0x1762e90-0x1762ebc read +0x18/+0x1c/+0x20/+0x21/
+// +0x22), and p_ger_manual_unit::create @0x1b8ddec reads u32 gerTypeID,
+// u8 gerManual, u8 tag (getters +0x18/+0x1c/+0x1d). `shapecount` (1..4) is the
+// form index inside one spirit, so `gerManual` is kept as a bitmask of collected
+// forms (bit 0 = form 1): with only the base form modelled the server sends 1 for
+// every spirit the role owns. See M17_POKEDEX.md.
+inline constexpr uint16_t kCmdGatherManualInfo = 0x2D59;
+inline constexpr uint16_t kCmdGatherManualInfoForTag = 0x2D54;
+// The client indexes five GatherData slots and loops the flags at most four times.
+inline constexpr uint8_t kPokedexAreas = 5;
+inline constexpr uint8_t kPokedexClaimFlags = 4;
+// `state` of a collect task. The enum is not pinned down yet (M17 §4): 0 is the
+// neutral "not claimable" the panel draws as a progress line, and slice 1 only
+// sends that - cs_gather_manual_collect_draw (0x2D5B) is still a stub.
+inline constexpr uint8_t kPokedexTaskOpen = 0;
 // `xml/task` condition 300 = 等级达到 (value = the level). Every other condition
 // type needs a counter the server does not track yet (see M16_TASK.md §4), so
 // those tasks stay at 0 progress instead of silently paying out.
@@ -930,6 +962,10 @@ class World {
   // {type, taskId, status, rewards} frame the reward popup reads.
   void OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 图鉴收藏: 0x2D59 answers the global collect-task list plus the four claim
+  // flags, 0x2D54 answers one tab's manual units (and its collect list).
+  void OnGatherManualInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGatherManualInfoForTag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out);
