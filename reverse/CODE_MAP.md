@@ -78,11 +78,16 @@ reverse/code/
 | 项 | 值 |
 |---|---|
 | 导入 `-noanalysis` | 约 1–2 min，产出 84,368 个 Function 对象 |
-| 函数体重建（`st_size` 框定） | 4–30 ms / 个 |
-| 反编译 | 均值 **246 ms** / 个（`TK_GerManager` 121 个函数，4 线程 10 s 跑完） |
-| 全库估算（88,395 个） | **≈5.8 CPU 小时** → 4 线程 ≈1.4 h，8 线程 ≈45 min |
-| 完整分析（`-process` 无 `-noanalysis`） | 未测完；RSS 峰值观察 2.5 GB，`libgame.so` 44 MB，16 GB 够 |
-| 单个函数产出 | 均值 ~6.9 KB 文本（`TK_GerManager` 样本） → 全库约 **0.6 GB** |
+| **完整分析**（`-process`，8 CPU） | **900 s = 15 min**，RSS 峰值 ≈4.3 GB，完成后函数数 84,368 → **91,819** |
+| 全库反编译（91,819 个，8 线程） | **350 s ≈ 5.8 min**，均值 **28 ms CPU** / 个 |
+| 产出 | `readable/` 326 MB + `src/` 321 MB + `index.jsonl` 28 MB |
+| 失败 | 6 个（`_failures.txt`，12 行含重试） |
+| mangled token 未命中 | **0** |
+| 命名空间分布 | Global 16,347 / cocos2d 5,840 / std 1,264 / `<EXTERNAL>` 751 / **TK_RoleData 382** / ItemManager 245 / PM_AlubsManager 163 / TK_UnionManager 142 |
+
+**注意时间差**：先跑完整分析再反编译，单函数从 246 ms 掉到 **28 ms**——因为分析阶段
+已经把函数体、PLT、非返回、数据类型都建好了，反编译不用现场重建。所以
+"先花 15 分钟分析" 是净赚，不是额外开销。
 
 ## 4. 已知限制（踩过的，别再踩）
 
@@ -93,7 +98,9 @@ reverse/code/
    `__stack_chk_fail` 的非返回性来自 **relocation 建的 reference**，而 reference
    也是分析阶段才建。所以 `setNoReturn` 无处可设、桩也解不开。
    **正解是跑完整分析**（`-process` 不带 `-noanalysis`），它同时修好 PLT、非返回、
-   数据类型、字符串引用——这是所有质量问题的共同根因。
+   数据类型、字符串引用——这是所有质量问题的共同根因，而且只要 **15 分钟**
+   （§3）。分析后 `sc_ger_intelligence_up_preview` 的控制流立刻变干净，
+   尾部只剩 `__stack_chk_fail(1)`，不再串到下一个函数。
    `st_size` 框定能保证函数体长度正确，但**不能**阻止反编译器顺着调用 fall-through
    走出函数体。
 2. **`st_size` 表必须以 Ghidra 地址为键**：`address = imageBase + st_value`，
@@ -111,36 +118,84 @@ reverse/code/
 5. `analyzeHeadless` 必须要 `JAVA_HOME`（Homebrew openjdk@21），否则报
    `Unable to prompt user for JDK path, no TTY detected`。
 
-## 5. 第一个成果：`cs_ger_intelligence_up_preview` 的真实布局
+## 5. 第一个成果：`0x2902` / `0x2903` 的完整布局
 
-这就是排队里的 ① 「精灵详情点『详情』必 SIGSEGV」。反编译直接给出了答案，
-不用再猜：
+这是排队里的 ①「精灵详情点『详情』必 SIGSEGV」。反编译把整条链一次给全，
+不用再猜（地址 `0x01fa34d4` / `0x01fa35a4`，都在
+`reverse/code/readable/TK_GerManager/`）：
 
 ```c
-// TK_GerManager::cs_ger_intelligence_up_preview(unsigned long)
-plVar1 = operator new(0x40);            // SocketRequest
-cocos2d::CCObject::CCObject();
-*plVar1 = 0x29f78b0;                    // vtable
-puVar2 = operator new(0x28);            // SerBuffer
-...
-SerBuffer::WriteBegin();
-SerBuffer::WriteUINT8 (puVar2, 0);
-SerBuffer::WriteUINT16(puVar2, 0x2902); // cmd
-SerBuffer::WriteUINT64(puVar2, param_2);// payload = gerUID，只有一个 u64
-SerBuffer::WriteEnd();
-*(undefined2 *)(plVar1 + 4) = 0x2903;   // 期望应答 cmd（SocketRequest+0x20）
-SocketClient::Send(instance, plVar1);
+// caller: PM_NodeGerIntelligence::onDetailClick   ← 「详情」按钮
+undefined8 _thiscall cs_ger_intelligence_up_preview(TK_GerManager *this, ulong gerUID)
+{
+  req = operator_new(0x40);                      // SocketRequest
+  buf = operator_new(0x28);                      // SerBuffer
+  SerBuffer::WriteBegin(buf);
+  SerBuffer::WriteUINT8 (buf, 0);
+  SerBuffer::WriteUINT16(buf, 0x2902);
+  SerBuffer::WriteUINT64(buf, gerUID);           // 只有一个字段
+  SerBuffer::WriteEnd(buf);
+  *(u16 *)(req + 0x20) = 0x2903;                 // 期望应答 cmd
+  SocketClient::Send(SocketClient::getInstance(), req);
+}
+
+// reply: 由 TK_GerManager::onServerMsgRecv 派发
+void _thiscall sc_ger_intelligence_up_preview(TK_GerManager *this, SerBuffer *buf)
+{
+  SerBuffer::ReadUINT64(buf, &gerUID);
+  ger = getGerDataByUID(this, gerUID);
+  CCArray::removeAllObjects(*(CCArray **)(ger + 0x120));   // 属性数组在 GerData+0x120
+  SerBuffer::ReadUINT16(buf, &n);
+  for (n) {
+    attr = operator_new(0x20);                   // TK_ZItemAttribute
+    TK_ZItemAttribute::Read(attr, buf);
+    CCArray::addObject(*(CCArray **)(ger + 0x120), attr);
+  }
+}
 ```
 
-结论：**请求 `0x2902` = 单个 `u64` gerUID，应答是 `0x2903`**（不是 `0x2902` 之后
-顺延的猜测值，也不是带 status 的结构）。应答方 `sc_*` 的形状等完整分析跑完再取。
+`TK_ZItemAttribute::Read`（`readable/TK_ZItemAttribute/Read.c`，6 字节/条）：
+
+```c
+SerBuffer::ReadUINT8 (buf, this + 0x18);   // slotIndex
+SerBuffer::ReadUINT8 (buf, &raw);          // 服务端 attr id
+this[0x19] = PM_DataHelper::serverAttrToClientAttr(raw);
+SerBuffer::ReadUINT32(buf, this + 0x1c);   // value
+```
+
+所以线上布局是：
+
+```
+0x2902  in : u64 gerUID
+0x2903  out: u64 gerUID
+             u16 n
+             n × { u8 slotIndex, u8 type(服务端 id), u32 value }
+```
+
+`serverAttrToClientAttr` 是 30 对静态表（`DAT_0247a4f8`，60 个 int，
+
+```python
+struct.unpack_from('<60i', elf, 0x247a4f8 - 0x100000)
+```
+
+），已经 dump 出来并落在 `PM_DataHelper/serverAttrToClientAttr.c`：
+
+```
+2→1 3→2 4→11 5→12 6→7 7→8 8→9 9→10 10→13 11→14 12→15 13→16 14→3 15→4
+16→5 17→6 18→21 19→22 20→17 21→18 22→19 23→20 24→23 25→24 26→25 27→26
+28→27 29→28 61→34 62→35
+```
+
+**下一步照这个实现 0x2903 即可**，`getGerDataByUID` 找不到时的分支还要再看一眼
+（`lVar2 + 0x120` 在 `lVar2 == 0` 时就是那个 `fault 0x120`）。
 
 ## 6. 下一步
 
-1. 等 `reverse/ghidra/` 的完整分析跑完（日志 `/tmp/ghidra_analyze3.log`，
-   完成标志是 `REPORT: Save succeeded`）。
-2. 跑 §2 的 ③ ④（`filter=""`），得到全库 `readable/`。
-3. 之后新增能力的顺序：`sc_*`/`cs_*` 的布局（服务端照着写）→ `TK_RoleData`
+1. ~~等完整分析~~ **已完成**（900 s）；~~跑全库反编译~~ **已完成**
+   （91,819 个函数，350 s，`reverse/code/readable/`）。
+2. 之后新增能力的顺序：`sc_*`/`cs_*` 的布局（服务端照着写）→ `TK_RoleData`
    的字段偏移 → 各 `PM_*Manager` 的数据模型。
-4. `Probe.java` / `NoreturnProbe.java` 是诊断工具，不是流水线的一部分；
+3. `Probe.java` / `NoreturnProbe.java` 是诊断工具，不是流水线的一部分；
    怀疑某个函数边界或非返回性时再跑。
+4. 增量重跑用 `bash server/tools/decompile_all.sh <类名>`；工程已经是分析过的，
+   只反编译目标类只要几秒。

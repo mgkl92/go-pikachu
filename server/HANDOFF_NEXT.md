@@ -268,20 +268,28 @@ PreReadString          0x1129074
   `pkill -f analyzeHeadless` 杀不掉分析，要 `pkill -9 -f ghidra.Ghidra`
   （本轮真出现过两个分析同时改一个工程）；`-noanalysis` 出来的名字是 mangled。
 
-**第一个战果（已落 `2108762`）**：`cs_ger_intelligence_up_preview` 的布局直接读出来了——
+**第一个战果：① 那一刀已经齐了。** 完整分析 900 s + 全库反编译 350 s 之后，
+`reverse/code/readable/TK_GerManager/` 里三个函数的布局一次读全：
 
 ```
-0x2902  in : u64 gerUID                     （只有一个字段）
-0x2903  out: 期望应答 cmd（SocketRequest+0x20）
+调用点  PM_NodeGerIntelligence::onDetailClick      ← 「详情」按钮
+0x2902  in : u64 gerUID
+0x2903  out: u64 gerUID, u16 n,
+             n × { u8 slotIndex, u8 type(服务端 id), u32 value }
+属性数组在 GerData+0x120；type 由 PM_DataHelper::serverAttrToClientAttr 映射
+（30 对静态表，已 dump：2→1 3→2 4→11 … 61→34 62→35）
 ```
 
-这就是 §5.0.0 排队里的 ① 那个「详情页必 SIGSEGV」的命令。**下一步就是照它实现
-`0x2903` 的应答**，`sc_ger_intelligence_up_preview` 的字段顺序等完整分析跑完再取
-（它的反编译体在 `-noanalysis` 下会被非返回的 `__stack_chk_fail` 带串，别用那一版）。
+`TK_ZItemAttribute::Read` 只读 3 个字段（6 字节/条），代码在
+`readable/TK_ZItemAttribute/Read.c`。**所以下一步就是照这个实现 0x2903**，剩下唯一
+要确认的是 `getGerDataByUID` 返回 0 时的分支（`lVar2 + 0x120` 就是那个
+`fault 0x120` —— 客户端对未知 gerUID 没有保护，服务端必须永远回一条合法的 ger）。
 
-**下一步顺序**：等完整分析（日志 `/tmp/ghidra_analyze3.log`，完成标 `REPORT: Save
-succeeded`）→ 跑全库反编译 → 然后 `sc_*`/`cs_*` 布局 → `TK_RoleData` 字段偏移 →
-各 `PM_*Manager` 数据模型。模拟器/frida 从此是**回归验证**，不是唯一信息来源。
+**流水线已完工**（不是"在跑"）：完整分析 900 s / 全库反编译 350 s / 91,819 个函数 /
+326 MB 可读 C / 6 个失败 / mangled 未命中 0。增量重跑
+`bash tools/decompile_all.sh <类名>` 只要几秒。
+**下一步顺序**：`sc_*`/`cs_*` 布局 → `TK_RoleData` 字段偏移 → 各 `PM_*Manager`
+数据模型。模拟器/frida 从此是**回归验证**，不是唯一信息来源。
 
 ### 5.0.A 客户端侧自建 UI（最小验证已过，下一个真交付）
 
@@ -1056,9 +1064,9 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 - **本轮（客户端代码还原流水线，2026-11-12 06:2x–07:xx）**：**没动服务端代码**、
   没动库、没冷启动客户端。新增 `ghidra-scripts/{DecompileAll,Probe,NoreturnProbe}.java`
   + `tools/{elf_symbol_sizes,decompile_index}.py` + `reverse/CODE_MAP.md`。
-  **Ghidra 工程 `reverse/ghidra/`（已 gitignore）里挂着一次完整分析**，07:0x 起，
-  日志 `/tmp/ghidra_analyze3.log`，完成标 `REPORT: Save succeeded`；跑完就能按
-  CODE_MAP §2 ③④ 出全库。**停分析必须 `pkill -9 -f ghidra.Ghidra`**
+  **Ghidra 工程 `reverse/ghidra/`（已 gitignore）现在是"分析完成"状态**（900 s，
+  91,819 个函数，无 lock 文件），全库反编译也已跑完（`reverse/code/`，350 s）；
+  增量重跑用 `bash tools/decompile_all.sh <类名>`。**停分析必须 `pkill -9 -f ghidra.Ghidra`**
   （`pkill -f analyzeHeadless` 只杀 bash 包装，本轮因此出现过两个分析同时改一个
   工程，已清理并验过工程完好：`-process -noanalysis` + `Probe.java TK_GerManager 1`
   仍报 84,368 个函数）。
