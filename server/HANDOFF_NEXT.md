@@ -1106,16 +1106,18 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 - **本轮（批 0 收尾：资质 + 进化定案 + 精灵记录修复，2026-11-12 12:5x–15:2x）**：
   **改了服务端代码**（`world.cpp` 的 `WriteGerSnapshot` / `OnGerIntelligencePreview` /
   新增 `OnGerUpIntelligence` + `PushItemCounts` / `PushGerRemoved`、`catalog` 读两张资质表、
-  `repository` schema v25 的两列、`world.hpp` 常量），所以 **12381 已是本轮最终二进制**
-  （收尾时 `pkill` + `tools/m5_launch.sh` 自己起的，schema **v25**，日志有
-  `[catalog] 85 资质 levels (1..85), 2 资质 exp items`）。
+  `repository` schema v25 的两列、`world.hpp` 常量），所以 **12381 跑的就是 HEAD 的二进制**
+  （15:01 用 `pkill` + 直接 `./build/pkq-server --port 12381 ... --db data/pkq.db` 重启，
+  schema **v25**，日志有 `[catalog] 85 资质 levels (1..85), 2 资质 exp items`）。
+  **这次重启没跟冷启动，客户端那条会话已经死了**（心跳会重连但不会重发
+  `cs_account_login`），下次要真机验先 `bash tools/m5_launch.sh`。
   基线全绿：build / self-test / ctest / vs **168** ×2 / pc **138**。
   **`data/pkq.db` 本轮被写过**（真机验资质需要播数据，已备份到
   `/tmp/pkq.db.bak_before_intel`）：角色 `vsh11106`(id 1) 的妙蛙种子被推到
   **资质 21 / 17000**，喂掉两只祭品（id 49、50），背包多了 20326/20328 的消耗残留
   （现在 20326 = 2）。要回到干净状态就 `cp /tmp/pkq.db.bak_before_intel data/pkq.db`
   （那是 v24，新二进制启动时会自动迁到 v25）。
-  客户端冷启动后停在**主城 → 队伍 → 精灵「进化」tab**（pid 变了，会话活着）；
+  真机验证时客户端停在**主城 → 队伍 → 精灵「进化」tab**（那是重启服务端之前的状态）；
   模拟器本轮**自己死过一次**（qemu 消失），已按 §8 的老办法重启。
   frida 侧新增两个一次性探针（在 `/tmp`，没入仓）：`ger_dump.py`（读
   `TK_GerManager+0x168` 的精灵 map）、`intel_up.py`（在 GL 线程里直接发 0x2900）。
