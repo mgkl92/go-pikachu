@@ -609,6 +609,41 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 资质 curve and its exp items (xml/ger_intelligence/*). Both files are TSV
+  // with three header lines (name / 中文名 / INT|STRING types), so only a row
+  // whose first cell is purely numeric is data -- the same rule as
+  // ger_handbook_task above.
+  {
+    const auto is_numeric = [](const std::string& cell) {
+      return !cell.empty() && std::all_of(cell.begin(), cell.end(), [](unsigned char c) {
+        return std::isdigit(c) != 0;
+      });
+    };
+    const TsvTable levels =
+        ParseTsv(ReadFile(decoded_dir + "/xml/ger_intelligence/ger_intelligence_level"));
+    for (const std::vector<std::string>& row : levels.rows) {
+      if (row.size() < 4 || !is_numeric(row[0])) continue;
+      GerIntelligenceLevelProto level;
+      level.level = static_cast<uint8_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      level.exp = static_cast<uint32_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+      level.desc = row[2];
+      level.attr_addition = static_cast<uint32_t>(std::strtoul(row[3].c_str(), nullptr, 10));
+      // The client indexes this table by level, so a gap would shift every
+      // following row; the build has 1..85 with no holes.
+      if (level.level != intelligence_levels_.size() + 1) continue;
+      intelligence_levels_.push_back(std::move(level));
+    }
+    const TsvTable items =
+        ParseTsv(ReadFile(decoded_dir + "/xml/ger_intelligence/ger_intelligence_item"));
+    for (const std::vector<std::string>& row : items.rows) {
+      if (row.size() < 2 || !is_numeric(row[0])) continue;
+      const uint32_t item_id = static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      if (item_id == 0) continue;
+      intelligence_item_exp_[item_id] =
+          static_cast<uint32_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -632,6 +667,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu pokedex forms over %zu spirits / %zu areas, %zu collect tasks\n",
               pokedex_forms_.size(), pokedex_forms_by_ger_.size(), pokedex_area_gers_.size(),
               pokedex_tasks_.size());
+  std::printf("[catalog] %zu 资质 levels (1..%u), %zu 资质 exp items\n",
+              intelligence_levels_.size(),
+              intelligence_levels_.empty() ? 0u : intelligence_levels_.back().level,
+              intelligence_item_exp_.size());
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
     std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
                 chance->cost_type, chance->prices.size(), chance->prices.front());
@@ -687,6 +726,16 @@ const std::vector<uint32_t>& Catalog::DungeonsOfChapter(uint32_t chapter_id) con
 
 const StageProto* Catalog::StageByIndex(size_t index) const {
   return index < stages_.size() ? &stages_[index] : nullptr;
+}
+
+uint8_t Catalog::GerIntelligenceLevelForExp(uint64_t exp) const {
+  if (intelligence_levels_.empty()) return 1;
+  uint8_t level = 1;
+  for (const GerIntelligenceLevelProto& row : intelligence_levels_) {
+    if (exp < row.exp) break;
+    level = row.level;
+  }
+  return level;
 }
 
 }  // namespace pkq

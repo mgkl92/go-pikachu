@@ -11,7 +11,7 @@
 |---|---|---|
 | `0x2711` | `TK_LayerFirstLogin::sc_account_login` | `u16 code`, `u8 flag1`, `u8 flag2`, `u8 flag3`… |
 | `0x2775` | `TK_RoleData::sc_role_info` | `u32 uid`, `str name`, `u8 sex`, `str desc`, `u32`, `u16 level`, `u64`×3（经验/金币/徽章）, `u32`（钻石）, … 共 62 字段，见「追加四」 |
-| `0x28a1` | `TK_GerManager::sc_ger_info` | `u16 a`, `u16 b`, `u16 count`, 每只 `u64 uid` + `GerData::copyData` 31 字段 |
+| `0x28a1` | `TK_GerManager::sc_ger_info` | `u16 a`, `u16 b`, `u16 count`, 每只 `u64 uid` + `GerData::copyData` **16 字段 / 78 字节** |
 | `0x28b0` | `TK_GerManager::sc_ger_detail` | `u64 uid`, `u16` |
 | `0x27d9` | `PM_AbsolvedInterface::sc_battle_progress` | `u16`, `u16`, `u16`, `u16`, `u16`×3, `u8`, `u8` |
 | `0x27db` | `PM_ChapterInterface::sc_battle_info` | `u8`, `u16`, … |
@@ -76,11 +76,13 @@ if (b <= a) {
     GerData::create(buf, true)   // -> GerData::copyData
 }
 ```
-`GerData::copyData` 的 31 个字段：
+`GerData::copyData` 的 **16** 个字段（2026-11-12 逐条沿成功路径重发，见「追加十四」）：
 
 ```
-u64, u16, u16, u16, u64, u64, u128, u64, u16, u16, u64, u64, u128, u64, u64,
-u16, u8, u32, u8, u16, u32, u16, u8, u32, u32, u32, u32, u8, u8, u64, u16
+u64, u16, u16, u16, u64, u64, u128, u64, u64,
+u16 (觉醒行) , u16 (伤害率行),
+u32, u32, u8, u8, u64,
+u16 (命格行)
 ```
 （`u128` 是 `ReadUINT128`，通常用于大整数/哈希。）
 
@@ -135,7 +137,12 @@ u8, u64, u32
 
 ---
 
-## 追加一：`GerData::copyData` 的 31 字段（精灵结构）
+## 追加一：`GerData::copyData` 的字段（精灵结构）——**已被追加十四取代**
+
+> **2026-11-12 更正**：下面这张表是从反编译文本里**线性扫** `Read*` 得到的，把失败路径
+> 里重复的读也算进去了（`u128` 出现两次就是症状），所以列了 31 个字段 / 151 字节。
+> 真实布局是 **16 个字段 / 空列表 78 字节**（含 uid 86），见「追加十四」。新区间
+> `u16 u16` 之后全部错位 65 字节——只有一只精灵时看不出来，第二只就会解析成垃圾。
 
 反编译 703 行，按 **GerData 内存偏移**排序（偏移单调 = 序列化顺序的最佳代理）：
 
@@ -329,14 +336,64 @@ repeat count:
 | 0x27b3 | `sc_role_update_ticket` | 券 |
 | 0x27c0/0x27c3/0x27cb | practiceland / pvppoint / honor | 各自代币 |
 
-## 追加五：`GerData` 31 字段的读取类型序列（权威顺序）
+## 追加十四：`GerData` 的 16 字段（权威，2026-11-12 重写）
+
+旧版（上面「追加一」）是线性扫描的产物。正确做法同「追加四」：`GerData::copyData
+@0x1fae0a8` 的每条 `Read*` 都是「读 → 成功则跳到函数尾部的 store 块 → store 完再跳回
+下一条读」，所以只有沿成功边遍历到的 16 条才是线上的字段：
 
 ```
-u64, u16, u16, u16, u64, u64, u128, u64, u16, u16, u64, u64, u128, u64, u64,
-u16, u8, u32, u8, u16, u32, u16, u8, u32, u32, u32, u32, u8, u8, u64, u16
+u64  gerID                    （sc_ger_info 自己读；copyData(buf,true) 跳过）
+u16  gerTypeID     +0x140
+u16  gerQuallity   +0x142
+u16  gerLevel      +0x130
+u64  gerAttack     +0x148
+u64  gerHpMax      +0x150
+u128 gerFightPower +0x158     （SerBuffer::ReadUINT128 先高 64 位）
+u64  gerExp        +0x168
+u64  gerProMean    +0x170
+u16  觉醒行数  n  (+ n × {u8 slot, u32, u8, u16 m, m × u32})
+u16  伤害率行数 n (+ n × {u8 type, u32 generalRate, u32 uniqueRate})
+u32  skinID        +0x1a4
+u32  speed         +0x180
+u8   artifactLevel +0x184
+u8   intelligenceLv +0x1a8
+u64  intelligenceExp +0x1b0
+u16  命格行数 n    (+ n × TK_ZItemAttribute::Read = {u8, u8, u32})
 ```
 
-前 14 个已确定语义（见「追加一」），第 15–31 个对应 `setType`/`setGeneralRate`/`setUniqueRate`/`setSkinID`/`setSpeed`/`setArtifactLevel`/`setGerIntelligenceLv`/`setGerIntelligenceExp` 等，但**顺序与类型的精确配对未定**。
+空列表时**78 字节**（含 uid 86）。旧实现写 151 字节：前 54 字节的偏移恰好相同
+（所以等级/星级/攻击/生命/经验一直看着对），尾巴多 65 字节，**第二只精灵就会从第一只
+的中段开始解析**。修好后真机两只精灵的 uid/type/star/level/intelLv/intelExp 全部与库
+一致（`M18_GROWTH.md` §4.3）。
+
+`artifactLevel` 必须 ≥ 1：0 会让布阵页拿 -1 去索引宝物表。
+
+## 追加十五：`0x2900` / `0x2901` 资质（aptitude）
+
+```
+0x2900 cs_ger_up_intelligence
+  u64 gerUID, u64 materialGerUID, u32 itemId
+
+0x2901 sc_ger_up_intelligence   (TK_GerManager @0x1fa3070)
+  u8  status       0 = 成功（和 0x28b7/0x28b9 的 1 = 成功相反）
+  status == 0 时：u64 gerUID, u8 intelligenceLv, u64 intelligenceExp
+```
+
+模型与真机读数见 `M18_GROWTH.md` §4.2；`0x2903` 的行是
+`{u8 slotIndex, u8 serverAttrId, u32 value}`，`serverAttrId` 走
+`serverAttrToClientAttr`（攻击 = 2、生命 = 3）。
+
+## 追加十六：`0x28be sc_ger_del`（删精灵帧）
+
+```
+u16 count, count × u64 gerUID     // TK_GerManager::sc_ger_del @0x1fad514
+                                  // → removeGerByUID 每一条
+```
+
+`0x28B9`（升星）不需要它——`sc_ger_up_rank` 自己会 `removeGerByUID(material)`；
+`0x2901` 需要，因为它只带 level/exp，祭品得单独通知（`PM_NodeGerIntelligence::
+onServerMsgRecv` 用 `getGerDataByUID(副宠) == null` 来清空副宠格子）。
 
 ---
 
@@ -509,7 +566,7 @@ vtable 槽位给出**名字**和**声明顺序**，但服务端的**写入顺序
 
 匹配规则：`cs_xxx` → `sc_xxx`，优先**同一 owner 类**（如 `Proto_maze::cs_maze_buy` → `Proto_maze::sc_maze_buy`），否则取任意同名后缀。
 
-## 追加五：`0x2975 sc_item_new`（增量道具帧）
+## 追加八：`0x2975 sc_item_new`（增量道具帧）
 
 **别用 `0x2984`/`0x296A` 刷背包**：`ItemManager::sc_item_bag @0x1db0094` 在 `b == 1` 时先
 `CCArray::removeAllObjects` + `_M_erase` 把**所有** `ItemData` 删掉重建

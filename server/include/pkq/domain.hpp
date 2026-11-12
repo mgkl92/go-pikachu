@@ -17,6 +17,13 @@ struct Ger {
   uint8_t star = 0;
   uint16_t level = 1;
   uint32_t exp = 0;
+  // 资质 (aptitude): `intelligence_lv` is a 1-based row of
+  // xml/ger_intelligence/ger_intelligence_level and `intelligence_exp` is the
+  // cumulative exp behind it (GerData+0x1a8 / +0x1b0 on the wire). The client
+  // looks the level up in that table and bails out on an unknown level, so the
+  // value is never allowed to drop to 0.
+  uint8_t intelligence_lv = 1;
+  uint64_t intelligence_exp = 0;
 };
 
 struct ItemStack {

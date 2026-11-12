@@ -7801,3 +7801,79 @@ second/batch/up_rank/pinkger，是**升星**）、`TK_LayerGerCommand`
 **下一步（确定入口）**：`PM_NodeFormationGerRankUpCostIcon`（素材格）的 `init` 里
 有 `ItemManager::getItemEntityCount` + `getItemTempleteByID`，从那里读出它要的
 item id → 播进 `data/pkq.db` 的 `item` 表 → 冷启动 → `frida_send_probe.py` 抓包。
+
+---
+
+## 2026-11-12 批 0 收尾：资质模型 + 「进化」定案 + 精灵记录 151→78
+
+**这一节是上一节（进化 tab 负结果）的更正与新证据**，规格已落 `M18_GROWTH.md` §4.2/§4.3。
+
+**1. 「进化」不用再抓包——它就是 `0x28B8`。** 反编译链条：
+
+```
+PM_LayerFormationMain::onEvoClick @0x163806c → *(this+0x1d8) = 7, resetMenuSelect(...,3)
+PM_LayerFormationMain::RefreshCurrentLayer @0x1636680 case 7
+   → PM_NodeGerRankUpNewPanel::create(gerUID, cardNode, delegate)
+PM_NodeGerRankUpNewPanel::onCommit @0x1b4e804
+   材料数组(this+0x288) 为空 → return；否则 cs_ger_up_rank(uid, 材料[0])
+```
+
+真机复核：点 `(397,1300)` 后 `frida_ui_text.py --nodes` 打出的类名是
+`PM_NodeGerRankUpNewPanel` + `PM_NodeGerRankUpInfo`。上一节「已排除」的第一个类
+**正是**这个 tab 的面板——本客户端把「进化」和「升星」放在同一个面板
+（`sc_ger_up_rank` 的成功动画在品质 9/0x13/0x18/0x1d 时叫 `"evolution"`）。
+
+**2. 资质（aptitude）模型来自客户端自己的表**，不用发明规则：
+
+- `xml/ger_intelligence/ger_intelligence_level`：85 行，`exp` 是**累计**阈值
+  （`PM_NodeGerIntelligence::onResetWnd` 的画法 `(exp-level.exp)/(next.exp-level.exp)`），
+  `attr_addition` 是万分比（100 = +1%，面板印 `×0.01`）；
+- `xml/ger_intelligence/ger_intelligence_item`：20327 → 5000、20328 → 10000，
+  即经验**倍率** ×1.5 / ×2.0；
+- 代价 10× 20326（`"%d/10"` + `canIntelligenceUp` 的 `>9`）；
+- 公式（面板自己的投影）：`gain = 祭品.exp × (exp_addition/10000 + 1)`，
+  `目标.exp += gain`，等级查表。
+
+服务端：`World::OnGerUpIntelligence`（0x2900 → 0x2901，**status 0 = 成功**，
+和 0x28b7/0x28b9 相反）、`Catalog` 两张表、`ger.intelligence_lv/exp`（schema v25）、
+`0x2903` 的加成行（攻击 = server attr 2、生命 = server attr 3）、
+成功后补 `0x2976`（新道具数）+ `0x28be sc_ger_del`（删祭品）。
+
+**3. 精灵记录的真实长度：78 字节（含 uid 86），不是 151。**
+`GerData::copyData @0x1fae0a8` 的 16 个顶层字段，逐条沿**成功路径**重读：
+`u16 type, u16 qual, u16 level, u64 attack, u64 hp, u128 power, u64 exp, u64 proMean,
+u16 觉醒行, u16 伤害率行, u32 skin, u32 speed, u8 artifact, u8 intelLv, u64 intelExp,
+u16 命格行`。旧表是线性扫描（把失败路径重复的读也数了，`u128` 出现两次就是证据），
+前 54 字节偏移恰好相同，所以单精灵一直看着对；**多精灵时第二只会从第一名中段开始解析**。
+真机用 `TK_GerManager+0x168` 的 `std::map` 直接读回来核对：
+
+```
+{'count': 2, 'gers': [
+  {'uid': 0x1,  'type': 5020, 'qual': 5, 'level': 7, 'intel_lv': 19, 'intel_exp': 15000},
+  {'uid': 0x31, 'type': 5020, 'qual': 5, 'level': 7, 'intel_lv': 3,  'intel_exp': 500}]}
+```
+
+两只全对。
+
+**4. 真机读数（2026-11-12 14:2x–15:0x，冷启动后 `队伍(94,2119)` → `资质(543,1300)`）**：
+
+| 动作 | 客户端 | 服务端 |
+|---|---|---|
+| 开面板 | `精英IV` / `属性加成：18.00%` / `1240/1540` / `星之石 12/10` / 副宠门槛 `稀有IV` | — |
+| 点「详情」(89,483) | 详情层 `资质属性加成统计`：`攻击: 70`、`生命: 262` | `preview ... level=19 rows=2 attack+70 hp+262` |
+| 发 0x2900(1,50,20328) | `准神I` / `属性加成：20.00%` / `60/1740`；精灵数 2→1 | `up_intelligence ... status=0 level=21 exp=17000 +1000` |
+| 同上之后 | `getItemEntityCount(20326)=2`、`(20328)=1`；切 tab 后 `星之石 2/10` | — |
+
+**踩的坑（新）**：
+
+1. **frida 偏移 = Ghidra vaddr − 0x100000**。写成 `base.add(0x1fa4df0)` 会落到别的函数，
+   症状统一是 `Error: access violation accessing 0x1`（浪费了两轮探针）。
+2. **`NativeFunction` 不能在 frida 自己的 JS 线程里调**（`setTimeout` 里也不行），
+   必须在 `Interceptor.onEnter`（GL 线程）同步执行——和 `CLIENT_HARNESS.md` §9 同一条。
+3. **`0x2903` 的行必须发服务端属性 id**：发客户端 id 2 会命中
+   `serverAttrToClientAttr` 的键被映射成 1，于是两行都印「攻击」（真机踩到）。
+4. **push 是应答之后才发的**：`0x2901` 的处理器当场重画面板，所以「星之石」原地还是
+   旧值，切 tab 重画才更新（`ItemManager` 里的数已经是对的了）。
+5. `TK_GerManager` 的 `std::map` 在 **+0x168**（不是 +0x160）：
+   color@+0、parent@+8、left@+0x10、right@+0x18、count@+0x20，节点 key@+0x20 /
+   `GerData*`@+0x28。

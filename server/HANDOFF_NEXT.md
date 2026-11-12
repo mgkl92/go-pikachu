@@ -28,27 +28,35 @@
 `role_daily` + 条件 `131` 买体力 / `145` 消耗钻石；**世界首领时段** `3004`/`3003`
 + `PKQ_DAILY_CLOCK`；**任务变化推送** 0x4E8C，计数器一动就推受影响的日常行 /
 20 个宝箱行，开着的面板和宝箱当场刷新，不用冷启动；顺带修了日常任务隔天重领
-不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v24**。
+不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v25**。
 **M17 图鉴收藏切片 1 已落地**（`cs_gather_manual_info` 0x2D59 → 0x2D5A：83 条收集任务 +
 四个宝箱标记；`cs_gather_manual_info_for_tag` 0x2D54 → 0x2D55：一个 tab 的形态位图），
 只读、schema 不变；协议 160 条断言全绿，真机用 `tools/frida_pokedex_state.py` 验过
 客户端把两帧解析进 `PM_PokedexManager`。**面板本身仍打不开**（只有战役层会
 `PM_LayerPokedex::create`，主城底栏开的是宝典），领取/推送/宝箱映射是下一刀，见
 `M17_POKEDEX.md` §4。
-**M18 批 0 第一刀已落地**：`cs_ger_intelligence_up_preview` 0x2902 回显精灵 uid +
-0 行属性，修掉「详情」页必崩（fault 0x120）；规格 `M18_GROWTH.md`，总路线 `PLAN_B.md`。
+**M18 批 0 已全部收口（2026-11-12）**：`0x2902` 资质预览（现在带行）、升级 `0x28B6`、
+升星/进化 `0x28B8`、**资质 `0x2900`** 四条命令都在，各有真机读数；schema v25；规格
+`M18_GROWTH.md`（§4.1 升级/升星、§4.2 资质与「进化」归属、§4.3 精灵记录布局），
+总路线 `PLAN_B.md`。三件事要点：
 
-**进化 tab 的定位：负结果但已收口**（`CLIENT_HARNESS.md` §11）。新增出帧探针
-`tools/frida_send_probe.py`（hook `SocketClient::Send`，打印 cmd/期望应答/长度/body/
-调用者）。实测：在成长面板切到「进化」、连点「进化」和「素材 +」，**30 秒一帧都不发**
-（只有心跳 `0x271d`）——它是"材料不足就不发"的客户端逻辑，和 `M18_GROWTH.md` §5 一致。
-已排除 4 个候选类，下一步入口写在 `CLIENT_HARNESS.md` §11 末尾（从
-`PM_NodeFormationGerRankUpCostIcon::init` 反推要播哪个 item）。
+1. **「进化」tab 的确认命令就是 `0x28B8`**（不用再抓包）：`PM_LayerFormationMain::
+   onEvoClick` 把子页设为 7 → `RefreshCurrentLayer` case 7 建
+   `PM_NodeGerRankUpNewPanel` → `onCommit` 材料数组非空时 `cs_ger_up_rank`；真机点
+   `(397,1300)` 打类名也是这个面板。上一轮判「材料不足不发包」是对的，只是漏了
+   「材料」= 手里另一只同型精灵。
+2. **资质模型**用了客户端自己的表（`xml/ger_intelligence/ger_intelligence_level` 85 行
+   累计阈值 + `_item` 的 20327/20328 倍率）：代价 10× 20326，祭品精灵的资质经验 ×
+   道具倍率进目标经验池，等级查表。成功再补两帧 push：`0x2976` 新道具数 + `0x28be`
+   删祭品（`0x28b9` 不需要，它自己删）。
+3. **精灵记录是 78 字节，不是 151**（旧表是线性扫描把失败路径的读也数了）：前 54 字节
+   偏移一样，所以单精灵一直看着对；**两只精灵时第二只会错位**，本轮播第二只才暴露。
 
 **批 0 第二刀（成长确认命令）已落地**：升级 `cs_ger_eat` 0x28B6 → `sc_ger_eat`
 0x28B7（`{u64 uid, u32 berry, u32 n}`，每果 100 经验、按 `100+50*level` 升级）与
 升星 `cs_ger_up_rank` 0x28B8 → `sc_ger_up_rank` 0x28B9（`{u64 uid, u64 material}`，
-吃同型同星材料、`star+1`）。成功/拒绝/落库/重启共 **6 条**新断言（vs 164、pc 133）。
+吃同型同星材料、`star+1`）。成功/拒绝/落库/重启共 **6 条**新断言（当日 vs 164、pc 133；
+本轮批 0 收尾后是 **168 / 138**）。
 **顺手修了一个真 bug**：`Repository::SaveGers` 原来只 INSERT/UPDATE 不删行，从
 `role->gers` 移除的精灵会在下次登录被 `LoadGers` 复活（升星材料等于白送），现在对账删除。
 规格见 `M18_GROWTH.md` §4.1。
@@ -273,6 +281,23 @@ PreReadString          0x1129074
 ---
 
 ## 5. 下一步（带判据）
+
+**当前指针（2026-11-12 批 0 收尾后）**：批 0 已关，下一刀按 `PLAN_B.md` §3 的顺序是
+**批 1 转生**（解锁道馆 11–16）。侦察入口（不要猜、不要播材料试）：
+
+```bash
+# 1. 先查命令号与处理函数
+python3 tools/proto_extract.py --code reverse/code --cmd 0x28fc   # cs_ger_second_transmigration
+# 2. 再读可读代码（反编译产物；类名 = 目录名）
+cat reverse/code/readable/TK_GerManager/cs_ger_second_transmigration.c
+ls reverse/code/readable | grep -i "ger_rank_god\|supergeneral\|godforge"
+# 3. 表在 reverse/work/decoded_xb/xml/ger_intelligence/ 这种 TSV 里找
+```
+
+也可以先做「批 2 图鉴切片 2」（`0x2D5B` 领取已在协议里，缺 state 枚举与宝箱映射，
+`M17_POKEDEX.md` §4），它比转生小得多。**另一个待办**：`0x28B1 sc_ger_detail` 的帧
+仍是我们自己拼的（真实是 `u64` + 16 个属性值 + 行数，见 `M18_GROWTH.md` §5 第 6 条），
+影响「属性」子页明细。
 
 ### 5.0.B 客户端代码还原（流水线已通，长杆在跑）
 
@@ -1078,7 +1103,23 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 0 第二刀：升级/升星，2026-11-12 11:0x–11:4x）**：**改了服务端代码**
+- **本轮（批 0 收尾：资质 + 进化定案 + 精灵记录修复，2026-11-12 12:5x–15:2x）**：
+  **改了服务端代码**（`world.cpp` 的 `WriteGerSnapshot` / `OnGerIntelligencePreview` /
+  新增 `OnGerUpIntelligence` + `PushItemCounts` / `PushGerRemoved`、`catalog` 读两张资质表、
+  `repository` schema v25 的两列、`world.hpp` 常量），所以 **12381 已是本轮最终二进制**
+  （收尾时 `pkill` + `tools/m5_launch.sh` 自己起的，schema **v25**，日志有
+  `[catalog] 85 资质 levels (1..85), 2 资质 exp items`）。
+  基线全绿：build / self-test / ctest / vs **168** ×2 / pc **138**。
+  **`data/pkq.db` 本轮被写过**（真机验资质需要播数据，已备份到
+  `/tmp/pkq.db.bak_before_intel`）：角色 `vsh11106`(id 1) 的妙蛙种子被推到
+  **资质 21 / 17000**，喂掉两只祭品（id 49、50），背包多了 20326/20328 的消耗残留
+  （现在 20326 = 2）。要回到干净状态就 `cp /tmp/pkq.db.bak_before_intel data/pkq.db`
+  （那是 v24，新二进制启动时会自动迁到 v25）。
+  客户端冷启动后停在**主城 → 队伍 → 精灵「进化」tab**（pid 变了，会话活着）；
+  模拟器本轮**自己死过一次**（qemu 消失），已按 §8 的老办法重启。
+  frida 侧新增两个一次性探针（在 `/tmp`，没入仓）：`ger_dump.py`（读
+  `TK_GerManager+0x168` 的精灵 map）、`intel_up.py`（在 GL 线程里直接发 0x2900）。
+- **旧记录（批 0 第二刀：升级/升星，2026-11-12 11:0x–11:4x）**：**改了服务端代码**
   （`world.cpp` 两个 handler + `world.hpp` 常量 + `repository.cpp` 的 `SaveGers`
   对账删除），所以 **12381 上跑的是旧二进制**：要真机验必须先
   `pkill -f "pkq-server --port 12381"` 再 `bash tools/m5_launch.sh`。

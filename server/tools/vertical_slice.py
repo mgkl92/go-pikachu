@@ -177,6 +177,10 @@ CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 # 批 0 成长确认：升级 0x28B6 -> 0x28B7、升星 0x28B8 -> 0x28B9.
 CMD_GER_EAT = 0x28B6
 CMD_GER_UP_RANK = 0x28B8
+# 资质确认 0x2900 -> 0x2901 {u8 status, [u64 uid, u8 lv, u64 exp]}
+CMD_GER_UP_INTELLIGENCE = 0x2900
+GER_INTELLIGENCE_ITEM = 20326   # 资质道具, ten per upgrade
+GER_INTELLIGENCE_EXP_ITEM = 20327  # 资质经验道具 (+5000 万分比)
 EXP_POTION_ITEM = 32128      # 经验果, the five the role is created with
 CMD_BATTLE_PROGRESS = 0x27D9
 CMD_BATTLE_INFO = 0x27DB
@@ -379,7 +383,10 @@ class Client:
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
                                0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x2976, 0x3088,
-                               0x4E8C):
+                               0x4E8C,
+                               # 0x28BE sc_ger_del: the 资质 upgrade spends a
+                               # sacrificed spirit and announces it separately.
+                               0x28BE):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -443,16 +450,34 @@ class Reader:
 
 
 def read_ger_record(r: "Reader") -> dict:
-    """Consume one 31-field spirit record (GerData::copyData)."""
+    """Consume one spirit record: GerData::copyData @0x1fae0a8, 16 fields.
+
+    The order is the success path of the parser (u64 uid, then every field in
+    the order the getter/setter pairs store it). 78 bytes on the wire, 86 with
+    the uid -- the previous 31-field/151-byte reader came from a linear scan that
+    counted the duplicated reads of the failure path, so a second spirit's record
+    started 65 bytes early.
+    """
     rec = {}
-    rec["ger_id"] = r.u64(); rec["type_id"] = r.u16(); rec["star"] = r.u16(); rec["level"] = r.u16()
+    rec["ger_id"] = r.u64(); rec["type_id"] = r.u16(); rec["star"] = r.u16()
+    rec["level"] = r.u16()
     rec["attack"] = r.u64(); rec["hp"] = r.u64()
-    r.u128()                       # fight power
+    rec["fight_power"] = r.u128()
     rec["exp"] = r.u64()
-    r.u16(); r.u16()
-    r.u64(); r.u64(); r.u128(); r.u64(); r.u64()   # 11,12,13,14,15
-    r.u16(); r.u8(); r.u32(); r.u8(); r.u16(); r.u32(); r.u16(); r.u8()
-    r.u32(); r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u64(); r.u16()
+    r.u64()                        # gerProMean
+    for _ in range(r.u16()):       # awake rows: u8, u32, u8, u16 n, n * u32
+        r.u8(); r.u32(); r.u8()
+        for _ in range(r.u16()):
+            r.u32()
+    for _ in range(r.u16()):       # damage-rate rows: u8, u32, u32
+        r.u8(); r.u32(); r.u32()
+    r.u32()                        # skinID
+    r.u32()                        # speed
+    rec["artifact_level"] = r.u8()
+    rec["intelligence_lv"] = r.u8()
+    rec["intelligence_exp"] = r.u64()
+    for _ in range(r.u16()):       # destiny rows: TK_ZItemAttribute::Read
+        r.u8(); r.u8(); r.u32()
     return rec
 
 
@@ -1326,7 +1351,7 @@ def run(port: int, account: str) -> bool:
         rec = read_ger_record(r)
         if first is None:
             first = rec
-    failures += not step("cs_ger_info (31-field record)", count >= 1,
+    failures += not step("cs_ger_info (16-field record)", count >= 1,
                          f"count={count} uid={first['ger_id'] if first else '?'} "
                          f"type={first['type_id'] if first else '?'} "
                          f"star={first['star'] if first else '?'} lv={first['level'] if first else '?'}")
@@ -1375,7 +1400,7 @@ def run(port: int, account: str) -> bool:
     ger_id = r.u64(); r.u16()
     rec = read_ger_record(r)
     need = r.u32()
-    failures += not step("cs_ger_detail (31-field record)",
+    failures += not step("cs_ger_detail (16-field record)",
                          rec["attack"] > 0 and rec["hp"] > 0,
                          f"uid={rec['ger_id']} type={rec['type_id']} star={rec['star']} "
                          f"lv={rec['level']} atk={rec['attack']} hp={rec['hp']} next={need}")
@@ -3268,16 +3293,51 @@ def run(port: int, account: str) -> bool:
     # 24. 精灵资质预览 0x2902 -> 0x2903. The request is one u64 spirit uid; the
     # reply must start with the same uid because the client calls
     # getGerDataByUID(uid) and dereferences the result+0x120 without a null check
-    # (the zero-filled stub crashed 详情 at fault 0x120). Slice 1 answers an empty
-    # TK_ZItemAttribute list, so the page opens with no preview rows.
+    # (the zero-filled stub crashed 详情 at fault 0x120). The rows are the bonus
+    # the 资质 level grants (攻击 + 生命), so a level-1 spirit -- attr_addition 0
+    # in xml/ger_intelligence/ger_intelligence_level -- answers no rows at all.
     ger_uid = first["ger_id"] if first else 0
     r = Reader(client.call(CMD_GER_INTELLIGENCE_PREVIEW, struct.pack(">Q", ger_uid)).payload)
     echo_uid = r.u64()
     preview_rows = r.u16()
     failures += not step(
-        "cs_ger_intelligence_up_preview echoes the spirit uid and clears the rows",
-        ger_uid != 0 and echo_uid == ger_uid and preview_rows == 0 and r.pos == len(r.data),
+        "cs_ger_intelligence_up_preview echoes the spirit uid",
+        ger_uid != 0 and echo_uid == ger_uid and r.pos == len(r.data),
         f"uid={ger_uid} echo={echo_uid} rows={preview_rows}")
+    failures += not step(
+        "a fresh spirit starts at 资质 level 1 / 0 exp and previews no rows",
+        first is not None and first["intelligence_lv"] == 1
+        and first["intelligence_exp"] == 0 and preview_rows == 0,
+        f"level={first and first['intelligence_lv']} "
+        f"exp={first and first['intelligence_exp']} rows={preview_rows}")
+
+    # 24b. 0x2903 for a spirit the role does not own still has to echo the uid
+    # (that is the crash guard), with no rows.
+    r = Reader(client.call(CMD_GER_INTELLIGENCE_PREVIEW,
+                           struct.pack(">Q", 999999)).payload)
+    unknown_echo, unknown_rows = r.u64(), r.u16()
+    failures += not step(
+        "the preview echoes an unknown uid instead of dereferencing a null",
+        unknown_echo == 999999 and unknown_rows == 0 and r.pos == len(r.data),
+        f"echo={unknown_echo} rows={unknown_rows}")
+
+    # 24c. 资质确认 0x2900. A fresh role has one spirit and no 资质道具, so only
+    # the rejection paths are reachable here; the success path (sacrifice + level
+    # up + restart) is covered by tools/persistence_check.py phase 33.
+    r = Reader(client.call(CMD_GER_UP_INTELLIGENCE,
+                           struct.pack(">QQI", ger_uid, 0,
+                                       GER_INTELLIGENCE_EXP_ITEM)).payload)
+    intel_status = r.u8()
+    failures += not step(
+        "cs_ger_up_intelligence rejects a missing sacrificed spirit",
+        intel_status == 2 and r.pos == len(r.data), f"status={intel_status}")
+    r = Reader(client.call(CMD_GER_UP_INTELLIGENCE,
+                           struct.pack(">QQI", ger_uid, ger_uid,
+                                       GER_INTELLIGENCE_EXP_ITEM)).payload)
+    intel_status = r.u8()
+    failures += not step(
+        "cs_ger_up_intelligence refuses to sacrifice the spirit itself",
+        intel_status == 2 and r.pos == len(r.data), f"status={intel_status}")
 
     # 25. 升级 0x28B6 -> 0x28B7. cs_ger_eat writes {u64 gerUID, u32 berryItemId,
     # u32 count}; sc_ger_eat replies {u8 status, u64 gerUID} and only status 1 is

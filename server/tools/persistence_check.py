@@ -128,7 +128,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -182,13 +182,20 @@ class Server:
 CMD_GER_INFO = 0x28A1
 CMD_GER_EAT = 0x28B6
 CMD_GER_UP_RANK = 0x28B8
+# 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
+CMD_GER_UP_INTELLIGENCE = 0x2900
+CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
+GER_INTELLIGENCE_ITEM = 20326      # 资质道具, ten per upgrade
+GER_INTELLIGENCE_EXP_ITEM = 20328  # 资质经验道具, exp_addition 10000 (= x2.0)
 
 
 def ger_row(client: "Client") -> tuple[int, int, int, int]:
     """(uid, level, exp, star) of the role's first spirit from cs_ger_info.
 
     GerData::copyData order: u64 uid, u16 typeID, u16 star, u16 level, u64 attack,
-    u64 hp, u128 fightPower, u64 exp, ...
+    u64 hp, u128 fightPower, u64 exp, u64 proMean, awake rows, damage rows,
+    u32 skinID, u32 speed, u8 artifactLevel, u8 intelligenceLv,
+    u64 intelligenceExp, destiny rows.  See read_ger_record in vertical_slice.py.
     """
     r = Reader(client.call(CMD_GER_INFO).payload)
     r.u16(); r.u16()
@@ -2490,6 +2497,121 @@ def main() -> int:
             and persisted == (level_after, exp_after, star_after),
             f"left={left} dup={dup_gone} db={persisted} "
             f"wire={(level_after, exp_after, star_after)}")
+        # phase 33: 资质 ( aptitude). The panel's own rules give the model: ten
+        # 资质道具 (20326) + a sacrificed spirit + an exp item, where the
+        # sacrificed spirit's 资质 exp becomes fuel scaled by the item's
+        # exp_addition (20328 = 10000 -> x2.0). The result has to land in the DB
+        # (both new ger columns) and still be there after a restart.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        role_id = con.execute("SELECT id FROM role WHERE name = ?",
+                              (account,)).fetchone()[0]
+        # Seed the sacrifice with 500 资质 exp so the fuel is a round number:
+        # 500 * 2.0 = 1000, which is level 4 (thresholds 100/260/480/760/1100).
+        con.execute("INSERT INTO ger(role_id, type_id, star, level, exp, "
+                    "intelligence_lv, intelligence_exp) "
+                    "SELECT role_id, type_id, star, level, 0, 3, 500 FROM ger "
+                    "WHERE id = ?", (ger_uid,))
+        sacrifice = con.execute("SELECT MAX(id) FROM ger WHERE role_id = ?",
+                                (role_id,)).fetchone()[0]
+        for item_id, count in ((GER_INTELLIGENCE_ITEM, 12),
+                               (GER_INTELLIGENCE_EXP_ITEM, 2)):
+            row = con.execute("SELECT count FROM item WHERE role_id = ? AND item_id = ?",
+                              (role_id, item_id)).fetchone()
+            if row is None:
+                con.execute("INSERT INTO item(role_id, item_id, count) VALUES(?,?,?)",
+                            (role_id, item_id, count))
+            else:
+                con.execute("UPDATE item SET count = ? WHERE role_id = ? AND item_id = ?",
+                            (row[0] + count, role_id, item_id))
+        con.commit()
+        con.close()
+        server.start()
+
+        client = login(args.port, account)
+        client.pushes.clear()
+        up = Reader(client.call(CMD_GER_UP_INTELLIGENCE,
+                                struct.pack(">QQI", ger_uid, sacrifice,
+                                            GER_INTELLIGENCE_EXP_ITEM)).payload)
+        intel_status = up.u8()
+        intel_uid = up.u64() if intel_status == 0 else 0
+        intel_level = up.u8() if intel_status == 0 else 0
+        intel_exp = up.u64() if intel_status == 0 else 0
+        complete = up.pos == len(up.data)
+        # Pushes are queued behind the reply, so they only arrive with the next
+        # command on the same socket (the same pattern the nanm/task steps use).
+        client.call(CMD_GER_INFO)
+        # The reply only carries the new level/exp, so the sacrifice has to be
+        # announced separately (0x28be sc_ger_del) and the two spent stacks get
+        # an incremental 0x2976 sc_item_update. Both reach the open panel.
+        ger_del = next((p for p in client.pushes if p.cmd == 0x28BE), None)
+        item_update = next((p for p in client.pushes if p.cmd == 0x2976), None)
+        del_frame = Reader(ger_del.payload) if ger_del is not None else None
+        del_rows = ([del_frame.u64() for _ in range(del_frame.u16())]
+                    if del_frame is not None else [])
+        upd_frame = Reader(item_update.payload) if item_update is not None else None
+        upd_rows = ([(upd_frame.u64(), upd_frame.u32()) for _ in range(upd_frame.u16())]
+                    if upd_frame is not None else [])
+        client.close()
+        failures += not step(
+            "cs_ger_up_intelligence sacrifices a spirit and raises the 资质 level",
+            intel_status == 0 and intel_uid == ger_uid and intel_level == 4
+            and intel_exp == 1000 and complete,
+            f"status={intel_status} uid={intel_uid} level={intel_level} "
+            f"exp={intel_exp} complete={complete}")
+
+        failures += not step(
+            "the upgrade pushes sc_ger_del for the sacrifice and sc_item_update for the cost",
+            del_rows == [sacrifice]
+            and sorted(upd_rows) == sorted([(GER_INTELLIGENCE_ITEM, 2),
+                                            (GER_INTELLIGENCE_EXP_ITEM, 1)]),
+            f"del={del_rows} update={upd_rows}")
+
+        # The rows 0x2903 hands the 详情 page are the bonus that level grants:
+        # attr_addition of level 4 is 300 (万分比 = +3%), applied to 攻击 and 生命.
+        # The ids are the *server* ids 2/3 -- the client maps them through
+        # PM_DataHelper::serverAttrToClientAttr to 1 (攻击) and 2 (生命).
+        client = login(args.port, account)
+        preview = Reader(client.call(CMD_GER_INTELLIGENCE_PREVIEW,
+                                     struct.pack(">Q", ger_uid)).payload)
+        echo = preview.u64()
+        rows = [(preview.u8(), preview.u8(), preview.u32())
+                for _ in range(preview.u16())]
+        client.close()
+        failures += not step(
+            "the preview lists the 攻击/生命 bonus of the new 资质 level",
+            echo == ger_uid and [row[1] for row in rows] == [2, 3]
+            and all(row[2] > 0 for row in rows) and preview.pos == len(preview.data),
+            f"echo={echo} rows={rows}")
+
+        con = sqlite3.connect(args.db)
+        sacrifice_gone = con.execute("SELECT COUNT(*) FROM ger WHERE id = ?",
+                                     (sacrifice,)).fetchone()[0]
+        persisted = con.execute("SELECT intelligence_lv, intelligence_exp FROM ger "
+                                "WHERE id = ?", (ger_uid,)).fetchone()
+        items_left = dict(con.execute(
+            "SELECT item_id, count FROM item WHERE role_id = ? AND item_id IN (?,?)",
+            (role_id, GER_INTELLIGENCE_ITEM, GER_INTELLIGENCE_EXP_ITEM)).fetchall())
+        con.close()
+        failures += not step(
+            "the sacrifice, the ten 资质道具 and the exp item are gone and the level persisted",
+            sacrifice_gone == 0 and persisted == (4, 1000)
+            and items_left.get(GER_INTELLIGENCE_ITEM) == 2
+            and items_left.get(GER_INTELLIGENCE_EXP_ITEM) == 1,
+            f"sacrifice={sacrifice_gone} db={persisted} items={items_left}")
+
+        # A restart must not resurrect the sacrifice nor reset the level.
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        again = Reader(client.call(CMD_GER_INTELLIGENCE_PREVIEW,
+                                   struct.pack(">Q", ger_uid)).payload)
+        again_echo = again.u64()
+        again_rows = again.u16()
+        client.close()
+        failures += not step(
+            "the 资质 level survives a restart",
+            again_echo == ger_uid and again_rows == 2, f"echo={again_echo} rows={again_rows}")
     finally:
         server.stop()
 

@@ -621,25 +621,61 @@ assert      sent=3 replies=3 want>=3 -> PASS
 
 ---
 
-## 11. 进化 tab 的发包条件（**负结果，已确定**）
+## 11. 进化 tab 的发包条件（**已收口：就是 `0x28B8`**）
 
 2026-11-12 实测，客户端在**精灵成长面板**（`队伍 → 精灵 → 属性/升级/进化/资质`）：
 
 - 切到「进化」tab、连点「进化」按钮、「素材 +」按钮 —— **一帧都不发**
   （30 秒窗口内只有 3 个心跳 `0x271d`）。
-- 所以它是"材料不足就不发"的客户端逻辑，和 `M18_GROWTH.md` §5 记的
-  "确认按钮要材料才会发包"一致。**要抓这条命令，必须先让客户端认为材料够了**
-  （往库里给对应道具，再冷启动）。
+- 当时结论写成「等材料够了再抓包」。**那一步不用做了**：反编译把链条直接给全。
 
-已经排除的类（省下一次重复劳动）：
+```
+tab「进化」(397,1300)
+  → PM_LayerFormationMain::onEvoClick @0x163806c   *(this+0x1d8) = 7
+  → PM_LayerFormationMain::RefreshCurrentLayer @0x1636680 case 7:
+        PM_NodeGerRankUpNewPanel::create(gerUID, cardNode, delegate)
+  → PM_NodeGerRankUpNewPanel::onCommit @0x1b4e804
+        材料数组 (this+0x288) 为空 → return（不发包）
+        否则 → TK_GerManager::cs_ger_up_rank(uid, 材料[0])     ← 0x28b8
+```
+
+真机复核（2026-11-12，点 `(397,1300)` 后按场景树打类名）：
+`PM_NodeGerRankUpNewPanel` + `PM_NodeGerRankUpInfo`。所以下面那张「已排除」表里
+的第一个类**正是**这个 tab 的面板——这个客户端把「进化」和「升星」放在同一个面板里
+（`sc_ger_up_rank` 成功且品质是 9/0x13/0x18/0x1d 时播的动画就叫 `"evolution"`）。
+`cs_ger_up_rank` 已在批 0 实现（`M18_GROWTH.md` §4.1），所以本 tab **不需要新命令**；
+不给精灵就发不出包，是因为材料数组为空。
+
+其它被排除的类（仍然成立，省一次重复劳动）：
 
 | 类 | 排除理由 |
 |---|---|
-| `PM_NodeGerRankUpNewPanel::onCommit` | 按星级分支：`>0x13` 走 `cs_ger_second_up_rank`、有标记走 `cs_ger_batch_uprank`、否则 `cs_ger_up_rank`；另有 `cs_pinkger_up_rank` 分支。是**升星**面板 |
 | `TK_LayerGerCommand::onResetWnd` | 只处理 `layerGerType` 0x15（队伍页）/0x16（装备页），其余打 `init unkown sublayer type` |
 | `PM_LayerGerGrowMain` | 菜单选择器只有 `onAttrClick` / `onClosedClicked`，是**属性**子页 |
 | `PM_LayerUniqueGerEvolve` / `PM_LayerLifeEvolution` / `PM_NirvanaRoleMainLayer` | 分别是独特精灵进化、祝福生命进化、涅槃合成，不是这个 tab |
 
-下一步（谁接谁做）：从 `PM_NodeFormationGerRankUpCostIcon`（素材格）的 `init`
-反推它要的 item id，往 `data/pkq.db` 的 `item` 表播进去 → 冷启动 →
-`frida_send_probe.py` 抓包 → 按老规矩读 `reverse/code` 里的布局实现。
+同理，「资质」tab 的确认按钮是 `cs_ger_up_intelligence` 0x2900，它也要三样东西
+（目标精灵 + 副宠 + 经验道具）——不给就同样发不出包；那一刀的取值规则、帧布局和
+真机读数在 `M18_GROWTH.md` §4.2。
+
+### 11.1 用 frida 直接发一条 "点击才会发" 的命令
+
+面板要材料才发包时，不必去凑材料：在 GL 线程里直接调 `cs_*` 构造函数即可
+（`frida` 顶层 / `setImmediate` 里调会 fault，见 §9）。本轮用过的模板：
+
+```js
+const base = Process.getModuleByName('libgame.so').base;
+const drawScene = base.add(0x2036748 - 0x100000);      // Ghidra vaddr 减 imageBase
+const getInstance = new NativeFunction(base.add(0x1fa4df0 - 0x100000), 'pointer', []);
+const send = new NativeFunction(base.add(0x1fa31d0 - 0x100000), 'void',
+                                ['pointer', 'uint64', 'uint64', 'uint']);
+let done = false;
+Interceptor.attach(drawScene, {
+  onEnter() { if (done) return; done = true; send(getInstance(), uint64(1), uint64(50), 20328); }
+});
+```
+
+**地址换算的坑**：`artifacts/allsyms.txt` / `reverse/code/index.jsonl` 里是 Ghidra 的
+`imageBase 0x100000 + st_value`，frida 要 `base.add(vaddr - 0x100000)`。写成
+`base.add(0x1fa4df0)` 会落到别的函数上，症状是 `Error: access violation accessing 0x1`
+（本轮先踩了一次，浪费两轮探针）。

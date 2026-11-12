@@ -1133,6 +1133,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleBuyEnergy: OnRoleBuyEnergy(session, in, out); break;
     case kCmdGerInfo: OnGerInfo(session, in, out); break;
     case kCmdGerIntelligencePreview: OnGerIntelligencePreview(session, in, out); break;
+    case kCmdGerUpIntelligence: OnGerUpIntelligence(session, in, out); break;
     case kCmdGerEat: OnGerEat(session, in, out); break;
     case kCmdGerUpRank: OnGerUpRank(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
@@ -1358,54 +1359,55 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   const GerProto* proto = catalog_->FindGer(ger.type_id);
   const uint32_t attack = proto == nullptr ? 0 : ScaleStat(proto->attack, ger.level);
   const uint32_t hp = proto == nullptr ? 0 : ScaleStat(proto->hp, ger.level);
-  // Wire order reversed from GerData::copyData; field offsets come from the
-  // getter/setter table in PROTOCOL_REAL.md (0x138 gerID, 0x140 typeID,
-  // 0x142 quality, 0x130 level, 0x148 attack, 0x150 hpMax, 0x158 fightPower,
-  // 0x168 exp, ...). Unresolved slots are zero-filled to keep the record length.
-  out->WriteU64(static_cast<uint64_t>(ger.id));       //  1 0x138 gerID
-  out->WriteU16(static_cast<uint16_t>(ger.type_id));  //  2 0x140 gerTypeID
-  out->WriteU16(ger.star);                            //  3 0x142 gerQuallity
-  out->WriteU16(ger.level);                           //  4 0x130 gerLevel
-  out->WriteU64(attack);                              //  5 0x148 gerAttack
-  out->WriteU64(hp);                                  //  6 0x150 gerHpMax
-  // 7 0x158 fightPower (u128). SerBuffer::ReadUINT128 @0x1128fa0 splits the
-  // field into two 64-bit limbs and uint128_t keeps the high limb first, so the
-  // value goes into the second half; writing it first made the formation
-  // screen show 39.03十亿兆 instead of 1512.
+  // 16 top-level fields, 78 bytes when every list is empty. The order is the
+  // success path of GerData::copyData @0x1fae0a8, which reads one value, stores
+  // it through a getter/setter-pointer pair and jumps back for the next one:
+  //   u16 gerTypeID(+0x140), u16 gerQuallity(+0x142), u16 gerLevel,
+  //   u64 gerAttack(+0x148), u64 gerHpMax(+0x150), u128 gerFightPower(+0x158),
+  //   u64 gerExp(+0x168), u64 gerProMean(+0x170),
+  //   u16 awake rows (+ n x {u8, u32, u8, u16 m, m x u32}),
+  //   u16 damage-rate rows (+ n x {u8, u32, u32}),
+  //   u32 skinID(+0x1a4), u32 speed(+0x180), u8 artifactLevel(+0x184),
+  //   u8 intelligenceLv(+0x1a8), u64 intelligenceExp(+0x1b0),
+  //   u16 destiny rows (+ n x TK_ZItemAttribute::Read = {u8, u8, u32}).
+  // The u64 gerID goes first for cs_ger_info, which reads it itself and then
+  // calls copyData(buf, true) (the `true` is what skips the uid).
+  //
+  // This used to be 31 fields / 151 bytes: that list came from a linear scan of
+  // the decompiled function, so it counted the duplicated reads on the failure
+  // path (the same mistake as the old "93-field" cs_role_info). Every field up
+  // to gerExp sits at the same offset either way, which is why the panels looked
+  // right, but the tail was 65 bytes too long -- a second spirit's record then
+  // started in the middle of the first one. Keep this in sync with
+  // tools/vertical_slice.py:read_ger_record.
+  out->WriteU64(static_cast<uint64_t>(ger.id));       // uid (cs_ger_info reads this)
+  out->WriteU16(static_cast<uint16_t>(ger.type_id));  //  1 gerTypeID
+  out->WriteU16(ger.star);                            //  2 gerQuallity
+  out->WriteU16(ger.level);                           //  3 gerLevel
+  out->WriteU64(attack);                              //  4 gerAttack
+  out->WriteU64(hp);                                  //  5 gerHpMax
+  // 6 gerFightPower. SerBuffer::ReadUINT128 @0x1128fa0 splits the field into two
+  // 64-bit limbs and uint128_t keeps the high limb first, so the value goes into
+  // the second half; writing it first made the formation screen show 39.03十亿兆
+  // instead of 1512.
   const uint64_t fight_power = static_cast<uint64_t>(attack) * 2 + hp;
   out->WriteU64(0);                                   //    high 64 bits
   out->WriteU64(fight_power);                         //    low 64 bits
-  out->WriteU64(ger.exp);                             //  8 0x168 gerExp
-  out->WriteU16(0);                                   //  9 (breakLevel / templateStar)
-  out->WriteU16(0);                                   // 10
-  out->WriteU64(0);                                   // 11 0x188 gerAttackOld
-  out->WriteU64(0);                                   // 12 0x198 gerProMeanOld
-  // GerData::copyData reads the awake list (u16 count) and the damage-rate list
-  // (u16 count) between fields 12 and 13, so both count slots must stay zero;
-  // the u8 right after them is the artifact level. Level 0 makes the formation
-  // screen index the artifact table with -1 (PM_LayerFormationGerEquip::
-  // onResetWnd+2576), so keep it at 1.
-  out->WriteU32(0x01000000);  // 13 artifact level (u8) + padding
-  out->WriteU32(0);           // 13 (u128 continues)
-  out->WriteU32(0); out->WriteU32(0);
-  out->WriteU64(0);                                   // 14 0x1b0 intelligenceExp
-  out->WriteU64(0);                                   // 15 0x1b8 enormousExp
-  out->WriteU16(0);                                   // 16
-  out->WriteU8(0);                                    // 17
-  out->WriteU32(0);                                   // 18 0x180 speed
-  out->WriteU8(0);                                    // 19
-  out->WriteU16(0);                                   // 20
-  out->WriteU32(0);                                   // 21 0x1a4 skinID
-  out->WriteU16(0);                                   // 22
-  out->WriteU8(0);                                    // 23
-  out->WriteU32(0);                                   // 24
-  out->WriteU32(0);                                   // 25
-  out->WriteU32(0);                                   // 26
-  out->WriteU32(0);                                   // 27
-  out->WriteU8(0);                                    // 28
-  out->WriteU8(0);                                    // 29
-  out->WriteU64(0);                                   // 30
-  out->WriteU16(0);                                   // 31
+  out->WriteU64(ger.exp);                             //  7 gerExp
+  out->WriteU64(0);                                   //  8 gerProMean
+  out->WriteU16(0);                                   //  9 awake rows (none)
+  out->WriteU16(0);                                   // 10 damage-rate rows (none)
+  out->WriteU32(0);                                   // 11 skinID
+  out->WriteU32(0);                                   // 12 speed
+  // 13 artifact level. Level 0 makes the formation screen index the artifact
+  // table with -1 (PM_LayerFormationGerEquip::onResetWnd+2576), so keep it at 1.
+  out->WriteU8(1);
+  // 14/15 资质 level + cumulative exp. The client resolves the level in
+  // xml/ger_intelligence/ger_intelligence_level and jumps to the epilogue when
+  // the row is missing, so a 0 here renders an empty 资质 page.
+  out->WriteU8(ger.intelligence_lv == 0 ? 1 : ger.intelligence_lv);
+  out->WriteU64(ger.intelligence_exp);
+  out->WriteU16(0);                                   // 16 destiny rows (none)
 }
 
 void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out) {
@@ -1493,6 +1495,40 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
     }
     QueuePush(session->id, kScItemUpdate, frame.raw());
   }
+}
+
+void World::PushItemCounts(SessionState* session, const std::vector<uint32_t>& item_ids) {
+  // 0x2976 sc_item_update: {u16 count, count x {u64 uid, u32 number}}. The uid is
+  // the item id in the MVP (see WriteItemBag), and nothing is sent for a stack the
+  // role has run out of, because the client sums the bag array it already holds.
+  Role* role = RoleOf(session);
+  if (session == nullptr || role == nullptr || item_ids.empty()) return;
+  std::vector<std::pair<uint32_t, uint32_t>> rows;
+  for (uint32_t item_id : item_ids) {
+    const ItemStack* stack = role->FindItem(item_id);
+    if (stack == nullptr) continue;
+    rows.emplace_back(item_id, stack->count);
+  }
+  if (rows.empty()) return;
+  // The count comes first on the wire, so the rows are collected before writing.
+  SerBuffer payload;
+  payload.WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const auto& [item_id, count] : rows) {
+    payload.WriteU64(static_cast<uint64_t>(item_id));
+    payload.WriteU32(count);
+  }
+  QueuePush(session->id, kScItemUpdate, payload.raw());
+}
+
+void World::PushGerRemoved(SessionState* session, uint64_t ger_uid) {
+  // 0x28be sc_ger_del: {u16 count, count x u64 uid}. cs_ger_up_rank gets away with
+  // no such frame because sc_ger_up_rank removes the material itself; the 资质
+  // reply only carries the new level/exp, so the sacrifice has to be announced.
+  if (session == nullptr) return;
+  SerBuffer payload;
+  payload.WriteU16(1);
+  payload.WriteU64(ger_uid);
+  QueuePush(session->id, kScGerDel, payload.raw());
 }
 
 void World::PushTaskChange(SessionState* session,
@@ -1800,19 +1836,61 @@ void World::OnGerIntelligencePreview(SessionState* session, SerBuffer* in,
     out->WriteU16(0);
     return;
   }
-  bool owned = false;
+  const Ger* owned = nullptr;
   if (role != nullptr) {
     for (const Ger& ger : role->gers) {
-      if (static_cast<uint64_t>(ger.id) == ger_uid) owned = true;
+      if (static_cast<uint64_t>(ger.id) == ger_uid) owned = &ger;
+    }
+  }
+  // Rows are the attribute bonus the spirit's 资质 level grants. The client only
+  // renders what it is given (PM_LayerGerIntelligenceDetail::updateList builds
+  // one PM_NodeGerIntelligenceDetail per row, whose name comes from
+  // ItemManager::getItemAttributeCommon(getType) and whose number from
+  // NSGameHelper::getAttributeString(getValue)), so the row set is the server's
+  // model: the two stats this server actually simulates, 攻击 and 生命, scaled by
+  // the level's `attr_addition` (万分比, 100 = +1%).
+  //
+  //
+  // The id in the row is the *server* attribute id: TK_ZItemAttribute::Read
+  // @0x1d91684 runs it through PM_DataHelper::serverAttrToClientAttr (a 30-pair
+  // table over 2..29, 61/62) and the result is what the row looks up in
+  // xml/description/itematrribute.xml. So 攻击 is server 2 -> client 1 and 生命
+  // is server 3 -> client 2; shipping the client ids directly mapped 2 to 1 and
+  // printed "攻击" twice (measured on device 2026-11-12).
+  constexpr uint8_t kServerAttrAttack = 2;
+  constexpr uint8_t kServerAttrHp = 3;
+  uint32_t attack_gain = 0;
+  uint32_t hp_gain = 0;
+  if (owned != nullptr) {
+    const uint32_t per_ten_thousand = catalog_->GerIntelligenceAttr(owned->intelligence_lv);
+    const GerProto* proto = catalog_->FindGer(owned->type_id);
+    if (per_ten_thousand != 0 && proto != nullptr) {
+      const uint32_t attack = ScaleStat(proto->attack, owned->level);
+      const uint32_t hp = ScaleStat(proto->hp, owned->level);
+      attack_gain =
+          static_cast<uint32_t>(static_cast<uint64_t>(attack) * per_ten_thousand / 10000u);
+      hp_gain = static_cast<uint32_t>(static_cast<uint64_t>(hp) * per_ten_thousand / 10000u);
     }
   }
   out->WriteU64(ger_uid);
-  // No preview rows until the 资质 model exists (M18_GROWTH.md §3): an empty
-  // list clears the client's array and renders the page without a crash.
-  out->WriteU16(0);
-  std::printf("[world] ger intelligence preview role=%lld uid=%llu owned=%d rows=0\n",
+  out->WriteU16(static_cast<uint16_t>((attack_gain != 0 ? 1 : 0) + (hp_gain != 0 ? 1 : 0)));
+  if (attack_gain != 0) {
+    out->WriteU8(0);                  // slotIndex, unused for spirits
+    out->WriteU8(kServerAttrAttack);  // -> client 1 (攻击)
+    out->WriteU32(attack_gain);
+  }
+  if (hp_gain != 0) {
+    out->WriteU8(0);
+    out->WriteU8(kServerAttrHp);  // -> client 2 (生命)
+    out->WriteU32(hp_gain);
+  }
+  std::printf("[world] ger intelligence preview role=%lld uid=%llu owned=%d level=%u "
+              "rows=%u attack+%u hp+%u\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
-              static_cast<unsigned long long>(ger_uid), owned ? 1 : 0);
+              static_cast<unsigned long long>(ger_uid), owned != nullptr ? 1 : 0,
+              owned == nullptr ? 0 : owned->intelligence_lv,
+              static_cast<unsigned>((attack_gain != 0 ? 1 : 0) + (hp_gain != 0 ? 1 : 0)),
+              attack_gain, hp_gain);
 }
 
 namespace {
@@ -1923,6 +2001,89 @@ void World::OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<unsigned long long>(ger_uid),
               static_cast<unsigned long long>(material_uid), status,
               ger == nullptr ? 0 : ger->star);
+}
+
+void World::OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_ger_up_intelligence (0x2900) {u64 gerUID, u64 materialGerUID, u32 itemId} ->
+  // sc_ger_up_intelligence (0x2901) {u8 status, [u64 gerUID, u8 intelligenceLv,
+  // u64 intelligenceExp] when status == 0}.
+  //
+  // The model (M18_GROWTH.md §4.2) is the one the panel itself spells out:
+  //   * ten of item 0x4f66 (20326) are the cost -- PM_NodeGerIntelligence::
+  //     onResetWnd prints "%d/10" and PM_DataHelper::canIntelligenceUp refuses
+  //     below ten;
+  //   * the sacrificed spirit (the second card slot) contributes its own 资质
+  //     exp as fuel, multiplied by the exp item in the third slot
+  //     (xml/ger_intelligence/ger_intelligence_item exp_addition, 万分比: 20327
+  //     = +5000, 20328 = +10000 -> x1.5 / x2.0);
+  //   * the level is then looked up from the total exp in
+  //     xml/ger_intelligence/ger_intelligence_level, whose `exp` column is a
+  //     cumulative threshold.
+  uint64_t ger_uid = 0;
+  uint64_t material_uid = 0;
+  uint32_t item_id = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid) || !in->ReadU64(&material_uid) || !in->ReadU32(&item_id)) {
+    out->WriteU8(1);
+    return;
+  }
+  Ger* ger = FindGerById(role, ger_uid);
+  Ger* material = material_uid == 0 ? nullptr : FindGerById(role, material_uid);
+  const uint32_t item_exp = catalog_->GerIntelligenceItemExp(item_id);
+  const uint32_t max_level = catalog_->ger_intelligence_levels() == 0
+                                 ? 1
+                                 : static_cast<uint32_t>(catalog_->ger_intelligence_levels());
+  uint8_t status = 0;
+  uint64_t gained = 0;
+  if (ger == nullptr) {
+    status = 1;  // the panel's target spirit is gone
+  } else if (material == nullptr || material == ger) {
+    status = 2;  // no sacrificed spirit chosen (or the same one)
+  } else if (ger->intelligence_lv >= max_level) {
+    status = 3;  // already at the table's last row
+  } else if (item_exp == 0) {
+    status = 4;  // the third slot does not hold an 资质 exp item
+  } else if (const ItemStack* stack = role->FindItem(kGerIntelligenceMaterialItemId);
+             stack == nullptr || stack->count < kGerIntelligenceMaterialCount) {
+    status = 5;  // fewer than ten 资质道具
+  } else if (const ItemStack* stack = role->FindItem(item_id);
+             stack == nullptr || stack->count == 0) {
+    status = 6;  // the exp item is not in the bag
+  } else {
+    // Fuel = the sacrificed spirit's own 资质 exp, amplified by the exp item's
+    // 万分比 (exp_addition * 0.0001 + 1.0 in onResetWnd's projection).
+    gained = static_cast<uint64_t>(material->intelligence_exp) * (10000u + item_exp) / 10000u;
+    if (gained == 0) gained = 1;  // a fresh spirit still moves the bar
+    role->ConsumeItem(kGerIntelligenceMaterialItemId, kGerIntelligenceMaterialCount);
+    role->ConsumeItem(item_id, 1);
+    ger->intelligence_exp += gained;
+    const uint8_t level = catalog_->GerIntelligenceLevelForExp(ger->intelligence_exp);
+    ger->intelligence_lv = level == 0 ? 1 : level;
+    // The sacrifice is consumed: drop it in memory (SaveGers reconciles the rows)
+    // and tell the client, which cannot know it from the reply alone.
+    role->gers.erase(std::remove_if(role->gers.begin(), role->gers.end(),
+                                    [material_uid](const Ger& g) {
+                                      return static_cast<uint64_t>(g.id) == material_uid;
+                                    }),
+                     role->gers.end());
+    repository_->SaveRole(*role);
+    PushItemCounts(session, {kGerIntelligenceMaterialItemId, item_id});
+    PushGerRemoved(session, material_uid);
+  }
+  out->WriteU8(status);
+  if (status == 0) {
+    out->WriteU64(ger_uid);
+    out->WriteU8(ger->intelligence_lv);
+    out->WriteU64(ger->intelligence_exp);
+  }
+  std::printf("[world] ger up_intelligence role=%lld uid=%llu material=%llu item=%u "
+              "status=%u level=%u exp=%llu +%llu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned long long>(material_uid), item_id, status,
+              ger == nullptr ? 0 : ger->intelligence_lv,
+              static_cast<unsigned long long>(ger == nullptr ? 0 : ger->intelligence_exp),
+              static_cast<unsigned long long>(gained));
 }
 
 void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

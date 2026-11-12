@@ -50,9 +50,30 @@ inline constexpr uint16_t kCmdGerDetail = 0x28B0;
 //                is a SIGSEGV at 0x120 - the 2026-11-11 详情 crash),
 //   u16 count, count x TK_ZItemAttribute::Read @0x1c91684 =
 //                {u8 serverAttrType, u8 serverAttrId, u32 value}.
-// The rows are the attribute gains the 资质 upgrade would add. Slice 1 answers an
-// empty list (the 资质 model is not implemented yet); see M18_GROWTH.md.
+// The rows are the attribute gains the 资质 level grants: {u8 slotIndex,
+// u8 clientAttrId, u32 value}, where clientAttrId goes through
+// PM_DataHelper::serverAttrToClientAttr (which passes non-2..29 ids through) and
+// is then looked up in xml/description/itematrribute.xml (1 = 攻击, 2 = 生命);
+// see M18_GROWTH.md §4.2.
 inline constexpr uint16_t kCmdGerIntelligencePreview = 0x2902;
+
+// cs_ger_up_intelligence (0x2900) is the 资质 confirm button. TK_GerManager::
+// cs_ger_up_intelligence @0x1fa31d0 writes {u64 gerUID, u64 materialGerUID,
+// u32 itemId} -- the call site PM_NodeGerIntelligence::goIntelligenceUp
+// @0x1b41f4c passes the panel's target spirit, the sacrificed spirit picked in
+// the second card slot, and the item id of the exp item in the third slot.
+// sc_ger_up_intelligence @0x1fa3070 reads
+//   u8 status (0 = success -- the opposite of 0x28b7/0x28b9), then when 0
+//   u64 gerUID, u8 intelligenceLv, u64 intelligenceExp
+// and stores the two 资质 fields into the GerData; PM_NodeGerIntelligence::
+// onServerMsgRecv then replays the "shengji" animation when the level grew.
+inline constexpr uint16_t kCmdGerUpIntelligence = 0x2900;
+// The 资质 upgrade needs ten of this item: PM_NodeGerIntelligence::onResetWnd
+// @0x1b40d2c prints ItemManager::getItemEntityCount(0x4f66) as "%d/10" and
+// greys the label out below ten, and PM_DataHelper::canIntelligenceUp
+// @0x13504a4 bails when it is not above nine.
+inline constexpr uint32_t kGerIntelligenceMaterialItemId = 0x4F66;  // 20326
+inline constexpr uint32_t kGerIntelligenceMaterialCount = 10;
 
 // cs_ger_eat (0x28b6) is the 升级 confirm button: TK_GerManager::cs_ger_eat
 // @0x1fa24b0 writes {u64 gerUID, u32 berryItemId, u32 count}.  The call site
@@ -760,6 +781,11 @@ inline constexpr uint16_t kCmdItemBag = 0x2969;
 // smaller number), never touching the array -- exactly "this stack grew".
 inline constexpr uint16_t kScItemNew = 0x2975;
 inline constexpr uint16_t kScItemUpdate = 0x2976;
+// sc_ger_del (0x28be): {u16 count, count x u64 gerUID}. TK_GerManager::sc_ger_del
+// @0x1fad514 calls removeGerByUID for each uid, and PM_NodeGerIntelligence::
+// onServerMsgRecv relies on it after 0x2901 -- it re-reads the sacrificed spirit
+// with getGerDataByUID and clears its slot when the lookup fails.
+inline constexpr uint16_t kScGerDel = 0x28BE;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
@@ -947,8 +973,11 @@ class World {
   void OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 精灵资质预览: echoes the requested spirit uid and lists the attribute rows the
-  // next 资质 upgrade would add (empty until the growth model exists).
+  // 资质 level grants (see M18_GROWTH.md §4.2).
   void OnGerIntelligencePreview(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 提升资质: spends the material item + the sacrificed spirit and raises the
+  // target's 资质 level.
+  void OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -1072,6 +1101,10 @@ class World {
   // Announces a credited reward to an already-open bag panel without the bag
   // wipe: 0x2975 sc_item_new for the ids in `new_items` (stacks the client does
   // not have yet) and 0x2976 sc_item_update for the rest (see kScItemNew).
+  // Announces new counts for stacks the client already has (0x2976 sc_item_update)
+  // and drops spirits it no longer owns (0x28be sc_ger_del). 资质 spends both.
+  void PushItemCounts(SessionState* session, const std::vector<uint32_t>& item_ids);
+  void PushGerRemoved(SessionState* session, uint64_t ger_uid);
   void PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
                  const std::vector<uint32_t>& new_items);
   // 0x4E8C sc_task_notify_change for the daily rows whose single xml/task

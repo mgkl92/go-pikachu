@@ -169,6 +169,21 @@ struct DailySignMonthProto {
   uint32_t ger_type_id = 0;   // `gertypeid`
 };
 
+// One row of `xml/ger_intelligence/ger_intelligence_level`: the 资质 (spirit
+// aptitude) curve. `exp` is a *cumulative* threshold, not a per-level delta:
+// PM_NodeGerIntelligence::onResetWnd @0x1b40d2c draws the bar as
+// (exp - level.exp) / (next.exp - level.exp) and PM_DataHelper::canIntelligenceUp
+// @0x13504a4 looks the level up directly by exp, so a row's exp is "total exp
+// needed to sit at this level". `attr_addition` is a 万分比 (100 = +1%): the panel
+// prints it as value * 0.01 next to the level's `desc` (普通I, 究极神兽12星, ...).
+// 85 rows in this build, level 1 = 0 万分比 (no bonus yet).
+struct GerIntelligenceLevelProto {
+  uint8_t level = 0;
+  uint32_t exp = 0;
+  std::string desc;
+  uint32_t attr_addition = 0;
+};
+
 // One row of xml/shop/goods. `money_type` is the shop's currency id, which is
 // the same enum as `xml/description/currency` (`Type`) and
 // TK_RoleData::getCurrency(kmCurrency_Type) @0x1e2f7c8:
@@ -396,6 +411,31 @@ class Catalog {
     return pokedex_tasks_;
   }
 
+  // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
+  // 0x2900). `FindGerIntelligenceLevel` is 1-based like the table; a missing
+  // level (0 or above 85) returns nullptr, which makes the client's
+  // PM_GerIntelligenceManager::getGerIntelligenceDataByLevel bail out early.
+  [[nodiscard]] const GerIntelligenceLevelProto* FindGerIntelligenceLevel(uint8_t level) const {
+    if (level == 0 || level > intelligence_levels_.size()) return nullptr;
+    return &intelligence_levels_[level - 1];
+  }
+  // Highest level whose cumulative threshold `exp` reaches; 1 when even the first
+  // row is above it, clamped to the last row.
+  [[nodiscard]] uint8_t GerIntelligenceLevelForExp(uint64_t exp) const;
+  // `attr_addition` (万分比) of one level; 0 for an unknown level.
+  [[nodiscard]] uint32_t GerIntelligenceAttr(uint8_t level) const {
+    const GerIntelligenceLevelProto* row = FindGerIntelligenceLevel(level);
+    return row == nullptr ? 0 : row->attr_addition;
+  }
+  // `xml/ger_intelligence/ger_intelligence_item` `exp_addition` of an item id:
+  // the 资质 exp item that goes into the panel's second slot (20327 = 5000,
+  // 20328 = 10000). 0 when the item is not one of them.
+  [[nodiscard]] uint32_t GerIntelligenceItemExp(uint32_t item_id) const {
+    const auto it = intelligence_item_exp_.find(item_id);
+    return it == intelligence_item_exp_.end() ? 0 : it->second;
+  }
+  [[nodiscard]] size_t ger_intelligence_levels() const { return intelligence_levels_.size(); }
+
   // First N stages, ordered by their table order, for the initial progression.
   [[nodiscard]] const StageProto* StageByIndex(size_t index) const;
 
@@ -432,6 +472,9 @@ class Catalog {
   std::vector<PokedexTaskProto> pokedex_tasks_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
+  // index = level - 1, so [0] is level 1.
+  std::vector<GerIntelligenceLevelProto> intelligence_levels_;
+  std::unordered_map<uint32_t, uint32_t> intelligence_item_exp_;
 };
 
 }  // namespace pkq

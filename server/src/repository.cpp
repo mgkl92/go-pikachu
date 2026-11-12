@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 24;
+constexpr int kSchemaVersion = 25;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -521,6 +521,19 @@ bool Repository::Migrate() {
     version = 24;
     if (!SetUserVersion(version)) return false;
   }
+  // v24 -> v25: 资质 (aptitude) of every spirit. `intelligence_lv` is a 1-based
+  // row of xml/ger_intelligence/ger_intelligence_level and `intelligence_exp` is
+  // the cumulative exp behind it; both travel in the ger record
+  // (GerData+0x1a8/+0x1b0) and the client refuses an unknown level, so the
+  // default is 1 rather than 0.
+  if (version < 25) {
+    if (!Exec("ALTER TABLE ger ADD COLUMN intelligence_lv INTEGER NOT NULL DEFAULT 1") ||
+        !Exec("ALTER TABLE ger ADD COLUMN intelligence_exp INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    version = 25;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -630,7 +643,9 @@ std::optional<Role> Repository::LoadFirstRole() {
 }
 
 bool Repository::LoadGers(Role* role) {
-  Statement stmt(db_, "SELECT id,type_id,star,level,exp FROM ger WHERE role_id=?1 ORDER BY id");
+  Statement stmt(db_,
+                 "SELECT id,type_id,star,level,exp,intelligence_lv,intelligence_exp "
+                 "FROM ger WHERE role_id=?1 ORDER BY id");
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     Ger ger;
@@ -639,6 +654,9 @@ bool Repository::LoadGers(Role* role) {
     ger.star = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 2));
     ger.level = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
     ger.exp = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 4));
+    const int lv = sqlite3_column_int(stmt.stmt, 5);
+    ger.intelligence_lv = static_cast<uint8_t>(lv <= 0 ? 1 : lv);
+    ger.intelligence_exp = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 6));
     role->gers.push_back(ger);
   }
   return true;
@@ -754,21 +772,31 @@ bool Repository::SaveGers(Role& role) {
     // gerID) never materializes -- the client then logs
     // "UID:0 ger instance not exist" and cannot leave the create scene.
     if (ger.id == 0) {
-      Statement insert(db_, "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?1,?2,?3,?4,?5)");
+      Statement insert(
+          db_,
+          "INSERT INTO ger(role_id,type_id,star,level,exp,intelligence_lv,intelligence_exp) "
+          "VALUES(?1,?2,?3,?4,?5,?6,?7)");
       insert.BindInt64(1, role.id);
       insert.BindInt64(2, ger.type_id);
       insert.BindInt(3, ger.star);
       insert.BindInt(4, ger.level);
       insert.BindInt64(5, ger.exp);
+      insert.BindInt(6, ger.intelligence_lv);
+      insert.BindInt64(7, static_cast<int64_t>(ger.intelligence_exp));
       sqlite3_step(insert.stmt);
       ger.id = sqlite3_last_insert_rowid(db_);
       continue;
     }
-    Statement stmt(db_, "UPDATE ger SET level=?1,exp=?2,star=?3 WHERE id=?4");
+    Statement stmt(
+        db_,
+        "UPDATE ger SET level=?1,exp=?2,star=?3,intelligence_lv=?4,intelligence_exp=?5 "
+        "WHERE id=?6");
     stmt.BindInt(1, ger.level);
     stmt.BindInt64(2, ger.exp);
     stmt.BindInt(3, ger.star);
-    stmt.BindInt64(4, ger.id);
+    stmt.BindInt(4, ger.intelligence_lv);
+    stmt.BindInt64(5, static_cast<int64_t>(ger.intelligence_exp));
+    stmt.BindInt64(6, ger.id);
     sqlite3_step(stmt.stmt);
   }
   // Drop the rows this role no longer owns.  Without this, removing a spirit

@@ -1,9 +1,13 @@
 # M18 精灵成长（资质/升级/进化/转生）
 
-> 状态：**批 0 第二刀已落地**：`0x2902` 资质预览（只读）+ **升级 `0x28B6`/升星
-> `0x28B8` 两条确认命令**（含成功与拒绝路径、落库、重启后仍在）。
-> 剩「进化」的确认命令待定位、「资质」的数值模型待做、转生属批 1。
-> 路线图见 `PLAN_B.md` 批 0/1；入口与可达性证据在 `NEXT_STEP.md`
+> 状态：**批 0 收尾完成**（2026-11-12）。`0x2902` 资质预览（现在带行）+ 升级
+> `0x28B6` / 升星 `0x28B8` / **资质 `0x2900`** 三条确认命令全部落地，
+> 含成功与拒绝路径、落库、重启后仍在、真机读数。
+> 三件事同时收口：**「进化」tab 的确认命令就是 `0x28B8`**（反编译 + 真机双重确认，
+> 见 §4.2.0）；**资质数值模型**用客户端自己的
+> `xml/ger_intelligence/ger_intelligence_level` 表 + `0x2903` 行（§4.2）；
+> **精灵记录布局从 151 字节修成 78 字节**（§4.3，多精灵以前会错位）。
+> 转生仍属批 1。路线图 `PLAN_B.md`；入口可达性 `NEXT_STEP.md`
 > 「2026-11-12 精灵成长面板前置确认」。
 
 ---
@@ -13,7 +17,7 @@
 | 子面板 | 入口 | 状态 |
 |---|---|---|
 | 属性 / 升级 / 进化 / 资质 | 底栏 `队伍 (94,2119)` → 四个 tab `(94/245/397/543,1300)` | **可见可点**；升级/进化/资质 的确认按钮要材料才会发包 |
-| 觉醒 / 晶体 | 节点树里有 label `(700/850,1300)` | **当前不画出来**，不可达，先不做 |
+| 觉醒 / 晶体 | 节点树里有 label `(700/850,1300)` | 本轮真机**已画出来**（等级上去后可见），但仍无协议，先不做 |
 | 详情 | 左上图标（精灵详情层） | 会发 `0x2902`；**修好前必崩**，现在已不崩 |
 | 出售 / 升星 | 未找到 | 可能在详情页/背包，待 0x2902 修好后进详情再确认 |
 | 副宠 / 布阵 | `(854,1120)` / 右上 | 可见 |
@@ -144,35 +148,247 @@ count × TK_ZItemAttribute::Read @0x1c91684
 
 ---
 
+## 4.2 资质（aptitude）：`0x2900` / `0x2901` / `0x2903` 与「进化」的归属
+
+这一节把批 0 剩下的两件事一起做完：**「进化」tab 的确认命令到底是什么**，以及
+**资质的数值模型**。两条都不需要再抓包——客户端自己的表 + 反编译已经把规则写全了。
+
+### 4.2.0 「进化」tab = `PM_NodeGerRankUpNewPanel`，确认命令 = `0x28B8`
+
+上一轮把「进化」判成「材料不足就不发包」是对的，但**结论下早了**：它并不是另一条
+未实现的命令。链条是
+
+```
+tab「进化」(397,1300)
+  → PM_LayerFormationMain::onEvoClick      @0x163806c   *(this+0x1d8) = 7;
+                                                        resetMenuSelect(menu, 3)
+  → PM_LayerFormationMain::RefreshCurrentLayer @0x1636680 case 7:
+        PM_NodeGerRankUpNewPanel::create(gerUID, cardNode, delegate)
+  → PM_NodeGerRankUpNewPanel::onCommit      @0x1b4e804
+        材料数组 (this+0x288) 为空 → 直接 return（这就是「点不出包」）
+        否则 → TK_GerManager::cs_ger_up_rank(uid, 材料[0])
+```
+
+真机复核（2026-11-12 14:5x，点 `(397,1300)` 后按场景树打类名）：
+
+```
+PM_NodeGerRankUpNewPanel tap=(540,745)
+  20PM_NodeGerRankUpInfo tap=(540,745)
+      "妙蛙种子 +5" ... "妙蛙种子 +5"
+```
+
+也就是说 `CLIENT_HARNESS.md` §11 里被「排除」的 `PM_NodeGerRankUpNewPanel` 正是这个
+tab 的面板：排除理由（「是升星面板」）本身没错，但**这个客户端里「进化」和「升星」是
+同一个面板**——`sc_ger_up_rank` 的动画名就是 `evolution`
+（`PM_NodeGerRankUpNewPanel::sc_ger_up_rank @0x1b4fd08`：品质 9/0x13/0x18/0x1d 时播
+`"evolution"`，否则 `"once"`/`"all"`）。`0x28B8` 已在上一刀实现，所以**进化不需要新
+命令**；缺的只是「手里没有可吃的同型精灵」这一个前提。
+
+### 4.2.1 表：`xml/ger_intelligence/ger_intelligence_level` + `_item`
+
+客户端 `PM_GerIntelligenceManager::initConfig @0x1b3f...` / `initItemConfig` 读两张表
+（TSV，前三行是表头/中文名/INT|STRING 类型）：
+
+| 列 | 含义 |
+|---|---|
+| `level` | 1..85（本版本 85 行，无空洞） |
+| `exp` | **累计**阈值，不是每级差（`onResetWnd` 的进度条算 `(exp-level.exp)/(next.exp-level.exp)`） |
+| `desc` | 等级描述：`普通I`…`究极神兽50星`（面板直接显示） |
+| `attr_addition` | 万分比加成，`100 = +1%`（面板显示 `×0.01` = 百分比） |
+
+`ger_intelligence_item` 只有两行：`20327 → 5000`、`20328 → 10000`（同样是万分比，
+即 ×1.5 / ×2.0 的**经验放大倍率**）。
+
+服务端把这两张表读进 `Catalog`（`GerIntelligenceLevelProto` /
+`intelligence_item_exp_`，`[catalog] 85 资质 levels (1..85), 2 资质 exp items`）。
+
+### 4.2.2 `cs_ger_up_intelligence` 0x2900 → `0x2901`
+
+```
+请求  u64 gerUID, u64 materialGerUID, u32 itemId
+      调用点 PM_NodeGerIntelligence::goIntelligenceUp @0x1b41f4c
+      （0x2b8 = 目标精灵卡；0x2c8 = 副宠/祭品精灵；0x2d0 = 经验道具的 uid → itemId）
+应答  u8  status  —— **0 = 成功**（和 0x28b7/0x28b9 的 1 = 成功相反！）
+      成功时：u64 gerUID, u8 intelligenceLv, u64 intelligenceExp
+```
+
+规则全部来自面板自己（`PM_NodeGerIntelligence::onResetWnd @0x1b40d2c` +
+`PM_DataHelper::canIntelligenceUp @0x13504a4`）：
+
+1. 代价是**十个 `0x4f66` = 20326**（面板印 `"%d/10"`，不足变灰）；
+2. **副宠精灵当柴烧**，燃料 = 它自己的资质经验；
+3. 经验道具是**倍率**：`gain = 副宠.exp × (exp_addition/10000 + 1)`；
+4. 新经验 = 目标原经验 + gain，等级按累计阈值查表（封顶 85）。
+
+服务端实现（`World::OnGerUpIntelligence`）逐条照抄，status 取值：
+
+| status | 含义 |
+|---|---|
+| 0 | 成功（唯一会被客户端当成成功的值，且会播 `shengji` 动画 / 播 `completed`） |
+| 1 | 目标精灵不属于该角色 |
+| 2 | 没有副宠（`materialGerUID == 0`，或与目标同一只） |
+| 3 | 已经到表里最后一级 |
+| 4 | 第三格不是资质经验道具 |
+| 5 | 20326 不足 10 个 |
+| 6 | 经验道具不在背包 |
+
+成功后服务端做三件客户端看不见但必须做的事：
+
+- `ger.intelligence_exp += gain`，`intelligence_lv` 按表重算 → **落库（schema v25）**；
+- `0x2976 sc_item_update` 推 20326 / 经验道具的新数量
+  （`ItemManager::sc_item_update @0x1da3a30` 按 uid 找 `ItemData` 再写 number）；
+- **`0x28be sc_ger_del` 推被吃掉的精灵**（`{u16 n, n×u64 uid}`，
+  `TK_GerManager::sc_ger_del @0x1fad514` → `removeGerByUID`）。
+  没有这帧，客户端本地还留着那只祭品——`PM_NodeGerIntelligence::onServerMsgRecv`
+  正是靠「`getGerDataByUID(副宠)` 返回 null」来清空副宠格子。
+  `0x28B9` 不需要额外帧，因为它自己会 `removeGerByUID(material)`。
+
+**一个已知的观感问题**：push 队列是在应答之后才发的，而 `0x2901` 的处理器在收到帧的
+那一刻就重画了面板，所以「星之石」的计数在**原地**仍是旧值（12/10），切一下 tab
+（重画）才变 2/10。这是 push 机制的通用时序，不是这帧的问题；真机已按
+`ItemManager::getItemEntityCount(20326) == 2` 核对过。
+
+### 4.2.3 `0x2903` 的行：这一级给了多少属性
+
+`TK_ZItemAttribute::Read @0x1d91684` = `{u8 slotIndex, u8 serverAttrId, u32 value}`，
+其中 `serverAttrId` 会过 `PM_DataHelper::serverAttrToClientAttr`（30 对表，只覆盖
+**2..29 / 61 / 62**；不在表里的原样返回），结果存 `+0x19`，`PM_NodeGerIntelligenceDetail`
+拿它去 `ItemManager::getItemAttributeCommon` 查 `xml/description/itematrribute.xml`
+的名字与图标。
+
+**踩过一次的坑**：直接发「客户端 id」1/2 时，2 命中映射表的键 → 变成 1，
+于是两行都印「攻击: 」。必须发**服务端 id**：
+
+```
+攻击 = server 2  → client 1
+生命 = server 3  → client 2
+```
+
+行的值是这一级给的**加成量**（不是总值）：`round(base × attr_addition / 10000)`，
+`base` 用 `ScaleStat(proto.attack|hp, level)`。等级 1 的 `attr_addition` 是 0，
+所以新精灵的详情页仍是 0 行（页面不空、不崩）。
+
+### 4.2.4 真机读数（2026-11-12 14:2x–15:0x）
+
+播进 `data/pkq.db`：目标精灵 `uid=1` 资质 `19 / 15000`，另加一只 `intelligence_exp=500`
+的副宠、12 个 20326、2 个 20328，然后 `bash tools/m5_launch.sh` 冷启动。
+
+| 动作 | 客户端读数 | 服务端日志 |
+|---|---|---|
+| 队伍 → `资质` tab | `精英IV`、`属性加成：18.00%`、进度 `1240/1540`、`星之石 12/10`、副宠门槛 `不低于稀有IV`（= 19-5） | — |
+| 点左上「详情」 | 详情层标题 `资质属性加成统计`，两行 `攻击: 70` / `生命: 262` | `ger intelligence preview role=1 uid=1 owned=1 level=19 rows=2 attack+70 hp+262` |
+| `cs_ger_up_intelligence(1, 50, 20328)` | `准神I`、`属性加成：20.00%`、进度 `60/1740` | `ger up_intelligence ... status=0 level=21 exp=17000 +1000`（20 → 21；500×2.0 = 1000） |
+| 同一刻的本地状态 | 精灵数 2 → 1（祭品被删）；`getItemEntityCount(20326)=2`、`(20328)=1`；切 tab 后 `星之石 2/10` | — |
+
+（另有一次 19 → 20 的同流程，读数 `精英V` / `19.00%` / `700/1640`。）
+
+### 4.2.5 协议级断言
+
+`vertical_slice`（步骤 24 / 24b / 24c，4 条）：
+
+```
+[PASS] cs_ger_intelligence_up_preview echoes the spirit uid
+[PASS] a fresh spirit starts at 资质 level 1 / 0 exp and previews no rows
+[PASS] the preview echoes an unknown uid instead of dereferencing a null
+[PASS] cs_ger_up_intelligence rejects a missing sacrificed spirit      — status=2
+[PASS] cs_ger_up_intelligence refuses to sacrifice the spirit itself   — status=2
+```
+
+`persistence_check` 阶段 33（5 条，含落库 / 重启 / 两帧 push）：
+
+```
+[PASS] cs_ger_up_intelligence sacrifices a spirit and raises the 资质 level — level=4 exp=1000
+[PASS] the upgrade pushes sc_ger_del for the sacrifice and sc_item_update for the cost
+[PASS] the preview lists the 攻击/生命 bonus of the new 资质 level      — rows=[(0,2,10),(0,3,39)]
+[PASS] the sacrifice, the ten 资质道具 and the exp item are gone and the level persisted
+[PASS] the 资质 level survives a restart
+```
+
+---
+
+## 4.3 修掉一个真 bug：精灵记录是 78 字节，不是 151
+
+`GerData::copyData @0x1fae0a8` 的 16 个顶层字段（`PROTOCOL_REAL.md` 那张「31 字段」表
+是**线性扫描**的产物，把失败路径里重复的 `Read*` 也数了进去——和当年「`sc_role_info`
+93 字段」是同一个错）：
+
+```
+u64 gerID（调用方读）,
+u16 gerTypeID(+0x140), u16 gerQuallity(+0x142), u16 gerLevel,
+u64 gerAttack(+0x148), u64 gerHpMax(+0x150), u128 gerFightPower(+0x158),
+u64 gerExp(+0x168), u64 gerProMean(+0x170),
+u16 觉醒行数 (+ n×{u8,u32,u8,u16 m, m×u32}),
+u16 伤害率行数 (+ n×{u8,u32,u32}),
+u32 skinID(+0x1a4), u32 speed(+0x180), u8 artifactLevel(+0x184),
+u8 intelligenceLv(+0x1a8), u64 intelligenceExp(+0x1b0),
+u16 命格行数 (+ n×TK_ZItemAttribute::Read)
+```
+
+空列表时**78 字节（含 uid 86）**。旧实现写 151 字节：前 54 字节的偏移恰好一样
+（所以等级/星级/攻击/生命/经验一直是对的），但尾巴多出 65 字节——**库里有多只精灵时，
+第二只的记录从第一只的中段开始解析**。这个 bug 一直没暴露，是因为所有测试角色和真机
+账号都只有一只精灵（本轮把第二只播进库才顺手验证）。
+
+真机验证（`/tmp/ger_dump.py` 直接读 `TK_GerManager+0x168` 的 `std::map`）：
+
+```
+{'count': 2, 'gers': [
+  {'uid': 0x1,  'type': 5020, 'qual': 5, 'level': 7, 'intel_lv': 19, 'intel_exp': 15000},
+  {'uid': 0x31, 'type': 5020, 'qual': 5, 'level': 7, 'intel_lv': 3,  'intel_exp': 500}]}
+```
+
+两只全对（旧布局下第二只会是垃圾）。同一帧也把 `intelligenceLv/Exp` 带进
+`GerData+0x1a8/+0x1b0`，这正是资质面板能显示「精英IV / 1240/1540」的原因。
+
+---
+
 ## 5. 缺口（下一刀）
 
-1. **资质的数值模型**：`serverAttrToClientAttr` 的映射表、资质等级（优秀/极品 5 星…）、
-   每级加成的属性行，决定了 `count × TK_ZItemAttribute` 要发什么。要先反编译
-   `PM_DataHelper::serverAttrToClientAttr @0x1252184` 和资质的配置表。
-2. **`提升资质` 的确认命令**：面板上有按钮，但当前材料不足/按钮灰，点不出包。
-   需要先往库里播资质道具（`资质道具 20/20` 那一格），再抓真实命令。
-3. **升级 / 进化 的确认命令**：同理，材料齐了才会发（预期是 `cs_ger_eat`、
-   进化族），抓到后按真实布局实现。
-4. **出售 / 升星入口**：这个界面没有，等详情页能开后再找；找不到就按 PLAN_B 降级。
-5. **觉醒 / 晶体**：当前不可见，先不动。
-6. **转生**：`ger_rank_god` / `ger_rank_second` 表在，但语义没解，属于批 1。
+1. ~~资质的数值模型~~ **已完成**（§4.2）。
+2. ~~`提升资质` 的确认命令~~ **已完成**（`0x2900`, §4.2.2）。
+3. ~~升级 / 进化 的确认命令~~ **已完成**：升级 `0x28B6`、进化 = 升星 `0x28B8`
+   （§4.2.0）。
+4. **资质加成的战斗面**：现在 `0x2903` 的行和面板的百分比是「加成多少」，
+   但 `ResolveBattle` 的玩家单位仍用 `MakeActor(proto, level)`，没有乘
+   `(10000 + attr_addition)/10000`。要接就得改 `MakeActor` 的 5 个调用点 + 队伍战力
+   那一行，留作单独一刀（现有一致性：帧里的攻击/生命也没乘，所以显示与战斗仍然自洽）。
+5. **出售 / 升星入口**：这个界面没有，等详情页能开后再找；找不到就按 PLAN_B 降级。
+6. **`sc_ger_detail` 0x28B1 的帧还没对上**：真实布局是 `u64 uid` + 16 个
+   `readValue(idx)` 属性值（10×u16 + u32 + 3×u16 + 2×u32 = 46 字节）+ `u16` 行数，
+   我们仍然发「u16 + 整条精灵记录 + u32」。它影响的是 `GerData+0x158` 的
+   onlineAttribute 列表（「属性」子页的明细），本轮没动。
+7. **转生**：`ger_rank_god` / `ger_rank_second` 表在，但语义没解，属于批 1。
 
 ---
 
 ## 6. 复现
 
 ```bash
-# 协议级
+# 协议级（批 0 全部命令：0x2902 / 0x28B6 / 0x28B8 / 0x2900）
 cd ~/pi-cwd/20261023/pkq/server
 rm -f /tmp/vs.db && ./build/pkq-server --port 12384 --http-ports 12480 \
   --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 m18      # 161 条
+python3 tools/vertical_slice.py 12384 m18      # 168 条
 pkill -f "port 12384"
+rm -f /tmp/pkq-check.db && python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 138 条
 
-# 真机：冷启动后停在精灵详情层，直接调客户端请求
-bash tools/m5_launch.sh
-~/pkq-venv/bin/python - <<'PY'
-# TK_GerManager::getInstance @0x1ea4df0 / cs_ger_intelligence_up_preview @0x1ea34d4
-# （完整脚本见 NEXT_STEP.md 2026-11-12 条目里的 frida 片段）
-PY
+# 真机：播资质数据 → 冷启动 → 队伍(94,2119) → 资质 tab(543,1300)
+sqlite3 data/pkq.db "
+  update ger set intelligence_lv=19, intelligence_exp=15000 where id=1;
+  insert into ger(role_id,type_id,star,level,exp,intelligence_lv,intelligence_exp)
+    values(1,5020,5,7,62,3,500);
+  update item set count=12 where role_id=1 and item_id=20326;
+  insert into item(role_id,item_id,count) values(1,20328,2)
+    on conflict(role_id,item_id) do update set count=2;"
+bash tools/m5_launch.sh          # 约 3 分钟
 ```
+
+读客户端侧真值时的偏移（**Ghidra vaddr 减 0x100000 才是 frida 偏移**）：
+
+- `TK_GerManager` 的 `std::map` 在 `+0x168`（color@+0、parent@+8、left@+0x10、
+  right@+0x18、count@+0x20），节点里 key@+0x20 / `GerData*`@+0x28；
+- `GerData`：uid `+0x138`、typeID `+0x140`、qual `+0x142`、level `+0x130`、
+  intelLv `+0x1a8`、intelExp `+0x1b0`；
+- 发真实的 `0x2900`（必须在 GL 线程里调，见 `CLIENT_HARNESS.md` §9）：
+  `TK_GerManager::getInstance 0x1fa4df0` /
+  `TK_GerManager::cs_ger_up_intelligence 0x1fa31d0`（`this, u64 uid, u64 祭品, u32 itemId`）。
