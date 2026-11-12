@@ -36,12 +36,12 @@ M10_MAIL.md、M9_ECONOMY.md、M8_DUNGEONS.md、M7_PERSISTENCE.md；PROTOCOL_REAL
   python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 三十一阶段 130 条
 两个脚本都拒绝 12381（手机在用的库）。
 
-硬环境（2026-11-12 00:4x 实测）：
+硬环境（2026-11-12 09:4x 实测）：
 - 服务端 12381 在跑（本轮二进制，schema v24，/tmp/pkq_srv.log，无 PKQ_* env）。
 - 模拟器 emulator-5554 在跑；m5_launch.sh 会自己起服务端，改过代码必须先
   pkill -f "pkq-server --port 12381" 再 bash tools/m5_launch.sh（约 3 分钟）。
 - 客户端当前停在**精灵详情**（TK_LayerGerCommand → PM_LayerFormationMain），会话活着
-  （session 2 心跳正常）；要回主城只能冷启动（ESC/返回关不掉这层）。
+  （session 1 心跳正常）；要回主城只能冷启动（ESC/返回关不掉这层）。
 - data/pkq.db（role 1 = vsh11106，等级 12）：金币 2614615、钻石 18382、徽章 1820、
   pvp_point 100、pvp_rank/best 1996、nanm_buff 0、guide_state 189、体力 120/120；
   背包 20038(活跃值)=330、20018×2、20072×10000、63/81/84 各 2、4931×4、4935×2；
@@ -55,8 +55,9 @@ M10_MAIL.md、M9_ECONOMY.md、M8_DUNGEONS.md、M7_PERSISTENCE.md；PROTOCOL_REAL
 - 0x2D55（图鉴 per-tag）应答必须以 u8 tag 开头回显，否则客户端拿 n 的高字节当 tag，
   五个 tab 全空。
 - 任务列表缓存在 PM_TaskSystemInterface，0x4E8C 只推变化；「活跃值：N」只在面板重建时刷新。
-- 精灵详情左上「详情」会发 0x2902 cs_ger_intelligence_up_preview，**当前是零值桩，
-  点下去必 SIGSEGV**（TK_GerManager::sc_ger_intelligence_up_preview+68，fault 0x120）。
+- 精灵详情左上「详情」会发 0x2902 cs_ger_intelligence_up_preview；**已修**（M18，
+  回显 u64 精灵 uid + 空属性列表）。别再回成零值桩：uid=0 会让客户端
+  getGerDataByUID(0) 返回 null，然后解引用 +0x120 必 SIGSEGV。
 - 主城 (241,1938) 是宝典（cs_gerBook_*），不是图鉴；303=冒险/战役入口是死按钮
   （functions.xml 四属性为空 + 入口类 abort）。
 - 找按钮先跑 tools/frida_ui_text.py --nodes；「光珠助手」浮标会盖住按钮。
