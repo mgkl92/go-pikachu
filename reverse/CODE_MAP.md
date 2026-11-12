@@ -123,6 +123,15 @@ reverse/code/
    地址+名字完全重复的行）。
 6. `analyzeHeadless` 必须要 `JAVA_HOME`（Homebrew openjdk@21），否则报
    `Unable to prompt user for JDK path, no TTY detected`。
+7. **虚函数 thunk 与真身同名时，真身会丢。** 典型例子：
+   `PM_LayerGerHandBookRank::onServerMsgRecv` 的真身在 `0x16a4d48`（512 B，
+   解析 `0x5aa6/0x5ab1/0x5abb/0x5abd`），非虚 thunk 在 `0x16a4f48`（8 B，
+   只是 `onServerMsgRecv(this + -0x1b8, ...)`）；两者 demangled 同名，
+   `readable/PM_LayerGerHandBookRank/onServerMsgRecv.c` 的头注释还是真身的
+   （`size 512 bytes`）但函数体已经换成 thunk。**判断方法就这一条**：头部的
+   `size` 与体量明显不符 / 头部注释体两个地址都出现过。
+   **解法**：用 `server/ghidra-scripts/DecompileOne.java` 按地址单独反编译
+   （`-process -noanalysis -postScript DecompileOne.java 016a4d48`，十几秒）。
 
 ## 5. 第一个成果：`0x2902` / `0x2903` 的完整布局
 
