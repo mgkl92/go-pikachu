@@ -2,13 +2,14 @@
 
 > 这份是贴给新会话的**开机词**，只要一段。状态与下一步以 `HANDOFF_NEXT.md` 的
 > §1/§5/§8 为准；冲突时信 `HANDOFF_NEXT.md`，并把这份一起改掉。
-> 本份对应 2026-11-12 批 1 转生落地之后的状态：schema v26。
+> 本份对应 2026-11-13 批 4 模块 3（龙穴）之后的状态：schema v31。
 
 ---
 
 ```text
 接手 pkq-server：《去吧皮卡丘》v9.7.1 的 C++20 单机服务端（协议 framing、SQLite、真机联调）。
-M6→M19 已落地，schema v26；dispatch switch 里 **70 个真实现 case**（含 version/heartbeat），
+M6→M20 落地 + 批 4 的三个自建模块（家园主城 / 家园种植 / 龙穴），schema v31；
+dispatch switch 里 **86 个真实现 case**（含 version/heartbeat），
 其余 ~1227 条走零值桩（generated_handlers.cpp 里共 1295 条注册）。工作区干净。
 真机验过的线：登录/62 字段快照/顶栏四推、世界BOSS、邮件、商店与买体力、道馆 4/4、
 竞技场 13.1–13.5、引导状态、道具增量同步 0x2975/0x2976、新签到切片 1–3、任务切片 1–5
@@ -34,28 +35,27 @@ tools/frida_send_probe.py（抓出帧：cmd/期望应答/长度/body/调用者�
 frida 偏移 = Ghidra vaddr − 0x100000；NativeFunction 只能在 Interceptor.onEnter 里调
 （JS 线程调会 fault，症状是 access violation accessing 0x1）。
 
-基线（动手前、提交前都必须全绿；本轮刚跑过：171/171×2、141）：
+基线（动手前、提交前都必须全绿；本轮刚跑过：194×2、156）：
   cd server && cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
   rm -f /tmp/vs.db && ./build/pkq-server --port 12384 --http-ports 12480 \
     --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-  python3 tools/vertical_slice.py 12384 vs1   # 171 条
+  python3 tools/vertical_slice.py 12384 vs1   # 194 条
   python3 tools/vertical_slice.py 12384 vs2   # 同一个 db 换账号再跑（同账号重跑会 fail，正常）
   pkill -f "port 12384"
-  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 三十四阶段 141 条
+  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 三十九阶段 156 条
 两个脚本都拒绝 12381（手机在用的库）。
 
 硬环境（2026-11-12 16:0x）：
-- 12381 上跑的是**本轮最终二进制**（schema v26）。改了服务端代码就必须
+- 12381 上跑的是**本轮最终二进制**（schema v31）。改了服务端代码就必须
   `pkill -f "pkq-server --port 12381"` 再 `bash tools/m5_launch.sh`（约 3 分钟，建议放后台跑）。
-- 模拟器 emulator-5554 活着；客户端会话活着，停在**队伍 → 精灵**页。模拟器会自己死
+- 模拟器 emulator-5554 活着；客户端会话活着，停在**主城**。模拟器会自己死
   （qemu 消失），重启命令见 HANDOFF_NEXT §8。
-- data/pkq.db：role 1 = vsh11106，本轮**写过它**做转生真机验：**level 50、role_rank 1**、
-  dungeon_clear 多 30001、dojang_clear 有 1–10；妙蛙种子 uid 1 资质 21/17000、
-  20326 剩 2、20328 剩 1。
+- data/pkq.db：role 1 = vsh11106（level 50、role_rank 1）；本轮只多了 `dragon` 一行
+  （20261113 / plane_level 1 / 其余 0，客户端加载时自己请求出来的）。
 
 下一步（按性价比）：
-① 批 2 图鉴切片 2：0x2D5B 领取已在协议里，缺 state 枚举、pokedex_reward 映射、推送；
-   见 M17_POKEDEX.md §4。
+① 批 4 模块 3 的写操作：龙穴 `0x3a0d` 报名 / `0x3a1f` 买次数 / `0x3a18` 打岛 /
+   `0x3a1c` 开箱（schema 已经留好 sign/attack/damage/box_opened 四列），见 M23_DRAGON.md §5。
 ② 批 1 的两个残余（M19_TRANSMIGRATION.md §5）：训练师页「转生」按钮的 click 还没在真机
    点到（入口 tab 没定位到）；转生本身还只是涨 role_rank，没做"等级归 1 + 上限 +300"。
 ③ `0x28B1 sc_ger_detail` 的帧还没对上：真实是 u64 uid + 16 个 readValue 属性值

@@ -28,7 +28,7 @@
 `role_daily` + 条件 `131` 买体力 / `145` 消耗钻石；**世界首领时段** `3004`/`3003`
 + `PKQ_DAILY_CLOCK`；**任务变化推送** 0x4E8C，计数器一动就推受影响的日常行 /
 20 个宝箱行，开着的面板和宝箱当场刷新，不用冷启动；顺带修了日常任务隔天重领
-不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v27**。
+不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v31**。
 **M17 图鉴收藏切片 1+2 已落地**（2026-11-12）。
 切片 1：`cs_gather_manual_info` 0x2D59 → 0x2D5A、`cs_gather_manual_info_for_tag`
 0x2D54 → 0x2D55。切片 2：`cs_gather_manual_collect_draw` 0x2D5B → 0x2D5C（`xml/pokedex_reward`
@@ -203,8 +203,8 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `2e93780` | **客户端运行时自建 UI（最小验证）**：`tools/frida_overlay_probe.py` —— `CCLabelTTF::create` + `CCNode::addChild(running scene, z=9999, tag=0x504B51)`，再从**场景树**读回字符串验证（`seen == requested`、`same_object == True`）；`--remove` 按 tag drain 拆除。踩出三条硬约束：① 必须在 `Interceptor.onEnter` 里**同步**执行（脚本顶层或 `setImmediate` 都会 `ClassNotFoundException: org.cocos2dx.lib.Cocos2dxBitmap` → abort，Frida 自建线程的 `FindClass` 走 boot classpath）；② 中文用客户端自带 `hyxzyj.ttf`，系统字体名不可靠；③ Frida 16.x 的 `bool` 形参要传 `0/1`（`true` 抛 `expected an integer`）| **真机**（`开发面板 1354 条命令` 渲染在 design `y=900`，中文正常；`--remove` 连拆 3 个自建 label，pid 不变、树干净）+ 全量基线全绿（未动服务端代码） |
 | `2108762` | **客户端代码还原流水线**：`ghidra-scripts/DecompileAll.java`（批量反编译 + reference-manager 调用图）+ `tools/elf_symbol_sizes.py`（ELF `st_size`，反编译的硬边界）+ `tools/decompile_index.py`（mangled→demangled，91,995 条表，未命中 0）+ `reverse/CODE_MAP.md`。实测 **246 ms/函数**，`TK_GerManager` 121 个函数 4 线程 10 s，全库 88,395 个 ≈5.8 CPU 小时 / 约 0.6 GB | **反编译验证**（`cs_ger_intelligence_up_preview` = `0x2902` in 单个 `u64` gerUID、期望应答 `0x2903`；`TK_GerManager` 全类 121 个函数 0 失败、mangled token 未命中 0）+ 全量基线仍全绿（未动服务端） |
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（160 条断言）+
-`python3 tools/persistence_check.py`（三十一阶段 130 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（194 条断言）+
+`python3 tools/persistence_check.py`（三十九阶段 156 条断言）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -261,7 +261,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > 下一步：**邮件线上产出渠道已收口**，剩下 转生（打开道馆 11–16 章）/ 13.4 免费挑战 /
 > 充值 / 动作流 / 其余货币渠道。
 
-**批 4（自建模块）已交付两个（2026-11-13，schema v30）**：
+**批 4（自建模块）已交付三个（2026-11-13，schema v31）**：
 ① **家园主城** `cs_home_info` 0x5141 / `cs_home_build` 0x5143（`M21_HOMELAND.md`，真机
 `商店 LV.0 → LV.1`）；② **家园种植** `cs_homestead_get_info` 0x4eed → 0x4eee、
 `cs_homestead_seeding` 0x4ef7 → 0x4ef8、`cs_homestead_harvest` 0x4ef5 → 0x4ef6、
@@ -276,6 +276,17 @@ vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它），所以主
 看到服务端回 185B，面板不会解码；本轮没能进家园场景，渲染侧未验；
 (d) `xml/homeland` 的 `ripeTime` 全表是 0，成熟时长（120s）与产量（≤等级的 `Product` 行）
 都是服务端取值。
+③ **龙穴** `cs_carlos_relic_info` 0x3a0f → 0x3a10、`cs_carlos_relic_war_base_info`
+0x3a11 → 0x3a12（`M23_DRAGON.md`，schema **v31** `dragon`）。龙穴的**四个要点**：
+(a) 报名页的三段（宝箱名 / 金币价 / 可否开）是**并行数组**，不是逐行；而且星级字节
+在读名字**之前**只读一次，所以三行同色（`setData` 只画前 3 行，表里却有 5 个箱子）；
+(b) 战场页的岛屿 `natureType` **只能是 1..20**：主层用 `nature-1` 索引自己的槽位
+（layer+0x348）、用 `nature+61000` 找 CCB 占位（61001..61020），表里四个 NPC 行的
+`enchant` 是 1001..1004，发出去就越界；`targID == 6` 是大 boss 分支，所以 targID 从 100 起；
+(c) 飞机列表可以发 0 行：构造函数已 new 了「我的飞机」（manager+0x140），
+`PM_NodeSmallBossPoint::setData` 的 `getMyPlayer()` 不会空指针；
+(d) **每次场景加载都会发这两条**（`TK_SceneLoading::initDataOnFrame`），所以帧一定被真机
+解析过——但本客户端主城场景树里**没有龙穴节点**，渲染侧仍然看不了（`M23` §4.1）。
 
 ---
 
@@ -355,25 +366,38 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-13 批 4 模块 2 收尾后）**：批 0–3 全关；批 4 的注入管线 +
-**两个模块**都已落地——模块 1 家园主城（`cs_home_info` 0x5141 / `cs_home_build` 0x5143，
+**当前指针（2026-11-13 批 4 模块 3 收尾后）**：批 0–3 全关；批 4 的注入管线 +
+**三个模块**都已落地——模块 1 家园主城（`cs_home_info` 0x5141 / `cs_home_build` 0x5143，
 schema v29，规格 `M21_HOMELAND.md`，真机主城 `商店 LV.0 → LV.1`）；模块 2 家园种植
 （`cs_homestead_get_info` 0x4eed → 0x4eee、`cs_homestead_seeding` 0x4ef7 → 0x4ef8、
 `cs_homestead_harvest` 0x4ef5 → 0x4ef6、`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4，
-schema **v30** `homeland_machine`，规格 `M22_HOMELAND_FARM.md`，vs 191 ×2 / pc 153）。
-模块 2 的**渲染侧还没验**：0x4eee 只派发给活着的家园场景（见 `M22` §4.2），所以本模块的
-真机验收目前只到「服务端回包 + 客户端不报错」。
+schema v30 `homeland_machine`，规格 `M22_HOMELAND_FARM.md`）；模块 3 龙穴
+（`cs_carlos_relic_info` 0x3a0f → 0x3a10、`cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12，
+schema **v31** `dragon`，规格 `M23_DRAGON.md`，vs 194 ×2 / pc 156）。
+模块 2/3 的**渲染侧都还没验**：0x4eee 只派发给活着的家园场景（`M22` §4.2）；
+龙穴虽然**每次场景加载都被客户端自己请求**（`TK_SceneLoading::initDataOnFrame`，
+本轮已用 `tools/frida_dragon_state.py` 读回 `PM_DragonManager` 的全部字段），但这套客户端的
+主城场景树里没有龙穴节点（`M23` §4.1），所以「点进面板看渲染」还差一个飞行/世界页入口。
+第三个模块**没有改宿主**：`frida_module_host.py` 只补了 `decode` 的 `u64` 类型
+（第一版把 `maxHp` 读成 0 且整帧错位，见 `M23` §5.4）。
 
 下一步按「一个模块 = 一个 `tools/modules/*.json` + 一组 handler」继续推：
 
-1. **龙穴（`PM_DragonManager` 0x3a0f / 0x3a11）**：帧少，适合验证「第三个模块不用改宿主」。
+1. **龙穴写操作**（让这个模块从「能看」变成「能玩」）：`cs_carlos_relic_sign` 0x3a0d
+   （报名，`sc_carlos_relic_sign @0x1367c08`）、`cs_carlos_relic_buy` 0x3a1f（金币买次数，
+   `sc_carlos_relic_buy @0x1368060`）、`cs_carlos_relic_attack` 0x3a18（打岛，
+   `sc_carlos_relic_attack @0x136bea4`）、`cs_carlos_relic_open_reward_box` 0x3a1c
+   （开箱，回复 0x3a1d 带 `TK_RewardData`，解析方是 `PM_LayerDragonReward::onServerMsgRecv
+   @0x1590408`）。
+   这些都在 `PM_DragonManager::onServerMsgRecv` 的 switch 里，布局可读；
+   schema 已经留好 `sign`/`attack`/`damage`/`box_opened` 四列。
 2. **家园种植补完**：`cs_homestead_addenergy` 0x4eff、`cs_homestead_get_log` 0x4f02、
    `cs_homestead_unlock_machine` 0x4ef1（钻石解锁地块），以及**进一次家园场景**把渲染补验；
    顺带可以给 0x4ef6 补上 `PM_RewardView::readRewardTemplateValue` 的奖励尾巴，让收获弹窗出现。
 3. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
 
-推荐先做 1（龙穴）：帧少、能验证「第三个模块零宿主改动」。想先把家园补成完整一屏，
-就先做 2 的第一半（0x4eff / 0x4f02 / 0x4ef1），再找机会真的进一次家园场景把渲染补验。
+推荐先做 1（龙穴写操作）：帧和表都已就位，四条命令能把「报名 → 打 → 开箱」接成闭环，
+而且不依赖找到新入口。想先把家园补成完整一屏，就先做 2 的第一半（0x4eff / 0x4f02 / 0x4ef1）。
 做完这两块按 `PLAN_B.md` §3 是批 5 联机。
 **三个已知残余**（都不阻塞路线）：
 
@@ -1223,7 +1247,28 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 4 模块 2：家园种植，2026-11-13 00:5x–01:4x）**：**改了服务端代码 + schema**
+- **本轮（批 4 模块 3：龙穴，2026-11-13 07:0x–07:4x）**：**改了服务端代码 + schema**
+  （`domain.hpp` 新增 `Role::DragonState` + `dragon` / `dragon_dirty` + `DragonToday(day)`；
+  `repository.cpp` **schema v31** 表 `dragon` + `LoadDragon` / `SaveDragon` 进 `SaveRole`
+  同一事务 + `kSchemaVersion = 31`（忘了改这个常量会让重启报
+  `schema version 31 is newer than this binary (30)` 并直接不开库）；
+  `catalog.hpp/cpp` 解析 `xml/item/dragonmine`（只收 `enchant` 1..20）与
+  `xml/item/dragonBox`；`world.hpp` 新增 0x3a0f/0x3a11 两个命令号 + 10 个常量；
+  `world.cpp` 新增 `LocalDayEnd` / `WriteDragonIslandRow` / `WriteDragonRoleRow` /
+  `OnDragonInfo` / `OnDragonWarBaseInfo`；`frame.hpp` 加两条 +1 映射；
+  `tools/modules/dragon.json` 新模块；`tools/frida_dragon_state.py` 新探针；
+  `frida_module_host.py` 的 `decode` 补 `u64`；`vertical_slice.py` 28f/28g 三条；
+  `persistence_check.py` phase 39 三条 + `SCHEMA_VERSION=31` + 清库时一并删 `-wal`/`-shm`）。
+  **`data/pkq.db` 已迁到 v31**：`dragon` 里角色 1 一行
+  `(20261113, plane_level=1, 其余 0)`，是客户端加载时 `TK_SceneLoading` 请求出来的。
+  **12381 跑的就是 HEAD 的二进制**（`--http-ports 80,11010,12380 --advertise-ip 127.0.0.1`）。
+  基线全绿：build / self-test / ctest / vs **194 ×2** / pc **156**。
+  客户端**会话活着**，停在**主城**（`fix28`，pid 23060），自建面板已 `--remove`。
+  **本轮两个新坑**：① `frida_module_host.py` 的 `decode` 原来**没有 `u64`**，遇到就把值
+  当 0 且不前进游标（`dragon.json` 第一座岛之后整帧错位的根因）；
+  ② `persistence_check.py` 只删 `args.db`，上次异常退出留下的 `-wal`/`-shm` 会让
+  SQLite 拒绝打开新库（表现为「server did not listen」），现在三个后缀一起删。
+- **上一轮（批 4 模块 2：家园种植，2026-11-13 00:5x–01:4x）**：**改了服务端代码 + schema**
   （`domain.hpp` 新增 `Role::HomelandMachine` + `homeland_machines` /
   `homeland_machines_dirty`；`repository.cpp` **schema v30** 表 `homeland_machine`
   + `LoadHomelandMachines` / `SaveHomelandMachines` 进 `SaveRole` 同一事务；

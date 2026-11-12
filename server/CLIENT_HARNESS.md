@@ -793,3 +793,58 @@ export PATH="$HOME/android-sdk/platform-tools:$PATH"
    vtable 槽上，**只有家园场景活着时才会被调用**；在主城按 `[ info ]`，服务端会回
    185 字节，但客户端不会进 `sc_homestead_get_info`，面板也就没有输出。想验证渲染，
    先真的进一次家园（`M22_HOMELAND_FARM.md` §4.2 记了本轮为什么没进去）。
+
+## 12. 模块三：龙穴（`tools/modules/dragon.json`）
+
+> 规格见 `M23_DRAGON.md`。这一屏是「第三个模块不改宿主」的验证：面板是纯 JSON，
+> 宿主只多了一项能力 —— `decode` 支持 `u64`（§12.2）。
+
+```bash
+export PATH="$HOME/android-sdk/platform-tools:$PATH"
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press info \
+    --expect dragon_info
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press war \
+    --expect dragon_war
+~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
+```
+
+| 按钮 | 请求 | 载荷 | 回复 |
+| --- | --- | --- | --- |
+| `[ info ]` | 0x3a0f | 空 | 0x3a10（82B） |
+| `[ war ]` | 0x3a11 | 空 | 0x3a12（639B = 1+4+2+20×29+2+2+40+4+2+2） |
+
+两条回复都是**全量快照**，没有状态码，`handler` 是
+`sc_carlos_relic_info @0x12699d0` / `sc_carlos_relic_war_base_info @0x126c970`
+（Ghidra 地址减 `0x100000`）。
+
+### 12.1 这一屏不需要点入口
+
+`TK_SceneLoading::initDataOnFrame` 是这两条命令的调用方之一，所以**客户端一进场景就会
+自己发**；服务端日志里每次加载都有 `[world] dragon info …` 与 `[world] dragon war info …`。
+面板按钮只是「再要一次」，用来让宿主 hook 到解析函数并 peek 整帧。
+
+### 12.2 新坑：`decode` 原来不支持 `u64`
+
+第一版 `dragon.json` 用了 `{"t":"u64"}` 读岛屿的 `maxHp`/`nowHp`，而宿主的 `take()`
+对未知类型返回 0 **且不前进游标**，于是第一座岛之后整帧错位（实测 `maxHp=0`，
+下一行 `targID` 变成 100000 / 0 / …）。现在 `u64` 用两个 u32 拼（JS 数字在 2^53 内精确），
+同一帧一字不差。**以后哪个模块要读 `u64`，先确认宿主认识这个类型。**
+
+### 12.3 读回管理器的字段：`tools/frida_dragon_state.py`
+
+面板只能证明「字节没发错」，要证明「客户端真的解析进去了」得读 `PM_DragonManager`：
+
+```bash
+~/pkq-venv/bin/python -u tools/frida_dragon_state.py
+# boxes=3
+# rows island=20 role=1 craft=0
+# canBattleTime=3 planeLevel=1 buyNeedGold=20000 buyLeft=3
+# isSign=1 isInWar=1 endTime=1794585600 bigBossLong=1794585600
+# attack=0 damage=0 punishState=0 punishTime=0
+```
+
+做法：在 `drawScene` 的 `onEnter` 里第 1 帧调 `cs_carlos_relic_info` /
+`cs_carlos_relic_war_base_info`（`PM_DragonManager::cs_*` 是成员函数，先 `getInstance()`），
+第 90 帧读字段；行数不是读 map 大小，而是**数构造函数的调用次数**
+（`PM_Dragon_island::create` / `PM_Dragon_Role::create` / `PM_Carlos_Player::create`），
+因为 `std::map` 的内部布局（`_M_node_count` 在树头的哪个偏移）不值得猜。

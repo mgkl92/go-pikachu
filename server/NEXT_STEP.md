@@ -8603,3 +8603,83 @@ vertical_slice 191 ×2   persistence_check 153   schema v30
 3. **QuickSDK 红包弹窗会吃掉 taps**：点「立即领取」会打开本地 stub 网页
    （`PKQ / local user center stub`），之后 BACK 也关不掉那一半白屏；自建面板在这种
    状态下点按钮仍然有效（面板自己接管触摸），所以发帧能验、点 UI 不能验。
+
+---
+
+## 2026-11-13 批 4 模块 3：龙穴（`PM_DragonManager` 0x3a0f / 0x3a11）
+
+规格 `M23_DRAGON.md`。这一轮把「第三个自建模块」做完，目标是验证「加一屏 = 加一个
+`tools/modules/*.json` + 一组 handler」，不碰宿主逻辑。
+
+### 反编译定死的两帧
+
+| 命令 | 解析方 | 体 |
+|---|---|---|
+| `cs_carlos_relic_info` 0x3a0f（空体） | `sc_carlos_relic_info @0x13699d0` | `u16 canBattleTime, u32 buyNeedGold, u32 buyLeft, u8 status, u16 planeLevel, u8 rank, (u16 n + n×string), (u16 n + n×u32), (u16 n + n×u8), u8 punishState, u32 punishTime` = 82B（三行宝箱） |
+| `cs_carlos_relic_war_base_info` 0x3a11（空体） | `sc_carlos_relic_war_base_info @0x136c970` | `u8 status, u32 endTime, 岛屿(n×29B), 飞机(n×变长), 榜(n×40B), u32 bigBossEndTimeLong, u16 attack, u16 damage` = 639B（20 岛 + 1 榜行） |
+
+两条都有四个调用方，其中一个是 **`TK_SceneLoading::initDataOnFrame`** —— 客户端每次
+加载场景都会自己发，所以不需要找到龙穴按钮，帧也一定会被真机解析。
+
+### 四个「不知道就发错」的点
+
+1. **报名页的三段是并行数组**：先整段名字，再整段价格，再整段 `isOpen`，客户端按
+   下标 `objectAtIndex(i)` 贴回同一批 `PM_DragonReward`。三段的 `n` 必须相等。
+2. **星级只有一个字节**：`ReadUINT8(&rank)` 在名字列表**之前**读一次，然后对每行
+   `setRank(rank)`。所以三行宝箱同色（本服发 5）。
+3. **`natureType` 只能 1..20**：`PM_LayerDragonMain::init @0x15895xx` 用
+   `this + (nature-1)*8 + 0x348` 索引自己的槽位，又用 `nature + 61000` 找 CCB 占位
+   （61001..61020）。`xml/item/dragonmine` 里 24 行中四行是 NPC（`enchant` 1001..1004，
+   小智/小霞/武藏/小次郎），发出去会索引到 232+，**越界写**；catalog 只收 1..20。
+4. **`targID == 6` 是大 boss 分支**（用服务端 posX/posY 定位），而且岛屿 map 的 key 是
+   `(signed char)targID`，所以岛上 id 用 `100 + nature`：唯一、避开 6、塞得进 u8。
+
+飞机列表发 0 行是安全的：`PM_DragonManager` 构造函数自己 new 了「我的飞机」
+（manager+0x140），`PM_NodeSmallBossPoint::setData` 里 `getMyPlayer()->getTargetID()`
+不会空指针（只有 `cs_carlos_relic_self` 0x3a24 会写它）。
+
+### 服务端模型（schema v31 `dragon`）
+
+`(role_id PK, day, plane_level, battles_used, bought, box_opened, sign, attack, damage,
+punish_until)`。当日计数带 `day`，`Role::DragonToday(day)` 跨天清零（和
+`dojang_daily`/`arena_daily` 同一路子）；`box_opened` 是位图，`isOpen = bit == 0`。
+阶梯全是本服取值（`kDragonBattlesPerDay=3` / `kDragonBuyMax=3` / `kDragonBuyGold=20000` /
+`kDragonBoxGold={50000,20000,10000}` / `kDragonIslandMaxHp=100000`），战场窗口是
+「今天 0 点 → 次日 0 点」（`LocalDayEnd`），所以永远开着、倒计时一直在动。
+
+### 真机
+
+1. `pkill 12381` + `m5_launch.sh`（schema v30 → v31 迁移）：`[db] schema at version 31
+   (was 30)`，进主城时服务端日志自己出现
+   `dragon info role=1 battles=3/3 buy_left=3 plane=1 boxes=3 opened=0x00` 与
+   `dragon war info role=1 islands=20 roles=1 end=1794585600 attack=0 damage=0`。
+2. `tools/frida_dragon_state.py`（新探针）重发两条命令后读 `PM_DragonManager`：
+   `boxes=3` / `rows island=20 role=1 craft=0` /
+   `canBattleTime=3 planeLevel=1 buyNeedGold=20000 buyLeft=3` /
+   `isSign=1 isInWar=1 endTime=1794585600` / `attack=0 damage=0 punish 0`。
+   行数是**数构造函数调用次数**（`PM_Dragon_island::create` 等），不猜 `std::map` 布局。
+3. 模块宿主：`--press info --expect dragon_info`（82B，三行名字/价格/可否开全对）、
+   `--press war --expect dragon_war`（639B，20 岛 101..120 / nature 1..20 / 100000 血，
+   1 行榜 `level=50`），`--remove` 自净。
+4. 主城**没有**龙穴节点：`frida_ui_text.py` 的 78 行场景树里搜不到「龙穴」/`PM_LayerDragon*`，
+   所以渲染侧仍然没验（入口在飞行/世界那套 UI 上）。
+
+### 两个新坑
+
+1. **`frida_module_host.py` 的 `decode` 没有 `u64`**：未知类型返回 0 **且不前进游标**，
+   `dragon.json` 第一版读 `maxHp` 得到 0、之后整帧错位（`targID` 变成 100000/0/…）。
+   补上 `u64`（两个 u32 拼，JS 在 2^53 内精确）后一字不差。以后读到 `u64` 先查宿主。
+2. **`persistence_check.py` 只删 `args.db`**：上次异常退出留下的 `-wal`/`-shm` 会让
+   SQLite 拒绝打开刚被删掉又重建的库，症状是 `phase 2: server did not listen on 12387`
+   （`server.start()` 抢不到端口，因为进程已经退出）。现在三个后缀一起删。
+
+另一个**不是坑但会浪费时间**的：`kSchemaVersion`（`repository.cpp:74`）是独立常量，
+只改 `Migrate()` 的最后一步不改它，重启会打
+`schema version 31 is newer than this binary (30)` 然后**直接不开库**。
+
+### 基线
+
+```
+build ✓  self-test ✓  ctest ✓
+vertical_slice 194 ×2   persistence_check 156   schema v31
+```
