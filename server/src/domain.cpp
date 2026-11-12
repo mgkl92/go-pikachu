@@ -139,6 +139,16 @@ bool Role::BossRewardClaimed(uint32_t chapter_id) const {
   return boss_claimed.find(chapter_id) != boss_claimed.end();
 }
 
+bool Role::PokedexBoxClaimed(uint32_t box_id) const {
+  return pokedex_boxes_claimed.find(box_id) != pokedex_boxes_claimed.end();
+}
+
+bool Role::ClaimPokedexBox(uint32_t box_id) {
+  if (!pokedex_boxes_claimed.insert(box_id).second) return false;
+  pokedex_boxes_dirty = true;
+  return true;
+}
+
 bool Role::ClaimBossReward(uint32_t chapter_id) {
   if (!boss_claimed.insert(chapter_id).second) return false;
   chapter_rewards.try_emplace(chapter_id, 0);  // make sure the row is written

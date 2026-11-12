@@ -270,8 +270,22 @@ inline constexpr uint8_t kTaskClaimed = 4;
 
 // 图鉴收藏 (M17, PM_PokedexManager / PM_LayerPokedex). The panel builds its cells
 // from the client's own xml/description/pokedex table (346 rows, one per 形态);
-// the server only answers which forms the role owns and how far the 79 collect
-// tasks have got.
+// the server only answers which forms the role owns and which of the six
+// 图鉴宝箱 (xml/pokedex_reward) can be claimed.
+//
+// The same `p_collect_unit` record is used for two different things, and telling
+// them apart matters because the ids land in different tables:
+//   * a **box** row - `taskID` is a `xml/pokedex_reward` `rewardid` and `type`
+//     says which mode it belongs to (1 = the five normal tabs, 2 = 闪光).
+//     PM_LayerPokedex::checkOne @0x1865ed0 paints the per-tab box sprite from the
+//     entry whose `tag` equals the tab, PM_LayerPokedex::onResetWnd @0x1866a54
+//     paints the shared box from the **first** type-1 (or type-2 in 闪光 mode)
+//     entry of the global list, and onBox2 @0x1863e18 hands that id to
+//     getChapterRewardByID @0x1c8eb2c for the preview before claiming.
+//   * a collect-task row would be drawn nowhere: getTotalCollecList and the five
+//     GatherData collect lists are read by those same box routines only. The
+//     83 xml/ger_handbook_task rows belong to 宝典 (PM_GerHandBookManager), so
+//     they are no longer sent here - see M17_POKEDEX.md §2.5.
 //   cs_gather_manual_info 0x2D59 (empty; PM_PokedexManager @0x1b8e6fc) -> 0x2D5A
 //     sc_gather_manual_info @0x1b8e7c8 reads
 //       u16 n, n x p_collect_unit, u16 m, m x u8 (claim flags, m capped at 4
@@ -282,7 +296,20 @@ inline constexpr uint8_t kTaskClaimed = 4;
 //       u8 tag (echoed), u16 n, n x p_ger_manual_unit, u16 m,
 //       m x p_collect_unit
 //     into GatherData{tag @+0x18, manual list @+0x20, collect list @+0x28} at
-//     manager+0x18+8*(tag-1).
+//     manager+0x18+8*(tag-1). The parser only fills a slot that is still null, so
+//     the five tabs are answered once per session.
+//   cs_gather_manual_collect_draw 0x2D5B {u32 box id} -> 0x2D5C
+//     sc_gather_manual_collect_draw @0x1c8e99c reads `u8 status`, and only when
+//     it is 1 continues with `u16 n, n x p_rewardValue`
+//     (PM_RewardView::readRewardTemplateValue @0x1cc9a58: u8 kind + u32, the same
+//     packing as sc_task_operate) to build the 获得 popup. 2/3/4 only pop a
+//     message. PM_LayerPokedex::onServerMsgRecv @0x18641f4 sets the claimed unit
+//     to state 2 on success and re-runs onResetWnd, so the reply is enough for
+//     the panel that asked; 0x2D57 announces the same rows to a second session.
+//   0x2D57 sc_gather_manual_update @0x1c8e250 reads
+//       u16 n, n x p_ger_manual_unit, u16 m, m x p_collect_unit
+//     and merges each row into the per-tab arrays by (gerTypeID / taskID), so a
+//     pushed box row updates in place instead of appending.
 // p_collect_unit::create @0x1b8de7c reads u32 taskID, u32 finish, u8 state,
 // u8 type, u8 tag (getters @0x1762e90-0x1762ebc read +0x18/+0x1c/+0x20/+0x21/
 // +0x22), and p_ger_manual_unit::create @0x1b8ddec reads u32 gerTypeID,
@@ -292,13 +319,34 @@ inline constexpr uint8_t kTaskClaimed = 4;
 // every spirit the role owns. See M17_POKEDEX.md.
 inline constexpr uint16_t kCmdGatherManualInfo = 0x2D59;
 inline constexpr uint16_t kCmdGatherManualInfoForTag = 0x2D54;
+inline constexpr uint16_t kCmdGatherManualCollectDraw = 0x2D5B;
+// Push, not a reply: a second socket learns that a box was claimed.
+inline constexpr uint16_t kScGatherManualUpdate = 0x2D57;
 // The client indexes five GatherData slots and loops the flags at most four times.
 inline constexpr uint8_t kPokedexAreas = 5;
 inline constexpr uint8_t kPokedexClaimFlags = 4;
-// `state` of a collect task. The enum is not pinned down yet (M17 §4): 0 is the
-// neutral "not claimable" the panel draws as a progress line, and slice 1 only
-// sends that - cs_gather_manual_collect_draw (0x2D5B) is still a stub.
-inline constexpr uint8_t kPokedexTaskOpen = 0;
+// `state` of a box row, as PM_LayerPokedex reads it (onServerMsgRecv sets 2 on a
+// successful claim, onBox2 enables the 领取 button only for 1, and checkOne picks
+// one of three box sprite frames per value).
+inline constexpr uint8_t kPokedexBoxOpen = 0;       // 未达成: the progress line
+inline constexpr uint8_t kPokedexBoxClaimable = 1;  // 可领取: the button works
+inline constexpr uint8_t kPokedexBoxClaimed = 2;    // 已领取
+// Answer codes of 0x2D5C. Only 1 is acted on (pay + state 2); 2/3/4 just show a
+// message, so this mapping is this server's model and not measured.
+inline constexpr uint8_t kPokedexClaimOk = 1;
+inline constexpr uint8_t kPokedexClaimNotComplete = 2;
+inline constexpr uint8_t kPokedexClaimAlready = 3;
+inline constexpr uint8_t kPokedexClaimUnknown = 4;
+// xml/pokedex_reward ids: 1001 = the box that needs every 形态 of all five tabs,
+// 1002-1006 = the box of tab 1-5, and 2001-2006 the same six for the 闪光 tabs
+// (the ids PM_LayerPokedex resolves for mode 0x25c != 0). See M17_POKEDEX.md §2.6.
+inline constexpr uint32_t kPokedexBoxAllNormal = 1001;
+inline constexpr uint32_t kPokedexBoxAreaBase = 1001;  // + area (1..5)
+inline constexpr uint32_t kPokedexBoxAllLight = 2001;
+inline constexpr uint32_t kPokedexBoxLightBase = 2001;  // + area (1..5)
+// `type` byte of a box row: 1 = counted on the normal tabs, 2 = on the 闪光 ones.
+inline constexpr uint8_t kPokedexBoxNormal = 1;
+inline constexpr uint8_t kPokedexBoxLight = 2;
 // `xml/task` condition 300 = 等级达到 (value = the level). Every other condition
 // type needs a counter the server does not track yet (see M16_TASK.md §4), so
 // those tasks stay at 0 progress instead of silently paying out.
@@ -1071,10 +1119,16 @@ class World {
   // {type, taskId, status, rewards} frame the reward popup reads.
   void OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out);
-  // 图鉴收藏: 0x2D59 answers the global collect-task list plus the four claim
-  // flags, 0x2D54 answers one tab's manual units (and its collect list).
+  // 图鉴收藏: 0x2D59 answers the six boxes' shared progress (1001/2001) plus the
+  // four claim flags, 0x2D54 answers one tab's manual units and that tab's two
+  // boxes, and 0x2D5B pays one box through xml/pokedex_reward.
   void OnGatherManualInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGatherManualInfoForTag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGatherManualCollectDraw(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two
+  // shared ones). Gated on the session having asked for 0x2D5A, because the frame
+  // merges into the manager's list and there is nothing to merge into before it.
+  void PushPokedexUpdate(SessionState* session, const std::vector<uint32_t>& boxes);
   void OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* out);

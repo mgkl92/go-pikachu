@@ -292,12 +292,32 @@ struct PokedexFormProto {
   uint16_t light_id = 0;   // `gerlight`, the 闪光 type id
 };
 
-// One row of `xml/ger_handbook_task` (79 rows): a 收集任务 shown in the 图鉴
-// panel. `type` is the table's `task_type` (0 = all forms, 1..6 = 2..7 star
-// forms, 7 = 7-star Mega, 8 = 7-star pink, 9 = 闪光, 10..12 = 1..3 转); `sum_max`
-// is the amount that completes the row. The server evaluates these from the
-// role's own spirits, not from a persisted counter.
-struct PokedexTaskProto {
+// One row of `xml/pokedex_reward` (12 rows, 1001-1006 / 2001-2006): one 图鉴宝箱
+// (M17, `PM_PokedexManager::initReward @0x1c8ed80`). The client keys them by
+// `rewardid` and renders the list with `getChapterRewardByID @0x1c8eb2c` when a
+// box is tapped, so the server hands the same rows back in the claim reply
+// (0x2D5C). `rewardtype="1"` = item, `rewardvalue` = item id, `rewardnum` =
+// count, exactly like `xml/sign`'s rewards.
+//
+// Which box is which is not written down in any table; see M17_POKEDEX.md §2.6
+// for the mapping this server uses (1001 = all 5 areas, 1002-1006 = area 1-5,
+// 2001-2006 the same six for the 闪光 tabs) and the evidence behind it: 1001's
+// item list is exactly the union of 1002-1006's, and PM_LayerPokedex draws one
+// box per tab.
+struct PokedexRewardProto {
+  uint32_t id = 0;  // `rewardid`
+  std::vector<RewardEntry> entries;
+};
+
+// One row of `xml/ger_handbook_task` (83 rows): a 宝典 collect task. This is
+// **not** a 图鉴 table: the only reader in the client is
+// `PM_GerHandBookManager::initTaskConfig @0x13cdf94` (the 宝典 window), and the
+// 图鉴 panel's collect units only ever drive its six boxes (M17_POKEDEX.md §2.5).
+// It is parsed here because 宝典 is the next batch; nothing in the 图鉴 frame
+// carries these rows any more. `type` is the table's `task_type` (0 = all forms,
+// 1..6 = 2..7 star forms, 7 = 7-star Mega, 8 = 7-star pink, 9 = 闪光,
+// 10..12 = 1..3 转); `sum_max` is the amount that completes the row.
+struct HandbookTaskProto {
   uint32_t id = 0;     // `task_id`
   uint8_t type = 0;    // `task_type`
   uint32_t sum_max = 0;  // `sum_max`
@@ -393,7 +413,8 @@ class Catalog {
   // 0x2D54). `pokedex_forms()` is the whole xml/description/pokedex table in
   // table order; `PokedexFormsOfGer` is the shapecount list of one spirit (1..4)
   // and `PokedexGersOfArea` the distinct spirit ids of one tab (1..5), both in
-  // table order. `pokedex_tasks()` is the 79 xml/ger_handbook_task rows.
+  // table order. `PokedexAllGers` is the same set across all five areas (104) and
+  // is what the panel's shared progress denominator means.
   [[nodiscard]] const std::vector<PokedexFormProto>& pokedex_forms() const {
     return pokedex_forms_;
   }
@@ -407,8 +428,32 @@ class Catalog {
     const auto it = pokedex_area_gers_.find(area);
     return it == pokedex_area_gers_.end() ? kEmpty : it->second;
   }
-  [[nodiscard]] const std::vector<PokedexTaskProto>& pokedex_tasks() const {
-    return pokedex_tasks_;
+  [[nodiscard]] const std::vector<uint16_t>& PokedexAllGers() const {
+    return pokedex_all_gers_;
+  }
+  // Tab of one spirit type id (0 when the id is not in the table) and of one
+  // 闪光 type id (`gerlight`). A role's spirits are matched against both, which
+  // is how the boxes count what the role owns.
+  [[nodiscard]] uint8_t PokedexAreaOfGer(uint16_t ger_id) const {
+    const auto it = pokedex_area_of_ger_.find(ger_id);
+    return it == pokedex_area_of_ger_.end() ? 0 : it->second;
+  }
+  [[nodiscard]] uint8_t PokedexAreaOfLight(uint16_t light_id) const {
+    const auto it = pokedex_area_of_light_.find(light_id);
+    return it == pokedex_area_of_light_.end() ? 0 : it->second;
+  }
+  // 图鉴宝箱 (`xml/pokedex_reward`, 12 rows). nullptr for an unknown id, which is
+  // what makes 0x2D5B answer "unknown box" instead of paying an arbitrary row.
+  [[nodiscard]] const PokedexRewardProto* FindPokedexReward(uint32_t reward_id) const {
+    const auto it = pokedex_reward_index_.find(reward_id);
+    return it == pokedex_reward_index_.end() ? nullptr : &pokedex_rewards_[it->second];
+  }
+  [[nodiscard]] const std::vector<PokedexRewardProto>& pokedex_rewards() const {
+    return pokedex_rewards_;
+  }
+  // xml/ger_handbook_task: 宝典's collect tasks, not part of the 图鉴 frame.
+  [[nodiscard]] const std::vector<HandbookTaskProto>& handbook_tasks() const {
+    return handbook_tasks_;
   }
 
   // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
@@ -469,7 +514,13 @@ class Catalog {
   std::unordered_map<uint16_t, std::vector<uint8_t>> pokedex_forms_by_ger_;
   // area (1..5) -> distinct ger ids in table order.
   std::unordered_map<uint8_t, std::vector<uint16_t>> pokedex_area_gers_;
-  std::vector<PokedexTaskProto> pokedex_tasks_;
+  // All five areas merged: 104 distinct spirit ids in table order.
+  std::vector<uint16_t> pokedex_all_gers_;
+  std::unordered_map<uint16_t, uint8_t> pokedex_area_of_ger_;
+  std::unordered_map<uint16_t, uint8_t> pokedex_area_of_light_;
+  std::vector<PokedexRewardProto> pokedex_rewards_;
+  std::unordered_map<uint32_t, size_t> pokedex_reward_index_;
+  std::vector<HandbookTaskProto> handbook_tasks_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
   // index = level - 1, so [0] is level 1.

@@ -584,13 +584,53 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       if (std::find(area_gers.begin(), area_gers.end(), form.ger_id) == area_gers.end()) {
         area_gers.push_back(form.ger_id);
       }
+      pokedex_area_of_ger_.emplace(form.ger_id, form.area);
+      if (form.light_id != 0) pokedex_area_of_light_.emplace(form.light_id, form.area);
+      if (std::find(pokedex_all_gers_.begin(), pokedex_all_gers_.end(), form.ger_id) ==
+          pokedex_all_gers_.end()) {
+        pokedex_all_gers_.push_back(form.ger_id);
+      }
       pokedex_forms_.push_back(form);
     }
   }
 
-  // `xml/ger_handbook_task` is a TSV (like xml/general's siblings, its rows are
-  // \r-terminated and the first three lines are header/中文名/INT|STRING types),
-  // so only rows whose first cell is numeric are data.
+  // 图鉴宝箱 (xml/pokedex_reward, 12 rows). PM_PokedexManager::initReward
+  // @0x1c8ed80 keys them by `rewardid`; the box a tap on the panel resolves to
+  // takes that id as its claim argument, so the table is the reward side of
+  // 0x2D5B. `rewardtype="1"` is the same "item" encoding xml/sign uses.
+  if (const std::string text = ReadFile(decoded_dir + "/xml/pokedex_reward");
+      !text.empty()) {
+    // Each <pokereward> block owns its <reward> children, and ParseXmlRows
+    // would flatten the nesting, so walk the closing tags and parse one block
+    // at a time.
+    size_t pos = 0;
+    while (true) {
+      const size_t close = text.find("</pokereward>", pos);
+      if (close == std::string::npos) break;
+      const std::string block = text.substr(pos, close - pos);
+      pos = close + 1;
+      PokedexRewardProto reward;
+      const std::vector<XmlRow> heads = ParseXmlRows(block, "pokereward");
+      if (heads.empty()) continue;
+      reward.id = ToU32(heads.front().Get("rewardid"));
+      for (const XmlRow& entry_row : ParseXmlRows(block, "reward")) {
+        RewardEntry entry;
+        entry.type = 1;
+        entry.value = ToU32(entry_row.Get("rewardvalue"));
+        entry.count = ToU32(entry_row.Get("rewardnum"));
+        if (entry.value == 0 || entry.count == 0) continue;
+        reward.entries.push_back(entry);
+      }
+      if (reward.id == 0 || reward.entries.empty()) continue;
+      pokedex_reward_index_[reward.id] = pokedex_rewards_.size();
+      pokedex_rewards_.push_back(std::move(reward));
+    }
+  }
+
+  // `xml/ger_handbook_task` (宝典, not 图鉴 -- see HandbookTaskProto) is a TSV
+  // (like xml/general's siblings, its rows are \r-terminated and the first three
+  // lines are header/中文名/INT|STRING types), so only rows whose first cell is
+  // numeric are data.
   {
     const TsvTable table = ParseTsv(ReadFile(decoded_dir + "/xml/ger_handbook_task"));
     for (const std::vector<std::string>& row : table.rows) {
@@ -599,13 +639,13 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
                       [](unsigned char c) { return std::isdigit(c) == 0; })) {
         continue;
       }
-      PokedexTaskProto task;
+      HandbookTaskProto task;
       task.id = static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
       task.type = static_cast<uint8_t>(std::strtoul(row[1].c_str(), nullptr, 10));
       task.sum_max = static_cast<uint32_t>(std::strtoul(row[2].c_str(), nullptr, 10));
       if (row.size() > 3) task.description = row[3];
       if (task.id == 0) continue;
-      pokedex_tasks_.push_back(std::move(task));
+      handbook_tasks_.push_back(std::move(task));
     }
   }
 
@@ -664,9 +704,11 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               TaskIdsOfType(7).size());
   std::printf("[catalog] %zu dojang chapters, unlocked at chapter %u\n",
               dojang_chapters_.size(), dojang_unlock_chapter_);
-  std::printf("[catalog] %zu pokedex forms over %zu spirits / %zu areas, %zu collect tasks\n",
+  std::printf("[catalog] %zu pokedex forms over %zu spirits / %zu areas, %zu boxes\n",
               pokedex_forms_.size(), pokedex_forms_by_ger_.size(), pokedex_area_gers_.size(),
-              pokedex_tasks_.size());
+              pokedex_rewards_.size());
+  std::printf("[catalog] %zu 宝典 collect tasks (xml/ger_handbook_task, not on the wire)\n",
+              handbook_tasks_.size());
   std::printf("[catalog] %zu 资质 levels (1..%u), %zu 资质 exp items\n",
               intelligence_levels_.size(),
               intelligence_levels_.empty() ? 0u : intelligence_levels_.back().level,

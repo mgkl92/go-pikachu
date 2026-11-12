@@ -120,7 +120,14 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             sign_seven_rewards,
                             CMD_TASK_GET_INFO, CMD_TASK_OPERATE, CMD_TASK_NOTIFY_CHANGE,
                             TASK_WIRE_ORDER,
-                            task_info, task_operate, task_table, task_wire_rewards)
+                            task_info, task_operate, task_table, task_wire_rewards,
+                            CMD_GATHER_MANUAL_INFO, CMD_GATHER_MANUAL_INFO_FOR_TAG,
+                            CMD_GATHER_MANUAL_COLLECT_DRAW,
+                            POKEDEX_BOX_ALL_NORMAL, POKEDEX_BOX_ALL_LIGHT,
+                            POKEDEX_BOX_AREA_BASE, POKEDEX_BOX_LIGHT_BASE,
+                            POKEDEX_CLAIM_OK, POKEDEX_CLAIM_ALREADY,
+                            POKEDEX_CLAIM_NOT_COMPLETE, POKEDEX_CLAIM_UNKNOWN,
+                            pokedex_reward_table, pokedex_table)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -128,7 +135,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -251,6 +258,23 @@ def bag_items(client: Client) -> list[tuple[int, int]]:
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
         items.append((item_id, count))
     return items
+
+
+def read_collect_unit(r: Reader) -> tuple[int, int, int, int, int]:
+    """One p_collect_unit: u32 taskID, u32 finish, u8 state, u8 type, u8 tag."""
+    return (r.u32(), r.u32(), r.u8(), r.u8(), r.u8())
+
+
+def pokedex_tab_boxes(r: Reader) -> list[tuple[int, int, int, int, int]]:
+    """Consume a 0x2D55 body after its tag echo and return the tab's box rows.
+
+    sc_gather_manual_info_for_tag @0x1b8e09c reads `u8 tag`, `u16 n` manual units
+    (u32 gerTypeID, u8 gerManual, u8 tag) and then `u16 m` collect units; only the
+    collect list is returned because the boxes are what carries state.
+    """
+    for _ in range(r.u16()):
+        r.u32(); r.u8(); r.u8()
+    return [read_collect_unit(r) for _ in range(r.u16())]
 
 
 # The v1 layout: exactly what the server created before schema versioning
@@ -2675,6 +2699,112 @@ def main() -> int:
             "the 转生 rank survives a restart and keeps 道馆 11 open",
             stored == 1 and persisted_rank == 1 and persisted_dojang[10] == (11, 2),
             f"db={stored} wire={persisted_rank} chapter11={persisted_dojang[10]}")
+        # phase 35: 图鉴宝箱 (M17 slice 2). A box needs every 形态 of its scope
+        # (PokedexBoxNeed: 22 spirits for tab 2, 104 for the shared one), so the
+        # success path needs seeded spirits and the same stop/edit/start cycle as
+        # the growth phases. The reply is `u8 status` plus, on 1, the box's
+        # xml/pokedex_reward rows; the panel that asked learns the new state from
+        # the 0x2D57 push, and the claim has to survive a restart.
+        _pd_rows, pd_areas = pokedex_table()
+        pd_boxes = pokedex_reward_table()
+        box_id = POKEDEX_BOX_AREA_BASE + 2
+        server.stop()
+        con = sqlite3.connect(args.db)
+        role_id = con.execute("SELECT id FROM role WHERE name = ?",
+                              (account,)).fetchone()[0]
+        owned = {row[0] for row in con.execute(
+            "SELECT type_id FROM ger WHERE role_id = ?", (role_id,))}
+        seeded = 0
+        for ger_id in sorted(pd_areas[2]):
+            if ger_id in owned:
+                continue
+            con.execute("INSERT INTO ger(role_id, type_id, star, level, exp) "
+                        "VALUES (?, ?, 5, 1, 0)", (role_id, ger_id))
+            seeded += 1
+        con.commit()
+        con.close()
+        server.start()
+
+        client = login(args.port, account)
+        client.pushes.clear()
+        tab2 = Reader(client.call(CMD_GATHER_MANUAL_INFO_FOR_TAG,
+                                  struct.pack(">B", 2)).payload)
+        tab2.u8()  # echoed tag
+        tab2_boxes = pokedex_tab_boxes(tab2)
+        client.close()
+        failures += not step(
+            "seeding every spirit of tab 2 makes its box claimable",
+            seeded > 0
+            and (box_id, len(pd_areas[2]), 1, 1, 2) in tab2_boxes,
+            f"seeded={seeded} boxes={tab2_boxes}")
+
+        client = login(args.port, account)
+        client.call(CMD_GATHER_MANUAL_INFO)  # the push is gated on this frame
+        item_before = dict(bag_items(client))
+        client.pushes.clear()
+        box_reply = Reader(client.call(CMD_GATHER_MANUAL_COLLECT_DRAW,
+                                   struct.pack(">I", box_id)).payload)
+        claim_status = box_reply.u8()
+        claim_rows = []
+        if claim_status == 1:
+            # Same packing as the 签到/任务 reward rows: kind >= 6 packs the item
+            # id into the high 16 bits and the count into the low 16.
+            claim_rows = []
+            for _ in range(box_reply.u16()):
+                kind = box_reply.u8()
+                packed = box_reply.u32()
+                claim_rows.append((kind, packed >> 16) if kind >= 6
+                                 else (kind, packed))
+        claim_done = box_reply.pos == len(box_reply.data)
+        # Pushes ride behind the next reply on the same socket.
+        again = Reader(client.call(CMD_GATHER_MANUAL_COLLECT_DRAW,
+                                   struct.pack(">I", box_id)).payload)
+        again_status = again.u8()
+        again_done = again.pos == len(again.data)
+        item_after = dict(bag_items(client))
+        update = next((p for p in client.pushes if p.cmd == 0x2D57), None)
+        update_rows = []
+        if update is not None:
+            frame = Reader(update.payload)
+            frame.u16()  # manual units: a claim changes no gerManual bitmask
+            update_rows = [(frame.u32(), frame.u32(), frame.u8(), frame.u8(), frame.u8())
+                           for _ in range(frame.u16())]
+        client.close()
+        want_rows = task_wire_rewards(pd_boxes[box_id])
+        paid = all(item_after.get(item_id, 0) > item_before.get(item_id, 0)
+                   for item_id, _count in pd_boxes[box_id]
+                   if item_id not in (20007, 20008, 20006))
+        failures += not step(
+            "0x2D5B pays the box's xml/pokedex_reward rows and pushes its new state",
+            claim_status == POKEDEX_CLAIM_OK and claim_done and claim_rows == want_rows
+            and again_status == POKEDEX_CLAIM_ALREADY and again_done
+            and update_rows == [(box_id, len(pd_areas[2]), 2, 1, 2)]
+            and paid,
+            f"status={claim_status} rows={claim_rows} want={want_rows} "
+            f"again={again_status} push={update_rows} items={item_before}/{item_after}")
+
+        con = sqlite3.connect(args.db)
+        stored_box = con.execute("SELECT COUNT(*) FROM pokedex_claim "
+                                 "WHERE role_id = ? AND box_id = ?",
+                                 (role_id, box_id)).fetchone()[0]
+        con.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        persisted = Reader(client.call(CMD_GATHER_MANUAL_INFO_FOR_TAG,
+                                       struct.pack(">B", 2)).payload)
+        persisted.u8()  # echoed tag
+        persisted_rows = pokedex_tab_boxes(persisted)
+        shared = Reader(client.call(CMD_GATHER_MANUAL_INFO).payload)
+        shared_rows = [read_collect_unit(shared) for _ in range(shared.u16())]
+        client.close()
+        failures += not step(
+            "the claimed 图鉴宝箱 survives a restart and stays out of the shared box",
+            stored_box == 1
+            and (box_id, len(pd_areas[2]), 2, 1, 2) in persisted_rows
+            and shared_rows[0][0] == POKEDEX_BOX_ALL_NORMAL
+            and shared_rows[0][2] == 0,  # the shared box needs all five tabs
+            f"db={stored_box} tab2={persisted_rows} shared={shared_rows}")
     finally:
         server.stop()
 

@@ -59,7 +59,6 @@ def task_table() -> dict[int, dict]:
 
 
 POKEDEX_XML = os.path.join(os.path.dirname(SIGN_XML), "description", "pokedex")
-HANDBOOK_TASK = os.path.join(os.path.dirname(SIGN_XML), "ger_handbook_task")
 
 
 def pokedex_table() -> tuple[list[tuple[int, int, int]], dict[int, set[int]]]:
@@ -81,20 +80,45 @@ def pokedex_table() -> tuple[list[tuple[int, int, int]], dict[int, set[int]]]:
     return rows, area_gers
 
 
-def pokedex_tasks() -> list[tuple[int, int, int]]:
-    """`xml/ger_handbook_task` data rows as (task id, task_type, sum_max).
+POKEDEX_REWARD_XML = os.path.join(os.path.dirname(SIGN_XML), "pokedex_reward")
 
-    The file is a TSV whose second and third lines are the Chinese name row and
-    the INT/STRING type row; only the rows starting with a number are data.
+# xml/pokedex_reward box ids (M17 slice 2): 1001 / 2001 need every spirit of all
+# five tabs, 1002-1006 / 2002-2006 are the boxes of tab 1-5. The mapping is this
+# server's model -- see M17_POKEDEX.md §2.6.
+POKEDEX_BOX_ALL_NORMAL = 1001
+POKEDEX_BOX_AREA_BASE = 1001  # + area (1..5)
+POKEDEX_BOX_ALL_LIGHT = 2001
+POKEDEX_BOX_LIGHT_BASE = 2001  # + area (1..5)
+# Answer codes of 0x2D5C; only 1 is the success path the client acts on.
+POKEDEX_CLAIM_OK = 1
+POKEDEX_CLAIM_NOT_COMPLETE = 2
+POKEDEX_CLAIM_ALREADY = 3
+POKEDEX_CLAIM_UNKNOWN = 4
+
+
+def pokedex_reward_table() -> dict[int, list[tuple[int, int]]]:
+    """`xml/pokedex_reward` boxes: rewardid -> [(item id, count)].
+
+    `PM_PokedexManager::initReward @0x1c8ed80` keys the table by `rewardid`, and
+    the 图鉴 panel passes that id as the claim argument, so the reward rows are
+    what 0x2D5C has to pay. `rewardtype="1"` is an item, like xml/sign.
     """
-    with open(HANDBOOK_TASK, encoding="utf-8-sig", errors="replace") as handle:
+    with open(POKEDEX_REWARD_XML, encoding="utf-8", errors="replace") as handle:
         text = handle.read()
-    rows = []
-    for row in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        cells = row.split("\t")
-        if len(cells) >= 3 and cells[0].isdigit() and cells[1].isdigit():
-            rows.append((int(cells[0]), int(cells[1]), int(cells[2])))
-    return rows
+    boxes: dict[int, list[tuple[int, int]]] = {}
+    for block in text.split("</pokereward>")[:-1]:
+        head = re.search(r'<pokereward\s+rewardid\s*=\s*"(\d+)"', block)
+        if head is None:
+            continue
+        rewards = []
+        for raw in re.findall(r"<reward ([^>]*)/>", block):
+            entry = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', raw))
+            item_id = int(entry.get("rewardvalue") or 0)
+            count = int(entry.get("rewardnum") or 0)
+            if item_id and count:
+                rewards.append((item_id, count))
+        boxes[int(head.group(1))] = rewards
+    return boxes
 
 
 def task_wire_rewards(items: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -266,6 +290,7 @@ CMD_TASK_OPERATE = 0x4E89
 # 图鉴收藏 (M17): 0x2D59 is empty and 0x2D54 takes one u8 tag (1..5).
 CMD_GATHER_MANUAL_INFO = 0x2D59
 CMD_GATHER_MANUAL_INFO_FOR_TAG = 0x2D54
+CMD_GATHER_MANUAL_COLLECT_DRAW = 0x2D5B
 CMD_TASK_NOTIFY_CHANGE = 0x4E8C
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -389,7 +414,10 @@ class Client:
                                0x4E8C,
                                # 0x28BE sc_ger_del: the 资质 upgrade spends a
                                # sacrificed spirit and announces it separately.
-                               0x28BE):
+                               0x28BE,
+                               # 0x2D57 sc_gather_manual_update: a 图鉴宝箱 claim
+                               # announces the box's new state (M17 slice 2).
+                               0x2D57):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -3267,32 +3295,27 @@ def run(port: int, account: str) -> bool:
     # 22k. 图鉴收藏 (M17, PM_PokedexManager). cs_gather_manual_info (0x2D59,
     # empty body) -> 0x2D5A: `u16 n, n x p_collect_unit, u16 m, m x u8` where
     # p_collect_unit::create @0x1b8de7c reads u32 taskID, u32 finish, u8 state,
-    # u8 type, u8 tag. The panel builds its 346 cells from the client's own
-    # xml/description/pokedex; the list here is the 83 xml/ger_handbook_task rows
-    # and the four trailing bytes are the 图鉴宝箱 claim flags.
+    # u8 type, u8 tag. `taskID` is a xml/pokedex_reward id (the panel hands it to
+    # getChapterRewardByID @0x1c8eb2c for the preview), and the only reader of
+    # this list is the shared 图鉴宝箱: PM_LayerPokedex::onResetWnd @0x1866a54
+    # paints it from the **first** type-1 row, or the first type-2 row in 闪光
+    # mode. So the list is exactly the two shared boxes and the four trailing
+    # bytes are the claim flags.
     _pokedex_rows, pokedex_areas = pokedex_table()
-    task_rows = pokedex_tasks()
-    task_kind = {task_id: kind for task_id, kind, _cap in task_rows}
-    task_cap = {task_id: cap for task_id, _kind, cap in task_rows}
+    pokedex_boxes = pokedex_reward_table()
     r = Reader(client.call(CMD_GATHER_MANUAL_INFO).payload)
-    collect = [(r.u32(), r.u32(), r.u8(), r.u8(), r.u8()) for _ in range(r.u16())]
+    shared = [(r.u32(), r.u32(), r.u8(), r.u8(), r.u8()) for _ in range(r.u16())]
     flag_count = r.u16()
     flags = [r.u8() for _ in range(flag_count)]
-    # The vertical slice's only spirit is the starter (5020, 5 star, area 2), so
-    # exactly the 5-star bucket (task_type 4) and the "all forms" bucket (0) show
-    # progress 1; every other bucket stays 0.
-    progress_ok = all(
-        finish == (1 if kind in (0, 4) else 0) and finish <= task_cap[task_id]
-        for task_id, finish, _state, kind, _tag in collect)
-    kinds_ok = all(task_kind.get(task_id) == kind
-                   for task_id, _f, _s, kind, _t in collect)
+    # The vertical slice's only spirit is the starter (area 2), and a box asks for
+    # every spirit of its scope (104 across the five tabs), so nothing is
+    # claimable and both rows sit at state 0 (未达成).
     failures += not step(
-        "cs_gather_manual_info lists the 83 collect tasks with form progress",
-        len(collect) == len(task_rows) and kinds_ok and progress_ok
-        and all(state == 0 and tag == 0 for _id, _f, state, _kind, tag in collect)
+        "cs_gather_manual_info lists the two shared 图鉴宝箱 and their progress",
+        shared == [(POKEDEX_BOX_ALL_NORMAL, 1, 0, 1, 0), (POKEDEX_BOX_ALL_LIGHT, 0, 0, 2, 0)]
+        and all(box_id in pokedex_boxes for box_id, *_rest in shared)
         and flag_count == 4 and flags == [0, 0, 0, 0] and r.pos == len(r.data),
-        f"rows={len(collect)}/{len(task_rows)} flags={flags} "
-        f"nonzero={[(t, f) for t, f, _s, _k, _c in collect if f][:4]}")
+        f"rows={shared} flags={flags}")
 
     # 22l. cs_gather_manual_info_for_tag (0x2D54, one u8 tag 1..5) -> 0x2D55:
     # `u8 tag (echo), u16 n, n x p_ger_manual_unit, u16 m, m x p_collect_unit`.
@@ -3300,8 +3323,8 @@ def run(port: int, account: str) -> bool:
     # reads it first and uses it to pick the manager slot. p_ger_manual_unit
     # ::create @0x1b8ddec reads u32 gerTypeID, u8 gerManual, u8 tag; gerManual is
     # the collected-form bitmask (bit 0 = shapecount 1) and tag is the tab. The
-    # client requests tags 1..5 at login and returns before parsing on >5, so the
-    # server has to answer all five with their area's spirits.
+    # tab's collect list carries that tab's two boxes (checkOne @0x1865ed0 only
+    # accepts a unit whose tag equals the tab it is painting).
     tag_frames = {}
     for tag in range(1, 6):
         r = Reader(client.call(CMD_GATHER_MANUAL_INFO_FOR_TAG, struct.pack(">B", tag)).payload)
@@ -3313,15 +3336,41 @@ def run(port: int, account: str) -> bool:
     owned = [(ger, forms, tag) for tag, (manual, _c, _done) in tag_frames.items()
              for ger, forms, unit_tag in manual if forms != 0 and unit_tag == tag]
     frames_ok = all(
-        len(manual) == len(pokedex_areas.get(tag, ())) and not tag_collect and done
+        len(manual) == len(pokedex_areas.get(tag, ())) and done
+        and tag_collect == [(POKEDEX_BOX_AREA_BASE + tag, 1 if tag == 2 else 0, 0, 1, tag),
+                            (POKEDEX_BOX_LIGHT_BASE + tag, 0, 0, 2, tag)]
+        and all(box_id in pokedex_boxes for box_id, *_rest in tag_collect)
         for tag, (manual, tag_collect, done) in tag_frames.items())
     tab_sizes = {tag: len(manual) for tag, (manual, _c, _d) in tag_frames.items()}
     failures += not step(
-        "cs_gather_manual_info_for_tag answers the five tabs with the owned forms",
+        "cs_gather_manual_info_for_tag answers the five tabs with their forms and boxes",
         frames_ok and owned == [(starter, 1, 2)]
         and all(ger in pokedex_areas[tag] for tag, (manual, _c, _d) in tag_frames.items()
-                for ger, _f, _t in manual),
-        f"tabs={tab_sizes} owned={owned}")
+                for ger, _f, _t in manual)
+        and len(pokedex_boxes) == 12,
+        f"tabs={tab_sizes} owned={owned} boxes={len(pokedex_boxes)}")
+
+    # 22m. cs_gather_manual_collect_draw (0x2D5B, one u32 box id) -> 0x2D5C:
+    # `u8 status` only when it is not 1; sc_gather_manual_collect_draw @0x1c8e99c
+    # reads the status and jumps to a message for 2/3/4 without reading more.
+    # A fresh role owns one spirit, so both families are incomplete and an id
+    # outside 1001-1006/2001-2006 has no xml/pokedex_reward row at all.
+    claims = {}
+    for box_id in (POKEDEX_BOX_AREA_BASE + 2, POKEDEX_BOX_ALL_NORMAL,
+                   POKEDEX_BOX_ALL_LIGHT, 9999):
+        r = Reader(client.call(CMD_GATHER_MANUAL_COLLECT_DRAW,
+                               struct.pack(">I", box_id)).payload)
+        claims[box_id] = (r.u8(), r.pos == len(r.data))
+    # setGold (+0x88) is 钻石; setCoin (+0x78) is 金币 (see role_snapshot).
+    diamond_before, item_before = role_snapshot(client)["gold"], bag_items(client)
+    failures += not step(
+        "cs_gather_manual_collect_draw refuses an incomplete or unknown box",
+        claims == {POKEDEX_BOX_AREA_BASE + 2: (POKEDEX_CLAIM_NOT_COMPLETE, True),
+                   POKEDEX_BOX_ALL_NORMAL: (POKEDEX_CLAIM_NOT_COMPLETE, True),
+                   POKEDEX_BOX_ALL_LIGHT: (POKEDEX_CLAIM_NOT_COMPLETE, True),
+                   9999: (POKEDEX_CLAIM_UNKNOWN, True)}
+        and diamond_before == role_snapshot(client)["gold"] and item_before == bag_items(client),
+        f"claims={claims}")
 
     # 24. 精灵资质预览 0x2902 -> 0x2903. The request is one u64 spirit uid; the
     # reply must start with the same uid because the client calls

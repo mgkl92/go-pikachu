@@ -28,13 +28,20 @@
 `role_daily` + 条件 `131` 买体力 / `145` 消耗钻石；**世界首领时段** `3004`/`3003`
 + `PKQ_DAILY_CLOCK`；**任务变化推送** 0x4E8C，计数器一动就推受影响的日常行 /
 20 个宝箱行，开着的面板和宝箱当场刷新，不用冷启动；顺带修了日常任务隔天重领
-不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v26**。
-**M17 图鉴收藏切片 1 已落地**（`cs_gather_manual_info` 0x2D59 → 0x2D5A：83 条收集任务 +
-四个宝箱标记；`cs_gather_manual_info_for_tag` 0x2D54 → 0x2D55：一个 tab 的形态位图），
-只读、schema 不变；协议 160 条断言全绿，真机用 `tools/frida_pokedex_state.py` 验过
-客户端把两帧解析进 `PM_PokedexManager`。**面板本身仍打不开**（只有战役层会
-`PM_LayerPokedex::create`，主城底栏开的是宝典），领取/推送/宝箱映射是下一刀，见
-`M17_POKEDEX.md` §4。
+不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v27**。
+**M17 图鉴收藏切片 1+2 已落地**（2026-11-12）。
+切片 1：`cs_gather_manual_info` 0x2D59 → 0x2D5A、`cs_gather_manual_info_for_tag`
+0x2D54 → 0x2D55。切片 2：`cs_gather_manual_collect_draw` 0x2D5B → 0x2D5C（`xml/pokedex_reward`
+六箱，`u8 status` + 奖励行）、推送 `0x2D57 sc_gather_manual_update`、schema **v27**
+（`pokedex_claim`）。**切片 2 纠正了切片 1 的一个语义错误**：0x2D5A/0x2D55 里的
+`p_collect_unit` 不是 `xml/ger_handbook_task` 的收集任务行，而是**图鉴宝箱**行
+（`taskID` = `rewardid`，`type` 1 普通 / 2 闪光，`tag` = tab）；那 83 条
+`ger_handbook_task` 只被宝典的 `PM_GerHandBookManager::initTaskConfig` 读，已经不再
+塞进图鉴帧。`state` = 0 未达成 / 1 可领取 / 2 已领取。真机（HEAD 二进制 + schema v27）：
+客户端解析出 `global n=2`、每个 tab `collect=2`，在客户端里发 0x2D5B 领走 tab 2 的
+1003 → 库里有行 → 客户端内存里的那只箱子被 0x2D57 推送从 `s1` 变 `s2`。
+**面板本身仍打不开**（只有战役层会 `PM_LayerPokedex::create`，主城底栏开的是宝典），
+入口问题与宝典（10 条 `cs_gerBook_*`）都在 `M17_POKEDEX.md` §4，批 3 处理。
 **M18 批 0 已全部收口（2026-11-12）**：`0x2902` 资质预览（现在带行）、升级 `0x28B6`、
 升星/进化 `0x28B8`、**资质 `0x2900`** 四条命令都在，各有真机读数；schema v25；规格
 `M18_GROWTH.md`（§4.1 升级/升星、§4.2 资质与「进化」归属、§4.3 精灵记录布局），
@@ -297,13 +304,18 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-12 批 1 收尾后）**：批 0、批 1 都已关，下一刀按 `PLAN_B.md` §3 是
-**批 2 图鉴切片 2**（比转生小：`0x2D5B` 领取已在协议里，缺 state 枚举、`pokedex_reward`
-映射、推送；见 `M17_POKEDEX.md` §4）。之后是批 3 宝典、批 5 联机。
-**批 1 的两个残余**（都写进 `M19_TRANSMIGRATION.md` §5）：训练师页「转生」按钮的
-click 还没在真机上点到（面板由 `PM_LayerFormationTrainerEquip::onServerMsgRecv`
-在 0x27b8 时创建，入口 tab 没定位到）；转生本身还只是涨 `role_rank`，没做
-"等级归 1 + 上限 +300 + 第二段章节链"。
+**当前指针（2026-11-12 批 2 收尾后）**：批 0、1、2 都已关。下一刀按 `PLAN_B.md` §3 是
+**批 3 宝典**（`cs_gerBook_*` 10 条，原 UI，主城底栏 `(241,1938)` 就能打开；那 83 条
+`xml/ger_handbook_task` 正是它的收集任务，`Catalog::handbook_tasks()` 已经解析好了）。
+之后是批 5 联机。
+**三个已知残余**（都不阻塞路线）：
+
+1. 图鉴面板入口（`M17_POKEDEX.md` §4.6）：`PM_LayerPokedex::create` 只有战役层的
+   精灵节点会调，主城进不去；要真机看面板得先修「冒险」入口的死按钮（`M8_DUNGEONS.md`）。
+2. 训练师页「转生」按钮的 click 还没在真机上点到（入口 tab 没定位到），转生本身也只
+   涨 `role_rank`，没做「等级归 1 + 上限 +300」（`M19_TRANSMIGRATION.md` §5）。
+3. `0x28B1 sc_ger_detail` 的帧仍是我们自己拼的（真实 = `u64` + 16 个属性值 + 行数，
+   `M18_GROWTH.md` §5 第 6 条）。
 
 侦察入口（不要猜、不要播材料试）：
 
@@ -316,10 +328,10 @@ ls reverse/code/readable | grep -i "ger_rank_god\|supergeneral\|godforge"
 # 3. 表在 reverse/work/decoded_xb/xml/ger_intelligence/ 这种 TSV 里找
 ```
 
-也可以先做「批 2 图鉴切片 2」（`0x2D5B` 领取已在协议里，缺 state 枚举与宝箱映射，
-`M17_POKEDEX.md` §4），它比转生小得多。**另一个待办**：`0x28B1 sc_ger_detail` 的帧
-仍是我们自己拼的（真实是 `u64` + 16 个属性值 + 行数，见 `M18_GROWTH.md` §5 第 6 条），
-影响「属性」子页明细。
+**批 3（宝典）的入口比对图鉴干净得多**：`PM_NodeGerHandBookEntry`（主城底栏
+`(241,1938)`）真的会 `PM_GerHandBookInterface::create`，所以「能不能进面板」不需要先
+解决；先按 `tools/proto_extract.py --cmd 0x5AA1` 把 `cs_gerBook_info` 一族 10 条的布局
+读全，再照 `M17_POKEDEX.md` 的做法先只读、再领取。
 
 ### 5.0.B 客户端代码还原（流水线已通，长杆在跑）
 
@@ -438,23 +450,24 @@ ls reverse/code/readable | grep -i "ger_rank_god\|supergeneral\|godforge"
      `xml/p_activity*` 类配置表认出来，再决定做哪一个个。
   2. `125` 膜拜 / `600` 家园种植 / `601` 家园首领 / `900`–`950` 龙穴·双子·排位 /
      `3009`·`115` 好友体力·符文 —— 玩法在本服务端完全不存在，收益最低。
-- **图鉴收藏（M17）切片 1 已落地**（`ace2c88`，规格 `M17_POKEDEX.md`，细节全在那里）：
-  `cs_gather_manual_info` 0x2D59 → 0x2D5A（83 条 `p_collect_unit` +
-  `u16 m + m×u8` 四个宝箱标记）与 `cs_gather_manual_info_for_tag` 0x2D54 → 0x2D55
-  （`u8 tag` **回显** + `n×p_ger_manual_unit` + `u16 m` 空 collect 列表）。
-  只读、schema 不变；协议 160 条全绿，真机 `tools/frida_pokedex_state.py` 验过
-  客户端把两帧解析进 `PM_PokedexManager`（global n=83、五个 tab 20/22/23/19/20、
-  `5020` 在 tab 2 的 mask=1）。
-  **注意两个容易犯的错**：`p_collect_unit` 的线序是 `taskID, finish, state, type, tag`
-  （不是 type/tag/state）；`0x2D55` 必须以 tag 字节开头，否则客户端拿 `n` 的高字节
-  当 tag，索引到 `manager+0x10` 后直接 return（真机五个 tab 全空）。
-  剩下的缺口（`M17_POKEDEX.md` §4）：① 面板入口——`PM_LayerPokedex::create(1)` 只在
-  `PM_LayerCampaign::onGerClick/onLightGerClick`（战役层精灵节点），主城
-  `(241,1938)`/`PM_NodeGerHandBookEntry` 是**宝典**（`PM_GerHandBookInterface`，
-  `cs_gerBook_*` 十条全是桩），别混；② 领取 0x2D5B → 0x2D5C（请求 `u32` = 选中行的
-  `taskID`，应答 `u8 status`）+ `state` 枚举 + `pokedex_reward` 12 个 id 的映射；
-  ③ 推送 `sc_gather_manual_update @0x1b8e250`；④ per-tab collect 列表（表里没有
-  area 列，暂时发空）；⑤ 转生形态（目前只认基础形态 bit0）。
+- **图鉴收藏（M17）切片 1+2 已落地**（`ace2c88` + 本轮；规格 `M17_POKEDEX.md`，细节都在那里）：
+  - 0x2D59 → 0x2D5A 回**两条** `p_collect_unit`（1001 普通 / 2001 闪光，都是跨五页的箱子）
+    + `u16 m + m×u8` 四个标记；0x2D54 → 0x2D55 回 `u8 tag` **回显** + `n×p_ger_manual_unit`
+    + 该 tab 的**两个**宝箱行；
+  - 0x2D5B → 0x2D5C：`u32 rewardid`（= `p_collect_unit.taskID`）→ `u8 status`
+    （1 成功 / 2 未达成 / 3 已领 / 4 未知）+ 仅成功时跟奖励行（打包同 `sc_task_operate`）；
+  - 0x2D57 推送 `sc_gather_manual_update`（按 `taskID` 就地合并，公共箱子推不到）；
+  - schema **v27** 的 `pokedex_claim`；`xml/pokedex_reward` 12 行 → 六个箱子
+    （1001 = 五页并集，1002–1006 按 area、2001 组是闪光的同一套）。
+  **四个容易犯的错**：① `p_collect_unit` 的线序是 `taskID, finish, state, type, tag`；
+  ② `0x2D55` 必须以 tag 字节开头（否则客户端拿 `n` 的高字节当 tag，索引到
+  `manager+0x10` 后直接 return，五个 tab 全空）；③ 这个列表里**不能放
+  `ger_handbook_task` 的行**——那 83 条是宝典的，图鉴面板会把第一条当箱子 id 去查
+  `pokedex_reward`；④ 客户端进度条的分母（公共 `manager+0x70`=346、per-tab
+  `manager+0x48/0x5c` 恒 0）我们填不了，判据是领取状态不是进度条。
+  **剩下的缺口**（`M17_POKEDEX.md` §4）：面板入口（`PM_LayerPokedex::create(1)` 只在
+  `PM_LayerCampaign::onGerClick/onLightGerClick`；主城 `(241,1938)` 是**宝典**）、
+  转生形态（目前只认基础形态 bit0）、宝典那 10 条命令（批 3）。
 - 再之后才是**转生**（唯一卡住道馆 11–16 章的东西，没有规格，先花一个会话反编译
   `ger_rank_god` / `supergeneral` / `cs_item_god_forge` / `PM_LayerGodForge`）。
 
@@ -1054,7 +1067,7 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
 | `M10_MAIL.md` | 13 KB | M10 规格：`sMailCell` 逐字段布局、`p_reward` 布局、tid 0 渲染路径、批量领取/删除、真机验收、缺口 |
 | `M15_DSIGN.md` | 24 KB | M15 规格：签到/补签/7 天箱/月奖/喂养、`p_rewardValue` 真实 layout |
 | `M16_TASK.md` | 34 KB | M16 规格：六类下发/领取、宝箱 70001–70020、日常计数器（§2.7）、世界首领时段（§2.8）、0x4E8C 推送（§2.9） |
-| `M17_POKEDEX.md` | 10 KB | M17 规格：图鉴两条 info 的帧/`pokedex` 表/形态位图、真机探针、缺口（领取/推送/入口） |
+| `M17_POKEDEX.md` | 15 KB | M17 规格：图鉴两条 info 的帧、**六个宝箱与 `xml/pokedex_reward` 的映射**、`state` 0/1/2、领取 0x2D5B/推送 0x2D57、真机探针、缺口（入口/宝典） |
 | `M7_PERSISTENCE.md` | 6 KB | M7 规格：迁移/存档时机/验收矩阵（已完成） |
 | `PROTOCOL_REAL.md` | 19 KB | `sc_*` 字段序列（反编译证据） |
 | `protocol.yaml` | 262 KB | 1,354 条命令契约，**用 grep 查，不要读** |
@@ -1125,7 +1138,22 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 1 转生，2026-11-12 15:1x–16:0x）**：**改了服务端代码**
+- **本轮（批 2 图鉴切片 2，2026-11-12 16:1x–17:3x）**：**改了服务端代码**
+  （`world.cpp` 两个 info 重写 + 新增 `OnGatherManualCollectDraw` / `PushPokedexUpdate`；
+  `catalog.cpp` 解析 `xml/pokedex_reward` + area 索引 + `ger_handbook_task` 改名；
+  `repository.cpp` schema **v27**（`pokedex_claim`）；`domain.hpp` 的
+  `Role::pokedex_boxes_claimed` / `SessionState::pokedex_info_sent`；`world.hpp` 常量），
+  **12381 跑的就是 HEAD 的二进制**（17:25 由 `pkill` + `tools/m5_launch.sh` 自己起的，
+  schema **v27**，日志有 `[catalog] 346 pokedex forms over 104 spirits / 5 areas, 12 boxes`）。
+  基线全绿：build / self-test / ctest / vs **172** ×2 / pc **144**。
+  **`data/pkq.db` 本轮被写过**（真机验领取需要一只可领的箱子）：角色 `vsh11106`(id 1)
+  多了 **tab 2 的 21 只精灵**（现在 22 只，星 5、级 1），`pokedex_claim` 有 `(1,1003)`，
+  tab 2 的图鉴宝箱已领（奖励已进背包：钻石 +2000、金币 +2000 万、15814 ×1）。
+  备份 `/tmp/pkq.db.bak_before_pokedex` 是本轮之前的（v26、只有 5020）。
+  客户端**会话活着**，停在**主城**（冷启动后没再点过任何按钮）。
+  新增工具 `tools/frida_pokedex_claim.py`（在 GL 线程里发 0x2D5B 并前后 dump manager）。
+  模拟器本轮没死。**12480 上那套 vs 端口已 pkill 干净。**
+- **旧记录（批 1 转生，2026-11-12 15:1x–16:0x）**：**改了服务端代码**
   （`world.cpp` 两个 `OnRole*Transmigration` + `DojangChapterState` 的转生门槛 +
   `WriteRoleSnapshot` 第 55 字段 + `ClearedDungeonsOnPage`；`repository` schema v26；
   `world.hpp` 常量与声明；`domain.hpp` 的 `Role::role_rank`），**12381 跑的就是

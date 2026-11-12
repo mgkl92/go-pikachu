@@ -7928,3 +7928,91 @@ canRank / battleNormal / battleHard / needLevel / needGer / needNormal / needHar
 定位到"训练师装备"那个 tab——两排 tab 的 label 与 `resetMenuSelect` 索引对不上）。
 本轮用客户端自己的发送函数 `TK_RoleData::cs_role_do_transmigration` 代替了那次点击
 （按钮回调就是它，唯一守卫 `+0x208 == 1` 即 canRank==1，已验）。下一个会话补一次点击。
+
+## 2026-11-12 批 2 图鉴切片 2：`p_collect_unit` 原来是宝箱行，不是收集任务
+
+### 1. 起点：切片 1 把 83 条 `ger_handbook_task` 塞进了 0x2D5A
+
+切片 1 的假设是「0x2D5A 的全局列表 = 图鉴的收集任务列表」。重新读反编译之后这个假设
+站不住：
+
+- `PM_PokedexManager::sc_gather_manual_info @0x1c8e7c8` 把行塞进 `manager+0x78`，
+  唯一的读者是 `PM_LayerPokedex::onResetWnd @0x1866a54` / `onBox2 @0x1863e18` ——
+  两处都是**箱子**逻辑（取第一条 `type` 匹配的记录画公共宝箱、把它的 `taskID` 交给
+  `getChapterRewardByID @0x1c8eb2c`）；
+- `xml/ger_handbook_task` 的唯一读者是 `PM_GerHandBookManager::initTaskConfig
+  @0x13cdf94`（**宝典**窗口），字段是 `task_id/task_type/sum_max/task_des`，
+  和 `p_collect_unit` 的 `taskID/finish/state/type/tag` 没有一条对得上；
+- per-tab 的 collect 列表在 `PM_LayerPokedex::checkOne @0x1865ed0` 里只接受
+  `tag == 当前 tab` 的记录，也就是「当前 tab 的宝箱」——不是任务。
+
+于是 83 条任务行被**误当成 83 个宝箱**：面板会拿第一条（1101）去
+`getChapterRewardByID(1101)`，查不到就显示空奖励。切片 1 之所以没崩，只是因为
+面板打不开（§4.6）。
+
+### 2. 六个宝箱与 12 行奖励
+
+`xml/pokedex_reward` 是 12 行（1001–1006 / 2001–2006），两组内容完全一样：
+1001 ≡ 2001 的奖励恰好等于 1002–1006 五个箱子的并集（钻石 8000 = 1000+2000+3000+
+4000+5000，六个碎片全覆盖），而 `PM_LayerPokedex` 有一处 `0x25c` 模式位（战役的
+`onLightGerClick` 传 1）在 `onBox1`/`onBox2`/`checkOne` 三处都按 `type==1`（普通）/
+`type==2`（闪光）二选一。所以：**1001 = 五页全收齐、1002–1006 = tab 1–5，
+2001 组是闪光同一套**。`state` 枚举也定了：`onServerMsgRecv` 领取成功后把 unit 置 **2**、
+`onBox2` 只在 **1** 时给「领取」按钮、`checkOne` 按 0/1/2 选三张图。
+
+### 3. 实现
+
+- `catalog.cpp`：解析 `xml/pokedex_reward`（`initReward` 的键就是 `rewardid`）、
+  `area → ger ids` / `ger id → area` / `gerlight → area` 三个索引、全部五页并集；
+  `ger_handbook_task` 改名为 `handbook_tasks_`（留给批 3），日志分开打；
+- `world.cpp`：0x2D59/0x2D54 改成发宝箱行；新增 `OnGatherManualCollectDraw`
+  （校验箱 id → 已领 / 未达成 / 未知 → `GrantRewards` + `PushItems` + 落库 + 应答 +
+  0x2D57 + `PushCurrency`）与 `PushPokedexUpdate`（公共箱子跳过：0x2D57 的解析只
+  遍历五个 per-tab 槽）；`SessionState::pokedex_info_sent` 做推送门控；
+- `domain.hpp` / `repository.cpp`：schema **v27** 的 `pokedex_claim`
+  （`(role_id, box_id)` 主键，一箱一行）。
+
+### 4. 断言
+
+`vertical_slice` 22k/22l 改成宝箱语义、新增 22m（172 条）；`persistence_check`
+phase 35 三条（144 条）：播 tab 2 的 22 只精灵 → 箱子变可领 → 领取回 `1` + 三条奖励行
+与表逐条相等 → 再领回 `3` → 0x2D57 推送 `s2` → 重启后行还在、公共箱子仍 `s0`。
+
+### 5. 真机（12381 = HEAD / schema v27，17:2x）
+
+`tools/frida_pokedex_state.py`：`global n=2 [0]{1001,22,0,1,0} [1]{2001,0,0,2,0}`、
+五个 tab 的 `collect=2`、`tag2 mask5020=1`。
+
+`tools/frida_pokedex_claim.py 1003`（GL 线程里调
+`PM_PokedexManager::cs_gather_manual_collect_draw`）：
+
+```
+before tag2 ... collect=2 {1003,22,s1,t1,g2} {2003,0,s0,t2,g2}
+fired cs_gather_manual_collect_draw(1003)
+after  tag2 ... collect=2 {1003,22,s2,t1,g2} {2003,0,s0,t2,g2}
+```
+
+服务端 `pokedex claim role=1 box=1003 area=2 light=0 ok rewards=3 coin=20000000
+diamond=2000 ... items=1`，`cmd=0x2d5b in=4B -> out=18B`，`push cmd=0x2d57 out=15B`。
+
+**为什么 `s1 → s2` 只能来自推送**：GatherData 槽位是「只填一次」
+（`sc_gather_manual_info_for_tag` 第一行 `if (slot != 0) return`），0x2D5C 的应答由
+`PM_PokedexManager::sc_gather_manual_collect_draw` 读一个状态字节后弹 message，
+把 unit 置 2 的是 `PM_LayerPokedex::onServerMsgRecv`（没有这个 layer）。所以这次
+读回的变化是 0x2D57 在客户端里就地合并的证据，其余四个 tab 与公共箱子一个字节没动
+（增量语义）。
+
+### 6. 两个客户端侧的坑（记录，不修）
+
+- 公共宝箱进度条分母是 `manager+0x70` = `xml/description/pokedex` 的**行数** 346
+  （构造函数里写死）；per-tab 分母 `manager+0x48+4*tab` / `+0x5c+4*tab` 全库没有写入点，
+  恒 0（除零）。判据只能是领取状态。
+- `0x2975`/`0x2976` 之外，宝箱领取没有别的道具同步帧需求：`PushItems` 已经按
+  「新堆 0x2975 / 已有堆 0x2976」分开（M16 切片 3 的结论）。
+
+### 7. 环境
+
+`data/pkq.db` 被写过：角色 `vsh11106` 多了 tab 2 的 21 只精灵（现在 22 只，星 5 级 1），
+`pokedex_claim = (1,1003)`，奖励已进背包（钻石 +2000、金币 +2000 万、15814 ×1）。
+备份 `/tmp/pkq.db.bak_before_pokedex`（v26、只有 5020）。客户端冷启动后停在主城，
+会话活着。新增工具 `tools/frida_pokedex_claim.py`。

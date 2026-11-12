@@ -477,44 +477,78 @@ uint32_t ItemTotal(const Role& role, uint32_t item_id) {
 // --- 图鉴收藏 (M17) ---------------------------------------------------------
 // `p_ger_manual_unit.gerManual` is a form bitmask: bit (shapecount - 1) = that
 // 形态 is collected (xml/description/pokedex gives one row per form, 3 for the
-// 2-6 star spirits and 4 for the 7-star ones). This server does not model 转生,
-// so a role only ever owns the base form, i.e. bit 0.
+// 2-6 star spirits and 4 for the 7-star ones). This server does not model
+// 转生, so a role only ever owns the base form, i.e. bit 0.
 constexpr uint8_t kPokedexBaseForm = 1;
 
-uint8_t PokedexOwnedForms(const Role& role, uint16_t ger_id) {
+uint8_t PokedexFormMask(const Role& role, uint16_t ger_id) {
   for (const Ger& ger : role.gers) {
     if (ger.type_id == ger_id) return kPokedexBaseForm;
   }
   return 0;
 }
 
-// Progress of one xml/ger_handbook_task row. `task_type` is the client's own
-// grouping (0 all / 1..6 = 2..7 star / 7 Mega / 8 pink / 9 闪光 / 10..12 = 1..3
-// 转); only the groups this server can answer are counted, everything else stays
-// at 0 rather than inventing a number. A spirit counts once per group, matching
-// the row text 「累计收集N只…不同形态的精灵」.
-//
-// Note the check order: type 9 is answered before the 1..6 star buckets, and a
-// 闪光 unit (general.islight) never counts as its base star bucket.
-uint32_t PokedexTaskProgress(const Role& role, const Catalog& catalog,
-                             const PokedexTaskProto& task) {
-  if (task.type == 7 || task.type == 8 || task.type >= 10) return 0;
-  std::unordered_set<uint32_t> counted;
+// Collected 形态 of one scope: `area` 1..5 one tab, 0 all tabs. Every spirit has
+// exactly one base form and one 闪光 form in xml/description/pokedex (the
+// `gerlight` column), and this server owns at most the base form of a spirit, so
+// the count is "distinct spirit type ids of that scope the role owns". `light`
+// counts the 闪光 type ids instead (general.islight = 1), which stay at 0 here
+// because nothing in this build hands out a 闪光 spirit.
+uint32_t PokedexCollected(const Role& role, const Catalog& catalog, uint8_t area, bool light) {
+  std::unordered_set<uint16_t> counted;
   for (const Ger& ger : role.gers) {
-    if (ger.type_id == 0) continue;
-    const GerProto* proto = catalog.FindGer(ger.type_id);
-    const bool light = proto != nullptr && proto->is_light;
-    bool match = false;
-    if (task.type == 0) {
-      match = true;
-    } else if (task.type == 9) {
-      match = light;
-    } else if (task.type >= 1 && task.type <= 6) {
-      match = !light && proto != nullptr && proto->star == task.type + 1;
-    }
-    if (match) counted.insert(ger.type_id);
+    if (ger.type_id == 0 || ger.type_id > 0xFFFF) continue;
+    const auto type_id = static_cast<uint16_t>(ger.type_id);
+    const uint8_t tab = light ? catalog.PokedexAreaOfLight(type_id)
+                              : catalog.PokedexAreaOfGer(type_id);
+    if (tab == 0 || (area != 0 && tab != area)) continue;
+    counted.insert(type_id);
   }
-  return std::min(static_cast<uint32_t>(counted.size()), task.sum_max);
+  return static_cast<uint32_t>(counted.size());
+}
+
+// What one box asks for: the number of spirits on its tab (104 for the shared
+// box). This is this server's model, not a table column: the client's own
+// denominators are the 346 pokedex *rows* (manager+0x70) and, per tab,
+// manager+0x48+4*tab, which no parser ever writes (M17_POKEDEX.md §2.6).
+uint32_t PokedexBoxNeed(const Catalog& catalog, uint8_t area) {
+  if (area == 0) return static_cast<uint32_t>(catalog.PokedexAllGers().size());
+  return static_cast<uint32_t>(catalog.PokedexGersOfArea(area).size());
+}
+
+// One box row as p_collect_unit: `taskID` = xml/pokedex_reward id, `finish` =
+// collected 形态, `state` = 0/1/2, `type` = 1 normal / 2 闪光, `tag` = the tab (0
+// for the two shared boxes).
+struct PokedexBox {
+  uint32_t id = 0;
+  uint8_t type = kPokedexBoxNormal;
+  uint8_t tag = 0;
+  uint32_t finish = 0;
+  uint32_t need = 0;
+  uint8_t state = kPokedexBoxOpen;
+};
+
+PokedexBox PokedexBoxOf(const Role* role, const Catalog& catalog, uint8_t area, bool light) {
+  PokedexBox box;
+  box.id = (light ? kPokedexBoxLightBase : kPokedexBoxAreaBase) + area;
+  box.type = light ? kPokedexBoxLight : kPokedexBoxNormal;
+  box.tag = area;
+  box.finish = role == nullptr ? 0 : PokedexCollected(*role, catalog, area, light);
+  box.need = PokedexBoxNeed(catalog, area);
+  if (role != nullptr && role->PokedexBoxClaimed(box.id)) {
+    box.state = kPokedexBoxClaimed;
+  } else if (box.need != 0 && box.finish >= box.need) {
+    box.state = kPokedexBoxClaimable;
+  }
+  return box;
+}
+
+void WriteCollectUnit(SerBuffer* out, const PokedexBox& box) {
+  out->WriteU32(box.id);     // taskID
+  out->WriteU32(box.finish);  // finish
+  out->WriteU8(box.state);    // state
+  out->WriteU8(box.type);     // type
+  out->WriteU8(box.tag);      // tag
 }
 
 TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto& task,
@@ -1188,6 +1222,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdTaskOperate: OnTaskOperate(session, in, out); break;
     case kCmdGatherManualInfo: OnGatherManualInfo(session, in, out); break;
     case kCmdGatherManualInfoForTag: OnGatherManualInfoForTag(session, in, out); break;
+    case kCmdGatherManualCollectDraw: OnGatherManualCollectDraw(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -4533,43 +4568,43 @@ void World::OnGatherManualInfo(SessionState* session, SerBuffer* in, SerBuffer* 
   (void)in;
   // cs_gather_manual_info (0x2D59) is empty-bodied: PM_LayerPokedex::init
   // @0x1765b74 asks for it right after building its 346 cells from the client's
-  // own xml/description/pokedex table. The reply is the global collect-task
-  // list (manager+0x78, getTotalCollecList) and the four box claim flags
-  // (manager+0x40..0x43).
+  // own xml/description/pokedex table. Its reply is the global collect list
+  // (manager+0x78, getTotalCollecList) plus four claim flags
+  // (manager+0x40..0x43), and the only reader of that list is the shared 图鉴宝箱:
+  // PM_LayerPokedex::onResetWnd @0x1866a54 paints it from the **first** type-1 row
+  // (type-2 in 闪光 mode) and onBox2 @0x1863e18 hands that row's taskID to
+  // getChapterRewardByID @0x1c8eb2c as the box's reward id. So the list carries
+  // exactly the two boxes that span all five tabs, and nothing else - the 83
+  // xml/ger_handbook_task rows are 宝典's and would be mistaken for a box here.
   Role* role = RoleOf(session);
-  const std::vector<PokedexTaskProto>& tasks = catalog_->pokedex_tasks();
-  out->WriteU16(static_cast<uint16_t>(tasks.size()));
-  uint32_t complete = 0;
-  for (const PokedexTaskProto& task : tasks) {
-    const uint32_t finish =
-        role == nullptr ? 0 : PokedexTaskProgress(*role, *catalog_, task);
-    out->WriteU32(task.id);
-    out->WriteU32(finish);
-    // Slice 1 only reports progress: cs_gather_manual_collect_draw (0x2D5B)
-    // is still a zero-value stub, so advertising a claimable state would put a
-    // 领取 button on screen that no server command answers.
-    out->WriteU8(kPokedexTaskOpen);
-    out->WriteU8(task.type);
-    // One global list for the whole panel, so the unit carries no tab.
-    out->WriteU8(0);
-    if (finish >= task.sum_max) ++complete;
-  }
-  // Four u8 flags = the panel's four 图鉴宝箱. They are never claimed yet
-  // (see above), and sending exactly four keeps the client's `cmp w19,#4` loop
-  // and its box sprites in a defined state.
+  const PokedexBox shared_normal = PokedexBoxOf(role, *catalog_, 0, /*light=*/false);
+  const PokedexBox shared_light = PokedexBoxOf(role, *catalog_, 0, /*light=*/true);
+  out->WriteU16(2);
+  WriteCollectUnit(out, shared_normal);
+  WriteCollectUnit(out, shared_light);
+  // Four u8 flags. sc_gather_manual_info stores them as booleans at
+  // manager+0x40..0x43 and no client code path we have disassembled reads them
+  // back, so they stay 0; sending exactly four keeps the `cmp w19,#4` loop and
+  // the box sprites in a defined state.
   out->WriteU16(kPokedexClaimFlags);
   for (uint8_t i = 0; i < kPokedexClaimFlags; ++i) out->WriteU8(0);
-  std::printf("[world] gather manual role=%lld tasks=%zu complete=%u flags=%u\n",
-              role == nullptr ? 0LL : static_cast<long long>(role->id), tasks.size(),
-              complete, static_cast<unsigned>(kPokedexClaimFlags));
+  if (session != nullptr) session->pokedex_info_sent = true;
+  std::printf("[world] gather manual role=%lld boxes=%u(%u/%u,%u) %u(%u/%u,%u) flags=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              shared_normal.id, shared_normal.finish, shared_normal.need,
+              static_cast<unsigned>(shared_normal.state),
+              shared_light.id, shared_light.finish, shared_light.need,
+              static_cast<unsigned>(shared_light.state),
+              static_cast<unsigned>(kPokedexClaimFlags));
 }
 
 void World::OnGatherManualInfoForTag(SessionState* session, SerBuffer* in,
                                      SerBuffer* out) {
   // cs_gather_manual_info_for_tag (0x2D54) body is one u8 tag, answered by
-  // 0x2D55 with one tab's manual units. PM_LayerPokedex::init requests tags
-  // 1..5 at login and sc_gather_manual_info_for_tag @0x1b8e09c returns before
-  // parsing on anything above 5, so out-of-range stays an empty frame.
+  // 0x2D55 with one tab's manual units and that tab's two boxes.
+  // PM_LayerPokedex::init requests tags 1..5 at login and
+  // sc_gather_manual_info_for_tag @0x1b8e09c returns before parsing on anything
+  // above 5, so out-of-range stays an empty frame.
   uint8_t tag = 0;
   Role* role = RoleOf(session);
   if (!in->ReadU8(&tag) || tag == 0 || tag > kPokedexAreas) {
@@ -4587,18 +4622,134 @@ void World::OnGatherManualInfoForTag(SessionState* session, SerBuffer* in,
   out->WriteU16(static_cast<uint16_t>(gers.size()));
   uint32_t owned = 0;
   for (uint16_t ger_id : gers) {
-    const uint8_t forms = role == nullptr ? 0 : PokedexOwnedForms(*role, ger_id);
+    const uint8_t forms = role == nullptr ? 0 : PokedexFormMask(*role, ger_id);
     out->WriteU32(ger_id);
     out->WriteU8(forms);
     out->WriteU8(tag);
     if (forms != 0) ++owned;
   }
-  // No xml/ger_handbook_task column says which tab a collect task belongs to;
-  // the panel's task list reads the global list from 0x2D5A, so the per-tab
-  // collect list is present but empty.
-  out->WriteU16(0);
-  std::printf("[world] gather manual tag=%u gers=%zu owned=%u\n",
-              static_cast<unsigned>(tag), gers.size(), owned);
+  // The tab's collect list holds its own box (PM_LayerPokedex::checkOne
+  // @0x1865ed0 only accepts a unit whose tag equals the tab) in both modes.
+  const PokedexBox tab_normal = PokedexBoxOf(role, *catalog_, tag, /*light=*/false);
+  const PokedexBox tab_light = PokedexBoxOf(role, *catalog_, tag, /*light=*/true);
+  out->WriteU16(2);
+  WriteCollectUnit(out, tab_normal);
+  WriteCollectUnit(out, tab_light);
+  std::printf("[world] gather manual tag=%u gers=%zu owned=%u box=%u(%u/%u,%u) light=%u(%u/%u,%u)\n",
+              static_cast<unsigned>(tag), gers.size(), owned, tab_normal.id,
+              tab_normal.finish, tab_normal.need, static_cast<unsigned>(tab_normal.state),
+              tab_light.id, tab_light.finish, tab_light.need,
+              static_cast<unsigned>(tab_light.state));
+}
+
+void World::OnGatherManualCollectDraw(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_gather_manual_collect_draw (0x2D5B) body is one u32: the `taskID` of the
+  // box row the panel resolved (PM_LayerPokedex::onBox1 @0x1863ae4 takes it from
+  // the current tab's list, onBox2 @0x1863e18 from the global one after showing
+  // the reward preview). Our box ids *are* the xml/pokedex_reward reward ids, so
+  // the request is looked up in that table.
+  uint32_t box_id = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU32(&box_id)) {
+    out->WriteU8(kPokedexClaimUnknown);
+    return;
+  }
+  // 1001-1006 are the normal boxes (1001 = all tabs, 1002-1006 = tab 1-5) and
+  // 2001-2006 the same six for 闪光, so `area = id - base` for both families.
+  uint8_t area = 0;
+  bool light = false;
+  if (box_id >= kPokedexBoxAreaBase && box_id <= kPokedexBoxAreaBase + kPokedexAreas) {
+    area = static_cast<uint8_t>(box_id - kPokedexBoxAreaBase);
+  } else if (box_id >= kPokedexBoxLightBase &&
+             box_id <= kPokedexBoxLightBase + kPokedexAreas) {
+    area = static_cast<uint8_t>(box_id - kPokedexBoxLightBase);
+    light = true;
+  } else {
+    out->WriteU8(kPokedexClaimUnknown);
+    std::printf("[world] pokedex claim role=%lld box=%u unknown\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id), box_id);
+    return;
+  }
+  const PokedexRewardProto* reward = catalog_->FindPokedexReward(box_id);
+  const PokedexBox box = PokedexBoxOf(role, *catalog_, area, light);
+  if (role == nullptr || reward == nullptr) {
+    out->WriteU8(kPokedexClaimUnknown);
+    std::printf("[world] pokedex claim role=%lld box=%u no reward row\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id), box_id);
+    return;
+  }
+  // Refusals carry the status byte only: sc_gather_manual_collect_draw
+  // @0x1c8e99c reads the u8 and, for anything but 1, jumps straight to the
+  // message, so extra bytes would be left unread.
+  if (role->PokedexBoxClaimed(box.id)) {
+    out->WriteU8(kPokedexClaimAlready);
+    std::printf("[world] pokedex claim role=%lld box=%u already claimed\n",
+                static_cast<long long>(role->id), box_id);
+    return;
+  }
+  if (box.state != kPokedexBoxClaimable) {
+    out->WriteU8(kPokedexClaimNotComplete);
+    std::printf("[world] pokedex claim role=%lld box=%u not complete finish=%u need=%u\n",
+                static_cast<long long>(role->id), box_id, box.finish, box.need);
+    return;
+  }
+  const GrantedRewards granted = GrantRewards(role, reward->entries);
+  // The bag only refreshes on cs_item_bag, so a claim needs its own 0x2975 per
+  // new stack (the same rule as every other payout path).
+  PushItems(session, granted.items, granted.new_items);
+  role->ClaimPokedexBox(box.id);
+  repository_->SaveRole(*role);
+  // Success frame: status 1, then the p_rewardValue list the 获得 popup reads
+  // (PM_LayerPokedex::onServerMsgRecv @0x18641f4 / PM_RewardView::
+  // readRewardTemplateValue @0x1cc9a58, the same packing as sc_task_operate).
+  out->WriteU8(kPokedexClaimOk);
+  out->WriteU16(static_cast<uint16_t>(reward->entries.size()));
+  for (const RewardEntry& entry : reward->entries) WriteRewardValue(out, entry);
+  // A second open panel/session learns the new state from the push; the panel
+  // that asked already set it from the reply.
+  PushPokedexUpdate(session, {box.id});
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+      granted.medal != 0) {
+    PushCurrency(session);
+  }
+  std::printf("[world] pokedex claim role=%lld box=%u area=%u light=%u ok "
+              "rewards=%zu coin=%u diamond=%u badges=%u items=%zu\n",
+              static_cast<long long>(role->id), box_id, static_cast<unsigned>(area),
+              light ? 1u : 0u, reward->entries.size(), granted.coin, granted.gold,
+              granted.badge, granted.items.size());
+}
+
+void World::PushPokedexUpdate(SessionState* session, const std::vector<uint32_t>& boxes) {
+  // 0x2D57 sc_gather_manual_update @0x1c8e250: {u16 n, n x p_ger_manual_unit,
+  // u16 m, m x p_collect_unit}. Both arrays are *incremental*: each row is merged
+  // into the per-tab arrays by gerTypeID / taskID, so re-sending a row updates it
+  // in place. It only walks manager+0x18+8*(tag-1) (the five GatherData slots),
+  // never the global list (manager+0x78), which is why the shared 1001/2001 rows
+  // cannot be pushed and are skipped here.
+  if (session == nullptr || !session->pokedex_info_sent) return;
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  std::vector<PokedexBox> rows;
+  for (uint32_t box_id : boxes) {
+    uint8_t area = 0;
+    bool light = false;
+    if (box_id > kPokedexBoxAreaBase && box_id <= kPokedexBoxAreaBase + kPokedexAreas) {
+      area = static_cast<uint8_t>(box_id - kPokedexBoxAreaBase);
+    } else if (box_id > kPokedexBoxLightBase &&
+               box_id <= kPokedexBoxLightBase + kPokedexAreas) {
+      area = static_cast<uint8_t>(box_id - kPokedexBoxLightBase);
+      light = true;
+    } else {
+      continue;  // a shared box (area 0) is not reachable through this frame
+    }
+    rows.push_back(PokedexBoxOf(role, *catalog_, area, light));
+  }
+  if (rows.empty()) return;
+  SerBuffer frame;
+  frame.WriteU16(0);  // no manual units: a claim changes no gerManual bitmask
+  frame.WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const PokedexBox& row : rows) WriteCollectUnit(&frame, row);
+  QueuePush(session->id, kScGatherManualUpdate, frame.raw());
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

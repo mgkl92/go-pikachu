@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 26;
+constexpr int kSchemaVersion = 27;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -544,6 +544,21 @@ bool Repository::Migrate() {
     version = 26;
     if (!SetUserVersion(version)) return false;
   }
+  // v26 -> v27: 图鉴宝箱 claims (M17 slice 2). xml/pokedex_reward has 12 one-shot
+  // boxes (1001-1006 normal tabs, 2001-2006 闪光), so one row per paid box is the
+  // whole state; the progress behind a box is recomputed from the role's spirits
+  // on every 0x2D5A/0x2D55.
+  if (version < 27) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS pokedex_claim("
+              "role_id INTEGER NOT NULL,"
+              "box_id INTEGER NOT NULL,"
+              "claimed_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, box_id))")) {
+      return false;
+    }
+    version = 27;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -639,6 +654,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadShopPurchases(&role);
   LoadMails(&role);
   LoadDojangClears(&role);
+  LoadPokedexBoxes(&role);
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
@@ -881,6 +897,7 @@ bool Repository::SaveRole(Role& role) {
   const bool shop_ok = SaveShopPurchases(role);
   const bool mails_ok = SaveMails(role);
   const bool dojang_ok = SaveDojangClears(role);
+  const bool pokedex_ok = SavePokedexBoxes(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
@@ -888,7 +905,7 @@ bool Repository::SaveRole(Role& role) {
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
-      !dsign_progress_ok || !task_ok || !daily_counters_ok) {
+      !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -898,6 +915,7 @@ bool Repository::SaveRole(Role& role) {
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;
   role.dojang_clears_dirty = false;
+  role.pokedex_boxes_dirty = false;
   role.dojang_daily_dirty = false;
   role.arena_daily_dirty = false;
   role.daily_sign_dirty = false;
@@ -1012,6 +1030,31 @@ bool Repository::SaveDojangClears(const Role& role) {
     stmt.BindInt64(2, chapter_id);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save dojang clear failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadPokedexBoxes(Role* role) {
+  Statement stmt(db_, "SELECT box_id FROM pokedex_claim WHERE role_id=?1 ORDER BY box_id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->pokedex_boxes_claimed.insert(static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)));
+  }
+  return true;
+}
+
+bool Repository::SavePokedexBoxes(const Role& role) {
+  if (!role.pokedex_boxes_dirty) return true;
+  for (uint32_t box_id : role.pokedex_boxes_claimed) {
+    Statement stmt(db_,
+                   "INSERT INTO pokedex_claim(role_id,box_id) VALUES(?1,?2) "
+                   "ON CONFLICT(role_id,box_id) DO NOTHING");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, box_id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save pokedex box failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

@@ -194,6 +194,11 @@ struct Role {
   // panel prints as 全体加攻+%d%% and the multiplier OnNanmFight applies. A new
   // season clears it, so the buff never outlives the boss it was bought for.
   uint16_t nanm_buff_percent = 0;
+  // 图鉴宝箱 already paid (schema v27): xml/pokedex_reward ids 1001-1006 /
+  // 2001-2006. A box is a one-shot, so a set is all the state there is; the
+  // claim flag is only cleared by the DB (never in memory).
+  std::unordered_set<uint32_t> pokedex_boxes_claimed;
+  bool pokedex_boxes_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
@@ -205,6 +210,9 @@ struct Role {
   [[nodiscard]] bool BossRewardClaimed(uint32_t chapter_id) const;
   // Returns false when the boss box was already claimed.
   bool ClaimBossReward(uint32_t chapter_id);
+  [[nodiscard]] bool PokedexBoxClaimed(uint32_t box_id) const;
+  // Marks one 图鉴宝箱 paid. Returns false when it was already claimed.
+  bool ClaimPokedexBox(uint32_t box_id);
   [[nodiscard]] uint16_t DungeonUsed(uint32_t dungeon_id, uint32_t day) const;
   [[nodiscard]] uint16_t DungeonResetTimes(uint32_t dungeon_id, uint32_t day) const;
   // Spends one attempt. Returns false when today's `max_times` is used up.
@@ -385,6 +393,10 @@ struct SessionState {
   // sc_task_notify_change has something to update. Before that the push is
   // dropped by the server side (see World::PushTaskChange).
   bool task_info_sent = false;
+  // Set once cs_gather_manual_info (0x2D59) has been answered on this socket:
+  // 0x2D57 sc_gather_manual_update merges into the manager's collect lists, which
+  // only exist after that frame. See World::PushPokedexUpdate.
+  bool pokedex_info_sent = false;
   [[nodiscard]] bool LoggedIn() const { return role_id != 0; }
 };
 
