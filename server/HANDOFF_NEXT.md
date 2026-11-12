@@ -38,6 +38,14 @@
 **M18 批 0 第一刀已落地**：`cs_ger_intelligence_up_preview` 0x2902 回显精灵 uid +
 0 行属性，修掉「详情」页必崩（fault 0x120）；规格 `M18_GROWTH.md`，总路线 `PLAN_B.md`。
 
+**批 0 第二刀（成长确认命令）已落地**：升级 `cs_ger_eat` 0x28B6 → `sc_ger_eat`
+0x28B7（`{u64 uid, u32 berry, u32 n}`，每果 100 经验、按 `100+50*level` 升级）与
+升星 `cs_ger_up_rank` 0x28B8 → `sc_ger_up_rank` 0x28B9（`{u64 uid, u64 material}`，
+吃同型同星材料、`star+1`）。成功/拒绝/落库/重启共 **6 条**新断言（vs 164、pc 133）。
+**顺手修了一个真 bug**：`Repository::SaveGers` 原来只 INSERT/UPDATE 不删行，从
+`role->gers` 移除的精灵会在下次登录被 `LoadGers` 复活（升星材料等于白送），现在对账删除。
+规格见 `M18_GROWTH.md` §4.1。
+
 **批 -1（自建 UI 面板）已完成**：`tools/frida_dev_panel.py` 能在活着的客户端里
 画出自己的面板、翻页、**自己拼 SocketRequest 发包**、并 peek 回包上屏。
 实测 3 条命令（`0x2c9c` mail_unread / `0x4e87` task_info / `0x2d59` pokedex_info）
@@ -1063,7 +1071,13 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 -1 自建 UI 面板，2026-11-12 10:0x–10:5x）**：**没动服务端代码**、
+- **本轮（批 0 第二刀：升级/升星，2026-11-12 11:0x–11:4x）**：**改了服务端代码**
+  （`world.cpp` 两个 handler + `world.hpp` 常量 + `repository.cpp` 的 `SaveGers`
+  对账删除），所以 **12381 上跑的是旧二进制**：要真机验必须先
+  `pkill -f "pkq-server --port 12381"` 再 `bash tools/m5_launch.sh`。
+  基线全绿：build / self-test / ctest / vs **164** ×2 / pc **133**。
+  `data/pkq.db` 未读写（本轮全部验证在 /tmp 的库里）。客户端未冷启动。
+- **旧记录（批 -1 自建 UI 面板，2026-11-12 10:0x–10:5x）**：**没动服务端代码**、
   没冷启动客户端。新增 `tools/frida_dev_panel.py`（`CLIENT_HARNESS.md` §9 是规格）。
   基线全绿（build / self-test / ctest / vs **161** ×2 / persistence **130**）。
   客户端仍在**精灵详情页**（pid 11472），面板已 `--remove` 拆干净，

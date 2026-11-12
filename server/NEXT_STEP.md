@@ -7741,3 +7741,37 @@ assert      sent=3 replies=3 want>=3 -> PASS
 线路整数**大端**（`SerBuffer::ReadUINT16` 读完调 `ByteOrder::SwapInt16`）。
 `SocketRequest` 的 vtable 在 Ghidra 地址 `0x29f78b0`，**含 imageBase，运行时偏移
 是 `0x28f78b0`**——直接写 Ghidra 数值会跳到未映射内存。
+
+
+## 批 0 第二刀：升级 / 升星确认命令（2026-11-12 11:0x）
+
+**做法变了**：不再"往库里播材料再抓包"，而是**直接读反编译代码定布局**——
+`cs_ger_eat` 的语义是从调用点 `TK_LayerBerryItemUse::addNum @0x1dbeec8` 读出来的
+（`u64 精灵uid / u32 果实itemId / u32 数量`），升星的两个 uid 是从
+`sc_ger_up_rank @0x1fad5b0` 的 `removeGerByUID(材料)+getGerDataByUID(精灵)` 反推的。
+
+**结果**：`vertical_slice` +3（164）、`persistence_check` +3（133），全绿。
+
+```
+[PASS] cs_ger_eat spends one berry and moves the spirit's exp — status=1 exp=372->72 level=6->7
+[PASS] cs_ger_eat rejects a stack the role does not own — status=2
+[PASS] cs_ger_up_rank rejects a missing material and echoes both uids — status=2 uid=1 material=0
+[PASS] cs_ger_eat pays exp to the spirit and reports success — status=1 exp=152->252
+[PASS] cs_ger_up_rank consumes the duplicate and raises the survivor's star — star=5->6
+[PASS] the material is gone from the database and the growth survived restart — left=1 dup=0
+```
+
+**发现并修掉的真 bug**：`Repository::SaveGers` 只 INSERT/UPDATE，不删除从
+`role->gers` 里移除的精灵。写升星的持久化断言时暴露的——材料行还在库里，
+`LoadGers` 下次登录把它读回来，等于**升星材料白送、可以无限升**。
+现在 `SaveGers` 以内存为权威做对账删除。以后接「出售」「进化」不会再踩。
+
+**服务端自定的规则（已写进 M18 §4.1）**：每颗经验果 100 经验、升级消耗
+`100 + 50*level`、封顶 100 级。真实经验表还没在 `decoded_xb` 里定位到
+（`xml/general` 只有基础数值），所以先按一条**写在文档里**的规则跑；换真表只改
+`GerExpForLevel` 一个函数。
+
+**还没做**：进化的确认命令。候选（都在协议表里）：`cs_ger_second_up_rank` 0x28F8
+（转形态，对应详情页那条"原始/一转/二转形态"链）、`cs_uniqueGer_evolve` 0x5F51、
+`cs_gerBless_life_evolution` 0x5DC8、`cs_combine_evolution` 0x33A0。要先用
+`PM_NodeGerLevelUpItem` / 进化 tab 的实际调用点定位到哪一个。

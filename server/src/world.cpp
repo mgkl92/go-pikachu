@@ -1133,6 +1133,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleBuyEnergy: OnRoleBuyEnergy(session, in, out); break;
     case kCmdGerInfo: OnGerInfo(session, in, out); break;
     case kCmdGerIntelligencePreview: OnGerIntelligencePreview(session, in, out); break;
+    case kCmdGerEat: OnGerEat(session, in, out); break;
+    case kCmdGerUpRank: OnGerUpRank(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
@@ -1811,6 +1813,116 @@ void World::OnGerIntelligencePreview(SessionState* session, SerBuffer* in,
   std::printf("[world] ger intelligence preview role=%lld uid=%llu owned=%d rows=0\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               static_cast<unsigned long long>(ger_uid), owned ? 1 : 0);
+}
+
+namespace {
+
+// Level curve used by the 升级 slice until the real table is identified.
+// Deliberately simple and monotonic: every level costs more than the last.
+uint32_t GerExpForLevel(uint16_t level) {
+  return 100u + static_cast<uint32_t>(level) * 50u;
+}
+
+Ger* FindGerById(Role* role, uint64_t uid) {
+  if (role == nullptr) return nullptr;
+  for (Ger& ger : role->gers) {
+    if (static_cast<uint64_t>(ger.id) == uid) return &ger;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+void World::OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_ger_eat (0x28b6) {u64 gerUID, u32 berryItemId, u32 count} ->
+  // sc_ger_eat (0x28b7) {u8 status, u64 gerUID}.  Status 1 is the only value the
+  // client treats as success (every other branch just shows a message), so a
+  // rejection answers 2 with the uid echoed.
+  uint64_t ger_uid = 0;
+  uint32_t item_id = 0;
+  uint32_t count = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid) || !in->ReadU32(&item_id) || !in->ReadU32(&count)) {
+    out->WriteU8(2);
+    out->WriteU64(ger_uid);
+    return;
+  }
+  Ger* ger = FindGerById(role, ger_uid);
+  uint8_t status = 1;
+  uint64_t gained = 0;
+  if (ger == nullptr || count == 0) {
+    status = 2;
+  } else if (!role->ConsumeItem(item_id, count)) {
+    // Not enough of the berry, or the stack is not a berry at all: the client
+    // greys the button out in that case, so this only fires on a bad request.
+    status = 2;
+  } else {
+    const uint64_t exp = static_cast<uint64_t>(count) * kGerExpPerBerry;
+    uint64_t total = static_cast<uint64_t>(ger->exp) + exp;
+    gained = exp;
+    while (ger->level < kGerMaxLevel && total >= GerExpForLevel(ger->level)) {
+      total -= GerExpForLevel(ger->level);
+      ger->level = static_cast<uint16_t>(ger->level + 1);
+    }
+    if (ger->level >= kGerMaxLevel) total = 0;
+    ger->exp = static_cast<uint32_t>(total);
+    repository_->SaveRole(*role);
+  }
+  out->WriteU8(status);
+  out->WriteU64(ger_uid);
+  std::printf("[world] ger eat role=%lld uid=%llu item=%u n=%u status=%u "
+              "level=%u exp=%u +%llu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), item_id, count, status,
+              ger == nullptr ? 0 : ger->level, ger == nullptr ? 0 : ger->exp,
+              static_cast<unsigned long long>(gained));
+}
+
+void World::OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_ger_up_rank (0x28b8) {u64 gerUID, u64 materialGerUID} ->
+  // sc_ger_up_rank (0x28b9) {u8 status, u64 gerUID, u64 materialGerUID}.
+  // On status 1 the client drops the material locally (removeGerByUID) and
+  // re-requests cs_ger_detail for the surviving spirit, so the reply has to
+  // carry both uids or the panel keeps showing the old star.
+  uint64_t ger_uid = 0;
+  uint64_t material_uid = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid) || !in->ReadU64(&material_uid)) {
+    out->WriteU8(2);
+    out->WriteU64(ger_uid);
+    out->WriteU64(material_uid);
+    return;
+  }
+  Ger* ger = FindGerById(role, ger_uid);
+  Ger* material = material_uid == 0 ? nullptr : FindGerById(role, material_uid);
+  uint8_t status = 1;
+  if (ger == nullptr || material == nullptr || material == ger ||
+      material->type_id != ger->type_id || material->star != ger->star) {
+    // 0x28b8's reply only carries a status byte, so the exact error code the
+    // client expects for each rejection is not known yet; 2 is the generic
+    // "cannot rank up" branch.
+    status = 2;
+  } else {
+    if (role != nullptr) {
+      role->gers.erase(std::remove_if(role->gers.begin(), role->gers.end(),
+                                      [material_uid](const Ger& g) {
+                                        return static_cast<uint64_t>(g.id) ==
+                                               material_uid;
+                                      }),
+                       role->gers.end());
+    }
+    ger->star = static_cast<uint8_t>(ger->star + 1);
+    repository_->SaveRole(*role);
+  }
+  out->WriteU8(status);
+  out->WriteU64(ger_uid);
+  out->WriteU64(material_uid);
+  std::printf("[world] ger up_rank role=%lld uid=%llu material=%llu status=%u "
+              "star=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned long long>(material_uid), status,
+              ger == nullptr ? 0 : ger->star);
 }
 
 void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

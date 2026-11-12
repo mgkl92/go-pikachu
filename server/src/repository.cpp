@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <string>
 #include <utility>
+#include <algorithm>
 #include <vector>
 
 namespace pkq {
@@ -769,6 +770,27 @@ bool Repository::SaveGers(Role& role) {
     stmt.BindInt(3, ger.star);
     stmt.BindInt64(4, ger.id);
     sqlite3_step(stmt.stmt);
+  }
+  // Drop the rows this role no longer owns.  Without this, removing a spirit
+  // from role->gers (the 升星 material consumed by 0x28B8, and later 出售) only
+  // vanished in memory: the row stayed in the table and LoadGers resurrected it
+  // on the next login, so the sacrificed duplicate came back for free.
+  std::vector<int64_t> dead;
+  {
+    std::vector<int64_t> owned(role.gers.size());
+    std::transform(role.gers.begin(), role.gers.end(), owned.begin(),
+                   [](const Ger& g) { return g.id; });
+    Statement q(db_, "SELECT id FROM ger WHERE role_id=?1");
+    q.BindInt64(1, role.id);
+    while (sqlite3_step(q.stmt) == SQLITE_ROW) {
+      const int64_t id = sqlite3_column_int64(q.stmt, 0);
+      if (std::find(owned.begin(), owned.end(), id) == owned.end()) dead.push_back(id);
+    }
+  }
+  for (const int64_t id : dead) {
+    Statement del(db_, "DELETE FROM ger WHERE id=?1");
+    del.BindInt64(1, id);
+    sqlite3_step(del.stmt);
   }
   return true;
 }

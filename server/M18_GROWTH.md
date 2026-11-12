@@ -1,7 +1,8 @@
 # M18 精灵成长（资质/升级/进化/转生）
 
-> 状态：**批 0 第一刀已落地**（`cs_ger_intelligence_up_preview` 0x2902，只读），
-> 目标是把「详情」页的必崩修掉。升级/进化/资质的确认命令、转生还在后面。
+> 状态：**批 0 第二刀已落地**：`0x2902` 资质预览（只读）+ **升级 `0x28B6`/升星
+> `0x28B8` 两条确认命令**（含成功与拒绝路径、落库、重启后仍在）。
+> 剩「进化」的确认命令待定位、「资质」的数值模型待做、转生属批 1。
 > 路线图见 `PLAN_B.md` 批 0/1；入口与可达性证据在 `NEXT_STEP.md`
 > 「2026-11-12 精灵成长面板前置确认」。
 
@@ -77,6 +78,69 @@ count × TK_ZItemAttribute::Read @0x1c91684
   - 进程存活（pid 不变），服务端日志
     `[world] ger intelligence preview role=1 uid=1 owned=1 rows=0`。
 - 结论：**0x2902 的帧布局正确、详情页不再崩**；属性预览内容还是空。
+
+---
+
+## 4.1 升级 / 升星确认命令（批 0 第二刀）
+
+三条命令的布局全部从反编译读出，**没有再往库里播材料去抓包**——这正是
+`reverse/CODE_MAP.md` 那条流水线的用处。
+
+### `cs_ger_eat` 0x28B6 → `sc_ger_eat` 0x28B7（升级）
+
+```
+请求  u64 gerUID, u32 berryItemId, u32 count
+应答  u8  status（1 = 成功，其他值客户端只弹一句提示）, u64 gerUID
+```
+
+调用点 `TK_LayerBerryItemUse::addNum @0x1dbeec8` 传的是「精灵节点 +0x200 的 uid /
++0x22c 的果实 itemId / 用数量」。
+
+服务端：校验精灵归属 → `role->ConsumeItem(itemId, count)` → 每个果实
+`kGerExpPerBerry = 100` 经验 → 按 `GerExpForLevel(level) = 100 + 50*level` 逐级扣减、
+封顶 `kGerMaxLevel = 100` → `SaveRole`。
+
+> **这条曲线是服务端自己定的**：`xml/general` 只有基础数值，没有升级经验表，
+> 真正的表还没定位。客户端只是渲染我们报的 level/exp，所以先按一条**写明的**规则跑；
+> 找到真表后只改 `GerExpForLevel` 一个函数。
+
+### `cs_ger_up_rank` 0x28B8 → `sc_ger_up_rank` 0x28B9（升星）
+
+```
+请求  u64 gerUID, u64 materialGerUID（0 = 还没选材料）
+应答  u8  status, u64 gerUID, u64 materialGerUID
+```
+
+`sc_ger_up_rank @0x1fad5b0` 在 status == 1 时先 `removeGerByUID(材料)`，再
+`getGerDataByUID(精灵)` 并把它的属性数组清空、重新发 `cs_ger_detail` —— 所以**应答必须
+把两个 uid 都带上**，否则面板还会显示旧的星级。
+
+服务端：材料必须同 `type_id`、同 `star`、且不是自己；满足就删材料、`star += 1`、存档。
+
+### 顺手修的一个真 bug：`SaveGers` 只增改不删
+
+`Repository::SaveGers` 原来只做 INSERT/UPDATE，**从 `role->gers` 拿掉一只精灵后，
+它在库里的行还在**——于是被吃掉的升星材料会在下次登录时被 `LoadGers` 复活（等于
+无限升星）。现在 `SaveGers` 以内存为权威，对账删掉该角色不再拥有的行。
+以后接「出售」「进化」时不会再踩一次。
+
+### 验收
+
+`vertical_slice` 三条（步骤 25/26）：
+
+```
+[PASS] cs_ger_eat spends one berry and moves the spirit's exp — status=1 exp=372->72 level=6->7
+[PASS] cs_ger_eat rejects a stack the role does not own       — status=2
+[PASS] cs_ger_up_rank rejects a missing material and echoes both uids — status=2 uid=1 material=0
+```
+
+`persistence_check` 阶段 32 三条（成功路径需要一只重复精灵，所以先 stop/改库/start）：
+
+```
+[PASS] cs_ger_eat pays exp to the spirit and reports success — status=1 exp=152->252
+[PASS] cs_ger_up_rank consumes the duplicate and raises the survivor's star — star=5->6
+[PASS] the material is gone from the database and the growth survived restart — left=1 dup=0
+```
 
 ---
 

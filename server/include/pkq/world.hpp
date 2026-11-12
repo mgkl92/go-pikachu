@@ -53,6 +53,28 @@ inline constexpr uint16_t kCmdGerDetail = 0x28B0;
 // The rows are the attribute gains the 资质 upgrade would add. Slice 1 answers an
 // empty list (the 资质 model is not implemented yet); see M18_GROWTH.md.
 inline constexpr uint16_t kCmdGerIntelligencePreview = 0x2902;
+
+// cs_ger_eat (0x28b6) is the 升级 confirm button: TK_GerManager::cs_ger_eat
+// @0x1fa24b0 writes {u64 gerUID, u32 berryItemId, u32 count}.  The call site
+// TK_LayerBerryItemUse::addNum passes the tapped spirit's uid, the berry's item
+// id and the use-count from the item node.  sc_ger_eat @0x1fad*** replies
+// {u8 status, u64 gerUID}; status 1 is success and every other value shows a
+// message, so only 1 is ever useful here.
+inline constexpr uint16_t kCmdGerEat = 0x28B6;
+
+// cs_ger_up_rank (0x28b8) is the 升星 confirm button.  TK_GerManager::
+// cs_ger_up_rank @0x1fa2fec writes {u64 gerUID, u64 materialGerUID} -- the
+// second value is the duplicate spirit sacrificed as material (0 from
+// onRankUpClick, i.e. "not chosen yet").  sc_ger_up_rank @0x1fad5b0 replies
+// {u8 status, u64 gerUID, u64 materialGerUID} and on status 1 the client calls
+// removeGerByUID(material) and then re-requests cs_ger_detail for the kept uid.
+inline constexpr uint16_t kCmdGerUpRank = 0x28B8;
+
+// Server-side growth curve.  The real per-level table has not been located yet
+// (xml/general carries the base stats but no exp curve), so this slice uses one
+// documented rule and the client just renders whatever level/exp we report.
+inline constexpr uint32_t kGerExpPerBerry = 100;
+inline constexpr uint16_t kGerMaxLevel = 100;
 inline constexpr uint16_t kCmdGerLieuPosList = 0x28D2;
 inline constexpr uint16_t kCmdGerLieuInfoList = 0x28DB;
 inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
@@ -927,6 +949,8 @@ class World {
   // 精灵资质预览: echoes the requested spirit uid and lists the attribute rows the
   // next 资质 upgrade would add (empty until the growth model exists).
   void OnGerIntelligencePreview(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out);

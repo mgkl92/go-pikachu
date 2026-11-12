@@ -179,6 +179,31 @@ class Server:
         self.proc = None
 
 
+CMD_GER_INFO = 0x28A1
+CMD_GER_EAT = 0x28B6
+CMD_GER_UP_RANK = 0x28B8
+
+
+def ger_row(client: "Client") -> tuple[int, int, int, int]:
+    """(uid, level, exp, star) of the role's first spirit from cs_ger_info.
+
+    GerData::copyData order: u64 uid, u16 typeID, u16 star, u16 level, u64 attack,
+    u64 hp, u128 fightPower, u64 exp, ...
+    """
+    r = Reader(client.call(CMD_GER_INFO).payload)
+    r.u16(); r.u16()
+    count = r.u16()
+    if count == 0:
+        return 0, 0, 0, 0
+    uid = r.u64()
+    r.u16()                      # typeID
+    star = r.u16()
+    level = r.u16()
+    r.u64(); r.u64(); r.u128()   # attack, hp, fightPower
+    exp = r.u64()
+    return uid, level, exp, star
+
+
 def login(port: int, account: str) -> Client:
     client = Client(port)
     client.call(CMD_VERSION)
@@ -2402,6 +2427,69 @@ def main() -> int:
             frames_ungated == []
             and any(rows_ungated.get(tid, (0,))[0] == 3 for tid in noon_rows),
             f"frames={frames_ungated} 3004={[rows_ungated.get(t) for t in noon_rows]}")
+
+        # phase 32: 批 0 成长确认命令.  cs_ger_eat (0x28B6) spends a berry and
+        # moves level/exp; cs_ger_up_rank (0x28B8) eats a duplicate spirit and
+        # raises the survivor's star.  Both must survive a restart, and the
+        # duplicate has to disappear from the database, which is the part the
+        # client relies on (its reply makes it call removeGerByUID).
+        client = login(args.port, account)
+        ger_uid, ger_level, ger_exp, ger_star = ger_row(client)
+        eat = Reader(client.call(CMD_GER_EAT,
+                                 struct.pack(">QII", ger_uid, 32128, 1)).payload)
+        eat_status = eat.u8(); eat_uid = eat.u64()
+        _u, level_after_eat, exp_after_eat, _s = ger_row(client)
+        client.close()
+        failures += not step(
+            "cs_ger_eat pays exp to the spirit and reports success",
+            eat_status == 1 and eat_uid == ger_uid
+            and (exp_after_eat != ger_exp or level_after_eat > ger_level),
+            f"status={eat_status} exp={ger_exp}->{exp_after_eat} "
+            f"level={ger_level}->{level_after_eat}")
+
+        # Seed one duplicate of the same type/star so the success path is
+        # reachable; the running world has the role cached, so this needs the
+        # same stop/edit/start cycle the older phases use.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        role_id = con.execute("SELECT id FROM role WHERE name = ?",
+                              (account,)).fetchone()[0]
+        con.execute("INSERT INTO ger(role_id, type_id, star, level, exp) "
+                    "SELECT role_id, type_id, star, level, 0 FROM ger "
+                    "WHERE id = ?", (ger_uid,))
+        dup_uid = con.execute("SELECT MAX(id) FROM ger WHERE role_id = ?",
+                              (role_id,)).fetchone()[0]
+        con.commit()
+        con.close()
+        server.start()
+
+        client = login(args.port, account)
+        up = Reader(client.call(CMD_GER_UP_RANK,
+                                struct.pack(">QQ", ger_uid, dup_uid)).payload)
+        up_status = up.u8(); up_uid = up.u64(); up_material = up.u64()
+        _u, level_after, exp_after, star_after = ger_row(client)
+        client.close()
+        failures += not step(
+            "cs_ger_up_rank consumes the duplicate and raises the survivor's star",
+            up_status == 1 and up_uid == ger_uid and up_material == dup_uid
+            and star_after == ger_star + 1,
+            f"status={up_status} uid={up_uid} material={up_material} "
+            f"star={ger_star}->{star_after}")
+
+        con = sqlite3.connect(args.db)
+        left = con.execute("SELECT COUNT(*) FROM ger WHERE role_id = ?",
+                           (role_id,)).fetchone()[0]
+        dup_gone = con.execute("SELECT COUNT(*) FROM ger WHERE id = ?",
+                               (dup_uid,)).fetchone()[0]
+        persisted = con.execute("SELECT level, exp, star FROM ger WHERE id = ?",
+                                (ger_uid,)).fetchone()
+        con.close()
+        failures += not step(
+            "the material is gone from the database and the growth survived restart",
+            dup_gone == 0 and left == 1
+            and persisted == (level_after, exp_after, star_after),
+            f"left={left} dup={dup_gone} db={persisted} "
+            f"wire={(level_after, exp_after, star_after)}")
     finally:
         server.stop()
 

@@ -174,6 +174,10 @@ CMD_GER_INFO = 0x28A1
 CMD_GER_DETAIL = 0x28B0
 # cs_ger_intelligence_up_preview (0x2902) is {u64 gerUID}; 0x2903 must echo it.
 CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
+# 批 0 成长确认：升级 0x28B6 -> 0x28B7、升星 0x28B8 -> 0x28B9.
+CMD_GER_EAT = 0x28B6
+CMD_GER_UP_RANK = 0x28B8
+EXP_POTION_ITEM = 32128      # 经验果, the five the role is created with
 CMD_BATTLE_PROGRESS = 0x27D9
 CMD_BATTLE_INFO = 0x27DB
 CMD_BATTLE_CHALLENGE = 0x27DE
@@ -3274,6 +3278,51 @@ def run(port: int, account: str) -> bool:
         "cs_ger_intelligence_up_preview echoes the spirit uid and clears the rows",
         ger_uid != 0 and echo_uid == ger_uid and preview_rows == 0 and r.pos == len(r.data),
         f"uid={ger_uid} echo={echo_uid} rows={preview_rows}")
+
+    # 25. 升级 0x28B6 -> 0x28B7. cs_ger_eat writes {u64 gerUID, u32 berryItemId,
+    # u32 count}; sc_ger_eat replies {u8 status, u64 gerUID} and only status 1 is
+    # success. The role is created with five 经验果, so spending one has to move
+    # the spirit's exp (or level), which cs_ger_info reports again afterwards.
+    def ger_record(uid: int):
+        rr = Reader(client.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        for _ in range(rr.u16()):
+            rec = read_ger_record(rr)
+            if rec["ger_id"] == uid:
+                return rec
+        return None
+
+    before = ger_record(ger_uid)
+    r = Reader(client.call(CMD_GER_EAT,
+                           struct.pack(">QII", ger_uid, EXP_POTION_ITEM, 1)).payload)
+    eat_status = r.u8(); eat_uid = r.u64()
+    after = ger_record(ger_uid)
+    failures += not step(
+        "cs_ger_eat spends one berry and moves the spirit's exp",
+        before is not None and after is not None and eat_status == 1
+        and eat_uid == ger_uid
+        and (after["exp"] != before["exp"] or after["level"] > before["level"]),
+        f"status={eat_status} uid={eat_uid} "
+        f"exp={before and before['exp']}->{after and after['exp']} "
+        f"level={before and before['level']}->{after and after['level']}")
+
+    r = Reader(client.call(CMD_GER_EAT,
+                           struct.pack(">QII", ger_uid, 999999, 1)).payload)
+    bad_status = r.u8(); r.u64()
+    failures += not step("cs_ger_eat rejects a stack the role does not own",
+                         bad_status == 2, f"status={bad_status}")
+
+    # 26. 升星 0x28B8 -> 0x28B9 {u8 status, u64 gerUID, u64 materialGerUID}.
+    # A fresh role owns exactly one spirit, so only the rejection is reachable
+    # here; the success path needs a duplicate and is covered in persistence.
+    r = Reader(client.call(CMD_GER_UP_RANK,
+                           struct.pack(">QQ", ger_uid, 0)).payload)
+    up_status = r.u8(); up_uid = r.u64(); up_material = r.u64()
+    failures += not step(
+        "cs_ger_up_rank rejects a missing material and echoes both uids",
+        up_status == 2 and up_uid == ger_uid and up_material == 0
+        and r.pos == len(r.data),
+        f"status={up_status} uid={up_uid} material={up_material}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
