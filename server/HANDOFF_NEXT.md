@@ -1138,7 +1138,7 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 2 图鉴切片 2，2026-11-12 16:1x–17:3x）**：**改了服务端代码**
+- **本轮（批 2 图鉴切片 2，2026-11-12 16:1x–17:3x，`b9a8906`）**：**改了服务端代码**
   （`world.cpp` 两个 info 重写 + 新增 `OnGatherManualCollectDraw` / `PushPokedexUpdate`；
   `catalog.cpp` 解析 `xml/pokedex_reward` + area 索引 + `ger_handbook_task` 改名；
   `repository.cpp` schema **v27**（`pokedex_claim`）；`domain.hpp` 的
