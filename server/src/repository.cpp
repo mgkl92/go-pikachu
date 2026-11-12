@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 29;
+constexpr int kSchemaVersion = 30;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -595,6 +595,25 @@ bool Repository::Migrate() {
     version = 29;
     if (!SetUserVersion(version)) return false;
   }
+  // 家园种植 (cs_homestead_get_info 0x4eed / cs_homestead_seeding 0x4ef7). One row
+  // per planted machine; an empty machine has no row at all.
+  if (version < 30) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS homeland_machine("
+              "role_id INTEGER NOT NULL,"
+              "number INTEGER NOT NULL,"
+              "seed_item INTEGER NOT NULL,"
+              "start_sec INTEGER NOT NULL,"
+              "end_sec INTEGER NOT NULL,"
+              "harvest INTEGER NOT NULL,"
+              "add_energy INTEGER NOT NULL DEFAULT 0,"
+              "add_energy_stop INTEGER NOT NULL DEFAULT 0,"
+              "product_times INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, number))")) {
+      return false;
+    }
+    version = 30;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -693,6 +712,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadPokedexBoxes(&role);
   LoadHandbookClaims(&role);
   LoadHomeland(&role);
+  LoadHomelandMachines(&role);
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
@@ -938,6 +958,7 @@ bool Repository::SaveRole(Role& role) {
   const bool pokedex_ok = SavePokedexBoxes(role);
   const bool handbook_ok = SaveHandbookClaims(role);
   const bool homeland_ok = SaveHomeland(role);
+  const bool homeland_machines_ok = SaveHomelandMachines(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
@@ -946,7 +967,7 @@ bool Repository::SaveRole(Role& role) {
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
-      !handbook_ok || !homeland_ok) {
+      !handbook_ok || !homeland_ok || !homeland_machines_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -965,6 +986,7 @@ bool Repository::SaveRole(Role& role) {
   role.task_claims_dirty = false;
   role.daily_counters_dirty = false;
   role.homeland_dirty = false;
+  role.homeland_machines_dirty = false;
   return true;
 }
 
@@ -1170,6 +1192,62 @@ bool Repository::SaveHomeland(const Role& role) {
     stmt.BindInt(3, level);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save homeland build failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadHomelandMachines(Role* role) {
+  Statement stmt(db_,
+                 "SELECT number,seed_item,start_sec,end_sec,harvest,add_energy,"
+                 "add_energy_stop,product_times FROM homeland_machine WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t number = sqlite3_column_int64(stmt.stmt, 0);
+    if (number < 1 || number > 6) continue;  // xml/homeland has six machines
+    Role::HomelandMachine machine;
+    machine.seed_item = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
+    machine.start_sec = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+    machine.end_sec = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 3));
+    machine.harvest = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 4));
+    machine.add_energy = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+    machine.add_energy_stop = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 6));
+    machine.product_times = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 7));
+    role->homeland_machines[static_cast<uint8_t>(number)] = machine;
+  }
+  return true;
+}
+
+bool Repository::SaveHomelandMachines(const Role& role) {
+  if (!role.homeland_machines_dirty) return true;
+  // The planted set is pruned to a handful of rows and a machine can be emptied,
+  // so rewrite the role's rows instead of reasoning about deletions.
+  {
+    Statement stmt(db_, "DELETE FROM homeland_machine WHERE role_id=?1");
+    stmt.BindInt64(1, role.id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] clear homeland machines failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const auto& [number, machine] : role.homeland_machines) {
+    if (!machine.planted()) continue;
+    Statement stmt(db_,
+                   "INSERT INTO homeland_machine(role_id,number,seed_item,start_sec,"
+                   "end_sec,harvest,add_energy,add_energy_stop,product_times) "
+                   "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt(2, number);
+    stmt.BindInt(3, machine.seed_item);
+    stmt.BindInt64(4, machine.start_sec);
+    stmt.BindInt64(5, machine.end_sec);
+    stmt.BindInt64(6, machine.harvest);
+    stmt.BindInt64(7, machine.add_energy);
+    stmt.BindInt64(8, machine.add_energy_stop);
+    stmt.BindInt(9, machine.product_times);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save homeland machine failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

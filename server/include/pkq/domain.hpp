@@ -212,6 +212,22 @@ struct Role {
   uint32_t homeland_win_rate = 0;  // needDountyWinRate, the tail of sc_home_info
   std::array<uint8_t, 9> homeland_builds{};
   bool homeland_dirty = false;
+  // 家园种植 (schema v30): one row per planted machine, keyed by the machine
+  // number 1..6 from xml/homeland. The fields mirror PM_HomeSteadMachine:
+  // `seed_item` 0 means the machine is empty, otherwise it grows until `end_sec`
+  // and pays `harvest` coins + the table's reputation.
+  struct HomelandMachine {
+    uint16_t seed_item = 0;
+    uint32_t start_sec = 0;
+    uint32_t end_sec = 0;
+    uint32_t harvest = 0;
+    uint32_t add_energy = 0;
+    uint32_t add_energy_stop = 0;
+    uint8_t product_times = 0;
+    [[nodiscard]] bool planted() const { return seed_item != 0; }
+  };
+  std::unordered_map<uint8_t, HomelandMachine> homeland_machines;
+  bool homeland_machines_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or

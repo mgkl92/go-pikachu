@@ -1262,6 +1262,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerBookAbility: OnGerBookAbility(session, in, out); break;
     case kCmdHomeInfo: OnHomeInfo(session, in, out); break;
     case kCmdHomeBuild: OnHomeBuild(session, in, out); break;
+    case kCmdHomesteadInfo: OnHomesteadInfo(session, in, out); break;
+    case kCmdHomesteadSeeding: OnHomesteadSeeding(session, in, out); break;
+    case kCmdHomesteadHarvest: OnHomesteadHarvest(session, in, out); break;
+    case kCmdHomesteadUproot: OnHomesteadUproot(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -5384,6 +5388,178 @@ void World::OnHomeBuild(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->id), server_type,
               role->homeland_builds[server_type], max_level,
               static_cast<long long>(cost), static_cast<long long>(role->gold));
+}
+
+// One machine row of the 家园 planting frames. PM_HomeSteadMachine::read @0x13f8b90
+// reads `u8 number` and then update @0x13f8bd8 reads, in this order:
+//   u16 seedItemID, u32 endSecond, u32 harvest, u32 addEnergy,
+//   u32 addEnergyStop, u8 productTimes, u32 startSecond
+// so a row is 24 bytes and `number` must be one the client has a plot for.
+void WriteHomeMachineRow(SerBuffer* out, uint8_t number, const Role::HomelandMachine& machine) {
+  out->WriteU8(number);
+  out->WriteU16(machine.seed_item);
+  out->WriteU32(machine.end_sec);
+  out->WriteU32(machine.harvest);
+  out->WriteU32(machine.add_energy);
+  out->WriteU32(machine.add_energy_stop);
+  out->WriteU8(machine.product_times);
+  out->WriteU32(machine.start_sec);
+}
+
+// Every plot the client can draw. xml/homeland gates each one on the role's level
+// plus a diamond unlock (cs_homestead_unlock_machine 0x4ef1, not modelled), and
+// PM_LayerHomeLandMain::tryActivateMachine @0x16f4xxx shows a plot exactly when the
+// server sent it -- there is no client-side level check -- so this server opens all
+// six and leaves the gate to the (unimplemented) unlock command.
+std::vector<const HomeMachineProto*> HomeMachinesOf(const Catalog& catalog) {
+  std::vector<const HomeMachineProto*> unlocked;
+  for (const HomeMachineProto& machine : catalog.home_machines()) {
+    unlocked.push_back(&machine);
+  }
+  return unlocked;
+}
+
+void World::OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // sc_homestead_get_info 0x4eee = PM_HomeSteadData::read @0x13f8xxx:
+  //   PM_HomeSteadInformation::read @0x13f8f48 (the placed spirit + mating state)
+  //   u16 n ; n x machine row
+  // The information block is (string roleName, u8 level, u8, u32, u8, u16, u64
+  // monsterUID, u16, u16, u32, u32). This server does not model a spirit standing
+  // in the 家园 or the mating feature, so every one of those stays 0 and the client
+  // reads "no spirit"; the plots are real.
+  Role* role = RoleOf(session);
+  const uint16_t level16 = role == nullptr ? 1 : role->level;
+  out->WriteString(role == nullptr ? std::string_view("") : std::string_view(role->name));
+  out->WriteU8(static_cast<uint8_t>(std::min<uint16_t>(level16, 0xFF)));
+  out->WriteU8(0);  // +0x21
+  out->WriteU32(0);  // +0x24
+  out->WriteU8(0);   // +0x28
+  out->WriteU16(0);  // +0x2a
+  out->WriteU64(0);  // +0x30 monsterUID: no spirit is placed in the 家园
+  out->WriteU16(0);  // +0x38
+  out->WriteU16(0);  // +0x3a
+  out->WriteU32(0);  // +0x3c
+  out->WriteU32(0);  // +0x40
+  const auto unlocked = HomeMachinesOf(*catalog_);
+  out->WriteU16(static_cast<uint16_t>(unlocked.size()));
+  std::string log;
+  const Role::HomelandMachine kEmpty;
+  for (const HomeMachineProto* proto : unlocked) {
+    const Role::HomelandMachine* machine = &kEmpty;
+    if (role != nullptr) {
+      const auto it = role->homeland_machines.find(proto->number);
+      if (it != role->homeland_machines.end()) machine = &it->second;
+    }
+    WriteHomeMachineRow(out, proto->number, *machine);
+    log += " " + std::to_string(proto->number) + ":" +
+           (machine->planted() ? std::to_string(machine->seed_item) : std::string("-"));
+  }
+  std::printf("[world] homestead info role=%lld level=%u machines=%zu%s\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), level16,
+              unlocked.size(), log.c_str());
+}
+
+void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_seeding 0x4ef7 = `u8 machine number, u16 seed item id`; the reply
+  // 0x4ef8 is a single machine row (updateMachineWithSerBuffer @0x16f7314 reads
+  // exactly one, no count).
+  uint8_t number = 0;
+  uint16_t seed_item = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU8(&number) || !in->ReadU16(&seed_item)) return;
+  const auto unlocked = HomeMachinesOf(*catalog_);
+  const bool known = std::any_of(unlocked.begin(), unlocked.end(),
+                                 [number](const HomeMachineProto* m) {
+                                   return m->number == number;
+                                 });
+  const HomeSeedProto* seed = catalog_->FindHomeSeed(seed_item);
+  const ItemStack* stack = role->FindItem(seed_item);
+  Role::HomelandMachine machine = role->homeland_machines[number];
+  if (!known || seed == nullptr || stack == nullptr || stack->count == 0 ||
+      machine.planted()) {
+    // Nothing to say: the client keeps its plot and shows nothing. Re-send the
+    // current row so its state cannot drift from the server's.
+    WriteHomeMachineRow(out, number, machine);
+    std::printf("[world] homestead seeding refused role=%lld machine=%u seed=%u "
+                "known=%d inbag=%d planted=%d\n",
+                static_cast<long long>(role->id), number, seed_item, known ? 1 : 0,
+                stack == nullptr ? 0 : static_cast<int>(stack->count),
+                machine.planted() ? 1 : 0);
+    return;
+  }
+  const HomeProductProto* product = catalog_->HomeProductAt(role->level);
+  role->ConsumeItem(seed_item, 1);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  machine.seed_item = seed_item;
+  machine.start_sec = now;
+  machine.end_sec = now + kHomeSeedRipeSeconds;
+  machine.harvest = product == nullptr ? 0 : product->coin;
+  machine.add_energy = 0;
+  machine.add_energy_stop = 0;
+  machine.product_times = 1;
+  role->homeland_machines[number] = machine;
+  role->homeland_machines_dirty = true;
+  repository_->SaveRole(*role);
+  WriteHomeMachineRow(out, number, machine);
+  std::printf("[world] homestead seeding role=%lld machine=%u seed=%u end=%u "
+              "harvest=%u\n",
+              static_cast<long long>(role->id), number, seed_item, machine.end_sec,
+              machine.harvest);
+}
+
+void World::OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_harvest 0x4ef5 = `u8 machine number`; sc_homestead_harvest 0x4ef6
+  // reads one machine row and then a PM_RewardView::readRewardTemplateValue block.
+  // This server leaves the block empty: the client's reader starts with ReadUINT8
+  // and bails out when there is nothing left, so the reward popup stays closed while
+  // the coins/reputation are paid here and pushed with the currency frame.
+  uint8_t number = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU8(&number)) return;
+  Role::HomelandMachine machine = role->homeland_machines[number];
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  if (!machine.planted() || machine.end_sec > now) {
+    WriteHomeMachineRow(out, number, machine);
+    std::printf("[world] homestead harvest refused role=%lld machine=%u planted=%d "
+                "left=%lld\n",
+                static_cast<long long>(role->id), number, machine.planted() ? 1 : 0,
+                machine.planted()
+                    ? static_cast<long long>(machine.end_sec) - static_cast<long long>(now)
+                    : 0LL);
+    return;
+  }
+  const HomeProductProto* product = catalog_->HomeProductAt(role->level);
+  const uint32_t coin = machine.harvest;
+  const uint32_t reputation = product == nullptr ? 0 : product->reputation;
+  role->gold += coin;
+  role->badge += reputation;
+  role->homeland_machines[number] = Role::HomelandMachine{};
+  role->homeland_machines_dirty = true;
+  repository_->SaveRole(*role);
+  WriteHomeMachineRow(out, number, Role::HomelandMachine{});
+  PushCurrency(session);
+  std::printf("[world] homestead harvest role=%lld machine=%u coin=%u badge=%u "
+              "gold=%lld\n",
+              static_cast<long long>(role->id), number, coin, reputation,
+              static_cast<long long>(role->gold));
+}
+
+void World::OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_uproot_seed 0x4ef3 = `u8 machine number`: drop whatever grows there
+  // (the seed is not refunded, which is what 拔苗 means). The reply is again one row.
+  uint8_t number = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU8(&number)) return;
+  const bool was_planted = role->homeland_machines[number].planted();
+  if (was_planted) {
+    role->homeland_machines[number] = Role::HomelandMachine{};
+    role->homeland_machines_dirty = true;
+    repository_->SaveRole(*role);
+  }
+  WriteHomeMachineRow(out, number, Role::HomelandMachine{});
+  std::printf("[world] homestead uproot role=%lld machine=%u planted=%d\n",
+              static_cast<long long>(role->id), number, was_planted ? 1 : 0);
 }
 
 void World::OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -343,6 +343,14 @@ CMD_GER_BOOK_ABILITY = 0x5AB2
 # registers both replies as request+1.
 CMD_HOME_INFO = 0x5141
 CMD_HOME_BUILD = 0x5143
+# 家园种植 (batch 4's second module). Reply ids: 0x4eed->0x4eee, 0x4ef3->0x4ef4,
+# 0x4ef5->0x4ef6, 0x4ef7->0x4ef8 -- every reply is id+1 here, unlike 宝典.
+CMD_HOMESTEAD_INFO = 0x4EED
+CMD_HOMESTEAD_SEEDING = 0x4EF7
+CMD_HOMESTEAD_HARVEST = 0x4EF5
+CMD_HOMESTEAD_UPROOT = 0x4EF3
+HOME_SEED_ITEM = 30005        # xml/homeland Seeds/Seed[1], the coin seed
+HOME_SEED_RIPE_SECONDS = 120  # kHomeSeedRipeSeconds, the server's own ladder
 # sc_home_build answers this when the gold is short / the building is maxed.
 HOME_BUILD_NO_GOLD = 2
 HOME_BUILD_MAXED = 3
@@ -3933,6 +3941,114 @@ def run(port: int, account: str) -> bool:
         "cs_home_info reports the level cs_home_build just paid for",
         done_info2 and kept["level"] == start_level + 2 and kept["max"] == 20,
         f"type={HOME_BUILD_TEST_TYPE} building={kept}")
+
+    # 28c. cs_homestead_get_info (0x4eed, empty) -> 0x4eee
+    # (sc_homestead_get_info @0x13f02fc). The body is
+    # PM_HomeSteadInformation::read @0x13f8f48 -- string roleName, u8 level, u8, u32,
+    # u8, u16, u64 monsterUID, u16, u16, u32, u32 -- followed by
+    # PM_HomeSteadData::read's `u16 n` and n machine rows. A machine row is
+    # PM_HomeSteadMachine::read's `u8 number` plus update @0x13f8bd8's seven fields
+    # (u16 seed, u32 end, u32 harvest, u32 addEnergy, u32 addEnergyStop,
+    # u8 productTimes, u32 start), i.e. 24 bytes.
+    def read_homestead_info():
+        rr = Reader(client.call(CMD_HOMESTEAD_INFO).payload)
+        name = rr.string()
+        level = rr.u8()
+        rr.u8(); rr.u32(); rr.u8(); rr.u16(); rr.u64()
+        rr.u16(); rr.u16(); rr.u32(); rr.u32()
+        machines = []
+        for _ in range(rr.u16()):
+            row = {"number": rr.u8(), "seed": rr.u16(), "end": rr.u32(),
+                   "harvest": rr.u32(), "addEnergy": rr.u32(),
+                   "addEnergyStop": rr.u32(), "productTimes": rr.u8(),
+                   "start": rr.u32()}
+            machines.append(row)
+        return name, level, machines, rr.pos == len(rr.data)
+
+    hh_name, hh_level, hh_machines, done_hh = read_homestead_info()
+    failures += not step(
+        "cs_homestead_get_info answers the role and its six empty plots",
+        done_hh and hh_name == account and hh_level >= 1
+        and [m["number"] for m in hh_machines] == [1, 2, 3, 4, 5, 6]
+        and all(m["seed"] == 0 and m["end"] == 0 and m["start"] == 0
+                and m["harvest"] == 0 and m["productTimes"] == 0
+                for m in hh_machines),
+        f"name={hh_name!r} level={hh_level} machines={hh_machines}")
+
+    # 28d. cs_homestead_seeding (0x4ef7, `u8 machine, u16 seed item`) -> 0x4ef8.
+    # updateMachineWithSerBuffer @0x16f7314 reads exactly one machine row (no count),
+    # so the reply is 24 bytes. The seed has to be a bag item from xml/homeland's
+    # Seeds list (30005/30010/30013/30014/30015) and it is consumed on success.
+    mail_grant(client, MAIL_BOX, MAIL_TID, "home seeds", HOME_SEED_ITEM, 3)
+    mail_draw_all(client)
+
+    def seeds_in_bag() -> int:
+        return sum(count for item_id, count in bag_items(client)
+                   if item_id == HOME_SEED_ITEM)
+
+    bag_before = seeds_in_bag()
+
+    def read_machine_row(cmd: int, payload: bytes = b"") -> dict:
+        rr = Reader(client.call(cmd, payload).payload)
+        row = {"number": rr.u8(), "seed": rr.u16(), "end": rr.u32(),
+               "harvest": rr.u32(), "addEnergy": rr.u32(),
+               "addEnergyStop": rr.u32(), "productTimes": rr.u8(),
+               "start": rr.u32()}
+        row["done"] = rr.pos == len(rr.data)
+        return row
+
+    planted = read_machine_row(CMD_HOMESTEAD_SEEDING,
+                               struct.pack(">BH", 1, HOME_SEED_ITEM))
+    bag_after = seeds_in_bag()
+    failures += not step(
+        "cs_homestead_seeding plants a seed and consumes it",
+        planted["done"] and planted["number"] == 1
+        and planted["seed"] == HOME_SEED_ITEM and planted["productTimes"] == 1
+        and planted["harvest"] > 0
+        and planted["end"] - planted["start"] == HOME_SEED_RIPE_SECONDS
+        and bag_after == bag_before - 1,
+        f"row={planted} seeds {bag_before} -> {bag_after}")
+
+    _, _, hh_machines2, done_hh2 = read_homestead_info()
+    planted_in_info = next((m for m in hh_machines2 if m["number"] == 1), None)
+    failures += not step(
+        "cs_homestead_get_info reports the plot that was just seeded",
+        done_hh2 and planted_in_info
+        == {k: v for k, v in planted.items() if k != "done"},
+        f"row={planted_in_info} expected={planted}")
+
+    # A second seed on a busy plot is refused: the reply repeats the current row
+    # instead of overwriting the growing one.
+    refused = read_machine_row(CMD_HOMESTEAD_SEEDING,
+                               struct.pack(">BH", 1, HOME_SEED_ITEM))
+    failures += not step(
+        "cs_homestead_seeding refuses a plot that is already growing",
+        refused["done"] and refused["seed"] == HOME_SEED_ITEM
+        and refused["end"] == planted["end"] and seeds_in_bag() == bag_after,
+        f"row={refused} seeds={seeds_in_bag()}")
+
+    # 28e. cs_homestead_harvest (0x4ef5, `u8 machine`) -> 0x4ef6 is one machine row
+    # and then a PM_RewardView::readRewardTemplateValue block, which this server
+    # leaves empty (the client's reader bails out on a failed ReadUINT8). An
+    # unripe plot is refused, and cs_homestead_uproot_seed (0x4ef3, `u8 machine`)
+    # -> 0x4ef4 clears it without paying anything.
+    early = read_machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 1))
+    failures += not step(
+        "cs_homestead_harvest refuses a plot that is not ripe yet",
+        early["done"] and early["seed"] == HOME_SEED_ITEM
+        and early["end"] == planted["end"] and early["harvest"] == planted["harvest"],
+        f"row={early}")
+
+    uprooted = read_machine_row(CMD_HOMESTEAD_UPROOT, struct.pack(">B", 1))
+    _, _, hh_machines3, done_hh3 = read_homestead_info()
+    emptied = next((m for m in hh_machines3 if m["number"] == 1), None)
+    failures += not step(
+        "cs_homestead_uproot_seed empties the plot and get_info follows",
+        uprooted["done"] and uprooted["seed"] == 0 and uprooted["end"] == 0
+        and uprooted["harvest"] == 0 and uprooted["productTimes"] == 0
+        and done_hh3 and emptied is not None and emptied["seed"] == 0
+        and emptied["end"] == 0,
+        f"uproot={uprooted} info={emptied}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

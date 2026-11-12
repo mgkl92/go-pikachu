@@ -341,6 +341,27 @@ struct HandbookRowProto {
   uint8_t label_id = 0;  // `label_id` 1..8, the tab the row is listed on
 };
 
+// `xml/homeland`: the 家园 planting side. A machine row is one of six plots
+// (`Number` 1..6) gated by the role's level; a seed row is one of the five seed
+// items the plot can hold; a product row is what one harvest of the role's level
+// pays (the client only displays it, the server pays it).
+struct HomeMachineProto {
+  uint8_t number = 0;
+  uint16_t need_level = 0;
+  uint16_t need_diamond = 0;
+};
+
+struct HomeSeedProto {
+  uint32_t item_id = 0;   // `typeid`, a bag item (30005/30010/30013/30014/30015)
+  uint8_t type = 0;       // `type` 1..5, the seed family the client draws
+};
+
+struct HomeProductProto {
+  uint16_t level = 0;     // player level
+  uint32_t coin = 0;      // `basecoin`
+  uint32_t reputation = 0;  // `basereputation`
+};
+
 // One line of `xml/ger_handbook_flash` (52 rows = 8 系别 x their levels), the
 // 闪光能力 ladder behind cs_gerBook_ability 0x5AB2. `department_id` is
 // `general.enchantType`, i.e. the 系别 a spirit belongs to, and `threshold` is the
@@ -517,6 +538,25 @@ class Catalog {
   // *local* build type (713/805/716/804/801/109/103/708). The client draws one
   // icon per level, so this is the ceiling the server must respect; 0 means the
   // table has no such building.
+  [[nodiscard]] const std::vector<HomeMachineProto>& home_machines() const {
+    return home_machines_;
+  }
+  [[nodiscard]] const HomeSeedProto* FindHomeSeed(uint32_t item_id) const {
+    const auto it = home_seed_index_.find(item_id);
+    return it == home_seed_index_.end() ? nullptr : &it->second;
+  }
+  // The product row for a player level: the highest row at or below it. xml/homeland
+  // starts its ladder at level 25, so a role below that pays the first row instead
+  // of nothing (the table's own `HomeLand level="25"` is the level the feature
+  // opens at).
+  [[nodiscard]] const HomeProductProto* HomeProductAt(uint16_t level) const {
+    if (home_products_.empty()) return nullptr;
+    const HomeProductProto* best = &home_products_.front();
+    for (const HomeProductProto& row : home_products_) {
+      if (row.level <= level) best = &row;
+    }
+    return best;
+  }
   [[nodiscard]] uint8_t HomeBuildMaxLevel(uint32_t local_type) const {
     const auto it = home_build_max_level_.find(local_type);
     return it == home_build_max_level_.end() ? 0 : it->second;
@@ -590,6 +630,9 @@ class Catalog {
   std::vector<HandbookRowProto> handbook_rows_;
   std::vector<HandbookFlashRowProto> handbook_flash_rows_;
   std::unordered_map<uint32_t, uint8_t> home_build_max_level_;
+  std::vector<HomeMachineProto> home_machines_;
+  std::unordered_map<uint32_t, HomeSeedProto> home_seed_index_;
+  std::vector<HomeProductProto> home_products_;
   std::unordered_map<uint8_t, std::vector<const HandbookFlashRowProto*>>
       flash_rows_by_department_;
   std::unordered_map<uint8_t, std::vector<const HandbookRowProto*>> handbook_rows_by_label_;

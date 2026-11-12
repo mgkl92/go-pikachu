@@ -398,6 +398,20 @@ inline constexpr int64_t kHomeBuildGoldPerLevel = 5000;
 inline constexpr uint8_t kHomeBuildOk = 1;
 inline constexpr uint8_t kHomeBuildNoGold = 2;
 inline constexpr uint8_t kHomeBuildMaxed = 3;
+// 家园种植 (PM_HomeLandInterface). Request ids and their replies are not a fixed
+// offset: 0x4eed->0x4eee (+1), 0x4ef3->0x4ef4, 0x4ef5->0x4ef6, 0x4ef7->0x4ef8.
+inline constexpr uint16_t kCmdHomesteadInfo = 0x4EED;
+inline constexpr uint16_t kScHomesteadInfo = 0x4EEE;
+inline constexpr uint16_t kCmdHomesteadUproot = 0x4EF3;
+inline constexpr uint16_t kScHomesteadUproot = 0x4EF4;
+inline constexpr uint16_t kCmdHomesteadHarvest = 0x4EF5;
+inline constexpr uint16_t kScHomesteadHarvest = 0x4EF6;
+inline constexpr uint16_t kCmdHomesteadSeeding = 0x4EF7;
+inline constexpr uint16_t kScHomesteadSeeding = 0x4EF8;
+// Ripe time of one seed, in seconds. xml/homeland's `ripeTime` is 0 for every seed
+// (the real game derives it from the seed item), so this is the server's own
+// ladder; two minutes keeps the plant -> ripe -> harvest loop observable.
+inline constexpr uint32_t kHomeSeedRipeSeconds = 120;
 inline constexpr uint16_t kCmdGerBookAbility = 0x5AB2;
 inline constexpr uint16_t kScGerBookAbility = 0x5AB4;
 // 闪光能力 value of one level, in hundredths of a percent: the client prints
@@ -1236,6 +1250,10 @@ class World {
   void OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeBuild(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two

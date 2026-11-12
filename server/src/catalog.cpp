@@ -711,6 +711,46 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // `xml/homeland`: six planting machines (`Number` + `needLevel` + `needDiamond`),
+  // five seed items (`typeid` + `type`) and one product row per player level
+  // (`basecoin` + `basereputation`). The client builds its plots from this table and
+  // only takes the per-machine state from the server, so the server needs the same
+  // gate (role level) and the same payout numbers.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/homeland");
+    for (const XmlRow& row : ParseXmlRows(text, "Machine")) {
+      HomeMachineProto machine;
+      machine.number = static_cast<uint8_t>(ToU32(row.Get("Number")));
+      machine.need_level = static_cast<uint16_t>(ToU32(row.Get("needLevel")));
+      machine.need_diamond = static_cast<uint16_t>(ToU32(row.Get("needDiamond")));
+      if (machine.number == 0) continue;
+      home_machines_.push_back(machine);
+    }
+    std::sort(home_machines_.begin(), home_machines_.end(),
+              [](const HomeMachineProto& a, const HomeMachineProto& b) {
+                return a.number < b.number;
+              });
+    for (const XmlRow& row : ParseXmlRows(text, "Seed")) {
+      HomeSeedProto seed;
+      seed.item_id = ToU32(row.Get("typeid"));
+      seed.type = static_cast<uint8_t>(ToU32(row.Get("type")));
+      if (seed.item_id == 0) continue;
+      home_seed_index_[seed.item_id] = seed;
+    }
+    for (const XmlRow& row : ParseXmlRows(text, "Product")) {
+      HomeProductProto product;
+      product.level = static_cast<uint16_t>(ToU32(row.Get("level")));
+      product.coin = ToU32(row.Get("basecoin"));
+      product.reputation = ToU32(row.Get("basereputation"));
+      if (product.level == 0) continue;
+      home_products_.push_back(product);
+    }
+    std::sort(home_products_.begin(), home_products_.end(),
+              [](const HomeProductProto& a, const HomeProductProto& b) {
+                return a.level < b.level;
+              });
+  }
+
   // `xml/buildings_up_level`: the 家园 buildings, each with one `<build_level
   // level="N">` row per level. ParseXmlRows only reads self-closing rows, and
   // these have children, so scan the text instead: split on `<building ` and

@@ -1,0 +1,244 @@
+{
+  "name": "farm",
+  "title": "PKQ MODULE: FARM",
+  "entry": "[FARM]",
+  "note": "家园种植 (batch 4, second self-built module). Server side: homeland_machine (schema v30). A machine row is u8 number + PM_HomeSteadMachine::update's u16 seed, u32 end, u32 harvest, u32 addEnergy, u32 addEnergyStop, u8 productTimes, u32 start (24 bytes).",
+  "buttons": [
+    {
+      "label": "[ info ]",
+      "cmd": "4eed",
+      "reply": "4eee",
+      "payload": ""
+    },
+    {
+      "label": "[ seed ]",
+      "cmd": "4ef7",
+      "reply": "4ef8",
+      "payload": "017535"
+    },
+    {
+      "label": "[ harvest ]",
+      "cmd": "4ef5",
+      "reply": "4ef6",
+      "payload": "01"
+    },
+    {
+      "label": "[ uproot ]",
+      "cmd": "4ef3",
+      "reply": "4ef4",
+      "payload": "01"
+    }
+  ],
+  "replies": [
+    {
+      "cmd": "4eee",
+      "name": "homestead_info",
+      "handler": "13f02fc",
+      "decode": [
+        {
+          "t": "string",
+          "k": "role"
+        },
+        {
+          "t": "u8",
+          "k": "level"
+        },
+        {
+          "t": "u8",
+          "k": "flag"
+        },
+        {
+          "t": "u32",
+          "k": "u24"
+        },
+        {
+          "t": "u8",
+          "k": "u28"
+        },
+        {
+          "t": "u16",
+          "k": "u2a"
+        },
+        {
+          "t": "u64",
+          "k": "monster"
+        },
+        {
+          "t": "u16",
+          "k": "u38"
+        },
+        {
+          "t": "u16",
+          "k": "u3a"
+        },
+        {
+          "t": "u32",
+          "k": "u3c"
+        },
+        {
+          "t": "u32",
+          "k": "u40"
+        },
+        {
+          "t": "u16",
+          "k": "count"
+        },
+        {
+          "t": "repeat",
+          "count": "count",
+          "fields": [
+            {
+              "t": "u8",
+              "k": "number"
+            },
+            {
+              "t": "u16",
+              "k": "seed"
+            },
+            {
+              "t": "u32",
+              "k": "end"
+            },
+            {
+              "t": "u32",
+              "k": "harvest"
+            },
+            {
+              "t": "u32",
+              "k": "addEnergy"
+            },
+            {
+              "t": "u32",
+              "k": "addEnergyStop"
+            },
+            {
+              "t": "u8",
+              "k": "productTimes"
+            },
+            {
+              "t": "u32",
+              "k": "start"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "cmd": "4ef8",
+      "name": "homestead_seeding",
+      "handler": "16f7314",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "number"
+        },
+        {
+          "t": "u16",
+          "k": "seed"
+        },
+        {
+          "t": "u32",
+          "k": "end"
+        },
+        {
+          "t": "u32",
+          "k": "harvest"
+        },
+        {
+          "t": "u32",
+          "k": "addEnergy"
+        },
+        {
+          "t": "u32",
+          "k": "addEnergyStop"
+        },
+        {
+          "t": "u8",
+          "k": "productTimes"
+        },
+        {
+          "t": "u32",
+          "k": "start"
+        }
+      ]
+    },
+    {
+      "cmd": "4ef6",
+      "name": "homestead_harvest",
+      "handler": "16f7314",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "number"
+        },
+        {
+          "t": "u16",
+          "k": "seed"
+        },
+        {
+          "t": "u32",
+          "k": "end"
+        },
+        {
+          "t": "u32",
+          "k": "harvest"
+        },
+        {
+          "t": "u32",
+          "k": "addEnergy"
+        },
+        {
+          "t": "u32",
+          "k": "addEnergyStop"
+        },
+        {
+          "t": "u8",
+          "k": "productTimes"
+        },
+        {
+          "t": "u32",
+          "k": "start"
+        }
+      ]
+    },
+    {
+      "cmd": "4ef4",
+      "name": "homestead_uproot",
+      "handler": "16f7314",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "number"
+        },
+        {
+          "t": "u16",
+          "k": "seed"
+        },
+        {
+          "t": "u32",
+          "k": "end"
+        },
+        {
+          "t": "u32",
+          "k": "harvest"
+        },
+        {
+          "t": "u32",
+          "k": "addEnergy"
+        },
+        {
+          "t": "u32",
+          "k": "addEnergyStop"
+        },
+        {
+          "t": "u8",
+          "k": "productTimes"
+        },
+        {
+          "t": "u32",
+          "k": "start"
+        }
+      ]
+    }
+  ]
+}

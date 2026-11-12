@@ -140,7 +140,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -202,6 +202,11 @@ CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 # 家园 (schema v29): cs_home_info 0x5141 -> 0x5142, cs_home_build 0x5143 -> 0x5144.
 CMD_HOME_INFO = 0x5141
 CMD_HOME_BUILD = 0x5143
+# 家园种植 (schema v30): 0x4eed info, 0x4ef7 seed, 0x4ef5 harvest, 0x4ef3 uproot.
+CMD_HOMESTEAD_INFO = 0x4EED
+CMD_HOMESTEAD_SEEDING = 0x4EF7
+CMD_HOMESTEAD_HARVEST = 0x4EF5
+HOME_SEED_ITEM = 30005
 GER_INTELLIGENCE_ITEM = 20326      # 资质道具, ten per upgrade
 GER_INTELLIGENCE_EXP_ITEM = 20328  # 资质经验道具, exp_addition 10000 (= x2.0)
 
@@ -2993,6 +2998,93 @@ def main() -> int:
             "a 家园 building level survives a restart",
             stored_level == (8,) and levels_after.get(4) == 8,
             f"db={stored_level} frame={levels_after.get(4)}")
+        # phase 38: 家园种植 (schema v30). The plot is seeded through the wire, then
+        # the ripe time is moved into the past with SQL so the harvest can be proved
+        # without waiting kHomeSeedRipeSeconds, and finally the empty plot and the
+        # coins are proved to survive a restart.
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold = 5000 WHERE name = ?", (account,))
+        con.execute("INSERT INTO item(role_id, item_id, count) VALUES(?1, ?2, 2) "
+                    "ON CONFLICT(role_id, item_id) DO UPDATE SET count = 2",
+                    (role_id, HOME_SEED_ITEM))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+
+        def machine_row(cmd: int, payload: bytes) -> dict:
+            r = Reader(client.call(cmd, payload).payload)
+            row = {"number": r.u8(), "seed": r.u16(), "end": r.u32(),
+                   "harvest": r.u32(), "addEnergy": r.u32(),
+                   "addEnergyStop": r.u32(), "productTimes": r.u8(),
+                   "start": r.u32()}
+            row["done"] = r.pos == len(r.data)
+            return row
+
+        seeded = machine_row(CMD_HOMESTEAD_SEEDING,
+                             struct.pack(">BH", 2, HOME_SEED_ITEM))
+        con = sqlite3.connect(args.db)
+        stored_seed = con.execute("SELECT seed_item, end_sec, harvest FROM "
+                                  "homeland_machine WHERE role_id = ? AND number = 2",
+                                  (role_id,)).fetchone()
+        con.execute("UPDATE homeland_machine SET end_sec = 0 "
+                    "WHERE role_id = ? AND number = 2", (role_id,))
+        con.commit()
+        con.close()
+        failures += not step(
+            "cs_homestead_seeding writes the plot to homeland_machine",
+            seeded["done"] and seeded["number"] == 2
+            and seeded["seed"] == HOME_SEED_ITEM and seeded["harvest"] > 0
+            and stored_seed is not None and stored_seed[0] == HOME_SEED_ITEM
+            and stored_seed[1] == seeded["end"]
+            and stored_seed[2] == seeded["harvest"],
+            f"frame={seeded} db={stored_seed}")
+
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        before_harvest = role_snapshot(client)
+        harvested = machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 2))
+        after_harvest = role_snapshot(client)
+        con = sqlite3.connect(args.db)
+        left_rows = con.execute("SELECT COUNT(*) FROM homeland_machine WHERE "
+                                "role_id = ?", (role_id,)).fetchone()[0]
+        con.close()
+        client.close()
+        failures += not step(
+            "a ripe plot from the db pays its harvest and empties itself",
+            harvested["done"] and harvested["number"] == 2
+            and harvested["seed"] == 0 and harvested["harvest"] == 0
+            and left_rows == 0
+            and after_harvest["coin"] == before_harvest["coin"] + stored_seed[2],
+            f"frame={harvested} db_rows={left_rows} "
+            f"coin {before_harvest['coin']} -> {after_harvest['coin']} "
+            f"expected +{stored_seed[2]}")
+
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        r = Reader(client.call(CMD_HOMESTEAD_INFO).payload)
+        r.string(); r.u8(); r.u8(); r.u32(); r.u8(); r.u16(); r.u64()
+        r.u16(); r.u16(); r.u32(); r.u32()
+        plots = {}
+        for _ in range(r.u16()):
+            number = r.u8()
+            plots[number] = {"seed": r.u16(), "end": r.u32(), "harvest": r.u32(),
+                             "addEnergy": r.u32(), "addEnergyStop": r.u32(),
+                             "productTimes": r.u8(), "start": r.u32()}
+        again = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "the harvested plot stays empty and the coins stay paid after a restart",
+            sorted(plots) == [1, 2, 3, 4, 5, 6]
+            and all(row["seed"] == 0 and row["end"] == 0
+                    for row in plots.values())
+            and again["coin"] == after_harvest["coin"],
+            f"plots={plots} coin={again['coin']}")
     finally:
         server.stop()
 

@@ -51,6 +51,10 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x5AB2: return 0x5AB4;  // cs_gerBook_ability -> sc_gerBook_ability
     case 0x5141: return 0x5142;  // cs_home_info -> sc_home_info
     case 0x5143: return 0x5144;  // cs_home_build -> sc_home_build
+    case 0x4EED: return 0x4EEE;  // cs_homestead_get_info -> sc_homestead_get_info
+    case 0x4EF3: return 0x4EF4;  // cs_homestead_uproot_seed -> ...
+    case 0x4EF5: return 0x4EF6;  // cs_homestead_harvest -> ...
+    case 0x4EF7: return 0x4EF8;  // cs_homestead_seeding -> ...
     case 0x5ABC: return 0x5ABD;  // cs_gerBook_limitRankReward -> sc_gerBook_limitRankReward
     case 0x5AB8: return 0x5ABB;  // cs_gerBook_timeLimitRank -> sc_gerBook_timeLimitRank
     default: break;
