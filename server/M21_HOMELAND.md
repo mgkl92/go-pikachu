@@ -19,7 +19,7 @@
 **不做（本切片）**：
 
 - 家园的机器/种植/偷取（那是 `PM_HomeLandInterface` 0x4eed 家族，另一套表
-  `xml/homeland`，属下一个模块）；
+  `xml/homeland`，**已在下一个模块交付**：`M22_HOMELAND_FARM.md`，schema v30）；
 - 家园任务（0x514b `cs_home_task_info` / 0x514d `cs_home_task_operate`）；
 - 朋友家园（0x5149 `cs_home_get_friend`）；
 - 阶段（stage）推进：服务端固定 1，客户端只拿它当自己表格的下标（§4.1）。

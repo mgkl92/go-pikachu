@@ -261,6 +261,22 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > 下一步：**邮件线上产出渠道已收口**，剩下 转生（打开道馆 11–16 章）/ 13.4 免费挑战 /
 > 充值 / 动作流 / 其余货币渠道。
 
+**批 4（自建模块）已交付两个（2026-11-13，schema v30）**：
+① **家园主城** `cs_home_info` 0x5141 / `cs_home_build` 0x5143（`M21_HOMELAND.md`，真机
+`商店 LV.0 → LV.1`）；② **家园种植** `cs_homestead_get_info` 0x4eed → 0x4eee、
+`cs_homestead_seeding` 0x4ef7 → 0x4ef8、`cs_homestead_harvest` 0x4ef5 → 0x4ef6、
+`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4（`M22_HOMELAND_FARM.md`）。种植的**四个要点**：
+(a) 三个动作的回复都是**单行 24 字节**（`u8 number` + `u16 seed, u32 end, u32 harvest,
+u32 addEnergy, u32 addEnergyStop, u8 productTimes, u32 start`），`updateMachineWithSerBuffer`
+`@0x16f7314` 只读一台、没有 count；只有 0x4eee 是「角色名 + 10 字段 + u16 n + n 行」；
+(b) `PM_HomeSteadMachine` 的 vtable 槽 +0x48 才是读函数（`update @0x13f8bd8`），
+文件里 vtable 全是 0，要用 `.rela.dyn` 的 addend 反查（`addend+0x100000` = Ghidra 地址）；
+(c) 0x4eee **只有活着的家园场景才会解析**（`registerResponseObject(0x4eee, this+0x80)` 的
+vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它），所以主城按 `[ info ]` 只会
+看到服务端回 185B，面板不会解码；本轮没能进家园场景，渲染侧未验；
+(d) `xml/homeland` 的 `ripeTime` 全表是 0，成熟时长（120s）与产量（≤等级的 `Product` 行）
+都是服务端取值。
+
 ---
 
 ## 2. 开工三步（复制即用）
@@ -339,22 +355,26 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-13 批 4 模块 1 收尾后）**：批 0–3 全关；批 4 的注入管线与**第一个模块
-（家园主城）**都已落地——`cs_home_info` 0x5141 / `cs_home_build` 0x5143 + schema v29，
-真机主城 `商店 LV.0 → LV.1` 就是这一帧渲染出来的（规格 `M21_HOMELAND.md`）。
+**当前指针（2026-11-13 批 4 模块 2 收尾后）**：批 0–3 全关；批 4 的注入管线 +
+**两个模块**都已落地——模块 1 家园主城（`cs_home_info` 0x5141 / `cs_home_build` 0x5143，
+schema v29，规格 `M21_HOMELAND.md`，真机主城 `商店 LV.0 → LV.1`）；模块 2 家园种植
+（`cs_homestead_get_info` 0x4eed → 0x4eee、`cs_homestead_seeding` 0x4ef7 → 0x4ef8、
+`cs_homestead_harvest` 0x4ef5 → 0x4ef6、`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4，
+schema **v30** `homeland_machine`，规格 `M22_HOMELAND_FARM.md`，vs 191 ×2 / pc 153）。
+模块 2 的**渲染侧还没验**：0x4eee 只派发给活着的家园场景（见 `M22` §4.2），所以本模块的
+真机验收目前只到「服务端回包 + 客户端不报错」。
 
-下一步二选一，都按「一个模块 = 一个 `tools/modules/*.json` + 一组 handler」推：
+下一步按「一个模块 = 一个 `tools/modules/*.json` + 一组 handler」继续推：
 
-1. **家园种植/机器（`PM_HomeLandInterface` 0x4eed 家族）**：`cs_homestead_get_info` 0x4eed、
-   `cs_homestead_seeding` 0x4ef7、`cs_homestead_harvest` 0x4ef5、`cs_homestead_addenergy`
-   0x4eff、`cs_homestead_get_log` 0x4f02，表是 `xml/homeland`（机器/种子/等级都在里面）。
-   它和主城建筑是两套，但共用一个 `homeland` 表就能扩。这是家园真正的「玩法」。
-2. **龙穴（`PM_DragonManager` 0x3a0f / 0x3a11）**：跨服/公会之外的独立入口，帧少，
-   适合验证「第二个模块不用改宿主」。
+1. **龙穴（`PM_DragonManager` 0x3a0f / 0x3a11）**：帧少，适合验证「第三个模块不用改宿主」。
+2. **家园种植补完**：`cs_homestead_addenergy` 0x4eff、`cs_homestead_get_log` 0x4f02、
+   `cs_homestead_unlock_machine` 0x4ef1（钻石解锁地块），以及**进一次家园场景**把渲染补验；
+   顺带可以给 0x4ef6 补上 `PM_RewardView::readRewardTemplateValue` 的奖励尾巴，让收获弹窗出现。
+3. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
 
-推荐先做 1：它把刚落的 `homeland` 表用起来，自建面板里能看到「种下去 → 成熟 → 收获」的
-时间推进，是最接近批 4 L2 判据「一屏能玩」的一块。做完再按「每 2 个一屏」推龙穴。
-之后按 `PLAN_B.md` §3 是批 5 联机。
+推荐先做 1（龙穴）：帧少、能验证「第三个模块零宿主改动」。想先把家园补成完整一屏，
+就先做 2 的第一半（0x4eff / 0x4f02 / 0x4ef1），再找机会真的进一次家园场景把渲染补验。
+做完这两块按 `PLAN_B.md` §3 是批 5 联机。
 **三个已知残余**（都不阻塞路线）：
 
 1. 图鉴面板入口（`M17_POKEDEX.md` §4.6）：`PM_LayerPokedex::create` 只有战役层的
@@ -1203,7 +1223,31 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 4 模块 1：家园主城，2026-11-12 23:5x–2026-11-13 00:2x）**：**改了服务端代码 +
+- **本轮（批 4 模块 2：家园种植，2026-11-13 00:5x–01:4x）**：**改了服务端代码 + schema**
+  （`domain.hpp` 新增 `Role::HomelandMachine` + `homeland_machines` /
+  `homeland_machines_dirty`；`repository.cpp` **schema v30** 表 `homeland_machine`
+  + `LoadHomelandMachines` / `SaveHomelandMachines` 进 `SaveRole` 同一事务；
+  `catalog.hpp/cpp` 解析 `xml/homeland` 的 Machine / Seed / Product 三组行
+  （`home_machines()` / `FindHomeSeed()` / `HomeProductAt()`）；`world.hpp` 新增
+  0x4eed/0x4ef3/0x4ef5/0x4ef7 四个命令号 + `kHomeSeedRipeSeconds = 120`；
+  `world.cpp` 新增 `WriteHomeMachineRow` / `HomeMachinesOf` /
+  `OnHomesteadInfo|Seeding|Harvest|Uproot`；`frame.hpp` 加四条 +1 映射；
+  `tools/modules/farm.json` 新模块；`vertical_slice.py` 28c/28d/28e 共 6 条；
+  `persistence_check.py` phase 38 三条 + `SCHEMA_VERSION=30`）。
+  **`data/pkq.db` 已迁到 v30**：`homeland_machine` 空表（设备上没种成，因为没进家园场景），
+  背包里给角色 1 塞了 **5 个种子 30005**（`item` 表）供下次真机试种。
+  **12381 跑的就是 HEAD 的二进制**（`--http-ports 80,11010,12380 --advertise-ip 127.0.0.1`，
+  这三个 http 端口**必须带上**，否则 SDK 握手失败、客户端卡在 splash）。
+  基线全绿：build / self-test / ctest / vs **191 ×2** / pc **153**。
+  客户端**会话活着**，停在主城/大世界之间（被 QuickSDK 红包 webview 遮过），自建面板已
+  `--remove`。
+  **本轮三个环境坑**：① `tools/fake_dns.py` 要用 `15353` 端口起（`restart_env.sh` 的
+  DNAT 目标是 `10.0.2.2:15353`；不带参数会绑 5353，DNS 全挂、客户端卡 logo）；
+  ② QuickSDK 的「红包」弹窗会盖住主城并吃掉 taps，点「立即领取」会打开本地 stub 网页
+  （`local user center stub`），要连按 BACK / 或先别点它；
+  ③ frida 脚本里的 handler 偏移用 **Ghidra 地址原值**（`base.add(0x13f02fc)`），
+  不要再减 `0x100000`——减了会报 `unable to intercept function`。
+- **上一轮（批 4 模块 1：家园主城，2026-11-12 23:5x–2026-11-13 00:2x）**：**改了服务端代码 +
   schema**（`domain.hpp` 新增 `homeland_stage` / `homeland_win_rate` / `homeland_builds` /
   `homeland_dirty`；`repository.cpp` **schema v29** 两张表 `homeland` + `homeland_build`
   + Load/Save，进 `SaveRole` 同一事务；`catalog` 解析 `xml/buildings_up_level` 的等级数；

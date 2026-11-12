@@ -755,3 +755,41 @@ Interceptor.attach(drawScene, {
    `CCLabelTTF::setString` 直接 `abort was called`（就是 §9.2 第 1 条的另一个出口）。
    所以 `fire` 只把日志行记进队列（`pushDeferred`），等回包 hook（跑在客户端自己的
    线程上）一起渲染。
+
+## 11. 模块二：家园种植（`tools/modules/farm.json`）
+
+> 主机一行没改：`frida_module_host.py` 是数据驱动的，加模块 = 加一个 JSON。
+> 规格见 `M22_HOMELAND_FARM.md`。
+
+```bash
+export PATH="$HOME/android-sdk/platform-tools:$PATH"
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm --press info \
+    --expect homestead_info --screenshot /tmp/farm.png
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm --fire 4eed:4eee
+```
+
+按钮与载荷（`payload` 是裸字节的 hex）：
+
+| 按钮 | 请求 | 载荷 | 回复 |
+| --- | --- | --- | --- |
+| `[ info ]` | 0x4eed | 空 | 0x4eee |
+| `[ seed ]` | 0x4ef7 | `017535`（机器 1，种子 30005） | 0x4ef8 |
+| `[ harvest ]` | 0x4ef5 | `01` | 0x4ef6 |
+| `[ uproot ]` | 0x4ef3 | `01` | 0x4ef4 |
+
+三件事和 `home` 模块不一样，下次照着抄的时候容易踩：
+
+1. **一行机器 24 字节，不是一整个列表**：0x4ef8 / 0x4ef6 / 0x4ef4 都是单行
+   （`u8 number, u16 seed, u32 end, u32 harvest, u32 addEnergy, u32 addEnergyStop,
+   u8 productTimes, u32 start`），`decode` 直接写 8 个字段，不需要 `repeat`。
+2. **只有 0x4eee 带数量**：它的前缀是「角色名 + 十个字段 + `u16 count` + n × 机器」，
+   所以 `farm.json` 里 4eee 用 `repeat` + `count`，其它三个不用。
+3. **`handler` 必须是真正被调的那个函数入口**：4eee 的入口是
+   `PM_HomeLandInterface::sc_homestead_get_info @0x13f02fc`（不是名字里带
+   `PM_LayerHomeLandMain` 的那个），三个动作的入口是
+   `updateMachineWithSerBuffer @0x16f7314`（三条共用一个入口，所以面板上三条回复
+   会同时解码——它们本来就在同一个函数里分流）。
+4. **0x4eee 是场景作用域的**：它挂在 `registerResponseObject(0x4eee, this+0x80)` 的
+   vtable 槽上，**只有家园场景活着时才会被调用**；在主城按 `[ info ]`，服务端会回
+   185 字节，但客户端不会进 `sc_homestead_get_info`，面板也就没有输出。想验证渲染，
+   先真的进一次家园（`M22_HOMELAND_FARM.md` §4.2 记了本轮为什么没进去）。

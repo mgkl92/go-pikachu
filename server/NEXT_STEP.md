@@ -8520,3 +8520,86 @@ python3 server/tools/proto_extract.py --code reverse/code --cmd 0x5141
    忘了改会连累签到那两条（症状是「dsign 奖励多了一个字段」，其实是版本号对不上）。
 4. 家园的**加成不生效**（`desc1/desc2` 的攻击/金币/扭蛋暴击没有接进战斗与掉落），
    商店等级也没接进商品价格——都记在 `M21_HOMELAND.md` §4。
+
+---
+
+## 2026-11-13 批 4 模块 2：家园种植（0x4eed 家族）
+
+### 反编译：机器行的字段顺序是「vtable 槽」给的，不是猜的
+
+`PM_HomeSteadMachine::read @0x13f8b90` 只有 72 字节，内容就是
+`ReadUINT8(this+0x18)` + 调 vtable+0x48。要拿那一槽的实现，得读 `.rela.dyn`：
+
+```python
+# 文件里 .data 的 vtable 全是 0（RELATIVE 重定位），必须捞 addend
+rela = secs['.rela.dyn']
+for i in range(rela['size'] // 24):
+    r_offset, r_info, r_addend = unpack('<QQq', f, rela['off'] + i*24)
+    if 0x2a2d240 <= r_offset < 0x2a2d2a0:      # PTR_copyWithZone_02a2d240 = 机器 vtable
+        print(hex(r_offset - 0x2a2d240), hex(r_addend + 0x100000))   # Ghidra 地址
+```
+
+槽 +0x48 → `0x13f8bd8` = `PM_HomeSteadMachine::update`，读序 =
+`u16 seedItemID, u32 endSecond, u32 harvest, u32 addEnergy, u32 addEnergyStop,
+u8 productTimes, u32 startSecond`。**一机器 24 字节**（read 的 `u8 number` + 7 个字段）。
+
+顺带纠正两个猜错的地方：
+
+- `getSeedItemID`(+0x1a) / `getEndSecond`(+0x1c) / `getStartSecond`(+0x20) 这些 getter
+  的偏移和 read 的顺序**不是**同一个顺序（`startSecond` 在 read 里是最后一个）；
+- `getNumber`/`getProductTimes` 是 8 字节的裸 thunk，反编译没有函数体，
+  别因为「grep 不到」就以为字段不存在。
+
+### 回复是「单行」，不是列表
+
+`PM_LayerHomeLandMain::updateMachineWithSerBuffer @0x16f7314`（156 字节）里
+`operator_new(0x38)` 只造**一台**机器，`read` 一次就返回机器号，没有循环。
+所以 0x4ef8 / 0x4ef6 / 0x4ef4 都是 24 字节，实测：
+
+```
+seed  0x4ef8 24 017535 6af5f2f6 00002799 00000000 00000000 01 6af5f27e
+uproot 0x4ef4 24 01 0000 00000000 00000000 00000000 00000000 00 00000000
+```
+
+### 0x4eee 是「场景作用域」的
+
+提取工具报 `{"missing": "0x4eee"}`，一开始以为是工具漏了，其实是**真的**：
+`PM_HomeLandInterface::onServerMsgRecv @0x13f1978` 的 switch 里只有 mating / unlock /
+log / uproot / mating_to_friend；0x4eee 是在构造 `PM_HomeLandInterface @0x13f0068` 时
+`registerResponseObject(0x4eee, this + 0x80)` 挂到 vtable 槽上的，槽的实现是
+`sc_homestead_get_info @0x13f02fc`。
+
+真机验证时踩到这一点：主城按 `[ info ]`，服务端日志有
+`[net] session 13 cmd=0x4eed in=0B -> out=185B`，但客户端里 hook
+`0x13f02fc` 一次都不响（hook 别的 addr 能响）——因为家园场景没创建。
+于是这一轮的设备验证只到「回包正确 + 客户端不报错」，渲染留给下次进家园。
+
+### 服务端口径
+
+- 成熟时长 `kHomeSeedRipeSeconds = 120`：`xml/homeland` 的 `ripeTime` 全表 0
+  （真实成长期挂在种子道具上，`xml/item` 里没有直接字段），所以只能是服务端取值；
+- 产量：取 `Products` 里 `level <= 角色等级` 的最高行的 `basecoin`/`basereputation`，
+  低于 25 级取第一行（表从 25 级开始，而 `HomeLand level="25"` 就是功能的开启等级）；
+- 拒绝时把**当前那一行**原样回一遍：这三个动作没有 `sc_homestead_error`，
+  客户端 `updateMachineData` 按机器号就地合并，回同一行 = 「状态没变」；
+- 收获的奖励尾巴（`PM_RewardView::readRewardTemplateValue`）不发：客户端那段第一件事是
+  `ReadUINT8`，读不到就 `goto` 返回，所以弹窗不出现，而金币/徽章已经在服务端结算。
+
+### 基线
+
+```
+build ✓  self-test ✓  ctest ✓
+vertical_slice 191 ×2   persistence_check 153   schema v30
+```
+
+### 本轮的三个环境坑（都花过时间）
+
+1. **`fake_dns.py` 必须带 `15353` 参数**：`restart_env.sh` 把设备 53 端口 DNAT 到
+   `10.0.2.2:15353`，脚本默认绑 5353 → 设备 DNS 全挂 → 客户端卡在 logo（`M5 FAIL
+   (error get=0)`）；
+2. **服务端要带 `--http-ports 80,11010,12380 --advertise-ip 127.0.0.1`**：手动
+   `--port 12381` 起的话 SDK 的 HTTP 握手失败，客户端同样卡 splash，日志里只有
+   `Client connect OK ! IP: 127.0.0.1:12380`；
+3. **QuickSDK 红包弹窗会吃掉 taps**：点「立即领取」会打开本地 stub 网页
+   （`PKQ / local user center stub`），之后 BACK 也关不掉那一半白屏；自建面板在这种
+   状态下点按钮仍然有效（面板自己接管触摸），所以发帧能验、点 UI 不能验。

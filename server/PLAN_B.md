@@ -60,7 +60,7 @@ walk/move 同步）。
 | **1** | 转生（侦察 + 实现，解锁道馆 11–16 章） | 4–5 | **已完成（1 会话）**：`0x27B7`/`0x27B5` 落地 + 道馆 11–16 转生门槛 + 修快照第 55 字段（转生等级≠竞技场排名）；规格 `M19_TRANSMIGRATION.md` |
 | **2** | 图鉴切片 2（领取 0x2D5B + state 枚举 + `pokedex_reward` 映射 + 推送） | 2–3 | **已完成（1 会话）**：0x2D5B/0x2D5C + 0x2D57 推送 + `xml/pokedex_reward` 六箱映射 + state 0/1/2 + schema v27；**顺手纠正**：0x2D5A 里的 `p_collect_unit` 是宝箱行不是 `ger_handbook_task`（那 83 行属于宝典）；规格 `M17_POKEDEX.md` |
 | **3** | 宝典 `cs_gerBook_*`（10 条，原 UI） | 3 | **切片 1+2+3+4 已完成（4 会话）**：0x5AA1/0x5AA3（八 tab 的已收集行）、0x5AA7/0x5AA9（83 条收集任务）、0x5AAA/0x5AAB（领取）+ schema v28；**切片 2**：0x5AA4/0x5AA6 跨服排行（排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10）；**切片 3**：0x5AB6/0x5AB7 限时季（本地周窗口，`isOpenLimitRank` 因此为真 → 排行窗口从 2 个页签变 4 个）、0x5AB8/0x5ABB 限时榜（每行 `owned/797` + 精灵数组）、0x5AAF/0x5AB1 与 0x5ABC/0x5ABD 两张奖励榜；**切片 4**：0x5AB2/0x5AB4 闪光能力（系别 = `general.enchantType`，等级 = `xml/ger_handbook_flash` 的「等级数量下限」，每级 1%）；应答号「请求+1」是少数（`ResponseCommandFor` 里 0x5AA4→0x5AA6、0x5AAF→0x5AB1、0x5AB2→0x5AB4、0x5AB8→0x5ABB）；**四个右侧入口全部有内容，四个排行页签全亮**；还剩 0x5AAD/0x5AAE（详情红点）、推送 0x5AAC 与 0x5AB5；规格 `M20_GERBOOK.md`；提交 `c3e2092`（切片 1） |
-| **4** | 自建模块批（公会以外：家园/龙穴/钓鱼/消消乐/次元空间/研究所…每 2 个一屏） | 20–25 | **前置（注入管线）已完成（1 会话）**：`tools/frida_module_host.py` + `tools/modules/*.json`（数据驱动，宿主不改代码），规格 `CLIENT_HARNESS.md` §10；`mail/task/dex` 三个旧面板模块用 JSON 复现、新增 `home` 空骨架证明「加屏 = 加一个 JSON」；真正模块从家园/龙穴开始 |
+| **4** | 自建模块批（公会以外：家园/龙穴/钓鱼/消消乐/次元空间/研究所…每 2 个一屏） | 20–25 | **前置（注入管线）已完成（1 会话）**：`tools/frida_module_host.py` + `tools/modules/*.json`（数据驱动，宿主不改代码），规格 `CLIENT_HARNESS.md` §10；`mail/task/dex` 三个旧面板模块用 JSON 复现、新增 `home` 空骨架证明「加屏 = 加一个 JSON」；真正模块从家园/龙穴开始；**模块 1 家园主城**（0x5141/0x5143，schema v29）与**模块 2 家园种植**（0x4eed/0x4ef7/0x4ef5/0x4ef3，schema v30，规格 `M22_HOMELAND_FARM.md`）已落地 |
 | **5** | 联机（真实竞技场 + 世界聊天 + 好友/送体力 + 排行榜） | 8–12 | 未开始；主城无同屏玩家，只做面板级 |
 | **6** | 收尾：回归、真机录屏、文档、部署脚本 | 5–8 | — |
 | | **合计** | **45–64**（含自建 UI 前置与管线） | |
@@ -98,6 +98,10 @@ walk/move 同步）。
 - **批 4**：每个自建模块满足 L2；入口用死入口劫持或浮动按钮；不依赖 functions.xml。
   **前置已就位**：`tools/frida_module_host.py` 提供浮动入口键 `(545,900)` + 数据驱动面板，
   `--press <按钮字>` 按名字点、`--expect <回包名>` 断言、`--remove` 自净（`CLIENT_HARNESS.md` §10）。
+  **模块 1（家园主城）已满足 L2**：真机主城 `商店 LV.0 → LV.1`、重启仍在。
+  **模块 2（家园种植）服务端 + 协议 + 持久化已满足，渲染未验**：0x4eee 是场景作用域的
+  （挂 `registerResponseObject(0x4eee, this+0x80)` 的 vtable 槽，`onServerMsgRecv` 的
+  switch 里没有它），本轮没能进家园场景，详见 `M22_HOMELAND_FARM.md` §4.2。
 - **批 5**：两个账号能互相在竞技场看到/打到；世界聊天互通；好友送体力落库。
 - **批 6**：`vertical_slice` / `persistence_check` 全绿 + 一次完整录屏（登录→各入口→重启）。
 
@@ -119,6 +123,7 @@ walk/move 同步）。
 | 2026-11-12 | 3 | **批 3 切片 4（宝典收尾）**：0x5AB2/0x5AB4 闪光能力 = 8 系别 × （拥有数 / 按 `xml/ger_handbook_flash` 门槛算的等级 / 每级 1%）；`catalog` 新增 `general.enchantType` 与 52 行 flash 表；真机验 level 0/1/2 三层分支；顺手给 `SerBuffer::WriteBytes` 加注释（它是 u16 长度前缀的 string writer，不是裸拼接，本轮踩过一次） | `cdda83b` | 10 | 35–54 |
 | 2026-11-12 | 4 | **批 4 前置（注入管线）**：`tools/frida_module_host.py` 数据驱动模块宿主（`tools/modules/*.json` + 游标式回包解码 + 浮动入口键 + `--press` 按名字点/`--expect` 断言/`--remove` 自净）；`mail/task/dex` 三模块用 JSON 逐字节复现 §9.1，新增 `home` 空骨架（0x5141 零值桩）证明加屏不改宿主 | 见 `git log` | 11 | 34–53 |
 | 2026-11-13 | 4 | **批 4 模块 1：家园主城**：`cs_home_info` 0x5141 → 0x5142（stage + 8 座建筑 cur/max + 悬赏胜率）、`cs_home_build` 0x5143 → 0x5144（5000×(级+1) 金币，结果码 1/2/3）+ schema v29（`homeland` / `homeland_build`）；服务端 id 1..8 ↔ 客户端 713/805/716/804/801/109/103/708 是直接 dump rodata 得到的；真机主城 `商店 LV.0 → LV.1`、重启仍在；vs 185 / pc 150 | 见 `git log` | 12 | 32–51 |
+| 2026-11-13 | 4 | **批 4 模块 2：家园种植**：`cs_homestead_get_info` 0x4eed → 0x4eee（角色名 + 精灵/交配信息 + 六块地 ×24B）、`cs_homestead_seeding` 0x4ef7 → 0x4ef8、`cs_homestead_harvest` 0x4ef5 → 0x4ef6、`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4（三个动作的回复都是**单行** 24B，`updateMachineWithSerBuffer` 没有 count）+ schema v30（`homeland_machine`）；`xml/homeland`（6 机器 / 5 种子 / 每题产量）进 catalog；成熟 `kHomeSeedRipeSeconds = 120s`（表里 `ripeTime` 全 0，是服务端取值）；vs 191 / pc 153 | 见 `git log` | 13 | 31–50 |
 
 > 会话结束的固定动作：更新本表 + `HANDOFF_NEXT.md` §1/§5/§8 + `NEXT_STEP.md` 追加证据；
 > 新模块写 `Mxx_*.md` 规格（本路线图只做索引，不塞细节）。
