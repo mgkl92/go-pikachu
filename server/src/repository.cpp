@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 28;
+constexpr int kSchemaVersion = 29;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -574,6 +574,27 @@ bool Repository::Migrate() {
     version = 28;
     if (!SetUserVersion(version)) return false;
   }
+  // 家园 (cs_home_info 0x5141 / cs_home_build 0x5143). Two tables because the
+  // two halves have different cardinality: one stage + 悬赏胜率 per role, and one
+  // level per building. A building row only exists once it has been built, so
+  // level 0 means "no row".
+  if (version < 29) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS homeland("
+              "role_id INTEGER PRIMARY KEY,"
+              "stage INTEGER NOT NULL DEFAULT 1,"
+              "win_rate INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS homeland_build("
+              "role_id INTEGER NOT NULL,"
+              "build_type INTEGER NOT NULL,"
+              "level INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, build_type))")) {
+      return false;
+    }
+    version = 29;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -671,6 +692,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadDojangClears(&role);
   LoadPokedexBoxes(&role);
   LoadHandbookClaims(&role);
+  LoadHomeland(&role);
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
@@ -915,6 +937,7 @@ bool Repository::SaveRole(Role& role) {
   const bool dojang_ok = SaveDojangClears(role);
   const bool pokedex_ok = SavePokedexBoxes(role);
   const bool handbook_ok = SaveHandbookClaims(role);
+  const bool homeland_ok = SaveHomeland(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
@@ -923,7 +946,7 @@ bool Repository::SaveRole(Role& role) {
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
-      !handbook_ok) {
+      !handbook_ok || !homeland_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -941,6 +964,7 @@ bool Repository::SaveRole(Role& role) {
   role.daily_sign_months_dirty = false;
   role.task_claims_dirty = false;
   role.daily_counters_dirty = false;
+  role.homeland_dirty = false;
   return true;
 }
 
@@ -1098,6 +1122,54 @@ bool Repository::SaveHandbookClaims(const Role& role) {
     stmt.BindInt64(2, task_id);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save handbook claim failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadHomeland(Role* role) {
+  Statement stmt(db_, "SELECT stage,win_rate FROM homeland WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->homeland_stage = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 0));
+    role->homeland_win_rate = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+  }
+  Statement builds(db_, "SELECT build_type,level FROM homeland_build WHERE role_id=?1");
+  builds.BindInt64(1, role->id);
+  while (sqlite3_step(builds.stmt) == SQLITE_ROW) {
+    const int64_t type = sqlite3_column_int64(builds.stmt, 0);
+    if (type < 1 || type > 8) continue;  // a stale row must not index past the array
+    role->homeland_builds[type] = static_cast<uint8_t>(sqlite3_column_int(builds.stmt, 1));
+  }
+  return true;
+}
+
+bool Repository::SaveHomeland(const Role& role) {
+  if (!role.homeland_dirty) return true;
+  {
+    Statement stmt(db_,
+                   "INSERT INTO homeland(role_id,stage,win_rate) VALUES(?1,?2,?3) "
+                   "ON CONFLICT(role_id) DO UPDATE SET stage=?2,win_rate=?3");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt(2, role.homeland_stage);
+    stmt.BindInt64(3, role.homeland_win_rate);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save homeland failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (int type = 1; type <= 8; ++type) {
+    const uint8_t level = role.homeland_builds[type];
+    if (level == 0) continue;
+    Statement stmt(db_,
+                   "INSERT INTO homeland_build(role_id,build_type,level) VALUES(?1,?2,?3) "
+                   "ON CONFLICT(role_id,build_type) DO UPDATE SET level=?3");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt(2, type);
+    stmt.BindInt(3, level);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save homeland build failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

@@ -513,6 +513,14 @@ class Catalog {
     const auto it = flash_rows_by_department_.find(department_id);
     return it == flash_rows_by_department_.end() ? kEmpty : it->second;
   }
+  // 家园 buildings (xml/buildings_up_level): how many levels the table gives one
+  // *local* build type (713/805/716/804/801/109/103/708). The client draws one
+  // icon per level, so this is the ceiling the server must respect; 0 means the
+  // table has no such building.
+  [[nodiscard]] uint8_t HomeBuildMaxLevel(uint32_t local_type) const {
+    const auto it = home_build_max_level_.find(local_type);
+    return it == home_build_max_level_.end() ? 0 : it->second;
+  }
 
   // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
   // 0x2900). `FindGerIntelligenceLevel` is 1-based like the table; a missing
@@ -581,6 +589,7 @@ class Catalog {
   std::vector<HandbookTaskProto> handbook_tasks_;
   std::vector<HandbookRowProto> handbook_rows_;
   std::vector<HandbookFlashRowProto> handbook_flash_rows_;
+  std::unordered_map<uint32_t, uint8_t> home_build_max_level_;
   std::unordered_map<uint8_t, std::vector<const HandbookFlashRowProto*>>
       flash_rows_by_department_;
   std::unordered_map<uint8_t, std::vector<const HandbookRowProto*>> handbook_rows_by_label_;

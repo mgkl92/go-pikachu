@@ -1260,6 +1260,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerBookRankReward: OnGerBookRankReward(session, in, out); break;
     case kCmdGerBookLimitRankReward: OnGerBookLimitRankReward(session, in, out); break;
     case kCmdGerBookAbility: OnGerBookAbility(session, in, out); break;
+    case kCmdHomeInfo: OnHomeInfo(session, in, out); break;
+    case kCmdHomeBuild: OnHomeBuild(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -5284,6 +5286,104 @@ void World::OnGerBookLimitRankReward(SessionState* session, SerBuffer* in, SerBu
   Role* role = RoleOf(session);
   std::printf("[world] gerbook limit reward role=%lld bands=%zu\n",
               static_cast<long long>(role == nullptr ? 0 : role->id), std::size(kBands));
+}
+
+// Local (client) build type of one server build id, or 0 when the id is outside
+// 1..8 -- the same rejection the client's own mapper does.
+uint32_t HomeLocalBuildType(uint32_t server_type) {
+  return server_type < 9 ? kHomeBuildLocalType[server_type] : 0;
+}
+
+uint8_t HomeBuildMaxLevel(const Catalog& catalog, uint32_t server_type) {
+  const uint32_t local = HomeLocalBuildType(server_type);
+  return local == 0 ? 0 : catalog.HomeBuildMaxLevel(local);
+}
+
+void WriteHomeBuildRow(SerBuffer* out, uint32_t server_type, uint8_t level, uint8_t max_level) {
+  out->WriteU32(server_type);
+  out->WriteU32(level);
+  out->WriteU32(max_level);
+}
+
+void World::OnHomeInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // sc_home_info @0x13f5378: u8 stage, u16 n, n x {u32 server build type,
+  // u32 curLevel, u32 maxLevel}, u32 needDountyWinRate. The client maps the type
+  // through getLocalBuildTypeByServerBuildType and patches its own
+  // PM_ServerBuildLevelData array, so every id sent must be one the client knows
+  // (1..8); an unknown id is read but never matched, and the row after it would
+  // desync the buffer.
+  Role* role = RoleOf(session);
+  // The row count precedes the rows and is not known until every building has
+  // been resolved, so collect first. (SerBuffer::WriteBytes is the length-prefixed
+  // string writer, not a raw append.)
+  struct Row {
+    uint32_t type = 0;
+    uint8_t level = 0;
+    uint8_t max_level = 0;
+  };
+  std::vector<Row> rows;
+  for (uint32_t type = 1; type <= 8; ++type) {
+    const uint8_t max_level = HomeBuildMaxLevel(*catalog_, type);
+    if (max_level == 0) continue;
+    rows.push_back({type, role == nullptr ? uint8_t{0} : role->homeland_builds[type],
+                    max_level});
+  }
+  out->WriteU8(role == nullptr ? 1 : role->homeland_stage);
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Row& row : rows) WriteHomeBuildRow(out, row.type, row.level, row.max_level);
+  out->WriteU32(role == nullptr ? 0 : role->homeland_win_rate);
+  const uint16_t written = static_cast<uint16_t>(rows.size());
+  std::printf("[world] home info role=%lld stage=%u builds=%u win_rate=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              role == nullptr ? 1 : role->homeland_stage, written,
+              role == nullptr ? 0 : role->homeland_win_rate);
+}
+
+void World::OnHomeBuild(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_home_build @0x13f4xxx sends one u32 server build type; sc_home_build
+  // @0x13f6xxx answers u8 result and, only when it is 1, u16 n + n rows of the
+  // same {type, curLevel, maxLevel} shape. Each row must be a known id for the
+  // reason in OnHomeInfo, and the client only patches the buildings it is told
+  // about, so answering with the changed one is enough.
+  uint32_t server_type = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU32(&server_type)) {
+    out->WriteU8(kHomeBuildNoGold);
+    return;
+  }
+  const uint8_t max_level = HomeBuildMaxLevel(*catalog_, server_type);
+  if (max_level == 0) {
+    out->WriteU8(kHomeBuildMaxed);
+    return;
+  }
+  const uint8_t level = role->homeland_builds[server_type];
+  if (level >= max_level) {
+    out->WriteU8(kHomeBuildMaxed);
+    std::printf("[world] home build role=%lld type=%u maxed at %u\n",
+                static_cast<long long>(role->id), server_type, level);
+    return;
+  }
+  const int64_t cost = kHomeBuildGoldPerLevel * (level + 1);
+  if (role->gold < cost) {
+    out->WriteU8(kHomeBuildNoGold);
+    std::printf("[world] home build role=%lld type=%u needs %lld gold, has %lld\n",
+                static_cast<long long>(role->id), server_type,
+                static_cast<long long>(cost), static_cast<long long>(role->gold));
+    return;
+  }
+  role->gold -= cost;
+  role->homeland_builds[server_type] = static_cast<uint8_t>(level + 1);
+  role->homeland_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(kHomeBuildOk);
+  out->WriteU16(1);
+  WriteHomeBuildRow(out, server_type, role->homeland_builds[server_type], max_level);
+  PushCurrency(session);
+  std::printf("[world] home build role=%lld type=%u level=%u/%u cost=%lld gold=%lld\n",
+              static_cast<long long>(role->id), server_type,
+              role->homeland_builds[server_type], max_level,
+              static_cast<long long>(cost), static_cast<long long>(role->gold));
 }
 
 void World::OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out) {

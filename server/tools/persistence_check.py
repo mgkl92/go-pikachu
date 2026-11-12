@@ -140,7 +140,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -199,6 +199,9 @@ CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
 CMD_GER_UP_INTELLIGENCE = 0x2900
 CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
+# 家园 (schema v29): cs_home_info 0x5141 -> 0x5142, cs_home_build 0x5143 -> 0x5144.
+CMD_HOME_INFO = 0x5141
+CMD_HOME_BUILD = 0x5143
 GER_INTELLIGENCE_ITEM = 20326      # 资质道具, ten per upgrade
 GER_INTELLIGENCE_EXP_ITEM = 20328  # 资质经验道具, exp_addition 10000 (= x2.0)
 
@@ -2922,6 +2925,74 @@ def main() -> int:
             == [(book_task_id, book_target, book_target, 1)],
             f"db={stored_book} "
             f"row={[row for row in persisted_book if row[0] == book_task_id]}")
+        # phase 37: 家园 (schema v29, batch 4's first self-built module). Two
+        # things need proving: that homeland/homeland_build are read back into
+        # sc_home_info (load path), and that cs_home_build writes them (write path)
+        # and the result survives a restart.
+        #
+        # The seed is done with the server stopped so the values are guaranteed to
+        # come from the DB rather than from a role still in memory, and the gold is
+        # raised in the same transaction so the build's price is deterministic.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold = 200000 WHERE name = ?", (account,))
+        con.execute("INSERT INTO homeland(role_id, stage, win_rate) VALUES(?1, 3, 42) "
+                    "ON CONFLICT(role_id) DO UPDATE SET stage=3, win_rate=42",
+                    (role_id,))
+        for build_type, level in ((1, 2), (4, 7)):
+            con.execute("INSERT INTO homeland_build(role_id, build_type, level) "
+                        "VALUES(?1, ?2, ?3) ON CONFLICT(role_id, build_type) "
+                        "DO UPDATE SET level=?3", (role_id, build_type, level))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+
+        def home_info_now() -> tuple[int, dict, int]:
+            # sc_home_info @0x13f5378: u8 stage, u16 n, n x {u32 type, u32 level,
+            # u32 maxLevel}, u32 needDountyWinRate -- three u32 per row, so the
+            # decode has to read all three even though only the level is asserted.
+            r = Reader(client.call(CMD_HOME_INFO).payload)
+            stage = r.u8()
+            rows = {}
+            for _ in range(r.u16()):
+                build_type = r.u32()
+                rows[build_type] = r.u32()
+                r.u32()
+            return stage, rows, r.u32()
+
+        stage_now, levels_now, rate_now = home_info_now()
+        failures += not step(
+            "sc_home_info reads stage, 悬赏胜率 and every building back from the db",
+            stage_now == 3 and rate_now == 42
+            and levels_now == {1: 2, 2: 0, 3: 0, 4: 7, 5: 0, 6: 0, 7: 0, 8: 0},
+            f"stage={stage_now} rate={rate_now} levels={levels_now}")
+
+        r = Reader(client.call(CMD_HOME_BUILD, struct.pack(">I", 4)).payload)
+        build_result = r.u8()
+        built = {}
+        if build_result == 1:
+            built = {r.u32(): r.u32() for _ in range(r.u16())}
+        failures += not step(
+            "cs_home_build upgrades a seeded building and charges its gold",
+            build_result == 1 and built == {4: 8},
+            f"result={build_result} rows={built}")
+
+        con = sqlite3.connect(args.db)
+        stored_level = con.execute("SELECT level FROM homeland_build "
+                                   "WHERE role_id = ? AND build_type = 4",
+                                   (role_id,)).fetchone()
+        con.close()
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        _, levels_after, _ = home_info_now()
+        client.close()
+        failures += not step(
+            "a 家园 building level survives a restart",
+            stored_level == (8,) and levels_after.get(4) == 8,
+            f"db={stored_level} frame={levels_after.get(4)}")
     finally:
         server.stop()
 

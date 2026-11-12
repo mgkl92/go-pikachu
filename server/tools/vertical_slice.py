@@ -339,6 +339,17 @@ CMD_GER_BOOK_TIME_LIMIT_RANK = 0x5AB8
 CMD_GER_BOOK_RANK_REWARD = 0x5AAF
 CMD_GER_BOOK_LIMIT_RANK_REWARD = 0x5ABC
 CMD_GER_BOOK_ABILITY = 0x5AB2
+# 家园 (batch 4's first self-built module). PM_HomeLandManager::onServerMsgRecv
+# registers both replies as request+1.
+CMD_HOME_INFO = 0x5141
+CMD_HOME_BUILD = 0x5143
+# sc_home_build answers this when the gold is short / the building is maxed.
+HOME_BUILD_NO_GOLD = 2
+HOME_BUILD_MAXED = 3
+# The server's own ladder: 5000 * (level + 1) gold per level.
+HOME_BUILD_GOLD_PER_LEVEL = 5000
+# Server build ids are 1..8; 4 is 行政大厅 (see kHomeBuildLocalType).
+HOME_BUILD_TEST_TYPE = 4
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
 GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
 # `status` of 0x5AAB: 0 = paid, 1/2 = message only.
@@ -506,7 +517,9 @@ class Client:
                     CMD_GER_BOOK_TIME_LIMIT_RANK: 0x5ABB,
                     CMD_GER_BOOK_RANK_REWARD: 0x5AB1,
                     CMD_GER_BOOK_LIMIT_RANK_REWARD: 0x5ABD,
-                    CMD_GER_BOOK_ABILITY: 0x5AB4}.get(cmd)
+                    CMD_GER_BOOK_ABILITY: 0x5AB4,
+                    CMD_HOME_INFO: 0x5142,
+                    CMD_HOME_BUILD: 0x5144}.get(cmd)
         if expected is None:
             expected = (cmd + 1) & 0xFFFF
         assert response.cmd == expected, \
@@ -3852,6 +3865,74 @@ def run(port: int, account: str) -> bool:
         and starter_dept is not None and starter_dept["dept"] == 3
         and starter_dept["level"] == 0,
         f"rows={flash}")
+
+    # 28a. cs_home_info (0x5141, empty) -> 0x5142: `u8 stage`, `u16 n`, then
+    # n x {u32 server build type, u32 curLevel, u32 maxLevel}, then
+    # `u32 needDountyWinRate` (sc_home_info @0x13f5378). The client maps the type
+    # with getLocalBuildTypeByServerBuildType and patches its own array, so the
+    # ids have to be its 1..8. maxLevel is the number of `<build_level>` rows
+    # xml/buildings_up_level gives that building (20 for all eight here).
+    def read_home_info(rr):
+        stage = rr.u8()
+        builds = [{ "type": rr.u32(), "level": rr.u32(), "max": rr.u32()}
+                  for _ in range(rr.u16())]
+        win_rate = rr.u32()
+        return stage, builds, win_rate, rr.pos == len(rr.data)
+
+    stage, builds, win_rate, done_info = read_home_info(
+        Reader(client.call(CMD_HOME_INFO).payload))
+    failures += not step(
+        "cs_home_info answers a stage and the eight 家园 buildings",
+        done_info and stage >= 1
+        and [b["type"] for b in builds] == list(range(1, 9))
+        and all(b["max"] == 20 for b in builds)
+        and all(0 <= b["level"] <= b["max"] for b in builds)
+        and win_rate == 0,
+        f"stage={stage} builds={builds} win_rate={win_rate}")
+
+    # 28b. cs_home_build (0x5143, one u32 server build type) -> 0x5144:
+    # `u8 result`; only result 1 is followed by `u16 n` + the changed rows
+    # (sc_home_build @0x13f6xxx). Gold is the price: level N+1 costs
+    # kHomeBuildGoldPerLevel * (N + 1), and each level is capped by maxLevel.
+    mail_grant(client, MAIL_BOX, MAIL_TID, "home gold", 20007, 100000)
+    mail_draw_all(client)
+    before_build = role_snapshot(client)
+
+    def home_build(server_type: int):
+        rr = Reader(client.call(CMD_HOME_BUILD, struct.pack(">I", server_type)).payload)
+        result = rr.u8()
+        rows = []
+        if result == 1:
+            rows = [{"type": rr.u32(), "level": rr.u32(), "max": rr.u32()}
+                    for _ in range(rr.u16())]
+        return result, rows, rr.pos == len(rr.data)
+
+    first, first_rows, first_done = home_build(HOME_BUILD_TEST_TYPE)
+    after_first = role_snapshot(client)
+    second, second_rows, second_done = home_build(HOME_BUILD_TEST_TYPE)
+    after_second = role_snapshot(client)
+    start_level = next(b["level"] for b in builds if b["type"] == HOME_BUILD_TEST_TYPE)
+    failures += not step(
+        "cs_home_build raises one level and takes its gold",
+        first_done and first == 1 and second_done and second == 1
+        and first_rows == [{"type": HOME_BUILD_TEST_TYPE,
+                            "level": start_level + 1, "max": 20}]
+        and second_rows == [{"type": HOME_BUILD_TEST_TYPE,
+                             "level": start_level + 2, "max": 20}]
+        and after_first["coin"] == before_build["coin"] - HOME_BUILD_GOLD_PER_LEVEL
+                                         * (start_level + 1)
+        and after_second["coin"] == after_first["coin"] - HOME_BUILD_GOLD_PER_LEVEL
+                                          * (start_level + 2),
+        f"first={first}/{first_rows} second={second}/{second_rows} "
+        f"coin {before_build['coin']} -> {after_first['coin']} -> {after_second['coin']}")
+
+    stage2, builds2, _, done_info2 = read_home_info(
+        Reader(client.call(CMD_HOME_INFO).payload))
+    kept = next(b for b in builds2 if b["type"] == HOME_BUILD_TEST_TYPE)
+    failures += not step(
+        "cs_home_info reports the level cs_home_build just paid for",
+        done_info2 and kept["level"] == start_level + 2 and kept["max"] == 20,
+        f"type={HOME_BUILD_TEST_TYPE} building={kept}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

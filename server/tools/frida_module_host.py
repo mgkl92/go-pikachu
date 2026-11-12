@@ -181,9 +181,13 @@ function decode(bytes, spec) {
   const rows = [];
   const vars = {};
   function take(t) {
-    if (t === 'u8')  { const v = bytes[p]; p += 1; return v; }
-    if (t === 'u16') { const v = (bytes[p] << 8) | bytes[p+1]; p += 2; return v; }
+    // A short payload (a failure reply is one byte) must not decode into NaN:
+    // past the end the cursor returns 0 and stops advancing.
+    if (t === 'u8')  { if (p + 1 > bytes.length) return 0; const v = bytes[p]; p += 1; return v; }
+    if (t === 'u16') { if (p + 2 > bytes.length) return 0;
+                       const v = (bytes[p] << 8) | bytes[p+1]; p += 2; return v; }
     if (t === 'u32') {
+      if (p + 4 > bytes.length) return 0;
       const v = ((bytes[p] << 24) | (bytes[p+1] << 16) | (bytes[p+2] << 8) | bytes[p+3]) >>> 0;
       p += 4;
       return v;
@@ -228,6 +232,16 @@ function push(line) {
   if (log.length > 60) log.pop();
   page = 0;
   render();
+}
+
+// rpc exports run on Frida's JS thread, where every cocos2d call (labelSet
+// included) aborts on the JNI lookup -- trap 1 in the docstring. A manual --fire
+// therefore only records the line; the reply hook, which runs on the client's own
+// thread, renders it together with the answer.
+function pushDeferred(line) {
+  log.unshift(line);
+  if (log.length > 60) log.pop();
+  page = 0;
 }
 
 function render() {
@@ -376,7 +390,7 @@ rpc.exports = {
   },
   fire: function (cmdHex, replyHex, payloadHex) {
     fire(parseInt(cmdHex, 16), parseInt(replyHex, 16), payloadHex || '');
-    push('> 0x' + cmdHex + ' sent');
+    pushDeferred('> 0x' + cmdHex + ' sent');
     return true;
   }
 };
@@ -437,6 +451,9 @@ def main() -> int:
     ap.add_argument('--press', default=None,
                     help='comma separated button labels to press, e.g. "info" or '
                          '"unread"; "entry" toggles the floating entry button')
+    ap.add_argument('--fire', default=None,
+                    help='send a frame by hand: "cmd:reply[:payload]" with hex ids, '
+                         'e.g. 5143:5144:00000006 (no button needed)')
     ap.add_argument('--expect', default=None,
                     help='comma separated reply names that must appear in the log')
     ap.add_argument('--screenshot', default=None)
@@ -489,6 +506,17 @@ def main() -> int:
         print('tap      design=(%.0f,%.0f) -> device=(%d,%d)' % (dx, dy, dev_x, dev_y))
         subprocess.run(['adb', 'shell', 'input', 'tap', str(dev_x), str(dev_y)])
         time.sleep(args.hold)
+
+    if args.fire:
+        for want in args.fire.split(','):
+            parts = want.split(':')
+            if len(parts) < 2:
+                print('fire     bad spec %r, want cmd:reply[:payload]' % want)
+                return 1
+            payload = parts[2] if len(parts) > 2 else ''
+            script.exports_sync.fire(parts[0], parts[1], payload)
+            print('fire     0x%s -> 0x%s payload=%r' % (parts[0], parts[1], payload))
+            time.sleep(args.hold)
 
     if args.press:
         for want in args.press.split(','):

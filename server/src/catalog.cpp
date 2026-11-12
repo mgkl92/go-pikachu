@@ -711,6 +711,33 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // `xml/buildings_up_level`: the 家园 buildings, each with one `<build_level
+  // level="N">` row per level. ParseXmlRows only reads self-closing rows, and
+  // these have children, so scan the text instead: split on `<building ` and
+  // count the levels inside each block. Prices live in `PM_MainOperateManager`
+  // (client-side), so the count is the only thing the server needs.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/buildings_up_level");
+    size_t pos = text.find("<building ");
+    while (pos != std::string::npos) {
+      const size_t next = text.find("<building ", pos + 1);
+      const std::string block = text.substr(pos, next == std::string::npos ? next : next - pos);
+      const size_t type_at = block.find("type=\"");
+      if (type_at != std::string::npos) {
+        const size_t value_at = type_at + 6;
+        const uint32_t local_type = static_cast<uint32_t>(
+            std::strtoul(block.c_str() + value_at, nullptr, 10));
+        uint8_t levels = 0;
+        for (size_t at = block.find("<build_level"); at != std::string::npos;
+             at = block.find("<build_level", at + 1)) {
+          ++levels;
+        }
+        if (local_type != 0 && levels != 0) home_build_max_level_[local_type] = levels;
+      }
+      pos = next;
+    }
+  }
+
   // 资质 curve and its exp items (xml/ger_intelligence/*). Both files are TSV
   // with three header lines (name / 中文名 / INT|STRING types), so only a row
   // whose first cell is purely numeric is data -- the same rule as

@@ -49,6 +49,8 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x5AAA: return 0x5AAB;  // cs_gerBook_commitTask -> sc_gerBook_commitTask
     case 0x5AAF: return 0x5AB1;  // cs_gerBook_rankReward -> sc_gerBook_rankReward
     case 0x5AB2: return 0x5AB4;  // cs_gerBook_ability -> sc_gerBook_ability
+    case 0x5141: return 0x5142;  // cs_home_info -> sc_home_info
+    case 0x5143: return 0x5144;  // cs_home_build -> sc_home_build
     case 0x5ABC: return 0x5ABD;  // cs_gerBook_limitRankReward -> sc_gerBook_limitRankReward
     case 0x5AB8: return 0x5ABB;  // cs_gerBook_timeLimitRank -> sc_gerBook_timeLimitRank
     default: break;

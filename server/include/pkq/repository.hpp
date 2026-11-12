@@ -96,6 +96,9 @@ class Repository {
   // transaction. Only claimed boxes are stored.
   bool SavePokedexBoxes(const Role& role);
   bool SaveHandbookClaims(const Role& role);
+  // 家园 (schema v29): one homeland row (stage + 悬赏胜率) and one homeland_build
+  // row per building, same transaction.
+  bool SaveHomeland(const Role& role);
   bool SaveDojangDaily(const Role& role);    // upserts the role's dojang_daily row
   bool SaveDailySigns(const Role& role);     // inserts the signed days, same transaction
   // 新签到 slice 3: the 7-day counters + last feed day (dsign_progress) and the
@@ -118,6 +121,7 @@ class Repository {
   bool LoadDojangClears(Role* role);
   bool LoadPokedexBoxes(Role* role);
   bool LoadHandbookClaims(Role* role);
+  bool LoadHomeland(Role* role);
   bool LoadDojangDaily(Role* role);
   bool LoadDailySigns(Role* role);
   bool LoadDailySignProgress(Role* role);

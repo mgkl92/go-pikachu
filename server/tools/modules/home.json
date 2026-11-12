@@ -2,17 +2,69 @@
   "name": "home",
   "title": "PKQ MODULE: HOME",
   "entry": "[HOME]",
-  "note": "Batch-4 skeleton: cs_home_info 0x5141 is still a zero-value stub on this server, so this module only proves that a new screen is data -- no host code change. The decode spec is the frame PM_HomeLandManager::sc_home_info 0x13f5378 declares (u8, u16, u32 x4 = 19 bytes).",
+  "note": "家园 (batch 4, first self-built module). Server side: homeland/homeland_build (schema v29); server build ids 1..8 map to the client's 713/805/716/804/801/109/103/708.",
   "buttons": [
-    {"label": "[ info ]", "cmd": "5141", "reply": "5142", "payload": ""}
+    {
+      "label": "[ info ]",
+      "cmd": "5141",
+      "reply": "5142",
+      "payload": ""
+    },
+    {
+      "label": "[ build ]",
+      "cmd": "5143",
+      "reply": "5144",
+      "payload": "00000004"
+    }
   ],
   "replies": [
-    {"cmd": "5142", "name": "home_info", "handler": "12f5378",
-     "decode": [{"t": "u8", "k": "stage"},
-                {"t": "u16", "k": "id"},
-                {"t": "u32", "k": "level"},
-                {"t": "u32", "k": "exp"},
-                {"t": "u32", "k": "energy"},
-                {"t": "u32", "k": "next"}]}
+    {
+      "cmd": "5142",
+      "name": "home_info",
+      "handler": "12f5378",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "stage"
+        },
+        {
+          "t": "u16",
+          "k": "count"
+        },
+        {
+          "t": "repeat",
+          "count": "count",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "type"
+            },
+            {
+              "t": "u32",
+              "k": "level"
+            },
+            {
+              "t": "u32",
+              "k": "max"
+            }
+          ]
+        },
+        {
+          "t": "u32",
+          "k": "winRate"
+        }
+      ]
+    },
+    {
+      "cmd": "5144",
+      "name": "home_build",
+      "handler": "12f5bf8",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "result"
+        }
+      ]
+    }
   ]
 }

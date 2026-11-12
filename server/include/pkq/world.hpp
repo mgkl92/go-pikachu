@@ -377,6 +377,27 @@ inline constexpr uint16_t kCmdGerBookRankReward = 0x5AAF;
 inline constexpr uint16_t kScGerBookRankReward = 0x5AB1;
 inline constexpr uint16_t kCmdGerBookLimitRankReward = 0x5ABC;
 inline constexpr uint16_t kScGerBookLimitRankReward = 0x5ABD;
+// 家园 (batch 4, first self-built module). cs_home_info 0x5141 -> 0x5142 and
+// cs_home_build 0x5143 -> 0x5144; both are request+1 because
+// PM_HomeLandManager::onServerMsgRecv registers them that way.
+inline constexpr uint16_t kCmdHomeInfo = 0x5141;
+inline constexpr uint16_t kScHomeInfo = 0x5142;
+inline constexpr uint16_t kCmdHomeBuild = 0x5143;
+inline constexpr uint16_t kScHomeBuild = 0x5144;
+// PM_HomeLandManager::getLocalBuildTypeByServerBuildType @0x13f4xxx indexes
+// rodata 0x2380d60, dumped straight out of libgame_arm64.so: server ids 1..8 are
+// 任务大厅 / 种植园 / 魔藤 / 行政大厅 / 扭蛋 / 商店 / 合成炉 / 时空要塞.
+inline constexpr uint32_t kHomeBuildLocalType[9] = {0, 713, 805, 716, 804,
+                                                    801, 109, 103, 708};
+// Cost of the next level: base * (current level + 1), paid in gold. Prices are a
+// client-side table we do not model, so this is the server's own ladder.
+inline constexpr int64_t kHomeBuildGoldPerLevel = 5000;
+// sc_home_build result byte: 1 = ok (followed by the changed rows), 2 = not
+// enough gold, 3 = already at max level. The client shows its own message for
+// everything that is not 1 (PM_HomeLandManager::sc_home_build @0x13f6xxx).
+inline constexpr uint8_t kHomeBuildOk = 1;
+inline constexpr uint8_t kHomeBuildNoGold = 2;
+inline constexpr uint8_t kHomeBuildMaxed = 3;
 inline constexpr uint16_t kCmdGerBookAbility = 0x5AB2;
 inline constexpr uint16_t kScGerBookAbility = 0x5AB4;
 // 闪光能力 value of one level, in hundredths of a percent: the client prints
@@ -1213,6 +1234,8 @@ class World {
   void OnGerBookRankReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookLimitRankReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeBuild(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two

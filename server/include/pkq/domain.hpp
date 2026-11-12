@@ -2,6 +2,7 @@
 #ifndef PKQ_DOMAIN_HPP_
 #define PKQ_DOMAIN_HPP_
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -203,6 +204,14 @@ struct Role {
   // one-shot shape as the 图鉴宝箱 set above.
   std::unordered_set<uint32_t> handbook_claims;
   bool handbook_claims_dirty = false;
+  // 家园 (schema v29). `homeland_builds` is indexed by the *server* building id
+  // 1..8; PM_HomeLandManager::getLocalBuildTypeByServerBuildType @0x13f4xxx maps
+  // it to the client's own 713/805/716/804/801/109/103/708. Level 0 = 未建造, and
+  // the ceiling is how many levels xml/buildings_up_level gives that building.
+  uint8_t homeland_stage = 1;
+  uint32_t homeland_win_rate = 0;  // needDountyWinRate, the tail of sc_home_info
+  std::array<uint8_t, 9> homeland_builds{};
+  bool homeland_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
