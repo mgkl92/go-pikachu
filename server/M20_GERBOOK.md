@@ -1,13 +1,16 @@
 # M20 宝典（PM_GerHandBookManager，`xml/ger_handbook`）
 
-> 状态：**切片 1（面板的已收集列表 + 83 条收集任务 + 领取）与切片 2（跨服排行
-> 0x5AA4 / 0x5AA6）已落地**，schema **v28**（`handbook_claim`；切片 2 没有加表）。
-> 协议级断言在 `tools/vertical_slice.py` 27/27b/27c/27d 与
-> `tools/persistence_check.py` phase 36，真机探针 `tools/frida_gerbook_state.py`。
+> 状态：**切片 1（面板的已收集列表 + 83 条收集任务 + 领取）、切片 2（跨服排行
+> 0x5AA4/0x5AA6）与切片 3（限时图册 0x5AB6/0x5AB7、限时榜 0x5AB8/0x5ABB、
+> 两张奖励榜 0x5AAF/0x5AB1 与 0x5ABC/0x5ABD）已落地**，schema **v28**
+> （`handbook_claim`；切片 2/3 没有加表）。协议级断言在 `tools/vertical_slice.py`
+> 27/27b/27c/27d/27e/27f/27g 与 `tools/persistence_check.py` phase 36，真机探针
+> `tools/frida_gerbook_state.py`。
 > **这一批第一次做到了「原 UI 一条闭环」**：主城底栏 `(241,1938)`
 > （`PM_NodeGerHandBookEntry`）真的会 `PM_GerHandBookInterface::create`，所以
 > 「进面板 → 看数据 → 点领取 → 重启还在」全部能在客户端里点出来（§5.3）；
-> 切片 2 又把右侧的**跨服排行**页点亮了（§5.4）。
+> 切片 2 把右侧的**跨服排行**页点亮（§5.4）；切片 3 把排行窗口的**四个页签**
+> 全部点亮（总榜单 / 总榜周奖励 / 限时收藏 / 限时奖励预览，§5.5）。
 
 ---
 
@@ -34,9 +37,8 @@ spine_file +0x30, ger_name_type +0x38}`），按 `label_id` 塞进八个 CCArray
 （§5.3）里 `4星` tab 的标题就是 label 4 的 108 行、已收集数就是 0x5AA3 的 8 行，
 两边对上了。
 
-**不做（§4）**：精灵详情红点（0x5AAD/0x5AAE）、
-排行奖励（0x5AAF/0x5AB1、0x5ABC/0x5ABD）、闪光能力（0x5AB2/0x5AB4）、
-限时（时间限制）tab（0x5AB6/0x5AB7、0x5AB8/0x5ABB）、服务端推送（0x5AAC）。
+**不做（§4）**：精灵详情红点（0x5AAD/0x5AAE）、闪光能力（0x5AB2/0x5AB4）、
+服务端推送（0x5AAC）。
 
 ---
 
@@ -165,6 +167,72 @@ n × row
 页大小是服务端的自由（客户端 table 只按拿到的 count 建格子，下一页只发 `page+1`），
 本服务端取 `kGerBookRankPageSize = 10`。
 
+### 2.5 `cs_gerBook_timeLimitInfo` 0x5AB6 → 0x5AB7
+
+请求空体（`cs_gerBook_timeLimitInfo`，调用点是 `PM_GerHandBookInterface::onEntryClicked`
+与 `TK_SceneLoading::initDataOnFrame` —— 后者在**加载时**就发一次，所以面板打开前窗口
+已经在）。应答 `sc_gerBook_timeLimitInfo @0x13cf630`：
+
+```
+u32 start          // -> manager+0x14c, getimeLimitStart()
+u32 end            // -> manager+0x150, gettimeLimitEnd()
+string des         // -> manager+0x158, gettimeLimitDes()
+```
+
+这三个字段的**唯一消费者**是 `isOpenLimitRank()`（`start < serverTime < end`，
+server time 来自 `cs_account_heart` 0x271D 的 `u32`）：排行窗口的页签数量就是它决定的
+（`setItemState`/`updateMenustate`：真 → 4 个页签，假 → 2 个）。所以零值桩（start=end=0）
+下「限时收藏 / 限时奖励预览两个页签根本不存在」，而一旦窗口包住当前时间就会出现。
+
+本服务端发的是**本地周**（周一 00:00:00 到周日 23:59:59，`LocalWeekWindow`），
+`des` = `限时图册：每周一 00:00 重置，按已收集图册排名`。
+
+### 2.6 `cs_gerBook_timeLimitRank` 0x5AB8 → 0x5ABB
+
+请求 `{u8 page}`，应答 `sc_gerBook_timeLimitRank @0x13cf7a8`：头和 0x5AA6 一样，
+但每行多一对 `u16` 和一个精灵数组（自己那一行写进 manager+0x60，列表写进 +0x130）：
+
+```
+u8  page
+row = { u16 rank, string name, u32 zone, u16 owned, u16 total,
+        u16 m, m × { u8 nameType, u32 gerId, u16 form, u32 obtainTime,
+                    u16 +0x28, u16 +0x2a, u16 +0x2c } }
+u16 n ; n × row
+```
+
+`PM_NodeGerHandBookRankUint::setinfo2 @0x1b3b460` 是唯一读它的渲染函数：
+
+| 偏移 | 渲染 | 本服务端的值 |
+|---|---|---|
+| `+0x18` u16 | `setRankInfo`（金/银/铜/无排名） | 排名 |
+| `+0x20` string | 名字 | 角色名 |
+| `+0x28` u32 | `[%d区]` | 1 |
+| `+0x2c`/`+0x2e` u16 | `createWithFormat("%d/%d")` → 「已完成数量」 | 拥有的图册行数 / 797 |
+| `+0x30` CCArray | 每个元素一个 `PM_NodeHandBookIcon` | 该角色拥有的图册行 |
+| 内层 `+0x18` u8 | `init` 的 nameType（只影响 gerId==0 的占位图） | 0 |
+| 内层 `+0x1c` u32 | gerId（低 16 位），`setMonsterCardDetailByTid` | 图册行的 ger_id |
+| 内层 `+0x20` u16 | 形态 rank | 图册行的 rank |
+| 内层 `+0x24` u32 | 获得时间，0 → 固定串 `还未捕捉` | 0（§4.3） |
+| 内层 `+0x28` u16 | 读但不使用 | 0 |
+| 内层 `+0x2a`/`+0x2c` u16 | 图标自己的 `"%d/%d"` | 1/1 |
+
+翻页判据与 0x5AA6 完全同构，只是标志位在 manager+0x164（`getIsNextLimitRankPageSuccess`）。
+
+### 2.7 `cs_gerBook_rankReward` 0x5AAF → 0x5AB1 与 `cs_gerBook_limitRankReward` 0x5ABC → 0x5ABD
+
+两个请求都空体，应答同构（`sc_gerBook_rankReward @0x13cefd0` /
+`sc_gerBook_limitRankReward @0x13cf9b0`）：
+
+```
+u16 n ; n × { u16 from, u16 to, p_reward_info2 }
+```
+
+行对象是 `PM_GerHandBookRankReward{+0x18 from, +0x1a to, +0x20 PM_RewardInfo}`，
+`PM_NodeGerHandBookRewardRank::onResetWnd @0x1b3c5ec` 把 from/to 渲染成
+`No.%d~No.%d`（1/2/3 换成奖牌图），`initView @0x1b3c3e4` 把 `p_reward_info2`
+交给 `PM_RewardInfo::covertoRewardValueArray` 画成奖励图标。
+**这两个格子没有 click selector**，所以没有「领取」命令要实现 —— 它们是纯预览。
+
 ---
 
 ## 3. 服务端模型
@@ -244,6 +312,36 @@ n × row
 - 区服恒 1（一个进程就是一个区），渲染成 `[1区]`；展示用精灵取该角色图册行 id
   最小的那个（确定性，不依赖精灵插入顺序）。
 
+### 3.6 限时季（0x5AB7 / 0x5ABB）
+
+- **窗口**：本地周的周一到周日（`LocalWeekWindow`），所以「现在」永远在窗口内，
+  两个限时页签一直存在；`des` 写的是这段时间的规则。
+- **池**：整个图册（`catalog.handbook_rows().size()` = 797），分母与八 tab 的
+  「已收集 N/M」一致；分子是拥有的 `(ger_id, rank 0)` 行数。
+  为什么不是某个子集：`xml/ger_handbook` 没有活动/轮换列（表头只有
+  `id/ger_id/rank/normal_id/label_id/spine_file/ger_name_type`），客户端也不下发池子，
+  所以「哪些图鉴行属于本次活动」完全是服务端自己的定义。
+- **每行的精灵数组** = 该角色拥有的图册行（按 id 升序，每个 `1/1`），没有上限：
+  客户端把它画成一条横向滚动，实测 22 个图标正常。
+- 排序、自报行、翻页窗口全部与 0x5AA6 共用同一套代码（`GerBookRankOf` /
+  `SortGerBookRank` / `SelfGerBookRankRow`）。
+
+### 3.7 两张奖励榜（0x5AB1 / 0x5ABD）
+
+服务端自己的段位表（`GerBookRewardBand`），只展示不发放：
+
+| 总榜周奖励 | 限时奖励预览 |
+|---|---|
+| No.1：10 万金币 + 500 钻石 | No.1：20 万 + 1000 |
+| No.2~3：6 万 + 300 | No.2~5：10 万 + 500 |
+| No.4~10：3 万 + 150 | No.6~20：5 万 + 200 |
+| No.11~50：1 万 + 50 | No.21~100：2 万 + 80 |
+
+奖励用现成的 `WriteRewardInfo` 写：**只有计数器也能出图标** ——
+`PM_RewardInfo::covertoRewardValueArray` 把每个非零计数器转成一个带内置道具 id
+（角色经验 0x4E25、徽章 0x4E26、金币 0x4E27 …）的条目，不需要 `pItemView` 行。
+真机截图里的「金币*100.00千 / 钻石*500」就是这么来的。
+
 ---
 
 ## 4. 缺口
@@ -254,16 +352,15 @@ n × row
 |---|---|---|---|
 | `cs_gerBook_rank` 0x5AA4 `{u8 page}` | 0x5AA6 | `sc_gerBook_rank @0x13ce554`：页号 + 自己的一行 + `u16 n` 排行榜行 | **已落地**（切片 2）：排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10 |
 | `cs_gerBook_ger` 0x5AAD `{u32 gerId, u16 rank}` | 0x5AAE | `skip8/skip32/skip16` + `u16 n` + `n × u8` 红点 | 未做（详情页红点，本服务端没有「新」的概念） |
-| `cs_gerBook_rankReward` 0x5AAF | 0x5AB1 | `u16, u16, u16` | 未做 |
-| `cs_gerBook_ability` 0x5AB2 | 0x5AB4 | `u16,u8,u8,u8,u16,u8,u8,u16,u8`（闪光能力列表） | 未做 |
-| `cs_gerBook_timeLimitInfo` 0x5AB6 | 0x5AB7 | `u32,u32,string` | 未做（限时 tab 的开启时间） |
-| `cs_gerBook_timeLimitRank` 0x5AB8 `{u8}` | 0x5ABB | 27 个字段 + 排行榜 | 未做 |
-| `cs_gerBook_limitRankReward` 0x5ABC | 0x5ABD | `u16,u16,u16` | 未做 |
+| `cs_gerBook_rankReward` 0x5AAF | 0x5AB1 | `u16 n` + `n × {u16 from, u16 to, p_reward_info2}` | **已落地**（切片 3）：本服自己的段位奖励表，只展示不可领 |
+| `cs_gerBook_ability` 0x5AB2 | 0x5AB4 | `u16,u8,u8,u8,u16,u8,u8,u16,u8`（闪光能力列表） | 未做（要 `xml/ger_handbook_flash`，还没解） |
+| `cs_gerBook_timeLimitInfo` 0x5AB6 | 0x5AB7 | `u32 start, u32 end, string des` | **已落地**（切片 3）：每周一 00:00 起的一周，`isOpenLimitRank()` 因此为真 |
+| `cs_gerBook_timeLimitRank` 0x5AB8 `{u8}` | 0x5ABB | `u8 page` + 自己的一行 + `u16 n` 行，**每行多一对 u16 和一个精灵数组** | **已落地**（切片 3） |
+| `cs_gerBook_limitRankReward` 0x5ABC | 0x5ABD | 同 0x5AB1 | **已落地**（切片 3） |
 
-这些未做的现在都由 `generated_handlers.cpp` 的零值桩应答（日志里能看到
-`[cs_gerBook_timeLimitInfo] (no params)`），面板对应按钮点了是空页/空表，
-不会崩。**唯一有风险的是 0x5ABB**：排行榜帧里有 `string` 与嵌套行，
-零值桩下客户端会拿到空名字，但没有解引用空指针的路径（`onResetWnd` 先判 count）。
+剩下三条（0x5AAD/0x5AAE、0x5AB2/0x5AB4、推送 0x5AAC）仍由
+`generated_handlers.cpp` 的零值桩应答（日志里能看到 `[cs_gerBook_ability] (no params)`），
+面板对应按钮点了是空页/空表，不会崩。
 
 `cs_gerBook_rank` 的四条残余（都不阻塞面板）：
 
@@ -274,8 +371,17 @@ n × row
 2. **获得时间恒 0**，所以「最近收集精灵」那格的时间永远渲染成 `还未捕捉`
    （代码里的固定串），精灵卡与名字是对的。要修得先有 `ger.created_at`（§4.3）。
 3. **「最近收集」其实是「图册行 id 最小」**，不是真的最近。等有了时间再按时间排。
-4. **没有「排行变化」与「周榜」**：`排名变化: %d->%d` 与「总榜周奖励」需要历史快照，
-   同一张快照表能解决。
+4. **没有「排名变化」**：`排名变化: %d->%d` 需要历史快照，同一张快照表能解决。
+
+`cs_gerBook_timeLimitInfo` / `timeLimitRank` 的残余（切片 3）：
+
+1. **限时池 = 整个图册**：`xml/ger_handbook` 只有 `id/ger_id/rank/normal_id/label_id/
+   spine_file/ger_name_type` 七列，没有任何「活动时间/轮换」列，所以本服把限时季定义
+   成「本周的图册收集进度」（`owned/797`），与八 tab 的分母一致（§3.6）。
+2. **窗口是滚动的本地周**（周一 00:00 到周日 23:59:59），不是固定活动；跨周后
+   榜单会从零开始（因为进度是现算的，本来就没有历史）。
+3. **两张奖励榜只展示不发放**：`PM_NodeGerHandBookRewardRank` 没有 click selector，
+   客户端就没有领取入口，服务端也没有对应的领取命令可实现（§3.7）。
 
 推送 `sc_gerBook_unlock` 0x5AAC（解析是 `SkipUINT8/SkipUINT32/SkipUINT16` +
 `u16 n` + `n × u8`）也就没做——本服务端不会「解锁新形态」。
@@ -336,9 +442,22 @@ M17_POKEDEX.md §2.5）。两者互不写对方的表。
   必须是 `rank 11..` 的续页。`vertical_slice` 每次跑会登三个账号，所以第 4 次跑就
   能真走到续页分支（实测 `page=2 rows=[rank 11, rank 12]`）。
 
-注：跨服排行没有落库，所以 `persistence_check` 没有新增阶段；
-基线仍是 `vertical_slice` **177 条 ×2**（同一 db 两个账号）、
-`persistence_check` **147 条**。
+注：跨服排行没有落库，所以 `persistence_check` 没有新增阶段。
+
+切片 3 的断言是 **27e / 27f / 27g**：
+
+- **27e**：`0x5AB6` 回的 `start < now < end`、`end - start == 7*86400 - 1`、
+  `des` 非空且恰好读满 —— 因为 `isOpenLimitRank()` 是「窗口包含当前时间」，
+  这一条就是「两个限时页签到底活没活」的唯一协议级判据；
+- **27f**：`0x5AB8` page 1 的排名连续、`n <= 10`、自己那行 `owned == 1` /
+  `total == xml/ger_handbook 行数（797）` /
+  `icons == [(nameType 0, gerId 5020, form 0, time 0, 0, 1, 1)]`，每行
+  `owned == len(icons)`；page 2 与 27d 同构（空页或 `rank 11..` 续页）；
+- **27g**：`0x5AAF` 与 `0x5ABC` 各回 4 个段位，`from <= to`、区间递增且从 1 开始、
+  每段至少一个非零奖励，且两张表的内容不同。
+
+基线：`vertical_slice` **181 条 ×2**（同一 db 两个账号）、`persistence_check` **147 条**
+（三张新帧都不落库）。
 
 ### 5.2 真机探针（不点 UI）
 
@@ -420,6 +539,25 @@ redList=0 firstEntry=0 homeTip=0
 > 注意：`roles_` 只有在**服务重启**时才清空，所以刚登录过的账号会一直留在榜上
 > （包括 `vertical_slice` 建的测试号）。想在真机上看到干净的单行榜，先重启服务端。
 
+### 5.5 真机（切片 3：四个页签全亮，2026-11-12 实测）
+
+坐标：宝典 → 跨服排行 `(103,755)` → 排行窗口的四个页签
+`(165,662)` 收藏总榜单 / `(415,662)` 总榜周奖励 / `(665,662)` 限时收藏 /
+`(915,662)` 限时奖励预览（`(290,661)`/`(790,661)` 是标题两侧的装饰箭头）。
+
+1. 加载时就发 `cmd=0x5ab6 in=0B -> out=74B`（`TK_SceneLoading::initDataOnFrame`），
+   日志 `gerbook limit info role=1 start=1794153600 end=1794758399`；
+2. 开排行窗口：**四个页签都出现了**（之前只有两个）——`isOpenLimitRank()` 从假变真：
+   `2026-11-9 00:00:00` 是本周一、`2026-11-15 23:59:59` 是本周日；
+3. 点 `限时收藏` → `cmd=0x5ab8 in=1B -> out=795B`，行 = 金牌 `vsh11106` `[1区]`
+   **`22/797`** + 一条横向精灵条（每个图标下面 `1/1`），底部常驻自己那行同样数据，
+   下方的日期区间与描述 `限时图册：每周一 00:00 重置，按已收集图册排名` 都渲染出来；
+4. 再点右「翻页」 → `page=2 rows=0/1`，弹 **`最后一页了`**（限时榜的
+   `getIsNextLimitRankPageSuccess` 与总榜同一套语义）；
+5. 点 `总榜周奖励` → `cmd=0x5aaf out=114B`：金/银/铜牌 + `金币*100.00千 / 钻石*500`，
+   往下滑能看到 `No.11~No.50` 那档；点 `限时奖励预览` → `cmd=0x5abc out=114B`，
+   更高的阶梯（`200.00千 / 1000` … `No.21~No.100`）。
+
 ---
 
 ## 6. 复现
@@ -428,7 +566,7 @@ redList=0 firstEntry=0 homeTip=0
 # 协议级
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-vs.db && ./build/pkq-server --port 12384 --db /tmp/pkq-vs.db &
-python3 tools/vertical_slice.py 12384 vs1     # 177 条
+python3 tools/vertical_slice.py 12384 vs1     # 181 条
 python3 tools/vertical_slice.py 12384 vs2     # 同一 db 第二个账号，再来一遍
 python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 147 条，含 phase 36
 
@@ -438,6 +576,9 @@ pkill -f "pkq-server --port 12381" && bash tools/m5_launch.sh   # ~3 分钟
 adb shell input tap 241 1938                                   # 主城 → 宝典
 adb shell input tap 103 755                                    # → 跨服排行（0x5AA4）
 adb shell input tap 928 1771                                   # → 下一页（应弹「最后一页了」）
+adb shell input tap 665 662                                    # → 限时收藏（0x5AB8）
+adb shell input tap 415 662                                    # → 总榜周奖励（0x5AAF）
+adb shell input tap 915 662                                    # → 限时奖励预览（0x5ABC）
 
 # 第二条在线会话（让排行榜出现 2 行；不改任何数据，只是登录后挂着）
 python3 - <<'EOF'

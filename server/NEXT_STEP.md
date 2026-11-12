@@ -8213,3 +8213,97 @@ manager+0x141**，而它只在 `sc_gerBook_rank` 里被写：`n == 0 && page != 
    遇到「头部注释的 size 和函数体不符」就用按地址反编译，别信索引后的文件。
 3. 排行榜的「最近收集精灵」时间是 0，所以那格永远是 `还未捕捉`（客户端固定串）；
    精灵卡与名字是对的，要修得先给 `ger` 加 `created_at`。
+
+---
+
+## 批 3 切片 3：限时季 + 限时榜 + 两张奖励榜（2026-11-12）
+
+目标是「排行窗口四个页签全亮」。关键发现：**能不能看到「限时」两个页签，不取决于
+限时榜的帧，而取决于 0x5AB7 给的时间窗**——客户端 `isOpenLimitRank()` 就是
+`start < serverTime < end`，假的时候 `setItemState`/`updateMenustate` 只摆 2 个页签。
+
+### 1. 三帧的读序（全部来自反编译，`proto_extract` 先确认号）
+
+```bash
+python3 server/tools/proto_extract.py --code reverse/code --cmd 0x5AB6
+# 23222 -> expects 23223 (+1)，空体，调用点 PM_GerHandBookInterface::onEntryClicked
+#                             与 TK_SceneLoading::initDataOnFrame（加载时就发）
+python3 server/tools/proto_extract.py --code reverse/code --cmd 0x5AB8
+# 23224 -> expects 23227 (+3!)，{u8 page}，调用点 onLimitRankClicked / 节点入口 / 两个翻页
+```
+
+`sc_gerBook_timeLimitInfo @0x13cf630`：`u32 -> +0x14c`、`u32 -> +0x150`、
+`string -> +0x158`。三个字段唯一消费者是 `isOpenLimitRank @0x13d0e70`。
+
+`sc_gerBook_timeLimitRank @0x13cf7a8`：`u8 page` + 自己那一行 + `u16 n` + n 行，
+行是 `{u16 rank, string name, u32 zone, u16 owned, u16 total, u16 m, m × 22 字节}`，
+22 字节 = `{u8 nameType, u32 gerId, u16 form, u32 time, u16, u16, u16}`。
+标志位在 manager+0x164，页号 +0x160，与 0x5AA6 完全同构。
+
+`sc_gerBook_rankReward @0x13cefd0` / `sc_gerBook_limitRankReward @0x13cf9b0`：
+`u16 n` + `n × {u16 from, u16 to, PM_RewardInfo::Read}`。**M20 §4.1 之前写的
+「`u16,u16,u16`」是错的**，实际每行带一整份奖励信息。
+
+### 2. 客户端渲染（谁读哪个字段）
+
+- `PM_NodeGerHandBookRankUint::setinfo2 @0x1b3b460`：`[%d区]`、`"%d/%d"`（owned/total）、
+  每个列表元素 → `PM_NodeHandBookIcon::create(nameType, gerId, form, owned, total, true)`；
+  `PM_NodeHandBookIcon::init @0x16a79b4` 的 6 个参数就是从这 22 字节里来的
+  （gerId 存 `+0x210`、form 存 `+0x200`）。
+- `PM_LayerGerHandBookRank::onResetWnd @0x16a55b4`：type 2/3（两个限时页签）才把那对
+  日期/描述标签填上——`getDataTimeByUnixStamp(start)~getDataTimeByUnixStamp(end)` 与
+  `gettimeLimitDes()`；不在这两个 type 时把它们 `setString("")`。
+- `PM_NodeGerHandBookRewardRank::onResetWnd @0x1b3c5ec`：`"No.%d~No.%d"`；
+  `initView @0x1b3c3e4` 用 `PM_RewardInfo::covertoRewardValueArray` 画图标。
+  **`covertoRewardValueArray` 会把非零计数器转成带内置道具 id 的条目**
+  （角色经验 0x4E25 / 徽章 0x4E26 / 金币 0x4E27 …），所以只写计数器就能出金币/钻石图标，
+  不需要 `pItemView` 行 —— 这解释了上一轮「领取成功不弹窗」是 `showMessageDetail`
+  那一侧的差别，而不是这里没有图标。
+
+### 3. 服务端模型
+
+- **窗口** = 本地周（`LocalWeekWindow`：周一 00:00:00 → +7d-1s）；`des` 一句话说规则。
+- **限时池** = 整个图册（797 行），分子是拥有的 `(ger_id, rank 0)` 行数：`xml/ger_handbook`
+  只有 `id/ger_id/rank/normal_id/label_id/spine_file/ger_name_type` 七列，没有任何
+  活动/轮换列，客户端也不下发池子，所以「哪些行属于本次活动」是服务端自己的定义。
+- **奖励榜** = 服务端自己的 4 段位表（总榜 1/2-3/4-10/11-50，限时 1/2-5/6-20/21-100）；
+  格子没有 click selector，所以是纯预览，没有领取命令要实现。
+- 排行聚合抽成共用件：`GerBookRankOf`（拥有行集合，按 id 升序）、
+  `SortGerBookRank`（score 降序 + role_id 升序）、`SelfGerBookRankRow`，0x5AA6 与 0x5ABB
+  共用，避免两套排序漂移。
+
+### 4. 证据
+
+协议级（`tools/vertical_slice.py` 27e/27f/27g）：
+
+- `0x5AB7`：`start < now < end`、跨度 `7*86400-1`、`des` 非空、帧读满；
+- `0x5ABB`：page 1 排名连续、自己 `owned == 1`/`total == 797`/
+  `icons == [(0, 5020, 0, 0, 0, 1, 1)]`、每行 `owned == len(icons)`；page 2 空页；
+- `0x5AB1`/`0x5ABD`：各 4 段，`from <= to`、区间递增且从 1 开始、每段有非零奖励、
+  两张表内容不同。
+
+真机（21:52 冷启动的 HEAD 二进制，`data/pkq.db`）：
+
+| 动作 | 日志 | 屏幕 |
+|---|---|---|
+| 加载 | `cmd=0x5ab6 in=0B -> out=74B` | — |
+| 开排行 | — | **四个页签**：收藏总榜单 / 总榜周奖励 / 限时收藏 / 限时奖励预览 |
+| 限时收藏 | `cmd=0x5ab8 in=1B -> out=795B` | 金牌 `vsh11106` `[1区]` `22/797` + 精灵条（每格 `1/1`）+ 日期 `2026-11-9 00:00:00~2026-11-15 23:59:59` + 描述 |
+| 右翻页 | `page=2 rows=0/1` | 弹 `最后一页了`，列表不清空 |
+| 总榜周奖励 | `cmd=0x5aaf out=114B` | 金银铜 + `金币*100.00千 / 钻石*500` … `No.11~No.50` |
+| 限时奖励预览 | `cmd=0x5abc out=114B` | `200.00千 / 1000` … `No.21~No.100` |
+
+基线：`--self-test` + `ctest 1/1` + `vertical_slice` **181 ×2** + `persistence_check` **147**。
+
+### 5. 坑
+
+1. **模拟器会自己死两次**：本轮 m5_launch 卡在 `adb wait-for-device` 15 分钟（qemu 已消失，
+   只是没报错）；重启模拟器后第一次 m5_launch 只到 `TK_SceneLoginBackground`，
+   补跑 `CREATE_ARG=1 ~/pkq-venv/bin/python -u tools/frida_loading_trace2.py` 才进主城。
+   **「M5 FAIL」先看 logcat 有没有 `TK_SceneLoginBackground::enterVersionLayer`**，
+   有就是 loading 注入没成，重跑那个脚本即可，不用重装。
+2. **限时页签的数量是 0x5AB7 的副作用**：只做 0x5ABB 不做 0x5AB7，页签根本不出现；
+   反之只做 0x5AB7 也能看到两个限时页签（内容为空）。调试时按这个顺序切分问题。
+3. **奖励格没有 click selector**：`PM_NodeGerHandBookRewardRank::onResolveCCBCCControlSelector`
+   的函数体就是一句 `return;`（不返回任何 selector），menu-item 那个文件只剩一个 thunk，
+   所以「排行奖励」在这个客户端里本来就不能领，别再找领取命令。
