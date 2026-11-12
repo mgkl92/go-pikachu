@@ -1,0 +1,11 @@
+{
+  "name": "mail",
+  "title": "PKQ MODULE: MAIL",
+  "entry": "[MAIL]",
+  "buttons": [
+    {"label": "[ unread ]", "cmd": "2c9c", "reply": "2c9d", "payload": ""}
+  ],
+  "replies": [
+    {"cmd": "2c9d", "name": "mail_unread", "handler": "1d80d2c"}
+  ]
+}

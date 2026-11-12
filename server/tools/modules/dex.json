@@ -1,0 +1,11 @@
+{
+  "name": "dex",
+  "title": "PKQ MODULE: DEX",
+  "entry": "[DEX]",
+  "buttons": [
+    {"label": "[ info ]", "cmd": "2d59", "reply": "2d5a", "payload": ""}
+  ],
+  "replies": [
+    {"cmd": "2d5a", "name": "pokedex_info", "handler": "1b8e7c8"}
+  ]
+}

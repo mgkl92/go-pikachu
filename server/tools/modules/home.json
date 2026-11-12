@@ -1,0 +1,18 @@
+{
+  "name": "home",
+  "title": "PKQ MODULE: HOME",
+  "entry": "[HOME]",
+  "note": "Batch-4 skeleton: cs_home_info 0x5141 is still a zero-value stub on this server, so this module only proves that a new screen is data -- no host code change. The decode spec is the frame PM_HomeLandManager::sc_home_info 0x13f5378 declares (u8, u16, u32 x4 = 19 bytes).",
+  "buttons": [
+    {"label": "[ info ]", "cmd": "5141", "reply": "5142", "payload": ""}
+  ],
+  "replies": [
+    {"cmd": "5142", "name": "home_info", "handler": "12f5378",
+     "decode": [{"t": "u8", "k": "stage"},
+                {"t": "u16", "k": "id"},
+                {"t": "u32", "k": "level"},
+                {"t": "u32", "k": "exp"},
+                {"t": "u32", "k": "energy"},
+                {"t": "u32", "k": "next"}]}
+  ]
+}

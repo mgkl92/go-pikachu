@@ -1,0 +1,11 @@
+{
+  "name": "task",
+  "title": "PKQ MODULE: TASK",
+  "entry": "[TASK]",
+  "buttons": [
+    {"label": "[ info ]", "cmd": "4e87", "reply": "4e88", "payload": ""}
+  ],
+  "replies": [
+    {"cmd": "4e88", "name": "task_info", "handler": "1bfb170"}
+  ]
+}
