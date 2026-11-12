@@ -10,7 +10,7 @@
 ## 1. 一句话现状
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》(v9.7.1) 的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6 → M17 已落地，schema v24**；真实现 **62 条命令**
+SQLite 持久化、真机联调）。**M6 → M18 已落地，schema v24**；真实现 **63 条命令**
 （`World::Dispatch` 的 `case`，外加心跳），另有 1295 条逆向生成的零值桩
 （`generated_handlers.cpp`；`protocol.yaml` 1354 条条目 / 1253 个不同 cmd /
 216 个子系统）。真机冷启动能进主城，下面这些都**真机验过**：
@@ -41,13 +41,12 @@ SQLite 持久化、真机联调）。**M6 → M17 已落地，schema v24**；真
 **用户定的方向**：先把真客户端的所有流程跑通，之后再改 UI / 加新功能模块。
 所以判据优先「面板能开、流程能走、不崩」，而不是数值完美。
 
-**当前任务**：没有进行中的半成品；M16 五个切片 + M17 切片 1 全部收口。
-下一步按 `HANDOFF_NEXT.md` §5.0.0 选，顺序是：
-① 图鉴切片 2（面板入口 / 领取 0x2D5B + `state` 枚举 + `pokedex_reward` 映射 /
-推送 0x1b8e250）→ ② 招财 `2012` / 活动中心领体力 `130` / 充值 `140`
-（运营活动子系统 `TK_MoneyEevntManager`，要先把面板命令反编译出来）→
-③ 转生（唯一卡住道馆 11–16 章的东西，**没有规格，要先花一个会话反编译**）。
-13.4 免费挑战 / 动作流 的性价比评估见 `HANDOFF_NEXT.md` §5。
+**当前任务**：按 `PLAN_B.md`（B 档，55–80 会话口径）推进。顺序是：
+① **批 -1 自建 UI 最小面板**（`HANDOFF_NEXT.md` §5.0.A：能滚动/能点/能显示回包，
+2–3 会话，批 4 的前置）→ ② **批 0 成长**（`0x2902` 已实现并真机验，见
+`M18_GROWTH.md`；接着用 `reverse/code` 的反编译代码读升级/进化/资质的确认命令）→
+③ 批 1 转生 → ④ 批 2 图鉴切片 2 → ⑤ 批 3 宝典 → ⑥ 批 4 自建模块批 → ⑦ 批 5 联机 →
+⑧ 批 6 收尾。公会/跨服/充值/网页活动不在 B 档内。
 
 ---
 
@@ -56,10 +55,11 @@ SQLite 持久化、真机联调）。**M6 → M17 已落地，schema v24**；真
 | 文件 | 体量 | 什么时候看 | 谁更新 |
 |---|---|---|---|
 | `HANDOFF.md`（本文） | 小 | 第一次接手、很久没来 | 分工/基线/当前任务变了才改 |
+| `PLAN_B.md` | 小 | **路线图**：B 档批次 0–6、验收定义、跟踪表；每会话更新 | 进度变了就改 §5 |
 | `HANDOFF_NEXT.md` | ~110 KB | **每次开工必看**：§1 现状、§5 下一步、§8 环境 | 每轮结束前 |
 | `HANDOFF_PROMPT.md` | 小 | 贴给新会话当**开机词** | 与本文同步 |
 | `NEXT_STEP.md` | 大 | 查「为什么这么判断」（证据流水账，**正序，新条目追加末尾**） | 有结论就追加 |
-| `M7_PERSISTENCE.md` / `M8_DUNGEONS.md` / `M9_ECONOMY.md` / `M10_MAIL.md` / `M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md` / `M14_NANM_BUFF.md` / `M15_DSIGN.md` / `M16_TASK.md` / `M17_POKEDEX.md` | 中 | 改对应模块时看规格与验收表（`M16_TASK.md`、`M17_POKEDEX.md` 最新；M17 记了图鉴帧/表/入口与四个缺口） | 改模块时同步 |
+| `M7_PERSISTENCE.md` / `M8_DUNGEONS.md` / `M9_ECONOMY.md` / `M10_MAIL.md` / `M11_DOJANG.md` / `M12_GUIDE.md` / `M13_ARENA.md` / `M14_NANM_BUFF.md` / `M15_DSIGN.md` / `M16_TASK.md` / `M17_POKEDEX.md` / `M18_GROWTH.md` | 中 | 改对应模块时看规格与验收表（`M16_TASK.md`、`M17_POKEDEX.md` 最新；M17 记了图鉴帧/表/入口与四个缺口） | 改模块时同步 |
 | `PROTOCOL_REAL.md` | 中 | 反编译出来的真实布局（`cs_role_info` 62 字段、`0x2975` 增量帧…） | 有新结论时 |
 | `HANDOFF_M5.md` / `HANDOFF_M6.md` / `HANDOFF_ARCHIVE_2026-10.md` | 中 | 查旧地址表（`fix12`）、§6 四十条「不要重复的判断」、崩溃根因 | **已归档，不改** |
 | `CLIENT_HARNESS.md` | 中 | 客户端联调环境细节（SO 补丁、frida、adb reverse） | 环境变了再改 |
@@ -79,7 +79,7 @@ ctest --test-dir build
 
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1     # 160 条断言
+python3 tools/vertical_slice.py 12384 vs1     # 161 条断言
 python3 tools/vertical_slice.py 12384 vs2     # 同一个 db 换账号再跑一遍
 pkill -f "port 12384"
 python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 三十一阶段 130 条断言（自起自停）

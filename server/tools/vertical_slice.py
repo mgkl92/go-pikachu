@@ -172,6 +172,8 @@ CMD_LOGIN = 0x2711
 CMD_ROLE_INFO = 0x2775
 CMD_GER_INFO = 0x28A1
 CMD_GER_DETAIL = 0x28B0
+# cs_ger_intelligence_up_preview (0x2902) is {u64 gerUID}; 0x2903 must echo it.
+CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 CMD_BATTLE_PROGRESS = 0x27D9
 CMD_BATTLE_INFO = 0x27DB
 CMD_BATTLE_CHALLENGE = 0x27DE
@@ -1470,7 +1472,6 @@ def run(port: int, account: str) -> bool:
     code = fight["status"]
     if code != 1:
         failures += not step("cs_battle_challenge", False, f"status {code}")
-        client.close()
         return failures == 0
     dungeon_id, seed, win = fight["dungeon"], fight["seed"], fight["win"]
     exp_gain, gold_gain, log = fight["exp"], fight["gold"], fight["log"]
@@ -3259,6 +3260,20 @@ def run(port: int, account: str) -> bool:
         and all(ger in pokedex_areas[tag] for tag, (manual, _c, _d) in tag_frames.items()
                 for ger, _f, _t in manual),
         f"tabs={tab_sizes} owned={owned}")
+
+    # 24. 精灵资质预览 0x2902 -> 0x2903. The request is one u64 spirit uid; the
+    # reply must start with the same uid because the client calls
+    # getGerDataByUID(uid) and dereferences the result+0x120 without a null check
+    # (the zero-filled stub crashed 详情 at fault 0x120). Slice 1 answers an empty
+    # TK_ZItemAttribute list, so the page opens with no preview rows.
+    ger_uid = first["ger_id"] if first else 0
+    r = Reader(client.call(CMD_GER_INTELLIGENCE_PREVIEW, struct.pack(">Q", ger_uid)).payload)
+    echo_uid = r.u64()
+    preview_rows = r.u16()
+    failures += not step(
+        "cs_ger_intelligence_up_preview echoes the spirit uid and clears the rows",
+        ger_uid != 0 and echo_uid == ger_uid and preview_rows == 0 and r.pos == len(r.data),
+        f"uid={ger_uid} echo={echo_uid} rows={preview_rows}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

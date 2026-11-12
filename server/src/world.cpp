@@ -1132,6 +1132,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleInfo: OnRoleInfo(session, in, out); break;
     case kCmdRoleBuyEnergy: OnRoleBuyEnergy(session, in, out); break;
     case kCmdGerInfo: OnGerInfo(session, in, out); break;
+    case kCmdGerIntelligencePreview: OnGerIntelligencePreview(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
@@ -1781,6 +1782,35 @@ void World::OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   for (const Ger& ger : role->gers) {
     WriteGerSnapshot(*role, ger, out);
   }
+}
+
+void World::OnGerIntelligencePreview(SessionState* session, SerBuffer* in,
+                                        SerBuffer* out) {
+  // cs_ger_intelligence_up_preview (0x2902) body is one u64 gerUID. The reply has
+  // to start with that same uid: sc_ger_intelligence_up_preview @0x1ea35a4 does
+  // `getGerDataByUID(uid)` and then dereferences the result+0x120 without a null
+  // check, which is why the zero-filled stub reply crashed the client at fault
+  // 0x120 the moment 详情 was tapped.
+  uint64_t ger_uid = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid)) {
+    out->WriteU64(0);
+    out->WriteU16(0);
+    return;
+  }
+  bool owned = false;
+  if (role != nullptr) {
+    for (const Ger& ger : role->gers) {
+      if (static_cast<uint64_t>(ger.id) == ger_uid) owned = true;
+    }
+  }
+  out->WriteU64(ger_uid);
+  // No preview rows until the 资质 model exists (M18_GROWTH.md §3): an empty
+  // list clears the client's array and renders the page without a crash.
+  out->WriteU16(0);
+  std::printf("[world] ger intelligence preview role=%lld uid=%llu owned=%d rows=0\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), owned ? 1 : 0);
 }
 
 void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

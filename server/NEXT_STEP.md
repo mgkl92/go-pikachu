@@ -7674,3 +7674,28 @@ tag1 manual=20  tag2 manual=22 mask5020=1  tag3 23  tag4 19  tag5 20
 - 出售/升星：这个界面里没有可见按钮，可能在背包/精灵列表或详情页里，等 0x2902
   修好后进详情页再确认。
 - 0x2902 是一个**独立小切片**（1 条命令 + 断言），适合当作成长系统的第一刀。
+
+---
+
+## 2026-11-12 · 批 0 第一刀：`cs_ger_intelligence_up_preview` 0x2902
+
+> 背景：精灵详情左上「详情」一点就 SIGSEGV，卡住整个成长线。本刀只修这一条。
+> 规格 `M18_GROWTH.md`，路线图 `PLAN_B.md` 批 0。
+
+### 反编译结论
+
+- 请求（`TK_GerManager::cs_ger_intelligence_up_preview @0x1ea34d4`）只有一个 `u64 gerUID`。
+- 应答（`sc_ger_intelligence_up_preview @0x1ea35a4`）：
+  `u64 gerUID`（**必须回显**）+ `u16 count` + `count × {u8 type, u8 attr, u32 value}`
+  （`TK_ZItemAttribute::Read @0x1c91684`）。
+- 崩溃根因不是「字段少」，而是**第一个 u64 是 0**：解析器拿它调 `getGerDataByUID`，
+  返回 null 后直接 `ldr x0,[x0,#0x120]`，fault 0x120。老桩回 10 字节全 0，必踩。
+
+### 实现与验收
+
+- 服务端 `OnGerIntelligencePreview`：回显 uid + `count=0`（资质模型未做，先清空列表）。
+- `vertical_slice` 步骤 24：uid 回显、rows=0、帧完整消费；整套 **161** 条。
+- 真机：frida 直接调 `TK_GerManager::cs_ger_intelligence_up_preview(1)` →
+  `call returned 1`、`GerData+0x120` 数组 0 行、进程存活；服务端
+  `[world] ger intelligence preview role=1 uid=1 owned=1 rows=0`。
+- **结论：详情页不再崩**；属性预览内容待资质模型（M18 §5）。

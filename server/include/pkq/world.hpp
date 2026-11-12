@@ -42,6 +42,17 @@ inline constexpr uint16_t kCmdGerInfo = 0x28A1;
 inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
 inline constexpr uint16_t kCmdGerDetail = 0x28B0;
+// cs_ger_intelligence_up_preview (0x2902) is {u64 gerUID} (the spirit's uid, not
+// its type id; TK_GerManager::cs_ger_intelligence_up_preview @0x1ea34d4 writes
+// one WriteUINT64). 0x2903 sc_ger_intelligence_up_preview @0x1ea35a4 reads
+//   u64 gerUID (must echo the request: getGerDataByUID(uid) then
+//                `ldr x0,[x0,#0x120]` with no null check, so a zero/unknown uid
+//                is a SIGSEGV at 0x120 - the 2026-11-11 详情 crash),
+//   u16 count, count x TK_ZItemAttribute::Read @0x1c91684 =
+//                {u8 serverAttrType, u8 serverAttrId, u32 value}.
+// The rows are the attribute gains the 资质 upgrade would add. Slice 1 answers an
+// empty list (the 资质 model is not implemented yet); see M18_GROWTH.md.
+inline constexpr uint16_t kCmdGerIntelligencePreview = 0x2902;
 inline constexpr uint16_t kCmdGerLieuPosList = 0x28D2;
 inline constexpr uint16_t kCmdGerLieuInfoList = 0x28DB;
 inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
@@ -913,6 +924,9 @@ class World {
   void OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 精灵资质预览: echoes the requested spirit uid and lists the attribute rows the
+  // next 资质 upgrade would add (empty until the growth model exists).
+  void OnGerIntelligencePreview(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out);

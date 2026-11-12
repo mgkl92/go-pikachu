@@ -35,6 +35,8 @@
 客户端把两帧解析进 `PM_PokedexManager`。**面板本身仍打不开**（只有战役层会
 `PM_LayerPokedex::create`，主城底栏开的是宝典），领取/推送/宝箱映射是下一刀，见
 `M17_POKEDEX.md` §4。
+**M18 批 0 第一刀已落地**：`cs_ger_intelligence_up_preview` 0x2902 回显精灵 uid +
+0 行属性，修掉「详情」页必崩（fault 0x120）；规格 `M18_GROWTH.md`，总路线 `PLAN_B.md`。
 
 **方向调整（本轮确认）：目标不是改 APK，而是把客户端代码取出来。**
 流水线已打通并实测（`reverse/CODE_MAP.md`）：`libgame.so` 88,395 个函数可批量
@@ -327,6 +329,9 @@ PreReadString          0x1129074
 发出 _3_ 条命令（例如 `cs_mail_info` / `cs_task_get_info` / `cs_gather_manual_info`），
 回包内容直接显示在面板上，全程不碰游戏 UI。做完这一刀，§5.0.0 里剩下的面板类
 工作（图鉴领取、精灵成长、招财/活动中心）都会变快。
+
+> 该流水线的第一个战果已经落地：`0x2902` 按反编译出的布局实现并真机验，
+> 见 `M18_GROWTH.md`；批 0 剩下的成长确认命令也走这条路（`reverse/code/TK_GerManager`）。
 
 ### 5.0.0 M16 任务（切片 1–5 已收口，下一步：招财 / 活动中心 / 充值）
 
