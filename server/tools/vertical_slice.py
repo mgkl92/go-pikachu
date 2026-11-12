@@ -327,9 +327,11 @@ CMD_TASK_OPERATE = 0x4E89
 CMD_GATHER_MANUAL_INFO = 0x2D59
 CMD_GATHER_MANUAL_INFO_FOR_TAG = 0x2D54
 CMD_GATHER_MANUAL_COLLECT_DRAW = 0x2D5B
-# 宝典 (M20): cs_gerBook_info {u8 type, u8 1}, cs_gerBook_task (empty),
-# cs_gerBook_commitTask {u16 task id}. Their reply ids are not request+1.
+# 宝典 (M20): cs_gerBook_info {u8 type, u8 1}, cs_gerBook_rank {u8 page},
+# cs_gerBook_task (empty), cs_gerBook_commitTask {u16 task id}. Their reply ids
+# are not request+1.
 CMD_GER_BOOK_INFO = 0x5AA1
+CMD_GER_BOOK_RANK = 0x5AA4
 CMD_GER_BOOK_TASK = 0x5AA7
 CMD_GER_BOOK_COMMIT_TASK = 0x5AAA
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
@@ -342,6 +344,12 @@ GER_BOOK_CLAIM_UNKNOWN = 2
 GER_BOOK_GOLD_PER_UNIT = 5000
 GER_BOOK_DIAMOND_PER_UNIT = 10
 GER_BOOK_SOURCE_CREATED = 30
+# `u32` in every sc_gerBook_rank row: the zone the player is on, rendered as
+# "[%d区]". One server process serves one zone, so every row says 1.
+GER_BOOK_RANK_ZONE = 1
+# Rows per sc_gerBook_rank page: the server's choice (the client's table scrolls
+# whatever it is handed and the next-page button just asks for page+1).
+GER_BOOK_RANK_PAGE_SIZE = 10
 CMD_TASK_NOTIFY_CHANGE = 0x4E8C
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -485,6 +493,7 @@ class Client:
         # 0x5AAA->0x5AAB), matching ResponseCommandFor's table.
         expected = {0x28A1: 0x28BB,
                     CMD_GER_BOOK_INFO: 0x5AA3,
+                    CMD_GER_BOOK_RANK: 0x5AA6,
                     CMD_GER_BOOK_TASK: 0x5AA9,
                     CMD_GER_BOOK_COMMIT_TASK: 0x5AAB}.get(cmd)
         if expected is None:
@@ -3618,6 +3627,67 @@ def run(port: int, account: str) -> bool:
         and role_snapshot(client)["gold"] == diamond_before
         and bag_items(client) == bag_before,
         f"refusals={claim_refusals}")
+
+    # 27d. cs_gerBook_rank (0x5AA4, one u8 page) -> 0x5AA6: `u8 page`, one self
+    # row, `u16 n`, n list rows, where a row is
+    #   u16 rank, string name, u32 zone, u16 score,
+    #   u32 gerID, u16 form, u32 obtainTime, u16, u8
+    # (sc_gerBook_rank @0x13ce554 reads the self row into the manager's own-rank
+    # object and each list entry into PM_GerHandBookGerRank; setInfo1 @0x1b3b268
+    # renders the zone as "[%d区]" and the score as a plain number). The score is
+    # the number of (ger_id, rank 0) xml/ger_handbook rows the role owns, so the
+    # 5-star starter 5020 is worth exactly one. getIsNextRankPageSuccess is the
+    # client's only "more pages" signal: it survives an empty page 1 and is
+    # cleared by an empty page >= 2, which is what the panel turns into
+    # 没有更多排名.
+    def read_book_rank(rr):
+        page = rr.u8()
+
+        def row():
+            return {"rank": rr.u16(), "name": rr.string(), "zone": rr.u32(),
+                    "score": rr.u16(), "ger": rr.u32(), "form": rr.u16(),
+                    "time": rr.u32(), "pad16": rr.u16(), "pad8": rr.u8()}
+
+        self_row = row()
+        rows = [row() for _ in range(rr.u16())]
+        return page, self_row, rows, rr.pos == len(rr.data)
+
+    page, self_row, rank_rows, done = read_book_rank(
+        Reader(client.call(CMD_GER_BOOK_RANK, struct.pack(">B", 1)).payload))
+    self_in_list = next((row for row in rank_rows
+                         if row["name"] == self_row["name"]), None)
+    # The self row is echoed on every page, so it only appears in the list when its
+    # own rank falls inside the page being read.
+    self_in_page = 1 <= self_row["rank"] <= len(rank_rows)
+    failures += not step(
+        "cs_gerBook_rank answers page 1 with ranked rows and the role's own row",
+        done and page == 1
+        and [row["rank"] for row in rank_rows] == list(range(1, len(rank_rows) + 1))
+        and len(rank_rows) <= GER_BOOK_RANK_PAGE_SIZE
+        and self_row["score"] == 1 and self_row["ger"] == starter
+        and self_row["zone"] == GER_BOOK_RANK_ZONE and self_row["form"] == 0
+        and self_row["rank"] >= 1
+        and ((self_in_page and self_in_list is not None
+              and rank_rows[self_row["rank"] - 1] == self_in_list
+              and self_in_list["score"] == self_row["score"])
+             or (not self_in_page and self_in_list is None)),
+        f"page={page} self={self_row} rows={rank_rows}")
+
+    # Page 2 continues the ranking where page 1 stopped, and an account that is
+    # past the last row gets no rows at all -- that empty page (>= 2) is the only
+    # thing that clears getIsNextRankPageSuccess and makes the panel say 最后一页了.
+    page2, self_row2, rows2, done2 = read_book_rank(
+        Reader(client.call(CMD_GER_BOOK_RANK, struct.pack(">B", 2)).payload))
+    if len(rank_rows) < GER_BOOK_RANK_PAGE_SIZE:
+        want_page2: list[int] = []
+    else:
+        want_page2 = list(range(GER_BOOK_RANK_PAGE_SIZE + 1,
+                                GER_BOOK_RANK_PAGE_SIZE + 1 + len(rows2)))
+    failures += not step(
+        "cs_gerBook_rank pages the ranking and stops with an empty page",
+        done2 and page2 == 2 and [row["rank"] for row in rows2] == want_page2
+        and self_row2["rank"] == self_row["rank"],
+        f"page={page2} rows={rows2} self={self_row2}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

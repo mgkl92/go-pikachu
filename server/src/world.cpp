@@ -1226,6 +1226,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerBookInfo: OnGerBookInfo(session, in, out); break;
     case kCmdGerBookTask: OnGerBookTask(session, in, out); break;
     case kCmdGerBookCommitTask: OnGerBookCommitTask(session, in, out); break;
+    case kCmdGerBookRank: OnGerBookRank(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -4841,6 +4842,56 @@ void GerBookTaskReward(const HandbookTaskProto& task, uint32_t* gold, uint32_t* 
   *diamond = task.sum_max * kGerBookDiamondPerUnit;
 }
 
+// One row of the 跨服排行 (cs_gerBook_rank 0x5AA4). `score` is how many of the
+// 797 xml/ger_handbook rows (base form, rank 0) the role owns over all eight
+// tabs -- the same set the tabs' 已收集 N/M counts, folded into one number.
+struct GerBookRankRow {
+  int64_t role_id = 0;
+  const Role* role = nullptr;
+  uint32_t score = 0;
+  uint32_t showcase_row_id = 0;  // lowest xml/ger_handbook id the role owns
+  uint16_t ger_id = 0;           // that row's spirit: the card the row draws
+};
+
+GerBookRankRow GerBookRankOf(const Role& role, const Catalog& catalog) {
+  GerBookRankRow row;
+  row.role_id = role.id;
+  row.role = &role;
+  std::unordered_set<uint16_t> seen;
+  for (const Ger& ger : role.gers) {
+    const HandbookRowProto* hb =
+        catalog.FindHandbookBaseRow(static_cast<uint16_t>(ger.type_id));
+    if (hb == nullptr || !seen.insert(hb->ger_id).second) continue;
+    ++row.score;
+    if (row.showcase_row_id == 0 || hb->id < row.showcase_row_id) {
+      row.showcase_row_id = hb->id;
+      row.ger_id = hb->ger_id;
+    }
+  }
+  return row;
+}
+
+// The row shape sc_gerBook_rank @0x13ce554 reads twice: once into the manager's
+// own-rank object (this+0x58) and once per list entry (PM_GerHandBookGerRank).
+//   u16 rank, string name, u32 zone, u16 score,
+//   u32 ger id, u16 form (0 = base), u32 obtain time, u16, u8
+// setInfo1 @0x1b3b268 renders the zone as "[%d区]", the u16 as a plain number and
+// the ger id/form/time as the row's card (an id it cannot find only hides the
+// card, it does not dereference anything). The trailing u16/u8 are read but only
+// used by the 限时 row (setinfo2), so a cross-server row sends them as 0.
+void WriteGerBookRankRow(SerBuffer* out, uint16_t rank, const std::string& name,
+                         uint32_t score, uint16_t ger_id) {
+  out->WriteU16(rank);
+  out->WriteString(name);
+  out->WriteU32(kGerBookRankZone);
+  out->WriteU16(static_cast<uint16_t>(std::min<uint32_t>(score, 0xFFFF)));
+  out->WriteU32(ger_id);
+  out->WriteU16(0);  // form step: 转生 forms are not modelled (M20_GERBOOK.md §4)
+  out->WriteU32(0);  // obtain time: 宝典 stores none (M20_GERBOOK.md §4)
+  out->WriteU16(0);
+  out->WriteU8(0);
+}
+
 }  // namespace
 
 void World::OnGerBookInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -4972,6 +5023,65 @@ void World::OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer*
   if (granted.coin != 0 || granted.gold != 0) PushCurrency(session);
   std::printf("[world] gerbook claim role=%lld task=%u finish=%u ok gold=%u diamond=%u\n",
               static_cast<long long>(role->id), task_id, finish, gold, diamond);
+}
+
+void World::OnGerBookRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_gerBook_rank @0x13d1a30 takes one u8 page number; the reply is
+  //   u8 page, one self row, u16 n, n list rows
+  // (sc_gerBook_rank @0x13ce554). The first byte is where the client's page
+  // counter comes from -- `getRankPage()` reads manager+0x144, which the parser
+  // only writes on success -- and `getIsNextRankPageSuccess()` (manager+0x141) is
+  // its only "more pages" signal: set when the page is non-empty *or* when it is
+  // page 1, cleared for an empty page >= 2. PM_LayerGerHandBookRank::onServerMsgRecv
+  // @0x16a4d48 then pops 最后一页了 and rewinds its own counter.
+  uint8_t page = 1;
+  if (!in->ReadU8(&page) || page == 0) page = 1;
+  Role* role = RoleOf(session);
+
+  // The ranking pools every role loaded in this process (roles_); an account that
+  // is offline has no snapshot here, so it is not listed. Scores are per role, so
+  // several copies of one spirit count once, exactly like the tabs' 已收集 N/M.
+  std::vector<GerBookRankRow> ranked;
+  ranked.reserve(roles_.size());
+  for (const auto& [id, other] : roles_) {
+    (void)id;
+    ranked.push_back(GerBookRankOf(*other, *catalog_));
+  }
+  std::sort(ranked.begin(), ranked.end(),
+            [](const GerBookRankRow& a, const GerBookRankRow& b) {
+              if (a.score != b.score) return a.score > b.score;
+              return a.role_id < b.role_id;  // pin equal scores to one order
+            });
+
+  uint16_t self_rank = 0;
+  uint16_t self_ger = 0;
+  uint32_t self_score = 0;
+  for (size_t i = 0; i < ranked.size(); ++i) {
+    if (role == nullptr || ranked[i].role_id != role->id) continue;
+    self_rank = static_cast<uint16_t>(i + 1);
+    self_ger = ranked[i].ger_id;
+    self_score = ranked[i].score;
+    break;
+  }
+
+  // The self row is always present (rank 0 = 无排名 for a session without a role),
+  // even on a page beyond the end: that is what keeps the panel's own cell drawn.
+  out->WriteU8(page);
+  WriteGerBookRankRow(out, self_rank, role == nullptr ? std::string() : role->name, self_score,
+                      self_ger);
+
+  const size_t begin = static_cast<size_t>(page - 1) * kGerBookRankPageSize;
+  const size_t end = std::min(begin + kGerBookRankPageSize, ranked.size());
+  const size_t count = begin < end ? end - begin : 0;
+  out->WriteU16(static_cast<uint16_t>(count));
+  for (size_t i = begin; i < begin + count; ++i) {
+    const GerBookRankRow& row = ranked[i];
+    WriteGerBookRankRow(out, static_cast<uint16_t>(i + 1), row.role->name, row.score,
+                        row.ger_id);
+  }
+  std::printf("[world] gerbook rank role=%lld page=%u rows=%zu/%zu self=%u score=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), page, count,
+              ranked.size(), self_rank, self_score);
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

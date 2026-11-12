@@ -1,11 +1,13 @@
 # M20 宝典（PM_GerHandBookManager，`xml/ger_handbook`）
 
-> 状态：**切片 1（面板的已收集列表 + 83 条收集任务 + 领取）已落地**，schema **v28**
-> （`handbook_claim`）。协议级断言在 `tools/vertical_slice.py` 27/27b/27c 与
+> 状态：**切片 1（面板的已收集列表 + 83 条收集任务 + 领取）与切片 2（跨服排行
+> 0x5AA4 / 0x5AA6）已落地**，schema **v28**（`handbook_claim`；切片 2 没有加表）。
+> 协议级断言在 `tools/vertical_slice.py` 27/27b/27c/27d 与
 > `tools/persistence_check.py` phase 36，真机探针 `tools/frida_gerbook_state.py`。
 > **这一批第一次做到了「原 UI 一条闭环」**：主城底栏 `(241,1938)`
 > （`PM_NodeGerHandBookEntry`）真的会 `PM_GerHandBookInterface::create`，所以
-> 「进面板 → 看数据 → 点领取 → 重启还在」全部能在客户端里点出来（§5.3）。
+> 「进面板 → 看数据 → 点领取 → 重启还在」全部能在客户端里点出来（§5.3）；
+> 切片 2 又把右侧的**跨服排行**页点亮了（§5.4）。
 
 ---
 
@@ -32,7 +34,7 @@ spine_file +0x30, ger_name_type +0x38}`），按 `label_id` 塞进八个 CCArray
 （§5.3）里 `4星` tab 的标题就是 label 4 的 108 行、已收集数就是 0x5AA3 的 8 行，
 两边对上了。
 
-**不做（§4）**：跨服排行（0x5AA4/0x5AA6）、精灵详情红点（0x5AAD/0x5AAE）、
+**不做（§4）**：精灵详情红点（0x5AAD/0x5AAE）、
 排行奖励（0x5AAF/0x5AB1、0x5ABC/0x5ABD）、闪光能力（0x5AB2/0x5AB4）、
 限时（时间限制）tab（0x5AB6/0x5AB7、0x5AB8/0x5ABB）、服务端推送（0x5AAC）。
 
@@ -46,6 +48,7 @@ spine_file +0x30, ger_name_type +0x38}`），按 `label_id` 塞进八个 CCArray
 | 请求 | 应答 | 说明 |
 |---|---|---|
 | `cs_gerBook_info` **0x5AA1** | `sc_gerBook_info` **0x5AA3** | +2 |
+| `cs_gerBook_rank` **0x5AA4** | `sc_gerBook_rank` **0x5AA6** | +2 |
 | `cs_gerBook_task` **0x5AA7** | `sc_gerBook_task` **0x5AA9** | +2 |
 | `cs_gerBook_commitTask` **0x5AAA** | `sc_gerBook_commitTask` **0x5AAB** | +1 |
 
@@ -122,6 +125,46 @@ p_reward_info2
 `status` 0 之后客户端把奖励转成 `RewardTempleteValue` 数组弹「获得」，
 所以成功帧里的奖励列表必须和服务端实际发的完全一致，否则弹窗与背包会不一致。
 
+### 2.4 `cs_gerBook_rank` 0x5AA4 → 0x5AA6
+
+请求 `{u8 page}`（`cs_gerBook_rank @0x13d1a30`，唯一调用点是
+`PM_LayerGerHandBookRank::onRankClicked / onButtonClick1 / onButtonClick2`，
+三个都先 `registerResponseObject(0x5AA6)` 再发）。应答 `sc_gerBook_rank
+@0x13ce554`：
+
+```
+u8  page                                  // 回显；写进 manager+0x144（getRankPage）
+// 自己那一行（写进 manager+0x58 那个常驻对象，getOwnerRank），
+// 然后是 u16 n + n 行同构的排行行（每行 operator_new(0x38)
+// → PM_GerHandBookGerRank，塞进 manager+0xc0，getRankArray）：
+row = { u16 rank, string name, u32 zone, u16 score,
+        u32 gerId, u16 form, u32 obtainTime, u16 +0x24, u8 +0x26 }
+u16 n
+n × row
+```
+
+字段语义是从 `PM_NodeGerHandBookRankUint::setInfo1 @0x1b3b268` 反推的（它读的就是
+这几个偏移）：
+
+| 偏移 | 类型 | 渲染 | 本服务端的值 |
+|---|---|---|---|
+| `+0x18` | u16 | `setRankInfo`：1/2/3 换成 `ui_new_handbook__no1/2/3.png` 奖牌，0 = `无排名`，其他 = `createWithFormat("%d")` | 排名（1 起） |
+| `+0x20` | string | 收藏家名字（`std::string`，直接 `setString`） | 角色名 |
+| `+0x28` | u32 | **区服**：`createWithFormat("[%d区]")`（格式串在 rodata `0x2495e80`） | `kGerBookRankZone` = 1 |
+| `+0x2c` | u16 | **已完成数量**：`createWithFormat("%d")` | 拥有的 `(ger_id, rank 0)` 图册行数 |
+| `+0x30+0x18` | u32 | **最近收集精灵**：取低 16 位当 gerId 调 `setMonsterCardDetailByTid` 与 `PM_NodeHandBookIcon::create` | 该角色图册行 id 最小的那个 gerId |
+| `+0x30+0x1c` | u16 | 形态（`rank`）；`getGerTempleteByID(gerId)` 为 0 时整块精灵卡隐藏 | 0（都是基础形态） |
+| `+0x30+0x20` | u32 | 获得时间；0 时渲染固定串 `还未捕捉`（rodata `0x24d6800`） | 0（宝典不存时间，§4.3） |
+| `+0x30+0x24` / `+0x26` | u16 / u8 | cross-server 行**不读**，只有限时行（`setinfo2`）用 | 0 |
+
+**翻页只靠 `getIsNextRankPageSuccess()`（manager+0x141）**：解析器在
+`n == 0 && page != 1` 时把它清 0，否则置 1（空的第一页也算成功）；
+`PM_LayerGerHandBookRank::onServerMsgRecv @0x16a4d48` 拿到 0 就
+`TK_Message::showMessage` 弹 `最后一页了` 并把自己的页码回退到 `getRankPage()`。
+前半页失败时 manager **不动** `+0x144`、也不清数组，所以「翻过头」不会把已有列表清空。
+页大小是服务端的自由（客户端 table 只按拿到的 count 建格子，下一页只发 `page+1`），
+本服务端取 `kGerBookRankPageSize = 10`。
+
 ---
 
 ## 3. 服务端模型
@@ -187,6 +230,20 @@ p_reward_info2
 > 反编译看不出它俩分别对应什么文案，所以本服务端把「已领取」和「未完成」都回 1，
 > 只保证 0 是成功（成功分支的行为是确定的）。协议级断言因此只检查 0 / 非 0。
 
+### 3.5 跨服排行（0x5AA6）
+
+- **排行值** = 角色拥有的 `(ger_id, rank 0)` 行数，跟八 tab 的「已收集 N/M」是同一个
+  集合，只是折成一个数（`GerBookRankOf`，与 `OwnedHandbookRows` 同一来源
+  `catalog.FindHandbookBaseRow`，同一只精灵多副本算一次）。**没有新表**。
+- **名单** = 本进程 `roles_` 里所有已加载角色（登录过、且此后没重启）。离线角色
+  不在快照里，所以不参与排序（§4.1 残余 1）。
+- **排序**：`score` 降序，`role_id` 升序做稳定 tie-break（同分的顺序每帧一致）。
+- **自己那一行永远下发**，即使排名落到了当前页之外或没有角色（`rank 0` =
+  `无排名`）；列表页里只有落在窗口内的行。
+- **页窗口** `[10*(page-1), 10*page)`：越界页回 `count 0`（就是翻页停止信号）。
+- 区服恒 1（一个进程就是一个区），渲染成 `[1区]`；展示用精灵取该角色图册行 id
+  最小的那个（确定性，不依赖精灵插入顺序）。
+
 ---
 
 ## 4. 缺口
@@ -195,7 +252,7 @@ p_reward_info2
 
 | 请求 | 应答 | 客户端处理 | 状态 |
 |---|---|---|---|
-| `cs_gerBook_rank` 0x5AA4 `{u8 page}` | 0x5AA6 | `sc_gerBook_rank @0x13d0ac0`：页号 + 自己的一行 + `u16 n` 排行榜行 | 未做（跨服排行，需要跨角色数据） |
+| `cs_gerBook_rank` 0x5AA4 `{u8 page}` | 0x5AA6 | `sc_gerBook_rank @0x13ce554`：页号 + 自己的一行 + `u16 n` 排行榜行 | **已落地**（切片 2）：排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10 |
 | `cs_gerBook_ger` 0x5AAD `{u32 gerId, u16 rank}` | 0x5AAE | `skip8/skip32/skip16` + `u16 n` + `n × u8` 红点 | 未做（详情页红点，本服务端没有「新」的概念） |
 | `cs_gerBook_rankReward` 0x5AAF | 0x5AB1 | `u16, u16, u16` | 未做 |
 | `cs_gerBook_ability` 0x5AB2 | 0x5AB4 | `u16,u8,u8,u8,u16,u8,u8,u16,u8`（闪光能力列表） | 未做 |
@@ -203,10 +260,22 @@ p_reward_info2
 | `cs_gerBook_timeLimitRank` 0x5AB8 `{u8}` | 0x5ABB | 27 个字段 + 排行榜 | 未做 |
 | `cs_gerBook_limitRankReward` 0x5ABC | 0x5ABD | `u16,u16,u16` | 未做 |
 
-这些现在都由 `generated_handlers.cpp` 的零值桩应答（日志里能看到
+这些未做的现在都由 `generated_handlers.cpp` 的零值桩应答（日志里能看到
 `[cs_gerBook_timeLimitInfo] (no params)`），面板对应按钮点了是空页/空表，
-不会崩。**唯一有风险的是 0x5AA6/0x5ABB**：排行榜帧里有 `string` 与嵌套行，
+不会崩。**唯一有风险的是 0x5ABB**：排行榜帧里有 `string` 与嵌套行，
 零值桩下客户端会拿到空名字，但没有解引用空指针的路径（`onResetWnd` 先判 count）。
+
+`cs_gerBook_rank` 的四条残余（都不阻塞面板）：
+
+1. **只在线的角色进榜**：`roles_` 里没有离线角色，服务重启后排行榜只剩自己
+   一人，直到别人再登录。要做真跨服/全服榜得加一个 `role_handbook_score` 快照表
+   （或者启动时把所有角色的 `ger` 过一遍 `xml/ger_handbook`），本轮按「不加表」
+   的要求没做。
+2. **获得时间恒 0**，所以「最近收集精灵」那格的时间永远渲染成 `还未捕捉`
+   （代码里的固定串），精灵卡与名字是对的。要修得先有 `ger.created_at`（§4.3）。
+3. **「最近收集」其实是「图册行 id 最小」**，不是真的最近。等有了时间再按时间排。
+4. **没有「排行变化」与「周榜」**：`排名变化: %d->%d` 与「总榜周奖励」需要历史快照，
+   同一张快照表能解决。
 
 推送 `sc_gerBook_unlock` 0x5AAC（解析是 `SkipUINT8/SkipUINT32/SkipUINT16` +
 `u16 n` + `n × u8`）也就没做——本服务端不会「解锁新形态」。
@@ -256,7 +325,19 @@ M17_POKEDEX.md §2.5）。两者互不写对方的表。
 3. 再领一次 → `status 1`（非成功）；
 4. `handbook_claim` 有行；SIGKILL 重启后 1901 仍是 `claimed 1`。
 
-基线：`vertical_slice` **175 条 ×2**（同一 db 两个账号）、
+跨服排行（切片 2）的断言是 **27d**：
+
+- page 1 回 `page == 1`、行的 `rank` 是 1..n 连续、`n <= 10`；
+- 自己那一行的 `rank >= 1`、`score == 1`（只拥有 5 星初始精灵 5020 的 rank 0 行）、
+  `zone == 1`、`form == 0`、展示精灵 `gerId == 5020`；
+- 自己的排名落在本页内时，列表里那条必须与它同名同分同 rank；落到页外时
+  （同进程登录过的账号多于 10 个）列表里不应出现它；
+- page 2：page 1 未满 10 行则必须 `count == 0`（= 翻页停止信号）；page 1 满 10 行时
+  必须是 `rank 11..` 的续页。`vertical_slice` 每次跑会登三个账号，所以第 4 次跑就
+  能真走到续页分支（实测 `page=2 rows=[rank 11, rank 12]`）。
+
+注：跨服排行没有落库，所以 `persistence_check` 没有新增阶段；
+基线仍是 `vertical_slice` **177 条 ×2**（同一 db 两个账号）、
 `persistence_check` **147 条**。
 
 ### 5.2 真机探针（不点 UI）
@@ -316,6 +397,29 @@ redList=0 firstEntry=0 homeTip=0
 - 领取后当前页面**不刷新**：`PM_LayerGerHandBookReward` 没有 `onServerMsgRecv`，
   只有重新点「收藏奖励」才会重新发 0x5AA7。
 
+### 5.4 真机（切片 2：跨服排行 0x5AA4/0x5AA6，2026-11-12 实测）
+
+坐标（1080×2340，都先用 `frida_ui_text.py --nodes` 校准过）：主城宝典入口
+`(241,1938)` → 面板右上四个小按钮 `(103,755)` 跨服排行 / `(235,755)` 收藏奖励 /
+`(376,752)` 闪光能力 / `(513,752)` 规则 → 排行页两个翻页按钮 `(152,1771)` 左 /
+`(928,1771)` 右 → 关窗 `(1026,472)` 回到宝典主页。
+
+1. 点 `(103,755)` → 服务端日志 `[world] gerbook rank role=1 page=1 rows=1/1
+   self=1 score=22`、`cmd=0x5aa4 in=1B -> out=65B`；面板直接渲染出来：标题
+   `精灵收藏榜`、两个页签 `收藏总榜单`/`总榜周奖励`、表头
+   `收藏家 | 区服 | 已完成数量 | 最近收集精灵`；行 = 金牌 + `vsh11106` + `[1区]` +
+   `22` + 走路草卡；**底部常驻的那一行是自己**（`getOwnerRank` 那条，同数据）。
+2. 点右「翻页」`(928,1771)` → `page=2 rows=0/1`、`out=34B`，面板**不清空**已有列表
+   （正好是源码里“失败不动数组/不动 `+0x144`”的行为），屏幕中间弹绿字
+   **`最后一页了`** —— 这就是 `getIsNextRankPageSuccess() == 0` 的唯一可见表现。
+3. 为了看到“多行”，另起一条 TCP 会话登一个已有账号（`tools/vertical_slice.py`
+   的 `Client`，只需 `0x2711` 登录、然后挂着不断开；见 §6 的两行脚本），
+   再关窗重开：`page=1 rows=2/2`，列表变成两行：金牌 `vsh11106` `22` 走路草 /
+   银牌 `guest` `1` 妙蛙种子 —— 奖牌、区服、数量、展示精灵四个字段全对。
+
+> 注意：`roles_` 只有在**服务重启**时才清空，所以刚登录过的账号会一直留在榜上
+> （包括 `vertical_slice` 建的测试号）。想在真机上看到干净的单行榜，先重启服务端。
+
 ---
 
 ## 6. 复现
@@ -324,7 +428,7 @@ redList=0 firstEntry=0 homeTip=0
 # 协议级
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-vs.db && ./build/pkq-server --port 12384 --db /tmp/pkq-vs.db &
-python3 tools/vertical_slice.py 12384 vs1     # 175 条
+python3 tools/vertical_slice.py 12384 vs1     # 177 条
 python3 tools/vertical_slice.py 12384 vs2     # 同一 db 第二个账号，再来一遍
 python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 147 条，含 phase 36
 
@@ -332,6 +436,20 @@ python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 147 条，含 phas
 pkill -f "pkq-server --port 12381" && bash tools/m5_launch.sh   # ~3 分钟
 ~/pkq-venv/bin/python -u tools/frida_gerbook_state.py          # 读回 manager
 adb shell input tap 241 1938                                   # 主城 → 宝典
+adb shell input tap 103 755                                    # → 跨服排行（0x5AA4）
+adb shell input tap 928 1771                                   # → 下一页（应弹「最后一页了」）
+
+# 第二条在线会话（让排行榜出现 2 行；不改任何数据，只是登录后挂着）
+python3 - <<'EOF'
+import struct, sys, time
+sys.path.insert(0, 'tools')
+import vertical_slice as vs
+c = vs.Client(12381)
+c.call(vs.CMD_VERSION)
+name = b'guest'
+c.call(vs.CMD_LOGIN, struct.pack('>H', len(name)) + name)
+time.sleep(180)   # 看着面板的期间别断开：roles_ 只有重启才清
+EOF
 ```
 
 改服务端后必做的两件事：`pkill -f "pkq-server --port 12381"` 再

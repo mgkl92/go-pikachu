@@ -44,6 +44,7 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
   // to be listed. Anything not in it keeps the generic +1.
   switch (request_cmd) {
     case 0x5AA1: return 0x5AA3;  // cs_gerBook_info -> sc_gerBook_info
+    case 0x5AA4: return 0x5AA6;  // cs_gerBook_rank -> sc_gerBook_rank
     case 0x5AA7: return 0x5AA9;  // cs_gerBook_task -> sc_gerBook_task
     case 0x5AAA: return 0x5AAB;  // cs_gerBook_commitTask -> sc_gerBook_commitTask
     default: break;
