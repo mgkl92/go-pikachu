@@ -8307,3 +8307,97 @@ python3 server/tools/proto_extract.py --code reverse/code --cmd 0x5AB8
 3. **奖励格没有 click selector**：`PM_NodeGerHandBookRewardRank::onResolveCCBCCControlSelector`
    的函数体就是一句 `return;`（不返回任何 selector），menu-item 那个文件只剩一个 thunk，
    所以「排行奖励」在这个客户端里本来就不能领，别再找领取命令。
+
+---
+
+## 批 3 切片 4（宝典收尾）：闪光能力 0x5AB2 → 0x5AB4（2026-11-12）
+
+这是四个右侧入口里最后一个空页。它比预想的简单：表和客户端都不带「每级数值」，
+数值完全是服务端的自由，客户端只负责把 (等级, 当前值, 下一级值, 拥有数) 拼成四行中文。
+
+### 1. 帧（`sc_gerBook_ability @0x13cf3d4`，288 字节）
+
+```bash
+python3 server/tools/proto_extract.py --code reverse/code --cmd 0x5AB2
+# 23218 -> expects 23220 (+2)，空体，唯一调用点 PM_LayerGerHandBookMain::onFlashAbilityClick
+```
+
+`u16 n` 然后每行 **10 字节**，读序直接进 `PM_GerHandBookAbility`：
+
+| 读 | 偏移 | 语义 |
+|---|---|---|
+| ReadUINT8 | +0x19 | 系别 id（`getFlashAbilityData` 拿它和选中的徽章号 1..8 比） |
+| ReadUINT8 | +0x18 | 客户端无任何读路径（`sc_..._lv_up` 也写它，但没人读） |
+| ReadUINT8 | +0x1a | 当前值类型：1 = 百分比、2 = 整数 |
+| ReadUINT16 | +0x1c | 当前值 |
+| ReadUINT8 | +0x1e | 等级（0 → 「当前未激活闪光能力！」） |
+| ReadUINT8 | +0x1f | 下一级类型 |
+| ReadUINT16 | +0x20 | 下一级的值（**0 → 客户端走「满级」分支**） |
+| ReadUINT8 | +0x22 | 已拥有数，和下一级模板的 `+0x24` 拼 `%d/%d` |
+
+`PM_LayerGerHandBookFlash::init @0x169f9xx` 写死 `selectType = 5`（飞行系），
+点徽章只是 `postNotification("GER_SLECTCHAGE", tag)` → 层自己 `setSelectType` 后重跑
+`setInfo`+`onResetIcon`+`updateEnchatNode`：**切徽章不发包**，所以 8 行必须一次发齐。
+
+### 2. 表格
+
+`xml/ger_handbook_flash`：CR 分隔的 TSV，三行表头，52 行数据，6 列
+`id / department_id / department_name / level / exp_max / effect_des`
+（`exp_max` 的中文名是「等级数量下限」）。8 个系别与门槛：
+
+| 系别 | 等级门槛 | 描述 |
+|---|---|---|
+| 1 水系 | 2,4,6,…,16（8 级） | 飞机装备CD时间减少 |
+| 2 炎系 | 1,3,…,13（7 级） | （空） |
+| 3 草系 | 2,4,…,14（7 级） | 战役副本中金币加成 |
+| 4 电系 | 1,3,…,11（6 级） | （空） |
+| 5 飞行系 | 2,4,…,10（5 级） | 战役副本中经验加成 |
+| 6 格斗系 | 2,4,…,12（6 级） | 提升精灵乐园原捕捉概率的 |
+| 7 超能系 | 2,4,…,10（5 级） | （空） |
+| 8 岩石系 | 1,3,…,17（9 级） | （空/乱码一行） |
+
+**系别 = `general.enchantType`**（0 = 训练师等非精灵）。验证过的对应：蚊香蝌蚪 1 /
+小火龙 2 / 妙蛙种子 3 / 皮卡丘 4 / 波波 5 / 迷唇娃 7 / 腕力 8。
+
+### 3. 服务端模型
+
+- 计数 = 该系别已拥有的 `(ger_id, rank 0)` 图册行数（与八 tab、两个排行榜同一集合）。
+- 等级 = `门槛 <= 计数` 的最高级，0 表示未激活。
+- 数值 = `等级 × 100`（客户端 `%.1f%%` 打印成 `L.0%`），满级时 `nextValue = 0`。
+- 8 行全发；没有 `page`/自报行，也没有落库（等级是现算的）。
+
+### 4. 证据
+
+协议级（`vertical_slice` 27h）：8 行 dept 正好 1..8、`value == level*100`、
+`nextValue ∈ {0, (level+1)*100}`、`Σ progress == 27d 自己那行的 score`、
+起始精灵让草系那行是 `level 0 / progress 1`。
+
+真机（角色 1，score 22）：
+
+```
+[world] gerbook ability role=1 depts=8 1:2/4 2:1/2 3:3/6 4:1/1 5:0/1 6:1/2 7:1/3 8:2/3
+[net] session 1 cmd=0x5ab2 in=0B -> out=82B          # 2 + 8*10
+```
+
+`cmd=0x5ab2 -> 自动化断言` 一致：直接查库按 `enchantType` 分组就是 4/2/6/1/1/2/3/3。
+屏幕上三帧分别验到：
+
+| 徽章 | 屏幕 |
+|---|---|
+| 飞行系（默认） | `1/2` 只；**当前 未激活闪光能力！**；下一级 `战役副本中经验加成1.0%`；`0级` |
+| 水系 | `4/6` 只；当前 `飞机装备CD时间减少2.0%`；下一级 `…3.0%`；`2级` |
+| 超能系 | `3/4` 只；当前 `1.0%`；下一级 `2.0%`；`1级` |
+
+基线：build / self-test / ctest 1/1 / `vertical_slice` **182 ×2** / `persistence_check` **147**。
+
+### 5. 坑
+
+1. **`SerBuffer::WriteBytes` 是 u16 长度前缀的 string writer**，不是裸拼接：本轮先用
+   `SerBuffer body; ... out->WriteBytes(body.data())` 拼了 8 行，帧里多出一个 `0x0050`，
+   客户端把 `0x0050` 当成第一行的系别号。已给 `ser_buffer.hpp` 补注释；拼结构体逐字段
+   `WriteU8/WriteU16` 即可。
+2. **徽章圆环会转**：每次选择后当前系别都移到正下方大圆，其余七个换位，所以真机坐标
+   不可复用；要验某个系别就按「当前显示的名字」点。
+3. **`cs_gerBook_ability_lv_up` 0x5AB5 不存在请求侧**：`proto_extract` 在客户端里找不到
+   任何发它的 writer，它只能由服务端主动推；而本服等级是现算的（无历史可比），
+   所以没实现推送。

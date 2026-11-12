@@ -339,18 +339,14 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-12 批 3 切片 3 收尾后）**：批 0、1、2 已关，**批 3 宝典做了切片
-1+2+3**（info / 收集任务 / 领取 / 跨服排行 / 限时季 / 限时榜 / 两张奖励榜，
-`M20_GERBOOK.md`）。宝典家族只剩三条，按性价比排：
-
-1. **`cs_gerBook_ability` 0x5AB2 → 0x5AB4（闪光能力页）**：这是四个入口里唯一还空着的
-   一个，卡在 `xml/ger_handbook_flash`（表已解、字段未定）+ `PM_GerHandBookManager::
-   initFlashConfig` / `getFlashAbilityData` / `getAbilityLevelUp`；先读这三个函数再决定
-   做不做（它可能只是一张静态表 + 等级）。
-2. `cs_gerBook_ger` 0x5AAD → 0x5AAE（详情页红点）：帧只是 `skip8/skip32/skip16` +
-   `u16 n` + `n × u8`，但本服务端没有「未查看」状态，做了也只能回全 0，
-   性价比最低。
-3. 推送 `sc_gerBook_unlock` 0x5AAC：本服务端不会解锁新形态（转生形态未建模）。
+**当前指针（2026-11-12 批 3 切片 4 收尾后）**：批 0、1、2 已关，**批 3 宝典四个切片
+全做完**（info / 收集任务 / 领取 / 跨服排行 / 限时季 / 限时榜 / 两张奖励榜 / 闪光能力，
+`M20_GERBOOK.md`）。宝典家族只剩两件事，都不阻塞任何入口：
+`cs_gerBook_ger` 0x5AAD（详情页红点，本服没有「未查看」概念，做了只能回全 0）与
+推送 0x5AAC/0x5AB5（转生形态未建模 / 等级现算无历史可比）。
+**下一批是批 4（自建模块，20–25 会话）**，前置是一次性 companion 注入管线（2–3 会话）：
+目前 `tools/frida_dev_panel.py` 只能自拼帧，还不能把自建面板挂到原生 UI 上；先把它做成，
+再按「每 2 个一屏」推家园/龙穴/钓鱼/消消乐/次元空间/研究所。
 
 之后按 `PLAN_B.md` §3 是批 5 联机（批 4 的自建模块要 companion 注入管线，先不做）。
 **三个已知残余**（都不阻塞路线）：
@@ -1165,7 +1161,9 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
   `(376,752)` 闪光能力 / `(513,752)` 规则**、排行页翻页 `(152,1771)` 左 /
   `(928,1771)` 右、**排行页四个页签 `(165,662)` 收藏总榜单 / `(415,662)` 总榜周奖励 /
   `(665,662)` 限时收藏 / `(915,662)` 限时奖励预览**（`(290,661)`/`(790,661)` 是标题两侧
-  装饰）、右列 tab `4星` `(970,1135)`、`领取` `(922,826)`、
+  装饰）、**闪光能力页的 8 个系别徽章是圆环布局且会转动**（默认当前系别在正下方大圆
+  `(466,1283)` 位置，点一个徽章后它会移到正下方，其余七个换位，所以只记「从顶部顺时针：
+  首个是默认的飞行系」，不要记死坐标）、右列 tab `4星` `(970,1135)`、`领取` `(922,826)`、
   宝典窗口 `✕` `(1026,464)`（点两次才退回主城）、
   页签 `当前战报` `(129,550)` / `前回战报` `(312,552)`；面板 `战报` 按钮
   `(241,462)`。**弹窗会盖住下层**，顺序错时坐标落在弹窗上，表现为“点了没反应”。
@@ -1199,7 +1197,19 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 3 宝典切片 3 限时季，2026-11-12 21:0x–22:0x）**：**改了服务端代码**
+- **本轮（批 3 宝典切片 4 闪光能力，2026-11-12 22:2x–23:0x）**：**改了服务端代码**
+  （`world.hpp` 新增 0x5AB2/0x5AB4 + `kGerBookFlashPercentPerLevel` + handler 声明；
+  `frame.hpp` 加 0x5AB2→0x5AB4；`catalog.hpp/cpp` 新增 `GerProto::enchant_type`、
+  `HandbookFlashRowProto` 与 52 行 `xml/ger_handbook_flash` 解析 +
+  `HandbookFlashRowsOf()`；`world.cpp` 新增 `OnGerBookAbility`；`vertical_slice.py` 新增
+  27h；`ser_buffer.hpp` 给 `WriteBytes` 补注释）。**没有 schema 变更（仍 v28）**。
+  **12381 跑的就是 HEAD 的二进制**（22:46 由 `pkill` + `tools/m5_launch.sh` 自己起的）。
+  基线全绿：build / self-test / ctest / vs **182 ×2** / pc **147**。
+  客户端**会话活着**，停在**宝典 → 闪光能力（超能系徽章）**。
+  **`roles_` 只有角色 1 `vsh11106`**（score 22）。
+  **新坑：`SerBuffer::WriteBytes` 是 u16 长度前缀的 string writer**，拼原生结构体会
+  多出两个字节（本轮 0x5AB4 因此先错了一版）；结构体逐字段 `WriteU8/WriteU16` 即可。
+- **上一轮（批 3 宝典切片 3 限时季，2026-11-12 21:0x–22:0x）**：**改了服务端代码**
   （`world.hpp` 新增 6 个命令号 + `kGerBookLimitSeasonSeconds` /
   `kGerBookLimitRankDes` + 4 个 handler 声明；`frame.hpp` 加 0x5AAF→0x5AB1 /
   0x5AB8→0x5ABB / 0x5ABC→0x5ABD；`catalog.hpp` 加 `handbook_rows()`；`world.cpp` 新增

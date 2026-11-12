@@ -1,16 +1,16 @@
 # M20 宝典（PM_GerHandBookManager，`xml/ger_handbook`）
 
 > 状态：**切片 1（面板的已收集列表 + 83 条收集任务 + 领取）、切片 2（跨服排行
-> 0x5AA4/0x5AA6）与切片 3（限时图册 0x5AB6/0x5AB7、限时榜 0x5AB8/0x5ABB、
-> 两张奖励榜 0x5AAF/0x5AB1 与 0x5ABC/0x5ABD）已落地**，schema **v28**
-> （`handbook_claim`；切片 2/3 没有加表）。协议级断言在 `tools/vertical_slice.py`
-> 27/27b/27c/27d/27e/27f/27g 与 `tools/persistence_check.py` phase 36，真机探针
-> `tools/frida_gerbook_state.py`。
+> 0x5AA4/0x5AA6）、切片 3（限时图册 0x5AB6/0x5AB7、限时榜 0x5AB8/0x5ABB、
+> 两张奖励榜 0x5AAF/0x5AB1 与 0x5ABC/0x5ABD）与切片 4（闪光能力 0x5AB2/0x5AB4）
+> 已落地**，schema **v28**（`handbook_claim`；切片 2/3/4 没有加表）。协议级断言在
+> `tools/vertical_slice.py` 27/27b/27c/27d/27e/27f/27g/27h 与
+> `tools/persistence_check.py` phase 36，真机探针 `tools/frida_gerbook_state.py`。
 > **这一批第一次做到了「原 UI 一条闭环」**：主城底栏 `(241,1938)`
 > （`PM_NodeGerHandBookEntry`）真的会 `PM_GerHandBookInterface::create`，所以
 > 「进面板 → 看数据 → 点领取 → 重启还在」全部能在客户端里点出来（§5.3）；
 > 切片 2 把右侧的**跨服排行**页点亮（§5.4）；切片 3 把排行窗口的**四个页签**
-> 全部点亮（总榜单 / 总榜周奖励 / 限时收藏 / 限时奖励预览，§5.5）。
+> 全部点亮（§5.5）；切片 4 把四个入口里最后一个空页「闪光能力」点亮（§5.6）。
 
 ---
 
@@ -37,8 +37,7 @@ spine_file +0x30, ger_name_type +0x38}`），按 `label_id` 塞进八个 CCArray
 （§5.3）里 `4星` tab 的标题就是 label 4 的 108 行、已收集数就是 0x5AA3 的 8 行，
 两边对上了。
 
-**不做（§4）**：精灵详情红点（0x5AAD/0x5AAE）、闪光能力（0x5AB2/0x5AB4）、
-服务端推送（0x5AAC）。
+**不做（§4）**：精灵详情红点（0x5AAD/0x5AAE）、服务端推送（0x5AAC 解锁、0x5AB5 闪光升级）。
 
 ---
 
@@ -233,6 +232,37 @@ u16 n ; n × { u16 from, u16 to, p_reward_info2 }
 交给 `PM_RewardInfo::covertoRewardValueArray` 画成奖励图标。
 **这两个格子没有 click selector**，所以没有「领取」命令要实现 —— 它们是纯预览。
 
+### 2.8 `cs_gerBook_ability` 0x5AB2 → 0x5AB4（闪光能力）
+
+请求空体（`PM_LayerGerHandBookMain::onFlashAbilityClick @0x16a2a1c` 先发它、再给 0x5AB4 注册
+回调，**回调到了才 create 层**，所以零值桩下这一页是空的）。应答
+`sc_gerBook_ability @0x13cf3d4`：
+
+```
+u16 n                                  // 每个系别一行，共 8 行
+row = { u8 dept, u8 +0x18, u8 type, u16 value,
+        u8 level, u8 nextType, u16 nextValue, u8 progress }   // 10 字节
+```
+
+读序就是 `ReadUINT8/8/8/16/8/8/16/8` 写进一个 `PM_GerHandBookAbility`，
+唯一读它的地方是 `PM_LayerGerHandBookFlash::setInfo @0x169fe50`：
+
+| 偏移 | 语义 | 本服务端的值 |
+|---|---|---|
+| `+0x19` | 系别 id，`getFlashAbilityData @0x13d0864` 拿它和选中的徽章号（1..8）比 | 1..8 |
+| `+0x18` | **客户端无任何读路径**（只有 `sc_gerBook_ability_lv_up` 也写它） | 0 |
+| `+0x1a` | 当前值的类型：1 = 百分比（`"%s%.1f%%"`，值×0.01）、2 = 整数 | 1 |
+| `+0x1c` | 当前值 | `等级 × 100`（即等级%） |
+| `+0x1e` | 等级；0 走「当前未激活闪光能力！」分支 | 算出来的等级 |
+| `+0x1f` | 下一级的类型 | 1 |
+| `+0x20` | 下一级的值；**0 走「满级」分支**（进度用当前级的门槛打印两次） | `(等级+1) × 100` 或 0 |
+| `+0x22` | 已拥有数，与下一级模板的 `+0x24`（= 表的「等级数量下限」）拼成 `%d/%d` | 该系别已收集数 |
+
+页面的 8 个徽章是 `PM_NodeGerHandBookFlashIcon::init(type)` 按 1..8 建的（图顺序
+7/4/1/5/2/3/6/8 对应 `ui_profession_huizhang_0N.png`），点徽章只是 `postNotification
+("GER_SLECTCHAGE", tag)`，层自己 `setSelectType` 后重跑 `setInfo`+`onResetIcon`+`updateEnchatNode`。
+所以**服务端只要把 8 行全发齐**，切徽章就不再发任何包。
+
 ---
 
 ## 3. 服务端模型
@@ -342,6 +372,22 @@ u16 n ; n × { u16 from, u16 to, p_reward_info2 }
 （角色经验 0x4E25、徽章 0x4E26、金币 0x4E27 …）的条目，不需要 `pItemView` 行。
 真机截图里的「金币*100.00千 / 钻石*500」就是这么来的。
 
+### 3.8 闪光能力（0x5AB4）
+
+- **系别 = `general.enchantType`**（1..8，0 是非精灵如训练师）：它就是表
+  `xml/ger_handbook_flash` 的 `department_id`，水/炎/草/电/飞行/格斗/超能/岩石。
+  拿几个可认的精灵验过：蚊香蝌蚪 1 / 小火龙 2 / 妙蛙种子 3 / 皮卡丘 4 / 波波 5 /
+  腕力 8 / 迷唇娃 7。
+- **计数** = 该系别已拥有的 `(ger_id, rank 0)` 图册行数（与八 tab、两个排行榜同一集合）。
+- **等级** = 表里 `等级数量下限 <= 计数` 的最高等级，从 0 开始（0 = 未激活）。
+  例：水系门槛 2/4/6/…，拥有 4 只 → 2 级；飞行系门槛 2/4/…，拥有 1 只 → 0 级。
+- **数值**：表和客户端都**没有**每级的数值列（模板只有 `+0x24 门槛`、`+0x28 名字`、
+  `+0x30 描述`），所以每级 1%（`kGerBookFlashPercentPerLevel = 100`，客户端
+  `%.1f%%` 打印为 `1.0%`）是本服自己的取值；描述文字来自表的 `effect_des`。
+- **`cs_gerBook_ability_lv_up` 0x5AB5 实现不了推送**：`proto_extract` 在客户端里找不到
+  任何发它的 writer（只有 `sc_` 端），说明它是纯服务端主动帧；而本服的等级是**现算**的，
+  没有「上一帧的等级」可比较，推就没意义。要做得先存快照（同 §4.1 第 1、4 条）。
+
 ---
 
 ## 4. 缺口
@@ -353,14 +399,14 @@ u16 n ; n × { u16 from, u16 to, p_reward_info2 }
 | `cs_gerBook_rank` 0x5AA4 `{u8 page}` | 0x5AA6 | `sc_gerBook_rank @0x13ce554`：页号 + 自己的一行 + `u16 n` 排行榜行 | **已落地**（切片 2）：排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10 |
 | `cs_gerBook_ger` 0x5AAD `{u32 gerId, u16 rank}` | 0x5AAE | `skip8/skip32/skip16` + `u16 n` + `n × u8` 红点 | 未做（详情页红点，本服务端没有「新」的概念） |
 | `cs_gerBook_rankReward` 0x5AAF | 0x5AB1 | `u16 n` + `n × {u16 from, u16 to, p_reward_info2}` | **已落地**（切片 3）：本服自己的段位奖励表，只展示不可领 |
-| `cs_gerBook_ability` 0x5AB2 | 0x5AB4 | `u16,u8,u8,u8,u16,u8,u8,u16,u8`（闪光能力列表） | 未做（要 `xml/ger_handbook_flash`，还没解） |
+| `cs_gerBook_ability` 0x5AB2 | 0x5AB4 | `u16 n` + `n × {u8 dept, u8, u8 type, u16 value, u8 level, u8 nextType, u16 nextValue, u8 progress}` | **已落地**（切片 4）：系别 = `general.enchantType`，等级 = 表门槛，每级 1% |
 | `cs_gerBook_timeLimitInfo` 0x5AB6 | 0x5AB7 | `u32 start, u32 end, string des` | **已落地**（切片 3）：每周一 00:00 起的一周，`isOpenLimitRank()` 因此为真 |
 | `cs_gerBook_timeLimitRank` 0x5AB8 `{u8}` | 0x5ABB | `u8 page` + 自己的一行 + `u16 n` 行，**每行多一对 u16 和一个精灵数组** | **已落地**（切片 3） |
 | `cs_gerBook_limitRankReward` 0x5ABC | 0x5ABD | 同 0x5AB1 | **已落地**（切片 3） |
 
-剩下三条（0x5AAD/0x5AAE、0x5AB2/0x5AB4、推送 0x5AAC）仍由
-`generated_handlers.cpp` 的零值桩应答（日志里能看到 `[cs_gerBook_ability] (no params)`），
-面板对应按钮点了是空页/空表，不会崩。
+剩下两条（0x5AAD/0x5AAE、推送 0x5AAC/0x5AB5）仍由
+`generated_handlers.cpp` 的零值桩应答（日志里能看到 `[cs_gerBook_ger] ...`），
+0x5AAD 点了是空红点页，不会崩。
 
 `cs_gerBook_rank` 的四条残余（都不阻塞面板）：
 
@@ -382,6 +428,16 @@ u16 n ; n × { u16 from, u16 to, p_reward_info2 }
    榜单会从零开始（因为进度是现算的，本来就没有历史）。
 3. **两张奖励榜只展示不发放**：`PM_NodeGerHandBookRewardRank` 没有 click selector，
    客户端就没有领取入口，服务端也没有对应的领取命令可实现（§3.7）。
+
+`cs_gerBook_ability` 的残余（切片 4）：
+
+1. **闪光能力只算等级、不生效**：等级是「该系别已收集数」现算出来的，没有落到 `role`/
+   `ger` 上，也没有哪个战斗或副本数值读它。要真生效得把「按系别加百分比」接进
+   `battle.cpp` 的数值汇总（同 `法阵/称号` 那种来源）。
+2. **升级推送 0x5AB5 没做**：客户端里找不到发它的 writer，而本服等级是现算的，
+   没有上一帧可比（§3.8）。
+3. **协议断言只盖了 level 0**：`vertical_slice` 的新账号只有起始精灵，所以 27h 只能验
+   「未激活」分支；level>0 是靠真机的真实账号（score 22）验的（§5.6）。
 
 推送 `sc_gerBook_unlock` 0x5AAC（解析是 `SkipUINT8/SkipUINT32/SkipUINT16` +
 `u16 n` + `n × u8`）也就没做——本服务端不会「解锁新形态」。
@@ -456,8 +512,14 @@ M17_POKEDEX.md §2.5）。两者互不写对方的表。
 - **27g**：`0x5AAF` 与 `0x5ABC` 各回 4 个段位，`from <= to`、区间递增且从 1 开始、
   每段至少一个非零奖励，且两张表的内容不同。
 
-基线：`vertical_slice` **181 条 ×2**（同一 db 两个账号）、`persistence_check` **147 条**
-（三张新帧都不落库）。
+切片 4 的断言是 **27h**（`0x5AB4`）：8 行且 `dept` 正好是 1..8，每行
+`type == nextType == 1`、`value == level*100`、`nextValue ∈ {0, (level+1)*100}`，
+`Σ progress == 27d 自己那行的 score`（同一集合），且**起始精灵妙蛙种子**（`enchantType 3`，
+水系/草系一级门槛 2）让草系那行是 `level 0 / progress 1`、其余系别 `progress 0`。
+等级 >0 的分支在协议级断不到（新账号只有一只精灵），由真机验（§5.6）。
+
+基线：`vertical_slice` **182 条 ×2**（同一 db 两个账号）、`persistence_check` **147 条**
+（四张新帧都不落库）。
 
 ### 5.2 真机探针（不点 UI）
 
@@ -558,6 +620,29 @@ redList=0 firstEntry=0 homeTip=0
    往下滑能看到 `No.11~No.50` 那档；点 `限时奖励预览` → `cmd=0x5abc out=114B`，
    更高的阶梯（`200.00千 / 1000` … `No.21~No.100`）。
 
+### 5.6 真机（切片 4：闪光能力，2026-11-12 实测）
+
+从宝典右上点 `闪光能力 (376,752)` → `cmd=0x5ab2 in=0B -> out=82B`（2 + 8×10），
+服务端日志（角色 1，score 22）：
+
+```
+[world] gerbook ability role=1 depts=8 1:2/4 2:1/2 3:3/6 4:1/1 5:0/1 6:1/2 7:1/3 8:2/3
+```
+
+这八个 `等级/拥有数` 与直接查库算出来的完全一致（角色 1 的 22 只精灵按
+`general.enchantType` 分组就是 4/2/6/1/1/2/3/3）。页面默认停在**飞行系**（`init` 写死
+`selectType = 5`）：
+
+| 徽章 | 屏幕 |
+|---|---|
+| 飞行系（默认） | 拥有【飞行系】Max品阶【闪光精灵】：`1/2` 只；当前 **未激活闪光能力！**；下一级 `战役副本中经验加成1.0%`；能力等级 `0级` |
+| 水系 | `4/6` 只；当前 `飞机装备CD时间减少2.0%`；下一级 `…3.0%`；能力等级 `2级` |
+| 超能系 | `3/4` 只；当前 `1.0%`；下一级 `2.0%`；能力等级 `1级` |
+
+三条分别验证了 `level 0`、`level 2`、`level 1` 三种分支，以及 `progress`、`nextValue`、
+表的描述文字三个字段。**徽章位置会转**：点一个徽章后，当前系别会移到正下方大圆，
+其余七个换位，所以截图里的坐标不可重复使用。
+
 ---
 
 ## 6. 复现
@@ -579,6 +664,7 @@ adb shell input tap 928 1771                                   # → 下一页�
 adb shell input tap 665 662                                    # → 限时收藏（0x5AB8）
 adb shell input tap 415 662                                    # → 总榜周奖励（0x5AAF）
 adb shell input tap 915 662                                    # → 限时奖励预览（0x5ABC）
+adb shell input tap 376 752                                    # → 闪光能力（0x5AB2）
 
 # 第二条在线会话（让排行榜出现 2 行；不改任何数据，只是登录后挂着）
 python3 - <<'EOF'
