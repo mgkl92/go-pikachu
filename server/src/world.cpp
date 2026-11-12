@@ -128,6 +128,34 @@ uint32_t FirstDayOfMonth(uint32_t year, uint32_t month) {
   return static_cast<uint32_t>(std::mktime(&local));
 }
 
+// [start, end] of the local week that contains `now`: Monday 00:00:00 to Sunday
+// 23:59:59. This is the window cs_gerBook_timeLimitInfo (0x5AB6) hands out: the
+// client only offers its two 限时 sub-tabs while
+// PM_GerHandBookManager::isOpenLimitRank() finds start < now < end, so the week
+// has to contain the moment the panel is opened, not a fixed date.
+struct LocalRange {
+  uint32_t start = 0;
+  uint32_t end = 0;
+};
+
+LocalRange LocalWeekWindow(int64_t now) {
+  const std::time_t seconds = static_cast<std::time_t>(now);
+  std::tm local{};
+#if defined(_WIN32)
+  localtime_s(&local, &seconds);
+#else
+  localtime_r(&seconds, &local);
+#endif
+  // tm_wday is 0 = Sunday; step back to this week's Monday.
+  local.tm_mday -= (local.tm_wday + 6) % 7;
+  local.tm_hour = 0;
+  local.tm_min = 0;
+  local.tm_sec = 0;
+  local.tm_isdst = -1;
+  const uint32_t start = static_cast<uint32_t>(std::mktime(&local));
+  return {start, static_cast<uint32_t>(start + kGerBookLimitSeasonSeconds - 1)};
+}
+
 // Consecutive signed days ending today, i.e. what sc_dSign_info sends as
 // SevenConDays and what the 7-day box counts. 0 when today is not signed yet,
 // because a missed day breaks the chain. The loop bounds the walk at 400 days so
@@ -1227,6 +1255,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerBookTask: OnGerBookTask(session, in, out); break;
     case kCmdGerBookCommitTask: OnGerBookCommitTask(session, in, out); break;
     case kCmdGerBookRank: OnGerBookRank(session, in, out); break;
+    case kCmdGerBookTimeLimitInfo: OnGerBookTimeLimitInfo(session, in, out); break;
+    case kCmdGerBookTimeLimitRank: OnGerBookTimeLimitRank(session, in, out); break;
+    case kCmdGerBookRankReward: OnGerBookRankReward(session, in, out); break;
+    case kCmdGerBookLimitRankReward: OnGerBookLimitRankReward(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -4842,15 +4874,17 @@ void GerBookTaskReward(const HandbookTaskProto& task, uint32_t* gold, uint32_t* 
   *diamond = task.sum_max * kGerBookDiamondPerUnit;
 }
 
-// One row of the 跨服排行 (cs_gerBook_rank 0x5AA4). `score` is how many of the
-// 797 xml/ger_handbook rows (base form, rank 0) the role owns over all eight
-// tabs -- the same set the tabs' 已收集 N/M counts, folded into one number.
+// One row of the 跨服排行 (cs_gerBook_rank 0x5AA4) and of the 限时榜
+// (cs_gerBook_timeLimitRank 0x5AB8). `rows` is every xml/ger_handbook row (base
+// form, rank 0) the role owns over all eight tabs -- the same set the tabs'
+// 已收集 N/M counts, so `rows.size()` is the number the panels rank by.
 struct GerBookRankRow {
   int64_t role_id = 0;
   const Role* role = nullptr;
-  uint32_t score = 0;
-  uint32_t showcase_row_id = 0;  // lowest xml/ger_handbook id the role owns
-  uint16_t ger_id = 0;           // that row's spirit: the card the row draws
+  std::vector<const HandbookRowProto*> rows;  // owned rows, by 图册 id
+
+  [[nodiscard]] uint32_t score() const { return static_cast<uint32_t>(rows.size()); }
+  [[nodiscard]] uint16_t showcase_ger() const { return rows.empty() ? 0 : rows.front()->ger_id; }
 };
 
 GerBookRankRow GerBookRankOf(const Role& role, const Catalog& catalog) {
@@ -4862,13 +4896,21 @@ GerBookRankRow GerBookRankOf(const Role& role, const Catalog& catalog) {
     const HandbookRowProto* hb =
         catalog.FindHandbookBaseRow(static_cast<uint16_t>(ger.type_id));
     if (hb == nullptr || !seen.insert(hb->ger_id).second) continue;
-    ++row.score;
-    if (row.showcase_row_id == 0 || hb->id < row.showcase_row_id) {
-      row.showcase_row_id = hb->id;
-      row.ger_id = hb->ger_id;
-    }
+    row.rows.push_back(hb);
   }
+  std::sort(row.rows.begin(), row.rows.end(),
+            [](const HandbookRowProto* a, const HandbookRowProto* b) { return a->id < b->id; });
   return row;
+}
+
+// Ranking order shared by both boards: score descending, role id ascending so
+// equal scores keep one order across frames.
+void SortGerBookRank(std::vector<GerBookRankRow>* ranked) {
+  std::sort(ranked->begin(), ranked->end(),
+            [](const GerBookRankRow& a, const GerBookRankRow& b) {
+              if (a.score() != b.score()) return a.score() > b.score();
+              return a.role_id < b.role_id;
+            });
 }
 
 // The row shape sc_gerBook_rank @0x13ce554 reads twice: once into the manager's
@@ -4890,6 +4932,71 @@ void WriteGerBookRankRow(SerBuffer* out, uint16_t rank, const std::string& name,
   out->WriteU32(0);  // obtain time: 宝典 stores none (M20_GERBOOK.md §4)
   out->WriteU16(0);
   out->WriteU8(0);
+}
+
+// The row shape sc_gerBook_timeLimitRank @0x13cf7a8 reads: the same head as the
+// cross-server row, but the pair is "owned/total" and each row carries the
+// spirits it collected:
+//   u16 rank, string name, u32 zone, u16 owned, u16 total, u16 m,
+//   m x { u8 nameType, u32 gerId, u16 form, u32 obtainTime, u16, u16, u16 }
+// setinfo2 @0x1b3b460 draws every entry with PM_NodeHandBookIcon, whose
+// init @0x16a79b4 takes (nameType, gerId, form, ownedIcon, totalIcon, showProgress);
+// a gerId of 0 would fall back to the random-form sprite, so every entry is a real
+// xml/ger_handbook row.
+void WriteGerBookLimitRankRow(SerBuffer* out, uint16_t rank, const GerBookRankRow* row,
+                              uint16_t total) {
+  const size_t owned = row == nullptr ? 0 : row->rows.size();
+  const auto owned16 = static_cast<uint16_t>(std::min<size_t>(owned, 0xFFFF));
+  out->WriteU16(rank);
+  out->WriteString(row == nullptr ? std::string() : row->role->name);
+  out->WriteU32(kGerBookRankZone);
+  out->WriteU16(owned16);
+  out->WriteU16(total);
+  out->WriteU16(owned16);  // icons below
+  if (row == nullptr) return;
+  for (const HandbookRowProto* hb : row->rows) {
+    out->WriteU8(0);   // ger_name_type: the icon draws the spirit's own art
+    out->WriteU32(hb->ger_id);
+    out->WriteU16(hb->rank);
+    out->WriteU32(0);  // obtain time: 宝典 stores none (M20_GERBOOK.md §4)
+    out->WriteU16(0);  // +0x28: read but unused by setinfo2
+    out->WriteU16(1);  // +0x2a: the icon's own "%d/%d" - this form is owned
+    out->WriteU16(1);  // +0x2c
+  }
+}
+
+// The row of `ranked` that belongs to `role`, or nullptr for a session without a
+// role (both boards still have to answer with a self row).
+const GerBookRankRow* SelfGerBookRankRow(const std::vector<GerBookRankRow>& ranked,
+                                         const Role* role) {
+  if (role == nullptr) return nullptr;
+  for (const GerBookRankRow& row : ranked) {
+    if (row.role_id == role->id) return &row;
+  }
+  return nullptr;
+}
+
+// One row of the two reward boards (sc_gerBook_rankReward @0x13cefd0 and
+// sc_gerBook_limitRankReward @0x13cf9b0, both read `u16 n` then n x { u16 from,
+// u16 to, p_reward_info2 }). PM_NodeGerHandBookRewardRank::onResetWnd @0x1b3c5ec
+// renders the band as "No.%d~No.%d" and the reward with createRewardNode.
+struct GerBookRewardBand {
+  uint16_t from = 0;
+  uint16_t to = 0;
+  uint32_t gold = 0;
+  uint32_t diamond = 0;
+};
+
+void WriteGerBookRewardBands(SerBuffer* out, std::span<const GerBookRewardBand> bands) {
+  out->WriteU16(static_cast<uint16_t>(bands.size()));
+  for (const GerBookRewardBand& band : bands) {
+    out->WriteU16(band.from);
+    out->WriteU16(band.to);
+    // Counters come back as icons too: PM_RewardInfo::covertoRewardValueArray
+    // turns each non-zero counter into an entry with a fallback item id, so the
+    // cell draws 金币/钻石 without any item row.
+    WriteRewardInfo(out, band.gold, 0, 0, band.diamond, 0, {});
+  }
 }
 
 }  // namespace
@@ -5047,28 +5154,18 @@ void World::OnGerBookRank(SessionState* session, SerBuffer* in, SerBuffer* out) 
     (void)id;
     ranked.push_back(GerBookRankOf(*other, *catalog_));
   }
-  std::sort(ranked.begin(), ranked.end(),
-            [](const GerBookRankRow& a, const GerBookRankRow& b) {
-              if (a.score != b.score) return a.score > b.score;
-              return a.role_id < b.role_id;  // pin equal scores to one order
-            });
+  SortGerBookRank(&ranked);
 
   uint16_t self_rank = 0;
-  uint16_t self_ger = 0;
-  uint32_t self_score = 0;
-  for (size_t i = 0; i < ranked.size(); ++i) {
-    if (role == nullptr || ranked[i].role_id != role->id) continue;
-    self_rank = static_cast<uint16_t>(i + 1);
-    self_ger = ranked[i].ger_id;
-    self_score = ranked[i].score;
-    break;
-  }
+  const GerBookRankRow* self = SelfGerBookRankRow(ranked, role);
+  if (self != nullptr) self_rank = static_cast<uint16_t>(self - ranked.data() + 1);
 
   // The self row is always present (rank 0 = 无排名 for a session without a role),
   // even on a page beyond the end: that is what keeps the panel's own cell drawn.
   out->WriteU8(page);
-  WriteGerBookRankRow(out, self_rank, role == nullptr ? std::string() : role->name, self_score,
-                      self_ger);
+  WriteGerBookRankRow(out, self_rank, role == nullptr ? std::string() : role->name,
+                      self == nullptr ? 0 : self->score(),
+                      self == nullptr ? 0 : self->showcase_ger());
 
   const size_t begin = static_cast<size_t>(page - 1) * kGerBookRankPageSize;
   const size_t end = std::min(begin + kGerBookRankPageSize, ranked.size());
@@ -5076,12 +5173,116 @@ void World::OnGerBookRank(SessionState* session, SerBuffer* in, SerBuffer* out) 
   out->WriteU16(static_cast<uint16_t>(count));
   for (size_t i = begin; i < begin + count; ++i) {
     const GerBookRankRow& row = ranked[i];
-    WriteGerBookRankRow(out, static_cast<uint16_t>(i + 1), row.role->name, row.score,
-                        row.ger_id);
+    WriteGerBookRankRow(out, static_cast<uint16_t>(i + 1), row.role->name, row.score(),
+                        row.showcase_ger());
   }
   std::printf("[world] gerbook rank role=%lld page=%u rows=%zu/%zu self=%u score=%u\n",
               static_cast<long long>(role == nullptr ? 0 : role->id), page, count,
-              ranked.size(), self_rank, self_score);
+              ranked.size(), self_rank, self == nullptr ? 0 : self->score());
+}
+
+void World::OnGerBookTimeLimitInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_gerBook_timeLimitInfo 0x5AB6 has no body and is sent once while the window
+  // is being built (PM_GerHandBookInterface::onEntryClicked and
+  // TK_SceneLoading::initDataOnFrame). sc_gerBook_timeLimitInfo @0x13cf630 reads
+  // exactly three fields: u32 start, u32 end (manager+0x14c/+0x150, compared with
+  // the server clock by isOpenLimitRank @0x13d0e70) and the description string
+  // (+0x158). Only a window that contains "now" makes the two 限时 sub-tabs
+  // (限时榜 / 限时奖励) appear at all, so this server runs one always-open weekly
+  // season instead of an event schedule.
+  const LocalRange window = LocalWeekWindow(std::time(nullptr));
+  out->WriteU32(window.start);
+  out->WriteU32(window.end);
+  out->WriteString(kGerBookLimitRankDes);
+  Role* role = RoleOf(session);
+  std::printf("[world] gerbook limit info role=%lld start=%u end=%u des=%s\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), window.start, window.end,
+              kGerBookLimitRankDes);
+}
+
+void World::OnGerBookTimeLimitRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_gerBook_timeLimitRank 0x5AB8 takes one u8 page. sc_gerBook_timeLimitRank
+  // @0x13cf7a8 reads the same shape as sc_gerBook_rank and then one extra pair of
+  // u16 per row plus a list of the row's own spirits:
+  //   u8 page,
+  //   row: u16 rank, string name, u32 zone, u16 owned, u16 total,
+  //        u16 m, m x { u8 nameType, u32 gerId, u16 form, u32 obtainTime,
+  //                    u16, u16 ownedIcon, u16 totalIcon },
+  //   u16 n, n x row
+  // setinfo2 @0x1b3b460 renders zone as "[%d区]", the pair as "%d/%d", and every
+  // list entry as a PM_NodeHandBookIcon (its init @0x16a79b4 takes
+  // nameType, gerId, form, "%d/%d" counts, showProgress). The page/stop flag is
+  // manager+0x160/+0x164 exactly like the cross-server board.
+  uint8_t page = 1;
+  if (!in->ReadU8(&page) || page == 0) page = 1;
+  Role* role = RoleOf(session);
+
+  // 限时 season model: the pool is the whole 图册 (798 rows across the eight
+  // tabs), so "owned/total" is the same progress the tabs show, and the per-row
+  // icon list is every row the role owns. There is no event-rotation table in
+  // xml/ger_handbook, so this is the server's own season (M20_GERBOOK.md §3.6).
+  const uint16_t total =
+      static_cast<uint16_t>(std::min<size_t>(catalog_->handbook_rows().size(), 0xFFFF));
+  std::vector<GerBookRankRow> ranked;
+  ranked.reserve(roles_.size());
+  for (const auto& [id, other] : roles_) {
+    (void)id;
+    ranked.push_back(GerBookRankOf(*other, *catalog_));
+  }
+  SortGerBookRank(&ranked);
+
+  uint16_t self_rank = 0;
+  const GerBookRankRow* self = SelfGerBookRankRow(ranked, role);
+  if (self != nullptr) self_rank = static_cast<uint16_t>(self - ranked.data() + 1);
+
+  out->WriteU8(page);
+  WriteGerBookLimitRankRow(out, self_rank, self, total);
+
+  const size_t begin = static_cast<size_t>(page - 1) * kGerBookRankPageSize;
+  const size_t end = std::min(begin + kGerBookRankPageSize, ranked.size());
+  const size_t count = begin < end ? end - begin : 0;
+  out->WriteU16(static_cast<uint16_t>(count));
+  for (size_t i = begin; i < begin + count; ++i) {
+    WriteGerBookLimitRankRow(out, static_cast<uint16_t>(i + 1), &ranked[i], total);
+  }
+  std::printf("[world] gerbook limit rank role=%lld page=%u rows=%zu/%zu self=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), page, count,
+              ranked.size(), self_rank);
+}
+
+void World::OnGerBookRankReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_gerBook_rankReward 0x5AAF is sent by the 总榜周奖励 tab. The frame is a
+  // preview only - the cell has no claim button (PM_NodeGerHandBookRewardRank has
+  // no click selector), so there is no claim command to implement. The bands are
+  // this server's own season rewards (M20_GERBOOK.md §3.7), paid nowhere.
+  constexpr GerBookRewardBand kBands[] = {
+      {1, 1, 100000, 500},
+      {2, 3, 60000, 300},
+      {4, 10, 30000, 150},
+      {11, 50, 10000, 50},
+  };
+  WriteGerBookRewardBands(out, kBands);
+  Role* role = RoleOf(session);
+  std::printf("[world] gerbook rank reward role=%lld bands=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), std::size(kBands));
+}
+
+void World::OnGerBookLimitRankReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_gerBook_limitRankReward 0x5ABC is the 限时奖励预览 tab: same frame shape as
+  // the weekly board, a richer ladder because the 限时 season is the shorter one.
+  constexpr GerBookRewardBand kBands[] = {
+      {1, 1, 200000, 1000},
+      {2, 5, 100000, 500},
+      {6, 20, 50000, 200},
+      {21, 100, 20000, 80},
+  };
+  WriteGerBookRewardBands(out, kBands);
+  Role* role = RoleOf(session);
+  std::printf("[world] gerbook limit reward role=%lld bands=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), std::size(kBands));
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

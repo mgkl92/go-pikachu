@@ -476,6 +476,12 @@ class Catalog {
     const auto it = handbook_rows_by_label_.find(label_id);
     return it == handbook_rows_by_label_.end() ? kEmpty : it->second;
   }
+  // Every xml/ger_handbook row (797), in table order. This is the denominator of
+  // the 限时图册 progress (sc_gerBook_timeLimitRank row+0x2e), the same "N/M" the
+  // tabs render per label.
+  [[nodiscard]] const std::vector<HandbookRowProto>& handbook_rows() const {
+    return handbook_rows_;
+  }
   // The 形态 step a spirit's base form sits on: 0 for most spirits, but the
   // 闪光/Mega lines start their own ladder. 0 when the table has no (ger_id, 0)
   // row at all.

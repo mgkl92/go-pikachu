@@ -334,6 +334,10 @@ CMD_GER_BOOK_INFO = 0x5AA1
 CMD_GER_BOOK_RANK = 0x5AA4
 CMD_GER_BOOK_TASK = 0x5AA7
 CMD_GER_BOOK_COMMIT_TASK = 0x5AAA
+CMD_GER_BOOK_TIME_LIMIT_INFO = 0x5AB6
+CMD_GER_BOOK_TIME_LIMIT_RANK = 0x5AB8
+CMD_GER_BOOK_RANK_REWARD = 0x5AAF
+CMD_GER_BOOK_LIMIT_RANK_REWARD = 0x5ABC
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
 GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
 # `status` of 0x5AAB: 0 = paid, 1/2 = message only.
@@ -350,6 +354,8 @@ GER_BOOK_RANK_ZONE = 1
 # Rows per sc_gerBook_rank page: the server's choice (the client's table scrolls
 # whatever it is handed and the next-page button just asks for page+1).
 GER_BOOK_RANK_PAGE_SIZE = 10
+# Length of the 限时图册 season window (kGerBookLimitSeasonSeconds): one week.
+GER_BOOK_LIMIT_SEASON_SECONDS = 7 * 86400
 CMD_TASK_NOTIFY_CHANGE = 0x4E8C
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -495,7 +501,10 @@ class Client:
                     CMD_GER_BOOK_INFO: 0x5AA3,
                     CMD_GER_BOOK_RANK: 0x5AA6,
                     CMD_GER_BOOK_TASK: 0x5AA9,
-                    CMD_GER_BOOK_COMMIT_TASK: 0x5AAB}.get(cmd)
+                    CMD_GER_BOOK_COMMIT_TASK: 0x5AAB,
+                    CMD_GER_BOOK_TIME_LIMIT_RANK: 0x5ABB,
+                    CMD_GER_BOOK_RANK_REWARD: 0x5AB1,
+                    CMD_GER_BOOK_LIMIT_RANK_REWARD: 0x5ABD}.get(cmd)
         if expected is None:
             expected = (cmd + 1) & 0xFFFF
         assert response.cmd == expected, \
@@ -3688,6 +3697,124 @@ def run(port: int, account: str) -> bool:
         done2 and page2 == 2 and [row["rank"] for row in rows2] == want_page2
         and self_row2["rank"] == self_row["rank"],
         f"page={page2} rows={rows2} self={self_row2}")
+
+    # 27e. cs_gerBook_timeLimitInfo (0x5AB6, empty body) -> 0x5AB7: `u32 start`,
+    # `u32 end`, `string des` (sc_gerBook_timeLimitInfo @0x13cf630).
+    # PM_GerHandBookManager::isOpenLimitRank @0x13d0e70 is `start < serverTime <
+    # end`, and only then does the rank window offer its two extra 限时 sub-tabs
+    # (setItemState/updateMenustate switch between 2 and 4 buttons), so the window
+    # has to contain now -- this server runs one always-open weekly season.
+    now = int(time.time())
+    r = Reader(client.call(CMD_GER_BOOK_TIME_LIMIT_INFO).payload)
+    limit_start, limit_end, limit_des = r.u32(), r.u32(), r.string()
+    failures += not step(
+        "cs_gerBook_timeLimitInfo hands out a window that contains now",
+        r.pos == len(r.data) and limit_start < now < limit_end
+        and limit_end - limit_start == GER_BOOK_LIMIT_SEASON_SECONDS - 1
+        and limit_des != "",
+        f"start={limit_start} end={limit_end} now={now} des={limit_des!r}")
+
+    # 27f. cs_gerBook_timeLimitRank (0x5AB8, one u8 page) -> 0x5ABB: the same
+    # board as 27d plus a "owned/total" pair and each row's own spirits
+    # (sc_gerBook_timeLimitRank @0x13cf7a8 -> PM_GerHandBookLimitRank, and
+    # setinfo2 @0x1b3b460 draws every entry as a PM_NodeHandBookIcon). The pool is
+    # the whole 图册, so `total` is the row count of xml/ger_handbook and the
+    # starter contributes one icon; the icon's own "%d/%d" is 1/1.
+    view_total = sum(len(rows) for rows in book_rows.values())
+
+    def read_limit_rank(rr):
+        page = rr.u8()
+
+        def row():
+            head = {"rank": rr.u16(), "name": rr.string(), "zone": rr.u32(),
+                    "owned": rr.u16(), "total": rr.u16()}
+            head["icons"] = [(rr.u8(), rr.u32(), rr.u16(), rr.u32(), rr.u16(),
+                              rr.u16(), rr.u16())
+                             for _ in range(rr.u16())]
+            return head
+
+        self_row = row()
+        rows = [row() for _ in range(rr.u16())]
+        return page, self_row, rows, rr.pos == len(rr.data)
+
+    page, self_limit, limit_rows, done = read_limit_rank(
+        Reader(client.call(CMD_GER_BOOK_TIME_LIMIT_RANK,
+                           struct.pack(">B", 1)).payload))
+    want_icon = (0, starter, 0, 0, 0, 1, 1)
+    self_in_list = next((row for row in limit_rows
+                         if row["name"] == self_limit["name"]), None)
+    self_in_page = 1 <= self_limit["rank"] <= len(limit_rows)
+    failures += not step(
+        "cs_gerBook_timeLimitRank answers the 限时 board with progress and icons",
+        done and page == 1
+        and [row["rank"] for row in limit_rows] == list(range(1, len(limit_rows) + 1))
+        and len(limit_rows) <= GER_BOOK_RANK_PAGE_SIZE
+        and self_limit["owned"] == 1 and self_limit["total"] == view_total
+        and self_limit["zone"] == GER_BOOK_RANK_ZONE
+        and self_limit["icons"] == [want_icon]
+        and all(row["owned"] == len(row["icons"]) for row in limit_rows)
+        and all(row["total"] == view_total for row in limit_rows)
+        and ((self_in_page and self_in_list is not None
+              and limit_rows[self_limit["rank"] - 1] == self_in_list)
+             or (not self_in_page and self_in_list is None)),
+        f"page={page} self={self_limit} rows={limit_rows} want_total={view_total}")
+
+    page2, self_limit2, limit_rows2, done2 = read_limit_rank(
+        Reader(client.call(CMD_GER_BOOK_TIME_LIMIT_RANK,
+                           struct.pack(">B", 2)).payload))
+    if len(limit_rows) < GER_BOOK_RANK_PAGE_SIZE:
+        want_limit_page2: list[int] = []
+    else:
+        want_limit_page2 = list(range(GER_BOOK_RANK_PAGE_SIZE + 1,
+                                     GER_BOOK_RANK_PAGE_SIZE + 1 + len(limit_rows2)))
+    failures += not step(
+        "cs_gerBook_timeLimitRank pages its board and stops with an empty page",
+        done2 and page2 == 2
+        and [row["rank"] for row in limit_rows2] == want_limit_page2
+        and self_limit2["rank"] == self_limit["rank"],
+        f"page={page2} rows={limit_rows2} self={self_limit2}")
+
+    # 27g. The two reward boards: cs_gerBook_rankReward (0x5AAF) -> 0x5AB1 for the
+    # 总榜周奖励 tab and cs_gerBook_limitRankReward (0x5ABC) -> 0x5ABD for
+    # 限时奖励预览. Both frames are `u16 n` then n x {u16 from, u16 to,
+    # p_reward_info2} (sc_gerBook_rankReward @0x13cefd0 /
+    # sc_gerBook_limitRankReward @0x13cf9b0), and
+    # PM_NodeGerHandBookRewardRank::onResetWnd @0x1b3c5ec renders the band as
+    # "No.%d~No.%d". Neither cell has a claim button, so these are previews.
+    def read_reward_bands(rr):
+        bands = []
+        for _ in range(rr.u16()):
+            from_rank, to_rank = rr.u16(), rr.u16()
+            counters = [rr.u32() for _ in range(5)]
+            for _ in range(rr.u16()):
+                rr.u16(); rr.u16(); rr.u8(); rr.u16()
+            for _ in range(rr.u16()):
+                rr.u16(); rr.u16(); rr.u16()
+            bands.append((from_rank, to_rank, counters))
+        return bands, rr.pos == len(rr.data)
+
+    boards = {}
+    for name, cmd in (("weekly", CMD_GER_BOOK_RANK_REWARD),
+                      ("limit", CMD_GER_BOOK_LIMIT_RANK_REWARD)):
+        bands, done = read_reward_bands(Reader(client.call(cmd).payload))
+        boards[name] = (bands, done)
+    def bands_ok(bands: list) -> bool:
+        if len(bands) < 3 or bands[0][0] != 1:
+            return False
+        previous = 0
+        for from_rank, to_rank, counters in bands:
+            if from_rank <= previous or to_rank < from_rank:
+                return False
+            if counters[0] == 0 and counters[3] == 0:
+                return False
+            previous = to_rank
+        return True
+
+    failures += not step(
+        "cs_gerBook_rankReward / limitRankReward answer rank bands with rewards",
+        all(done and bands_ok(bands) for bands, done in boards.values())
+        and boards["weekly"][0] != boards["limit"][0],
+        f"weekly={boards['weekly']} limit={boards['limit']}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

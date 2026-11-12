@@ -353,9 +353,14 @@ inline constexpr uint8_t kPokedexBoxLight = 2;
 //   cs_gerBook_rank 0x5AA4 {u8 page}              -> 0x5AA6
 //   cs_gerBook_task 0x5AA7 {}                     -> 0x5AA9
 //   cs_gerBook_commitTask 0x5AAA {u16 task id}    -> 0x5AAB
+//   cs_gerBook_timeLimitInfo 0x5AB6 {}            -> 0x5AB7
+//   cs_gerBook_timeLimitRank 0x5AB8 {u8 page}     -> 0x5ABB
+//   cs_gerBook_rankReward 0x5AAF {}               -> 0x5AB1
+//   cs_gerBook_limitRankReward 0x5ABC {}          -> 0x5ABD
 // The reply ids are not request+1 (`ResponseCommandFor` has the table): the
 // client's own cs_/sc_ pairs are 0x5AA1/0x5AA3, 0x5AA4/0x5AA6, 0x5AA7/0x5AA9,
-// 0x5AAA/0x5AAB.
+// 0x5AAA/0x5AAB, 0x5AAF/0x5AB1 (+2), 0x5AB6/0x5AB7 (+1, the only generic one),
+// 0x5AB8/0x5ABB (+3), 0x5ABC/0x5ABD (+1).
 inline constexpr uint16_t kCmdGerBookInfo = 0x5AA1;
 inline constexpr uint16_t kScGerBookInfo = 0x5AA3;
 inline constexpr uint16_t kCmdGerBookRank = 0x5AA4;
@@ -364,13 +369,31 @@ inline constexpr uint16_t kCmdGerBookTask = 0x5AA7;
 inline constexpr uint16_t kScGerBookTask = 0x5AA9;
 inline constexpr uint16_t kCmdGerBookCommitTask = 0x5AAA;
 inline constexpr uint16_t kScGerBookCommitTask = 0x5AAB;
-// sc_gerBook_rank rows per page. The client's CCTableView scrolls whatever it is
-// handed and `onButtonClick2 @0x16a4cd0` just asks for page+1, so the size is the
-// server's choice; 10 fills the CCB table without scrolling.
+inline constexpr uint16_t kCmdGerBookTimeLimitInfo = 0x5AB6;
+inline constexpr uint16_t kScGerBookTimeLimitInfo = 0x5AB7;
+inline constexpr uint16_t kCmdGerBookTimeLimitRank = 0x5AB8;
+inline constexpr uint16_t kScGerBookTimeLimitRank = 0x5ABB;
+inline constexpr uint16_t kCmdGerBookRankReward = 0x5AAF;
+inline constexpr uint16_t kScGerBookRankReward = 0x5AB1;
+inline constexpr uint16_t kCmdGerBookLimitRankReward = 0x5ABC;
+inline constexpr uint16_t kScGerBookLimitRankReward = 0x5ABD;
+// sc_gerBook_rank / sc_gerBook_timeLimitRank rows per page. The client's
+// CCTableView scrolls whatever it is handed and `onButtonClick2 @0x16a4cd0` just
+// asks for page+1, so the size is the server's choice; 10 fills the CCB table
+// without scrolling.
 inline constexpr uint8_t kGerBookRankPageSize = 10;
 // The `u32` early in every row is the zone the player is on: setInfo1 @0x1b3b268
-// renders it with "[%d区]". One process serves one zone, so every row says 1.
+// and setinfo2 @0x1b3b460 render it with "[%d区]". One process serves one zone,
+// so every row says 1.
 inline constexpr uint32_t kGerBookRankZone = 1;
+// Window and description of the 限时图册 (cs_gerBook_timeLimitInfo 0x5AB6). The
+// client only shows its two extra sub-tabs while
+// `PM_GerHandBookManager::isOpenLimitRank()` finds start < now < end, so this
+// server runs one always-open weekly season: Monday 00:00 to Sunday 23:59:59 of
+// the host's local week. `des` is rendered next to the date range.
+inline constexpr uint32_t kGerBookLimitSeasonSeconds = 7 * 86400;
+inline constexpr char kGerBookLimitRankDes[] =
+    "限时图册：每周一 00:00 重置，按已收集图册排名";
 // Tabs 2-7 send their own number; the two 限时 tabs send 'G' (0x47) and 'H' (0x48).
 // `PM_LayerGerHandBookMain::onButtonClick1..8 @0x16a3f00..0x16a4160` pass
 // 2,3,4,5,6,7,0x47,0x48 and `initConfig @0x13cdf94` files xml/ger_handbook rows by
@@ -1178,6 +1201,10 @@ class World {
   // 83 collect tasks with their progress, 0x5AAA pays one of them.
   void OnGerBookInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBookTimeLimitInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBookTimeLimitRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBookRankReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBookLimitRankReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two
