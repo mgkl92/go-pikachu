@@ -127,7 +127,12 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             POKEDEX_BOX_AREA_BASE, POKEDEX_BOX_LIGHT_BASE,
                             POKEDEX_CLAIM_OK, POKEDEX_CLAIM_ALREADY,
                             POKEDEX_CLAIM_NOT_COMPLETE, POKEDEX_CLAIM_UNKNOWN,
-                            pokedex_reward_table, pokedex_table)
+                            pokedex_reward_table, pokedex_table,
+                            CMD_GER_BOOK_INFO, CMD_GER_BOOK_TASK,
+                            CMD_GER_BOOK_COMMIT_TASK, GER_BOOK_CLAIM_OK,
+                            GER_BOOK_CLAIM_NOT_COMPLETE, GER_BOOK_CLAIM_UNKNOWN,
+                            GER_BOOK_GOLD_PER_UNIT, GER_BOOK_DIAMOND_PER_UNIT,
+                            ger_book_tasks, ger_book_table)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -135,7 +140,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -263,6 +268,27 @@ def bag_items(client: Client) -> list[tuple[int, int]]:
 def read_collect_unit(r: Reader) -> tuple[int, int, int, int, int]:
     """One p_collect_unit: u32 taskID, u32 finish, u8 state, u8 type, u8 tag."""
     return (r.u32(), r.u32(), r.u8(), r.u8(), r.u8())
+
+
+def gerbook_task_rows(r: Reader) -> list[tuple[int, int, int, int]]:
+    """The (task id, finish, target, claimed) rows of sc_gerBook_task 0x5AA9.
+
+    Each row is followed by the task's p_reward_info2 (five u32 counters, an item
+    list of 7-byte rows and a ger list of 3 x u16), which the claim phases read
+    themselves; this helper is only for the list-level assertions.
+    """
+    rows = []
+    for _ in range(r.u16()):
+        task_id, finish, target = r.u16(), r.u16(), r.u16()
+        claimed = r.u8()
+        for _ in range(5):
+            r.u32()
+        for _ in range(r.u16()):
+            r.u16(); r.u16(); r.u8(); r.u16()
+        for _ in range(r.u16()):
+            r.u16(); r.u16(); r.u16()
+        rows.append((task_id, finish, target, claimed))
+    return rows
 
 
 def pokedex_tab_boxes(r: Reader) -> list[tuple[int, int, int, int, int]]:
@@ -2805,6 +2831,97 @@ def main() -> int:
             and shared_rows[0][0] == POKEDEX_BOX_ALL_NORMAL
             and shared_rows[0][2] == 0,  # the shared box needs all five tabs
             f"db={stored_box} tab2={persisted_rows} shared={shared_rows}")
+        # phase 36: 宝典 collect tasks (M20 slice 1). xml/ger_handbook_task is
+        # claimable when the role owns `sum_max` different spirits matching the
+        # row's type, and 1901 (type 0 = any form) asks for 50. The curated role
+        # owns fewer, so the same stop/seed/start cycle as phase 35 tops it up;
+        # 0x5AAB answers `u8 0` + the task id + p_reward_info2, and the claim has
+        # to survive a restart.
+        book_task_id = 1901  # 累计收集50只不同形态的精灵
+        book_task = next(row for row in ger_book_tasks() if row[0] == book_task_id)
+        book_target = book_task[2]
+        server.stop()
+        con = sqlite3.connect(args.db)
+        owned = {row[0] for row in con.execute(
+            "SELECT type_id FROM ger WHERE role_id = ?", (role_id,))}
+        seeded_book = 0
+        for ger_id in sorted(pd_areas[1] | pd_areas[2] | pd_areas[3] | pd_areas[4] | pd_areas[5]):
+            if len(owned) >= book_target:
+                break
+            if ger_id in owned:
+                continue
+            con.execute("INSERT INTO ger(role_id, type_id, star, level, exp) "
+                        "VALUES (?, ?, 5, 1, 0)", (role_id, ger_id))
+            owned.add(ger_id)
+            seeded_book += 1
+        con.commit()
+        con.close()
+        server.start()
+
+        client = login(args.port, account)
+        before_book = Reader(client.call(CMD_GER_BOOK_TASK).payload)
+        book_rows_before = gerbook_task_rows(before_book)
+        complete_before = [row for row in book_rows_before if row[0] == book_task_id]
+        wallet_before = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "seeding %d spirits completes 宝典 task %d" % (book_target, book_task_id),
+            seeded_book > 0 and len(book_rows_before) == len(ger_book_tasks())
+            and complete_before == [(book_task_id, book_target, book_target, 0)],
+            f"seeded={seeded_book} row={complete_before}")
+
+        client = login(args.port, account)
+        client.pushes.clear()
+        claim_reply = Reader(client.call(CMD_GER_BOOK_COMMIT_TASK,
+                                         struct.pack(">H", book_task_id)).payload)
+        book_status = claim_reply.u8()
+        book_echo = claim_reply.u16() if book_status == GER_BOOK_CLAIM_OK else 0
+        book_counters = [claim_reply.u32() for _ in range(5)]
+        # The reward block also carries the (empty) item and ger lists.
+        book_items = claim_reply.u16()
+        for _ in range(book_items):
+            claim_reply.u16(); claim_reply.u16(); claim_reply.u8(); claim_reply.u16()
+        book_gers = claim_reply.u16()
+        for _ in range(book_gers):
+            claim_reply.u16(); claim_reply.u16(); claim_reply.u16()
+        book_done = claim_reply.pos == len(claim_reply.data)
+        wallet_after = role_snapshot(client)
+        again = Reader(client.call(CMD_GER_BOOK_COMMIT_TASK,
+                                   struct.pack(">H", book_task_id)).payload)
+        again_status = again.u8()
+        again_done = again.pos == len(again.data)
+        client.close()
+        want_gold = book_target * GER_BOOK_GOLD_PER_UNIT
+        want_diamond = book_target * GER_BOOK_DIAMOND_PER_UNIT
+        failures += not step(
+            "0x5AAB pays a completed 宝典 task once and refuses it afterwards",
+            book_status == GER_BOOK_CLAIM_OK and book_echo == book_task_id
+            and book_counters == [want_gold, 0, 0, want_diamond, 0]
+            and book_items == 0 and book_gers == 0 and book_done
+            and wallet_after["coin"] == wallet_before["coin"] + want_gold
+            and wallet_after["gold"] == wallet_before["gold"] + want_diamond
+            and again_status == GER_BOOK_CLAIM_NOT_COMPLETE and again_done,
+            f"status={book_status} echo={book_echo} counters={book_counters} "
+            f"again={again_status} wallet={wallet_before['coin']}/"
+            f"{wallet_before['gold']} -> {wallet_after['coin']}/{wallet_after['gold']}")
+
+        con = sqlite3.connect(args.db)
+        stored_book = con.execute("SELECT COUNT(*) FROM handbook_claim "
+                                  "WHERE role_id = ? AND task_id = ?",
+                                  (role_id, book_task_id)).fetchone()[0]
+        con.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        persisted_book = gerbook_task_rows(Reader(client.call(CMD_GER_BOOK_TASK).payload))
+        client.close()
+        failures += not step(
+            "the claimed 宝典 task survives a restart",
+            stored_book == 1
+            and [row for row in persisted_book if row[0] == book_task_id]
+            == [(book_task_id, book_target, book_target, 1)],
+            f"db={stored_book} "
+            f"row={[row for row in persisted_book if row[0] == book_task_id]}")
     finally:
         server.stop()
 

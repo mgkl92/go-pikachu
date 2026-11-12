@@ -313,15 +313,29 @@ struct PokedexRewardProto {
 // **not** a 图鉴 table: the only reader in the client is
 // `PM_GerHandBookManager::initTaskConfig @0x13cdf94` (the 宝典 window), and the
 // 图鉴 panel's collect units only ever drive its six boxes (M17_POKEDEX.md §2.5).
-// It is parsed here because 宝典 is the next batch; nothing in the 图鉴 frame
-// carries these rows any more. `type` is the table's `task_type` (0 = all forms,
-// 1..6 = 2..7 star forms, 7 = 7-star Mega, 8 = 7-star pink, 9 = 闪光,
-// 10..12 = 1..3 转); `sum_max` is the amount that completes the row.
+// `type` is the table's `task_type` (0 = all forms, 1..6 = 2..7 star forms,
+// 7 = 7-star Mega, 8 = 7-star pink, 9 = 闪光, 10..12 = 1..3 转); `sum_max` is the
+// amount that completes the row. The table carries **no reward column**, so the
+// payout is this server's model (see M20_GERBOOK.md).
 struct HandbookTaskProto {
   uint32_t id = 0;     // `task_id`
   uint8_t type = 0;    // `task_type`
   uint32_t sum_max = 0;  // `sum_max`
   std::string description;  // `task_des`
+};
+
+// One row of `xml/ger_handbook` (797 rows): the 宝典 图册, i.e. one 形态 of one
+// spirit. `PM_GerHandBookManager::initConfig @0x13cdf94` turns every row into a
+// `PM_GerHandBookGerData{id, ger_id, normal_id, rank, label_id, spine_file,
+// ger_name_type}` and files it under `label_id`, which is what the window's eight
+// tabs iterate - so the server never sends this table, it only answers *which*
+// rows the role owns (see M20_GERBOOK.md).
+struct HandbookRowProto {
+  uint32_t id = 0;       // `id`, the 图册 id (1..797)
+  uint16_t ger_id = 0;   // `ger_id`, a general type id (22010 = 闪光.草伊布)
+  uint8_t rank = 0;      // `rank`, the 形态 step (0/10/20/30, also 4/7/13)
+  uint8_t normal_id = 0;  // `normal_id`, 1 = ordinary form, 0 = 闪光 form
+  uint8_t label_id = 0;  // `label_id` 1..8, the tab the row is listed on
 };
 
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.
@@ -455,6 +469,20 @@ class Catalog {
   [[nodiscard]] const std::vector<HandbookTaskProto>& handbook_tasks() const {
     return handbook_tasks_;
   }
+  // xml/ger_handbook rows of one tab (label_id 1..8) in table order.
+  [[nodiscard]] const std::vector<const HandbookRowProto*>& HandbookRowsOfLabel(
+      uint8_t label_id) const {
+    static const std::vector<const HandbookRowProto*> kEmpty;
+    const auto it = handbook_rows_by_label_.find(label_id);
+    return it == handbook_rows_by_label_.end() ? kEmpty : it->second;
+  }
+  // The 形态 step a spirit's base form sits on: 0 for most spirits, but the
+  // 闪光/Mega lines start their own ladder. 0 when the table has no (ger_id, 0)
+  // row at all.
+  [[nodiscard]] const HandbookRowProto* FindHandbookBaseRow(uint16_t ger_id) const {
+    const auto it = handbook_base_rows_.find(ger_id);
+    return it == handbook_base_rows_.end() ? nullptr : it->second;
+  }
 
   // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
   // 0x2900). `FindGerIntelligenceLevel` is 1-based like the table; a missing
@@ -521,6 +549,11 @@ class Catalog {
   std::vector<PokedexRewardProto> pokedex_rewards_;
   std::unordered_map<uint32_t, size_t> pokedex_reward_index_;
   std::vector<HandbookTaskProto> handbook_tasks_;
+  std::vector<HandbookRowProto> handbook_rows_;
+  std::unordered_map<uint8_t, std::vector<const HandbookRowProto*>> handbook_rows_by_label_;
+  // (ger_id, rank 0) -> row: the form every owned spirit of this server counts
+  // as, and therefore the row that decides its tab and its 图册 id.
+  std::unordered_map<uint16_t, const HandbookRowProto*> handbook_base_rows_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
   // index = level - 1, so [0] is level 1.

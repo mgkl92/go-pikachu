@@ -58,6 +58,42 @@ def task_table() -> dict[int, dict]:
     return rows
 
 
+GER_BOOK_XML = os.path.join(os.path.dirname(SIGN_XML), "ger_handbook")
+
+
+def ger_book_table() -> dict[int, list[tuple[int, int, int, int]]]:
+    """`xml/ger_handbook`: ger id -> [(row id, rank, label_id, normal_id)] in order.
+
+    The client builds its whole 图册 from this table (initConfig @0x13cdf94), so
+    the tab a spirit is listed on is the `label_id` of its rank-0 row -- the only
+    row this server reports as owned.
+    """
+    rows: dict[int, list[tuple[int, int, int, int]]] = {}
+    with open(GER_BOOK_XML, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            cells = line.rstrip("\r\n").split("\t")
+            if len(cells) < 5 or not cells[0].isdigit():
+                continue
+            row_id, ger_id, rank, normal_id, label_id = (int(cells[i]) for i in range(5))
+            rows.setdefault(ger_id, []).append((row_id, rank, label_id, normal_id))
+    return rows
+
+
+GER_BOOK_TASK_XML = os.path.join(os.path.dirname(SIGN_XML), "ger_handbook_task")
+
+
+def ger_book_tasks() -> list[tuple[int, int, int]]:
+    """`xml/ger_handbook_task`: [(task id, task type, sum max)] in table order."""
+    tasks = []
+    with open(GER_BOOK_TASK_XML, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            cells = line.rstrip("\r\n").split("\t")
+            if len(cells) < 3 or not cells[0].isdigit():
+                continue
+            tasks.append((int(cells[0]), int(cells[1]), int(cells[2])))
+    return tasks
+
+
 POKEDEX_XML = os.path.join(os.path.dirname(SIGN_XML), "description", "pokedex")
 
 
@@ -291,6 +327,21 @@ CMD_TASK_OPERATE = 0x4E89
 CMD_GATHER_MANUAL_INFO = 0x2D59
 CMD_GATHER_MANUAL_INFO_FOR_TAG = 0x2D54
 CMD_GATHER_MANUAL_COLLECT_DRAW = 0x2D5B
+# 宝典 (M20): cs_gerBook_info {u8 type, u8 1}, cs_gerBook_task (empty),
+# cs_gerBook_commitTask {u16 task id}. Their reply ids are not request+1.
+CMD_GER_BOOK_INFO = 0x5AA1
+CMD_GER_BOOK_TASK = 0x5AA7
+CMD_GER_BOOK_COMMIT_TASK = 0x5AAA
+# Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
+GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
+# `status` of 0x5AAB: 0 = paid, 1/2 = message only.
+GER_BOOK_CLAIM_OK = 0
+GER_BOOK_CLAIM_NOT_COMPLETE = 1
+GER_BOOK_CLAIM_UNKNOWN = 2
+# This server's payout model (xml/ger_handbook_task has no reward column).
+GER_BOOK_GOLD_PER_UNIT = 5000
+GER_BOOK_DIAMOND_PER_UNIT = 10
+GER_BOOK_SOURCE_CREATED = 30
 CMD_TASK_NOTIFY_CHANGE = 0x4E8C
 CMD_REPLAY = 0xF003
 EXP_POTION = 32128
@@ -429,7 +480,15 @@ class Client:
                                     CMD_NANM_LAST_INFO_WIN), \
                 f"response cmd 0x{response.cmd:04x} is not a last-info frame"
             return response
-        expected = 0x28BB if cmd == 0x28A1 else (cmd + 1) & 0xFFFF
+        # 宝典 (M20) is the other non-adjacent family: the client's cs_/sc_ pairs
+        # skip ids it does not use (0x5AA1->0x5AA3, 0x5AA7->0x5AA9,
+        # 0x5AAA->0x5AAB), matching ResponseCommandFor's table.
+        expected = {0x28A1: 0x28BB,
+                    CMD_GER_BOOK_INFO: 0x5AA3,
+                    CMD_GER_BOOK_TASK: 0x5AA9,
+                    CMD_GER_BOOK_COMMIT_TASK: 0x5AAB}.get(cmd)
+        if expected is None:
+            expected = (cmd + 1) & 0xFFFF
         assert response.cmd == expected, \
             f"response cmd 0x{response.cmd:04x} != expected 0x{expected:04x}"
         return response
@@ -3465,6 +3524,100 @@ def run(port: int, account: str) -> bool:
         up_status == 2 and up_uid == ger_uid and up_material == 0
         and r.pos == len(r.data),
         f"status={up_status} uid={up_uid} material={up_material}")
+
+    # 27. 宝典 (M20, PM_GerHandBookManager). The window is client-side: its eight
+    # tabs are built from xml/ger_handbook by initConfig @0x13cdf94, so 0x5AA3 only
+    # says which rows the role owns. cs_gerBook_info (0x5AA1) is {u8 type, u8 1}
+    # and the reply is
+    #   u8 type, u16 n, n x {u32 gerID, u16 rank, u32 obtainTime, u16 source, u8 red},
+    #   u8 firstEntry, u16 m, m x u8,
+    # as sc_gerBook_info @0x13d191c reads it (the `m` bytes are the tabs whose
+    # button carries a red dot). This account owns the 5-star starter 5020, whose
+    # rank-0 row 277 has label_id 5, so exactly one tab is non-empty.
+    book_rows = ger_book_table()
+    starter = 5020
+    starter_label = next(label for _rid, rank, label, _n in book_rows[starter] if rank == 0)
+    book_tabs = {}
+    for tab_type in GER_BOOK_TAB_TYPES:
+        r = Reader(client.call(CMD_GER_BOOK_INFO,
+                               struct.pack(">BB", tab_type, 1)).payload)
+        echo = r.u8()
+        rows = [(r.u32(), r.u16(), r.u32(), r.u16(), r.u8()) for _ in range(r.u16())]
+        first_entry = r.u8()
+        red_tabs = [r.u8() for _ in range(r.u16())]
+        book_tabs[tab_type] = (echo, rows, first_entry, red_tabs,
+                               r.pos == len(r.data))
+    want_rows = [(starter, 0, 0, GER_BOOK_SOURCE_CREATED, 0)]
+    failures += not step(
+        "cs_gerBook_info answers one tab's owned rows and only that tab's",
+        all(echo == tab and done and first_entry == 0 and red_tabs == []
+            and (rows == want_rows) == (tab == starter_label)
+            for tab, (echo, rows, first_entry, red_tabs, done)
+            in book_tabs.items())
+        and all(tab_type in GER_BOOK_TAB_TYPES for tab_type in book_tabs),
+        f"label={starter_label} tabs="
+        f"{ {t: (len(v[1]), v[0], v[2], v[3], v[4]) for t, v in book_tabs.items()} }")
+
+    # 27b. cs_gerBook_task (0x5AA7, empty body) -> 0x5AA9: `u16 n` then
+    # `u16 taskId, u16 finish, u16 target, u8 claimed, p_reward_info2` per row
+    # (sc_gerBook_task @0x13d1650 -> PM_GerHandBookGerTask +0x18/+0x1a/+0x1c/
+    # +0x1e/+0x20). All 83 xml/ger_handbook_task rows come back; the starter is a
+    # 5-star spirit so only the type-5 rows (X = type + 1) see any progress.
+    tasks = ger_book_tasks()
+    r = Reader(client.call(CMD_GER_BOOK_TASK).payload)
+    task_rows = []
+    for _ in range(r.u16()):
+        task_id, finish, target = r.u16(), r.u16(), r.u16()
+        claimed = r.u8()
+        # p_reward_info2: five u32 counters, an item list and a ger list.
+        counters = [r.u32() for _ in range(5)]
+        for _ in range(r.u16()):
+            r.u16(); r.u16(); r.u8(); r.u16()  # item: typeID/level/rank/num
+        for _ in range(r.u16()):
+            r.u16(); r.u16(); r.u16()  # ger: quality/level/typeID
+        task_rows.append((task_id, finish, target, claimed, counters))
+    task_type = {tid: kind for tid, kind, _target in tasks}
+    want_counter = {target: [target * GER_BOOK_GOLD_PER_UNIT, 0, 0,
+                             target * GER_BOOK_DIAMOND_PER_UNIT, 0]
+                    for _tid, _kind, target in tasks}
+    book_tasks_ok = (r.pos == len(r.data)
+                     and [(tid, target) for tid, _f, target, _c, _r in task_rows]
+                     == [(tid, target) for tid, _kind, target in tasks]
+                     and all(claimed == 0 and counters == want_counter[target]
+                             for _tid, _f, target, claimed, counters in task_rows))
+    # task_type 4 (star 5) sees the starter; nothing else can, because the account
+    # owns one spirit and types 0/7/8/10-12 count by other rules entirely.
+    star5_finish = {finish for tid, finish, _t, _c, _r in task_rows
+                    if task_type[tid] == 4}
+    other_finish = {finish for tid, finish, _t, _c, _r in task_rows
+                    if task_type[tid] not in (0, 4)}
+    failures += not step(
+        "cs_gerBook_task answers the 83 collect tasks with progress and rewards",
+        book_tasks_ok and len(task_rows) == 83 and len(tasks) == 83
+        and star5_finish == {1} and other_finish == {0},
+        f"rows={len(task_rows)} counters_ok={book_tasks_ok} "
+        f"star5_finish={star5_finish} other_finish={other_finish}")
+
+    # 27c. cs_gerBook_commitTask (0x5AAA, one u16 task id) -> 0x5AAB: `u8 status`
+    # and, only for 0, the echoed id plus the p_reward_info2 popup
+    # (sc_gerBook_commitTask @0x13d0dc0 reads the status first and jumps to a
+    # message for 1/2). Nothing here is claimable yet -- every type-0 row needs 50
+    # different spirits and this role owns one -- so the success path is covered by
+    # tools/persistence_check.py phase 36.
+    claim_refusals = {}
+    for task_id in (1901, 1101, 9999):
+        r = Reader(client.call(CMD_GER_BOOK_COMMIT_TASK,
+                               struct.pack(">H", task_id)).payload)
+        claim_refusals[task_id] = (r.u8(), r.pos == len(r.data))
+    diamond_before, bag_before = role_snapshot(client)["gold"], bag_items(client)
+    failures += not step(
+        "cs_gerBook_commitTask refuses an incomplete or unknown task",
+        claim_refusals == {1901: (GER_BOOK_CLAIM_NOT_COMPLETE, True),
+                           1101: (GER_BOOK_CLAIM_NOT_COMPLETE, True),
+                           9999: (GER_BOOK_CLAIM_UNKNOWN, True)}
+        and role_snapshot(client)["gold"] == diamond_before
+        and bag_items(client) == bag_before,
+        f"refusals={claim_refusals}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

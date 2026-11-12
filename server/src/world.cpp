@@ -1223,6 +1223,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGatherManualInfo: OnGatherManualInfo(session, in, out); break;
     case kCmdGatherManualInfoForTag: OnGatherManualInfoForTag(session, in, out); break;
     case kCmdGatherManualCollectDraw: OnGatherManualCollectDraw(session, in, out); break;
+    case kCmdGerBookInfo: OnGerBookInfo(session, in, out); break;
+    case kCmdGerBookTask: OnGerBookTask(session, in, out); break;
+    case kCmdGerBookCommitTask: OnGerBookCommitTask(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -4750,6 +4753,225 @@ void World::PushPokedexUpdate(SessionState* session, const std::vector<uint32_t>
   frame.WriteU16(static_cast<uint16_t>(rows.size()));
   for (const PokedexBox& row : rows) WriteCollectUnit(&frame, row);
   QueuePush(session->id, kScGatherManualUpdate, frame.raw());
+}
+
+// ---------------------------------------------------------------------------
+// 宝典 (精灵图册), M20_GERBOOK.md
+//
+// The window is almost entirely client-side: PM_GerHandBookManager::initConfig
+// @0x13cdf94 turns all 797 rows of xml/ger_handbook into PM_GerHandBookGerData
+// objects and files them by `label_id`, so the eight tabs already know every
+// cell they are going to draw. What the server answers is which of those rows the
+// role owns (0x5AA3), how far the 83 collect tasks of xml/ger_handbook_task have
+// come (0x5AA9), and what one of them pays (0x5AAB).
+namespace {
+
+// Tab byte of the window's buttons -> xml/ger_handbook `label_id`.
+uint8_t GerBookLabelOfType(uint8_t type) {
+  if (type >= 2 && type <= 7) return type;
+  if (type == kGerBookTypePink) return 1;
+  if (type == kGerBookTypeDark) return 8;
+  return 0;
+}
+
+// The rows of one tab the role owns, in table order and one per spirit: a role
+// may hold several copies of the same type id but the 图册 lists a form once.
+std::vector<const HandbookRowProto*> OwnedHandbookRows(const Role& role,
+                                                       const Catalog& catalog,
+                                                       uint8_t label_id) {
+  std::vector<const HandbookRowProto*> rows;
+  std::for_each(role.gers.begin(), role.gers.end(),
+                [&](const Ger& ger) {
+                  const HandbookRowProto* row = catalog.FindHandbookBaseRow(
+                      static_cast<uint16_t>(ger.type_id));
+                  if (row == nullptr || row->label_id != label_id) return;
+                  const bool seen = std::any_of(
+                      rows.begin(), rows.end(),
+                      [&](const HandbookRowProto* other) { return other->ger_id == row->ger_id; });
+                  if (!seen) rows.push_back(row);
+                });
+  std::sort(rows.begin(), rows.end(),
+            [](const HandbookRowProto* a, const HandbookRowProto* b) { return a->id < b->id; });
+  return rows;
+}
+
+// Progress of one xml/ger_handbook_task row: how many distinct spirits of the
+// role match its `task_type`. The task descriptions read 累计收集N只不同形态的精灵
+// (type 0), ...N只X星不同形态 (1-6 = X = type+1 stars), 7星Mega (7), 7星粉色 (8),
+// 闪光 (9) and 1/2/3 转 (10-12).
+//
+// 7, 8 and 10-12 need state this server does not model yet: 改造 (Mega/粉色) and
+// 转生 both change a spirit in ways no column here records (M18_GROWTH.md), so
+// those rows stay at 0 progress instead of counting the wrong spirits. That is
+// also why a completed row is decided by `finish >= sum_max` and not by the type.
+uint32_t HandbookTaskProgress(const Role& role, const Catalog& catalog,
+                              const HandbookTaskProto& task) {
+  std::unordered_set<uint32_t> counted;
+  for (const Ger& ger : role.gers) {
+    switch (task.type) {
+      case 0:  // every form
+        break;
+      case 1:
+      case 2:
+      case 3:
+      case 4:
+      case 5:
+      case 6:  // X star forms
+        if (ger.star != task.type + 1) continue;
+        break;
+      case 9: {  // 闪光 forms
+        const GerProto* proto = catalog.FindGer(ger.type_id);
+        if (proto == nullptr || !proto->is_light) continue;
+        break;
+      }
+      default:
+        return 0;  // 7/8/10-12: nothing to count (see above)
+    }
+    counted.insert(ger.type_id);
+  }
+  (void)catalog;
+  return static_cast<uint32_t>(counted.size());
+}
+
+// What one 宝典 task pays. xml/ger_handbook_task has no reward column, so this is
+// the model recorded in M20_GERBOOK.md §2.3: 金币 and 钻石 scale with the amount
+// the task asks for.
+void GerBookTaskReward(const HandbookTaskProto& task, uint32_t* gold, uint32_t* diamond) {
+  *gold = task.sum_max * kGerBookGoldPerUnit;
+  *diamond = task.sum_max * kGerBookDiamondPerUnit;
+}
+
+}  // namespace
+
+void World::OnGerBookInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_gerBook_info @0x13d1a00 takes (u8 type, u8 always-1). The 1 means "always
+  // answer"; sc_gerBook_info @0x13d191c reads the type back, then the row count,
+  // and only parses at all when type > 1, so a request for the ordinary book
+  // (type 1) would be dropped by the client itself.
+  uint8_t type = 0;
+  uint8_t always = 0;
+  if (!in->ReadU8(&type) || !in->ReadU8(&always)) {
+    type = 0;
+  }
+  Role* role = RoleOf(session);
+  const uint8_t label = GerBookLabelOfType(type);
+  out->WriteU8(type);  // echo
+  if (role == nullptr || label == 0) {
+    out->WriteU16(0);  // no rows
+    out->WriteU8(0);   // getIsFirstEntry (+0x140): false, the window keeps its tip hidden
+    out->WriteU16(0);  // no tab carries a red dot
+    return;
+  }
+  const std::vector<const HandbookRowProto*> rows = OwnedHandbookRows(*role, *catalog_, label);
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  // sc_gerBook_info builds one PM_GerHandBookGerInfo per row: u32 gerId (+0x18),
+  // u16 rank (+0x1c), u32 obtain time (+0x20), u16 source (+0x24), u8 red (+0x26).
+  // The panel matches (ger_id, rank) against its own table rows, so `rank` is the
+  // form step of the row and every row here is the base form (rank 0): 转生 steps
+  // are not modelled.
+  for (const HandbookRowProto* row : rows) {
+    out->WriteU32(row->ger_id);
+    out->WriteU16(row->rank);
+    out->WriteU32(0);  // obtain time: 宝典 stores none (see M20_GERBOOK.md §4)
+    out->WriteU16(kGerBookSourceCreated);
+    out->WriteU8(0);  // red dot of the row: this server never marks a form as new
+  }
+  out->WriteU8(0);   // getIsFirstEntry: the 首次 tip is not shown
+  out->WriteU16(0);  // no tab carries a red dot
+  std::printf("[world] gerbook info role=%lld type=%u label=%u rows=%zu\n",
+              static_cast<long long>(role->id), type, label, rows.size());
+}
+
+void World::OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_gerBook_task has no body. sc_gerBook_task @0x13d1650 clears the manager's
+  // task array and reads `u16 n` rows of
+  //   u16 task id, u16 finish, u16 target, u8 claimed, p_reward_info2
+  // (PM_GerHandBookGerTask @0x2a29120: +0x18/+0x1a/+0x1c/+0x1e/+0x20). The panel
+  // then sorts them into 可领取 / 进行中 / 已领取 by `finish < target` and the
+  // claimed byte (PM_LayerGerHandBookReward::onResetWnd @0x16a1d00).
+  Role* role = RoleOf(session);
+  const auto& tasks = catalog_->handbook_tasks();
+  out->WriteU16(static_cast<uint16_t>(tasks.size()));
+  for (const HandbookTaskProto& task : tasks) {
+    const uint32_t finish =
+        role == nullptr ? 0 : HandbookTaskProgress(*role, *catalog_, task);
+    const bool claimed = role == nullptr || role->HandbookTaskClaimed(task.id);
+    out->WriteU16(static_cast<uint16_t>(task.id));
+    out->WriteU16(static_cast<uint16_t>(std::min<uint32_t>(finish, 0xFFFF)));
+    out->WriteU16(static_cast<uint16_t>(std::min<uint32_t>(task.sum_max, 0xFFFF)));
+    out->WriteU8(claimed ? 1 : 0);
+    uint32_t gold = 0;
+    uint32_t diamond = 0;
+    GerBookTaskReward(task, &gold, &diamond);
+    WriteRewardInfo(out, gold, 0, 0, diamond, 0, {});
+  }
+}
+
+void World::OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_gerBook_commitTask @0x13d1a50 carries the u16 task id the row's 领取 button
+  // sends (PM_NodeGerHandBookRewardUnit::onCommit @0x16a5a00 reads GerTask+0x18).
+  uint16_t task_id = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU16(&task_id) || role == nullptr) {
+    out->WriteU8(kGerBookClaimUnknown);
+    return;
+  }
+  const HandbookTaskProto* task = nullptr;
+  for (const HandbookTaskProto& row : catalog_->handbook_tasks()) {
+    if (row.id == task_id) {
+      task = &row;
+      break;
+    }
+  }
+  if (task == nullptr) {
+    out->WriteU8(kGerBookClaimUnknown);
+    std::printf("[world] gerbook claim role=%lld task=%u unknown\n",
+                static_cast<long long>(role->id), task_id);
+    return;
+  }
+  // Refusals carry the status byte only: sc_gerBook_commitTask reads the u8 and,
+  // for 1/2, jumps straight to a message.
+  if (role->HandbookTaskClaimed(task->id)) {
+    out->WriteU8(kGerBookClaimNotComplete);
+    std::printf("[world] gerbook claim role=%lld task=%u already claimed\n",
+                static_cast<long long>(role->id), task_id);
+    return;
+  }
+  const uint32_t finish = HandbookTaskProgress(*role, *catalog_, *task);
+  if (finish < task->sum_max) {
+    out->WriteU8(kGerBookClaimNotComplete);
+    std::printf("[world] gerbook claim role=%lld task=%u not complete finish=%u need=%u\n",
+                static_cast<long long>(role->id), task_id, finish, task->sum_max);
+    return;
+  }
+  uint32_t gold = 0;
+  uint32_t diamond = 0;
+  GerBookTaskReward(*task, &gold, &diamond);
+  std::vector<RewardEntry> entries;
+  RewardEntry gold_entry;
+  gold_entry.type = 1;
+  gold_entry.value = kGoldItemId;
+  gold_entry.count = gold;
+  RewardEntry diamond_entry;
+  diamond_entry.type = 1;
+  diamond_entry.value = kDiamondItemId;
+  diamond_entry.count = diamond;
+  entries.push_back(gold_entry);
+  entries.push_back(diamond_entry);
+  const GrantedRewards granted = GrantRewards(role, entries);
+  PushItems(session, granted.items, granted.new_items);
+  role->ClaimHandbookTask(task->id);
+  repository_->SaveRole(*role);
+  // Success frame: status 0, the echoed task id, then the p_reward_info2 the 获得
+  // popup builds (PM_RewardInfo::Read @0x1287800: five u32 counters, item list,
+  // ger list).
+  out->WriteU8(kGerBookClaimOk);
+  out->WriteU16(static_cast<uint16_t>(task->id));
+  WriteRewardInfo(out, gold, 0, 0, diamond, 0, {});
+  if (granted.coin != 0 || granted.gold != 0) PushCurrency(session);
+  std::printf("[world] gerbook claim role=%lld task=%u finish=%u ok gold=%u diamond=%u\n",
+              static_cast<long long>(role->id), task_id, finish, gold, diamond);
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

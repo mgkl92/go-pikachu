@@ -149,6 +149,16 @@ bool Role::ClaimPokedexBox(uint32_t box_id) {
   return true;
 }
 
+bool Role::HandbookTaskClaimed(uint32_t task_id) const {
+  return handbook_claims.find(task_id) != handbook_claims.end();
+}
+
+bool Role::ClaimHandbookTask(uint32_t task_id) {
+  if (!handbook_claims.insert(task_id).second) return false;
+  handbook_claims_dirty = true;
+  return true;
+}
+
 bool Role::ClaimBossReward(uint32_t chapter_id) {
   if (!boss_claimed.insert(chapter_id).second) return false;
   chapter_rewards.try_emplace(chapter_id, 0);  // make sure the row is written

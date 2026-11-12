@@ -95,6 +95,7 @@ class Repository {
   // 图鉴宝箱 (schema v27): upserts the paid xml/pokedex_reward ids, same
   // transaction. Only claimed boxes are stored.
   bool SavePokedexBoxes(const Role& role);
+  bool SaveHandbookClaims(const Role& role);
   bool SaveDojangDaily(const Role& role);    // upserts the role's dojang_daily row
   bool SaveDailySigns(const Role& role);     // inserts the signed days, same transaction
   // 新签到 slice 3: the 7-day counters + last feed day (dsign_progress) and the
@@ -116,6 +117,7 @@ class Repository {
   bool LoadMails(Role* role);
   bool LoadDojangClears(Role* role);
   bool LoadPokedexBoxes(Role* role);
+  bool LoadHandbookClaims(Role* role);
   bool LoadDojangDaily(Role* role);
   bool LoadDailySigns(Role* role);
   bool LoadDailySignProgress(Role* role);

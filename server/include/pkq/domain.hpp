@@ -199,6 +199,10 @@ struct Role {
   // claim flag is only cleared by the DB (never in memory).
   std::unordered_set<uint32_t> pokedex_boxes_claimed;
   bool pokedex_boxes_dirty = false;
+  // 宝典 collect tasks already paid (schema v28): xml/ger_handbook_task ids. Same
+  // one-shot shape as the 图鉴宝箱 set above.
+  std::unordered_set<uint32_t> handbook_claims;
+  bool handbook_claims_dirty = false;
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
@@ -213,6 +217,9 @@ struct Role {
   [[nodiscard]] bool PokedexBoxClaimed(uint32_t box_id) const;
   // Marks one 图鉴宝箱 paid. Returns false when it was already claimed.
   bool ClaimPokedexBox(uint32_t box_id);
+  [[nodiscard]] bool HandbookTaskClaimed(uint32_t task_id) const;
+  // Marks one 宝典 collect task paid. Returns false when it already was.
+  bool ClaimHandbookTask(uint32_t task_id);
   [[nodiscard]] uint16_t DungeonUsed(uint32_t dungeon_id, uint32_t day) const;
   [[nodiscard]] uint16_t DungeonResetTimes(uint32_t dungeon_id, uint32_t day) const;
   // Spends one attempt. Returns false when today's `max_times` is used up.

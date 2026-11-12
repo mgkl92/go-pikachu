@@ -649,6 +649,36 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // `xml/ger_handbook` (宝典, 797 rows): one 形态 of one spirit with the tab it is
+  // listed on. The client builds its whole 图册 from this table (initConfig
+  // @0x13cdf94) and only asks the server which rows the role owns, so the server
+  // keeps the rows to answer 0x5AA3 - the frame carries (ger_id, rank), not ids.
+  {
+    const TsvTable table = ParseTsv(ReadFile(decoded_dir + "/xml/ger_handbook"));
+    for (const std::vector<std::string>& row : table.rows) {
+      if (row.size() < 5 || row[0].empty() ||
+          !std::all_of(row[0].begin(), row[0].end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        continue;
+      }
+      HandbookRowProto entry;
+      entry.id = static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      entry.ger_id = static_cast<uint16_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+      entry.rank = static_cast<uint8_t>(std::strtoul(row[2].c_str(), nullptr, 10));
+      entry.normal_id = static_cast<uint8_t>(std::strtoul(row[3].c_str(), nullptr, 10));
+      entry.label_id = static_cast<uint8_t>(std::strtoul(row[4].c_str(), nullptr, 10));
+      if (entry.id == 0 || entry.ger_id == 0 || entry.label_id == 0) continue;
+      handbook_rows_.push_back(entry);
+    }
+    // The pointers must stay valid, so the per-label index is built after the
+    // vector has reached its final size.
+    handbook_rows_by_label_.clear();
+    for (const HandbookRowProto& entry : handbook_rows_) {
+      handbook_rows_by_label_[entry.label_id].push_back(&entry);
+      if (entry.rank == 0) handbook_base_rows_.emplace(entry.ger_id, &entry);
+    }
+  }
+
   // 资质 curve and its exp items (xml/ger_intelligence/*). Both files are TSV
   // with three header lines (name / 中文名 / INT|STRING types), so only a row
   // whose first cell is purely numeric is data -- the same rule as
@@ -707,8 +737,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu pokedex forms over %zu spirits / %zu areas, %zu boxes\n",
               pokedex_forms_.size(), pokedex_forms_by_ger_.size(), pokedex_area_gers_.size(),
               pokedex_rewards_.size());
-  std::printf("[catalog] %zu 宝典 collect tasks (xml/ger_handbook_task, not on the wire)\n",
-              handbook_tasks_.size());
+  std::printf("[catalog] %zu 宝典 collect tasks, %zu 图册 rows over %zu spirits / %zu tabs\n",
+              handbook_tasks_.size(), handbook_rows_.size(), handbook_base_rows_.size(),
+              handbook_rows_by_label_.size());
   std::printf("[catalog] %zu 资质 levels (1..%u), %zu 资质 exp items\n",
               intelligence_levels_.size(),
               intelligence_levels_.empty() ? 0u : intelligence_levels_.back().level,

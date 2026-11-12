@@ -347,6 +347,44 @@ inline constexpr uint32_t kPokedexBoxLightBase = 2001;  // + area (1..5)
 // `type` byte of a box row: 1 = counted on the normal tabs, 2 = on the 闪光 ones.
 inline constexpr uint8_t kPokedexBoxNormal = 1;
 inline constexpr uint8_t kPokedexBoxLight = 2;
+// 宝典 (精灵图册), M20_GERBOOK.md. Eight tabs, each addressed by the `type` byte
+// the window's buttons send:
+//   cs_gerBook_info 0x5AA1 {u8 type, u8 always-1} -> 0x5AA3
+//   cs_gerBook_task 0x5AA7 {}                     -> 0x5AA9
+//   cs_gerBook_commitTask 0x5AAA {u16 task id}    -> 0x5AAB
+// The reply ids are not request+1 (`ResponseCommandFor` has the table): the
+// client's own cs_/sc_ pairs are 0x5AA1/0x5AA3, 0x5AA7/0x5AA9, 0x5AAA/0x5AAB.
+inline constexpr uint16_t kCmdGerBookInfo = 0x5AA1;
+inline constexpr uint16_t kScGerBookInfo = 0x5AA3;
+inline constexpr uint16_t kCmdGerBookTask = 0x5AA7;
+inline constexpr uint16_t kScGerBookTask = 0x5AA9;
+inline constexpr uint16_t kCmdGerBookCommitTask = 0x5AAA;
+inline constexpr uint16_t kScGerBookCommitTask = 0x5AAB;
+// Tabs 2-7 send their own number; the two 限时 tabs send 'G' (0x47) and 'H' (0x48).
+// `PM_LayerGerHandBookMain::onButtonClick1..8 @0x16a3f00..0x16a4160` pass
+// 2,3,4,5,6,7,0x47,0x48 and `initConfig @0x13cdf94` files xml/ger_handbook rows by
+// `label_id`, so the mapping is type -> label: 2..7 -> itself, 0x47 -> 1,
+// 0x48 -> 8 (labels 1 and 8 have their own arrays at manager+0x108/+0x110).
+inline constexpr uint8_t kGerBookTypePink = 0x47;  // label 1
+inline constexpr uint8_t kGerBookTypeDark = 0x48;  // label 8
+inline constexpr uint8_t kGerBookTabs = 8;
+inline constexpr unsigned kGerBookTabTypes[kGerBookTabs] = {2, 3, 4, 5, 6, 7, kGerBookTypePink,
+                                                            kGerBookTypeDark};
+// `source_id` of an xml/ger_handbook_source row, shown as 来自【...】 in the detail
+// panel. 30 is its first row (来自【创建角色】) and is the only one that can be told
+// for a spirit this server never timestamped - 宝典 stores no obtain time, so
+// GerInfo.obtain_time goes out as 0 (see M20_GERBOOK.md §4).
+inline constexpr uint16_t kGerBookSourceCreated = 30;
+// `status` of 0x5AAB (sc_gerBook_commitTask @0x13d0f00): 0 = paid, then the task
+// id and the p_reward_info2 popup; 1 and 2 only pop a message.
+inline constexpr uint8_t kGerBookClaimOk = 0;
+inline constexpr uint8_t kGerBookClaimNotComplete = 1;
+inline constexpr uint8_t kGerBookClaimUnknown = 2;
+// xml/ger_handbook_task carries no reward column, so these are this server's
+// numbers (M20_GERBOOK.md §2.3): a task pays 10 钻石 and 5000 金币 per collect
+// unit, e.g. 1101 (18 forms) -> 180 钻石 + 90000 金币.
+inline constexpr uint32_t kGerBookGoldPerUnit = 5000;
+inline constexpr uint32_t kGerBookDiamondPerUnit = 10;
 // `xml/task` condition 300 = 等级达到 (value = the level). Every other condition
 // type needs a counter the server does not track yet (see M16_TASK.md §4), so
 // those tasks stay at 0 progress instead of silently paying out.
@@ -1125,6 +1163,11 @@ class World {
   void OnGatherManualInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGatherManualInfoForTag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGatherManualCollectDraw(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 宝典: 0x5AA1 answers one tab's owned rows out of xml/ger_handbook, 0x5AA7 the
+  // 83 collect tasks with their progress, 0x5AAA pays one of them.
+  void OnGerBookInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two
   // shared ones). Gated on the session having asked for 0x2D5A, because the frame
   // merges into the manager's list and there is nothing to merge into before it.

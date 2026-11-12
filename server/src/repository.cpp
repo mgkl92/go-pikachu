@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 27;
+constexpr int kSchemaVersion = 28;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -559,6 +559,21 @@ bool Repository::Migrate() {
     version = 27;
     if (!SetUserVersion(version)) return false;
   }
+  // v27 -> v28: 宝典 collect-task claims (M20 slice 1). xml/ger_handbook_task has
+  // 83 one-shot rows and no reward column, so the only stored state is "which
+  // task_id was paid"; progress is recomputed from the role's spirits on every
+  // 0x5AA7/0x5AAA.
+  if (version < 28) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS handbook_claim("
+              "role_id INTEGER NOT NULL,"
+              "task_id INTEGER NOT NULL,"
+              "claimed_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
+              "PRIMARY KEY(role_id, task_id))")) {
+      return false;
+    }
+    version = 28;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -655,6 +670,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadMails(&role);
   LoadDojangClears(&role);
   LoadPokedexBoxes(&role);
+  LoadHandbookClaims(&role);
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
@@ -898,6 +914,7 @@ bool Repository::SaveRole(Role& role) {
   const bool mails_ok = SaveMails(role);
   const bool dojang_ok = SaveDojangClears(role);
   const bool pokedex_ok = SavePokedexBoxes(role);
+  const bool handbook_ok = SaveHandbookClaims(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
@@ -905,7 +922,8 @@ bool Repository::SaveRole(Role& role) {
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
-      !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok) {
+      !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
+      !handbook_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -1055,6 +1073,31 @@ bool Repository::SavePokedexBoxes(const Role& role) {
     stmt.BindInt64(2, box_id);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save pokedex box failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadHandbookClaims(Role* role) {
+  Statement stmt(db_, "SELECT task_id FROM handbook_claim WHERE role_id=?1 ORDER BY task_id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->handbook_claims.insert(static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)));
+  }
+  return true;
+}
+
+bool Repository::SaveHandbookClaims(const Role& role) {
+  if (!role.handbook_claims_dirty) return true;
+  for (uint32_t task_id : role.handbook_claims) {
+    Statement stmt(db_,
+                   "INSERT INTO handbook_claim(role_id,task_id) VALUES(?1,?2) "
+                   "ON CONFLICT(role_id,task_id) DO NOTHING");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, task_id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save handbook claim failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }
