@@ -118,6 +118,7 @@ walk/move 同步）。
 | 2026-11-12 | 3 | **批 3 切片 3**：0x5AB6/0x5AB7 限时季（本地周窗口 → `isOpenLimitRank` 变真）、0x5AB8/0x5ABB 限时榜（`owned/797` + 精灵数组 + 同一套翻页）、0x5AAF/0x5AB1 与 0x5ABC/0x5ABD 两张奖励榜（降级为纯预览：格子没有 click selector）；真机四个页签全亮；顺手把排行聚合抽成 `GerBookRankOf`/`SortGerBookRank`/`SelfGerBookRankRow` 共用 | `a17a471` | 9 | 36–55 |
 | 2026-11-12 | 3 | **批 3 切片 4（宝典收尾）**：0x5AB2/0x5AB4 闪光能力 = 8 系别 × （拥有数 / 按 `xml/ger_handbook_flash` 门槛算的等级 / 每级 1%）；`catalog` 新增 `general.enchantType` 与 52 行 flash 表；真机验 level 0/1/2 三层分支；顺手给 `SerBuffer::WriteBytes` 加注释（它是 u16 长度前缀的 string writer，不是裸拼接，本轮踩过一次） | `cdda83b` | 10 | 35–54 |
 | 2026-11-12 | 4 | **批 4 前置（注入管线）**：`tools/frida_module_host.py` 数据驱动模块宿主（`tools/modules/*.json` + 游标式回包解码 + 浮动入口键 + `--press` 按名字点/`--expect` 断言/`--remove` 自净）；`mail/task/dex` 三模块用 JSON 逐字节复现 §9.1，新增 `home` 空骨架（0x5141 零值桩）证明加屏不改宿主 | 见 `git log` | 11 | 34–53 |
+| 2026-11-13 | 4 | **批 4 模块 1：家园主城**：`cs_home_info` 0x5141 → 0x5142（stage + 8 座建筑 cur/max + 悬赏胜率）、`cs_home_build` 0x5143 → 0x5144（5000×(级+1) 金币，结果码 1/2/3）+ schema v29（`homeland` / `homeland_build`）；服务端 id 1..8 ↔ 客户端 713/805/716/804/801/109/103/708 是直接 dump rodata 得到的；真机主城 `商店 LV.0 → LV.1`、重启仍在；vs 185 / pc 150 | 见 `git log` | 12 | 32–51 |
 
 > 会话结束的固定动作：更新本表 + `HANDOFF_NEXT.md` §1/§5/§8 + `NEXT_STEP.md` 追加证据；
 > 新模块写 `Mxx_*.md` 规格（本路线图只做索引，不塞细节）。

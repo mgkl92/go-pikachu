@@ -694,6 +694,9 @@ Interceptor.attach(drawScene, {
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
 ```
 
+`--fire cmd:reply[:payload]` 可以不用按钮直接发一帧（十六进制，payload 是裸字节，
+例如 `--fire 5143:5144:00000006`），用来试还没做成按钮的命令。
+
 `--press` 收的是**按钮上写的字**（`[ info ]` → `info`，`entry` 是浮动入口键），不是坐标：
 宿主把每个按钮的设计坐标从 JS 里读回来（`state().places`），自己换算设备坐标再 `input tap`。
 `--expect` 断言日志里出现过哪些回包名。
@@ -748,3 +751,7 @@ Interceptor.attach(drawScene, {
    `--press entry` 直接报「没有这个按钮」。
 3. **`--press` 的名字来自 label 而不是命令号**：`slug("[ info ]") -> info`，同一模块里
    label 重复时自动加 `_<cmd>` 后缀。
+4. **`rpc.exports` 里不能碰 cocos**：`--fire` 走 frida 的 JS 线程，在那里
+   `CCLabelTTF::setString` 直接 `abort was called`（就是 §9.2 第 1 条的另一个出口）。
+   所以 `fire` 只把日志行记进队列（`pushDeferred`），等回包 hook（跑在客户端自己的
+   线程上）一起渲染。

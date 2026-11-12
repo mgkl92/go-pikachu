@@ -339,15 +339,22 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-12 批 4 前置完成后）**：批 0–3 全关（宝典四个切片已收尾），
-**批 4 的注入管线已就位**：`tools/frida_module_host.py` + `tools/modules/*.json`，
-加一屏 = 加一个 JSON（`CLIENT_HARNESS.md` §10 是规格）。批 4 真正的第一个模块建议做
-**家园**：帧已经全解出来（`PM_HomeLandManager` 0x5141/0x5143/0x5145/0x514b/0x514d、
-`PM_HomeLandInterface` 0x4eed/0x4ef1/0x4ef5/0x4ef7），服务端现在全是零值桩；
-先做 `cs_home_info 0x5141 -> 0x5142`（u8,u16,u32×4）一座主殿 + 一条任务，
-把 `home.json` 从骨架变成真屏，再按「每 2 个一屏」推龙穴。
+**当前指针（2026-11-13 批 4 模块 1 收尾后）**：批 0–3 全关；批 4 的注入管线与**第一个模块
+（家园主城）**都已落地——`cs_home_info` 0x5141 / `cs_home_build` 0x5143 + schema v29，
+真机主城 `商店 LV.0 → LV.1` 就是这一帧渲染出来的（规格 `M21_HOMELAND.md`）。
 
-之后按 `PLAN_B.md` §3 是批 5 联机（批 4 的自建模块要 companion 注入管线，先不做）。
+下一步二选一，都按「一个模块 = 一个 `tools/modules/*.json` + 一组 handler」推：
+
+1. **家园种植/机器（`PM_HomeLandInterface` 0x4eed 家族）**：`cs_homestead_get_info` 0x4eed、
+   `cs_homestead_seeding` 0x4ef7、`cs_homestead_harvest` 0x4ef5、`cs_homestead_addenergy`
+   0x4eff、`cs_homestead_get_log` 0x4f02，表是 `xml/homeland`（机器/种子/等级都在里面）。
+   它和主城建筑是两套，但共用一个 `homeland` 表就能扩。这是家园真正的「玩法」。
+2. **龙穴（`PM_DragonManager` 0x3a0f / 0x3a11）**：跨服/公会之外的独立入口，帧少，
+   适合验证「第二个模块不用改宿主」。
+
+推荐先做 1：它把刚落的 `homeland` 表用起来，自建面板里能看到「种下去 → 成熟 → 收获」的
+时间推进，是最接近批 4 L2 判据「一屏能玩」的一块。做完再按「每 2 个一屏」推龙穴。
+之后按 `PLAN_B.md` §3 是批 5 联机。
 **三个已知残余**（都不阻塞路线）：
 
 1. 图鉴面板入口（`M17_POKEDEX.md` §4.6）：`PM_LayerPokedex::create` 只有战役层的
@@ -1196,7 +1203,22 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 4 前置：模块宿主，2026-11-12 23:2x–23:5x）**：**只动了工具，没动服务端**
+- **本轮（批 4 模块 1：家园主城，2026-11-12 23:5x–2026-11-13 00:2x）**：**改了服务端代码 +
+  schema**（`domain.hpp` 新增 `homeland_stage` / `homeland_win_rate` / `homeland_builds` /
+  `homeland_dirty`；`repository.cpp` **schema v29** 两张表 `homeland` + `homeland_build`
+  + Load/Save，进 `SaveRole` 同一事务；`catalog` 解析 `xml/buildings_up_level` 的等级数；
+  `world.hpp` 新增 4 个命令号 + `kHomeBuildLocalType`（rodata dump）+ 价格/结果码；
+  `world.cpp` 新增 `OnHomeInfo` / `OnHomeBuild`；`frame.hpp` 加 0x5141/0x5143；
+  `tools/modules/home.json` 变成真屏；`vertical_slice.py` 新增 28a/28b/28c；
+  `persistence_check.py` 新增 phase 37 + `SCHEMA_VERSION=29`）。
+  **`data/pkq.db` 已迁到 v29**（角色 1：`homeland=(1,1,0)`、`homeland_build=(1,4,1)`、
+  `(1,6,1)`；金币 42.76M，已花 5000+5000）。
+  **12381 跑的就是 HEAD 的二进制**（00:12 由 `pkill` + `tools/m5_launch.sh` 自己起的）。
+  基线全绿：build / self-test / ctest / vs **185 ×2** / pc **150**。
+  客户端**会话活着**，停在**主城**（商店显示 `LV.1`）。自建面板已 `--remove`。
+  **新坑：`--fire` 走 frida 的 JS 线程，那里调 `labelSet` 会 `abort was called`**，
+  宿主的 `fire` 因此改成只记账（`pushDeferred`），由回包 hook 一起渲染。
+- **上一轮（批 4 前置：模块宿主，2026-11-12 23:2x–23:5x）**：**只动了工具，没动服务端**
   （新增 `tools/frida_module_host.py` 与 `tools/modules/{mail,task,dex,home}.json`）。
   服务端二进制与 22:46 那次一样，`data/pkq.db` 没变，schema 仍 v28。
   客户端**会话活着**（pid 10536），停在宝典闪光能力页，自建面板已 `--remove` 拆干净。

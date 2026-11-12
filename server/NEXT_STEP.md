@@ -8451,3 +8451,72 @@ pid 不变、`logcat` 里 `FATAL|signal 11` 计数 0。
    先建入口键会被抹掉（`--press entry` 报「没有这个按钮」）。
 3. 关闭面板只能清 `TAGS[0..7]`（面板 + 按钮行），入口键在 `TAGS[8]`；而且要显式
    保留 `items['__entry__']`，否则收起后点不回来。
+
+---
+
+## 批 4 模块 1：家园主城（2026-11-13）
+
+自建面板的第一个真模块：从 `home.json` 空骨架（零值桩）变成「有等级、能升级、重启还在」。
+
+### 1. 反编译要点
+
+```bash
+python3 server/tools/proto_extract.py --code reverse/code --cmd 0x5141
+# 20801 -> 20802 (+1)，空体；调用点是 TK_SceneLoading::initDataOnFrame（加载就发）
+```
+
+`sc_home_info @0x13f5378` = `u8 stage` + `u16 n` + n×`{u32 服务端建筑id, u32 cur, u32 max}`
++ `u32 needDountyWinRate`。**关键陷阱**：客户端是「读 type → 在本地数组找同 type → 找到了才
+继续读 cur/max」，所以发一个客户端不认识的 type 会让整帧错位。
+
+服务端 id ↔ 客户端 id 是 `getLocalBuildTypeByServerBuildType` 里的 8 项 rodata 表
+（Ghidra 地址 − imageBase 0x100000 = 文件偏移，直接 dump）：
+
+| 服务端 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| 客户端 | 713 | 805 | 716 | 804 | 801 | 109 | 103 | 708 |
+| 名字 | 任务大厅 | 种植园 | 魔藤 | 行政大厅 | 扭蛋 | 商店 | 合成炉 | 时空要塞 |
+
+`xml/buildings_up_level` 每座 20 级（每级一张图标，所以**等级上限必须按表的行数**，
+不能自定），`maxLevel` 就是这么算的。
+
+`sc_home_build @0x13f5bf8` = `u8 result`；**只有 result==1 才跟 `u16 n` + 变更行**，
+其它值客户端只弹自己的提示。所以只需要回被改的那一座。
+
+### 2. 服务端
+
+- schema **v29**：`homeland(role_id PK, stage, win_rate)` +
+  `homeland_build(role_id, build_type, level, PK(role_id,build_type))`；没有行 = 0 级。
+- 存档跟着 `SaveRole` 的同一个事务（`homeland_dirty`）。
+- 价格是**本服自己的阶梯**：`5000 × (当前等级+1)` 金币（客户端价格表不复刻）；
+  结果码 1 成功 / 2 金币不足 / 3 已满级。
+- `stage` 固定 1（客户端拿它当自己表格的下标，`getNowState()` = `array[stage-1]`）。
+
+### 3. 证据
+
+协议级：28a（8 行、type 1..8、max 20）/ 28b（连升两级，5000 与 10000 金币）/
+28c（再查 info 一致）；`vertical_slice` **185**、`persistence_check` **150**。
+
+持久化 phase 37：停服时 SQL 种 `homeland(stage 3, win_rate 42)` + `homeland_build(1→2, 4→7)`，
+起服后 0x5142 原样读回；`0x5143 type=4` 升到 8 级、查库、SIGKILL 重启后再读仍是 8。
+
+真机：
+
+```
+[net] cmd=0x5141 in=0B -> out=103B                    ← 加载时就发
+<home_info 103B 01 00 08 … stage=1 count=8 type=1 level=0 max=20 … winRate=0>
+<home_build 15B 01 00 01 00 00 00 04 00 00 00 01 00 00 00 14 result=1>
+[world] home build role=1 type=4 level=1/20 cost=5000 gold=42759615
+主城：商店 LV.0 → LV.1（重开客户端后），扭蛋仍 LV.0
+```
+
+### 4. 坑与取舍
+
+1. **`WriteBytes` 又踩了一次**（同 M20 切片 4）：它写的是 u16 长度前缀的 string，
+   不是裸字节；`u16 count + 行` 的帧必须先收集再逐行写。
+2. **`--fire` 不能在 rpc 里渲染**：frida 的 JS 线程调 `labelSet` 直接
+   `abort was called`；宿主改成 `pushDeferred`，由回包 hook（客户端线程）一起渲染。
+3. **`SCHEMA_VERSION` 常量要跟着改**：`persistence_check.py` 里有两处断言写死版本号，
+   忘了改会连累签到那两条（症状是「dsign 奖励多了一个字段」，其实是版本号对不上）。
+4. 家园的**加成不生效**（`desc1/desc2` 的攻击/金币/扭蛋暴击没有接进战斗与掉落），
+   商店等级也没接进商品价格——都记在 `M21_HOMELAND.md` §4。
