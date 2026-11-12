@@ -389,11 +389,49 @@ inline constexpr uint8_t kTaskOpClaim = 2;
 // TK_DataPVPRank::getCanFight decides whether a row's 挑战 button is live:
 // with own rank > 6 the target must sit 1..5 places above us (0x1c76488).
 inline constexpr uint16_t kCmdPvpGetList = 0x2A31;
+
+// 转生 (rebirth). cs_role_can_transmigration (0x27b7) has an empty body and
+// sc_role_can_transmigration @0x1f3b130 reads SEVEN u32 into TK_RoleData:
+//   +0x1a8 getCanRoleRank      canRank: 1 = the 转生 button is live
+//   +0x1ac getBattleNormal     normal-page dungeons cleared
+//   +0x1b0 getBattleHard       hard-page dungeons cleared
+//   +0x1b4 getRoleRankNeedLevel threshold for the current rank band
+//   +0x1b8 getRoleRankNeedGer  mega spirits required
+//   +0x1bc getRoleRankNeedNormal normal dungeons required
+//   +0x1c0 getRoleRankNeedHard   hard dungeons required
+// PM_LayerMainTrainerRank::onResetWnd @0x17d8c00 renders them as
+// "(battleNormal/needNormal)", "(level%300/needLevel)" and "(megaGerNum/needGer)"
+// with a tick or a cross each, and copies canRank into its own +0x208, which is
+// what PM_LayerMainTrainerRank::onRankClicked @0x17d84ac checks before sending
+// the request. The panel is only asked for when getRoleRank() == 0
+// (PM_LayerFormationMain::init @0x1636a10), so a role that looks transmigrated
+// never sees the conditions at all.
+inline constexpr uint16_t kCmdRoleCanTransmigration = 0x27B7;
+// cs_role_do_transmigration (0x27b5, empty body) -> sc_role_do_transmigration
+// @0x1f3af80: one u32, 1 = success. The client then sets its own
+// getRoleRank (+0x1a4) to 1, getCanRoleRank to 2, shows a message and -- because
+// getRoleRank() == 1 -- re-requests cs_battle_progress, i.e. it expects the world
+// to have changed (the 转生 chapter list). The official requirement table is not
+// in any decoded file, so the model is ours and documented in M19_TRANSMIGRATION.md.
+inline constexpr uint16_t kCmdRoleDoTransmigration = 0x27B5;
+inline constexpr uint8_t kTransmigrationOk = 1;
+inline constexpr uint8_t kTransmigrationRefused = 2;
+// The three conditions the panel shows. needGer stays 0 because mega spirits are
+// not modelled yet: the client compares 0 < megaGerNum, so a 0 requirement always
+// draws its tick without the server having to know the count.
+inline constexpr uint32_t kRoleRankNeedLevel = kMaxLevel;  // reach the level cap
+inline constexpr uint32_t kRoleRankNeedGer = 0;
+inline constexpr uint32_t kRoleRankNeedNormal = 1;  // one normal dungeon cleared
+// 道馆 chapters from here on belong to the second story block: their table
+// `lockdesc` says 通关转生后普通副本第N章解锁, and this server has one chapter set,
+// so the stand-in for "the post-转生 story" is role_rank > 0 (M19.md §3).
+inline constexpr uint32_t kDojangFirstTransmigrationChapter = 11;
 // The panel's 「剩余次数: %d/15」 line reads TK_RoleData::getPVPTimes (+0xf0),
 // and 15 is hard-coded by PM_ChampionshipFunctionDialog::init @0x1205af4.
-// The snapshot carries it as field 20 (setPVPTimes) and the rank as field 55
-// (setRoleRank, +0xa0). sc_role_update_pvptimes (0x2784) rewrites
-// {u16 times, u32 next refill time} at runtime (13.2).
+// The snapshot carries it as field 20 (setPVPTimes); the 当前排名 number the panel
+// shows is the 0x2A32 head, NOT a snapshot field (field 55 is setRoleRank =
+// 转生 rank, +0x1a4 -- see kCmdRoleDoTransmigration). sc_role_update_pvptimes
+// (0x2784) rewrites {u16 times, u32 next refill time} at runtime (13.2).
 inline constexpr uint16_t kArenaDailyTimes = 15;
 // Everyone starts in the > 6 bracket, which is also the branch where the
 // client appends the player's own TK_DataPVPRank to the list (0x1c7699c).
@@ -978,6 +1016,10 @@ class World {
   // 提升资质: spends the material item + the sacrificed spirit and raises the
   // target's 资质 level.
   void OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 转生: the 训练师RANK panel's conditions (0x27b7 -> 0x27b8) and its confirm
+  // button (0x27b5 -> 0x27b6).
+  void OnRoleCanTransmigration(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleDoTransmigration(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);

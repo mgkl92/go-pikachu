@@ -128,7 +128,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -183,6 +183,8 @@ CMD_GER_INFO = 0x28A1
 CMD_GER_EAT = 0x28B6
 CMD_GER_UP_RANK = 0x28B8
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
+CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
+CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
 CMD_GER_UP_INTELLIGENCE = 0x2900
 CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 GER_INTELLIGENCE_ITEM = 20326      # 资质道具, ten per upgrade
@@ -1192,20 +1194,21 @@ def main() -> int:
 
         print("phase 15: arena rank round-trips and survives a restart")
         # cs_pvp_get_list (0x2A31) heads its frame with 当前排名 and tails it with
-        # 历史最高 (both u16), and the arena panel's 当前排名 line reads the role
-        # snapshot's setRoleRank slot (+0xa0 -> field 55). Both live in the role
-        # row (schema v16), so writing the database and restarting must show up
-        # in the snapshot and in the list.
+        # 历史最高 (both u16), and that is the only place the arena panel gets the
+        # number from (TK_DataPVPManager+0x18). Both live in the role row
+        # (schema v16), so writing the database and restarting must show up in the
+        # list -- and must NOT leak into the snapshot's field 55, which is
+        # TK_RoleData::setRoleRank (+0x1a4) = the 转生 rank.
         client = login(args.port, account)
         before_snap = role_snapshot(client)
         before_rank, before_rows, before_best, _ = pvp_get_list(client)
         client.close()
         failures += not step(
             "a fresh role starts at rank 2000 with a five-row ladder",
-            before_snap["pvp_rank"] == 2000 and before_rank == 2000
+            before_snap["role_rank"] == 0 and before_rank == 2000
             and before_best == 2000 and [row["rank"] for row in before_rows]
             == [1999, 1998, 1997, 1996, 1995],
-            f"snapshot={before_snap['pvp_rank']} rank={before_rank} "
+            f"role_rank={before_snap['role_rank']} rank={before_rank} "
             f"best={before_best} rows={[row['rank'] for row in before_rows]}")
         server.kill()
         con = sqlite3.connect(args.db)
@@ -1219,11 +1222,11 @@ def main() -> int:
         after_rank, after_rows, after_best, _ = pvp_get_list(client)
         client.close()
         failures += not step(
-            "the stored arena rank reaches both the snapshot and 0x2A32",
-            after_snap["pvp_rank"] == 1234 and after_rank == 1234
+            "the stored arena rank reaches 0x2A32 and leaves the 转生 slot alone",
+            after_snap["role_rank"] == 0 and after_rank == 1234
             and after_best == 1200
             and [row["rank"] for row in after_rows] == [1233, 1232, 1231, 1230, 1229],
-            f"snapshot={after_snap['pvp_rank']} rank={after_rank} "
+            f"role_rank={after_snap['role_rank']} rank={after_rank} "
             f"best={after_best} rows={[row['rank'] for row in after_rows]}")
 
         print("phase 16: arena attempts and rank survive a restart")
@@ -1235,18 +1238,19 @@ def main() -> int:
         arena = pvp_fight(client, target["role_id"], target["rank"])
         after_fight = role_snapshot(client)
         expected_rank = target["rank"] if arena["win"] == 1 else 1234
+        wire_rank = pvp_get_list(client)[0]   # the panel's 当前排名 is the list head
         client.close()
         failures += not step(
             "cs_pvp_fight spends an attempt, moves the rank and pays 奖章/徽章",
             before_fight["pvp_times"] == 15 and arena["status"] == 1
             and arena["trailing"] == 0 and len(arena["fighters"]) == 3
             and after_fight["pvp_times"] == 14
-            and after_fight["pvp_rank"] == expected_rank
+            and wire_rank == expected_rank
             and after_fight["pvp_point"] == before_fight["pvp_point"] + arena["medal"]
             and after_fight["badge"] == before_fight["badge"] + arena["badge"],
             f"status={arena['status']} win={arena['win']} fighters={len(arena['fighters'])}"
             f" trailing={arena['trailing']} times={after_fight['pvp_times']} "
-            f"rank=1234->{after_fight['pvp_rank']} want={expected_rank} "
+            f"rank=1234->{wire_rank} want={expected_rank} "
             f"medal={arena['medal']} badge={arena['badge']}")
         server.kill()
         server.start()
@@ -2612,6 +2616,65 @@ def main() -> int:
         failures += not step(
             "the 资质 level survives a restart",
             again_echo == ger_uid and again_rows == 2, f"echo={again_echo} rows={again_rows}")
+        # phase 34: 转生 (M19). The 训练师RANK panel needs level >= the cap and one
+        # cleared normal dungeon; the reward is rank 1, which is what role_info
+        # field 55 (setRoleRank, TK_RoleData+0x1a4) has to carry afterwards and
+        # what opens 道馆 11-16 (their lockdesc says 通关转生后普通副本第N章).
+        server.stop()
+        con = sqlite3.connect(args.db)
+        role_id = con.execute("SELECT id FROM role WHERE name = ?",
+                              (account,)).fetchone()[0]
+        con.execute("UPDATE role SET level = 50 WHERE id = ?", (role_id,))
+        con.execute("INSERT OR REPLACE INTO dungeon_clear"
+                    "(role_id, dungeon_id, stars, best_rounds) VALUES (?, ?, 3, 1)",
+                    (role_id, DUNGEON_1))
+        # The dojang chain has to be satisfied up to chapter 10, otherwise 11 is
+        # locked for the chain reason and the rank gate cannot be observed.
+        for chapter_id in range(1, 11):
+            con.execute("INSERT OR REPLACE INTO dojang_clear(role_id, chapter_id) "
+                        "VALUES (?, ?)", (role_id, chapter_id))
+        con.execute("UPDATE role SET role_rank = 0 WHERE id = ?", (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+
+        client = login(args.port, account)
+        can = Reader(client.call(CMD_ROLE_CAN_TRANSMIGRATION).payload)
+        slots = [can.u32() for _ in range(7)]
+        before = dojang_info(client)[2]
+        snap = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "a capped role with one clear may transmigrate",
+            slots[0] == 1 and slots[1] >= 1 and slots[3] == 50 and slots[5] == 1
+            and snap["role_rank"] == 0 and before[10] == (11, 1),
+            f"slots={slots} rank={snap['role_rank']} chapter11={before[10]}")
+
+        client = login(args.port, account)
+        status = Reader(client.call(CMD_ROLE_DO_TRANSMIGRATION).payload).u32()
+        after = dojang_info(client)[2]
+        rank_after = role_snapshot(client)["role_rank"]
+        again = Reader(client.call(CMD_ROLE_CAN_TRANSMIGRATION).payload).u32()
+        client.close()
+        failures += not step(
+            "cs_role_do_transmigration raises the rank and opens 道馆 11",
+            status == 1 and rank_after == 1 and after[10] == (11, 2) and again == 0,
+            f"status={status} rank={rank_after} chapter11={after[10]} canAgain={again}")
+
+        con = sqlite3.connect(args.db)
+        stored = con.execute("SELECT role_rank FROM role WHERE id = ?",
+                             (role_id,)).fetchone()[0]
+        con.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        persisted_rank = role_snapshot(client)["role_rank"]
+        persisted_dojang = dojang_info(client)[2]
+        client.close()
+        failures += not step(
+            "the 转生 rank survives a restart and keeps 道馆 11 open",
+            stored == 1 and persisted_rank == 1 and persisted_dojang[10] == (11, 2),
+            f"db={stored} wire={persisted_rank} chapter11={persisted_dojang[10]}")
     finally:
         server.stop()
 

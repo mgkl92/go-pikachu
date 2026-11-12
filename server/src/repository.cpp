@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 25;
+constexpr int kSchemaVersion = 26;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -534,6 +534,16 @@ bool Repository::Migrate() {
     version = 25;
     if (!SetUserVersion(version)) return false;
   }
+  // v25 -> v26: 转生 rank on the role. role_info field 55 (`setRoleRank`,
+  // TK_RoleData+0x1a4) carries it, the 训练师RANK panel needs it to offer 转生, and
+  // 道馆 11-16 open one rank later. Legacy rows are 0 = never transmigrated.
+  if (version < 26) {
+    if (!Exec("ALTER TABLE role ADD COLUMN role_rank INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    version = 26;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -593,7 +603,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   Statement stmt(db_,
                  "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
                  "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
-                 "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent "
+                 "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank "
                  "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1");
   stmt.BindInt64(1, account_id);
   if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
@@ -619,6 +629,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   role.badge = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 16));
   role.pvp_point = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 17));
   role.nanm_buff_percent = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 18));
+  role.role_rank = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 19));
 
   LoadGers(&role);
   LoadItems(&role);
@@ -842,7 +853,7 @@ bool Repository::SaveRole(Role& role) {
                  "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,"
                  "highest_stage=?6,energy_updated_at=?7,energy_buy_times=?8,"
                  "guide_state=?9,pvp_rank=?10,pvp_best_rank=?11,pvp_day=?12,pvp_used=?13,"
-                 "badge=?14,pvp_point=?15,nanm_buff_percent=?16 WHERE id=?17");
+                 "badge=?14,pvp_point=?15,nanm_buff_percent=?16,role_rank=?17 WHERE id=?18");
   stmt.BindInt(1, role.level);
   stmt.BindInt64(2, role.exp);
   stmt.BindInt64(3, role.gold);
@@ -859,7 +870,8 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt64(14, static_cast<int64_t>(role.badge));
   stmt.BindInt64(15, role.pvp_point);
   stmt.BindInt(16, role.nanm_buff_percent);
-  stmt.BindInt64(17, role.id);
+  stmt.BindInt64(17, role.role_rank);
+  stmt.BindInt64(18, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);

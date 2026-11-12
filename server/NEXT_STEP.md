@@ -7877,3 +7877,54 @@ u16 命格行`。旧表是线性扫描（把失败路径重复的读也数了，
 5. `TK_GerManager` 的 `std::map` 在 **+0x168**（不是 +0x160）：
    color@+0、parent@+8、left@+0x10、right@+0x18、count@+0x20，节点 key@+0x20 /
    `GerData*`@+0x28。
+
+---
+
+## 2026-11-12 批 1 转生：命令、模型、道馆 11–16，以及一个把"转生等级"当成"竞技场排名"的 bug
+
+规格 `M19_TRANSMIGRATION.md`。全部从反编译读出，真机只做回归。
+
+**1. 命令**：`cs_role_can_transmigration` **0x27B7** → `0x27B8`（**7 × u32**：
+canRank / battleNormal / battleHard / needLevel / needGer / needNormal / needHard，
+`TK_RoleData+0x1a8..+0x1c0`）；`cs_role_do_transmigration` **0x27B5** → `0x27B6`
+（一个 u32，**1 = 成功**）。
+
+**2. 先修的真 bug（重要）**：`sc_role_info` 第 55 个字段是
+`TK_RoleData::setRoleRank = +0x1a4`，也就是**转生等级**；我们一直往里写
+`role.pvp_rank`。frida 实测：
+
+```
+修前 {role_rank: 1996, can_rank: 0, ...}     ← 1996 就是 pvp_rank
+修后 {role_rank: 0,    can_rank: 1, battle_normal: 27, need=(50,0,1,0)}
+```
+
+客户端以为已经转生过 ~2000 次，于是 `PM_LayerFormationMain::init` 那句
+"`getRoleRank()==0` 才问 0x27B7"永远不成立——**转生面板的条件从来不会被请求**。
+竞技场面板的「当前排名」读的是 `0x2A32` 帧头（`TK_DataPVPManager+0x18`），
+不走快照，所以把第 55 槽改成 `role.role_rank`（schema **v26**）不影响竞技场；
+`persistence_check` 阶段 15 现在断言"改库里的 pvp_rank 只影响 0x2A32"。
+
+**3. 模型**（官方要求表不在任何 decoded 文件里，所以写死在 `world.hpp` 并写明）：
+`needLevel = 50`（= `cs_version` 的等级上限）、`needNormal = 1`、
+`needGer = 0`（mega 精灵未建模，客户端判 `0 < megaGerNum`，0 恒显示勾）、
+`needHard = 0`。`battleNormal/battleHard` 用 `StageProto.page` 分组统计已通关副本。
+
+**4. 道馆 11–16**：表里 11–16 的 `lockdesc` 是「通关**转生后**普通副本第N章解锁」，
+而客户端只是把服务端下发的 state 画出来（`PM_DojangManager::getChapterState` 就是读
+那份 map），所以门槛在服务端：`chapter.id >= 11` 额外要求 `role_rank > 0`。
+我们只有一套章节，用"已转生"代表"进入第二段剧情"，见 `M19` §2.3。
+
+**5. 真机读数**（15:2x–15:4x，库里播等级 50 + 副本 + 道馆 1–10）：
+
+| 时刻 | 客户端 | 服务端 |
+|---|---|---|
+| 登录 | `role_rank=0`（修前 1996） | — |
+| 队伍页 init | 7 槽 = `can 1 / normal 27 / hard 0 / need (50,0,1,0)` | `can_transmigration ... can=1` |
+| 发 0x27B5 | `role_rank` 0→1、`can_rank` →2 | `do_transmigration role=1 rank 0 -> 1` |
+| 再拉 0x27F5 | 道馆 state：1–10=3、**11=2**、12–16=1 | — |
+
+**没做到的**：训练师页那个「转生」按钮本身没点到（`PM_LayerMainTrainerRank` 由
+`PM_LayerFormationTrainerEquip::onServerMsgRecv` 在 0x27b8 时创建，而这一轮没在场景树里
+定位到"训练师装备"那个 tab——两排 tab 的 label 与 `resetMenuSelect` 索引对不上）。
+本轮用客户端自己的发送函数 `TK_RoleData::cs_role_do_transmigration` 代替了那次点击
+（按钮回调就是它，唯一守卫 `+0x208 == 1` 即 canRank==1，已验）。下一个会话补一次点击。

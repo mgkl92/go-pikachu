@@ -135,12 +135,19 @@ struct Role {
   // (cs_role_get_guide_state, 0x27A9). 0 = never reported, 189 = the client's own
   // "skipped" marker; the value is opaque here and only round-trips.
   uint16_t guide_state = 0;
-  // 竞技场 ladder position (schema v16). `pvp_rank` is what the arena panel
-  // calls 当前排名 (TK_RoleData+0xa0 via role_info field 55) and what the 0x2A32
-  // list frame heads with; `pvp_best_rank` is 历史最高. Both are u16 on the wire
-  // and start at kArenaDefaultRank (2000).
+  // 竞技场 ladder position (schema v16). `pvp_rank` is what the 0x2A32 list frame
+  // heads with and what the panel calls 当前排名 (it keeps it in
+  // TK_DataPVPManager+0x18, NOT in the role snapshot); `pvp_best_rank` is
+  // 历史最高. Both are u16 on the wire and start at kArenaDefaultRank (2000).
   uint16_t pvp_rank = 2000;
   uint16_t pvp_best_rank = 2000;
+  // 转生 rank (schema v26). This is what role_info field 55 (`setRoleRank`) really
+  // is: TK_RoleData::getRoleRank/setRoleRank sit at +0x1a4, the 训练师RANK panel
+  // reads it to decide whether to offer 转生, and sc_role_do_transmigration writes
+  // 1 into it. It used to be filled with pvp_rank, which left the client convinced
+  // the role had already transmigrated ~2000 times (measured: +0x1a4 = 1996), so
+  // it never even asked cs_role_can_transmigration.
+  uint32_t role_rank = 0;
   std::vector<Ger> gers;
   std::vector<ItemStack> items;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating

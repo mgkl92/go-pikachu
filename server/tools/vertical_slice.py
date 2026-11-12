@@ -179,6 +179,9 @@ CMD_GER_EAT = 0x28B6
 CMD_GER_UP_RANK = 0x28B8
 # 资质确认 0x2900 -> 0x2901 {u8 status, [u64 uid, u8 lv, u64 exp]}
 CMD_GER_UP_INTELLIGENCE = 0x2900
+# 转生: conditions 0x27B7 -> 0x27B8 (7 x u32), confirm 0x27B5 -> 0x27B6 (u32).
+CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
+CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
 GER_INTELLIGENCE_ITEM = 20326   # 资质道具, ten per upgrade
 GER_INTELLIGENCE_EXP_ITEM = 20327  # 资质经验道具 (+5000 万分比)
 EXP_POTION_ITEM = 32128      # 经验果, the five the role is created with
@@ -595,7 +598,11 @@ def role_snapshot(client: "Client") -> dict:
     r.u16(); r.u16(); r.u32(); r.u32()                # 48..51
     snap["first_ger"] = r.u16()                       # 52 setFirstGerID
     r.u32(); r.u32()                                  # 53, 54
-    snap["pvp_rank"] = r.u32()                        # 55 setRoleRank (+0xa0)
+    # 55 setRoleRank is TK_RoleData+0x1a4, i.e. the 转生 rank -- NOT the arena
+    # position (the panel's 当前排名 is the head of the 0x2A32 list). Filling this
+    # with pvp_rank made the client believe the role had already transmigrated, so
+    # it never asked for the 转生 conditions at all.
+    snap["role_rank"] = r.u32()                       # 55 setRoleRank (+0x1a4)
     r.u32(); r.u8()                                   # 56, 57
     r.u32(); r.u32(); r.u32(); r.u32(); r.u32()       # 58..62
     snap["pos"] = r.pos
@@ -1336,9 +1343,9 @@ def run(port: int, account: str) -> bool:
         f"rank={arena_rank} best={arena_best} consumed={arena_consumed} "
         f"rows={[(row['rank'], row['level'], row['name'], row['fight_power']) for row in arena_rows]}")
     failures += not step(
-        "role_info carries 剩余次数 15/15 and 当前排名 2000",
-        snap["pvp_times"] == 15 and snap["pvp_rank"] == 2000,
-        f"pvp_times={snap['pvp_times']} pvp_rank={snap['pvp_rank']}")
+        "role_info carries 剩余次数 15/15 and 转生 rank 0",
+        snap["pvp_times"] == 15 and snap["role_rank"] == 0,
+        f"pvp_times={snap['pvp_times']} role_rank={snap['role_rank']}")
 
     # 4. ger list
     # TK_GerManager::sc_ger_info @0x1eaf2c8 reads u16 a, u16 b, u16 count with no
@@ -1444,6 +1451,32 @@ def run(port: int, account: str) -> bool:
         and all(state == 1 for _, state in dj_chapters),
         f"sweep={sweep_left} bought={dj_bought} canBuy={dj_can_buy} "
         f"chapters={dj_chapters} trailing={dj_trailing}")
+
+    # 6c-bis. 转生 (M19). sc_role_can_transmigration @0x1f3b130 reads seven u32:
+    # canRank, battleNormal, battleHard, needLevel, needGer, needNormal, needHard.
+    # PM_LayerMainTrainerRank::onResetWnd prints three of them as (have/need)
+    # pairs; canRank is what enables its confirm button. A fresh role is level 1
+    # with nothing cleared, so it cannot transmigrate yet.
+    r = Reader(client.call(CMD_ROLE_CAN_TRANSMIGRATION).payload)
+    can_rank, battle_normal, battle_hard, need_level, need_ger, need_normal, need_hard = (
+        r.u32(), r.u32(), r.u32(), r.u32(), r.u32(), r.u32(), r.u32())
+    failures += not step(
+        "cs_role_can_transmigration answers the seven condition slots",
+        can_rank == 0 and battle_normal == 0 and battle_hard == 0
+        and need_level == 50 and need_ger == 0 and need_normal == 1 and need_hard == 0
+        and r.pos == len(r.data),
+        f"can={can_rank} normal={battle_normal} hard={battle_hard} "
+        f"need=({need_level},{need_ger},{need_normal},{need_hard})")
+    r = Reader(client.call(CMD_ROLE_DO_TRANSMIGRATION).payload)
+    do_status = r.u32()
+    failures += not step(
+        "cs_role_do_transmigration refuses a role below the level cap",
+        do_status == 2 and r.pos == len(r.data), f"status={do_status}")
+    failures += not step(
+        "a refused 转生 leaves the rank at 0 and the dojang chain gated",
+        role_snapshot(client)["role_rank"] == 0
+        and dojang_info(client)[2][10] == (11, 1),
+        f"rank={role_snapshot(client)['role_rank']} chapter11={dojang_info(client)[2][10]}")
 
     # 6d. The fight is only legal for the chapter the chain has opened: a locked
     # one answers a non-1 status and PM_DojangManager::sc_battle_dojang_fight

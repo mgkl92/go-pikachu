@@ -201,6 +201,19 @@ uint32_t NextEnergyTime(const Role& role) {
   return static_cast<uint32_t>(role.energy_updated_at + kEnergyRegenSeconds);
 }
 
+// How many dungeons of one difficulty page (1 = chapterlist, 2 = chapterlist2,
+// 4 = chapterlist3) the role has cleared. 转生's "battleNormal/battleHard" lines
+// are these two counts (TK_RoleData+0x1ac/+0x1b0).
+uint32_t ClearedDungeonsOnPage(const Catalog& catalog, const Role& role, uint16_t page) {
+  uint32_t cleared = 0;
+  for (const DungeonProto& dungeon : catalog.dungeons()) {
+    const StageProto* chapter = catalog.FindStage(dungeon.chapter_id);
+    if (chapter == nullptr || chapter->page != page) continue;
+    if (role.DungeonStars(dungeon.id) != 0) ++cleared;
+  }
+  return cleared;
+}
+
 bool ChapterCompleted(const Role* role, const Catalog& catalog, const StageProto& chapter) {
   const std::vector<uint32_t>& dungeons = catalog.DungeonsOfChapter(chapter.id);
   if (dungeons.empty()) return false;
@@ -1134,6 +1147,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerInfo: OnGerInfo(session, in, out); break;
     case kCmdGerIntelligencePreview: OnGerIntelligencePreview(session, in, out); break;
     case kCmdGerUpIntelligence: OnGerUpIntelligence(session, in, out); break;
+    case kCmdRoleCanTransmigration: OnRoleCanTransmigration(session, in, out); break;
+    case kCmdRoleDoTransmigration: OnRoleDoTransmigration(session, in, out); break;
     case kCmdGerEat: OnGerEat(session, in, out); break;
     case kCmdGerUpRank: OnGerUpRank(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
@@ -1339,9 +1354,13 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
                                   : static_cast<uint16_t>(role.gers.front().type_id));  // 52 setFirstGerID
   out->WriteU32(0);                                      // 53 setTicket
   out->WriteU32(0);                                      // 54 setFlyStone
-  // 55 setRoleRank (+0xa0) is 当前排名 on the arena panel and the u16
-  // TK_DataPVPManager+0x18 the 0x2A32 frame repeats.
-  out->WriteU32(role.pvp_rank);                           // 55 setRoleRank +0xa0
+  // 55 setRoleRank (+0x1a4) is the 转生 rank, NOT the arena position: the arena
+  // panel's 当前排名 is the head of the 0x2A32 list and lives in
+  // TK_DataPVPManager+0x18. Writing pvp_rank here (as this used to) left the
+  // client believing the role had transmigrated ~2000 times, which hid the whole
+  // 训练师RANK flow (PM_LayerFormationMain::init only asks for the conditions when
+  // getRoleRank() == 0). Measured on device: TK_RoleData+0x1a4 read back 1996.
+  out->WriteU32(role.role_rank);                          // 55 setRoleRank +0x1a4
   out->WriteU32(0);                                      // 56 setsGoldTotalPaid
   out->WriteU8(0);                                       // 57 setsvipLevel
   out->WriteU32(0);                                      // 58 setPracticelandScore
@@ -1800,6 +1819,62 @@ void World::OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // and does not dispatch when pushed -- see the 0x27CB note in world.hpp), so all
   // this push does is rebuild the 体力 label from the snapshot's value.
   PushEnergy(session);
+}
+
+void World::OnRoleCanTransmigration(SessionState* session, SerBuffer* in,
+                                       SerBuffer* out) {
+  (void)in;  // cs_role_can_transmigration has an empty body
+  // sc_role_can_transmigration @0x1f3b130: seven u32 into TK_RoleData+0x1a8..+0x1c0.
+  // The panel prints three of them as (have/need) pairs and copies canRank into
+  // its own +0x208, which gates the confirm button.
+  const Role* role = RoleOf(session);
+  const uint32_t cleared_normal = role == nullptr ? 0 : ClearedDungeonsOnPage(*catalog_, *role, 1);
+  const uint32_t cleared_hard = role == nullptr ? 0 : ClearedDungeonsOnPage(*catalog_, *role, 2);
+  const uint32_t level = role == nullptr ? 0 : role->level;
+  const uint32_t rank = role == nullptr ? 0 : role->role_rank;
+  const bool can = rank == 0 && level >= kRoleRankNeedLevel &&
+                   cleared_normal >= kRoleRankNeedNormal;
+  out->WriteU32(can ? 1 : 0);       // +0x1a8 canRoleRank
+  out->WriteU32(cleared_normal);    // +0x1ac battleNormal
+  out->WriteU32(cleared_hard);      // +0x1b0 battleHard
+  out->WriteU32(kRoleRankNeedLevel);   // +0x1b4 needLevel
+  out->WriteU32(kRoleRankNeedGer);     // +0x1b8 needGer
+  out->WriteU32(kRoleRankNeedNormal);  // +0x1bc needNormal
+  out->WriteU32(0);                    // +0x1c0 needHard (no hard-page gate)
+  std::printf("[world] role can_transmigration role=%lld rank=%u level=%u/%u "
+              "normal=%u/%u hard=%u can=%d\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id), rank, level,
+              kRoleRankNeedLevel, cleared_normal, kRoleRankNeedNormal, cleared_hard,
+              can ? 1 : 0);
+}
+
+void World::OnRoleDoTransmigration(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_role_do_transmigration has an empty body
+  // sc_role_do_transmigration @0x1f3af80 reads one u32; 1 is the only value that
+  // moves the client to "transmigrated" (it then sets getRoleRank()=1 and
+  // re-requests cs_battle_progress, which is what re-renders the chapter list and
+  // the 道馆 gate). Everything else just shows a message.
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU32(kTransmigrationRefused);
+    return;
+  }
+  const uint32_t cleared_normal = ClearedDungeonsOnPage(*catalog_, *role, 1);
+  const bool can = role->role_rank == 0 && role->level >= kRoleRankNeedLevel &&
+                   cleared_normal >= kRoleRankNeedNormal;
+  if (!can) {
+    out->WriteU32(kTransmigrationRefused);
+    std::printf("[world] role do_transmigration role=%lld refused rank=%u level=%u/%u "
+                "normal=%u/%u\n",
+                static_cast<long long>(role->id), role->role_rank, role->level,
+                kRoleRankNeedLevel, cleared_normal, kRoleRankNeedNormal);
+    return;
+  }
+  role->role_rank += 1;
+  repository_->SaveRole(*role);
+  out->WriteU32(kTransmigrationOk);
+  std::printf("[world] role do_transmigration role=%lld rank 0 -> %u\n",
+              static_cast<long long>(role->id), role->role_rank);
 }
 
 void World::OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -3321,12 +3396,19 @@ uint8_t World::DojangChapterState(const Role* role, uint32_t chapter_id) const {
   // The chain walks the table in row order: the first chapter needs the feature
   // gate, every later one needs its predecessor beaten. Beating a chapter never
   // closes the ones behind it, so the walk only ever opens forward.
+  //
+  // Chapters 11-16 are the second story block: their `lockdesc` says
+  // 通关转生后普通副本第N章解锁, and this server has only one chapter set, so the
+  // stand-in for "the post-转生 story" is the 转生 rank itself. Before the first
+  // 转生 they stay locked even when chapter 10 has been beaten (M19.md §3).
+  const uint32_t gate_rank = role == nullptr ? 0 : role->role_rank;
   bool open = DojangFeatureOpen(role);
   for (const DojangChapterProto& chapter : catalog_->dojang_chapters()) {
     const bool passed = role != nullptr && role->DojangCleared(chapter.id);
+    const bool rank_ok = chapter.id < kDojangFirstTransmigrationChapter || gate_rank > 0;
     if (chapter.id == chapter_id) {
       if (passed) return kDojangStatePassed;
-      return open ? kDojangStateOpen : kDojangStateLocked;
+      return (open && rank_ok) ? kDojangStateOpen : kDojangStateLocked;
     }
     open = passed;
   }

@@ -28,7 +28,7 @@
 `role_daily` + 条件 `131` 买体力 / `145` 消耗钻石；**世界首领时段** `3004`/`3003`
 + `PKQ_DAILY_CLOCK`；**任务变化推送** 0x4E8C，计数器一动就推受影响的日常行 /
 20 个宝箱行，开着的面板和宝箱当场刷新，不用冷启动；顺带修了日常任务隔天重领
-不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v25**。
+不重写 `task.day` 会导致每天无限领的 bug，规格 `M16_TASK.md`）；当前 schema **v26**。
 **M17 图鉴收藏切片 1 已落地**（`cs_gather_manual_info` 0x2D59 → 0x2D5A：83 条收集任务 +
 四个宝箱标记；`cs_gather_manual_info_for_tag` 0x2D54 → 0x2D55：一个 tab 的形态位图），
 只读、schema 不变；协议 160 条断言全绿，真机用 `tools/frida_pokedex_state.py` 验过
@@ -51,6 +51,21 @@
    删祭品（`0x28b9` 不需要，它自己删）。
 3. **精灵记录是 78 字节，不是 151**（旧表是线性扫描把失败路径的读也数了）：前 54 字节
    偏移一样，所以单精灵一直看着对；**两只精灵时第二只会错位**，本轮播第二只才暴露。
+
+**M19 批 1（转生）已落地**：`cs_role_can_transmigration` 0x27B7 → 0x27B8
+（7×u32：canRank / battleNormal / battleHard / needLevel / needGer / needNormal /
+needHard）+ `cs_role_do_transmigration` 0x27B5 → 0x27B6（u32，**1 = 成功**），
+schema **v26** 的 `role.role_rank`；**道馆 11–16 现在要求 `role_rank > 0`**
+（表里它们的 `lockdesc` 就是「通关转生后普通副本第N章解锁」）。规格
+`M19_TRANSMIGRATION.md`。
+**顺手修了一个真 bug**：`sc_role_info` 第 55 个字段是 `TK_RoleData::setRoleRank`
+（+0x1a4）= **转生等级**，我们一直往里写 `pvp_rank`；frida 读回来是
+`role_rank = 1996`，于是客户端以为早就转生过，`PM_LayerFormationMain::init` 那句
+"rank==0 才问 0x27B7"永远不成立，转生面板的条件从来不会被请求。竞技场「当前排名」
+读的是 `0x2A32` 帧头，不走快照，所以改它不影响竞技场。真机读数：修后
+`role_rank=0 / can_rank=1 / need=(50,0,1,0)`，发一次 0x27B5 后 `role_rank=1`、
+道馆 state 11 从 1 变 2。**注意**：官方要求表不在任何 decoded 文件里，
+`needLevel=50 / needNormal=1 / needGer=0` 是我们写明的模型。
 
 **批 0 第二刀（成长确认命令）已落地**：升级 `cs_ger_eat` 0x28B6 → `sc_ger_eat`
 0x28B7（`{u64 uid, u32 berry, u32 n}`，每果 100 经验、按 `100+50*level` 升级）与
@@ -282,8 +297,15 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-12 批 0 收尾后）**：批 0 已关，下一刀按 `PLAN_B.md` §3 的顺序是
-**批 1 转生**（解锁道馆 11–16）。侦察入口（不要猜、不要播材料试）：
+**当前指针（2026-11-12 批 1 收尾后）**：批 0、批 1 都已关，下一刀按 `PLAN_B.md` §3 是
+**批 2 图鉴切片 2**（比转生小：`0x2D5B` 领取已在协议里，缺 state 枚举、`pokedex_reward`
+映射、推送；见 `M17_POKEDEX.md` §4）。之后是批 3 宝典、批 5 联机。
+**批 1 的两个残余**（都写进 `M19_TRANSMIGRATION.md` §5）：训练师页「转生」按钮的
+click 还没在真机上点到（面板由 `PM_LayerFormationTrainerEquip::onServerMsgRecv`
+在 0x27b8 时创建，入口 tab 没定位到）；转生本身还只是涨 `role_rank`，没做
+"等级归 1 + 上限 +300 + 第二段章节链"。
+
+侦察入口（不要猜、不要播材料试）：
 
 ```bash
 # 1. 先查命令号与处理函数
@@ -1103,7 +1125,21 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 0 收尾：资质 + 进化定案 + 精灵记录修复，2026-11-12 12:5x–15:2x）**：
+- **本轮（批 1 转生，2026-11-12 15:1x–16:0x）**：**改了服务端代码**
+  （`world.cpp` 两个 `OnRole*Transmigration` + `DojangChapterState` 的转生门槛 +
+  `WriteRoleSnapshot` 第 55 字段 + `ClearedDungeonsOnPage`；`repository` schema v26；
+  `world.hpp` 常量与声明；`domain.hpp` 的 `Role::role_rank`），**12381 跑的就是
+  HEAD 的二进制**（15:25 由 `pkill` + `tools/m5_launch.sh` 自己起的，schema **v26**）。
+  基线全绿：build / self-test / ctest / vs **171** ×2 / pc **141**。
+  **`data/pkq.db` 本轮又被写过**（真机验转生要满足条件）：角色 `vsh11106`(id 1)
+  现在 **level 50、role_rank 1**，`dungeon_clear` 多了 30001，`dojang_clear` 有 1–10。
+  备份 `/tmp/pkq.db.bak_before_intel` 是本轮之前的（v24/v25 时代，会挡住资质那批的验证）。
+  客户端**会话活着**，停在 `队伍 → 精灵`（`PM_LayerFormationMain`，上一次tap留下的是
+  精灵装备页）。模拟器本轮没死。
+  没入仓的 frida 探针（在 `/tmp`）：`rolerank_probe.py`（读 TK_RoleData 的 7 个转生槽）、
+  `transmigrate.py`（GL 线程里发 0x27B5）、`dojang_state.py`（读
+  `PM_DojangManager+0x80` 的章节→state map）、`ger_dump.py`、`intel_up.py`。
+- **旧记录（批 0 收尾：资质 + 进化定案 + 精灵记录修复，2026-11-12 12:5x–15:2x）**：
   **改了服务端代码**（`world.cpp` 的 `WriteGerSnapshot` / `OnGerIntelligencePreview` /
   新增 `OnGerUpIntelligence` + `PushItemCounts` / `PushGerRemoved`、`catalog` 读两张资质表、
   `repository` schema v25 的两列、`world.hpp` 常量），所以 **12381 跑的就是 HEAD 的二进制**
