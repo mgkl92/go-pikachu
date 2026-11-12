@@ -503,3 +503,76 @@ print(d[idx['cocos2d::CCLabelTTF::create(char const*, char const*, float)']])
 `光珠助手` 是 Android `SYSTEM_ALERT_WINDOW` 视图，**合成在所有 cocos2d 内容之上**，
 而且吃触摸。所以自建面板要避开屏幕中部：design `y≈900`（顶栏下方那片星空）不会被
 它盖住；`y=611`（正中）会被"速度面板"整块压住。同一层还会挡住 `input tap`。
+
+---
+
+## 9. 开发者面板（批 -1 交付）
+
+`tools/frida_dev_panel.py` —— 在活着的客户端里造一块**能点、能滚、能发协议、能显示回包**
+的面板。这是 `PLAN_B.md` 批 -1 的交付物，也是批 4 自建模块的前置。
+
+```bash
+~/pkq-venv/bin/python -u tools/frida_dev_panel.py            # 建面板
+~/pkq-venv/bin/python -u tools/frida_dev_panel.py \
+    --tap "210,1070 320,1070 430,1070" --assert-taps 2c9c,4e87,2d59
+~/pkq-venv/bin/python -u tools/frida_dev_panel.py --remove    # 拆掉
+```
+
+`--tap` 收**设计坐标**（640×1222.5），工具自己换算成设备坐标；拆掉后客户端不留痕。
+
+### 9.1 面板长什么样
+
+标题 + `[ mail ]` `[ task ]` `[ dex ]` 三个命令键 + `[ up ]` `[ down ]` 翻页 + 6 行输出。
+输出行显示 `> 0xNNNN sent` 和 `<0xNNNN name 32B <hex> [<大端 u16 序列>]`。
+
+实测（2026-11-12，客户端在精灵详情页）：
+
+```
+> 0x2c9c sent
+<0x2c9d mail_unread 7B 00 05 04 00 00 00 00  [5,1024,0]>
+> 0x4e87 sent
+<0x4e88 task_info 32B 00 00 00 4c 00 00 9c 53 ...  [0,76,0,40019,512,0,0,156]>
+> 0x2d59 sent
+<0x2d5a pokedex_info 32B 00 53 00 00 04 4d ...  [83,0,1101,0,0,1,0,4]>
+assert      sent=3 replies=3 want>=3 -> PASS
+```
+
+数值和已知数据对得上：收集任务 **83** 条、每日任务 **76** 条、任务 id **40019** ——
+和 `M17_POKEDEX.md` / `M16_TASK.md` 里记的一致。**所以这条链路（自拼帧 → 服务端 →
+回包 peek → 上屏）是真的通了，不是画了个空壳。**
+
+### 9.2 五个坑（每个都让这一版失败过一次）
+
+1. **节点构造必须在 `Interceptor.onEnter` 里同步做**（§8.1 已经写过）。`setImmediate`
+   同样会 abort。
+2. **可点击不需要 C++ 成员函数指针**：用 `CCMenuItemLabel::create(label, NULL, NULL)`
+   建项（`activate()` 内部因为 listener 为 NULL 什么也不做），再 hook
+   `CCMenuItem::activate()`，拿 `this.context.x0` 和我们保存的 item 指针比。命中就跑我们的 JS。
+3. **`CCMenu` 不能嵌在普通 `CCNode` 里**：面板画得出来，但**每一次点击都被忽略**
+   （`onEnter` 的触摸代理注册没有级联到子节点）。菜单必须**直接挂到 running scene**
+   上、用绝对设计坐标。这一条是本轮最大的时间黑洞。
+4. **同优先级的另一个 `CCMenu` 会抢触摸**：上一轮测试留下的一个菜单项（tag 不同但
+   位置重叠）把我们的点击全吃了，表现为"面板在、点了没反应"。自建 UI 必须**自净**，
+   而且调试时先确认屏幕上没有别的遗留项。
+5. **发包要自己拼**，不要调管理器的 `cs_*`：那些管理器大多没有导出 `getInstance()`。
+   帧布局从反编译读（`reverse/code/readable/TK_GerManager/cs_ger_intelligence_up_preview.c`
+   就是模板）：`operator new(0x40)` → `CCObject::CCObject` → vtable 写
+   `base + 0x28f78b0` → `req+0x18` 放 SerBuffer → `req+0x20` 放期望应答 cmd →
+   `WriteBegin/WriteUINT8(0)/WriteUINT16(cmd)/WriteEnd` → `SocketClient::Send` →
+   走 vtable+0x18 `release`。注意 Ghidra 地址 `0x29f78b0` 含 imageBase `0x100000`，
+   运行时偏移是 **`0x28f78b0`**。
+
+### 9.3 回包怎么读（不用懂 handler）
+
+`SerBuffer` 的字段从 `SerBuffer::ReadUINT16` 的实现反推出来：`+0x08` = 数据起点、
+`+0x10` = 数据终点、`+0x20` = u32 读位置（它用 `end - start - pos` 算剩余）。
+所以在 handler **入口**（此时 dispatcher 刚消费掉 cmd）peek 到的就是 payload，
+且是**破坏性读取之前**。另外：**线路整数是大端**，客户端读完统一 `SwapInt16/32`。
+
+### 9.4 现在能做什么 / 不能做什么
+
+能：任意命令（`fire(cmd, reply)` 也通过 RPC 暴露）、翻页、显示原始字节 + 大端解码。
+
+还不能：树形结构展开（`TK_ZItemAttribute::Read` 这类嵌套 parser 不自动展开）、
+输入框、以及**在客户端冷启动后自动重装**（面板随进程走，脚本一卸载钩子就没了，
+所以一次会话里要连着用）。面板没有游戏内入口——它靠 frida 注入，这是设计选择。

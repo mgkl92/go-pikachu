@@ -7699,3 +7699,45 @@ tag1 manual=20  tag2 manual=22 mask5020=1  tag3 23  tag4 19  tag5 20
   `call returned 1`、`GerData+0x120` 数组 0 行、进程存活；服务端
   `[world] ger intelligence preview role=1 uid=1 owned=1 rows=0`。
 - **结论：详情页不再崩**；属性预览内容待资质模型（M18 §5）。
+
+
+## 批 -1：自建 UI 面板（2026-11-12 10:0x）
+
+**判据**（`PLAN_B.md` §5.0.A）：主城上画自己的面板、滚动、点出 3 条命令并显示回包。
+
+**结果：达成**，工具 `tools/frida_dev_panel.py`。
+
+```
+$ ~/pkq-venv/bin/python -u tools/frida_dev_panel.py \
+    --tap "210,1070 320,1070 430,1070" --assert-taps 2c9c,4e87,2d59 --no-screenshot
+mode     create
+ok       True
+panel    0x74024efef0
+items    5
+lines    6
+tap design=(210,1070) -> device=(354,402)
+<0x2d5a pokedex_info 32B 00 53 00 00 04 4d ...  [83,0,1101,0,0,1,0,4]>
+<0x4e88 task_info 32B 00 00 00 4c 00 00 9c 53 ...  [0,76,0,40019,512,0,0,156]>
+<0x2c9d mail_unread 7B 00 05 04 00 00 00 00  [5,1024,0]>
+assert      sent=3 replies=3 want>=3 -> PASS
+```
+
+数值交叉核对：收集任务 **83**（`M17_POKEDEX.md` 记的是 83 条收集任务）、
+每日任务 **76**（`M16_TASK.md` 记的 76 条）、任务 id **40019**（`M16` 的世界首领时段行）。
+
+**四次失败与根因**（前三次都表现为"面板在、点了没反应"）：
+
+1. 脚本顶层 / `setImmediate` 里建 label → `ClassNotFoundException:
+   org.cocos2dx.lib.Cocos2dxBitmap` → abort（frida 线程的 FindClass 走 boot classpath）。
+   必须 `Interceptor.onEnter` 里同步做。
+2. 先建菜单再挂 panel → `CCMenu::onEnter()` 没跑 → 触摸代理没注册。
+3. **`CCMenu` 嵌在普通 `CCNode` 里永远拿不到触摸**，即使 order 修好了也不行；
+   直接挂 running scene 才行。**这是本轮最大的时间黑洞。**
+4. 上一轮点击测试留下的菜单项（tag 不同、位置重叠、同优先级）把点击全吃了。
+   自建 UI 必须自净；调试时先确认屏幕上没有别的遗留项。
+
+**另外两条从反编译拿到的事实**（省掉了猜）：
+`SerBuffer` 字段是 `+0x08` 数据起点 / `+0x10` 终点 / `+0x20` u32 读位置；
+线路整数**大端**（`SerBuffer::ReadUINT16` 读完调 `ByteOrder::SwapInt16`）。
+`SocketRequest` 的 vtable 在 Ghidra 地址 `0x29f78b0`，**含 imageBase，运行时偏移
+是 `0x28f78b0`**——直接写 Ghidra 数值会跳到未映射内存。

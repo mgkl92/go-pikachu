@@ -38,6 +38,13 @@
 **M18 批 0 第一刀已落地**：`cs_ger_intelligence_up_preview` 0x2902 回显精灵 uid +
 0 行属性，修掉「详情」页必崩（fault 0x120）；规格 `M18_GROWTH.md`，总路线 `PLAN_B.md`。
 
+**批 -1（自建 UI 面板）已完成**：`tools/frida_dev_panel.py` 能在活着的客户端里
+画出自己的面板、翻页、**自己拼 SocketRequest 发包**、并 peek 回包上屏。
+实测 3 条命令（`0x2c9c` mail_unread / `0x4e87` task_info / `0x2d59` pokedex_info）
+3 条回包全部渲染，数值和已知数据一致（收集任务 83 条 / 每日任务 76 条 / 任务 id 40019）。
+规格与五个坑见 `CLIENT_HARNESS.md` §9；**最关键的一条：`CCMenu` 不能嵌在普通
+`CCNode` 里，必须直接挂 running scene，否则点击全被吞**。批 4 的前置因此解除。
+
 **方向调整（本轮确认）：目标不是改 APK，而是把客户端代码取出来。**
 流水线已打通并实测（`reverse/CODE_MAP.md`）：`libgame.so` 88,395 个函数可批量
 反编译成可读 C（246 ms/函数，全库 ≈5.8 CPU 小时），mangled 名用现有 91,995 条
@@ -297,41 +304,27 @@ PreReadString          0x1129074
 **下一步顺序**：`sc_*`/`cs_*` 布局 → `TK_RoleData` 字段偏移 → 各 `PM_*Manager`
 数据模型。模拟器/frida 从此是**回归验证**，不是唯一信息来源。
 
-### 5.0.A 客户端侧自建 UI（最小验证已过，下一个真交付）
+### 5.0.A 客户端侧自建 UI（**已完成**，工具 `tools/frida_dev_panel.py`）
 
 **为什么它排在所有面板前面**：现在每个切片的验证成本 = `pkill` + 2–3 分钟冷启动 +
 截屏 + 猜坐标 + 撞上死按钮，坐标表已经攒了二十几条。面板做出来之后，
 `vertical_slice` 能发什么就能**在屏幕上看到什么**，不再依赖客户端有没有那个入口。
 规格与符号表：`CLIENT_HARNESS.md` §8（已经验过，不要再反一遍）。
 
-已确认能做到（本轮真机）：
+已确认能做到（真机，`CLIENT_HARNESS.md` §9 有完整记录）：
 
-- 在 running scene 上造 `CCLabelTTF`，中文用 `hyxzyj.ttf`，从场景树读回验证；
-- 拆自己的节点安全（和“别拆游戏节点”不矛盾）；
-- `CCMenuItemImage`/`CCSprite` 同一条路（同一个 `CCNode::addChild`，只是子类不同，
-  **未验证**，下一步的第一件事就是把它验掉）。
+- 画 label / 中文（`hyxzyj.ttf`）/ 从场景树读回验证 / 拆干净；
+- **可点击**：`CCMenuItemLabel::create(label, NULL, NULL)` + hook
+  `CCMenuItem::activate()`，用 `this` 比对 item 指针——不需要造 C++ 成员函数指针；
+- **可翻页**：`[up]/[down]` 改窗口偏移，`log.slice(page*6, page*6+6)` 与屏幕一致；
+- **自拼帧发包**：`operator new(0x40)` + vtable `base+0x28f78b0` + `req+0x18` SerBuffer
+  + `req+0x20` 期望应答 → `SocketClient::Send`。**不要调管理器的 `cs_*`**（多数没有
+  导出 `getInstance()`）；
+- **读回包**：`SerBuffer` `+0x08` 数据起点 / `+0x10` 终点 / `+0x20` u32 读位置，
+  在 handler 入口 peek 就是 payload；**线路是大端**。
 
-还没证的那一半，按顺序攻：
-
-1. **可点击**：`CCMenuItemImage::create` + `CCMenu`，或者给已有 `CCMenuItem` 改
-   `setTarget`/`setSelector` 指向我们注入的函数。判据：点一下能进我们的 native 回调
-   （回调里 `send()` 回 Frida 即可）。注意输入走 `CCMenuItem` 自己的 touch 判定，
-   而**礼光浮层会吃掉触摸**，测试时先把浮层收起来。
-2. **列表/滚动**：`CCScrollView` 或分页（一次画 8–10 行，翻页按钮），别尝试一次画 1354 行。
-3. **发命令**：面板不自己拼帧，Frida 里直接调客户端已有的 `Send`
-   （`SocketClient`，见 §3 的 `SerBuffer` 地址表），或干脆不经过客户端——
-   服务端已经有 `vertical_slice.py` 那套裸帧客户端，面板只要能显示结果。
-4. **面板线程模型**：所有构造都在 `Interceptor.onEnter` 里做，但一个 1354 行的
-   列表不能在一帧里建完。用一次性 hook（`CCDirector::drawScene`）分帧建，
-   或者建完就 detach。
-
-**判据（这一刀算完）**：主城上能看到一个我们自己的面板，里面至少能滚动并点击
-发出 _3_ 条命令（例如 `cs_mail_info` / `cs_task_get_info` / `cs_gather_manual_info`），
-回包内容直接显示在面板上，全程不碰游戏 UI。做完这一刀，§5.0.0 里剩下的面板类
-工作（图鉴领取、精灵成长、招财/活动中心）都会变快。
-
-> 该流水线的第一个战果已经落地：`0x2902` 按反编译出的布局实现并真机验，
-> 见 `M18_GROWTH.md`；批 0 剩下的成长确认命令也走这条路（`reverse/code/TK_GerManager`）。
+下一步（批 4 真正要做的）：把这块面板变成**模块骨架**——一个 `CCScrollView` 或
+分页列表 + 一组下发/提交按钮 + 自己的命令号。判据仍按 `PLAN_B.md` §2 的 L2。
 
 ### 5.0.0 M16 任务（切片 1–5 已收口，下一步：招财 / 活动中心 / 充值）
 
@@ -1070,7 +1063,14 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（客户端代码还原流水线，2026-11-12 06:2x–07:xx）**：**没动服务端代码**、
+- **本轮（批 -1 自建 UI 面板，2026-11-12 10:0x–10:5x）**：**没动服务端代码**、
+  没冷启动客户端。新增 `tools/frida_dev_panel.py`（`CLIENT_HARNESS.md` §9 是规格）。
+  基线全绿（build / self-test / ctest / vs **161** ×2 / persistence **130**）。
+  客户端仍在**精灵详情页**（pid 11472），面板已 `--remove` 拆干净，
+  上一轮点击测试留下的 `TAG 0x504B52` 菜单项也已清除——**自建 UI 一定要自净**，
+  否则它会在同一位置、同优先级抢走后面所有点击（本轮踩过，表现为"点了没反应"）。
+  服务端 12381 未重启，`data/pkq.db` 未读写。
+- **旧记录（客户端代码还原流水线，2026-11-12 06:2x–07:xx）**：**没动服务端代码**、
   没动库、没冷启动客户端。新增 `ghidra-scripts/{DecompileAll,Probe,NoreturnProbe}.java`
   + `tools/{elf_symbol_sizes,decompile_index}.py` + `reverse/CODE_MAP.md`。
   **Ghidra 工程 `reverse/ghidra/`（已 gitignore）现在是"分析完成"状态**（900 s，
