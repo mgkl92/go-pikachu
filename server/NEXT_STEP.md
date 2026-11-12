@@ -8016,3 +8016,84 @@ diamond=2000 ... items=1`，`cmd=0x2d5b in=4B -> out=18B`，`push cmd=0x2d57 out
 `pokedex_claim = (1,1003)`，奖励已进背包（钻石 +2000、金币 +2000 万、15814 ×1）。
 备份 `/tmp/pkq.db.bak_before_pokedex`（v26、只有 5020）。客户端冷启动后停在主城，
 会话活着。新增工具 `tools/frida_pokedex_claim.py`。
+
+---
+
+## 2026-11-12 M20 批 3 宝典切片 1：八 tab 的已收集行 + 83 条收集任务 + 领取（schema v28）
+
+**范围**：`PM_GerHandBookManager` 的三对命令（0x5AA1→0x5AA3、0x5AA7→0x5AA9、
+0x5AAA→0x5AAB），加上宝典窗口的真机闭环。余下七条（排行/详情红点/排行奖励/
+闪光能力/限时两页）留给批 3 的下一刀，清单在 `M20_GERBOOK.md` §4.1。
+
+### 1. 先解帧（`proto_extract.py` + readable）
+
+| 命令 | 载荷 | 应答 |
+|---|---|---|
+| `cs_gerBook_info` 0x5AA1 | `u8 type, u8 1` | **0x5AA3**（不是 0x5AA2） |
+| `cs_gerBook_task` 0x5AA7 | 空 | **0x5AA9** |
+| `cs_gerBook_commitTask` 0x5AAA | `u16 taskId` | **0x5AAB** |
+
+`sc_gerBook_info @0x13d191c` 的读序列被 `proto_extract.py` 完整列出来：
+`u8, u16, (u32,u16,u32,u16,u8)×n, u8, u16, u8` —— 和手工读的
+`type / n / 行 / firstEntry / m / m×u8` 一致。**只有 `type > 1` 才解析**
+（`if (1 < local_c)`），所以「普通图册」那一档服务端没有帧可发。
+
+`sc_gerBook_task @0x13d1650` 每行是 `u16 taskId/u16 finish/u16 target/u8 claimed`
++ `p_reward_info2`（`PM_RewardInfo::Read @0x1287800`：五个 u32 计数器 + 道具行
+7 字节 + 精灵行 3×u16）——服务端已经有 `WriteRewardInfo` 写这一段，直接复用。
+
+### 2. 关键认知：格子不是服务端下发的
+
+`PM_GerHandBookManager::initConfig @0x13cdf94` 把 `xml/ger_handbook` 的 **797 行**
+全部建成 `PM_GerHandBookGerData`，按 `label_id` 分到八个 CCArray（`+0x18+8*(label-2)`、
+label 1 → `+0x108`、label 8 → `+0x110`）。八个 tab 按钮依次传
+`2,3,4,5,6,7,0x47,0x48`（`onButtonClick1..8`）。
+
+所以 0x5AA3 只需要回答「拥有哪些 (gerId, rank)」，客户端用
+`getGerInfo(gerId, label_id, rank)` 按 `(gerId, rank)` 匹配它的表格子。
+本服务端只有基础形态，因此每只精灵一行 `rank = 0`。`obtainTime`/`source`/`red`
+都是「本服务端没有的概念」，恒 0 / 30 / 0（`M20_GERBOOK.md` §4.3）。
+
+### 3. 表
+
+- `xml/ger_handbook` 797 行 / 243 个 ger_id（rank 0 的有 242 行，无重复）：
+  `label_id` 分布 1→160、2→72、3→90、4→108、5→90、6→60、7→112、8→105；
+  rank 阶梯 label 1–7 是 0/10/20(/30)，label 8（Mega）是 0/4/7/10/13。
+- `xml/ger_handbook_task` 83 行 / 12 个 `task_type`，**没有奖励列**。奖励是本服务端
+  模型：`sum_max×5000` 金币 + `sum_max×10` 钻石。真机截图（`收藏奖励` 页）里
+  「90.00千 / 180」= 1101 的 18 单位，模型与渲染一致。
+
+### 4. 真机（第一次「原 UI 闭环」）
+
+- 主城底栏 `(241,1938)` → 日志 `cmd=0x5aa1 in=2B` + `cmd=0x5ab6`（限时 tab 的零值桩）；
+- 默认 2 星 tab：`已收集 0/72`；
+- 点 `4星` → `已收集 8/108`，彩色三只带名字（水灵 / 含羞苞 / 水伊布），其余剪影；
+- 点 `收藏奖励` → `cmd=0x5aa7 out=2575B`，第一张「累计收集18只2星… 0/18」，
+  奖励 90.00千 金币 + 180 钻石、`未完成` 印章；
+- 角色补到 30 只 5 星精灵后 1401 排到第一、显示 `30/30` + `领取`；点它 →
+  `cmd=0x5aaa in=2B -> out=27B`、日志
+  `gerbook claim role=1 task=1401 finish=30 ok gold=150000 diamond=300`、
+  推送 `0x277d/0x277f/0x27c3`、顶栏 `42.61百万 → 42.76百万` / `22382 → 22682`；
+- 再进 `收藏奖励`（重发 0x5AA7）→ 那一行离开「可领取」组（`claimed=1` 来自服务端）。
+
+**两个客户端侧观感（不是服务端能修的）**：领取成功不弹「获得」窗
+（`covertoRewardValueArray` 对只有计数器的 `p_reward_info2` 转不出
+`RewardTempleteValue`，静默返回）；当前页不刷新（`PM_LayerGerHandBookReward`
+没有 `onServerMsgRecv`，要重新点一次「收藏奖励」）。
+
+### 5. 三个踩过的坑
+
+1. **`SaveRole` 会重写 `ger` 表**：服务端在跑的时候往库里插精灵，下一次自动存档
+   就没了（本轮先插后起服 → 任务进度一直 22）。正确顺序：`pkill` 服务端 → 插行 → 起服。
+2. **宝典应答号不是「请求+1」**：0x5AA1→0x5AA3（+2）、0x5AAA→0x5AAB（+1）。不改
+   `ResponseCommandFor` 的话客户端 `onServerMsgRecv` 认不出来，帧静默丢弃。
+3. **frida 调 cocos 函数必须在 GL 线程**：第一版 `setTimeout` 里读 `CCArray::count`
+   直接把客户端打成 `Fatal signal 7 (SIGBUS, BUS_ADRALN)`。改成
+   `drawScene` 的 `onEnter` 里按帧计数（第 1 帧发、第 90 帧读）后稳定。
+
+### 6. 基线
+
+`--self-test` + `ctest 1/1` + `vertical_slice` **175 ×2**（同一 db 两个账号）+
+`persistence_check` **147**（新增 phase 36）。新增断言：vs 27（八 tab 的 0x5AA3）、
+27b（83 行 + 奖励模型）、27c（拒绝未完成/未知）；pc phase 36（补精灵 → 领取成功 →
+钱进账 → 重启后仍是已领取）。

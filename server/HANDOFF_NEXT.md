@@ -42,6 +42,19 @@
 1003 → 库里有行 → 客户端内存里的那只箱子被 0x2D57 推送从 `s1` 变 `s2`。
 **面板本身仍打不开**（只有战役层会 `PM_LayerPokedex::create`，主城底栏开的是宝典），
 入口问题与宝典（10 条 `cs_gerBook_*`）都在 `M17_POKEDEX.md` §4，批 3 处理。
+**M20 宝典切片 1 已落地并真机验（2026-11-12，schema v28）**：`cs_gerBook_info`
+0x5AA1 → **0x5AA3**（八 tab 的已收集行）、`cs_gerBook_task` 0x5AA7 → **0x5AA9**（83 条
+`xml/ger_handbook_task` 收集任务 + 进度 + 奖励）、`cs_gerBook_commitTask` 0x5AAA →
+**0x5AAB**（领取，`handbook_claim` 表）。**这一批第一次打通「原 UI 一条闭环」**：
+主城底栏 `(241,1938)` = `PM_NodeGerHandBookEntry` → 面板打开 → `4星` tab 显示
+`已收集 8/108`、8 只里三只有名字 → `收藏奖励` 列出 83 行 → 点 `领取`（角色补到 30 只
+5 星精灵后 1401 变 30/30）→ 库里有行、顶栏金币 +15 万 / 钻石 +300。三个要点：
+**① 宝典是唯一一批应答号不是「请求+1」的命令族**（+2 / +1 混着，
+`ResponseCommandFor` 里加了表）；**② 面板的格子是客户端自己从 `xml/ger_handbook`
+的 797 行建的**（`initConfig @0x13cdf94`），服务端只回答「拥有哪些 (gerId, rank)」；
+**③ `xml/ger_handbook_task` 没有奖励列**，奖励是本服务端模型（`sum_max×5000` 金币 +
+`sum_max×10` 钻石），真机截图里的「90.00千 / 180」就是它。规格 `M20_GERBOOK.md`，
+断言 vs 27/27b/27c + pc phase 36，探针 `tools/frida_gerbook_state.py`。
 **M18 批 0 已全部收口（2026-11-12）**：`0x2902` 资质预览（现在带行）、升级 `0x28B6`、
 升星/进化 `0x28B8`、**资质 `0x2900`** 四条命令都在，各有真机读数；schema v25；规格
 `M18_GROWTH.md`（§4.1 升级/升星、§4.2 资质与「进化」归属、§4.3 精灵记录布局），
@@ -304,14 +317,27 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-12 批 2 收尾后）**：批 0、1、2 都已关。下一刀按 `PLAN_B.md` §3 是
-**批 3 宝典**（`cs_gerBook_*` 10 条，原 UI，主城底栏 `(241,1938)` 就能打开；那 83 条
-`xml/ger_handbook_task` 正是它的收集任务，`Catalog::handbook_tasks()` 已经解析好了）。
-之后是批 5 联机。
+**当前指针（2026-11-12 批 3 切片 1 收尾后）**：批 0、1、2 已关，**批 3 宝典只做了切片 1**
+（info / 收集任务 / 领取，`M20_GERBOOK.md`）。批 3 剩下的七条都在同一族里，按性价比排：
+
+1. **`cs_gerBook_timeLimitInfo` 0x5AB6 → 0x5AB7（`u32,u32,string`）+ 限时 tab
+   （0x5AB8 → 0x5ABB）**：现在这两个 tab（`0x47`/`0x48`）点开是空的零值桩，
+   帧短、字段少，能立刻把「限时图册」那两页点亮；
+2. **`cs_gerBook_rank` 0x5AA4 → 0x5AA6**（跨服排行）：需要跨角色数据，
+   本服务端已经有 `roles_` 快照可拼，和世界BOSS 排行榜同一套做法；
+3. `cs_gerBook_ger` 0x5AAD / `rankReward` 0x5AAF / `limitRankReward` 0x5ABC /
+   `ability` 0x5AB2：前三个是红点与排行奖励，`ability` 是闪光能力页（要
+   `xml/ger_handbook_flash`，还没解）。
+
+之后按 `PLAN_B.md` §3 是批 5 联机（批 4 的自建模块要 companion 注入管线，先不做）。
 **三个已知残余**（都不阻塞路线）：
 
 1. 图鉴面板入口（`M17_POKEDEX.md` §4.6）：`PM_LayerPokedex::create` 只有战役层的
    精灵节点会调，主城进不去；要真机看面板得先修「冒险」入口的死按钮（`M8_DUNGEONS.md`）。
+   **2026-11-12 更新**：主城底栏确实有个写着「图鉴收藏」的图标，但点它不发任何
+   `0x2D59`/`0x2D54`（那五条 0x2D54 是 `TK_SceneLoading::initDataOnFrame` 在加载时发的），
+   而 `(241,1938)` 打的是宝典。底栏那排图标会横向滚动，**截图上的顺序不等于
+   `frida_ui_text.py --nodes` 里的 x**，找入口只能信 node 坐标，不能信截图。
 2. 训练师页「转生」按钮的 click 还没在真机上点到（入口 tab 没定位到），转生本身也只
    涨 `role_rank`，没做「等级归 1 + 上限 +300」（`M19_TRANSMIGRATION.md` §5）。
 3. `0x28B1 sc_ger_detail` 的帧仍是我们自己拼的（真实 = `u64` + 16 个属性值 + 行数，
@@ -1068,6 +1094,7 @@ store 块的期望函数指针按 `.rela.dyn` 相对重定位 addend 对 `dynsym
 | `M15_DSIGN.md` | 24 KB | M15 规格：签到/补签/7 天箱/月奖/喂养、`p_rewardValue` 真实 layout |
 | `M16_TASK.md` | 34 KB | M16 规格：六类下发/领取、宝箱 70001–70020、日常计数器（§2.7）、世界首领时段（§2.8）、0x4E8C 推送（§2.9） |
 | `M17_POKEDEX.md` | 15 KB | M17 规格：图鉴两条 info 的帧、**六个宝箱与 `xml/pokedex_reward` 的映射**、`state` 0/1/2、领取 0x2D5B/推送 0x2D57、真机探针、缺口（入口/宝典） |
+| `M20_GERBOOK.md` | 14 KB | M20 规格：宝典八 tab 与 `label_id` 的对应、0x5AA1/0x5AA7/0x5AAA 三条帧、**83 条收集任务的进度规则与奖励模型**、原 UI 闭环的真机步骤、余下七条命令 |
 | `M7_PERSISTENCE.md` | 6 KB | M7 规格：迁移/存档时机/验收矩阵（已完成） |
 | `PROTOCOL_REAL.md` | 19 KB | `sc_*` 字段序列（反编译证据） |
 | `protocol.yaml` | 262 KB | 1,354 条命令契约，**用 grep 查，不要读** |
@@ -1088,8 +1115,8 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 ## 8. 并发写者 / 环境状态（重要）
 
 **工作区干净**：M16 任务切片 1–5（`9a166d1` / `dcba87e` / `b53ab93` / `eda89c7` /
-`e5b440c`）与图鉴侦察（`8650930` / `5866bdf`）都已入 `main`，`git status` 空。
-没有别的会话在改这些文件。
+`e5b440c`）、图鉴侦察（`8650930` / `5866bdf`）、图鉴切片 2（`b9a8906`）都已入 `main`，
+本轮（M20 宝典切片 1）收尾后 `git status` 空。没有别的会话在改这些文件。
 
 ### 四个会误判的坑
 
@@ -1110,11 +1137,18 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
   **多买对话框的 `购买` 在 `(450,1400)`**（不是按钮上沿 1287；右边被
   「光珠助手」浮标盖住，只能点左半边，点中会在 logcat 打 `onMultiBuyClick`）、
   对话框 `✕` `(1004,924)`；
-  战报窗 `✕` `(1030,459)`、
+  战报窗 `✕` `(1030,459)`、**宝典入口（主城底栏，`PM_NodeGerHandBookEntry`）`(241,1938)`**、
+  宝典 `收藏奖励` `(229,745)`、右列 tab `4星` `(970,1135)`、`领取` `(922,826)`、
+  宝典窗口 `✕` `(1026,464)`（点两次才退回主城）、
   页签 `当前战报` `(129,550)` / `前回战报` `(312,552)`；面板 `战报` 按钮
   `(241,462)`。**弹窗会盖住下层**，顺序错时坐标落在弹窗上，表现为“点了没反应”。
   动作前先截屏确认当前在哪一层；找不到按钮就跑 `tools/frida_ui_text.py`，
   它按场景树打印 label 文本 + 算好的 `tap=(x,y)`。
+- **frida 里调 cocos 的 `NativeFunction` 必须在 GL 线程**（`drawScene` 的
+  `onEnter` 里按帧计数：第 1 帧发请求、第 90 帧读回）。在 `setTimeout`/Frida 自己的
+  线程里读 `CCArray::count` 会直接把客户端打成 `Fatal signal 7 (SIGBUS,
+  BUS_ADRALN)`（本轮踩过，见 `tools/frida_gerbook_state.py` 的注释）。
+  纯内存读（`ptr.readU32()`）在哪个线程都行，只有**函数调用**要 GL 线程。
 - **别用 frida 强拆 UI 节点**：`tools/frida_close_layer.py` 能跑通枚举，但
   `CCNode::removeFromParent` 之后客户端会崩（本例黑屏）。它只能当“枚举用”，
   不能当“关窗用”；要关窗就冷启动。
@@ -1138,7 +1172,26 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 2 图鉴切片 2，2026-11-12 16:1x–17:3x，`b9a8906`）**：**改了服务端代码**
+- **本轮（批 3 宝典切片 1，2026-11-12 18:0x–19:0x）**：**改了服务端代码**
+  （`world.cpp` 新增 `OnGerBookInfo` / `OnGerBookTask` / `OnGerBookCommitTask`
+  + `OwnedHandbookRows` / `HandbookTaskProgress` / `GerBookTaskReward`；
+  `catalog.cpp` 解析 `xml/ger_handbook` 797 行 + `(ger_id, 0)` 与 `label_id` 两个索引；
+  `frame.hpp` 的 `ResponseCommandFor` 加了宝典三对非相邻应答号；
+  `repository.cpp` schema **v28**（`handbook_claim`）；`domain.hpp` 的
+  `Role::handbook_claims`），**12381 跑的就是 HEAD 的二进制**（18:40 由 `pkill` +
+  `tools/m5_launch.sh` 自己起的，schema **v28**，日志有
+  `[catalog] 83 宝典 collect tasks, 797 图册 rows over 242 spirits / 8 tabs`）。
+  基线全绿：build / self-test / ctest / vs **175** ×2 / pc **147**。
+  **`data/pkq.db` 本轮被写过**（真机验领取要一条可领的任务）：角色 `vsh11106`(id 1)
+  的 5 星精灵从 22 只补到 **30 只**（新插 5011–5018，星 5 级 1），`handbook_claim`
+  有 `(1,1401)`（`累计收集30只5星不同形态`，付了 15 万金币 + 300 钻石），
+  现在 `role` 里是 `coin=42764615 / diamond=22682`。
+  备份 `/tmp/pkq.db.bak_before_gerbook` 是本轮之前的（v28、22 只 5 星精灵）。
+  **插 `ger` 行必须在服务端停着的时候做**：`SaveRole` 会用内存里的角色重写 `ger` 表，
+  运行中插的行下一次自动存档就没了（本轮踩过一次：任务进度一直 22 而不是 30）。
+  客户端**会话活着**，停在**宝典窗口**（截图时没退干净）。
+  新增工具 `tools/frida_gerbook_state.py`（GL 线程里发 0x5AA7 + 八个 0x5AA1 再读回）。
+- **上一轮（批 2 图鉴切片 2，2026-11-12 16:1x–17:3x，`b9a8906`）**：**改了服务端代码**
   （`world.cpp` 两个 info 重写 + 新增 `OnGatherManualCollectDraw` / `PushPokedexUpdate`；
   `catalog.cpp` 解析 `xml/pokedex_reward` + area 索引 + `ger_handbook_task` 改名；
   `repository.cpp` schema **v27**（`pokedex_claim`）；`domain.hpp` 的
