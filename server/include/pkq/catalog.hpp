@@ -17,6 +17,9 @@ struct GerProto {
   // `general.islight` = 1 for the 闪光 variant (22010 for 2010 etc.). The
   // pokedex counts those separately (ger_handbook_task type 9).
   bool is_light = false;
+  // `general.enchantType` 1..8, the 系别 the 闪光能力 page groups spirits by (see
+  // HandbookFlashRowProto). 0 for rows that are not usable spirits (trainers).
+  uint8_t enchant_type = 0;
   uint32_t attack = 0;
   uint32_t hp = 0;
 };
@@ -338,6 +341,19 @@ struct HandbookRowProto {
   uint8_t label_id = 0;  // `label_id` 1..8, the tab the row is listed on
 };
 
+// One line of `xml/ger_handbook_flash` (52 rows = 8 系别 x their levels), the
+// 闪光能力 ladder behind cs_gerBook_ability 0x5AB2. `department_id` is
+// `general.enchantType`, i.e. the 系别 a spirit belongs to, and `threshold` is the
+// table's 等级数量下限: how many spirits of that 系别 the role must have collected
+// before the level opens. The server never sends this table either - it only
+// answers the per-department level and value (see M20_GERBOOK.md §2.8).
+struct HandbookFlashRowProto {
+  uint8_t department_id = 0;
+  uint8_t level = 0;
+  uint16_t threshold = 0;
+  std::string department_name;
+};
+
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.
 // The original table (`general_exp`) goes to level 600 with a 15-trillion total
 // and is unusable for a self-hosted server (see UPGRADE_COST.md).
@@ -489,6 +505,14 @@ class Catalog {
     const auto it = handbook_base_rows_.find(ger_id);
     return it == handbook_base_rows_.end() ? nullptr : it->second;
   }
+  // 闪光能力 ladder of one 系别 (`general.enchantType` 1..8), ordered by level. The
+  // frame's rows are keyed by this id, so the department must match the table's.
+  [[nodiscard]] const std::vector<const HandbookFlashRowProto*>& HandbookFlashRowsOf(
+      uint8_t department_id) const {
+    static const std::vector<const HandbookFlashRowProto*> kEmpty;
+    const auto it = flash_rows_by_department_.find(department_id);
+    return it == flash_rows_by_department_.end() ? kEmpty : it->second;
+  }
 
   // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
   // 0x2900). `FindGerIntelligenceLevel` is 1-based like the table; a missing
@@ -556,6 +580,9 @@ class Catalog {
   std::unordered_map<uint32_t, size_t> pokedex_reward_index_;
   std::vector<HandbookTaskProto> handbook_tasks_;
   std::vector<HandbookRowProto> handbook_rows_;
+  std::vector<HandbookFlashRowProto> handbook_flash_rows_;
+  std::unordered_map<uint8_t, std::vector<const HandbookFlashRowProto*>>
+      flash_rows_by_department_;
   std::unordered_map<uint8_t, std::vector<const HandbookRowProto*>> handbook_rows_by_label_;
   // (ger_id, rank 0) -> row: the form every owned spirit of this server counts
   // as, and therefore the row that decides its tab and its 图册 id.

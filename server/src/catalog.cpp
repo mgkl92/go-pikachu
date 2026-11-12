@@ -79,6 +79,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     if (const std::string* name = row.Get("gername")) proto.name = *name;
     proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
     proto.is_light = ToU32(row.Get("islight")) != 0;
+    proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
     proto.attack = ToU32(row.Get("gerAttack"));
     proto.hp = ToU32(row.Get("gerHpMax"));
     // Every form of the spirit, so a dojang row's `gerImage` (which is the 3rd
@@ -676,6 +677,37 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     for (const HandbookRowProto& entry : handbook_rows_) {
       handbook_rows_by_label_[entry.label_id].push_back(&entry);
       if (entry.rank == 0) handbook_base_rows_.emplace(entry.ger_id, &entry);
+    }
+  }
+
+  // `xml/ger_handbook_flash` (52 rows): the 闪光能力 ladder of each 系别. TSV with
+  // three header lines, so only a row whose first cell is numeric is data. The
+  // rows are filed under `department_id` in level order; the frame of
+  // sc_gerBook_ability addresses them by that id.
+  {
+    const TsvTable table = ParseTsv(ReadFile(decoded_dir + "/xml/ger_handbook_flash"));
+    for (const std::vector<std::string>& row : table.rows) {
+      if (row.size() < 6 || row[0].empty() ||
+          !std::all_of(row[0].begin(), row[0].end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        continue;
+      }
+      HandbookFlashRowProto entry;
+      entry.department_id = static_cast<uint8_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+      entry.level = static_cast<uint8_t>(std::strtoul(row[3].c_str(), nullptr, 10));
+      entry.threshold = static_cast<uint16_t>(std::strtoul(row[4].c_str(), nullptr, 10));
+      entry.department_name = row[2];
+      if (entry.department_id == 0 || entry.level == 0) continue;
+      handbook_flash_rows_.push_back(std::move(entry));
+    }
+    std::sort(handbook_flash_rows_.begin(), handbook_flash_rows_.end(),
+              [](const HandbookFlashRowProto& a, const HandbookFlashRowProto& b) {
+                if (a.department_id != b.department_id) return a.department_id < b.department_id;
+                return a.level < b.level;
+              });
+    flash_rows_by_department_.clear();
+    for (const HandbookFlashRowProto& entry : handbook_flash_rows_) {
+      flash_rows_by_department_[entry.department_id].push_back(&entry);
     }
   }
 

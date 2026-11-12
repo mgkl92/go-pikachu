@@ -1259,6 +1259,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerBookTimeLimitRank: OnGerBookTimeLimitRank(session, in, out); break;
     case kCmdGerBookRankReward: OnGerBookRankReward(session, in, out); break;
     case kCmdGerBookLimitRankReward: OnGerBookLimitRankReward(session, in, out); break;
+    case kCmdGerBookAbility: OnGerBookAbility(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -5283,6 +5284,80 @@ void World::OnGerBookLimitRankReward(SessionState* session, SerBuffer* in, SerBu
   Role* role = RoleOf(session);
   std::printf("[world] gerbook limit reward role=%lld bands=%zu\n",
               static_cast<long long>(role == nullptr ? 0 : role->id), std::size(kBands));
+}
+
+void World::OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_gerBook_ability 0x5AB2 -> sc_gerBook_ability 0x5AB4, the 闪光能力 page that
+  // PM_LayerGerHandBookMain::onFlashAbilityClick @0x16a2a1c opens (it registers the
+  // reply before creating the layer, so an empty frame gives an empty page).
+  // The frame has no page/self row: `u16 n` then n rows of 11 bytes, which
+  // sc_gerBook_ability @0x13cf3d4 reads straight into a PM_GerHandBookAbility:
+  //   u8  -> +0x19  department id; getFlashAbilityData matches it against the
+  //                 icon the player selected (1..8), so these must be the
+  //                 xml/ger_handbook_flash department ids
+  //   u8  -> +0x18  no read path in the client (not even setInfo @0x169fe50)
+  //   u8  -> +0x1a  current value type: 1 = percent, 2 = flat count
+  //   u16 -> +0x1c  current value
+  //   u8  -> +0x1e  level; 0 renders the "未激活" placeholder
+  //   u8  -> +0x1f  next level's value type
+  //   u16 -> +0x20  next level's value; 0 means maxed (the client then formats
+  //                 the progress with the current level's threshold twice)
+  //   u8  -> +0x22  progress, printed as "%d/%d" against the next threshold
+  Role* role = RoleOf(session);
+  std::array<uint16_t, 9> owned{};
+  if (role != nullptr) {
+    // Same set the eight tabs and the ranking boards count: the (ger_id, 0)
+    // handbook rows the role owns. A spirit's 系别 is general.enchantType.
+    for (const HandbookRowProto* row : GerBookRankOf(*role, *catalog_).rows) {
+      const GerProto* ger = catalog_->FindGer(row->ger_id);
+      if (ger == nullptr || ger->enchant_type == 0 || ger->enchant_type > 8) continue;
+      ++owned[ger->enchant_type];
+    }
+  }
+
+  // The count has to come before the rows and is not known until every department
+  // has been resolved, so collect first and write afterwards. SerBuffer::WriteBytes
+  // is the length-prefixed string writer, not a raw append.
+  struct FlashRow {
+    uint8_t department = 0;
+    uint8_t level = 0;
+    bool has_next = false;
+    uint16_t count = 0;
+  };
+  std::vector<FlashRow> rows;
+  std::string log;
+  for (uint8_t department = 1; department <= 8; ++department) {
+    const auto& ladder = catalog_->HandbookFlashRowsOf(department);
+    if (ladder.empty()) continue;
+    FlashRow row;
+    row.department = department;
+    row.count = owned[department];
+    for (const HandbookFlashRowProto* level : ladder) {
+      if (level->threshold > row.count) break;
+      row.level = level->level;
+    }
+    row.has_next = row.level < ladder.back()->level;
+    log += " " + std::to_string(department) + ":" + std::to_string(row.level) + "/" +
+           std::to_string(row.count);
+    rows.push_back(row);
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const FlashRow& row : rows) {
+    out->WriteU8(row.department);
+    out->WriteU8(0);  // +0x18, unread by the client
+    out->WriteU8(1);  // +0x1a, percent
+    out->WriteU16(static_cast<uint16_t>(row.level * kGerBookFlashPercentPerLevel));
+    out->WriteU8(row.level);
+    out->WriteU8(1);  // +0x1f, percent
+    out->WriteU16(row.has_next
+                      ? static_cast<uint16_t>((row.level + 1) * kGerBookFlashPercentPerLevel)
+                      : 0);
+    out->WriteU8(static_cast<uint8_t>(std::min<uint16_t>(row.count, 0xFF)));
+  }
+  std::printf("[world] gerbook ability role=%lld depts=%zu%s\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), rows.size(),
+              log.c_str());
 }
 
 void World::OnMailUnreadNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

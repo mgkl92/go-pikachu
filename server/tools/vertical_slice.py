@@ -338,6 +338,7 @@ CMD_GER_BOOK_TIME_LIMIT_INFO = 0x5AB6
 CMD_GER_BOOK_TIME_LIMIT_RANK = 0x5AB8
 CMD_GER_BOOK_RANK_REWARD = 0x5AAF
 CMD_GER_BOOK_LIMIT_RANK_REWARD = 0x5ABC
+CMD_GER_BOOK_ABILITY = 0x5AB2
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
 GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
 # `status` of 0x5AAB: 0 = paid, 1/2 = message only.
@@ -504,7 +505,8 @@ class Client:
                     CMD_GER_BOOK_COMMIT_TASK: 0x5AAB,
                     CMD_GER_BOOK_TIME_LIMIT_RANK: 0x5ABB,
                     CMD_GER_BOOK_RANK_REWARD: 0x5AB1,
-                    CMD_GER_BOOK_LIMIT_RANK_REWARD: 0x5ABD}.get(cmd)
+                    CMD_GER_BOOK_LIMIT_RANK_REWARD: 0x5ABD,
+                    CMD_GER_BOOK_ABILITY: 0x5AB4}.get(cmd)
         if expected is None:
             expected = (cmd + 1) & 0xFFFF
         assert response.cmd == expected, \
@@ -3815,6 +3817,41 @@ def run(port: int, account: str) -> bool:
         all(done and bands_ok(bands) for bands, done in boards.values())
         and boards["weekly"][0] != boards["limit"][0],
         f"weekly={boards['weekly']} limit={boards['limit']}")
+
+    # 27h. cs_gerBook_ability (0x5AB2, empty payload) -> 0x5AB4, the 闪光能力 page.
+    # sc_gerBook_ability @0x13cf3d4 reads `u16 n` then n rows of 11 bytes:
+    #   u8 department (matched against the selected icon 1..8), u8 unused,
+    #   u8 current type + u16 current value, u8 level,
+    #   u8 next type + u16 next value, u8 progress
+    # PM_LayerGerHandBookFlash::setInfo @0x169fe50 renders type 1 with
+    # createWithFormat("%s%.1f%%", value * 0.01, des), so a level L department
+    # prints L%. A level of 0 is the client's 未激活 branch and nextValue 0 is its
+    # 满级 branch. The progress is how many spirits of that 系别 (general
+    # .enchantType) the role has collected, i.e. the same rows the tabs count.
+    def read_flash(rr):
+        rows = []
+        for _ in range(rr.u16()):
+            rows.append({"dept": rr.u8(), "unused": rr.u8(), "type": rr.u8(),
+                         "value": rr.u16(), "level": rr.u8(), "nextType": rr.u8(),
+                         "nextValue": rr.u16(), "progress": rr.u8()})
+        return rows, rr.pos == len(rr.data)
+
+    flash, done_flash = read_flash(Reader(client.call(CMD_GER_BOOK_ABILITY).payload))
+    # The starter is 妙蛙种子, whose general.enchantType is 3 (草系); its level 1
+    # threshold in xml/ger_handbook_flash is 2, so one spirit is progress 1/2 at
+    # level 0.
+    starter_dept = next((row for row in flash if row["progress"] == 1), None)
+    failures += not step(
+        "cs_gerBook_ability answers one row per 系别 with the role's progress",
+        done_flash
+        and [row["dept"] for row in flash] == list(range(1, 9))
+        and all(row["type"] == 1 and row["nextType"] == 1 for row in flash)
+        and all(row["value"] == row["level"] * 100 for row in flash)
+        and all(row["nextValue"] in (0, (row["level"] + 1) * 100) for row in flash)
+        and sum(row["progress"] for row in flash) == self_row["score"]
+        and starter_dept is not None and starter_dept["dept"] == 3
+        and starter_dept["level"] == 0,
+        f"rows={flash}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

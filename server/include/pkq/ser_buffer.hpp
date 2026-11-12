@@ -26,6 +26,8 @@ class SerBuffer {
   void WriteU16(uint16_t value);
   void WriteU32(uint32_t value);
   void WriteU64(uint64_t value);
+  // Length-prefixed (u16) blob writer: this is the wire's `string` encoding, not a
+  // raw append. Use WriteU8/WriteU16/... to lay out a struct field by field.
   void WriteBytes(std::span<const uint8_t> bytes);
   void WriteString(std::string_view text);
 

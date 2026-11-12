@@ -377,6 +377,13 @@ inline constexpr uint16_t kCmdGerBookRankReward = 0x5AAF;
 inline constexpr uint16_t kScGerBookRankReward = 0x5AB1;
 inline constexpr uint16_t kCmdGerBookLimitRankReward = 0x5ABC;
 inline constexpr uint16_t kScGerBookLimitRankReward = 0x5ABD;
+inline constexpr uint16_t kCmdGerBookAbility = 0x5AB2;
+inline constexpr uint16_t kScGerBookAbility = 0x5AB4;
+// 闪光能力 value of one level, in hundredths of a percent: the client prints
+// `createWithFormat("%s%.1f%%", value * 0.01, des)` for a percent-typed entry
+// (setInfo @0x169fe50), so 100 renders "1.0%". Nothing in the client or in
+// xml/ger_handbook_flash carries this number, so it is this server's own rate.
+inline constexpr uint16_t kGerBookFlashPercentPerLevel = 100;
 // sc_gerBook_rank / sc_gerBook_timeLimitRank rows per page. The client's
 // CCTableView scrolls whatever it is handed and `onButtonClick2 @0x16a4cd0` just
 // asks for page+1, so the size is the server's choice; 10 fills the CCB table
@@ -1205,6 +1212,7 @@ class World {
   void OnGerBookTimeLimitRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookRankReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookLimitRankReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two
