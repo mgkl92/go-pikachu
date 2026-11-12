@@ -7775,3 +7775,29 @@ assert      sent=3 replies=3 want>=3 -> PASS
 （转形态，对应详情页那条"原始/一转/二转形态"链）、`cs_uniqueGer_evolve` 0x5F51、
 `cs_gerBless_life_evolution` 0x5DC8、`cs_combine_evolution` 0x33A0。要先用
 `PM_NodeGerLevelUpItem` / 进化 tab 的实际调用点定位到哪一个。
+
+
+## 进化 tab 定位（2026-11-12 12:0x）——负结果，但收敛了
+
+先建了工具 `tools/frida_send_probe.py`（hook `SocketClient::Send`，解析 SerBuffer，
+打印 cmd / 期望应答 / 长度 / body / 调用者）。
+
+**踩的坑**：第一版把出帧帧头当成 `[u8 mode][u16 cmd]`，并拿 `SerBuffer+0x20`（**读**位置）
+当已写长度——请求构造方从不读自己的 buffer，所以 pos 恒为 0，于是每一帧都被 `pos<3`
+丢掉，表现为"探针一声不响"。对着一个心跳帧 `00 05 00 27 1d` 才看清真帧头：
+**`[u16 BE 总长][u8 flag][u16 BE cmd]`**（和服务端 `frame.hpp` 一直写的一致），
+已写区间是 `[+0x08, +0x10)`。
+
+**定位结论（确定）**：在精灵成长面板里切到「进化」、连点「进化」按钮和「素材 +」，
+**30 秒内一帧都不发**，只有心跳 `0x271d`。所以进化确认按钮是"材料不足就不发"的
+客户端逻辑。要抓它必须先让客户端认为材料够。
+
+已排除（不重复劳动）：`PM_NodeGerRankUpNewPanel`（按星级分支到
+second/batch/up_rank/pinkger，是**升星**）、`TK_LayerGerCommand`
+（只处理 type 0x15/0x16）、`PM_LayerGerGrowMain`（只有 `onAttrClick`，是**属性**子页）、
+`PM_LayerUniqueGerEvolve` / `PM_LayerLifeEvolution` / `PM_NirvanaRoleMainLayer`
+（分别是独特精灵进化 / 祝福生命进化 / 涅槃合成）。
+
+**下一步（确定入口）**：`PM_NodeFormationGerRankUpCostIcon`（素材格）的 `init` 里
+有 `ItemManager::getItemEntityCount` + `getItemTempleteByID`，从那里读出它要的
+item id → 播进 `data/pkq.db` 的 `item` 表 → 冷启动 → `frida_send_probe.py` 抓包。

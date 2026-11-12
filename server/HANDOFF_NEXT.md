@@ -38,6 +38,13 @@
 **M18 批 0 第一刀已落地**：`cs_ger_intelligence_up_preview` 0x2902 回显精灵 uid +
 0 行属性，修掉「详情」页必崩（fault 0x120）；规格 `M18_GROWTH.md`，总路线 `PLAN_B.md`。
 
+**进化 tab 的定位：负结果但已收口**（`CLIENT_HARNESS.md` §11）。新增出帧探针
+`tools/frida_send_probe.py`（hook `SocketClient::Send`，打印 cmd/期望应答/长度/body/
+调用者）。实测：在成长面板切到「进化」、连点「进化」和「素材 +」，**30 秒一帧都不发**
+（只有心跳 `0x271d`）——它是"材料不足就不发"的客户端逻辑，和 `M18_GROWTH.md` §5 一致。
+已排除 4 个候选类，下一步入口写在 `CLIENT_HARNESS.md` §11 末尾（从
+`PM_NodeFormationGerRankUpCostIcon::init` 反推要播哪个 item）。
+
 **批 0 第二刀（成长确认命令）已落地**：升级 `cs_ger_eat` 0x28B6 → `sc_ger_eat`
 0x28B7（`{u64 uid, u32 berry, u32 n}`，每果 100 经验、按 `100+50*level` 升级）与
 升星 `cs_ger_up_rank` 0x28B8 → `sc_ger_up_rank` 0x28B9（`{u64 uid, u64 material}`，

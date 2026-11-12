@@ -576,3 +576,70 @@ assert      sent=3 replies=3 want>=3 -> PASS
 还不能：树形结构展开（`TK_ZItemAttribute::Read` 这类嵌套 parser 不自动展开）、
 输入框、以及**在客户端冷启动后自动重装**（面板随进程走，脚本一卸载钩子就没了，
 所以一次会话里要连着用）。面板没有游戏内入口——它靠 frida 注入，这是设计选择。
+
+---
+
+## 10. 出帧探针（`tools/frida_send_probe.py`）
+
+回答"这一下点击发了哪条命令、谁发的"。hook `SocketClient::Send`，解析 `SocketRequest`
+里的 SerBuffer，顺手记调用者。
+
+```bash
+~/pkq-venv/bin/python -u tools/frida_send_probe.py --seconds 30
+# 然后去点按钮；每帧一行
+```
+
+输出的样子：
+
+```
+#1  cmd=0x271d reply=0x271e len=5
+    caller: PM_CostMapManager::loadConfig()+0x34
+```
+
+（`0x271d` 是心跳，`reply` 是从 `SocketRequest+0x20` 读的期望应答。）
+
+### 10.1 三个必须记住的点
+
+1. **出帧帧头是 `[u16 BE 总长][u8 flag][u16 BE cmd][payload]`**，5 字节。
+   这和 `include/pkq/frame.hpp` 里服务端一直用的布局一致——**但本探针第一版把它写成了
+   `[u8 mode][u16 cmd]`，于是 cmd 读错位、`pos<3` 把每一帧都丢掉，表现为"探针完全没反应"**。
+   对着心跳帧 `00 05 00 27 1d` 才看清：len=5、flag=0、cmd=0x271d。
+   （回程帧头不同：`[u32 BE 总长][u8 kind][u16 cmd]`。）
+2. **`SerBuffer` 的已写字节是 `[+0x08, +0x10)`，不是 `[start, start+pos)`。**
+   `+0x20` 是**读**位置，而请求构造方从来不读自己的 buffer，所以它一直是 0；用
+   `pos` 当长度会得到 0。
+3. **调用者用 `this.returnAddress`，不要用栈回溯。** 直接调用 `Send` 的都是 `cs_*`
+   构造器，而 `cs_*` 全部有导出符号，nearest-lower 正好命中。`Thread.backtrace(...,
+   FUZZY)` 在这里没用：多数帧落在没有导出符号的区域，会解析成
+   `stopEffectJNI+0x2f958` 这种"最近符号 + 巨大偏移"的假结果。
+
+### 10.2 已知不可靠
+
+`caller` 一栏只对**直接调 `Send` 的导出函数**可靠。心跳帧解析出的
+`PM_CostMapManager::loadConfig()+0x34` 就不太可能是真的发送者（更像最近符号），
+所以看到陌生的 `+0xNN` 偏移时先怀疑符号化，不要当成结论。
+
+---
+
+## 11. 进化 tab 的发包条件（**负结果，已确定**）
+
+2026-11-12 实测，客户端在**精灵成长面板**（`队伍 → 精灵 → 属性/升级/进化/资质`）：
+
+- 切到「进化」tab、连点「进化」按钮、「素材 +」按钮 —— **一帧都不发**
+  （30 秒窗口内只有 3 个心跳 `0x271d`）。
+- 所以它是"材料不足就不发"的客户端逻辑，和 `M18_GROWTH.md` §5 记的
+  "确认按钮要材料才会发包"一致。**要抓这条命令，必须先让客户端认为材料够了**
+  （往库里给对应道具，再冷启动）。
+
+已经排除的类（省下一次重复劳动）：
+
+| 类 | 排除理由 |
+|---|---|
+| `PM_NodeGerRankUpNewPanel::onCommit` | 按星级分支：`>0x13` 走 `cs_ger_second_up_rank`、有标记走 `cs_ger_batch_uprank`、否则 `cs_ger_up_rank`；另有 `cs_pinkger_up_rank` 分支。是**升星**面板 |
+| `TK_LayerGerCommand::onResetWnd` | 只处理 `layerGerType` 0x15（队伍页）/0x16（装备页），其余打 `init unkown sublayer type` |
+| `PM_LayerGerGrowMain` | 菜单选择器只有 `onAttrClick` / `onClosedClicked`，是**属性**子页 |
+| `PM_LayerUniqueGerEvolve` / `PM_LayerLifeEvolution` / `PM_NirvanaRoleMainLayer` | 分别是独特精灵进化、祝福生命进化、涅槃合成，不是这个 tab |
+
+下一步（谁接谁做）：从 `PM_NodeFormationGerRankUpCostIcon`（素材格）的 `init`
+反推它要的 item id，往 `data/pkq.db` 的 `item` 表播进去 → 冷启动 →
+`frida_send_probe.py` 抓包 → 按老规矩读 `reverse/code` 里的布局实现。
