@@ -679,3 +679,72 @@ Interceptor.attach(drawScene, {
 `imageBase 0x100000 + st_value`，frida 要 `base.add(vaddr - 0x100000)`。写成
 `base.add(0x1fa4df0)` 会落到别的函数上，症状是 `Error: access violation accessing 0x1`
 （本轮先踩了一次，浪费两轮探针）。
+
+---
+
+## 10. 模块宿主（批 4 前置，`tools/frida_module_host.py`）
+
+§9 的面板证明了「能画、能点、能发帧、能上屏」，但每个命令都写死在 JS 里。宿主把它变成
+**数据驱动**：一个自建模块 = `tools/modules/<name>.json`，宿主代码不动。
+
+```bash
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module mail
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module home --press info \
+    --expect home_info --screenshot /tmp/home.png
+~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
+```
+
+`--press` 收的是**按钮上写的字**（`[ info ]` → `info`，`entry` 是浮动入口键），不是坐标：
+宿主把每个按钮的设计坐标从 JS 里读回来（`state().places`），自己换算设备坐标再 `input tap`。
+`--expect` 断言日志里出现过哪些回包名。
+
+### 10.1 模块规格
+
+```json
+{
+  "name": "home",
+  "title": "PKQ MODULE: HOME",
+  "entry": "[HOME]",
+  "buttons": [{"label": "[ info ]", "cmd": "5141", "reply": "5142", "payload": ""}],
+  "replies": [{"cmd": "5142", "name": "home_info", "handler": "12f5378",
+               "decode": [{"t": "u8", "k": "stage"}, {"t": "u16", "k": "id"},
+                          {"t": "u32", "k": "level"}]}]
+}
+```
+
+- `cmd` / `reply`：十六进制命令号；`payload` 是**十六进制字节串**（逐字节 `WriteU8`，
+  因为线路是大端，字节串是最通用的写法，u32 写成两个 u16、字符串自己补 u16 长度前缀）。
+- `replies[].handler`：客户端处理函数的 runtime offset（= Ghidra vaddr − 0x100000），
+  宿主在那儿 `Interceptor.attach` 后 peek 出 `this.context.x1` 的 payload。
+  没有 `decode` 时按大端 `u16` 打一串数字（`[5,1024,0]`），够用来对长度和首字段。
+- `decode` 是一个游标：`u8/u16/u32/string`（`k` 是字段名）、`skip`、`repeat`（`count`
+  可以是字段名或字面量，`fields` 递归）。比字段序更省事，也比裸 hex 好读。
+
+### 10.2 布局与去重
+
+- 面板：标题 + 最多 4 键一行的按钮区（`[ up ]/[ down ]` 自动追加）+ 6 行输出（滚页）。
+- 浮动入口键：`(545,900)` 设计坐标（右侧，避开光环浮层），点一下收起/展开面板。
+- 宿主拥有 tag `0x4D4F44..+8`：面板 + 按钮菜单行 `+0..+7`，入口键 `+8`。**重建面板时
+  只清 `+0..+7`**（否则入口键的指针被清掉，关掉面板就再也打不开），`--remove` 才全清。
+
+### 10.3 实测（2026-11-12，客户端在宝典闪光能力页）
+
+| 模块 | 结果 |
+|---|---|
+| `mail` | `<mail_unread 7B 00 05 04 00 00 00 00 [5,1024,0]>` —— 与 §9.1 记的逐字节一致 |
+| `task` | `<task_info ... [0,76,0,40019,...]>` —— 76 条每日任务、任务 40019 |
+| `dex` | `<pokedex_info 30B 00 02 00 00 03 e9 ... [2,0,1001,0,22,...]>` —— 箱子 1001 收 22 |
+| `home`（新模块，只加 JSON） | `<home_info 19B 00×19 stage=0 id=0 level=0 exp=0 energy=0 next=0>`，服务端日志 `[cs_home_info] (no params)`（现成的零值桩） |
+
+`--press entry,entry,info` 验证了「收起 → 展开 → 发命令」整条链路；`--remove` 报
+`removed 5`，pid 不变（没重启客户端），`logcat` 里 `FATAL|signal 11` 计数为 0。
+
+### 10.4 本轮的三个新坑
+
+1. **`sharedDir` 必须建成 `NativeFunction`**：从 §9 抄代码时把它写成
+   `base.add(0x1f35100)`（NativePointer），调用点报 `not a function`，堆栈指向
+   `sharedDir().add(0xb0)` 那一行——看起来像场景树坏了，其实只是少了一层包装。
+2. **入口键要在面板之后建**：`buildPanel` 会重置 `items/places` 记账，先建入口键会被抹掉，
+   `--press entry` 直接报「没有这个按钮」。
+3. **`--press` 的名字来自 label 而不是命令号**：`slug("[ info ]") -> info`，同一模块里
+   label 重复时自动加 `_<cmd>` 后缀。

@@ -8401,3 +8401,53 @@ python3 server/tools/proto_extract.py --code reverse/code --cmd 0x5AB2
 3. **`cs_gerBook_ability_lv_up` 0x5AB5 不存在请求侧**：`proto_extract` 在客户端里找不到
    任何发它的 writer，它只能由服务端主动推；而本服等级是现算的（无历史可比），
    所以没实现推送。
+
+---
+
+## 批 4 前置：模块宿主（2026-11-12）
+
+目标是让「加一屏」变成加一个 JSON。`frida_dev_panel.py`（批 -1）每次都要改 JS，
+20–25 个自建模块不可能那样堆。
+
+### 1. 交付物
+
+- `tools/frida_module_host.py`：宿主。读 `tools/modules/<name>.json` → 建面板
+  （标题 + 最多 4 键一行 + 6 行滚页输出）→ 浮动入口键 `(545,900)` 收起/展开 →
+  回包按 spec 解码上屏。native 管道（`drawScene`、`CCMenuItemLabel::create(NULL,NULL)`
+  + hook `activate`、自拼帧、peek `SerBuffer`）逐行沿用 §9 验证过的版本。
+- `tools/modules/{mail,task,dex,home}.json`：前三个是老面板的三个命令改成数据，
+  `home` 是新模块（服务端还是零值桩）。
+
+### 2. 规格要点
+
+- `buttons[].payload` 是**十六进制字节串**，宿主逐字节 `SerBuffer::WriteUINT8`：
+  线路是大端，字节串既精确又通用（u32 拆两个 u16、字符串自己补 u16 长度前缀）。
+- `replies[].handler` 是客户端处理函数的 runtime offset（Ghidra vaddr − 0x100000），
+  在那儿 peek `this.context.x1` 的 payload。
+- `decode` 是游标：`u8/u16/u32/string` + `skip` + `repeat`（`count` 可为字段名）。
+  没写 `decode` 就按大端 u16 打一串数字。
+- `--press` 收**按钮上写的字**（`[ info ]` → `info`；`entry` = 浮动键）：宿主从 JS 读回
+  每个按钮的设计坐标再换算设备坐标，所以模块换布局不用改坐标表。
+
+### 3. 证据
+
+```
+mail  <mail_unread 7B 00 05 04 00 00 00 00 [5,1024,0]>          ← 与 CLIENT_HARNESS §9.1 逐字节一致
+task  <task_info ... [0,76,0,40019,...]>                        ← 76 条每日任务 / 40019
+dex   <pokedex_info 30B 00 02 00 00 03 e9 ... [2,0,1001,0,22]>  ← 箱子 1001 收 22
+home  <home_info 19B 00×19 stage=0 id=0 level=0 exp=0 energy=0 next=0>
+      + 服务端 [cs_home_info] (no params)
+```
+
+`--press entry,entry,info` 走完「收起 → 展开 → 发命令」；`--remove` 报 `removed 5`，
+pid 不变、`logcat` 里 `FATAL|signal 11` 计数 0。
+
+### 4. 坑（三个，都是本轮新踩的）
+
+1. `sharedDir` 从 §9 抄过来时写成了 `base.add(0x1f35100)`（NativePointer 而不是
+   NativeFunction），报错是 `not a function`，堆栈指向 `sharedDir().add(0xb0)`，
+   看起来像场景树坏了。
+2. 入口键必须在 `buildPanel` **之后**建：建面板时会重置 `items/places` 记账，
+   先建入口键会被抹掉（`--press entry` 报「没有这个按钮」）。
+3. 关闭面板只能清 `TAGS[0..7]`（面板 + 按钮行），入口键在 `TAGS[8]`；而且要显式
+   保留 `items['__entry__']`，否则收起后点不回来。

@@ -60,7 +60,7 @@ walk/move 同步）。
 | **1** | 转生（侦察 + 实现，解锁道馆 11–16 章） | 4–5 | **已完成（1 会话）**：`0x27B7`/`0x27B5` 落地 + 道馆 11–16 转生门槛 + 修快照第 55 字段（转生等级≠竞技场排名）；规格 `M19_TRANSMIGRATION.md` |
 | **2** | 图鉴切片 2（领取 0x2D5B + state 枚举 + `pokedex_reward` 映射 + 推送） | 2–3 | **已完成（1 会话）**：0x2D5B/0x2D5C + 0x2D57 推送 + `xml/pokedex_reward` 六箱映射 + state 0/1/2 + schema v27；**顺手纠正**：0x2D5A 里的 `p_collect_unit` 是宝箱行不是 `ger_handbook_task`（那 83 行属于宝典）；规格 `M17_POKEDEX.md` |
 | **3** | 宝典 `cs_gerBook_*`（10 条，原 UI） | 3 | **切片 1+2+3+4 已完成（4 会话）**：0x5AA1/0x5AA3（八 tab 的已收集行）、0x5AA7/0x5AA9（83 条收集任务）、0x5AAA/0x5AAB（领取）+ schema v28；**切片 2**：0x5AA4/0x5AA6 跨服排行（排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10）；**切片 3**：0x5AB6/0x5AB7 限时季（本地周窗口，`isOpenLimitRank` 因此为真 → 排行窗口从 2 个页签变 4 个）、0x5AB8/0x5ABB 限时榜（每行 `owned/797` + 精灵数组）、0x5AAF/0x5AB1 与 0x5ABC/0x5ABD 两张奖励榜；**切片 4**：0x5AB2/0x5AB4 闪光能力（系别 = `general.enchantType`，等级 = `xml/ger_handbook_flash` 的「等级数量下限」，每级 1%）；应答号「请求+1」是少数（`ResponseCommandFor` 里 0x5AA4→0x5AA6、0x5AAF→0x5AB1、0x5AB2→0x5AB4、0x5AB8→0x5ABB）；**四个右侧入口全部有内容，四个排行页签全亮**；还剩 0x5AAD/0x5AAE（详情红点）、推送 0x5AAC 与 0x5AB5；规格 `M20_GERBOOK.md`；提交 `c3e2092`（切片 1） |
-| **4** | 自建模块批（公会以外：家园/龙穴/钓鱼/消消乐/次元空间/研究所…每 2 个一屏） | 20–25 | 未开始；需 companion 注入管线（一次性 2–3） |
+| **4** | 自建模块批（公会以外：家园/龙穴/钓鱼/消消乐/次元空间/研究所…每 2 个一屏） | 20–25 | **前置（注入管线）已完成（1 会话）**：`tools/frida_module_host.py` + `tools/modules/*.json`（数据驱动，宿主不改代码），规格 `CLIENT_HARNESS.md` §10；`mail/task/dex` 三个旧面板模块用 JSON 复现、新增 `home` 空骨架证明「加屏 = 加一个 JSON」；真正模块从家园/龙穴开始 |
 | **5** | 联机（真实竞技场 + 世界聊天 + 好友/送体力 + 排行榜） | 8–12 | 未开始；主城无同屏玩家，只做面板级 |
 | **6** | 收尾：回归、真机录屏、文档、部署脚本 | 5–8 | — |
 | | **合计** | **45–64**（含自建 UI 前置与管线） | |
@@ -96,6 +96,8 @@ walk/move 同步）。
   当前/下一级效果 + 等级，真机三层分支都点到）。剩下 0x5AAD（详情红点，本服无「未查看」
   概念）、推送 0x5AAC/0x5AB5（转生形态未建模 / 等级现算无历史可比）都不影响任何入口能进。
 - **批 4**：每个自建模块满足 L2；入口用死入口劫持或浮动按钮；不依赖 functions.xml。
+  **前置已就位**：`tools/frida_module_host.py` 提供浮动入口键 `(545,900)` + 数据驱动面板，
+  `--press <按钮字>` 按名字点、`--expect <回包名>` 断言、`--remove` 自净（`CLIENT_HARNESS.md` §10）。
 - **批 5**：两个账号能互相在竞技场看到/打到；世界聊天互通；好友送体力落库。
 - **批 6**：`vertical_slice` / `persistence_check` 全绿 + 一次完整录屏（登录→各入口→重启）。
 
@@ -114,7 +116,8 @@ walk/move 同步）。
 | 2026-11-12 | 0 | **批 0 收尾**：资质模型（`ger_intelligence_level/_item` 表 + schema v25 + `0x2900/0x2901` + `0x2903` 行）；证明「进化」= `0x28B8`（反编译 + 真机类名）；修精灵记录 151→78 字节（多精灵错位）；`0x2976`/`0x28be` 两帧 push | `bb6545f` | 5 | 40–59 |
 | 2026-11-12 | 3 | **批 3 切片 2**：0x5AA4/0x5AA6 跨服排行（反编译定死 9 个行字段：`rank/name/zone/score/gerId/form/obtainTime/+0x24/+0x26`，`[%d区]` 与 `%d` 两个格式串把「区服」和「已完成数量」分开了）+ `ResponseCommandFor` 加 0x5AA4→0x5AA6 映射；真机：金牌/区服/数量/展示精灵全对、多行榜（账号 guest）、翻页弹「最后一页了」 | `3bc191d` | 8 | 37–56 |
 | 2026-11-12 | 3 | **批 3 切片 3**：0x5AB6/0x5AB7 限时季（本地周窗口 → `isOpenLimitRank` 变真）、0x5AB8/0x5ABB 限时榜（`owned/797` + 精灵数组 + 同一套翻页）、0x5AAF/0x5AB1 与 0x5ABC/0x5ABD 两张奖励榜（降级为纯预览：格子没有 click selector）；真机四个页签全亮；顺手把排行聚合抽成 `GerBookRankOf`/`SortGerBookRank`/`SelfGerBookRankRow` 共用 | `a17a471` | 9 | 36–55 |
-| 2026-11-12 | 3 | **批 3 切片 4（宝典收尾）**：0x5AB2/0x5AB4 闪光能力 = 8 系别 × （拥有数 / 按 `xml/ger_handbook_flash` 门槛算的等级 / 每级 1%）；`catalog` 新增 `general.enchantType` 与 52 行 flash 表；真机验 level 0/1/2 三层分支；顺手给 `SerBuffer::WriteBytes` 加注释（它是 u16 长度前缀的 string writer，不是裸拼接，本轮踩过一次） | 见 `git log` | 10 | 35–54 |
+| 2026-11-12 | 3 | **批 3 切片 4（宝典收尾）**：0x5AB2/0x5AB4 闪光能力 = 8 系别 × （拥有数 / 按 `xml/ger_handbook_flash` 门槛算的等级 / 每级 1%）；`catalog` 新增 `general.enchantType` 与 52 行 flash 表；真机验 level 0/1/2 三层分支；顺手给 `SerBuffer::WriteBytes` 加注释（它是 u16 长度前缀的 string writer，不是裸拼接，本轮踩过一次） | `cdda83b` | 10 | 35–54 |
+| 2026-11-12 | 4 | **批 4 前置（注入管线）**：`tools/frida_module_host.py` 数据驱动模块宿主（`tools/modules/*.json` + 游标式回包解码 + 浮动入口键 + `--press` 按名字点/`--expect` 断言/`--remove` 自净）；`mail/task/dex` 三模块用 JSON 逐字节复现 §9.1，新增 `home` 空骨架（0x5141 零值桩）证明加屏不改宿主 | 见 `git log` | 11 | 34–53 |
 
 > 会话结束的固定动作：更新本表 + `HANDOFF_NEXT.md` §1/§5/§8 + `NEXT_STEP.md` 追加证据；
 > 新模块写 `Mxx_*.md` 规格（本路线图只做索引，不塞细节）。

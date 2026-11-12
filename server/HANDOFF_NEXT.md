@@ -339,14 +339,13 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-12 批 3 切片 4 收尾后）**：批 0、1、2 已关，**批 3 宝典四个切片
-全做完**（info / 收集任务 / 领取 / 跨服排行 / 限时季 / 限时榜 / 两张奖励榜 / 闪光能力，
-`M20_GERBOOK.md`）。宝典家族只剩两件事，都不阻塞任何入口：
-`cs_gerBook_ger` 0x5AAD（详情页红点，本服没有「未查看」概念，做了只能回全 0）与
-推送 0x5AAC/0x5AB5（转生形态未建模 / 等级现算无历史可比）。
-**下一批是批 4（自建模块，20–25 会话）**，前置是一次性 companion 注入管线（2–3 会话）：
-目前 `tools/frida_dev_panel.py` 只能自拼帧，还不能把自建面板挂到原生 UI 上；先把它做成，
-再按「每 2 个一屏」推家园/龙穴/钓鱼/消消乐/次元空间/研究所。
+**当前指针（2026-11-12 批 4 前置完成后）**：批 0–3 全关（宝典四个切片已收尾），
+**批 4 的注入管线已就位**：`tools/frida_module_host.py` + `tools/modules/*.json`，
+加一屏 = 加一个 JSON（`CLIENT_HARNESS.md` §10 是规格）。批 4 真正的第一个模块建议做
+**家园**：帧已经全解出来（`PM_HomeLandManager` 0x5141/0x5143/0x5145/0x514b/0x514d、
+`PM_HomeLandInterface` 0x4eed/0x4ef1/0x4ef5/0x4ef7），服务端现在全是零值桩；
+先做 `cs_home_info 0x5141 -> 0x5142`（u8,u16,u32×4）一座主殿 + 一条任务，
+把 `home.json` 从骨架变成真屏，再按「每 2 个一屏」推龙穴。
 
 之后按 `PLAN_B.md` §3 是批 5 联机（批 4 的自建模块要 companion 注入管线，先不做）。
 **三个已知残余**（都不阻塞路线）：
@@ -1197,7 +1196,15 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 3 宝典切片 4 闪光能力，2026-11-12 22:2x–23:0x）**：**改了服务端代码**
+- **本轮（批 4 前置：模块宿主，2026-11-12 23:2x–23:5x）**：**只动了工具，没动服务端**
+  （新增 `tools/frida_module_host.py` 与 `tools/modules/{mail,task,dex,home}.json`）。
+  服务端二进制与 22:46 那次一样，`data/pkq.db` 没变，schema 仍 v28。
+  客户端**会话活着**（pid 10536），停在宝典闪光能力页，自建面板已 `--remove` 拆干净。
+  基线仍全绿：build / self-test / ctest / vs **182 ×2** / pc **147**（本轮没改服务端）。
+  **新工具用法**：`~/pkq-venv/bin/python -u tools/frida_module_host.py --module home
+  --press info --expect home_info --screenshot /tmp/home.png`；`--press` 收按钮上的字
+  （`info` / `entry`），不收坐标。
+- **上一轮（批 3 宝典切片 4 闪光能力，2026-11-12 22:2x–23:0x）**：**改了服务端代码**
   （`world.hpp` 新增 0x5AB2/0x5AB4 + `kGerBookFlashPercentPerLevel` + handler 声明；
   `frame.hpp` 加 0x5AB2→0x5AB4；`catalog.hpp/cpp` 新增 `GerProto::enchant_type`、
   `HandbookFlashRowProto` 与 52 行 `xml/ger_handbook_flash` 解析 +
