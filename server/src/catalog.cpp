@@ -751,6 +751,39 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               });
   }
 
+  // `xml/item/dragonmine` + `xml/item/dragonBox`: the 龙穴 island templates and its
+  // four reward boxes. PM_DragonManager::initDragonIslandTempLete @0x136af00 and
+  // initDragonBoxTemplete @0x136b460 load the same two files, so the names the
+  // panel prints come from here and never from the server.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/item/dragonmine");
+    for (const XmlRow& row : ParseXmlRows(text, "mine")) {
+      DragonIslandProto island;
+      island.enchant = static_cast<uint16_t>(ToU32(row.Get("enchant")));
+      if (const std::string* name = row.Get("mine_name")) island.name = *name;
+      // 1..20 only: the client indexes its slots with nature - 1 and its CCB
+      // placeholders with nature + 61000, so a bigger byte would walk off both.
+      if (island.enchant == 0 || island.enchant > 20) continue;
+      dragon_islands_.push_back(std::move(island));
+    }
+    std::sort(dragon_islands_.begin(), dragon_islands_.end(),
+              [](const DragonIslandProto& a, const DragonIslandProto& b) {
+                return a.enchant < b.enchant;
+              });
+    const std::string box_text = ReadFile(decoded_dir + "/xml/item/dragonBox");
+    for (const XmlRow& row : ParseXmlRows(box_text, "reward")) {
+      DragonBoxProto box;
+      box.id = static_cast<uint8_t>(ToU32(row.Get("Id")));
+      box.quality = static_cast<uint8_t>(ToU32(row.Get("quality")));
+      box.time = ToU32(row.Get("Time"));
+      if (const std::string* name = row.Get("Name")) box.name = *name;
+      if (box.id == 0) continue;
+      dragon_boxes_.push_back(std::move(box));
+    }
+    std::sort(dragon_boxes_.begin(), dragon_boxes_.end(),
+              [](const DragonBoxProto& a, const DragonBoxProto& b) { return a.id < b.id; });
+  }
+
   // `xml/buildings_up_level`: the 家园 buildings, each with one `<build_level
   // level="N">` row per level. ParseXmlRows only reads self-closing rows, and
   // these have children, so scan the text instead: split on `<building ` and
@@ -843,6 +876,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               intelligence_levels_.size(),
               intelligence_levels_.empty() ? 0u : intelligence_levels_.back().level,
               intelligence_item_exp_.size());
+  std::printf("[catalog] %zu 龙穴 islands (nature 1..20), %zu 龙穴 boxes\n",
+              dragon_islands_.size(), dragon_boxes_.size());
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
     std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
                 chance->cost_type, chance->prices.size(), chance->prices.front());

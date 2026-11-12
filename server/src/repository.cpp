@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 30;
+constexpr int kSchemaVersion = 31;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -614,6 +614,26 @@ bool Repository::Migrate() {
     version = 30;
     if (!SetUserVersion(version)) return false;
   }
+  // 龙穴 (cs_carlos_relic_info 0x3a0f / cs_carlos_relic_war_base_info 0x3a11). One
+  // row per role: the daily counters carry the day they belong to, so a stale day
+  // reads as "nothing used yet" instead of needing a reset job.
+  if (version < 31) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS dragon("
+              "role_id INTEGER PRIMARY KEY,"
+              "day INTEGER NOT NULL DEFAULT 0,"
+              "plane_level INTEGER NOT NULL DEFAULT 1,"
+              "battles_used INTEGER NOT NULL DEFAULT 0,"
+              "bought INTEGER NOT NULL DEFAULT 0,"
+              "box_opened INTEGER NOT NULL DEFAULT 0,"
+              "sign INTEGER NOT NULL DEFAULT 0,"
+              "attack INTEGER NOT NULL DEFAULT 0,"
+              "damage INTEGER NOT NULL DEFAULT 0,"
+              "punish_until INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    version = 31;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -713,6 +733,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadHandbookClaims(&role);
   LoadHomeland(&role);
   LoadHomelandMachines(&role);
+  LoadDragon(&role);
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
@@ -959,6 +980,7 @@ bool Repository::SaveRole(Role& role) {
   const bool handbook_ok = SaveHandbookClaims(role);
   const bool homeland_ok = SaveHomeland(role);
   const bool homeland_machines_ok = SaveHomelandMachines(role);
+  const bool dragon_ok = SaveDragon(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
@@ -967,7 +989,7 @@ bool Repository::SaveRole(Role& role) {
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
-      !handbook_ok || !homeland_ok || !homeland_machines_ok) {
+      !handbook_ok || !homeland_ok || !homeland_machines_ok || !dragon_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -987,6 +1009,7 @@ bool Repository::SaveRole(Role& role) {
   role.daily_counters_dirty = false;
   role.homeland_dirty = false;
   role.homeland_machines_dirty = false;
+  role.dragon_dirty = false;
   return true;
 }
 
@@ -1250,6 +1273,48 @@ bool Repository::SaveHomelandMachines(const Role& role) {
       std::fprintf(stderr, "[db] save homeland machine failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
+  }
+  return true;
+}
+
+bool Repository::LoadDragon(Role* role) {
+  Statement stmt(db_,
+                 "SELECT day,plane_level,battles_used,bought,box_opened,sign,attack,damage,"
+                 "punish_until FROM dragon WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return true;  // no row: every counter is 0
+  role->dragon.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+  role->dragon.plane_level = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
+  role->dragon.battles_used = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
+  role->dragon.bought = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
+  role->dragon.box_opened = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 4));
+  role->dragon.sign = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 5));
+  role->dragon.attack = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 6));
+  role->dragon.damage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 7));
+  role->dragon.punish_until = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 8));
+  return true;
+}
+
+bool Repository::SaveDragon(const Role& role) {
+  if (!role.dragon_dirty) return true;
+  Statement stmt(db_,
+                 "INSERT INTO dragon(role_id,day,plane_level,battles_used,bought,box_opened,"
+                 "sign,attack,damage,punish_until) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) "
+                 "ON CONFLICT(role_id) DO UPDATE SET day=?2,plane_level=?3,battles_used=?4,"
+                 "bought=?5,box_opened=?6,sign=?7,attack=?8,damage=?9,punish_until=?10");
+  stmt.BindInt64(1, role.id);
+  stmt.BindInt64(2, role.dragon.day);
+  stmt.BindInt(3, role.dragon.plane_level);
+  stmt.BindInt(4, role.dragon.battles_used);
+  stmt.BindInt(5, role.dragon.bought);
+  stmt.BindInt(6, role.dragon.box_opened);
+  stmt.BindInt(7, role.dragon.sign);
+  stmt.BindInt(8, role.dragon.attack);
+  stmt.BindInt64(9, role.dragon.damage);
+  stmt.BindInt64(10, role.dragon.punish_until);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save dragon failed: %s\n", sqlite3_errmsg(db_));
+    return false;
   }
   return true;
 }

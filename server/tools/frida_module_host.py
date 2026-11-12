@@ -28,7 +28,7 @@ Run:
                                               read; `decode` is optional and falls
                                               back to big-endian u16 words
 
-`decode` is a cursor over the payload bytes: `{"t": "u8"|"u16"|"u32"|"string",
+`decode` is a cursor over the payload bytes: `{"t": "u8"|"u16"|"u32"|"u64"|"string",
 "k": "key"}` appends a `key=value` pair, `{"t": "skip", "n": N}` advances, and
 `{"t": "repeat", "count": "key"|N, "fields": [...]}` walks a nested array.
 
@@ -191,6 +191,16 @@ function decode(bytes, spec) {
       const v = ((bytes[p] << 24) | (bytes[p+1] << 16) | (bytes[p+2] << 8) | bytes[p+3]) >>> 0;
       p += 4;
       return v;
+    }
+    // u64 exists because several frames carry one (island HP is the first): JS
+    // numbers are exact up to 2^53, which covers every value these tables and
+    // this server produce.
+    if (t === 'u64') {
+      if (p + 8 > bytes.length) return 0;
+      const hi = ((bytes[p] << 24) | (bytes[p+1] << 16) | (bytes[p+2] << 8) | bytes[p+3]) >>> 0;
+      const lo = ((bytes[p+4] << 24) | (bytes[p+5] << 16) | (bytes[p+6] << 8) | bytes[p+7]) >>> 0;
+      p += 8;
+      return hi * 4294967296 + lo;
     }
     if (t === 'string') {
       const n = (bytes[p] << 8) | bytes[p+1]; p += 2;

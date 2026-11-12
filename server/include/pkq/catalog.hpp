@@ -362,6 +362,28 @@ struct HomeProductProto {
   uint32_t reputation = 0;  // `basereputation`
 };
 
+// `xml/item/dragonmine`: the 龙穴 island templates. PM_DragonManager::
+// initDragonIslandTempLete @0x136af00 keys them by `enchant` (the island's 系别),
+// and PM_DragonLayerDragonMain indexes its own per-nature slots with
+// `nature_type - 1` (layer+0x348) and its map placeholders by `nature_type +
+// 61000` (CCB tags 61001..61020), so only natures 1..20 are addressable on the
+// wire. The four `enchant` 1001..1004 rows are the NPC trainers (小智/小霞/武藏/
+// 小次郎); a u8 natureType cannot name them, so the server never sends them.
+struct DragonIslandProto {
+  uint16_t enchant = 0;  // `enchant`, the nature the client's map slot is keyed by
+  std::string name;      // `mine_name`, e.g. 疯狂的轰天龟甲兽
+};
+
+// `xml/item/dragonBox`: the reward boxes sc_carlos_relic_info lists in
+// PM_DragonReward rows (initDragonBoxTemplete @0x136b460). `time` is the box's
+// own 300/600s window and `quality` its star count; the price is not in the table.
+struct DragonBoxProto {
+  uint8_t id = 0;       // `Id` 1..4
+  uint8_t quality = 0;  // `quality` 5..2, the star colour setData paints with
+  uint32_t time = 0;    // `Time`
+  std::string name;     // `Name`, e.g. 龙灵宝箱
+};
+
 // One line of `xml/ger_handbook_flash` (52 rows = 8 系别 x their levels), the
 // 闪光能力 ladder behind cs_gerBook_ability 0x5AB2. `department_id` is
 // `general.enchantType`, i.e. the 系别 a spirit belongs to, and `threshold` is the
@@ -561,6 +583,16 @@ class Catalog {
     const auto it = home_build_max_level_.find(local_type);
     return it == home_build_max_level_.end() ? 0 : it->second;
   }
+  // 龙穴 islands (xml/item/dragonmine) the wire can address: natures 1..20, in
+  // table order. See DragonIslandProto for why the NPC rows are dropped.
+  [[nodiscard]] const std::vector<DragonIslandProto>& dragon_islands() const {
+    return dragon_islands_;
+  }
+  // 龙穴 reward boxes (xml/item/dragonBox) in table order; the info frame lists
+  // the first three (PM_LayerDragonReward::setData @0x1591838 draws `i < 3`).
+  [[nodiscard]] const std::vector<DragonBoxProto>& dragon_boxes() const {
+    return dragon_boxes_;
+  }
 
   // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
   // 0x2900). `FindGerIntelligenceLevel` is 1-based like the table; a missing
@@ -633,6 +665,8 @@ class Catalog {
   std::vector<HomeMachineProto> home_machines_;
   std::unordered_map<uint32_t, HomeSeedProto> home_seed_index_;
   std::vector<HomeProductProto> home_products_;
+  std::vector<DragonIslandProto> dragon_islands_;
+  std::vector<DragonBoxProto> dragon_boxes_;
   std::unordered_map<uint8_t, std::vector<const HandbookFlashRowProto*>>
       flash_rows_by_department_;
   std::unordered_map<uint8_t, std::vector<const HandbookRowProto*>> handbook_rows_by_label_;

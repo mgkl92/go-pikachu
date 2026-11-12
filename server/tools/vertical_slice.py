@@ -94,6 +94,26 @@ def ger_book_tasks() -> list[tuple[int, int, int]]:
     return tasks
 
 
+DRAGON_BOX_XML = os.path.join(os.path.dirname(SIGN_XML), "item", "dragonBox")
+
+
+def dragon_boxes() -> list[tuple[int, str, int]]:
+    """`xml/item/dragonBox`: [(Id, Name, quality)] in table order.
+
+    PM_DragonManager::initDragonBoxTemplete @0x136b460 builds the client's four
+    boxes from this file, and sc_carlos_relic_info only ships the names/prices of
+    the rows, so the expected strings have to come from here.
+    """
+    with open(DRAGON_BOX_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    boxes = []
+    for match in re.finditer(r'<reward ([^>]*)/>', text):
+        attrs = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', match.group(1)))
+        boxes.append((int(attrs.get('Id') or 0), attrs.get('Name', ''),
+                      int(attrs.get('quality') or 0)))
+    return boxes
+
+
 POKEDEX_XML = os.path.join(os.path.dirname(SIGN_XML), "description", "pokedex")
 
 
@@ -358,6 +378,21 @@ HOME_BUILD_MAXED = 3
 HOME_BUILD_GOLD_PER_LEVEL = 5000
 # Server build ids are 1..8; 4 is 行政大厅 (see kHomeBuildLocalType).
 HOME_BUILD_TEST_TYPE = 4
+# 龙穴 (batch 4's third module). PM_DragonManager::onServerMsgRecv registers both
+# replies as request+1: 0x3a0f -> 0x3a10, 0x3a11 -> 0x3a12.
+CMD_DRAGON_INFO = 0x3A0F
+CMD_DRAGON_WAR_INFO = 0x3A11
+# This server's ladders (neither xml/item/dragonmine nor dragonBox carries them).
+DRAGON_BATTLES_PER_DAY = 3
+DRAGON_BUY_MAX = 3
+DRAGON_BUY_GOLD = 20000
+DRAGON_BOX_GOLD = (50000, 20000, 10000)
+DRAGON_BOX_RANK = 5
+DRAGON_BOX_SLOTS = 3
+DRAGON_ISLAND_MAX_HP = 100000
+DRAGON_ISLAND_STATE_ACTIVE = 1
+DRAGON_TARG_ID_BASE = 100   # targID 6 is the client's 大boss branch, so ids start above it
+DRAGON_ZONE = 1
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
 GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
 # `status` of 0x5AAB: 0 = paid, 1/2 = message only.
@@ -4049,6 +4084,93 @@ def run(port: int, account: str) -> bool:
         and done_hh3 and emptied is not None and emptied["seed"] == 0
         and emptied["end"] == 0,
         f"uproot={uprooted} info={emptied}")
+
+    # 28f. cs_carlos_relic_info (0x3a0f, empty) -> 0x3a10
+    # (sc_carlos_relic_info @0x13699d0): u16 canBattleTime, u32 buyNeedGold,
+    # u32 buyLeft, u8 status, u16 planeLevel, u8 rank, then THREE parallel lists
+    # over the same PM_DragonReward array -- names (strings), gold prices (u32) and
+    # isBuyable (u8) -- and finally u8 punishState + u32 punishTime. The rank byte
+    # is read once, before the lists, so every box is painted the same colour.
+    def read_dragon_info():
+        rr = Reader(client.call(CMD_DRAGON_INFO).payload)
+        info = {"battles": rr.u16(), "buyGold": rr.u32(), "buyLeft": rr.u32(),
+                "status": rr.u8(), "plane": rr.u16(), "rank": rr.u8()}
+        info["names"] = [rr.string() for _ in range(rr.u16())]
+        info["costs"] = [rr.u32() for _ in range(rr.u16())]
+        info["buyable"] = [rr.u8() for _ in range(rr.u16())]
+        info["punishState"] = rr.u8()
+        info["punishTime"] = rr.u32()
+        return info, rr.pos == len(rr.data)
+
+    dragon_info, done_di = read_dragon_info()
+    box_table = dragon_boxes()[:DRAGON_BOX_SLOTS]
+    failures += not step(
+        "cs_carlos_relic_info answers the challenge ladder and the three 龙穴 boxes",
+        done_di and dragon_info["battles"] == DRAGON_BATTLES_PER_DAY
+        and dragon_info["buyGold"] == DRAGON_BUY_GOLD
+        and dragon_info["buyLeft"] == DRAGON_BUY_MAX
+        and dragon_info["status"] == 0 and dragon_info["plane"] == 1
+        and dragon_info["rank"] == DRAGON_BOX_RANK
+        and dragon_info["names"] == [name for _, name, _ in box_table]
+        and dragon_info["costs"] == list(DRAGON_BOX_GOLD)
+        and dragon_info["buyable"] == [1] * DRAGON_BOX_SLOTS
+        and dragon_info["punishState"] == 0 and dragon_info["punishTime"] == 0,
+        f"info={dragon_info} table={box_table}")
+
+    # 28g. cs_carlos_relic_war_base_info (0x3a11, empty) -> 0x3a12
+    # (sc_carlos_relic_war_base_info @0x136c970): u8 status, u32 endTime, then three
+    # lists (islands / aircraft / damage ranking) and u32 bigBossEndTimeLong,
+    # u16 attack, u16 damage. An island row is PM_Dragon_island::update @0x13691b8:
+    # u32 targID, u32 islandState, u8 natureType, u64 maxHp, u64 nowHp, u16 posX,
+    # u16 posY (29 bytes); a ranking row is PM_Dragon_Role::update: u32 roleID,
+    # u32 serverID, u128 fightPower, u16 level, u8 isMale, u8 title, u32 head,
+    # u64 damageScore (40 bytes). `natureType` has to stay 1..20 because the layer
+    # indexes its own slots with nature-1 and its CCB placeholders with
+    # nature+61000.
+    def read_dragon_war():
+        rr = Reader(client.call(CMD_DRAGON_WAR_INFO).payload)
+        war = {"status": rr.u8(), "end": rr.u32()}
+        war["islands"] = [{"targID": rr.u32(), "state": rr.u32(), "nature": rr.u8(),
+                           "maxHp": rr.u64(), "nowHp": rr.u64(),
+                           "posX": rr.u16(), "posY": rr.u16()}
+                          for _ in range(rr.u16())]
+        war["crafts"] = rr.u16()
+        war["roles"] = [{"roleID": rr.u32(), "serverID": rr.u32(),
+                         "power": rr.u128(), "level": rr.u16(), "isMale": rr.u8(),
+                         "title": rr.u8(), "head": rr.u32(), "damage": rr.u64()}
+                        for _ in range(rr.u16())]
+        war["bigBossEnd"] = rr.u32()
+        war["attack"] = rr.u16()
+        war["damage"] = rr.u16()
+        return war, rr.pos == len(rr.data)
+
+    dragon_war, done_dw = read_dragon_war()
+    now = int(time.time())
+    my_row = next((row for row in dragon_war["roles"] if row["roleID"] == role_id), None)
+    failures += not step(
+        "cs_carlos_relic_war_base_info answers the open window and its 20 islands",
+        done_dw and dragon_war["status"] == 1
+        and now < dragon_war["end"] <= now + 86400 + 3600
+        and [i["nature"] for i in dragon_war["islands"]] == list(range(1, len(
+            dragon_war["islands"]) + 1))
+        and [i["targID"] for i in dragon_war["islands"]]
+        == [DRAGON_TARG_ID_BASE + i["nature"] for i in dragon_war["islands"]]
+        and all(i["state"] == DRAGON_ISLAND_STATE_ACTIVE for i in dragon_war["islands"])
+        and all(i["maxHp"] == DRAGON_ISLAND_MAX_HP and i["nowHp"] == DRAGON_ISLAND_MAX_HP
+                for i in dragon_war["islands"])
+        and all(i["posX"] == 0 and i["posY"] == 0 for i in dragon_war["islands"])
+        and dragon_war["crafts"] == 0
+        and dragon_war["bigBossEnd"] == dragon_war["end"]
+        and dragon_war["attack"] == 0 and dragon_war["damage"] == 0,
+        f"war={ {k: v for k, v in dragon_war.items() if k != 'islands'} } "
+        f"islands={len(dragon_war['islands'])}")
+
+    failures += not step(
+        "the 龙穴 ranking lists the connected role with its damage",
+        my_row is not None and my_row["serverID"] == DRAGON_ZONE
+        and my_row["level"] >= 1 and my_row["damage"] == 0
+        and all(row["serverID"] == DRAGON_ZONE for row in dragon_war["roles"]),
+        f"mine={my_row} rows={dragon_war['roles']}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

@@ -251,4 +251,17 @@ bool Role::RemoveMail(int64_t mail_id) {
   return false;
 }
 
+Role::DragonState& Role::DragonToday(uint32_t day) {
+  if (dragon.day != day) {
+    // A new local day reopens the challenge count, the buy ladder and the three
+    // boxes; the plane level and the war record carry over.
+    dragon.day = day;
+    dragon.battles_used = 0;
+    dragon.bought = 0;
+    dragon.box_opened = 0;
+    dragon_dirty = true;
+  }
+  return dragon;
+}
+
 }  // namespace pkq

@@ -1,0 +1,218 @@
+{
+  "name": "dragon",
+  "title": "PKQ MODULE: DRAGON",
+  "entry": "[DRAGON]",
+  "note": "龙穴 (batch 4, third self-built module). Server side: dragon (schema v31). sc_carlos_relic_info @0x12699d0 reads u16 canBattleTime, u32 buyNeedGold, u32 buyLeft, u8 status, u16 planeLevel, u8 rank, three parallel box lists (names / gold prices / isBuyable) and u8 punishState + u32 punishTime. sc_carlos_relic_war_base_info @0x126c970 reads u8 status, u32 endTime, islands (PM_Dragon_island::update), aircraft (PM_Carlos_Player::update), the damage ranking (PM_Dragon_Role::update), u32 bigBossEndTimeLong, u16 attack, u16 damage.",
+  "buttons": [
+    {
+      "label": "[ info ]",
+      "cmd": "3a0f",
+      "reply": "3a10",
+      "payload": ""
+    },
+    {
+      "label": "[ war ]",
+      "cmd": "3a11",
+      "reply": "3a12",
+      "payload": ""
+    }
+  ],
+  "replies": [
+    {
+      "cmd": "3a10",
+      "name": "dragon_info",
+      "handler": "12699d0",
+      "decode": [
+        {
+          "t": "u16",
+          "k": "canBattleTime"
+        },
+        {
+          "t": "u32",
+          "k": "buyNeedGold"
+        },
+        {
+          "t": "u32",
+          "k": "buyLeft"
+        },
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u16",
+          "k": "planeLevel"
+        },
+        {
+          "t": "u8",
+          "k": "boxRank"
+        },
+        {
+          "t": "u16",
+          "k": "names"
+        },
+        {
+          "t": "repeat",
+          "count": "names",
+          "fields": [
+            {
+              "t": "string",
+              "k": "box"
+            }
+          ]
+        },
+        {
+          "t": "u16",
+          "k": "costs"
+        },
+        {
+          "t": "repeat",
+          "count": "costs",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "gold"
+            }
+          ]
+        },
+        {
+          "t": "u16",
+          "k": "opens"
+        },
+        {
+          "t": "repeat",
+          "count": "opens",
+          "fields": [
+            {
+              "t": "u8",
+              "k": "buyable"
+            }
+          ]
+        },
+        {
+          "t": "u8",
+          "k": "punishState"
+        },
+        {
+          "t": "u32",
+          "k": "punishTime"
+        }
+      ]
+    },
+    {
+      "cmd": "3a12",
+      "name": "dragon_war",
+      "handler": "126c970",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u32",
+          "k": "endTime"
+        },
+        {
+          "t": "u16",
+          "k": "islands"
+        },
+        {
+          "t": "repeat",
+          "count": "islands",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "targID"
+            },
+            {
+              "t": "u32",
+              "k": "state"
+            },
+            {
+              "t": "u8",
+              "k": "nature"
+            },
+            {
+              "t": "u64",
+              "k": "maxHp"
+            },
+            {
+              "t": "u64",
+              "k": "nowHp"
+            },
+            {
+              "t": "u16",
+              "k": "posX"
+            },
+            {
+              "t": "u16",
+              "k": "posY"
+            }
+          ]
+        },
+        {
+          "t": "u16",
+          "k": "crafts"
+        },
+        {
+          "t": "u16",
+          "k": "roles"
+        },
+        {
+          "t": "repeat",
+          "count": "roles",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "roleID"
+            },
+            {
+              "t": "u32",
+              "k": "serverID"
+            },
+            {
+              "t": "u64",
+              "k": "powerHi"
+            },
+            {
+              "t": "u64",
+              "k": "powerLo"
+            },
+            {
+              "t": "u16",
+              "k": "level"
+            },
+            {
+              "t": "u8",
+              "k": "isMale"
+            },
+            {
+              "t": "u8",
+              "k": "title"
+            },
+            {
+              "t": "u32",
+              "k": "head"
+            },
+            {
+              "t": "u64",
+              "k": "damage"
+            }
+          ]
+        },
+        {
+          "t": "u32",
+          "k": "bigBossEndTimeLong"
+        },
+        {
+          "t": "u16",
+          "k": "attack"
+        },
+        {
+          "t": "u16",
+          "k": "damage"
+        }
+      ]
+    }
+  ]
+}

@@ -412,6 +412,54 @@ inline constexpr uint16_t kScHomesteadSeeding = 0x4EF8;
 // (the real game derives it from the seed item), so this is the server's own
 // ladder; two minutes keeps the plant -> ripe -> harvest loop observable.
 inline constexpr uint32_t kHomeSeedRipeSeconds = 120;
+// 龙穴 (PM_DragonManager, batch 4's third self-built module). Both commands are
+// request+1: cs_carlos_relic_info 0x3a0f -> sc_carlos_relic_info 0x3a10 and
+// cs_carlos_relic_war_base_info 0x3a11 -> sc_carlos_relic_war_base_info 0x3a12.
+inline constexpr uint16_t kCmdDragonInfo = 0x3A0F;
+inline constexpr uint16_t kScDragonInfo = 0x3A10;
+inline constexpr uint16_t kCmdDragonWarInfo = 0x3A11;
+inline constexpr uint16_t kScDragonWarInfo = 0x3A12;
+// Challenges a role gets per local day (`canBattleTime`), and the paid refills on
+// top of them (`buyLeft`). Nothing in xml/item/dragon* carries either number, so
+// both ladders are this server's own; 3/3 keeps the panel's `N/1` badge and the
+// `+` button meaningful.
+inline constexpr uint16_t kDragonBattlesPerDay = 3;
+inline constexpr uint32_t kDragonBuyMax = 3;
+// Price of one refill, in gold: PM_LayerDragonSign::onAddClick @0x1591xxx compares
+// `getGold() + getGoldBoune()` against it before calling goBuy() (0x3a1f), so the
+// currency has to be 金币 and the number has to fit a u32.
+inline constexpr uint32_t kDragonBuyGold = 20000;
+// Gold price of the three box rows, in the order xml/item/dragonBox lists them
+// (龙灵 / 龙魂 / 龙髓). PM_LayerDragonReward::onRewardClick0..2 @0x1591xxx compare
+// the role's gold against this and then send cs_carlos_relic_open_reward_box.
+inline constexpr uint32_t kDragonBoxGold[3] = {50000, 20000, 10000};
+// sc_carlos_relic_info reads the reward rows' star level **once**, before the
+// name list, and hands the same value to every row (`setRank`), so all three boxes
+// are painted with one colour; 5 is the best (龙灵宝箱's own quality).
+inline constexpr uint8_t kDragonBoxRank = 5;
+// Box rows the frame carries. PM_LayerDragonReward::setData @0x1591838 only draws
+// `i < 3`, so a fourth row would never show.
+inline constexpr uint8_t kDragonBoxSlots = 3;
+// sc_carlos_relic_war_base_info's first byte: 1 tells the client the war is
+// running (PM_DragonManager::sc_carlos_relic_war_base_info sets isSign/isInWar and
+// clears isInReady only for 1). This server runs one always-open window.
+inline constexpr uint8_t kDragonWarStatusRunning = 1;
+// `islandState` of an island nobody has killed yet. PM_NodeSmallBossPoint::
+// onResetWnd @0x1c168xx maps 1 = 可攻打 (play "show"), 2 = 刚倒下, 3 = 复活等待,
+// 5 = 蛋, 6 = 存活并带血条; 1 is the only value that leaves the island attackable.
+inline constexpr uint32_t kDragonIslandStateActive = 1;
+// Every island's HP pool. `maxHp`/`nowHp` are the two u64 the frame carries and
+// the client prints `nowHp * 100 / maxHp` as a percentage; no table has the
+// number, so this is the server's ladder, deliberately large enough to survive a
+// whole evening of attacks.
+inline constexpr uint64_t kDragonIslandMaxHp = 100000;
+// `targID` of an island. It is the client's island-map key (cast to signed char)
+// and the 大boss switch value, so 6 is taken and duplicates collide: natures 1..20
+// are sent as 101..120, which are unique, fit a signed char and never equal 6.
+inline constexpr uint32_t kDragonTargIdBase = 100;
+// Zone of every row of the damage ranking. One process serves one zone, the same
+// assumption sc_gerBook_rank makes (kGerBookRankZone).
+inline constexpr uint32_t kDragonZone = 1;
 inline constexpr uint16_t kCmdGerBookAbility = 0x5AB2;
 inline constexpr uint16_t kScGerBookAbility = 0x5AB4;
 // 闪光能力 value of one level, in hundredths of a percent: the client prints
@@ -1254,6 +1302,10 @@ class World {
   void OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 龙穴: 0x3A0F answers the sign-up page (challenge count, buy ladder, three
+  // boxes), 0x3A11 the war map (islands, aircraft, damage ranking).
+  void OnDragonInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two

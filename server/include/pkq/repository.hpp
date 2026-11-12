@@ -100,6 +100,9 @@ class Repository {
   // row per building, same transaction.
   bool SaveHomeland(const Role& role);
   bool SaveHomelandMachines(const Role& role);
+  // 龙穴 (schema v31): one dragon row per role holding the daily counters, the box
+  // bitmask and the war record, same transaction.
+  bool SaveDragon(const Role& role);
   bool SaveDojangDaily(const Role& role);    // upserts the role's dojang_daily row
   bool SaveDailySigns(const Role& role);     // inserts the signed days, same transaction
   // 新签到 slice 3: the 7-day counters + last feed day (dsign_progress) and the
@@ -124,6 +127,7 @@ class Repository {
   bool LoadHandbookClaims(Role* role);
   bool LoadHomeland(Role* role);
   bool LoadHomelandMachines(Role* role);
+  bool LoadDragon(Role* role);
   bool LoadDojangDaily(Role* role);
   bool LoadDailySigns(Role* role);
   bool LoadDailySignProgress(Role* role);

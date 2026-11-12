@@ -132,7 +132,13 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_GER_BOOK_COMMIT_TASK, GER_BOOK_CLAIM_OK,
                             GER_BOOK_CLAIM_NOT_COMPLETE, GER_BOOK_CLAIM_UNKNOWN,
                             GER_BOOK_GOLD_PER_UNIT, GER_BOOK_DIAMOND_PER_UNIT,
-                            ger_book_tasks, ger_book_table)
+                            ger_book_tasks, ger_book_table,
+                            CMD_DRAGON_INFO, CMD_DRAGON_WAR_INFO,
+                            dragon_boxes, DRAGON_BATTLES_PER_DAY, DRAGON_BUY_MAX,
+                            DRAGON_BUY_GOLD, DRAGON_BOX_GOLD, DRAGON_BOX_RANK,
+                            DRAGON_BOX_SLOTS, DRAGON_ISLAND_MAX_HP,
+                            DRAGON_ISLAND_STATE_ACTIVE, DRAGON_TARG_ID_BASE,
+                            DRAGON_ZONE)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -140,7 +146,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -416,8 +422,11 @@ def main() -> int:
     if int(args.port) == LIVE_PORT:
         parser.error(f"refusing to run against port {LIVE_PORT} (the phone's server)")
 
-    if os.path.exists(args.db):
-        os.remove(args.db)
+    # A leftover -wal/-shm from an earlier aborted run refers to a database file
+    # this script is about to delete; sqlite then refuses to open the fresh one.
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(args.db + suffix):
+            os.remove(args.db + suffix)
     account = args.account or f"persist{int(time.time()) % 100000}"
     server = Server(args.binary, args.port, args.db)
     failures = 0
@@ -3085,6 +3094,135 @@ def main() -> int:
                     for row in plots.values())
             and again["coin"] == after_harvest["coin"],
             f"plots={plots} coin={again['coin']}")
+        # phase 39: 龙穴 (schema v31). Both frames are read-only, so the seed is
+        # written with the server stopped: every number in the frames then has to
+        # come from the dragon row, and a restart has to leave it alone. The day
+        # stamp is today on purpose -- a stale one legitimately resets the daily
+        # counters (DragonToday), which is a different assertion.
+        client.close()
+        server.stop()
+        dragon_today = int(time.strftime("%Y%m%d", time.localtime()))
+        dragon_seed = {
+            "day": dragon_today,
+            "plane_level": 7,
+            "battles_used": 2,
+            "bought": 1,
+            "box_opened": 0b101,   # boxes 1 and 3 already opened
+            "sign": 1,
+            "attack": 9,
+            "damage": 1234,
+            "punish_until": int(time.time()) + 3600,
+        }
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO dragon(role_id,day,plane_level,battles_used,bought,"
+                    "box_opened,sign,attack,damage,punish_until) "
+                    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) "
+                    "ON CONFLICT(role_id) DO UPDATE SET day=?2,plane_level=?3,"
+                    "battles_used=?4,bought=?5,box_opened=?6,sign=?7,attack=?8,"
+                    "damage=?9,punish_until=?10",
+                    (role_id, dragon_seed["day"], dragon_seed["plane_level"],
+                     dragon_seed["battles_used"], dragon_seed["bought"],
+                     dragon_seed["box_opened"], dragon_seed["sign"],
+                     dragon_seed["attack"], dragon_seed["damage"],
+                     dragon_seed["punish_until"]))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+
+        def dragon_info_now() -> dict:
+            # sc_carlos_relic_info @0x13699d0, same order as the vertical slice.
+            r = Reader(client.call(CMD_DRAGON_INFO).payload)
+            info = {"battles": r.u16(), "buyGold": r.u32(), "buyLeft": r.u32(),
+                    "status": r.u8(), "plane": r.u16(), "rank": r.u8()}
+            info["names"] = [r.string() for _ in range(r.u16())]
+            info["costs"] = [r.u32() for _ in range(r.u16())]
+            info["buyable"] = [r.u8() for _ in range(r.u16())]
+            info["punishState"] = r.u8()
+            info["punishTime"] = r.u32()
+            info["done"] = r.pos == len(r.data)
+            return info
+
+        def dragon_war_now() -> dict:
+            # sc_carlos_relic_war_base_info @0x136c970, islands then ranking rows.
+            r = Reader(client.call(CMD_DRAGON_WAR_INFO).payload)
+            war = {"status": r.u8(), "end": r.u32()}
+            war["islands"] = [{"targID": r.u32(), "state": r.u32(), "nature": r.u8(),
+                               "maxHp": r.u64(), "nowHp": r.u64(),
+                               "posX": r.u16(), "posY": r.u16()}
+                              for _ in range(r.u16())]
+            war["crafts"] = r.u16()
+            war["roles"] = [{"roleID": r.u32(), "serverID": r.u32(),
+                             "power": r.u128(), "level": r.u16(), "isMale": r.u8(),
+                             "title": r.u8(), "head": r.u32(), "damage": r.u64()}
+                            for _ in range(r.u16())]
+            war["bigBossEnd"] = r.u32()
+            war["attack"] = r.u16()
+            war["damage"] = r.u16()
+            war["done"] = r.pos == len(r.data)
+            return war
+
+        info_now = dragon_info_now()
+        war_now = dragon_war_now()
+        mine = next((row for row in war_now["roles"] if row["roleID"] == role_id), None)
+        box_table = dragon_boxes()[:DRAGON_BOX_SLOTS]
+        failures += not step(
+            "sc_carlos_relic_info reads the challenge ladder and the opened boxes back "
+            "from the db",
+            info_now["done"] and info_now["battles"] == DRAGON_BATTLES_PER_DAY
+            - dragon_seed["battles_used"]
+            and info_now["buyGold"] == DRAGON_BUY_GOLD
+            and info_now["buyLeft"] == DRAGON_BUY_MAX - dragon_seed["bought"]
+            and info_now["plane"] == dragon_seed["plane_level"]
+            and info_now["rank"] == DRAGON_BOX_RANK
+            and info_now["names"] == [name for _, name, _ in box_table]
+            and info_now["costs"] == list(DRAGON_BOX_GOLD)
+            and info_now["buyable"] == [0, 1, 0]
+            and info_now["punishTime"] == dragon_seed["punish_until"],
+            f"info={info_now}")
+
+        failures += not step(
+            "sc_carlos_relic_war_base_info reads attack, damage and the ranking from the db",
+            war_now["done"] and war_now["status"] == 1
+            and war_now["attack"] == dragon_seed["attack"]
+            and war_now["damage"] == dragon_seed["damage"]
+            and mine is not None and mine["serverID"] == DRAGON_ZONE
+            and mine["damage"] == dragon_seed["damage"]
+            and [i["nature"] for i in war_now["islands"]] == list(range(1, 21))
+            and all(i["targID"] == DRAGON_TARG_ID_BASE + i["nature"]
+                    and i["state"] == DRAGON_ISLAND_STATE_ACTIVE
+                    and i["maxHp"] == DRAGON_ISLAND_MAX_HP
+                    and i["nowHp"] == DRAGON_ISLAND_MAX_HP
+                    for i in war_now["islands"]),
+            f"war={ {k: v for k, v in war_now.items() if k != 'islands'} } "
+            f"mine={mine} islands={len(war_now['islands'])}")
+
+        con = sqlite3.connect(args.db)
+        stored_dragon = con.execute(
+            "SELECT day,plane_level,battles_used,bought,box_opened,sign,attack,damage,"
+            "punish_until FROM dragon WHERE role_id = ?", (role_id,)).fetchone()
+        con.close()
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        info_again = dragon_info_now()
+        war_again = dragon_war_now()
+        client.close()
+        mine_again = next((row for row in war_again["roles"] if row["roleID"] == role_id),
+                          None)
+        failures += not step(
+            "the 龙穴 row survives a restart unchanged and still drives both frames",
+            stored_dragon == (dragon_seed["day"], dragon_seed["plane_level"],
+                              dragon_seed["battles_used"], dragon_seed["bought"],
+                              dragon_seed["box_opened"], dragon_seed["sign"],
+                              dragon_seed["attack"], dragon_seed["damage"],
+                              dragon_seed["punish_until"])
+            and info_again["battles"] == info_now["battles"]
+            and info_again["buyable"] == info_now["buyable"]
+            and war_again["damage"] == dragon_seed["damage"]
+            and mine_again is not None and mine_again["damage"] == dragon_seed["damage"],
+            f"db={stored_dragon} info={info_again} damage={war_again['damage']}")
     finally:
         server.stop()
 

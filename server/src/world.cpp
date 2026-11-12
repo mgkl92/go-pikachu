@@ -128,6 +128,28 @@ uint32_t FirstDayOfMonth(uint32_t year, uint32_t month) {
   return static_cast<uint32_t>(std::mktime(&local));
 }
 
+// Unix seconds of the next local midnight. The 龙穴 window this server runs is
+// "the rest of today": sc_carlos_relic_war_base_info's `endTime` is what
+// PM_LayerDragonMain::init @0x15895xx compares with the server clock to decide
+// whether the war is about to close (< 2401s left), and
+// PM_LayerDragonTimeCount renders the same number as a countdown. A window that
+// always ends at midnight keeps the panel open and the countdown moving.
+uint32_t LocalDayEnd(int64_t now) {
+  const std::time_t seconds = static_cast<std::time_t>(now);
+  std::tm local{};
+#if defined(_WIN32)
+  localtime_s(&local, &seconds);
+#else
+  localtime_r(&seconds, &local);
+#endif
+  local.tm_mday += 1;
+  local.tm_hour = 0;
+  local.tm_min = 0;
+  local.tm_sec = 0;
+  local.tm_isdst = -1;
+  return static_cast<uint32_t>(std::mktime(&local));
+}
+
 // [start, end] of the local week that contains `now`: Monday 00:00:00 to Sunday
 // 23:59:59. This is the window cs_gerBook_timeLimitInfo (0x5AB6) hands out: the
 // client only offers its two 限时 sub-tabs while
@@ -1266,6 +1288,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHomesteadSeeding: OnHomesteadSeeding(session, in, out); break;
     case kCmdHomesteadHarvest: OnHomesteadHarvest(session, in, out); break;
     case kCmdHomesteadUproot: OnHomesteadUproot(session, in, out); break;
+    case kCmdDragonInfo: OnDragonInfo(session, in, out); break;
+    case kCmdDragonWarInfo: OnDragonWarBaseInfo(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -5561,6 +5585,175 @@ void World::OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* o
   std::printf("[world] homestead uproot role=%lld machine=%u planted=%d\n",
               static_cast<long long>(role->id), number, was_planted ? 1 : 0);
 }
+
+// One island row of sc_carlos_relic_war_base_info. PM_Dragon_island::create
+// @0x136934c calls update @0x13691b8, which reads, in this order,
+//   u32 targID (+0x18), u32 islandState (+0x1c), u8 natureType (+0x20),
+//   u64 maxHp (+0x28), u64 nowHp (+0x30), u16 posX (+0x38, /10),
+//   u16 posY (+0x3a, /10)
+// so a row is 29 bytes. The client divides both positions by 10, which is why the
+// wire carries design pixels * 10.
+void WriteDragonIslandRow(SerBuffer* out, uint32_t targ_id, uint32_t island_state,
+                          uint8_t nature, uint64_t max_hp, uint64_t now_hp,
+                          uint16_t pos_x, uint16_t pos_y) {
+  out->WriteU32(targ_id);
+  out->WriteU32(island_state);
+  out->WriteU8(nature);
+  out->WriteU64(max_hp);
+  out->WriteU64(now_hp);
+  out->WriteU16(pos_x);
+  out->WriteU16(pos_y);
+}
+
+// One row of the 伤害榜 metadata list. PM_Dragon_Role::update @0x1366xxx reads
+//   u32 roleID (+0x18), u32 serverID (+0x1c), u128 fightPower (+0x20),
+//   u16 level (+0x30), u8 isMale (+0x32, stored as `byte != 0`), u8 title (+0x33),
+//   u32 head (+0x34), u64 damageScore (+0x38)
+// so a row is 40 bytes. The client keys it by `serverID * 10000000000 + roleID`,
+// which is also how PM_NodeDragonRole looks a row up for one aircraft.
+void WriteDragonRoleRow(SerBuffer* out, const Role& role, uint64_t damage_score) {
+  out->WriteU32(static_cast<uint32_t>(role.id));
+  out->WriteU32(kDragonZone);
+  out->WriteU64(0);  // fightPower high 64 bits
+  out->WriteU64(0);  // fightPower low 64 bits
+  out->WriteU16(role.level == 0 ? 1 : role.level);
+  out->WriteU8(1);  // isMale: no gender column here, 1 keeps the male icon
+  out->WriteU8(0);  // title (称号): 0 = none
+  out->WriteU32(0);  // head (avatar id): 0 = the client's default
+  out->WriteU64(damage_score);
+}
+
+void World::OnDragonInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_carlos_relic_info 0x3a0f has no body. sc_carlos_relic_info @0x13699d0 reads:
+  //   u16 canBattleTime      (+0x1b0)
+  //   u32 buyNeedGold        (+0x1a8)
+  //   u32 buyLeft            (+0x1ac)
+  //   u8  status             (+0x1b4) -- getStatus has no caller in the whole
+  //                                      library, so 0 is as good as anything
+  //   u16 planeLevel         (+0x1b2)
+  //   u8  rank               -- read ONCE here and handed to every reward row
+  //   u16 n1, n1 x string    -- the box names
+  //   u16 n2, n2 x u32       -- their gold prices
+  //   u16 n3, n3 x u8        -- 1 = buyable, 0 = already opened (dimmed)
+  //   u8  punishState        (+0x1d9)
+  //   u32 punishTime         (+0x1dc)
+  // The three lists are applied per index onto the same PM_DragonReward array, so
+  // they must have the same length or the rows the client keeps stop matching.
+  Role* role = RoleOf(session);
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const Role::DragonState state =
+      role == nullptr ? Role::DragonState{} : role->DragonToday(today);
+  const uint16_t battles_left = state.battles_used >= kDragonBattlesPerDay
+                                    ? 0
+                                    : static_cast<uint16_t>(kDragonBattlesPerDay -
+                                                            state.battles_used);
+  const uint32_t buy_left = state.bought >= kDragonBuyMax
+                                ? 0
+                                : static_cast<uint32_t>(kDragonBuyMax - state.bought);
+
+  out->WriteU16(battles_left);
+  out->WriteU32(kDragonBuyGold);
+  out->WriteU32(buy_left);
+  out->WriteU8(0);  // status
+  out->WriteU16(state.plane_level);
+  out->WriteU8(kDragonBoxRank);
+
+  const auto& boxes = catalog_->dragon_boxes();
+  const size_t slots = std::min<size_t>(kDragonBoxSlots, boxes.size());
+  out->WriteU16(static_cast<uint16_t>(slots));
+  for (size_t i = 0; i < slots; ++i) out->WriteString(boxes[i].name);
+  out->WriteU16(static_cast<uint16_t>(slots));
+  for (size_t i = 0; i < slots; ++i) {
+    out->WriteU32(i < std::size(kDragonBoxGold) ? kDragonBoxGold[i] : 0);
+  }
+  out->WriteU16(static_cast<uint16_t>(slots));
+  for (size_t i = 0; i < slots; ++i) {
+    out->WriteU8((state.box_opened & (1u << i)) == 0 ? 1 : 0);
+  }
+  out->WriteU8(0);  // punishState
+  out->WriteU32(state.punish_until);
+
+  std::printf("[world] dragon info role=%lld battles=%u/%u buy_left=%u plane=%u boxes=%zu "
+              "opened=0x%02x\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), battles_left,
+              kDragonBattlesPerDay, buy_left, state.plane_level, slots, state.box_opened);
+}
+
+void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_carlos_relic_war_base_info 0x3a11 has no body. sc_carlos_relic_war_base_info
+  // @0x136c970 reads:
+  //   u8  status (1 = 战场已开战: the parser then sets isSign/isInWar, clears
+  //              isInReady, and the 主城 entry icon switches to its "waring" art)
+  //   u32 endTime        (+0x18c)
+  //   u16 n, n x island row (PM_Dragon_island::create -> update)
+  //   u16 n, n x aircraft row (PM_Carlos_Player::update @0x1410xxx)
+  //   u16 n, n x ranking row (PM_Dragon_Role::update)
+  //   u32 bigBossEndTimeLong (+0x188)
+  //   u16 attack         (+0x1d2)
+  //   u16 damage         (+0x1d4)
+  // This server does not simulate aircraft: that list is empty and the map is the
+  // 20 boss islands of xml/item/dragonmine at full HP. `natureType` has to stay
+  // 1..20 -- PM_LayerDragonMain::init @0x15895xx indexes its own slot array with
+  // `nature - 1` and looks the CCB placeholder up by `nature + 61000` (61001..61020),
+  // so anything else writes outside both.
+  Role* role = RoleOf(session);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const Role::DragonState state =
+      role == nullptr ? Role::DragonState{} : role->DragonToday(today);
+  const uint32_t end_time = LocalDayEnd(now);
+
+  out->WriteU8(kDragonWarStatusRunning);
+  out->WriteU32(end_time);
+
+  const auto& islands = catalog_->dragon_islands();
+  out->WriteU16(static_cast<uint16_t>(islands.size()));
+  for (const DragonIslandProto& island : islands) {
+    // targID 6 is the 大boss branch of PM_LayerDragonMain::init, so the ids start
+    // above it; 100 + nature is unique, fits the client's signed-char map key and
+    // fits the wire's u32.
+    WriteDragonIslandRow(out, kDragonTargIdBase + island.enchant,
+                         kDragonIslandStateActive, static_cast<uint8_t>(island.enchant),
+                         kDragonIslandMaxHp, kDragonIslandMaxHp, 0, 0);
+  }
+
+  // Aircraft (PM_Carlos_Player): none. A row is 77 + 8 * skills bytes and nothing
+  // on this server flies, so the map shows islands only. getMyPlayer() is safe
+  // without one: PM_DragonManager's constructor allocates the "my player" object
+  // (manager+0x140) and sc_carlos_relic_self 0x3a24 is the only writer.
+  out->WriteU16(0);
+
+  // Damage ranking. PM_DragonDamageDatasouce::sortArray re-sorts the list itself, so
+  // the order is the server's choice; sorting by damage keeps the log readable.
+  std::vector<std::pair<const Role*, uint64_t>> ranked;
+  ranked.reserve(roles_.size());
+  for (const auto& [id, other] : roles_) {
+    (void)id;
+    ranked.emplace_back(other.get(), other->DragonToday(today).damage);
+  }
+  std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+    if (a.second != b.second) return a.second > b.second;
+    return a.first->id < b.first->id;
+  });
+  out->WriteU16(static_cast<uint16_t>(ranked.size()));
+  for (const auto& [row_role, damage] : ranked) WriteDragonRoleRow(out, *row_role, damage);
+
+  // No separate 大boss phase: the same "rest of today" window. getBigBossEndTime
+  // (+0x184) is the field PM_NodeSmallBossPoint::ticktime reads, and this frame
+  // never sets it -- only getBigBossEndTimeLong is on the wire.
+  out->WriteU32(end_time);
+  out->WriteU16(state.attack);
+  out->WriteU16(static_cast<uint16_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
+
+  std::printf("[world] dragon war info role=%lld islands=%zu roles=%zu end=%u attack=%u "
+              "damage=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), islands.size(),
+              ranked.size(), end_time, state.attack,
+              static_cast<uint32_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
+}
+
 
 void World::OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;

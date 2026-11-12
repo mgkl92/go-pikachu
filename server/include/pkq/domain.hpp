@@ -228,6 +228,28 @@ struct Role {
   };
   std::unordered_map<uint8_t, HomelandMachine> homeland_machines;
   bool homeland_machines_dirty = false;
+  // 龙穴 (schema v31). One row per role, mirroring what the two frames answer:
+  // `battles_used`/`bought`/`box_opened` are daily (stamped with `day` and reset
+  // when LocalDay changes), while `plane_level`/`sign`/`attack`/`damage`/
+  // `punish_until` persist. `box_opened` is a bitmask over the three box rows the
+  // info frame lists, bit 0 = the first one.
+  struct DragonState {
+    uint32_t day = 0;
+    uint16_t plane_level = 1;
+    uint16_t battles_used = 0;
+    uint16_t bought = 0;
+    uint8_t box_opened = 0;
+    uint8_t sign = 0;
+    uint16_t attack = 0;
+    uint32_t damage = 0;
+    uint32_t punish_until = 0;
+  };
+  DragonState dragon;
+  bool dragon_dirty = false;
+  // Today's view of the 龙穴 row. A stored `day` that is not `day` rolls the daily
+  // counters over first (and marks the row dirty, so the 1 Hz autosave - or the
+  // next write command - persists it).
+  DragonState& DragonToday(uint32_t day);
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or
