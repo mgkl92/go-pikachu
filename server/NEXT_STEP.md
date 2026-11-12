@@ -8097,3 +8097,119 @@ label 1 → `+0x108`、label 8 → `+0x110`）。八个 tab 按钮依次传
 `persistence_check` **147**（新增 phase 36）。新增断言：vs 27（八 tab 的 0x5AA3）、
 27b（83 行 + 奖励模型）、27c（拒绝未完成/未知）；pc phase 36（补精灵 → 领取成功 →
 钱进账 → 重启后仍是已领取）。
+
+---
+
+## 批 3 切片 2：跨服排行 `cs_gerBook_rank` 0x5AA4 → `sc_gerBook_rank` 0x5AA6（2026-11-12）
+
+**这一节的目标是「不要猜帧」。** 上一轮把面板的八个 tab 和 83 条收集任务点亮了，
+右侧四个入口里的「跨服排行」还是零值桩（`generated_handlers.cpp` 回空体），
+点开之后客户端拿到一帧全 0 的数据 —— 本轮把它做成真排行页。
+
+### 1. 布局：先 `proto_extract`，再读两处反编译
+
+```bash
+python3 server/tools/proto_extract.py --code reverse/code --cmd 0x5AA4
+# cmd 23204 = 0x5AA4, writer PM_GerHandBookManager::cs_gerBook_rank, payload ["u8"],
+# expects 23206 = 0x5AA6, callers onRankClicked / onRankClicked / onButtonClick1/2
+```
+
+`sc_gerBook_rank @0x13ce554`（`PM_GerHandBookManager`）的读序是权威：
+
+```
+u8 page -> manager+0x144（getRankPage）
+row -> manager+0x58（getOwnerRank，常驻对象，构造时就 new 好了，读不会空指针）
+u16 n -> manager+0xc0（getRankArray，先 removeAllObjects）+ n 行
+row = { u16 rank, string name, u32, u16, u32, u16, u32, u16, u8 }
+```
+
+行本身是两层对象：外层 `PM_GerHandBookGerRank`（`operator_new(0x38)`，vtable
+`0x2a290d0`）`+0x18 rank / +0x20 name / +0x28 u32 / +0x2c u16 / +0x30 -> 内层`，
+内层（`operator_new(0x28)`，vtable `0x2a29080`）`+0x18 u32 / +0x1c u16 / +0x20 u32 /
++0x24 u16 / +0x26 u8`。
+
+### 2. 语义：`setInfo1` 的两条格式串把字段分开了
+
+`PM_NodeGerHandBookRankUint::setInfo1 @0x1b3b268` 是唯一读这些偏移的渲染函数：
+
+```
+setRankInfo(this, *(u16*)(row+0x18))                     // 1/2/3 -> 奖牌图，0 -> 无排名
+label+0x1f8 = CCString::createWithFormat("[%d区]", *(u32*)(row+0x28))
+label+0x1e0 = setString(*(char**)(row+0x20))             // 名字（std::string）
+label+0x1d8 = CCString::createWithFormat("%d", *(u16*)(row+0x2c))
+inner = *(void**)(row+0x30)
+getGerTempleteByID(inner+0x18) 为 0 -> 隐藏整块精灵卡（不会崩）
+setMonsterCardDetailByTid(inner+0x18, inner+0x1c, ...)   // 展示精灵 + 形态
+inner+0x20 == 0 ? 固定串 : getDataTimeByUnixStamp(...)
+```
+
+rodata 查两级就能确认两个格式串：`0x2495e80 = "[%d区]"`、`0x24d6800 = "还未捕捉"`、
+`0x24d67f0 = "无排名"`（地址是 Ghidra 地址，减 `0x100000` 才是文件 vaddr）：
+
+| 字段 | 结论 |
+|---|---|
+| `+0x28` u32 | **区服**（`[%d区]`），不是分数 |
+| `+0x2c` u16 | **已完成数量**（`%d`），表头就是「已完成数量」 |
+| 内层 `+0x18` u32 | gerId（渲染时只取低 16 位，`SUB21`） |
+| 内层 `+0x1c` u16 | 形态 rank |
+| 内层 `+0x20` u32 | 获得时间；0 → `还未捕捉` |
+| 内层 `+0x24`/`+0x26` | cross-server 行不读，只有限时行（`setinfo2`）用 |
+
+### 3. 翻页：`onServerMsgRecv` 必须单独反编译一次
+
+`PM_LayerGerHandBookRank::onServerMsgRecv` 在 `readable/` 里被 8 字节的 thunk
+覆盖了（两个重载写同一个文件名，索引时后写的赢）。用一次性脚本按地址反编译：
+
+```bash
+# ghidra-scripts/DecompileOne.java 是这一步新增的一次性工具（按地址反编译单函数）
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+~/tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless reverse/ghidra libgame \
+  -process -noanalysis -scriptPath ghidra-scripts \
+  -postScript DecompileOne.java 016a4d48
+```
+
+它先 `SkipUINT16 / SkipUINT8 / ReadUINT16` 拿到 cmd，再按 `0x5aa6 / 0x5ab1 / 0x5abb /
+0x5abd` 分支；0x5aa6 分支只做两件事：`this+0x230 = getRankPage()`，
+`getIsNextRankPageSuccess() == 0` 就 `TK_Message::showMessage`。所以**翻页判据只有
+manager+0x141**，而它只在 `sc_gerBook_rank` 里被写：`n == 0 && page != 1` 清 0，
+其余（含空的第一页）置 1。失败时数组和 `+0x144` 都不动 —— 翻过头不会清屏。
+
+### 4. 服务端模型
+
+- 排行值 = 拥有的 `(ger_id, rank 0)` `xml/ger_handbook` 行数（和八 tab 的
+  「已收集 N/M」同一集合，多副本算一次）。
+- 名单 = `World::roles_`（本进程在线过的角色）；没有加表。
+- 排序 score 降序 + role_id 升序；自己那行永远下发（页外也给）；页大小 10。
+- 展示精灵 = 该角色图册行 id 最小的 gerId（确定性）。
+
+### 5. 证据
+
+协议级（`tools/vertical_slice.py` 27d，两条断言）：
+
+- page 1：`page == 1`、`rank` 连续 1..n、`n <= 10`；自己的 `score == 1`、
+  `gerId == 5020`、`zone == 1`、`form == 0`；自己在页内时列表那条与它一致，页外时
+  列表里不应出现它；
+- page 2：page 1 未满 10 行 → `count == 0`；满 10 行 → `rank 11..` 的续页
+  （第 4 次跑同一 db 实测 `page=2 rows=[rank 11, rank 12]`）。
+
+真机（20:30 冷启动的 HEAD 二进制，`data/pkq.db`）：
+
+- 宝典 `(241,1938)` → 跨服排行 `(103,755)`：日志
+  `[world] gerbook rank role=1 page=1 rows=1/1 self=1 score=22`、
+  `cmd=0x5aa4 in=1B -> out=65B`；面板：金牌 `vsh11106` / `[1区]` / `22` / 走路草卡，
+  底部常驻自己那行；
+- 右翻页 `(928,1771)`：`page=2 rows=0/1`、`out=34B`，屏幕中央绿字 **`最后一页了`**；
+- 另开一条会话登 `guest`（`0x2711` 后挂着不断开）再重开面板：`rows=2/2`，
+  列表两行（金牌 vsh11106 22 走路草 / 银牌 guest 1 妙蛙种子）。
+
+基线：`--self-test` + `ctest 1/1` + `vertical_slice` **177 ×2** +
+`persistence_check` **147**（跨服排行不落库，没有新阶段）。
+
+### 6. 坑
+
+1. `roles_` 只在服务重启时清空：`vertical_slice` 建的测试号会一直留在榜上，
+   真机想看到干净的单行榜要先重启服务端。
+2. `readable/` 里同名重载会互相覆盖（`onServerMsgRecv` 只剩 thunk）——
+   遇到「头部注释的 size 和函数体不符」就用按地址反编译，别信索引后的文件。
+3. 排行榜的「最近收集精灵」时间是 0，所以那格永远是 `还未捕捉`（客户端固定串）；
+   精灵卡与名字是对的，要修得先给 `ger` 加 `created_at`。

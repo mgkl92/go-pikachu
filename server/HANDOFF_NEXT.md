@@ -55,6 +55,17 @@
 **③ `xml/ger_handbook_task` 没有奖励列**，奖励是本服务端模型（`sum_max×5000` 金币 +
 `sum_max×10` 钻石），真机截图里的「90.00千 / 180」就是它。规格 `M20_GERBOOK.md`，
 断言 vs 27/27b/27c + pc phase 36，探针 `tools/frida_gerbook_state.py`。
+**批 3 切片 2（跨服排行 `cs_gerBook_rank` 0x5AA4 → 0x5AA6）已落地并真机验
+（2026-11-12，无 schema 变更）**：反编译把行布局钉死在 9 个字段（`u16 rank,
+string name, u32 zone, u16 score, u32 gerId, u16 form, u32 obtainTime, u16 +0x24,
+u8 +0x26`；`setInfo1 @0x1b3b268` 用 `[%d区]` 与 `%d` 两个格式串把「区服」和
+「已完成数量」分开）；排行值 = 角色拥有的 `(ger_id, rank 0)` 图册行数（与八 tab 同一
+集合），名单 = 本进程 `roles_`，页大小 10；**`getIsNextRankPageSuccess` 是唯一翻页
+判据**（空页且 `page != 1` → 清 0 → 客户端弹「最后一页了」并回退页码）。真机：宝典 →
+`(103,755)` → 金牌 `vsh11106` / `[1区]` / `22` / 走路草卡，底部常驻自己那行；另开一条
+会话登 `guest` 后变成两行；点右「翻页」`(928,1771)` 弹「最后一页了」。四点残余
+（离线角色不入榜 / 获得时间恒 0 所以那格永远写「还未捕捉」/「最近收集」其实是图册行
+id 最小 / 无周榜与排名变化）都记在 `M20_GERBOOK.md` §4.1。
 **M18 批 0 已全部收口（2026-11-12）**：`0x2902` 资质预览（现在带行）、升级 `0x28B6`、
 升星/进化 `0x28B8`、**资质 `0x2900`** 四条命令都在，各有真机读数；schema v25；规格
 `M18_GROWTH.md`（§4.1 升级/升星、§4.2 资质与「进化」归属、§4.3 精灵记录布局），
@@ -317,15 +328,16 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-12 批 3 切片 1 收尾后）**：批 0、1、2 已关，**批 3 宝典只做了切片 1**
-（info / 收集任务 / 领取，`M20_GERBOOK.md`）。批 3 剩下的七条都在同一族里，按性价比排：
+**当前指针（2026-11-12 批 3 切片 2 收尾后）**：批 0、1、2 已关，**批 3 宝典做了切片 1+2**
+（info / 收集任务 / 领取 / 跨服排行，`M20_GERBOOK.md`）。批 3 剩下的六条都在同一族里，
+按性价比排：
 
 1. **`cs_gerBook_timeLimitInfo` 0x5AB6 → 0x5AB7（`u32,u32,string`）+ 限时 tab
    （0x5AB8 → 0x5ABB）**：现在这两个 tab（`0x47`/`0x48`）点开是空的零值桩，
-   帧短、字段少，能立刻把「限时图册」那两页点亮；
-2. **`cs_gerBook_rank` 0x5AA4 → 0x5AA6**（跨服排行）：需要跨角色数据，
-   本服务端已经有 `roles_` 快照可拼，和世界BOSS 排行榜同一套做法；
-3. `cs_gerBook_ger` 0x5AAD / `rankReward` 0x5AAF / `limitRankReward` 0x5ABC /
+   帧短、字段少，能立刻把「限时图册」那两页点亮；0x5ABB 是 27 个字段 + 排行榜，
+   行结构可以照本轮 `WriteGerBookRankRow` 抄（先反编译 `sc_gerBook_timeLimitRank`
+   确认那 27 个字段的读序）；
+2. `cs_gerBook_ger` 0x5AAD / `rankReward` 0x5AAF / `limitRankReward` 0x5ABC /
    `ability` 0x5AB2：前三个是红点与排行奖励，`ability` 是闪光能力页（要
    `xml/ger_handbook_flash`，还没解）。
 
@@ -1138,7 +1150,9 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
   「光珠助手」浮标盖住，只能点左半边，点中会在 logcat 打 `onMultiBuyClick`）、
   对话框 `✕` `(1004,924)`；
   战报窗 `✕` `(1030,459)`、**宝典入口（主城底栏，`PM_NodeGerHandBookEntry`）`(241,1938)`**、
-  宝典 `收藏奖励` `(229,745)`、右列 tab `4星` `(970,1135)`、`领取` `(922,826)`、
+  宝典 `收藏奖励` `(229,745)`、**宝典右上四钮 `(103,755)` 跨服排行 / `(235,755)` 收藏奖励 /
+  `(376,752)` 闪光能力 / `(513,752)` 规则**、排行页翻页 `(152,1771)` 左 /
+  `(928,1771)` 右、右列 tab `4星` `(970,1135)`、`领取` `(922,826)`、
   宝典窗口 `✕` `(1026,464)`（点两次才退回主城）、
   页签 `当前战报` `(129,550)` / `前回战报` `(312,552)`；面板 `战报` 按钮
   `(241,462)`。**弹窗会盖住下层**，顺序错时坐标落在弹窗上，表现为“点了没反应”。
@@ -1172,7 +1186,25 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 3 宝典切片 1，2026-11-12 18:0x–19:0x）**：**改了服务端代码**
+- **本轮（批 3 宝典切片 2 跨服排行，2026-11-12 20:0x–21:0x）**：**改了服务端代码**
+  （`world.hpp` 新增 `kCmdGerBookRank`/`kScGerBookRank`/`kGerBookRankPageSize` 10 /
+  `kGerBookRankZone` 1 + `OnGerBookRank` 声明；`frame.hpp` 的
+  `ResponseCommandFor` 加 `0x5AA4 -> 0x5AA6`；`world.cpp` 新增 `OnGerBookRank`
+  与 `GerBookRankOf` / `WriteGerBookRankRow`）。**没有 schema 变更（仍 v28）、
+  没动 `data/pkq.db` 的已有行**；`vertical_slice.py` 新增 27d（两条断言）。
+  **12381 跑的就是 HEAD 的二进制**（20:52 由 `pkill` + `tools/m5_launch.sh`
+  自己起的）。基线全绿：build / self-test / ctest / vs **177** ×2 / pc **147**。
+  客户端**会话活着**，停在**宝典的跨服排行页**（`PM_LayerGerHandBookRank`，
+  重起后只看得到自己那一行：`page=1 rows=1/1 self=1 score=22`）。
+  **`roles_` 现在只有角色 1 `vsh11106`**（score 22）：为了看多行榜本轮手动登过
+  一个已有账号 `guest`（role 49，score 1），重起后已清空。想看多行榜就照
+  `M20_GERBOOK.md` §6 最后那 8 行脚本再登一个会话挂着（不断开），然后关窗重开
+  排行页；`roles_` 只在服务重启时清。
+  新坐标（1080×2340）：跨服排行 `(103,755)`、翻页左 `(152,1771)`、右 `(928,1771)`、
+  排行页关窗 `(1026,472)`。新增工具 `ghidra-scripts/DecompileOne.java`
+  （按地址反编译单函数，原因见 `reverse/CODE_MAP.md` §4.7）；临时登录脚本没入库
+  （就是 M20 §6 里那 8 行）。
+- **上一轮（批 3 宝典切片 1，2026-11-12 18:0x–19:0x）**：**改了服务端代码**
   （`world.cpp` 新增 `OnGerBookInfo` / `OnGerBookTask` / `OnGerBookCommitTask`
   + `OwnedHandbookRows` / `HandbookTaskProgress` / `GerBookTaskReward`；
   `catalog.cpp` 解析 `xml/ger_handbook` 797 行 + `(ger_id, 0)` 与 `label_id` 两个索引；
