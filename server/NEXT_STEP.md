@@ -9012,3 +9012,75 @@ vertical_slice 214 ×2（vs1/vs2；另跑 vs3 也全绿）  persistence_check 16
 
 只验了攻击者自己那份广播（攻击者也在 `sessions_` 里）；没有开两个并发客户端抓第二个
 socket。遍历代码是直的，但这条不宣称「多客户端已验」。
+
+---
+
+## 2026-11-13 —— 龙穴大 boss 行（`e87cd43`）
+
+### 这轮补的是什么
+
+切片 3 收尾时留了一条「大 boss 只到帧/倒计时层」的小尾巴：nature 6 原来发
+`targID 106`，而客户端的大 boss 分支按 **`natureType == 6`** 建点、按
+**`targID == 6`** 跳过「已经激活」检查；`bigBossEndTime` 的短字段（+0x184）只有
+0x3a2f 会写，0x3a12 只写 +0x188 的 Long。结果就是面板里大 boss 点用的是普通岛
+逻辑，`ticktime` 读到的 +0x184 又是 0，倒计时不显示。
+
+### 客户端契约（已复核）
+
+- `PM_LayerDragonMain::init @0x15895xx`：`*(char*)(node+0x20) == 6` 走
+  `PM_NodeSmallBossPoint::create(1)`，读服务端 `posX/posY` 和岛状态（+0x1c）。
+- `PM_NodeSmallBossPoint::onActivateClick @0x1c194c4`：`targID == 6` 时跳过
+  「已经激活」检查，直接发 0x3a1a；所以 6 必须是 targID，不能是 106。
+- `PM_LayerDragonMain/tikctime.c`、`PM_NodeSmallBossPoint/ticktime.c`、
+  `onResetWnd.c`：拿 vtable +0x70 和 `PM_DragonManager::getBigBossEndTime` 比，
+  读的是 **short +0x184**；这个字段只由 0x3a2f 写。
+- 0x3a2f 布局：`u16` 飞机行 + `u16` 岛行（`u32 targID` + 25B updatePart）+
+  `u32 bigBossEndTime` + `u16 attack` + `u16 damage`。
+
+### 服务端
+
+- 新增 `DragonTargIdForNature(nature)`（6 → 6，其余 100 + nature）和
+  `DragonNatureForTargId(targ_id)`；0x3a12 的岛表、0x3a1b 回显、0x3a19 回包都改走
+  这两个函数。
+- `DragonIslandAt` 先按规范 id 校验 catalog，再查内存/数据库；旧库里残留的
+  targID 106 行会被拒绝，不会假装成 106 号岛。
+- 0x3a11 回包写完后，给 `DragonIslandAt(6)` 补一条 `PushDragonUpdate(..., 6, ...)`，
+  `bigBossEndTime = end_time`；这样刚打开面板就带倒计时，不用等第一次攻击。
+- 抽出 `PushDragonUpdate(session, role, targ_id, island, big_boss_end)`；攻击广播
+  `BroadcastDragonIslandUpdate(..., big_boss_end)` 现在传 `LocalDayEnd(now)`，
+  不再写 0。大 boss 仍和普通岛共用 100000 血池和攻击公式，没有独立
+  `PM_NodeBigBossPoint` 实体或阶段切换。
+
+### 断言与真机
+
+`vertical_slice` 新增 28g''（0x3a11 后的 0x3a2f：targID 6、nature 6、满血、
+`bigBossEnd == endTime`、计数器 0），28j' 的 `bigBossEnd` 从 0 改成 `endTime`；
+28g 的 targID 断言改成 nature 6 → 6。同一个 `/tmp/vs.db` 跑 vs1/vs2/vs3 都是
+**215 PASS**；`persistence_check` 仍是 **166**（只改了 nature 6 的映射断言）。
+
+真机（新二进制 12381、冷启动到主城、客户端 pid 7199）：
+
+```
+--press war --expect dragon_war,dragon_update
+  dragon_war 639B … nature 6 行 targID=6；其余 101..105、107..120
+  dragon_update 41B … targID=6 nature=6 maxHp=100000 nowHp=100000
+                    bigBossEnd=1794585600 attack=4 damage=5836
+  -> PASS
+--press buy,hit20 --expect dragon_buy,dragon_attack,dragon_war_update,dragon_update
+  dragon_buy status=0 battles=1 buyLeft=1 buyNeedGold=20000
+  dragon_update 41B … targID=120 nowHp=92705 bigBossEnd=1794585600 attack=5 damage=7295
+  dragon_war_update 6B crafts=0 attack=5 damage=7295
+  dragon_attack 250B … islandNowHp=92705
+  -> PASS
+```
+
+`bigBossEndTime` 第一次以非 0 值进入 `PM_DragonManager`（+0x184），`ticktime`
+的倒计时字段被真正喂到。面板入口仍按上一节：需要公会飞机页/开场层，不能脱离入口
+单独 `create`；第二个 0x3a2f 监听者（另一个并发客户端）也仍未单独验。
+
+### 基线
+
+```
+build ✓  self-test ✓  ctest ✓
+vertical_slice 215 ×2（vs1/vs2；另跑 vs3 也全绿）  persistence_check 166  schema v32（没动表）
+```
