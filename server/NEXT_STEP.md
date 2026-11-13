@@ -8860,3 +8860,83 @@ fire-and-forget，验证靠服务端日志 + 库。这就是 `M22` §4.2 的结�
 build ✓  self-test ✓  ctest ✓
 vertical_slice 213 ×2   persistence_check 166   schema v32（没动表）
 ```
+
+---
+
+## 2026-11-13 家园场景入口：灰的是建筑等级，不是 VIP（36649cd）
+
+上一轮把「主城家园图标灰」归到 `xml/functions` 的 `type=401 level=25 vip=1`，这一轮
+在真机上把这条推翻了。
+
+### 入口不是 401，是 805 种植园建筑
+
+`frida_ui_text.py --nodes` 在主城读到的节点是 `PM_NodeFunctionShow` +
+`"等级:0 种植园"`，不是 401 的 `name_lianjingongchang.png`。
+`PM_LayerHome::initFunctions @0x16ea664` 建的是
+`PM_NodeFunctionShow::create(0x325, 1)`（0x325 = 805），`xml/functions` 里 805
+同样是 `level=25 vip=1`。
+
+### vip 属性客户端根本不读
+
+- `PM_FunctionItem::init @0x13b0de4` 只解析 `type`（+0x20）与 `level`（+0x22），
+  没有 `vip`；
+- 全库唯一读 XML `vip` 属性的是 `PM_ActivatyRestrict::init @0x13b08a4`，只服务于
+  `xml/functions` 的 `<restricts>`（聊天/精英/卡洛斯等），401/805 都不在表里；
+- `PM_NodeFunctionShow::showLockEffect @0x1b23d64` 的判据是
+  `TK_RoleData::getLevel() < PM_FunctionItem::getNeedLevel()`，角色 50 级、功能 25 级，
+  早就通过。
+
+所以灰的真正原因是 `homeland_build`：server type 2（种植园）的 level = 0。
+客户端给 0 级建筑画锁 +「暂未开启」。用现成的 `cs_home_build` 0x5143
+（`--fire 5143:5144:00000002`，5000 金币）升到 1，重进主城后标签变
+`等级:1 种植园`、建筑亮起，而角色的 `sc_role_info` 第 13 字段 `setVipLevel`
+仍然是 **0**——图标亮起与 VIP 无关。
+
+### 进场景先崩在 0x3d55
+
+点种植园后 `PM_LayerHomeLandMain::onLoadingScene` 发 `cs_homeboss_info` 0x3d55，
+generated stub 回的 0x3d56 让 `PM_NodeHomeBossBoss::init` 拿到 null card：
+
+```
+#00 PM_HomeBossImage::getCard()+0        pc 0x12eb798  fault addr 0x20
+#01 PM_NodeHomeBossBoss::init+276
+#02 PM_NodeHomeBossBoss::create+52
+#03 PM_LayerHomeLandMain::sc_home_boss_info+360
+#04 PM_LayerHomeLandMain::onServerMsgRecv+1128
+```
+
+`World::ShouldAnswer` 现在把 0x3d55 静默（和 `cs_activity_get_list` 同类），场景不再
+建那颗 boss。这不是家园玩法的一部分，龙穴/家园的帧都不需要它。
+
+### farm.json 的 handler 偏了 1 MiB
+
+宿主是 `base + handler`，所以 JSON 必须是运行时偏移（Ghidra vaddr - 0x100000）。
+`tools/modules/farm.json` 原来写的是 Ghidra 地址，六个 hook 全部落在 1 MiB 之外，
+`--expect` 一条都不命中。现在：
+
+| 回包 | 入口（Ghidra） | JSON |
+| --- | --- | --- |
+| 0x4eee | `sc_homestead_get_info @0x13f02fc` | `12f02fc` |
+| 0x4ef8 | `PM_LayerHomeLandMain::sc_homestead_seeding @0x16f7838` | `15f7838` |
+| 0x4ef6 | `PM_LayerHomeLandMain::sc_homestead_harvest @0x16f789c` | `15f789c` |
+| 0x4ef4 | `PM_LayerHomeLandMain::sc_homestead_uproot_seed @0x16f7984` | `15f7984` |
+| 0x4f00 | `sc_homestead_addenergy @0x13f07b4` | `12f07b4` |
+| 0x4f03 | `sc_homestead_get_log @0x13f0a20` | `12f0a20` |
+
+三个动作不再共用 `updateMachineWithSerBuffer @0x16f7314`：那个入口会在同一位置重复
+peek，三条日志变成同一行；改成各自的 `sc_homestead_*` 入口后，seeding / harvest /
+uproot 的 24 字节行不再混。
+
+### 真机结果
+
+`--module farm --press info,seed,energy,log,harvest,uproot --expect ...` → **PASS**，
+六条名字全部命中；服务端同一次会话的 `out` 是 185 / 24 / 14 / 2 / 24 / 24 字节。
+收获那次是未熟拒绝（`left=114`），拔苗后 `uproot` 回全 0 行，正好对上 §2.2 的
+「一条机器行」布局。客户端 pid 不变，`logcat` 无 `signal 11`。
+
+### 基线
+
+```
+build ✓  self-test ✓  ctest ✓
+vertical_slice 212 ×2（HEAD 实测；旧记 213 是计数偏差）  persistence_check 166  schema v32（没动表）
+```
