@@ -5672,6 +5672,23 @@ void WriteDragonIslandPart(SerBuffer* out, uint32_t island_state, uint8_t nature
   out->WriteU16(pos_y);
 }
 
+// The island map key. Nature 6 is the 大boss slot: PM_LayerDragonMain::init
+// @0x158c... branches on `natureType == 6` and PM_NodeSmallBossPoint::onActivateClick
+// @0x1c194c4 skips its "already active" check for `targID == 6`, so nature 6 is
+// sent as targID 6 instead of 106. Every other nature is 100 + nature, which keeps
+// the ids unique and away from the switch value.
+uint32_t DragonTargIdForNature(uint8_t nature) {
+  return nature == 6 ? 6 : kDragonTargIdBase + nature;
+}
+
+uint8_t DragonNatureForTargId(uint32_t targ_id) {
+  if (targ_id == 6) return 6;
+  if (targ_id > kDragonTargIdBase && targ_id <= kDragonTargIdBase + 0xFF) {
+    return static_cast<uint8_t>(targ_id - kDragonTargIdBase);
+  }
+  return 0;
+}
+
 // One row of the 伤害榜 metadata list. PM_Dragon_Role::update @0x1366xxx reads
 //   u32 roleID (+0x18), u32 serverID (+0x1c), u128 fightPower (+0x20),
 //   u16 level (+0x30), u8 isMale (+0x32, stored as `byte != 0`), u8 title (+0x33),
@@ -5778,10 +5795,10 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
   const auto& islands = catalog_->dragon_islands();
   out->WriteU16(static_cast<uint16_t>(islands.size()));
   for (const DragonIslandProto& island : islands) {
-    // targID 6 is the 大boss branch of PM_LayerDragonMain::init, so the ids start
-    // above it; 100 + nature is unique, fits the client's signed-char map key and
-    // fits the wire's u32.
-    const uint32_t targ_id = kDragonTargIdBase + island.enchant;
+    // Nature 6 is the 大boss slot and keeps targID 6 (the switch value both
+    // PM_LayerDragonMain::init and PM_NodeSmallBossPoint::onActivateClick check);
+    // every other nature is 100 + nature, unique and away from 6.
+    const uint32_t targ_id = DragonTargIdForNature(island.enchant);
     // The pool is shared and persisted (schema v32), so the map has to show the
     // damage somebody already did, not the table's full HP.
     const Repository::DragonIslandPool* pool = DragonIslandAt(targ_id);
@@ -5819,6 +5836,16 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
   out->WriteU32(end_time);
   out->WriteU16(state.attack);
   out->WriteU16(static_cast<uint16_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
+
+  // 0x3a12 only carries bigBossEndTimeLong (+0x188), but ticktime reads the short
+  // field (+0x184), which only sc_carlos_relic_update 0x3a2f writes. Queue that
+  // frame once with the 大boss row so a freshly opened panel already has the
+  // deadline instead of waiting for the first attack.
+  if (role != nullptr) {
+    if (const Repository::DragonIslandPool* boss = DragonIslandAt(6)) {
+      PushDragonUpdate(*session, *role, 6, *boss, end_time);
+    }
+  }
 
   std::printf("[world] dragon war info role=%lld islands=%zu roles=%zu end=%u attack=%u "
               "damage=%u\n",
@@ -5906,22 +5933,22 @@ Repository::DragonIslandPool* World::DragonIslandAt(uint32_t targ_id) {
       dragon_islands_.emplace(pool.targ_id, pool);
     }
   }
-  // The map only knows islands that somebody already hit; the rest answer with
-  // the frame's full HP so the first attack on a fresh island still works.
-  const auto found = dragon_islands_.find(targ_id);
-  if (found != dragon_islands_.end()) return &found->second;
-  const uint32_t nature = targ_id > kDragonTargIdBase && targ_id <= kDragonTargIdBase + 0xFF
-                              ? targ_id - kDragonTargIdBase
-                              : 0;
+  const uint8_t nature = DragonNatureForTargId(targ_id);
   if (nature == 0) return nullptr;
+  // Validate against the canonical id, not the raw nature: an old database may
+  // still hold the pre-slice-3 targID 106 row, which is no longer the 大boss key.
   bool known = false;
   for (const DragonIslandProto& island : catalog_->dragon_islands()) {
-    if (island.enchant == nature) {
+    if (DragonTargIdForNature(island.enchant) == targ_id) {
       known = true;
       break;
     }
   }
   if (!known) return nullptr;
+  // The map only knows islands that somebody already hit; the rest answer with
+  // the frame's full HP so the first attack on a fresh island still works.
+  const auto found = dragon_islands_.find(targ_id);
+  if (found != dragon_islands_.end()) return &found->second;
   Repository::DragonIslandPool fresh;
   fresh.targ_id = targ_id;
   fresh.max_hp = kDragonIslandMaxHp;
@@ -5948,29 +5975,35 @@ void World::PushDragonWarUpdate(SessionState* session, const Role& role) {
 // the one row an attack just changed. Sending it to every logged-in session is
 // what makes the shared pool shared: 0x3a19 only answers the attacker and 0x3a13
 // only refreshes their own counters.
-void World::BroadcastDragonIslandUpdate(uint32_t targ_id,
-                                        const Repository::DragonIslandPool& island) {
+void World::PushDragonUpdate(const SessionState& session, Role& role, uint32_t targ_id,
+                             const Repository::DragonIslandPool& island,
+                             uint32_t big_boss_end) {
   const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
-  const uint8_t nature = static_cast<uint8_t>(
-      targ_id > kDragonTargIdBase ? std::min<uint32_t>(targ_id - kDragonTargIdBase, 0xFF)
-                                  : 0);
+  const Role::DragonState& state = role.DragonToday(today);
+  const uint8_t nature = DragonNatureForTargId(targ_id);
+  SerBuffer body;
+  body.WriteU16(0);  // aircraft: none
+  body.WriteU16(1);  // one island row
+  body.WriteU32(targ_id);
+  WriteDragonIslandPart(&body,
+                        island.now_hp == 0 ? kDragonIslandStateDead
+                                           : kDragonIslandStateActive,
+                        nature, island.max_hp, island.now_hp, 0, 0);
+  body.WriteU32(big_boss_end);  // +0x184, read by ticktime / onResetWnd
+  body.WriteU16(state.attack);
+  body.WriteU16(static_cast<uint16_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
+  QueuePush(session.id, kScDragonUpdate, body.raw());
+}
+
+void World::BroadcastDragonIslandUpdate(uint32_t targ_id,
+                                        const Repository::DragonIslandPool& island,
+                                        uint32_t big_boss_end) {
   for (const auto& [session_id, other] : sessions_) {
+    (void)session_id;
     if (other.role_id == 0) continue;
     const auto role_it = roles_.find(other.role_id);
     if (role_it == roles_.end()) continue;
-    const Role::DragonState& state = role_it->second->DragonToday(today);
-    SerBuffer body;
-    body.WriteU16(0);  // aircraft: none
-    body.WriteU16(1);  // one island row
-    body.WriteU32(targ_id);
-    WriteDragonIslandPart(&body,
-                          island.now_hp == 0 ? kDragonIslandStateDead
-                                             : kDragonIslandStateActive,
-                          nature, island.max_hp, island.now_hp, 0, 0);
-    body.WriteU32(0);  // bigBossEndTime (+0x184): the 大boss phase is not modelled
-    body.WriteU16(state.attack);
-    body.WriteU16(static_cast<uint16_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
-    QueuePush(session_id, kScDragonUpdate, body.raw());
+    PushDragonUpdate(other, *role_it->second, targ_id, island, big_boss_end);
   }
 }
 
@@ -6158,9 +6191,7 @@ void World::OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out)
                 static_cast<long long>(role->id), targ_id);
     return;
   }
-  const uint8_t nature = static_cast<uint8_t>(
-      targ_id > kDragonTargIdBase ? std::min<uint32_t>(targ_id - kDragonTargIdBase, 0xFF)
-                                  : 0);
+  const uint8_t nature = DragonNatureForTargId(targ_id);
   out->WriteU8(1);
   out->WriteU32(targ_id);
   WriteDragonIslandPart(
@@ -6203,7 +6234,9 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
     out->WriteU8(kDragonAttackNotSigned);
     return;
   }
-  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const int64_t now_sec = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now_sec);
+  const uint32_t big_boss_end = LocalDayEnd(now_sec);
   Role::DragonState& state = role->DragonToday(today);
   // sc_carlos_relic_attack @0x136bea4 only takes the `(byte)(status - 1) < 2` branch
   // for 1 and 2; every other value shows a message and reads nothing, so a refusal
@@ -6255,8 +6288,7 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   // the whole 报名 -> 打 -> 开箱 loop would be unreachable. The cap keeps every
   // island beatable by the spirit in front of it, which is how the arena ladder
   // treats its NPCs too.
-  const uint16_t nature_raw = static_cast<uint16_t>(
-      targ_id > kDragonTargIdBase ? std::min<uint32_t>(targ_id - kDragonTargIdBase, 0xFF) : 1);
+  const uint16_t nature_raw = DragonNatureForTargId(targ_id);
   const uint16_t island_level = static_cast<uint16_t>(
       std::min<uint32_t>(1u + nature_raw, player.level == 0 ? 1 : player.level));
   const BattleActor enemy = MakeEnemy(*catalog_, kDragonEnemyType, island_level);
@@ -6296,7 +6328,7 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   out->WriteU16(0);
   WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
   out->WriteU32(targ_id);
-  const uint32_t nature = targ_id > kDragonTargIdBase ? targ_id - kDragonTargIdBase : 0;
+  const uint8_t nature = DragonNatureForTargId(targ_id);
   WriteDragonIslandPart(
       out, island->now_hp == 0 ? kDragonIslandStateDead : kDragonIslandStateActive,
       static_cast<uint8_t>(nature), island->max_hp, island->now_hp, 0, 0);
@@ -6307,7 +6339,7 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
 
   if (reward_gold != 0) PushCurrency(session);
   PushDragonWarUpdate(session, *role);
-  BroadcastDragonIslandUpdate(targ_id, *island);
+  BroadcastDragonIslandUpdate(targ_id, *island, big_boss_end);
   std::printf("[world] dragon attack role=%lld target=%u win=%d rounds=%u damage=%llu "
               "island=%llu/%llu attack=%u total=%u gold=%u battles=%u/%u\n",
               static_cast<long long>(role->id), targ_id, result.win ? 1 : 0, result.rounds,

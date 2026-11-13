@@ -6,9 +6,11 @@
 > 切片 2（写）：报名 0x3a0d → 0x3a0e、打岛 0x3a18 → 0x3a19、开箱 0x3a1c → 0x3a1d、
 > 买次数 0x3a1f → 0x3a20、取消报名 0x3a21 → 0x3a22。
 > 切片 3（收尾）：激活岛屿 0x3a1a → 0x3a1b、角色详情 0x3a25 → 0x3a26、
-> 岛屿详情 0x3a29 → 0x3a2a，以及攻击后的共享岛广播 0x3a2f。
+> 岛屿详情 0x3a29 → 0x3a2a、攻击后的共享岛广播 0x3a2f，以及 **大 boss 行**：
+> nature 6 改用 `targID 6`，0x3a11 后补一条 0x3a2f 把 `bigBossEndTime` +0x184
+> 初始化成当天结束时间。
 > schema **v31**（`dragon`）+ **v32**（`dragon_island`）。
-> 协议级断言：`tools/vertical_slice.py` 28f–28o + 28j'（18 条，**214 条 ×2**）、
+> 协议级断言：`tools/vertical_slice.py` 28f–28o + 28g''/28j'（**215 条 ×2**）、
 > `tools/persistence_check.py` phase 39 + 40（9 条，**166 条**）。
 > 客户端面板：`tools/modules/dragon.json`（`frida_module_host.py --module dragon`，
 > 11 个按钮），读回探针：`tools/frida_dragon_state.py`。
@@ -142,8 +144,8 @@ u16 posY         +0x3a   setPosY(posY / 10)
   占位节点（表里只有 61001..61020）。发 0 会索引 -1，发表里的 1001..1004
   （小智/小霞/武藏/小次郎，`enchant` 就是 1001..1004）会索引到 232+，**越界写**。
   所以 catalog 只收 `enchant` 1..20 的 20 行，四个 NPC 行直接丢掉。
-- `targID == 6` 是**大 boss 分支**（走 `CCPoint` + 服务端 posX/posY），所以岛上
-  targID 从 100 起（`100 + nature`），既避开 6 又保证 signed char 唯一。
+- `targID == 6` 是**大 boss 分支**（走 `CCPoint` + 服务端 posX/posY）：nature 6
+  就发 `targID 6`，其他 nature 发 `100 + nature`（避开 6 又保证 signed char 唯一）。
 - `maxHp`/`nowHp` 是 `u64`，客户端画 `nowHp*100/maxHp` 百分比。
 
 **伤害榜行 40 字节**（`PM_Dragon_Role::update @0x1366xxx`）：
@@ -289,17 +291,21 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
    岛和榜，`sc_carlos_relic_war_update` 每次都是 0 架飞机。切片 3 补了 `active`
    0x3a1a → 0x3a1b：它只回显当前岛行（`u8 status=1, u32 targID, updatePart`），
    不产生移动/开战状态，因为本服没有飞机实体。
-3. **没有大 boss**：`targID == 6` 那条分支（服务端下坐标、`bigBossEndTime` +0x184）
-   不发，`bigBossEndTimeLong` 只是 `endTime` 的副本。切片 3 的 0x3a2f 广播把
-   `bigBossEndTime` 写成 0；客户端 `ticktime` 读到 0 就不显示大 boss 倒计时。
+3. **大 boss 只到帧/倒计时层**：nature 6 现在发 `targID 6`（客户端的
+   `PM_LayerDragonMain::init` 按 `natureType == 6` 建大 boss 点，
+   `PM_NodeSmallBossPoint::onActivateClick` 按 `targID == 6` 跳过「已经激活」检查），
+   0x3a11 后补一条 0x3a2f 把 `bigBossEndTime` +0x184 写成当天 `endTime`，攻击广播
+   也带同一个值；客户端 `ticktime` 因此会显示倒计时。**没有**单独的 `PM_NodeBigBossPoint`
+   实体、单独血量/伤害表或大 boss 阶段切换：它和普通岛共用 100000 血池和同一套
+   攻击公式（`level = min(7, 出战精灵等级)`）。
 4. **岛屿只降不升**：血池打到 0 就停在 `islandState == 2`，没有复活/赛季重置；
    想重来只能 `delete from dragon_island`。
 5. **岛屿强度是拍的**：`level = min(1 + nature, 出战精灵等级)`、`max_hp = 100000`、
    玩家侧只取队伍第一只精灵、没有飞机加成。表里没有任何一条给得出真值。
 6. **`status` 字节没有读者**：`getStatus`（+0x1b4）在全库 88,395 个函数里没有调用者，
    发 0 只是为了不撒谎。
-7. **`posX`/`posY` 发 0**：非大 boss 岛屿的位置来自客户端自己的模板（`+0x348` 那些
-   节点），服务端坐标只在大 boss 分支里用得上，本服不发大 boss。
+7. **`posX`/`posY` 发 0**：普通岛的位置来自客户端自己的模板（`+0x348` 那些节点），
+   大 boss 点（nature 6 / targID 6）也会被摆在 (0,0)；服务端不模拟地图坐标。
 8. **奖励是拍的**：伤害 → 金币（10 点 1 金币）、宝箱 → 金币/钻石/徽章都按 `quality`
    乘系数；`dragonBox` 只有 `quality` 和 `Time`，没有奖励列。
 9. **0x3a2f 的第二个监听者没单独验**：`vertical_slice` 和真机都只验了攻击者自己
@@ -310,7 +316,7 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 
 ## 5. 验收
 
-### 5.1 协议级查询（`tools/vertical_slice.py` 28f/28g，**214 条 ×2**）
+### 5.1 协议级查询（`tools/vertical_slice.py` 28f/28g，**215 条 ×2**）
 
 - **28f** `0x3a0f` → `0x3a10`：`canBattleTime == 3`、`buyNeedGold == 20000`、
   `buyLeft == 3`、`status == 0`、`planeLevel == 1`、`rank == 5`；
@@ -318,24 +324,25 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
   （龙灵宝箱 / 龙魂宝箱 / 龙髓宝箱），价格 == 50000/20000/10000，`isOpen` 全 1；
   `punishState == 0`、`punishTime == 0`；**整帧被读干净**（`pos == len`）。
 - **28g** `0x3a11` → `0x3a12`：`status == 1`、`now < endTime <= now + 25h`、
-  20 座岛 `nature == 1..20`、`targID == 100 + nature`（永不为 6）、`state == 1`、
-  `maxHp == nowHp == 100000`、坐标 0；飞机 0 行；`bigBossEndTimeLong == endTime`；
-  `attack == damage == 0`。
+  20 座岛 `nature == 1..20`、nature 6 的 `targID == 6`、其余 `targID == 100 + nature`、
+  `state == 1`、`maxHp == nowHp == 100000`、坐标 0；飞机 0 行；
+  `bigBossEndTimeLong == endTime`；`attack == damage == 0`。
 - **28g'** 伤害榜里有本角色（`serverID == 1`、`level >= 1`、`damage == 0`），
   且每行 `serverID == 1`。
 
 > 28g 里「每座岛满血」这一条对**第 20 座岛豁免**：那正是 28i 要打的岛，而血池是共享的，
 > 同一个库上再跑一遍（第二个账号）时它已经有伤了。
 
-### 5.1b 协议级写命令（`vertical_slice.py` 28h–28o + 28j'，**15 条**）
+### 5.1b 协议级写命令（`vertical_slice.py` 28g''/28h–28o/28j'）
 
 | 步 | 断言 |
 |---|---|
 | 28h | 0x3a0d 岛 20 → status 1；再报一次 → 2；报 99 → 3 |
 | 28i | 0x3a18 targID 120 → status ∈ {1,2}、`flag == 0`、3 个单位（slot 1/255/255、camp 0/1/1、`harm` 全 0）、`actions == 0`、`win == (status == 1)`、回显 targID 120、岛屿段 `nature == 20`、`maxHp == 100000`、`0 <= nowHp < maxHp`、`diamond/items/gers == 0`、`end == 0`、**整帧读干净** |
 | 28i' | 回包的 `coin == (打掉的血 / 10)`，且「打掉的血」= 28g 快照里的 `nowHp` 减去回包里的 `nowHp` |
+| 28g'' | 0x3a11 后必须收到一条 0x3a2f：`crafts == 0`、只有 1 座岛、`targID == 6`、`nature == 6`、满血、`bigBossEnd == endTime`、`attack/damage == 0` |
 | 28j | 攻击后必须收到 0x3a13：`crafts == 0`、`attack == 1`、`damage == 打掉的血` |
-| 28j' | 攻击后还必须广播 0x3a2f：`crafts == 0`、1 座岛的 `targID/nature/maxHp/nowHp` 与回包一致、坐标 0、`bigBossEnd == 0`、`attack/damage` 与本角色一致 |
+| 28j' | 攻击后还必须广播 0x3a2f：`crafts == 0`、1 座岛的 `targID/nature/maxHp/nowHp` 与回包一致、坐标 0、`bigBossEnd == endTime`、`attack/damage` 与本角色一致 |
 | 28j'' | 0x3a1a 岛 120 → `status 1`、`targID 120`、`state/nature/maxHp/nowHp` 与战争页一致、坐标 0；未知 id 0xDEAD → `status 2` 且没有尾巴 |
 | 28j''' | 0x3a25 → 0x3a26、0x3a29 → 0x3a2a 都是空帧（客户端两个 parser 都 return 1，不读字段） |
 | 28k | 再读 0x3a11：第 20 座岛的 `nowHp` 等于攻击回包里的值、`attack/damage` 与榜上行一致 |
@@ -420,6 +427,17 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 两帧都在**真实 `PM_DragonManager`** 里被 `decode` 干净读完（`pos == len`），所以
 切片 3 不需要再找面板入口就能验收协议；面板渲染仍按 §4.1 挂着。
 
+大 boss（2026-11-13 12:2x，同一客户端 pid 7199，重启到带大 boss 行的二进制）：
+
+| 动作 | 截到的回包 |
+|---|---|
+| `--press war --expect dragon_war,dragon_update` | `dragon_war` 的岛表里 nature 6 的 `targID` 已是 **6**（其余 101..105、107..120）；紧跟一条 `dragon_update 41B … targID=6 nature=6 maxHp=100000 nowHp=100000 bigBossEnd=1794585600 attack=4 damage=5836` |
+| `--press buy,hit20 --expect dragon_buy,dragon_attack,dragon_war_update,dragon_update` | `dragon_buy status=0 battles=1 buyLeft=1`；`dragon_update … targID=120 nowHp=92705 bigBossEnd=1794585600 attack=5 damage=7295`；`dragon_war_update` 同值；`dragon_attack … islandNowHp=92705` → **PASS** |
+
+大 boss 的 `bigBossEnd` 从 0 变成当天 `endTime`，客户端 `ticktime` 的倒计时字段
+（+0x184）第一次被真正喂到；但 `PM_NodeBigBossPoint` 独立实体/大 boss 阶段仍未做，
+见 §4.3。
+
 ### 5.4 第三个模块「不用改宿主」
 
 `frida_module_host.py` 切片 1 只改了一处**能力**：`decode` 之前没有 `u64`，遇到 `u64`
@@ -437,7 +455,7 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 ```bash
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-dragon.db && ./build/pkq-server --port 12392 --db /tmp/pkq-dragon.db &
-python3 tools/vertical_slice.py 12392 drg1         # 214 条，换账号再跑一遍也全绿
+python3 tools/vertical_slice.py 12392 drg1         # 215 条，换账号再跑一遍也全绿
 python3 tools/persistence_check.py --db /tmp/pkq-dragon2.db   # 166 条，含 phase 39/40
 
 # 真机（客户端在跑，服务端 12381 已是 HEAD 的二进制）

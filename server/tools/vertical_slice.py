@@ -4297,8 +4297,12 @@ def run(port: int, account: str) -> bool:
         and now < dragon_war["end"] <= now + 86400 + 3600
         and [i["nature"] for i in dragon_war["islands"]] == list(range(1, len(
             dragon_war["islands"]) + 1))
+        # Nature 6 is the 大boss slot and keeps targID 6 (the switch value both
+        # PM_LayerDragonMain::init and PM_NodeSmallBossPoint::onActivateClick use);
+        # the other 19 islands are 100 + nature.
         and [i["targID"] for i in dragon_war["islands"]]
-        == [DRAGON_TARG_ID_BASE + i["nature"] for i in dragon_war["islands"]]
+        == [6 if i["nature"] == 6 else DRAGON_TARG_ID_BASE + i["nature"]
+            for i in dragon_war["islands"]]
         and all(i["state"] == DRAGON_ISLAND_STATE_ACTIVE for i in dragon_war["islands"])
         and all(i["maxHp"] == DRAGON_ISLAND_MAX_HP for i in dragon_war["islands"])
         # Island DRAGON_TEST_ISLAND is the one the write checks below attack, and
@@ -4312,6 +4316,35 @@ def run(port: int, account: str) -> bool:
         and dragon_war["attack"] == 0 and dragon_war["damage"] == 0,
         f"war={ {k: v for k, v in dragon_war.items() if k != 'islands'} } "
         f"islands={len(dragon_war['islands'])}")
+
+    # 28g''. The 0x3a11 reply is followed by an unsolicited 0x3a2f that carries the
+    # 大boss row (targID 6) and the short bigBossEndTime (+0x184), because 0x3a12
+    # only has the Long field (+0x188) that ticktime does not read.
+    client.call(CMD_VERSION)  # flush: the push rides behind the 0x3a12 reply
+    init_push = next((p for p in client.pushes if p.cmd == 0x3A2F), None)
+    init_update = None
+    if init_push is not None:
+        ir = Reader(init_push.payload)
+        init_update = {"crafts": ir.u16(), "islands": []}
+        for _ in range(ir.u16()):
+            init_update["islands"].append({
+                "targID": ir.u32(), "state": ir.u32(), "nature": ir.u8(),
+                "maxHp": ir.u64(), "nowHp": ir.u64(),
+                "posX": ir.u16(), "posY": ir.u16()})
+        init_update["bigBossEnd"] = ir.u32()
+        init_update["attack"] = ir.u16()
+        init_update["damage"] = ir.u16()
+        init_update["consumed"] = ir.pos == len(ir.data)
+    failures += not step(
+        "the war snapshot pushes the 大boss row with the short deadline",
+        init_update is not None and init_update["consumed"]
+        and init_update["crafts"] == 0 and len(init_update["islands"]) == 1
+        and init_update["islands"][0]["targID"] == 6
+        and init_update["islands"][0]["nature"] == 6
+        and init_update["islands"][0]["maxHp"] == DRAGON_ISLAND_MAX_HP
+        and init_update["islands"][0]["nowHp"] == DRAGON_ISLAND_MAX_HP
+        and init_update["bigBossEnd"] == dragon_war["end"],
+        f"init={init_update} end={dragon_war['end']}")
 
     failures += not step(
         "the 龙穴 ranking lists the connected role with its damage",
@@ -4373,6 +4406,7 @@ def run(port: int, account: str) -> bool:
         atk["end"] = rr.u8()
         return atk, rr.pos == len(rr.data)
 
+    client.pushes.clear()  # keep 28j' on the attack's 0x3a2f, not the 0x3a11 one
     dragon_attack, done_da = read_dragon_attack()
     # Before/after instead of a fixed number: the island pool is shared and
     # persisted, so a repeat run against the same database starts lower than
@@ -4451,7 +4485,7 @@ def run(port: int, account: str) -> bool:
         and broadcast["islands"][0]["nowHp"] == pool_left
         and broadcast["islands"][0]["posX"] == 0
         and broadcast["islands"][0]["posY"] == 0
-        and broadcast["bigBossEnd"] == 0
+        and broadcast["bigBossEnd"] == dragon_war["end"]
         and broadcast["attack"] == 1 and broadcast["damage"] == attack_damage,
         f"broadcast={broadcast}")
 

@@ -1438,10 +1438,15 @@ class World {
   Repository::DragonIslandPool* DragonIslandAt(uint32_t targ_id);
   // 0x3a13: the war map's aircraft list + the 攻打/伤害 counters under it.
   void PushDragonWarUpdate(SessionState* session, const Role& role);
-  // 0x3a2f: the same counters plus the island row, queued for every logged-in
-  // session so the shared pool is visible to the whole war map.
+  // 0x3a2f: one island row plus the 大boss deadline and the role's counters.
+  void PushDragonUpdate(const SessionState& session, Role& role, uint32_t targ_id,
+                        const Repository::DragonIslandPool& island,
+                        uint32_t big_boss_end);
+  // 0x3a2f to every logged-in session so the shared pool is visible to the whole
+  // war map, not only to the attacker.
   void BroadcastDragonIslandUpdate(uint32_t targ_id,
-                                   const Repository::DragonIslandPool& island);
+                                   const Repository::DragonIslandPool& island,
+                                   uint32_t big_boss_end);
   void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two

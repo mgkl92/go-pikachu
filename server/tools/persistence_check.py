@@ -3198,7 +3198,8 @@ def main() -> int:
             and mine is not None and mine["serverID"] == DRAGON_ZONE
             and mine["damage"] == dragon_seed["damage"]
             and [i["nature"] for i in war_now["islands"]] == list(range(1, 21))
-            and all(i["targID"] == DRAGON_TARG_ID_BASE + i["nature"]
+            and all(i["targID"] == (6 if i["nature"] == 6
+                                    else DRAGON_TARG_ID_BASE + i["nature"])
                     and i["state"] == DRAGON_ISLAND_STATE_ACTIVE
                     and i["maxHp"] == DRAGON_ISLAND_MAX_HP
                     and i["nowHp"] == DRAGON_ISLAND_MAX_HP

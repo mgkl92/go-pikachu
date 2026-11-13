@@ -400,9 +400,9 @@ schema v30 `homeland_machine`，规格 `M22_HOMELAND_FARM.md`）；模块 3 龙�
 （查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21 + 切片 3 的
 激活 0x3a1a、角色详情 0x3a25、岛屿详情 0x3a29、广播 0x3a2f，
 schema **v31** `dragon` + **v32** `dragon_island`，规格 `M23_DRAGON.md`，
-vs **214 ×2** / pc **166**；真机上五条写命令都真的改了库：
-`dragon_island 120 = 94164`、`box_opened = 0x03`、`bought = 1`、`attack = 4`、
-`damage = 5836`）。
+vs **215 ×2** / pc **166**；真机上五条写命令都真的改了库：
+`dragon_island 120 = 92705`、`box_opened = 0x03`、`bought = 1`、`attack = 5`、
+`damage = 7295`）。
 模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
 `type=401` 的图标），把 `homeland_build` 的 server type 2 升到 1 后建筑亮起，
 点进去后六条 0x4exx 回包全部被 `frida_module_host.py --module farm --expect` 截到
@@ -430,12 +430,12 @@ vs **214 ×2** / pc **166**；真机上五条写命令都真的改了库：
    六条回包全部 `--expect` PASS。细节与真机日志在 `M22` §4.2 / §5.3。
 2. ~~龙穴剩下的帧~~ **2026-11-13 已完成**：激活 0x3a1a → 0x3a1b（`status + 岛屿
    updatePart`，未知 id → status 2）、角色详情 0x3a25 → 0x3a26、岛屿详情
-   0x3a29 → 0x3a2a（两个客户端 parser 都是空 stub），以及攻击后广播 0x3a2f
-   `sc_carlos_relic_update`（共享岛行 + 攻打/伤害，发给所有登录会话）。
-   剩下的只有**大 boss**（`targID 6`、`bigBossEndTime` +0x184）：0x3a2f 的
-   `u32` 字段本来就写 +0x184（本服发 0，客户端 `ticktime` 读到 0 就不显示倒计时），
-   要做大 boss 只需在这个字段和 `targID 6` 上补数据；入口/渲染仍受 §4.1 的
-   公会飞机页限制，所以不阻塞当前路线。
+   0x3a29 → 0x3a2a（两个客户端 parser 都是空 stub）、攻击后广播 0x3a2f
+   `sc_carlos_relic_update`（共享岛行 + 攻打/伤害，发给所有登录会话），以及
+   **大 boss 行**：nature 6 改用 `targID 6`，0x3a11 后补一条 0x3a2f 把
+   `bigBossEndTime` +0x184 初始化成当天结束时间。大 boss 仍共用普通岛的
+   100000 血池/攻击公式，没有独立 `PM_NodeBigBossPoint` 实体或阶段切换
+   （`M23` §4.3）；入口/渲染仍受 §4.1 的公会飞机页限制。
 3. **家园剩下的小尾巴**（非阻塞）：0x4ef6 的 `PM_RewardView::readRewardTemplateValue`
    奖励尾巴（收获弹窗）、0x4ef1 地块解锁（**要先改 get_info 的下发形状**，见 `M22` §4.1）、
    朋友家园 0x4eef/0x4f04、合成 0x4f05/0x4f09/0x4f0b、守护精灵与交配 0x4ef9/0x4efb。

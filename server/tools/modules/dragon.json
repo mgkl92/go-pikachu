@@ -2,7 +2,7 @@
   "name": "dragon",
   "title": "PKQ MODULE: DRAGON",
   "entry": "[DRAGON]",
-  "note": "龙穴 (batch 4's third self-built module). Server side: dragon (schema v31) + dragon_island (v32). Queries: sc_carlos_relic_info @0x12699d0 and sc_carlos_relic_war_base_info @0x126c970. Writes: 0x3a0d sign / 0x3a21 unrequest / 0x3a1f buy / 0x3a18 attack / 0x3a1c open box, plus 0x3a1a active (u32 targID -> u8 status + island part when 1) and the empty 0x3a25 role-detail / 0x3a29 island-detail stubs. An attack pushes 0x3a13 (own counters) and broadcasts 0x3a2f sc_carlos_relic_update (shared island row + counters) to every session. The attack reply reuses the island part WITHOUT the targID (updatePart = 25 bytes, the war row is 29). The [ unreq ] button has no peekable parser: 0x3a22 is handled inline in PM_DragonManager::onServerMsgRecv, whose second argument is not a SerBuffer*, so the host cannot read the frame; verify it in the server log and with `select sign from dragon`. The 0x3a1d box reply is owned by PM_LayerDragonReward, which only exists while that layer is open, so the host hooks 0x3a19/0x3a1b/0x3a2f instead.",
+  "note": "龙穴 (batch 4's third self-built module). Server side: dragon (schema v31) + dragon_island (v32). Queries: sc_carlos_relic_info @0x12699d0 and sc_carlos_relic_war_base_info @0x126c970. Writes: 0x3a0d sign / 0x3a21 unrequest / 0x3a1f buy / 0x3a18 attack / 0x3a1c open box, plus 0x3a1a active (u32 targID -> u8 status + island part when 1) and the empty 0x3a25 role-detail / 0x3a29 island-detail stubs. Nature 6 is the 大boss slot and uses targID 6; the 0x3a11 reply is followed by an unsolicited 0x3a2f carrying that row and bigBossEndTime (+0x184). An attack pushes 0x3a13 (own counters) and broadcasts 0x3a2f sc_carlos_relic_update (shared island row + counters) to every session. The attack reply reuses the island part WITHOUT the targID (updatePart = 25 bytes, the war row is 29). The [ unreq ] button has no peekable parser: 0x3a22 is handled inline in PM_DragonManager::onServerMsgRecv, whose second argument is not a SerBuffer*, so the host cannot read the frame; verify it in the server log and with `select sign from dragon`. The 0x3a1d box reply is owned by PM_LayerDragonReward, which only exists while that layer is open, so the host hooks 0x3a19/0x3a1b/0x3a2f instead.",
   "buttons": [
     {
       "label": "[ info ]",
@@ -693,7 +693,7 @@
           "k": "damage"
         }
       ],
-      "note": "0x3a2f sc_carlos_relic_update is a push: an attack queues it for every logged-in session. The aircraft list is always 0 here, so the repeat above is the island list."
+      "note": "0x3a2f sc_carlos_relic_update is a push: 0x3a11 queues one for the 大boss row to initialize bigBossEndTime (+0x184), and every attack queues it for all logged-in sessions. The aircraft list is always 0 here, so the repeat above is the island list."
     },
     {
       "cmd": "3a26",
