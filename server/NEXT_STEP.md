@@ -8940,3 +8940,70 @@ uproot 的 24 字节行不再混。
 build ✓  self-test ✓  ctest ✓
 vertical_slice 212 ×2（HEAD 实测；旧记 213 是计数偏差）  persistence_check 166  schema v32（没动表）
 ```
+
+## 2026-11-13 龙穴切片 3：激活 / 详情 / 共享岛广播（`bc2ae76`）
+
+### 三条命令的布局
+
+`PM_DragonManager::onServerMsgRecv @0x136ce44` 注册的 request+1 还剩三条：
+
+- **0x3a1a → 0x3a1b** `cs_carlos_relic_active(int targID)`。请求体是 `u32`；
+  `sc_carlos_relic_active @0x136c020` 先读 `u8 status`，只有 1 才继续读 `u32 targID`
+  + `PM_Dragon_island::updatePart`（25 字节，和攻击回包里的岛段完全一样）。
+  status 2..6 只弹各自的文案、不读尾巴。客户端调用点是
+  `PM_NodeSmallBossPoint::onActivateClick @0x1c194c4`、`PM_LayerDragonFight::onActiveClick`、
+  `PM_NodeDragonAirCraft::toDetail`：飞机开到岛旁边、目标 id 对上后才发。
+- **0x3a25 → 0x3a26** `cs_carlos_relic_role_dtl(int, int)`：请求体两个 `u32`；
+  `sc_carlos_relic_role_dlt @0x1368ca0` 是 `return 1` 的空 stub，**不读任何字段**。
+- **0x3a29 → 0x3a2a** `cs_carlos_relic_island_detail(int)`：请求体一个 `u32`；
+  `sc_carlos_relic_island_detail @0x1369020` 同样是空 stub。
+- **0x3a2f** `sc_carlos_relic_update @0x136c1c8`：`u16 n` 飞机行 + `u16 n` 岛行
+  （每行 `u32 targID` + `updatePart`）+ `u32 bigBossEndTime`（写 manager+0x184）+
+  `u16 attack` + `u16 damage`。原来只发 0x3a13（自己的计数器），没有这条广播；
+  攻击后其他会话看不到共享血池的变化。
+
+服务端：0x3a1a 只回显当前岛行（本服没有飞机实体，不产生移动/开战状态；未知 id 回
+`status 2`），0x3a25/0x3a29 回空帧；攻击成功后 `BroadcastDragonIslandUpdate` 遍历所有
+登录会话，按每个角色自己的 `DragonToday(today)` 填 attack/damage，再 `QueuePush(0x3a2f)`。
+没有改 schema。
+
+### 断言与真机
+
+`tools/vertical_slice.py` 新增 28j'（0x3a2f 的岛行/计数器）、28j''（0x3a1a 的正常 +
+未知 id）、28j'''（两条空帧），同一个 `/tmp/vs.db` 跑 vs1/vs2/vs3 都是
+**214 PASS**；`persistence_check` 仍是 **166**（新命令无状态，没有新 phase）。
+真机（新二进制 12381、冷启动到主城、客户端 pid 6536）用自建面板：
+
+```
+--press roledtl,detail20,active20 --expect dragon_role_dtl,dragon_island_detail,dragon_active
+  dragon_role_dtl 0B / dragon_island_detail 0B
+  dragon_active 30B status=1 targID=120 state=1 nature=20 maxHp=100000 nowHp=97082
+  -> PASS
+--press hit20 --expect dragon_attack,dragon_war_update,dragon_update
+  dragon_update 41B … nowHp=94164 attack=4 damage=5836
+  dragon_war_update 6B crafts=0 attack=4 damage=5836
+  dragon_attack 250B … islandNowHp=94164
+  -> PASS
+```
+
+五条回包都进了真实的 `PM_DragonManager`，`decode` 后 `pos == len`；服务端日志里
+`push cmd=0x3a13 out=6B`、`push cmd=0x3a2f out=41B` 各一条。
+
+### 面板入口：这轮确认是客户端入口债
+
+- `PM_LayerHome::onDragonClick @0x16e688c` 只发 0x3a0f/0x3a11 两条查询，**不建面板**。
+- 面板创建点在 `PM_LayerUnionPlaneSign::onServerMsgRecv @0x1983094`（公会飞机页）和
+  `PM_LayerDragonOpen::onServerMsgRecv @0x158cd18`（开场动画层）。
+- 主城公会入口 `等级:0 公会` + `TK_NodeUinionEntry`「暂未开启」；本服没有公会模块。
+- 直接 `PM_LayerDragonMain::create @0x158a130`：先崩在
+  `PM_NodeSmallBossPoint::create(1)`（大 boss 的 `obj_dragon_bigboss` /
+  `obj_dragon_bossopen` 成员在独立创建时为空），把 `param_1` 强改成 0 后过了 boss，
+  仍崩在 `init` 的后续成员上。**面板依赖开场层/公会页准备的状态，不能脱离入口单独
+  create。** 这条不再占服务端帧的账；要看渲染得先补公会/飞机入口。
+
+### 基线
+
+```
+build ✓  self-test ✓  ctest ✓
+vertical_slice 214 ×2（vs1/vs2；另跑 vs3 也全绿）  persistence_check 166  schema v32（没动表）
+```
