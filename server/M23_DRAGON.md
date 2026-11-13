@@ -1,14 +1,17 @@
-# M23 龙穴（PM_DragonManager 0x3a0f / 0x3a11，`xml/item/dragonmine` + `dragonBox`）
+# M23 龙穴（PM_DragonManager，`xml/item/dragonmine` + `dragonBox`）
 
-> 状态：**批 4 的第三个自建模块，切片 1（`cs_carlos_relic_info` 0x3a0f →
-> 0x3a10、`cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12）已落地**，
-> schema **v31**（`dragon` 表）。
-> 协议级断言：`tools/vertical_slice.py` 28f/28g（三条）、
-> `tools/persistence_check.py` phase 39（三条）。
-> 客户端面板：`tools/modules/dragon.json`（`frida_module_host.py --module dragon`），
-> 读回探针：`tools/frida_dragon_state.py`。
-> **本轮的目标之一是验证「第三个模块不用改宿主」**：宿主只加了一项能力
-> （`decode` 支持 `u64`，见 §5.2），面板本身是纯 JSON。
+> 状态：**批 4 的第三个自建模块，切片 1 + 2 都已落地**。
+> 切片 1（查询）：`cs_carlos_relic_info` 0x3a0f → 0x3a10、
+> `cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12；
+> 切片 2（写）：报名 0x3a0d → 0x3a0e、打岛 0x3a18 → 0x3a19、开箱 0x3a1c → 0x3a1d、
+> 买次数 0x3a1f → 0x3a20、取消报名 0x3a21 → 0x3a22。
+> schema **v31**（`dragon`）+ **v32**（`dragon_island`）。
+> 协议级断言：`tools/vertical_slice.py` 28f–28o（15 条，206 条 ×2）、
+> `tools/persistence_check.py` phase 39 + 40（9 条，162 条）。
+> 客户端面板：`tools/modules/dragon.json`（`frida_module_host.py --module dragon`，
+> 8 个按钮），读回探针：`tools/frida_dragon_state.py`。
+> **切片 1 的目标之一是验证「第三个模块不用改宿主」**：宿主只加了一项能力
+> （`decode` 支持 `u64`，见 §5.4），面板本身是纯 JSON。
 
 ---
 
@@ -25,12 +28,23 @@
 - `cs_carlos_relic_war_base_info` 0x3a11：开战状态、战场结束时间、20 座岛屿
   （血量池）、空的飞机列表、伤害榜、`attack`/`damage`。
 
-**不做（本切片）**：报名 `cs_carlos_relic_sign` 0x3a0d、买次数 `cs_carlos_relic_buy`
-0x3a1f、打岛 `cs_carlos_relic_attack` 0x3a18、开箱
-`cs_carlos_relic_open_reward_box` 0x3a1c、飞行 `mov/mov_stop` 0x3a14/0x3a16、
-激活 0x3a1a、个人战况 0x3a23、岛屿详情 0x3a29、聊天 0x3a2b/0x3a2c。这些命令的
-回包布局在 `PM_DragonManager::onServerMsgRecv` 的 switch 里都能读到（`sc_carlos_relic_*`），
-属于下一个切片。
+**切片 2（写）做**：
+
+- 报名 `cs_carlos_relic_sign` 0x3a0d（`u8` 岛号）→ 0x3a0e：写 `sign`；
+- 取消报名 `cs_carlos_relic_unrequest` 0x3a21 → 0x3a22：清 `sign`；
+- 买次数 `cs_carlos_relic_buy` 0x3a1f → 0x3a20：扣 20000 金币、`bought +1`、
+  当日挑战次数 +1；
+- 打岛 `cs_carlos_relic_attack` 0x3a18（`u32 targID`）→ 0x3a19：一次确定性战斗，
+  赢才让**共享**岛屿血池下降，`attack +1`、`damage += 实际伤害`，按伤害付金币；
+- 开箱 `cs_carlos_relic_open_reward_box` 0x3a1c（`u8` 箱号）→ 0x3a1d：扣金币、
+  置 `box_opened` 位、按 `dragonBox.quality` 付金币/钻石/徽章；
+- 打完之后补一条 0x3a13 `sc_carlos_relic_war_update` 推送，刷战场页的
+  `攻打/伤害` 两个数字。
+
+**不做（本切片）**：飞行 `mov/mov_stop` 0x3a14/0x3a16、激活 0x3a1a、
+个人战况 0x3a23、飞机升级 0x3a25、岛屿详情 0x3a29、聊天 0x3a2b/0x3a2c、
+大 boss（targID 6）。这些命令的回包布局在 `PM_DragonManager::onServerMsgRecv`
+的 switch 里都能读到（`sc_carlos_relic_*`），属于后续切片。
 
 ---
 
@@ -167,6 +181,33 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 `dragonBox` 的 `Time`（300/600 秒）是宝箱自己的存在时长，`quality` 是星级；
 **价格列不存在**，所以金币价是本服取值（§3）。
 
+### 2.5 五条写命令（切片 2）
+
+请求体都是 `SerBuffer::WriteBegin / WriteUINT8(0) / WriteUINT16(cmd) / …`，所以
+`cs_` 的载荷就是表里那一列参数，回包一律 `cmd + 1`：
+
+| 命令 | 请求 | 解析方 | 回包 |
+|---|---|---|---|
+| `cs_carlos_relic_sign` 0x3a0d | `u8` 岛号（`goDragonSign` 传 `selected + 1`，即 1 基的 `nature`） | `sc_carlos_relic_sign @0x1367c08` | `u8 status`，**1 = 报名成功**（文本 50000110 + `setIsSign(1)`）；2 = 20000390；3 = 50000119；其余只弹提示 |
+| `cs_carlos_relic_unrequest` 0x3a21 | 空 | `onServerMsgRecv` 内联（无独立函数） | `u8 status`，0/1 都清 `isSign` |
+| `cs_carlos_relic_buy` 0x3a1f | 空 | `sc_carlos_relic_buy @0x1368060` | `u8 status`（**0 = 扣款成功**，客户端 `canBattleTime +1`；1 = 20000408；其余 20000409）、`u16`（读进局部丢掉）、`u16 buyLeft`（+0x1ac）、`u32 buyNeedGold`（+0x1a8） |
+| `cs_carlos_relic_attack` 0x3a18 | `u32 targID` | `sc_carlos_relic_attack @0x136bea4` | `u8 status`（1 赢 / 2 输，**只有 `(byte)(status-1) < 2` 才继续解析**）、`u16`（丢弃）、`structDatas`、`u32 targID`、**岛屿 `updatePart`（25B，没有 targID）**、`p_reward`、`u8` 结束标志 |
+| `cs_carlos_relic_open_reward_box` 0x3a1c | `u8` 箱号（0 基，0..2） | `PM_LayerDragonReward::onServerMsgRecv @0x1590408` | `u8 status`（1 = 后面有奖励）、`u16 n`、`n × p_reward` |
+
+三个坑：
+
+1. **岛屿行有两种长度**。战场帧的 `PM_Dragon_island::update` 是 29 字节（以 `u32 targID`
+   开头），攻击帧用的 `updatePart @0x13692xx` 是 **25 字节（没有 targID）**——攻击帧自己
+   先读一个 `u32` 去 `getDragonIslandBy`。发成 29 字节不会报错，只会让后面的
+   `p_reward` 整体错位 4 字节（实测 `islandState` 直接读成 targID 120）。
+2. **`sc_carlos_relic_buy` 的第一个 `u16` 读完就丢**：它不是 `buyLeft`，但游标必须前进，
+   所以回包里必须有这 2 个字节。本服把「买完之后当天还剩几次挑战」放在这里（没读者，
+   但比 0 更像个真帧）。
+3. **`0x3a1d` 不属于 `PM_DragonManager`**：它在 `PM_LayerDragonReward` 上注册，
+   面板没打开时这条推送根本没人接（`tools/frida_module_host.py` 因此**在真机上截不到它**，
+   见 §5.3）。`p_reward` 里的 `20006`（徽章）会被它特判成一个
+   `TK_MessageTitleWithDetail`（「获得 徽章 x N」），这是宝箱唯一的上屏反馈。
+
 ---
 
 ## 3. 服务端模型
@@ -188,33 +229,71 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
   | `kDragonBoxRank` | 5 | 单一星级字节，取最好的那一行 |
   | `kDragonIslandMaxHp` | 100000 | 客户端只画百分比 |
   | 战场窗口 | 今天 00:00 → 次日 00:00 | `PM_LayerDragonMain::init` 比较 `endTime - now < 2401s` 决定收尾动画；永远开着才有面板可看 |
-- 结果码：本切片两帧都是**查询**，没有状态码。`status` 固定 1（开战中），
-  `punishState` 0、`bigBossEndTimeLong` = `endTime`（本帧不写 +0x184）。
-- 存档走 `SaveRole` 的同一个事务（`dragon_dirty`），`LoadDragon` 在登录时读回。
+- 表 `dragon_island(targ_id PRIMARY KEY, max_hp, now_hp)`（schema v32）。
+  **岛屿血池是全场共享的**（一张战场地图所有人看同一个血条），所以它不在 `dragon`
+  行里，也不进 `SaveRole` 的事务：打一次岛就单独 upsert 那一行
+  （`Repository::SaveDragonIsland`），`World::DragonIslandAt` 第一次被问到时
+  整表读进内存，之后只增不改表里的值。没有行 = 满血（`kDragonIslandMaxHp`），
+  所以新岛不需要初始化作业。
+- 写操作怎么算：
+  - **报名**（0x3a0d）：`sign = 1`。岛号必须命中 `xml/item/dragonmine` 的
+    `enchant` 1..20，否则回 status 3；重复报名回 status 2。报名不收费。
+  - **打岛**（0x3a18）：门槛是 `sign != 0` 且 `battles_used < 3`，否则回
+    status 3 / 4（客户端只弹提示，不解析后续）。战斗是确定性的
+    （`ResolveBattle`，种子 `(role_id << 32) ^ 计数器`），玩家单位是队伍里第一只精灵，
+    敌方用 `kDragonEnemyType`（5020，世界 BOSS 的默认类型——`dragonmine` 只给矿名，
+    没有 general id），**等级 = min(1 + nature, 出战精灵等级)**：不封顶的话 1 级精灵面
+    对 20 级岛永远打不动，`报名 → 打 → 开箱` 这条链就断了。
+    **只有赢才让血池下降**（`now_hp -= 实际伤害`，夹到 0），输了一样扣一次挑战；
+    `attack +1`、`damage += 实际伤害`（u16 封顶），按 `伤害 / kDragonGoldPerDamage`
+    发金币（和世界 BOSS 的费率同形）。
+  - **开箱**（0x3a1c）：箱号必须 < 3、`box_opened` 该位为 0、金币够价；否则回 0
+    （客户端只 `removeAllObjects`，不弹任何东西）。成功则扣价、置位，按
+    `dragonBox.quality` 付 `金币 = quality*1000`、`钻石 = quality*10`、
+    `徽章 = quality*100`（徽章走 **item 20006**，见 §2.5 的坑 3）。
+  - **买次数**（0x3a1f）：`bought < 3` 且金币 ≥ 20000，否则 status 1 / 2；
+    成功扣 20000、`bought +1`，并把 `battles_used` 减 1（回补一次当日挑战，
+    因为面板的徽章就是 `3 - battles_used`，不是另一个没人读的池子）。
+  - **取消报名**（0x3a21）：`sign = 0`；回包的 status 0/1 客户端都当「已取消」，
+    本服回「之前是否报过名」。
+- 结果码：两帧查询没有状态码，`status` 固定 1（开战中），`punishState` 0、
+  `bigBossEndTimeLong` = `endTime`（本帧不写 +0x184）。
+- 存档：`dragon` 走 `SaveRole` 的同一个事务（`dragon_dirty`），`dragon_island`
+  单独落库；`LoadDragon` / `LoadDragonIslands` 分别在登录和第一次用到时读回。
+- 打完之后补一条 **0x3a13 `sc_carlos_relic_war_update`**
+  （`u16 n + n × {u32 roleID, u32 serverID, <飞机 updatePart>}`、`u16 attack`、
+  `u16 damage`）。本服飞机表恒 0 行，所以这条推送只用来刷战场页底下那两个数字——
+  不推的话面板会一直显示 0x3a11 快照里的旧值。
 
 ---
 
 ## 4. 残余与已知取舍
 
 1. **没有真机渲染**：这个客户端的主城场景树里没有龙穴节点（`tools/frida_ui_text.py`
-   里搜不到「龙穴」），入口在飞行/世界那套 UI 上；本轮只做到「真机解析 + frida 读回
-   管理器的字段」（§5.3）。要看渲染得先找到飞行页入口。
-2. **没有飞机、没有开战**：`cs_carlos_relic_sign` 0x3a0d / `attack` 0x3a18 /
-   `buy` 0x3a1f / `open_reward_box` 0x3a1c 都没做，所以 `sign`/`attack`/`damage`/
-   `box_opened` 目前只能由库里的行驱动（`persistence_check` phase 39 就是种行验证）。
-3. **岛屿血量是平的**：20 座岛都满血 100000，没人能打（没有 attack 命令），
-   所以 `islandState` 恒 1。
-4. **`status` 字节没有读者**：`getStatus`（+0x1b4）在全库 88,395 个函数里没有调用者，
+   里搜不到「龙穴」），入口在飞行/世界那套 UI 上；本轮做到「真机解析 + frida 读回
+   管理器的字段 + 五条写命令真的改了库」（§5.3），但**面板本身一帧都没画出来**。
+   想看渲染得先找到飞行页入口（客户端管这个玩法叫「巨龙遗迹」，可以从 0x3a22 的
+   提示文本里反查，见 §5.3）。
+2. **没有飞机、没有飞行**：`mov`/`mov_stop`/`active`/`self`/`role_dlt` 都没做，
+   所以战场页只有岛和榜，`sc_carlos_relic_war_update` 每次都是 0 架飞机。
+3. **没有大 boss**：`targID == 6` 那条分支（服务端下坐标、`bigBossEndTime` +0x184）
+   不发，`bigBossEndTimeLong` 只是 `endTime` 的副本。
+4. **岛屿只降不升**：血池打到 0 就停在 `islandState == 2`，没有复活/赛季重置；
+   想重来只能 `delete from dragon_island`。
+5. **岛屿强度是拍的**：`level = min(1 + nature, 出战精灵等级)`、`max_hp = 100000`、
+   玩家侧只取队伍第一只精灵、没有飞机加成。表里没有任何一条给得出真值。
+6. **`status` 字节没有读者**：`getStatus`（+0x1b4）在全库 88,395 个函数里没有调用者，
    发 0 只是为了不撒谎。
-5. **`posX`/`posY` 发 0**：非大 boss 岛屿的位置来自客户端自己的模板（`+0x348` 那些
-   节点），服务端坐标只在大 boss（targID 6）分支里用得上，本服不发大 boss。
-6. **宝箱只能看不能开**：三行 `isOpen` 由 `box_opened` 位图驱动，位图只能由库里改。
+7. **`posX`/`posY` 发 0**：非大 boss 岛屿的位置来自客户端自己的模板（`+0x348` 那些
+   节点），服务端坐标只在大 boss 分支里用得上，本服不发大 boss。
+8. **奖励是拍的**：伤害 → 金币（10 点 1 金币）、宝箱 → 金币/钻石/徽章都按 `quality`
+   乘系数；`dragonBox` 只有 `quality` 和 `Time`，没有奖励列。
 
 ---
 
 ## 5. 验收
 
-### 5.1 协议级（`tools/vertical_slice.py` 28f/28g，194 条 ×2）
+### 5.1 协议级查询（`tools/vertical_slice.py` 28f/28g，206 条 ×2）
 
 - **28f** `0x3a0f` → `0x3a10`：`canBattleTime == 3`、`buyNeedGold == 20000`、
   `buyLeft == 3`、`status == 0`、`planeLevel == 1`、`rank == 5`；
@@ -228,7 +307,24 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 - **28g'** 伤害榜里有本角色（`serverID == 1`、`level >= 1`、`damage == 0`），
   且每行 `serverID == 1`。
 
-### 5.2 持久化 / 重启（`tools/persistence_check.py` phase 39，156 条）
+> 28g 里「每座岛满血」这一条对**第 20 座岛豁免**：那正是 28i 要打的岛，而血池是共享的，
+> 同一个库上再跑一遍（第二个账号）时它已经有伤了。
+
+### 5.1b 协议级写命令（`vertical_slice.py` 28h–28o，12 条）
+
+| 步 | 断言 |
+|---|---|
+| 28h | 0x3a0d 岛 20 → status 1；再报一次 → 2；报 99 → 3 |
+| 28i | 0x3a18 targID 120 → status ∈ {1,2}、`flag == 0`、3 个单位（slot 1/255/255、camp 0/1/1、`harm` 全 0）、`actions == 0`、`win == (status == 1)`、回显 targID 120、岛屿段 `nature == 20`、`maxHp == 100000`、`0 <= nowHp < maxHp`、`diamond/items/gers == 0`、`end == 0`、**整帧读干净** |
+| 28i' | 回包的 `coin == (打掉的血 / 10)`，且「打掉的血」= 28g 快照里的 `nowHp` 减去回包里的 `nowHp` |
+| 28j | 攻击后必须收到 0x3a13：`crafts == 0`、`attack == 1`、`damage == 打掉的血` |
+| 28k | 再读 0x3a11：第 20 座岛的 `nowHp` 等于攻击回包里的值、`attack/damage` 与榜上行一致 |
+| 28l | 0x3a1f → status 0、`battles == 3`（补回）、`buyLeft == 2`、`buyNeedGold == 20000`；再买一次 `buyLeft == 1` |
+| 28m | 0x3a1c 箱 0 → status 1、一个 `p_reward`，金币 `quality*1000`、钻石 `quality*10`、item 只有 `(20006, quality*100)`；同一箱再开 → 0；箱 9 → 0 |
+| 28n | 重读 0x3a0f：`battles == 3`、`buyLeft == 1`、`buyable == [0,1,1]` |
+| 28o | 0x3a21 → 1，再发 → 0；此后再打岛 → status 3（报名门槛生效）；重新报名 → 1，打 targID 999 → status 5（岛不存在） |
+
+### 5.2 持久化 / 重启（`tools/persistence_check.py` phase 39 + 40，162 条）
 
 服务停着的时候用 SQL 种一行 `dragon`（`day = 今天`、`plane_level = 7`、
 `battles_used = 2`、`bought = 1`、`box_opened = 0b101`、`attack = 9`、`damage = 1234`、
@@ -241,7 +337,22 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 3. 库里那行**一个字节都没被改写**（`day` 是今天，所以 `DragonToday` 不重置），
    重启后再读两帧仍是同一组数字。
 
-### 5.3 真机（2026-11-13 07:2x，`data/pkq.db` 迁到 v31，客户端 `fix28`）
+**phase 40（写命令 + 共享血池，schema v32）**：服务停着时种 `dragon_island`
+两行——第 19 座岛 `now_hp = 99000`、第 20 座岛 `now_hp = 0`——再给角色补 20 万金币，
+然后：
+
+1. 起服读 0x3a11：19 号 99000/state 1、20 号 0/**state 2**、其余 18 座满血；
+2. 0x3a18 打 19 号岛：`status ∈ {1,2}`、回包岛屿段 `nature == 19`、
+   `coin == 打掉的血 / 10`；
+3. **库里的 `dragon_island.now_hp` 就等于回包里的 `nowHp`**（这条才证明是 handler
+   写的，不是种进去的），`dragon` 行的 `battles_used == 3`、`attack == 10`、
+   `damage == 1234 + 打掉的血`；
+4. 0x3a1c 开第 1 个箱（phase 39 种的位图 `0b101` 只开过 0 和 2）→ status 1、
+   金币/钻石/徽章对得上、同一箱再开 → 0；
+5. 重启：血池那一行、`attack/damage`、`box_opened == 0b111` 全部不变；
+6. 0x3a21 → 1，库里 `sign` 变 0。
+
+### 5.3 真机（2026-11-13 07:2x / 08:0x，`data/pkq.db` 迁到 v31→v32，客户端 `fix28`）
 
 | 动作 | 结果 |
 |---|---|
@@ -252,9 +363,32 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 | `--remove` | `removed 3`，面板自净，pid 不变 |
 | 主城找龙穴入口 | **没有**：`frida_ui_text.py` 的 78 行场景树里搜不到「龙穴」/`PM_LayerDragon*`，入口不在这套主城 UI 上（§4.1） |
 
+切片 2 的真机（08:0x，重启后 `[db] schema at version 32 (was 31)`、`M5 PASS`）：
+
+| 按钮 | 截到的回包 | 服务端日志 | 库 |
+|---|---|---|---|
+| `[ sign ]` | `dragon_sign 1B 01 status=1` | `dragon sign role=1 slot=20` | `sign=1` |
+| `[ hit20 ]` | `dragon_attack 250B … status=1 flag=0 fighters=3 uid=1 type=5020 slot=1 hp=1459 maxHp=1459 attack=389 …` | `dragon attack role=1 target=120 win=1 rounds=8 damage=1459 island=98541/100000 attack=1 total=1459 gold=145 battles=1/3` | `dragon_island 120 = 98541`，`dragon.damage=1459` |
+| `[ war ]` | `dragon_war 639B … targID=120 nature=20 nowHp=98541 … attack=1 damage=1459`（岛血池真的降了） | — | — |
+| `[ box1 ]` | **截不到**（见下） | `dragon box role=1 index=1 quality=4 coin=4000 diamond=40 badge=400 opened=0x03` | `box_opened=0x03` |
+| `[ buy ]` | `dragon_buy 9B 00 00 02 00 02 00 00 4e 20 status=0 battles=2 buyLeft=2 buyNeedGold=20000` | `dragon buy role=1 status=0 bought=1/3 battles=1/3 gold=42673905` | `bought=1` |
+| `[ unreq ]` | **截不到**（见下），但**客户端自己弹了绿字** | `dragon unrequest role=1 was_signed=1` | `sign=0` |
+
+两条「截不到」的原因不同，都值得记：
+
+- **0x3a1d** 的解析方是 `PM_LayerDragonReward::onServerMsgRecv @0x1590408`，它挂在
+  **奖励面板自己**注册的 response object 上；面板没打开时这条推送没有任何接收者，
+  所以 hook 永远不触发。宝箱只能靠服务端日志 + `dragon.box_opened` 验。
+- **0x3a22** 是 `PM_DragonManager::onServerMsgRecv @0x136ce44` 内联处理的，
+  而它的第二个参数**不是 `SerBuffer*`**（是 `*(SerBuffer **)(param_2 + 0x18)`），
+  宿主的 `peekBytes(this.context.x1)` 拿到的是消息对象、读到 0 字节。
+  **但这条帧确实被客户端消费了**：截图里主城飘出 `您离开了巨龙遗迹的队列！`——
+  这是客户端自己的文案，也顺手告诉我们这个玩法在客户端里叫「巨龙遗迹」。
+  模块的 `[ unreq ]` 因此改成 fire-and-forget（`--press unreq`，不带 `--expect`）。
+
 ### 5.4 第三个模块「不用改宿主」
 
-`frida_module_host.py` 本轮只改了一处**能力**：`decode` 之前没有 `u64`，遇到 `u64`
+`frida_module_host.py` 切片 1 只改了一处**能力**：`decode` 之前没有 `u64`，遇到 `u64`
 字段会当 0 且不前进游标，于是 `dragon.json` 的第一座岛之后整帧错位（第一版实测
 `maxHp=0` 且后续 `targID` 变成 100000/0/…）。加上 `u64`（两个 u32 拼，JS 数字在
 2^53 内精确）后同一帧一字不差。除这一项之外加模块仍然只是加一个 JSON。
@@ -266,15 +400,24 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 ```bash
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-dragon.db && ./build/pkq-server --port 12392 --db /tmp/pkq-dragon.db &
-python3 tools/vertical_slice.py 12392 drg1         # 194 条，需连跑两遍全绿
-python3 tools/persistence_check.py --db /tmp/pkq-dragon2.db   # 156 条，含 phase 39
+python3 tools/vertical_slice.py 12392 drg1         # 206 条，换账号再跑一遍也全绿
+python3 tools/persistence_check.py --db /tmp/pkq-dragon2.db   # 162 条，含 phase 39/40
 
 # 真机（客户端在跑，服务端 12381 已是 HEAD 的二进制）
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
 ~/pkq-venv/bin/python -u tools/frida_dragon_state.py
-~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press info \
-    --expect dragon_info
-~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press war \
-    --expect dragon_war
+for step in "info dragon_info" "war dragon_war" "sign dragon_sign" \
+            "hit20 dragon_attack" "box1 dragon_box" "buy dragon_buy"; do
+  set -- $step
+  ~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon \
+      --press $1 --expect $2
+done
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press unreq
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
+# 一行看结果：
+sqlite3 data/pkq.db "select * from dragon; select * from dragon_island;"
 ```
+
+> 真机上这些命令会改 `data/pkq.db`（报名状态、岛血池、宝箱位图、金币）。
+> 想复位：`delete from dragon_island; update dragon set sign=0, battles_used=0,
+> bought=0, box_opened=0, attack=0, damage=0;`（或用 `persistence_check` 那套临时库）。

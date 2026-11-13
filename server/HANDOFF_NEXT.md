@@ -261,7 +261,7 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 > 下一步：**邮件线上产出渠道已收口**，剩下 转生（打开道馆 11–16 章）/ 13.4 免费挑战 /
 > 充值 / 动作流 / 其余货币渠道。
 
-**批 4（自建模块）已交付三个（2026-11-13，schema v31）**：
+**批 4（自建模块）已交付三个（2026-11-13，schema v32）**：
 ① **家园主城** `cs_home_info` 0x5141 / `cs_home_build` 0x5143（`M21_HOMELAND.md`，真机
 `商店 LV.0 → LV.1`）；② **家园种植** `cs_homestead_get_info` 0x4eed → 0x4eee、
 `cs_homestead_seeding` 0x4ef7 → 0x4ef8、`cs_homestead_harvest` 0x4ef5 → 0x4ef6、
@@ -276,8 +276,12 @@ vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它），所以主
 看到服务端回 185B，面板不会解码；本轮没能进家园场景，渲染侧未验；
 (d) `xml/homeland` 的 `ripeTime` 全表是 0，成熟时长（120s）与产量（≤等级的 `Product` 行）
 都是服务端取值。
-③ **龙穴** `cs_carlos_relic_info` 0x3a0f → 0x3a10、`cs_carlos_relic_war_base_info`
-0x3a11 → 0x3a12（`M23_DRAGON.md`，schema **v31** `dragon`）。龙穴的**四个要点**：
+③ **龙穴**（`M23_DRAGON.md`）：查询 `cs_carlos_relic_info` 0x3a0f → 0x3a10、
+`cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12（schema **v31** `dragon`）；
+写操作 `cs_carlos_relic_sign` 0x3a0d → 0x3a0e、`cs_carlos_relic_attack` 0x3a18 → 0x3a19、
+`cs_carlos_relic_open_reward_box` 0x3a1c → 0x3a1d、`cs_carlos_relic_buy` 0x3a1f → 0x3a20、
+`cs_carlos_relic_unrequest` 0x3a21 → 0x3a22（schema **v32** `dragon_island`，
+**报名 → 打 → 开箱**闭环已通）。龙穴的**六个要点**：
 (a) 报名页的三段（宝箱名 / 金币价 / 可否开）是**并行数组**，不是逐行；而且星级字节
 在读名字**之前**只读一次，所以三行同色（`setData` 只画前 3 行，表里却有 5 个箱子）；
 (b) 战场页的岛屿 `natureType` **只能是 1..20**：主层用 `nature-1` 索引自己的槽位
@@ -286,7 +290,15 @@ vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它），所以主
 (c) 飞机列表可以发 0 行：构造函数已 new 了「我的飞机」（manager+0x140），
 `PM_NodeSmallBossPoint::setData` 的 `getMyPlayer()` 不会空指针；
 (d) **每次场景加载都会发这两条**（`TK_SceneLoading::initDataOnFrame`），所以帧一定被真机
-解析过——但本客户端主城场景树里**没有龙穴节点**，渲染侧仍然看不了（`M23` §4.1）。
+解析过——但本客户端主城场景树里**没有龙穴节点**，渲染侧仍然看不了（`M23` §4.1）；
+(e) 岛屿行有**两种长度**：战场帧 `PM_Dragon_island::update` 29B（以 `u32 targID` 开头），
+攻击帧 `updatePart @0x13692xx` **25B 没有 targID**（攻击帧自己先读 id 去查岛）。
+发成 29B 不报错，只让后面的 `p_reward` 整体错位 4 字节（实测 `islandState` = targID 120）；
+(f) 血池是**全场共享**的，所以它单独一张 `dragon_island(targ_id, max_hp, now_hp)`，
+不进 `SaveRole` 事务；宝箱的 0x3a1d 只由 `PM_LayerDragonReward` 解析（面板没开就没人接），
+0x3a22 内联在 `PM_DragonManager::onServerMsgRecv`（x1 不是 `SerBuffer*`）——
+**这两条在真机上截不到帧**，只能靠服务端日志 + 库。0x3a22 的绿字
+`您离开了巨龙遗迹的队列！` 说明客户端管这玩法叫「巨龙遗迹」。
 
 ---
 
@@ -366,38 +378,40 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-13 批 4 模块 3 收尾后）**：批 0–3 全关；批 4 的注入管线 +
+**当前指针（2026-11-13 批 4 模块 3 的写操作收尾后）**：批 0–3 全关；批 4 的注入管线 +
 **三个模块**都已落地——模块 1 家园主城（`cs_home_info` 0x5141 / `cs_home_build` 0x5143，
 schema v29，规格 `M21_HOMELAND.md`，真机主城 `商店 LV.0 → LV.1`）；模块 2 家园种植
 （`cs_homestead_get_info` 0x4eed → 0x4eee、`cs_homestead_seeding` 0x4ef7 → 0x4ef8、
 `cs_homestead_harvest` 0x4ef5 → 0x4ef6、`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4，
 schema v30 `homeland_machine`，规格 `M22_HOMELAND_FARM.md`）；模块 3 龙穴
-（`cs_carlos_relic_info` 0x3a0f → 0x3a10、`cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12，
-schema **v31** `dragon`，规格 `M23_DRAGON.md`，vs 194 ×2 / pc 156）。
+（查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21，
+schema **v31** `dragon` + **v32** `dragon_island`，规格 `M23_DRAGON.md`，
+vs **206 ×2** / pc **162**；真机上五条写命令都真的改了库：
+`dragon_island 120 = 97082`、`box_opened = 0x03`、`bought = 1`、`attack = 2`、
+`damage = 2918`）。
 模块 2/3 的**渲染侧都还没验**：0x4eee 只派发给活着的家园场景（`M22` §4.2）；
 龙穴虽然**每次场景加载都被客户端自己请求**（`TK_SceneLoading::initDataOnFrame`，
-本轮已用 `tools/frida_dragon_state.py` 读回 `PM_DragonManager` 的全部字段），但这套客户端的
-主城场景树里没有龙穴节点（`M23` §4.1），所以「点进面板看渲染」还差一个飞行/世界页入口。
-第三个模块**没有改宿主**：`frida_module_host.py` 只补了 `decode` 的 `u64` 类型
+已用 `tools/frida_dragon_state.py` 读回 `PM_DragonManager` 的全部字段），但这套客户端的
+主城场景树里没有龙穴节点（`M23` §4.1），所以「点进面板看渲染」还差一个飞行/世界页入口
+（客户端管它叫「巨龙遗迹」）。
+第三个模块**没有改宿主逻辑**：`frida_module_host.py` 只补了 `decode` 的 `u64` 类型
 （第一版把 `maxHp` 读成 0 且整帧错位，见 `M23` §5.4）。
 
 下一步按「一个模块 = 一个 `tools/modules/*.json` + 一组 handler」继续推：
 
-1. **龙穴写操作**（让这个模块从「能看」变成「能玩」）：`cs_carlos_relic_sign` 0x3a0d
-   （报名，`sc_carlos_relic_sign @0x1367c08`）、`cs_carlos_relic_buy` 0x3a1f（金币买次数，
-   `sc_carlos_relic_buy @0x1368060`）、`cs_carlos_relic_attack` 0x3a18（打岛，
-   `sc_carlos_relic_attack @0x136bea4`）、`cs_carlos_relic_open_reward_box` 0x3a1c
-   （开箱，回复 0x3a1d 带 `TK_RewardData`，解析方是 `PM_LayerDragonReward::onServerMsgRecv
-   @0x1590408`）。
-   这些都在 `PM_DragonManager::onServerMsgRecv` 的 switch 里，布局可读；
-   schema 已经留好 `sign`/`attack`/`damage`/`box_opened` 四列。
+1. **龙穴剩下的帧**（非阻塞，按性价比排）：`cs_carlos_relic_active` 0x3a1a（激活一座岛，
+   `sc_carlos_relic_active @0x136c020` 也是「status + 岛屿 updatePart」）、
+   `cs_carlos_relic_war_update` 的服务端主动推送（现在只在攻击后补 0x3a13，没有广播）、
+   飞机升级 0x3a25 / 岛屿详情 0x3a29 / 大 boss（targID 6）。做到大 boss 才有 `bigBossEndTime`
+   （+0x184）的用处。
 2. **家园种植补完**：`cs_homestead_addenergy` 0x4eff、`cs_homestead_get_log` 0x4f02、
    `cs_homestead_unlock_machine` 0x4ef1（钻石解锁地块），以及**进一次家园场景**把渲染补验；
    顺带可以给 0x4ef6 补上 `PM_RewardView::readRewardTemplateValue` 的奖励尾巴，让收获弹窗出现。
 3. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
 
-推荐先做 1（龙穴写操作）：帧和表都已就位，四条命令能把「报名 → 打 → 开箱」接成闭环，
-而且不依赖找到新入口。想先把家园补成完整一屏，就先做 2 的第一半（0x4eff / 0x4f02 / 0x4ef1）。
+推荐先做 2 的第一半（0x4eff / 0x4f02 / 0x4ef1）：它们和已经落地的种植共用一张表，
+只差三条 handler；而且「进一次家园场景」还能顺手把两个模块（家园 + 龙穴）的渲染一起补验。
+想继续加新模块（批 5）也可以，但主城里能点开的入口只剩这两个，先把它们补成完整一屏更值。
 做完这两块按 `PLAN_B.md` §3 是批 5 联机。
 **三个已知残余**（都不阻塞路线）：
 
@@ -1247,7 +1261,25 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 4 模块 3：龙穴，2026-11-13 07:0x–07:4x）**：**改了服务端代码 + schema**
+- **本轮（批 4 模块 3 写操作：龙穴闭环，2026-11-13 07:4x–08:1x）**：**改了服务端代码 +
+  schema v32**（`repository.cpp` 表 `dragon_island` + `LoadDragonIslands` /
+  `SaveDragonIsland` + `kSchemaVersion = 32`；`world.hpp` 五个命令号 + 10 个常量 +
+  `DragonIslandAt` / `PushDragonWarUpdate`；`world.cpp` 五个 handler +
+  `WriteDragonIslandPart`（25B，别用 29B 的 `WriteDragonIslandRow`）+ 战场帧改读血池；
+  `frame.hpp` 五条 +1；`tools/modules/dragon.json` 8 个按钮 6 个 decode；
+  `vertical_slice.py` 28h–28o 12 条 + 把 0x3a13 加进推送缓冲 + 28g 豁免第 20 座岛；
+  `persistence_check.py` phase 40 六条 + `SCHEMA_VERSION=32`）。
+  **`data/pkq.db` 已迁到 v32**，真机按顺序按过 sign / hit20 / war / box1 / buy / unreq：
+  `dragon_island 120 = 97082`、`dragon = (battles_used 1, bought 1, box_opened 0x03,
+  sign 1, attack 2, damage 2918)`、客户端飘出 `您离开了巨龙遗迹的队列！`。
+  基线全绿：build / self-test / ctest / vs **206 ×2** / pc **162**。
+  客户端**会话活着**，停在**主城**（pid 23824），自建面板最后一次 `--remove` 之外都已自净。
+  **本轮两个坑**：① 攻击帧的岛屿段是 `updatePart`（**25 字节，没有 targID**），用战场帧的
+  29 字节 `WriteDragonIslandRow` 会让 `p_reward` 错位 4 字节（`islandState` 直接读成 120）；
+  ② `0x3a1d` 只由 `PM_LayerDragonReward` 解析、`0x3a22` 内联在 `PM_DragonManager::
+  onServerMsgRecv`（x1 不是 `SerBuffer*`），**这两条在真机上截不到帧**，只能靠服务端
+  日志 + 库；0x3a22 的绿字顺带告诉我们这个玩法叫「巨龙遗迹」。
+- **上一轮（批 4 模块 3 查询：龙穴，2026-11-13 07:0x–07:4x）**：**改了服务端代码 + schema**
   （`domain.hpp` 新增 `Role::DragonState` + `dragon` / `dragon_dirty` + `DragonToday(day)`；
   `repository.cpp` **schema v31** 表 `dragon` + `LoadDragon` / `SaveDragon` 进 `SaveRole`
   同一事务 + `kSchemaVersion = 31`（忘了改这个常量会让重启报

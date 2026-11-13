@@ -8683,3 +8683,104 @@ punish_until)`。当日计数带 `day`，`Role::DragonToday(day)` 跨天清零�
 build ✓  self-test ✓  ctest ✓
 vertical_slice 194 ×2   persistence_check 156   schema v31
 ```
+
+---
+
+## 2026-11-13 批 4 模块 3 写操作：龙穴闭环（0x3a0d / 0x3a18 / 0x3a1c / 0x3a1f / 0x3a21）
+
+上一轮把龙穴的两帧「查询」做完了，这一轮补写操作，让这个模块从「能看」变成「能玩」。
+规格 `M23_DRAGON.md` §2.5 / §3。
+
+### 五条命令的帧
+
+| 命令 | 请求 | 回包（解析方） | 语义 |
+|---|---|---|---|
+| `cs_carlos_relic_sign` 0x3a0d | `u8` 岛号（`goDragonSign` 传 `selected+1`，1 基 `nature`） | `u8 status`（`sc_carlos_relic_sign @0x1367c08`） | **1 = 报名成功**（文本 50000110 + `setIsSign(1)`）；2 = 20000390；3 = 50000119 |
+| `cs_carlos_relic_unrequest` 0x3a21 | 空 | `u8 status`（内联在 `onServerMsgRecv`） | 0/1 都清 `isSign` |
+| `cs_carlos_relic_buy` 0x3a1f | 空 | `u8 status` + `u16`（丢弃）+ `u16 buyLeft` + `u32 buyNeedGold`（`@0x1368060`） | **0 = 扣款成功**（客户端 `canBattleTime +1`） |
+| `cs_carlos_relic_attack` 0x3a18 | `u32 targID` | `u8 status` + `u16` + structDatas + `u32 targID` + **岛屿 `updatePart`（25B）** + `p_reward` + `u8`（`@0x136bea4`） | 1 赢 / 2 输，其余状态只弹提示 |
+| `cs_carlos_relic_open_reward_box` 0x3a1c | `u8` 箱号 | `u8 status` + `u16 n` + `n × p_reward`（`PM_LayerDragonReward::onServerMsgRecv @0x1590408`） | 1 = 有奖励 |
+
+### 三个必须知道的点
+
+1. **岛屿行有两种长度**。战场帧的 `PM_Dragon_island::update` 是 29 字节（以 `u32 targID`
+   开头）；攻击帧先自己读 `u32 targID` 去 `getDragonIslandBy`，再调
+   `updatePart @0x13692xx`，所以那一段是 **25 字节，没有 targID**。按 29 字节写不会报错，
+   只会让后面的 `p_reward` 整体错位 4 字节 —— 第一版实测 `islandState` 直接读成 120
+   （= targID），后面 `nowHp` 变成 429496729600000。
+2. **岛屿血池是全场共享的**，不是每人一份。所以它单独一张 `dragon_island(targ_id,
+   max_hp, now_hp)`（schema v32），打一次岛就 upsert 那一行，**不进 `SaveRole` 事务**
+   （`SaveRole` 是「这个角色的一批状态」，血池不是它的一部分）。没有行 = 满血，
+   所以新岛不需要初始化作业；打到 0 就停在 `islandState 2`。
+3. **`0x3a1d` 和 `0x3a22` 在真机上截不到帧**：前者挂在 `PM_LayerDragonReward` 自己注册的
+   response object 上（面板没开就没人接），后者内联在 `PM_DragonManager::onServerMsgRecv`
+   里、第二个参数不是 `SerBuffer*`（是 `*(SerBuffer**)(param_2 + 0x18)`），宿主
+   `peekBytes(this.context.x1)` 读到 0 字节。宝箱只能靠服务端日志 + `box_opened` 列验；
+   0x3a22 则靠客户端自己飘的那条绿字 —— **`您离开了巨龙遗迹的队列！`**，
+   顺手告诉我们这个玩法在客户端里叫「巨龙遗迹」。
+
+### 服务端模型
+
+- `sign`：报名位，1 才允许打岛（0x3a18 的 status 3）；重复报名回 2、岛号不在 1..20 回 3。
+- `battles_used`：当日挑战次数，`3 - battles_used` 就是面板徽章；**输也扣一次**。
+- 买次数（0x3a1f）：扣 `kDragonBuyGold=20000` 金币，`bought+1`，并 **`battles_used-1`**
+  ——回补一次当日挑战。面板徽章读的是 `3 - battles_used`，另建一个「买来的次数」池子
+  没有任何读者。
+- 打岛（0x3a18）：`ResolveBattle` 确定性战斗，玩家 = 队伍第一只精灵，
+  敌方 = `kDragonEnemyType`(5020，`dragonmine` 只给矿名没有 general id)，
+  **等级 = min(1 + nature, 出战精灵等级)**。不封顶的话 1 级精灵面对 20 级岛永远打不动，
+  `报名 → 打 → 开箱` 这条链就断了。只有**赢**才降血池（`now_hp -= 实际伤害`，夹 0），
+  `attack+1`、`damage += 实际伤害`（u16 封顶），按 `伤害/10` 发金币。
+- 开箱（0x3a1c）：`quality` 来自 `xml/item/dragonBox`（5/4/3），付
+  `金币 = quality*1000`、`钻石 = quality*10`、`徽章 = quality*100`；
+  徽章走 **item 20006**，因为 `PM_LayerDragonReward` 对这个 id 特判成
+  `TK_MessageTitleWithDetail`（「获得 徽章 x N」），这是宝箱唯一的上屏反馈。
+- 攻击后补一条 **0x3a13 `sc_carlos_relic_war_update`**（`u16 n + n×飞机`、`u16 attack`、
+  `u16 damage`）。本服飞机恒 0 行，这条推送只用来刷战场页底下那两个数字。
+
+### 验收
+
+```
+build ✓  self-test ✓  ctest ✓
+vertical_slice 206 ×2   persistence_check 162   schema v32
+```
+
+- vs 新增 12 条（28h–28o）：报名一次 / 重复 / 坏岛号、攻击帧逐字段 + 整帧读干净、
+  金币 = 伤害/10、0x3a13 推送、战场快照跟着动、买两次、开箱奖励 + 拒绝重开、
+  报名页反映结果、取消报名后再打被拒、未知 targID 被拒。
+- pc 新增 phase 40 六条：种两行 `dragon_island`（99000 / 0）后重启读回（0 那座
+  `state == 2`）、打岛后**库里的 `now_hp` 等于回包里的 `now_hp`**（这条才证明是 handler
+  写的）、开箱 + 重开被拒、重启后血池/计数/位图全在、取消报名清位。
+
+### 真机（08:0x）
+
+`pkill 12381` → `m5_launch.sh` → `[db] schema at version 32 (was 31)` → `M5 PASS`，
+然后模块面板逐个按：
+
+```
+sign    dragon_sign 1B 01 status=1
+hit20   dragon_attack 250B 01 00 00 … status=1 flag=0 fighters=3 uid=1 type=5020 slot=1
+                                  hp=1459 maxHp=1459 attack=389 …（整帧解码到底）
+war     dragon_war 639B … targID=120 nature=20 nowHp=98541 … attack=1 damage=1459
+buy     dragon_buy 9B 00 00 02 00 02 00 00 4e 20 status=0 battles=2 buyLeft=2 buyNeedGold=20000
+box1    （截不到）服务端：[world] dragon box role=1 index=1 quality=4 coin=4000 diamond=40 badge=400 opened=0x03
+unreq   （截不到）客户端飘出：您离开了巨龙遗迹的队列！
+```
+
+库：
+
+```
+dragon        = (20261113, plane 1, battles_used 1, bought 1, box_opened 0x03,
+                 sign 1, attack 2, damage 2918)
+dragon_island = (120, 100000, 97082)
+```
+
+客户端全程活着（截图里主城 + 自建面板 + 「巨龙遗迹」绿字），两次攻击帧（含战斗块）
+都没有把它带进新场景 —— 因为这个客户端根本没有龙穴 UI。
+
+### 复位真机状态
+
+```bash
+sqlite3 data/pkq.db "delete from dragon_island;
+  update dragon set sign=0,battles_used=0,bought=0,box_opened=0,attack=0,damage=0;"
+```

@@ -794,17 +794,21 @@ export PATH="$HOME/android-sdk/platform-tools:$PATH"
    185 字节，但客户端不会进 `sc_homestead_get_info`，面板也就没有输出。想验证渲染，
    先真的进一次家园（`M22_HOMELAND_FARM.md` §4.2 记了本轮为什么没进去）。
 
-## 12. 模块三：龙穴（`tools/modules/dragon.json`）
+## 12. 模块三：龙穴 / 巨龙遗迹（`tools/modules/dragon.json`）
 
 > 规格见 `M23_DRAGON.md`。这一屏是「第三个模块不改宿主」的验证：面板是纯 JSON，
 > 宿主只多了一项能力 —— `decode` 支持 `u64`（§12.2）。
 
 ```bash
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
-~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press info \
-    --expect dragon_info
-~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press war \
-    --expect dragon_war
+for step in "info dragon_info" "war dragon_war" "sign dragon_sign" \
+            "hit20 dragon_attack" "box1 dragon_box" "buy dragon_buy"; do
+  set -- $step
+  ~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon \
+      --press $1 --expect $2
+done
+# 0x3a22 没有可截的解析方，fire-and-forget
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press unreq
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
 ```
 
@@ -812,6 +816,11 @@ export PATH="$HOME/android-sdk/platform-tools:$PATH"
 | --- | --- | --- | --- |
 | `[ info ]` | 0x3a0f | 空 | 0x3a10（82B） |
 | `[ war ]` | 0x3a11 | 空 | 0x3a12（639B = 1+4+2+20×29+2+2+40+4+2+2） |
+| `[ sign ]` | 0x3a0d | `14`（岛号 20） | 0x3a0e（1B status） |
+| `[ unreq ]` | 0x3a21 | 空 | 0x3a22（**截不到**，见 §12.4） |
+| `[ hit20 ]` | 0x3a18 | `00000078`（targID 120） | 0x3a19（250B，含战斗块 + 岛屿段 + 奖励） |
+| `[ box0 ]` / `[ box1 ]` | 0x3a1c | `00` / `01` | 0x3a1d（**截不到**，见 §12.4） |
+| `[ buy ]` | 0x3a1f | 空 | 0x3a20（9B：status + u16 + buyLeft + buyNowGold） |
 
 两条回复都是**全量快照**，没有状态码，`handler` 是
 `sc_carlos_relic_info @0x12699d0` / `sc_carlos_relic_war_base_info @0x126c970`
@@ -848,3 +857,17 @@ export PATH="$HOME/android-sdk/platform-tools:$PATH"
 第 90 帧读字段；行数不是读 map 大小，而是**数构造函数的调用次数**
 （`PM_Dragon_island::create` / `PM_Dragon_Role::create` / `PM_Carlos_Player::create`），
 因为 `std::map` 的内部布局（`_M_node_count` 在树头的哪个偏移）不值得猜。
+
+### 12.4 两条截不到的回包
+
+| 回包 | 解析方 | 为什么截不到 |
+| --- | --- | --- |
+| 0x3a1d | `PM_LayerDragonReward::onServerMsgRecv @0x1590408` | 挂在**奖励面板自己**注册的 response object 上；面板没开就没人接这条推送。宝箱只能靠服务端日志 + `select box_opened from dragon` |
+| 0x3a22 | `PM_DragonManager::onServerMsgRecv @0x136ce44` 内联 | 它的第二个参数不是 `SerBuffer*`（是 `*(SerBuffer**)(param_2 + 0x18)`），宿主 `peekBytes(this.context.x1)` 读到 0 字节 |
+
+0x3a22 虽然截不到，但**客户端确实消费了它**：status 1 时主城会飘一条
+`您离开了巨龙遗迹的队列！`——这也是这个玩法在客户端里的名字。
+
+攻击帧里还有一个尺寸陷阱：战场帧的岛屿行是 `PM_Dragon_island::update` 的 29 字节
+（`u32 targID` 开头），攻击帧用的是 `updatePart` 的 **25 字节（没有 targID）**，
+`dragon.json` 的 `dragon_attack` decode 按 25 字节写；按 29 字节写会让后面的奖励整段错位。

@@ -37,9 +37,10 @@
 | `daily_sign` (v20) | role_id, day (本地 YYYYMMDD) | `OnDSignSign` + `SaveRole` | 阶段 21 |
 | `dsign_progress` / `dsign_month` (v21) | 7 天箱计数器 + 已领月份 | `OnDSignGetSevenReward` / `OnDSignGetMonReward` / `OnDSignMarkMon` | 阶段 23–26 |
 | `task` (v22) | role_id, task_id, status（4 = 已领取）, value | `OnTaskOperate`（只存已领的行）+ `SaveRole` | 阶段 27 |
-| `dragon` (v31) | role_id, day, plane_level, battles_used, bought, box_opened, sign, attack, damage, punish_until | 目前只有 `DragonToday` 的跨天重置会标脏（龙穴写命令下一个切片才做）| 阶段 39 |
+| `dragon` (v31) | role_id, day, plane_level, battles_used, bought, box_opened, sign, attack, damage, punish_until | 0x3a0d 报名 / 0x3a21 取消 / 0x3a1f 买次数 / 0x3a18 打岛 / 0x3a1c 开箱 + `DragonToday` 的跨天重置，都走 `SaveRole` 同一事务 | 阶段 39–40 |
+| `dragon_island` (v32) | targ_id, max_hp, now_hp（**全场共享**，没有 role_id） | 打一次岛就 upsert 那一行（`SaveDragonIsland`）；没有行 = 满血 | 阶段 40 |
 
-验收脚本：`python3 tools/persistence_check.py`（三十九阶段 156 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（四十阶段 162 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）
