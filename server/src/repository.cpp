@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 32;
+constexpr int kSchemaVersion = 34;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -647,6 +647,64 @@ bool Repository::Migrate() {
     version = 32;
     if (!SetUserVersion(version)) return false;
   }
+  // v32 -> v33: 公会. `guild` is the world-level row and `guild_member` the
+  // membership, so a role's guild survives even when the role is not loaded. The
+  // member row keeps the snapshot the client's PM_FamilyMember::create needs
+  // (name/level/power/head), because an offline member is not in `roles_`.
+  if (version < 33) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS guild("
+              "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+              "name TEXT NOT NULL UNIQUE,"
+              "level INTEGER NOT NULL DEFAULT 1,"
+              "owner_role_id INTEGER NOT NULL,"
+              "owner_name TEXT NOT NULL DEFAULT '',"
+              "create_role_id INTEGER NOT NULL DEFAULT 0,"
+              "create_role_name TEXT NOT NULL DEFAULT '',"
+              "notice TEXT NOT NULL DEFAULT '',"
+              "slogan TEXT NOT NULL DEFAULT '',"
+              "active_points INTEGER NOT NULL DEFAULT 0,"
+              "score INTEGER NOT NULL DEFAULT 0,"
+              "create_time INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS guild_member("
+              "role_id INTEGER PRIMARY KEY,"
+              "guild_id INTEGER NOT NULL,"
+              "name TEXT NOT NULL DEFAULT '',"
+              "level INTEGER NOT NULL DEFAULT 1,"
+              "fight_power INTEGER NOT NULL DEFAULT 0,"
+              "head_id INTEGER NOT NULL DEFAULT 0,"
+              "is_male INTEGER NOT NULL DEFAULT 0,"
+              "title INTEGER NOT NULL DEFAULT 0,"
+              "contribution INTEGER NOT NULL DEFAULT 0,"
+              "join_time INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    if (!Exec("CREATE INDEX IF NOT EXISTS idx_guild_member_guild ON guild_member(guild_id)")) {
+      return false;
+    }
+    version = 33;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v33 -> v34: 飞机 (PM_KarosManager). One row per role with the 报名 marker, the
+  // daily challenge/buy counters and the mine the role occupies. `mine` 0 = none;
+  // `mine_until` is the ownSec the map counts down.
+  if (version < 34) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS karos("
+              "role_id INTEGER PRIMARY KEY,"
+              "day INTEGER NOT NULL DEFAULT 0,"
+              "battles_used INTEGER NOT NULL DEFAULT 0,"
+              "bought INTEGER NOT NULL DEFAULT 0,"
+              "sign INTEGER NOT NULL DEFAULT 0,"
+              "attack INTEGER NOT NULL DEFAULT 0,"
+              "damage INTEGER NOT NULL DEFAULT 0,"
+              "mine INTEGER NOT NULL DEFAULT 0,"
+              "mine_until INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    version = 34;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -747,6 +805,8 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadHomeland(&role);
   LoadHomelandMachines(&role);
   LoadDragon(&role);
+  LoadKaros(&role);
+  LoadGuildId(&role);
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
@@ -994,6 +1054,7 @@ bool Repository::SaveRole(Role& role) {
   const bool homeland_ok = SaveHomeland(role);
   const bool homeland_machines_ok = SaveHomelandMachines(role);
   const bool dragon_ok = SaveDragon(role);
+  const bool karos_ok = SaveKaros(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
@@ -1002,7 +1063,7 @@ bool Repository::SaveRole(Role& role) {
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
-      !handbook_ok || !homeland_ok || !homeland_machines_ok || !dragon_ok) {
+      !handbook_ok || !homeland_ok || !homeland_machines_ok || !dragon_ok || !karos_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -1023,6 +1084,7 @@ bool Repository::SaveRole(Role& role) {
   role.homeland_dirty = false;
   role.homeland_machines_dirty = false;
   role.dragon_dirty = false;
+  role.karos_dirty = false;
   return true;
 }
 
@@ -1354,6 +1416,179 @@ bool Repository::SaveDragonIsland(const DragonIslandPool& pool) {
   stmt.BindInt64(3, static_cast<int64_t>(pool.now_hp));
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] save dragon island failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
+bool Repository::LoadKaros(Role* role) {
+  Statement stmt(db_,
+                 "SELECT day,battles_used,bought,sign,attack,damage,mine,mine_until "
+                 "FROM karos WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return true;  // no row: every counter is 0
+  role->karos.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+  role->karos.battles_used = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
+  role->karos.bought = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
+  role->karos.sign = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 3));
+  role->karos.attack = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 4));
+  role->karos.damage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+  role->karos.mine = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 6));
+  role->karos.mine_until = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 7));
+  return true;
+}
+
+bool Repository::SaveKaros(const Role& role) {
+  if (!role.karos_dirty) return true;
+  Statement stmt(db_,
+                 "INSERT INTO karos(role_id,day,battles_used,bought,sign,attack,damage,"
+                 "mine,mine_until) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) "
+                 "ON CONFLICT(role_id) DO UPDATE SET day=?2,battles_used=?3,bought=?4,"
+                 "sign=?5,attack=?6,damage=?7,mine=?8,mine_until=?9");
+  stmt.BindInt64(1, role.id);
+  stmt.BindInt64(2, role.karos.day);
+  stmt.BindInt(3, role.karos.battles_used);
+  stmt.BindInt(4, role.karos.bought);
+  stmt.BindInt(5, role.karos.sign);
+  stmt.BindInt(6, role.karos.attack);
+  stmt.BindInt64(7, role.karos.damage);
+  stmt.BindInt(8, role.karos.mine);
+  stmt.BindInt64(9, role.karos.mine_until);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save karos failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
+bool Repository::LoadGuildId(Role* role) {
+  Statement stmt(db_, "SELECT guild_id FROM guild_member WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->guild_id = sqlite3_column_int64(stmt.stmt, 0);
+  }
+  return true;
+}
+
+std::vector<Guild> Repository::LoadGuilds() {
+  std::vector<Guild> guilds;
+  Statement stmt(db_,
+                 "SELECT id,name,level,owner_role_id,owner_name,create_role_id,"
+                 "create_role_name,notice,slogan,active_points,score,create_time "
+                 "FROM guild ORDER BY id");
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    Guild guild;
+    guild.id = sqlite3_column_int64(stmt.stmt, 0);
+    const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 1));
+    guild.name = name == nullptr ? "" : name;
+    guild.level = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
+    guild.owner_role_id = sqlite3_column_int64(stmt.stmt, 3);
+    const auto* owner = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 4));
+    guild.owner_name = owner == nullptr ? "" : owner;
+    guild.create_role_id = sqlite3_column_int64(stmt.stmt, 5);
+    const auto* creator = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 6));
+    guild.create_name = creator == nullptr ? "" : creator;
+    const auto* notice = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 7));
+    guild.notice = notice == nullptr ? "" : notice;
+    const auto* slogan = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 8));
+    guild.slogan = slogan == nullptr ? "" : slogan;
+    guild.active_points = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 9));
+    guild.score = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 10));
+    guild.create_time = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 11));
+    guilds.push_back(std::move(guild));
+  }
+  // One pass over the members keeps the row order stable (
+  // PM_FamilyInfo::update walks them in wire order and inserts each into a map).
+  Statement members(db_,
+                    "SELECT guild_id,role_id,name,level,fight_power,head_id,is_male,title,"
+                    "contribution,join_time FROM guild_member ORDER BY join_time,role_id");
+  while (sqlite3_step(members.stmt) == SQLITE_ROW) {
+    const int64_t guild_id = sqlite3_column_int64(members.stmt, 0);
+    GuildMember member;
+    member.role_id = sqlite3_column_int64(members.stmt, 1);
+    const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(members.stmt, 2));
+    member.name = name == nullptr ? "" : name;
+    member.level = static_cast<uint16_t>(sqlite3_column_int(members.stmt, 3));
+    member.fight_power = static_cast<uint64_t>(sqlite3_column_int64(members.stmt, 4));
+    member.head_id = static_cast<uint32_t>(sqlite3_column_int64(members.stmt, 5));
+    member.is_male = sqlite3_column_int(members.stmt, 6) != 0;
+    member.title = static_cast<uint8_t>(sqlite3_column_int(members.stmt, 7));
+    member.contribution = static_cast<uint32_t>(sqlite3_column_int64(members.stmt, 8));
+    member.join_time = static_cast<uint32_t>(sqlite3_column_int64(members.stmt, 9));
+    for (Guild& guild : guilds) {
+      if (guild.id != guild_id) continue;
+      guild.members.push_back(std::move(member));
+      break;
+    }
+  }
+  return guilds;
+}
+
+bool Repository::SaveGuild(Guild& guild) {
+  Statement stmt(db_,
+                 "INSERT INTO guild(name,level,owner_role_id,owner_name,create_role_id,"
+                 "create_role_name,notice,slogan,active_points,score,create_time) "
+                 "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)");
+  stmt.BindText(1, guild.name);
+  stmt.BindInt(2, guild.level);
+  stmt.BindInt64(3, guild.owner_role_id);
+  stmt.BindText(4, guild.owner_name);
+  stmt.BindInt64(5, guild.create_role_id);
+  stmt.BindText(6, guild.create_name);
+  stmt.BindText(7, guild.notice);
+  stmt.BindText(8, guild.slogan);
+  stmt.BindInt64(9, guild.active_points);
+  stmt.BindInt64(10, guild.score);
+  stmt.BindInt64(11, guild.create_time);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save guild failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  guild.id = sqlite3_last_insert_rowid(db_);
+  return true;
+}
+
+bool Repository::SaveGuildMember(const GuildMember& member, int64_t guild_id) {
+  Statement stmt(db_,
+                 "INSERT INTO guild_member(role_id,guild_id,name,level,fight_power,head_id,"
+                 "is_male,title,contribution,join_time) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) "
+                 "ON CONFLICT(role_id) DO UPDATE SET guild_id=?2,name=?3,level=?4,"
+                 "fight_power=?5,head_id=?6,is_male=?7,title=?8,contribution=?9,join_time=?10");
+  stmt.BindInt64(1, member.role_id);
+  stmt.BindInt64(2, guild_id);
+  stmt.BindText(3, member.name);
+  stmt.BindInt(4, member.level);
+  stmt.BindInt64(5, static_cast<int64_t>(member.fight_power));
+  stmt.BindInt64(6, member.head_id);
+  stmt.BindInt(7, member.is_male ? 1 : 0);
+  stmt.BindInt(8, member.title);
+  stmt.BindInt64(9, member.contribution);
+  stmt.BindInt64(10, member.join_time);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save guild member failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
+bool Repository::DeleteGuildMember(int64_t role_id) {
+  Statement stmt(db_, "DELETE FROM guild_member WHERE role_id=?1");
+  stmt.BindInt64(1, role_id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] delete guild member failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
+bool Repository::DeleteGuild(int64_t guild_id) {
+  Statement members(db_, "DELETE FROM guild_member WHERE guild_id=?1");
+  members.BindInt64(1, guild_id);
+  if (sqlite3_step(members.stmt) != SQLITE_DONE) return false;
+  Statement stmt(db_, "DELETE FROM guild WHERE id=?1");
+  stmt.BindInt64(1, guild_id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] delete guild failed: %s\n", sqlite3_errmsg(db_));
     return false;
   }
   return true;

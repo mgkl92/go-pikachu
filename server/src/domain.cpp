@@ -264,4 +264,16 @@ Role::DragonState& Role::DragonToday(uint32_t day) {
   return dragon;
 }
 
+Role::KarosState& Role::KarosToday(uint32_t day) {
+  if (karos.day != day) {
+    // A new local day reopens the three challenges and the buy ladder. The
+    // sign-up and the occupied mine carry over, like the 龙穴 row does.
+    karos.day = day;
+    karos.battles_used = 0;
+    karos.bought = 0;
+    karos_dirty = true;
+  }
+  return karos;
+}
+
 }  // namespace pkq

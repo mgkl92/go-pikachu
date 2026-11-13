@@ -784,6 +784,35 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               [](const DragonBoxProto& a, const DragonBoxProto& b) { return a.id < b.id; });
   }
 
+  // `xml/mineresource`: the 飞机 map's mines. TSV with three header lines, so only
+  // a row whose first cell is numeric is data. `resurceid` is the id the map
+  // nodes carry (a signed char on the wire), so ids above 127 are dropped.
+  {
+    const TsvTable table = ParseTsv(ReadFile(decoded_dir + "/xml/mineisland/mineresource"));
+    for (const std::vector<std::string>& row : table.rows) {
+      if (row.size() < 4 || row[0].empty() ||
+          !std::all_of(row[0].begin(), row[0].end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        continue;
+      }
+      const unsigned long id = std::strtoul(row[0].c_str(), nullptr, 10);
+      if (id == 0 || id > 127) continue;
+      KarosMineProto mine;
+      mine.id = static_cast<uint8_t>(id);
+      mine.name = row[2];
+      mine.size = static_cast<uint8_t>(std::strtoul(row[3].c_str(), nullptr, 10));
+      if (row.size() >= 6) {
+        mine.x = std::strtof(row[4].c_str(), nullptr);
+        mine.y = std::strtof(row[5].c_str(), nullptr);
+      }
+      if (mine.size == 0) continue;
+      karos_mines_.push_back(std::move(mine));
+    }
+    std::sort(karos_mines_.begin(), karos_mines_.end(),
+              [](const KarosMineProto& a, const KarosMineProto& b) { return a.id < b.id; });
+    for (const KarosMineProto& mine : karos_mines_) karos_mine_index_[mine.id] = mine;
+  }
+
   // `xml/buildings_up_level`: the 家园 buildings, each with one `<build_level
   // level="N">` row per level. ParseXmlRows only reads self-closing rows, and
   // these have children, so scan the text instead: split on `<building ` and
@@ -876,8 +905,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               intelligence_levels_.size(),
               intelligence_levels_.empty() ? 0u : intelligence_levels_.back().level,
               intelligence_item_exp_.size());
-  std::printf("[catalog] %zu 龙穴 islands (nature 1..20), %zu 龙穴 boxes\n",
-              dragon_islands_.size(), dragon_boxes_.size());
+  std::printf("[catalog] %zu 龙穴 islands (nature 1..20), %zu 龙穴 boxes, %zu 飞机 mines\n",
+              dragon_islands_.size(), dragon_boxes_.size(), karos_mines_.size());
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
     std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
                 chance->cost_type, chance->prices.size(), chance->prices.front());

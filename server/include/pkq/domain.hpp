@@ -106,6 +106,40 @@ struct Account {
   std::string token;
 };
 
+// 公会 (schema v33). A guild is a world-level entity like the 龙穴 island pools:
+// it outlives any one role and is keyed by its own id, so the tables live in
+// Repository and not inside the role row. `members` mirrors PM_FamilyInfo's
+// member array; `title` is that row's familyTitle byte (0 = 成员, 1 = 会长) and
+// `cur_num` is simply `members.size()`.
+struct GuildMember {
+  int64_t role_id = 0;
+  std::string name;
+  uint16_t level = 1;
+  uint64_t fight_power = 0;
+  uint32_t head_id = 0;
+  bool is_male = false;
+  uint8_t title = 0;
+  uint32_t contribution = 0;
+  uint32_t join_time = 0;
+};
+
+struct Guild {
+  int64_t id = 0;
+  std::string name;
+  uint16_t level = 1;
+  int64_t owner_role_id = 0;
+  std::string owner_name;
+  int64_t create_role_id = 0;
+  std::string create_name;
+  std::string notice;
+  std::string slogan;
+  uint32_t active_points = 0;
+  uint32_t score = 0;
+  uint32_t create_time = 0;
+  std::vector<GuildMember> members;
+};
+
+
 // `exp_to_next` is injected by the caller so the curve stays configurable.
 using ExpCurve = uint32_t (*)(uint32_t level);
 
@@ -250,6 +284,29 @@ struct Role {
   // counters over first (and marks the row dirty, so the 1 Hz autosave - or the
   // next write command - persists it).
   DragonState& DragonToday(uint32_t day);
+  // 公会 membership (schema v33). Only the id is on the role: the guild and its
+  // member rows belong to the world (`Repository::LoadGuilds`), so a guild does
+  // not vanish when its last loaded role is written back. 0 = no guild.
+  int64_t guild_id = 0;
+  // 飞机 (schema v34). PM_KarosManager's 报名/挑战 state: the counters are daily
+  // (stamped with `day`), while `sign` and the occupied `mine` carry over. `mine`
+  // is the mine id the role holds, 0 = none; `mine_until` is when it expires and
+  // is also what 0x39eb hands back as ownSec.
+  struct KarosState {
+    uint32_t day = 0;
+    uint16_t battles_used = 0;
+    uint16_t bought = 0;
+    uint8_t sign = 0;
+    uint16_t attack = 0;
+    uint32_t damage = 0;
+    uint8_t mine = 0;
+    uint32_t mine_until = 0;
+  };
+  KarosState karos;
+  bool karos_dirty = false;
+  // Same daily rollover as DragonToday: a stored `day` that is not today resets
+  // the two counters (the sign-up and the occupied mine stay).
+  KarosState& KarosToday(uint32_t day);
 
   [[nodiscard]] uint8_t DungeonStars(uint32_t dungeon_id) const;
   // Records a win. Returns true when the stored rating improved (first clear or

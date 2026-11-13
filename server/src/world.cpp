@@ -1328,7 +1328,16 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDragonIslandDetail: OnDragonIslandDetail(session, in, out); break;
     case kCmdDragonSelf: OnDragonSelf(session, in, out); break;
     case kCmdFamilyInfo: OnFamilyInfo(session, in, out); break;
+    case kCmdFamilyCreate: OnFamilyCreate(session, in, out); break;
+    case kCmdFamilyCreateConsume: OnFamilyCreateConsume(session, in, out); break;
+    case kCmdFamilyGetList: OnFamilyGetList(session, in, out); break;
+    case kCmdFamilyRequestJoin: OnFamilyRequestJoin(session, in, out); break;
+    case kCmdFamilyLeave: OnFamilyLeave(session, in, out); break;
+    case kCmdFamilyMemberList: OnFamilyMemberList(session, in, out); break;
     case kCmdKarosInfo: OnKarosInfo(session, in, out); break;
+    case kCmdKarosSign: OnKarosSign(session, in, out); break;
+    case kCmdKarosAttack: OnKarosAttack(session, in, out); break;
+    case kCmdKarosUnrequest: OnKarosUnrequest(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -6224,59 +6233,639 @@ void World::OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out)
               static_cast<unsigned long long>(island->max_hp));
 }
 
+namespace {
+
+// PM_FamilyMember::create's power column and PM_FamilyInfo::update's guild total
+// both read a u128, and the client prints it as the member's 战斗力. The role
+// snapshot computes the same number as attack * 2 + maxHp of the front spirit
+// (WriteGerSnapshot), so an offline member's stored snapshot and a live one agree.
+uint64_t FightPowerOf(const Catalog& catalog, const Role& role) {
+  if (role.gers.empty()) return 0;
+  const Ger& ger = role.gers.front();
+  const GerProto* proto = catalog.FindGer(ger.type_id);
+  if (proto == nullptr) return 0;
+  const BattleActor actor = MakeActor(*proto, ger.level);
+  return actor.attack * 2 + actor.max_hp;
+}
+
+}  // namespace
+
+void World::LoadGuildsIfNeeded() {
+  if (guilds_loaded_) return;
+  guilds_loaded_ = true;
+  for (Guild& guild : repository_->LoadGuilds()) {
+    for (const GuildMember& member : guild.members) {
+      guild_of_role_[member.role_id] = guild.id;
+    }
+    std::printf("[world] guild id=%lld name=%s members=%zu\n", static_cast<long long>(guild.id),
+                guild.name.c_str(), guild.members.size());
+    guilds_.emplace(guild.id, std::move(guild));
+  }
+}
+
+Guild* World::GuildById(int64_t guild_id) {
+  LoadGuildsIfNeeded();
+  const auto it = guilds_.find(guild_id);
+  return it == guilds_.end() ? nullptr : &it->second;
+}
+
+Guild* World::GuildOf(const Role& role) {
+  LoadGuildsIfNeeded();
+  // The reverse index is the truth, not Role::guild_id: a role that left (or was
+  // kicked) keeps a stale id until its next load, and the info frame must not lie.
+  const auto it = guild_of_role_.find(role.id);
+  if (it == guild_of_role_.end()) return nullptr;
+  return GuildById(it->second);
+}
+
+Guild* World::GuildByName(const std::string& name) {
+  LoadGuildsIfNeeded();
+  for (auto& [id, guild] : guilds_) {
+    (void)id;
+    if (guild.name == name) return &guild;
+  }
+  return nullptr;
+}
+
+bool World::JoinGuild(Guild& guild, Role& role, uint8_t title) {
+  GuildMember member;
+  member.role_id = role.id;
+  member.name = role.name;
+  member.level = role.level;
+  member.fight_power = FightPowerOf(*catalog_, role);
+  member.title = title;
+  member.join_time = static_cast<uint32_t>(std::time(nullptr));
+  guild.members.push_back(member);
+  if (!repository_->SaveGuildMember(member, guild.id)) {
+    guild.members.pop_back();
+    return false;
+  }
+  role.guild_id = guild.id;
+  guild_of_role_[role.id] = guild.id;
+  return true;
+}
+
+void World::WriteGuildMemberRow(const Guild& guild, const GuildMember& member, SerBuffer* out) {
+  (void)guild;
+  // PM_FamilyMember::create @0x1f8e424, field for field:
+  //   u32 roleID, string name, u32 contribution, u32 leftContributionTime,
+  //   u32 userGoldTime, u8 title, u8 isMale, u8 online, u16 roleLevel,
+  //   u128 fightPower, u8 familyTitle, u32 joinTime, u32 weakContribution,
+  //   u8 warShipTime, u32 headID, u32 offlineTime
+  out->WriteU32(static_cast<uint32_t>(member.role_id));
+  out->WriteString(member.name);
+  out->WriteU32(member.contribution);  // +0x24
+  out->WriteU32(0);                    // +0x28 leftContributionTime
+  out->WriteU32(0);                    // +0x2c userGoldTime
+  out->WriteU8(0);                     // +0x30 title (官职, none on this server)
+  out->WriteU8(member.is_male ? 1 : 0);
+  // `online` drives the green dot. A loaded role is "online" even after its
+  // socket went away (roles_ keeps it), so ask the sessions instead.
+  bool online = false;
+  for (const auto& [session_id, session] : sessions_) {
+    (void)session_id;
+    if (session.role_id == member.role_id) online = true;
+  }
+  out->WriteU8(online ? 1 : 0);
+  out->WriteU16(member.level);
+  out->WriteU64(0);                              // fightPower high
+  out->WriteU64(member.fight_power);             // fightPower low
+  out->WriteU8(member.title);                    // +0x48 familyTitle (1 = 会长)
+  out->WriteU32(member.join_time);               // +0x4c
+  out->WriteU32(0);                              // +0x50 weakContribution
+  out->WriteU8(0);                               // +0x60 warShipTime
+  out->WriteU32(member.head_id);                 // +0x54
+  out->WriteU32(0);                              // +0x58 offlineTime
+}
+
+void World::WriteFamilyInfo(const Guild* guild, SerBuffer* out) {
+  // PM_FamilyInfo::update @0x1f9575c. The noUnion byte in front is the caller's:
+  // sc_family_get_info reads it itself, while sc_family_create / sc_family_leacve
+  // start straight at the familyID.
+  if (guild == nullptr) {
+    out->WriteU32(0);    // familyID
+    out->WriteString("");  // name
+    out->WriteU16(0);    // level
+    out->WriteU32(0);    // createRoleID
+    out->WriteString("");  // createRoleName
+    out->WriteU32(0);    // ownerRoleID
+    out->WriteString("");  // ownerRoleName
+    out->WriteU16(0);    // curNum
+    out->WriteU32(0);    // activePoints
+    out->WriteString("");  // notice
+    out->WriteU16(0);    // member count
+    out->WriteU32(0);    // rank
+    out->WriteU32(0);    // createTime
+    out->WriteU32(0);    // familyScore
+    out->WriteU32(0);    // worldRank
+    out->WriteString("");  // slogan
+    out->WriteU64(0);    // fightPower high
+    out->WriteU64(0);    // fightPower low
+    out->WriteU32(0);    // crossRank
+    out->WriteString("");  // crossName
+    return;
+  }
+  uint64_t power = 0;
+  for (const GuildMember& member : guild->members) {
+    // Refresh the caller's own row from the live role: level/power change every
+    // fight, and the stored snapshot only moves when the member joins.
+    const auto role_it = roles_.find(member.role_id);
+    power += role_it == roles_.end() ? member.fight_power
+                                     : FightPowerOf(*catalog_, *role_it->second);
+  }
+  out->WriteU32(static_cast<uint32_t>(guild->id));
+  out->WriteString(guild->name);
+  out->WriteU16(guild->level);
+  out->WriteU32(static_cast<uint32_t>(guild->create_role_id));
+  out->WriteString(guild->create_name);
+  out->WriteU32(static_cast<uint32_t>(guild->owner_role_id));
+  out->WriteString(guild->owner_name);
+  out->WriteU16(static_cast<uint16_t>(guild->members.size()));
+  out->WriteU32(guild->active_points);
+  out->WriteString(guild->notice);
+  out->WriteU16(static_cast<uint16_t>(guild->members.size()));
+  for (const GuildMember& member : guild->members) {
+    WriteGuildMemberRow(*guild, member, out);
+  }
+  out->WriteU32(0);  // +0x9c rank: this server keeps no guild ladder
+  out->WriteU32(guild->create_time);
+  out->WriteU32(guild->score);
+  out->WriteU32(0);  // +0xa8 worldRank
+  out->WriteString(guild->slogan);
+  out->WriteU64(0);   // +0xb0 fightPower, high limb first
+  out->WriteU64(power);
+  out->WriteU32(0);  // +0xb8 crossRank
+  out->WriteString("");  // +0x40 crossName
+}
+
+void World::WriteGuildSummaryRow(const Guild& guild, bool is_request, SerBuffer* out) {
+  // PM_FamilySummary::create @0x1f9651c's SerBuffer branch:
+  //   u32 familyID, string name, string ownerName, u16 curNum, u16 level,
+  //   u32 rank, string notice, u8 isRequest, u32 ownerRoleID, u32 worldRank,
+  //   string slogan, u128 fightPower, u32 score, u32 crossRank, u16 serverID
+  uint64_t power = 0;
+  for (const GuildMember& member : guild.members) {
+    const auto role_it = roles_.find(member.role_id);
+    power += role_it == roles_.end() ? member.fight_power
+                                     : FightPowerOf(*catalog_, *role_it->second);
+  }
+  out->WriteU32(static_cast<uint32_t>(guild.id));
+  out->WriteString(guild.name);
+  out->WriteString(guild.owner_name);
+  out->WriteU16(static_cast<uint16_t>(guild.members.size()));
+  out->WriteU16(guild.level);
+  out->WriteU32(0);  // +0x40 rank
+  out->WriteString(guild.notice);
+  out->WriteU8(is_request ? 1 : 0);
+  out->WriteU32(static_cast<uint32_t>(guild.owner_role_id));
+  out->WriteU32(0);  // +0x4c worldRank
+  out->WriteString(guild.slogan);
+  out->WriteU64(0);   // +0x50 fightPower, high limb first
+  out->WriteU64(power);
+  out->WriteU32(guild.score);
+  out->WriteU32(0);  // +0x64 crossRank
+  out->WriteU16(1);  // +0x68 serverID (one zone, like kDragonZone)
+}
+
 void World::OnFamilyInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
-  (void)session;
   // PM_FamilyInfo::update @0x1f9575c reads the whole family row even when the
   // first byte says "no union", so a short zero stub shifts every following
   // field. The first byte is the wire's `noUnion` flag: 1 makes
   // TK_UnionManager::sc_family_get_info call setIsHasUnion(0) and start the
-  // create/list flow. This server has no guild module yet, so that is the
-  // truthful answer; the schema has no guild table.
-  out->WriteU8(1);          // no union
-  out->WriteU32(0);         // familyID
-  out->WriteString("");     // name
-  out->WriteU16(0);         // level
-  out->WriteU32(0);         // createRoleID
-  out->WriteString("");     // createRoleName
-  out->WriteU32(0);         // ownerRoleID
-  out->WriteString("");     // ownerRoleName
-  out->WriteU16(0);         // curNum
-  out->WriteU32(0);         // activePoints
-  out->WriteString("");     // notice
-  out->WriteU16(0);         // member count
-  out->WriteU32(0);         // rank
-  out->WriteU32(0);         // createTime
-  out->WriteU32(0);         // familyScore
-  out->WriteU32(0);         // worldRank
-  out->WriteString("");     // slogan
-  out->WriteU64(0);         // fightPower high
-  out->WriteU64(0);         // fightPower low
-  out->WriteU32(0);         // crossRank
-  out->WriteString("");     // crossName
-  out->WriteU32(0);         // TK_UnionManager::m_lastRequestID (+0xdc)
-  std::printf("[world] family info: no union\n");
+  // create/list flow, 0 selects the in-guild branch (member power, worship
+  // limits, worship info).
+  Role* role = RoleOf(session);
+  const Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  out->WriteU8(guild == nullptr ? 1 : 0);
+  WriteFamilyInfo(guild, out);
+  out->WriteU32(0);  // TK_UnionManager::m_lastRequestID (+0xdc)
+  if (guild == nullptr) {
+    std::printf("[world] family info: no union role=%lld\n",
+                static_cast<long long>(role == nullptr ? 0 : role->id));
+  } else {
+    std::printf("[world] family info role=%lld guild=%lld name=%s members=%zu out=%zuB\n",
+                static_cast<long long>(role->id), static_cast<long long>(guild->id),
+                guild->name.c_str(), guild->members.size(), out->size());
+  }
 }
 
-void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  (void)in;
+void World::OnFamilyCreateConsume(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_family_create_consume 0x3409 has no body.
   (void)session;
+  // sc_family_create_consume @0x1f8fb6c stores two u32 at TK_UnionManager+0xe0/+0xe4,
+  // which getNeedCoin/getNeedGold hand to TK_LayerUnionCreate (the button compares
+  // 金币+钻石 against the second one before sending cs_family_create).
+  out->WriteU32(kGuildCreateCoin);
+  out->WriteU32(kGuildCreateDiamond);
+  std::printf("[world] family create cost coin=%u diamond=%u\n", kGuildCreateCoin,
+              kGuildCreateDiamond);
+}
+
+void World::OnFamilyGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_family_get_list 0x33f9 = `u8 type, u16 start, u16 count`.
+  // sc_family_get_list @0x1f96d3c reads `u8 type`, `u8 isListEnd` (+0xd8) and
+  // `u16 n`, then creates n PM_FamilySummary rows into the array the type selects.
+  uint8_t type = 0;
+  uint16_t start = 0;
+  uint16_t count = 0;
+  if (!in->ReadU8(&type)) type = 0;
+  if (!in->ReadU16(&start)) start = 0;
+  if (!in->ReadU16(&count)) count = 0;
+  Role* role = RoleOf(session);
+  LoadGuildsIfNeeded();
+  // Table order = id order, which keeps paging stable. Only a role with no guild
+  // is offered a list: TK_LayerCreateUnionList is the 创建/加入 page.
+  std::vector<const Guild*> rows;
+  if (role != nullptr && GuildOf(*role) == nullptr) {
+    for (const auto& [id, guild] : guilds_) {
+      (void)id;
+      rows.push_back(&guild);
+    }
+    std::sort(rows.begin(), rows.end(), [](const Guild* a, const Guild* b) {
+      return a->id < b->id;
+    });
+  }
+  const size_t begin = std::min<size_t>(start, rows.size());
+  const size_t limit = count == 0 ? kGuildListPageMax : count;
+  const size_t end = std::min<size_t>(begin + limit, rows.size());
+  out->WriteU8(type);                                   // echo
+  out->WriteU8(end >= rows.size() ? 1 : 0);             // +0xd8 isListEnd
+  out->WriteU16(static_cast<uint16_t>(end - begin));
+  for (size_t i = begin; i < end; ++i) {
+    WriteGuildSummaryRow(*rows[i], false, out);
+  }
+  std::printf("[world] family list type=%u start=%u count=%u rows=%zu/%zu\n", type, start,
+              count, end - begin, rows.size());
+}
+
+void World::OnFamilyCreate(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_family_create 0x33fb = `string name, u8 payWithDiamond`
+  // (TK_LayerUnionCreate::onCreateClick passes `true`, i.e. pay in 钻石: it only
+  // ever compares the wallet against getNeedGold).
+  std::string name;
+  uint8_t pay_diamond = 0;
+  if (!in->ReadString(&name)) name.clear();
+  if (!in->ReadU8(&pay_diamond)) pay_diamond = 0;
+  Role* role = RoleOf(session);
+  // sc_family_create @0x1f95d18: u8 status, then PM_FamilyInfo::update's whole row
+  // (no noUnion byte), then u32 requestID. Status 0 is the only one that sets
+  // isHasUnion(1) and the seven permission flags at +0x100.
+  uint8_t status = kFamilyCreateOk;
+  Guild* guild = nullptr;
+  if (role == nullptr) {
+    status = kFamilyCreateBadName;
+  } else if (GuildOf(*role) != nullptr) {
+    status = kFamilyCreateAlready;
+  } else if (name.empty() || name.size() > kGuildNameMax) {
+    status = kFamilyCreateBadName;
+  } else if (GuildByName(name) != nullptr) {
+    status = kFamilyCreateNameTaken;
+  } else {
+    const int64_t cost =
+        pay_diamond != 0 ? kGuildCreateDiamond : kGuildCreateCoin;
+    const int64_t wallet = pay_diamond != 0 ? role->diamond : role->gold;
+    if (wallet < cost) {
+      status = kFamilyCreateNoMoney;
+    } else {
+      Guild fresh;
+      fresh.name = name;
+      fresh.level = 1;
+      fresh.owner_role_id = role->id;
+      fresh.owner_name = role->name;
+      fresh.create_role_id = role->id;
+      fresh.create_name = role->name;
+      fresh.create_time = static_cast<uint32_t>(std::time(nullptr));
+      if (!repository_->SaveGuild(fresh)) {
+        status = kFamilyCreateBadName;
+      } else {
+        if (pay_diamond != 0) {
+          role->diamond -= cost;
+        } else {
+          role->gold -= cost;
+        }
+        guild = &guilds_.emplace(fresh.id, std::move(fresh)).first->second;
+        guild_of_role_[role->id] = guild->id;
+        JoinGuild(*guild, *role, kGuildTitleOwner);
+        repository_->SaveRole(*role);
+        PushCurrency(session);
+      }
+    }
+  }
+  out->WriteU8(status);
+  WriteFamilyInfo(guild, out);
+  out->WriteU32(0);  // request id
+  if (guild != nullptr) {
+    std::printf("[world] family create role=%lld guild=%lld name=%s pay=%s\n",
+                static_cast<long long>(role->id), static_cast<long long>(guild->id),
+                guild->name.c_str(), pay_diamond != 0 ? "diamond" : "coin");
+  } else {
+    std::printf("[world] family create role=%lld rejected=%u name=%s\n",
+                static_cast<long long>(role == nullptr ? 0 : role->id), status,
+                name.c_str());
+  }
+}
+
+void World::OnFamilyRequestJoin(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_family_request_join 0x33fd = `u32 familyID`.
+  // sc_family_request_join @0x1f9709c reads `u8 status, u8 flag, u32 requestID,
+  // u32 familyID`; status 0 + flag 1 only marks that list row as 已申请.
+  uint32_t family_id = 0;
+  if (!in->ReadU32(&family_id)) family_id = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = kFamilyJoinOk;
+  Guild* guild = GuildById(family_id);
+  if (role == nullptr) {
+    status = kFamilyJoinNoGuild;
+  } else if (guild == nullptr) {
+    status = kFamilyJoinNoGuild;
+  } else if (GuildOf(*role) != nullptr) {
+    status = kFamilyJoinAlready;
+  } else if (guild->members.size() >= 50) {
+    status = kFamilyJoinFull;
+  } else {
+    // This world is single-player: there is no other owner to approve the
+    // application, so the server approves it itself and the role really is a
+    // member by the time the next 0x3406 arrives.
+    if (!JoinGuild(*guild, *role, kGuildTitleMember)) status = kFamilyJoinNoGuild;
+  }
+  out->WriteU8(status);
+  out->WriteU8(1);  // the client marks the row; it does not open 我的申请
+  out->WriteU32(0);
+  out->WriteU32(family_id);
+  std::printf("[world] family join role=%lld guild=%u status=%u members=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), family_id, status,
+              guild == nullptr ? 0 : guild->members.size());
+}
+
+void World::OnFamilyLeave(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_family_leacve 0x340b has no body.
+  // sc_family_leacve @0x1f9636c reads `u8 status`, then (status 0) one more u8 and
+  // the whole PM_FamilyInfo::update row. Leaving as the owner disbands the guild:
+  // there is nobody to hand it to on a single-player server, and a guild with no
+  // members would sit in the list forever.
+  Role* role = RoleOf(session);
+  uint8_t status = kFamilyLeaveOk;
+  Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  if (role == nullptr) {
+    status = kFamilyLeaveNoGuild;
+  } else if (guild == nullptr) {
+    status = kFamilyLeaveNoGuild;
+  } else if (guild->owner_role_id == role->id) {
+    const int64_t guild_id = guild->id;
+    for (const GuildMember& member : guild->members) {
+      guild_of_role_.erase(member.role_id);
+      const auto role_it = roles_.find(member.role_id);
+      if (role_it != roles_.end()) role_it->second->guild_id = 0;
+    }
+    repository_->DeleteGuild(guild_id);
+    guilds_.erase(guild_id);
+    role->guild_id = 0;
+  } else {
+    role->guild_id = 0;
+    guild_of_role_.erase(role->id);
+    repository_->DeleteGuildMember(role->id);
+    const auto member_it = std::find_if(
+        guild->members.begin(), guild->members.end(),
+        [role](const GuildMember& member) { return member.role_id == role->id; });
+    if (member_it != guild->members.end()) guild->members.erase(member_it);
+  }
+  out->WriteU8(status);
+  out->WriteU8(0);  // +0x08, read and unused by sc_family_leacve
+  WriteFamilyInfo(role == nullptr ? nullptr : GuildOf(*role), out);
+  std::printf("[world] family leave role=%lld status=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), status);
+}
+
+void World::OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_family_get_member_list 0x3445 = `u32 roleID` (TK_NodeUnionRank's row).
+  // sc_family_* is handled by TK_NodeUnionRank::onServerMsgRecv @0x1f12d64:
+  //   u32 (read and dropped), u16 n, n x PM_FamilyMember::create
+  // The panel sorts the array by power and level itself, so table order is fine.
+  uint32_t role_id = 0;
+  (void)in->ReadU32(&role_id);
+  Role* role = RoleOf(session);
+  const Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  out->WriteU32(role_id);
+  if (guild == nullptr) {
+    out->WriteU16(0);
+  } else {
+    out->WriteU16(static_cast<uint16_t>(guild->members.size()));
+    for (const GuildMember& member : guild->members) {
+      WriteGuildMemberRow(*guild, member, out);
+    }
+  }
+  std::printf("[world] family member list role=%u rows=%zu\n", role_id,
+              guild == nullptr ? 0 : guild->members.size());
+}
+
+namespace {
+
+// Remaining 飞机 challenges of today's row.
+uint16_t KarosBattlesLeft(const Role::KarosState& state) {
+  return state.battles_used >= kKarosBattlesPerDay
+             ? 0
+             : static_cast<uint16_t>(kKarosBattlesPerDay - state.battles_used);
+}
+
+}  // namespace
+
+void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_info 0x39d7 has no body.
   // PM_KarosManager::sc_carlos_info @0x140ecf8:
   //   u16 canBattleTime (+0x240), u16 curBuyTimes, u16 buyLeft, u16 planeLevel
   //   (+0x1f8), u16 n + n x u32 owned mines, u32 winNeedRes (+0x1e4),
   //   u8 punishState (+0x212), u32 punishTime (+0x214).
-  // The server has no plane entity: zero mines, no punishment, and the same
-  // three-challenge ladder the dragon module uses.
-  out->WriteU16(kKarosBattlesPerDay);
-  out->WriteU16(0);  // curBuyTimes
-  out->WriteU16(kKarosBuyMax);
+  Role* role = RoleOf(session);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  Role::KarosState state;
+  if (role != nullptr) {
+    state = role->KarosToday(LocalDay(static_cast<int64_t>(now)));
+    // A mine whose ownSec ran out is no longer ours; drop it on read so the map
+    // and the attack gate agree with the clock.
+    if (state.mine != 0 && state.mine_until <= now) {
+      state.mine = 0;
+      state.mine_until = 0;
+      role->karos.mine = 0;
+      role->karos.mine_until = 0;
+      role->karos_dirty = true;
+    }
+  }
+  out->WriteU16(KarosBattlesLeft(state));
+  out->WriteU16(state.bought);
+  out->WriteU16(state.bought >= kKarosBuyMax
+                    ? 0
+                    : static_cast<uint16_t>(kKarosBuyMax - state.bought));
   out->WriteU16(kKarosPlaneLevel);
-  out->WriteU16(0);  // owned mine list
-  out->WriteU32(0);  // winNeedRes
-  out->WriteU8(0);   // punishState
-  out->WriteU32(0);  // punishTime
-  std::printf("[world] karos info: battles=%u buy=%u plane=%u\n",
-              kKarosBattlesPerDay, kKarosBuyMax, kKarosPlaneLevel);
+  out->WriteU16(state.mine == 0 ? 0 : 1);
+  if (state.mine != 0) out->WriteU32(state.mine);
+  out->WriteU32(0);   // winNeedRes: this server has no resource requirement
+  out->WriteU8(0);    // punishState
+  out->WriteU32(0);   // punishTime
+  std::printf("[world] karos info role=%lld battles=%u buy=%u/%u plane=%u mine=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              KarosBattlesLeft(state), state.bought, kKarosBuyMax, kKarosPlaneLevel,
+              state.mine);
+}
+
+void World::OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_sign 0x39d1 has no body.
+  // sc_carlos_sign is parsed twice: PM_KarosManager::sc_carlos_sign @0x140c0c8
+  // reads `u8 status` + `u32 canBattleTime` (+0x240), and PM_LayerKarosSign's own
+  // handler @0x1755xxx reads the u8 and toggles its two buttons. Status 0 is
+  // 报名成功 (text 20000429); 5/6/7 are the only other statuses with real text.
+  Role* role = RoleOf(session);
+  Role::KarosState state;
+  uint8_t status = kKarosSignOk;
+  if (role == nullptr) {
+    status = kKarosSignNoBattle;
+  } else {
+    state = role->KarosToday(LocalDay(static_cast<int64_t>(std::time(nullptr))));
+    if (state.sign != 0) {
+      status = kKarosSignAlready;
+    } else if (KarosBattlesLeft(state) == 0) {
+      status = kKarosSignNoBattle;
+    } else {
+      role->karos.sign = 1;
+      role->karos_dirty = true;
+      state.sign = 1;
+      repository_->SaveRole(*role);
+    }
+  }
+  out->WriteU8(status);
+  out->WriteU32(KarosBattlesLeft(state));
+  std::printf("[world] karos sign role=%lld status=%u battles=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), status,
+              KarosBattlesLeft(state));
+}
+
+void World::OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_attack 0x39e8 = `u32 roleID, u32 serverID, u8 targetID`
+  // (PM_NodeKarosAirCraft::onFightClick sends the enemy plane's roleID/serverID
+  // and its targetID, i.e. the mine that plane sits on).
+  uint32_t target_role = 0;
+  uint32_t target_server = 0;
+  uint8_t target_mine = 0;
+  if (!in->ReadU32(&target_role)) target_role = 0;
+  if (!in->ReadU32(&target_server)) target_server = 0;
+  if (!in->ReadU8(&target_mine)) target_mine = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kKarosAttackNotSigned);
+    return;
+  }
+  const uint32_t now_sec = static_cast<uint32_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(static_cast<int64_t>(now_sec));
+  Role::KarosState& state = role->KarosToday(today);
+  const KarosMineProto* mine = catalog_->FindKarosMine(target_mine);
+  // sc_carlos_attack's parser (PM_LayerKarosRab::onServerMsgRecv, case 0x39e9)
+  // only reads the u16 + fight block for `(byte)(status - 1) < 2`; every other
+  // status shows a message and leaves the buffer alone.
+  if (state.sign == 0) {
+    out->WriteU8(kKarosAttackNotSigned);
+    std::printf("[world] karos attack role=%lld rejected=not_signed\n",
+                static_cast<long long>(role->id));
+    return;
+  }
+  if (KarosBattlesLeft(state) == 0) {
+    out->WriteU8(kKarosAttackNoBattle);
+    std::printf("[world] karos attack role=%lld rejected=no_battle\n",
+                static_cast<long long>(role->id));
+    return;
+  }
+  if (mine == nullptr) {
+    out->WriteU8(kKarosAttackBadTarget);
+    std::printf("[world] karos attack role=%lld rejected=bad_target mine=%u\n",
+                static_cast<long long>(role->id), target_mine);
+    return;
+  }
+  if (state.mine == target_mine) {
+    // The client's own mine cannot be attacked; PM_NodeAirPlaneIcon greys the
+    // node anyway, so this only protects a hand-crafted frame.
+    out->WriteU8(kKarosAttackBadTarget);
+    std::printf("[world] karos attack role=%lld rejected=own_mine mine=%u\n",
+                static_cast<long long>(role->id), target_mine);
+    return;
+  }
+
+  // The defender is this server's own NPC: xml/mineresource gives the mine a tier
+  // (1..3) and there is no other role sitting on it. Its level is `tier * 2 + 1`
+  // capped by the attacker's front spirit, the same "always beatable" rule the
+  // 龙穴 islands use, so a fresh role can still take one mine.
+  BattleActor player;
+  if (!role->gers.empty()) {
+    const Ger& ger = role->gers.front();
+    if (const GerProto* proto = catalog_->FindGer(ger.type_id)) {
+      player = MakeActor(*proto, ger.level);
+    }
+  }
+  if (player.max_hp == 0) {
+    player.name = role->name;
+    player.level = role->level == 0 ? 1 : role->level;
+    player.max_hp = 200 + 40u * player.level;
+    player.hp = player.max_hp;
+    player.attack = 40 + 8u * player.level;
+    player.speed = player.attack;
+    player.type_id = kKarosEnemyType;
+  }
+  const uint16_t enemy_level = static_cast<uint16_t>(std::min<uint32_t>(
+      static_cast<uint32_t>(mine->size) * 2 + 1, player.level == 0 ? 1 : player.level));
+  const BattleActor enemy = MakeEnemy(*catalog_, kKarosEnemyType, enemy_level);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++karos_fights_);
+  const BattleResult result = ResolveBattle(player, enemy, seed, 0, 0);
+  uint32_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) damage_dealt += entry.damage;
+  }
+  damage_dealt = std::min<uint32_t>(damage_dealt, enemy.max_hp);
+  if (damage_dealt == 0) damage_dealt = 1;
+
+  ++state.battles_used;
+  ++state.attack;
+  uint32_t reward_gold = 0;
+  if (result.win) {
+    state.damage += damage_dealt;
+    state.mine = target_mine;
+    state.mine_until = now_sec + kKarosMineOwnSeconds;
+    reward_gold = damage_dealt / kKarosGoldPerDamage;
+    role->gold += static_cast<int64_t>(reward_gold);
+  }
+  role->karos_dirty = true;
+  repository_->SaveRole(*role);
+
+  // Reply, in the order case 0x39e9 reads it: `u8 status` (1 win / 2 lose), `u16`
+  // (read into a local and dropped; the client draws the background from its own
+  // selected mine node), then the structDatas fight block.
+  out->WriteU8(result.win ? kKarosAttackWin : kKarosAttackLose);
+  out->WriteU16(target_mine);
+  WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
+  if (reward_gold != 0) PushCurrency(session);
+  std::printf("[world] karos attack role=%lld target=%u/%u mine=%u tier=%u win=%d "
+              "rounds=%u damage=%u gold=%u battles=%u/%u mineUntil=%u\n",
+              static_cast<long long>(role->id), target_role, target_server, target_mine,
+              mine->size, result.win ? 1 : 0, result.rounds, damage_dealt, reward_gold,
+              state.battles_used, kKarosBattlesPerDay, state.mine_until);
+}
+
+void World::OnKarosUnrequest(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_unrequest 0x39ff has no body.
+  // sc_carlos_unrequest 0x3a00 = one u8: 0 clears the sign-up and prints 20000430,
+  // 1 clears it silently. Both take the setIsSign(0) branch in PM_KarosManager.
+  Role* role = RoleOf(session);
+  uint8_t status = kKarosUnrequestIdle;
+  if (role != nullptr) {
+    Role::KarosState& state =
+        role->KarosToday(LocalDay(static_cast<int64_t>(std::time(nullptr))));
+    if (state.sign != 0) {
+      state.sign = 0;
+      role->karos_dirty = true;
+      repository_->SaveRole(*role);
+      status = kKarosUnrequestOk;
+    }
+  }
+  out->WriteU8(status);
+  std::printf("[world] karos unrequest role=%lld status=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), status);
 }
 
 void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {

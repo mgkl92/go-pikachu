@@ -83,6 +83,15 @@ What the check owns:
      rows of schema v24, so one refill makes the four 131 rows 可领取 and moves the
      145 progress by exactly its price; both survive a SIGKILL and both read 0
      again once the stored day is not today.
+  24. 公会 (phase 42, schema v33): cs_family_create (0x33fb) charges the
+     100,000 金币 ladder, writes `guild` + `guild_member`, and a fresh process reads
+     them back into the cs_family_get_info probe (noUnion 0 with the member array).
+     The owner's cs_family_leacve (0x340b) disbands and drops both rows.
+  25. 飞机 (phase 43, schema v34): cs_carlos_sign (0x39d1) records the 报名 and
+     cs_carlos_attack (0x39e8) spends one of the three challenges and takes the
+     mine on a win; the `karos` row keeps both across a SIGKILL, and
+     cs_carlos_unrequest (0x39ff) clears the sign-up so the attack gate refuses
+     again.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -147,7 +156,18 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             DRAGON_BUY_GOLD, DRAGON_BOX_GOLD, DRAGON_BOX_RANK,
                             DRAGON_BOX_SLOTS, DRAGON_ISLAND_MAX_HP,
                             DRAGON_ISLAND_STATE_ACTIVE, DRAGON_TARG_ID_BASE,
-                            DRAGON_ZONE)
+                            DRAGON_ZONE,
+                            CMD_FAMILY_INFO, CMD_FAMILY_CREATE,
+                            CMD_FAMILY_CREATE_CONSUME, CMD_FAMILY_LEAVE,
+                            FAMILY_CREATE_OK, FAMILY_CREATE_COIN,
+                            FAMILY_CREATE_DIAMOND, FAMILY_LEAVE_OK,
+                            FAMILY_TITLE_OWNER,
+                            CMD_KAROS_INFO, CMD_KAROS_SIGN, CMD_KAROS_ATTACK,
+                            CMD_KAROS_UNREQUEST, KAROS_SIGN_OK, KAROS_SIGN_ALREADY,
+                            KAROS_ATTACK_WIN, KAROS_ATTACK_LOSE,
+                            KAROS_ATTACK_NOT_SIGNED, KAROS_UNREQUEST_OK,
+                            KAROS_BATTLES_PER_DAY, KAROS_BUY_MAX, KAROS_TEST_MINE,
+                            read_family_row, read_karos_info, read_fight_block)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -155,7 +175,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 34
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -3487,6 +3507,159 @@ def main() -> int:
             and energy_again == HOME_ENERGY_PER_DAY - 1,
             f"rows={log_rows} after_restart={after_restart_rows} "
             f"energy={energy_again}")
+
+        # phase 42: 公会 (schema v33). A guild is world state (guild + guild_member),
+        # not a role row, so this proves three things: the create writes both tables,
+        # a fresh process reads them back into cs_family_get_info (the loading probe
+        # now answers noUnion 0 with the member array), and the owner's leave really
+        # deletes the rows instead of leaving an orphan guild behind.
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold = 1000000 WHERE name = ?", (account,))
+        guild_name = "公会" + account[-6:]
+        con.execute("DELETE FROM guild_member WHERE guild_id IN "
+                    "(SELECT id FROM guild WHERE name = ?)", (guild_name,))
+        con.execute("DELETE FROM guild WHERE name = ?", (guild_name,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        role_id = role_snapshot(client)["uid"]
+        cost = Reader(client.call(CMD_FAMILY_CREATE_CONSUME).payload)
+        need_coin, need_gold = cost.u32(), cost.u32()
+        coin_before = role_snapshot(client)["coin"]
+        raw_name = guild_name.encode()
+        created = Reader(client.call(
+            CMD_FAMILY_CREATE,
+            struct.pack(">H", len(raw_name)) + raw_name + bytes([0])).payload)
+        create_status = created.u8()
+        guild = read_family_row(created)
+        created.u32()  # request id
+        coin_after = role_snapshot(client)["coin"]
+        failures += not step(
+            "cs_family_create charges the ladder and returns the new guild",
+            need_coin == FAMILY_CREATE_COIN and need_gold == FAMILY_CREATE_DIAMOND
+            and create_status == FAMILY_CREATE_OK and guild["name"] == guild_name
+            and guild["ownerRole"] == role_id and guild["curNum"] == 1
+            and len(guild["members"]) == 1
+            and guild["members"][0]["familyTitle"] == FAMILY_TITLE_OWNER
+            and coin_after == coin_before - FAMILY_CREATE_COIN
+            and created.pos == len(created.data),
+            f"cost=({need_coin},{need_gold}) status={create_status} "
+            f"coin {coin_before} -> {coin_after} "
+            f"members={guild['members']}")
+
+        con = sqlite3.connect(args.db)
+        stored_guild = con.execute("SELECT id, owner_role_id FROM guild WHERE name = ?",
+                                   (guild_name,)).fetchone()
+        stored_member = con.execute(
+            "SELECT guild_id, name, title FROM guild_member WHERE role_id = ?",
+            (role_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "the guild and its owner row are in the database",
+            stored_guild is not None and stored_member is not None
+            and stored_guild[0] == guild["familyID"] and stored_guild[1] == role_id
+            and stored_member[0] == guild["familyID"] and stored_member[1] == account
+            and stored_member[2] == FAMILY_TITLE_OWNER,
+            f"guild={stored_guild} member={stored_member}")
+
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        fam = Reader(client.call(CMD_FAMILY_INFO).payload)
+        no_union = fam.u8()
+        restored = read_family_row(fam)
+        fam.u32()  # the request id TK_UnionManager+0xdc
+        failures += not step(
+            "the guild survives a SIGKILL and the probe takes the in-guild branch",
+            no_union == 0 and restored["familyID"] == guild["familyID"]
+            and restored["name"] == guild_name and restored["curNum"] == 1
+            and [m["roleID"] for m in restored["members"]] == [role_id]
+            and fam.pos == len(fam.data),
+            f"noUnion={no_union} guild={ {k: v for k, v in restored.items() if k != 'members'} } "
+            f"consumed={fam.pos}/{len(fam.data)}")
+        left = Reader(client.call(CMD_FAMILY_LEAVE).payload)
+        leave_status = left.u8()
+        left.u8()
+        left_row = read_family_row(left)
+        probe = Reader(client.call(CMD_FAMILY_INFO).payload).u8()
+        client.close()
+        con = sqlite3.connect(args.db)
+        guilds_left = con.execute("SELECT COUNT(*) FROM guild WHERE name = ?",
+                                  (guild_name,)).fetchone()[0]
+        members_left = con.execute("SELECT COUNT(*) FROM guild_member WHERE role_id = ?",
+                                   (role_id,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "the owner's leave disbands the guild and drops both rows",
+            leave_status == FAMILY_LEAVE_OK and left_row["familyID"] == 0
+            and probe == 1 and guilds_left == 0 and members_left == 0
+            and left.pos == len(left.data),
+            f"status={leave_status} probe={probe} guilds={guilds_left} "
+            f"members={members_left}")
+
+        # phase 43: 飞机 (schema v34). cs_carlos_sign records the 报名, an attack
+        # spends one of the three daily challenges and takes the mine when the
+        # deterministic fight is won, and all of it lives in the `karos` row, so a
+        # SIGKILL must not hand the challenges back.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM karos WHERE role_id = ?", (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        sign = Reader(client.call(CMD_KAROS_SIGN).payload)
+        sign_status, sign_battles = sign.u8(), sign.u32()
+        attack = Reader(client.call(CMD_KAROS_ATTACK,
+                                    struct.pack(">IIB", 0, 1, KAROS_TEST_MINE)).payload)
+        attack_status = attack.u8()
+        attack.u16()  # the mine id, read and dropped by the client
+        read_fight_block(attack)
+        attack_done = attack.pos == len(attack.data)
+        info = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+        captured = info["mines"] == [KAROS_TEST_MINE]
+        failures += not step(
+            "the sign-up plus one attack move the plane counters",
+            sign_status == KAROS_SIGN_OK and sign_battles == KAROS_BATTLES_PER_DAY
+            and attack_status in (KAROS_ATTACK_WIN, KAROS_ATTACK_LOSE)
+            and attack_done and info["battles"] == KAROS_BATTLES_PER_DAY - 1
+            and info["buyLeft"] == KAROS_BUY_MAX
+            and (captured if attack_status == KAROS_ATTACK_WIN else info["mines"] == []),
+            f"sign={sign_status}/{sign_battles} attack={attack_status} info={info}")
+
+        con = sqlite3.connect(args.db)
+        stored_karos = con.execute(
+            "SELECT battles_used, sign, mine, mine_until FROM karos WHERE role_id = ?",
+            (role_id,)).fetchone()
+        con.close()
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        info_after = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+        resign = Reader(client.call(CMD_KAROS_SIGN).payload).u8()
+        unrequest = Reader(client.call(CMD_KAROS_UNREQUEST).payload).u8()
+        unsigned_attack = Reader(client.call(
+            CMD_KAROS_ATTACK,
+            struct.pack(">IIB", 0, 1, KAROS_TEST_MINE)).payload).u8()
+        sign_again = Reader(client.call(CMD_KAROS_SIGN).payload).u8()
+        client.close()
+        failures += not step(
+            "the plane record survives a SIGKILL and clears on cs_carlos_unrequest",
+            stored_karos is not None and stored_karos[0] == 1
+            and stored_karos[1] == 1
+            and info_after["battles"] == KAROS_BATTLES_PER_DAY - 1
+            and info_after["mines"] == info["mines"]
+            and resign == KAROS_SIGN_ALREADY
+            and unrequest == KAROS_UNREQUEST_OK
+            and unsigned_attack == KAROS_ATTACK_NOT_SIGNED
+            and sign_again == KAROS_SIGN_OK,
+            f"db={stored_karos} info={info_after} resign={resign} "
+            f"unrequest={unrequest} attack={unsigned_attack} sign={sign_again}")
 
     finally:
         server.stop()

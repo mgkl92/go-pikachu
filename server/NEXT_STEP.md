@@ -9149,3 +9149,83 @@ vertical_slice 218 ×2（同一 /tmp/vs2.db，vs1/vs2）  ALL CHECKS PASSED
 persistence_check 166  ALL CHECKS PASSED
 schema v32（没有动表）
 ```
+
+## 2026-11-13 —— 公会落库 + 飞机状态机（批 4 模块 4，schema v34）
+
+上一节（`ca77568`）只把两帧补成真值：公会探测回「没有公会」、飞机回「三次挑战」。
+这一刀把两边都做成真状态，`M24_GUILD_PLANE.md` §8 是规格。
+
+### 要照抄的读包顺序（反编译坐标）
+
+- `PM_FamilyInfo::update @0x1f9575c`：**整行 18 个字段，没有前导 noUnion**——
+  `u32 familyID, string name, u16 level, u32 createRoleID, string createRoleName,
+  u32 ownerRoleID, string ownerRoleName, u16 curNum, u32 activePoints, string notice,
+  u16 n + n×PM_FamilyMember, u32 rank, u32 createTime, u32 familyScore, u32 worldRank,
+  string slogan, u128 fightPower, u32 crossRank, string crossName`。
+  noUnion 只在 `sc_family_get_info` 的帧头，**而且是反的**（1 = 没有公会）。
+- `PM_FamilyMember::create @0x1f8e424` 16 字段、`PM_FamilySummary::create` 16 字段，
+  逐字抄进 `tools/vertical_slice.py:read_family_*`。
+- `sc_family_create`(0x33fc) 的 `status`：**只有 0 才** `setIsHasUnion(1)`；
+  `sc_family_request_join`(0x33fe) 的 `flag` 0/1 决定客户端把那行标「已申请」还是去拉
+  「我的申请」页；`sc_family_leacve`(0x340c) 0 才读家族行。
+- `PM_KarosManager::sc_carlos_info @0x140ecf8` 的顺序是
+  `u16 canBattleTime, u16 curBuyTimes, u16 buyLeft, u16 planeLevel, u16 n+n×u32 mines,
+  u32 winNeedRes, u8 punishState, u32 punishTime`（切片 1 已经对上，这一刀只换数据源）。
+- `PM_NodeKarosAirCraft::onFightClick` 发 `cs_carlos_attack` = `u32 roleID, u32 serverID,
+  u8 targetID`；`sc_carlos_attack` 只有 `status == 1 && status == 2` 才往下读
+  `u16 + structDatas`，其余只弹文字。
+
+### 代码
+
+- `domain.hpp`：`Guild` / `GuildMember`（世界级，不属于 role）、`Role::guild_id`、
+  `Role::KarosState`（day / battles_used / bought / sign / attack / damage / mine /
+  mine_until）+ `Role::KarosToday()`（跨天翻计数器，报名与占矿保留）。
+- `repository.cpp`：schema **32 → 34**。v33 建 `guild` + `guild_member`
+  （`idx_guild_member_guild`），v34 建 `karos(role_id PRIMARY KEY, …)`；新增
+  `LoadGuilds/SaveGuild/SaveGuildMember/DeleteGuildMember/DeleteGuild/LoadGuildId`
+  与 `LoadKaros/SaveKaros`，接进 `LoadRoleByAccount` / `SaveRole` 的现有事务。
+- `world.hpp`：命令常量与全部状态码（`kFamilyCreateOk=0`…、`kGuildCreateCoin=100000`、
+  `kKarosSignOk=0/Already=5/NoBattle=6`、`kKarosAttackWin=1/Lose=2/NotSigned=3/…`），
+  以及 `guilds_` / `guild_of_role_` / `guilds_loaded_` / `karos_fights_`。
+- `world.cpp`：`LoadGuildsIfNeeded` + `GuildById/Of/ByName` + `JoinGuild` +
+  `WriteFamilyInfo` + `WriteGuildMemberRow` + `WriteGuildSummaryRow`，七个 handler
+  `OnFamilyCreateConsume/GetList/Create/RequestJoin/Leave/MemberList`；飞机
+  `KarosBattlesLeft` + `OnKarosSign/Attack/Unrequest`。`Dispatch` 里新增 9 个 case。
+- `catalog.cpp`：`xml/mineisland/mineresource` 解析成 `karos_mines()`（30 条），
+  矿 id ≤ 127、`resourcesize` 1..3 决定防守 NPC 等级。
+- 顺手修：`fightPower` 的 u128 高 64 位原来写的是 `power >> 32`（应为 0），两处。
+
+### 单机语义（写进规格，避免下一个人以为漏了）
+
+- `cs_family_request_join` 直接批准：没有第二个会长可以点「同意」。
+- 房主 `cs_family_leacve` = 解散（`DeleteGuild` 连成员删），因为没人可以继承。
+- 飞机矿位只存角色自己的 `karos.mine`（`mine_until = now + 60`），没有全服矿表：
+  矿的占有者在原设计里是「另一个玩家的飞机」，单机服不存在第二个人。
+
+### 断言
+
+- `tools/vertical_slice.py` 新增 28r–28w（创建报价/创建整行 `150/150`、创建后再探、
+  成员表、第二账号列表+加入、成员退会、会长解散、报名两次、打矿战斗块、矿列表、
+  取消报名后 `status 3`）：**218 → 232 条 ×2**，同一个全新 db 上 vs1/vs2 各一遍全绿。
+- `tools/persistence_check.py` 追加阶段 42（会长创建 → 两表落库 → SIGKILL 后探测走
+  `noUnion==0` 分支 → 解散后两表清空）与阶段 43（报名 → 打矿 1 次 → SIGKILL 后次数
+  仍是 2、矿位相同 → 重复报名回 5 → 取消报名回 1 → 未报名打矿回 3 → 可再报名）：
+  **166 → 172 条**。
+
+### 基线
+
+```
+build ✓（仅 3 条既有 unused-variable 警告）  self-test ✓  ctest 1/1 ✓
+vertical_slice 232 ×2（全新 /tmp/vs.db，vs1/vs2）  ALL CHECKS PASSED
+persistence_check 172  ALL CHECKS PASSED
+schema v34（guild / guild_member / karos 三张新表）
+```
+
+### 坑
+
+- 跑 `vertical_slice` 前先确认没有残留 `pkq-server` 占着同一个 db：症状是
+  `database is locked` 或 `disk image is malformed`（本轮真有 6 个残留进程）。
+- `persistence_check` 里 `read_family_row(r)` 消费的是**同一个 Reader**，行后面还有
+  `u32 requestID`，别再对返回的 dict 调 `r.u32()`（本轮写错过一次）。
+- 公会名走 `SerBuffer::Write` 的 u16 长度前缀；客户端 `ReadString` 也是这么读的，
+  别按裸字节拼。

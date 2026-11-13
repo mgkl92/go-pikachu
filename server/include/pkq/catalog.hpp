@@ -384,6 +384,19 @@ struct DragonBoxProto {
   std::string name;     // `Name`, e.g. 龙灵宝箱
 };
 
+// `xml/mineresource`: the 飞机 map's mine templates (263 rows), keyed by
+// `resurceid`. PM_KarosManager::initMineTemplete @0x1409xxx reads the same file
+// into a map keyed by the `signed char` the map node carries, which is why `id`
+// has to stay below 128: the server hands that byte out as an attack's targetID
+// and as the `mine` field of cs_carlos_info.
+struct KarosMineProto {
+  uint8_t id = 0;       // `resurceid` 1..127
+  uint8_t size = 0;     // `resourcesize` 1..3, the mine's tier
+  std::string name;     // `resourcename`, e.g. 海洋之眼#1
+  float x = 0.0f;       // `resx`
+  float y = 0.0f;       // `resy`
+};
+
 // One line of `xml/ger_handbook_flash` (52 rows = 8 系别 x their levels), the
 // 闪光能力 ladder behind cs_gerBook_ability 0x5AB2. `department_id` is
 // `general.enchantType`, i.e. the 系别 a spirit belongs to, and `threshold` is the
@@ -593,6 +606,15 @@ class Catalog {
   [[nodiscard]] const std::vector<DragonBoxProto>& dragon_boxes() const {
     return dragon_boxes_;
   }
+  // 飞机 mines (xml/mineresource) in table order, and the lookup the attack
+  // command uses to decide whether a targetID names a real mine.
+  [[nodiscard]] const std::vector<KarosMineProto>& karos_mines() const {
+    return karos_mines_;
+  }
+  [[nodiscard]] const KarosMineProto* FindKarosMine(uint8_t mine_id) const {
+    const auto it = karos_mine_index_.find(mine_id);
+    return it == karos_mine_index_.end() ? nullptr : &it->second;
+  }
 
   // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
   // 0x2900). `FindGerIntelligenceLevel` is 1-based like the table; a missing
@@ -667,6 +689,8 @@ class Catalog {
   std::vector<HomeProductProto> home_products_;
   std::vector<DragonIslandProto> dragon_islands_;
   std::vector<DragonBoxProto> dragon_boxes_;
+  std::vector<KarosMineProto> karos_mines_;
+  std::unordered_map<uint8_t, KarosMineProto> karos_mine_index_;
   std::unordered_map<uint8_t, std::vector<const HandbookFlashRowProto*>>
       flash_rows_by_department_;
   std::unordered_map<uint8_t, std::vector<const HandbookRowProto*>> handbook_rows_by_label_;

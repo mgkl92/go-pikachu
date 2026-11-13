@@ -2,14 +2,14 @@
 
 > 这份是贴给新会话的**开机词**，只要一段。状态与下一步以 `HANDOFF_NEXT.md` 的
 > §1/§5/§8 为准；冲突时信 `HANDOFF_NEXT.md`，并把这份一起改掉。
-> 本份对应 2026-11-13 批 4 模块 2 切片 2（加能量 + 家园日志）之后的状态：schema v32。
+> 本份对应 2026-11-13 批 4 模块 4（公会落库 + 飞机状态机）之后的状态：schema v34。
 
 ---
 
 ```text
 接手 pkq-server：《去吧皮卡丘》v9.7.1 的 C++20 单机服务端（协议 framing、SQLite、真机联调）。
-M6→M20 落地 + 批 4 的三个自建模块（家园主城 / 家园种植 / 龙穴含写操作），schema v32；
-dispatch switch 里 **93 个真实现 case**（含 version/heartbeat），
+M6→M24 落地 + 批 4 的四个自建模块（家园主城 / 家园种植 / 龙穴含写操作 / 公会 + 飞机），
+schema v34；dispatch switch 里 **109 个真实现 case**（含 version/heartbeat），
 其余 ~1227 条走零值桩（generated_handlers.cpp 里共 1295 条注册）。工作区干净。
 真机验过的线：登录/62 字段快照/顶栏四推、世界BOSS、邮件、商店与买体力、道馆 4/4、
 竞技场 13.1–13.5、引导状态、道具增量同步 0x2975/0x2976、新签到切片 1–3、任务切片 1–5
@@ -35,18 +35,18 @@ tools/frida_send_probe.py（抓出帧：cmd/期望应答/长度/body/调用者�
 frida 偏移 = Ghidra vaddr − 0x100000；NativeFunction 只能在 Interceptor.onEnter 里调
 （JS 线程调会 fault，症状是 access violation accessing 0x1）。
 
-基线（动手前、提交前都必须全绿；本轮刚跑过：213×2、166）：
+基线（动手前、提交前都必须全绿；本轮刚跑过：232×2、172）：
   cd server && cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
   rm -f /tmp/vs.db && ./build/pkq-server --port 12384 --http-ports 12480 \
     --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-  python3 tools/vertical_slice.py 12384 vs1   # 213 条
-  python3 tools/vertical_slice.py 12384 vs2   # 同一个 db 换账号再跑（同账号重跑会 fail，正常）
+  python3 tools/vertical_slice.py 12384 vs1   # 232 条
+  python3 tools/vertical_slice.py 12384 vs2   # 232 条，同一个 db 换账号（同账号重跑会 fail，正常）
   pkill -f "port 12384"
-  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十一阶段 166 条
+  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十三阶段 172 条
 两个脚本都拒绝 12381（手机在用的库）。
 
 硬环境（2026-11-12 16:0x）：
-- 12381 上跑的是**本轮最终二进制**（schema v32）。改了服务端代码就必须
+- 12381 上跑的是**上一轮二进制**（schema v32；本轮的 v33/v34 还没上机）。改了服务端代码就必须
   `pkill -f "pkq-server --port 12381"` 再 `bash tools/m5_launch.sh`（约 3 分钟，建议放后台跑）。
 - 模拟器 emulator-5554 活着；客户端会话活着，停在**主城**。模拟器会自己死
   （qemu 消失），重启命令见 HANDOFF_NEXT §8。
@@ -65,10 +65,12 @@ frida 偏移 = Ghidra vaddr − 0x100000；NativeFunction 只能在 Interceptor.
    （10×u16 + u32 + 3×u16 + 2×u32）+ u16 行数，我们现在发「u16 + 整条精灵记录 + u32」。
    影响「属性」子页的明细列表（GerData+0x158 onlineAttribute）。见 M18_GROWTH.md §5.6。
 ④ 资质的战斗面：ResolveBattle 的玩家单位还没乘 (10000+attr_addition)/10000。
-⑤ 精灵转生（`cs_ger_second_transmigration` 0x28FC，品质 ≥ 20 才走）与
-   `ger_rank_god` / `ger_rank_second` 两张表，属独立的一刀。
+⑤ 真机点两处新入口：公会创建页 `TK_LayerUnionCreate`（主城 → 公会 → 创建）与
+   飞机战场 `PM_LayerKarosMain`（公会飞机页的飞机 tab）；飞机还缺 `0x39df → 0x39e0`
+   战场矿点，所以矿没有名字/坐标。规格 `M24_GUILD_PLANE.md` §7/§8。
 ⑥ 联机：真实竞技场（TK_DataPVPManager，NPC 阶梯换 DB 真实角色）→ 世界聊天 → 好友/送体力
-   → 排行榜；公会不做；主城没有同屏玩家（无 walk/move 协议）。
+   → 排行榜；公会的最小闭环已做（7 条 `cs_family_*`，捐献/申请审批/公会战仍不做）；
+   主城没有同屏玩家（无 walk/move 协议）。
 
 坑（每条都真实踩过）：
 - 结算类回包兵表不能空（loadArmy SIGSEGV，一律 WriteStructDatas）。
@@ -91,6 +93,10 @@ frida 偏移 = Ghidra vaddr − 0x100000；NativeFunction 只能在 Interceptor.
   （必须直接挂 running scene），否则点击全被吞；自建节点必须自净（同位置同优先级的遗留
   菜单项会抢走后面所有点击）。
 - 找按钮先跑 tools/frida_ui_text.py --nodes；「光珠助手」浮标会盖住按钮。
+- 0x39d2（飞机报名）有**两个接收者**：`PM_KarosManager` 读 u8+u32，`PM_LayerKarosSign`
+  只读 u8；少写那个 u32 就少 4 字节。0x39e9 的正文只有 `(status-1) < 2` 时才有战斗块。
+- `PM_FamilyInfo::update` 是**整行 18 字段**，noUnion 只在 0x3406 帧头且**反着用**
+  （1 = 没有公会）；成员行 16 字段、摘要行 16 字段，顺序见 `M24_GUILD_PLANE.md` §8.1。
 
 规矩：一个会话 = 一个可交付（实现 + 断言 + 文档 + 提交）；提交信息英文 Conventional Commits，
 一行标题 + 空行 + `-` 列表正文；会话结束更新 PLAN_B §5 + HANDOFF_NEXT §1/§5/§8 + NEXT_STEP。

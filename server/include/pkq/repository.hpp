@@ -78,6 +78,16 @@ class Repository {
   };
   std::vector<DragonIslandPool> LoadDragonIslands();
   bool SaveDragonIsland(const DragonIslandPool& pool);
+  // 公会 (schema v33) is world-level state like the island pools: one `guild`
+  // row plus its `guild_member` rows. LoadGuilds reads both in one pass (members
+  // are appended to their guild, ordered by join time) so World only has to build
+  // its id/name indexes; the save helpers are called right after a create, a
+  // join and a leave/disband.
+  std::vector<Guild> LoadGuilds();
+  bool SaveGuild(Guild& guild);          // assigns guild.id on insert
+  bool SaveGuildMember(const GuildMember& member, int64_t guild_id);
+  bool DeleteGuildMember(int64_t role_id);
+  bool DeleteGuild(int64_t guild_id);    // also drops the guild's member rows
   bool CreateRole(Role* role);           // assigns id, persists role + gers + items
   bool SaveRole(Role& role);             // role row + gers + items in one transaction;
                                          // gers with id==0 are INSERTed and get rowids
@@ -114,6 +124,8 @@ class Repository {
   // 龙穴 (schema v31): one dragon row per role holding the daily counters, the box
   // bitmask and the war record, same transaction.
   bool SaveDragon(const Role& role);
+  // 飞机 (schema v34): the 报名 marker, the daily counters and the occupied mine.
+  bool SaveKaros(const Role& role);
   bool SaveDojangDaily(const Role& role);    // upserts the role's dojang_daily row
   bool SaveDailySigns(const Role& role);     // inserts the signed days, same transaction
   // 新签到 slice 3: the 7-day counters + last feed day (dsign_progress) and the
@@ -139,6 +151,8 @@ class Repository {
   bool LoadHomeland(Role* role);
   bool LoadHomelandMachines(Role* role);
   bool LoadDragon(Role* role);
+  bool LoadKaros(Role* role);           // 飞机 counters (schema v34)
+  bool LoadGuildId(Role* role);         // membership lives in guild_member
   bool LoadDojangDaily(Role* role);
   bool LoadDailySigns(Role* role);
   bool LoadDailySignProgress(Role* role);

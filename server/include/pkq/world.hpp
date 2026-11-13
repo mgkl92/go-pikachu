@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <initializer_list>
@@ -476,16 +477,108 @@ inline constexpr uint16_t kScDragonSelf = 0x3A24;
 // the reply is a *full* PM_FamilyInfo::update even when the role has no guild,
 // and its first byte is 1 for "no union" (TK_UnionManager::sc_family_get_info
 // calls setIsHasUnion(0) on 1 and starts the create/list flow).
+// The four commands that turn that probe into a closed loop are all request+1:
+//   cs_family_create 0x33fb -> 0x33fc  body: string name, u8 payWithDiamond
+//   cs_family_get_list 0x33f9 -> 0x33fa  body: u8 type, u16 start, u16 count
+//   cs_family_request_join 0x33fd -> 0x33fe  body: u32 familyID
+//   cs_family_leacve 0x340b -> 0x340c  body: empty
+// plus the two cost/member queries: cs_family_create_consume 0x3409 -> 0x340a
+// and cs_family_get_member_list 0x3445 -> 0x3446.
 inline constexpr uint16_t kCmdFamilyInfo = 0x3405;
 inline constexpr uint16_t kScFamilyInfo = 0x3406;
+inline constexpr uint16_t kCmdFamilyCreate = 0x33FB;
+inline constexpr uint16_t kScFamilyCreate = 0x33FC;
+inline constexpr uint16_t kCmdFamilyCreateConsume = 0x3409;
+inline constexpr uint16_t kScFamilyCreateConsume = 0x340A;
+inline constexpr uint16_t kCmdFamilyGetList = 0x33F9;
+inline constexpr uint16_t kScFamilyGetList = 0x33FA;
+inline constexpr uint16_t kCmdFamilyRequestJoin = 0x33FD;
+inline constexpr uint16_t kScFamilyRequestJoin = 0x33FE;
+inline constexpr uint16_t kCmdFamilyLeave = 0x340B;
+inline constexpr uint16_t kScFamilyLeave = 0x340C;
+// cs_family_get_member_list is sent by TK_NodeUnionRank::onCheckClick with the
+// rank row's roleID; the reply is u32 (read and dropped), u16 n, n x
+// PM_FamilyMember::create. TK_NodeUnionRank sorts the array by power itself.
+inline constexpr uint16_t kCmdFamilyMemberList = 0x3445;
+inline constexpr uint16_t kScFamilyMemberList = 0x3446;
+// sc_family_create status: 0 is the only value that sets isHasUnion(1) and the
+// seven permission flags; anything else leaves the role guild-less. The reply
+// always carries the full family row (PM_FamilyInfo::update) and a u32 request id.
+inline constexpr uint8_t kFamilyCreateOk = 0;
+inline constexpr uint8_t kFamilyCreateAlready = 1;
+inline constexpr uint8_t kFamilyCreateBadName = 2;
+inline constexpr uint8_t kFamilyCreateNameTaken = 3;
+inline constexpr uint8_t kFamilyCreateNoMoney = 4;
+// sc_family_request_join: status 0 + flag 1 is the "申请已发送" path (the client
+// only marks the list row as 已申请); status 0 + flag 0 would send
+// cs_family_request_list instead. Statuses 1.. pop text 2000....
+inline constexpr uint8_t kFamilyJoinOk = 0;
+inline constexpr uint8_t kFamilyJoinAlready = 1;
+inline constexpr uint8_t kFamilyJoinNoGuild = 2;
+inline constexpr uint8_t kFamilyJoinFull = 3;
+// sc_family_leacve: 0 is the only status that reads the family row that follows.
+inline constexpr uint8_t kFamilyLeaveOk = 0;
+inline constexpr uint8_t kFamilyLeaveNoGuild = 1;
+// 公会 creation cost the create page charges (TK_LayerUnionCreate::onCreateClick
+// compares 金币+钻石 against getNeedGold, the second u32 of 0x340a). No xml table
+// carries either number, so this is the server's own ladder, picked to be an
+// affordable sink for a fresh role that has been through the arena/道馆 rewards.
+inline constexpr uint32_t kGuildCreateCoin = 100000;
+inline constexpr uint32_t kGuildCreateDiamond = 300;
+// PM_FamilyMember::create's `title`/`familyTitle` bytes. 1 is the 会长 badge the
+// panel paints next to the owner's name; 0 is a plain member.
+inline constexpr uint8_t kGuildTitleMember = 0;
+inline constexpr uint8_t kGuildTitleOwner = 1;
+// Name limits. TK_LayerUnionCreate::init sets the edit box's max length from the
+// same panel, so the server only has to refuse an empty/oversized name.
+inline constexpr size_t kGuildNameMax = 12;
+inline constexpr size_t kGuildListPageMax = 10;
 // 飞机战场 (PM_KarosManager). cs_carlos_info 0x39d7 -> 0x39d8 carries the
 // challenge ladder, the buy counters, the plane level and the owned-mine list;
 // the airport page reads it as soon as its plane tab is opened.
+//   cs_carlos_sign 0x39d1 -> 0x39d2  body: empty  reply: u8 status, u32 battlesLeft
+//   cs_carlos_attack 0x39e8 -> 0x39e9  body: u32 roleID, u32 serverID, u8 targetID
+//   cs_carlos_unrequest 0x39ff -> 0x3a00  body: empty  reply: u8 status
 inline constexpr uint16_t kCmdKarosInfo = 0x39D7;
 inline constexpr uint16_t kScKarosInfo = 0x39D8;
+inline constexpr uint16_t kCmdKarosSign = 0x39D1;
+inline constexpr uint16_t kScKarosSign = 0x39D2;
+inline constexpr uint16_t kCmdKarosAttack = 0x39E8;
+inline constexpr uint16_t kScKarosAttack = 0x39E9;
+inline constexpr uint16_t kCmdKarosUnrequest = 0x39FF;
+inline constexpr uint16_t kScKarosUnrequest = 0x3A00;
 inline constexpr uint16_t kKarosBattlesPerDay = 3;
 inline constexpr uint16_t kKarosBuyMax = 3;
 inline constexpr uint16_t kKarosPlaneLevel = 1;
+// sc_carlos_sign status. 0 is 报名成功 (text 20000429 + setIsSign(1)); 5/6/7 are
+// 20000420/20000421/20000422, the only other three with real text. The reply also
+// carries the remaining challenges as a u32 into PM_KarosManager+0x240.
+inline constexpr uint8_t kKarosSignOk = 0;
+inline constexpr uint8_t kKarosSignAlready = 5;
+inline constexpr uint8_t kKarosSignNoBattle = 6;
+// sc_carlos_attack. Only `(byte)(status - 1) < 2` parses the u16 + fight block;
+// every other value shows text. 1 = 打赢 (the mine is taken), 2 = 打输.
+inline constexpr uint8_t kKarosAttackWin = 1;
+inline constexpr uint8_t kKarosAttackLose = 2;
+inline constexpr uint8_t kKarosAttackNotSigned = 3;
+inline constexpr uint8_t kKarosAttackNoBattle = 4;
+inline constexpr uint8_t kKarosAttackBadTarget = 5;
+inline constexpr uint8_t kKarosAttackSelf = 6;
+// sc_carlos_unrequest: 0 clears the sign-up and prints 20000430, 1 clears it
+// silently. Both take the same setIsSign(0) branch.
+inline constexpr uint8_t kKarosUnrequestOk = 1;
+inline constexpr uint8_t kKarosUnrequestIdle = 0;
+// The plane fight's NPC defender: xml/mineisland's `mapid` names the map and
+// xml/mineresource's `resourcesize` (1..3) the mine's tier, so the defender's
+// level is `tier * 2` capped by the attacker's front spirit - the same "the
+// island can always be dented" rule the 龙穴 islands use.
+inline constexpr uint32_t kKarosEnemyType = 5020;
+// What one won attack pays, in 金币 per point of damage dealt. Same rate as the
+// 龙穴 board (kDragonGoldPerDamage) so the two war maps read alike.
+inline constexpr uint32_t kKarosGoldPerDamage = 10;
+// How long a captured mine stays owned, in seconds. The client counts the mine's
+// ownSec down and 0x39eb re-arms it; one minute keeps the loop observable.
+inline constexpr uint32_t kKarosMineOwnSeconds = 60;
 // The remaining dragon commands the client registers. 0x3a1a 激活一座岛 is the
 // only one with a body: `u32 targID`; the reply 0x3a1b is `u8 status` and, when
 // status is 1, the same `u32 targID` + 25-byte island part the attack reply uses.
@@ -1457,13 +1550,40 @@ class World {
   // stubs, so the replies are empty.
   void OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyCreate(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyCreateConsume(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyRequestJoin(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyLeave(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosUnrequest(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
   // Shared island state (schema v32). Loaded once, then kept in step with
   // dragon_island; `nullptr` means the targID is not one of the war map's islands.
   Repository::DragonIslandPool* DragonIslandAt(uint32_t targ_id);
+  // 公会 storage (schema v33), loaded on first use like the island pools. The
+  // guild rows are world state, so they live here and not in Role; the role only
+  // carries `guild_id`.
+  void LoadGuildsIfNeeded();
+  Guild* GuildOf(const Role& role);
+  Guild* GuildById(int64_t guild_id);
+  Guild* GuildByName(const std::string& name);
+  // Adds `role` to `guild` (title 1 for the owner), persists both the member row
+  // and the role's new guild_id, and marks the guild as the role's own.
+  bool JoinGuild(Guild& guild, Role& role, uint8_t title);
+  // Writes the full PM_FamilyInfo::update row (`u8 noUnion` is the caller's job).
+  // `guild == nullptr` writes the empty row the no-union probe expects.
+  void WriteFamilyInfo(const Guild* guild, SerBuffer* out);
+  void WriteGuildMemberRow(const Guild& guild, const GuildMember& member, SerBuffer* out);
+  void WriteGuildSummaryRow(const Guild& guild, bool is_request, SerBuffer* out);
+  // 飞机 (schema v34): the daily rollover plus the plane's own counters. `mine`
+  // 0 = no mine held; a stale `mine_until` clears it on read. Mine ids come from
+  // xml/mineresource through Catalog (Catalog::FindKarosMine).
   // 0x3a13: the war map's aircraft list + the 攻打/伤害 counters under it.
   void PushDragonWarUpdate(SessionState* session, const Role& role);
   // 0x3a2f: one island row plus the 大boss deadline and the role's counters.
@@ -1646,8 +1766,16 @@ class World {
   // table) and written back one island at a time as they are hit.
   std::unordered_map<uint32_t, Repository::DragonIslandPool> dragon_islands_;
   bool dragon_islands_loaded_ = false;
+  // 公会 (schema v33). Loaded lazily from `guild` + `guild_member`; `guilds_` is
+  // keyed by guild id and `guild_of_role_` is the reverse index the info frame and
+  // the loading probe need.
+  std::unordered_map<int64_t, Guild> guilds_;
+  std::unordered_map<int64_t, int64_t> guild_of_role_;
+  bool guilds_loaded_ = false;
   // Fight counter, only used to seed the deterministic island battle.
   uint64_t dragon_fights_ = 0;
+  // Same for the 飞机 mine fights.
+  uint64_t karos_fights_ = 0;
   // Restores nanm_ranks_ and the season state; called from the constructor.
   void LoadNanmState();
   void SaveNanmEntry(int64_t role_id);

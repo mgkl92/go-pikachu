@@ -1,14 +1,17 @@
 # M24 公会 / 飞机（TK_UnionManager + PM_KarosManager）
 
-> 状态：**入口切片已落地**。服务端补了两帧客户端在加载/打开页面时就会要、但之前只有
-> 零长度 stub 的协议：公会探测 `cs_family_get_info` 0x3405 → 0x3406，和飞机战场
-> `cs_carlos_info` 0x39d7 → 0x39d8；同时补了龙穴面板入口
-> `cs_carlos_relic_self` 0x3a23 → 0x3a24 的回复形状。
-> **没有新增玩法**：没有 guild 表、没有飞机实体、没有战斗，只把「客户端要什么」按
-> 真值（无公会 / 三次挑战）回答完整。
-> 协议级断言：`tools/vertical_slice.py` 28p/28q（当前总计 **218 条 ×2**）、
-> `tools/persistence_check.py` **166 条**。
-> 代码：`ca77568`。
+> 状态：**切片 2 已落地（公会落库 + 飞机状态机）**。
+> 切片 1（`ca77568`）只补了「客户端要什么」的两帧真值；切片 2 建了 schema v33 的
+> `guild` / `guild_member` 与 v34 的 `karos`，把公会做成「探测 → 报价 → 创建 → 列表 →
+> 加入 → 成员页 → 退出/解散」的闭环（7 条 `cs_family_*`），把飞机做成
+> 「报名 → 打矿 → 占矿 → 取消报名」的状态机（`cs_carlos_sign` 0x39d1 /
+> `cs_carlos_attack` 0x39e8 / `cs_carlos_unrequest` 0x39ff）。
+> 协议级断言：`tools/vertical_slice.py` 28p–28w（当前总计 **232 条 ×2**）、
+> `tools/persistence_check.py` 阶段 42/43（**172 条**）。
+> 客户端入口结论（切片 1，不变）：主城公会按钮从「等级:0 公会」变成「公会」；客户端
+> 加载完成后自己发 `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9；
+> 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染；**龙穴面板 `PM_LayerDragonMain` 仍崩在
+> `init` 的 CCB 成员上**，见 §4。
 > 客户端入口结论：主城公会按钮从「等级:0 公会」变成「公会」；客户端加载完成后
 > 自己发 `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9。
 > 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染，`PM_KarosManager` 的挑战次数来自 0x39d8；
@@ -168,8 +171,25 @@ nature 1..5，这些槽位仍是 null。也就是说 **不是岛数量的问题*
   curNum/members/active/power/crossRank 全 0；整帧 `75/75` 读干净。
 - **28q** `0x39d7`：`battles == 3`、`curBuy == 0`、`buyLeft == 3`、`plane == 1`、
   mines 空、`winNeed/punishState/punishTime == 0`；整帧 `19/19` 读干净。
+- **28r** `0x3409`：报价 `(100000 金币, 300 钻石)`；`0x33fb` 创建成功后整帧 `150/150`：
+  status 0、familyID > 0、owner/create = 自己、`curNum == 1`、成员 1 行
+  （`familyTitle == 1`、`online == 1`、`power > 0`），`power` 与成员行一致。
+- **28r'** `0x3405`：创建后再读，`noUnion == 0` + 同一行 + 尾部 u32 request id。
+- **28s** `0x3445`：`u32` 回显 + 1 行成员（`PM_FamilyMember::create`）。
+- **28t**：第二个账号 `0x33f9` 能看到这条公会（`PM_FamilySummary` 行，`serverID == 1`），
+  `0x33fd` 加入返回 `status 0 / flag 1 / familyID`；随后两边 `0x3405` 都是 2 行成员，
+  `familyTitle` 集合 `{0, 1}`。
+- **28u**：成员 `0x340b` 退出后公会还在（`curNum == 1`）；房主 `0x340b` 解散后
+  `familyID == 0`、探测回 `noUnion == 1`。
+- **28v** `0x39d1`：第一次 `status 0 / 3 次`，第二次 `status 5`（已报名）且次数不变。
+- **28v'** `0x39e8`：status ∈ {1, 2}，`u16` 回显矿 id，战斗块 3 个 fighter
+  （槽位 `1/0xFF/0xFF`、阵营 `0/1/1`、`harm == 0`）、动作流 0、`win` 与 status 一致。
+- **28v''** `0x39d7`：挑战次数变 2；赢了才有 `mines == [2]`。重复打自己的矿、
+  以及未知矿 id（250）都回 `status 5`。
+- **28w** `0x39ff`：取消报名回 1、再取消回 0，之后 `0x39e8` 回 `status 3`（未报名）。
 
-当前总计 **218 条 ×2**（同一 DB 两个账号），`persistence_check` **166 条**。
+当前总计 **232 条 ×2**（同一 DB 两个账号），`persistence_check` **172 条**
+（阶段 42 = 公会落库/重启/解散 3 条断言，阶段 43 = 飞机落库/重启/取消 2 条断言）。
 
 ### 5.2 真机
 
@@ -188,9 +208,9 @@ nature 1..5，这些槽位仍是 null。也就是说 **不是岛数量的问题*
 ```bash
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-m24.db* && ./build/pkq-server --port 12393 --db /tmp/pkq-m24.db &
-python3 tools/vertical_slice.py 12393 m24a       # 218 条
-python3 tools/vertical_slice.py 12393 m24b       # 218 条，同一 DB
-python3 tools/persistence_check.py --db /tmp/pkq-m24-p.db   # 166 条
+python3 tools/vertical_slice.py 12393 m24a       # 232 条
+python3 tools/vertical_slice.py 12393 m24b       # 232 条，同一 DB
+python3 tools/persistence_check.py --db /tmp/pkq-m24-p.db   # 172 条
 
 # 真机：冷启动后看日志
 grep -E "family info|karos info" /tmp/pkq_srv.log
@@ -202,10 +222,102 @@ grep -E "family info|karos info" /tmp/pkq_srv.log
 
 ## 7. 下一刀
 
-1. **公会最小闭环**：schema v33 `guild` / `guild_member`，实现 `cs_family_create` 0x33fb、
-   `cs_family_get_list` 0x33f9、`cs_family_get_member_list` 0x3445、`cs_family_create_consume`
-   0x3409。目标：主城公会入口能创建/加入，成员页能显示自己。
-2. **飞机实体**：`cs_carlos_sign` 0x39db、`cs_carlos_mov` 0x39e6、`cs_carlos_attack` 0x39e8
-   的最小状态机；先只做「报名 → 占一个矿 → 回包」，不做战斗。
-3. **龙穴面板**：要渲染只能走 `PM_LayerDragonOpen` 开场层或补齐 CCB 成员赋值；
+> 切片 2 已经把 §7 的第 1、2 条做掉了（公会落库 + `0x33fb/0x33f9/0x3445/0x3409/0x33fd/
+> 0x340b`，飞机 `0x39d1/0x39e8/0x39ff`），见 §8。剩下的是「入口真的点到」与
+> 玩法深度，不再是协议形状。
+
+1. **真机验公会**：主城 → 公会 → 创建页（`TK_LayerUnionCreate`）。判据：输入名字点「创建」
+   后服务端日志出现 `family create role=… pay=diamond`，再开公会页看到自己（会长标记）。
+   **前置**：主城公会按钮打开的是 `TK_LayerUnionMain`，它自己的 `init` 会先发 0x3405；
+   若面板仍因为别的原因崩，先抓 tombstone，不要押服务端帧。
+2. **飞机入口**：`PM_LayerKarosMain` / `PM_FlyMain` 是真正的飞机战场，目前只能从
+   `PM_LayerUnionPlaneSign` 的飞机 tab 进；`cs_carlos_war_base_info` 0x39df → 0x39e0
+   （战场矿列表）还没实现，所以矿点没有名字/坐标。要做「矿点可见」就补 0x39e0/0x39e3。
+3. **飞机深度**：`cs_carlos_mov` 0x39e6（移动）、`cs_carlos_ownMine` 0x39ea（占矿，
+   reply `u8 status + u32 ownSec`）、`cs_carlos_buy` 0x39d5（买次数）、
+   `cs_carlos_use_plane_skill` 0x3a08。矿现在的占有是「打赢就归你 60 秒」，没有
+   共享的矿山表（§9 明确说明了为什么先不建）。
+4. **龙穴面板**：要渲染只能走 `PM_LayerDragonOpen` 开场层或补齐 CCB 成员赋值；
    服务端 0x3a24/0x3a12 已经就绪，不需要再改帧。
+
+---
+
+## 8. 切片 2：公会落库 + 飞机状态机（2026-11-13）
+
+### 8.1 公会：schema v33 `guild` / `guild_member`
+
+两张表，因为公会是**世界级**对象（和 `dragon_island` 一样），不属于任何一行 role：
+
+```
+guild(id, name UNIQUE, level, owner_role_id, owner_name, create_role_id,
+      create_role_name, notice, slogan, active_points, score, create_time)
+guild_member(role_id PRIMARY KEY, guild_id, name, level, fight_power, head_id,
+             is_male, title, contribution, join_time)
+INDEX idx_guild_member_guild(guild_id)
+```
+
+- `Role::guild_id` 只是缓存；`LoadRole` 从 `guild_member` 读一次，World 的
+  `guild_of_role_` 才是真相（退出/解散后立刻改，不等下次登录）。
+- `Repository::LoadGuilds()` 一次读两张表（成员按 `join_time, role_id` 顺序），
+  `SaveGuild` / `SaveGuildMember` / `DeleteGuildMember` / `DeleteGuild` 是写侧。
+  创建/加入/退出都不走 `SaveRole` 的事务（世界级表，和 `SaveDragonIsland` 同类）。
+
+七个命令（全部 request+1，全部在 `World::HandleCommand` 里有真实现）：
+
+| 命令 | 请求 | 应答（整帧形状） |
+|---|---|---|
+| `cs_family_get_info` 0x3405 | 空 | `u8 noUnion` + `PM_FamilyInfo::update` 行 + `u32 requestID` |
+| `cs_family_create_consume` 0x3409 | 空 | `u32 needCoin(100000)` + `u32 needGold(300)` |
+| `cs_family_create` 0x33fb | `string name` + `u8 payWithDiamond` | `u8 status` + 行 + `u32 requestID` |
+| `cs_family_get_list` 0x33f9 | `u8 type, u16 start, u16 count` | `u8 type` + `u8 isListEnd` + `u16 n` + n×`PM_FamilySummary::create` |
+| `cs_family_request_join` 0x33fd | `u32 familyID` | `u8 status, u8 flag, u32 requestID, u32 familyID` |
+| `cs_family_leacve` 0x340b | 空 | `u8 status, u8 (未用)` + 行（解散后是空行） |
+| `cs_family_get_member_list` 0x3445 | `u32 roleID` | `u32` 回显 + `u16 n` + n×`PM_FamilyMember::create` |
+
+三种状态字节（都来自反编译的 `sc_family_*`）：
+
+- `sc_family_create`：**只有 0 才会** `setIsHasUnion(1)` + 置 7 个权限位；1/2/3/4 分别是
+  「已有公会 / 名字非法 / 重名 / 钱不够」，客户端仍会把后面的整行读完。
+- `sc_family_request_join`：`status 0 + flag 1` 只是让客户端把列表那行标成「已申请」
+  （`flag 0` 会变成去拉「我的申请」页），所以服务端选了 `flag 1`。
+- `sc_family_leacve`：0 才读后面的家族行；1 = 没有公会。
+
+**单机语义（必须写清楚）**：没有第二个在线会长可以「同意入会」，所以
+`0x33fd` 直接把自己加进去（世界只有一个人），客户端只看到「已申请」的红点，
+下次 `0x3405` 就是成员了。房主退出 = 解散（`DeleteGuild` 连成员一起删），
+因为没人可以继承。
+
+### 8.2 飞机：schema v34 `karos` + `0x39d1 / 0x39e8 / 0x39ff`
+
+`karos(role_id PRIMARY KEY, day, battles_used, bought, sign, attack, damage, mine,
+mine_until)`，`Role::KarosToday(day)` 做跨天重置（挑战次数/买次数，报名和矿位保留）。
+
+- `cs_carlos_sign` 0x39d1（空）→ 0x39d2：`u8 status`（0 成功 / 5 已报名 / 6 没次数）
+  + `u32 剩余挑战`。客户端有两个接收者（`PM_KarosManager::sc_carlos_sign` 读 u8+u32，
+  `PM_LayerKarosSign` 只读 u8），所以两个字段都要有。
+- `cs_carlos_attack` 0x39e8（`u32 roleID, u32 serverID, u8 targetID`，来自
+  `PM_NodeKarosAirCraft::onFightClick`）→ 0x39e9：`u8 status`（1 赢 / 2 输，只有这两个值
+  会往下读）+ `u16 矿 id`（客户端读进局部变量丢掉）+ `structDatas` 战斗块。
+  防守方是服务端自造 NPC：矿的 `resourcesize`（xml/mineisland/mineresource）决定等级
+  `tier*2+1`，再用攻击方前排精灵的等级封顶（和龙穴岛同一条「总能打动」规则）。
+  赢：占矿（`mine/mine_until = now + 60`）+ 按伤害付金币；输：只扣次数。
+- `cs_carlos_unrequest` 0x39ff（空）→ 0x3a00：`u8 status`（0 有提示、1 静默），
+  两者都会 `setIsSign(0)`；取消后 `0x39e8` 回 `status 3`，这就是状态机被真写过的证据。
+- `cs_carlos_info` 0x39d7 → 0x39d8 现在读真计数器：剩余次数、`bought/buyLeft`、
+  飞机等级（1）、拥有的矿列表（`mine_until` 过期就清）。
+
+**矿为什么不建共享表**：本客户端的飞机是 PvP 战场，矿的占有者是「另一个玩家」；
+单机服没有第二个真人，建一张全服矿表只会多出一份没人读的状态。现在的矿位是
+每角色一行（`karos.mine`），`0x39d7` 的矿列表就是它的投影；等 0x39e0/0x39e3 进场
+（矿点可见）再决定要不要升级成共享表。
+
+### 8.3 这一刀的边界（没做的）
+
+- 没做 `cs_family_request_list` 0x340f / `cs_family_agree_join` 0x3401 /
+  `cs_family_kick` 0x3407 / 捐献 / 崇拜 / 公会战：单机服没有第二个申请人，
+  申请列表永远是空的。
+- 没做 `cs_carlos_war_base_info` 0x39df、`cs_carlos_self` 0x39e4、`cs_carlos_mov` 0x39e6、
+  `cs_carlos_ownMine` 0x39ea、`cs_carlos_buy` 0x39d5：飞机战场的矿点渲染与移动。
+- 没做公会等级/经验（`xml/union/union_level_exp` 只有一行 level 1）、活跃度、
+  公会排行（`rank/worldRank` 恒 0）。
+- 真机没有验：见 §7 第 1、2 条（公会创建页与飞机战场都要走原面板）。

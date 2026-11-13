@@ -1,4 +1,4 @@
-# HANDOFF —— 唯一入口（2026-11-11 18:0x，M16 任务切片 5 之后）
+# HANDOFF —— 唯一入口（2026-11-13，批 4 模块 4（公会/飞机）之后）
 
 > 这个目录里有 6 份 `HANDOFF*`。**只有本文是入口**，其余各有明确分工（见 §2），
 > 任何一份都不许再写「新会话从这里开始」。
@@ -10,8 +10,8 @@
 ## 1. 一句话现状
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》(v9.7.1) 的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6 → M18 已落地，schema v24**；真实现 **63 条命令**
-（`World::Dispatch` 的 `case`，外加心跳），另有 1295 条逆向生成的零值桩
+SQLite 持久化、真机联调）。**M6 → M24 已落地，schema v34**；真实现 **109 条命令**
+（`World::HandleCommand` 的 `case`，含 version/heartbeat），另有 1295 条逆向生成的零值桩
 （`generated_handlers.cpp`；`protocol.yaml` 1354 条条目 / 1253 个不同 cmd /
 216 个子系统）。真机冷启动能进主城，下面这些都**真机验过**：
 
@@ -27,6 +27,10 @@ SQLite 持久化、真机联调）。**M6 → M18 已落地，schema v24**；真
 | **新签到** | 面板（2026-11 日历）、当天签到发奖、补签（按 `price` 扣钻）、重开变「已签」+ 累计天数、重复签/补签回「已经签到过」/「已经补签过」；**7 天箱（连签 7 天一次）、月奖（每月一次，当月已签 ≥ 2 天，发三件碎片）、喂养（一天上报一次）** 也真机验过；只剩老虎机/筹码与月奖的 supergeneral 精灵 | `M15_DSIGN.md` |
 | **任务** | 六类下发（`0x4E87`）+ 领取状态机（`0x4E89`：2 进行中 / 3 可领取 / 4 已领取）、活跃度宝箱 70001–70020、日常计数器（`role_daily`：买体力 `131` / 消耗钻石 `145` / 竞技场 `2011` / 世界首领时段 `3004`/`3003`）、**`0x4E8C` 变化推送**（五个计数器出口各推一帧，开着的面板和宝箱当场刷新，不用冷启动）；顺手修了日常行隔天重领不重写 `task.day` 导致的「每天无限领」 | `M16_TASK.md` |
 | **图鉴**（只读） | 两条 info：83 条收集任务的进度 + 4 个宝箱标记、五个 tab 的形态位图；真机验到客户端解析层（面板入口缺失，见 `M17_POKEDEX.md` §4） | `M17_POKEDEX.md` |
+| **宝典** | 八 tab 已收集行 / 83 条收集任务 / 领取奖励 / 跨服排行 + 限时季与限时榜；主城底栏 `(241,1938)` 是真入口 | `M20_GERBOOK.md` |
+| **成长 / 转生** | 升级 `0x28B6`、升星与进化 `0x28B8`、资质 `0x2900`、转生 `0x27B5` + 道馆 11–16 门槛 | `M18_GROWTH.md`、`M19_TRANSMIGRATION.md` |
+| **自建模块（批 4）** | 家园主城（建筑升级）/ 家园种植（种、收、拔、加能量、日志）/ 龙穴（查询 + 报名、打岛、开箱、买次数、取消）：服务端 + 协议 + 持久化全绿；家园六条回包在活着的家园场景里 `--expect` PASS | `M21_HOMELAND.md`、`M22_HOMELAND_FARM.md`、`M23_DRAGON.md` |
+| **公会 / 飞机** | 公会七条 `cs_family_*`（探测/报价/创建/列表/加入/退出/成员页，schema v33）+ 飞机报名、打矿、取消报名（schema v34）；真机只验到「公会按钮变『公会』+ 公会飞机页能渲染」，创建页与飞机战场还没点进去 | `M24_GUILD_PLANE.md` |
 
 **已完成但只能协议级验收**：副本 / 星级宝箱 / 章节宝箱 / 扫荡（`M8_DUNGEONS.md`）——
 本客户端（fix28）里「冒险」按钮是空的死节点，证据见 `HANDOFF_NEXT.md` §5.2.3。
@@ -79,10 +83,10 @@ ctest --test-dir build
 
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1     # 161 条断言
+python3 tools/vertical_slice.py 12384 vs1     # 232 条断言
 python3 tools/vertical_slice.py 12384 vs2     # 同一个 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 三十一阶段 130 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十三阶段 172 条断言（自起自停）
 ```
 
 `vertical_slice` 必须**同一个 db 用两个账号各跑一遍全绿**（状态是持久化的），
@@ -128,6 +132,15 @@ export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
    先跑它；「光珠助手」浮标会盖住按钮（多买 `购买` 在 `(450,1400)`、鼓舞中间那张卡
    点 `(430,1250)`）。
 6. **别整读 `protocol.yaml` / `generated_handlers.cpp`**（几十万行），一律 grep。
+
+---
+
+- `sc_carlos_sign` 0x39d2 有**两个接收者**（`PM_KarosManager` 读 `u8 + u32`，
+  `PM_LayerKarosSign` 只读 `u8`），少写那个 `u32` 就少 4 字节；`sc_carlos_attack`
+  0x39e9 只有 `(status-1) < 2` 才读战斗块，其余分支正文只有 1 字节。
+- `PM_FamilyInfo::update` 是**整行**（18 个字段，没有前导 noUnion），noUnion 只在
+  `sc_family_get_info` 的帧头、而且是**反的**（1 = 没有公会）；`PM_FamilyMember`
+  16 字段、`PM_FamilySummary` 16 字段，顺序别凭印象排（`M24` §8.1 有表）。
 
 ---
 

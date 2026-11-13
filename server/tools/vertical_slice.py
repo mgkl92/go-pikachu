@@ -443,11 +443,54 @@ DRAGON_BOX_BADGE_PER_QUALITY = 100
 # flag 1 means "no union" (the client then starts cs_family_create_consume and
 # cs_family_get_list). The reply is still a full PM_FamilyInfo::update.
 CMD_FAMILY_INFO = 0x3405
+# The four commands that close the loop, all answered with request+1:
+#   cs_family_create 0x33fb (string name, u8 payWithDiamond) -> 0x33fc
+#   cs_family_get_list 0x33f9 (u8 type, u16 start, u16 count) -> 0x33fa
+#   cs_family_request_join 0x33fd (u32 familyID) -> 0x33fe
+#   cs_family_leacve 0x340b (empty) -> 0x340c
+# plus the cost probe 0x3409 -> 0x340a and the member page 0x3445 -> 0x3446.
+CMD_FAMILY_CREATE = 0x33FB
+CMD_FAMILY_GET_LIST = 0x33F9
+CMD_FAMILY_CREATE_CONSUME = 0x3409
+CMD_FAMILY_REQUEST_JOIN = 0x33FD
+CMD_FAMILY_LEAVE = 0x340B
+CMD_FAMILY_MEMBER_LIST = 0x3445
+# sc_family_create / sc_family_request_join / sc_family_leacve status bytes.
+FAMILY_CREATE_OK = 0
+FAMILY_CREATE_ALREADY = 1
+FAMILY_CREATE_BAD_NAME = 2
+FAMILY_CREATE_NAME_TAKEN = 3
+FAMILY_CREATE_NO_MONEY = 4
+FAMILY_JOIN_OK = 0
+FAMILY_JOIN_ALREADY = 1
+FAMILY_LEAVE_OK = 0
+FAMILY_TITLE_OWNER = 1
+# The create ladder this server quotes in 0x340a (no xml table carries it).
+FAMILY_CREATE_COIN = 100000
+FAMILY_CREATE_DIAMOND = 300
 # 飞机战场 (PM_KarosManager): 0x39d7 -> 0x39d8 carries the plane ladder.
 CMD_KAROS_INFO = 0x39D7
+#   cs_carlos_sign 0x39d1 (empty) -> 0x39d2 (u8 status, u32 challengesLeft)
+#   cs_carlos_attack 0x39e8 (u32 roleID, u32 serverID, u8 targetID) -> 0x39e9
+#   cs_carlos_unrequest 0x39ff (empty) -> 0x3a00 (u8 status)
+CMD_KAROS_SIGN = 0x39D1
+CMD_KAROS_ATTACK = 0x39E8
+CMD_KAROS_UNREQUEST = 0x39FF
 KAROS_BATTLES_PER_DAY = 3
 KAROS_BUY_MAX = 3
 KAROS_PLANE_LEVEL = 1
+KAROS_SIGN_OK = 0
+KAROS_SIGN_ALREADY = 5
+KAROS_ATTACK_WIN = 1
+KAROS_ATTACK_LOSE = 2
+KAROS_ATTACK_NOT_SIGNED = 3
+KAROS_ATTACK_BAD_TARGET = 5
+KAROS_UNREQUEST_OK = 1
+# xml/mineisland/mineresource row 2: 海洋之眼#2, resourcesize 1. The attack's
+# targetID is this id (the client's PM_Carlos_Mine keeps it in a u8).
+KAROS_TEST_MINE = 2
+KAROS_GOLD_PER_DAMAGE = 10
+KAROS_MINE_OWN_SECONDS = 60
 BADGE_ITEM_ID = 20006
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
 GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
@@ -476,6 +519,80 @@ FORMATION_GEM_POS = 33
 # curated state. Test scripts must never write there (that is how dozens of
 # vsi*/guest_* roles ended up in data/pkq.db).
 LIVE_PORT = 12381
+
+
+def read_family_row(r: "Reader") -> dict:
+    """Consume one PM_FamilyInfo::update row (no leading noUnion byte).
+
+    Order from TK_UnionManager's decompiled `update`: familyID, name, level,
+    createRoleID/Name, ownerRoleID/Name, curNum, activePoints, notice, member
+    count + PM_FamilyMember::create rows, rank, createTime, familyScore,
+    worldRank, slogan, u128 fightPower, crossRank, crossName.
+    """
+    row = {"familyID": r.u32(), "name": r.string(), "level": r.u16(),
+           "createRole": r.u32(), "createName": r.string(),
+           "ownerRole": r.u32(), "ownerName": r.string(),
+           "curNum": r.u16(), "active": r.u32(), "notice": r.string()}
+    row["members"] = [read_family_member_row(r) for _ in range(r.u16())]
+    row["rank"] = r.u32()
+    row["createTime"] = r.u32()
+    row["score"] = r.u32()
+    row["worldRank"] = r.u32()
+    row["slogan"] = r.string()
+    row["power"] = r.u128()
+    row["crossRank"] = r.u32()
+    row["crossName"] = r.string()
+    return row
+
+
+def read_family_member_row(r: "Reader") -> dict:
+    """One PM_FamilyMember::create row (16 fields, 46 bytes + the name)."""
+    return {"roleID": r.u32(), "name": r.string(), "contribution": r.u32(),
+            "leftContributionTime": r.u32(), "userGoldTime": r.u32(),
+            "title": r.u8(), "isMale": r.u8(), "online": r.u8(),
+            "level": r.u16(), "power": r.u128(),
+            "familyTitle": r.u8(), "joinTime": r.u32(),
+            "weakContribution": r.u32(), "warShipTime": r.u8(),
+            "headID": r.u32(), "offlineTime": r.u32()}
+
+
+def read_family_summary_row(r: "Reader") -> dict:
+    """One PM_FamilySummary::create row, the list row of 0x33fa."""
+    return {"familyID": r.u32(), "name": r.string(), "ownerName": r.string(),
+            "curNum": r.u16(), "level": r.u16(), "rank": r.u32(),
+            "notice": r.string(), "isRequest": r.u8(), "ownerRole": r.u32(),
+            "worldRank": r.u32(), "slogan": r.string(), "power": r.u128(),
+            "score": r.u32(), "crossRank": r.u32(), "serverID": r.u16()}
+
+
+def read_karos_info(r: "Reader") -> dict:
+    """PM_KarosManager::sc_carlos_info @0x140ecf8.
+
+    u16 canBattleTime, u16 curBuyTimes, u16 buyLeft, u16 planeLevel,
+    u16 n + n x u32 owned mines, u32 winNeedRes, u8 punishState, u32 punishTime.
+    """
+    info = {"battles": r.u16(), "curBuy": r.u16(), "buyLeft": r.u16(),
+            "plane": r.u16()}
+    info["mines"] = [r.u32() for _ in range(r.u16())]
+    info["winNeed"] = r.u32()
+    info["punishState"] = r.u8()
+    info["punishTime"] = r.u32()
+    return info
+
+
+def read_fight_block(r: "Reader") -> dict:
+    """The structDatas block: fighters, action stream, result byte."""
+    block = {"fighters": []}
+    for _ in range(r.u16()):
+        block["fighters"].append({
+            "uid": r.u64(), "type": r.u16(), "slot": r.u8(),
+            "hp": r.u64(), "maxHp": r.u64(), "attack": r.u64(),
+            "speed": r.u64(), "pos": r.u16(), "pos2": r.u16(),
+            "camp": r.u8(), "_1": r.u8(), "_2": r.u8(),
+            "harm": r.u32(), "extra": r.u64()})
+    block["actions"] = r.u32()
+    block["win"] = r.u8()
+    return block
 
 
 def refuse_live_port(*ports):
@@ -4701,6 +4818,242 @@ def run(port: int, account: str) -> bool:
         and karos["punishState"] == 0 and karos["punishTime"] == 0
         and kar.pos == len(kar.data),
         f"karos={karos} consumed={kar.pos}/{len(kar.data)}")
+
+    # 28r. 公会 closed loop, part 1: the cost probe and the create.
+    # cs_family_create_consume 0x3409 -> 0x340a is two u32 (getNeedCoin/getNeedGold
+    # at TK_UnionManager+0xe0/+0xe4); TK_LayerUnionCreate compares 金币+钻石 against
+    # the second one before it sends cs_family_create with `payWithDiamond = true`.
+    cost = Reader(client.call(CMD_FAMILY_CREATE_CONSUME).payload)
+    need_coin, need_gold = cost.u32(), cost.u32()
+    failures += not step(
+        "cs_family_create_consume quotes the create price",
+        need_coin == FAMILY_CREATE_COIN and need_gold == FAMILY_CREATE_DIAMOND
+        and cost.pos == len(cost.data),
+        f"coin={need_coin} diamond={need_gold}")
+
+    # A fresh role has no 金币, so fund the create through the test-only mail
+    # channel instead of depending on what the earlier steps earned.
+    mail_draw(client, mail_grant(client, MAIL_BOX, 0, "guild fund", 20007,
+                                 FAMILY_CREATE_COIN))
+    # An interrupted earlier run could have left the role in a guild; leave it so
+    # the create is measurable. A role with no guild answers status 1.
+    leftover = Reader(client.call(CMD_FAMILY_LEAVE).payload).u8()
+    guild_name = "公会" + account[:6]
+    name_bytes = guild_name.encode()
+    create_body = struct.pack(">H", len(name_bytes)) + name_bytes + bytes([1])
+    created = Reader(client.call(CMD_FAMILY_CREATE, create_body).payload)
+    create_status = created.u8()
+    guild = read_family_row(created)
+    create_request = created.u32()
+    failures += not step(
+        "cs_family_create opens the guild and answers the whole family row",
+        leftover in (FAMILY_LEAVE_OK, 1) and create_status == FAMILY_CREATE_OK
+        and guild["familyID"] > 0 and guild["name"] == guild_name
+        and guild["level"] == 1 and guild["createRole"] == role_id
+        and guild["ownerRole"] == role_id and guild["ownerName"] == role_name
+        and guild["createName"] == role_name and guild["curNum"] == 1
+        and len(guild["members"]) == 1
+        and guild["members"][0]["roleID"] == role_id
+        and guild["members"][0]["name"] == role_name
+        and guild["members"][0]["familyTitle"] == FAMILY_TITLE_OWNER
+        and guild["members"][0]["online"] == 1
+        and guild["members"][0]["power"] > 0
+        and guild["power"] == guild["members"][0]["power"]
+        and create_request == 0 and created.pos == len(created.data),
+        f"status={create_status} guild={ {k: v for k, v in guild.items() if k != 'members'} } "
+        f"members={guild['members']} consumed={created.pos}/{len(created.data)}")
+
+    # 28r'. The loading probe now takes the in-guild branch: noUnion 0, the same
+    # row, and the u32 request id at the end.
+    fam = Reader(client.call(CMD_FAMILY_INFO).payload)
+    no_union = fam.u8()
+    family_now = read_family_row(fam)
+    request_id = fam.u32()
+    failures += not step(
+        "cs_family_get_info answers the guild the role just created",
+        no_union == 0 and family_now["familyID"] == guild["familyID"]
+        and family_now["name"] == guild_name and family_now["curNum"] == 1
+        and [m["roleID"] for m in family_now["members"]] == [role_id]
+        and request_id == 0 and fam.pos == len(fam.data),
+        f"noUnion={no_union} id={family_now['familyID']} cur={family_now['curNum']} "
+        f"consumed={fam.pos}/{len(fam.data)}")
+
+    # 28s. cs_family_get_member_list 0x3445 -> 0x3446 (TK_NodeUnionRank's popup):
+    # `u32` echo, `u16 n`, then n PM_FamilyMember rows.
+    members = Reader(client.call(CMD_FAMILY_MEMBER_LIST,
+                                struct.pack(">I", role_id)).payload)
+    echo = members.u32()
+    rows = [read_family_member_row(members) for _ in range(members.u16())]
+    failures += not step(
+        "cs_family_get_member_list lists the guild's members",
+        echo == role_id and [row["roleID"] for row in rows] == [role_id]
+        and members.pos == len(members.data),
+        f"echo={echo} rows={rows} consumed={members.pos}/{len(members.data)}")
+
+    # 28t. A second account lists the guild and joins it. The list only answers a
+    # role without a guild (TK_LayerCreateUnionList is the 创建/加入 page), and the
+    # row is one PM_FamilySummary::create.
+    guest_account = account + "g"
+    guest = Client(port)
+    guest_name = guest_account.encode()
+    gr = Reader(guest.call(CMD_LOGIN,
+                           struct.pack(">H", len(guest_name)) + guest_name).payload)
+    guest_code = gr.u16()
+    gr.u8(); gr.u8(); gr.u8(); gr.string()
+    guest_role = gr.u64()
+    Reader(guest.call(CMD_ROLE_INFO).payload)
+    guest_left = Reader(guest.call(CMD_FAMILY_LEAVE).payload).u8()
+    guest_list = Reader(guest.call(CMD_FAMILY_GET_LIST,
+                                   struct.pack(">BHH", 0, 0, 10)).payload)
+    list_type, list_end, list_count = guest_list.u8(), guest_list.u8(), guest_list.u16()
+    list_rows = [read_family_summary_row(guest_list) for _ in range(list_count)]
+    my_row = next((row for row in list_rows if row["familyID"] == guild["familyID"]), None)
+    failures += not step(
+        "cs_family_get_list offers another account the guild",
+        guest_code == 1 and guest_role > 0 and guest_left in (FAMILY_LEAVE_OK, 1)
+        and list_type == 0 and list_end == 1 and my_row is not None
+        and my_row["name"] == guild_name and my_row["ownerRole"] == role_id
+        and my_row["curNum"] == 1 and my_row["serverID"] == 1
+        and guest_list.pos == len(guest_list.data),
+        f"code={guest_code} role={guest_role} left={guest_left} type={list_type} "
+        f"end={list_end} rows={list_rows} consumed={guest_list.pos}/{len(guest_list.data)}")
+
+    joined = Reader(guest.call(CMD_FAMILY_REQUEST_JOIN,
+                               struct.pack(">I", guild["familyID"])).payload)
+    join_status, join_flag = joined.u8(), joined.u8()
+    join_request, join_family = joined.u32(), joined.u32()
+    failures += not step(
+        "cs_family_request_join joins the guild (single-player auto-approval)",
+        join_status == FAMILY_JOIN_OK and join_flag == 1
+        and join_request == 0 and join_family == guild["familyID"]
+        and joined.pos == len(joined.data),
+        f"status={join_status} flag={join_flag} family={join_family} "
+        f"consumed={joined.pos}/{len(joined.data)}")
+
+    # 28t'. The owner's next info frame has both members, and the guest's own frame
+    # has the guild too.
+    owner_view = Reader(client.call(CMD_FAMILY_INFO).payload)
+    owner_view.u8()
+    owner_family = read_family_row(owner_view)
+    owner_view.u32()  # the request id TK_UnionManager+0xdc
+    guest_view = Reader(guest.call(CMD_FAMILY_INFO).payload)
+    guest_no_union = guest_view.u8()
+    guest_family = read_family_row(guest_view)
+    guest_view.u32()
+    member_ids = sorted(member["roleID"] for member in owner_family["members"])
+    failures += not step(
+        "the member rows follow a join for both accounts",
+        owner_family["curNum"] == 2 and member_ids == sorted([role_id, guest_role])
+        and guest_no_union == 0 and guest_family["familyID"] == guild["familyID"]
+        and guest_family["curNum"] == 2
+        and sorted(member["familyTitle"] for member in owner_family["members"]) == [0, 1]
+        and owner_view.pos == len(owner_view.data)
+        and guest_view.pos == len(guest_view.data),
+        f"owner cur={owner_family['curNum']} members={member_ids} "
+        f"guest noUnion={guest_no_union} cur={guest_family['curNum']}")
+
+    # 28u. A member (not the owner) leaves: the guild survives with one row, and
+    # the owner's disband wipes it. sc_family_leacve answers status 0 plus the
+    # (now empty) family row.
+    guest_leave = Reader(guest.call(CMD_FAMILY_LEAVE).payload)
+    guest_leave_status = guest_leave.u8()
+    guest_leave.u8()  # +0x08, read and unused by sc_family_leacve
+    guest_left_view = read_family_row(guest_leave)
+    after_leave = Reader(client.call(CMD_FAMILY_INFO).payload)
+    after_leave.u8()
+    after_leave_family = read_family_row(after_leave)
+    failures += not step(
+        "a member's cs_family_leacve leaves the guild standing",
+        guest_leave_status == FAMILY_LEAVE_OK and guest_left_view["familyID"] == 0
+        and after_leave_family["familyID"] == guild["familyID"]
+        and after_leave_family["curNum"] == 1
+        and [m["roleID"] for m in after_leave_family["members"]] == [role_id],
+        f"status={guest_leave_status} left_id={guest_left_view['familyID']} "
+        f"cur={after_leave_family['curNum']}")
+    guest.close()
+
+    disband = Reader(client.call(CMD_FAMILY_LEAVE).payload)
+    disband_status = disband.u8()
+    disband.u8()  # +0x08
+    disband_row = read_family_row(disband)
+    gone = Reader(client.call(CMD_FAMILY_INFO).payload).u8()
+    failures += not step(
+        "the owner's cs_family_leacve disbands the guild and the probe reads no union",
+        disband_status == FAMILY_LEAVE_OK and disband_row["familyID"] == 0
+        and gone == 1 and disband.pos == len(disband.data),
+        f"status={disband_status} row={disband_row['familyID']} probe={gone}")
+
+    # 28v. 飞机 state machine: sign -> attack -> refuse -> unrequest. The counters
+    # live in the `karos` row (schema v34); 0x39d2 carries the remaining challenges
+    # as a u32 into PM_KarosManager+0x240.
+    sign = Reader(client.call(CMD_KAROS_SIGN).payload)
+    sign_status, sign_battles = sign.u8(), sign.u32()
+    sign_again = Reader(client.call(CMD_KAROS_SIGN).payload)
+    sign_again_status, sign_again_battles = sign_again.u8(), sign_again.u32()
+    failures += not step(
+        "cs_carlos_sign takes the sign-up once and reports the challenges left",
+        sign_status == KAROS_SIGN_OK and sign_battles == KAROS_BATTLES_PER_DAY
+        and sign_again_status == KAROS_SIGN_ALREADY
+        and sign_again_battles == KAROS_BATTLES_PER_DAY
+        and sign.pos == len(sign.data) and sign_again.pos == len(sign_again.data),
+        f"first={sign_status}/{sign_battles} second={sign_again_status}/{sign_again_battles}")
+
+    attack = Reader(client.call(CMD_KAROS_ATTACK,
+                                struct.pack(">IIB", 0, 1, KAROS_TEST_MINE)).payload)
+    attack_status = attack.u8()
+    attack_flag = attack.u16()
+    attack_block = read_fight_block(attack)
+    failures += not step(
+        "cs_carlos_attack answers a real fight block against the mine's defender",
+        attack_status in (KAROS_ATTACK_WIN, KAROS_ATTACK_LOSE)
+        and attack_flag == KAROS_TEST_MINE
+        and len(attack_block["fighters"]) == 3
+        and [u["slot"] for u in attack_block["fighters"]] == [1, 0xFF, 0xFF]
+        and [u["camp"] for u in attack_block["fighters"]] == [0, 1, 1]
+        and all(u["harm"] == 0 for u in attack_block["fighters"])
+        and attack_block["actions"] == 0
+        and attack_block["win"] == (1 if attack_status == KAROS_ATTACK_WIN else 0)
+        and attack.pos == len(attack.data),
+        f"status={attack_status} mine={attack_flag} win={attack_block['win']} "
+        f"consumed={attack.pos}/{len(attack.data)}")
+
+    karos_after = Reader(client.call(CMD_KAROS_INFO).payload)
+    karos_now = read_karos_info(karos_after)
+    captured = karos_now["mines"] == [KAROS_TEST_MINE]
+    failures += not step(
+        "the attack spends one challenge and a win takes the mine",
+        karos_now["battles"] == KAROS_BATTLES_PER_DAY - 1
+        and karos_now["buyLeft"] == KAROS_BUY_MAX
+        and (captured if attack_status == KAROS_ATTACK_WIN else karos_now["mines"] == [])
+        and karos_after.pos == len(karos_after.data),
+        f"karos={karos_now} status={attack_status} consumed={karos_after.pos}/"
+        f"{len(karos_after.data)}")
+
+    own_mine = KAROS_ATTACK_BAD_TARGET if attack_status == KAROS_ATTACK_WIN else None
+    if captured:
+        own_mine = Reader(client.call(CMD_KAROS_ATTACK,
+                                      struct.pack(">IIB", role_id, 1,
+                                                  KAROS_TEST_MINE)).payload).u8()
+    unknown_mine = Reader(client.call(CMD_KAROS_ATTACK,
+                                      struct.pack(">IIB", 0, 1, 250)).payload).u8()
+    failures += not step(
+        "the attack is refused for a mine the role already holds and an unknown id",
+        unknown_mine == KAROS_ATTACK_BAD_TARGET
+        and (own_mine == KAROS_ATTACK_BAD_TARGET if captured else True),
+        f"own={own_mine} unknown={unknown_mine} captured={captured}")
+
+    unrequest = Reader(client.call(CMD_KAROS_UNREQUEST).payload)
+    unrequest_status = unrequest.u8()
+    unrequest_again = Reader(client.call(CMD_KAROS_UNREQUEST).payload).u8()
+    attack_unsigned = Reader(client.call(CMD_KAROS_ATTACK,
+                                         struct.pack(">IIB", 0, 1,
+                                                     KAROS_TEST_MINE)).payload).u8()
+    failures += not step(
+        "cs_carlos_unrequest clears the sign-up and re-arms the attack gate",
+        unrequest_status == KAROS_UNREQUEST_OK and unrequest_again == 0
+        and attack_unsigned == KAROS_ATTACK_NOT_SIGNED
+        and unrequest.pos == len(unrequest.data),
+        f"unrequest={unrequest_status}/{unrequest_again} attack={attack_unsigned}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
