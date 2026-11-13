@@ -9107,7 +9107,7 @@ vertical_slice 215 ×2（vs1/vs2；另跑 vs3 也全绿）  persistence_check 16
 2. **飞机阶梯** `cs_carlos_info` 0x39d7 → 0x39d8。`PM_KarosManager::sc_carlos_info`
    读 `u16 canBattleTime, u16 curBuyTimes, u16 buyLeft, u16 planeLevel,
    u16 n + n×u32 mines, u32 winNeedRes, u8 punishState, u32 punishTime`；
-   本服回 `3/0/3/1/0/0/0/0`，共 **19B**。
+   本服回 `3/0/3/1/0/0/0/0`，共 **19B**；这是占位阶梯，飞机报名/攻击尚未实现。
 3. **龙穴面板入口** `cs_carlos_relic_self` 0x3a23 → 0x3a24。按
    `PM_Carlos_Player::update` 写全 roleID/serverID、四个坐标、四个 u8、
    name、u128 power、level/speed/skillN，再补两个协议尾部 u32，共 **68B**。

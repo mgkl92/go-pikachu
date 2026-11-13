@@ -102,6 +102,10 @@ else              { cs_family_get_member_power(); cs_family_worship_limit(); cs_
 | 8 | u32 | `punishTime` (+0x214) |
 
 服务端本切片发 `3 / 0 / 3 / 1 / 0 / 0 / 0 / 0`，总长 **19B**。
+
+> 这组数字是**占位阶梯**：本服没有飞机实体，`cs_carlos_sign` / `cs_carlos_attack`
+> 仍未实现，所以页面能读到次数但还不能真正开战。等 M25 做飞机状态机时再把
+> `canBattleTime` / `buyLeft` 接到真实计数上。
 `PM_KarosManager::getCanBattleTime()` 读的就是这个字段；机场页默认停在龙穴报名页，
 本次没有单独切到飞机 tab 读数字，协议层由 28q 验证。
 
