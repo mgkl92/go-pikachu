@@ -174,6 +174,12 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
                             KAROS_DEFENDER_POS,
+                            CMD_KAROS_MOVE, CMD_KAROS_MOVE_STOP,
+                            KAROS_MOVE_OK, KAROS_MOVE_MINE, KAROS_MOVE_REFUSED,
+                            KAROS_TRAVEL_WAIT, KAROS_COLLECT_WAIT,
+                            KAROS_GAS_PER_SECOND, KAROS_AIRCRAFT_ID, CMD_KAROS_MINE_DETAIL,
+                            read_carlos_player_row,
+                            read_karos_update, SC_KAROS_SELF, SC_KAROS_UPDATE,
                             read_family_row, read_karos_info, read_fight_block,
                             read_karos_war_info, read_carlos_player_row)
 
@@ -3651,7 +3657,13 @@ def main() -> int:
             and [(m["targID"], m["posX"], m["posY"]) for m in war["mines"]]
             == KAROS_MINE_SPOTS
             and all(m["gas"] == KAROS_MINE_GAS for m in war["mines"])
-            and war["players"] == [] and war["bombs"] == 0
+            # The players list carries my own craft: PM_LayerKarosMain::init makes
+            # one node per row and marks mine as ours, so it cannot be empty.
+            and len(war["players"]) == 1
+            and war["players"][0]["roleID"] == role_id
+            and (war["players"][0]["startX"], war["players"][0]["startY"])
+            == KAROS_ATTACKER_POS
+            and war["bombs"] == 0
             and plane["roleID"] == role_id and plane["serverID"] == 1
             and plane["type"] == KAROS_PLAYER_TYPE_ATTACKER
             and plane["blood"] == KAROS_PLANE_BLOOD
@@ -3683,6 +3695,52 @@ def main() -> int:
             f"buy={buy_status}/{buy_times}/{buy_left} "
             f"battles {info['battles']} -> {info_bought['battles']} ack={ack.payload!r}")
 
+        # 飞过去采一矿: the position is session state, but the capture it ends in is
+        # a `karos` column, so this is the part a SIGKILL has to preserve.
+        client.call(CMD_VERSION)  # drain the ack step's pushes
+        client.pushes.clear()
+        move = Reader(client.call(CMD_KAROS_MOVE,
+                                  struct.pack(">B", KAROS_MOVE_MINE)).payload).u8()
+        client.call(CMD_VERSION)
+        move_self = next((p for p in client.pushes if p.cmd == SC_KAROS_SELF), None)
+        moving = None
+        if move_self is not None:
+            moving = read_carlos_player_row(Reader(move_self.payload))
+        target_spot = [s_ for s_ in KAROS_MINE_SPOTS if s_[0] == KAROS_MOVE_MINE][0]
+        time.sleep(KAROS_TRAVEL_WAIT)
+        client.pushes.clear()
+        arrival_ack = client.call(CMD_KAROS_OWN_MINE,
+                                  struct.pack(">B", KAROS_MOVE_MINE))
+        client.call(CMD_VERSION)
+        landed_self = next((p for p in client.pushes if p.cmd == SC_KAROS_SELF), None)
+        landed = None
+        if landed_self is not None:
+            landed = read_carlos_player_row(Reader(landed_self.payload))
+        landed_update = next((p for p in client.pushes if p.cmd == SC_KAROS_UPDATE), None)
+        landed_mines = read_karos_update(landed_update.payload)["mines"] \
+            if landed_update is not None else []
+        time.sleep(KAROS_COLLECT_WAIT)
+        war_mined = read_karos_war_info(
+            Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload))
+        mined = next((m for m in war_mined["mines"]
+                      if m["targID"] == KAROS_MOVE_MINE), None)
+        failures += not step(
+            "cs_carlos_mov flies the plane and the arrival poll takes the mine",
+            move == KAROS_MOVE_OK and moving is not None
+            and moving["fly"] == KAROS_AIRCRAFT_ID
+            and (moving["startX"], moving["startY"]) == KAROS_ATTACKER_POS
+            and (moving["endX"], moving["endY"]) == (target_spot[1], target_spot[2])
+            and len(arrival_ack.payload) == 0
+            and landed is not None and landed["fly"] == KAROS_AIRCRAFT_ID
+            and (landed["startX"], landed["startY"]) == (target_spot[1], target_spot[2])
+            and [m["targID"] for m in landed_mines] == [KAROS_MOVE_MINE]
+            and landed_mines[0]["owner"] == KAROS_OWNER_MINE
+            and mined is not None and mined["owner"] == KAROS_OWNER_MINE
+            and mined["aGas"] >= KAROS_GAS_PER_SECOND * KAROS_COLLECT_WAIT
+            and mined["ownSec"] > 0,
+            f"move={move} moving={moving} landed={landed} "
+            f"mines={landed_mines} mined={mined}")
+
         con = sqlite3.connect(args.db)
         stored_karos = con.execute(
             "SELECT battles_used, sign, mine, mine_until FROM karos WHERE role_id = ?",
@@ -3693,6 +3751,11 @@ def main() -> int:
         server.start()
         client = login(args.port, account)
         info_after = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+        respawned = read_carlos_player_row(Reader(client.call(CMD_KAROS_SELF).payload))
+        war_respawned = read_karos_war_info(
+            Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload))
+        kept = [m["targID"] for m in war_respawned["mines"]
+                if m["owner"] == KAROS_OWNER_MINE]
         resign = Reader(client.call(CMD_KAROS_SIGN).payload).u8()
         unrequest = Reader(client.call(CMD_KAROS_UNREQUEST).payload).u8()
         unsigned_attack = Reader(client.call(
@@ -3704,13 +3767,22 @@ def main() -> int:
             "the plane record survives a SIGKILL and clears on cs_carlos_unrequest",
             stored_karos is not None and stored_karos[0] == 1
             and stored_karos[1] == 1
+            and stored_karos[2] == KAROS_MOVE_MINE
+            and stored_karos[3] > int(time.time())
+            # The plane itself is session state: a new session spawns at A and
+            # reports the capture through the mine row, not through the craft.
+            and (respawned["startX"], respawned["startY"]) == KAROS_ATTACKER_POS
+            and respawned["targetID"] == 0
+            and respawned["fly"] == KAROS_AIRCRAFT_ID
+            and kept == [KAROS_MOVE_MINE]
             and info_after["battles"] == info_bought["battles"]
             and info_after["curBuy"] == 1
             and resign == KAROS_SIGN_ALREADY
             and unrequest == KAROS_UNREQUEST_OK
             and unsigned_attack == KAROS_ATTACK_NOT_SIGNED
             and sign_again == KAROS_SIGN_OK,
-            f"db={stored_karos} info={info_after} resign={resign} "
+            f"db={stored_karos} info={info_after} respawned={respawned} "
+            f"kept={kept} resign={resign} "
             f"unrequest={unrequest} attack={unsigned_attack} sign={sign_again}")
 
     finally:

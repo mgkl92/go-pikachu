@@ -631,6 +631,65 @@ inline constexpr uint8_t kKarosPlaneBlood = 100;
 // with attackerNum or defenderNum depending on it, so a single-player session
 // always sits on the attacking side.
 inline constexpr uint8_t kKarosPlayerTypeAttacker = 1;
+// 移动. cs_carlos_mov 0x39e6 = one u8 mine id (PM_NodeResoucePoint::onGoClick),
+// reply sc_carlos_move 0x39e7 = one u8: 3 prints text 20000604 (不可前往) and every
+// other value is silent, and PM_LayerKarosMain's own case 0x39e7 only flips
+// `setWillNeedShow(1)` on my craft node.
+//   cs_carlos_mov_stop 0x39f1 -> 0x39f2  body empty, reply empty (stub returns 1)
+// The flight itself is animated by the client from the player row: ticktime()
+// interpolates start -> end over `distance / speed` seconds counted from
+// startSec, so moving my plane means re-sending sc_carlos_self 0x39e5 (myPlayer)
+// plus sc_carlos_update 0x39ec with my id, which makes PM_LayerKarosMain call
+// upDatePlane() and recompute the node's duration.
+// The `fly` byte of a PM_Carlos_Player row is NOT a flight flag: getFly() returns
+// it (+0x90) and PM_NodeKarosAirCraft::setData feeds it to
+// PM_KarosManager::getAirCraftTempleteByID, which is the aircraft table of
+// xml/item/megaaircraft.xml (Id 1 滑翔机 speed 60, 2 直升机 78, ...). Zero means "no
+// template", and setTemplete then dereferences the null template and takes the
+// client down. So every row carries a real aircraft id; the 走路 animation is
+// implied by start != end plus startSec.
+inline constexpr uint8_t kKarosAircraftId = 1;
+inline constexpr uint16_t kCmdKarosMove = 0x39E6;
+inline constexpr uint16_t kScKarosMove = 0x39E7;
+inline constexpr uint16_t kCmdKarosMoveStop = 0x39F1;
+inline constexpr uint16_t kScKarosMoveStop = 0x39F2;
+inline constexpr uint8_t kKarosMoveOk = 0;
+inline constexpr uint8_t kKarosMoveRefused = 3;
+// sc_carlos_update 0x39ec @0x14126b0: u16 n + n x {u32 roleID, u32 serverID,
+// PM_Carlos_Player::updatePart}, then u16 n + n x {u8 targID,
+// PM_Carlos_Mine::updatePart}. Both parts are the full row minus its key, and the
+// layer walks them to call upDatePlane() / updateRes(), which is the only path
+// that moves a sprite already on the map.
+inline constexpr uint16_t kScKarosUpdate = 0x39EC;
+// 矿详情. cs_carlos_mine_detail 0x39e2 = one u8 mine id, and ticktime() sends it
+// the moment a flight animation ends (that is the only automatic arrival signal the
+// client gives us). The reply PM_LayerKarosMain's case 0x39e3 reads:
+//   u8 targID, PM_Carlos_Mine::updatePart (27B), u8 (read and unused),
+//   u16 n + n x {u32 roleID, u32 serverID, PM_Carlos_Player::updatePart}  attackers,
+//   u16 n + n x {the same}                                                defenders,
+// and then creates PM_LayerKarosRab (the 抢夺 panel) with setMine(id, owner).
+inline constexpr uint16_t kCmdKarosMineDetail = 0x39E2;
+inline constexpr uint16_t kScKarosMineDetail = 0x39E3;
+// 采集: standing on a mine fills its aGas at this rate (resource units per
+// second), and `kKarosWinNeedRes` is the HUD's denominator, so one held mine
+// fills the bar in `kKarosWinNeedRes / kKarosGasPerSecond` seconds.
+inline constexpr uint32_t kKarosGasPerSecond = 50;
+// Flight time floor. travel = distance / kKarosPlaneSpeed, but never under this,
+// so a hop between two neighbouring mines is still visible.
+inline constexpr uint32_t kKarosTravelMinSeconds = 2;
+// 飞机战场里的位置. Session state, not a role column: the map is re-entered from the
+// spawn point, and none of the client's frames carry a "where am I" that would
+// survive a restart anyway. `target` is the mine we are flying to and `arrive_at`
+// the second the server lets the arrival through; `at_mine`/`arrived_at` drive the
+// aGas ramp the HUD's 资源 bar reads.
+struct KarosPlaneState {
+  uint16_t x = kKarosAttackerPosX;
+  uint16_t y = kKarosAttackerPosY;
+  uint8_t target = 0;       // mine targID being flown to, 0 = idle
+  uint8_t at_mine = 0;      // mine we stand on, 0 = none
+  uint32_t arrive_at = 0;   // unix seconds; 0 = no flight in progress
+  uint32_t arrived_at = 0;  // unix seconds we landed, drives aGas
+};
 // sc_carlos_sign status. 0 is 报名成功 (text 20000429 + setIsSign(1)); 5/6/7 are
 // 20000420/20000421/20000422, the only other three with real text. The reply also
 // carries the remaining challenges as a u32 into PM_KarosManager+0x240.
@@ -1645,6 +1704,19 @@ class World {
   void OnKarosSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosOwnMine(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosMove(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosMoveStop(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosMineDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // Lands the plane when its flight is due. Both cs_carlos_mine_detail (the client's
+  // own arrival signal) and cs_carlos_ownMine (the 抢夺 panel's poll) call it, and it
+  // is idempotent: `at_mine` is only set once per flight.
+  bool KarosArriveIfDue(Role* role, uint32_t now);
+  // The war layer only moves a sprite it already has when sc_carlos_update 0x39ec
+  // is what it reads, and only myPlayer (0x39e5) is the truth PM_NodeResoucePoint
+  // compares against, so a move re-sends both.
+  KarosPlaneState& KarosPlane(const Role& role);
+  void PushKarosSelf(SessionState* session);
+  void PushKarosUpdate(SessionState* session);
   void OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -1861,6 +1933,7 @@ class World {
   uint64_t dragon_fights_ = 0;
   // Same for the 飞机 mine fights.
   uint64_t karos_fights_ = 0;
+  std::unordered_map<int64_t, KarosPlaneState> karos_planes_;
   // Restores nanm_ranks_ and the season state; called from the constructor.
   void LoadNanmState();
   void SaveNanmEntry(int64_t role_id);

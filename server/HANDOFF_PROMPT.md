@@ -9,7 +9,7 @@
 ```text
 接手 pkq-server：《去吧皮卡丘》v9.7.1 的 C++20 单机服务端（协议 framing、SQLite、真机联调）。
 M6→M24 落地 + 批 4 的四个自建模块（家园主城 / 家园种植 / 龙穴含写操作 / 公会 + 飞机），
-schema v34；dispatch switch 里 **113 个真实现 case**（含 version/heartbeat），
+schema v34；dispatch switch 里 **116 个真实现 case**（含 version/heartbeat），
 其余 ~1227 条走零值桩（generated_handlers.cpp 里共 1295 条注册）。工作区干净。
 真机验过的线：登录/62 字段快照/顶栏四推、世界BOSS、邮件、商店与买体力、道馆 4/4、
 竞技场 13.1–13.5、引导状态、道具增量同步 0x2975/0x2976、新签到切片 1–3、任务切片 1–5
@@ -35,14 +35,14 @@ tools/frida_send_probe.py（抓出帧：cmd/期望应答/长度/body/调用者�
 frida 偏移 = Ghidra vaddr − 0x100000；NativeFunction 只能在 Interceptor.onEnter 里调
 （JS 线程调会 fault，症状是 access violation accessing 0x1）。
 
-基线（动手前、提交前都必须全绿；本轮刚跑过：236×2、173）：
+基线（动手前、提交前都必须全绿；本轮刚跑过：240×2、174）：
   cd server && cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
   rm -f /tmp/vs.db && ./build/pkq-server --port 12384 --http-ports 12480 \
     --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-  python3 tools/vertical_slice.py 12384 vs1   # 236 条
-  python3 tools/vertical_slice.py 12384 vs2   # 236 条，同一个 db 换账号（同账号重跑会 fail，正常）
+  python3 tools/vertical_slice.py 12384 vs1   # 240 条
+  python3 tools/vertical_slice.py 12384 vs2   # 240 条，同一个 db 换账号（同账号重跑会 fail，正常）
   pkill -f "port 12384"
-  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十三阶段 173 条
+  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十三阶段 174 条
 两个脚本都拒绝 12381（手机在用的库）。
 
 硬环境（2026-11-12 16:0x）：

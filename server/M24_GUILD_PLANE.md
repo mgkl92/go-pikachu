@@ -1,6 +1,6 @@
 # M24 公会 / 飞机（TK_UnionManager + PM_KarosManager）
 
-> 状态：**切片 3 已落地（飞机战场真机渲染）**。
+> 状态：**切片 4 已落地（飞机战场能动了：移动 / 到达 / 矿详情 / 资源条）**。
 > 切片 1（`ca77568`）只补了「客户端要什么」的两帧真值；切片 2 建了 schema v33 的
 > `guild` / `guild_member` 与 v34 的 `karos`，把公会做成「探测 → 报价 → 创建 → 列表 →
 > 加入 → 成员页 → 退出/解散」的闭环（7 条 `cs_family_*`），把飞机做成
@@ -10,9 +10,13 @@
 > 的 status 1 会自己弹 `PM_LayerKarosOpen`，那一层发 0x39e4、收 0x39e5 就建战场；
 > 5 座矿点用 `xml/item/megamine.xml` 的 5 个模板（targID 只能 1..5，否则客户端
 > 空指针），并且顺手修了「0x39d8 的 u32 列表其实是买价不是矿」这个语义错误。
-> 协议级断言：`tools/vertical_slice.py` 28p–28z（当前总计 **236 条 ×2**）、
-> `tools/persistence_check.py` 阶段 42/43（**173 条**）。
-> 真机：`artifacts/karos_war_20261113.png`（海图 + 5 座岛 + 资源 0/3000 + 倒计时）。
+> 切片 4（§10）让战场动起来：0x39e6 移动 + 0x39e2 矿详情 + 0x39f1 停 + 0x39ec 推送，
+> 并且修掉两个会崩客户端的坑——`fly` 字节其实是飞机模板 id（发 0 崩在
+> `PM_NodeKarosAirCraft::setTemplete`），0x39e0 的 players 表必须含自己那架。
+> 协议级断言：`tools/vertical_slice.py` 28p–28z''（当前总计 **240 条 ×2**）、
+> `tools/persistence_check.py` 阶段 42/43（**174 条**）。
+> 真机：`artifacts/karos_war_20261113.png`（海图 + 5 座岛 + 资源 0/3000 + 倒计时），
+> 本轮的矿采集环 + 归属角标见 §10.5。
 > 客户端入口结论（切片 1，不变）：主城公会按钮从「等级:0 公会」变成「公会」；客户端
 > 加载完成后自己发 `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9；
 > 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染；**龙穴面板 `PM_LayerDragonMain` 仍崩在
@@ -454,10 +458,114 @@ u32 winNeedRes, u8 punishState, u32 punishTime`。那个 n×u32 填的是
   飞机页）、`tools/frida_karos_send.py`（在客户端里发任意 karos 帧，
   用 `PM_FunctionManager`/`SocketRequest` 的既有管线）。
 
-### 9.6 这一刀还没做
+### 9.6 这一刀还没做（切片 4 已补掉前两条）
 
 - `cs_carlos_mov` 0x39e6（u8 矿 id，移动）与 `cs_carlos_ownMine` 的推送
   `0x39f1 sc_carlos_update`：没有移动就没有「到达」，矿的 `nowGas/aGas` 一直是 0。
 - `cs_carlos_mine_detail`（点矿出来的矿详情面板）、`cs_carlos_use_plane_skill` 0x3a08、
   `cs_carlos_plane_uplevel` 0x39d3（升级飞机）、`cs_carlos_role_dtl`。
 - 真人对手：0x39e0 的 players 表恒空，所以战场里只有自己一架飞机。
+
+---
+
+## 10. 切片 4：让战场动起来（2026-11-13，无 schema 变更）
+
+切片 3 的战场是张静态图：5 座矿、倒计时、`资源 0/3000` 都在，但飞机不动、矿也不产。
+这一刀把「点矿 → 飞过去 → 占矿 → 资源条涨」跑通，代价是挖出两个**会崩客户端**的坑。
+
+### 10.1 两帧一次移动
+
+```
+cs_carlos_mov 0x39e6        u8 矿 id        -> 0x39e7  u8 status（3 = 不可前往）
+cs_carlos_mov_stop 0x39f1   空              -> 0x39f2  空（客户端 parser 是 stub）
+cs_carlos_mine_detail 0x39e2 u8 矿 id       -> 0x39e3  u8 targID + 矿 updatePart(26B)
+                                                        + u8（读后不用）
+                                                        + u16 n + n x 玩家（攻）
+                                                        + u16 n + n x 玩家（守）
+推送 0x39e5 sc_carlos_self   我方飞机整行 + 空技能表
+推送 0x39ec sc_carlos_update u16 n + n x {u32 roleID, u32 serverID, 玩家 updatePart},
+                             u16 n + n x {u8 targID, 矿 updatePart}
+```
+
+- **飞行是客户端自己算的**：`PM_NodeKarosAirCraft::ticktime` 用
+  `getServerTime() - startSec` 跟 `距离 / speed` 比，把 start→end 插值成
+  `CCMoveTo`。所以服务端只需要把「从哪飞到哪 + startSec」写进玩家行，
+  再用 0x39ec 触发 `upDatePlane()` 重算，画面就动了。
+- **到达信号是 0x39e2，不是 0x39ea**：动画结束时 `ticktime` 发的是
+  `cs_carlos_mine_detail`（每座矿只发一次，靠矿的 `lastLook` 字节门控），
+  发完还会 `PM_LayerKarosRab::create()` 建「抢夺」面板。
+  `cs_carlos_ownMine 0x39ea` 只是那个面板 3 s 一次的刷新轮询。
+  两者都进 `World::KarosArriveIfDue()`，所以哪条先到都能落地（幂等）。
+- 「资源」不是客户端算的：矿行的 `aGas` 就是顶部 `资源：x/3000` 的分子，
+  服务端按 `kKarosGasPerSecond = 50`（60 s 采满一矿）随时间累加。
+
+### 10.2 坑一：`fly` 字节是飞机模板 id，不是「飞行中」
+
+`PM_Carlos_Player::updatePart` 把 `u8 fly` 写进 +0x90，而 +0x90 就是
+`getFly()`；`PM_NodeKarosAirCraft::setData` 拿它去
+`PM_KarosManager::getAirCraftTempleteByID(fly)` 查 `xml/item/megaaircraft.xml`
+（Id 1 滑翔机 speed 60、2 直升机 78、3 巡洋舰 96……）。切片 3 把 `fly` 当
+0/1 的布尔发，于是模板查出来是 0，紧接着
+`PM_NodeKarosAirCraft::setTemplete` 解引用空模板 —— 真机堆栈：
+
+```
+F libc  : Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x28
+F DEBUG :   #00 PM_NodeKarosAirCraft::setTemplete+568
+F DEBUG :   #01 PM_NodeKarosAirCraft::setData+312
+F DEBUG :   #02 PM_LayerKarosMain::init+1140
+```
+
+「在飞」这个概念根本不在这一帧里：客户端只比 `start != end` 与 `startSec`。
+现在恒发 `kKarosAircraftId = 1`（滑翔机，正是飞机页显示的「使用中」）。
+
+### 10.3 坑二：0x39e0 的 players 表必须包含自己
+
+`PM_LayerKarosMain::init` 遍历 `PM_KarosManager+0xa0`（= 0x39e0 的 players）
+为**每个**玩家建一个 `PM_NodeKarosAirCraft`，然后才用
+`getMyPlayer()` 的 `roleID + serverID*1e10` 去 `getCraftByID` 把那架标成「我方」。
+切片 3 发的是空表（当时注释还写着「没有第二个玩家」），于是矿画得出来、飞机画不出来：
+0x39ec 里的 `upDatePlane()` 找不到节点，静默什么都不做。现在固定发 1 行——自己。
+
+### 10.4 移动的时序（服务端）
+
+`KarosPlaneState` 是**会话态**（不进 db）：`karos` 表只存 `sign / battles_used /
+mine / mine_until`，位置每次进战场都从 A 点重生（0x39e0 也这么发）。
+
+| 事件 | 服务端动作 |
+|---|---|
+| 0x39e6 收到 | 未报名 → status 3；否则 `target = 矿`、`arrive_at = now + ceil(距离/60)`（最少 2 s），回 status 0 + 推 0x39e5/0x39ec |
+| 0x39e2 / 0x39ea 且已到点 | 飞机坐标贴到矿上、`at_mine` 置位、`aGas` 从此刻开始涨、`mine/mine_until = now+60` 落库 + 推 0x39e5/0x39ec |
+| 0x39ea 且仍站着 | 只续 60 s 的占矿期（不重复落地） |
+| 0x39f1 | 清 target/at_mine，飞机留在原地 |
+
+`kKarosMineOwnSeconds = 60` 与打矿胜利共用同一列，所以「站着采集」和「打赢守军」
+在客户端看来是同一种归属。
+
+### 10.5 真机证据（2026-11-13 本轮）
+
+`PM_LayerKarosMain` 重新渲染（HUD 倒计时 `00:28:37 后结束`、`资源 0/3000`、5 座矿），
+发 0x39e6 到矿 3 之后等落地再发 0x39ea，第三座岛（阿努比斯）立刻出现：
+
+- 青色**环形采集进度**（`PM_NodeResoucePoint` 用 `aGas/gas` 画）
+- 右下角归属角标 `×01`（attackerNum）
+
+``` 
+[world] karos move role=1 mine=3 status=0 travel=6
+[world] karos own mine role=1 mine=3 arrived=1 at=(400,360) gas=0
+```
+
+**未完成**：本轮服务器修好 `fly` / players 表之后，模拟器上的客户端启动变得不稳定
+（红包广告拦在 loading 场景前、连续两次 ANR），「我方飞机精灵出现在图上并真的飞过去」
+这条**没有在本轮真机复现**，只有反编译 + 协议级断言支撑。下次上真机第一件事就是补这张图。
+
+### 10.6 断言
+
+- `vertical_slice.py`：28z（0x39e6 → status 0 + 0x39e5/0x39ec 两帧内容，含
+  start/end 与 `fly == 1` 模板 id）、28z'（0x39e2 整帧 33B + 落地后 0x39ec 只剩矿行
+  且 `owner` 是 1、占矿期 > 0）、28z''（0x39ea 轮询续期 + `aGas` 按 50/s 涨、
+  `0x39f1` 停在原地）。**236 → 240 条 ×2**。
+- `persistence_check.py` 阶段 43 加一条「飞过去 + 落地占矿」，并在重启断言里补
+  「`karos.mine` 落库、但飞机本身从 A 点重生」。**173 → 174 条**。
+- 新工具：`tools/frida_karos_war.py`（清 `PM_KarosManager+0x13c` 这个「提示已弹过」
+  标志再调 `toShowTip`，让战场在第二次探测时也能开——客户端那个提层每次进程只弹一次，
+  容器没打开时也会把标志置上，于是第二次就再也进不去）。

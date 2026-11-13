@@ -507,6 +507,23 @@ KAROS_OWNER_MINE = 1
 KAROS_PLANE_SPEED = 60
 KAROS_PLANE_BLOOD = 100
 KAROS_PLAYER_TYPE_ATTACKER = 1
+CMD_KAROS_MOVE = 0x39E6
+CMD_KAROS_MOVE_STOP = 0x39F1
+SC_KAROS_SELF = 0x39E5
+SC_KAROS_UPDATE = 0x39EC
+KAROS_MOVE_OK = 0
+KAROS_MOVE_REFUSED = 3
+KAROS_MOVE_MINE = 3
+KAROS_GAS_PER_SECOND = 50
+# The `fly` byte of a PM_Carlos_Player row is the aircraft template id of
+# xml/item/megaaircraft.xml (1 = 滑翔机, speed 60), never a flight flag: the client
+# resolves it through getAirCraftTempleteByID and dereferences the result.
+KAROS_AIRCRAFT_ID = 1
+CMD_KAROS_MINE_DETAIL = 0x39E2
+# The move above goes (120, 520) -> (400, 360), i.e. 322 map units / 60 = 6 s of
+# flight, and collection is measured in whole seconds.
+KAROS_TRAVEL_WAIT = 7
+KAROS_COLLECT_WAIT = 2
 KAROS_GOLD_PER_DAMAGE = 10
 KAROS_MINE_OWN_SECONDS = 60
 BADGE_ITEM_ID = 20006
@@ -608,6 +625,41 @@ def read_carlos_mine_row(r: "Reader") -> dict:
             "defenderNum": r.u8(), "gas": r.u32(), "nowGas": r.u32(),
             "aGas": r.u32(), "dGas": r.u32(), "ownSec": r.u32(),
             "posX": r.u16() // 10, "posY": r.u16() // 10}
+
+
+def read_carlos_mine_part(r: "Reader") -> dict:
+    """PM_Carlos_Mine::updatePart: the row above minus its leading targID."""
+    return {"owner": r.u8(), "attackerNum": r.u8(), "defenderNum": r.u8(),
+            "gas": r.u32(), "nowGas": r.u32(), "aGas": r.u32(), "dGas": r.u32(),
+            "ownSec": r.u32(), "posX": r.u16() // 10, "posY": r.u16() // 10}
+
+
+def read_carlos_player_part(r: "Reader") -> dict:
+    """PM_Carlos_Player::updatePart: the row above minus roleID/serverID."""
+    part = {"startX": r.u16() // 10, "startY": r.u16() // 10,
+            "endX": r.u16() // 10, "endY": r.u16() // 10,
+            "fly": r.u8(), "type": r.u8(), "targetID": r.u8(), "blood": r.u8(),
+            "rebornSec": r.u32(), "name": r.string(), "startSec": r.u32(),
+            "power": r.u128(), "level": r.u16(), "speed": r.u16() // 10}
+    part["attrs"] = [(r.u32(), r.u32()) for _ in range(r.u16())]
+    return part
+
+
+def read_karos_update(payload: bytes) -> dict:
+    """sc_carlos_update @0x14126b0: players (keyed) then mines (keyed)."""
+    r = Reader(payload)
+    players = []
+    for _ in range(r.u16()):
+        row = {"roleID": r.u32(), "serverID": r.u32()}
+        row.update(read_carlos_player_part(r))
+        players.append(row)
+    mines = []
+    for _ in range(r.u16()):
+        row = {"targID": r.u8()}
+        row.update(read_carlos_mine_part(r))
+        mines.append(row)
+    return {"players": players, "mines": mines,
+            "done": r.pos == len(r.data)}
 
 
 def read_carlos_player_row(r: "Reader") -> dict:
@@ -746,6 +798,23 @@ class Client:
         body = bytes([0]) + struct.pack(">H", cmd) + payload
         self.sock.sendall(struct.pack(">H", 2 + len(body)) + body)
         response = self._read_response()
+        # What this request's reply is called. It matters here because a few push
+        # frames are also *some* command's reply (0x39E5 sc_carlos_self answers
+        # cs_carlos_self 0x39e4 and is pushed by a move), so the buffering below
+        # must not swallow our own answer.
+        reply_cmd = {0x28A1: 0x28BB,
+                     CMD_GER_BOOK_INFO: 0x5AA3,
+                     CMD_GER_BOOK_RANK: 0x5AA6,
+                     CMD_GER_BOOK_TASK: 0x5AA9,
+                     CMD_GER_BOOK_COMMIT_TASK: 0x5AAB,
+                     CMD_GER_BOOK_TIME_LIMIT_RANK: 0x5ABB,
+                     CMD_GER_BOOK_RANK_REWARD: 0x5AB1,
+                     CMD_GER_BOOK_LIMIT_RANK_REWARD: 0x5ABD,
+                     CMD_GER_BOOK_ABILITY: 0x5AB4,
+                     CMD_HOME_INFO: 0x5142,
+                     CMD_HOME_BUILD: 0x5144}.get(cmd)
+        if reply_cmd is None:
+            reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
         # request (0x2984 full bag, 0x296D item equipment, 0x3B67 team fight
         # power, the world-boss season snapshot 0x3073/0x3084/0x308B that
@@ -769,7 +838,14 @@ class Client:
                                # 攻打/伤害 counters behind its own reply, and 0x3A2F
                                # sc_carlos_relic_update broadcasts the shared island
                                # row to every connected session.
-                               0x3A13, 0x3A2F):
+                               0x3A13, 0x3A2F,
+                               # 0x39E5 sc_carlos_self and 0x39EC sc_carlos_update:
+                               # a 飞机 move re-sends my own plane and the craft/mine
+                               # update, which is the only path that moves a sprite
+                               # the war layer already has.
+                               SC_KAROS_SELF, SC_KAROS_UPDATE):
+            if response.cmd == reply_cmd:
+                break
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -784,19 +860,7 @@ class Client:
         # 宝典 (M20) is the other non-adjacent family: the client's cs_/sc_ pairs
         # skip ids it does not use (0x5AA1->0x5AA3, 0x5AA7->0x5AA9,
         # 0x5AAA->0x5AAB), matching ResponseCommandFor's table.
-        expected = {0x28A1: 0x28BB,
-                    CMD_GER_BOOK_INFO: 0x5AA3,
-                    CMD_GER_BOOK_RANK: 0x5AA6,
-                    CMD_GER_BOOK_TASK: 0x5AA9,
-                    CMD_GER_BOOK_COMMIT_TASK: 0x5AAB,
-                    CMD_GER_BOOK_TIME_LIMIT_RANK: 0x5ABB,
-                    CMD_GER_BOOK_RANK_REWARD: 0x5AB1,
-                    CMD_GER_BOOK_LIMIT_RANK_REWARD: 0x5ABD,
-                    CMD_GER_BOOK_ABILITY: 0x5AB4,
-                    CMD_HOME_INFO: 0x5142,
-                    CMD_HOME_BUILD: 0x5144}.get(cmd)
-        if expected is None:
-            expected = (cmd + 1) & 0xFFFF
+        expected = reply_cmd
         assert response.cmd == expected, \
             f"response cmd 0x{response.cmd:04x} != expected 0x{expected:04x}"
         return response
@@ -5068,7 +5132,16 @@ def run(port: int, account: str) -> bool:
         and all(m["owner"] == 0 and m["ownSec"] == 0 for m in war_info["mines"])
         and all(m["gas"] == KAROS_MINE_GAS and m["defenderNum"] == 1
                 for m in war_info["mines"])
-        and war_info["players"] == [] and war_info["bombs"] == 0
+        # The players list holds *my* craft: PM_LayerKarosMain::init creates one
+        # node per row here and then marks my key as ours, so an empty list renders
+        # the mines but no plane.
+        and len(war_info["players"]) == 1
+        and war_info["players"][0]["roleID"] == role_id
+        and war_info["players"][0]["serverID"] == 1
+        and (war_info["players"][0]["startX"], war_info["players"][0]["startY"])
+        == KAROS_ATTACKER_POS
+        and war_info["players"][0]["name"] == account
+        and war_info["bombs"] == 0
         and war.pos == len(war.data),
         f"war={ {k: v for k, v in war_info.items() if k != 'mines'} } "
         f"mines={[(m['targID'], m['posX'], m['posY'], m['owner']) for m in war_info['mines']]} "
@@ -5091,7 +5164,10 @@ def run(port: int, account: str) -> bool:
         and my_plane["speed"] == KAROS_PLANE_SPEED
         and my_plane["name"] == account
         and my_plane["level"] == role_snapshot(client)["level"]
-        and my_plane["power"] > 0 and my_plane["fly"] == 0
+        # `fly` is the aircraft template id of xml/item/megaaircraft.xml, not a
+        # flight flag: getFly() feeds getAirCraftTempleteByID and setTemplete
+        # dereferences the template, so 0 crashes the layer on entry.
+        and my_plane["power"] > 0 and my_plane["fly"] == KAROS_AIRCRAFT_ID
         and my_plane["targetID"] == 0 and my_plane["rebornSec"] == 0
         and my_plane["startSec"] > 0 and my_plane["attrs"] == []
         and my_skills == 0 and me.pos == len(me.data),
@@ -5171,14 +5247,118 @@ def run(port: int, account: str) -> bool:
         f"diamond {bank_before} -> {bank_after} battles={karos_bought['battles']} "
         f"consumed={buy.pos}/{len(buy.data)}")
 
-    # 28z. cs_carlos_ownMine 0x39ea carries one u8 mine id and its reply
-    # sc_carlos_ownMine @0x140bb10 reads nothing at all, so the frame must be empty:
-    # a stray byte here would be parsed as the next frame's header.
-    own_mine = client.call(CMD_KAROS_OWN_MINE, struct.pack(">B", KAROS_TEST_MINE))
+    # 28z. 移动: cs_carlos_mov 0x39e6 (u8 mine id) -> 0x39e7 (u8 status; 3 = 不可前往).
+    # The flight is animated by the client from the player row, so a move re-sends my
+    # own plane (0x39e5) and sc_carlos_update 0x39ec - the layer only moves a sprite
+    # it already has when that update frame is what it reads.
+    client.pushes.clear()
+    move = Reader(client.call(CMD_KAROS_MOVE, struct.pack(">B", KAROS_MOVE_MINE)).payload)
+    move_status = move.u8()
+    client.call(CMD_VERSION)  # flush the two pushes queued behind the reply
+    move_self = next((p for p in client.pushes if p.cmd == SC_KAROS_SELF), None)
+    move_update = next((p for p in client.pushes if p.cmd == SC_KAROS_UPDATE), None)
+    moving_plane = None
+    if move_self is not None:
+        r = Reader(move_self.payload)
+        moving_plane = read_carlos_player_row(r)
+    moving_update = None
+    if move_update is not None:
+        moving_update = read_karos_update(move_update.payload)
+    target_spot = [s_ for s_ in KAROS_MINE_SPOTS if s_[0] == KAROS_MOVE_MINE][0]
     failures += not step(
-        "cs_carlos_ownMine is a bare ack with an empty body",
-        len(own_mine.payload) == 0,
-        f"reply={own_mine.payload!r}")
+        "cs_carlos_mov flies my plane to the mine and re-sends it as 0x39e5/0x39ec",
+        move_status == KAROS_MOVE_OK and move.pos == len(move.data)
+        and moving_plane is not None and moving_plane["fly"] == KAROS_AIRCRAFT_ID
+        and moving_plane["targetID"] == KAROS_MOVE_MINE
+        and (moving_plane["startX"], moving_plane["startY"]) == KAROS_ATTACKER_POS
+        and (moving_plane["endX"], moving_plane["endY"]) == (target_spot[1], target_spot[2])
+        and moving_plane["name"] == account
+        and moving_update is not None and moving_update["done"]
+        and len(moving_update["players"]) == 1
+        and moving_update["players"][0]["roleID"] == role_id
+        and moving_update["players"][0]["targetID"] == KAROS_MOVE_MINE
+        and moving_update["mines"] == [],
+        f"status={move_status} plane={moving_plane} update={moving_update}")
+
+    # 28z'. Arrival. PM_NodeKarosAirCraft::ticktime fires cs_carlos_mine_detail 0x39e2
+    # the moment the animation it computes (distance / speed from startSec) ends, and
+    # that is where the server finalises the landing: the plane snaps onto the mine,
+    # aGas starts filling at kKarosGasPerSecond and the capture re-arms. The reply
+    # 0x39e3 is what builds PM_LayerKarosRab, so its body is the full mine row plus
+    # the two (empty) player lists.
+    time.sleep(KAROS_TRAVEL_WAIT)
+    detail = Reader(client.call(CMD_KAROS_MINE_DETAIL,
+                                struct.pack(">B", KAROS_MOVE_MINE)).payload)
+    detail_mine = {"targID": detail.u8()}
+    detail_mine.update(read_carlos_mine_part(detail))
+    detail_flag = detail.u8()
+    detail_attackers = detail.u16()
+    detail_defenders = detail.u16()
+    failures += not step(
+        "cs_carlos_mine_detail lands the plane and hands the 抢夺 panel its mine",
+        detail_mine["targID"] == KAROS_MOVE_MINE
+        and detail_mine["owner"] == KAROS_OWNER_MINE
+        and detail_mine["posX"] == 0 and detail_mine["posY"] == 0
+        and detail_mine["gas"] == KAROS_MINE_GAS
+        and detail_flag == 0 and detail_attackers == 0 and detail_defenders == 0
+        and detail.pos == len(detail.data),
+        f"mine={detail_mine} flag={detail_flag} "
+        f"lists={detail_attackers}/{detail_defenders} "
+        f"consumed={detail.pos}/{len(detail.data)}")
+
+    client.pushes.clear()
+    own_mine = client.call(CMD_KAROS_OWN_MINE, struct.pack(">B", KAROS_MOVE_MINE))
+    client.call(CMD_VERSION)  # pushes ride behind the reply
+    arrived_self = next((p for p in client.pushes if p.cmd == SC_KAROS_SELF), None)
+    arrived_update = next((p for p in client.pushes if p.cmd == SC_KAROS_UPDATE), None)
+    landed = None
+    if arrived_self is not None:
+        landed = read_carlos_player_row(Reader(arrived_self.payload))
+    landed_update = None
+    if arrived_update is not None:
+        landed_update = read_karos_update(arrived_update.payload)
+    war_arrived = read_karos_war_info(
+        Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload))
+    at_mine = next((m for m in war_arrived["mines"] if m["targID"] == KAROS_MOVE_MINE), None)
+    failures += not step(
+        "the 抢夺 poll re-arms the capture and re-sends my parked plane",
+        len(own_mine.payload) == 0
+        and landed is not None and landed["fly"] == KAROS_AIRCRAFT_ID
+        and landed["targetID"] == KAROS_MOVE_MINE
+        and (landed["startX"], landed["startY"]) == (target_spot[1], target_spot[2])
+        and (landed["endX"], landed["endY"]) == (target_spot[1], target_spot[2])
+        and landed_update is not None and landed_update["done"]
+        and [m["targID"] for m in landed_update["mines"]] == [KAROS_MOVE_MINE]
+        and landed_update["mines"][0]["owner"] == KAROS_OWNER_MINE
+        and at_mine is not None and at_mine["owner"] == KAROS_OWNER_MINE
+        and at_mine["ownSec"] > 0,
+        f"plane={landed} update={landed_update} mine={at_mine}")
+
+    time.sleep(KAROS_COLLECT_WAIT)
+    war_mining = read_karos_war_info(
+        Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload))
+    mined = next((m for m in war_mining["mines"] if m["targID"] == KAROS_MOVE_MINE), None)
+    failures += not step(
+        "standing on the mine fills aGas and the capture stays armed",
+        mined is not None and mined["aGas"] >= KAROS_GAS_PER_SECOND * KAROS_COLLECT_WAIT
+        and mined["gas"] == KAROS_MINE_GAS and mined["ownSec"] > 0,
+        f"mine={mined}")
+
+    # 28z''. cs_carlos_mov_stop 0x39f1 (empty) -> 0x39f2 (empty, the client's parser
+    # is a stub): the plane stays where it is and stops collecting.
+    client.pushes.clear()
+    stop = client.call(CMD_KAROS_MOVE_STOP)
+    client.call(CMD_VERSION)  # pushes ride behind the reply
+    stop_self = next((p for p in client.pushes if p.cmd == SC_KAROS_SELF), None)
+    stopped = None
+    if stop_self is not None:
+        stopped = read_carlos_player_row(Reader(stop_self.payload))
+    failures += not step(
+        "cs_carlos_mov_stop parks the plane and ends the collection",
+        len(stop.payload) == 0 and stopped is not None
+        and stopped["fly"] == KAROS_AIRCRAFT_ID and stopped["targetID"] == 0
+        and (stopped["startX"], stopped["startY"]) == (target_spot[1], target_spot[2]),
+        f"reply={stop.payload!r} plane={stopped}")
 
     unrequest = Reader(client.call(CMD_KAROS_UNREQUEST).payload)
     unrequest_status = unrequest.u8()

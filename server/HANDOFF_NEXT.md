@@ -451,6 +451,17 @@ schema **v31** `dragon` + **v32** `dragon_island`，规格 `M23_DRAGON.md`，
 vs **218 ×2** / pc **166**；真机上五条写命令都真的改了库：
 `dragon_island 120 = 92705`、`dragon_island 6 = 98541`、`box_opened = 0x03`、
 `bought = 3`、`attack = 6`、`damage = 8754`）。
+模块 3 之后的**批 4 模块 4（公会 / 飞机，M24）已四刀落地**（规格 `M24_GUILD_PLANE.md`）：
+公会七条 `cs_family_*`（schema v33）、飞机报名/打矿/买次数/取消（schema v34）、
+战场 `PM_LayerKarosMain` 真机渲染、以及本轮「战场能动了」——`cs_carlos_mov` 0x39e6
+飞行 + `cs_carlos_mine_detail` 0x39e2 落地占矿 + `sc_carlos_update` 0x39ec 推送
+（真机见采集环与归属角标）。这一刀顺带修掉两个**会崩客户端**的坑：`fly` 字节其实是
+`xml/item/megaaircraft.xml` 的飞机模板 id（发 0 会崩在
+`PM_NodeKarosAirCraft::setTemplete`），以及 0x39e0 的 players 表必须包含自己那架
+（`PM_LayerKarosMain::init` 先按表建节点、再按 key 标「我方」）。
+vs **240 ×2** / pc **174**。**欠账**：「我方飞机精灵真的出现在图上并飞过去」还没在本轮
+真机复现（模拟器启动连续 ANR + 红包广告挡在 loading 前），下次上真机第一件事补这张图。
+
 模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
 `type=401` 的图标），把 `homeland_build` 的 server type 2 升到 1 后建筑亮起，
 点进去后六条 0x4exx 回包全部被 `frida_module_host.py --module farm --expect` 截到
