@@ -9072,6 +9072,11 @@ socket。遍历代码是直的，但这条不宣称「多客户端已验」。
   dragon_war_update 6B crafts=0 attack=5 damage=7295
   dragon_attack 250B … islandNowHp=92705
   -> PASS
+--press buy（补到 battles=1）后 --fire 3a18:3a19:00000006
+  dragon_attack 250B … targID=6 nature=6 islandNowHp=98541
+  dragon_update 41B … targID=6 nature=6 nowHp=98541 bigBossEnd=1794585600 attack=6 damage=8754
+  dragon_war_update 6B crafts=0 attack=6 damage=8754
+  -> PASS（大 boss 行能打，客户端 parser 接受 nature 6）
 ```
 
 `bigBossEndTime` 第一次以非 0 值进入 `PM_DragonManager`（+0x184），`ticktime`

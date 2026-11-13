@@ -401,8 +401,8 @@ schema v30 `homeland_machine`，规格 `M22_HOMELAND_FARM.md`）；模块 3 龙�
 激活 0x3a1a、角色详情 0x3a25、岛屿详情 0x3a29、广播 0x3a2f，
 schema **v31** `dragon` + **v32** `dragon_island`，规格 `M23_DRAGON.md`，
 vs **215 ×2** / pc **166**；真机上五条写命令都真的改了库：
-`dragon_island 120 = 92705`、`box_opened = 0x03`、`bought = 1`、`attack = 5`、
-`damage = 7295`）。
+`dragon_island 120 = 92705`、`dragon_island 6 = 98541`、`box_opened = 0x03`、
+`bought = 3`、`attack = 6`、`damage = 8754`）。
 模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
 `type=401` 的图标），把 `homeland_build` 的 server type 2 升到 1 后建筑亮起，
 点进去后六条 0x4exx 回包全部被 `frida_module_host.py --module farm --expect` 截到

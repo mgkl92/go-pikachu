@@ -433,6 +433,7 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 |---|---|
 | `--press war --expect dragon_war,dragon_update` | `dragon_war` 的岛表里 nature 6 的 `targID` 已是 **6**（其余 101..105、107..120）；紧跟一条 `dragon_update 41B … targID=6 nature=6 maxHp=100000 nowHp=100000 bigBossEnd=1794585600 attack=4 damage=5836` |
 | `--press buy,hit20 --expect dragon_buy,dragon_attack,dragon_war_update,dragon_update` | `dragon_buy status=0 battles=1 buyLeft=1`；`dragon_update … targID=120 nowHp=92705 bigBossEnd=1794585600 attack=5 damage=7295`；`dragon_war_update` 同值；`dragon_attack … islandNowHp=92705` → **PASS** |
+| `--press buy` 后再 `--fire 3a18:3a19:00000006 --expect dragon_attack,dragon_update,dragon_war_update` | `dragon_attack … targID=6 nature=6 islandNowHp=98541`；`dragon_update … targID=6 nature=6 nowHp=98541 bigBossEnd=1794585600 attack=6 damage=8754`；`dragon_war_update` 同值 → **PASS**（大 boss 行真的能打，客户端 parser 也吃得下 nature 6） |
 
 大 boss 的 `bigBossEnd` 从 0 变成当天 `endTime`，客户端 `ticktime` 的倒计时字段
 （+0x184）第一次被真正喂到；但 `PM_NodeBigBossPoint` 独立实体/大 boss 阶段仍未做，
