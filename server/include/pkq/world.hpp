@@ -465,6 +465,27 @@ inline constexpr uint16_t kCmdDragonBuy = 0x3A1F;
 inline constexpr uint16_t kScDragonBuy = 0x3A20;
 inline constexpr uint16_t kCmdDragonUnrequest = 0x3A21;
 inline constexpr uint16_t kScDragonUnrequest = 0x3A22;
+// cs_carlos_relic_self 0x3a23 -> 0x3a24. The reply is PM_Carlos_Player::update:
+// u32 roleID, u32 serverID, u16 startX/Y, u16 endX/Y, u8 fly/type/target/blood,
+// u32 rebornSec, string name, u32 startSec, u128 power, u16 level, u16 speed,
+// u16 skill count + rows, u32, u32. The client's PM_LayerUnionPlaneSign creates
+// PM_LayerDragonMain on 0x3a24, so this is the panel's entry frame.
+inline constexpr uint16_t kCmdDragonSelf = 0x3A23;
+inline constexpr uint16_t kScDragonSelf = 0x3A24;
+// 公会 (TK_UnionManager). cs_family_get_info 0x3405 is the loading-time probe:
+// the reply is a *full* PM_FamilyInfo::update even when the role has no guild,
+// and its first byte is 1 for "no union" (TK_UnionManager::sc_family_get_info
+// calls setIsHasUnion(0) on 1 and starts the create/list flow).
+inline constexpr uint16_t kCmdFamilyInfo = 0x3405;
+inline constexpr uint16_t kScFamilyInfo = 0x3406;
+// 飞机战场 (PM_KarosManager). cs_carlos_info 0x39d7 -> 0x39d8 carries the
+// challenge ladder, the buy counters, the plane level and the owned-mine list;
+// the airport page reads it as soon as its plane tab is opened.
+inline constexpr uint16_t kCmdKarosInfo = 0x39D7;
+inline constexpr uint16_t kScKarosInfo = 0x39D8;
+inline constexpr uint16_t kKarosBattlesPerDay = 3;
+inline constexpr uint16_t kKarosBuyMax = 3;
+inline constexpr uint16_t kKarosPlaneLevel = 1;
 // The remaining dragon commands the client registers. 0x3a1a 激活一座岛 is the
 // only one with a body: `u32 targID`; the reply 0x3a1b is `u8 status` and, when
 // status is 1, the same `u32 targID` + 25-byte island part the attack reply uses.
@@ -1296,6 +1317,10 @@ class World {
   // have no matching `cs_*`). The IO thread drains and writes them after the
   // reply so the wire order matches the real server.
   std::vector<Frame> TakePushes(uint64_t session_id);
+  // Frames that must be written *before* the reply to the command currently
+  // being handled: 0x3a24 creates PM_LayerDragonMain synchronously, so the
+  // five-island 0x3a12 snapshot for that panel has to arrive first.
+  std::vector<Frame> TakePrePushes(uint64_t session_id);
 
   void OpenSession(uint64_t session_id, std::string peer);
   void CloseSession(uint64_t session_id);
@@ -1430,6 +1455,9 @@ class World {
   // 0x3a1a 激活岛屿 -> 0x3a1b: `u32 targID`, answered with the current island
   // row. 0x3a25 角色详情 -> 0x3a26 and 0x3a29 岛屿详情 -> 0x3a2a are client-side
   // stubs, so the replies are empty.
+  void OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -1501,6 +1529,11 @@ class World {
   // the first persisted role so a fresh socket can load real data.
   void EnsureRoleBound(SessionState* session);
   void QueuePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> payload);
+  // Frames that must reach the client *before* the reply to the command being
+  // handled. The airport's 0x3a23 -> 0x3a24 path is the first user: 0x3a24
+  // synchronously creates PM_LayerDragonMain, and the panel reads the island
+  // map inside the constructor, so the 0x3a12 snapshot has to be parsed first.
+  void QueuePrePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> payload);
   // Queues 0x277D (金币 + 徽章) and 0x277F (钻石) for the session's role. Every
   // handler that spends or pays 金币/钻石 calls this right before returning, so
   // the top bar follows the numbers without waiting for the next cs_role_info.
@@ -1564,6 +1597,7 @@ class World {
   std::deque<std::shared_ptr<Request>> inbox_;
   std::unordered_map<uint64_t, SessionState> sessions_;
   std::unordered_map<uint64_t, std::vector<Frame>> pushes_;
+  std::unordered_map<uint64_t, std::vector<Frame>> pre_pushes_;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
   // World-boss leaderboard. The name is captured when the role fights because
   // an idle role is no longer in roles_, and 0x307D has to name every row.

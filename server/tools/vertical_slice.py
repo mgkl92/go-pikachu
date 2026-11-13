@@ -438,6 +438,16 @@ DRAGON_GOLD_PER_DAMAGE = 10
 DRAGON_BOX_GOLD_PER_QUALITY = 1000
 DRAGON_BOX_DIAMOND_PER_QUALITY = 10
 DRAGON_BOX_BADGE_PER_QUALITY = 100
+
+# 公会 (TK_UnionManager): loading-time info probe. 0x3405 -> 0x3406, and the wire
+# flag 1 means "no union" (the client then starts cs_family_create_consume and
+# cs_family_get_list). The reply is still a full PM_FamilyInfo::update.
+CMD_FAMILY_INFO = 0x3405
+# 飞机战场 (PM_KarosManager): 0x39d7 -> 0x39d8 carries the plane ladder.
+CMD_KAROS_INFO = 0x39D7
+KAROS_BATTLES_PER_DAY = 3
+KAROS_BUY_MAX = 3
+KAROS_PLANE_LEVEL = 1
 BADGE_ITEM_ID = 20006
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
 GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
@@ -4632,6 +4642,65 @@ def run(port: int, account: str) -> bool:
         "an unknown targID is refused without a fight block",
         resign == DRAGON_SIGN_OK and unknown_island == DRAGON_ATTACK_NO_ISLAND,
         f"resign={resign} status={unknown_island}")
+
+    # 28p. 公会: TK_UnionManager::sc_family_get_info @0x1f96f88 reads a u8 flag
+    # (1 = no union), then PM_FamilyInfo::update @0x1f9575c reads the whole
+    # family row even when the role has none, then a u32 request id. A short
+    # zero stub would leave the client's name/level fields stale and shift the
+    # member count, so this checks the full empty layout.
+    fam = Reader(client.call(CMD_FAMILY_INFO).payload)
+    family = {
+        "noUnion": fam.u8(),
+        "familyID": fam.u32(),
+        "name": fam.string(),
+        "level": fam.u16(),
+        "createRole": fam.u32(),
+        "createName": fam.string(),
+        "ownerRole": fam.u32(),
+        "ownerName": fam.string(),
+        "curNum": fam.u16(),
+        "active": fam.u32(),
+        "notice": fam.string(),
+        "members": fam.u16(),
+    }
+    family["rank"] = fam.u32()
+    family["createTime"] = fam.u32()
+    family["score"] = fam.u32()
+    family["worldRank"] = fam.u32()
+    family["slogan"] = fam.string()
+    family["power"] = fam.u128()
+    family["crossRank"] = fam.u32()
+    family["crossName"] = fam.string()
+    family["requestID"] = fam.u32()
+    failures += not step(
+        "cs_family_get_info answers the full no-union family row",
+        family["noUnion"] == 1 and family["familyID"] == 0
+        and family["name"] == "" and family["level"] == 0
+        and family["createRole"] == 0 and family["ownerRole"] == 0
+        and family["curNum"] == 0 and family["members"] == 0
+        and family["active"] == 0 and family["power"] == 0
+        and family["crossRank"] == 0
+        and fam.pos == len(fam.data),
+        f"family={family} consumed={fam.pos}/{len(fam.data)}")
+
+    # 28q. 飞机: PM_KarosManager::sc_carlos_info @0x140ecf8 reads
+    # u16 canBattleTime, u16 curBuyTimes, u16 buyLeft, u16 planeLevel,
+    # u16 n + n x u32 mines, u32 winNeedRes, u8 punishState, u32 punishTime.
+    # The airport page's plane tab reads exactly this ladder.
+    kar = Reader(client.call(CMD_KAROS_INFO).payload)
+    karos = {"battles": kar.u16(), "curBuy": kar.u16(), "buyLeft": kar.u16(),
+             "plane": kar.u16(), "mines": [kar.u32() for _ in range(kar.u16())],
+             "winNeed": kar.u32(), "punishState": kar.u8(),
+             "punishTime": kar.u32()}
+    failures += not step(
+        "cs_carlos_info answers the three-challenge plane ladder",
+        karos["battles"] == KAROS_BATTLES_PER_DAY
+        and karos["curBuy"] == 0 and karos["buyLeft"] == KAROS_BUY_MAX
+        and karos["plane"] == KAROS_PLANE_LEVEL
+        and karos["mines"] == [] and karos["winNeed"] == 0
+        and karos["punishState"] == 0 and karos["punishTime"] == 0
+        and kar.pos == len(kar.data),
+        f"karos={karos} consumed={kar.pos}/{len(kar.data)}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

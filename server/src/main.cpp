@@ -251,6 +251,18 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
   // when the reply itself is suppressed: cs_nanm_last_info is answered with
   // 0x307C or 0x307D instead of request+1, which is exactly why ShouldAnswer()
   // silences the generic reply for it. Returns false when the socket died.
+  auto flush_pre_pushes = [fd, world](uint64_t session) {
+    int sent = 0;
+    for (const pkq::Frame& push : world->TakePrePushes(session)) {
+      std::vector<uint8_t> push_encoded = pkq::EncodeResponseFrame(push);
+      std::printf("[net] session %llu pre-push cmd=0x%04x out=%zuB\n",
+                  static_cast<unsigned long long>(session), push.cmd,
+                  push.payload.size());
+      if (!WriteExactly(fd, push_encoded.data(), push_encoded.size())) return -1;
+      ++sent;
+    }
+    return sent;
+  };
   auto flush_pushes = [fd, world](uint64_t session) {
     for (const pkq::Frame& push : world->TakePushes(session)) {
       std::vector<uint8_t> push_encoded = pkq::EncodeResponseFrame(push);
@@ -371,6 +383,12 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
       for (size_t i = 0; i < encoded.size() && i < 24; ++i) std::printf(" %02x", encoded[i]);
       std::printf("\n");
     }
+    const int pre_pushed = flush_pre_pushes(session_id);
+    if (pre_pushed < 0) break;
+    // The client's recv threads share the socket fd, so a pre-push and its reply
+    // written back-to-back can be parsed by two threads in the opposite order.
+    // The panel-creating 0x3a24 needs the five-island 0x3a12 snapshot first.
+    if (pre_pushed > 0) std::this_thread::sleep_for(std::chrono::milliseconds(120));
     if (!WriteExactly(fd, encoded.data(), encoded.size())) break;
 
     // A few protocol steps are server-initiated: the client's loading scene

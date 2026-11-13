@@ -965,6 +965,7 @@ void World::CloseSession(uint64_t session_id) {
   }
   sessions_.erase(it);
   pushes_.erase(session_id);
+  pre_pushes_.erase(session_id);
 }
 
 std::vector<uint8_t> World::Submit(uint64_t session_id, uint16_t cmd,
@@ -1002,6 +1003,23 @@ void World::QueuePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> pa
   frame.cmd = cmd;
   frame.payload = std::move(payload);
   pushes_[session_id].push_back(std::move(frame));
+}
+
+void World::QueuePrePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> payload) {
+  Frame frame;
+  frame.cmd = cmd;
+  frame.payload = std::move(payload);
+  pre_pushes_[session_id].push_back(std::move(frame));
+}
+
+std::vector<Frame> World::TakePrePushes(uint64_t session_id) {
+  std::lock_guard<std::mutex> guard(mutex_);
+  std::vector<Frame> out;
+  const auto it = pre_pushes_.find(session_id);
+  if (it == pre_pushes_.end()) return out;
+  out = std::move(it->second);
+  pre_pushes_.erase(it);
+  return out;
 }
 
 void World::PushCurrency(SessionState* session) {
@@ -1308,6 +1326,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDragonActive: OnDragonActive(session, in, out); break;
     case kCmdDragonRoleDtl: OnDragonRoleDtl(session, in, out); break;
     case kCmdDragonIslandDetail: OnDragonIslandDetail(session, in, out); break;
+    case kCmdDragonSelf: OnDragonSelf(session, in, out); break;
+    case kCmdFamilyInfo: OnFamilyInfo(session, in, out); break;
+    case kCmdKarosInfo: OnKarosInfo(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -6201,6 +6222,137 @@ void World::OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out)
               static_cast<long long>(role->id), targ_id,
               static_cast<unsigned long long>(island->now_hp),
               static_cast<unsigned long long>(island->max_hp));
+}
+
+void World::OnFamilyInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  (void)session;
+  // PM_FamilyInfo::update @0x1f9575c reads the whole family row even when the
+  // first byte says "no union", so a short zero stub shifts every following
+  // field. The first byte is the wire's `noUnion` flag: 1 makes
+  // TK_UnionManager::sc_family_get_info call setIsHasUnion(0) and start the
+  // create/list flow. This server has no guild module yet, so that is the
+  // truthful answer; the schema has no guild table.
+  out->WriteU8(1);          // no union
+  out->WriteU32(0);         // familyID
+  out->WriteString("");     // name
+  out->WriteU16(0);         // level
+  out->WriteU32(0);         // createRoleID
+  out->WriteString("");     // createRoleName
+  out->WriteU32(0);         // ownerRoleID
+  out->WriteString("");     // ownerRoleName
+  out->WriteU16(0);         // curNum
+  out->WriteU32(0);         // activePoints
+  out->WriteString("");     // notice
+  out->WriteU16(0);         // member count
+  out->WriteU32(0);         // rank
+  out->WriteU32(0);         // createTime
+  out->WriteU32(0);         // familyScore
+  out->WriteU32(0);         // worldRank
+  out->WriteString("");     // slogan
+  out->WriteU64(0);         // fightPower high
+  out->WriteU64(0);         // fightPower low
+  out->WriteU32(0);         // crossRank
+  out->WriteString("");     // crossName
+  out->WriteU32(0);         // TK_UnionManager::m_lastRequestID (+0xdc)
+  std::printf("[world] family info: no union\n");
+}
+
+void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  (void)session;
+  // PM_KarosManager::sc_carlos_info @0x140ecf8:
+  //   u16 canBattleTime (+0x240), u16 curBuyTimes, u16 buyLeft, u16 planeLevel
+  //   (+0x1f8), u16 n + n x u32 owned mines, u32 winNeedRes (+0x1e4),
+  //   u8 punishState (+0x212), u32 punishTime (+0x214).
+  // The server has no plane entity: zero mines, no punishment, and the same
+  // three-challenge ladder the dragon module uses.
+  out->WriteU16(kKarosBattlesPerDay);
+  out->WriteU16(0);  // curBuyTimes
+  out->WriteU16(kKarosBuyMax);
+  out->WriteU16(kKarosPlaneLevel);
+  out->WriteU16(0);  // owned mine list
+  out->WriteU32(0);  // winNeedRes
+  out->WriteU8(0);   // punishState
+  out->WriteU32(0);  // punishTime
+  std::printf("[world] karos info: battles=%u buy=%u plane=%u\n",
+              kKarosBattlesPerDay, kKarosBuyMax, kKarosPlaneLevel);
+}
+
+void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_relic_self 0x3a23 has no body.
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    // Keep the reply shape even for an unknown role: PM_Carlos_Player::update
+    // reads every field unconditionally.
+    out->WriteU32(0);
+    out->WriteU32(0);
+    for (int i = 0; i < 4; ++i) out->WriteU16(0);
+    for (int i = 0; i < 4; ++i) out->WriteU8(0);
+    out->WriteU32(0);
+    out->WriteString("");
+    out->WriteU32(0);
+    out->WriteU64(0);
+    out->WriteU64(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    return;
+  }
+  // PM_LayerDragonMain::init indexes m_pBossHpPercent1..5 with nature-1 and the
+  // island list it walks is PM_DragonManager+0xf0, which is rebuilt only by
+  // sc_carlos_relic_war_base_info 0x3a12 -- the 0x3a2f island list at +0x158 is
+  // the *active* aircraft map and does not touch +0xf0. So 0x3a11 keeps the full
+  // 20-island shared pool, and entering the panel first receives a second,
+  // five-island 0x3a12 snapshot that clears +0xf0 and leaves exactly the slots
+  // the CCB can render. 0x3a24 then creates the panel synchronously.
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t end_time = LocalDayEnd(now);
+  const Role::DragonState& state = role->DragonToday(LocalDay(now));
+  SerBuffer snap;
+  snap.WriteU8(kDragonWarStatusRunning);
+  snap.WriteU32(end_time);
+  snap.WriteU16(5);
+  for (uint8_t i = 0; i < 5; ++i) {
+    const uint8_t nature = static_cast<uint8_t>(1 + i);
+    const uint32_t targ_id = DragonTargIdForNature(nature);
+    const Repository::DragonIslandPool* island = DragonIslandAt(targ_id);
+    WriteDragonIslandRow(&snap, targ_id,
+                         island == nullptr || island->now_hp == 0
+                             ? kDragonIslandStateDead
+                             : kDragonIslandStateActive,
+                         nature, island == nullptr ? kDragonIslandMaxHp : island->max_hp,
+                         island == nullptr ? kDragonIslandMaxHp : island->now_hp, 0, 0);
+  }
+  snap.WriteU16(0);  // aircraft
+  snap.WriteU16(0);  // damage ranking (the panel does not need it)
+  snap.WriteU32(end_time);  // bigBossEndTimeLong
+  snap.WriteU16(state.attack);
+  snap.WriteU16(static_cast<uint16_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
+  QueuePrePush(session->id, kScDragonWarInfo, snap.raw());
+
+  out->WriteU32(static_cast<uint32_t>(role->id));
+  out->WriteU32(1);  // serverID
+  out->WriteU16(0);  // startX
+  out->WriteU16(0);  // startY
+  out->WriteU16(0);  // endX
+  out->WriteU16(0);  // endY
+  out->WriteU8(0);   // fly
+  out->WriteU8(0);   // type
+  out->WriteU8(0);   // targetID
+  out->WriteU8(0);   // blood
+  out->WriteU32(0);  // rebornSec
+  out->WriteString(role->name);
+  out->WriteU32(0);  // startSec
+  out->WriteU64(0);  // power high
+  out->WriteU64(0);  // power low
+  out->WriteU16(role->level);
+  out->WriteU16(0);  // speed
+  out->WriteU16(0);  // skill count
+  out->WriteU32(0);  // protocol tail, not read by PM_Carlos_Player::update
+  out->WriteU32(0);
+  std::printf("[world] dragon self role=%lld islands=5 attack=%u damage=%u\n",
+              static_cast<long long>(role->id), state.attack, state.damage);
 }
 
 void World::OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out) {
