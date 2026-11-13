@@ -9007,3 +9007,8 @@ vertical_slice 212 ×2（HEAD 实测；旧记 213 是计数偏差）  persistenc
 build ✓  self-test ✓  ctest ✓
 vertical_slice 214 ×2（vs1/vs2；另跑 vs3 也全绿）  persistence_check 166  schema v32（没动表）
 ```
+
+### 0x3a2f 的残余
+
+只验了攻击者自己那份广播（攻击者也在 `sessions_` 里）；没有开两个并发客户端抓第二个
+socket。遍历代码是直的，但这条不宣称「多客户端已验」。

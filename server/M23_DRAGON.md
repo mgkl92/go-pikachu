@@ -302,6 +302,9 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
    节点），服务端坐标只在大 boss 分支里用得上，本服不发大 boss。
 8. **奖励是拍的**：伤害 → 金币（10 点 1 金币）、宝箱 → 金币/钻石/徽章都按 `quality`
    乘系数；`dragonBox` 只有 `quality` 和 `Time`，没有奖励列。
+9. **0x3a2f 的第二个监听者没单独验**：`vertical_slice` 和真机都只验了攻击者自己
+   那一份（攻击者也在 `sessions_` 里）；遍历所有会话的代码是直的，但没有开两个
+   并发客户端去抓第二个 socket。
 
 ---
 
