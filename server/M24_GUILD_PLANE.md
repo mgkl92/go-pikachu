@@ -9,9 +9,9 @@
 > 协议级断言：`tools/vertical_slice.py` 28p/28q（当前总计 **218 条 ×2**）、
 > `tools/persistence_check.py` **166 条**。
 > 代码：`ca77568`。
-> 客户端入口结论：主城公会按钮从「等级:0 公会」变成「公会」，点开时会发
-> `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9；
-> 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染，飞机 tab 的挑战次数来自 0x39d8；
+> 客户端入口结论：主城公会按钮从「等级:0 公会」变成「公会」；客户端加载完成后
+> 自己发 `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9。
+> 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染，`PM_KarosManager` 的挑战次数来自 0x39d8；
 > **龙穴面板 `PM_LayerDragonMain` 仍崩在 `init` 的 CCB 成员上**，见 §4。
 
 ---
@@ -102,8 +102,8 @@ else              { cs_family_get_member_power(); cs_family_worship_limit(); cs_
 | 8 | u32 | `punishTime` (+0x214) |
 
 服务端本切片发 `3 / 0 / 3 / 1 / 0 / 0 / 0 / 0`，总长 **19B**。
-`PM_LayerUnionPlaneSign` 的飞机 tab 会拿 `getCanBattleTime()` 显示剩余次数；
-之前 generated stub 的 23B 全零会让它显示 0。
+`PM_KarosManager::getCanBattleTime()` 读的就是这个字段；机场页默认停在龙穴报名页，
+本次没有单独切到飞机 tab 读数字，协议层由 28q 验证。
 
 > 飞机页本身已经能渲染：`PM_LayerUnionPlaneSign` 下能看到 `PM_LayerDragonSign`
 >（龙穴报名页）、4 个 `PM_NodePlaneEquipSlot` 和 22 个 `PM_NodeAirPlaneIcon`。
@@ -137,7 +137,7 @@ pre-push，再等 120ms 写 reply）：
   只留 nature 1..5；
 - 0x3a24 之后面板再创建。
 
-**结果：面板仍然崩。** 真机 tombstone：
+**结果：面板仍然崩。**（pre-push 已发出；即使客户端先解析它，`+0xf0` 只剩 1..5，崩点仍在槽位。） 真机 tombstone：
 
 ```
 #00 PM_LayerDragonMain::init()+780
@@ -173,7 +173,7 @@ nature 1..5，这些槽位仍是 null。也就是说 **不是岛数量的问题*
 |---|---|
 | 冷启动 | 服务端日志 `family info: no union` / `0x3405 out=75B`、`karos info: battles=3 buy=3 plane=1` / `0x39d7 out=19B` |
 | 主城 | 公会按钮显示「公会」（不再是「等级:0 公会」） |
-| 点公会 | 服务端日志出现 0x3409 `out=8B` + 0x33f9 `out=4B`；说明 `noUnion==1` 分支被走到 |
+| 加载完成 | 客户端自己发 0x3409 `out=8B` + 0x33f9 `out=4B`；说明 `noUnion==1` 分支被走到 |
 | 公会飞机页 | `frida_ui_text --nodes` 能看到 `PM_LayerUnionPlaneSign`、`PM_LayerDragonSign`、4×`PM_NodePlaneEquipSlot`、22×`PM_NodeAirPlaneIcon` |
 | 龙穴面板 | 仍崩在 `PM_LayerDragonMain::init()+780`（§4） |
 

@@ -9131,12 +9131,12 @@ vertical_slice 215 ×2（vs1/vs2；另跑 vs3 也全绿）  persistence_check 16
 
 - 冷启动日志：`family info: no union` / `0x3405 out=75B`；
   `karos info: battles=3 buy=3 plane=1` / `0x39d7 out=19B`。
-- 主城公会按钮从「等级:0 公会」变成「公会」；点开后服务端出现
-  0x3409 `out=8B` + 0x33f9 `out=4B`，说明 `noUnion==1` 分支被走到。
+- 主城公会按钮从「等级:0 公会」变成「公会」；加载完成后客户端自己发
+  0x3409 `out=8B` + 0x33f9 `out=4B`，说明 `noUnion==1` 分支被走到（不是点击触发的）。
 - 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染：`PM_LayerDragonSign`（龙穴报名页）
   + 4 个 `PM_NodePlaneEquipSlot` + 22 个 `PM_NodeAirPlaneIcon`。
 - **龙穴主面板仍崩**：`PM_LayerDragonMain::init()+780` ← `create()+36` ←
-  `PM_LayerUnionPlaneSign::onServerMsgRecv+616`。5 岛 pre-push 已生效，但
+  `PM_LayerUnionPlaneSign::onServerMsgRecv+616`。5 岛 pre-push 已发出，但
   `this + (nature-1)*8 + 0x348` 的 CCB 槽位仍是 null；说明机场页直接 create
   这条路径没有给 `gui_main_dragon.ccbi` 的成员赋值，不是岛数量问题。
   服务端帧已经就绪，渲染仍是客户端入口债（`M24` §4）。
