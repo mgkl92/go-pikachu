@@ -8784,3 +8784,79 @@ dragon_island = (120, 100000, 97082)
 sqlite3 data/pkq.db "delete from dragon_island;
   update dragon set sign=0,battles_used=0,bought=0,box_opened=0,attack=0,damage=0;"
 ```
+
+---
+
+## 2026-11-13 批 4 模块 2 切片 2：加能量 + 家园日志（0x4eff / 0x4f02）
+
+上一轮把龙穴的「报名 → 打 → 开箱」接成闭环；这一轮回头补家园，让种植从「能种能收」
+变成「有加成、有日志」，schema 一行没动（还是 v32）。规格 `M22_HOMELAND_FARM.md` §2.4。
+
+### 两条命令
+
+| 命令 | 请求 | 回包（解析方） |
+|---|---|---|
+| `cs_homestead_addenergy` 0x4eff | `u32 ownerRoleID, u8 machineNumber` | `u32 roleID` + `u8 number` + `u8 energyTimes` + `u32 addEnergy` + `u32 addEnergyStop`（`sc_homestead_addenergy @0x13f07b4`） |
+| `cs_homestead_get_log` 0x4f02 | 空 | `u16 n` + `n × (string roleName, u8 type, u8 mark, string target, u8 machineNumber, u32 triggerTime)`（`sc_homestead_get_log @0x13f0a20` → `PM_HomeSteadLog::read @0x13f99c4`） |
+
+### 两个「字段名骗人」的地方
+
+1. **`addEnergy` 是收获加成百分比，不是加速**。第一眼会当成「缩短生长时间」——
+   毕竟它和 `addEnergyStop` 成对出现。实际证据三条：
+   `PM_LayerMachineInformation::updateMonster` 把它 `sprintf("%d%%")` 印在机器面板上，
+   并折进产量 `base + (种子 + 科技 + addEnergy) * base / 100`；
+   `canAddEnergy @0x13f8a54` 要求 **`addEnergyStop < now`**（所以它是冷却结束时间）；
+   全库没有任何地方拿 `addEnergy` 去减 `endSecond`。
+   本服因此实现成 `add_energy += 10`、`add_energy_stop = now + 30`、每日 3 次，
+   收获时 `harvest * (100 + add_energy) / 100`（面板上的 `+N%` 和真正结算同一个数）。
+2. **信息块第一个 u8（+0x20）是 `energyTimes`，不是角色等级**。
+   `getEnergyTimes`/`setEnergyTimes @0x13f9xxx` 动的就是字节 +0x20，
+   `PM_LayerHomeLandMain::updateHomeLandBaseInfo` 把它和 `matingTimes` 并排印在
+   金币/声望上方；信息块里**根本没有等级字段**。切片 1 写的是 `min(level,255)`,
+   所以真机上「剩余加能量次数」一直显示成 50。这一轮改成 `3 - 当日已用`。
+
+### 服务端模型
+
+- 加能量：`Role::HomelandMachine::add_energy` 累加百分比，`add_energy_stop` 是冷却结束；
+  每日次数走 `role_daily`（`kDailyHomeEnergy = 5`），上限 `kHomeEnergyPerDay = 3`。
+  生效条件 = 地主是自己 + 有种子 + `end_sec > now` + 冷却已过 + 还有次数；
+  否则原样回当前值（客户端按同一组条件灰按钮，所以不会漂移）。
+- 日志：`World::homeland_logs_`，每角色一个 `deque`，上限 19 行（客户端也只留 0x13），
+  **只在内存**——日志是纯 UI 便利，不值得像 `mail` 那样配表加清理作业；重启清空。
+  这一条被写成了断言（phase 41 重启后 `u16 n == 0`），同时断言 `energyTimes` 是落库的。
+- 收获：`coin = harvest * (100 + add_energy) / 100`；徽章不变。
+
+### 唯一没做的：地块解锁 0x4ef1（故意的）
+
+它的回包是**一行 24 字节机器行、没有失败通道**（`sc_homestead_unlock_machine` 只在读成功时
+`CCArray::addObject`），而本服六块地全开：无论回什么都会让客户端数组里多出第 7 块地，
+不回又违反一问一答。真要做，得先把「下发几块地」改成从库里读解锁数，那是另一刀
+（会改 `get_info` 的形状 + vs 的六块地断言）。写进 `M22` §4.1。
+
+### 真机（09:2x）
+
+`pkill 12381` → `m5_launch.sh` → `[db] schema at version 32 (was 32)`（没有迁移）→
+`M5 PASS`。之后按面板：`[ seed ]` `[ energy ]`×2 `[ log ]`，服务端：
+
+```
+[world] homestead info role=1 energy=3/3 machines=6 1:- 2:- 3:- 4:- 5:- 6-
+[world] homestead seeding role=1 machine=1 seed=30005 end=1794533184 harvest=10137
+[world] homestead addenergy role=1 machine=1 applied=1 bonus=10% cooldown=1794533098 energy=2/3
+[world] homestead addenergy role=1 machine=1 applied=1 bonus=20% cooldown=1794533167 energy=1/3
+[world] homestead log role=1 rows=2   ->  rows=3
+```
+
+库：`homeland_machine = (1, 1, 30005, 1794533064, 1794533184, 10137, 20, 1794533167, 1)`
+（第 7 列 `add_energy = 20`，两次各 +10）。
+
+**六条回包一条都截不到**：连 `PM_HomeLandInterface::onServerMsgRecv @0x13f1978`
+（0x4exx 的总派发）都 hook 了、按下按钮零触发。也就是说家园这一族回包只在活着的
+家园场景里派发，主城下客户端只是「发了请求、收到回包、丢掉」。面板按钮全部改成
+fire-and-forget，验证靠服务端日志 + 库。这就是 `M22` §4.2 的结论在切片 2 上的再确认。
+
+### 基线
+
+```
+build ✓  self-test ✓  ctest ✓
+vertical_slice 213 ×2   persistence_check 166   schema v32（没动表）
+```

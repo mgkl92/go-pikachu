@@ -763,9 +763,12 @@ Interceptor.attach(drawScene, {
 
 ```bash
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
-~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm --press info \
-    --expect homestead_info --screenshot /tmp/farm.png
-~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm --fire 4eed:4eee
+# 主城里六条回包都截不到（见下面第 4 条），所以按钮不带 --expect：
+for b in info seed energy log harvest uproot; do
+  ~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm --press $b
+done
+~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
+grep -E "homestead" /tmp/pkq_srv.log | tail -8   # 服务端照做
 ```
 
 按钮与载荷（`payload` 是裸字节的 hex）：
@@ -776,6 +779,8 @@ export PATH="$HOME/android-sdk/platform-tools:$PATH"
 | `[ seed ]` | 0x4ef7 | `017535`（机器 1，种子 30005） | 0x4ef8 |
 | `[ harvest ]` | 0x4ef5 | `01` | 0x4ef6 |
 | `[ uproot ]` | 0x4ef3 | `01` | 0x4ef4 |
+| `[ energy ]` | 0x4eff | `0000000101`（地主 roleID 1，机器 1） | 0x4f00 |
+| `[ log ]` | 0x4f02 | 空 | 0x4f03 |
 
 三件事和 `home` 模块不一样，下次照着抄的时候容易踩：
 
@@ -789,10 +794,18 @@ export PATH="$HOME/android-sdk/platform-tools:$PATH"
    `PM_LayerHomeLandMain` 的那个），三个动作的入口是
    `updateMachineWithSerBuffer @0x16f7314`（三条共用一个入口，所以面板上三条回复
    会同时解码——它们本来就在同一个函数里分流）。
-4. **0x4eee 是场景作用域的**：它挂在 `registerResponseObject(0x4eee, this+0x80)` 的
-   vtable 槽上，**只有家园场景活着时才会被调用**；在主城按 `[ info ]`，服务端会回
-   185 字节，但客户端不会进 `sc_homestead_get_info`，面板也就没有输出。想验证渲染，
-   先真的进一次家园（`M22_HOMELAND_FARM.md` §4.2 记了本轮为什么没进去）。
+4. **整族回包都是场景作用域的**：0x4eee 挂在
+   `registerResponseObject(0x4eee, this+0x80)` 的 vtable 槽上，**只有家园场景活着时
+   才会被调用**；在主城按 `[ info ]`，服务端会回 185 字节，但客户端不会进
+   `sc_homestead_get_info`。切片 2 把这条结论钉死了：连
+   `PM_HomeLandInterface::onServerMsgRecv @0x13f1978`（所有 0x4exx 回包的总派发）
+   hook 上都不触发，`[ log ]`/`[ energy ]` 一次都没有。所以**这六个按钮在真机上都是
+   fire-and-forget**，验证只能看服务端日志 + `select * from homeland_machine`。
+   想验证渲染，先真的进一次家园（`M22_HOMELAND_FARM.md` §4.2 记了为什么没进去）。
+5. **加能量的两个语义坑**（改 `farm.json` 时最容易被字段名骗）：
+   `addEnergy` 是**收获加成百分比**（机器面板 `sprintf("%d%%")`，收获按它缩放），
+   `addEnergyStop` 是**冷却结束时间**，不是「加速到什么时候」；
+   0x4f00 的第一个 `u32 roleID` 必须等于**地主**的 id，否则客户端整帧丢弃。
 
 ## 12. 模块三：龙穴 / 巨龙遗迹（`tools/modules/dragon.json`）
 

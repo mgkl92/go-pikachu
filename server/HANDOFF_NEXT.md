@@ -265,7 +265,9 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 ① **家园主城** `cs_home_info` 0x5141 / `cs_home_build` 0x5143（`M21_HOMELAND.md`，真机
 `商店 LV.0 → LV.1`）；② **家园种植** `cs_homestead_get_info` 0x4eed → 0x4eee、
 `cs_homestead_seeding` 0x4ef7 → 0x4ef8、`cs_homestead_harvest` 0x4ef5 → 0x4ef6、
-`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4（`M22_HOMELAND_FARM.md`）。种植的**四个要点**：
+`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4，加上**切片 2** 的
+`cs_homestead_addenergy` 0x4eff → 0x4f00、`cs_homestead_get_log` 0x4f02 → 0x4f03
+（`M22_HOMELAND_FARM.md`，schema v30 没动）。种植的**六个要点**：
 (a) 三个动作的回复都是**单行 24 字节**（`u8 number` + `u16 seed, u32 end, u32 harvest,
 u32 addEnergy, u32 addEnergyStop, u8 productTimes, u32 start`），`updateMachineWithSerBuffer`
 `@0x16f7314` 只读一台、没有 count；只有 0x4eee 是「角色名 + 10 字段 + u16 n + n 行」；
@@ -275,7 +277,15 @@ u32 addEnergy, u32 addEnergyStop, u8 productTimes, u32 start`），`updateMachin
 vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它），所以主城按 `[ info ]` 只会
 看到服务端回 185B，面板不会解码；本轮没能进家园场景，渲染侧未验；
 (d) `xml/homeland` 的 `ripeTime` 全表是 0，成熟时长（120s）与产量（≤等级的 `Product` 行）
-都是服务端取值。
+都是服务端取值；
+(e) **信息块第一个 u8（+0x20）是 `energyTimes`，不是角色等级**：
+`getEnergyTimes`/`setEnergyTimes` 动的就是字节 +0x20，`updateHomeLandBaseInfo` 把它和
+`matingTimes` 并排印在金币/声望上方，信息块里**根本没有等级字段**。切片 1 写的是
+`min(level,255)`，真机上等于把「剩余加能量次数」显示成 50；
+(f) **`addEnergy` 是收获加成百分比，不是加速**：机器信息面板把它 `sprintf("%d%%")`，
+并把 `base + (… + addEnergy) * base / 100` 折进产量；`addEnergyStop` 是**冷却结束时间**
+（`canAddEnergy` 要求 `addEnergyStop < now`），没有任何地方拿它去减 `endSecond`。
+唯一用得上「加速」语义的地方是 `addEnergyStop` 这个名字，别被骗。
 ③ **龙穴**（`M23_DRAGON.md`）：查询 `cs_carlos_relic_info` 0x3a0f → 0x3a10、
 `cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12（schema **v31** `dragon`）；
 写操作 `cs_carlos_relic_sign` 0x3a0d → 0x3a0e、`cs_carlos_relic_attack` 0x3a18 → 0x3a19、
@@ -399,19 +409,25 @@ vs **206 ×2** / pc **162**；真机上五条写命令都真的改了库：
 
 下一步按「一个模块 = 一个 `tools/modules/*.json` + 一组 handler」继续推：
 
-1. **龙穴剩下的帧**（非阻塞，按性价比排）：`cs_carlos_relic_active` 0x3a1a（激活一座岛，
+1. **进一次家园场景（渲染补验的最高性价比）**：家园（模块 2）和龙穴（模块 3）的
+   **服务端都齐了、帧也都对**，唯一缺的是「面板真的画出来」。两个模块的根因不同但同源：
+   0x4eee/0x4ef8/0x4ef6/0x4ef4/0x4f00/0x4f03 只在活着的家园场景里派发
+   （连 `PM_HomeLandInterface::onServerMsgRecv @0x13f1978` 在主城都不触发，`M22` §4.2）；
+   龙穴那套则根本没有主城入口（客户端叫「巨龙遗迹」，`M23` §4.1）。入口线索：
+   `PM_LayerHomeLandMain::toGoHome` 走 `PM_FunctionManager` 的 `type = 0x191`，
+   `xml/functions` 里家园是 `type=401 level=25 vip=1`；主城底部箭头只在主城↔大世界之间切。
+2. **龙穴剩下的帧**（非阻塞）：`cs_carlos_relic_active` 0x3a1a（激活一座岛，
    `sc_carlos_relic_active @0x136c020` 也是「status + 岛屿 updatePart」）、
-   `cs_carlos_relic_war_update` 的服务端主动推送（现在只在攻击后补 0x3a13，没有广播）、
-   飞机升级 0x3a25 / 岛屿详情 0x3a29 / 大 boss（targID 6）。做到大 boss 才有 `bigBossEndTime`
-   （+0x184）的用处。
-2. **家园种植补完**：`cs_homestead_addenergy` 0x4eff、`cs_homestead_get_log` 0x4f02、
-   `cs_homestead_unlock_machine` 0x4ef1（钻石解锁地块），以及**进一次家园场景**把渲染补验；
-   顺带可以给 0x4ef6 补上 `PM_RewardView::readRewardTemplateValue` 的奖励尾巴，让收获弹窗出现。
-3. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
+   0x3a13 之外的服务端广播、飞机升级 0x3a25 / 岛屿详情 0x3a29 / 大 boss（targID 6）。
+   做到大 boss 才有 `bigBossEndTime`（+0x184）的用处。
+3. **家园剩下的小尾巴**（非阻塞）：0x4ef6 的 `PM_RewardView::readRewardTemplateValue`
+   奖励尾巴（收获弹窗）、0x4ef1 地块解锁（**要先改 get_info 的下发形状**，见 `M22` §4.1）、
+   朋友家园 0x4eef/0x4f04、合成 0x4f05/0x4f09/0x4f0b、守护精灵与交配 0x4ef9/0x4efb。
+4. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
 
-推荐先做 2 的第一半（0x4eff / 0x4f02 / 0x4ef1）：它们和已经落地的种植共用一张表，
-只差三条 handler；而且「进一次家园场景」还能顺手把两个模块（家园 + 龙穴）的渲染一起补验。
-想继续加新模块（批 5）也可以，但主城里能点开的入口只剩这两个，先把它们补成完整一屏更值。
+推荐先做 1：它不给服务端加一行代码，却能把「批 4 三个模块全是服务端能玩、客户端看不见」
+这个结论翻过来；而且进场景之后 `[ info ]`/`[ seed ]`/`[ log ]` 这些按钮的 `--expect`
+立刻就能用上。想继续加服务端功能就先做 2（龙穴激活/大 boss）。
 做完这两块按 `PLAN_B.md` §3 是批 5 联机。
 **三个已知残余**（都不阻塞路线）：
 
@@ -1261,7 +1277,22 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 4 模块 3 写操作：龙穴闭环，2026-11-13 07:4x–08:1x）**：**改了服务端代码 +
+- **本轮（批 4 模块 2 切片 2：加能量 + 家园日志，2026-11-13 09:0x–09:3x）**：
+  **改了服务端代码，schema 没动（还是 v32）**（`world.hpp` 两个命令号 + 8 个常量 +
+  `kDailyHomeEnergy` + `HomeLogEntry`/`PushHomeLog`；`world.cpp` 两个 handler +
+  `OnHomesteadInfo` 的 +0x20 从「角色等级」改成 `energyTimes`（**这是切片 1 的真 bug**：
+  `getEnergyTimes` 读的就是那个字节）+ 收获按 `add_energy` 百分比结算 + 种/拔/加能量/收获
+  写日志环；`frame.hpp` 两条 +1；`tools/modules/farm.json` 2 个按钮 2 个 decode；
+  `vertical_slice.py` 7 条；`persistence_check.py` phase 41 四条）。
+  **`data/pkq.db` 的 `homeland_machine` 里 1 号地现在是「种着 + add_energy=20」**，
+  真机按过 seed / energy×2 / log：`energy=2/3` → `1/3`，日志 `rows 2 → 3`。
+  基线全绿：build / self-test / ctest / vs **213 ×2** / pc **166**。
+  客户端**会话活着**，停在**主城**（pid 24916），自建面板已 `--remove`。
+  **本轮最值钱的一条**：信息块 +0x20 是 `energyTimes` 而不是等级（`M22` §2.4），
+  以及 **`addEnergy` 是产量百分比、`addEnergyStop` 是冷却结束时间**，不是加速计时器。
+  另一个确认：**六条家园回包在主城一条都截不到**（连 `onServerMsgRecv @0x13f1978`
+  都不触发），所以家园面板按钮全是 fire-and-forget（`M22` §4.2）。
+- **上一轮（批 4 模块 3 写操作：龙穴闭环，2026-11-13 07:4x–08:1x）**：**改了服务端代码 +
   schema v32**（`repository.cpp` 表 `dragon_island` + `LoadDragonIslands` /
   `SaveDragonIsland` + `kSchemaVersion = 32`；`world.hpp` 五个命令号 + 10 个常量 +
   `DragonIslandAt` / `PushDragonWarUpdate`；`world.cpp` 五个 handler +

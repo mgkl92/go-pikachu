@@ -2,14 +2,14 @@
 
 > 这份是贴给新会话的**开机词**，只要一段。状态与下一步以 `HANDOFF_NEXT.md` 的
 > §1/§5/§8 为准；冲突时信 `HANDOFF_NEXT.md`，并把这份一起改掉。
-> 本份对应 2026-11-13 批 4 模块 3 写操作（龙穴闭环）之后的状态：schema v32。
+> 本份对应 2026-11-13 批 4 模块 2 切片 2（加能量 + 家园日志）之后的状态：schema v32。
 
 ---
 
 ```text
 接手 pkq-server：《去吧皮卡丘》v9.7.1 的 C++20 单机服务端（协议 framing、SQLite、真机联调）。
 M6→M20 落地 + 批 4 的三个自建模块（家园主城 / 家园种植 / 龙穴含写操作），schema v32；
-dispatch switch 里 **91 个真实现 case**（含 version/heartbeat），
+dispatch switch 里 **93 个真实现 case**（含 version/heartbeat），
 其余 ~1227 条走零值桩（generated_handlers.cpp 里共 1295 条注册）。工作区干净。
 真机验过的线：登录/62 字段快照/顶栏四推、世界BOSS、邮件、商店与买体力、道馆 4/4、
 竞技场 13.1–13.5、引导状态、道具增量同步 0x2975/0x2976、新签到切片 1–3、任务切片 1–5
@@ -35,14 +35,14 @@ tools/frida_send_probe.py（抓出帧：cmd/期望应答/长度/body/调用者�
 frida 偏移 = Ghidra vaddr − 0x100000；NativeFunction 只能在 Interceptor.onEnter 里调
 （JS 线程调会 fault，症状是 access violation accessing 0x1）。
 
-基线（动手前、提交前都必须全绿；本轮刚跑过：206×2、162）：
+基线（动手前、提交前都必须全绿；本轮刚跑过：213×2、166）：
   cd server && cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
   rm -f /tmp/vs.db && ./build/pkq-server --port 12384 --http-ports 12480 \
     --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-  python3 tools/vertical_slice.py 12384 vs1   # 206 条
+  python3 tools/vertical_slice.py 12384 vs1   # 213 条
   python3 tools/vertical_slice.py 12384 vs2   # 同一个 db 换账号再跑（同账号重跑会 fail，正常）
   pkill -f "port 12384"
-  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十阶段 162 条
+  python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十一阶段 166 条
 两个脚本都拒绝 12381（手机在用的库）。
 
 硬环境（2026-11-12 16:0x）：
@@ -52,11 +52,13 @@ frida 偏移 = Ghidra vaddr − 0x100000；NativeFunction 只能在 Interceptor.
   （qemu 消失），重启命令见 HANDOFF_NEXT §8。
 - data/pkq.db：role 1 = vsh11106（level 50、role_rank 1）；龙穴那一行有真机操作痕迹
   （bought 1 / box_opened 0x03 / sign 1 / attack 2 / damage 2918），`dragon_island`
-  里第 20 座岛 97082/100000。想复位见 M23_DRAGON.md §6。
+  里第 20 座岛 97082/100000；家园 1 号地种着 30005 且 `add_energy = 20`（两次加能量）。
+  想复位见 M23_DRAGON.md §6 / M22_HOMELAND_FARM.md §6。
 
 下一步（按性价比）：
-① 家园种植补完：`0x4eff` addenergy / `0x4f02` get_log / `0x4ef1` 钻石解锁地块，
-   三条 handler 和已有的种植共用一张表；顺带进一次家园场景把渲染补验（M22 §4.2）。
+① 进一次家园场景（渲染补验）：家园与龙穴的服务端都齐了，缺的是「面板真的画出来」；
+   家园的六条回包只在活着的家园场景里派发（连 onServerMsgRecv 在主城都不触发），
+   龙穴则在客户端叫「巨龙遗迹」、主城没有入口。线索见 M22 §4.2 / M23 §4.1。
 ② 批 1 的两个残余（M19_TRANSMIGRATION.md §5）：训练师页「转生」按钮的 click 还没在真机
    点到（入口 tab 没定位到）；转生本身还只是涨 role_rank，没做"等级归 1 + 上限 +300"。
 ③ `0x28B1 sc_ger_detail` 的帧还没对上：真实是 u64 uid + 16 个 readValue 属性值
