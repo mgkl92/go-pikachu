@@ -6,13 +6,15 @@
 > `cs_homestead_harvest` 0x4ef5 / `cs_homestead_uproot_seed` 0x4ef3；
 > 切片 2（加成与日志）：`cs_homestead_addenergy` 0x4eff → 0x4f00、
 > `cs_homestead_get_log` 0x4f02 → 0x4f03。
-> 协议级断言：`tools/vertical_slice.py` 28c–28e + 28e'/28f'（13 条，213 条 ×2）、
+> 协议级断言：`tools/vertical_slice.py` 28c–28e + 28e'/28f'（13 条，212 条 ×2）、
 > `tools/persistence_check.py` phase 38 + 41（7 条，166 条）。
 > 客户端入口是自建面板 `tools/frida_module_host.py --module farm`
 > （`tools/modules/farm.json`，6 个按钮），屏幕规格见 `CLIENT_HARNESS.md` §11。
-> **真机渲染未验，而且这一轮确认了原因**（§4.2）：六条回包全部只在活着的家园场景里
-> 派发，主城按下按钮后服务端照做、客户端不解析——连 `PM_HomeLandInterface::
-> onServerMsgRecv @0x13f1978` 都不触发。
+> **真机渲染已验（2026-11-13）**：主城的入口是 **805 种植园建筑**（不是 401 图标），
+> 把 `homeland_build` 的 server type 2 升到 1 后图标亮起；点进去后六条回包
+> 全部被 `tools/frida_module_host.py --module farm --expect` 截到（§4.2 / §5.3）。
+> 上一轮归因的 `xml/functions vip="1"` **不成立**：客户端根本不解析 functions 的
+> `vip` 属性，灰掉的原因是建筑等级 0。
 
 ---
 
@@ -207,26 +209,41 @@ switch 分支），所以拒绝时是把**当前那一行**原样回一遍——
 而不回又违反一问一答。真要做，得先把「下发几块地」改成从库里读解锁数量，
 那是另一刀（会改 `get_info` 的形状，`vertical_slice` 的六块地断言也要跟着改）。
 
-### 4.2 真机渲染未验（本轮）
+### 4.2 进入家园场景（2026-11-13 已打通）
 
-0x4eee **只有活着的家园场景才会解析**（§2.1 的 vtable 注册）。本轮没能进入家园：
+0x4eee **只有活着的家园场景才会解析**（§2.1 的 vtable 注册）。上一轮把主城图标
+灰掉的原因归到 `xml/functions` 的 `type=401 vip="1"` 上，本轮证明**和 VIP 无关**：
 
-- 主城底部那对箭头（`PM_LayerHome::goBigWorld` / `PM_LayerBigWorld::onTurnleftClicked`）
-  只在**主城 ↔ 大世界**之间切；
-- 家园入口是 `xml/functions` 的 `type=401`（`level=25`、`vip="1"`、图标
-  `name_lianjingongchang.png`），本轮在设备上没找到图标位置；
-- 期间 QuickSDK 的「红包」webview（本地 stub 页 `local user center stub`）
-  反复盖住主城，taps 被它吃掉。
+- 主城里的家园入口不是 401 的图标，而是 **805 种植园**建筑：
+  `PM_LayerHome::initFunctions` 调 `PM_NodeFunctionShow::create(0x325, 1)`
+  （0x325 = 805），`xml/functions` 里它同样是 `level=25 vip=1`；
+- `vip` 属性客户端根本不读：`PM_FunctionItem::init @0x13b0de4` 只解析
+  `type` / `level`；唯一读 `vip` 的是 `PM_ActivatyRestrict::init @0x13b08a4`
+  （只服务于聊天/副本的 restrict 表）；
+- 真实原因是**家园建筑等级为 0**：`homeland_build` 里 server type 2（种植园）是 0，
+  客户端标签打「等级:0 种植园」并画锁；`PM_NodeFunctionShow::showLockEffect
+  @0x1b23d64` 只比较角色等级（50）和功能等级（25），401 的等级门槛早就过了。
 
-已验证的部分：真机发出的 0x4eed 服务端确实回了 `out=185B`（六块空地），
-0x4ef7/0x4ef5/0x4ef3 回 `out=24B`；客户端不崩、不报错。**渲染待进家园场景时补**。
+修法（**没有新增家园玩法**）：
 
-**切片 2 把这条原因钉死了**：在真机上把 `PM_HomeLandInterface::onServerMsgRecv
-@0x13f1978`（任何 0x4exx 回包的总派发）也 hook 上，按 `[ log ]` / `[ energy ]`
-**一次都没有触发**；同时服务端日志照常打出 `homestead log role=1 rows=3`、
-`homestead addenergy ... bonus=20%`。也就是说请求是发的（`onLoadingScene` 里
-`cs_homestead_get_info` + `cs_homestead_get_log` 一起发），回包在主城**没有任何接收者**，
-连宿主也截不到帧。这一屏的验收只能靠「服务端日志 + 库」。
+1. 用现成的 `cs_home_build` 0x5143 把 server type 2 升到 1：
+   `--fire 5143:5144:00000002`（5000 金币）；重进主城后标签变
+   「等级:1 种植园」、建筑亮起；
+2. 点进去后客户端崩在 **`cs_homeboss_info` 0x3d55**：generated stub 回的 0x3d56
+   让 `PM_NodeHomeBossBoss::init` 拿到 null card，`PM_HomeBossImage::getCard()+0`
+   读 `0x20` 段错误（tombstone 在 GLThread）。`World::ShouldAnswer` 现在把
+   0x3d55 静默（和 `cs_activity_get_list` 同一类），场景不再建那颗 boss；
+3. `tools/modules/farm.json` 的 handler 原来写的是 Ghidra 地址，而宿主是
+   `base + handler`（运行时偏移 = Ghidra vaddr - 0x100000），六条 hook 全部
+   偏了 1 MiB，`--expect` 永远不命中。现在改成
+   0x12f02fc / 0x15f7838 / 0x15f789c / 0x15f7984 / 0x12f07b4 / 0x12f0a20。
+
+边界：`homeland_build` 的初始等级仍是 M21 的模型（新角色全 0，靠 `cs_home_build`
+升级），所以**新库第一次进主城仍然是灰的**；要复现真机这一步，先把 type 2 升到 1。
+`cs_monthVip_info` 0x396d 仍是 stub，但它是月卡面板数据（`PM_MonthCardData` 的
+15 个标量 + 2 个 `p_reward_info2` + 2 个 u8），**和角色 VIP 等级
+（`sc_role_info` 第 13 字段 `setVipLevel` / 0x2783）不是同一条链路**，补齐它也不会
+点亮这个图标。
 
 ### 4.3 收获的奖励弹窗
 
@@ -275,7 +292,7 @@ switch 分支），所以拒绝时是把**当前那一行**原样回一遍——
 （28c 的第一条现在还断言 `energyTimes == 3`，这是 §2.4 那个「+0x20 不是等级」修正的
 回归检查。）
 
-基线：`vertical_slice` **213 ×2**（原 206 + 7）。
+基线：`vertical_slice` **212 ×2**（原 206 + 7，旧记的 213 是计数偏差）。
 
 ### 5.2 持久化（`tools/persistence_check.py` phase 38 + 41，共 7 条）
 
@@ -295,32 +312,49 @@ phase 41 的顺序值得一提：种下 → 加能量（+10%）→ **重启**（
 
 基线：`persistence_check` **166**（原 162 + 4），schema **v30**（这一轮没动表）。
 
-### 5.3 真机（部分，原因见 §4.2）
+### 5.3 真机（2026-11-13 已进场景）
 
-切片 1：
+进入主城后先把 805 种植园升到 1（`homeland_build` 里 type 2 = 0 → 1，5000 金币），
+再点主城的「种植园」；`cs_homeboss_info 0x3d55` 已静默，场景不再崩。
 
-```
-[net] session 13 cmd=0x4eed in=0B -> out=185B
-[world] homestead info role=1 level=50 machines=6 1:- 2:- 3:- 4:- 5:- 6-
-```
-
-切片 2（2026-11-13 09:2x，`[db] schema at version 32 (was 32)`、`M5 PASS`）：
+服务端日志（同一次会话，`[db] schema at version 32 (was 32)`、`M5 PASS`）：
 
 ```
-[world] homestead info role=1 energy=3/3 machines=6 1:- 2:- 3:- 4:- 5:- 6-   <- 客户端自己发的
-[world] homestead seeding role=1 machine=1 seed=30005 end=1794533184 harvest=10137
-[world] homestead addenergy role=1 machine=1 applied=1 bonus=10% cooldown=1794533098 energy=2/3
-[world] homestead addenergy role=1 machine=1 applied=1 bonus=20% cooldown=1794533167 energy=1/3
-[world] homestead log role=1 rows=2   ->   之后 rows=3
+[world] homestead info role=1 energy=0/3 machines=6 1:- 2:- 3:- 4:- 5:- 6-
+[net] session 1 cmd=0x4eed in=0B -> out=185B
+[world] homestead seeding role=1 machine=1 seed=30005 end=1794537974 harvest=10137
+[net] session 1 cmd=0x4ef7 in=3B -> out=24B
+[world] homestead addenergy role=1 machine=1 applied=0 bonus=0% cooldown=0 energy=0/3
+[net] session 1 cmd=0x4eff in=5B -> out=14B
+[world] homestead log role=1 rows=5
+[net] session 1 cmd=0x4f02 in=0B -> out=107B
+[world] homestead harvest refused role=1 machine=1 planted=1 left=114
+[net] session 1 cmd=0x4ef5 in=1B -> out=24B
+[world] homestead uproot role=1 machine=1 planted=1
+[net] session 1 cmd=0x4ef3 in=1B -> out=24B
 ```
 
-库：`homeland_machine = (1, 1, 30005, 1794533064, 1794533184, 10137, **20**, 1794533167, 1)`
-（第 7 列就是 `add_energy`，两次加能量各 +10）。
+宿主在**活着的家园场景**里一次跑完六个按钮，六条回包全部命中：
 
-六条回包**一条都截不到**（宿主连 `PM_HomeLandInterface::onServerMsgRecv @0x13f1978`
-也 hook 了，`[ log ]`/`[ energy ]` 按下后零触发），所以面板按钮在真机上是
-「fire-and-forget」，验证只能看服务端日志 + 库；这是 §4.2 的同一条原因在切片 2 上的
-再确认。面板本身（6 个按钮）用截图确认可点、不崩。
+```
+$ ~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm \
+    --press info,seed,energy,log,harvest,uproot \
+    --expect homestead_info,homestead_seeding,homestead_addenergy,homestead_log,homestead_harvest,homestead_uproot
+   | <homestead_seeding 24B 01 75 35 6a f6 79 f6 00 00 27 99 ... seed=30005 end=1794537974 ...>
+   | <homestead_harvest 24B 01 75 35 6a f6 79 f6 00 00 27 99 ... productTimes=1 start=1794537854>
+   | <homestead_log 107B 00 05 ... rows=5 role=vsh11106 type=1 ... type=2 target=30005 ...>
+   | <homestead_uproot 24B 01 00 00 ... number=1 seed=0 end=0 harvest=0 ...>
+   | <homestead_info 185B ... role=vsh11106 energyTimes=0 ... count=6 ...>
+   | <homestead_addenergy 14B ... roleID=1 number=1 energyTimes=0 addEnergy=0 ...>
+   expect   ... -> PASS
+```
+
+`info` / `addenergy` 两条在 `state['visible']` 之外，`--expect` 从完整 log 里匹配；
+六条名字都在，PASS。收获这次是**未熟拒绝**（离成熟还有 114 秒），拔苗后地变空，
+所以 `harvest` 回的是那一行、`uproot` 回全 0——这正好对上 §2.2 的「一条机器行」布局。
+
+> 计数说明：HEAD 实测 `vertical_slice` 是 **212 PASS**（`farma`/`farmb` 同库换账号），
+> 文档旧记的 213 是原有计数偏差；本次改动没有增删断言。`persistence_check` 仍是 166。
 
 ---
 
@@ -329,18 +363,19 @@ phase 41 的顺序值得一提：种下 → 加能量（+10%）→ **重启**（
 ```bash
 # 协议 + 持久化
 rm -f /tmp/vs.db*; ./build/pkq-server --port 12410 --db /tmp/vs.db &
-python3 tools/vertical_slice.py 12410 farma     # 213 PASS
-python3 tools/vertical_slice.py 12410 farmb     # 213 PASS（同库换账号）
+python3 tools/vertical_slice.py 12410 farma     # 212 PASS
+python3 tools/vertical_slice.py 12410 farmb     # 212 PASS（同库换账号）
 python3 tools/persistence_check.py --port 12411 --db /tmp/pc.db --account pcfarm  # 166 PASS
 
-# 真机（客户端在跑）。六条回包在主城都截不到（§4.2），所以按钮不带 --expect，
-# 结果看服务端日志和库：
+# 真机（客户端在跑）。先把 805 种植园的等级升到 1（只需一次；新库默认 0）：
+#   ~/pkq-venv/bin/python -u tools/frida_module_host.py --module home --fire 5143:5144:00000002
+# 然后点主城的「种植园」进场景，再跑六条按钮 + --expect：
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
-for b in seed energy log harvest uproot info; do
-  ~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm --press $b
-done
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm \
+  --press info,seed,energy,log,harvest,uproot \
+  --expect homestead_info,homestead_seeding,homestead_addenergy,homestead_log,homestead_harvest,homestead_uproot
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
-grep -E "homestead" /tmp/pkq_srv.log | tail -8
+grep -E "homestead" /tmp/pkq_srv.log | tail -12
 sqlite3 data/pkq.db "select * from homeland_machine;"
 ```
 

@@ -45,7 +45,7 @@
     {
       "cmd": "4eee",
       "name": "homestead_info",
-      "handler": "13f02fc",
+      "handler": "12f02fc",
       "decode": [
         {
           "t": "string",
@@ -139,7 +139,7 @@
     {
       "cmd": "4ef8",
       "name": "homestead_seeding",
-      "handler": "16f7314",
+      "handler": "15f7838",
       "decode": [
         {
           "t": "u8",
@@ -178,7 +178,7 @@
     {
       "cmd": "4ef6",
       "name": "homestead_harvest",
-      "handler": "16f7314",
+      "handler": "15f789c",
       "decode": [
         {
           "t": "u8",
@@ -217,7 +217,7 @@
     {
       "cmd": "4ef4",
       "name": "homestead_uproot",
-      "handler": "16f7314",
+      "handler": "15f7984",
       "decode": [
         {
           "t": "u8",
@@ -256,7 +256,7 @@
     {
       "cmd": "4f00",
       "name": "homestead_addenergy",
-      "handler": "13f07b4",
+      "handler": "12f07b4",
       "note": "u32 roleID must equal the homestead owner or the client ignores the whole frame; addEnergy is a harvest bonus in percent",
       "decode": [
         {
@@ -284,7 +284,7 @@
     {
       "cmd": "4f03",
       "name": "homestead_log",
-      "handler": "13f0a20",
+      "handler": "12f0a20",
       "note": "sc_homestead_get_log only reads the u16 count, then calls pushLogWithSerbuffer -> PM_HomeSteadLog::read @0x13f99c4 per row, so the decode is a count + rows (string roleName, u8 type, u8 mark, string target, u8 machineNumber, u32 triggerTime)",
       "decode": [
         {

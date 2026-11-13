@@ -763,12 +763,14 @@ Interceptor.attach(drawScene, {
 
 ```bash
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
-# 主城里六条回包都截不到（见下面第 4 条），所以按钮不带 --expect：
-for b in info seed energy log harvest uproot; do
-  ~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm --press $b
-done
+# 先确保 805 种植园的建筑等级 ≥ 1（新库默认 0，主城画灰；只需一次）：
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module home --fire 5143:5144:00000002
+# 点主城的「种植园」进家园场景，再跑六条：
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module farm \
+  --press info,seed,energy,log,harvest,uproot \
+  --expect homestead_info,homestead_seeding,homestead_addenergy,homestead_log,homestead_harvest,homestead_uproot
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
-grep -E "homestead" /tmp/pkq_srv.log | tail -8   # 服务端照做
+grep -E "homestead" /tmp/pkq_srv.log | tail -12
 ```
 
 按钮与载荷（`payload` 是裸字节的 hex）：
@@ -789,19 +791,24 @@ grep -E "homestead" /tmp/pkq_srv.log | tail -8   # 服务端照做
    u8 productTimes, u32 start`），`decode` 直接写 8 个字段，不需要 `repeat`。
 2. **只有 0x4eee 带数量**：它的前缀是「角色名 + 十个字段 + `u16 count` + n × 机器」，
    所以 `farm.json` 里 4eee 用 `repeat` + `count`，其它三个不用。
-3. **`handler` 必须是真正被调的那个函数入口**：4eee 的入口是
-   `PM_HomeLandInterface::sc_homestead_get_info @0x13f02fc`（不是名字里带
-   `PM_LayerHomeLandMain` 的那个），三个动作的入口是
-   `updateMachineWithSerBuffer @0x16f7314`（三条共用一个入口，所以面板上三条回复
-   会同时解码——它们本来就在同一个函数里分流）。
+3. **`handler` 是运行时偏移，不是 Ghidra 地址**：宿主做的是 `base + handler`，
+   所以 JSON 里要写 `Ghidra vaddr - 0x100000`。4eee 是
+   `PM_HomeLandInterface::sc_homestead_get_info @0x13f02fc` → `12f02fc`；
+   三个动作**不要共用** `updateMachineWithSerBuffer @0x16f7314`（那会在同一个入口
+   重复 peek 同一行），分别 hook `PM_LayerHomeLandMain::sc_homestead_seeding
+   @0x16f7838` / `sc_homestead_harvest @0x16f789c` / `sc_homestead_uproot_seed
+   @0x16f7984` → `15f7838` / `15f789c` / `15f7984`；0x4f00 是 `12f07b4`，
+   0x4f03 是 `12f0a20`。早期版本六个 handler 全写成 Ghidra 地址，偏了 1 MiB，
+   `--expect` 一条都不命中。
 4. **整族回包都是场景作用域的**：0x4eee 挂在
    `registerResponseObject(0x4eee, this+0x80)` 的 vtable 槽上，**只有家园场景活着时
    才会被调用**；在主城按 `[ info ]`，服务端会回 185 字节，但客户端不会进
-   `sc_homestead_get_info`。切片 2 把这条结论钉死了：连
-   `PM_HomeLandInterface::onServerMsgRecv @0x13f1978`（所有 0x4exx 回包的总派发）
-   hook 上都不触发，`[ log ]`/`[ energy ]` 一次都没有。所以**这六个按钮在真机上都是
-   fire-and-forget**，验证只能看服务端日志 + `select * from homeland_machine`。
-   想验证渲染，先真的进一次家园（`M22_HOMELAND_FARM.md` §4.2 记了为什么没进去）。
+   `sc_homestead_get_info`。**2026-11-13 已进场景**：主城入口是 **805 种植园建筑**
+   （`xml/functions` 的 `type=805`，客户端 local id `0x325`，不是 401 的图标），
+   灰掉是 `homeland_build` 的 server type 2 = 0；用 `cs_home_build` 0x5143 升到 1
+   后建筑亮起。点进去后 `cs_homeboss_info` 0x3d55 的 stub 会让
+   `PM_HomeBossImage::getCard()` 空指针崩 GLThread，服务端现在静默它（`M22` §4.2）。
+   进场景后六条 `--expect` 全 PASS，不再 fire-and-forget。
 5. **加能量的两个语义坑**（改 `farm.json` 时最容易被字段名骗）：
    `addEnergy` 是**收获加成百分比**（机器面板 `sprintf("%d%%")`，收获按它缩放），
    `addEnergyStop` 是**冷却结束时间**，不是「加速到什么时候」；

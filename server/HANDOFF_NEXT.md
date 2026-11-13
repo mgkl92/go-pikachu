@@ -274,8 +274,11 @@ u32 addEnergy, u32 addEnergyStop, u8 productTimes, u32 start`），`updateMachin
 (b) `PM_HomeSteadMachine` 的 vtable 槽 +0x48 才是读函数（`update @0x13f8bd8`），
 文件里 vtable 全是 0，要用 `.rela.dyn` 的 addend 反查（`addend+0x100000` = Ghidra 地址）；
 (c) 0x4eee **只有活着的家园场景才会解析**（`registerResponseObject(0x4eee, this+0x80)` 的
-vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它），所以主城按 `[ info ]` 只会
-看到服务端回 185B，面板不会解码；本轮没能进家园场景，渲染侧未验；
+vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它）；主城按 `[ info ]` 只会
+看到服务端回 185B，面板不会解码。**2026-11-13 已进场景补验**：主城入口是 805 种植园
+建筑（不是 401 图标），灰掉是 `homeland_build` type 2 = 0，升到 1 后亮起；
+静默 0x3d55、修正 `farm.json` 的 handler 偏移后六条回包全部 `--expect` PASS
+（`M22` §4.2 / §5.3）；
 (d) `xml/homeland` 的 `ripeTime` 全表是 0，成熟时长（120s）与产量（≤等级的 `Product` 行）
 都是服务端取值；
 (e) **信息块第一个 u8（+0x20）是 `energyTimes`，不是角色等级**：
@@ -399,23 +402,26 @@ schema **v31** `dragon` + **v32** `dragon_island`，规格 `M23_DRAGON.md`，
 vs **206 ×2** / pc **162**；真机上五条写命令都真的改了库：
 `dragon_island 120 = 97082`、`box_opened = 0x03`、`bought = 1`、`attack = 2`、
 `damage = 2918`）。
-模块 2/3 的**渲染侧都还没验**：0x4eee 只派发给活着的家园场景（`M22` §4.2）；
-龙穴虽然**每次场景加载都被客户端自己请求**（`TK_SceneLoading::initDataOnFrame`，
-已用 `tools/frida_dragon_state.py` 读回 `PM_DragonManager` 的全部字段），但这套客户端的
-主城场景树里没有龙穴节点（`M23` §4.1），所以「点进面板看渲染」还差一个飞行/世界页入口
+模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
+`type=401` 的图标），把 `homeland_build` 的 server type 2 升到 1 后建筑亮起，
+点进去后六条 0x4exx 回包全部被 `frida_module_host.py --module farm --expect` 截到
+（`M22` §4.2 / §5.3）。同时修了两个真机阻塞：`cs_homeboss_info` 0x3d55 的 stub 回包
+会让 `PM_HomeBossImage::getCard()` 空指针崩 GLThread（现在 `ShouldAnswer` 静默），
+以及 `tools/modules/farm.json` 的 handler 偏移漏减 0x100000。
+模块 3 龙穴的渲染侧还没验：虽然**每次场景加载都被客户端自己请求**
+（`TK_SceneLoading::initDataOnFrame`，已用 `tools/frida_dragon_state.py` 读回
+`PM_DragonManager` 的全部字段），但这套客户端的主城场景树里没有龙穴节点
+（`M23` §4.1），所以「点进面板看渲染」还差一个飞行/世界页入口
 （客户端管它叫「巨龙遗迹」）。
 第三个模块**没有改宿主逻辑**：`frida_module_host.py` 只补了 `decode` 的 `u64` 类型
 （第一版把 `maxHp` 读成 0 且整帧错位，见 `M23` §5.4）。
 
 下一步按「一个模块 = 一个 `tools/modules/*.json` + 一组 handler」继续推：
 
-1. **进一次家园场景（渲染补验的最高性价比）**：家园（模块 2）和龙穴（模块 3）的
-   **服务端都齐了、帧也都对**，唯一缺的是「面板真的画出来」。两个模块的根因不同但同源：
-   0x4eee/0x4ef8/0x4ef6/0x4ef4/0x4f00/0x4f03 只在活着的家园场景里派发
-   （连 `PM_HomeLandInterface::onServerMsgRecv @0x13f1978` 在主城都不触发，`M22` §4.2）；
-   龙穴那套则根本没有主城入口（客户端叫「巨龙遗迹」，`M23` §4.1）。入口线索：
-   `PM_LayerHomeLandMain::toGoHome` 走 `PM_FunctionManager` 的 `type = 0x191`，
-   `xml/functions` 里家园是 `type=401 level=25 vip=1`；主城底部箭头只在主城↔大世界之间切。
+1. ~~进一次家园场景~~ **2026-11-13 已完成**：入口是 805 种植园建筑，灰掉是
+   `homeland_build` type 2 = 0，不是 `vip=1`（客户端不解析 functions 的 vip 属性）。
+   用 `cs_home_build` 0x5143 升到 1、静默 0x3d55、修 `farm.json` 的 handler 偏移后，
+   六条回包全部 `--expect` PASS。细节与真机日志在 `M22` §4.2 / §5.3。
 2. **龙穴剩下的帧**（非阻塞）：`cs_carlos_relic_active` 0x3a1a（激活一座岛，
    `sc_carlos_relic_active @0x136c020` 也是「status + 岛屿 updatePart」）、
    0x3a13 之外的服务端广播、飞机升级 0x3a25 / 岛屿详情 0x3a29 / 大 boss（targID 6）。
@@ -425,10 +431,8 @@ vs **206 ×2** / pc **162**；真机上五条写命令都真的改了库：
    朋友家园 0x4eef/0x4f04、合成 0x4f05/0x4f09/0x4f0b、守护精灵与交配 0x4ef9/0x4efb。
 4. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
 
-推荐先做 1：它不给服务端加一行代码，却能把「批 4 三个模块全是服务端能玩、客户端看不见」
-这个结论翻过来；而且进场景之后 `[ info ]`/`[ seed ]`/`[ log ]` 这些按钮的 `--expect`
-立刻就能用上。想继续加服务端功能就先做 2（龙穴激活/大 boss）。
-做完这两块按 `PLAN_B.md` §3 是批 5 联机。
+家园这一刀已经收口（`M22` §4.2 / §5.3）；接下来先做 2（龙穴激活/大 boss），
+之后按 `PLAN_B.md` §3 进批 5 联机。
 **三个已知残余**（都不阻塞路线）：
 
 1. 图鉴面板入口（`M17_POKEDEX.md` §4.6）：`PM_LayerPokedex::create` 只有战役层的
@@ -1290,8 +1294,10 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
   客户端**会话活着**，停在**主城**（pid 24916），自建面板已 `--remove`。
   **本轮最值钱的一条**：信息块 +0x20 是 `energyTimes` 而不是等级（`M22` §2.4），
   以及 **`addEnergy` 是产量百分比、`addEnergyStop` 是冷却结束时间**，不是加速计时器。
-  另一个确认：**六条家园回包在主城一条都截不到**（连 `onServerMsgRecv @0x13f1978`
-  都不触发），所以家园面板按钮全是 fire-and-forget（`M22` §4.2）。
+  ~~另一个确认：**六条家园回包在主城一条都截不到**~~ → **2026-11-13 已翻案**：
+  主城入口是 805 种植园建筑，灰掉是 `homeland_build` type 2 = 0；升到 1 并静默
+  `cs_homeboss_info` 0x3d55 后，六条回包全部被 `--module farm --expect` 截到
+  （`M22` §4.2 / §5.3；vs 实测 212 ×2，旧记 213 是计数偏差）。
 - **上一轮（批 4 模块 3 写操作：龙穴闭环，2026-11-13 07:4x–08:1x）**：**改了服务端代码 +
   schema v32**（`repository.cpp` 表 `dragon_island` + `LoadDragonIslands` /
   `SaveDragonIsland` + `kSchemaVersion = 32`；`world.hpp` 五个命令号 + 10 个常量 +

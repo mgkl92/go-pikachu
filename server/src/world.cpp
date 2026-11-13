@@ -1051,6 +1051,14 @@ bool World::ShouldAnswer(uint16_t cmd) {
   switch (cmd) {
     case 0x2E7D:  // cs_activity_get_list
       return false;
+    // cs_homeboss_info 0x3D55 is sent by PM_LayerHomeLandMain::onLoadingScene.
+    // Its generated stub replies 0x3D56 with a zeroed body, and the client then
+    // builds PM_NodeHomeBossBoss from a PM_HomeBossData whose card is null:
+    // PM_HomeBossImage::getCard() dereferences 0x20 and the GL thread dies
+    // (2026-11-13, tombstone in M22_HOMELAND_FARM.md §4.2). Nothing in the
+    // homestead slice needs the boss, so silence is the safe answer.
+    case 0x3D55:  // cs_homeboss_info
+      return false;
     // cs_nanm_last_info is answered with 0x307C or 0x307D (see
     // World::OnNanmLastInfo). Letting the transport also send the generic
     // request+1 reply would deliver 0x307C *and* the chosen frame, and the
