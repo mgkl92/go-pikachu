@@ -1288,6 +1288,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHomesteadSeeding: OnHomesteadSeeding(session, in, out); break;
     case kCmdHomesteadHarvest: OnHomesteadHarvest(session, in, out); break;
     case kCmdHomesteadUproot: OnHomesteadUproot(session, in, out); break;
+    case kCmdHomesteadAddEnergy: OnHomesteadAddEnergy(session, in, out); break;
+    case kCmdHomesteadGetLog: OnHomesteadGetLog(session, in, out); break;
     case kCmdDragonInfo: OnDragonInfo(session, in, out); break;
     case kCmdDragonWarInfo: OnDragonWarBaseInfo(session, in, out); break;
     case kCmdDragonSign: OnDragonSign(session, in, out); break;
@@ -5448,28 +5450,55 @@ std::vector<const HomeMachineProto*> HomeMachinesOf(const Catalog& catalog) {
   return unlocked;
 }
 
+// Appends one row to the role's 家园日志 ring (PM_HomeSteadLog::read @0x13f99c4
+// reads string roleName, u8 type, u8 mark, string target, u8 machineNumber,
+// u32 triggerTime). `target` is whatever the row is about -- the seed's name for a
+// plant, empty for a harvest -- and `mark` stays 0, which the client renders as the
+// "just now" suffix.
+void World::PushHomeLog(Role* role, uint8_t type, std::string_view target,
+                        uint8_t machine, uint32_t now) {
+  if (role == nullptr) return;
+  std::deque<HomeLogEntry>& ring = homeland_logs_[role->id];
+  HomeLogEntry entry;
+  entry.type = type;
+  entry.mark = 0;
+  entry.target = std::string(target);
+  entry.machine = machine;
+  entry.time = now;
+  ring.push_back(std::move(entry));
+  while (ring.size() > kHomeLogMaxRows) ring.pop_front();
+}
+
 void World::OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
   // sc_homestead_get_info 0x4eee = PM_HomeSteadData::read @0x13f8xxx:
   //   PM_HomeSteadInformation::read @0x13f8f48 (the placed spirit + mating state)
   //   u16 n ; n x machine row
-  // The information block is (string roleName, u8 level, u8, u32, u8, u16, u64
-  // monsterUID, u16, u16, u32, u32). This server does not model a spirit standing
-  // in the 家园 or the mating feature, so every one of those stays 0 and the client
-  // reads "no spirit"; the plots are real.
+  // The information block is (string roleName, u8 energyTimes, u8 matingTimes,
+  // u32 matingCoolSecond, u8 matingAdd, u16 monsterType/star, u64 monsterUID,
+  // u16 monsterQuality, u16 monsterLevel, u32 lastRefreshMating, u32 monsterSkin).
+  // The first u8 is **energyTimes** (+0x20, getEnergyTimes/setEnergyTimes), not the
+  // role level: PM_LayerHomeLandMain::updateHomeLandBaseInfo prints it next to
+  // matingTimes above 金币/声望, and there is no level field in the block at all.
+  // This server does not model a spirit standing in the 家园 or the mating feature,
+  // so everything after energyTimes stays 0 and the client reads "no spirit".
   Role* role = RoleOf(session);
-  const uint16_t level16 = role == nullptr ? 1 : role->level;
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint32_t energy_used =
+      role == nullptr ? 0 : role->DailyCounterValue(today, kDailyHomeEnergy);
+  const uint8_t energy_left = static_cast<uint8_t>(
+      energy_used >= kHomeEnergyPerDay ? 0 : kHomeEnergyPerDay - energy_used);
   out->WriteString(role == nullptr ? std::string_view("") : std::string_view(role->name));
-  out->WriteU8(static_cast<uint8_t>(std::min<uint16_t>(level16, 0xFF)));
-  out->WriteU8(0);  // +0x21
-  out->WriteU32(0);  // +0x24
-  out->WriteU8(0);   // +0x28
-  out->WriteU16(0);  // +0x2a
-  out->WriteU64(0);  // +0x30 monsterUID: no spirit is placed in the 家园
-  out->WriteU16(0);  // +0x38
-  out->WriteU16(0);  // +0x3a
-  out->WriteU32(0);  // +0x3c
-  out->WriteU32(0);  // +0x40
+  out->WriteU8(energy_left);  // +0x20 energyTimes
+  out->WriteU8(0);            // +0x21 matingTimes
+  out->WriteU32(0);           // +0x24 matingCoolSecond
+  out->WriteU8(0);            // +0x28 matingAdd
+  out->WriteU16(0);           // +0x2a monsterType/star
+  out->WriteU64(0);           // +0x30 monsterUID: no spirit is placed in the 家园
+  out->WriteU16(0);           // +0x38 monsterQuality
+  out->WriteU16(0);           // +0x3a monsterLevel
+  out->WriteU32(0);           // +0x3c lastRefreshMating
+  out->WriteU32(0);           // +0x40 monsterSkin
   const auto unlocked = HomeMachinesOf(*catalog_);
   out->WriteU16(static_cast<uint16_t>(unlocked.size()));
   std::string log;
@@ -5484,9 +5513,9 @@ void World::OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out
     log += " " + std::to_string(proto->number) + ":" +
            (machine->planted() ? std::to_string(machine->seed_item) : std::string("-"));
   }
-  std::printf("[world] homestead info role=%lld level=%u machines=%zu%s\n",
-              static_cast<long long>(role == nullptr ? 0 : role->id), level16,
-              unlocked.size(), log.c_str());
+  std::printf("[world] homestead info role=%lld energy=%u/%u machines=%zu%s\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), energy_left,
+              kHomeEnergyPerDay, unlocked.size(), log.c_str());
 }
 
 void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -5530,6 +5559,7 @@ void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* 
   role->homeland_machines[number] = machine;
   role->homeland_machines_dirty = true;
   repository_->SaveRole(*role);
+  PushHomeLog(role, kHomeLogOther, std::to_string(seed_item), number, now);
   WriteHomeMachineRow(out, number, machine);
   std::printf("[world] homestead seeding role=%lld machine=%u seed=%u end=%u "
               "harvest=%u\n",
@@ -5559,19 +5589,22 @@ void World::OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* 
     return;
   }
   const HomeProductProto* product = catalog_->HomeProductAt(role->level);
-  const uint32_t coin = machine.harvest;
+  // 加能量 is a percent bonus on the yield, which is exactly how the machine
+  // information panel renders it ("%d%%", see kHomeEnergyPercent).
+  const uint32_t coin = machine.harvest * (100 + machine.add_energy) / 100;
   const uint32_t reputation = product == nullptr ? 0 : product->reputation;
   role->gold += coin;
   role->badge += reputation;
   role->homeland_machines[number] = Role::HomelandMachine{};
   role->homeland_machines_dirty = true;
   repository_->SaveRole(*role);
+  PushHomeLog(role, kHomeLogHarvest, std::string_view(), number, now);
   WriteHomeMachineRow(out, number, Role::HomelandMachine{});
   PushCurrency(session);
   std::printf("[world] homestead harvest role=%lld machine=%u coin=%u badge=%u "
-              "gold=%lld\n",
+              "bonus=%u%% gold=%lld\n",
               static_cast<long long>(role->id), number, coin, reputation,
-              static_cast<long long>(role->gold));
+              machine.add_energy, static_cast<long long>(role->gold));
 }
 
 void World::OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -5585,6 +5618,8 @@ void World::OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* o
     role->homeland_machines[number] = Role::HomelandMachine{};
     role->homeland_machines_dirty = true;
     repository_->SaveRole(*role);
+    PushHomeLog(role, kHomeLogOther, std::string_view(), number,
+                static_cast<uint32_t>(std::time(nullptr)));
   }
   WriteHomeMachineRow(out, number, Role::HomelandMachine{});
   std::printf("[world] homestead uproot role=%lld machine=%u planted=%d\n",
@@ -5781,6 +5816,77 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
               static_cast<uint32_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
 }
 
+
+void World::OnHomesteadAddEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_addenergy 0x4eff = `u32 ownerRoleID, u8 machineNumber`
+  // (PM_NodeHomeLandMachine::onAddEnergyClicked passes the homestead owner's id, so a
+  // friend's plot could be helped too; this server only serves its own).
+  // sc_homestead_addenergy @0x13f0818 reads
+  //   u32 roleID (must equal the homestead owner, or the whole frame is ignored:
+  //               `if (getRoleID() != value) goto end`)
+  //   u8  machineNumber (queryHomeSteadMachineByNumber)
+  //   u8  energyTimes    (setEnergyTimes on the information block, +0x20)
+  //   u32 addEnergy      (setAddEnergy, +0x28)
+  //   u32 addEnergyStop  (setAddEnergyStopTime, +0x2c)
+  // so the reply carries the machine's new bonus and cooldown, never the row itself.
+  uint32_t owner = 0;
+  uint8_t number = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU32(&owner) || !in->ReadU8(&number)) return;
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(static_cast<int64_t>(now));
+  Role::HomelandMachine machine = role->homeland_machines[number];
+  uint32_t used = role->DailyCounterValue(today, kDailyHomeEnergy);
+  // `canAddEnergy` @0x13f8a54 gates the client's button on the same three things:
+  // the plot has to be growing, and the previous add's cooldown has to be over.
+  const bool can_add = owner == static_cast<uint32_t>(role->id) &&
+                       machine.planted() && machine.end_sec > now &&
+                       machine.add_energy_stop <= now && used < kHomeEnergyPerDay;
+  if (can_add) {
+    machine.add_energy += kHomeEnergyPercent;
+    machine.add_energy_stop = now + kHomeEnergyCooldown;
+    role->homeland_machines[number] = machine;
+    role->homeland_machines_dirty = true;
+    used = role->AddDailyCounter(today, kDailyHomeEnergy, 1);
+    repository_->SaveRole(*role);
+    PushHomeLog(role, kHomeLogOther, std::string_view(), number, now);
+  }
+  const uint8_t energy_left = static_cast<uint8_t>(
+      used >= kHomeEnergyPerDay ? 0 : kHomeEnergyPerDay - used);
+  out->WriteU32(static_cast<uint32_t>(role->id));  // must match the owner's id
+  out->WriteU8(number);
+  out->WriteU8(energy_left);
+  out->WriteU32(machine.add_energy);
+  out->WriteU32(machine.add_energy_stop);
+  std::printf("[world] homestead addenergy role=%lld machine=%u applied=%d bonus=%u%% "
+              "cooldown=%u energy=%u/%u\n",
+              static_cast<long long>(role->id), number, can_add ? 1 : 0,
+              machine.add_energy, machine.add_energy_stop, energy_left,
+              kHomeEnergyPerDay);
+}
+
+void World::OnHomesteadGetLog(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_homestead_get_log 0x4f02 has no body
+  // sc_homestead_get_log @0x13f1d20 reads `u16 n` and then n x
+  // PM_HomeSteadLog::read @0x13f99c4: string roleName, u8 type, u8 mark,
+  // string target, u8 machineNumber, u32 triggerTime. pushLogWithSerbuffer keeps at
+  // most 0x13 rows and drops the oldest, so the ring is sent oldest-first.
+  Role* role = RoleOf(session);
+  const std::deque<HomeLogEntry> empty;
+  const auto found = role == nullptr ? homeland_logs_.end() : homeland_logs_.find(role->id);
+  const std::deque<HomeLogEntry>& ring = found == homeland_logs_.end() ? empty : found->second;
+  out->WriteU16(static_cast<uint16_t>(ring.size()));
+  for (const HomeLogEntry& entry : ring) {
+    out->WriteString(role == nullptr ? std::string_view("") : std::string_view(role->name));
+    out->WriteU8(entry.type);
+    out->WriteU8(entry.mark);
+    out->WriteString(entry.target);
+    out->WriteU8(entry.machine);
+    out->WriteU32(entry.time);
+  }
+  std::printf("[world] homestead log role=%lld rows=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), ring.size());
+}
 
 Repository::DragonIslandPool* World::DragonIslandAt(uint32_t targ_id) {
   if (!dragon_islands_loaded_) {
@@ -6104,10 +6210,11 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
 
   if (reward_gold != 0) PushCurrency(session);
   PushDragonWarUpdate(session, *role);
-  std::printf("[world] dragon attack role=%lld target=%u win=%d rounds=%u damage=%u "
+  std::printf("[world] dragon attack role=%lld target=%u win=%d rounds=%u damage=%llu "
               "island=%llu/%llu attack=%u total=%u gold=%u battles=%u/%u\n",
               static_cast<long long>(role->id), targ_id, result.win ? 1 : 0, result.rounds,
-              dealt, static_cast<unsigned long long>(island->now_hp),
+              static_cast<unsigned long long>(dealt),
+              static_cast<unsigned long long>(island->now_hp),
               static_cast<unsigned long long>(island->max_hp), state.attack, state.damage,
               reward_gold, state.battles_used, kDragonBattlesPerDay);
 }

@@ -408,6 +408,35 @@ inline constexpr uint16_t kCmdHomesteadHarvest = 0x4EF5;
 inline constexpr uint16_t kScHomesteadHarvest = 0x4EF6;
 inline constexpr uint16_t kCmdHomesteadSeeding = 0x4EF7;
 inline constexpr uint16_t kScHomesteadSeeding = 0x4EF8;
+// Slice 2: 加能量 0x4eff -> 0x4f00 and 家园日志 0x4f02 -> 0x4f03.
+inline constexpr uint16_t kCmdHomesteadAddEnergy = 0x4EFF;
+inline constexpr uint16_t kScHomesteadAddEnergy = 0x4F00;
+inline constexpr uint16_t kCmdHomesteadGetLog = 0x4F02;
+inline constexpr uint16_t kScHomesteadGetLog = 0x4F03;
+// The information block's first u8 (+0x20 of PM_HomeSteadInformation) is
+// `energyTimes`, NOT the role level: getEnergyTimes/setEnergyTimes @0x13f9xxx both
+// touch byte +0x20, and PM_LayerHomeLandMain::updateHomeLandBaseInfo prints it next
+// to `matingTimes` (+0x21) above 金币/声望. It is "how many adds this role has
+// left today", so the ladder is the server's own.
+inline constexpr uint8_t kHomeEnergyPerDay = 3;
+// One add-energy is a **harvest bonus in percent**, not a timer: the machine
+// information panel renders getAddEnergy (+0x28) as "%d%%" and folds it into the
+// yield as `base + (a + b + addEnergy) * base / 100`
+// (PM_LayerMachineInformation::updateMonster @0x17afxxx). The harvested coins are
+// scaled by the same percent here, so the number the panel shows is the number that
+// gets paid.
+inline constexpr uint32_t kHomeEnergyPercent = 10;
+// How long one machine refuses the next add (`canAddEnergy` requires
+// addEnergyStop < now). Nothing in xml/homeland carries it.
+inline constexpr uint32_t kHomeEnergyCooldown = 30;
+// Rows the log frame carries. The client keeps at most 0x13 of them
+// (pushLogWithSerbuffer) and drops the oldest, so sending more would be wasted.
+inline constexpr uint16_t kHomeLogMaxRows = 19;
+// `type` of a log row (PM_HomeSteadLog::format @0x13f98xx switches on it): 1 is the
+// 收获 wording (text 20000245, which formats the product count), 2 is the generic
+// one (200000246). `mark` is a timestamp suffix the client appends to both.
+inline constexpr uint8_t kHomeLogHarvest = 1;
+inline constexpr uint8_t kHomeLogOther = 2;
 // Ripe time of one seed, in seconds. xml/homeland's `ripeTime` is 0 for every seed
 // (the real game derives it from the seed item), so this is the server's own
 // ladder; two minutes keeps the plant -> ripe -> harvest loop observable.
@@ -623,6 +652,9 @@ inline constexpr uint32_t kDailyBuyEnergy = 1;
 inline constexpr uint32_t kDailySpendDiamond = 2;
 inline constexpr uint32_t kDailyNanmNoon = 3;
 inline constexpr uint32_t kDailyNanmNight = 4;
+// 家园加能量 (M22 slice 2): `energyTimes` in the homestead information block is
+// `kHomeEnergyPerDay - this counter`.
+inline constexpr uint32_t kDailyHomeEnergy = 5;
 // `xml/task` type 2 = 每日任务. Their claims carry the local day they were paid
 // on (schema v23) and read as unclaimed once that day is over; every other type
 // is a one-off. Nothing else resets, because the other daily conditions are
@@ -1366,6 +1398,9 @@ class World {
   void OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 0x4eff 加能量 (a harvest-bonus percent) and 0x4f02 家园日志.
+  void OnHomesteadAddEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadGetLog(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 龙穴: 0x3A0F answers the sign-up page (challenge count, buy ladder, three
   // boxes), 0x3A11 the war map (islands, aircraft, damage ranking). The write
   // half is 0x3A0D 报名 / 0x3A21 取消报名 / 0x3A1F 买次数 / 0x3A18 打岛 /
@@ -1529,6 +1564,19 @@ class World {
   int64_t nanm_reward_gold_ = kNanmRewardGold;
   // Fight counter, only used to seed the deterministic boss battle.
   uint64_t nanm_fights_ = 0;
+  // 家园日志, one ring of kHomeLogMaxRows per role. Volatile on purpose: the log is
+  // a UI convenience (PM_HomeSteadLog rows are formatted strings), so it is not
+  // worth a table and a pruner job like `mail` has. A restart starts it empty.
+  struct HomeLogEntry {
+    uint8_t type = kHomeLogOther;
+    uint8_t mark = 0;
+    std::string target;
+    uint8_t machine = 0;
+    uint32_t time = 0;
+  };
+  std::unordered_map<int64_t, std::deque<HomeLogEntry>> homeland_logs_;
+  void PushHomeLog(Role* role, uint8_t type, std::string_view target, uint8_t machine,
+                   uint32_t now);
   // 龙穴 island pools, keyed by wire targID. Loaded on the first 0x3a11/0x3a18
   // (not in the constructor: a world with no dragon traffic never touches the
   // table) and written back one island at a time as they are hit.

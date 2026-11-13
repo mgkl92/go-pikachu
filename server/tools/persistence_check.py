@@ -133,6 +133,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             GER_BOOK_CLAIM_NOT_COMPLETE, GER_BOOK_CLAIM_UNKNOWN,
                             GER_BOOK_GOLD_PER_UNIT, GER_BOOK_DIAMOND_PER_UNIT,
                             ger_book_tasks, ger_book_table,
+                            CMD_HOMESTEAD_ADD_ENERGY, CMD_HOMESTEAD_GET_LOG,
+                            HOME_ENERGY_PER_DAY, HOME_ENERGY_PERCENT,
+                            HOME_LOG_HARVEST,
                             CMD_DRAGON_INFO, CMD_DRAGON_WAR_INFO,
                             CMD_DRAGON_SIGN, CMD_DRAGON_ATTACK, CMD_DRAGON_OPEN_BOX,
                             CMD_DRAGON_BUY, CMD_DRAGON_UNREQUEST,
@@ -3379,6 +3382,111 @@ def main() -> int:
         failures += not step(
             "cs_carlos_relic_unrequest clears the sign bit in the db",
             unreq == 1 and sign_after == (0,), f"unrequest={unreq} db={sign_after}")
+        # phase 41: 家园加能量 (0x4eff) + 家园日志 (0x4f02). The plot is planted
+        # through the wire, one add-energy raises its yield bonus, and then the ripe
+        # time is moved into the past with SQL so the harvest pays the bonus without
+        # waiting 120 s. 加能量 is a percent, not a timer: the machine panel renders
+        # getAddEnergy as "%d%%" and the harvest scales by it here.
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item(role_id, item_id, count) VALUES(?1, ?2, 2) "
+                    "ON CONFLICT(role_id, item_id) DO UPDATE SET count = 2",
+                    (role_id, HOME_SEED_ITEM))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+
+        def machine_row(cmd: int, payload: bytes) -> dict:
+            r = Reader(client.call(cmd, payload).payload)
+            row = {"number": r.u8(), "seed": r.u16(), "end": r.u32(),
+                   "harvest": r.u32(), "addEnergy": r.u32(),
+                   "addEnergyStop": r.u32(), "productTimes": r.u8(),
+                   "start": r.u32()}
+            row["done"] = r.pos == len(r.data)
+            return row
+
+        def homestead_energy() -> int:
+            r = Reader(client.call(CMD_HOMESTEAD_INFO).payload)
+            r.string()
+            return r.u8()
+
+        seeded = machine_row(CMD_HOMESTEAD_SEEDING, struct.pack(">BH", 3, HOME_SEED_ITEM))
+        rr = Reader(client.call(CMD_HOMESTEAD_ADD_ENERGY,
+                                struct.pack(">IB", role_id, 3)).payload)
+        added = {"role": rr.u32(), "number": rr.u8(), "energy": rr.u8(),
+                 "addEnergy": rr.u32(), "addEnergyStop": rr.u32()}
+        added["done"] = rr.pos == len(rr.data)
+        failures += not step(
+            "cs_homestead_addenergy turns one energy into a harvest bonus",
+            seeded["done"] and seeded["seed"] == HOME_SEED_ITEM
+            and added["done"] and added["role"] == role_id and added["number"] == 3
+            and added["addEnergy"] == HOME_ENERGY_PERCENT
+            and added["addEnergyStop"] > int(time.time())
+            and added["energy"] == HOME_ENERGY_PER_DAY - 1,
+            f"seeded={seeded} add={added}")
+
+        con = sqlite3.connect(args.db)
+        stored = con.execute("SELECT end_sec,harvest,add_energy,add_energy_stop FROM "
+                             "homeland_machine WHERE role_id = ? AND number = 3",
+                             (role_id,)).fetchone()
+        con.execute("UPDATE homeland_machine SET end_sec = 0 "
+                    "WHERE role_id = ? AND number = 3", (role_id,))
+        con.commit()
+        con.close()
+        failures += not step(
+            "the bonus and its cooldown are in homeland_machine",
+            stored is not None and stored[1] > 0
+            and stored[2] == HOME_ENERGY_PERCENT
+            and stored[3] == added["addEnergyStop"],
+            f"db={stored} add={added}")
+
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        before = role_snapshot(client)
+        harvested = machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 3))
+        after = role_snapshot(client)
+        expected = stored[1] * (100 + HOME_ENERGY_PERCENT) // 100
+        failures += not step(
+            "a ripe plot pays its bonus-scaled harvest and empties itself",
+            harvested["done"] and harvested["number"] == 3
+            and harvested["seed"] == 0 and harvested["harvest"] == 0
+            and after["coin"] == before["coin"] + expected,
+            f"frame={harvested} coin {before['coin']} -> {after['coin']} "
+            f"expected +{expected} (base {stored[1]})")
+
+        r = Reader(client.call(CMD_HOMESTEAD_GET_LOG).payload)
+        log_rows = []
+        for _ in range(r.u16()):
+            log_rows.append({"role": r.string(), "type": r.u8(), "mark": r.u8(),
+                             "target": r.string(), "machine": r.u8(),
+                             "time": r.u32()})
+        log_done = r.pos == len(r.data)
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        energy_again = homestead_energy()
+        r = Reader(client.call(CMD_HOMESTEAD_GET_LOG).payload)
+        after_restart_rows = r.u16()
+        client.close()
+        failures += not step(
+            "the log lists the harvest, does not survive a restart, and energyTimes is",
+            # The ring lives in memory on purpose (see kHomeLogMaxRows in world.hpp), so
+            # the plant and the add-energy that happened before the restart above are
+            # already gone and only the harvest is left. The daily energy counter, in
+            # contrast, is a role counter and comes back spent.
+            log_done and [row["type"] for row in log_rows] == [HOME_LOG_HARVEST]
+            and log_rows[0]["machine"] == 3 and log_rows[0]["target"] == ""
+            and log_rows[0]["role"] == account
+            and after_restart_rows == 0
+            and energy_again == HOME_ENERGY_PER_DAY - 1,
+            f"rows={log_rows} after_restart={after_restart_rows} "
+            f"energy={energy_again}")
+
     finally:
         server.stop()
 

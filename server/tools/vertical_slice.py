@@ -369,6 +369,15 @@ CMD_HOMESTEAD_INFO = 0x4EED
 CMD_HOMESTEAD_SEEDING = 0x4EF7
 CMD_HOMESTEAD_HARVEST = 0x4EF5
 CMD_HOMESTEAD_UPROOT = 0x4EF3
+CMD_HOMESTEAD_ADD_ENERGY = 0x4EFF
+CMD_HOMESTEAD_GET_LOG = 0x4F02
+# This server's ladders for the two slice-2 commands: adds per day, the harvest
+# bonus one add buys (percent, rendered "%d%%" by the machine panel) and the log
+# row type (1 = 收获 wording, 2 = the generic one).
+HOME_ENERGY_PER_DAY = 3
+HOME_ENERGY_PERCENT = 10
+HOME_LOG_OTHER = 2
+HOME_LOG_HARVEST = 1
 HOME_SEED_ITEM = 30005        # xml/homeland Seeds/Seed[1], the coin seed
 HOME_SEED_RIPE_SECONDS = 120  # kHomeSeedRipeSeconds, the server's own ladder
 # sc_home_build answers this when the gold is short / the building is maxed.
@@ -4019,10 +4028,10 @@ def run(port: int, account: str) -> bool:
     # PM_HomeSteadMachine::read's `u8 number` plus update @0x13f8bd8's seven fields
     # (u16 seed, u32 end, u32 harvest, u32 addEnergy, u32 addEnergyStop,
     # u8 productTimes, u32 start), i.e. 24 bytes.
-    def read_homestead_info():
+    def read_homestead_info_rows() -> tuple[str, int, list[dict], bool]:
         rr = Reader(client.call(CMD_HOMESTEAD_INFO).payload)
         name = rr.string()
-        level = rr.u8()
+        energy = rr.u8()   # +0x20 energyTimes, see the comment above
         rr.u8(); rr.u32(); rr.u8(); rr.u16(); rr.u64()
         rr.u16(); rr.u16(); rr.u32(); rr.u32()
         machines = []
@@ -4032,17 +4041,21 @@ def run(port: int, account: str) -> bool:
                    "addEnergyStop": rr.u32(), "productTimes": rr.u8(),
                    "start": rr.u32()}
             machines.append(row)
-        return name, level, machines, rr.pos == len(rr.data)
+        return name, energy, machines, rr.pos == len(rr.data)
 
-    hh_name, hh_level, hh_machines, done_hh = read_homestead_info()
+    def read_homestead_info():
+        name, energy, machines, done = read_homestead_info_rows()
+        return name, energy, machines, done
+
+    hh_name, hh_energy, hh_machines, done_hh = read_homestead_info()
     failures += not step(
         "cs_homestead_get_info answers the role and its six empty plots",
-        done_hh and hh_name == account and hh_level >= 1
+        done_hh and hh_name == account and hh_energy == HOME_ENERGY_PER_DAY
         and [m["number"] for m in hh_machines] == [1, 2, 3, 4, 5, 6]
         and all(m["seed"] == 0 and m["end"] == 0 and m["start"] == 0
                 and m["harvest"] == 0 and m["productTimes"] == 0
                 for m in hh_machines),
-        f"name={hh_name!r} level={hh_level} machines={hh_machines}")
+        f"name={hh_name!r} energy={hh_energy} machines={hh_machines}")
 
     # 28d. cs_homestead_seeding (0x4ef7, `u8 machine, u16 seed item`) -> 0x4ef8.
     # updateMachineWithSerBuffer @0x16f7314 reads exactly one machine row (no count),
@@ -4118,6 +4131,94 @@ def run(port: int, account: str) -> bool:
         and done_hh3 and emptied is not None and emptied["seed"] == 0
         and emptied["end"] == 0,
         f"uproot={uprooted} info={emptied}")
+
+    # 28e'. cs_homestead_addenergy (0x4eff, `u32 ownerRoleID, u8 machineNumber`) ->
+    # 0x4f00 (sc_homestead_addenergy @0x13f0818): u32 roleID echo (the parser ignores
+    # the whole frame when it does not match the homestead owner), u8 machineNumber,
+    # u8 energyTimes, u32 addEnergy, u32 addEnergyStop. 加能量 is a **yield bonus in
+    # percent**, not a timer: PM_LayerMachineInformation::updateMonster renders
+    # getAddEnergy as "%d%%" and folds it into the harvest. The information block's
+    # first u8 is that energyTimes counter (getEnergyTimes/setEnergyTimes @0x13f9xxx),
+    # which is why 28c now reads it as energy instead of a role level.
+    replanted = read_machine_row(CMD_HOMESTEAD_SEEDING,
+                                struct.pack(">BH", 1, HOME_SEED_ITEM))
+    _, hh_energy0, _, done_he0 = read_homestead_info_rows()
+    failures += not step(
+        "cs_homestead_get_info reports energyTimes = 3 before any add-energy",
+        done_he0 and hh_energy0 == HOME_ENERGY_PER_DAY
+        and replanted["done"] and replanted["seed"] == HOME_SEED_ITEM,
+        f"energy={hh_energy0} row={replanted}")
+
+    def read_add_energy(owner: int, number: int) -> dict:
+        rr = Reader(client.call(CMD_HOMESTEAD_ADD_ENERGY,
+                                struct.pack(">IB", owner, number)).payload)
+        row = {"role": rr.u32(), "number": rr.u8(), "energy": rr.u8(),
+               "addEnergy": rr.u32(), "addEnergyStop": rr.u32()}
+        row["done"] = rr.pos == len(rr.data)
+        return row
+
+    added = read_add_energy(role_id, 1)
+    failures += not step(
+        "cs_homestead_addenergy raises the plot's harvest bonus and spends one add",
+        added["done"] and added["role"] == role_id and added["number"] == 1
+        and added["addEnergy"] == HOME_ENERGY_PERCENT
+        and added["addEnergyStop"] > int(time.time())
+        and added["energy"] == HOME_ENERGY_PER_DAY - 1,
+        f"add={added}")
+
+    # The same machine refuses the next add until the cooldown runs out
+    # (canAddEnergy @0x13f8a54 wants `addEnergyStop < now`).
+    added_again = read_add_energy(role_id, 1)
+    failures += not step(
+        "a second add-energy inside the cooldown changes nothing",
+        added_again["done"] and added_again["addEnergy"] == added["addEnergy"]
+        and added_again["addEnergyStop"] == added["addEnergyStop"]
+        and added_again["energy"] == added["energy"],
+        f"again={added_again}")
+
+    # A different owner id is ignored outright: the frame echoes the machine back
+    # unchanged, which is what the client's `getRoleID() != value` guard expects.
+    foreign = read_add_energy(role_id + 1, 1)
+    failures += not step(
+        "add-energy for someone else's homestead is a no-op",
+        foreign["done"] and foreign["addEnergy"] == added["addEnergy"]
+        and foreign["energy"] == added["energy"],
+        f"foreign={foreign}")
+
+    _, _, hh_machines4, done_hh4 = read_homestead_info()
+    energised = next((m for m in hh_machines4 if m["number"] == 1), None)
+    failures += not step(
+        "the plot's bonus and cooldown are what get_info reports",
+        done_hh4 and energised is not None
+        and energised["addEnergy"] == HOME_ENERGY_PERCENT
+        and energised["addEnergyStop"] == added["addEnergyStop"],
+        f"row={energised} add={added}")
+
+    # 28f'. cs_homestead_get_log (0x4f02, empty) -> 0x4f03: `u16 n` and then n x
+    # PM_HomeSteadLog::read @0x13f99c4 -- string roleName, u8 type, u8 mark,
+    # string target, u8 machineNumber, u32 triggerTime. This server keeps a ring of
+    # kHomeLogMaxRows per role, so the rows are the four things this run did to plot
+    # 1 in order: plant / uproot / plant / add-energy.
+    def read_home_log() -> tuple[list[dict], bool]:
+        rr = Reader(client.call(CMD_HOMESTEAD_GET_LOG).payload)
+        rows = []
+        for _ in range(rr.u16()):
+            rows.append({"role": rr.string(), "type": rr.u8(), "mark": rr.u8(),
+                         "target": rr.string(), "machine": rr.u8(),
+                         "time": rr.u32()})
+        return rows, rr.pos == len(rr.data)
+
+    home_log, done_log = read_home_log()
+    failures += not step(
+        "cs_homestead_get_log replays the plant/uproot/plant/energy trail",
+        done_log and len(home_log) == 4
+        and [row["type"] for row in home_log] == [HOME_LOG_OTHER] * 4
+        and all(row["role"] == account and row["machine"] == 1 for row in home_log)
+        and home_log[0]["target"] == str(HOME_SEED_ITEM)
+        and home_log[1]["target"] == "" and home_log[2]["target"] == str(HOME_SEED_ITEM)
+        and home_log[3]["target"] == ""
+        and all(home_log[i]["time"] <= home_log[i + 1]["time"] for i in range(3)),
+        f"rows={home_log}")
 
     # 28f. cs_carlos_relic_info (0x3a0f, empty) -> 0x3a10
     # (sc_carlos_relic_info @0x13699d0): u16 canBattleTime, u32 buyNeedGold,

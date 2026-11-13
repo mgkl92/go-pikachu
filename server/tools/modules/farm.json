@@ -2,7 +2,7 @@
   "name": "farm",
   "title": "PKQ MODULE: FARM",
   "entry": "[FARM]",
-  "note": "家园种植 (batch 4, second self-built module). Server side: homeland_machine (schema v30). A machine row is u8 number + PM_HomeSteadMachine::update's u16 seed, u32 end, u32 harvest, u32 addEnergy, u32 addEnergyStop, u8 productTimes, u32 start (24 bytes).",
+  "note": "家园种植 (batch 4, second self-built module). Server side: homeland_machine (schema v30). A machine row is u8 number + PM_HomeSteadMachine::update's u16 seed, u32 end, u32 harvest, u32 addEnergy, u32 addEnergyStop, u8 productTimes, u32 start (24 bytes). Slice 2 adds 0x4eff addenergy (a harvest bonus percent, cooldown + daily ladder) and 0x4f02 get_log (the in-memory ring).",
   "buttons": [
     {
       "label": "[ info ]",
@@ -27,6 +27,18 @@
       "cmd": "4ef3",
       "reply": "4ef4",
       "payload": "01"
+    },
+    {
+      "label": "[ energy ]",
+      "cmd": "4eff",
+      "reply": "4f00",
+      "payload": "0000000101"
+    },
+    {
+      "label": "[ log ]",
+      "cmd": "4f02",
+      "reply": "4f03",
+      "payload": ""
     }
   ],
   "replies": [
@@ -41,11 +53,11 @@
         },
         {
           "t": "u8",
-          "k": "level"
+          "k": "energyTimes"
         },
         {
           "t": "u8",
-          "k": "flag"
+          "k": "matingTimes"
         },
         {
           "t": "u32",
@@ -121,7 +133,8 @@
             }
           ]
         }
-      ]
+      ],
+      "note": "the first u8 (+0x20) is energyTimes, NOT the role level: getEnergyTimes/setEnergyTimes both touch byte +0x20 and updateHomeLandBaseInfo prints it next to matingTimes"
     },
     {
       "cmd": "4ef8",
@@ -237,6 +250,76 @@
         {
           "t": "u32",
           "k": "start"
+        }
+      ]
+    },
+    {
+      "cmd": "4f00",
+      "name": "homestead_addenergy",
+      "handler": "13f07b4",
+      "note": "u32 roleID must equal the homestead owner or the client ignores the whole frame; addEnergy is a harvest bonus in percent",
+      "decode": [
+        {
+          "t": "u32",
+          "k": "roleID"
+        },
+        {
+          "t": "u8",
+          "k": "number"
+        },
+        {
+          "t": "u8",
+          "k": "energyTimes"
+        },
+        {
+          "t": "u32",
+          "k": "addEnergy"
+        },
+        {
+          "t": "u32",
+          "k": "addEnergyStop"
+        }
+      ]
+    },
+    {
+      "cmd": "4f03",
+      "name": "homestead_log",
+      "handler": "13f0a20",
+      "note": "sc_homestead_get_log only reads the u16 count, then calls pushLogWithSerbuffer -> PM_HomeSteadLog::read @0x13f99c4 per row, so the decode is a count + rows (string roleName, u8 type, u8 mark, string target, u8 machineNumber, u32 triggerTime)",
+      "decode": [
+        {
+          "t": "u16",
+          "k": "rows"
+        },
+        {
+          "t": "repeat",
+          "count": "rows",
+          "fields": [
+            {
+              "t": "string",
+              "k": "role"
+            },
+            {
+              "t": "u8",
+              "k": "type"
+            },
+            {
+              "t": "u8",
+              "k": "mark"
+            },
+            {
+              "t": "string",
+              "k": "target"
+            },
+            {
+              "t": "u8",
+              "k": "machine"
+            },
+            {
+              "t": "u32",
+              "k": "time"
+            }
+          ]
         }
       ]
     }
