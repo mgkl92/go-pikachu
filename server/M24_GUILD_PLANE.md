@@ -1,13 +1,18 @@
 # M24 公会 / 飞机（TK_UnionManager + PM_KarosManager）
 
-> 状态：**切片 2 已落地（公会落库 + 飞机状态机）**。
+> 状态：**切片 3 已落地（飞机战场真机渲染）**。
 > 切片 1（`ca77568`）只补了「客户端要什么」的两帧真值；切片 2 建了 schema v33 的
 > `guild` / `guild_member` 与 v34 的 `karos`，把公会做成「探测 → 报价 → 创建 → 列表 →
 > 加入 → 成员页 → 退出/解散」的闭环（7 条 `cs_family_*`），把飞机做成
 > 「报名 → 打矿 → 占矿 → 取消报名」的状态机（`cs_carlos_sign` 0x39d1 /
 > `cs_carlos_attack` 0x39e8 / `cs_carlos_unrequest` 0x39ff）。
-> 协议级断言：`tools/vertical_slice.py` 28p–28w（当前总计 **232 条 ×2**）、
-> `tools/persistence_check.py` 阶段 42/43（**172 条**）。
+> 切片 3（§9）把真正的战场地图 `PM_LayerKarosMain` 做出来了：0x39df → 0x39e0
+> 的 status 1 会自己弹 `PM_LayerKarosOpen`，那一层发 0x39e4、收 0x39e5 就建战场；
+> 5 座矿点用 `xml/item/megamine.xml` 的 5 个模板（targID 只能 1..5，否则客户端
+> 空指针），并且顺手修了「0x39d8 的 u32 列表其实是买价不是矿」这个语义错误。
+> 协议级断言：`tools/vertical_slice.py` 28p–28z（当前总计 **236 条 ×2**）、
+> `tools/persistence_check.py` 阶段 42/43（**173 条**）。
+> 真机：`artifacts/karos_war_20261113.png`（海图 + 5 座岛 + 资源 0/3000 + 倒计时）。
 > 客户端入口结论（切片 1，不变）：主城公会按钮从「等级:0 公会」变成「公会」；客户端
 > 加载完成后自己发 `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9；
 > 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染；**龙穴面板 `PM_LayerDragonMain` 仍崩在
@@ -188,8 +193,18 @@ nature 1..5，这些槽位仍是 null。也就是说 **不是岛数量的问题*
   以及未知矿 id（250）都回 `status 5`。
 - **28w** `0x39ff`：取消报名回 1、再取消回 0，之后 `0x39e8` 回 `status 3`（未报名）。
 
-当前总计 **232 条 ×2**（同一 DB 两个账号），`persistence_check` **172 条**
-（阶段 42 = 公会落库/重启/解散 3 条断言，阶段 43 = 飞机落库/重启/取消 2 条断言）。
+- **28w** `0x39df`：status 1、endTime > 0、A/D 两点、5 座矿的 `targID/posX/posY`
+  与 `kKarosMineSpots` 一致、`gas == 3000`、`owner == 0`、玩家表与炸弹表为空，
+  整帧 159B 读干净。
+- **28x** `0x39e4`：我方飞机的 16 个字段（roleID/serverID/起点/type 1/blood 100/
+  name/level/power>0/speed 60）+ 空技能表，整帧 57B 读干净。
+- **28y** `0x39d5`：有钻 → status 0、`curBuyTimes == 1`、`buyLeft == 2`、扣 100 钻、
+  挑战 +1；没钻 → status 1 且计数不动。
+- **28z** `0x39ea`：应答是**空包**（客户端的 parser 什么也不读）。
+- **28v''** 改成用 `0x39e0` 的 `owner == 1` 判断矿归属（不再是 0x39d8 的列表）。
+
+当前总计 **236 条 ×2**（同一 DB 两个账号），`persistence_check` **173 条**
+（阶段 42 = 公会落库/重启/解散 3 条断言，阶段 43 = 飞机报名/战场/打矿/买次数/重启 3 条断言）。
 
 ### 5.2 真机
 
@@ -200,6 +215,8 @@ nature 1..5，这些槽位仍是 null。也就是说 **不是岛数量的问题*
 | 加载完成 | 客户端自己发 0x3409 `out=8B` + 0x33f9 `out=4B`；说明 `noUnion==1` 分支被走到 |
 | 公会飞机页 | `frida_ui_text --nodes` 能看到 `PM_LayerUnionPlaneSign`、`PM_LayerDragonSign`、4×`PM_NodePlaneEquipSlot`、22×`PM_NodeAirPlaneIcon` |
 | 龙穴面板 | 仍崩在 `PM_LayerDragonMain::init()+780`（§4） |
+| **飞机战场** | `PM_LayerKarosMain` **能进能画**（§9.4）：5 座矿点、`00:27:48 后结束`、`资源 0/3000`；截图 `artifacts/karos_war_20261113.png` |
+| 飞机买次数 | 面板显示 100/200/300 钻石阶梯（切片 2 显示的是矿 id「2 钻」），点买次数扣 100 钻、挑战 3→4 |
 
 ---
 
@@ -208,14 +225,18 @@ nature 1..5，这些槽位仍是 null。也就是说 **不是岛数量的问题*
 ```bash
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-m24.db* && ./build/pkq-server --port 12393 --db /tmp/pkq-m24.db &
-python3 tools/vertical_slice.py 12393 m24a       # 232 条
-python3 tools/vertical_slice.py 12393 m24b       # 232 条，同一 DB
-python3 tools/persistence_check.py --db /tmp/pkq-m24-p.db   # 172 条
+python3 tools/vertical_slice.py 12393 m24a       # 236 条
+python3 tools/vertical_slice.py 12393 m24b       # 236 条，同一 DB
+python3 tools/persistence_check.py --db /tmp/pkq-m24-p.db   # 173 条
 
 # 真机：冷启动后看日志
-grep -E "family info|karos info" /tmp/pkq_srv.log
+grep -E "family info|karos info|karos war|karos self" /tmp/pkq_srv.log
 # 公会飞机页（只开页，不要发 0x3a23）：
-~/pkq-venv/bin/python -u tools/frida_goto_dragon.py   # 或现有 goFunction(0x2c4) 脚本
+~/pkq-venv/bin/python -u tools/frida_goto_plane.py      # goFunction(0x2c4)
+# 进战场：报名 + 让客户端自己发 0x39df（status 1 → PM_LayerKarosOpen → 0x39e4）
+~/pkq-venv/bin/python -u tools/frida_karos_send.py --cmd 0x39d1 --then 0x39df
+# 或者已经在飞机页时只发 0x39e4，页面自己 create PM_LayerKarosMain
+~/pkq-venv/bin/python -u tools/frida_karos_send.py --cmd 0x39e4
 ```
 
 ---
@@ -230,13 +251,14 @@ grep -E "family info|karos info" /tmp/pkq_srv.log
    后服务端日志出现 `family create role=… pay=diamond`，再开公会页看到自己（会长标记）。
    **前置**：主城公会按钮打开的是 `TK_LayerUnionMain`，它自己的 `init` 会先发 0x3405；
    若面板仍因为别的原因崩，先抓 tombstone，不要押服务端帧。
-2. **飞机入口**：`PM_LayerKarosMain` / `PM_FlyMain` 是真正的飞机战场，目前只能从
-   `PM_LayerUnionPlaneSign` 的飞机 tab 进；`cs_carlos_war_base_info` 0x39df → 0x39e0
-   （战场矿列表）还没实现，所以矿点没有名字/坐标。要做「矿点可见」就补 0x39e0/0x39e3。
-3. **飞机深度**：`cs_carlos_mov` 0x39e6（移动）、`cs_carlos_ownMine` 0x39ea（占矿，
-   reply `u8 status + u32 ownSec`）、`cs_carlos_buy` 0x39d5（买次数）、
-   `cs_carlos_use_plane_skill` 0x3a08。矿现在的占有是「打赢就归你 60 秒」，没有
-   共享的矿山表（§9 明确说明了为什么先不建）。
+2. ~~飞机入口~~ **2026-11-13 已完成**（§9）：0x39df → 0x39e0 让客户端自己开
+   `PM_LayerKarosMain`，矿点可见（5 座，坐标与守卫精灵都对），`资源 0/3000` 与
+   战场倒计时都读的是服务端的 `endTime`/`winNeedRes`。真机「进入战场」按钮点不动
+   （那个页面是 `goFunction(0x2c4)` 直开的），可用路径见 §9.4。
+3. **飞机深度**：`cs_carlos_mov` 0x39e6（u8 矿 id，移动 → 到矿后才谈得上采集）、
+   点矿的 `cs_carlos_mine_detail`（矿详情面板）、推送 `0x39f1 sc_carlos_update`
+   （矿状态变化）、`cs_carlos_use_plane_skill` 0x3a08、`cs_carlos_plane_uplevel` 0x39d3。
+   矿的占有仍是「打赢就归你 60 秒」，`nowGas/aGas` 恒 0，所以资源条不会动（§9.6）。
 4. **龙穴面板**：要渲染只能走 `PM_LayerDragonOpen` 开场层或补齐 CCB 成员赋值；
    服务端 0x3a24/0x3a12 已经就绪，不需要再改帧。
 
@@ -321,3 +343,121 @@ mine_until)`，`Role::KarosToday(day)` 做跨天重置（挑战次数/买次数�
 - 没做公会等级/经验（`xml/union/union_level_exp` 只有一行 level 1）、活跃度、
   公会排行（`rank/worldRank` 恒 0）。
 - 真机没有验：见 §7 第 1、2 条（公会创建页与飞机战场都要走原面板）。
+
+---
+
+## 9. 切片 3：飞机战场（2026-11-13，无 schema 变更）
+
+切片 2 的矿是「角色自己的一格」，切片 3 把**真正的战场地图**做出来了：
+`PM_LayerKarosMain` 第一次在真机上渲染（截图 `artifacts/karos_war_20261113.png`）。
+
+### 9.1 三帧决定能不能开图
+
+```
+cs_carlos_war_base_info 0x39df (空)
+  -> 0x39e0  u8 status, u32 endTime, 4 x u16/10 (A.x, A.y, D.x, D.y),
+             u16 n + n x PM_Carlos_Mine (27B),
+             u16 n + n x PM_Carlos_Player,
+             u16 n + n x PM_Carlos_Bomb
+cs_carlos_self 0x39e4 (空)
+  -> 0x39e5  PM_Carlos_Player 行 + u16 n + n x PM_Carlos_BaseSkill (11B)
+cs_carlos_buy 0x39d5 (空)
+  -> 0x39d6  u8 status, u16 curBuyTimes, u16 buyLeft
+cs_carlos_ownMine 0x39ea (u8 矿 id)
+  -> 0x39eb  空（客户端的 parser 直接 return 1）
+```
+
+关键的一条：**0x39e0 的 status 1 就是「进战场」**。
+`PM_KarosManager::sc_carlos_war_base_info @0x14134e0` 在 status 1 时置
+`isInWar(+0x20a)`/`isInReady(+0x208)`，并在 0.5 s 后调 `toShowTip`，
+`toShowTip` 创建 `PM_LayerKarosOpen`；那一层再发 0x39e4，收到 0x39e5 就
+`PM_LayerKarosMain::create()`。所以服务端只要在**已报名**的时候回 status 1，
+剩下的开图全部由客户端自己的代码完成，不需要任何注入。
+
+反面也成立：`TK_SceneLoading::initDataOnFrame` **每次场景加载都会发 0x39df**，
+所以 status 必须与 `karos.sign` 绑定，否则每次切场景都会再盖一层「进战场」。
+
+### 9.2 矿点只能用 1..5，坐标必须非负（两个都是反编译逼出来的）
+
+- `PM_KarosManager::getMineTempleteBy(u8)` 查的是 `xml/item/megamine.xml`，那张表
+  **只有 5 行**（Id 1..5：轰天龟甲兽 / 菲尼克斯 / 幽晶黑炎龙 / 阿努比斯 / 海坊主）。
+  查不到返回 0，而 `PM_NodeResoucePoint::setData` 直接
+  `PM_MineTemplete::getIslandResource(0)` → 空指针。**发 6..127 会崩客户端**。
+  切片 2 用 `xml/mineisland/mineresource`（63 行）当矿表是错的：那张表属于
+  `PM_MineIslandManager`（矿岛玩法），和飞机无关。
+- `PM_Carlos_Mine::update` 解坐标是 **无符号除 10**
+  （反汇编 `umull w0, w2(=0xcccccccd), ...` + `lsr #35`，再 `strh`），
+  `PM_LayerKarosMain::init` 又 `(float)(int)(short)posX` 去摆节点。
+  ±260 的设计坐标没法往返：负值会变成 6400+。所以服务端自己定了一组**非负**坐标
+  （`kKarosMineSpots`，地图单位 ×10）：
+
+  | 矿 | targID | 坐标 |
+  |---|---|---|
+  | 海洋之眼 | 1 | (120, 380) |
+  | 菲尼克斯 | 2 | (260, 460) |
+  | 幽晶黑炎龙 | 3 | (400, 360) |
+  | 阿努比斯 | 4 | (180, 220) |
+  | 海坊主 | 5 | (360, 160) |
+
+  A 点（我方出发点）(120, 520)、D 点 (460, 120) 是 0x39e0 里那 4 个 u16/10，
+  客户端拿它们当 `CCPoint` 摆攻击/防守两个小旗子。
+
+### 9.3 顺手修的一个语义错误：0x39d8 的 u32 列表不是矿
+
+`PM_KarosManager::sc_carlos_info @0x140ecf8` 读的是
+`u16 剩余次数, u16 curBuyTimes, u16 buyLeft, u16 planeLevel, u16 n + n x u32 **买价**,
+u32 winNeedRes, u8 punishState, u32 punishTime`。那个 n×u32 填的是
+`PM_KarosManager+0x100`，`getNeedGold(idx)` 就是 `*(u32*)(+0x100 + idx*4)`——
+`PM_LayerKarosSign::onAddClick` 用它跟`钻石`比价。切片 2 把它当「我占的矿列表」发，
+于是买次数面板显示的价格是「2 钻石」（矿 id）。现在发的是 100/200/300 的**钻石阶梯**，
+`cs_carlos_buy` 就按同一张表扣钱，并把每日挑战上限 +1。
+
+`winNeedRes` 是战场顶部「资源：x/y」的分母，切片 2 发 0 所以真机上一直显示 `0/0`；
+现在发 `kKarosWinNeedRes = 3000`（= 一座矿的资源量），真机读数是 `0/3000`。
+
+### 9.4 真机证据（2026-11-13 17:0x）
+
+```
+[world] karos war role=1 inWar=1 end=1794562424 mines=5 mine=0
+[net] session 1 cmd=0x39df in=0B -> out=159B
+[world] karos self role=1 name=vsh11106 level=50
+[net] session 1 cmd=0x39e4 in=0B -> out=62B
+[world] karos buy ... （面板上 100/200/300 钻石）
+```
+
+`frida_ui_text --nodes` 读回的 `PM_LayerKarosMain`：
+
+- 5 个 `PM_NodeResoucePoint`（每座矿一个，各自带自己的守卫精灵贴图）
+- `00:27:48 后结束`（= endTime 倒计时，来自 0x39e0 的 u32）
+- `我方资源点：0 资源：0/3000` / `敌方资源点：0 资源：0/3000`
+- `倒计时：03:21:46` + `立即复活 20`（复活层，客户端自带）
+- 点矿出「前往」按钮（`cs_carlos_mov` 0x39e6，未实现），点矿同时会发
+  `cs_carlos_mine_detail`（矿详情，未实现）
+
+**入口结论**：真机上「进入战场」按钮点不动（`PM_LayerUnionPlaneSign` 是
+`goFunction(0x2c4)` 直开的，不是点进来的），可用的两条真实路径是
+(a) 冷启动后已报名 → `TK_SceneLoading` 发的 0x39df 直接把 status 1 送出去 →
+`PM_LayerKarosOpen` 自己弹；(b) 打开飞机页后再发一次 0x39e4，
+`PM_LayerUnionPlaneSign::onServerMsgRecv` 自己 `PM_LayerKarosMain::create()`。
+两个都不是注入画面，都是客户端自己的分支。
+
+### 9.5 断言
+
+- `tools/vertical_slice.py` 新增 28w（0x39e0 整帧 159B：status/end/A/D + 5 座矿的
+  targID 与坐标 + 空玩家表 + 空炸弹表）、28x（0x39e5 整帧：我方飞机的 16 个字段 +
+  空技能表）、28y（0x39d6 买次数：扣 100 钻、`curBuyTimes+1`、挑战 +1）、
+  28z（0x39eb 空包）；28v' 改成用 0x39e0 的 `owner` 判断矿归属。
+  **232 → 236 条 ×2**。
+- `tools/persistence_check.py` 阶段 43 扩成三条：报名 + 战场整帧 + 打矿、
+  买次数/占矿 ack、重启后 counters 仍在（含 `curBuy`）。**172 → 173 条**。
+- 新工具：`tools/frida_goto_plane.py`（`PM_FunctionManager::goFunction(0x2c4)` 打开
+  飞机页）、`tools/frida_karos_send.py`（在客户端里发任意 karos 帧，
+  用 `PM_FunctionManager`/`SocketRequest` 的既有管线）。
+
+### 9.6 这一刀还没做
+
+- `cs_carlos_mov` 0x39e6（u8 矿 id，移动）与 `cs_carlos_ownMine` 的推送
+  `0x39f1 sc_carlos_update`：没有移动就没有「到达」，矿的 `nowGas/aGas` 一直是 0。
+- `cs_carlos_mine_detail`（点矿出来的矿详情面板）、`cs_carlos_use_plane_skill` 0x3a08、
+  `cs_carlos_plane_uplevel` 0x39d3（升级飞机）、`cs_carlos_role_dtl`。
+- 真人对手：0x39e0 的 players 表恒空，所以战场里只有自己一架飞机。

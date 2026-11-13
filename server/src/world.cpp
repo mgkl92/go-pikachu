@@ -1338,6 +1338,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdKarosSign: OnKarosSign(session, in, out); break;
     case kCmdKarosAttack: OnKarosAttack(session, in, out); break;
     case kCmdKarosUnrequest: OnKarosUnrequest(session, in, out); break;
+    case kCmdKarosWarBaseInfo: OnKarosWarBaseInfo(session, in, out); break;
+    case kCmdKarosSelf: OnKarosSelf(session, in, out); break;
+    case kCmdKarosBuy: OnKarosBuy(session, in, out); break;
+    case kCmdKarosOwnMine: OnKarosOwnMine(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -6661,11 +6665,13 @@ void World::OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* 
 
 namespace {
 
-// Remaining 飞机 challenges of today's row.
+// Remaining 飞机 challenges of today's row. A 购买 (cs_carlos_buy 0x39d5) adds one
+// to the daily cap, which is why `bought` is part of the subtraction.
 uint16_t KarosBattlesLeft(const Role::KarosState& state) {
-  return state.battles_used >= kKarosBattlesPerDay
+  const uint32_t limit = kKarosBattlesPerDay + state.bought;
+  return state.battles_used >= limit
              ? 0
-             : static_cast<uint16_t>(kKarosBattlesPerDay - state.battles_used);
+             : static_cast<uint16_t>(limit - state.battles_used);
 }
 
 }  // namespace
@@ -6674,8 +6680,12 @@ void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;  // cs_carlos_info 0x39d7 has no body.
   // PM_KarosManager::sc_carlos_info @0x140ecf8:
   //   u16 canBattleTime (+0x240), u16 curBuyTimes, u16 buyLeft, u16 planeLevel
-  //   (+0x1f8), u16 n + n x u32 owned mines, u32 winNeedRes (+0x1e4),
+  //   (+0x1f8), u16 n + n x u32 **buy prices**, u32 winNeedRes (+0x1e4),
   //   u8 punishState (+0x212), u32 punishTime (+0x214).
+  // The list is not a mine list (the mine map only arrives through 0x39e0): it
+  // fills PM_KarosManager+0x100, which getNeedGold(idx) indexes with
+  // getCurBuyTimes, so what the 买次数 button prints and charges is exactly this
+  // ladder.
   Role* role = RoleOf(session);
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   Role::KarosState state;
@@ -6697,15 +6707,16 @@ void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
                     ? 0
                     : static_cast<uint16_t>(kKarosBuyMax - state.bought));
   out->WriteU16(kKarosPlaneLevel);
-  out->WriteU16(state.mine == 0 ? 0 : 1);
-  if (state.mine != 0) out->WriteU32(state.mine);
-  out->WriteU32(0);   // winNeedRes: this server has no resource requirement
+  out->WriteU16(static_cast<uint16_t>(kKarosBuyPrices.size()));
+  for (const uint32_t price : kKarosBuyPrices) out->WriteU32(price);
+  out->WriteU32(kKarosWinNeedRes);  // 资源 target of the war HUD
   out->WriteU8(0);    // punishState
   out->WriteU32(0);   // punishTime
-  std::printf("[world] karos info role=%lld battles=%u buy=%u/%u plane=%u mine=%u\n",
+  std::printf("[world] karos info role=%lld battles=%u buy=%u/%u plane=%u mine=%u "
+              "prices=%zu\n",
               static_cast<long long>(role == nullptr ? 0 : role->id),
               KarosBattlesLeft(state), state.bought, kKarosBuyMax, kKarosPlaneLevel,
-              state.mine);
+              state.mine, kKarosBuyPrices.size());
 }
 
 void World::OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -6866,6 +6877,186 @@ void World::OnKarosUnrequest(SessionState* session, SerBuffer* in, SerBuffer* ou
   out->WriteU8(status);
   std::printf("[world] karos unrequest role=%lld status=%u\n",
               static_cast<long long>(role == nullptr ? 0 : role->id), status);
+}
+
+namespace {
+
+// PM_Carlos_Player::update @0x140c860, one row of the 飞机 battlefield. Both 0x39e0
+// (the other players) and 0x39e5 (my own plane) carry it, so the writer is shared:
+//   u32 roleID, u32 serverID, u16 startX/10, u16 startY/10, u16 endX/10,
+//   u16 endY/10, u8 fly, u8 type, u8 targetID, u8 blood, u32 rebornSec,
+//   string name, u32 startSec, u128 power, u16 level, u16 speed/10,
+//   u16 n + n x {u32 key, u32 value}.
+// Positions are map units x10 (the reader divides by 10 as an unsigned value, so
+// the layout must stay non-negative; see kKarosMineSpots in world.hpp).
+void WriteCarlosPlayerRow(SerBuffer* out, const Catalog& catalog, const Role& role,
+                          uint16_t x, uint16_t y, uint8_t type, uint8_t target_id) {
+  out->WriteU32(static_cast<uint32_t>(role.id));
+  out->WriteU32(1);  // serverID, the same zone id the rest of the server reports
+  out->WriteU16(static_cast<uint16_t>(x * 10));
+  out->WriteU16(static_cast<uint16_t>(y * 10));
+  out->WriteU16(static_cast<uint16_t>(x * 10));  // end == start: no movement yet
+  out->WriteU16(static_cast<uint16_t>(y * 10));
+  out->WriteU8(0);  // fly: 1 while a flight animation is running
+  out->WriteU8(type);
+  out->WriteU8(target_id);
+  out->WriteU8(kKarosPlaneBlood);
+  out->WriteU32(0);  // rebornSec
+  out->WriteString(role.name);
+  out->WriteU32(static_cast<uint32_t>(std::time(nullptr)));  // startSec
+  out->WriteU64(0);                                         // power, high half
+  out->WriteU64(FightPowerOf(catalog, role));
+  out->WriteU16(role.level);
+  out->WriteU16(static_cast<uint16_t>(kKarosPlaneSpeed * 10));
+  out->WriteU16(0);  // attribute table (the u8-keyed map is only ever cleared)
+}
+
+// PM_Carlos_Mine::update @0x140dc28, 27 bytes: u8 targID, u8 owner, u8 attackerNum,
+// u8 defenderNum, u32 gas, u32 nowGas, u32 aGas, u32 dGas, u32 ownSec,
+// u16 posX/10, u16 posY/10. owner 1 = 已占领 and ownSec is the deadline that
+// PM_NodeResoucePoint::whenTickOver counts down.
+void WriteCarlosMineRow(SerBuffer* out, const KarosMineSpot& spot, bool mine,
+                        uint32_t own_sec) {
+  out->WriteU8(spot.targ_id);
+  out->WriteU8(mine ? kKarosOwnerMine : kKarosOwnerFree);
+  out->WriteU8(mine ? 1 : 0);  // attackerNum: my plane sits on my own mine
+  out->WriteU8(1);             // defenderNum: every mine keeps its NPC guard
+  out->WriteU32(kKarosMineGas);
+  out->WriteU32(0);  // nowGas
+  out->WriteU32(0);  // aGas
+  out->WriteU32(0);  // dGas
+  out->WriteU32(mine ? own_sec : 0);
+  out->WriteU16(static_cast<uint16_t>(spot.x * 10));
+  out->WriteU16(static_cast<uint16_t>(spot.y * 10));
+}
+
+}  // namespace
+
+void World::OnKarosWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_war_base_info 0x39df has no body.
+  // This is the frame that opens the plane war: PM_KarosManager::sc_carlos_war_base_info
+  // sets isInWar when status is 1 and schedules PM_KarosManager::toShowTip, which
+  // creates PM_LayerKarosOpen 0.5 s later; that layer asks 0x39e4 and creates
+  // PM_LayerKarosMain on 0x39e5. The client also sends 0x39df from
+  // TK_SceneLoading::initDataOnFrame, so status must stay 0 unless the role is
+  // actually signed up - otherwise every scene load would reopen the overlay.
+  Role* role = RoleOf(session);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  Role::KarosState empty;
+  Role::KarosState& live =
+      role == nullptr ? empty : role->KarosToday(LocalDay(static_cast<int64_t>(now)));
+  if (live.mine != 0 && live.mine_until <= now) {
+    // An expired capture is no longer ours: clearing it here keeps the map's
+    // owner byte and the attack gate in step with the clock.
+    live.mine = 0;
+    live.mine_until = 0;
+    role->karos_dirty = true;
+  }
+  const Role::KarosState& state = live;
+  const bool in_war = state.sign != 0;
+  out->WriteU8(in_war ? 1 : 0);
+  out->WriteU32(in_war ? now + kKarosWarSeconds : 0);
+  out->WriteU16(static_cast<uint16_t>(kKarosAttackerPosX * 10));
+  out->WriteU16(static_cast<uint16_t>(kKarosAttackerPosY * 10));
+  out->WriteU16(static_cast<uint16_t>(kKarosDefenderPosX * 10));
+  out->WriteU16(static_cast<uint16_t>(kKarosDefenderPosY * 10));
+  out->WriteU16(static_cast<uint16_t>(kKarosMineSpots.size()));
+  for (const KarosMineSpot& spot : kKarosMineSpots) {
+    const bool mine = state.mine != 0 && state.mine == spot.targ_id;
+    WriteCarlosMineRow(out, spot, mine, mine ? state.mine_until : 0);
+  }
+  // No other player and no bomb: the war map is a one-plane session, and every
+  // mine's guard is an NPC the attack command resolves server-side.
+  out->WriteU16(0);
+  out->WriteU16(0);
+  std::printf("[world] karos war role=%lld inWar=%d end=%u mines=%zu mine=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), in_war ? 1 : 0,
+              in_war ? now + kKarosWarSeconds : 0, kKarosMineSpots.size(), state.mine);
+}
+
+void World::OnKarosSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_self 0x39e4 has no body.
+  // sc_carlos_self @0x140b8ac: one PM_Carlos_Player row (the caller's plane) then
+  // u16 n + n x PM_Carlos_BaseSkill (u8 pos, u16 id, u32 useTime, u16 cd). The
+  // layer is created from this reply, so `getMyPlayer()` must stop being null
+  // here - without the row the war layer would dereference it on entry.
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU32(0);
+    out->WriteU32(0);
+    for (int i = 0; i < 4; ++i) out->WriteU16(0);
+    for (int i = 0; i < 4; ++i) out->WriteU8(0);
+    out->WriteU32(0);
+    out->WriteString("");
+    out->WriteU32(0);
+    out->WriteU64(0);
+    out->WriteU64(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    return;
+  }
+  WriteCarlosPlayerRow(out, *catalog_, *role, kKarosAttackerPosX, kKarosAttackerPosY,
+                       kKarosPlayerTypeAttacker, 0);
+  out->WriteU16(0);  // skill slots: the panel draws empty buttons, no crash
+  std::printf("[world] karos self role=%lld name=%s level=%u\n",
+              static_cast<long long>(role->id), role->name.c_str(), role->level);
+}
+
+void World::OnKarosBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_buy 0x39d5 has no body.
+  // sc_carlos_buy @0x140eb24 reads u8 status + u16 curBuyTimes + u16 buyLeft in
+  // that order; status 0 also bumps canBattleTime (+0x240) by one, which is why a
+  // purchase has to extend the daily cap as well as charge the ladder.
+  Role* role = RoleOf(session);
+  Role::KarosState empty;
+  Role::KarosState& state =
+      role == nullptr
+          ? empty
+          : role->KarosToday(LocalDay(static_cast<int64_t>(std::time(nullptr))));
+  uint8_t status = kKarosBuyStatusOk;
+  uint32_t price = 0;
+  if (role == nullptr) {
+    status = kKarosBuyNoDiamond;
+  } else if (state.bought >= kKarosBuyMax) {
+    status = kKarosBuyFull;
+  } else {
+    price = kKarosBuyPrices[std::min<size_t>(state.bought, kKarosBuyPrices.size() - 1)];
+    if (role->diamond < static_cast<int64_t>(price)) {
+      status = kKarosBuyNoDiamond;
+    } else {
+      role->diamond -= static_cast<int64_t>(price);
+      ++state.bought;
+      role->karos_dirty = true;
+      repository_->SaveRole(*role);
+      PushCurrency(session);
+    }
+  }
+  out->WriteU8(status);
+  out->WriteU16(state.bought);
+  out->WriteU16(state.bought >= kKarosBuyMax
+                    ? 0
+                    : static_cast<uint16_t>(kKarosBuyMax - state.bought));
+  std::printf("[world] karos buy role=%lld status=%u price=%u bought=%u/%u "
+              "battles=%u diamond=%lld\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), status, price,
+              state.bought, kKarosBuyMax,
+              role == nullptr ? 0 : KarosBattlesLeft(role->karos),
+              static_cast<long long>(role == nullptr ? 0 : role->diamond));
+}
+
+void World::OnKarosOwnMine(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_ownMine 0x39ea = one u8 mine id, sent by PM_LayerKarosRab::onRabClick
+  // as a *refresh poll* (it rate-limits itself to one per 3 s). The reply
+  // PM_KarosManager::sc_carlos_ownMine @0x140bb10 reads nothing and returns 1, so
+  // the frame is a bare ack: the panel's numbers come from the 0x39f1 update
+  // pushes, and this server has no other plane to change them.
+  uint8_t mine_id = 0;
+  (void)in->ReadU8(&mine_id);
+  (void)out;
+  std::printf("[world] karos own mine role=%lld mine=%u (ack)\n",
+              static_cast<long long>(session->role_id), mine_id);
 }
 
 void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -489,6 +489,24 @@ KAROS_UNREQUEST_OK = 1
 # xml/mineisland/mineresource row 2: 海洋之眼#2, resourcesize 1. The attack's
 # targetID is this id (the client's PM_Carlos_Mine keeps it in a u8).
 KAROS_TEST_MINE = 2
+CMD_KAROS_WAR_BASE_INFO = 0x39DF
+CMD_KAROS_SELF = 0x39E4
+CMD_KAROS_BUY = 0x39D5
+CMD_KAROS_OWN_MINE = 0x39EA
+KAROS_BUY_PRICES = [100, 200, 300]
+KAROS_BUY_OK = 0
+KAROS_BUY_NO_DIAMOND = 1
+KAROS_BUY_FULL = 2
+KAROS_MINE_SPOTS = [(1, 120, 380), (2, 260, 460), (3, 400, 360), (4, 180, 220),
+                    (5, 360, 160)]
+KAROS_ATTACKER_POS = (120, 520)
+KAROS_DEFENDER_POS = (460, 120)
+KAROS_MINE_GAS = 3000
+KAROS_WIN_NEED_RES = KAROS_MINE_GAS
+KAROS_OWNER_MINE = 1
+KAROS_PLANE_SPEED = 60
+KAROS_PLANE_BLOOD = 100
+KAROS_PLAYER_TYPE_ATTACKER = 1
 KAROS_GOLD_PER_DAMAGE = 10
 KAROS_MINE_OWN_SECONDS = 60
 BADGE_ITEM_ID = 20006
@@ -569,14 +587,49 @@ def read_karos_info(r: "Reader") -> dict:
     """PM_KarosManager::sc_carlos_info @0x140ecf8.
 
     u16 canBattleTime, u16 curBuyTimes, u16 buyLeft, u16 planeLevel,
-    u16 n + n x u32 owned mines, u32 winNeedRes, u8 punishState, u32 punishTime.
+    u16 n + n x u32 buy prices, u32 winNeedRes, u8 punishState, u32 punishTime.
+
+    The u32 list is **not** a mine list: it fills PM_KarosManager+0x100, which
+    getNeedGold(getCurBuyTimes) indexes with the buy counter, so it is the ladder
+    the 买次数 button prints and charges (PM_LayerKarosSign::onAddClick).
     """
     info = {"battles": r.u16(), "curBuy": r.u16(), "buyLeft": r.u16(),
             "plane": r.u16()}
-    info["mines"] = [r.u32() for _ in range(r.u16())]
+    info["prices"] = [r.u32() for _ in range(r.u16())]
     info["winNeed"] = r.u32()
     info["punishState"] = r.u8()
     info["punishTime"] = r.u32()
+    return info
+
+
+def read_carlos_mine_row(r: "Reader") -> dict:
+    """PM_Carlos_Mine::update @0x140dc28: 27 bytes, positions divided by 10."""
+    return {"targID": r.u8(), "owner": r.u8(), "attackerNum": r.u8(),
+            "defenderNum": r.u8(), "gas": r.u32(), "nowGas": r.u32(),
+            "aGas": r.u32(), "dGas": r.u32(), "ownSec": r.u32(),
+            "posX": r.u16() // 10, "posY": r.u16() // 10}
+
+
+def read_carlos_player_row(r: "Reader") -> dict:
+    """PM_Carlos_Player::update @0x140c860: 16 fields plus the u32/u32 table."""
+    row = {"roleID": r.u32(), "serverID": r.u32(),
+           "startX": r.u16() // 10, "startY": r.u16() // 10,
+           "endX": r.u16() // 10, "endY": r.u16() // 10,
+           "fly": r.u8(), "type": r.u8(), "targetID": r.u8(), "blood": r.u8(),
+           "rebornSec": r.u32(), "name": r.string(), "startSec": r.u32(),
+           "power": r.u128(), "level": r.u16(), "speed": r.u16() // 10}
+    row["attrs"] = [(r.u32(), r.u32()) for _ in range(r.u16())]
+    return row
+
+
+def read_karos_war_info(r: "Reader") -> dict:
+    """PM_KarosManager::sc_carlos_war_base_info @0x14134e0."""
+    info = {"status": r.u8(), "end": r.u32(),
+            "aPos": (r.u16() // 10, r.u16() // 10),
+            "dPos": (r.u16() // 10, r.u16() // 10)}
+    info["mines"] = [read_carlos_mine_row(r) for _ in range(r.u16())]
+    info["players"] = [read_carlos_player_row(r) for _ in range(r.u16())]
+    info["bombs"] = r.u16()
     return info
 
 
@@ -4802,19 +4855,18 @@ def run(port: int, account: str) -> bool:
 
     # 28q. 飞机: PM_KarosManager::sc_carlos_info @0x140ecf8 reads
     # u16 canBattleTime, u16 curBuyTimes, u16 buyLeft, u16 planeLevel,
-    # u16 n + n x u32 mines, u32 winNeedRes, u8 punishState, u32 punishTime.
-    # The airport page's plane tab reads exactly this ladder.
+    # u16 n + n x u32 buy prices, u32 winNeedRes, u8 punishState, u32 punishTime.
+    # The u32 list is the 钻石 ladder getNeedGold(curBuyTimes) charges, not a mine
+    # list - the mine map only arrives through 0x39e0.
     kar = Reader(client.call(CMD_KAROS_INFO).payload)
-    karos = {"battles": kar.u16(), "curBuy": kar.u16(), "buyLeft": kar.u16(),
-             "plane": kar.u16(), "mines": [kar.u32() for _ in range(kar.u16())],
-             "winNeed": kar.u32(), "punishState": kar.u8(),
-             "punishTime": kar.u32()}
+    karos = read_karos_info(kar)
     failures += not step(
-        "cs_carlos_info answers the three-challenge plane ladder",
+        "cs_carlos_info answers the challenge ladder and the buy price",
         karos["battles"] == KAROS_BATTLES_PER_DAY
         and karos["curBuy"] == 0 and karos["buyLeft"] == KAROS_BUY_MAX
         and karos["plane"] == KAROS_PLANE_LEVEL
-        and karos["mines"] == [] and karos["winNeed"] == 0
+        and karos["prices"] == KAROS_BUY_PRICES
+        and karos["winNeed"] == KAROS_WIN_NEED_RES
         and karos["punishState"] == 0 and karos["punishTime"] == 0
         and kar.pos == len(kar.data),
         f"karos={karos} consumed={kar.pos}/{len(kar.data)}")
@@ -4998,6 +5050,53 @@ def run(port: int, account: str) -> bool:
         and sign.pos == len(sign.data) and sign_again.pos == len(sign_again.data),
         f"first={sign_status}/{sign_battles} second={sign_again_status}/{sign_again_battles}")
 
+    # 28w. 飞机战场: 0x39df -> 0x39e0 is what opens the plane war. status 1 sets
+    # PM_KarosManager::isInWar and schedules toShowTip, which creates
+    # PM_LayerKarosOpen; that layer asks 0x39e4 and builds PM_LayerKarosMain on the
+    # 0x39e5 reply. The mine map is five rows because xml/item/megamine.xml has
+    # exactly five templates and getMineTempleteBy(targID) returns null otherwise,
+    # which PM_NodeResoucePoint::setData dereferences unchecked.
+    war = Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload)
+    war_info = read_karos_war_info(war)
+    failures += not step(
+        "cs_carlos_war_base_info opens the war and lays out the five mine points",
+        war_info["status"] == 1 and war_info["end"] > 0
+        and war_info["aPos"] == KAROS_ATTACKER_POS
+        and war_info["dPos"] == KAROS_DEFENDER_POS
+        and [(m["targID"], m["posX"], m["posY"]) for m in war_info["mines"]]
+        == KAROS_MINE_SPOTS
+        and all(m["owner"] == 0 and m["ownSec"] == 0 for m in war_info["mines"])
+        and all(m["gas"] == KAROS_MINE_GAS and m["defenderNum"] == 1
+                for m in war_info["mines"])
+        and war_info["players"] == [] and war_info["bombs"] == 0
+        and war.pos == len(war.data),
+        f"war={ {k: v for k, v in war_info.items() if k != 'mines'} } "
+        f"mines={[(m['targID'], m['posX'], m['posY'], m['owner']) for m in war_info['mines']]} "
+        f"consumed={war.pos}/{len(war.data)}")
+
+    # 28x. sc_carlos_self @0x140b8ac: one PM_Carlos_Player row + u16 skills. The war
+    # layer is created from this reply and dereferences getMyPlayer() on entry, so
+    # the row has to be there before the panel opens.
+    me = Reader(client.call(CMD_KAROS_SELF).payload)
+    my_plane = read_carlos_player_row(me)
+    my_skills = me.u16()
+    failures += not step(
+        "cs_carlos_self hands the war layer its own plane",
+        my_plane["roleID"] == role_id and my_plane["serverID"] == 1
+        and (my_plane["startX"], my_plane["startY"]) == KAROS_ATTACKER_POS
+        and my_plane["endX"] == my_plane["startX"]
+        and my_plane["endY"] == my_plane["startY"]
+        and my_plane["type"] == KAROS_PLAYER_TYPE_ATTACKER
+        and my_plane["blood"] == KAROS_PLANE_BLOOD
+        and my_plane["speed"] == KAROS_PLANE_SPEED
+        and my_plane["name"] == account
+        and my_plane["level"] == role_snapshot(client)["level"]
+        and my_plane["power"] > 0 and my_plane["fly"] == 0
+        and my_plane["targetID"] == 0 and my_plane["rebornSec"] == 0
+        and my_plane["startSec"] > 0 and my_plane["attrs"] == []
+        and my_skills == 0 and me.pos == len(me.data),
+        f"plane={my_plane} skills={my_skills} consumed={me.pos}/{len(me.data)}")
+
     attack = Reader(client.call(CMD_KAROS_ATTACK,
                                 struct.pack(">IIB", 0, 1, KAROS_TEST_MINE)).payload)
     attack_status = attack.u8()
@@ -5019,15 +5118,21 @@ def run(port: int, account: str) -> bool:
 
     karos_after = Reader(client.call(CMD_KAROS_INFO).payload)
     karos_now = read_karos_info(karos_after)
-    captured = karos_now["mines"] == [KAROS_TEST_MINE]
+    war_after = Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload)
+    war_now = read_karos_war_info(war_after)
+    owned = [m["targID"] for m in war_now["mines"] if m["owner"] == KAROS_OWNER_MINE]
+    captured = owned == [KAROS_TEST_MINE]
     failures += not step(
-        "the attack spends one challenge and a win takes the mine",
+        "the attack spends one challenge and the war map shows the mine as mine",
         karos_now["battles"] == KAROS_BATTLES_PER_DAY - 1
         and karos_now["buyLeft"] == KAROS_BUY_MAX
-        and (captured if attack_status == KAROS_ATTACK_WIN else karos_now["mines"] == [])
-        and karos_after.pos == len(karos_after.data),
-        f"karos={karos_now} status={attack_status} consumed={karos_after.pos}/"
-        f"{len(karos_after.data)}")
+        and karos_now["prices"] == KAROS_BUY_PRICES
+        and (captured if attack_status == KAROS_ATTACK_WIN else owned == [])
+        and all(m["ownSec"] > 0 for m in war_now["mines"] if m["owner"] == 1)
+        and karos_after.pos == len(karos_after.data)
+        and war_after.pos == len(war_after.data),
+        f"karos={karos_now} owned={owned} status={attack_status} "
+        f"consumed={karos_after.pos}/{len(karos_after.data)}")
 
     own_mine = KAROS_ATTACK_BAD_TARGET if attack_status == KAROS_ATTACK_WIN else None
     if captured:
@@ -5042,18 +5147,55 @@ def run(port: int, account: str) -> bool:
         and (own_mine == KAROS_ATTACK_BAD_TARGET if captured else True),
         f"own={own_mine} unknown={unknown_mine} captured={captured}")
 
+    # 28y. cs_carlos_buy 0x39d5 -> 0x39d6: u8 status, u16 curBuyTimes, u16 buyLeft.
+    # The price is the ladder 0x39d8 published, charged in 钻石 (onAddClick compares
+    # getNeedGold against getGold()+getGoldBoune) and a buy also extends the daily
+    # challenge cap by one.
+    bank_before = role_snapshot(client)["gold"]
+    battles_before = karos_now["battles"]
+    buy = Reader(client.call(CMD_KAROS_BUY).payload)
+    buy_status, buy_times, buy_left = buy.u8(), buy.u16(), buy.u16()
+    bank_after = role_snapshot(client)["gold"]
+    can_afford = bank_before >= KAROS_BUY_PRICES[0]
+    karos_bought = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+    failures += not step(
+        "cs_carlos_buy charges the ladder price and adds one challenge",
+        (buy_status == KAROS_BUY_OK and can_afford
+         and buy_times == 1 and buy_left == KAROS_BUY_MAX - 1
+         and bank_after == bank_before - KAROS_BUY_PRICES[0]
+         and karos_bought["battles"] == battles_before + 1)
+        if can_afford else
+        (buy_status == KAROS_BUY_NO_DIAMOND and buy_times == 0
+         and buy_left == KAROS_BUY_MAX and bank_after == bank_before),
+        f"status={buy_status} times={buy_times} left={buy_left} "
+        f"diamond {bank_before} -> {bank_after} battles={karos_bought['battles']} "
+        f"consumed={buy.pos}/{len(buy.data)}")
+
+    # 28z. cs_carlos_ownMine 0x39ea carries one u8 mine id and its reply
+    # sc_carlos_ownMine @0x140bb10 reads nothing at all, so the frame must be empty:
+    # a stray byte here would be parsed as the next frame's header.
+    own_mine = client.call(CMD_KAROS_OWN_MINE, struct.pack(">B", KAROS_TEST_MINE))
+    failures += not step(
+        "cs_carlos_ownMine is a bare ack with an empty body",
+        len(own_mine.payload) == 0,
+        f"reply={own_mine.payload!r}")
+
     unrequest = Reader(client.call(CMD_KAROS_UNREQUEST).payload)
     unrequest_status = unrequest.u8()
     unrequest_again = Reader(client.call(CMD_KAROS_UNREQUEST).payload).u8()
     attack_unsigned = Reader(client.call(CMD_KAROS_ATTACK,
                                          struct.pack(">IIB", 0, 1,
                                                      KAROS_TEST_MINE)).payload).u8()
+    war_closed = read_karos_war_info(Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload))
     failures += not step(
-        "cs_carlos_unrequest clears the sign-up and re-arms the attack gate",
+        "cs_carlos_unrequest clears the sign-up, the war and the attack gate",
         unrequest_status == KAROS_UNREQUEST_OK and unrequest_again == 0
         and attack_unsigned == KAROS_ATTACK_NOT_SIGNED
+        and war_closed["status"] == 0 and war_closed["end"] == 0
+        and len(war_closed["mines"]) == len(KAROS_MINE_SPOTS)
         and unrequest.pos == len(unrequest.data),
-        f"unrequest={unrequest_status}/{unrequest_again} attack={attack_unsigned}")
+        f"unrequest={unrequest_status}/{unrequest_again} attack={attack_unsigned} "
+        f"war={war_closed['status']}/{war_closed['end']}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

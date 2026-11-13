@@ -10,7 +10,7 @@
 ## 1. 一句话现状
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》(v9.7.1) 的 C++20 单机服务端（协议 framing、
-SQLite 持久化、真机联调）。**M6 → M24 已落地，schema v34**；真实现 **109 条命令**
+SQLite 持久化、真机联调）。**M6 → M24 已落地，schema v34**；真实现 **113 条命令**
 （`World::HandleCommand` 的 `case`，含 version/heartbeat），另有 1295 条逆向生成的零值桩
 （`generated_handlers.cpp`；`protocol.yaml` 1354 条条目 / 1253 个不同 cmd /
 216 个子系统）。真机冷启动能进主城，下面这些都**真机验过**：
@@ -30,7 +30,7 @@ SQLite 持久化、真机联调）。**M6 → M24 已落地，schema v34**；真
 | **宝典** | 八 tab 已收集行 / 83 条收集任务 / 领取奖励 / 跨服排行 + 限时季与限时榜；主城底栏 `(241,1938)` 是真入口 | `M20_GERBOOK.md` |
 | **成长 / 转生** | 升级 `0x28B6`、升星与进化 `0x28B8`、资质 `0x2900`、转生 `0x27B5` + 道馆 11–16 门槛 | `M18_GROWTH.md`、`M19_TRANSMIGRATION.md` |
 | **自建模块（批 4）** | 家园主城（建筑升级）/ 家园种植（种、收、拔、加能量、日志）/ 龙穴（查询 + 报名、打岛、开箱、买次数、取消）：服务端 + 协议 + 持久化全绿；家园六条回包在活着的家园场景里 `--expect` PASS | `M21_HOMELAND.md`、`M22_HOMELAND_FARM.md`、`M23_DRAGON.md` |
-| **公会 / 飞机** | 公会七条 `cs_family_*`（探测/报价/创建/列表/加入/退出/成员页，schema v33）+ 飞机报名、打矿、取消报名（schema v34）；真机只验到「公会按钮变『公会』+ 公会飞机页能渲染」，创建页与飞机战场还没点进去 | `M24_GUILD_PLANE.md` |
+| **公会 / 飞机** | 公会七条 `cs_family_*`（探测/报价/创建/列表/加入/退出/成员页，schema v33）+ 飞机报名/打矿/买次数/取消（schema v34）；**飞机战场 `PM_LayerKarosMain` 真机渲染已验**（5 座矿点 + `资源 0/3000` + 战场倒计时，截图 `artifacts/karos_war_20261113.png`），公会创建页只到「能开、能输入」 | `M24_GUILD_PLANE.md` |
 
 **已完成但只能协议级验收**：副本 / 星级宝箱 / 章节宝箱 / 扫荡（`M8_DUNGEONS.md`）——
 本客户端（fix28）里「冒险」按钮是空的死节点，证据见 `HANDOFF_NEXT.md` §5.2.3。
@@ -83,10 +83,10 @@ ctest --test-dir build
 
 rm -f /tmp/vs.db
 ./build/pkq-server --port 12384 --http-ports 12480 --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 vs1     # 232 条断言
+python3 tools/vertical_slice.py 12384 vs1     # 236 条断言
 python3 tools/vertical_slice.py 12384 vs2     # 同一个 db 换账号再跑一遍
 pkill -f "port 12384"
-python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十三阶段 172 条断言（自起自停）
+python3 tools/persistence_check.py --db /tmp/pkq-check.db   # 四十三阶段 173 条断言（自起自停）
 ```
 
 `vertical_slice` 必须**同一个 db 用两个账号各跑一遍全绿**（状态是持久化的），

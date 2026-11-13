@@ -2,6 +2,7 @@
 #ifndef PKQ_WORLD_HPP_
 #define PKQ_WORLD_HPP_
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -547,9 +548,89 @@ inline constexpr uint16_t kCmdKarosAttack = 0x39E8;
 inline constexpr uint16_t kScKarosAttack = 0x39E9;
 inline constexpr uint16_t kCmdKarosUnrequest = 0x39FF;
 inline constexpr uint16_t kScKarosUnrequest = 0x3A00;
+// The battlefield itself. PM_Carlos_Player::update / PM_Carlos_Mine::update are the
+// only two row parsers involved, so every frame below is those rows in the order
+// the decompiled readers walk them:
+//   0x39df -> 0x39e0  body: empty. PM_KarosManager::sc_carlos_war_base_info
+//                     @0x14134e0: u8 status, u32 endTime (+0x1d8),
+//                     4 x u16 米 (A.x, A.y, D.x, D.y as +0x78..+0x84 floats /10),
+//                     u16 n + n x PM_Carlos_Mine (27B),
+//                     u16 n + n x PM_Carlos_Player,
+//                     u16 n + n x PM_Carlos_Bomb.
+//                     status 1 is the whole point: it sets isInWar (+0x20a) and
+//                     toShowTip creates PM_LayerKarosOpen 0.5s later, which asks
+//                     0x39e4 and then creates PM_LayerKarosMain.
+//   0x39e4 -> 0x39e5  body: empty. One PM_Carlos_Player row (mine) + u16 n + n x
+//                     PM_Carlos_BaseSkill (11B). PM_LayerKarosOpen::onServerMsgRecv
+//                     @0x175xxx creates the war layer on this reply.
+//   0x39d5 -> 0x39d6  body: empty. sc_carlos_buy @0x140eb24: u8 status,
+//                     u16 curBuyTimes, u16 buyLeft; 0 also bumps canBattleTime.
+//   0x39ea -> 0x39eb  body: u8 mineID. sc_carlos_ownMine @0x140bb10 reads nothing
+//                     and returns 1, i.e. a bare ack.
+inline constexpr uint16_t kCmdKarosWarBaseInfo = 0x39DF;
+inline constexpr uint16_t kScKarosWarBaseInfo = 0x39E0;
+inline constexpr uint16_t kCmdKarosSelf = 0x39E4;
+inline constexpr uint16_t kScKarosSelf = 0x39E5;
+inline constexpr uint16_t kCmdKarosBuy = 0x39D5;
+inline constexpr uint16_t kScKarosBuy = 0x39D6;
+inline constexpr uint16_t kCmdKarosOwnMine = 0x39EA;
+inline constexpr uint16_t kScKarosOwnMine = 0x39EB;
 inline constexpr uint16_t kKarosBattlesPerDay = 3;
 inline constexpr uint16_t kKarosBuyMax = 3;
 inline constexpr uint16_t kKarosPlaneLevel = 1;
+// sc_carlos_buy status: 0 花钻成功 (the client then bumps canBattleTime), 1 is
+// 文字 20000408 and 2 is 20000409. PM_LayerKarosSign::onAddClick shows the price
+// with getNeedGold(getCurBuyTimes), which indexes the array 0x39d8 fills, so the
+// ladder below is both what the panel prints and what a buy charges.
+inline constexpr uint8_t kKarosBuyStatusOk = 0;
+inline constexpr uint8_t kKarosBuyNoDiamond = 1;
+inline constexpr uint8_t kKarosBuyFull = 2;
+inline constexpr std::array<uint32_t, kKarosBuyMax> kKarosBuyPrices = {100, 200, 300};
+// The mine map. xml/item/megamine.xml holds exactly five <mine Id> rows (1..5) and
+// PM_KarosManager::getMineTempleteBy returns null for anything else, which
+// PM_NodeResoucePoint::setData dereferences without a check - so a targID outside
+// 1..5 crashes the war layer. Positions are ours: PM_Carlos_Mine::update decodes
+// posX/posY with an **unsigned** /10 (disassembly: umull + lsr #35), so a negative
+// coordinate cannot round-trip and the map's own +-260 design grid from
+// xml/mineisland/mineresource is unusable here. The values are map units, sent
+// x10, spread over the obj_megawar_map scroll container.
+struct KarosMineSpot {
+  uint8_t targ_id = 0;
+  uint16_t x = 0;
+  uint16_t y = 0;
+};
+inline constexpr std::array<KarosMineSpot, 5> kKarosMineSpots = {{
+    {1, 120, 380}, {2, 260, 460}, {3, 400, 360}, {4, 180, 220}, {5, 360, 160}}};
+// Where my plane and the defender spawn (A/D positions of 0x39e0). The plane's
+// start position is what PM_NodeResoucePoint::setData compares against a mine's
+// posX/posY once targetID matches, so A sits at a corner of the same grid.
+inline constexpr uint16_t kKarosAttackerPosX = 120;
+inline constexpr uint16_t kKarosAttackerPosY = 520;
+inline constexpr uint16_t kKarosDefenderPosX = 460;
+inline constexpr uint16_t kKarosDefenderPosY = 120;
+// One war session, in seconds. 0x39e0's endTime is the countdown the war layer
+// prints; the sign-up is what opens the map (see OnKarosWarBaseInfo).
+inline constexpr uint32_t kKarosWarSeconds = 1800;
+// PM_Carlos_Mine::update: u8 targID, u8 owner, u8 attackerNum, u8 defenderNum,
+// u32 gas, u32 nowGas, u32 aGas, u32 dGas, u32 ownSec, u16 posX/10, u16 posY/10.
+// owner 1 = 已占领 (whenTickOver draws imageOuring/oured inside ownSec and
+// imageNormal otherwise); gas is the mine's total resource. The attacker plane's
+// speed comes from xml/item/megaaircraft (滑翔机 60), sent x10.
+inline constexpr uint32_t kKarosMineGas = 3000;
+// 资源 target of the war HUD: PM_LayerKarosRab::tikctime divides aGas by it for the
+// "资源：x/y" bar at the top of the map, so 0 makes the panel print 0/0. One full
+// mine is the goal, and the collection itself (cs_carlos_mov 0x39e6 / ownMine
+// 0x39ea) is not modelled yet, which is why aGas stays 0.
+inline constexpr uint32_t kKarosWinNeedRes = kKarosMineGas;
+inline constexpr uint8_t kKarosOwnerFree = 0;
+inline constexpr uint8_t kKarosOwnerMine = 1;
+inline constexpr uint8_t kKarosPlaneSpeed = 60;
+inline constexpr uint8_t kKarosPlaneBlood = 100;
+// PM_Carlos_Player's `type`: 1 = 攻方 (attacker), 2 = 守方. The war layer mirrors
+// the attack/defender sprites when the type is 2 and refreshes a mine's number
+// with attackerNum or defenderNum depending on it, so a single-player session
+// always sits on the attacking side.
+inline constexpr uint8_t kKarosPlayerTypeAttacker = 1;
 // sc_carlos_sign status. 0 is 报名成功 (text 20000429 + setIsSign(1)); 5/6/7 are
 // 20000420/20000421/20000422, the only other three with real text. The reply also
 // carries the remaining challenges as a u32 into PM_KarosManager+0x240.
@@ -1560,6 +1641,10 @@ class World {
   void OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosUnrequest(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosOwnMine(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer* out);

@@ -335,7 +335,31 @@ vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它）；主城按
   `Write(name, strlen)` 在客户端是**带 u16 长度前缀**的 `SerBuffer::Write`，服务端按
   `ReadString` 解，别当裸字节读。
 - **矿没有共享表**：矿的占有者是「另一个玩家的飞机」，单机服没有第二个人，
-  所以矿位只存在角色自己的 `karos.mine`；等 `0x39e0`（战场矿点）进场再决定是否升级。
+  所以矿位只存在角色自己的 `karos.mine`；`0x39e0` 的玩家表恒空。
+
+**M24 切片 3（飞机战场真机渲染，2026-11-13，schema 不变）**：规格 `M24` §9，
+断言 vs 28w–28z、pc 阶段 43；截图 `artifacts/karos_war_20261113.png`。
+
+- `cs_carlos_war_base_info` 0x39df → 0x39e0 的 **status 1 就是开图开关**：
+  `PM_KarosManager::sc_carlos_war_base_info` 置 `isInWar`，0.5 s 后 `toShowTip`
+  建 `PM_LayerKarosOpen`，那层发 0x39e4、收 0x39e5 就 `PM_LayerKarosMain::create()`。
+  所以 status 必须绑 `karos.sign`（`TK_SceneLoading` 每次加载都发 0x39df，
+  无脑回 1 会每次切场景都弹「进战场」）。
+- **矿 id 只能 1..5**：`getMineTempleteBy` 查的是 `xml/item/megamine.xml`（只有 5 行），
+  查不到返回 0 而 `PM_NodeResoucePoint::setData` 不判空 → 空指针。切片 2 用的
+  `xml/mineisland/mineresource` 是 **矿岛玩法**的表，和飞机无关。
+- **坐标必须非负**：`PM_Carlos_Mine::update` 用无符号除 10（`umull`+`lsr #35`+`strh`），
+  再被 `(short)` 取值摆节点，±260 的设计坐标过不去。服务端自定布局
+  `kKarosMineSpots`（(120,380)…(360,160)，地图单位 ×10）。
+- **0x39d8 的 u32 列表是买价不是矿**：它填 `PM_KarosManager+0x100`，
+  `getNeedGold(idx)` 拿它跟钻石比价；切片 2 把矿 id 当价格发，真机买次数面板
+  显示「2 钻」。现在发 100/200/300 钻石阶梯，`0x39d5` 按同一张表扣钱并 +1 挑战。
+  `winNeedRes` 是 HUD「资源：x/y」的分母（原来发 0，真机恒 `0/0`）。
+- 工具：`tools/frida_goto_plane.py`（`PM_FunctionManager::goFunction(0x2c4)` 开飞机页）、
+  `tools/frida_karos_send.py`（客户端里发任意 karos 帧）。进战场的两条真路径见
+  `M24` §9.4，真机「进入战场」按钮点不动。
+- 还没做：`0x39e6 mov`（移动/到达）、点矿的 `mine_detail`、`0x39f1` 推送、
+  `0x3a08` 飞机技能、`0x39d3` 升级飞机；`nowGas/aGas` 恒 0 所以资源条不动。
 
 ---
 
@@ -476,11 +500,12 @@ vs **218 ×2** / pc **166**；真机上五条写命令都真的改了库：
    奖励尾巴（收获弹窗）、0x4ef1 地块解锁（**要先改 get_info 的下发形状**，见 `M22` §4.1）、
    朋友家园 0x4eef/0x4f04、合成 0x4f05/0x4f09/0x4f0b、守护精灵与交配 0x4ef9/0x4efb。
 4. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
-5. ~~M24 公会/飞机~~ **2026-11-13 切片 2 已完成**：公会落库（v33 `guild` /
+5. ~~M24 公会/飞机~~ **2026-11-13 切片 2+3 已完成**：公会落库（v33 `guild` /
    `guild_member`，七条 `cs_family_*`）+ 飞机状态机（v34 `karos`，`0x39d1/0x39e8/0x39ff`），
    vs **232 ×2** / pc **172**，规格 `M24` §8。剩下的两条都是**入口与深度**，不再是帧：
-   (a) 真机点创建页（`TK_LayerUnionCreate`）与飞机战场（`0x39df` → `0x39e0` 战场矿点
-   还没实现，所以矿点没有名字/坐标）；(b) 飞机移动/占矿/买次数（`0x39e6`/`0x39ea`/`0x39d5`）。
+   (a) 真机点公会创建页（`TK_LayerCreateUnionList` 能开，输入框能输，提交还没点通）；
+   ~~飞机战场~~ **2026-11-13 已真机打开**（`PM_LayerKarosMain` + 5 座矿 + 资源 0/3000，
+   `M24` §9）；(b) 飞机移动/矿详情/技能（`0x39e6`/`mine_detail`/`0x3a08`）。
    龙穴面板仍是客户端入口债（`M24` §4），**别用 0x3a23 强开**。
 
 家园与龙穴都已收口（`M22` §4.2 / `M23` §5.3），公会/飞机在协议层也收口了；

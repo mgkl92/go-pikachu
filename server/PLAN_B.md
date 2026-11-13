@@ -115,10 +115,11 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
   取消报名）在真机上按过一遍，`dragon_island` 与 `dragon` 两行都跟着动（报名 → 打 → 开箱
   闭环通了），但本客户端主城场景树里没有龙穴节点，面板本身进不去，详见
   `M23_DRAGON.md` §4.1。**加这一屏没有改宿主逻辑**（只给 `decode` 补了 `u64`）。
-  **模块 4（公会 + 飞机）服务端 + 协议 + 持久化已满足，渲染只验到「能打开」**：公会是
+  **模块 4（公会 + 飞机）服务端 + 协议 + 持久化已满足，飞机战场真机渲染已验（切片 3），
+  公会创建页只到「能开、能输入」**：公会是
   世界级两张表，七个命令闭环；飞机是 `karos` 一行的状态机（报名/打矿/取消）。真机上
-  只看过「公会按钮变『公会』、公会飞机页能渲染」，创建页与飞机战场没点进去，
-  所以 L2 差最后一步。规格 `M24_GUILD_PLANE.md` §8。
+  公会创建页能开、输入框能输（提交没点通），飞机战场 `PM_LayerKarosMain` 已经能进能画
+  （5 座矿点 + 资源条 + 倒计时）。规格 `M24_GUILD_PLANE.md` §8/§9。
 - **批 5**：两个账号能互相在竞技场看到/打到；世界聊天互通；好友送体力落库。
 - **批 6**：`vertical_slice` / `persistence_check` 全绿 + 一次完整录屏（登录→各入口→重启）。
 
@@ -143,6 +144,7 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 | 2026-11-13 | 4 | **批 4 模块 2 切片 2：加能量 + 家园日志**：`cs_homestead_addenergy` 0x4eff → 0x4f00（`u32 ownerRoleID, u8 number` → `u32 roleID`（必须等于地主，否则客户端整帧忽略）+ `u8 number` + `u8 energyTimes` + `u32 addEnergy` + `u32 addEnergyStop`；一次 +10% **收获加成**，冷却 30s，每日 3 次记在 `role_daily`）+ `cs_homestead_get_log` 0x4f02 → 0x4f03（`u16 n` + `n × (roleName, type, mark, target, machine, time)`，内存环 19 行）；收获改成 `harvest*(100+add_energy)/100`；**修正信息块 +0x20**：`getEnergyTimes`/`setEnergyTimes` 动的就是那个字节，切片 1 写的「角色等级」在真机上是「剩余加能量次数」；`addEnergy` 是百分比、`addEnergyStop` 是冷却结束，不是加速；真机确认六条回包在主城全都截不到（`onServerMsgRecv @0x13f1978` 零触发）；vs 213 ×2 / pc 166 | 见 `git log` | 16 | 30–49 |
 | 2026-11-13 | 4 | **批 4 模块 3：龙穴写操作**：报名 0x3a0d → 0x3a0e（`u8` 岛号，status 1 = 报名成功）、取消 0x3a21 → 0x3a22、买次数 0x3a1f → 0x3a20（扣 20000 金币、`bought+1`、回补一次挑战）、打岛 0x3a18 → 0x3a19（`u32 targID`；`status` + `u16` + structDatas + `u32 targID` + **岛屿 `updatePart` 25B** + `p_reward` + 结束位；赢才降血池、`attack/damage` 累加、按伤害付金币）、开箱 0x3a1c → 0x3a1d（`u8` 箱号，status + `u16 n` + `n × p_reward`，徽章走 item 20006 才会弹「获得」窗口）+ 攻击后补 0x3a13 推送；schema v32 新增**共享**表 `dragon_island(targ_id, max_hp, now_hp)`（不走 `SaveRole` 事务）；真机五条命令都改了库（`dragon_island 120 = 97082`、`box_opened 0x03`、`attack 2`、`damage 2918`），0x3a22 的绿字 `您离开了巨龙遗迹的队列！` 说明玩法在客户端叫「巨龙遗迹」；vs 206 ×2 / pc 162 | 见 `git log` | 15 | 30–49 |
 | 2026-11-13 | 4 | **批 4 模块 3：龙穴查询**：`cs_carlos_relic_info` 0x3a0f → 0x3a10（挑战次数 / 买价 / 飞机等级 / 三段并行数组的宝箱行：名字来自 `xml/item/dragonBox`、金币价是服务端阶梯、星级字节只读一次所以三行同色）+ `cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12（状态 / 结束时间 / 20 座 `xml/item/dragonmine` 岛 ×29B / 空飞机表 / 伤害榜 ×40B / attack+damage）+ schema v31（`dragon`）；`natureType` 只能 1..20（客户端用 `nature-1` 索引槽位、`nature+61000` 找 CCB 占位），`targID == 6` 是大 boss 所以从 100 起；真机 `frida_dragon_state.py` 读回 3/1/20000/3 + 20 岛 + 1 行榜，模块宿主 `--press info/war` 两帧全部解码；vs 194 ×2 / pc 156 | 见 `git log` | 14 | 30–49 |
+| 2026-11-13 | 4 | **批 4 模块 4 切片 3：飞机战场**：`cs_carlos_war_base_info` 0x39df → 0x39e0（`u8 status` + `u32 endTime` + 4×u16/10 A/D 点 + 5 座 `PM_Carlos_Mine` 27B + 空玩家/炸弹表；status 1 会让 `toShowTip` 自己建 `PM_LayerKarosOpen`，那层发 0x39e4、收 0x39e5 就 `PM_LayerKarosMain::create()`）+ `cs_carlos_self` 0x39e4 → 0x39e5（`PM_Carlos_Player` 16 字段 + 空技能表）+ `cs_carlos_buy` 0x39d5 → 0x39d6 + `cs_carlos_ownMine` 0x39ea（空包 ack）；**三条反编译结论**：矿 id 只能 1..5（`xml/item/megamine.xml` 只有 5 行，查不到 `getMineTempleteBy` 返回 0 会空指针）、坐标必须非负（无符号 /10）、0x39d8 的 u32 列表是**买价**不是矿（上一刀买次数面板显示「2 钻」）且 `winNeedRes` 是 HUD 资源分母；真机第一次渲染战场（5 座岛 + 守卫精灵 + `00:27:48 后结束` + `资源 0/3000`，截图 `artifacts/karos_war_20261113.png`）；新工具 `frida_goto_plane.py` / `frida_karos_send.py`；vs 236 ×2 / pc 173 | 见 `git log` | 19 | 27–46 |
 | 2026-11-13 | 4 | **批 4 模块 4：公会 + 飞机**：公会七条 `cs_family_*`（探测 0x3405 现在会走 `noUnion==0` 分支 / 报价 0x3409 / 创建 0x33fb / 列表 0x33f9 / 加入 0x33fd / 退出解散 0x340b / 成员页 0x3445；成员行 `PM_FamilyMember` 16 字段、摘要行 `PM_FamilySummary` 16 字段照 `PM_FamilyInfo::update` 的读序）+ schema v33 的**世界级**两张表 `guild`/`guild_member`（不进 `SaveRole` 事务，`Role::guild_id` 只是缓存）；单机语义写明「0x33fd 直接入会 / 房主退出 = 解散」；飞机 0x39d1 报名 → 0x39e8 打矿（防守方 NPC 等级由 `xml/mineisland/mineresource` 的 tier 决定，赢则占矿 60s + 按伤害付金币）→ 0x39ff 取消报名，schema v34 `karos` + `Role::KarosToday` 跨天重置；vs 232 ×2 / pc 172；真机未验（公会创建页与飞机战场都要走原面板）。龙穴面板仍崩在 `PM_LayerDragonMain::init()+780`，是客户端入口债 | 见 `git log` | 18 | 28–47 |
 | 2026-11-13 | 4 | **批 4 模块 2：家园种植**：`cs_homestead_get_info` 0x4eed → 0x4eee（角色名 + 精灵/交配信息 + 六块地 ×24B）、`cs_homestead_seeding` 0x4ef7 → 0x4ef8、`cs_homestead_harvest` 0x4ef5 → 0x4ef6、`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4（三个动作的回复都是**单行** 24B，`updateMachineWithSerBuffer` 没有 count）+ schema v30（`homeland_machine`）；`xml/homeland`（6 机器 / 5 种子 / 每题产量）进 catalog；成熟 `kHomeSeedRipeSeconds = 120s`（表里 `ripeTime` 全 0，是服务端取值）；vs 191 / pc 153 | 见 `git log` | 13 | 31–50 |
 

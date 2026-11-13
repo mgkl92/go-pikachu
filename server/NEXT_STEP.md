@@ -9229,3 +9229,88 @@ schema v34（guild / guild_member / karos 三张新表）
   `u32 requestID`，别再对返回的 dict 调 `r.u32()`（本轮写错过一次）。
 - 公会名走 `SerBuffer::Write` 的 u16 长度前缀；客户端 `ReadString` 也是这么读的，
   别按裸字节拼。
+
+## 2026-11-13 —— 飞机战场真机渲染 + 0x39d8 买价语义修正（批 4 模块 4 切片 3）
+
+上一刀把公会的世界表和飞机的报名/打矿做成真状态，但战场地图本身没进过。这一刀把
+`PM_LayerKarosMain`（真正的飞机战场）在真机上打开了，截图
+`artifacts/karos_war_20261113.png`。规格 `M24_GUILD_PLANE.md` §9。
+
+### 开图链路（全部是客户端自己的分支）
+
+```
+TK_SceneLoading::initDataOnFrame 每日加载也会发 0x39df
+cs_carlos_war_base_info 0x39df -> 0x39e0  status 1
+  -> PM_KarosManager::sc_carlos_war_base_info @0x14134e0 置 isInWar(+0x20a)
+  -> 0.5s 后 toShowTip -> PM_LayerKarosOpen::create
+  -> 那一层发 cs_carlos_self 0x39e4
+  -> 0x39e5 -> PM_LayerKarosOpen::onServerMsgRecv @0x175xxx -> PM_LayerKarosMain::create
+```
+
+所以 status 必须和 `karos.sign` 绑定：无脑回 1 会让每次切场景都弹一层「进战场」。
+另一条路径是已经在飞机页时发 0x39e4——`PM_LayerUnionPlaneSign::onServerMsgRecv`
+自己会 create 战场，真机就是这么进的（「进入战场」按钮点不动）。
+
+### 三条反编译结论（都踩过）
+
+1. `PM_KarosManager::getMineTempleteBy(u8)` 查 `xml/item/megamine.xml`，那张表**只有
+   5 行**（Id 1..5）。查不到返回 0，`PM_NodeResoucePoint::setData` 不判空就
+   `getIslandResource(0)` → 空指针。**矿 id 只能 1..5**。上一刀拿
+   `xml/mineisland/mineresource`（63 行）当飞机矿表是错的：那是
+   `PM_MineIslandManager`（矿岛玩法）的表。
+2. `PM_Carlos_Mine::update` 的 posX/posY 是**无符号除 10**（`umull` + `lsr #35` +
+   `strh`），`PM_LayerKarosMain::init` 再 `(float)(int)(short)` 摆节点。负坐标过不去，
+   所以坐标系由服务端定（`kKarosMineSpots`，(120,380)…(360,160)，地图单位 ×10）。
+3. `PM_KarosManager::sc_carlos_info @0x140ecf8` 的 `u16 n + n × u32` 不是「我占的矿」，
+   是**买价表**：它填 `PM_KarosManager+0x100`，`getNeedGold(idx)` 就取
+   `*(u32*)(+0x100 + idx*4)`，`PM_LayerKarosSign::onAddClick` 拿它跟钻石比价。
+   上一刀把矿 id 当价格发，真机买次数面板显示的是「2 钻」。
+
+其它字段：`winNeedRes` 是战场 HUD「资源：x/y」的分母（发 0 就恒显示 `0/0`，改 3000
+后真机是 `0/3000`）；`PM_Carlos_Player` 的 `type` 1 = 攻方（`refresNum` 用它决定显示
+`attackerNum` 还是 `defenderNum`，`PM_LayerKarosMain::init` 在 type == 2 时镜像贴图）。
+
+### 代码
+
+- `include/pkq/world.hpp`：`0x39df/0x39e0`、`0x39e4/0x39e5`、`0x39d5/0x39d6`、
+  `0x39ea/0x39eb` 四对命令 + `kKarosBuyStatusOk/NoDiamond/Full`、
+  `kKarosBuyPrices{100,200,300}`、`KarosMineSpot`/`kKarosMineSpots`、
+  `kKarosWinNeedRes`、A/D 出发点、`kKarosPlaneSpeed/Blood`、`kKarosPlayerTypeAttacker`。
+- `src/world.cpp`：`WriteCarlosPlayerRow`/`WriteCarlosMineRow` 两个行写入器（0x39e0 和
+  0x39e5 共用），`OnKarosWarBaseInfo`/`OnKarosSelf`/`OnKarosBuy`/`OnKarosOwnMine`；
+  `KarosBattlesLeft` 把 `bought` 算进每日上限；`OnKarosInfo` 发买价阶梯 + `winNeedRes`。
+- `tools/frida_goto_plane.py`：`PM_FunctionManager::goFunction(0x2c4)` 开飞机页
+  （`PM_FlyInterface::getFunctionType` 的反汇编立即数就是 0x2c4）。
+- `tools/frida_karos_send.py`：在客户端里发任意 karos 帧（复用
+  `SocketRequest` + `SerBuffer::WriteBegin/WriteUINT8/WriteUINT16/WriteEnd` 管线，
+  地址与 `frida_dev_panel.py` 一致）。
+
+### 真机读数
+
+```
+[world] karos sign role=1 status=5 battles=3
+[world] karos war role=1 inWar=1 end=1794562424 mines=5 mine=0
+[world] karos self role=1 name=vsh11106 level=50
+```
+
+`frida_ui_text --nodes`：`PM_LayerKarosMain` + 5×`PM_NodeResoucePoint` +
+`00:27:48 后结束` + `我方资源点：0 资源：0/3000` + `敌方资源点：0 资源：0/3000`。
+截图里五座岛的守卫精灵就是 megamine 的 1..5（轰天龟甲兽 / 菲尼克斯 / 幽晶黑炎龙 /
+阿努比斯 / 海坊主）。
+
+### 断言与基线
+
+- `vertical_slice` **232 → 236 ×2**：28w（0x39e0 整帧 159B）、28x（0x39e5 整帧 57B）、
+  28y（0x39d6 买次数）、28z（0x39eb 空包）；28v' 改用 0x39e0 的 `owner` 判归属。
+- `persistence_check` **172 → 173**：阶段 43 扩成「报名 + 战场整帧 + 打矿」、
+  「买次数 + 占矿 ack」、「重启后 counters 含 curBuy」。
+- `build ✓ self-test ✓ ctest 1/1 ✓`，schema 仍 **v34**（没有动表）。
+
+### 坑
+
+- 上一刀把 `Role::KarosToday()` 的返回值当拷贝用（它的返回类型是引用，但写成
+  `state = role->KarosToday(...)` 就退化成拷贝），于是买次数只改了内存副本：
+  应答里 `curBuyTimes == 1` 而下次 0x39d8 又回到 0。现在用引用。
+- `frida` 里 `NativeFunction` 调 `goFunction` 必须落在 cocos 线程：挂在
+  `cocos2d::CCDirector::drawScene` 的 `onEnter` 里调一次即可；挂在
+  `PM_FunctionManager::onSecond` 上根本不会触发。

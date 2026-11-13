@@ -167,7 +167,15 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             KAROS_ATTACK_WIN, KAROS_ATTACK_LOSE,
                             KAROS_ATTACK_NOT_SIGNED, KAROS_UNREQUEST_OK,
                             KAROS_BATTLES_PER_DAY, KAROS_BUY_MAX, KAROS_TEST_MINE,
-                            read_family_row, read_karos_info, read_fight_block)
+                            CMD_KAROS_WAR_BASE_INFO, CMD_KAROS_SELF, CMD_KAROS_BUY,
+                            CMD_KAROS_OWN_MINE, KAROS_BUY_PRICES, KAROS_BUY_OK,
+                            KAROS_MINE_SPOTS, KAROS_MINE_GAS, KAROS_OWNER_MINE,
+                            KAROS_WIN_NEED_RES,
+                            KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
+                            KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
+                            KAROS_DEFENDER_POS,
+                            read_family_row, read_karos_info, read_fight_block,
+                            read_karos_war_info, read_carlos_player_row)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -3604,16 +3612,26 @@ def main() -> int:
         # phase 43: 飞机 (schema v34). cs_carlos_sign records the 报名, an attack
         # spends one of the three daily challenges and takes the mine when the
         # deterministic fight is won, and all of it lives in the `karos` row, so a
-        # SIGKILL must not hand the challenges back.
+        # SIGKILL must not hand the challenges back. The battlefield itself is
+        # proven here too: 0x39e0 only reports status 1 while the role is signed,
+        # the mine map is the five templates of xml/item/megamine.xml, and the
+        # 0x39e5 row is what PM_LayerKarosOpen needs before it creates the layer.
         server.stop()
         con = sqlite3.connect(args.db)
         con.execute("DELETE FROM karos WHERE role_id = ?", (role_id,))
+        # The buy ladder is paid in 钻石 and the account's bank is whatever the
+        # earlier phases left, so pin it to make the price assertion deterministic.
+        con.execute("UPDATE role SET diamond = 10000 WHERE name = ?", (account,))
         con.commit()
         con.close()
         server.start()
         client = login(args.port, account)
         sign = Reader(client.call(CMD_KAROS_SIGN).payload)
         sign_status, sign_battles = sign.u8(), sign.u32()
+        war = read_karos_war_info(Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload))
+        self_reply = Reader(client.call(CMD_KAROS_SELF).payload)
+        plane = read_carlos_player_row(self_reply)
+        plane_skills = self_reply.u16()
         attack = Reader(client.call(CMD_KAROS_ATTACK,
                                     struct.pack(">IIB", 0, 1, KAROS_TEST_MINE)).payload)
         attack_status = attack.u8()
@@ -3621,15 +3639,49 @@ def main() -> int:
         read_fight_block(attack)
         attack_done = attack.pos == len(attack.data)
         info = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
-        captured = info["mines"] == [KAROS_TEST_MINE]
+        war_after = read_karos_war_info(
+            Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload))
+        owned = [m["targID"] for m in war_after["mines"] if m["owner"] == KAROS_OWNER_MINE]
+        captured = owned == [KAROS_TEST_MINE]
         failures += not step(
-            "the sign-up plus one attack move the plane counters",
+            "the sign-up opens the war map and one attack moves the counters",
             sign_status == KAROS_SIGN_OK and sign_battles == KAROS_BATTLES_PER_DAY
+            and war["status"] == 1 and war["end"] > 0
+            and war["aPos"] == KAROS_ATTACKER_POS and war["dPos"] == KAROS_DEFENDER_POS
+            and [(m["targID"], m["posX"], m["posY"]) for m in war["mines"]]
+            == KAROS_MINE_SPOTS
+            and all(m["gas"] == KAROS_MINE_GAS for m in war["mines"])
+            and war["players"] == [] and war["bombs"] == 0
+            and plane["roleID"] == role_id and plane["serverID"] == 1
+            and plane["type"] == KAROS_PLAYER_TYPE_ATTACKER
+            and plane["blood"] == KAROS_PLANE_BLOOD
+            and plane["speed"] == KAROS_PLANE_SPEED
+            and (plane["startX"], plane["startY"]) == KAROS_ATTACKER_POS
+            and plane["name"] == account and plane["attrs"] == []
+            and plane_skills == 0 and self_reply.pos == len(self_reply.data)
             and attack_status in (KAROS_ATTACK_WIN, KAROS_ATTACK_LOSE)
             and attack_done and info["battles"] == KAROS_BATTLES_PER_DAY - 1
             and info["buyLeft"] == KAROS_BUY_MAX
-            and (captured if attack_status == KAROS_ATTACK_WIN else info["mines"] == []),
-            f"sign={sign_status}/{sign_battles} attack={attack_status} info={info}")
+            and info["prices"] == KAROS_BUY_PRICES
+            and info["winNeed"] == KAROS_WIN_NEED_RES
+            and (captured if attack_status == KAROS_ATTACK_WIN else owned == []),
+            f"sign={sign_status}/{sign_battles} attack={attack_status} "
+            f"plane={plane} war={ {k: v for k, v in war.items() if k != 'mines'} } "
+            f"mines={len(war['mines'])} owned={owned} info={info}")
+
+        buy = Reader(client.call(CMD_KAROS_BUY).payload)
+        buy_status, buy_times, buy_left = buy.u8(), buy.u16(), buy.u16()
+        info_bought = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+        ack = client.call(CMD_KAROS_OWN_MINE, struct.pack(">B", KAROS_TEST_MINE))
+        failures += not step(
+            "cs_carlos_buy charges the ladder and cs_carlos_ownMine is a bare ack",
+            buy_status == KAROS_BUY_OK and buy_times == 1
+            and buy_left == KAROS_BUY_MAX - 1
+            and buy.pos == len(buy.data)
+            and info_bought["battles"] == info["battles"] + 1
+            and len(ack.payload) == 0,
+            f"buy={buy_status}/{buy_times}/{buy_left} "
+            f"battles {info['battles']} -> {info_bought['battles']} ack={ack.payload!r}")
 
         con = sqlite3.connect(args.db)
         stored_karos = con.execute(
@@ -3652,8 +3704,8 @@ def main() -> int:
             "the plane record survives a SIGKILL and clears on cs_carlos_unrequest",
             stored_karos is not None and stored_karos[0] == 1
             and stored_karos[1] == 1
-            and info_after["battles"] == KAROS_BATTLES_PER_DAY - 1
-            and info_after["mines"] == info["mines"]
+            and info_after["battles"] == info_bought["battles"]
+            and info_after["curBuy"] == 1
             and resign == KAROS_SIGN_ALREADY
             and unrequest == KAROS_UNREQUEST_OK
             and unsigned_attack == KAROS_ATTACK_NOT_SIGNED
