@@ -10,7 +10,7 @@
 > nature 6 改用 `targID 6`，0x3a11 后补一条 0x3a2f 把 `bigBossEndTime` +0x184
 > 初始化成当天结束时间。
 > schema **v31**（`dragon`）+ **v32**（`dragon_island`）。
-> 协议级断言：`tools/vertical_slice.py` 28f–28o + 28g''/28j'（**215 条 ×2**）、
+> 协议级断言：`tools/vertical_slice.py` 28f–28o + 28g''/28j'（28p/28q 见 M24，**218 条 ×2**）、
 > `tools/persistence_check.py` phase 39 + 40（9 条，**166 条**）。
 > 客户端面板：`tools/modules/dragon.json`（`frida_module_host.py --module dragon`，
 > 11 个按钮），读回探针：`tools/frida_dragon_state.py`。
@@ -316,7 +316,7 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 
 ## 5. 验收
 
-### 5.1 协议级查询（`tools/vertical_slice.py` 28f/28g，**215 条 ×2**）
+### 5.1 协议级查询（`tools/vertical_slice.py` 28f/28g，**218 条 ×2**）
 
 - **28f** `0x3a0f` → `0x3a10`：`canBattleTime == 3`、`buyNeedGold == 20000`、
   `buyLeft == 3`、`status == 0`、`planeLevel == 1`、`rank == 5`；
@@ -456,7 +456,7 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 ```bash
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-dragon.db && ./build/pkq-server --port 12392 --db /tmp/pkq-dragon.db &
-python3 tools/vertical_slice.py 12392 drg1         # 215 条，换账号再跑一遍也全绿
+python3 tools/vertical_slice.py 12392 drg1         # 218 条，换账号再跑一遍也全绿
 python3 tools/persistence_check.py --db /tmp/pkq-dragon2.db   # 166 条，含 phase 39/40
 
 # 真机（客户端在跑，服务端 12381 已是 HEAD 的二进制）

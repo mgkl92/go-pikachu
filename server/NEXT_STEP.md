@@ -9089,3 +9089,63 @@ socket。遍历代码是直的，但这条不宣称「多客户端已验」。
 build ✓  self-test ✓  ctest ✓
 vertical_slice 215 ×2（vs1/vs2；另跑 vs3 也全绿）  persistence_check 166  schema v32（没动表）
 ```
+
+---
+
+## 2026-11-13 —— 公会/飞机入口切片（`ca77568`）
+
+### 结论
+
+这一刀不是新玩法，而是把客户端**加载时/开页时就会要**、之前只有 generated 短 stub 的
+三条帧补成客户端 parser 真正能读的形状：
+
+1. **公会探测** `cs_family_get_info` 0x3405 → 0x3406。`PM_FamilyInfo::update`
+   无论有没有公会都读整行（familyID/name/level/owner/member/…），而 old stub 只有
+   `u8 + u32 + u32` 9B，后面字段全部错位。现在回 `noUnion=1` + 全 0/空串 +
+   u32 request id，共 **75B**；首字节 1 会让客户端走
+   `setIsHasUnion(0)` → `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9。
+2. **飞机阶梯** `cs_carlos_info` 0x39d7 → 0x39d8。`PM_KarosManager::sc_carlos_info`
+   读 `u16 canBattleTime, u16 curBuyTimes, u16 buyLeft, u16 planeLevel,
+   u16 n + n×u32 mines, u32 winNeedRes, u8 punishState, u32 punishTime`；
+   本服回 `3/0/3/1/0/0/0/0`，共 **19B**。
+3. **龙穴面板入口** `cs_carlos_relic_self` 0x3a23 → 0x3a24。按
+   `PM_Carlos_Player::update` 写全 roleID/serverID、四个坐标、四个 u8、
+   name、u128 power、level/speed/skillN，再补两个协议尾部 u32，共 **68B**。
+   同时在 0x3a24 前用 `QueuePrePush` 预推一条 **5 岛 0x3a12**，把
+   `PM_DragonManager+0xf0` 重建到 `PM_LayerDragonMain::init` 能索引的 1..5。
+
+### 服务端改动
+
+- `include/pkq/world.hpp`：新增 `kCmdFamilyInfo/kScFamilyInfo`、
+  `kCmdKarosInfo/kScKarosInfo`、`kCmdDragonSelf/kScDragonSelf` 和飞机常量；
+  `World` 新增 `OnFamilyInfo` / `OnKarosInfo` / `OnDragonSelf`、`QueuePrePush`、
+  `TakePrePushes`、`pre_pushes_`。
+- `src/world.cpp`：三个 handler；`OnDragonSelf` 先 `QueuePrePush(0x3a12)` 再写
+  0x3a24；`OnDragonSelf` 的 0x3a12 只发 nature 1..5（0x3a11 仍发 20 岛）。
+- `src/main.cpp`：IO 线程在写 reply 之前 `flush_pre_pushes`；有 pre-push 时等
+  120ms 再写 reply，避免客户端共享同一 socket fd 的 recv 线程把两帧倒序解析。
+- `tools/vertical_slice.py`：新增 28p（family 75B 整帧读干净）、28q（karos 19B
+  整帧读干净）。当前 **218 条 ×2**；`persistence_check` **166**。
+
+### 真机
+
+- 冷启动日志：`family info: no union` / `0x3405 out=75B`；
+  `karos info: battles=3 buy=3 plane=1` / `0x39d7 out=19B`。
+- 主城公会按钮从「等级:0 公会」变成「公会」；点开后服务端出现
+  0x3409 `out=8B` + 0x33f9 `out=4B`，说明 `noUnion==1` 分支被走到。
+- 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染：`PM_LayerDragonSign`（龙穴报名页）
+  + 4 个 `PM_NodePlaneEquipSlot` + 22 个 `PM_NodeAirPlaneIcon`。
+- **龙穴主面板仍崩**：`PM_LayerDragonMain::init()+780` ← `create()+36` ←
+  `PM_LayerUnionPlaneSign::onServerMsgRecv+616`。5 岛 pre-push 已生效，但
+  `this + (nature-1)*8 + 0x348` 的 CCB 槽位仍是 null；说明机场页直接 create
+  这条路径没有给 `gui_main_dragon.ccbi` 的成员赋值，不是岛数量问题。
+  服务端帧已经就绪，渲染仍是客户端入口债（`M24` §4）。
+
+### 基线
+
+```
+build ✓  self-test ✓  ctest 1/1 ✓
+vertical_slice 218 ×2（同一 /tmp/vs2.db，vs1/vs2）  ALL CHECKS PASSED
+persistence_check 166  ALL CHECKS PASSED
+schema v32（没有动表）
+```

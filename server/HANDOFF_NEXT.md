@@ -203,8 +203,8 @@ M6 全链路真机打通：主城 → 试炼 → 试炼窟 → 世界BOSS 面板
 | `2e93780` | **客户端运行时自建 UI（最小验证）**：`tools/frida_overlay_probe.py` —— `CCLabelTTF::create` + `CCNode::addChild(running scene, z=9999, tag=0x504B51)`，再从**场景树**读回字符串验证（`seen == requested`、`same_object == True`）；`--remove` 按 tag drain 拆除。踩出三条硬约束：① 必须在 `Interceptor.onEnter` 里**同步**执行（脚本顶层或 `setImmediate` 都会 `ClassNotFoundException: org.cocos2dx.lib.Cocos2dxBitmap` → abort，Frida 自建线程的 `FindClass` 走 boot classpath）；② 中文用客户端自带 `hyxzyj.ttf`，系统字体名不可靠；③ Frida 16.x 的 `bool` 形参要传 `0/1`（`true` 抛 `expected an integer`）| **真机**（`开发面板 1354 条命令` 渲染在 design `y=900`，中文正常；`--remove` 连拆 3 个自建 label，pid 不变、树干净）+ 全量基线全绿（未动服务端代码） |
 | `2108762` | **客户端代码还原流水线**：`ghidra-scripts/DecompileAll.java`（批量反编译 + reference-manager 调用图）+ `tools/elf_symbol_sizes.py`（ELF `st_size`，反编译的硬边界）+ `tools/decompile_index.py`（mangled→demangled，91,995 条表，未命中 0）+ `reverse/CODE_MAP.md`。实测 **246 ms/函数**，`TK_GerManager` 121 个函数 4 线程 10 s，全库 88,395 个 ≈5.8 CPU 小时 / 约 0.6 GB | **反编译验证**（`cs_ger_intelligence_up_preview` = `0x2902` in 单个 `u64` gerUID、期望应答 `0x2903`；`TK_GerManager` 全类 121 个函数 0 失败、mangled token 未命中 0）+ 全量基线仍全绿（未动服务端） |
 基线（每次提交前都跑过，全绿）：`cmake --build` / `--self-test` / `ctest 1/1` /
-`python3 tools/vertical_slice.py <port> <account>`（194 条断言）+
-`python3 tools/persistence_check.py`（三十九阶段 156 条断言）。`vertical_slice` 必须
+`python3 tools/vertical_slice.py <port> <account>`（**218 条断言 ×2**）+
+`python3 tools/persistence_check.py`（**166 条断言**）。`vertical_slice` 必须
 **同一个 db 连跑两遍全绿**（榜单持久化后不允许“假设空榜”；这条之前是假的，
 `f79c1ca` 修完才成立）；`persistence_check` 自起自停、每次清库。
 
@@ -400,7 +400,7 @@ schema v30 `homeland_machine`，规格 `M22_HOMELAND_FARM.md`）；模块 3 龙�
 （查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21 + 切片 3 的
 激活 0x3a1a、角色详情 0x3a25、岛屿详情 0x3a29、广播 0x3a2f，
 schema **v31** `dragon` + **v32** `dragon_island`，规格 `M23_DRAGON.md`，
-vs **215 ×2** / pc **166**；真机上五条写命令都真的改了库：
+vs **218 ×2** / pc **166**；真机上五条写命令都真的改了库：
 `dragon_island 120 = 92705`、`dragon_island 6 = 98541`、`box_opened = 0x03`、
 `bought = 3`、`attack = 6`、`damage = 8754`）。
 模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
@@ -412,13 +412,25 @@ vs **215 ×2** / pc **166**；真机上五条写命令都真的改了库：
 模块 3 龙穴的渲染侧还没验，而且 2026-11-13 又追了一轮，确认**当前客户端没有可走进去
 的门**：`PM_LayerHome::onDragonClick` 只发两条查询，面板创建点在
 `PM_LayerUnionPlaneSign::onServerMsgRecv`（公会飞机页）和
-`PM_LayerDragonOpen::onServerMsgRecv`（开场动画层）；主城公会入口是 `等级:0 公会`
-+ `TK_NodeUinionEntry`「暂未开启」，而本服没有公会模块，所以公会飞机页打不开。
-直接 `PM_LayerDragonMain::create` 会在 `PM_NodeSmallBossPoint::create(1)` 的大 boss
-成员上空指针（强制 `param_1=0` 后仍会崩在 `init` 后续成员），说明面板依赖开场层/
-公会页准备的状态。**这是客户端入口债，不是服务端帧债**。切片 3 因此改为在真实
-`PM_DragonManager` 里验协议：0x3a1b / 0x3a26 / 0x3a2a / 0x3a13 / 0x3a2f 五条回包
+`PM_LayerDragonOpen::onServerMsgRecv`（开场动画层）；主城公会入口原本是
+`等级:0 公会` + `TK_NodeUinionEntry`「暂未开启」，而本服没有公会模块，所以公会飞机页
+打不开。直接 `PM_LayerDragonMain::create` 会在 `PM_NodeSmallBossPoint::create(1)` 的
+大 boss 成员上空指针（强制 `param_1=0` 后仍会崩在 `init` 后续成员），说明面板依赖
+开场层/公会页准备的状态。**这是客户端入口债，不是服务端帧债**。切片 3 因此改为在
+真实 `PM_DragonManager` 里验协议：0x3a1b / 0x3a26 / 0x3a2a / 0x3a13 / 0x3a2f 五条回包
 全部 `--expect` PASS（`M23` §5.3）。
+
+**2026-11-13 M24 入口切片**（`M24_GUILD_PLANE.md`）：补了三条客户端在加载/开页时
+就会要、之前只有短 stub 的帧——公会探测 `cs_family_get_info` 0x3405 → 0x3406
+（`noUnion=1` + 完整 `PM_FamilyInfo::update` 75B）、飞机阶梯
+`cs_carlos_info` 0x39d7 → 0x39d8（3/0/3/1/0/0/0/0，19B）、龙穴面板入口
+`cs_carlos_relic_self` 0x3a23 → 0x3a24（68B，附带 0x3a12 五岛 pre-push）。
+真机上主城公会按钮从「等级:0 公会」变成「公会」，点开时服务端收到 0x3409 + 0x33f9；
+公会飞机页 `PM_LayerUnionPlaneSign` 能渲染（龙穴报名页 + 4 个装备槽 + 22 架飞机图标）。
+**龙穴面板仍崩在 `PM_LayerDragonMain::init()+780`**：5 岛 pre-push 已把
+`PM_DragonManager+0xf0` 重建干净，但 CCB 成员 `this+0x348` 槽位仍是 null，
+所以不是岛数量而是机场页直接 create 的 CCB 赋值路径缺状态；服务端帧已就绪，
+渲染仍是客户端入口债（`M24` §4）。
 第三个模块**没有改宿主逻辑**：`frida_module_host.py` 只补了 `decode` 的 `u64` 类型
 （第一版把 `maxHp` 读成 0 且整帧错位，见 `M23` §5.4）。
 
