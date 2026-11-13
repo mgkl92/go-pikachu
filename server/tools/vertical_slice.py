@@ -382,6 +382,25 @@ HOME_BUILD_TEST_TYPE = 4
 # replies as request+1: 0x3a0f -> 0x3a10, 0x3a11 -> 0x3a12.
 CMD_DRAGON_INFO = 0x3A0F
 CMD_DRAGON_WAR_INFO = 0x3A11
+# The write half, also request+1: 报名 / 打岛 / 开箱 / 买次数 / 取消报名.
+CMD_DRAGON_SIGN = 0x3A0D
+CMD_DRAGON_ATTACK = 0x3A18
+CMD_DRAGON_OPEN_BOX = 0x3A1C
+CMD_DRAGON_BUY = 0x3A1F
+CMD_DRAGON_UNREQUEST = 0x3A21
+# sc_carlos_relic_sign: 1 = 报名成功, 2 = 20000390 (已经报过), 3 = 50000119 (没有这个岛).
+DRAGON_SIGN_OK = 1
+DRAGON_SIGN_ALREADY = 2
+DRAGON_SIGN_BAD_SLOT = 3
+# sc_carlos_relic_attack only reads the payload for 1 (win) and 2 (lose); every
+# other status is a message, which is what the refusals below use.
+DRAGON_ATTACK_WIN = 1
+DRAGON_ATTACK_LOSE = 2
+DRAGON_ATTACK_NOT_SIGNED = 3
+DRAGON_ATTACK_NO_ISLAND = 5
+# sc_carlos_relic_open_reward_box: 1 = the reward list follows.
+DRAGON_BOX_OK = 1
+DRAGON_BOX_BAD = 0
 # This server's ladders (neither xml/item/dragonmine nor dragonBox carries them).
 DRAGON_BATTLES_PER_DAY = 3
 DRAGON_BUY_MAX = 3
@@ -393,6 +412,17 @@ DRAGON_ISLAND_MAX_HP = 100000
 DRAGON_ISLAND_STATE_ACTIVE = 1
 DRAGON_TARG_ID_BASE = 100   # targID 6 is the client's 大boss branch, so ids start above it
 DRAGON_ZONE = 1
+# The island the write checks attack. It is the LAST row so 28g's "every island is
+# full" assertion can stay strict for the other 19 on a second run against the same
+# database (the shared pool keeps the damage).
+DRAGON_TEST_ISLAND = 20
+# 金币 per point of damage, and the three box payouts as multiples of the box's
+# `quality` (5/4/3 in xml/item/dragonBox): 金币, 钻石, 徽章.
+DRAGON_GOLD_PER_DAMAGE = 10
+DRAGON_BOX_GOLD_PER_QUALITY = 1000
+DRAGON_BOX_DIAMOND_PER_QUALITY = 10
+DRAGON_BOX_BADGE_PER_QUALITY = 100
+BADGE_ITEM_ID = 20006
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
 GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
 # `status` of 0x5AAB: 0 = paid, 1/2 = message only.
@@ -537,7 +567,11 @@ class Client:
                                0x28BE,
                                # 0x2D57 sc_gather_manual_update: a 图鉴宝箱 claim
                                # announces the box's new state (M17 slice 2).
-                               0x2D57):
+                               0x2D57,
+                               # 0x3A13 sc_carlos_relic_war_update: a 龙穴 attack
+                               # refreshes the war map's aircraft list and the
+                               # 攻打/伤害 counters behind its own reply.
+                               0x3A13):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -4156,8 +4190,12 @@ def run(port: int, account: str) -> bool:
         and [i["targID"] for i in dragon_war["islands"]]
         == [DRAGON_TARG_ID_BASE + i["nature"] for i in dragon_war["islands"]]
         and all(i["state"] == DRAGON_ISLAND_STATE_ACTIVE for i in dragon_war["islands"])
-        and all(i["maxHp"] == DRAGON_ISLAND_MAX_HP and i["nowHp"] == DRAGON_ISLAND_MAX_HP
-                for i in dragon_war["islands"])
+        and all(i["maxHp"] == DRAGON_ISLAND_MAX_HP for i in dragon_war["islands"])
+        # Island DRAGON_TEST_ISLAND is the one the write checks below attack, and
+        # the pool is shared, so a second run against the same database finds it
+        # already dented. Every other island still has to be untouched.
+        and all(i["nowHp"] == DRAGON_ISLAND_MAX_HP
+                for i in dragon_war["islands"] if i["nature"] != DRAGON_TEST_ISLAND)
         and all(i["posX"] == 0 and i["posY"] == 0 for i in dragon_war["islands"])
         and dragon_war["crafts"] == 0
         and dragon_war["bigBossEnd"] == dragon_war["end"]
@@ -4171,6 +4209,215 @@ def run(port: int, account: str) -> bool:
         and my_row["level"] >= 1 and my_row["damage"] == 0
         and all(row["serverID"] == DRAGON_ZONE for row in dragon_war["roles"]),
         f"mine={my_row} rows={dragon_war['roles']}")
+
+    # 28h. cs_carlos_relic_sign (0x3a0d, u8 island slot) -> 0x3a0e
+    # (sc_carlos_relic_sign @0x1367c08) reads ONE u8: 1 takes the 报名成功 branch
+    # (text 50000110 + setIsSign(1)), 2 is 20000390, 3 is 50000119. The body is the
+    # island slot PM_LayerUnionPlaneSign::goDragonSign sends as `selected + 1`, i.e.
+    # a 1-based nature, not a boolean.
+    sign_ok = Reader(client.call(CMD_DRAGON_SIGN,
+                                struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
+    sign_again = Reader(client.call(CMD_DRAGON_SIGN,
+                                   struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
+    sign_bad = Reader(client.call(CMD_DRAGON_SIGN, struct.pack(">B", 99)).payload).u8()
+    failures += not step(
+        "cs_carlos_relic_sign accepts one island slot once",
+        sign_ok == DRAGON_SIGN_OK and sign_again == DRAGON_SIGN_ALREADY
+        and sign_bad == DRAGON_SIGN_BAD_SLOT,
+        f"ok={sign_ok} again={sign_again} bad={sign_bad}")
+
+    # 28i. cs_carlos_relic_attack (0x3a18, u32 targID) -> 0x3a19
+    # (sc_carlos_relic_attack @0x136bea4), in wire order:
+    #   u8 status (1 = win, 2 = lose; only `(byte)(status - 1) < 2` parses on)
+    #   u16 (read into a local and dropped)
+    #   structDatas (u16 count, fighters, u32 action count, u8 win)
+    #   u32 targID (getDragonIslandBy -> the island the part below patches)
+    #   island part = PM_Dragon_island::updatePart @0x13692xx, 25 bytes, NO targID:
+    #     u32 islandState, u8 natureType, u64 maxHp, u64 nowHp, u16 posX, u16 posY
+    #   p_reward (TK_RewardData::create @0x1f2b1xx, the same 5 u32 + items + gers)
+    #   u8 end flag (+0x1d0)
+    # The 29-byte war row and this 25-byte part differ by exactly that id, which is
+    # the one mistake that shifts the whole rest of the frame.
+    def read_dragon_attack():
+        rr = Reader(client.call(CMD_DRAGON_ATTACK,
+                                struct.pack(">I", DRAGON_TARG_ID_BASE
+                                            + DRAGON_TEST_ISLAND)).payload)
+        atk = {"status": rr.u8(), "flag": rr.u16(), "fighters": []}
+        for _ in range(rr.u16()):
+            atk["fighters"].append({
+                "uid": rr.u64(), "type": rr.u16(), "slot": rr.u8(),
+                "hp": rr.u64(), "maxHp": rr.u64(), "attack": rr.u64(),
+                "speed": rr.u64(), "pos": rr.u16(), "pos2": rr.u16(),
+                "camp": rr.u8(), "_1": rr.u8(), "_2": rr.u8(),
+                "harm": rr.u32(), "extra": rr.u64()})
+        atk["actions"] = rr.u32()
+        atk["win"] = rr.u8()
+        atk["targ"] = rr.u32()
+        atk["island"] = {"state": rr.u32(), "nature": rr.u8(), "maxHp": rr.u64(),
+                         "nowHp": rr.u64(), "posX": rr.u16(), "posY": rr.u16()}
+        atk["coin"] = rr.u32()
+        rr.u32(); rr.u32(); atk["diamond"] = rr.u32(); rr.u32()
+        atk["items"] = [(rr.u16(), rr.u16(), rr.u8(), rr.u16())
+                        for _ in range(rr.u16())]
+        atk["gers"] = [(rr.u16(), rr.u16(), rr.u16()) for _ in range(rr.u16())]
+        atk["end"] = rr.u8()
+        return atk, rr.pos == len(rr.data)
+
+    dragon_attack, done_da = read_dragon_attack()
+    # Before/after instead of a fixed number: the island pool is shared and
+    # persisted, so a repeat run against the same database starts lower than
+    # kDragonIslandMaxHp. The HP the first snapshot (28g) carried is the baseline.
+    island_before = next((i for i in dragon_war["islands"]
+                          if i["targID"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND), None)
+    pool_left = dragon_attack["island"]["nowHp"]
+    attack_damage = (island_before["nowHp"] if island_before is not None else 0) - pool_left
+    failures += not step(
+        "cs_carlos_relic_attack reports the fight, the dented island and its reward",
+        done_da and dragon_attack["status"] in (DRAGON_ATTACK_WIN, DRAGON_ATTACK_LOSE)
+        and dragon_attack["flag"] == 0
+        and len(dragon_attack["fighters"]) == 3
+        and [u["slot"] for u in dragon_attack["fighters"]] == [1, 0xFF, 0xFF]
+        and [u["camp"] for u in dragon_attack["fighters"]] == [0, 1, 1]
+        and all(u["harm"] == 0 for u in dragon_attack["fighters"])
+        and dragon_attack["actions"] == 0
+        and dragon_attack["win"] == (1 if dragon_attack["status"] == DRAGON_ATTACK_WIN else 0)
+        and dragon_attack["targ"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND
+        and dragon_attack["island"]["nature"] == DRAGON_TEST_ISLAND
+        and dragon_attack["island"]["maxHp"] == DRAGON_ISLAND_MAX_HP
+        and dragon_attack["island"]["state"] in (DRAGON_ISLAND_STATE_ACTIVE, 2)
+        and island_before is not None and 0 <= attack_damage <= island_before["nowHp"]
+        and (attack_damage > 0 or island_before["nowHp"] == 0)
+        and dragon_attack["diamond"] == 0 and dragon_attack["items"] == []
+        and dragon_attack["gers"] == [] and dragon_attack["end"] == 0,
+        f"attack={ {k: v for k, v in dragon_attack.items() if k != 'fighters'} } "
+        f"before={island_before} "
+        f"fighters={[(u['slot'], u['camp'], u['harm']) for u in dragon_attack['fighters']]}")
+    failures += not step(
+        "the attack's reward is the damage rate in 金币 and nothing else",
+        dragon_attack["coin"] == attack_damage // DRAGON_GOLD_PER_DAMAGE,
+        f"coin={dragon_attack['coin']} damage={attack_damage}")
+
+    # 28j. The attack pushes 0x3a13 sc_carlos_relic_war_update behind its own reply
+    # (u16 aircraft count, u16 attack, u16 damage); without it the war map keeps
+    # printing the counters the 0x3a11 snapshot carried.
+    client.call(CMD_VERSION)  # flush: the push rides behind the next reply
+    war_push = next((p for p in client.pushes if p.cmd == 0x3A13), None)
+    war_update = None
+    if war_push is not None:
+        wr = Reader(war_push.payload)
+        war_update = {"crafts": wr.u16(), "attack": wr.u16(), "damage": wr.u16()}
+        war_update["consumed"] = wr.pos == len(wr.data)
+    failures += not step(
+        "the attack pushes 0x3a13 with the new attack/damage counters",
+        war_update is not None and war_update["consumed"] and war_update["crafts"] == 0
+        and war_update["attack"] == 1 and war_update["damage"] == attack_damage,
+        f"push={war_update}")
+
+    # 28k. The shared pool and the counters have to be what the next snapshot says:
+    # a war frame that still shows a full island would mean the DB write was lost.
+    dragon_war2, done_dw2 = read_dragon_war()
+    hit_island = next((i for i in dragon_war2["islands"]
+                       if i["targID"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND), None)
+    my_row2 = next((row for row in dragon_war2["roles"] if row["roleID"] == role_id), None)
+    failures += not step(
+        "the war snapshot carries the island's new HP, the counters and the ranking row",
+        done_dw2 and hit_island is not None and hit_island["nowHp"] == pool_left
+        and hit_island["maxHp"] == DRAGON_ISLAND_MAX_HP
+        and dragon_war2["attack"] == 1 and dragon_war2["damage"] == attack_damage
+        and my_row2 is not None and my_row2["damage"] == attack_damage,
+        f"island={hit_island} attack={dragon_war2['attack']} "
+        f"damage={dragon_war2['damage']} mine={my_row2}")
+
+    # 28l. cs_carlos_relic_buy (0x3a1f, empty) -> 0x3a20 (sc_carlos_relic_buy
+    # @0x1368060): u8 status (0 = paid), u16 (read and dropped), u16 buyLeft
+    # (+0x1ac), u32 buyNeedGold (+0x1a8). One refill costs kDragonBuyGold 金币 and
+    # comes back as one more challenge today, so `battles` returns to
+    # DRAGON_BATTLES_PER_DAY after the one attack above.
+    br = Reader(client.call(CMD_DRAGON_BUY).payload)
+    bought = {"status": br.u8(), "battles": br.u16(), "left": br.u16(), "price": br.u32()}
+    failures += not step(
+        "cs_carlos_relic_buy sells one refill and echoes the new ladder",
+        bought["status"] == 0 and bought["battles"] == DRAGON_BATTLES_PER_DAY
+        and bought["left"] == DRAGON_BUY_MAX - 1 and bought["price"] == DRAGON_BUY_GOLD,
+        f"buy={bought}")
+    bought_again = Reader(client.call(CMD_DRAGON_BUY).payload)
+    bought_again = {"status": bought_again.u8(), "battles": bought_again.u16(),
+                    "left": bought_again.u16(), "price": bought_again.u32()}
+    failures += not step(
+        "a second purchase keeps spending the same ladder",
+        bought_again["status"] == 0 and bought_again["left"] == DRAGON_BUY_MAX - 2
+        and bought_again["battles"] == DRAGON_BATTLES_PER_DAY,
+        f"buy={bought_again}")
+
+    # 28m. cs_carlos_relic_open_reward_box (0x3a1c, u8 box index) -> 0x3a1d, parsed
+    # by PM_LayerDragonReward::onServerMsgRecv @0x1590408: u8 status (1 = the list
+    # follows), u16 n, n x p_reward. The box's 徽章 travels as item 20006 because
+    # that id is the one the parser turns into the 获得 title-with-detail window.
+    quality = box_table[0][2]
+    rr = Reader(client.call(CMD_DRAGON_OPEN_BOX, struct.pack(">B", 0)).payload)
+    box_open = {"status": rr.u8(), "blocks": []}
+    if box_open["status"] == DRAGON_BOX_OK:
+        for _ in range(rr.u16()):
+            block = {"coin": rr.u32()}
+            rr.u32(); rr.u32()
+            block["diamond"] = rr.u32(); rr.u32()
+            block["items"] = [(rr.u16(), rr.u16(), rr.u8(), rr.u16())
+                              for _ in range(rr.u16())]
+            block["gers"] = [(rr.u16(), rr.u16(), rr.u16()) for _ in range(rr.u16())]
+            box_open["blocks"].append(block)
+    failures += not step(
+        "cs_carlos_relic_open_reward_box pays the first box in 金币/钻石/徽章",
+        box_open["status"] == DRAGON_BOX_OK and len(box_open["blocks"]) == 1
+        and rr.pos == len(rr.data)
+        and box_open["blocks"][0]["coin"] == quality * DRAGON_BOX_GOLD_PER_QUALITY
+        and box_open["blocks"][0]["diamond"] == quality * DRAGON_BOX_DIAMOND_PER_QUALITY
+        and box_open["blocks"][0]["items"]
+        == [(BADGE_ITEM_ID, 0, 0, quality * DRAGON_BOX_BADGE_PER_QUALITY)]
+        and box_open["blocks"][0]["gers"] == [],
+        f"box={box_open} quality={quality}")
+    box_again = Reader(client.call(CMD_DRAGON_OPEN_BOX, struct.pack(">B", 0)).payload).u8()
+    box_bad = Reader(client.call(CMD_DRAGON_OPEN_BOX, struct.pack(">B", 9)).payload).u8()
+    failures += not step(
+        "an opened box and an unknown index are both refused with status 0",
+        box_again == DRAGON_BOX_BAD and box_bad == DRAGON_BOX_BAD,
+        f"again={box_again} bad={box_bad}")
+
+    # 28n. Re-reading the sign-up page shows the consequences of everything above:
+    # one purchase spent (buyLeft 1), the refills gave the challenges back
+    # (battles 3) and the first box is no longer sellable (isOpenable 0).
+    dragon_info2, done_di2 = read_dragon_info()
+    failures += not step(
+        "the sign-up page reflects the purchases, the refills and the opened box",
+        done_di2 and dragon_info2["battles"] == DRAGON_BATTLES_PER_DAY
+        and dragon_info2["buyLeft"] == DRAGON_BUY_MAX - 2
+        and dragon_info2["buyGold"] == DRAGON_BUY_GOLD
+        and dragon_info2["buyable"] == [0] + [1] * (DRAGON_BOX_SLOTS - 1),
+        f"info={dragon_info2}")
+
+    # 28o. cs_carlos_relic_unrequest (0x3a21, empty) -> 0x3a22: one u8, and the
+    # client clears isSign for 0 and 1 alike. Once the sign-up is gone the attack
+    # gate has to refuse, which is what proves 0x3a0d actually wrote something.
+    unreq = Reader(client.call(CMD_DRAGON_UNREQUEST).payload).u8()
+    unreq_again = Reader(client.call(CMD_DRAGON_UNREQUEST).payload).u8()
+    attack_unsigned = Reader(client.call(
+        CMD_DRAGON_ATTACK,
+        struct.pack(">I", DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND)).payload).u8()
+    failures += not step(
+        "cs_carlos_relic_unrequest clears the sign-up and re-arms the attack gate",
+        unreq == 1 and unreq_again == 0
+        and attack_unsigned == DRAGON_ATTACK_NOT_SIGNED,
+        f"unrequest={unreq}/{unreq_again} attack={attack_unsigned}")
+
+    # The sign gate is what a re-sign has to undo, and with it back on the targID
+    # gate is reachable: 999 is not 100 + a nature any dragonmine row carries.
+    resign = Reader(client.call(CMD_DRAGON_SIGN,
+                                struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
+    unknown_island = Reader(client.call(CMD_DRAGON_ATTACK,
+                                        struct.pack(">I", 999)).payload).u8()
+    failures += not step(
+        "an unknown targID is refused without a fight block",
+        resign == DRAGON_SIGN_OK and unknown_island == DRAGON_ATTACK_NO_ISLAND,
+        f"resign={resign} status={unknown_island}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

@@ -67,6 +67,17 @@ class Repository {
   };
   [[nodiscard]] WorldBossSeason LoadWorldBossSeason();
   bool SaveWorldBossSeason(const WorldBossSeason& season);
+  // 龙穴 islands are one shared HP bar per island, not one per role: the war map
+  // is the same for everyone, so the pools live outside the `dragon` row. Keyed by
+  // the wire targID (kDragonTargIdBase + nature), which is what the attack command
+  // carries. Only islands somebody actually hit have a row; the rest read as full.
+  struct DragonIslandPool {
+    uint32_t targ_id = 0;
+    uint64_t max_hp = 0;
+    uint64_t now_hp = 0;
+  };
+  std::vector<DragonIslandPool> LoadDragonIslands();
+  bool SaveDragonIsland(const DragonIslandPool& pool);
   bool CreateRole(Role* role);           // assigns id, persists role + gers + items
   bool SaveRole(Role& role);             // role row + gers + items in one transaction;
                                          // gers with id==0 are INSERTed and get rowids

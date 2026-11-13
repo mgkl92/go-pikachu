@@ -1290,6 +1290,11 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHomesteadUproot: OnHomesteadUproot(session, in, out); break;
     case kCmdDragonInfo: OnDragonInfo(session, in, out); break;
     case kCmdDragonWarInfo: OnDragonWarBaseInfo(session, in, out); break;
+    case kCmdDragonSign: OnDragonSign(session, in, out); break;
+    case kCmdDragonUnrequest: OnDragonUnrequest(session, in, out); break;
+    case kCmdDragonBuy: OnDragonBuy(session, in, out); break;
+    case kCmdDragonAttack: OnDragonAttack(session, in, out); break;
+    case kCmdDragonOpenBox: OnDragonOpenBox(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -5605,6 +5610,22 @@ void WriteDragonIslandRow(SerBuffer* out, uint32_t targ_id, uint32_t island_stat
   out->WriteU16(pos_y);
 }
 
+// The island part of sc_carlos_relic_attack 0x3a19: the same 25 bytes as
+// PM_Dragon_island::updatePart @0x13692xx, i.e. a row without the leading targID.
+// The attack frame carries the id on its own (ReadUINT32 -> getDragonIslandBy) and
+// then calls updatePart, so writing the 29-byte row here leaves four bytes the
+// parser reads as the island state.
+void WriteDragonIslandPart(SerBuffer* out, uint32_t island_state, uint8_t nature,
+                           uint64_t max_hp, uint64_t now_hp, uint16_t pos_x,
+                           uint16_t pos_y) {
+  out->WriteU32(island_state);
+  out->WriteU8(nature);
+  out->WriteU64(max_hp);
+  out->WriteU64(now_hp);
+  out->WriteU16(pos_x);
+  out->WriteU16(pos_y);
+}
+
 // One row of the 伤害榜 metadata list. PM_Dragon_Role::update @0x1366xxx reads
 //   u32 roleID (+0x18), u32 serverID (+0x1c), u128 fightPower (+0x20),
 //   u16 level (+0x30), u8 isMale (+0x32, stored as `byte != 0`), u8 title (+0x33),
@@ -5714,9 +5735,15 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
     // targID 6 is the 大boss branch of PM_LayerDragonMain::init, so the ids start
     // above it; 100 + nature is unique, fits the client's signed-char map key and
     // fits the wire's u32.
-    WriteDragonIslandRow(out, kDragonTargIdBase + island.enchant,
-                         kDragonIslandStateActive, static_cast<uint8_t>(island.enchant),
-                         kDragonIslandMaxHp, kDragonIslandMaxHp, 0, 0);
+    const uint32_t targ_id = kDragonTargIdBase + island.enchant;
+    // The pool is shared and persisted (schema v32), so the map has to show the
+    // damage somebody already did, not the table's full HP.
+    const Repository::DragonIslandPool* pool = DragonIslandAt(targ_id);
+    const uint64_t max_hp = pool == nullptr ? kDragonIslandMaxHp : pool->max_hp;
+    const uint64_t now_hp = pool == nullptr ? kDragonIslandMaxHp : pool->now_hp;
+    WriteDragonIslandRow(out, targ_id,
+                         now_hp == 0 ? kDragonIslandStateDead : kDragonIslandStateActive,
+                         static_cast<uint8_t>(island.enchant), max_hp, now_hp, 0, 0);
   }
 
   // Aircraft (PM_Carlos_Player): none. A row is 77 + 8 * skills bytes and nothing
@@ -5754,6 +5781,336 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
               static_cast<uint32_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
 }
 
+
+Repository::DragonIslandPool* World::DragonIslandAt(uint32_t targ_id) {
+  if (!dragon_islands_loaded_) {
+    dragon_islands_loaded_ = true;
+    for (const Repository::DragonIslandPool& pool : repository_->LoadDragonIslands()) {
+      dragon_islands_.emplace(pool.targ_id, pool);
+    }
+  }
+  // The map only knows islands that somebody already hit; the rest answer with
+  // the frame's full HP so the first attack on a fresh island still works.
+  const auto found = dragon_islands_.find(targ_id);
+  if (found != dragon_islands_.end()) return &found->second;
+  const uint32_t nature = targ_id > kDragonTargIdBase && targ_id <= kDragonTargIdBase + 0xFF
+                              ? targ_id - kDragonTargIdBase
+                              : 0;
+  if (nature == 0) return nullptr;
+  bool known = false;
+  for (const DragonIslandProto& island : catalog_->dragon_islands()) {
+    if (island.enchant == nature) {
+      known = true;
+      break;
+    }
+  }
+  if (!known) return nullptr;
+  Repository::DragonIslandPool fresh;
+  fresh.targ_id = targ_id;
+  fresh.max_hp = kDragonIslandMaxHp;
+  fresh.now_hp = kDragonIslandMaxHp;
+  return &dragon_islands_.emplace(targ_id, fresh).first->second;
+}
+
+// 0x3a13 sc_carlos_relic_war_update: u16 n + n x {u32 roleID, u32 serverID,
+// <PM_Carlos_Player::updatePart>}, then u16 attack and u16 damage. This server does
+// not simulate aircraft, so the list is empty and the frame only refreshes the two
+// counters under the map. Without it the war panel keeps printing the numbers the
+// 0x3a11 snapshot carried until the panel is reopened.
+void World::PushDragonWarUpdate(SessionState* session, const Role& role) {
+  SerBuffer body;
+  body.WriteU16(0);  // aircraft: none
+  body.WriteU16(role.dragon.attack);
+  body.WriteU16(static_cast<uint16_t>(std::min<uint32_t>(role.dragon.damage, 0xFFFF)));
+  QueuePush(session->id, kScDragonWarUpdate, body.raw());
+}
+
+void World::OnDragonSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_sign 0x3a0d carries one u8: the island slot the player picked
+  // on the 报名 page (PM_LayerUnionPlaneSign::goDragonSign @0x159xxxx sends
+  // `selected + 1`, so it is 1-based and matches `natureType`).
+  uint8_t slot = 0;
+  (void)in->ReadU8(&slot);
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDragonSignAlready);
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  Role::DragonState& state = role->DragonToday(today);
+  bool known = false;
+  for (const DragonIslandProto& island : catalog_->dragon_islands()) {
+    if (island.enchant == slot) {
+      known = true;
+      break;
+    }
+  }
+  // sc_carlos_relic_sign reads a single status byte; 1 is the only one that runs
+  // setIsSign(1) and pops 报名成功 (50000110). 2 (20000390) and 3 (50000119) print
+  // their own text, which is what "已经报过名" and "没有这个岛" need.
+  if (!known) {
+    out->WriteU8(kDragonSignBadSlot);
+    std::printf("[world] dragon sign role=%lld slot=%u rejected=bad_slot\n",
+                static_cast<long long>(role->id), slot);
+    return;
+  }
+  if (state.sign != 0) {
+    out->WriteU8(kDragonSignAlready);
+    std::printf("[world] dragon sign role=%lld slot=%u rejected=already\n",
+                static_cast<long long>(role->id), slot);
+    return;
+  }
+  state.sign = 1;
+  role->dragon_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(kDragonSignOk);
+  std::printf("[world] dragon sign role=%lld slot=%u\n", static_cast<long long>(role->id),
+              slot);
+}
+
+void World::OnDragonUnrequest(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_relic_unrequest 0x3a21 has no body
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  Role::DragonState& state = role->DragonToday(today);
+  const bool was_signed = state.sign != 0;
+  state.sign = 0;
+  role->dragon_dirty = true;
+  repository_->SaveRole(*role);
+  // sc_carlos_relic_unrequest (0x3a22) reads one u8 and clears isSign for 0 and 1
+  // alike; 1 is the "已取消" branch, 0 is the silent one.
+  out->WriteU8(was_signed ? 1 : 0);
+  std::printf("[world] dragon unrequest role=%lld was_signed=%d\n",
+              static_cast<long long>(role->id), was_signed ? 1 : 0);
+}
+
+void World::OnDragonBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_relic_buy 0x3a1f has no body
+  // sc_carlos_relic_buy @0x1368060 reads
+  //   u8 status (0 = paid out, 1 = 20000408, anything else = 20000409)
+  //   u16 (read and thrown away)
+  //   u16 buyLeft   (+0x1ac, via setBuyLeft) -- the frame's own value wins
+  //   u32 buyNeedGold (+0x1a8)
+  // so the reply must echo the *new* ladder state whether or not it paid out, or
+  // the panel's `剩余 N 次` line goes stale until the page is reopened.
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDragonBuyNoGold);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    out->WriteU32(kDragonBuyGold);
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  Role::DragonState& state = role->DragonToday(today);
+  uint8_t status = kDragonBuyOk;
+  if (state.bought >= kDragonBuyMax) {
+    status = kDragonBuyMaxed;
+  } else if (role->gold < static_cast<int64_t>(kDragonBuyGold)) {
+    status = kDragonBuyNoGold;
+  } else {
+    role->gold -= static_cast<int64_t>(kDragonBuyGold);
+    ++state.bought;
+    // One bought refill is one more challenge today: the panel's badge is
+    // `kDragonBattlesPerDay - battles_used`, so the counter has to come back down
+    // rather than a separate "bought battles" pool that nothing reads.
+    if (state.battles_used > 0) --state.battles_used;
+    role->dragon_dirty = true;
+    repository_->SaveRole(*role);
+    PushCurrency(session);
+  }
+  const uint32_t buy_left = state.bought >= kDragonBuyMax
+                                ? 0
+                                : static_cast<uint32_t>(kDragonBuyMax - state.bought);
+  out->WriteU8(status);
+  out->WriteU16(state.battles_used >= kDragonBattlesPerDay
+                    ? 0
+                    : static_cast<uint16_t>(kDragonBattlesPerDay - state.battles_used));
+  out->WriteU16(static_cast<uint16_t>(buy_left));
+  out->WriteU32(kDragonBuyGold);
+  std::printf("[world] dragon buy role=%lld status=%u bought=%u/%u battles=%u/%u gold=%lld\n",
+              static_cast<long long>(role->id), status, state.bought, kDragonBuyMax,
+              state.battles_used, kDragonBattlesPerDay, static_cast<long long>(role->gold));
+}
+
+void World::OnDragonOpenBox(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_open_reward_box 0x3a1c carries one u8: the box row index
+  // PM_LayerDragonReward::onRewardClick0..2 sends (0-based, 0..2).
+  uint8_t index = 0;
+  (void)in->ReadU8(&index);
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDragonBoxBad);
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  Role::DragonState& state = role->DragonToday(today);
+  const auto& boxes = catalog_->dragon_boxes();
+  const size_t slots = std::min<size_t>(kDragonBoxSlots, boxes.size());
+  const uint8_t bit = index < 8 ? static_cast<uint8_t>(1u << index) : 0;
+  const uint32_t price = index < std::size(kDragonBoxGold) ? kDragonBoxGold[index] : 0;
+  // sc_carlos_relic_open_reward_box (0x3a1d, parsed by
+  // PM_LayerDragonReward::onServerMsgRecv @0x1590408) reads
+  //   u8 status (1 = the reward list follows)
+  //   u16 n, n x <p_reward>
+  // and does nothing at all for any other status, so a refusal only has to be
+  // "not 1". The 徽章 row is written as item 20006: that id makes the client pop
+  // its 获得详情 window (the `0x4e26` branch), which is the only feedback the box
+  // gets on screen.
+  if (index >= slots || bit == 0 || (state.box_opened & bit) != 0 ||
+      role->gold < static_cast<int64_t>(price)) {
+    out->WriteU8(kDragonBoxBad);
+    std::printf("[world] dragon box role=%lld index=%u rejected (opened=0x%02x gold=%lld)\n",
+                static_cast<long long>(role->id), index, state.box_opened,
+                static_cast<long long>(role->gold));
+    return;
+  }
+  const uint32_t quality = boxes[index].quality == 0 ? 1 : boxes[index].quality;
+  const uint32_t coin = quality * kDragonBoxGoldPerQuality;
+  const uint32_t diamond = quality * kDragonBoxDiamondPerQuality;
+  const uint32_t badge = quality * kDragonBoxBadgePerQuality;
+  role->gold -= static_cast<int64_t>(price);
+  role->gold += static_cast<int64_t>(coin);
+  role->diamond += static_cast<int64_t>(diamond);
+  role->badge += static_cast<int64_t>(badge);
+  state.box_opened = static_cast<uint8_t>(state.box_opened | bit);
+  role->dragon_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(kDragonBoxOk);
+  out->WriteU16(1);  // one p_reward block for the whole box
+  WriteRewardInfo(out, coin, 0, 0, diamond, 0, {{kBadgeItemId, badge}});
+  PushCurrency(session);
+  std::printf("[world] dragon box role=%lld index=%u quality=%u coin=%u diamond=%u "
+              "badge=%u opened=0x%02x\n",
+              static_cast<long long>(role->id), index, quality, coin, diamond, badge,
+              state.box_opened);
+}
+
+void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_attack 0x3a18 carries one u32: the island's targID, i.e. the
+  // map key the war frame handed out (kDragonTargIdBase + nature).
+  uint32_t targ_id = 0;
+  if (!in->ReadU32(&targ_id)) targ_id = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDragonAttackNotSigned);
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  Role::DragonState& state = role->DragonToday(today);
+  // sc_carlos_relic_attack @0x136bea4 only takes the `(byte)(status - 1) < 2` branch
+  // for 1 and 2; every other value shows a message and reads nothing, so a refusal
+  // costs one byte.
+  if (state.sign == 0) {
+    out->WriteU8(kDragonAttackNotSigned);
+    std::printf("[world] dragon attack role=%lld target=%u rejected=not_signed\n",
+                static_cast<long long>(role->id), targ_id);
+    return;
+  }
+  if (state.battles_used >= kDragonBattlesPerDay) {
+    out->WriteU8(kDragonAttackNoBattle);
+    std::printf("[world] dragon attack role=%lld target=%u rejected=no_battle\n",
+                static_cast<long long>(role->id), targ_id);
+    return;
+  }
+  Repository::DragonIslandPool* island = DragonIslandAt(targ_id);
+  if (island == nullptr) {
+    out->WriteU8(kDragonAttackNoIsland);
+    std::printf("[world] dragon attack role=%lld target=%u rejected=no_island\n",
+                static_cast<long long>(role->id), targ_id);
+    return;
+  }
+
+  // The island is the enemy: xml/item/dragonmine names a 矿, not a general, so the
+  // fight borrows the world boss's default type at the role's own level. A role
+  // with no spirit still fights with the engine's table-less fallback, because the
+  // frame cannot carry an empty fighter list (TK_SceneGame::loadArmy dereferences
+  // the first one).
+  BattleActor player;
+  if (!role->gers.empty()) {
+    const Ger& ger = role->gers.front();
+    if (const GerProto* proto = catalog_->FindGer(ger.type_id)) {
+      player = MakeActor(*proto, ger.level);
+    }
+  }
+  if (player.max_hp == 0) {
+    player.name = role->name;
+    player.level = role->level == 0 ? 1 : role->level;
+    player.max_hp = 200 + 40u * player.level;
+    player.hp = player.max_hp;
+    player.attack = 40 + 8u * player.level;
+    player.speed = player.attack;
+    player.type_id = kDragonEnemyType;
+  }
+  // Island strength is `1 + nature` (xml/item/dragonmine is listed in ascending
+  // strength), capped by the level of the spirit that actually fights: otherwise a
+  // level-1 spirit would face a level-20 island and could never dent the pool, and
+  // the whole 报名 -> 打 -> 开箱 loop would be unreachable. The cap keeps every
+  // island beatable by the spirit in front of it, which is how the arena ladder
+  // treats its NPCs too.
+  const uint16_t nature_raw = static_cast<uint16_t>(
+      targ_id > kDragonTargIdBase ? std::min<uint32_t>(targ_id - kDragonTargIdBase, 0xFF) : 1);
+  const uint16_t island_level = static_cast<uint16_t>(
+      std::min<uint32_t>(1u + nature_raw, player.level == 0 ? 1 : player.level));
+  const BattleActor enemy = MakeEnemy(*catalog_, kDragonEnemyType, island_level);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++dragon_fights_);
+  const BattleResult result = ResolveBattle(player, enemy, seed, 0, 0);
+
+  uint32_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) damage_dealt += entry.damage;
+  }
+  damage_dealt = std::min<uint32_t>(damage_dealt, enemy.max_hp);
+  if (damage_dealt == 0) damage_dealt = 1;
+
+  // The island bar is the shared pool: only a win moves it, and a role whose team
+  // lost still spends the attempt (that is what `canBattleTime` counts).
+  const uint64_t dealt = result.win ? std::min<uint64_t>(damage_dealt, island->now_hp) : 0;
+  island->now_hp -= dealt;
+  if (dealt != 0) repository_->SaveDragonIsland(*island);
+
+  ++state.battles_used;
+  ++state.attack;
+  state.damage += static_cast<uint32_t>(dealt);
+  const uint32_t reward_gold = static_cast<uint32_t>(dealt / kDragonGoldPerDamage);
+  role->gold += static_cast<int64_t>(reward_gold);
+  role->dragon_dirty = true;
+  repository_->SaveRole(*role);
+
+  // Reply, in the order sc_carlos_relic_attack reads it:
+  //   u8 status (1 = win, 2 = lose)
+  //   u16 (read into a local and discarded)
+  //   <structDatas: u16 count + fighters + u32 actions + u8 win>
+  //   u32 targID (getDragonIslandBy -> the island the row belongs to)
+  //   <island part: u32 state, u8 nature, u64 maxHp, u64 nowHp, u16 posX, u16 posY>
+  //   <p_reward: what the result page lists, stored in manager+0x1c8>
+  //   u8 end flag (+0x1d0, 1 = the war is over)
+  out->WriteU8(result.win ? kDragonAttackWin : kDragonAttackLose);
+  out->WriteU16(0);
+  WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
+  out->WriteU32(targ_id);
+  const uint32_t nature = targ_id > kDragonTargIdBase ? targ_id - kDragonTargIdBase : 0;
+  WriteDragonIslandPart(
+      out, island->now_hp == 0 ? kDragonIslandStateDead : kDragonIslandStateActive,
+      static_cast<uint8_t>(nature), island->max_hp, island->now_hp, 0, 0);
+  // 金币 goes in the `coin` field (20007), the same slot the world boss pays its
+  // damage reward into; 钻石/徽章 stay 0 because one attack earns neither.
+  WriteRewardInfo(out, reward_gold, 0, 0, 0, 0, {});
+  out->WriteU8(0);  // end flag: the window is always open here
+
+  if (reward_gold != 0) PushCurrency(session);
+  PushDragonWarUpdate(session, *role);
+  std::printf("[world] dragon attack role=%lld target=%u win=%d rounds=%u damage=%u "
+              "island=%llu/%llu attack=%u total=%u gold=%u battles=%u/%u\n",
+              static_cast<long long>(role->id), targ_id, result.win ? 1 : 0, result.rounds,
+              dealt, static_cast<unsigned long long>(island->now_hp),
+              static_cast<unsigned long long>(island->max_hp), state.attack, state.damage,
+              reward_gold, state.battles_used, kDragonBattlesPerDay);
+}
 
 void World::OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;

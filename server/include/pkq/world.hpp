@@ -419,6 +419,66 @@ inline constexpr uint16_t kCmdDragonInfo = 0x3A0F;
 inline constexpr uint16_t kScDragonInfo = 0x3A10;
 inline constexpr uint16_t kCmdDragonWarInfo = 0x3A11;
 inline constexpr uint16_t kScDragonWarInfo = 0x3A12;
+// The write half of the module. Every one of them is also request+1, but unlike
+// the two queries above none of them can be replayed for free:
+//   cs_carlos_relic_sign 0x3a0d -> 0x3a0e  body: u8 island slot (1-based)
+//   cs_carlos_relic_attack 0x3a18 -> 0x3a19  body: u32 targID
+//   cs_carlos_relic_open_reward_box 0x3a1c -> 0x3a1d  body: u8 box index (0-based)
+//   cs_carlos_relic_buy 0x3a1f -> 0x3a20  body: empty
+//   cs_carlos_relic_unrequest 0x3a21 -> 0x3a22  body: empty
+inline constexpr uint16_t kCmdDragonSign = 0x3A0D;
+inline constexpr uint16_t kScDragonSign = 0x3A0E;
+inline constexpr uint16_t kCmdDragonAttack = 0x3A18;
+inline constexpr uint16_t kScDragonAttack = 0x3A19;
+inline constexpr uint16_t kCmdDragonOpenBox = 0x3A1C;
+inline constexpr uint16_t kScDragonOpenBox = 0x3A1D;
+inline constexpr uint16_t kCmdDragonBuy = 0x3A1F;
+inline constexpr uint16_t kScDragonBuy = 0x3A20;
+inline constexpr uint16_t kCmdDragonUnrequest = 0x3A21;
+inline constexpr uint16_t kScDragonUnrequest = 0x3A22;
+// Push after an attack: sc_carlos_relic_war_update 0x3a13 refreshes the aircraft
+// list and the two numbers at the bottom of the war map (attack / damage), which
+// is exactly what one attack changes and what the attack reply does not carry.
+inline constexpr uint16_t kScDragonWarUpdate = 0x3A13;
+// sc_carlos_relic_sign status. 1 is the only value that reaches the "报名成功"
+// branch (text 50000110 + setIsSign(1)); 2 is 20000390 and 3 is 50000119, the two
+// other statuses that print real text. 0 and 4..0x16 only show a message.
+inline constexpr uint8_t kDragonSignOk = 1;
+inline constexpr uint8_t kDragonSignAlready = 2;
+inline constexpr uint8_t kDragonSignBadSlot = 3;
+// sc_carlos_relic_buy status: 0 pays out (the parser bumps canBattleTime +1 and
+// reads the rest of the frame), 1 is 20000408 (买不了) and everything else 20000409.
+inline constexpr uint8_t kDragonBuyOk = 0;
+inline constexpr uint8_t kDragonBuyMaxed = 1;
+inline constexpr uint8_t kDragonBuyNoGold = 2;
+// sc_carlos_relic_attack status: only 1 and 2 take the `(byte)(status - 1) < 2`
+// branch that reads the fight block, the island part and the reward; every other
+// value just pops a message. 1 = 打赢 (the island loses HP), 2 = 打输 (the island
+// keeps its HP, the role still spends the attempt).
+inline constexpr uint8_t kDragonAttackWin = 1;
+inline constexpr uint8_t kDragonAttackLose = 2;
+inline constexpr uint8_t kDragonAttackNotSigned = 3;
+inline constexpr uint8_t kDragonAttackNoBattle = 4;
+inline constexpr uint8_t kDragonAttackNoIsland = 5;
+// sc_carlos_relic_open_reward_box: 1 = the reward list follows, anything else is
+// silently ignored (the parser only calls removeAllObjects).
+inline constexpr uint8_t kDragonBoxOk = 1;
+inline constexpr uint8_t kDragonBoxBad = 0;
+// What one attack pays, in 金币 per point of damage. Mirrors the world boss rate
+// (kNanmGoldPerDamage) so the two damage boards read the same way; the number is
+// this server's own, no table carries it.
+inline constexpr uint32_t kDragonGoldPerDamage = 10;
+// What the three boxes pay, as multipliers of the row's `quality` (5/4/3 in
+// xml/item/dragonBox): 金币, then 钻石, then 徽章. The 徽章 goes out as item 20006
+// because PM_LayerDragonReward::onServerMsgRecv @0x1590408 special-cases that id
+// and pops the "获得 徽章 x N" title-with-detail window.
+inline constexpr uint32_t kDragonBoxGoldPerQuality = 1000;
+inline constexpr uint32_t kDragonBoxDiamondPerQuality = 10;
+inline constexpr uint32_t kDragonBoxBadgePerQuality = 100;
+// The island's "spirit". xml/item/dragonmine names a 矿 and a resource, not a
+// general, so the fight frame borrows the world boss's default type (5020) at the
+// role's level; MakeEnemy falls back to its table-less stats if the id is missing.
+inline constexpr uint32_t kDragonEnemyType = 5020;
 // Challenges a role gets per local day (`canBattleTime`), and the paid refills on
 // top of them (`buyLeft`). Nothing in xml/item/dragon* carries either number, so
 // both ladders are this server's own; 3/3 keeps the panel's `N/1` badge and the
@@ -448,6 +508,10 @@ inline constexpr uint8_t kDragonWarStatusRunning = 1;
 // onResetWnd @0x1c168xx maps 1 = 可攻打 (play "show"), 2 = 刚倒下, 3 = 复活等待,
 // 5 = 蛋, 6 = 存活并带血条; 1 is the only value that leaves the island attackable.
 inline constexpr uint32_t kDragonIslandStateActive = 1;
+// `islandState` of an island whose pool someone emptied. PM_NodeSmallBossPoint::
+// onResetWnd pairs 2 with the "刚倒下" animation; nothing on this server revives an
+// island except the schema reset, so 2 is terminal here.
+inline constexpr uint32_t kDragonIslandStateDead = 2;
 // Every island's HP pool. `maxHp`/`nowHp` are the two u64 the frame carries and
 // the client prints `nowHp * 100 / maxHp` as a percentage; no table has the
 // number, so this is the server's ladder, deliberately large enough to survive a
@@ -1303,9 +1367,21 @@ class World {
   void OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 龙穴: 0x3A0F answers the sign-up page (challenge count, buy ladder, three
-  // boxes), 0x3A11 the war map (islands, aircraft, damage ranking).
+  // boxes), 0x3A11 the war map (islands, aircraft, damage ranking). The write
+  // half is 0x3A0D 报名 / 0x3A21 取消报名 / 0x3A1F 买次数 / 0x3A18 打岛 /
+  // 0x3A1C 开箱; only the attack and the box pay anything out.
   void OnDragonInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonSign(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonUnrequest(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonOpenBox(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // Shared island state (schema v32). Loaded once, then kept in step with
+  // dragon_island; `nullptr` means the targID is not one of the war map's islands.
+  Repository::DragonIslandPool* DragonIslandAt(uint32_t targ_id);
+  // 0x3a13: the war map's aircraft list + the 攻打/伤害 counters under it.
+  void PushDragonWarUpdate(SessionState* session, const Role& role);
   void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two
@@ -1453,6 +1529,13 @@ class World {
   int64_t nanm_reward_gold_ = kNanmRewardGold;
   // Fight counter, only used to seed the deterministic boss battle.
   uint64_t nanm_fights_ = 0;
+  // 龙穴 island pools, keyed by wire targID. Loaded on the first 0x3a11/0x3a18
+  // (not in the constructor: a world with no dragon traffic never touches the
+  // table) and written back one island at a time as they are hit.
+  std::unordered_map<uint32_t, Repository::DragonIslandPool> dragon_islands_;
+  bool dragon_islands_loaded_ = false;
+  // Fight counter, only used to seed the deterministic island battle.
+  uint64_t dragon_fights_ = 0;
   // Restores nanm_ranks_ and the season state; called from the constructor.
   void LoadNanmState();
   void SaveNanmEntry(int64_t role_id);

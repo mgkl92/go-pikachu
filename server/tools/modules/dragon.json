@@ -2,7 +2,7 @@
   "name": "dragon",
   "title": "PKQ MODULE: DRAGON",
   "entry": "[DRAGON]",
-  "note": "龙穴 (batch 4, third self-built module). Server side: dragon (schema v31). sc_carlos_relic_info @0x12699d0 reads u16 canBattleTime, u32 buyNeedGold, u32 buyLeft, u8 status, u16 planeLevel, u8 rank, three parallel box lists (names / gold prices / isBuyable) and u8 punishState + u32 punishTime. sc_carlos_relic_war_base_info @0x126c970 reads u8 status, u32 endTime, islands (PM_Dragon_island::update), aircraft (PM_Carlos_Player::update), the damage ranking (PM_Dragon_Role::update), u32 bigBossEndTimeLong, u16 attack, u16 damage.",
+  "note": "龙穴 (batch 4's third self-built module). Server side: dragon (schema v31) + dragon_island (v32). Queries: sc_carlos_relic_info @0x12699d0 reads u16 canBattleTime, u32 buyNeedGold, u32 buyLeft, u8 status, u16 planeLevel, u8 rank, three parallel box lists (names / gold prices / isBuyable) and u8 punishState + u32 punishTime; sc_carlos_relic_war_base_info @0x126c970 reads u8 status, u32 endTime, islands (PM_Dragon_island::update), aircraft (PM_Carlos_Player::update), the damage ranking (PM_Dragon_Role::update), u32 bigBossEndTimeLong, u16 attack, u16 damage. Writes: 0x3a0d sign (u8 slot) / 0x3a21 unrequest (empty) / 0x3a1f buy (empty) / 0x3a18 attack (u32 targID) / 0x3a1c open box (u8 index). The attack reply reuses the island part WITHOUT the targID (updatePart = 25 bytes, the war row is 29). The [ unreq ] button has no peekable parser: 0x3a22 is handled inline in PM_DragonManager::onServerMsgRecv, whose second argument is not a SerBuffer*, so the host cannot read the frame; verify it in the server log and with `select sign from dragon`.",
   "buttons": [
     {
       "label": "[ info ]",
@@ -14,6 +14,42 @@
       "label": "[ war ]",
       "cmd": "3a11",
       "reply": "3a12",
+      "payload": ""
+    },
+    {
+      "label": "[ sign ]",
+      "cmd": "3a0d",
+      "reply": "3a0e",
+      "payload": "14"
+    },
+    {
+      "label": "[ unreq ]",
+      "cmd": "3a21",
+      "reply": "3a22",
+      "payload": ""
+    },
+    {
+      "label": "[ hit20 ]",
+      "cmd": "3a18",
+      "reply": "3a19",
+      "payload": "00000078"
+    },
+    {
+      "label": "[ box0 ]",
+      "cmd": "3a1c",
+      "reply": "3a1d",
+      "payload": "00"
+    },
+    {
+      "label": "[ box1 ]",
+      "cmd": "3a1c",
+      "reply": "3a1d",
+      "payload": "01"
+    },
+    {
+      "label": "[ buy ]",
+      "cmd": "3a1f",
+      "reply": "3a20",
       "payload": ""
     }
   ],
@@ -211,6 +247,331 @@
         {
           "t": "u16",
           "k": "damage"
+        }
+      ]
+    },
+    {
+      "cmd": "3a0e",
+      "name": "dragon_sign",
+      "handler": "1267c08",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        }
+      ]
+    },
+    {
+      "cmd": "3a20",
+      "name": "dragon_buy",
+      "handler": "1268060",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u16",
+          "k": "battles"
+        },
+        {
+          "t": "u16",
+          "k": "buyLeft"
+        },
+        {
+          "t": "u32",
+          "k": "buyNeedGold"
+        }
+      ]
+    },
+    {
+      "cmd": "3a1d",
+      "name": "dragon_box",
+      "handler": "1490408",
+      "decode": [
+        {
+          "t": "u16",
+          "k": "len"
+        },
+        {
+          "t": "u8",
+          "k": "flag"
+        },
+        {
+          "t": "u16",
+          "k": "cmd"
+        },
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u16",
+          "k": "rewards"
+        },
+        {
+          "t": "repeat",
+          "count": "rewards",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "coin"
+            },
+            {
+              "t": "u32",
+              "k": "roleExp"
+            },
+            {
+              "t": "u32",
+              "k": "gerExp"
+            },
+            {
+              "t": "u32",
+              "k": "diamond"
+            },
+            {
+              "t": "u32",
+              "k": "reputation"
+            },
+            {
+              "t": "u16",
+              "k": "items"
+            },
+            {
+              "t": "repeat",
+              "count": "items",
+              "fields": [
+                {
+                  "t": "u16",
+                  "k": "itemID"
+                },
+                {
+                  "t": "u16",
+                  "k": "level"
+                },
+                {
+                  "t": "u8",
+                  "k": "rank"
+                },
+                {
+                  "t": "u16",
+                  "k": "count"
+                }
+              ]
+            },
+            {
+              "t": "u16",
+              "k": "gers"
+            },
+            {
+              "t": "repeat",
+              "count": "gers",
+              "fields": [
+                {
+                  "t": "u16",
+                  "k": "type"
+                },
+                {
+                  "t": "u16",
+                  "k": "level"
+                },
+                {
+                  "t": "u16",
+                  "k": "star"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "note": "0x3a1d is not parsed by PM_DragonManager: PM_LayerDragonReward::onServerMsgRecv @0x1590408 owns it, and that layer only exists while the reward panel is open. This client has no 龙穴 entry, so the hook never fires here -- the payout is checked against the server log and the dragon.box_opened column instead."
+    },
+    {
+      "cmd": "3a19",
+      "name": "dragon_attack",
+      "handler": "126bea4",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u16",
+          "k": "flag"
+        },
+        {
+          "t": "u16",
+          "k": "fighters"
+        },
+        {
+          "t": "repeat",
+          "count": "fighters",
+          "fields": [
+            {
+              "t": "u64",
+              "k": "uid"
+            },
+            {
+              "t": "u16",
+              "k": "type"
+            },
+            {
+              "t": "u8",
+              "k": "slot"
+            },
+            {
+              "t": "u64",
+              "k": "hp"
+            },
+            {
+              "t": "u64",
+              "k": "maxHp"
+            },
+            {
+              "t": "u64",
+              "k": "attack"
+            },
+            {
+              "t": "u64",
+              "k": "speed"
+            },
+            {
+              "t": "u16",
+              "k": "pos"
+            },
+            {
+              "t": "u16",
+              "k": "pos2"
+            },
+            {
+              "t": "u8",
+              "k": "camp"
+            },
+            {
+              "t": "u8",
+              "k": "_1"
+            },
+            {
+              "t": "u8",
+              "k": "_2"
+            },
+            {
+              "t": "u32",
+              "k": "harm"
+            },
+            {
+              "t": "u64",
+              "k": "extra"
+            }
+          ]
+        },
+        {
+          "t": "u32",
+          "k": "actions"
+        },
+        {
+          "t": "u8",
+          "k": "win"
+        },
+        {
+          "t": "u32",
+          "k": "targID"
+        },
+        {
+          "t": "u32",
+          "k": "islandState"
+        },
+        {
+          "t": "u8",
+          "k": "nature"
+        },
+        {
+          "t": "u64",
+          "k": "islandMaxHp"
+        },
+        {
+          "t": "u64",
+          "k": "islandNowHp"
+        },
+        {
+          "t": "u16",
+          "k": "posX"
+        },
+        {
+          "t": "u16",
+          "k": "posY"
+        },
+        {
+          "t": "u32",
+          "k": "coin"
+        },
+        {
+          "t": "u32",
+          "k": "roleExp"
+        },
+        {
+          "t": "u32",
+          "k": "gerExp"
+        },
+        {
+          "t": "u32",
+          "k": "diamond"
+        },
+        {
+          "t": "u32",
+          "k": "reputation"
+        },
+        {
+          "t": "u16",
+          "k": "items"
+        },
+        {
+          "t": "repeat",
+          "count": "items",
+          "fields": [
+            {
+              "t": "u16",
+              "k": "itemID"
+            },
+            {
+              "t": "u16",
+              "k": "level"
+            },
+            {
+              "t": "u8",
+              "k": "rank"
+            },
+            {
+              "t": "u16",
+              "k": "count"
+            }
+          ]
+        },
+        {
+          "t": "u16",
+          "k": "gers"
+        },
+        {
+          "t": "repeat",
+          "count": "gers",
+          "fields": [
+            {
+              "t": "u16",
+              "k": "type"
+            },
+            {
+              "t": "u16",
+              "k": "level"
+            },
+            {
+              "t": "u16",
+              "k": "star"
+            }
+          ]
+        },
+        {
+          "t": "u8",
+          "k": "end"
         }
       ]
     }

@@ -134,6 +134,12 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             GER_BOOK_GOLD_PER_UNIT, GER_BOOK_DIAMOND_PER_UNIT,
                             ger_book_tasks, ger_book_table,
                             CMD_DRAGON_INFO, CMD_DRAGON_WAR_INFO,
+                            CMD_DRAGON_SIGN, CMD_DRAGON_ATTACK, CMD_DRAGON_OPEN_BOX,
+                            CMD_DRAGON_BUY, CMD_DRAGON_UNREQUEST,
+                            DRAGON_SIGN_OK, DRAGON_ATTACK_WIN, DRAGON_ATTACK_LOSE,
+                            DRAGON_BOX_OK, DRAGON_BOX_BAD, BADGE_ITEM_ID,
+                            DRAGON_GOLD_PER_DAMAGE, DRAGON_BOX_GOLD_PER_QUALITY,
+                            DRAGON_BOX_DIAMOND_PER_QUALITY, DRAGON_BOX_BADGE_PER_QUALITY,
                             dragon_boxes, DRAGON_BATTLES_PER_DAY, DRAGON_BUY_MAX,
                             DRAGON_BUY_GOLD, DRAGON_BOX_GOLD, DRAGON_BOX_RANK,
                             DRAGON_BOX_SLOTS, DRAGON_ISLAND_MAX_HP,
@@ -146,7 +152,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -3223,6 +3229,156 @@ def main() -> int:
             and war_again["damage"] == dragon_seed["damage"]
             and mine_again is not None and mine_again["damage"] == dragon_seed["damage"],
             f"db={stored_dragon} info={info_again} damage={war_again['damage']}")
+        # phase 40: 龙穴 write commands (schema v32). The island pool is shared, so
+        # it is seeded outside the role row: one island still standing at 99000 and
+        # one already at 0. Both have to survive a restart, and an attack has to
+        # move the dented one through the handler (SaveDragonIsland) instead of
+        # through the seed -- that is the only path the write commands take.
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO dragon_island(targ_id,max_hp,now_hp) VALUES(?1,?2,?3) "
+                    "ON CONFLICT(targ_id) DO UPDATE SET max_hp=?2,now_hp=?3",
+                    (DRAGON_TARG_ID_BASE + 19, DRAGON_ISLAND_MAX_HP, 99000))
+        con.execute("INSERT INTO dragon_island(targ_id,max_hp,now_hp) VALUES(?1,?2,0) "
+                    "ON CONFLICT(targ_id) DO UPDATE SET max_hp=?2,now_hp=0",
+                    (DRAGON_TARG_ID_BASE + 20, DRAGON_ISLAND_MAX_HP))
+        # The box check needs gold and the six earlier phases leave the role as poor
+        # as the dungeons make it, so the pool is topped up here rather than guessed.
+        con.execute("UPDATE role SET gold = gold + 200000 WHERE id = ?", (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+
+        seeded = dragon_war_now()
+        seeded_islands = {i["nature"]: i for i in seeded["islands"]}
+        failures += not step(
+            "a restart reads the shared island pools back, including the dead one",
+            seeded["done"] and len(seeded_islands) == 20
+            and seeded_islands[19]["nowHp"] == 99000
+            and seeded_islands[19]["state"] == DRAGON_ISLAND_STATE_ACTIVE
+            and seeded_islands[20]["nowHp"] == 0
+            and seeded_islands[20]["state"] == 2
+            and all(seeded_islands[n]["nowHp"] == DRAGON_ISLAND_MAX_HP
+                    for n in range(1, 19)),
+            f"n19={seeded_islands.get(19)} n20={seeded_islands.get(20)}")
+
+        # 0x3a18 on the dented island. The role still holds the sign bit from
+        # phase 40's seed and one unused challenge (battles_used = 2).
+        r = Reader(client.call(CMD_DRAGON_ATTACK,
+                              struct.pack(">I", DRAGON_TARG_ID_BASE + 19)).payload)
+        attack = {"status": r.u8()}
+        r.u16()
+        for _ in range(r.u16()):
+            r.u64(); r.u16(); r.u8()
+            r.u64(); r.u64(); r.u64(); r.u64()
+            r.u16(); r.u16(); r.u8(); r.u8(); r.u8(); r.u32(); r.u64()
+        r.u32()
+        attack["win"] = r.u8()
+        attack["targ"] = r.u32()
+        attack["island"] = {"state": r.u32(), "nature": r.u8(), "maxHp": r.u64(),
+                            "nowHp": r.u64(), "posX": r.u16(), "posY": r.u16()}
+        attack["coin"] = r.u32()
+        r.u32(); r.u32(); r.u32(); r.u32()
+        for _ in range(r.u16()):
+            r.u16(); r.u16(); r.u8(); r.u16()
+        for _ in range(r.u16()):
+            r.u16(); r.u16(); r.u16()
+        attack["end"] = r.u8()
+        attack["done"] = r.pos == len(r.data)
+        dealt = 99000 - attack["island"]["nowHp"]
+        failures += not step(
+            "cs_carlos_relic_attack spends a challenge and dents the shared pool",
+            attack["done"] and attack["status"] in (DRAGON_ATTACK_WIN, DRAGON_ATTACK_LOSE)
+            and attack["targ"] == DRAGON_TARG_ID_BASE + 19
+            and attack["island"]["nature"] == 19
+            and 0 <= dealt <= 99000
+            and attack["coin"] == dealt // DRAGON_GOLD_PER_DAMAGE
+            and attack["end"] == 0,
+            f"attack={attack} dealt={dealt}")
+
+        con = sqlite3.connect(args.db)
+        pool_row = con.execute(
+            "SELECT max_hp,now_hp FROM dragon_island WHERE targ_id = ?",
+            (DRAGON_TARG_ID_BASE + 19,)).fetchone()
+        counter_row = con.execute(
+            "SELECT battles_used,attack,damage FROM dragon WHERE role_id = ?",
+            (role_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "the attack wrote the island pool and the war counters straight to the db",
+            pool_row is not None
+            and pool_row[0] == DRAGON_ISLAND_MAX_HP
+            and pool_row[1] == attack["island"]["nowHp"]
+            and counter_row is not None and counter_row[0] == 3
+            and counter_row[1] == dragon_seed["attack"] + 1
+            and counter_row[2] == dragon_seed["damage"] + dealt,
+            f"pool={pool_row} counters={counter_row}")
+
+        # 0x3a1c on box 1. Phase 40 seeded box_opened = 0b101, i.e. rows 0 and 2 are
+        # already gone and row 1 is the only one left; the payout has to land in the
+        # db as the new bit.
+        box_index = 1
+        quality = box_table[box_index][2]
+        r = Reader(client.call(CMD_DRAGON_OPEN_BOX,
+                              struct.pack(">B", box_index)).payload)
+        box = {"status": r.u8(), "blocks": []}
+        if box["status"] == DRAGON_BOX_OK:
+            for _ in range(r.u16()):
+                block = {"coin": r.u32()}
+                r.u32(); r.u32()
+                block["diamond"] = r.u32(); r.u32()
+                block["items"] = [(r.u16(), r.u16(), r.u8(), r.u16())
+                                  for _ in range(r.u16())]
+                block["gers"] = [(r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
+                box["blocks"].append(block)
+        box_again = Reader(client.call(CMD_DRAGON_OPEN_BOX,
+                                       struct.pack(">B", box_index)).payload).u8()
+        failures += not step(
+            "cs_carlos_relic_open_reward_box pays once and refuses the second time",
+            box["status"] == DRAGON_BOX_OK and len(box["blocks"]) == 1
+            and box["blocks"][0]["coin"] == quality * DRAGON_BOX_GOLD_PER_QUALITY
+            and box["blocks"][0]["diamond"] == quality * DRAGON_BOX_DIAMOND_PER_QUALITY
+            and box["blocks"][0]["items"]
+            == [(BADGE_ITEM_ID, 0, 0, quality * DRAGON_BOX_BADGE_PER_QUALITY)]
+            and box_again == DRAGON_BOX_BAD,
+            f"box={box} again={box_again} quality={quality}")
+
+        client.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        final_war = dragon_war_now()
+        final_island = next((i for i in final_war["islands"]
+                             if i["targID"] == DRAGON_TARG_ID_BASE + 19), None)
+        final_info = dragon_info_now()
+        con = sqlite3.connect(args.db)
+        box_bits = con.execute("SELECT box_opened,bought,sign FROM dragon WHERE role_id = ?",
+                               (role_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "the attack, the opened box and the counters all survive the restart",
+            final_island is not None
+            and final_island["nowHp"] == attack["island"]["nowHp"]
+            and final_war["attack"] == dragon_seed["attack"] + 1
+            and final_war["damage"] == dragon_seed["damage"] + dealt
+            and final_info["buyable"] == [0, 0, 0]
+            and box_bits == (0b111, dragon_seed["bought"], 1),
+            f"island={final_island} war={ {k: v for k, v in final_war.items() if k != 'islands'} } "
+            f"info={final_info} db={box_bits}")
+
+        # 0x3a21 clears the sign-up the phase-40 seed set, and 0x3a1f still sells a
+        # refill on top of the spent challenge.
+        unreq = Reader(client.call(CMD_DRAGON_UNREQUEST).payload).u8()
+        con = sqlite3.connect(args.db)
+        sign_after = con.execute("SELECT sign FROM dragon WHERE role_id = ?",
+                                 (role_id,)).fetchone()
+        con.close()
+        client.close()
+        failures += not step(
+            "cs_carlos_relic_unrequest clears the sign bit in the db",
+            unreq == 1 and sign_after == (0,), f"unrequest={unreq} db={sign_after}")
     finally:
         server.stop()
 

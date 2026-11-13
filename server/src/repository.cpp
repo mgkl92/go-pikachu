@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 31;
+constexpr int kSchemaVersion = 32;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -632,6 +632,19 @@ bool Repository::Migrate() {
       return false;
     }
     version = 31;
+    if (!SetUserVersion(version)) return false;
+  }
+  // 龙穴 island pools (schema v32). The war map is shared, so one row per island
+  // rather than one per role: attacking an island has to move the bar every
+  // client sees. Only hit islands get a row; a missing one reads as full HP.
+  if (version < 32) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS dragon_island("
+              "targ_id INTEGER PRIMARY KEY,"
+              "max_hp INTEGER NOT NULL,"
+              "now_hp INTEGER NOT NULL)")) {
+      return false;
+    }
+    version = 32;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -1314,6 +1327,33 @@ bool Repository::SaveDragon(const Role& role) {
   stmt.BindInt64(10, role.dragon.punish_until);
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] save dragon failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
+std::vector<Repository::DragonIslandPool> Repository::LoadDragonIslands() {
+  std::vector<DragonIslandPool> pools;
+  Statement stmt(db_, "SELECT targ_id,max_hp,now_hp FROM dragon_island ORDER BY targ_id");
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    DragonIslandPool pool;
+    pool.targ_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+    pool.max_hp = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 1));
+    pool.now_hp = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 2));
+    pools.push_back(pool);
+  }
+  return pools;
+}
+
+bool Repository::SaveDragonIsland(const DragonIslandPool& pool) {
+  Statement stmt(db_,
+                 "INSERT INTO dragon_island(targ_id,max_hp,now_hp) VALUES(?1,?2,?3) "
+                 "ON CONFLICT(targ_id) DO UPDATE SET max_hp=?2,now_hp=?3");
+  stmt.BindInt64(1, pool.targ_id);
+  stmt.BindInt64(2, static_cast<int64_t>(pool.max_hp));
+  stmt.BindInt64(3, static_cast<int64_t>(pool.now_hp));
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save dragon island failed: %s\n", sqlite3_errmsg(db_));
     return false;
   }
   return true;
