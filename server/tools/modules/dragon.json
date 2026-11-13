@@ -2,7 +2,7 @@
   "name": "dragon",
   "title": "PKQ MODULE: DRAGON",
   "entry": "[DRAGON]",
-  "note": "龙穴 (batch 4's third self-built module). Server side: dragon (schema v31) + dragon_island (v32). Queries: sc_carlos_relic_info @0x12699d0 reads u16 canBattleTime, u32 buyNeedGold, u32 buyLeft, u8 status, u16 planeLevel, u8 rank, three parallel box lists (names / gold prices / isBuyable) and u8 punishState + u32 punishTime; sc_carlos_relic_war_base_info @0x126c970 reads u8 status, u32 endTime, islands (PM_Dragon_island::update), aircraft (PM_Carlos_Player::update), the damage ranking (PM_Dragon_Role::update), u32 bigBossEndTimeLong, u16 attack, u16 damage. Writes: 0x3a0d sign (u8 slot) / 0x3a21 unrequest (empty) / 0x3a1f buy (empty) / 0x3a18 attack (u32 targID) / 0x3a1c open box (u8 index). The attack reply reuses the island part WITHOUT the targID (updatePart = 25 bytes, the war row is 29). The [ unreq ] button has no peekable parser: 0x3a22 is handled inline in PM_DragonManager::onServerMsgRecv, whose second argument is not a SerBuffer*, so the host cannot read the frame; verify it in the server log and with `select sign from dragon`.",
+  "note": "龙穴 (batch 4's third self-built module). Server side: dragon (schema v31) + dragon_island (v32). Queries: sc_carlos_relic_info @0x12699d0 and sc_carlos_relic_war_base_info @0x126c970. Writes: 0x3a0d sign / 0x3a21 unrequest / 0x3a1f buy / 0x3a18 attack / 0x3a1c open box, plus 0x3a1a active (u32 targID -> u8 status + island part when 1) and the empty 0x3a25 role-detail / 0x3a29 island-detail stubs. An attack pushes 0x3a13 (own counters) and broadcasts 0x3a2f sc_carlos_relic_update (shared island row + counters) to every session. The attack reply reuses the island part WITHOUT the targID (updatePart = 25 bytes, the war row is 29). The [ unreq ] button has no peekable parser: 0x3a22 is handled inline in PM_DragonManager::onServerMsgRecv, whose second argument is not a SerBuffer*, so the host cannot read the frame; verify it in the server log and with `select sign from dragon`. The 0x3a1d box reply is owned by PM_LayerDragonReward, which only exists while that layer is open, so the host hooks 0x3a19/0x3a1b/0x3a2f instead.",
   "buttons": [
     {
       "label": "[ info ]",
@@ -51,6 +51,24 @@
       "cmd": "3a1f",
       "reply": "3a20",
       "payload": ""
+    },
+    {
+      "label": "[ active20 ]",
+      "cmd": "3a1a",
+      "reply": "3a1b",
+      "payload": "00000078"
+    },
+    {
+      "label": "[ detail20 ]",
+      "cmd": "3a29",
+      "reply": "3a2a",
+      "payload": "00000078"
+    },
+    {
+      "label": "[ roledtl ]",
+      "cmd": "3a25",
+      "reply": "3a26",
+      "payload": "0000000100000001"
     }
   ],
   "replies": [
@@ -574,6 +592,160 @@
           "k": "end"
         }
       ]
+    },
+    {
+      "cmd": "3a1b",
+      "name": "dragon_active",
+      "handler": "126c020",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u32",
+          "k": "targID"
+        },
+        {
+          "t": "u32",
+          "k": "state"
+        },
+        {
+          "t": "u8",
+          "k": "nature"
+        },
+        {
+          "t": "u64",
+          "k": "maxHp"
+        },
+        {
+          "t": "u64",
+          "k": "nowHp"
+        },
+        {
+          "t": "u16",
+          "k": "posX"
+        },
+        {
+          "t": "u16",
+          "k": "posY"
+        }
+      ],
+      "note": "sc_carlos_relic_active @0x136c020 reads status, then (only for 1) targID + updatePart. The host decode is linear, so only press this while the island exists (status 1)."
+    },
+    {
+      "cmd": "3a2f",
+      "name": "dragon_update",
+      "handler": "126c1c8",
+      "decode": [
+        {
+          "t": "u16",
+          "k": "crafts"
+        },
+        {
+          "t": "u16",
+          "k": "islands"
+        },
+        {
+          "t": "repeat",
+          "count": "islands",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "targID"
+            },
+            {
+              "t": "u32",
+              "k": "state"
+            },
+            {
+              "t": "u8",
+              "k": "nature"
+            },
+            {
+              "t": "u64",
+              "k": "maxHp"
+            },
+            {
+              "t": "u64",
+              "k": "nowHp"
+            },
+            {
+              "t": "u16",
+              "k": "posX"
+            },
+            {
+              "t": "u16",
+              "k": "posY"
+            }
+          ]
+        },
+        {
+          "t": "u32",
+          "k": "bigBossEnd"
+        },
+        {
+          "t": "u16",
+          "k": "attack"
+        },
+        {
+          "t": "u16",
+          "k": "damage"
+        }
+      ],
+      "note": "0x3a2f sc_carlos_relic_update is a push: an attack queues it for every logged-in session. The aircraft list is always 0 here, so the repeat above is the island list."
+    },
+    {
+      "cmd": "3a26",
+      "name": "dragon_role_dtl",
+      "handler": "1268ca0",
+      "decode": [],
+      "note": "sc_carlos_relic_role_dlt returns 1 without reading; the frame is empty."
+    },
+    {
+      "cmd": "3a2a",
+      "name": "dragon_island_detail",
+      "handler": "1269020",
+      "decode": [],
+      "note": "sc_carlos_relic_island_detail returns 1 without reading; the frame is empty."
+    },
+    {
+      "cmd": "3a13",
+      "name": "dragon_war_update",
+      "handler": "12684c4",
+      "decode": [
+        {
+          "t": "u16",
+          "k": "crafts"
+        },
+        {
+          "t": "repeat",
+          "count": "crafts",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "roleID"
+            },
+            {
+              "t": "u32",
+              "k": "serverID"
+            },
+            {
+              "t": "u32",
+              "k": "_player"
+            }
+          ]
+        },
+        {
+          "t": "u16",
+          "k": "attack"
+        },
+        {
+          "t": "u16",
+          "k": "damage"
+        }
+      ],
+      "note": "sc_carlos_relic_war_update @0x13684c4. The aircraft list is always 0 on this server, so the repeat is not exercised; the two counters are what the war map prints."
     }
   ]
 }

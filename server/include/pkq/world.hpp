@@ -465,10 +465,25 @@ inline constexpr uint16_t kCmdDragonBuy = 0x3A1F;
 inline constexpr uint16_t kScDragonBuy = 0x3A20;
 inline constexpr uint16_t kCmdDragonUnrequest = 0x3A21;
 inline constexpr uint16_t kScDragonUnrequest = 0x3A22;
+// The remaining dragon commands the client registers. 0x3a1a 激活一座岛 is the
+// only one with a body: `u32 targID`; the reply 0x3a1b is `u8 status` and, when
+// status is 1, the same `u32 targID` + 25-byte island part the attack reply uses.
+// 0x3a25 角色详情 and 0x3a29 岛屿详情 are parsed by stubs that read nothing and
+// return 1, so their replies are empty.
+inline constexpr uint16_t kCmdDragonActive = 0x3A1A;
+inline constexpr uint16_t kScDragonActive = 0x3A1B;
+inline constexpr uint16_t kCmdDragonRoleDtl = 0x3A25;
+inline constexpr uint16_t kScDragonRoleDtl = 0x3A26;
+inline constexpr uint16_t kCmdDragonIslandDetail = 0x3A29;
+inline constexpr uint16_t kScDragonIslandDetail = 0x3A2A;
 // Push after an attack: sc_carlos_relic_war_update 0x3a13 refreshes the aircraft
 // list and the two numbers at the bottom of the war map (attack / damage), which
 // is exactly what one attack changes and what the attack reply does not carry.
 inline constexpr uint16_t kScDragonWarUpdate = 0x3A13;
+// Broadcast after an attack: sc_carlos_relic_update 0x3a2f carries the same
+// attack/damage counters plus the island rows and the 大boss deadline, so every
+// connected client sees the shared pool move, not only the attacker.
+inline constexpr uint16_t kScDragonUpdate = 0x3A2F;
 // sc_carlos_relic_sign status. 1 is the only value that reaches the "报名成功"
 // branch (text 50000110 + setIsSign(1)); 2 is 20000390 and 3 is 50000119, the two
 // other statuses that print real text. 0 and 4..0x16 only show a message.
@@ -1412,11 +1427,21 @@ class World {
   void OnDragonBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonOpenBox(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 0x3a1a 激活岛屿 -> 0x3a1b: `u32 targID`, answered with the current island
+  // row. 0x3a25 角色详情 -> 0x3a26 and 0x3a29 岛屿详情 -> 0x3a2a are client-side
+  // stubs, so the replies are empty.
+  void OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
   // Shared island state (schema v32). Loaded once, then kept in step with
   // dragon_island; `nullptr` means the targID is not one of the war map's islands.
   Repository::DragonIslandPool* DragonIslandAt(uint32_t targ_id);
   // 0x3a13: the war map's aircraft list + the 攻打/伤害 counters under it.
   void PushDragonWarUpdate(SessionState* session, const Role& role);
+  // 0x3a2f: the same counters plus the island row, queued for every logged-in
+  // session so the shared pool is visible to the whole war map.
+  void BroadcastDragonIslandUpdate(uint32_t targ_id,
+                                   const Repository::DragonIslandPool& island);
   void OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookCommitTask(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 0x2D57 sc_gather_manual_update for the listed boxes (empty `boxes` = the two

@@ -397,6 +397,13 @@ CMD_DRAGON_ATTACK = 0x3A18
 CMD_DRAGON_OPEN_BOX = 0x3A1C
 CMD_DRAGON_BUY = 0x3A1F
 CMD_DRAGON_UNREQUEST = 0x3A21
+# 激活岛屿 / 角色详情 / 岛屿详情, all request+1. The last two are answered by
+# client-side stubs (sc_carlos_relic_role_dlt @0x1368ca0 and
+# sc_carlos_relic_island_detail @0x1369020 both return 1 without reading), so
+# their replies are empty.
+CMD_DRAGON_ACTIVE = 0x3A1A
+CMD_DRAGON_ROLE_DTL = 0x3A25
+CMD_DRAGON_ISLAND_DETAIL = 0x3A29
 # sc_carlos_relic_sign: 1 = 报名成功, 2 = 20000390 (已经报过), 3 = 50000119 (没有这个岛).
 DRAGON_SIGN_OK = 1
 DRAGON_SIGN_ALREADY = 2
@@ -579,8 +586,10 @@ class Client:
                                0x2D57,
                                # 0x3A13 sc_carlos_relic_war_update: a 龙穴 attack
                                # refreshes the war map's aircraft list and the
-                               # 攻打/伤害 counters behind its own reply.
-                               0x3A13):
+                               # 攻打/伤害 counters behind its own reply, and 0x3A2F
+                               # sc_carlos_relic_update broadcasts the shared island
+                               # row to every connected session.
+                               0x3A13, 0x3A2F):
             self.pushes.append(response)
             response = self._read_response()
         # cs_ger_info is the known non-adjacent pair: the client registers 0x28BB
@@ -4413,6 +4422,76 @@ def run(port: int, account: str) -> bool:
         war_update is not None and war_update["consumed"] and war_update["crafts"] == 0
         and war_update["attack"] == 1 and war_update["damage"] == attack_damage,
         f"push={war_update}")
+
+    # 28j'. The same attack also broadcasts 0x3a2f sc_carlos_relic_update to every
+    # logged-in session: u16 aircraft count, u16 island count, each island as
+    # u32 targID + updatePart, then u32 bigBossEndTime, u16 attack, u16 damage.
+    # The attacker is one of those sessions, so its own queue carries the frame too.
+    broadcast_push = next((p for p in client.pushes if p.cmd == 0x3A2F), None)
+    broadcast = None
+    if broadcast_push is not None:
+        br = Reader(broadcast_push.payload)
+        broadcast = {"crafts": br.u16(), "islands": []}
+        for _ in range(br.u16()):
+            broadcast["islands"].append({
+                "targID": br.u32(), "state": br.u32(), "nature": br.u8(),
+                "maxHp": br.u64(), "nowHp": br.u64(),
+                "posX": br.u16(), "posY": br.u16()})
+        broadcast["bigBossEnd"] = br.u32()
+        broadcast["attack"] = br.u16()
+        broadcast["damage"] = br.u16()
+        broadcast["consumed"] = br.pos == len(br.data)
+    failures += not step(
+        "the attack broadcasts 0x3a2f with the shared island row and the counters",
+        broadcast is not None and broadcast["consumed"] and broadcast["crafts"] == 0
+        and len(broadcast["islands"]) == 1
+        and broadcast["islands"][0]["targID"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND
+        and broadcast["islands"][0]["nature"] == DRAGON_TEST_ISLAND
+        and broadcast["islands"][0]["maxHp"] == DRAGON_ISLAND_MAX_HP
+        and broadcast["islands"][0]["nowHp"] == pool_left
+        and broadcast["islands"][0]["posX"] == 0
+        and broadcast["islands"][0]["posY"] == 0
+        and broadcast["bigBossEnd"] == 0
+        and broadcast["attack"] == 1 and broadcast["damage"] == attack_damage,
+        f"broadcast={broadcast}")
+
+    # 28j''. cs_carlos_relic_active (0x3a1a, u32 targID) -> 0x3a1b: u8 status and,
+    # for 1, u32 targID + updatePart. This server has no plane movement, so the
+    # reply is the row the war map already carries. An unknown id is status 2.
+    ar = Reader(client.call(CMD_DRAGON_ACTIVE, struct.pack(
+        ">I", DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND)).payload)
+    active = {"status": ar.u8()}
+    if active["status"] == 1:
+        active.update({"targID": ar.u32(), "state": ar.u32(), "nature": ar.u8(),
+                       "maxHp": ar.u64(), "nowHp": ar.u64(),
+                       "posX": ar.u16(), "posY": ar.u16()})
+    active["consumed"] = ar.pos == len(ar.data)
+    active_bad = Reader(client.call(
+        CMD_DRAGON_ACTIVE, struct.pack(">I", 0xDEAD)).payload)
+    active_bad_status = active_bad.u8()
+    failures += not step(
+        "cs_carlos_relic_active echoes the island row and refuses an unknown id",
+        active["consumed"] and active["status"] == 1
+        and active["targID"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND
+        and active["nature"] == DRAGON_TEST_ISLAND
+        and active["maxHp"] == DRAGON_ISLAND_MAX_HP and active["nowHp"] == pool_left
+        and active["posX"] == 0 and active["posY"] == 0
+        and active_bad_status == 2 and active_bad.pos == len(active_bad.data),
+        f"active={active} bad={active_bad_status}")
+
+    # 28j'''. The two detail commands are parsed by client-side stubs that read
+    # nothing, so both replies are empty (only the command id changes).
+    role_dtl = client.call(CMD_DRAGON_ROLE_DTL,
+                           struct.pack(">II", role_id, DRAGON_ZONE))
+    island_dtl = client.call(CMD_DRAGON_ISLAND_DETAIL, struct.pack(
+        ">I", DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND))
+    failures += not step(
+        "the role and island detail commands answer with empty frames",
+        role_dtl.cmd == 0x3A26 and role_dtl.payload == b""
+        and island_dtl.cmd == 0x3A2A and island_dtl.payload == b"",
+        f"role=0x{role_dtl.cmd:04x}/{len(role_dtl.payload)}B "
+        f"island=0x{island_dtl.cmd:04x}/{len(island_dtl.payload)}B")
+
 
     # 28k. The shared pool and the counters have to be what the next snapshot says:
     # a war frame that still shows a full island would mean the DB write was lost.

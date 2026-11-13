@@ -1305,6 +1305,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDragonBuy: OnDragonBuy(session, in, out); break;
     case kCmdDragonAttack: OnDragonAttack(session, in, out); break;
     case kCmdDragonOpenBox: OnDragonOpenBox(session, in, out); break;
+    case kCmdDragonActive: OnDragonActive(session, in, out); break;
+    case kCmdDragonRoleDtl: OnDragonRoleDtl(session, in, out); break;
+    case kCmdDragonIslandDetail: OnDragonIslandDetail(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -5939,6 +5942,38 @@ void World::PushDragonWarUpdate(SessionState* session, const Role& role) {
   QueuePush(session->id, kScDragonWarUpdate, body.raw());
 }
 
+// 0x3a2f sc_carlos_relic_update: u16 n + n x aircraft, u16 n + n x island
+// (`u32 targID` + the 25-byte updatePart), u32 bigBossEndTime, u16 attack,
+// u16 damage. The aircraft list is always empty here; the island list always has
+// the one row an attack just changed. Sending it to every logged-in session is
+// what makes the shared pool shared: 0x3a19 only answers the attacker and 0x3a13
+// only refreshes their own counters.
+void World::BroadcastDragonIslandUpdate(uint32_t targ_id,
+                                        const Repository::DragonIslandPool& island) {
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint8_t nature = static_cast<uint8_t>(
+      targ_id > kDragonTargIdBase ? std::min<uint32_t>(targ_id - kDragonTargIdBase, 0xFF)
+                                  : 0);
+  for (const auto& [session_id, other] : sessions_) {
+    if (other.role_id == 0) continue;
+    const auto role_it = roles_.find(other.role_id);
+    if (role_it == roles_.end()) continue;
+    const Role::DragonState& state = role_it->second->DragonToday(today);
+    SerBuffer body;
+    body.WriteU16(0);  // aircraft: none
+    body.WriteU16(1);  // one island row
+    body.WriteU32(targ_id);
+    WriteDragonIslandPart(&body,
+                          island.now_hp == 0 ? kDragonIslandStateDead
+                                             : kDragonIslandStateActive,
+                          nature, island.max_hp, island.now_hp, 0, 0);
+    body.WriteU32(0);  // bigBossEndTime (+0x184): the 大boss phase is not modelled
+    body.WriteU16(state.attack);
+    body.WriteU16(static_cast<uint16_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
+    QueuePush(session_id, kScDragonUpdate, body.raw());
+  }
+}
+
 void World::OnDragonSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // cs_carlos_relic_sign 0x3a0d carries one u8: the island slot the player picked
   // on the 报名 page (PM_LayerUnionPlaneSign::goDragonSign @0x159xxxx sends
@@ -6104,6 +6139,60 @@ void World::OnDragonOpenBox(SessionState* session, SerBuffer* in, SerBuffer* out
               state.box_opened);
 }
 
+void World::OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_active 0x3a1a carries one u32 targID; sc_carlos_relic_active
+  // @0x136c020 reads `u8 status` and, only for 1, that u32 plus the same 25-byte
+  // island part the attack reply uses. This server has no plane movement, so
+  // "active" changes nothing: it just echoes the row the map already has, which
+  // is what the client's onActivateClick -> cs -> fight flow expects.
+  uint32_t targ_id = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU32(&targ_id)) {
+    out->WriteU8(2);
+    return;
+  }
+  Repository::DragonIslandPool* island = DragonIslandAt(targ_id);
+  if (island == nullptr) {
+    out->WriteU8(2);
+    std::printf("[world] dragon active role=%lld target=%u rejected=no_island\n",
+                static_cast<long long>(role->id), targ_id);
+    return;
+  }
+  const uint8_t nature = static_cast<uint8_t>(
+      targ_id > kDragonTargIdBase ? std::min<uint32_t>(targ_id - kDragonTargIdBase, 0xFF)
+                                  : 0);
+  out->WriteU8(1);
+  out->WriteU32(targ_id);
+  WriteDragonIslandPart(
+      out, island->now_hp == 0 ? kDragonIslandStateDead : kDragonIslandStateActive,
+      nature, island->max_hp, island->now_hp, 0, 0);
+  std::printf("[world] dragon active role=%lld target=%u hp=%llu/%llu\n",
+              static_cast<long long>(role->id), targ_id,
+              static_cast<unsigned long long>(island->now_hp),
+              static_cast<unsigned long long>(island->max_hp));
+}
+
+void World::OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_role_dtl 0x3a25 = two u32 (roleID, serverID). The client's
+  // sc_carlos_relic_role_dlt @0x1368ca0 is a stub that reads nothing, so the
+  // reply is empty; consuming the request keeps the frame parser aligned.
+  (void)session;
+  uint32_t role_id = 0;
+  uint32_t server_id = 0;
+  (void)in->ReadU32(&role_id);
+  (void)in->ReadU32(&server_id);
+  (void)out;
+}
+
+void World::OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_island_detail 0x3a29 = one u32 targID; the client's
+  // sc_carlos_relic_island_detail @0x1369020 returns 1 without reading anything.
+  (void)session;
+  uint32_t targ_id = 0;
+  (void)in->ReadU32(&targ_id);
+  (void)out;
+}
+
 void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // cs_carlos_relic_attack 0x3a18 carries one u32: the island's targID, i.e. the
   // map key the war frame handed out (kDragonTargIdBase + nature).
@@ -6218,6 +6307,7 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
 
   if (reward_gold != 0) PushCurrency(session);
   PushDragonWarUpdate(session, *role);
+  BroadcastDragonIslandUpdate(targ_id, *island);
   std::printf("[world] dragon attack role=%lld target=%u win=%d rounds=%u damage=%llu "
               "island=%llu/%llu attack=%u total=%u gold=%u battles=%u/%u\n",
               static_cast<long long>(role->id), targ_id, result.win ? 1 : 0, result.rounds,

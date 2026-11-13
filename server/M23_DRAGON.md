@@ -1,15 +1,17 @@
 # M23 龙穴（PM_DragonManager，`xml/item/dragonmine` + `dragonBox`）
 
-> 状态：**批 4 的第三个自建模块，切片 1 + 2 都已落地**。
+> 状态：**批 4 的第三个自建模块，切片 1 + 2 + 3 都已落地**。
 > 切片 1（查询）：`cs_carlos_relic_info` 0x3a0f → 0x3a10、
 > `cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12；
 > 切片 2（写）：报名 0x3a0d → 0x3a0e、打岛 0x3a18 → 0x3a19、开箱 0x3a1c → 0x3a1d、
 > 买次数 0x3a1f → 0x3a20、取消报名 0x3a21 → 0x3a22。
+> 切片 3（收尾）：激活岛屿 0x3a1a → 0x3a1b、角色详情 0x3a25 → 0x3a26、
+> 岛屿详情 0x3a29 → 0x3a2a，以及攻击后的共享岛广播 0x3a2f。
 > schema **v31**（`dragon`）+ **v32**（`dragon_island`）。
-> 协议级断言：`tools/vertical_slice.py` 28f–28o（15 条，206 条 ×2）、
-> `tools/persistence_check.py` phase 39 + 40（9 条，162 条）。
+> 协议级断言：`tools/vertical_slice.py` 28f–28o + 28j'（18 条，**214 条 ×2**）、
+> `tools/persistence_check.py` phase 39 + 40（9 条，**166 条**）。
 > 客户端面板：`tools/modules/dragon.json`（`frida_module_host.py --module dragon`，
-> 8 个按钮），读回探针：`tools/frida_dragon_state.py`。
+> 11 个按钮），读回探针：`tools/frida_dragon_state.py`。
 > **切片 1 的目标之一是验证「第三个模块不用改宿主」**：宿主只加了一项能力
 > （`decode` 支持 `u64`，见 §5.4），面板本身是纯 JSON。
 
@@ -272,12 +274,24 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 1. **没有真机渲染**：这个客户端的主城场景树里没有龙穴节点（`tools/frida_ui_text.py`
    里搜不到「龙穴」），入口在飞行/世界那套 UI 上；本轮做到「真机解析 + frida 读回
    管理器的字段 + 五条写命令真的改了库」（§5.3），但**面板本身一帧都没画出来**。
-   想看渲染得先找到飞行页入口（客户端管这个玩法叫「巨龙遗迹」，可以从 0x3a22 的
-   提示文本里反查，见 §5.3）。
-2. **没有飞机、没有飞行**：`mov`/`mov_stop`/`active`/`self`/`role_dlt` 都没做，
-   所以战场页只有岛和榜，`sc_carlos_relic_war_update` 每次都是 0 架飞机。
+   2026-11-13 又追了一轮入口，结论是**当前客户端没有可走进去的门**：
+   `PM_LayerHome::onDragonClick @0x16e688c` 只发 0x3a0f/0x3a11 两条查询，不建面板；
+   面板的创建点在 `PM_LayerUnionPlaneSign::onServerMsgRecv @0x1983094`（公会飞机页）
+   和 `PM_LayerDragonOpen::onServerMsgRecv @0x158cd18`（开场动画层）里。
+   主城的公会入口是 `等级:0 公会` + `TK_NodeUinionEntry` 的「暂未开启」，
+   而本服没有公会模块（schema 里没有 guild 表），所以公会飞机页打不开。
+   直接 `PM_LayerDragonMain::create @0x158a130` 也不行：它会进
+   `PM_NodeSmallBossPoint::create(1)`（大 boss 的 `obj_dragon_bigboss` /
+   `obj_dragon_bossopen` 成员在独立创建时是空指针），强制 `param_1=0` 后
+   仍会崩在 `init` 的后续成员上；**面板依赖开场层/公会页准备的状态，不能脱离入口
+   单独 create**。这条是客户端入口债，不是服务端帧债；本轮没有继续硬开。
+2. **没有飞机、没有飞行**：`mov`/`mov_stop`/`self`/`role_dlt` 都没做，所以战场页只有
+   岛和榜，`sc_carlos_relic_war_update` 每次都是 0 架飞机。切片 3 补了 `active`
+   0x3a1a → 0x3a1b：它只回显当前岛行（`u8 status=1, u32 targID, updatePart`），
+   不产生移动/开战状态，因为本服没有飞机实体。
 3. **没有大 boss**：`targID == 6` 那条分支（服务端下坐标、`bigBossEndTime` +0x184）
-   不发，`bigBossEndTimeLong` 只是 `endTime` 的副本。
+   不发，`bigBossEndTimeLong` 只是 `endTime` 的副本。切片 3 的 0x3a2f 广播把
+   `bigBossEndTime` 写成 0；客户端 `ticktime` 读到 0 就不显示大 boss 倒计时。
 4. **岛屿只降不升**：血池打到 0 就停在 `islandState == 2`，没有复活/赛季重置；
    想重来只能 `delete from dragon_island`。
 5. **岛屿强度是拍的**：`level = min(1 + nature, 出战精灵等级)`、`max_hp = 100000`、
@@ -293,7 +307,7 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 
 ## 5. 验收
 
-### 5.1 协议级查询（`tools/vertical_slice.py` 28f/28g，206 条 ×2）
+### 5.1 协议级查询（`tools/vertical_slice.py` 28f/28g，**214 条 ×2**）
 
 - **28f** `0x3a0f` → `0x3a10`：`canBattleTime == 3`、`buyNeedGold == 20000`、
   `buyLeft == 3`、`status == 0`、`planeLevel == 1`、`rank == 5`；
@@ -310,7 +324,7 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 > 28g 里「每座岛满血」这一条对**第 20 座岛豁免**：那正是 28i 要打的岛，而血池是共享的，
 > 同一个库上再跑一遍（第二个账号）时它已经有伤了。
 
-### 5.1b 协议级写命令（`vertical_slice.py` 28h–28o，12 条）
+### 5.1b 协议级写命令（`vertical_slice.py` 28h–28o + 28j'，**15 条**）
 
 | 步 | 断言 |
 |---|---|
@@ -318,13 +332,16 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 | 28i | 0x3a18 targID 120 → status ∈ {1,2}、`flag == 0`、3 个单位（slot 1/255/255、camp 0/1/1、`harm` 全 0）、`actions == 0`、`win == (status == 1)`、回显 targID 120、岛屿段 `nature == 20`、`maxHp == 100000`、`0 <= nowHp < maxHp`、`diamond/items/gers == 0`、`end == 0`、**整帧读干净** |
 | 28i' | 回包的 `coin == (打掉的血 / 10)`，且「打掉的血」= 28g 快照里的 `nowHp` 减去回包里的 `nowHp` |
 | 28j | 攻击后必须收到 0x3a13：`crafts == 0`、`attack == 1`、`damage == 打掉的血` |
+| 28j' | 攻击后还必须广播 0x3a2f：`crafts == 0`、1 座岛的 `targID/nature/maxHp/nowHp` 与回包一致、坐标 0、`bigBossEnd == 0`、`attack/damage` 与本角色一致 |
+| 28j'' | 0x3a1a 岛 120 → `status 1`、`targID 120`、`state/nature/maxHp/nowHp` 与战争页一致、坐标 0；未知 id 0xDEAD → `status 2` 且没有尾巴 |
+| 28j''' | 0x3a25 → 0x3a26、0x3a29 → 0x3a2a 都是空帧（客户端两个 parser 都 return 1，不读字段） |
 | 28k | 再读 0x3a11：第 20 座岛的 `nowHp` 等于攻击回包里的值、`attack/damage` 与榜上行一致 |
 | 28l | 0x3a1f → status 0、`battles == 3`（补回）、`buyLeft == 2`、`buyNeedGold == 20000`；再买一次 `buyLeft == 1` |
 | 28m | 0x3a1c 箱 0 → status 1、一个 `p_reward`，金币 `quality*1000`、钻石 `quality*10`、item 只有 `(20006, quality*100)`；同一箱再开 → 0；箱 9 → 0 |
 | 28n | 重读 0x3a0f：`battles == 3`、`buyLeft == 1`、`buyable == [0,1,1]` |
 | 28o | 0x3a21 → 1，再发 → 0；此后再打岛 → status 3（报名门槛生效）；重新报名 → 1，打 targID 999 → status 5（岛不存在） |
 
-### 5.2 持久化 / 重启（`tools/persistence_check.py` phase 39 + 40，162 条）
+### 5.2 持久化 / 重启（`tools/persistence_check.py` phase 39 + 40，**166 条**）
 
 服务停着的时候用 SQL 种一行 `dragon`（`day = 今天`、`plane_level = 7`、
 `battles_used = 2`、`bought = 1`、`box_opened = 0b101`、`attack = 9`、`damage = 1234`、
@@ -386,12 +403,29 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
   这是客户端自己的文案，也顺手告诉我们这个玩法在客户端里叫「巨龙遗迹」。
   模块的 `[ unreq ]` 因此改成 fire-and-forget（`--press unreq`，不带 `--expect`）。
 
+切片 3 的真机（2026-11-13 11:4x，重启到新二进制，客户端 pid 6536；同一个
+`data/pkq.db`，岛 120 上一轮已掉到 97082）：
+
+| 按钮 | 截到的回包 | 服务端日志 |
+|---|---|---|
+| `[ roledtl ]` | `dragon_role_dtl 0B`（0x3a25 → 0x3a26，空帧） | — |
+| `[ detail20 ]` | `dragon_island_detail 0B`（0x3a29 → 0x3a2a，空帧） | — |
+| `[ active20 ]` | `dragon_active 30B 01 00000078 00000001 14 00000000000186a0 00000000000186a0 … status=1 targID=120 state=1 nature=20 maxHp=100000 nowHp=97082 posX=0 posY=0` | `dragon active role=1 target=120 hp=97082/100000` |
+| `[ hit20 ]`（第一次） | `dragon_update 41B … targID=120 nowHp=95623 … attack=3 damage=4377` + `dragon_attack 250B … islandNowHp=95623` | `dragon attack role=1 target=120 win=1 damage=1459 island=95623/100000 attack=3 total=4377 battles=2/3`；`push cmd=0x3a2f out=41B` |
+| `[ hit20 ]`（第二次，带 0x3a13 的 reply 定义后） | `dragon_update 41B … nowHp=94164 attack=4 damage=5836` + `dragon_war_update 6B 00 00 00 04 16 cc crafts=0 attack=4 damage=5836` + `dragon_attack 250B … islandNowHp=94164`；`--expect dragon_attack,dragon_war_update,dragon_update` → **PASS** | `push cmd=0x3a13 out=6B`、`push cmd=0x3a2f out=41B`、`battles=3/3` |
+
+两帧都在**真实 `PM_DragonManager`** 里被 `decode` 干净读完（`pos == len`），所以
+切片 3 不需要再找面板入口就能验收协议；面板渲染仍按 §4.1 挂着。
+
 ### 5.4 第三个模块「不用改宿主」
 
 `frida_module_host.py` 切片 1 只改了一处**能力**：`decode` 之前没有 `u64`，遇到 `u64`
 字段会当 0 且不前进游标，于是 `dragon.json` 的第一座岛之后整帧错位（第一版实测
 `maxHp=0` 且后续 `targID` 变成 100000/0/…）。加上 `u64`（两个 u32 拼，JS 数字在
 2^53 内精确）后同一帧一字不差。除这一项之外加模块仍然只是加一个 JSON。
+切片 3 又证明了一次：新增的 0x3a1b / 0x3a26 / 0x3a2a / 0x3a13 / 0x3a2f 五条回复
+全部只写进 `dragon.json`（`126c020` / `1268ca0` / `1269020` / `12684c4` / `126c1c8`），
+宿主一行没改，真机直接 `--expect` PASS。
 
 ---
 
@@ -400,18 +434,23 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 ```bash
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-dragon.db && ./build/pkq-server --port 12392 --db /tmp/pkq-dragon.db &
-python3 tools/vertical_slice.py 12392 drg1         # 206 条，换账号再跑一遍也全绿
-python3 tools/persistence_check.py --db /tmp/pkq-dragon2.db   # 162 条，含 phase 39/40
+python3 tools/vertical_slice.py 12392 drg1         # 214 条，换账号再跑一遍也全绿
+python3 tools/persistence_check.py --db /tmp/pkq-dragon2.db   # 166 条，含 phase 39/40
 
 # 真机（客户端在跑，服务端 12381 已是 HEAD 的二进制）
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
 ~/pkq-venv/bin/python -u tools/frida_dragon_state.py
 for step in "info dragon_info" "war dragon_war" "sign dragon_sign" \
-            "hit20 dragon_attack" "box1 dragon_box" "buy dragon_buy"; do
+            "active20 dragon_active" "detail20 dragon_island_detail" \
+            "roledtl dragon_role_dtl" "hit20 dragon_attack" \
+            "box1 dragon_box" "buy dragon_buy"; do
   set -- $step
   ~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon \
       --press $1 --expect $2
 done
+# 一次攻击的三帧：回包 0x3a19 + 自己的 0x3a13 + 广播 0x3a2f
+~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon \
+    --press hit20 --expect dragon_attack,dragon_war_update,dragon_update
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press unreq
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
 # 一行看结果：

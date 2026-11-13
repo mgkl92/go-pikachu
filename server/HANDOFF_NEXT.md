@@ -391,28 +391,34 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-13 批 4 模块 3 的写操作收尾后）**：批 0–3 全关；批 4 的注入管线 +
+**当前指针（2026-11-13 批 4 模块 3 的切片 3 收尾后）**：批 0–3 全关；批 4 的注入管线 +
 **三个模块**都已落地——模块 1 家园主城（`cs_home_info` 0x5141 / `cs_home_build` 0x5143，
 schema v29，规格 `M21_HOMELAND.md`，真机主城 `商店 LV.0 → LV.1`）；模块 2 家园种植
 （`cs_homestead_get_info` 0x4eed → 0x4eee、`cs_homestead_seeding` 0x4ef7 → 0x4ef8、
 `cs_homestead_harvest` 0x4ef5 → 0x4ef6、`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4，
 schema v30 `homeland_machine`，规格 `M22_HOMELAND_FARM.md`）；模块 3 龙穴
-（查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21，
+（查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21 + 切片 3 的
+激活 0x3a1a、角色详情 0x3a25、岛屿详情 0x3a29、广播 0x3a2f，
 schema **v31** `dragon` + **v32** `dragon_island`，规格 `M23_DRAGON.md`，
-vs **206 ×2** / pc **162**；真机上五条写命令都真的改了库：
-`dragon_island 120 = 97082`、`box_opened = 0x03`、`bought = 1`、`attack = 2`、
-`damage = 2918`）。
+vs **214 ×2** / pc **166**；真机上五条写命令都真的改了库：
+`dragon_island 120 = 94164`、`box_opened = 0x03`、`bought = 1`、`attack = 4`、
+`damage = 5836`）。
 模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
 `type=401` 的图标），把 `homeland_build` 的 server type 2 升到 1 后建筑亮起，
 点进去后六条 0x4exx 回包全部被 `frida_module_host.py --module farm --expect` 截到
 （`M22` §4.2 / §5.3）。同时修了两个真机阻塞：`cs_homeboss_info` 0x3d55 的 stub 回包
 会让 `PM_HomeBossImage::getCard()` 空指针崩 GLThread（现在 `ShouldAnswer` 静默），
 以及 `tools/modules/farm.json` 的 handler 偏移漏减 0x100000。
-模块 3 龙穴的渲染侧还没验：虽然**每次场景加载都被客户端自己请求**
-（`TK_SceneLoading::initDataOnFrame`，已用 `tools/frida_dragon_state.py` 读回
-`PM_DragonManager` 的全部字段），但这套客户端的主城场景树里没有龙穴节点
-（`M23` §4.1），所以「点进面板看渲染」还差一个飞行/世界页入口
-（客户端管它叫「巨龙遗迹」）。
+模块 3 龙穴的渲染侧还没验，而且 2026-11-13 又追了一轮，确认**当前客户端没有可走进去
+的门**：`PM_LayerHome::onDragonClick` 只发两条查询，面板创建点在
+`PM_LayerUnionPlaneSign::onServerMsgRecv`（公会飞机页）和
+`PM_LayerDragonOpen::onServerMsgRecv`（开场动画层）；主城公会入口是 `等级:0 公会`
++ `TK_NodeUinionEntry`「暂未开启」，而本服没有公会模块，所以公会飞机页打不开。
+直接 `PM_LayerDragonMain::create` 会在 `PM_NodeSmallBossPoint::create(1)` 的大 boss
+成员上空指针（强制 `param_1=0` 后仍会崩在 `init` 后续成员），说明面板依赖开场层/
+公会页准备的状态。**这是客户端入口债，不是服务端帧债**。切片 3 因此改为在真实
+`PM_DragonManager` 里验协议：0x3a1b / 0x3a26 / 0x3a2a / 0x3a13 / 0x3a2f 五条回包
+全部 `--expect` PASS（`M23` §5.3）。
 第三个模块**没有改宿主逻辑**：`frida_module_host.py` 只补了 `decode` 的 `u64` 类型
 （第一版把 `maxHp` 读成 0 且整帧错位，见 `M23` §5.4）。
 
@@ -422,10 +428,14 @@ vs **206 ×2** / pc **162**；真机上五条写命令都真的改了库：
    `homeland_build` type 2 = 0，不是 `vip=1`（客户端不解析 functions 的 vip 属性）。
    用 `cs_home_build` 0x5143 升到 1、静默 0x3d55、修 `farm.json` 的 handler 偏移后，
    六条回包全部 `--expect` PASS。细节与真机日志在 `M22` §4.2 / §5.3。
-2. **龙穴剩下的帧**（非阻塞）：`cs_carlos_relic_active` 0x3a1a（激活一座岛，
-   `sc_carlos_relic_active @0x136c020` 也是「status + 岛屿 updatePart」）、
-   0x3a13 之外的服务端广播、飞机升级 0x3a25 / 岛屿详情 0x3a29 / 大 boss（targID 6）。
-   做到大 boss 才有 `bigBossEndTime`（+0x184）的用处。
+2. ~~龙穴剩下的帧~~ **2026-11-13 已完成**：激活 0x3a1a → 0x3a1b（`status + 岛屿
+   updatePart`，未知 id → status 2）、角色详情 0x3a25 → 0x3a26、岛屿详情
+   0x3a29 → 0x3a2a（两个客户端 parser 都是空 stub），以及攻击后广播 0x3a2f
+   `sc_carlos_relic_update`（共享岛行 + 攻打/伤害，发给所有登录会话）。
+   剩下的只有**大 boss**（`targID 6`、`bigBossEndTime` +0x184）：0x3a2f 的
+   `u32` 字段本来就写 +0x184（本服发 0，客户端 `ticktime` 读到 0 就不显示倒计时），
+   要做大 boss 只需在这个字段和 `targID 6` 上补数据；入口/渲染仍受 §4.1 的
+   公会飞机页限制，所以不阻塞当前路线。
 3. **家园剩下的小尾巴**（非阻塞）：0x4ef6 的 `PM_RewardView::readRewardTemplateValue`
    奖励尾巴（收获弹窗）、0x4ef1 地块解锁（**要先改 get_info 的下发形状**，见 `M22` §4.1）、
    朋友家园 0x4eef/0x4f04、合成 0x4f05/0x4f09/0x4f0b、守护精灵与交配 0x4ef9/0x4efb。
