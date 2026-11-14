@@ -5070,6 +5070,7 @@ def run(port: int, account: str) -> bool:
     guild_name = "公会" + account[:6]
     name_bytes = guild_name.encode()
     create_body = struct.pack(">H", len(name_bytes)) + name_bytes + bytes([1])
+    diamond_before_create = role_snapshot(client)["gold"]  # 10 setGold = 钻石
     created = Reader(client.call(CMD_FAMILY_CREATE, create_body).payload)
     create_status = created.u8()
     guild = read_family_row(created)
@@ -5091,6 +5092,16 @@ def run(port: int, account: str) -> bool:
         and create_request == 0 and created.pos == len(created.data),
         f"status={create_status} guild={ {k: v for k, v in guild.items() if k != 'members'} } "
         f"members={guild['members']} consumed={created.pos}/{len(created.data)}")
+
+    # 28r+. `payWithDiamond = 1` is what the real panel always sends
+    # (TK_LayerUnionCreate::onCreateClick passes `true`), so the 300 diamonds the
+    # quote named must actually leave the wallet -- that is what the header shows
+    # and what a restart must still show.
+    diamond_after_create = role_snapshot(client)["gold"]
+    failures += not step(
+        "cs_family_create charges the 300 diamonds the quote names",
+        diamond_after_create == diamond_before_create - FAMILY_CREATE_DIAMOND,
+        f"before={diamond_before_create} after={diamond_after_create}")
 
     # 28r'. The loading probe now takes the in-guild branch: noUnion 0, the same
     # row, and the u32 request id at the end.

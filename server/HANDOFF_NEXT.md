@@ -380,6 +380,17 @@ vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它）；主城按
   `tools/frida_karos_mines.py` 读 manager 得 `owner=1 aGas=500`，
   截图 `资源：0/3000 → 650/3000 → 0/3000`。
 
+**M24 切片 6（公会创建原面板真机闭环，2026-11-15，schema 不变）**：规格 `M24` §12，
+断言 vs 28r+（钻石 −300）；截图 `artifacts/guild_create_20261115.png`（`公会大厅`）。
+主城 `公会` → `创建公会` → 输入 `pkqunion` → `创建`：日志
+`family create role=1 guild=1 name=pkqunion pay=diamond` + `cmd=0x33fb in=11B -> out=164B`，
+库 `guild`/`guild_member` 各一行，钻石 `18382 → 18082`，客户端自己切到 `公会大厅`
+（`成员：1/20`）；冷启动 + 服务端重启后 `0x3405` 直接回 `noUnion=0`，点公会就进大厅。
+**服务端零改动**：卡点一是 SDK 的红包原生浮层盖住弹窗中央（点它会拉起用户中心
+webview，回来之后会话发包静默，工具 `tools/frida_hide_sdk_popup.py`），
+二是 `PKQTEST` 里的 `test` 命中客户端 `xml/dirtyword_new.xb`（292,393 词）
+→ `20000094`「名字含有敏感字符」。坐标与取证步骤全在 `M24` §12。
+
 ---
 
 ## 2. 开工三步（复制即用）
@@ -495,6 +506,17 @@ vs **242 ×2** / pc **175**；细节与真机读数见 `M24_GUILD_PLANE.md` §11
 vs **245 ×2**（新增步骤 20z：真行的敌兵字段 = 第二个号的首发精灵、两边帧头同时换位）/
 pc **178**（新增阶段 33：1900↔2000 互换 + SIGKILL 后两边都保持）。
 
+**批 5 之前的清债（2026-11-15）：公会创建在原面板里跑通，公会 L2 收口**（`M24` §12）。
+主城 `公会` → `创建公会` → 输入 `pkqunion` → `创建`：日志 `family create role=1 guild=1
+name=pkqunion pay=diamond`、库 `guild`/`guild_member` 各一行、钻石 `18382 → 18082`（−300），
+客户端自己切进 `公会大厅`（`成员：1/20`，截图 `artifacts/guild_create_20261115.png`）；
+冷启动 + 服务端重启后 `0x3405` 直接回 `noUnion=0`，点公会就是大厅。
+**服务端零改动**，两个卡点都在真机侧：① SDK 的红包原生浮层压在弹窗中央，点它会拉起
+用户中心 webview，关回来后 socket 重连但不再 `cs_account_login`（之后点击全哑）——
+工具 `tools/frida_hide_sdk_popup.py`；② `PKQTEST` 的 `test` 命中客户端
+`xml/dirtyword_new.xb`（292,393 行）→ `20000094`，换 `pkqunion` 一次过。
+vs **246 ×2**（新增 28r+：`payWithDiamond=1` 必须真扣 300 钻）/ pc **178** 不变。
+
 模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
 `type=401` 的图标），把 `homeland_build` 的 server type 2 升到 1 后建筑亮起，
 点进去后六条 0x4exx 回包全部被 `frida_module_host.py --module farm --expect` 截到
@@ -548,8 +570,9 @@ pc **178**（新增阶段 33：1900↔2000 互换 + SIGKILL 后两边都保持�
    `guild_member`，七条 `cs_family_*`）+ 飞机状态机（v34 `karos`，`0x39d1/0x39e8/0x39ff`），
    vs **242 ×2** / pc **175**，规格 `M24` §8–§11。飞机线已收口：真机 `PM_LayerKarosMain`
    里飞机精灵飞过去、落地占矿、`资源：x/3000` 按秒涨、60 s 到点回落。剩下两条都是**入口与
-   深度**，不再是帧：(a) 真机点公会创建页（`TK_LayerCreateUnionList` 能开，输入框能输，
-   提交还没点通）；(b) 飞机技能/升级（`0x3a08`/`0x39d3`，协议可先做）。
+   深度**，不再是帧：(a) ~~真机点公会创建页~~ **2026-11-15 已完成**（`M24` §12）：
+   面板、按钮、落库、重启全通，卡点是 SDK 浮层与客户端敏感词表，不是服务端帧；
+   (b) 飞机技能/升级（`0x3a08`/`0x39d3`，协议可先做）。
    龙穴面板仍是客户端入口债（`M24` §4），**别用 0x3a23 强开**。
 
 家园与龙穴都已收口（`M22` §4.2 / `M23` §5.3），公会/飞机在协议层也收口了；
@@ -1403,7 +1426,26 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ### 会话结束时的环境
 
-- **本轮（批 4 模块 2 切片 2：加能量 + 家园日志，2026-11-13 09:0x–09:3x）**：
+- **本轮（公会创建原面板真机闭环，2026-11-15）**：**服务端逻辑零改动**（只动了
+  `tools/vertical_slice.py` 新增 28r+、新增 `tools/frida_hide_sdk_popup.py`、文档）。
+  **`data/pkq.db` 现在有公会**：`guild(1, pkqunion, level 1, owner_role 1,
+  owner_name vsh11106)` + `guild_member(role 1)`，角色 1 钻石 `18382 → 18082`。
+  12381 跑的是 HEAD 的二进制；但**收工时按规矩把模拟器和 12381 都关了**（宿主 swap
+  只剩 1 GB 空闲，开着模拟器跑基线会把世界 tick 拖到 20 s 级）。下次开工：
+  `./build/pkq-server --port 12381 --http-ports 80,11010,12380 --advertise-ip 127.0.0.1
+  --db data/pkq.db` + `bash tools/m5_launch.sh`，可以直接在 `公会大厅` 接着做。
+  基线：build / self-test / ctest 全绿，vs **246 ×2** / pc **178**。
+  **本轮三条环境结论**：① SDK 红包浮层是**原生视图**（`android.R.id.content` 子 2，
+  [351,814]-[729,1539]），盖住弹窗中央也不是吃素的，点它会拉起用户中心 webview，
+  关回来后这一会话就不再发包；`tools/frida_hide_sdk_popup.py` 把它 `GONE` 掉；
+  ② 公会名要过客户端敏感词表（`xml/dirtyword_new.xb`，292,393 行），
+  `test`/`abc`/`hello` 这些常见词都在里面，失败文案 `20000094`；
+  ③ 主城 `公会` 的可点带很窄：`(888,1722)` 进得去，`(888,1746)` 没反应，
+  而 `frida_ui_text.py --nodes` 给的是 `(889,1599)`（y 偏约 120）。
+- **上一轮（批 5 切片 1：真实竞技场 PVP，2026-11-15）**：`world.cpp` 的 `0x2A31` /
+  `0x2A34` 改成拿库里别的 role 行当对手（`Repository::LoadArenaRivals`）+ 名次互换，
+  vs **245 ×2** / pc **178**。
+- **上一轮（批 4 模块 2 切片 2：加能量 + 家园日志，2026-11-13 09:0x–09:3x）**：
   **改了服务端代码，schema 没动（还是 v32）**（`world.hpp` 两个命令号 + 8 个常量 +
   `kDailyHomeEnergy` + `HomeLogEntry`/`PushHomeLog`；`world.cpp` 两个 handler +
   `OnHomesteadInfo` 的 +0x20 从「角色等级」改成 `energyTimes`（**这是切片 1 的真 bug**：

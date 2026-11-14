@@ -184,6 +184,9 @@ nature 1..5，这些槽位仍是 null。也就是说 **不是岛数量的问题*
   status 0、familyID > 0、owner/create = 自己、`curNum == 1`、成员 1 行
   （`familyTitle == 1`、`online == 1`、`power > 0`），`power` 与成员行一致。
 - **28r'** `0x3405`：创建后再读，`noUnion == 0` + 同一行 + 尾部 u32 request id。
+- **28r+** 创建用的是面板真正发的 `payWithDiamond = 1`，所以钱包里那 300 钻石必须
+  真的少掉（`role_snapshot` 第 10 字段 `setGold`）：创建前后 `钻石 - 300`。
+  真机读数同一条：`18382 → 18082`、金币 2,614,615 不动（`M24` §12）。
 - **28s** `0x3445`：`u32` 回显 + 1 行成员（`PM_FamilyMember::create`）。
 - **28t**：第二个账号 `0x33f9` 能看到这条公会（`PM_FamilySummary` 行，`serverID == 1`），
   `0x33fd` 加入返回 `status 0 / flag 1 / familyID`；随后两边 `0x3405` 都是 2 行成员，
@@ -251,10 +254,12 @@ grep -E "family info|karos info|karos war|karos self" /tmp/pkq_srv.log
 > 0x340b`，飞机 `0x39d1/0x39e8/0x39ff`），见 §8。剩下的是「入口真的点到」与
 > 玩法深度，不再是协议形状。
 
-1. **真机验公会**：主城 → 公会 → 创建页（`TK_LayerUnionCreate`）。判据：输入名字点「创建」
-   后服务端日志出现 `family create role=… pay=diamond`，再开公会页看到自己（会长标记）。
-   **前置**：主城公会按钮打开的是 `TK_LayerUnionMain`，它自己的 `init` 会先发 0x3405；
-   若面板仍因为别的原因崩，先抓 tombstone，不要押服务端帧。
+1. ~~真机验公会~~ **2026-11-15 已完成**（§12）：主城 `公会` → `创建公会` → 输入
+   `pkqunion` → `创建`，服务端日志 `family create role=1 guild=1 name=pkqunion pay=diamond`、
+   库 `guild` / `guild_member` 各一行、钻石 −300，客户端自己切到 `公会大厅`（成员 1/20）；
+   冷启动 + 服务端重启后 `0x3405` 直接回 `noUnion=0`，点公会就是公会大厅。
+   **卡点不是按钮**：是 SDK 红包原生浮层挡住弹窗中央，以及客户端敏感词表把
+   `PKQTEST` 里的 `test` 判成敏感词（`20000094`）。细节与坐标见 §12。
 2. ~~飞机入口~~ **2026-11-13 已完成**（§9）：0x39df → 0x39e0 让客户端自己开
    `PM_LayerKarosMain`，矿点可见（5 座，坐标与守卫精灵都对），`资源 0/3000` 与
    战场倒计时都读的是服务端的 `endTime`/`winNeedRes`。真机「进入战场」按钮点不动
@@ -681,3 +686,96 @@ t+14.1s ('600', '3000')
    `emulator -avd pkq -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect &`
    重启后 frida-server / `adb reverse` 要由 `m5_launch.sh` 重新装（它会自己判断）。
 
+
+---
+
+## 12. 切片 6：公会创建在原面板里真机闭环（2026-11-15，无代码变更）
+
+§7 第 1 条留下来的唯一欠账是「创建页能开、输入框能输、提交没点通」。这一刀把它做完了：
+**服务端一行代码没改**，问题全在真机那一侧。判据（`PLAN_B` §2 的 L2）是
+
+> 主城 `公会` → `创建公会` → 输入名字 → `创建` → 服务端日志 + 库 + 客户端自己切进
+> `公会大厅`；冷启动后还在。
+
+### 12.1 两个卡点（都不是服务端）
+
+1. **SDK 的红包浮层压在弹窗中央**。渠道 SDK 会往 `android.R.id.content` 上加一个原生
+   `FrameLayout`（1080×2340 上 `[351,814]-[729,1539]`），里面只有一个可点视图
+   `立即领取`。它盖住的正好是创建弹窗的名字框 `(540,1190)` 和 `创建` 按钮
+   `(540,1406)`，所以点下去以为是「按钮没接」，其实点到了浮层。
+   更坑的是点 `立即领取` 会拉起 `GameSliderBarActivityV2`（用户中心 webview）：
+   用它的 `qg_btn_sliderbar_v2_close`（`(540,1069)`）关回来之后，客户端 socket 重连了
+   但**不会再发 `cs_account_login`**，于是所有点击都不发包（`HANDOFF_NEXT` §8 那条）。
+   现在有工具：`tools/frida_hide_sdk_popup.py`（对内容层那颗子视图
+   `setVisibility(GONE)`，只在 UI 线程上做，不碰 cocos 节点）。
+
+2. **名字被客户端敏感词表拦掉**。用 `PKQTEST` 试的时候 `onCreateClick` 进了
+   `20000094`＝「名字含有敏感字符」分支，`cs_family_create` 一次都没发出去。
+   词表是 `xml/dirtyword_new.xb`（AES 流，解出来 **292,393** 行），`test` 就在里面。
+   换成 `pkqunion` 一次过。判据不必猜：真机 hook `FUN_0232a5e4`（text id 取文本的
+   唯一入口）就能看到 `onCreateClick` 依次问 `PKQTEST` → `20000094`。
+   **注意**：这不是服务端能修的，别为此改 `kFamilyCreateBadName`。
+
+顺带排除了「按钮没接 CCB」这个假设：`assets/ccbfiles/gui_union_creat.ccbi` 的字符串表里
+只有 `onCreateClick` / `onCloseClick` / `m_pUnionName` / `m_pNeedGold`，按钮选择器就是
+`onCreateClick`（`@0x1e53f84`，`this` 是 `TK_LayerUnionCreate`，`param_1` 忽略），
+往下走 `TK_UnionManager::cs_family_create @0x1f8fbac`。
+
+### 12.2 坐标（1080×2340，本轮实测）
+
+| 位置 | 坐标 | 备注 |
+|---|---|---|
+| 主城 `公会` 图标 | `(888,1722)` | **`(888,1746)` 点不到**，判定带在 1700–1740 之间；`(905,1747)` 也无效 |
+| 加入公会页 `创建公会` | `(123,395)` | `TK_LayerCreateUnionList` 左上角 |
+| 创建页 名字输入框 | `(540,1190)` | 点开是原生的 `CCEditBox` 输入弹窗 |
+| 创建页 `创建` | `(470,1400)` | 右半被「光环助手」浮标盖住，只能点左半 |
+| 关闭 SDK 用户中心 | `(540,1069)` | `qg_btn_sliderbar_v2_close`，`uiautomator dump` 能查到 |
+
+`frida_ui_text.py --nodes` 在这些面板里给的 tap 会整体偏（`公会` 它算成
+`(889,1599)`，实际在 1722），**找坐标用截图 + `uiautomator dump`，不要信它的 y**。
+
+### 12.3 真机读数
+
+```
+[world] family create role=1 guild=1 name=pkqunion pay=diamond
+[net] session 48 cmd=0x33fb in=11B -> out=164B
+```
+
+- 库：`guild = (1, pkqunion, level 1, owner_role 1, owner_name vsh11106)`、
+  `guild_member = (role 1, guild 1, vsh11106, title 1)`。
+- 钱包：钻石 `18382 → 18082`（−300），金币 `2,614,615` 不动 —— 面板发的就是
+  `payWithDiamond = true`，`/tmp/pkq_srv.log` 里 `pay=diamond` 与库对得上。
+- 客户端：`sc_family_create` 的 status 0 分支会删掉等待框 → 建 `TK_LayerUnionCommand`
+  → 然后自己发 `cs_family_worship_limit` 0x3443 / `cs_family_worship_info` 0x343e。
+  日志里这两条出现，就是 status 0 被判过的证据（不需要截图也能断言）。
+- 截图：`artifacts/guild_create_20261115.png` = `公会大厅` 全景（公告宣言、
+  公会名 `pkqunion`、`成员：1/20`、`等级 0/72800`、本区/世界排名 `--`）。
+
+### 12.4 持久化（冷启动 + 服务端重启）
+
+`pkill -f "pkq-server --port 12381"` 再 `bash tools/m5_launch.sh`（约 2 分钟）之后，
+**客户端加载时就自己发 0x3405**，服务端回：
+
+```
+[world] family info role=1 guild=1 name=pkqunion members=1 out=164B
+```
+
+再点主城 `公会` 直接进 `公会大厅`（不再是 `加入公会` 列表页），底部还是 `pkqunion` /
+`成员：1/20`。这就是「`LoadGuilds` 从 `guild`/`guild_member` 读回来、`noUnion=0` 分支
+活了」的直接证据。
+
+### 12.5 断言
+
+`vertical_slice` 加 **28r+**：创建前后各读一次 `cs_role_info` 的钻石（第 10 字段
+`setGold`），断言 `after == before - 300` —— 面板发的是钻石支付，而以前的断言只看
+回包行，钱包扣没扣没人管。**246 ×2**（真机这一刀本身没有服务端改动，`persistence_check`
+仍是 178，阶段 42/43 已经覆盖创建 → 落库 → SIGKILL → 解散）。
+
+### 12.6 这一刀之后仍未做（都不阻塞 L2）
+
+- 捐献 / 申请审批 / 踢人 / 公会战：单机服没有第二个人，申请列表恒空（§8.3 不变）。
+- 公会等级经验：`xml/union/union_level_exp` 只有 level 1 一行，所以 `等级 0/72800`
+  永远不动；`公会科技` / `阿努比斯之门` / `最强公会赛` / `公会副本` / `公会商店`
+  五个入口点击后都只有 stub 或空回包。
+- 成员页：点左侧 `成员` 时客户端发的是 `cs_family_impeach_list` 0x344c（弹劾申请），
+  没做；`0x3445` 本身已有真实现（28s）。

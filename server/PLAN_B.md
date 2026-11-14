@@ -156,6 +156,17 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 > 会话结束的固定动作：更新本表 + `HANDOFF_NEXT.md` §1/§5/§8 + `NEXT_STEP.md` 追加证据；
 > 新模块写 `Mxx_*.md` 规格（本路线图只做索引，不塞细节）。
 
+| 2026-11-15 | 4 | **公会 L2 收口（清债，服务端零改动）**：在主城 `公会` → `创建公会` → `pkqunion` → `创建`
+里把 `0x33fb` 跑通：日志 `family create role=1 guild=1 name=pkqunion pay=diamond`、
+库 `guild`/`guild_member` 各一行、钻石 `18382 → 18082`（−300 且金币不动，因为面板永远发
+`payWithDiamond=true`），客户端自己切到 `公会大厅`（`成员：1/20`，截图
+`artifacts/guild_create_20261115.png`）；冷启动 + 服务端重启后 `0x3405` 直接回
+`noUnion=0`。两个卡点都在真机侧：SDK 的红包**原生**浮层（`android.R.id.content` 子 2，
+[351,814]-[729,1539]）盖住名字框与 `创建`，点它会拉用户中心 webview、关回来后这一会话
+不再发包（工具 `tools/frida_hide_sdk_popup.py`）；以及 `PKQTEST` 里的 `test` 命中客户端
+`xml/dirtyword_new.xb`（292,393 行）→ `20000094`。vs **246 ×2**（新增 28r+：钻石 −300）/ pc 178 |
+见 `git log` | 23 | 23–42 |
+
 ---
 
 ## 6. 风险与预案

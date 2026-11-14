@@ -9567,3 +9567,71 @@ t+14.1s 600/3000
 wait 里。所以那是**宿主机的锅**，不是服务端：断言窗口从 8 s×2 放宽到 25 s×2
 （`karos_idle_update(timeout=25.0)`，两次都先 drain 再等），并且在 HANDOFF 里提醒
 「跑基线时别开模拟器」。诊断用的四个 `HB` 计时器已全部删除。
+
+## 2026-11-15 公会创建：原面板真机闭环（`0x33fb`）
+
+`M24` §7 第 1 条留的欠账是「创建页能开、输入框能输、提交没点通」。这一刀证明了
+**服务端一行不用改**，卡点全在真机侧。规格 `M24_GUILD_PLANE.md` §12。
+
+### 卡点一：SDK 红包浮层是原生视图，盖住弹窗中央
+
+- 主城点开 `公会`（`(888,1722)`；`(888,1746)` 点不到）→ `加入公会`
+  （`TK_LayerCreateUnionList`，客户端发 0x3409 + 0x33f9）→ `创建公会` `(123,395)`
+  → 弹窗出现，但中间被一张红色「幸运红包」图压住。
+- 那张图不是 cocos 画的：`adb shell uiautomator dump` 里它是
+  `android.R.id.content` 的第 2 个子 `FrameLayout`（`[351,814]-[729,1539]`，窗口坐标
+  `top=669`），里面只有一个可点 `ImageView`（`立即领取`），没有关闭按钮。
+- 点 `立即领取` 会拉起 `GameSliderBarActivityV2`（用户中心 webview，我们的 stub 回
+  `local user center stub`）。**用 `qg_btn_sliderbar_v2_close`（`(540,1069)`）关回来之后，
+  客户端 socket 重连了但不会再发 `cs_account_login`**：日志变成一串
+  `session 22/23/24… cmd=0x271d`，之后所有点击都不发包（就是 §8 那条老坑的一个新入口）。
+- 解决：`tools/frida_hide_sdk_popup.py`，在 UI 线程上对那颗子视图
+  `setVisibility(GONE)`（`Java.scheduleOnMainThread` + `Java.retain`）。之后弹窗中央
+  露出来：名字框 `(540,1190)`、`钻石 x 300`、`创建` `(470,1400)`
+  （右半被「光环助手」浮标盖住，只能点左半）。
+
+### 卡点二：`PKQTEST` 被客户端敏感词表拦掉（20000094）
+
+- 名字填 `PKQTEST`、点 `创建`，服务端一条 `0x33fb` 都没有。真机 hook
+  `TK_LayerUnionCreate::onCreateClick @0x1e53f84`（runtime `-0x100000` = `0x1d53f84`）
+  跳动，再 hook `FUN_0232a5e4`（text id 取文本的唯一入口）看到它依次问
+  `PKQTEST` → `20000094`（`language_zh.ini`：**名字含有敏感字符**）→ 函数早就 return 了。
+- 词表在 `xml/dirtyword_new.xb`（AES 流，`reverse/work/decoded_xb/xml/dirtyword_new`
+  共 **292,393** 行）：`test` 就是其中一行，所以 `PKQTEST` 必挂；`abc`/`hello`
+  里的 `bc`/`l` 也在表里。换成 `pkqunion` 一次过。
+- 顺手排除了「按钮没接 CCB」：`assets/ccbfiles/gui_union_creat.ccbi` 的字符串表只有
+  `onCreateClick` / `onCloseClick` / `m_pUnionName` / `m_pNeedGold`，选择器就是
+  `onCreateClick`；往下是 `TK_UnionManager::cs_family_create @0x1f8fbac`。
+
+### 真机读数
+
+```
+[world] family create role=1 guild=1 name=pkqunion pay=diamond
+[net] session 48 cmd=0x33fb in=11B -> out=164B
+```
+
+- 库：`guild=(1,pkqunion,level 1,owner_role 1,vsh11106)`、`guild_member=(1,1,vsh11106,title 1)`。
+- 钻石 `18382 → 18082`（−300），金币 `2614615` 不动 —— 面板发的是 `payWithDiamond=true`
+  （`onCreateClick` 只拿 `getNeedGold` 跟钱包比，永远传 `true`）。
+- 客户端收到 status 0 之后自己发 `cs_family_worship_limit` 0x3443 / `cs_family_worship_info`
+  0x343e（`TK_LayerUnionCreate::onServerMsgRecv` 的 status==0 分支），然后切到
+  `TK_LayerUnionMain`：**公会大厅**、底部 `pkqunion`、`成员：1/20`、`等级 0/72800`、
+  本区/世界排名 `--`。截图 `artifacts/guild_create_20261115.png`。
+- 持久化：`pkill -f "pkq-server --port 12381"` + `bash tools/m5_launch.sh`（约 2 分钟）后，
+  客户端加载时自己发 0x3405，服务端回
+  `[world] family info role=1 guild=1 name=pkqunion members=1 out=164B`
+  （`noUnion=0` 分支），点公会直接进大厅，不再是加入列表。
+
+### 断言与基线
+
+- `vertical_slice` 新增 **28r+**：创建前后各读一次 `cs_role_info` 的钻石（第 10 字段
+  `setGold`），断言 `after == before - 300`（以前只看回包行，钱包扣没扣没人管）。
+  **245 → 246 ×2**；`persistence_check` 不变（178，阶段 42/43 已覆盖创建→落库→SIGKILL→解散）。
+- 本轮唯一的新工具：`tools/frida_hide_sdk_popup.py`。
+
+### 环境提醒
+
+- 基线（build / self-test / ctest / vs / pc）**不要开模拟器**：这一轮开着模拟器跑 vs 时
+  `vm.swapusage` 已经 3.4 GB 满，世界 tick 被换页拖到 20 s 级（见上一节）。
+- `frida_ui_text.py --nodes` 在主城给 `公会` 算的是 `(889,1599)`，实际可点带在
+  `1700–1740`（y 偏约 120）；找坐标信截图 + `uiautomator dump`。
