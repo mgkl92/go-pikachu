@@ -514,6 +514,7 @@ SC_KAROS_UPDATE = 0x39EC
 KAROS_MOVE_OK = 0
 KAROS_MOVE_REFUSED = 3
 KAROS_MOVE_MINE = 3
+KAROS_ORPHAN_MINE = 4  # 阿努比斯: flown to by the no-arrival-frame step
 KAROS_GAS_PER_SECOND = 50
 # The `fly` byte of a PM_Carlos_Player row is the aircraft template id of
 # xml/item/megaaircraft.xml (1 = 滑翔机, speed 60), never a flight flag: the client
@@ -793,6 +794,28 @@ class Client:
         """Fire-and-forget: a few commands expect no reply (e.g. 0x2798)."""
         body = bytes([0]) + struct.pack(">H", cmd) + payload
         self.sock.sendall(struct.pack(">H", 2 + len(body)) + body)
+
+    def read_push(self, cmd: int, timeout: float = 3.0) -> "Response | None":
+        """Read frames that arrive without a request (server-timed pushes).
+
+        Every other push in this protocol is written right behind the reply that
+triggered it, which is why call() can just buffer whatever is not its own
+        answer. A frame the server decides to send on its own clock (the 飞机 war
+        map's 0x39EC while a plane collects) never has a request to ride, so it has
+        to be read off the socket directly.
+        """
+        previous = self.sock.gettimeout()
+        self.sock.settimeout(timeout)
+        try:
+            while True:
+                response = self._read_response()
+                if response.cmd == cmd:
+                    return response
+                self.pushes.append(response)
+        except socket.timeout:
+            return None
+        finally:
+            self.sock.settimeout(previous)
 
     def call(self, cmd: int, payload: bytes = b"") -> dict:
         body = bytes([0]) + struct.pack(">H", cmd) + payload
@@ -5277,7 +5300,13 @@ def run(port: int, account: str) -> bool:
         and len(moving_update["players"]) == 1
         and moving_update["players"][0]["roleID"] == role_id
         and moving_update["players"][0]["targetID"] == KAROS_MOVE_MINE
-        and moving_update["mines"] == [],
+        # 0x39EC replaces the manager's row arrays instead of patching them, so the
+        # frame always repeats the whole board: five mines in table order, and the one
+        # we are flying to is not ours yet.
+        and [m["targID"] for m in moving_update["mines"]]
+        == [s_[0] for s_ in KAROS_MINE_SPOTS]
+        and all(m["owner"] != KAROS_OWNER_MINE for m in moving_update["mines"]
+                if m["targID"] == KAROS_MOVE_MINE),
         f"status={move_status} plane={moving_plane} update={moving_update}")
 
     # 28z'. Arrival. PM_NodeKarosAirCraft::ticktime fires cs_carlos_mine_detail 0x39e2
@@ -5328,8 +5357,10 @@ def run(port: int, account: str) -> bool:
         and (landed["startX"], landed["startY"]) == (target_spot[1], target_spot[2])
         and (landed["endX"], landed["endY"]) == (target_spot[1], target_spot[2])
         and landed_update is not None and landed_update["done"]
-        and [m["targID"] for m in landed_update["mines"]] == [KAROS_MOVE_MINE]
-        and landed_update["mines"][0]["owner"] == KAROS_OWNER_MINE
+        and [m["targID"] for m in landed_update["mines"]]
+        == [s_[0] for s_ in KAROS_MINE_SPOTS]
+        and [m["targID"] for m in landed_update["mines"]
+             if m["owner"] == KAROS_OWNER_MINE] == [KAROS_MOVE_MINE]
         and at_mine is not None and at_mine["owner"] == KAROS_OWNER_MINE
         and at_mine["ownSec"] > 0,
         f"plane={landed} update={landed_update} mine={at_mine}")
@@ -5343,6 +5374,42 @@ def run(port: int, account: str) -> bool:
         mined is not None and mined["aGas"] >= KAROS_GAS_PER_SECOND * KAROS_COLLECT_WAIT
         and mined["gas"] == KAROS_MINE_GAS and mined["ownSec"] > 0,
         f"mine={mined}")
+
+    # 28z'''. The 资源 bar at the top of the war map is summed client-side from the
+    # mine rows PM_KarosManager already holds (PM_LayerKarosMain::tikctime ->
+    # PM_Carlos_Mine::getAGas), and a parked plane leaves the socket silent - the
+    # client has no poll command for it (cs_carlos_ownMine 0x39ea is the 抢夺 panel's
+    # click, not a timer). So the server re-announces the board by itself, once per
+    # wall-clock second: stay idle for a while, then send a request that queues no
+    # karos frames of its own and read what arrived in the meantime.
+    def karos_idle_updates(wait: float) -> list:
+        time.sleep(wait)
+        client.pushes.clear()
+        client.call(CMD_VERSION)
+        return [read_karos_update(frame.payload) for frame in client.pushes
+                if frame.cmd == SC_KAROS_UPDATE]
+
+    idle_a = karos_idle_updates(2.5)
+    idle_b = karos_idle_updates(2.5)
+    last_a = idle_a[-1] if idle_a else None
+    last_b = idle_b[-1] if idle_b else None
+    mine_a = next((m for m in last_a["mines"] if m["targID"] == KAROS_MOVE_MINE),
+                  None) if last_a is not None else None
+    mine_b = next((m for m in last_b["mines"] if m["targID"] == KAROS_MOVE_MINE),
+                  None) if last_b is not None else None
+    failures += not step(
+        "a collecting plane is re-announced by the server without any request",
+        bool(idle_a) and bool(idle_b)
+        and all(frame["done"] and len(frame["players"]) == 1
+                and len(frame["mines"]) == len(KAROS_MINE_SPOTS)
+                for frame in idle_a + idle_b)
+        and mine_a is not None and mine_b is not None
+        and mine_a["owner"] == KAROS_OWNER_MINE
+        and mine_b["owner"] == KAROS_OWNER_MINE
+        and mine_b["aGas"] > mine_a["aGas"]
+        and mine_b["aGas"] <= KAROS_MINE_GAS
+        and mine_b["ownSec"] > 0,
+        f"ticks={len(idle_a)}/{len(idle_b)} mine1={mine_a} mine2={mine_b}")
 
     # 28z''. cs_carlos_mov_stop 0x39f1 (empty) -> 0x39f2 (empty, the client's parser
     # is a stub): the plane stays where it is and stops collecting.
@@ -5359,6 +5426,28 @@ def run(port: int, account: str) -> bool:
         and stopped["fly"] == KAROS_AIRCRAFT_ID and stopped["targetID"] == 0
         and (stopped["startX"], stopped["startY"]) == (target_spot[1], target_spot[2]),
         f"reply={stop.payload!r} plane={stopped}")
+
+    # 28z''''. The client's only arrival signal is PM_NodeKarosAirCraft::ticktime's
+    # cs_carlos_mine_detail 0x39e2, and that node stops ticking as soon as the war
+    # layer goes away (or the frame is lost), which used to leave the plane circling a
+    # mine it had already reached. The server knows when the hop was due, so flying
+    # somewhere and never sending 0x39e2 must still end with the mine captured.
+    orphan_spot = [s_ for s_ in KAROS_MINE_SPOTS if s_[0] == KAROS_ORPHAN_MINE][0]
+    orphan_move = Reader(client.call(CMD_KAROS_MOVE,
+                                     struct.pack(">B", KAROS_ORPHAN_MINE)).payload).u8()
+    orphan_updates = karos_idle_updates(KAROS_TRAVEL_WAIT + 2.5)
+    orphan_mine = None
+    if orphan_updates:
+        orphan_mine = [m for m in orphan_updates[-1]["mines"]
+                       if m["targID"] == KAROS_ORPHAN_MINE]
+        orphan_mine = orphan_mine[0] if orphan_mine else None
+    failures += not step(
+        "a hop the client never closes lands on the server's own clock",
+        orphan_move == KAROS_MOVE_OK and orphan_mine is not None
+        and orphan_mine["owner"] == KAROS_OWNER_MINE
+        and orphan_mine["ownSec"] > 0,
+        f"move={orphan_move} spot={orphan_spot} ticks={len(orphan_updates)} "
+        f"mine={orphan_mine}")
 
     unrequest = Reader(client.call(CMD_KAROS_UNREQUEST).payload)
     unrequest_status = unrequest.u8()

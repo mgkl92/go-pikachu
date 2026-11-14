@@ -966,6 +966,7 @@ void World::CloseSession(uint64_t session_id) {
   sessions_.erase(it);
   pushes_.erase(session_id);
   pre_pushes_.erase(session_id);
+  timed_pushes_.erase(session_id);
 }
 
 std::vector<uint8_t> World::Submit(uint64_t session_id, uint16_t cmd,
@@ -1003,6 +1004,16 @@ void World::QueuePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> pa
   frame.cmd = cmd;
   frame.payload = std::move(payload);
   pushes_[session_id].push_back(std::move(frame));
+}
+
+void World::AttachTimedPush(uint64_t session_id, TimedPushWriter writer) {
+  std::lock_guard<std::mutex> guard(mutex_);
+  // Only a session the IO thread already opened can take timed frames: the id is
+  // the connection's, and a closed session must not resurrect an entry here.
+  if (sessions_.find(session_id) == sessions_.end()) return;
+  timed_pushes_[session_id] = std::move(writer);
+  std::printf("[world] timed push attached to session %llu\n",
+              static_cast<unsigned long long>(session_id));
 }
 
 void World::QueuePrePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> payload) {
@@ -1117,6 +1128,14 @@ void World::TickLoop() {
     }
 
     ++tick_;
+    // Wall clock, not a tick modulus: this loop runs at 20 TPS only when the host
+    // is idle (the emulator alone keeps it near 10), and the mine's gas is a
+    // function of real seconds, so the re-announce rate must not follow the loop.
+    const int64_t wall_now = static_cast<int64_t>(std::time(nullptr));
+    if (wall_now != last_karos_push_) {
+      last_karos_push_ = wall_now;
+      PushKarosCollectionTick();
+    }
     {
       std::lock_guard<std::mutex> guard(mutex_);
       const int64_t now = static_cast<int64_t>(std::time(nullptr));
@@ -7018,29 +7037,102 @@ void World::PushKarosSelf(SessionState* session) {
   QueuePush(session->id, kScKarosSelf, body.raw());
 }
 
+// sc_carlos_update 0x39ec clears both of PM_KarosManager's row arrays
+// (CCArray::removeAllObjects on +0x128 players and +0x130 mines) before it re-adds
+// what the frame carries, so a partial body does not patch one row - it deletes the
+// rest of the map's state. Every 0x39ec this server sends therefore repeats the
+// whole board: my plane plus all five mines.
+std::vector<uint8_t> World::KarosUpdateBody(Role& role, uint32_t now) {
+  const KarosPlaneState& plane = KarosPlane(role);
+  const KarosMineSpot* spot = FindKarosSpot(plane.target);
+  Role::KarosState& state = role.KarosToday(LocalDay(static_cast<int64_t>(now)));
+  SerBuffer body;
+  body.WriteU16(1);  // players: me, so the layer calls upDatePlane()
+  body.WriteU32(static_cast<uint32_t>(role.id));
+  body.WriteU32(1);
+  WriteCarlosPlayerPart(&body, *catalog_, role, plane.x, plane.y,
+                        spot == nullptr ? plane.x : spot->x,
+                        spot == nullptr ? plane.y : spot->y, plane.target, now);
+  body.WriteU16(static_cast<uint16_t>(kKarosMineSpots.size()));
+  for (const KarosMineSpot& mine : kKarosMineSpots) {
+    const bool ours = state.mine != 0 && state.mine == mine.targ_id;
+    const uint32_t gas = ours && plane.at_mine == mine.targ_id
+                             ? KarosCollected(plane, mine.targ_id, now)
+                             : 0;
+    body.WriteU8(mine.targ_id);
+    WriteCarlosMinePart(&body, ours, gas, ours ? state.mine_until : 0);
+  }
+  return body.raw();
+}
+
 void World::PushKarosUpdate(SessionState* session) {
   Role* role = RoleOf(session);
   if (role == nullptr) return;
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
-  const KarosPlaneState& plane = KarosPlane(*role);
-  const KarosMineSpot* spot = FindKarosSpot(plane.target);
-  SerBuffer body;
-  body.WriteU16(1);  // players: me, so the layer calls upDatePlane()
-  body.WriteU32(static_cast<uint32_t>(role->id));
-  body.WriteU32(1);
-  WriteCarlosPlayerPart(&body, *catalog_, *role, plane.x, plane.y,
-                        spot == nullptr ? plane.x : spot->x,
-                        spot == nullptr ? plane.y : spot->y, plane.target, now);
-  if (plane.at_mine != 0) {
-    Role::KarosState& state = role->KarosToday(LocalDay(static_cast<int64_t>(now)));
-    body.WriteU16(1);
-    body.WriteU8(plane.at_mine);
-    WriteCarlosMinePart(&body, true, KarosCollected(plane, plane.at_mine, now),
-                        state.mine == plane.at_mine ? state.mine_until : 0);
-  } else {
-    body.WriteU16(0);
+  QueuePush(session->id, kScKarosUpdate, KarosUpdateBody(*role, now));
+}
+
+void World::PushKarosCollectionTick() {
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  // Frames are built under mutex_ and written outside it: a write can block on a
+  // full socket, and the tick loop must not hold the world lock while it does.
+  std::vector<std::pair<TimedPushWriter, std::vector<uint8_t>>> outgoing;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    for (auto& [session_id, session] : sessions_) {
+      const auto writer_it = timed_pushes_.find(session_id);
+      if (writer_it == timed_pushes_.end() || !writer_it->second) continue;
+      Role* role = RoleOf(&session);
+      if (role == nullptr) continue;
+      // Do not create plane state here: a role that never entered the war map has
+      // nothing to announce, and KarosPlane() would give it a session entry.
+      const auto plane_it = karos_planes_.find(role->id);
+      if (plane_it == karos_planes_.end()) continue;
+      KarosPlaneState& plane = plane_it->second;
+      // A hop the client never closed lands here. The only arrival signal the client
+      // sends is PM_NodeKarosAirCraft::ticktime -> cs_carlos_mine_detail 0x39e2, and
+      // that node stops ticking once the war layer is torn down (or the packet is
+      // lost), which used to leave the plane circling a mine it had already reached.
+      // The server knows when the hop was due, so it finishes it itself.
+      if (plane.at_mine == 0 && plane.arrive_at != 0 && now >= plane.arrive_at) {
+        (void)KarosArriveIfDue(role, now);
+      }
+      if (plane.at_mine == 0) continue;
+      const uint8_t mine_id = plane.at_mine;
+      Role::KarosState& state = role->KarosToday(LocalDay(static_cast<int64_t>(now)));
+      // The 60 s window is what makes a capture real. Once it is over (or the day
+      // rolled over, or an attack took the mine) the plane no longer holds it, so
+      // the row goes back to free whether or not the client ever asks again.
+      const bool expired = state.mine != mine_id || state.mine_until <= now;
+      if (expired) {
+        plane.at_mine = 0;
+        plane.arrived_at = 0;
+        if (state.mine == mine_id) {
+          state.mine = 0;
+          state.mine_until = 0;
+          role->karos_dirty = true;
+        }
+      } else if (KarosCollected(plane, mine_id, now) >= kKarosMineGas) {
+        continue;  // full: the rows stopped changing
+      }
+      const uint32_t gas = expired ? 0 : KarosCollected(plane, mine_id, now);
+      // The tick runs every second, so only every tenth second (and each expiry) gets
+      // a line - a line per second would bury everything else in the log.
+      if (expired || gas % (kKarosGasPerSecond * 10) == 0) {
+        std::printf("[world] karos collect push role=%lld mine=%u gas=%u expired=%d\n",
+                    static_cast<long long>(role->id), mine_id, gas, expired ? 1 : 0);
+      }
+      outgoing.emplace_back(writer_it->second, KarosUpdateBody(*role, now));
+    }
   }
-  QueuePush(session->id, kScKarosUpdate, body.raw());
+  for (auto& [writer, payload] : outgoing) {
+    Frame frame;
+    frame.cmd = kScKarosUpdate;
+    frame.payload = std::move(payload);
+    // A dead socket makes the writer return false; it keeps returning false, and
+    // CloseSession drops the entry when the IO thread notices the peer is gone.
+    (void)writer(EncodeResponseFrame(frame));
+  }
 }
 
 void World::OnKarosWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

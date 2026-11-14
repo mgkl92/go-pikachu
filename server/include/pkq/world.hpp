@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -1555,6 +1556,19 @@ class World {
   // five-island 0x3a12 snapshot for that panel has to arrive first.
   std::vector<Frame> TakePrePushes(uint64_t session_id);
 
+  // Frames that have to leave on the server's own clock. TakePushes only reaches
+  // the wire when the client sends the next request, which is fine for everything
+  // the client then asks about - but the 飞机 war map is not one of those: once a
+  // plane sits on a mine the client sends nothing at all, and PM_LayerKarosMain's
+  // 资源 bar is summed from the mine rows the manager already holds
+  // (PM_LayerKarosMain::tikctime -> PM_Carlos_Mine::getAGas), so the bar only moves
+  // if 0x39EC is pushed. The IO thread installs a writer that goes through the same
+  // per-session lock as its replies, so a timed frame never splits another frame.
+  // The writer returns false once the socket is gone; the session then stops
+  // receiving timed frames.
+  using TimedPushWriter = std::function<bool(const std::vector<uint8_t>& frame)>;
+  void AttachTimedPush(uint64_t session_id, TimedPushWriter writer);
+
   void OpenSession(uint64_t session_id, std::string peer);
   void CloseSession(uint64_t session_id);
 
@@ -1717,6 +1731,14 @@ class World {
   KarosPlaneState& KarosPlane(const Role& role);
   void PushKarosSelf(SessionState* session);
   void PushKarosUpdate(SessionState* session);
+  // The full 0x39EC body: my plane plus every mine row. 0x39ec replaces both of
+  // PM_KarosManager's row arrays instead of patching them, so a caller can never
+  // send a subset (see the definition).
+  std::vector<uint8_t> KarosUpdateBody(Role& role, uint32_t now);
+  // Called from the tick loop once a second: re-announces every collecting mine
+  // (0x39EC) so the war map's 资源 bar and collection ring follow the server clock
+  // without the client asking, and drops a capture whose 60 s window is over.
+  void PushKarosCollectionTick();
   void OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -1875,6 +1897,10 @@ class World {
   std::unordered_map<uint64_t, SessionState> sessions_;
   std::unordered_map<uint64_t, std::vector<Frame>> pushes_;
   std::unordered_map<uint64_t, std::vector<Frame>> pre_pushes_;
+  std::unordered_map<uint64_t, TimedPushWriter> timed_pushes_;
+  // Unix second of the last karos collection push, so a collecting plane is
+  // re-announced once per real second whatever rate the tick loop manages.
+  int64_t last_karos_push_ = 0;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
   // World-boss leaderboard. The name is captured when the role fights because
   // an idle role is no longer in roles_, and 0x307D has to name every row.

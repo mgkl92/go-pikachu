@@ -3733,13 +3733,41 @@ def main() -> int:
             and len(arrival_ack.payload) == 0
             and landed is not None and landed["fly"] == KAROS_AIRCRAFT_ID
             and (landed["startX"], landed["startY"]) == (target_spot[1], target_spot[2])
-            and [m["targID"] for m in landed_mines] == [KAROS_MOVE_MINE]
-            and landed_mines[0]["owner"] == KAROS_OWNER_MINE
+            and [m["targID"] for m in landed_mines] == [s_[0] for s_ in KAROS_MINE_SPOTS]
+            and [m["targID"] for m in landed_mines
+                 if m["owner"] == KAROS_OWNER_MINE] == [KAROS_MOVE_MINE]
             and mined is not None and mined["owner"] == KAROS_OWNER_MINE
             and mined["aGas"] >= KAROS_GAS_PER_SECOND * KAROS_COLLECT_WAIT
             and mined["ownSec"] > 0,
             f"move={move} moving={moving} landed={landed} "
             f"mines={landed_mines} mined={mined}")
+
+        # The war map's 资源 bar is summed client-side from the mine rows the
+        # manager already holds, and a parked plane sends nothing: the server has to
+        # re-announce the board on its own clock, otherwise the bar never moves. The
+        # window has to outlast one wall-clock second plus a slow tick loop.
+        def idle_updates(wait: float) -> list:
+            time.sleep(wait)
+            client.pushes.clear()
+            client.call(CMD_VERSION)
+            return [read_karos_update(frame.payload) for frame in client.pushes
+                    if frame.cmd == SC_KAROS_UPDATE]
+
+        idle_a = idle_updates(2.5)
+        idle_b = idle_updates(2.5)
+        idle_mine_a = next((m for frame in idle_a[-1:] for m in frame["mines"]
+                            if m["targID"] == KAROS_MOVE_MINE), None)
+        idle_mine_b = next((m for frame in idle_b[-1:] for m in frame["mines"]
+                            if m["targID"] == KAROS_MOVE_MINE), None)
+        failures += not step(
+            "a collecting mine is re-announced without a request and keeps filling",
+            bool(idle_a) and bool(idle_b)
+            and idle_mine_a is not None and idle_mine_b is not None
+            and idle_mine_a["owner"] == KAROS_OWNER_MINE
+            and idle_mine_b["owner"] == KAROS_OWNER_MINE
+            and idle_mine_b["aGas"] > idle_mine_a["aGas"],
+            f"ticks={len(idle_a)}/{len(idle_b)} "
+            f"mine {idle_mine_a} -> {idle_mine_b}")
 
         con = sqlite3.connect(args.db)
         stored_karos = con.execute(

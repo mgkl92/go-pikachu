@@ -358,8 +358,27 @@ vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它）；主城按
 - 工具：`tools/frida_goto_plane.py`（`PM_FunctionManager::goFunction(0x2c4)` 开飞机页）、
   `tools/frida_karos_send.py`（客户端里发任意 karos 帧）。进战场的两条真路径见
   `M24` §9.4，真机「进入战场」按钮点不动。
-- 还没做：`0x39e6 mov`（移动/到达）、点矿的 `mine_detail`、`0x39f1` 推送、
-  `0x3a08` 飞机技能、`0x39d3` 升级飞机；`nowGas/aGas` 恒 0 所以资源条不动。
+- 还没做：`0x3a08` 飞机技能、`0x39d3` 升级飞机（`0x39e6`/`mine_detail`/`0x39ec`
+  已在切片 4–5 落地，见下节）。
+
+**M24 切片 5（资源条会涨 + 自动落地，2026-11-14，schema 不变）**：规格 `M24` §11，
+断言 vs 28z/28z'''/28z''''、pc 阶段 43；截图 `artifacts/karos_plane_fly_20261114.png`
+（空中）、`artifacts/karos_hud_gas_20261114.png`（`资源：650/3000`）。
+
+- **资源条不动的真因**：`PM_LayerKarosMain::tikctime` 只是把 `PM_Carlos_Mine::getAGas()`
+  求和画上去，飞机停在矿上之后客户端**一条命令都不发**（`0x39ea` 是
+  `PM_LayerKarosRab::onRabClick` 的点击，切片 4 写的「3 s 轮询」是错的；心跳 0x271d 要
+  10 s，而且 `QueuePush` 只有下一个请求回来才冲刷）。所以 `0x39ec` 必须服务端按秒推——
+  这是本仓库第一个**异步**推送：`World::AttachTimedPush(session, writer)`，写帧走每条连接
+  那把 `write_lock`，`WriteTimed()` 用 `MSG_DONTWAIT`（对端不读就丢这一帧，绝不卡世界 tick）。
+- **0x39ec 必须发整张盘**：`sc_carlos_update @0x14126b0` 开头就是
+  `CCArray::removeAllObjects(+0x128)` / `(+0x130)`，只发跟自己有关的那一行等于把其余矿
+  从 manager 数组里摘掉。现在统一走 `World::KarosUpdateBody()`：我 + 五座矿。
+- **到点自己落地**：`KarosArriveIfDue()` 原来只被 0x39e2/0x39ea 调，战场 30 分钟窗口一过
+  客户端 tick 就停、0x39e2 永远不来（真机就是这样卡住一晚）。现在采集 tick 每秒自己补一次。
+- 判据：真机 `[world] karos collect push ... gas=500 ... 2950 ... expired=1`，
+  `tools/frida_karos_mines.py` 读 manager 得 `owner=1 aGas=500`，
+  截图 `资源：0/3000 → 650/3000 → 0/3000`。
 
 ---
 
@@ -459,8 +478,12 @@ vs **218 ×2** / pc **166**；真机上五条写命令都真的改了库：
 `xml/item/megaaircraft.xml` 的飞机模板 id（发 0 会崩在
 `PM_NodeKarosAirCraft::setTemplete`），以及 0x39e0 的 players 表必须包含自己那架
 （`PM_LayerKarosMain::init` 先按表建节点、再按 key 标「我方」）。
-vs **240 ×2** / pc **174**。**欠账**：「我方飞机精灵真的出现在图上并飞过去」还没在本轮
-真机复现（模拟器启动连续 ANR + 红包广告挡在 loading 前），下次上真机第一件事补这张图。
+vs **240 ×2** / pc **174**。切片 5（2026-11-14）把两张欠账一起补了：真机**已复现**「我方
+飞机精灵出现在图上并飞过去」，而且发现并修好了真 bug——飞机停在矿上之后客户端**一条命令都
+不发**（`0x39ea` 是面板点击，不是定时器），所以顶上那条 `资源：x/3000` 永远是 0。现在服务端
+按墙钟每秒推一次 `0x39ec`（**整张盘**：我 + 五座矿，因为 `sc_carlos_update` 开头就把
+manager 的 players/mines 两个数组全清掉），并且飞机到点**不需要客户端吭声**也能落地采集。
+vs **242 ×2** / pc **175**；细节与真机读数见 `M24_GUILD_PLANE.md` §11。
 
 模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
 `type=401` 的图标），把 `homeland_build` 的 server type 2 升到 1 后建筑亮起，
@@ -511,12 +534,12 @@ vs **240 ×2** / pc **174**。**欠账**：「我方飞机精灵真的出现在�
    奖励尾巴（收获弹窗）、0x4ef1 地块解锁（**要先改 get_info 的下发形状**，见 `M22` §4.1）、
    朋友家园 0x4eef/0x4f04、合成 0x4f05/0x4f09/0x4f0b、守护精灵与交配 0x4ef9/0x4efb。
 4. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
-5. ~~M24 公会/飞机~~ **2026-11-13 切片 2+3 已完成**：公会落库（v33 `guild` /
+5. ~~M24 公会/飞机~~ **2026-11-14 切片 2–5 已完成**：公会落库（v33 `guild` /
    `guild_member`，七条 `cs_family_*`）+ 飞机状态机（v34 `karos`，`0x39d1/0x39e8/0x39ff`），
-   vs **232 ×2** / pc **172**，规格 `M24` §8。剩下的两条都是**入口与深度**，不再是帧：
-   (a) 真机点公会创建页（`TK_LayerCreateUnionList` 能开，输入框能输，提交还没点通）；
-   ~~飞机战场~~ **2026-11-13 已真机打开**（`PM_LayerKarosMain` + 5 座矿 + 资源 0/3000，
-   `M24` §9）；(b) 飞机移动/矿详情/技能（`0x39e6`/`mine_detail`/`0x3a08`）。
+   vs **242 ×2** / pc **175**，规格 `M24` §8–§11。飞机线已收口：真机 `PM_LayerKarosMain`
+   里飞机精灵飞过去、落地占矿、`资源：x/3000` 按秒涨、60 s 到点回落。剩下两条都是**入口与
+   深度**，不再是帧：(a) 真机点公会创建页（`TK_LayerCreateUnionList` 能开，输入框能输，
+   提交还没点通）；(b) 飞机技能/升级（`0x3a08`/`0x39d3`，协议可先做）。
    龙穴面板仍是客户端入口债（`M24` §4），**别用 0x3a23 强开**。
 
 家园与龙穴都已收口（`M22` §4.2 / `M23` §5.3），公会/飞机在协议层也收口了；

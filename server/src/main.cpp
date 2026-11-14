@@ -65,6 +65,28 @@ bool WriteExactly(int fd, const uint8_t* buffer, size_t size) {
   return true;
 }
 
+// A server-timed frame (see World::AttachTimedPush) is written from the world tick,
+// so it must never park the whole server on one client that stopped reading. Try
+// once without blocking and drop the frame when the socket takes nothing - the next
+// second sends a fresh one anyway. A partial write still finishes through the
+// blocking path, because half a frame desynchronises the client's parser.
+bool WriteTimed(int fd, const uint8_t* buffer, size_t size) {
+  size_t done = 0;
+  while (done < size) {
+    const ssize_t put = ::send(fd, buffer + done, size - done, MSG_DONTWAIT);
+    if (put > 0) {
+      done += static_cast<size_t>(put);
+      continue;
+    }
+    if (put < 0 && errno == EINTR) continue;
+    if (put < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      return done == 0 ? true : WriteExactly(fd, buffer + done, size - done);
+    }
+    return false;
+  }
+  return true;
+}
+
 std::string MakeToken(const std::string& seed) {
   std::random_device device;
   std::mt19937_64 rng(device() ^ std::hash<std::string>{}(seed));
@@ -245,34 +267,65 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
   std::vector<uint8_t> packet;
   bool first_packet = true;
 
+  // One lock per socket, shared by the reply path here and by the tick loop's
+  // timed pushes (World::AttachTimedPush): the client reads with several recv
+  // threads on the same fd, so a frame that got written in two halves would be
+  // shredded. A dead peer makes every later write fail fast instead of blocking
+  // the tick thread on a full buffer.
+  auto write_lock = std::make_shared<std::mutex>();
+  auto write_dead = std::make_shared<std::atomic<bool>>(false);
+  auto write_all = [fd, write_dead](const uint8_t* data, size_t size) {
+    if (write_dead->load()) return false;
+    if (!WriteExactly(fd, data, size)) {
+      write_dead->store(true);
+      return false;
+    }
+    return true;
+  };
+  auto write_timed = [fd, write_lock, write_dead](const uint8_t* data, size_t size) {
+    std::lock_guard<std::mutex> guard(*write_lock);
+    if (write_dead->load()) return false;
+    if (!WriteTimed(fd, data, size)) {
+      write_dead->store(true);
+      return false;
+    }
+    return true;
+  };
+
   // Server-initiated frames queued by a handler (0x2984 full bag, 0x296D item
   // equipment, 0x3B67 team fight power, 0x3084 hp sync) follow the reply on the
   // same socket, in the order the handlers queued them. They must also go out
   // when the reply itself is suppressed: cs_nanm_last_info is answered with
   // 0x307C or 0x307D instead of request+1, which is exactly why ShouldAnswer()
   // silences the generic reply for it. Returns false when the socket died.
-  auto flush_pre_pushes = [fd, world](uint64_t session) {
+  auto flush_pre_pushes = [world, write_all](uint64_t session) {
     int sent = 0;
     for (const pkq::Frame& push : world->TakePrePushes(session)) {
       std::vector<uint8_t> push_encoded = pkq::EncodeResponseFrame(push);
       std::printf("[net] session %llu pre-push cmd=0x%04x out=%zuB\n",
                   static_cast<unsigned long long>(session), push.cmd,
                   push.payload.size());
-      if (!WriteExactly(fd, push_encoded.data(), push_encoded.size())) return -1;
+      if (!write_all(push_encoded.data(), push_encoded.size())) return -1;
       ++sent;
     }
     return sent;
   };
-  auto flush_pushes = [fd, world](uint64_t session) {
+  auto flush_pushes = [world, write_all](uint64_t session) {
     for (const pkq::Frame& push : world->TakePushes(session)) {
       std::vector<uint8_t> push_encoded = pkq::EncodeResponseFrame(push);
       std::printf("[net] session %llu push cmd=0x%04x out=%zuB\n",
                   static_cast<unsigned long long>(session), push.cmd,
                   push.payload.size());
-      if (!WriteExactly(fd, push_encoded.data(), push_encoded.size())) return false;
+      if (!write_all(push_encoded.data(), push_encoded.size())) return false;
     }
     return true;
   };
+  // The 飞机 war map is the first frame family that has to leave on the server's
+  // own clock: a collecting plane keeps its socket silent, and the map's 资源 bar
+  // is summed client-side from what it already holds (see PushKarosCollectionTick).
+  world->AttachTimedPush(session_id, [write_timed](const std::vector<uint8_t>& frame) {
+    return write_timed(frame.data(), frame.size());
+  });
 
   while (true) {
     bool push_failed = false;
@@ -326,8 +379,9 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
                   request.payload.size());
       // PKQ_LOADING_SILENT also silences every push, otherwise the offline
       // loading harness gets the same recv-thread burst it is avoiding.
-      if (std::getenv("PKQ_LOADING_SILENT") == nullptr && !flush_pushes(session_id)) {
-        break;
+      if (std::getenv("PKQ_LOADING_SILENT") == nullptr) {
+        std::lock_guard<std::mutex> wire(*write_lock);
+        if (!flush_pushes(session_id)) break;
       }
       continue;
     }
@@ -383,13 +437,16 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
       for (size_t i = 0; i < encoded.size() && i < 24; ++i) std::printf(" %02x", encoded[i]);
       std::printf("\n");
     }
+    // Everything this request writes goes out under one lock, so a timed push from
+    // the tick thread cannot land between a pre-push and the reply it belongs to.
+    std::lock_guard<std::mutex> wire(*write_lock);
     const int pre_pushed = flush_pre_pushes(session_id);
     if (pre_pushed < 0) break;
     // The client's recv threads share the socket fd, so a pre-push and its reply
     // written back-to-back can be parsed by two threads in the opposite order.
     // The panel-creating 0x3a24 needs the five-island 0x3a12 snapshot first.
     if (pre_pushed > 0) std::this_thread::sleep_for(std::chrono::milliseconds(120));
-    if (!WriteExactly(fd, encoded.data(), encoded.size())) break;
+    if (!write_all(encoded.data(), encoded.size())) break;
 
     // A few protocol steps are server-initiated: the client's loading scene
     // registers them but never sends a matching cs_* request (full item bag
@@ -409,6 +466,14 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
     }
   }
 
+  // Retire the socket under the write lock before the fd is closed: a timed push
+  // that the tick thread already picked up would otherwise write into a recycled
+  // descriptor. After this block no timed write is in flight and every later one
+  // bails out on write_dead.
+  {
+    std::lock_guard<std::mutex> wire(*write_lock);
+    write_dead->store(true);
+  }
   world->CloseSession(session_id);
   std::printf("[net] session %llu closed\n", static_cast<unsigned long long>(session_id));
 }

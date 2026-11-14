@@ -554,9 +554,9 @@ mine / mine_until`，位置每次进战场都从 A 点重生（0x39e0 也这么�
 [world] karos own mine role=1 mine=3 arrived=1 at=(400,360) gas=0
 ```
 
-**未完成**：本轮服务器修好 `fly` / players 表之后，模拟器上的客户端启动变得不稳定
-（红包广告拦在 loading 场景前、连续两次 ANR），「我方飞机精灵出现在图上并真的飞过去」
-这条**没有在本轮真机复现**，只有反编译 + 协议级断言支撑。下次上真机第一件事就是补这张图。
+**未完成（已被 §11 补掉）**：本轮服务器修好 `fly` / players 表之后，模拟器上的客户端启动
+变得不稳定（红包广告拦在 loading 场景前、连续两次 ANR），「我方飞机精灵出现在图上并真的
+飞过去」这条**没有在本轮真机复现**，只有反编译 + 协议级断言支撑。
 
 ### 10.6 断言
 
@@ -569,3 +569,115 @@ mine / mine_until`，位置每次进战场都从 A 点重生（0x39e0 也这么�
 - 新工具：`tools/frida_karos_war.py`（清 `PM_KarosManager+0x13c` 这个「提示已弹过」
   标志再调 `toShowTip`，让战场在第二次探测时也能开——客户端那个提层每次进程只弹一次，
   容器没打开时也会把标志置上，于是第二次就再也进不去）。
+
+---
+
+## 11. 切片 5：资源条真的会涨 + 客户端不吭声也能落地（2026-11-14，无 schema 变更）
+
+切片 4 收尾的两张欠账都在这一刀补掉：真机「我方飞机精灵出现在图上并飞过去」，
+以及「占矿之后顶上 `资源：x/3000` 一直停在 0」。前者只是复现，后者是真 bug。
+
+### 11.1 欠账一：飞机精灵与飞行（真机已复现）
+
+`m5_launch.sh` → `frida_goto_plane.py`（goFunction 0x2c4）→
+`frida_karos_send.py --cmd 0x39d1 --then 0x39df` 之后，`PM_LayerKarosOpen` 自己弹、
+自己发 0x39e4，`PM_LayerKarosMain` 落图；`frida_ui_text.py --nodes` 能读到
+`PM_NodeKarosAirCraft tap=(398,1560)`。发一次 `--cmd 0x39e6 --body 03`，连拍里
+飞机从 A 点出发、落到第三座岛（阿努比斯）的青色环里，岛下方出现
+`58秒后将被我方驯化` 倒计时条（`ownSec`）。真机截图：
+`artifacts/karos_plane_fly_20261114.png`（飞行中，带绿色虚线航迹）、
+`artifacts/karos_hud_gas_20261114.png`（占矿后 `资源：650/3000`，飞机停在环里）。
+
+### 11.2 欠账二：资源条不动 —— 客户端根本不轮询
+
+`PM_LayerKarosMain::tikctime` 每一帧把 `PM_Carlos_Mine::getAGas()` 求和写进顶部
+`资源：x/y`，矿对象就在 `PM_KarosManager+0xd0` 那个 `std::map<s8, PM_Carlos_Mine*>`
+里（`getMineBy @0x14094c8` 走的就是它），而能让它变值的只有帧。飞机停在矿上之后，
+客户端**一条命令都不发**：
+
+- `cs_carlos_ownMine` 0x39ea 是 `PM_LayerKarosRab::onRabClick` 的点击，不是定时器
+  （§10.1 写成「那个面板 3 s 一次的刷新轮询」是错的）；
+- 心跳 0x271d 是 10 s 一次，而且 `QueuePush` 只在下一个请求回来时才冲刷。
+
+所以服务端必须自己按秒推 0x39ec —— 这是本仓库第一个**真正异步**的推送（不再是
+「挂在回包后面」）。
+
+### 11.3 0x39ec 必须发整张盘（反编译逼出来的）
+
+`PM_KarosManager::sc_carlos_update @0x14126b0` 开头就是
+`CCArray::removeAllObjects(this+0x128)`（players）和 `(+0x130)`（mines），然后才把帧里
+的行重新 `addObject`。切片 4 只发「我踩着的那座矿」，等于每次更新都把另外四座从
+manager 的数组里摘掉；现在 0x39ec 统一走 `World::KarosUpdateBody()`：**我 + 五座矿**
+（`KarosCollected` 只给真正踩着的那座记 aGas）。
+
+### 11.4 客户端不吭声也能落地
+
+`KarosArriveIfDue()` 原来只有 `cs_carlos_mine_detail` 0x39e2（客户端飞行动画结束时
+`PM_NodeKarosAirCraft::ticktime` 发的）和 0x39ea 两个入口。战场 `endTime`（30 分钟）
+一过，客户端的 tick 就停了：飞机画面上已经停在矿上，服务端却永远等不到落地，
+`at_mine` 一直是 0。现在 `PushKarosCollectionTick()` 每秒钟自己调一次
+`KarosArriveIfDue(role, now)`，到点就落地、开始采集，跟客户端发不发帧无关。
+
+### 11.5 实现（三个文件，都是加法）
+
+| 位置 | 内容 |
+|---|---|
+| `include/pkq/world.hpp` | `TimedPushWriter`（`bool(const std::vector<uint8_t>&)`）、`AttachTimedPush()`、`PushKarosCollectionTick()`、`KarosUpdateBody()`、`timed_pushes_`、`last_karos_push_` |
+| `src/world.cpp` | tick 循环里按 **wall clock**（不是 tick 取模：模拟器满载时这台上循环跑不到 20 TPS）每秒调一次 `PushKarosCollectionTick()`；帧在 `mutex_` 里组、在锁外写 |
+| `src/main.cpp` | 每条连接一把 `write_lock`（reply / pre-push / push / timed push 全走它，否则一帧会被两个 recv 线程拆开）；`WriteTimed()` 用 `MSG_DONTWAIT`，对端不读就**丢这一帧**，绝不把世界 tick 卡死 |
+
+采集过期（`mine_until` 到点）也在同一个 tick 里处理：清 `at_mine` / `state.mine`，
+再推一帧 owner 归零的整盘，客户端那条资源条和矿上的环自己回落。
+
+### 11.6 断言与真机读数
+
+- `tools/vertical_slice.py` **240 → 242 ×2**：28z 改成「整张盘」（五座矿、目标矿还没归属）、
+  28z'''（不发请求、隔 2.5 s 收一次推送，`aGas` 必须涨）、
+  28z''''（飞过去但**不发** 0x39e2，服务端自己落地 —— `move=0 ticks=2 owner=1`）。
+- `tools/persistence_check.py` **174 → 175**：阶段 43 加「采集中的矿会被重新播报，
+  `aGas` 持续涨」。
+- 真机（`m5_launch.sh` → `frida_goto_plane.py` → `frida_karos_war.py` →
+  `frida_karos_send.py --cmd 0x39e6 --body 01`）：
+
+```
+[world] karos move role=1 mine=1 status=0 travel=3
+[world] karos arrive role=1 mine=1 at=(120,380)
+[world] karos collect push role=1 mine=1 gas=500 expired=0      （每秒一条）
+[world] karos collect push role=1 mine=1 gas=2950 expired=0
+[world] karos collect push role=1 mine=1 gas=0 expired=1          （60 s 到点，归属清掉）
+```
+
+  同时段截图：`资源：0/3000` → `资源：650/3000` → `0/3000`；
+  新工具 `tools/frida_karos_mines.py` 直接读 manager（不靠像素）：
+  `{'targID': 1, 'owner': 1, 'attackerNum': 1, 'aGas': 500, 'ownSec': ...}`。
+- HUD 那个数字本身也读下来了（`tools/frida_karos_hud.py`：发一次 0x39e6，然后每秒把
+  `CCLabelTTF` 里含 `资源` / `x/3000` 的文本打出来；红包广告正好盖在 HUD 上，而且这台
+  模拟器一次 `adb exec-out screencap` 要 40 s，像素根本卡不到）。这段时间客户端
+  **一条帧都没发**：
+
+```
+t+0.2s ('0', '3000')      ← 还在飞
+t+3.7s ('50', '3000')     ← 落地，第一条 0x39ec
+t+4.6s ('100', '3000')
+t+5.8s ('200', '3000')
+...
+t+13.1s ('550', '3000')
+t+14.1s ('600', '3000')
+```
+
+  敌方那条始终是 `0/3000`，矿上的青色采集环同步在长；60 s 到点后回到 `0/3000`。
+
+### 11.7 这轮踩到的两个环境坑
+
+1. **空库会让客户端黑屏卡在 loading**：`data/pkq.db` 的 `role` 表 0 行时，
+   `TK_SceneLoading` 的 idx 只能到 17（要 18），因为 `cs_item_bag` 在没有角色时走
+   1 字节错误分支、0x2984 那条推送发不出去（`EnsureRoleBound` 找不到角色可绑）。
+   补一个有角色的库之后 `m5_launch.sh` 立刻 `M5 PASS`。判据：`frida_ui_text.py`
+   只看到 `TK_SceneLoading`，服务端日志里 `cs_role_info` 回 1 字节。
+2. **战场只有 30 分钟**（`kKarosWarSeconds`）。窗口一过 `PM_LayerKarosMain` 的 tick 停了，
+   客户端不会再有 0x39e2 / HUD 也不再重画，`toShowTip` 重开图层也拿不到新的 endTime
+   （得先发 0x39df）。验飞行/采集最好在开图后 5 分钟内做完，否则冷启动重来。
+3. `adb wait-for-device` 挂住 = 模拟器自己死了（本轮遇到一次）；
+   `emulator -avd pkq -writable-system -no-snapshot -no-boot-anim -gpu swiftshader_indirect &`
+   重启后 frida-server / `adb reverse` 要由 `m5_launch.sh` 重新装（它会自己判断）。
+
