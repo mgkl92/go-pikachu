@@ -9726,3 +9726,74 @@ wait 里。所以那是**宿主机的锅**，不是服务端：断言窗口从 8
   `guild_create_dialog.name_box (540,1190)` / `create_button (470,1400)`、
   `user_center_overlay.close (540,1069)`），`--flow guild_create --text pkqunion --shot x.png`
   一条命令走完建会流程；`--list` 打表。
+
+## 2026-11-15 批 5 切片 3：好友送体力（`0x2db5` / `0x2ddd` / `0x2de0`，schema v35）
+
+先纠正上一轮的口径：**「friend 51 条」是把 `protocol.yaml` 里所有名字带 friend 的命令
+（55 条）当成一个系统了**，其中大半是 `PM_FriendshipCamp*`（友谊营地）和
+`PM_FriendshipCompetition*`（友谊赛）。真正的好友面板是 `TK_FriendManager` 一个类：
+**9 条请求 + 15 个应答/推送**，而送体力闭环只用其中 **3 请求 + 1 推送**。
+
+## 反编译定死的协议
+
+| 命令 | 载荷 | 应答 |
+|---|---|---|
+| `cs_friend_get_list 0x2db5` | `u8 type`（1 好友 / 2 申请） | `0x2db6` = `u8 type, u16 n, n×PM_FriendRow, u8 今日已领, u8 上限` |
+| `cs_friend_send_energy 0x2ddd` | `u32 roleID` | `0x2dde` = `u8 status`（**1 = 成功**，只有它会去读后面的 `u32 roleID`；2/3 是客户端自己的提示） |
+| `cs_friend_give_energy 0x2de0` | `u16 n + n×u32 roleID` | `0x2de1` = `u8 status`（**0 = 成功**，1..4 才是错误提示）`, u16 m + m×u32, u8 已领` |
+| `cs_friend_give_all_enargy 0x2de3` | 空 | **也是 `0x2de1`**（所以 `ResponseCommandFor` 里要单独映射，vs 的 `reply_cmd` 同样） |
+| `cs_friend_send_all_enargy 0x2de5` | 空 | `0x2de6` = `u8 status`（1 有送 / 0 没得送）`, u16 n + n×u32` |
+| `sc_friend_send_energy_me 0x2ddf` | **推送，无请求** | `u32 roleID` → 该好友 `canGiveEnergy = 1`（有人送你了） |
+
+`PM_FriendRow` 的 22 个字段（`parseFriend @0x1d722a8`，一个不差）：
+`u32 roleID, u8 isMale, u16 level, u8 title, string name, u128 fightPower,
+u32 logoutTime, string location, u32 head, u32 matingCoolSecond, u32 monsterTID,
+u16 rank, u8 canGiveEnergy, u8 canSendEnergy(2 = 今天送过), u32 sendTime,
+u32 beginGold, u32 endGold, u32 beginBadge, u32 endBadge, u16 chapterID,
+u32 monsterSkin, u16 titleID`。客户端侧实测（`TK_FriendManager+0x20` 数组）：
+`roleID` 在 `+0x18`、`canGiveEnergy` 在 `+0x59`、`canSendEnergy` 在 `+0x5a`，49 行全部
+解析成 `0/0` —— 布局对了。
+
+## 改动
+
+1. **「好友」的定义照抄竞技场**：库里每一条别的 `role` 行就是好友
+   （`Repository::LoadArenaRivals` 顺手复用），所以这条切片**不做**加好友/申请/同意/
+   删除/搜索，`type 2` 直接回空列表。这也是它便宜的原因：不是命令少，是不用做社交关系。
+2. **schema v35 `friend_energy(owner_id, day, other_id, sent, pending)`**：每人每天每个
+   好友两个标记；今天的送/领次数走已有的 `role_daily`（key 6 = 送、7 = 领），不新表。
+   别人的 `pending` 要写进**对方**那一行（对方可能离线），所以只能独立 upsert，
+   不能走 `SaveRole`。
+3. **领取不改 `sent`**：客户端的 `sc_friend_give_energy` 会把领过的行同时置
+   `canSendEnergy = 2`，但那样「谁送过我」就锁死到明天，反送不出去；服务端只清
+   `pending`。这是有意的模型选择，vs 30c 里断言住了。
+4. **领取不受挂机上限限制**：+5 体力可以溢过 `kEnergyCap`（和 `cs_role_buy_energy`
+   一致），否则新角色一出生就是满体力、永远领不到。
+5. 送成功时若对方在线，直接推 `0x2ddf`（对方面板不用刷新就知道有人送了）。
+
+## 断言与基线
+
+- `vertical_slice` 新增 **30a–30e** 五条（末段）：列表 22 字段 + 两个计数、
+  送出后 `canSend=2` 且重复送/送自己/送不存在的人都按 2/2/3 拒、领取 +5 体力 +
+  `canGive=0` + 已领计数 `>=1` + 帧头帧尾全消费、一键领/一键送（含「第二遍是空批次」）、
+  重读仍是 `canSend=2`。**249 → 254 ×2 全绿**。
+- `persistence_check` 新增**阶段 44** 两条：SIGKILL 之后「已送」还在；一条 pending 只能
+  领一次（领完再 SIGKILL 仍是 0），**178 → 180**。
+- 顺手把 `persistence_check.SCHEMA_VERSION` 提到 35（阶段 6 靠它判迁移）。
+- `--self-test` / `ctest` 全绿。
+
+## 真机（模拟器 pkq，`data/pkq.db` 从 v34 迁到 v35）
+
+- **客户端自己在加载阶段就发 `cs_friend_get_list`**（`TK_SceneLoading::initDataOnFrame`），
+  日志 `[world] friend list type=1 role=1 rows=49 claimed=0` + `cmd=0x2db5 in=1B -> out=4102B`
+  —— 这条切片在真机上「不用点任何东西」就已经在跑。
+- **原面板 `PM_LayerFriend` 能开、能显示**：这个客户端的主城 CCB 里没有绑
+  `onFriendClick` 的节点（选择器字符串还在，图没了），点不到，于是新工具
+  `tools/frida_open_friend.py` 直接调 `PM_LayerFriend::create(true)` 再
+  `scene->addChild(layer, 100, tag)`。截图 `artifacts/friend_real_panel_20261115.png`：
+  `好友` 页签、`数量：49/30`、每行头像 + `vsi31038` + `等级:5` + `战斗力：2.11千`，
+  全部来自服务端 `0x2db6`。
+- **原面板的送/领按钮点不动**（`已赠送` 是标签且被 `写 信` 按钮压在下面），所以能量
+  闭环走自建面板 `tools/modules/friend.json`：`[ send ]` → 日志
+  `friend send role=1 target=2 status=1 sentToday=0`、客户端自己的 handler 解读
+  `<friend_send 5B 01 00 00 00 02 status=1 roleID=2>`（`--expect` PASS）；再 `[ list ]`
+  该行变成 `canSend=2`。截图 `artifacts/friend_panel_20261115.png`（面板 + 解码行）。

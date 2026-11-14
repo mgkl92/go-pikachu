@@ -3,6 +3,7 @@
 #define PKQ_REPOSITORY_HPP_
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -48,11 +49,32 @@ class Repository {
     uint16_t pvp_best_rank = 0;
     std::vector<std::pair<uint32_t, uint16_t>> gers;  // (type_id, level)
   };
-  std::vector<ArenaRival> LoadArenaRivals(int64_t exclude_role_id);
-  // A real PvP win moves the beaten role down, and that role is usually offline,
+  std::vector<ArenaRival> LoadArenaRivals(int64_t exclude_role_id);  // A real PvP win moves the beaten role down, and that role is usually offline,
   // so the swap cannot go through SaveRole (which would need the whole row and
   // would rewrite items/mail for a two-column change).
   bool SetRolePvpRank(int64_t role_id, uint16_t pvp_rank, uint16_t pvp_best_rank);
+
+  // 好友送体力 (batch 5 slice 3, schema v35). A friend is every other persisted
+  // role, exactly like the arena roster, so no 申请/同意 flow is needed. Only the
+  // per-day per-pair flags have to be stored:
+  //   sent    — I already gave this friend energy today (his row renders
+  //             canSendEnergy = 2, TK_DataFriend::setCanSendEnergy @+0x5a)
+  //   pending — this friend gave me energy today and I have not claimed it yet
+  //             (canGiveEnergy = 1; sc_friend_send_energy_me 0x2ddf sets it)
+  // Today's send/claim counters live in role_daily (keys 6 and 7) instead: they
+  // are plain "how many times today" numbers, which is what that table is for.
+  struct FriendEnergy {
+    bool sent = false;
+    bool pending = false;
+  };
+  // Today's flags of one owner, keyed by the other role's id.
+  std::map<int64_t, FriendEnergy> LoadFriendEnergy(int64_t owner_id, int64_t day);
+  // Upserts one pair. The pending side is written for a friend who may be
+  // offline, which is why this cannot go through SaveRole.
+  bool SetFriendEnergy(int64_t owner_id, int64_t day, int64_t other_id,
+                       const FriendEnergy& state);
+  // Rows of previous days are dead weight; call this on the first write of a day.
+  bool PurgeFriendEnergyBefore(int64_t day);
 
   // World-boss season state. It has to outlive the process: the leaderboard is
   // what 0x307D renders, and the claim flag is what keeps a restart from paying

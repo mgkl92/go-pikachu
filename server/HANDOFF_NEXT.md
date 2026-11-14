@@ -391,6 +391,20 @@ webview，回来之后会话发包静默，工具 `tools/frida_hide_sdk_popup.py
 二是 `PKQTEST` 里的 `test` 命中客户端 `xml/dirtyword_new.xb`（292,393 词）
 → `20000094`「名字含有敏感字符」。坐标与取证步骤全在 `M24` §12。
 
+**批 5 切片 3（好友送体力，2026-11-15，schema v35）**：`cs_friend_get_list 0x2db5`
+（`u8 type` → `0x2db6` 22 字段行 + 两个计数）、`cs_friend_send_energy 0x2ddd`
+（`u32 roleID` → `0x2dde status 1`）、`cs_friend_give_energy 0x2de0`
+（`u16 n + n×u32` → `0x2de1 status 0`）、一键 `0x2de3/0x2de5`（后者回 `0x2de6`）、
+推送 `0x2ddf`。「好友」= 库里每一条别的 role 行（照抄竞技场），所以**不做**加/删/申请/
+搜索；今天的 `sent/pending` 存新表 `friend_energy`（v35），次数走 `role_daily` 的
+key 6/7。**领取不改 `sent`**（否则送过你的人永远反送不了）、**领取不受挂机上限限制**
+（+5 可溢出，新角色出生就是满体力）。客户端在**加载阶段**就发 0x2db5
+（`TK_SceneLoading::initDataOnFrame`），真机日志 `friend list type=1 role=1 rows=49
+claimed=0` + `out=4102B`；原面板这个 build 没有入口节点，新工具
+`tools/frida_open_friend.py` 直接 `PM_LayerFriend::create(true)` 挂到场景上，
+截图 `artifacts/friend_real_panel_20261115.png`（`数量：49/30` + 49 行头像/等级/战力）。
+vs **254 ×2**（新增 30a–30e）/ pc **180**（新增阶段 44）。
+
 **批 5 切片 2（世界聊天，2026-11-15，schema 不变）**：`cs_talk_world 0x3139`
 （`u8 channel, string text` → `0x313a u8 status`）与 `cs_talk_recent_list 0x3140`
 （`u8 channel` → **`0x3141`**）。**`0x3141` 既是历史回包也是广播帧**：一次发言后
@@ -530,6 +544,31 @@ name=pkqunion pay=diamond`、库 `guild`/`guild_member` 各一行、钻石 `1838
 工具 `tools/frida_hide_sdk_popup.py`；② `PKQTEST` 的 `test` 命中客户端
 `xml/dirtyword_new.xb`（292,393 行）→ `20000094`，换 `pkqunion` 一次过。
 vs **246 ×2**（新增 28r+：`payWithDiamond=1` 必须真扣 300 钻）/ pc **178** 不变。
+
+**批 5 切片 3（2026-11-15）：好友送体力**（`TK_FriendManager`，schema v35）。
+先纠口径：上一轮说的「friend 51 条」是 `protocol.yaml` 里带 friend 的 55 条**全部**
+（含友谊营地/友谊赛两套独立系统），真正的好友面板是 **9 请求 + 15 应答**，送体力闭环只用
+**3 请求 + 1 推送**。`cs_friend_get_list 0x2db5`（`u8 type` → `0x2db6` `u8 type, u16 n,
+n×22 字段, u8 已领, u8 上限`）、`cs_friend_send_energy 0x2ddd`（`u32 roleID` → status **1**
+才是成功且后面才跟 `u32 roleID`）、`cs_friend_give_energy 0x2de0`（`u16 n + n×u32` →
+status **0** 才是成功）、一键 `0x2de3`（回 **`0x2de1`**，`ResponseCommandFor` 要单独映射）
+与 `0x2de5`（回 `0x2de6`）、推送 `0x2ddf`。
+「好友」= 库里每一条别的 role 行（照抄竞技场），`type 2`（申请）回空，所以加/删/搜索/
+同意流程全不做。`sent/pending` 存新表 `friend_energy`（v35，按天，写到对方行里，所以
+独立 upsert），送/领次数走 `role_daily` key 6/7。两个有意的模型选择：**领取不改 `sent`**
+（客户端会，但那会把「送过你的人」锁到明天），**领取不受 `kEnergyCap` 限制**
+（+5 可溢出，否则新角色满体力永远领不到）。
+真机：客户端**加载阶段**自己发 0x2db5（`TK_SceneLoading::initDataOnFrame`）→
+`friend list type=1 role=1 rows=49` + `out=4102B`；原面板 `PM_LayerFriend` 在这个 build
+**没有入口节点**（主城 CCB 里 `onFriendClick` 的图没了），新工具
+`tools/frida_open_friend.py` 直接 `create(true)` + `scene->addChild` 把面板挂起来，
+截图 `artifacts/friend_real_panel_20261115.png`（`数量：49/30`，49 行头像/等级/战力全是
+服务端数据）；送/领按钮原面板上点不动（`已赠送` 被 `写 信` 压住），所以闭环走自建面板
+`tools/modules/friend.json`：`[ send ]` → `friend send role=1 target=2 status=1`、
+`--expect friend_send` PASS，再 `[ list ]` 该行 `canSend=2`。
+vs **254 ×2**（新增 30a–30e：22 字段、送出/重复/送自己/不存在三种拒、领取 +5 体力与
+`canGive=0`、一键送/一键领的空批次、重读仍在）/ pc **180**（新增阶段 44：SIGKILL 后
+「已送」还在、pending 只能领一次）。
 
 **批 5 切片 2（2026-11-15）：世界聊天最小切片**（服务端全通，客户端原面板待收编）。
 `cs_talk_world 0x3139`（`u8 channel, string text` → `0x313a u8 status`）+
@@ -1439,6 +1478,14 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
   后续 `cs_*` 请求全部超时；② 回包路径已经在 `std::lock_guard<std::mutex> wire(*write_lock)`
   里，`write_all` 不能再取同一把锁（非递归，第一版死锁在 `cs_account_login`）；
   tick 侧 `write_timed` 用 `try_to_lock`，抢不到就丢这一帧并回落 `QueuePush`，不阻塞世界 tick。
+- **Frida `attach(包名)` 在这个 build 上会 `ProcessNotFoundError`**（进程明明在）：
+  先 `adb shell pidof` 拿 pid 再 `device.attach(pid)`；`tools/frida_open_friend.py`
+  已经这么写，报错时可直接 `--pid`。
+- **入口节点可能根本不在 CCB 里**：`PM_LayerHome::onResolveCCBCCMenuItemSelector` 里
+  `"onFriendClick"` 还在，但主城 CCB 没有那个菜单项 → 点不到，而
+  `PM_LayerFriend::create(true)` 照样能建。做法就是本轮的
+  `tools/frida_open_friend.py`：`create(true)` + `scene->addChild(layer, 100, tag)`，
+  收工时 `--close` 按 tag 摘掉。`PM_LayerFriend` 的 `create` 在运行时 `0x1554fec`。
 - **客服图标别点**：主城 `(974,1700)` 打开的是 SDK 的
   `com.qk.plugin.customservice.view.ChatActivity` webview，网络错误页里返回键和返回箭头
   都没用，只能 Frida 里 `Java.choose('com.qk.plugin.customservice.view.ChatActivity', ...)`

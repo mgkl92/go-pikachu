@@ -39,8 +39,10 @@
 | `task` (v22) | role_id, task_id, status（4 = 已领取）, value | `OnTaskOperate`（只存已领的行）+ `SaveRole` | 阶段 27 |
 | `dragon` (v31) | role_id, day, plane_level, battles_used, bought, box_opened, sign, attack, damage, punish_until | 0x3a0d 报名 / 0x3a21 取消 / 0x3a1f 买次数 / 0x3a18 打岛 / 0x3a1c 开箱 + `DragonToday` 的跨天重置，都走 `SaveRole` 同一事务 | 阶段 39–40 |
 | `dragon_island` (v32) | targ_id, max_hp, now_hp（**全场共享**，没有 role_id） | 打一次岛就 upsert 那一行（`SaveDragonIsland`）；没有行 = 满血 | 阶段 40 |
+| `karos` (v34) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 + `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 |
+| `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（四十阶段 162 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（四十四阶段 180 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）

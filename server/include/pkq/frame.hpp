@@ -66,6 +66,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x3A21: return 0x3A22;  // cs_carlos_relic_unrequest -> ...
     case 0x5ABC: return 0x5ABD;  // cs_gerBook_limitRankReward -> sc_gerBook_limitRankReward
     case 0x5AB8: return 0x5ABB;  // cs_gerBook_timeLimitRank -> sc_gerBook_timeLimitRank
+    // 好友送体力: 一键领取 0x2de3 is answered with the same frame as the per-row
+    // claim 0x2de0 (both are 0x2de1), so it cannot use request+1.
+    case 0x2DE3: return 0x2DE1;  // cs_friend_give_all_enargy -> sc_friend_give_energy
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);

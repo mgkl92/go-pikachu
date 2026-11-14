@@ -1393,6 +1393,11 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdFamilyMemberList: OnFamilyMemberList(session, in, out); break;
     case kCmdTalkWorld: OnTalkWorld(session, in, out); break;
     case kCmdTalkRecentList: OnTalkRecentList(session, in, out); break;
+    case kCmdFriendGetList: OnFriendGetList(session, in, out); break;
+    case kCmdFriendSendEnergy: OnFriendSendEnergy(session, in, out); break;
+    case kCmdFriendGiveEnergy: OnFriendGiveEnergy(session, in, out); break;
+    case kCmdFriendSendAllEnergy: OnFriendSendAllEnergy(session, in, out); break;
+    case kCmdFriendGiveAllEnergy: OnFriendGiveAllEnergy(session, in, out); break;
     case kCmdKarosInfo: OnKarosInfo(session, in, out); break;
     case kCmdKarosSign: OnKarosSign(session, in, out); break;
     case kCmdKarosAttack: OnKarosAttack(session, in, out); break;
@@ -6991,6 +6996,287 @@ void World::FlushTalkBroadcast() {
   }
   std::printf("[world] talk broadcast channel=%u direct=%zu queued=%d\n", channel,
               targets.size() - missed.size(), dropped);
+}
+
+SessionState* World::SessionForRole(int64_t role_id) {
+  if (role_id == 0) return nullptr;
+  for (auto& [session_id, session] : sessions_) {
+    if (session.role_id == role_id) return &session;
+  }
+  return nullptr;
+}
+
+void World::WriteFriendRow(const Repository::ArenaRival& friend_role,
+                           const Repository::FriendEnergy& state, SerBuffer* out) {
+  // 22 fields in the exact order TK_FriendManager::parseFriend @0x1d722a8 reads
+  // them. Defaults are what an offline role renders as: no avatar id, no 出生地,
+  // no 今日收益, no 交配冷却.
+  uint64_t power = 0;
+  if (!friend_role.gers.empty()) {
+    const GerProto* proto = catalog_->FindGer(friend_role.gers.front().first);
+    if (proto != nullptr) {
+      const BattleActor actor = MakeActor(*proto, friend_role.gers.front().second);
+      power = actor.attack * 2 + actor.max_hp;
+    }
+  }
+  out->WriteU32(static_cast<uint32_t>(friend_role.role_id));
+  out->WriteU8(1);  // isMale：role 表没有性别列，好友行只要头像能画出来
+  out->WriteU16(friend_role.level);
+  out->WriteU8(0);  // title
+  out->WriteString(friend_role.name);
+  out->WriteU64(0);  // fightPower 高 64 位
+  out->WriteU64(power);
+  out->WriteU32(0);     // logoutTime
+  out->WriteString("");  // location
+  out->WriteU32(0);     // head
+  out->WriteU32(0);     // matingCoolSecond
+  out->WriteU32(0);     // monsterTID
+  out->WriteU16(0);     // rank
+  out->WriteU8(state.pending ? 1 : 0);   // canGiveEnergy
+  out->WriteU8(state.sent ? 2 : 0);      // canSendEnergy: 2 = 今天送过了
+  out->WriteU32(0);                      // sendTime
+  out->WriteU32(0);                      // beginGold
+  out->WriteU32(0);                      // endGold
+  out->WriteU32(0);                      // beginBadge
+  out->WriteU32(0);                      // endBadge
+  out->WriteU16(0);                      // chapterID
+  out->WriteU32(0);                      // monsterSkin
+  out->WriteU16(0);                      // titleID
+}
+
+void World::OnFriendGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_friend_get_list 0x2db5 = `u8 type`. Two callers matter: TK_SceneLoading
+  // asks for type 1 at every scene load, so the panel already has the data when
+  // it opens, and PM_LayerFriend::init asks again on open.
+  uint8_t type = 1;
+  (void)in->ReadU8(&type);
+  Role* role = RoleOf(session);
+  out->WriteU8(type);
+  if (role == nullptr || type != 1) {
+    // type 2 is the 申请 list, which this server has no flow for: an empty list
+    // keeps the tab quiet instead of printing rows the client cannot act on.
+    out->WriteU16(0);
+    out->WriteU8(0);
+    out->WriteU8(kFriendEnergyDailyLimit);
+    std::printf("[world] friend list type=%u role=0 rows=0\n", type);
+    return;
+  }
+  const int64_t day = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const auto states = repository_->LoadFriendEnergy(role->id, day);
+  const std::vector<Repository::ArenaRival> roster =
+      repository_->LoadArenaRivals(role->id);
+  out->WriteU16(static_cast<uint16_t>(roster.size()));
+  for (const Repository::ArenaRival& friend_role : roster) {
+    const auto state_it = states.find(friend_role.role_id);
+    WriteFriendRow(friend_role, state_it == states.end() ? Repository::FriendEnergy{}
+                                                         : state_it->second,
+                   out);
+  }
+  out->WriteU8(static_cast<uint8_t>(std::min<uint32_t>(
+      role->DailyCounterValue(static_cast<uint32_t>(day), kDailyFriendClaim), 255)));
+  out->WriteU8(kFriendEnergyDailyLimit);
+  std::printf("[world] friend list type=%u role=%lld rows=%zu claimed=%u\n", type,
+              static_cast<long long>(role->id), roster.size(),
+              role->DailyCounterValue(static_cast<uint32_t>(day), kDailyFriendClaim));
+}
+
+void World::OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_friend_send_energy 0x2ddd = `u32 roleID`. Success is status 1 plus the
+  // same id back (the client then paints "已送" on that row); 2 and 3 are the two
+  // toasts it owns.
+  uint32_t target = 0;
+  (void)in->ReadU32(&target);
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kFriendSendNoRole);
+    out->WriteU32(target);
+    return;
+  }
+  const int64_t day = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint32_t sent_today =
+      role->DailyCounterValue(static_cast<uint32_t>(day), kDailyFriendSend);
+  const auto states = repository_->LoadFriendEnergy(role->id, day);
+  // "Is this role a friend" is the same question the list answers: the roster is
+  // every other role row. No extra table lookup, and an id that is not in it is
+  // exactly what status 3 is for.
+  const std::vector<Repository::ArenaRival> roster =
+      repository_->LoadArenaRivals(role->id);
+  const bool known = std::any_of(roster.begin(), roster.end(),
+                                 [target](const Repository::ArenaRival& row) {
+                                   return row.role_id == static_cast<int64_t>(target);
+                                 });
+  uint8_t status = kFriendSendOk;
+  const auto existing = states.find(static_cast<int64_t>(target));
+  if (target == static_cast<uint32_t>(role->id)) {
+    // The roster excludes me, so this has to be checked before `known`.
+    status = kFriendSendRefused;
+  } else if (!known) {
+    status = kFriendSendNoRole;
+  } else if ((existing != states.end() && existing->second.sent) ||
+             sent_today >= kFriendEnergyDailyLimit) {
+    status = kFriendSendRefused;
+  } else {
+    // The target may be offline: the pending flag goes into *his* owner row
+    // without loading him (a claimable row is just an id pair).
+    Repository::FriendEnergy mine =
+        existing == states.end() ? Repository::FriendEnergy{} : existing->second;
+    mine.sent = true;
+    repository_->SetFriendEnergy(role->id, day, target, mine);
+    const auto his_rows = repository_->LoadFriendEnergy(static_cast<int64_t>(target), day);
+    const auto his_it = his_rows.find(role->id);
+    Repository::FriendEnergy his =
+        his_it == his_rows.end() ? Repository::FriendEnergy{} : his_it->second;
+    his.pending = true;
+    repository_->SetFriendEnergy(static_cast<int64_t>(target), day, role->id, his);
+    role->AddDailyCounter(static_cast<uint32_t>(day), kDailyFriendSend, 1);
+    repository_->SaveRole(*role);
+    // 0x2ddf tells the other side "somebody sent you energy" without a request of
+    // its own; an offline target picks it up on the next list query.
+    SessionState* online = SessionForRole(static_cast<int64_t>(target));
+    if (online != nullptr) {
+      SerBuffer push;
+      push.WriteU32(static_cast<uint32_t>(role->id));
+      QueuePush(online->id, kScFriendSendEnergyMe, push.raw());
+    }
+  }
+  out->WriteU8(status);
+  out->WriteU32(target);
+  std::printf("[world] friend send role=%lld target=%u status=%u sentToday=%u\n",
+              static_cast<long long>(role->id), target, status, sent_today);
+}
+
+std::vector<uint32_t> World::ClaimFriendEnergy(Role& role, int64_t day,
+                                               const std::vector<uint32_t>& role_ids,
+                                               bool all) {
+  std::vector<uint32_t> claimed;
+  auto states = repository_->LoadFriendEnergy(role.id, day);
+  if (states.empty()) return claimed;
+  uint32_t budget = role.DailyCounterValue(static_cast<uint32_t>(day), kDailyFriendClaim);
+  RegenerateEnergy(&role, static_cast<int64_t>(std::time(nullptr)));
+  for (const auto& [other_id, state] : states) {
+    if (!state.pending) continue;
+    if (!all && std::find(role_ids.begin(), role_ids.end(), other_id) == role_ids.end()) {
+      continue;
+    }
+    if (budget >= kFriendEnergyDailyLimit) break;
+    // No kEnergyCap clamp here: a gift may push the bar past the idle cap, the
+    // same way cs_role_buy_energy does. The cap only governs regeneration.
+    role.energy = static_cast<uint16_t>(role.energy + kFriendEnergyPerClaim);
+    Repository::FriendEnergy mine = state;
+    mine.pending = false;
+    // Deliberately *not* setting `sent` here, even though the client's
+    // sc_friend_give_energy also paints canSendEnergy = 2 on the claimed rows:
+    // sending and claiming are independent gifts, and mirroring it would lock a
+    // player out of sending back to whoever just sent them energy until tomorrow.
+    repository_->SetFriendEnergy(role.id, day, other_id, mine);
+    ++budget;
+    claimed.push_back(static_cast<uint32_t>(other_id));
+  }
+  if (!claimed.empty()) {
+    role.AddDailyCounter(static_cast<uint32_t>(day), kDailyFriendClaim,
+                         static_cast<uint32_t>(claimed.size()));
+    role.energy_updated_at = static_cast<int64_t>(std::time(nullptr));
+    repository_->SaveRole(role);
+  }
+  return claimed;
+}
+
+void World::OnFriendGiveEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_friend_give_energy 0x2de0 = `u16 n + n x u32 roleID`; the panel's 一键领取
+  // (0x2de3) is answered with the same frame, which is why both land here.
+  uint16_t count = 0;
+  (void)in->ReadU16(&count);
+  std::vector<uint32_t> wanted;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint32_t role_id = 0;
+    if (!in->ReadU32(&role_id)) break;
+    wanted.push_back(role_id);
+  }
+  Role* role = RoleOf(session);
+  std::vector<uint32_t> claimed;
+  if (role != nullptr) {
+    const int64_t day = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+    claimed = ClaimFriendEnergy(*role, day, wanted, false);
+    out->WriteU8(kFriendGiveOk);
+    out->WriteU16(static_cast<uint16_t>(claimed.size()));
+    for (uint32_t role_id : claimed) out->WriteU32(role_id);
+    out->WriteU8(static_cast<uint8_t>(std::min<uint32_t>(
+        role->DailyCounterValue(static_cast<uint32_t>(day), kDailyFriendClaim), 255)));
+    PushEnergy(session);
+    std::printf("[world] friend give role=%lld want=%zu claimed=%zu energy=%u\n",
+                static_cast<long long>(role->id), wanted.size(), claimed.size(),
+                role->energy);
+    return;
+  }
+  out->WriteU8(kFriendGiveOk);
+  out->WriteU16(0);
+  out->WriteU8(0);
+}
+
+void World::OnFriendSendAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_friend_send_all_enargy 0x2de5 (empty body) -> 0x2de6 `u8 status, u16 n,
+  // n x u32 roleID`. Status 1 = something went out, 0 = nothing left to send.
+  (void)in;
+  Role* role = RoleOf(session);
+  std::vector<uint32_t> sent;
+  if (role != nullptr) {
+    const int64_t day = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+    const auto states = repository_->LoadFriendEnergy(role->id, day);
+    const std::vector<Repository::ArenaRival> roster =
+        repository_->LoadArenaRivals(role->id);
+    uint32_t budget = role->DailyCounterValue(static_cast<uint32_t>(day), kDailyFriendSend);
+    for (const Repository::ArenaRival& friend_role : roster) {
+      if (budget >= kFriendEnergyDailyLimit) break;
+      const auto state_it = states.find(friend_role.role_id);
+      if (state_it != states.end() && state_it->second.sent) continue;
+      Repository::FriendEnergy mine =
+          state_it == states.end() ? Repository::FriendEnergy{} : state_it->second;
+      mine.sent = true;
+      repository_->SetFriendEnergy(role->id, day, friend_role.role_id, mine);
+      const auto his_rows = repository_->LoadFriendEnergy(friend_role.role_id, day);
+      Repository::FriendEnergy his =
+          his_rows.count(role->id) == 0 ? Repository::FriendEnergy{} : his_rows.at(role->id);
+      his.pending = true;
+      repository_->SetFriendEnergy(friend_role.role_id, day, role->id, his);
+      ++budget;
+      sent.push_back(static_cast<uint32_t>(friend_role.role_id));
+      SessionState* online = SessionForRole(friend_role.role_id);
+      if (online != nullptr) {
+        SerBuffer push;
+        push.WriteU32(static_cast<uint32_t>(role->id));
+        QueuePush(online->id, kScFriendSendEnergyMe, push.raw());
+      }
+    }
+    if (!sent.empty()) {
+      role->AddDailyCounter(static_cast<uint32_t>(day), kDailyFriendSend,
+                            static_cast<uint32_t>(sent.size()));
+      repository_->SaveRole(*role);
+    }
+  }
+  out->WriteU8(sent.empty() ? 0 : 1);
+  out->WriteU16(static_cast<uint16_t>(sent.size()));
+  for (uint32_t role_id : sent) out->WriteU32(role_id);
+  std::printf("[world] friend send-all rows=%zu\n", sent.size());
+}
+
+void World::OnFriendGiveAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  std::vector<uint32_t> claimed;
+  if (role != nullptr) {
+    const int64_t day = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+    claimed = ClaimFriendEnergy(*role, day, {}, true);
+    PushEnergy(session);
+  }
+  out->WriteU8(kFriendGiveOk);
+  out->WriteU16(static_cast<uint16_t>(claimed.size()));
+  for (uint32_t role_id : claimed) out->WriteU32(role_id);
+  const int64_t day = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  out->WriteU8(static_cast<uint8_t>(std::min<uint32_t>(
+      role == nullptr ? 0 : role->DailyCounterValue(static_cast<uint32_t>(day),
+                                                    kDailyFriendClaim),
+      255)));
+  std::printf("[world] friend give-all rows=%zu\n", claimed.size());
 }
 
 void World::OnTalkWorld(SessionState* session, SerBuffer* in, SerBuffer* out) {

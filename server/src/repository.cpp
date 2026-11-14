@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 34;
+constexpr int kSchemaVersion = 35;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -703,6 +703,23 @@ bool Repository::Migrate() {
       return false;
     }
     version = 34;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v34 -> v35: 好友送体力 (batch 5 slice 3). One row per (owner, day, friend)
+  // holding the two flags the friend list renders; the counters stay in
+  // role_daily (keys 6/7). A friend *is* another role row, so no relation table
+  // is needed -- see Repository::LoadFriendEnergy.
+  if (version < 35) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS friend_energy("
+              "owner_id INTEGER NOT NULL,"
+              "day INTEGER NOT NULL,"
+              "other_id INTEGER NOT NULL,"
+              "sent INTEGER NOT NULL DEFAULT 0,"
+              "pending INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(owner_id, day, other_id))")) {
+      return false;
+    }
+    version = 35;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -1563,6 +1580,52 @@ bool Repository::SetRolePvpRank(int64_t role_id, uint16_t pvp_rank,
   stmt.BindInt(3, pvp_best_rank);
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] set pvp rank failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
+std::map<int64_t, Repository::FriendEnergy> Repository::LoadFriendEnergy(
+    int64_t owner_id, int64_t day) {
+  std::map<int64_t, FriendEnergy> rows;
+  Statement stmt(db_,
+                 "SELECT other_id,sent,pending FROM friend_energy "
+                 "WHERE owner_id=?1 AND day=?2");
+  stmt.BindInt64(1, owner_id);
+  stmt.BindInt64(2, day);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    FriendEnergy state;
+    state.sent = sqlite3_column_int(stmt.stmt, 1) != 0;
+    state.pending = sqlite3_column_int(stmt.stmt, 2) != 0;
+    rows[sqlite3_column_int64(stmt.stmt, 0)] = state;
+  }
+  return rows;
+}
+
+bool Repository::SetFriendEnergy(int64_t owner_id, int64_t day, int64_t other_id,
+                                 const FriendEnergy& state) {
+  Statement stmt(db_,
+                 "INSERT INTO friend_energy(owner_id,day,other_id,sent,pending) "
+                 "VALUES(?1,?2,?3,?4,?5) "
+                 "ON CONFLICT(owner_id,day,other_id) DO UPDATE SET "
+                 "sent=?4,pending=?5");
+  stmt.BindInt64(1, owner_id);
+  stmt.BindInt64(2, day);
+  stmt.BindInt64(3, other_id);
+  stmt.BindInt(4, state.sent ? 1 : 0);
+  stmt.BindInt(5, state.pending ? 1 : 0);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] set friend energy failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
+bool Repository::PurgeFriendEnergyBefore(int64_t day) {
+  Statement stmt(db_, "DELETE FROM friend_energy WHERE day<?1");
+  stmt.BindInt64(1, day);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] purge friend energy failed: %s\n", sqlite3_errmsg(db_));
     return false;
   }
   return true;

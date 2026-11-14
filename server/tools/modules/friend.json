@@ -1,0 +1,224 @@
+{
+  "name": "friend",
+  "title": "PKQ MODULE: FRIEND",
+  "entry": "[FRIEND]",
+  "note": "好友送体力 (batch 5 slice 3). A friend is every other role row, so 0x2db5 answers the roster; the two flags per row are day-scoped (table friend_energy, schema v35). send 0x2ddd (u32 roleID) -> 0x2dde status 1 = 送出; claim 0x2de0 (u16 n + n x u32) -> 0x2de1 status 0 = 成功 + the claimed ids; 0x2ddf is the push that tells a friend somebody sent energy. The payloads here point at role 2, the first row of the dev database.",
+  "buttons": [
+    {
+      "label": "[ list ]",
+      "cmd": "2db5",
+      "reply": "2db6",
+      "payload": "01"
+    },
+    {
+      "label": "[ send ]",
+      "cmd": "2ddd",
+      "reply": "2dde",
+      "payload": "00000002"
+    },
+    {
+      "label": "[ claim ]",
+      "cmd": "2de0",
+      "reply": "2de1",
+      "payload": "000100000002"
+    },
+    {
+      "label": "[ sendAll ]",
+      "cmd": "2de5",
+      "reply": "2de6",
+      "payload": ""
+    }
+  ],
+  "replies": [
+    {
+      "cmd": "2db6",
+      "name": "friend_list",
+      "handler": "1c72b08",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "type"
+        },
+        {
+          "t": "u16",
+          "k": "count"
+        },
+        {
+          "t": "repeat",
+          "count": "count",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "roleID"
+            },
+            {
+              "t": "u8",
+              "k": "isMale"
+            },
+            {
+              "t": "u16",
+              "k": "level"
+            },
+            {
+              "t": "u8",
+              "k": "title"
+            },
+            {
+              "t": "string",
+              "k": "name"
+            },
+            {
+              "t": "u64",
+              "k": "fpHi"
+            },
+            {
+              "t": "u64",
+              "k": "fpLo"
+            },
+            {
+              "t": "u32",
+              "k": "logout"
+            },
+            {
+              "t": "string",
+              "k": "loc"
+            },
+            {
+              "t": "u32",
+              "k": "head"
+            },
+            {
+              "t": "u32",
+              "k": "mating"
+            },
+            {
+              "t": "u32",
+              "k": "monTID"
+            },
+            {
+              "t": "u16",
+              "k": "rank"
+            },
+            {
+              "t": "u8",
+              "k": "canGive"
+            },
+            {
+              "t": "u8",
+              "k": "canSend"
+            },
+            {
+              "t": "u32",
+              "k": "sendTime"
+            },
+            {
+              "t": "u32",
+              "k": "bGold"
+            },
+            {
+              "t": "u32",
+              "k": "eGold"
+            },
+            {
+              "t": "u32",
+              "k": "bBadge"
+            },
+            {
+              "t": "u32",
+              "k": "eBadge"
+            },
+            {
+              "t": "u16",
+              "k": "chapter"
+            },
+            {
+              "t": "u32",
+              "k": "skin"
+            },
+            {
+              "t": "u16",
+              "k": "titleID"
+            }
+          ]
+        },
+        {
+          "t": "u8",
+          "k": "claimedToday"
+        },
+        {
+          "t": "u8",
+          "k": "limit"
+        }
+      ]
+    },
+    {
+      "cmd": "2dde",
+      "name": "friend_send",
+      "handler": "1c73474",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u32",
+          "k": "roleID"
+        }
+      ]
+    },
+    {
+      "cmd": "2de1",
+      "name": "friend_give",
+      "handler": "1c7393c",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u16",
+          "k": "count"
+        },
+        {
+          "t": "repeat",
+          "count": "count",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "claimedRole"
+            }
+          ]
+        },
+        {
+          "t": "u8",
+          "k": "claimedToday"
+        }
+      ]
+    },
+    {
+      "cmd": "2de6",
+      "name": "friend_send_all",
+      "handler": "1c73d14",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        },
+        {
+          "t": "u16",
+          "k": "count"
+        },
+        {
+          "t": "repeat",
+          "count": "count",
+          "fields": [
+            {
+              "t": "u32",
+              "k": "sentRole"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

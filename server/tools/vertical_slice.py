@@ -470,6 +470,29 @@ TALK_STATUS_EMPTY = 2
 TALK_STATUS_TOO_LONG = 3
 TALK_STATUS_BAD_CHANNEL = 4
 TALK_STATUS_NO_GUILD = 5
+# 好友送体力 (TK_FriendManager). A friend is every other role row, so the list is
+# the roster, and only the energy loop is implemented:
+#   0x2db5 (u8 type) -> 0x2db6 u8 type, u16 n, n x PM_FriendRow, u8 已领, u8 上限
+#   0x2ddd (u32 roleID) -> 0x2dde u8 status (1 = 送出), u32 roleID
+#   0x2de0 (u16 n + n x u32) -> 0x2de1 u8 status (0 = 成功), u16 m + m x u32, u8 已领
+#   0x2de5 (empty) -> 0x2de6 u8 status, u16 n + n x u32
+#   0x2de3 (empty) -> 0x2de1 (the 一键领取 reuses the per-row frame)
+CMD_FRIEND_GET_LIST = 0x2DB5
+SC_FRIEND_GET_LIST = 0x2DB6
+CMD_FRIEND_SEND_ENERGY = 0x2DDD
+SC_FRIEND_SEND_ENERGY = 0x2DDE
+CMD_FRIEND_GIVE_ENERGY = 0x2DE0
+SC_FRIEND_GIVE_ENERGY = 0x2DE1
+CMD_FRIEND_GIVE_ALL = 0x2DE3
+CMD_FRIEND_SEND_ALL = 0x2DE5
+SC_FRIEND_SEND_ALL = 0x2DE6
+SC_FRIEND_SEND_ENERGY_ME = 0x2DDF
+FRIEND_SEND_OK = 1
+FRIEND_SEND_REFUSED = 2
+FRIEND_SEND_NO_ROLE = 3
+FRIEND_GIVE_OK = 0
+FRIEND_ENERGY_PER_CLAIM = 5
+FRIEND_ENERGY_LIMIT = 20
 # sc_family_create / sc_family_request_join / sc_family_leacve status bytes.
 FAMILY_CREATE_OK = 0
 FAMILY_CREATE_ALREADY = 1
@@ -630,6 +653,36 @@ def read_talk_row(r: "Reader") -> dict:
             "familyTitle": r.u8(), "timestamp": r.u64(), "roleID": r.u32(),
             "vip": r.u8(), "text": r.string(), "head": r.u32(),
             "isMail": r.u8(), "location": r.u8()}
+
+
+def read_friend_row(r: "Reader") -> dict:
+    """One PM_FriendRow, the 22 fields TK_FriendManager::parseFriend @0x1d722a8
+    reads: u32 roleID, u8 isMale, u16 level, u8 title, string name, u128
+    fightPower (two u64), u32 logoutTime, string location, u32 head, u32
+    matingCoolSecond, u32 monsterTID, u16 rank, u8 canGiveEnergy, u8
+    canSendEnergy (2 = 今天送过), u32 sendTime, u32 beginGold/endGold/
+    beginBadge/endBadge, u16 chapterID, u32 monsterSkin, u16 titleID.
+    """
+    row = {"roleID": r.u32(), "isMale": r.u8(), "level": r.u16(), "title": r.u8(),
+           "name": r.string()}
+    row["fightPower"] = (r.u64() << 64) | r.u64()
+    row["logoutTime"] = r.u32()
+    row["location"] = r.string()
+    row["head"] = r.u32()
+    row["matingCoolSecond"] = r.u32()
+    row["monsterTID"] = r.u32()
+    row["rank"] = r.u16()
+    row["canGiveEnergy"] = r.u8()
+    row["canSendEnergy"] = r.u8()
+    row["sendTime"] = r.u32()
+    row["beginGold"] = r.u32()
+    row["endGold"] = r.u32()
+    row["beginBadge"] = r.u32()
+    row["endBadge"] = r.u32()
+    row["chapterID"] = r.u16()
+    row["monsterSkin"] = r.u32()
+    row["titleID"] = r.u16()
+    return row
 
 
 def read_karos_info(r: "Reader") -> dict:
@@ -866,7 +919,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_GER_BOOK_LIMIT_RANK_REWARD: 0x5ABD,
                      CMD_GER_BOOK_ABILITY: 0x5AB4,
                      CMD_HOME_INFO: 0x5142,
-                     CMD_HOME_BUILD: 0x5144}.get(cmd)
+                     CMD_HOME_BUILD: 0x5144,
+                     # 一键领取 0x2de3 shares 0x2de1 with the per-row claim.
+                     CMD_FRIEND_GIVE_ALL: SC_FRIEND_GIVE_ENERGY}.get(cmd)
         if reply_cmd is None:
             reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
@@ -901,7 +956,10 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # 0x3141 sc_talk_recent_list: a 世界/公会 line is
                                # broadcast on its own clock, so it can land in
                                # front of any reply (including its own request's).
-                               SC_TALK_LIST):
+                               SC_TALK_LIST,
+                               # 0x2ddf sc_friend_send_energy_me: somebody sent me
+                               # energy, i.e. a push with no request behind it.
+                               SC_FRIEND_SEND_ENERGY_ME):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -5760,6 +5818,155 @@ def run(port: int, account: str) -> bool:
         and chat_disband_row["familyID"] == 0,
         f"empty={empty_status} channel={bad_channel} long={too_long} "
         f"guild={guest_guild} disband={chat_disband_status}")
+
+    # 30a. 好友送体力 (TK_FriendManager). A friend is every other persisted role,
+    # exactly like the arena roster, so the list is the roster and there is no
+    # 申请/同意 flow to implement.
+    def friend_list(target: "Client", list_type: int = 1) -> tuple:
+        reader = Reader(target.call(CMD_FRIEND_GET_LIST, bytes([list_type])).payload)
+        seen_type, count = reader.u8(), reader.u16()
+        rows = [read_friend_row(reader) for _ in range(count)]
+        return seen_type, rows, reader.u8(), reader.u8(), reader
+
+    def friend_row_of(rows, role_id):
+        for row in rows:
+            if row["roleID"] == role_id:
+                return row
+        return None
+
+    def send_friend_energy(target: "Client", role_id: int) -> int:
+        return Reader(target.call(CMD_FRIEND_SEND_ENERGY,
+                                  struct.pack(">I", role_id)).payload).u8()
+
+    def claim_friend_energy(target: "Client", role_ids: list) -> tuple:
+        body = struct.pack(">H", len(role_ids)) + b"".join(struct.pack(">I", r) for r in role_ids)
+        reader = Reader(target.call(CMD_FRIEND_GIVE_ENERGY, body).payload)
+        status, count = reader.u8(), reader.u16()
+        claimed = [reader.u32() for _ in range(count)]
+        return status, claimed, reader.u8(), reader
+
+    helpers = Client(port)
+    # 复用聊天切片里的第二个账号（真实存在、且没有任何好友标记），这样这一节
+    # 不会为每轮 vs 再添一个 role 行——竞技场的 5 行窗口容不下太多 2000 分角色。
+    helper_account = account + "t"
+    helper_name = helper_account.encode()
+    hf = Reader(helpers.call(CMD_LOGIN,
+                             struct.pack(">H", len(helper_name)) + helper_name).payload)
+    hf.u16()
+    hf.u8()
+    hf.u8()
+    hf.u8()
+    hf.string()
+    helper_role = hf.u64()
+    Reader(helpers.call(CMD_ROLE_INFO).payload)
+    list_type, rows, claimed_last, claim_limit, list_reader = friend_list(client)
+    helper_row = friend_row_of(rows, helper_role)
+    failures += not step(
+        "cs_friend_get_list renders the other roles as friends",
+        list_type == 1 and helper_row is not None
+        and helper_row["name"] == helper_account and helper_row["level"] >= 1
+        and helper_row["canSendEnergy"] == 0 and helper_row["canGiveEnergy"] == 0
+        and claim_limit == FRIEND_ENERGY_LIMIT and claimed_last == 0
+        and list_reader.pos == len(list_reader.data),
+        f"type={list_type} rows={len(rows)} helper={helper_row} "
+        f"last={claimed_last} limit={claim_limit} "
+        f"consumed={list_reader.pos}/{len(list_reader.data)}")
+
+    # 30b. 送体力: status 1 + the same id back, and the sender's row flips to
+    # canSendEnergy = 2 (今天送过了), which is what the 已送 label reads.
+    send_status = send_friend_energy(client, helper_role)
+    _, rows, _, _, _ = friend_list(client)
+    sent_row = friend_row_of(rows, helper_role)
+    again_status = send_friend_energy(client, helper_role)
+    self_status = send_friend_energy(client, role_id)
+    unknown_status = send_friend_energy(client, 987654)
+    failures += not step(
+        "cs_friend_send_energy marks the row 已送 and refuses repeats",
+        send_status == FRIEND_SEND_OK
+        and sent_row is not None and sent_row["canSendEnergy"] == 2
+        and again_status == FRIEND_SEND_REFUSED
+        and self_status == FRIEND_SEND_REFUSED
+        and unknown_status == FRIEND_SEND_NO_ROLE,
+        f"send={send_status} row={sent_row} again={again_status} "
+        f"self={self_status} unknown={unknown_status}")
+
+    # 30c. 领取: the receiver sees the sender as canGiveEnergy = 1 (the 0x2ddf push
+    # also arrives on this socket before the claim's own reply), claims it, gets
+    # +5 体力 and the frame reports the claimed id plus today's claim count.
+    _, helper_rows, _, _, _ = friend_list(helpers)
+    giveaway_row = friend_row_of(helper_rows, role_id)
+    claimed_push = helpers.read_push(SC_FRIEND_SEND_ENERGY_ME, timeout=3.0)
+    pushed_from = None
+    if claimed_push is not None:
+        pushed_from = Reader(claimed_push.payload).u32()
+    energy_before = role_snapshot(helpers)["energy"]
+    give_status, claimed_ids, claim_last, claim_reader = claim_friend_energy(helpers, [role_id])
+    energy_after = role_snapshot(helpers)["energy"]
+    _, helper_rows_after, _, _, _ = friend_list(helpers)
+    after_row = friend_row_of(helper_rows_after, role_id)
+    # 再领一次：pending 已经清掉，回包必须是 0 条。
+    repeat_status, repeat_ids, _, _ = claim_friend_energy(helpers, [role_id])
+    failures += not step(
+        "cs_friend_give_energy pays 5 体力, clears the flag and counts the claim",
+        giveaway_row is not None and giveaway_row["canGiveEnergy"] == 1
+        and pushed_from == role_id
+        and give_status == FRIEND_GIVE_OK and claimed_ids == [role_id]
+        and energy_after == energy_before + FRIEND_ENERGY_PER_CLAIM
+        and after_row is not None and after_row["canGiveEnergy"] == 0
+        and after_row["canSendEnergy"] == 0  # 领取不给「已送」打标，还能反送
+        and claim_last >= 1
+        and claim_reader.pos == len(claim_reader.data)
+        and repeat_status == FRIEND_GIVE_OK and repeat_ids == [],
+        f"row={giveaway_row} push_from={pushed_from} give={give_status} "
+        f"claimed={claimed_ids} energy={energy_before}->{energy_after} "
+        f"after={after_row} last={claim_last} repeat={repeat_ids}")
+
+    # 30d. 一键送 (0x2de5 -> 0x2de6) and 一键领 (0x2de3 -> 0x2de1): the two batch
+    # paths share the per-row frames, and the first one has nothing left to send.
+    # 30d. 一键送 (0x2de5 -> 0x2de6) / 一键领 (0x2de3 -> 0x2de1)。一键领走的是
+    # 逐行领取那帧（0x2de1），所以这里先用助手反向送一次，让它有一条真的可领。
+    reverse_send = send_friend_energy(helpers, role_id)
+    energy_before_all = role_snapshot(client)["energy"]
+    give_all = Reader(client.call(CMD_FRIEND_GIVE_ALL).payload)
+    all_give_status, all_give_count = give_all.u8(), give_all.u16()
+    all_give_ids = [give_all.u32() for _ in range(all_give_count)]
+    all_give_last = give_all.u8()
+    energy_after_all = role_snapshot(client)["energy"]
+    # 再领一次就是空批次；一键送同样：第一遍有活干，第二遍没有。
+    give_all_again = Reader(client.call(CMD_FRIEND_GIVE_ALL).payload)
+    again_status, again_count = give_all_again.u8(), give_all_again.u16()
+    again_ids = [give_all_again.u32() for _ in range(again_count)]
+    all_send = Reader(client.call(CMD_FRIEND_SEND_ALL).payload)
+    all_send_status, all_send_count = all_send.u8(), all_send.u16()
+    all_send_ids = [all_send.u32() for _ in range(all_send_count)]
+    all_send_again_status = Reader(client.call(CMD_FRIEND_SEND_ALL).payload).u8()
+    empty_type, empty_rows, _, _, empty_reader = friend_list(client, 2)
+    failures += not step(
+        "the 一键领/一键送 frames claim every pending row and then report an empty batch",
+        reverse_send == FRIEND_SEND_OK
+        and all_give_status == FRIEND_GIVE_OK and all_give_ids == [helper_role]
+        and all_give_last == 1 and give_all.pos == len(give_all.data)
+        and energy_after_all == energy_before_all + FRIEND_ENERGY_PER_CLAIM
+        and again_status == FRIEND_GIVE_OK and again_ids == []
+        and all_send_status == 1 and all_send_ids
+        and helper_role not in all_send_ids
+        and all_send_again_status == 0
+        and empty_type == 2 and empty_rows == []
+        and empty_reader.pos == len(empty_reader.data),
+        f"reverse={reverse_send} giveAll={all_give_status}/{all_give_ids} "
+        f"last={all_give_last} energy={energy_before_all}->{energy_after_all} "
+        f"again={again_status}/{again_ids} sendAll={all_send_status}/{all_send_ids} "
+        f"sendAllAgain={all_send_again_status} type2={empty_rows}")
+
+    # 30e. 关机再开：今天的 flags 在 friend_energy 里，不在内存里。助手这一侧已经
+    # 领过，所以它的行必须还是 canSendEnergy = 2（自己送出去的标记）。
+    _, rows_final, _, _, _ = friend_list(client)
+    final_row = friend_row_of(rows_final, helper_role)
+    helpers.close()
+    failures += not step(
+        "the friend flags survive a re-read (persisted per day, not per process)",
+        final_row is not None and final_row["canSendEnergy"] == 2,
+        f"row={final_row}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

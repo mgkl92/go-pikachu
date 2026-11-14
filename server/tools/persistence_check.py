@@ -127,6 +127,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             dsign_seven, dsign_mon, dsign_feed,
                             sign_day_price, sign_day_rewards, sign_month_items,
                             sign_seven_rewards,
+                            CMD_FRIEND_GET_LIST, CMD_FRIEND_SEND_ENERGY,
+                            CMD_FRIEND_GIVE_ENERGY, read_friend_row, login_summary,
+                            FRIEND_SEND_OK, FRIEND_GIVE_OK, FRIEND_ENERGY_PER_CLAIM,
                             CMD_TASK_GET_INFO, CMD_TASK_OPERATE, CMD_TASK_NOTIFY_CHANGE,
                             TASK_WIRE_ORDER,
                             task_info, task_operate, task_table, task_wire_rewards,
@@ -189,7 +192,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -3885,6 +3888,83 @@ def main() -> int:
             "the exchanged places survive a SIGKILL on both roles",
             kept_main == 2000 and kept_rival == 1900,
             f"main={kept_main} rival={kept_rival}")
+
+        # phase 44: 好友送体力 (schema v35). A friend is every other role row, and
+        # the two flags behind 0x2db6 live in friend_energy keyed by day, so a
+        # SIGKILL must not let the same player send twice or lose a pending gift.
+        # The PvP phase above closes its client, so this one logs in again.
+        client = login(args.port, account)
+        friend_account = account + "fr"
+        friend_client = login(args.port, friend_account)
+        friend_role = login_summary(friend_client, friend_account)["uid"]
+        friend_client.close()
+        friend_send = Reader(client.call(CMD_FRIEND_SEND_ENERGY,
+                                         struct.pack(">I", friend_role)).payload)
+        friend_send_status = friend_send.u8()
+        friend_send.u32()
+        friend_listing = Reader(client.call(CMD_FRIEND_GET_LIST, bytes([1])).payload)
+        friend_listing.u8()
+        friend_rows = [read_friend_row(friend_listing) for _ in range(friend_listing.u16())]
+        friend_listing.u8()
+        friend_listing.u8()
+        friend_sent_row = next((r for r in friend_rows if r["roleID"] == friend_role), None)
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        friend_after = Reader(client.call(CMD_FRIEND_GET_LIST, bytes([1])).payload)
+        friend_after.u8()
+        friend_after_rows = [read_friend_row(friend_after) for _ in range(friend_after.u16())]
+        friend_after.u8()
+        friend_after.u8()
+        friend_kept = next((r for r in friend_after_rows if r["roleID"] == friend_role), None)
+        failures += not step(
+            "the 已送 flag survives a SIGKILL on the sender",
+            friend_send_status == FRIEND_SEND_OK
+            and friend_sent_row is not None and friend_sent_row["canSendEnergy"] == 2
+            and friend_kept is not None and friend_kept["canSendEnergy"] == 2,
+            f"send={friend_send_status} "
+            f"before={friend_sent_row is not None and friend_sent_row['canSendEnergy']} "
+            f"after={friend_kept is not None and friend_kept['canSendEnergy']}")
+
+        friend_client = login(args.port, friend_account)
+        friend_pending = Reader(friend_client.call(CMD_FRIEND_GET_LIST, bytes([1])).payload)
+        friend_pending.u8()
+        friend_pending_rows = [read_friend_row(friend_pending)
+                               for _ in range(friend_pending.u16())]
+        friend_pending.u8()
+        friend_pending.u8()
+        friend_pending_row = next((r for r in friend_pending_rows if r["roleID"] == role_id),
+                                  None)
+        friend_energy_before = role_snapshot(friend_client)["energy"]
+        friend_claim = Reader(friend_client.call(
+            CMD_FRIEND_GIVE_ENERGY,
+            struct.pack(">H", 1) + struct.pack(">I", role_id)).payload)
+        friend_claim_status, friend_claim_count = friend_claim.u8(), friend_claim.u16()
+        friend_claimed = [friend_claim.u32() for _ in range(friend_claim_count)]
+        friend_claim.u8()
+        friend_energy_after = role_snapshot(friend_client)["energy"]
+        server.kill()
+        server.start()
+        friend_client = login(args.port, friend_account)
+        friend_again = Reader(friend_client.call(CMD_FRIEND_GET_LIST, bytes([1])).payload)
+        friend_again.u8()
+        friend_again_rows = [read_friend_row(friend_again)
+                             for _ in range(friend_again.u16())]
+        friend_again.u8()
+        friend_again.u8()
+        friend_again_row = next((r for r in friend_again_rows if r["roleID"] == role_id), None)
+        friend_client.close()
+        failures += not step(
+            "a pending gift is claimable once and stays claimed across a restart",
+            friend_pending_row is not None and friend_pending_row["canGiveEnergy"] == 1
+            and friend_claim_status == FRIEND_GIVE_OK and friend_claimed == [role_id]
+            and friend_energy_after == friend_energy_before + FRIEND_ENERGY_PER_CLAIM
+            and friend_again_row is not None and friend_again_row["canGiveEnergy"] == 0,
+            f"pending={friend_pending_row is not None and friend_pending_row['canGiveEnergy']} "
+            f"claim={friend_claim_status}/{friend_claimed} "
+            f"energy={friend_energy_before}->{friend_energy_after} "
+            f"after={friend_again_row is not None and friend_again_row['canGiveEnergy']}")
+        client.close()
 
     finally:
         server.stop()

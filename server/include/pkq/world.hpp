@@ -560,6 +560,44 @@ inline constexpr size_t kTalkRingSize = 20;
 // 输入框的长度上界。客户端自己也有一个（CCEditBox::setMaxLength），服务端只是别
 // 让 4 KB 的字符串进来。UTF-8 按字节算。
 inline constexpr size_t kTalkTextMax = 120;
+// 好友送体力 (batch 5 slice 3, TK_FriendManager). Nine requests live in the
+// class; only the four the energy loop needs are implemented, the rest (add /
+// delete / explore / get_add_list) stay unanswered on purpose.
+//   0x2db5 cs_friend_get_list  body: u8 type (1 = 好友, 2 = 申请)
+//         -> 0x2db6 u8 type, u16 n, n x PM_FriendRow, u8 已领, u8 上限
+//   0x2ddd cs_friend_send_energy  body: u32 roleID
+//         -> 0x2dde u8 status (1 = 成功) + u32 roleID
+//   0x2de0 cs_friend_give_energy  body: u16 n + n x u32 roleID (batch claim)
+//         -> 0x2de1 u8 status (0 = 成功, 1..4 = 客户端自己的提示), u16 m + m x u32
+//            (these rows get canGiveEnergy=0 / canSendEnergy=2), u8 已领次数
+//   0x2de3 cs_friend_give_all_enargy  body: empty -> 0x2de1 (same frame)
+//   0x2de5 cs_friend_send_all_enargy  body: empty -> 0x2de6 u8 status, u16 n + n x u32
+//   0x2ddf sc_friend_send_energy_me (push, no request): u32 roleID -> that friend's
+//         row becomes canGiveEnergy=1, i.e. "somebody sent you energy"
+// A friend is every other persisted role, exactly like the arena roster, so the
+// slice needs no 申请/同意 flow -- see Repository::LoadFriendEnergy.
+inline constexpr uint16_t kCmdFriendGetList = 0x2DB5;
+inline constexpr uint16_t kScFriendGetList = 0x2DB6;
+inline constexpr uint16_t kCmdFriendSendEnergy = 0x2DDD;
+inline constexpr uint16_t kScFriendSendEnergy = 0x2DDE;
+inline constexpr uint16_t kCmdFriendGiveEnergy = 0x2DE0;
+inline constexpr uint16_t kScFriendGiveEnergy = 0x2DE1;
+inline constexpr uint16_t kCmdFriendGiveAllEnergy = 0x2DE3;
+inline constexpr uint16_t kCmdFriendSendAllEnergy = 0x2DE5;
+inline constexpr uint16_t kScFriendSendAllEnergy = 0x2DE6;
+inline constexpr uint16_t kScFriendSendEnergyMe = 0x2DDF;
+// cs_friend_send_energy: 1 = 送出（客户端把该好友置 canSendEnergy=2；仅 status 1
+// 会去读后面的 u32 roleID），2 = 今天已经送过 / 不能送自己，3 = 找不到这个角色。
+// sc_friend_give_energy 反过来用 0 = 成功（它的 1..4 全是错误提示），所以两边不是
+// 同一套数字。领取没有拒绝分支：好友送的体力可以溢过挂机上限。
+inline constexpr uint8_t kFriendSendOk = 1;
+inline constexpr uint8_t kFriendSendRefused = 2;
+inline constexpr uint8_t kFriendSendNoRole = 3;
+inline constexpr uint8_t kFriendGiveOk = 0;
+// 一次领取给多少体力、每天能送/能领几个好友。表里没有任何配置（xml 里没有
+// friend 表），原版数值拿不到，这是本服写明的模型。
+inline constexpr uint16_t kFriendEnergyPerClaim = 5;
+inline constexpr uint8_t kFriendEnergyDailyLimit = 20;
 // 飞机战场 (PM_KarosManager). cs_carlos_info 0x39d7 -> 0x39d8 carries the
 // challenge ladder, the buy counters, the plane level and the owned-mine list;
 // the airport page reads it as soon as its plane tab is opened.
@@ -950,6 +988,9 @@ inline constexpr uint32_t kDailyNanmNight = 4;
 // 家园加能量 (M22 slice 2): `energyTimes` in the homestead information block is
 // `kHomeEnergyPerDay - this counter`.
 inline constexpr uint32_t kDailyHomeEnergy = 5;
+// 好友送体力：今天送出几个好友 / 今天领了几次（0x2db6 尾巴那两个 u8 就来自这里）。
+inline constexpr uint32_t kDailyFriendSend = 6;
+inline constexpr uint32_t kDailyFriendClaim = 7;
 // `xml/task` type 2 = 每日任务. Their claims carry the local day they were paid
 // on (schema v23) and read as unclaimed once that day is over; every other type
 // is a one-off. Nothing else resets, because the other daily conditions are
@@ -1757,6 +1798,22 @@ class World {
   void OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTalkWorld(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTalkRecentList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFriendGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFriendGiveEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFriendSendAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFriendGiveAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 好友列表的一行（PM_FriendRow 的 22 个字段，读序来自 parseFriend @0x1d722a8）。
+  void WriteFriendRow(const Repository::ArenaRival& friend_role,
+                      const Repository::FriendEnergy& state, SerBuffer* out);
+  // 领取窗口：把 pending 的角色一次结清，返回实际领到的条数（回包和推送共用）。
+  std::vector<uint32_t> ClaimFriendEnergy(Role& role, int64_t day,
+                                          const std::vector<uint32_t>& role_ids,
+                                          bool all);
+  // The live session of a role, or nullptr when it is offline. Callers must
+  // already hold mutex_ (every handler does), because it walks sessions_ and the
+  // result is only good until the next CloseSession.
+  SessionState* SessionForRole(int64_t role_id);
   void OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out);
