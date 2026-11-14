@@ -1302,6 +1302,15 @@ def main() -> int:
             "the overwritten guide marker is persisted too",
             guide_final == 42, f"guide={guide_final}")
 
+        def syn_ranks(rows):
+            """The fabricated ladder rows only, in wire order.
+
+            0x2A32 now lists real roles first (PLAN_B batch 5), so the five rows
+            are a mix: a real row carries its own stored rank, a synthetic one
+            (id >= 900001) sits on the ladder under the main role's rank.
+            """
+            return [row["rank"] for row in rows if row["role_id"] >= 900001]
+
         print("phase 15: arena rank round-trips and survives a restart")
         # cs_pvp_get_list (0x2A31) heads its frame with 当前排名 and tails it with
         # 历史最高 (both u16), and that is the only place the arena panel gets the
@@ -1316,8 +1325,8 @@ def main() -> int:
         failures += not step(
             "a fresh role starts at rank 2000 with a five-row ladder",
             before_snap["role_rank"] == 0 and before_rank == 2000
-            and before_best == 2000 and [row["rank"] for row in before_rows]
-            == [1999, 1998, 1997, 1996, 1995],
+            and before_best == 2000 and len(before_rows) == 5
+            and syn_ranks(before_rows) == [1999 - i for i in range(len(syn_ranks(before_rows)))],
             f"role_rank={before_snap['role_rank']} rank={before_rank} "
             f"best={before_best} rows={[row['rank'] for row in before_rows]}")
         server.kill()
@@ -1335,7 +1344,7 @@ def main() -> int:
             "the stored arena rank reaches 0x2A32 and leaves the 转生 slot alone",
             after_snap["role_rank"] == 0 and after_rank == 1234
             and after_best == 1200
-            and [row["rank"] for row in after_rows] == [1233, 1232, 1231, 1230, 1229],
+            and syn_ranks(after_rows) == [1233 - i for i in range(len(syn_ranks(after_rows)))],
             f"role_rank={after_snap['role_rank']} rank={after_rank} "
             f"best={after_best} rows={[row['rank'] for row in after_rows]}")
 
@@ -1344,7 +1353,7 @@ def main() -> int:
         # pvp_day/pvp_used, schema v17) and a win climbs to the beaten row's rank.
         client = login(args.port, account)
         before_fight = role_snapshot(client)
-        target = after_rows[4]
+        target = [row for row in after_rows if row["role_id"] >= 900001][-1]
         arena = pvp_fight(client, target["role_id"], target["rank"])
         after_fight = role_snapshot(client)
         expected_rank = target["rank"] if arena["win"] == 1 else 1234
@@ -1374,8 +1383,8 @@ def main() -> int:
             and restart_best == 1200
             and restart_snap["pvp_point"] == after_fight["pvp_point"]
             and restart_snap["badge"] == after_fight["badge"]
-            and [row["rank"] for row in restart_rows]
-            == [expected_rank - i for i in range(1, 6)],
+            and syn_ranks(restart_rows)
+            == [expected_rank - 1 - i for i in range(len(syn_ranks(restart_rows)))],
             f"times={restart_snap['pvp_times']} rank={restart_rank} "
             f"best={restart_best} medal={restart_snap['pvp_point']} "
             f"badge={restart_snap['badge']} rows={[row['rank'] for row in restart_rows]}")
@@ -3812,6 +3821,70 @@ def main() -> int:
             f"db={stored_karos} info={info_after} respawned={respawned} "
             f"kept={kept} resign={resign} "
             f"unrequest={unrequest} attack={unsigned_attack} sign={sign_again}")
+
+        print("phase 33: real arena PvP swaps two roles' ladder places and keeps them")
+        # PLAN_B batch 5, slice 1: 0x2A32 lists every persisted role, and 0x2A34
+        # against one of them fights *its* front spirit and moves both ladder
+        # places (the winner takes the beaten rank, the beaten role drops to the
+        # winner's old one). The second role is seeded through the database so the
+        # check does not depend on a duel's dice: its spirit is far higher level, so
+        # the exchange is a certainty, and the two ranks start 100 apart so a swap
+        # is visible on both rows.
+        client = login(args.port, account)
+        rival_account = account + "_rival"
+        rival = login(args.port, rival_account)
+        rival_snap = role_snapshot(rival)
+        rival_id = rival_snap["uid"]
+        client.close()
+        rival.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        main_id = con.execute("SELECT id FROM role WHERE name = ?", (account,)).fetchone()[0]
+        con.execute("UPDATE role SET pvp_rank = 1900, pvp_best_rank = 1900 WHERE id = ?",
+                    (main_id,))
+        con.execute("UPDATE role SET pvp_rank = 2000, pvp_best_rank = 2000 WHERE id = ?",
+                    (rival_id,))
+        con.execute("UPDATE ger SET level = 40 WHERE role_id = ?", (rival_id,))
+        con.execute("UPDATE ger SET level = 1 WHERE role_id = ?", (main_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        rival = login(args.port, rival_account)
+        main_rank, main_rows, _, _ = pvp_get_list(client)
+        rival_rank, rival_rows, _, _ = pvp_get_list(rival)
+        listed = next((row for row in rival_rows if row["role_id"] == main_id), None)
+        failures += not step(
+            "a seeded role shows up on the other side's 0x2A32 with its own rank",
+            main_rank == 1900 and rival_rank == 2000
+            and listed is not None and listed["rank"] == 1900
+            and listed["name"] == role_snapshot(client)["name"],
+            f"main={main_rank} rival={rival_rank} listed={listed} "
+            f"rows={[(r['role_id'], r['rank']) for r in rival_rows]}")
+        duel = pvp_fight(rival, main_id, listed["rank"] if listed else 0)
+        main_after = pvp_get_list(client)[0]
+        rival_after = pvp_get_list(rival)[0]
+        client.close()
+        rival.close()
+        failures += not step(
+            "beating a real role swaps both ladder places and pays the duel",
+            duel["status"] == 1 and duel["win"] == 1
+            and duel["new_rank"] == 1900 and duel["medal"] > 0 and duel["badge"] > 0
+            and rival_after == 1900 and main_after == 2000,
+            f"status={duel['status']} win={duel['win']} new_rank={duel['new_rank']} "
+            f"medal={duel['medal']} rank main 1900->{main_after} rival 2000->{rival_after}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        rival = login(args.port, rival_account)
+        kept_main = pvp_get_list(client)[0]
+        kept_rival = pvp_get_list(rival)[0]
+        client.close()
+        rival.close()
+        failures += not step(
+            "the exchanged places survive a SIGKILL on both roles",
+            kept_main == 2000 and kept_rival == 1900,
+            f"main={kept_main} rival={kept_rival}")
 
     finally:
         server.stop()

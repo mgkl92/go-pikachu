@@ -231,6 +231,41 @@ uint16_t ArenaOpponentRank(uint16_t rank, uint32_t offset) {
   return rank > offset ? static_cast<uint16_t>(rank - offset) : 1;
 }
 
+// TK_DataPVPManager::canFight @0x1d76488, reproduced so the list only spends its
+// five rows on targets the panel will actually let the player click.
+bool ArenaClientCanFight(uint16_t own, uint16_t target) {
+  if (own > 15) return target > 10;
+  if (own > 6) return static_cast<uint16_t>(own - target - 1) < 5;
+  return own != target && target < 7;
+}
+
+// The 战力 a list row advertises: the same sum WriteGerSnapshot puts on the wire
+// for each spirit (attack*2+hp at its current level), so the fabricated rows and
+// the real ones are comparable. A role without spirits still shows a floor.
+uint64_t ArenaTeamPower(const Catalog& catalog, const std::vector<Ger>& gers) {
+  uint64_t power = 0;
+  for (const Ger& ger : gers) {
+    const GerProto* proto = catalog.FindGer(ger.type_id);
+    if (proto == nullptr) continue;
+    power += static_cast<uint64_t>(ScaleStat(proto->attack, ger.level)) * 2 +
+             ScaleStat(proto->hp, ger.level);
+  }
+  return power;
+}
+
+// The same number for a roster row, which only carries (type_id, level) pairs.
+uint64_t ArenaTeamPowerOf(const Catalog& catalog,
+                          const std::vector<std::pair<uint32_t, uint16_t>>& gers) {
+  uint64_t power = 0;
+  for (const auto& [type_id, level] : gers) {
+    const GerProto* proto = catalog.FindGer(type_id);
+    if (proto == nullptr) continue;
+    power += static_cast<uint64_t>(ScaleStat(proto->attack, level)) * 2 +
+             ScaleStat(proto->hp, level);
+  }
+  return power;
+}
+
 // The panel's 剩余次数 numerator: 15 fights a day, reset when LocalDay changes.
 uint16_t ArenaTimesLeft(const Role& role, uint32_t day) {
   const uint16_t used = role.ArenaFightsUsed(day);
@@ -3641,8 +3676,7 @@ void World::OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer*
   out->WriteU8(1);  // 0x27AC: sc_role_set_guide_state only logs when != 1
 }
 
-void World::OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  (void)in;  // cs_pvp_get_list carries no parameters
+std::vector<uint8_t> World::PvpListBody(const Role& role) {
   // TK_DataPVPManager::sc_pvp_get_list @0x1c764dc reads, in this order:
   //   u16 当前排名, u16 count,
   //   count x {u32 roleID, u8 isMale, u16 level, u8 title, string name,
@@ -3651,44 +3685,106 @@ void World::OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // The client clears TK_DataPVPManager+0x20 (its CCArray of TK_DataPVPRank)
   // before parsing, then appends one extra record built from local data when
   // the rank is 11 or above 15, so the list only ever needs the opponents.
-  const Role* role = RoleOf(session);
-  const uint16_t rank = role == nullptr ? kArenaDefaultRank : role->pvp_rank;
-  const uint16_t best_rank = role == nullptr ? kArenaDefaultRank : role->pvp_best_rank;
+  const uint16_t rank = role.pvp_rank;
+  SerBuffer out;
+  out.WriteU16(rank);
 
-  out->WriteU16(rank);
-  out->WriteU16(kArenaOpponentCount);
+  // What used to be a purely fabricated ladder is now a real one: every other
+  // persisted role (an account the server has seen, online or not) is a possible
+  // opponent and takes the row with its own name, level and rank. The order is
+  // "rows the client will let you click first, then the closest ranks", because
+  // the panel shows exactly five and a rival it greys out is worth less than one
+  // it does not. Rows whose id would collide with a fabricated one are dropped.
+  std::vector<Repository::ArenaRival> rivals = repository_->LoadArenaRivals(role.id);
+  std::stable_sort(rivals.begin(), rivals.end(),
+                   [rank](const Repository::ArenaRival& a,
+                          const Repository::ArenaRival& b) {
+                     const bool a_ok = ArenaClientCanFight(rank, a.pvp_rank);
+                     const bool b_ok = ArenaClientCanFight(rank, b.pvp_rank);
+                     if (a_ok != b_ok) return a_ok;
+                     const int a_gap = std::abs(static_cast<int>(a.pvp_rank) - rank);
+                     const int b_gap = std::abs(static_cast<int>(b.pvp_rank) - rank);
+                     if (a_gap != b_gap) return a_gap < b_gap;
+                     return a.role_id < b.role_id;
+                   });
 
-  uint64_t team_power = 0;
-  if (role != nullptr) {
-    for (const Ger& ger : role->gers) {
-      const GerProto* proto = catalog_->FindGer(ger.type_id);
-      if (proto == nullptr) continue;
-      // Same fight-power formula WriteGerSnapshot puts on the wire: attack*2+hp
-      // at the spirit's current level.
-      team_power += static_cast<uint64_t>(ScaleStat(proto->attack, ger.level)) * 2 +
-                    ScaleStat(proto->hp, ger.level);
-    }
+  struct Row {
+    uint32_t role_id = 0;
+    uint8_t is_male = 1;
+    uint16_t level = 1;
+    std::string name;
+    uint64_t power = 0;
+    uint16_t rank = 0;
+  };
+  std::vector<Row> rows;
+  for (const Repository::ArenaRival& rival : rivals) {
+    if (rows.size() >= kArenaOpponentCount) break;
+    if (rival.role_id <= 0 || rival.role_id > 0xFFFFFFFF) continue;
+    const auto id = static_cast<uint32_t>(rival.role_id);
+    if (id >= kArenaSyntheticIdBase) continue;
+    Row row;
+    row.role_id = id;
+    // The role row has no sex/avatar column, so a real rival draws the client's
+    // default trainer (head 0), exactly like the 公会 member rows.
+    row.is_male = 1;
+    row.level = rival.level;
+    row.name = rival.name;
+    row.power = ArenaTeamPowerOf(*catalog_, rival.gers);
+    row.rank = rival.pvp_rank;
+    rows.push_back(std::move(row));
   }
-  if (team_power == 0) team_power = 1000;  // no spirits yet: still show numbers
 
-  for (size_t i = 0; i < kArenaNpcs.size(); ++i) {
+  // Fabricated rows fill the remaining slots. A rank a real rival already
+  // advertises is skipped so the panel never shows two rows with one rank, and
+  // so is a rank the client would refuse (only possible below rank 16).
+  const uint64_t team_power = ArenaTeamPower(*catalog_, role.gers);
+  for (size_t i = 0; i < kArenaNpcs.size() && rows.size() < kArenaOpponentCount; ++i) {
     const ArenaNpc& npc = kArenaNpcs[i];
-    const uint16_t npc_level =
-        static_cast<uint16_t>(role == nullptr ? 1 : role->level + npc.level_offset);
     const uint16_t npc_rank = ArenaOpponentRank(rank, npc.rank_offset);
-    out->WriteU32(900001u + static_cast<uint32_t>(i));  // synthetic role id
-    out->WriteU8(npc.is_male);
-    out->WriteU16(npc_level == 0 ? 1 : npc_level);
-    out->WriteU8(0);  // title (称号): 0 = none
-    out->WriteString(npc.name);
-    out->WriteU64(0);  // fightPower high 64 bits
-    out->WriteU64(team_power * npc.power_percent / 100);
-    out->WriteU16(npc_rank);
-    out->WriteU32(0);  // head (avatar id): 0 keeps the client's default
-    out->WriteU8(npc.vip);
+    bool taken = false;
+    for (const Row& row : rows) taken = taken || row.rank == npc_rank;
+    if (taken || !ArenaClientCanFight(rank, npc_rank)) continue;
+    Row row;
+    row.role_id = kArenaSyntheticIdBase + static_cast<uint32_t>(i);
+    row.is_male = npc.is_male;
+    row.level = static_cast<uint16_t>(role.level + npc.level_offset);
+    row.name = npc.name;
+    row.power = (team_power == 0 ? 1000 : team_power) * npc.power_percent / 100;
+    row.rank = npc_rank;
+    rows.push_back(std::move(row));
   }
 
-  out->WriteU16(best_rank);
+  out.WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Row& row : rows) {
+    out.WriteU32(row.role_id);
+    out.WriteU8(row.is_male);
+    out.WriteU16(row.level == 0 ? 1 : row.level);
+    out.WriteU8(0);  // title (称号): 0 = none
+    out.WriteString(row.name);
+    out.WriteU64(0);  // fightPower high 64 bits
+    out.WriteU64(row.power);
+    out.WriteU16(row.rank);
+    out.WriteU32(0);  // head (avatar id): 0 keeps the client's default
+    out.WriteU8(0);   // vip
+  }
+  out.WriteU16(role.pvp_best_rank);
+  return out.raw();
+}
+
+void World::OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_pvp_get_list carries no parameters
+  const Role* role = RoleOf(session);
+  if (role == nullptr) {
+    // No role bound yet: the panel still needs a well-formed body.
+    out->WriteU16(kArenaDefaultRank);
+    out->WriteU16(0);
+    out->WriteU16(kArenaDefaultRank);
+    return;
+  }
+  // Append the body as bytes: WriteBytes() would prepend a u16 length and shift
+  // every field by two.
+  const std::vector<uint8_t> body = PvpListBody(*role);
+  out->raw().insert(out->raw().end(), body.begin(), body.end());
 }
 
 void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -3706,11 +3802,20 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU8(5);  // 发起决斗失败，不能决斗自己
     return;
   }
-  // The ladder is fabricated, so the only valid targets are the five ids
-  // cs_pvp_get_list handed out.
+  // Ladder ids are synthetic and start at kArenaSyntheticIdBase, so anything below
+  // it is a real role of this database: that is the real-PvP path, where the
+  // opponent fields its own front spirit and a win swaps the two ladder places.
+  if (target_id < kArenaSyntheticIdBase) {
+    if (FightRealRival(session, *role, target_id, target_rank, out)) return;
+    out->WriteU8(kPvpFightFailed);
+    return;
+  }
+  // The fabricated ladder hands out exactly these five ids.
   int npc_index = -1;
   for (size_t i = 0; i < kArenaNpcs.size(); ++i) {
-    if (target_id == 900001u + static_cast<uint32_t>(i)) npc_index = static_cast<int>(i);
+    if (target_id == kArenaSyntheticIdBase + static_cast<uint32_t>(i)) {
+      npc_index = static_cast<int>(i);
+    }
   }
   if (npc_index < 0) {
     out->WriteU8(kPvpFightFailed);
@@ -3804,6 +3909,109 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->id), target_id, npc_rank, role->pvp_rank,
               result.win ? 1 : 0, result.rounds, medal, badge,
               ArenaTimesLeft(*role, today));
+}
+
+bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id,
+                           uint16_t target_rank, SerBuffer* out) {
+  // Same roster 0x2A32 builds the list from, so a miss can only mean the row went
+  // stale (or the id was never a role at all).
+  std::vector<Repository::ArenaRival> rivals = repository_->LoadArenaRivals(role.id);
+  const Repository::ArenaRival* rival = nullptr;
+  for (const Repository::ArenaRival& candidate : rivals) {
+    if (candidate.role_id == static_cast<int64_t>(target_id)) rival = &candidate;
+  }
+  if (rival == nullptr) return false;
+  // The client sends the rank its row displayed; a mismatch is the same
+  // 「对方训练师的排位已经变化」 status the ladder rows answer with.
+  if (target_rank != rival->pvp_rank) {
+    out->WriteU8(kPvpFightRankChanged);
+    return true;
+  }
+  if (role.gers.empty() || rival->gers.empty()) {
+    out->WriteU8(kPvpFightSilent);
+    return true;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  if (role.ArenaFightsUsed(today) >= kArenaDailyTimes) {
+    out->WriteU8(kPvpFightSilent);
+    return true;
+  }
+  const Ger& ger = role.gers.front();
+  const GerProto* proto = catalog_->FindGer(ger.type_id);
+  if (proto == nullptr) {
+    out->WriteU8(kPvpFightSilent);
+    return true;
+  }
+  const BattleActor player = MakeActor(*proto, ger.level);
+  // A real opponent fields its own front spirit at its own level - no fabricated
+  // offset - which is the whole difference from the ladder's mirror duel.
+  const auto [enemy_type, enemy_level_raw] = rival->gers.front();
+  const uint16_t enemy_level = enemy_level_raw == 0 ? 1 : enemy_level_raw;
+  const BattleActor enemy = MakeEnemy(*catalog_, enemy_type, enemy_level);
+  const uint64_t seed = (static_cast<uint64_t>(role.id) << 32) ^ (++next_ger_id_);
+  const BattleResult result = ResolveBattle(player, enemy, seed, 0, 0);
+
+  role.ConsumeArenaFight(kArenaDailyTimes, today);
+  const uint32_t medal = result.win ? kArenaMedalPerLevel * enemy_level : 0;
+  const uint32_t badge = result.win ? kArenaBadgePerLevel * enemy_level : 0;
+  role.pvp_point += medal;
+  role.badge += badge;
+
+  // Taking a real role's place moves both rows: the winner climbs to the beaten
+  // rank and the beaten role drops to the one the winner held, so the ladder keeps
+  // a single order. It only runs upward - beating a role ranked below us changes
+  // nothing on either side.
+  if (result.win && rival->pvp_rank < role.pvp_rank) {
+    const uint16_t mine_before = role.pvp_rank;
+    role.pvp_rank = rival->pvp_rank;
+    if (role.pvp_rank < role.pvp_best_rank) role.pvp_best_rank = role.pvp_rank;
+    // The fallen role is usually offline and must not keep its old place, so the
+    // swap is two columns on its row instead of a whole SaveRole (which would also
+    // rewrite its items, mail and tasks from a copy loaded here).
+    repository_->SetRolePvpRank(rival->role_id, mine_before, rival->pvp_best_rank);
+    const auto online = roles_.find(rival->role_id);
+    if (online != roles_.end() && online->second) online->second->pvp_rank = mine_before;
+    // The other side is told through 0x2A32 itself: this protocol has no frame that
+    // carries only 当前排名. The frame is queued, so an idle session receives it
+    // with its next request.
+    for (auto& [peer_id, peer] : sessions_) {
+      if (peer.role_id != rival->role_id) continue;
+      const Role* peer_role = RoleOf(&peer);
+      if (peer_role == nullptr) continue;
+      QueuePush(peer_id, kScPvpGetList, PvpListBody(*peer_role));
+    }
+    std::printf("[world] arena real pvp role=%lld beats rival=%lld rank %u<->%u\n",
+                static_cast<long long>(role.id), static_cast<long long>(rival->role_id),
+                mine_before, rival->pvp_rank);
+  }
+  repository_->SaveRole(role);
+  PushTaskChange(session, {kTaskConditionArenaFight}, /*boxes=*/false);
+
+  uint32_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) damage_dealt += entry.damage;
+  }
+  damage_dealt = std::min<uint32_t>(damage_dealt, enemy.max_hp);
+  if (damage_dealt == 0) damage_dealt = 1;
+
+  out->WriteU8(kPvpFightOk);
+  out->WriteU16(1);  // 1 = the fight packet follows (0 aborts without a scene)
+  WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
+  out->WriteU16(role.pvp_rank);  // new rank (manager+0x18)
+  out->WriteU32(medal);           // 竞技场奖章
+  out->WriteU32(badge);           // 徽章
+  out->WriteU32(medal);           // TK_DataPVPManager+0x1c getRewardGold
+  PushCurrency(session);
+  SerBuffer times;
+  times.WriteU16(ArenaTimesLeft(role, today));
+  times.WriteU32(0);
+  QueuePush(session->id, kScRoleUpdatePvpTimes, times.raw());
+  std::printf("[world] arena real fight role=%lld rival=%lld enemy=%u/%u win=%d "
+              "rank=%u medal=%u badge=%u\n",
+              static_cast<long long>(role.id), static_cast<long long>(rival->role_id),
+              enemy_type, enemy_level, result.win ? 1 : 0, role.pvp_rank, medal, badge);
+  return true;
 }
 
 void World::OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

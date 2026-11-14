@@ -1524,6 +1524,50 @@ std::vector<Guild> Repository::LoadGuilds() {
   return guilds;
 }
 
+std::vector<Repository::ArenaRival> Repository::LoadArenaRivals(int64_t exclude_role_id) {
+  // One join instead of LoadRoleByAccount per rival: the list is rebuilt on every
+  // 0x2A31 (each time the panel opens) and a full role load also reads items,
+  // mail, tasks and shop purchases that the arena never looks at.
+  Statement stmt(db_,
+                 "SELECT r.id,r.name,r.level,r.pvp_rank,r.pvp_best_rank,g.type_id,g.level "
+                 "FROM role r LEFT JOIN ger g ON g.role_id=r.id "
+                 "WHERE r.id!=?1 ORDER BY r.id,g.id");
+  stmt.BindInt64(1, exclude_role_id);
+  std::vector<ArenaRival> rivals;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t role_id = sqlite3_column_int64(stmt.stmt, 0);
+    if (rivals.empty() || rivals.back().role_id != role_id) {
+      ArenaRival rival;
+      rival.role_id = role_id;
+      const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 1));
+      rival.name = name == nullptr ? "" : name;
+      rival.level = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
+      rival.pvp_rank = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
+      rival.pvp_best_rank = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 4));
+      rivals.push_back(std::move(rival));
+    }
+    if (sqlite3_column_type(stmt.stmt, 5) != SQLITE_NULL) {
+      rivals.back().gers.emplace_back(
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5)),
+          static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 6)));
+    }
+  }
+  return rivals;
+}
+
+bool Repository::SetRolePvpRank(int64_t role_id, uint16_t pvp_rank,
+                                uint16_t pvp_best_rank) {
+  Statement stmt(db_, "UPDATE role SET pvp_rank=?2,pvp_best_rank=?3 WHERE id=?1");
+  stmt.BindInt64(1, role_id);
+  stmt.BindInt(2, pvp_rank);
+  stmt.BindInt(3, pvp_best_rank);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] set pvp rank failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  return true;
+}
+
 bool Repository::SaveGuild(Guild& guild) {
   Statement stmt(db_,
                  "INSERT INTO guild(name,level,owner_role_id,owner_name,create_role_id,"

@@ -1810,20 +1810,32 @@ def run(port: int, account: str) -> bool:
         f"setStatus={set_status} afterSet={guide_after_set}")
 
     # 3d. Arena opponent list. cs_pvp_get_list (0x2A31) used to hit the generated
-    # 26-byte zero stub, which left the 竞技场 panel's list empty. The server now
-    # fabricates a five-row ladder: ranks rank-1..rank-5 sit inside the client's
-    # canFight window (TK_DataPVPRank::getCanFight @0x1c76488), and the player's
-    # own 当前排名/剩余次数 come from the role snapshot (fields 55 and 20).
+    # 26-byte zero stub, which left the 竞技场 panel's list empty. The server answers
+    # with five rows: every other persisted role is a real one (its own id, name and
+    # ladder place), and the fabricated ladder fills the rest with ranks rank-1..
+    # rank-5, which sit inside the client's canFight window
+    # (TK_DataPVPManager::canFight @0x1d76488). A fresh database has no other role,
+    # so this step sees the fabricated ladder alone; the second run against the same
+    # file has one real row on top of it, which step 20z covers.
     snap = role_snapshot(client)
     arena_rank, arena_rows, arena_best, arena_consumed = pvp_get_list(client)
+    synthetic_ranks = [row["rank"] for row in arena_rows if row["role_id"] >= 900001]
+    real_rows = [row for row in arena_rows if row["role_id"] < 900001]
     failures += not step(
         "cs_pvp_get_list (5 opponents, rank 2000, best 2000)",
         arena_rank == 2000 and arena_best == 2000 and arena_consumed
-        and [row["rank"] for row in arena_rows] == [1999, 1998, 1997, 1996, 1995]
+        and len(arena_rows) == 5
+        and synthetic_ranks == [1999, 1998, 1997, 1996, 1995][:len(synthetic_ranks)]
+        and all(row["rank"] > 10 for row in real_rows)
+        # Real roles may tie with each other (three fresh accounts all start at
+        # 2000), but a fabricated row must never duplicate a real one: the panel
+        # would show two identical ladder places.
+        and not (set(synthetic_ranks) & {row["rank"] for row in real_rows})
+        and len(synthetic_ranks) == len(set(synthetic_ranks))
         and all(row["role_id"] and row["level"] and row["name"]
                 and row["fight_power"] for row in arena_rows),
         f"rank={arena_rank} best={arena_best} consumed={arena_consumed} "
-        f"rows={[(row['rank'], row['level'], row['name'], row['fight_power']) for row in arena_rows]}")
+        f"rows={[(row['role_id'], row['rank'], row['level'], row['name']) for row in arena_rows]}")
     failures += not step(
         "role_info carries 剩余次数 15/15 and 转生 rank 0",
         snap["pvp_times"] == 15 and snap["role_rank"] == 0,
@@ -2915,7 +2927,9 @@ def run(port: int, account: str) -> bool:
         extra.call(CMD_VERSION)
         raw = name.encode()
         head = Reader(extra.call(CMD_LOGIN, struct.pack(">H", len(raw)) + raw).payload)
-        head.u16(); head.u8(); head.u8(); head.u8(); head.string(); head.u64()
+        head.u16(); head.u8(); head.u8(); head.u8(); head.string()
+        extra.role_uid = head.u64()     # the arena row a real rival shows up as
+        extra.role_name = head.string()
         return extra
 
     rank_b = login_extra(account + "_b")
@@ -3037,7 +3051,14 @@ def run(port: int, account: str) -> bool:
     # it pays exp and can level the role up.
     arena_rank_before, arena_rows, arena_best, _ = pvp_get_list(client)
     snap_before_arena = role_snapshot(client)
-    target = arena_rows[2]
+    # Real roles take rows from the top of the list now (step 20z), so this step
+    # picks a fabricated ladder row on purpose: it is the one that tests the mirror
+    # duel and the relative rank. The rank-2 row (小遥) is the same-level mirror, so
+    # the duel stays the coin flip it always was.
+    synthetic = [row for row in arena_rows if row["role_id"] >= 900001]
+    target = next((row for row in synthetic
+                   if row["rank"] == arena_rank_before - 2),
+                  synthetic[0] if synthetic else arena_rows[-1])
     arena = pvp_fight(client, target["role_id"], target["rank"])
     snap_after_arena = role_snapshot(client)
     want_rank = target["rank"] if arena.get("win") == 1 else arena_rank_before
@@ -3083,6 +3104,69 @@ def run(port: int, account: str) -> bool:
         f"stale={stale['status']} bogus={bogus['status']} "
         f"times={role_snapshot(client)['pvp_times']}")
 
+    # 20z. Real arena PvP (PLAN_B batch 5, slice 1). The ladder is not only five
+    # fabricated rows any more: every persisted role of this database is a real row,
+    # and fighting one fields *its own* front spirit instead of a mirror built from
+    # my level. `<account>_b` is the second real account step 19 logged in for the
+    # world-boss board, so it is already a role the roster can see.
+    # Step 19 closed its two extra sessions, but their roles stay in the database,
+    # so the roster still has them; log the same account back in to get a live
+    # socket for the other side of the duel.
+    rival = login_extra(rank_b.role_name)
+    own_rank_real, own_rows_real, _, _ = pvp_get_list(client)
+    rival_row = next((row for row in own_rows_real
+                      if row["role_id"] == rival.role_uid), None)
+    rival_own_rank, rival_rows, _, _ = pvp_get_list(rival)
+    main_row = next((row for row in rival_rows if row["role_id"] == role_id), None)
+    failures += not step(
+        "a second account's role is a real row in the arena list",
+        rival_row is not None and main_row is not None
+        and rival_row["name"] == rival.role_name and rival_row["rank"] == 2000
+        and rival_row["fight_power"] > 0
+        and main_row["name"] == role_name and main_row["rank"] == own_rank_real
+        # The client refuses a row whose rank is not > 10 once our own is > 15, so a
+        # real row has to carry a real ladder place to be clickable at all.
+        and rival_row["rank"] > 10 and main_row["rank"] > 10,
+        f"own={own_rank_real} rival_row={rival_row} main_row={main_row} "
+        f"rows={[(r['role_id'], r['name'], r['rank']) for r in own_rows_real]}")
+    # The discriminator against the mirror duel: the enemy must be the defender's
+    # own front spirit (type/attack/max_hp), which are exactly the numbers the
+    # defender's own fight reported for its player slot. An NPC row would have
+    # spawned that spirit at my level plus its offset instead.
+    npc_row = next((row for row in rival_rows if row["role_id"] >= 900001), None)
+    mirror = pvp_fight(rival, npc_row["role_id"], npc_row["rank"]) if npc_row else None
+    real_fight = pvp_fight(rival, role_id, main_row["rank"])
+    main_front = arena["fighters"][0]
+    enemy_front = real_fight["fighters"][1] if real_fight["fighters"] else None
+    swapped = (real_fight["win"] == 1 and main_row["rank"] < rival_own_rank)
+    want_rival_rank = main_row["rank"] if swapped else rival_own_rank
+    failures += not step(
+        "cs_pvp_fight against a real role fields that role's own spirit",
+        real_fight["status"] == 1 and len(real_fight["fighters"]) == 3
+        and enemy_front is not None
+        and enemy_front["type"] == main_front["type"]
+        and enemy_front["attack"] == main_front["attack"]
+        and enemy_front["max_hp"] == main_front["max_hp"]
+        and real_fight["new_rank"] == want_rival_rank
+        and (real_fight["win"] == 0 or real_fight["medal"] > 0),
+        f"status={real_fight['status']} enemy={enemy_front} main_front={main_front} "
+        f"mirror_enemy={mirror['fighters'][1] if mirror else None} "
+        f"rank={rival_own_rank}->{real_fight['new_rank']} want={want_rival_rank} "
+        f"win={real_fight['win']} medal={real_fight['medal']}")
+    # Both sides always agree on the outcome: on an upward win the beaten role drops
+    # to the winner's old place and the winner's connection reads its new place out
+    # of 0x2A32; two fresh roles tie at 2000, and a tie deliberately moves nobody
+    # (a swap needs two different numbers). The certain swap - seeded ranks, a
+    # lopsided spirit - is persistence_check's phase 33.
+    own_rank_after, _, _, _ = pvp_get_list(client)
+    want_main_rank = rival_own_rank if swapped else own_rank_real
+    failures += not step(
+        "a real PvP result is reported on both rows (a tie moves nobody)",
+        own_rank_after == want_main_rank,
+        f"swapped={swapped} main {own_rank_real}->{own_rank_after} "
+        f"want={want_main_rank} rival {rival_own_rank}->{real_fight['new_rank']}")
+    rival.close()
+
     # 20b. Arena shop (M13 slice 3). xml/shop/shop's ShopId 20000 prices all 30
     # rows in MoneyType 11 (竞技场奖章), the field TK_RoleData::getCurrency maps
     # onto +0xa0, and the panel reaches it through
@@ -3090,11 +3174,17 @@ def run(port: int, account: str) -> bool:
     # whose 购买 button sends the same cs_shop_buy (0x29D0) the 金币 shops use.
     # The wallet comes from the fights above; if step 20 lost, duel the top row
     # again (a win pays 20 x the opponent's level, a loss pays nothing).
+    # The step below buys two of the cheapest goods, so the loop has to reach twice
+    # its price, not once. A win pays 20 x the opponent spirit's level, and the
+    # deepest fabricated row carries the highest level, so fight that one - a real
+    # rival that has just registered fields a level-1 spirit and pays the least.
     cheapest = min(row[1] for row in SHOP_ARENA_GOODS)
     extra_fights = 0
-    while role_snapshot(client)["pvp_point"] < cheapest and extra_fights < 5:
+    while role_snapshot(client)["pvp_point"] < cheapest * 2 and extra_fights < 8:
         _, rows_to_fight, _, _ = pvp_get_list(client)
-        pvp_fight(client, rows_to_fight[0]["role_id"], rows_to_fight[0]["rank"])
+        best = max(rows_to_fight,
+                   key=lambda row: (row["role_id"] >= 900001, row["level"]))
+        pvp_fight(client, best["role_id"], best["rank"])
         extra_fights += 1
     snap_before_arena_shop = role_snapshot(client)
     affordable = next((row for row in SHOP_ARENA_GOODS
@@ -5380,36 +5470,48 @@ def run(port: int, account: str) -> bool:
     # PM_Carlos_Mine::getAGas), and a parked plane leaves the socket silent - the
     # client has no poll command for it (cs_carlos_ownMine 0x39ea is the 抢夺 panel's
     # click, not a timer). So the server re-announces the board by itself, once per
-    # wall-clock second: stay idle for a while, then send a request that queues no
-    # karos frames of its own and read what arrived in the meantime.
-    def karos_idle_updates(wait: float) -> list:
-        time.sleep(wait)
-        client.pushes.clear()
-        client.call(CMD_VERSION)
-        return [read_karos_update(frame.payload) for frame in client.pushes
-                if frame.cmd == SC_KAROS_UPDATE]
+    # wall-clock second. No request is involved, so the frame can only be read off
+    # the socket directly (Client.read_push), with a window wide enough for a tick
+    # that a loaded host can stretch past one second.
+    def karos_idle_update(timeout: float = 25.0):
+        # The reply to the request just made queued its own 0x39EC (the board right
+        # after the move), and that frame can still sit in the socket buffer: it is
+        # older than the tick being waited for, so drain everything that is already
+        # there before asking for a fresh one. The world loop runs the push once per
+        # wall-clock second, but it is a 20 TPS loop on a shared host: a swapping
+        # machine or an emulator on the same cores stalls it for tens of seconds, so
+        # the window is wide and there is one retry.
+        for _ in range(2):
+            while client.read_push(SC_KAROS_UPDATE, timeout=0.3) is not None:
+                pass
+            frame = client.read_push(SC_KAROS_UPDATE, timeout=timeout)
+            if frame is not None:
+                return read_karos_update(frame.payload)
+        return None
 
-    idle_a = karos_idle_updates(2.5)
-    idle_b = karos_idle_updates(2.5)
-    last_a = idle_a[-1] if idle_a else None
-    last_b = idle_b[-1] if idle_b else None
+    last_a = karos_idle_update()
+    time.sleep(1.2)   # make sure the next frame carries at least one more tick
+    last_b = karos_idle_update()
     mine_a = next((m for m in last_a["mines"] if m["targID"] == KAROS_MOVE_MINE),
                   None) if last_a is not None else None
     mine_b = next((m for m in last_b["mines"] if m["targID"] == KAROS_MOVE_MINE),
                   None) if last_b is not None else None
     failures += not step(
         "a collecting plane is re-announced by the server without any request",
-        bool(idle_a) and bool(idle_b)
-        and all(frame["done"] and len(frame["players"]) == 1
-                and len(frame["mines"]) == len(KAROS_MINE_SPOTS)
-                for frame in idle_a + idle_b)
+        last_a is not None and last_b is not None
+        and last_a["done"] and last_b["done"]
+        and len(last_a["players"]) == 1 and len(last_b["players"]) == 1
+        and len(last_a["mines"]) == len(KAROS_MINE_SPOTS)
+        and len(last_b["mines"]) == len(KAROS_MINE_SPOTS)
         and mine_a is not None and mine_b is not None
         and mine_a["owner"] == KAROS_OWNER_MINE
         and mine_b["owner"] == KAROS_OWNER_MINE
         and mine_b["aGas"] > mine_a["aGas"]
         and mine_b["aGas"] <= KAROS_MINE_GAS
         and mine_b["ownSec"] > 0,
-        f"ticks={len(idle_a)}/{len(idle_b)} mine1={mine_a} mine2={mine_b}")
+        f"a={None if last_a is None else (len(last_a['mines']), [m['targID'] for m in last_a['mines']])} "
+        f"b={None if last_b is None else (len(last_b['mines']), [m['targID'] for m in last_b['mines']])} "
+        f"mine1={mine_a} mine2={mine_b}")
 
     # 28z''. cs_carlos_mov_stop 0x39f1 (empty) -> 0x39f2 (empty, the client's parser
     # is a stub): the plane stays where it is and stops collecting.
@@ -5435,10 +5537,11 @@ def run(port: int, account: str) -> bool:
     orphan_spot = [s_ for s_ in KAROS_MINE_SPOTS if s_[0] == KAROS_ORPHAN_MINE][0]
     orphan_move = Reader(client.call(CMD_KAROS_MOVE,
                                      struct.pack(">B", KAROS_ORPHAN_MINE)).payload).u8()
-    orphan_updates = karos_idle_updates(KAROS_TRAVEL_WAIT + 2.5)
+    time.sleep(KAROS_TRAVEL_WAIT + 1.5)
+    orphan_update = karos_idle_update()
     orphan_mine = None
-    if orphan_updates:
-        orphan_mine = [m for m in orphan_updates[-1]["mines"]
+    if orphan_update is not None:
+        orphan_mine = [m for m in orphan_update["mines"]
                        if m["targID"] == KAROS_ORPHAN_MINE]
         orphan_mine = orphan_mine[0] if orphan_mine else None
     failures += not step(
@@ -5446,7 +5549,7 @@ def run(port: int, account: str) -> bool:
         orphan_move == KAROS_MOVE_OK and orphan_mine is not None
         and orphan_mine["owner"] == KAROS_OWNER_MINE
         and orphan_mine["ownSec"] > 0,
-        f"move={orphan_move} spot={orphan_spot} ticks={len(orphan_updates)} "
+        f"move={orphan_move} spot={orphan_spot} update={orphan_update is not None} "
         f"mine={orphan_mine}")
 
     unrequest = Reader(client.call(CMD_KAROS_UNREQUEST).payload)

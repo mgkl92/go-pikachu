@@ -962,9 +962,22 @@ inline constexpr uint8_t kTaskOpClaim = 2;
 // +0x28 fightPower, +0x38 rank, +0x3c head, +0x40 vip). best_rank is read even
 // when count is 0. PM_ChampionshipFunctionDialog::OnClickScramble @0x12036e4
 // sends the request when the panel opens.
-// TK_DataPVPRank::getCanFight decides whether a row's 挑战 button is live:
-// with own rank > 6 the target must sit 1..5 places above us (0x1c76488).
+// TK_DataPVPManager::canFight @0x1d76488 decides whether a row's 挑战 button is
+// live, and the exact rule matters for which rows are worth sending:
+//   own > 15  -> target > 10 (any rank below the top ten is fair game, including
+//                one that ties with ours)
+//   own 7..15 -> (u16)(own - target - 1) < 5, i.e. target sits 1..5 places above
+//   own <= 6  -> target < 7 && target != own
+// With the default rank (2000 > 15) every real rival is clickable, so the panel no
+// longer needs fabricated neighbours to be playable.
 inline constexpr uint16_t kCmdPvpGetList = 0x2A31;
+// sc_pvp_get_list: the only frame in this family that carries 当前排名, which is why
+// a role whose place was taken gets this body rather than a one-field update.
+inline constexpr uint16_t kScPvpGetList = 0x2A32;
+// cs_pvp_get_list answers with the fabricated ladder rows under synthetic ids so a
+// 0x2A34 for one of them can never be confused with a real role. Role ids come
+// from an AUTOINCREMENT column, so anything at or above this base is a ladder row.
+inline constexpr uint32_t kArenaSyntheticIdBase = 900001;
 
 // 转生 (rebirth). cs_role_can_transmigration (0x27b7) has an empty body and
 // sc_role_can_transmigration @0x1f3b130 reads SEVEN u32 into TK_RoleData:
@@ -1636,6 +1649,13 @@ class World {
   void OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // The 0x2A32 body: real roles of this database first, the fabricated ladder rows
+  // filling the rest. Shared by the reply and by the frame the beaten role gets.
+  std::vector<uint8_t> PvpListBody(const Role& role);
+  // cs_pvp_fight against a real role id (the arena ladder's first slice). Returns
+  // false when the id is not a persisted role, so the caller keeps its own error.
+  bool FightRealRival(SessionState* session, Role& role, uint32_t target_id,
+                      uint16_t target_rank, SerBuffer* out);
   void OnDojangInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDojangHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);

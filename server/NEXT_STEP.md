@@ -9512,3 +9512,58 @@ t+14.1s 600/3000
 3. 模拟器会自己死掉（`adb wait-for-device` 挂住）；`emulator -avd pkq -writable-system
    -no-snapshot -no-boot-anim -gpu swiftshader_indirect &` 重启后再跑 `m5_launch.sh`
    会自己重装 frida-server / 重做 `adb reverse`。
+
+---
+
+## 2026-11-15 批 5 切片 1：竞技场变成真人对战
+
+`PLAN_B.md` §3 批 5 的第一条判据是「两个账号能互相在竞技场看到/打到」。此前 0x2A31 的
+五行是纯造的阶梯（`kArenaNpcs`），第二个账号登录多少次都不会出现在主号的列表里。
+
+## 改动
+
+1. **仓库层**：`Repository::LoadArenaRivals(exclude_role_id)` 一条
+   `role LEFT JOIN ger ON ger.role_id = role.id ORDER BY r.id, g.id` 返回
+   `ArenaRival{role_id, name, level, pvp_rank, pvp_best_rank, gers[(type_id, level)]}`；
+   `Repository::SetRolePvpRank(role_id, rank, best)` 只改两列（离线对手换位用，避免用这台
+   机器上的副本整体 `SaveRole` 把它的道具/邮件/任务重写一遍）。
+2. **列表（0x2A32）**：`World::PvpListBody` 抽出来当共用体（列表回包和换位后的推送用同一份
+   字节），先放真人行——`canFight` 可点的优先、同组按 `|rank - 自己|` 由近到远、再按 id，
+   截到 5 行；NPC 只补剩余槽位，**跳过真人已占的名次**（面板不会出现两行同 rank）和
+   `canFight` 会拒绝的名次。NPC 行的 `targetRoleID` 改成
+   `kArenaSyntheticIdBase = 900001 + i`，于是 0x2A34 里 `target_id < 900001` 就是「真人」。
+3. **开打（0x2A34）**：`World::FightRealRival`。status 语义与阶梯行一致（1 ok / 2 名次变了
+   / 3 静默 / 4 找不到），扣次数、`20×等级` 奖章、`100×等级` 徽章、0x2784 推次数、
+   0x277D/0x27C3 推货币都复用。**区别是对手**：它自己的首发精灵、它自己的等级。
+   **向上赢要换位**：赢家占被打者名次、被打者掉到赢家原名次（`best` 是历史最高，不掉），
+   被打者通常离线 → 两列 UPDATE；在线 → 内存同步 + 推一帧 0x2A32（这个协议没有只带
+   「当前排名」的包，面板的当前排名本来就读列表帧头）。
+4. **客户端规则复刻**：`ArenaClientCanFight` 与 `TK_DataPVPManager::canFight @0x1d76488`
+   逐分支一致（`own > 15 → target > 10`；`own 7..15 → target ∈ (own-5, own-1)`；
+   `own ≤ 6 → target < 7 && ≠ own`），服务端靠它决定谁补位，否则面板会出现点不动的行。
+5. **平手不换位**（有意）：`rival->pvp_rank < role->pvp_rank` 才换。两个新号都停在默认
+   2000 时互打多少场名次都不动——换位需要两个不同的数字。
+
+## 断言
+
+- `tools/vertical_slice.py` 步骤 20z：先 `login_extra` 记下 `role_uid`/`role_name` 再关掉
+  第二个 session；主号 0x2A31 里必须出现那条真人行（name/rank 2000/fightPower > 0）；
+  0x2A34 打它 → 回包的敌兵 type/attack/max_hp 与第二个号 `cs_role_info` 的首发精灵一致；
+  赢则两边 0x2A31 帧头同时换位。步骤 20（NPC 决斗）改成显式挑一个**人造行**，
+  步骤 3d 放成人行可以并列 2000，但人造行的名次必须与真人行不撞、彼此也不撞。
+- `tools/persistence_check.py` 阶段 33：库里把两个号改成 1900/2000、把对手首发拉到 40 级
+  → 重启 → 对手的列表里出现 1900 的真人行 → 必胜的一场 → 两边 1900↔2000 → SIGKILL
+  重启后两边名次仍各自保持。
+- 基线：build / self-test / ctest 绿，vs **245 ×2**（vsA18/vsB18，同一库不同账号），
+  pc **178**（`/tmp/pkq-check.db` 从零建）。
+
+## 环境坑（本轮唯一的新坑）
+
+**世界循环会被宿主机换页卡住几十秒**，不是死锁：`karos_idle_update` 那条「服务端不需要
+请求也会推 0x39ec」的断言一度间歇失败。加了四个相位计时器（`wait` / `batch` / `karos` /
+`state` / `rest`）后真相是 `wait` 一个相位就吃了 20.1 s，也就是
+`cv_.wait_until(lock, next, ...)` 那一句——而 `next` 只可能在 50 ms 内。`vm.swapusage`
+显示 **已用 3.4 GB swap**、`mediaanalysisd` 占 80% CPU，线程被换出后等回来的时间算在
+wait 里。所以那是**宿主机的锅**，不是服务端：断言窗口从 8 s×2 放宽到 25 s×2
+（`karos_idle_update(timeout=25.0)`，两次都先 drain 再等），并且在 HANDOFF 里提醒
+「跑基线时别开模拟器」。诊断用的四个 `HB` 计时器已全部删除。

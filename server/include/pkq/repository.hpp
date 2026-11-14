@@ -34,6 +34,26 @@ class Repository {
   // server: any persisted role is better than the one-byte "no role" reply.
   std::optional<Role> LoadFirstRole();
 
+  // 竞技场 ladder (M13 slice 5.1). Every persisted role except the caller is a
+  // possible opponent now that the server is not single-role any more, so 0x2A32
+  // reads a roster instead of only the fabricated ladder. One join keeps it to a
+  // single query: the list needs a card (name/level/rank) plus each rival's
+  // spirits for its 战力 number, and a fight needs the rival's front spirit right
+  // away. `gers` is ordered by ger id, i.e. gers.front() is the one that fights.
+  struct ArenaRival {
+    int64_t role_id = 0;
+    std::string name;
+    uint16_t level = 1;
+    uint16_t pvp_rank = 0;
+    uint16_t pvp_best_rank = 0;
+    std::vector<std::pair<uint32_t, uint16_t>> gers;  // (type_id, level)
+  };
+  std::vector<ArenaRival> LoadArenaRivals(int64_t exclude_role_id);
+  // A real PvP win moves the beaten role down, and that role is usually offline,
+  // so the swap cannot go through SaveRole (which would need the whole row and
+  // would rewrite items/mail for a two-column change).
+  bool SetRolePvpRank(int64_t role_id, uint16_t pvp_rank, uint16_t pvp_best_rank);
+
   // World-boss season state. It has to outlive the process: the leaderboard is
   // what 0x307D renders, and the claim flag is what keeps a restart from paying
   // the reward a second time.
