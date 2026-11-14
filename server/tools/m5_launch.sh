@@ -71,6 +71,14 @@ adb shell am start -n net.crimoon.pm.quickgame/com.crimoon.common.SplashActivity
 echo "waiting 100s for SDK init"
 sleep 100
 
+# The channel SDK drops its native 红包 overlay on top of the cocos surface ~30 s in.
+# It covers the middle of every dialog (guild-create name box, 创建 button) and has
+# no close button -- clicking 立即领取 opens a webview that leaves the socket
+# reconnected but logged out. Hide it before anything else touches the screen.
+echo "hiding the SDK red-packet overlay"
+"$PY" -u tools/frida_hide_sdk_popup.py > /tmp/m5_popup.log 2>&1 || \
+  echo "WARN: frida_hide_sdk_popup.py failed, see /tmp/m5_popup.log"
+
 echo "installing loading scene (CREATE_ARG=1)"
 adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
 adb shell input keyevent KEYCODE_MENU >/dev/null 2>&1 || true

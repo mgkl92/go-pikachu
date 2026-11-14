@@ -491,6 +491,26 @@ struct Role {
   bool AddGerExp(int64_t ger_id, uint32_t amount, ExpCurve exp_to_next);
 };
 
+// 聊天（批 5 切片 2）。一行就是 `PM_TalkMessage::read` 的那 11 个字段，读序固定：
+// `u8 channel, string roleName, string familyName, u8 familyTitle, u64 timeStamp,
+// u32 roleID, u8 vip, string message, u32 head, u8 isMail, u8 location`。
+// `timeStamp` 读成 u64 但客户端拿去 `localtime` + 跟 `SocketClient::getServerTime()`
+// 相减（`TK_NodeChatInformation::updateTIme @0x…`），所以填的是 **秒**，不是毫秒。
+// 历史只活在内存环里（同家园日志）：聊天不入库，重启后从空开始。
+struct TalkMessage {
+  uint8_t channel = 1;  // 1 = 世界, 2 = 公会
+  std::string role_name;
+  std::string family_name;
+  uint8_t family_title = 0;
+  uint64_t timestamp = 0;  // Unix 秒
+  uint32_t role_id = 0;
+  uint8_t vip = 0;
+  std::string text;
+  uint32_t head_id = 0;
+  uint8_t is_mail = 0;
+  uint8_t location = 0;
+};
+
 struct SessionState {
   uint64_t id = 0;
   std::string peer;

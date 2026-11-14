@@ -1,0 +1,40 @@
+{
+  "_screen": "1080x2340, emulator `pkq` (-gpu swiftshader_indirect). Only taps that were verified on a real run belong here; a coordinate guessed from a screenshot goes into the note, not the table.",
+  "_why": "frida_ui_text.py reports cocos node positions ~120 px above where the touch actually has to land (the node's anchor/origin vs the label box), so pointing at a name is not enough -- this map is the measured one.",
+  "screens": {
+    "main_city": {
+      "note": "PM_LayerCampaign after the loading scene.",
+      "taps": {
+        "guild": [888, 1722],
+        "arena": [1000, 1722]
+      },
+      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half.",
+      "invalid": {"guild_alt": [[888, 1746], [905, 1747]]}
+    },
+    "guild_panel": {
+      "note": "公会 panel after tapping 公会; noUnion=0 opens the lobby (公会大厅) directly.",
+      "taps": {
+        "create_guild": [123, 395]
+      }
+    },
+    "guild_create_dialog": {
+      "note": "The dialog opened by 创建公会.",
+      "taps": {
+        "name_box": [540, 1190],
+        "create_button": [470, 1400]
+      }
+    },
+    "user_center_overlay": {
+      "note": "The 用户中心 banner the SDK opens on top of the main city.",
+      "taps": {
+        "close": [540, 1069]
+      }
+    }
+  },
+  "flow_guild_create": [
+    ["main_city", "guild"],
+    ["guild_panel", "create_guild"],
+    ["guild_create_dialog", "name_box"],
+    ["guild_create_dialog", "create_button"]
+  ]
+}

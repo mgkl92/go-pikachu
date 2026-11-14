@@ -391,6 +391,20 @@ webview，回来之后会话发包静默，工具 `tools/frida_hide_sdk_popup.py
 二是 `PKQTEST` 里的 `test` 命中客户端 `xml/dirtyword_new.xb`（292,393 词）
 → `20000094`「名字含有敏感字符」。坐标与取证步骤全在 `M24` §12。
 
+**批 5 切片 2（世界聊天，2026-11-15，schema 不变）**：`cs_talk_world 0x3139`
+（`u8 channel, string text` → `0x313a u8 status`）与 `cs_talk_recent_list 0x3140`
+（`u8 channel` → **`0x3141`**）。**`0x3141` 既是历史回包也是广播帧**：一次发言后
+服务端把整个环直接推给所有在线会话（tick 线程 `write_timed`，<100 ms，不靠下一次请求），
+历史只在内存（`kTalkRingSize=20`，不落库）。真机：`[world] talk channel=1 role=1
+len=26 ring=2` + `broadcast direct=1`，另一账号读环拿到
+`vsh11106 pkqunion 'hello from the real client'`（121/121 字节）。vs **249 ×2**
+（新增 29a–29d 四条：字段/公会标签/双账号互通/四个拒绝码）。
+**客户端自己那张世界文字面板还没收编**：气泡按钮（设备 `1010,1810`）开的是
+`PM_LayerRoomChatMain`（语音房），`PM_TalkDataSource` 因此没被实例化，`0x3141` 到了
+客户端会被无 handler 丢弃；顺着这个往下走要先让客户端自己 `createWorldMsgPanel`。
+细节与三个新坑（timed writer 收整帧、非递归锁、客服 webview 关不掉）见
+`NEXT_STEP.md` 末节 + `tools/modules/chat.json`。
+
 ---
 
 ## 2. 开工三步（复制即用）
@@ -516,6 +530,20 @@ name=pkqunion pay=diamond`、库 `guild`/`guild_member` 各一行、钻石 `1838
 工具 `tools/frida_hide_sdk_popup.py`；② `PKQTEST` 的 `test` 命中客户端
 `xml/dirtyword_new.xb`（292,393 行）→ `20000094`，换 `pkqunion` 一次过。
 vs **246 ×2**（新增 28r+：`payWithDiamond=1` 必须真扣 300 钻）/ pc **178** 不变。
+
+**批 5 切片 2（2026-11-15）：世界聊天最小切片**（服务端全通，客户端原面板待收编）。
+`cs_talk_world 0x3139`（`u8 channel, string text` → `0x313a u8 status`）+
+`cs_talk_recent_list 0x3140`（`u8 channel` → `0x3141`）；**`0x3141` 同时是广播帧**，
+一次发言就把整个环推给所有在线会话（tick 线程直写，<100 ms），环在内存里
+（20 条、不落库、schema 仍 v34）。拒绝码 `2 空 / 3 超长(>120) / 4 频道非法 / 5 公会频道无公会`。
+真机：`--press world` → `talk channel=1 role=1 len=26 ring=2` + `broadcast direct=1`，
+另一个账号读环拿到 `vsh11106 pkqunion 'hello from the real client'`（121/121 字节）。
+vs **249 ×2**（新增 29a–29d）。两个自己造的坑值得记：timed writer 收的是**整帧**
+（裸 payload 会让客户端流错位、`cs_talk_world` 永远超时），以及回包路径已经在
+`write_lock` 里、`write_all` 不能再取同一把非递归锁（第一版直接死锁在登录）。
+客户端那张**世界文字面板**还打不开：主城气泡（设备 `1010,1810`）开的是
+`PM_LayerRoomChatMain`（语音房），`PM_TalkDataSource` 没人实例化，`0x3141` 到客户端后
+因无 handler 被丢；要收编得先让客户端自己 `createWorldMsgPanel`。
 
 模块 2 的**渲染侧已在 2026-11-13 补验**：主城入口是 **805 种植园建筑**（不是
 `type=401` 的图标），把 `homeland_build` 的 server type 2 升到 1 后建筑亮起，
@@ -1406,6 +1434,22 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 - **别用 frida 强拆 UI 节点**：`tools/frida_close_layer.py` 能跑通枚举，但
   `CCNode::removeFromParent` 之后客户端会崩（本例黑屏）。它只能当“枚举用”，
   不能当“关窗用”；要关窗就冷启动。
+- **写帧/推送两条新坑（2026-11-15 世界聊天）**：① `World::AttachTimedPush` 的 writer
+  收的是**整帧**（`EncodeResponseFrame(Frame)`），传裸 payload 会让客户端流错位，
+  后续 `cs_*` 请求全部超时；② 回包路径已经在 `std::lock_guard<std::mutex> wire(*write_lock)`
+  里，`write_all` 不能再取同一把锁（非递归，第一版死锁在 `cs_account_login`）；
+  tick 侧 `write_timed` 用 `try_to_lock`，抢不到就丢这一帧并回落 `QueuePush`，不阻塞世界 tick。
+- **客服图标别点**：主城 `(974,1700)` 打开的是 SDK 的
+  `com.qk.plugin.customservice.view.ChatActivity` webview，网络错误页里返回键和返回箭头
+  都没用，只能 Frida 里 `Java.choose('com.qk.plugin.customservice.view.ChatActivity', ...)`
+  再 `finish()`（按 pid attach，`get_usb_device().attach(name)` 这时候会 `ProcessNotFound`）。
+  聊天气泡是 `(1010,1810)`，它开的是 `PM_LayerRoomChatMain`（**语音房**，不是世界文字频道）。
+- **`PM_TalkDataSource` 是懒实例化的**：不打开客户端自己的世界消息面板就不会注册
+  `0x3141/0x313a`，服务端推过去会在 `SocketClient` 里因查不到 handler 被丢掉
+  （`--expect` 一次都命不中）。要收编原面板，起点是让客户端自己 `createWorldMsgPanel`。
+- 坐标别再抄文档：`tools/coords.json` + `python3 tools/tap_ui.py --list` /
+  `--name guild` / `--flow guild_create --text pkqunion --shot /tmp/x.png`，
+  只收录实测生效的带；`m5_launch.sh` 收尾会自动跑 `tools/frida_hide_sdk_popup.py`。
 - 模拟器会自己死（qemu 进程消失 → `adb: no devices`）。重跑
   `emulator -avd pkq -gpu swiftshader_indirect -no-snapshot-save -no-audio`
   即可，开机 30s；但 `tools/restart_env.sh` 的 dns 那一步仍会报

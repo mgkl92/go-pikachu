@@ -274,6 +274,10 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
   // the tick thread on a full buffer.
   auto write_lock = std::make_shared<std::mutex>();
   auto write_dead = std::make_shared<std::atomic<bool>>(false);
+  // Both writers take the same per-socket lock, and every `write_all` call site is
+  // already inside `std::lock_guard<std::mutex> wire(*write_lock)` (the reply
+  // block and the no-reply push block below), so this lambda must NOT take it
+  // again -- the mutex is not recursive.
   auto write_all = [fd, write_dead](const uint8_t* data, size_t size) {
     if (write_dead->load()) return false;
     if (!WriteExactly(fd, data, size)) {
@@ -282,8 +286,12 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
     }
     return true;
   };
+  // The tick loop's writer never waits: if the reply path is mid-frame the tick
+  // drops this frame instead of stalling the world (a collecting plane is
+  // re-announced next second, and a chat burst is re-sent as a whole ring).
   auto write_timed = [fd, write_lock, write_dead](const uint8_t* data, size_t size) {
-    std::lock_guard<std::mutex> guard(*write_lock);
+    std::unique_lock<std::mutex> guard(*write_lock, std::try_to_lock);
+    if (!guard.owns_lock()) return false;
     if (write_dead->load()) return false;
     if (!WriteTimed(fd, data, size)) {
       write_dead->store(true);

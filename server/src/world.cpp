@@ -1171,6 +1171,9 @@ void World::TickLoop() {
       last_karos_push_ = wall_now;
       PushKarosCollectionTick();
     }
+    // 聊天的广播在这里落地：handler 只置一个标志（锁内），真正写帧在锁外，
+    // 而且不跟着秒跳（一条聊天要在一帧内发出去，不能等到下一个整秒）。
+    FlushTalkBroadcast();
     {
       std::lock_guard<std::mutex> guard(mutex_);
       const int64_t now = static_cast<int64_t>(std::time(nullptr));
@@ -1388,6 +1391,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdFamilyRequestJoin: OnFamilyRequestJoin(session, in, out); break;
     case kCmdFamilyLeave: OnFamilyLeave(session, in, out); break;
     case kCmdFamilyMemberList: OnFamilyMemberList(session, in, out); break;
+    case kCmdTalkWorld: OnTalkWorld(session, in, out); break;
+    case kCmdTalkRecentList: OnTalkRecentList(session, in, out); break;
     case kCmdKarosInfo: OnKarosInfo(session, in, out); break;
     case kCmdKarosSign: OnKarosSign(session, in, out); break;
     case kCmdKarosAttack: OnKarosAttack(session, in, out); break;
@@ -6891,6 +6896,168 @@ void World::OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* 
   }
   std::printf("[world] family member list role=%u rows=%zu\n", role_id,
               guild == nullptr ? 0 : guild->members.size());
+}
+
+namespace {
+
+// 一行 PM_TalkMessage::read（`@0x1cf48c0`）的读序，字段名跟着它自己的 getter：
+//   u8 channel, string roleName, string familyName, u8 familyTitle, u64 timeStamp,
+//   u32 roleID, u8 vip, string message, u32 head, u8 isMail, u8 location
+// `roleID` 这里是 **u32**（客户端用 ReadUINT32 读进 +0x40），不是别处的 u64。
+void WriteTalkMessageRow(const TalkMessage& message, SerBuffer* out) {
+  out->WriteU8(message.channel);
+  out->WriteString(message.role_name);
+  out->WriteString(message.family_name);
+  out->WriteU8(message.family_title);
+  out->WriteU64(message.timestamp);
+  out->WriteU32(message.role_id);
+  out->WriteU8(message.vip);
+  out->WriteString(message.text);
+  out->WriteU32(message.head_id);
+  out->WriteU8(message.is_mail);
+  out->WriteU8(message.location);
+}
+
+// 频道号只认 1/2（`sc_talk_recent_list` 的 `if (channel == 1) addWorldMessage
+// else if (channel == 2) addGuildMessage`，其他值整段跳过）。
+bool TalkChannelKnown(uint8_t channel) {
+  return channel == kTalkChannelWorld || channel == kTalkChannelGuild;
+}
+
+}  // namespace
+
+std::vector<uint8_t> World::TalkListBody(uint8_t channel) const {
+  SerBuffer body;
+  body.WriteU8(channel);
+  const auto& ring = talk_ring_[channel];
+  body.WriteU16(static_cast<uint16_t>(ring.size()));
+  for (const TalkMessage& message : ring) WriteTalkMessageRow(message, &body);
+  return body.raw();
+}
+
+void World::PushTalkList(uint8_t channel) {
+  // Called with mutex_ held (it is a handler-side queue), so this only *queues*.
+  // The tick loop turns the flag into actual writes outside the lock
+  // (FlushTalkBroadcast), because a write can block on a full socket.
+  if (!TalkChannelKnown(channel)) return;
+  talk_dirty_channel_ = channel;
+}
+
+void World::FlushTalkBroadcast() {
+  uint8_t channel = 0;
+  std::vector<std::pair<uint64_t, TimedPushWriter>> targets;
+  std::vector<uint8_t> body;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (talk_dirty_channel_ == 0) return;
+    channel = talk_dirty_channel_;
+    talk_dirty_channel_ = 0;
+    body = TalkListBody(channel);
+    for (auto& [session_id, session] : sessions_) {
+      if (!session.LoggedIn()) continue;
+      const auto writer_it = timed_pushes_.find(session_id);
+      if (writer_it != timed_pushes_.end() && writer_it->second) {
+        targets.emplace_back(session_id, writer_it->second);
+        continue;
+      }
+      // Headless client without a timed writer: next request carries it.
+      QueuePush(session_id, kScTalkRecentList, body);
+    }
+  }
+  // A live connection gets the frame on its own clock (<100 ms), which is what
+  // makes the second account see the line while sitting idle. The writer takes a
+  // *whole encoded frame* (that is what AttachTimedPush's callback feeds to the
+  // socket), not a bare payload.
+  Frame frame;
+  frame.cmd = kScTalkRecentList;
+  frame.payload = body;
+  const std::vector<uint8_t> encoded = EncodeResponseFrame(frame);
+  std::vector<uint64_t> missed;
+  for (const auto& [session_id, writer] : targets) {
+    if (!writer(encoded)) missed.push_back(session_id);
+  }
+  int dropped = 0;
+  if (!missed.empty()) {
+    // The socket was busy with its own reply (write_timed never waits) or the peer
+    // is gone. Re-queue so the next request carries it: the whole ring travels in
+    // 0x3141, so a late delivery still shows the full history, and the client only
+    // ever appends what it has not seen when the ring is longer than before.
+    std::lock_guard<std::mutex> guard(mutex_);
+    for (uint64_t session_id : missed) {
+      if (sessions_.find(session_id) == sessions_.end()) continue;
+      QueuePush(session_id, kScTalkRecentList, body);
+      ++dropped;
+    }
+  }
+  std::printf("[world] talk broadcast channel=%u direct=%zu queued=%d\n", channel,
+              targets.size() - missed.size(), dropped);
+}
+
+void World::OnTalkWorld(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_talk_world 0x3139 = `u8 channel, string text` (PM_TalkDataSource::
+  // cs_talk_world @0x1cf40e0). Only the sender's own reply is status-only
+  // (`sc_talk_world` @0x1cf41c4); the line itself travels as 0x3141 below.
+  uint8_t channel = 0;
+  std::string text;
+  (void)in->ReadU8(&channel);
+  if (!in->ReadString(&text)) text.clear();
+  Role* role = RoleOf(session);
+  uint8_t status = kTalkStatusOk;
+  if (!TalkChannelKnown(channel)) {
+    status = kTalkStatusBadChannel;
+  } else if (text.empty()) {
+    status = kTalkStatusEmpty;
+  } else if (text.size() > kTalkTextMax) {
+    status = kTalkStatusTooLong;
+  } else if (channel == kTalkChannelGuild &&
+             (role == nullptr || GuildOf(*role) == nullptr)) {
+    status = kTalkStatusNoGuild;
+  }
+  if (status == kTalkStatusOk && role != nullptr) {
+    TalkMessage message;
+    message.channel = channel;
+    message.role_name = role->name;
+    message.role_id = static_cast<uint32_t>(role->id);
+    message.head_id = 0;  // 本服没有头像 id（公会成员行同为零），客户端落默认头像
+    message.timestamp = static_cast<uint64_t>(std::time(nullptr));
+    message.text = text;
+    message.location = 0;
+    if (const Guild* guild = GuildOf(*role); guild != nullptr) {
+      message.family_name = guild->name;
+      message.family_title =
+          guild->owner_role_id == role->id ? kGuildTitleOwner : kGuildTitleMember;
+    }
+    auto& ring = talk_ring_[channel];
+    ring.push_back(std::move(message));
+    while (ring.size() > kTalkRingSize) ring.pop_front();
+    std::printf("[world] talk channel=%u role=%lld len=%zu ring=%zu\n", channel,
+                static_cast<long long>(role->id), text.size(), ring.size());
+  } else {
+    std::printf("[world] talk rejected channel=%u status=%u len=%zu\n", channel,
+                status, text.size());
+  }
+  out->WriteU8(status);
+  if (status == kTalkStatusOk) PushTalkList(channel);
+}
+
+void World::OnTalkRecentList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_talk_recent_list 0x3140 = `u8 channel`; PM_TalkDataSource::onLoadingScene
+  // asks for 1 and 2 at every scene load. Unknown channels are answered with an
+  // empty list instead of a wrong one, so the panel just stays empty.
+  (void)session;
+  uint8_t channel = 0;
+  (void)in->ReadU8(&channel);
+  if (!TalkChannelKnown(channel)) {
+    out->WriteU8(channel);
+    out->WriteU16(0);
+    std::printf("[world] talk history channel=%u unknown -> empty\n", channel);
+    return;
+  }
+  out->WriteU8(channel);
+  const auto& ring = talk_ring_[channel];
+  out->WriteU16(static_cast<uint16_t>(ring.size()));
+  for (const TalkMessage& message : ring) WriteTalkMessageRow(message, out);
+  std::printf("[world] talk history channel=%u rows=%zu\n", channel, ring.size());
 }
 
 namespace {

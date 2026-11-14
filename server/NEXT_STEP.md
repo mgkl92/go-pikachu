@@ -9635,3 +9635,94 @@ wait 里。所以那是**宿主机的锅**，不是服务端：断言窗口从 8
   `vm.swapusage` 已经 3.4 GB 满，世界 tick 被换页拖到 20 s 级（见上一节）。
 - `frida_ui_text.py --nodes` 在主城给 `公会` 算的是 `(889,1599)`，实际可点带在
   `1700–1740`（y 偏约 120）；找坐标信截图 + `uiautomator dump`。
+
+## 2026-11-15 批 5 切片 2：世界聊天（`0x3139` / `0x3140`）
+
+判据按 `PLAN_B.md` §3：「一个账号在世界频道发一条，第二个账号能收到」。反编译给的字面量
+（`PM_TalkDataSource`，全在 `reverse/code/readable/PM_TalkDataSource/`）：
+
+- `cs_talk_world 0x3139` = `u8 channel` + `string text`；应答 `0x313a` 只有 `u8 status`
+  （`sc_talk_world @0x1cf41c4` 读一个字节，2..6 分支是「重弹上一条 `TK_Message`」，所以
+  0 之外没有可用的成功码）。
+- `cs_talk_recent_list 0x3140` = `u8 channel`；应答 **`0x3141`** = `u8 channel, u16 n,
+  n × PM_TalkMessage`。**这一帧同时就是广播帧**：`sc_talk_recent_list` 只往
+  `PM_TalkDataSource+0x20`（世界）/`+0x28`（公会）两个 `CCArray` 里
+  `addWorldMessage/addGuildMessage`（各上限 50）。
+- `PM_TalkMessage::read @0x1cf48c0` 的字段顺序：`u8 channel, string roleName,
+  string familyName, u8 familyTitle, u64 timeStamp, u32 roleID, u8 vip, string message,
+  u32 head, u8 isMail, u8 location`。时间戳是 **Unix 秒**（客户端拿去 `localtime` 并与
+  `SocketClient::getServerTime()` 相减，`TK_NodeChatInformation::updateTIme` 按
+  `%02d:%02d` 打印）；`roleID` 在这个结构里是 u32，不是别处的 u64。
+
+## 改动（服务端）
+
+1. `domain.hpp` 新增 `TalkMessage`；`world.hpp` 新增 `0x3139/0x313a/0x3140/0x3141`、
+   频道 1 世界 / 2 公会、`kTalkStatusOk/Empty 2/TooLong 3/BadChannel 4/NoGuild 5`、
+   环形缓冲 `kTalkRingSize=20`、`kTalkTextMax=120`（客户端输入框自己限 50 字）。
+   历史**不落库**：`std::array<std::deque<TalkMessage>,3> talk_ring_` 只在内存里，
+   schema 仍 v34。
+2. `OnTalkWorld`：校验频道/空串/超长/公会频道要有公会 → 追加环 → 回 status →
+   `PushTalkList(channel)` 置脏位。行里的 `familyName/familyTitle` 取当前公会
+   （会长 1 / 成员其它），`head` 发 0（本服没有头像 id，客户端落默认头像）。
+3. `OnTalkRecentList`：未知频道回空列表（`u8 channel, u16 0`），已知频道回整个环。
+4. `FlushTalkBroadcast()` 在 tick 循环里跑（`PushKarosCollectionTick` 之后）：拿
+   `talk_dirty_channel_` → 组一帧 `0x3141` → 有 timed writer 的会话**直接写**（<100 ms，
+   对方挂着不动也能看到），其余 `QueuePush` 等下一次请求带走。
+   **timed writer 收的是整帧**（`EncodeResponseFrame`），第一版传了裸 payload，客户端当场
+   流错位、`cs_talk_world` 一直超时——这是本轮唯一一次自己造的坑。
+5. `main.cpp` 的 `write_timed` 改成 `try_to_lock`：回包路径正在写这一帧时，tick 直接放弃
+   这一帧（并回落成 `QueuePush`），**绝不阻塞世界 tick**。回包路径本来就在
+   `write_lock` 里，`write_all` 不能再取一次（非递归 mutex，第一版这么写直接死锁，
+   登录都回不去）。
+
+## 真机（模拟器 pkq）
+
+- `tools/modules/chat.json` 新面板：`[ world ]`(0x3139 世界) / `[ guild ]`(0x3139 公会) /
+  `[ history ]`(0x3140)，`0x3141` 按上面 11 个字段解码。`PM_TalkDataSource::PM_TalkDataSource`
+  把 `0x3141/0x313a` 注册进 `SocketClient`，所以钩 `sc_talk_recent_list @0x1bf4454` 应该能
+  截到内容——**实际一次都没触发**，见下面的坑。
+- 真机发一条（`--press world`）：服务端
+  `[world] talk channel=1 role=1 len=26 ring=2` + `talk broadcast channel=1 direct=1`，
+  截图 `artifacts/chat_panel_world_20261115.png`。
+- 另一个账号读环（headless `chatC1`）：`channel=1 rows=2`，
+  `chatB1 '' 'hello from chatB'` + `vsh11106 pkqunion 'hello from the real client'`，
+  121/121 字节全消费——**真机发的行带公会名，别的账号读得到**。
+
+### 新坑：客户端自己那张世界聊天面板
+
+`PM_TalkDataSource` 的构造会被谁调，反编译里查不到（`createWorldMsgPanel` 没有调用者，
+大概率是函数指针/虚函数）。结果：
+
+- 主城那个气泡按钮（设备 `1010,1810`）打开的是 `PM_LayerRoomChatMain`（**语音房**：
+  世界频道/本服频道/公会/禁言/系统消息 五个 tab + `选择频道` 数字房 + `创建房间`），
+  不是文字世界频道；它不会实例化 `PM_TalkDataSource`。
+- 因此 `0x3141` 到了客户端但**没有 handler**（`SocketClient` 查不到注册对象直接丢），
+  `TK_LayerChatMain`/`PM_LayerMsgPanel` 也没被创建；这也是 `--expect` 一次没命中的原因。
+  等以后要收编原面板时，起点是「让客户端自己 `createWorldMsgPanel`」。
+- 顺带踩到：客服图标（设备 `974,1700`，紧挨着聊天气泡上方）打开的是 SDK 的
+  `com.qk.plugin.customservice.view.ChatActivity` webview，网络错误页里返回键/返回箭头
+  都不管用，只能 Frida `Java.choose(...).finish()` 关掉（`FinishChatActivity` 那 8 行）。
+  聊天气泡是 `1010,1810`，别按到 1700。
+
+### 断言与基线
+
+- `vertical_slice` 新增 **29a/29b/29c/29d** 四条（末段）：29a 重建一个公会再发世界消息，
+  验回包 status=0、`0x3141` 的 `roleName/roleID/familyName/familyTitle=1/text/timestamp>0/
+  head=0/isMail=0/location=0` 全对且整帧消费完；29b 第二个账号登录后先靠
+  `cs_talk_recent_list` 回填，再收**自己上线之后**发的行（tick 直写，不用等请求），
+  然后它发一条、第一个账号收到；29c 拒绝路径 empty=2 / 频道 9=4 / 200 字节=3 /
+  无公会进公会频道=5；29d 解散公会，把库还给下一步（vs 要在同一个 db 上跑第二遍）。
+- `Client.call` 的推送缓冲表加上 `0x3141`（它是 tick 直写的，可能插在任何回包前后）；
+  新加 `wait_talk_tail()`：**只认「最后一行是我等的那句」的那一帧**，因为自己那条的
+  回声和别人的回包谁先到是竞态（第一版在这里 flaky 过一次）。
+- **246 → 249 ×2 全绿**，`persistence_check` 178 不变，`--self-test` / `ctest` 全绿。
+
+### 杠杆 1（省真机迭代成本）
+
+- `tools/m5_launch.sh` 收尾自动跑 `tools/frida_hide_sdk_popup.py`（SDK 红包浮层盖住所有
+  对话框中部的问题一次性消掉；本轮实测那次它没浮出来，日志是 `candidates hidden: 0`）。
+- `tools/coords.json` + `tools/tap_ui.py`：只收录**实测生效**的坐标
+  （`main_city.guild (888,1722)`、`guild_panel.create_guild (123,395)`、
+  `guild_create_dialog.name_box (540,1190)` / `create_button (470,1400)`、
+  `user_center_overlay.close (540,1069)`），`--flow guild_create --text pkqunion --shot x.png`
+  一条命令走完建会流程；`--list` 打表。

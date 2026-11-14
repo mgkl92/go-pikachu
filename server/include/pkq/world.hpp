@@ -535,6 +535,31 @@ inline constexpr uint8_t kGuildTitleOwner = 1;
 // same panel, so the server only has to refuse an empty/oversized name.
 inline constexpr size_t kGuildNameMax = 12;
 inline constexpr size_t kGuildListPageMax = 10;
+// 聊天（批 5 切片 2，`PM_TalkDataSource`）。两个命令都是 request+1：
+//   cs_talk_world 0x3139 -> 0x313a  body: u8 channel, string text  reply: u8 status
+//   cs_talk_recent_list 0x3140 -> 0x3141  body: u8 channel
+//          reply: u8 channel, u16 n, n x PM_TalkMessage::read（见 domain.hpp）
+// `PM_TalkDataSource::onLoadingScene` 每次进场景都会把 1（世界）和 2（公会）两个频道
+// 各问一次，所以历史环就是面板上那两条 tab 的内容。
+// status 只有 0 是静默的：2..6 会让客户端把上一条 TK_Message 再弹一次
+// （`PM_TalkDataSource::sc_talk_world @0x1cf41c4` 没有读任何文本），所以服务端只在
+// 文本真的不可用时才回非 0。
+inline constexpr uint16_t kCmdTalkWorld = 0x3139;
+inline constexpr uint16_t kScTalkWorld = 0x313A;
+inline constexpr uint16_t kCmdTalkRecentList = 0x3140;
+inline constexpr uint16_t kScTalkRecentList = 0x3141;
+inline constexpr uint8_t kTalkChannelWorld = 1;
+inline constexpr uint8_t kTalkChannelGuild = 2;
+inline constexpr uint8_t kTalkStatusOk = 0;
+inline constexpr uint8_t kTalkStatusEmpty = 2;
+inline constexpr uint8_t kTalkStatusTooLong = 3;
+inline constexpr uint8_t kTalkStatusBadChannel = 4;
+inline constexpr uint8_t kTalkStatusNoGuild = 5;
+// One ring per channel. 20 行是面板一屏的高度；再多也只会把顶上的刷掉。
+inline constexpr size_t kTalkRingSize = 20;
+// 输入框的长度上界。客户端自己也有一个（CCEditBox::setMaxLength），服务端只是别
+// 让 4 KB 的字符串进来。UTF-8 按字节算。
+inline constexpr size_t kTalkTextMax = 120;
 // 飞机战场 (PM_KarosManager). cs_carlos_info 0x39d7 -> 0x39d8 carries the
 // challenge ladder, the buy counters, the plane level and the owned-mine list;
 // the airport page reads it as soon as its plane tab is opened.
@@ -1730,6 +1755,8 @@ class World {
   void OnFamilyRequestJoin(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyLeave(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTalkWorld(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTalkRecentList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -1785,6 +1812,13 @@ class World {
   // xml/mineresource through Catalog (Catalog::FindKarosMine).
   // 0x3a13: the war map's aircraft list + the 攻打/伤害 counters under it.
   void PushDragonWarUpdate(SessionState* session, const Role& role);
+  // 聊天。`TalkListBody` 是 0x3141 的整帧（频道 + 行），`PushTalkList` 把它发给所有
+  // 已登录会话：有 timed writer 的直接写（<100 ms，见 TickLoop），其余走 QueuePush，
+  // 等客户端下一次请求带走。调用方必须已经持有 mutex_（handler 本来就在锁里）。
+  [[nodiscard]] std::vector<uint8_t> TalkListBody(uint8_t channel) const;
+  void PushTalkList(uint8_t channel);
+  // TickLoop 里把上面攒下的“有新聊天”标志衰减掉，真正写帧在锁外。
+  void FlushTalkBroadcast();
   // 0x3a2f: one island row plus the 大boss deadline and the role's counters.
   void PushDragonUpdate(const SessionState& session, Role& role, uint32_t targ_id,
                         const Repository::DragonIslandPool& island,
@@ -1921,6 +1955,10 @@ class World {
   // Unix second of the last karos collection push, so a collecting plane is
   // re-announced once per real second whatever rate the tick loop manages.
   int64_t last_karos_push_ = 0;
+  // 聊天历史环（下标 = 频道：1 世界 / 2 公会）与“有新消息待广播”的标志。
+  // 只活在内存里：聊天不入库，重启后从空开始（规格 M25 §3）。
+  std::array<std::deque<TalkMessage>, 3> talk_ring_;
+  uint8_t talk_dirty_channel_ = 0;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
   // World-boss leaderboard. The name is captured when the role fights because
   // an idle role is no longer in roles_, and 0x307D has to name every row.

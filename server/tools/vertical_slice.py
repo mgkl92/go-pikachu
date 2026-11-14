@@ -455,6 +455,21 @@ CMD_FAMILY_CREATE_CONSUME = 0x3409
 CMD_FAMILY_REQUEST_JOIN = 0x33FD
 CMD_FAMILY_LEAVE = 0x340B
 CMD_FAMILY_MEMBER_LIST = 0x3445
+# 聊天 (PM_TalkDataSource). cs_talk_world 0x3139 (u8 channel, string) -> 0x313a
+# (u8 status); cs_talk_recent_list 0x3140 (u8 channel) -> 0x3141
+# (u8 channel, u16 n, n x PM_TalkMessage). The history frame doubles as the
+# broadcast: a send makes the server push the whole ring to every logged-in
+# session, so the second account sees the line while sitting idle.
+CMD_TALK_WORLD = 0x3139
+CMD_TALK_LIST = 0x3140
+SC_TALK_LIST = 0x3141
+TALK_CHANNEL_WORLD = 1
+TALK_CHANNEL_GUILD = 2
+TALK_STATUS_OK = 0
+TALK_STATUS_EMPTY = 2
+TALK_STATUS_TOO_LONG = 3
+TALK_STATUS_BAD_CHANNEL = 4
+TALK_STATUS_NO_GUILD = 5
 # sc_family_create / sc_family_request_join / sc_family_leacve status bytes.
 FAMILY_CREATE_OK = 0
 FAMILY_CREATE_ALREADY = 1
@@ -599,6 +614,22 @@ def read_family_summary_row(r: "Reader") -> dict:
             "notice": r.string(), "isRequest": r.u8(), "ownerRole": r.u32(),
             "worldRank": r.u32(), "slogan": r.string(), "power": r.u128(),
             "score": r.u32(), "crossRank": r.u32(), "serverID": r.u16()}
+
+
+def read_talk_row(r: "Reader") -> dict:
+    """One PM_TalkMessage::read row, the body of 0x3141.
+
+    Order from the decompiled read @0x1cf48c0: u8 channel, string roleName,
+    string familyName, u8 familyTitle, u64 timeStamp, u32 roleID, u8 vip,
+    string message, u32 head, u8 isMail, u8 location. `roleID` is a u32 here
+    (every other frame in this protocol uses u64), and `timeStamp` is Unix
+    **seconds** -- TK_NodeChatInformation::updateTIme feeds it to localtime and
+    subtracts it from SocketClient::getServerTime().
+    """
+    return {"channel": r.u8(), "roleName": r.string(), "familyName": r.string(),
+            "familyTitle": r.u8(), "timestamp": r.u64(), "roleID": r.u32(),
+            "vip": r.u8(), "text": r.string(), "head": r.u32(),
+            "isMail": r.u8(), "location": r.u8()}
 
 
 def read_karos_info(r: "Reader") -> dict:
@@ -866,7 +897,11 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # a 飞机 move re-sends my own plane and the craft/mine
                                # update, which is the only path that moves a sprite
                                # the war layer already has.
-                               SC_KAROS_SELF, SC_KAROS_UPDATE):
+                               SC_KAROS_SELF, SC_KAROS_UPDATE,
+                               # 0x3141 sc_talk_recent_list: a 世界/公会 line is
+                               # broadcast on its own clock, so it can land in
+                               # front of any reply (including its own request's).
+                               SC_TALK_LIST):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -5579,6 +5614,152 @@ def run(port: int, account: str) -> bool:
         and unrequest.pos == len(unrequest.data),
         f"unrequest={unrequest_status}/{unrequest_again} attack={attack_unsigned} "
         f"war={war_closed['status']}/{war_closed['end']}")
+
+    # 29a. 聊天 (PM_TalkDataSource). cs_talk_world 0x3139 = `u8 channel, string text`
+    # -> 0x313a `u8 status`; the line itself rides 0x3141 to every logged-in
+    # session. 28u disbanded the guild, so this block creates one again: that is
+    # what makes the row's familyName/familyTitle checkable.
+    def talk_request(channel: int, text_bytes: bytes) -> bytes:
+        return bytes([channel]) + struct.pack(">H", len(text_bytes)) + text_bytes
+
+    def send_talk(target: "Client", channel: int, text_bytes: bytes) -> int:
+        reply = target.call(CMD_TALK_WORLD, talk_request(channel, text_bytes))
+        return Reader(reply.payload).u8()
+
+    def talk_list(target: "Client", channel: int) -> tuple:
+        reader = Reader(target.call(CMD_TALK_LIST, bytes([channel])).payload)
+        seen_channel, count = reader.u8(), reader.u16()
+        rows = [read_talk_row(reader) for _ in range(count)]
+        return seen_channel, rows, reader
+
+    def wait_talk_tail(target: "Client", expected: str, timeout: float = 6.0):
+        """The newest 0x3141 whose last row is `expected`.
+
+        A broadcast can land on either side of the sender's own reply (the tick
+        loop writes it from another thread), so the echo of my own line may still
+        be sitting in the socket when I start waiting for someone else's. Skip
+        whatever is not the line asked for instead of trusting arrival order.
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            remaining = max(0.05, deadline - time.time())
+            frame = target.read_push(SC_TALK_LIST, timeout=remaining)
+            if frame is None:
+                return None
+            reader = Reader(frame.payload)
+            reader.u8()
+            rows = [read_talk_row(reader) for _ in range(reader.u16())]
+            if rows and rows[-1]["text"] == expected:
+                return rows
+        return None
+
+    chat_guild_name = "聊天" + account[:4]
+    chat_name_bytes = chat_guild_name.encode()
+    chat_create = Reader(client.call(
+        CMD_FAMILY_CREATE,
+        struct.pack(">H", len(chat_name_bytes)) + chat_name_bytes + bytes([1])).payload)
+    chat_create_status = chat_create.u8()
+    read_family_row(chat_create)
+    chat_guild = Reader(client.call(CMD_FAMILY_INFO).payload)
+    chat_guild.u8()
+    chat_guild_row = read_family_row(chat_guild)
+    # The ring is memory-only, so a second vs run against the same server sees the
+    # previous lines; the text carries a unique tail so "the last row is mine"
+    # stays true either way.
+    talk_tail = str(int(time.time() * 1000))[-6:]
+    world_text = f"hello {account[:6]} {talk_tail}".encode()
+    world_send_status = send_talk(client, TALK_CHANNEL_WORLD, world_text)
+    history_channel, history_rows, history = talk_list(client, TALK_CHANNEL_WORLD)
+    last = history_rows[-1] if history_rows else {}
+    failures += not step(
+        "cs_talk_world posts a world line and 0x3141 carries it back with the guild tag",
+        chat_create_status == FAMILY_CREATE_OK
+        and chat_guild_row["name"] == chat_guild_name
+        and world_send_status == TALK_STATUS_OK
+        and history_channel == TALK_CHANNEL_WORLD and history_rows
+        and last.get("channel") == TALK_CHANNEL_WORLD
+        and last.get("roleName") == role_name and last.get("roleID") == role_id
+        and last.get("familyName") == chat_guild_name
+        and last.get("familyTitle") == FAMILY_TITLE_OWNER
+        and last.get("text") == world_text.decode()
+        and last.get("timestamp", 0) > 0 and last.get("head") == 0
+        and last.get("isMail") == 0 and last.get("location") == 0
+        and history.pos == len(history.data),
+        f"create={chat_create_status} guild={chat_guild_row['name']} "
+        f"send={world_send_status} channel={history_channel} n={len(history_rows)} "
+        f"last={last} consumed={history.pos}/{len(history.data)}")
+
+    # 29b. The second account receives the line **while sitting idle**: the server
+    # writes 0x3141 from the tick loop (<100 ms) instead of waiting for the peer's
+    # next request, which is what makes the 世界 tab refresh on its own.
+    chatters = Client(port)
+    chatter_account = account + "t"
+    chatter_name = chatter_account.encode()
+    ch = Reader(chatters.call(CMD_LOGIN,
+                              struct.pack(">H", len(chatter_name)) + chatter_name).payload)
+    ch.u16()
+    ch.u8()
+    ch.u8()
+    ch.u8()
+    ch.string()
+    chatter_role = ch.u64()
+    Reader(chatters.call(CMD_ROLE_INFO).payload)
+    # The client asks for cs_talk_recent_list at every scene load (onLoadingScene);
+    # that is how a fresh session backfills the ring.
+    loaded_channel, loaded_rows, _ = talk_list(chatters, TALK_CHANNEL_WORLD)
+    # A line sent *after* the second account is online is the one the tick loop
+    # pushes to it without any request on its side.
+    world_text2 = f"second {account[:6]} {talk_tail}".encode()
+    second_status = send_talk(client, TALK_CHANNEL_WORLD, world_text2)
+    delivered_rows = wait_talk_tail(chatters, world_text2.decode())
+    delivered = delivered_rows is not None
+    delivered_row = delivered_rows[-1] if delivered_rows else {}
+    delivered_ok = (delivered_row.get("channel") == TALK_CHANNEL_WORLD
+                    and delivered_row.get("text") == world_text2.decode())
+    reply_text = ("hi from " + chatter_account[-6:]).encode()
+    reply_status = send_talk(chatters, TALK_CHANNEL_WORLD, reply_text)
+    back_rows = wait_talk_tail(client, reply_text.decode())
+    back = back_rows is not None
+    back_row = back_rows[-1] if back_rows else {}
+    failures += not step(
+        "a second account receives the world line and its own line comes back",
+        loaded_channel == TALK_CHANNEL_WORLD
+        and loaded_rows and loaded_rows[-1]["text"] == world_text.decode()
+        and second_status == TALK_STATUS_OK
+        and delivered is not None and delivered_ok
+        and delivered_row.get("roleName") == role_name
+        and delivered_row.get("familyName") == chat_guild_name
+        and reply_status == TALK_STATUS_OK
+        and back and back_row.get("roleName") == chatter_account
+        and back_row.get("roleID") == chatter_role
+        and back_row.get("text") == reply_text.decode()
+        and back_row.get("familyName") == "",
+        f"load={[r['text'] for r in loaded_rows]} second={second_status} "
+        f"push={delivered_row.get('text')} reply={reply_status} "
+        f"back={back_row.get('text')} from={back_row.get('roleName')}")
+
+    # 29c. The four refusals the server owns. 0x313a only ever carries a status
+    # byte (sc_talk_world re-shows the sender's last TK_Message for 2..6), so the
+    # assertion is the status number itself.
+    empty_status = send_talk(client, TALK_CHANNEL_WORLD, b"")
+    bad_channel = send_talk(client, 9, b"hi")
+    too_long = send_talk(client, TALK_CHANNEL_WORLD, b"a" * 200)
+    guest_guild = send_talk(chatters, TALK_CHANNEL_GUILD, b"hi")
+    chatters.close()
+    # 29d. Leave the database where 28u found it: vs runs twice against the same
+    # db, and a leftover guild would make 28r's create fail on the second pass.
+    chat_disband = Reader(client.call(CMD_FAMILY_LEAVE).payload)
+    chat_disband_status = chat_disband.u8()
+    chat_disband.u8()
+    chat_disband_row = read_family_row(chat_disband)
+    failures += not step(
+        "cs_talk_world refuses empty, unknown-channel, oversized and guild-less sends",
+        empty_status == TALK_STATUS_EMPTY and bad_channel == TALK_STATUS_BAD_CHANNEL
+        and too_long == TALK_STATUS_TOO_LONG and guest_guild == TALK_STATUS_NO_GUILD
+        and chat_disband_status == FAMILY_LEAVE_OK
+        and chat_disband_row["familyID"] == 0,
+        f"empty={empty_status} channel={bad_channel} long={too_long} "
+        f"guild={guest_guild} disband={chat_disband_status}")
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

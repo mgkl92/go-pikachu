@@ -1,0 +1,104 @@
+{
+  "name": "chat",
+  "title": "PKQ MODULE: CHAT",
+  "entry": "[CHAT]",
+  "note": "聊天 (batch 5, slice 2). cs_talk_world 0x3139 = u8 channel + string text -> 0x313a u8 status; the line itself is broadcast as 0x3141 (u8 channel, u16 n, n x PM_TalkMessage), which the server also pushes to every logged-in session from its own tick. Channels: 1 世界, 2 公会.",
+  "buttons": [
+    {
+      "label": "[ world ]",
+      "cmd": "3139",
+      "reply": "313a",
+      "payload": "01001a68656c6c6f2066726f6d20746865207265616c20636c69656e74"
+    },
+    {
+      "label": "[ guild ]",
+      "cmd": "3139",
+      "reply": "313a",
+      "payload": "02000b68656c6c6f206775696c64"
+    },
+    {
+      "label": "[ history ]",
+      "cmd": "3140",
+      "reply": "3141",
+      "payload": "01"
+    }
+  ],
+  "replies": [
+    {
+      "cmd": "313a",
+      "name": "talk_world",
+      "handler": "1bf41c4",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "status"
+        }
+      ]
+    },
+    {
+      "cmd": "3141",
+      "name": "talk_onMsgDeliver",
+      "handler": "1bf4608",
+      "decode": [
+        {
+          "t": "u8",
+          "k": "channel"
+        },
+        {
+          "t": "u16",
+          "k": "count"
+        },
+        {
+          "t": "repeat",
+          "count": "count",
+          "fields": [
+            {
+              "t": "u8",
+              "k": "channel"
+            },
+            {
+              "t": "string",
+              "k": "roleName"
+            },
+            {
+              "t": "string",
+              "k": "familyName"
+            },
+            {
+              "t": "u8",
+              "k": "familyTitle"
+            },
+            {
+              "t": "u64",
+              "k": "timeStamp"
+            },
+            {
+              "t": "u32",
+              "k": "roleID"
+            },
+            {
+              "t": "u8",
+              "k": "vip"
+            },
+            {
+              "t": "string",
+              "k": "message"
+            },
+            {
+              "t": "u32",
+              "k": "head"
+            },
+            {
+              "t": "u8",
+              "k": "isMail"
+            },
+            {
+              "t": "u8",
+              "k": "location"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
