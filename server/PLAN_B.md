@@ -63,7 +63,7 @@ walk/move 同步）。
 | **1** | 转生（侦察 + 实现，解锁道馆 11–16 章） | 4–5 | **已完成（1 会话）**：`0x27B7`/`0x27B5` 落地 + 道馆 11–16 转生门槛 + 修快照第 55 字段（转生等级≠竞技场排名）；规格 `M19_TRANSMIGRATION.md` |
 | **2** | 图鉴切片 2（领取 0x2D5B + state 枚举 + `pokedex_reward` 映射 + 推送） | 2–3 | **已完成（1 会话）**：0x2D5B/0x2D5C + 0x2D57 推送 + `xml/pokedex_reward` 六箱映射 + state 0/1/2 + schema v27；**顺手纠正**：0x2D5A 里的 `p_collect_unit` 是宝箱行不是 `ger_handbook_task`（那 83 行属于宝典）；规格 `M17_POKEDEX.md` |
 | **3** | 宝典 `cs_gerBook_*`（10 条，原 UI） | 3 | **切片 1+2+3+4 已完成（4 会话）**：0x5AA1/0x5AA3（八 tab 的已收集行）、0x5AA7/0x5AA9（83 条收集任务）、0x5AAA/0x5AAB（领取）+ schema v28；**切片 2**：0x5AA4/0x5AA6 跨服排行（排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10）；**切片 3**：0x5AB6/0x5AB7 限时季（本地周窗口，`isOpenLimitRank` 因此为真 → 排行窗口从 2 个页签变 4 个）、0x5AB8/0x5ABB 限时榜（每行 `owned/797` + 精灵数组）、0x5AAF/0x5AB1 与 0x5ABC/0x5ABD 两张奖励榜；**切片 4**：0x5AB2/0x5AB4 闪光能力（系别 = `general.enchantType`，等级 = `xml/ger_handbook_flash` 的「等级数量下限」，每级 1%）；应答号「请求+1」是少数（`ResponseCommandFor` 里 0x5AA4→0x5AA6、0x5AAF→0x5AB1、0x5AB2→0x5AB4、0x5AB8→0x5ABB）；**四个右侧入口全部有内容，四个排行页签全亮**；还剩 0x5AAD/0x5AAE（详情红点）、推送 0x5AAC 与 0x5AB5；规格 `M20_GERBOOK.md`；提交 `c3e2092`（切片 1） |
-| **4** | 自建模块批（公会以外：家园/龙穴/钓鱼/消消乐/次元空间/研究所…每 2 个一屏） | 20–25 | **前置（注入管线）已完成（1 会话）**：`tools/frida_module_host.py` + `tools/modules/*.json`（数据驱动，宿主不改代码），规格 `CLIENT_HARNESS.md` §10；`mail/task/dex` 三个旧面板模块用 JSON 复现、新增 `home` 空骨架证明「加屏 = 加一个 JSON」；真正模块从家园/龙穴开始；**模块 1 家园主城**（0x5141/0x5143，schema v29）、**模块 2 家园种植**（0x4eed/0x4ef7/0x4ef5/0x4ef3 + 切片 2 的 0x4eff/0x4f02，schema v30，规格 `M22_HOMELAND_FARM.md`）与**模块 3 龙穴**（查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21，
+| **4** | 自建模块批（公会以外：家园/龙穴/钓鱼/消消乐/次元空间/研究所…每 2 个一屏） | 20–25 | **4 个模块已落地，其中 2 个真机 L2 达成、2 个卡在入口**（模块 1 家园主城 L2 ✅；模块 4 公会+飞机 L2 ✅ 飞机战场全线真机验；模块 2 家园种植服务端 ✅ 渲染未验；模块 3 龙穴服务端 ✅ 面板无入口）。**前置（注入管线）已完成（1 会话）**：`tools/frida_module_host.py` + `tools/modules/*.json`（数据驱动，宿主不改代码），规格 `CLIENT_HARNESS.md` §10；`mail/task/dex` 三个旧面板模块用 JSON 复现、新增 `home` 空骨架证明「加屏 = 加一个 JSON」；真正模块从家园/龙穴开始；**模块 1 家园主城**（0x5141/0x5143，schema v29）、**模块 2 家园种植**（0x4eed/0x4ef7/0x4ef5/0x4ef3 + 切片 2 的 0x4eff/0x4f02，schema v30，规格 `M22_HOMELAND_FARM.md`）与**模块 3 龙穴**（查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21，
 schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 | **5** | 联机（真实竞技场 + 世界聊天 + 好友/送体力 + 排行榜） | 8–12 | 未开始；主城无同屏玩家，只做面板级 |
 | **6** | 收尾：回归、真机录屏、文档、部署脚本 | 5–8 | — |
@@ -115,12 +115,11 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
   取消报名）在真机上按过一遍，`dragon_island` 与 `dragon` 两行都跟着动（报名 → 打 → 开箱
   闭环通了），但本客户端主城场景树里没有龙穴节点，面板本身进不去，详见
   `M23_DRAGON.md` §4.1。**加这一屏没有改宿主逻辑**（只给 `decode` 补了 `u64`）。
-  **模块 4（公会 + 飞机）服务端 + 协议 + 持久化已满足，飞机战场真机渲染已验（切片 3），
-  公会创建页只到「能开、能输入」**：公会是
-  世界级两张表，七个命令闭环；飞机是 `karos` 一行的状态机（报名/打矿/取消）。真机上
-  公会创建页能开、输入框能输（提交没点通），飞机战场 `PM_LayerKarosMain` 已经能进能画、
-  能点矿飞过去占矿（采集环 + 归属角标）
-  （5 座矿点 + 资源条 + 倒计时）。规格 `M24_GUILD_PLANE.md` §8/§9。
+  **模块 4（公会 + 飞机）飞机已满足 L2、公会部分满足**：公会是世界级两张表、七个命令
+  闭环（`guild` / `guild_member`），真机创建页能开、输入框能输，**提交还没点通**；飞机是
+  `karos` 一行的状态机（报名 → 打矿 → 占矿 → 取消），真机 `PM_LayerKarosMain` 上
+  「进得去 → 飞机精灵飞过去 → 落地占矿 → `资源：x/3000` 按秒涨 → 60 s 回落」全线走通
+  （`M24` §11，切片 3–5）。规格 `M24_GUILD_PLANE.md` §8–§11。
 - **批 5**：两个账号能互相在竞技场看到/打到；世界聊天互通；好友送体力落库。
 - **批 6**：`vertical_slice` / `persistence_check` 全绿 + 一次完整录屏（登录→各入口→重启）。
 
@@ -149,6 +148,7 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 | 2026-11-13 | 4 | **批 4 模块 4 切片 4：让飞机战场动起来**：`cs_carlos_mov` 0x39e6（u8 矿 id）→ 0x39e7（u8 status，3 = 不可前往）+ `cs_carlos_mov_stop` 0x39f1 → 0x39f2（两边都空）+ `cs_carlos_mine_detail` 0x39e2 → 0x39e3（`u8 targID` + 矿 updatePart 26B + `u8` 占位 + 攻/守两张空玩家表，客户端收完就 `PM_LayerKarosRab::create()`）+ 推送 `0x39e5`/`0x39ec`；**两处反编译纠错**：① 玩家行的 `fly` 字节是 `xml/item/megaaircraft.xml` 的飞机模板 id（`getFly()`→`getAirCraftTempleteByID`），发 0 会让 `PM_NodeKarosAirCraft::setTemplete` 解空指针（真机 SIGSEGV 于 `PM_LayerKarosMain::init+1140`）；② 0x39e0 的 players 表**必须包含自己**，`init` 先按表为每个玩家建 `PM_NodeKarosAirCraft`，再按 `roleID+serverID*1e10` 把自己那架标成我方，空表 → 只有矿没有飞机；到达信号是 `ticktime` 在动画结束时发的 0x39e2（0x39ea 只是抢夺面板轮询），两条都进 `KarosArriveIfDue`（幂等）；真机：战场重开 + 发 0x39e6/0x39ea 后矿 3 出现青色采集环与归属角标 `×01`（`00:28:37 后结束`、`资源 0/3000`）；新工具 `frida_karos_war.py`（清 `PM_KarosManager+0x13c` 的「提示已弹过」标志再 `toShowTip`）；vs 240 ×2 / pc 174；欠账：我方飞机精灵出现在图上未在本轮真机复现 | 见 `git log` | 20 | 26–45 |
 | 2026-11-13 | 4 | **批 4 模块 4：公会 + 飞机**：公会七条 `cs_family_*`（探测 0x3405 现在会走 `noUnion==0` 分支 / 报价 0x3409 / 创建 0x33fb / 列表 0x33f9 / 加入 0x33fd / 退出解散 0x340b / 成员页 0x3445；成员行 `PM_FamilyMember` 16 字段、摘要行 `PM_FamilySummary` 16 字段照 `PM_FamilyInfo::update` 的读序）+ schema v33 的**世界级**两张表 `guild`/`guild_member`（不进 `SaveRole` 事务，`Role::guild_id` 只是缓存）；单机语义写明「0x33fd 直接入会 / 房主退出 = 解散」；飞机 0x39d1 报名 → 0x39e8 打矿（防守方 NPC 等级由 `xml/mineisland/mineresource` 的 tier 决定，赢则占矿 60s + 按伤害付金币）→ 0x39ff 取消报名，schema v34 `karos` + `Role::KarosToday` 跨天重置；vs 232 ×2 / pc 172；真机未验（公会创建页与飞机战场都要走原面板）。龙穴面板仍崩在 `PM_LayerDragonMain::init()+780`，是客户端入口债 | 见 `git log` | 18 | 28–47 |
 | 2026-11-13 | 4 | **批 4 模块 2：家园种植**：`cs_homestead_get_info` 0x4eed → 0x4eee（角色名 + 精灵/交配信息 + 六块地 ×24B）、`cs_homestead_seeding` 0x4ef7 → 0x4ef8、`cs_homestead_harvest` 0x4ef5 → 0x4ef6、`cs_homestead_uproot_seed` 0x4ef3 → 0x4ef4（三个动作的回复都是**单行** 24B，`updateMachineWithSerBuffer` 没有 count）+ schema v30（`homeland_machine`）；`xml/homeland`（6 机器 / 5 种子 / 每题产量）进 catalog；成熟 `kHomeSeedRipeSeconds = 120s`（表里 `ripeTime` 全 0，是服务端取值）；vs 191 / pc 153 | 见 `git log` | 13 | 31–50 |
+| 2026-11-14 | 4 | **批 4 模块 4 切片 5：飞机战场收尾（L2 达成）**：`sc_carlos_update` 0x39ec 改成服务端**按墙钟每秒推**（`World::AttachTimedPush`，写帧走每条连接那把锁 + `MSG_DONTWAIT`），因为飞机停在矿上后客户端一条命令都不发，而 HUD 的 `资源：x/3000` 是 `PM_LayerKarosMain::tikctime` 把 `PM_Carlos_Mine::getAGas()` 求和画的；每次 0x39ec 发**整张盘**（我 + 五座矿，`sc_carlos_update` 开头 `removeAllObjects` 掉两个数组）；采集 tick 每秒自己调 `KarosArriveIfDue`，客户端不发 0x39e2 也能落地（战场 30 分钟窗口一过客户端 tick 就停，昨晚就是这么卡住的）。真机：飞机精灵飞过去（`artifacts/karos_plane_fly_20261114.png`）、HUD 在客户端零发送下 `0/3000 → 800/3000` 每秒 +50（`tools/frida_karos_hud.py`）、60 s 到点回落，截图 `artifacts/karos_hud_gas_20261114.png`；vs 242 ×2 / pc 175；顺手记录空库黑屏卡 loading 的判据 | `b309761` | 21 | 25–44 |
 
 > 会话结束的固定动作：更新本表 + `HANDOFF_NEXT.md` §1/§5/§8 + `NEXT_STEP.md` 追加证据；
 > 新模块写 `Mxx_*.md` 规格（本路线图只做索引，不塞细节）。
