@@ -184,7 +184,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             read_carlos_player_row,
                             read_karos_update, SC_KAROS_SELF, SC_KAROS_UPDATE,
                             read_family_row, read_karos_info, read_fight_block,
-                            read_karos_war_info, read_carlos_player_row)
+                            read_karos_war_info, read_carlos_player_row,
+                            CMD_TALK_WORLD, CMD_TALK_LIST, TALK_CHANNEL_WORLD,
+                            read_talk_row)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -3964,6 +3966,49 @@ def main() -> int:
             f"claim={friend_claim_status}/{friend_claimed} "
             f"energy={friend_energy_before}->{friend_energy_after} "
             f"after={friend_again_row is not None and friend_again_row['canGiveEnergy']}")
+        client.close()
+
+        # phase 45: 世界聊天 (batch 5 slice 2 + L2). The ring is memory-only, so a
+        # SIGKILL must wipe it: the next line a restarted process accepts has to be
+        # the only row in 0x3141. vertical_slice 29b covers the other half of the
+        # delta contract (a broadcast carries n=1 while 0x3140 still returns the
+        # whole ring).
+        client = login(args.port, account)
+        talk_text = f"persist {int(time.time()) % 100000}".encode()
+        talk_status = Reader(client.call(
+            CMD_TALK_WORLD,
+            bytes([TALK_CHANNEL_WORLD]) + struct.pack(">H", len(talk_text))
+            + talk_text).payload).u8()
+        before = Reader(client.call(CMD_TALK_LIST,
+                                    bytes([TALK_CHANNEL_WORLD])).payload)
+        before.u8()
+        before_rows = [read_talk_row(before) for _ in range(before.u16())]
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        empty = Reader(client.call(CMD_TALK_LIST,
+                                   bytes([TALK_CHANNEL_WORLD])).payload)
+        empty_channel, empty_count = empty.u8(), empty.u16()
+        after_text = f"after {int(time.time()) % 100000}".encode()
+        after_status = Reader(client.call(
+            CMD_TALK_WORLD,
+            bytes([TALK_CHANNEL_WORLD]) + struct.pack(">H", len(after_text))
+            + after_text).payload).u8()
+        after = Reader(client.call(CMD_TALK_LIST,
+                                   bytes([TALK_CHANNEL_WORLD])).payload)
+        after.u8()
+        after_rows = [read_talk_row(after) for _ in range(after.u16())]
+        failures += not step(
+            "world chat is memory-only: a SIGKILL wipes the ring and the next line is alone",
+            talk_status == 0 and before_rows
+            and before_rows[-1]["text"] == talk_text.decode()
+            and empty_channel == TALK_CHANNEL_WORLD and empty_count == 0
+            and after_status == 0 and len(after_rows) == 1
+            and after_rows[0]["text"] == after_text.decode(),
+            f"send={talk_status} before={[r['text'] for r in before_rows]} "
+            f"after_restart={empty_count} next={after_status}/"
+            f"{[r['text'] for r in after_rows]}")
         client.close()
 
     finally:

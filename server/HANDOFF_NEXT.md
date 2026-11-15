@@ -391,6 +391,24 @@ webview，回来之后会话发包静默，工具 `tools/frida_hide_sdk_popup.py
 二是 `PKQTEST` 里的 `test` 命中客户端 `xml/dirtyword_new.xb`（292,393 词）
 → `20000094`「名字含有敏感字符」。坐标与取证步骤全在 `M24` §12。
 
+**批 5 切片 4（世界聊天 L2：客户端原面板，2026-11-15，schema v35 不变）**：
+`0x3141` 的广播改成**只推新行**（`n=1`），`0x3140` 仍回整环——客户端的
+`sc_talk_recent_list` 只 append 不去重，推整环会在原面板里出现重复行（vs 29b 现在
+断言 `len(delivered) == 1`）。行的 11 个字段按 getter 偏移重新钉死：**第二个
+string 是 `message`**（不是 familyName），`roleTitle/familyTitle` 在 +0x30/+0x44，
+`head/isMail/vip` 在 +0x50/+0x54/+0x55；`obj_chat_unit1/2.ccbi` 没有 `m_pTitle`，
+所以两个 title 都发 `0xFF`（`getTitleByID(0)` 会返回模板，`onResetWnd` 解引用
+空 `m_pTitle` 直接崩）。客户端原面板由 `tools/frida_open_world_chat.py` 收编：
+造 `PM_TalkDataSource` + 用 mmap thunk 绕开 ctor 里 null 的 `{8,1}` 注册，
+`createWorldMsgPanel` 挂到场景；COW string 没有结尾 0，工具换成 malloc 静态串
+（refcount=-1）并把面板裁到最新一行重建（这个 build 建第二行 `PM_NodeMsgUnit`
+会 SIGSEGV）。真机：headless 账号发 `hello from the original world panel` →
+`[world] talk broadcast channel=1 rows=1` → 原 `PM_LayerMsgPanel` 画出头像/
+`chatL2demo`/正文/时间，截图 `artifacts/chat_panel_world_20261115.png`；再发
+`beta line 222` 只保留最新行、客户端不崩。vs **254 ×2** / pc **181**（阶段 45：
+SIGKILL 后环为空、下一句是唯一行）。规格 `M25_CHAT.md`；遗留：多行面板第二行
+CCB 重建仍会崩溃，当前只显示最新一行。
+
 **批 5 切片 3（好友送体力，2026-11-15，schema v35）**：`cs_friend_get_list 0x2db5`
 （`u8 type` → `0x2db6` 22 字段行 + 两个计数）、`cs_friend_send_energy 0x2ddd`
 （`u32 roleID` → `0x2dde status 1`）、`cs_friend_give_energy 0x2de0`
@@ -413,11 +431,12 @@ vs **254 ×2**（新增 30a–30e）/ pc **180**（新增阶段 44）。
 len=26 ring=2` + `broadcast direct=1`，另一账号读环拿到
 `vsh11106 pkqunion 'hello from the real client'`（121/121 字节）。vs **249 ×2**
 （新增 29a–29d 四条：字段/公会标签/双账号互通/四个拒绝码）。
-**客户端自己那张世界文字面板还没收编**：气泡按钮（设备 `1010,1810`）开的是
-`PM_LayerRoomChatMain`（语音房），`PM_TalkDataSource` 因此没被实例化，`0x3141` 到了
-客户端会被无 handler 丢弃；顺着这个往下走要先让客户端自己 `createWorldMsgPanel`。
-细节与三个新坑（timed writer 收整帧、非递归锁、客服 webview 关不掉）见
-`NEXT_STEP.md` 末节 + `tools/modules/chat.json`。
+**客户端自己那张世界文字面板已在切片 4 收编**（2026-11-15）：气泡按钮（设备
+`1010,1810`）开的是 `PM_LayerRoomChatMain`（语音房），`PM_TalkDataSource` 因此没被
+实例化，`0x3141` 到了客户端会被无 handler 丢弃；切片 4 用
+`tools/frida_open_world_chat.py` 自己造数据源并调 `createWorldMsgPanel`，见
+`M25_CHAT.md`。细节与三个新坑（timed writer 收整帧、非递归锁、客服 webview
+关不掉）见 `NEXT_STEP.md` 末节 + `tools/modules/chat.json`。
 
 ---
 
@@ -644,7 +663,8 @@ vs **249 ×2**（新增 29a–29d）。两个自己造的坑值得记：timed wr
 
 家园与龙穴都已收口（`M22` §4.2 / `M23` §5.3），公会/飞机在协议层也收口了；
 之后按 `PLAN_B.md` §3 进批 5 联机：**真实竞技场 PVP 已落地**（2026-11-15，见 §1 末，
-`M13` §4.2），批 5 还剩**世界聊天 → 好友/送体力 → 排行榜**三块。
+`M13` §4.2），世界聊天（含客户端原面板 L2，`M25_CHAT.md`）和好友/送体力也已落地，
+批 5 只剩**排行榜**。
 **三个已知残余**（都不阻塞路线）：
 
 1. 图鉴面板入口（`M17_POKEDEX.md` §4.6）：`PM_LayerPokedex::create` 只有战役层的

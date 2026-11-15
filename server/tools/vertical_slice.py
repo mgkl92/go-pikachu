@@ -642,17 +642,18 @@ def read_family_summary_row(r: "Reader") -> dict:
 def read_talk_row(r: "Reader") -> dict:
     """One PM_TalkMessage::read row, the body of 0x3141.
 
-    Order from the decompiled read @0x1cf48c0: u8 channel, string roleName,
-    string familyName, u8 familyTitle, u64 timeStamp, u32 roleID, u8 vip,
-    string message, u32 head, u8 isMail, u8 location. `roleID` is a u32 here
-    (every other frame in this protocol uses u64), and `timeStamp` is Unix
-    **seconds** -- TK_NodeChatInformation::updateTIme feeds it to localtime and
-    subtracts it from SocketClient::getServerTime().
+    Order from the decompiled read @0x1cf48c0, cross-checked against the
+    getter offsets: u8 channel (+0x18), string roleName (+0x20), string
+    message (+0x28), u8 roleTitle (+0x30), u64 timeStamp (+0x38), u32 roleID
+    (+0x40), u8 familyTitle (+0x44), string familyName (+0x48), u32 head
+    (+0x50), u8 isMail (+0x54), u8 vip (+0x55). The second string is the
+    **message**, not familyName; `roleID` is a u32 here and `timeStamp` is
+    Unix **seconds** (localtime + SocketClient::getServerTime()).
     """
-    return {"channel": r.u8(), "roleName": r.string(), "familyName": r.string(),
-            "familyTitle": r.u8(), "timestamp": r.u64(), "roleID": r.u32(),
-            "vip": r.u8(), "text": r.string(), "head": r.u32(),
-            "isMail": r.u8(), "location": r.u8()}
+    return {"channel": r.u8(), "roleName": r.string(), "text": r.string(),
+            "roleTitle": r.u8(), "timestamp": r.u64(), "roleID": r.u32(),
+            "familyTitle": r.u8(), "familyName": r.string(), "head": r.u32(),
+            "isMail": r.u8(), "vip": r.u8()}
 
 
 def read_friend_row(r: "Reader") -> dict:
@@ -5738,10 +5739,12 @@ def run(port: int, account: str) -> bool:
         and last.get("channel") == TALK_CHANNEL_WORLD
         and last.get("roleName") == role_name and last.get("roleID") == role_id
         and last.get("familyName") == chat_guild_name
-        and last.get("familyTitle") == FAMILY_TITLE_OWNER
+        # 客户端 obj_chat_unit1.ccbi 没有 m_pTitle：familyTitle/roleTitle 只要
+        # 能查到模板就会在 onResetWnd 里解引用空指针，所以服务端统一发 0xFF。
+        and last.get("familyTitle") == 0xFF and last.get("roleTitle") == 0xFF
         and last.get("text") == world_text.decode()
         and last.get("timestamp", 0) > 0 and last.get("head") == 0
-        and last.get("isMail") == 0 and last.get("location") == 0
+        and last.get("isMail") == 0
         and history.pos == len(history.data),
         f"create={chat_create_status} guild={chat_guild_row['name']} "
         f"send={world_send_status} channel={history_channel} n={len(history_rows)} "
@@ -5772,6 +5775,11 @@ def run(port: int, account: str) -> bool:
     delivered_rows = wait_talk_tail(chatters, world_text2.decode())
     delivered = delivered_rows is not None
     delivered_row = delivered_rows[-1] if delivered_rows else {}
+    # The broadcast is a *delta* frame (n=1), not the whole ring: the client's
+    # sc_talk_recent_list appends every row into a CCArray with no dedupe, so a
+    # full ring per message would draw the old lines again in the original panel.
+    # The history reply in 29a still carries the ring; this is the discriminator.
+    delivered_delta = delivered and len(delivered_rows) == 1
     delivered_ok = (delivered_row.get("channel") == TALK_CHANNEL_WORLD
                     and delivered_row.get("text") == world_text2.decode())
     reply_text = ("hi from " + chatter_account[-6:]).encode()
@@ -5784,7 +5792,7 @@ def run(port: int, account: str) -> bool:
         loaded_channel == TALK_CHANNEL_WORLD
         and loaded_rows and loaded_rows[-1]["text"] == world_text.decode()
         and second_status == TALK_STATUS_OK
-        and delivered is not None and delivered_ok
+        and delivered is not None and delivered_ok and delivered_delta
         and delivered_row.get("roleName") == role_name
         and delivered_row.get("familyName") == chat_guild_name
         and reply_status == TALK_STATUS_OK
@@ -5793,8 +5801,9 @@ def run(port: int, account: str) -> bool:
         and back_row.get("text") == reply_text.decode()
         and back_row.get("familyName") == "",
         f"load={[r['text'] for r in loaded_rows]} second={second_status} "
-        f"push={delivered_row.get('text')} reply={reply_status} "
-        f"back={back_row.get('text')} from={back_row.get('roleName')}")
+        f"push={delivered_row.get('text')} delta={delivered_delta} "
+        f"reply={reply_status} back={back_row.get('text')} "
+        f"from={back_row.get('roleName')}")
 
     # 29c. The four refusals the server owns. 0x313a only ever carries a status
     # byte (sc_talk_world re-shows the sender's last TK_Message for 2..6), so the

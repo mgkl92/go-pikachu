@@ -6905,22 +6905,31 @@ void World::OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* 
 
 namespace {
 
-// 一行 PM_TalkMessage::read（`@0x1cf48c0`）的读序，字段名跟着它自己的 getter：
-//   u8 channel, string roleName, string familyName, u8 familyTitle, u64 timeStamp,
-//   u32 roleID, u8 vip, string message, u32 head, u8 isMail, u8 location
-// `roleID` 这里是 **u32**（客户端用 ReadUINT32 读进 +0x40），不是别处的 u64。
+// 一行 PM_TalkMessage::read（`@0x1cf48c0`）的读序。字段按客户端 getter 的
+// 偏移核对过，容易把“第二个 string”当成 familyName（它其实是 message）：
+//   u8 channel              +0x18  getChannel
+//   string roleName         +0x20  getRoleName
+//   string message          +0x28  getMessage
+//   u8 roleTitle            +0x30  getRoleTitle（setRoleIcon 用；0xFF = 无）
+//   u64 timeStamp           +0x38  getTimeStamp
+//   u32 roleID              +0x40  getRoleID
+//   u8 familyTitle          +0x44  getFamilyTitle（0xFF = 无，跳过 m_pTitle）
+//   string familyName       +0x48  getFamilyName/getLocation 读它
+//   u32 head                +0x50  getHead
+//   u8 isMail               +0x54  getIsMail
+//   u8 vip                  +0x55  getVip
 void WriteTalkMessageRow(const TalkMessage& message, SerBuffer* out) {
   out->WriteU8(message.channel);
   out->WriteString(message.role_name);
-  out->WriteString(message.family_name);
-  out->WriteU8(message.family_title);
+  out->WriteString(message.text);
+  out->WriteU8(kTalkNoTitle);  // roleTitle
   out->WriteU64(message.timestamp);
   out->WriteU32(message.role_id);
-  out->WriteU8(message.vip);
-  out->WriteString(message.text);
+  out->WriteU8(message.family_title);
+  out->WriteString(message.family_name);
   out->WriteU32(message.head_id);
   out->WriteU8(message.is_mail);
-  out->WriteU8(message.location);
+  out->WriteU8(message.vip);
 }
 
 // 频道号只认 1/2（`sc_talk_recent_list` 的 `if (channel == 1) addWorldMessage
@@ -6932,32 +6941,53 @@ bool TalkChannelKnown(uint8_t channel) {
 }  // namespace
 
 std::vector<uint8_t> World::TalkListBody(uint8_t channel) const {
+  return TalkRowsBody(channel, talk_ring_[channel]);
+}
+
+std::vector<uint8_t> World::TalkRowsBody(uint8_t channel,
+                                         const std::deque<TalkMessage>& rows) const {
   SerBuffer body;
   body.WriteU8(channel);
-  const auto& ring = talk_ring_[channel];
-  body.WriteU16(static_cast<uint16_t>(ring.size()));
-  for (const TalkMessage& message : ring) WriteTalkMessageRow(message, &body);
+  body.WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const TalkMessage& message : rows) WriteTalkMessageRow(message, &body);
   return body.raw();
 }
 
 void World::PushTalkList(uint8_t channel) {
   // Called with mutex_ held (it is a handler-side queue), so this only *queues*.
-  // The tick loop turns the flag into actual writes outside the lock
+  // The tick loop turns the outbox into actual writes outside the lock
   // (FlushTalkBroadcast), because a write can block on a full socket.
   if (!TalkChannelKnown(channel)) return;
-  talk_dirty_channel_ = channel;
+  const auto& ring = talk_ring_[channel];
+  if (ring.empty()) return;
+  // 0x3141 is appended row by row on the client (`addWorldMessage`), so the
+  // broadcast carries only the new line. Re-sending the whole ring would draw
+  // every old line again in the original PM_LayerMsgPanel.
+  talk_outbox_[channel].push_back(ring.back());
+  talk_dirty_mask_ = static_cast<uint8_t>(talk_dirty_mask_ | (1u << channel));
 }
 
 void World::FlushTalkBroadcast() {
-  uint8_t channel = 0;
   std::vector<std::pair<uint64_t, TimedPushWriter>> targets;
-  std::vector<uint8_t> body;
+  std::vector<std::vector<uint8_t>> bodies;
   {
     std::lock_guard<std::mutex> guard(mutex_);
-    if (talk_dirty_channel_ == 0) return;
-    channel = talk_dirty_channel_;
-    talk_dirty_channel_ = 0;
-    body = TalkListBody(channel);
+    if (talk_dirty_mask_ == 0) return;
+    // Both channels can have rows in the same tick; flushing only the last dirty
+    // channel would drop the other one.
+    for (uint8_t channel = kTalkChannelWorld; channel <= kTalkChannelGuild;
+         ++channel) {
+      const uint8_t bit = static_cast<uint8_t>(1u << channel);
+      if ((talk_dirty_mask_ & bit) == 0) continue;
+      talk_dirty_mask_ = static_cast<uint8_t>(talk_dirty_mask_ & ~bit);
+      auto& outbox = talk_outbox_[channel];
+      if (outbox.empty()) continue;
+      std::printf("[world] talk broadcast channel=%u rows=%zu\n", channel,
+                  outbox.size());
+      bodies.push_back(TalkRowsBody(channel, outbox));
+      outbox.clear();
+    }
+    if (bodies.empty()) return;
     for (auto& [session_id, session] : sessions_) {
       if (!session.LoggedIn()) continue;
       const auto writer_it = timed_pushes_.find(session_id);
@@ -6966,36 +6996,34 @@ void World::FlushTalkBroadcast() {
         continue;
       }
       // Headless client without a timed writer: next request carries it.
-      QueuePush(session_id, kScTalkRecentList, body);
+      for (const auto& body : bodies) {
+        QueuePush(session_id, kScTalkRecentList, body);
+      }
     }
   }
   // A live connection gets the frame on its own clock (<100 ms), which is what
   // makes the second account see the line while sitting idle. The writer takes a
   // *whole encoded frame* (that is what AttachTimedPush's callback feeds to the
   // socket), not a bare payload.
-  Frame frame;
-  frame.cmd = kScTalkRecentList;
-  frame.payload = body;
-  const std::vector<uint8_t> encoded = EncodeResponseFrame(frame);
-  std::vector<uint64_t> missed;
-  for (const auto& [session_id, writer] : targets) {
-    if (!writer(encoded)) missed.push_back(session_id);
-  }
-  int dropped = 0;
-  if (!missed.empty()) {
+  for (const auto& body : bodies) {
+    Frame frame;
+    frame.cmd = kScTalkRecentList;
+    frame.payload = body;
+    const std::vector<uint8_t> encoded = EncodeResponseFrame(frame);
+    std::vector<uint64_t> missed;
+    for (const auto& [session_id, writer] : targets) {
+      if (!writer(encoded)) missed.push_back(session_id);
+    }
+    if (missed.empty()) continue;
     // The socket was busy with its own reply (write_timed never waits) or the peer
-    // is gone. Re-queue so the next request carries it: the whole ring travels in
-    // 0x3141, so a late delivery still shows the full history, and the client only
-    // ever appends what it has not seen when the ring is longer than before.
+    // is gone. Re-queue the same new row(s) so the next request carries them; a
+    // client that was offline in between refetches the ring through 0x3140.
     std::lock_guard<std::mutex> guard(mutex_);
     for (uint64_t session_id : missed) {
       if (sessions_.find(session_id) == sessions_.end()) continue;
       QueuePush(session_id, kScTalkRecentList, body);
-      ++dropped;
     }
   }
-  std::printf("[world] talk broadcast channel=%u direct=%zu queued=%d\n", channel,
-              targets.size() - missed.size(), dropped);
 }
 
 SessionState* World::SessionForRole(int64_t role_id) {
@@ -7310,8 +7338,9 @@ void World::OnTalkWorld(SessionState* session, SerBuffer* in, SerBuffer* out) {
     message.location = 0;
     if (const Guild* guild = GuildOf(*role); guild != nullptr) {
       message.family_name = guild->name;
-      message.family_title =
-          guild->owner_role_id == role->id ? kGuildTitleOwner : kGuildTitleMember;
+      // 客户端 PM_NodeMsgUnit 的 CCB 没有 m_pTitle，任何能查到模板的 id
+      // 都会在 onResetWnd 里解引用空指针；先统一发“无称号”，把行本身跑通。
+      message.family_title = kTalkNoTitle;
     }
     auto& ring = talk_ring_[channel];
     ring.push_back(std::move(message));

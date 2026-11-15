@@ -62,11 +62,11 @@
             },
             {
               "t": "string",
-              "k": "familyName"
+              "k": "message"
             },
             {
               "t": "u8",
-              "k": "familyTitle"
+              "k": "roleTitle"
             },
             {
               "t": "u64",
@@ -78,11 +78,11 @@
             },
             {
               "t": "u8",
-              "k": "vip"
+              "k": "familyTitle"
             },
             {
               "t": "string",
-              "k": "message"
+              "k": "familyName"
             },
             {
               "t": "u32",
@@ -94,7 +94,7 @@
             },
             {
               "t": "u8",
-              "k": "location"
+              "k": "vip"
             }
           ]
         }

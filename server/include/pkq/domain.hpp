@@ -501,7 +501,10 @@ struct TalkMessage {
   uint8_t channel = 1;  // 1 = 世界, 2 = 公会
   std::string role_name;
   std::string family_name;
-  uint8_t family_title = 0;
+  // 0xFF = 无称号。客户端的 obj_chat_unit1/2.ccbi 没有 m_pTitle 成员，
+  // 任何能查到称号模板的 id（含 0）都会让 PM_NodeMsgUnit::onResetWnd
+  // 解引用空指针，所以无称号时发 0xFF（getTitleByID 返回 null 会跳过该块）。
+  uint8_t family_title = 0xFF;
   uint64_t timestamp = 0;  // Unix 秒
   uint32_t role_id = 0;
   uint8_t vip = 0;

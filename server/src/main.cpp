@@ -288,7 +288,8 @@ void ServeFramedConnection(int fd, const uint8_t* head, size_t head_size, const 
   };
   // The tick loop's writer never waits: if the reply path is mid-frame the tick
   // drops this frame instead of stalling the world (a collecting plane is
-  // re-announced next second, and a chat burst is re-sent as a whole ring).
+  // re-announced next second, and a dropped chat row is queued for the next
+  // request instead of being lost).
   auto write_timed = [fd, write_lock, write_dead](const uint8_t* data, size_t size) {
     std::unique_lock<std::mutex> guard(*write_lock, std::try_to_lock);
     if (!guard.owns_lock()) return false;

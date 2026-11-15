@@ -531,6 +531,8 @@ inline constexpr uint32_t kGuildCreateDiamond = 300;
 // panel paints next to the owner's name; 0 is a plain member.
 inline constexpr uint8_t kGuildTitleMember = 0;
 inline constexpr uint8_t kGuildTitleOwner = 1;
+// 客户端聊天行的 CCB 没有 m_pTitle；无称号行必须发这个 id。
+inline constexpr uint8_t kTalkNoTitle = 0xFF;
 // Name limits. TK_LayerUnionCreate::init sets the edit box's max length from the
 // same panel, so the server only has to refuse an empty/oversized name.
 inline constexpr size_t kGuildNameMax = 12;
@@ -1869,12 +1871,16 @@ class World {
   // xml/mineresource through Catalog (Catalog::FindKarosMine).
   // 0x3a13: the war map's aircraft list + the 攻打/伤害 counters under it.
   void PushDragonWarUpdate(SessionState* session, const Role& role);
-  // 聊天。`TalkListBody` 是 0x3141 的整帧（频道 + 行），`PushTalkList` 把它发给所有
-  // 已登录会话：有 timed writer 的直接写（<100 ms，见 TickLoop），其余走 QueuePush，
-  // 等客户端下一次请求带走。调用方必须已经持有 mutex_（handler 本来就在锁里）。
+  // 聊天。`TalkListBody` 是 0x3140 历史回包的整帧（频道 + 整个环）；广播只带
+  // **新行**（`talk_outbox_`），因为客户端的 `sc_talk_recent_list` 是纯追加，重复
+  // 发整环会让原面板出现重复行。`PushTalkList` 只记待发行，调用方必须已经持有
+  // mutex_（handler 本来就在锁里）。
   [[nodiscard]] std::vector<uint8_t> TalkListBody(uint8_t channel) const;
+  [[nodiscard]] std::vector<uint8_t> TalkRowsBody(
+      uint8_t channel, const std::deque<TalkMessage>& rows) const;
   void PushTalkList(uint8_t channel);
-  // TickLoop 里把上面攒下的“有新聊天”标志衰减掉，真正写帧在锁外。
+  // TickLoop 里把上面攒下的新行发出去：有 timed writer 的直接写（<100 ms，见
+  // TickLoop），其余走 QueuePush，等客户端下一次请求带走。真正写帧在锁外。
   void FlushTalkBroadcast();
   // 0x3a2f: one island row plus the 大boss deadline and the role's counters.
   void PushDragonUpdate(const SessionState& session, Role& role, uint32_t targ_id,
@@ -2012,10 +2018,12 @@ class World {
   // Unix second of the last karos collection push, so a collecting plane is
   // re-announced once per real second whatever rate the tick loop manages.
   int64_t last_karos_push_ = 0;
-  // 聊天历史环（下标 = 频道：1 世界 / 2 公会）与“有新消息待广播”的标志。
-  // 只活在内存里：聊天不入库，重启后从空开始（规格 M25 §3）。
+  // 聊天历史环（下标 = 频道：1 世界 / 2 公会）与待广播的新行。0x3141 同时是
+  // 0x3140 的回包和广播帧：历史回包发整环，广播只发 outbox 里的新行。
+  // 只活在内存里：聊天不入库，重启后从空开始（规格 M25_CHAT.md §3）。
   std::array<std::deque<TalkMessage>, 3> talk_ring_;
-  uint8_t talk_dirty_channel_ = 0;
+  std::array<std::deque<TalkMessage>, 3> talk_outbox_;
+  uint8_t talk_dirty_mask_ = 0;  // bit(channel)
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
   // World-boss leaderboard. The name is captured when the role fights because
   // an idle role is no longer in roles_, and 0x307D has to name every row.
