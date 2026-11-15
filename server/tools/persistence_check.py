@@ -181,6 +181,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             KAROS_MOVE_OK, KAROS_MOVE_MINE, KAROS_MOVE_REFUSED,
                             KAROS_TRAVEL_WAIT, KAROS_COLLECT_WAIT,
                             KAROS_GAS_PER_SECOND, KAROS_AIRCRAFT_ID, CMD_KAROS_MINE_DETAIL,
+                            CMD_KAROS_RANK, KAROS_RANK_SEASON_NOW,
+                            read_karos_rank_row,
                             read_carlos_player_row,
                             read_karos_update, SC_KAROS_SELF, SC_KAROS_UPDATE,
                             read_family_row, read_karos_info, read_fight_block,
@@ -312,6 +314,17 @@ def season_end(client: Client) -> int:
     reply.u16()  # boss level
     reply.u8(); reply.u16(); reply.u8()
     return reply.u32()
+
+
+def karos_rank_board(client: Client, season: int = KAROS_RANK_SEASON_NOW) -> dict:
+    """sc_carlos_rank_list 0x3a02: status, season, two unused u32, n rows, self."""
+    r = Reader(client.call(CMD_KAROS_RANK, bytes([season])).payload)
+    status, seen_season = r.u8(), r.u8()
+    year, season_no = r.u32(), r.u32()
+    rows = [read_karos_rank_row(r) for _ in range(r.u16())]
+    self_row = read_karos_rank_row(r)
+    return {"status": status, "season": seen_season, "year": year,
+            "season_no": season_no, "rows": rows, "self": self_row, "reader": r}
 
 
 def bag_items(client: Client) -> list[tuple[int, int]]:
@@ -4010,6 +4023,34 @@ def main() -> int:
             f"after_restart={empty_count} next={after_status}/"
             f"{[r['text'] for r in after_rows]}")
         client.close()
+
+        # phase 46: 飞机赛季排行榜 (0x3a01 -> 0x3a02). The board is built from the
+        # `karos` rows (score = cumulative plane damage), so a SIGKILL must leave
+        # the same role at the same rank with the same score - the ranking is a DB
+        # read, not session memory. Phase 32 left this role signed up with damage
+        # from its attack, which is what the board has to keep.
+        client = login(args.port, account)
+        rank_before = karos_rank_board(client)
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        rank_after = karos_rank_board(client)
+        client.close()
+        self_before, self_after = rank_before["self"], rank_after["self"]
+        failures += not step(
+            "the plane season board keeps its rank and score across a SIGKILL",
+            rank_before["status"] == 1 and rank_after["status"] == 1
+            and rank_before["year"] == rank_after["year"] >= 2020
+            and rank_before["season_no"] == rank_after["season_no"]
+            and 1 <= rank_after["season_no"] <= 4
+            and self_before["role_id"] == role_id and self_before["rank"] > 0
+            and self_before["score"] > 0
+            and self_after["rank"] == self_before["rank"]
+            and self_after["score"] == self_before["score"]
+            and rank_before["reader"].pos == len(rank_before["reader"].data)
+            and rank_after["reader"].pos == len(rank_after["reader"].data),
+            f"before={self_before} after={self_after} "
+            f"rows={[(r['role_id'], r['rank'], r['score']) for r in rank_after['rows']]}")
 
     finally:
         server.stop()

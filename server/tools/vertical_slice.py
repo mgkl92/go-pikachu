@@ -559,6 +559,11 @@ KAROS_GAS_PER_SECOND = 50
 # resolves it through getAirCraftTempleteByID and dereferences the result.
 KAROS_AIRCRAFT_ID = 1
 CMD_KAROS_MINE_DETAIL = 0x39E2
+# 飞机赛季排行榜: cs_carlos_rank_list 0x3a01 = u8 season (1 本赛季 / 2 上赛季),
+# reply 0x3a02 = u8 status, u8 season, u32, u32, u16 n, n rows, one self row.
+CMD_KAROS_RANK = 0x3A01
+KAROS_RANK_SEASON_NOW = 1
+KAROS_RANK_SEASON_LAST = 2
 # The move above goes (120, 520) -> (400, 360), i.e. 322 map units / 60 = 6 s of
 # flight, and collection is measured in whole seconds.
 KAROS_TRAVEL_WAIT = 7
@@ -684,6 +689,31 @@ def read_friend_row(r: "Reader") -> dict:
     row["monsterSkin"] = r.u32()
     row["titleID"] = r.u16()
     return row
+
+
+def read_karos_rank_row(r: "Reader") -> dict:
+    """One PM_Carlos_RankData row of sc_carlos_rank_list 0x3a02.
+
+    Field order from PM_Carlos_RankData::create @0x140ef58 (14 fields). The frame
+    carries `u16 n` rows plus one extra row that is always the caller, so callers
+    read n rows and then one more without a length prefix.
+    """
+    return {
+        "role_id": r.u32(),
+        "name": r.string(),
+        "isMale": r.u8(),
+        "head": r.u32(),
+        "title": r.u8(),
+        "level": r.u16(),
+        "score": r.u64(),
+        "win": r.u32(),
+        "fail": r.u32(),
+        "equal": r.u32(),
+        "rank": r.u32(),
+        "server": r.u32(),
+        "plane": r.u8(),
+        "vip": r.u8(),
+    }
 
 
 def read_karos_info(r: "Reader") -> dict:
@@ -5977,6 +6007,58 @@ def run(port: int, account: str) -> bool:
         final_row is not None and final_row["canSendEnergy"] == 2,
         f"row={final_row}")
 
+    # 31a. 飞机赛季排行榜 (0x3a01 -> 0x3a02). The board is every role whose `karos`
+    # row signed up, ordered by the cumulative plane damage the war already wrote
+    # (step 20/21). The helper signs up now with damage 0 so the frame has a second
+    # row, and the last row of the frame is always the caller even when it is not
+    # on the board. 上赛季 is not tracked, so its frame is an empty board plus the
+    # caller's zero row. 30e closed the friend socket, so log the helper back in.
+    helpers = login_extra(helper_account)
+    helpers.call(CMD_KAROS_SIGN, b"\x00")
+    # 21 收尾用 0x39ff 取消了报名，所以板子上现在只有助手。重新报名才能验「自己的行
+    # 在板子上且名次吻合」——飞机战场每天重开这一步是面板自己会发的。
+    client.call(CMD_KAROS_SIGN)
+    board = Reader(client.call(CMD_KAROS_RANK, bytes([KAROS_RANK_SEASON_NOW])).payload)
+    board_status, board_season = board.u8(), board.u8()
+    board_year, board_season_no = board.u32(), board.u32()
+    board_rows = [read_karos_rank_row(board) for _ in range(board.u16())]
+    board_self = read_karos_rank_row(board)
+    my_row = next((row for row in board_rows if row["role_id"] == role_id), None)
+    helper_board = next((row for row in board_rows if row["role_id"] == helper_role), None)
+    board_ranks = [row["rank"] for row in board_rows]
+    board_scores = [row["score"] for row in board_rows]
+    failures += not step(
+        "cs_carlos_rank_list ranks signed roles by plane damage and appends self",
+        board_status == 1 and board_season == KAROS_RANK_SEASON_NOW
+        and board_year >= 2020 and 1 <= board_season_no <= 4
+        and board_rows and board_ranks == list(range(1, len(board_rows) + 1))
+        and all(a >= b for a, b in zip(board_scores, board_scores[1:]))
+        and my_row is not None and my_row["score"] > 0
+        and board_self["role_id"] == role_id
+        and board_self["rank"] == my_row["rank"]
+        and board_self["score"] == my_row["score"]
+        and helper_board is not None and helper_board["score"] == 0
+        and all(row["plane"] == KAROS_AIRCRAFT_ID for row in board_rows)
+        and board.pos == len(board.data),
+        f"status={board_status} season={board_season} "
+        f"header={board_year}/{board_season_no} "
+        f"rows={[(r['role_id'], r['rank'], r['score']) for r in board_rows]} "
+        f"self={board_self} helper={helper_board}")
+
+    last = Reader(client.call(CMD_KAROS_RANK, bytes([KAROS_RANK_SEASON_LAST])).payload)
+    last_status, last_season = last.u8(), last.u8()
+    last.u32(), last.u32()
+    last_count = last.u16()
+    last_self = read_karos_rank_row(last)
+    failures += not step(
+        "the 上赛季 tab answers an empty board with a zero self row",
+        last_status == 1 and last_season == KAROS_RANK_SEASON_LAST and last_count == 0
+        and last_self["role_id"] == role_id and last_self["rank"] == 0
+        and last_self["score"] == 0 and last.pos == len(last.data),
+        f"status={last_status} season={last_season} count={last_count} "
+        f"self={last_self} consumed={last.pos}/{len(last.data)}")
+
+    helpers.close()
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
     return failures == 0

@@ -391,6 +391,21 @@ webview，回来之后会话发包静默，工具 `tools/frida_hide_sdk_popup.py
 二是 `PKQTEST` 里的 `test` 命中客户端 `xml/dirtyword_new.xb`（292,393 词）
 → `20000094`「名字含有敏感字符」。坐标与取证步骤全在 `M24` §12。
 
+**批 5 切片 5（飞机赛季排行榜，2026-11-15，schema v35 不变）**：批 5 的最后一项
+`排行榜` 先在客户端侧定性——这个 APK **没有全局排行榜面板**（主城 CCB 只有
+`onBreakUpRankListClick`，`xml/functions` 82 项里没有排行；宝典/竞技场/世界BOSS/
+飞机各带各的榜），所以选原 UI 里真实存在且入口可达的那张：飞机战场赛季榜
+`PM_LayerKarosRank`（`gui_megawar_rank.ccbi`）。`cs_carlos_rank_list 0x3a01`（`u8 season`
+1 本赛季 / 2 上赛季）→ `0x3a02`：`u8 status, u8 season, u32 年, u32 季, u16 n,
+n × PM_Carlos_RankData, 自己一行`；行是 14 字段（`roleID/name/isMale/head/roleTitle/
+level/score u64/win/fail/equal/rank/serverID/planeType/vip`）。榜单 = `karos` 表里
+`sign != 0` 的行，积分 = 累计 `damage`，并列按 role id；上赛季不落库，回空榜 + 自己
+0 分（客户端自己的「没有上个赛季的数据哦！」）。真机：打一场飞机（`win=1
+damage=1143`）→ 原面板 `排名：1 / 积分：1143 / [1区-1] / 飞机图标`，`上赛历` 空态；
+工具 `tools/frida_open_karos_rank.py`（`--season 2` 看空态）。vs **256 ×2**
+（新增 31a/31b）/ pc **182**（新增阶段 46：SIGKILL 前后名次/积分一致）。规格
+`M26_RANK.md`。
+
 **批 5 切片 4（世界聊天 L2：客户端原面板，2026-11-15，schema v35 不变）**：
 `0x3141` 的广播改成**只推新行**（`n=1`），`0x3140` 仍回整环——客户端的
 `sc_talk_recent_list` 只 append 不去重，推整环会在原面板里出现重复行（vs 29b 现在
@@ -516,7 +531,9 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**当前指针（2026-11-13 批 4 模块 3 的切片 3 收尾后）**：批 0–3 全关；批 4 的注入管线 +
+**当前指针（2026-11-15 批 5 切片 5 收尾后）**：批 0–4 全关，**批 5 的四个切片
+（真实竞技场 / 世界聊天含原面板 / 好友送体力 / 飞机赛季排行榜）全部落地**，vs
+**256 ×2** / pc **182**；下一步是批 6 收尾（回归、录屏、部署脚本）。批 4 的注入管线 +
 **三个模块**都已落地——模块 1 家园主城（`cs_home_info` 0x5141 / `cs_home_build` 0x5143，
 schema v29，规格 `M21_HOMELAND.md`，真机主城 `商店 LV.0 → LV.1`）；模块 2 家园种植
 （`cs_homestead_get_info` 0x4eed → 0x4eee、`cs_homestead_seeding` 0x4ef7 → 0x4ef8、
@@ -664,7 +681,9 @@ vs **249 ×2**（新增 29a–29d）。两个自己造的坑值得记：timed wr
 家园与龙穴都已收口（`M22` §4.2 / `M23` §5.3），公会/飞机在协议层也收口了；
 之后按 `PLAN_B.md` §3 进批 5 联机：**真实竞技场 PVP 已落地**（2026-11-15，见 §1 末，
 `M13` §4.2），世界聊天（含客户端原面板 L2，`M25_CHAT.md`）和好友/送体力也已落地，
-批 5 只剩**排行榜**。
+**飞机赛季排行榜已落地（2026-11-15，`M26_RANK.md`）——批 5 的四个切片全部收口**。
+排行榜这一项此前只有一个词、没有规格；查清后按「原面板 + 原命令 + 真实数据」做的是
+飞机赛季榜（全服角色榜在这个 APK 里没有面板，属于新功能，未做）。
 **三个已知残余**（都不阻塞路线）：
 
 1. 图鉴面板入口（`M17_POKEDEX.md` §4.6）：`PM_LayerPokedex::create` 只有战役层的

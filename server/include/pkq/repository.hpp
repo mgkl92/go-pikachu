@@ -49,10 +49,22 @@ class Repository {
     uint16_t pvp_best_rank = 0;
     std::vector<std::pair<uint32_t, uint16_t>> gers;  // (type_id, level)
   };
-  std::vector<ArenaRival> LoadArenaRivals(int64_t exclude_role_id);  // A real PvP win moves the beaten role down, and that role is usually offline,
+  std::vector<ArenaRival> LoadArenaRivals(int64_t exclude_role_id);
+  // A real PvP win moves the beaten role down, and that role is usually offline,
   // so the swap cannot go through SaveRole (which would need the whole row and
   // would rewrite items/mail for a two-column change).
   bool SetRolePvpRank(int64_t role_id, uint16_t pvp_rank, uint16_t pvp_best_rank);
+  // 飞机赛季排行榜 (0x3a01). Only roles that signed up for the plane war have a
+  // `karos` row, and `damage` is cumulative (Role::KarosToday only resets the
+  // daily challenge/buy counters), so it doubles as the season score. Win/loss
+  // counts are not part of this server's model and stay 0 in the frame.
+  struct KarosRankRow {
+    int64_t role_id = 0;
+    std::string name;
+    uint16_t level = 1;
+    uint32_t damage = 0;
+  };
+  std::vector<KarosRankRow> LoadKarosRankBoard();
 
   // 好友送体力 (batch 5 slice 3, schema v35). A friend is every other persisted
   // role, exactly like the arena roster, so no 申请/同意 flow is needed. Only the

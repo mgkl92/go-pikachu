@@ -1409,6 +1409,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdKarosMove: OnKarosMove(session, in, out); break;
     case kCmdKarosMoveStop: OnKarosMoveStop(session, in, out); break;
     case kCmdKarosMineDetail: OnKarosMineDetail(session, in, out); break;
+    case kCmdKarosRankList: OnKarosRankList(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -7386,6 +7387,29 @@ uint16_t KarosBattlesLeft(const Role::KarosState& state) {
              : static_cast<uint16_t>(limit - state.battles_used);
 }
 
+// One PM_Carlos_RankData row of sc_carlos_rank_list 0x3a02, field order from
+// PM_Carlos_RankData::create @0x140ef58. `head`/`roleTitle`/`vip` stay 0 (the role
+// table has no columns for them, same choice as the arena and friend rows) and the
+// two win/loss counters stay 0 because this server does not track plane duels.
+void WriteKarosRankRow(uint32_t role_id, const std::string& name, uint16_t level,
+                       uint32_t score, uint32_t rank, SerBuffer* out) {
+  out->WriteU32(role_id);
+  out->WriteString(name);
+  out->WriteU8(1);                 // isMale
+  out->WriteU32(0);                // head
+  out->WriteU8(0);                 // roleTitle
+  out->WriteU16(level);
+  out->WriteU64(score);
+  out->WriteU32(0);                // winCount
+  out->WriteU32(0);                // failCount
+  out->WriteU32(0);                // equalCount
+  out->WriteU32(rank);
+  out->WriteU32(kKarosRankServerId);
+  out->WriteU8(kKarosAircraftId);  // planeType: the 滑翔机 template, like every
+                                   // row of 0x39e0/0x39ec (0 would crash the layer)
+  out->WriteU8(0);                 // vip
+}
+
 }  // namespace
 
 void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -8101,6 +8125,65 @@ void World::OnKarosOwnMine(SessionState* session, SerBuffer* in, SerBuffer* out)
               "gas=%u\n",
               static_cast<long long>(role->id), mine_id, arrived ? 1 : 0, plane.x,
               plane.y, KarosCollected(plane, mine_id, now));
+}
+
+void World::OnKarosRankList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_rank_list 0x3a01 = one u8 season. The sign-up page's 排行榜 button
+  // (PM_LayerKarosSign::onRankClick) asks for season 1; the panel's two tabs ask
+  // for 1 (本赛季) and 2 (上赛季). Only the current season is tracked: `karos` keeps
+  // one row per role, so season 2 answers status 1 with an empty board and the
+  // caller's own zero row - the panel then shows its empty state instead of
+  // stale numbers. The last row of every frame is always the caller.
+  uint8_t season = kKarosRankSeasonNow;
+  (void)in->ReadU8(&season);
+  Role* role = RoleOf(session);
+  // The two u32 after the season echo are the panel header's "YYYY年第N赛季" (the
+  // CCB's own placeholder is 2015年第1赛季; the client formats the pair itself).
+  // This server has no plane-season table, so the season is the local quarter and
+  // the year is the local year - both are only cosmetic.
+  const std::time_t now_sec = std::time(nullptr);
+  std::tm local{};
+  localtime_r(&now_sec, &local);
+  const uint32_t season_year = static_cast<uint32_t>(local.tm_year + 1900);
+  const uint32_t season_number = static_cast<uint32_t>(local.tm_mon / 3 + 1);
+  std::vector<Repository::KarosRankRow> board;
+  if (season == kKarosRankSeasonNow) board = repository_->LoadKarosRankBoard();
+  size_t self_index = board.size();
+  if (role != nullptr) {
+    for (size_t i = 0; i < board.size(); ++i) {
+      if (board[i].role_id == role->id) {
+        self_index = i;
+        break;
+      }
+    }
+  }
+  out->WriteU8(kKarosRankStatusOk);
+  out->WriteU8(season);
+  out->WriteU32(season_year);
+  out->WriteU32(season_number);
+  out->WriteU16(static_cast<uint16_t>(board.size()));
+  for (size_t i = 0; i < board.size(); ++i) {
+    WriteKarosRankRow(static_cast<uint32_t>(board[i].role_id), board[i].name,
+                      board[i].level, board[i].damage,
+                      static_cast<uint32_t>(i + 1), out);
+  }
+  const uint32_t self_rank = self_index < board.size()
+                                 ? static_cast<uint32_t>(self_index + 1)
+                                 : 0;
+  // 上赛季 has no stored rows, so its self row must be zero too; echoing today's
+  // damage there would show a score with rank 0 and look like a bug.
+  uint32_t self_score = 0;
+  if (role != nullptr && season == kKarosRankSeasonNow) {
+    self_score = self_index < board.size() ? board[self_index].damage
+                                           : role->karos.damage;
+  }
+  WriteKarosRankRow(static_cast<uint32_t>(role == nullptr ? 0 : role->id),
+                    role == nullptr ? std::string() : role->name,
+                    role == nullptr ? 1 : role->level, self_score, self_rank, out);
+  std::printf("[world] karos rank role=%lld season=%u rows=%zu self_rank=%u "
+              "self_score=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), season,
+              board.size(), self_rank, self_score);
 }
 
 void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {

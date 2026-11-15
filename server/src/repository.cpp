@@ -1541,6 +1541,29 @@ std::vector<Guild> Repository::LoadGuilds() {
   return guilds;
 }
 
+std::vector<Repository::KarosRankRow> Repository::LoadKarosRankBoard() {
+  // 飞机赛季排行榜 (0x3a01). A role enters the board by signing up (that is the
+  // only path that writes a `karos` row), and the score is the cumulative
+  // `damage` the role dealt in the war: Role::KarosToday only resets the daily
+  // challenge/buy counters, so this column survives the day rollover. Ties are
+  // broken by role id, which also keeps the order stable across restarts.
+  Statement stmt(db_,
+                 "SELECT r.id,r.name,r.level,k.damage FROM karos k "
+                 "JOIN role r ON r.id=k.role_id WHERE k.sign!=0 "
+                 "ORDER BY k.damage DESC,r.id");
+  std::vector<KarosRankRow> board;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    KarosRankRow row;
+    row.role_id = sqlite3_column_int64(stmt.stmt, 0);
+    const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 1));
+    row.name = name == nullptr ? "" : name;
+    row.level = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
+    row.damage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 3));
+    board.push_back(std::move(row));
+  }
+  return board;
+}
+
 std::vector<Repository::ArenaRival> Repository::LoadArenaRivals(int64_t exclude_role_id) {
   // One join instead of LoadRoleByAccount per rival: the list is rebuilt on every
   // 0x2A31 (each time the panel opens) and a full role load also reads items,

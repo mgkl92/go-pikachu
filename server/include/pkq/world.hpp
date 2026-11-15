@@ -736,6 +736,28 @@ inline constexpr uint16_t kScKarosUpdate = 0x39EC;
 // and then creates PM_LayerKarosRab (the 抢夺 panel) with setMine(id, owner).
 inline constexpr uint16_t kCmdKarosMineDetail = 0x39E2;
 inline constexpr uint16_t kScKarosMineDetail = 0x39E3;
+// 排行榜. cs_carlos_rank_list 0x3a01 = one u8 season (1 = 本赛季 from
+// PM_LayerKarosRank::onNowSeasonClick, 2 = 上赛季 from onFontSeasonClick), the
+// reply 0x3a02 is parsed by PM_LayerKarosRank::onServerMsgRecv @0x175319c and by
+// PM_LayerKarosSign::onServerMsgRecv (the sign page opens the panel itself):
+//   u8 status (only 1 enters the success branch; anything else prints a text),
+//   u8 season,
+//   u32 year, u32 season number (the panel's "YYYY年第N赛季" header; we send the
+//                        local year and quarter),
+//   u16 n + n x PM_Carlos_RankData row,
+//   one extra PM_Carlos_RankData row = 自己 (always read).
+// PM_Carlos_RankData::create @0x140ef58 reads 14 fields, in this order:
+//   u32 roleID, string name, u8 isMale, u32 head, u8 roleTitle, u16 level,
+//   u64 score, u32 winCount, u32 failCount, u32 equalCount, u32 rank,
+//   u32 serverID, u8 planeType, u8 vip.
+// The board comes from the `karos` rows (score = cumulative damage), so the win
+// and fail counters this server does not track are sent as 0.
+inline constexpr uint16_t kCmdKarosRankList = 0x3A01;
+inline constexpr uint16_t kScKarosRankList = 0x3A02;
+inline constexpr uint8_t kKarosRankSeasonNow = 1;
+inline constexpr uint8_t kKarosRankSeasonLast = 2;
+inline constexpr uint8_t kKarosRankStatusOk = 1;
+inline constexpr uint32_t kKarosRankServerId = 1;
 // 采集: standing on a mine fills its aGas at this rate (resource units per
 // second), and `kKarosWinNeedRes` is the HUD's denominator, so one held mine
 // fills the bar in `kKarosWinNeedRes / kKarosGasPerSecond` seconds.
@@ -1805,6 +1827,10 @@ class World {
   void OnFriendGiveEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendSendAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGiveAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 飞机赛季排行榜 (0x3a01 -> 0x3a02). The board is the `karos` rows ordered by
+  // cumulative damage; the last row of every frame is always the caller itself,
+  // even when it has not signed up yet (rank 0).
+  void OnKarosRankList(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 好友列表的一行（PM_FriendRow 的 22 个字段，读序来自 parseFriend @0x1d722a8）。
   void WriteFriendRow(const Repository::ArenaRival& friend_role,
                       const Repository::FriendEnergy& state, SerBuffer* out);

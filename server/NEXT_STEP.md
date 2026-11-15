@@ -9797,3 +9797,75 @@ u32 monsterSkin, u16 titleID`。客户端侧实测（`TK_FriendManager+0x20` 数
   `friend send role=1 target=2 status=1 sentToday=0`、客户端自己的 handler 解读
   `<friend_send 5B 01 00 00 00 02 status=1 roleID=2>`（`--expect` PASS）；再 `[ list ]`
   该行变成 `canSend=2`。截图 `artifacts/friend_panel_20261115.png`（面板 + 解码行）。
+
+## 2026-11-15 批 5 切片 5：飞机赛季排行榜（`0x3a01` → `0x3a02`，schema 不变）
+
+## 先定性「排行榜」是哪一张
+
+批 5 的表里只有 `排行榜` 一个词。先在客户端侧查有没有全局榜：主城 CCB
+`gui_main_castle.ccbi` 的 selector 里只有 `onBreakUpRankListClick`（放生榜
+`PM_LayerBreakUpRank`），`xml/functions` 82 项也没有排行；`assets/ccbfiles` 里
+40 张 `*rank*.ccbi` 逐个对到类，全是各系统自己的榜（宝典/竞技场/世界BOSS/飞机/
+殿堂/排位赛/8 人赛…）。所以「全局角色排行榜」在这个 APK 里**没有面板**，要做就是
+新功能（自建面板），不属于 1:1 复刻。于是选原 UI 里真实存在、入口可达的那张：
+飞机战场赛季榜 `PM_LayerKarosRank`（`gui_megawar_rank.ccbi`），入口是公会 → 飞机
+报名页 `PM_LayerKarosSign` 的 `排行榜` 按钮（`obj_carlos_apply.ccbi` 有 `onRankClick`）。
+
+## 反编译定死的协议
+
+* `cs_carlos_rank_list 0x3a01` = `u8 season`（1 本赛季 / 2 上赛季）：
+  `PM_KarosManager::cs_carlos_rank_list @0x140cb24` 里
+  `WriteUINT8(param_2)`，期望 cmd `0x3a02`。
+* `0x3a02` 的两个解析器都是同一套：
+  `PM_LayerKarosRank::onServerMsgRecv @0x175319c`（面板自己注册）和
+  `PM_LayerKarosSign::onServerMsgRecv`（报名页创建面板）。
+  读序：`u8 status` → （status 1）`u8 season, u32, u32, u16 n, n × row, 1 × row(自己)`。
+* **两个 u32 是标题**：面板拿它们给 `CCString::createWithFormat` 拼
+  `YYYY年第N赛季`。有意思的是面板自己的 handler 传的是字面 `0,0`，只有报名页那条
+  路径把帧里的两个数转给 `onRankData` —— 所以工具直开时标题永远 `0年第0赛季`，
+  上赛季页显示的是 CCB 自带的 `2015年第1赛季` 占位（这一条是拿真机两张图对出来的）。
+* `PM_Carlos_RankData::create @0x140ef58` 14 字段：
+  `u32 roleID, string name, u8 isMale, u32 head, u8 roleTitle, u16 level, u64 score,
+  u32 winCount, u32 failCount, u32 equalCount, u32 rank, u32 serverID,
+  u8 planeType, u8 vip`。`PM_NodeKarosRank::setData` 全部用到；`planeType` 走
+  `getAirCraftTempleteByID`，0 会解空指针（`M24` §10.2 的同一个坑）。
+
+## 改动
+
+1. `Repository::LoadKarosRankBoard()`：一条 SQL，`karos JOIN role WHERE sign != 0
+   ORDER BY damage DESC, role_id`。分数就是 `karos.damage`（`KarosToday` 只重置
+   每日挑战/购买次数，`damage` 是累计值）。
+2. `World::OnKarosRankList`：本赛季读榜 + 名次；上赛季不落库，回 `n=0` + 自己
+   0 分（客户端走自己的空态）。自己那行永远排在最后，未报名时 rank 0。
+3. 标题两个 u32 发本地年 + `月/3+1`（季度），只是为了不再印 `0年第0赛季`。
+4. `tools/frida_open_karos_rank.py`：GL 线程 `PM_LayerKarosRank::create()` +
+   `scene->addChild`，再 `PM_KarosManager::cs_carlos_rank_list(season)`；
+   `--season 2` 看空态，`--close` 摘面板。`tools/modules/rank.json` 是自建面板
+   那一侧的同一组帧（解码器指向 `PM_Carlos_RankData::create`）。
+
+## 断言与基线
+
+* `vertical_slice`：**254 → 256 ×2**。
+  * 31a：助手先报名（0 分），主号重新报名（前面的 0x39ff 把报名取消了）→
+    帧头 `status=1 / season=1 / year>=2020 / 1<=seasonNo<=4`、`rank == 1..n`、
+    分数非增、自己在榜且与末行一致、助手 0 分在榜、每行 `planeType==1`、整帧读干净。
+  * 31b：上赛季 `n=0` + 自己 rank 0 / 积分 0，整帧读干净。
+* `persistence_check`：**181 → 182**。阶段 46：SIGKILL 前后名次/积分/年季都一致
+  （榜是 DB 读，不是会话内存）。
+* 世界聊天那两条没动：29b（`0x3141` delta `n=1`）与 29a 的 `0xFF` 称号断言在同一轮
+  256 里仍然 PASS。
+
+## 真机（模拟器 pkq，`data/pkq.db`）
+
+* `frida_karos_send.py --cmd 0x39e8 --body 000000000000000101`（打 mine 1 的 NPC）→
+  `[world] karos attack role=1 ... win=1 rounds=6 damage=1143 gold=114 battles=1/3`，
+  库 `karos = (1, sign 1, damage 1143)`。
+* `frida_open_karos_rank.py` → `[world] karos rank role=1 season=1 rows=1
+  self_rank=1 self_score=1143`；客户端自己的 `onServerMsgRecv` 打到（工具日志
+  `rank-reply layer=...`）。截图 `artifacts/karos_rank_20261115.png`：
+  `本赛历 / 上赛历` 页签、`0年第0赛季`（工具直开，见上）、金牌 + 头像 + `vsh11106`
+  + `[1区-1]` + `排名：1` + `积分：1143` + 飞机图标 + `败:0 胜:0 胜率:0%`，
+  底部常驻自己那行。
+* `--season 2` → `[world] karos rank role=1 season=2 rows=0 self_rank=0
+  self_score=0`；截图 `artifacts/karos_rank_last_season_20261115.png`：
+  客户端自带空态「没有上个赛季的数据哦！」。

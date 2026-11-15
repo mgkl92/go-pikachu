@@ -1,0 +1,85 @@
+{
+  "name": "rank",
+  "title": "PKQ MODULE: KAROS RANK",
+  "entry": "[RANK]",
+  "note": "飞机赛季排行榜 (batch 5 slice 5). cs_carlos_rank_list 0x3a01 = one u8 season (1 本赛季 / 2 上赛季), reply 0x3a02 = u8 status, u8 season, two u32 the client prints in the header (we send 0/0), u16 n + n rows, then one more row that is always the caller. Each row is PM_Carlos_RankData::create @0x130ef58: u32 roleID, string name, u8 isMale, u32 head, u8 roleTitle, u16 level, u64 score, u32 win, u32 fail, u32 equal, u32 rank, u32 serverID, u8 planeType, u8 vip. The reply handler below is that row parser, so the decoded line is one row per call: the last call of a frame is the caller's own row.",
+  "buttons": [
+    {
+      "label": "[ now ]",
+      "cmd": "3a01",
+      "reply": "3a02",
+      "payload": "01"
+    },
+    {
+      "label": "[ last ]",
+      "cmd": "3a01",
+      "reply": "3a02",
+      "payload": "02"
+    }
+  ],
+  "replies": [
+    {
+      "cmd": "3a02",
+      "name": "karos_rank_row",
+      "handler": "130ef58",
+      "decode": [
+        {
+          "t": "u32",
+          "k": "roleID"
+        },
+        {
+          "t": "string",
+          "k": "name"
+        },
+        {
+          "t": "u8",
+          "k": "isMale"
+        },
+        {
+          "t": "u32",
+          "k": "head"
+        },
+        {
+          "t": "u8",
+          "k": "roleTitle"
+        },
+        {
+          "t": "u16",
+          "k": "level"
+        },
+        {
+          "t": "u64",
+          "k": "score"
+        },
+        {
+          "t": "u32",
+          "k": "win"
+        },
+        {
+          "t": "u32",
+          "k": "fail"
+        },
+        {
+          "t": "u32",
+          "k": "equal"
+        },
+        {
+          "t": "u32",
+          "k": "rank"
+        },
+        {
+          "t": "u32",
+          "k": "serverID"
+        },
+        {
+          "t": "u8",
+          "k": "planeType"
+        },
+        {
+          "t": "u8",
+          "k": "vip"
+        }
+      ]
+    }
+  ]
+}
