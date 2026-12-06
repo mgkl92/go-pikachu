@@ -45,18 +45,34 @@ struct AuthToken {
   int64_t expires_at = 0;
 };
 
+// Trims, lowercases, and rejects identities that cannot be mailed or used as a
+// fixed-window rate-limit key. Shared by the store and the auth handlers.
+std::string NormalizeIdentityEmail(
+    std::string_view email
+);
+
 class AccountStore {
  public:
   explicit AccountStore(
       Database* db
   ) : db_(db) {}
 
-  AuthCode Login(
+  // Verifies identity and passwd. Slow by design (Argon2id) and called without
+  // the session-issuing lock so two accounts never queue behind one hash.
+  AuthCode Authenticate(
       std::string_view email,
       std::string_view passwd,
       int64_t now,
-      AuthToken* auth_token,
+      Uuid* account_uuid,
       std::string* error_detail
+  );
+
+  // Replaces the account's token and records the login time. Fast; the caller
+  // serializes it with session binding so the live socket and the token agree.
+  AuthCode IssueToken(
+      const Uuid& account_uuid,
+      int64_t now,
+      AuthToken* auth_token
   );
 
   // Stores (or refreshes) the pending verification row and returns what mail to

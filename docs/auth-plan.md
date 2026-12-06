@@ -37,18 +37,19 @@ the relay must be local or the deployment must terminate TLS in front of it.
 Codes and passwds are never logged. The `account_verification` table is schema
 v3, with a tested upgrade from v2 and from a fresh database.
 
-## Phase 2 — protection and online account state
+## Phase 2 — protection and online account state (done)
 
-- Rate-limit login, register request/verify, and resume per IP and per identity.
-  Reject before doing Argon2 work.
-- Verify against a dummy Argon2 hash for unknown identities so timing does not
-  leak account existence.
-- Check `account.status` and `identity.verified_at` in resume and heartbeat, not
-  only login; push a kick reason for a disabled account.
-- Do not serialize every account behind one mutex while hashing; keep the
-  single-socket ordering per account.
-- Enforce passwd policy (min/max length, no truncation) and rehash on login when
-  libsodium reports new parameters.
+- Login, registration, and resume are rate limited per IP and per identity; the
+  limiter runs before Argon2, so a limited request costs no hash work.
+- An unknown email is verified against a precomputed dummy Argon2 hash, so the
+  failure path costs the same as a real one.
+- Resume and heartbeat re-check `account.status` and `identity.verified_at`; a
+  banned online socket receives `KickReason::kAccountBanned` and a disabled and
+  unverified identity loses its token.
+- Argon2 runs outside the session-issuing lock: login authenticates without it,
+  then takes it only for token issuance plus registry binding. Two concurrent
+  logins still leave exactly one live socket and one token.
+- Login rehashes a credential whose Argon2 parameters are outdated.
 
 ## Phase 3 — token hardening and transport
 

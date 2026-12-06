@@ -510,7 +510,7 @@ function stopServer(child) {
   });
 }
 
-function seedAccount({ email, passwd, zoneId = 1, roleName = null, verified = true }) {
+function seedAccount({ email, passwd, zoneId = 1, roleName = null, verified = true, status = 0 }) {
   const now = Math.floor(Date.now() / 1000);
   const accountUuid = crypto.randomBytes(16);
   const identityUuid = crypto.randomBytes(16);
@@ -518,7 +518,7 @@ function seedAccount({ email, passwd, zoneId = 1, roleName = null, verified = tr
   assert.ok(encoded, `missing test hash for ${passwd}`);
 
   db.prepare('INSERT INTO account(uuid, status, created_at, last_login_at) VALUES (?, ?, ?, ?)')
-    .run(accountUuid, 0, now, 0);
+    .run(accountUuid, status, now, 0);
   db.prepare(
     'INSERT INTO account_identity(uuid, account_uuid, kind, normalized, verified_at) ' +
       'VALUES (?, ?, ?, ?, ?)',
@@ -538,20 +538,38 @@ function seedAccount({ email, passwd, zoneId = 1, roleName = null, verified = tr
   return { email, passwd, accountUuid, roleUuid };
 }
 
-async function login(client, account) {
-  const payload = Buffer.concat([writeStr(account.email), writeStr(account.passwd)]);
+async function loginRaw(client, email, passwd) {
+  const payload = Buffer.concat([writeStr(email), writeStr(passwd)]);
   const reader = new Reader(await client.request(Cmd.AuthLogin, payload));
   const { code, ok } = readCode(reader);
-  assert.equal(code, AuthCode.Ok, 'login code');
-  assert.equal(ok, 1, 'login ok');
-  const token = reader.str();
-  const expiresAt = reader.u64();
-  const now = reader.u64();
-  assert.equal(token.length, 64, 'token is 64 hex chars');
-  assert.match(token, /^[0-9a-f]{64}$/, 'token is hex');
-  assert.ok(expiresAt > now, 'auth token outlives login');
+  const result = { code, ok };
+  if (ok === 1) {
+    result.token = reader.str();
+    result.expiresAt = reader.u64();
+    result.now = reader.u64();
+  }
   assert.equal(reader.remaining, 0, 'login reply has no trailing bytes');
-  return { token, expiresAt, now };
+  return result;
+}
+
+async function login(client, account) {
+  const result = await loginRaw(client, account.email, account.passwd);
+  assert.equal(result.code, AuthCode.Ok, 'login code');
+  assert.equal(result.ok, 1, 'login ok');
+  assert.equal(result.token.length, 64, 'token is 64 hex chars');
+  assert.match(result.token, /^[0-9a-f]{64}$/, 'token is hex');
+  assert.ok(result.expiresAt > result.now, 'auth token outlives login');
+  return result;
+}
+
+async function readKickOrNull(client, timeoutMs = 1500) {
+  try {
+    const frame = await client.readFrame(timeoutMs);
+    assert.equal(frame.cmd, Cmd.AuthKick, 'displaced socket gets a kick');
+    return new Reader(frame.payload).u16();
+  } catch {
+    return null;
+  }
 }
 
 async function resume(client, token) {
@@ -973,6 +991,9 @@ async function main() {
   reply = await registerVerify(probe, regEmail, regCode, 'short');
   assert.equal(reply.code, AuthCode.PasswdPolicy, 'short passwd rejected');
   assert.equal(countAccounts(db), accountsBefore, 'policy failure keeps the code');
+  reply = await registerVerify(probe, regEmail, regCode, 'x'.repeat(129));
+  assert.equal(reply.code, AuthCode.PasswdPolicy, 'oversized passwd rejected');
+  assert.equal(countAccounts(db), accountsBefore, 'oversized passwd keeps the code');
 
   // The right code creates the account and returns a usable token.
   reply = await registerVerify(probe, regEmail, regCode, 'reg-passwd');
@@ -1070,6 +1091,151 @@ async function main() {
   }
   assert.ok(!combinedLog.includes('reg-passwd'), 'passwd is not logged');
   console.log('   register / verify / cooldown / expiry / attempts: ok');
+
+  console.log('-- F1: account state');
+  const banned = seedAccount({
+    email: 'banned@example.com',
+    passwd: 'f1-password',
+    roleName: null,
+    status: 1,
+  });
+  {
+    const probe = await Client.connect();
+    const result = await loginRaw(probe, banned.email, banned.passwd);
+    assert.equal(result.code, AuthCode.AccountDisabled, 'banned login is refused');
+    probe.close();
+  }
+
+  // A ban enforced while online is noticed by heartbeat and pushed as a kick.
+  {
+    const online = seedAccount({
+      email: 'online-ban@example.com',
+      passwd: 'f1-password',
+      roleName: null,
+    });
+    const probe = await Client.connect();
+    await login(probe, online);
+    db.prepare('UPDATE account SET status = 1 WHERE uuid = ?').run(online.accountUuid);
+    const reader = new Reader(await probe.request(Cmd.AuthHeartbeat));
+    assert.equal(readCode(reader).code, AuthCode.AccountDisabled, 'heartbeat notices the ban');
+    const kick = await probe.readFrame(2000);
+    assert.equal(kick.cmd, Cmd.AuthKick, 'banned socket is kicked');
+    assert.equal(new Reader(kick.payload).u16(), 6, 'kick reason is account banned');
+    probe.close();
+  }
+
+  // Resume re-checks the account and drops the token of a banned identity.
+  {
+    const toBan = seedAccount({
+      email: 'resume-ban@example.com',
+      passwd: 'f1-password',
+      roleName: null,
+    });
+    const first = await Client.connect();
+    const issued = await login(first, toBan);
+    db.prepare('UPDATE account SET status = 1 WHERE uuid = ?').run(toBan.accountUuid);
+    const probe = await Client.connect();
+    let reader = new Reader(await probe.request(Cmd.AuthResume, writeStr(issued.token)));
+    assert.equal(readCode(reader).code, AuthCode.AccountDisabled, 'banned resume is refused');
+    reader = new Reader(await probe.request(Cmd.AuthResume, writeStr(issued.token)));
+    assert.equal(readCode(reader).code, AuthCode.AuthTokenRejected, 'banned resume revokes the token');
+    probe.close();
+    first.close();
+  }
+
+  // An unverified identity cannot use a token issued before enforcement.
+  {
+    const unverified = seedAccount({
+      email: 'resume-unverified@example.com',
+      passwd: 'f1-password',
+      roleName: null,
+      verified: false,
+    });
+    const token = crypto.randomBytes(32).toString('hex');
+    const now = Math.floor(Date.now() / 1000);
+    db.prepare('INSERT INTO auth_token(token, account_uuid, issued_at, expires_at) VALUES (?, ?, ?, ?)')
+      .run(token, unverified.accountUuid, now, now + 3600);
+    const probe = await Client.connect();
+    const reader = new Reader(await probe.request(Cmd.AuthResume, writeStr(token)));
+    assert.equal(readCode(reader).code, AuthCode.IdentityNotVerified, 'unverified resume is refused');
+    probe.close();
+  }
+  console.log('   ban on login / heartbeat / resume, unverified resume: ok');
+
+  // Two logins racing for one account leave exactly one live socket.
+  {
+    const left = await Client.connect();
+    const right = await Client.connect();
+    const payload = Buffer.concat([writeStr(primary.email), writeStr(primary.passwd)]);
+    const [leftReply, rightReply] = await Promise.all([
+      left.request(Cmd.AuthLogin, payload),
+      right.request(Cmd.AuthLogin, payload),
+    ]);
+    assert.equal(readCode(new Reader(leftReply)).code, AuthCode.Ok, 'left login succeeded');
+    assert.equal(readCode(new Reader(rightReply)).code, AuthCode.Ok, 'right login succeeded');
+    const leftKick = await readKickOrNull(left);
+    const rightKick = await readKickOrNull(right);
+    assert.equal(
+      (leftKick === null ? 0 : 1) + (rightKick === null ? 0 : 1),
+      1,
+      'exactly one racing socket is displaced',
+    );
+    assert.equal(leftKick ?? rightKick, 1, 'displacement reason is another login');
+    const live = leftKick === null ? left : right;
+    const beat = await heartbeat(live);
+    assert.ok(beat.expiresAt > 0, 'the surviving session still heartbeats');
+    left.close();
+    right.close();
+  }
+  console.log('   concurrent logins keep one live session: ok');
+
+  console.log('-- F1: throttling');
+  const limited = seedAccount({
+    email: 'limited@example.com',
+    passwd: 'f1-password',
+    roleName: null,
+  });
+  {
+    const probe = await Client.connect();
+    for (let i = 0; i < 10; ++i) {
+      const result = await loginRaw(probe, limited.email, 'wrong-passwd');
+      assert.equal(result.code, AuthCode.BadCredentials, `failed login ${i + 1} is checked`);
+    }
+    const result = await loginRaw(probe, limited.email, limited.passwd);
+    assert.equal(result.code, AuthCode.RateLimited, 'correct passwd is refused once limited');
+    probe.close();
+  }
+
+  // The limit is per identity: another account still logs in from the same IP.
+  {
+    const probe = await Client.connect();
+    const result = await loginRaw(probe, second.email, second.passwd);
+    assert.equal(result.code, AuthCode.Ok, 'another identity is not limited');
+    probe.close();
+  }
+
+  // Oversized passwd is rejected before any hashing work.
+  {
+    const probe = await Client.connect();
+    const result = await loginRaw(probe, primary.email, 'x'.repeat(129));
+    assert.equal(result.code, AuthCode.BadCredentials, 'oversized passwd is rejected');
+    probe.close();
+  }
+
+  // Per-IP limit: exhaust it with distinct identities, then a valid login fails.
+  {
+    const probe = await Client.connect();
+    let limitedAt = -1;
+    for (let i = 0; i < 40 && limitedAt < 0; ++i) {
+      const result = await loginRaw(probe, `ip-${i}@example.com`, 'wrong-passwd');
+      if (result.code === AuthCode.RateLimited) limitedAt = i;
+    }
+    assert.ok(limitedAt >= 0, 'per-IP limit is reached');
+    const result = await loginRaw(probe, primary.email, primary.passwd);
+    assert.equal(result.code, AuthCode.RateLimited, 'a valid login is refused once the IP is limited');
+    probe.close();
+  }
+  console.log('   per-identity and per-IP login limits: ok');
 
   db.close();
   await stopServer(child);

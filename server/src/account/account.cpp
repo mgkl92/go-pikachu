@@ -78,6 +78,19 @@ bool IsAcceptablePasswd(
          passwd.size() <= AccountStore::kMaxPasswdBytes;
 }
 
+// A real Argon2id string for a throwaway passwd. Unknown identities are verified
+// against it so a login costs the same whether the address exists or not.
+const char* DummyPasswdHash() {
+  static const std::string hash = [] {
+    char encoded[crypto_pwhash_STRBYTES] = {};
+    if (crypto_pwhash_str(encoded, "dummy-passwd", 12, kPasswdOpsLimit, kPasswdMemBytes) != 0) {
+      return std::string();
+    }
+    return std::string(encoded);
+  }();
+  return hash.c_str();
+}
+
 std::string NormalizeEmail(
     std::string_view email
 ) {
@@ -136,11 +149,17 @@ void InsertAuthToken(
 
 }  // namespace
 
-AuthCode AccountStore::Login(
+std::string NormalizeIdentityEmail(
+    std::string_view email
+) {
+  return NormalizeEmail(email);
+}
+
+AuthCode AccountStore::Authenticate(
     std::string_view email,
     std::string_view passwd,
     int64_t now,
-    AuthToken* auth_token,
+    Uuid* account_uuid,
     std::string* error_detail
 ) {
   const std::string normalized = NormalizeEmail(email);
@@ -154,7 +173,7 @@ AuthCode AccountStore::Login(
     return AuthCode::kBadCredentials;
   }
 
-  Uuid account_uuid;
+  Uuid verified_account_uuid;
   std::string passwd_hash;
   int status = 0;
   int64_t verified_at = 0;
@@ -171,6 +190,10 @@ AuthCode AccountStore::Login(
     query.bind(1, kIdentityKindEmail);
     query.bind(2, normalized);
     if (!query.executeStep()) {
+      // Same work as a real identity, so timing does not leak registration.
+      const int ignored =
+          crypto_pwhash_str_verify(DummyPasswdHash(), passwd.data(), passwd.size());
+      (void)ignored;
       SetErrorDetail(error_detail, "unknown identity or passwd");
       return AuthCode::kBadCredentials;
     }
@@ -180,7 +203,7 @@ AuthCode AccountStore::Login(
       SetErrorDetail(error_detail, "account has no uuid");
       return AuthCode::kStorageFailed;
     }
-    account_uuid = *stored_uuid;
+    verified_account_uuid = *stored_uuid;
     status = query.getColumn(1).getInt();
     verified_at = query.getColumn(2).getInt64();
     passwd_hash = query.getColumn(3).getString();
@@ -202,6 +225,37 @@ AuthCode AccountStore::Login(
     return AuthCode::kBadCredentials;
   }
 
+  // Opportunistic upgrade when libsodium bumps its default parameters.
+  if (crypto_pwhash_str_needs_rehash(
+          passwd_hash.c_str(), kPasswdOpsLimit, kPasswdMemBytes
+      ) == 1) {
+    std::string rehashed;
+    if (HashPasswd(passwd, &rehashed)) {
+      try {
+        std::lock_guard<std::mutex> lock(db_->mutex());
+        SQLite::Statement update(
+            db_->db(),
+            "UPDATE account_credential SET password_hash = ?, updated_at = ? "
+            "WHERE account_uuid = ?"
+        );
+        update.bind(1, rehashed);
+        update.bind(2, now);
+        BindUuid(&update, 3, verified_account_uuid);
+        update.exec();
+      } catch (const SQLite::Exception&) {
+      }
+    }
+  }
+
+  *account_uuid = verified_account_uuid;
+  return AuthCode::kOk;
+}
+
+AuthCode AccountStore::IssueToken(
+    const Uuid& account_uuid,
+    int64_t now,
+    AuthToken* auth_token
+) {
   AuthToken issued;
   try {
     std::lock_guard<std::mutex> lock(db_->mutex());
@@ -222,8 +276,7 @@ AuthCode AccountStore::Login(
     }
 
     transaction.commit();
-  } catch (const SQLite::Exception& e) {
-    SetErrorDetail(error_detail, e.what());
+  } catch (const SQLite::Exception&) {
     return AuthCode::kStorageFailed;
   }
 
@@ -452,14 +505,32 @@ AuthCode AccountStore::Resume(
     int64_t expires_at = 0;
     {
       SQLite::Statement query(
-          db, "SELECT account_uuid, expires_at FROM auth_token WHERE token = ?"
+          db,
+          "SELECT t.account_uuid, t.expires_at, a.status, i.verified_at "
+          "FROM auth_token t "
+          "JOIN account a ON a.uuid = t.account_uuid "
+          "JOIN account_identity i ON i.account_uuid = t.account_uuid AND i.kind = ? "
+          "WHERE t.token = ?"
       );
-      query.bind(1, std::string(token));
+      query.bind(1, kIdentityKindEmail);
+      query.bind(2, std::string(token));
       if (!query.executeStep()) return AuthCode::kAuthTokenRejected;
       const std::optional<Uuid> stored_uuid = ColumnUuid(query.getColumn(0));
       if (!stored_uuid.has_value()) return AuthCode::kStorageFailed;
       account_uuid = *stored_uuid;
       expires_at = query.getColumn(1).getInt64();
+
+      const int status = query.getColumn(2).getInt();
+      const int64_t verified_at = query.getColumn(3).getInt64();
+      if (status != kAccountActive || verified_at <= 0) {
+        // A disabled or unverified identity loses its token immediately.
+        SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token = ?");
+        drop.bind(1, std::string(token));
+        drop.exec();
+        transaction.commit();
+        return status != kAccountActive ? AuthCode::kAccountDisabled
+                                        : AuthCode::kIdentityNotVerified;
+      }
     }
 
     if (expires_at <= now) {
@@ -511,9 +582,28 @@ AuthCode AccountStore::Heartbeat(
     SQLite::Database& db = db_->db();
 
     {
-      SQLite::Statement query(db, "SELECT expires_at FROM auth_token WHERE token = ?");
-      query.bind(1, std::string(token));
+      SQLite::Statement query(
+          db,
+          "SELECT t.expires_at, a.status, i.verified_at "
+          "FROM auth_token t "
+          "JOIN account a ON a.uuid = t.account_uuid "
+          "JOIN account_identity i ON i.account_uuid = t.account_uuid AND i.kind = ? "
+          "WHERE t.token = ?"
+      );
+      query.bind(1, kIdentityKindEmail);
+      query.bind(2, std::string(token));
       if (!query.executeStep()) return AuthCode::kAuthTokenRejected;
+
+      const int status = query.getColumn(1).getInt();
+      const int64_t verified_at = query.getColumn(2).getInt64();
+      if (status != kAccountActive || verified_at <= 0) {
+        SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token = ?");
+        drop.bind(1, std::string(token));
+        drop.exec();
+        return status != kAccountActive ? AuthCode::kAccountDisabled
+                                        : AuthCode::kIdentityNotVerified;
+      }
+
       const int64_t stored_expiry = query.getColumn(0).getInt64();
       if (stored_expiry <= now) {
         SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token = ?");

@@ -96,6 +96,7 @@ add_executable(pkq-ng
   src/store/schema.cpp
   src/store/uuid.cpp
   src/account/account.cpp
+  src/account/rate_limit.cpp
   src/role/role.cpp
   src/role/role_info.cpp
   src/role/zone_config.cpp

@@ -10,10 +10,12 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "account/account.h"
+#include "account/rate_limit.h"
 #include "net/session.h"
 #include "net/session_registry.h"
 #include "net/tcp.h"
@@ -78,7 +80,8 @@ class Server {
       const std::shared_ptr<Session>& session,
       const Frame& frame,
       Writer* out,
-      bool* close_after_reply
+      bool* close_after_reply,
+      std::optional<KickReason>* kick_after_reply
   );
 
   void OnAuthLogin(
@@ -105,7 +108,8 @@ class Server {
       const std::shared_ptr<Session>& session,
       Reader* in,
       Writer* out,
-      bool* close_after_reply
+      bool* close_after_reply,
+      std::optional<KickReason>* kick_after_reply
   );
   void OnAuthLogout(
       const std::shared_ptr<Session>& session,
@@ -163,6 +167,7 @@ class Server {
   const ZoneConfig* zones_;
   const Mailer* mailer_;
   SessionRegistry registry_;
+  RateLimiter rate_limiter_;
   // Serializes auth token issuance and registry binding so two concurrent logins
   // cannot leave the live socket and the auth token table pointing at each other.
   std::mutex auth_mutex_;

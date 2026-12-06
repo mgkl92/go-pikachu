@@ -53,6 +53,7 @@ enum class KickReason : uint16_t {
   kAuthTokenExpired = 3,
   kAuthTokenRevoked = 4,
   kServerError = 5,
+  kAccountBanned = 6,
 };
 
 }  // namespace mgkl

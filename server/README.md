@@ -30,11 +30,22 @@ file is `logs/pkq-ng.log`; override it with `--log-file`.
 - the pending code is single use, expires after 30 minutes, survives five wrong
   attempts, and is stored only as a BLAKE2b digest; a resend is throttled for 60 s;
 - login is email + passwd; the passwd is Argon2id via libsodium (8–128 bytes);
+  an unknown email still spends the same Argon2 work, so timing does not reveal
+  whether the address is registered; a login whose stored hash uses older
+  parameters is rehashed on success;
+- login, registration, and resume are rate limited per process: 30 login
+  attempts per IP and 10 per identity in 5 minutes, 30 registration requests
+  per IP in 10 minutes (verify counts the same key, plus 10 per identity), and
+  60 resumes per IP in 5 minutes. The limiter runs before Argon2. State is
+  in-memory, so a restart clears every window;
 - one email identity maps to one account; email is normalized (trim + lowercase);
 - an auth token is fixed at `issued_at + 30 days`; resume rotates the token but
   keeps the same deadline; heartbeat never extends it;
 - one live socket per account, across all zones; a new login or resume kicks the
   old socket;
+- resume and heartbeat re-check `account.status` and `identity.verified_at`, not
+  just login; a banned online socket is kicked with reason 6 and a disabled or
+  unverified identity loses its token;
 - a socket already authenticated cannot login/resume/register again;
 - zones come from `config/zones.conf`; one role per `(account, zone)`;
 - role names are display-only: not unique, case-sensitive, never used for lookup;
