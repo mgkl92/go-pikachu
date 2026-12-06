@@ -41,6 +41,14 @@ not the submitted value. Every `--stats-interval` seconds one `[metrics]` line
 reports connections, live sessions, login outcomes, kicks by class, and the
 Argon2 attempt count and average latency.
 
+## Shutdown
+
+There is no drain period: a client treats a closed socket as "resume later".
+Every connection thread holds a `shared_ptr` to the server, so the object (and
+its stores) cannot be destroyed while a socket is still being served; `~Server`
+closes the listener and joins the maintenance thread. The process itself stops
+when the OS terminates it.
+
 ## Login slice
 
 - account identity is `account.uuid`; roles are `role.uuid`;

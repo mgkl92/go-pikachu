@@ -32,7 +32,9 @@ class Reader;
 class Writer;
 class ZoneConfig;
 
-class Server {
+// Every connection thread holds a shared_ptr to the server, so the object
+// cannot be destroyed while a socket is still being served.
+class Server : public std::enable_shared_from_this<Server> {
  public:
   Server(
       AccountStore* accounts,

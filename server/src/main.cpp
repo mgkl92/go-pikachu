@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -249,7 +250,7 @@ int main(
 
   mgkl::RoleStore roles(&db);
   mgkl::Mailer mailer(options.mail);
-  mgkl::Server server(
+  auto server = std::make_shared<mgkl::Server>(
       &accounts,
       &roles,
       &zones,
@@ -258,12 +259,12 @@ int main(
       options.stats_interval_seconds
   );
   for (const LimitOverride& limit : options.limits) {
-    if (!server.ConfigureLimit(limit.name, limit.limit, limit.window_seconds)) {
+    if (!server->ConfigureLimit(limit.name, limit.limit, limit.window_seconds)) {
       spdlog::critical("--limit: unknown name '{}'", limit.name);
       return 1;
     }
   }
-  if (!server.Start(options.port, options.bind_addr, &error)) {
+  if (!server->Start(options.port, options.bind_addr, &error)) {
     spdlog::critical("listen: {}", error);
     return 1;
   }
@@ -274,14 +275,14 @@ int main(
       options.db_path,
       options.zones_path,
       options.bind_addr,
-      server.port(),
+      server->port(),
       options.log_file,
       options.log_level,
       options.token_lifetime_days,
       options.stats_interval_seconds,
       mailer.enabled() ? options.mail.host : "off"
   );
-  server.Run();
+  server->Run();
   spdlog::shutdown();
   return 0;
 }

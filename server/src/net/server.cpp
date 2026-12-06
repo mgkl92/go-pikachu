@@ -180,7 +180,7 @@ void Server::Run() {
       continue;
     }
 
-    auto* conn = new Conn();
+    auto conn = std::make_unique<Conn>();
     conn->fd = fd;
     conn->peer = peer;
     metrics_.connections.fetch_add(1);
@@ -192,7 +192,9 @@ void Server::Run() {
     conn->session->last_activity = static_cast<int64_t>(std::time(nullptr));
 
     spdlog::info("[net] open  {} session={}", conn->peer, conn->session->id);
-    std::thread([this, conn]() { Serve(conn); }).detach();
+    std::thread([self = shared_from_this(), conn = std::move(conn)]() mutable {
+      self->Serve(conn.get());
+    }).detach();
   }
 }
 
@@ -314,7 +316,6 @@ void Server::Serve(
       conn->session->fd = -1;
     }
   }
-  delete conn;
 }
 
 bool Server::PumpWebSocket(
