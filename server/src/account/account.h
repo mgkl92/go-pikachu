@@ -154,6 +154,14 @@ class AccountStore {
       int64_t now
   );
 
+  // Lifetime of newly issued tokens. Resume never extends a deadline, so
+  // lowering this only affects logins from that point on.
+  void SetTokenLifetimeSeconds(
+      int64_t seconds
+  ) {
+    token_lifetime_seconds_ = seconds;
+  }
+
   static constexpr int64_t kAuthTokenLifetimeSeconds = 30 * 24 * 60 * 60;
   static constexpr int64_t kVerificationLifetimeSeconds = 30 * 60;
   static constexpr int64_t kVerificationCooldownSeconds = 60;
@@ -188,6 +196,7 @@ class AccountStore {
   );
 
   Database* db_;
+  int64_t token_lifetime_seconds_ = kAuthTokenLifetimeSeconds;
 };
 
 }  // namespace mgkl

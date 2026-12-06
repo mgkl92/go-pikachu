@@ -15,11 +15,17 @@ node tests/f1.mjs        # starts and stops its own server
 ```
 
 Options: `--port`, `--bind` (IPv4 literal, default `0.0.0.0`), `--db`,
-`--zones`, `--log-file`, `--token-cleanup-seconds` (default 60, 0 disables),
-`--revoke-account` (operator one-shot), `--mail-host`, `--mail-port`,
-`--mail-from`, `--mail-user`, `--mail-passwd`. Without `--mail-host` and
-`--mail-from`, registration is refused with `kMailUnavailable`; login and the
-game are unaffected.
+`--zones`, `--log-file`, `--log-level` (`trace`..`critical`, default `info`),
+`--token-cleanup-seconds` (default 60, 0 disables), `--token-lifetime-days`
+(default 30), `--stats-interval` (default 60, 0 disables), `--revoke-account`
+(operator one-shot), `--mail-host`, `--mail-port`, `--mail-from`, `--mail-user`,
+`--mail-passwd`. Without `--mail-host` and `--mail-from`, registration is
+refused with `kMailUnavailable`; login and the game are unaffected.
+
+Each auth rate limit is overridable at startup, repeatable:
+`--limit <name>=<max>/<seconds>`. Names: `login-ip`, `login-email`,
+`register-ip`, `register-email`, `resume-ip`, `passwd-ip`, `passwd-account`,
+`reset-ip`, `reset-email`. An unknown name aborts startup.
 
 `--revoke-account <uuid>` opens the database, deletes every token for that
 account, prints the count, and exits. An online socket notices at its next
@@ -27,6 +33,13 @@ heartbeat and is kicked with `kAuthTokenRevoked`.
 
 Logs go to stdout and to a rotating file (10 MiB × 5 by default). The default
 file is `logs/pkq-ng.log`; override it with `--log-file`.
+
+Auth and session events are logged as one greppable line each:
+`[audit] event=login result=ok account=<uuid> ip=<ip>`. Passwds, raw tokens,
+and verification codes never reach the log; failures carry a reason string,
+not the submitted value. Every `--stats-interval` seconds one `[metrics]` line
+reports connections, live sessions, login outcomes, kicks by class, and the
+Argon2 attempt count and average latency.
 
 ## Login slice
 

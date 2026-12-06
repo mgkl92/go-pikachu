@@ -462,7 +462,7 @@ function countVerifications(database, normalized) {
   );
 }
 
-function startServer({ db = dbPath, listenPort = port } = {}) {
+function startServer({ db = dbPath, listenPort = port, extraArgs = [] } = {}) {
   fs.mkdirSync(path.dirname(db), { recursive: true });
   const child = spawn(
     exe,
@@ -474,6 +474,7 @@ function startServer({ db = dbPath, listenPort = port } = {}) {
       '--mail-port', String(smtpPort),
       '--mail-from', 'noreply@pkq.test',
       '--token-cleanup-seconds', '1',
+      ...extraArgs,
     ],
     { cwd: serverDir, stdio: ['ignore', 'pipe', 'pipe'] },
   );
@@ -1538,6 +1539,93 @@ async function main() {
     probe.close();
     console.log('   reset: expired code refused and pruned: ok');
   }
+
+  // Config overrides and observability run in a fresh process so the counters
+  // and the login window start at zero.
+  await stopServer(child);
+  child = startServer({
+    extraArgs: [
+      '--limit', 'login-ip=4/60',
+      '--token-lifetime-days', '1',
+      '--stats-interval', '1',
+      '--log-level', 'debug',
+    ],
+  });
+  await waitForListen(child);
+  console.log('-- F1: config and observability');
+  {
+    const probe = await Client.connect();
+    const first = await login(probe, primary);
+    assert.ok(
+      Math.abs(first.expiresAt - first.now - 86400) <= 5,
+      '--token-lifetime-days sets the deadline',
+    );
+    probe.close();
+
+    for (let i = 0; i < 3; ++i) {
+      const attempt = await Client.connect();
+      const reply = await loginRaw(attempt, `limit-${i}@example.com`, 'wrong-passwd');
+      assert.equal(reply.code, AuthCode.BadCredentials, `attempt ${i + 1} is allowed`);
+      attempt.close();
+    }
+    const blocked = await Client.connect();
+    const reply = await loginRaw(blocked, primary.email, primary.passwd);
+    assert.equal(reply.code, AuthCode.RateLimited, '--limit login-ip=4/60 applies');
+    blocked.close();
+  }
+
+  {
+    const bad = spawnSync(
+      exe,
+      ['--db', path.join(dbDir, 'limit-check.db'), '--limit', 'nope=1/60'],
+      { cwd: serverDir, encoding: 'utf8' },
+    );
+    assert.equal(bad.status, 1, 'an unknown limit name exits 1');
+    assert.match(bad.stdout + bad.stderr, /unknown name 'nope'/);
+  }
+
+  // Register once more so the audit check owns a live code and token.
+  const secrets = [];
+  {
+    const email = 'audit@example.com';
+    const passwd = 'audit-passwd';
+    const probe = await Client.connect();
+    const request = await registerRequest(probe, email);
+    assert.equal(request.code, AuthCode.Ok, 'audit registration requested');
+    const code = extractCode(smtp.messages.at(-1).data);
+    const verified = await registerVerify(probe, email, code, passwd);
+    assert.equal(verified.code, AuthCode.Ok, 'audit registration completed');
+    secrets.push(code, verified.token, passwd);
+    probe.close();
+  }
+
+  for (let i = 0; i < 25 && !/\[metrics\]/.test(child.log.join('')); ++i) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  const processLogs = child.log.join('');
+  assert.match(processLogs, /\[metrics\] [^\n]*login_ok=1/, 'metrics count the login');
+  assert.match(
+    processLogs,
+    /\[metrics\] [^\n]*login_refused=3/,
+    'metrics count the failed logins',
+  );
+  assert.match(
+    processLogs,
+    /\[metrics\] [^\n]*argon2_calls=[1-9][0-9]*[^\n]*argon2_avg_ms=[0-9]/,
+    'metrics report Argon2 work and latency',
+  );
+  assert.match(processLogs, /\[metrics\] [^\n]*live_sessions=/, 'metrics report live sessions');
+
+  const allLogs = serverLogs.flat().join('');
+  assert.match(allLogs, /\[audit\] event=login result=ok/, 'login is audited');
+  assert.match(allLogs, /\[audit\] event=login result=refused/, 'failed logins are audited');
+  assert.match(allLogs, /\[audit\] event=register result=ok/, 'registration is audited');
+  assert.match(allLogs, /\[audit\] event=kick result=sent/, 'kicks are audited');
+  for (const secret of [...secrets, 'changed-passwd', 'reset-passwd', 'f1-password']) {
+    assert.ok(!allLogs.includes(secret), 'passwd, code, and token stay out of the log');
+  }
+  assert.ok(!/[0-9a-f]{64}/.test(allLogs), 'no raw auth token reaches the log');
+  console.log('   limits, lifetime, metrics, audit redaction: ok');
 
   db.close();
   await stopServer(child);

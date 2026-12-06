@@ -24,4 +24,9 @@ void SessionRegistry::Remove(
   if (it != sessions_.end() && it->second == session) sessions_.erase(it);
 }
 
+size_t SessionRegistry::size() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return sessions_.size();
+}
+
 }  // namespace mgkl

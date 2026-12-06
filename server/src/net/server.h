@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -38,7 +39,8 @@ class Server {
       RoleStore* roles,
       const ZoneConfig* zones,
       const Mailer* mailer,
-      int token_cleanup_seconds
+      int token_cleanup_seconds,
+      int stats_interval_seconds
   );
   ~Server();
   Server(
@@ -59,6 +61,15 @@ class Server {
   [[nodiscard]] uint16_t port() const {
     return port_;
   }
+
+  // Overrides one auth rate limit. Names are `<flow>-<key>`: login-ip,
+  // login-email, register-ip, register-email, resume-ip, passwd-ip,
+  // passwd-account, reset-ip, reset-email. Returns false for an unknown name.
+  bool ConfigureLimit(
+      const std::string& name,
+      int limit,
+      int64_t window_seconds
+  );
 
  private:
   struct Conn;
@@ -167,7 +178,15 @@ class Server {
       const Uuid& account_uuid,
       KickReason reason
   );
-  void RunTokenCleanup();
+  void RunMaintenance();
+  void LogMetrics();
+  struct Limit {
+    int limit;
+    int64_t window_seconds;
+  };
+  const Limit& LimitFor(
+      const char* name
+  ) const;
   void Displace(
       const std::shared_ptr<Session>& old_session,
       KickReason reason
@@ -194,9 +213,28 @@ class Server {
   tcp::Socket listen_fd_ = tcp::kInvalidSocket;
   uint16_t port_ = 0;
   int token_cleanup_seconds_ = 60;
+  int stats_interval_seconds_ = 60;
+  std::map<std::string, Limit> limits_;
   std::thread cleanup_thread_;
   std::atomic<bool> stopping_{false};
   std::atomic<uint64_t> next_session_id_{1};
+
+  // Process-lifetime counters, logged by LogMetrics as one key=value line.
+  struct Metrics {
+    std::atomic<uint64_t> connections{0};
+    std::atomic<uint64_t> logins_ok{0};
+    std::atomic<uint64_t> logins_refused{0};
+    std::atomic<uint64_t> logins_limited{0};
+    std::atomic<uint64_t> registers_ok{0};
+    std::atomic<uint64_t> resets_ok{0};
+    std::atomic<uint64_t> kicks{0};
+    std::atomic<uint64_t> kicks_another{0};
+    std::atomic<uint64_t> kicks_expired{0};
+    std::atomic<uint64_t> kicks_banned{0};
+    std::atomic<uint64_t> argon2_calls{0};
+    std::atomic<uint64_t> argon2_ms{0};
+  };
+  Metrics metrics_;
 };
 
 }  // namespace mgkl

@@ -23,7 +23,8 @@ constexpr int kRecvTimeoutMs = 1000;
 constexpr int kPreAuthTimeoutSeconds = 10;
 constexpr int kIdleTimeoutSeconds = 60;
 
-// Auth throttling. In-memory and per process; a restart clears every window.
+// Auth throttling defaults. In-memory and per process; a restart clears every
+// window. --limit overrides any single entry at startup.
 constexpr int kLoginIpLimit = 30;
 constexpr int kLoginEmailLimit = 10;
 constexpr int64_t kLoginWindowSeconds = 300;
@@ -44,6 +45,41 @@ std::string PeerIp(
 ) {
   const size_t colon = peer.rfind(':');
   return colon == std::string::npos ? peer : peer.substr(0, colon);
+}
+
+const char* KickReasonName(
+    KickReason reason
+) {
+  switch (reason) {
+    case KickReason::kAnotherLogin:
+      return "another-login";
+    case KickReason::kAnotherResume:
+      return "another-resume";
+    case KickReason::kAuthTokenExpired:
+      return "token-expired";
+    case KickReason::kAuthTokenRevoked:
+      return "token-revoked";
+    case KickReason::kServerError:
+      return "server-error";
+    case KickReason::kAccountBanned:
+      return "account-banned";
+  }
+  return "unknown";
+}
+
+// One greppable key=value line per auth or session event. Callers pass only
+// opaque identifiers; passwds, raw tokens, and verification codes never reach
+// the log.
+void Audit(
+    const char* event,
+    const char* result,
+    const std::string& detail = {}
+) {
+  if (detail.empty()) {
+    spdlog::info("[audit] event={} result={}", event, result);
+  } else {
+    spdlog::info("[audit] event={} result={} {}", event, result, detail);
+  }
 }
 
 void WriteCode(
@@ -79,12 +115,43 @@ Server::Server(
     RoleStore* roles,
     const ZoneConfig* zones,
     const Mailer* mailer,
-    int token_cleanup_seconds
+    int token_cleanup_seconds,
+    int stats_interval_seconds
 ) : accounts_(accounts),
     roles_(roles),
     zones_(zones),
     mailer_(mailer),
-    token_cleanup_seconds_(token_cleanup_seconds) {}
+    token_cleanup_seconds_(token_cleanup_seconds),
+    stats_interval_seconds_(stats_interval_seconds) {
+  limits_ = {
+      {"login-ip", {kLoginIpLimit, kLoginWindowSeconds}},
+      {"login-email", {kLoginEmailLimit, kLoginWindowSeconds}},
+      {"register-ip", {kRegisterIpLimit, kRegisterWindowSeconds}},
+      {"register-email", {kRegisterEmailLimit, kRegisterWindowSeconds}},
+      {"resume-ip", {kResumeIpLimit, kResumeWindowSeconds}},
+      {"passwd-ip", {kPasswdIpLimit, kPasswdWindowSeconds}},
+      {"passwd-account", {kPasswdAccountLimit, kPasswdWindowSeconds}},
+      {"reset-ip", {kResetIpLimit, kResetWindowSeconds}},
+      {"reset-email", {kResetEmailLimit, kResetWindowSeconds}},
+  };
+}
+
+bool Server::ConfigureLimit(
+    const std::string& name,
+    int limit,
+    int64_t window_seconds
+) {
+  const auto it = limits_.find(name);
+  if (it == limits_.end()) return false;
+  it->second = Limit{limit, window_seconds};
+  return true;
+}
+
+const Server::Limit& Server::LimitFor(
+    const char* name
+) const {
+  return limits_.at(name);
+}
 
 Server::~Server() {
   Stop();
@@ -99,8 +166,8 @@ bool Server::Start(
   if (fd == tcp::kInvalidSocket) return false;
   listen_fd_ = fd;
   port_ = port;
-  if (token_cleanup_seconds_ > 0) {
-    cleanup_thread_ = std::thread([this]() { RunTokenCleanup(); });
+  if (token_cleanup_seconds_ > 0 || stats_interval_seconds_ > 0) {
+    cleanup_thread_ = std::thread([this]() { RunMaintenance(); });
   }
   return true;
 }
@@ -117,6 +184,7 @@ void Server::Run() {
     auto* conn = new Conn();
     conn->fd = fd;
     conn->peer = peer;
+    metrics_.connections.fetch_add(1);
     tcp::SetRecvTimeout(fd, kRecvTimeoutMs);
     conn->session = std::make_shared<Session>();
     conn->session->id = next_session_id_.fetch_add(1);
@@ -138,18 +206,58 @@ void Server::Stop() {
   if (cleanup_thread_.joinable()) cleanup_thread_.join();
 }
 
-void Server::RunTokenCleanup() {
-  int64_t remaining_ms = token_cleanup_seconds_ * 1000;
+void Server::RunMaintenance() {
+  int64_t cleanup_remaining_ms =
+      token_cleanup_seconds_ > 0 ? token_cleanup_seconds_ * 1000 : -1;
+  int64_t stats_remaining_ms =
+      stats_interval_seconds_ > 0 ? stats_interval_seconds_ * 1000 : -1;
   while (!stopping_.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     if (stopping_.load()) break;
-    remaining_ms -= 200;
-    if (remaining_ms > 0) continue;
-    remaining_ms = token_cleanup_seconds_ * 1000;
 
-    const int removed = accounts_->DeleteExpiredTokens(std::time(nullptr));
-    if (removed > 0) spdlog::info("[auth] removed {} expired tokens", removed);
+    if (cleanup_remaining_ms > 0) {
+      cleanup_remaining_ms -= 200;
+      if (cleanup_remaining_ms <= 0) {
+        cleanup_remaining_ms = token_cleanup_seconds_ * 1000;
+        const int removed = accounts_->DeleteExpiredTokens(std::time(nullptr));
+        if (removed > 0) spdlog::info("[auth] removed {} expired tokens", removed);
+      }
+    }
+    if (stats_remaining_ms > 0) {
+      stats_remaining_ms -= 200;
+      if (stats_remaining_ms <= 0) {
+        stats_remaining_ms = stats_interval_seconds_ * 1000;
+        LogMetrics();
+      }
+    }
   }
+}
+
+void Server::LogMetrics() {
+  const uint64_t argon2_calls = metrics_.argon2_calls.load();
+  const double argon2_avg_ms =
+      argon2_calls == 0
+          ? 0.0
+          : static_cast<double>(metrics_.argon2_ms.load()) /
+                static_cast<double>(argon2_calls);
+  spdlog::info(
+      "[metrics] connections={} live_sessions={} login_ok={} login_refused={} "
+      "login_limited={} register_ok={} reset_ok={} kicks={} kick_another={} "
+      "kick_expired={} kick_banned={} argon2_calls={} argon2_avg_ms={:.1f}",
+      metrics_.connections.load(),
+      registry_.size(),
+      metrics_.logins_ok.load(),
+      metrics_.logins_refused.load(),
+      metrics_.logins_limited.load(),
+      metrics_.registers_ok.load(),
+      metrics_.resets_ok.load(),
+      metrics_.kicks.load(),
+      metrics_.kicks_another.load(),
+      metrics_.kicks_expired.load(),
+      metrics_.kicks_banned.load(),
+      argon2_calls,
+      argon2_avg_ms
+  );
 }
 
 void Server::Serve(
@@ -396,6 +504,28 @@ bool Server::SendKickAndShutdown(
   std::lock_guard<std::mutex> lock(session->socket_mutex);
   if (session->fd < 0) return false;
 
+  metrics_.kicks.fetch_add(1);
+  switch (reason) {
+    case KickReason::kAnotherLogin:
+    case KickReason::kAnotherResume:
+      metrics_.kicks_another.fetch_add(1);
+      break;
+    case KickReason::kAuthTokenExpired:
+      metrics_.kicks_expired.fetch_add(1);
+      break;
+    case KickReason::kAccountBanned:
+      metrics_.kicks_banned.fetch_add(1);
+      break;
+    default:
+      break;
+  }
+  Audit(
+      "kick",
+      "sent",
+      std::string("reason=") + KickReasonName(reason) +
+          " session=" + std::to_string(session->id)
+  );
+
   Writer payload;
   payload.U16(static_cast<uint16_t>(reason));
   std::vector<uint8_t> wire = EncodeServerFrame(kCmdAuthKick, payload.bytes());
@@ -424,25 +554,42 @@ void Server::OnAuthLogin(
 
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
   const std::string peer_ip = PeerIp(session->peer);
-  if (!rate_limiter_.Allow("login:ip:" + peer_ip, kLoginIpLimit, kLoginWindowSeconds, now)) {
+  const Limit& ip_limit = LimitFor("login-ip");
+  if (!rate_limiter_.Allow(
+          "login:ip:" + peer_ip, ip_limit.limit, ip_limit.window_seconds, now
+      )) {
+    metrics_.logins_limited.fetch_add(1);
+    Audit("login", "limited", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
   const std::string normalized = NormalizeIdentityEmail(email);
+  const Limit& email_limit = LimitFor("login-email");
   if (!normalized.empty() &&
       !rate_limiter_.Allow(
-          "login:email:" + normalized, kLoginEmailLimit, kLoginWindowSeconds, now
+          "login:email:" + normalized, email_limit.limit, email_limit.window_seconds, now
       )) {
+    metrics_.logins_limited.fetch_add(1);
+    Audit("login", "limited", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
 
   Uuid account_uuid;
   std::string error_detail;
+  const auto argon2_started = std::chrono::steady_clock::now();
   AuthCode code = accounts_->Authenticate(email, passwd, now, &account_uuid, &error_detail);
+  metrics_.argon2_calls.fetch_add(1);
+  metrics_.argon2_ms.fetch_add(static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - argon2_started
+      )
+          .count()
+  ));
   if (code != AuthCode::kOk) {
+    metrics_.logins_refused.fetch_add(1);
     WriteAuthCode(out, code);
-    spdlog::warn("[auth] login refused ({})", error_detail);
+    Audit("login", "refused", "reason=\"" + error_detail + "\" ip=" + peer_ip);
     return;
   }
 
@@ -462,14 +609,16 @@ void Server::OnAuthLogin(
   }
   WriteAuthCode(out, code);
   if (code != AuthCode::kOk) {
-    spdlog::warn("[auth] login could not issue a token");
+    metrics_.logins_refused.fetch_add(1);
+    Audit("login", "refused", "reason=token-issue ip=" + peer_ip);
     return;
   }
 
   out->Str(auth_token.token);
   out->U64(static_cast<uint64_t>(auth_token.expires_at));
   out->U64(static_cast<uint64_t>(now));
-  spdlog::info("[auth] login {}", account_uuid.ToHex());
+  metrics_.logins_ok.fetch_add(1);
+  Audit("login", "ok", "account=" + account_uuid.ToHex() + " ip=" + peer_ip);
 }
 
 void Server::OnAuthRegisterRequest(
@@ -493,12 +642,12 @@ void Server::OnAuthRegisterRequest(
   }
 
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const std::string peer_ip = PeerIp(session->peer);
+  const Limit& ip_limit = LimitFor("register-ip");
   if (!rate_limiter_.Allow(
-          "register:ip:" + PeerIp(session->peer),
-          kRegisterIpLimit,
-          kRegisterWindowSeconds,
-          now
+          "register:ip:" + peer_ip, ip_limit.limit, ip_limit.window_seconds, now
       )) {
+    Audit("register", "limited", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
@@ -507,6 +656,7 @@ void Server::OnAuthRegisterRequest(
   RegistrationStart start = RegistrationStart::kCodeIssued;
   const AuthCode code = accounts_->BeginRegistration(email, now, &ticket, &start);
   if (code != AuthCode::kOk) {
+    Audit("register", "refused", "ip=" + peer_ip);
     WriteAuthCode(out, code);
     return;
   }
@@ -521,12 +671,13 @@ void Server::OnAuthRegisterRequest(
   if (!sent) {
     accounts_->CancelRegistration(ticket.email);
     spdlog::error("[auth] register mail failed: {}", mail_error);
+    Audit("register", "mail-failed", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kMailUnavailable);
     return;
   }
 
   WriteAuthCode(out, AuthCode::kOk);
-  spdlog::info("[auth] register request accepted");
+  Audit("register", "requested", "ip=" + peer_ip);
 }
 
 void Server::OnAuthRegisterVerify(
@@ -548,23 +699,22 @@ void Server::OnAuthRegisterVerify(
   }
 
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const std::string peer_ip = PeerIp(session->peer);
+  const Limit& ip_limit = LimitFor("register-ip");
   if (!rate_limiter_.Allow(
-          "register:ip:" + PeerIp(session->peer),
-          kRegisterIpLimit,
-          kRegisterWindowSeconds,
-          now
+          "register:ip:" + peer_ip, ip_limit.limit, ip_limit.window_seconds, now
       )) {
+    Audit("register", "limited", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
   const std::string normalized = NormalizeIdentityEmail(email);
+  const Limit& email_limit = LimitFor("register-email");
   if (!normalized.empty() &&
       !rate_limiter_.Allow(
-          "verify:email:" + normalized,
-          kRegisterEmailLimit,
-          kRegisterWindowSeconds,
-          now
+          "verify:email:" + normalized, email_limit.limit, email_limit.window_seconds, now
       )) {
+    Audit("register", "limited", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
@@ -576,7 +726,7 @@ void Server::OnAuthRegisterVerify(
   if (code != AuthCode::kOk) {
     WriteAuthCode(out, code);
     if (code != AuthCode::kVerificationInvalid) {
-      spdlog::warn("[auth] register verify refused ({})", static_cast<int>(code));
+      Audit("register", "refused", "reason=" + std::to_string(static_cast<int>(code)));
     }
     return;
   }
@@ -594,7 +744,8 @@ void Server::OnAuthRegisterVerify(
   out->Str(auth_token.token);
   out->U64(static_cast<uint64_t>(auth_token.expires_at));
   out->U64(static_cast<uint64_t>(now));
-  spdlog::info("[auth] register {}", auth_token.account_uuid.ToHex());
+  metrics_.registers_ok.fetch_add(1);
+  Audit("register", "ok", "account=" + auth_token.account_uuid.ToHex());
 }
 
 void Server::OnAuthPasswdChange(
@@ -617,15 +768,21 @@ void Server::OnAuthPasswdChange(
   }
 
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const Limit& ip_limit = LimitFor("passwd-ip");
+  const Limit& account_limit = LimitFor("passwd-account");
   if (!rate_limiter_.Allow(
-          "passwd:ip:" + PeerIp(session->peer), kPasswdIpLimit, kPasswdWindowSeconds, now
+          "passwd:ip:" + PeerIp(session->peer),
+          ip_limit.limit,
+          ip_limit.window_seconds,
+          now
       ) ||
       !rate_limiter_.Allow(
           "passwd:account:" + session->account_uuid.ToHex(),
-          kPasswdAccountLimit,
-          kPasswdWindowSeconds,
+          account_limit.limit,
+          account_limit.window_seconds,
           now
       )) {
+    Audit("passwd", "limited", "account=" + session->account_uuid.ToHex());
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
@@ -634,14 +791,17 @@ void Server::OnAuthPasswdChange(
       session->account_uuid, current_passwd, new_passwd, now
   );
   WriteAuthCode(out, code);
-  if (code != AuthCode::kOk) return;
+  if (code != AuthCode::kOk) {
+    Audit("passwd", "refused", "reason=" + std::to_string(static_cast<int>(code)));
+    return;
+  }
 
   // Every token is gone; this socket closes and the client logs in again.
   registry_.Remove(session);
   session->state = SessionState::kClosing;
   session->token.clear();
   *close_after_reply = true;
-  spdlog::info("[auth] passwd changed {}", session->account_uuid.ToHex());
+  Audit("passwd", "ok", "account=" + session->account_uuid.ToHex());
 }
 
 void Server::OnAuthPasswdResetRequest(
@@ -665,9 +825,12 @@ void Server::OnAuthPasswdResetRequest(
   }
 
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const std::string peer_ip = PeerIp(session->peer);
+  const Limit& ip_limit = LimitFor("reset-ip");
   if (!rate_limiter_.Allow(
-          "reset:ip:" + PeerIp(session->peer), kResetIpLimit, kResetWindowSeconds, now
+          "reset:ip:" + peer_ip, ip_limit.limit, ip_limit.window_seconds, now
       )) {
+    Audit("reset", "limited", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
@@ -676,6 +839,7 @@ void Server::OnAuthPasswdResetRequest(
   bool send_code = false;
   const AuthCode code = accounts_->BeginPasswdReset(email, now, &ticket, &send_code);
   if (code != AuthCode::kOk) {
+    Audit("reset", "refused", "ip=" + peer_ip);
     WriteAuthCode(out, code);
     return;
   }
@@ -689,13 +853,14 @@ void Server::OnAuthPasswdResetRequest(
         )) {
       accounts_->CancelPasswdReset(ticket.email);
       spdlog::error("[auth] reset mail failed: {}", mail_error);
+      Audit("reset", "mail-failed", "ip=" + peer_ip);
       WriteAuthCode(out, AuthCode::kMailUnavailable);
       return;
     }
   }
 
   WriteAuthCode(out, AuthCode::kOk);
-  spdlog::info("[auth] passwd reset request accepted");
+  Audit("reset", "requested", "ip=" + peer_ip);
 }
 
 void Server::OnAuthPasswdResetVerify(
@@ -717,17 +882,25 @@ void Server::OnAuthPasswdResetVerify(
   }
 
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const std::string peer_ip = PeerIp(session->peer);
+  const Limit& ip_limit = LimitFor("reset-ip");
   if (!rate_limiter_.Allow(
-          "reset:ip:" + PeerIp(session->peer), kResetIpLimit, kResetWindowSeconds, now
+          "reset:ip:" + peer_ip, ip_limit.limit, ip_limit.window_seconds, now
       )) {
+    Audit("reset", "limited", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
   const std::string normalized = NormalizeIdentityEmail(email);
+  const Limit& email_limit = LimitFor("reset-email");
   if (!normalized.empty() &&
       !rate_limiter_.Allow(
-          "reset:email:" + normalized, kResetEmailLimit, kResetWindowSeconds, now
+          "reset:email:" + normalized,
+          email_limit.limit,
+          email_limit.window_seconds,
+          now
       )) {
+    Audit("reset", "limited", "ip=" + peer_ip);
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
@@ -736,9 +909,10 @@ void Server::OnAuthPasswdResetVerify(
       accounts_->CompletePasswdReset(email, code_text, new_passwd, now);
   WriteAuthCode(out, code);
   if (code == AuthCode::kOk) {
-    spdlog::info("[auth] passwd reset completed");
+    metrics_.resets_ok.fetch_add(1);
+    Audit("reset", "ok", "ip=" + peer_ip);
   } else if (code != AuthCode::kVerificationInvalid) {
-    spdlog::warn("[auth] passwd reset refused ({})", static_cast<int>(code));
+    Audit("reset", "refused", "reason=" + std::to_string(static_cast<int>(code)));
   }
 }
 
@@ -759,12 +933,14 @@ void Server::OnAuthResume(
   }
 
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const Limit& ip_limit = LimitFor("resume-ip");
   if (!rate_limiter_.Allow(
           "resume:ip:" + PeerIp(session->peer),
-          kResumeIpLimit,
-          kResumeWindowSeconds,
+          ip_limit.limit,
+          ip_limit.window_seconds,
           now
       )) {
+    Audit("resume", "limited", "ip=" + PeerIp(session->peer));
     WriteAuthCode(out, AuthCode::kRateLimited);
     return;
   }
@@ -783,11 +959,14 @@ void Server::OnAuthResume(
     }
   }
   WriteAuthCode(out, code);
-  if (code != AuthCode::kOk) return;
+  if (code != AuthCode::kOk) {
+    Audit("resume", "refused", "reason=" + std::to_string(static_cast<int>(code)));
+    return;
+  }
 
   out->Str(auth_token.token);
   out->U64(static_cast<uint64_t>(auth_token.expires_at));
-  spdlog::info("[auth] resume {}", auth_token.account_uuid.ToHex());
+  Audit("resume", "ok", "account=" + auth_token.account_uuid.ToHex());
 }
 
 void Server::OnAuthHeartbeat(
@@ -844,6 +1023,7 @@ void Server::OnAuthLogout(
   session->state = SessionState::kClosing;
   session->token.clear();
   *close_after_reply = true;
+  Audit("logout", "ok", "account=" + session->account_uuid.ToHex());
 }
 
 void Server::OnZoneList(

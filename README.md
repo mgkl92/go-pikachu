@@ -56,4 +56,4 @@ cd server
 4. Every slice lands with its own test run and its own commit; F1 stays green.
 
 See `server/README.md` for the protocol, the storage schema, and the state
-machine, and `docs/auth-plan.md` for the auth work in flight.
+machine, and `docs/auth-plan.md` for what the auth phases established.

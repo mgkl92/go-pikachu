@@ -1,10 +1,10 @@
 # Auth slice plan
 
-The login slice (email + passwd, resume, heartbeat, logout, single-socket
-accounts, zones, roles) is implemented and green. Registration and email
-verification landed in schema v3 as `0x7E11` / `0x7E13`. This file tracks what
-remains. Each phase lands as its own commit with its own test run; F1 must stay
-green between phases.
+The auth slice is complete: login, resume, heartbeat, logout, single-socket
+accounts, registration with email verification, passwd change and reset, token
+digests, throttling, and audit/metrics. Each phase landed as its own commit with
+its own test run; F1 stays green between phases. The sections below record what
+each phase established.
 
 ## Invariants
 
@@ -79,11 +79,21 @@ v3, with a tested upgrade from v2 and from a fresh database.
 - Change and reset apply the passwd policy (8..128 bytes) before hashing and
   are limited per IP and per account/address.
 
-## Phase 5 — session observability
+## Phase 5 — session observability (done)
 
-- On heartbeat rejection, send the kick frame with its reason before closing.
-- Structured audit log for register, login success/failure, rate limit, kick,
-  logout, passwd change. Never log passwd, raw token, or verification code.
-- Counters for login result, Argon2 latency, live sessions, kicks.
-- Make token lifetime, rate limits, log level, mail, and TLS mode configurable.
-- F1 cases for kick reason, token cleanup, ban, and audit redaction.
+- On heartbeat rejection, the kick frame with its reason is sent before the
+  socket closes; `KickReason` is also logged as a name (`token-revoked`,
+  `account-banned`, ...).
+- Every auth and session event writes one `[audit] event=... result=...` line
+  with key=value fields. Passwds, raw tokens, and verification codes are never
+  logged, and failed logins log a reason plus the peer IP, not the input.
+- A `[metrics]` line every `--stats-interval` seconds reports connections, live
+  sessions, login outcomes, kicks by class, and Argon2 count plus average
+  latency.
+- `--token-lifetime-days`, `--limit <name>=<max>/<seconds>`, `--log-level`, and
+  `--stats-interval` make lifetime, throttling, verbosity, and the stats tick
+  configurable; mail flags already existed. TLS stays out of process: the
+  reverse proxy owns it, so there is no server-side TLS mode to configure.
+- F1 covers an overridden limit and lifetime, the metrics line, and audit
+  redaction (no passwd, code, token, or 64-hex string in the logs), alongside
+  the existing kick, ban, and cleanup cases.

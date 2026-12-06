@@ -1,10 +1,13 @@
 #include <sodium.h>
 #include <spdlog/spdlog.h>
 
+#include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -22,16 +25,76 @@
 
 namespace {
 
+struct LimitOverride {
+  std::string name;
+  int limit = 0;
+  int64_t window_seconds = 0;
+};
+
 struct Options {
   uint16_t port = 12400;
   std::string bind_addr = "0.0.0.0";
   std::string db_path = "pkq-ng.db";
   std::string zones_path = "config/zones.conf";
   std::string log_file = "logs/pkq-ng.log";
+  std::string log_level = "info";
   std::string revoke_account;
   int token_cleanup_seconds = 60;
+  int stats_interval_seconds = 60;
+  int token_lifetime_days = 30;
+  std::vector<LimitOverride> limits;
   mgkl::MailConfig mail;
 };
+
+int ParseInt(
+    const std::string& text,
+    bool* ok
+) {
+  int value = 0;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  const auto parsed = std::from_chars(begin, end, value);
+  *ok = parsed.ec == std::errc() && parsed.ptr == end;
+  return value;
+}
+
+int64_t ParseInt64(
+    const std::string& text,
+    bool* ok
+) {
+  int64_t value = 0;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  const auto parsed = std::from_chars(begin, end, value);
+  *ok = parsed.ec == std::errc() && parsed.ptr == end;
+  return value;
+}
+
+// --limit takes `name=max/seconds`, e.g. `--limit login-ip=5/60`.
+LimitOverride ParseLimit(
+    const std::string& text
+) {
+  LimitOverride override;
+  const size_t equals = text.find('=');
+  const size_t slash = text.find('/', equals == std::string::npos ? 0 : equals);
+  if (equals == std::string::npos || slash == std::string::npos || slash < equals) {
+    std::fprintf(stderr, "--limit needs name=max/seconds, got '%s'\n", text.c_str());
+    std::exit(2);
+  }
+  bool ok = false;
+  override.name = text.substr(0, equals);
+  override.limit = ParseInt(text.substr(equals + 1, slash - equals - 1), &ok);
+  if (!ok || override.limit <= 0) {
+    std::fprintf(stderr, "--limit has a bad max in '%s'\n", text.c_str());
+    std::exit(2);
+  }
+  override.window_seconds = ParseInt64(text.substr(slash + 1), &ok);
+  if (!ok || override.window_seconds <= 0) {
+    std::fprintf(stderr, "--limit has a bad window in '%s'\n", text.c_str());
+    std::exit(2);
+  }
+  return override;
+}
 
 Options ParseOptions(
     int argc,
@@ -56,6 +119,24 @@ Options ParseOptions(
       options.zones_path = value;
     } else if (flag == "--log-file" && next(&value)) {
       options.log_file = value;
+    } else if (flag == "--log-level" && next(&value)) {
+      options.log_level = value;
+    } else if (flag == "--stats-interval" && next(&value)) {
+      bool ok = false;
+      options.stats_interval_seconds = ParseInt(value, &ok);
+      if (!ok || options.stats_interval_seconds < 0) {
+        std::fprintf(stderr, "--stats-interval needs a non-negative number\n");
+        std::exit(2);
+      }
+    } else if (flag == "--token-lifetime-days" && next(&value)) {
+      bool ok = false;
+      options.token_lifetime_days = ParseInt(value, &ok);
+      if (!ok || options.token_lifetime_days <= 0) {
+        std::fprintf(stderr, "--token-lifetime-days needs a positive number\n");
+        std::exit(2);
+      }
+    } else if (flag == "--limit" && next(&value)) {
+      options.limits.push_back(ParseLimit(value));
     } else if (flag == "--token-cleanup-seconds" && next(&value)) {
       options.token_cleanup_seconds = std::stoi(value);
     } else if (flag == "--revoke-account" && next(&value)) {
@@ -73,7 +154,10 @@ Options ParseOptions(
     } else if (flag == "--help" || flag == "-h") {
       std::printf(
           "usage: pkq-ng [--port N] [--bind ADDR] [--db PATH] [--zones PATH] [--log-file PATH]\n"
-          "              [--token-cleanup-seconds N] [--revoke-account UUID]\n"
+          "              [--log-level trace|debug|info|warn|error|critical]\n"
+          "              [--token-cleanup-seconds N] [--stats-interval N]\n"
+          "              [--token-lifetime-days N] [--limit NAME=MAX/SECONDS]...\n"
+          "              [--revoke-account UUID]\n"
           "              [--mail-host HOST] [--mail-port N] [--mail-from ADDR]\n"
           "              [--mail-user USER] [--mail-passwd PASSWD]\n"
       );
@@ -92,7 +176,7 @@ int main(
   const Options options = ParseOptions(argc, argv);
   std::string error;
 
-  if (!mgkl::InitLogging(options.log_file, &error)) {
+  if (!mgkl::InitLogging(options.log_file, options.log_level, &error)) {
     std::fprintf(stderr, "logging: %s\n", error.c_str());
     return 1;
   }
@@ -121,6 +205,9 @@ int main(
   }
 
   mgkl::AccountStore accounts(&db);
+  accounts.SetTokenLifetimeSeconds(
+      static_cast<int64_t>(options.token_lifetime_days) * 24 * 60 * 60
+  );
   if (!options.revoke_account.empty()) {
     const std::optional<mgkl::Uuid> account_uuid = mgkl::Uuid::FromHex(options.revoke_account);
     if (!account_uuid.has_value()) {
@@ -140,19 +227,36 @@ int main(
 
   mgkl::RoleStore roles(&db);
   mgkl::Mailer mailer(options.mail);
-  mgkl::Server server(&accounts, &roles, &zones, &mailer, options.token_cleanup_seconds);
+  mgkl::Server server(
+      &accounts,
+      &roles,
+      &zones,
+      &mailer,
+      options.token_cleanup_seconds,
+      options.stats_interval_seconds
+  );
+  for (const LimitOverride& limit : options.limits) {
+    if (!server.ConfigureLimit(limit.name, limit.limit, limit.window_seconds)) {
+      spdlog::critical("--limit: unknown name '{}'", limit.name);
+      return 1;
+    }
+  }
   if (!server.Start(options.port, options.bind_addr, &error)) {
     spdlog::critical("listen: {}", error);
     return 1;
   }
 
   spdlog::info(
-      "[ng] db={} zones={} listening on {}:{} log={} mail={}",
+      "[ng] db={} zones={} listening on {}:{} log={} level={} token_days={} "
+      "stats_interval={} mail={}",
       options.db_path,
       options.zones_path,
       options.bind_addr,
       server.port(),
       options.log_file,
+      options.log_level,
+      options.token_lifetime_days,
+      options.stats_interval_seconds,
       mailer.enabled() ? options.mail.host : "off"
   );
   server.Run();

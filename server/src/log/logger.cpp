@@ -4,10 +4,13 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace mgkl {
@@ -20,8 +23,18 @@ constexpr size_t kLogFileCount = 5;
 
 bool InitLogging(
     const std::string& log_file,
+    const std::string& level,
     std::string* err
 ) {
+  std::string lowered = level;
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  const spdlog::level::level_enum parsed = spdlog::level::from_str(lowered);
+  if (parsed == spdlog::level::off && lowered != "off") {
+    if (err != nullptr) *err = "unknown log level: " + level;
+    return false;
+  }
   try {
     const std::filesystem::path path(log_file);
     if (path.has_parent_path()) {
@@ -37,8 +50,8 @@ bool InitLogging(
     auto logger = std::make_shared<spdlog::logger>("pkq-ng", sinks.begin(), sinks.end());
     spdlog::set_default_logger(logger);
     spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v");
-    spdlog::set_level(spdlog::level::info);
-    spdlog::flush_on(spdlog::level::info);
+    spdlog::set_level(parsed);
+    spdlog::flush_on(parsed);
     return true;
   } catch (const std::exception& e) {
     if (err != nullptr) *err = e.what();

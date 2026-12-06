@@ -1,6 +1,7 @@
 #ifndef MGKL_PKQGO_NET_SESSION_REGISTRY_H_
 #define MGKL_PKQGO_NET_SESSION_REGISTRY_H_
 
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -24,9 +25,10 @@ class SessionRegistry {
   void Remove(
       const std::shared_ptr<Session>& session
   );
+  [[nodiscard]] size_t size() const;
 
  private:
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   std::map<Uuid, std::shared_ptr<Session>> sessions_;
 };
 

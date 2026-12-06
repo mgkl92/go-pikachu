@@ -283,7 +283,7 @@ AuthCode AccountStore::IssueToken(
       BindUuid(&drop, 1, account_uuid);
       drop.exec();
     }
-    InsertAuthToken(db, account_uuid, now, now + kAuthTokenLifetimeSeconds, &issued);
+    InsertAuthToken(db, account_uuid, now, now + token_lifetime_seconds_, &issued);
     {
       SQLite::Statement touch(db, "UPDATE account SET last_login_at = ? WHERE uuid = ?");
       touch.bind(1, now);
@@ -546,7 +546,7 @@ AuthCode AccountStore::CompleteRegistration(
       insert.exec();
     }
 
-    InsertAuthToken(db, *account_uuid, now, now + kAuthTokenLifetimeSeconds, &issued);
+    InsertAuthToken(db, *account_uuid, now, now + token_lifetime_seconds_, &issued);
     transaction.commit();
   } catch (const SQLite::Exception&) {
     return AuthCode::kStorageFailed;
