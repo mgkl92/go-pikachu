@@ -51,7 +51,9 @@ bool InitLogging(
     spdlog::set_default_logger(logger);
     spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v");
     spdlog::set_level(parsed);
-    spdlog::flush_on(parsed);
+    // Flushing must not follow the verbosity: debug or trace would force a
+    // disk and console flush per line.
+    spdlog::flush_on(spdlog::level::warn);
     return true;
   } catch (const std::exception& e) {
     if (err != nullptr) *err = e.what();

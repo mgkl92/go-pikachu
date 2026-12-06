@@ -658,17 +658,20 @@ AuthCode AccountStore::ChangePasswd(
   try {
     std::lock_guard<std::mutex> lock(db_->mutex());
     SQLite::Database& db = db_->db();
-    SQLite::Transaction transaction(db);
+    SQLite::Transaction transaction(db, SQLite::TransactionBehavior::IMMEDIATE);
     {
+      // Conditional on the hash we verified: a concurrent reset that already
+      // replaced it wins instead of being silently overwritten.
       SQLite::Statement update(
           db,
           "UPDATE account_credential SET password_hash = ?, updated_at = ? "
-          "WHERE account_uuid = ?"
+          "WHERE account_uuid = ? AND password_hash = ?"
       );
       update.bind(1, next_hash);
       update.bind(2, now);
       BindUuid(&update, 3, account_uuid);
-      update.exec();
+      update.bind(4, passwd_hash);
+      if (update.exec() != 1) return AuthCode::kBadCredentials;
     }
     {
       SQLite::Statement drop(db, "DELETE FROM auth_token WHERE account_uuid = ?");

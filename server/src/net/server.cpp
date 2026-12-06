@@ -122,19 +122,18 @@ Server::Server(
     zones_(zones),
     mailer_(mailer),
     token_cleanup_seconds_(token_cleanup_seconds),
-    stats_interval_seconds_(stats_interval_seconds) {
-  limits_ = {
-      {"login-ip", {kLoginIpLimit, kLoginWindowSeconds}},
-      {"login-email", {kLoginEmailLimit, kLoginWindowSeconds}},
-      {"register-ip", {kRegisterIpLimit, kRegisterWindowSeconds}},
-      {"register-email", {kRegisterEmailLimit, kRegisterWindowSeconds}},
-      {"resume-ip", {kResumeIpLimit, kResumeWindowSeconds}},
-      {"passwd-ip", {kPasswdIpLimit, kPasswdWindowSeconds}},
-      {"passwd-account", {kPasswdAccountLimit, kPasswdWindowSeconds}},
-      {"reset-ip", {kResetIpLimit, kResetWindowSeconds}},
-      {"reset-email", {kResetEmailLimit, kResetWindowSeconds}},
-  };
-}
+    stats_interval_seconds_(stats_interval_seconds),
+    limits_{
+        {"login-ip", {kLoginIpLimit, kLoginWindowSeconds}},
+        {"login-email", {kLoginEmailLimit, kLoginWindowSeconds}},
+        {"register-ip", {kRegisterIpLimit, kRegisterWindowSeconds}},
+        {"register-email", {kRegisterEmailLimit, kRegisterWindowSeconds}},
+        {"resume-ip", {kResumeIpLimit, kResumeWindowSeconds}},
+        {"passwd-ip", {kPasswdIpLimit, kPasswdWindowSeconds}},
+        {"passwd-account", {kPasswdAccountLimit, kPasswdWindowSeconds}},
+        {"reset-ip", {kResetIpLimit, kResetWindowSeconds}},
+        {"reset-email", {kResetEmailLimit, kResetWindowSeconds}},
+    } {}
 
 bool Server::ConfigureLimit(
     const std::string& name,
@@ -208,9 +207,9 @@ void Server::Stop() {
 
 void Server::RunMaintenance() {
   int64_t cleanup_remaining_ms =
-      token_cleanup_seconds_ > 0 ? token_cleanup_seconds_ * 1000 : -1;
+      token_cleanup_seconds_ > 0 ? static_cast<int64_t>(token_cleanup_seconds_) * 1000 : -1;
   int64_t stats_remaining_ms =
-      stats_interval_seconds_ > 0 ? stats_interval_seconds_ * 1000 : -1;
+      stats_interval_seconds_ > 0 ? static_cast<int64_t>(stats_interval_seconds_) * 1000 : -1;
   while (!stopping_.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     if (stopping_.load()) break;
@@ -218,7 +217,7 @@ void Server::RunMaintenance() {
     if (cleanup_remaining_ms > 0) {
       cleanup_remaining_ms -= 200;
       if (cleanup_remaining_ms <= 0) {
-        cleanup_remaining_ms = token_cleanup_seconds_ * 1000;
+        cleanup_remaining_ms = static_cast<int64_t>(token_cleanup_seconds_) * 1000;
         const int removed = accounts_->DeleteExpiredTokens(std::time(nullptr));
         if (removed > 0) spdlog::info("[auth] removed {} expired tokens", removed);
       }
@@ -226,7 +225,7 @@ void Server::RunMaintenance() {
     if (stats_remaining_ms > 0) {
       stats_remaining_ms -= 200;
       if (stats_remaining_ms <= 0) {
-        stats_remaining_ms = stats_interval_seconds_ * 1000;
+        stats_remaining_ms = static_cast<int64_t>(stats_interval_seconds_) * 1000;
         LogMetrics();
       }
     }
@@ -992,6 +991,9 @@ void Server::OnAuthHeartbeat(
     if (code == AuthCode::kAccountDisabled) {
       *kick_after_reply = KickReason::kAccountBanned;
     } else if (code == AuthCode::kAuthTokenRejected) {
+      *kick_after_reply = KickReason::kAuthTokenRevoked;
+    } else if (code == AuthCode::kIdentityNotVerified) {
+      // The store already dropped the token; tell the client why.
       *kick_after_reply = KickReason::kAuthTokenRevoked;
     }
     return;

@@ -70,6 +70,17 @@ int64_t ParseInt64(
   return value;
 }
 
+bool ParsePort(
+    const std::string& text,
+    uint16_t* port
+) {
+  bool ok = false;
+  const int value = ParseInt(text, &ok);
+  if (!ok || value <= 0 || value > 65535) return false;
+  *port = static_cast<uint16_t>(value);
+  return true;
+}
+
 // --limit takes `name=max/seconds`, e.g. `--limit login-ip=5/60`.
 LimitOverride ParseLimit(
     const std::string& text
@@ -110,7 +121,10 @@ Options ParseOptions(
     };
     std::string value;
     if (flag == "--port" && next(&value)) {
-      options.port = static_cast<uint16_t>(std::stoi(value));
+      if (!ParsePort(value, &options.port)) {
+        std::fprintf(stderr, "--port needs 1..65535\n");
+        std::exit(2);
+      }
     } else if (flag == "--bind" && next(&value)) {
       options.bind_addr = value;
     } else if (flag == "--db" && next(&value)) {
@@ -138,13 +152,21 @@ Options ParseOptions(
     } else if (flag == "--limit" && next(&value)) {
       options.limits.push_back(ParseLimit(value));
     } else if (flag == "--token-cleanup-seconds" && next(&value)) {
-      options.token_cleanup_seconds = std::stoi(value);
+      bool ok = false;
+      options.token_cleanup_seconds = ParseInt(value, &ok);
+      if (!ok || options.token_cleanup_seconds < 0) {
+        std::fprintf(stderr, "--token-cleanup-seconds needs a non-negative number\n");
+        std::exit(2);
+      }
     } else if (flag == "--revoke-account" && next(&value)) {
       options.revoke_account = value;
     } else if (flag == "--mail-host" && next(&value)) {
       options.mail.host = value;
     } else if (flag == "--mail-port" && next(&value)) {
-      options.mail.port = static_cast<uint16_t>(std::stoi(value));
+      if (!ParsePort(value, &options.mail.port)) {
+        std::fprintf(stderr, "--mail-port needs 1..65535\n");
+        std::exit(2);
+      }
     } else if (flag == "--mail-from" && next(&value)) {
       options.mail.from = value;
     } else if (flag == "--mail-user" && next(&value)) {

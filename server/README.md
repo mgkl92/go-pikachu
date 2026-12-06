@@ -68,8 +68,8 @@ Argon2 attempt count and average latency.
   old socket;
 - resume and heartbeat re-check `account.status` and `identity.verified_at`, not
   just login; a banned online socket is kicked with reason 6, a revoked or
-  expired token with reason 4, and a disabled or unverified identity loses its
-  token;
+  unverified token with reason 4, and a cached deadline that has passed with
+  reason 3;
 - a socket already authenticated cannot login/resume/register again;
 - passwd change (`0x7E21`) needs an authenticated socket, deletes every token,
   and closes it, so the client logs in again; reset (`0x7E23`/`0x7E25`) works

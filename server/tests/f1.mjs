@@ -1584,6 +1584,19 @@ async function main() {
     assert.match(bad.stdout + bad.stderr, /unknown name 'nope'/);
   }
 
+  {
+    const bad_port = spawnSync(exe, ['--port', '0'], { cwd: serverDir, encoding: 'utf8' });
+    assert.equal(bad_port.status, 2, 'a bad --port exits 2');
+    assert.match(bad_port.stdout + bad_port.stderr, /--port needs 1\.\.65535/);
+
+    const bad_cleanup = spawnSync(exe, ['--token-cleanup-seconds', '-1'], {
+      cwd: serverDir,
+      encoding: 'utf8',
+    });
+    assert.equal(bad_cleanup.status, 2, 'a negative cleanup interval exits 2');
+    assert.match(bad_cleanup.stdout + bad_cleanup.stderr, /non-negative/);
+  }
+
   // Register once more so the audit check owns a live code and token.
   const secrets = [];
   {
