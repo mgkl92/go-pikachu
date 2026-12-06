@@ -20,6 +20,8 @@ const dbDir = path.join(serverDir, '_tmp');
 const dbPath = path.join(dbDir, 'f1.db');
 const zonesPath = path.join(serverDir, 'config', 'zones.conf');
 const port = 12401;
+const migratePort = 12402;
+const smtpPort = 12525;
 
 const Cmd = {
   AuthLogin: 0x7e01,
@@ -27,6 +29,8 @@ const Cmd = {
   AuthHeartbeat: 0x7e05,
   AuthLogout: 0x7e07,
   AuthKick: 0x7e0f,
+  AuthRegisterRequest: 0x7e11,
+  AuthRegisterVerify: 0x7e13,
   ZoneList: 0x7f01,
   ZoneSelect: 0x7f03,
   ZoneExit: 0x7f05,
@@ -35,7 +39,8 @@ const Cmd = {
 };
 
 const AuthCode = { Ok: 0, BadRequest: 1, BadCredentials: 2, IdentityNotVerified: 3,
-  AlreadyAuthenticated: 4, AuthTokenRejected: 5, StorageFailed: 6 };
+  AlreadyAuthenticated: 4, AuthTokenRejected: 5, StorageFailed: 6, RateLimited: 7,
+  AccountDisabled: 8, VerificationInvalid: 9, PasswdPolicy: 10, MailUnavailable: 11 };
 const ZoneCode = { Ok: 0, BadRequest: 1, NotFound: 2, Inactive: 3, NoZone: 4,
   NotAuthenticated: 5, Storage: 6 };
 const RoleCode = { Ok: 0, BadRequest: 1, BadName: 2, AlreadyHasRole: 3, NoRole: 4,
@@ -150,9 +155,9 @@ class Client {
     });
   }
 
-  static async connect() {
+  static async connect(targetPort = port) {
     const socket = await new Promise((resolve, reject) => {
-      const attempt = net.connect({ port, host: '127.0.0.1' }, () => resolve(attempt));
+      const attempt = net.connect({ port: targetPort, host: '127.0.0.1' }, () => resolve(attempt));
       attempt.once('error', reject);
     });
     socket.setNoDelay(true);
@@ -365,26 +370,119 @@ class WsClient {
   }
 }
 
-function startServer() {
-  fs.mkdirSync(dbDir, { recursive: true });
-  const child = spawn(exe, ['--port', String(port), '--db', dbPath, '--zones', zonesPath], {
-    cwd: serverDir,
-    stdio: ['ignore', 'pipe', 'pipe'],
+const reservedCodes = [];
+
+function startSmtpCapture() {
+  const messages = [];
+  const server = net.createServer((socket) => {
+    let buffer = '';
+    let inData = false;
+    let current = { from: '', to: [], data: '' };
+    socket.setEncoding('utf8');
+    socket.write('220 f1-capture ESMTP\r\n');
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      buffer += chunk;
+      for (;;) {
+        const end = buffer.indexOf('\r\n');
+        if (end < 0) break;
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (inData) {
+          if (line === '.') {
+            inData = false;
+            messages.push(current);
+            current = { from: '', to: [], data: '' };
+            socket.write('250 2.0.0 queued\r\n');
+          } else {
+            current.data += (line.startsWith('..') ? line.slice(1) : line) + '\n';
+          }
+          continue;
+        }
+        const upper = line.toUpperCase();
+        if (upper.startsWith('EHLO')) {
+          socket.write('250-f1-capture\r\n250 SIZE 1048576\r\n');
+        } else if (upper.startsWith('HELO')) {
+          socket.write('250 f1-capture\r\n');
+        } else if (upper.startsWith('AUTH ')) {
+          socket.write('235 2.7.0 ok\r\n');
+        } else if (upper.startsWith('MAIL FROM:')) {
+          current.from = line.slice(10).trim();
+          socket.write('250 2.1.0 ok\r\n');
+        } else if (upper.startsWith('RCPT TO:')) {
+          current.to.push(line.slice(8).trim());
+          socket.write('250 2.1.5 ok\r\n');
+        } else if (upper === 'DATA') {
+          inData = true;
+          socket.write('354 end with .\r\n');
+        } else if (upper === 'QUIT') {
+          socket.write('221 bye\r\n');
+          socket.end();
+        } else {
+          socket.write('250 ok\r\n');
+        }
+      }
+    });
   });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(smtpPort, '127.0.0.1', () => resolve({ server, messages }));
+  });
+}
+
+function findCode(data) {
+  const match = /\b([0-9a-f]{32})\b/.exec(data);
+  return match ? match[1] : null;
+}
+
+function extractCode(data) {
+  const code = findCode(data);
+  assert.ok(code, 'mail carries a verification code');
+  reservedCodes.push(code);
+  return code;
+}
+
+function countAccounts(database) {
+  return Number(database.prepare('SELECT count(*) AS n FROM account').get().n);
+}
+
+function countVerifications(database, normalized) {
+  return Number(
+    database
+      .prepare('SELECT count(*) AS n FROM account_verification WHERE normalized = ?')
+      .get(normalized).n,
+  );
+}
+
+function startServer({ db = dbPath, listenPort = port } = {}) {
+  fs.mkdirSync(path.dirname(db), { recursive: true });
+  const child = spawn(
+    exe,
+    [
+      '--port', String(listenPort),
+      '--db', db,
+      '--zones', zonesPath,
+      '--mail-host', '127.0.0.1',
+      '--mail-port', String(smtpPort),
+      '--mail-from', 'noreply@pkq.test',
+    ],
+    { cwd: serverDir, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   const log = [];
   child.stdout.on('data', (text) => log.push(text));
   child.stderr.on('data', (text) => log.push(text));
   child.log = log;
+  serverLogs.push(log);
   return child;
 }
 
-async function waitForListen(child) {
+async function waitForListen(child, listenPort = port) {
   for (let i = 0; i < 100; ++i) {
     if (child.exitCode !== null) throw new Error('server exited: ' + child.log.join(''));
     try {
-      const probe = net.connect({ port, host: '127.0.0.1' });
+      const probe = net.connect({ port: listenPort, host: '127.0.0.1' });
       await new Promise((resolve, reject) => {
         probe.once('connect', resolve);
         probe.once('error', reject);
@@ -412,7 +510,7 @@ function stopServer(child) {
   });
 }
 
-function seedAccount({ email, passwd, zoneId = 1, roleName = null }) {
+function seedAccount({ email, passwd, zoneId = 1, roleName = null, verified = true }) {
   const now = Math.floor(Date.now() / 1000);
   const accountUuid = crypto.randomBytes(16);
   const identityUuid = crypto.randomBytes(16);
@@ -424,7 +522,7 @@ function seedAccount({ email, passwd, zoneId = 1, roleName = null }) {
   db.prepare(
     'INSERT INTO account_identity(uuid, account_uuid, kind, normalized, verified_at) ' +
       'VALUES (?, ?, ?, ?, ?)',
-  ).run(identityUuid, accountUuid, 1, email.toLowerCase(), now);
+  ).run(identityUuid, accountUuid, 1, email.toLowerCase(), verified ? now : 0);
   db.prepare(
     'INSERT INTO account_credential(account_uuid, password_hash, updated_at) VALUES (?, ?, ?)',
   ).run(accountUuid, encoded, now);
@@ -531,8 +629,100 @@ async function roleCreate(client, name) {
   return info;
 }
 
+async function registerRequest(client, email) {
+  const reader = new Reader(await client.request(Cmd.AuthRegisterRequest, writeStr(email)));
+  const { code, ok } = readCode(reader);
+  assert.equal(reader.remaining, 0, 'register request reply has no trailing bytes');
+  return { code, ok };
+}
+
+async function registerVerify(client, email, code, passwd) {
+  const payload = Buffer.concat([writeStr(email), writeStr(code), writeStr(passwd)]);
+  const reader = new Reader(await client.request(Cmd.AuthRegisterVerify, payload));
+  const { code: resultCode, ok } = readCode(reader);
+  const result = { code: resultCode, ok };
+  if (ok) {
+    result.token = reader.str();
+    result.expiresAt = reader.u64();
+    result.now = reader.u64();
+  }
+  assert.equal(reader.remaining, 0, 'register verify reply has no trailing bytes');
+  return result;
+}
+
+// Version 2 is the schema this repository shipped before the registration
+// slice: everything except the pending-verification table.
+function createV2Database(file) {
+  for (const suffix of ['', '-wal', '-shm']) fs.rmSync(file + suffix, { force: true });
+  const legacy = new DatabaseSync(file);
+  legacy.exec(`
+    PRAGMA user_version=2;
+    CREATE TABLE account(
+      uuid BLOB PRIMARY KEY NOT NULL,
+      status INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      last_login_at INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE account_identity(
+      uuid BLOB PRIMARY KEY NOT NULL,
+      account_uuid BLOB NOT NULL REFERENCES account(uuid),
+      kind INTEGER NOT NULL,
+      normalized TEXT NOT NULL,
+      verified_at INTEGER NOT NULL,
+      UNIQUE(kind, normalized));
+    CREATE TABLE account_credential(
+      account_uuid BLOB PRIMARY KEY NOT NULL REFERENCES account(uuid),
+      password_hash TEXT NOT NULL,
+      updated_at INTEGER NOT NULL);
+    CREATE TABLE role(
+      uuid BLOB PRIMARY KEY NOT NULL,
+      account_uuid BLOB NOT NULL REFERENCES account(uuid),
+      zone_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      level INTEGER NOT NULL DEFAULT 1,
+      exp INTEGER NOT NULL DEFAULT 0,
+      gold INTEGER NOT NULL DEFAULT 0,
+      diamond INTEGER NOT NULL DEFAULT 0,
+      energy INTEGER NOT NULL DEFAULT 120,
+      vip_level INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      UNIQUE(account_uuid, zone_id));
+    CREATE TABLE auth_token(
+      token TEXT PRIMARY KEY NOT NULL,
+      account_uuid BLOB NOT NULL UNIQUE REFERENCES account(uuid),
+      issued_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL);
+  `);
+  legacy.close();
+}
+
+async function runMigrationTest() {
+  const file = path.join(dbDir, 'migrate.db');
+  createV2Database(file);
+
+  const migrationChild = startServer({ db: file, listenPort: migratePort });
+  await waitForListen(migrationChild, migratePort);
+
+  const probe = await Client.connect(migratePort);
+  const request = await registerRequest(probe, 'migrate@example.com');
+  assert.equal(request.code, AuthCode.Ok, 'a v2 database accepts a register request');
+  const code = extractCode(smtp.messages.at(-1).data);
+  const verify = await registerVerify(probe, 'migrate@example.com', code, 'migrate-passwd');
+  assert.equal(verify.code, AuthCode.Ok, 'a v2 database verifies and creates the account');
+  probe.close();
+  await stopServer(migrationChild);
+
+  const check = new DatabaseSync(file);
+  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 3, 'schema v3');
+  assert.equal(countAccounts(check), 1, 'migrated database holds the new account');
+  check.close();
+  console.log('   v2 database migrates to v3: ok');
+}
+
 async function main() {
   assert.ok(fs.existsSync(exe), `build the server first (${exe})`);
+  smtp = await startSmtpCapture();
+  await runMigrationTest();
+
   for (const suffix of ['', '-wal', '-shm']) {
     fs.rmSync(dbPath + suffix, { force: true });
   }
@@ -751,13 +941,146 @@ async function main() {
   client.close();
   console.log('   expired auth token rejected: ok');
 
+  console.log('-- F1: registration');
+  const accountsBefore = countAccounts(db);
+  const mailBefore = smtp.messages.length;
+  const regEmail = 'Reg@Example.com';
+  const normalized = 'reg@example.com';
+
+  // A request issues exactly one mail and creates nothing yet.
+  let probe = await Client.connect();
+  let reply = await registerRequest(probe, '  ' + regEmail + ' ');
+  assert.equal(reply.code, AuthCode.Ok, 'register request accepted');
+  assert.equal(reply.ok, 1);
+  assert.equal(smtp.messages.length, mailBefore + 1, 'exactly one mail');
+  assert.ok(
+    smtp.messages[mailBefore].to[0].includes(normalized),
+    'mail goes to the normalized identity',
+  );
+  const regCode = extractCode(smtp.messages[mailBefore].data);
+  assert.equal(countAccounts(db), accountsBefore, 'no account before verification');
+  assert.equal(countVerifications(db, normalized), 1, 'pending row stored for the normalized identity');
+
+  // The resend cooldown answers the same way and sends no second mail.
+  reply = await registerRequest(probe, regEmail);
+  assert.equal(reply.code, AuthCode.RateLimited, 'resend cooldown');
+  assert.equal(smtp.messages.length, mailBefore + 1, 'cooldown sends no mail');
+
+  // Wrong code and a weak passwd are rejected without creating an account.
+  reply = await registerVerify(probe, regEmail, '0'.repeat(32), 'reg-passwd');
+  assert.equal(reply.code, AuthCode.VerificationInvalid, 'wrong code rejected');
+  assert.equal(countAccounts(db), accountsBefore);
+  reply = await registerVerify(probe, regEmail, regCode, 'short');
+  assert.equal(reply.code, AuthCode.PasswdPolicy, 'short passwd rejected');
+  assert.equal(countAccounts(db), accountsBefore, 'policy failure keeps the code');
+
+  // The right code creates the account and returns a usable token.
+  reply = await registerVerify(probe, regEmail, regCode, 'reg-passwd');
+  assert.equal(reply.code, AuthCode.Ok, 'verify creates the account');
+  assert.equal(reply.ok, 1);
+  assert.match(reply.token, /^[0-9a-f]{64}$/, 'register verify returns an auth token');
+  assert.ok(reply.expiresAt > reply.now, 'auth token outlives registration');
+  assert.equal(countAccounts(db), accountsBefore + 1, 'one account created');
+  assert.equal(countVerifications(db, normalized), 0, 'code is consumed');
+
+  // The code is single use, and the socket is now authenticated.
+  reply = await registerRequest(probe, regEmail);
+  assert.equal(reply.code, AuthCode.AlreadyAuthenticated, 'register on an authed socket is refused');
+  const replayProbe = await Client.connect();
+  reply = await registerVerify(replayProbe, regEmail, regCode, 'reg-passwd');
+  assert.equal(reply.code, AuthCode.VerificationInvalid, 'code is single use');
+  replayProbe.close();
+  probe.close();
+
+  // The new passwd logs in, and a duplicate request only sends a notice.
+  probe = await Client.connect();
+  await login(probe, { email: normalized, passwd: 'reg-passwd' });
+  probe.close();
+  probe = await Client.connect();
+  reply = await registerRequest(probe, regEmail);
+  assert.equal(reply.code, AuthCode.Ok, 'duplicate request looks identical');
+  assert.equal(smtp.messages.length, mailBefore + 2, 'one notice mail');
+  assert.match(smtp.messages[mailBefore + 1].data, /already exists/i, 'notice wording');
+  assert.equal(findCode(smtp.messages[mailBefore + 1].data), null, 'notice carries no code');
+  assert.equal(countAccounts(db), accountsBefore + 1, 'no second account for the same email');
+  reply = await registerRequest(probe, 'not-an-email');
+  assert.equal(reply.code, AuthCode.BadRequest, 'malformed identity rejected');
+  assert.equal(smtp.messages.length, mailBefore + 2, 'bad identity sends no mail');
+  probe.close();
+
+  // An unverified identity can never log in.
+  seedAccount({
+    email: 'unverified@example.com',
+    passwd: 'f1-password',
+    roleName: null,
+    verified: false,
+  });
+  {
+    const unverified = await Client.connect();
+    const reader = new Reader(
+      await unverified.request(
+        Cmd.AuthLogin,
+        Buffer.concat([writeStr('unverified@example.com'), writeStr('f1-password')]),
+      ),
+    );
+    const { code, ok } = readCode(reader);
+    assert.equal(code, AuthCode.IdentityNotVerified, 'unverified identity is refused');
+    assert.equal(ok, 0);
+    unverified.close();
+  }
+
+  // Expired codes are rejected and pruned.
+  {
+    const expired = await Client.connect();
+    reply = await registerRequest(expired, 'expired@example.com');
+    assert.equal(reply.code, AuthCode.Ok);
+    const expiredCode = extractCode(smtp.messages.at(-1).data);
+    db.prepare('UPDATE account_verification SET expires_at = ? WHERE normalized = ?').run(
+      Math.floor(Date.now() / 1000) - 1,
+      'expired@example.com',
+    );
+    reply = await registerVerify(expired, 'expired@example.com', expiredCode, 'expired-passwd');
+    assert.equal(reply.code, AuthCode.VerificationInvalid, 'expired code rejected');
+    assert.equal(countVerifications(db, 'expired@example.com'), 0, 'expired row removed');
+    expired.close();
+  }
+
+  // Five misses prune the row; the correct code no longer works.
+  {
+    const accountsBeforeAttempts = countAccounts(db);
+    const attempts = await Client.connect();
+    reply = await registerRequest(attempts, 'attempts@example.com');
+    assert.equal(reply.code, AuthCode.Ok);
+    const attemptsCode = extractCode(smtp.messages.at(-1).data);
+    for (let i = 0; i < 5; ++i) {
+      reply = await registerVerify(attempts, 'attempts@example.com', 'f'.repeat(32), 'attempts-passwd');
+      assert.equal(reply.code, AuthCode.VerificationInvalid, `miss ${i + 1} rejected`);
+    }
+    assert.equal(countVerifications(db, 'attempts@example.com'), 0, 'row pruned after the last miss');
+    reply = await registerVerify(attempts, 'attempts@example.com', attemptsCode, 'attempts-passwd');
+    assert.equal(reply.code, AuthCode.VerificationInvalid, 'correct code is gone after too many misses');
+    assert.equal(countAccounts(db), accountsBeforeAttempts, 'failed attempts create no account');
+    attempts.close();
+  }
+
+  // No code or passwd reaches the log.
+  const combinedLog = serverLogs.map((lines) => lines.join('')).join('');
+  for (const issued of reservedCodes) {
+    assert.ok(!combinedLog.includes(issued), 'verification code is not logged');
+  }
+  assert.ok(!combinedLog.includes('reg-passwd'), 'passwd is not logged');
+  console.log('   register / verify / cooldown / expiry / attempts: ok');
+
   db.close();
   await stopServer(child);
+  smtp.server.close();
   console.log('-- F1: green');
 }
 
 let db;
 let child;
+let smtp;
+const serverLogs = [];
 main().catch(async (error) => {
   console.error(error);
   try {

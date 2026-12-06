@@ -15,6 +15,8 @@ inline constexpr uint16_t kCmdAuthResume = 0x7E03;
 inline constexpr uint16_t kCmdAuthHeartbeat = 0x7E05;
 inline constexpr uint16_t kCmdAuthLogout = 0x7E07;
 inline constexpr uint16_t kCmdAuthKick = 0x7E0F;  // server push
+inline constexpr uint16_t kCmdAuthRegisterRequest = 0x7E11;
+inline constexpr uint16_t kCmdAuthRegisterVerify = 0x7E13;
 
 // zone: 0x7F0x
 inline constexpr uint16_t kCmdZoneList = 0x7F01;

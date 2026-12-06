@@ -9,11 +9,15 @@ single port.
 cmake -S . -B build -G Ninja
 cmake --build build -j
 ./build/pkq-ng.exe --port 12400 --db pkq-ng.db --zones config/zones.conf \
-  --log-file logs/pkq-ng.log
+  --log-file logs/pkq-ng.log --mail-host 127.0.0.1 --mail-port 25 \
+  --mail-from noreply@example.com
 node tests/f1.mjs        # starts and stops its own server
 ```
 
-Options: `--port`, `--db`, `--zones`, `--log-file`.
+Options: `--port`, `--db`, `--zones`, `--log-file`, `--mail-host`,
+`--mail-port`, `--mail-from`, `--mail-user`, `--mail-passwd`. Without
+`--mail-host` and `--mail-from`, registration is refused with
+`kMailUnavailable`; login and the game are unaffected.
 
 Logs go to stdout and to a rotating file (10 MiB × 5 by default). The default
 file is `logs/pkq-ng.log`; override it with `--log-file`.
@@ -21,13 +25,17 @@ file is `logs/pkq-ng.log`; override it with `--log-file`.
 ## Login slice
 
 - account identity is `account.uuid`; roles are `role.uuid`;
-- login is email + passwd; the passwd is Argon2id via libsodium;
+- registration is `register.request` (one code by mail) then `register.verify`
+  (code + passwd creates account + identity + credential and returns a token);
+- the pending code is single use, expires after 30 minutes, survives five wrong
+  attempts, and is stored only as a BLAKE2b digest; a resend is throttled for 60 s;
+- login is email + passwd; the passwd is Argon2id via libsodium (8–128 bytes);
 - one email identity maps to one account; email is normalized (trim + lowercase);
 - an auth token is fixed at `issued_at + 30 days`; resume rotates the token but
   keeps the same deadline; heartbeat never extends it;
 - one live socket per account, across all zones; a new login or resume kicks the
   old socket;
-- a socket already authenticated cannot login/resume again;
+- a socket already authenticated cannot login/resume/register again;
 - zones come from `config/zones.conf`; one role per `(account, zone)`;
 - role names are display-only: not unique, case-sensitive, never used for lookup;
 - no zone selected allows only auth/zone commands; no role allows naming/zone
@@ -55,6 +63,8 @@ server push (kick). Strings are `[u16 BE length][utf8 bytes]`.
 | `0x7E05` heartbeat | done (DB check, no extension) |
 | `0x7E07` logout | done (revokes auth token, closes) |
 | `0x7E0F` kick | server push: `[u16 reason]` |
+| `0x7E11` register request | done: `[str email]` → `[u16 code][u8 ok]`, mails one code |
+| `0x7E13` register verify | done: `[str email][str code][str passwd]` → `[u16 code][u8 ok][str token][u64 expires_at][u64 now]` |
 | `0x7F01` zone list | done (role summary per zone) |
 | `0x7F03` zone select | done (in-game or naming) |
 | `0x7F05` zone exit | done (back to zone list, keeps auth token) |
@@ -80,6 +90,11 @@ Schema version lives in `PRAGMA user_version` and is owned by
 | `account_credential` | `account_uuid` | Argon2id string via libsodium |
 | `role` | `uuid` | `UNIQUE(account_uuid, zone_id)` |
 | `auth_token` | `token` | fixed `expires_at`, one row per account |
+| `account_verification` | `(kind, normalized)` | code digest, TTL, resend time, attempts |
+
+Version 3 adds `account_verification`. The code digest is BLAKE2b (libsodium);
+an empty digest marks the cooldown row written for an email that already has an
+account, so the notice mail is throttled too.
 
 Migrations are forward-only. A schema newer than the binary refuses to start.
 

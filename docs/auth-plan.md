@@ -1,9 +1,10 @@
 # Auth slice plan
 
 The login slice (email + passwd, resume, heartbeat, logout, single-socket
-accounts, zones, roles) is implemented and green. This file tracks what remains.
-Each phase lands as its own commit with its own test run; F1 must stay green
-between phases.
+accounts, zones, roles) is implemented and green. Registration and email
+verification landed in schema v3 as `0x7E11` / `0x7E13`. This file tracks what
+remains. Each phase lands as its own commit with its own test run; F1 must stay
+green between phases.
 
 ## Invariants
 
@@ -21,19 +22,20 @@ between phases.
   its name; renaming it is not worth a migration.
 - No warnings, clang-format clean, F1 green.
 
-## Phase 1 — registration, email verification, account creation
+## Phase 1 — registration, email verification, account creation (done)
 
-`register.request(email)` sends a one-time code; `register.verify(email, code,
-passwd)` creates account + identity + credential in one transaction and returns
-an auth token. Unverified identities never become accounts.
+`register.request(email)` mails a one-time code; `register.verify(email, code,
+passwd)` creates account + identity + credential and returns an auth token, all
+in one `BEGIN IMMEDIATE` transaction. The code is high-entropy, single use,
+stored as a BLAKE2b digest, expires after 30 minutes, survives five wrong
+attempts, and resends are throttled for 60 seconds. An email that already has
+an account receives a notice mail instead of a code, with the same reply, and
+the notice shares the resend cooldown.
 
-- Mail goes through a small `mail` module with an SMTP driver; tests run a local
-  capture server. Verification codes are never logged.
-- Codes are high-entropy, single-use, hashed at rest, with TTL, resend cooldown,
-  and a max attempt count.
-- Duplicate email and unknown email behave the same from the client's view.
-- Schema v3 adds the pending-verification table; migration is tested from a
-  fresh DB and from v2.
+Mail goes through the `mail` module over plain SMTP; until Phase 3 settles TLS,
+the relay must be local or the deployment must terminate TLS in front of it.
+Codes and passwds are never logged. The `account_verification` table is schema
+v3, with a tested upgrade from v2 and from a fresh database.
 
 ## Phase 2 — protection and online account state
 

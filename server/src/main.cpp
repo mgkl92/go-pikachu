@@ -11,6 +11,7 @@
 
 #include "account/account.h"
 #include "log/logger.h"
+#include "mail/mail.h"
 #include "net/server.h"
 #include "role/role.h"
 #include "role/zone_config.h"
@@ -24,6 +25,7 @@ struct Options {
   std::string db_path = "pkq-ng.db";
   std::string zones_path = "config/zones.conf";
   std::string log_file = "logs/pkq-ng.log";
+  mgkl::MailConfig mail;
 };
 
 Options ParseOptions(
@@ -47,8 +49,22 @@ Options ParseOptions(
       options.zones_path = value;
     } else if (flag == "--log-file" && next(&value)) {
       options.log_file = value;
+    } else if (flag == "--mail-host" && next(&value)) {
+      options.mail.host = value;
+    } else if (flag == "--mail-port" && next(&value)) {
+      options.mail.port = static_cast<uint16_t>(std::stoi(value));
+    } else if (flag == "--mail-from" && next(&value)) {
+      options.mail.from = value;
+    } else if (flag == "--mail-user" && next(&value)) {
+      options.mail.user = value;
+    } else if (flag == "--mail-passwd" && next(&value)) {
+      options.mail.passwd = value;
     } else if (flag == "--help" || flag == "-h") {
-      std::printf("usage: pkq-ng [--port N] [--db PATH] [--zones PATH] [--log-file PATH]\n");
+      std::printf(
+          "usage: pkq-ng [--port N] [--db PATH] [--zones PATH] [--log-file PATH]\n"
+          "              [--mail-host HOST] [--mail-port N] [--mail-from ADDR]\n"
+          "              [--mail-user USER] [--mail-passwd PASSWD]\n"
+      );
       std::exit(0);
     }
   }
@@ -100,18 +116,20 @@ int main(
 
   mgkl::AccountStore accounts(&db);
   mgkl::RoleStore roles(&db);
-  mgkl::Server server(&accounts, &roles, &zones);
+  mgkl::Mailer mailer(options.mail);
+  mgkl::Server server(&accounts, &roles, &zones, &mailer);
   if (!server.Start(options.port, &error)) {
     spdlog::critical("listen: {}", error);
     return 1;
   }
 
   spdlog::info(
-      "[ng] db={} zones={} listening on {} log={}",
+      "[ng] db={} zones={} listening on {} log={} mail={}",
       options.db_path,
       options.zones_path,
       server.port(),
-      options.log_file
+      options.log_file,
+      mailer.enabled() ? options.mail.host : "off"
   );
   server.Run();
   spdlog::shutdown();

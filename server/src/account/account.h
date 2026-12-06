@@ -1,6 +1,7 @@
 #ifndef MGKL_PKQGO_ACCOUNT_ACCOUNT_H_
 #define MGKL_PKQGO_ACCOUNT_ACCOUNT_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -11,8 +12,8 @@
 namespace mgkl {
 
 enum class AuthCode : uint16_t {
-  kOk = 0,                    // Login, resume, heartbeat, or logout succeeded.
-  kBadRequest = 1,            // Missing or malformed identity, credential, or token.
+  kOk = 0,                    // The operation succeeded.
+  kBadRequest = 1,            // Missing or malformed identity, credential, code, or token.
   kBadCredentials = 2,        // Unknown identity or incorrect credential.
   kIdentityNotVerified = 3,   // Identity exists but has not been verified.
   kAlreadyAuthenticated = 4,  // Session is already authenticated; re-auth is rejected.
@@ -20,6 +21,22 @@ enum class AuthCode : uint16_t {
   kStorageFailed = 6,         // Database or internal storage failure.
   kRateLimited = 7,           // Too many attempts; retry later.
   kAccountDisabled = 8,       // Account is disabled by an operator.
+  kVerificationInvalid = 9,   // Code is unknown, expired, already used, or out of attempts.
+  kPasswdPolicy = 10,         // Passwd is shorter than 8 or longer than 128 bytes.
+  kMailUnavailable = 11,      // The mail relay is not configured or refused the message.
+};
+
+// Which mail register.request must send. A registration request never reveals
+// whether the identity exists: both cases answer with AuthCode::kOk.
+enum class RegistrationStart : uint8_t {
+  kCodeIssued = 0,         // A new code is stored; mail it to the identity.
+  kAlreadyRegistered = 1,  // The identity exists; mail a notice and issue no code.
+};
+
+struct RegistrationTicket {
+  std::string email;      // Normalized identity the mail must go to.
+  std::string code;       // Empty when the identity already exists.
+  int64_t expires_at = 0;  // 0 when the identity already exists.
 };
 
 struct AuthToken {
@@ -42,6 +59,31 @@ class AccountStore {
       std::string* error_detail
   );
 
+  // Stores (or refreshes) the pending verification row and returns what mail to
+  // send. Applying the resend cooldown here keeps the throttling in one place.
+  AuthCode BeginRegistration(
+      std::string_view email,
+      int64_t now,
+      RegistrationTicket* ticket,
+      RegistrationStart* start
+  );
+
+  // Removes the pending row after the mail relay refused it, so the user can
+  // retry without waiting out the cooldown.
+  void CancelRegistration(
+      std::string_view email
+  );
+
+  // Consumes the code and creates account + identity + credential + auth token
+  // in one transaction. Replaying a used or expired code is rejected.
+  AuthCode CompleteRegistration(
+      std::string_view email,
+      std::string_view code,
+      std::string_view passwd,
+      int64_t now,
+      AuthToken* auth_token
+  );
+
   AuthCode Resume(
       std::string_view token,
       int64_t now,
@@ -59,8 +101,20 @@ class AccountStore {
   );
 
   static constexpr int64_t kAuthTokenLifetimeSeconds = 30 * 24 * 60 * 60;
+  static constexpr int64_t kVerificationLifetimeSeconds = 30 * 60;
+  static constexpr int64_t kVerificationCooldownSeconds = 60;
+  static constexpr int kVerificationMaxAttempts = 5;
+  static constexpr size_t kMinPasswdBytes = 8;
+  static constexpr size_t kMaxPasswdBytes = 128;
 
  private:
+  void DeleteVerification(
+      const std::string& normalized
+  );
+  void RecordFailedAttempt(
+      const std::string& normalized
+  );
+
   Database* db_;
 };
 

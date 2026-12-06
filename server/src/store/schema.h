@@ -7,9 +7,10 @@ namespace mgkl {
 
 class Database;
 
-// Creates or replaces the current schema. Version 1 auth tickets are renamed to
-// auth tokens; older pre-rewrite tables are dropped because their guest/name/
-// single-role data has no UUID identity and cannot be migrated.
+// Creates the current schema or upgrades it in place. Version 1 auth tickets
+// are renamed to auth tokens, version 2 gains the pending-registration table,
+// and older pre-rewrite tables are dropped because their guest/name/single-role
+// data has no UUID identity and cannot be migrated.
 bool Migrate(
     Database* database,
     std::string* err

@@ -16,12 +16,14 @@
 #include "account/account.h"
 #include "net/session.h"
 #include "net/session_registry.h"
+#include "net/tcp.h"
 #include "role/role.h"
 #include "wire/commands.h"
 #include "wire/frame.h"
 
 namespace mgkl {
 
+class Mailer;
 class Reader;
 class Writer;
 class ZoneConfig;
@@ -31,7 +33,8 @@ class Server {
   Server(
       AccountStore* accounts,
       RoleStore* roles,
-      const ZoneConfig* zones
+      const ZoneConfig* zones,
+      const Mailer* mailer
   );
   ~Server();
   Server(
@@ -79,6 +82,16 @@ class Server {
   );
 
   void OnAuthLogin(
+      const std::shared_ptr<Session>& session,
+      Reader* in,
+      Writer* out
+  );
+  void OnAuthRegisterRequest(
+      const std::shared_ptr<Session>& session,
+      Reader* in,
+      Writer* out
+  );
+  void OnAuthRegisterVerify(
       const std::shared_ptr<Session>& session,
       Reader* in,
       Writer* out
@@ -148,11 +161,12 @@ class Server {
   AccountStore* accounts_;
   RoleStore* roles_;
   const ZoneConfig* zones_;
+  const Mailer* mailer_;
   SessionRegistry registry_;
   // Serializes auth token issuance and registry binding so two concurrent logins
   // cannot leave the live socket and the auth token table pointing at each other.
   std::mutex auth_mutex_;
-  intptr_t listen_fd_ = -1;
+  tcp::Socket listen_fd_ = tcp::kInvalidSocket;
   uint16_t port_ = 0;
   std::atomic<bool> stopping_{false};
   std::atomic<uint64_t> next_session_id_{1};

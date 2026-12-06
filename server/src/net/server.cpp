@@ -2,8 +2,6 @@
 
 #include <spdlog/spdlog.h>
 
-#include <cerrno>
-#include <cstring>
 #include <ctime>
 #include <optional>
 #include <span>
@@ -11,125 +9,14 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
-#endif
-
+#include "mail/mail.h"
+#include "net/tcp.h"
 #include "role/zone_config.h"
 #include "wire/codec.h"
 #include "wire/ws.h"
 
 namespace mgkl {
 namespace {
-
-#ifdef _WIN32
-using socket_t = SOCKET;
-constexpr socket_t kInvalidSocket = INVALID_SOCKET;
-
-void CloseSocket(
-    socket_t fd
-) {
-  closesocket(fd);
-}
-void ShutdownSocket(
-    socket_t fd
-) {
-  ::shutdown(fd, SD_BOTH);
-}
-
-int SendRaw(
-    socket_t fd,
-    const uint8_t* data,
-    size_t size
-) {
-  return ::send(fd, reinterpret_cast<const char*>(data), static_cast<int>(size), 0);
-}
-
-int RecvRaw(
-    socket_t fd,
-    uint8_t* data,
-    size_t size
-) {
-  return ::recv(fd, reinterpret_cast<char*>(data), static_cast<int>(size), 0);
-}
-
-bool IsRecvTimeout() {
-  const int error = WSAGetLastError();
-  return error == WSAETIMEDOUT || error == WSAEWOULDBLOCK;
-}
-#else
-using socket_t = int;
-constexpr socket_t kInvalidSocket = -1;
-
-void CloseSocket(
-    socket_t fd
-) {
-  close(fd);
-}
-void ShutdownSocket(
-    socket_t fd
-) {
-  ::shutdown(fd, SHUT_RDWR);
-}
-
-int SendRaw(
-    socket_t fd,
-    const uint8_t* data,
-    size_t size
-) {
-  return static_cast<int>(::send(fd, data, size, 0));
-}
-
-int RecvRaw(
-    socket_t fd,
-    uint8_t* data,
-    size_t size
-) {
-  return static_cast<int>(::recv(fd, data, size, 0));
-}
-
-bool IsRecvTimeout() {
-  return errno == EAGAIN || errno == EWOULDBLOCK;
-}
-#endif
-
-bool SetRecvTimeout(
-    socket_t fd,
-    int milliseconds
-) {
-#ifdef _WIN32
-  const DWORD timeout = static_cast<DWORD>(milliseconds);
-  return ::setsockopt(
-             fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)
-         ) == 0;
-#else
-  timeval timeout{};
-  timeout.tv_sec = milliseconds / 1000;
-  timeout.tv_usec = (milliseconds % 1000) * 1000;
-  return ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0;
-#endif
-}
-
-bool SendAll(
-    socket_t fd,
-    const uint8_t* data,
-    size_t size
-) {
-  size_t sent = 0;
-  while (sent < size) {
-    const int written = SendRaw(fd, data + sent, size - sent);
-    if (written <= 0) return false;
-    sent += static_cast<size_t>(written);
-  }
-  return true;
-}
 
 constexpr int kRecvTimeoutMs = 1000;
 constexpr int kPreAuthTimeoutSeconds = 10;
@@ -154,7 +41,7 @@ void WriteAuthCode(
 }  // namespace
 
 struct Server::Conn {
-  socket_t fd = kInvalidSocket;
+  tcp::Socket fd = tcp::kInvalidSocket;
   std::string peer;
   bool ws = false;
   bool upgraded = false;
@@ -166,8 +53,9 @@ struct Server::Conn {
 Server::Server(
     AccountStore* accounts,
     RoleStore* roles,
-    const ZoneConfig* zones
-) : accounts_(accounts), roles_(roles), zones_(zones) {}
+    const ZoneConfig* zones,
+    const Mailer* mailer
+) : accounts_(accounts), roles_(roles), zones_(zones), mailer_(mailer) {}
 
 Server::~Server() {
   Stop();
@@ -177,59 +65,30 @@ bool Server::Start(
     uint16_t port,
     std::string* err
 ) {
-  const socket_t fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (fd == kInvalidSocket) {
-    *err = "socket() failed";
-    return false;
-  }
-  int reuse = 1;
-  ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_ANY);
-  address.sin_port = htons(port);
-  if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-    *err = "bind() failed: port " + std::to_string(port) + " is taken";
-    CloseSocket(fd);
-    return false;
-  }
-  if (::listen(fd, 64) != 0) {
-    *err = "listen() failed";
-    CloseSocket(fd);
-    return false;
-  }
-  listen_fd_ = static_cast<intptr_t>(fd);
+  const tcp::Socket fd = tcp::Listen(port, err);
+  if (fd == tcp::kInvalidSocket) return false;
+  listen_fd_ = fd;
   port_ = port;
   return true;
 }
 
 void Server::Run() {
   while (!stopping_.load()) {
-    sockaddr_in peer{};
-#ifdef _WIN32
-    int peer_length = sizeof(peer);
-#else
-    socklen_t peer_length = sizeof(peer);
-#endif
-    const socket_t fd = ::accept(
-        static_cast<socket_t>(listen_fd_), reinterpret_cast<sockaddr*>(&peer), &peer_length
-    );
-    if (fd == kInvalidSocket) {
+    std::string peer;
+    const tcp::Socket fd = tcp::Accept(listen_fd_, &peer);
+    if (fd == tcp::kInvalidSocket) {
       if (stopping_.load()) break;
       continue;
     }
 
-    char text[INET_ADDRSTRLEN] = {};
-    inet_ntop(AF_INET, &peer.sin_addr, text, sizeof(text));
     auto* conn = new Conn();
     conn->fd = fd;
-    conn->peer = std::string(text) + ":" + std::to_string(ntohs(peer.sin_port));
-    SetRecvTimeout(fd, kRecvTimeoutMs);
+    conn->peer = peer;
+    tcp::SetRecvTimeout(fd, kRecvTimeoutMs);
     conn->session = std::make_shared<Session>();
     conn->session->id = next_session_id_.fetch_add(1);
     conn->session->peer = conn->peer;
-    conn->session->fd = static_cast<intptr_t>(fd);
+    conn->session->fd = fd;
     conn->session->last_activity = static_cast<int64_t>(std::time(nullptr));
 
     spdlog::info("[net] open  {} session={}", conn->peer, conn->session->id);
@@ -239,9 +98,9 @@ void Server::Run() {
 
 void Server::Stop() {
   stopping_.store(true);
-  if (listen_fd_ != -1) {
-    CloseSocket(static_cast<socket_t>(listen_fd_));
-    listen_fd_ = -1;
+  if (listen_fd_ != tcp::kInvalidSocket) {
+    tcp::Close(listen_fd_);
+    listen_fd_ = tcp::kInvalidSocket;
   }
 }
 
@@ -251,9 +110,9 @@ void Server::Serve(
   uint8_t chunk[8192];
   for (;;) {
     if (conn->session->displaced.load()) break;
-    const int received = RecvRaw(conn->fd, chunk, sizeof(chunk));
+    const int received = tcp::RecvRaw(conn->fd, chunk, sizeof(chunk));
     if (received <= 0) {
-      if (received < 0 && IsRecvTimeout()) {
+      if (received < 0 && tcp::IsRecvTimeout()) {
         const int64_t now = static_cast<int64_t>(std::time(nullptr));
         const int timeout = conn->session->state == SessionState::kAnonymous
                                 ? kPreAuthTimeoutSeconds
@@ -275,7 +134,7 @@ void Server::Serve(
           if (conn->buffer.size() > 16384) break;
           continue;
         }
-        if (!SendAll(
+        if (!tcp::SendAll(
                 conn->fd, reinterpret_cast<const uint8_t*>(response.data()), response.size()
             )) {
           break;
@@ -296,7 +155,7 @@ void Server::Serve(
   {
     std::lock_guard<std::mutex> lock(conn->session->socket_mutex);
     if (conn->session->fd >= 0) {
-      CloseSocket(static_cast<socket_t>(conn->session->fd));
+      tcp::Close(conn->session->fd);
       conn->session->fd = -1;
     }
   }
@@ -319,7 +178,7 @@ bool Server::PumpWebSocket(
     if (ws_frame.opcode == kWsOpClose) return false;
     if (ws_frame.opcode == kWsOpPing) {
       const std::vector<uint8_t> pong = EncodeWsFrame(kWsOpPong, ws_frame.payload);
-      if (!SendAll(conn->fd, pong.data(), pong.size())) return false;
+      if (!tcp::SendAll(conn->fd, pong.data(), pong.size())) return false;
       continue;
     }
     if (ws_frame.opcode == kWsOpPong) continue;
@@ -409,6 +268,12 @@ Server::DispatchResult Server::Dispatch(
     case kCmdAuthLogout:
       OnAuthLogout(session, &in, out, close_after_reply);
       break;
+    case kCmdAuthRegisterRequest:
+      OnAuthRegisterRequest(session, &in, out);
+      break;
+    case kCmdAuthRegisterVerify:
+      OnAuthRegisterVerify(session, &in, out);
+      break;
     case kCmdZoneList:
       OnZoneList(session, &in, out);
       break;
@@ -457,7 +322,7 @@ bool Server::SendFrame(
   if (session.fd < 0) return false;
   std::vector<uint8_t> wire = EncodeServerFrame(cmd, payload.bytes());
   if (session.websocket.load()) wire = EncodeWsFrame(kWsOpBinary, wire);
-  return SendAll(static_cast<socket_t>(session.fd), wire.data(), wire.size());
+  return tcp::SendAll(session.fd, wire.data(), wire.size());
 }
 
 bool Server::SendKickAndShutdown(
@@ -471,8 +336,8 @@ bool Server::SendKickAndShutdown(
   payload.U16(static_cast<uint16_t>(reason));
   std::vector<uint8_t> wire = EncodeServerFrame(kCmdAuthKick, payload.bytes());
   if (session->websocket.load()) wire = EncodeWsFrame(kWsOpBinary, wire);
-  const bool sent = SendAll(static_cast<socket_t>(session->fd), wire.data(), wire.size());
-  ShutdownSocket(static_cast<socket_t>(session->fd));
+  const bool sent = tcp::SendAll(session->fd, wire.data(), wire.size());
+  tcp::Shutdown(session->fd);
   return sent;
 }
 
@@ -514,6 +379,96 @@ void Server::OnAuthLogin(
   out->U64(static_cast<uint64_t>(auth_token.expires_at));
   out->U64(static_cast<uint64_t>(now));
   spdlog::info("[auth] login {}", auth_token.account_uuid.ToHex());
+}
+
+void Server::OnAuthRegisterRequest(
+    const std::shared_ptr<Session>& session,
+    Reader* in,
+    Writer* out
+) {
+  if (session->state != SessionState::kAnonymous) {
+    WriteAuthCode(out, AuthCode::kAlreadyAuthenticated);
+    return;
+  }
+
+  std::string email;
+  if (!in->Str(&email)) {
+    WriteAuthCode(out, AuthCode::kBadRequest);
+    return;
+  }
+  if (mailer_ == nullptr || !mailer_->enabled()) {
+    WriteAuthCode(out, AuthCode::kMailUnavailable);
+    return;
+  }
+
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  RegistrationTicket ticket;
+  RegistrationStart start = RegistrationStart::kCodeIssued;
+  const AuthCode code = accounts_->BeginRegistration(email, now, &ticket, &start);
+  if (code != AuthCode::kOk) {
+    WriteAuthCode(out, code);
+    return;
+  }
+
+  // The reply is identical whether the identity exists or not; only the mail
+  // that goes out differs.
+  std::string mail_error;
+  const bool sent =
+      start == RegistrationStart::kCodeIssued
+          ? mailer_->SendVerificationCode(ticket.email, ticket.code, ticket.expires_at, &mail_error)
+          : mailer_->SendAlreadyRegistered(ticket.email, &mail_error);
+  if (!sent) {
+    accounts_->CancelRegistration(ticket.email);
+    spdlog::error("[auth] register mail failed: {}", mail_error);
+    WriteAuthCode(out, AuthCode::kMailUnavailable);
+    return;
+  }
+
+  WriteAuthCode(out, AuthCode::kOk);
+  spdlog::info("[auth] register request accepted");
+}
+
+void Server::OnAuthRegisterVerify(
+    const std::shared_ptr<Session>& session,
+    Reader* in,
+    Writer* out
+) {
+  if (session->state != SessionState::kAnonymous) {
+    WriteAuthCode(out, AuthCode::kAlreadyAuthenticated);
+    return;
+  }
+
+  std::string email;
+  std::string code_text;
+  std::string passwd;
+  if (!in->Str(&email) || !in->Str(&code_text) || !in->Str(&passwd)) {
+    WriteAuthCode(out, AuthCode::kBadRequest);
+    return;
+  }
+
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  AuthToken auth_token;
+  std::lock_guard<std::mutex> auth_lock(auth_mutex_);
+  const AuthCode code =
+      accounts_->CompleteRegistration(email, code_text, passwd, now, &auth_token);
+  WriteAuthCode(out, code);
+  if (code != AuthCode::kOk) {
+    if (code != AuthCode::kVerificationInvalid) {
+      spdlog::warn("[auth] register verify refused ({})", static_cast<int>(code));
+    }
+    return;
+  }
+
+  session->account_uuid = auth_token.account_uuid;
+  session->token = auth_token.token;
+  session->expires_at = auth_token.expires_at;
+  session->state = SessionState::kAuthenticated;
+  BindSession(session, auth_token.account_uuid, KickReason::kAnotherLogin);
+
+  out->Str(auth_token.token);
+  out->U64(static_cast<uint64_t>(auth_token.expires_at));
+  out->U64(static_cast<uint64_t>(now));
+  spdlog::info("[auth] register {}", auth_token.account_uuid.ToHex());
 }
 
 void Server::OnAuthResume(

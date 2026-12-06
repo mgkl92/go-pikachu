@@ -9,7 +9,7 @@
 namespace mgkl {
 namespace {
 
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
 
 constexpr const char* kCreateAccount =
     "CREATE TABLE account("
@@ -55,6 +55,41 @@ constexpr const char* kCreateAuthToken =
     "  issued_at INTEGER NOT NULL,"
     "  expires_at INTEGER NOT NULL)";
 
+// One pending registration per identity. `secret_hash` is a BLAKE2b digest of
+// the mailed code; an empty hash marks a cooldown row for an identity that
+// already exists. `attempts` bounds wrong-code guessing.
+constexpr const char* kCreateVerification =
+    "CREATE TABLE account_verification("
+    "  kind INTEGER NOT NULL,"
+    "  normalized TEXT NOT NULL,"
+    "  secret_hash TEXT NOT NULL,"
+    "  created_at INTEGER NOT NULL,"
+    "  expires_at INTEGER NOT NULL,"
+    "  last_sent_at INTEGER NOT NULL,"
+    "  attempts INTEGER NOT NULL DEFAULT 0,"
+    "  PRIMARY KEY(kind, normalized))";
+
+void CreateBaseTables(
+    SQLite::Database& db
+) {
+  // The pre-rewrite schema used integer ids and a single role per account.
+  // There is no honest mapping to UUID identities, so the rewrite starts from
+  // empty tables.
+  db.exec("DROP TABLE IF EXISTS auth_token");
+  db.exec("DROP TABLE IF EXISTS ticket");
+  db.exec("DROP TABLE IF EXISTS role");
+  db.exec("DROP TABLE IF EXISTS account_identity");
+  db.exec("DROP TABLE IF EXISTS account_credential");
+  db.exec("DROP TABLE IF EXISTS account_verification");
+  db.exec("DROP TABLE IF EXISTS account");
+
+  db.exec(kCreateAccount);
+  db.exec(kCreateIdentity);
+  db.exec(kCreateCredential);
+  db.exec(kCreateRole);
+  db.exec(kCreateAuthToken);
+}
+
 }  // namespace
 
 bool Migrate(
@@ -72,33 +107,26 @@ bool Migrate(
     }
     if (version == kSchemaVersion) return true;
 
-    if (version == 1) {
+    if (version == 0) {
       SQLite::Transaction transaction(db);
-      db.exec("ALTER TABLE ticket RENAME TO auth_token");
-      db.exec("PRAGMA user_version=2");
+      CreateBaseTables(db);
+      db.exec(kCreateVerification);
+      db.exec("PRAGMA user_version=3");
       transaction.commit();
       return true;
     }
 
+    if (version == 1) {
+      SQLite::Transaction transaction(db);
+      db.exec("ALTER TABLE ticket RENAME TO auth_token");
+      transaction.commit();
+    }
+
+    // Version 2 already has the account, identity, credential, role and token
+    // tables; only the pending-registration table is new.
     SQLite::Transaction transaction(db);
-
-    // The pre-rewrite schema used integer ids and a single role per account.
-    // There is no honest mapping to UUID identities, so the rewrite starts
-    // from empty tables.
-    db.exec("DROP TABLE IF EXISTS auth_token");
-    db.exec("DROP TABLE IF EXISTS ticket");
-    db.exec("DROP TABLE IF EXISTS role");
-    db.exec("DROP TABLE IF EXISTS account_identity");
-    db.exec("DROP TABLE IF EXISTS account_credential");
-    db.exec("DROP TABLE IF EXISTS account");
-
-    db.exec(kCreateAccount);
-    db.exec(kCreateIdentity);
-    db.exec(kCreateCredential);
-    db.exec(kCreateRole);
-    db.exec(kCreateAuthToken);
-    db.exec("PRAGMA user_version=2");
-
+    db.exec(kCreateVerification);
+    db.exec("PRAGMA user_version=3");
     transaction.commit();
     return true;
   } catch (const SQLite::Exception& e) {

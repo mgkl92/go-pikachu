@@ -90,6 +90,8 @@ FetchContent_MakeAvailable(spdlog)
 add_executable(pkq-ng
   src/main.cpp
   src/log/logger.cpp
+  src/mail/mail.cpp
+  src/mail/smtp.cpp
   src/store/database.cpp
   src/store/schema.cpp
   src/store/uuid.cpp
@@ -99,6 +101,7 @@ add_executable(pkq-ng
   src/role/zone_config.cpp
   src/net/server.cpp
   src/net/session_registry.cpp
+  src/net/tcp.cpp
   src/wire/codec.cpp
   src/wire/frame.cpp
   src/wire/ws.cpp
