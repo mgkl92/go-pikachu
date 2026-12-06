@@ -34,6 +34,20 @@ std::string GenNewAuthToken() {
   return HexEncode(rand_bytes.data(), rand_bytes.size());
 }
 
+// Only the digest is stored. SHA-256 is enough here because the token itself is
+// 256 bits from the CSPRNG; the test suite can recompute it with node:crypto.
+std::string HashAuthToken(
+    std::string_view token
+) {
+  std::array<unsigned char, crypto_hash_sha256_BYTES> digest{};
+  crypto_hash_sha256(
+      digest.data(),
+      reinterpret_cast<const unsigned char*>(token.data()),
+      token.size()
+  );
+  return HexEncode(digest.data(), digest.size());
+}
+
 std::string GenVerificationCode() {
   std::array<unsigned char, kVerificationCodeBytes> rand_bytes{};
   randombytes_buf(rand_bytes.data(), rand_bytes.size());
@@ -133,10 +147,10 @@ void InsertAuthToken(
   const std::string token = GenNewAuthToken();
   SQLite::Statement insert(
       db,
-      "INSERT INTO auth_token(token, account_uuid, issued_at, expires_at) "
+      "INSERT INTO auth_token(token_hash, account_uuid, issued_at, expires_at) "
       "VALUES (?, ?, ?, ?)"
   );
-  insert.bind(1, token);
+  insert.bind(1, HashAuthToken(token));
   BindUuid(&insert, 2, account_uuid);
   insert.bind(3, now);
   insert.bind(4, expires_at);
@@ -510,10 +524,10 @@ AuthCode AccountStore::Resume(
           "FROM auth_token t "
           "JOIN account a ON a.uuid = t.account_uuid "
           "JOIN account_identity i ON i.account_uuid = t.account_uuid AND i.kind = ? "
-          "WHERE t.token = ?"
+          "WHERE t.token_hash = ?"
       );
       query.bind(1, kIdentityKindEmail);
-      query.bind(2, std::string(token));
+      query.bind(2, HashAuthToken(token));
       if (!query.executeStep()) return AuthCode::kAuthTokenRejected;
       const std::optional<Uuid> stored_uuid = ColumnUuid(query.getColumn(0));
       if (!stored_uuid.has_value()) return AuthCode::kStorageFailed;
@@ -524,8 +538,8 @@ AuthCode AccountStore::Resume(
       const int64_t verified_at = query.getColumn(3).getInt64();
       if (status != kAccountActive || verified_at <= 0) {
         // A disabled or unverified identity loses its token immediately.
-        SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token = ?");
-        drop.bind(1, std::string(token));
+        SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token_hash = ?");
+        drop.bind(1, HashAuthToken(token));
         drop.exec();
         transaction.commit();
         return status != kAccountActive ? AuthCode::kAccountDisabled
@@ -534,8 +548,8 @@ AuthCode AccountStore::Resume(
     }
 
     if (expires_at <= now) {
-      SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token = ?");
-      drop.bind(1, std::string(token));
+      SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token_hash = ?");
+      drop.bind(1, HashAuthToken(token));
       drop.exec();
       transaction.commit();
       return AuthCode::kAuthTokenRejected;
@@ -551,10 +565,10 @@ AuthCode AccountStore::Resume(
     {
       SQLite::Statement insert(
           db,
-          "INSERT INTO auth_token(token, account_uuid, issued_at, expires_at) "
+          "INSERT INTO auth_token(token_hash, account_uuid, issued_at, expires_at) "
           "VALUES (?, ?, ?, ?)"
       );
-      insert.bind(1, next_token);
+      insert.bind(1, HashAuthToken(next_token));
       BindUuid(&insert, 2, account_uuid);
       insert.bind(3, now);
       insert.bind(4, expires_at);
@@ -588,17 +602,17 @@ AuthCode AccountStore::Heartbeat(
           "FROM auth_token t "
           "JOIN account a ON a.uuid = t.account_uuid "
           "JOIN account_identity i ON i.account_uuid = t.account_uuid AND i.kind = ? "
-          "WHERE t.token = ?"
+          "WHERE t.token_hash = ?"
       );
       query.bind(1, kIdentityKindEmail);
-      query.bind(2, std::string(token));
+      query.bind(2, HashAuthToken(token));
       if (!query.executeStep()) return AuthCode::kAuthTokenRejected;
 
       const int status = query.getColumn(1).getInt();
       const int64_t verified_at = query.getColumn(2).getInt64();
       if (status != kAccountActive || verified_at <= 0) {
-        SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token = ?");
-        drop.bind(1, std::string(token));
+        SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token_hash = ?");
+        drop.bind(1, HashAuthToken(token));
         drop.exec();
         return status != kAccountActive ? AuthCode::kAccountDisabled
                                         : AuthCode::kIdentityNotVerified;
@@ -606,8 +620,8 @@ AuthCode AccountStore::Heartbeat(
 
       const int64_t stored_expiry = query.getColumn(0).getInt64();
       if (stored_expiry <= now) {
-        SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token = ?");
-        drop.bind(1, std::string(token));
+        SQLite::Statement drop(db, "DELETE FROM auth_token WHERE token_hash = ?");
+        drop.bind(1, HashAuthToken(token));
         drop.exec();
         return AuthCode::kAuthTokenRejected;
       }
@@ -625,12 +639,38 @@ AuthCode AccountStore::Logout(
   if (token.empty()) return AuthCode::kBadRequest;
   try {
     std::lock_guard<std::mutex> lock(db_->mutex());
-    SQLite::Statement drop(db_->db(), "DELETE FROM auth_token WHERE token = ?");
-    drop.bind(1, std::string(token));
+    SQLite::Statement drop(db_->db(), "DELETE FROM auth_token WHERE token_hash = ?");
+    drop.bind(1, HashAuthToken(token));
     drop.exec();
     return AuthCode::kOk;
   } catch (const SQLite::Exception&) {
     return AuthCode::kStorageFailed;
+  }
+}
+
+int AccountStore::RevokeAccount(
+    const Uuid& account_uuid
+) {
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Statement drop(db_->db(), "DELETE FROM auth_token WHERE account_uuid = ?");
+    BindUuid(&drop, 1, account_uuid);
+    return drop.exec();
+  } catch (const SQLite::Exception&) {
+    return 0;
+  }
+}
+
+int AccountStore::DeleteExpiredTokens(
+    int64_t now
+) {
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Statement drop(db_->db(), "DELETE FROM auth_token WHERE expires_at <= ?");
+    drop.bind(1, now);
+    return drop.exec();
+  } catch (const SQLite::Exception&) {
+    return 0;
   }
 }
 

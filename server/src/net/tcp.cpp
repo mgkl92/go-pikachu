@@ -35,6 +35,7 @@ native_socket ToNative(
 
 Socket Listen(
     uint16_t port,
+    const std::string& bind_addr,
     std::string* err
 ) {
   const native_socket fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -47,7 +48,13 @@ Socket Listen(
 
   sockaddr_in address{};
   address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (bind_addr.empty() || bind_addr == "0.0.0.0") {
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+  } else if (inet_pton(AF_INET, bind_addr.c_str(), &address.sin_addr) != 1) {
+    *err = "invalid bind address " + bind_addr;
+    Close(static_cast<Socket>(fd));
+    return kInvalidSocket;
+  }
   address.sin_port = htons(port);
   if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
     *err = "bind() failed: port " + std::to_string(port) + " is taken";

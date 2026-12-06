@@ -116,6 +116,17 @@ class AccountStore {
       std::string_view token
   );
 
+  // Deletes every token for the account. Operator revoke; an online socket is
+  // kicked with kAuthTokenRevoked at its next heartbeat.
+  int RevokeAccount(
+      const Uuid& account_uuid
+  );
+
+  // Deletes tokens past their absolute deadline. Run periodically.
+  int DeleteExpiredTokens(
+      int64_t now
+  );
+
   static constexpr int64_t kAuthTokenLifetimeSeconds = 30 * 24 * 60 * 60;
   static constexpr int64_t kVerificationLifetimeSeconds = 30 * 60;
   static constexpr int64_t kVerificationCooldownSeconds = 60;

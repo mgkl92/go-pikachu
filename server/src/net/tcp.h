@@ -15,9 +15,11 @@ namespace mgkl::tcp {
 using Socket = intptr_t;
 inline constexpr Socket kInvalidSocket = -1;
 
-// Creates, binds, and listens on `port` for any IPv4 address.
+// Creates, binds, and listens on `port`. `bind_addr` is an IPv4 literal;
+// "0.0.0.0" or an empty string listens on every interface.
 Socket Listen(
     uint16_t port,
+    const std::string& bind_addr,
     std::string* err
 );
 

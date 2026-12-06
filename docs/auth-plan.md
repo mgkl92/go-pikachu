@@ -51,17 +51,19 @@ v3, with a tested upgrade from v2 and from a fresh database.
   logins still leave exactly one live socket and one token.
 - Login rehashes a credential whose Argon2 parameters are outdated.
 
-## Phase 3 — token hardening and transport
+## Phase 3 — token hardening and transport (done)
 
-- Store a hash of the auth token (libsodium digest), never the bearer token.
-  Lookup hashes the presented value. The migration invalidates old plaintext
-  tokens.
-- Periodically delete expired tokens.
-- Make admin revoke / logout-all a real path that kicks with
-  `KickReason::kAuthTokenRevoked`.
-- TLS: terminate at a reverse proxy and document `wss://`, or add a maintained
-  TLS dependency with certificate configuration. Public deployments never send
-  passwd or tokens in cleartext.
+- `auth_token` stores a SHA-256 digest of the bearer token; lookup and rotation
+  hash the presented value. Schema v4 drops every pre-hash token, so old
+  sessions must log in again; v2 and v3 upgrades are tested.
+- A background task deletes tokens past their deadline (`--token-cleanup-seconds`,
+  default 60).
+- `--revoke-account <uuid>` is the operator revoke path: it deletes the
+  account's tokens from a second process, and an online socket receives
+  `KickReason::kAuthTokenRevoked` after the next heartbeat's error reply.
+- TLS is terminated at a reverse proxy; the server keeps speaking plain HTTP/WS
+  and is bound with `--bind 127.0.0.1`. `server/README.md` documents the Caddy
+  example and the cleartext rule for the SMTP relay.
 
 ## Phase 4 — passwd lifecycle
 

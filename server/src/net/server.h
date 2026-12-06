@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "account/account.h"
@@ -36,7 +37,8 @@ class Server {
       AccountStore* accounts,
       RoleStore* roles,
       const ZoneConfig* zones,
-      const Mailer* mailer
+      const Mailer* mailer,
+      int token_cleanup_seconds
   );
   ~Server();
   Server(
@@ -48,6 +50,7 @@ class Server {
 
   bool Start(
       uint16_t port,
+      const std::string& bind_addr,
       std::string* err
   );
   void Run();
@@ -148,6 +151,7 @@ class Server {
       const Uuid& account_uuid,
       KickReason reason
   );
+  void RunTokenCleanup();
   void Displace(
       const std::shared_ptr<Session>& old_session,
       KickReason reason
@@ -173,6 +177,8 @@ class Server {
   std::mutex auth_mutex_;
   tcp::Socket listen_fd_ = tcp::kInvalidSocket;
   uint16_t port_ = 0;
+  int token_cleanup_seconds_ = 60;
+  std::thread cleanup_thread_;
   std::atomic<bool> stopping_{false};
   std::atomic<uint64_t> next_session_id_{1};
 };

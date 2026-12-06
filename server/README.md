@@ -8,16 +8,22 @@ single port.
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build -j
-./build/pkq-ng.exe --port 12400 --db pkq-ng.db --zones config/zones.conf \
-  --log-file logs/pkq-ng.log --mail-host 127.0.0.1 --mail-port 25 \
-  --mail-from noreply@example.com
+./build/pkq-ng.exe --port 12400 --bind 127.0.0.1 --db pkq-ng.db \
+  --zones config/zones.conf --log-file logs/pkq-ng.log \
+  --mail-host 127.0.0.1 --mail-port 25 --mail-from noreply@example.com
 node tests/f1.mjs        # starts and stops its own server
 ```
 
-Options: `--port`, `--db`, `--zones`, `--log-file`, `--mail-host`,
-`--mail-port`, `--mail-from`, `--mail-user`, `--mail-passwd`. Without
-`--mail-host` and `--mail-from`, registration is refused with
-`kMailUnavailable`; login and the game are unaffected.
+Options: `--port`, `--bind` (IPv4 literal, default `0.0.0.0`), `--db`,
+`--zones`, `--log-file`, `--token-cleanup-seconds` (default 60, 0 disables),
+`--revoke-account` (operator one-shot), `--mail-host`, `--mail-port`,
+`--mail-from`, `--mail-user`, `--mail-passwd`. Without `--mail-host` and
+`--mail-from`, registration is refused with `kMailUnavailable`; login and the
+game are unaffected.
+
+`--revoke-account <uuid>` opens the database, deletes every token for that
+account, prints the count, and exits. An online socket notices at its next
+heartbeat and is kicked with `kAuthTokenRevoked`.
 
 Logs go to stdout and to a rotating file (10 MiB × 5 by default). The default
 file is `logs/pkq-ng.log`; override it with `--log-file`.
@@ -41,11 +47,14 @@ file is `logs/pkq-ng.log`; override it with `--log-file`.
 - one email identity maps to one account; email is normalized (trim + lowercase);
 - an auth token is fixed at `issued_at + 30 days`; resume rotates the token but
   keeps the same deadline; heartbeat never extends it;
+- only a SHA-256 digest of the token is stored, so a database dump holds no
+  usable bearer token; a periodic task deletes tokens past their deadline;
 - one live socket per account, across all zones; a new login or resume kicks the
   old socket;
 - resume and heartbeat re-check `account.status` and `identity.verified_at`, not
-  just login; a banned online socket is kicked with reason 6 and a disabled or
-  unverified identity loses its token;
+  just login; a banned online socket is kicked with reason 6, a revoked or
+  expired token with reason 4, and a disabled or unverified identity loses its
+  token;
 - a socket already authenticated cannot login/resume/register again;
 - zones come from `config/zones.conf`; one role per `(account, zone)`;
 - role names are display-only: not unique, case-sensitive, never used for lookup;
@@ -100,14 +109,33 @@ Schema version lives in `PRAGMA user_version` and is owned by
 | `account_identity` | `uuid` | `UNIQUE(kind, normalized)`; `verified_at` |
 | `account_credential` | `account_uuid` | Argon2id string via libsodium |
 | `role` | `uuid` | `UNIQUE(account_uuid, zone_id)` |
-| `auth_token` | `token` | fixed `expires_at`, one row per account |
+| `auth_token` | `token_hash` | SHA-256 of the bearer token, fixed `expires_at`, one row per account |
 | `account_verification` | `(kind, normalized)` | code digest, TTL, resend time, attempts |
 
-Version 3 adds `account_verification`. The code digest is BLAKE2b (libsodium);
-an empty digest marks the cooldown row written for an email that already has an
-account, so the notice mail is throttled too.
+Version 3 adds `account_verification`. Version 4 stores only token digests: the
+migration drops pre-hash tokens, so every client logs in again once. The
+verification-code digest is BLAKE2b and the token digest is SHA-256, both via
+libsodium. An empty verification digest marks the cooldown row written for an
+email that already has an account, so the notice mail is throttled too.
 
 Migrations are forward-only. A schema newer than the binary refuses to start.
+
+## Transport and TLS
+
+The server speaks plain HTTP/WS. TLS terminates at a reverse proxy, and clients
+use `wss://`:
+
+```
+game.example.com {
+    reverse_proxy 127.0.0.1:12400
+}
+```
+
+Run the server with `--bind 127.0.0.1` behind that proxy and expose only the
+proxy port. Passwds, tokens, and verification codes never cross a public
+cleartext hop. The SMTP relay follows the same rule: `--mail-host` is expected
+to be a local relay until mail TLS exists, so do not point it at a remote
+submission server over the public network.
 
 ## Layout
 

@@ -9,7 +9,7 @@
 namespace mgkl {
 namespace {
 
-constexpr int kSchemaVersion = 3;
+constexpr int kSchemaVersion = 4;
 
 constexpr const char* kCreateAccount =
     "CREATE TABLE account("
@@ -50,7 +50,7 @@ constexpr const char* kCreateRole =
 
 constexpr const char* kCreateAuthToken =
     "CREATE TABLE auth_token("
-    "  token TEXT PRIMARY KEY NOT NULL,"
+    "  token_hash TEXT PRIMARY KEY NOT NULL,"
     "  account_uuid BLOB NOT NULL UNIQUE REFERENCES account(uuid),"
     "  issued_at INTEGER NOT NULL,"
     "  expires_at INTEGER NOT NULL)";
@@ -111,22 +111,22 @@ bool Migrate(
       SQLite::Transaction transaction(db);
       CreateBaseTables(db);
       db.exec(kCreateVerification);
-      db.exec("PRAGMA user_version=3");
+      db.exec("PRAGMA user_version=4");
       transaction.commit();
       return true;
     }
 
-    if (version == 1) {
-      SQLite::Transaction transaction(db);
-      db.exec("ALTER TABLE ticket RENAME TO auth_token");
-      transaction.commit();
-    }
-
-    // Version 2 already has the account, identity, credential, role and token
-    // tables; only the pending-registration table is new.
     SQLite::Transaction transaction(db);
-    db.exec(kCreateVerification);
-    db.exec("PRAGMA user_version=3");
+    if (version == 1) db.exec("ALTER TABLE ticket RENAME TO auth_token");
+    if (version < 3) db.exec(kCreateVerification);
+    if (version < 4) {
+      // Tokens were stored in plaintext before v4. There is no safe way to turn
+      // them into hashes without keeping the raw value, so the migration drops
+      // every token and forces a fresh login.
+      db.exec("DROP TABLE IF EXISTS auth_token");
+      db.exec(kCreateAuthToken);
+    }
+    db.exec("PRAGMA user_version=4");
     transaction.commit();
     return true;
   } catch (const SQLite::Exception& e) {

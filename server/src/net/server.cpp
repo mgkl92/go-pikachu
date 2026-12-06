@@ -2,6 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <chrono>
 #include <ctime>
 #include <optional>
 #include <span>
@@ -71,8 +72,13 @@ Server::Server(
     AccountStore* accounts,
     RoleStore* roles,
     const ZoneConfig* zones,
-    const Mailer* mailer
-) : accounts_(accounts), roles_(roles), zones_(zones), mailer_(mailer) {}
+    const Mailer* mailer,
+    int token_cleanup_seconds
+) : accounts_(accounts),
+    roles_(roles),
+    zones_(zones),
+    mailer_(mailer),
+    token_cleanup_seconds_(token_cleanup_seconds) {}
 
 Server::~Server() {
   Stop();
@@ -80,12 +86,16 @@ Server::~Server() {
 
 bool Server::Start(
     uint16_t port,
+    const std::string& bind_addr,
     std::string* err
 ) {
-  const tcp::Socket fd = tcp::Listen(port, err);
+  const tcp::Socket fd = tcp::Listen(port, bind_addr, err);
   if (fd == tcp::kInvalidSocket) return false;
   listen_fd_ = fd;
   port_ = port;
+  if (token_cleanup_seconds_ > 0) {
+    cleanup_thread_ = std::thread([this]() { RunTokenCleanup(); });
+  }
   return true;
 }
 
@@ -118,6 +128,21 @@ void Server::Stop() {
   if (listen_fd_ != tcp::kInvalidSocket) {
     tcp::Close(listen_fd_);
     listen_fd_ = tcp::kInvalidSocket;
+  }
+  if (cleanup_thread_.joinable()) cleanup_thread_.join();
+}
+
+void Server::RunTokenCleanup() {
+  int64_t remaining_ms = token_cleanup_seconds_ * 1000;
+  while (!stopping_.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    if (stopping_.load()) break;
+    remaining_ms -= 200;
+    if (remaining_ms > 0) continue;
+    remaining_ms = token_cleanup_seconds_ * 1000;
+
+    const int removed = accounts_->DeleteExpiredTokens(std::time(nullptr));
+    if (removed > 0) spdlog::info("[auth] removed {} expired tokens", removed);
   }
 }
 
@@ -627,6 +652,8 @@ void Server::OnAuthHeartbeat(
     *close_after_reply = true;
     if (code == AuthCode::kAccountDisabled) {
       *kick_after_reply = KickReason::kAccountBanned;
+    } else if (code == AuthCode::kAuthTokenRejected) {
+      *kick_after_reply = KickReason::kAuthTokenRevoked;
     }
     return;
   }

@@ -5,7 +5,7 @@
 // only the normal client protocol. There is no guest login and no server-side
 // test backdoor.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -21,6 +21,7 @@ const dbPath = path.join(dbDir, 'f1.db');
 const zonesPath = path.join(serverDir, 'config', 'zones.conf');
 const port = 12401;
 const migratePort = 12402;
+const migrateV3Port = 12403;
 const smtpPort = 12525;
 
 const Cmd = {
@@ -430,6 +431,10 @@ function startSmtpCapture() {
   });
 }
 
+function hashToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
 function findCode(data) {
   const match = /\b([0-9a-f]{32})\b/.exec(data);
   return match ? match[1] : null;
@@ -465,6 +470,7 @@ function startServer({ db = dbPath, listenPort = port } = {}) {
       '--mail-host', '127.0.0.1',
       '--mail-port', String(smtpPort),
       '--mail-from', 'noreply@pkq.test',
+      '--token-cleanup-seconds', '1',
     ],
     { cwd: serverDir, stdio: ['ignore', 'pipe', 'pipe'] },
   );
@@ -730,16 +736,80 @@ async function runMigrationTest() {
   await stopServer(migrationChild);
 
   const check = new DatabaseSync(file);
-  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 3, 'schema v3');
+  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 4, 'schema v4');
   assert.equal(countAccounts(check), 1, 'migrated database holds the new account');
   check.close();
-  console.log('   v2 database migrates to v3: ok');
+  console.log('   v2 database migrates to v4: ok');
+}
+
+// Version 3 stored bearer tokens in plaintext. The upgrade must drop them.
+function createV3Database(file) {
+  createV2Database(file);
+  const legacy = new DatabaseSync(file);
+  const now = Math.floor(Date.now() / 1000);
+  const accountUuid = crypto.randomBytes(16);
+  const identityUuid = crypto.randomBytes(16);
+  legacy.exec(`
+    CREATE TABLE account_verification(
+      kind INTEGER NOT NULL,
+      normalized TEXT NOT NULL,
+      secret_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      last_sent_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(kind, normalized));
+    PRAGMA user_version=3;
+  `);
+  legacy
+    .prepare('INSERT INTO account(uuid, status, created_at, last_login_at) VALUES (?, 0, ?, 0)')
+    .run(accountUuid, now);
+  legacy
+    .prepare(
+      'INSERT INTO account_identity(uuid, account_uuid, kind, normalized, verified_at) ' +
+        'VALUES (?, ?, 1, ?, ?)',
+    )
+    .run(identityUuid, accountUuid, 'v3@example.com', now);
+  legacy
+    .prepare('INSERT INTO account_credential(account_uuid, password_hash, updated_at) VALUES (?, ?, ?)')
+    .run(accountUuid, PasswdHashes.get('f1-password'), now);
+  const token = 'ab'.repeat(32);
+  legacy
+    .prepare('INSERT INTO auth_token(token, account_uuid, issued_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(token, accountUuid, now, now + 3600);
+  legacy.close();
+  return token;
+}
+
+async function runV3MigrationTest() {
+  const file = path.join(dbDir, 'migrate-v3.db');
+  const staleToken = createV3Database(file);
+
+  const migrationChild = startServer({ db: file, listenPort: migrateV3Port });
+  await waitForListen(migrationChild, migrateV3Port);
+
+  const probe = await Client.connect(migrateV3Port);
+  const reader = new Reader(await probe.request(Cmd.AuthResume, writeStr(staleToken)));
+  assert.equal(readCode(reader).code, AuthCode.AuthTokenRejected, 'plaintext token is invalidated');
+  probe.close();
+  await stopServer(migrationChild);
+
+  const check = new DatabaseSync(file);
+  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 4, 'schema v4');
+  assert.equal(
+    Number(check.prepare('SELECT count(*) AS n FROM auth_token').get().n),
+    0,
+    'plaintext tokens are dropped',
+  );
+  check.close();
+  console.log('   v3 database migrates to v4 and drops plaintext tokens: ok');
 }
 
 async function main() {
   assert.ok(fs.existsSync(exe), `build the server first (${exe})`);
   smtp = await startSmtpCapture();
   await runMigrationTest();
+  await runV3MigrationTest();
 
   for (const suffix of ['', '-wal', '-shm']) {
     fs.rmSync(dbPath + suffix, { force: true });
@@ -933,12 +1003,33 @@ async function main() {
   // though the session's cached deadline is still in the future.
   client = await Client.connect();
   const strong = await login(client, primary);
-  db.prepare('DELETE FROM auth_token WHERE token = ?').run(strong.token);
+  assert.equal(
+    Number(
+      db.prepare('SELECT count(*) AS n FROM auth_token WHERE token_hash = ?').get(strong.token).n,
+    ),
+    0,
+    'raw bearer token is not stored',
+  );
+  assert.equal(
+    Number(
+      db
+        .prepare('SELECT count(*) AS n FROM auth_token WHERE token_hash = ?')
+        .get(hashToken(strong.token)).n,
+    ),
+    1,
+    'token digest is stored',
+  );
+  db.prepare('DELETE FROM auth_token WHERE token_hash = ?').run(hashToken(strong.token));
   {
     const reader = new Reader(await client.request(Cmd.AuthHeartbeat));
     const { code, ok } = readCode(reader);
     assert.equal(code, AuthCode.AuthTokenRejected, 'heartbeat notices a revoked auth token');
     assert.equal(ok, 0);
+  }
+  {
+    const kick = await client.readFrame(2000);
+    assert.equal(kick.cmd, Cmd.AuthKick, 'revoked token kicks the socket');
+    assert.equal(new Reader(kick.payload).u16(), 4, 'kick reason is token revoked');
   }
   client.close();
   console.log('   revoked auth token detected by heartbeat: ok');
@@ -947,7 +1038,10 @@ async function main() {
   client = await Client.connect();
   const expiring = await login(client, primary);
   const past = Math.floor(Date.now() / 1000) - 1;
-  db.prepare('UPDATE auth_token SET expires_at = ? WHERE token = ?').run(past, expiring.token);
+  db.prepare('UPDATE auth_token SET expires_at = ? WHERE token_hash = ?').run(
+    past,
+    hashToken(expiring.token),
+  );
   {
     const probe = await Client.connect();
     const reader = new Reader(await probe.request(Cmd.AuthResume, writeStr(expiring.token)));
@@ -958,6 +1052,57 @@ async function main() {
   }
   client.close();
   console.log('   expired auth token rejected: ok');
+
+  // The periodic task removes tokens nobody asked about.
+  {
+    const probe = await Client.connect();
+    const stale = await login(probe, primary);
+    db.prepare('UPDATE auth_token SET expires_at = ? WHERE token_hash = ?').run(
+      Math.floor(Date.now() / 1000) - 1,
+      hashToken(stale.token),
+    );
+    let remaining = 1;
+    for (let i = 0; i < 40 && remaining > 0; ++i) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      remaining = Number(
+        db
+          .prepare('SELECT count(*) AS n FROM auth_token WHERE token_hash = ?')
+          .get(hashToken(stale.token)).n,
+      );
+    }
+    assert.equal(remaining, 0, 'expired token is removed by the periodic task');
+    probe.close();
+  }
+  console.log('   periodic expired-token cleanup: ok');
+
+  // Operator revoke from a second process reaches the online socket as a kick.
+  {
+    const target = seedAccount({
+      email: 'admin-revoke@example.com',
+      passwd: 'f1-password',
+      roleName: null,
+    });
+    const probe = await Client.connect();
+    await login(probe, target);
+    const revoke = spawnSync(
+      exe,
+      [
+        '--db', dbPath,
+        '--log-file', path.join(dbDir, 'admin.log'),
+        '--revoke-account', target.accountUuid.toString('hex'),
+      ],
+      { cwd: serverDir, encoding: 'utf8' },
+    );
+    assert.equal(revoke.status, 0, revoke.stderr);
+    assert.match(revoke.stdout, /revoked 1 token/, 'operator revoke removed the token');
+    const reader = new Reader(await probe.request(Cmd.AuthHeartbeat));
+    assert.equal(readCode(reader).code, AuthCode.AuthTokenRejected, 'revoked token is refused');
+    const kick = await probe.readFrame(2000);
+    assert.equal(kick.cmd, Cmd.AuthKick, 'revoked socket is kicked');
+    assert.equal(new Reader(kick.payload).u16(), 4, 'kick reason is token revoked');
+    probe.close();
+  }
+  console.log('   operator revoke kicks the online socket: ok');
 
   console.log('-- F1: registration');
   const accountsBefore = countAccounts(db);
@@ -1153,8 +1298,8 @@ async function main() {
     });
     const token = crypto.randomBytes(32).toString('hex');
     const now = Math.floor(Date.now() / 1000);
-    db.prepare('INSERT INTO auth_token(token, account_uuid, issued_at, expires_at) VALUES (?, ?, ?, ?)')
-      .run(token, unverified.accountUuid, now, now + 3600);
+    db.prepare('INSERT INTO auth_token(token_hash, account_uuid, issued_at, expires_at) VALUES (?, ?, ?, ?)')
+      .run(hashToken(token), unverified.accountUuid, now, now + 3600);
     const probe = await Client.connect();
     const reader = new Reader(await probe.request(Cmd.AuthResume, writeStr(token)));
     assert.equal(readCode(reader).code, AuthCode.IdentityNotVerified, 'unverified resume is refused');
