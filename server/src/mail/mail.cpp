@@ -55,6 +55,18 @@ bool Mailer::SendAlreadyRegistered(
   return Send(to, "Your account already exists", body, err);
 }
 
+bool Mailer::SendPasswdResetCode(
+    std::string_view to,
+    std::string_view code,
+    int64_t expires_at,
+    std::string* err
+) const {
+  const std::string body = "Your password reset code is " + std::string(code) +
+                           ".\nIt expires at " + FormatUtc(expires_at) +
+                           " UTC. If you did not ask to reset it, ignore this mail.\n";
+  return Send(to, "Your password reset code", body, err);
+}
+
 bool Mailer::Send(
     std::string_view to,
     std::string_view subject,

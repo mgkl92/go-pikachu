@@ -32,6 +32,12 @@ constexpr int kRegisterEmailLimit = 10;
 constexpr int64_t kRegisterWindowSeconds = 600;
 constexpr int kResumeIpLimit = 60;
 constexpr int64_t kResumeWindowSeconds = 300;
+constexpr int kPasswdIpLimit = 30;
+constexpr int kPasswdAccountLimit = 10;
+constexpr int64_t kPasswdWindowSeconds = 300;
+constexpr int kResetIpLimit = 30;
+constexpr int kResetEmailLimit = 10;
+constexpr int64_t kResetWindowSeconds = 600;
 
 std::string PeerIp(
     const std::string& peer
@@ -323,6 +329,15 @@ Server::DispatchResult Server::Dispatch(
     case kCmdAuthRegisterVerify:
       OnAuthRegisterVerify(session, &in, out);
       break;
+    case kCmdAuthPasswdChange:
+      OnAuthPasswdChange(session, &in, out, close_after_reply);
+      break;
+    case kCmdAuthPasswdResetRequest:
+      OnAuthPasswdResetRequest(session, &in, out);
+      break;
+    case kCmdAuthPasswdResetVerify:
+      OnAuthPasswdResetVerify(session, &in, out);
+      break;
     case kCmdZoneList:
       OnZoneList(session, &in, out);
       break;
@@ -580,6 +595,151 @@ void Server::OnAuthRegisterVerify(
   out->U64(static_cast<uint64_t>(auth_token.expires_at));
   out->U64(static_cast<uint64_t>(now));
   spdlog::info("[auth] register {}", auth_token.account_uuid.ToHex());
+}
+
+void Server::OnAuthPasswdChange(
+    const std::shared_ptr<Session>& session,
+    Reader* in,
+    Writer* out,
+    bool* close_after_reply
+) {
+  if (session->state == SessionState::kAnonymous) {
+    WriteAuthCode(out, AuthCode::kAuthTokenRejected);
+    *close_after_reply = true;
+    return;
+  }
+
+  std::string current_passwd;
+  std::string new_passwd;
+  if (!in->Str(&current_passwd) || !in->Str(&new_passwd)) {
+    WriteAuthCode(out, AuthCode::kBadRequest);
+    return;
+  }
+
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (!rate_limiter_.Allow(
+          "passwd:ip:" + PeerIp(session->peer), kPasswdIpLimit, kPasswdWindowSeconds, now
+      ) ||
+      !rate_limiter_.Allow(
+          "passwd:account:" + session->account_uuid.ToHex(),
+          kPasswdAccountLimit,
+          kPasswdWindowSeconds,
+          now
+      )) {
+    WriteAuthCode(out, AuthCode::kRateLimited);
+    return;
+  }
+
+  const AuthCode code = accounts_->ChangePasswd(
+      session->account_uuid, current_passwd, new_passwd, now
+  );
+  WriteAuthCode(out, code);
+  if (code != AuthCode::kOk) return;
+
+  // Every token is gone; this socket closes and the client logs in again.
+  registry_.Remove(session);
+  session->state = SessionState::kClosing;
+  session->token.clear();
+  *close_after_reply = true;
+  spdlog::info("[auth] passwd changed {}", session->account_uuid.ToHex());
+}
+
+void Server::OnAuthPasswdResetRequest(
+    const std::shared_ptr<Session>& session,
+    Reader* in,
+    Writer* out
+) {
+  if (session->state != SessionState::kAnonymous) {
+    WriteAuthCode(out, AuthCode::kAlreadyAuthenticated);
+    return;
+  }
+
+  std::string email;
+  if (!in->Str(&email)) {
+    WriteAuthCode(out, AuthCode::kBadRequest);
+    return;
+  }
+  if (mailer_ == nullptr || !mailer_->enabled()) {
+    WriteAuthCode(out, AuthCode::kMailUnavailable);
+    return;
+  }
+
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (!rate_limiter_.Allow(
+          "reset:ip:" + PeerIp(session->peer), kResetIpLimit, kResetWindowSeconds, now
+      )) {
+    WriteAuthCode(out, AuthCode::kRateLimited);
+    return;
+  }
+
+  RegistrationTicket ticket;
+  bool send_code = false;
+  const AuthCode code = accounts_->BeginPasswdReset(email, now, &ticket, &send_code);
+  if (code != AuthCode::kOk) {
+    WriteAuthCode(out, code);
+    return;
+  }
+
+  // An unknown identity answers kOk and gets no mail, matching registration's
+  // refusal to disclose whether an address exists.
+  if (send_code) {
+    std::string mail_error;
+    if (!mailer_->SendPasswdResetCode(
+            ticket.email, ticket.code, ticket.expires_at, &mail_error
+        )) {
+      accounts_->CancelPasswdReset(ticket.email);
+      spdlog::error("[auth] reset mail failed: {}", mail_error);
+      WriteAuthCode(out, AuthCode::kMailUnavailable);
+      return;
+    }
+  }
+
+  WriteAuthCode(out, AuthCode::kOk);
+  spdlog::info("[auth] passwd reset request accepted");
+}
+
+void Server::OnAuthPasswdResetVerify(
+    const std::shared_ptr<Session>& session,
+    Reader* in,
+    Writer* out
+) {
+  if (session->state != SessionState::kAnonymous) {
+    WriteAuthCode(out, AuthCode::kAlreadyAuthenticated);
+    return;
+  }
+
+  std::string email;
+  std::string code_text;
+  std::string new_passwd;
+  if (!in->Str(&email) || !in->Str(&code_text) || !in->Str(&new_passwd)) {
+    WriteAuthCode(out, AuthCode::kBadRequest);
+    return;
+  }
+
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (!rate_limiter_.Allow(
+          "reset:ip:" + PeerIp(session->peer), kResetIpLimit, kResetWindowSeconds, now
+      )) {
+    WriteAuthCode(out, AuthCode::kRateLimited);
+    return;
+  }
+  const std::string normalized = NormalizeIdentityEmail(email);
+  if (!normalized.empty() &&
+      !rate_limiter_.Allow(
+          "reset:email:" + normalized, kResetEmailLimit, kResetWindowSeconds, now
+      )) {
+    WriteAuthCode(out, AuthCode::kRateLimited);
+    return;
+  }
+
+  const AuthCode code =
+      accounts_->CompletePasswdReset(email, code_text, new_passwd, now);
+  WriteAuthCode(out, code);
+  if (code == AuthCode::kOk) {
+    spdlog::info("[auth] passwd reset completed");
+  } else if (code != AuthCode::kVerificationInvalid) {
+    spdlog::warn("[auth] passwd reset refused ({})", static_cast<int>(code));
+  }
 }
 
 void Server::OnAuthResume(

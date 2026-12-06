@@ -39,6 +39,13 @@ class Mailer {
       std::string* err
   ) const;
 
+  bool SendPasswdResetCode(
+      std::string_view to,
+      std::string_view code,
+      int64_t expires_at,
+      std::string* err
+  ) const;
+
  private:
   bool Send(
       std::string_view to,

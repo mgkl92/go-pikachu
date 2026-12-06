@@ -65,12 +65,19 @@ v3, with a tested upgrade from v2 and from a fresh database.
   and is bound with `--bind 127.0.0.1`. `server/README.md` documents the Caddy
   example and the cleartext rule for the SMTP relay.
 
-## Phase 4 — passwd lifecycle
+## Phase 4 — passwd lifecycle (done)
 
-- Change passwd for an authenticated session: verify the current one, validate
-  the new one, rehash, revoke all tokens, require a fresh login.
-- Forgot/reset: request a code by email, verify it, set a new passwd, revoke all
-  tokens. Same mail, code policy, and enumeration rules as registration.
+- Change passwd for an authenticated session: `0x7E21` verifies the current
+  one, validates the new one, rehashes, deletes every token, and closes the
+  socket; the client must log in again.
+- Forgot/reset: `0x7E23` requests a code by email, `0x7E25` verifies it and sets
+  a new passwd, then deletes every token. Reset rows live in
+  `account_verification` under `kind = 2`, so they share the TTL, cooldown, and
+  attempt limits with registration while remaining independent of them.
+- Enumeration rules match registration: an unknown address gets `kOk` and no
+  mail; codes are single use and hashed at rest.
+- Change and reset apply the passwd policy (8..128 bytes) before hashing and
+  are limited per IP and per account/address.
 
 ## Phase 5 — session observability
 

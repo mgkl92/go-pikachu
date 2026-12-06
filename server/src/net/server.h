@@ -102,6 +102,22 @@ class Server {
       Reader* in,
       Writer* out
   );
+  void OnAuthPasswdChange(
+      const std::shared_ptr<Session>& session,
+      Reader* in,
+      Writer* out,
+      bool* close_after_reply
+  );
+  void OnAuthPasswdResetRequest(
+      const std::shared_ptr<Session>& session,
+      Reader* in,
+      Writer* out
+  );
+  void OnAuthPasswdResetVerify(
+      const std::shared_ptr<Session>& session,
+      Reader* in,
+      Writer* out
+  );
   void OnAuthResume(
       const std::shared_ptr<Session>& session,
       Reader* in,

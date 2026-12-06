@@ -39,11 +39,13 @@ file is `logs/pkq-ng.log`; override it with `--log-file`.
   an unknown email still spends the same Argon2 work, so timing does not reveal
   whether the address is registered; a login whose stored hash uses older
   parameters is rehashed on success;
-- login, registration, and resume are rate limited per process: 30 login
-  attempts per IP and 10 per identity in 5 minutes, 30 registration requests
-  per IP in 10 minutes (verify counts the same key, plus 10 per identity), and
-  60 resumes per IP in 5 minutes. The limiter runs before Argon2. State is
-  in-memory, so a restart clears every window;
+- login, registration, resume, and passwd are rate limited per process: 30
+  login attempts per IP and 10 per identity in 5 minutes, 30 registration
+  requests per IP in 10 minutes (verify counts the same key, plus 10 per
+  identity), 60 resumes per IP in 5 minutes, passwd change 30 per IP and 10 per
+  account in 5 minutes, and reset 30 per IP and 10 per address in 10 minutes.
+  The limiter runs before Argon2. State is in-memory, so a restart clears every
+  window;
 - one email identity maps to one account; email is normalized (trim + lowercase);
 - an auth token is fixed at `issued_at + 30 days`; resume rotates the token but
   keeps the same deadline; heartbeat never extends it;
@@ -56,6 +58,10 @@ file is `logs/pkq-ng.log`; override it with `--log-file`.
   expired token with reason 4, and a disabled or unverified identity loses its
   token;
 - a socket already authenticated cannot login/resume/register again;
+- passwd change (`0x7E21`) needs an authenticated socket, deletes every token,
+  and closes it, so the client logs in again; reset (`0x7E23`/`0x7E25`) works
+  from an anonymous one and also revokes every token. An unknown address gets
+  the same reply as a known one and no mail;
 - zones come from `config/zones.conf`; one role per `(account, zone)`;
 - role names are display-only: not unique, case-sensitive, never used for lookup;
 - no zone selected allows only auth/zone commands; no role allows naming/zone
@@ -85,6 +91,9 @@ server push (kick). Strings are `[u16 BE length][utf8 bytes]`.
 | `0x7E0F` kick | server push: `[u16 reason]` |
 | `0x7E11` register request | done: `[str email]` → `[u16 code][u8 ok]`, mails one code |
 | `0x7E13` register verify | done: `[str email][str code][str passwd]` → `[u16 code][u8 ok][str token][u64 expires_at][u64 now]` |
+| `0x7E21` passwd change | done: `[str current][str new]` → `[u16 code][u8 ok]`, revokes tokens, closes |
+| `0x7E23` passwd reset request | done: `[str email]` → `[u16 code][u8 ok]`, mails one code when the address exists |
+| `0x7E25` passwd reset verify | done: `[str email][str code][str new]` → `[u16 code][u8 ok]` |
 | `0x7F01` zone list | done (role summary per zone) |
 | `0x7F03` zone select | done (in-game or naming) |
 | `0x7F05` zone exit | done (back to zone list, keeps auth token) |
@@ -96,7 +105,7 @@ module; see `src/account/account.h`, `src/wire/commands.h`.
 
 ## Storage
 
-SQLite (`third_party/sqlite` amalgamation through SQLiteCpp). One connection,
+SQLite (amalgamation fetched by CMake, through SQLiteCpp). One connection,
 one mutex: SQLiteCpp does not support serialized mode, so a store holds
 `Database::mutex()` across read-then-write sequences and transactions.
 

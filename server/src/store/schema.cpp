@@ -55,9 +55,10 @@ constexpr const char* kCreateAuthToken =
     "  issued_at INTEGER NOT NULL,"
     "  expires_at INTEGER NOT NULL)";
 
-// One pending registration per identity. `secret_hash` is a BLAKE2b digest of
-// the mailed code; an empty hash marks a cooldown row for an identity that
-// already exists. `attempts` bounds wrong-code guessing.
+// One pending verification per identity and kind (1 = registration, 2 =
+// passwd reset). `secret_hash` is a BLAKE2b digest of the mailed code; an empty
+// hash marks a cooldown row for an address whose existence must stay hidden.
+// `attempts` bounds wrong-code guessing.
 constexpr const char* kCreateVerification =
     "CREATE TABLE account_verification("
     "  kind INTEGER NOT NULL,"

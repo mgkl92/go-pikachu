@@ -106,6 +106,33 @@ class AccountStore {
       AuthToken* auth_token
   );
 
+  // Verifies the current passwd and replaces it, revoking every token. The
+  // caller closes the session; a fresh login is required.
+  AuthCode ChangePasswd(
+      const Uuid& account_uuid,
+      std::string_view current_passwd,
+      std::string_view new_passwd,
+      int64_t now
+  );
+
+  // Password reset reuses the registration verification rows under a separate
+  // kind. An unknown identity still answers kOk and mails nothing.
+  AuthCode BeginPasswdReset(
+      std::string_view email,
+      int64_t now,
+      RegistrationTicket* ticket,
+      bool* send_code
+  );
+  void CancelPasswdReset(
+      std::string_view email
+  );
+  AuthCode CompletePasswdReset(
+      std::string_view email,
+      std::string_view code,
+      std::string_view new_passwd,
+      int64_t now
+  );
+
   AuthCode Heartbeat(
       std::string_view token,
       int64_t now,
@@ -135,10 +162,28 @@ class AccountStore {
   static constexpr size_t kMaxPasswdBytes = 128;
 
  private:
+  bool IdentityExists(
+      const std::string& normalized
+  );
+  AuthCode StageVerification(
+      int kind,
+      const std::string& normalized,
+      bool issue_code,
+      int64_t now,
+      RegistrationTicket* ticket
+  );
+  AuthCode CheckPending(
+      int kind,
+      const std::string& normalized,
+      std::string_view code,
+      int64_t now
+  );
   void DeleteVerification(
+      int kind,
       const std::string& normalized
   );
   void RecordFailedAttempt(
+      int kind,
       const std::string& normalized
   );
 

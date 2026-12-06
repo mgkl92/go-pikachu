@@ -32,6 +32,9 @@ const Cmd = {
   AuthKick: 0x7e0f,
   AuthRegisterRequest: 0x7e11,
   AuthRegisterVerify: 0x7e13,
+  AuthPasswdChange: 0x7e21,
+  AuthPasswdResetRequest: 0x7e23,
+  AuthPasswdResetVerify: 0x7e25,
   ZoneList: 0x7f01,
   ZoneSelect: 0x7f03,
   ZoneExit: 0x7f05,
@@ -672,6 +675,29 @@ async function registerVerify(client, email, code, passwd) {
   }
   assert.equal(reader.remaining, 0, 'register verify reply has no trailing bytes');
   return result;
+}
+
+async function passwdChange(client, currentPasswd, newPasswd) {
+  const payload = Buffer.concat([writeStr(currentPasswd), writeStr(newPasswd)]);
+  const reader = new Reader(await client.request(Cmd.AuthPasswdChange, payload));
+  const { code, ok } = readCode(reader);
+  assert.equal(reader.remaining, 0, 'passwd change reply has no trailing bytes');
+  return { code, ok };
+}
+
+async function passwdResetRequest(client, email) {
+  const reader = new Reader(await client.request(Cmd.AuthPasswdResetRequest, writeStr(email)));
+  const { code, ok } = readCode(reader);
+  assert.equal(reader.remaining, 0, 'reset request reply has no trailing bytes');
+  return { code, ok };
+}
+
+async function passwdResetVerify(client, email, code, newPasswd) {
+  const payload = Buffer.concat([writeStr(email), writeStr(code), writeStr(newPasswd)]);
+  const reader = new Reader(await client.request(Cmd.AuthPasswdResetVerify, payload));
+  const { code: resultCode, ok } = readCode(reader);
+  assert.equal(reader.remaining, 0, 'reset verify reply has no trailing bytes');
+  return { code: resultCode, ok };
 }
 
 // Version 2 is the schema this repository shipped before the registration
@@ -1381,6 +1407,137 @@ async function main() {
     probe.close();
   }
   console.log('   per-identity and per-IP login limits: ok');
+
+  // Throttling exhausted the per-process login limiter, so the passwd tests
+  // restart the server instead of faking a fresh source address.
+  await stopServer(child);
+  child = startServer();
+  await waitForListen(child);
+
+  console.log('-- F1: passwd lifecycle');
+  {
+    const changer = seedAccount({
+      email: 'changer@example.com',
+      passwd: 'f1-password',
+      roleName: null,
+    });
+    const probe = await Client.connect();
+    const before = await login(probe, changer);
+
+    let reply = await passwdChange(probe, 'wrong-passwd', 'changed-passwd');
+    assert.equal(reply.code, AuthCode.BadCredentials, 'wrong current passwd refused');
+
+    reply = await passwdChange(probe, changer.passwd, 'short');
+    assert.equal(reply.code, AuthCode.PasswdPolicy, 'weak new passwd refused');
+
+    reply = await passwdChange(probe, changer.passwd, 'changed-passwd');
+    assert.equal(reply.code, AuthCode.Ok, 'passwd changed');
+    assert.equal(reply.ok, 1);
+    probe.close();
+
+    // The reply revokes every token, so the pre-change token cannot resume.
+    const resumeProbe = await Client.connect();
+    const resumed = new Reader(await resumeProbe.request(Cmd.AuthResume, writeStr(before.token)));
+    assert.equal(readCode(resumed).code, AuthCode.AuthTokenRejected, 'change revoked the token');
+    resumeProbe.close();
+
+    const stale = await Client.connect();
+    reply = await loginRaw(stale, changer.email, changer.passwd);
+    assert.equal(reply.code, AuthCode.BadCredentials, 'old passwd refused');
+    stale.close();
+
+    const fresh = await Client.connect();
+    await login(fresh, { email: changer.email, passwd: 'changed-passwd' });
+    fresh.close();
+    console.log('   change: wrong current / policy / revoke / re-login: ok');
+  }
+
+  {
+    const target = seedAccount({
+      email: 'reset@example.com',
+      passwd: 'f1-password',
+      roleName: null,
+    });
+    const online = await Client.connect();
+    await login(online, target);
+
+    const mailBefore = smtp.messages.length;
+    const probe = await Client.connect();
+    let reply = await passwdResetRequest(probe, 'Reset@Example.com');
+    assert.equal(reply.code, AuthCode.Ok, 'reset request accepted');
+    assert.equal(smtp.messages.length, mailBefore + 1, 'one reset mail');
+    assert.match(smtp.messages[mailBefore].data, /password reset/i, 'mail names the flow');
+    const resetCode = extractCode(smtp.messages[mailBefore].data);
+
+    // An unknown address gets the same answer and no mail.
+    reply = await passwdResetRequest(probe, 'nobody@example.com');
+    assert.equal(reply.code, AuthCode.Ok, 'unknown address looks identical');
+    assert.equal(smtp.messages.length, mailBefore + 1, 'unknown address gets no mail');
+
+    reply = await passwdResetVerify(probe, target.email, '0'.repeat(32), 'reset-passwd');
+    assert.equal(reply.code, AuthCode.VerificationInvalid, 'wrong reset code refused');
+    reply = await passwdResetVerify(probe, target.email, resetCode, 'short');
+    assert.equal(reply.code, AuthCode.PasswdPolicy, 'weak reset passwd refused');
+
+    reply = await passwdResetVerify(probe, target.email, resetCode, 'reset-passwd');
+    assert.equal(reply.code, AuthCode.Ok, 'reset completed');
+    assert.equal(reply.ok, 1);
+    probe.close();
+
+    const replay = await Client.connect();
+    reply = await passwdResetVerify(replay, target.email, resetCode, 'reset-passwd');
+    assert.equal(reply.code, AuthCode.VerificationInvalid, 'reset code is single use');
+    replay.close();
+
+    // The reset revoked the token of the socket that was already online.
+    const beat = new Reader(await online.request(Cmd.AuthHeartbeat));
+    assert.equal(readCode(beat).code, AuthCode.AuthTokenRejected, 'heartbeat refused');
+    const kick = await online.readFrame(2000);
+    assert.equal(kick.cmd, Cmd.AuthKick, 'reset kick arrives');
+    assert.equal(new Reader(kick.payload).u16(), 4, 'kick says token revoked');
+    online.close();
+
+    const stale = await Client.connect();
+    reply = await loginRaw(stale, target.email, target.passwd);
+    assert.equal(reply.code, AuthCode.BadCredentials, 'pre-reset passwd refused');
+    stale.close();
+
+    const fresh = await Client.connect();
+    await login(fresh, { email: target.email, passwd: 'reset-passwd' });
+    fresh.close();
+    console.log('   reset: unknown address / code / single use / revoke: ok');
+  }
+
+  {
+    const target = seedAccount({
+      email: 'reset-expired@example.com',
+      passwd: 'f1-password',
+      roleName: null,
+    });
+    const probe = await Client.connect();
+    let reply = await passwdResetRequest(probe, target.email);
+    assert.equal(reply.code, AuthCode.Ok, 'reset request accepted');
+    const expiredCode = extractCode(smtp.messages.at(-1).data);
+
+    db.prepare(
+      'UPDATE account_verification SET expires_at = ? WHERE kind = 2 AND normalized = ?',
+    ).run(Math.floor(Date.now() / 1000) - 1, target.email);
+    reply = await passwdResetVerify(probe, target.email, expiredCode, 'reset-passwd');
+    assert.equal(reply.code, AuthCode.VerificationInvalid, 'expired reset code refused');
+    assert.equal(
+      Number(
+        db
+          .prepare(
+            'SELECT count(*) AS n FROM account_verification WHERE kind = 2 AND normalized = ?',
+          )
+          .get(target.email).n,
+      ),
+      0,
+      'expired reset row removed',
+    );
+    probe.close();
+    console.log('   reset: expired code refused and pruned: ok');
+  }
 
   db.close();
   await stopServer(child);

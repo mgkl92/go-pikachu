@@ -11,6 +11,8 @@ namespace mgkl {
 namespace {
 
 constexpr int kIdentityKindEmail = 1;
+constexpr int kVerificationKindRegistration = 1;
+constexpr int kVerificationKindReset = 2;
 constexpr int kAccountActive = 0;
 constexpr size_t kAuthTokenBytes = 32;
 constexpr size_t kVerificationCodeBytes = 16;
@@ -298,6 +300,80 @@ AuthCode AccountStore::IssueToken(
   return AuthCode::kOk;
 }
 
+bool AccountStore::IdentityExists(
+    const std::string& normalized
+) {
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Statement query(
+        db_->db(), "SELECT 1 FROM account_identity WHERE kind = ? AND normalized = ?"
+    );
+    query.bind(1, kIdentityKindEmail);
+    query.bind(2, normalized);
+    return query.executeStep();
+  } catch (const SQLite::Exception&) {
+    return false;
+  }
+}
+
+AuthCode AccountStore::StageVerification(
+    int kind,
+    const std::string& normalized,
+    bool issue_code,
+    int64_t now,
+    RegistrationTicket* ticket
+) {
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Database& db = db_->db();
+
+    int64_t last_sent_at = 0;
+    {
+      SQLite::Statement query(
+          db, "SELECT last_sent_at FROM account_verification WHERE kind = ? AND normalized = ?"
+      );
+      query.bind(1, kind);
+      query.bind(2, normalized);
+      if (query.executeStep()) last_sent_at = query.getColumn(0).getInt64();
+    }
+    if (last_sent_at > 0 && now - last_sent_at < kVerificationCooldownSeconds) {
+      return AuthCode::kRateLimited;
+    }
+
+    std::string code;
+    std::string secret_hash;
+    int64_t expires_at = 0;
+    if (issue_code) {
+      code = GenVerificationCode();
+      secret_hash = HashVerificationCode(code);
+      expires_at = now + kVerificationLifetimeSeconds;
+    }
+
+    // A row without a digest only carries the cooldown: it is written for an
+    // email that already has an account (registration) or has none (reset).
+    SQLite::Statement replace(
+        db,
+        "INSERT OR REPLACE INTO account_verification"
+        "(kind, normalized, secret_hash, created_at, expires_at, last_sent_at, attempts) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0)"
+    );
+    replace.bind(1, kind);
+    replace.bind(2, normalized);
+    replace.bind(3, secret_hash);
+    replace.bind(4, now);
+    replace.bind(5, expires_at);
+    replace.bind(6, now);
+    replace.exec();
+
+    ticket->email = normalized;
+    ticket->code = code;
+    ticket->expires_at = expires_at;
+    return AuthCode::kOk;
+  } catch (const SQLite::Exception&) {
+    return AuthCode::kStorageFailed;
+  }
+}
+
 AuthCode AccountStore::BeginRegistration(
     std::string_view email,
     int64_t now,
@@ -307,75 +383,33 @@ AuthCode AccountStore::BeginRegistration(
   const std::string normalized = NormalizeEmail(email);
   if (normalized.empty()) return AuthCode::kBadRequest;
 
-  try {
-    std::lock_guard<std::mutex> lock(db_->mutex());
-    SQLite::Database& db = db_->db();
+  const bool exists = IdentityExists(normalized);
+  const AuthCode code = StageVerification(
+      kVerificationKindRegistration, normalized, !exists, now, ticket
+  );
+  if (code != AuthCode::kOk) return code;
 
-    bool identity_exists = false;
-    {
-      SQLite::Statement query(
-          db, "SELECT 1 FROM account_identity WHERE kind = ? AND normalized = ?"
-      );
-      query.bind(1, kIdentityKindEmail);
-      query.bind(2, normalized);
-      identity_exists = query.executeStep();
-    }
+  *start = ticket->code.empty() ? RegistrationStart::kAlreadyRegistered
+                                : RegistrationStart::kCodeIssued;
+  return AuthCode::kOk;
+}
 
-    int64_t last_sent_at = 0;
-    {
-      SQLite::Statement query(
-          db,
-          "SELECT last_sent_at FROM account_verification WHERE kind = ? AND normalized = ?"
-      );
-      query.bind(1, kIdentityKindEmail);
-      query.bind(2, normalized);
-      if (query.executeStep()) last_sent_at = query.getColumn(0).getInt64();
-    }
-    if (last_sent_at > 0 && now - last_sent_at < kVerificationCooldownSeconds) {
-      return AuthCode::kRateLimited;
-    }
+AuthCode AccountStore::BeginPasswdReset(
+    std::string_view email,
+    int64_t now,
+    RegistrationTicket* ticket,
+    bool* send_code
+) {
+  const std::string normalized = NormalizeEmail(email);
+  if (normalized.empty()) return AuthCode::kBadRequest;
 
-    SQLite::Statement replace(
-        db,
-        "INSERT OR REPLACE INTO account_verification"
-        "(kind, normalized, secret_hash, created_at, expires_at, last_sent_at, attempts) "
-        "VALUES (?, ?, ?, ?, ?, ?, 0)"
-    );
-    replace.bind(1, kIdentityKindEmail);
-    replace.bind(2, normalized);
+  const bool exists = IdentityExists(normalized);
+  const AuthCode code =
+      StageVerification(kVerificationKindReset, normalized, exists, now, ticket);
+  if (code != AuthCode::kOk) return code;
 
-    if (identity_exists) {
-      // No code for an existing identity, but keep the row so the notice mail
-      // shares the resend cooldown with real registrations.
-      replace.bind(3, std::string());
-      replace.bind(4, now);
-      replace.bind(5, static_cast<int64_t>(0));
-      replace.bind(6, now);
-      replace.exec();
-
-      ticket->email = normalized;
-      ticket->code.clear();
-      ticket->expires_at = 0;
-      *start = RegistrationStart::kAlreadyRegistered;
-      return AuthCode::kOk;
-    }
-
-    const std::string code = GenVerificationCode();
-    const int64_t expires_at = now + kVerificationLifetimeSeconds;
-    replace.bind(3, HashVerificationCode(code));
-    replace.bind(4, now);
-    replace.bind(5, expires_at);
-    replace.bind(6, now);
-    replace.exec();
-
-    ticket->email = normalized;
-    ticket->code = code;
-    ticket->expires_at = expires_at;
-    *start = RegistrationStart::kCodeIssued;
-    return AuthCode::kOk;
-  } catch (const SQLite::Exception&) {
-    return AuthCode::kStorageFailed;
-  }
+  *send_code = exists;
+  return AuthCode::kOk;
 }
 
 void AccountStore::CancelRegistration(
@@ -383,7 +417,55 @@ void AccountStore::CancelRegistration(
 ) {
   const std::string normalized = NormalizeEmail(email);
   if (normalized.empty()) return;
-  DeleteVerification(normalized);
+  DeleteVerification(kVerificationKindRegistration, normalized);
+}
+
+void AccountStore::CancelPasswdReset(
+    std::string_view email
+) {
+  const std::string normalized = NormalizeEmail(email);
+  if (normalized.empty()) return;
+  DeleteVerification(kVerificationKindReset, normalized);
+}
+
+AuthCode AccountStore::CheckPending(
+    int kind,
+    const std::string& normalized,
+    std::string_view code,
+    int64_t now
+) {
+  std::string secret_hash;
+  int64_t expires_at = 0;
+  int attempts = 0;
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Statement query(
+        db_->db(),
+        "SELECT secret_hash, expires_at, attempts FROM account_verification "
+        "WHERE kind = ? AND normalized = ?"
+    );
+    query.bind(1, kind);
+    query.bind(2, normalized);
+    if (!query.executeStep()) return AuthCode::kVerificationInvalid;
+    secret_hash = query.getColumn(0).getString();
+    expires_at = query.getColumn(1).getInt64();
+    attempts = query.getColumn(2).getInt();
+  } catch (const SQLite::Exception&) {
+    return AuthCode::kStorageFailed;
+  }
+
+  if (secret_hash.size() != kVerificationHashHexBytes) return AuthCode::kVerificationInvalid;
+  if (expires_at <= now || attempts >= kVerificationMaxAttempts) {
+    DeleteVerification(kind, normalized);
+    return AuthCode::kVerificationInvalid;
+  }
+
+  const std::string presented = HashVerificationCode(code);
+  if (sodium_memcmp(presented.data(), secret_hash.data(), presented.size()) != 0) {
+    RecordFailedAttempt(kind, normalized);
+    return AuthCode::kVerificationInvalid;
+  }
+  return AuthCode::kOk;
 }
 
 AuthCode AccountStore::CompleteRegistration(
@@ -398,38 +480,8 @@ AuthCode AccountStore::CompleteRegistration(
   if (code.size() > kVerificationCodeMaxBytes) return AuthCode::kVerificationInvalid;
   if (!IsAcceptablePasswd(passwd)) return AuthCode::kPasswdPolicy;
 
-  std::string secret_hash;
-  int64_t expires_at = 0;
-  int attempts = 0;
-  try {
-    std::lock_guard<std::mutex> lock(db_->mutex());
-    SQLite::Statement query(
-        db_->db(),
-        "SELECT secret_hash, expires_at, attempts FROM account_verification "
-        "WHERE kind = ? AND normalized = ?"
-    );
-    query.bind(1, kIdentityKindEmail);
-    query.bind(2, normalized);
-    if (!query.executeStep()) return AuthCode::kVerificationInvalid;
-    secret_hash = query.getColumn(0).getString();
-    expires_at = query.getColumn(1).getInt64();
-    attempts = query.getColumn(2).getInt();
-  } catch (const SQLite::Exception&) {
-    return AuthCode::kStorageFailed;
-  }
-
-  // An existing-account row has an empty hash; it only carries the cooldown.
-  if (secret_hash.size() != kVerificationHashHexBytes) return AuthCode::kVerificationInvalid;
-  if (expires_at <= now || attempts >= kVerificationMaxAttempts) {
-    DeleteVerification(normalized);
-    return AuthCode::kVerificationInvalid;
-  }
-
-  const std::string presented = HashVerificationCode(code);
-  if (sodium_memcmp(presented.data(), secret_hash.data(), presented.size()) != 0) {
-    RecordFailedAttempt(normalized);
-    return AuthCode::kVerificationInvalid;
-  }
+  const AuthCode pending = CheckPending(kVerificationKindRegistration, normalized, code, now);
+  if (pending != AuthCode::kOk) return pending;
 
   // Hash outside the database lock: Argon2 is intentionally slow and must not
   // serialize unrelated account work.
@@ -448,7 +500,7 @@ AuthCode AccountStore::CompleteRegistration(
       SQLite::Statement drop(
           db, "DELETE FROM account_verification WHERE kind = ? AND normalized = ?"
       );
-      drop.bind(1, kIdentityKindEmail);
+      drop.bind(1, kVerificationKindRegistration);
       drop.bind(2, normalized);
       if (drop.exec() != 1) return AuthCode::kVerificationInvalid;
     }
@@ -502,6 +554,132 @@ AuthCode AccountStore::CompleteRegistration(
 
   *auth_token = issued;
   return AuthCode::kOk;
+}
+
+AuthCode AccountStore::CompletePasswdReset(
+    std::string_view email,
+    std::string_view code,
+    std::string_view new_passwd,
+    int64_t now
+) {
+  const std::string normalized = NormalizeEmail(email);
+  if (normalized.empty() || code.empty()) return AuthCode::kBadRequest;
+  if (code.size() > kVerificationCodeMaxBytes) return AuthCode::kVerificationInvalid;
+  if (!IsAcceptablePasswd(new_passwd)) return AuthCode::kPasswdPolicy;
+
+  const AuthCode pending = CheckPending(kVerificationKindReset, normalized, code, now);
+  if (pending != AuthCode::kOk) return pending;
+
+  std::string passwd_hash;
+  if (!HashPasswd(new_passwd, &passwd_hash)) return AuthCode::kStorageFailed;
+
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Database& db = db_->db();
+    SQLite::Transaction transaction(db, SQLite::TransactionBehavior::IMMEDIATE);
+
+    {
+      SQLite::Statement drop(
+          db, "DELETE FROM account_verification WHERE kind = ? AND normalized = ?"
+      );
+      drop.bind(1, kVerificationKindReset);
+      drop.bind(2, normalized);
+      if (drop.exec() != 1) return AuthCode::kVerificationInvalid;
+    }
+
+    Uuid account_uuid;
+    {
+      SQLite::Statement query(
+          db, "SELECT account_uuid FROM account_identity WHERE kind = ? AND normalized = ?"
+      );
+      query.bind(1, kIdentityKindEmail);
+      query.bind(2, normalized);
+      if (!query.executeStep()) return AuthCode::kVerificationInvalid;
+      const std::optional<Uuid> stored = ColumnUuid(query.getColumn(0));
+      if (!stored.has_value()) return AuthCode::kStorageFailed;
+      account_uuid = *stored;
+    }
+
+    {
+      SQLite::Statement update(
+          db,
+          "UPDATE account_credential SET password_hash = ?, updated_at = ? "
+          "WHERE account_uuid = ?"
+      );
+      update.bind(1, passwd_hash);
+      update.bind(2, now);
+      BindUuid(&update, 3, account_uuid);
+      if (update.exec() != 1) return AuthCode::kStorageFailed;
+    }
+    {
+      SQLite::Statement drop(db, "DELETE FROM auth_token WHERE account_uuid = ?");
+      BindUuid(&drop, 1, account_uuid);
+      drop.exec();
+    }
+
+    transaction.commit();
+    return AuthCode::kOk;
+  } catch (const SQLite::Exception&) {
+    return AuthCode::kStorageFailed;
+  }
+}
+
+AuthCode AccountStore::ChangePasswd(
+    const Uuid& account_uuid,
+    std::string_view current_passwd,
+    std::string_view new_passwd,
+    int64_t now
+) {
+  if (current_passwd.empty()) return AuthCode::kBadRequest;
+  if (!IsAcceptablePasswd(new_passwd)) return AuthCode::kPasswdPolicy;
+
+  std::string passwd_hash;
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Statement query(
+        db_->db(), "SELECT password_hash FROM account_credential WHERE account_uuid = ?"
+    );
+    BindUuid(&query, 1, account_uuid);
+    if (!query.executeStep()) return AuthCode::kStorageFailed;
+    passwd_hash = query.getColumn(0).getString();
+  } catch (const SQLite::Exception&) {
+    return AuthCode::kStorageFailed;
+  }
+
+  if (crypto_pwhash_str_verify(
+          passwd_hash.c_str(), current_passwd.data(), current_passwd.size()
+      ) != 0) {
+    return AuthCode::kBadCredentials;
+  }
+
+  std::string next_hash;
+  if (!HashPasswd(new_passwd, &next_hash)) return AuthCode::kStorageFailed;
+
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Database& db = db_->db();
+    SQLite::Transaction transaction(db);
+    {
+      SQLite::Statement update(
+          db,
+          "UPDATE account_credential SET password_hash = ?, updated_at = ? "
+          "WHERE account_uuid = ?"
+      );
+      update.bind(1, next_hash);
+      update.bind(2, now);
+      BindUuid(&update, 3, account_uuid);
+      update.exec();
+    }
+    {
+      SQLite::Statement drop(db, "DELETE FROM auth_token WHERE account_uuid = ?");
+      BindUuid(&drop, 1, account_uuid);
+      drop.exec();
+    }
+    transaction.commit();
+    return AuthCode::kOk;
+  } catch (const SQLite::Exception&) {
+    return AuthCode::kStorageFailed;
+  }
 }
 
 AuthCode AccountStore::Resume(
@@ -675,6 +853,7 @@ int AccountStore::DeleteExpiredTokens(
 }
 
 void AccountStore::DeleteVerification(
+    int kind,
     const std::string& normalized
 ) {
   try {
@@ -682,7 +861,7 @@ void AccountStore::DeleteVerification(
     SQLite::Statement drop(
         db_->db(), "DELETE FROM account_verification WHERE kind = ? AND normalized = ?"
     );
-    drop.bind(1, kIdentityKindEmail);
+    drop.bind(1, kind);
     drop.bind(2, normalized);
     drop.exec();
   } catch (const SQLite::Exception&) {
@@ -690,6 +869,7 @@ void AccountStore::DeleteVerification(
 }
 
 void AccountStore::RecordFailedAttempt(
+    int kind,
     const std::string& normalized
 ) {
   try {
@@ -701,7 +881,7 @@ void AccountStore::RecordFailedAttempt(
           "UPDATE account_verification SET attempts = attempts + 1 "
           "WHERE kind = ? AND normalized = ?"
       );
-      bump.bind(1, kIdentityKindEmail);
+      bump.bind(1, kind);
       bump.bind(2, normalized);
       bump.exec();
     }
@@ -711,7 +891,7 @@ void AccountStore::RecordFailedAttempt(
           "DELETE FROM account_verification "
           "WHERE kind = ? AND normalized = ? AND attempts >= ?"
       );
-      prune.bind(1, kIdentityKindEmail);
+      prune.bind(1, kind);
       prune.bind(2, normalized);
       prune.bind(3, kVerificationMaxAttempts);
       prune.exec();
