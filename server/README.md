@@ -109,9 +109,19 @@ src/
 4. **Duplicate under 30 lines.** Promote to a module only when a second real
    caller appears. No abstract layers, no dependency injection, no ORM.
 
-## Vendored dependencies
+## Dependencies
 
-`third_party/` holds pinned copies so a clean checkout builds without network:
-SQLite 3.54.1 amalgamation, SQLiteCpp 3.4.0, libsodium 1.0.22 (headers plus the
-official MinGW-w64 static library for Windows), and spdlog 1.17.0. See
-`third_party/README.md` for licenses and upstream tags.
+`CMakeLists.txt` fetches and pins all of them with `FetchContent`:
+
+| dependency | pin |
+|---|---|
+| SQLite | 3.54.1 amalgamation zip, SHA-256 verified |
+| SQLiteCpp | git tag `3.4.0` |
+| libsodium | `1.0.22-RELEASE` MinGW-w64 build, SHA-256 verified (Linux links the system library) |
+| spdlog | git tag `v1.17.0` |
+
+The first configure needs network; later configures reuse `build/_deps`. To
+build offline, set `FETCHCONTENT_SOURCE_DIR_SQLITE`,
+`FETCHCONTENT_SOURCE_DIR_SQLITECPP`, `FETCHCONTENT_SOURCE_DIR_LIBSODIUM` and
+`FETCHCONTENT_SOURCE_DIR_SPDLOG` to local copies. Nothing third-party is
+committed to this repository.

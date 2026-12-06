@@ -13,6 +13,17 @@ and `client/` are independent builds that share only the wire contract.
 | `client/` | game client, speaking the same wire protocol |
 | `docs/` | plans for the slices under construction |
 
+## Clone
+
+```sh
+git clone https://github.com/mgkl92/go-pikachu.git
+```
+
+The first CMake configure downloads and pins every third-party dependency
+(SQLite, SQLiteCpp, libsodium, spdlog) through `FetchContent`. Later configures
+reuse `server/build/_deps`; an offline build can point
+`FETCHCONTENT_SOURCE_DIR_<NAME>` at a local copy of each dependency.
+
 ## Quick start
 
 Server:

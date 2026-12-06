@@ -11,21 +11,41 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
 
-add_library(sqlite3 STATIC third_party/sqlite/sqlite3.c)
-target_include_directories(sqlite3 PUBLIC third_party/sqlite)
+# Every third-party dependency is fetched and pinned here: no vendored source
+# tree and no submodule. The first configure needs network; later configures
+# reuse build/_deps. For an offline build, point FETCHCONTENT_SOURCE_DIR_<NAME>
+# at a local copy of each dependency.
+include(FetchContent)
+
+# SQLite amalgamation: the official release zip, pinned by SHA-256.
+FetchContent_Declare(sqlite
+  URL https://sqlite.org/2026/sqlite-amalgamation-3540100.zip
+  URL_HASH SHA256=0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(sqlite)
+
+add_library(sqlite3 STATIC ${sqlite_SOURCE_DIR}/sqlite3.c)
+target_include_directories(sqlite3 PUBLIC ${sqlite_SOURCE_DIR})
 target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=1)
 if(NOT MSVC)
   target_compile_options(sqlite3 PRIVATE -w)
 endif()
 
-# libsodium: Argon2id password hashing, CSPRNG, and hex helpers. Windows uses
-# the official MinGW-w64 static build; other platforms use the system library.
+# libsodium: Argon2id passwd hashing, CSPRNG, digests, and hex/base64 helpers.
+# Upstream ships no CMake project, so Windows links the official MinGW-w64
+# static build; other platforms use the system library.
 if(WIN32)
+  FetchContent_Declare(libsodium
+    URL https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22-mingw.tar.gz
+    URL_HASH SHA256=1d99e0afaf27bce664249232e9dc628ae6bb7b49f0ab53ad6db372b028a35d9d
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(libsodium)
+
   add_library(sodium STATIC IMPORTED)
   set_target_properties(sodium PROPERTIES
-    IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libsodium/lib/libsodium.a")
+    IMPORTED_LOCATION "${libsodium_SOURCE_DIR}/libsodium-win64/lib/libsodium.a")
   target_include_directories(sodium INTERFACE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libsodium/include")
+    "${libsodium_SOURCE_DIR}/libsodium-win64/include")
 else()
   find_library(SODIUM_LIBRARY NAMES sodium REQUIRED)
   find_path(SODIUM_INCLUDE_DIR NAMES sodium.h REQUIRED)
@@ -34,14 +54,7 @@ else()
   target_include_directories(sodium INTERFACE "${SODIUM_INCLUDE_DIR}")
 endif()
 
-# spdlog, vendored header-only at third_party/spdlog.
-add_library(spdlog INTERFACE)
-target_include_directories(spdlog SYSTEM INTERFACE
-  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/spdlog/include")
-
-# SQLiteCpp, vendored at third_party/SQLiteCpp. It uses the sqlite3 target above
-# instead of building a second copy of SQLite.
-add_library(SQLite::SQLite3 ALIAS sqlite3)
+# SQLiteCpp wraps the amalgamation above instead of building its own copy.
 set(SQLITECPP_INTERNAL_SQLITE OFF CACHE BOOL "" FORCE)
 set(SQLITECPP_FIND_SQLITE OFF CACHE BOOL "" FORCE)
 set(SQLITECPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -53,7 +66,26 @@ set(SQLITECPP_RUN_CPPCHECK OFF CACHE BOOL "" FORCE)
 set(SQLITECPP_RUN_DOXYGEN OFF CACHE BOOL "" FORCE)
 set(SQLITE_ENABLE_COLUMN_METADATA OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-add_subdirectory(third_party/SQLiteCpp)
+add_library(SQLite::SQLite3 ALIAS sqlite3)
+FetchContent_Declare(SQLiteCpp
+  GIT_REPOSITORY https://github.com/SRombauts/SQLiteCpp.git
+  GIT_TAG 3.4.0
+  GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(SQLiteCpp)
+
+set(SPDLOG_BUILD_ALL OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_EXAMPLE_HO OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_TESTS_HO OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_BENCH OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(spdlog
+  GIT_REPOSITORY https://github.com/gabime/spdlog.git
+  GIT_TAG v1.17.0
+  GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(spdlog)
 
 add_executable(pkq-ng
   src/main.cpp
@@ -72,7 +104,8 @@ add_executable(pkq-ng
   src/wire/ws.cpp
 )
 target_include_directories(pkq-ng PRIVATE src)
-target_link_libraries(pkq-ng PRIVATE sqlite3 SQLiteCpp sodium spdlog)
+target_link_libraries(pkq-ng PRIVATE
+  sqlite3 SQLiteCpp sodium spdlog::spdlog_header_only)
 if(NOT MSVC)
   target_compile_options(pkq-ng PRIVATE -Wall -Wextra -Wpedantic)
 endif()
