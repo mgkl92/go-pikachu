@@ -1,0 +1,19 @@
+{
+  "configurations": [
+    {
+      "name": "pkq-ng (MinGW)",
+      "compileCommands": "${workspaceFolder}/server/build/compile_commands.json",
+      "includePath": [
+        "${workspaceFolder}/server/src",
+        "${workspaceFolder}/server/third_party/SQLiteCpp/include",
+        "${workspaceFolder}/server/third_party/sqlite",
+        "${workspaceFolder}/server/third_party/libsodium/include"
+      ],
+      "cStandard": "c17",
+      "cppStandard": "c++20",
+      "intelliSenseMode": "windows-gcc-x64",
+      "compilerPath": "C:/Users/Administrator/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin/g++.exe"
+    }
+  ],
+  "version": 4
+}

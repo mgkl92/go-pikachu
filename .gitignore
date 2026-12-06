@@ -1,0 +1,30 @@
+# Build outputs
+server/build/
+client/build/
+build/
+out/
+*.o
+*.a
+*.obj
+*.pdb
+
+# Runtime state
+server/data/*.db
+server/data/*.db-*
+server/logs/
+server/_tmp/
+server/_boot.log
+*.db
+*.db-wal
+*.db-shm
+
+# Local toolchains and scratch trees
+server/.venv/
+_tmp/
+__pycache__/
+*.pyc
+
+# Editor state
+.vscode/ipch/
+.cache/
+compile_commands.json

@@ -1,0 +1,10 @@
+# Normalize text to LF in the repository and in every checkout.
+* text=auto eol=lf
+
+# Prebuilt libraries and amalgamations that must stay byte-exact.
+*.a binary
+*.lib binary
+*.exe binary
+*.dll binary
+*.db binary
+third_party/sqlite/sqlite3.c -text
