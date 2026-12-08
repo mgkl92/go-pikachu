@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pika</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #071512; }
+  #stage { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: pointer; }
+
+  #login {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background:
+      radial-gradient(1200px 700px at 50% 20%, rgba(46, 120, 98, 0.45), transparent 65%),
+      linear-gradient(180deg, #0b211d 0%, #05100e 100%);
+    font-family: system-ui, sans-serif;
+  }
+  #login.hidden { display: none; }
+
+  .panel {
+    width: 340px;
+    padding: 28px 26px 22px;
+    border-radius: 18px;
+    background: rgba(6, 20, 18, 0.82);
+    border: 1px solid rgba(240, 248, 244, 0.1);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  }
+  .brand { font-size: 26px; font-weight: 700; letter-spacing: 1px; color: #f2f7f4; }
+  .sub { margin: 4px 0 22px; font-size: 12px; color: #7b988d; }
+
+  .field { margin-bottom: 14px; }
+  .field label { display: block; margin-bottom: 6px; font-size: 12px; color: #9fb7ad; }
+  .field input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(240, 248, 244, 0.14);
+    background: rgba(255, 255, 255, 0.05);
+    color: #f2f7f4;
+    font-size: 14px;
+    outline: none;
+  }
+  .field input:focus { border-color: rgba(244, 212, 124, 0.65); }
+
+  button { font-family: inherit; cursor: pointer; }
+  button.primary {
+    width: 100%;
+    padding: 11px 0;
+    margin-top: 4px;
+    border: 0;
+    border-radius: 10px;
+    background: #f4d47c;
+    color: #1c2a22;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  button.primary:disabled { opacity: 0.5; cursor: default; }
+  button.link {
+    width: 100%;
+    padding: 10px 0 2px;
+    border: 0;
+    background: none;
+    color: #9fb7ad;
+    font-size: 12px;
+  }
+  button.link:hover { color: #f2f7f4; }
+
+  #status { min-height: 18px; margin-top: 12px; font-size: 12px; color: #ffb4a2; }
+  #status.ok { color: #a8e6a1; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="login">
+  <div class="panel">
+    <div class="brand">Pika</div>
+    <div class="sub">去皮 · 重制版</div>
+
+    <div class="field">
+      <label for="server">服务器</label>
+      <input id="server" value="ws://127.0.0.1:12526" spellcheck="false">
+    </div>
+
+    <div id="view-login">
+      <div class="field">
+        <label for="email">邮箱</label>
+        <input id="email" autocomplete="username" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="passwd">密码</label>
+        <input id="passwd" type="password" autocomplete="current-password">
+      </div>
+      <button id="do-login" class="primary">登录</button>
+      <button id="to-register" class="link">注册新账号</button>
+    </div>
+
+    <div id="view-register" hidden>
+      <div class="field">
+        <label for="reg-email">邮箱</label>
+        <input id="reg-email" autocomplete="username" spellcheck="false">
+      </div>
+      <div class="field" id="field-code" hidden>
+        <label for="reg-code">验证码</label>
+        <input id="reg-code" spellcheck="false">
+      </div>
+      <div class="field" id="field-passwd" hidden>
+        <label for="reg-passwd">密码（8-128 字节）</label>
+        <input id="reg-passwd" type="password" autocomplete="new-password">
+      </div>
+      <button id="do-request" class="primary">发送验证码</button>
+      <button id="do-verify" class="primary" hidden>完成注册</button>
+      <button id="to-login" class="link">返回登录</button>
+    </div>
+
+    <div id="status"></div>
+  </div>
+</div>
+
+<canvas id="stage"></canvas>
+<script type="module" src="./src/login.mjs"></script>
+</body>
+</html>
