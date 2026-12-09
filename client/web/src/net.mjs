@@ -294,6 +294,25 @@ export class Connection {
     return { token: reader.str(), expiresAt: reader.u64() };
   }
 
+  async passwdResetRequest(email) {
+    const payload = await this.request(Cmd.AuthPasswdResetRequest, encodeStr(email));
+    const reader = new PayloadReader(payload);
+    const code = reader.u16();
+    reader.u8();
+    if (code !== 0) throw new Error(AuthCode[code] || `错误码 ${code}`);
+  }
+
+  async passwdResetVerify(email, code, passwd) {
+    const payload = await this.request(
+      Cmd.AuthPasswdResetVerify,
+      concatBytes(encodeStr(email), encodeStr(code), encodeStr(passwd))
+    );
+    const reader = new PayloadReader(payload);
+    const result = reader.u16();
+    reader.u8();
+    if (result !== 0) throw new Error(AuthCode[result] || `错误码 ${result}`);
+  }
+
   async zoneList() {
     const payload = await this.request(Cmd.ZoneList);
     const reader = new PayloadReader(payload);

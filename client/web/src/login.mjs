@@ -1,4 +1,4 @@
-// Login, registration, and the hand-off into the home town.
+// Login, registration, passwd reset, and the hand-off into the home town.
 //
 // One WebSocket per page. A successful login or registration leaves the socket
 // authenticated; the controller then asks the server for the zone list, selects
@@ -11,10 +11,12 @@ const els = {
   server: document.getElementById('server'),
   viewLogin: document.getElementById('view-login'),
   viewRegister: document.getElementById('view-register'),
+  viewReset: document.getElementById('view-reset'),
   email: document.getElementById('email'),
   passwd: document.getElementById('passwd'),
   doLogin: document.getElementById('do-login'),
   toRegister: document.getElementById('to-register'),
+  toReset: document.getElementById('to-reset'),
   toLogin: document.getElementById('to-login'),
   regEmail: document.getElementById('reg-email'),
   regCode: document.getElementById('reg-code'),
@@ -23,6 +25,14 @@ const els = {
   fieldPasswd: document.getElementById('field-passwd'),
   doRequest: document.getElementById('do-request'),
   doVerify: document.getElementById('do-verify'),
+  resetEmail: document.getElementById('reset-email'),
+  resetCode: document.getElementById('reset-code'),
+  resetPasswd: document.getElementById('reset-passwd'),
+  resetFieldCode: document.getElementById('reset-field-code'),
+  resetFieldPasswd: document.getElementById('reset-field-passwd'),
+  doReset: document.getElementById('do-reset'),
+  doResetVerify: document.getElementById('do-reset-verify'),
+  toLoginFromReset: document.getElementById('to-login-from-reset'),
   naming: document.getElementById('naming'),
   roleName: document.getElementById('role-name'),
   doCreate: document.getElementById('do-create'),
@@ -45,7 +55,13 @@ function setNamingStatus(text) {
 }
 
 function busy(flag) {
-  for (const button of [els.doLogin, els.doRequest, els.doVerify]) {
+  for (const button of [
+    els.doLogin,
+    els.doRequest,
+    els.doVerify,
+    els.doReset,
+    els.doResetVerify,
+  ]) {
     button.disabled = flag;
   }
 }
@@ -53,6 +69,7 @@ function busy(flag) {
 function showView(name) {
   els.viewLogin.hidden = name !== 'login';
   els.viewRegister.hidden = name !== 'register';
+  els.viewReset.hidden = name !== 'reset';
   setStatus('');
 }
 
@@ -204,6 +221,15 @@ els.toRegister.addEventListener('click', () => {
   els.regEmail.value = els.email.value;
 });
 
+els.toReset.addEventListener('click', () => {
+  showView('reset');
+  els.resetEmail.value = els.email.value;
+  els.resetFieldCode.hidden = true;
+  els.resetFieldPasswd.hidden = true;
+  els.doReset.hidden = false;
+  els.doResetVerify.hidden = true;
+});
+
 els.toLogin.addEventListener('click', () => {
   showView('login');
   els.fieldCode.hidden = true;
@@ -211,6 +237,8 @@ els.toLogin.addEventListener('click', () => {
   els.doVerify.hidden = true;
   els.doRequest.hidden = false;
 });
+
+els.toLoginFromReset.addEventListener('click', () => showView('login'));
 
 els.doRequest.addEventListener('click', async () => {
   const email = els.regEmail.value.trim();
@@ -262,6 +290,70 @@ els.doVerify.addEventListener('click', async () => {
 
 els.regPasswd.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') els.doVerify.click();
+});
+
+// Reset request and verification both need an anonymous socket: 0x7E23 mails
+// one code to a registered address, 0x7E25 swaps the passwd and revokes every
+// token. An unknown address answers exactly like a known one.
+els.doReset.addEventListener('click', async () => {
+  const email = els.resetEmail.value.trim();
+  if (!email) {
+    setStatus('请输入邮箱');
+    return;
+  }
+  busy(true);
+  setStatus('发送中…', true);
+  try {
+    const net = await openConnection();
+    await net.passwdResetRequest(email);
+    els.resetFieldCode.hidden = false;
+    els.resetFieldPasswd.hidden = false;
+    els.doReset.hidden = true;
+    els.doResetVerify.hidden = false;
+    els.resetCode.focus();
+    setStatus('验证码已发送，请查收邮箱', true);
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    busy(false);
+  }
+});
+
+els.doResetVerify.addEventListener('click', async () => {
+  const email = els.resetEmail.value.trim();
+  const code = els.resetCode.value.trim();
+  const passwd = els.resetPasswd.value;
+  if (!code || !passwd) {
+    setStatus('请输入验证码和新密码');
+    return;
+  }
+  busy(true);
+  setStatus('重设中…', true);
+  try {
+    const net = await openConnection();
+    await net.passwdResetVerify(email, code, passwd);
+    // The server revoked every token of that account; the form starts over on
+    // the login view with the new passwd still only in the player's head.
+    els.resetCode.value = '';
+    els.resetPasswd.value = '';
+    els.resetFieldCode.hidden = true;
+    els.resetFieldPasswd.hidden = true;
+    els.doReset.hidden = false;
+    els.doResetVerify.hidden = true;
+    els.email.value = email;
+    els.passwd.value = '';
+    showView('login');
+    setStatus('密码已重设，请用新密码登录', true);
+    els.passwd.focus();
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    busy(false);
+  }
+});
+
+els.resetPasswd.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') els.doResetVerify.click();
 });
 
 // A reload keeps the token but not the socket, so resume (0x7E03) rebuilds the

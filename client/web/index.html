@@ -115,6 +115,25 @@
       </div>
       <button id="do-login" class="primary">登录</button>
       <button id="to-register" class="link">注册新账号</button>
+      <button id="to-reset" class="link">忘记密码</button>
+    </div>
+
+    <div id="view-reset" hidden>
+      <div class="field">
+        <label for="reset-email">邮箱</label>
+        <input id="reset-email" autocomplete="username" spellcheck="false">
+      </div>
+      <div class="field" id="reset-field-code" hidden>
+        <label for="reset-code">验证码</label>
+        <input id="reset-code" spellcheck="false">
+      </div>
+      <div class="field" id="reset-field-passwd" hidden>
+        <label for="reset-passwd">新密码（8-128 字节）</label>
+        <input id="reset-passwd" type="password" autocomplete="new-password">
+      </div>
+      <button id="do-reset" class="primary">发送验证码</button>
+      <button id="do-reset-verify" class="primary" hidden>重设密码</button>
+      <button id="to-login-from-reset" class="link">返回登录</button>
     </div>
 
     <div id="view-register" hidden>
