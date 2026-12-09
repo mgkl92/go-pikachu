@@ -29,6 +29,8 @@ export function remember(result) {
   if (session.connection) session.connection.startHeartbeat();
 }
 
+// The token is the only session state. The address and the server url stay in
+// sessionStorage because they are form hints, not credentials.
 export function clear() {
   session.token = '';
   session.email = '';

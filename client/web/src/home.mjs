@@ -40,7 +40,8 @@ const ASSETS = {
 };
 
 // Top-bar entries shipped in gui_main_castle (mail, friends, notice, grimoire,
-// growth plan, title, energy, mirage, ranking, union, shop, activity, more).
+// growth plan, title, energy, mirage, ranking, union, shop, activity, settings),
+// plus a quit button for the one action the APK row does not ship.
 const HUD_BUTTONS = [
   { icon: 'mail', title: '邮件' },
   { icon: 'friend', title: '好友' },

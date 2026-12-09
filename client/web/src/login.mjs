@@ -43,6 +43,17 @@ const els = {
 
 const LAST_SERVER = 'pika.server';
 
+// KickReason from server/src/wire/commands.h, plus 0 for a socket that closed
+// without a reason.
+const KICK_MESSAGE = {
+  0: '连接已断开，请重新登录',
+  1: '账号已在别处登录',
+  2: '账号已在别处登录',
+  3: '登录已过期，请重新登录',
+  4: '登录已失效，请重新登录',
+  6: '账号已被禁用',
+};
+
 let connection = null;
 
 function setStatus(text, ok = false) {
@@ -86,11 +97,11 @@ async function openConnection() {
   const url = serverUrl();
   if (!url) throw new Error('请输入服务器地址');
   connection = await connect(url);
-  connection.onKick = () => {
+  connection.onKick = (reason) => {
     clear();
     connection = null;
     leaveHome();
-    setStatus('账号已在别处登录');
+    setStatus(KICK_MESSAGE[reason] || KICK_MESSAGE[0]);
   };
   return connection;
 }

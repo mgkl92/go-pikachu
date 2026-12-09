@@ -188,7 +188,8 @@ export class Connection {
     const cmd = view.getUint16(5);
     const payload = frame.slice(SERVER_HEADER, total);
     if (cmd === Cmd.AuthKick) {
-      if (this.onKick) this.onKick(payload);
+      // The server pushes [u16 reason] so the client can name the cause.
+      if (this.onKick) this.onKick(new PayloadReader(payload).u16());
       return;
     }
     // Replies use request cmd + 1, so the pending entry is keyed on the reply.
@@ -213,16 +214,21 @@ export class Connection {
 
   async heartbeat() {
     if (this.closed) return;
+    let code = 0;
     try {
       const payload = await this.request(Cmd.AuthHeartbeat);
       const reader = new PayloadReader(payload);
-      const code = reader.u16();
-      const ok = reader.u8();
-      if (code !== 0 || ok !== 1) throw new Error(AuthCode[code] || `错误码 ${code}`);
+      code = reader.u16();
+      reader.u8();
     } catch {
+      // A silent socket has no server reason; report it as a plain disconnect.
       this.stopHeartbeat();
-      if (this.onKick) this.onKick();
+      if (this.onKick) this.onKick(0);
+      return;
     }
+    if (code === 0) return;
+    this.stopHeartbeat();
+    if (this.onKick) this.onKick(0);
   }
 
   request(cmd, payload = new Uint8Array(0), timeoutMs = 8000) {
