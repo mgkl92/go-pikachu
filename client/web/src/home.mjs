@@ -2,6 +2,10 @@
 // the coordinates recorded in obj_home_state1.ccbi. The original design is a
 // 640 x 1222.5 portrait screen; here the same sprites are laid out for a
 // landscape window, with the top-bar entries from gui_main_castle in one row.
+//
+// Every number in the HUD comes from the role the server returned for 0x8001.
+
+import { session } from './session.mjs';
 
 const DESIGN = { height: 640 };
 
@@ -30,7 +34,8 @@ const ASSETS = {
   activity: './assets/hud/activity.png',
   coin: './assets/hud/coin.png',
   diamond: './assets/hud/diamond.png',
-  exit: './assets/hud/exit.png',
+  settings: './assets/hud/settings.png',
+  quit: './assets/hud/quit.png',
 };
 
 // Top-bar entries shipped in gui_main_castle (mail, friends, notice, grimoire,
@@ -48,7 +53,10 @@ const HUD_BUTTONS = [
   { icon: 'union', title: '联盟' },
   { icon: 'shop', title: '商店' },
   { icon: 'activity', title: '活动' },
-  { icon: 'exit', title: '退出', action: 'exit' },
+  // The gear sprite carries the 探索设置 caption from gui_main_castle, and the
+  // red close button is btn_close_10 from btn_1.
+  { icon: 'settings', title: '探索设置' },
+  { icon: 'quit', title: '退出', action: 'exit' },
 ];
 
 // Building anchors follow obj_home_state1.ccbi; the x position is relative to
@@ -280,12 +288,42 @@ function drawTextLabel(building) {
   ctx.restore();
 }
 
+// Numbers past 10k read better as 万 / 亿 than as a long digit string.
+function formatNumber(value) {
+  if (value < 10000) return String(value);
+  if (value < 100000000) return `${(value / 10000).toFixed(1).replace(/\.0$/, '')}万`;
+  return `${(value / 100000000).toFixed(1).replace(/\.0$/, '')}亿`;
+}
+
+// The protocol carries accumulated exp but no level table, so this curve only
+// supplies the denominator of the bar.
+function expForLevel(level) {
+  return 100 * level;
+}
+
+function fitText(text, maxWidth) {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let cut = text;
+  while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxWidth) {
+    cut = cut.slice(0, -1);
+  }
+  return `${cut}…`;
+}
+
 function drawHud() {
   const width = canvas.clientWidth;
   const pad = 8;
   const hudWidth = 300;
   const barHeight = 84;
   state.hudRects = [];
+
+  // Every value below was read from the role the server returned for 0x8001.
+  const role = session.role || {};
+  const level = role.level || 1;
+  const exp = role.exp || 0;
+  const gold = role.gold || 0;
+  const diamond = role.diamond || 0;
+  const energy = role.energy || 0;
 
   ctx.fillStyle = 'rgba(5, 16, 14, 0.72)';
   ctx.beginPath();
@@ -319,37 +357,46 @@ function drawHud() {
   ctx.stroke();
 
   const textX = avatarX + radius + 12;
-  ctx.fillStyle = '#f2f7f4';
   ctx.font = '700 18px system-ui, sans-serif';
+  const name = fitText(role.name || 'Pika', 96);
+  const levelX = textX + ctx.measureText(name).width + 8;
+  ctx.fillStyle = '#f2f7f4';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  const playerName = (sessionStorage.getItem('pika.email') || 'Pika').split('@')[0];
-  ctx.fillText(playerName, textX, pad + 28);
+  ctx.fillText(name, textX, pad + 28);
   ctx.font = '500 12px system-ui, sans-serif';
   ctx.fillStyle = '#9fb7ad';
-  ctx.fillText('Lv 1', textX + 52, pad + 28);
+  ctx.fillText(`Lv ${level}`, levelX, pad + 28);
 
-  // Experience bar.
+  // Experience bar. The server sends the accumulated exp without a level
+  // table, so the denominator is a client-side curve until it owns one.
   const expX = textX;
-  const expY = pad + 38;
+  const expY = pad + 36;
   const expWidth = 112;
   const expHeight = 8;
+  const expNext = expForLevel(level);
+  const expRatio = expNext > 0 ? Math.min(1, exp / expNext) : 0;
   ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
   ctx.beginPath();
   ctx.roundRect(expX, expY, expWidth, expHeight, 4);
   ctx.fill();
-  ctx.fillStyle = '#f4d47c';
-  ctx.beginPath();
-  ctx.roundRect(expX, expY, expWidth * 0.35, expHeight, 4);
-  ctx.fill();
+  if (expRatio > 0) {
+    ctx.fillStyle = '#f4d47c';
+    ctx.beginPath();
+    ctx.roundRect(expX, expY, expWidth * expRatio, expHeight, 4);
+    ctx.fill();
+  }
   ctx.strokeStyle = 'rgba(244, 212, 124, 0.45)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.roundRect(expX + 0.5, expY + 0.5, expWidth - 1, expHeight - 1, 4);
   ctx.stroke();
+  ctx.fillStyle = '#7f9b90';
+  ctx.font = '500 10px system-ui, sans-serif';
+  ctx.fillText(`${formatNumber(exp)} / ${formatNumber(expNext)}`, expX, expY + 21);
 
   // Currency rows with shipped icons.
-  const iconX = expX + expWidth + 14;
+  const iconX = expX + expWidth + 18;
   const iconSize = 22;
   const valueX = iconX + iconSize + 8;
   const drawCurrency = (icon, value, rowY) => {
@@ -360,26 +407,9 @@ function drawHud() {
     ctx.fillText(value, valueX, rowY + iconSize - 5);
   };
 
-  drawCurrency('coin', '0', pad + 8);
-  drawCurrency('diamond', '0', pad + 32);
-
-  const energyY = pad + 56;
-  ctx.drawImage(images.energy, iconX, energyY, iconSize, iconSize);
-  ctx.fillStyle = '#f2f7f4';
-  ctx.font = '600 14px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('0', valueX, energyY + iconSize - 5);
-
-  const energyBarX = valueX + 22;
-  const energyBarWidth = pad + hudWidth - 12 - energyBarX;
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-  ctx.beginPath();
-  ctx.roundRect(energyBarX, energyY + 9, energyBarWidth, 6, 3);
-  ctx.fill();
-  ctx.fillStyle = '#8fd6ff';
-  ctx.beginPath();
-  ctx.roundRect(energyBarX, energyY + 9, energyBarWidth * 0.6, 6, 3);
-  ctx.fill();
+  drawCurrency('coin', formatNumber(gold), pad + 8);
+  drawCurrency('diamond', formatNumber(diamond), pad + 32);
+  drawCurrency('energy', formatNumber(energy), pad + 56);
 
   // The panel sits on the left and the icon group is right aligned: fixed
   // icon spacing, group flush with the right edge, and the icons shrink only
@@ -519,7 +549,7 @@ function render() {
   const height = canvas.clientHeight;
   if (state.loggedOut) {
     drawLoggedOut();
-    requestAnimationFrame(frame);
+    rafId = requestAnimationFrame(frame);
     return;
   }
   ctx.clearRect(0, 0, width, height);
@@ -558,9 +588,10 @@ function render() {
   ctx.restore();
 
   drawHud();
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 }
 
+let rafId = 0;
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -648,9 +679,16 @@ export function startHome() {
   return ready.then(() => {
     if (started) return;
     started = true;
+    state.loggedOut = false;
     resize();
-    requestAnimationFrame(frame);
+    rafId = requestAnimationFrame(frame);
   });
 }
 
-if (location.hash === '#home') startHome();
+// Leaving the town (kick or logout) must stop the loop; the
+// login screen owns the page again until the next startHome.
+export function stopHome() {
+  started = false;
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = 0;
+}

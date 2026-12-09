@@ -15,6 +15,11 @@ export const Cmd = {
   AuthPasswdChange: 0x7e21,
   AuthPasswdResetRequest: 0x7e23,
   AuthPasswdResetVerify: 0x7e25,
+  ZoneList: 0x7f01,
+  ZoneSelect: 0x7f03,
+  ZoneExit: 0x7f05,
+  RoleInfo: 0x8001,
+  RoleCreate: 0x8003,
 };
 
 export const AuthCode = {
@@ -32,6 +37,24 @@ export const AuthCode = {
   11: '邮件服务不可用',
 };
 
+export const ZoneCode = {
+  1: '请求格式错误',
+  2: '区服不存在',
+  3: '区服未开放',
+  4: '尚未选择区服',
+  5: '尚未登录',
+  6: '服务器存储错误',
+};
+
+export const RoleCode = {
+  1: '请求格式错误',
+  2: '角色名不合法',
+  3: '该区服已有角色',
+  4: '尚未创建角色',
+  5: '尚未登录',
+  6: '服务器存储错误',
+};
+
 const CLIENT_HEADER = 5;
 const SERVER_HEADER = 7;
 
@@ -42,6 +65,12 @@ export function encodeStr(value) {
   const out = new Uint8Array(2 + bytes.length);
   new DataView(out.buffer).setUint16(0, bytes.length);
   out.set(bytes, 2);
+  return out;
+}
+
+export function encodeU32(value) {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value);
   return out;
 }
 
@@ -75,6 +104,12 @@ class PayloadReader {
     return value;
   }
 
+  u32() {
+    const value = this.view.getUint32(this.offset);
+    this.offset += 4;
+    return value;
+  }
+
   u64() {
     const value = this.view.getBigUint64(this.offset);
     this.offset += 8;
@@ -88,9 +123,32 @@ class PayloadReader {
     return value;
   }
 
+  // Named take() because this.bytes is the frame body itself.
+  take(length) {
+    const value = this.bytes.slice(this.offset, this.offset + length);
+    this.offset += length;
+    return value;
+  }
+
   get remaining() {
     return this.bytes.length - this.offset;
   }
+}
+
+// role summaries are [16 bytes uuid][str name][u16 level]; the full info adds
+// exp, gold, diamond, energy, and vip level.
+function readRole(reader, full) {
+  const uuid = reader
+    .take(16)
+    .reduce((hex, byte) => hex + byte.toString(16).padStart(2, '0'), '');
+  const role = { uuid, name: reader.str(), level: reader.u16() };
+  if (!full) return role;
+  role.exp = reader.u64();
+  role.gold = reader.u64();
+  role.diamond = reader.u32();
+  role.energy = reader.u16();
+  role.vipLevel = reader.u8();
+  return role;
 }
 
 export class Connection {
@@ -113,6 +171,7 @@ export class Connection {
       };
       ws.onclose = () => {
         this.closed = true;
+        this.stopHeartbeat();
         for (const entry of this.pending.values()) {
           entry.reject(new Error('连接已断开'));
         }
@@ -137,6 +196,32 @@ export class Connection {
     if (entry) {
       this.pending.delete(cmd);
       entry.resolve(payload);
+    }
+  }
+
+  // An authenticated socket idles out after 60 s on the server, so the client
+  // keeps it warm; the reply is also the cheapest revocation check.
+  startHeartbeat(intervalMs = 25000) {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => this.heartbeat(), intervalMs);
+  }
+
+  stopHeartbeat() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+
+  async heartbeat() {
+    if (this.closed) return;
+    try {
+      const payload = await this.request(Cmd.AuthHeartbeat);
+      const reader = new PayloadReader(payload);
+      const code = reader.u16();
+      const ok = reader.u8();
+      if (code !== 0 || ok !== 1) throw new Error(AuthCode[code] || `错误码 ${code}`);
+    } catch {
+      this.stopHeartbeat();
+      if (this.onKick) this.onKick();
     }
   }
 
@@ -190,6 +275,74 @@ export class Connection {
     if (code !== 0) throw new Error(AuthCode[code] || `错误码 ${code}`);
   }
 
+  async logout() {
+    const payload = await this.request(Cmd.AuthLogout);
+    const reader = new PayloadReader(payload);
+    const code = reader.u16();
+    reader.u8();
+    this.closed = true;
+    if (this.ws) this.ws.close();
+    if (code !== 0) throw new Error(AuthCode[code] || `错误码 ${code}`);
+  }
+
+  async resume(token) {
+    const payload = await this.request(Cmd.AuthResume, encodeStr(token));
+    const reader = new PayloadReader(payload);
+    const code = reader.u16();
+    const ok = reader.u8();
+    if (code !== 0 || ok !== 1) throw new Error(AuthCode[code] || `错误码 ${code}`);
+    return { token: reader.str(), expiresAt: reader.u64() };
+  }
+
+  async zoneList() {
+    const payload = await this.request(Cmd.ZoneList);
+    const reader = new PayloadReader(payload);
+    const code = reader.u16();
+    reader.u8();
+    if (code !== 0) throw new Error(ZoneCode[code] || `错误码 ${code}`);
+    const count = reader.u16();
+    const zones = [];
+    for (let i = 0; i < count; i += 1) {
+      const zone = {
+        id: reader.u32(),
+        name: reader.str(),
+        active: reader.u8() === 1,
+        hasRole: reader.u8() === 1,
+      };
+      if (zone.hasRole) zone.role = readRole(reader, false);
+      zones.push(zone);
+    }
+    return zones;
+  }
+
+  async zoneSelect(zoneId) {
+    const payload = await this.request(Cmd.ZoneSelect, encodeU32(zoneId));
+    const reader = new PayloadReader(payload);
+    const code = reader.u16();
+    reader.u8();
+    if (code !== 0) throw new Error(ZoneCode[code] || `错误码 ${code}`);
+    if (reader.u8() !== 1) return { hasRole: false };
+    return { hasRole: true, role: readRole(reader, false) };
+  }
+
+  async roleInfo() {
+    const payload = await this.request(Cmd.RoleInfo);
+    const reader = new PayloadReader(payload);
+    const code = reader.u16();
+    reader.u8();
+    if (code !== 0) throw new Error(RoleCode[code] || `错误码 ${code}`);
+    return readRole(reader, true);
+  }
+
+  async roleCreate(name) {
+    const payload = await this.request(Cmd.RoleCreate, encodeStr(name));
+    const reader = new PayloadReader(payload);
+    const code = reader.u16();
+    reader.u8();
+    if (code !== 0) throw new Error(RoleCode[code] || `错误码 ${code}`);
+    return readRole(reader, true);
+  }
+
   async registerVerify(email, code, passwd) {
     const payload = await this.request(
       Cmd.AuthRegisterVerify,
@@ -206,6 +359,7 @@ export class Connection {
 
   close() {
     this.closed = true;
+    this.stopHeartbeat();
     if (this.ws) this.ws.close();
   }
 }

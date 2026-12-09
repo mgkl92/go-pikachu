@@ -22,6 +22,18 @@
   }
   #login.hidden { display: none; }
 
+  .overlay {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(3, 12, 10, 0.55);
+    font-family: system-ui, sans-serif;
+    z-index: 5;
+  }
+  .overlay.hidden { display: none; }
+
   .panel {
     width: 340px;
     padding: 28px 26px 22px;
@@ -71,8 +83,13 @@
   }
   button.link:hover { color: #f2f7f4; }
 
-  #status { min-height: 18px; margin-top: 12px; font-size: 12px; color: #ffb4a2; }
-  #status.ok { color: #a8e6a1; }
+  #status, #naming-status {
+    min-height: 18px;
+    margin-top: 12px;
+    font-size: 12px;
+    color: #ffb4a2;
+  }
+  #status.ok, #naming-status.ok { color: #a8e6a1; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -119,6 +136,20 @@
     </div>
 
     <div id="status"></div>
+  </div>
+</div>
+
+<div id="naming" class="overlay hidden">
+  <div class="panel">
+    <div class="brand">起个名字</div>
+    <div class="sub">这个区服还没有角色</div>
+    <div class="field">
+      <label for="role-name">角色名</label>
+      <input id="role-name" maxlength="32" spellcheck="false">
+    </div>
+    <button id="do-create" class="primary">进入游戏</button>
+    <button id="cancel-naming" class="link">取消</button>
+    <div id="naming-status"></div>
   </div>
 </div>
 

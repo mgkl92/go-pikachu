@@ -1,8 +1,10 @@
-// Login and registration screen. Opens one WebSocket to the game server, runs
-// the 0x7E01 login / 0x7E11+0x7E13 registration exchange, then hands the window
-// over to the home-town renderer.
+// Login, registration, and the hand-off into the home town.
+//
+// One WebSocket per page. A successful login or registration leaves the socket
+// authenticated; the controller then asks the server for the zone list, selects
+// a zone, and reads the role with 0x8001 before the home town renders.
 
-import { Connection } from './net.mjs';
+import { session, connect, remember, clear } from './session.mjs';
 
 const els = {
   login: document.getElementById('login'),
@@ -21,8 +23,15 @@ const els = {
   fieldPasswd: document.getElementById('field-passwd'),
   doRequest: document.getElementById('do-request'),
   doVerify: document.getElementById('do-verify'),
+  naming: document.getElementById('naming'),
+  roleName: document.getElementById('role-name'),
+  doCreate: document.getElementById('do-create'),
+  cancelNaming: document.getElementById('cancel-naming'),
+  namingStatus: document.getElementById('naming-status'),
   status: document.getElementById('status'),
 };
+
+const LAST_SERVER = 'pika.server';
 
 let connection = null;
 
@@ -31,30 +40,140 @@ function setStatus(text, ok = false) {
   els.status.className = ok ? 'ok' : '';
 }
 
+function setNamingStatus(text) {
+  els.namingStatus.textContent = text;
+}
+
 function busy(flag) {
   for (const button of [els.doLogin, els.doRequest, els.doVerify]) {
     button.disabled = flag;
   }
 }
 
-async function connect() {
-  if (connection && !connection.closed) return connection;
+function showView(name) {
+  els.viewLogin.hidden = name !== 'login';
+  els.viewRegister.hidden = name !== 'register';
+  setStatus('');
+}
+
+// The server field is the only place the endpoint is typed, so keep it across
+// reloads; a resume after F5 needs the same socket target.
+function serverUrl() {
   const url = els.server.value.trim();
+  if (url) sessionStorage.setItem(LAST_SERVER, url);
+  return url;
+}
+
+async function openConnection() {
+  if (connection && !connection.closed) return connection;
+  const url = serverUrl();
   if (!url) throw new Error('请输入服务器地址');
-  connection = new Connection(url);
-  await connection.open();
+  connection = await connect(url);
   connection.onKick = () => {
-    setStatus('账号已在其他地方登录');
-    document.getElementById('login').classList.remove('hidden');
+    clear();
+    connection = null;
+    leaveHome();
+    setStatus('账号已在别处登录');
   };
   return connection;
 }
 
-async function enterHome() {
+function leaveHome() {
+  els.login.classList.remove('hidden');
+  location.hash = '';
+  els.naming.classList.add('hidden');
+  import('./home.mjs').then(({ stopHome }) => stopHome());
+}
+
+// A role name is display-only on the server, but the client still needs one
+// chooser. The email local part is only a suggestion the player can edit.
+function askRoleName() {
+  return new Promise((resolve, reject) => {
+    els.naming.classList.remove('hidden');
+    setNamingStatus('');
+    const suggestion = (els.email.value.trim() || 'Pika').split('@')[0].slice(0, 16);
+    els.roleName.value = suggestion;
+    els.roleName.focus();
+    els.roleName.select();
+
+    const finish = () => {
+      els.doCreate.removeEventListener('click', submit);
+      els.cancelNaming.removeEventListener('click', cancel);
+      els.roleName.removeEventListener('keydown', onKey);
+      els.naming.classList.add('hidden');
+    };
+    const submit = () => {
+      const name = els.roleName.value.trim();
+      if (!name) {
+        setNamingStatus('请输入角色名');
+        return;
+      }
+      // The wire carries UTF-8 bytes, and the server caps the name at 32 of them.
+      if (new TextEncoder().encode(name).length > 32) {
+        setNamingStatus('角色名不能超过 32 字节');
+        return;
+      }
+      finish();
+      resolve(name);
+    };
+    const cancel = () => {
+      finish();
+      reject(Object.assign(new Error('已取消'), { cancelled: true }));
+    };
+    const onKey = (event) => {
+      if (event.key === 'Enter') submit();
+    };
+    els.doCreate.addEventListener('click', submit);
+    els.cancelNaming.addEventListener('click', cancel);
+    els.roleName.addEventListener('keydown', onKey);
+  });
+}
+
+// Login and registration both stop at an authenticated socket: zone select
+// turns it into an in-game session, then 0x8001 supplies every HUD field.
+async function enterGame() {
+  const net = session.connection;
+  try {
+    const zones = await net.zoneList();
+    const zone =
+      zones.find((item) => item.active && item.hasRole) || zones.find((item) => item.active);
+    if (!zone) throw new Error('没有可进入的区服');
+    const selection = await net.zoneSelect(zone.id);
+    if (!selection.hasRole) {
+      // The naming form is an overlay; hide the login panel so it does not
+      // show through the translucent panel.
+      els.login.classList.add('hidden');
+      await net.roleCreate(await askRoleName());
+    }
+    session.zoneId = zone.id;
+    session.role = await net.roleInfo();
+  } catch (error) {
+    // Do not leave an authenticated socket behind a failed hand-off.
+    try {
+      await net.logout();
+    } catch {
+      // The socket may already be gone; clearing the session is enough.
+    }
+    clear();
+    connection = null;
+    els.login.classList.remove('hidden');
+    if (error.cancelled) return;
+    throw error;
+  }
+
   els.login.classList.add('hidden');
   location.hash = '#home';
   const { startHome } = await import('./home.mjs');
   await startHome();
+}
+
+async function signIn(email, passwd) {
+  const net = await openConnection();
+  const result = await net.login(email, passwd);
+  remember(result);
+  session.email = email;
+  sessionStorage.setItem('pika.email', email);
+  await enterGame();
 }
 
 els.doLogin.addEventListener('click', async () => {
@@ -67,12 +186,8 @@ els.doLogin.addEventListener('click', async () => {
   busy(true);
   setStatus('登录中…', true);
   try {
-    const net = await connect();
-    const result = await net.login(email, passwd);
-    sessionStorage.setItem('pika.token', result.token);
-    sessionStorage.setItem('pika.email', email);
-    setStatus('', true);
-    await enterHome();
+    await signIn(email, passwd);
+    setStatus('');
   } catch (error) {
     setStatus(error.message);
   } finally {
@@ -85,20 +200,16 @@ els.passwd.addEventListener('keydown', (event) => {
 });
 
 els.toRegister.addEventListener('click', () => {
-  els.viewLogin.hidden = true;
-  els.viewRegister.hidden = false;
+  showView('register');
   els.regEmail.value = els.email.value;
-  setStatus('');
 });
 
 els.toLogin.addEventListener('click', () => {
-  els.viewRegister.hidden = true;
-  els.viewLogin.hidden = false;
+  showView('login');
   els.fieldCode.hidden = true;
   els.fieldPasswd.hidden = true;
   els.doVerify.hidden = true;
   els.doRequest.hidden = false;
-  setStatus('');
 });
 
 els.doRequest.addEventListener('click', async () => {
@@ -110,7 +221,7 @@ els.doRequest.addEventListener('click', async () => {
   busy(true);
   setStatus('发送中…', true);
   try {
-    const net = await connect();
+    const net = await openConnection();
     await net.registerRequest(email);
     els.fieldCode.hidden = false;
     els.fieldPasswd.hidden = false;
@@ -135,11 +246,13 @@ els.doVerify.addEventListener('click', async () => {
   busy(true);
   setStatus('注册中…', true);
   try {
-    const net = await connect();
+    const net = await openConnection();
     const result = await net.registerVerify(email, code, passwd);
-    sessionStorage.setItem('pika.token', result.token);
+    remember(result);
+    session.email = email;
     sessionStorage.setItem('pika.email', email);
-    await enterHome();
+    await enterGame();
+    setStatus('');
   } catch (error) {
     setStatus(error.message);
   } finally {
@@ -151,7 +264,37 @@ els.regPasswd.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') els.doVerify.click();
 });
 
-if (location.hash === '#home') {
-  els.login.classList.add('hidden');
-  import('./home.mjs').then(({ startHome }) => startHome());
+// A reload keeps the token but not the socket, so resume (0x7E03) rebuilds the
+// session and the zone/role exchange runs again.
+async function restore() {
+  const token = sessionStorage.getItem('pika.token');
+  const email = sessionStorage.getItem('pika.email');
+  els.server.value = sessionStorage.getItem(LAST_SERVER) || els.server.value;
+  if (email) els.email.value = email;
+  if (!token) {
+    location.hash = '';
+    return;
+  }
+
+  els.naming.classList.add('hidden');
+  setStatus('恢复会话…', true);
+  try {
+    const net = await openConnection();
+    const result = await net.resume(token);
+    remember(result);
+    session.email = email || '';
+    await enterGame();
+    setStatus('');
+  } catch {
+    clear();
+    connection = null;
+    els.server.value = sessionStorage.getItem(LAST_SERVER) || els.server.value;
+    location.hash = '';
+    els.login.classList.remove('hidden');
+    setStatus('登录已失效，请重新登录');
+  }
 }
+
+els.server.value = sessionStorage.getItem(LAST_SERVER) || els.server.value;
+els.email.value = sessionStorage.getItem('pika.email') || els.email.value;
+if (location.hash === '#home') restore();
