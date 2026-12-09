@@ -99,6 +99,7 @@ function leaveHome() {
   els.login.classList.remove('hidden');
   location.hash = '';
   els.naming.classList.add('hidden');
+  document.getElementById('passwd-overlay').classList.add('hidden');
   import('./home.mjs').then(({ stopHome }) => stopHome());
 }
 

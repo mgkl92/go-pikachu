@@ -19,10 +19,12 @@ sprites are exported from the original APK (`pic_home_bg.plist`,
 `pic_home.plist`). It is a renderer, not a copy of the old client code.
 
 ```
-web/index.html        login screen and canvas host
-web/src/login.mjs     login / registration form, session hand-off
-web/src/net.mjs       WebSocket framing, auth requests, result codes
-web/src/home.mjs      home-town renderer, click handling
+web/index.html        login, register, reset, naming, and passwd forms; canvas host
+web/src/login.mjs     auth forms, zone/role entry, session restore
+web/src/net.mjs       WebSocket framing, requests, result codes
+web/src/session.mjs   the one socket, auth token, and role
+web/src/home.mjs      home-town renderer, HUD, click handling
+web/src/passwd.mjs    the 探索设置 passwd form
 web/assets/home/      background and building sprites
 web/assets/hud/       HUD icons (portrait, currencies, buttons)
 ```
@@ -34,7 +36,35 @@ cd client/web && python -m http.server 8100
 ```
 
 The page opens on the login form, which talks to the game server over
-WebSocket (`ws://127.0.0.1:12526` by default). Registration needs a reachable
-SMTP server on the game server; the client shows the verification mail flow and
-enters the home town once the account is created. Logging out from the HUD
+WebSocket (`ws://127.0.0.1:12526` by default).
+
+## Entry
+
+Login (`0x7E01`) and registration (`0x7E11` request, `0x7E13` verify) both end
+with an authenticated socket. The client then reads the zone list (`0x7F01`),
+selects the first active zone that already has a role (`0x7F03`), and asks the
+player for a name if that zone has none (`0x8003`). The role itself comes from
+`0x8001`, so the HUD shows the name, level, exp, gold, diamond, and energy the
+server owns; nothing is derived from the login address.
+
+A reload keeps the token in `sessionStorage` but not the socket, so the page
+resumes with `0x7E03` and repeats the zone/role exchange. An authenticated
+socket idles out after 60 seconds on the server, so the client sends `0x7E05`
+every 25 seconds; a failed heartbeat or a server kick clears the session and
 returns to the login form.
+
+The exp bar needs a threshold the protocol does not carry yet, so its
+denominator is a client-side curve (`100 x level`) until the server owns level
+progression.
+
+## Passwd
+
+- 忘记密码 (`0x7E23` then `0x7E25`) works from the login form on an anonymous
+  socket: one code by mail, then email, code, and new passwd. The server revokes
+  every token, so the form returns to login with the address prefilled.
+- 探索设置 in the HUD opens the passwd form (`0x7E21`, current and new). The
+  server revokes every token and closes the socket, so the client drops
+  `sessionStorage` and reloads onto the login form.
+
+Both need a reachable SMTP server on the game server (or a local capture) for
+the mail step; login and the home town do not.

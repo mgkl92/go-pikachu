@@ -83,13 +83,13 @@
   }
   button.link:hover { color: #f2f7f4; }
 
-  #status, #naming-status {
+  #status, #naming-status, #pw-status {
     min-height: 18px;
     margin-top: 12px;
     font-size: 12px;
     color: #ffb4a2;
   }
-  #status.ok, #naming-status.ok { color: #a8e6a1; }
+  #status.ok, #naming-status.ok, #pw-status.ok { color: #a8e6a1; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -169,6 +169,24 @@
     <button id="do-create" class="primary">进入游戏</button>
     <button id="cancel-naming" class="link">取消</button>
     <div id="naming-status"></div>
+  </div>
+</div>
+
+<div id="passwd-overlay" class="overlay hidden">
+  <div class="panel">
+    <div class="brand">探索设置</div>
+    <div class="sub">修改密码后需要重新登录</div>
+    <div class="field">
+      <label for="pw-current">当前密码</label>
+      <input id="pw-current" type="password" autocomplete="current-password">
+    </div>
+    <div class="field">
+      <label for="pw-new">新密码（8-128 字节）</label>
+      <input id="pw-new" type="password" autocomplete="new-password">
+    </div>
+    <button id="pw-submit" class="primary">确认修改</button>
+    <button id="pw-cancel" class="link">取消</button>
+    <div id="pw-status"></div>
   </div>
 </div>
 

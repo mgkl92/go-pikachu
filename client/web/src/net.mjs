@@ -294,6 +294,17 @@ export class Connection {
     return { token: reader.str(), expiresAt: reader.u64() };
   }
 
+  async passwdChange(current, next) {
+    const payload = await this.request(
+      Cmd.AuthPasswdChange,
+      concatBytes(encodeStr(current), encodeStr(next))
+    );
+    const reader = new PayloadReader(payload);
+    const code = reader.u16();
+    reader.u8();
+    if (code !== 0) throw new Error(AuthCode[code] || `错误码 ${code}`);
+  }
+
   async passwdResetRequest(email) {
     const payload = await this.request(Cmd.AuthPasswdResetRequest, encodeStr(email));
     const reader = new PayloadReader(payload);

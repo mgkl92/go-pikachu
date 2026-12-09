@@ -6,6 +6,7 @@
 // Every number in the HUD comes from the role the server returned for 0x8001.
 
 import { session } from './session.mjs';
+import { openPasswdDialog } from './passwd.mjs';
 
 const DESIGN = { height: 640 };
 
@@ -55,7 +56,7 @@ const HUD_BUTTONS = [
   { icon: 'activity', title: '活动' },
   // The gear sprite carries the 探索设置 caption from gui_main_castle, and the
   // red close button is btn_close_10 from btn_1.
-  { icon: 'settings', title: '探索设置' },
+  { icon: 'settings', title: '探索设置', action: 'passwd' },
   { icon: 'quit', title: '退出', action: 'exit' },
 ];
 
@@ -651,6 +652,8 @@ canvas.addEventListener('pointerdown', (event) => {
     ) {
       if (rect.action === 'exit') {
         state.dialog = 'exit';
+      } else if (rect.action === 'passwd') {
+        openPasswdDialog();
       } else {
         state.toast = rect.title;
         state.toastUntil = performance.now() + 1400;
@@ -685,7 +688,7 @@ export function startHome() {
   });
 }
 
-// Leaving the town (kick or logout) must stop the loop; the
+// Leaving the town (kick, passwd change, logout) must stop the loop; the
 // login screen owns the page again until the next startHome.
 export function stopHome() {
   started = false;
