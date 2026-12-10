@@ -27,6 +27,7 @@ web/src/home.mjs      home-town renderer, HUD, click handling
 web/src/passwd.mjs    the 探索设置 passwd form
 web/assets/home/      background and building sprites
 web/assets/hud/       HUD icons (portrait, currencies, buttons)
+web/assets/login/     login scene plates, logo, 9-slice frames, field, buttons
 ```
 
 Serve the directory with any static server and open it in a browser:
@@ -56,6 +57,18 @@ returns to the login form.
 The exp bar needs a threshold the protocol does not carry yet, so its
 denominator is a client-side curve (`100 x level`) until the server owns level
 progression.
+
+## Login scene
+
+The login screen stacks the shipped layers in their original draw order: the
+daylight plate (`pic_login_1/pic_login_bg`), the translucent light column
+(`ui_login_00/ui_login_bg`), the earth (`pic_login_2/pic_login_bg_bottom`), and
+the logo (`pic_login/pic_login_logo_00`). The column was painted for a night
+sky, so the daylight plate is shifted to that palette in CSS instead of being
+repainted. Frames, fields, and buttons are 9-slice sprites: `ui_9/9_tap_bg_01`
+outer frame, `ui_9/9_tap_bg_02` content plate, `ui_9/team_name_bg` input,
+`btn_1/btn_normal_00` and `btn_normal_01` buttons. The landscape layout crops
+these portrait plates with `object-fit` rather than rescaling their coordinates.
 
 ## Passwd
 

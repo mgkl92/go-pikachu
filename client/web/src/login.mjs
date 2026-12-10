@@ -15,9 +15,7 @@ const els = {
   email: document.getElementById('email'),
   passwd: document.getElementById('passwd'),
   doLogin: document.getElementById('do-login'),
-  toRegister: document.getElementById('to-register'),
-  toReset: document.getElementById('to-reset'),
-  toLogin: document.getElementById('to-login'),
+  tabs: [...document.querySelectorAll('.tab')],
   regEmail: document.getElementById('reg-email'),
   regCode: document.getElementById('reg-code'),
   regPasswd: document.getElementById('reg-passwd'),
@@ -32,7 +30,6 @@ const els = {
   resetFieldPasswd: document.getElementById('reset-field-passwd'),
   doReset: document.getElementById('do-reset'),
   doResetVerify: document.getElementById('do-reset-verify'),
-  toLoginFromReset: document.getElementById('to-login-from-reset'),
   naming: document.getElementById('naming'),
   roleName: document.getElementById('role-name'),
   doCreate: document.getElementById('do-create'),
@@ -81,7 +78,27 @@ function showView(name) {
   els.viewLogin.hidden = name !== 'login';
   els.viewRegister.hidden = name !== 'register';
   els.viewReset.hidden = name !== 'reset';
+  for (const tab of els.tabs) tab.classList.toggle('active', tab.dataset.view === name);
   setStatus('');
+}
+
+// The three tabs mirror gui_login_login: one form per tab, and switching tabs
+// puts that form back in its first step with the typed address carried over.
+function resetTab(name) {
+  if (name === 'register') {
+    if (!els.regEmail.value.trim()) els.regEmail.value = els.email.value.trim();
+    els.fieldCode.hidden = true;
+    els.fieldPasswd.hidden = true;
+    els.doVerify.hidden = true;
+    els.doRequest.hidden = false;
+  } else if (name === 'reset') {
+    if (!els.resetEmail.value.trim()) els.resetEmail.value = els.email.value.trim();
+    els.resetFieldCode.hidden = true;
+    els.resetFieldPasswd.hidden = true;
+    els.doReset.hidden = false;
+    els.doResetVerify.hidden = true;
+  }
+  showView(name);
 }
 
 // The server field is the only place the endpoint is typed, so keep it across
@@ -228,29 +245,9 @@ els.passwd.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') els.doLogin.click();
 });
 
-els.toRegister.addEventListener('click', () => {
-  showView('register');
-  els.regEmail.value = els.email.value;
-});
-
-els.toReset.addEventListener('click', () => {
-  showView('reset');
-  els.resetEmail.value = els.email.value;
-  els.resetFieldCode.hidden = true;
-  els.resetFieldPasswd.hidden = true;
-  els.doReset.hidden = false;
-  els.doResetVerify.hidden = true;
-});
-
-els.toLogin.addEventListener('click', () => {
-  showView('login');
-  els.fieldCode.hidden = true;
-  els.fieldPasswd.hidden = true;
-  els.doVerify.hidden = true;
-  els.doRequest.hidden = false;
-});
-
-els.toLoginFromReset.addEventListener('click', () => showView('login'));
+for (const tab of els.tabs) {
+  tab.addEventListener('click', () => resetTab(tab.dataset.view));
+}
 
 els.doRequest.addEventListener('click', async () => {
   const email = els.regEmail.value.trim();
