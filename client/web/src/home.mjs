@@ -285,21 +285,20 @@ function drawBuilding(building, active) {
   }
 }
 
+// The pic_home atlas only ships name plates for the farm, the mission hall and
+// the vine; buildings without one (the mine) get the same bg_home_labelbg plate
+// with their name drawn on it, which is what the ccbi's runtime CCLabelTTF does.
 function drawTextLabel(building) {
   const text = building.title;
   const center = {
-    x: building.screenX,
+    x: building.screenX + building.labelX,
     y: DESIGN.height - (building.y + building.labelY),
   };
+  const bg = images.labelBg;
+  ctx.drawImage(bg, center.x - bg.width / 2, center.y - bg.height / 2, bg.width, bg.height);
   ctx.save();
   ctx.font = '600 18px system-ui, sans-serif';
-  const width = ctx.measureText(text).width + 28;
-  const height = 30;
-  ctx.fillStyle = 'rgba(8, 20, 18, 0.55)';
-  ctx.beginPath();
-  ctx.roundRect(center.x - width / 2, center.y - height / 2, width, height, 8);
-  ctx.fill();
-  ctx.fillStyle = '#e8f4ee';
+  ctx.fillStyle = '#eaf4ff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, center.x, center.y + 1);
