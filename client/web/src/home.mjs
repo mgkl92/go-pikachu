@@ -1,9 +1,11 @@
 // Home town: the floating island from pic_home_bg with the buildings placed at
 // the coordinates recorded in obj_home_state1.ccbi. The original design is a
 // 640 x 1222.5 portrait screen; here the same sprites are laid out for a
-// landscape window, with the top-bar entries from gui_main_castle in one row.
+// landscape window, with the HUD regrouped into one top bar.
 //
-// Every number in the HUD comes from the role the server returned for 0x8001.
+// Every number in the HUD comes from the role the server returned for 0x8001
+// and from the ccbi that ships the same part (gui_role_header for the role
+// board, gui_main_castle for the buttons).
 
 import { session } from './session.mjs';
 import { openPasswdDialog } from './passwd.mjs';
@@ -20,45 +22,56 @@ const ASSETS = {
   labelTask: './assets/home/label_task.png',
   labelFactory: './assets/home/label_factory.png',
   labelTimo: './assets/home/label_tiom.png',
-  avatar: './assets/hud/avatar.png',
   mail: './assets/hud/mail.png',
   friend: './assets/hud/friend.png',
   notice: './assets/hud/notice.png',
   grimoire: './assets/hud/grimoire.png',
   growth: './assets/hud/growth.png',
   title: './assets/hud/title.png',
-  energy: './assets/hud/energy.png',
   mirage: './assets/hud/mirage.png',
-  rank: './assets/hud/rank.png',
-  union: './assets/hud/union.png',
-  shop: './assets/hud/shop.png',
-  activity: './assets/hud/activity.png',
-  coin: './assets/hud/coin.png',
-  diamond: './assets/hud/diamond.png',
   settings: './assets/hud/settings.png',
   quit: './assets/hud/quit.png',
+  gold: './assets/hud/gold.png',
+  gem: './assets/hud/gem.png',
+  tili: './assets/hud/tili.png',
+  roleHeader: './assets/hud/role_header.png',
+  roleName: './assets/hud/role_name.png',
+  roleLv: './assets/hud/role_lv.png',
+  roleExpBg: './assets/hud/role_exp_bg.png',
+  roleExp: './assets/hud/role_exp.png',
+  roleSlot: './assets/hud/role_slot.png',
+  roleFrame: './assets/hud/role_frame.png',
+  roleFace: './assets/hud/role_face.png',
+  digit0: './assets/hud/digit_0.png',
+  digit1: './assets/hud/digit_1.png',
+  digit2: './assets/hud/digit_2.png',
+  digit3: './assets/hud/digit_3.png',
+  digit4: './assets/hud/digit_4.png',
+  digit5: './assets/hud/digit_5.png',
+  digit6: './assets/hud/digit_6.png',
+  digit7: './assets/hud/digit_7.png',
+  digit8: './assets/hud/digit_8.png',
+  digit9: './assets/hud/digit_9.png',
 };
 
-// Top-bar entries shipped in gui_main_castle (mail, friends, notice, grimoire,
-// growth plan, title, energy, mirage, ranking, union, shop, activity, settings),
-// plus a quit button for the one action the APK row does not ship.
+// The buttons gui_main_castle ships along the left and right edge of the town.
+// `sprite` is the atlas frame each icon was exported from and `scale` the ccbi
+// scale of that sprite, so the row keeps the original relative sizes; only the
+// arrangement changes, from two portrait columns to one landscape row.
 const HUD_BUTTONS = [
-  { icon: 'mail', title: '邮件' },
-  { icon: 'friend', title: '好友' },
-  { icon: 'notice', title: '公告' },
-  { icon: 'grimoire', title: '宝典' },
-  { icon: 'growth', title: '成长计划' },
-  { icon: 'title', title: '称号' },
-  { icon: 'energy', title: '体力' },
-  { icon: 'mirage', title: '幻境' },
-  { icon: 'rank', title: '排行' },
-  { icon: 'union', title: '联盟' },
-  { icon: 'shop', title: '商店' },
-  { icon: 'activity', title: '活动' },
-  // The gear sprite carries the 探索设置 caption from gui_main_castle, and the
-  // red close button is btn_close_10 from btn_1.
-  { icon: 'settings', title: '探索设置', action: 'passwd' },
-  { icon: 'quit', title: '退出', action: 'exit' },
+  { icon: 'mail', title: '邮件', sprite: 'pic_index_func/new_btn_email', scale: 1.0 },
+  { icon: 'friend', title: '好友', sprite: 'pic_index_func/new_btn_friend', scale: 0.9 },
+  { icon: 'notice', title: '通知', sprite: 'pic_notices/pic_notices_icon', scale: 0.9 },
+  // These four sit in the ccbi's "more" panel; in one row they need no expander
+  // and keep their own captions (宝典, 称号, 成长计划, 幻影精灵).
+  { icon: 'grimoire', title: '宝典', sprite: 'pic_index_func/new_btn_grimoire', scale: 1.0 },
+  { icon: 'title', title: '称号', sprite: 'ui_title_04/ui_title_bg_icon', scale: 1.0 },
+  { icon: 'growth', title: '成长计划', sprite: 'pic_index_func/new_btn_growthplan', scale: 1.0 },
+  { icon: 'mirage', title: '幻影精灵', sprite: 'pic_mirage/pic_mirage_entrance', scale: 1.0 },
+  // ui_fog_button_setting and btn_close_10 are the two entries the town adds for
+  // the client: the passwd form and leaving the account.
+  { icon: 'settings', title: '探索设置', scale: 1.0, action: 'passwd' },
+  { icon: 'quit', title: '退出', scale: 1.0, action: 'exit' },
 ];
 
 // Building anchors follow obj_home_state1.ccbi; the x position is relative to
@@ -312,149 +325,186 @@ function fitText(text, maxWidth) {
   return `${cut}…`;
 }
 
-function drawHud() {
-  const width = canvas.clientWidth;
-  const pad = 8;
-  const hudWidth = 300;
-  const barHeight = 84;
-  state.hudRects = [];
+// The HUD is laid out in 720p reference pixels and scaled with the window, so a
+// 1080p window shows the same bar larger instead of a bar that fits the same
+// fraction of the island.
+const HUD = { reference: 720, pad: 14 };
 
-  // Every value below was read from the role the server returned for 0x8001.
-  const role = session.role || {};
-  const level = role.level || 1;
-  const exp = role.exp || 0;
-  const gold = role.gold || 0;
-  const diamond = role.diamond || 0;
-  const energy = role.energy || 0;
+// Role board geometry, straight from gui_role_header.ccbi. The ccbi centres a
+// 640 x 116 header on x = 0 at y = 524 in the 640 x 1222.5 design space and
+// stacks avatar, name, level, exp bar and currency around it; the numbers below
+// are those positions moved to the header's top-left corner (x + 320, 582 - y)
+// so the board can be drawn at any width. Only the parts we have data for are
+// listed: no vip, power or reputation row.
+const ROLE = {
+  width: 560,
+  height: 116,
+  sourceWidth: 640,
+  // avatar: pic_fem_4 inside peak_level_0, both at the ccbi scale 0.8
+  face: { x: 62, y: 57, size: 96 * 0.8, frame: 132 * 0.8 },
+  name: { x: 135, y: 17.5, width: 210, height: 27, text: 150 },
+  level: { labelX: 123, labelY: 42, labelWidth: 36, labelHeight: 34, digitY: 46.5, digitX: 154 },
+  exp: { x: 198, y: 51, width: 384, height: 20, text: 590 },
+  // Three of the ccbi's four currency pills: the reputation column is empty in
+  // this role, so energy takes its slot instead of leaving a hole.
+  slots: [
+    { x: 143, icon: 'gold', label: 'gold' },
+    { x: 268, icon: 'gem', label: 'diamond' },
+    { x: 393, icon: 'tili', label: 'energy' },
+  ],
+  slotWidth: 114,
+  slotHeight: 35,
+  slotY: 80.5,
+  slotIconOffset: 17,
+  // The ccbi puts the value 57 px into the pill, left aligned, because the game
+  // writes compact values there. Our 万/亿 strings are wider, so the value is
+  // right aligned against the pill's inside edge instead.
+  slotTextInset: 9,
+};
 
-  ctx.fillStyle = 'rgba(5, 16, 14, 0.72)';
-  ctx.beginPath();
-  ctx.roundRect(pad, pad, hudWidth, barHeight, 16);
-  ctx.fill();
+function hudScale() {
+  return Math.min(1.8, canvas.clientHeight / HUD.reference);
+}
 
-  const radius = 22;
-  const avatarX = pad + 12 + radius;
-  const avatarY = pad + barHeight / 2 - 4;
+function pushHudRect(x, y, width, height, item) {
+  const k = hudScale();
+  state.hudRects.push({ x: x * k, y: y * k, width: width * k, height: height * k, ...item });
+}
+
+function drawSprite(name, x, y, width, height) {
+  ctx.drawImage(images[name], x, y, width, height);
+}
+
+function drawLevel(level, s, ox, oy) {
+  drawSprite('roleLv', ox + ROLE.level.labelX * s, oy + ROLE.level.labelY * s, 36 * s, 34 * s);
+  const digits = String(Math.max(0, Math.min(999, level))).split('');
+  // The ccbi lays the three digits out 13 px apart, right of the 等级 label.
+  digits.forEach((digit, index) => {
+    const x = ox + (ROLE.level.digitX + index * 13) * s;
+    drawSprite(`digit${digit}`, x, oy + ROLE.level.digitY * s, 22 * s, 25 * s);
+  });
+}
+
+function drawRoleBoard(role) {
+  const s = ROLE.width / ROLE.sourceWidth;
+  const ox = HUD.pad;
+  const oy = HUD.pad;
+
+  drawSprite('roleHeader', ox, oy, ROLE.width, ROLE.height * s);
+
+  // Portrait: the shipped trainer face clipped to the frame's opening.
+  const faceX = ox + ROLE.face.x * s;
+  const faceY = oy + ROLE.face.y * s;
+  const radius = (ROLE.face.size / 2) * s;
   ctx.save();
   ctx.beginPath();
-  ctx.arc(avatarX, avatarY, radius, 0, Math.PI * 2);
+  ctx.arc(faceX, faceY, radius, 0, Math.PI * 2);
   ctx.clip();
-  const crop = Math.min(images.avatar.width, images.avatar.height);
-  ctx.drawImage(
-    images.avatar,
-    (images.avatar.width - crop) / 2,
-    (images.avatar.height - crop) / 2,
-    crop,
-    crop,
-    avatarX - radius,
-    avatarY - radius,
-    radius * 2,
-    radius * 2
+  drawSprite(
+    'roleFace',
+    faceX - radius,
+    faceY - radius,
+    ROLE.face.size * s,
+    ROLE.face.size * s
   );
   ctx.restore();
-  ctx.strokeStyle = 'rgba(240, 248, 244, 0.55)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(avatarX, avatarY, radius, 0, Math.PI * 2);
-  ctx.stroke();
+  const frame = ROLE.face.frame * s;
+  drawSprite('roleFrame', faceX - frame / 2, faceY - frame / 2, frame, frame);
 
-  const textX = avatarX + radius + 12;
-  ctx.font = '700 18px system-ui, sans-serif';
-  const name = fitText(role.name || 'Pika', 96);
-  const levelX = textX + ctx.measureText(name).width + 8;
-  ctx.fillStyle = '#f2f7f4';
+  // Name plate and the level digits.
+  drawSprite(
+    'roleName',
+    ox + ROLE.name.x * s,
+    oy + ROLE.name.y * s,
+    ROLE.name.width * s,
+    ROLE.name.height * s
+  );
+  ctx.save();
+  ctx.fillStyle = '#eaf4ff';
+  ctx.font = `700 ${Math.round(15 * s)}px system-ui, sans-serif`;
   ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillText(name, textX, pad + 28);
-  ctx.font = '500 12px system-ui, sans-serif';
-  ctx.fillStyle = '#9fb7ad';
-  ctx.fillText(`Lv ${level}`, levelX, pad + 28);
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    fitText(role.name || 'Pika', ROLE.name.width * s - 30 * s),
+    ox + ROLE.name.text * s,
+    oy + (ROLE.name.y + ROLE.name.height / 2) * s
+  );
+  ctx.restore();
+  drawLevel(role.level || 1, s, ox, oy);
 
-  // Experience bar. The server sends the accumulated exp without a level
-  // table, so the denominator is a client-side curve until it owns one.
-  const expX = textX;
-  const expY = pad + 36;
-  const expWidth = 112;
-  const expHeight = 8;
-  const expNext = expForLevel(level);
-  const expRatio = expNext > 0 ? Math.min(1, exp / expNext) : 0;
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-  ctx.beginPath();
-  ctx.roundRect(expX, expY, expWidth, expHeight, 4);
-  ctx.fill();
+  // Exp bar: the shipped track plus the orange fill clipped to the ratio. The
+  // server sends accumulated exp without a level table, so the denominator is
+  // still the client-side curve.
+  const expNext = expForLevel(role.level || 1);
+  const expRatio = expNext > 0 ? Math.min(1, (role.exp || 0) / expNext) : 0;
+  drawSprite('roleExpBg', ox + ROLE.exp.x * s, oy + ROLE.exp.y * s, ROLE.exp.width * s, ROLE.exp.height * s);
   if (expRatio > 0) {
-    ctx.fillStyle = '#f4d47c';
+    ctx.save();
     ctx.beginPath();
-    ctx.roundRect(expX, expY, expWidth * expRatio, expHeight, 4);
-    ctx.fill();
-  }
-  ctx.strokeStyle = 'rgba(244, 212, 124, 0.45)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(expX + 0.5, expY + 0.5, expWidth - 1, expHeight - 1, 4);
-  ctx.stroke();
-  ctx.fillStyle = '#7f9b90';
-  ctx.font = '500 10px system-ui, sans-serif';
-  ctx.fillText(`${formatNumber(exp)} / ${formatNumber(expNext)}`, expX, expY + 21);
-
-  // Currency rows with shipped icons.
-  const iconX = expX + expWidth + 18;
-  const iconSize = 22;
-  const valueX = iconX + iconSize + 8;
-  const drawCurrency = (icon, value, rowY) => {
-    ctx.drawImage(images[icon], iconX, rowY, iconSize, iconSize);
-    ctx.fillStyle = '#f2f7f4';
-    ctx.font = '600 14px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText(value, valueX, rowY + iconSize - 5);
-  };
-
-  drawCurrency('coin', formatNumber(gold), pad + 8);
-  drawCurrency('diamond', formatNumber(diamond), pad + 32);
-  drawCurrency('energy', formatNumber(energy), pad + 56);
-
-  // The panel sits on the left and the icon group is right aligned: fixed
-  // icon spacing, group flush with the right edge, and the icons shrink only
-  // when the window is too narrow for the group.
-  const gap = 6;
-  const available = width - pad * 2 - hudWidth - 8;
-  let size = 78;
-  let total = size * HUD_BUTTONS.length + gap * (HUD_BUTTONS.length - 1);
-  if (total > available) {
-    size = Math.max(40, (available - gap * (HUD_BUTTONS.length - 1)) / HUD_BUTTONS.length);
-    total = size * HUD_BUTTONS.length + gap * (HUD_BUTTONS.length - 1);
-  }
-  const startX = width - pad - total;
-  const rowY = pad + (barHeight - size) / 2;
-  let x = startX;
-  for (const button of HUD_BUTTONS) {
-    ctx.fillStyle = 'rgba(6, 20, 18, 0.6)';
-    ctx.beginPath();
-    ctx.arc(x + size / 2, rowY + size / 2, size / 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(240, 248, 244, 0.25)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    const icon = images[button.icon];
-    const iconSize = size * 0.85;
-    ctx.drawImage(
-      icon,
-      x + (size - iconSize) / 2,
-      rowY + (size - iconSize) / 2,
-      iconSize,
-      iconSize
+    ctx.rect(
+      ox + ROLE.exp.x * s,
+      oy + ROLE.exp.y * s,
+      ROLE.exp.width * s * expRatio,
+      ROLE.exp.height * s
     );
-    state.hudRects.push({
-      x,
-      y: rowY,
-      width: size,
-      height: size,
-      title: button.title,
-      action: button.action,
-    });
-    x += size + gap;
+    ctx.clip();
+    drawSprite('roleExp', ox + ROLE.exp.x * s, oy + ROLE.exp.y * s, ROLE.exp.width * s, ROLE.exp.height * s);
+    ctx.restore();
   }
+  ctx.save();
+  ctx.fillStyle = '#cfe6ff';
+  ctx.font = `600 ${Math.round(11 * s)}px system-ui, sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    `${formatNumber(role.exp || 0)}/${formatNumber(expNext)}`,
+    ox + ROLE.exp.text * s,
+    oy + (ROLE.exp.y + ROLE.exp.height / 2) * s
+  );
+  ctx.restore();
+
+  // Currency pills with the shipped coin, diamond and energy icons.
+  for (const slot of ROLE.slots) {
+    drawSprite(
+      'roleSlot',
+      ox + slot.x * s,
+      oy + ROLE.slotY * s,
+      ROLE.slotWidth * s,
+      ROLE.slotHeight * s
+    );
+    // The ccbi's 40 px icon overflows its 35 px pill; the 50 px pic_1 glyphs do
+    // the same at this size, so keep their own size instead of forcing 40.
+    const icon = images[slot.icon].width * s;
+    drawSprite(
+      slot.icon,
+      ox + (slot.x + ROLE.slotIconOffset) * s - icon / 2,
+      oy + (ROLE.slotY + ROLE.slotHeight / 2) * s - icon / 2,
+      icon,
+      icon
+    );
+    ctx.save();
+    ctx.fillStyle = '#f2f7f4';
+    ctx.font = `600 ${Math.round(11 * s)}px system-ui, sans-serif`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      formatNumber(role[slot.label] || 0),
+      ox + (slot.x + ROLE.slotWidth - ROLE.slotTextInset) * s,
+      oy + (ROLE.slotY + ROLE.slotHeight / 2) * s
+    );
+    ctx.restore();
+  }
+}
+
+function drawHud() {
+  state.hudRects = [];
+  const k = hudScale();
+  const role = session.role || {};
+  ctx.save();
+  ctx.scale(k, k);
+  drawRoleBoard(role);
+  drawFunctionRow();
+  ctx.restore();
 
   if (state.dialog === 'exit') {
     drawExitDialog();
@@ -466,15 +516,37 @@ function drawHud() {
     ctx.font = '600 14px system-ui, sans-serif';
     const textWidth = ctx.measureText(text).width;
     const boxWidth = textWidth + 36;
-    const boxX = width / 2 - boxWidth / 2;
+    const boxX = canvas.clientWidth / 2 - boxWidth / 2;
     const boxY = canvas.clientHeight - 90;
     ctx.beginPath();
     ctx.roundRect(boxX, boxY, boxWidth, 36, 10);
     ctx.fill();
     ctx.fillStyle = '#f2f7f4';
     ctx.textAlign = 'center';
-    ctx.fillText(text, width / 2, boxY + 23);
+    ctx.fillText(text, canvas.clientWidth / 2, boxY + 23);
   }
+}
+
+// The castle buttons in one right-aligned row, bottom edges on the role board's
+// bottom line. Each icon keeps its ccbi scale, so the row has the uneven heights
+// the original column has.
+function drawFunctionRow() {
+  const roleBottom = HUD.pad + ROLE.height * (ROLE.width / ROLE.sourceWidth);
+  const width = canvas.clientWidth / hudScale();
+  const gap = 10;
+  const sizes = HUD_BUTTONS.map((button) => {
+    const image = images[button.icon];
+    return { width: image.width * button.scale, height: image.height * button.scale };
+  });
+  const total = sizes.reduce((sum, size) => sum + size.width, 0) + gap * (sizes.length - 1);
+  let x = width - HUD.pad - total;
+  HUD_BUTTONS.forEach((button, index) => {
+    const size = sizes[index];
+    const y = roleBottom - size.height;
+    drawSprite(button.icon, x, y, size.width, size.height);
+    pushHudRect(x, y, size.width, size.height, { title: button.title, action: button.action });
+    x += size.width + gap;
+  });
 }
 
 function drawButtonRect(x, y, width, height, label, primary) {
@@ -546,6 +618,7 @@ function drawLoggedOut() {
   state.loginRects = [{ x: bx, y: by, width: buttonWidth, height: buttonHeight }];
 }
 
+
 function render() {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
@@ -555,6 +628,7 @@ function render() {
     return;
   }
   ctx.clearRect(0, 0, width, height);
+
 
   const sky = ctx.createLinearGradient(0, 0, 0, height);
   sky.addColorStop(0, '#0a2a26');

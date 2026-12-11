@@ -27,7 +27,7 @@ web/src/session.mjs   the one socket, auth token, and role
 web/src/home.mjs      home-town renderer, HUD, click handling
 web/src/passwd.mjs    the 探索设置 passwd form
 web/assets/home/      background and building sprites
-web/assets/hud/       HUD icons (portrait, currencies, buttons)
+web/assets/hud/       role board, currency, level digits, function buttons
 web/assets/login/     9-slice frames, field, buttons, logo
 web/assets/login/scene/  stars, clouds, crystals, orb, halos, earth
 ```
@@ -37,6 +37,32 @@ Serve the directory with any static server and open it in a browser:
 ```
 cd client/web && python -m http.server 8100
 ```
+
+### Home HUD
+
+`web/src/home.mjs` composes the top bar from two more shipped ccbi files rather
+than from drawn placeholders:
+
+- the role board is `gui_role_header.ccbi`: the `ui_peak_level_03/ui_header_new_001`
+  banner, the `ui_peak_level_01/peak_level_0` portrait frame with
+  `pic_2/pic_fem_4` inside it, `ui_roleheader/roleheader_name_bg`, the
+  `roleheader_lv` label with `number_vip/level_0..9` digits, the
+  `roleheader_exp_bg` / `roleheader_exp` bar, and three
+  `roleheader_coin_bg` currency pills with the `pic_1` coin, gem and energy
+  glyphs. The ccbi centres the 640 x 116 board at y = 524; `ROLE` in `home.mjs`
+  keeps every part's position relative to its top-left corner so the board draws
+  at 560 px wide on a 720p window;
+- the buttons are `gui_main_castle.ccbi`'s two edge columns (email, friends,
+  notices, and the four icons its "more" panel holds) plus the client's own
+  探索设置 and quit entries. Each icon keeps the ccbi scale of its sprite
+  (`mail` 1.0, `friend` 0.9, ...) and the row is right aligned with its bottom
+  edge on the role board's, so a landscape window gets one top bar instead of
+  two portrait columns.
+
+The HUD is laid out in 720p reference pixels and scaled with the window height,
+so a taller window shows the same bar larger instead of a bar that covers the
+same fraction of the island. The exp denominator is still `100 x level`; see
+below.
 
 The page opens on the login form, which talks to the game server over
 WebSocket (`ws://127.0.0.1:12526` by default).
@@ -58,7 +84,8 @@ returns to the login form.
 
 The exp bar needs a threshold the protocol does not carry yet, so its
 denominator is a client-side curve (`100 x level`) until the server owns level
-progression.
+progression. The bar's fill is `ui_roleheader/roleheader_exp` clipped to that
+ratio.
 
 ## Login scene
 
