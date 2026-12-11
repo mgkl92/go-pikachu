@@ -5,7 +5,7 @@
 // a zone, and reads the role with 0x8001 before the home town renders.
 
 import { session, connect, remember, clear } from './session.mjs';
-import { startLoginScene, stopLoginScene } from './login-scene.mjs';
+import { startLoginScene, stopLoginScene } from './login-scene.mjs?v=2';
 
 const els = {
   login: document.getElementById('login'),
