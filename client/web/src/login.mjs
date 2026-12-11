@@ -5,6 +5,7 @@
 // a zone, and reads the role with 0x8001 before the home town renders.
 
 import { session, connect, remember, clear } from './session.mjs';
+import { startLoginScene, stopLoginScene } from './login-scene.mjs';
 
 const els = {
   login: document.getElementById('login'),
@@ -125,6 +126,7 @@ async function openConnection() {
 
 function leaveHome() {
   els.login.classList.remove('hidden');
+  startLoginScene();
   location.hash = '';
   els.naming.classList.add('hidden');
   document.getElementById('passwd-overlay').classList.add('hidden');
@@ -208,6 +210,7 @@ async function enterGame() {
   }
 
   els.login.classList.add('hidden');
+  stopLoginScene();
   location.hash = '#home';
   const { startHome } = await import('./home.mjs');
   await startHome();
@@ -392,10 +395,15 @@ async function restore() {
     els.server.value = sessionStorage.getItem(LAST_SERVER) || els.server.value;
     location.hash = '';
     els.login.classList.remove('hidden');
+    startLoginScene();
     setStatus('登录已失效，请重新登录');
   }
 }
 
 els.server.value = sessionStorage.getItem(LAST_SERVER) || els.server.value;
 els.email.value = sessionStorage.getItem('pika.email') || els.email.value;
-if (location.hash === '#home') restore();
+if (location.hash === '#home') {
+  restore();
+} else {
+  startLoginScene();
+}

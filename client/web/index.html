@@ -9,9 +9,8 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #050a18; }
   #stage { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: pointer; }
 
-  /* Login scene: the APK's ui_login_bg with its earth, clouds, and logo.
-     The art is a 768 x 1600 portrait sheet, so the landscape window covers it
-     and keeps the light column centred. */
+  /* Login screen: the canvas scene (src/login-scene.mjs) plus the logo and the
+     tabbed window. */
   #login {
     position: fixed;
     inset: 0;
@@ -20,45 +19,22 @@
     align-items: center;
     padding-top: 20px;
     box-sizing: border-box;
-    /* The APK stacks an opaque sky plate (pic_login_1), the translucent light
-       column (ui_login_00), and the earth (pic_login_2); the layers below keep
-       that order and shift the daylight plate to the night palette the column
-       was drawn for. */
+    /* The canvas paints the sky gradient; this is only the colour behind it. */
     background: #050918;
     font-family: system-ui, sans-serif;
     overflow: hidden;
   }
   #login.hidden { display: none; }
 
-  .login-sky,
-  .login-glow,
-  .login-earth {
+  /* The scene (stars, clouds, crystals, orb, light column, earth) is drawn on
+     this canvas by src/login-scene.mjs from the gui_login_main sprites. */
+  #login-stage {
     position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
     pointer-events: none;
-    user-select: none;
-  }
-  .login-sky {
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center 45%;
-    filter: brightness(0.42) saturate(1.2) hue-rotate(80deg);
-  }
-  .login-glow {
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center 55%;
-    mix-blend-mode: screen;
-  }
-  .login-earth {
-    left: 50%;
-    bottom: -192vh;
-    width: 125vw;
-    transform: translateX(-50%);
-    filter: brightness(0.55) saturate(0.8);
   }
 
   .login-logo {
@@ -230,9 +206,7 @@
 </head>
 <body>
 <div id="login">
-  <img class="login-sky" src="./assets/login/sky.png" alt="">
-  <img class="login-glow" src="./assets/login/glow.png" alt="">
-  <img class="login-earth" src="./assets/login/earth.png" alt="">
+  <canvas id="login-stage"></canvas>
   <img class="login-logo" src="./assets/login/logo.png" alt="去吧皮卡丘">
 
   <div class="panel">

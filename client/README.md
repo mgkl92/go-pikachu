@@ -21,13 +21,15 @@ sprites are exported from the original APK (`pic_home_bg.plist`,
 ```
 web/index.html        login, register, reset, naming, and passwd forms; canvas host
 web/src/login.mjs     auth forms, zone/role entry, session restore
+web/src/login-scene.mjs  the animated canvas scene behind the login window
 web/src/net.mjs       WebSocket framing, requests, result codes
 web/src/session.mjs   the one socket, auth token, and role
 web/src/home.mjs      home-town renderer, HUD, click handling
 web/src/passwd.mjs    the 探索设置 passwd form
 web/assets/home/      background and building sprites
 web/assets/hud/       HUD icons (portrait, currencies, buttons)
-web/assets/login/     login scene plates, logo, 9-slice frames, field, buttons
+web/assets/login/     9-slice frames, field, buttons, logo
+web/assets/login/scene/  stars, clouds, crystals, orb, halos, earth
 ```
 
 Serve the directory with any static server and open it in a browser:
@@ -60,15 +62,23 @@ progression.
 
 ## Login scene
 
-The login screen stacks the shipped layers in their original draw order: the
-daylight plate (`pic_login_1/pic_login_bg`), the translucent light column
-(`ui_login_00/ui_login_bg`), the earth (`pic_login_2/pic_login_bg_bottom`), and
-the logo (`pic_login/pic_login_logo_00`). The column was painted for a night
-sky, so the daylight plate is shifted to that palette in CSS instead of being
-repainted. Frames, fields, and buttons are 9-slice sprites: `ui_9/9_tap_bg_01`
-outer frame, `ui_9/9_tap_bg_02` content plate, `ui_9/team_name_bg` input,
-`btn_1/btn_normal_00` and `btn_normal_01` buttons. The landscape layout crops
-these portrait plates with `object-fit` rather than rescaling their coordinates.
+`web/src/login-scene.mjs` draws the scene behind the login window on a canvas,
+using the sprites `gui_login_main.ccbi` stacks: the star field
+(`ui_login_06/ui_login_bg_08`), the full-screen light column
+(`ui_login_00/ui_login_bg`), the cloud banks (`ui_login_02/ui_login_bg_00`,
+`_01`, `_02`), the floating crystals with their shards (`ui_login_01`:
+`ui_login_bg_03` and `ui_login_bg_04` plus children `_0`..`_6`), the orb
+(`ui_login_03/ui_login_bg_05`), the logo rays and halos (`frm_15_1/eff_gt_01`,
+`frm_14/eff_pm_guangyun_02`, `frm_25/eff_guangyun`), and the earth
+(`pic_login_2/pic_login_bg_bottom`). The ccbi coordinates target the original
+640 x 1222.5 portrait space, so the renderer re-places the sprites for a
+1920 x 720 landscape window and keeps their motion (float, drift, slow
+rotation) instead of copying the portrait positions. `assets/login/scene/earth.png`
+is the shipped plate dimmed to 62% so the window stays readable over it.
+
+Frames, fields, and buttons are 9-slice sprites: `ui_9/9_tap_bg_01` outer
+frame, `ui_9/9_tap_bg_02` content plate, `ui_9/team_name_bg` input,
+`btn_1/btn_normal_00` and `btn_normal_01` buttons.
 
 ## Passwd
 
