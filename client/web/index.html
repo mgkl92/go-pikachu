@@ -185,6 +185,27 @@
   }
   #status.ok, #naming-status.ok, #pw-status.ok { color: #a8e6a1; }
 
+  /* Home-town toast: the same 9-slice field art the forms use, so feedback on
+     the town reads as part of the same window set. */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 64px;
+    transform: translateX(-50%);
+    max-width: 60vw;
+    padding: 7px 16px 8px;
+    border: 9px solid transparent;
+    border-image: url('./assets/login/field.png') 6 fill stretch;
+    color: #eaf4ff;
+    font-family: system-ui, sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 6;
+  }
+  .toast.hidden { display: none; }
+
   .overlay {
     position: fixed;
     inset: 0;
@@ -309,6 +330,30 @@
 </div>
 
 <canvas id="stage"></canvas>
+
+<div id="confirm" class="overlay hidden">
+  <div class="panel">
+    <div class="panel-inner">
+      <div class="title">退出游戏</div>
+      <div class="sub">确定要退出当前账号吗？</div>
+      <button id="confirm-ok" class="primary">退出</button>
+      <button id="confirm-cancel" class="link">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="left-town" class="overlay hidden">
+  <div class="panel">
+    <div class="panel-inner">
+      <div class="title">已退出登录</div>
+      <div class="sub">感谢游玩</div>
+      <button id="left-reenter" class="primary">重新进入</button>
+    </div>
+  </div>
+</div>
+
+<div id="home-toast" class="toast hidden"></div>
+
 <script type="module" src="./src/login.mjs?v=3"></script>
 </body>
 </html>

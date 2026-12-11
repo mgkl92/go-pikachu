@@ -138,12 +138,15 @@ const state = {
   worldWidth: 640,
   hovered: null,
   hudRects: [],
-  dialog: null,
-  dialogRects: [],
-  loggedOut: false,
-  loginRects: [],
-  toast: null,
-  toastUntil: 0,
+};
+
+const els = {
+  confirm: document.getElementById('confirm'),
+  confirmOk: document.getElementById('confirm-ok'),
+  confirmCancel: document.getElementById('confirm-cancel'),
+  leftTown: document.getElementById('left-town'),
+  reenter: document.getElementById('left-reenter'),
+  toast: document.getElementById('home-toast'),
 };
 
 // The island background is a portrait sprite; it is scaled up to cover the
@@ -505,26 +508,6 @@ function drawHud() {
   drawRoleBoard(role);
   drawFunctionRow();
   ctx.restore();
-
-  if (state.dialog === 'exit') {
-    drawExitDialog();
-  }
-
-  if (state.toast && performance.now() < state.toastUntil) {
-    ctx.fillStyle = 'rgba(8, 20, 18, 0.78)';
-    const text = state.toast;
-    ctx.font = '600 14px system-ui, sans-serif';
-    const textWidth = ctx.measureText(text).width;
-    const boxWidth = textWidth + 36;
-    const boxX = canvas.clientWidth / 2 - boxWidth / 2;
-    const boxY = canvas.clientHeight - 90;
-    ctx.beginPath();
-    ctx.roundRect(boxX, boxY, boxWidth, 36, 10);
-    ctx.fill();
-    ctx.fillStyle = '#f2f7f4';
-    ctx.textAlign = 'center';
-    ctx.fillText(text, canvas.clientWidth / 2, boxY + 23);
-  }
 }
 
 // The castle buttons in one right-aligned row, bottom edges on the role board's
@@ -549,86 +532,18 @@ function drawFunctionRow() {
   });
 }
 
-function drawButtonRect(x, y, width, height, label, primary) {
-  ctx.fillStyle = primary ? 'rgba(244, 212, 124, 0.92)' : 'rgba(255, 255, 255, 0.12)';
-  ctx.beginPath();
-  ctx.roundRect(x, y, width, height, 10);
-  ctx.fill();
-  ctx.fillStyle = primary ? '#1c2a22' : '#e8f4ee';
-  ctx.font = '600 14px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, x + width / 2, y + height / 2 + 1);
-  ctx.textBaseline = 'alphabetic';
+function showToast(text) {
+  if (!text) return;
+  els.toast.textContent = text;
+  els.toast.classList.remove('hidden');
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => els.toast.classList.add('hidden'), 1400);
 }
-
-function drawExitDialog() {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
-  ctx.fillRect(0, 0, width, height);
-
-  const boxWidth = 340;
-  const boxHeight = 176;
-  const x = (width - boxWidth) / 2;
-  const y = (height - boxHeight) / 2;
-  ctx.fillStyle = 'rgba(10, 24, 20, 0.96)';
-  ctx.beginPath();
-  ctx.roundRect(x, y, boxWidth, boxHeight, 16);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(240, 248, 244, 0.18)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  ctx.fillStyle = '#f2f7f4';
-  ctx.font = '700 17px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('退出游戏', x + boxWidth / 2, y + 44);
-  ctx.fillStyle = '#9fb7ad';
-  ctx.font = '500 13px system-ui, sans-serif';
-  ctx.fillText('确定要退出当前账号吗？', x + boxWidth / 2, y + 74);
-
-  state.dialogRects = [
-    { x: x + 40, y: y + 110, width: 110, height: 42, action: 'cancel' },
-    { x: x + boxWidth - 150, y: y + 110, width: 110, height: 42, action: 'exit' },
-  ];
-  drawButtonRect(x + 40, y + 110, 110, 42, '取消', false);
-  drawButtonRect(x + boxWidth - 150, y + 110, 110, 42, '退出', true);
-}
-
-function drawLoggedOut() {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  ctx.fillStyle = '#061412';
-  ctx.fillRect(0, 0, width, height);
-
-  ctx.fillStyle = '#f2f7f4';
-  ctx.font = '700 26px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('已退出登录', width / 2, height / 2 - 20);
-  ctx.fillStyle = '#6f8b80';
-  ctx.font = '500 13px system-ui, sans-serif';
-  ctx.fillText('感谢游玩', width / 2, height / 2 + 8);
-
-  const buttonWidth = 140;
-  const buttonHeight = 44;
-  const bx = width / 2 - buttonWidth / 2;
-  const by = height / 2 + 36;
-  drawButtonRect(bx, by, buttonWidth, buttonHeight, '重新进入', true);
-  state.loginRects = [{ x: bx, y: by, width: buttonWidth, height: buttonHeight }];
-}
-
 
 function render() {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
-  if (state.loggedOut) {
-    drawLoggedOut();
-    rafId = requestAnimationFrame(frame);
-    return;
-  }
   ctx.clearRect(0, 0, width, height);
-
 
   const sky = ctx.createLinearGradient(0, 0, 0, height);
   sky.addColorStop(0, '#0a2a26');
@@ -682,42 +597,6 @@ canvas.addEventListener('pointermove', (event) => {
 });
 
 canvas.addEventListener('pointerdown', (event) => {
-  if (state.loggedOut) {
-    for (const rect of state.loginRects) {
-      if (
-        event.clientX >= rect.x &&
-        event.clientX <= rect.x + rect.width &&
-        event.clientY >= rect.y &&
-        event.clientY <= rect.y + rect.height
-      ) {
-        sessionStorage.removeItem('pika.token');
-        location.hash = '';
-        location.reload();
-      }
-    }
-    return;
-  }
-
-  if (state.dialog === 'exit') {
-    for (const rect of state.dialogRects) {
-      if (
-        event.clientX >= rect.x &&
-        event.clientX <= rect.x + rect.width &&
-        event.clientY >= rect.y &&
-        event.clientY <= rect.y + rect.height
-      ) {
-        if (rect.action === 'exit') {
-          state.loggedOut = true;
-          state.dialog = null;
-        } else {
-          state.dialog = null;
-        }
-        return;
-      }
-    }
-    return;
-  }
-
   for (const rect of state.hudRects || []) {
     if (
       event.clientX >= rect.x &&
@@ -726,21 +605,38 @@ canvas.addEventListener('pointerdown', (event) => {
       event.clientY <= rect.y + rect.height
     ) {
       if (rect.action === 'exit') {
-        state.dialog = 'exit';
-      } else if (rect.action === 'passwd') {
-        openPasswdDialog();
-      } else {
-        state.toast = rect.title;
-        state.toastUntil = performance.now() + 1400;
+        els.confirm.classList.remove('hidden');
+        return;
       }
+      if (rect.action === 'passwd') {
+        openPasswdDialog();
+        return;
+      }
+      showToast(rect.title);
       return;
     }
   }
   const building = hitTest(event.clientX, event.clientY);
   if (!building) return;
   state.hovered = building;
-  state.toast = `${building.title}`;
-  state.toastUntil = performance.now() + 1400;
+  showToast(building.title);
+});
+
+// Leaving the town stops the island and hands the page back to the login form.
+// The canvas keeps its last frame under the panel, so the town stays visible
+// behind the 9-slice window instead of a blank page.
+function leaveTown() {
+  stopHome();
+  els.confirm.classList.add('hidden');
+  els.leftTown.classList.remove('hidden');
+}
+
+els.confirmOk.addEventListener('click', leaveTown);
+els.confirmCancel.addEventListener('click', () => els.confirm.classList.add('hidden'));
+els.reenter.addEventListener('click', () => {
+  sessionStorage.removeItem('pika.token');
+  location.hash = '';
+  location.reload();
 });
 
 window.addEventListener('resize', resize);
@@ -757,7 +653,8 @@ export function startHome() {
   return ready.then(() => {
     if (started) return;
     started = true;
-    state.loggedOut = false;
+    els.leftTown.classList.add('hidden');
+    els.confirm.classList.add('hidden');
     resize();
     rafId = requestAnimationFrame(frame);
   });

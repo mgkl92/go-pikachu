@@ -107,6 +107,14 @@ Frames, fields, and buttons are 9-slice sprites: `ui_9/9_tap_bg_01` outer
 frame, `ui_9/9_tap_bg_02` content plate, `ui_9/team_name_bg` input,
 `btn_1/btn_normal_00` and `btn_normal_01` buttons.
 
+### Home dialogs
+
+The town uses the same windows: 退出游戏 and 已退出登录 are `#confirm` and
+`#left-town`, two `.overlay > .panel > .panel-inner` blocks in `index.html`, so
+`home.mjs` only shows and hides them. Clicking 退出 stops the town loop, which
+leaves the last island frame under the blurred overlay. Button feedback on the
+town is `#home-toast`, a `ui_9/team_name_bg`-bordered strip.
+
 ## Passwd
 
 - 忘记密码 (`0x7E23` then `0x7E25`) works from the login form on an anonymous
