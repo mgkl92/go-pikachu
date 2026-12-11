@@ -21,6 +21,8 @@ const PATHS = {
   halo: './assets/login/scene/halo.png', // frm_14/eff_pm_guangyun_02
   spark: './assets/login/scene/spark.png', // frm_25/eff_guangyun
   earth: './assets/login/scene/earth.png', // pic_login_2/pic_login_bg_bottom (dimmed)
+  particleStar: './assets/login/scene/particle_star.png', // resources-iphonehd/ptc_star_3
+  particleSmoke: './assets/login/scene/particle_smoke.png', // resources-iphonehd/ptc_yanwu
   shardL: [
     './assets/login/scene/shard_l0.png',
     './assets/login/scene/shard_l1.png',
@@ -62,7 +64,58 @@ const ctx = canvas ? canvas.getContext('2d') : null;
 let running = false;
 let started = 0;
 let raf = 0;
+let last = 0;
 let viewport = { scale: 1, offsetX: 0, offsetY: 0 };
+
+// The ccbi carries its particle systems inline, so these are the values of the
+// CCParticleSystemQuad nodes in gui_login_main.json, re-placed for the
+// landscape scene:
+//   stars  <- /6/2/0 (emitterMode 0, texture ptc_star_3.png, rate 40, life 2,
+//             startSize 10, speed 80 +/- 40, angle -50, gravity (0, 30)). The
+//             ccbi splits this over three emitters; one box across the sky
+//             keeps the same density in landscape.
+//   smoke  <- /8/6/6 (texture ptc_yanwu.png, rate 1, life 20, startSize 300,
+//             speed 60 +/- 20, angle 180, totalParticles 25).
+const EMITTERS = [
+  {
+    texture: 'particleStar',
+    additive: true,
+    origin: [960, 300],
+    posVar: [1560, 430],
+    rate: 40,
+    total: 250,
+    life: 2,
+    lifeVar: 0,
+    startSize: 10,
+    endSize: 0,
+    speed: 80,
+    speedVar: 40,
+    angle: -50,
+    angleVar: 0,
+    gravityY: 30,
+    alpha: 0.9,
+  },
+  {
+    texture: 'particleSmoke',
+    additive: true,
+    origin: [1500, 596],
+    posVar: [760, 150],
+    rate: 1,
+    total: 25,
+    life: 20,
+    lifeVar: 0.25,
+    startSize: 300,
+    endSize: 300,
+    speed: 60,
+    speedVar: 20,
+    angle: 180,
+    angleVar: 0,
+    gravityY: 0,
+    alpha: 0.5,
+  },
+];
+
+const particles = EMITTERS.map((emitter) => ({ emitter, pool: [], emit: 0 }));
 
 function load(name, src) {
   return new Promise((resolve) => {
@@ -200,10 +253,77 @@ function drawEarth() {
   drawImageAt('earth', 960, 498, { scale: 2.75, anchorY: 0, alpha: 0.95 });
 }
 
+function spawn(emitter, pool) {
+  const rand = (spread) => (Math.random() - 0.5) * spread;
+  const angle = (emitter.angle + rand(emitter.angleVar)) * (Math.PI / 180);
+  const speed = emitter.speed + rand(emitter.speedVar);
+  const life = emitter.life + Math.random() * emitter.lifeVar;
+  pool.push({
+    x: emitter.origin[0] + rand(emitter.posVar[0]),
+    y: emitter.origin[1] + rand(emitter.posVar[1]),
+    vx: Math.cos(angle) * speed,
+    vy: -Math.sin(angle) * speed,
+    life,
+    ttl: life,
+    size: emitter.startSize,
+  });
+}
+
+// Particle positions are in the same 1920 x 720 design space as the sprites, so
+// the scene transform already handles the window size.
+function updateParticles(dt) {
+  for (const entry of particles) {
+    const { emitter, pool } = entry;
+    if (pool.length < emitter.total) {
+      entry.emit += emitter.rate * dt;
+      while (entry.emit >= 1 && pool.length < emitter.total) {
+        entry.emit -= 1;
+        spawn(emitter, pool);
+      }
+    }
+    for (let i = pool.length - 1; i >= 0; --i) {
+      const particle = pool[i];
+      particle.ttl -= dt;
+      if (particle.ttl <= 0) {
+        pool.splice(i, 1);
+        continue;
+      }
+      particle.vy += emitter.gravityY * dt;
+      particle.x += particle.vx * dt;
+      particle.y += particle.vy * dt;
+      const progress = 1 - particle.ttl / particle.life;
+      particle.size = emitter.startSize + (emitter.endSize - emitter.startSize) * progress;
+    }
+  }
+}
+
+function drawParticles() {
+  for (const { emitter, pool } of particles) {
+    const image = images.get(emitter.texture);
+    if (!image) continue;
+    ctx.save();
+    ctx.globalCompositeOperation = emitter.additive ? 'lighter' : 'source-over';
+    for (const particle of pool) {
+      const progress = 1 - particle.ttl / particle.life;
+      // The ccbi fades in over 10% of the life and out to black over the rest.
+      const fade = Math.min(1, progress / 0.1) * (1 - progress) ** 1.4;
+      const size = Math.max(0.5, particle.size);
+      ctx.globalAlpha = emitter.alpha * fade;
+      ctx.drawImage(image, particle.x - size / 2, particle.y - size / 2, size, size);
+    }
+    ctx.restore();
+  }
+}
+
 function frame(now) {
   if (!running) return;
-  if (!started) started = now;
+  if (!started) {
+    started = now;
+    last = now;
+  }
   const time = now - started;
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -211,6 +331,8 @@ function frame(now) {
 
   drawSky(time);
   drawEarth();
+  updateParticles(dt);
+  drawParticles();
   drawClouds(time);
   drawGlow(time);
   drawCrystals(time);
@@ -225,6 +347,8 @@ export function startLoginScene() {
   loadAll().then(() => {
     if (!running) return;
     started = 0;
+    last = 0;
+    for (const entry of particles) entry.pool.length = 0;
     raf = requestAnimationFrame(frame);
   });
 }

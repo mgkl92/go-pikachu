@@ -103,6 +103,17 @@ using the sprites `gui_login_main.ccbi` stacks: the star field
 rotation) instead of copying the portrait positions. `assets/login/scene/earth.png`
 is the shipped plate dimmed to 62% so the window stays readable over it.
 
+The ccbi also carries the scene's particle systems inline (a
+`CCParticleSystemQuad` node keeps `emissionRate`, `life`, `startSize`/`endSize`,
+`speed`, `angle`, `gravity` and the texture name in its props, not in a plist).
+Two of the nine belong to the background and run as CPU emitters from those
+values: the drifting star motes (`gui_login_main.json` node `/6/2/0`, texture
+`ptc_star_3.png`) and the smoke bank (`/8/6/6`, `ptc_yanwu.png`). Both textures
+are standalone `resources-iphonehd/*.pvr.ccz` files exported to
+`assets/login/scene/particle_star.png` and `particle_smoke.png`; the emitter
+tables in `login-scene.mjs` quote the ccbi numbers and only widen the star spawn
+box for the landscape scene.
+
 Frames, fields, and buttons are 9-slice sprites: `ui_9/9_tap_bg_01` outer
 frame, `ui_9/9_tap_bg_02` content plate, `ui_9/team_name_bg` input,
 `btn_1/btn_normal_00` and `btn_normal_01` buttons.
