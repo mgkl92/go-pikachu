@@ -378,12 +378,19 @@ function drawSprite(name, x, y, width, height) {
 }
 
 function drawLevel(level, s, ox, oy) {
-  drawSprite('roleLv', ox + ROLE.level.labelX * s, oy + ROLE.level.labelY * s, 36 * s, 34 * s);
+  const lv = ROLE.level;
+  drawSprite(
+    'roleLv',
+    ox + lv.labelX * s,
+    oy + lv.labelY * s,
+    lv.labelWidth * s,
+    lv.labelHeight * s
+  );
   const digits = String(Math.max(0, Math.min(999, level))).split('');
   // The ccbi lays the three digits out 13 px apart, right of the 等级 label.
   digits.forEach((digit, index) => {
-    const x = ox + (ROLE.level.digitX + index * 13) * s;
-    drawSprite(`digit${digit}`, x, oy + ROLE.level.digitY * s, 22 * s, 25 * s);
+    const x = ox + (lv.digitX + index * 13) * s;
+    drawSprite(`digit${digit}`, x, oy + lv.digitY * s, 22 * s, 25 * s);
   });
 }
 
