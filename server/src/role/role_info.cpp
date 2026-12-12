@@ -25,6 +25,7 @@ void WriteRoleInfo(
   out->U8(role.vip_level);
   // Appended after the vip byte so the fields above keep their offsets.
   out->U64(exp_next);
+  out->U64(role.reputation);
 }
 
 }  // namespace mgkl

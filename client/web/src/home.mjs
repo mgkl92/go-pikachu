@@ -39,6 +39,7 @@ const ASSETS = {
   roleLv: './assets/hud/role_lv.png',
   roleExpBg: './assets/hud/role_exp_bg.png',
   roleExp: './assets/hud/role_exp.png',
+  reputation: './assets/hud/reputation.png',
   roleSlot: './assets/hud/role_slot.png',
   roleFrame: './assets/hud/role_frame.png',
   roleFace: './assets/hud/role_face.png',
@@ -341,7 +342,8 @@ const HUD = { reference: 720, pad: 14 };
 // stacks avatar, name, level, exp bar and currency around it; the numbers below
 // are those positions moved to the header's top-left corner (x + 320, 582 - y)
 // so the board can be drawn at any width. Only the parts we have data for are
-// listed: no vip, power or reputation row.
+// listed: the vip node is an empty runtime node in the ccbi (it ships no art),
+// and the power cluster needs the team, which the server does not have yet.
 const ROLE = {
   width: 560,
   height: 116,
@@ -351,12 +353,14 @@ const ROLE = {
   name: { x: 135, y: 17.5, width: 210, height: 27, text: 150 },
   level: { labelX: 123, labelY: 42, labelWidth: 36, labelHeight: 34, digitY: 46.5, digitX: 154 },
   exp: { x: 198, y: 51, width: 384, height: 20, text: 590 },
-  // Three of the ccbi's four currency pills: the reputation column is empty in
-  // this role, so energy takes its slot instead of leaving a hole.
+  // The ccbi's four currency pills, at their own left edges (its centres are
+  // -120, 5, 130 and 255 in a 640 wide board; +320 - half a 114 pill gives
+  // these). Order and icons follow the ccbi: 金币, 钻石, 徽章, 体力.
   slots: [
     { x: 143, icon: 'gold', label: 'gold' },
     { x: 268, icon: 'gem', label: 'diamond' },
-    { x: 393, icon: 'tili', label: 'energy' },
+    { x: 393, icon: 'reputation', label: 'reputation' },
+    { x: 518, icon: 'tili', label: 'energy' },
   ],
   slotWidth: 114,
   slotHeight: 35,
@@ -478,7 +482,7 @@ function drawRoleBoard(role) {
   );
   ctx.restore();
 
-  // Currency pills with the shipped coin, diamond and energy icons.
+  // Currency pills with the shipped coin, diamond, reputation and energy icons.
   for (const slot of ROLE.slots) {
     drawSprite(
       'roleSlot',

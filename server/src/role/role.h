@@ -24,6 +24,8 @@ struct Role {
   uint64_t exp = 0;
   uint64_t gold = 0;
   uint32_t diamond = 0;
+  // 徽章: the arena medal the shipped client reads as setReputation.
+  uint64_t reputation = 0;
   uint16_t energy = 120;
   uint8_t vip_level = 0;
 };

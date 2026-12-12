@@ -136,7 +136,8 @@ class PayloadReader {
 }
 
 // role summaries are [16 bytes uuid][str name][u16 level]; the full info adds
-// exp, gold, diamond, energy, vip level, and the exp-to-next for that level.
+// exp, gold, diamond, energy, vip level, the exp-to-next for that level, and
+// reputation (徽章).
 function readRole(reader, full) {
   const uuid = reader
     .take(16)
@@ -149,6 +150,7 @@ function readRole(reader, full) {
   role.energy = reader.u16();
   role.vipLevel = reader.u8();
   role.expNext = reader.u64();
+  role.reputation = reader.u64();
   return role;
 }
 

@@ -47,11 +47,12 @@ than from drawn placeholders:
   banner, the `ui_peak_level_01/peak_level_0` portrait frame with
   `pic_2/pic_fem_4` inside it, `ui_roleheader/roleheader_name_bg`, the
   `roleheader_lv` label with `number_vip/level_0..9` digits, the
-  `roleheader_exp_bg` / `roleheader_exp` bar, and three
+  `roleheader_exp_bg` / `roleheader_exp` bar, and the four
   `roleheader_coin_bg` currency pills with the `pic_1` coin, gem and energy
-  glyphs. The ccbi centres the 640 x 116 board at y = 524; `ROLE` in `home.mjs`
-  keeps every part's position relative to its top-left corner so the board draws
-  at 560 px wide on a 720p window;
+  glyphs plus `ui_roleheader/roleheader_reputation` for 徽章. The ccbi centres
+  the 640 x 116 board at y = 524; `ROLE` in `home.mjs` keeps every part's
+  position relative to its top-left corner so the board draws at 560 px wide on
+  a 720p window;
 - the buttons are `gui_main_castle.ccbi`'s two edge columns (email, friends,
   notices, and the four icons its "more" panel holds) plus the client's own
   探索设置 and quit entries. Each icon keeps the ccbi scale of its sprite
@@ -87,8 +88,8 @@ Login (`0x7E01`) and registration (`0x7E11` request, `0x7E13` verify) both end
 with an authenticated socket. The client then reads the zone list (`0x7F01`),
 selects the first active zone that already has a role (`0x7F03`), and asks the
 player for a name if that zone has none (`0x8003`). The role itself comes from
-`0x8001`, so the HUD shows the name, level, exp, gold, diamond, and energy the
-server owns; nothing is derived from the login address.
+`0x8001`, so the HUD shows the name, level, exp, gold, diamond, 徽章 and energy
+the server owns; nothing is derived from the login address.
 
 A reload keeps the token in `sessionStorage` but not the socket, so the page
 resumes with `0x7E03` and repeats the zone/role exchange. An authenticated

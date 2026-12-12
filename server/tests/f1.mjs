@@ -139,6 +139,7 @@ function parseRoleInfo(reader) {
   role.energy = reader.u16();
   role.vipLevel = reader.u8();
   role.expNext = reader.u64();
+  role.reputation = reader.u64();
   return role;
 }
 
@@ -764,10 +765,14 @@ async function runMigrationTest() {
   await stopServer(migrationChild);
 
   const check = new DatabaseSync(file);
-  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 4, 'schema v4');
+  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 5, 'schema v5');
   assert.equal(countAccounts(check), 1, 'migrated database holds the new account');
+  assert.ok(
+    check.prepare('PRAGMA table_info(role)').all().some((column) => column.name === 'reputation'),
+    'the migration adds the role reputation column',
+  );
   check.close();
-  console.log('   v2 database migrates to v4: ok');
+  console.log('   v2 database migrates to v5: ok');
 }
 
 // Version 3 stored bearer tokens in plaintext. The upgrade must drop them.
@@ -823,14 +828,14 @@ async function runV3MigrationTest() {
   await stopServer(migrationChild);
 
   const check = new DatabaseSync(file);
-  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 4, 'schema v4');
+  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 5, 'schema v5');
   assert.equal(
     Number(check.prepare('SELECT count(*) AS n FROM auth_token').get().n),
     0,
     'plaintext tokens are dropped',
   );
   check.close();
-  console.log('   v3 database migrates to v4 and drops plaintext tokens: ok');
+  console.log('   v3 database migrates to v5 and drops plaintext tokens: ok');
 }
 
 async function main() {
@@ -882,6 +887,7 @@ async function main() {
   assert.equal(info.exp, 0);
   // config/role_level_exp.conf: level 1 -> 2 costs 10 exp.
   assert.equal(info.expNext, 10, 'role info carries the exp-to-next for its level');
+  assert.equal(info.reputation, 0, 'a fresh role has no reputation');
 
   const heartbeat1 = await heartbeat(client);
   assert.equal(heartbeat1.expiresAt, first.expiresAt, 'heartbeat does not extend the auth token');

@@ -123,7 +123,7 @@ server push (kick). Strings are `[u16 BE length][utf8 bytes]`.
 | `0x7F01` zone list | done (role summary per zone) |
 | `0x7F03` zone select | done (in-game or naming) |
 | `0x7F05` zone exit | done (back to zone list, keeps auth token) |
-| `0x8001` role info | done: summary + `[u64 exp][u64 gold][u32 diamond][u16 energy][u8 vip][u64 exp_to_next]` |
+| `0x8001` role info | done: summary + `[u64 exp][u64 gold][u32 diamond][u16 energy][u8 vip][u64 exp_to_next][u64 reputation]` |
 | `0x8003` role create | done (display name, no uniqueness) |
 
 `AuthCode`, `ZoneCode`, `RoleCode`, and `KickReason` live next to their owning
@@ -148,7 +148,9 @@ Schema version lives in `PRAGMA user_version` and is owned by
 | `account_verification` | `(kind, normalized)` | code digest, TTL, resend time, attempts |
 
 Version 3 adds `account_verification`. Version 4 stores only token digests: the
-migration drops pre-hash tokens, so every client logs in again once. The
+migration drops pre-hash tokens, so every client logs in again once. Version 5
+adds `role.reputation` (徽章), the fourth currency pill the shipped client
+fills from `setReputation`. The
 verification-code digest is BLAKE2b and the token digest is SHA-256, both via
 libsodium. An empty verification digest marks the cooldown row written for an
 email that already has an account, so the notice mail is throttled too.

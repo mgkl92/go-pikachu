@@ -27,11 +27,13 @@ std::optional<Role> ReadRole(
   role.diamond = static_cast<uint32_t>(query->getColumn(7).getInt64());
   role.energy = static_cast<uint16_t>(query->getColumn(8).getInt64());
   role.vip_level = static_cast<uint8_t>(query->getColumn(9).getInt64());
+  role.reputation = static_cast<uint64_t>(query->getColumn(10).getInt64());
   return role;
 }
 
 constexpr const char* kRoleColumns =
-    "uuid, account_uuid, zone_id, name, level, exp, gold, diamond, energy, vip_level";
+    "uuid, account_uuid, zone_id, name, level, exp, gold, diamond, energy, vip_level, "
+    "reputation";
 
 }  // namespace
 
@@ -130,7 +132,7 @@ bool RoleStore::Save(
     SQLite::Statement update(
         db_->db(),
         "UPDATE role SET name = ?, level = ?, exp = ?, gold = ?, diamond = ?, energy = ?, "
-        "vip_level = ? WHERE uuid = ?"
+        "vip_level = ?, reputation = ? WHERE uuid = ?"
     );
     update.bind(1, role.name);
     update.bind(2, role.level);
@@ -139,7 +141,8 @@ bool RoleStore::Save(
     update.bind(5, role.diamond);
     update.bind(6, role.energy);
     update.bind(7, role.vip_level);
-    BindUuid(&update, 8, role.uuid);
+    update.bind(8, static_cast<int64_t>(role.reputation));
+    BindUuid(&update, 9, role.uuid);
     update.exec();
     return true;
   } catch (const SQLite::Exception&) {

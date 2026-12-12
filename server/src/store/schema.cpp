@@ -9,7 +9,7 @@
 namespace mgkl {
 namespace {
 
-constexpr int kSchemaVersion = 4;
+constexpr int kSchemaVersion = 5;
 
 constexpr const char* kCreateAccount =
     "CREATE TABLE account("
@@ -45,6 +45,7 @@ constexpr const char* kCreateRole =
     "  diamond INTEGER NOT NULL DEFAULT 0,"
     "  energy INTEGER NOT NULL DEFAULT 120,"
     "  vip_level INTEGER NOT NULL DEFAULT 0,"
+    "  reputation INTEGER NOT NULL DEFAULT 0,"
     "  created_at INTEGER NOT NULL,"
     "  UNIQUE(account_uuid, zone_id))";
 
@@ -112,7 +113,7 @@ bool Migrate(
       SQLite::Transaction transaction(db);
       CreateBaseTables(db);
       db.exec(kCreateVerification);
-      db.exec("PRAGMA user_version=4");
+      db.exec("PRAGMA user_version=5");
       transaction.commit();
       return true;
     }
@@ -127,7 +128,10 @@ bool Migrate(
       db.exec("DROP TABLE IF EXISTS auth_token");
       db.exec(kCreateAuthToken);
     }
-    db.exec("PRAGMA user_version=4");
+    if (version < 5) {
+      db.exec("ALTER TABLE role ADD COLUMN reputation INTEGER NOT NULL DEFAULT 0");
+    }
+    db.exec("PRAGMA user_version=5");
     transaction.commit();
     return true;
   } catch (const SQLite::Exception& e) {
