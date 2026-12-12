@@ -538,13 +538,20 @@ function drawFunctionRow() {
     return { width: image.width * button.scale, height: image.height * button.scale };
   });
   const total = sizes.reduce((sum, size) => sum + size.width, 0) + gap * (sizes.length - 1);
-  let x = width - HUD.pad - total;
+  // A narrow window would push the row over the role board, so shrink the whole
+  // row (icons and gaps) to the space right of the board instead of overlapping.
+  const available = width - HUD.pad * 2 - ROLE.width;
+  const fit = total > 0 ? Math.min(1, Math.max(0, available) / total) : 1;
+  if (fit === 0) return;
+  let x = width - HUD.pad - total * fit;
   HUD_BUTTONS.forEach((button, index) => {
     const size = sizes[index];
-    const y = roleBottom - size.height;
-    drawSprite(button.icon, x, y, size.width, size.height);
-    pushHudRect(x, y, size.width, size.height, { title: button.title, action: button.action });
-    x += size.width + gap;
+    const w = size.width * fit;
+    const h = size.height * fit;
+    const y = roleBottom - h;
+    drawSprite(button.icon, x, y, w, h);
+    pushHudRect(x, y, w, h, { title: button.title, action: button.action });
+    x += w + gap * fit;
   });
 }
 

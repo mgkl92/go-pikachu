@@ -5,7 +5,7 @@
 // a zone, and reads the role with 0x8001 before the home town renders.
 
 import { session, connect, remember, clear } from './session.mjs';
-import { startLoginScene, stopLoginScene } from './login-scene.mjs?v=10';
+import { startLoginScene, stopLoginScene } from './login-scene.mjs?v=11';
 
 const els = {
   login: document.getElementById('login'),
@@ -130,7 +130,7 @@ function leaveHome() {
   location.hash = '';
   els.naming.classList.add('hidden');
   document.getElementById('passwd-overlay').classList.add('hidden');
-  import('./home.mjs?v=10').then(({ stopHome }) => stopHome());
+  import('./home.mjs?v=11').then(({ stopHome }) => stopHome());
 }
 
 // A role name is display-only on the server, but the client still needs one
@@ -212,7 +212,7 @@ async function enterGame() {
   els.login.classList.add('hidden');
   stopLoginScene();
   location.hash = '#home';
-  const { startHome } = await import('./home.mjs?v=10');
+  const { startHome } = await import('./home.mjs?v=11');
   await startHome();
 }
 
