@@ -89,6 +89,9 @@ when the OS terminates it.
 - the role level curve comes from `config/role_level_exp.conf`, the shipped
   `role_level_exp` table (600 levels, exp to reach the next level). A missing or
   malformed table aborts startup, so the exp bar never runs on a guess;
+- the town ships built: `role.create` writes the three drawn buildings at level
+  1 of 20 (`buildings_up_level` has 20 levels for every building). Nothing
+  upgrades them yet, so `0x5141` only ever reports what is stored;
 - role names are display-only: not unique, case-sensitive, never used for lookup;
 - no zone selected allows only auth/zone commands; no role allows naming/zone
   commands; `role.create` moves the session into the game;
@@ -125,6 +128,7 @@ server push (kick). Strings are `[u16 BE length][utf8 bytes]`.
 | `0x7F05` zone exit | done (back to zone list, keeps auth token) |
 | `0x8001` role info | done: summary + `[u64 exp][u64 gold][u32 diamond][u16 energy][u8 vip][u64 exp_to_next][u64 reputation]` |
 | `0x8003` role create | done (display name, no uniqueness) |
+| `0x5141` homeland info | done: → `0x5142` `[u8 stage][u16 n]{[u32 kind][u32 level][u32 max]}[u32 win_rate]`, the shipped layout; only a request outside the game gets the usual `[u16 code][u8 ok]` |
 
 `AuthCode`, `ZoneCode`, `RoleCode`, and `KickReason` live next to their owning
 module; see `src/account/account.h`, `src/wire/commands.h`.
@@ -144,13 +148,15 @@ Schema version lives in `PRAGMA user_version` and is owned by
 | `account_identity` | `uuid` | `UNIQUE(kind, normalized)`; `verified_at` |
 | `account_credential` | `account_uuid` | Argon2id string via libsodium |
 | `role` | `uuid` | `UNIQUE(account_uuid, zone_id)` |
+| `role_building` | `(role_uuid, kind)` | homeland level per shipped build type; a missing row means unbuilt |
 | `auth_token` | `token_hash` | SHA-256 of the bearer token, fixed `expires_at`, one row per account |
 | `account_verification` | `(kind, normalized)` | code digest, TTL, resend time, attempts |
 
 Version 3 adds `account_verification`. Version 4 stores only token digests: the
 migration drops pre-hash tokens, so every client logs in again once. Version 5
 adds `role.reputation` (徽章), the fourth currency pill the shipped client
-fills from `setReputation`. The
+fills from `setReputation`. Version 6 adds `role_building`, backfilled at level
+1 for every existing role so a town does not turn into unbuilt plots. The
 verification-code digest is BLAKE2b and the token digest is SHA-256, both via
 libsodium. An empty verification digest marks the cooldown row written for an
 email that already has an account, so the notice mail is throttled too.

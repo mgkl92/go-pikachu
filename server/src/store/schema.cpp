@@ -9,7 +9,7 @@
 namespace mgkl {
 namespace {
 
-constexpr int kSchemaVersion = 5;
+constexpr int kSchemaVersion = 6;
 
 constexpr const char* kCreateAccount =
     "CREATE TABLE account("
@@ -48,6 +48,15 @@ constexpr const char* kCreateRole =
     "  reputation INTEGER NOT NULL DEFAULT 0,"
     "  created_at INTEGER NOT NULL,"
     "  UNIQUE(account_uuid, zone_id))";
+
+// One row per homeland building the client draws; `kind` is the shipped server
+// build type (1 任务大厅, 2 种植园, 3 魔藤). A missing row means unbuilt.
+constexpr const char* kCreateRoleBuilding =
+    "CREATE TABLE role_building("
+    "  role_uuid BLOB NOT NULL REFERENCES role(uuid),"
+    "  kind INTEGER NOT NULL,"
+    "  level INTEGER NOT NULL DEFAULT 1,"
+    "  PRIMARY KEY(role_uuid, kind))";
 
 constexpr const char* kCreateAuthToken =
     "CREATE TABLE auth_token("
@@ -89,6 +98,7 @@ void CreateBaseTables(
   db.exec(kCreateIdentity);
   db.exec(kCreateCredential);
   db.exec(kCreateRole);
+  db.exec(kCreateRoleBuilding);
   db.exec(kCreateAuthToken);
 }
 
@@ -113,7 +123,7 @@ bool Migrate(
       SQLite::Transaction transaction(db);
       CreateBaseTables(db);
       db.exec(kCreateVerification);
-      db.exec("PRAGMA user_version=5");
+      db.exec("PRAGMA user_version=6");
       transaction.commit();
       return true;
     }
@@ -131,7 +141,18 @@ bool Migrate(
     if (version < 5) {
       db.exec("ALTER TABLE role ADD COLUMN reputation INTEGER NOT NULL DEFAULT 0");
     }
-    db.exec("PRAGMA user_version=5");
+    if (version < 6) {
+      // Backfill the three drawn buildings at level 1 for roles that predate the
+      // table, so an existing town does not turn into unbuilt plots.
+      db.exec(kCreateRoleBuilding);
+      for (const int kind : {1, 2, 3}) {
+        db.exec(
+            "INSERT OR IGNORE INTO role_building(role_uuid, kind, level) "
+            "SELECT uuid, " + std::to_string(kind) + ", 1 FROM role"
+        );
+      }
+    }
+    db.exec("PRAGMA user_version=6");
     transaction.commit();
     return true;
   } catch (const SQLite::Exception& e) {

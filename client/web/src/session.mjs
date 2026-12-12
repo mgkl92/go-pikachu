@@ -1,10 +1,11 @@
-// The page-wide client session: one socket, one auth token, one role.
+// The page-wide client session: one socket, one auth token, one role, and the
+// homeland buildings the town draws.
 //
 // Both screens import this module instead of passing objects around. The token
 // survives a reload in sessionStorage; the role never does, because the server
 // is the only source of player data.
 
-import { Connection } from './net.mjs';
+import { Connection } from './net.mjs?v=13';
 
 export const session = {
   connection: null,
@@ -12,6 +13,7 @@ export const session = {
   email: '',
   zoneId: 0,
   role: null,
+  buildings: [],
 };
 
 export async function connect(url) {
@@ -36,6 +38,7 @@ export function clear() {
   session.email = '';
   session.zoneId = 0;
   session.role = null;
+  session.buildings = [];
   sessionStorage.removeItem('pika.token');
   if (session.connection) {
     session.connection.close();

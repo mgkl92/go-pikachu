@@ -32,6 +32,10 @@ web/assets/login/     9-slice frames, field, buttons, logo
 web/assets/login/scene/  stars, clouds, crystals, orb, halos, earth
 ```
 
+Every intra-app import carries the same `?v=N` query as the `login.mjs` script
+tag, because a static server serves modules from cache by URL: bump `N` in
+`index.html` and in every `./*.mjs?v=` specifier after editing any of them.
+
 Serve the directory with any static server and open it in a browser:
 
 ```
@@ -75,9 +79,13 @@ ccbi they came from, so a plate sits where the shipped scene puts it relative
 to its building instead of at a hand-tuned offset. Only the placement on the
 island (`xRatio`, `y`) is ours, because the ccbi scenes are portrait and this
 one is laid out for a landscape window. The mine has no ccbi of its own, so it
-draws its name on the shared plate. The `label_home_lv` ribbon and the
-`number_vip` digits belong to the same cluster but stay undrawn until the
-server sends a homeland level.
+draws its name on the shared plate.
+
+The level cluster of the same node (`label_home_lv` plus one `number_vip` digit
+per level digit, 14 px apart) is drawn from `0x5142`, keyed by the shipped
+server build type: 1 任务大厅, 2 种植园, 3 魔藤. A building the reply does not
+carry, or one whose level is 0, keeps its name plate alone instead of showing a
+made-up `Lv.0`.
 
 The page opens on the login form, which talks to the game server over
 WebSocket (`ws://127.0.0.1:12526` by default).

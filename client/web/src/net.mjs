@@ -20,6 +20,7 @@ export const Cmd = {
   ZoneExit: 0x7f05,
   RoleInfo: 0x8001,
   RoleCreate: 0x8003,
+  HomeInfo: 0x5141,
 };
 
 export const AuthCode = {
@@ -362,6 +363,26 @@ export class Connection {
     if (code !== 0) throw new Error(ZoneCode[code] || `错误码 ${code}`);
     if (reader.u8() !== 1) return { hasRole: false };
     return { hasRole: true, role: readRole(reader, false) };
+  }
+
+  // sc_home_info is the shipped layout and carries no result code:
+  // [u8 stage][u16 n]{[u32 kind][u32 level][u32 max]}[u32 win_rate].
+  // A request outside the game gets the usual [u16 code][u8 ok] instead, which
+  // is the only 3 byte reply this command can produce.
+  async homeInfo() {
+    const payload = await this.request(Cmd.HomeInfo);
+    if (payload.length === 3) {
+      const code = payload.readUInt16BE(0);
+      throw new Error(RoleCode[code] || `错误码 ${code}`);
+    }
+    const reader = new PayloadReader(payload);
+    const stage = reader.u8();
+    const count = reader.u16();
+    const buildings = [];
+    for (let i = 0; i < count; i += 1) {
+      buildings.push({ kind: reader.u32(), level: reader.u32(), max: reader.u32() });
+    }
+    return { stage, buildings, winRate: reader.u32() };
   }
 
   async roleInfo() {

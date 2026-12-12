@@ -40,6 +40,7 @@ const Cmd = {
   ZoneExit: 0x7f05,
   RoleInfo: 0x8001,
   RoleCreate: 0x8003,
+  HomeInfo: 0x5141,
 };
 
 const AuthCode = { Ok: 0, BadRequest: 1, BadCredentials: 2, IdentityNotVerified: 3,
@@ -546,6 +547,14 @@ function seedAccount({ email, passwd, zoneId = 1, roleName = null, verified = tr
       'INSERT INTO role(uuid, account_uuid, zone_id, name, level, exp, gold, diamond, ' +
         'energy, vip_level, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(roleUuid, accountUuid, zoneId, roleName, 1, 0, 0, 0, 120, 0, now);
+    // Mirror what RoleStore::Create writes: the town ships with its three
+    // buildings built at level 1.
+    for (const kind of [1, 2, 3]) {
+      db.prepare('INSERT INTO role_building(role_uuid, kind, level) VALUES (?, ?, 1)').run(
+        roleUuid,
+        kind,
+      );
+    }
   }
   return { email, passwd, accountUuid, roleUuid };
 }
@@ -659,6 +668,24 @@ async function roleCreate(client, name) {
   return info;
 }
 
+// sc_home_info is the shipped layout and carries no result code.
+function parseHomeInfo(reader) {
+  const stage = reader.u8();
+  const count = reader.u16();
+  const buildings = [];
+  for (let i = 0; i < count; ++i) {
+    buildings.push({ kind: reader.u32(), level: reader.u32(), max: reader.u32() });
+  }
+  return { stage, buildings, winRate: reader.u32() };
+}
+
+async function homeInfo(client) {
+  const reader = new Reader(await client.request(Cmd.HomeInfo));
+  const info = parseHomeInfo(reader);
+  assert.equal(reader.remaining, 0, 'home info has no trailing bytes');
+  return info;
+}
+
 async function registerRequest(client, email) {
   const reader = new Reader(await client.request(Cmd.AuthRegisterRequest, writeStr(email)));
   const { code, ok } = readCode(reader);
@@ -765,14 +792,14 @@ async function runMigrationTest() {
   await stopServer(migrationChild);
 
   const check = new DatabaseSync(file);
-  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 5, 'schema v5');
+  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 6, 'schema v6');
   assert.equal(countAccounts(check), 1, 'migrated database holds the new account');
   assert.ok(
     check.prepare('PRAGMA table_info(role)').all().some((column) => column.name === 'reputation'),
     'the migration adds the role reputation column',
   );
   check.close();
-  console.log('   v2 database migrates to v5: ok');
+  console.log('   v2 database migrates to v6: ok');
 }
 
 // Version 3 stored bearer tokens in plaintext. The upgrade must drop them.
@@ -828,14 +855,14 @@ async function runV3MigrationTest() {
   await stopServer(migrationChild);
 
   const check = new DatabaseSync(file);
-  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 5, 'schema v5');
+  assert.equal(Number(check.prepare('PRAGMA user_version').get().user_version), 6, 'schema v6');
   assert.equal(
     Number(check.prepare('SELECT count(*) AS n FROM auth_token').get().n),
     0,
     'plaintext tokens are dropped',
   );
   check.close();
-  console.log('   v3 database migrates to v5 and drops plaintext tokens: ok');
+  console.log('   v3 database migrates to v6 and drops plaintext tokens: ok');
 }
 
 async function main() {
@@ -867,6 +894,17 @@ async function main() {
 
   let client = await Client.connect();
   const first = await login(client, primary);
+
+  // Homeland info needs an in-game session; outside one it answers with the
+  // usual result code instead of the shipped body.
+  {
+    const reader = new Reader(await client.request(Cmd.HomeInfo));
+    const { code, ok } = readCode(reader);
+    assert.equal(code, RoleCode.NoRole, 'home info needs an in-game session');
+    assert.equal(ok, 0);
+    assert.equal(reader.remaining, 0, 'the refusal is the plain 3 byte code');
+  }
+
   let zones = await zoneList(client);
   assert.equal(zones.length, 2, 'two zones configured');
   assert.equal(zones[0].id, 1);
@@ -888,6 +926,19 @@ async function main() {
   // config/role_level_exp.conf: level 1 -> 2 costs 10 exp.
   assert.equal(info.expNext, 10, 'role info carries the exp-to-next for its level');
   assert.equal(info.reputation, 0, 'a fresh role has no reputation');
+
+  const home = await homeInfo(client);
+  assert.equal(home.stage, 1, 'homeland stage');
+  assert.equal(home.winRate, 0, 'no bounty win-rate gate');
+  assert.deepEqual(
+    home.buildings,
+    [
+      { kind: 1, level: 1, max: 20 },
+      { kind: 2, level: 1, max: 20 },
+      { kind: 3, level: 1, max: 20 },
+    ],
+    'the town ships with its three buildings built at level 1 of 20',
+  );
 
   const heartbeat1 = await heartbeat(client);
   assert.equal(heartbeat1.expiresAt, first.expiresAt, 'heartbeat does not extend the auth token');
@@ -954,6 +1005,15 @@ async function main() {
   assert.notDeepEqual(created.uuid, primary.roleUuid, 'naming creates a new role uuid');
   zones = await zoneList(client);
   assert.equal(zones[1].hasRole, 1, 'zone 2 now has a role');
+  assert.deepEqual(
+    (await homeInfo(client)).buildings.map((b) => [b.kind, b.level]),
+    [
+      [1, 1],
+      [2, 1],
+      [3, 1],
+    ],
+    'a newly created role owns its three level 1 buildings',
+  );
 
   // Role creation is refused once the session is in game.
   {

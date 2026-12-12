@@ -7,8 +7,8 @@
 // and from the ccbi that ships the same part (gui_role_header for the role
 // board, gui_main_castle for the buttons).
 
-import { session } from './session.mjs';
-import { openPasswdDialog } from './passwd.mjs';
+import { session } from './session.mjs?v=13';
+import { openPasswdDialog } from './passwd.mjs?v=13';
 
 const DESIGN = { height: 640 };
 
@@ -22,6 +22,7 @@ const ASSETS = {
   labelTask: './assets/home/label_task.png',
   labelFactory: './assets/home/label_factory.png',
   labelTimo: './assets/home/label_tiom.png',
+  labelLv: './assets/home/label_lv.png',
   mail: './assets/hud/mail.png',
   friend: './assets/hud/friend.png',
   notice: './assets/hud/notice.png',
@@ -77,18 +78,30 @@ const HUD_BUTTONS = [
 
 // Building anchors follow obj_home_state1.ccbi; the x position is relative to
 // the island width so the layout stays balanced on any landscape window.
+// The homeland reply (0x5142) keys buildings by the shipped server build type;
+// a kind it does not carry stays level 0, and its level cluster is not drawn.
+function applyBuildingLevels() {
+  const levels = new Map(session.buildings.map((item) => [item.kind, item.level]));
+  for (const building of HOME.buildings) {
+    building.level = levels.get(building.kind) || 0;
+  }
+}
+
 // Building geometry comes from the shipped ccbi files, in the same design
 // units the ccbi uses (640 x 1222.5), measured from each file's root node:
 //   sprite  = m_pPic position, drawn at that node's own scale
 //   labelBg = bg_home_labelbg position
 //   labelAt = label_home_<kind> position (the name plate art)
-// obj_home_factory01: sprite (0, 6.5) @1.3, bg (0, -80), name (40, -79)
-// obj_home_task01:    sprite (0, 17.4) @1.3, bg (0, -120), name (33, -119)
-// obj_home_timo01:    sprite (50, -50) @1.0, bg (0, -30), name (35, -29)
+//   lv/num  = label_home_lv and the two number_vip digits of the level
+// obj_home_factory01: sprite (0, 6.5) @1.3, bg (0, -80), name (40, -79),
+//                     lv (-56, -78), digits (-30, -79) and (-16, -79)
+// obj_home_task01:    sprite (0, 17.4) @1.3, bg (0, -120), name (33, -119),
+//                     lv (-63, -118), digits (-37, -119) and (-23, -119)
+// obj_home_timo01:    sprite (50, -50) @1.0, bg (0, -30), name (35, -29),
+//                     lv (-48, -28), digits (-22, -29) and (-8, -29)
 // Only the placement on the island (xRatio/y) is ours: the ccbi files are
-// portrait scenes, and this island is laid out for a landscape window. The
-// label_home_lv ribbon and the number_vip digits sit in the same cluster but
-// stay out until the server sends a homeland level to put in them.
+// portrait scenes, and this island is laid out for a landscape window. `kind`
+// is the shipped server build type the homeland reply keys on.
 const HOME = {
   buildings: [
     {
@@ -99,9 +112,12 @@ const HOME = {
       scale: 1.3,
       sprite: { x: 0, y: 6.5 },
       image: 'factory',
+      kind: 2,
       label: 'labelFactory',
       labelBg: { x: 0, y: -80 },
       labelAt: { x: 40, y: -79 },
+      labelLv: { x: -56, y: -78 },
+      labelDigit: { x: -30, y: -79, pitch: 14 },
     },
     {
       id: 'task',
@@ -111,9 +127,12 @@ const HOME = {
       scale: 1.3,
       sprite: { x: 0, y: 17.4 },
       image: 'task',
+      kind: 1,
       label: 'labelTask',
       labelBg: { x: 0, y: -120 },
       labelAt: { x: 33, y: -119 },
+      labelLv: { x: -63, y: -118 },
+      labelDigit: { x: -37, y: -119, pitch: 14 },
     },
     {
       id: 'timo',
@@ -123,9 +142,12 @@ const HOME = {
       scale: 1,
       sprite: { x: 50, y: -50 },
       image: 'timo',
+      kind: 3,
       label: 'labelTimo',
       labelBg: { x: 0, y: -30 },
       labelAt: { x: 35, y: -29 },
+      labelLv: { x: -48, y: -28 },
+      labelDigit: { x: -22, y: -29, pitch: 14 },
     },
     {
       // The mine has no ccbi of its own; it keeps the shared label plate with
@@ -137,6 +159,7 @@ const HOME = {
       scale: 1.6,
       sprite: { x: 0, y: 0 },
       image: 'mine',
+      kind: 0,
       label: null,
       labelBg: { x: 0, y: -70 },
       labelAt: { x: 0, y: -70 },
@@ -256,6 +279,24 @@ function drawLabel(building, root) {
   );
 }
 
+// The ccbi's level cluster: the label_home_lv ribbon plus one number_vip digit
+// per level digit, both centred on the positions the shipped node uses. A
+// building with no level (the mine, or a role that predates the level rows)
+// keeps its name plate alone rather than showing a made-up Lv.0.
+function drawLabelLevel(building, root) {
+  if (!building.level) return;
+  const ribbon = images.labelLv;
+  const lv = { x: root.x + building.labelLv.x, y: root.y - building.labelLv.y };
+  ctx.drawImage(ribbon, lv.x - ribbon.width / 2, lv.y - ribbon.height / 2);
+  const digits = String(building.level).split('');
+  digits.forEach((digit, index) => {
+    const image = images[`digit${digit}`];
+    const x = root.x + building.labelDigit.x + index * building.labelDigit.pitch;
+    const y = root.y - building.labelDigit.y;
+    ctx.drawImage(image, x - image.width / 2, y - image.height / 2);
+  });
+}
+
 function drawBuilding(building, active) {
   const bob = Math.sin(state.time * 1.2 + building.xRatio * 10) * 2;
   const image = images[building.image];
@@ -296,6 +337,7 @@ function drawBuilding(building, active) {
   } else {
     drawTextLabel(building, root);
   }
+  drawLabelLevel(building, root);
 }
 
 // The pic_home atlas only ships name plates for the farm, the mission hall and
@@ -684,6 +726,7 @@ export function startHome() {
     els.leftTown.classList.add('hidden');
     els.confirm.classList.add('hidden');
     paused = false;
+    applyBuildingLevels();
     resize();
     rafId = requestAnimationFrame(frame);
   });

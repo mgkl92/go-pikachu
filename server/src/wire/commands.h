@@ -30,6 +30,9 @@ inline constexpr uint16_t kCmdZoneExit = 0x7F05;
 inline constexpr uint16_t kCmdRoleInfo = 0x8001;
 inline constexpr uint16_t kCmdRoleCreate = 0x8003;
 
+// homeland: 0x514x, the shipped numbers, so the payload is the shipped layout
+inline constexpr uint16_t kCmdHomeInfo = 0x5141;  // -> 0x5142
+
 enum class ZoneCode : uint16_t {
   kOk = 0,
   kBadRequest = 1,

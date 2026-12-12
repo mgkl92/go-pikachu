@@ -28,4 +28,19 @@ void WriteRoleInfo(
   out->U64(role.reputation);
 }
 
+void WriteHomeInfo(
+    const std::vector<Building>& buildings,
+    Writer* out
+) {
+  out->U8(kBuildingStage);
+  out->U16(static_cast<uint16_t>(buildings.size()));
+  for (const Building& building : buildings) {
+    out->U32(building.kind);
+    out->U32(building.level);
+    out->U32(kMaxBuildingLevel);
+  }
+  // 悬赏胜率需求: only the update panel shows it, and there is no bounty flow.
+  out->U32(0);
+}
+
 }  // namespace mgkl

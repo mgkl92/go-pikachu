@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "store/database.h"
 #include "store/uuid.h"
@@ -14,6 +15,18 @@
 namespace mgkl {
 
 class Writer;
+
+// The homeland buildings our town draws, keyed by the shipped server build
+// type: 1 任务大厅, 2 种植园, 3 魔藤. Every one of them has 20 levels in
+// `buildings_up_level` (buildings_up_level > build_level), so the cap is shared.
+inline constexpr uint16_t kMaxBuildingLevel = 20;
+inline constexpr uint16_t kBuildingKinds[] = {1, 2, 3};
+inline constexpr uint8_t kBuildingStage = 1;
+
+struct Building {
+  uint16_t kind = 0;
+  uint16_t level = 0;
+};
 
 struct Role {
   Uuid uuid{};
@@ -51,6 +64,11 @@ class RoleStore {
   bool Save(
       const Role& role
   );
+  // One row per kind; a role created before the table existed has none, and the
+  // caller then treats the missing rows as unbuilt.
+  std::vector<Building> LoadBuildings(
+      const Uuid& role_uuid
+  );
 
  private:
   Database* db_;
@@ -72,6 +90,12 @@ void WriteRoleSummary(
 void WriteRoleInfo(
     const Role& role,
     uint64_t exp_next,
+    Writer* out
+);
+// The shipped sc_home_info layout: [u8 stage][u16 n]{[u32 kind][u32 level]
+// [u32 max]}[u32 win_rate]. No result code: the client reads it field by field.
+void WriteHomeInfo(
+    const std::vector<Building>& buildings,
     Writer* out
 );
 

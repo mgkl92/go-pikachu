@@ -2,6 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <optional>
@@ -472,6 +473,9 @@ Server::DispatchResult Server::Dispatch(
       break;
     case kCmdRoleCreate:
       OnRoleCreate(session, &in, out);
+      break;
+    case kCmdHomeInfo:
+      OnHomeInfo(session, &in, out);
       break;
     default:
       return DispatchResult::kUnknown;
@@ -1158,6 +1162,31 @@ void Server::OnRoleInfo(
 
   WriteCode(out, static_cast<uint16_t>(RoleCode::kOk), true);
   WriteRoleInfo(*role, ExpToNext(*role), out);
+}
+
+void Server::OnHomeInfo(
+    const std::shared_ptr<Session>& session,
+    Reader* in,
+    Writer* out
+) {
+  (void)in;
+  if (session->state != SessionState::kInGame) {
+    WriteCode(out, static_cast<uint16_t>(RoleCode::kNoRole), false);
+    return;
+  }
+  std::vector<Building> buildings = roles_->LoadBuildings(session->role_uuid);
+  for (const uint16_t kind : kBuildingKinds) {
+    const bool known = std::any_of(
+        buildings.begin(), buildings.end(), [kind](const Building& b) { return b.kind == kind; }
+    );
+    if (!known) buildings.push_back({kind, 0});
+  }
+  std::sort(
+      buildings.begin(), buildings.end(), [](const Building& a, const Building& b) {
+        return a.kind < b.kind;
+      }
+  );
+  WriteHomeInfo(buildings, out);
 }
 
 void Server::OnRoleCreate(

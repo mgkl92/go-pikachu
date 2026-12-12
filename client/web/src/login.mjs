@@ -4,8 +4,8 @@
 // authenticated; the controller then asks the server for the zone list, selects
 // a zone, and reads the role with 0x8001 before the home town renders.
 
-import { session, connect, remember, clear } from './session.mjs';
-import { startLoginScene, stopLoginScene } from './login-scene.mjs?v=11';
+import { session, connect, remember, clear } from './session.mjs?v=13';
+import { startLoginScene, stopLoginScene } from './login-scene.mjs?v=13';
 
 const els = {
   login: document.getElementById('login'),
@@ -130,7 +130,7 @@ function leaveHome() {
   location.hash = '';
   els.naming.classList.add('hidden');
   document.getElementById('passwd-overlay').classList.add('hidden');
-  import('./home.mjs?v=11').then(({ stopHome }) => stopHome());
+  import('./home.mjs?v=13').then(({ stopHome }) => stopHome());
 }
 
 // A role name is display-only on the server, but the client still needs one
@@ -195,6 +195,7 @@ async function enterGame() {
     }
     session.zoneId = zone.id;
     session.role = await net.roleInfo();
+    session.buildings = (await net.homeInfo()).buildings;
   } catch (error) {
     // Do not leave an authenticated socket behind a failed hand-off.
     try {
@@ -212,7 +213,7 @@ async function enterGame() {
   els.login.classList.add('hidden');
   stopLoginScene();
   location.hash = '#home';
-  const { startHome } = await import('./home.mjs?v=11');
+  const { startHome } = await import('./home.mjs?v=13');
   await startHome();
 }
 

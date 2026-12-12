@@ -175,6 +175,11 @@ class Server : public std::enable_shared_from_this<Server> {
       Reader* in,
       Writer* out
   );
+  void OnHomeInfo(
+      const std::shared_ptr<Session>& session,
+      Reader* in,
+      Writer* out
+  );
   void OnRoleCreate(
       const std::shared_ptr<Session>& session,
       Reader* in,

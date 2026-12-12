@@ -3,7 +3,7 @@
 // The server revokes every token and closes the socket after a successful
 // change, so the client drops the session and reloads onto the login screen.
 
-import { session, clear } from './session.mjs';
+import { session, clear } from './session.mjs?v=13';
 
 const els = {
   overlay: document.getElementById('passwd-overlay'),

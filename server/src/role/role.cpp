@@ -113,6 +113,14 @@ std::optional<Role> RoleStore::Create(
     insert.bind(5, static_cast<int64_t>(std::time(nullptr)));
     insert.exec();
 
+    // The town ships built: one level 1 row per building the renderer draws.
+    for (const uint16_t kind : kBuildingKinds) {
+      SQLite::Statement building(db_->db(), "INSERT INTO role_building VALUES (?, ?, 1)");
+      BindUuid(&building, 1, *role_uuid);
+      building.bind(2, static_cast<int>(kind));
+      building.exec();
+    }
+
     Role role;
     role.uuid = *role_uuid;
     role.account_uuid = account_uuid;
@@ -147,6 +155,28 @@ bool RoleStore::Save(
     return true;
   } catch (const SQLite::Exception&) {
     return false;
+  }
+}
+
+std::vector<Building> RoleStore::LoadBuildings(
+    const Uuid& role_uuid
+) {
+  try {
+    std::lock_guard<std::mutex> lock(db_->mutex());
+    SQLite::Statement query(
+        db_->db(), "SELECT kind, level FROM role_building WHERE role_uuid = ? ORDER BY kind"
+    );
+    BindUuid(&query, 1, role_uuid);
+    std::vector<Building> buildings;
+    while (query.executeStep()) {
+      Building building;
+      building.kind = static_cast<uint16_t>(query.getColumn(0).getInt());
+      building.level = static_cast<uint16_t>(query.getColumn(1).getInt());
+      buildings.push_back(building);
+    }
+    return buildings;
+  } catch (const SQLite::Exception&) {
+    return {};
   }
 }
 
