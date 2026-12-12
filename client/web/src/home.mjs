@@ -170,6 +170,9 @@ function resize() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   state.scale = height / DESIGN.height;
   state.worldWidth = width / state.scale;
+  // Sizing the canvas wipes it. A stopped loop still owns the last frame (the
+  // town is left), so paint one frame without restarting the loop.
+  if (paused) paint();
 }
 
 function toScreen(x, y) {
@@ -542,7 +545,7 @@ function showToast(text) {
   showToast.timer = setTimeout(() => els.toast.classList.add('hidden'), 1400);
 }
 
-function render() {
+function paint() {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   ctx.clearRect(0, 0, width, height);
@@ -581,10 +584,15 @@ function render() {
   ctx.restore();
 
   drawHud();
+}
+
+function render() {
+  paint();
   rafId = requestAnimationFrame(frame);
 }
 
 let rafId = 0;
+let paused = false;
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -657,6 +665,7 @@ export function startHome() {
     started = true;
     els.leftTown.classList.add('hidden');
     els.confirm.classList.add('hidden');
+    paused = false;
     resize();
     rafId = requestAnimationFrame(frame);
   });
@@ -666,6 +675,7 @@ export function startHome() {
 // login screen owns the page again until the next startHome.
 export function stopHome() {
   started = false;
+  paused = true;
   if (rafId) cancelAnimationFrame(rafId);
   rafId = 0;
 }
