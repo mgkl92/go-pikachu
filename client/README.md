@@ -64,6 +64,20 @@ so a taller window shows the same bar larger instead of a bar that covers the
 same fraction of the island. The exp denominator comes from the server; see
 below.
 
+### Buildings
+
+Each building carries its own ccbi geometry, measured from that file's root
+node and kept in design units: `sprite` is the `m_pPic` position drawn at the
+node's scale, `labelBg` is `bg_home_labelbg`, and `labelAt` is the
+`label_home_<kind>` name plate. The numbers are in `HOME.buildings` next to the
+ccbi they came from, so a plate sits where the shipped scene puts it relative
+to its building instead of at a hand-tuned offset. Only the placement on the
+island (`xRatio`, `y`) is ours, because the ccbi scenes are portrait and this
+one is laid out for a landscape window. The mine has no ccbi of its own, so it
+draws its name on the shared plate. The `label_home_lv` ribbon and the
+`number_vip` digits belong to the same cluster but stay undrawn until the
+server sends a homeland level.
+
 The page opens on the login form, which talks to the game server over
 WebSocket (`ws://127.0.0.1:12526` by default).
 

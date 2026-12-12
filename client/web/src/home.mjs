@@ -76,6 +76,18 @@ const HUD_BUTTONS = [
 
 // Building anchors follow obj_home_state1.ccbi; the x position is relative to
 // the island width so the layout stays balanced on any landscape window.
+// Building geometry comes from the shipped ccbi files, in the same design
+// units the ccbi uses (640 x 1222.5), measured from each file's root node:
+//   sprite  = m_pPic position, drawn at that node's own scale
+//   labelBg = bg_home_labelbg position
+//   labelAt = label_home_<kind> position (the name plate art)
+// obj_home_factory01: sprite (0, 6.5) @1.3, bg (0, -80), name (40, -79)
+// obj_home_task01:    sprite (0, 17.4) @1.3, bg (0, -120), name (33, -119)
+// obj_home_timo01:    sprite (50, -50) @1.0, bg (0, -30), name (35, -29)
+// Only the placement on the island (xRatio/y) is ours: the ccbi files are
+// portrait scenes, and this island is laid out for a landscape window. The
+// label_home_lv ribbon and the number_vip digits sit in the same cluster but
+// stay out until the server sends a homeland level to put in them.
 const HOME = {
   buildings: [
     {
@@ -83,48 +95,50 @@ const HOME = {
       title: '种植园',
       xRatio: 0.14,
       y: 250,
-      scale: 1.0,
+      scale: 1.3,
+      sprite: { x: 0, y: 6.5 },
       image: 'factory',
       label: 'labelFactory',
-      labelX: 40,
-      labelY: -79,
-      labelBgY: -80,
+      labelBg: { x: 0, y: -80 },
+      labelAt: { x: 40, y: -79 },
     },
     {
       id: 'task',
       title: '任务大厅',
       xRatio: 0.38,
       y: 330,
-      scale: 1.0,
+      scale: 1.3,
+      sprite: { x: 0, y: 17.4 },
       image: 'task',
       label: 'labelTask',
-      labelX: 33,
-      labelY: -69,
-      labelBgY: -70,
+      labelBg: { x: 0, y: -120 },
+      labelAt: { x: 33, y: -119 },
     },
     {
       id: 'timo',
       title: '魔藤',
       xRatio: 0.86,
       y: 230,
-      scale: 0.95,
+      scale: 1,
+      sprite: { x: 50, y: -50 },
       image: 'timo',
       label: 'labelTimo',
-      labelX: 35,
-      labelY: -129,
-      labelBgY: -130,
+      labelBg: { x: 0, y: -30 },
+      labelAt: { x: 35, y: -29 },
     },
     {
+      // The mine has no ccbi of its own; it keeps the shared label plate with
+      // the name drawn on it, placed under the art like the shipped plates.
       id: 'mine',
       title: '矿场',
       xRatio: 0.64,
       y: 210,
       scale: 1.6,
+      sprite: { x: 0, y: 0 },
       image: 'mine',
       label: null,
-      labelX: 0,
-      labelY: -70,
-      labelBgY: 0,
+      labelBg: { x: 0, y: -70 },
+      labelAt: { x: 0, y: -70 },
     },
   ],
 };
@@ -175,10 +189,6 @@ function resize() {
   if (paused) paint();
 }
 
-function toScreen(x, y) {
-  return { x: x * state.scale, y: (DESIGN.height - y) * state.scale };
-}
-
 function hitTest(clientX, clientY) {
   for (const building of HOME.buildings) {
     const rect = building.rect;
@@ -223,10 +233,10 @@ function drawBackground() {
   ctx.fillRect(0, 0, state.worldWidth, DESIGN.height);
 }
 
-function drawLabel(building) {
+function drawLabel(building, root) {
   const bg = images.labelBg;
   const label = images[building.label];
-  const bgCenter = { x: building.screenX, y: DESIGN.height - (building.y + building.labelBgY) };
+  const bgCenter = { x: root.x + building.labelBg.x, y: root.y - building.labelBg.y };
   ctx.drawImage(
     bg,
     bgCenter.x - bg.width / 2,
@@ -235,10 +245,7 @@ function drawLabel(building) {
     bg.height
   );
 
-  const labelCenter = {
-    x: building.screenX + building.labelX,
-    y: DESIGN.height - (building.y + building.labelY),
-  };
+  const labelCenter = { x: root.x + building.labelAt.x, y: root.y - building.labelAt.y };
   ctx.drawImage(
     label,
     labelCenter.x - label.width / 2,
@@ -253,9 +260,12 @@ function drawBuilding(building, active) {
   const image = images[building.image];
   const width = image.width * building.scale;
   const height = image.height * building.scale;
-  const center = { x: building.screenX, y: DESIGN.height - building.y };
+  // The ccbi root is the placement point; the sprite and the label cluster sit
+  // around it, and the whole group bobs as one.
+  const root = { x: building.screenX, y: DESIGN.height - building.y + bob };
+  const center = { x: root.x + building.sprite.x, y: root.y - building.sprite.y };
   const x = center.x - width / 2;
-  const y = center.y - height / 2 + bob;
+  const y = center.y - height / 2;
 
   if (active) {
     const glow = ctx.createRadialGradient(
@@ -274,31 +284,28 @@ function drawBuilding(building, active) {
 
   ctx.drawImage(image, x, y, width, height);
 
-  const screen = toScreen(building.screenX, building.y);
   building.rect = {
-    x: screen.x - (width * state.scale) / 2,
-    y: screen.y - (height * state.scale) / 2 + bob * state.scale,
+    x: x * state.scale,
+    y: y * state.scale,
     width: width * state.scale,
     height: height * state.scale,
   };
   if (building.label) {
-    drawLabel(building);
+    drawLabel(building, root);
   } else {
-    drawTextLabel(building);
+    drawTextLabel(building, root);
   }
 }
 
 // The pic_home atlas only ships name plates for the farm, the mission hall and
 // the vine; buildings without one (the mine) get the same bg_home_labelbg plate
 // with their name drawn on it, which is what the ccbi's runtime CCLabelTTF does.
-function drawTextLabel(building) {
+function drawTextLabel(building, root) {
   const text = building.title;
-  const center = {
-    x: building.screenX + building.labelX,
-    y: DESIGN.height - (building.y + building.labelY),
-  };
   const bg = images.labelBg;
-  ctx.drawImage(bg, center.x - bg.width / 2, center.y - bg.height / 2, bg.width, bg.height);
+  const plate = { x: root.x + building.labelBg.x, y: root.y - building.labelBg.y };
+  ctx.drawImage(bg, plate.x - bg.width / 2, plate.y - bg.height / 2, bg.width, bg.height);
+  const center = { x: root.x + building.labelAt.x, y: root.y - building.labelAt.y };
   ctx.save();
   ctx.font = '600 18px system-ui, sans-serif';
   ctx.fillStyle = '#eaf4ff';
