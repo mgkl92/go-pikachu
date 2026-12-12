@@ -12,6 +12,7 @@
 
 #include "mail/mail.h"
 #include "net/tcp.h"
+#include "role/level_curve.h"
 #include "role/zone_config.h"
 #include "wire/codec.h"
 #include "wire/ws.h"
@@ -114,12 +115,14 @@ Server::Server(
     AccountStore* accounts,
     RoleStore* roles,
     const ZoneConfig* zones,
+    const LevelCurve* levels,
     const Mailer* mailer,
     int token_cleanup_seconds,
     int stats_interval_seconds
 ) : accounts_(accounts),
     roles_(roles),
     zones_(zones),
+    levels_(levels),
     mailer_(mailer),
     token_cleanup_seconds_(token_cleanup_seconds),
     stats_interval_seconds_(stats_interval_seconds),
@@ -134,6 +137,15 @@ Server::Server(
         {"reset-ip", {kResetIpLimit, kResetWindowSeconds}},
         {"reset-email", {kResetEmailLimit, kResetWindowSeconds}},
     } {}
+
+uint64_t Server::ExpToNext(
+    const Role& role
+) const {
+  // No curve loaded means the exp bar has no denominator; the client draws it
+  // empty rather than inventing a curve.
+  if (levels_ == nullptr) return 0;
+  return levels_->ExpToNext(role.level);
+}
 
 bool Server::ConfigureLimit(
     const std::string& name,
@@ -1145,7 +1157,7 @@ void Server::OnRoleInfo(
   }
 
   WriteCode(out, static_cast<uint16_t>(RoleCode::kOk), true);
-  WriteRoleInfo(*role, out);
+  WriteRoleInfo(*role, ExpToNext(*role), out);
 }
 
 void Server::OnRoleCreate(
@@ -1195,7 +1207,7 @@ void Server::OnRoleCreate(
   session->role_uuid = role->uuid;
   session->state = SessionState::kInGame;
   WriteCode(out, static_cast<uint16_t>(RoleCode::kOk), true);
-  WriteRoleInfo(*role, out);
+  WriteRoleInfo(*role, ExpToNext(*role), out);
 }
 
 }  // namespace mgkl

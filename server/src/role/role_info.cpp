@@ -14,6 +14,7 @@ void WriteRoleSummary(
 
 void WriteRoleInfo(
     const Role& role,
+    uint64_t exp_next,
     Writer* out
 ) {
   WriteRoleSummary(role, out);
@@ -22,6 +23,8 @@ void WriteRoleInfo(
   out->U32(role.diamond);
   out->U16(role.energy);
   out->U8(role.vip_level);
+  // Appended after the vip byte so the fields above keep their offsets.
+  out->U64(exp_next);
 }
 
 }  // namespace mgkl

@@ -61,7 +61,7 @@ than from drawn placeholders:
 
 The HUD is laid out in 720p reference pixels and scaled with the window height,
 so a taller window shows the same bar larger instead of a bar that covers the
-same fraction of the island. The exp denominator is still `100 x level`; see
+same fraction of the island. The exp denominator comes from the server; see
 below.
 
 The page opens on the login form, which talks to the game server over
@@ -82,10 +82,10 @@ socket idles out after 60 seconds on the server, so the client sends `0x7E05`
 every 25 seconds; a failed heartbeat or a server kick clears the session and
 returns to the login form.
 
-The exp bar needs a threshold the protocol does not carry yet, so its
-denominator is a client-side curve (`100 x level`) until the server owns level
-progression. The bar's fill is `ui_roleheader/roleheader_exp` clipped to that
-ratio.
+The exp bar's denominator is the last field of `0x8001`, the exp-to-next for the
+role's level from the server's `role_level_exp` table, so the client holds no
+curve of its own; a `0` (no table loaded) leaves the bar empty and shows the exp
+alone. The fill is `ui_roleheader/roleheader_exp` clipped to that ratio.
 
 ## Login scene
 

@@ -138,6 +138,7 @@ function parseRoleInfo(reader) {
   role.diamond = reader.u32();
   role.energy = reader.u16();
   role.vipLevel = reader.u8();
+  role.expNext = reader.u64();
   return role;
 }
 
@@ -878,6 +879,9 @@ async function main() {
   assert.equal(info.name, 'F1Tester');
   assert.equal(info.level, 1);
   assert.equal(info.energy, 120);
+  assert.equal(info.exp, 0);
+  // config/role_level_exp.conf: level 1 -> 2 costs 10 exp.
+  assert.equal(info.expNext, 10, 'role info carries the exp-to-next for its level');
 
   const heartbeat1 = await heartbeat(client);
   assert.equal(heartbeat1.expiresAt, first.expiresAt, 'heartbeat does not extend the auth token');
@@ -1595,6 +1599,18 @@ async function main() {
     });
     assert.equal(bad_cleanup.status, 2, 'a negative cleanup interval exits 2');
     assert.match(bad_cleanup.stdout + bad_cleanup.stderr, /non-negative/);
+  }
+
+  {
+    const curve = path.join(dbDir, 'bad-level-curve.conf');
+    fs.writeFileSync(curve, '# level|exp\n1|10\n3|70\n');
+    const bad_curve = spawnSync(
+      exe,
+      ['--db', path.join(dbDir, 'bad-curve.db'), '--level-curve', curve],
+      { cwd: serverDir, encoding: 'utf8' },
+    );
+    assert.equal(bad_curve.status, 1, 'a gapped level curve exits 1');
+    assert.match(bad_curve.stdout + bad_curve.stderr, /level curve: .*expected level 2, got 3/);
   }
 
   // Register once more so the audit check owns a live code and token.

@@ -9,13 +9,15 @@ single port.
 cmake -S . -B build -G Ninja
 cmake --build build -j
 ./build/pkq-ng.exe --port 12400 --bind 127.0.0.1 --db pkq-ng.db \
-  --zones config/zones.conf --log-file logs/pkq-ng.log \
+  --zones config/zones.conf --level-curve config/role_level_exp.conf \
+  --log-file logs/pkq-ng.log \
   --mail-host 127.0.0.1 --mail-port 25 --mail-from noreply@example.com
 node tests/f1.mjs        # starts and stops its own server
 ```
 
 Options: `--port`, `--bind` (IPv4 literal, default `0.0.0.0`), `--db`,
-`--zones`, `--log-file`, `--log-level` (`trace`..`critical`, default `info`),
+`--zones`, `--level-curve`, `--log-file`, `--log-level` (`trace`..`critical`,
+default `info`),
 `--token-cleanup-seconds` (default 60, 0 disables), `--token-lifetime-days`
 (default 30), `--stats-interval` (default 60, 0 disables), `--revoke-account`
 (operator one-shot), `--mail-host`, `--mail-port`, `--mail-from`, `--mail-user`,
@@ -84,6 +86,9 @@ when the OS terminates it.
   from an anonymous one and also revokes every token. An unknown address gets
   the same reply as a known one and no mail;
 - zones come from `config/zones.conf`; one role per `(account, zone)`;
+- the role level curve comes from `config/role_level_exp.conf`, the shipped
+  `role_level_exp` table (600 levels, exp to reach the next level). A missing or
+  malformed table aborts startup, so the exp bar never runs on a guess;
 - role names are display-only: not unique, case-sensitive, never used for lookup;
 - no zone selected allows only auth/zone commands; no role allows naming/zone
   commands; `role.create` moves the session into the game;
@@ -118,7 +123,7 @@ server push (kick). Strings are `[u16 BE length][utf8 bytes]`.
 | `0x7F01` zone list | done (role summary per zone) |
 | `0x7F03` zone select | done (in-game or naming) |
 | `0x7F05` zone exit | done (back to zone list, keeps auth token) |
-| `0x8001` role info | done |
+| `0x8001` role info | done: summary + `[u64 exp][u64 gold][u32 diamond][u16 energy][u8 vip][u64 exp_to_next]` |
 | `0x8003` role create | done (display name, no uniqueness) |
 
 `AuthCode`, `ZoneCode`, `RoleCode`, and `KickReason` live next to their owning

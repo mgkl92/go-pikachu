@@ -312,12 +312,6 @@ function formatNumber(value) {
   return `${(value / 100000000).toFixed(1).replace(/\.0$/, '')}亿`;
 }
 
-// The protocol carries accumulated exp but no level table, so this curve only
-// supplies the denominator of the bar.
-function expForLevel(level) {
-  return 100 * level;
-}
-
 function fitText(text, maxWidth) {
   if (ctx.measureText(text).width <= maxWidth) return text;
   let cut = text;
@@ -442,9 +436,9 @@ function drawRoleBoard(role) {
   drawLevel(role.level || 1, s, ox, oy);
 
   // Exp bar: the shipped track plus the orange fill clipped to the ratio. The
-  // server sends accumulated exp without a level table, so the denominator is
-  // still the client-side curve.
-  const expNext = expForLevel(role.level || 1);
+  // denominator is the server's exp-to-next for the role's level (the shipped
+  // role_level_exp curve); 0 means no curve is loaded, so the bar stays empty.
+  const expNext = role.expNext || 0;
   const expRatio = expNext > 0 ? Math.min(1, (role.exp || 0) / expNext) : 0;
   drawSprite('roleExpBg', ox + ROLE.exp.x * s, oy + ROLE.exp.y * s, ROLE.exp.width * s, ROLE.exp.height * s);
   if (expRatio > 0) {
@@ -466,7 +460,9 @@ function drawRoleBoard(role) {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(
-    `${formatNumber(role.exp || 0)}/${formatNumber(expNext)}`,
+    expNext > 0
+      ? `${formatNumber(role.exp || 0)}/${formatNumber(expNext)}`
+      : formatNumber(role.exp || 0),
     ox + ROLE.exp.text * s,
     oy + (ROLE.exp.y + ROLE.exp.height / 2) * s
   );

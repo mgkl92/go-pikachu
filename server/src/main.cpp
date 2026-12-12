@@ -18,6 +18,7 @@
 #include "log/logger.h"
 #include "mail/mail.h"
 #include "net/server.h"
+#include "role/level_curve.h"
 #include "role/role.h"
 #include "role/zone_config.h"
 #include "store/database.h"
@@ -37,6 +38,7 @@ struct Options {
   std::string bind_addr = "0.0.0.0";
   std::string db_path = "pkq-ng.db";
   std::string zones_path = "config/zones.conf";
+  std::string level_curve_path = "config/role_level_exp.conf";
   std::string log_file = "logs/pkq-ng.log";
   std::string log_level = "info";
   std::string revoke_account;
@@ -132,6 +134,8 @@ Options ParseOptions(
       options.db_path = value;
     } else if (flag == "--zones" && next(&value)) {
       options.zones_path = value;
+    } else if (flag == "--level-curve" && next(&value)) {
+      options.level_curve_path = value;
     } else if (flag == "--log-file" && next(&value)) {
       options.log_file = value;
     } else if (flag == "--log-level" && next(&value)) {
@@ -176,7 +180,8 @@ Options ParseOptions(
       options.mail.passwd = value;
     } else if (flag == "--help" || flag == "-h") {
       std::printf(
-          "usage: pkq-ng [--port N] [--bind ADDR] [--db PATH] [--zones PATH] [--log-file PATH]\n"
+          "usage: pkq-ng [--port N] [--bind ADDR] [--db PATH] [--zones PATH]\n"
+          "              [--level-curve PATH] [--log-file PATH]\n"
           "              [--log-level trace|debug|info|warn|error|critical]\n"
           "              [--token-cleanup-seconds N] [--stats-interval N]\n"
           "              [--token-lifetime-days N] [--limit NAME=MAX/SECONDS]...\n"
@@ -248,12 +253,19 @@ int main(
     return 1;
   }
 
+  mgkl::LevelCurve levels;
+  if (!levels.Load(options.level_curve_path, &error)) {
+    spdlog::critical("level curve: {}", error);
+    return 1;
+  }
+
   mgkl::RoleStore roles(&db);
   mgkl::Mailer mailer(options.mail);
   auto server = std::make_shared<mgkl::Server>(
       &accounts,
       &roles,
       &zones,
+      &levels,
       &mailer,
       options.token_cleanup_seconds,
       options.stats_interval_seconds
@@ -270,10 +282,12 @@ int main(
   }
 
   spdlog::info(
-      "[ng] db={} zones={} listening on {}:{} log={} level={} token_days={} "
-      "stats_interval={} mail={}",
+      "[ng] db={} zones={} level_curve={} max_level={} listening on {}:{} log={} "
+      "level={} token_days={} stats_interval={} mail={}",
       options.db_path,
       options.zones_path,
+      options.level_curve_path,
+      levels.max_level(),
       options.bind_addr,
       server->port(),
       options.log_file,

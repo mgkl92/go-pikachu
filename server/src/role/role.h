@@ -65,8 +65,11 @@ void WriteRoleSummary(
     const Role& role,
     Writer* out
 );
+// `exp_next` is the curve's exp-to-next for the role's level; it is 0 when no
+// curve is configured, and the client then draws an empty bar.
 void WriteRoleInfo(
     const Role& role,
+    uint64_t exp_next,
     Writer* out
 );
 

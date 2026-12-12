@@ -27,6 +27,7 @@
 
 namespace mgkl {
 
+class LevelCurve;
 class Mailer;
 class Reader;
 class Writer;
@@ -40,6 +41,7 @@ class Server : public std::enable_shared_from_this<Server> {
       AccountStore* accounts,
       RoleStore* roles,
       const ZoneConfig* zones,
+      const LevelCurve* levels,
       const Mailer* mailer,
       int token_cleanup_seconds,
       int stats_interval_seconds
@@ -92,6 +94,10 @@ class Server : public std::enable_shared_from_this<Server> {
       Conn* conn,
       std::vector<uint8_t>* data
   );
+  uint64_t ExpToNext(
+      const Role& role
+  ) const;
+
   DispatchResult Dispatch(
       const std::shared_ptr<Session>& session,
       const Frame& frame,
@@ -206,6 +212,7 @@ class Server : public std::enable_shared_from_this<Server> {
   AccountStore* accounts_;
   RoleStore* roles_;
   const ZoneConfig* zones_;
+  const LevelCurve* levels_;
   const Mailer* mailer_;
   SessionRegistry registry_;
   RateLimiter rate_limiter_;
