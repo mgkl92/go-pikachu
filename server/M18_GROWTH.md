@@ -353,10 +353,17 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    `(10000 + attr_addition)/10000`。要接就得改 `MakeActor` 的 5 个调用点 + 队伍战力
    那一行，留作单独一刀（现有一致性：帧里的攻击/生命也没乘，所以显示与战斗仍然自洽）。
 5. **出售 / 升星入口**：这个界面没有，等详情页能开后再找；找不到就按 PLAN_B 降级。
-6. **`sc_ger_detail` 0x28B1 的帧还没对上**：真实布局是 `u64 uid` + 16 个
-   `readValue(idx)` 属性值（10×u16 + u32 + 3×u16 + 2×u32 = 46 字节）+ `u16` 行数，
-   我们仍然发「u16 + 整条精灵记录 + u32」。它影响的是 `GerData+0x158` 的
-   onlineAttribute 列表（「属性」子页的明细），本轮没动。
+6. ~~`sc_ger_detail` 0x28B1 的帧还没对上~~ **2026-12-17 已修**：真实布局
+   `u64 uid` + 16 个 `readValue(idx)` 属性值 + `u16` 行数 + 4 个尾部 u32 属性
+   （`TK_GerManager::sc_ger_detail @0x1faf8c0` / `readValue @0x1fa3c8c`）。
+   0..9 这十个属性是 `u16`（0x0b/0x0c/7/8/9/10/0x0d/0x0e/0x0f/0x10），
+   3/4/5/6/0x1b/100 是 `u32`（共 44 字节），空行数 2 字节，尾部
+   0x22/0x23/0x31/0x32 四个 `u32`（16 字节），总计 70 字节。`xml/general` 每个
+   `<general>` 的嵌套 `<Atrributes>` 现在都收进 `GerProto::attributes`，按 type
+   下发给客户端（`100` 是成长值、客户端除 1000 后丢弃，服务端占位 0）。
+   同时 `GerData::copyData` 的 `speed(+0x180)` 字段改用 table 的 type 27（不再恒 0）。
+   `vertical_slice` 的第 5 步改成读真实帧（校验 12=100 / 15=15 / 27=38、70/70 字节
+   消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
 7. **转生**：`ger_rank_god` / `ger_rank_second` 表在，但语义没解，属于批 1。
 
 ---

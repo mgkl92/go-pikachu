@@ -1639,7 +1639,7 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   out->WriteU16(0);                                   //  9 awake rows (none)
   out->WriteU16(0);                                   // 10 damage-rate rows (none)
   out->WriteU32(0);                                   // 11 skinID
-  out->WriteU32(0);                                   // 12 speed
+  out->WriteU32(proto == nullptr ? 0 : proto->Attribute(27));  // 12 speed
   // 13 artifact level. Level 0 makes the formation screen index the artifact
   // table with -1 (PM_LayerFormationGerEquip::onResetWnd+2576), so keep it at 1.
   out->WriteU8(1);
@@ -2457,12 +2457,37 @@ void World::OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
   const Ger& ger = role->gers[static_cast<size_t>(ger_id)];
   const GerProto* proto = catalog_->FindGer(ger.type_id);
-  // Real prefix (TK_GerManager::sc_ger_detail @0x1eaf8c0): u64 uid, u16, then
-  // copyData (the same one-byte shift bug as sc_ger_info).
+  // Real layout (TK_GerManager::sc_ger_detail @0x1faf8c0 -> readValue @0x1fa3c8c):
+  // u64 uid, 16 attribute values (u16 except types 3..6, 0x1b, 0x22/0x23,
+  // 0x31..0x34 and 100 which are u32), u16 super-attribute row count, then four
+  // more u32 attributes (0x22 无视护甲, 0x23 无视法抗, 0x31 物防, 0x32 魔防).
+  // The previous body wrote a fake u16 + copyData + u32: it advanced the client's
+  // cursor the wrong way and left the 属性 subpage without its online attributes.
+  // Type 100 is the speed-growth display value; readValue divides it by 1000 and
+  // drops it, and the panel reads the growth from the template anyway.
+  const auto attr = [proto](uint32_t type) { return proto == nullptr ? 0 : proto->Attribute(type); };
   out->WriteU64(static_cast<uint64_t>(ger.id));
-  out->WriteU16(0);
-  WriteGerSnapshot(*role, ger, out);
-  out->WriteU32(ExpToNext(ger.level));  // MVP extension: exp needed for next level
+  out->WriteU16(static_cast<uint16_t>(attr(0x0b)));  // 初始能量
+  out->WriteU16(static_cast<uint16_t>(attr(0x0c)));  // 能量上限
+  out->WriteU16(static_cast<uint16_t>(attr(7)));     // 暴击
+  out->WriteU16(static_cast<uint16_t>(attr(8)));     // 韧性
+  out->WriteU16(static_cast<uint16_t>(attr(9)));     // 命中
+  out->WriteU16(static_cast<uint16_t>(attr(10)));    // 闪避
+  out->WriteU16(static_cast<uint16_t>(attr(0x0d)));  // 吸血
+  out->WriteU16(static_cast<uint16_t>(attr(0x0e)));  // 反弹
+  out->WriteU16(static_cast<uint16_t>(attr(0x0f)));  // 击晕
+  out->WriteU16(static_cast<uint16_t>(attr(0x10)));  // 抗晕
+  out->WriteU32(attr(3));                            // 破甲
+  out->WriteU32(attr(4));                            // 护甲
+  out->WriteU32(attr(5));                            // 法穿
+  out->WriteU32(attr(6));                            // 法抗
+  out->WriteU32(attr(0x1b));                         // 速度
+  out->WriteU32(0);                                  // 100 (discarded by readValue)
+  out->WriteU16(0);                                  // super-attribute rows (none)
+  out->WriteU32(attr(0x22));                         // 无视护甲
+  out->WriteU32(attr(0x23));                         // 无视法抗
+  out->WriteU32(attr(0x31));                         // 物防
+  out->WriteU32(attr(0x32));                         // 魔防
 }
 
 void World::OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {

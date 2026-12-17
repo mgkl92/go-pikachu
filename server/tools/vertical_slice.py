@@ -2019,16 +2019,27 @@ def run(port: int, account: str) -> bool:
                          f"count={mirage_count}")
 
     # 5. ger detail (slot index)
-    # TK_GerManager::sc_ger_detail @0x1eaf8c0 starts with the u64 uid (no
-    # leading result byte either).
+    # TK_GerManager::sc_ger_detail @0x1faf8c0 reads u64 uid, then 16 attribute
+    # values through readValue @0x1fa3c8c (u16 for types 0x0b/0x0c/7/8/9/10/
+    # 0x0d/0x0e/0x0f/0x10; u32 for 3/4/5/6/0x1b/100), a u16 super-attribute row
+    # count (each row is TK_ZItemAttribute::Read: u8, u8, u32) and finally four
+    # u32 attributes 0x22/0x23/0x31/0x32. The starter's xml/general block has
+    # 12:100 (能量上限), 15:15 (击晕) and 27:38 (速度).
     r = Reader(client.call(CMD_GER_DETAIL, struct.pack(">Q", 0)).payload)
-    ger_id = r.u64(); r.u16()
-    rec = read_ger_record(r)
-    need = r.u32()
-    failures += not step("cs_ger_detail (16-field record)",
-                         rec["attack"] > 0 and rec["hp"] > 0,
-                         f"uid={rec['ger_id']} type={rec['type_id']} star={rec['star']} "
-                         f"lv={rec['level']} atk={rec['attack']} hp={rec['hp']} next={need}")
+    detail_uid = r.u64()
+    detail_attrs = {type_id: r.u16() for type_id in (0x0b, 0x0c, 7, 8, 9, 10, 0x0d, 0x0e, 0x0f, 0x10)}
+    detail_u32 = {type_id: r.u32() for type_id in (3, 4, 5, 6, 0x1b, 100)}
+    super_rows = r.u16()
+    for _ in range(super_rows):
+        r.u8(); r.u8(); r.u32()
+    detail_tail = {type_id: r.u32() for type_id in (0x22, 0x23, 0x31, 0x32)}
+    failures += not step(
+        "cs_ger_detail (readValue attribute frame, 属性 subpage)",
+        detail_uid == first["ger_id"] and detail_attrs[0x0c] == 100
+        and detail_attrs[0x0f] == 15 and detail_u32[0x1b] == 38
+        and super_rows == 0 and r.pos == len(r.data),
+        f"uid={detail_uid} u16={detail_attrs} u32={detail_u32} "
+        f"super={super_rows} tail={detail_tail} consumed={r.pos}/{len(r.data)}")
 
     # 6. battle progress. Three lists, no status byte; each chapter row is
     # (type, dungeonId, chapterId, dungeonCount). A fresh role has only the
@@ -2562,11 +2573,19 @@ def run(port: int, account: str) -> bool:
     code = r.u8()
     r.u64()   # real layout: u64
     gained = r.u32()
-    r = Reader(client.call(CMD_GER_DETAIL, struct.pack(">Q", 0)).payload)
-    r.u64(); r.u16()
-    rec2 = read_ger_record(r)
-    new_level, new_exp = rec2["level"], rec2["exp"]
-    failures += not step("cs_item_use", code == 0 and gained > 0,
+    # sc_ger_detail no longer carries the full record: read the updated level/exp
+    # back from sc_ger_info, which is the client's own source for GerData.copyData.
+    r = Reader(client.call(CMD_GER_INFO).payload)
+    r.u16(); r.u16()
+    rec2 = None
+    for _ in range(r.u16()):
+        candidate = read_ger_record(r)
+        if candidate["ger_id"] == first["ger_id"]:
+            rec2 = candidate
+    new_level = rec2["level"] if rec2 else 0
+    new_exp = rec2["exp"] if rec2 else 0
+    failures += not step("cs_item_use", code == 0 and gained > 0 and rec2 is not None
+                         and (new_level > first["level"] or new_exp > first["exp"]),
                          f"+{gained} exp -> lv{new_level} exp={new_exp}")
 
     # 13. sc_item_equip push: the only frame that carries ItemData+0x48, the

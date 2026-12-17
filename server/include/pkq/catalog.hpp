@@ -22,6 +22,15 @@ struct GerProto {
   uint8_t enchant_type = 0;
   uint32_t attack = 0;
   uint32_t hp = 0;
+  // `<Atrributes><Attribute Type="N" Value="V"/>`: the base attribute sheet
+  // (1 攻击 / 2 生命 / 3 破甲 / 4 护甲 / 5 法穿 / 6 法抗 / 7 暴击 / ... / 27 速度).
+  // `sc_ger_detail` reads 20 of these by type; a missing type answers 0.
+  std::unordered_map<uint8_t, uint32_t> attributes;
+
+  [[nodiscard]] uint32_t Attribute(uint32_t type) const {
+    const auto it = attributes.find(static_cast<uint8_t>(type));
+    return it == attributes.end() ? 0 : it->second;
+  }
 };
 
 // One line of a chapterreward block (xml/chapter/chapterreward). `type` is the

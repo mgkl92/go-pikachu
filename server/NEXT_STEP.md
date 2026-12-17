@@ -9869,3 +9869,28 @@ u32 monsterSkin, u16 titleID`。客户端侧实测（`TK_FriendManager+0x20` 数
 * `--season 2` → `[world] karos rank role=1 season=2 rows=0 self_rank=0
   self_score=0`；截图 `artifacts/karos_rank_last_season_20261115.png`：
   客户端自带空态「没有上个赛季的数据哦！」。
+
+## 2026-12-17 不依赖真机的一刀：`sc_ger_detail` 0x28B1 对上真实属性帧
+
+`TK_GerManager::sc_ger_detail @0x1faf8c0` 调 `readValue @0x1fa3c8c` 读 16 个属性值
+（0xb/0xc/7/8/9/10/0xd/0xe/0xf/0x10 是 u16；3/4/5/6/0x1b/100 是 u32，共 44 字节），
+再一个 `u16` 行数（每行 `TK_ZItemAttribute::Read` = u8,u8,u32，普通精灵为 0），
+最后四个 u32（0x22/0x23/0x31/0x32，共 16 字节）；最小帧 8+44+2+16 = **70 字节**。
+之前的服务端发的是「u16 + 整条 copyData + u32」，客户端解析游标全错、`属性` 子页
+onlineAttribute 为空。本轮：
+
+* `GerProto::attributes` 解析 `xml/general` 每个 `<general>` 里的嵌套
+  `<Atrributes><Attribute Type="N" Value="V"/>`（2387 只精灵，17 种 type）；
+  `OnGerDetail` 按 `readValue` 的 u16/u32 规则下发（type 100 客户端除以 1000 后丢弃，
+  服务端占位 0）。
+* `WriteGerSnapshot` 的 `speed(+0x180)` 改用 table 的 type 27（之前恒 0）。
+* `vertical_slice` 第 5 步改成读真实帧：starter 5020 的 type 12=100 / 15=15 / 27=38、
+  行数 0、70/70 字节；第 12 步（经验药）改从 `cs_ger_info` 读升级前后等级/经验。
+* 基线：build / self-test / ctest 全绿，vs **256 ×2**、persistence_check **182**。
+
+同轮新增 `tools/stub_report.py`：把 `protocol.yaml` + `World::HandleCommand` 的
+真实现集与 `/tmp/pkq_srv.log` 的 `[net] cmd=0xXXXX` 命中做差，按命中数排序输出
+客户端实际碰到的零值桩（`--no-log` 看静态表，`--json` 落盘）。当前 1254 条带
+命令号（123 真实现 / 1131 桩）。**环境**：模拟器本轮因 `system-images/.../system.img`
+缺失起不来（emulator 包本身已用 sdkmanager 重装到 37.3.10），需重装
+`system-images;android-31;google_apis;arm64-v8a` 才能再跑真机。

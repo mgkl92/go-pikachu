@@ -72,7 +72,27 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     std::fprintf(stderr, "[catalog] cannot read %s/xml/general\n", decoded_dir.c_str());
     return false;
   }
-  for (const XmlRow& row : ParseXmlRows(general, "general")) {
+  // The general rows carry a nested `<Atrributes>` block that ParseXmlRows cannot
+  // see (it only reads the open tag), so split the file into one block per spirit
+  // first and parse both the row and its attributes out of that block.
+  size_t general_pos = 0;
+  while ((general_pos = general.find("<general", general_pos)) != std::string::npos) {
+    const size_t after = general_pos + 8;
+    if (after < general.size() && general[after] != ' ' && general[after] != '\t' &&
+        general[after] != '\r' && general[after] != '\n' && general[after] != '>' &&
+        general[after] != '/') {
+      general_pos = after;
+      continue;
+    }
+    const size_t open_end = general.find('>', general_pos);
+    if (open_end == std::string::npos) break;
+    const size_t close = general.find("</general>", open_end);
+    const size_t block_end = close == std::string::npos ? general.size() : close + 10;
+    const std::string_view block(general.data() + general_pos, block_end - general_pos);
+    general_pos = block_end;
+    const std::vector<XmlRow> rows = ParseXmlRows(block, "general");
+    if (rows.empty()) continue;
+    const XmlRow& row = rows.front();
     GerProto proto;
     proto.type_id = ToU32(row.Get("gertypeid"));
     if (proto.type_id == 0) continue;
@@ -82,6 +102,11 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
     proto.attack = ToU32(row.Get("gerAttack"));
     proto.hp = ToU32(row.Get("gerHpMax"));
+    for (const XmlRow& attribute : ParseXmlRows(block, "Attribute")) {
+      const uint32_t type = ToU32(attribute.Get("Type"));
+      if (type == 0 || type > 255) continue;
+      proto.attributes[static_cast<uint8_t>(type)] = ToU32(attribute.Get("Value"));
+    }
     // Every form of the spirit, so a dojang row's `gerImage` (which is the 3rd
     // card of the 馆长's spirit) resolves back to the type id.
     for (const char* key : {"gercard", "gercard2", "gercard3", "gercard4", "gerchangecard1",
