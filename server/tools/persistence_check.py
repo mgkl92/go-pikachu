@@ -653,13 +653,21 @@ def main() -> int:
         badge_after_claim = role_snapshot(client)["badge"]
         progress_after_claim = battle_progress(client)
         # The chapter's boss box (30002) is separate: it pays 500000 coin and
-        # eight stacks once, and hasBossReward drops back to 0.
+        # eight stacks once, and its state moves from 4 (claimable) to 5
+        # (claimed) in sc_battle_progress.
         coin_before_boss = role_snapshot(client)["coin"]
         bag_before_boss = dict(bag_items(client))
         boss = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
                                   struct.pack(">BHH", 1, CHAPTER_ID, DUNGEON_2)).payload)
         boss_status, boss_flag = boss.u8(), boss.u8()
         boss.u16(); boss.u16()
+        boss_rows = boss.u16()
+        boss_coin, boss_role_exp, boss_ger_exp, boss_gold, boss_reputation = (
+            boss.u32(), boss.u32(), boss.u32(), boss.u32(), boss.u32())
+        boss_items = [(boss.u16(), boss.u16(), boss.u8(), boss.u16())
+                      for _ in range(boss.u16())]
+        boss_gers = boss.u16()
+        boss_frame_bytes = len(boss.data)
         bag_after_boss = bag_items(client)
         coin_after_boss = role_snapshot(client)["coin"]
         progress_after_boss = battle_progress(client)
@@ -674,7 +682,7 @@ def main() -> int:
             and diamond_after_claim == diamond_before_claim + 100
             and badge_after_claim == badge_before_claim + 100
             and dict(bag_after_claim).get(20006) is None
-            and progress_after_claim[2] == [(CHAPTER_ID, 6, 1, 1)],
+            and progress_after_claim[2] == [(CHAPTER_ID, 6, 1, 4)],
             f"status={box_status} coin={box_coin} gold={box_gold} badge={box_badge} "
             f"items={box_items} role coin={coin_after_claim} "
             f"diamond={diamond_after_claim} badge={badge_after_claim} "
@@ -696,12 +704,21 @@ def main() -> int:
             f"perfect={progress_after_fight[1]} clears={clears}")
         failures += not step(
             "the boss box paid 500000 coin and eight stacks",
-            boss_status == 1 and boss_flag == 1
+            boss_status == 1 and boss_flag == 1 and boss_rows == 1
+            and boss_coin == 500000 and boss_role_exp == 0 and boss_ger_exp == 0
+            and boss_gold == 0 and boss_reputation == 0
+            and boss_items == [
+                (10313, 0, 0, 1), (10314, 0, 0, 1), (10315, 0, 0, 1),
+                (10316, 0, 0, 1), (10317, 0, 0, 1), (10318, 0, 0, 1),
+                (20072, 0, 0, 60), (20073, 0, 0, 60)]
+            and boss_gers == 0 and boss.pos == boss_frame_bytes
             and coin_after_boss == coin_before_boss + 500000
             and dict(bag_after_boss).get(20072) == dict(bag_before_boss).get(20072, 0) + 60
             and dict(bag_after_boss).get(10313) == dict(bag_before_boss).get(10313, 0) + 1
-            and progress_after_boss[2] == [(CHAPTER_ID, 6, 1, 0)],
-            f"status={boss_status}/{boss_flag} coin {coin_before_boss} -> {coin_after_boss} "
+            and progress_after_boss[2] == [(CHAPTER_ID, 6, 1, 5)],
+            f"status={boss_status}/{boss_flag} rows={boss_rows} coin={boss_coin} "
+            f"items={boss_items} gers={boss_gers} pos={boss.pos}/{boss_frame_bytes} "
+            f"coin {coin_before_boss} -> {coin_after_boss} "
             f"rewards={progress_after_boss[2]}")
         server.stop()
         server.start()

@@ -1972,7 +1972,8 @@ def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], 
     The first list holds every cleared chapter plus the one unlocked next (the
     frontier), each as (type, chapterId, dungeonId, dungeonCount). The second
     holds the full-star dungeon ids, the third one (chapterId, totalScore,
-    rewardState, hasBossReward) per chapter that has a rating.
+    rewardState, bossBoxState) per chapter that has a rating; bossBoxState is
+    copied into setBossBoxState (4 claimable, 5 claimed, 6 locked).
     """
     r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
     rows = [(r.u8(), r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
@@ -2364,7 +2365,7 @@ def run(port: int, account: str) -> bool:
     stars, player_hp_left = stars_of(log, rec["hp"]) if win else (0, 0)
     failures += not step(
         "dungeon_clear stars (30001 is a clean 3-star clear)",
-        win and stars == 3 and rewards_after == [(CHAPTER_ID, 3, 0, 0)],
+        win and stars == 3 and rewards_after == [(CHAPTER_ID, 3, 0, 6)],
         f"win={win} hp={player_hp_left}/{rec['hp']} stars={stars} "
         f"rewards={rewards_after}")
 
@@ -2385,7 +2386,7 @@ def run(port: int, account: str) -> bool:
         and rows_after2 == [(1, DUNGEON_2, CHAPTER_ID, 2), (1, 0, CHAPTER_2_ID, 0),
                             (2, 0, 2001, 0), (4, 0, 3001, 0)]
         and perfect_after2 == [DUNGEON_1, DUNGEON_2]
-        and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 1)],
+        and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 4)],
         f"hp={hp2} stars={stars2} rows={rows_after2} perfect={perfect_after2} "
         f"rewards={rewards_after2}")
     r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
@@ -2450,8 +2451,8 @@ def run(port: int, account: str) -> bool:
         f"bag {bag_before_claim} -> {bag_after_claim}")
     rows_claimed, perfect_claimed, rewards_claimed = battle_progress(client)
     failures += not step(
-        "progress reports rewardState = 1 for chapter 1001",
-        rewards_claimed == [(CHAPTER_ID, 6, 1, 1)],
+        "progress reports rewardState = 1 and boss state 4 for chapter 1001",
+        rewards_claimed == [(CHAPTER_ID, 6, 1, 4)],
         f"rewards={rewards_claimed}")
     r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
     r.u8(); r.u16(); r.u8()
@@ -2480,34 +2481,53 @@ def run(port: int, account: str) -> bool:
                              code == 2, f"status={code}")
 
     # 10e. boss box. xml/chapter/boss_reward makes 30002 (the chapter's last
-    # dungeon) the boss of 1001; clearing it turns hasBossReward on, and claiming
-    # pays 500000 金币 plus eight item stacks.
+    # dungeon) the boss of 1001; clearing it sets the boss box state to 4
+    # (claimable, not the bool 1 the client used to show as already claimed), and
+    # claiming pays 500000 金币 plus eight item stacks in 0x27F2's reward row.
     rows_boss, perfect_boss, rewards_boss = battle_progress(client)
     failures += not step(
-        "the cleared boss box reports hasBossReward = 1",
-        rewards_boss == [(CHAPTER_ID, 6, 1, 1)],
+        "the cleared boss box reports state 4 (claimable)",
+        rewards_boss == [(CHAPTER_ID, 6, 1, 4)],
         f"rewards={rewards_boss}")
     coin_before_boss = role_snapshot(client)["coin"]
     bag_before_boss = dict(bag_items(client))
     r = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
                            struct.pack(">BHH", 1, CHAPTER_ID, DUNGEON_2)).payload)
-    boss_status, boss_flag, boss_chapter, boss_dungeon = r.u8(), r.u8(), r.u16(), r.u16()
+    (boss_status, boss_flag, boss_chapter, boss_dungeon, boss_rows) = (
+        r.u8(), r.u8(), r.u16(), r.u16(), r.u16())
+    (boss_coin, boss_role_exp, boss_ger_exp, boss_gold, boss_reputation) = (
+        r.u32(), r.u32(), r.u32(), r.u32(), r.u32())
+    boss_item_rows = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    boss_ger_rows = r.u16()
+    boss_frame_bytes = len(r.data)
     bag_after_boss = dict(bag_items(client))
+    expected_boss_items = [
+        (10313, 0, 0, 1), (10314, 0, 0, 1), (10315, 0, 0, 1),
+        (10316, 0, 0, 1), (10317, 0, 0, 1), (10318, 0, 0, 1),
+        (20072, 0, 0, 60), (20073, 0, 0, 60),
+    ]
     boss_item_ids = [10313, 10314, 10315, 10316, 10317, 10318, 20072, 20073]
     failures += not step(
         "cs_battle_obtain_boss_reward pays 500000 coin and eight stacks",
         boss_status == 1 and boss_flag == 1 and boss_chapter == CHAPTER_ID
         and boss_dungeon == DUNGEON_2
+        and boss_rows == 1 and boss_coin == 500000 and boss_role_exp == 0
+        and boss_ger_exp == 0 and boss_gold == 0 and boss_reputation == 0
+        and boss_item_rows == expected_boss_items and boss_ger_rows == 0
+        and r.pos == boss_frame_bytes
         and role_snapshot(client)["coin"] == coin_before_boss + 500000
+        and all(bag_after_boss.get(item_id) is not None for item_id in boss_item_ids)
         and all(bag_after_boss.get(item_id) == bag_before_boss.get(item_id, 0) + count
-                for item_id, count in [(10313, 1), (20072, 60)]),
+                for item_id, count in [(10313, 1), (20072, 60), (20073, 60)]),
         f"status={boss_status}/{boss_flag} chapter={boss_chapter} dungeon={boss_dungeon} "
+        f"rows={boss_rows} coin={boss_coin} items={boss_item_rows} "
+        f"gers={boss_ger_rows} pos={r.pos}/{boss_frame_bytes} "
         f"coin {coin_before_boss} -> {role_snapshot(client)['coin']} "
         f"new items={ {k: v for k, v in bag_after_boss.items() if k not in bag_before_boss} }")
     rows_boss2, perfect_boss2, rewards_boss2 = battle_progress(client)
     failures += not step(
-        "the claimed boss box reports hasBossReward = 0",
-        rewards_boss2 == [(CHAPTER_ID, 6, 1, 0)],
+        "the claimed boss box reports state 5 (claimed)",
+        rewards_boss2 == [(CHAPTER_ID, 6, 1, 5)],
         f"rewards={rewards_boss2}")
     again_boss = Reader(client.call(CMD_BATTLE_OBTAIN_BOSS_REWARD,
                                     struct.pack(">BHH", 1, CHAPTER_ID, DUNGEON_2)).payload).u8()

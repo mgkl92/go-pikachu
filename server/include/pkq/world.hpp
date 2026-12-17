@@ -1502,8 +1502,18 @@ inline constexpr uint8_t kResetDungeonOk = 1;
 inline constexpr uint8_t kResetDungeonRefused = 2;
 
 // sc_battle_obtain_boss_reward (0x27F2) is u8 status, u8 ok-flag, u16 chapterId,
-// u16 dungeonId; PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c
-// only acts when both the status and the flag are 1.
+// u16 dungeonId, u16 rewardRows, then rewardRows x p_reward_info2/TK_RewardData;
+// PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c only acts when
+// status and flag are both 1, and PM_NodeAbsolvedIland::onServerMsgRecv
+// @0x1a2d284 reads all three u16s before using the last as the reward row count.
+//
+// PM_ChapterRewardState.hasBossReward (last byte of a sc_battle_progress reward
+// row) is not a bool: sc_battle_progress copies it straight into
+// PM_ChapterInterface::setBossBoxState. 4 = cleared/claimable, 5 = claimed,
+// 6 = locked/not ready.
+inline constexpr uint8_t kBossBoxClaimable = 4;
+inline constexpr uint8_t kBossBoxClaimed = 5;
+inline constexpr uint8_t kBossBoxLocked = 6;
 inline constexpr uint8_t kBossRewardOk = 1;
 inline constexpr uint8_t kBossRewardRefused = 2;
 inline constexpr uint16_t kCmdItemBag = 0x2969;

@@ -2680,14 +2680,24 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
     out->WriteU16(static_cast<uint16_t>(row->chapter->id));
     out->WriteU16(row->total_stars);
     // rewardState is the claimed star-box bitmask (bit 0 = box 1), which is
-    // exactly what cs_battle_star_reward sets. hasBossReward flags a cleared but
-    // unclaimed boss box (xml/chapter/boss_reward).
+    // exactly what cs_battle_star_reward sets. The last byte is misnamed
+    // hasBossReward: PM_AbsolvedInterface::sc_battle_progress copies it straight
+    // into PM_ChapterInterface::setBossBoxState, and both the island node and
+    // PM_LayerDungeonUnit switch on the state code rather than a bool:
+    //   4 = boss cleared, box claimable (claim callback enabled)
+    //   5 = boss box claimed
+    //   6 = boss not ready / chapter still incomplete
+    // Sending 1 left the island chest looking claimed and disabled its callback.
     out->WriteU16(role == nullptr ? 0 : role->ChapterRewardState(row->chapter->id));
-    const bool boss_ready =
-        role != nullptr && row->chapter->boss_dungeon_id != 0 &&
-        role->DungeonStars(row->chapter->boss_dungeon_id) > 0 &&
-        !role->BossRewardClaimed(row->chapter->id);
-    out->WriteU8(boss_ready ? 1 : 0);
+    uint8_t boss_state = 6;
+    if (role != nullptr && row->chapter->boss_dungeon_id != 0) {
+      if (role->BossRewardClaimed(row->chapter->id)) {
+        boss_state = 5;
+      } else if (role->DungeonStars(row->chapter->boss_dungeon_id) > 0) {
+        boss_state = 4;
+      }
+    }
+    out->WriteU8(boss_state);
   }
 }
 
@@ -3005,9 +3015,13 @@ void World::OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBu
   // cs_battle_obtain_boss_reward (0x27F1) is {u8 type, u16 chapterId, u16
   // dungeonId}: PM_LayerDungeonUnit::onBossBoxConmmit @0x1497ef0 sends the
   // chapter type, the chapter id and the current dungeon id.
-  // Reply 0x27F2 (PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c):
-  // u8 status, u8 flag, u16 chapterId, u16 dungeonId; the client only reacts when
-  // status and flag are both 1.
+  // Reply 0x27F2 (PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c
+  // and PM_NodeAbsolvedIland::onServerMsgRecv @0x1a2d284 case 0x27f2):
+  // u8 status, u8 flag, u16 chapterId, u16 dungeonId, u16 rewardRows, then that
+  // many TK_RewardData/p_reward_info2 rows. The client consumes all three u16s
+  // and uses the last as the row count, so a reply ending at dungeonId makes it
+  // read past the frame instead of showing the reward popup. The claim only
+  // runs when status and flag are both 1.
   if (role == nullptr || !in->ReadU8(&type) || !in->ReadU16(&chapter_id) ||
       !in->ReadU16(&dungeon_id)) {
     out->WriteU8(kBossRewardRefused);
@@ -3030,8 +3044,13 @@ void World::OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBu
   }
   const GrantedRewards granted = GrantRewards(role, chapter->boss_rewards);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
-  // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items, granted.new_items);
+  // resend that while a panel is open, so the pushes must reach it before the
+  // reply redraws the island/dungeon boss box.
+  PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+      granted.medal != 0) {
+    PushCurrency(session, /*pre_push=*/true);
+  }
   role->ClaimBossReward(chapter_id);
   repository_->SaveRole(*role);
 
@@ -3039,7 +3058,22 @@ void World::OnBattleObtainBossReward(SessionState* session, SerBuffer* in, SerBu
   out->WriteU8(kBossRewardOk);
   out->WriteU16(chapter_id);
   out->WriteU16(dungeon_id);
-  if (granted.coin != 0 || granted.gold != 0) PushCurrency(session);
+  out->WriteU16(1);  // one TK_RewardData row for the whole boss box
+  // p_reward_info2::read: coin, roleExp, gerExp, gold, reputation, then the
+  // pItemView and p_ger_view lists (the same layout star rewards use).
+  out->WriteU32(granted.coin);
+  out->WriteU32(0);  // role exp
+  out->WriteU32(0);  // ger exp
+  out->WriteU32(granted.gold);
+  out->WriteU32(granted.badge);
+  out->WriteU16(static_cast<uint16_t>(granted.items.size()));
+  for (const RewardEntry* entry : granted.items) {
+    out->WriteU16(static_cast<uint16_t>(entry->value));  // item type id
+    out->WriteU16(0);                                    // item level
+    out->WriteU8(0);                                     // item rank
+    out->WriteU16(static_cast<uint16_t>(entry->count));   // item num
+  }
+  out->WriteU16(0);  // ger count
   std::printf("[world] boss reward role=%lld chapter=%u dungeon=%u coin=%u gold=%u "
               "items=%zu\n",
               static_cast<long long>(role->id), chapter_id, dungeon_id, granted.coin,
