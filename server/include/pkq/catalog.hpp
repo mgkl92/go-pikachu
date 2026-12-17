@@ -230,6 +230,29 @@ struct ShopProto {
   std::vector<uint32_t> goods_ids;
 };
 
+// One row of `xml/shop/box` (扭蛋/宝箱商店): `cost1` and `cost10` are the
+// diamond prices of a single and a ten-pull. The table has ids 24001..24004,
+// all 400/4000, while the gacha panel's item tab is 24001 (精灵), 24002
+// (精灵装备) and 24100 (训练师装备, which the client remaps 24003 -> 24100 in
+// TK_ShopManager::cs_box_shop @0x1f62530). The latter id is absent from the
+// table, so a missing row falls back to the same 400/4000 ladder.
+struct ShopBoxProto {
+  uint32_t id = 0;
+  uint32_t cost1 = 0;
+  uint32_t cost10 = 0;
+};
+
+// The subset of one `xml/item/item` row the 扭蛋 shop needs to pick a reward:
+// `type` separates spirits' equipment (50..55 = 武器/手套/圣衣/眼镜/战靴/手环)
+// from trainers' Z equipment (94/95 = 钥石/纯晶), and `star` filters the draw
+// band. The other columns (icon, description, ...) stay on the client.
+struct ItemProto {
+  uint32_t id = 0;
+  uint16_t type = 0;
+  uint8_t star = 0;
+  std::string name;
+};
+
 // The six task lists `sc_task_get_info` (0x4E88) carries, in wire order. The
 // values are `xml/task`'s own `type` column, which is the same enum
 // PM_TaskSystemInterface::getTaskCountByType @0x1bfa954 and
@@ -472,6 +495,27 @@ class Catalog {
   [[nodiscard]] size_t task_count() const { return tasks_.size(); }
   [[nodiscard]] const std::vector<ShopProto>& shops() const { return shops_; }
   [[nodiscard]] size_t shop_goods_count() const { return shop_goods_.size(); }
+  // `xml/shop/box` rows keyed by id (扭蛋/宝箱商店 prices).
+  [[nodiscard]] const ShopBoxProto* FindShopBox(uint32_t id) const {
+    const auto it = shop_boxes_.find(id);
+    return it == shop_boxes_.end() ? nullptr : &it->second;
+  }
+  // `xml/item/item` lookup used to synthesize gacha rewards and the box detail
+  // icons. `ItemsOfType` returns ids in table order.
+  [[nodiscard]] const ItemProto* FindItem(uint32_t id) const {
+    const auto it = items_.find(id);
+    return it == items_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const std::vector<uint32_t>& ItemsOfType(uint16_t type) const {
+    static const std::vector<uint32_t> kEmpty;
+    const auto it = items_by_type_.find(type);
+    return it == items_by_type_.end() ? kEmpty : it->second;
+  }
+  // Every spirit row in `xml/general` in table order (`type_id` ascending not
+  // guaranteed), used by the spirit gacha's rarity pools.
+  [[nodiscard]] const std::unordered_map<uint32_t, GerProto>& gers() const {
+    return gers_;
+  }
   // Dungeon ids of one chapter in table order; empty when the chapter file is
   // missing.
   [[nodiscard]] const std::vector<uint32_t>& DungeonsOfChapter(uint32_t chapter_id) const;
@@ -673,6 +717,9 @@ class Catalog {
   std::vector<ShopProto> shops_;
   std::unordered_map<uint32_t, size_t> shop_index_;
   std::unordered_map<uint32_t, ShopGoodsProto> shop_goods_;
+  std::unordered_map<uint32_t, ShopBoxProto> shop_boxes_;
+  std::unordered_map<uint32_t, ItemProto> items_;
+  std::unordered_map<uint16_t, std::vector<uint32_t>> items_by_type_;
   std::unordered_map<uint8_t, DailySignProto> daily_signs_;
   std::vector<RewardEntry> daily_sign_seven_;
   std::unordered_map<uint8_t, DailySignMonthProto> daily_sign_months_;

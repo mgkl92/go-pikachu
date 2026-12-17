@@ -9949,3 +9949,53 @@ build / `--self-test` / `ctest` / vs **256 ×2** / persistence **182** 全绿。
   4. 点确定（317,1607）→ 回副本页：体力 120→119、阿柏蛇 30/30→29/30，无崩溃。
 - 已知缺口：`sc_fight_request` 仍是 mode 0 空动作流，伤害排名显示 0(0%)；本轮只验
   章节地图→副本→战斗→结算→回页，扫荡/星级宝箱/下一章解锁仍由 vs 断言覆盖。
+
+
+## 2026-12-17 扭蛋 / 宝箱商店（M27 切片 1）
+
+**范围**：`TK_ShopManager` 功能 68 的五条命令从桩换真 handler：
+`cs_box_shop_info 0x2EE7→0x2EE8`、`cs_box_get_spirit_equip_count 0x2EEB→0x2EEC`、
+`cs_box_free_info 0x2EEF→0x2EF0`、`cs_box_free_open 0x2EF1→0x2EF2`、
+`cs_box_shop 0x2EE3→0x2EE4`。规格 `M27_GACHA.md`。
+
+**数据加载**（`Catalog`，无 schema 变更，仍 v35）：
+- `xml/shop/box` → `ShopBoxProto{id,cost1,cost10}`（4 行 24001..24004，均 400/4000；
+  客户端训练师卡发 24100，表里没有，回退同价）。
+- `xml/item/item` → `ItemProto{id,type,star,name}` + `ItemsOfType`，用于装备奖池：
+  Type 50..55 精灵装备 / Type 94/95 训练师装备。
+
+**帧布局**（反编译确认）：
+- `sc_box_shop_info @0x1f61e60`：`u16 count + {u16 id,u32 cost1,u32 cost10,u8 open,u32 discount,u32 endtime}`。
+- `sc_box_get_spirit_equip_count @0x1f62144`：九个 u32 顺序
+  `needCallTimes[0],needCallTimes[1],itemID[0],itemCount[0],itemID[1],itemCount[1],needCallTimes[2],itemID[2],itemCount[2]`
+  = `1,1,20001,1,20002,1,1,20039,1`。
+- `sc_box_free_info @0x1f64e78`：8 u8 = 三层物品/钻石免费已用 + `5,1` 上限。
+- `sc_box_shop`/`sc_box_free_open`：`u8 status, u16 count, count×{u8 type,u32 value}`；
+  type 6 = 道具 `(id<<16)|count`，type 7 = 精灵 `(id<<16)|count`。
+- `cs_box_shop`：`{u32 boxId,u8 mode}`；mode 0 物品单抽 / 1 钻石单抽 / 2 钻石十连 /
+  4 物品十连。状态：1 成功 / 2 免费完 / 3 钻石不足 / 4 箱或模式非法 / 5 道具不足。
+  `cs_box_free_open`：`{u8 freeId}`，1/2/100 物品免费，11/12/110 钻石免费。
+
+**服务端模型**：三层 = 精灵(24001, 币20001) / 精灵装备(24002, 币20002) /
+训练师装备(24100/接受24003, 币20039)。免费计数复用 `role_daily` key **8..13**
+（schema v24 已存在），上限 5/1，跨天自动清，成功后 `SaveRole` 落盘。钻石付费额外
+记 `kDailySpendDiamond`(145) + `PushTaskChange`。奖池按层/星级/钻石权重自建，排除
+`is_light`，池空降级发货币道具；seed = role × day × box × mode × 状态位，确定性可复现。
+付费物品抽扣 1/10 个货币道具（`needCallTimes=1`），钻石抽扣 cost1/cost10（400/4000）。
+
+**断言与基线**：
+- `vertical_slice` 第 32 节新增 10 条：三卡、九数、初始 `[0,0,0,0,0,0,5,1]`、
+  精灵免费 5 次+第 6 次 2、钻石免费 1 次+第 2 次 2、装备两层独立免费、
+  无币种 status 5、物品单/十抽、钻石单/十抽、钻石不足 status 3 与未知箱/模式 4。
+- `persistence_check` 新增 phase 47：免费计数、免费抽到的精灵（ger +2）、付费物品抽
+  （扣 20039 / 奖励装备入包）跨 SIGKILL 全保留。
+- 全量基线：build / `--self-test` / `ctest 1/1` 全绿；`vertical_slice` **266 ×2**
+  同一 db 两账号全绿；`persistence_check` **183** 全绿。
+
+**踩到的坑**：`vertical_slice` 第 32 节末条最初假设钻石从 5000 起算，但账号先前已有
+3772 钻，导致「单抽后剩 600」断言失败；改为动态用十连把余额压到 <4000 再验单抽
+status 3（同轮去重一行重复赋值 `reward.spirit = true`）。
+
+**下一步**：①真机 L2 验原面板三卡+免费按钮；②`cs_box_item` 0x2EE1 /
+`cs_box_item_multi` 0x2EED / `cs_box_shopboxdtl` 0x2EF4；③其余高命中桩按
+`stub_report.py` 排序推进。

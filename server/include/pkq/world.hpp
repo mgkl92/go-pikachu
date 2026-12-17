@@ -145,6 +145,16 @@ inline constexpr uint8_t kRaidStatusNoLevel = 7;    // 等级不足
 // adds num to its local counter), 2..18 = a text from the purchase error block.
 inline constexpr uint16_t kCmdShopBuyNum = 0x29CD;
 inline constexpr uint16_t kCmdShopBuy = 0x29D0;
+// 扭蛋/宝箱商店 (`TK_ShopManager`, function type 68 gashapon panel):
+// cs_box_shop_info 0x2EE7 builds the three box cards, cs_box_get_spirit_equip_count
+// 0x2EEB fills their currency item ids, cs_box_free_info 0x2EEF carries the daily
+// free counts, cs_box_free_open 0x2EF1 takes one free pull, and cs_box_shop
+// 0x2EE3 is the paid pull. Replies are request + 1.
+inline constexpr uint16_t kCmdBoxShop = 0x2EE3;
+inline constexpr uint16_t kCmdBoxShopInfo = 0x2EE7;
+inline constexpr uint16_t kCmdBoxGetSpiritEquipCount = 0x2EEB;
+inline constexpr uint16_t kCmdBoxFreeInfo = 0x2EEF;
+inline constexpr uint16_t kCmdBoxFreeOpen = 0x2EF1;
 // Tutorial state (M12 slice). TK_TutorialManager keeps three commands:
 //   cs_role_get_guide_state (0x27A9, empty; @0x1e8566c) is answered with
 //     0x27AA = one u16 (TK_TutorialManager::sc_role_get_guide_state @0x1e89a38
@@ -1020,6 +1030,28 @@ inline constexpr uint32_t kDailyHomeEnergy = 5;
 // 好友送体力：今天送出几个好友 / 今天领了几次（0x2db6 尾巴那两个 u8 就来自这里）。
 inline constexpr uint32_t kDailyFriendSend = 6;
 inline constexpr uint32_t kDailyFriendClaim = 7;
+// 扭蛋 daily free pulls: layer 0 (精灵), 1 (精灵装备), 2 (训练师装备) each track
+// the item-mode free counter and the diamond-mode free counter in the eight
+// bytes of sc_box_free_info (gerTime1/2, itemTime1/2, trainerTime1/2). The
+// maxima are fixed constants (itemfreeTimeMax = 5, buyfreeTimeMax = 1).
+inline constexpr uint32_t kDailyBoxFreeSpiritItem = 8;
+inline constexpr uint32_t kDailyBoxFreeSpiritDiamond = 9;
+inline constexpr uint32_t kDailyBoxFreeEquipItem = 10;
+inline constexpr uint32_t kDailyBoxFreeEquipDiamond = 11;
+inline constexpr uint32_t kDailyBoxFreeTrainerItem = 12;
+inline constexpr uint32_t kDailyBoxFreeTrainerDiamond = 13;
+inline constexpr uint8_t kBoxFreeItemMax = 5;
+inline constexpr uint8_t kBoxFreeDiamondMax = 1;
+// `xml/shop/box` ids used by the gacha cards (24003 is remapped to 24100 by
+// TK_ShopManager::cs_box_shop before the wire, but both are accepted here).
+inline constexpr uint32_t kBoxSpiritId = 24001;
+inline constexpr uint32_t kBoxSpiritEquipId = 24002;
+inline constexpr uint32_t kBoxTrainerEquipId = 24100;
+// Currency items reported by cs_box_get_spirit_equip_count (`0x4e21`/`0x4e22`/
+// `0x4e47` in TK_ShopManager::onResetWnd): 精灵球 / 装备神石 / 能量陀螺.
+inline constexpr uint32_t kBoxSpiritItemId = 20001;
+inline constexpr uint32_t kBoxSpiritEquipItemId = 20002;
+inline constexpr uint32_t kBoxTrainerEquipItemId = 20039;
 // `xml/task` type 2 = 每日任务. Their claims carry the local day they were paid
 // on (schema v23) and read as unclaimed once that day is over; every other type
 // is a one-off. Nothing else resets, because the other daily conditions are
@@ -1757,6 +1789,11 @@ class World {
   void OnDojangBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxShop(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxShopInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxGetSpiritEquipCount(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxFreeInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxFreeOpen(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 新签到: 0x4206 draws the current month from the local date + the persisted
   // daily_sign rows, 0x4208 pays today's xml/sign rewards once.
   void OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out);

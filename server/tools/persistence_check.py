@@ -92,6 +92,12 @@ What the check owns:
      mine on a win; the `karos` row keeps both across a SIGKILL, and
      cs_carlos_unrequest (0x39ff) clears the sign-up so the attack gate refuses
      again.
+  26. 扭蛋/宝箱商店 (phase 47, schema unchanged): the six daily free-pull
+     counters live in the existing role_daily keys 8..13, so a free 精灵 item
+     pull, a free diamond spirit pull and the two equipment free pulls all
+     survive a SIGKILL; the spirits they pay are persisted in `ger`, and a paid
+     训练师装备 item pull consumes its 能量陀螺 and keeps the rewarded equipment
+     stack across the restart.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -188,7 +194,14 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             read_family_row, read_karos_info, read_fight_block,
                             read_karos_war_info, read_carlos_player_row,
                             CMD_TALK_WORLD, CMD_TALK_LIST, TALK_CHANNEL_WORLD,
-                            read_talk_row)
+                            read_talk_row,
+                            CMD_BOX_SHOP, CMD_BOX_SHOP_INFO, CMD_BOX_GET_COUNT,
+                            CMD_BOX_FREE_INFO, CMD_BOX_FREE_OPEN,
+                            BOX_SPIRIT, BOX_SPIRIT_EQUIP, BOX_TRAINER_EQUIP,
+                            BOX_ITEM_SPIRIT, BOX_ITEM_SPIRIT_EQUIP,
+                            BOX_ITEM_TRAINER_EQUIP,
+                            box_shop_info, box_get_count, box_free_info,
+                            box_free_open, box_shop)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -4051,6 +4064,73 @@ def main() -> int:
             and rank_after["reader"].pos == len(rank_after["reader"].data),
             f"before={self_before} after={self_after} "
             f"rows={[(r['role_id'], r['rank'], r['score']) for r in rank_after['rows']]}")
+
+        # phase 47: 扭蛋/宝箱商店 (TK_ShopManager: 0x2EE7/0x2EEB/0x2EEF/0x2EF1/
+        # 0x2EE3). No new table: the free counters ride on role_daily keys 8..13
+        # (schema v24) and the drawn spirits/items go through the existing ger /
+        # item rows. One SIGKILL has to keep the counters, both new spirits and
+        # the equipped currency/reward bag deltas.
+        client = login(args.port, account)
+        box_cards = box_shop_info(client)
+        box_counts = box_get_count(client)
+        gers_before_box = login_summary(client, account)["gers"]
+        free_start = box_free_info(client)
+        spirit_status, spirit_rewards = box_free_open(client, 1)       # 精灵 item
+        diamond_status, diamond_rewards = box_free_open(client, 11)    # 精灵 diamond
+        equip_status, equip_rewards = box_free_open(client, 2)         # 精灵装备 item
+        trainer_status, trainer_rewards = box_free_open(client, 100)   # 训练师装备 item
+        free_after = box_free_info(client)
+        mail_id = mail_grant(client, MAIL_BOX, MAIL_TID, "box persist",
+                             BOX_ITEM_TRAINER_EQUIP, 2)
+        mail_draw(client, mail_id)
+        bag_before_paid = dict(bag_items(client))
+        paid_status, paid_rewards = box_shop(client, BOX_TRAINER_EQUIP, 0)
+        bag_after_paid = dict(bag_items(client))
+        paid_item = paid_rewards[0][1] if paid_rewards else 0
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        free_kept = box_free_info(client)
+        gers_kept = login_summary(client, account)["gers"]
+        bag_kept = dict(bag_items(client))
+        client.close()
+        failures += not step(
+            "扭蛋 free counters, drawn spirits and paid item rewards survive a SIGKILL",
+            box_cards == [(BOX_SPIRIT, 400, 4000, 1, 0, 0),
+                          (BOX_SPIRIT_EQUIP, 400, 4000, 1, 0, 0),
+                          (BOX_TRAINER_EQUIP, 400, 4000, 1, 0, 0)]
+            and box_counts == [1, 1, BOX_ITEM_SPIRIT, 1, BOX_ITEM_SPIRIT_EQUIP, 1,
+                               1, BOX_ITEM_TRAINER_EQUIP, 1]
+            and free_start == [0, 0, 0, 0, 0, 0, 5, 1]
+            and spirit_status == 1 and len(spirit_rewards) == 1
+            and spirit_rewards[0][0] == 7
+            and diamond_status == 1 and len(diamond_rewards) == 1
+            and diamond_rewards[0][0] == 7
+            and equip_status == 1 and len(equip_rewards) == 1
+            and equip_rewards[0][0] == 6
+            and trainer_status == 1 and len(trainer_rewards) == 1
+            and trainer_rewards[0][0] == 6
+            and free_after == [1, 1, 1, 0, 1, 0, 5, 1]
+            and paid_status == 1 and len(paid_rewards) == 1 and paid_rewards[0][0] == 6
+            and bag_after_paid.get(BOX_ITEM_TRAINER_EQUIP, 0)
+            == bag_before_paid.get(BOX_ITEM_TRAINER_EQUIP, 0) - 1
+            and bag_after_paid.get(paid_item, 0)
+            == bag_before_paid.get(paid_item, 0) + 1
+            and free_kept == free_after
+            and gers_kept == gers_before_box + 2
+            and bag_kept.get(BOX_ITEM_TRAINER_EQUIP, 0)
+            == bag_after_paid.get(BOX_ITEM_TRAINER_EQUIP, 0)
+            and bag_kept.get(paid_item, 0) == bag_after_paid.get(paid_item, 0),
+            f"cards={box_cards} counts={box_counts} free={free_start}->{free_after}->{free_kept} "
+            f"pull={spirit_status}/{spirit_rewards} {diamond_status}/{diamond_rewards} "
+            f"{equip_status}/{equip_rewards} {trainer_status}/{trainer_rewards} "
+            f"paid={paid_status}/{paid_rewards} "
+            f"gers={gers_before_box}->{gers_kept} "
+            f"bag paid={bag_before_paid.get(BOX_ITEM_TRAINER_EQUIP, 0)}->"
+            f"{bag_after_paid.get(BOX_ITEM_TRAINER_EQUIP, 0)} "
+            f"item={paid_item}:{bag_before_paid.get(paid_item, 0)}->"
+            f"{bag_after_paid.get(paid_item, 0)} kept={bag_kept.get(paid_item, 0)}")
 
     finally:
         server.stop()

@@ -114,6 +114,46 @@ def dragon_boxes() -> list[tuple[int, str, int]]:
     return boxes
 
 
+BOX_ITEM_XML = os.path.join(os.path.dirname(SIGN_XML), "item", "item")
+BOX_GENERAL_XML = os.path.join(os.path.dirname(SIGN_XML), "general")
+_BOX_ITEM_META = None
+_BOX_GENERAL_META = None
+
+
+def box_item_meta() -> dict[int, tuple[int, int]]:
+    """`xml/item/item`: item id -> (Type, Star), for validating gacha rewards."""
+    global _BOX_ITEM_META
+    if _BOX_ITEM_META is None:
+        with open(BOX_ITEM_XML, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        meta = {}
+        for match in re.finditer(r"<Item\s+([^>]*)>", text):
+            attrs = dict(re.findall(r"(\w+)\s*=\s*\"([^\"]*)\"", match.group(1)))
+            item_id = int(attrs.get("Id") or 0)
+            if item_id:
+                meta[item_id] = (int(attrs.get("Type") or 0),
+                                 int(attrs.get("Star") or 0))
+        _BOX_ITEM_META = meta
+    return _BOX_ITEM_META
+
+
+def box_general_meta() -> dict[int, tuple[int, int]]:
+    """`xml/general`: spirit type id -> (星, islight), for reward checks."""
+    global _BOX_GENERAL_META
+    if _BOX_GENERAL_META is None:
+        with open(BOX_GENERAL_XML, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        meta = {}
+        for match in re.finditer(r"<general\s+([^>]*)>", text):
+            attrs = dict(re.findall(r"(\w+)\s*=\s*\"([^\"]*)\"", match.group(1)))
+            type_id = int(attrs.get("gertypeid") or 0)
+            if type_id:
+                meta[type_id] = (int(attrs.get("gestar") or 0),
+                                 int(attrs.get("islight") or 0))
+        _BOX_GENERAL_META = meta
+    return _BOX_GENERAL_META
+
+
 POKEDEX_XML = os.path.join(os.path.dirname(SIGN_XML), "description", "pokedex")
 
 
@@ -298,6 +338,25 @@ CMD_PVP_FIGHT = 0x2A34
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
 CMD_SHOP_BUY = 0x29D0
+# 扭蛋/宝箱商店 (TK_ShopManager): cs_box_shop_info 0x2EE7 lists the three cards
+# {u16 id, u32 cost1, u32 cost10, u8 open, u32 discount, u32 endtime};
+# cs_box_get_spirit_equip_count 0x2EEB returns nine u32 (currency items and
+# costs); cs_box_free_info 0x2EEF returns the eight daily free counters;
+# cs_box_free_open 0x2EF1 takes one free pull; cs_box_shop 0x2EE3 takes
+# {u32 boxId, u8 mode} (0 item single, 1 diamond single, 2 diamond 10x,
+# 4 item 10x). Both pull replies are {u8 status, on 1: u16 count, count x
+# {u8 type, u32 value}} with types 6/7 packing id<<16|count.
+CMD_BOX_SHOP = 0x2EE3
+CMD_BOX_SHOP_INFO = 0x2EE7
+CMD_BOX_GET_COUNT = 0x2EEB
+CMD_BOX_FREE_INFO = 0x2EEF
+CMD_BOX_FREE_OPEN = 0x2EF1
+BOX_SPIRIT = 24001
+BOX_SPIRIT_EQUIP = 24002
+BOX_TRAINER_EQUIP = 24100
+BOX_ITEM_SPIRIT = 20001
+BOX_ITEM_SPIRIT_EQUIP = 20002
+BOX_ITEM_TRAINER_EQUIP = 20039
 CMD_MAIL_UNREAD_NUM = 0x2C9C
 CMD_MAIL_INFO = 0x2C89
 CMD_MAIL_DRAW_REWARD = 0x2C8E
@@ -1281,6 +1340,58 @@ def shop_buy(client: "Client", shop_id: int, goods_id: int, num: int = 1) -> int
     """cs_shop_buy (0x29D0) -> 0x29D1: a single status byte (1 = success)."""
     return Reader(
         client.call(CMD_SHOP_BUY, struct.pack(">HHH", shop_id, goods_id, num)).payload).u8()
+
+
+def box_shop_info(client: "Client") -> list[tuple[int, int, int, int, int, int]]:
+    """cs_box_shop_info (0x2EE7) -> 0x2EE8: the three gacha cards in tab order."""
+    r = Reader(client.call(CMD_BOX_SHOP_INFO).payload)
+    rows = [(r.u16(), r.u32(), r.u32(), r.u8(), r.u32(), r.u32())
+            for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"box_shop_info left {len(r.data) - r.pos} bytes"
+    return rows
+
+
+def box_get_count(client: "Client") -> list[int]:
+    """cs_box_get_spirit_equip_count (0x2EEB) -> 0x2EEC: nine u32 figures."""
+    r = Reader(client.call(CMD_BOX_GET_COUNT).payload)
+    values = [r.u32() for _ in range(9)]
+    assert r.pos == len(r.data), f"box_get_count left {len(r.data) - r.pos} bytes"
+    return values
+
+
+def box_free_info(client: "Client") -> list[int]:
+    """cs_box_free_info (0x2EEF) -> 0x2EF0: six used counters + two maxima."""
+    r = Reader(client.call(CMD_BOX_FREE_INFO).payload)
+    values = [r.u8() for _ in range(8)]
+    assert r.pos == len(r.data), f"box_free_info left {len(r.data) - r.pos} bytes"
+    return values
+
+
+def _read_box_pull(payload: bytes) -> tuple[int, list[tuple[int, int, int]]]:
+    r = Reader(payload)
+    status = r.u8()
+    rewards = []
+    if status == 1:
+        for _ in range(r.u16()):
+            wire_type = r.u8()
+            value = r.u32()
+            if wire_type >= 6:
+                rewards.append((wire_type, value >> 16, value & 0xFFFF))
+            else:
+                rewards.append((wire_type, 0, value))
+    assert r.pos == len(r.data), f"box pull left {len(r.data) - r.pos} bytes"
+    return status, rewards
+
+
+def box_free_open(client: "Client", free_id: int) -> tuple[int, list[tuple[int, int, int]]]:
+    """cs_box_free_open (0x2EF1) {u8 freeId} -> 0x2EF2 {status, count, rows}."""
+    return _read_box_pull(client.call(CMD_BOX_FREE_OPEN, bytes([free_id])).payload)
+
+
+def box_shop(client: "Client", box_id: int, mode: int) -> tuple[int, list[tuple[int, int, int]]]:
+    """cs_box_shop (0x2EE3) {u32 boxId, u8 mode} -> 0x2EE4 same pull shape."""
+    return _read_box_pull(
+        client.call(CMD_BOX_SHOP, struct.pack(">IB", box_id, mode)).payload)
 
 
 def mail_unread(client: "Client") -> list[int]:
@@ -6076,6 +6187,159 @@ def run(port: int, account: str) -> bool:
         and last_self["score"] == 0 and last.pos == len(last.data),
         f"status={last_status} season={last_season} count={last_count} "
         f"self={last_self} consumed={last.pos}/{len(last.data)}")
+
+    # 32. 扭蛋/宝箱商店 (TK_ShopManager, 0x2EE3/0x2EE7/0x2EEB/0x2EEF/0x2EF1).
+    # This is the real closure behind the Q1 popup probe: the panel asks for the
+    # three cards, the item currencies and the daily free counters on open, then
+    # either spends a free pull or charges the currency/diamond and shows the
+    # returned rewards. The three boxes are 24001 精灵, 24002 精灵装备 and 24100
+    # 训练师装备 (xml/shop/box prices 400/4000, with 24100 falling back to it).
+    box_info = box_shop_info(client)
+    failures += not step(
+        "cs_box_shop_info lists the three gacha cards in tab order with 400/4000 prices",
+        box_info == [(BOX_SPIRIT, 400, 4000, 1, 0, 0),
+                     (BOX_SPIRIT_EQUIP, 400, 4000, 1, 0, 0),
+                     (BOX_TRAINER_EQUIP, 400, 4000, 1, 0, 0)],
+        f"rows={box_info}")
+    box_count = box_get_count(client)
+    failures += not step(
+        "cs_box_get_spirit_equip_count reports the nine currency/cost figures",
+        box_count == [1, 1, BOX_ITEM_SPIRIT, 1, BOX_ITEM_SPIRIT_EQUIP, 1,
+                      1, BOX_ITEM_TRAINER_EQUIP, 1],
+        f"figures={box_count}")
+    free_before = box_free_info(client)
+    failures += not step(
+        "cs_box_free_info starts at five item freebies and one diamond freebie per tab",
+        free_before == [0, 0, 0, 0, 0, 0, 5, 1], f"free={free_before}")
+
+    # Five free item pulls (freeId 1 = 精灵 item mode) pay 3-5 star non-light
+    # spirits and the sixth is refused with status 2 (used-up tip 20000220).
+    free_spirits = []
+    free_statuses = []
+    for _ in range(5):
+        status, rewards = box_free_open(client, 1)
+        free_statuses.append(status)
+        free_spirits.extend(rewards)
+    sixth_status, sixth_rewards = box_free_open(client, 1)
+    general_meta = box_general_meta()
+    failures += not step(
+        "five free spirit pulls pay 3-5 star spirits and the sixth is refused",
+        free_statuses == [1] * 5 and sixth_status == 2 and sixth_rewards == []
+        and len(free_spirits) == 5
+        and all(t == 7 and cnt == 1 for t, _, cnt in free_spirits)
+        and all(general_meta.get(gid, (0, 1))[1] == 0
+                and 3 <= general_meta.get(gid, (0, 0))[0] <= 5
+                for _, gid, _ in free_spirits),
+        f"statuses={free_statuses}/{sixth_status} rewards={free_spirits}")
+
+    # One free diamond pull (freeId 11) pulls from the 4-5 star band, and the
+    # updated counters show both maxima still at 5/1 for the other tabs.
+    d_status, d_rewards = box_free_open(client, 11)
+    d_again_status, _ = box_free_open(client, 11)
+    free_after_spirit = box_free_info(client)
+    failures += not step(
+        "a free diamond pull pays a 4-5 star spirit and the next one is refused",
+        d_status == 1 and d_again_status == 2 and len(d_rewards) == 1
+        and d_rewards[0][0] == 7
+        and 4 <= general_meta.get(d_rewards[0][1], (0, 0))[0] <= 5
+        and general_meta.get(d_rewards[0][1], (0, 1))[1] == 0
+        and free_after_spirit == [5, 1, 0, 0, 0, 0, 5, 1],
+        f"status={d_status}/{d_again_status} rewards={d_rewards} "
+        f"free={free_after_spirit}")
+
+    # The other two tabs have independent free counters: freeId 2 = 精灵装备
+    # item mode, freeId 100 = 训练师装备 item mode. Equipment draws return item
+    # rewards (type 6) from the right item types: 50..55 (精灵装备) / 94..95
+    # (Z 钥石/纯晶 = 训练师装备).
+    equip_status, equip_rewards = box_free_open(client, 2)
+    trainer_status, trainer_rewards = box_free_open(client, 100)
+    item_meta = box_item_meta()
+    def equip_ok(row: tuple[int, int, int], types: range, star_lo: int, star_hi: int) -> bool:
+        wire_type, item_id, cnt = row
+        meta = item_meta.get(item_id)
+        return (wire_type == 6 and cnt == 1 and meta is not None
+                and meta[0] in types and star_lo <= meta[1] <= star_hi)
+    failures += not step(
+        "the equipment tabs draw from their own item pools and free counters",
+        equip_status == 1 and trainer_status == 1
+        and len(equip_rewards) == 1 and equip_ok(equip_rewards[0], range(50, 56), 2, 6)
+        and len(trainer_rewards) == 1 and equip_ok(trainer_rewards[0], range(94, 96), 4, 7)
+        and box_free_info(client) == [5, 1, 1, 0, 1, 0, 5, 1],
+        f"equip={equip_status}/{equip_rewards} trainer={trainer_status}/{trainer_rewards} "
+        f"free={box_free_info(client)}")
+
+    # Paid item pulls: 精灵球 (20001) is the 精灵 item currency. Before any
+    # currency is granted, a paid pull is refused with status 5 (道具不足).
+    empty_status, _ = box_shop(client, BOX_SPIRIT, 0)
+    failures += not step(
+        "a paid item pull without the currency is refused with status 5",
+        empty_status == 5, f"status={empty_status}")
+
+    # Grant 11 精灵球: one single pull (mode 0) spends 1 and pays 1 spirit, then
+    # the item ten-pull (mode 4) spends 10 and pays 10 spirits.
+    item_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "gacha balls", BOX_ITEM_SPIRIT, 11)
+    mail_draw(client, item_mail)
+    bag_before_box = dict(bag_items(client))
+    single_status, single_rewards = box_shop(client, BOX_SPIRIT, 0)
+    bag_after_single = dict(bag_items(client))
+    ten_status, ten_rewards = box_shop(client, BOX_SPIRIT, 4)
+    bag_after_ten = dict(bag_items(client))
+    failures += not step(
+        "paid item single/ten pulls spend 1/10 currency and pay 1/10 spirits",
+        single_status == 1 and len(single_rewards) == 1
+        and single_rewards[0][0] == 7
+        and 3 <= general_meta.get(single_rewards[0][1], (0, 0))[0] <= 5
+        and bag_after_single.get(BOX_ITEM_SPIRIT, 0)
+        == bag_before_box.get(BOX_ITEM_SPIRIT, 0) - 1
+        and ten_status == 1 and len(ten_rewards) == 10
+        and all(t == 7 and cnt == 1
+                and 3 <= general_meta.get(gid, (0, 0))[0] <= 5
+                for t, gid, cnt in ten_rewards)
+        and bag_after_ten.get(BOX_ITEM_SPIRIT, 0)
+        == bag_before_box.get(BOX_ITEM_SPIRIT, 0) - 11,
+        f"single={single_status}/{single_rewards} ten={ten_status}/"
+        f"{[(t, g, c) for t, g, c in ten_rewards]} "
+        f"balls={bag_before_box.get(BOX_ITEM_SPIRIT, 0)}->"
+        f"{bag_after_single.get(BOX_ITEM_SPIRIT, 0)}->"
+        f"{bag_after_ten.get(BOX_ITEM_SPIRIT, 0)}")
+
+    # Diamond pulls: 5000 diamonds are enough for one 精灵装备 single (cost1
+    # 400 -> 4-7 star equipment) and one ten-pull (cost10 4000 -> ten items).
+    diamond_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "gacha diamonds",
+                             20008, 5000)
+    mail_draw(client, diamond_mail)
+    diamond_before_box = role_snapshot(client)["gold"]
+    ds_status, ds_rewards = box_shop(client, BOX_SPIRIT_EQUIP, 1)
+    diamond_after_single = role_snapshot(client)["gold"]
+    dt_status, dt_rewards = box_shop(client, BOX_SPIRIT_EQUIP, 2)
+    diamond_after_ten = role_snapshot(client)["gold"]
+    failures += not step(
+        "paid diamond single/ten pulls charge cost1/cost10 and pay equipment items",
+        ds_status == 1 and len(ds_rewards) == 1
+        and equip_ok(ds_rewards[0], range(50, 56), 4, 7)
+        and diamond_after_single == diamond_before_box - 400
+        and dt_status == 1 and len(dt_rewards) == 10
+        and all(equip_ok(row, range(50, 56), 4, 7) for row in dt_rewards)
+        and diamond_after_ten == diamond_before_box - 4400,
+        f"single={ds_status}/{ds_rewards} ten={dt_status}/{len(dt_rewards)} "
+        f"diamond={diamond_before_box}->{diamond_after_single}->{diamond_after_ten}")
+
+    # Spend the rest down below 400 with 4000-diamond ten-pulls, then a single
+    # pull is refused with status 3 (钻石不足). Unknown box ids and modes answer 4.
+    drain_statuses = []
+    while role_snapshot(client)["gold"] >= 4000:
+        drain_statuses.append(box_shop(client, BOX_SPIRIT_EQUIP, 2)[0])
+    short_status, _ = box_shop(client, BOX_SPIRIT_EQUIP, 1)
+    bad_mode_status, _ = box_shop(client, BOX_SPIRIT_EQUIP, 9)
+    bad_box_status, _ = box_shop(client, 424242, 0)
+    diamond_left = role_snapshot(client)["gold"]
+    failures += not step(
+        "insufficient diamonds answer 3 and unknown box/mode answer 4",
+        all(status == 1 for status in drain_statuses) and short_status == 3
+        and 0 <= diamond_left < 400
+        and bad_mode_status == 4 and bad_box_status == 4,
+        f"drain={drain_statuses} short={short_status} "
+        f"bad={bad_mode_status}/{bad_box_status} diamond={diamond_left}")
 
     helpers.close()
     client.close()

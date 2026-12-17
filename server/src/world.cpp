@@ -1345,6 +1345,11 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDojangBuy: OnDojangBuy(session, in, out); break;
     case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
+    case kCmdBoxShopInfo: OnBoxShopInfo(session, in, out); break;
+    case kCmdBoxGetSpiritEquipCount: OnBoxGetSpiritEquipCount(session, in, out); break;
+    case kCmdBoxFreeInfo: OnBoxFreeInfo(session, in, out); break;
+    case kCmdBoxFreeOpen: OnBoxFreeOpen(session, in, out); break;
+    case kCmdBoxShop: OnBoxShop(session, in, out); break;
     case kCmdDSignInfo: OnDSignInfo(session, in, out); break;
     case kCmdDSignSign: OnDSignSign(session, in, out); break;
     case kCmdDSignReSign: OnDSignReSign(session, in, out); break;
@@ -4542,6 +4547,409 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<unsigned>(total), static_cast<long long>(role->gold),
               static_cast<long long>(role->diamond), role->pvp_point,
               granted.items.size());
+}
+
+namespace {
+
+// 扭蛋/宝箱商店 helper. The 3 cards are indexed by layer: 0 = 精灵 (box 24001),
+// 1 = 精灵装备 (24002), 2 = 训练师装备 (24100; the client remaps 24003 to it in
+// cs_box_shop). `xml/shop/box` has the diamond prices; the 24100 id is absent
+// from the shipped table, so the panel's original 400/4000 ladder is the
+// fallback.
+int BoxLayerOf(uint32_t box_id) {
+  if (box_id == 24003) box_id = kBoxTrainerEquipId;
+  if (box_id == kBoxSpiritId) return 0;
+  if (box_id == kBoxSpiritEquipId) return 1;
+  if (box_id == kBoxTrainerEquipId) return 2;
+  return -1;
+}
+
+uint32_t BoxIdOfLayer(int layer) {
+  if (layer == 0) return kBoxSpiritId;
+  if (layer == 1) return kBoxSpiritEquipId;
+  return kBoxTrainerEquipId;
+}
+
+uint32_t BoxCurrencyOfLayer(int layer) {
+  if (layer == 0) return kBoxSpiritItemId;
+  if (layer == 1) return kBoxSpiritEquipItemId;
+  return kBoxTrainerEquipItemId;
+}
+
+uint32_t BoxFreeKey(int layer, bool diamond) {
+  if (layer == 0) return diamond ? kDailyBoxFreeSpiritDiamond : kDailyBoxFreeSpiritItem;
+  if (layer == 1) return diamond ? kDailyBoxFreeEquipDiamond : kDailyBoxFreeEquipItem;
+  return diamond ? kDailyBoxFreeTrainerDiamond : kDailyBoxFreeTrainerItem;
+}
+
+uint8_t BoxFreeMax(bool diamond) {
+  return diamond ? kBoxFreeDiamondMax : kBoxFreeItemMax;
+}
+
+// One row of a 0x2ee4 / 0x2ef2 reply body (`sc_box_shop` / `sc_box_free_open`
+// read u8 type + u32 value per row). Types 6 and 7 pack (id << 16 | count) and
+// become an item / spirit RewardTempleteValue respectively; types 1..5 are the
+// hard-coded currencies (金币/钻石/徽章/训练师经验/宠物经验) with a plain u32
+// count. This server only emits 6 and 7, which is all the gacha pays.
+struct BoxReward {
+  uint8_t wire_type = 6;
+  uint32_t wire_value = 0;
+  bool spirit = false;
+  uint32_t type_id = 0;
+  uint8_t star = 0;
+  uint32_t count = 1;
+};
+
+uint8_t BoxStarForDraw(std::mt19937_64& rng, int layer, bool premium) {
+  struct Choice {
+    uint8_t star;
+    uint32_t weight;
+  };
+  std::array<Choice, 7> choices{};
+  size_t n = 0;
+  if (layer == 0) {
+    if (premium) {
+      choices[n++] = {4, 75};
+      choices[n++] = {5, 25};
+    } else {
+      choices[n++] = {3, 70};
+      choices[n++] = {4, 25};
+      choices[n++] = {5, 5};
+    }
+  } else if (layer == 1) {
+    if (premium) {
+      choices[n++] = {4, 30};
+      choices[n++] = {5, 40};
+      choices[n++] = {6, 20};
+      choices[n++] = {7, 10};
+    } else {
+      choices[n++] = {2, 25};
+      choices[n++] = {3, 35};
+      choices[n++] = {4, 25};
+      choices[n++] = {5, 10};
+      choices[n++] = {6, 5};
+    }
+  } else {
+    if (premium) {
+      choices[n++] = {5, 35};
+      choices[n++] = {6, 35};
+      choices[n++] = {7, 30};
+    } else {
+      choices[n++] = {4, 35};
+      choices[n++] = {5, 35};
+      choices[n++] = {6, 20};
+      choices[n++] = {7, 10};
+    }
+  }
+  uint32_t total = 0;
+  for (size_t i = 0; i < n; ++i) total += choices[i].weight;
+  uint32_t roll = static_cast<uint32_t>(rng() % total);
+  for (size_t i = 0; i < n; ++i) {
+    if (roll < choices[i].weight) return choices[i].star;
+    roll -= choices[i].weight;
+  }
+  return choices[0].star;
+}
+
+BoxReward MakeBoxReward(const Catalog& catalog, int layer, bool premium,
+                        std::mt19937_64& rng) {
+  BoxReward reward;
+  const uint8_t star = BoxStarForDraw(rng, layer, premium);
+  if (layer == 0) {
+    std::vector<uint32_t> pool;
+    for (const auto& [id, proto] : catalog.gers()) {
+      if (proto.is_light || proto.star != star || proto.type_id == 0 ||
+          proto.type_id > 0xFFFF) {
+        continue;
+      }
+      pool.push_back(id);
+    }
+    if (pool.empty()) {
+      for (const auto& [id, proto] : catalog.gers()) {
+        if (proto.is_light || proto.type_id == 0 || proto.type_id > 0xFFFF) continue;
+        if (proto.star < 3 || proto.star > 5) continue;
+        pool.push_back(id);
+      }
+    }
+    if (pool.empty()) {
+      // Defensive fallback: every shipped general table has 3-5 star rows, so
+      // this only runs on a broken data directory. Pay a 精灵球 instead of an
+      // invalid packed id the client would reject.
+      reward.wire_type = 6;
+      reward.type_id = kBoxSpiritItemId;
+      reward.wire_value = (kBoxSpiritItemId << 16) | 1u;
+      return reward;
+    }
+    std::sort(pool.begin(), pool.end());
+    const uint32_t chosen = pool[rng() % pool.size()];
+    reward.spirit = true;
+    reward.type_id = chosen;
+    reward.star = star;
+    reward.wire_type = 7;
+    reward.wire_value = (chosen << 16) | 1u;
+    return reward;
+  }
+  // 精灵装备 = 武器/手套/圣衣/眼镜/战靴/手环 (xml/item Type 50..55);
+  // 训练师装备 = Z钥石/Z纯晶 (Type 94/95). Filter by the rolled star, then relax
+  // the star if a band has no row (the table's 1..7 star bands are complete for
+  // these types, but a partial data dir should still pay something valid).
+  std::vector<uint16_t> types;
+  if (layer == 1) {
+    types = {50, 51, 52, 53, 54, 55};
+  } else {
+    types = {94, 95};
+  }
+  std::vector<uint32_t> pool;
+  for (bool exact : {true, false}) {
+    for (uint16_t type : types) {
+      for (uint32_t id : catalog.ItemsOfType(type)) {
+        const ItemProto* item = catalog.FindItem(id);
+        if (item == nullptr || item->id == 0 || item->id > 0xFFFF) continue;
+        if (exact && item->star != star) continue;
+        pool.push_back(id);
+      }
+    }
+    if (!pool.empty()) break;
+  }
+  if (pool.empty()) {
+    reward.wire_type = 6;
+    reward.type_id = layer == 1 ? kBoxSpiritEquipItemId : kBoxTrainerEquipItemId;
+    reward.wire_value = (reward.type_id << 16) | 1u;
+    return reward;
+  }
+  std::sort(pool.begin(), pool.end());
+  pool.erase(std::unique(pool.begin(), pool.end()), pool.end());
+  const uint32_t chosen = pool[rng() % pool.size()];
+  reward.spirit = false;
+  reward.type_id = chosen;
+  reward.star = star;
+  reward.wire_type = 6;
+  reward.wire_value = (chosen << 16) | 1u;
+  return reward;
+}
+
+void WriteBoxRewardRow(SerBuffer* out, const BoxReward& reward) {
+  out->WriteU8(reward.wire_type);
+  out->WriteU32(reward.wire_value);
+}
+
+// Applies a generated reward list to the role: spirits become Ger rows, items
+// flow through GrantRewards so 金币/钻石/徽章 currencies and bag stacks follow
+// the same path as every other reward. `item_entries` must outlive the returned
+// GrantedRewards (it holds the pointers).
+GrantedRewards ApplyBoxRewards(Role* role, const std::vector<BoxReward>& rewards,
+                               std::vector<RewardEntry>* item_entries) {
+  for (const BoxReward& reward : rewards) {
+    if (reward.spirit) {
+      Ger ger;
+      ger.type_id = reward.type_id;
+      ger.star = reward.star;
+      role->gers.push_back(ger);
+    } else {
+      item_entries->push_back(RewardEntry{1, reward.type_id, reward.count});
+    }
+  }
+  return GrantRewards(role, *item_entries);
+}
+
+}  // namespace
+
+void World::OnBoxShopInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // sc_box_shop_info @0x1f61e60 reads u16 count and then each row as
+  // {u16 id, u32 cost1, u32 cost10, u8 isOpenActivity, u32 discount,
+  // u32 endtime}. The panel indexes the array by its tab (0/1/2), so the order
+  // must be 精灵 -> 精灵装备 -> 训练师装备 even though the last id is 24100.
+  out->WriteU16(3);
+  for (int layer = 0; layer < 3; ++layer) {
+    const uint32_t box_id = BoxIdOfLayer(layer);
+    const ShopBoxProto* box = catalog_->FindShopBox(box_id);
+    // 24100 is not in xml/shop/box; the shipped table's 24001..24004 all use
+    // 400/4000, so that is the fallback.
+    const uint32_t cost1 = box != nullptr && box->cost1 != 0 ? box->cost1 : 400;
+    const uint32_t cost10 = box != nullptr && box->cost10 != 0 ? box->cost10 : 4000;
+    out->WriteU16(static_cast<uint16_t>(box_id));
+    out->WriteU32(cost1);
+    out->WriteU32(cost10);
+    out->WriteU8(1);   // isOpenActivity: all three cards are always shown
+    out->WriteU32(0);  // discount
+    out->WriteU32(0);  // endtime (0 = no countdown on the card)
+  }
+}
+
+void World::OnBoxGetSpiritEquipCount(SessionState* session, SerBuffer* in,
+                                     SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // sc_box_get_spirit_equip_count @0x1f62144 expects exactly three
+  // TK_ShopBoxTemplete objects (it returns early when count != 3). The nine u32
+  // are ordered:
+  //   needCallTimes[0], needCallTimes[1],
+  //   itemID[0], itemCount[0], itemID[1], itemCount[1],
+  //   needCallTimes[2], itemID[2], itemCount[2].
+  // needCallTimes is the per-draw currency cost (1 精灵球 / 装备神石 / 能量陀螺);
+  // itemCount is the stack amount the button advertises (also 1). The actual
+  // owned counts are read from the client's ItemManager.
+  out->WriteU32(1);
+  out->WriteU32(1);
+  out->WriteU32(kBoxSpiritItemId);
+  out->WriteU32(1);
+  out->WriteU32(kBoxSpiritEquipItemId);
+  out->WriteU32(1);
+  out->WriteU32(1);
+  out->WriteU32(kBoxTrainerEquipItemId);
+  out->WriteU32(1);
+}
+
+void World::OnBoxFreeInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // sc_box_free_info @0x1f64e78 reads eight u8 straight into the manager:
+  // gerTime1, gerTime2, itemTime1, itemTime2, trainerTime1, trainerTime2,
+  // itemfreeTimeMax, buyfreeTimeMax. The client subtracts TimeN from the matching
+  // Max to decide whether the free button or the purchase button is shown.
+  Role* role = RoleOf(session);
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint32_t keys[6] = {
+      kDailyBoxFreeSpiritItem,    kDailyBoxFreeSpiritDiamond,
+      kDailyBoxFreeEquipItem,     kDailyBoxFreeEquipDiamond,
+      kDailyBoxFreeTrainerItem,   kDailyBoxFreeTrainerDiamond,
+  };
+  for (uint32_t key : keys) {
+    const uint32_t used = role == nullptr ? 0 : role->DailyCounterValue(today, key);
+    out->WriteU8(static_cast<uint8_t>(std::min<uint32_t>(used, 255)));
+  }
+  out->WriteU8(kBoxFreeItemMax);
+  out->WriteU8(kBoxFreeDiamondMax);
+}
+
+void World::OnBoxFreeOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t free_id = 0;
+  if (!in->ReadU8(&free_id)) {
+    out->WriteU8(3);
+    return;
+  }
+  int layer = -1;
+  bool diamond = false;
+  switch (free_id) {
+    case 1: layer = 0; break;
+    case 2: layer = 1; break;
+    case 100: layer = 2; break;
+    case 11: layer = 0; diamond = true; break;
+    case 12: layer = 1; diamond = true; break;
+    case 110: layer = 2; diamond = true; break;
+    default: break;
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr || layer < 0) {
+    out->WriteU8(3);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const uint32_t key = BoxFreeKey(layer, diamond);
+  const uint32_t used = role->DailyCounterValue(today, key);
+  if (used >= BoxFreeMax(diamond)) {
+    // sc_box_free_open status 2 is the "免费次数已用完" branch: it shows text
+    // 20000220 and immediately asks cs_box_free_info for the updated counts.
+    out->WriteU8(2);
+    return;
+  }
+  role->AddDailyCounter(today, key, 1);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) * 0x9e3779b97f4a7c15ULL) ^
+                        (static_cast<uint64_t>(today) << 32) ^
+                        (static_cast<uint64_t>(BoxIdOfLayer(layer)) << 8) ^
+                        (diamond ? 1u : 0u) ^ used;
+  std::mt19937_64 rng(seed);
+  std::vector<BoxReward> rewards;
+  rewards.push_back(MakeBoxReward(*catalog_, layer, diamond, rng));
+  std::vector<RewardEntry> item_entries;
+  const GrantedRewards granted = ApplyBoxRewards(role, rewards, &item_entries);
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  out->WriteU16(1);
+  WriteBoxRewardRow(out, rewards.front());
+  PushItems(session, granted.items, granted.new_items);
+  std::printf("[world] box free role=%lld id=%u layer=%d diamond=%d used=%u "
+              "reward_type=%u reward=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(free_id), layer,
+              diamond ? 1 : 0, used + 1, static_cast<unsigned>(rewards.front().wire_type),
+              static_cast<unsigned>(rewards.front().type_id));
+}
+
+void World::OnBoxShop(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint32_t box_id = 0;
+  uint8_t mode = 0;
+  if (!in->ReadU32(&box_id) || !in->ReadU8(&mode)) {
+    out->WriteU8(4);
+    return;
+  }
+  const int layer = BoxLayerOf(box_id);
+  const bool item_mode = mode == 0 || mode == 4;
+  const bool diamond_mode = mode == 1 || mode == 2;
+  if (layer < 0 || (!item_mode && !diamond_mode)) {
+    out->WriteU8(4);
+    return;
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(4);
+    return;
+  }
+  const uint32_t canonical_id = BoxIdOfLayer(layer);
+  const ShopBoxProto* box = catalog_->FindShopBox(canonical_id);
+  const uint32_t cost1 = box != nullptr && box->cost1 != 0 ? box->cost1 : 400;
+  const uint32_t cost10 = box != nullptr && box->cost10 != 0 ? box->cost10 : 4000;
+  const uint32_t draws = (mode == 2 || mode == 4) ? 10 : 1;
+  const uint32_t currency_item = BoxCurrencyOfLayer(layer);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  if (item_mode) {
+    // needCallTimes is 1 currency item per pull, so a 10-pull (mode 4) costs 10.
+    const uint32_t need = draws;
+    if (!role->ConsumeItem(currency_item, need)) {
+      out->WriteU8(5);
+      return;
+    }
+  } else {
+    const uint32_t cost = mode == 1 ? cost1 : cost10;
+    if (role->diamond < static_cast<int64_t>(cost)) {
+      out->WriteU8(3);
+      return;
+    }
+    role->diamond -= cost;
+    role->AddDailyCounter(today, kDailySpendDiamond, cost);
+  }
+  const uint64_t seed = (static_cast<uint64_t>(role->id) * 0x9e3779b97f4a7c15ULL) ^
+                        (static_cast<uint64_t>(today) << 32) ^
+                        (static_cast<uint64_t>(canonical_id) << 8) ^
+                        (static_cast<uint64_t>(mode) << 4) ^
+                        static_cast<uint64_t>(role->gers.size());
+  std::mt19937_64 rng(seed);
+  std::vector<BoxReward> rewards;
+  rewards.reserve(draws);
+  for (uint32_t i = 0; i < draws; ++i) {
+    rewards.push_back(MakeBoxReward(*catalog_, layer, diamond_mode, rng));
+  }
+  std::vector<RewardEntry> item_entries;
+  const GrantedRewards granted = ApplyBoxRewards(role, rewards, &item_entries);
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  out->WriteU16(static_cast<uint16_t>(draws));
+  for (const BoxReward& reward : rewards) WriteBoxRewardRow(out, reward);
+  if (item_mode) PushItemCounts(session, {currency_item});
+  PushItems(session, granted.items, granted.new_items);
+  if (diamond_mode) {
+    PushCurrency(session);
+    PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false);
+  }
+  std::printf("[world] box shop role=%lld box=%u mode=%u draws=%u diamond=%lld "
+              "reward_type0=%u reward0=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(canonical_id),
+              static_cast<unsigned>(mode), draws,
+              static_cast<long long>(role->diamond),
+              static_cast<unsigned>(rewards.front().wire_type),
+              static_cast<unsigned>(rewards.front().type_id));
 }
 
 void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

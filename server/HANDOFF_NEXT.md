@@ -10,6 +10,16 @@
 
 ## 1. 现状（一句话）
 
+**最新（2026-12-17）**：**M27 扭蛋 / 宝箱商店切片 1 已落地**（`M27_GACHA.md`）：
+`TK_ShopManager` 五条命令 `0x2EE3 / 0x2EE7 / 0x2EEB / 0x2EEF / 0x2EF1` 已从桩换真
+handler（三卡价格 / 九个数 / 八字节免费计数 / 免费抽 / 付费物品与钻石单十连）；
+`xml/shop/box` + `xml/item/item` 载入 `Catalog`；免费计数复用 `role_daily` key 8..13
+（**无 schema 变更，仍 v35**）。断言：vs 第 32 节新增 10 条 → **266 ×2**；persistence
+新增 phase 47 一条 → **183**；build / self-test / ctest 全绿。`sc_ger_detail` 已对齐
+70 字节真实属性帧；`cs_battle_info` 第二字段已改 chapterId；新增 `stub_report.py`。
+真机 Q1（扭蛋结果弹窗）/ Q2（章节→副本→真战斗→结算）已在本地 arm64 AVD 打通（Q2
+靠 `tools/frida_open_chapter.py` 直开原面板）。当前协议实现 **128 / 1254** 条带命令号。
+
 **M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）；
 **M9（经济系统）切片 1–2 已落地**（买体力、商店购买，规格见 `M9_ECONOMY.md`）；
 **M10（邮件）切片 1–3 已落地并真机验过**（收件箱 / 领取 / 批量领取 / 删除 /
@@ -530,6 +540,15 @@ PreReadString          0x1129074
 ---
 
 ## 5. 下一步（带判据）
+
+**2026-12-17 扭蛋商店切片 1 收尾（M27）**：五条命令
+`0x2EE3/0x2EE7/0x2EEB/0x2EEF/0x2EF1` 落地，规格 `M27_GACHA.md`；免费计数在
+`role_daily` 8..13，奖池按层/星级自建权重（客户端无原概率表）。基线 **vs 266 ×2 /
+pc 183**。下一步：① 真机连真服务端用原 `PM_LayerNewEgg` 面板点三卡与免费按钮做 L2
+（主城入口 `(428,970)`、精灵球「购买1次」`(920,1040)`，工具
+`tools/frida_box_shop_result.py`）；② 补 `cs_box_item 0x2EE1` /
+`cs_box_item_multi 0x2EED` / `cs_box_shopboxdtl 0x2EF4`；③ 按 `stub_report.py` 命中表
+继续挑桩（`0x2D51` 5 次 / `0x608E` 5 次 / `0x348B` 4 次等）。
 
 **2026-12-17 续（不依赖 ARM64 的推进）**：`sc_ger_detail` 0x28B1 已改成真实属性帧
 （`GerProto::attributes` 解析 `xml/general` 的 `<Atrributes>`；vs 第 5 步校验 70/70
@@ -1495,6 +1514,13 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 ---
 
 ## 8. 并发写者 / 环境状态（重要）
+
+**本轮（2026-12-17 M27 扭蛋商店，提交 `411186f`）**：`catalog.hpp/cpp`、
+`world.hpp/cpp`、`tools/vertical_slice.py`、`tools/persistence_check.py`、`M27_GACHA.md`、
+`HANDOFF_NEXT.md`、`NEXT_STEP.md` 已入 `main`，工作区干净。本地 arm64 AVD 保持在线
+可用，服务端 12381 旧进程仍跑旧二进制（验证新代码先
+`pkill -f "pkq-server --port 12381"`）；临时端口 12384 的验证服务端已停。
+schema **v35**，`data/pkq.db` 未重置。
 
 **工作区干净**：M16 任务切片 1–5（`9a166d1` / `dcba87e` / `b53ab93` / `eda89c7` /
 `e5b440c`）、图鉴侦察（`8650930` / `5866bdf`）、图鉴切片 2（`b9a8906`）都已入 `main`，

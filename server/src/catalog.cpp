@@ -428,6 +428,32 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     goods_pos = close + 12;
   }
 
+  // 扭蛋/宝箱商店 prices (`xml/shop/box`) and the item metadata its reward
+  // pools need (`xml/item/item`). `box` is a flat table; item rows have nested
+  // `<Attribute>` blocks, but ParseXmlRows only reads the `<Item ...>` open tag.
+  {
+    const std::string box_text = ReadFile(decoded_dir + "/xml/shop/box");
+    for (const XmlRow& row : ParseXmlRows(box_text, "box")) {
+      ShopBoxProto box;
+      box.id = ToU32(row.Get("id"));
+      box.cost1 = ToU32(row.Get("cost1"));
+      box.cost10 = ToU32(row.Get("cost10"));
+      if (box.id == 0) continue;
+      shop_boxes_[box.id] = box;
+    }
+    const std::string item_text = ReadFile(decoded_dir + "/xml/item/item");
+    for (const XmlRow& row : ParseXmlRows(item_text, "Item")) {
+      ItemProto item;
+      item.id = ToU32(row.Get("Id"));
+      item.type = static_cast<uint16_t>(ToU32(row.Get("Type")));
+      item.star = static_cast<uint8_t>(ToU32(row.Get("Star")));
+      if (const std::string* name = row.Get("Name")) item.name = *name;
+      if (item.id == 0) continue;
+      items_by_type_[item.type].push_back(item.id);
+      items_[item.id] = std::move(item);
+    }
+  }
+
   const std::string shop_text = ReadFile(decoded_dir + "/xml/shop/shop");
   size_t shop_pos = 0;
   while (shop_pos < shop_text.size()) {
