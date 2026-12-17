@@ -10072,3 +10072,61 @@ status 3（同轮去重一行重复赋值 `reward.spirit = true`）。
 `ger` 52 / item 15618、15714、16623、16716 各 1（20001 无行）/ `role_daily`
 day 20261217 key2=9200、key8=5、key9=1、key11=1、key13=1；测试邮件 17/18 已领取删净。
 
+
+## 2026-12-17 A2 副本扫荡真机闭环（ARM64 清单第 2 项）
+
+**结论**：`PM_LayerDungeonUnit` → 阿柏蛇详情 → `扫荡` → 原 `TK_LayerSweep` 弹窗，
+走真 `cs_battle_dungeon_raids 0x27E6 → 0x27E7`，3★ 副本 30001 成功扣体力/次数并领奖，
+服务端重启 + 客户端冷启动后次数与体力保留；`ARM64_CHECKLIST.md` A2 已勾掉。
+
+**开工基线**：build / `--self-test` / ctest 全绿；`vertical_slice` **269 ×2** 同库
+两账号 / `persistence_check` **183 ×2** 全绿（改代码前）。
+
+**真机路径与证据**：
+
+1. 主城 303「冒险」入口仍是 A7 欠账，用 `tools/frida_open_chapter.py` 直开原
+   `PM_LayerAbsolvedIland` → 点绿岛 `(540,1550)` 发 `0x27db in=3B out=24B` →
+   `PM_LayerDungeonUnit`；`frida_open_chapter.py --close` 摘掉注入层后才能点列表 →
+   点阿柏蛇 `(660,1480)` 开 `PM_LayerDoungenDetail`（29/30、消耗体力 1、按钮
+   `扫荡 (346,1454)` / `决斗 (744,1454)`）。
+2. 点 `扫荡` 弹原确认框「训练师是否要对当前关卡进行一键扫荡」；`确定` 中心被
+   「光球助手」浮标遮住，先关掉误触的加速器面板，点按钮左侧 `(470,1430)` 才生效
+   （`artifacts/dungeon_sweep_confirm_20261217.png`）。
+3. 修复前旧二进制先扫了一次：`0x27e6 in=2B -> out=24B`，`[world] raid role=1
+   dungeon=30001 energy=1 exp=12 gold=12`，弹 `TK_LayerSweep`「扫荡完成」并显示
+   `训练师经验*12 / 金币*12`；顶栏体力 120→119、DB gold 2614741→2614753、
+   `dungeon_attempt.used` 1→2，详情变 28/30。冷启动后（约 2 分钟）体力照 6 分钟
+   回体已回到 120，次数保持 28/30。
+4. 修复后用当前二进制再次真机（`artifacts/dungeon_sweep_done_20261217.png`）：
+   日志 `[net] session 1 cmd=0x27e6 in=2B -> out=26B`，回包前依次
+   `pre-push cmd=0x277d out=16B` / `0x277f out=4B` / `0x27c3 out=4B` /
+   `0x2782 out=6B`；弹窗显示同款两项奖励，顶栏体力 120→119 当场刷新；
+   DB `gold 2614765`、`dungeon_attempt.used=3`；关闭弹窗重开详情显示 **27/30**
+   （`artifacts/dungeon_sweep_after_20261217.png`）。
+5. **重启保留**：`pkill -f "pkq-server --port 12381"` + `m5_launch.sh` 冷启动后重走
+   章节岛 → 阿柏蛇详情，仍为 **27/30 与 119/120**，DB energy 119 / gold 2614765 /
+   attempt used=3 不变（`artifacts/dungeon_sweep_after_restart_20261217.png`）。
+6. **3★ 门槛**：客户端 `PM_LayerDoungenDetail::onResetWnd` 只在
+   `TK_DungeonData::getBestScore == 3` 时显示扫荡控件；协议侧由
+   `vertical_slice` 10i「a dungeon that is not three-star cannot be swept」断言
+   返回 4 覆盖（当前库内可进副本均已 3★，真机点的是 30001 3★）。
+
+**本轮修复（`81a6e0c`）**：
+
+- `p_reward` 实际有第三张列表：`u16 n3 + n3 × {u16 typeID, u16 level, u16 star}`，
+  `PM_LayerDungeonUnit::onSetReward @0x149b2dc` 与
+  `TK_NetStructFight::sc_fight_reward @0x1e9ae5c` 都会在 trailer 前读它；旧服务端
+  漏发 2 字节，靠 `SerBuffer::ReadUINT16/UINT32` 越界返回 false 才没崩，trailer 读到
+  未初始化栈值。已给扫荡与战斗结算包体都补 `u16 0`（ger rows）。
+- `sc_battle_dungeon_raids` 的 `u8` 不是「扣掉的体力」而是**每日次数扣减**：客户端把它
+  从 `TK_DungeonData.leftTime` 与 `PM_DungeonInfo.restTimes` 里减，体力由服务端扣并
+  经 `0x2782` 推给顶栏。改为固定发 1（原发 `energy_cost`，costenergy≠1 的副本会错）。
+- `PushEnergy` 增加 `pre_push`，扫荡的 `PushCurrency/PushEnergy` 改为回包前入队，
+  保证 `TK_LayerSweep::init` 与顶栏看到新体力/金币。
+- `vertical_slice` 的 `challenge()` 解析补第三张列表；10i 扫荡断言改读三张列表并加
+  「the sweep p_reward carries three lists and consumes the whole frame」→ **270 ×2**；
+  `persistence_check` 仍 **183 ×2**。
+
+**终态数据（`data/pkq.db`）**：role 1 `vsh11106` energy 119 / gold 2614765 /
+diamond 8882 / `dungeon_attempt` 30001 day 20261217 used=3 reset=0；其余 A1 终态不变。
+

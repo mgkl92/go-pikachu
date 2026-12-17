@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **269 ×2** /
-> `persistence_check` **183**；schema **v35**；最近提交 `bafef32`。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **270 ×2** /
+> `persistence_check` **183**；schema **v35**；最近提交 `81a6e0c`。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -41,8 +41,23 @@
 
 ### A1 副本 / 战斗链
 
-- [ ] **A2 副本扫荡**：`cs_battle_dungeon_raids 0x27E6 → 0x27E7`
-  - 在 `PM_LayerDungeonUnit` 点扫荡，确认 3 星门槛、次数、体力、奖励飞入/背包同步。
+- [x] **A2 副本扫荡**：`cs_battle_dungeon_raids 0x27E6 → 0x27E7`（2026-12-17 真机验收）
+  - 入口：`frida_open_chapter.py` 直开 `PM_LayerAbsolvedIland`（主城 303 入口仍是 A7）→
+    绿岛 `(540,1550)` → `PM_LayerDungeonUnit` → `--close` 摘注入层 → 阿柏蛇
+    `(660,1480)` 详情 → `扫荡` `(346,1454)` → 确认 `(470,1430)`（按钮中心被光球助手
+    浮标遮挡，点左侧生效）。
+  - 确认：3★ 副本 30001 可扫荡，弹 `TK_LayerSweep`「扫荡完成」并显示
+    `训练师经验*12 / 金币*12`；顶栏体力 120→119 即时刷新、金币 +12；详情剩余次数
+    29/30→28/30→27/30，DB `dungeon_attempt.used` 1→2→3；服务端重启 + 客户端冷启动后
+    27/30 与 119/120 保留。3★ 门槛由客户端 `PM_LayerDoungenDetail::onResetWnd`
+    仅 3★ 显示扫荡 + vs 断言（非 3★ 返回 4）覆盖。
+  - 本轮修复：`p_reward` 补第三张 `p_ger_view` 列表（`onSetReward` / `sc_fight_reward`
+    都读 `u16 ger rows`）；扫荡回包 `u8` 是每日次数扣减（客户端从 `leftTime/restTimes`
+    减，不是体力），改为发 1；金币/体力改为回包前 pre-push；vs 第 10i 加「帧完整消费」
+    断言 → **270 ×2**。
+  - 证据截图：`artifacts/dungeon_sweep_confirm_20261217.png`、
+    `dungeon_sweep_done_20261217.png`、`dungeon_sweep_after_20261217.png`、
+    `dungeon_sweep_after_restart_20261217.png`；日志见 `NEXT_STEP.md` 2026-12-17 A2 条目。
 - [ ] **A3 星级宝箱**：`cs_battle_star_reward 0x27E9`
   - 章节页宝箱达到门槛后可领、重领拒绝、`rewardState`/图标即时变灰。
 - [ ] **A4 章节 Boss 宝箱**：`cs_battle_obtain_boss_reward 0x27F1`

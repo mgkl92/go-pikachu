@@ -157,7 +157,8 @@ chapterId/dungeonId 取 `+0x220`/`+0x224`）。应答 0x27F2
 **扫荡**：`cs_battle_dungeon_raids`（**0x27E6**）`{u16 dungeonId}`
 （发送点 `PM_LayerDungeonUnit::onSweepClicked @0x149b06c`），应答 0x27E7
 （`sc_battle_dungeon_raids @0x149b568`）：`u8 status`，`1` = 成功，后接
-`u8`（扣掉的体力，客户端自己从本地能量里减）+ `u16 n` + `n × p_reward`。
+`u8`（每日次数扣减：客户端把它从 `TK_DungeonData.leftTime` 和
+`PM_DungeonInfo.restTimes` 里减；体力由 0x2782 推送）+ `u16 n` + `n × p_reward`。
 status 2–7 分别对应文案 `体力不足` / `冒险次数不足` / `该关卡没完成3星通过` /
 `该关卡未解锁` / `vip等级不足` / `等级不足`（字符串地址
 `0x2377000`/`0x2394f88`/`0x2394fa0`/`0x2394fc0`/`0x2394fd8`/`0x2384190`）。
@@ -171,9 +172,12 @@ u32 coin
 u16 n1, n1 × {u8, u32, u8}          // 精灵经验明细
 u32 reputation
 u16 n2, n2 × {u16 typeID, u16 level, u8 rank, u16 num}   // pItemView
+u16 n3, n3 × {u16 typeID, u16 level, u16 star}           // p_ger_view
+u32 trailer
 ```
 
 扫荡要求该副本**已经 3 星通过**（status 4），扣 1 次体力与 1 次每日次数。
+`p_reward` 固定有三张列表（精灵经验 / 道具 / 精灵），即使为空也要写出 `u16 0`。
 
 **`cs_battle_challenge` 的应答包体**（0x27DF）：`u8 status` 加一个 `u16` 回显，
 之后按 status 分派（`TK_NetStructFight::sc_battle_challenge @0x1d9bfa4`）：
@@ -471,8 +475,10 @@ updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD�
 **协议**：新增 `cs_battle_dungeon_raids`（0x27E6 → 0x27E7）。校验顺序按客户端的
 文案表排：副本不存在 → 5（未解锁）、星级 < 3 → 4（没完成 3 星）、每日次数用光
 → 3、体力不足 → 2。通过后扣 1 次体力与 1 次次数，按副本的 `exprole` / `coin`
-发角色经验与金币（首发精灵也拿同样经验），回 `u8 1 + u8 体力 + u16 1 +
-p_reward{exp, coin, 0, 0, 0}`。扫荡不写 `dungeon_clear`（星级不会因为扫荡变化）。
+发角色经验与金币（首发精灵也拿同样经验），回 `u8 1 + u8 次数扣减(1) + u16 1 +
+p_reward{exp, coin, 0, 0, 0, 0, trailer}`（三张列表都为空）。扫荡不写
+`dungeon_clear`（星级不会因为扫荡变化）。金币与体力在回包前以 0x277D/0x277F/0x27C3/
+0x2782 pre-push，面板/顶栏当场刷新。
 
 **断言**：`vertical_slice` 第 10i 步 5 条——3 星副本扫荡成功、金币与体力按应答
 变化、次数从 30 掉到 29、没 3 星的副本回 4、未知副本回 5。
@@ -497,6 +503,7 @@ u32 coin
 u16 0                    // 精灵经验行
 u32 0                    // reputation
 u16 0                    // 道具行
+u16 0                    // 精灵行
 u32 0                    // p_reward 尾字段
 u8  stars                // sc_fight_sore：星级
 u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 遥测
@@ -618,4 +625,5 @@ M8 的协议全部实现并有断言，但这台客户端（`fix28` = `fix12` + 
   回地图：体力 120→119、阿柏蛇 30/30→29/30，无 SIGSEGV。截图
   `artifacts/chapter_battle_victory_20261217.png`。
 - **仍假的部分**：`sc_fight_request` 仍是 mode 0 空动作流，结算里的伤害排名显示
-  `0 (0%)`（已知缺口）；章节扫荡/星级宝箱/下一章解锁仍靠 vs 断言，本轮未在真机点。
+  `0 (0%)`（已知缺口）；星级宝箱/下一章解锁仍靠 vs 断言；章节扫荡已由 2026-12-17
+  A2 真机验收补齐（见 `ARM64_CHECKLIST.md` A2 与 `NEXT_STEP.md`）。
