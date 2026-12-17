@@ -124,8 +124,9 @@ inline constexpr uint16_t kCmdBattleEliteRefresh = 0x2803;
 // Sweeping a cleared dungeon: cs_battle_dungeon_raids (0x27E6) is {u16
 // dungeonId} (PM_LayerDungeonUnit::onSweepClicked @0x149b06c), reply 0x27E7
 // (PM_LayerDungeonUnit::sc_battle_dungeon_raids @0x149b568) is u8 status, and on
-// status 1 a u8 energy spent plus u16 n and n p_reward blocks. The status codes
-// are the text ids the client maps them to.
+// status 1 a u8 attempt decrement (the client subtracts it from leftTime and
+// restTimes, not from energy -- energy arrives via 0x2782) plus u16 n and n
+// p_reward blocks. The status codes are the text ids the client maps them to.
 inline constexpr uint16_t kCmdBattleDungeonRaids = 0x27E6;
 inline constexpr uint8_t kRaidStatusOk = 1;
 inline constexpr uint8_t kRaidStatusNoEnergy = 2;   // 体力不足
@@ -2040,7 +2041,7 @@ class World {
   void PushCurrency(SessionState* session, bool pre_push = false);
   // Queues 0x2782 (体力 + 下一点体力到达的绝对时间) so the top bar's energy
   // counter and its countdown follow a spent or bought refill immediately.
-  void PushEnergy(SessionState* session);
+  void PushEnergy(SessionState* session, bool pre_push = false);
   void WriteRoleSummary(const Role& role, SerBuffer* out);
   // Full 62-field snapshot matching TK_RoleData::sc_role_info.
   void WriteRoleSnapshot(const Role& role, SerBuffer* out);

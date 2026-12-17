@@ -1623,7 +1623,7 @@ def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
     out["actions"] = r.u32()
     out["win"] = r.u8()
     # p_reward: u16 hasReward, u32 exp, u32 coin, u16 spirit rows,
-    # u32 reputation, u16 item rows, u32 trailer.
+    # u32 reputation, u16 item rows, u16 ger rows, u32 trailer.
     r.u16()
     out["exp"], out["gold"] = r.u32(), r.u32()
     for _ in range(r.u16()):
@@ -1631,6 +1631,8 @@ def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
     r.u32()
     for _ in range(r.u16()):
         r.u16(); r.u16(); r.u8(); r.u16()
+    for _ in range(r.u16()):
+        r.u16(); r.u16(); r.u16()
     r.u32()
     out["score"] = r.u8()
     # Telemetry the client never reads.
@@ -2646,24 +2648,31 @@ def run(port: int, account: str) -> bool:
                          code == 4, f"status={code}")
 
     # 10i. Sweeping: cs_battle_dungeon_raids (0x27E6) is {u16 dungeonId} and the
-    # reply is u8 status, then on 1 a u8 energy spent, u16 n and n p_reward
-    # blocks {u32 exp, u32 coin, u16 spirit rows, u32, u16 item rows, u32}.
+    # reply is u8 status, then on 1 a u8 attempt decrement, u16 n and n p_reward
+    # blocks {u32 exp, u32 coin, u16 spirit rows, u32 reputation, u16 item rows,
+    # u16 ger rows, u32 trailer}.
     coin_before_raid = role_snapshot(client)["coin"]
     energy_before_raid = role_snapshot(client)["energy"]
     r = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
                            struct.pack(">H", DUNGEON_1)).payload)
-    raid_status, raid_energy, raid_blocks = r.u8(), r.u8(), r.u16()
+    raid_status, raid_attempts, raid_blocks = r.u8(), r.u8(), r.u16()
     raid_exp, raid_coin = r.u32(), r.u32()
     raid_spirits = r.u16()
     r.u32()
     raid_items = r.u16()
+    raid_gers = r.u16()
     r.u32()  # p_reward trailer
     failures += not step(
         "cs_battle_dungeon_raids sweeps a three-star dungeon",
-        raid_status == 1 and raid_energy == DUNGEON_COST and raid_blocks == 1
+        raid_status == 1 and raid_attempts == 1 and raid_blocks == 1
         and raid_spirits == 0 and raid_items == 0 and raid_coin > 0,
-        f"status={raid_status} energy={raid_energy} blocks={raid_blocks} "
+        f"status={raid_status} attempts={raid_attempts} blocks={raid_blocks} "
         f"exp={raid_exp} coin={raid_coin}")
+    failures += not step(
+        "the sweep p_reward carries three lists and consumes the whole frame",
+        raid_gers == 0 and r.pos == len(r.data),
+        f"spirits={raid_spirits} items={raid_items} gers={raid_gers} "
+        f"consumed={r.pos}/{len(r.data)}")
     failures += not step(
         "the sweep paid its coin and energy",
         role_snapshot(client)["coin"] == coin_before_raid + raid_coin

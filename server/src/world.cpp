@@ -1103,7 +1103,7 @@ void World::PushCurrency(SessionState* session, bool pre_push) {
   QueueStatePush(session->id, kScRoleUpdatePvpPoint, pvp_point.raw(), pre_push);
 }
 
-void World::PushEnergy(SessionState* session) {
+void World::PushEnergy(SessionState* session, bool pre_push) {
   Role* role = RoleOf(session);
   if (role == nullptr) return;
   // 0x2782 -> TK_RoleData::sc_role_update_energy @0x1e32140: u16 energy into
@@ -1112,7 +1112,7 @@ void World::PushEnergy(SessionState* session) {
   SerBuffer energy;
   energy.WriteU16(role->energy);
   energy.WriteU32(NextEnergyTime(*role));
-  QueuePush(session->id, kScRoleUpdateEnergy, energy.raw());
+  QueueStatePush(session->id, kScRoleUpdateEnergy, energy.raw(), pre_push);
 }
 
 bool World::ShouldAnswer(uint16_t cmd) {
@@ -2878,13 +2878,16 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
                    result.win);
   // sc_fight_reward -> p_reward: u16 hasReward (its low byte must be non-zero,
   // 0 ends the parse), u32 exp, u32 coin, u16 spirit rows, u32 reputation,
-  // u16 item rows, u32 trailer. We send no spirit rows and no items.
+  // u16 item rows, u16 ger rows, u32 trailer. p_reward always carries three
+  // lists (TK_NetStructFight::sc_fight_reward @0x1e9ae5c reads the third one
+  // before the trailer); we send no rows in any of them.
   out->WriteU16(1);
   out->WriteU32(result.exp);
   out->WriteU32(result.gold);
-  out->WriteU16(0);  // spirit rows
+  out->WriteU16(0);  // spirit exp rows
   out->WriteU32(0);  // reputation
   out->WriteU16(0);  // item rows
+  out->WriteU16(0);  // ger rows
   out->WriteU32(0);  // trailer
   // sc_fight_sore: the star rating the settlement page shows.
   out->WriteU8(stars);
@@ -3606,10 +3609,12 @@ void World::OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer
   uint16_t dungeon_id = 0;
   // cs_battle_dungeon_raids (0x27E6) is {u16 dungeonId}. Reply 0x27E7
   // (PM_LayerDungeonUnit::sc_battle_dungeon_raids @0x149b568): u8 status; on 1 a
-  // u8 energy spent, u16 n and n p_reward blocks (PM_LayerDungeonUnit::onSetReward
-  // @0x149b2dc reads u32, u32, u16 n1 + n1 x {u8, u32, u8}, u32, u16 n2 +
-  // n2 x pItemView, u32 trailer). Status 2..7 are the texts 体力不足 / 冒险次数不足 /
-  // 该关卡没完成3星通过 / 该关卡未解锁 / vip等级不足 / 等级不足.
+  // u8 attempt decrement (the client subtracts it from leftTime and restTimes,
+  // not energy), u16 n and n p_reward blocks (PM_LayerDungeonUnit::onSetReward
+  // @0x149b2dc reads u32 exp, u32 coin, u16 n1 + n1 x {u8, u32, u8}, u32
+  // reputation, u16 n2 + n2 x pItemView, u16 n3 + n3 x p_ger_view, u32 trailer).
+  // Status 2..7 are the texts 体力不足 / 冒险次数不足 / 该关卡没完成3星通过 /
+  // 该关卡未解锁 / vip等级不足 / 等级不足.
   if (role == nullptr || !in->ReadU16(&dungeon_id)) {
     out->WriteU8(kRaidStatusLocked);
     return;
@@ -3654,17 +3659,19 @@ void World::OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer
   repository_->SaveRole(*role);
 
   out->WriteU8(kRaidStatusOk);
-  out->WriteU8(static_cast<uint8_t>(energy_cost));
+  out->WriteU8(1);  // one daily attempt was spent (leftTime/restTimes decrement)
   out->WriteU16(1);  // one reward block per sweep
-  // p_reward: exp, coin, no spirit rows, no reputation, no items, trailer.
+  // p_reward: exp, coin, no spirit exp rows, no reputation, no item rows, no
+  // ger rows, trailer. The third list count is required before the trailer.
   out->WriteU32(reward_exp);
   out->WriteU32(reward_gold);
-  out->WriteU16(0);
-  out->WriteU32(0);
-  out->WriteU16(0);
-  out->WriteU32(0);
-  PushCurrency(session);  // the sweep paid gold and cost energy
-  PushEnergy(session);
+  out->WriteU16(0);  // spirit exp rows
+  out->WriteU32(0);  // reputation
+  out->WriteU16(0);  // item rows
+  out->WriteU16(0);  // ger rows
+  out->WriteU32(0);  // trailer
+  PushCurrency(session, /*pre_push=*/true);  // the sweep paid gold
+  PushEnergy(session, /*pre_push=*/true);    // and cost energy
   std::printf("[world] raid role=%lld dungeon=%u energy=%u exp=%u gold=%u\n",
               static_cast<long long>(role->id), dungeon_id, energy_cost, reward_exp,
               reward_gold);
