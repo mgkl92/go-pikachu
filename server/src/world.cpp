@@ -2649,11 +2649,13 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
 void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   Role* role = RoleOf(session);
   uint8_t type = 0;
-  uint16_t dungeon_id = 0;
-  // cs_battle_info (0x27DB) is {u8 type, u16 dungeonId}, exactly what
-  // PM_AbsolvedInterface::cs_battle_info @0x1189c88 writes. The old handler read
-  // a u32 here and answered a made-up layout.
-  if (!in->ReadU8(&type) || !in->ReadU16(&dungeon_id)) {
+  uint16_t chapter_id = 0;
+  // cs_battle_info (0x27DB) is {u8 type, u16 chapterId}, not a dungeon id:
+  // PM_ChapterInterface::onEntryClicked @0x120fe48 sends the interface's own
+  // type (+0x28) and chapter id (+0x2c), and PM_ChapterInterface::sc_battle_info
+  // @0x120fc2c rejects a reply whose type differs from that type. The chapter
+  // row is what owns the dungeon list this reply carries.
+  if (!in->ReadU8(&type) || !in->ReadU16(&chapter_id)) {
     out->WriteU8(0);
     out->WriteU16(0);
     out->WriteU8(0);
@@ -2662,9 +2664,7 @@ void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU16(0);
     return;
   }
-  const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
-  const StageProto* chapter =
-      dungeon == nullptr ? nullptr : catalog_->FindStage(dungeon->chapter_id);
+  const StageProto* chapter = catalog_->FindStage(chapter_id);
   // PM_BattleInfo::read @0x1bca220: u8 type, u16 chapterId, then updateInfo:
   // u8 perfect, u16 n + n x PM_DungeonInfo{u16 dungeonID, u16 restTimes,
   // u8 bestScore, u16 resetTimes}, u16 totalDungeon, u16 starRewarded.

@@ -9900,3 +9900,52 @@ system.img` 已从腾讯 Android SDK 镜像（`mirrors.cloud.tencent.com/Android
 `M5 PASS (error get=0)` 且日志 `TK_SceneMain::init loading time 1.159094`，客户端进主城、
 frida-server 在线。用这次日志跑 `tools/stub_report.py`：256 请求 / 215 个不同 cmd，
 **命中桩 174 条**（实现命中 33 条），与预估的「约 201 条」一致——下一刀可按此排序挑桩。
+
+
+## 2026-12-17 原生 arm64 验收：Q1 扭蛋弹窗 / Q2 副本真战斗
+
+环境：本机 `pkq` arm64 AVD（no houdini）+ `bash tools/m5_launch.sh`（fix28）。基线
+build / `--self-test` / `ctest` / vs **256 ×2** / persistence **182** 全绿。
+
+### Q1 扭蛋结果弹窗（客户端 L2b）
+
+- 打开主城「扭蛋」面板（`PM_LayerNewEgg`），点精灵球抽卡「购买1次」（920,1040）
+  发出 `0x2ee3 in=5B`；服务端仍是零值桩
+  （`[cs_box_shop] 24001` → `out=12B`），因此弹窗不会出现。
+- 用 `SocketClient::testResponse` 注入 0x2EE4：完整帧（`testResponse` 自动前置 u16
+  长度）为 `[u8 kind=0][u16 2ee4][01][0001][07][139c0001]`，即 `status=1, count=1,
+  row: type=7 (精灵魂), value=(5020<<16)|1`（对照 `TK_ShopManager::sc_box_shop`：
+  type 7 把 u32 高 16 位当精灵 id、低 16 位当数量；type 1..6 是固定道具 0x4e27 /
+  0x4e28 / 0x4e26 / 0x4e25 / 0x4e24 与动态 id）。工具 `tools/frida_box_shop_result.py`。
+- 结果：客户端 `PM_LayerNewEgg::onServerMsgRecv` 读 status=1 → `onResetWnd` →
+  `PM_LayerCardBoxShow::create(0, 1, true)`；抽卡动画后显示「恭喜主人获得 / 妙蛙种子
+  ×2 / 确定」，无 SIGSEGV（`artifacts/box_result_popup_20261217.png`）。服务端
+  `cs_box_shop` 0x2EE3 的 handler 仍需后续补（本轮只验客户端解析+弹窗渲染）。
+
+### Q2 副本/冒险真战斗（服务端 bug + 原生 arm64 L2）
+
+- **根因修复**：`PM_LayerAbsolvedIland` 点岛触发 `PM_ChapterInterface::onEntryClicked
+  @0x120fe48`，发 `cs_battle_info(0x27DB)` 的 body 是 `u16 type, u16 chapterId`
+  （`PM_AbsolvedInterface::cs_battle_info @0x1189c88`）。旧服务端 `OnBattleInfo` 把
+  第二字段当 dungeonId（`FindDungeon(1001)` 为空），回 10 字节空章；客户端
+  `PM_ChapterInterface::sc_battle_info` 看到应答 type != 请求 type 不更新
+  `PM_BattleInfo`，`PM_LayerDungeonUnit` 无副本可画。已改为 `FindStage(chapter_id)`，
+  vs 里相关请求改传章节 id（1001 / 硬页 2001），persistence 的 `battle_info_rest`
+  增加 chapter_id 参数。
+- **入口**：`冒险` 节点仍是空节点（fix28 `allowShow=false`），新增
+  `tools/frida_open_chapter.py`：`queryFunctionByType(303)` →
+  `PM_AbsolvedInterface::createFunctionDialog @0x1187770` → `scene->addChild`。
+  原生 arm64 正常渲染 `PM_LayerAbsolvedIland`（三页章节岛，绿色第1章 6/6）。
+- **真机流程**：
+  1. 点绿色岛（540,1550）→ `0x27db in=3B out=24B`（章节1001 两条副本）→
+     `PM_LayerDungeonUnit` 副本页（阿柏蛇/果然翁 30/30，底部 6/6，
+     `artifacts/chapter_dungeon_list_20261217.png`）。
+  2. 点阿柏蛇（660,1480）→ 详情弹窗（推荐等级1、消耗体力1、每天30/30、
+     通关金币12/经验12、扫荡/决斗）。
+  3. 点决斗（744,1476）→ `0x27de in=3B out=271B`，服务端日志
+     `[world] battle role=1 dungeon=30001 chapter=1001 win=1 stars=3 exp=12 gold=12
+     rounds=2` → 真实战斗场景（第1回合 阿柏蛇 vs 妙蛙种子）→ 胜利结算
+     （3星、训练师经验12、金币12，`artifacts/chapter_battle_victory_20261217.png`）。
+  4. 点确定（317,1607）→ 回副本页：体力 120→119、阿柏蛇 30/30→29/30，无崩溃。
+- 已知缺口：`sc_fight_request` 仍是 mode 0 空动作流，伤害排名显示 0(0%)；本轮只验
+  章节地图→副本→战斗→结算→回页，扫荡/星级宝箱/下一章解锁仍由 vs 断言覆盖。

@@ -103,6 +103,11 @@ inline constexpr uint16_t kCmdGerLieuPosList = 0x28D2;
 inline constexpr uint16_t kCmdGerLieuInfoList = 0x28DB;
 inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
+// cs_battle_info (0x27DB) is {u8 type, u16 chapterId}. The second field is the
+// chapter id (PM_ChapterInterface::onEntryClicked @0x120fe48 reads +0x2c of the
+// chapter interface and passes it to cs_battle_info @0x1189c88); the reply
+// 0x27DC is u8 type, u16 chapterId, u8 perfect, u16 n × PM_DungeonInfo, u16
+// totalDungeon, u16 starRewarded (PM_ChapterInterface::sc_battle_info).
 inline constexpr uint16_t kCmdBattleInfo = 0x27DB;
 inline constexpr uint16_t kCmdBattleChallenge = 0x27DE;
 inline constexpr uint16_t kCmdBattleStarReward = 0x27E9;

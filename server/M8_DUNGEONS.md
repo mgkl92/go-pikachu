@@ -214,7 +214,8 @@ status 1 的三个子包体：
 
 另外两条命令的请求体（都在 `PM_AbsolvedInterface`）：
 
-- `cs_battle_info @0x1189c88`（0x27DB）：`u8 type + u16 dungeonId`；应答
+- `cs_battle_info @0x1189c88`（0x27DB）：`u8 type + u16 chapterId`（**不是 dungeonId**：
+  `PM_ChapterInterface::onEntryClicked @0x120fe48` 取接口的 `+0x2c` 章节 id）；应答
   `PM_BattleInfo::read @0x1bca220` 是 `u8 type, u16 chapterId`，再
   `updateInfo`：`u8 perfect, u16 n × PM_DungeonInfo{u16 dungeonID, u16 restTimes,
   u8 bestScore, u16 resetTimes}, u16 totalDungeon, u16 starRewarded`。
@@ -458,7 +459,7 @@ updated_at, PRIMARY KEY(role_id, dungeon_id))`。`day` 是本地日期 YYYYMMDD�
 `activeneedpass` 是 0），全局前沿会让困难/群岛页在普通页清完前一直空着。
 `highest_stage` 只在页 1 前进，因为 2xxx/3xxx 的 `number` 也从 1 开始。
 
-**断言**：`vertical_slice` 第 10h 步 7 条——困难页 `cs_battle_info(2, 10001)`
+**断言**：`vertical_slice` 第 10h 步 7 条——困难页 `cs_battle_info(2, 2001)`
 回 2001 的 10 个副本、困难/群岛副本都能挑战、`sc_battle_progress` 里
 `(2, 10001, 2001, 1)` 与 `(4, 33001, 3001, 1)` 各占一行、`highest_stage` 不动、
 各扣 1 能量、困难副本拒绝页 1 的 type。
@@ -592,3 +593,29 @@ M8 的协议全部实现并有断言，但这台客户端（`fix28` = `fix12` + 
 接 campaign（`cs_xbattle_info` / `cs_xbattle_challenge` / `cs_xbattle_raid`，
 `PM_CampaignManager`，function type 也是 303），或改客户端补入口（风险高）。
 证据细节见 `NEXT_STEP.md` 2026-11-09「副本流程走不通」。
+
+### 2026-12-17 原生 arm64：章节链与真战斗走通
+
+- **`cs_battle_info` 请求第二字段是章节 id，不是副本 id**：
+  `PM_ChapterInterface::onEntryClicked @0x120fe48` 取接口 `+0x2c`（章节 id）发给
+  `PM_AbsolvedInterface::cs_battle_info @0x1189c88`，`PM_ChapterInterface::sc_battle_info
+  @0x120fc2c` 再用应答首字节对比请求的 `type`。旧服务端把它当 dungeonId，真机发
+  `(type=1, chapterId=1001)` 时查不到副本、只回 10 字节空章，`PM_LayerDungeonUnit`
+  建不出来。`World::OnBattleInfo` 已改成 `FindStage(chapter_id)`；vs 与 persistence 的
+  `battle_info_rest` 改传章节 id（1001 / 硬页 2001）。
+- **入口仍不可点，但原 UI 可达**：fix28 把 `PM_AbsolvedInterface::allowShow` 补丁成
+  false，主城 303 节点仍是空节点。`tools/frida_open_chapter.py` 用
+  `queryFunctionByType(303)` + `PM_AbsolvedInterface::createFunctionDialog @0x1187770`
+  把 `PM_LayerAbsolvedIland` 挂上场景；原生 arm64 正常渲染三页章节岛（截图
+  `artifacts/chapter_island_map_20261217.png`）。
+- **完整 L2 读数**：点绿色岛（540,1550）→ `0x27db in=3B out=24B` →
+  `PM_LayerDungeonUnit`（阿柏蛇/果然翁各 30/30，底部 ★6/6）；`--close` 摘掉注入层后
+  成 `artifacts/chapter_dungeon_list_20261217.png`。点阿柏蛇（660,1480）开详情
+  （推荐等级1、消耗体力1、通关金币12/经验12、每天剩余挑战30/30、扫荡/决斗），点
+  决斗（744,1476）→ `0x27de in=3B out=271B`（`[world] battle role=1 dungeon=30001
+  chapter=1001 win=1 stars=3 exp=12 gold=12 rounds=2`）→ 真实战斗场景（第1回合
+  阿柏蛇 vs 妙蛙种子）→ 胜利结算（3星、训练师经验12、金币12）→ 确定（317,1607）
+  回地图：体力 120→119、阿柏蛇 30/30→29/30，无 SIGSEGV。截图
+  `artifacts/chapter_battle_victory_20261217.png`。
+- **仍假的部分**：`sc_fight_request` 仍是 mode 0 空动作流，结算里的伤害排名显示
+  `0 (0%)`（已知缺口）；章节扫荡/星级宝箱/下一章解锁仍靠 vs 断言，本轮未在真机点。

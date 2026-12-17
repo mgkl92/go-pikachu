@@ -75,9 +75,10 @@ struct StageProto {
 };
 
 // One dungeon of a chapter (xml/chapter/chapter_<chapterId>). The chapter page
-// lists these, cs_battle_info/cs_battle_challenge carry the dungeon id, and the
-// dungeon's own activeneedpass is what chains them (the first dungeon of the
-// next chapter needs the last dungeon of the previous one).
+// lists these; cs_battle_challenge and the reward/reset commands carry the
+// dungeon id, while cs_battle_info carries the chapter id (the chapter row owns
+// the list). The dungeon's own activeneedpass is what chains them (the first
+// dungeon of the next chapter needs the last dungeon of the previous one).
 struct DungeonProto {
   uint32_t id = 0;
   uint32_t chapter_id = 0;

@@ -442,9 +442,9 @@ def elite_rank(client: "Client", dungeon_id: int) -> int | None:
     return None
 
 
-def battle_info_rest(client: "Client", dungeon_id: int) -> int | None:
+def battle_info_rest(client: "Client", chapter_id: int, dungeon_id: int) -> int | None:
     """restTimes of one dungeon from cs_battle_info (PM_BattleInfo.updateInfo)."""
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, dungeon_id)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, chapter_id)).payload)
     r.u8(); r.u16(); r.u8()
     for _ in range(r.u16()):
         entry_id = r.u16()
@@ -742,14 +742,14 @@ def main() -> int:
         client = login(args.port, account)
         code = Reader(client.call(CMD_BATTLE_CHALLENGE,
                                   struct.pack(">BH", 1, DUNGEON_1)).payload).u8()
-        rest = battle_info_rest(client, DUNGEON_1)
+        rest = battle_info_rest(client, CHAPTER_ID, DUNGEON_1)
         failures += not step("a used-up dungeon refuses the challenge",
                              code == 2 and rest == 0, f"status={code} rest={rest}")
         gold_before_reset = read_gold(client)
         r = Reader(client.call(CMD_BATTLE_RESET_DUNGEON,
                                struct.pack(">BH", 1, DUNGEON_1)).payload)
         reset_status, reset_echo = r.u8(), r.u16()
-        rest_after = battle_info_rest(client, DUNGEON_1)
+        rest_after = battle_info_rest(client, CHAPTER_ID, DUNGEON_1)
         failures += not step(
             "the reset refills the day for 1000 coin",
             reset_status == 1 and reset_echo == DUNGEON_1 and rest_after == 30
@@ -760,7 +760,7 @@ def main() -> int:
         server.stop()
         server.start()
         client = login(args.port, account)
-        rest_restart = battle_info_rest(client, DUNGEON_1)
+        rest_restart = battle_info_rest(client, CHAPTER_ID, DUNGEON_1)
         client.close()
         failures += not step("the reset survived the restart", rest_restart == 30,
                              f"rest={rest_restart}")
@@ -771,7 +771,7 @@ def main() -> int:
         server.stop()
         server.start()
         client = login(args.port, account)
-        rest_new_day = battle_info_rest(client, DUNGEON_1)
+        rest_new_day = battle_info_rest(client, CHAPTER_ID, DUNGEON_1)
         client.close()
         failures += not step("a new day refills the attempts", rest_new_day == 30,
                              f"rest={rest_new_day}")

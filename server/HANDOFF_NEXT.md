@@ -537,8 +537,24 @@ PreReadString          0x1129074
 `[net] ... cmd=0xXXXX` 日志统计客户端实际命中的零值桩（现为 123 条真实现 / 1131 条桩）。
 本地 arm64 AVD 的 `system.img` 已补齐（腾讯镜像，no houdini）并跑通 `m5_launch.sh`：
 `M5 PASS (error get=0)`，客户端在主城、frida-server 在线；本次日志实测 256 请求 /
-215 个不同 cmd / **命中桩 174 条**。下一步按命中表逐条补 handler；Q1 扭蛋弹窗 /
-Q2 冒险真战斗 / 运行时取证仍挂起等原生 ARM64 验收（本机 AVD 已具备重试条件）。
+215 个不同 cmd / **命中桩 174 条**。下一步按命中表逐条补 handler。
+
+**2026-12-17 原生 arm64 验收 Q1/Q2（本机 AVD，no houdini）**：
+- Q1 扭蛋结果弹窗：用 `SocketClient::testResponse` 注入真实 0x2EE4 布局（`status=1,
+  count=1, type=7, value=(5020<<16)|1`，另见 `TK_ShopManager::sc_box_shop` 的
+  type 1..6 固定道具映射）→ 原 `PM_LayerNewEgg`/`PM_LayerCardBoxShow` 抽卡动画 →
+  「恭喜主人获得」卡面渲染成功，无 SIGSEGV；工具 `tools/frida_box_shop_result.py`，
+  截图 `artifacts/box_result_popup_20261217.png`。服务端 `cs_box_shop`（0x2EE3）仍是
+  零值桩，下一步按命中表补。
+- Q2 副本/冒险真战斗：`cs_battle_info`（0x27DB）第二字段实为 **chapterId**（不是
+  dungeonId，`PM_ChapterInterface::onEntryClicked @0x120fe48` 传接口 `+0x2c`）；
+  `World::OnBattleInfo` 已改成按章节查表（vs 与 persistence helper 改传章节 id）。
+  因 `冒险` 仍是空节点/被 fix28 隐藏，`tools/frida_open_chapter.py` 直开原
+  `PM_LayerAbsolvedIland`：章节岛地图 → 点岛 → `PM_LayerDungeonUnit`（两条副本）→
+  阿柏蛇详情 → 决斗 → 真实战斗场景 → 胜利结算（3星，训练师经验12/金币12）→ 确定回
+  地图（体力 120→119、次数 30/30→29/30），全程无崩溃；截图
+  `artifacts/chapter_battle_victory_20261217.png`。`cs_battle_challenge` 仍是 mode 0
+  空动作流，结算伤害排名 0(0%) 是已知缺口。基线：vs **256 ×2**、pc **182**。
 
 **当前指针（2026-11-15 批 5 切片 5 收尾后）**：批 0–4 全关，**批 5 的四个切片
 （真实竞技场 / 世界聊天含原面板 / 好友送体力 / 飞机赛季排行榜）全部落地**，vs
@@ -1066,6 +1082,11 @@ schema **v22**（`task` 表只存已领的行）。
 4. `unzip -l rxjlw_971_quickgame.apk | grep -i absolved` 一条都没有：
    `PM_AbsolvedEntranceWnd` / `PM_LayerAbsolvedIland` 的 ccbi 不存在。
    `gui_main_chapter*.ccbi` 那套属于 `PM_ChapterInterface`（章节详情页）。
+
+> **2026-12-17 更新**：`cs_battle_info` 的 u16 实为章节 id（见 §5 与 `M8_DUNGEONS.md`）；
+> 用 `tools/frida_open_chapter.py` 直开原章节地图后，`PM_LayerDungeonUnit` → 决斗的
+> 真战斗与胜利结算已在原生 arm64 走通；`冒险` 死按钮本身未改（fix28 的 `allowShow=false`
+> 隐藏了 entrance dialog）。
 
 另外两条相关的实测：`functions.xml` 里 type 303 的注释就是「开放等级关系新手引导
 触发…需要修改 tutorial.xml 的阶段12」，而 `tutorial.xml` 的 id=2 正是

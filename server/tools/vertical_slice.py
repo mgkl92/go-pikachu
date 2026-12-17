@@ -2141,11 +2141,11 @@ def run(port: int, account: str) -> bool:
         f"status={closed_buy['status']} sweep={sweep_after_buy} "
         f"bought={bought_after_buy} diamond {diamond_before_buy} -> {diamond_after_buy}")
 
-    # 7. battle info (0x27DB) is {u8 type, u16 dungeonId}; the reply is
+    # 7. battle info (0x27DB) is {u8 type, u16 chapterId}; the reply is
     # PM_BattleInfo::read: u8 type, u16 chapterId, u8 perfect, u16 n x
     # PM_DungeonInfo{u16 dungeonID, u16 restTimes, u8 bestScore, u16 resetTimes},
     # u16 totalDungeon, u16 starRewarded.
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_1)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
     info_type, info_chapter, info_perfect = r.u8(), r.u16(), r.u8()
     info_dungeons = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     total_dungeon, star_rewarded = r.u16(), r.u16()
@@ -2248,7 +2248,7 @@ def run(port: int, account: str) -> bool:
         and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 1)],
         f"hp={hp2} stars={stars2} rows={rows_after2} perfect={perfect_after2} "
         f"rewards={rewards_after2}")
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_2)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
     r.u8(); r.u16(); info_perfect2 = r.u8()
     info_dungeons2 = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     r.u16(); r.u16()
@@ -2367,7 +2367,7 @@ def run(port: int, account: str) -> bool:
     # 10f. daily attempts. maxtimes is 30 and each challenge spends one, so the
     # two clears left 29 on each dungeon. Resetting buys the day back for 1000
     # 金币 and bumps resetTimes.
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_1)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
     r.u8(); r.u16(); r.u8()
     dungeons_before = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     failures += not step("the two clears spent one attempt each",
@@ -2386,7 +2386,7 @@ def run(port: int, account: str) -> bool:
         and role_snapshot(client)["coin"] == coin_before_reset - 1000,
         f"status={reset_status} echo={reset_echo} coin {coin_before_reset} -> "
         f"{role_snapshot(client)['coin']}")
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_1)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
     r.u8(); r.u16(); r.u8()
     dungeons_after = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     failures += not step("the reset restored 30 attempts and counted resetTimes",
@@ -2470,7 +2470,7 @@ def run(port: int, account: str) -> bool:
     # chapterlist3 is page 4 (archipelago, 3001-3090). PM_AbsolvedConfigure keeps
     # five page lists indexed by `type - 1` (queryChapterPage @0x1185040), so the
     # page id is the type byte everywhere; the chapter rows' own type is 0.
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 2, 10001)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 2, 2001)).payload)
     page2_type, page2_chapter, page2_perfect = r.u8(), r.u16(), r.u8()
     page2_dungeons = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     page2_total, page2_rewarded = r.u16(), r.u16()
@@ -2532,7 +2532,7 @@ def run(port: int, account: str) -> bool:
         and role_snapshot(client)["energy"] == energy_before_raid - DUNGEON_COST,
         f"coin {coin_before_raid} -> {role_snapshot(client)['coin']} (want +{raid_coin}) "
         f"energy {energy_before_raid} -> {role_snapshot(client)['energy']}")
-    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, DUNGEON_1)).payload)
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
     r.u8(); r.u16(); r.u8()
     rest_after_raid = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
     failures += not step(
