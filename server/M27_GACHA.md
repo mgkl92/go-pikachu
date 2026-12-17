@@ -1,9 +1,9 @@
 # M27 扭蛋 / 宝箱商店（TK_ShopManager，功能类型 68）
 
-> 状态：2026-12-17 切片 1 落地（协议级 + 持久化断言全绿）。主城「扭蛋」入口在
-> 真机已能看到 `PM_LayerNewEgg` 面板（`gui_main_gashapon.ccbi` 的 `(428,970)` 打开，
-> 精灵球「购买1次」按钮在 `(920,1040)`），客户端发出的就是本轮实现的五条命令。
-> 真机 L2 的原面板点击闭环仍待补（§6）。
+> 状态：2026-12-17 切片 1 落地（协议级 + 持久化断言全绿），同日完成 A1 真机原面板
+> 点击闭环验收（§6）。主城「扭蛋」入口在 `(428,970)` 打开 `PM_LayerNewEgg`，
+> 精灵球「购买1次」在 `(918,1019)`/原按钮 `(920,1040)`，客户端发出的五条命令均由
+> 服务端真 handler 应答。
 
 ## 1. 目标与边界
 
@@ -125,7 +125,12 @@ count × { u8 type, u32 value }
 
 免费次数写入现有 `role_daily`（schema v24 已存在，**无 schema 变更，仍 v35**），
 跨天读取为 0 自动重置；`AddDailyCounter` 后 `SaveRole` 落盘。钻石付费同时记
-`kDailySpendDiamond`（`145`）并 `PushTaskChange`。
+`kDailySpendDiamond`（`role_daily` key **2**，对应任务日常条件 `145`）并
+`PushTaskChange`。所有状态推送（`PushItems/PushItemCounts/PushCurrency/PushTaskChange/
+PushGersNew`）都在回包前以 pre-push 入队，保证回包触发面板重绘时客户端内存已更新；
+道具栈耗空改发 `0x297b sc_item_delete_notify`（`0x2976` 会留零计数幽灵行），
+`SaveItems` 会删除归零行避免重启复活；抽到的新精灵发 `0x28ea sc_ger_new_list`
+（`{u16 count, count × (u64 uid + 31 字段 GerData)}`），背包当场上数并标「新」。
 
 ### 4.2 奖池与权重（自建模型，非原版表）
 
@@ -145,8 +150,9 @@ count × { u8 type, u32 value }
   * 钻石抽：5★ 35 / 6★ 35 / 7★ 30
 * 装备按星级过滤 `Type 50..55` / `94/95`，若某星段为空则放宽星级；仍空则降级发
   对应货币道具。
-* 抽到的精灵直接 push 进 `role->gers`，装备/货币走 `GrantRewards`，再 `PushItems` /
-  `PushItemCounts` / `PushCurrency`。
+* 抽到的精灵直接 push 进 `role->gers`，装备/货币走 `GrantRewards`，再按
+  `PushItemCounts` / `PushItems` / `PushGersNew` / `PushCurrency` / `PushTaskChange`
+  顺序 pre-push；`SaveRole` 在回包前落库并给新精灵分配 uid。
 
 ### 4.3 概率来源复查（2026-12-17）
 
@@ -178,9 +184,10 @@ count × { u8 type, u32 value }
 
 ## 5. 验收
 
-* 基线：`cmake --build` / `--self-test` / `ctest` 全绿；`vertical_slice` **266 条 ×2**
+* 基线：`cmake --build` / `--self-test` / `ctest` 全绿；`vertical_slice` **269 条 ×2**
   同一 db 两账号全绿；`persistence_check` **183 条**全绿（含新增 phase 47）。
-* `vertical_slice` 第 32 节新增 10 条断言：
+* `vertical_slice` 第 32 节共 13 条断言（本条修复追加 3 条：道具耗空 delete_notify、
+  免费/付费精灵抽 `sc_ger_new_list` 推送）：
   1. `cs_box_shop_info` 三卡顺序/价格 (`24001/24002/24100`, 400/4000)
   2. `cs_box_get_spirit_equip_count` 九个数
   3. `cs_box_free_info` 初始 `[0,0,0,0,0,0,5,1]`
@@ -194,18 +201,33 @@ count × { u8 type, u32 value }
 * `persistence_check` phase 47：
   * 免费计数 `[0..]->[1,1,1,0,1,0,5,1]` 跨 SIGKILL；
   * 两次免费精灵抽让 `ger` 数 +2 跨 SIGKILL；
-  * 邮件发放 20039 后付费训练师装备物品抽扣 1 个能量陀螺、奖励装备入包并跨 SIGKILL。
+  * 邮件发放 20039 后付费训练师装备物品抽扣 1 个能量陀螺、奖励装备入包并跨 SIGKILL；
+  * 二次付费抽把货币栈从 1 耗到 0 后，`bag` 该栈为 0、重启后仍为 0（旧行不复活）。
 * 协议级实测记录见 `NEXT_STEP.md` 2026-12-17 扭蛋/宝箱商店条目。
 
 ## 6. 遗留
 
-1. **真机 L2**：当前只有协议级断言；需用 `tools/frida_box_shop_result.py` 或主城
-   `扭蛋` 原面板在连真服务端时点三卡与免费按钮验证 UI。
+1. **真机 A1 已完成（2026-12-17）**：主城 `(428,970)` 打开原 `PM_LayerNewEgg` →
+   三卡 24001/24002/24100、400/4000、免费次数展示 → 精灵球单抽/十连、物品与钻石
+   免费、卡2/3 免费与付费、结果弹窗与顶栏/背包即时刷新全部真机通过；服务端重启 +
+   客户端冷启动后免费计数与抽到的精灵/装备保留。证据：
+   `artifacts/egg_panel_20261217.png`（三卡面板）、`egg_single_card_20261217.png`
+   （单抽「恭喜主人获得」）、`egg_item_ten_popup_20261217.png`（十连弹窗）、
+   `egg_item_drained_20261217.png`（精灵球 11→10→0 后顶栏/背包）、
+   `egg_diamond_ten_popup_20261217.png`（钻石十连）、
+   `egg_final_restart_tab{0,1,2}_20261217.png`（重启后三 tab 免费计数保持）、
+   `bag_after_delete_notify_20261217.png`（0x297b 清空后无幽灵行）、
+   `bag_spirits_after_restart_20261217.png`（重启后精灵保留）、
+   `bag_spirits_after_pull_20261217.png`（0x28ea 推送后背包 51→52 带「新」）、
+   `bag_trainer_equip_20261217.png`（抽到的装备可见）。
+   服务端日志关键行：`box shop role=1 box=24001 mode=0 draws=1 ... reward_type0=7`、
+   `box free role=1 id=...`、`[net] session 1 pre-push cmd=0x297b out=10B`、
+   `[net] session 1 pre-push cmd=0x28ea out=88B`；DB 终态见 `NEXT_STEP.md` 2026-12-17
+   A1 条目。本轮修掉的三个状态同步缺陷见 §4.1。
 2. **剩余命令**：`cs_box_item` 0x2EE1、`cs_box_item_multi` 0x2EED、`cs_box_shopboxdtl`
    0x2EF4（`TK_ShopBoxTemplete` 下有反编译参考）。
 3. **原版概率**：已复查客户端全部 1033 张表与 APK 资产，无扭蛋概率表；客户端的
    概率公示面板（`PM_RateManager`：`0x5B69/0x5B6C/0x5B70`）也是从服务端收
    `u16 probability` 万分比，故没有官方服/历史抓包/服务端配置时无法还原精确值。
    未来拿到旧配置再替换 `BoxStarForDraw` 权重即可，协议不变。
-4. **入口**：主城扭蛋按钮真机已能打开面板（Q1），但 `PM_LayerNewEgg` 点抽的完整
-   闭环还需在连接真服务端时复验。
+4. **入口**：主城扭蛋入口与 `PM_LayerNewEgg` 原面板闭环均已真机确认。

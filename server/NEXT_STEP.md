@@ -10015,3 +10015,60 @@ status 3（同轮去重一行重复赋值 `reward.spirit = true`）。
 （`PM_NodeRateItemUnit::onResetWnd` 按 `prob*0.01` 显示百分比）和 `u8` 类型
 （1 道具 / 其它精灵）。主城 `PM_NodeRateEntrance` 只是请求按钮。
 没有官方服、历史抓包或老服务端配置时无法恢复原版精确概率；当前只能保留自建权重。
+
+
+## 2026-12-17 A1 扭蛋面板真实闭环（ARM64 清单第 1 项）
+
+**结论**：主城 `(428,970)` 原入口打开 `PM_LayerNewEgg`，全程连真服务端（12381，
+新二进制）通过原面板点击完成三卡、免费次数、物品/钻石单抽/十连、结果弹窗、顶栏/
+背包即时刷新与重启保留；`ARM64_CHECKLIST.md` A1 已勾掉。
+
+**真机验收步骤与证据**：
+
+1. **面板与免费次数**：主城 tap `(428,970)` 打开 `PM_LayerNewEgg`，客户端实发
+   `0x2EE7/0x2EEF/0x2EEB`；节点树三 tab 在 `(202,450)/(540,450)/(878,450)`，三卡
+   `24001/24002/24100` 与 `400/4000` 价格、免费次数 `[0,0,0,0,0,0,5,1]` 正常展示
+   （`artifacts/egg_panel_20261217.png`）。
+2. **单抽/免费/入包**：点卡1 精灵球单抽 `(918,1019)`（原按钮 `(920,1040)`）播放
+   原动画并弹 `PM_LayerCardBoxShow`「恭喜主人获得」`(540,2034)`，精灵入包
+   （`artifacts/egg_single_card_20261217.png`，当次如闪电鸟 exp 14097）。物品免费抽
+   5 次把 `role_daily` key8 推至 5，第 6 次 status 2；钻石免费（id=11）key9=1，
+   reward type 7。
+3. **付费物品抽与顶栏刷新**：用测试邮件（`frida_module_host.py --module mail
+   --fire f004:f005:...` 造邮件、`--fire 2c8e:2c8f:<mailId u64 hex>` 领取）给 role 1
+   补 20001 ×11；卡1 物品单抽 11→10、十连 10→0，顶栏道具位当场 0、十连弹出 10 只
+   精灵（`artifacts/egg_item_ten_popup_20261217.png`、
+   `artifacts/egg_item_drained_20261217.png`）。
+4. **三卡与钻石抽**：卡1 钻石单抽 mode=1 扣 400（18082→17682，同步累加
+   `role_daily` key2=kDailySpendDiamond 为 400）、十连 mode=2 扣 4000；卡2 免费
+   （id=12，key11=1）与付费单抽（box=24002 mode=1 扣 400）；卡3 免费（id=110，
+   key13=1）与付费单抽（box=24100 mode=1 扣 400）；卡1 最后钻石十连 12882→8882 并弹
+   10 只精灵（`artifacts/egg_diamond_ten_popup_20261217.png`）。
+5. **重启保留**：`pkill -f "pkq-server --port 12381"` + 当前二进制重启 + 客户端冷启动
+   （`m5_launch.sh` M5 PASS）后打开原面板：tab0/1/2 免费计数保持（物品免费 5 次 /
+   钻石免费已用，见 `artifacts/egg_final_restart_tab{0,1,2}_20261217.png`）；DB
+   `ger` 50 条、item 15618/15714/16623/16716 各 1 保留；背包精灵页显示 50 只
+   （`artifacts/bag_spirits_after_restart_20261217.png`），装备页可见粒子手套/精灵王
+   手表（`artifacts/bag_trainer_equip_20261217.png`）。
+6. **修复回归**：补 1 个精灵球单抽耗到 0，日志出现
+   `[net] session 1 pre-push cmd=0x297b out=10B`、`pre-push cmd=0x28ea out=88B`；
+   面板顶栏即时 0、背包道具页无 x0 幽灵行（`artifacts/bag_after_delete_notify_20261217.png`）；
+   打开背包精灵页显示 51→52 且新抽到的精灵带「新」标（`artifacts/bag_spirits_after_pull_20261217.png`）。
+
+**本轮修复**：
+
+- `Repository::SaveItems`：先删 role 已不存在的 `item_id` 行再 upsert，避免栈耗到 0
+  后重启被 `LoadItems` 复活。
+- 道具耗空改发 `0x297b sc_item_delete_notify`（`ItemManager::sc_item_delete_notify
+  @0x1dadd68` → `removeItemByUID`），不再发 `0x2976` 造成零计数幽灵行。
+- 新增 `World::QueueStatePush(..., pre_push)` 与 `PushGersNew`：0x2976/0x297b/0x2975/
+  0x27c3/0x4e8c/0x28ea 都在回包前入队，回包触发面板重绘时客户端状态已更新；新精灵走
+  `0x28ea sc_ger_new_list`（`u16 count + count × (u64 uid + 31 字段)`）。
+- 测试：`vertical_slice` 第 32 节新增 3 条断言（共 13 条）→ **269 ×2** 全绿；
+  `persistence_check` phase 47 加二次付费训练师装备抽把栈耗到 0 且跨 SIGKILL 仍 0
+  （**183** 全绿）；build / `--self-test` / ctest 全绿。
+
+**终态数据（`data/pkq.db`）**：role 1 `vsh11106` diamond 8882 / gold 2614741 /
+`ger` 52 / item 15618、15714、16623、16716 各 1（20001 无行）/ `role_daily`
+day 20261217 key2=9200、key8=5、key9=1、key11=1、key13=1；测试邮件 17/18 已领取删净。
+

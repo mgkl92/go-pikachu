@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **266 ×2** /
-> `persistence_check` **183**；schema **v35**；最近提交 `69d1353`。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **269 ×2** /
+> `persistence_check` **183**；schema **v35**；最近提交 `bafef32`。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -17,13 +17,26 @@
 
 ### A0 扭蛋 / 宝箱商店
 
-- [ ] **A1 扭蛋面板真实闭环**（`M27_GACHA.md`）
-  - 入口：主城 `(428,970)` → `PM_LayerNewEgg`；精灵球「购买1次」`(920,1040)`。
-  - 确认：三卡顺序 `24001/24002/24100`、价格 `400/4000`、免费按钮次数
-    `[0,0,0,0,0,0,5,1]`、物品抽/钻石抽/十连、结果弹窗动画、货币/道具顶栏即时刷新。
-  - 当前证据：只用 `frida_box_shop_result.py` 注入过 `0x2EE4` 验证弹窗渲染；
-    协议断言在 vs 第 32 节 / pc phase 47，**未连真服务端点原面板**。
-  - 工具：`tools/frida_box_shop_result.py`、`tools/frida_ui_text.py --nodes`、
+- [x] **A1 扭蛋面板真实闭环**（`M27_GACHA.md` §6，2026-12-17 真机验收）
+  - 入口：主城 `(428,970)` → 原 `PM_LayerNewEgg`（客户端实发 `0x2EE7/0x2EEF/0x2EEB`）。
+  - 确认：三卡顺序 `24001/24002/24100`、价格 `400/4000`、免费次数
+    `[0,0,0,0,0,0,5,1]`；点精灵球单抽 `(918,1019)` 走原动画与
+    `PM_LayerCardBoxShow`「恭喜主人获得」并收精灵入包；物品免费 5 次、钻石免费 1 次、
+    物品单抽/十连（精灵球 11→10→0）、钻石单抽/十连（扣 400/4000）、卡2/3 免费与付费
+    （24002/24100）均打通；货币/道具顶栏与背包即时刷新。
+  - 持久化：服务端重启 + 客户端冷启动后三 tab 免费计数保持（物品免费 5、钻石免费已用），
+    抽到的精灵与装备保留（`ger` 50→52、item 15618/15714/16623/16716 各 1）。
+  - 本轮修复并真机复验：`SaveItems` 删除归零行（重启不复活）；道具栈耗空发
+    `0x297b sc_item_delete_notify`（顶栏/背包不再留零计数幽灵行）；抽到精灵推
+    `0x28ea sc_ger_new_list`（背包精灵 51→52 且带「新」标记）；`0x2976/0x297b/0x27c3/0x4e8c`
+    改为回包前 pre-push（面板当场重绘）。
+  - 证据截图：`artifacts/egg_panel_20261217.png`、`egg_single_card_20261217.png`、
+    `egg_item_ten_popup_20261217.png`、`egg_item_drained_20261217.png`、
+    `egg_diamond_ten_popup_20261217.png`、`egg_final_restart_tab{0,1,2}_20261217.png`、
+    `bag_after_delete_notify_20261217.png`、`bag_spirits_after_restart_20261217.png`、
+    `bag_spirits_after_pull_20261217.png`、`bag_trainer_equip_20261217.png`；
+    服务端日志见 `NEXT_STEP.md` 2026-12-17 A1 条目。
+  - 工具：`tools/frida_ui_text.py --nodes`、`tools/frida_module_host.py`、
     `tools/coords.json`。
 
 ### A1 副本 / 战斗链

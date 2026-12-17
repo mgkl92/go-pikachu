@@ -10,15 +10,20 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-17）**：**M27 扭蛋 / 宝箱商店切片 1 已落地**（`M27_GACHA.md`）：
-`TK_ShopManager` 五条命令 `0x2EE3 / 0x2EE7 / 0x2EEB / 0x2EEF / 0x2EF1` 已从桩换真
-handler（三卡价格 / 九个数 / 八字节免费计数 / 免费抽 / 付费物品与钻石单十连）；
+**最新（2026-12-17）**：**ARM64 清单 A1 扭蛋面板真实闭环已验**（`M27_GACHA.md` §6）：
+主城 `(428,970)` 原入口打开 `PM_LayerNewEgg`，三卡 `24001/24002/24100` 与
+`400/4000`、免费次数展示/使用、物品与钻石单抽/十连、结果弹窗、顶栏与背包即时刷新
+全部真机通过；服务端重启 + 客户端冷启动后免费计数与抽到的精灵/装备保留。顺带修了
+三个状态同步缺陷：`SaveItems` 删除归零行（重启不复活）、道具耗空发 `0x297b
+sc_item_delete_notify`（不留零计数幽灵行）、抽到精灵推 `0x28ea sc_ger_new_list`
+（背包当场 51→52 且带「新」标记）；`0x2976/0x297b/0x27c3/0x4e8c` 改为回包前 pre-push。
+基线：build / `--self-test` / ctest 全绿，`vertical_slice` **269 ×2**（第 32 节 13 条）、
+`persistence_check` **183**（phase 47 加二次付费抽到 0 跨重启仍为 0）。
+M27 切片 1 五条命令 `0x2EE3/0x2EE7/0x2EEB/0x2EEF/0x2EF1` 已从桩换真 handler；
 `xml/shop/box` + `xml/item/item` 载入 `Catalog`；免费计数复用 `role_daily` key 8..13
-（**无 schema 变更，仍 v35**）。断言：vs 第 32 节新增 10 条 → **266 ×2**；persistence
-新增 phase 47 一条 → **183**；build / self-test / ctest 全绿。`sc_ger_detail` 已对齐
-70 字节真实属性帧；`cs_battle_info` 第二字段已改 chapterId；新增 `stub_report.py`。
-真机 Q1（扭蛋结果弹窗）/ Q2（章节→副本→真战斗→结算）已在本地 arm64 AVD 打通（Q2
-靠 `tools/frida_open_chapter.py` 直开原面板）。当前协议实现 **128 / 1254** 条带命令号。
+（**无 schema 变更，仍 v35**）。`sc_ger_detail` 已对齐 70 字节真实属性帧；
+`cs_battle_info` 第二字段已改 chapterId；新增 `stub_report.py`。
+当前协议实现 **128 / 1254** 条带命令号。
 
 **M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）；
 **M9（经济系统）切片 1–2 已落地**（买体力、商店购买，规格见 `M9_ECONOMY.md`）；
@@ -545,16 +550,16 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。第一刀 = **A1 扭蛋面板真实闭环**。
+调整不占真机。**A1 已完成（2026-12-17）**，下一刀 = **A2 副本扫荡**（`ARM64_CHECKLIST.md`
+A1 副本/战斗链；A3/A4 星级宝箱与 Boss 宝箱顺次）。
 
-**2026-12-17 扭蛋商店切片 1 收尾（M27）**：五条命令
-`0x2EE3/0x2EE7/0x2EEB/0x2EEF/0x2EF1` 落地，规格 `M27_GACHA.md`；免费计数在
-`role_daily` 8..13，奖池按层/星级自建权重（客户端无原概率表）。基线 **vs 266 ×2 /
-pc 183**。下一步：① 真机连真服务端用原 `PM_LayerNewEgg` 面板点三卡与免费按钮做 L2
-（主城入口 `(428,970)`、精灵球「购买1次」`(920,1040)`，工具
-`tools/frida_box_shop_result.py`）；② 补 `cs_box_item 0x2EE1` /
-`cs_box_item_multi 0x2EED` / `cs_box_shopboxdtl 0x2EF4`；③ 按 `stub_report.py` 命中表
-继续挑桩（`0x2D51` 5 次 / `0x608E` 5 次 / `0x348B` 4 次等）。
+**2026-12-17 A1 扭蛋真机闭环收尾（M27）**：五条命令
+`0x2EE3/0x2EE7/0x2EEB/0x2EEF/0x2EF1` 落地并完成原面板真机验收，规格 `M27_GACHA.md`
+§6；免费计数在 `role_daily` 8..13，奖池按层/星级自建权重（客户端无原概率表）。
+基线 **vs 269 ×2 / pc 183**。下一步：① 按清单推进 A2 副本扫荡 → A3/A4 宝箱；
+② 之后补 M27 剩余三条 `cs_box_item 0x2EE1` / `cs_box_item_multi 0x2EED` /
+`cs_box_shopboxdtl 0x2EF4`；③ 按 `stub_report.py` 命中表继续挑桩
+（`0x2D51` 5 次 / `0x608E` 5 次 / `0x348B` 4 次等）。
 
 **2026-12-17 续（不依赖 ARM64 的推进）**：`sc_ger_detail` 0x28B1 已改成真实属性帧
 （`GerProto::attributes` 解析 `xml/general` 的 `<Atrributes>`；vs 第 5 步校验 70/70
@@ -1522,12 +1527,17 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-17 M27 扭蛋商店，提交 `411186f`）**：`catalog.hpp/cpp`、
-`world.hpp/cpp`、`tools/vertical_slice.py`、`tools/persistence_check.py`、`M27_GACHA.md`、
-`HANDOFF_NEXT.md`、`NEXT_STEP.md` 已入 `main`，工作区干净。本地 arm64 AVD 保持在线
-可用，服务端 12381 旧进程仍跑旧二进制（验证新代码先
-`pkill -f "pkq-server --port 12381"`）；临时端口 12384 的验证服务端已停。
-schema **v35**，`data/pkq.db` 未重置。
+**本轮（2026-12-17 A1 扭蛋真机闭环，提交 `bafef32`）**：`include/pkq/world.hpp`、
+`src/world.cpp`、`src/repository.cpp`、`tools/vertical_slice.py`、
+`tools/persistence_check.py`、`ARM64_CHECKLIST.md`、`M27_GACHA.md`、`HANDOFF_NEXT.md`、
+`NEXT_STEP.md` + `artifacts/*_20261217.png` 已入 `main`，工作区干净。本地 arm64 AVD
+`pkq` 在线、frida-server 在线，客户端当前停在背包「精灵」页（精灵(52)）；服务端 12381
+**已用当前 build 重启**（含 `bafef32`，`./build/pkq-server --port 12381 --http-ports
+80,11010,12380 --advertise-ip 127.0.0.1 --db data/pkq.db`）；临时端口 12384 的验证
+服务端已停；`data/pkq.db` 因真机验收改动但未重置：role 1 `vsh11106` diamond 8882 /
+gold 2614741 / `ger` 52 条 / item 15618、15714、16623、16716 各 1（20001 无行）/
+`role_daily` day 20261217 key 2=9200、8=5、9=1、11=1、13=1；验收用测试邮件（17/18）
+已领取删净，原 4 封邮件保留。schema **v35**。
 
 **工作区干净**：M16 任务切片 1–5（`9a166d1` / `dcba87e` / `b53ab93` / `eda89c7` /
 `e5b440c`）、图鉴侦察（`8650930` / `5866bdf`）、图鉴切片 2（`b9a8906`）都已入 `main`，
