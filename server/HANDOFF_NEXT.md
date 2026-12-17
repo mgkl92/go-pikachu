@@ -10,17 +10,20 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-17）**：**ARM64 清单 A2 副本扫荡真机闭环已验**（`M8_DUNGEONS.md`）：
-`frida_open_chapter.py` 直开原章节岛 → `PM_LayerDungeonUnit` → 阿柏蛇详情 → `扫荡`
-`(346,1454)` → 确认后走真 `0x27E6 → 0x27E7`，`TK_LayerSweep` 弹出「扫荡完成」并显示
-`训练师经验*12 / 金币*12`，顶栏体力 120→119 即时刷新、金币 +12，剩余次数
-29/30→28/30→27/30，服务端重启 + 冷启动后 27/30 与 119/120 保持。顺带修了两个帧缺陷：
-`p_reward` 补上客户端必读的第三张 `p_ger_view` 列表（sweep 与 `sc_fight_reward` 同修），
-扫荡回包 `u8` 改为每日次数扣减 1（不是体力），金币/体力改为回包前 pre-push。
-断言作 vs 第 10i 加 1 条 → **270 ×2** / pc **183** 全绿。
-**A1 扭蛋面板真实闭环同日已验并保留**（`M27_GACHA.md` §6）：原面板三卡/免费/单十连/
-弹窗/重启保留，修掉 `SaveItems` 归零复活、`0x297b` 幽灵行、`0x28ea` 精灵入包推送与
-回包前 pre-push。当前协议实现 **128 / 1254** 条带命令号。
+**最新（2026-12-17）**：**ARM64 清单 A3 星级宝箱真机闭环已验**（`M8_DUNGEONS.md`）：
+`PM_LayerDungeonUnit` 底部 `PM_NodeChapterReward` 宝箱 `(969,2063)` → 原预览
+「6星关卡宝箱」→ 点「领取」左半 `(440,1381)` 发 `0x27e9` → `0x27ea out=36B`，
+回包前 pre-push `0x2975/0x277d/0x277f/0x27c3`，四条获得提示飘出、宝箱图标当场变灰
+空箱、顶栏钻石 8882→8982；再点按钮为禁用「已领取」且不重发请求；重启服务端 + 冷启动
+后宝箱仍空箱、点开仍「已领取」。顺带修了两个帧缺陷：0x27EA 改为真实格式
+`u8 status + u16 领后 rewardState + u16 行数 + 行数 × p_reward_info2`（旧回包漏行数、
+把 chapterId 当 echo），`cs_battle_info` 末尾 `starRewarded` 改为持久化位图（旧硬编码
+0，冷启动图标复原）。断言作 vs 10d 加 1 条、pc 阶段 5 加强 → **vs 271 ×2 / pc 183**。
+**A2 副本扫荡真机闭环同日已验并保留**：原 `PM_LayerDungeonUnit` 扫荡 3★ 30001 扣体力/
+次数、奖励与重启保持，修 `p_reward` 第三张 `p_ger_view` 列表、次数扣减语义与
+pre-push。**A1 扭蛋面板真实闭环同日已验并保留**：原面板三卡/免费/单十连/弹窗/重启
+保留，修 `SaveItems` 归零复活、`0x297b` 幽灵行、`0x28ea` 精灵入包推送与回包前
+pre-push。当前协议实现 **128 / 1254** 条带命令号。
 
 **M7 已收口，M8（副本与章节链）切片 1–11 已落地**（规格见 `M8_DUNGEONS.md`）；
 **M9（经济系统）切片 1–2 已落地**（买体力、商店购买，规格见 `M9_ECONOMY.md`）；
@@ -547,22 +550,27 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1 / A2 已完成（2026-12-17）**，下一刀 = **A3 星级宝箱**
-（`cs_battle_star_reward 0x27E9 → 0x27EA`，`ARM64_CHECKLIST.md` A1 副本/战斗链；
-A4 Boss 宝箱、A5 下一章解锁顺次）。
+调整不占真机。**A1 / A2 / A3 已完成（2026-12-17）**，下一刀 = **A4 章节 Boss 宝箱**
+（`cs_battle_obtain_boss_reward 0x27F1 → 0x27F2`，`ARM64_CHECKLIST.md` A1 副本/战斗链；
+A5 下一章解锁顺次）。
+
+**2026-12-17 A3 星级宝箱真机闭环收尾**：`cs_battle_star_reward 0x27E9 → 0x27EA`
+原面板验收通过（`M8_DUNGEONS.md`）；修复 0x27EA 领后位图/行数帧布局、
+`cs_battle_info` 的 `starRewarded` 硬编码 0、道具/货币 pre-push；基线 **vs 271 ×2 /
+pc 183**。下一步：① 按清单推进 A4 Boss 宝箱 → A5 下一章解锁 → A6 真战斗动作流；
+② A7 主城 303 入口仍欠，A4/A5 真机继续用 `frida_open_chapter.py` 直开原章节岛；
+③ 之后补 M27 剩余三条 `cs_box_item 0x2EE1` / `cs_box_item_multi 0x2EED` /
+`cs_box_shopboxdtl 0x2EF4`；④ 按 `stub_report.py` 命中表继续挑桩（`0x2D51` 5 次 /
+`0x608E` 5 次 / `0x348B` 4 次等）。
 
 **2026-12-17 A2 副本扫荡真机闭环收尾**：`cs_battle_dungeon_raids 0x27E6 → 0x27E7`
 原面板验收通过（`M8_DUNGEONS.md`）；修复 `p_reward` 第三张 `p_ger_view` 列表、回包
-`u8` 次数扣减语义与金币/体力 pre-push；基线 **vs 270 ×2 / pc 183**。下一步：
-① 按清单推进 A3 星级宝箱 → A4 Boss 宝箱 → A5 下一章解锁；② A7 主城 303 入口仍欠，
-A2/A3/A4 真机继续用 `frida_open_chapter.py` 直开原章节岛；③ 之后补 M27 剩余三条
-`cs_box_item 0x2EE1` / `cs_box_item_multi 0x2EED` / `cs_box_shopboxdtl 0x2EF4`；
-④ 按 `stub_report.py` 命中表继续挑桩（`0x2D51` 5 次 / `0x608E` 5 次 / `0x348B` 4 次等）。
+`u8` 次数扣减语义与金币/体力 pre-push；当时基线 **vs 270 ×2 / pc 183**。
 
 **2026-12-17 A1 扭蛋真机闭环收尾（M27）**：五条命令
 `0x2EE3/0x2EE7/0x2EEB/0x2EEF/0x2EF1` 落地并完成原面板真机验收，规格 `M27_GACHA.md`
 §6；免费计数在 `role_daily` 8..13，奖池按层/星级自建权重（客户端无原概率表）。
-收尾时基线 **vs 269 ×2 / pc 183**（A2 后现为 270 ×2）。
+收尾时基线 **vs 269 ×2 / pc 183**（A3 后现为 271 ×2）。
 
 **2026-12-17 续（不依赖 ARM64 的推进）**：`sc_ger_detail` 0x28B1 已改成真实属性帧
 （`GerProto::attributes` 解析 `xml/general` 的 `<Atrributes>`；vs 第 5 步校验 70/70
@@ -1530,16 +1538,18 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-17 A2 副本扫荡真机闭环，提交 `81a6e0c`）**：`include/pkq/world.hpp`、
-`src/world.cpp`、`tools/vertical_slice.py`、`ARM64_CHECKLIST.md`、`M8_DUNGEONS.md`、
-`HANDOFF_NEXT.md`、`NEXT_STEP.md` + `artifacts/dungeon_sweep_*_20261217.png` 已入
-`main`，工作区干净。本地 arm64 AVD `pkq` 在线、frida-server 在线；服务端 12381 已用
-当前 build 重启（含 `81a6e0c`）；客户端停在 `PM_LayerDungeonUnit` → 阿柏蛇详情
-（27/30、119/120）；临时端口 12384 的验证服务端已停。`data/pkq.db` 因真机验收改动但
-未重置：role 1 `vsh11106` level 50 / energy 119 / gold 2614765 / diamond 8882 /
-`ger` 52 条 / item 15618、15714、16623、16716 各 1（20001 无行）/
-`dungeon_attempt` 30001 day 20261217 used=3 reset=0 / `role_daily` day 20261217
-key 2=9200、8=5、9=1、11=1、13=1；验收用测试邮件已领取删净。schema **v35**。
+**本轮（2026-12-17 A3 星级宝箱真机闭环，提交 `196feac`）**：`include/pkq/world.hpp`、
+`src/world.cpp`、`tools/vertical_slice.py`、`tools/persistence_check.py`、
+`ARM64_CHECKLIST.md`、`M8_DUNGEONS.md`、`HANDOFF_NEXT.md`、`NEXT_STEP.md` +
+`artifacts/star_box_*_20261217.png` 已入 `main`，工作区干净。本地 arm64 AVD `pkq`
+在线、frida-server 在线；服务端 12381 已用当前 build 重启（含 `196feac`）；客户端停在
+`PM_LayerDungeonUnit`（章节 1001 宝箱已领，底部空箱、顶栏 `2.62百万 / 8982`）；
+临时 12384 / a3check 验证服务端已停。`data/pkq.db` 因真机验收改动但未重置：role 1
+`vsh11106` level 50 / energy 120 / gold 2624765 / diamond 8982 / badge 1920 /
+`ger` 52 条 / item 20002=3 且 15618、15714、16623、16716 各 1（20001 无行）/
+`chapter_reward(1,1001,claimed=1,boss_claimed=0)` / `dungeon_attempt` 30001 day
+20261217 used=3 reset=0 / `role_daily` day 20261217 key 2=9200、8=5、9=1、11=1、
+13=1；验收用测试邮件已领取删净。schema **v35**。
 
 **工作区干净**：M16 任务切片 1–5（`9a166d1` / `dcba87e` / `b53ab93` / `eda89c7` /
 `e5b440c`）、图鉴侦察（`8650930` / `5866bdf`）、图鉴切片 2（`b9a8906`）都已入 `main`，

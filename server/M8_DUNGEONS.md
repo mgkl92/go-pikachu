@@ -56,19 +56,29 @@ status 0/1 包体，属于 M9）。
 命令号 **0x27E9**（`PM_ChapterInterface::cs_battle_star_reward @0x12100d0` 写
 `u8 0 + u16 0x27E9 + u16 chapterId + u16 box`；`onToGetReward @0x1965848` 是发送点，
 chapterId 取 `PM_ChapterData+0x18`，box 取 `PM_NodeChapterReward+0x252`，由
-`on1/2/3Click` 分别置 1/2/3）。应答 0x27EA
-（`sc_battle_star_reward @0x12101cc`）：`u8 status`，`1` = 成功，后接
-`u16`（回显，客户端读而不用）+ `p_reward_info2`：
+`on1/2/3Click` 分别置 1/2/3）。应答 0x27EA 由当前注册的
+`PM_LayerDungeonUnit::onServerMsgRecv case 0x27ea @0x159e85c` 处理（不是未挂到
+0x27ea 的 `PM_ChapterInterface::sc_battle_star_reward @0x12101cc`）：`u8 status`，
+`1` = 成功，后接 `u16 rewardState`（**领后完整位图**，客户端
+`PM_BattleInfo::setStarRewarded` 并用它刷新宝箱图标）+ `u16 n` + `n × p_reward_info2`：
 
 ```
-u32 coin, u32 roleExp, u32 gerExp, u32 gold, u32 reputation   // setter 证实顺序
-u16 n, n × {u16 itemTypeID, u16 itemLevel, u8 itemRank, u16 itemNum}
-u16 m, m × p_ger_view
+u8  status
+u16 rewardState                                   // bit0/1/2 = box1/2/3 已领
+u16 n                                             // 下面 p_reward_info2 的条数
+n × p_reward_info2 {
+  u32 coin, u32 roleExp, u32 gerExp, u32 gold, u32 reputation   // setter 证实顺序
+  u16 itemCount, itemCount × {u16 itemTypeID, u16 itemLevel, u8 itemRank, u16 itemNum}
+  u16 gerCount,  gerCount × {u16 typeID, u16 level, u16 star}
+}
 ```
 
-`pItemView::read @0x1e9cab4` 填 +0x18/+0x1a/+0x1c/+0x1e，setter 分别是
-`setItemTypeID` / `setItemLevel` / `setItemRank` / `setItemNum`——**数量是最后一个
-u16**，不是第二个。非 1 的 status 会变成文本 id `19997290 + status`。
+旧实现把第二个 u16 当 chapterId 回显并直接跟 `p_reward_info2`、漏了 `u16 n`——真机
+客户端会把第一个 u32 的低 16 位当成行数读取。`cs_battle_info` 末尾的 `starRewarded`
+也必须回持久化位图（旧硬编码 0，冷启动后宝箱图标复原）。`pItemView::read
+@0x1e9cab4` 填 +0x18/+0x1a/+0x1c/+0x1e，setter 分别是 `setItemTypeID` /
+`setItemLevel` / `setItemRank` / `setItemNum`——**数量是最后一个 u16**，不是第二个。
+非 1 的 status 会变成文本 id `19997290 + status`。
 
 宝箱门槛（`PM_NodeChapterReward::on1/2/3Click @0x1965a00/0x1965c78/0x1966108`，
 `max = 3 × totalDungeon`，来自 `onResetWnd` 的 `totalDungeon * 3`）：
@@ -354,18 +364,24 @@ PRIMARY KEY(role_id, chapter_id))`，`claimed` 就是发给客户端的位图。
 
 **应答**：`cs_battle_star_reward` 校验章存在、`box <= reward_ids.size()`、
 `totalScore >= box * 副本数`、bit 未置位；通过后发 20007 → `role.gold`、
-20008 → `role.diamond`（同时进 `p_reward_info2` 的 `coin` / `gold` 字段），其余进
-背包并进 item 列表；最后 `SaveRole` 再回包。拒绝一律回 `status 2`。
+20008 → `role.diamond`（同时进 `p_reward_info2` 的 `coin` / `gold` 字段）、
+20006 → `role.badge`（`reputation` 字段），其余进背包并进 item 列表；道具/货币在
+回包前 pre-push（`0x2975/0x277d/0x277f/0x27c3`），应答写
+`u8 1 + u16 领后位图 + u16 1 + p_reward_info2`，最后 `SaveRole` 再回包。拒绝一律回
+`status 2`。`cs_battle_info` 的 `starRewarded` 回
+`role->ChapterRewardState(chapter_id)`，这样新开会话/冷启动也按已领状态画宝箱。
 
 **断言**：
 
-- `vertical_slice` 第 10d 步：清完第 1 章（6 星）后领 box1 → `status 1`、
-  `coin=10000`、`gold=100`、items `[(20006,0,0,100), (20002,0,0,3)]`；金币
-  +10000、钻石 +100、背包多出徽章和装备神石；`sc_battle_progress` 的
-  `rewardState` 变 1；再领一次回 2 且金币不变；第 1 章 box2（没有这个箱子）和
+- `vertical_slice` 第 10d 步：清完第 1 章（6 星）后领 box1 → `status 1`、领后
+  `rewardState=1`、行数 `1`、`coin=10000`、`gold=100`、`reputation=100`、
+  items `[(20002,0,0,3)]` 且整帧消费完；金币 +10000、钻石 +100、徽章 +100、背包
+  多出装备神石；`sc_battle_progress` 的 `rewardState` 变 1；`cs_battle_info` 的
+  `starRewarded` 变 1；再领一次回 2 且金币不变；第 1 章 box2（没有这个箱子）和
   第 2 章 box1（0 星）都回 2。
-- `persistence_check` 阶段 5：领奖后重启，`rewardState`、金币、钻石、背包逐项不变，
-  重启后再领仍回 2；阶段 6 的 v1 旧库升到 `user_version = 6`。
+- `persistence_check` 阶段 5：领奖后重启，`rewardState`、`cs_battle_info` 的
+  `starRewarded`、金币、钻石、背包逐项不变，重启后再领仍回 2；阶段 6 的 v1 旧库
+  升到 `user_version = 6`。
 
 ---
 
@@ -569,7 +585,7 @@ u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 服务端遥测
 | 3 | 跳过前置直接打后面的副本 | 服务端回 `status 4`，客户端弹「还不能挑战」 | ✅ 第 6b 步（真机提示未看） |
 | 4 | 满星第 1 章 | perfect 列表出现 30001/30002，`totalScore` 对得上，重启后仍在 | ✅ 第 10b/10c 步 + `persistence_check` 阶段 5 |
 | 5 | 章节链跨章 | 清完 1001 后 1002 作为下一章出现 | ✅ 第 10c 步 |
-| 6 | 领星级宝箱 | 金币/钻石/背包道具到账，`rewardState` 变位，重领与条件不足都拒绝 | ✅ 第 10d 步 + 阶段 5 |
+| 6 | 领星级宝箱 | 金币/钻石/背包道具到账，`rewardState` 变位，重领与条件不足都拒绝 | ✅ 第 10d 步 + 阶段 5 + 2026-12-17 真机 A3 |
 | 7 | 领章节 boss 宝箱 | `hasBossReward` 变 1/0，500000 金币与 8 组道具到账，重领拒绝 | ✅ 第 10e 步 + 阶段 5 |
 | 8 | 每日次数用光 | 挑战回 `status 2`、`restTimes = 0`；重置后回满、跨天自动回满 | ✅ 第 10f 步 + 阶段 5b |
 | 9 | 特殊副本列表 | 39 项、预览奖励对得上、`get`/`refresh` 回显、挑战记 rank、重启后仍在 | ✅ 第 10g 步 + 阶段 5b |
@@ -624,6 +640,16 @@ M8 的协议全部实现并有断言，但这台客户端（`fix28` = `fix12` + 
   阿柏蛇 vs 妙蛙种子）→ 胜利结算（3星、训练师经验12、金币12）→ 确定（317,1607）
   回地图：体力 120→119、阿柏蛇 30/30→29/30，无 SIGSEGV。截图
   `artifacts/chapter_battle_victory_20261217.png`。
+- **星级宝箱真机闭环（2026-12-17 A3）**：`PM_LayerDungeonUnit` 底部
+  `PM_NodeChapterReward` 宝箱 `(969,2063)` 出原预览「6星关卡宝箱」（金币*10.00千 /
+  徽章*100 / 钻石*100 / 装备神石*3），点「领取」左半 `(440,1381)` 发 `0x27e9` →
+  `0x27ea out=36B`，回包前 pre-push `0x2975 out=48B` / `0x277d` / `0x277f` / `0x27c3`；
+  屏幕依次飘四条获得提示、宝箱图标当场变灰空箱、顶栏钻石 8882→8982；再点宝箱按钮为
+  禁用「已领取」且不重发请求。修复了 0x27EA 漏 rewardState/行数、`cs_battle_info`
+  硬编码 `starRewarded=0` 两个帧缺陷。重启服务端 + 冷启动后宝箱仍空箱、点开仍
+  「已领取」；截图 `artifacts/star_box_preview_20261217.png` /
+  `star_box_claimed_20261217.png` / `star_box_claimed_again_20261217.png` /
+  `star_box_after_restart_20261217.png`。
 - **仍假的部分**：`sc_fight_request` 仍是 mode 0 空动作流，结算里的伤害排名显示
-  `0 (0%)`（已知缺口）；星级宝箱/下一章解锁仍靠 vs 断言；章节扫荡已由 2026-12-17
-  A2 真机验收补齐（见 `ARM64_CHECKLIST.md` A2 与 `NEXT_STEP.md`）。
+  `0 (0%)`（已知缺口）；下一章解锁仍靠 vs 断言；章节扫荡与星级宝箱已由 2026-12-17
+  A2/A3 真机验收补齐（见 `ARM64_CHECKLIST.md` A2/A3 与 `NEXT_STEP.md`）。

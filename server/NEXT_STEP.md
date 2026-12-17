@@ -10130,3 +10130,63 @@ day 20261217 key2=9200、key8=5、key9=1、key11=1、key13=1；测试邮件 17/1
 **终态数据（`data/pkq.db`）**：role 1 `vsh11106` energy 119 / gold 2614765 /
 diamond 8882 / `dungeon_attempt` 30001 day 20261217 used=3 reset=0；其余 A1 终态不变。
 
+
+## 2026-12-17 A3 星级宝箱真机闭环（ARM64 清单第 3 项）
+
+**结论**：`PM_LayerDungeonUnit` 底部 `PM_NodeChapterReward` 宝箱 → 原预览弹窗 →
+领取 → 原奖励飘字与宝箱图标变灰，走真 `cs_battle_star_reward 0x27E9 → 0x27EA`；
+重领按钮禁用「已领取」且服务端拒绝；服务端重启 + 客户端冷启动后宝箱仍空箱、状态
+保持。`ARM64_CHECKLIST.md` A3 已勾掉。
+
+**开工基线**：build / `--self-test` / ctest 全绿；`vertical_slice` **270 ×2** 同库
+两账号 / `persistence_check` **183 ×2** 全绿（改代码前）。
+
+**真机路径与证据**：
+
+1. `m5_launch.sh` 冷启动 → `frida_open_chapter.py` 直开章节岛 → 点绿岛 `(540,1550)`
+   发 `0x27db in=3B out=24B` 建 `PM_LayerDungeonUnit` → `--close` 摘注入层。底部
+   `PM_NodeChapterReward` 位于 `(969,2063)`（`frida_ui_text --nodes` 可见三项菜单
+   坐标 356/660/969；当前章节 1001 只显示 1 个箱子），点开原预览
+   `artifacts/star_box_preview_20261217.png`：标题「6星关卡宝箱」，奖励
+   金币*10.00千 / 徽章*100 / 钻石*100 / 装备神石*3，按钮「领取」`(540,1381)` 右半被
+   「光球助手」遮住。
+2. 点领取左半 `(440,1381)`：服务端日志
+   `[world] star reward role=1 chapter=1001 box=1 coin=10000 gold=100 items=1`、
+   `cmd=0x27e9 in=4B -> out=36B`，回包前依次
+   `pre-push 0x2975 out=48B` / `0x277d out=16B` / `0x277f out=4B` / `0x27c3 out=4B`。
+   客户端当场飘四条「获得徽章*100 / 获得金币*10000 / 获得钻石*100 /
+   获得装备神石*3」，底部宝箱图标变打开空箱，顶栏钻石 `8882 → 8982`、金币
+   `2.61百万 → 2.62百万`（`artifacts/star_box_claimed_20261217.png`）；DB
+   `chapter_reward(1,1001,claimed=1,boss_claimed=0)`、role
+   `gold=2624765 / diamond=8982 / badge=1920`、`item 20002=3`。
+3. 再点同一宝箱：原预览弹窗按钮显示禁用「已领取」，不重发 `0x27e9`，DB/货币不变
+   （`artifacts/star_box_claimed_again_20261217.png`）；服务端直接重领回 `status 2`
+   仍由 vs 10d「a second claim is refused」断言覆盖。
+4. **重启保留**：`pkill -f "pkq-server --port 12381"` + 新 build 重启 + `m5_launch.sh`
+   冷启动 → 直开章节岛进 `PM_LayerDungeonUnit`：宝箱图标保持打开空箱、顶栏
+   `2.62百万 / 8982`，点开仍「已领取」
+   （`artifacts/star_box_after_restart_20261217.png`）；DB 不变。
+   （首次重启曾发现宝箱图标复原，定位到 `cs_battle_info` 的 `starRewarded` 硬编码 0，
+   修复后二次重启复验通过。）
+
+**本轮修复（`196feac`）**：
+
+- 0x27EA 的真实处理方是 `PM_LayerDungeonUnit::onServerMsgRecv case 0x27ea
+  @0x159e85c`（`PM_ChapterInterface::sc_battle_star_reward @0x12101cc` 未挂到该号）：
+  帧为 `u8 status`，成功时 `u16 领后 rewardState 位图` + `u16 行数` +
+  行数 × `p_reward_info2`；客户端先用位图 `setStarRewarded` 再刷新 `PM_NodeChapterReward`
+  图标。旧服务端回 `status + chapterId` 且漏行数，客户端会把 `coin` 低 16 位当行数。
+  现回 `status 1 + role->ChapterRewardState(chapter_id) + u16 1 + p_reward_info2`。
+- `World::OnBattleInfo` 末尾 `starRewarded` 从硬编码 0 改为
+  `role->ChapterRewardState(chapter->id)`；否则新进 `PM_LayerDungeonUnit` 时
+  `PM_BattleInfo` 被 0 覆盖，刚领的宝箱图标复原。
+- 领取的 `PushItems` / `PushCurrency` 改为回包前 `pre_push=true`
+  （`0x2975` 新堆叠 + `0x277d/0x277f/0x27c3` 货币），顶栏与背包当场刷新。
+- 测试：`vertical_slice` 10d 改读新帧（位图/行数/多块解析 + 整帧消费）并新增
+  `cs_battle_info carries the post-claim starRewarded bitmask` → **271 ×2**；
+  `persistence_check` 阶段 5 重启后加查 `battle_info starRewarded == 1` → 183 不变。
+
+**终态数据（`data/pkq.db`）**：role 1 `vsh11106` energy 120 / gold 2624765 /
+diamond 8982 / badge 1920 / `chapter_reward(1,1001,claimed=1,boss_claimed=0)` /
+item 20002=3；`dungeon_attempt` 30001 used=3 及其余 A1/A2 终态不变。
+

@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **270 ×2** /
-> `persistence_check` **183**；schema **v35**；最近提交 `81a6e0c`。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **271 ×2** /
+> `persistence_check` **183**；schema **v35**；最近提交 `196feac`。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -54,12 +54,34 @@
   - 本轮修复：`p_reward` 补第三张 `p_ger_view` 列表（`onSetReward` / `sc_fight_reward`
     都读 `u16 ger rows`）；扫荡回包 `u8` 是每日次数扣减（客户端从 `leftTime/restTimes`
     减，不是体力），改为发 1；金币/体力改为回包前 pre-push；vs 第 10i 加「帧完整消费」
-    断言 → **270 ×2**。
+    断言（A2 收尾时 270 ×2，A3 后为 **271 ×2**）。
   - 证据截图：`artifacts/dungeon_sweep_confirm_20261217.png`、
     `dungeon_sweep_done_20261217.png`、`dungeon_sweep_after_20261217.png`、
     `dungeon_sweep_after_restart_20261217.png`；日志见 `NEXT_STEP.md` 2026-12-17 A2 条目。
-- [ ] **A3 星级宝箱**：`cs_battle_star_reward 0x27E9`
-  - 章节页宝箱达到门槛后可领、重领拒绝、`rewardState`/图标即时变灰。
+- [x] **A3 星级宝箱**：`cs_battle_star_reward 0x27E9 → 0x27EA`（2026-12-17 真机验收）
+  - 入口：`frida_open_chapter.py` 直开章节岛 → 绿岛 `(540,1550)` →
+    `PM_LayerDungeonUnit` → `--close` 摘注入层；底部 `PM_NodeChapterReward` 宝箱
+    `(969,2063)`（6/6 星，显示「6星关卡宝箱」预览）。
+  - 确认：预览弹窗显示 金币*10.00千 / 徽章*100 / 钻石*100 / 装备神石*3；点「领取」
+    左侧 `(440,1381)`（按钮被光球助手浮标遮住右半边）→ 走真
+    `0x27e9 in=4B -> 0x27ea out=36B`，回包前 pre-push `0x2975 out=48B` /
+    `0x277d` / `0x277f` / `0x27c3`；屏幕依次飘「获得徽章*100 / 获得金币*10000 /
+    获得钻石*100 / 获得装备神石*3」，底部宝箱图标即时变灰（打开空箱），顶栏钻石
+    `8882 → 8982`、金币 `2.61百万 → 2.62百万`；DB `chapter_reward(1,1001,claimed=1)`、
+    `gold=2624765 / diamond=8982 / badge=1920`、`item 20002=3`。
+  - 重领：再点宝箱弹原预览但按钮为禁用「已领取」，不重发 `0x27e9`，DB/货币不变；
+    服务端直接重领回 `status 2` 由 vs 10d「a second claim is refused」断言覆盖。
+  - 重启保留：服务端重启 + 客户端冷启动后重新进入 `PM_LayerDungeonUnit`，宝箱图标
+    保持打开空箱、顶栏 `2.62百万 / 8982` 与 DB 一致；点开仍显示「已领取」。
+  - 本轮修复：0x27EA 真实格式是 `u8 status + u16 领后 rewardState 位图 + u16 行数 +
+    行数 × p_reward_info2`（旧回包把 chapterId 当 echo、漏行数，客户端按乱掉的
+    `PM_LayerDungeonUnit::onServerMsgRecv case 0x27ea` 解析）；`cs_battle_info` 末尾
+    `starRewarded` 改回持久化位图（旧硬编码 0，冷启动图标复原）；道具/货币改回包前
+    pre-push。vs 10d 改解析并加 1 条 `cs_battle_info` 位图断言 → **271 ×2**；pc 阶段 5
+    在重启断言里加 `battle_info starRewarded == 1`（183 不变）。
+  - 证据截图：`artifacts/star_box_preview_20261217.png`、
+    `star_box_claimed_20261217.png`、`star_box_claimed_again_20261217.png`、
+    `star_box_after_restart_20261217.png`；日志见 `NEXT_STEP.md` 2026-12-17 A3 条目。
 - [ ] **A4 章节 Boss 宝箱**：`cs_battle_obtain_boss_reward 0x27F1`
   - 通关 Boss 后红点/领取、金币与 8 组道具到账、重进面板状态保持。
 - [ ] **A5 下一章解锁/切页**
