@@ -535,7 +535,10 @@ PreReadString          0x1129074
 （`GerProto::attributes` 解析 `xml/general` 的 `<Atrributes>`；vs 第 5 步校验 70/70
 字节、第 12 步改从 `cs_ger_info` 读经验）。新增 `tools/stub_report.py`，用服务端
 `[net] ... cmd=0xXXXX` 日志统计客户端实际命中的零值桩（现为 123 条真实现 / 1131 条桩）。
-下一步按命中表逐条补 handler；Q1 扭蛋弹窗 / Q2 冒险真战斗 / 运行时取证仍挂起等 ARM64。
+本地 arm64 AVD 的 `system.img` 已补齐（腾讯镜像，no houdini）并跑通 `m5_launch.sh`：
+`M5 PASS (error get=0)`，客户端在主城、frida-server 在线；本次日志实测 256 请求 /
+215 个不同 cmd / **命中桩 174 条**。下一步按命中表逐条补 handler；Q1 扭蛋弹窗 /
+Q2 冒险真战斗 / 运行时取证仍挂起等原生 ARM64 验收（本机 AVD 已具备重试条件）。
 
 **当前指针（2026-11-15 批 5 切片 5 收尾后）**：批 0–4 全关，**批 5 的四个切片
 （真实竞技场 / 世界聊天含原面板 / 好友送体力 / 飞机赛季排行榜）全部落地**，vs

@@ -9891,6 +9891,12 @@ onlineAttribute 为空。本轮：
 同轮新增 `tools/stub_report.py`：把 `protocol.yaml` + `World::HandleCommand` 的
 真实现集与 `/tmp/pkq_srv.log` 的 `[net] cmd=0xXXXX` 命中做差，按命中数排序输出
 客户端实际碰到的零值桩（`--no-log` 看静态表，`--json` 落盘）。当前 1254 条带
-命令号（123 真实现 / 1131 桩）。**环境**：模拟器本轮因 `system-images/.../system.img`
-缺失起不来（emulator 包本身已用 sdkmanager 重装到 37.3.10），需重装
-`system-images;android-31;google_apis;arm64-v8a` 才能再跑真机。
+命令号（123 真实现 / 1131 桩）。
+
+**2026-12-17 环境修复**：模拟器缺的 `system-images/android-31/google_apis/arm64-v8a/
+system.img` 已从腾讯 Android SDK 镜像（`mirrors.cloud.tencent.com/AndroidSDK`）取回
+（emulator 包升到 37.3.10，旧 `system.img.qcow2` 备份后重建）。`pkq` AVD 启动成功
+（`ro.product.cpu.abi=arm64-v8a`，无 houdini），`bash tools/m5_launch.sh` 输出
+`M5 PASS (error get=0)` 且日志 `TK_SceneMain::init loading time 1.159094`，客户端进主城、
+frida-server 在线。用这次日志跑 `tools/stub_report.py`：256 请求 / 215 个不同 cmd，
+**命中桩 174 条**（实现命中 33 条），与预估的「约 201 条」一致——下一刀可按此排序挑桩。
