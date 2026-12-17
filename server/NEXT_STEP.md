@@ -10190,3 +10190,68 @@ diamond 8882 / `dungeon_attempt` 30001 day 20261217 used=3 reset=0；其余 A1 �
 diamond 8982 / badge 1920 / `chapter_reward(1,1001,claimed=1,boss_claimed=0)` /
 item 20002=3；`dungeon_attempt` 30001 used=3 及其余 A1/A2 终态不变。
 
+## 2026-12-17 A4 章节 Boss 宝箱真机闭环（ARM64 清单第 4 项）
+
+**结论**：章节岛的 Boss 宝箱 `PM_NodeAbsolvedIland` → 原 `PM_LayerBossBoxDetail`
+预览（本章最终 Boss 果然翁 7★）→ 点「领取」→ 原奖励飘字与宝箱变空箱，走真
+`cs_battle_obtain_boss_reward 0x27F1 → 0x27F2`；重领只显示「已领取」且不重发；
+服务端重启 + 客户端冷启动后状态保持。`ARM64_CHECKLIST.md` A4 已勾掉。
+
+**开工基线**：build / `--self-test` / ctest 全绿；`vertical_slice` **271 ×2** /
+`persistence_check` **183 ×2** 全绿（改代码前）；代码+测试修复后复跑同样全绿。
+
+**真机路径与证据**：
+
+1. 服务端先用当前 build 重启（`pkill -f "pkq-server --port 12381"` 后拉起，日志
+   `/tmp/pkq_server_a4.log`）；`m5_launch.sh` 冷启动到主城 →
+   `frida_open_chapter.py` 直开章节岛。`frida_ui_text.py --nodes --depth 25`
+   显示绿岛 `PM_NodeAbsolvedIland` 下两个菜单：岛本体 `(540,1703)` 和 Boss 宝箱
+   `(719,1628)`（浅层默认 depth 12 会截掉后者）。
+2. 点宝箱 `(719,1628)` 打开 `PM_LayerBossBoxDetail`：标题「本章最终boss：果然翁」/
+   7 星 / 「推荐等级：1」/「击败它可获得以下奖励：」，奖励格 金币 500.00千、
+   牧神的芦笛/面具/铁甲/山羊角/图腾/黄金之心、木材×60、石头×60（
+   `artifacts/boss_box_detail_20261217.png`）。注意 `frida_open_chapter` 注入岛层
+   z=100 会盖住客户端 z=2 的详情层（UI 树可见、截图看不到），用 frida 调
+   `CCNode::setZOrder @0x1f2b0d0` 把岛层降到 1 后详情可见；此步没有注入任何回包。
+3. 状态 4 时详情按钮是「领取」`(545,1562)`，点左半 `(490,1560)` 避开光球助手：
+   服务端日志 `[world] boss reward role=1 chapter=1001 dungeon=30002 coin=500000
+   gold=0 items=8`、`cmd=0x27f1 in=5B -> out=88B`，回包前 pre-push
+   `0x2975 out=324B` / `0x2976 out=14B` / `0x277d out=16B` / `0x277f out=4B` /
+   `0x27c3 out=4B`。屏幕飘「获得金币*500000」「获得牧神的芦笛*1」…「获得木材*60 /
+   石头*60」共 9 行，绿岛宝箱图标当场变空箱（`artifacts/boss_box_claimed_popup_
+   20261217.png`）；DB `chapter_reward(1,1001,claimed=1,boss_claimed=1)`、role
+   gold `2624765→3124765`、item `10313..10318=1`、`20072 10000→10060`、
+   `20073 0→60`。
+4. 再点宝箱 `(719,1628)`：详情只显示「已领取」，不重发 `0x27f1`，DB/货币不变
+   （`artifacts/boss_box_claimed_detail_20261217.png`）；服务端直接重领回
+   `status 2` 由 vs 10e「a second boss claim is refused」覆盖。
+5. **重启保留**：`pkill` 服务端 + 新 build 重启（`/tmp/pkq_server_a4_restart.log`）+
+   `m5_launch.sh` 冷启动后主城顶栏 `3.12百万 / 8982 / 1920 / 120/120`
+   （`artifacts/boss_box_after_restart_main_20261217.png`）；日志
+   `cmd=0x27d9 in=0B -> out=165B`；再 `frida_open_chapter.py` 直开章节岛点宝箱仍
+   「已领取」且无新 `0x27f1`（`artifacts/boss_box_after_restart_20261217.png`），
+   DB 不变。
+
+**本轮修复（`9fdbbe9`）**：
+
+- `sc_battle_progress` 最后一字节 `hasBossReward` 不是 bool，而是
+  `PM_ChapterRewardState+0x1e` 被原样写入 `setBossBoxState` 的状态码：
+  4 = boss 已通关可领（`PM_LayerBossBoxDetail` 的领取回调启用）、5 = 已领（空箱/
+  「已领取」）、6 = 未通关/未就绪。旧发 `1/0` 使岛宝箱走默认态、详情直接显示
+  「已领取」且无领取回调。改为按通关/已领发 4/5/6。
+- 0x27F2 真实布局（`PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c` 与
+  `PM_NodeAbsolvedIland::onServerMsgRecv case 0x27f2 @0x1a2d284`）是
+  `u8 status + u8 flag + u16 chapterId + u16 dungeonId + u16 rewardRows +
+  rewardRows × TK_RewardData/p_reward_info2`。旧回包没有行数和奖励行，客户端会把
+  帧外数据当行数；现回 1 行 `coin=500000 + 8 个 item 行`。
+- 领取的 `PushItems`/`PushCurrency` 改为回包前 `pre_push=true`（`0x2975` 新堆叠、
+  `0x2976` 已有堆叠数量、货币帧），岛/副本面板与顶栏当场刷新。
+- 测试：`vertical_slice` 10e 改状态 4→5 并解析完整 0x27F2（行数、p_reward_info2、
+  8 个 item、整帧消费）；阶段早期进度断言改 6/4；`persistence_check` 阶段 5 同步
+  状态 4→5 与奖励行断言。断言数不变 → **vs 271 ×2 / pc 183**。
+
+**终态数据（`data/pkq.db`）**：role 1 `vsh11106` energy 120 / gold 3124765 /
+diamond 8982 / badge 1920 / `chapter_reward(1,1001,claimed=1,boss_claimed=1)` /
+item 20002=3、15618/15714/16623/16716 各 1、10313–10318 各 1、20072=10060、
+20073=60；`dungeon_attempt` 30001 used=3 及其余 A1/A2/A3 终态不变。
+

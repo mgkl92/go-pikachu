@@ -5,7 +5,7 @@
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
 > 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **271 ×2** /
-> `persistence_check` **183**；schema **v35**；最近提交 `196feac`。
+> `persistence_check` **183**；schema **v35**；最近提交 `9fdbbe9`。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -82,8 +82,35 @@
   - 证据截图：`artifacts/star_box_preview_20261217.png`、
     `star_box_claimed_20261217.png`、`star_box_claimed_again_20261217.png`、
     `star_box_after_restart_20261217.png`；日志见 `NEXT_STEP.md` 2026-12-17 A3 条目。
-- [ ] **A4 章节 Boss 宝箱**：`cs_battle_obtain_boss_reward 0x27F1`
-  - 通关 Boss 后红点/领取、金币与 8 组道具到账、重进面板状态保持。
+- [x] **A4 章节 Boss 宝箱**：`cs_battle_obtain_boss_reward 0x27F1 → 0x27F2`（2026-12-17 真机验收）
+  - 入口：`frida_open_chapter.py` 直开章节岛 → 绿岛上的 Boss 宝箱
+    `CCMenuItemImage (719,1628)` → 原 `PM_LayerBossBoxDetail` 弹出「本章最终boss：
+    果然翁 7★ / 推荐等级：1」，奖励 金币 500.00千 + 牧神的芦笛/面具/铁甲/山羊角/
+    图腾/黄金之心 + 木材×60 + 石头×60。注入岛层 z=100 盖住客户端 z=2 的详情层，
+    验收时用 frida `CCNode::setZOrder` 把岛层降到 1（不注入回包）。
+  - 确认：状态码 4 时按钮为「领取」`(545,1562)`（左半 `(490,1560)` 避开光球助手）→
+    走真 `0x27f1 in=5B -> out=88B`，回包前 pre-push `0x2975 out=324B` /
+    `0x2976 out=14B` / `0x277d` / `0x277f` / `0x27c3`；屏幕飘「获得金币*500000、
+    牧神的芦笛*1、牧神的面具*1、牧神的铁甲*1、牧神的山羊角*1、牧神的图腾*1、
+    牧神的黄金之心*1、木材*60、石头*60」，宝箱图标即时变空箱；DB
+    `chapter_reward(1,1001,claimed=1,boss_claimed=1)`、role gold `2624765→3124765`、
+    item `10313..10318=1`、`20072 10000→10060`、`20073 0→60`。
+  - 重领：再点宝箱打开详情只显示「已领取」，不重发 `0x27f1`，DB/货币不变；服务端
+    直接重领回 `status 2` 由 vs 10e「a second boss claim is refused」覆盖。
+  - 重启保留：服务端重启 + `m5_launch.sh` 冷启动后主城顶栏显示 `3.12百万 / 8982 /
+    1920 / 120/120`；`frida_open_chapter.py` 重开章节岛点宝箱仍「已领取」且不重发
+    `0x27f1`，`sc_battle_progress` 状态保持 5。
+  - 本轮修复：`sc_battle_progress` 的 `hasBossReward` 实为 boss 宝箱状态码
+    （4=可领、5=已领、6=未就绪），旧发 1/0 使详情走默认/已领取分支且不挂领取回调；
+    0x27F2 补 `u16 rewardRows + rewardRows × TK_RewardData/p_reward_info2`（旧回包
+    缺行数/奖励行，客户端越界读行数）；领取奖励/货币改回包前 pre-push。vs 10e
+    改读状态 4→5 与完整奖励行（含整帧消费），pc 阶段 5 同步 → 基线仍 **271 ×2 /
+    pc 183**。
+  - 证据截图：`artifacts/boss_box_island_20261217.png`、
+    `boss_box_detail_20261217.png`、`boss_box_claimed_popup_20261217.png`、
+    `boss_box_claimed_detail_20261217.png`、
+    `boss_box_after_restart_20261217.png`、
+    `boss_box_after_restart_main_20261217.png`；日志见 `NEXT_STEP.md` 2026-12-17 A4 条目。
 - [ ] **A5 下一章解锁/切页**
   - 第 1 章通关后第 2 章解锁、页签/章节岛状态即时变化，返回再进保持。
 - [ ] **A6 真战斗动作流 / 伤害排名**

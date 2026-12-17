@@ -10,17 +10,27 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-17）**：**ARM64 清单 A3 星级宝箱真机闭环已验**（`M8_DUNGEONS.md`）：
-`PM_LayerDungeonUnit` 底部 `PM_NodeChapterReward` 宝箱 `(969,2063)` → 原预览
-「6星关卡宝箱」→ 点「领取」左半 `(440,1381)` 发 `0x27e9` → `0x27ea out=36B`，
-回包前 pre-push `0x2975/0x277d/0x277f/0x27c3`，四条获得提示飘出、宝箱图标当场变灰
-空箱、顶栏钻石 8882→8982；再点按钮为禁用「已领取」且不重发请求；重启服务端 + 冷启动
-后宝箱仍空箱、点开仍「已领取」。顺带修了两个帧缺陷：0x27EA 改为真实格式
-`u8 status + u16 领后 rewardState + u16 行数 + 行数 × p_reward_info2`（旧回包漏行数、
-把 chapterId 当 echo），`cs_battle_info` 末尾 `starRewarded` 改为持久化位图（旧硬编码
-0，冷启动图标复原）。断言作 vs 10d 加 1 条、pc 阶段 5 加强 → **vs 271 ×2 / pc 183**。
-**A2 副本扫荡真机闭环同日已验并保留**：原 `PM_LayerDungeonUnit` 扫荡 3★ 30001 扣体力/
-次数、奖励与重启保持，修 `p_reward` 第三张 `p_ger_view` 列表、次数扣减语义与
+**最新（2026-12-17）**：**ARM64 清单 A4 章节 Boss 宝箱真机闭环已验**（`M8_DUNGEONS.md`）：
+章节岛 `PM_NodeAbsolvedIland` 宝箱 `(719,1628)` → 原 `PM_LayerBossBoxDetail` 预览
+（Boss 果然翁 7★，金币 500.00千 + 6 件牧神装备 + 木材/石头×60）→ 点「领取」左半
+`(490,1560)` 发真 `0x27f1 in=5B -> out=88B`，回包前 pre-push `0x2975/0x2976/0x277d/
+0x277f/0x27c3`；屏幕飘 9 条奖励提示、宝箱变空箱，DB `chapter_reward(1,1001,claimed=1,
+boss_claimed=1)`、role gold 2624765→3124765、item 10313–10318 各 1 / 20072
+10000→10060 / 20073 0→60；再点只显示「已领取」且不重发 0x27F1；服务端重启 + 冷启动
+后顶栏 `3.12百万 / 8982 / 1920` 且点开仍「已领取」。修复：`sc_battle_progress` 的
+`hasBossReward` 实为状态码 4/5/6（旧 1/0 使详情走默认/已领分支且无回调）；0x27F2
+补 `u16 rewardRows + rewardRows × p_reward_info2/TK_RewardData`；奖励/货币 pre-push。
+vs 10e 改状态 4→5 与奖励行（含整帧消费），pc 阶段 5 同步；基线仍 **vs 271 ×2 /
+pc 183**。**A3 星级宝箱同日已验并保留**：`PM_LayerDungeonUnit` 底部
+`PM_NodeChapterReward` 宝箱 `(969,2063)` → 原预览「6星关卡宝箱」→ 点「领取」左半
+`(440,1381)` 发 `0x27e9` → `0x27ea out=36B`，回包前 pre-push
+`0x2975/0x277d/0x277f/0x27c3`，四条获得提示飘出、宝箱图标当场变灰空箱、顶栏钻石
+8882→8982；再点按钮为禁用「已领取」且不重发请求；重启服务端 + 冷启动后宝箱仍空箱、
+点开仍「已领取」。顺带修了两个帧缺陷：0x27EA 改为真实格式 `u8 status + u16 领后
+rewardState + u16 行数 + 行数 × p_reward_info2`（旧回包漏行数、把 chapterId 当
+echo），`cs_battle_info` 末尾 `starRewarded` 改为持久化位图（旧硬编码 0，冷启动图标
+复原）。**A2 副本扫荡真机闭环同日已验并保留**：原 `PM_LayerDungeonUnit` 扫荡 3★ 30001
+扣体力/次数、奖励与重启保持，修 `p_reward` 第三张 `p_ger_view` 列表、次数扣减语义与
 pre-push。**A1 扭蛋面板真实闭环同日已验并保留**：原面板三卡/免费/单十连/弹窗/重启
 保留，修 `SaveItems` 归零复活、`0x297b` 幽灵行、`0x28ea` 精灵入包推送与回包前
 pre-push。当前协议实现 **128 / 1254** 条带命令号。
@@ -550,9 +560,18 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1 / A2 / A3 已完成（2026-12-17）**，下一刀 = **A4 章节 Boss 宝箱**
-（`cs_battle_obtain_boss_reward 0x27F1 → 0x27F2`，`ARM64_CHECKLIST.md` A1 副本/战斗链；
-A5 下一章解锁顺次）。
+调整不占真机。**A1 / A2 / A3 / A4 已完成（2026-12-17）**，下一刀 = **A5 下一章解锁/切页**
+（`ARM64_CHECKLIST.md` A1 副本/战斗链；A6 真战斗动作流、A7 主城 303 入口顺次）。
+
+**2026-12-17 A4 章节 Boss 宝箱真机闭环收尾**：`cs_battle_obtain_boss_reward
+0x27F1 → 0x27F2` 原面板验收通过（`M8_DUNGEONS.md`）；把 `sc_battle_progress` 最后
+一字节改为状态 4/5/6，0x27F2 补 `u16 rewardRows + p_reward_info2` 行，奖励/货币改
+pre-push；基线 **vs 271 ×2 / pc 183**，截图 `artifacts/boss_box_*_20261217.png`。
+下一步：① 按清单推进 A5 下一章解锁 → A6 真战斗动作流 → A7 主城 303 入口；
+② A5 真机继续用 `frida_open_chapter.py` 直开章节岛（注入层 z=100，需降到 1 才能
+看到客户端 z=2 的 `PM_LayerBossBoxDetail`/后续弹窗）；③ 之后补 M27 剩余三条
+`cs_box_item 0x2EE1` / `cs_box_item_multi 0x2EED` / `cs_box_shopboxdtl 0x2EF4`；④ 按
+`stub_report.py` 命中表继续挑桩（`0x2D51` 5 次 / `0x608E` 5 次 / `0x348B` 4 次等）。
 
 **2026-12-17 A3 星级宝箱真机闭环收尾**：`cs_battle_star_reward 0x27E9 → 0x27EA`
 原面板验收通过（`M8_DUNGEONS.md`）；修复 0x27EA 领后位图/行数帧布局、
@@ -1538,18 +1557,19 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-17 A3 星级宝箱真机闭环，提交 `196feac`）**：`include/pkq/world.hpp`、
-`src/world.cpp`、`tools/vertical_slice.py`、`tools/persistence_check.py`、
-`ARM64_CHECKLIST.md`、`M8_DUNGEONS.md`、`HANDOFF_NEXT.md`、`NEXT_STEP.md` +
-`artifacts/star_box_*_20261217.png` 已入 `main`，工作区干净。本地 arm64 AVD `pkq`
-在线、frida-server 在线；服务端 12381 已用当前 build 重启（含 `196feac`）；客户端停在
-`PM_LayerDungeonUnit`（章节 1001 宝箱已领，底部空箱、顶栏 `2.62百万 / 8982`）；
-临时 12384 / a3check 验证服务端已停。`data/pkq.db` 因真机验收改动但未重置：role 1
-`vsh11106` level 50 / energy 120 / gold 2624765 / diamond 8982 / badge 1920 /
-`ger` 52 条 / item 20002=3 且 15618、15714、16623、16716 各 1（20001 无行）/
-`chapter_reward(1,1001,claimed=1,boss_claimed=0)` / `dungeon_attempt` 30001 day
-20261217 used=3 reset=0 / `role_daily` day 20261217 key 2=9200、8=5、9=1、11=1、
-13=1；验收用测试邮件已领取删净。schema **v35**。
+**本轮（2026-12-17 A4 章节 Boss 宝箱真机闭环，代码提交 `9fdbbe9`）**：
+`include/pkq/world.hpp`、`src/world.cpp`、`tools/vertical_slice.py`、
+`tools/persistence_check.py`、`ARM64_CHECKLIST.md`、`M8_DUNGEONS.md`、
+`HANDOFF_NEXT.md`、`NEXT_STEP.md` + `artifacts/boss_box_*_20261217.png` 已入 `main`，
+工作区干净。本地 arm64 AVD `pkq` 在线、frida-server 在线；服务端 12381 已用当前
+build 重启（含 `9fdbbe9`）；客户端已回到主城（顶栏 `3.12百万 / 8982 / 1920 /
+120/120`）。临时 12384 / vs、12387 / persist 验证服务端已停。`data/pkq.db` 因真机
+验收改动但未重置：role 1 `vsh11106` level 50 / energy 120 / gold 3124765 /
+diamond 8982 / badge 1920 / `ger` 52 条 / item 20002=3、15618/15714/16623/16716
+各 1、10313–10318 各 1、20072=10060、20073=60 / `chapter_reward(1,1001,claimed=1,
+boss_claimed=1)` / `dungeon_attempt` 30001 day 20261217 used=3 reset=0 /
+`role_daily` day 20261217 key 2=9200、8=5、9=1、11=1、13=1；验收用测试邮件已领取
+删净。schema **v35**。
 
 **工作区干净**：M16 任务切片 1–5（`9a166d1` / `dcba87e` / `b53ab93` / `eda89c7` /
 `e5b440c`）、图鉴侦察（`8650930` / `5866bdf`）、图鉴切片 2（`b9a8906`）都已入 `main`，
@@ -1560,6 +1580,11 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 - `m5_launch.sh` 只在服务端进程不存在（或处于 `PKQ_LOADING_SILENT`）时才重启，
   **改完服务端代码要先 `pkill -f "pkq-server --port 12381"`**，否则真机连的
   还是旧二进制，会误判成“实现没生效”。
+- `frida_open_chapter.py` 把注入的 `PM_LayerAbsolvedIland` 挂在 scene z=100，
+  而客户端自己的 `PM_LayerBossBoxDetail`（`onBossBoxClick`）只挂 z=2，所以详情
+  面板会被岛层完全盖住（UI 树能看到、截图看不到）。验收时用 frida 调
+  `CCNode::setZOrder @0x1f2b0d0`（可读反编译地址 0x202b0d0 减 0x100000）把岛层降到
+  1，即可让详情层显示并点击；`--close` 摘岛层也可但会移除岛节点回调宿主。
 - `state 4` 与 `state 2` 的 UI 都只在**面板创建时**渲染一次，切换 state 必须
   **冷启动客户端**（`bash tools/m5_launch.sh`，约 2 分钟），热重开无效。
 - **服务端重启会搞死手机这条会话**：客户端心跳会重连，但不会再发
@@ -1567,6 +1592,8 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
   必须跟一次冷启动，否则会以为“点了没反应”。
 - 点击坐标（1080×2340）：挑战 `(532,1872)`、结算确定 `(537,1546)`、
   试炼 `(760,2150)`、世界BOSS 卡 `(540,340)`、**返回箭头 `(990,247)`**；
+  **章节岛 Boss 宝箱 `(719,1628)`、详情「领取」左半 `(490,1560)`、详情关闭
+  `(1021,770)`**；
   道馆面板 `+` `(323,243)`、买次数对话框 `购买` `(539,1340)`、道馆 `扫荡`
   `(426,725)`（第 1 章卡）、道馆卡片 `挑战` `(439,711)`；
   竞技场面板 `商店` `(250,390)`、竞技场商店页签 `通用` `(94,585)` /

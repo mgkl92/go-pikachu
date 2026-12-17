@@ -104,18 +104,46 @@ rewardnum="10000"/>…` 是内容。`rewardid = 10000 + box*100 + 章号`
 **章节 boss 宝箱**：`xml/chapter/boss_reward` 每章一行
 `<bossreward chapterID="1001"><dungeon dungeonID="30002"><reward .../>…`，dungeon
 恒为该章**最后一个副本**（1001→30002、1002→30012、1003→30023，逐章核对过）。
-领取是 `cs_battle_obtain_boss_reward`（**0x27F1**）
+预览不经过服务端：`PM_LayerDungeonUnit::onBossBoxClick @0x1497fac` 直接弹
+`TK_LayerRewardMore`，`PM_NodeAbsolvedIland::onBossBoxClick @0x1a2dce8` 弹
+`PM_LayerBossBoxDetail`（`gui_chapter_bossbox_details.ccbi`），两者都读本地
+`boss_reward` 表。领取是 `cs_battle_obtain_boss_reward`（**0x27F1**）
 `{u8 type, u16 chapterId, u16 dungeonId}`，发送点
-`PM_LayerDungeonUnit::onBossBoxConmmit @0x1497ef0`（type 取功能 303 的 `+0x24`，
-chapterId/dungeonId 取 `+0x220`/`+0x224`）。应答 0x27F2
-（`PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c`）：
-`u8 status, u8 flag, u16 chapterId, u16 dungeonId`，**status 和 flag 都等于 1**
-客户端才认；随后把 `PM_AbsolvedInterface+0xd0` 置 1，并与
-`getNormalLastChapter()->+0x18` 比对（顺带证明 `PM_ChapterData+0x18` 是章节 id）。
+`PM_LayerDungeonUnit::onBossBoxConmmit @0x1497ef0` 和
+`PM_NodeAbsolvedIland::onBossBoxCommit @0x1a2cf50`（type 取功能 303 的 `+0x24`，
+chapterId/dungeonId 取 `+0x220`/`+0x224`）。应答 **0x27F2** 由
+`PM_AbsolvedInterface::sc_battle_obtain_boss_reward @0x1189d6c` 以及
+`PM_LayerDungeonUnit::onServerMsgRecv case 0x27f2` /
+`PM_NodeAbsolvedIland::onServerMsgRecv case 0x27f2 @0x1a2d284` 解析：
 
-`PM_ChapterRewardState.hasBossReward`（+0x1e，u8）就是 boss 宝箱红点，服务端在
-「boss 副本已通关且未领」时发 1。预览不经过服务端：`onBossBoxClick @0x1497fac`
-和 `initBossBoxReward @0x1499a68` 直接读本地 `boss_reward` 表。
+```
+u8  status
+u8  flag                                      // status == 1 且 flag == 1 才生效
+u16 chapterId
+u16 dungeonId
+u16 rewardRows                                // 客户端把第三个 u16 当行数
+rewardRows × TK_RewardData / p_reward_info2   // 与 0x27EA 同布局
+```
+
+旧记录漏了 `u16 rewardRows` 和奖励行（回包只到 dungeonId 时客户端越界读行数）。
+`status==1` 后 `sc_battle_obtain_boss_reward` 把 `PM_AbsolvedInterface+0xd0` 置 1
+并与 `getNormalLastChapter()->+0x18` 比对（证明 `PM_ChapterData+0x18` 是章节 id），
+两个面板都把状态写成 **5** 并重建奖励列表/飘字。
+
+**`hasBossReward` 不是 bool，是 boss 宝箱状态码**：`PM_ChapterRewardState` 最后一
+字节（`+0x1e`，getter 名 `getHasBossReward`）被
+`PM_AbsolvedInterface::sc_battle_progress` 原样写进
+`PM_ChapterInterface::setBossBoxState` 的 `+0x24`。两个消费者都按状态码分支
+（`PM_NodeAbsolvedIland::setObject @0x1a2ec5c`、
+`PM_LayerDungeonUnit::onResetWnd @0x1598e80`）：
+
+| 值 | 含义 | 客户端行为 |
+|---|---|---|
+| 4 | boss 已通关、未领 | 显示可领宝箱；`onBossBoxClick` 给 `PM_LayerBossBoxDetail` 设领取回调 → 点「领取」才发 0x27F1 |
+| 5 | 已领 | 宝箱变空箱/「已领取」，无领取回调，不重发 0x27F1 |
+| 6 | 未通关/未就绪 | 锁定态；章节完成时 `PM_LayerDungeonUnit::onResetWnd` 会按 `complated()` 纠正为 4 |
+
+旧实现发 `1/0` 会让岛宝箱走默认态、详情弹窗显示「已领取」且没有领取回调。
 
 **每日次数与重置**：副本表 `maxtimes` 是每日上限（1001–1100 的 967 个副本里
 873 个 30 次、94 个 10 次），`PM_BattleInfo.updateInfo` 每副本下发
@@ -279,7 +307,7 @@ updated_at, PRIMARY KEY(role_id, stage_id))`。只有**变好**才覆盖（
 
 **应答**：`perfect` 列表 = 三星章节 id；`PM_ChapterRewardState` 只发
 `stars > 0` 的章节，`totalScore = stars`（本章只有 1 个副本），`rewardState = 0`、
-`hasBossReward = 0` 留给后面的切片。
+`hasBossReward = 6`（状态码，未就绪）留给后面的切片。
 
 **敌人改成副本表里的那只**：原来 `MakeEnemy` 固定用 `5020`（玩家自己的初始精灵），
 于是第 1 章是「同种同级对打」，玩家剩 30% 血，永远拿不到三星。现在取该章第一个
@@ -399,16 +427,23 @@ PRIMARY KEY(role_id, chapter_id))`，`claimed` 就是发给客户端的位图。
 **应答**：`cs_battle_obtain_boss_reward` 校验章存在、`type` 与章类型一致、
 `dungeonId == boss_dungeon_id`、该副本已通关、未领过；通过后发奖励
 （第 1 章 = 500000 金币 + 6 件装备 + 2 组材料）、`ClaimBossReward`、
-`SaveRole`，回 `status 1 + flag 1 + 回显`。`sc_battle_progress` 的
-`hasBossReward` = boss 副本已通关且未领。
+`SaveRole`，回 `status 1 + flag 1 + chapterId + dungeonId + u16 1 + 一行
+p_reward_info2/TK_RewardData`；道具与货币 pre-push 先于回包。
+`sc_battle_progress` 的 `hasBossReward` 发状态码：已领 5、已通关未领 4、否则 6。
 
 **断言**：
 
-- `vertical_slice` 第 10e 步：清完第 1 章后 `hasBossReward = 1`；领取 → `1/1`、
-  金币 +500000、背包多出 8 组（10313–10318、20072×60、20073×60）；`hasBossReward`
-  回到 0；重领、未通关的第 2 章 boss、非 boss 副本 30001 全部回 2。
-- `persistence_check` 阶段 5：boss 领取后重启，金币、背包、`hasBossReward`、
-  位图逐项不变，重启后再领仍回 2；阶段 6 的 v1 旧库升到 `user_version = 7`。
+- `vertical_slice` 第 10e 步：清完第 1 章后 boss 状态 = 4；领取 → `status/flag=1`、
+  行数 1、`coin=500000`、8 个 item 行（10313–10318、20072×60、20073×60）且整帧
+  消费完；金币 +500000、背包 8 组；重领、未通关的第 2 章 boss、非 boss 副本 30001
+  全部回 2；领取后 boss 状态 = 5。
+- `persistence_check` 阶段 5：boss 领取后重启，金币、背包、状态 5 逐项不变，重启后
+  再领仍回 2；阶段 6 的 v1 旧库升到 `user_version = 7`。
+- 2026-12-17 真机 A4：从章节岛 `(719,1628)` 打开 `PM_LayerBossBoxDetail`（状态 4 的
+  「领取」按钮生效），点 `(490,1560)` 发真 `0x27f1 in=5B -> out=88B`，回包前
+  pre-push `0x2975/0x2976/0x277d/0x277f/0x27c3`，飘金币 500000 与 8 组道具，
+  宝箱变空箱、DB `boss_claimed=1`、金币 2624765→3124765；再点显示「已领取」且不
+  重发 0x27F1；重启 + 冷启动后顶栏 `3.12百万 / 8982 / 1920` 与「已领取」保持。
 
 ---
 
@@ -586,7 +621,7 @@ u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 服务端遥测
 | 4 | 满星第 1 章 | perfect 列表出现 30001/30002，`totalScore` 对得上，重启后仍在 | ✅ 第 10b/10c 步 + `persistence_check` 阶段 5 |
 | 5 | 章节链跨章 | 清完 1001 后 1002 作为下一章出现 | ✅ 第 10c 步 |
 | 6 | 领星级宝箱 | 金币/钻石/背包道具到账，`rewardState` 变位，重领与条件不足都拒绝 | ✅ 第 10d 步 + 阶段 5 + 2026-12-17 真机 A3 |
-| 7 | 领章节 boss 宝箱 | `hasBossReward` 变 1/0，500000 金币与 8 组道具到账，重领拒绝 | ✅ 第 10e 步 + 阶段 5 |
+| 7 | 领章节 boss 宝箱 | boss 状态 4→5，500000 金币与 8 组道具到账，重领拒绝，0x27F2 带奖励行 | ✅ 第 10e 步 + 阶段 5 + 2026-12-17 真机 A4 |
 | 8 | 每日次数用光 | 挑战回 `status 2`、`restTimes = 0`；重置后回满、跨天自动回满 | ✅ 第 10f 步 + 阶段 5b |
 | 9 | 特殊副本列表 | 39 项、预览奖励对得上、`get`/`refresh` 回显、挑战记 rank、重启后仍在 | ✅ 第 10g 步 + 阶段 5b |
 | 10 | 困难页与群岛页 | 三页各有一条进度行、都能挑战、`highest_stage` 只跟普通页 | ✅ 第 10h 步 |
@@ -650,6 +685,21 @@ M8 的协议全部实现并有断言，但这台客户端（`fix28` = `fix12` + 
   「已领取」；截图 `artifacts/star_box_preview_20261217.png` /
   `star_box_claimed_20261217.png` / `star_box_claimed_again_20261217.png` /
   `star_box_after_restart_20261217.png`。
+- **章节 Boss 宝箱真机闭环（2026-12-17 A4）**：章节岛 `PM_NodeAbsolvedIland` 的
+  宝箱节点 `(719,1628)` 打开原 `PM_LayerBossBoxDetail`（Boss 果然翁 7★，奖励
+  金币 500.00千 + 6 件牧神装备 + 木材/石头×60）；状态修复为 4 后按钮为「领取」，
+  点 `(490,1560)` 走真 `0x27f1 in=5B -> out=88B`。回包前 pre-push
+  `0x2975/0x2976/0x277d/0x277f/0x27c3`；弹「获得金币*500000」等 9 行提示、宝箱
+  变空箱；DB `chapter_reward(1,1001,claimed=1,boss_claimed=1)`、role gold
+  2624765→3124765、item 10313–10318 各 1 / 20072 10000→10060 / 20073 0→60。
+  再点只出「已领取」且不重发 0x27F1；服务端重启 + 冷启动后顶栏
+  `3.12百万 / 8982` 且点开仍「已领取」（`0x27d9 out=165B` 带状态 5）。截图
+  `artifacts/boss_box_island_20261217.png` / `boss_box_detail_20261217.png` /
+  `boss_box_claimed_popup_20261217.png` / `boss_box_claimed_detail_20261217.png` /
+  `boss_box_after_restart_20261217.png` / `boss_box_after_restart_main_20261217.png`。
+  （注入岛层 z=100 盖住客户端 z=2 的详情层，用 frida `CCNode::setZOrder` 把岛层
+  降到 1 后才可见，细节见 HANDOFF §8。）
 - **仍假的部分**：`sc_fight_request` 仍是 mode 0 空动作流，结算里的伤害排名显示
-  `0 (0%)`（已知缺口）；下一章解锁仍靠 vs 断言；章节扫荡与星级宝箱已由 2026-12-17
-  A2/A3 真机验收补齐（见 `ARM64_CHECKLIST.md` A2/A3 与 `NEXT_STEP.md`）。
+  `0 (0%)`（已知缺口）；下一章解锁仍靠 vs 断言；`cs_battle_get_boss_reward_info`
+  （0x27F3）仍无调用点；章节扫荡、星级宝箱与 Boss 宝箱已由 2026-12-17 A2/A3/A4
+  真机验收补齐（见 `ARM64_CHECKLIST.md` A2/A3/A4 与 `NEXT_STEP.md`）。
