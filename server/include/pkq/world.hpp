@@ -1489,10 +1489,10 @@ inline constexpr uint8_t kBattleStatusSettle = 1;
 // TK_NetStructFight::sc_battle_challenge @0x1d9bfa4.
 inline constexpr uint8_t kBattleStatusDailyLimit = 2;
 
-// sc_battle_star_reward status byte (PM_ChapterInterface::sc_battle_star_reward
-// @0x12101cc): 1 = success, followed by the echo and p_reward_info2; any other
-// value is turned into a text id (19997290 + status), so 2 is a generic
-// "cannot claim" message.
+// sc_battle_star_reward status byte (PM_LayerDungeonUnit::onServerMsgRecv
+// @0x159e85c case 0x27ea): 1 = success, followed by the post-claim rewardState
+// bitmask and a u16 count of p_reward_info2 rows; any other value is turned
+// into a text id (19997290 + status), so 2 is a generic "cannot claim" message.
 inline constexpr uint8_t kStarRewardOk = 1;
 inline constexpr uint8_t kStarRewardRefused = 2;
 

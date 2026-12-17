@@ -2736,7 +2736,10 @@ void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU16(role == nullptr ? 0 : role->DungeonResetTimes(id, today));  // resetTimes
   }
   out->WriteU16(static_cast<uint16_t>(dungeons.size()));  // totalDungeon
-  out->WriteU16(0);                                       // starRewarded
+  // PM_BattleInfo::setStarRewarded: the same claimed-star-box bitmask
+  // sc_battle_progress carries; PM_NodeChapterReward::onResetWnd draws the box
+  // icons from it, so a fresh cs_battle_info must not zero it after a claim.
+  out->WriteU16(role == nullptr ? 0 : role->ChapterRewardState(chapter->id));
 }
 
 void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -2919,9 +2922,12 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
   // PM_ChapterInterface::cs_battle_star_reward @0x12100d0 writes the chapter id
   // from PM_ChapterData+0x18 and the box index from PM_NodeChapterReward+0x252
   // (set to 1/2/3 by on1/2/3Click); onToGetReward @0x1965848 is the sender.
-  // Reply 0x27EA (PM_ChapterInterface::sc_battle_star_reward @0x12101cc):
-  // u8 status; 1 means success and is followed by a u16 echo plus
-  // p_reward_info2 (five u32 + item list + ger list), anything else maps to a
+  // Reply 0x27EA (PM_LayerDungeonUnit::onServerMsgRecv @0x159e85c):
+  // u8 status; 1 means success and is followed by the new rewardState bitmask
+  // (setStarRewarded), a u16 reward-row count and that many p_reward_info2
+  // blocks (five u32 + item list + ger list). The client then reloads the box
+  // icons from the bitmask, so sending the chapter id here (the old reply) left
+  // the char's boxes wrong and misaligned the payload. Anything else maps to a
   // text id and shows no reward.
   if (role == nullptr || !in->ReadU16(&chapter_id) || !in->ReadU16(&box)) {
     out->WriteU8(kStarRewardRefused);
@@ -2953,12 +2959,19 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
 
   const GrantedRewards granted = GrantRewards(role, reward->entries);
   // The bag only refreshes on cs_item_bag (0x2969) and the client does not
-  // resend that while a panel is open, so a grant must say what it added.
-  PushItems(session, granted.items, granted.new_items);
+  // resend that while a panel is open, so a grant must say what it added; both
+  // pushes have to reach the client before the reply redraws the panel/top bar.
+  PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0) {
+    PushCurrency(session, /*pre_push=*/true);
+  }
   repository_->SaveRole(*role);
 
   out->WriteU8(kStarRewardOk);
-  out->WriteU16(chapter_id);  // echo, the client reads but does not use it
+  // Full post-claim bitmask (bit0/1/2 = box1/2/3); the client calls
+  // PM_BattleInfo::setStarRewarded with it before refreshing the box icons.
+  out->WriteU16(role->ChapterRewardState(chapter_id));
+  out->WriteU16(1);  // one p_reward_info2 block for this box
   // p_reward_info2::read @0x1e9cc70: coin, roleExp, gerExp, gold, reputation,
   // then pItemView items and p_ger_view spirits (none here). pItemView::read
   // @0x1e9cab4 fills +0x18/+0x1a/+0x1c/+0x1e and the setters say that is
@@ -2979,7 +2992,6 @@ void World::OnBattleStarReward(SessionState* session, SerBuffer* in, SerBuffer* 
     out->WriteU16(static_cast<uint16_t>(entry->count));   // item num
   }
   out->WriteU16(0);  // ger count
-  if (granted.coin != 0 || granted.gold != 0) PushCurrency(session);
   std::printf("[world] star reward role=%lld chapter=%u box=%u coin=%u gold=%u items=%zu\n",
               static_cast<long long>(role->id), chapter_id, box, granted.coin, granted.gold,
               granted.items.size());

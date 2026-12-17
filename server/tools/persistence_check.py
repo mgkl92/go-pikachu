@@ -459,13 +459,24 @@ def battle_info_rest(client: "Client", chapter_id: int, dungeon_id: int) -> int 
     """restTimes of one dungeon from cs_battle_info (PM_BattleInfo.updateInfo)."""
     r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, chapter_id)).payload)
     r.u8(); r.u16(); r.u8()
+    found = None
     for _ in range(r.u16()):
         entry_id = r.u16()
         rest = r.u16()
         r.u8(); r.u16()
         if entry_id == dungeon_id:
-            return rest
-    return None
+            found = rest
+    return found
+
+
+def battle_info_star_rewarded(client: "Client", chapter_id: int) -> int:
+    """starRewarded bitmask from cs_battle_info (last u16 after totalDungeon)."""
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, chapter_id)).payload)
+    r.u8(); r.u16(); r.u8()
+    for _ in range(r.u16()):
+        r.u16(); r.u16(); r.u8(); r.u16()
+    r.u16()  # totalDungeon
+    return r.u16()
 
 
 def claim(client: Client) -> tuple[int, int, int]:
@@ -627,14 +638,15 @@ def main() -> int:
         box = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                                  struct.pack(">HH", CHAPTER_ID, 1)).payload)
         box_status = box.u8()
-        box.u16()
+        box_state = box.u16()
+        box_rows = box.u16()
         box_coin = box.u32()
         box.u32()  # role exp
         box.u32()  # ger exp
         box_gold = box.u32()
         box_badge = box.u32()  # 徽章 (currency 3): the box pays 20006 next to 20007/20008
         box_items = [(box.u16(), box.u16(), box.u8(), box.u16()) for _ in range(box.u16())]
-        box.u16()
+        box_gers = box.u16()
         bag_after_claim = bag_items(client)
         coin_after_claim = role_snapshot(client)["coin"]
         diamond_after_claim = role_snapshot(client)["gold"]
@@ -654,9 +666,10 @@ def main() -> int:
         client.close()
         failures += not step(
             "the star box paid 10101 and marked chapter 1 claimed",
-            box_status == 1 and box_coin == 10000 and box_gold == 100
+            box_status == 1 and box_state == 1 and box_rows == 1
+            and box_coin == 10000 and box_gold == 100
             and box_badge == 100
-            and box_items == [(20002, 0, 0, 3)]
+            and box_items == [(20002, 0, 0, 3)] and box_gers == 0
             and coin_after_claim == coin_before_claim + 10000
             and diamond_after_claim == diamond_before_claim + 100
             and badge_after_claim == badge_before_claim + 100
@@ -696,6 +709,7 @@ def main() -> int:
         stored = role_snapshot(client)
         bag_stored = bag_items(client)
         progress_stored = battle_progress(client)
+        rewarded_stored = battle_info_star_rewarded(client, CHAPTER_ID)
         clears_stored = [dungeon_clear_row(args.db, account, dungeon_id)
                          for dungeon_id in (DUNGEON_1, DUNGEON_2)]
         # Claiming again must be refused after the restart; do it while the
@@ -727,9 +741,11 @@ def main() -> int:
         failures += not step(
             "the claimed boxes survived the restart",
             stored["coin"] == coin_after_boss
-            and stored["gold"] == diamond_after_claim,
+            and stored["gold"] == diamond_after_claim
+            and rewarded_stored == 1,
             f"coin {coin_after_boss} -> {stored['coin']} "
-            f"diamond {diamond_after_claim} -> {stored['gold']}")
+            f"diamond {diamond_after_claim} -> {stored['gold']} "
+            f"battle_info starRewarded={rewarded_stored}")
         failures += not step("a claimed box cannot be claimed again after a restart",
                              again == 2 and coin_after_restart == coin_after_boss,
                              f"status={again} coin {coin_after_boss} -> {coin_after_restart}")

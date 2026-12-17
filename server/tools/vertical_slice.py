@@ -2413,21 +2413,29 @@ def run(port: int, account: str) -> bool:
     r = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                            struct.pack(">HH", CHAPTER_ID, 1)).payload)
     status = r.u8()
-    # A refused claim replies with the status byte alone.
-    echo = r.u16() if status == 1 else 0
-    coin, role_exp, ger_exp, gold, reputation = (
-        (r.u32(), r.u32(), r.u32(), r.u32(), r.u32()) if status == 1 else (0,) * 5)
-    box_items = ([(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
-                 if status == 1 else [])
-    box_ger_count = r.u16() if status == 1 else 0
+    # A refused claim replies with the status byte alone. Success carries the
+    # new rewardState bitmask (PM_BattleInfo::setStarRewarded), a u16 count and
+    # that many p_reward_info2 rows.
+    reward_state = r.u16() if status == 1 else 0
+    reward_rows = r.u16() if status == 1 else 0
+    reward_blocks = []
+    for _ in range(reward_rows if status == 1 else 0):
+        fields = (r.u32(), r.u32(), r.u32(), r.u32(), r.u32())
+        items = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+        gers = r.u16()
+        reward_blocks.append((fields, items, gers))
+    (coin, role_exp, ger_exp, gold, reputation), box_items, box_ger_count = (
+        reward_blocks[0] if reward_blocks else ((0, 0, 0, 0, 0), [], 0))
     failures += not step(
         "cs_battle_star_reward (chapter 1001 box 1 pays 10101)",
-        status == 1 and echo == CHAPTER_ID and coin == 10000 and gold == 100
+        status == 1 and reward_state == 1 and reward_rows == 1
+        and coin == 10000 and gold == 100
         and role_exp == 0 and ger_exp == 0 and reputation == 100
         and box_items == [(20002, 0, 0, 3)]
-        and box_ger_count == 0,
-        f"status={status} echo={echo} coin={coin} gold={gold} reputation={reputation} "
-        f"items={box_items} gers={box_ger_count}")
+        and box_ger_count == 0 and r.pos == len(r.data),
+        f"status={status} state={reward_state} rows={reward_rows} coin={coin} "
+        f"gold={gold} reputation={reputation} items={box_items} "
+        f"gers={box_ger_count} pos={r.pos}/{len(r.data)}")
     bag_after_claim = dict(bag_items(client))
     failures += not step(
         "the box paid two currencies and the one bag item",
@@ -2445,6 +2453,17 @@ def run(port: int, account: str) -> bool:
         "progress reports rewardState = 1 for chapter 1001",
         rewards_claimed == [(CHAPTER_ID, 6, 1, 1)],
         f"rewards={rewards_claimed}")
+    r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
+    r.u8(); r.u16(); r.u8()
+    for _ in range(r.u16()):
+        r.u16(); r.u16(); r.u8(); r.u16()
+    total_after_claim, star_rewarded_after_claim = r.u16(), r.u16()
+    failures += not step(
+        "cs_battle_info carries the post-claim starRewarded bitmask",
+        total_after_claim == 2 and star_rewarded_after_claim == 1
+        and r.pos == len(r.data),
+        f"total={total_after_claim} rewarded={star_rewarded_after_claim} "
+        f"pos={r.pos}/{len(r.data)}")
     coin_after_claim = role_snapshot(client)["coin"]
     again = Reader(client.call(CMD_BATTLE_STAR_REWARD,
                                struct.pack(">HH", CHAPTER_ID, 1)).payload).u8()
