@@ -9999,3 +9999,19 @@ status 3（同轮去重一行重复赋值 `reward.spirit = true`）。
 **下一步**：①真机 L2 验原面板三卡+免费按钮；②`cs_box_item` 0x2EE1 /
 `cs_box_item_multi` 0x2EED / `cs_box_shopboxdtl` 0x2EF4；③其余高命中桩按
 `stub_report.py` 排序推进。
+
+
+### 2026-12-17 补查：扭蛋概率不在客户端资产里
+
+复查结论：`decoded_xb/` 1033 张表全扫过（APK `assets/xml` 也正好 1033 个 `.xb`），
+没有 `shop/box` 概率/权重列；`xml/shop/box` 仅 `id/cost1/cost10` 四行。
+`new_summon`/`new_summon2` 只有三卡贴图/动画资源；`happyland/general`（ger_weight）
+与 `happyland/ball`（ball_probability）是捕捉乐园刷新权重/球捕捉系数，不是扭蛋；
+`candy_weight`、`item/RandomCombine` 也不相关。
+
+客户端存在概率公示接口但数据由服务端给：`PM_RateManager`
+`cs_rate_info 0x5B69 → 0x5B6B`、`cs_rate_class 0x5B6C → 0x5B6F`、
+`cs_rate_search 0x5B70 → 0x5B71`；`sc_rate_class` 行内是 `u16 probability`
+（`PM_NodeRateItemUnit::onResetWnd` 按 `prob*0.01` 显示百分比）和 `u8` 类型
+（1 道具 / 其它精灵）。主城 `PM_NodeRateEntrance` 只是请求按钮。
+没有官方服、历史抓包或老服务端配置时无法恢复原版精确概率；当前只能保留自建权重。

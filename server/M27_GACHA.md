@@ -148,6 +148,34 @@ count × { u8 type, u32 value }
 * 抽到的精灵直接 push 进 `role->gers`，装备/货币走 `GrantRewards`，再 `PushItems` /
   `PushItemCounts` / `PushCurrency`。
 
+### 4.3 概率来源复查（2026-12-17）
+
+结论：**客户端资产里没有原版扭蛋概率表；概率是服务端下发/计算的。**
+
+已排查：
+
+* 解密后的 `decoded_xb/` 全部 1033 张表逐表扫字段名/表名，无 `shop/box` 的
+  概率或权重列；`xml/shop/box` 只有 `id/cost1/cost10` 四行。
+* APK 内 `assets/xml/` 共 1033 个 `.xb`，与已解密表一一对应，没有额外概率配置。
+* `xml/new_summon` / `xml/new_summon2` 只有三张卡的贴图/动画资源名（`type 1/2/3`、
+  `unitsummon 1001..3003`），不含概率。
+* 易混淆的 `happyland/general`（`ger_weight`）与 `happyland/ball`
+  （`ball_probability`）属于**捕捉乐园**的刷新权重/精灵球捕捉系数，不是扭蛋。
+  `candy_weight`、`item/RandomCombine` 分别是糖豆/随机合成的价格或权重，也与
+  扭蛋无关。
+* 客户端确实有一套「概率公示」逻辑，但数据来自服务端：
+  `PM_RateManager` 发 `cs_rate_info 0x5B69 → sc_rate_info 0x5B6B`（类别列表）、
+  `cs_rate_class 0x5B6C → sc_rate_class 0x5B6F`（某类别的组与概率行）、
+  `cs_rate_search 0x5B70 → sc_rate_search 0x5B71`（搜索）。
+  `sc_rate_class` 每组行直接携带 `u16 probability`（`PM_NodeRateItemUnit::onResetWnd`
+  按 `prob * 0.01` 拼成 `%g%%`，即万分比）与 `u8` 类型（1=道具，否则精灵）。
+  主城 `PM_NodeRateEntrance` 只是请求入口，不是本地表。
+
+因此在**没有官方服、也没有历史抓包/服务端配置**的情况下，无法从现有客户端
+资产恢复原版扭蛋的精确概率；只能保留 §4.2 的自建权重，或后续按 `PM_RateManager`
+的三条协议把本服自建概率做成可查询的「概率公示」面板。若日后拿到老服务端配置
+或官方公示文本，再替换权重即可，抽卡协议不变。
+
 ## 5. 验收
 
 * 基线：`cmake --build` / `--self-test` / `ctest` 全绿；`vertical_slice` **266 条 ×2**
@@ -175,7 +203,9 @@ count × { u8 type, u32 value }
    `扭蛋` 原面板在连真服务端时点三卡与免费按钮验证 UI。
 2. **剩余命令**：`cs_box_item` 0x2EE1、`cs_box_item_multi` 0x2EED、`cs_box_shopboxdtl`
    0x2EF4（`TK_ShopBoxTemplete` 下有反编译参考）。
-3. **原版概率**：仍缺原表；若后续在资源/服务端配置找到概率列，替换 `BoxStarForDraw`
-   权重即可，协议不变。
+3. **原版概率**：已复查客户端全部 1033 张表与 APK 资产，无扭蛋概率表；客户端的
+   概率公示面板（`PM_RateManager`：`0x5B69/0x5B6C/0x5B70`）也是从服务端收
+   `u16 probability` 万分比，故没有官方服/历史抓包/服务端配置时无法还原精确值。
+   未来拿到旧配置再替换 `BoxStarForDraw` 权重即可，协议不变。
 4. **入口**：主城扭蛋按钮真机已能打开面板（Q1），但 `PM_LayerNewEgg` 点抽的完整
    闭环还需在连接真服务端时复验。
