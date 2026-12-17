@@ -113,10 +113,20 @@
     `boss_box_after_restart_main_20261217.png`；日志见 `NEXT_STEP.md` 2026-12-17 A4 条目。
 - [ ] **A5 下一章解锁/切页**
   - 第 1 章通关后第 2 章解锁、页签/章节岛状态即时变化，返回再进保持。
-- [ ] **A6 真战斗动作流 / 伤害排名**
-  - 当前 `sc_fight_request` 仍是 `mode 0` 空动作流，结算页伤害排名显示 `0(0%)`。
-  - 确认：技能/动作播放不空指针、回合节奏正常、HP/结算数字与排名一致；
-    改 `mode` 或新增技能/动作 ID 后必须再验一次。
+- [x] **A6 真战斗动作流 / 伤害排名**：`sc_fight_request` 以真实动作流回放（2026-12-17 真机验收）
+  - `WriteStructDatas` 不再发 mode 0 空流，而是写 2 个单位（我方 slot=1 / 敌方
+    slot=0xFF，`+0x40` 填双方真实总伤害）、按 `BattleResult.log` 重建动作流
+    （回合标记 `10`、攻击 `21`、受击 `51` + 负 HP delta，致命标 `0x30`），末尾
+    `win`。`+0x48 harm` 恒 0（它是精灵特效 id，非 0 会让客户端 SIGABRT）。
+  - 真机路径：章节地图 → 阿柏蛇详情 → 决斗 `(744,1454)` → `0x27de` →
+    真实战斗场景（第1回合/第2回合、攻击与受击特效、HP 条）→ 胜利结算
+    `妙蛙种子 288 (100.0%)`、3星、训练师经验12、金币12；无 SIGSEGV/SIGABRT。
+  - 证据截图：`artifacts/a6_fight_round1_20261217.png`、
+    `a6_fight_action_20261217.png`、`a6_result_rank_20261217.png`；
+    日志见 `NEXT_STEP.md` 2026-12-17 A6 条目。
+  - 测试：`vertical_slice` 新增 `read_fight_action(s)` 解码器并改 5 处断言
+    （2 单位、动作数、攻击/受击/回合标记、`extra` 与 HP delta 对账）；`persistence_check`
+    的武道馆/竞技场/龙穴解析同步 → **vs 271 ×2 / pc 183** 全绿。
 
 ### A2 入口 / 图鉴 / 宝典
 

@@ -10,7 +10,16 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-17）**：**ARM64 清单 A4 章节 Boss 宝箱真机闭环已验**（`M8_DUNGEONS.md`）：
+**最新（2026-12-17）**：**ARM64 清单 A6 真战斗动作流/伤害排名真机验收已过**
+（`M8_DUNGEONS.md`）：`WriteStructDatas` 改为 2 个单位 + 按 `BattleResult.log`
+重建真实动作流（回合 `10` / 攻击 `21` / 受击 `51`+负 HP delta，`+0x40` 填双方
+真实总伤害、`+0x48 harm=0`），`sc_fight_request` 不再是 mode 0 空流；真机从章节
+地图打 30001 逐回合攻击/受击、HP 条下降，结算页 `妙蛙种子 288 (100.0%)`、3星、
+训练师经验12、金币12，无崩溃。`vertical_slice` 新增动作流解码器并同步 5 处断言，
+`persistence_check` 武道馆/竞技场/龙穴解析同步；基线仍 **vs 271 ×2 / pc 183**。
+A5 下一章解锁仍靠 vs 断言，A7–A9 待做。
+
+**上一轮（2026-12-17）**：**ARM64 清单 A4 章节 Boss 宝箱真机闭环已验**（`M8_DUNGEONS.md`）：
 章节岛 `PM_NodeAbsolvedIland` 宝箱 `(719,1628)` → 原 `PM_LayerBossBoxDetail` 预览
 （Boss 果然翁 7★，金币 500.00千 + 6 件牧神装备 + 木材/石头×60）→ 点「领取」左半
 `(490,1560)` 发真 `0x27f1 in=5B -> out=88B`，回包前 pre-push `0x2975/0x2976/0x277d/
@@ -1557,7 +1566,16 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-17 A4 章节 Boss 宝箱真机闭环，代码提交 `9fdbbe9`）**：
+**本轮（2026-12-17 A6 真战斗动作流真机验收，代码改动 `src/world.cpp` +
+`tools/vertical_slice.py` + `tools/persistence_check.py` + 文档）**：
+12381 服务端已用当前 build 重启（数据见下）；客户端停在章节副本 30001 的
+胜利结算页（`妙蛙种子 288 (100.0%)` / 3星 / 经验12 / 金币12）。`data/pkq.db`
+因 A6 真机验收又打了两场 30001：role 1 energy 120→119（regen）、gold
+3124765→3124789（+24）、diamond 8982 / badge 1920 不变；`dungeon_attempt`
+30001 `used=3→5`、`reset_times=0`；`battle_log` role 1 最新 seed
+4294967298 / 4294967299。schema **v35**。临时 12386 探针服务端已停。
+
+**上一轮（2026-12-17 A4 章节 Boss 宝箱真机闭环，代码提交 `9fdbbe9`）**：
 `include/pkq/world.hpp`、`src/world.cpp`、`tools/vertical_slice.py`、
 `tools/persistence_check.py`、`ARM64_CHECKLIST.md`、`M8_DUNGEONS.md`、
 `HANDOFF_NEXT.md`、`NEXT_STEP.md` + `artifacts/boss_box_*_20261217.png` 已入 `main`，

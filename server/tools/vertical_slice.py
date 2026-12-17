@@ -870,7 +870,7 @@ def read_fight_block(r: "Reader") -> dict:
             "speed": r.u64(), "pos": r.u16(), "pos2": r.u16(),
             "camp": r.u8(), "_1": r.u8(), "_2": r.u8(),
             "harm": r.u32(), "extra": r.u64()})
-    block["actions"] = r.u32()
+    block["actions"] = read_fight_actions(r)
     block["win"] = r.u8()
     return block
 
@@ -1115,6 +1115,41 @@ class Reader:
         value = self.data[self.pos:self.pos + length].decode("utf-8")
         self.pos += length
         return value
+
+
+
+def read_fight_action(r: "Reader") -> dict:
+    """One action record of TK_NetStructFight::structDatas @0x1e9b6a8."""
+    action_id = r.u16()
+    control1 = r.u8()
+    control2 = r.u8()
+    magnitude = (control1 >> 2) & 0x1F
+    target = -magnitude if control1 & 0x80 else magnitude
+    ext = r.u8() if control1 & 2 else None
+    flags = r.u16() if control1 & 1 else (control1 & 1)
+    block = control2 >> 6
+    if block == 1:
+        r.u8()
+    elif block == 2:
+        length = r.u8()
+        r.pos += length
+
+    def varint(selector: int) -> int:
+        if selector == 0:
+            return 0
+        size = selector + 1
+        value = int.from_bytes(r.data[r.pos:r.pos + size], "big", signed=True)
+        r.pos += size
+        return value
+
+    hp_delta = varint((control2 >> 3) & 7)
+    extra = varint(control2 & 7)
+    return {"id": action_id, "target": target, "flags": flags, "ext": ext,
+            "hp_delta": hp_delta, "extra": extra}
+
+
+def read_fight_actions(r: "Reader") -> list[dict]:
+    return [read_fight_action(r) for _ in range(r.u32())]
 
 
 def read_ger_record(r: "Reader") -> dict:
@@ -1620,7 +1655,7 @@ def challenge(client: "Client", page: int, dungeon_id: int) -> dict:
                                 "max_hp": max_hp, "attack": attack, "speed": speed,
                                 "pos": pos, "pos2": pos2, "camp": camp,
                                 "harm": harm, "extra": extra})
-    out["actions"] = r.u32()
+    out["actions"] = read_fight_actions(r)
     out["win"] = r.u8()
     # p_reward: u16 hasReward, u32 exp, u32 coin, u16 spirit rows,
     # u32 reputation, u16 item rows, u16 ger rows, u32 trailer.
@@ -1705,7 +1740,8 @@ def dojang_fight(client: "Client", chapter_id: int) -> dict:
                          "pos": pos, "pos2": pos2, "camp": camp,
                          "harm": harm, "extra": extra})
     out["fighters"] = fighters
-    out["actions"], out["win"] = r.u32(), r.u8()
+    out["actions"] = read_fight_actions(r)
+    out["win"] = r.u8()
     out["has_double"] = r.u16()
     out["trailing"] = len(r.data) - r.pos
     return out
@@ -1820,7 +1856,8 @@ def pvp_fight(client: "Client", target_id: int, target_rank: int) -> dict:
                                 "hp": hp, "max_hp": max_hp, "attack": attack,
                                 "speed": speed, "pos": pos, "pos2": pos2,
                                 "camp": camp, "harm": harm, "extra": extra})
-    out["actions"], out["win"] = r.u32(), r.u8()
+    out["actions"] = read_fight_actions(r)
+    out["win"] = r.u8()
     out["new_rank"] = r.u16()
     out["medal"], out["badge"], out["reward_gold"] = r.u32(), r.u32(), r.u32()
     out["trailing"] = len(r.data) - r.pos
@@ -2308,13 +2345,29 @@ def run(port: int, account: str) -> bool:
     dungeon_id, seed, win = fight["dungeon"], fight["seed"], fight["win"]
     exp_gain, gold_gain, log = fight["exp"], fight["gold"], fight["log"]
     log_count = len(log)
+    player_unit = fight["fighters"][0] if fight["fighters"] else {}
+    enemy_unit = fight["fighters"][1] if len(fight["fighters"]) > 1 else {}
+    warned_damage = -sum(a["hp_delta"] for a in fight["actions"] if a["target"] < 0)
+    taken_damage = -sum(a["hp_delta"] for a in fight["actions"] if a["target"] > 0)
     failures += not step(
-        "the settlement carries a fighter list and no action stream",
-        fight["actions"] == 0 and len(fight["fighters"]) == 3
+        "the settlement replays real attack/hurt actions and fills the damage columns",
+        len(fight["fighters"]) == 2
         and [(unit["slot"], unit["camp"]) for unit in fight["fighters"]]
-        == [(1, 0), (0xFF, 1), (0xFF, 1)],
-        f"actions={fight['actions']} "
-        f"units={[(u['slot'], u['camp']) for u in fight['fighters']]}")
+        == [(1, 0), (0xFF, 1)]
+        and all(unit["harm"] == 0 for unit in fight["fighters"])
+        and player_unit["extra"] == warned_damage > 0
+        and enemy_unit["extra"] == taken_damage >= 0
+        and enemy_unit["max_hp"] + sum(a["hp_delta"] for a in fight["actions"]
+                                       if a["target"] < 0) == 0
+        and player_unit["max_hp"] + sum(a["hp_delta"] for a in fight["actions"]
+                                        if a["target"] > 0) > 0
+        and len(fight["actions"]) >= 4
+        and fight["actions"][0]["id"] == 10
+        and {a["id"] for a in fight["actions"]} >= {10, 21, 51}
+        and all(a["flags"] & 0x20 for a in fight["actions"]
+                if a["id"] == 51 and a["hp_delta"] < 0),
+        f"units={[(u['slot'], u['camp'], u['hp'], u['max_hp'], u['extra']) for u in fight['fighters']]} "
+        f"actions={fight['actions']}")
     failures += not step("the settlement reply carries the star rating",
                          fight["score"] == 3 and win == 1,
                          f"score={fight['score']} win={win}")
@@ -3116,18 +3169,29 @@ def run(port: int, account: str) -> bool:
     fight_result = r.u8()
     r.u16()
     fighters = r.u16()
-    failures += not step("cs_nanm_fight (win packet)",
-                         fight_result == 1 and fighters == 3,
-                         f"result={fight_result} fighters={fighters}")
-    # The trailing three u32 of the frame: TK_NodeNanMan+0x64 (0 = boss alive),
-    # then the counts of the two reward icons initHulao always builds, 金币
-    # (item 20007) and 徽章 (item 20006). They have to be the amounts the server
-    # really paid, otherwise the result screen advertises a reward nobody got.
-    # Layout before them: 3 x p_fighter (62 wire bytes; the client's struct is
-    # 0x60 but the frame carries only the fields it reads), u32 actionCount, u8 win.
-    reward = Reader(fight.payload)
-    reward.pos = 1 + 2 + 2 + 3 * 62 + 4 + 1
+    nanm_units = []
+    for _ in range(fighters):
+        unit = {"uid": r.u64(), "type": r.u16(), "slot": r.u8(),
+                "hp": r.u64(), "max_hp": r.u64(), "attack": r.u64(),
+                "speed": r.u64(), "pos": r.u16(), "pos2": r.u16(),
+                "camp": r.u8()}
+        r.u8(); r.u8()
+        unit["harm"] = r.u32()
+        unit["extra"] = r.u64()
+        nanm_units.append(unit)
+    nanm_actions = read_fight_actions(r)
+    nanm_win = r.u8()
+    reward = r
     boss_killed_flag, shown_gold, shown_badge = reward.u32(), reward.u32(), reward.u32()
+    failures += not step(
+        "cs_nanm_fight (win packet, real actions, damage columns)",
+        fight_result == 1 and fighters == 2 and nanm_win == 1
+        and [u["slot"] for u in nanm_units] == [1, 0xFF]
+        and len(nanm_actions) >= 4
+        and nanm_units[0]["extra"] > 0,
+        f"result={fight_result} fighters={fighters} win={nanm_win} "
+        f"units={[(u['slot'], u['hp'], u['max_hp'], u['extra']) for u in nanm_units]} "
+        f"actions={len(nanm_actions)}")
     coin_after_fight = role_snapshot(client)["coin"]
     paid_gold = coin_after_fight - coin_before_fight
     failures += not step(
@@ -3394,7 +3458,12 @@ def run(port: int, account: str) -> bool:
     failures += not step(
         "cs_pvp_fight (settlement with a fighter list, new rank, rewards)",
         arena["status"] == 1 and arena["has_fight"] == 1
-        and len(arena["fighters"]) == 3 and arena["actions"] == 0
+        and len(arena["fighters"]) == 2 and len(arena["actions"]) >= 4
+        and all(u["harm"] == 0 for u in arena["fighters"])
+        and arena["fighters"][0]["extra"]
+        == -sum(a["hp_delta"] for a in arena["actions"] if a["target"] < 0)
+        and arena["fighters"][1]["extra"]
+        == -sum(a["hp_delta"] for a in arena["actions"] if a["target"] > 0)
         and arena["win"] in (0, 1) and arena["new_rank"] == want_rank
         and arena["trailing"] == 0
         and (arena["win"] == 0 or (arena["medal"] > 0 and arena["badge"] > 0)),
@@ -3471,7 +3540,8 @@ def run(port: int, account: str) -> bool:
     want_rival_rank = main_row["rank"] if swapped else rival_own_rank
     failures += not step(
         "cs_pvp_fight against a real role fields that role's own spirit",
-        real_fight["status"] == 1 and len(real_fight["fighters"]) == 3
+        real_fight["status"] == 1 and len(real_fight["fighters"]) == 2
+        and len(real_fight["actions"]) >= 4
         and enemy_front is not None
         and enemy_front["type"] == main_front["type"]
         and enemy_front["attack"] == main_front["attack"]
@@ -5079,7 +5149,7 @@ def run(port: int, account: str) -> bool:
                 "speed": rr.u64(), "pos": rr.u16(), "pos2": rr.u16(),
                 "camp": rr.u8(), "_1": rr.u8(), "_2": rr.u8(),
                 "harm": rr.u32(), "extra": rr.u64()})
-        atk["actions"] = rr.u32()
+        atk["actions"] = read_fight_actions(rr)
         atk["win"] = rr.u8()
         atk["targ"] = rr.u32()
         atk["island"] = {"state": rr.u32(), "nature": rr.u8(), "maxHp": rr.u64(),
@@ -5105,11 +5175,13 @@ def run(port: int, account: str) -> bool:
         "cs_carlos_relic_attack reports the fight, the dented island and its reward",
         done_da and dragon_attack["status"] in (DRAGON_ATTACK_WIN, DRAGON_ATTACK_LOSE)
         and dragon_attack["flag"] == 0
-        and len(dragon_attack["fighters"]) == 3
-        and [u["slot"] for u in dragon_attack["fighters"]] == [1, 0xFF, 0xFF]
-        and [u["camp"] for u in dragon_attack["fighters"]] == [0, 1, 1]
+        and len(dragon_attack["fighters"]) == 2
+        and [u["slot"] for u in dragon_attack["fighters"]] == [1, 0xFF]
+        and [u["camp"] for u in dragon_attack["fighters"]] == [0, 1]
         and all(u["harm"] == 0 for u in dragon_attack["fighters"])
-        and dragon_attack["actions"] == 0
+        and len(dragon_attack["actions"]) >= 4
+        and dragon_attack["fighters"][0]["extra"]
+        == -sum(a["hp_delta"] for a in dragon_attack["actions"] if a["target"] < 0)
         and dragon_attack["win"] == (1 if dragon_attack["status"] == DRAGON_ATTACK_WIN else 0)
         and dragon_attack["targ"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND
         and dragon_attack["island"]["nature"] == DRAGON_TEST_ISLAND
@@ -5635,11 +5707,13 @@ def run(port: int, account: str) -> bool:
         "cs_carlos_attack answers a real fight block against the mine's defender",
         attack_status in (KAROS_ATTACK_WIN, KAROS_ATTACK_LOSE)
         and attack_flag == KAROS_TEST_MINE
-        and len(attack_block["fighters"]) == 3
-        and [u["slot"] for u in attack_block["fighters"]] == [1, 0xFF, 0xFF]
-        and [u["camp"] for u in attack_block["fighters"]] == [0, 1, 1]
+        and len(attack_block["fighters"]) == 2
+        and [u["slot"] for u in attack_block["fighters"]] == [1, 0xFF]
+        and [u["camp"] for u in attack_block["fighters"]] == [0, 1]
         and all(u["harm"] == 0 for u in attack_block["fighters"])
-        and attack_block["actions"] == 0
+        and len(attack_block["actions"]) >= 4
+        and attack_block["fighters"][0]["extra"]
+        == -sum(a["hp_delta"] for a in attack_block["actions"] if a["target"] < 0)
         and attack_block["win"] == (1 if attack_status == KAROS_ATTACK_WIN else 0)
         and attack.pos == len(attack.data),
         f"status={attack_status} mine={attack_flag} win={attack_block['win']} "

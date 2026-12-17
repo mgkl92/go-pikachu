@@ -10255,3 +10255,63 @@ diamond 8982 / badge 1920 / `chapter_reward(1,1001,claimed=1,boss_claimed=1)` /
 item 20002=3、15618/15714/16623/16716 各 1、10313–10318 各 1、20072=10060、
 20073=60；`dungeon_attempt` 30001 used=3 及其余 A1/A2/A3 终态不变。
 
+
+
+## 2026-12-17 A6 真战斗动作流 / 伤害排名真机闭环（ARM64 清单第 6 项）
+
+**结论**：`sc_fight_request` 不再是 mode 0 空动作流。`WriteStructDatas` 现在写
+2 个单位（我方 slot=1 / 敌方 slot=0xFF，末尾 u64 `+0x40` 填双方真实总伤害；
+`+0x48 harm` 恒 0），并按 `BattleResult.log` 重建动作流：回合标记 `10`、攻击
+`21`、受击 `51` + 负 HP delta（走 `+0x20` 有符号变长，致命 flags `0x30`），末尾
+`win`。真机从章节地图打 30001，战斗场景按回合播放攻击/受击并驱动 HP 条，结算页
+显示 `妙蛙种子 288 (100.0%)`（旧为 `0 (0%)`），3星 / 训练师经验12 / 金币12，
+无 SIGSEGV/SIGABRT。`ARM64_CHECKLIST.md` A6 已勾掉。
+
+**开工基线**：build / `--self-test` / ctest 全绿；`vertical_slice` **271 ×2** /
+`persistence_check` **183** 全绿（改代码前旧二进制）。
+
+**协议与反编译依据**：
+
+- `TK_NetStructFight::structDatas @0x1e9b334`：先读 `u16 count`，每个单位 62 字节
+  wire（uid/type/slot/hp/maxHp/attack/speed/pos/pos2/camp/2×u8/harm(u32)/
+  extra(u64)→`+0x40`；`+0x48` 是 harm 槽，`==1` 被清零；非 0 会让
+  `TK_GerManager::getGerRealNameWithType` 读非法特效崩溃）。之后 `u32 actionCount`
+  + `actionCount` 个变长动作 + `u8 win`（`sc_fight+0x19`）。
+- 动作 wire：`u16 actionID` + `u8 control1`（bit7 负目标，bits2..6 |target|，
+  bit1 ext 字节，bit0 u16 flags）+ `u8 control2`（bits6..7 `+0x10` 块，bits3..5
+  `+0x20` 有符号 varint，bits0..2 `+0x28` varint）+ 可选块。符号 varint 用二补码
+  大端（`complete64BitCode` 语义，长度选择符 0..7 → 0..8 字节）。
+- `TK_SceneGame::intertFighterInteam @0x1f3f968` / `intertEnFighterInteam
+  @0x1f3fa68` 按 `*(long*)(fighter+0x40)` 插入排序并累加；`delayOver` 把它作为
+  `showHarm(..., total)` / `showHarm2(..., total)` 的第三参，`showHarm` 再调
+  `PM_NodeGerHarmPercent::create(fighter, total, 0)`；`init` 用
+  `extra*100/total` 生成 `PM_NodeGerHarmPercent` 的滚动百分比。
+
+**真机路径与证据**：
+
+1. `pkill -f "pkq-server --port 12381"` → 当前 build 重新拉起（日志
+   `/tmp/pkq_12381.log`）；`m5_launch.sh` 冷启动到主城（`M5 PASS (error get=0)`）。
+2. `frida_open_chapter.py` 直开章节岛 → 绿岛 `(540,1550)` →
+   `frida_open_chapter.py --close` → 阿柏蛇详情（`(660,1480)`）→
+   `frida_ui_text.py` 给出 `决斗 tap=(744,1454)`，点它发 `0x27de in=3B out=255B`
+   （`[world] battle role=1 dungeon=30001 ... seed=4294967298 win=1 stars=3 exp=12
+   gold=12 rounds=2 hp=1458/1459`）。
+3. 现场：第 1 回合场景（`artifacts/a6_fight_round1_20261217.png`）→ 攻击/受击
+   动作（`artifacts/a6_fight_action_20261217.png`）→ 胜利结算
+   `妙蛙种子 288 (100.0%)`、3星、训练师经验12、金币12
+   （`artifacts/a6_result_rank_20261217.png`）。无 Fatal/SIGABRT/SIGSEGV。
+4. 战斗写库：`battle_log` role 1 seed 4294967298 / 4294967299；`dungeon_attempt`
+   30001 `used=3→5`；role gold `3124765→3124789`、energy 120→119。
+   结算页用 frida UI 树确认 `PM_NodeGerHarmPercent` 文本为 `288  (100.0%)`。
+
+**测试改动**：
+
+- `tools/vertical_slice.py`：新增 `read_fight_action` / `read_fight_actions` 变长解码器；
+  `challenge` / `dojang_fight` / `pvp_fight` / `dragon_attack` / `karos_attack` 全部
+  改用解码器；断言从旧的 `3 单位 + actions==0` 改为 `2 单位`、`actions>=4`、首动作
+  为回合标记10、含 `{10,21,51}`、受击 flags 带 `0x20`、`extra == -sum(hp_delta)`
+  以及 HP 对账。
+- `tools/persistence_check.py`：同步引入 `read_fight_actions`，更新武道馆、竞技场、
+  龙穴攻击的帧解析/断言。
+- 基线复核：build / `--self-test` / ctest 全绿；`vertical_slice` 271 checks ×2 全
+  PASS；`persistence_check` 183 checks 全 PASS。

@@ -626,8 +626,8 @@ u32 dungeonId, u64 seed, u32 exp, u32 gold, u16 n, n × log   // 服务端遥测
 | 9 | 特殊副本列表 | 39 项、预览奖励对得上、`get`/`refresh` 回显、挑战记 rank、重启后仍在 | ✅ 第 10g 步 + 阶段 5b |
 | 10 | 困难页与群岛页 | 三页各有一条进度行、都能挑战、`highest_stage` 只跟普通页 | ✅ 第 10h 步 |
 | 11 | 扫荡 | 3 星副本扫荡扣体力/次数并给奖励，没 3 星回 4，未知副本回 5 | ✅ 第 10i 步 |
-| 12 | 战斗包体 | status 0 后是 `structDatas` mode 0（空动作流），字段不再错位 | ✅ 第 8 步（真机未验）|
-| 13 | 结算包体 | status 1 + `sc_fight_request`(mode 0) + `sc_fight_reward` + `sc_fight_sore`，星级随包发 | ✅ 第 8 步（真机未验）|
+| 12 | 战斗包体 | status 0 后是 `structDatas` 真实动作流（2 单位 + 回合/攻击/受击动作） | ✅ 第 8 步 + 2026-12-17 真机 A6 |
+| 13 | 结算包体 | status 1 + `sc_fight_request`(真实动作流) + `sc_fight_reward` + `sc_fight_sore`，星级随包发；结算页伤害排名 288 (100.0%) | ✅ 第 8 步 + 2026-12-17 真机 A6 |
 
 ---
 
@@ -699,7 +699,15 @@ M8 的协议全部实现并有断言，但这台客户端（`fix28` = `fix12` + 
   `boss_box_after_restart_20261217.png` / `boss_box_after_restart_main_20261217.png`。
   （注入岛层 z=100 盖住客户端 z=2 的详情层，用 frida `CCNode::setZOrder` 把岛层
   降到 1 后才可见，细节见 HANDOFF §8。）
-- **仍假的部分**：`sc_fight_request` 仍是 mode 0 空动作流，结算里的伤害排名显示
-  `0 (0%)`（已知缺口）；下一章解锁仍靠 vs 断言；`cs_battle_get_boss_reward_info`
-  （0x27F3）仍无调用点；章节扫荡、星级宝箱与 Boss 宝箱已由 2026-12-17 A2/A3/A4
-  真机验收补齐（见 `ARM64_CHECKLIST.md` A2/A3/A4 与 `NEXT_STEP.md`）。
+- **真战斗动作流与伤害排名（2026-12-17 A6）**：`WriteStructDatas` 改为真实动作流：
+  structDatas 2 个单位（我方 `slot=1`、敌方 `slot=0xFF`，末尾 u64 `+0x40` 填双方
+  真实总伤害，`+0x48 harm=0` 保平安），再按 `BattleResult.log` 写回合标记 `10`、
+  攻击 `21`、受击 `51`（负 HP delta 走 `+0x20` 有符号变长，致命时 flags `0x30`）
+  和结算 `win`。真机从章节地图打 30001：第 1/2 回合逐动作播放、攻击与受击特效、
+  HP 条与结算 `妙蛙种子 288 (100.0%)` 一致，无 SIGSEGV/SIGABRT；截图
+  `artifacts/a6_fight_round1_20261217.png` / `a6_fight_action_20261217.png` /
+  `a6_result_rank_20261217.png`。
+- **仍假的部分**：下一章解锁仍靠 vs 断言（A5）；主城冒险入口仍不可点（A7）；
+  `cs_battle_get_boss_reward_info`（0x27F3）仍无调用点；章节扫荡、星级宝箱与
+  Boss 宝箱已由 2026-12-17 A2/A3/A4 真机验收补齐（见 `ARM64_CHECKLIST.md`
+  A2/A3/A4 与 `NEXT_STEP.md`）。

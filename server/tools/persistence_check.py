@@ -118,6 +118,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_LOGIN, CMD_NANM_FIGHT,
                             CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN,
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
+                            read_fight_actions,
                             bag_items, battle_progress, login_summary, read_gold,
                             role_snapshot, shop_buy,
                             shop_buy_num, CHAPTER_ID, DUNGEON_1, DUNGEON_2,
@@ -1118,10 +1119,11 @@ def main() -> int:
             f"reward={fight.get('reward')}")
         failures += not step(
             "the settlement carries a non-empty fighter list (loadArmy crash guard)",
-            fight["has_fight"] == 1 and len(fighters) == 3 and fight["actions"] == 0
+            fight["has_fight"] == 1 and len(fighters) == 2
+            and len(fight["actions"]) >= 4
             and fight["win"] == 1 and fight["has_double"] == 0 and fight["trailing"] == 0
             and [(unit["slot"], unit["camp"]) for unit in fighters]
-            == [(1, 0), (0xFF, 1), (0xFF, 1)],
+            == [(1, 0), (0xFF, 1)],
             f"has_fight={fight.get('has_fight')} units={len(fighters)} "
             f"slots={[(u['slot'], u['camp']) for u in fighters]} "
             f"actions={fight.get('actions')} win={fight.get('win')} "
@@ -1426,7 +1428,8 @@ def main() -> int:
         failures += not step(
             "cs_pvp_fight spends an attempt, moves the rank and pays 奖章/徽章",
             before_fight["pvp_times"] == 15 and arena["status"] == 1
-            and arena["trailing"] == 0 and len(arena["fighters"]) == 3
+            and arena["trailing"] == 0 and len(arena["fighters"]) == 2
+            and len(arena["actions"]) >= 4
             and after_fight["pvp_times"] == 14
             and wire_rank == expected_rank
             and after_fight["pvp_point"] == before_fight["pvp_point"] + arena["medal"]
@@ -3385,7 +3388,7 @@ def main() -> int:
             r.u64(); r.u16(); r.u8()
             r.u64(); r.u64(); r.u64(); r.u64()
             r.u16(); r.u16(); r.u8(); r.u8(); r.u8(); r.u32(); r.u64()
-        r.u32()
+        attack["actions"] = read_fight_actions(r)
         attack["win"] = r.u8()
         attack["targ"] = r.u32()
         attack["island"] = {"state": r.u32(), "nature": r.u8(), "maxHp": r.u64(),

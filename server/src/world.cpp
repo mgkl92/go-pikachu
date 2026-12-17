@@ -489,12 +489,15 @@ bool ChapterPerfect(const Role* role, const Catalog& catalog, const StageProto& 
 // One `p_fighter` record (0x60 bytes), in the order
 // TK_NetStructFight::structDatas @0x1d9b334 reads it. `slot` decides where
 // TK_SceneGame::loadArmy puts the node: <= 0 is the wild/monster grid (index
-// |slot|-1), 1..10 a player position, > 10 the enemy grid. `harm` (+0x48) is the
-// spirit's effect id, NOT a damage number: TK_NodeShow::init hands it to
+// |slot|-1), 1..10 a player position. `+0x48` (`harm`) is the spirit's effect id,
+// NOT a damage number: TK_NodeShow::init hands it to
 // NSGameHelper::setGerEffect, and a non-zero garbage value aborts the client.
+// `+0x40` (`extra`) is the unit's damage: TK_SceneGame::intertFighterInteam /
+// intertEnFighterInteam sort the team arrays by it and sum it into the totals
+// PM_LayerAllResult::showHarm / showHarm2 hand to PM_NodeGerHarmPercent::init.
 void WriteFighter(SerBuffer* out, uint64_t uid, uint16_t type, uint8_t slot, uint64_t hp,
                   uint64_t max_hp, uint64_t attack, uint64_t speed, uint16_t pos,
-                  uint8_t camp) {
+                  uint8_t camp, uint64_t damage) {
   out->WriteU64(uid);
   out->WriteU16(type);
   out->WriteU8(slot);
@@ -508,33 +511,199 @@ void WriteFighter(SerBuffer* out, uint64_t uid, uint16_t type, uint8_t slot, uin
   out->WriteU8(0);
   out->WriteU8(0);
   out->WriteU32(0);  // +0x48 harm: must stay 0, see above
-  out->WriteU64(0);
+  out->WriteU64(damage);
 }
 
-// A one-round `structDatas` for TK_NetStructFight::sc_fight_request: the fighter
-// list, then an empty action stream and the result byte (sc_fight+0x19, read by
-// TK_SceneGame::delayOver). The list cannot be empty: TK_SceneGame::loadArmy
-// dereferences `**sc_fight` and crashes on a null first fighter (logcat:
-// TK_SceneGame::loadArmy+468 SIGSEGV), which is what the old `u16 0` payload
-// did — every settlement reply this server sent before M11 slice 2 was a
-// client-side crash waiting for the first real fight.
-// The enemy is written three times for the reason documented in OnNanmFight:
-// the result screen's 造成伤害 is (sum of the monsters' hp) - (hp left on that
-// grid node), so a phantom with the same slot and 0 hp keeps the number.
-// `enemy_max_hp` is separate from `enemy.max_hp` because the world boss draws its
-// bar from the season pool (NanmMaxHp), not from the spirit's table HP.
+// The action stream is a variable-length encoding decoded by
+// TK_NetStructFight::structDatas @0x1e9b6a8:
+//   u16 actionID (big-endian)
+//   u8  control1: bit7 = negative target, bits2..6 = |target|, bit1 = ext byte
+//       present, bit0 = u16 flags present
+//   u8  control2: bits6..7 = +0x10 block selector (0 none, 1 one byte,
+//       2 length-prefixed bytes), bits3..5 = +0x20 signed-varint length
+//       selector (0 = zero, n = n+1 bytes), bits0..2 = +0x28 length selector
+//   [u8 ext] [u16 flags] [+0x10 block] [+0x20 signed varint] [+0x28 signed varint]
+// The signed varints use two's-complement big-endian bytes; the top bit marks a
+// negative value and complete64BitCode @0x1e9b254 sign-extends it.
+uint8_t SignedVarintSelector(int64_t value) {
+  if (value == 0) return 0;
+  for (int bytes = 2; bytes < 8; ++bytes) {
+    const __int128 limit = static_cast<__int128>(1) << (bytes * 8 - 1);
+    if (value >= -limit && value < limit) return static_cast<uint8_t>(bytes - 1);
+  }
+  return 7;
+}
+
+void WriteSignedVarint(SerBuffer* out, int64_t value) {
+  uint8_t selector = SignedVarintSelector(value);
+  if (selector == 0) return;
+  const int bytes = selector + 1;
+  const uint64_t bits = static_cast<uint64_t>(value);
+  for (int i = bytes - 1; i >= 0; --i) {
+    out->WriteU8(static_cast<uint8_t>((bits >> (i * 8)) & 0xFF));
+  }
+}
+
+// One round marker (actionID 10, handled by LoadOneFight @0x1f450b8 through
+// changeTurnNum / process-bar reset) and one normal attack (actionID 21,
+// pm_attack04, actionType 1) followed by the defender's hurt animation
+// (actionID 51, pm_beattack01, actionType 5). The hurt action's +0x20 is the
+// signed HP delta and its flags carry bit5 (0x20: run the HP apply branch of
+// goPlay @0x1d60a5c) plus bit4 (0x10: lethal hit, plays actionID 4 death).
+void WriteTurnMarker(SerBuffer* out) {
+  out->WriteU16(10);
+  out->WriteU8(0);
+  out->WriteU8(0);
+}
+
+void WriteAttackAction(SerBuffer* out, int target) {
+  out->WriteU16(21);
+  const uint8_t magnitude = static_cast<uint8_t>(target < 0 ? -target : target);
+  uint8_t control1 = static_cast<uint8_t>((magnitude & 0x1F) << 2);
+  if (target < 0) control1 |= 0x80;
+  out->WriteU8(control1);
+  out->WriteU8(0);
+}
+
+void WriteHurtAction(SerBuffer* out, int target, uint64_t damage, bool lethal) {
+  const int64_t delta = -static_cast<int64_t>(damage);
+  const uint8_t selector = SignedVarintSelector(delta);
+  out->WriteU16(51);
+  const uint8_t magnitude = static_cast<uint8_t>(target < 0 ? -target : target);
+  uint8_t control1 = static_cast<uint8_t>((magnitude & 0x1F) << 2);
+  if (target < 0) control1 |= 0x80;
+  control1 |= 0x01;  // u16 flags follow
+  out->WriteU8(control1);
+  out->WriteU8(static_cast<uint8_t>(selector << 3));  // +0x20 length selector
+  out->WriteU16(static_cast<uint16_t>(lethal ? 0x0030 : 0x0020));
+  WriteSignedVarint(out, delta);
+}
+
+// A `structDatas` replay: the player and enemy fighter records (each carrying
+// its damage in +0x40) followed by the real action stream reconstructed from
+// TK_SceneGame's deterministic BattleResult.log and the trailing win byte
+// (sc_fight+0x19, read by TK_SceneGame::delayOver).
+//
+// `enemy_damage_total` is the settlement damage the caller already reports (it
+// may include the world-boss buff and pool clamp), `enemy_max_hp` is the HP bar
+// maximum (the season pool for the world boss). Both units start at full HP;
+// each logged hit is an attack animation on the attacker, a hurt animation on
+// the defender and an HP delta on that defender, so the client's own
+// changeBoold @0x1ef67e8 drives the bars and the result total instead of a
+// synthetic number. The old empty action stream forced a phantom unit with 0 HP
+// just to keep scene+0x5a0 non-zero; with real deltas the enemy node itself ends
+// at `enemy_max_hp - enemy_damage_total`, so loadArmy's sum minus onMainOver's
+// remaining HP is the same value without a second unit.
 void WriteStructDatas(SerBuffer* out, const BattleActor& player, const BattleActor& enemy,
-                      uint32_t enemy_damage, uint64_t enemy_max_hp, bool win) {
+                      const BattleResult& result, uint64_t enemy_damage_total,
+                      uint64_t enemy_max_hp, bool win) {
   constexpr uint8_t kPlayerSlot = 1;
   constexpr uint8_t kMonsterSlot = 0xFF;  // -1: wild/monster grid index 0
-  out->WriteU16(3);                       // fighter count
+  const uint64_t enemy_start_hp = enemy_max_hp;
+  const uint64_t enemy_target =
+      std::min<uint64_t>(enemy_damage_total, enemy_start_hp);
+
+  // Rebuild the enemy HP deltas from the log. A normal fight's sum already
+  // matches enemy_target; the world-boss buff/pool clamp (and the legacy 1-damage
+  // floor) scales the per-hit deltas proportionally so the final HP still
+  // equals enemy_start_hp - enemy_target.
+  std::vector<uint64_t> enemy_deltas;
+  std::vector<uint64_t> enemy_raw;
+  uint64_t natural_enemy_hp = enemy_start_hp;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor != 0) continue;
+    const uint64_t applied = std::min<uint64_t>(entry.damage, natural_enemy_hp);
+    natural_enemy_hp -= applied;
+    enemy_raw.push_back(applied);
+    enemy_deltas.push_back(applied);
+  }
+  const uint64_t natural_enemy_total = enemy_start_hp - natural_enemy_hp;
+  if (natural_enemy_total != enemy_target && !enemy_deltas.empty()) {
+    uint64_t weight_left = natural_enemy_total;
+    uint64_t alloc_left = enemy_target;
+    for (size_t i = 0; i < enemy_deltas.size(); ++i) {
+      uint64_t delta = 0;
+      if (i + 1 == enemy_deltas.size()) {
+        delta = alloc_left;
+      } else if (weight_left != 0) {
+        delta = static_cast<uint64_t>(
+            static_cast<__uint128_t>(enemy_raw[i]) * alloc_left / weight_left);
+      }
+      if (delta > alloc_left) delta = alloc_left;
+      enemy_deltas[i] = delta;
+      alloc_left -= delta;
+      weight_left -= std::min<uint64_t>(weight_left, enemy_raw[i]);
+    }
+  } else if (natural_enemy_total == 0 && enemy_target != 0 && !enemy_deltas.empty()) {
+    enemy_deltas.back() = enemy_target;
+  }
+
+  // The enemy's damage to the player is always the real HP loss from the log.
+  uint64_t player_remaining = player.max_hp;
+  std::vector<uint64_t> player_deltas;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) continue;
+    const uint64_t applied = std::min<uint64_t>(entry.damage, player_remaining);
+    player_remaining -= applied;
+    player_deltas.push_back(applied);
+  }
+  uint64_t enemy_extra = 0;
+  for (uint64_t delta : player_deltas) enemy_extra += delta;
+
+  struct ReplayAction {
+    uint16_t id = 0;
+    int target = 0;
+    uint64_t damage = 0;
+    bool lethal = false;
+  };
+  std::vector<ReplayAction> actions;
+  size_t player_hit = 0;
+  size_t enemy_hit = 0;
+  uint8_t last_round = 0;
+  uint64_t enemy_hp_left = enemy_start_hp;
+  uint64_t player_hp_left = player.max_hp;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.round != last_round) {
+      last_round = entry.round;
+      actions.push_back(ReplayAction{10, 0, 0, false});
+    }
+    if (entry.actor == 0) {
+      const uint64_t delta =
+          player_hit < enemy_deltas.size() ? enemy_deltas[player_hit++] : 0;
+      actions.push_back(ReplayAction{21, 1, 0, false});
+      if (delta != 0) {
+        const uint64_t applied = std::min(delta, enemy_hp_left);
+        enemy_hp_left -= applied;
+        actions.push_back(ReplayAction{51, -1, applied, enemy_hp_left == 0});
+      }
+    } else {
+      const uint64_t delta =
+          enemy_hit < player_deltas.size() ? player_deltas[enemy_hit++] : 0;
+      actions.push_back(ReplayAction{21, -1, 0, false});
+      if (delta != 0) {
+        const uint64_t applied = std::min(delta, player_hp_left);
+        player_hp_left -= applied;
+        actions.push_back(ReplayAction{51, 1, applied, player_hp_left == 0});
+      }
+    }
+  }
+
+  const uint64_t player_extra = enemy_target;
+  out->WriteU16(2);  // player + enemy; a null first unit crashes loadArmy
   WriteFighter(out, 1, player.type_id, kPlayerSlot, player.max_hp, player.max_hp,
-               player.attack, player.speed, 1, 0);
-  WriteFighter(out, 2, enemy.type_id, kMonsterSlot, enemy_damage, enemy_max_hp, enemy.attack,
-               enemy.speed, 0xFFFF, 1);
-  WriteFighter(out, 3, enemy.type_id, kMonsterSlot, 0, enemy_max_hp, enemy.attack, enemy.speed,
-               0xFFFE, 1);
-  out->WriteU32(0);  // action stream: none (the client's action logic is a stub anyway)
+               player.attack, player.speed, 1, 0, player_extra);
+  WriteFighter(out, 2, enemy.type_id, kMonsterSlot, enemy_start_hp, enemy_max_hp,
+               enemy.attack, enemy.speed, 0xFFFF, 1, enemy_extra);
+  out->WriteU32(static_cast<uint32_t>(actions.size()));
+  for (const ReplayAction& action : actions) {
+    if (action.id == 10) {
+      WriteTurnMarker(out);
+    } else if (action.damage == 0) {
+      WriteAttackAction(out, action.target);
+    } else {
+      WriteHurtAction(out, action.target, action.damage, action.lethal);
+    }
+  }
   out->WriteU8(win ? 1 : 0);
 }
 
@@ -2880,15 +3049,15 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // empty: TK_SceneGame::loadArmy dereferences it and the old `u16 0` payload
   // was a guaranteed SIGSEGV the first time a real fight reached the scene
   // (M11 slice 2 found it through the dojang; the dungeon UI is unreachable on
-  // this client, so nothing ever got here). The action stream stays empty.
+  // this client, so nothing ever got here). WriteStructDatas replays the battle
+  // log as real attack/hurt actions and fills the damage columns of both units.
   uint64_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
     if (entry.actor == 0) damage_dealt += entry.damage;
   }
   damage_dealt = std::min<uint64_t>(damage_dealt, enemy.max_hp);
   if (damage_dealt == 0) damage_dealt = 1;
-  WriteStructDatas(out, player, enemy, static_cast<uint32_t>(damage_dealt), enemy.max_hp,
-                   result.win);
+  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
   // sc_fight_reward -> p_reward: u16 hasReward (its low byte must be non-zero,
   // 0 ends the parse), u32 exp, u32 coin, u16 spirit rows, u32 reputation,
   // u16 item rows, u16 ger rows, u32 trailer. p_reward always carries three
@@ -3321,16 +3490,11 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // side empty and the battle ended without a real opponent.
   //
   // The "造成伤害" number is NOT one of the three trailing u32: loadArmy sums
-  // every monster's hp into scene+0x5a0, onMainOver subtracts the hp of the
-  // node that sits at the same grid index, and delayOver passes the remainder
-  // to createHulao as its `long` argument. With actionCount=0 no HP ever
-  // changes, so the sum and the subtraction cancel out and the label reads 0.
-  // The third unit below is bookkeeping only: it shares the first monster's
-  // slot, so it overwrites that grid node right after adding its own zero hp.
-  // The sum then keeps the first monster's hp and the subtraction sees 0,
-  // which is what puts a real damage number on the result screen.
-  constexpr uint8_t kPlayerSlot = 1;
-  constexpr uint8_t kMonsterSlot = 0xFF;  // -1: wild/monster grid index 0
+  // every monster's hp (the boss starts at the season pool) into scene+0x5a0,
+  // onMainOver subtracts the HP left on the grid node after the replayed hurt
+  // actions, and delayOver passes the remainder to createHulao as its `long`
+  // argument. WriteStructDatas scales the logged hits to damage_dealt so the
+  // two stay equal without the old phantom unit.
   // Damage comes from the deterministic battle engine instead of a magic number:
   // the role's first spirit fights the boss at nanm_boss_level_ and the sum of the
   // player's hits is what the result screen shows and what the leaderboard
@@ -3346,6 +3510,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   BattleActor boss;
   uint64_t reward_gold = 0;
   uint32_t damage_dealt = 0;
+  BattleResult battle;
   if (Role* role = RoleOf(session); role != nullptr && !role->gers.empty()) {
     const Ger& ger = role->gers.front();
     const GerProto* proto = catalog_->FindGer(ger.type_id);
@@ -3354,7 +3519,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
       player = MakeActor(*proto, ger.level);
       boss = MakeActor(*boss_proto, nanm_boss_level_);
       const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++nanm_fights_);
-      const BattleResult battle = ResolveBattle(player, boss, seed, 0, 0);
+      battle = ResolveBattle(player, boss, seed, 0, 0);
       uint64_t total = 0;
       for (const BattleLogEntry& entry : battle.log) {
         if (entry.actor == 0) total += entry.damage;
@@ -3382,9 +3547,9 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   if (boss.max_hp == 0) boss = MakeEnemy(*catalog_, nanm_boss_type_, nanm_boss_level_);
   out->WriteU8(1);        // result: 1 = win
   out->WriteU16(0);       // sc_nanm_fight prefix
-  // structDatas: the player, the 馆长/boss and the phantom that keeps
-  // 造成伤害 honest (see WriteStructDatas for why the third unit exists).
-  WriteStructDatas(out, player, boss, damage_dealt, pool, true);
+  // structDatas: the player and the 馆长/boss, with real actions and damage
+  // columns (see WriteStructDatas).
+  WriteStructDatas(out, player, boss, battle, damage_dealt, pool, true);
   // After structDatas, sc_nanm_fight reads three more u32. The first one lands
   // in TK_NodeNanMan+0x64; the other two reach TK_SceneGame::setReward and
   // become initHulao's first two arguments, i.e. the counts of the two reward
@@ -4022,7 +4187,7 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // u16 flag: 0 makes sc_pvp_fight return without building the scene (the
   // 0x1c7633c `cbz` branch), 1 means "the fight packet follows".
   out->WriteU16(1);
-  WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
+  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
   out->WriteU16(role->pvp_rank);  // new rank (manager+0x18)
   out->WriteU32(medal);           // 竞技场奖章: TK_SceneGame::setReward(w1, w2)
   out->WriteU32(badge);           // 徽章 (both drawn on the result page)
@@ -4131,7 +4296,7 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
 
   out->WriteU8(kPvpFightOk);
   out->WriteU16(1);  // 1 = the fight packet follows (0 aborts without a scene)
-  WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
+  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
   out->WriteU16(role.pvp_rank);  // new rank (manager+0x18)
   out->WriteU32(medal);           // 竞技场奖章
   out->WriteU32(badge);           // 徽章
@@ -4250,7 +4415,7 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // loadArmy dereferences the first fighter and the old `u16 0` payload was a
   // SIGSEGV in loadArmy+468 (logcat, first device run of this slice).
   out->WriteU16(1);
-  WriteStructDatas(out, player, boss, damage_dealt, boss.max_hp, result.win);
+  WriteStructDatas(out, player, boss, result, damage_dealt, boss.max_hp, result.win);
   // No second (2v2) replay.
   out->WriteU16(0);
   std::printf("[world] dojang fight role=%lld chapter=%u boss=%u lv=%u win=%d "
@@ -8118,7 +8283,7 @@ void World::OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // selected mine node), then the structDatas fight block.
   out->WriteU8(result.win ? kKarosAttackWin : kKarosAttackLose);
   out->WriteU16(target_mine);
-  WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
+  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
   if (reward_gold != 0) PushCurrency(session);
   std::printf("[world] karos attack role=%lld target=%u/%u mine=%u tier=%u win=%d "
               "rounds=%u damage=%u gold=%u battles=%u/%u mineUntil=%u\n",
@@ -8918,7 +9083,7 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   //   u8 end flag (+0x1d0, 1 = the war is over)
   out->WriteU8(result.win ? kDragonAttackWin : kDragonAttackLose);
   out->WriteU16(0);
-  WriteStructDatas(out, player, enemy, damage_dealt, enemy.max_hp, result.win);
+  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
   out->WriteU32(targ_id);
   const uint8_t nature = DragonNatureForTargId(targ_id);
   WriteDragonIslandPart(
