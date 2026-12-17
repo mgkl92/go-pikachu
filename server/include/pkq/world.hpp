@@ -1531,15 +1531,27 @@ inline constexpr uint16_t kCmdItemBag = 0x2969;
 // sc_item_update (0x2976) = `{u16 count, count x {u64 uid, u32 number}}`
 // (ItemManager::sc_item_update @0x1ca3b14, dispatched from the 0x2976 branch of
 // ItemManager::onServerMsgRecv @0x1cb01c0): it looks the uid up in the
-// `std::map<u64, ItemData*>` at +0x478 and only raises `number` (`b.hs` skips a
-// smaller number), never touching the array -- exactly "this stack grew".
+// `std::map<u64, ItemData*>` at +0x478 and overwrites `number` (a larger value
+// also plays the new-item counter animation); a zero clears a spent stack
+// without touching the array. `b.hs` only gates the animation branch, not the
+// setItemNumber call.
 inline constexpr uint16_t kScItemNew = 0x2975;
 inline constexpr uint16_t kScItemUpdate = 0x2976;
+// sc_item_delete_notify (0x297b): {u16 count, count x u64 uid}. ItemManager::
+// sc_item_delete_notify @0x1dadd68 calls removeItemByUID, which drops the
+// ItemData from both the bag array and the uid map; a spent stack has to ride
+// on this frame rather than 0x2976 (which would leave a zero-count ghost row).
+inline constexpr uint16_t kScItemDeleteNotify = 0x297B;
 // sc_ger_del (0x28be): {u16 count, count x u64 gerUID}. TK_GerManager::sc_ger_del
 // @0x1fad514 calls removeGerByUID for each uid, and PM_NodeGerIntelligence::
 // onServerMsgRecv relies on it after 0x2901 -- it re-reads the sacrificed spirit
 // with getGerDataByUID and clears its slot when the lookup fails.
 inline constexpr uint16_t kScGerDel = 0x28BE;
+// sc_ger_new_list (0x28ea): {u16 count, count x (u64 gerUID + GerData record)}.
+// TK_GerManager::sc_ger_new_list @0x1faf6dc inserts each missing UID into the
+// array/map, marks it new, and bumps the new-spirit badge counter; without it a
+// spirit won from a box stays invisible in the bag until the next relog.
+inline constexpr uint16_t kScGerNewList = 0x28EA;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
@@ -2018,10 +2030,14 @@ class World {
   // synchronously creates PM_LayerDragonMain, and the panel reads the island
   // map inside the constructor, so the 0x3a12 snapshot has to be parsed first.
   void QueuePrePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t> payload);
+  void QueueStatePush(uint64_t session_id, uint16_t cmd,
+                      std::vector<uint8_t> payload, bool pre_push);
   // Queues 0x277D (金币 + 徽章) and 0x277F (钻石) for the session's role. Every
   // handler that spends or pays 金币/钻石 calls this right before returning, so
   // the top bar follows the numbers without waiting for the next cs_role_info.
-  void PushCurrency(SessionState* session);
+  // pre_push=true sends the frames ahead of the reply, so a reply handler that
+  // immediately redraws its panel (M27 gacha) renders the new numbers.
+  void PushCurrency(SessionState* session, bool pre_push = false);
   // Queues 0x2782 (体力 + 下一点体力到达的绝对时间) so the top bar's energy
   // counter and its countdown follow a spent or bought refill immediately.
   void PushEnergy(SessionState* session);
@@ -2040,17 +2056,20 @@ class World {
   // not have yet) and 0x2976 sc_item_update for the rest (see kScItemNew).
   // Announces new counts for stacks the client already has (0x2976 sc_item_update)
   // and drops spirits it no longer owns (0x28be sc_ger_del). 资质 spends both.
-  void PushItemCounts(SessionState* session, const std::vector<uint32_t>& item_ids);
+  void PushItemCounts(SessionState* session, const std::vector<uint32_t>& item_ids,
+                      bool pre_push = false);
   void PushGerRemoved(SessionState* session, uint64_t ger_uid);
+  void PushGersNew(SessionState* session, const Role& role,
+                   const std::vector<size_t>& indices, bool pre_push = false);
   void PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
-                 const std::vector<uint32_t>& new_items);
+                 const std::vector<uint32_t>& new_items, bool pre_push = false);
   // 0x4E8C sc_task_notify_change for the daily rows whose single xml/task
   // condition is listed in `condition_types`, plus (when `boxes`) the 20 活跃度
   // boxes, whose open/empty sprite follows the 活跃度 stack. No-op until the
   // session has sent cs_task_get_info, because the client's task cache is what
   // the frame updates.
   void PushTaskChange(SessionState* session, std::initializer_list<uint16_t> condition_types,
-                      bool boxes);
+                      bool boxes, bool pre_push = false);
   // 16-field item record matching ItemData::ReadFromEquipSteam(buf, b=0).
   void WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
                         SerBuffer* out);

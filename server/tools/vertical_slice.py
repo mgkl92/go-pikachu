@@ -1024,8 +1024,8 @@ triggered it, which is why call() can just buffer whatever is not its own
         # They may arrive between request/reply pairs; buffer them instead of
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
-                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x2976, 0x3088,
-                               0x4E8C,
+                               0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x2976, 0x297B,
+                               0x28EA, 0x3088, 0x4E8C,
                                # 0x28BE sc_ger_del: the 资质 upgrade spends a
                                # sacrificed spirit and announces it separately.
                                0x28BE,
@@ -1551,6 +1551,33 @@ def item_pushes(client: "Client") -> list[tuple[int, int, int, int]]:
 def item_counts(client: "Client") -> dict[int, tuple[int, int]]:
     """{item id: (cmd, count)} from the frames queued by the last call."""
     return {item_id: (cmd, count) for cmd, _, item_id, count in item_pushes(client)}
+
+
+def item_deletes(client: "Client") -> list[int]:
+    """uids announced by 0x297b sc_item_delete_notify (u16 count + u64 rows)."""
+    client.call(CMD_VERSION)  # flush: pushes ride behind the next reply
+    out = []
+    for frame in client.pushes:
+        if frame.cmd != 0x297B:
+            continue
+        r = Reader(frame.payload)
+        for _ in range(r.u16()):
+            out.append(r.u64())
+    return out
+
+
+def ger_adds(client: "Client") -> list[dict]:
+    """Spirits announced by 0x28ea sc_ger_new_list (u16 count + snapshots)."""
+    client.call(CMD_VERSION)  # flush: pushes ride behind the next reply
+    out = []
+    for frame in client.pushes:
+        if frame.cmd != 0x28EA:
+            continue
+        r = Reader(frame.payload)
+        for _ in range(r.u16()):
+            out.append(read_ger_record(r))
+        assert r.pos == len(r.data), f"ger_adds left {len(r.data) - r.pos} bytes"
+    return out
 
 
 def pvppoint_push(client: "Client") -> int | None:
@@ -6214,6 +6241,7 @@ def run(port: int, account: str) -> bool:
 
     # Five free item pulls (freeId 1 = 精灵 item mode) pay 3-5 star non-light
     # spirits and the sixth is refused with status 2 (used-up tip 20000220).
+    client.pushes.clear()
     free_spirits = []
     free_statuses = []
     for _ in range(5):
@@ -6221,6 +6249,7 @@ def run(port: int, account: str) -> bool:
         free_statuses.append(status)
         free_spirits.extend(rewards)
     sixth_status, sixth_rewards = box_free_open(client, 1)
+    free_ger_adds = ger_adds(client)
     general_meta = box_general_meta()
     failures += not step(
         "five free spirit pulls pay 3-5 star spirits and the sixth is refused",
@@ -6231,6 +6260,14 @@ def run(port: int, account: str) -> bool:
                 and 3 <= general_meta.get(gid, (0, 0))[0] <= 5
                 for _, gid, _ in free_spirits),
         f"statuses={free_statuses}/{sixth_status} rewards={free_spirits}")
+    failures += not step(
+        "free spirit pulls push sc_ger_new_list for the new bag spirits",
+        len(free_ger_adds) == 5
+        and [g["type_id"] for g in free_ger_adds]
+        == [gid for _, gid, _ in free_spirits]
+        and all(g["ger_id"] > 0 and 3 <= g["star"] <= 5 for g in free_ger_adds),
+        f"pushed={[(g['ger_id'], g['type_id'], g['star']) for g in free_ger_adds]} "
+        f"rewards={free_spirits}")
 
     # One free diamond pull (freeId 11) pulls from the 4-5 star band, and the
     # updated counters show both maxima still at 5/1 for the other tabs.
@@ -6280,9 +6317,16 @@ def run(port: int, account: str) -> bool:
     item_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "gacha balls", BOX_ITEM_SPIRIT, 11)
     mail_draw(client, item_mail)
     bag_before_box = dict(bag_items(client))
+    client.pushes.clear()
     single_status, single_rewards = box_shop(client, BOX_SPIRIT, 0)
+    single_updates = item_counts(client)
+    single_ger_adds = ger_adds(client)
     bag_after_single = dict(bag_items(client))
+    client.pushes.clear()
     ten_status, ten_rewards = box_shop(client, BOX_SPIRIT, 4)
+    ten_updates = item_counts(client)
+    ten_deletes = item_deletes(client)
+    ten_ger_adds = ger_adds(client)
     bag_after_ten = dict(bag_items(client))
     failures += not step(
         "paid item single/ten pulls spend 1/10 currency and pay 1/10 spirits",
@@ -6302,6 +6346,26 @@ def run(port: int, account: str) -> bool:
         f"balls={bag_before_box.get(BOX_ITEM_SPIRIT, 0)}->"
         f"{bag_after_single.get(BOX_ITEM_SPIRIT, 0)}->"
         f"{bag_after_ten.get(BOX_ITEM_SPIRIT, 0)}")
+    failures += not step(
+        "paid item pulls push the new stack count and delete_notify when it empties",
+        single_updates.get(BOX_ITEM_SPIRIT)
+        == (0x2976, bag_after_single.get(BOX_ITEM_SPIRIT, 0))
+        and BOX_ITEM_SPIRIT not in ten_updates
+        and ten_deletes == [BOX_ITEM_SPIRIT],
+        f"single={single_updates.get(BOX_ITEM_SPIRIT)} "
+        f"ten={ten_updates.get(BOX_ITEM_SPIRIT)} deletes={ten_deletes}")
+    failures += not step(
+        "paid spirit single/ten pulls push sc_ger_new_list for every new spirit",
+        len(single_ger_adds) == 1
+        and single_ger_adds[0]["type_id"] == single_rewards[0][1]
+        and len(ten_ger_adds) == 10
+        and [g["type_id"] for g in ten_ger_adds]
+        == [gid for _, gid, _ in ten_rewards]
+        and all(g["ger_id"] > 0 and 3 <= g["star"] <= 5
+                for g in single_ger_adds + ten_ger_adds),
+        f"single={[(g['ger_id'], g['type_id']) for g in single_ger_adds]} "
+        f"ten={[(g['ger_id'], g['type_id']) for g in ten_ger_adds]} "
+        f"rewards={single_rewards}/{ten_rewards}")
 
     # Diamond pulls: 5000 diamonds are enough for one 精灵装备 single (cost1
     # 400 -> 4-7 star equipment) and one ten-pull (cost10 4000 -> ten items).

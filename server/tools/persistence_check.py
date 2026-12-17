@@ -4087,6 +4087,11 @@ def main() -> int:
         paid_status, paid_rewards = box_shop(client, BOX_TRAINER_EQUIP, 0)
         bag_after_paid = dict(bag_items(client))
         paid_item = paid_rewards[0][1] if paid_rewards else 0
+        # Spend the second 能量陀螺 too: the stack hits zero and is erased from
+        # role.items, which used to leave its last row in the item table.
+        paid2_status, paid2_rewards = box_shop(client, BOX_TRAINER_EQUIP, 0)
+        bag_after_paid2 = dict(bag_items(client))
+        paid2_item = paid2_rewards[0][1] if paid2_rewards else 0
         client.close()
         server.kill()
         server.start()
@@ -4117,20 +4122,28 @@ def main() -> int:
             == bag_before_paid.get(BOX_ITEM_TRAINER_EQUIP, 0) - 1
             and bag_after_paid.get(paid_item, 0)
             == bag_before_paid.get(paid_item, 0) + 1
+            and paid2_status == 1 and len(paid2_rewards) == 1 and paid2_rewards[0][0] == 6
+            and bag_after_paid2.get(BOX_ITEM_TRAINER_EQUIP, 0) == 0
+            and bag_after_paid2.get(paid2_item, 0)
+            == bag_after_paid.get(paid2_item, 0) + 1
             and free_kept == free_after
             and gers_kept == gers_before_box + 2
-            and bag_kept.get(BOX_ITEM_TRAINER_EQUIP, 0)
-            == bag_after_paid.get(BOX_ITEM_TRAINER_EQUIP, 0)
-            and bag_kept.get(paid_item, 0) == bag_after_paid.get(paid_item, 0),
+            and bag_kept.get(BOX_ITEM_TRAINER_EQUIP, 0) == 0
+            and bag_kept.get(paid_item, 0) == bag_after_paid2.get(paid_item, 0)
+            and bag_kept.get(paid2_item, 0) == bag_after_paid2.get(paid2_item, 0),
             f"cards={box_cards} counts={box_counts} free={free_start}->{free_after}->{free_kept} "
             f"pull={spirit_status}/{spirit_rewards} {diamond_status}/{diamond_rewards} "
             f"{equip_status}/{equip_rewards} {trainer_status}/{trainer_rewards} "
-            f"paid={paid_status}/{paid_rewards} "
+            f"paid={paid_status}/{paid_rewards} {paid2_status}/{paid2_rewards} "
             f"gers={gers_before_box}->{gers_kept} "
             f"bag paid={bag_before_paid.get(BOX_ITEM_TRAINER_EQUIP, 0)}->"
-            f"{bag_after_paid.get(BOX_ITEM_TRAINER_EQUIP, 0)} "
+            f"{bag_after_paid.get(BOX_ITEM_TRAINER_EQUIP, 0)}->"
+            f"{bag_after_paid2.get(BOX_ITEM_TRAINER_EQUIP, 0)} kept="
+            f"{bag_kept.get(BOX_ITEM_TRAINER_EQUIP, 0)} "
             f"item={paid_item}:{bag_before_paid.get(paid_item, 0)}->"
-            f"{bag_after_paid.get(paid_item, 0)} kept={bag_kept.get(paid_item, 0)}")
+            f"{bag_after_paid2.get(paid_item, 0)} kept={bag_kept.get(paid_item, 0)} "
+            f"item2={paid2_item}:{bag_after_paid2.get(paid2_item, 0)} "
+            f"kept={bag_kept.get(paid2_item, 0)}")
 
     finally:
         server.stop()

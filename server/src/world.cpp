@@ -320,6 +320,10 @@ struct GrantedRewards {
   // as sc_item_update (0x2976), because 0x2975 appends the ItemData to the bag
   // array again and getItemEntityCount would then count it twice.
   std::vector<uint32_t> new_items;
+  // Indices into role.gers of spirits this grant appended. Spawned spirits are
+  // announced with sc_ger_new_list (0x28ea) so the bag count/list refreshes
+  // immediately instead of waiting for the next cs_ger_info.
+  std::vector<size_t> new_ger_indices;
 };
 
 // 20007 is 金币 and 20008 is 钻石: both live on the role (the client shows them
@@ -1058,6 +1062,15 @@ void World::QueuePrePush(uint64_t session_id, uint16_t cmd, std::vector<uint8_t>
   pre_pushes_[session_id].push_back(std::move(frame));
 }
 
+void World::QueueStatePush(uint64_t session_id, uint16_t cmd,
+                           std::vector<uint8_t> payload, bool pre_push) {
+  if (pre_push) {
+    QueuePrePush(session_id, cmd, std::move(payload));
+  } else {
+    QueuePush(session_id, cmd, std::move(payload));
+  }
+}
+
 std::vector<Frame> World::TakePrePushes(uint64_t session_id) {
   std::lock_guard<std::mutex> guard(mutex_);
   std::vector<Frame> out;
@@ -1068,7 +1081,7 @@ std::vector<Frame> World::TakePrePushes(uint64_t session_id) {
   return out;
 }
 
-void World::PushCurrency(SessionState* session) {
+void World::PushCurrency(SessionState* session, bool pre_push) {
   Role* role = RoleOf(session);
   if (role == nullptr) return;
   // See kScRoleUpdateCoin in world.hpp for the field map. 徽章 (+0x80) had no
@@ -1077,17 +1090,17 @@ void World::PushCurrency(SessionState* session) {
   SerBuffer coin;
   coin.WriteU64(static_cast<uint64_t>(role->gold));  // 金币 (+0x78, u64)
   coin.WriteU64(role->badge);                        // 徽章 (+0x80, u64)
-  QueuePush(session->id, kScRoleUpdateCoin, coin.raw());
+  QueueStatePush(session->id, kScRoleUpdateCoin, coin.raw(), pre_push);
   SerBuffer diamond;
   diamond.WriteU32(static_cast<uint32_t>(role->diamond));  // 钻石 (+0x88, u32)
-  QueuePush(session->id, kScRoleUpdateGold, diamond.raw());
+  QueueStatePush(session->id, kScRoleUpdateGold, diamond.raw(), pre_push);
   // 0x27C3 carries 竞技场奖章 (kScRoleUpdatePvpPoint). It goes out with every
   // currency change so the arena shop's 拥有 label has a fresh value the next
   // time PM_LayerCommonShop::onResetWnd rebuilds it -- the buy reply itself only
   // bumps the client's local per-goods counter.
   SerBuffer pvp_point;
   pvp_point.WriteU32(role->pvp_point);  // 竞技场奖章 (+0xa0, u32)
-  QueuePush(session->id, kScRoleUpdatePvpPoint, pvp_point.raw());
+  QueueStatePush(session->id, kScRoleUpdatePvpPoint, pvp_point.raw(), pre_push);
 }
 
 void World::PushEnergy(SessionState* session) {
@@ -1699,7 +1712,7 @@ void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
 }
 
 void World::PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
-                      const std::vector<uint32_t>& new_items) {
+                      const std::vector<uint32_t>& new_items, bool pre_push) {
   Role* role = RoleOf(session);
   if (role == nullptr || items.empty()) return;
   // A reward list can name the same item twice, and each frame's count has to
@@ -1729,7 +1742,7 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
       frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
       WriteItemRecord(static_cast<uint64_t>(item_id), *stack, &frame);
     }
-    QueuePush(session->id, kScItemNew, frame.raw());
+    QueueStatePush(session->id, kScItemNew, frame.raw(), pre_push);
   }
   if (!grown.empty()) {
     SerBuffer frame;
@@ -1739,31 +1752,45 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
       frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
       frame.WriteU32(stack->count);
     }
-    QueuePush(session->id, kScItemUpdate, frame.raw());
+    QueueStatePush(session->id, kScItemUpdate, frame.raw(), pre_push);
   }
 }
 
-void World::PushItemCounts(SessionState* session, const std::vector<uint32_t>& item_ids) {
+void World::PushItemCounts(SessionState* session, const std::vector<uint32_t>& item_ids,
+                           bool pre_push) {
   // 0x2976 sc_item_update: {u16 count, count x {u64 uid, u32 number}}. The uid is
-  // the item id in the MVP (see WriteItemBag), and nothing is sent for a stack the
-  // role has run out of, because the client sums the bag array it already holds.
+  // the item id in the MVP (see WriteItemBag). A stack the role ran out of is
+  // erased from role.items, so the client would keep its old ItemData forever;
+  // announce those uids with 0x297b sc_item_delete_notify instead, which removes
+  // the entry from the bag array and the uid map outright.
   Role* role = RoleOf(session);
   if (session == nullptr || role == nullptr || item_ids.empty()) return;
   std::vector<std::pair<uint32_t, uint32_t>> rows;
+  std::vector<uint32_t> removed;
   for (uint32_t item_id : item_ids) {
     const ItemStack* stack = role->FindItem(item_id);
-    if (stack == nullptr) continue;
-    rows.emplace_back(item_id, stack->count);
+    if (stack == nullptr) {
+      removed.push_back(item_id);
+    } else {
+      rows.emplace_back(item_id, stack->count);
+    }
   }
-  if (rows.empty()) return;
-  // The count comes first on the wire, so the rows are collected before writing.
-  SerBuffer payload;
-  payload.WriteU16(static_cast<uint16_t>(rows.size()));
-  for (const auto& [item_id, count] : rows) {
-    payload.WriteU64(static_cast<uint64_t>(item_id));
-    payload.WriteU32(count);
+  if (!rows.empty()) {
+    // The count comes first on the wire, so the rows are collected before writing.
+    SerBuffer payload;
+    payload.WriteU16(static_cast<uint16_t>(rows.size()));
+    for (const auto& [item_id, count] : rows) {
+      payload.WriteU64(static_cast<uint64_t>(item_id));
+      payload.WriteU32(count);
+    }
+    QueueStatePush(session->id, kScItemUpdate, payload.raw(), pre_push);
   }
-  QueuePush(session->id, kScItemUpdate, payload.raw());
+  if (!removed.empty()) {
+    SerBuffer payload;
+    payload.WriteU16(static_cast<uint16_t>(removed.size()));
+    for (uint32_t item_id : removed) payload.WriteU64(static_cast<uint64_t>(item_id));
+    QueueStatePush(session->id, kScItemDeleteNotify, payload.raw(), pre_push);
+  }
 }
 
 void World::PushGerRemoved(SessionState* session, uint64_t ger_uid) {
@@ -1777,8 +1804,21 @@ void World::PushGerRemoved(SessionState* session, uint64_t ger_uid) {
   QueuePush(session->id, kScGerDel, payload.raw());
 }
 
+void World::PushGersNew(SessionState* session, const Role& role,
+                        const std::vector<size_t>& indices, bool pre_push) {
+  if (session == nullptr || indices.empty()) return;
+  SerBuffer payload;
+  payload.WriteU16(static_cast<uint16_t>(indices.size()));
+  for (size_t index : indices) {
+    if (index >= role.gers.size()) continue;
+    WriteGerSnapshot(role, role.gers[index], &payload);
+  }
+  QueueStatePush(session->id, kScGerNewList, payload.raw(), pre_push);
+}
+
 void World::PushTaskChange(SessionState* session,
-                           std::initializer_list<uint16_t> condition_types, bool boxes) {
+                           std::initializer_list<uint16_t> condition_types, bool boxes,
+                           bool pre_push) {
   // The client's task cache is the thing this frame updates (updateTask /
   // deleteTaskByTaskId in PM_TaskSystemInterface::sc_task_notify_change
   // @0x1bfc968), so a socket that never asked for the six lists gets nothing.
@@ -1815,7 +1855,7 @@ void World::PushTaskChange(SessionState* session,
     frame.WriteU32(state.value);
   }
   frame.WriteU16(0);  // removed ids: this server never deletes a daily row
-  QueuePush(session->id, kScTaskNotifyChange, frame.raw());
+  QueueStatePush(session->id, kScTaskNotifyChange, frame.raw(), pre_push);
 }
 
 void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
@@ -4739,17 +4779,21 @@ void WriteBoxRewardRow(SerBuffer* out, const BoxReward& reward) {
 // GrantedRewards (it holds the pointers).
 GrantedRewards ApplyBoxRewards(Role* role, const std::vector<BoxReward>& rewards,
                                std::vector<RewardEntry>* item_entries) {
+  std::vector<size_t> new_ger_indices;
   for (const BoxReward& reward : rewards) {
     if (reward.spirit) {
       Ger ger;
       ger.type_id = reward.type_id;
       ger.star = reward.star;
       role->gers.push_back(ger);
+      new_ger_indices.push_back(role->gers.size() - 1);
     } else {
       item_entries->push_back(RewardEntry{1, reward.type_id, reward.count});
     }
   }
-  return GrantRewards(role, *item_entries);
+  GrantedRewards granted = GrantRewards(role, *item_entries);
+  granted.new_ger_indices = std::move(new_ger_indices);
+  return granted;
 }
 
 }  // namespace
@@ -4869,7 +4913,8 @@ void World::OnBoxFreeOpen(SessionState* session, SerBuffer* in, SerBuffer* out) 
   out->WriteU8(1);
   out->WriteU16(1);
   WriteBoxRewardRow(out, rewards.front());
-  PushItems(session, granted.items, granted.new_items);
+  PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+  PushGersNew(session, *role, granted.new_ger_indices, /*pre_push=*/true);
   std::printf("[world] box free role=%lld id=%u layer=%d diamond=%d used=%u "
               "reward_type=%u reward=%u\n",
               static_cast<long long>(role->id), static_cast<unsigned>(free_id), layer,
@@ -4937,11 +4982,13 @@ void World::OnBoxShop(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(1);
   out->WriteU16(static_cast<uint16_t>(draws));
   for (const BoxReward& reward : rewards) WriteBoxRewardRow(out, reward);
-  if (item_mode) PushItemCounts(session, {currency_item});
-  PushItems(session, granted.items, granted.new_items);
+  if (item_mode) PushItemCounts(session, {currency_item}, /*pre_push=*/true);
+  PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+  PushGersNew(session, *role, granted.new_ger_indices, /*pre_push=*/true);
   if (diamond_mode) {
-    PushCurrency(session);
-    PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false);
+    PushCurrency(session, /*pre_push=*/true);
+    PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false,
+                   /*pre_push=*/true);
   }
   std::printf("[world] box shop role=%lld box=%u mode=%u draws=%u diamond=%lld "
               "reward_type0=%u reward0=%u\n",

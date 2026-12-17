@@ -1020,6 +1020,30 @@ bool Repository::SaveGers(Role& role) {
 }
 
 bool Repository::SaveItems(const Role& role) {
+  // A stack consumed down to zero is erased from role.items, so an upsert-only
+  // save left its last nonzero row in the table and LoadItems resurrected it on
+  // the next login (same failure SaveGers already guards against). Delete any
+  // row the role no longer owns before writing the current stacks.
+  std::vector<uint32_t> owned;
+  owned.reserve(role.items.size());
+  for (const ItemStack& stack : role.items) owned.push_back(stack.item_id);
+  std::vector<uint32_t> dead;
+  {
+    Statement q(db_, "SELECT item_id FROM item WHERE role_id=?1");
+    q.BindInt64(1, role.id);
+    while (sqlite3_step(q.stmt) == SQLITE_ROW) {
+      const uint32_t item_id = static_cast<uint32_t>(sqlite3_column_int64(q.stmt, 0));
+      if (std::find(owned.begin(), owned.end(), item_id) == owned.end()) {
+        dead.push_back(item_id);
+      }
+    }
+  }
+  for (const uint32_t item_id : dead) {
+    Statement del(db_, "DELETE FROM item WHERE role_id=?1 AND item_id=?2");
+    del.BindInt64(1, role.id);
+    del.BindInt64(2, item_id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
   for (const ItemStack& stack : role.items) {
     Statement stmt(db_,
                    "INSERT INTO item(role_id,item_id,count) VALUES(?1,?2,?3) "
@@ -1027,7 +1051,7 @@ bool Repository::SaveItems(const Role& role) {
     stmt.BindInt64(1, role.id);
     stmt.BindInt64(2, stack.item_id);
     stmt.BindInt(3, static_cast<int>(stack.count));
-    sqlite3_step(stmt.stmt);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) return false;
   }
   return true;
 }
