@@ -382,6 +382,10 @@ inline constexpr uint8_t kPokedexBoxLight = 2;
 // 0x5AB8/0x5ABB (+3), 0x5ABC/0x5ABD (+1).
 inline constexpr uint16_t kCmdGerBookInfo = 0x5AA1;
 inline constexpr uint16_t kScGerBookInfo = 0x5AA3;
+inline constexpr uint16_t kScGerBookUnlock = 0x5AAC;
+inline constexpr uint16_t kCmdGerBookGer = 0x5AAD;
+inline constexpr uint16_t kScGerBookGer = 0x5AAE;
+inline constexpr uint16_t kScGerBookAbilityLvUp = 0x5AB5;
 inline constexpr uint16_t kCmdGerBookRank = 0x5AA4;
 inline constexpr uint16_t kScGerBookRank = 0x5AA6;
 inline constexpr uint16_t kCmdGerBookTask = 0x5AA7;
@@ -1848,6 +1852,7 @@ class World {
   // 宝典: 0x5AA1 answers one tab's owned rows out of xml/ger_handbook, 0x5AA7 the
   // 83 collect tasks with their progress, 0x5AAA pays one of them.
   void OnGerBookInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBookGer(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookTimeLimitInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerBookTimeLimitRank(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2070,6 +2075,14 @@ class World {
   void PushItemCounts(SessionState* session, const std::vector<uint32_t>& item_ids,
                       bool pre_push = false);
   void PushGerRemoved(SessionState* session, uint64_t ger_uid);
+  // 宝典: after a spirit is appended to `role.gers`, queue sc_gerBook_unlock
+  // (0x5AAC) + a refreshed sc_gerBook_info (0x5AA3) for each socket of that
+  // role, and sc_gerBook_ability_lv_up (0x5AB5) for every department whose
+  // flash-ability level rose. `before_rows` / `before_levels` come from the
+  // snapshot taken before the acquisition.
+  void PushGerBookAcquired(int64_t role_id,
+                           const std::unordered_set<uint32_t>& before_rows,
+                           const std::array<uint8_t, 9>& before_levels, const Role& role);
   void PushGersNew(SessionState* session, const Role& role,
                    const std::vector<size_t>& indices, bool pre_push = false);
   void PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,

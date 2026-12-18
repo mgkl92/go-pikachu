@@ -2,9 +2,10 @@
 
 > 状态：**切片 1（面板的已收集列表 + 83 条收集任务 + 领取）、切片 2（跨服排行
 > 0x5AA4/0x5AA6）、切片 3（限时图册 0x5AB6/0x5AB7、限时榜 0x5AB8/0x5ABB、
-> 两张奖励榜 0x5AAF/0x5AB1 与 0x5ABC/0x5ABD）与切片 4（闪光能力 0x5AB2/0x5AB4）
-> 已落地**，schema **v28**（`handbook_claim`；切片 2/3/4 没有加表）。协议级断言在
-> `tools/vertical_slice.py` 27/27b/27c/27d/27e/27f/27g/27h 与
+> 两张奖励榜 0x5AAF/0x5AB1 与 0x5ABC/0x5ABD）、切片 4（闪光能力 0x5AB2/0x5AB4）
+> 与切片 5（详情红点 0x5AAD/0x5AAE + 推送 0x5AAC/0x5AB5）已落地**，schema
+> **v36**（`handbook_claim` + `handbook_read`）。协议级断言在
+> `tools/vertical_slice.py` 27/27a/27b/27c/27d/27e/27f/27g/27h/27i 与
 > `tools/persistence_check.py` phase 36，真机探针 `tools/frida_gerbook_state.py`。
 > **这一批第一次做到了「原 UI 一条闭环」**：主城底栏 `(241,1938)`
 > （`PM_NodeGerHandBookEntry`）真的会 `PM_GerHandBookInterface::create`，所以
@@ -37,7 +38,8 @@ spine_file +0x30, ger_name_type +0x38}`），按 `label_id` 塞进八个 CCArray
 （§5.3）里 `4星` tab 的标题就是 label 4 的 108 行、已收集数就是 0x5AA3 的 8 行，
 两边对上了。
 
-**不做（§4）**：精灵详情红点（0x5AAD/0x5AAE）、服务端推送（0x5AAC 解锁、0x5AB5 闪光升级）。
+**不做（§4）**：切片 1–4 时落下的三项（详情红点 0x5AAD/0x5AAE、推送 0x5AAC
+解锁、0x5AB5 闪光升级）已在切片 5 补齐（schema v36 `handbook_read`）。
 
 ---
 
@@ -263,6 +265,26 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 ("GER_SLECTCHAGE", tag)`，层自己 `setSelectType` 后重跑 `setInfo`+`onResetIcon`+`updateEnchatNode`。
 所以**服务端只要把 8 行全发齐**，切徽章就不再发任何包。
 
+### 2.9 `cs_gerBook_ger` 0x5AAD → 0x5AAE（切片 5）
+
+- 请求：`{u32 gerId, u16 rank}`（`PM_GerHandBookManager::cs_gerBook_ger @0x13cf044`）。
+- 应答：`u8 status(=0)` + `u32 gerId` + `u16 rank` + `u16 n` + `n × u8` 红点 tab
+  （`sc_gerbook_ger @0x13d1b84` 先 `SkipUINT8/SkipUINT32/SkipUINT16` 跳过回显头，
+  再读列表写 `manager+0x78`，`isTipRed()` 扫它）。
+- 语义：服务端把 `(gerId, rank)` 写入 `handbook_read`，该行在后续 `0x5AA3` 里的
+  `red` 字节变 0；仍有未读行的其他 tab 继续留在红点列表里。
+
+### 2.10 推送 `0x5AAC` / `0x5AB5`（切片 5）
+
+- `sc_gerBook_unlock` **0x5AAC**：`u16 n` + `n × {u32 gerId, u16 rank, u32 time,
+  u16 source, u8 red}`，新精灵入包时推送（`PM_GerHandBookManager::onServerMsgRecv`
+  case `0x5aac` 处理）。
+- 同一次入包还给**当前打开的 tab** 重发一帧 `0x5AA3`（开着的面板即时多出新行和红点）。
+- `sc_gerBook_ability_lv_up` **0x5AB5**：一行 10 字节的 ability row（同 `0x5AB4` 行
+  格式：`u8 dept, u8 unused, u8 1, u16 level*100, u8 level, u8 1, u16 next*100, u8 count`）。
+  客户端只在 `PM_LayerFightPowerChange` 注册并处理它（`showGerAbilityLvUp`）。
+- 仅在拥有集合（每个 `(ger_id, rank 0)` base handbook row）或系别等级真的变化时推送。
+
 ---
 
 ## 3. 服务端模型
@@ -384,9 +406,8 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 - **数值**：表和客户端都**没有**每级的数值列（模板只有 `+0x24 门槛`、`+0x28 名字`、
   `+0x30 描述`），所以每级 1%（`kGerBookFlashPercentPerLevel = 100`，客户端
   `%.1f%%` 打印为 `1.0%`）是本服自己的取值；描述文字来自表的 `effect_des`。
-- **`cs_gerBook_ability_lv_up` 0x5AB5 实现不了推送**：`proto_extract` 在客户端里找不到
-  任何发它的 writer（只有 `sc_` 端），说明它是纯服务端主动帧；而本服的等级是**现算**的，
-  没有「上一帧的等级」可比较，推就没意义。要做得先存快照（同 §4.1 第 1、4 条）。
+- **`cs_gerBook_ability_lv_up` 0x5AB5 现为推送**（切片 5）：每次新精灵入包前后
+  快照 owned base rows 与每个系别等级，等级上升时推一行对应的 ability row。
 
 ---
 
@@ -397,16 +418,17 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 | 请求 | 应答 | 客户端处理 | 状态 |
 |---|---|---|---|
 | `cs_gerBook_rank` 0x5AA4 `{u8 page}` | 0x5AA6 | `sc_gerBook_rank @0x13ce554`：页号 + 自己的一行 + `u16 n` 排行榜行 | **已落地**（切片 2）：排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10 |
-| `cs_gerBook_ger` 0x5AAD `{u32 gerId, u16 rank}` | 0x5AAE | `skip8/skip32/skip16` + `u16 n` + `n × u8` 红点 | 未做（详情页红点，本服务端没有「新」的概念） |
+| `cs_gerBook_ger` 0x5AAD `{u32 gerId, u16 rank}` | 0x5AAE | `skip8/skip32/skip16` + `u16 n` + `n × u8` 红点 | **已落地**（切片 5）：写 `handbook_read`，该行 `0x5AA3` red 变 0，回剩余红点 tab 列表 |
 | `cs_gerBook_rankReward` 0x5AAF | 0x5AB1 | `u16 n` + `n × {u16 from, u16 to, p_reward_info2}` | **已落地**（切片 3）：本服自己的段位奖励表，只展示不可领 |
 | `cs_gerBook_ability` 0x5AB2 | 0x5AB4 | `u16 n` + `n × {u8 dept, u8, u8 type, u16 value, u8 level, u8 nextType, u16 nextValue, u8 progress}` | **已落地**（切片 4）：系别 = `general.enchantType`，等级 = 表门槛，每级 1% |
 | `cs_gerBook_timeLimitInfo` 0x5AB6 | 0x5AB7 | `u32 start, u32 end, string des` | **已落地**（切片 3）：每周一 00:00 起的一周，`isOpenLimitRank()` 因此为真 |
 | `cs_gerBook_timeLimitRank` 0x5AB8 `{u8}` | 0x5ABB | `u8 page` + 自己的一行 + `u16 n` 行，**每行多一对 u16 和一个精灵数组** | **已落地**（切片 3） |
 | `cs_gerBook_limitRankReward` 0x5ABC | 0x5ABD | 同 0x5AB1 | **已落地**（切片 3） |
 
-剩下两条（0x5AAD/0x5AAE、推送 0x5AAC/0x5AB5）仍由
-`generated_handlers.cpp` 的零值桩应答（日志里能看到 `[cs_gerBook_ger] ...`），
-0x5AAD 点了是空红点页，不会崩。
+剩余两条推送（0x5AAC/0x5AB5）已在切片 5 落地（§2.10）：
+新精灵入包推 `0x5AAC` + 当前 tab 的 `0x5AA3`，部门闪光等级提升推 `0x5AB5`。
+触发点是 `OnMailDrawReward` 发精灵路径；其余发精灵路径（扭蛋/奖励发放）还没接
+`PushGerBookAcquired` 快照。
 
 `cs_gerBook_rank` 的四条残余（都不阻塞面板）：
 
@@ -434,13 +456,13 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 1. **闪光能力只算等级、不生效**：等级是「该系别已收集数」现算出来的，没有落到 `role`/
    `ger` 上，也没有哪个战斗或副本数值读它。要真生效得把「按系别加百分比」接进
    `battle.cpp` 的数值汇总（同 `法阵/称号` 那种来源）。
-2. **升级推送 0x5AB5 没做**：客户端里找不到发它的 writer，而本服等级是现算的，
-   没有上一帧可比（§3.8）。
+2. ~~**升级推送 0x5AB5 没做**~~ **已做（切片 5）**：入包前后快照对比，等级变化时推送。
+   但快照只在 `OnMailDrawReward` 接入，扭蛋/其它发精灵路径尚未接。
 3. **协议断言只盖了 level 0**：`vertical_slice` 的新账号只有起始精灵，所以 27h 只能验
    「未激活」分支；level>0 是靠真机的真实账号（score 22）验的（§5.6）。
 
-推送 `sc_gerBook_unlock` 0x5AAC（解析是 `SkipUINT8/SkipUINT32/SkipUINT16` +
-`u16 n` + `n × u8`）也就没做——本服务端不会「解锁新形态」。
+推送 `sc_gerBook_unlock` 0x5AAC 已在切片 5 实现（§2.10）：入包时推 `u16 n` +
+`n × {u32 gerId, u16 rank, u32 time, u16 source, u8 red}`。
 
 ### 4.2 进度条 / 分母
 
@@ -453,7 +475,8 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 `GerInfo.obtain_time` 恒 0（客户端会渲染成 1970-01-01），`source` 恒 30。
 真要补需要 schema 加 `ger.created_at` + 插入时写时间（`EnsureStarterInventory`、
 抽卡、奖励发放……），本次没做以免动到所有发精灵的路径。红点（`+0x26` 与
-`m × u8` 那一段）同理：本服务端没有「未查看」状态。
+`m × u8` 那一段）已在切片 5 由 schema v36 `handbook_read(role_id, ger_id, rank)`
+实现：拥有但未打开过的行 `red=1`，`0x5AAD` 后置 0 并落库，重启保持。
 
 ### 4.4 与图鉴的关系
 
@@ -520,6 +543,17 @@ M17_POKEDEX.md §2.5）。两者互不写对方的表。
 
 基线：`vertical_slice` **182 条 ×2**（同一 db 两个账号）、`persistence_check` **147 条**
 （四张新帧都不落库）。
+
+切片 5 的断言是 **27a**（已并入 27）与 **27i**：
+
+- **27**：新角色的 0x5AA3 行 `red=1`、tab 列表 `[label]`；**27a**：`0x5AAD` 回
+  `status 0 / gerId 5020 / rank 0 / red=[]`，再发 `0x5AA3` 该行 `red=0`、tab 列表空；
+- **27i**：用邮件发 2010（2星草系）并在同会话领取 → 依次收到
+  `[0x5AAC, 0x5AA3, 0x5AB5]`：`0x5AAC` 一行 `(2010,0,0,30,1)`；`0x5AA3` 为当前 tab2
+  刷新（一行 `red=1`、红点 tab `[2]`）；`0x5AB5` 10 字节 `dept=3 level=1
+  value=100 next=200 progress=2`（起始 5020 也是草系）。
+- `persistence_check` 新增 phase：0x5AAD 标记读取 → DB `handbook_read` 有行 +
+  该行 `red=0`，SIGKILL 重启后仍 `red=0`。
 
 ### 5.2 真机探针（不点 UI）
 
@@ -642,6 +676,27 @@ redList=0 firstEntry=0 homeTip=0
 三条分别验证了 `level 0`、`level 2`、`level 1` 三种分支，以及 `progress`、`nextValue`、
 表的描述文字三个字段。**徽章位置会转**：点一个徽章后，当前系别会移到正下方大圆，
 其余七个换位，所以截图里的坐标不可重复使用。
+
+---
+
+### 5.7 真机（切片 5：红点 + 推送，2026-12-18 实测）
+
+冷启动（`bash tools/m5_launch.sh`）→ 主城 `(540,1900)` → 点 `(241,1938)` 开原
+`PM_LayerGerHandBookMain`（`0x5aa1`/`0x5ab6`）。首次 `0x5AA3` 的 row `red=1`、
+`red_tabs=[5]`（tab5 带红点，截图 `artifacts/a9_gerbook_tab5_red_20261218.png`）；
+点开带红点的格子（真实 UI tap）→ `[world] gerbook ger role=1 ger=5020 rank=0 red=3`、
+`0x5aad in=6B -> out=12B`，`handbook_read=(1,5020,0)`，该行 `red=0`、tab5 红点消失
+（`artifacts/a9_gerbook_tab5_read_20261218.png`）。
+
+推送：在第二会话发一封带 5040 精灵的邮件并领取 →
+`[world] mail claim role=1 mail=19 items=0 gers=1 ...`、
+`[world] gerbook unlock push role=1 rows=1`、
+`[world] gerbook ability lvup push role=1 dept=2 level=2 count=3`，向已开面板的
+session 推 `0x5aac out=15B` / `0x5aa3 out=36B` / `0x5ab5 out=10B`；面板 tab5
+即时多出该行（`a9_gerbook_before_push_20261218.png` vs
+`a9_gerbook_after_push_20261218.png`），闪光能力页炎系 `能力等级 2`
+（`a9_gerbook_flash_fire_lv2_20261218.png`）。重启服务端 + 冷启动后 tab5 仍无红点、
+`ger` 表里 5040 仍在（`a9_gerbook_after_restart_tab5_20261218.png`）。
 
 ---
 

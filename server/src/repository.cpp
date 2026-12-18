@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 35;
+constexpr int kSchemaVersion = 36;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -722,6 +722,20 @@ bool Repository::Migrate() {
     version = 35;
     if (!SetUserVersion(version)) return false;
   }
+  // v35 -> v36: 宝典已读行 (M20_GERBOOK.md). cs_gerBook_info marks owned rows
+  // that are not in this table red; cs_gerBook_ger inserts the one the player
+  // just opened. No acquisition table changes, just the read marker.
+  if (version < 36) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS handbook_read("
+              "role_id INTEGER NOT NULL,"
+              "ger_id INTEGER NOT NULL,"
+              "rank INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, ger_id, rank))")) {
+      return false;
+    }
+    version = 36;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -819,6 +833,7 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
   LoadDojangClears(&role);
   LoadPokedexBoxes(&role);
   LoadHandbookClaims(&role);
+  LoadHandbookReads(&role);
   LoadHomeland(&role);
   LoadHomelandMachines(&role);
   LoadDragon(&role);
@@ -1092,6 +1107,7 @@ bool Repository::SaveRole(Role& role) {
   const bool dojang_ok = SaveDojangClears(role);
   const bool pokedex_ok = SavePokedexBoxes(role);
   const bool handbook_ok = SaveHandbookClaims(role);
+  const bool handbook_read_ok = SaveHandbookReads(role);
   const bool homeland_ok = SaveHomeland(role);
   const bool homeland_machines_ok = SaveHomelandMachines(role);
   const bool dragon_ok = SaveDragon(role);
@@ -1104,7 +1120,8 @@ bool Repository::SaveRole(Role& role) {
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
-      !handbook_ok || !homeland_ok || !homeland_machines_ok || !dragon_ok || !karos_ok) {
+      !handbook_ok || !handbook_read_ok || !homeland_ok || !homeland_machines_ok ||
+      !dragon_ok || !karos_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -1283,6 +1300,34 @@ bool Repository::SaveHandbookClaims(const Role& role) {
     stmt.BindInt64(2, task_id);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save handbook claim failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadHandbookReads(Role* role) {
+  Statement stmt(db_, "SELECT ger_id,rank FROM handbook_read WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const uint32_t ger_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+    const uint32_t rank = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+    role->handbook_read.insert((ger_id << 16) | (rank & 0xFFFFu));
+  }
+  return true;
+}
+
+bool Repository::SaveHandbookReads(const Role& role) {
+  if (!role.handbook_read_dirty) return true;
+  for (uint32_t key : role.handbook_read) {
+    Statement stmt(db_,
+                   "INSERT INTO handbook_read(role_id,ger_id,rank) VALUES(?1,?2,?3) "
+                   "ON CONFLICT(role_id,ger_id,rank) DO NOTHING");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt(2, static_cast<int>(key >> 16));
+    stmt.BindInt(3, static_cast<int>(key & 0xFFFFu));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save handbook read failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

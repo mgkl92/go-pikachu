@@ -411,6 +411,7 @@ CMD_GATHER_MANUAL_COLLECT_DRAW = 0x2D5B
 # are not request+1.
 CMD_GER_BOOK_INFO = 0x5AA1
 CMD_GER_BOOK_RANK = 0x5AA4
+CMD_GER_BOOK_GER = 0x5AAD
 CMD_GER_BOOK_TASK = 0x5AA7
 CMD_GER_BOOK_COMMIT_TASK = 0x5AAA
 CMD_GER_BOOK_TIME_LIMIT_INFO = 0x5AB6
@@ -1010,6 +1011,7 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_GER_BOOK_RANK_REWARD: 0x5AB1,
                      CMD_GER_BOOK_LIMIT_RANK_REWARD: 0x5ABD,
                      CMD_GER_BOOK_ABILITY: 0x5AB4,
+                     CMD_GER_BOOK_GER: 0x5AAE,
                      CMD_HOME_INFO: 0x5142,
                      CMD_HOME_BUILD: 0x5144,
                      # 一键领取 0x2de3 shares 0x2de1 with the per-row claim.
@@ -1034,6 +1036,13 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # 0x2D57 sc_gather_manual_update: a 图鉴宝箱 claim
                                # announces the box's new state (M17 slice 2).
                                0x2D57,
+                               # 宝典: 0x5AAC sc_gerBook_unlock and 0x5AA3
+                               # sc_gerBook_info refresh after a new spirit, and
+                               # 0x5AB5 sc_gerBook_ability_lv_up when a department
+                               # reaches its next 闪光 threshold. 0x5AA3 is also
+                               # CMD_GER_BOOK_INFO's reply, so call() breaks on its
+                               # own reply before buffering.
+                               0x5AAC, 0x5AA3, 0x5AB5,
                                # 0x3A13 sc_carlos_relic_war_update: a 龙穴 attack
                                # refreshes the war map's aircraft list and the
                                # 攻打/伤害 counters behind its own reply, and 0x3A2F
@@ -1478,11 +1487,17 @@ def mail_info(client: "Client", box: int) -> dict:
 
 
 def mail_grant(client: "Client", box: int, tid: int, content: str, item_id: int,
-               item_count: int) -> int:
-    """Server-local kCmdMailGrant (0xF004) -> {u8 status, u64 mailId}."""
+               item_count: int, ger_id: int = 0, ger_count: int = 0) -> int:
+    """Server-local kCmdMailGrant (0xF004) -> {u8 status, u64 mailId}.
+
+    The optional (ger_id, ger_count) tail is a test-only attachment the server
+    reads when six extra bytes are present; current callers omit it.
+    """
     text = content.encode("utf-8")
     body = struct.pack(">BH", box, tid) + struct.pack(">H", len(text)) + text
     body += struct.pack(">HI", item_id, item_count)
+    if ger_id or ger_count:
+        body += struct.pack(">HI", ger_id, ger_count)
     r = Reader(client.call(CMD_MAIL_GRANT, body).payload)
     assert r.u8() == 1, "mail grant refused"
     return r.u64()
@@ -4461,16 +4476,49 @@ def run(port: int, account: str) -> bool:
         red_tabs = [r.u8() for _ in range(r.u16())]
         book_tabs[tab_type] = (echo, rows, first_entry, red_tabs,
                                r.pos == len(r.data))
-    want_rows = [(starter, 0, 0, GER_BOOK_SOURCE_CREATED, 0)]
+    want_rows = [(starter, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
     failures += not step(
-        "cs_gerBook_info answers one tab's owned rows and only that tab's",
-        all(echo == tab and done and first_entry == 0 and red_tabs == []
+        "cs_gerBook_info answers one tab's owned rows and marks the unread row red",
+        all(echo == tab and done and first_entry == 0
+            and red_tabs == [starter_label]
             and (rows == want_rows) == (tab == starter_label)
             for tab, (echo, rows, first_entry, red_tabs, done)
             in book_tabs.items())
         and all(tab_type in GER_BOOK_TAB_TYPES for tab_type in book_tabs),
         f"label={starter_label} tabs="
         f"{ {t: (len(v[1]), v[0], v[2], v[3], v[4]) for t, v in book_tabs.items()} }")
+
+    # 27a. cs_gerBook_ger (0x5AAD, {u32 gerID, u16 rank}) -> 0x5AAE: sc_gerbook_ger
+    # @0x13d1b84 skips u8+u32+u16 (the echoed header) and reads u16 n + n red-tab
+    # bytes into manager+0x78. Opening a row marks it read, so the row's red byte
+    # in 0x5AA3 drops to 0 and the tab leaves the red list.
+    if starter_label in GER_BOOK_TAB_TYPES:
+        r = Reader(client.call(CMD_GER_BOOK_GER,
+                               struct.pack(">IH", starter, 0)).payload)
+        read_echo_status = r.u8()
+        read_ger, read_rank = r.u32(), r.u16()
+        read_red = [r.u8() for _ in range(r.u16())]
+        read_done = r.pos == len(r.data)
+    else:
+        read_echo_status = read_ger = read_rank = read_done = 0
+        read_red = [starter_label]
+    r2 = Reader(client.call(CMD_GER_BOOK_INFO,
+                            struct.pack(">BB", starter_label, 1)).payload)
+    echo2 = r2.u8()
+    rows2 = [(r2.u32(), r2.u16(), r2.u32(), r2.u16(), r2.u8())
+             for _ in range(r2.u16())]
+    first_entry2 = r2.u8()
+    red_tabs2 = [r2.u8() for _ in range(r2.u16())]
+    info2_done = r2.pos == len(r2.data)
+    failures += not step(
+        "cs_gerBook_ger marks one row read and clears its tab's red dot",
+        read_done and read_echo_status == 0 and read_ger == starter
+        and read_rank == 0 and read_red == []
+        and info2_done and echo2 == starter_label and first_entry2 == 0
+        and rows2 == [(starter, 0, 0, GER_BOOK_SOURCE_CREATED, 0)]
+        and red_tabs2 == [],
+        f"read={read_echo_status}/{read_ger}/{read_rank}/{read_red}/{read_done} "
+        f"info={echo2}/{rows2}/{red_tabs2}/{info2_done}")
 
     # 27b. cs_gerBook_task (0x5AA7, empty body) -> 0x5AA9: `u16 n` then
     # `u16 taskId, u16 finish, u16 target, u8 claimed, p_reward_info2` per row
@@ -4746,6 +4794,75 @@ def run(port: int, account: str) -> bool:
         and starter_dept is not None and starter_dept["dept"] == 3
         and starter_dept["level"] == 0,
         f"rows={flash}")
+
+    # 27i. Unlock pushes: a mail-delivered spirit lands in role->gers and pushes
+    # 0x5AAC sc_gerBook_unlock (u16 n + n x row {u32 gerID, u16 rank, u32 time,
+    # u16 source, u8 red}), a fresh 0x5AA3 for the open tab so the row appears
+    # with its red dot, and 0x5AB5 sc_gerBook_ability_lv_up (one 10-byte
+    # ability row) when the new spirit lifts a 系别 to the next flash level.
+    # 2010 is a 2星 grass spirit (enchantType 3); the starter 5020 is also
+    # grass, so adding it moves 草系 progress 1 -> 2 and level 0 -> 1.
+    client.pushes.clear()
+    initial_tab2 = Reader(client.call(CMD_GER_BOOK_INFO,
+                                      struct.pack(">BB", 2, 1)).payload)
+    initial_tab2.u8()
+    initial_rows2 = [(initial_tab2.u32(), initial_tab2.u16(), initial_tab2.u32(),
+                      initial_tab2.u16(), initial_tab2.u8())
+                     for _ in range(initial_tab2.u16())]
+    initial_tab2.u8()
+    initial_red2 = [initial_tab2.u8() for _ in range(initial_tab2.u16())]
+    unlock_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "book unlock", 0, 0,
+                             2010, 1)
+    unlock_draw_status = mail_draw(client, unlock_mail)
+    Reader(client.call(CMD_GER_BOOK_TASK).payload)  # flush queued pushes
+    unlock_frames = [p for p in client.pushes
+                     if p.cmd in (0x5AAC, 0x5AA3, 0x5AB5)]
+    unlock_payload = next((p.payload for p in unlock_frames if p.cmd == 0x5AAC), b"")
+    info_push_payload = next((p.payload for p in unlock_frames if p.cmd == 0x5AA3), b"")
+    lvup_payload = next((p.payload for p in unlock_frames if p.cmd == 0x5AB5), b"")
+    r = Reader(unlock_payload)
+    unlock_rows = [(r.u32(), r.u16(), r.u32(), r.u16(), r.u8())
+                   for _ in range(r.u16())]
+    unlock_done = r.pos == len(r.data) and len(unlock_payload) > 0
+    r = Reader(info_push_payload)
+    info_push_echo = r.u8()
+    info_push_rows = [(r.u32(), r.u16(), r.u32(), r.u16(), r.u8())
+                      for _ in range(r.u16())]
+    info_push_first = r.u8()
+    info_push_red = [r.u8() for _ in range(r.u16())]
+    info_push_done = r.pos == len(r.data) and len(info_push_payload) > 0
+    r = Reader(lvup_payload)
+    lvup_dept, lvup_unused, lvup_type, lvup_value, lvup_level, lvup_next_type,         lvup_next_value, lvup_progress = (r.u8(), r.u8(), r.u8(), r.u16(), r.u8(),
+                                          r.u8(), r.u16(), r.u8())
+    lvup_done = r.pos == len(r.data) and len(lvup_payload) > 0
+    after_tab2 = Reader(client.call(CMD_GER_BOOK_INFO,
+                                    struct.pack(">BB", 2, 1)).payload)
+    after_tab2.u8()
+    after_rows2 = [(after_tab2.u32(), after_tab2.u16(), after_tab2.u32(),
+                    after_tab2.u16(), after_tab2.u8())
+                   for _ in range(after_tab2.u16())]
+    after_tab2.u8()
+    after_red2 = [after_tab2.u8() for _ in range(after_tab2.u16())]
+    failures += not step(
+        "a new spirit pushes 0x5AAC unlock, refreshes 0x5AA3, and pushes 0x5AB5 lv-up",
+        unlock_draw_status == 1
+        and initial_rows2 == [] and initial_red2 == []
+        and [p.cmd for p in unlock_frames] == [0x5AAC, 0x5AA3, 0x5AB5]
+        and unlock_done
+        and unlock_rows == [(2010, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
+        and info_push_done and info_push_echo == 2 and info_push_first == 0
+        and info_push_rows == [(2010, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
+        and info_push_red == [2]
+        and lvup_done and lvup_dept == 3 and lvup_unused == 0
+        and lvup_type == 1 and lvup_value == 100 and lvup_level == 1
+        and lvup_next_type == 1 and lvup_next_value == 200
+        and lvup_progress == 2
+        and after_rows2 == [(2010, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
+        and after_red2 == [2],
+        f"frames={[hex(p.cmd) for p in unlock_frames]} unlock={unlock_rows} "
+        f"info={info_push_echo}/{info_push_rows}/{info_push_red}/{info_push_done} "
+        f"lvup={(lvup_dept, lvup_unused, lvup_type, lvup_value, lvup_level, lvup_next_type, lvup_next_value, lvup_progress)}/{lvup_done} "
+        f"after={after_rows2}/{after_red2}")
 
     # 28a. cs_home_info (0x5141, empty) -> 0x5142: `u8 stage`, `u16 n`, then
     # n x {u32 server build type, u32 curLevel, u32 maxLevel}, then

@@ -650,15 +650,14 @@ def main() -> int:
         blob[vaddr_to_file(addr):vaddr_to_file(addr) + 4] = bytes.fromhex("1f2003d5")
     print("[patch] cs_version singleton destroys -> nop (keeps ServerList alive)")
 
-    # TK_SceneLoginBackground::enterVersionLayer adds TK_LayerFirstLogin with
-    # tag 0 (`mov w2,#0` at 0x1e4cdc0). The stock login fallback and our
-    # build_jni_login stub both locate the layer with getChildByTag(101), so the
-    # layer was never found and the login callback did nothing. Add it with the
-    # tag the rest of the code expects.
-    ENTER_VERSION_ADD_TAG = 0x1E4CDC0
-    blob[vaddr_to_file(ENTER_VERSION_ADD_TAG):
-         vaddr_to_file(ENTER_VERSION_ADD_TAG) + 4] = bytes.fromhex("a20c8052")  # mov w2, #0x65
-    print(f"[patch] enterVersionLayer addChild tag 0 -> 101 @ {ENTER_VERSION_ADD_TAG:#x}")
+    # NOTE: do not touch 0x1e4cdc0 (`mov w2,#0` at enterVersionLayer's call to
+    # TK_LayerWindow::pushLayer). An earlier patch changed it to `mov w2,#0x65`
+    # believing the third argument was addChild's tag, but pushLayer's third
+    # parameter is a bool replace flag. Passed as 0x65 it takes the replace
+    # branch while the login background has no parent yet (enterVersionLayer
+    # runs inside the background's init), logs "rootNode can't replace" and
+    # silently drops TK_LayerFirstLogin. patch_client_loading.py also reverts
+    # the stale value in already-built fix12-based outputs.
 
     # PM_LayerGameStartCheck::CheckOver is driven from tick() by an earlier patch,
     # so it runs every frame. Its tail calls

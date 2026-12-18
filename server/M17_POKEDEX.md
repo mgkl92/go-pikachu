@@ -9,10 +9,13 @@
 > （`pokedex_claim`）。协议级断言在 `tools/vertical_slice.py` 22k/22l/22m 与
 > `tools/persistence_check.py` phase 35，真机用 `tools/frida_pokedex_state.py`（读状态）与
 > `tools/frida_pokedex_claim.py`（在客户端里发 0x2D5B 再读回）。
-> **窗口本身打不开**：`PM_LayerPokedex` 只有 `PM_LayerCampaign` 的精灵节点会 `create`
-> （`onGerClick @0x13d4ea4` / `onLightGerClick @0x13d4f38`），主城没有入口；主城底栏
-> `(241,1938)` 开的是另一个窗口 **宝典**（`PM_GerHandBookManager`，`cs_gerBook_*`）。
-> 所以本切片只能验到「客户端按真实布局吃下了帧」，面板渲染留到能进去的那一天。
+> **2026-12-18 更新：窗口已能从主城原入口打开并真机验收（ARM64 A8）**。旧结论
+> 「窗口本身打不开」已被推翻：`PM_LayerPokedex` 仍只有 `PM_LayerCampaign` 的两个
+> caller（`onGerClick @0x13d4ea4` / `onLightGerClick @0x13d4f38`），但 HUD 图鉴按钮
+> 此前被 `initSelectGer` 藏起来（见 §4.6），补上客户端 HUD reset 后主城 `(95,1182)`
+> 直接打开原面板；自然打开、tab 切换、宝箱领取 `0x2D5B`→`0x2D5C`、推送 `0x2D57`
+> 即时刷新、重启后 `pokedex_claim` 仍在，全部真机取证（§5.7）。主城底栏
+> `(241,1938)` 仍是另一个窗口 **宝典**（`PM_GerHandBookManager`，`cs_gerBook_*`）。
 
 ---
 
@@ -224,11 +227,16 @@ append。领取只改 `state`，所以第一段发 0 条。**公共宝箱（1001
 4. ~~领取与推送~~ **已实现**（§3）。
 5. **per-tab collect 列表**：现在放该 tab 的两个箱子；`ger_handbook_task` 没有 area 列，
    而且它根本不属于图鉴（§2.5）。
-6. **入口**：`PM_LayerPokedex::create(int)` 只有两个调用点，都在 `PM_LayerCampaign`
-   （`onGerClick` / `onLightGerClick`，参数 1 = 闪光模式）。主城 `PM_NodeGerHandBookEntry`
-   走的是 function type 848 = `PM_GerHandBookInterface`（宝典），`(241,1938)` 开的也是它，
-   13 条 `cs_gerBook_*` 命令目前全是零值桩。要真机看面板，得先修好「冒险」入口
-   （`M8_DUNGEONS.md` 记的死按钮）或找到战役层的精灵节点。
+6. ~~**入口**~~ **已通（A8，2026-12-18）**：`PM_LayerPokedex::create(int)` 只有两个
+   调用点，都在 `PM_LayerCampaign`（`onGerClick` / `onLightGerClick`，参数 1 = 闪光模式）。
+   此前 `PM_LayerCampaign::initSelectGer` 把 HUD 节点 `m_pNodeChat1` (+0x1d0) 藏起来做新手
+   引导，只有 `PM_LayerCampaign::onResetWnd` 会恢复，序章场景没人 dirty 层 → 图鉴按钮不在
+   屏上。`tools/patch_client_loading.py` 在 `0x13DC728`（`eventType4` 返回后）调
+   `onResetWnd`，HUD 上真实出现图鉴按钮（`(95,1182)` 闪光模式 / `(238,1182)` 普通模式）；
+   另在 `PM_LayerPokedex::create` 入口 prime `PM_PokedexManager`（`0x1767FF0`）并给
+   `onResetWnd` 的 tab 槽加 null 守卫（`0x1766D04`），使非 loading 序打开不崩。
+   主城 `PM_NodeGerHandBookEntry` 仍是 function type 848 = `PM_GerHandBookInterface`
+   （宝典），`(241,1938)` 开的是它。
 7. **宝典（gerBook）是另一套**：`cs_gerBook_info` 0x5AA1 / `cs_gerBook_timeLimitInfo`
    0x5AB6 等 10 条，和本文件的 `cs_gather_manual_*` 不是同一条链；那 83 条
    `ger_handbook_task` 属于它（批 3）。
@@ -306,13 +314,30 @@ done
 
 ---
 
+### 5.7 真机（A8：原入口自然打开 + 领取 + 推送 + 重启，2026-12-18 实测）
+
+`bash tools/m5_launch.sh` 冷启动（`M5 PASS (error get=0)`）→ 点 `(540,1900)` 进主城，
+HUD 上真实出现图鉴按钮（`artifacts/a8_main_hud_natural_20261218.png`）→ 点 `(95,1182)`
+打开原 `PM_LayerPokedex`：服务端 `0x2d59 in=0B -> out=30B`、
+`[world] gather manual role=1 boxes=1001(2/104,0) 2001(0/104,0) flags=4`、
+`0x2d54 in=1B -> out=147B`（tag5 20/20）；切 tab `(45,400)` / `(45,570)` 各发一条
+`0x2d54`（tag1 / tag2）。给 role 1 播 20 个 area5 `gerlight` 后重启，日志
+`light=2006(20/20,1)`；点领取按钮 `(890,1838)` →
+`[world] pokedex claim role=1 box=2006 area=5 light=1 ok rewards=5 coin=50000000
+diamond=5000 badges=0 items=3`、`0x2d5b in=4B -> out=28B`、推送 `0x2d57 out=15B`
+（及 `0x2975/0x277d/0x277f/0x27c3`）；DB `pokedex_claim (1, 2006, ...)`、role1
+`gold=53124789 diamond=13982`，重启后仍是已领取。截图
+`artifacts/a8_pokedex_open_natural_20261218.png` 等六张。
+
+---
+
 ## 6. 复现
 
 ```bash
 cd ~/pi-cwd/20261023/pkq/server
 export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
 
-# 1. 基线（172 / 144）
+# 1. 基线（vs 274 ×2 / pc 185）
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 
 # 2. 协议级

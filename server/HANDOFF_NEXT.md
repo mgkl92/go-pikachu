@@ -10,7 +10,17 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-18）**：**ARM64 清单 A7 主城「冒险」原入口真机验收已过**
+**最新（2026-12-18）**：**ARM64 清单 A8 图鉴面板与 A9 宝典红点/推送真机验收已过**
+（`M17_POKEDEX.md` / `M20_GERBOOK.md`）：A8 根因是 `PM_LayerCampaign::initSelectGer`
+藏 HUD，`patch_client_loading.py` 三处补丁（`0x13DC728` 调 `onResetWnd`、`0x1767FF0`
+prime `PM_PokedexManager`、`0x1766D04` tab 槽 null 守卫）+ 恢复 `0x1E4CDC0` 的
+pushLayer 参数；真机无 frida 从主城 `(95,1182)` 打开原图鉴，tab 切换、宝箱领取
+`0x2D5B`→`0x2D5C` + `0x2D57` 推送即时刷新、重启持久化。A9 新增 schema **v36**
+`handbook_read`：`0x5AAD`→`0x5AAE` 清详情红点并落库，新精灵入包推 `0x5AAC` + 当前 tab
+的 `0x5AA3`、系别升级推 `0x5AB5`，真机红点/推送/重启均验。基线升为 **vs 274 ×2 /
+pc 185**。
+
+**上一轮（2026-12-18）**：**ARM64 清单 A7 主城「冒险」原入口真机验收已过**
 （`M8_DUNGEONS.md`）：根因是 `fix28` 把 `PM_AbsolvedInterface::allowShow` 补成
 `false`，`PM_LayerCommand::initFunctions` 的 `bindEntry2Target(303, +0x1d8)` 因而
 跳过 `PM_AbsolvedEntranceWnd`，底栏中间只剩空节点。`tools/patch_client_loading.py`
@@ -18,7 +28,7 @@
 `M5 PASS` 后主城底栏中间出现真实「冒险」按钮 `(540,2119)`，点击直接打开原
 `PM_LayerAbsolvedIland`，点第7章发 `0x27db` 进入原 `PM_LayerDungeonUnit`（30 个
 副本节点）→ 点首个副本打开原 `PM_LayerDoungenDetail`，并可逐级返回主城；无 frida
-注入面板，DB 未改动。A8/A9 待做。
+注入面板，DB 未改动。
 
 **上一轮（2026-12-18）**：**ARM64 清单 A5 下一章解锁/切页真机验收已过**
 （`M8_DUNGEONS.md`）：`sc_battle_progress` 改为**每页一行 frontier**
@@ -591,8 +601,15 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1–A7 已完成（2026-12-17/18）**，下一刀 = **A8 图鉴面板入口与刷新**
-（`ARM64_CHECKLIST.md` A1 副本/战斗链；A9 宝典推送顺次）。
+调整不占真机。**A1–A9 已完成（2026-12-17/18）**，下一刀 = **A10 家园收获奖励弹窗**
+（`ARM64_CHECKLIST.md` A1 副本/战斗链；A10–A14 家园尾巴顺次）。
+
+**2026-12-18 A8 图鉴 + A9 宝典真机闭环收尾**：A8 补 HUD reset / prime manager / tab
+槽守卫三处客户端补丁并恢复 pushLayer 参数，主城 `(95,1182)` 原入口打开图鉴并完成
+tab 切换/宝箱 0x2D5B 领取/0x2D57 推送/重启持久化；A9 新增 schema v36 `handbook_read`、
+0x5AAD→0x5AAE 详情红点、入包推送 0x5AAC + 0x5AA3 + 0x5AB5，真机红点/推送/重启均验；
+基线 **vs 274 ×2 / pc 185**，截图 `artifacts/a8_*`、`a9_*_20261218.png`，日志见
+`NEXT_STEP.md` 2026-12-18 A8/A9 条目。下一步：按清单推进 A10–A14 家园五个尾巴。
 
 **2026-12-18 A7 主城「冒险」原入口真机闭环收尾**：`patch_client_loading.py` 不再把
 `PM_AbsolvedInterface::allowShow` 打成 0，重新生成 `libgame_fix28.so`；主城底栏
@@ -800,7 +817,8 @@ vs **249 ×2**（新增 29a–29d）。两个自己造的坑值得记：timed wr
 3. **家园剩下的小尾巴**（非阻塞）：0x4ef6 的 `PM_RewardView::readRewardTemplateValue`
    奖励尾巴（收获弹窗）、0x4ef1 地块解锁（**要先改 get_info 的下发形状**，见 `M22` §4.1）、
    朋友家园 0x4eef/0x4f04、合成 0x4f05/0x4f09/0x4f0b、守护精灵与交配 0x4ef9/0x4efb。
-4. **宝典残留**（非阻塞）：0x5AAD 详情红点、推送 0x5AAC/0x5AB5。
+4. ~~**宝典残留**~~ **已完成（A9，2026-12-18）**：0x5AAD/0x5AAE 详情红点 + 推送
+   0x5AAC/0x5AB5，schema v36，真机验（`M20_GERBOOK.md` §5.7）。
 5. ~~M24 公会/飞机~~ **2026-11-14 切片 2–5 已完成**：公会落库（v33 `guild` /
    `guild_member`，七条 `cs_family_*`）+ 飞机状态机（v34 `karos`，`0x39d1/0x39e8/0x39ff`），
    vs **242 ×2** / pc **175**，规格 `M24` §8–§11。飞机线已收口：真机 `PM_LayerKarosMain`
@@ -818,12 +836,9 @@ vs **249 ×2**（新增 29a–29d）。两个自己造的坑值得记：timed wr
 飞机赛季榜（全服角色榜在这个 APK 里没有面板，属于新功能，未做）。
 **三个已知残余**（都不阻塞路线）：
 
-1. 图鉴面板入口（`M17_POKEDEX.md` §4.6）：`PM_LayerPokedex::create` 只有战役层的
-   精灵节点会调，主城进不去；要真机看面板得先修「冒险」入口的死按钮（`M8_DUNGEONS.md`）。
-   **2026-11-12 更新**：主城底栏确实有个写着「图鉴收藏」的图标，但点它不发任何
-   `0x2D59`/`0x2D54`（那五条 0x2D54 是 `TK_SceneLoading::initDataOnFrame` 在加载时发的），
-   而 `(241,1938)` 打的是宝典。底栏那排图标会横向滚动，**截图上的顺序不等于
-   `frida_ui_text.py --nodes` 里的 x**，找入口只能信 node 坐标，不能信截图。
+1. ~~图鉴面板入口~~ **已完成（A8，2026-12-18）**：根因是 HUD 被 `initSelectGer` 藏起，
+   补 HUD reset 后主城 `(95,1182)` 直接打开原图鉴（`M17_POKEDEX.md` §4.6/§5.7），
+   不再需要修「冒险」入口作为前置。
 2. 训练师页「转生」按钮的 click 还没在真机上点到（入口 tab 没定位到），转生本身也只
    涨 `role_rank`，没做「等级归 1 + 上限 +300」（`M19_TRANSMIGRATION.md` §5）。
 

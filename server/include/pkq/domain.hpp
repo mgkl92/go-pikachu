@@ -238,6 +238,11 @@ struct Role {
   // one-shot shape as the 图鉴宝箱 set above.
   std::unordered_set<uint32_t> handbook_claims;
   bool handbook_claims_dirty = false;
+  // 宝典已读图册行 (schema v36): key = (ger_id << 16) | rank. Rows the role
+  // owns but has not opened yet carry red=1 in sc_gerBook_info; clicking one
+  // sends cs_gerBook_ger (0x5AAD) and moves the key here.
+  std::unordered_set<uint32_t> handbook_read;
+  bool handbook_read_dirty = false;
   // 家园 (schema v29). `homeland_builds` is indexed by the *server* building id
   // 1..8; PM_HomeLandManager::getLocalBuildTypeByServerBuildType @0x13f4xxx maps
   // it to the client's own 713/805/716/804/801/109/103/708. Level 0 = 未建造, and
@@ -531,6 +536,10 @@ struct SessionState {
   // 0x2D57 sc_gather_manual_update merges into the manager's collect lists, which
   // only exist after that frame. See World::PushPokedexUpdate.
   bool pokedex_info_sent = false;
+  // Last tab type requested by cs_gerBook_info (0x5AA1) on this socket: the
+  // server pushes a refreshed 0x5AA3 for this tab after an unlock push so an
+  // already-open 宝典 window reloads its table.
+  uint8_t gerbook_tab = 0;
   [[nodiscard]] bool LoggedIn() const { return role_id != 0; }
 };
 

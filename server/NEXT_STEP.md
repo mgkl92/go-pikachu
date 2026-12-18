@@ -10431,3 +10431,44 @@ item 20002=3、15618/15714/16623/16716 各 1、10313–10318 各 1、20072=10060
    （role 1 `highest_stage=6`、27 条 3 星记录、gold 3124789）。
 5. 基线复核（无服务端代码改动）：build / `--self-test` / ctest 全绿；
    `vertical_slice` **272 ×2** / `persistence_check` **184** 全 PASS。
+
+
+## 2026-12-18 A8 图鉴面板原入口 + A9 宝典红点/推送真机闭环（ARM64 清单第 8、9 项）
+
+**结论**：A8、A9 两项均完成真机验收，基线 **vs 274 ×2 / pc 185**，schema **v36**。
+
+**A8 图鉴面板**：旧结论「窗口打不开」根因是 `PM_LayerCampaign::initSelectGer` 把 HUD
+节点 `m_pNodeChat1` 藏起来做新手引导，只有 `PM_LayerCampaign::onResetWnd` 会恢复，
+序章场景无人 dirty 层 → 图鉴按钮不在屏上。`tools/patch_client_loading.py` 新增/恢复三处：
+① `0x13DC728`（`eventType4` 返回后）调 `onResetWnd`（HUD cave `CAVE+0xE0`）；
+② `PM_LayerPokedex::create`（`0x1767FF0`）入口先 prime `PM_PokedexManager::getInstance()`
+（`CAVE+0x80`），对齐正常 loading 序的回调注册顺序；③ `0x1766D04` 给 `onResetWnd`
+循环的 tab 槽加 null 守卫（`CAVE+0xB0`）。另恢复 `0x1E4CDC0` 的 `pushLayer` 第三参为
+`mov w2, #0`（旧补丁误当 addChild tag，导致登录层不挂）。`build/libgame_fix28.so`
+md5 `91bfbc53519fe128f5caaf21659719cc`。
+
+真机（无 frida 注入面板）：`bash tools/m5_launch.sh` → 点 `(540,1900)` 主城 HUD 真实
+出现图鉴按钮 → 点 `(95,1182)` 打开原 `PM_LayerPokedex`：`0x2d59 in=0B -> out=30B`、
+`gather manual role=1 boxes=1001(2/104,0) 2001(0/104,0) flags=4`、`0x2d54 in=1B -> out=147B`；
+切 tab `(45,400)`/`(45,570)` 各发一条 `0x2d54`（tag1/tag2）。给 role 1 播 20 个 area5
+`gerlight` 后 `light=2006(20/20,1)`，点领取 `(890,1838)` → `0x2d5b in=4B -> out=28B`、
+推送 `0x2d57 out=15B`（及 `0x2975/0x277d/0x277f/0x27c3`），DB `pokedex_claim(1,2006,...)`、
+role1 `gold=53124789 diamond=13982`，重启后仍是已领取。截图 `artifacts/a8_*_20261218.png`。
+
+**A9 宝典**：schema v36 新增 `handbook_read(role_id, ger_id, rank)`（key `(ger_id<<16)|rank`）。
+`0x5AA3` 每行 `red` = 拥有且未读；`cs_gerBook_ger` 0x5AAD `{u32 gerId, u16 rank}` → `0x5AAE`
+写表并回 `u8 0 + u32 gerId + u16 rank + u16 n + n×u8` 剩余红点 tab；新精灵入包前后快照
+owned base rows 与系别闪光等级，推 `0x5AAC` + 当前打开 tab 的 `0x5AA3`，等级上升推
+`0x5AB5`（`OnMailDrawReward` 发精灵路径接入；`OnMailGrant` 加测试用 `u16 ger_id + u32 ger_count`
+尾巴）。
+
+真机：主城 `(241,1938)` 开原 `PM_LayerGerHandBookMain` → tab5 带红点 → 点开带红点格子
+`0x5aad in=6B -> out=12B`、`handbook_read=(1,5020,0)`、红点消失；第二会话发 5040 邮件并
+领取 → `gerbook unlock push rows=1` / `gerbook ability lvup push dept=2 level=2 count=3`，
+向已开面板 session 推 `0x5aac out=15B` / `0x5aa3 out=36B` / `0x5ab5 out=10B`，面板 tab5
+即时多出该行、闪光能力页炎系 `能力等级 2`；重启服务端 + 冷启动后 tab5 仍无红点、5040 仍在。
+截图 `artifacts/a9_*_20261218.png`。
+
+**断言**：`vertical_slice` 27 改为 red=1 并新增 27a（0x5AAD→0x5AAE 红点清零）与 27i
+（0x5AAC/0x5AA3/0x5AB5 推送）；`persistence_check` 新增 0x5AAD 跨 SIGKILL 红点保持；
+`SCHEMA_VERSION` 36。基线 build / `--self-test` / ctest / **vs 274 ×2** / **pc 185** 全绿。

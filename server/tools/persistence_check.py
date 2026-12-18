@@ -149,9 +149,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             POKEDEX_CLAIM_NOT_COMPLETE, POKEDEX_CLAIM_UNKNOWN,
                             pokedex_reward_table, pokedex_table,
                             CMD_GER_BOOK_INFO, CMD_GER_BOOK_TASK,
-                            CMD_GER_BOOK_COMMIT_TASK, GER_BOOK_CLAIM_OK,
+                            CMD_GER_BOOK_COMMIT_TASK, CMD_GER_BOOK_GER,
+                            GER_BOOK_CLAIM_OK,
                             GER_BOOK_CLAIM_NOT_COMPLETE, GER_BOOK_CLAIM_UNKNOWN,
                             GER_BOOK_GOLD_PER_UNIT, GER_BOOK_DIAMOND_PER_UNIT,
+                            GER_BOOK_SOURCE_CREATED, GER_BOOK_TAB_TYPES,
                             ger_book_tasks, ger_book_table,
                             CMD_HOMESTEAD_ADD_ENERGY, CMD_HOMESTEAD_GET_LOG,
                             HOME_ENERGY_PER_DAY, HOME_ENERGY_PERCENT,
@@ -211,7 +213,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -380,6 +382,21 @@ def gerbook_task_rows(r: Reader) -> list[tuple[int, int, int, int]]:
         rows.append((task_id, finish, target, claimed))
     return rows
 
+
+def gerbook_info_tab(client, tab: int):
+    """cs_gerBook_info for one tab -> (rows, red_tabs).
+
+    Row layout is {u32 gerID, u16 rank, u32 obtainTime, u16 source, u8 red}.
+    """
+    r = Reader(client.call(CMD_GER_BOOK_INFO, struct.pack(">BB", tab, 1)).payload)
+    echo = r.u8()
+    rows = [(r.u32(), r.u16(), r.u32(), r.u16(), r.u8())
+            for _ in range(r.u16())]
+    r.u8()  # firstEntry
+    red_tabs = [r.u8() for _ in range(r.u16())]
+    assert r.pos == len(r.data), "sc_gerBook_info trailing bytes"
+    assert echo == tab, f"sc_gerBook_info echo {echo} != {tab}"
+    return rows, red_tabs
 
 def pokedex_tab_boxes(r: Reader) -> list[tuple[int, int, int, int, int]]:
     """Consume a 0x2D55 body after its tag echo and return the tab's box rows.
@@ -3066,6 +3083,59 @@ def main() -> int:
             == [(book_task_id, book_target, book_target, 1)],
             f"db={stored_book} "
             f"row={[row for row in persisted_book if row[0] == book_task_id]}")
+
+        # 0x5AAD / 0x5AAE: opening a 宝典 row marks it read in handbook_read, so
+        # its red byte in 0x5AA3 drops to 0 and the result survives a restart.
+        client = login(args.port, account)
+        marked_tab = 0
+        marked_ger = 0
+        marked_rank = -1
+        for tab in GER_BOOK_TAB_TYPES:
+            rows, red_tabs = gerbook_info_tab(client, tab)
+            unread = next((row for row in rows if row[4] == 1), None)
+            if unread is not None:
+                marked_tab = tab
+                marked_ger, marked_rank = unread[0], unread[1]
+                break
+        read_reply = Reader(client.call(
+            CMD_GER_BOOK_GER, struct.pack(">IH", marked_ger,
+                                         max(marked_rank, 0))).payload)
+        read_status = read_reply.u8()
+        read_echo_ger = read_reply.u32()
+        read_echo_rank = read_reply.u16()
+        read_red = [read_reply.u8() for _ in range(read_reply.u16())]
+        read_done = read_reply.pos == len(read_reply.data)
+        rows_after_mark, red_after_mark = gerbook_info_tab(client, marked_tab) \
+            if marked_tab else ([], [])
+        marked_row_after = next(
+            (row for row in rows_after_mark
+             if row[0] == marked_ger and row[1] == max(marked_rank, 0)), None)
+        client.close()
+        con = sqlite3.connect(args.db)
+        stored_read = con.execute(
+            "SELECT COUNT(*) FROM handbook_read WHERE role_id = ? AND ger_id = ? "
+            "AND rank = ?", (role_id, marked_ger, max(marked_rank, 0))).fetchone()[0]
+        con.close()
+        server.stop()
+        server.start()
+        client = login(args.port, account)
+        rows_persisted, _red_persisted = gerbook_info_tab(client, marked_tab) \
+            if marked_tab else ([], [])
+        persisted_row = next(
+            (row for row in rows_persisted
+             if row[0] == marked_ger and row[1] == max(marked_rank, 0)), None)
+        client.close()
+        failures += not step(
+            "0x5AAD marks a 宝典 row read and the red dot stays cleared after restart",
+            marked_tab != 0 and marked_ger != 0
+            and read_done and read_status == 0 and read_echo_ger == marked_ger
+            and read_echo_rank == max(marked_rank, 0)
+            and marked_row_after is not None and marked_row_after[4] == 0
+            and stored_read == 1
+            and persisted_row is not None and persisted_row[4] == 0,
+            f"tab={marked_tab} ger={marked_ger}/{marked_rank} "
+            f"read={read_status}/{read_echo_ger}/{read_echo_rank}/{read_red}/{read_done} "
+            f"after={marked_row_after} db={stored_read} persisted={persisted_row}")
         # phase 37: 家园 (schema v29, batch 4's first self-built module). Two
         # things need proving: that homeland/homeland_build are read back into
         # sc_home_info (load path), and that cs_home_build writes them (write path)

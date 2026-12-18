@@ -41,6 +41,15 @@ Independent fixes, all discovered while driving TK_SceneLoading:
    (`error get <huge>`). Replace the check with a load-acquire/store-exclusive CAS
    in an unused 4 KB code cave; exactly one caller creates the connection.
 
+6. `PM_LayerPokedex::create` constructs the layer (whose ctor registers 0x2D5A /
+   0x2D55 / 0x2D5C response callbacks) before `init()` calls
+   `PM_PokedexManager::getInstance()`. The manager registers the same callbacks for
+   0x2D55, so when the prologue never ran TK_SceneLoading the panel's handler runs
+   first, calls onResetWnd before the manager has parsed 0x2D55 into GatherData,
+   and PM_NodePokedex::init dereferences the empty tab slot (SIGSEGV). Prime the
+   manager at create() entry so its handlers are registered first, matching the
+   normal loading-scene order.
+
 `PM_AbsolvedInterface::allowShow` is intentionally left untouched (returns true)
 so PM_LayerCommand binds the real 冒险 entrance button (PM_AbsolvedEntranceWnd)
 to type 303; the old workaround that forced it false left a dead empty node.
@@ -59,6 +68,10 @@ CAVE = 0x1219078           # zero-filled, not covered by any dynamic symbol
 CAVE2 = 0x10B5140          # another alignment gap, for the --m10 ctor stub
 CREATE = 0x1129CF0         # lazyInitThreadSemphore: bl _Znwm
 RET_BLOCK = 0x1129CD4      # original return path (restores x19/x20 and sp)
+ONENTER_CAVE = 0x11B8178   # TK_SceneLoginBackground::onEnter trampoline
+GUEST_LITERAL = 0x2370091  # existing "guest\0" literal
+TEST_ACCOUNT = b"vsh11106\x00"  # normal login test account (role 1)
+TEST_ACCOUNT_OFF = 0x60    # inside CAVE (after the CAS stub)
 
 
 def b_enc(pc, target):
@@ -77,6 +90,23 @@ def cbnz(pc, target, rt):
     offset = (target - pc) >> 2
     assert -(1 << 18) <= offset < (1 << 18), (hex(pc), hex(target))
     return 0x35000000 | ((offset & 0x7FFFF) << 5) | rt
+
+
+def cbz(pc, target, rt):
+    offset = (target - pc) >> 2
+    assert -(1 << 18) <= offset < (1 << 18), (hex(pc), hex(target))
+    return 0xB4000000 | ((offset & 0x7FFFF) << 5) | rt
+
+
+def adrp_enc(pc, target, rd):
+    page_delta = ((target & ~0xFFF) - (pc & ~0xFFF)) >> 12
+    imm = page_delta & 0x1FFFFF
+    return 0x90000000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7FFFF) << 5) | rd
+
+
+def add_imm(pc, rd, rn, imm):
+    assert 0 <= imm < 0x1000, imm
+    return 0x91000000 | (imm << 10) | (rn << 5) | rd
 
 
 def main():
@@ -170,6 +200,118 @@ def main():
     ]
     for off, ins in stub:
         data[CAVE + off:CAVE + off + 4] = struct.pack("<I", ins)
+
+    # 6. Prime PM_PokedexManager before PM_LayerPokedex's ctor registers its own
+    # response callbacks. create() starts with `sub sp,sp,#0x20; stp x19,x20,[sp]`;
+    # branch to a stub that calls getInstance() while preserving w0 (the light
+    # mode flag), then replays those two instructions and rejoins at create()+8.
+    create_cave = CAVE + 0x80
+    patch(0x1767FF0, "ff8300d1", struct.pack("<I", b_enc(0x1767FF0, create_cave)),
+          "PM_LayerPokedex::create manager init")
+    assert data[create_cave:create_cave + 0x30] == b"\x00" * 0x30, "create cave is not empty"
+    create_stub = [
+        (0x00, 0xA9BE7BFD),                              # stp x29,x30,[sp,#-0x20]!
+        (0x04, 0x910003FD),                              # mov x29,sp
+        (0x08, 0xA90107E0),                              # stp x0,x1,[sp,#0x10]
+        (0x0C, bl_enc(create_cave + 0x0C, 0x1B8FB38)),   # bl PM_PokedexManager::getInstance
+        (0x10, 0xA94107E0),                              # ldp x0,x1,[sp,#0x10]
+        (0x14, 0xA8C27BFD),                              # ldp x29,x30,[sp],#0x20
+        (0x18, 0xD10083FF),                              # sub sp,sp,#0x20
+        (0x1C, 0xA90053F3),                              # stp x19,x20,[sp]
+        (0x20, b_enc(create_cave + 0x20, 0x1767FF8)),    # b   create+8
+    ]
+    for off, ins in create_stub:
+        data[create_cave + off:create_cave + off + 4] = struct.pack("<I", ins)
+    print("primed PM_PokedexManager before PM_LayerPokedex ctor")
+
+    # The panel's onResetWnd loops all five GatherData slots (manager+0x18+8*i)
+    # and calls checkOne even for tabs that were never requested. In the prologue
+    # only the current chapter's tag is fetched, so guard the slot load: a null
+    # slot skips its checkOne and continues to the next tab.
+    loop_cave = CAVE + 0xB0
+    patch(0x1766D04, "000c40f9", struct.pack("<I", b_enc(0x1766D04, loop_cave)),
+          "PM_LayerPokedex::onResetWnd null tab guard")
+    assert data[loop_cave:loop_cave + 0x20] == b"\x00" * 0x20, "loop cave is not empty"
+    loop_stub = [
+        (0x00, 0xF9400C00),                              # ldr x0,[x0,#0x18]
+        (0x04, 0xF9449AA2),                              # ldr x2,[x21,#0x930]
+        (0x08, cbz(loop_cave + 0x08, loop_cave + 0x10, 0)),
+        (0x0C, b_enc(loop_cave + 0x0C, 0x1766D0C)),      # non-null: virtual call
+        (0x10, 0x11000694),                              # add w20,w20,#1
+        (0x14, b_enc(loop_cave + 0x14, 0x1766D2C)),      # skip checkOne
+    ]
+    for off, ins in loop_stub:
+        data[loop_cave + off:loop_cave + off + 4] = struct.pack("<I", ins)
+    print("guarded unloaded pokedex tab slots in onResetWnd")
+
+    # 7. PM_LayerCampaign::initSelectGer hides the HUD node (m_pNodeChat1) for
+    # the tutorial and only PM_LayerCampaign::onResetWnd toggles it back, but
+    # nothing in the prologue scene ever dirties the layer. Run onResetWnd right
+    # after initSelectGer's eventType4() so the original 图鉴 button in the CCB
+    # is really on screen and tappable (no frida hook needed).
+    campaign_cave = CAVE + 0xE0
+    patch(0x13DC728, "5dfaff97", struct.pack("<I", b_enc(0x13DC728, campaign_cave)),
+          "PM_LayerCampaign::initSelectGer HUD reset")
+    assert data[campaign_cave:campaign_cave + 0x20] == b"\x00" * 0x20, "campaign cave is not empty"
+    campaign_stub = [
+        (0x00, 0xA9BE7BFD),                                  # stp x29,x30,[sp,#-0x20]!
+        (0x04, 0x910003FD),                                  # mov x29,sp
+        (0x08, 0xAA1303E0),                                  # mov x0,x19
+        (0x0C, bl_enc(campaign_cave + 0x0C, 0x13DB09C)),     # bl eventType4
+        (0x10, 0xAA1303E0),                                  # mov x0,x19
+        (0x14, bl_enc(campaign_cave + 0x14, 0x13D1D98)),     # bl onResetWnd
+        (0x18, 0xA8C27BFD),                                  # ldp x29,x30,[sp],#0x20
+        (0x1C, b_enc(campaign_cave + 0x1C, 0x13DC72C)),      # resume after eventType4
+    ]
+    for off, ins in campaign_stub:
+        data[campaign_cave + off:campaign_cave + off + 4] = struct.pack("<I", ins)
+    print("showing PM_LayerCampaign HUD from initSelectGer")
+
+    # 4. The old enterVersionLayer patch in patch_so.py set the *third argument*
+    # of TK_LayerWindow::pushLayer(node, bool) to 0x65 (0x1e4cdc0), mistaking it
+    # for addChild's tag argument. A non-zero flag enters the replace branch, but
+    # enterVersionLayer runs during the login background's init before it has a
+    # parent, so pushLayer logs "rootNode can't replace", returns, and the login
+    # layer is never attached (the normal login UI never appears). Restore the
+    # original `mov w2, #0`: pushLayer then setSubLayer + addChild's the layer.
+    enter_push = 0x1E4CDC0
+    cur = bytes(data[enter_push:enter_push + 4])
+    if cur == bytes.fromhex("a20c8052"):
+        data[enter_push:enter_push + 4] = bytes.fromhex("02008052")
+        print("reverted enterVersionLayer pushLayer flag 101 -> 0")
+    else:
+        assert cur == bytes.fromhex("02008052"), cur.hex()
+
+    # 5. With the login layer attached, the onEnter trampoline must call
+    # onLoginWithPath(layer, "guest", <account>) so the HTTP path stays /guest
+    # while the binary cs_account_login carries the test role account. The old
+    # trampoline passed the same literal for both arguments; point arg2 at our
+    # account string placed in the unused tail of CAVE.
+    acct = CAVE + TEST_ACCOUNT_OFF
+    assert data[CAVE + TEST_ACCOUNT_OFF:CAVE + TEST_ACCOUNT_OFF + 16] == b"\x00" * 16
+    data[CAVE + TEST_ACCOUNT_OFF:CAVE + TEST_ACCOUNT_OFF + len(TEST_ACCOUNT)] = TEST_ACCOUNT
+    cave = ONENTER_CAVE
+    skip = cave + 11 * 4
+    words = [
+        (cave + 0 * 4, 0xD10143FF),                 # sub  sp, sp, #0x50
+        (cave + 1 * 4, 0xA90007E0),                 # stp  x0, x1, [sp]
+        (cave + 2 * 4, 0xA9017BE2),                 # stp  x2, x30, [sp, #0x10]
+        (cave + 3 * 4, bl_enc(cave + 3 * 4, 0x1165820)),  # bl getInstance
+        (cave + 4 * 4, 0xF9400C00),                 # ldr  x0, [x0, #0x18]
+        (cave + 5 * 4, cbz(cave + 5 * 4, skip, 0)), # cbz  x0, skip
+        (cave + 6 * 4, adrp_enc(cave + 6 * 4, GUEST_LITERAL, 1)),
+        (cave + 7 * 4, add_imm(cave + 7 * 4, 1, 1, GUEST_LITERAL & 0xFFF)),
+        (cave + 8 * 4, adrp_enc(cave + 8 * 4, acct, 2)),
+        (cave + 9 * 4, add_imm(cave + 9 * 4, 2, 2, acct & 0xFFF)),
+        (cave + 10 * 4, bl_enc(cave + 10 * 4, 0x1D040F0)),  # bl onLoginWithPath
+        (skip + 0, 0xA9417BE2),                     # ldp  x2, x30, [sp, #0x10]
+        (skip + 4, 0xA94007E0),                     # ldp  x0, x1, [sp]
+        (skip + 8, 0x9100C3FF),                     # add  sp, sp, #0x30
+        (skip + 12, b_enc(skip + 12, 0x1E4E6FC)),   # b    onEnter+4
+    ]
+    for off, ins in words:
+        data[off:off + 4] = struct.pack("<I", ins)
+    print(f"onEnter trampoline account={TEST_ACCOUNT[:-1].decode()} @ {acct:#x}")
 
     open(args.dst, "wb").write(data)
     print(f"patched {args.src} -> {args.dst}")

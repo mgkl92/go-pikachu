@@ -171,6 +171,7 @@ class Repository {
   // transaction. Only claimed boxes are stored.
   bool SavePokedexBoxes(const Role& role);
   bool SaveHandbookClaims(const Role& role);
+  bool SaveHandbookReads(const Role& role);
   // 家园 (schema v29): one homeland row (stage + 悬赏胜率) and one homeland_build
   // row per building, same transaction.
   bool SaveHomeland(const Role& role);
@@ -202,6 +203,7 @@ class Repository {
   bool LoadDojangClears(Role* role);
   bool LoadPokedexBoxes(Role* role);
   bool LoadHandbookClaims(Role* role);
+  bool LoadHandbookReads(Role* role);
   bool LoadHomeland(Role* role);
   bool LoadHomelandMachines(Role* role);
   bool LoadDragon(Role* role);

@@ -176,12 +176,40 @@
     `a7_chapter_island_20261218.png`、`a7_chapter7_dungeons_20261218.png`、
     `a7_dungeon_detail_20261218.png`、`a7_returned_main_20261218.png`；日志见
     `NEXT_STEP.md` 2026-12-18 A7 条目。
-- [ ] **A8 图鉴面板入口与刷新**
-  - 当前 `PM_LayerPokedex::create` 只有战役层会调，主城进不去；`0x2D54/0x2D59`
-    只在加载时发。
-  - 确认：能从原入口打开面板、tab/宝箱状态正确、`0x2D5B` 领取、`0x2D57` 推送当场刷新区块。
-- [ ] **A9 宝典残留**
-  - `0x5AAD` 详情红点、`0x5AAC/0x5AB5` 推送是否让开着面板即时变化。
+- [x] **A8 图鉴面板入口与刷新**（2026-12-18 真机验收）
+  - 根因：`PM_LayerCampaign::initSelectGer` 把 HUD 节点 `m_pNodeChat1` 藏起来做新手引导，
+    只有 `PM_LayerCampaign::onResetWnd` 会恢复，序章场景没人 dirty 层 → 图鉴按钮不在屏上。
+    `tools/patch_client_loading.py` 三处补丁：`0x13DC728` 在 `eventType4` 后调 `onResetWnd`
+    （HUD 恢复）；`0x1767FF0` 在 `PM_LayerPokedex::create` 入口先 prime
+    `PM_PokedexManager::getInstance()`（对齐正常 loading 序的回调注册顺序）；
+    `0x1766D04` 给 `onResetWnd` 的 tab 槽加 null 守卫。另恢复 `0x1E4CDC0` 的
+    `pushLayer` 第三参为 `mov w2, #0`（旧补丁误当 addChild tag）。
+  - 真机路径（无 frida 注入面板）：`bash tools/m5_launch.sh` → 点主城 `(540,1900)` →
+    HUD 上真实出现图鉴按钮 → 点 `(95,1182)` 打开原 `PM_LayerPokedex`：服务端
+    `0x2d59 in=0B -> out=30B`、`0x2d54 in=1B -> out=147B`（tag5 20/20）；切 tab
+    `(45,400)`/`(45,570)` 各发一条 `0x2d54`（tag1/tag2）。给 role 1 播 20 个 area5
+    `gerlight` 后 `light=2006(20/20,1)`，点领取 `(890,1838)` → `0x2d5b in=4B -> out=28B`
+    + 推送 `0x2d57`（及 `0x2975/0x277d/0x277f/0x27c3`），DB `pokedex_claim` 落行、
+    role1 `gold 3124789→53124789`、`diamond 8982→13982`；重启后仍是已领取。
+  - 证据截图：`artifacts/a8_main_hud_natural_20261218.png`、
+    `a8_pokedex_open_natural_20261218.png`、`a8_pokedex_tab1_20261218.png`、
+    `a8_pokedex_tab2_20261218.png`、`a8_pokedex_tab5_claimable_20261218.png`、
+    `a8_pokedex_claim_done_20261218.png`；日志见 `NEXT_STEP.md` 2026-12-18 A8 条目。
+- [x] **A9 宝典残留**（2026-12-18 真机验收）
+  - 服务端：schema v36 新增 `handbook_read(role_id, ger_id, rank)`；`0x5AA3` 每行
+    `red` = 拥有且未读；`cs_gerBook_ger` 0x5AAD `{u32 gerId, u16 rank}` → `0x5AAE`
+    （回显 header + 剩余红点 tab 列表）；新精灵入包推送 `0x5AAC` + 当前 tab 的 `0x5AA3`，
+    部门闪光等级提升推 `0x5AB5`（快照前后对比，`MailDrawReward` 发精灵时触发）。
+  - 真机：主城 `(241,1938)` 开原 `PM_LayerGerHandBookMain` → tab5 有红点 → 点开带红点的
+    格子发 `0x5aad in=6B -> out=12B`，`handbook_read=(1,5020,0)`，红点当场消失；
+    发一封带 5040 精灵的邮件并领取 → 服务端 `0x5aac out=15B` / `0x5aa3 out=36B` /
+    `0x5ab5 out=10B`（炎系 dept=2 level=2），开着面板的 tab5 即时多出该行；重启服务端
+    + 冷启动后 tab5 仍无红点、5040 仍在。
+  - 证据截图：`artifacts/a9_gerbook_tab5_red_20261218.png`、
+    `a9_gerbook_detail_20261218.png`、`a9_gerbook_tab5_read_20261218.png`、
+    `a9_gerbook_before_push_20261218.png`、`a9_gerbook_after_push_20261218.png`、
+    `a9_gerbook_flash_fire_lv2_20261218.png`、`a9_gerbook_flash_after_push_20261218.png`、
+    `a9_gerbook_after_restart_tab5_20261218.png`。
 
 ### A3 家园 / 种植尾巴
 

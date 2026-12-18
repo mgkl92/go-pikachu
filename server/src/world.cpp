@@ -1544,6 +1544,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGatherManualInfoForTag: OnGatherManualInfoForTag(session, in, out); break;
     case kCmdGatherManualCollectDraw: OnGatherManualCollectDraw(session, in, out); break;
     case kCmdGerBookInfo: OnGerBookInfo(session, in, out); break;
+    case kCmdGerBookGer: OnGerBookGer(session, in, out); break;
     case kCmdGerBookTask: OnGerBookTask(session, in, out); break;
     case kCmdGerBookCommitTask: OnGerBookCommitTask(session, in, out); break;
     case kCmdGerBookRank: OnGerBookRank(session, in, out); break;
@@ -2086,7 +2087,36 @@ void World::OnAccountHeart(SessionState* session, SerBuffer* in, SerBuffer* out)
 
 void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
   std::string account_name;
-  if (!in->ReadString(&account_name) || account_name.empty()) {
+  // Real TK_LayerFirstLogin::cs_account_login layout (0x01e06d1c):
+  //   u32 accid, u32 valid_time, string account, string token, string mac,
+  //   u16 server_id, string uni_string, u16 src_type, string qdevid, u32 age.
+  // The account name is the third field, not the first. Older test clients sent
+  // a bare string payload, so try the real layout first and fall back to it.
+  bool parsed_real_layout = false;
+  if (in->size() >= 10) {
+    uint32_t acc_id = 0;
+    uint32_t valid_time = 0;
+    std::string candidate;
+    if (in->ReadU32(&acc_id) && in->ReadU32(&valid_time) &&
+        in->ReadString(&candidate) && !candidate.empty()) {
+      bool printable = true;
+      for (unsigned char ch : candidate) {
+        if (ch < 0x20 || ch > 0x7e) {
+          printable = false;
+          break;
+        }
+      }
+      if (printable) {
+        account_name = candidate;
+        parsed_real_layout = true;
+      }
+    }
+  }
+  if (!parsed_real_layout) {
+    in->ResetRead();
+    if (!in->ReadString(&account_name)) account_name.clear();
+  }
+  if (account_name.empty()) {
     account_name = "guest_" + std::to_string(session->id);
   }
 
@@ -6063,6 +6093,113 @@ void WriteGerBookRewardBands(SerBuffer* out, std::span<const GerBookRewardBand> 
   }
 }
 
+// 宝典已读行 key = (ger_id << 16) | rank. 0x5AA3 / 0x5AAE use the same key.
+uint32_t HandbookRowKey(uint16_t ger_id, uint16_t rank) {
+  return (static_cast<uint32_t>(ger_id) << 16) | rank;
+}
+
+// Tab types (the client's button bytes) that still own at least one unread
+// handbook row. The vector is what sc_gerBook_info's tail and sc_gerbook_ger's
+// tail both carry; manager+0x78 is replaced with it and isTipRed() scans it.
+std::vector<uint8_t> GerBookRedTabTypes(const Role& role, const Catalog& catalog) {
+  std::array<bool, 9> unread{};
+  for (const Ger& ger : role.gers) {
+    const HandbookRowProto* row =
+        catalog.FindHandbookBaseRow(static_cast<uint16_t>(ger.type_id));
+    if (row == nullptr || row->label_id < 1 || row->label_id > 8) continue;
+    if (role.handbook_read.find(HandbookRowKey(row->ger_id, row->rank)) ==
+        role.handbook_read.end()) {
+      unread[row->label_id] = true;
+    }
+  }
+  std::vector<uint8_t> types;
+  for (unsigned tab_type : kGerBookTabTypes) {
+    const uint8_t label = GerBookLabelOfType(static_cast<uint8_t>(tab_type));
+    if (label != 0 && unread[label]) types.push_back(static_cast<uint8_t>(tab_type));
+  }
+  return types;
+}
+
+// Build one sc_gerBook_info (0x5AA3) body. OnGerBookInfo answers with it and
+// PushGerBookAcquired reuses it to refresh a tab after a 0x5AAC unlock push.
+void WriteGerBookInfoPayload(SerBuffer* out, const Role& role, const Catalog& catalog,
+                             uint8_t type) {
+  const uint8_t label = GerBookLabelOfType(type);
+  out->WriteU8(type);  // echo
+  if (label == 0) {
+    out->WriteU16(0);  // rows
+    out->WriteU8(0);   // firstEntry
+    out->WriteU16(0);  // red tab list
+    return;
+  }
+  const std::vector<const HandbookRowProto*> rows = OwnedHandbookRows(role, catalog, label);
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const HandbookRowProto* row : rows) {
+    out->WriteU32(row->ger_id);
+    out->WriteU16(row->rank);
+    out->WriteU32(0);  // obtain time: 宝典 stores none (M20_GERBOOK.md §4)
+    out->WriteU16(kGerBookSourceCreated);
+    const bool unread = role.handbook_read.find(HandbookRowKey(row->ger_id, row->rank)) ==
+                        role.handbook_read.end();
+    out->WriteU8(unread ? 1 : 0);
+  }
+  out->WriteU8(0);  // getIsFirstEntry: the 首次 tip is not shown
+  const std::vector<uint8_t> red = GerBookRedTabTypes(role, catalog);
+  out->WriteU16(static_cast<uint16_t>(red.size()));
+  for (uint8_t tab_type : red) out->WriteU8(tab_type);
+}
+
+// One row of sc_gerBook_ability (0x5AB4) / sc_gerBook_ability_lv_up (0x5AB5).
+// The client reads ten bytes straight into PM_GerHandBookAbility.
+void WriteGerBookAbilityRow(SerBuffer* out, uint8_t department, uint8_t level,
+                            bool has_next, uint16_t count) {
+  out->WriteU8(department);  // +0x19
+  out->WriteU8(0);           // +0x18, unread by the client
+  out->WriteU8(1);           // +0x1a, percent
+  out->WriteU16(static_cast<uint16_t>(level * kGerBookFlashPercentPerLevel));
+  out->WriteU8(level);       // +0x1e
+  out->WriteU8(1);           // +0x1f, percent
+  out->WriteU16(has_next
+                    ? static_cast<uint16_t>((level + 1) * kGerBookFlashPercentPerLevel)
+                    : 0);
+  out->WriteU8(static_cast<uint8_t>(std::min<uint16_t>(count, 0xFF)));
+}
+
+// Snapshot used when a spirit is acquired: owned (ger_id, rank) rows plus the
+// per-department 闪光能力 levels before the acquisition.
+struct GerBookOwnedState {
+  std::unordered_set<uint32_t> rows;
+  std::array<uint16_t, 9> dept_counts{};
+  std::array<uint8_t, 9> dept_levels{};
+};
+
+GerBookOwnedState CaptureGerBookOwnedState(const Role& role, const Catalog& catalog) {
+  GerBookOwnedState state;
+  for (const Ger& ger : role.gers) {
+    const HandbookRowProto* row =
+        catalog.FindHandbookBaseRow(static_cast<uint16_t>(ger.type_id));
+    if (row == nullptr) continue;
+    state.rows.insert(HandbookRowKey(row->ger_id, row->rank));
+  }
+  for (uint32_t key : state.rows) {
+    const uint16_t ger_id = static_cast<uint16_t>(key >> 16);
+    const GerProto* proto = catalog.FindGer(ger_id);
+    if (proto == nullptr || proto->enchant_type == 0 || proto->enchant_type > 8) continue;
+    ++state.dept_counts[proto->enchant_type];
+  }
+  for (uint8_t department = 1; department <= 8; ++department) {
+    const auto& ladder = catalog.HandbookFlashRowsOf(department);
+    if (ladder.empty()) continue;
+    uint8_t level = 0;
+    for (const HandbookFlashRowProto* row : ladder) {
+      if (row->threshold > state.dept_counts[department]) break;
+      level = row->level;
+    }
+    state.dept_levels[department] = level;
+  }
+  return state;
+}
+
 }  // namespace
 
 void World::OnGerBookInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -6075,33 +6212,117 @@ void World::OnGerBookInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
   if (!in->ReadU8(&type) || !in->ReadU8(&always)) {
     type = 0;
   }
+  if (session != nullptr) session->gerbook_tab = type;
   Role* role = RoleOf(session);
-  const uint8_t label = GerBookLabelOfType(type);
-  out->WriteU8(type);  // echo
-  if (role == nullptr || label == 0) {
-    out->WriteU16(0);  // no rows
-    out->WriteU8(0);   // getIsFirstEntry (+0x140): false, the window keeps its tip hidden
-    out->WriteU16(0);  // no tab carries a red dot
+  if (role == nullptr) {
+    out->WriteU8(type);
+    out->WriteU16(0);
+    out->WriteU8(0);
+    out->WriteU16(0);
     return;
   }
-  const std::vector<const HandbookRowProto*> rows = OwnedHandbookRows(*role, *catalog_, label);
-  out->WriteU16(static_cast<uint16_t>(rows.size()));
-  // sc_gerBook_info builds one PM_GerHandBookGerInfo per row: u32 gerId (+0x18),
-  // u16 rank (+0x1c), u32 obtain time (+0x20), u16 source (+0x24), u8 red (+0x26).
-  // The panel matches (ger_id, rank) against its own table rows, so `rank` is the
-  // form step of the row and every row here is the base form (rank 0): 转生 steps
-  // are not modelled.
-  for (const HandbookRowProto* row : rows) {
-    out->WriteU32(row->ger_id);
-    out->WriteU16(row->rank);
-    out->WriteU32(0);  // obtain time: 宝典 stores none (see M20_GERBOOK.md §4)
-    out->WriteU16(kGerBookSourceCreated);
-    out->WriteU8(0);  // red dot of the row: this server never marks a form as new
+  WriteGerBookInfoPayload(out, *role, *catalog_, type);
+  const uint8_t label = GerBookLabelOfType(type);
+  const size_t row_count =
+      label == 0 ? 0 : OwnedHandbookRows(*role, *catalog_, label).size();
+  const std::vector<uint8_t> red = GerBookRedTabTypes(*role, *catalog_);
+  std::printf("[world] gerbook info role=%lld type=%u label=%u rows=%zu red=%zu\n",
+              static_cast<long long>(role->id), type, label, row_count, red.size());
+}
+
+void World::OnGerBookGer(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_gerBook_ger 0x5AAD carries {u32 gerId, u16 rank}; it is sent when an owned
+  // row is opened. sc_gerbook_ger @0x13d1b84 skips 8/32/16 bits (the echoed
+  // request header), then reads u16 n + n red-tab bytes into manager+0x78.
+  uint32_t ger_id = 0;
+  uint16_t rank = 0;
+  if (!in->ReadU32(&ger_id) || !in->ReadU16(&rank)) {
+    ger_id = 0;
+    rank = 0;
   }
-  out->WriteU8(0);   // getIsFirstEntry: the 首次 tip is not shown
-  out->WriteU16(0);  // no tab carries a red dot
-  std::printf("[world] gerbook info role=%lld type=%u label=%u rows=%zu\n",
-              static_cast<long long>(role->id), type, label, rows.size());
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    out->WriteU32(ger_id);
+    out->WriteU16(rank);
+    out->WriteU16(0);
+    return;
+  }
+  const uint32_t key = HandbookRowKey(static_cast<uint16_t>(ger_id), rank);
+  if (role->handbook_read.insert(key).second) {
+    role->handbook_read_dirty = true;
+    repository_->SaveRole(*role);
+  }
+  const std::vector<uint8_t> red = GerBookRedTabTypes(*role, *catalog_);
+  out->WriteU8(0);
+  out->WriteU32(ger_id);
+  out->WriteU16(rank);
+  out->WriteU16(static_cast<uint16_t>(red.size()));
+  for (uint8_t tab_type : red) out->WriteU8(tab_type);
+  std::printf("[world] gerbook ger role=%lld ger=%u rank=%u red=%zu\n",
+              static_cast<long long>(role->id), ger_id, static_cast<unsigned>(rank),
+              red.size());
+}
+
+void World::PushGerBookAcquired(int64_t role_id,
+                                const std::unordered_set<uint32_t>& before_rows,
+                                const std::array<uint8_t, 9>& before_levels,
+                                const Role& role) {
+  const GerBookOwnedState now = CaptureGerBookOwnedState(role, *catalog_);
+  std::vector<uint32_t> new_rows;
+  for (uint32_t key : now.rows) {
+    if (before_rows.find(key) == before_rows.end()) new_rows.push_back(key);
+  }
+  std::sort(new_rows.begin(), new_rows.end());
+
+  std::vector<uint8_t> unlock;
+  if (!new_rows.empty()) {
+    SerBuffer frame;
+    frame.WriteU16(static_cast<uint16_t>(new_rows.size()));
+    for (uint32_t key : new_rows) {
+      frame.WriteU32(key >> 16);
+      frame.WriteU16(static_cast<uint16_t>(key & 0xFFFFu));
+      frame.WriteU32(0);  // obtain time: not stored
+      frame.WriteU16(kGerBookSourceCreated);
+      frame.WriteU8(1);   // red dot on the new row
+    }
+    unlock = frame.raw();
+    std::printf("[world] gerbook unlock push role=%lld rows=%zu\n",
+                static_cast<long long>(role_id), new_rows.size());
+  }
+
+  std::array<std::vector<uint8_t>, 9> lvups;
+  for (uint8_t department = 1; department <= 8; ++department) {
+    if (now.dept_levels[department] <= before_levels[department]) continue;
+    const auto& ladder = catalog_->HandbookFlashRowsOf(department);
+    const uint8_t level = now.dept_levels[department];
+    const bool has_next = !ladder.empty() && level < ladder.back()->level;
+    SerBuffer frame;
+    WriteGerBookAbilityRow(&frame, department, level, has_next,
+                           now.dept_counts[department]);
+    lvups[department] = frame.raw();
+    std::printf("[world] gerbook ability lvup push role=%lld dept=%u level=%u count=%u\n",
+                static_cast<long long>(role_id), static_cast<unsigned>(department),
+                static_cast<unsigned>(level),
+                static_cast<unsigned>(now.dept_counts[department]));
+  }
+
+  for (auto& [session_id, peer] : sessions_) {
+    if (peer.role_id != role_id) continue;
+    if (!unlock.empty()) {
+      QueuePush(session_id, kScGerBookUnlock, unlock);
+      if (peer.gerbook_tab != 0) {
+        SerBuffer info;
+        WriteGerBookInfoPayload(&info, role, *catalog_, peer.gerbook_tab);
+        QueuePush(session_id, kScGerBookInfo, info.raw());
+      }
+    }
+    for (uint8_t department = 1; department <= 8; ++department) {
+      if (!lvups[department].empty()) {
+        QueuePush(session_id, kScGerBookAbilityLvUp, lvups[department]);
+      }
+    }
+  }
 }
 
 void World::OnGerBookTask(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -9287,6 +9508,7 @@ void World::OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* ou
   // pointer, and the reward has to be paid from the very row that is dropped.
   const std::vector<ItemStack> items = mail->items;
   const std::vector<ItemStack> gers = mail->gers;
+  const GerBookOwnedState book_before = CaptureGerBookOwnedState(*role, *catalog_);
   std::vector<RewardEntry> entries;
   entries.reserve(items.size() + gers.size());
   for (const ItemStack& stack : items) {
@@ -9319,6 +9541,9 @@ void World::OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* ou
   role->RemoveMail(static_cast<int64_t>(mail_id));
   // One transaction: the reward and the delete it was paid for land together.
   repository_->SaveRole(*role);
+  if (!gers.empty()) {
+    PushGerBookAcquired(role->id, book_before.rows, book_before.dept_levels, *role);
+  }
   out->WriteU8(kMailDrawOk);
   PushCurrency(session);  // 20007/20008/20006/20041 attachments land on the role
   std::printf("[world] mail claim role=%lld mail=%llu items=%zu gers=%zu gold=%lld "
@@ -9439,12 +9664,21 @@ void World::OnMailGrant(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU64(0);
     return;
   }
+  // Optional tail for tests: u16 ger_id + u32 ger_count. Existing callers stop
+  // after item_count, so the layout stays backward compatible.
+  uint16_t ger_id = 0;
+  uint32_t ger_count = 0;
+  if (in->readable() >= 6) {
+    (void)in->ReadU16(&ger_id);
+    (void)in->ReadU32(&ger_count);
+  }
   Mail mail;
   mail.box = box;
   mail.tid = tid;
   mail.content = content;
   mail.send_time = static_cast<uint32_t>(std::time(nullptr));
   if (item_id != 0 && item_count != 0) mail.items.push_back(ItemStack{item_id, item_count});
+  if (ger_id != 0 && ger_count != 0) mail.gers.push_back(ItemStack{ger_id, ger_count});
   Mail* added = role->AddMail(std::move(mail));
   repository_->SaveRole(*role);  // assigns the row id the client will claim with
   out->WriteU8(1);
