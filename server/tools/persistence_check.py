@@ -286,6 +286,7 @@ CMD_HOMESTEAD_MATING = 0x4EFC
 CMD_HOMESTEAD_COMPOSE = 0x4F09
 CMD_HOMESTEAD_COMPOSE_LIST = 0x4F0B
 SC_HOMESTEAD_ERROR = 0x4EEC
+SC_HOMESTEAD_UPDATE_MACHINE = 0x4EF9
 HOME_SEED_ITEM = 30005
 HOME_ERR_NOT_NEXT = 2
 GER_INTELLIGENCE_ITEM = 20326      # 资质道具, ten per upgrade
@@ -3805,6 +3806,74 @@ def main() -> int:
             and energy_again == HOME_ENERGY_PER_DAY - 1,
             f"rows={log_rows} after_restart={after_restart_rows} "
             f"energy={energy_again}")
+
+        # phase 41a: natural ripening. PM_HomeSteadMachine::isMature is
+        # `endSecond == 0 && seed != 0 && harvest != 0`; a seeded row stores the
+        # absolute end_sec while growing. Rewind that absolute end_sec into the
+        # past while the server is off (not to 0: the tick has to do the
+        # transition), then require the 0x4ef9 timed push, the DB end_sec = 0 and
+        # a harvestable wire row. The plot is emptied again so later phases see
+        # the same six unlocked empty plots.
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item(role_id, item_id, count) VALUES(?1, ?2, 1) "
+                    "ON CONFLICT(role_id, item_id) DO UPDATE SET count = 1",
+                    (role_id, HOME_SEED_ITEM))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        seeded6 = machine_row(CMD_HOMESTEAD_SEEDING, struct.pack(">BH", 6, HOME_SEED_ITEM))
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE homeland_machine SET end_sec = strftime('%s','now') - 1 "
+                    "WHERE role_id = ? AND number = 6", (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        client.call(CMD_VERSION)
+        ripe_frame = next((p for p in client.pushes
+                           if p.cmd == SC_HOMESTEAD_UPDATE_MACHINE), None)
+        if ripe_frame is None:
+            ripe_frame = client.read_push(SC_HOMESTEAD_UPDATE_MACHINE, timeout=3.0)
+        ripe_row = None
+        if ripe_frame is not None:
+            rr = Reader(ripe_frame.payload)
+            ripe_row = {"number": rr.u8(), "seed": rr.u16(), "end": rr.u32(),
+                        "harvest": rr.u32(), "addEnergy": rr.u32(),
+                        "addEnergyStop": rr.u32(), "productTimes": rr.u8(),
+                        "start": rr.u32()}
+            ripe_row["done"] = rr.pos == len(rr.data)
+        con = sqlite3.connect(args.db)
+        ripe_db_end = con.execute(
+            "SELECT end_sec FROM homeland_machine WHERE role_id = ? AND number = 6",
+            (role_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "a past end_sec ripens via the 0x4ef9 timed push and clears endSecond",
+            seeded6["done"] and seeded6["seed"] == HOME_SEED_ITEM
+            and seeded6["end"] > 0
+            and ripe_row is not None and ripe_row["done"]
+            and ripe_row["number"] == 6 and ripe_row["seed"] == HOME_SEED_ITEM
+            and ripe_row["end"] == 0 and ripe_row["harvest"] > 0
+            and ripe_row["start"] == seeded6["start"]
+            and ripe_db_end == (0,),
+            f"seeded={seeded6} push={ripe_row} db={ripe_db_end}")
+        _, machines_ripe, ripe_info_done = home_state(client)
+        plot6 = next((m for m in machines_ripe if m["number"] == 6), None)
+        harvested6 = machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 6), reward=True)
+        failures += not step(
+            "a naturally ripened plot is reported ready and pays its harvest",
+            ripe_info_done and plot6 is not None and plot6["end"] == 0
+            and plot6["seed"] == HOME_SEED_ITEM
+            and plot6["harvest"] == seeded6["harvest"]
+            and harvested6["done"] and harvested6["number"] == 6
+            and harvested6["seed"] == 0
+            and harvested6["reward"] == {"type": 1, "amount": seeded6["harvest"]},
+            f"info={plot6} harvest={harvested6} seeded={seeded6}")
 
         # phase 41b: 家园收尾 (schema v37). Guardian, mating cooldown/times and the
         # compose product are role-row writes, so they have to survive a SIGKILL.

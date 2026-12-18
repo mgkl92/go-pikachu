@@ -10495,3 +10495,41 @@ status 0/1/2；A14 `0x4efa→0x4efb` 守护（非法 toast 10，成功广播 `0x
   六块解锁跨 SIGKILL 与 phase 41b 守护/交配/合成跨 SIGKILL。
 - 本轮**未执行 AVD 真机验收**（12381 旧 build 与 `data/pkq.db` 未动）；
   A10–A14 的原面板真机确认留待后续冷启动补截图。
+
+## 2026-12-18 A10–A14 真机验收（进行中）+ 成熟归一化修复
+
+**真机侦察与已通过项**：备份 `data/pkq.db` 到 `/tmp/pkq_before_a10.db`；sqlite3 预置
+role1 `homeland.stage=1`、`homeland_build(1,2,level=1)`（种植园建筑亮）、种子 30005/肥料
+4501/7210 和移除 7010；role2 置 `unlocked=1` + plot1 已种。冷启动 `bash tools/m5_launch.sh`
+（`M5 PASS (error get=0)`），主城右移后点 `(493,1399)` 进入 `PM_LayerHomeLandMain`
+「我的种植园」（截图 `artifacts/a11_home_scene_20261218.png`）。真机完成：
+- **A11 解锁 plot2**：`tap 798 1605` → `PM_LayerUnLockMachineRemind` → 确定 `(362,1452)`：
+  `[world] homestead unlock role=1 machine=2 level=40/200 diamond=2 left=13782`，
+  `0x4ef1 in=1B -> out=24B`；DB `homeland.unlocked=2`、diamond 13982→13782；
+  截图 `a11_unlock_click_20261218.png` / `a11_unlocked_plot2_20261218.png`。
+- **A10 播种 plot1**：`tap 310 1601` → `PM_LayerHomeLandChooseSeed` → 选种 `tap 480 1350`：
+  `homestead seeding role=1 machine=1 seed=30005 end=1797587380 harvest=10137`，
+  `0x4ef7 in=3B -> out=24B`；DB plot1 end=1797587380、item 30005→4；
+  截图 `a10_seed_click_20261218.png` / `a10_seeded_20261218.png`。
+- **A14 守护设置**：`tap 540 1278` → `PM_LayerHomelandPetList` 选第一条：
+  `homestead change_ger role=1 uid=126 accepted=1`，`0x4efa in=8B -> out=8B` +
+  push `0x4f07 out=14B`；DB `homeland(1).monster_uid=126`；截图
+  `a14_guardian_entry_20261218.png` / `a14_guardian_set_20261218.png`。
+
+**真机暴露的服务端缺陷（已修）**：等 120s 后点 plot1 无 harvest 请求。objdump
+`PM_HomeSteadMachine::isMature @0x13f9fac` 判据是 `endSecond == 0 && seed != 0 &&
+harvest != 0`，`isGrowning` 是 `seed != 0 && serverTime < endSecond`。服务端原先把绝对
+`end_sec` 一直下发，到期后既不生长也不成熟，`onMachineClicked` 只落 `onViewMachineInfo`，
+永远不发 `cs_homestead_harvest`（Frida `/tmp/debug_click.py` 及 objdump 坐实；客户端构造里
+已注册 `0x4ef9` handler）。修复：`world.hpp` 加 `kScHomesteadUpdateMachine=0x4EF9` 与
+`SettleHomesteadRipe`；`world.cpp` 新增 `HomesteadMachineForWire` 对 `get_info`/朋友信息/
+拒绝行统一归一化 `end_sec<=now → 0`，TickLoop 每 tick 扫描到期机器，DB `end_sec=0`、
+`SaveRole`，通过 timed writer 推 `0x4ef9` 24B 行并打日志
+`[world] homestead ripe role=…`。
+
+**回归基线**：build OK / `--self-test` passed / ctest 1/1；`vertical_slice` 随机号 ×2
+（各用干净 `/tmp/pkq-vs-new.db`）均 **286 PASS / `ALL CHECKS PASSED`**；
+`persistence_check` 新增 phase 41a（2 条：past `end_sec` 重启后收 timed `0x4ef9` push
+且 `end=0`/DB=0，`get_info` 可收并支付 harvest 奖励）后 **192 PASS /
+`ALL CHECKS PASSED`**（`SCHEMA_VERSION=37`）。临时 12384/12387 已清理；12381 旧 build
+与 `data/pkq.db` 保留真机验收态待补收获/A12/A13/A14。

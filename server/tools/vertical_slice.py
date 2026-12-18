@@ -441,6 +441,7 @@ CMD_HOMESTEAD_FRIEND_LOG = 0x4F04
 CMD_HOMESTEAD_COMPOSE = 0x4F09
 CMD_HOMESTEAD_COMPOSE_LIST = 0x4F0B
 SC_HOMESTEAD_ERROR = 0x4EEC
+SC_HOMESTEAD_UPDATE_MACHINE = 0x4EF9
 SC_HOMESTEAD_SYNC_MATING_COOL = 0x4F06
 SC_HOMESTEAD_SYNC_GER = 0x4F07
 HOME_ERR_LEVEL = 3
@@ -1079,10 +1080,12 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # 0x2ddf sc_friend_send_energy_me: somebody sent me
                                # energy, i.e. a push with no request behind it.
                                SC_FRIEND_SEND_ENERGY_ME,
-                               # 家园收尾: 0x4eec error toast and the two
+                               # 家园收尾: 0x4eec error toast, the timed
+                               # 0x4ef9 ripe-plot update, and the two
                                # TK_FriendManager sync pushes (mating cooldown 0x4f06,
                                # guardian row 0x4f07).
-                               SC_HOMESTEAD_ERROR, SC_HOMESTEAD_SYNC_MATING_COOL,
+                               SC_HOMESTEAD_ERROR, SC_HOMESTEAD_UPDATE_MACHINE,
+                               SC_HOMESTEAD_SYNC_MATING_COOL,
                                SC_HOMESTEAD_SYNC_GER):
             if response.cmd == reply_cmd:
                 break

@@ -1367,6 +1367,7 @@ void World::TickLoop() {
         SettleRoleMailbox(role.get());
       }
     }
+    SettleHomesteadRipe(wall_now);
     if (tick_ % kTicksPerAutosave == 0) {
       std::lock_guard<std::mutex> guard(mutex_);
       for (auto& [id, role] : roles_) {
@@ -6691,6 +6692,21 @@ void WriteHomeMachineRow(SerBuffer* out, uint8_t number, const Role::HomelandMac
   out->WriteU32(machine.start_sec);
 }
 
+namespace {
+
+// PM_HomeSteadMachine::isMature @0x13f9fac is `endSecond == 0 && seed != 0 &&
+// harvest != 0`: while growing the wire carries the absolute endSecond, then
+// 0 means "ready to collect". Normalize old/past rows on the way out so a
+// scene reload still shows a plot that ripened while nobody was online.
+Role::HomelandMachine HomesteadMachineForWire(const Role::HomelandMachine& machine,
+                                               uint32_t now) {
+  Role::HomelandMachine out = machine;
+  if (out.seed_item != 0 && out.end_sec != 0 && out.end_sec <= now) out.end_sec = 0;
+  return out;
+}
+
+}  // namespace
+
 // Every plot the client can draw: a prefix of xml/homeland's Machine rows. The
 // server stores how many plots the role unlocked (schema v37, default 1), and the
 // client's setMaxUnlockNumber internally adds one and caps at 7, so sending the
@@ -6773,6 +6789,49 @@ void World::BroadcastHomesteadSync(uint16_t cmd, SerBuffer& payload) {
   }
 }
 
+void World::SettleHomesteadRipe(int64_t now) {
+  const uint32_t now32 = static_cast<uint32_t>(now);
+  std::vector<std::pair<TimedPushWriter, std::vector<uint8_t>>> outgoing;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    for (auto& [role_id, role] : roles_) {
+      std::vector<std::pair<uint8_t, Role::HomelandMachine>> ripened;
+      for (auto& [number, machine] : role->homeland_machines) {
+        if (!machine.planted() || machine.end_sec == 0 || machine.end_sec > now32) continue;
+        machine.end_sec = 0;  // PM_HomeSteadMachine::isMature requires endSecond == 0
+        ripened.emplace_back(number, machine);
+      }
+      if (ripened.empty()) continue;
+      role->homeland_machines_dirty = true;
+      repository_->SaveRole(*role);
+      for (const auto& [number, machine] : ripened) {
+        SerBuffer row;
+        WriteHomeMachineRow(&row, number, machine);
+        Frame frame;
+        frame.cmd = kScHomesteadUpdateMachine;
+        frame.payload = row.raw();
+        const std::vector<uint8_t> encoded = EncodeResponseFrame(frame);
+        for (const auto& [session_id, session] : sessions_) {
+          if (session.role_id != role_id) continue;
+          const auto writer_it = timed_pushes_.find(session_id);
+          if (writer_it != timed_pushes_.end() && writer_it->second) {
+            outgoing.emplace_back(writer_it->second, encoded);
+          } else {
+            QueuePush(session_id, kScHomesteadUpdateMachine, row.raw());
+          }
+        }
+        std::printf("[world] homestead ripe role=%lld machine=%u seed=%u harvest=%u\n",
+                    static_cast<long long>(role_id), number, machine.seed_item,
+                    machine.harvest);
+      }
+    }
+  }
+  // Timed writers take the per-socket lock with try_to_lock and make sure the
+  // frame cannot be split by a concurrent reply; they must be called without
+  // mutex_ held (see PushKarosCollectionTick).
+  for (auto& [writer, frame] : outgoing) (void)writer(frame);
+}
+
 void World::OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
   // sc_homestead_get_info 0x4eee = PM_HomeSteadInformation::read @0x13f8f48
@@ -6785,13 +6844,15 @@ void World::OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out
   out->WriteU16(static_cast<uint16_t>(unlocked.size()));
   std::string log;
   const Role::HomelandMachine kEmpty;
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   for (const HomeMachineProto* proto : unlocked) {
     const Role::HomelandMachine* machine = &kEmpty;
     if (role != nullptr) {
       const auto it = role->homeland_machines.find(proto->number);
       if (it != role->homeland_machines.end()) machine = &it->second;
     }
-    WriteHomeMachineRow(out, proto->number, *machine);
+    const Role::HomelandMachine wire = HomesteadMachineForWire(*machine, now);
+    WriteHomeMachineRow(out, proto->number, wire);
     log += " " + std::to_string(proto->number) + ":" +
            (machine->planted() ? std::to_string(machine->seed_item) : std::string("-"));
   }
@@ -6825,7 +6886,8 @@ void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* 
       machine.planted()) {
     // Nothing to say: the client keeps its plot and shows nothing. Re-send the
     // current row so its state cannot drift from the server's.
-    WriteHomeMachineRow(out, number, machine);
+    const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+    WriteHomeMachineRow(out, number, HomesteadMachineForWire(machine, now));
     std::printf("[world] homestead seeding refused role=%lld machine=%u seed=%u "
                 "known=%d inbag=%d planted=%d\n",
                 static_cast<long long>(role->id), number, seed_item, known ? 1 : 0,
@@ -6870,7 +6932,7 @@ void World::OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* 
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   const bool unlocked = number >= 1 && number <= role->homeland_unlocked;
   if (!unlocked || !machine.planted() || machine.end_sec > now) {
-    WriteHomeMachineRow(out, number, machine);
+    WriteHomeMachineRow(out, number, HomesteadMachineForWire(machine, now));
     const RewardEntry none{1, kGoldItemId, 0};
     WriteRewardValue(out, none);
     std::printf("[world] homestead harvest refused role=%lld machine=%u planted=%d "
@@ -7292,11 +7354,12 @@ void World::OnHomesteadFriendInfo(SessionState* session, SerBuffer* in, SerBuffe
   const auto unlocked = HomeMachinesOf(*catalog_, target->homeland_unlocked);
   out->WriteU16(static_cast<uint16_t>(unlocked.size()));
   const Role::HomelandMachine kEmpty;
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   for (const HomeMachineProto* proto : unlocked) {
     const Role::HomelandMachine* machine = &kEmpty;
     const auto it = target->homeland_machines.find(proto->number);
     if (it != target->homeland_machines.end()) machine = &it->second;
-    WriteHomeMachineRow(out, proto->number, *machine);
+    WriteHomeMachineRow(out, proto->number, HomesteadMachineForWire(*machine, now));
   }
   std::printf("[world] homestead friend info role=%lld target=%u unlocked=%u\n",
               static_cast<long long>(self == nullptr ? 0 : self->id), target_id,

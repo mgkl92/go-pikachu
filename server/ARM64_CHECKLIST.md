@@ -5,7 +5,7 @@
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
 > 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **286 ×2** /
-> `persistence_check` **190**；schema **v37**；最近提交为 2026-12-18 A10–A14 家园收尾提交。
+> `persistence_check` **192**；schema **v37**；最近提交为 2026-12-18 A10–A14 家园收尾 + 成熟归一化修复。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -214,6 +214,11 @@
 ### A3 家园 / 种植尾巴
 
 - [x] **A10 收获奖励弹窗尾巴**（`M22_HOMELAND_FARM.md` §7.1，2026-12-18）
+  - 真机验收补丁：`PM_HomeSteadMachine::isMature` 只认 `endSecond == 0`，服务端 tick
+    到期后把 DB `end_sec` 清 0 并推 `0x4ef9 sc_homestead_update_machine`（24B 行）；
+    `get_info`/朋友信息/拒绝行按同一 `HomesteadMachineForWire` 归一化，否则到期地块永久
+    停在「不生长也不成熟」，点击不发 harvest。`persistence_check` phase 41a 验 timed
+    push + DB + 收获（pc 190 → 192）。
   - `sc_homestead_harvest 0x4ef6` 在 24B 机器行后补 5B 奖励模板
     `{u8 type=1, u32 amount=coin}`（`coin = harvest*(100+add_energy)/100`）；
     未熟/空地块拒绝同样带 `{1,0}`。`vertical_slice` 28e 改读该块，`persistence_check`

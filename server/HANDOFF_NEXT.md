@@ -16,8 +16,12 @@
 已解锁前缀下发 + `0x4ef1` 顺序解锁（`0x4eec` 错误码 2..6，六块全解锁仍 6 行）；A12
 朋友家园 `0x4eef/0x4f04`（离线 `LoadRoleById`、朋友加能量、日志 actor 名）；A13 合成
 `0x4f0b` 64 条配方（36 xml + 28 mega）+ `0x4f09` 三态；A14 `0x4efa` 守护 + `0x4f07`
-同步、`0x4efc` 交配（冷却 3600s / +10%）+ `0x4f06` 广播。测试基线升为 **vs 286 ×2 /
-pc 190**；临时端口 12384/12387 已清理，12381/模拟器未动。
+同步、`0x4efc` 交配（冷却 3600s / +10%）+ `0x4f06` 广播。真机入口验收已走到家园场景，
+解锁/播种/守护设置通过并按真机暴露修掉「到期地块无法收获」：`isMature` 只认
+`endSecond == 0`，新增 `SettleHomesteadRipe` 到期清 `end_sec=0` + 推
+`0x4ef9 sc_homestead_update_machine`，`get_info`/朋友信息/拒绝行统一
+`HomesteadMachineForWire` 归一化。测试基线升为 **vs 286 ×2 / pc 192**；12381
+（旧 build）与 `data/pkq.db` 保留真机验收态，等待重启后补收获/A12–A14 真机。
 
 **上一轮（2026-12-18）**：**ARM64 清单 A8 图鉴面板与 A9 宝典红点/推送真机验收已过**
 （`M17_POKEDEX.md` / `M20_GERBOOK.md`）：A8 根因是 `PM_LayerCampaign::initSelectGer`
@@ -613,13 +617,22 @@ C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。�
 调整不占真机。**A1–A14 已完成（2026-12-17/18）**，下一刀 = **A15 龙穴面板入口/渲染**
 （`M23_DRAGON.md` / `M24_GUILD_PLANE.md`；随后 A16 转生入口与 UI）。
 
+**2026-12-18 A10–A14 真机验收（进行中）**：主城平移后进 `PM_LayerHomeLandMain`，
+真机完成 A11 解锁 plot2（钻石 13982→13782、`homeland.unlocked=2`）、A10 选种播种
+plot1（…→4、end=1797587380）、A14 选守护 `uid=126`（`0x4efa`→`0x4efb` + 推
+`0x4f07`）。成熟后点击无 harvest，Frida 探针坐实 `isMature` 只认 `endSecond==0`；
+服务端已加 `SettleHomesteadRipe` + `0x4ef9` timed push + `HomesteadMachineForWire`
+归一化，基线 **vs 286 ×2 / pc 192** 全绿；待重启 12381 冷启动补收获奖励弹窗与
+A12/A13/A14 真机截图。
+
 **2026-12-18 A10–A14 家园收尾（schema v37）**：`homeland` 新增五个字段并完成
 v36→v37 迁移；收获尾奖励弹窗、顺序解锁/错误码、朋友家园（离线 role 加载 + 朋友
 加能量 + 日志 actor 名）、64 条合成配方与 0x4f09 三态、守护/交配/冷却/广播全部
 落地。`vertical_slice` **274 → 286 ×2**（A10 奖励块、A11 两种拒绝、A12 朋友链、
-A13 四分支 + 64 行表、A14 守护/交配/冷却），`persistence_check` **185 → 190**
-（phase 37 六块解锁 + v36→v37 迁移、phase 41b 守护/合成/交配跨 SIGKILL）。
-build / `--self-test` / ctest 1/1 全绿；规格见 `M22_HOMELAND_FARM.md` §7。
+A13 四分支 + 64 行表、A14 守护/交配/冷却），`persistence_check` **185 → 192**
+（phase 37 六块解锁 + v36→v37 迁移、phase 41a 成熟归一化/0x4ef9 timed push、
+phase 41b 守护/合成/交配跨 SIGKILL）。build / `--self-test` / ctest 1/1 全绿；
+规格见 `M22_HOMELAND_FARM.md` §7。
 
 **2026-12-18 A8 图鉴 + A9 宝典真机闭环收尾**：A8 补 HUD reset / prime manager / tab
 槽守卫三处客户端补丁并恢复 pushLayer 参数，主城 `(95,1182)` 原入口打开图鉴并完成
@@ -1641,15 +1654,20 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-18 A10–A14 家园收尾，服务端 + 测试 + 文档）**：改了 8 个源码文件
-（`include/pkq/{catalog,domain,frame,repository,world}.hpp`、`src/{catalog,repository,
-world}.cpp`）和 `tools/{vertical_slice,persistence_check}.py`；schema **v37**。
-全量基线：build / `--self-test` / `ctest 1/1` / `vertical_slice` **286 ×2** /
-`persistence_check` **190** 全绿（临时 12384/12387 服务端已清理，数据在 `/tmp`）。
-**未动真机与 `data/pkq.db`**：模拟器仍在运行（headless qemu，`5172`），12381 仍是
-本轮改动前的旧 build（`89310`），客户端会话未被重启；`data/pkq.db` 仍是 A9 验收态
-（A9 注入的 5040 与 `handbook_read` 行在库，schema 待下次以新 build 启动时迁到 v37）。
-若下面接真机：先 `pkill -f "pkq-server --port 12381"` 用当前 build 拉起再冷启动客户端。
+**本轮（2026-12-18 A10–A14 成熟归一化修复，服务端 + 测试 + 文档）**：
+`include/pkq/world.hpp`（`kScHomesteadUpdateMachine=0x4EF9`、`SettleHomesteadRipe`）
++ `src/world.cpp`（`HomesteadMachineForWire` 四处归一化、`SettleHomesteadRipe` 到期清
+`end_sec=0` + `SaveRole` + timed push 0x4ef9、TickLoop 调用）+ `tools/persistence_check.py`
+phase 41a（2 条）、`tools/vertical_slice.py` 推送缓冲表加 0x4ef9。全量基线：
+build / `--self-test` / `ctest 1/1` / `vertical_slice` **286 ×2** /
+`persistence_check` **192** 全绿（临时 12384/12387 已清理，数据在 `/tmp`）。
+**真机与 `data/pkq.db` 保留本轮验收态**：模拟器在线、12381 仍是**改动前 build**
+（旧包不含 0x4ef9 推送，但 0x4ef9 是客户端原有 handler）；`data/pkq.db` 已迁到
+schema v37 并被真机验收改写（role1 diamond=13782、homeland.unlocked=2、
+monster_uid=126、plot1 已种 30005 end=1797587380 harvest=10137、item 30005=4、
+homeland_build(1,2)=1；role2 朋友家园已预置 unlocked=1 + plot1 已种）；
+验收前备份 `/tmp/pkq_before_a10.db`（v36）。下一步：先 `pkill -f "pkq-server --port
+12381"` 用当前 build 拉起，再 `bash tools/m5_launch.sh` 冷启动客户端补收获/E12–A14。
 `build/libgame_fix28.so` md5 仍为 `91bfbc53519fe128f5caaf21659719cc`。
 
 **上一轮（2026-12-18 A7 主城「冒险」原入口真机验收，代码改动

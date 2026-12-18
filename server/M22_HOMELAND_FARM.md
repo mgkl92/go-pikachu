@@ -7,8 +7,8 @@
 > `cs_homestead_harvest` 0x4ef5 / `cs_homestead_uproot_seed` 0x4ef3；
 > 切片 2（加成与日志）：`cs_homestead_addenergy` 0x4eff → 0x4f00、
 > `cs_homestead_get_log` 0x4f02 → 0x4f03。
-> 协议级断言：`tools/vertical_slice.py` 28c–28e + 28e'/28f'（13 条，212 条 ×2）、
-> `tools/persistence_check.py` phase 38 + 41（7 条，166 条）。
+> 协议级断言：`tools/vertical_slice.py` 28c–28e + 28e'/28f'（13 条，286 条 ×2）、
+> `tools/persistence_check.py` phase 38 + 41 + 41a/41b（192 条）。
 > 客户端入口是自建面板 `tools/frida_module_host.py --module farm`
 > （`tools/modules/farm.json`，6 个按钮），屏幕规格见 `CLIENT_HARNESS.md` §11。
 > **真机渲染已验（2026-11-13）**：主城的入口是 **805 种植园建筑**（不是 401 图标），
@@ -407,6 +407,7 @@ sqlite3 data/pkq.db "select * from homeland_machine;"
 | `cs_homestead_compose` 0x4f09 `{u16 cost, u16 count}` | 0x4f0a | `u8 status`（0 成功 / 1 材料不足 / 2 未知配方） |
 | `cs_homestead_change_ger` 0x4efa `{u64 gerUID}` | 0x4efb | `u64` 当前/新守护 uid；非法推 `0x4eec` |
 | `cs_homestead_mating` 0x4efc `{u32 targetRoleID}` | 0x4efd | `u8 self matingTimes + u16 rewardCount(0) + u32 target + u32 cool + u8 add` |
+| 推送 `0x4ef9 sc_homestead_update_machine` | — | 24B 机器行（成熟时 `end_sec` 从绝对时间归一化为 0 后推给在线 owner） |
 | 推送 `0x4f06 sc_homestead_sync_mating_cool` | — | `u32 roleID, u32 cool`（成功交配广播所有在线会话） |
 | 推送 `0x4f07 sc_homestead_sync_ger` | — | `u32 roleID, u32 typeId, u16 star, u32 skin`（change_ger 广播） |
 | 推送 `0x4eec sc_homestead_error` | — | `u8 error`（`getHomeSteadError` 转 toast；错误码见下） |
@@ -485,14 +486,41 @@ sqlite3 data/pkq.db "select * from homeland_machine;"
 - `PM_HomeSteadInformation` 读序与 `write` 对齐；`0x4f06/0x4f07/0x4eec` 已加入
   `vertical_slice` 客户端推送缓冲表，所以测试能断言 `0x4f07` 字段与 toast 码。
 
-### 7.6 收尾断言与基线
+### 7.6 成熟判定归一化（真机验收暴露）
+
+`PM_HomeSteadMachine::isMature @0x13f9fac` 的判据是 `endSecond == 0 && seed != 0 &&
+harvest != 0`，不是 `endSecond <= serverTime`；`isGrowning` 则是 `seed != 0 &&
+serverTime < endSecond`。服务端原来一直把 `seed != 0` 的行走 `end_sec` 绝对时间，
+地块到期后客户端既不走生长动画也不进成熟态，`PM_NodeHomeLandPlants::onMachineClicked`
+只会打开机器信息，**永远不发 `cs_homestead_harvest`**（真机点在 100% 进度地块上无任何
+harvest 帧）。
+
+**修复**（`world.hpp` `kScHomesteadUpdateMachine = 0x4EF9` + `SettleHomesteadRipe`，
+`world.cpp` `HomesteadMachineForWire`）：
+- 构造 `get_info` / `get_friend_info` / seeding 拒绝行 / harvest 拒绝行 / 朋友信息时统一
+  归一化：`seed_item != 0 && end_sec != 0 && end_sec <= now` 则发 `endSecond = 0`，所以
+  重进场景也显示可收；数据库内的绝对 `end_sec` 在成熟前保持不变（仍能算生长进度）。
+- TickLoop 每个 tick 调 `SettleHomesteadRipe(now)`：到期机器把 DB `end_sec` 清 0、
+  `homeland_machines_dirty` + `SaveRole`，按行构造 24B 机器行，通过每 socket 的
+  `TimedPushWriter`（持锁 `try_to_lock`，不会和回包交错）推 `0x4ef9
+  sc_homestead_update_machine`，并打印 `[world] homestead ripe role=… machine=…`。
+  客户端 `PM_LayerHomeLandMain` 构造里已注册 `0x4ef9` →
+  `PM_LayerHomeLandMain::sc_homestead_update_machine @0x16f7adc` →
+  `updateMachineWithSerBuffer`，地里会即时切成可收状态；点击后发 `0x4ef5` 拿
+  `0x4ef6` 的 24B 行 + 奖励块。
+- **断言**：`persistence_check` phase 41a（2 条）把已种下的 `end_sec` 在服务端停止时
+  改到过去，重启后要求收到 timed `0x4ef9` push（`end=0`）、DB `end_sec=0`、
+  `get_info` 行 `end=0`、`cs_homestead_harvest` 支付奖励模板 amount 并清空。基线条数
+  更新为 **vs 286 ×2 / pc 192**。
+
+### 7.7 收尾断言与基线
 
 - `tools/vertical_slice.py`：**274 → 286 ×2**，新增 12 条覆盖 A10 奖励模板、
   A11 解锁拒绝、A12 朋友信息/地块/日志/加能量、A13 64 条合成表与四分支、
   A14 守护变更/推送/交配/冷却拒绝。
-- `tools/persistence_check.py`：**185 → 190**，`SCHEMA_VERSION=37`；阶段 37 加
+- `tools/persistence_check.py`：**185 → 192**（新增 phase 41a 成熟归一化 2 条），`SCHEMA_VERSION=37`；阶段 37 加
   六块解锁跨 SIGKILL + v36→v37 迁移（旧 homeland 行保留、五列补默认）；
   阶段 41b 加守护/合成/交配跨 SIGKILL（主/朋友 homeland 行、5010 精灵、7010 背包、
   `mating_cool_until` 与 `mating_add` 全保留）。
 - 非真机基线：build / `--self-test` / `ctest 1/1` 全绿；`vertical_slice` **286 ×2**；
-  `persistence_check` **190**。
+  `persistence_check` **192**。

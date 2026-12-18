@@ -432,6 +432,12 @@ inline constexpr uint16_t kCmdHomesteadHarvest = 0x4EF5;
 inline constexpr uint16_t kScHomesteadHarvest = 0x4EF6;
 inline constexpr uint16_t kCmdHomesteadSeeding = 0x4EF7;
 inline constexpr uint16_t kScHomesteadSeeding = 0x4EF8;
+// sc_homestead_update_machine 0x4ef9: a server push with one machine row. The
+// client's PM_HomeSteadMachine::isMature @0x13f9fac only returns true when
+// endSecond == 0, so the tick clears end_sec on the row when a planted plot
+// ripens and pushes it here; without the push the plot reaches 100% but cannot
+// be clicked.
+inline constexpr uint16_t kScHomesteadUpdateMachine = 0x4EF9;
 // Slice 2: 加能量 0x4eff -> 0x4f00 and 家园日志 0x4f02 -> 0x4f03.
 inline constexpr uint16_t kCmdHomesteadAddEnergy = 0x4EFF;
 inline constexpr uint16_t kScHomesteadAddEnergy = 0x4F00;
@@ -1922,6 +1928,11 @@ class World {
   Role* ResolveHomeRole(int64_t role_id, std::optional<Role>* storage);
   // Broadcasts a TK_FriendManager sync push to every online session.
   void BroadcastHomesteadSync(uint16_t cmd, SerBuffer& payload);
+  // TickLoop: once a planted plot reaches end_sec, clear end_sec (the client's
+  // isMature tests for 0) and push 0x4ef9 to the owner's sessions. The same
+  // endSecond==0 shape is what get_info / friend_info must write for a ripened
+  // row, so reloading a scene also sees it as ready.
+  void SettleHomesteadRipe(int64_t now);
   // 龙穴: 0x3A0F answers the sign-up page (challenge count, buy ladder, three
   // boxes), 0x3A11 the war map (islands, aircraft, damage ranking). The write
   // half is 0x3A0D 报名 / 0x3A21 取消报名 / 0x3A1F 买次数 / 0x3A18 打岛 /
