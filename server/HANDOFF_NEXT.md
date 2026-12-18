@@ -10,18 +10,20 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-18）**：**ARM64 清单 A10–A14 家园与种植收尾已落地（schema v37）**：
+**最新（2026-12-18）**：**ARM64 清单 A10–A14 家园与种植收尾已落地并完成 AVD 原面板验收（schema v37）**：
 `homeland` 新增 `unlocked/monster_uid/mating_times/mating_cool_until/mating_add`
-（v36→v37）；A10 收获尾补 `{u8 type=1,u32 coin}` 奖励模板；A11 `get_info` 改按 DB
-已解锁前缀下发 + `0x4ef1` 顺序解锁（`0x4eec` 错误码 2..6，六块全解锁仍 6 行）；A12
-朋友家园 `0x4eef/0x4f04`（离线 `LoadRoleById`、朋友加能量、日志 actor 名）；A13 合成
-`0x4f0b` 64 条配方（36 xml + 28 mega）+ `0x4f09` 三态；A14 `0x4efa` 守护 + `0x4f07`
-同步、`0x4efc` 交配（冷却 3600s / +10%）+ `0x4f06` 广播。真机入口验收已走到家园场景，
-解锁/播种/守护设置通过并按真机暴露修掉「到期地块无法收获」：`isMature` 只认
-`endSecond == 0`，新增 `SettleHomesteadRipe` 到期清 `end_sec=0` + 推
-`0x4ef9 sc_homestead_update_machine`，`get_info`/朋友信息/拒绝行统一
-`HomesteadMachineForWire` 归一化。测试基线升为 **vs 286 ×2 / pc 192**；12381
-（旧 build）与 `data/pkq.db` 保留真机验收态，等待重启后补收获/A12–A14 真机。
+（v36→v37）；A10 收获尾补 `{u8 type=1,u32 coin}` 奖励模板并修正成熟判定
+（`isMature` 只认 `endSecond == 0`，`SettleHomesteadRipe` 到期清 `end_sec=0` + 推
+`0x4ef9 sc_homestead_update_machine`，`HomesteadMachineForWire` 统一归一化）；
+A11 `get_info` 按 DB 已解锁前缀下发 + `0x4ef1` 顺序解锁（`0x4eec` 错误码 2..6）；
+A12 朋友家园 `0x4eef/0x4f04`（离线 `LoadRoleById`、朋友加能量、日志 actor 名）+
+左右箭头前置 `cs_home_get_friend 0x5149→0x514A`、`cs_home_cirrus_info 0x5152→0x5153`；
+A13 合成 `0x4f0b` 64 条配方（36 xml + 28 mega）+ `0x4f09` 三态；A14 `0x4efa` 守护 +
+`0x4f07` 同步、`0x4efc` 交配（冷却 3600s / +10%）+ `0x4f06` 广播。真机完成 A11 解锁、
+A10 播种/成熟/收获（`PM_HomeLandHarvestEffect` 文案 `10.13千` + 金币入账）、A12 朋友
+家园/地块面板、A13 背包合成 7210→7010 与 4501→5010 精灵（`0x28ea` 预推）、A14 交配；
+截图 `artifacts/a10_*`～`a14_*_20261218.png`。基线 **vs 287 ×2 / pc 192**；12381
+为当前 build，`data/pkq.db` 保留真机验收态。
 
 **上一轮（2026-12-18）**：**ARM64 清单 A8 图鉴面板与 A9 宝典红点/推送真机验收已过**
 （`M17_POKEDEX.md` / `M20_GERBOOK.md`）：A8 根因是 `PM_LayerCampaign::initSelectGer`
@@ -617,13 +619,12 @@ C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。�
 调整不占真机。**A1–A14 已完成（2026-12-17/18）**，下一刀 = **A15 龙穴面板入口/渲染**
 （`M23_DRAGON.md` / `M24_GUILD_PLANE.md`；随后 A16 转生入口与 UI）。
 
-**2026-12-18 A10–A14 真机验收（进行中）**：主城平移后进 `PM_LayerHomeLandMain`，
-真机完成 A11 解锁 plot2（钻石 13982→13782、`homeland.unlocked=2`）、A10 选种播种
-plot1（…→4、end=1797587380）、A14 选守护 `uid=126`（`0x4efa`→`0x4efb` + 推
-`0x4f07`）。成熟后点击无 harvest，Frida 探针坐实 `isMature` 只认 `endSecond==0`；
-服务端已加 `SettleHomesteadRipe` + `0x4ef9` timed push + `HomesteadMachineForWire`
-归一化，基线 **vs 286 ×2 / pc 192** 全绿；待重启 12381 冷启动补收获奖励弹窗与
-A12/A13/A14 真机截图。
+**2026-12-18 A10–A14 真机验收已完成**：主城平移后进 `PM_LayerHomeLandMain`，完成
+A11 解锁 plot2、A10 播种/到期 `0x4ef9` 归一化/收获奖励模板、A12 右箭头 `0x5149`/
+`0x5152` 进朋友家园并打开 `PM_LayerMachineInformation`、A13 背包 7210→7010 与
+4501→5010 合成、A14 守护设置与交配冷却广播（`0x4efc`/`0x4efa`/`0x4f06`/`0x4f07`）。
+剩余边角：朋友加能量按钮在 `PM_LayerMachineInformation::updateButton` 被隐藏，面板上
+未点出（协议级覆盖）；A14 重启后冷却保持由 persistence 阶段 41b 覆盖。下一步 A15。
 
 **2026-12-18 A10–A14 家园收尾（schema v37）**：`homeland` 新增五个字段并完成
 v36→v37 迁移；收获尾奖励弹窗、顺序解锁/错误码、朋友家园（离线 role 加载 + 朋友

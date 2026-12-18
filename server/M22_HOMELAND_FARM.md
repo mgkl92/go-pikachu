@@ -392,7 +392,7 @@ sqlite3 data/pkq.db "select * from homeland_machine;"
 本轮把 `homeland` 表从 (role_id, stage, win_rate) 扩成一行角色家园状态：
 `unlocked`（默认 1）、`monster_uid`、`mating_times`、`mating_cool_until`、
 `mating_add`（v36→v37 五条 `ALTER TABLE`，旧行保默认）。`VerticalSlice` 新增
-12 条（274 → **286 ×2**），`persistence_check` 新增 phase 37 解锁/迁移、phase 41b
+13 条（274 → **287 ×2**），`persistence_check` 新增 phase 37 解锁/迁移、phase 41b
 收尾收口共 5 条（185 → **190**，含既有 phase 38/41 的奖励尾巴适配）。
 
 ### 7.1 命令总表（帧完整消费）
@@ -407,6 +407,8 @@ sqlite3 data/pkq.db "select * from homeland_machine;"
 | `cs_homestead_compose` 0x4f09 `{u16 cost, u16 count}` | 0x4f0a | `u8 status`（0 成功 / 1 材料不足 / 2 未知配方） |
 | `cs_homestead_change_ger` 0x4efa `{u64 gerUID}` | 0x4efb | `u64` 当前/新守护 uid；非法推 `0x4eec` |
 | `cs_homestead_mating` 0x4efc `{u32 targetRoleID}` | 0x4efd | `u8 self matingTimes + u16 rewardCount(0) + u32 target + u32 cool + u8 add` |
+| `cs_home_get_friend` 0x5149 `{u32 roleID}` | 0x514a | `u8 stage + u16 n + n×{u32 buildType, u32 level, u32 maxLevel} + u32 friendLevel`（朋友家园左右箭头前置） |
+| `cs_home_cirrus_info` 0x5152 `{u32 roleID}` | 0x5153 | `u32 0 + u16 0`（暂无星云模型，返回空列表） |
 | 推送 `0x4ef9 sc_homestead_update_machine` | — | 24B 机器行（成熟时 `end_sec` 从绝对时间归一化为 0 后推给在线 owner） |
 | 推送 `0x4f06 sc_homestead_sync_mating_cool` | — | `u32 roleID, u32 cool`（成功交配广播所有在线会话） |
 | 推送 `0x4f07 sc_homestead_sync_ger` | — | `u32 roleID, u32 typeId, u16 star, u32 skin`（change_ger 广播） |
@@ -450,6 +452,13 @@ sqlite3 data/pkq.db "select * from homeland_machine;"
   回空机器行（`addEnergy=0`）不扣次数。`friend_info` 看到地块的
   `addEnergy=10 / addEnergyStop` 与朋友自己的 `energyTimes` 独立。
 - **行名与持久化**：`HomeLogEntry` 增加 `role_name`；日志仍是内存环（重启清空）。
+- **朋友家园面板入口**：`PM_HomeLandManager::cs_home_get_friend 0x5149` 与
+  `cs_home_cirrus_info 0x5152` 是左右箭头切好友家园的前置帧。`0x5149` 回
+  `u8 stage(=homeland_stage)` + `u16 n` + `n×{u32 buildType(1..8), u32 level, u32 maxLevel}`
+  + `u32 friendLevel`（建筑等级 1..8 对应 `xml/homeland` 的 `needLevel`/max 20 等；
+  离线朋友也能读）；`0x5152` 当前回 `u32 0 + u16 0`。`ResponseCommandFor` 映射
+  `0x5149→0x514A` / `0x5152→0x5153`，`vertical_slice` 新增 A12 前置断言（8 行建筑、
+  friendLevel=1、cirrus payload 6B 全零）。
 
 ### 7.4 A13 家园合成（64 条可下发配方）
 
@@ -511,16 +520,55 @@ harvest 帧）。
 - **断言**：`persistence_check` phase 41a（2 条）把已种下的 `end_sec` 在服务端停止时
   改到过去，重启后要求收到 timed `0x4ef9` push（`end=0`）、DB `end_sec=0`、
   `get_info` 行 `end=0`、`cs_homestead_harvest` 支付奖励模板 amount 并清空。基线条数
-  更新为 **vs 286 ×2 / pc 192**。
+  更新为 **vs 287 ×2 / pc 192**。
 
 ### 7.7 收尾断言与基线
 
-- `tools/vertical_slice.py`：**274 → 286 ×2**，新增 12 条覆盖 A10 奖励模板、
+- `tools/vertical_slice.py`：**274 → 287 ×2**，新增 13 条覆盖 A10 奖励模板、
   A11 解锁拒绝、A12 朋友信息/地块/日志/加能量、A13 64 条合成表与四分支、
-  A14 守护变更/推送/交配/冷却拒绝。
+  A14 守护变更/推送/交配/冷却拒绝，以及 A12 朋友家园 `0x5149`/`0x5152`。
 - `tools/persistence_check.py`：**185 → 192**（新增 phase 41a 成熟归一化 2 条），`SCHEMA_VERSION=37`；阶段 37 加
   六块解锁跨 SIGKILL + v36→v37 迁移（旧 homeland 行保留、五列补默认）；
   阶段 41b 加守护/合成/交配跨 SIGKILL（主/朋友 homeland 行、5010 精灵、7010 背包、
   `mating_cool_until` 与 `mating_add` 全保留）。
-- 非真机基线：build / `--self-test` / `ctest 1/1` 全绿；`vertical_slice` **286 ×2**；
+- 基线：build / `--self-test` / `ctest 1/1` 全绿；`vertical_slice` **287 ×2**；
   `persistence_check` **192**。
+
+### 7.8 真机验收（2026-12-18，A10–A14 原面板）
+
+环境：`data/pkq.db` 保留验收态（schema v37，role 1 `homeland.unlocked=2`；
+role 2 = guest_3 `unlocked=1`；12381 服务端为当前 build），全程无 frida 注入回包。
+
+- **A11 解锁**：种植园 `tap 798 1605` → `PM_LayerUnLockMachineRemind` 确定 `(362,1452)`，
+  日志 `homestead unlock role=1 machine=2 level=40/200 diamond=2 left=13782`，
+  DB `unlocked=2`；截图 `artifacts/a11_unlock_click_20261218.png`、
+  `a11_unlocked_plot2_20261218.png`。
+- **A10 播种/成熟/收获**：选种「种植」`(480,1350)` 播 30005（`homestead seeding`
+  end=now+120）；到期 tick `homestead ripe` 清 DB `end_sec=0` 并推 `0x4ef9`；
+  点地块 `cs_homestead_harvest`→`0x4ef6`，日志 `harvest coin=10137 badge=60 bonus=0%`
+  （四次：gold 53145063→53155200→53165337→53175474，不暴击时 coin=harvest），UI 生成
+  `PM_HomeLandHarvestEffect`（内含 `CCLabelTTF "10.13千"`，即 30005 金豆收获文案）；
+  截图 `a10_ripe_plot2_20261218.png`、`a10_ripe_plot1_20261218.png`、
+  `a10_plot2_seeded_20261218.png`、`a10_home_after_restart_20261218.png`。
+- **A12 朋友家园**：自家种植园右上箭头 `(1026,691)` → 先发 `0x5149`/`0x5152`
+  （`home get friend role=1 target=2 builds=8 level=50`、`home cirrus info rows=0`）
+  再 `0x4eef`，标题切为「guest_3的种植园」，`PM_NodeHomeLandPet` 显示守护
+  「妙蛙种子 +5」；点朋友地块 `(310,1601)` 打开 `PM_LayerMachineInformation`，
+  进度 51.09% / 基础产量 10.13千 / 守护加成 5% / 成熟倒计时等。
+  截图 `a12_friend_home_20261218.png`、`a12_friend_machine_20261218.png`。
+  注：`PM_LayerMachineInformation::updateButton` 把加能量按钮 `+0x270` 直接
+  `setVisible(0)`，该面板上未能点出朋友加能量；协议级已由 vs/pc 覆盖。
+- **A13 家园合成**：主城底栏背包 `(282,2119)` → `PM_LayerMixPackage` 道具 tab 选
+  「水系键石碎片」7210 → 合成面板 `PM_LayerHomelandCompose`（80 个合成 1 个）按
+  「合成」→ `0x4f09 in=4B -> out=1B`、`homestead compose cost=7210 x1 -> item 7010`，
+  pre-push `0x297b`/`0x2975`，DB 7210 清零、7010=1（`a13_compose_panel_20261218.png`、
+  `a13_compose_mega_done_20261218.png`）。精灵碎片 tab 选「雪童子碎片」4501（40 个）
+  按「合成」→ `homestead compose cost=4501 x1 -> ger 5010`，pre-push `0x28ea out=88B`，
+  DB 4501 清零并新增 `ger(5010, star5)`；截图 `a13_select4501_20261218.png`、
+  `a13_compose_ger_done_20261218.png`。
+- **A14 守护/交配**：`tap 540 1278` 选守护 uid=126（`0x4efa`→`0x4efb` + `0x4f07`）；
+  朋友家园 `PM_LayerMatingRemind` 确定 → `0x4efc`→`0x4efd` + `0x4f06`，
+  日志 `homestead mating role=1 target=2 guardian=5020 times=1 cool=1797594387 add=10`，
+  DB `homeland(1).mating_times=1`、`homeland(2)` 冷却/加成写入，朋友面板「冷却中」
+  可见、「可进行基因融合」隐藏；截图 `a14_mating_confirm_20261218.png`、
+  `a14_mating_result_20261218.png`。

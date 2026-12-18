@@ -4,7 +4,7 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **286 ×2** /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **287 ×2** /
 > `persistence_check` **192**；schema **v37**；最近提交为 2026-12-18 A10–A14 家园收尾 + 成熟归一化修复。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
@@ -236,6 +236,10 @@
     toast 7。`addenergy 0x4eff` 可对朋友地块生效并消费 actor 每日次数，日志行带
     actor 名字。`vertical_slice` 28f'' 验朋友信息/种植/访客加能量/日志两行；
     persistence phase 41b 验离线朋友守护与冷却跨 SIGKILL。
+  - 真机朋友家园入口需前置 `cs_home_get_friend 0x5149→0x514A`（8 行建筑等级 + 好友等级）
+    与 `cs_home_cirrus_info 0x5152→0x5153`（暂无星云模型，回 `u32 0 + u16 0`）；
+    从自家种植园右箭头 `(1026,691)` 进入「guest_3的种植园」，点地块打开原
+    `PM_LayerMachineInformation`（截图 `artifacts/a12_friend_*_20261218.png`）。
 - [x] **A13 家园合成**（`M22_HOMELAND_FARM.md` §7.4，2026-12-18）
   - `0x4f0b→0x4f0c` 下发 **64 条**可点配方（36 条 xml 目标同时有 item+general +
     28 条 mega 碎片→成品：7210..7280→7010..7080、7801..7820→7501..7520，need 80）；

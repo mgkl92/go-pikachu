@@ -408,6 +408,15 @@ inline constexpr uint16_t kCmdHomeInfo = 0x5141;
 inline constexpr uint16_t kScHomeInfo = 0x5142;
 inline constexpr uint16_t kCmdHomeBuild = 0x5143;
 inline constexpr uint16_t kScHomeBuild = 0x5144;
+// Browsing a friend's home from the side arrows of PM_LayerHomeLandMain:
+// cs_home_get_friend 0x5149 -> sc_home_get_friend 0x514a (u8 stage, u16 n,
+// n x {u32 buildType, u32 curLevel, u32 maxLevel}, u32 friendLevel);
+// cs_home_cirrus_info 0x5152 -> 0x5153 (empty home-cirrus model: u32 0, u16 0).
+// sc_home_get_friend then calls goFriendStead -> cs_homestead_get_friend_info.
+inline constexpr uint16_t kCmdHomeGetFriend = 0x5149;
+inline constexpr uint16_t kScHomeGetFriend = 0x514A;
+inline constexpr uint16_t kCmdHomeCirrusInfo = 0x5152;
+inline constexpr uint16_t kScHomeCirrusInfo = 0x5153;
 // PM_HomeLandManager::getLocalBuildTypeByServerBuildType @0x13f4xxx indexes
 // rodata 0x2380d60, dumped straight out of libgame_arm64.so: server ids 1..8 are
 // 任务大厅 / 种植园 / 魔藤 / 行政大厅 / 扭蛋 / 商店 / 合成炉 / 时空要塞.
@@ -1906,6 +1915,8 @@ class World {
   void OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeBuild(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeGetFriend(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeCirrusInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);

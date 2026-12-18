@@ -51,6 +51,8 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x5AB2: return 0x5AB4;  // cs_gerBook_ability -> sc_gerBook_ability
     case 0x5141: return 0x5142;  // cs_home_info -> sc_home_info
     case 0x5143: return 0x5144;  // cs_home_build -> sc_home_build
+    case 0x5149: return 0x514A;  // cs_home_get_friend -> sc_home_get_friend
+    case 0x5152: return 0x5153;  // cs_home_cirrus_info -> sc_home_cirrus_info
     case 0x4EED: return 0x4EEE;  // cs_homestead_get_info -> sc_homestead_get_info
     case 0x4EFF: return 0x4F00;  // cs_homestead_addenergy -> sc_homestead_addenergy
     case 0x4F02: return 0x4F03;  // cs_homestead_get_log -> sc_homestead_get_log

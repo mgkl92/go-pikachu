@@ -10533,3 +10533,44 @@ harvest != 0`，`isGrowning` 是 `seed != 0 && serverTime < endSecond`。服务�
 且 `end=0`/DB=0，`get_info` 可收并支付 harvest 奖励）后 **192 PASS /
 `ALL CHECKS PASSED`**（`SCHEMA_VERSION=37`）。临时 12384/12387 已清理；12381 旧 build
 与 `data/pkq.db` 保留真机验收态待补收获/A12/A13/A14。
+
+## 2026-12-18 A10–A14 真机验收完成 + 0x5149/0x5152 朋友家园入口
+
+**新增协议帧（朋友家园左右箭头）**：读 `PM_HomeLandManager::cs_home_get_friend @0x13f4e2c`
+/ `sc_home_get_friend @0x13f5044` / `sc_home_cirrus_info @0x13f6d94` 与
+`PM_HomeLandInterface::goFriendStead @0x13f1000`，服务端补：
+- `0x5149 cs_home_get_friend {u32 roleID} → 0x514a`：`u8 stage(=homeland_stage) + u16 n +
+  n×{u32 buildType(1..8), u32 level, u32 maxLevel} + u32 friendLevel`；离线角色走
+  `ResolveHomeRole`；日志 `home get friend role=… target=… builds=… level=…`。
+- `0x5152 cs_home_cirrus_info {u32 roleID} → 0x5153`：`u32 0 + u16 0`（暂无星云模型）。
+- `frame.hpp` 加 `0x5149→0x514A`、`0x5152→0x5153`；`vertical_slice.py` 加 A12 前置检查
+  （8 行建筑 level 0/max 20、friendLevel=1、cirrus 6B），PASS **286 → 287**。
+
+**A10–A14 原面板真机（AVD，无 frida 注入）**：
+- A10：种植园真实选种/播种 30005（`homestead seeding` end=now+120）；到期 tick
+  `homestead ripe` 推 `0x4ef9` 后点地块发 `0x4ef5`→`0x4ef6`（日志 `harvest coin=10137
+  badge=60 bonus=0% gold=53134926` / `53145063` / `53155200` / `53165337` / `53175474`），UI 节点
+  `PM_HomeLandHarvestEffect` 含 `CCLabelTTF "10.13千"`（30005 金豆文案）；截图
+  `a10_ripe_plot2_20261218.png`、`a10_ripe_plot1_20261218.png`、`a10_plot2_seeded_20261218.png`、`a10_home_after_restart_20261218.png`。
+- A12：自家种植园右上箭头 `(1026,691)` → `0x5149`/`0x5152` → `0x4eef` 朋友家园
+  「guest_3的种植园」；点朋友地块 `(310,1601)` 打开原 `PM_LayerMachineInformation`
+  （进度 51.09%、基础产量 10.13千、守护 5%）；截图 `a12_friend_home_20261218.png`、
+  `a12_friend_machine_20261218.png`。注：`updateButton` 藏加能量按钮 `+0x270`，面板上
+  未点出朋友加能量（协议由 vs/pc 覆盖）。
+- A13：主城背包 `(282,2119)` → `PM_LayerMixPackage` 道具 tab 选 7210 合成面板「合成」
+  → `0x4f09 in=4B -> out=1B`、`compose cost=7210 x1 -> item 7010`（pre-push
+  `0x297b`/`0x2975`），DB 7210 清零、7010=1；精灵碎片 tab 选 4501（40）「合成」→
+  `compose cost=4501 x1 -> ger 5010`、pre-push `0x28ea out=88B`、DB 新增
+  `ger(5010,star5)`；截图 `a13_compose_panel_20261218.png`、`a13_compose_mega_done_20261218.png`、
+  `a13_select4501_20261218.png`、`a13_compose_ger_done_20261218.png`。
+- A14：朋友家园 `PM_LayerMatingRemind` 确定 → `0x4efc in=4B -> out=12B` +
+  `homestead mating role=1 target=2 guardian=5020 times=1 cool=1797594387 add=10`
+  + `0x4f06 out=8B`，DB `homeland(1).mating_times=1`、`homeland(2).mating_cool_until=1797594387
+  / mating_add=10`，朋友面板「冷却中」可见、「可进行基因融合」隐藏；截图
+  `a14_mating_confirm_20261218.png`、`a14_mating_result_20261218.png`。
+
+**最终基线**：build / `--self-test` / ctest 1/1；`vertical_slice` 用干净 db 跑两次各
+**287 PASS / `ALL CHECKS PASSED`**；`persistence_check` **192 PASS / 0 FAIL**。临时端口
+12384/12387 已清理；12381 服务端为当前 build，`data/pkq.db` 保留真机验收态（role1
+unlocked=2、gold=53175474、badge=2220、homeland(1) mating_times=1、role2 guest_3
+冷却/加成、四块空地块、30005=0）。A15 龙穴面板入口待做。

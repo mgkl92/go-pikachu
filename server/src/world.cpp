@@ -1556,6 +1556,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerBookAbility: OnGerBookAbility(session, in, out); break;
     case kCmdHomeInfo: OnHomeInfo(session, in, out); break;
     case kCmdHomeBuild: OnHomeBuild(session, in, out); break;
+    case kCmdHomeGetFriend: OnHomeGetFriend(session, in, out); break;
+    case kCmdHomeCirrusInfo: OnHomeCirrusInfo(session, in, out); break;
     case kCmdHomesteadInfo: OnHomesteadInfo(session, in, out); break;
     case kCmdHomesteadSeeding: OnHomesteadSeeding(session, in, out); break;
     case kCmdHomesteadHarvest: OnHomesteadHarvest(session, in, out); break;
@@ -6674,6 +6676,58 @@ void World::OnHomeBuild(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->id), server_type,
               role->homeland_builds[server_type], max_level,
               static_cast<long long>(cost), static_cast<long long>(role->gold));
+}
+
+void World::OnHomeGetFriend(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_home_get_friend 0x5149 = u32 roleID; sc_home_get_friend @0x13f5044 reads
+  // u8 stage, u16 buildCount, buildCount x {u32 server build type, u32 curLevel,
+  // u32 maxLevel}, then u32 friend level. PM_HomeLandManager uses the rows for
+  // PM_HomeLandFriendInfo and then calls PM_HomeLandInterface::goFriendStead,
+  // whose cs_homestead_get_friend_info (0x4eef) is the actual friend home frame.
+  // The target may be offline, so resolve it through LoadRoleById like A12.
+  uint32_t target_id = 0;
+  if (!in->ReadU32(&target_id)) return;
+  Role* self = RoleOf(session);
+  std::optional<Role> storage;
+  Role* target = (self != nullptr && target_id == static_cast<uint32_t>(self->id))
+                     ? self
+                     : ResolveHomeRole(static_cast<int64_t>(target_id), &storage);
+  struct Row {
+    uint32_t type = 0;
+    uint32_t level = 0;
+    uint32_t max_level = 0;
+  };
+  std::vector<Row> rows;
+  if (target != nullptr) {
+    for (uint32_t type = 1; type <= 8; ++type) {
+      const uint8_t max_level = HomeBuildMaxLevel(*catalog_, type);
+      if (max_level == 0) continue;
+      rows.push_back({type, target->homeland_builds[type], max_level});
+    }
+  }
+  out->WriteU8(target == nullptr ? 1 : target->homeland_stage);
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Row& row : rows) {
+    out->WriteU32(row.type);
+    out->WriteU32(row.level);
+    out->WriteU32(row.max_level);
+  }
+  out->WriteU32(target == nullptr ? 0 : target->level);
+  std::printf("[world] home get friend role=%lld target=%u builds=%zu level=%u\n",
+              static_cast<long long>(self == nullptr ? 0 : self->id), target_id,
+              rows.size(), target == nullptr ? 0 : target->level);
+}
+
+void World::OnHomeCirrusInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  // cs_home_cirrus_info 0x5152 = u32 roleID; sc_home_cirrus_info @0x13f6d94 reads
+  // u32 mode then u16 row count. This server has no cirrus model yet, so answer
+  // the empty mode (0 + 0 rows) instead of leaving the manager's buffer short.
+  uint32_t role_id = 0;
+  (void)in->ReadU32(&role_id);
+  out->WriteU32(0);
+  out->WriteU16(0);
+  std::printf("[world] home cirrus info role=0x%x rows=0\n", role_id);
 }
 
 // One machine row of the 家园 planting frames. PM_HomeSteadMachine::read @0x13f8b90

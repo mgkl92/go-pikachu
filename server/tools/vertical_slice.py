@@ -423,6 +423,8 @@ CMD_GER_BOOK_ABILITY = 0x5AB2
 # registers both replies as request+1.
 CMD_HOME_INFO = 0x5141
 CMD_HOME_BUILD = 0x5143
+CMD_HOME_GET_FRIEND = 0x5149
+CMD_HOME_CIRRUS_INFO = 0x5152
 # 家园种植 (batch 4's second module). Reply ids: 0x4eed->0x4eee, 0x4ef3->0x4ef4,
 # 0x4ef5->0x4ef6, 0x4ef7->0x4ef8 -- every reply is id+1 here, unlike 宝典.
 CMD_HOMESTEAD_INFO = 0x4EED
@@ -5229,6 +5231,29 @@ def run(port: int, account: str) -> bool:
     friend_id = friend.role_uid
     friend_gers, friend_gers_done = read_gers(friend)
     friend_ger = friend_gers[0]
+
+    # A12 pre-step: PM_LayerHomeLandMain's side arrows call cs_home_get_friend
+    # 0x5149 and cs_home_cirrus_info 0x5152 before goFriendStead sends 0x4eef.
+    # 0x514a carries the target's eight building rows and level; the cirrus model
+    # answers the empty mode (u32 0, u16 0).
+    rr = Reader(client.call(CMD_HOME_GET_FRIEND,
+                            struct.pack(">I", friend_id)).payload)
+    friend_build_stage = rr.u8()
+    friend_builds = [{"type": rr.u32(), "level": rr.u32(), "max": rr.u32()}
+                     for _ in range(rr.u16())]
+    friend_level = rr.u32()
+    friend_build_done = rr.pos == len(rr.data)
+    cirrus_payload = client.call(CMD_HOME_CIRRUS_INFO,
+                                 struct.pack(">I", friend_id)).payload
+    failures += not step(
+        "cs_home_get_friend answers the friend's buildings/level and cirrus is empty",
+        friend_build_done and friend_build_stage == 1
+        and [b["type"] for b in friend_builds] == list(range(1, 9))
+        and all(b["level"] == 0 and b["max"] == 20 for b in friend_builds)
+        and friend_level == 1
+        and cirrus_payload == b"\x00\x00\x00\x00\x00\x00",
+        f"stage={friend_build_stage} builds={friend_builds} level={friend_level} "
+        f"cirrus={cirrus_payload!r}")
 
     # A11: unlock gate. The helper is level 1 and owns plot 1 only, so plot 2
     # matches needLevel 40 and is refused with the 0x4eec toast; plot 1 already
