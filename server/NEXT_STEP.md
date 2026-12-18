@@ -10702,3 +10702,95 @@ build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_
   `/tmp/pkq_b1_before.db`；schema 仍 v37。基线复跑：build / `--self-test` / ctest 1/1 /
   `vertical_slice` **293 ×2** / `persistence_check` **194** 全 `ALL CHECKS PASSED`。
   下一步 B2 活动中心/日常（`0x4971/0x5A45/0x2E7D/0x2EA9/0x2649`）。
+
+
+---
+
+## 2026-12-19 B2 活动中心 / 日常系统（schema v38；真机招财 + 领体力闭环）
+
+### 服务端
+
+- **0x2E7D → 0x2E7E**：`u16 n + n×{u32 activityID, string frame, string name,
+  u16 activityType, u8 opeNum, u8 isSpecial}`。`activityID` 用 `xml/activatys` 的
+  `type`（与 FunctionManager 的 `0x1F5..0x208` 相同）：固定顺序 `0x1F6 招财 / 0x1F5
+  体力泉水 / 0x202 体力益处 / 0x1FE 月卡 / 0x1FA tvcard / 0x1FC 鞭炮 / 0x1F9 等级赛 /
+  0x1FD 抢购 / 0x1FF VIP商店 / 0x208 成长基金`，frame=`btn_event_001..010.png`，
+  `activityType=1`，`opeNum=0`。
+  - **真机发现的关键点**：`TK_MoneyEevntManager::getShowArray` 先按固定表为十个
+    内置函数建 `isConfig=0` 的入口，再把 0x2E7E 行建为 `isConfig=1` 的 config 入口；
+    若行 `isSpecial=0`，`PM_ActivatyMainLayer::initFunctions` 会把第一行 config 节点
+    当成初始选中，导致画面空白（generic `TK_LayerEventDetail`），点招财发
+    `cs_activity_info(502)` 也没有 unit 可画。把行 `isSpecial=1` 后，行仍留在
+    eventList 供 `getOpeNum` 读，但不再建 config 节点；初始选中回到内置 0x1F6，
+    直接显示 `TK_LayerEventChangeCoin` 招财页（无 0x2E86）。
+- **其余小帧**：`0x2E86→0x2E87` 回显 id + 完整零值长帧（`u8 type, string, u16 0,
+  u32 0, u32 0, u16 0, u8 0, u8 0`）；`0x2EA9→0x2EAA` 五字段全零；`0x4971→0x4972`
+  `u32 0, u16 0`；`0x5A45→0x5A46` 回显 1B，仅 param 2 追加 `u32 LocalDayStart,
+  u32 +7d, u16 1`；`0x2649→0x264A` 5×u32 0。
+- **tvcard**：`0x3AFD→0x3AFE` 4 张 `isTurnOver=0` + 金币 1000/2000/3000/5000 奖励、
+  1 行 50 钻消耗、`endTime=now+7d`、`activityID=0x1FA`；`0x3B00→0x3B01` 成功
+  `u8 1 + u16 4` + 4 卡 + 选中卡并立即发金币 + `0x277D`，坏下标 `u8 2 + u16 0`。
+- **招财 / 日常**：`0x2790→0x2791` `30000 / 10`；`0x279A→0x279C`（`frame.hpp`
+  `ResponseCommandFor` 映射）：`type=5` 按 vip0 `coinbuymax=2` 限次、`coinbug`
+  阶梯（前两次各 1 钻）扣钻加金币、写 `coin_buy_times`、推 `0x277D/0x277F/0x27C3/
+  0x4E8C` + 任务 2012（`coin_buy_times` 第 1/2 次后 daily 2012 行 `(2,1)/(2,2)`，
+  成就 20068–20076 封顶 `(2,min(2,value))`）；第 3 次回 `status=3`（客户端在
+  `0/2` 时自己弹 VIP 上限框，不发请求）。`type=1` 走体力多买（+120 体力/次，
+  `energy_buy_times+1`，推 0x2782 + 0x4E8C）。
+- **活动中心领体力**：`0x2EA7→0x2EA8` 4 槽 `[LocalDayStart, LocalDayEnd)`、
+  `energy=60`、`isGet=2` 表示已领；`0x278E→0x278F` `{u8 status}`，1 成功 / 3 已领 /
+  4 越界（另留 2=满）。`role_daily` key 14 招财次数、15 领体力次数、16 槽位位图；
+  条件 130 读 key 15（4 条日常 40025/40039/40057/40077 可领，40025 发 15 活跃度 +
+  3000 徽章 + 0x4E8C）。**顺手修 bug**：`Role::AddDailyCounter` 是加法 delta，
+  领体力位图必须只加单个 bit（原写法 `AddDailyCounter(mask|bit)` 在第二次领取时会
+  把 1 累成 4、再累成 9；persistence 阶段 49 抓到，改后 mask=1→3）。
+- **schema v38**：`role.coin_buy_times INTEGER NOT NULL DEFAULT 0`（v37→v38
+  `ALTER TABLE`，role SELECT 尾列、SaveRole `?18`），快照字段 31
+  `setCoinBuyTimes`；`tools/persistence_check.py` `SCHEMA_VERSION=38`。
+
+### 断言与基线
+
+- `tools/vertical_slice.py` B2 断言（活动列表/小帧/招财两买 + 第三次拒/体力多买/
+  领体力四槽/任务 2012 + 130 领取/tvcard info+select+坏下标），总数 **299 ×2**
+  （两个 fresh db，`ALL CHECKS PASSED`）。
+- `tools/persistence_check.py` 新增 phase 49：SIGKILL 前招财 1 次 + 领 slot1，
+  重启后 `role.coin_buy_times=1`（快照 31 一致）、金币/体力、槽位 isGet=2、再领 slot2
+  成功、再领 slot1 返回 3、`role_daily` key 14/15/16=(1,2,3)；另测 v37→v38 迁移
+  （旧库 role 行保留、新列默认 0、user_version=38）。总数 **197**，
+  `ALL CHECKS PASSED`。build / `--self-test` / ctest 1/1 全绿。
+
+### 真机（arm64 AVD，1080×2340，无 frida 注入面板/伪造回包）
+
+- 准备：停旧 12381，备份 `data/pkq.db` → `/tmp/pkq_b2_before.db`（schema v37），
+  用新 build 重启 12381（日志 `/tmp/pkq_b2_device.log`），`bash tools/m5_launch.sh`
+  → `M5 PASS (error get=0)`；登录期 `0x2e7d in=0B -> out=397B`、`0x2ea7 out=42B`、
+  `0x2790 out=6B`、`0x2649 out=20B`、`0x4971 out=6B`、`0x2ea9 out=6B`、
+  `0x5a45 in=1B -> out=11B` 全部正常。
+- 主城点 `活动 (418,466)` 打开 `PM_ActivatyMainLayer`（顶部「日常活动 / 充值礼包」，
+  横向滚动 10 个内置入口，默认选 0x1F6 招财）；服务端日志只有 `cmd=0x2e7d -> 397B`
+  和 `cmd=0x3afd -> 136B`，**没有** 0x2e86（config 行被 `isSpecial=1` 屏蔽，
+  内置招财页直接由 `PM_ChangeCoinInterface::createFunctionDialog` 建出）。
+- 招财：截图 `artifacts/b2_activity_zhaocai_20261219.png` 显示「剩余招财次数: 2/2 /
+  消耗: 1 / 获得: 30000」与「招财一次/招财十次」；点猫金币 `(530,2040)` →
+  `[world] coin multi buy role=1 count=1 cost=1 times=1 gold=53206974`、
+  `cmd=0x279a in=3B -> out=14B`、pre-push `0x277d/0x277f/0x27c3/0x4e8c out=77B`，
+  飘字「招财成功，获得了金币30000。」，次数 1/2（`b2_zhaocai_buy1_20261219.png`）；
+  再点一次 `times=2 gold=53236974`，次数 0/2；第三次客户端本地弹「招财次数达到上限 /
+  招财次数已达上限，充值成为更高的vip，可增加购买次数」，服务端无新 0x279a
+  （`b2_zhaocai_limit_20261219.png`），`(1023,870)` 关闭。
+- 活动中心领体力：点顶部第二个入口 `(306,394)` 进入 `TK_LayerEventRecoveryEnergy`
+  （「休息中」+ 火恐龙 + 四盘菜，`b2_energy_panel_20261219.png`）；点鱼盘
+  `(130,1520)` → `[world] role get energy role=1 slot=1 energy=180 mask=1`、
+  `cmd=0x278e in=1B -> out=1B`、pre-push `0x2782 out=6B` + `0x4e8c out=41B`，
+  鱼盘当场变鱼骨（`b2_energy_claimed_20261219.png`）。
+- 冷启动持久化：`m5_launch.sh`（新 session 2，`M5 PASS`）后主城顶栏
+  `53.17百万→53.23百万`、`120/120→180/120`（金币/体力均来自 DB），
+  `b2_after_restart_main_20261219.png`；重新进活动招财页仍 `0/2` + 红字提示
+  （`b2_zhaocai_after_restart_20261219.png`），`(306,394)` 进体力页鱼骨仍在
+  （`b2_energy_after_restart_20261219.png`）；全程无 SIGSEGV。
+- DB 终态：role 1 `coin_buy_times=2`、`gold=53236974`、`diamond=13780`、
+  `energy=180`；`role_daily(20261219)` key 2=2、14=2、15=1、16=1；schema v38。
+  坐标写入 `tools/coords.json`（main_city.activity / activity_panel /
+  recovery_energy_panel）。
+- 备注：领体力按买体力/好友体力同口径允许溢出 120 挂机上限（客户端顶栏显示
+  `180/120`，无裁剪）；`status=2`（体力已满）仍保留给需要拒绝的调用方。

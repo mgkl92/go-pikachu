@@ -215,7 +215,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             box_shop_info, box_get_count, box_free_info,
                             box_free_open, box_shop, box_item, box_item_multi,
                             box_shopboxdetail, local_day_end, box_item_meta,
-                            box_general_meta)
+                            box_general_meta,
+                            CMD_ACTIVITY_GET_LIST, CMD_ACTIVITY_ENERGY,
+                            CMD_ROLE_GET_ENERGY, CMD_ROLE_MULTI_BUY_ENERGY,
+                            activity_list, activity_energy, role_get_energy,
+                            role_multi_buy_energy)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -223,7 +227,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -3311,6 +3315,7 @@ def main() -> int:
         for column in ("unlocked", "monster_uid", "mating_times",
                        "mating_cool_until", "mating_add"):
             dst.execute(f"ALTER TABLE homeland DROP COLUMN {column}")
+        dst.execute("ALTER TABLE role DROP COLUMN coin_buy_times")
         dst.execute("PRAGMA user_version = 36")
         dst.commit()
         dst.close()
@@ -3328,7 +3333,7 @@ def main() -> int:
         os.remove(v36_path)
         server.db = args.db
         failures += not step(
-            "a v36 database migrates to 37 and keeps the homeland row",
+            "a v36 database migrates to the current schema and keeps the homeland row",
             version == SCHEMA_VERSION
             and {"unlocked", "monster_uid", "mating_times",
                  "mating_cool_until", "mating_add"} <= columns
@@ -4690,6 +4695,99 @@ def main() -> int:
             f"equip={equip_item}:{bag_after_boxes.get(equip_item, 0)}->"
             f"{bag_kept_boxes.get(equip_item, 0)} "
             f"gers={gers_before_boxes}->{gers_kept_boxes}")
+
+        # phase 49: 活动中心/日常 (B2, schema v38). 招财 lifts coin_buy_times
+        # (role column, snapshot field 31) and claim 1 marks slot 0 of the
+        # 0x2EA8 energy list (role_daily keys 14/15/16); both survive SIGKILL.
+        client = login(args.port, account)
+        topup = mail_grant(client, MAIL_BOX, MAIL_TID, "b2 persist", 20008, 500)
+        mail_draw(client, topup)
+        alist = activity_list(client)
+        pre = role_snapshot(client)
+        coin1 = role_multi_buy_energy(client, 5, 1)
+        after_coin = role_snapshot(client)
+        energy1 = role_get_energy(client, 1)
+        after_energy = role_snapshot(client)
+        slots1 = activity_energy(client)
+        tasks1, _ = task_info(client)
+        rows1 = {tid: (st, val) for section in tasks1 for tid, st, val in section}
+        client.close()
+        failures += not step(
+            "招财/活动中心领体力 move the v38 columns and daily slots before a SIGKILL",
+            len(alist) == 10 and alist[0][0] == 0x1F6
+            and coin1["status"] == 1 and coin1["type"] == 5
+            and coin1["coin_buy_times"] == 1
+            and after_coin["coin_buy_times"] == 1
+            and after_coin["coin"] == pre["coin"] + 30000
+            and after_coin["gold"] == pre["gold"] - 1
+            and energy1 == 1
+            and after_energy["energy"] == min(65535, after_coin["energy"] + 60)
+            and slots1[0][3] == 2 and slots1[1][3] == 0
+            and rows1.get(40025) == (3, 1) and rows1.get(40022) == (2, 1),
+            f"coins={coin1} slot0={slots1[0]} energy={after_energy['energy']} "
+            f"2012={rows1.get(40022)} 130={rows1.get(40025)}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        restored = role_snapshot(client)
+        slots2 = activity_energy(client)
+        energy2 = role_get_energy(client, 2)
+        restored2 = role_snapshot(client)
+        again = role_get_energy(client, 1)
+        client.close()
+        day = int(time.strftime("%Y%m%d"))
+        con = sqlite3.connect(args.db)
+        rid = con.execute("SELECT id FROM role WHERE name = ?", (account,)).fetchone()[0]
+        db_coin = con.execute("SELECT coin_buy_times FROM role WHERE id = ?",
+                              (rid,)).fetchone()[0]
+        daily = dict(con.execute(
+            "SELECT key, value FROM role_daily WHERE role_id = ? AND day = ? "
+            "AND key IN (14, 15, 16)", (rid, day)).fetchall())
+        con.close()
+        failures += not step(
+            "coin_buy_times and the claimed energy slot survive a SIGKILL",
+            restored["coin_buy_times"] == 1 and db_coin == 1
+            and restored["coin"] == after_energy["coin"]
+            and restored["gold"] == after_energy["gold"]
+            and slots2[0][3] == 2 and slots2[1][3] == 0
+            and energy2 == 1 and again == 3
+            and restored2["energy"] == min(65535, restored["energy"] + 60)
+            and daily.get(14) == 1 and daily.get(15) == 2 and daily.get(16) == 3,
+            f"wire={restored['coin_buy_times']} db={db_coin} slots={slots2} "
+            f"again={again} energy={restored['energy']}->{restored2['energy']} "
+            f"daily={daily}")
+
+        # A v37 database has no coin_buy_times column; v37 -> v38 must add it
+        # with the default 0 and keep the role row intact.
+        server.stop()
+        v37_path = args.db + ".v37"
+        if os.path.exists(v37_path):
+            os.remove(v37_path)
+        src = sqlite3.connect(args.db)
+        dst = sqlite3.connect(v37_path)
+        src.backup(dst)
+        src.close()
+        dst.execute("ALTER TABLE role DROP COLUMN coin_buy_times")
+        dst.execute("PRAGMA user_version = 37")
+        dst.commit()
+        dst.close()
+        server.db = v37_path
+        server.start()
+        server.stop()
+        con = sqlite3.connect(v37_path)
+        version37 = con.execute("PRAGMA user_version").fetchone()[0]
+        columns37 = {row[1] for row in con.execute("PRAGMA table_info(role)")}
+        migrated37 = con.execute(
+            "SELECT name, coin_buy_times FROM role WHERE name = ?",
+            (account,)).fetchone()
+        con.close()
+        os.remove(v37_path)
+        server.db = args.db
+        failures += not step(
+            "a v37 database migrates to v38 and adds coin_buy_times defaulting to 0",
+            version37 == SCHEMA_VERSION and "coin_buy_times" in columns37
+            and migrated37 == (account, 0),
+            f"version={version37} columns={sorted(columns37)} row={migrated37}")
 
     finally:
         server.stop()

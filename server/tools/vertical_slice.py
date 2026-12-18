@@ -1051,7 +1051,10 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_HOME_INFO: 0x5142,
                      CMD_HOME_BUILD: 0x5144,
                      # 一键领取 0x2de3 shares 0x2de1 with the per-row claim.
-                     CMD_FRIEND_GIVE_ALL: SC_FRIEND_GIVE_ENERGY}.get(cmd)
+                     CMD_FRIEND_GIVE_ALL: SC_FRIEND_GIVE_ENERGY,
+                     # 招财/多倍买体力: 0x279a answers 0x279c (+2), matching
+                     # ResponseCommandFor in include/pkq/frame.hpp.
+                     0x279A: 0x279C}.get(cmd)
         if reply_cmd is None:
             reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
@@ -1339,7 +1342,9 @@ def role_snapshot(client: "Client") -> dict:
     snap["pvp_times"] = r.u16()                       # 20 setPVPTimes (+0xf0)
     r.u16(); r.u8(); r.u8()                           # 21..23
     r.u8(); r.u8(); r.u8(); r.u8()                    # 24..27
-    r.u16(); r.u16(); r.u16(); r.u16(); r.u8()        # 28..32
+    r.u16(); r.u16(); r.u16()
+    snap["coin_buy_times"] = r.u16()                 # 31 setCoinBuyTimes
+    r.u8()                                            # 32 setWeiboCount
     r.u32(); r.u32(); r.u16(); r.u16()                # 33..36
     r.u32(); r.u32(); r.u32(); r.u8()                 # 37 setPveHasFailed, 38 setHead,
                                                       # 39 setPayInfoId, 40 bool
@@ -2134,6 +2139,121 @@ def step(name: str, condition: bool, detail: str = "") -> bool:
     mark = "PASS" if condition else "FAIL"
     print(f"  [{mark}] {name}{(' — ' + detail) if detail else ''}")
     return condition
+
+
+# 活动中心/日常 (B2): 0x2E7D/0x2E86/0x2EA9/0x4971/0x5A45/0x2649 + tvcard/招财/领体力.
+CMD_ACTIVITY_GET_LIST = 0x2E7D
+CMD_ACTIVITY_INFO = 0x2E86
+CMD_ACTIVITY_SIGN_EMPEROR_INFO = 0x2EA9
+CMD_IDOLKING_INFO = 0x4971
+CMD_GER_PARK_TIME = 0x5A45
+CMD_QUESTIONNAIRE_INFO = 0x2649
+CMD_TVCARD_INFO = 0x3AFD
+CMD_TVCARD_SELECT = 0x3B00
+CMD_ROLE_BUY_COIN_VALUE = 0x2790
+CMD_ROLE_MULTI_BUY_ENERGY = 0x279A
+CMD_ROLE_GET_ENERGY = 0x278E
+CMD_ACTIVITY_ENERGY = 0x2EA7
+
+
+def read_reward_info(r: "Reader") -> dict:
+    """PM_RewardInfo::Read: five u32 then item rows (7B) and ger rows (3 x u16)."""
+    out = {"coin": r.u32(), "role_exp": r.u32(), "ger_exp": r.u32(),
+           "gold": r.u32(), "reputation": r.u32(), "items": [], "gers": []}
+    for _ in range(r.u16()):
+        item_id = r.u16(); level = r.u16(); rank = r.u8(); count = r.u16()
+        out["items"].append((item_id, level, rank, count))
+    for _ in range(r.u16()):
+        out["gers"].append((r.u16(), r.u16(), r.u16()))
+    return out
+
+
+def activity_list(client: "Client") -> list[tuple[int, str, str, int, int, int]]:
+    r = Reader(client.call(CMD_ACTIVITY_GET_LIST).payload)
+    rows = []
+    for _ in range(r.u16()):
+        rows.append((r.u32(), r.string(), r.string(), r.u16(), r.u8(), r.u8()))
+    assert r.pos == len(r.data), f"sc_activity_get_list trailing {len(r.data) - r.pos}B"
+    return rows
+
+
+def activity_energy(client: "Client") -> list[tuple[int, int, int, int]]:
+    r = Reader(client.call(CMD_ACTIVITY_ENERGY).payload)
+    rows = [(r.u32(), r.u32(), r.u8(), r.u8()) for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"sc_activity_energy trailing {len(r.data) - r.pos}B"
+    return rows
+
+
+def role_buy_coin_value(client: "Client") -> tuple[int, int]:
+    r = Reader(client.call(CMD_ROLE_BUY_COIN_VALUE).payload)
+    value, times = r.u32(), r.u16()
+    assert r.pos == len(r.data)
+    return value, times
+
+
+def role_multi_buy_energy(client: "Client", kind: int, count: int) -> dict:
+    r = Reader(client.call(CMD_ROLE_MULTI_BUY_ENERGY,
+                           struct.pack(">BH", kind, count)).payload)
+    out = {"status": r.u8(), "type": r.u8(), "field1": 0, "coin_buy_times": 0,
+           "rows": []}
+    if out["status"] == 1:
+        out["field1"] = r.u16()
+        out["coin_buy_times"] = r.u16()
+        for _ in range(r.u16()):
+            out["rows"].append((r.u32(), r.u16()))
+    assert r.pos == len(r.data), f"sc_role_multi_buy_energy trailing {len(r.data) - r.pos}B"
+    return out
+
+
+def role_get_energy(client: "Client", index: int) -> int:
+    r = Reader(client.call(CMD_ROLE_GET_ENERGY, struct.pack(">B", index)).payload)
+    status = r.u8()
+    assert r.pos == len(r.data)
+    return status
+
+
+def tvcard_cards(r: "Reader", count: int) -> list[dict]:
+    out = []
+    for _ in range(count):
+        turned = r.u8()
+        out.append({"turned": turned, "reward": read_reward_info(r)})
+    return out
+
+
+def tvcard_info(client: "Client") -> dict:
+    r = Reader(client.call(CMD_TVCARD_INFO).payload)
+    out = {"id": r.u32(), "end": r.u32()}
+    out["cards"] = tvcard_cards(r, r.u16())
+    out["costs"] = [read_reward_info(r) for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"sc_tvcard_info trailing {len(r.data) - r.pos}B"
+    return out
+
+
+def tvcard_select(client: "Client", index: int) -> dict:
+    r = Reader(client.call(CMD_TVCARD_SELECT, struct.pack(">B", index)).payload)
+    out = {"status": r.u8(), "count": r.u16(), "cards": [], "selected": None}
+    if out["status"] == 1:
+        out["cards"] = tvcard_cards(r, out["count"])
+        out["selected"] = {"turned": r.u8(), "reward": read_reward_info(r)}
+    assert r.pos == len(r.data), f"sc_tvcard_select trailing {len(r.data) - r.pos}B"
+    return out
+
+
+def task_notify_rows(client: "Client") -> dict[int, tuple[int, int]]:
+    """Collect daily (id, status, value) rows from queued 0x4E8C pushes."""
+    client.call(CMD_VERSION)  # flush pushes queued behind the previous reply
+    rows = {}
+    for frame in client.pushes:
+        if frame.cmd != CMD_TASK_NOTIFY_CHANGE:
+            continue
+        r = Reader(frame.payload)
+        r.u8()
+        for _ in range(r.u16()):
+            task_id, status, value = r.u32(), r.u8(), r.u32()
+            rows[task_id] = (status, value)
+        for _ in range(r.u16()):
+            r.u32()
+    return rows
 
 
 def run(port: int, account: str) -> bool:
@@ -7243,6 +7363,201 @@ def run(port: int, account: str) -> bool:
         f"status={egg_status} rewards={egg_rewards} id={egg_box_id} "
         f"gers={[(g['ger_id'], g['type_id'], g['star']) for g in egg_ger_adds]} "
         f"deletes={egg_deletes} bag={bag_after_egg_box.get(BOX_SPIRIT_EGG_7, 0)}")
+
+    # B2 活动中心/日常. The list reply is the fixed 10-type FunctionManager order
+    # (501..520 == 0x1F5..0x208), the small login pushes are zeroed shapes, and
+    # 招财 / 活动中心领体力 / tvcard are local loops with task counters 2012/130.
+    ids = (0x1F6, 0x1F5, 0x202, 0x1FE, 0x1FA, 0x1FC, 0x1F9, 0x1FD, 0x1FF, 0x208)
+    task_defs = task_table()
+    alist = activity_list(client)
+    alist_ok = (len(alist) == 10 and [row[0] for row in alist] == list(ids)
+                and all(row[1].startswith("btn_event_") and row[1].endswith(".png")
+                        and row[3] == 1 and row[4] == 0 and row[5] == 1
+                        for row in alist))
+    labels = {row[0]: row[2] for row in alist}
+    info_r = Reader(client.call(CMD_ACTIVITY_INFO, struct.pack(">I", 0x1F6)).payload)
+    info_id = info_r.u32(); info_type = info_r.u8(); info_title = info_r.string()
+    info_units = info_r.u16(); info_start = info_r.u32(); info_stop = info_r.u32()
+    info_tv = info_r.u16(); info_tail = (info_r.u8(), info_r.u8())
+    info_consumed = info_r.pos == len(info_r.data)
+    emperor = Reader(client.call(CMD_ACTIVITY_SIGN_EMPEROR_INFO).payload)
+    emperor_bytes = (emperor.u8(), emperor.u8(), emperor.u8(), emperor.u8())
+    emperor_name = emperor.string()
+    idol = Reader(client.call(CMD_IDOLKING_INFO).payload)
+    idol_u32, idol_n = idol.u32(), idol.u16()
+    park2 = Reader(client.call(CMD_GER_PARK_TIME, struct.pack(">B", 2)).payload)
+    park_echo = park2.u8(); park_start = park2.u32()
+    park_end = park2.u32(); park_level = park2.u16()
+    park0 = Reader(client.call(CMD_GER_PARK_TIME, struct.pack(">B", 0)).payload)
+    park0_echo = park0.u8()
+    question = Reader(client.call(CMD_QUESTIONNAIRE_INFO, struct.pack(">I", 1)).payload)
+    questionnaire = [question.u32() for _ in range(5)]
+    coin_value, coin_times = role_buy_coin_value(client)
+    failures += not step(
+        "activity list/park/idolking/questionnaire/coin-value replies match their parsers",
+        alist_ok and labels.get(0x1F6) == "招财" and labels.get(0x1F5) == "体力泉水"
+        and labels.get(0x1FA) == "神兵天降" and labels.get(0x208) == "成长基金"
+        and info_id == 0x1F6 and info_type == 0 and info_title == ""
+        and info_units == 0 and info_start == 0 and info_stop == 0
+        and info_tv == 0 and info_tail == (0, 0) and info_consumed
+        and emperor_bytes == (0, 0, 0, 0) and emperor_name == ""
+        and idol_u32 == 0 and idol_n == 0
+        and park_echo == 2 and park_start < park_end and park_level == 1
+        and park0_echo == 0 and park0.pos == 1 and park0.data == b"\x00"
+        and questionnaire == [0, 0, 0, 0, 0]
+        and coin_value == 30000 and coin_times == 10,
+        f"rows={[(r[0], r[2]) for r in alist]} info={info_id}/{info_units}/"
+        f"{info_consumed} park={park_echo}/{park_start}/{park_end}/{park_level} "
+        f"park0={park0_echo}/{park0.data!r} coin={coin_value}/{coin_times} "
+        f"emperor={emperor_bytes}/{emperor_name!r} idol={idol_u32}/{idol_n} "
+        f"q={questionnaire} title={info_title!r} labels={labels}")
+
+    # 招财: one top-up keeps the wallet solvent after the gacha steps; vip0 allows
+    # two purchases and the role_buyenergy coinbug ladder charges 1 then 2 钻.
+    b2_topup = mail_grant(client, MAIL_BOX, MAIL_TID, "b2 topup", 20008, 1000)
+    mail_draw(client, b2_topup)
+    snap_coin_pre = role_snapshot(client)
+    client.pushes.clear()
+    first_coin = role_multi_buy_energy(client, 5, 1)
+    snap_coin_post = role_snapshot(client)
+    notify_coin = task_notify_rows(client)
+    second_coin = role_multi_buy_energy(client, 5, 1)
+    snap_coin_two = role_snapshot(client)
+    third_coin = role_multi_buy_energy(client, 5, 1)
+    snap_coin_three = role_snapshot(client)
+    info_coin, _ = task_info(client)
+    rows_coin = {tid: (st, val) for section in info_coin for tid, st, val in section}
+    coin_task_ids = sorted(tid for tid, row in task_defs.items()
+                           if row["condition"][0] == 2012 and row["type"] == 2)
+    coin_ach_ids = sorted(tid for tid, row in task_defs.items()
+                          if row["condition"][0] == 2012 and row["type"] == 3)
+    failures += not step(
+        "招财 stops at the vip0 coinbuymax=2 allowance and daily task 2012 caps at 2 progress",
+        first_coin["status"] == 1 and first_coin["type"] == 5
+        and first_coin["rows"] == [(30000, 1)]
+        and first_coin["coin_buy_times"] == snap_coin_pre["coin_buy_times"] + 1
+        and snap_coin_post["coin"] == snap_coin_pre["coin"] + 30000
+        and snap_coin_post["gold"] == snap_coin_pre["gold"] - 1
+        and notify_coin.get(40022) == (2, 1)
+        and second_coin["status"] == 1 and second_coin["coin_buy_times"] == 2
+        and snap_coin_two["coin"] == snap_coin_post["coin"] + 30000
+        and snap_coin_two["gold"] == snap_coin_post["gold"] - 1
+        and third_coin["status"] == 3 and third_coin["type"] == 5
+        and snap_coin_three["coin"] == snap_coin_two["coin"]
+        and snap_coin_three["gold"] == snap_coin_two["gold"]
+        and len(coin_task_ids) == 4 and len(coin_ach_ids) == 9
+        and all(rows_coin.get(tid) == (2, 2) for tid in coin_task_ids)
+        and all(rows_coin.get(tid) == (2, min(2, task_defs[tid]["condition"][1]))
+                for tid in coin_ach_ids),
+        f"first={first_coin} second={second_coin} third={third_coin} "
+        f"coin={snap_coin_pre['coin']}->{snap_coin_post['coin']}->"
+        f"{snap_coin_two['coin']}->{snap_coin_three['coin']} "
+        f"diamond={snap_coin_pre['gold']}->{snap_coin_post['gold']}->"
+        f"{snap_coin_two['gold']} 2012={[rows_coin.get(t) for t in coin_task_ids]} "
+        f"ach={[rows_coin.get(t) for t in coin_ach_ids]} notify={notify_coin}")
+
+    # Multi-buy energy shares the same 0x279C frame (type 1) and must leave the
+    # 131/145 counters and the energy bar in sync.
+    snap_energy_pre = role_snapshot(client)
+    energy_multi = role_multi_buy_energy(client, 1, 1)
+    snap_energy_post = role_snapshot(client)
+    failures += not step(
+        "energy multi-buy (0x279A type 1) raises energy and energy_buy_times",
+        energy_multi["status"] == 1 and energy_multi["type"] == 1
+        and energy_multi["rows"] == [(120, 1)]
+        and snap_energy_post["energy"] == min(65535, snap_energy_pre["energy"] + 120)
+        and snap_energy_post["energy_buy_times"] == snap_energy_pre["energy_buy_times"] + 1
+        and snap_energy_post["gold"] < snap_energy_pre["gold"],
+        f"status={energy_multi['status']} type={energy_multi['type']} "
+        f"rows={energy_multi['rows']} energy={snap_energy_pre['energy']}->"
+        f"{snap_energy_post['energy']} times={snap_energy_pre['energy_buy_times']}->"
+        f"{snap_energy_post['energy_buy_times']} diamond={snap_energy_pre['gold']}->"
+        f"{snap_energy_post['gold']}")
+
+    # 活动中心领体力: four slots at 00:00..24:00, each 60 energy; claiming marks
+    # isGet=2, bumps role_daily key 16 mask + key 15 count, pushes 0x2782 and
+    # 0x4E8C, and makes the four task-130 rows claimable.
+    slots_before = activity_energy(client)
+    snap_get_pre = role_snapshot(client)
+    client.pushes.clear()
+    get_status = role_get_energy(client, 1)
+    snap_get_post = role_snapshot(client)
+    notify_get = task_notify_rows(client)
+    get_again = role_get_energy(client, 1)
+    get_bad = role_get_energy(client, 5)
+    slots_after = activity_energy(client)
+    get2_status = role_get_energy(client, 2)
+    info_get, _ = task_info(client)
+    rows_get = {tid: (st, val) for section in info_get for tid, st, val in section}
+    energy_task_ids = sorted(tid for tid, row in task_defs.items()
+                            if row["condition"][0] == 130 and row["type"] == 2)
+    failures += not step(
+        "活动中心领体力 (0x278E/0x2EA7) marks the slot, adds 60 energy and opens task 130",
+        len(slots_before) == 4
+        and all(row[2] == 60 and row[3] == 0 for row in slots_before)
+        and get_status == 1 and get_again == 3 and get_bad == 4 and get2_status == 1
+        and snap_get_post["energy"] == min(65535, snap_get_pre["energy"] + 60)
+        and slots_after[0][3] == 2 and slots_after[1][3] == 0
+        and slots_after[0][0] < slots_after[0][1]
+        and notify_get.get(40025) == (3, 1)
+        and len(energy_task_ids) == 4
+        and all(rows_get.get(tid) == (3, 1) for tid in energy_task_ids),
+        f"slots={[(r[2], r[3]) for r in slots_before]}->"
+        f"{[(r[2], r[3]) for r in slots_after]} get={get_status}/{get_again}/{get_bad}"
+        f"/{get2_status} energy={snap_get_pre['energy']}->{snap_get_post['energy']} "
+        f"130={[rows_get.get(t) for t in energy_task_ids]}")
+
+    # Claim one of the four condition-130 rows: xml/task 40025 pays 15 活跃度 +
+    # 3000 徽章 (rewardType 2 on item 20006 maps to badge in the reward writer).
+    bag_before_130 = dict(bag_items(client))
+    wallet_before_130 = role_snapshot(client)
+    claim_130 = task_operate(client, 2, 40025)
+    bag_after_130 = dict(bag_items(client))
+    wallet_after_130 = role_snapshot(client)
+    want_130_activity = sum(count for item_id, count in task_defs[40025]["rewards"]
+                            if item_id == 20038)
+    failures += not step(
+        "the daily task row 40025 claims and pays its xml/task reward once",
+        claim_130["status"] == 4 and claim_130["trailing"] == 0
+        and claim_130["rewards"] and claim_130["task_id"] == 40025
+        and bag_after_130.get(20038, 0)
+        == bag_before_130.get(20038, 0) + want_130_activity
+        and wallet_after_130["badge"] == wallet_before_130["badge"] + 3000
+        and wallet_after_130["coin"] == wallet_before_130["coin"],
+        f"claim={claim_130} activity={bag_before_130.get(20038, 0)}->"
+        f"{bag_after_130.get(20038, 0)} badge={wallet_before_130['badge']}->"
+        f"{wallet_after_130['badge']} coin={wallet_before_130['coin']}->"
+        f"{wallet_after_130['coin']}")
+
+    # tvcard (0x1FA / activatys 506): info carries 4 turned=0 cards + one diamond
+    # cost; select returns the refreshed 4-card list + the revealed card and pays
+    # its coin reward. Bad indices answer status != 1 with count 0.
+    tinfo = tvcard_info(client)
+    snap_card_pre = role_snapshot(client)
+    client.pushes.clear()
+    tselect = tvcard_select(client, 1)
+    snap_card_post = role_snapshot(client)
+    _ = currency_pushes(client)
+    card_coin_push = next((Reader(p.payload).u64() for p in client.pushes
+                           if p.cmd == 0x277D), None)
+    tbad = tvcard_select(client, 4)
+    failures += not step(
+        "tvcard info/select answer PM_TvCard_Info + PM_RewardInfo and pay the selected card",
+        tinfo["id"] == 0x1FA and len(tinfo["cards"]) == 4
+        and all(c["turned"] == 0 and c["reward"]["coin"] == [1000, 2000, 3000, 5000][i]
+                and c["reward"]["items"] == [] and c["reward"]["gers"] == []
+                for i, c in enumerate(tinfo["cards"]))
+        and len(tinfo["costs"]) == 1 and tinfo["costs"][0]["gold"] == 50
+        and tselect["status"] == 1 and tselect["count"] == 4
+        and len(tselect["cards"]) == 4
+        and tselect["selected"]["reward"]["coin"] == 2000
+        and snap_card_post["coin"] == snap_card_pre["coin"] + 2000
+        and card_coin_push == snap_card_post["coin"]
+        and tbad["status"] == 2 and tbad["count"] == 0,
+        f"id={tinfo['id']} cards={[c['reward']['coin'] for c in tinfo['cards']]} "
+        f"cost={tinfo['costs']} select={tselect['status']}/{tselect['selected']} "
+        f"bad={tbad} coin={snap_card_pre['coin']}->{snap_card_post['coin']} "
+        f"push={card_coin_push}")
 
     helpers.close()
     client.close()

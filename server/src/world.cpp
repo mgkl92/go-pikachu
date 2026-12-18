@@ -150,6 +150,22 @@ uint32_t LocalDayEnd(int64_t now) {
   return static_cast<uint32_t>(std::mktime(&local));
 }
 
+// Unix seconds of local midnight that starts the day containing `now`.
+uint32_t LocalDayStart(int64_t now) {
+  const std::time_t seconds = static_cast<std::time_t>(now);
+  std::tm local{};
+#if defined(_WIN32)
+  localtime_s(&local, &seconds);
+#else
+  localtime_r(&seconds, &local);
+#endif
+  local.tm_hour = 0;
+  local.tm_min = 0;
+  local.tm_sec = 0;
+  local.tm_isdst = -1;
+  return static_cast<uint32_t>(std::mktime(&local));
+}
+
 // [start, end] of the local week that contains `now`: Monday 00:00:00 to Sunday
 // 23:59:59. This is the window cs_gerBook_timeLimitInfo (0x5AB6) hands out: the
 // client only offers its two 限时 sub-tabs while
@@ -869,6 +885,20 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(spent, condition.value)};
     }
+    case kTaskConditionCoinBuy: {
+      // 2012 = 招财 N 次: today's role_daily counter (kDailyCoinBuy).
+      const uint32_t buys = role.DailyCounterValue(today, kDailyCoinBuy);
+      const bool met = buys >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(buys, condition.value)};
+    }
+    case kTaskConditionActivityEnergy: {
+      // 130 = 在活动中心领取 N 次体力: today's claimed meal slots.
+      const uint32_t claims = role.DailyCounterValue(today, kDailyEnergyGetCount);
+      const bool met = claims >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(claims, condition.value)};
+    }
     case kTaskConditionNanmNoon:
     case kTaskConditionNanmNight: {
       // 3004/3003 = 挑战一次世界首领 inside the row's window. OnNanmFight already
@@ -1292,11 +1322,7 @@ bool World::ShouldAnswer(uint16_t cmd) {
   // Until a command's real reply layout is implemented, silence is the safer
   // answer: the shipped client builds its objects straight out of these replies
   // and several handlers crash on a mostly-zero payload.
-  //   cs_activity_get_list -> getShowArray->getOpeNum->getNowBuyLimit dereferences
-  //   the vip config object, which is null for our vip=0 role snapshot.
   switch (cmd) {
-    case 0x2E7D:  // cs_activity_get_list
-      return false;
     // cs_homeboss_info 0x3D55 is sent by PM_LayerHomeLandMain::onLoadingScene.
     // Its generated stub replies 0x3D56 with a zeroed body, and the client then
     // builds PM_NodeHomeBossBoss from a PM_HomeBossData whose card is null:
@@ -1494,6 +1520,18 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHistGetList: OnHistGetList(session, in, out); break;
     case kCmdRoleInfo: OnRoleInfo(session, in, out); break;
     case kCmdRoleBuyEnergy: OnRoleBuyEnergy(session, in, out); break;
+    case kCmdActivityGetList: OnActivityGetList(session, in, out); break;
+    case kCmdActivityInfo: OnActivityInfo(session, in, out); break;
+    case kCmdActivitySignEmperorInfo: OnActivitySignEmperorInfo(session, in, out); break;
+    case kCmdIdolkingInfo: OnIdolkingInfo(session, in, out); break;
+    case kCmdGerParkTime: OnGerParkTime(session, in, out); break;
+    case kCmdQuestionnaireInfo: OnQuestionnaireInfo(session, in, out); break;
+    case kCmdTvcardInfo: OnTvcardInfo(session, in, out); break;
+    case kCmdTvcardSelect: OnTvcardSelect(session, in, out); break;
+    case kCmdRoleBuyCoinValue: OnRoleBuyCoinValue(session, in, out); break;
+    case kCmdRoleMultiBuyEnergy: OnRoleMultiBuyEnergy(session, in, out); break;
+    case kCmdRoleGetEnergy: OnRoleGetEnergy(session, in, out); break;
+    case kCmdActivityEnergy: OnActivityEnergy(session, in, out); break;
     case kCmdGerInfo: OnGerInfo(session, in, out); break;
     case kCmdGerIntelligencePreview: OnGerIntelligencePreview(session, in, out); break;
     case kCmdGerUpIntelligence: OnGerUpIntelligence(session, in, out); break;
@@ -1752,7 +1790,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU16(0);                                      // 28 setDiscoveryBuyTimes
   out->WriteU16(0);                                      // 29 setPvpBuyTimes
   out->WriteU16(0);                                      // 30 setPlunderBuyTimes
-  out->WriteU16(0);                                      // 31 setCoinBuyTimes
+  out->WriteU16(role.coin_buy_times);                    // 31 setCoinBuyTimes
   out->WriteU8(0);                                       // 32 setWeiboCount
   out->WriteU32(0);                                      // 33 setNextPvpcvTime
   out->WriteU32(0);                                      // 34 setNextPlundercvTime
@@ -4717,6 +4755,342 @@ void World::OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out
   std::printf("[world] buy energy role=%lld count=%u cost=%u energy=%u times=%u\n",
               static_cast<long long>(role->id), count, cost, role->energy,
               role->energy_buy_times);
+}
+
+// B2 活动中心/日常: local stub handlers for the activity list/detail, 招财,
+// 活动中心 daily energy and the remaining small login pushes. They intentionally
+// model only what the shipped panels need to open and run the two daily loops;
+// PLAN_B excludes the remote/网页运营活动 service behind TK_MoneyEevntManager.
+
+void WriteTvCardInfo(SerBuffer* out, uint32_t coin, uint8_t turned_over = 0) {
+  out->WriteU8(turned_over);
+  WriteRewardInfo(out, coin, 0, 0, 0, 0, {});
+}
+
+void World::OnActivityGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // TK_MoneyEevntManager::getShowArray(true) iterates this fixed function-type
+  // order (0x1f6 招财, 0x1f5 体力泉水, 0x202 更多体力, 0x1fe 月卡, 0x1fa tvcard,
+  // 0x1fc 鞭炮, 0x1f9 等级赛, 0x1fd 抢购, 0x1ff VIP商店, 0x208 成长基金). The
+  // wire id is the same number as xml/activatys' `type` (501, 502, ...), and
+  // the two activityID->FunctionManager switches (getOpeNum/queryFunctionByType)
+  // expect those ids rather than xml/activity's 0..26 rows.
+  static constexpr uint32_t kOrder[10] = {
+      0x1F6, 0x1F5, 0x202, 0x1FE, 0x1FA, 0x1FC, 0x1F9, 0x1FD, 0x1FF, 0x208};
+  uint16_t count = 0;
+  for (uint32_t type : kOrder) {
+    if (catalog_->FindActivityItem(type) != nullptr) ++count;
+  }
+  out->WriteU16(count);
+  unsigned frame_index = 1;
+  for (uint32_t type : kOrder) {
+    const ActivityItemProto* item = catalog_->FindActivityItem(type);
+    if (item == nullptr) continue;
+    out->WriteU32(type);
+    char frame[32];
+    std::snprintf(frame, sizeof(frame), "btn_event_%03u.png", frame_index++);
+    // PM_(New)NodeConfigActivatyEntry::init reads the first string as a
+    // btn_2.plist frame name and the second as the label text. The built-in
+    // function entries ignore both, so keeping a valid frame + activatys name
+    // is safe for the config path too.
+    out->WriteString(frame);
+    out->WriteString(item->name);
+    out->WriteU16(1);  // activityType: 1 = 活动 (common tab)
+    out->WriteU8(0);   // opeNum: getShowArray recomputes it per function type
+    // isSpecial=1 keeps these rows in TK_MoneyEevntManager's event list (and
+    // feeds getOpeNum) without PM_ActivatyMainLayer creating a second config
+    // entry node for each built-in function type: the ten 招财/体力泉水/...
+    // entries already come from getShowArray's fixed FunctionManager loop, and
+    // duplicate isConfig rows would steal the initial selection and show the
+    // generic TK_LayerEventDetail instead of TK_LayerEventChangeCoin.
+    out->WriteU8(1);   // isSpecial: built-in function duplicates are inert
+  }
+  std::printf("[world] activity get_list rows=%u\n", static_cast<unsigned>(count));
+}
+
+void World::OnActivityInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  uint32_t activity_id = 0;
+  if (!in->ReadU32(&activity_id)) activity_id = 0;
+  // Shape read by TK_MoneyEevntManager::sc_activity_info: id, type, title,
+  // unitCount(+units), start, stop, typeValueCount(+values), u8, u8. The main
+  // party's own PM_(New)ActivatyMainLayer::sc_activity_info only consumes the
+  // leading u32 then creates the config detail window, so the zero-unit form
+  // satisfies both parsers.
+  out->WriteU32(activity_id);
+  out->WriteU8(0);
+  out->WriteString("");
+  out->WriteU16(0);  // units
+  out->WriteU32(0);  // startTime
+  out->WriteU32(0);  // stopTime
+  out->WriteU16(0);  // type values
+  out->WriteU8(0);
+  out->WriteU8(0);
+  std::printf("[world] activity info id=%u\n", activity_id);
+}
+
+void World::OnActivitySignEmperorInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // sc_activity_sign_emperor_info: isSign, signDay, isGetBox, isEmperor, name.
+  out->WriteU8(0);
+  out->WriteU8(0);
+  out->WriteU8(0);
+  out->WriteU8(0);
+  out->WriteString("");
+}
+
+void World::OnIdolkingInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // sc_idolking_info: u32 activity status, u16 row count, rows x u32.
+  out->WriteU32(0);
+  out->WriteU16(0);
+}
+
+void World::OnGerParkTime(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  uint8_t param = 0;
+  if (!in->ReadU8(&param)) param = 0;
+  out->WriteU8(param);
+  if (param != 2) return;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t start = LocalDayStart(now);
+  const uint32_t end = LocalDayStart(now) + kTvCardWindowSeconds;
+  out->WriteU32(start);
+  out->WriteU32(end);
+  out->WriteU16(1);  // unlockLevel
+}
+
+void World::OnQuestionnaireInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  uint32_t request = 0;
+  (void)in->ReadU32(&request);
+  // sc_questionnaire_info reads five u32; the fifth is the current id and 0
+  // means no questionnaire is open (faq_open_level=120 makes this unreachable
+  // in the current slice, but login still sends the request).
+  for (int i = 0; i < 5; ++i) out->WriteU32(0);
+}
+
+void World::OnTvcardInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t end_time =
+      static_cast<uint32_t>(now) + kTvCardWindowSeconds;
+  out->WriteU32(kTvCardActivityId);
+  out->WriteU32(end_time);
+  out->WriteU16(kTvCardCount);
+  for (uint16_t i = 0; i < kTvCardCount; ++i) {
+    WriteTvCardInfo(out, kTvCardCoinRewards[i], 0);
+  }
+  // One cost row: the diamond price of flipping a card.
+  out->WriteU16(1);
+  WriteRewardInfo(out, 0, 0, 0, kTvCardCostDiamond, 0, {});
+  std::printf("[world] tvcard info id=%u end=%u cards=%u\n", kTvCardActivityId, end_time,
+              static_cast<unsigned>(kTvCardCount));
+}
+
+void World::OnTvcardSelect(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t card_index = 0;
+  if (!in->ReadU8(&card_index)) card_index = 0xFF;
+  // sc_tvcard_select always reads status + u16 count; only status == 1 enters
+  // the card-list + selected-card parse.
+  if (card_index >= kTvCardCount) {
+    out->WriteU8(2);  // failure: the client formats "%d" + 0x1312ef1
+    out->WriteU16(0);
+    return;
+  }
+  Role* role = RoleOf(session);
+  uint32_t reward_coin = kTvCardCoinRewards[card_index];
+  out->WriteU8(1);
+  out->WriteU16(kTvCardCount);
+  for (uint16_t i = 0; i < kTvCardCount; ++i) {
+    WriteTvCardInfo(out, kTvCardCoinRewards[i], 0);
+  }
+  WriteTvCardInfo(out, reward_coin, 0);
+  if (role != nullptr) {
+    role->gold += reward_coin;
+    repository_->SaveRole(*role);
+    PushCurrency(session);
+  }
+  std::printf("[world] tvcard select role=%lld card=%u coin=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned>(card_index), reward_coin);
+}
+
+void World::OnRoleBuyCoinValue(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // sc_role_buy_coin_value: u32 BuyConinValue, u16 mutiBuyCoinTimes.
+  out->WriteU32(kCoinRecoveryValue);
+  out->WriteU16(kCoinMultiBuyTimes);
+}
+
+void World::OnRoleMultiBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t type = 0;
+  uint16_t count = 0;
+  if (!in->ReadU8(&type) || !in->ReadU16(&count) || count == 0) {
+    out->WriteU8(kMultiBuyRefused);
+    out->WriteU8(type);
+    return;
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kMultiBuyRefused);
+    out->WriteU8(type);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  if (type == 5) {
+    // 招财 (TK_RoleData::goBuyCoin): type 5 lifts the persisted coin_buy_times
+    // counter, charges the role_buyenergy coinbug ladder and pays 30000 金币
+    // per purchase.
+    const uint32_t limit = catalog_->CoinBuyMax(kCoinBuyVipLevel);
+    if (limit == 0 || static_cast<uint32_t>(role->coin_buy_times) + count > limit) {
+      out->WriteU8(kMultiBuyLimit);
+      out->WriteU8(type);
+      return;
+    }
+    uint64_t cost = 0;
+    for (uint16_t i = 0; i < count; ++i) {
+      const uint32_t price =
+          catalog_->CoinBuyPrice(static_cast<uint32_t>(role->coin_buy_times) + i);
+      if (price == 0) {
+        out->WriteU8(kMultiBuyLimit);
+        out->WriteU8(type);
+        return;
+      }
+      cost += price;
+    }
+    if (role->diamond < static_cast<int64_t>(cost)) {
+      out->WriteU8(kMultiBuyNoDiamond);
+      out->WriteU8(type);
+      return;
+    }
+    role->diamond -= static_cast<int64_t>(cost);
+    role->gold += static_cast<int64_t>(count) * kCoinRecoveryValue;
+    role->coin_buy_times = static_cast<uint16_t>(role->coin_buy_times + count);
+    role->AddDailyCounter(today, kDailySpendDiamond, static_cast<uint32_t>(cost));
+    role->AddDailyCounter(today, kDailyCoinBuy, count);
+    repository_->SaveRole(*role);
+    out->WriteU8(kMultiBuyOk);
+    out->WriteU8(type);
+    out->WriteU16(0);  // field1 (unused by the client for type 5)
+    out->WriteU16(role->coin_buy_times);
+    out->WriteU16(count);
+    for (uint16_t i = 0; i < count; ++i) {
+      out->WriteU32(kCoinRecoveryValue);
+      out->WriteU16(1);  // crit multiplier x1
+    }
+    PushCurrency(session);
+    PushTaskChange(session, {kTaskConditionCoinBuy, kTaskConditionSpendDiamond},
+                   /*boxes=*/false);
+    std::printf("[world] coin multi buy role=%lld count=%u cost=%llu times=%u gold=%lld\n",
+                static_cast<long long>(role->id), count,
+                static_cast<unsigned long long>(cost), role->coin_buy_times,
+                static_cast<long long>(role->gold));
+    return;
+  }
+  if (type == 1) {
+    // Energy multi-buy (PM_NodeBuyEnergyCost::onMutilBuyClick) shares the 0x279C
+    // frame; only its own fields matter and the client ignores the type-5 tail.
+    uint64_t cost = 0;
+    for (uint16_t i = 0; i < count; ++i) {
+      const uint32_t price = catalog_->EnergyBuyPrice(
+          static_cast<uint16_t>(role->energy_buy_times + i));
+      if (price == 0) {
+        out->WriteU8(kMultiBuyLimit);
+        out->WriteU8(type);
+        return;
+      }
+      cost += price;
+    }
+    if (role->diamond < static_cast<int64_t>(cost)) {
+      out->WriteU8(kMultiBuyNoDiamond);
+      out->WriteU8(type);
+      return;
+    }
+    role->diamond -= static_cast<int64_t>(cost);
+    role->AddDailyCounter(today, kDailySpendDiamond, static_cast<uint32_t>(cost));
+    role->AddDailyCounter(today, kDailyBuyEnergy, count);
+    role->energy_buy_times = static_cast<uint16_t>(role->energy_buy_times + count);
+    const uint32_t energy =
+        static_cast<uint32_t>(role->energy) + static_cast<uint32_t>(count) * kEnergyPerBuy;
+    role->energy = static_cast<uint16_t>(std::min<uint32_t>(energy, 65535));
+    repository_->SaveRole(*role);
+    out->WriteU8(kMultiBuyOk);
+    out->WriteU8(type);
+    out->WriteU16(role->energy);
+    out->WriteU16(role->coin_buy_times);
+    out->WriteU16(count);
+    for (uint16_t i = 0; i < count; ++i) {
+      out->WriteU32(kEnergyPerBuy);
+      out->WriteU16(1);
+    }
+    PushCurrency(session);
+    PushEnergy(session);
+    PushTaskChange(session, {kTaskConditionBuyEnergy, kTaskConditionSpendDiamond},
+                   /*boxes=*/false);
+    std::printf("[world] energy multi buy role=%lld count=%u cost=%llu energy=%u times=%u\n",
+                static_cast<long long>(role->id), count,
+                static_cast<unsigned long long>(cost), role->energy,
+                role->energy_buy_times);
+    return;
+  }
+  out->WriteU8(kMultiBuyRefused);
+  out->WriteU8(type);
+}
+
+void World::OnRoleGetEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t index = 0;
+  if (!in->ReadU8(&index)) index = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || index < 1 || index > 4) {
+    out->WriteU8(kGetEnergyRefused);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const uint32_t bit = 1u << (index - 1);
+  const uint32_t mask = role->DailyCounterValue(today, kDailyEnergyClaimedMask);
+  if ((mask & bit) != 0) {
+    out->WriteU8(kGetEnergyClaimed);  // already eaten today
+    return;
+  }
+  // AddDailyCounter is an additive delta, so pass just this slot's bit (it is
+  // clear on the branch above) instead of the accumulated mask.
+  role->AddDailyCounter(today, kDailyEnergyClaimedMask, bit);
+  role->AddDailyCounter(today, kDailyEnergyGetCount, 1);
+  const uint32_t energy = static_cast<uint32_t>(role->energy) + kEnergySlotEnergy;
+  role->energy = static_cast<uint16_t>(std::min<uint32_t>(energy, 65535));
+  repository_->SaveRole(*role);
+  out->WriteU8(kGetEnergyOk);
+  PushEnergy(session);
+  PushTaskChange(session, {kTaskConditionActivityEnergy}, /*boxes=*/false);
+  std::printf("[world] role get energy role=%lld slot=%u energy=%u mask=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(index), role->energy,
+              mask | bit);
+}
+
+void World::OnActivityEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const uint32_t start = LocalDayStart(now);
+  const uint32_t end = LocalDayEnd(now);
+  const uint32_t mask =
+      role == nullptr ? 0 : role->DailyCounterValue(today, kDailyEnergyClaimedMask);
+  out->WriteU16(4);
+  for (int i = 0; i < 4; ++i) {
+    out->WriteU32(start);
+    out->WriteU32(end);
+    out->WriteU8(static_cast<uint8_t>(kEnergySlotEnergy));
+    out->WriteU8((mask >> i & 1u) != 0 ? 2 : 0);
+  }
 }
 
 void World::OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out) {

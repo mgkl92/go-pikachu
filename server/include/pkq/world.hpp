@@ -42,6 +42,64 @@ inline constexpr uint16_t kCmdRoleInfo = 0x2775;
 // (TK_RoleData::sc_role_buy_energy @0x1e2fefc) is u8 status, then on non-zero a
 // u8 flag, and when both are 1 a u16 energy and a u16 buyTimes.
 inline constexpr uint16_t kCmdRoleBuyEnergy = 0x2779;
+// B2 活动中心/日常. Every request below is a local stub reply that keeps the
+// shipped activity/daily panels open without modelling remote operations:
+//   0x2E7D cs_activity_get_list -> 0x2E7E {u16 n, n x p_activity}
+//   0x2E86 cs_activity_info -> 0x2E87 {u32 id, u8 type, string title,
+//                                    u16 units, u32 start, u32 stop, u16 n,
+//                                    n x u32, u8, u8}
+//   0x2EA9 cs_activity_sign_emperor_info -> 0x2EAA {u8 isSign, u8 signDay,
+//                                    u8 isGetBox, u8 isEmperor, string name}
+//   0x4971 cs_idolking_info -> 0x4972 {u32 status, u16 n, n x u32}
+//   0x5A45 cs_gerPark_time -> 0x5A46: only u8 param == 2 reads the payload
+//                                    {u8 2, u32 start, u32 end, u16 unlockLevel}
+//   0x2649 cs_questionnaire_info -> 0x264A 5 x u32 (last = current id)
+//   0x3AFD cs_tvcard_info -> 0x3AFE {u32 id, u32 end, u16 cards, cards x
+//                                    (u8 turnedOver + PM_RewardInfo),
+//                                    u16 costs, costs x PM_RewardInfo}
+//   0x3B00 cs_tvcard_select -> 0x3B01 {u8 status, u16 cards, cards x
+//                                    PM_TvCard_Info, PM_TvCard_Info reward}
+//   0x2790 cs_role_buy_coin_value -> 0x2791 {u32 value, u16 multiTimes}
+//   0x279A cs_role_multi_buy_energy -> 0x279C {u8 status, u8 type, u16 field1,
+//                                    u16 coinBuyTimes, u16 n, n x (u32 value,
+//                                    u16 crit)}
+//   0x278E cs_role_get_energy -> 0x278F {u8 status}
+//   0x2EA7 cs_activity_energy -> 0x2EA8 {u16 n, n x (u32 start, u32 end,
+//                                    u8 energy, u8 isGet)}
+inline constexpr uint16_t kCmdActivityGetList = 0x2E7D;
+inline constexpr uint16_t kCmdActivityInfo = 0x2E86;
+inline constexpr uint16_t kCmdActivitySignEmperorInfo = 0x2EA9;
+inline constexpr uint16_t kCmdIdolkingInfo = 0x4971;
+inline constexpr uint16_t kCmdGerParkTime = 0x5A45;
+inline constexpr uint16_t kCmdQuestionnaireInfo = 0x2649;
+inline constexpr uint16_t kCmdTvcardInfo = 0x3AFD;
+inline constexpr uint16_t kCmdTvcardSelect = 0x3B00;
+inline constexpr uint16_t kCmdRoleBuyCoinValue = 0x2790;
+inline constexpr uint16_t kCmdRoleMultiBuyEnergy = 0x279A;
+inline constexpr uint16_t kCmdRoleGetEnergy = 0x278E;
+inline constexpr uint16_t kCmdActivityEnergy = 0x2EA7;
+// 招财 (0x1F6 / activatys 502): role_vip_config root `coinrecovery="30000"` and
+// the multi-buy count shown by TK_LayerEventChangeCoin.
+inline constexpr uint32_t kCoinRecoveryValue = 30000;
+inline constexpr uint16_t kCoinMultiBuyTimes = 10;
+inline constexpr uint32_t kCoinBuyVipLevel = 0;
+// 活动中心 four daily energy slots (0x2EA7/0x2EA8). Each slot pays 60 energy.
+inline constexpr uint32_t kEnergySlotEnergy = 60;
+// tvcard (0x1FA / activatys 506): four clickable cards, each a coin reward.
+inline constexpr uint32_t kTvCardActivityId = 0x1FA;
+inline constexpr uint16_t kTvCardCount = 4;
+inline constexpr uint32_t kTvCardCoinRewards[kTvCardCount] = {1000, 2000, 3000, 5000};
+inline constexpr uint32_t kTvCardCostDiamond = 50;
+inline constexpr uint32_t kTvCardWindowSeconds = 7 * 86400;
+// 0x279C multi-buy statuses (same meaning as 0x277A where they overlap).
+inline constexpr uint8_t kMultiBuyOk = 1;
+inline constexpr uint8_t kMultiBuyNoDiamond = 2;
+inline constexpr uint8_t kMultiBuyLimit = 3;
+inline constexpr uint8_t kMultiBuyRefused = 4;
+inline constexpr uint8_t kGetEnergyOk = 1;
+inline constexpr uint8_t kGetEnergyFull = 2;
+inline constexpr uint8_t kGetEnergyClaimed = 3;
+inline constexpr uint8_t kGetEnergyRefused = 4;
 inline constexpr uint16_t kCmdGerInfo = 0x28A1;
 inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
@@ -1079,6 +1137,12 @@ inline constexpr uint16_t kTaskConditionArenaFight = 2011;
 // 世界首领时段), see M16_TASK.md §4.
 inline constexpr uint16_t kTaskConditionBuyEnergy = 131;
 inline constexpr uint16_t kTaskConditionSpendDiamond = 145;
+// 2012 = 招财 N 次 (xml/task 20068-20076 and the four daily rows 40022/40036/
+// 40050/40068). 130 = 在活动中心领取 N 次体力 (40025/40039/40057/40077): the
+// four daily meal slots sit on role_daily keys 14..16, so a claimed slot bumps
+// both the bitmask and the day's claim count.
+inline constexpr uint16_t kTaskConditionCoinBuy = 2012;
+inline constexpr uint16_t kTaskConditionActivityEnergy = 130;
 // 3004 = 12:30-13:30 挑战一次世界首领 and 3003 = 20:00-21:00 挑战一次世界首领. These
 // are the only two 世界首领 daily families (xml/task 40019/40033/40047/40065 and
 // 40020/40034/40048/40066; 活跃度 20/20/15/10 + 500000 金币 each). Unlike the arena
@@ -1111,6 +1175,11 @@ inline constexpr uint32_t kDailyBoxFreeEquipItem = 10;
 inline constexpr uint32_t kDailyBoxFreeEquipDiamond = 11;
 inline constexpr uint32_t kDailyBoxFreeTrainerItem = 12;
 inline constexpr uint32_t kDailyBoxFreeTrainerDiamond = 13;
+// 招财 daily counter (2012) and the four 活动中心 energy slots: key 16 is a
+// bitmask (bit i = slot i claimed), key 15 counts claims for condition 130.
+inline constexpr uint32_t kDailyCoinBuy = 14;
+inline constexpr uint32_t kDailyEnergyGetCount = 15;
+inline constexpr uint32_t kDailyEnergyClaimedMask = 16;
 inline constexpr uint8_t kBoxFreeItemMax = 5;
 inline constexpr uint8_t kBoxFreeDiamondMax = 1;
 // `xml/shop/box` ids used by the gacha cards (24003 is remapped to 24100 by
@@ -1846,6 +1915,19 @@ class World {
   void OnHistGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // B2 活动中心/日常 local stub replies; see the command block above.
+  void OnActivityGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnActivityInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnActivitySignEmperorInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnIdolkingInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerParkTime(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnQuestionnaireInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTvcardInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTvcardSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleBuyCoinValue(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleMultiBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleGetEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnActivityEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 精灵资质预览: echoes the requested spirit uid and lists the attribute rows the
   // 资质 level grants (see M18_GROWTH.md §4.2).

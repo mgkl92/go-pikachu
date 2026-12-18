@@ -10,7 +10,22 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-18）**：**ARM64 清单 B1 扭蛋剩余三条已实现并通过 arm64 真机验收（schema 仍 v37）**：
+**最新（2026-12-19）**：**ARM64 清单 B2 活动中心 / 日常系统已实现并通过 arm64 真机验收（schema v38）**：
+`0x2E7D → 0x2E7E` 活动列表（固定 10 个 FunctionManager/`xml/activatys` id，`isSpecial=1`
+避免与内置 10 个函数入口重复建节点）、`0x2E86 → 0x2E87` 活动详情（回显 + 完整零值长帧）、
+`0x2EA9 → 0x2EAA` 帝王签到、`0x4971 → 0x4972` 偶像王、`0x5A45 → 0x5A46` 公园时间
+（仅 param 2 带时间）、`0x2649 → 0x264A` 问卷、tvcard `0x3AFD/0x3B00`、招财/领体力
+`0x2790/0x279A→0x279C/0x278E/0x2EA7` 全部落地；`role.coin_buy_times` 升 schema **v38**、
+快照字段 31，`role_daily` key 14/15/16 接任务条件 `2012` 招财 / `130` 活动中心领体力
+（含 `0x4E8C` / `0x2782` / 货币推送）。真机：主城 `活动 (418,466)` 默认开招财页，
+买 1 次 `0x279a in=3B -> out=14B` + 飘金币 30000、剩余 2/2→1/2；第 2 次后 0/2、第 3 次
+客户端弹 VIP 上限框；`(306,394)` 切体力泉水、鱼盘 `(130,1520)` 发 `0x278e in=1B ->
+out=1B` 鱼变鱼骨；冷启动后顶栏金币 `53.17百万→53.23百万`、体力 `120/120→180/120`、
+招财 `0/2` 与鱼骨均保持，无 SIGSEGV。截图 `artifacts/b2_*_20261219.png`（8 张）。
+基线 **vs 299 ×2 / pc 197**（含 B2 断言与 persistence phase 49 两条 + v37→v38 迁移）；
+下一刀 **B3 其余高命中桩对应原面板**。
+
+**上一轮（2026-12-18）**：**ARM64 清单 B1 扭蛋剩余三条已实现并通过 arm64 真机验收（schema 仍 v37）**：
 `cs_box_item 0x2EE1 → 0x2EE2`（单开礼盒）、`cs_box_item_multi 0x2EED → 0x2EEE`（一键开箱
 `count` 1..100 合并同类行）、`cs_box_shopboxdtl 0x2EF4 → 0x2EF5`（登录自动发，9 × u32 =
 下一个本地零点）已由 `src/world.cpp` 真 handler 应答；`xml/item` Type 24 无概率列，按 id 家族
@@ -653,13 +668,24 @@ PreReadString          0x1129074
 ## 5. 下一步（带判据）
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
-会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，B 区
-约 7–10 项未实现后必验（约 13–16 个会话）、C 区批 6 总回归（约 2 个会话）；总计常规约
-**35 个会话**。开工先看清单，纯服务端数值调整不占真机。**B1 扭蛋剩余三条已完成**
-（`0x2EE1/0x2EED/0x2EF4`，2026-12-18）；下一刀 = **B2 活动中心 / 日常系统**
-（`0x4971 cs_idolking_info`、`0x5A45 cs_gerPark_time`、`0x2E7D cs_activity_get_list`、
-`0x2EA9 cs_activity_sign_emperor_info`、`0x2649 cs_questionnaire_info`，先补协议断言
-再上原面板）。
+会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，
+B1/B2 已完成，B 区剩余约 5–8 项未实现后必验（约 11–14 个会话）、C 区批 6 总回归
+（约 2 个会话）；总计常规约 **33 个会话**。开工先看清单，纯服务端数值调整不占真机。
+**B2 活动中心 / 日常系统已完成**（`0x2E7D/0x2E86/0x2EA9/0x4971/0x5A45/0x2649` +
+tvcard + 招财/领体力，2026-12-19）；下一刀 = **B3 其余高命中桩对应原面板**
+（`0x2D51 cs_gather_get_list`、`0x608E cs_pkqBook_bit_flag`、`0x348B
+cs_race2_knockout_fighter`、`0x38A8 cs_trumpet_recent_list`、`0x4015
+cs_maintask_bit_flag`、`0x41A3 cs_trainerRear_info`，先按 `stub_report.py` 的实际命中
+面板补协议断言再上原面板）。
+
+**2026-12-19 B2 活动中心 / 日常系统已完成**：活动列表/详情/帝王签到/偶像王/公园时间/
+问卷 + tvcard 两帧 + 招财 `0x2790/0x279A→0x279C` + 活动中心领体力 `0x278E/0x2EA7`
+全部落地；`role.coin_buy_times` schema v38 + 快照字段 31，`role_daily` key 14/15/16 接
+任务条件 `2012`/`130`；真机从主城 `活动 (418,466)` 点通招财两次、第三次客户端弹 VIP
+上限提示，体力泉水鱼盘 `(130,1520)` 发 `0x278E` 变鱼骨，冷启动后金币/体力/次数/鱼骨
+均保持；`0x2E7E` 十行必须 `isSpecial=1`（否则内置 10 个函数入口会被 config 节点重复
+并抢占初始选中，招财页变空白通用详情页）；基线 **vs 299 ×2 / pc 197**，
+截图 `artifacts/b2_*_20261219.png`，规格并入 `ARM64_CHECKLIST.md` B2 / `M16_TASK.md` §4。
 
 **2026-12-18 B1 扭蛋剩余三条已完成**：`cs_box_item 0x2EE1` / `cs_box_item_multi 0x2EED`
 / `cs_box_shopboxdtl 0x2EF4` 加进 `HandleCommand`；开箱回包 = `u8 status, u16 n,
@@ -1714,7 +1740,33 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-18 B1 扭蛋切片 2，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-19 B2 活动中心/日常，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/catalog.hpp` / `src/catalog.cpp`（解析 `xml/activatys` 为
+`ActivityItemProto{type, need_level, name, activate_ccbi}` + `FindActivityItem`）、
+`include/pkq/frame.hpp`（0x279A→0x279C）、`include/pkq/domain.hpp` 无新字段但 schema
+升 **v38**：`src/repository.cpp` `role.coin_buy_times`（v37→v38 `ALTER TABLE`，两个
+role SELECT 尾列、SaveRole `?18`）、`include/pkq/world.hpp` 12 条命令常量 + 招财/
+体力/tvcard/任务常量 + `On*` 声明、`src/world.cpp` 12 个 handler + `LocalDayStart` +
+`EvaluateTask` 2012/130 + 快照字段 31 + 去掉 `ShouldAnswer` 的 0x2E7D 静默；
+`tools/vertical_slice.py` B2 步骤（299 条断言）、`tools/persistence_check.py` phase 49
+两条（SIGKILL 保持 + v37→v38 迁移）+ `SCHEMA_VERSION=38`；`tools/coords.json` 实测
+坐标；文档 `ARM64_CHECKLIST.md` / `HANDOFF_NEXT.md` / `NEXT_STEP.md` / `PLAN_B.md` /
+`M16_TASK.md` / `ECONOMY.md` / `M7_PERSISTENCE.md`；截图 `artifacts/b2_*_20261219.png`。
+schema **v38**（`data/pkq.db` 真机已迁移）。基线复跑 build / `--self-test` / ctest 1/1 /
+`vertical_slice` **299 ×2** / `persistence_check` **197** 全 `ALL CHECKS PASSED`。
+`data/pkq.db` 因真机验收被改动（备份 `/tmp/pkq_b2_before.db`）：role 1
+`coin_buy_times 0→2`、`gold 53176974→53236974`、`diamond 13782→13780`、
+`energy 120→180`；`role_daily(20261219)` key 2=2（消耗钻）、14=2（招财）、15=1、16=1
+（领体力槽 1）。12381 当前运行新 build（pid 4664，`--port 12381 --http-ports
+80,11010,12380 --advertise-ip 127.0.0.1 --db data/pkq.db`，日志
+`/tmp/pkq_b2_device.log`）；客户端冷启动 `M5 PASS (error get=0)` 两次，当前停在
+`TK_LayerEventRecoveryEnergy`；`build/libgame_fix28.so` 未动（md5
+`91bfbc53519fe128f5caaf21659719cc`）。日志关键行：`activity get_list rows=10` +
+`cmd=0x2e7d in=0B -> out=397B`、`tvcard info ids=506 ... cmd=0x3afd out=136B`、
+`coin multi buy role=1 count=1 cost=1 times=1/2 ... cmd=0x279a in=3B -> out=14B`、
+`role get energy role=1 slot=1 energy=180 mask=1 ... cmd=0x278e in=1B -> out=1B`。
+
+**上一轮（2026-12-18 B1 扭蛋切片 2，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/world.hpp`（三条命令常量、`kBoxItemType=24` / `kBoxCoin1000Id=21510`
 / `kBoxCoin1000Amount=1000` / `kBoxItemOpenMax=100` / `kBoxItemOk=1` / `kBoxItemRefused=2`、
 `OnBoxItem/OnBoxItemMulti/OpenBoxItems/OnBoxShopBoxDtl` 声明）、`src/world.cpp`

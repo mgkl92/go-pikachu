@@ -160,6 +160,9 @@ struct Role {
   // Refills bought with diamonds (role_buyenergy's `times` counter). Persisted so
   // the price curve does not restart on every login.
   uint16_t energy_buy_times = 0;
+  // 招财次数 (schema v38). Accumulates across days; the daily task counter
+  // mirrors today's portion under kDailyCoinBuy.
+  uint16_t coin_buy_times = 0;
   // Unix seconds the current energy interval started from (schema v2). The
   // offline regeneration divides the elapsed time by kEnergyRegenSeconds and
   // keeps the remainder here; 0 means "clock never ran" (legacy rows).

@@ -383,6 +383,53 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       for (const auto& [times, price] : rows) energy_buy_prices_[times] = price;
     }
   }
+  // 招财 (`<coinbug times="N" gold="P"/>` in the same role_buyenergy file):
+  // the table has 501 rows (times 0..500), each `gold` being the diamond cost of
+  // the N-th coin purchase of the day.
+  if (!energy_text.empty()) {
+    std::vector<std::pair<uint32_t, uint32_t>> rows;
+    for (const XmlRow& row : ParseXmlRows(energy_text, "coinbug")) {
+      rows.emplace_back(ToU32(row.Get("times")), ToU32(row.Get("gold")));
+    }
+    if (!rows.empty()) {
+      uint32_t max_times = 0;
+      for (const auto& [times, price] : rows) max_times = std::max(max_times, times);
+      coin_buy_prices_.assign(max_times + 1, 0);
+      for (const auto& [times, price] : rows) coin_buy_prices_[times] = price;
+    }
+  }
+
+  // VIP purchase allowances (`xml/role_vip_config`, 25 rows level 0..24).
+  const std::string vip_text = ReadFile(decoded_dir + "/xml/role_vip_config");
+  if (!vip_text.empty()) {
+    std::vector<std::pair<uint32_t, uint32_t>> rows;
+    for (const XmlRow& row : ParseXmlRows(vip_text, "vip")) {
+      rows.emplace_back(ToU32(row.Get("level")), ToU32(row.Get("coinbuymax")));
+    }
+    if (!rows.empty()) {
+      uint32_t max_level = 0;
+      for (const auto& [level, limit] : rows) max_level = std::max(max_level, level);
+      vip_coin_buy_max_.assign(max_level + 1, 0);
+      for (const auto& [level, limit] : rows) vip_coin_buy_max_[level] = limit;
+    }
+  }
+
+  // Activity centre config (`xml/activatys`, plain XML rather than a .xb):
+  // PM_ActivatyConfigure::init reads the root's `activatys` children and
+  // PM_NodeSubActivatyEntry::init keys the entry icon CCB by `type`. The server
+  // reuses the same `type` numbers as activityID on cs_activity_get_list.
+  {
+    const std::string activatys_text = ReadFile(decoded_dir + "/xml/activatys");
+    for (const XmlRow& row : ParseXmlRows(activatys_text, "activaty")) {
+      ActivityItemProto item;
+      item.type = ToU32(row.Get("type"));
+      if (item.type == 0) continue;
+      item.need_level = ToU32(row.Get("level"));
+      if (const std::string* name = row.Get("name")) item.name = *name;
+      if (const std::string* ccbi = row.Get("activateccbi")) item.activate_ccbi = *ccbi;
+      activity_items_.push_back(std::move(item));
+    }
+  }
 
   // Shops: xml/shop/shop lists each page's GoodsIDs, xml/shop/goods holds the
   // price/currency/limit and the <Reward> rows of every goods. The client owns

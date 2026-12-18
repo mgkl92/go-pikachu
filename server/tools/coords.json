@@ -5,36 +5,109 @@
     "main_city": {
       "note": "PM_LayerCampaign after the loading scene.",
       "taps": {
-        "guild": [888, 1722],
-        "arena": [1000, 1722]
+        "guild": [
+          888,
+          1722
+        ],
+        "arena": [
+          1000,
+          1722
+        ],
+        "activity": [
+          418,
+          466
+        ]
       },
-      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half.",
-      "invalid": {"guild_alt": [[888, 1746], [905, 1747]]}
+      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19.",
+      "invalid": {
+        "guild_alt": [
+          [
+            888,
+            1746
+          ],
+          [
+            905,
+            1747
+          ]
+        ]
+      }
+    },
+    "activity_panel": {
+      "note": "PM_ActivatyMainLayer opened from 活动 (418,466); 招财 body is selected by default. Top row is a horizontal scroll of the 10 built-in FunctionManager entries and shows 5 at a time.",
+      "taps": {
+        "recovery_energy_entry": [
+          306,
+          394
+        ],
+        "zhaocai_buy_once": [
+          530,
+          2040
+        ],
+        "dismiss_limit_dialog": [
+          1023,
+          870
+        ]
+      },
+      "note_extra": "Verified 2026-12-19: tapping (306,394) switches the body to TK_LayerEventRecoveryEnergy; (530,2040) sends 0x279A; after the 2nd 招财 the client opens the VIP limit dialog itself and (1023,870) closes it."
+    },
+    "recovery_energy_panel": {
+      "note": "TK_LayerEventRecoveryEnergy body inside the 活动 panel (体力泉水 entry). Four meal dishes are clickable slot buttons mapped to cs_role_get_energy(1..4).",
+      "taps": {
+        "claim_slot1_fish": [
+          130,
+          1520
+        ]
+      },
+      "note_extra": "Verified 2026-12-19: tapping the fish plate sends 0x278E index 1 and turns the fish into bones after 0x278F status 1."
     },
     "guild_panel": {
       "note": "公会 panel after tapping 公会; noUnion=0 opens the lobby (公会大厅) directly.",
       "taps": {
-        "create_guild": [123, 395]
+        "create_guild": [
+          123,
+          395
+        ]
       }
     },
     "guild_create_dialog": {
       "note": "The dialog opened by 创建公会.",
       "taps": {
-        "name_box": [540, 1190],
-        "create_button": [470, 1400]
+        "name_box": [
+          540,
+          1190
+        ],
+        "create_button": [
+          470,
+          1400
+        ]
       }
     },
     "user_center_overlay": {
       "note": "The 用户中心 banner the SDK opens on top of the main city.",
       "taps": {
-        "close": [540, 1069]
+        "close": [
+          540,
+          1069
+        ]
       }
     }
   },
   "flow_guild_create": [
-    ["main_city", "guild"],
-    ["guild_panel", "create_guild"],
-    ["guild_create_dialog", "name_box"],
-    ["guild_create_dialog", "create_button"]
+    [
+      "main_city",
+      "guild"
+    ],
+    [
+      "guild_panel",
+      "create_guild"
+    ],
+    [
+      "guild_create_dialog",
+      "name_box"
+    ],
+    [
+      "guild_create_dialog",
+      "create_button"
+    ]
   ]
 }

@@ -182,6 +182,19 @@ struct DailySignMonthProto {
   uint32_t ger_type_id = 0;   // `gertypeid`
 };
 
+// One row of `xml/activatys` (plain XML: <activaty type="502" name="招财"
+// level="1" activateccbi="ccbfiles/obj_event_btn_4.ccbi"/>). The `type` doubles
+// as the FunctionManager id of the activity panel (501 = 0x1F5 体力泉水, 502 =
+// 0x1F6 招财, ...), which is what cs_activity_get_list (0x2E7E) carries in its
+// activityID field. `activateccbi` is the entry button CCB loaded by
+// PM_NodeSubActivatyEntry::init via PM_ActivatyConfigure::queryActivatyItemByType.
+struct ActivityItemProto {
+  uint32_t type = 0;
+  uint32_t need_level = 0;
+  std::string name;
+  std::string activate_ccbi;
+};
+
 // One row of `xml/ger_intelligence/ger_intelligence_level`: the 资质 (spirit
 // aptitude) curve. `exp` is a *cumulative* threshold, not a per-level delta:
 // PM_NodeGerIntelligence::onResetWnd @0x1b40d2c draws the bar as
@@ -561,6 +574,21 @@ class Catalog {
     return times < energy_buy_prices_.size() ? energy_buy_prices_[times] : 0;
   }
   [[nodiscard]] size_t energy_buy_prices() const { return energy_buy_prices_.size(); }
+  // 招财 (xml/role_buyenergy `<coinbug times="N" gold="P"/>`): diamond price of
+  // the N-th coin purchase of the day, and the role_vip_config `coinbuymax`
+  // allowance per VIP level.
+  [[nodiscard]] uint32_t CoinBuyPrice(uint32_t times) const {
+    return times < coin_buy_prices_.size() ? coin_buy_prices_[times] : 0;
+  }
+  [[nodiscard]] uint32_t CoinBuyMax(uint8_t vip_level) const {
+    return vip_level < vip_coin_buy_max_.size() ? vip_coin_buy_max_[vip_level] : 0;
+  }
+  [[nodiscard]] const ActivityItemProto* FindActivityItem(uint32_t type) const {
+    for (const ActivityItemProto& row : activity_items_) {
+      if (row.type == type) return &row;
+    }
+    return nullptr;
+  }
   [[nodiscard]] size_t ger_count() const { return gers_.size(); }
 
   // 图鉴收藏 (`cs_gather_manual_info` 0x2D59 / `cs_gather_manual_info_for_tag`
@@ -779,6 +807,9 @@ class Catalog {
   std::unordered_map<uint16_t, const HandbookRowProto*> handbook_base_rows_;
   std::unordered_map<uint32_t, ChapterRewardProto> chapter_rewards_;
   std::vector<uint32_t> energy_buy_prices_;
+  std::vector<uint32_t> coin_buy_prices_;
+  std::vector<uint32_t> vip_coin_buy_max_;
+  std::vector<ActivityItemProto> activity_items_;
   // index = level - 1, so [0] is level 1.
   std::vector<GerIntelligenceLevelProto> intelligence_levels_;
   std::unordered_map<uint32_t, uint32_t> intelligence_item_exp_;

@@ -301,10 +301,51 @@
     截图 `artifacts/b1_bag_box_20261218.png`、`b1_box_single_popup_20261218.png`、
     `b1_box_multi_popup_20261218.png`、`b1_egg_panel_20261218.png`；基线 **vs 293 ×2 / pc 194**，
     规格 `M27_GACHA.md` §2.6/§2.7/§4.4/§6。
-- [ ] **B2 活动中心 / 日常系统**：`0x4971 cs_idolking_info`、
-  `0x5A45 cs_gerPark_time`、`0x2E7D cs_activity_get_list`、
-  `0x2EA9 cs_activity_sign_emperor_info`、`0x2649 cs_questionnaire_info`，
-  接日常条件 `2012` 招财 / `130` 活动中心领体力。
+- [x] **B2 活动中心 / 日常系统**（2026-12-19 协议/持久化断言 + arm64 真机原面板验收通过，schema **v38**）
+  - 协议：`0x2E7D → 0x2E7E` = `u16 n, n×{u32 activityID, string frame, string name,
+    u16 activityType, u8 opeNum, u8 isSpecial}`（固定 10 个 FunctionManager id
+    `0x1F6/0x1F5/0x202/0x1FE/0x1FA/0x1FC/0x1F9/0x1FD/0x1FF/0x208`，即 xml/activatys
+    的 502/501/514/510/506/508/505/509/511/520；frame=`btn_event_001..010.png`，
+    `activityType=1`，`opeNum=0`，**`isSpecial=1`** 让行留在 eventList 供 `getOpeNum`
+    使用，但不再让 `PM_ActivatyMainLayer` 为内置函数重复建 config 入口节点）；
+    `0x2E86 → 0x2E87` = 回显 id + 完整零值长帧（`u8 type, string, u16 unitCount,
+    u32 start, u32 stop, u16 valueCount, u8, u8`）；`0x2EA9 → 0x2EAA` = `u8 isSign,
+    u8 signDay, u8 isGetBox, u8 isEmperor, string emperorName`；`0x4971 → 0x4972` =
+    `u32 status, u16 n`；`0x5A45 → 0x5A46` = 回显 1B，仅 `param==2` 追加
+    `u32 startTime, u32 endTime, u16 unlockLevel`；`0x2649 → 0x264A` = 5×u32 0。
+  - tvcard（`0x1FA`）：`0x3AFD → 0x3AFE` = `u32 activityID, u32 endTime, u16 nCards,
+    nCards×(u8 isTurnOver + PM_RewardInfo), u16 nCosts, nCosts×PM_RewardInfo`；
+    `0x3B00 → 0x3B01` = `u8 status + u16 cardCount` + 四张卡 + 选中卡；服务端给 4 档
+    金币卡（1000/2000/3000/5000）、1 行 50 钻消耗、7 天窗口，选中即发奖 + `0x277D`，
+    坏下标回 `status=2, count=0`。
+  - 日常口径：`0x2790 → 0x2791` `{u32 BuyConinValue=30000, u16 mutiBuyCoinTimes=10}`；
+    `0x279A → 0x279C`（`ResponseCommandFor` 补映射）`u8 status, u8 type, u16 field1,
+    u16 coinBuyTimes, u16 n, n×(u32 value, u16 crit)`，`type=5` 招财（写 `coinBuyTimes`，
+    vip0 `coinbuymax=2`，`coinbug` 阶梯 1 钻/次，第三次 status 3）、`type=1` 体力多买；
+    `0x278E → 0x278F` `{u8 status}`（1 成功 / 2 满 / 3 已领 / 4 非法）；
+    `0x2EA7 → 0x2EA8` `u16 n` + 4×`{u32 startTime, u32 enTime, u8 energy=60, u8 isGet}`
+    （当天 00:00–24:00，领过 `isGet=2`）。
+  - 落库与任务：schema **v38** `role.coin_buy_times`，快照字段 31 `setCoinBuyTimes`；
+    `role_daily` key 14 招财次数 / 15 领体力次数 / 16 领体力槽位位图；条件 `2012`
+    读 key 14（日常 40022/40036/40050/40068 与成就 20068–20076），条件 `130` 读
+    key 15（日常 40025/40039/40057/40077）；招财推 `0x4E8C` + `0x277D/0x277F`，
+    领体力推 `0x2782` + `0x4E8C`。顺手修 `OnRoleGetEnergy` 位图误用
+    `AddDailyCounter(mask|bit)`（加法 delta 会被重复累加，改为只加单个 bit）。
+  - 真机证据（arm64 AVD）：主城 `活动 (418,466)` 打开 `PM_ActivatyMainLayer` 默认
+    `TK_LayerEventChangeCoin` 招财页；`招财一次 (530,2040)` 发
+    `0x279a in=3B -> out=14B` + pre-push `0x277d/0x277f/0x27c3/0x4e8c(77B)`，
+    飘「招财成功，获得了金币30000。」，剩余次数 2/2→1/2；第二次买后 0/2，第三次
+    客户端直接弹 VIP 次数上限对话框（无新请求），`(1023,870)` 关闭；点顶部第二个
+    入口 `(306,394)` 打开 `TK_LayerEventRecoveryEnergy`（休息中+四道菜），点鱼盘
+    `(130,1520)` 发 `0x278e in=1B -> out=1B` + `0x2782(6B)` + `0x4e8c(41B)`，鱼变
+    鱼骨；冷启动后主城顶栏金币 `53.17百万→53.23百万`、体力 `120/120→180/120`、
+    招财页仍 `0/2` 且红字提示、体力页鱼骨仍在；`logcat` 无 SIGSEGV。
+    截图 `artifacts/b2_activity_zhaocai_20261219.png`、`b2_zhaocai_buy1_20261219.png`、
+    `b2_zhaocai_limit_20261219.png`、`b2_energy_panel_20261219.png`、
+    `b2_energy_claimed_20261219.png`、`b2_after_restart_main_20261219.png`、
+    `b2_zhaocai_after_restart_20261219.png`、`b2_energy_after_restart_20261219.png`；
+    基线 **vs 299 ×2 / pc 197**。注：领体力与买体力/好友体力一致可溢出 120 挂机上限
+    （status 2 保留）。
 - [ ] **B3 其余高命中桩对应的原面板**：`0x2D51 cs_gather_get_list`、
   `0x608E cs_pkqBook_bit_flag`、`0x348B cs_race2_knockout_fighter`、
   `0x38A8 cs_trumpet_recent_list`、`0x4015 cs_maintask_bit_flag`、

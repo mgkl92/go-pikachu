@@ -171,3 +171,13 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 - 任何新表/新列，**同一提交里**必须有：迁移步骤 + 断言 + 文档表格的一行。
 - 断言只认“重启后仍成立”的事实，不认内存状态。
 - 不再用“删库重来”当迁移方案。
+
+## 迁移记录（最近，2026-12-19）
+
+- **schema v38**：`role` 新增 `coin_buy_times INTEGER NOT NULL DEFAULT 0`
+  （v37→v38 单条 `ALTER TABLE`；`role` 两条 SELECT 尾部追加列、`SaveRole` 绑定
+  `?18`；v1 旧库顺序迁移到 38）。`persistence_check.py` `SCHEMA_VERSION = 38`，
+  phase 49 断言：招财 1 次 + 活动中心领 slot1 → SIGKILL → 重启后
+  `coin_buy_times=1`（快照字段 31 一致）、金币/体力、`role_daily` key 14/15/16、
+  再领 slot2 成功/slot1 返回 3；另起一份 v37 库（去掉该列、`user_version=37`）
+  启动后 `user_version=38`、`coin_buy_times=0`、role 行保留。
