@@ -724,7 +724,17 @@ M8 的协议全部实现并有断言，但这台客户端（`fix28` = `fix12` + 
   进入自己的双副本层（`cs_battle_info(1,1002)`）。服务端重启 + 冷启动后仍保持；恢复验收
   前 db 后章节岛显示第5/6章 24/24、第7章 0/30、第8章未解放。截图见
   `artifacts/a5_*_20261218.png`，日志见 `NEXT_STEP.md` 2026-12-18 A5 条目。
-- **仍假的部分**：主城冒险入口仍不可点（A7，当前靠 `tools/frida_open_chapter.py`
-  辅助直开章节岛）；图鉴入口/宝典推送见 A8/A9；`cs_battle_get_boss_reward_info`
-  （0x27F3）仍无调用点；章节扫荡、星级宝箱、Boss 宝箱与下一章解锁已由 2026-12-17/18
-  A2/A3/A4/A5 真机验收补齐（见 `ARM64_CHECKLIST.md` 与 `NEXT_STEP.md`）。
+- **主城「冒险」原入口（2026-12-18 A7）**：`PM_AbsolvedInterface::allowShow` 恢复原版
+  返回 true（`patch_client_loading.py` 删掉旧的 `allowShow->false` 补丁），
+  `PM_LayerCommand::initFunctions` 的 `bindEntry2Target(303, +0x1d8)` 真正调用
+  `createEntryDialog`，主城底栏中间挂上 `PM_AbsolvedEntranceWnd`（`obj_function_entrance1_1/2.ccbi`）。
+  真机冷启动（`M5 PASS`）后原按钮 `(540,2119)` 出现：点击直接打开原
+  `PM_LayerAbsolvedIland` → 点第7章 `(540,488)` 发 `cs_battle_info` 进入原
+  `PM_LayerDungeonUnit`（绿毛虫等 30 节点）→ 点首个副本打开原
+  `PM_LayerDoungenDetail`（推荐等级16/消耗体力1/挑战扫荡决斗），可逐级返回主城，
+  DB 未改动。截图 `artifacts/a7_*_20261218.png`；日志见 `NEXT_STEP.md` 2026-12-18 A7
+  条目。`tools/frida_open_chapter.py` 仅作为后续调试辅助。
+- **仍假的部分**：图鉴入口/宝典推送见 A8/A9；`cs_battle_get_boss_reward_info`
+  （0x27F3）仍无调用点；章节扫荡、星级宝箱、Boss 宝箱、下一章解锁与主城冒险入口已由
+  2026-12-17/18 A2/A3/A4/A5/A7 真机验收补齐（见 `ARM64_CHECKLIST.md` 与
+  `NEXT_STEP.md`）。

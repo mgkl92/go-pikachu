@@ -154,9 +154,28 @@
 
 ### A2 入口 / 图鉴 / 宝典
 
-- [ ] **A7 主城「冒险」原入口**
-  - 当前 type 303 节点为空 + fix28 隐藏，靠 `tools/frida_open_chapter.py` 直开
-    `PM_LayerAbsolvedIland`；需把原入口修通后从主城点击确认章节岛 → 副本链。
+- [x] **A7 主城「冒险」原入口**：不再隐藏 `PM_AbsolvedEntranceWnd`，原按钮直接进章节岛（2026-12-18 真机验收）
+  - 根因：`fix28` 把 `PM_AbsolvedInterface::allowShow` 补成返回 `false`，于是
+    `PM_LayerCommand::initFunctions` 的 `bindEntry2Target(303, +0x1d8)` 跳过
+    `createEntryDialog`，主城底栏中间只剩 `size 0` 空节点。恢复原版 `allowShow=true`
+    后，`PM_AbsolvedEntranceWnd` 的 CCB 按钮（`ccbfiles/obj_function_entrance1_1.ccbi`
+    + `_2.ccbi`，带人物图标）挂到 `(540,2119)` 并正常响应点击。
+  - 工具改动：`tools/patch_client_loading.py` 删除 `allowShow->false` 补丁（其余
+    `setRoleHeadFrame` / CAS / `--m6` / `--m6b` / `--m10` 不变）；重新生成
+    `build/libgame_fix28.so`（md5 `f127602273adbec7dfbd5a871069a338`）；`m5_launch.sh`
+    冷启动 `M5 PASS (error get=0)`。`frida_open_chapter.py` 仅保留作辅助直开。
+  - 真机路径（无 frida 注入面板）：冷启动主城底栏出现「冒险」按钮
+    `PM_AbsolvedEntranceWnd (540,2119)` → 真实点击打开原 `PM_LayerAbsolvedIland`
+    （第5/6章 24/24、第7章 0/30、第8章尚未解放，`0x27d9 out=124B` 来自登录）→
+    点第7章节点 `(540,488)` 发 `0x27db in=3B out=80B` 进入原 `PM_LayerDungeonUnit`
+    （绿毛虫等 30 个节点，0/30）→ 点首个副本 `(268,1821)` 打开原
+    `PM_LayerDoungenDetail`（绿毛虫、推荐等级16、消耗体力1、挑战/扫荡/决斗）→ 关闭
+    `(988,770)` → 返回箭头 `(1003,390)` 回章节岛 → 章节岛返回 `(116,325)` 回主城。
+    全程无 SIGSEGV/SIGABRT，DB 未改动（`highest_stage=6`、27 条 3 星记录不变）。
+  - 证据截图：`artifacts/a7_main_entry_20261218.png`、
+    `a7_chapter_island_20261218.png`、`a7_chapter7_dungeons_20261218.png`、
+    `a7_dungeon_detail_20261218.png`、`a7_returned_main_20261218.png`；日志见
+    `NEXT_STEP.md` 2026-12-18 A7 条目。
 - [ ] **A8 图鉴面板入口与刷新**
   - 当前 `PM_LayerPokedex::create` 只有战役层会调，主城进不去；`0x2D54/0x2D59`
     只在加载时发。

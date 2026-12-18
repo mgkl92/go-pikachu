@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Open the client's own 冒险 chapter map (PM_LayerAbsolvedIland) on a live run.
 
-The 冒险 button is an empty node in this client and fix28 hides the optional
-entrance dialog (`PM_AbsolvedInterface::allowShow` is patched to false), so the
-chapter UI is unreachable by tapping. The original interfaces are still built:
+This is a test helper only; the real main-city 冒险 entry is restored by leaving
+`PM_AbsolvedInterface::allowShow` true (fix28 and later). It lets tests jump
+directly to the chapter island without walking the main city. The original
+interfaces are still built:
 `PM_FunctionManager::init` inserts `PM_AbsolvedInterface` under type 303, and
 `PM_AbsolvedInterface::createFunctionDialog @0x1187770` builds the layer from
 the already-loaded `sc_battle_progress` data.

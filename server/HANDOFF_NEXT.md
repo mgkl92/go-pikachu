@@ -10,7 +10,17 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-18）**：**ARM64 清单 A5 下一章解锁/切页真机验收已过**
+**最新（2026-12-18）**：**ARM64 清单 A7 主城「冒险」原入口真机验收已过**
+（`M8_DUNGEONS.md`）：根因是 `fix28` 把 `PM_AbsolvedInterface::allowShow` 补成
+`false`，`PM_LayerCommand::initFunctions` 的 `bindEntry2Target(303, +0x1d8)` 因而
+跳过 `PM_AbsolvedEntranceWnd`，底栏中间只剩空节点。`tools/patch_client_loading.py`
+删掉该补丁并重新生成 `build/libgame_fix28.so`（其余补丁不变）；真机冷启动
+`M5 PASS` 后主城底栏中间出现真实「冒险」按钮 `(540,2119)`，点击直接打开原
+`PM_LayerAbsolvedIland`，点第7章发 `0x27db` 进入原 `PM_LayerDungeonUnit`（30 个
+副本节点）→ 点首个副本打开原 `PM_LayerDoungenDetail`，并可逐级返回主城；无 frida
+注入面板，DB 未改动。A8/A9 待做。
+
+**上一轮（2026-12-18）**：**ARM64 清单 A5 下一章解锁/切页真机验收已过**
 （`M8_DUNGEONS.md`）：`sc_battle_progress` 改为**每页一行 frontier**
 `{u8 type, u16 dungeonId, u16 chapterId, u16 dungeonCount}` + 末尾 `u8` 页提示
 （`1/2` 强制普通/群岛页，服务端发 `0` 保持当前页签）；旧实现每章一行且下一章
@@ -21,8 +31,7 @@
 层（`cs_battle_info(1,1002)`）。服务端重启 + 冷启动后保持；恢复验收前 db 后章节岛
 显示第5/6章 `24/24`、第7章 `0/30`、第8章尚未解放。`vertical_slice` 新增
 `battle_progress` 尾字节消费与换章断言、`persistence_check` 新增 frontier 跨重启断言；
-基线升为 **vs 272 ×2 / pc 184**。A7–A9 待做（A5 真机仍用 `frida_open_chapter.py`
-辅助直开原章节岛）。
+基线升为 **vs 272 ×2 / pc 184**。
 
 **上一轮（2026-12-17）**：**A6 真战斗动作流/伤害排名真机验收已过**
 （`M8_DUNGEONS.md`）：`WriteStructDatas` 改为 2 个单位 + 按 `BattleResult.log`
@@ -582,8 +591,15 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1–A6 已完成（2026-12-17/18）**，下一刀 = **A7 主城「冒险」原入口**
-（`ARM64_CHECKLIST.md` A1 副本/战斗链；A8 图鉴入口、A9 宝典推送顺次）。
+调整不占真机。**A1–A7 已完成（2026-12-17/18）**，下一刀 = **A8 图鉴面板入口与刷新**
+（`ARM64_CHECKLIST.md` A1 副本/战斗链；A9 宝典推送顺次）。
+
+**2026-12-18 A7 主城「冒险」原入口真机闭环收尾**：`patch_client_loading.py` 不再把
+`PM_AbsolvedInterface::allowShow` 打成 0，重新生成 `libgame_fix28.so`；主城底栏
+`PM_AbsolvedEntranceWnd (540,2119)` 真实可点，直接进入原 `PM_LayerAbsolvedIland`
+→ 第7章 `cs_battle_info` → 原 `PM_LayerDungeonUnit` → 原 `PM_LayerDoungenDetail`，
+可返回主城，全程无 frida 注入面板/无 DB 改动；基线保持 **vs 272 ×2 / pc 184**。
+截图 `artifacts/a7_*_20261218.png`，日志见 `NEXT_STEP.md`。
 
 **2026-12-18 A5 下一章解锁/切页真机闭环收尾**：`sc_battle_progress` 改每页一行
 frontier + 尾部 `u8` 页提示，奖励列表独立聚合；真机从原副本界面打通 30001/30002，
@@ -1176,8 +1192,13 @@ schema **v22**（`task` 表只存已领的行）。
 
 > **2026-12-17 更新**：`cs_battle_info` 的 u16 实为章节 id（见 §5 与 `M8_DUNGEONS.md`）；
 > 用 `tools/frida_open_chapter.py` 直开原章节地图后，`PM_LayerDungeonUnit` → 决斗的
-> 真战斗与胜利结算已在原生 arm64 走通；`冒险` 死按钮本身未改（fix28 的 `allowShow=false`
-> 隐藏了 entrance dialog）。
+> 真战斗与胜利结算已在原生 arm64 走通。
+>
+> **2026-12-18 更新（A7 已修）**：上面的「死按钮」根因不是 CCB 缺失，而是 fix28 把
+> `PM_AbsolvedInterface::allowShow` 补成 `false`，导致 `bindEntry2Target(303, +0x1d8)`
+> 不调用 `createEntryDialog`。`patch_client_loading.py` 删除该补丁并重生成
+> `libgame_fix28.so` 后，`PM_AbsolvedEntranceWnd` 正常挂到主城底栏 `(540,2119)`，
+> 原入口可直接进入章节岛 → 副本层 → 详情。
 
 另外两条相关的实测：`functions.xml` 里 type 303 的注释就是「开放等级关系新手引导
 触发…需要修改 tutorial.xml 的阶段12」，而 `tutorial.xml` 的 id=2 正是
@@ -1588,16 +1609,23 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-18 A5 下一章解锁/切页真机验收，代码改动 `src/world.cpp` +
-`tools/vertical_slice.py` + `tools/persistence_check.py` + 文档）**：
-12381 服务端已用当前 build 重启；客户端冷启动后已在主城（`frida_open_chapter.py
---close` 收尾）。验收用临时数据已恢复：`data/pkq.db` 与验收前备份
-`/tmp/pkq_a5_backup.db` 一致（sha256 `0588fb19...afa0`），role 1 `vsh11106`
-`highest_stage=6` / energy 120 / gold 3124789 / diamond 8982 / badge 1920，
-`dungeon_clear` 27 行全 3 星、`chapter_reward(1,1001,claimed=1,boss_claimed=1)`；
-schema **v35**。AVD 当前以无头模式运行
-（`qemu-system-aarch64-headless -avd pkq -gpu swiftshader_indirect -no-window ...`，
+**本轮（2026-12-18 A7 主城「冒险」原入口真机验收，代码改动
+`tools/patch_client_loading.py` + `tools/m5_launch.sh` + `tools/frida_open_chapter.py` +
+文档）**：重新生成 `build/libgame_fix28.so`（md5 `f127602273adbec7dfbd5a871069a338`，
+不再 patch `allowShow`）并已推到设备；12381 服务端当前 build 运行中；客户端冷启动
+`M5 PASS (error get=0)` 后停在主城，底栏「冒险」`(540,2119)` 可点。`data/pkq.db`
+未改动：role 1 `vsh11106` `highest_stage=6` / energy 120 / gold 3124789 /
+diamond 8982 / badge 1920，`dungeon_clear` 27 行全 3 星、
+`chapter_reward(1,1001,claimed=1,boss_claimed=1)`；schema **v35**。AVD 当前以无头
+模式运行（`qemu-system-aarch64-headless -avd pkq -gpu swiftshader_indirect -no-window ...`，
 日志 `/tmp/emu.log`）；重启前若卡住需清 `~/.android/avd/pkq.avd/*.lock`。
+
+**上一轮（2026-12-18 A5 下一章解锁/切页真机验收）**：
+服务端已用当前 build 重启；客户端冷启动后已在主城。验收用临时数据已恢复：
+`data/pkq.db` 与验收前备份 `/tmp/pkq_a5_backup.db` 一致
+（sha256 `0588fb19...afa0`），role 1 `vsh11106` `highest_stage=6` / energy 120 /
+gold 3124789 / diamond 8982 / badge 1920，`dungeon_clear` 27 行全 3 星、
+`chapter_reward(1,1001,claimed=1,boss_claimed=1)`；schema **v35**。
 
 **上一轮（2026-12-17 A6 真战斗动作流真机验收，代码提交 `45ee9a9`）**：
 12381 服务端已用当前 build 重启（数据见下）；客户端停在章节副本 30001 的
@@ -1629,7 +1657,8 @@ boss_claimed=1)` / `dungeon_attempt` 30001 day 20261217 used=3 reset=0 /
 
 - `m5_launch.sh` 只在服务端进程不存在（或处于 `PKQ_LOADING_SILENT`）时才重启，
   **改完服务端代码要先 `pkill -f "pkq-server --port 12381"`**，否则真机连的
-  还是旧二进制，会误判成“实现没生效”。
+  还是旧二进制，会误判成“实现没生效”。改客户端补丁后要删掉旧
+  `build/libgame_fix28.so` 重新生成，`m5_launch.sh` 会按 md5 自动推送到设备。
 - `frida_open_chapter.py` 把注入的 `PM_LayerAbsolvedIland` 挂在 scene z=100，
   而客户端自己的 `PM_LayerBossBoxDetail`（`onBossBoxClick`）只挂 z=2，所以详情
   面板会被岛层完全盖住（UI 树能看到、截图看不到）。验收时用 frida 调

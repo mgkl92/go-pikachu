@@ -1,8 +1,8 @@
 #!/bin/bash
-# One-command M5 launch: fix28 client (fix20 patches + --m6 --m6b --m10) + normal server + loading scene install.
+# One-command M5 launch: fix28 client (fix12 patches + --m6 --m6b --m10) + normal server + loading scene install.
 #
 # Verified path (HANDOFF_M5 0.5):
-#   fix20 (allowShow=0, setRoleHeadFrame=ret, lazyInit CAS)
+#   fix12 patches (setRoleHeadFrame=ret, lazyInit CAS) + allowShow left true for 冒险
 #   normal server (all framed replies enabled)
 #   Frida installs TK_SceneLoading with create(true)
 #

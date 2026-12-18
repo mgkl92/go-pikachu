@@ -10392,3 +10392,42 @@ item 20002=3、15618/15714/16623/16716 各 1、10313–10318 各 1、20072=10060
   + hint 0。
 - 基线复核：build / `--self-test` / ctest 全绿；`vertical_slice` **272 ×2**
   全 PASS；`persistence_check` **184** 全 PASS。
+
+
+## 2026-12-18 A7 主城「冒险」原入口真机闭环（ARM64 清单第 7 项）
+
+**结论**：主城底栏「冒险」原入口已恢复。根因是 fix28 为绕过早期 `spSkeleton_create(NULL)`
+把 `PM_AbsolvedInterface::allowShow` 补成 `false`，导致
+`PM_LayerCommand::initFunctions @0x13fe9f0` 的 `bindEntry2Target(303, +0x1d8)` 跳过
+`PM_AbsolvedEntranceWnd`，留下 size 0 空节点。删除该补丁并重建 `libgame_fix28.so` 后，
+主城真实出现「冒险」按钮，点击进入原 `PM_LayerAbsolvedIland` → 章节 → 原
+`PM_LayerDungeonUnit` → 原 `PM_LayerDoungenDetail`，无 frida 注入面板。
+
+**改动**：
+
+- `tools/patch_client_loading.py`：删除 `PM_AbsolvedInterface::allowShow @0x118762c`
+  的 `return false` 补丁（保留 `setRoleHeadFrame`、CAS、`--m6/--m6b/--m10`）；重建
+  `build/libgame_fix28.so`，与手动恢复原字节的测试镜像 md5 一致
+  `f127602273adbec7dfbd5a871069a338`。
+- `tools/m5_launch.sh` 头注释同步；`tools/frida_open_chapter.py` 标注仅测试辅助，
+  原入口已修复。
+
+**真机路径与证据**：
+
+1. `bash tools/m5_launch.sh` 冷启动（新 fix28 已在设备）：`M5 PASS (error get=0)`，
+   `TK_SceneMain::init loading time 0.775608`。
+2. 主城底栏 `PM_AbsolvedEntranceWnd tap=(540,2119)` 为真实按钮（截图
+   `artifacts/a7_main_entry_20261218.png`）；点击 `(540,2119)` 打开原
+   `PM_LayerAbsolvedIland`（第5章 24/24、第6章 24/24、第7章 0/30、第8章尚未解放；
+   `artifacts/a7_chapter_island_20261218.png`）。
+3. 点第7章节点 `(540,488)`：服务端 `0x27db in=3B -> out=80B`，原
+   `PM_LayerDungeonUnit` 显示第7章 30 个副本节点（绿毛虫等，0/30；
+   `artifacts/a7_chapter7_dungeons_20261218.png`）。
+4. 点首个副本 `(268,1821)` 打开原 `PM_LayerDoungenDetail`（绿毛虫、推荐等级16、
+   消耗体力1、每天剩余挑战次数30/30、挑战/扫荡/决斗；
+   `artifacts/a7_dungeon_detail_20261218.png`），点关闭 `(988,770)` → 副本层返回
+   `(1003,390)` 回章节岛 → 章节岛返回 `(116,325)` 回主城
+   （`artifacts/a7_returned_main_20261218.png`）。全程无 SIGSEGV/SIGABRT；DB 未改动
+   （role 1 `highest_stage=6`、27 条 3 星记录、gold 3124789）。
+5. 基线复核（无服务端代码改动）：build / `--self-test` / ctest 全绿；
+   `vertical_slice` **272 ×2** / `persistence_check` **184** 全 PASS。

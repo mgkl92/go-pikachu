@@ -4,30 +4,25 @@
 Base: build/libgame_fix12.so (already has the URL/server-address patches).
 Output: build/libgame_fix20.so (or any --out path).
 
-Three independent fixes, all discovered while driving TK_SceneLoading:
+Independent fixes, all discovered while driving TK_SceneLoading:
 
-1. `PM_AbsolvedInterface::allowShow` returns true, so the command layer builds an
-   entrance dialog whose Spine skeleton path is empty in our data snapshot and
-   `spSkeleton_create(NULL)` dereferences 0x38. Return false: that optional entry
-   is hidden, the rest of the main city is unaffected.
-
-2. `NSGameHelper::setRoleHeadFrame` looks the avatar frame up in dynamic table 82
+1. `NSGameHelper::setRoleHeadFrame` looks the avatar frame up in dynamic table 82
    (`PM_TableGetString(82, id-1000, "frame")`). The table is not populated by the
    captured loading replies, so `createSpriteFrame(NULL)` calls `strnlen(NULL)`.
    Return immediately: the role-info layer is still built, only the avatar frame
    is left empty.
 
-3. `--m6`: `PM_LayerAllResult::showHarm2` dereferences the enemy army's first
+2. `--m6`: `PM_LayerAllResult::showHarm2` dereferences the enemy army's first
    p_fighter, which the world-boss payload does not carry. Skip that optional
    chart; the result/reward screen still renders.
 
-4. `--m6b`: `TK_NodeNanMan::onResetWnd` only shows the fight panel (+0x208
+3. `--m6b`: `TK_NodeNanMan::onResetWnd` only shows the fight panel (+0x208
    挑战, +0x238 自动挑战) for state 3, but it runs once, when the layer is
    created, and never again when `sc_nanm_open` updates the state. Answering
    state 3 makes the panel skip onResetWnd entirely (raw CCB with a spinner),
    so the state-2 arm is redirected into the state-3 arm instead.
 
-5. `--m10`: the top bar renders 体力 as "%hd/%d" from `TK_RoleData+0xc4`
+4. `--m10`: the top bar renders 体力 as "%hd/%d" from `TK_RoleData+0xc4`
    (energy, sent by cs_role_info) and `+0x100` (energyMax). Only
    `sc_role_base_config` (0x27CB) writes `+0x100`, and the client both never
    sends `cs_role_base_config` (0x27CA) and does not dispatch 0x27CB when the
@@ -39,12 +34,16 @@ Three independent fixes, all discovered while driving TK_SceneLoading:
    a `b` never comes back, so the ctor returns before the vtable store and the
    next manager to run (`PM_GalacticaManager::C2`) segfaults at `blr x3`.
 
-6. `SocketClient::lazyInitThreadSemphore` has a check-then-set race: ~20 modules
+5. `SocketClient::lazyInitThreadSemphore` has a check-then-set race: ~20 modules
    call Send at once, every caller sees the "started" byte as 0 and creates another
    connect/recv thread. All recv threads read the same `[SocketClient+0x20]` fd, so
    they steal each other's bytes and the 200-reply loading burst desynchronises
    (`error get <huge>`). Replace the check with a load-acquire/store-exclusive CAS
    in an unused 4 KB code cave; exactly one caller creates the connection.
+
+`PM_AbsolvedInterface::allowShow` is intentionally left untouched (returns true)
+so PM_LayerCommand binds the real 冒险 entrance button (PM_AbsolvedEntranceWnd)
+to type 303; the old workaround that forced it false left a dead empty node.
 
 Usage:
   python3 tools/patch_client_loading.py --in build/libgame_fix12.so \
@@ -101,11 +100,12 @@ def main():
             f"{data[off:off + len(old)].hex(' ')}")
         data[off:off + len(new_bytes)] = new_bytes
 
-    # 1. PM_AbsolvedInterface::allowShow -> false
-    patch(0x118762C, "20008052c0035fd6", bytes.fromhex("00008052c0035fd6"),
-          "allowShow")
+    # Leave PM_AbsolvedInterface::allowShow returning true: PM_LayerCommand::initFunctions
+    # binds type 303 (冒险), bindEntry2Target calls createEntryDialog, and
+    # PM_AbsolvedEntranceWnd builds the real main-city button. The old
+    # allowShow->false workaround hid the button and left the 冒险 entry dead.
 
-    # 2. NSGameHelper::setRoleHeadFrame -> ret
+    # 1. NSGameHelper::setRoleHeadFrame -> ret
     patch(0x11421E8, "ffc301d1", bytes.fromhex("c0035fd6"), "setRoleHeadFrame")
 
     if args.m6:
