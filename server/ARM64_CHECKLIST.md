@@ -5,7 +5,7 @@
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
 > 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **287 ×2** /
-> `persistence_check` **192**；schema **v37**；最近提交为 2026-12-18 A10–A14 家园收尾 + 成熟归一化修复。
+> `persistence_check` **192**；schema **v37**；2026-12-18 A15–A16 真机验收完成，A 区 16 项全勾。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -267,9 +267,17 @@
     0x3a10/0x3a12 帧一致；截图 `artifacts/a15_dragon_panel.png`、
     `a15_dragon_rank.png`、`a15_dragon_plane_entry.png`、`a15_dragon_rules.png`。
   - 基线：build / self-test / ctest 1/1 / vs **287 ×2** / pc **192** 全绿（schema v37）。
-- [ ] **A16 转生入口与 UI**（`M19_TRANSMIGRATION.md`）
-  - 转生按钮还没在训练师页真机定位到；确认 `0x27B7→0x27B8`、
-    `0x27B5→0x27B6` 从原按钮触发，道馆 11 开启且重启保持。
+- [x] **A16 转生入口与 UI**（`M19_TRANSMIGRATION.md` §3.3，2026-12-18 真机验收）
+  - 入口：主城 `队伍(94,2119)` → 训练师头像 `(81,272)` → `PM_LayerFormationTrainerEquip`
+    → `转生` `(287,1167)`；`onRevive` 发 `0x27b7`（28B 七槽）→ `PM_LayerMainTrainerRank`
+    「训练师转生」面板三行全勾 `(50/50)/(0/0)/(27/1)`，`转生` 按钮 `(540,1737)` 可点。
+  - 点按钮发 `0x27b5`（4B status=1）→ 日志 `role do_transmigration rank 0 -> 1`、
+    客户端紧接发 `0x27d9 cs_battle_progress`（证明读到 `0x27b6` 且 rank=1），DB
+    `role.role_rank=1`；截图 `artifacts/a16_trainer_rank_panel.png`。
+  - `试炼(798,2119) → 道馆(540,750)`：第 11「烟墨道馆」显示「挑战」，第 12「绿岭」
+    `通关转生后普通副本第30章解锁` 仍锁；`artifacts/a16_dojang_ch11.png`。
+  - 重启服务 + 冷启动后 `0x27f5 out=46B`、客户端 `TK_RoleData+0x1a4=1`，烟墨仍「挑战」；
+    `artifacts/a16_dojang_ch11_after_restart.png`。无 SIGSEGV，基线不变（vs 287 ×2 / pc 192）。
 
 ---
 
@@ -344,9 +352,9 @@
 
 ### 推进规则
 
-1. **当前只先推 A 区**：按第 1→6 批顺序，从 A1 开始，每项完成即勾选并提交。
+1. **A 区 16 项已全部 `[x]`（2026-12-18）**；现在进入 B 区，按 B1→B7 顺序，每批先写协议断言，再补一次 arm64 原面板验收。
 2. 单项验证中若发现协议字段/入口结构问题，当场转实现 + 断言 + 文档，不另起新功能。
-3. 只有当 A 区全部 `[x]` 后，再进入 B 区；B 区每批先写协议断言，再补一次 arm64 原面板验收。
+3. C 区留到 B 区完成后的批 6 收尾。
 4. 纯数值调整不占真机会话，继续走 `vertical_slice` / `persistence_check`。
 5. 每个会话结束必须保留：验证命令、截图/工具输出、库状态或断言记录，并在本清单勾选。
 

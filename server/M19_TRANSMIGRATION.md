@@ -1,10 +1,13 @@
 # M19 转生（rebirth）：`0x27B7` 条件 / `0x27B5` 确认 / 道馆 11–16
 
-> 状态：**批 1 已落地**（2026-11-12）。角色转生（训练师 RANK）的查询、确认、落库、
-> 重启后仍在全部实现；道馆 11–16 的开启条件从"链式解锁"改成"链式 + 已转生"。
-> 顺手修掉一个把**转生等级**当成**竞技场排名**写进角色快照的真 bug（§2.0）。
+> 状态：**批 1 已落地（2026-11-12）；A16 真机入口/UI 已验（2026-12-18）**。
+> 角色转生（训练师 RANK）的查询、确认、落库、重启后仍在全部实现；道馆 11–16 的
+> 开启条件从「链式解锁」改成「链式 + 已转生」。A16 从训练师页真实按钮点通
+> `0x27B7→0x27B8` 与 `0x27B5→0x27B6`，道馆 11「烟墨道馆」显示「挑战」且重启保持
+> （§3.3、`artifacts/a16_*.png`）。顺手修掉一个把**转生等级**当成**竞技场排名**
+> 写进角色快照的真 bug（§2.0）。
 >
-> 这一节也是"别再猜"的例子：本条命令的布局全部来自 `reverse/code/readable/`，
+> 这一节也是「别再猜」的例子：本条命令的布局全部来自 `reverse/code/readable/`，
 > 只有真机读数用来回归。入口/可达性见 `NEXT_STEP.md`「2026-11-12 转生」；
 > 路线图 `PLAN_B.md` 批 1；客户端表在 `reverse/work/decoded_xb/`。
 
@@ -169,12 +172,30 @@ chapter.id >= 11  →  还需要 role.role_rank > 0      （kDojangFirstTransmig
 （第 11 章在转生前是 1；`persistence_check` 阶段 34 对同一对状态做了 A/B 断言，
 所以这里只做"转生后 = 2"的确认。）
 
-**没做到的一步**：训练师页里那个「转生」按钮本身没点到——`PM_LayerMainTrainerRank`
-是 `PM_LayerFormationTrainerEquip::onServerMsgRecv` 收到 `0x27b8` 时才 `create` 的，
-而这一轮的场景树里没能定位到"训练师装备"那个 tab（两排 tab 的 label 与
-`resetMenuSelect` 的索引对不上，见 §5 第 5 条）。因此本轮用**客户端自己的发送函数**
-（`TK_RoleData::cs_role_do_transmigration`，按钮回调就是它，只有一个 `+0x208 == 1`
-的守卫，而 `canRank = 1` 已经验到）代替了那一次点击。
+**A16（2026-12-18）真机补验原按钮/原面板**：
+- 入口：主城底栏 `队伍(94,2119)` → `PM_LayerFormationMain` → 点左上训练师头像
+  `PM_NodeFormationRoleIcon(81,272)`（`onIconClick` 选 index 0，`this+0x1d8=1`）→
+  `PM_LayerFormationTrainerEquip` → 点 `转生` 图标 `(287,1167)`。
+- `0x27B7→0x27B8`：`PM_LayerFormationTrainerEquip::onRevive` 发
+  `cs_role_can_transmigration`，日志 `cmd=0x27b7 in=0B -> out=28B`；`onServerMsgRecv`
+  收 `0x27b8` 建 `PM_LayerMainTrainerRank`「训练师转生」面板，三行条件全部打勾：
+  `角色等级达到50级 (50/50)`、`拥有0个3转精灵 (0/0)`、`通关普通副本第100章 (27/1)`，
+  底部黄色「转生」按钮可点（`+0x208 = canRank = 1`）。
+- `0x27B5→0x27B6`：点面板「转生」(540,1737) → 日志
+  `[world] role do_transmigration role=1 rank 0 -> 1`、
+  `cmd=0x27b5 in=0B -> out=4B`、`0x27d9 cs_battle_progress -> out=124B`
+  （后者只在 `sc_role_do_transmigration` 读到 status=1 后，把 `+0x1a4=1/+0x1a8=2`
+  并走 `getRoleRank()==1` 分支时才发）；客户端回主城，DB `role.role_rank=1`。
+- 道馆 11：主城 `试炼(798,2119)` → 试炼窟 `道馆` 卡 `(540,750)` →
+  `PM_LayerDojangMain`（`0x27f5 -> 0x27f6 out=46B`）。上滑后：第 9 湛蓝/第 10 满金
+  显示「扫荡」，第 11 **烟墨道馆**显示蓝色「挑战」，第 12 绿岭及之后显示锁与
+  `通关转生后普通副本第30章解锁`（`artifacts/a16_dojang_ch11.png`）。
+- 重启保持：重启 12381 服务 + 冷启动客户端（`M5 PASS (error get=0)`）后，
+  `data/pkq.db role_rank=1`，`frida` 读客户端 `TK_RoleData+0x1a4 = 1`；再次进道馆
+  `0x27f5 -> out=46B`，烟墨道馆仍是「挑战」、绿岭仍锁（`artifacts/a16_dojang_ch11_after_restart.png`）。
+  此时 `PM_LayerFormationMain::init` 因 rank!=0 不再自动发 `0x27b7`（重启后日志无 0x27b7）。
+- 证据：`artifacts/a16_trainer_equip.png`、`a16_trainer_rank_panel.png`、
+  `a16_dojang_ch11.png`、`a16_dojang_ch11_after_restart.png`。
 
 ---
 

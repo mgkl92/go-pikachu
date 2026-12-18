@@ -10,7 +10,21 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-18）**：**ARM64 清单 A15 龙穴面板真实入口/渲染已过（schema 仍 v37）**：
+**最新（2026-12-18）**：**ARM64 清单 A16 转生入口/UI 已过，A 区 16 项全勾（schema 仍 v37）**：
+从主城 `队伍(94,2119)` 点训练师头像 `(81,272)` 进 `PM_LayerFormationTrainerEquip`，
+点 `转生(287,1167)`（`onRevive`）发 0x27b7→0x27b8（28B 七槽），打开原
+`PM_LayerMainTrainerRank`「训练师转生」面板：`角色等级达到50级 (50/50)`、
+`拥有0个3转精灵 (0/0)`、`通关普通副本第100章 (27/1)` 三行全勾，点底部
+`转生(540,1737)` 发 0x27b5→0x27b6（status=1），日志 `role do_transmigration rank 0 -> 1`，
+客户端随即发 `0x27d9 cs_battle_progress`（证明读到成功且 rank=1）；DB `role_rank=1`。
+`试炼(798,2119) → 道馆(540,750)` 上滑可见第 9/10 章「扫荡」、第 11 **烟墨道馆**
+显示「挑战」、第 12 绿岭 `通关转生后普通副本第30章解锁`；重启服务+冷启动后
+`0x27f5 out=46B`、客户端 `TK_RoleData+0x1a4=1`，烟墨仍可挑战。截图
+`artifacts/a16_trainer_equip.png`、`a16_trainer_rank_panel.png`、
+`a16_dojang_ch11.png`、`a16_dojang_ch11_after_restart.png`。无代码改动，基线不变
+（vs 287 ×2 / pc 192）。下一刀进入 B 区：**B1 扭蛋剩余三条**。
+
+**上一轮（2026-12-18）**：**ARM64 清单 A15 龙穴面板真实入口/渲染已过（schema 仍 v37）**：
 根因不是 CCB 缺赋值，而是旧线缆把岛屿 `targID` 发成 `100+nature`/106，
 `PM_LayerDragonMain::init` 用 `(targID-1)` 索引 5 个槽位数组越界；改为 6 个活跃槽
 `targID = nature = 1..6`（5 普通 + 6 大 boss；20 行 `dragonmine` 仍是模板）后，
@@ -630,9 +644,15 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1–A15 已完成（2026-12-17/18）**，下一刀 = **A16 转生入口与 UI**
-（`M19_TRANSMIGRATION.md`：在主城/训练师页确认转生入口，0x27B7/0x27B5 从原按钮触发，
-道馆 11 开启且重启保持）。
+调整不占真机。**A1–A16 全部完成（2026-12-17/18）**，A 区清空；下一刀 = **B 区首项
+B1 扭蛋剩余三条**（`cs_box_item 0x2EE1`、`cs_box_item_multi 0x2EED`、
+`cs_box_shopboxdtl 0x2EF4`，先补协议断言再上原面板）。
+
+**2026-12-18 A16 转生入口/UI 已完成**：主城 `队伍(94,2119)` → 训练师头像 `(81,272)`
+→ `PM_LayerFormationTrainerEquip` → `转生(287,1167)` → `0x27b7→0x27b8` →
+`PM_LayerMainTrainerRank`（`(50/50)/(0/0)/(27/1)` 全勾）→ `转生(540,1737)` →
+`0x27b5→0x27b6` status=1 → `0x27d9` + DB rank 0→1 → 道馆第 11「烟墨道馆」变
+「挑战」/第 12 绿岭仍锁 → 重启服务+冷启动后仍挑战（`M19_TRANSMIGRATION.md` §3.3）。
 
 **2026-12-18 A15 龙穴面板入口/渲染已完成**：真实入口 `时空要塞(0x2c4) → 巨龙遗迹 →
 进入战场(540,1958)` 发 0x3a23 → pre-push 0x3a12（6 槽，193B）+ 0x3a24（68B）→
@@ -1673,7 +1693,20 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-18 A15 龙穴面板入口/渲染，服务端 + 测试 + 文档）**：
+**本轮（2026-12-18 A16 转生入口/UI，仅文档 + 截图，无代码/schema 改动）**：
+`data/pkq.db` 本轮被真机测试写成 `role id=1 level=50 role_rank=1`
+（测试前备份 `/tmp/pkq_a16_before.db`，当时 `role_rank=0`；`dungeon_clear` 27 条、
+`dojang_clear` 1..10 条不变），schema 仍 v37。12381 已重启为当前 build 并运行中；
+客户端已冷启动（`M5 PASS (error get=0)`）停在 `PM_LayerDojangMain` 上滑到 11 章
+位置。服务端日志 `/tmp/pkq_srv.log`：首轮 `0x27b7 in=0B -> out=28B` ×2、
+`role do_transmigration role=1 rank 0 -> 1`、`0x27b5 in=0B -> out=4B`、
+`0x27d9 -> out=124B`；重启后 `0x27f5 -> out=46B` 且无 0x27b7。
+`frida` 读 `TK_RoleData+0x1a4=1`；`build/libgame_fix28.so` 未动。基线复跑 build/
+`--self-test`/ctest 1/1 / vs **287 ×2** / pc **192**。证据截图
+`artifacts/a16_trainer_equip.png`、`a16_trainer_rank_panel.png`、
+`a16_dojang_ch11.png`、`a16_dojang_ch11_after_restart.png`；全程无 SIGSEGV。
+
+**上一轮（2026-12-18 A15 龙穴面板入口/渲染，服务端 + 测试 + 文档）**：
 改动仅在 `include/pkq/world.hpp`（`kDragonNormalIslandSlots=5` /
 `kDragonBigBossTargId=6` / `kDragonActiveIslandRows=6`，删 `kDragonTargIdBase`）、
 `include/pkq/repository.hpp`（注释）、`src/world.cpp`（`DragonTargIdForNature` /

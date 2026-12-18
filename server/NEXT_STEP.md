@@ -10622,3 +10622,49 @@ build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_
 **192**，全部 `ALL CHECKS PASSED`；schema 仍 **v37**。12381 已重启为当前 build，
 `data/pkq.db` 未改；`build/libgame_fix28.so` 未动（md5 `91bfbc53519fe128f5caaf21659719cc`）。
 下一步 A16 转生入口与 UI。
+
+
+## 2026-12-18 A16 转生入口与 UI（A 区 16/16 清零；无代码/schema 改动）
+
+**准备**：停 12381，备份 `data/pkq.db` 到 `/tmp/pkq_a16_before.db`，把 role 1 的
+`role_rank` 从 1 改回 0（`level=50`、`dungeon_clear=27`、`dojang_clear=10` 已在库），
+重启 12381 并 `bash tools/m5_launch.sh`（`M5 PASS (error get=0)`）。
+
+**入口与 0x27B7→0x27B8（原按钮）**：
+- 主城 `队伍(94,2119)` → `PM_LayerFormationMain`，点左上训练师头像
+  `PM_NodeFormationRoleIcon(81,272)`：`onIconClick` 选 index 0，`this+0x1d8=1`，
+  `RefreshCurrentLayer` 建 `PM_LayerFormationTrainerEquip`（截图
+  `artifacts/a16_trainer_equip.png`，画面底部有「转生」图标）。
+- 点 `转生` 图标 `(287,1167)` → `PM_LayerFormationTrainerEquip::onRevive` 调
+  `TK_RoleData::cs_role_can_transmigration`：日志
+  `[world] role can_transmigration role=1 rank=0 level=50/50 normal=27/1 ... can=1` +
+  `[net] cmd=0x27b7 in=0B -> out=28B`。`onServerMsgRecv` 收 `0x27b8` 调
+  `PM_LayerMainTrainerRank::create()`（`artifacts/a16_trainer_rank_panel.png`）：
+  标题「训练师转生」；三行 `角色等级达到50级 (50/50)`、`拥有0个3转精灵 (0/0)`、
+  `通关普通副本第100章 (27/1)` 均打绿勾；底部「转生」按钮可点（`+0x208 = canRank = 1`）。
+- 注：冷启动登录后 `PM_LayerFormationMain::init` 也会因 `rank=0 && needLevel==0` 自动发
+  一次 0x27b7（日志首条 28B），打开训练师页时又手动发一次。
+
+**0x27B5→0x27B6 与落库**：点面板「转生」(540,1737) →
+`[world] role do_transmigration role=1 rank 0 -> 1`、
+`[net] cmd=0x27b5 in=0B -> out=4B`；随后客户端自动发
+`[net] cmd=0x27d9 in=0B -> out=124B`（`cs_battle_progress`，只在
+`sc_role_do_transmigration` 读到 status=1 且 rank=1 时发，证明 0x27b6 成功分支），
+并回到主城；DB `select role_rank ... = 1`。
+
+**道馆 11 开启**：主城 `试炼(798,2119)` → `PM_LayerProvingMain` 点 `道馆` 卡 `(540,750)`
+→ `PM_LayerDojangMain`（`cmd=0x27f5 in=0B -> out=46B`）。上滑到 9–12 章：
+第 9「湛蓝道馆」/第 10「满金道馆」为「扫荡」，第 11「烟墨道馆」为蓝色「挑战」，
+第 12「绿岭道馆」灰锁 + `通关转生后普通副本第30章解锁`，13–16 同理锁（截图
+`artifacts/a16_dojang_ch11.png`）。未点挑战，避免产生额外通关状态。
+
+**重启保持**：`pkill 12381` 重启服务（`role.role_rank=1`）→ 再次 `m5_launch.sh`
+`M5 PASS (error get=0)`；重启后日志无 0x27b7（rank!=0 不再是待转生态），
+`frida` 读 `TK_RoleData+0x1a4 = 1`；主城→试炼→道馆 (`0x27f5 -> out=46B`) 上滑，
+烟墨道馆仍「挑战」、绿岭仍锁（`artifacts/a16_dojang_ch11_after_restart.png`）。
+全程 `logcat` 无 SIGSEGV。`data/pkq.db` 当前为验收后状态（rank=1），备份
+`/tmp/pkq_a16_before.db`（rank=0）。
+
+**基线**：无代码改动；复跑 build / `--self-test` / ctest 1/1 / `vertical_slice`
+**287 ×2** / `persistence_check` **192** 全部 `ALL CHECKS PASSED`。A 区 16/16 完成，
+下一步 B1。
