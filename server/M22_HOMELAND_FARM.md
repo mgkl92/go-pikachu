@@ -1,7 +1,8 @@
 # M22 家园种植（PM_HomeLandInterface 0x4eed 家族，`xml/homeland`）
 
-> 状态：**批 4 的第二个自建模块，切片 1 + 2 都已落地**（schema 仍是 **v30**，
-> 这一轮没有动表）。
+> 状态：**批 4 模块 2，切片 1 + 2 + A10–A14 收尾均已落地**（schema **v37**）。
+> A10–A14（收获奖励尾巴 / 地块解锁 / 朋友家园 / 家园合成 / 守护精灵与交配）的
+> 命令、错误码、数据表与断言见 §7；下方 §1–§5 保留切片 1 + 2 的原始侦察记录。
 > 切片 1（种植循环）：`cs_homestead_get_info` 0x4eed / `cs_homestead_seeding` 0x4ef7 /
 > `cs_homestead_harvest` 0x4ef5 / `cs_homestead_uproot_seed` 0x4ef3；
 > 切片 2（加成与日志）：`cs_homestead_addenergy` 0x4eff → 0x4f00、
@@ -40,7 +41,7 @@
 
 **不做**：
 
-- 机器解锁 `cs_homestead_unlock_machine` 0x4ef1（钻石买地）——**故意不做**，见 §4.1；
+- 机器解锁 `cs_homestead_unlock_machine` 0x4ef1（钻石买地）——切片 1/2 时未做，A11 已补齐（§7.2）；
 - 守护精灵 / 交配（0x4ef9、0x4efb 一串）：信息块里全填 0；
 - 朋友家园（0x4eef/0x4f04）、基因融合、合成（0x4f05/0x4f09/0x4f0b）。
 
@@ -129,8 +130,8 @@ u32 addEnergyStop  u8 productTimes  u32 startSecond
 - 产量按角色等级取 `Products` 里 ≤ 该等级的最高行（低于 25 级取第一行），
   金币 = `basecoin`，徽章 = `basereputation`；
 - 地块归属看 `needLevel`，但客户端 `PM_LayerHomeLandMain::tryActivateMachine`
-  **只按「服务端发了几台」画**，没有自己的等级判断，所以本服务端六块全开
-  （解锁命令 0x4ef1 没做，见 §4.1）。
+  **只按「服务端发了几台」画**，没有自己的等级判断；切片 1/2 时六块全开，
+  A10–A14 后改为按 `role.homeland_unlocked` 下发已解锁前缀（§7.2）。
 
 ---
 
@@ -200,14 +201,14 @@ switch 分支），所以拒绝时是把**当前那一行**原样回一遍——
 
 ## 4. 残余与已知取舍
 
-### 4.1 地块解锁**故意**不做
+### 4.1 地块解锁（A11 已补齐，见 §7.2）
 
-`cs_homestead_unlock_machine` 0x4ef1（`u8 machine`，价格 = 表的 `needDiamond`）
-不发：本服六块地全开（§2.3），而它的回复是一行 24 字节的机器行、**没有任何失败通道**
-（`sc_homestead_unlock_machine @0x13f0a68` 只在读成功时 `CCArray::addObject`）。
-也就是说「已经全部解锁」时无论回什么都会在客户端数组里多出一台机器（第 7 块地），
-而不回又违反一问一答。真要做，得先把「下发几块地」改成从库里读解锁数量，
-那是另一刀（会改 `get_info` 的形状，`vertical_slice` 的六块地断言也要跟着改）。
+切片 1/2 曾把 `cs_homestead_unlock_machine` 0x4ef1 记为「故意不做」：原因是它的
+回复 `sc_homestead_unlock_machine @0x13f0a68` 是一行 24 字节机器行、只做
+`CCArray::addObject` 没有失败通道，而当时 `get_info` 固定下发六块地，六块全解锁后
+再回一行会让客户端多出第 7 块。A11 按原计划先把 `get_info` 改成**按 DB 的
+`homeland_unlocked` 只下发已解锁前缀**，再接 `0x4ef1→0x4ef2`；顺序/等级/钻石/已解锁
+拒绝改用 `0x4eec sc_homestead_error` 单 u8 toast（错误码见 §7.1），成功才扣钻并写库。
 
 ### 4.2 进入家园场景（2026-11-13 已打通）
 
@@ -245,17 +246,18 @@ switch 分支），所以拒绝时是把**当前那一行**原样回一遍——
 （`sc_role_info` 第 13 字段 `setVipLevel` / 0x2783）不是同一条链路**，补齐它也不会
 点亮这个图标。
 
-### 4.3 收获的奖励弹窗
+### 4.3 收获的奖励弹窗（A10 已补齐，见 §7.1）
 
 `sc_homestead_harvest` 的尾巴是 `PM_RewardView::readRewardTemplateValue`
-（`u8 type` + `u32 packed`，type 2 = 道具、7 = 模板）。本服务端**不发**这段：
-客户端的读法第一件事是 `ReadUINT8`，读不到就直接 `goto` 返回，所以弹窗不出现，
-而金币/徽章已经在服务端结算并用 `PushCurrency` 推了。要弹窗得再补这段打包。
+（`u8 type` + `u32 packed`，type 1 = 货币/模板）。切片 1/2 未发这段，客户端读不到
+就直接返回、不弹奖励窗。A10 在机器行后按 `WriteRewardValue{type=1, value=kGoldItemId,
+amount=coin}` 发 5 字节奖励块，`coin = harvest * (100 + add_energy) / 100`；未熟/
+空地块拒绝时也带 `{1, 0}` 的零奖励块。
 
 ### 4.4 其他
 
-- 信息块里的守护精灵 / 交配字段全 0：本服没有「放精灵到家园」这套玩法，
-  客户端会按「没有守护精灵」画（`TK_GerManager::setGerInHomeLand(0, false)`）；
+- 信息块里的守护精灵 / 交配字段：A14 前全 0；A14 后由 `homeland.monster_uid /
+  mating_times / mating_cool_until / mating_add` 驱动，无守护时仍回 0（§7.5）；
 - `product_times` 固定 1（一次成熟一次收获）；
 - 拔苗不退种子（和客户端「拔苗」语义一致）；
 - 收获给的徽章字段是 `role->badge`，和客户端顶栏徽章同源；
@@ -381,3 +383,116 @@ sqlite3 data/pkq.db "select * from homeland_machine;"
 
 种子的来源：`xml/homeland` 的 5 个 `typeid` 是普通背包道具，测试里用
 `mail_grant(..., 30005, 3)` 发，真机上可以直接写 `item` 表。
+
+
+---
+
+## 7. 2026-12-18 家园收尾 A10–A14（schema v37）
+
+本轮把 `homeland` 表从 (role_id, stage, win_rate) 扩成一行角色家园状态：
+`unlocked`（默认 1）、`monster_uid`、`mating_times`、`mating_cool_until`、
+`mating_add`（v36→v37 五条 `ALTER TABLE`，旧行保默认）。`VerticalSlice` 新增
+12 条（274 → **286 ×2**），`persistence_check` 新增 phase 37 解锁/迁移、phase 41b
+收尾收口共 5 条（185 → **190**，含既有 phase 38/41 的奖励尾巴适配）。
+
+### 7.1 命令总表（帧完整消费）
+
+| 请求 | 应答 | 体 |
+|---|---|---|
+| `cs_homestead_harvest` 0x4ef5 `{u8 n}` | 0x4ef6 | 24B 机器行 + `u8 type=1, u32 amount` 奖励模板 |
+| `cs_homestead_unlock_machine` 0x4ef1 `{u8 n}` | 0x4ef2 | 24B 机器行；失败推 `0x4eec` toast + 空行 |
+| `cs_homestead_get_friend_info` 0x4eef `{u32 roleID}` | 0x4ef0 | `u32 roleID + 信息块(37B) + u16 n + n×24B` |
+| `cs_homestead_get_friend_log` 0x4f04 `{u32 roleID}` | 0x4f05 | `u32 roleID + u16 n + n×日志行` |
+| `cs_homestead_compose_list` 0x4f0b 空 | 0x4f0c | `u16 n + n×{u16 cost, need, get, target}` |
+| `cs_homestead_compose` 0x4f09 `{u16 cost, u16 count}` | 0x4f0a | `u8 status`（0 成功 / 1 材料不足 / 2 未知配方） |
+| `cs_homestead_change_ger` 0x4efa `{u64 gerUID}` | 0x4efb | `u64` 当前/新守护 uid；非法推 `0x4eec` |
+| `cs_homestead_mating` 0x4efc `{u32 targetRoleID}` | 0x4efd | `u8 self matingTimes + u16 rewardCount(0) + u32 target + u32 cool + u8 add` |
+| 推送 `0x4f06 sc_homestead_sync_mating_cool` | — | `u32 roleID, u32 cool`（成功交配广播所有在线会话） |
+| 推送 `0x4f07 sc_homestead_sync_ger` | — | `u32 roleID, u32 typeId, u16 star, u32 skin`（change_ger 广播） |
+| 推送 `0x4eec sc_homestead_error` | — | `u8 error`（`getHomeSteadError` 转 toast；错误码见下） |
+
+**错误码**：`2` 非下一块地 / `3` 等级不足 / `4` 钻石不足 / `5` 已解锁 /
+`6` 非法地块 / `7` 角色不存在 / `8` 目标无守护精灵 / `9` 交配冷却中 /
+`10` 守护精灵 uid 不存在。全部 < 0x10，避开客户端 `getHomeSteadError` 的
+`(error & ~2) == 0x10` 特判；错误帧只在请求回包之后入队。
+
+**请求解析**：`cs_homestead_change_ger` 0x4efa 的字段是 `u64`（`0` = 清除守护），
+`cs_homestead_mating` 0x4efc 是 `u32 targetRoleID`；所有应答/推送号都是请求 +1
+（`0x4eec` 为独立推送，`ResponseCommandFor` 不需要映射）。
+
+### 7.2 A11 地块解锁顺序与 `get_info` 前缀
+
+- `xml/homeland` 六块地：`needLevel` = 25/40/55/70/85/100，`needDiamond` =
+  0/200/400/800/1200/2000（第 1 块默认解锁，号 1..6）。
+- `WriteHomeInformation` 信息块严格 37B：`string name, u8 energyTimes(剩余加能量),
+  u8 matingTimes, u32 matingCool, u8 matingAdd, u16 guardianType, u64 guardianUID,
+  u16 guardianStar, u16 guardianLevel, u32 refresh(0), u32 skin(0)`。
+- `HomeMachinesOf(catalog, unlocked_count)` 只返回 `number <= unlocked_count` 的行；
+  `get_info`/`friend_info` 都只发已解锁前缀（默认只发 1 行，六块全解锁仍只发 6 行，
+  不会出现第 7 行）。解锁必须按 `number == unlocked+1` 顺序，成功后
+  `diamond -= needDiamond`、`unlocked = number`、`SaveRole`，并 `PushCurrency`。
+- `persistence_check` 阶段 37 覆盖：v36 库迁移后旧行默认 `unlocked=1`；
+  解锁 2→3→4→5→6（先插非法 4 得 toast 2），DB `diamond=5400, unlocked=6`，
+  跨 SIGKILL 后 `get_info` 仍只有 6 行；`vertical_slice` 用 1 级助手验证了等级 3
+  与已解锁 5 两种拒绝。
+
+### 7.3 A12 朋友家园（离线角色也能读）
+
+- `ResolveHomeRole(role_id, &optional)` 先查在线 `roles_`，否则用
+  `Repository::LoadRoleById` 加载离线 `Role` 到局部对象；`get_friend_info` 与
+  `mating` 共用。未知角色回空信息 + `0x4eec` 错误 7。
+- `get_friend_info` 回 `u32 roleID` + 37B 信息块 + 该角色已解锁地块行；
+  `get_friend_log` 回 `u32 roleID + u16 n + n×日志行`（日志 ring 仍是内存最多 19 行，
+  行里 `roleName` = 触发动作的 actor 名字，所以朋友给地主加能量时显示朋友名）。
+- `cs_homestead_addenergy` 0x4eff 现在可对朋友地块生效：`ownerRoleID` 解析到朋友
+  role，消费 actor 自己的每日 3 次；回复末尾仍是 `u16 0` 奖励列表；未知 owner
+  回空机器行（`addEnergy=0`）不扣次数。`friend_info` 看到地块的
+  `addEnergy=10 / addEnergyStop` 与朋友自己的 `energyTimes` 独立。
+- **行名与持久化**：`HomeLogEntry` 增加 `role_name`；日志仍是内存环（重启清空）。
+
+### 7.4 A13 家园合成（64 条可下发配方）
+
+- `xml/ger_compose` 原始 85 行（碎片→精灵），但客户端
+  `PM_LayerHomelandCompose::onResetWnd` 对 `cost` 与 `target` 都调用
+  `ItemManager::getItemTempleteByID`，要求模板都在 `xml/item/item`。
+  过滤后保留 36 行（目标同时存在于 item + general），再补 28 条 mega 碎片配方：
+  `7210..7280`（步长 10）→ `7010..7080`（`id-200`）、
+  `7801..7820` → `7501..7520`（`id-300`），每条 `need=80, get=1`；
+  最终 catalog **64 行**（`[catalog] ger_compose rows=64 (xml + mega)`）。
+- `cs_homestead_compose_list 0x4f0b` 逐行发 4×u16：`costTypeID, needNum, getNum,
+  targetID`。`cs_homestead_compose 0x4f09 {u16 cost, u16 count}` 同一命令服务
+  `PM_LayerHomelandCompose` 与 `PM_NodeGerPieceUnit` 两个面板，回单 `u8 status`：
+  `0` 成功、`1` 材料不足/数量非法、`2` 未知配方或目标缺表；成功扣
+  `need*count`、目标为精灵时 `PushGersNew`，目标为道具时 `GrantRewards` +
+  `PushItems`；均 `SaveRole` 并把数量变化 pre-push。
+- 测试：`vertical_slice` 校验 64 条、`4501→5010`（40 个）、`7210→7010` 与
+  `7801→7501`（80 个）的 map，以及不足/未知/碎片→道具/碎片→精灵四条分支；
+  persistence phase 41b 校验合成结果、背包扣除与新增精灵跨 SIGKILL 保留。
+
+### 7.5 A14 守护精灵与交配
+
+- `cs_homestead_change_ger 0x4efa`：`u64` uid；`0` 清除守护；非 0 但不在自己
+  `gers` 中 → toast 10、回当前 uid；成功写 `homeland.monster_uid = uid`、
+  `SaveRole`，推 `0x4f07 {u32 roleID, u32 typeId, u16 star, u32 skin=0}` 给所有在线
+  会话。`WriteHomeInformation` 读 `homeland_monster_uid` 对应的 Ger，填
+  `type/uid/star/level`；无守护时全 0。
+- `cs_homestead_mating 0x4efc {u32 targetRoleID}`：目标必须存在、有守护精灵、
+  `mating_cool_until <= now`；否则 `0x4eec` 错误 7/8/9、回显 self 当前 times
+  与 target cool/add。成功：self `mating_times++`（u8 上限 255），target
+  `mating_cool_until = now + 3600`、`mating_add = 10`（10% 加成），两边 `SaveRole`，
+  广播 `0x4f06 {u32 target, u32 cool}`；回包 `u8 times, u16 0, u32 target,
+  u32 cool, u8 add`。冷却内再次交配拒绝且状态不变。
+- `PM_HomeSteadInformation` 读序与 `write` 对齐；`0x4f06/0x4f07/0x4eec` 已加入
+  `vertical_slice` 客户端推送缓冲表，所以测试能断言 `0x4f07` 字段与 toast 码。
+
+### 7.6 收尾断言与基线
+
+- `tools/vertical_slice.py`：**274 → 286 ×2**，新增 12 条覆盖 A10 奖励模板、
+  A11 解锁拒绝、A12 朋友信息/地块/日志/加能量、A13 64 条合成表与四分支、
+  A14 守护变更/推送/交配/冷却拒绝。
+- `tools/persistence_check.py`：**185 → 190**，`SCHEMA_VERSION=37`；阶段 37 加
+  六块解锁跨 SIGKILL + v36→v37 迁移（旧 homeland 行保留、五列补默认）；
+  阶段 41b 加守护/合成/交配跨 SIGKILL（主/朋友 homeland 行、5010 精灵、7010 背包、
+  `mating_cool_until` 与 `mating_add` 全保留）。
+- 非真机基线：build / `--self-test` / `ctest 1/1` 全绿；`vertical_slice` **286 ×2**；
+  `persistence_check` **190**。

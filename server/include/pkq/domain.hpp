@@ -267,6 +267,14 @@ struct Role {
   };
   std::unordered_map<uint8_t, HomelandMachine> homeland_machines;
   bool homeland_machines_dirty = false;
+  // 家园收尾 (schema v37): `homeland` now carries the plots that have been
+  // unlocked (1..6, prefix of xml/homeland Machines), the spirit left on guard
+  // (0 = none) and the mating bookkeeping.
+  uint8_t homeland_unlocked = 1;
+  int64_t homeland_monster_uid = 0;
+  uint8_t homeland_mating_times = 0;
+  uint32_t homeland_mating_cool_until = 0;
+  uint8_t homeland_mating_add = 0;
   // 龙穴 (schema v31). One row per role, mirroring what the two frames answer:
   // `battles_used`/`bought`/`box_opened` are daily (stamped with `day` and reset
   // when LocalDay changes), while `plane_level`/`sign`/`attack`/`damage`/

@@ -802,6 +802,47 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               });
   }
 
+  // `xml/ger_compose`: 家园合成的精灵碎片 rows (`<compose itemid costnum gerID/>`).
+  // The client's compose list looks both the cost and the target up through
+  // ItemManager::getItemTempleteByID, so only rows whose ids exist in xml/item/item
+  // and whose target is a real spirit survive. The mega-stone recipes are the
+  // client's own prefix pairs (isMegaFragment 7200..7299 / 7800..7899 and
+  // isMegaStone 7000..7090 / 7500..7599): 7210..7280 -> 7010..7080 and
+  // 7801..7820 -> 7501..7520, 80 fragments each. Together that is the 64-row
+  // cs_homestead_compose_list catalog.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/ger_compose");
+    const auto add_recipe = [this](const GerComposeProto& recipe) {
+      if (recipe.cost_type_id == 0 || recipe.need_num == 0 || recipe.get_num == 0 ||
+          recipe.target_id == 0) {
+        return;
+      }
+      if (FindItem(recipe.cost_type_id) == nullptr || FindItem(recipe.target_id) == nullptr) {
+        return;
+      }
+      if (recipe.target_is_ger && FindGer(recipe.target_id) == nullptr) return;
+      if (ger_compose_index_.find(recipe.cost_type_id) != ger_compose_index_.end()) return;
+      ger_compose_index_[recipe.cost_type_id] = ger_composes_.size();
+      ger_composes_.push_back(recipe);
+    };
+    for (const XmlRow& row : ParseXmlRows(text, "compose")) {
+      GerComposeProto recipe;
+      recipe.cost_type_id = static_cast<uint16_t>(ToU32(row.Get("itemid")));
+      recipe.need_num = static_cast<uint16_t>(ToU32(row.Get("costnum")));
+      recipe.get_num = 1;
+      recipe.target_id = static_cast<uint16_t>(ToU32(row.Get("gerID")));
+      recipe.target_is_ger = true;
+      add_recipe(recipe);
+    }
+    for (uint16_t id = 7210; id <= 7280; id = static_cast<uint16_t>(id + 10)) {
+      add_recipe(GerComposeProto{id, 80, 1, static_cast<uint16_t>(id - 200), false});
+    }
+    for (uint16_t id = 7801; id <= 7820; ++id) {
+      add_recipe(GerComposeProto{id, 80, 1, static_cast<uint16_t>(id - 300), false});
+    }
+    std::printf("[catalog] ger_compose rows=%zu (xml + mega)\n", ger_composes_.size());
+  }
+
   // `xml/item/dragonmine` + `xml/item/dragonBox`: the 龙穴 island templates and its
   // four reward boxes. PM_DragonManager::initDragonIslandTempLete @0x136af00 and
   // initDragonBoxTemplete @0x136b460 load the same two files, so the names the

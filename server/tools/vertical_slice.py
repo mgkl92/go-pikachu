@@ -431,6 +431,24 @@ CMD_HOMESTEAD_HARVEST = 0x4EF5
 CMD_HOMESTEAD_UPROOT = 0x4EF3
 CMD_HOMESTEAD_ADD_ENERGY = 0x4EFF
 CMD_HOMESTEAD_GET_LOG = 0x4F02
+# 家园收尾 (A10-A14): friend home / unlock / guardian+mating / compose. Every
+# pair below is request+1.
+CMD_HOMESTEAD_FRIEND_INFO = 0x4EEF
+CMD_HOMESTEAD_UNLOCK_MACHINE = 0x4EF1
+CMD_HOMESTEAD_CHANGE_GER = 0x4EFA
+CMD_HOMESTEAD_MATING = 0x4EFC
+CMD_HOMESTEAD_FRIEND_LOG = 0x4F04
+CMD_HOMESTEAD_COMPOSE = 0x4F09
+CMD_HOMESTEAD_COMPOSE_LIST = 0x4F0B
+SC_HOMESTEAD_ERROR = 0x4EEC
+SC_HOMESTEAD_SYNC_MATING_COOL = 0x4F06
+SC_HOMESTEAD_SYNC_GER = 0x4F07
+HOME_ERR_LEVEL = 3
+HOME_ERR_ALREADY_UNLOCKED = 5
+HOME_ERR_UNKNOWN_ROLE = 7
+HOME_ERR_COOLING = 9
+HOME_ERR_BAD_GER = 10
+HOME_MATING_ADD = 10
 # This server's ladders for the two slice-2 commands: adds per day, the harvest
 # bonus one add buys (percent, rendered "%d%%" by the machine panel) and the log
 # row type (1 = 收获 wording, 2 = the generic one).
@@ -1060,7 +1078,12 @@ triggered it, which is why call() can just buffer whatever is not its own
                                SC_TALK_LIST,
                                # 0x2ddf sc_friend_send_energy_me: somebody sent me
                                # energy, i.e. a push with no request behind it.
-                               SC_FRIEND_SEND_ENERGY_ME):
+                               SC_FRIEND_SEND_ENERGY_ME,
+                               # 家园收尾: 0x4eec error toast and the two
+                               # TK_FriendManager sync pushes (mating cooldown 0x4f06,
+                               # guardian row 0x4f07).
+                               SC_HOMESTEAD_ERROR, SC_HOMESTEAD_SYNC_MATING_COOL,
+                               SC_HOMESTEAD_SYNC_GER):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -4961,9 +4984,9 @@ def run(port: int, account: str) -> bool:
 
     hh_name, hh_energy, hh_machines, done_hh = read_homestead_info()
     failures += not step(
-        "cs_homestead_get_info answers the role and its six empty plots",
+        "cs_homestead_get_info answers the role and its unlocked plot",
         done_hh and hh_name == account and hh_energy == HOME_ENERGY_PER_DAY
-        and [m["number"] for m in hh_machines] == [1, 2, 3, 4, 5, 6]
+        and [m["number"] for m in hh_machines] == [1]
         and all(m["seed"] == 0 and m["end"] == 0 and m["start"] == 0
                 and m["harvest"] == 0 and m["productTimes"] == 0
                 for m in hh_machines),
@@ -4982,12 +5005,14 @@ def run(port: int, account: str) -> bool:
 
     bag_before = seeds_in_bag()
 
-    def read_machine_row(cmd: int, payload: bytes = b"") -> dict:
+    def read_machine_row(cmd: int, payload: bytes = b"", reward: bool = False) -> dict:
         rr = Reader(client.call(cmd, payload).payload)
         row = {"number": rr.u8(), "seed": rr.u16(), "end": rr.u32(),
                "harvest": rr.u32(), "addEnergy": rr.u32(),
                "addEnergyStop": rr.u32(), "productTimes": rr.u8(),
                "start": rr.u32()}
+        if reward:
+            row["reward"] = {"type": rr.u8(), "amount": rr.u32()}
         row["done"] = rr.pos == len(rr.data)
         return row
 
@@ -5026,11 +5051,12 @@ def run(port: int, account: str) -> bool:
     # leaves empty (the client's reader bails out on a failed ReadUINT8). An
     # unripe plot is refused, and cs_homestead_uproot_seed (0x4ef3, `u8 machine`)
     # -> 0x4ef4 clears it without paying anything.
-    early = read_machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 1))
+    early = read_machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 1), reward=True)
     failures += not step(
         "cs_homestead_harvest refuses a plot that is not ripe yet",
         early["done"] and early["seed"] == HOME_SEED_ITEM
-        and early["end"] == planted["end"] and early["harvest"] == planted["harvest"],
+        and early["end"] == planted["end"] and early["harvest"] == planted["harvest"]
+        and early["reward"] == {"type": 1, "amount": 0},
         f"row={early}")
 
     uprooted = read_machine_row(CMD_HOMESTEAD_UPROOT, struct.pack(">B", 1))
@@ -5066,6 +5092,9 @@ def run(port: int, account: str) -> bool:
                                 struct.pack(">IB", owner, number)).payload)
         row = {"role": rr.u32(), "number": rr.u8(), "energy": rr.u8(),
                "addEnergy": rr.u32(), "addEnergyStop": rr.u32()}
+        row["rewards"] = rr.u16()
+        for _ in range(row["rewards"]):
+            rr.u8(); rr.u32()
         row["done"] = rr.pos == len(rr.data)
         return row
 
@@ -5088,12 +5117,13 @@ def run(port: int, account: str) -> bool:
         and added_again["energy"] == added["energy"],
         f"again={added_again}")
 
-    # A different owner id is ignored outright: the frame echoes the machine back
-    # unchanged, which is what the client's `getRoleID() != value` guard expects.
-    foreign = read_add_energy(role_id + 1, 1)
+    # An unknown owner id answers the empty machine row without touching the
+    # actor's quota (ResolveHomeRole returns null and no plot can accept the add).
+    foreign = read_add_energy(role_id + 0x100000, 1)
     failures += not step(
-        "add-energy for someone else's homestead is a no-op",
-        foreign["done"] and foreign["addEnergy"] == added["addEnergy"]
+        "add-energy for an unknown homestead answers the empty machine row",
+        foreign["done"] and foreign["addEnergy"] == 0
+        and foreign["addEnergyStop"] == 0 and foreign["rewards"] == 0
         and foreign["energy"] == added["energy"],
         f"foreign={foreign}")
 
@@ -5131,6 +5161,333 @@ def run(port: int, account: str) -> bool:
         and home_log[3]["target"] == ""
         and all(home_log[i]["time"] <= home_log[i + 1]["time"] for i in range(3)),
         f"rows={home_log}")
+
+    # 28f''. 家园收尾 (A10-A14): the reward template just checked on a refused
+    # harvest, then friend home / unlock / guardian+mating / compose. A fresh
+    # helper role supplies the level-1 and friend-home side of the checks.
+    def read_info_block(rr: "Reader") -> dict:
+        return {"name": rr.string(), "energy": rr.u8(), "matingTimes": rr.u8(),
+                "matingCool": rr.u32(), "matingAdd": rr.u8(),
+                "monsterType": rr.u16(), "monsterUID": rr.u64(),
+                "monsterQuality": rr.u16(), "monsterLevel": rr.u16(),
+                "refresh": rr.u32(), "skin": rr.u32()}
+
+    def read_machine_from(rr: "Reader") -> dict:
+        return {"number": rr.u8(), "seed": rr.u16(), "end": rr.u32(),
+                "harvest": rr.u32(), "addEnergy": rr.u32(),
+                "addEnergyStop": rr.u32(), "productTimes": rr.u8(),
+                "start": rr.u32()}
+
+    def read_home_full(target: "Client") -> tuple[dict, list[dict], bool]:
+        rr = Reader(target.call(CMD_HOMESTEAD_INFO).payload)
+        info = read_info_block(rr)
+        machines = [read_machine_from(rr) for _ in range(rr.u16())]
+        return info, machines, rr.pos == len(rr.data)
+
+    def read_friend_info(role_id: int) -> tuple[int, dict, list[dict], bool]:
+        rr = Reader(client.call(CMD_HOMESTEAD_FRIEND_INFO,
+                                struct.pack(">I", role_id)).payload)
+        seen = rr.u32()
+        info = read_info_block(rr)
+        machines = [read_machine_from(rr) for _ in range(rr.u16())]
+        return seen, info, machines, rr.pos == len(rr.data)
+
+    def read_log_row(rr: "Reader") -> dict:
+        return {"role": rr.string(), "type": rr.u8(), "mark": rr.u8(),
+                "target": rr.string(), "machine": rr.u8(), "time": rr.u32()}
+
+    def read_friend_log(role_id: int) -> tuple[int, list[dict], bool]:
+        rr = Reader(client.call(CMD_HOMESTEAD_FRIEND_LOG,
+                                struct.pack(">I", role_id)).payload)
+        seen = rr.u32()
+        rows = [read_log_row(rr) for _ in range(rr.u16())]
+        return seen, rows, rr.pos == len(rr.data)
+
+    def read_gers(target: "Client") -> tuple[list[dict], bool]:
+        rr = Reader(target.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        recs = [read_ger_record(rr) for _ in range(rr.u16())]
+        return recs, rr.pos == len(rr.data)
+
+    def pop_homestead_errors(target: "Client") -> list[int]:
+        target.call(CMD_VERSION)  # flush frames that arrived behind the reply
+        errors = []
+        keep = []
+        for frame in target.pushes:
+            if frame.cmd == SC_HOMESTEAD_ERROR:
+                errors.append(Reader(frame.payload).u8())
+            else:
+                keep.append(frame)
+        target.pushes = keep
+        return errors
+
+    friend_account = account + "_h"
+    friend = login_extra(friend_account)
+    friend_id = friend.role_uid
+    friend_gers, friend_gers_done = read_gers(friend)
+    friend_ger = friend_gers[0]
+
+    # A11: unlock gate. The helper is level 1 and owns plot 1 only, so plot 2
+    # matches needLevel 40 and is refused with the 0x4eec toast; plot 1 already
+    # unlocked is refused too. get_info keeps only the unlocked prefix.
+    friend.pushes.clear()
+    rr = Reader(friend.call(CMD_HOMESTEAD_UNLOCK_MACHINE, bytes([2])).payload)
+    unlock_row2 = read_machine_from(rr)
+    unlock_done2 = rr.pos == len(rr.data)
+    unlock_errs2 = pop_homestead_errors(friend)
+    friend.pushes.clear()
+    rr = Reader(friend.call(CMD_HOMESTEAD_UNLOCK_MACHINE, bytes([1])).payload)
+    unlock_row1 = read_machine_from(rr)
+    unlock_done1 = rr.pos == len(rr.data)
+    unlock_errs1 = pop_homestead_errors(friend)
+    friend_home_info, friend_home_machines, friend_home_done = read_home_full(friend)
+    failures += not step(
+        "cs_homestead_unlock_machine gates by level/order and get_info lists unlocked rows",
+        unlock_done2 and unlock_row2["number"] == 2 and unlock_row2["seed"] == 0
+        and unlock_errs2 == [HOME_ERR_LEVEL]
+        and unlock_done1 and unlock_row1["number"] == 1 and unlock_row1["seed"] == 0
+        and unlock_errs1 == [HOME_ERR_ALREADY_UNLOCKED]
+        and friend_home_done and [m["number"] for m in friend_home_machines] == [1]
+        and friend_home_info["name"] == friend_account,
+        f"row2={unlock_row2} errs2={unlock_errs2} row1={unlock_row1} "
+        f"errs1={unlock_errs1} info={friend_home_info} machines={friend_home_machines}")
+
+    # A12: friend info before a guardian/seed is a real role record with plot 1.
+    seen_id, f_info0, f_machines0, f_done0 = read_friend_info(friend_id)
+    failures += not step(
+        "cs_homestead_get_friend_info reads a friend's own role and plot prefix",
+        f_done0 and seen_id == friend_id and f_info0["name"] == friend_account
+        and f_info0["energy"] == HOME_ENERGY_PER_DAY
+        and f_info0["matingTimes"] == 0 and f_info0["matingCool"] == 0
+        and f_info0["matingAdd"] == 0 and f_info0["monsterType"] == 0
+        and f_info0["monsterUID"] == 0 and f_info0["monsterQuality"] == 0
+        and f_info0["monsterLevel"] == 0
+        and [m["number"] for m in f_machines0] == [1]
+        and f_machines0[0]["seed"] == 0,
+        f"id={seen_id}/{friend_id} info={f_info0} machines={f_machines0}")
+
+    # A14: change_ger on the helper (online) then an invalid uid to check the
+    # 0x4eec path and the 0x4f07 friend-sync push.
+    friend.pushes.clear()
+    rr = Reader(friend.call(CMD_HOMESTEAD_CHANGE_GER,
+                            struct.pack(">Q", friend_ger["ger_id"])).payload)
+    changed_uid = rr.u64()
+    changed_done = rr.pos == len(rr.data)
+    friend.pushes.clear()
+    rr = Reader(friend.call(CMD_HOMESTEAD_CHANGE_GER,
+                            struct.pack(">Q", 0xDEADBEEF)).payload)
+    bad_change_echo = rr.u64()
+    bad_change_done = rr.pos == len(rr.data)
+    bad_change_errs = pop_homestead_errors(friend)
+    sync_ger_frame = next((p for p in friend.pushes
+                           if p.cmd == SC_HOMESTEAD_SYNC_GER), None)
+    sync_ger = None
+    if sync_ger_frame is not None:
+        sr = Reader(sync_ger_frame.payload)
+        sync_ger = {"role": sr.u32(), "type": sr.u32(), "star": sr.u16(),
+                    "skin": sr.u32()}
+    failures += not step(
+        "cs_homestead_change_ger places a spirit, toasts a bad uid and pushes 0x4f07",
+        changed_done and changed_uid == friend_ger["ger_id"]
+        and bad_change_done and bad_change_echo == friend_ger["ger_id"]
+        and bad_change_errs == [HOME_ERR_BAD_GER]
+        and sync_ger == {"role": friend_id, "type": friend_ger["type_id"],
+                         "star": friend_ger["star"], "skin": 0},
+        f"changed={changed_uid}/{changed_done} bad={bad_change_echo}/{bad_change_errs} "
+        f"sync={sync_ger} ger={friend_ger}")
+
+    # Friend home now carries the guardian, then helper plants plot 1 so main can
+    # add energy to an offline friend's plot and read the two-row friend log.
+    mail_grant(friend, MAIL_BOX, MAIL_TID, "friend seed", HOME_SEED_ITEM, 1)
+    mail_draw_all(friend)
+    rr = Reader(friend.call(CMD_HOMESTEAD_SEEDING,
+                            struct.pack(">BH", 1, HOME_SEED_ITEM)).payload)
+    friend_planted = read_machine_from(rr)
+    friend_planted_done = rr.pos == len(rr.data)
+    seen_id, f_info1, f_machines1, f_done1 = read_friend_info(friend_id)
+    failures += not step(
+        "friend info carries the placed guardian and the planted plot",
+        f_done1 and seen_id == friend_id
+        and f_info1["monsterType"] == friend_ger["type_id"]
+        and f_info1["monsterUID"] == friend_ger["ger_id"]
+        and f_info1["monsterQuality"] == friend_ger["star"]
+        and f_info1["monsterLevel"] == friend_ger["level"]
+        and friend_planted_done and friend_planted["seed"] == HOME_SEED_ITEM
+        and len(f_machines1) == 1 and f_machines1[0]["seed"] == HOME_SEED_ITEM
+        and f_machines1[0]["productTimes"] == 1,
+        f"info={f_info1} planted={friend_planted} machines={f_machines1}")
+
+    main_info_before, _, main_info_done = read_home_full(client)
+    friend_added = read_add_energy(friend_id, 1)
+    failures += not step(
+        "add-energy on a friend's plot spends the actor's quota and logs the actor",
+        main_info_done and friend_added["done"] and friend_added["role"] == friend_id
+        and friend_added["number"] == 1
+        and friend_added["energy"] == main_info_before["energy"] - 1
+        and friend_added["addEnergy"] == HOME_ENERGY_PERCENT
+        and friend_added["addEnergyStop"] > int(time.time())
+        and friend_added["rewards"] == 0,
+        f"main={main_info_before} added={friend_added}")
+
+    friend_log_seen, friend_log_rows, friend_log_done = read_friend_log(friend_id)
+    failures += not step(
+        "cs_homestead_get_friend_log lists the owner's plant and the visitor's add",
+        friend_log_done and friend_log_seen == friend_id
+        and len(friend_log_rows) == 2
+        and friend_log_rows[0]["role"] == friend_account
+        and friend_log_rows[0]["type"] == HOME_LOG_OTHER
+        and friend_log_rows[0]["target"] == str(HOME_SEED_ITEM)
+        and friend_log_rows[0]["machine"] == 1
+        and friend_log_rows[1]["role"] == account
+        and friend_log_rows[1]["type"] == HOME_LOG_OTHER
+        and friend_log_rows[1]["target"] == ""
+        and friend_log_rows[1]["machine"] == 1
+        and friend_log_rows[0]["time"] <= friend_log_rows[1]["time"],
+        f"seen={friend_log_seen} rows={friend_log_rows}")
+
+    _, f_info2, f_machines2, f_done2 = read_friend_info(friend_id)
+    failures += not step(
+        "friend info reflects the energy bonus and the target keeps its own quota",
+        f_done2 and f_info2["energy"] == HOME_ENERGY_PER_DAY
+        and len(f_machines2) == 1
+        and f_machines2[0]["addEnergy"] == HOME_ENERGY_PERCENT
+        and f_machines2[0]["addEnergyStop"] == friend_added["addEnergyStop"],
+        f"info={f_info2} machines={f_machines2} added={friend_added}")
+
+    # The helper role is now closed so A14 mating has to load it through
+    # Repository::LoadRoleById from the database (offline friend path).
+    friend.close()
+
+    # A13: compose list and both recipe families. The catalog is the 36 xml rows
+    # whose target exists in xml/item/item + xml/general, plus the 28 mega pairs.
+    rr = Reader(client.call(CMD_HOMESTEAD_COMPOSE_LIST).payload)
+    compose_rows = [{"cost": rr.u16(), "need": rr.u16(), "get": rr.u16(),
+                     "target": rr.u16()} for _ in range(rr.u16())]
+    compose_list_done = rr.pos == len(rr.data)
+    item_meta = box_item_meta()
+    by_cost = {row["cost"]: row for row in compose_rows}
+    failures += not step(
+        "cs_homestead_compose_list answers the 64 item-backed recipes",
+        compose_list_done and len(compose_rows) == 64
+        and len(by_cost) == 64
+        and by_cost.get(4501) == {"cost": 4501, "need": 40, "get": 1, "target": 5010}
+        and by_cost.get(7210) == {"cost": 7210, "need": 80, "get": 1, "target": 7010}
+        and by_cost.get(7801) == {"cost": 7801, "need": 80, "get": 1, "target": 7501}
+        and all(row["cost"] in item_meta and row["target"] in item_meta
+                for row in compose_rows),
+        f"done={compose_list_done} rows={len(compose_rows)} "
+        f"4501={by_cost.get(4501)} 7210={by_cost.get(7210)} 7801={by_cost.get(7801)}")
+
+    mail_grant(client, MAIL_BOX, MAIL_TID, "compose 4501", 4501, 40)
+    mail_grant(client, MAIL_BOX, MAIL_TID, "compose mega", 7210, 80)
+    mail_draw_all(client)
+    bag_compose0 = dict(bag_items(client))
+    gers_compose0, _ = read_gers(client)
+    gers_compose0_ids = {rec["ger_id"] for rec in gers_compose0}
+
+    def compose(cost: int, num: int) -> tuple[int, bool]:
+        rr = Reader(client.call(CMD_HOMESTEAD_COMPOSE,
+                                struct.pack(">HH", cost, num)).payload)
+        return rr.u8(), rr.pos == len(rr.data)
+
+    short_status, short_done = compose(4501, 2)
+    unknown_status, unknown_done = compose(9999, 1)
+    bag_compose1 = dict(bag_items(client))
+    mega_status, mega_done = compose(7210, 1)
+    bag_compose2 = dict(bag_items(client))
+    ger_status, ger_done = compose(4501, 1)
+    bag_compose3 = dict(bag_items(client))
+    gers_compose3, gers_compose3_done = read_gers(client)
+    added_gers = [rec for rec in gers_compose3 if rec["ger_id"] not in gers_compose0_ids]
+    general_star = box_general_meta().get(5010, (0, 0))[0]
+    failures += not step(
+        "cs_homestead_compose pays mega fragments into items and ger fragments into spirits",
+        short_done and short_status == 1
+        and unknown_done and unknown_status == 2
+        and bag_compose1 == bag_compose0
+        and mega_done and mega_status == 0
+        and bag_compose2.get(7210, 0) == bag_compose0.get(7210, 0) - 80
+        and bag_compose2.get(7010, 0) == bag_compose0.get(7010, 0) + 1
+        and ger_done and ger_status == 0
+        and bag_compose3.get(4501, 0) == bag_compose2.get(4501, 0) - 40
+        and gers_compose3_done and len(added_gers) == 1
+        and added_gers[0]["type_id"] == 5010
+        and added_gers[0]["star"] == general_star,
+        f"short={short_status}/{short_done} unknown={unknown_status}/{unknown_done} "
+        f"mega={mega_status} bag2={bag_compose2.get(7210)}/{bag_compose2.get(7010)} "
+        f"ger={ger_status} bag3={bag_compose3.get(4501)} added={added_gers} "
+        f"star={general_star}")
+
+    # A14: main places its own guardian, mates with the now-offline friend's
+    # guardian, then a second request inside the cooldown is refused with 0x4eec.
+    main_gers, main_gers_done = read_gers(client)
+    main_ger = main_gers[0]
+    client.pushes.clear()
+    rr = Reader(client.call(CMD_HOMESTEAD_CHANGE_GER,
+                            struct.pack(">Q", main_ger["ger_id"])).payload)
+    main_guardian_uid = rr.u64()
+    main_guardian_done = rr.pos == len(rr.data)
+    main_home_info, _, main_home_done = read_home_full(client)
+    failures += not step(
+        "cs_homestead_change_ger places main's guardian in get_info",
+        main_gers_done and main_guardian_done
+        and main_guardian_uid == main_ger["ger_id"]
+        and main_home_done
+        and main_home_info["monsterType"] == main_ger["type_id"]
+        and main_home_info["monsterUID"] == main_ger["ger_id"]
+        and main_home_info["monsterQuality"] == main_ger["star"]
+        and main_home_info["monsterLevel"] == main_ger["level"],
+        f"echo={main_guardian_uid} chosen={main_ger} info={main_home_info}")
+
+    client.pushes.clear()
+    rr = Reader(client.call(CMD_HOMESTEAD_MATING,
+                            struct.pack(">I", friend_id)).payload)
+    mating_times = rr.u8()
+    mating_rewards = rr.u16()
+    for _ in range(mating_rewards):
+        rr.u8(); rr.u32()
+    mating_target = rr.u32()
+    mating_cool = rr.u32()
+    mating_add = rr.u8()
+    mating_done = rr.pos == len(rr.data)
+    main_mated_info, _, main_mated_done = read_home_full(client)
+    _, friend_after_mating, friend_mated_machines, friend_mated_done = read_friend_info(friend_id)
+    failures += not step(
+        "cs_homestead_mating sets the friend's cooldown/add and increments self times",
+        mating_done and mating_times == 1 and mating_rewards == 0
+        and mating_target == friend_id and mating_cool > int(time.time())
+        and mating_add == HOME_MATING_ADD
+        and main_mated_done and main_mated_info["matingTimes"] == 1
+        and main_mated_info["matingCool"] == 0 and main_mated_info["matingAdd"] == 0
+        and friend_mated_done and friend_after_mating["matingTimes"] == 0
+        and friend_after_mating["matingCool"] == mating_cool
+        and friend_after_mating["matingAdd"] == HOME_MATING_ADD
+        and friend_mated_machines[0]["addEnergy"] == HOME_ENERGY_PERCENT,
+        f"reply times={mating_times} target={mating_target} cool={mating_cool} "
+        f"add={mating_add} main={main_mated_info} friend={friend_after_mating} "
+        f"machines={friend_mated_machines}")
+
+    client.pushes.clear()
+    rr = Reader(client.call(CMD_HOMESTEAD_MATING,
+                            struct.pack(">I", friend_id)).payload)
+    again_times = rr.u8()
+    again_rewards = rr.u16()
+    for _ in range(again_rewards):
+        rr.u8(); rr.u32()
+    again_target = rr.u32()
+    again_cool = rr.u32()
+    again_add = rr.u8()
+    again_done = rr.pos == len(rr.data)
+    cooldown_errs = pop_homestead_errors(client)
+    main_again_info, _, main_again_done = read_home_full(client)
+    failures += not step(
+        "a second mating inside the cooldown is refused with 0x4eec and no state change",
+        again_done and again_times == 1 and again_rewards == 0
+        and again_target == friend_id and again_cool == mating_cool
+        and again_add == mating_add and cooldown_errs == [HOME_ERR_COOLING]
+        and main_again_done and main_again_info["matingTimes"] == 1,
+        f"reply times={again_times} target={again_target} cool={again_cool} "
+        f"add={again_add} errs={cooldown_errs} main={main_again_info}")
 
     # 28f. cs_carlos_relic_info (0x3a0f, empty) -> 0x3a10
     # (sc_carlos_relic_info @0x13699d0): u16 canBattleTime, u32 buyNeedGold,

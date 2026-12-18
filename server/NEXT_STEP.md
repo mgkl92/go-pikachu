@@ -10472,3 +10472,26 @@ owned base rows 与系别闪光等级，推 `0x5AAC` + 当前打开 tab 的 `0x5
 **断言**：`vertical_slice` 27 改为 red=1 并新增 27a（0x5AAD→0x5AAE 红点清零）与 27i
 （0x5AAC/0x5AA3/0x5AB5 推送）；`persistence_check` 新增 0x5AAD 跨 SIGKILL 红点保持；
 `SCHEMA_VERSION` 36。基线 build / `--self-test` / ctest / **vs 274 ×2** / **pc 185** 全绿。
+
+## 2026-12-18 A10–A14 家园收尾（schema v37，协议/持久化）
+
+**改动**：`homeland` 增 `unlocked/monster_uid/mating_times/mating_cool_until/mating_add`
+（v36→v37 五条 ALTER，旧行默认 1/0）；`GetInfo` 按已解锁前缀下发六块地；A10 收获尾
+发 `{u8 type=1,u32 coin}`（`coin=harvest*(100+add_energy)/100`）；A11 `0x4ef1→0x4ef2`
+顺序解锁 + `0x4eec` toast 2..6 + 扣 `needDiamond`；A12 `0x4eef→0x4ef0` 朋友信息 /
+`0x4f04→0x4f05` 朋友日志 + 离线 `LoadRoleById` + 朋友加能量 + actor 名字日志；
+A13 catalog `ger_compose` 64 行（36 xml + 28 mega：7210..7280→7010..7080、
+7801..7820→7501..7520，need 80），`0x4f0b→0x4f0c` 列表、`0x4f09→0x4f0a` 单 u8
+status 0/1/2；A14 `0x4efa→0x4efb` 守护（非法 toast 10，成功广播 `0x4f07`）、
+`0x4efc→0x4efd` 交配（target 冷却 3600s、+10%、广播 `0x4f06`、错误 7/8/9）。
+
+**测试与基线**（临时 12384/12387，完成后已清理）：
+- build / `./build/pkq-server --self-test`（`self-test: all checks passed`）/
+  `ctest --test-dir build --output-on-failure`（1/1 Passed）。
+- `python3 tools/vertical_slice.py 12384 <随机号>` ×2：末行 `ALL CHECKS PASSED`，
+  PASS 行数 **286**（原 274 + 12）。
+- `python3 tools/persistence_check.py --port 12387 --db /tmp/... --binary ./build/pkq-server`：
+  `ALL CHECKS PASSED`，PASS 行数 **190**（原 185 + 5），含 phase 37 v36→v37 迁移/
+  六块解锁跨 SIGKILL 与 phase 41b 守护/交配/合成跨 SIGKILL。
+- 本轮**未执行 AVD 真机验收**（12381 旧 build 与 `data/pkq.db` 未动）；
+  A10–A14 的原面板真机确认留待后续冷启动补截图。

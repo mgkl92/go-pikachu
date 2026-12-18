@@ -1561,6 +1561,13 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHomesteadUproot: OnHomesteadUproot(session, in, out); break;
     case kCmdHomesteadAddEnergy: OnHomesteadAddEnergy(session, in, out); break;
     case kCmdHomesteadGetLog: OnHomesteadGetLog(session, in, out); break;
+    case kCmdHomesteadUnlockMachine: OnHomesteadUnlockMachine(session, in, out); break;
+    case kCmdHomesteadFriendInfo: OnHomesteadFriendInfo(session, in, out); break;
+    case kCmdHomesteadFriendLog: OnHomesteadFriendLog(session, in, out); break;
+    case kCmdHomesteadComposeList: OnHomesteadComposeList(session, in, out); break;
+    case kCmdHomesteadCompose: OnHomesteadCompose(session, in, out); break;
+    case kCmdHomesteadChangeGer: OnHomesteadChangeGer(session, in, out); break;
+    case kCmdHomesteadMating: OnHomesteadMating(session, in, out); break;
     case kCmdDragonInfo: OnDragonInfo(session, in, out); break;
     case kCmdDragonWarInfo: OnDragonWarBaseInfo(session, in, out); break;
     case kCmdDragonSign: OnDragonSign(session, in, out); break;
@@ -6684,29 +6691,40 @@ void WriteHomeMachineRow(SerBuffer* out, uint8_t number, const Role::HomelandMac
   out->WriteU32(machine.start_sec);
 }
 
-// Every plot the client can draw. xml/homeland gates each one on the role's level
-// plus a diamond unlock (cs_homestead_unlock_machine 0x4ef1, not modelled), and
-// PM_LayerHomeLandMain::tryActivateMachine @0x16f4xxx shows a plot exactly when the
-// server sent it -- there is no client-side level check -- so this server opens all
-// six and leaves the gate to the (unimplemented) unlock command.
-std::vector<const HomeMachineProto*> HomeMachinesOf(const Catalog& catalog) {
+// Every plot the client can draw: a prefix of xml/homeland's Machine rows. The
+// server stores how many plots the role unlocked (schema v37, default 1), and the
+// client's setMaxUnlockNumber internally adds one and caps at 7, so sending the
+// unlocked count - never one row more after plot 6 - is what keeps the 7th slot
+// out of the panel.
+std::vector<const HomeMachineProto*> HomeMachinesOf(const Catalog& catalog,
+                                                    uint8_t unlocked_count) {
   std::vector<const HomeMachineProto*> unlocked;
   for (const HomeMachineProto& machine : catalog.home_machines()) {
+    if (machine.number == 0 || machine.number > unlocked_count) continue;
     unlocked.push_back(&machine);
   }
   return unlocked;
 }
 
-// Appends one row to the role's 家园日志 ring (PM_HomeSteadLog::read @0x13f99c4
+void World::WriteHomeLogRow(const HomeLogEntry& entry, SerBuffer* out) {
+  out->WriteString(entry.role_name);
+  out->WriteU8(entry.type);
+  out->WriteU8(entry.mark);
+  out->WriteString(entry.target);
+  out->WriteU8(entry.machine);
+  out->WriteU32(entry.time);
+}
+
+// Appends one row to the owner's 家园日志 ring (PM_HomeSteadLog::read @0x13f99c4
 // reads string roleName, u8 type, u8 mark, string target, u8 machineNumber,
-// u32 triggerTime). `target` is whatever the row is about -- the seed's name for a
-// plant, empty for a harvest -- and `mark` stays 0, which the client renders as the
-// "just now" suffix.
-void World::PushHomeLog(Role* role, uint8_t type, std::string_view target,
-                        uint8_t machine, uint32_t now) {
-  if (role == nullptr) return;
-  std::deque<HomeLogEntry>& ring = homeland_logs_[role->id];
+// u32 triggerTime). `actor_name` is the role whose action produced the row, so a
+// friend adding energy shows their own name in the home owner's log.
+void World::PushHomeLog(Role* owner, std::string_view actor_name, uint8_t type,
+                        std::string_view target, uint8_t machine, uint32_t now) {
+  if (owner == nullptr) return;
+  std::deque<HomeLogEntry>& ring = homeland_logs_[owner->id];
   HomeLogEntry entry;
+  entry.role_name = std::string(actor_name);
   entry.type = type;
   entry.mark = 0;
   entry.target = std::string(target);
@@ -6716,37 +6734,54 @@ void World::PushHomeLog(Role* role, uint8_t type, std::string_view target,
   while (ring.size() > kHomeLogMaxRows) ring.pop_front();
 }
 
+void World::WriteHomeInformation(const Role* role, SerBuffer* out) {
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  uint8_t energy_left = kHomeEnergyPerDay;
+  if (role != nullptr) {
+    const uint32_t used = role->DailyCounterValue(today, kDailyHomeEnergy);
+    energy_left = static_cast<uint8_t>(used >= kHomeEnergyPerDay ? 0 : kHomeEnergyPerDay - used);
+  }
+  const Ger* guardian = nullptr;
+  if (role != nullptr && role->homeland_monster_uid != 0) {
+    guardian = role->FindGer(role->homeland_monster_uid);
+  }
+  out->WriteString(role == nullptr ? std::string_view("") : std::string_view(role->name));
+  out->WriteU8(energy_left);
+  out->WriteU8(role == nullptr ? 0 : role->homeland_mating_times);
+  out->WriteU32(role == nullptr ? 0 : role->homeland_mating_cool_until);
+  out->WriteU8(role == nullptr ? 0 : role->homeland_mating_add);
+  out->WriteU16(guardian == nullptr ? 0 : static_cast<uint16_t>(guardian->type_id));
+  out->WriteU64(guardian == nullptr ? 0 : static_cast<uint64_t>(guardian->id));
+  out->WriteU16(guardian == nullptr ? 0 : guardian->star);
+  out->WriteU16(guardian == nullptr ? 0 : guardian->level);
+  out->WriteU32(0);  // lastRefreshMating
+  out->WriteU32(0);  // monsterSkin
+}
+
+Role* World::ResolveHomeRole(int64_t role_id, std::optional<Role>* storage) {
+  if (role_id == 0) return nullptr;
+  const auto it = roles_.find(role_id);
+  if (it != roles_.end()) return it->second.get();
+  *storage = repository_->LoadRoleById(role_id);
+  return storage->has_value() ? &storage->value() : nullptr;
+}
+
+void World::BroadcastHomesteadSync(uint16_t cmd, SerBuffer& payload) {
+  for (const auto& [session_id, session] : sessions_) {
+    if (session.role_id == 0) continue;
+    QueuePush(session_id, cmd, payload.raw());
+  }
+}
+
 void World::OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
-  // sc_homestead_get_info 0x4eee = PM_HomeSteadData::read @0x13f8xxx:
-  //   PM_HomeSteadInformation::read @0x13f8f48 (the placed spirit + mating state)
-  //   u16 n ; n x machine row
-  // The information block is (string roleName, u8 energyTimes, u8 matingTimes,
-  // u32 matingCoolSecond, u8 matingAdd, u16 monsterType/star, u64 monsterUID,
-  // u16 monsterQuality, u16 monsterLevel, u32 lastRefreshMating, u32 monsterSkin).
-  // The first u8 is **energyTimes** (+0x20, getEnergyTimes/setEnergyTimes), not the
-  // role level: PM_LayerHomeLandMain::updateHomeLandBaseInfo prints it next to
-  // matingTimes above 金币/声望, and there is no level field in the block at all.
-  // This server does not model a spirit standing in the 家园 or the mating feature,
-  // so everything after energyTimes stays 0 and the client reads "no spirit".
+  // sc_homestead_get_info 0x4eee = PM_HomeSteadInformation::read @0x13f8f48
+  // followed by PM_HomeSteadData::read's `u16 n ; n x machine row`. Only the
+  // plots the role unlocked are listed (schema v37; default plot 1).
   Role* role = RoleOf(session);
-  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
-  const uint32_t energy_used =
-      role == nullptr ? 0 : role->DailyCounterValue(today, kDailyHomeEnergy);
-  const uint8_t energy_left = static_cast<uint8_t>(
-      energy_used >= kHomeEnergyPerDay ? 0 : kHomeEnergyPerDay - energy_used);
-  out->WriteString(role == nullptr ? std::string_view("") : std::string_view(role->name));
-  out->WriteU8(energy_left);  // +0x20 energyTimes
-  out->WriteU8(0);            // +0x21 matingTimes
-  out->WriteU32(0);           // +0x24 matingCoolSecond
-  out->WriteU8(0);            // +0x28 matingAdd
-  out->WriteU16(0);           // +0x2a monsterType/star
-  out->WriteU64(0);           // +0x30 monsterUID: no spirit is placed in the 家园
-  out->WriteU16(0);           // +0x38 monsterQuality
-  out->WriteU16(0);           // +0x3a monsterLevel
-  out->WriteU32(0);           // +0x3c lastRefreshMating
-  out->WriteU32(0);           // +0x40 monsterSkin
-  const auto unlocked = HomeMachinesOf(*catalog_);
+  WriteHomeInformation(role, out);
+  const auto unlocked =
+      HomeMachinesOf(*catalog_, role == nullptr ? uint8_t{1} : role->homeland_unlocked);
   out->WriteU16(static_cast<uint16_t>(unlocked.size()));
   std::string log;
   const Role::HomelandMachine kEmpty;
@@ -6760,9 +6795,14 @@ void World::OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out
     log += " " + std::to_string(proto->number) + ":" +
            (machine->planted() ? std::to_string(machine->seed_item) : std::string("-"));
   }
-  std::printf("[world] homestead info role=%lld energy=%u/%u machines=%zu%s\n",
-              static_cast<long long>(role == nullptr ? 0 : role->id), energy_left,
-              kHomeEnergyPerDay, unlocked.size(), log.c_str());
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint32_t used = role == nullptr ? 0 : role->DailyCounterValue(today, kDailyHomeEnergy);
+  const uint8_t energy_left =
+      static_cast<uint8_t>(used >= kHomeEnergyPerDay ? 0 : kHomeEnergyPerDay - used);
+  std::printf("[world] homestead info role=%lld energy=%u/%u unlocked=%zu%s\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              static_cast<unsigned>(energy_left), kHomeEnergyPerDay, unlocked.size(),
+              log.c_str());
 }
 
 void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -6773,7 +6813,7 @@ void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* 
   uint16_t seed_item = 0;
   Role* role = RoleOf(session);
   if (role == nullptr || !in->ReadU8(&number) || !in->ReadU16(&seed_item)) return;
-  const auto unlocked = HomeMachinesOf(*catalog_);
+  const auto unlocked = HomeMachinesOf(*catalog_, role->homeland_unlocked);
   const bool known = std::any_of(unlocked.begin(), unlocked.end(),
                                  [number](const HomeMachineProto* m) {
                                    return m->number == number;
@@ -6806,7 +6846,7 @@ void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* 
   role->homeland_machines[number] = machine;
   role->homeland_machines_dirty = true;
   repository_->SaveRole(*role);
-  PushHomeLog(role, kHomeLogOther, std::to_string(seed_item), number, now);
+  PushHomeLog(role, role->name, kHomeLogOther, std::to_string(seed_item), number, now);
   WriteHomeMachineRow(out, number, machine);
   std::printf("[world] homestead seeding role=%lld machine=%u seed=%u end=%u "
               "harvest=%u\n",
@@ -6816,17 +6856,23 @@ void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* 
 
 void World::OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // cs_homestead_harvest 0x4ef5 = `u8 machine number`; sc_homestead_harvest 0x4ef6
-  // reads one machine row and then a PM_RewardView::readRewardTemplateValue block.
-  // This server leaves the block empty: the client's reader starts with ReadUINT8
-  // and bails out when there is nothing left, so the reward popup stays closed while
-  // the coins/reputation are paid here and pushed with the currency frame.
+  // reads one machine row and then one PM_RewardView::readRewardTemplateValue
+  // (@0x1bc9a58): u8 kind + u32 amount. The coin is the amount the plot paid, so
+  // the client's reward widget sees a real value (kind 1 = 金币) instead of a
+  // failed ReadUINT8. The plotted row is cleared and the payout goes through
+  // GrantRewards so 金币/徽章 bookkeeping stays in one place.
   uint8_t number = 0;
   Role* role = RoleOf(session);
   if (role == nullptr || !in->ReadU8(&number)) return;
-  Role::HomelandMachine machine = role->homeland_machines[number];
+  Role::HomelandMachine machine;
+  const auto found = role->homeland_machines.find(number);
+  if (found != role->homeland_machines.end()) machine = found->second;
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
-  if (!machine.planted() || machine.end_sec > now) {
+  const bool unlocked = number >= 1 && number <= role->homeland_unlocked;
+  if (!unlocked || !machine.planted() || machine.end_sec > now) {
     WriteHomeMachineRow(out, number, machine);
+    const RewardEntry none{1, kGoldItemId, 0};
+    WriteRewardValue(out, none);
     std::printf("[world] homestead harvest refused role=%lld machine=%u planted=%d "
                 "left=%lld\n",
                 static_cast<long long>(role->id), number, machine.planted() ? 1 : 0,
@@ -6840,14 +6886,22 @@ void World::OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* 
   // information panel renders it ("%d%%", see kHomeEnergyPercent).
   const uint32_t coin = machine.harvest * (100 + machine.add_energy) / 100;
   const uint32_t reputation = product == nullptr ? 0 : product->reputation;
-  role->gold += coin;
-  role->badge += reputation;
-  role->homeland_machines[number] = Role::HomelandMachine{};
+  std::vector<RewardEntry> entries;
+  if (coin != 0) entries.push_back(RewardEntry{1, kGoldItemId, coin});
+  if (reputation != 0) entries.push_back(RewardEntry{1, kBadgeItemId, reputation});
+  const GrantedRewards granted = GrantRewards(role, entries);
+  role->homeland_machines.erase(number);
   role->homeland_machines_dirty = true;
   repository_->SaveRole(*role);
-  PushHomeLog(role, kHomeLogHarvest, std::string_view(), number, now);
+  PushHomeLog(role, role->name, kHomeLogHarvest, std::string_view(), number, now);
   WriteHomeMachineRow(out, number, Role::HomelandMachine{});
-  PushCurrency(session);
+  const RewardEntry shown{1, kGoldItemId, coin};
+  WriteRewardValue(out, shown);
+  PushItems(session, granted.items, granted.new_items);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+      granted.medal != 0) {
+    PushCurrency(session);
+  }
   std::printf("[world] homestead harvest role=%lld machine=%u coin=%u badge=%u "
               "bonus=%u%% gold=%lld\n",
               static_cast<long long>(role->id), number, coin, reputation,
@@ -6860,13 +6914,17 @@ void World::OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* o
   uint8_t number = 0;
   Role* role = RoleOf(session);
   if (role == nullptr || !in->ReadU8(&number)) return;
-  const bool was_planted = role->homeland_machines[number].planted();
-  if (was_planted) {
-    role->homeland_machines[number] = Role::HomelandMachine{};
-    role->homeland_machines_dirty = true;
-    repository_->SaveRole(*role);
-    PushHomeLog(role, kHomeLogOther, std::string_view(), number,
-                static_cast<uint32_t>(std::time(nullptr)));
+  bool was_planted = false;
+  if (number >= 1 && number <= role->homeland_unlocked) {
+    const auto it = role->homeland_machines.find(number);
+    if (it != role->homeland_machines.end() && it->second.planted()) {
+      was_planted = true;
+      role->homeland_machines.erase(it);
+      role->homeland_machines_dirty = true;
+      repository_->SaveRole(*role);
+      PushHomeLog(role, role->name, kHomeLogOther, std::string_view(), number,
+                  static_cast<uint32_t>(std::time(nullptr)));
+    }
   }
   WriteHomeMachineRow(out, number, Role::HomelandMachine{});
   std::printf("[world] homestead uproot role=%lld machine=%u planted=%d\n",
@@ -7092,49 +7150,54 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
 
 
 void World::OnHomesteadAddEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  // cs_homestead_addenergy 0x4eff = `u32 ownerRoleID, u8 machineNumber`
-  // (PM_NodeHomeLandMachine::onAddEnergyClicked passes the homestead owner's id, so a
-  // friend's plot could be helped too; this server only serves its own).
-  // sc_homestead_addenergy @0x13f0818 reads
-  //   u32 roleID (must equal the homestead owner, or the whole frame is ignored:
-  //               `if (getRoleID() != value) goto end`)
-  //   u8  machineNumber (queryHomeSteadMachineByNumber)
-  //   u8  energyTimes    (setEnergyTimes on the information block, +0x20)
-  //   u32 addEnergy      (setAddEnergy, +0x28)
-  //   u32 addEnergyStop  (setAddEnergyStopTime, +0x2c)
-  // so the reply carries the machine's new bonus and cooldown, never the row itself.
+  // cs_homestead_addenergy 0x4eff = `u32 ownerRoleID, u8 machineNumber`. The
+  // actor's own daily quota (kHomeEnergyPerDay) is spent, while the bonus lands
+  // on the owner's plot — which may be a friend's when visiting them. The reply
+  // 0x4f00 is u32 ownerRoleID, u8 machineNumber, u8 actor energyTimes,
+  // u32 addEnergy, u32 addEnergyStop, then the layer's reward list (`u16 n`).
   uint32_t owner = 0;
   uint8_t number = 0;
-  Role* role = RoleOf(session);
-  if (role == nullptr || !in->ReadU32(&owner) || !in->ReadU8(&number)) return;
+  Role* actor = RoleOf(session);
+  if (actor == nullptr || !in->ReadU32(&owner) || !in->ReadU8(&number)) return;
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   const uint32_t today = LocalDay(static_cast<int64_t>(now));
-  Role::HomelandMachine machine = role->homeland_machines[number];
-  uint32_t used = role->DailyCounterValue(today, kDailyHomeEnergy);
-  // `canAddEnergy` @0x13f8a54 gates the client's button on the same three things:
-  // the plot has to be growing, and the previous add's cooldown has to be over.
-  const bool can_add = owner == static_cast<uint32_t>(role->id) &&
-                       machine.planted() && machine.end_sec > now &&
-                       machine.add_energy_stop <= now && used < kHomeEnergyPerDay;
+  std::optional<Role> target_storage;
+  Role* owner_role = owner == static_cast<uint32_t>(actor->id)
+                         ? actor
+                         : ResolveHomeRole(static_cast<int64_t>(owner), &target_storage);
+  uint32_t used = actor->DailyCounterValue(today, kDailyHomeEnergy);
+  Role::HomelandMachine machine;
+  bool can_add = false;
+  if (owner_role != nullptr) {
+    const auto it = owner_role->homeland_machines.find(number);
+    if (it != owner_role->homeland_machines.end()) machine = it->second;
+    can_add = owner == static_cast<uint32_t>(owner_role->id) &&
+              number >= 1 && number <= owner_role->homeland_unlocked &&
+              owner_role->homeland_machines.count(number) != 0 && machine.planted() &&
+              machine.end_sec > now && machine.add_energy_stop <= now &&
+              used < kHomeEnergyPerDay;
+  }
   if (can_add) {
     machine.add_energy += kHomeEnergyPercent;
     machine.add_energy_stop = now + kHomeEnergyCooldown;
-    role->homeland_machines[number] = machine;
-    role->homeland_machines_dirty = true;
-    used = role->AddDailyCounter(today, kDailyHomeEnergy, 1);
-    repository_->SaveRole(*role);
-    PushHomeLog(role, kHomeLogOther, std::string_view(), number, now);
+    owner_role->homeland_machines[number] = machine;
+    owner_role->homeland_machines_dirty = true;
+    used = actor->AddDailyCounter(today, kDailyHomeEnergy, 1);
+    repository_->SaveRole(*owner_role);
+    if (owner_role != actor) repository_->SaveRole(*actor);
+    PushHomeLog(owner_role, actor->name, kHomeLogOther, std::string_view(), number, now);
   }
   const uint8_t energy_left = static_cast<uint8_t>(
       used >= kHomeEnergyPerDay ? 0 : kHomeEnergyPerDay - used);
-  out->WriteU32(static_cast<uint32_t>(role->id));  // must match the owner's id
+  out->WriteU32(owner);
   out->WriteU8(number);
   out->WriteU8(energy_left);
   out->WriteU32(machine.add_energy);
   out->WriteU32(machine.add_energy_stop);
-  std::printf("[world] homestead addenergy role=%lld machine=%u applied=%d bonus=%u%% "
-              "cooldown=%u energy=%u/%u\n",
-              static_cast<long long>(role->id), number, can_add ? 1 : 0,
+  out->WriteU16(0);  // reward list for PM_LayerHomeLandMain::sc_homestead_addenergy
+  std::printf("[world] homestead addenergy role=%lld owner=%u machine=%u applied=%d "
+              "bonus=%u%% cooldown=%u energy=%u/%u\n",
+              static_cast<long long>(actor->id), owner, number, can_add ? 1 : 0,
               machine.add_energy, machine.add_energy_stop, energy_left,
               kHomeEnergyPerDay);
 }
@@ -7142,24 +7205,298 @@ void World::OnHomesteadAddEnergy(SessionState* session, SerBuffer* in, SerBuffer
 void World::OnHomesteadGetLog(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;  // cs_homestead_get_log 0x4f02 has no body
   // sc_homestead_get_log @0x13f1d20 reads `u16 n` and then n x
-  // PM_HomeSteadLog::read @0x13f99c4: string roleName, u8 type, u8 mark,
-  // string target, u8 machineNumber, u32 triggerTime. pushLogWithSerbuffer keeps at
-  // most 0x13 rows and drops the oldest, so the ring is sent oldest-first.
+  // PM_HomeSteadLog::read @0x13f99c4. pushLogWithSerbuffer keeps at most 0x13 rows
+  // and drops the oldest, so the ring is sent oldest-first.
   Role* role = RoleOf(session);
   const std::deque<HomeLogEntry> empty;
   const auto found = role == nullptr ? homeland_logs_.end() : homeland_logs_.find(role->id);
   const std::deque<HomeLogEntry>& ring = found == homeland_logs_.end() ? empty : found->second;
   out->WriteU16(static_cast<uint16_t>(ring.size()));
-  for (const HomeLogEntry& entry : ring) {
-    out->WriteString(role == nullptr ? std::string_view("") : std::string_view(role->name));
-    out->WriteU8(entry.type);
-    out->WriteU8(entry.mark);
-    out->WriteString(entry.target);
-    out->WriteU8(entry.machine);
-    out->WriteU32(entry.time);
-  }
+  for (const HomeLogEntry& entry : ring) WriteHomeLogRow(entry, out);
   std::printf("[world] homestead log role=%lld rows=%zu\n",
               static_cast<long long>(role == nullptr ? 0 : role->id), ring.size());
+}
+
+void World::OnHomesteadUnlockMachine(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_unlock_machine 0x4ef1 = `u8 machine number`; sc_homestead_unlock_machine
+  // 0x4ef2 is one machine row with no status/error field (the client's handler only
+  // calls addObject on the row, so failures answer the empty row plus the separate
+  // 0x4eec toast). Plots unlock in order; the row inventory is XML Machine needLevel
+  // + needDiamond.
+  uint8_t number = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU8(&number)) return;
+  const HomeMachineProto* proto = nullptr;
+  for (const HomeMachineProto& machine : catalog_->home_machines()) {
+    if (machine.number == number) {
+      proto = &machine;
+      break;
+    }
+  }
+  uint8_t error = 0;
+  if (proto == nullptr || number < 1 || number > kHomePlotCount) {
+    error = kHomeErrInvalidPlot;
+  } else if (number <= role->homeland_unlocked) {
+    error = kHomeErrAlreadyUnlocked;
+  } else if (number != role->homeland_unlocked + 1) {
+    error = kHomeErrNotNextPlot;
+  } else if (role->level < proto->need_level) {
+    error = kHomeErrLevel;
+  } else if (role->diamond < proto->need_diamond) {
+    error = kHomeErrDiamond;
+  }
+  if (error != 0) {
+    SerBuffer toast;
+    toast.WriteU8(error);
+    QueuePush(session->id, kScHomesteadError, toast.raw());
+    WriteHomeMachineRow(out, number, Role::HomelandMachine{});
+    std::printf("[world] homestead unlock refused role=%lld machine=%u error=%u\n",
+                static_cast<long long>(role->id), number, error);
+    return;
+  }
+  role->diamond -= proto->need_diamond;
+  role->homeland_unlocked = number;
+  role->homeland_dirty = true;
+  repository_->SaveRole(*role);
+  WriteHomeMachineRow(out, number, Role::HomelandMachine{});
+  PushCurrency(session);
+  std::printf("[world] homestead unlock role=%lld machine=%u level=%u/%u diamond=%u "
+              "left=%lld\n",
+              static_cast<long long>(role->id), number, proto->need_level,
+              proto->need_diamond, static_cast<unsigned>(number),
+              static_cast<long long>(role->diamond));
+}
+
+void World::OnHomesteadFriendInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_get_friend_info 0x4eef = `u32 roleID`; sc_homestead_get_friend_info
+  // 0x4ef0 is PM_HomeSteadFriendData::read: u32 roleID + PM_HomeSteadInformation
+  // + PM_HomeSteadData's u16 machine count/rows. The scene is replaced by this one
+  // frame, so reading an offline friend's full Role (via LoadRoleById) is required.
+  uint32_t target_id = 0;
+  Role* self = RoleOf(session);
+  if (!in->ReadU32(&target_id)) return;
+  std::optional<Role> storage;
+  Role* target = (self != nullptr && target_id == static_cast<uint32_t>(self->id))
+                     ? self
+                     : ResolveHomeRole(static_cast<int64_t>(target_id), &storage);
+  out->WriteU32(target_id);
+  if (target == nullptr) {
+    WriteHomeInformation(nullptr, out);
+    out->WriteU16(0);
+    SerBuffer toast;
+    toast.WriteU8(kHomeErrUnknownRole);
+    QueuePush(session->id, kScHomesteadError, toast.raw());
+    return;
+  }
+  WriteHomeInformation(target, out);
+  const auto unlocked = HomeMachinesOf(*catalog_, target->homeland_unlocked);
+  out->WriteU16(static_cast<uint16_t>(unlocked.size()));
+  const Role::HomelandMachine kEmpty;
+  for (const HomeMachineProto* proto : unlocked) {
+    const Role::HomelandMachine* machine = &kEmpty;
+    const auto it = target->homeland_machines.find(proto->number);
+    if (it != target->homeland_machines.end()) machine = &it->second;
+    WriteHomeMachineRow(out, proto->number, *machine);
+  }
+  std::printf("[world] homestead friend info role=%lld target=%u unlocked=%u\n",
+              static_cast<long long>(self == nullptr ? 0 : self->id), target_id,
+              static_cast<unsigned>(target->homeland_unlocked));
+}
+
+void World::OnHomesteadFriendLog(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_get_friend_log 0x4f04 = `u32 roleID`; 0x4f05 =
+  // PM_LayerHomeLandMain::sc_homestead_get_friend_log (`u32 roleID, u16 n`,
+  // n x PM_HomeSteadLog::read). The ring is volatile world state keyed by owner.
+  uint32_t target_id = 0;
+  if (!in->ReadU32(&target_id)) return;
+  out->WriteU32(target_id);
+  const auto found = homeland_logs_.find(static_cast<int64_t>(target_id));
+  const size_t count = found == homeland_logs_.end() ? 0 : found->second.size();
+  out->WriteU16(static_cast<uint16_t>(count));
+  if (found != homeland_logs_.end()) {
+    for (const HomeLogEntry& entry : found->second) WriteHomeLogRow(entry, out);
+  }
+  std::printf("[world] homestead friend log role=%lld target=%u rows=%zu\n",
+              static_cast<long long>(RoleOf(session) == nullptr ? 0 : RoleOf(session)->id),
+              target_id, count);
+}
+
+void World::OnHomesteadComposeList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // cs_homestead_compose_list 0x4f0b (empty) -> 0x4f0c: u16 n + n x
+  // PM_HomeSteadComposeData::read (u16 costTypeID, needNum, getNum, targetID).
+  const auto& recipes = catalog_->ger_composes();
+  out->WriteU16(static_cast<uint16_t>(recipes.size()));
+  for (const GerComposeProto& recipe : recipes) {
+    out->WriteU16(recipe.cost_type_id);
+    out->WriteU16(recipe.need_num);
+    out->WriteU16(recipe.get_num);
+    out->WriteU16(recipe.target_id);
+  }
+  std::printf("[world] homestead compose list rows=%zu\n", recipes.size());
+}
+
+void World::OnHomesteadCompose(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_compose 0x4f09 = `u16 costTypeID, u16 count` -> 0x4f0a `u8 status`
+  // (0 = ok, 1 = 材料不足, 2 = 未知配方). Both PM_LayerHomelandCompose and
+  // PM_NodeGerPieceUnit consume the same command; the reply is only the byte.
+  uint16_t cost_type_id = 0;
+  uint16_t count = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU16(&cost_type_id) || !in->ReadU16(&count)) return;
+  uint8_t status = 0;
+  const GerComposeProto* recipe = catalog_->FindGerCompose(cost_type_id);
+  if (recipe == nullptr) {
+    status = 2;
+  } else if (count == 0) {
+    status = 1;
+  } else {
+    const uint64_t need = static_cast<uint64_t>(recipe->need_num) * count;
+    const uint64_t produced = static_cast<uint64_t>(recipe->get_num) * count;
+    const ItemStack* stack = role->FindItem(cost_type_id);
+    if (need > UINT32_MAX || produced > UINT32_MAX || stack == nullptr ||
+        stack->count < need) {
+      status = 1;
+    } else if (recipe->target_is_ger && catalog_->FindGer(recipe->target_id) == nullptr) {
+      status = 2;
+    } else {
+      role->ConsumeItem(cost_type_id, static_cast<uint32_t>(need));
+      if (recipe->target_is_ger) {
+        const GerProto* proto = catalog_->FindGer(recipe->target_id);
+        std::vector<size_t> new_ger_indices;
+        for (uint64_t i = 0; i < produced && role->gers.size() < 200; ++i) {
+          Ger ger;
+          ger.type_id = recipe->target_id;
+          ger.star = proto->star;
+          role->gers.push_back(ger);
+          new_ger_indices.push_back(role->gers.size() - 1);
+        }
+        repository_->SaveRole(*role);
+        PushItemCounts(session, {cost_type_id}, /*pre_push=*/true);
+        PushGersNew(session, *role, new_ger_indices, /*pre_push=*/true);
+      } else {
+        std::vector<RewardEntry> entries;
+        entries.push_back(RewardEntry{1, recipe->target_id,
+                                      static_cast<uint32_t>(produced)});
+        const GrantedRewards granted = GrantRewards(role, entries);
+        repository_->SaveRole(*role);
+        PushItemCounts(session, {cost_type_id}, /*pre_push=*/true);
+        PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+        if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+            granted.medal != 0) {
+          PushCurrency(session, /*pre_push=*/true);
+        }
+      }
+      status = 0;
+      std::printf("[world] homestead compose role=%lld cost=%u x%u -> %s %u\n",
+                  static_cast<long long>(role->id), cost_type_id, count,
+                  recipe->target_is_ger ? "ger" : "item", recipe->target_id);
+    }
+  }
+  out->WriteU8(status);
+  if (status != 0) {
+    std::printf("[world] homestead compose refused role=%lld cost=%u x%u status=%u\n",
+                static_cast<long long>(role->id), cost_type_id, count, status);
+  }
+}
+
+void World::OnHomesteadChangeGer(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_change_ger 0x4efa = `u64 gerUID`; 0x4efb = u64 uid. 0 removes the
+  // guardian. Invalid uids leave the guard untouched and toast 0x4eec; the reply
+  // still carries the current uid so the client's updateMonster path stays in sync.
+  uint64_t ger_uid = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU64(&ger_uid)) return;
+  uint64_t result = static_cast<uint64_t>(role->homeland_monster_uid);
+  const Ger* chosen = ger_uid == 0 ? nullptr : role->FindGer(static_cast<int64_t>(ger_uid));
+  if (ger_uid != 0 && chosen == nullptr) {
+    SerBuffer toast;
+    toast.WriteU8(kHomeErrBadGer);
+    QueuePush(session->id, kScHomesteadError, toast.raw());
+  } else {
+    result = ger_uid;
+    if (result != static_cast<uint64_t>(role->homeland_monster_uid)) {
+      role->homeland_monster_uid = static_cast<int64_t>(ger_uid);
+      role->homeland_dirty = true;
+      repository_->SaveRole(*role);
+      SerBuffer sync;
+      sync.WriteU32(static_cast<uint32_t>(role->id));
+      sync.WriteU32(chosen == nullptr ? 0 : chosen->type_id);
+      sync.WriteU16(chosen == nullptr ? 0 : chosen->star);
+      sync.WriteU32(0);  // skin
+      BroadcastHomesteadSync(kScHomesteadSyncGer, sync);
+    }
+  }
+  out->WriteU64(result);
+  std::printf("[world] homestead change_ger role=%lld uid=%llu accepted=%d\n",
+              static_cast<long long>(role->id), static_cast<unsigned long long>(ger_uid),
+              ger_uid == 0 || chosen != nullptr ? 1 : 0);
+}
+
+void World::OnHomesteadMating(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homestead_mating 0x4efc = `u32 targetRoleID`; 0x4efd = PM_HomeLandInterface::
+  // sc_homestead_mating: u8 self matingTimes, u16 reward count + rows, u32 target
+  // roleID, u32 target matingCoolSecond, u8 target matingAdd (disassembly @0x12f0578:
+  // ReadU8, skipRepeated, ReadU32, ReadU32, ReadU8). A successful mating sets the
+  // target guardian's cooldown + add and increments the actor's matingTimes.
+  uint32_t target_id = 0;
+  Role* self = RoleOf(session);
+  if (self == nullptr || !in->ReadU32(&target_id)) return;
+  std::optional<Role> storage;
+  Role* target = target_id == static_cast<uint32_t>(self->id)
+                     ? self
+                     : ResolveHomeRole(static_cast<int64_t>(target_id), &storage);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  uint8_t error = 0;
+  const Ger* guardian = nullptr;
+  if (target == nullptr) {
+    error = kHomeErrUnknownRole;
+  } else {
+    if (target->homeland_monster_uid != 0) {
+      guardian = target->FindGer(target->homeland_monster_uid);
+    }
+    if (guardian == nullptr) {
+      error = kHomeErrNoGuardian;
+    } else if (target->homeland_mating_cool_until >= now &&
+               target->homeland_mating_cool_until != 0) {
+      error = kHomeErrCooling;
+    }
+  }
+  if (error != 0) {
+    SerBuffer toast;
+    toast.WriteU8(error);
+    QueuePush(session->id, kScHomesteadError, toast.raw());
+    out->WriteU8(self->homeland_mating_times);
+    out->WriteU16(0);
+    out->WriteU32(target_id);
+    out->WriteU32(target == nullptr ? 0 : target->homeland_mating_cool_until);
+    out->WriteU8(target == nullptr ? 0 : target->homeland_mating_add);
+    std::printf("[world] homestead mating refused role=%lld target=%u error=%u\n",
+                static_cast<long long>(self->id), target_id, error);
+    return;
+  }
+  if (self->homeland_mating_times < 255) ++self->homeland_mating_times;
+  self->homeland_dirty = true;
+  target->homeland_mating_cool_until = now + kHomeMatingCooldown;
+  target->homeland_mating_add = kHomeMatingAddPercent;
+  target->homeland_dirty = true;
+  repository_->SaveRole(*self);
+  if (target != self) repository_->SaveRole(*target);
+  SerBuffer sync;
+  sync.WriteU32(target_id);
+  sync.WriteU32(target->homeland_mating_cool_until);
+  BroadcastHomesteadSync(kScHomesteadSyncMatingCool, sync);
+  out->WriteU8(self->homeland_mating_times);
+  out->WriteU16(0);
+  out->WriteU32(target_id);
+  out->WriteU32(target->homeland_mating_cool_until);
+  out->WriteU8(target->homeland_mating_add);
+  std::printf("[world] homestead mating role=%lld target=%u guardian=%u times=%u "
+              "cool=%u add=%u\n",
+              static_cast<long long>(self->id), target_id, guardian->type_id,
+              self->homeland_mating_times, target->homeland_mating_cool_until,
+              target->homeland_mating_add);
 }
 
 Repository::DragonIslandPool* World::DragonIslandAt(uint32_t targ_id) {

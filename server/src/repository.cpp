@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 36;
+constexpr int kSchemaVersion = 37;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -736,6 +736,23 @@ bool Repository::Migrate() {
     version = 36;
     if (!SetUserVersion(version)) return false;
   }
+  // v36 -> v37: 家园收尾. The unlocked plots move from a client-side assumption
+  // (all six) into the `homeland` row, and the guardian / mating bookkeeping gets
+  // the same one-row-per-role storage (0x4ef1/0x4efa/0x4efc).
+  if (version < 37) {
+    const char* const kHomelandColumns[] = {
+        "ALTER TABLE homeland ADD COLUMN unlocked INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE homeland ADD COLUMN monster_uid INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE homeland ADD COLUMN mating_times INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE homeland ADD COLUMN mating_cool_until INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE homeland ADD COLUMN mating_add INTEGER NOT NULL DEFAULT 0",
+    };
+    for (const char* sql : kHomelandColumns) {
+      if (!Exec(sql)) return false;
+    }
+    version = 37;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -792,12 +809,26 @@ std::optional<Account> Repository::CreateAccount(const std::string& name, const 
 }
 
 std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
-  Statement stmt(db_,
-                 "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
-                 "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
-                 "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank "
-                 "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1");
-  stmt.BindInt64(1, account_id);
+  return LoadRoleWithQuery(
+      "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
+      "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
+      "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank "
+      "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1",
+      account_id);
+}
+
+std::optional<Role> Repository::LoadRoleById(int64_t role_id) {
+  return LoadRoleWithQuery(
+      "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
+      "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
+      "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank "
+      "FROM role WHERE id=?1 LIMIT 1",
+      role_id);
+}
+
+std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) {
+  Statement stmt(db_, sql);
+  stmt.BindInt64(1, key);
   if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
 
   Role role;
@@ -1335,11 +1366,21 @@ bool Repository::SaveHandbookReads(const Role& role) {
 }
 
 bool Repository::LoadHomeland(Role* role) {
-  Statement stmt(db_, "SELECT stage,win_rate FROM homeland WHERE role_id=?1");
+  Statement stmt(db_,
+                 "SELECT stage,win_rate,unlocked,monster_uid,mating_times,"
+                 "mating_cool_until,mating_add FROM homeland WHERE role_id=?1");
   stmt.BindInt64(1, role->id);
   if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     role->homeland_stage = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 0));
     role->homeland_win_rate = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+    const int unlocked = sqlite3_column_int(stmt.stmt, 2);
+    role->homeland_unlocked =
+        static_cast<uint8_t>(unlocked < 1 ? 1 : (unlocked > 6 ? 6 : unlocked));
+    role->homeland_monster_uid = sqlite3_column_int64(stmt.stmt, 3);
+    role->homeland_mating_times = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 4));
+    role->homeland_mating_cool_until =
+        static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+    role->homeland_mating_add = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 6));
   }
   Statement builds(db_, "SELECT build_type,level FROM homeland_build WHERE role_id=?1");
   builds.BindInt64(1, role->id);
@@ -1355,11 +1396,19 @@ bool Repository::SaveHomeland(const Role& role) {
   if (!role.homeland_dirty) return true;
   {
     Statement stmt(db_,
-                   "INSERT INTO homeland(role_id,stage,win_rate) VALUES(?1,?2,?3) "
-                   "ON CONFLICT(role_id) DO UPDATE SET stage=?2,win_rate=?3");
+                   "INSERT INTO homeland(role_id,stage,win_rate,unlocked,monster_uid,"
+                   "mating_times,mating_cool_until,mating_add) "
+                   "VALUES(?1,?2,?3,?4,?5,?6,?7,?8) "
+                   "ON CONFLICT(role_id) DO UPDATE SET stage=?2,win_rate=?3,unlocked=?4,"
+                   "monster_uid=?5,mating_times=?6,mating_cool_until=?7,mating_add=?8");
     stmt.BindInt64(1, role.id);
     stmt.BindInt(2, role.homeland_stage);
     stmt.BindInt64(3, role.homeland_win_rate);
+    stmt.BindInt(4, role.homeland_unlocked);
+    stmt.BindInt64(5, role.homeland_monster_uid);
+    stmt.BindInt(6, role.homeland_mating_times);
+    stmt.BindInt64(7, role.homeland_mating_cool_until);
+    stmt.BindInt(8, role.homeland_mating_add);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save homeland failed: %s\n", sqlite3_errmsg(db_));
       return false;

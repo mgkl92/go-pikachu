@@ -30,6 +30,9 @@ class Repository {
   std::optional<Account> CreateAccount(const std::string& name, const std::string& token);
 
   std::optional<Role> LoadRoleByAccount(int64_t account_id);
+  // Friend-home queries (0x4eef / 0x4f04 / 0x4eff / 0x4efc) need a target role
+  // that may not be logged in; this loads the same full Role a login would.
+  std::optional<Role> LoadRoleById(int64_t role_id);
   // Used when a socket reaches the game protocol without cs_account_login (the
   // forced loading scene opens a fresh socket and never logs in). Single-player
   // server: any persisted role is better than the one-byte "no role" reply.
@@ -159,6 +162,7 @@ class Repository {
   [[nodiscard]] int UserVersion();
   bool SetUserVersion(int version);
   bool Migrate();
+  std::optional<Role> LoadRoleWithQuery(const char* sql, int64_t key);
   bool SaveGers(Role& role);             // INSERTs gers with id==0 and assigns rowids
   bool SaveItems(const Role& role);
   bool SaveDungeonClears(const Role& role);  // upserts dungeon_clear inside SaveRole's transaction

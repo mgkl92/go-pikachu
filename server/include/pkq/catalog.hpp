@@ -395,6 +395,20 @@ struct HomeProductProto {
   uint32_t reputation = 0;  // `basereputation`
 };
 
+// One 家园合成 row (cs_homestead_compose_list 0x4f0b). `xml/ger_compose` gives
+// the 精灵 fragment recipes (`itemid`, `costnum`, `gerID`); the 28 mega-stone
+// recipes are the client's isMegaFragment/isMegaStone pairs (72xx -> 70xx,
+// 7801..7820 -> 7501..7520), whose targets are bag items. The client's compose
+// panel looks both `costTypeID` and `targetID` up in xml/item/item, so the
+// catalog only keeps rows that table can draw (see Catalog::LoadFrom).
+struct GerComposeProto {
+  uint16_t cost_type_id = 0;
+  uint16_t need_num = 0;
+  uint16_t get_num = 1;
+  uint16_t target_id = 0;
+  bool target_is_ger = false;
+};
+
 // `xml/item/dragonmine`: the 龙穴 island templates. PM_DragonManager::
 // initDragonIslandTempLete @0x136af00 keys them by `enchant` (the island's 系别),
 // and PM_DragonLayerDragonMain indexes its own per-nature slots with
@@ -630,6 +644,13 @@ class Catalog {
   [[nodiscard]] const std::vector<HomeMachineProto>& home_machines() const {
     return home_machines_;
   }
+  [[nodiscard]] const std::vector<GerComposeProto>& ger_composes() const {
+    return ger_composes_;
+  }
+  [[nodiscard]] const GerComposeProto* FindGerCompose(uint16_t cost_type_id) const {
+    const auto it = ger_compose_index_.find(cost_type_id);
+    return it == ger_compose_index_.end() ? nullptr : &ger_composes_[it->second];
+  }
   [[nodiscard]] const HomeSeedProto* FindHomeSeed(uint32_t item_id) const {
     const auto it = home_seed_index_.find(item_id);
     return it == home_seed_index_.end() ? nullptr : &it->second;
@@ -744,6 +765,8 @@ class Catalog {
   std::vector<HomeMachineProto> home_machines_;
   std::unordered_map<uint32_t, HomeSeedProto> home_seed_index_;
   std::vector<HomeProductProto> home_products_;
+  std::vector<GerComposeProto> ger_composes_;
+  std::unordered_map<uint16_t, size_t> ger_compose_index_;
   std::vector<DragonIslandProto> dragon_islands_;
   std::vector<DragonBoxProto> dragon_boxes_;
   std::vector<KarosMineProto> karos_mines_;

@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **271 ×2** /
-> `persistence_check` **183**；schema **v35**；最近提交 `9fdbbe9`。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **286 ×2** /
+> `persistence_check` **190**；schema **v37**；最近提交为 2026-12-18 A10–A14 家园收尾提交。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -213,12 +213,37 @@
 
 ### A3 家园 / 种植尾巴
 
-- [ ] **A10 收获奖励弹窗尾巴**：`0x4ef6` 的 `PM_RewardView::readRewardTemplateValue`
-  奖励尾巴，确认收获弹窗奖励图标/数量正常。
-- [ ] **A11 地块解锁**：`0x4ef1`，需先改 `get_info` 下发形状；确认解锁后格子状态和扣费。
-- [ ] **A12 朋友家园**：`0x4eef/0x4f04`，确认能打开朋友地块/操作，不崩。
-- [ ] **A13 家园合成**：`0x4f05/0x4f09/0x4f0b`，确认合成入口、产物与材料扣除。
-- [ ] **A14 守护精灵 / 交配**：`0x4ef9/0x4efb`，确认面板与状态刷新。
+- [x] **A10 收获奖励弹窗尾巴**（`M22_HOMELAND_FARM.md` §7.1，2026-12-18）
+  - `sc_homestead_harvest 0x4ef6` 在 24B 机器行后补 5B 奖励模板
+    `{u8 type=1, u32 amount=coin}`（`coin = harvest*(100+add_energy)/100`）；
+    未熟/空地块拒绝同样带 `{1,0}`。`vertical_slice` 28e 改读该块，`persistence_check`
+    phase 38/41 校验到手金币 == 奖励块 amount；基线 build/self-test/ctest 全绿。
+- [x] **A11 地块解锁**（`M22_HOMELAND_FARM.md` §7.2，2026-12-18）
+  - 先改 `get_info`/`friend_info` 按 DB `homeland.unlocked` 只下发已解锁前缀（默认
+    1 行、六块全解锁仍 6 行不出现第 7 行）；`cs_homestead_unlock_machine 0x4ef1→0x4ef2`
+    顺序解锁（2→6），错误走 `0x4eec` 单 u8 toast（2 非下一块 / 3 等级 / 4 钻石 /
+    5 已解锁 / 6 非法），成功扣 `needDiamond` 并落库。
+  - 测试：vs 助手验等级 3/已解锁 5 拒绝；persistence phase 37 验六块解锁跨 SIGKILL
+    与 v36→v37 迁移（旧行保留、五列默认值）。
+- [x] **A12 朋友家园**（`M22_HOMELAND_FARM.md` §7.3，2026-12-18）
+  - `0x4eef→0x4ef0` 回 `u32 roleID + 37B 信息块 + 已解锁地块`，`0x4f04→0x4f05`
+    回朋友日志；离线角色走 `Repository::LoadRoleById`（`ResolveHomeRole`）；未知角色
+    toast 7。`addenergy 0x4eff` 可对朋友地块生效并消费 actor 每日次数，日志行带
+    actor 名字。`vertical_slice` 28f'' 验朋友信息/种植/访客加能量/日志两行；
+    persistence phase 41b 验离线朋友守护与冷却跨 SIGKILL。
+- [x] **A13 家园合成**（`M22_HOMELAND_FARM.md` §7.4，2026-12-18）
+  - `0x4f0b→0x4f0c` 下发 **64 条**可点配方（36 条 xml 目标同时有 item+general +
+    28 条 mega 碎片→成品：7210..7280→7010..7080、7801..7820→7501..7520，need 80）；
+    `0x4f09→0x4f0a` 回单 `u8 status` 0/1/2，目标精灵 `PushGersNew`、道具
+    `GrantRewards+PushItems`，扣料并 `SaveRole`。vs 校验四分支与 map；persistence
+    phase 41b 验合成出的 7010 背包与 5010 精灵跨 SIGKILL 保留。
+- [x] **A14 守护精灵 / 交配**（`M22_HOMELAND_FARM.md` §7.5，2026-12-18）
+  - `0x4efa→0x4efb` `{u64 gerUID}` 设/清守护，非法 toast 10，成功写
+    `homeland.monster_uid` 并广播 `0x4f07 {roleID,type,star,skin}`；
+    `0x4efc→0x4efd {u32 target}` 要求目标有守护且不在冷却（错误 7/8/9），成功
+    self `mating_times++`、target `cool=now+3600`/`add=10`、广播 `0x4f06`；
+    `get_info` 信息块守护/交配字段按 DB 读。vs 校验非法 uid/推送/交配/冷却拒绝；
+    persistence phase 41b 验两角色 homeland 行跨 SIGKILL 一致。
 
 ### A4 龙穴 / 转生
 

@@ -10,7 +10,16 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-18）**：**ARM64 清单 A8 图鉴面板与 A9 宝典红点/推送真机验收已过**
+**最新（2026-12-18）**：**ARM64 清单 A10–A14 家园与种植收尾已落地（schema v37）**：
+`homeland` 新增 `unlocked/monster_uid/mating_times/mating_cool_until/mating_add`
+（v36→v37）；A10 收获尾补 `{u8 type=1,u32 coin}` 奖励模板；A11 `get_info` 改按 DB
+已解锁前缀下发 + `0x4ef1` 顺序解锁（`0x4eec` 错误码 2..6，六块全解锁仍 6 行）；A12
+朋友家园 `0x4eef/0x4f04`（离线 `LoadRoleById`、朋友加能量、日志 actor 名）；A13 合成
+`0x4f0b` 64 条配方（36 xml + 28 mega）+ `0x4f09` 三态；A14 `0x4efa` 守护 + `0x4f07`
+同步、`0x4efc` 交配（冷却 3600s / +10%）+ `0x4f06` 广播。测试基线升为 **vs 286 ×2 /
+pc 190**；临时端口 12384/12387 已清理，12381/模拟器未动。
+
+**上一轮（2026-12-18）**：**ARM64 清单 A8 图鉴面板与 A9 宝典红点/推送真机验收已过**
 （`M17_POKEDEX.md` / `M20_GERBOOK.md`）：A8 根因是 `PM_LayerCampaign::initSelectGer`
 藏 HUD，`patch_client_loading.py` 三处补丁（`0x13DC728` 调 `onResetWnd`、`0x1767FF0`
 prime `PM_PokedexManager`、`0x1766D04` tab 槽 null 守卫）+ 恢复 `0x1E4CDC0` 的
@@ -601,8 +610,16 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1–A9 已完成（2026-12-17/18）**，下一刀 = **A10 家园收获奖励弹窗**
-（`ARM64_CHECKLIST.md` A1 副本/战斗链；A10–A14 家园尾巴顺次）。
+调整不占真机。**A1–A14 已完成（2026-12-17/18）**，下一刀 = **A15 龙穴面板入口/渲染**
+（`M23_DRAGON.md` / `M24_GUILD_PLANE.md`；随后 A16 转生入口与 UI）。
+
+**2026-12-18 A10–A14 家园收尾（schema v37）**：`homeland` 新增五个字段并完成
+v36→v37 迁移；收获尾奖励弹窗、顺序解锁/错误码、朋友家园（离线 role 加载 + 朋友
+加能量 + 日志 actor 名）、64 条合成配方与 0x4f09 三态、守护/交配/冷却/广播全部
+落地。`vertical_slice` **274 → 286 ×2**（A10 奖励块、A11 两种拒绝、A12 朋友链、
+A13 四分支 + 64 行表、A14 守护/交配/冷却），`persistence_check` **185 → 190**
+（phase 37 六块解锁 + v36→v37 迁移、phase 41b 守护/合成/交配跨 SIGKILL）。
+build / `--self-test` / ctest 1/1 全绿；规格见 `M22_HOMELAND_FARM.md` §7。
 
 **2026-12-18 A8 图鉴 + A9 宝典真机闭环收尾**：A8 补 HUD reset / prime manager / tab
 槽守卫三处客户端补丁并恢复 pushLayer 参数，主城 `(95,1182)` 原入口打开图鉴并完成
@@ -1624,7 +1641,18 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-18 A7 主城「冒险」原入口真机验收，代码改动
+**本轮（2026-12-18 A10–A14 家园收尾，服务端 + 测试 + 文档）**：改了 8 个源码文件
+（`include/pkq/{catalog,domain,frame,repository,world}.hpp`、`src/{catalog,repository,
+world}.cpp`）和 `tools/{vertical_slice,persistence_check}.py`；schema **v37**。
+全量基线：build / `--self-test` / `ctest 1/1` / `vertical_slice` **286 ×2** /
+`persistence_check` **190** 全绿（临时 12384/12387 服务端已清理，数据在 `/tmp`）。
+**未动真机与 `data/pkq.db`**：模拟器仍在运行（headless qemu，`5172`），12381 仍是
+本轮改动前的旧 build（`89310`），客户端会话未被重启；`data/pkq.db` 仍是 A9 验收态
+（A9 注入的 5040 与 `handbook_read` 行在库，schema 待下次以新 build 启动时迁到 v37）。
+若下面接真机：先 `pkill -f "pkq-server --port 12381"` 用当前 build 拉起再冷启动客户端。
+`build/libgame_fix28.so` md5 仍为 `91bfbc53519fe128f5caaf21659719cc`。
+
+**上一轮（2026-12-18 A7 主城「冒险」原入口真机验收，代码改动
 `tools/patch_client_loading.py` + `tools/m5_launch.sh` + `tools/frida_open_chapter.py` +
 文档）**：重新生成 `build/libgame_fix28.so`（md5 `f127602273adbec7dfbd5a871069a338`，
 不再 patch `allowShow`）并已推到设备；12381 服务端当前 build 运行中；客户端冷启动

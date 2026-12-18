@@ -213,7 +213,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -279,7 +279,15 @@ CMD_HOME_BUILD = 0x5143
 CMD_HOMESTEAD_INFO = 0x4EED
 CMD_HOMESTEAD_SEEDING = 0x4EF7
 CMD_HOMESTEAD_HARVEST = 0x4EF5
+CMD_HOMESTEAD_UNLOCK_MACHINE = 0x4EF1
+CMD_HOMESTEAD_FRIEND_INFO = 0x4EEF
+CMD_HOMESTEAD_CHANGE_GER = 0x4EFA
+CMD_HOMESTEAD_MATING = 0x4EFC
+CMD_HOMESTEAD_COMPOSE = 0x4F09
+CMD_HOMESTEAD_COMPOSE_LIST = 0x4F0B
+SC_HOMESTEAD_ERROR = 0x4EEC
 HOME_SEED_ITEM = 30005
+HOME_ERR_NOT_NEXT = 2
 GER_INTELLIGENCE_ITEM = 20326      # 资质道具, ten per upgrade
 GER_INTELLIGENCE_EXP_ITEM = 20328  # 资质经验道具, exp_addition 10000 (= x2.0)
 
@@ -3146,7 +3154,8 @@ def main() -> int:
         # raised in the same transaction so the build's price is deterministic.
         server.stop()
         con = sqlite3.connect(args.db)
-        con.execute("UPDATE role SET gold = 200000 WHERE name = ?", (account,))
+        con.execute("UPDATE role SET gold = 200000, diamond = 10000, level = 120 "
+                    "WHERE name = ?", (account,))
         con.execute("INSERT INTO homeland(role_id, stage, win_rate) VALUES(?1, 3, 42) "
                     "ON CONFLICT(role_id) DO UPDATE SET stage=3, win_rate=42",
                     (role_id,))
@@ -3199,11 +3208,122 @@ def main() -> int:
         server.start()
         client = login(args.port, account)
         _, levels_after, _ = home_info_now()
-        client.close()
         failures += not step(
             "a 家园 building level survives a restart",
             stored_level == (8,) and levels_after.get(4) == 8,
             f"db={stored_level} frame={levels_after.get(4)}")
+
+        # v37 家园收尾: unlocked plots / guardian / mating bookkeeping live on the
+        # homeland row; the wire unlock is sequential and persists.
+        def machine_from(r: "Reader") -> dict:
+            return {"number": r.u8(), "seed": r.u16(), "end": r.u32(),
+                    "harvest": r.u32(), "addEnergy": r.u32(),
+                    "addEnergyStop": r.u32(), "productTimes": r.u8(),
+                    "start": r.u32()}
+
+        def home_state(target: "Client") -> tuple[dict, list[dict], bool]:
+            r = Reader(target.call(CMD_HOMESTEAD_INFO).payload)
+            info = {"name": r.string(), "energy": r.u8(), "matingTimes": r.u8(),
+                    "matingCool": r.u32(), "matingAdd": r.u8(),
+                    "monsterType": r.u16(), "monsterUID": r.u64(),
+                    "monsterQuality": r.u16(), "monsterLevel": r.u16(),
+                    "refresh": r.u32(), "skin": r.u32()}
+            machines = [machine_from(r) for _ in range(r.u16())]
+            return info, machines, r.pos == len(r.data)
+
+        def pop_homestead_toast(target: "Client") -> list[int]:
+            target.call(CMD_VERSION)
+            toasts = []
+            keep = []
+            for frame in target.pushes:
+                if frame.cmd == SC_HOMESTEAD_ERROR:
+                    toasts.append(Reader(frame.payload).u8())
+                else:
+                    keep.append(frame)
+            target.pushes = keep
+            return toasts
+
+        info0, machines0, done0 = home_state(client)
+        r = Reader(client.call(CMD_HOMESTEAD_UNLOCK_MACHINE, bytes([2])).payload)
+        row2 = machine_from(r)
+        unlock2_done = r.pos == len(r.data)
+        r = Reader(client.call(CMD_HOMESTEAD_UNLOCK_MACHINE, bytes([4])).payload)
+        row4 = machine_from(r)
+        unlock4_done = r.pos == len(r.data)
+        out_of_order = pop_homestead_toast(client)
+        unlock_rows = {2: row2, 4: row4}
+        unlock_results = {2: unlock2_done and row2["number"] == 2,
+                          4: unlock4_done and row4["number"] == 4}
+        for plot in (3, 4, 5, 6):
+            r = Reader(client.call(CMD_HOMESTEAD_UNLOCK_MACHINE, bytes([plot])).payload)
+            row = machine_from(r)
+            unlock_rows[plot] = row
+            unlock_results[plot] = r.pos == len(r.data) and row["number"] == plot
+        info1, machines1, done1 = home_state(client)
+        con = sqlite3.connect(args.db)
+        unlocked_db = con.execute(
+            "SELECT diamond, unlocked FROM role r JOIN homeland h ON h.role_id = r.id "
+            "WHERE r.id = ?", (role_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "cs_homestead_unlock_machine unlocks in order and persists unlocked/diamond",
+            done0 and [m["number"] for m in machines0] == [1]
+            and unlock_results[2] and out_of_order == [HOME_ERR_NOT_NEXT]
+            and all(unlock_results[plot] for plot in (3, 4, 5, 6))
+            and done1 and [m["number"] for m in machines1] == [1, 2, 3, 4, 5, 6]
+            and info1["monsterUID"] == 0 and info1["matingTimes"] == 0
+            and unlocked_db == (5400, 6),
+            f"rows0={[m['number'] for m in machines0]} rows={unlock_rows} "
+            f"ok={unlock_results} toast={out_of_order} "
+            f"rows1={[m['number'] for m in machines1]} db={unlocked_db}")
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        _, machines2, done2 = home_state(client)
+        client.close()
+        failures += not step(
+            "all six unlocked plots come back without a seventh row after a SIGKILL",
+            done2 and [m["number"] for m in machines2] == [1, 2, 3, 4, 5, 6],
+            f"rows={[m['number'] for m in machines2]}")
+
+        # A v36 database has the homeland row without the five v37 columns; the
+        # migration must add them with their defaults and keep the existing row.
+        server.stop()
+        v36_path = args.db + ".v36"
+        if os.path.exists(v36_path):
+            os.remove(v36_path)
+        src = sqlite3.connect(args.db)
+        dst = sqlite3.connect(v36_path)
+        src.backup(dst)
+        src.close()
+        for column in ("unlocked", "monster_uid", "mating_times",
+                       "mating_cool_until", "mating_add"):
+            dst.execute(f"ALTER TABLE homeland DROP COLUMN {column}")
+        dst.execute("PRAGMA user_version = 36")
+        dst.commit()
+        dst.close()
+        server.db = v36_path
+        server.start()
+        server.stop()
+        con = sqlite3.connect(v36_path)
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+        columns = {row[1] for row in con.execute("PRAGMA table_info(homeland)")}
+        migrated_row = con.execute(
+            "SELECT stage, win_rate, unlocked, monster_uid, mating_times, "
+            "mating_cool_until, mating_add FROM homeland WHERE role_id = ?",
+            (role_id,)).fetchone()
+        con.close()
+        os.remove(v36_path)
+        server.db = args.db
+        failures += not step(
+            "a v36 database migrates to 37 and keeps the homeland row",
+            version == SCHEMA_VERSION
+            and {"unlocked", "monster_uid", "mating_times",
+                 "mating_cool_until", "mating_add"} <= columns
+            and migrated_row == (3, 42, 1, 0, 0, 0, 0),
+            f"version={version} columns={sorted(columns)} row={migrated_row}")
+
         # phase 38: 家园种植 (schema v30). The plot is seeded through the wire, then
         # the ripe time is moved into the past with SQL so the harvest can be proved
         # without waiting kHomeSeedRipeSeconds, and finally the empty plot and the
@@ -3220,12 +3340,14 @@ def main() -> int:
         server.start()
         client = login(args.port, account)
 
-        def machine_row(cmd: int, payload: bytes) -> dict:
+        def machine_row(cmd: int, payload: bytes, reward: bool = False) -> dict:
             r = Reader(client.call(cmd, payload).payload)
             row = {"number": r.u8(), "seed": r.u16(), "end": r.u32(),
                    "harvest": r.u32(), "addEnergy": r.u32(),
                    "addEnergyStop": r.u32(), "productTimes": r.u8(),
                    "start": r.u32()}
+            if reward:
+                row["reward"] = {"type": r.u8(), "amount": r.u32()}
             row["done"] = r.pos == len(r.data)
             return row
 
@@ -3253,7 +3375,7 @@ def main() -> int:
         server.start()
         client = login(args.port, account)
         before_harvest = role_snapshot(client)
-        harvested = machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 2))
+        harvested = machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 2), reward=True)
         after_harvest = role_snapshot(client)
         con = sqlite3.connect(args.db)
         left_rows = con.execute("SELECT COUNT(*) FROM homeland_machine WHERE "
@@ -3264,6 +3386,7 @@ def main() -> int:
             "a ripe plot from the db pays its harvest and empties itself",
             harvested["done"] and harvested["number"] == 2
             and harvested["seed"] == 0 and harvested["harvest"] == 0
+            and harvested["reward"] == {"type": 1, "amount": stored_seed[2]}
             and left_rows == 0
             and after_harvest["coin"] == before_harvest["coin"] + stored_seed[2],
             f"frame={harvested} db_rows={left_rows} "
@@ -3587,12 +3710,14 @@ def main() -> int:
         server.start()
         client = login(args.port, account)
 
-        def machine_row(cmd: int, payload: bytes) -> dict:
+        def machine_row(cmd: int, payload: bytes, reward: bool = False) -> dict:
             r = Reader(client.call(cmd, payload).payload)
             row = {"number": r.u8(), "seed": r.u16(), "end": r.u32(),
                    "harvest": r.u32(), "addEnergy": r.u32(),
                    "addEnergyStop": r.u32(), "productTimes": r.u8(),
                    "start": r.u32()}
+            if reward:
+                row["reward"] = {"type": r.u8(), "amount": r.u32()}
             row["done"] = r.pos == len(r.data)
             return row
 
@@ -3606,6 +3731,9 @@ def main() -> int:
                                 struct.pack(">IB", role_id, 3)).payload)
         added = {"role": rr.u32(), "number": rr.u8(), "energy": rr.u8(),
                  "addEnergy": rr.u32(), "addEnergyStop": rr.u32()}
+        added["rewards"] = rr.u16()
+        for _ in range(added["rewards"]):
+            rr.u8(); rr.u32()
         added["done"] = rr.pos == len(rr.data)
         failures += not step(
             "cs_homestead_addenergy turns one energy into a harvest bonus",
@@ -3613,7 +3741,8 @@ def main() -> int:
             and added["done"] and added["role"] == role_id and added["number"] == 3
             and added["addEnergy"] == HOME_ENERGY_PERCENT
             and added["addEnergyStop"] > int(time.time())
-            and added["energy"] == HOME_ENERGY_PER_DAY - 1,
+            and added["energy"] == HOME_ENERGY_PER_DAY - 1
+            and added["rewards"] == 0,
             f"seeded={seeded} add={added}")
 
         con = sqlite3.connect(args.db)
@@ -3636,13 +3765,14 @@ def main() -> int:
         server.start()
         client = login(args.port, account)
         before = role_snapshot(client)
-        harvested = machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 3))
+        harvested = machine_row(CMD_HOMESTEAD_HARVEST, struct.pack(">B", 3), reward=True)
         after = role_snapshot(client)
         expected = stored[1] * (100 + HOME_ENERGY_PERCENT) // 100
         failures += not step(
             "a ripe plot pays its bonus-scaled harvest and empties itself",
             harvested["done"] and harvested["number"] == 3
             and harvested["seed"] == 0 and harvested["harvest"] == 0
+            and harvested["reward"] == {"type": 1, "amount": expected}
             and after["coin"] == before["coin"] + expected,
             f"frame={harvested} coin {before['coin']} -> {after['coin']} "
             f"expected +{expected} (base {stored[1]})")
@@ -3675,6 +3805,145 @@ def main() -> int:
             and energy_again == HOME_ENERGY_PER_DAY - 1,
             f"rows={log_rows} after_restart={after_restart_rows} "
             f"energy={energy_again}")
+
+        # phase 41b: 家园收尾 (schema v37). Guardian, mating cooldown/times and the
+        # compose product are role-row writes, so they have to survive a SIGKILL.
+        # The mate role is created fresh and has its guardian placed through the
+        # wire before main mates with it; the item stacks are seeded offline so the
+        # compose charges are deterministic.
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item(role_id, item_id, count) VALUES(?1, 4501, 40) "
+                    "ON CONFLICT(role_id, item_id) DO UPDATE SET count = 40", (role_id,))
+        con.execute("INSERT INTO item(role_id, item_id, count) VALUES(?1, 7210, 80) "
+                    "ON CONFLICT(role_id, item_id) DO UPDATE SET count = 80", (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+
+        main_ger_uid, main_ger_level, _, main_ger_star = ger_row(client)
+        con = sqlite3.connect(args.db)
+        made_before = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id = ? AND type_id = 5010",
+            (role_id,)).fetchone()[0]
+        con.close()
+        r = Reader(client.call(CMD_HOMESTEAD_CHANGE_GER,
+                               struct.pack(">Q", main_ger_uid)).payload)
+        change_echo = r.u64()
+        change_done = r.pos == len(r.data)
+
+        r = Reader(client.call(CMD_HOMESTEAD_COMPOSE_LIST).payload)
+        recipes = [(r.u16(), r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
+        list_done = r.pos == len(r.data)
+        bag_start = dict(bag_items(client))
+        r = Reader(client.call(CMD_HOMESTEAD_COMPOSE,
+                               struct.pack(">HH", 7210, 1)).payload)
+        mega_status, mega_done = r.u8(), r.pos == len(r.data)
+        r = Reader(client.call(CMD_HOMESTEAD_COMPOSE,
+                               struct.pack(">HH", 4501, 1)).payload)
+        ger_status, ger_done = r.u8(), r.pos == len(r.data)
+        bag_after_compose = dict(bag_items(client))
+
+        mate_account = account + "mt"
+        mate = login(args.port, mate_account)
+        mate_uid = login_summary(mate, mate_account)["uid"]
+        mate_ger_uid, _, _, _ = ger_row(mate)
+        r = Reader(mate.call(CMD_HOMESTEAD_CHANGE_GER,
+                             struct.pack(">Q", mate_ger_uid)).payload)
+        mate_echo = r.u64()
+        mate_change_done = r.pos == len(r.data)
+        mate.close()
+
+        r = Reader(client.call(CMD_HOMESTEAD_MATING,
+                               struct.pack(">I", mate_uid)).payload)
+        mating_times = r.u8()
+        mating_count = r.u16()
+        for _ in range(mating_count):
+            r.u8(); r.u32()
+        mating_target = r.u32()
+        mating_cool = r.u32()
+        mating_add = r.u8()
+        mating_done = r.pos == len(r.data)
+
+        con = sqlite3.connect(args.db)
+        main_db = con.execute(
+            "SELECT monster_uid, mating_times, mating_cool_until, mating_add "
+            "FROM homeland WHERE role_id = ?", (role_id,)).fetchone()
+        mate_db = con.execute(
+            "SELECT monster_uid, mating_times, mating_cool_until, mating_add "
+            "FROM homeland WHERE role_id = ?", (mate_uid,)).fetchone()
+        made_gers = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id = ? AND type_id = 5010",
+            (role_id,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "guardian + compose + mating write the homeland row and ger/item tables",
+            change_done and change_echo == main_ger_uid
+            and list_done and len(recipes) == 64
+            and mega_status == 0 and mega_done and ger_status == 0 and ger_done
+            and bag_after_compose.get(7210, 0) == 0
+            and bag_after_compose.get(4501, 0) == 0
+            and bag_after_compose.get(7010, 0) == bag_start.get(7010, 0) + 1
+            and mate_change_done and mate_echo == mate_ger_uid
+            and mating_done and mating_times == 1 and mating_count == 0
+            and mating_target == mate_uid and mating_cool > int(time.time())
+            and mating_add == 10
+            and main_db == (main_ger_uid, 1, 0, 0)
+            and mate_db == (mate_ger_uid, 0, mating_cool, 10)
+            and made_gers == made_before + 1,
+            f"change={change_echo}/{main_ger_uid} recipes={len(recipes)} "
+            f"compose={mega_status}/{ger_status} "
+            f"bag={bag_start.get(7010, 0)}->{bag_after_compose.get(7010, 0)} "
+            f"mate_change={mate_echo} mating={mating_times}/{mating_target}/"
+            f"{mating_cool}/{mating_add}/{mating_done} main_db={main_db} "
+            f"mate_db={mate_db} made={made_before}->{made_gers}")
+
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        main_info, _, main_info_done = home_state(client)
+        r = Reader(client.call(CMD_HOMESTEAD_FRIEND_INFO,
+                               struct.pack(">I", mate_uid)).payload)
+        seen_mate = r.u32()
+        mate_info = {"name": r.string(), "energy": r.u8(), "matingTimes": r.u8(),
+                     "matingCool": r.u32(), "matingAdd": r.u8(),
+                     "monsterType": r.u16(), "monsterUID": r.u64(),
+                     "monsterQuality": r.u16(), "monsterLevel": r.u16(),
+                     "refresh": r.u32(), "skin": r.u32()}
+        mate_rows = [machine_from(r) for _ in range(r.u16())]
+        mate_info_done = r.pos == len(r.data)
+        bag_restart = dict(bag_items(client))
+        con = sqlite3.connect(args.db)
+        main_db_after = con.execute(
+            "SELECT monster_uid, mating_times, mating_cool_until, mating_add "
+            "FROM homeland WHERE role_id = ?", (role_id,)).fetchone()
+        mate_db_after = con.execute(
+            "SELECT monster_uid, mating_times, mating_cool_until, mating_add "
+            "FROM homeland WHERE role_id = ?", (mate_uid,)).fetchone()
+        con.close()
+        failures += not step(
+            "guardian, mating cooldown and composed loot survive a SIGKILL",
+            main_info_done and main_info["monsterUID"] == main_ger_uid
+            and main_info["monsterType"] != 0 and main_info["matingTimes"] == 1
+            and seen_mate == mate_uid and mate_info_done
+            and mate_info["monsterUID"] == mate_ger_uid
+            and mate_info["monsterType"] != 0
+            and mate_info["matingTimes"] == 0
+            and mate_info["matingCool"] == mating_cool
+            and mate_info["matingAdd"] == 10
+            and [row["number"] for row in mate_rows] == [1]
+            and bag_restart.get(7210, 0) == 0
+            and bag_restart.get(4501, 0) == 0
+            and bag_restart.get(7010, 0) == bag_after_compose.get(7010, 0)
+            and main_db_after == main_db and mate_db_after == mate_db,
+            f"main={main_info} main_db={main_db_after} seen={seen_mate} "
+            f"mate={mate_info} rows={mate_rows} "
+            f"bag4561={bag_restart.get(4501, 0)}/7210={bag_restart.get(7210, 0)}/"
+            f"7010={bag_restart.get(7010, 0)} mate_db={mate_db_after}")
+        client.close()
 
         # phase 42: 公会 (schema v33). A guild is world state (guild + guild_member),
         # not a role row, so this proves three things: the create writes both tables,

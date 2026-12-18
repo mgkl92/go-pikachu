@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -436,6 +437,44 @@ inline constexpr uint16_t kCmdHomesteadAddEnergy = 0x4EFF;
 inline constexpr uint16_t kScHomesteadAddEnergy = 0x4F00;
 inline constexpr uint16_t kCmdHomesteadGetLog = 0x4F02;
 inline constexpr uint16_t kScHomesteadGetLog = 0x4F03;
+// 家园收尾 (A10-A14): friend home, plot unlock, guardian + mating and compose.
+// All seven pairs are request+1, but they are listed in ResponseCommandFor too
+// so the family reads at a glance.
+inline constexpr uint16_t kCmdHomesteadFriendInfo = 0x4EEF;
+inline constexpr uint16_t kScHomesteadFriendInfo = 0x4EF0;
+inline constexpr uint16_t kCmdHomesteadUnlockMachine = 0x4EF1;
+inline constexpr uint16_t kScHomesteadUnlockMachine = 0x4EF2;
+inline constexpr uint16_t kCmdHomesteadChangeGer = 0x4EFA;
+inline constexpr uint16_t kScHomesteadChangeGer = 0x4EFB;
+inline constexpr uint16_t kCmdHomesteadMating = 0x4EFC;
+inline constexpr uint16_t kScHomesteadMating = 0x4EFD;
+inline constexpr uint16_t kCmdHomesteadFriendLog = 0x4F04;
+inline constexpr uint16_t kScHomesteadFriendLog = 0x4F05;
+inline constexpr uint16_t kCmdHomesteadCompose = 0x4F09;
+inline constexpr uint16_t kScHomesteadCompose = 0x4F0A;
+inline constexpr uint16_t kCmdHomesteadComposeList = 0x4F0B;
+inline constexpr uint16_t kScHomesteadComposeList = 0x4F0C;
+// Error toast channel sc_homestead_error (0x4eec): one u8 whose remainder mod 28
+// selects the client text (getHomeSteadError @0x12f960c). The codes stay below
+// 0x10 so none hits the (error & ~2) == 0x10 friend-info special case.
+inline constexpr uint16_t kScHomesteadError = 0x4EEC;
+inline constexpr uint8_t kHomeErrNotNextPlot = 2;
+inline constexpr uint8_t kHomeErrLevel = 3;
+inline constexpr uint8_t kHomeErrDiamond = 4;
+inline constexpr uint8_t kHomeErrAlreadyUnlocked = 5;
+inline constexpr uint8_t kHomeErrInvalidPlot = 6;
+inline constexpr uint8_t kHomeErrUnknownRole = 7;
+inline constexpr uint8_t kHomeErrNoGuardian = 8;
+inline constexpr uint8_t kHomeErrCooling = 9;
+inline constexpr uint8_t kHomeErrBadGer = 10;
+// One mating sets the target guardian's cooldown and its displayed add percent.
+inline constexpr uint32_t kHomeMatingCooldown = 3600;
+inline constexpr uint8_t kHomeMatingAddPercent = 10;
+// Sync pushes the friend list manager understands (TK_FriendManager::
+// sc_homestead_sync_*): new mating cooldown and the guardian row of a friend.
+inline constexpr uint16_t kScHomesteadSyncMatingCool = 0x4F06;
+inline constexpr uint16_t kScHomesteadSyncGer = 0x4F07;
+inline constexpr size_t kHomePlotCount = 6;
 // The information block's first u8 (+0x20 of PM_HomeSteadInformation) is
 // `energyTimes`, NOT the role level: getEnergyTimes/setEnergyTimes @0x13f9xxx both
 // touch byte +0x20, and PM_LayerHomeLandMain::updateHomeLandBaseInfo prints it next
@@ -1868,6 +1907,21 @@ class World {
   // 0x4eff 加能量 (a harvest-bonus percent) and 0x4f02 家园日志.
   void OnHomesteadAddEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadGetLog(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadUnlockMachine(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadFriendInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadFriendLog(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadComposeList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadCompose(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadChangeGer(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomesteadMating(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // Writes PM_HomeSteadInformation::read: role name, energyTimes, matingTimes,
+  // matingCoolSecond, matingAdd, guardian type/uid/quality/level, refresh and
+  // skin. Shared by 0x4eee and the friend frame 0x4ef0.
+  void WriteHomeInformation(const Role* role, SerBuffer* out);
+  // Looks up a live role first, otherwise loads it into `storage` (offline friend).
+  Role* ResolveHomeRole(int64_t role_id, std::optional<Role>* storage);
+  // Broadcasts a TK_FriendManager sync push to every online session.
+  void BroadcastHomesteadSync(uint16_t cmd, SerBuffer& payload);
   // 龙穴: 0x3A0F answers the sign-up page (challenge count, buy ladder, three
   // boxes), 0x3A11 the war map (islands, aircraft, damage ranking). The write
   // half is 0x3A0D 报名 / 0x3A21 取消报名 / 0x3A1F 买次数 / 0x3A18 打岛 /
@@ -2169,6 +2223,9 @@ class World {
   // a UI convenience (PM_HomeSteadLog rows are formatted strings), so it is not
   // worth a table and a pruner job like `mail` has. A restart starts it empty.
   struct HomeLogEntry {
+    // The role whose action produced the row (a friend adding energy shows up
+    // under their own name in the owner's ring).
+    std::string role_name;
     uint8_t type = kHomeLogOther;
     uint8_t mark = 0;
     std::string target;
@@ -2176,8 +2233,10 @@ class World {
     uint32_t time = 0;
   };
   std::unordered_map<int64_t, std::deque<HomeLogEntry>> homeland_logs_;
-  void PushHomeLog(Role* role, uint8_t type, std::string_view target, uint8_t machine,
-                   uint32_t now);
+  // One 家园日志 row (PM_HomeSteadLog::read).
+  void WriteHomeLogRow(const HomeLogEntry& entry, SerBuffer* out);
+  void PushHomeLog(Role* owner, std::string_view actor_name, uint8_t type,
+                   std::string_view target, uint8_t machine, uint32_t now);
   // 龙穴 island pools, keyed by wire targID. Loaded on the first 0x3a11/0x3a18
   // (not in the constructor: a world with no dragon traffic never touches the
   // table) and written back one island at a time as they are hit.
