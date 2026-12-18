@@ -10,14 +10,27 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-17）**：**ARM64 清单 A6 真战斗动作流/伤害排名真机验收已过**
+**最新（2026-12-18）**：**ARM64 清单 A5 下一章解锁/切页真机验收已过**
+（`M8_DUNGEONS.md`）：`sc_battle_progress` 改为**每页一行 frontier**
+`{u8 type, u16 dungeonId, u16 chapterId, u16 dungeonCount}` + 末尾 `u8` 页提示
+（`1/2` 强制普通/群岛页，服务端发 `0` 保持当前页签）；旧实现每章一行且下一章
+`dungeonId=0`，章节岛不刷新/点不进。第三章奖励列表改按全部有星章节独立聚合，
+修掉整页清完/换章前沿计算。真机重置 role 后从原副本详情点「挑战」打通 30001、
+30002（两场 3 星），章节岛即刻显示第1章 `6/6`、第2章 `0/6`、第3章尚未解放；
+困难页签显示困难第1章 `0/30`、第2章未解放，切回普通保持；点第2章进入自己的双副本
+层（`cs_battle_info(1,1002)`）。服务端重启 + 冷启动后保持；恢复验收前 db 后章节岛
+显示第5/6章 `24/24`、第7章 `0/30`、第8章尚未解放。`vertical_slice` 新增
+`battle_progress` 尾字节消费与换章断言、`persistence_check` 新增 frontier 跨重启断言；
+基线升为 **vs 272 ×2 / pc 184**。A7–A9 待做（A5 真机仍用 `frida_open_chapter.py`
+辅助直开原章节岛）。
+
+**上一轮（2026-12-17）**：**A6 真战斗动作流/伤害排名真机验收已过**
 （`M8_DUNGEONS.md`）：`WriteStructDatas` 改为 2 个单位 + 按 `BattleResult.log`
 重建真实动作流（回合 `10` / 攻击 `21` / 受击 `51`+负 HP delta，`+0x40` 填双方
 真实总伤害、`+0x48 harm=0`），`sc_fight_request` 不再是 mode 0 空流；真机从章节
 地图打 30001 逐回合攻击/受击、HP 条下降，结算页 `妙蛙种子 288 (100.0%)`、3星、
 训练师经验12、金币12，无崩溃。`vertical_slice` 新增动作流解码器并同步 5 处断言，
-`persistence_check` 武道馆/竞技场/龙穴解析同步；基线仍 **vs 271 ×2 / pc 183**。
-A5 下一章解锁仍靠 vs 断言，A7–A9 待做。
+`persistence_check` 武道馆/竞技场/龙穴解析同步；当时基线 **vs 271 ×2 / pc 183**。
 
 **上一轮（2026-12-17）**：**ARM64 清单 A4 章节 Boss 宝箱真机闭环已验**（`M8_DUNGEONS.md`）：
 章节岛 `PM_NodeAbsolvedIland` 宝箱 `(719,1628)` → 原 `PM_LayerBossBoxDetail` 预览
@@ -569,8 +582,17 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1 / A2 / A3 / A4 已完成（2026-12-17）**，下一刀 = **A5 下一章解锁/切页**
-（`ARM64_CHECKLIST.md` A1 副本/战斗链；A6 真战斗动作流、A7 主城 303 入口顺次）。
+调整不占真机。**A1–A6 已完成（2026-12-17/18）**，下一刀 = **A7 主城「冒险」原入口**
+（`ARM64_CHECKLIST.md` A1 副本/战斗链；A8 图鉴入口、A9 宝典推送顺次）。
+
+**2026-12-18 A5 下一章解锁/切页真机闭环收尾**：`sc_battle_progress` 改每页一行
+frontier + 尾部 `u8` 页提示，奖励列表独立聚合；真机从原副本界面打通 30001/30002，
+章节岛即时解锁第2章、困难页签独立、第2章双副本层可进，重启冷启动保持；恢复验收前
+db 后显示第5/6章 24/24、第7章 0/30。基线 **vs 272 ×2 / pc 184**，截图
+`artifacts/a5_*_20261218.png`，日志见 `NEXT_STEP.md` 2026-12-18 条目。下一步：
+① 按清单推进 A7 主城「冒险」原入口（303 节点 + fix28 allowShow 隐藏）；② 之后 A8
+图鉴面板原入口与 0x2D5B/0x2D57 刷新、A9 宝典红点/推送；③ A7 起真机必须走主城原入口，
+不能用 `frida_open_chapter.py` 直开冒充完成。
 
 **2026-12-17 A4 章节 Boss 宝箱真机闭环收尾**：`cs_battle_obtain_boss_reward
 0x27F1 → 0x27F2` 原面板验收通过（`M8_DUNGEONS.md`）；把 `sc_battle_progress` 最后
@@ -1566,8 +1588,18 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-17 A6 真战斗动作流真机验收，代码改动 `src/world.cpp` +
+**本轮（2026-12-18 A5 下一章解锁/切页真机验收，代码改动 `src/world.cpp` +
 `tools/vertical_slice.py` + `tools/persistence_check.py` + 文档）**：
+12381 服务端已用当前 build 重启；客户端冷启动后已在主城（`frida_open_chapter.py
+--close` 收尾）。验收用临时数据已恢复：`data/pkq.db` 与验收前备份
+`/tmp/pkq_a5_backup.db` 一致（sha256 `0588fb19...afa0`），role 1 `vsh11106`
+`highest_stage=6` / energy 120 / gold 3124789 / diamond 8982 / badge 1920，
+`dungeon_clear` 27 行全 3 星、`chapter_reward(1,1001,claimed=1,boss_claimed=1)`；
+schema **v35**。AVD 当前以无头模式运行
+（`qemu-system-aarch64-headless -avd pkq -gpu swiftshader_indirect -no-window ...`，
+日志 `/tmp/emu.log`）；重启前若卡住需清 `~/.android/avd/pkq.avd/*.lock`。
+
+**上一轮（2026-12-17 A6 真战斗动作流真机验收，代码提交 `45ee9a9`）**：
 12381 服务端已用当前 build 重启（数据见下）；客户端停在章节副本 30001 的
 胜利结算页（`妙蛙种子 288 (100.0%)` / 3星 / 经验12 / 金币12）。`data/pkq.db`
 因 A6 真机验收又打了两场 30001：role 1 energy 120→119（regen）、gold
@@ -1575,7 +1607,7 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 30001 `used=3→5`、`reset_times=0`；`battle_log` role 1 最新 seed
 4294967298 / 4294967299。schema **v35**。临时 12386 探针服务端已停。
 
-**上一轮（2026-12-17 A4 章节 Boss 宝箱真机闭环，代码提交 `9fdbbe9`）**：
+**更早（2026-12-17 A4 章节 Boss 宝箱真机闭环，代码提交 `9fdbbe9`）**：
 `include/pkq/world.hpp`、`src/world.cpp`、`tools/vertical_slice.py`、
 `tools/persistence_check.py`、`ARM64_CHECKLIST.md`、`M8_DUNGEONS.md`、
 `HANDOFF_NEXT.md`、`NEXT_STEP.md` + `artifacts/boss_box_*_20261217.png` 已入 `main`，
@@ -1608,6 +1640,10 @@ boss_claimed=1)` / `dungeon_attempt` 30001 day 20261217 used=3 reset=0 /
 - **服务端重启会搞死手机这条会话**：客户端心跳会重连，但不会再发
   `cs_account_login`，此后所有点击都不发命令（日志里一片安静）。改服务端 =
   必须跟一次冷启动，否则会以为“点了没反应”。
+- **恢复 db 备份前必须连 `-wal` / `-shm` 一起删**：`data/pkq.db-wal` 里可能还有
+  验收轮次的未 checkpoint 页，只 `cp` 主库会让下次 sqlite 打开把旧 WAL 重上来，
+  看起来像备份被写坏（本轮踩过；顺序是停服 → `rm -f data/pkq.db-wal
+  data/pkq.db-shm` → `cp backup data/pkq.db` → 校验 role/dungeon_clear 再起服）。
 - 点击坐标（1080×2340）：挑战 `(532,1872)`、结算确定 `(537,1546)`、
   试炼 `(760,2150)`、世界BOSS 卡 `(540,340)`、**返回箭头 `(990,247)`**；
   **章节岛 Boss 宝箱 `(719,1628)`、详情「领取」左半 `(490,1560)`、详情关闭

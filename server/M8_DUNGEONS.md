@@ -12,14 +12,24 @@ status 0/1 包体，属于 M9）。
 ## 1. 客户端事实（反编译所得，勿再猜）
 
 `sc_battle_progress`（0x27D9 的应答）解析函数：
-`PM_AbsolvedInterface::sc_battle_progress @0x118b0d8`。**没有状态字节**，是三段列表：
+`PM_AbsolvedInterface::sc_battle_progress @0x118b0d8`。是三段列表 + 末尾 `u8` 页提示：
 
 | 段 | 内容 |
 |---|---|
-| `u16 n` | `n × PM_ChapterProgress` |
+| `u16 n` | `n × PM_ChapterProgress`（**每页一条 frontier 行**） |
 | | `{u8 type, u16 dungeonId, u16 chapterId, u16 dungeonCount}`（`type` 是**页 id**，见下）|
 | `u16 n2` | `n2 × u16` 满星副本 id（`addPerfectDungeonID`）|
 | `u16 n3` | `n3 × PM_ChapterRewardState` `{u16 chapterId, u16 totalScore, u16 rewardState, u8 hasBossReward}` |
+| `u8 hint` | `1` → `setCurrentType(1)` 普通页，`2` → `setCurrentType(4)` 群岛页，其他（含 `0`）保持当前页签 |
+
+`PM_ChapterProgress` 是**每页一个进度前沿**，不是每章一行：`chapterId` = 下一个已解锁
+未通关副本所属章节，`dungeonId` = 那个副本，`dungeonCount` = 该章已通关数。
+`PM_LayerDungeonUnit::toFight @0x159da64` 在胜利后比较 `progress.dungeonId <=
+clickedDungeonId`，把本地 frontier 推进到 `clickedId + 1`（或下一章第一个副本），
+`PM_NodeAbsolvedIland::setObject` 用 `progress.chapterId` 与章节自身 id 比较来显示
+「尚未解放 / 未到达」。整页清完时服务端发 `last_dungeon_id + 1` + 末章 id，让所有节点
+都走已通关分支。`reward` 列表独立按全部有星章节聚合。服务端发 `hint=0`，不覆盖玩家
+当前选择的页签（`sc_battle_progress` 只跟踪客户端页签，服务端不跟踪难度页签）。
 
 字段偏移已由 getter 证实：`PM_ChapterProgress::getType@+0x18`、
 `getDungeonId@+0x1a`、`getChapterId@+0x1c`、`getDungeonCount@+0x1e`
@@ -707,7 +717,14 @@ M8 的协议全部实现并有断言，但这台客户端（`fix28` = `fix12` + 
   HP 条与结算 `妙蛙种子 288 (100.0%)` 一致，无 SIGSEGV/SIGABRT；截图
   `artifacts/a6_fight_round1_20261217.png` / `a6_fight_action_20261217.png` /
   `a6_result_rank_20261217.png`。
-- **仍假的部分**：下一章解锁仍靠 vs 断言（A5）；主城冒险入口仍不可点（A7）；
-  `cs_battle_get_boss_reward_info`（0x27F3）仍无调用点；章节扫荡、星级宝箱与
-  Boss 宝箱已由 2026-12-17 A2/A3/A4 真机验收补齐（见 `ARM64_CHECKLIST.md`
-  A2/A3/A4 与 `NEXT_STEP.md`）。
+- **下一章解锁与切页（2026-12-18 A5）**：`sc_battle_progress` 改为每页一行 frontier +
+  末尾 `u8` 页提示，修掉旧实现每章一行、下一章 `dungeonId=0` 导致章节岛不刷新/点不进的
+  问题。真机重置 role 后从原副本界面打通 30001/30002，章节岛即刻显示第1章 6/6、第2章
+  0/6、第3章尚未解放；困难页签显示困难第1章 0/30、第2章未解放，切回普通保持；点第2章
+  进入自己的双副本层（`cs_battle_info(1,1002)`）。服务端重启 + 冷启动后仍保持；恢复验收
+  前 db 后章节岛显示第5/6章 24/24、第7章 0/30、第8章未解放。截图见
+  `artifacts/a5_*_20261218.png`，日志见 `NEXT_STEP.md` 2026-12-18 A5 条目。
+- **仍假的部分**：主城冒险入口仍不可点（A7，当前靠 `tools/frida_open_chapter.py`
+  辅助直开章节岛）；图鉴入口/宝典推送见 A8/A9；`cs_battle_get_boss_reward_info`
+  （0x27F3）仍无调用点；章节扫荡、星级宝箱、Boss 宝箱与下一章解锁已由 2026-12-17/18
+  A2/A3/A4/A5 真机验收补齐（见 `ARM64_CHECKLIST.md` 与 `NEXT_STEP.md`）。

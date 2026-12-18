@@ -890,6 +890,8 @@ CHAPTER_2_ID = 1002
 DUNGEON_1 = 30001   # 阿柏蛇 lv1, the first dungeon of the game
 DUNGEON_2 = 30002   # 果然翁 lv1, needs DUNGEON_1
 DUNGEON_3 = 30011   # 皮宝宝 lv1, chapter 1002, needs DUNGEON_2
+HARD_DUNGEON_1 = 10001  # chapter 2001, first dungeon of the hard page
+ISLAND_DUNGEON_1 = 33001  # chapter 3001, first dungeon of the archipelago page
 DUNGEON_COST = 1    # costenergy of these rows
 # Shop rows used by the purchase step (xml/shop/shop + xml/shop/goods):
 #   22001 4星武器商店 / 12001 天使权杖, 500 金币, BuyNum 1, reward item 10613
@@ -2003,20 +2005,26 @@ def task_operate(client: "Client", op: int, task_id: int) -> dict:
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
-                                               list[tuple[int, int, int, int]]]:
-    """Parse sc_battle_progress: three lists and no status byte.
+                                               list[tuple[int, int, int, int]], int]:
+    """Parse sc_battle_progress: three lists and the trailing page hint.
 
-    The first list holds every cleared chapter plus the one unlocked next (the
-    frontier), each as (type, chapterId, dungeonId, dungeonCount). The second
+    The first list has one frontier row per page, each as
+    (type, dungeonId, chapterId, dungeonCount): chapterId is the chapter of the
+    first unlocked, uncleared dungeon and dungeonId is that dungeon. The second
     holds the full-star dungeon ids, the third one (chapterId, totalScore,
     rewardState, bossBoxState) per chapter that has a rating; bossBoxState is
-    copied into setBossBoxState (4 claimable, 5 claimed, 6 locked).
+    copied into setBossBoxState (4 claimable, 5 claimed, 6 locked). The trailing
+    u8 is read by PM_AbsolvedInterface::sc_battle_progress and only overrides
+    the visible tab when 1 (normal) or 2 (archipelago); 0 keeps the client tab.
     """
     r = Reader(client.call(CMD_BATTLE_PROGRESS).payload)
     rows = [(r.u8(), r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
     perfect = [r.u16() for _ in range(r.u16())]
     rewards = [(r.u16(), r.u16(), r.u16(), r.u8()) for _ in range(r.u16())]
-    return rows, perfect, rewards
+    page_hint = r.u8()
+    if r.pos != len(r.data):
+        raise ValueError(f"sc_battle_progress has {len(r.data) - r.pos} trailing bytes")
+    return rows, perfect, rewards, page_hint
 
 
 def step(name: str, condition: bool, detail: str = "") -> bool:
@@ -2219,15 +2227,18 @@ def run(port: int, account: str) -> bool:
         f"uid={detail_uid} u16={detail_attrs} u32={detail_u32} "
         f"super={super_rows} tail={detail_tail} consumed={r.pos}/{len(r.data)}")
 
-    # 6. battle progress. Three lists, no status byte; each chapter row is
-    # (type, dungeonId, chapterId, dungeonCount). A fresh role has only the
-    # chapter it may enter, with no cleared dungeon yet.
-    rows, perfect, rewards = battle_progress(client)
+    # 6. battle progress. Three lists plus the trailing page hint (0 keeps the
+    # client tab); each row is (type, dungeonId, chapterId, dungeonCount) and
+    # there is exactly one frontier row per page. A fresh role starts on the
+    # first dungeon of each page's first chapter.
+    rows, perfect, rewards, progress_hint = battle_progress(client)
     failures += not step(
-        "cs_battle_progress (fresh role unlocks chapter 1 only)",
-        rows == [(1, 0, CHAPTER_ID, 0), (2, 0, 2001, 0), (4, 0, 3001, 0)]
-        and perfect == [] and rewards == [],
-        f"rows={rows} perfect={perfect} rewards={rewards}")
+        "cs_battle_progress (each page frontier starts at its first dungeon)",
+        rows == [(1, DUNGEON_1, CHAPTER_ID, 0),
+                 (2, HARD_DUNGEON_1, 2001, 0),
+                 (4, ISLAND_DUNGEON_1, 3001, 0)]
+        and perfect == [] and rewards == [] and progress_hint == 0,
+        f"rows={rows} perfect={perfect} rewards={rewards} hint={progress_hint}")
     energy_before = role_snapshot(client)["energy"]
 
     # 6b. the chain: a dungeon whose activeneedpass is not cleared is refused
@@ -2394,12 +2405,15 @@ def run(port: int, account: str) -> bool:
 
     # 10. progress after the first clear: chapter 1001 reports the cleared
     # dungeon and its count; 1002 stays hidden because 30002 is still open.
-    rows_after, perfect_after, rewards_after = battle_progress(client)
+    rows_after, perfect_after, rewards_after, progress_hint = battle_progress(client)
     failures += not step(
-        "progress advanced (30001 cleared, chapter 1001 reports 1/2)",
-        rows_after == [(1, DUNGEON_1, CHAPTER_ID, 1), (2, 0, 2001, 0), (4, 0, 3001, 0)]
-        and perfect_after == [DUNGEON_1],
-        f"rows={rows_after} perfect={perfect_after} rewards={rewards_after}")
+        "progress advanced (30001 cleared, frontier moves to 30002)",
+        rows_after == [(1, DUNGEON_2, CHAPTER_ID, 1),
+                       (2, HARD_DUNGEON_1, 2001, 0),
+                       (4, ISLAND_DUNGEON_1, 3001, 0)]
+        and perfect_after == [DUNGEON_1] and progress_hint == 0,
+        f"rows={rows_after} perfect={perfect_after} rewards={rewards_after} "
+        f"hint={progress_hint}")
 
     # 10b. star rating. BattleStars scores the HP the team kept (>=80% three
     # stars, >=40% two, otherwise one), the rating is persisted in dungeon_clear
@@ -2432,16 +2446,30 @@ def run(port: int, account: str) -> bool:
                          code == 1 and win_b == 1 and log_count_b > 0,
                          f"status={code} win={win_b} rounds={log_count_b}")
     stars2, hp2 = stars_of(log_b, rec["hp"]) if win_b else (0, 0)
-    rows_after2, perfect_after2, rewards_after2 = battle_progress(client)
+    rows_after2, perfect_after2, rewards_after2, progress_hint2 = battle_progress(client)
     failures += not step(
         "chapter 1001 is complete and 1002 is unlocked",
         stars2 == 3
-        and rows_after2 == [(1, DUNGEON_2, CHAPTER_ID, 2), (1, 0, CHAPTER_2_ID, 0),
-                            (2, 0, 2001, 0), (4, 0, 3001, 0)]
+        and rows_after2 == [(1, DUNGEON_3, CHAPTER_2_ID, 0),
+                            (2, HARD_DUNGEON_1, 2001, 0),
+                            (4, ISLAND_DUNGEON_1, 3001, 0)]
         and perfect_after2 == [DUNGEON_1, DUNGEON_2]
-        and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 4)],
+        and rewards_after2 == [(CHAPTER_ID, stars + stars2, 0, 4)]
+        and progress_hint2 == 0,
         f"hp={hp2} stars={stars2} rows={rows_after2} perfect={perfect_after2} "
-        f"rewards={rewards_after2}")
+        f"rewards={rewards_after2} hint={progress_hint2}")
+    r = Reader(client.call(CMD_BATTLE_INFO,
+                           struct.pack(">BH", 1, CHAPTER_2_ID)).payload)
+    c2_type, c2_chapter, c2_perfect = r.u8(), r.u16(), r.u8()
+    c2_dungeons = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+    c2_total, c2_rewarded = r.u16(), r.u16()
+    failures += not step(
+        "chapter 1002 opens with its own two dungeon nodes",
+        c2_type == 1 and c2_chapter == CHAPTER_2_ID and c2_perfect == 0
+        and c2_dungeons == [(DUNGEON_3, 30, 0, 0), (30012, 30, 0, 0)]
+        and c2_total == 2 and c2_rewarded == 0,
+        f"type={c2_type} chapter={c2_chapter} perfect={c2_perfect} "
+        f"dungeons={c2_dungeons} total={c2_total} rewarded={c2_rewarded}")
     r = Reader(client.call(CMD_BATTLE_INFO, struct.pack(">BH", 1, CHAPTER_ID)).payload)
     r.u8(); r.u16(); info_perfect2 = r.u8()
     info_dungeons2 = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
@@ -2502,7 +2530,7 @@ def run(port: int, account: str) -> bool:
         f"diamond {diamond_before_claim} -> {role_snapshot(client)['gold']} "
         f"badge {badge_before_claim} -> {role_snapshot(client)['badge']} "
         f"bag {bag_before_claim} -> {bag_after_claim}")
-    rows_claimed, perfect_claimed, rewards_claimed = battle_progress(client)
+    rows_claimed, perfect_claimed, rewards_claimed, _ = battle_progress(client)
     failures += not step(
         "progress reports rewardState = 1 and boss state 4 for chapter 1001",
         rewards_claimed == [(CHAPTER_ID, 6, 1, 4)],
@@ -2537,7 +2565,7 @@ def run(port: int, account: str) -> bool:
     # dungeon) the boss of 1001; clearing it sets the boss box state to 4
     # (claimable, not the bool 1 the client used to show as already claimed), and
     # claiming pays 500000 金币 plus eight item stacks in 0x27F2's reward row.
-    rows_boss, perfect_boss, rewards_boss = battle_progress(client)
+    rows_boss, perfect_boss, rewards_boss, _ = battle_progress(client)
     failures += not step(
         "the cleared boss box reports state 4 (claimable)",
         rewards_boss == [(CHAPTER_ID, 6, 1, 4)],
@@ -2577,7 +2605,7 @@ def run(port: int, account: str) -> bool:
         f"gers={boss_ger_rows} pos={r.pos}/{boss_frame_bytes} "
         f"coin {coin_before_boss} -> {role_snapshot(client)['coin']} "
         f"new items={ {k: v for k, v in bag_after_boss.items() if k not in bag_before_boss} }")
-    rows_boss2, perfect_boss2, rewards_boss2 = battle_progress(client)
+    rows_boss2, perfect_boss2, rewards_boss2, _ = battle_progress(client)
     failures += not step(
         "the claimed boss box reports state 5 (claimed)",
         rewards_boss2 == [(CHAPTER_ID, 6, 1, 5)],
@@ -2722,11 +2750,13 @@ def run(port: int, account: str) -> bool:
     island_status = challenge(client, 4, 33001)["status"]
     failures += not step("an archipelago dungeon runs through cs_battle_challenge",
                          island_status == 1, f"status={island_status}")
-    rows_pages, _, _ = battle_progress(client)
+    rows_pages, _, _, progress_hint_pages = battle_progress(client)
     failures += not step(
-        "each page keeps its own progress row",
-        (2, 10001, 2001, 1) in rows_pages and (4, 33001, 3001, 1) in rows_pages,
-        f"rows={rows_pages}")
+        "each page keeps its own frontier row",
+        (2, 10002, 2001, 1) in rows_pages
+        and (4, 33002, 3001, 1) in rows_pages
+        and progress_hint_pages == 0,
+        f"rows={rows_pages} hint={progress_hint_pages}")
     stage_after_pages = login_summary(client, account)["highest_stage"]
     failures += not step("the hard and archipelago clears leave highest_stage alone",
                          stage_after_pages == stage_before_pages,

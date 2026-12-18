@@ -121,7 +121,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             read_fight_actions,
                             bag_items, battle_progress, login_summary, read_gold,
                             role_snapshot, shop_buy,
-                            shop_buy_num, CHAPTER_ID, DUNGEON_1, DUNGEON_2,
+                            shop_buy_num, CHAPTER_ID, CHAPTER_2_ID, DUNGEON_1,
+                            DUNGEON_2, DUNGEON_3, HARD_DUNGEON_1, ISLAND_DUNGEON_1,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             SHOP_ARENA_ID, SHOP_ARENA_GOODS,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
@@ -747,6 +748,13 @@ def main() -> int:
                              f"dungeon_clear {clears} -> {clears_stored} "
                              f"perfect {progress_after_fight[1]} -> {progress_stored[1]} "
                              f"rewards {progress_after_boss[2]} -> {progress_stored[2]}")
+        failures += not step(
+            "chapter 2 frontier survived the restart",
+            progress_stored[0] == [(1, DUNGEON_3, CHAPTER_2_ID, 0),
+                                   (2, HARD_DUNGEON_1, 2001, 0),
+                                   (4, ISLAND_DUNGEON_1, 3001, 0)]
+            and progress_stored[3] == 0,
+            f"rows={progress_stored[0]} hint={progress_stored[3]}")
         failures += not step("energy survived the restart",
                              stored["energy"] == after_fight["energy"],
                              f"energy {after_fight['energy']} -> {stored['energy']}")

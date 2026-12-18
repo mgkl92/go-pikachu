@@ -111,8 +111,32 @@
     `boss_box_claimed_detail_20261217.png`、
     `boss_box_after_restart_20261217.png`、
     `boss_box_after_restart_main_20261217.png`；日志见 `NEXT_STEP.md` 2026-12-17 A4 条目。
-- [ ] **A5 下一章解锁/切页**
-  - 第 1 章通关后第 2 章解锁、页签/章节岛状态即时变化，返回再进保持。
+- [x] **A5 下一章解锁 / 切页**：`sc_battle_progress` 每页一行 frontier + 末尾页提示（2026-12-18 真机验收）
+  - `sc_battle_progress` 改为**每页一条前沿行** `{u8 type, u16 dungeonId, u16 chapterId, u16 dungeonCount}`：
+    `chapterId` = 下一个已解锁未通关副本所在章节，`dungeonId` = 该副本，`dungeonCount` =
+    该章已通关数；整页清完时回 `last_dungeon_id + 1`。第三章奖励列表改按全部有星章节独立聚合，
+    末尾补 `u8 0` 页提示（客户端只认 1=普通页 / 2=群岛页，0 保持当前页签）。
+  - 真机：重置 role 的副本/奖励后，从原 `PM_LayerDungeonUnit` 详情点「挑战」
+    `(548,1454)` 打通 30001、30002（两场均 3 星，各扣 1 体力，服务端日志
+    `battle ... dungeon=30001/30002 win=1 stars=3`）；重新打开章节岛即刻显示
+    「第1章 [普通]妖精世界 6/6」「第2章 [普通]海洋漂流 0/6」「尚未解放 / 未到达」。
+    切困难页签 `(967,332)` 显示困难第1章 0/30 解锁、第2章起未解放，切回普通保持；
+    点第2章进入自己的副本层（皮宝宝 / 叉字蝠，30/30，`cs_battle_info(1,1002)` 24B）。
+  - 重启保留：服务端重启 + `m5_launch.sh` 冷启动后重开章节岛，第1章 6/6、
+    第2章 0/6 仍在；随后恢复验收前 db（角色 1 `highest_stage=6` / 27 条 3 星记录），
+    冷启动后章节岛显示第5/6章 24/24、第7章 0/30、第8章尚未解放。
+  - 断言：`vertical_slice` 新增 `battle_progress` 4 元组 + 尾字节消费检查、
+    每页 frontier 起点/推进/换章断言、`cs_battle_info(1,1002)` 双节点断言；
+    `persistence_check` 新增「chapter 2 frontier survived the restart」→ 基线升为
+    **vs 272 ×2 / pc 184** 全绿。
+  - 证据截图：`artifacts/a5_before_chapter1_20261218.png`、
+    `a5_ch1_dungeons_before_20261218.png`、`a5_fight1_round_20261218.png`、
+    `a5_fight1_result_20261218.png`、`a5_ch1_dungeons_after30001_20261218.png`、
+    `a5_fight2_result_20261218.png`、`a5_ch1_dungeons_after30002_20261218.png`、
+    `a5_after_chapter1_complete_island_20261218.png`、`a5_hard_tab_20261218.png`、
+    `a5_normal_after_ch1_20261218.png`、`a5_ch2_dungeons_20261218.png`、
+    `a5_after_restart_ch2_20261218.png`、`a5_final_island_ch7_20261218.png`；
+    日志见 `NEXT_STEP.md` 2026-12-18 A5 条目。
 - [x] **A6 真战斗动作流 / 伤害排名**：`sc_fight_request` 以真实动作流回放（2026-12-17 真机验收）
   - `WriteStructDatas` 不再发 mode 0 空流，而是写 2 个单位（我方 slot=1 / 敌方
     slot=0xFF，`+0x40` 填双方真实总伤害）、按 `BattleResult.log` 重建动作流

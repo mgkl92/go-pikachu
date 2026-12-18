@@ -2780,50 +2780,73 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
   // PM_ChapterProgress::read fills +0x18/+0x1a/+0x1c/+0x1e and the getters say
   // getDungeonId is +0x1a while getChapterId is +0x1c, so dungeonId comes before
   // chapterId (the first M8 slice had the two swapped).
-  struct ChapterRow {
-    const StageProto* chapter = nullptr;
-    uint16_t last_dungeon = 0;  // last cleared dungeon of the chapter, 0 if none
-    uint16_t cleared = 0;       // how many of its dungeons are cleared
-    uint16_t total_stars = 0;   // sum of their star ratings
+  // PM_AbsolvedInterface keeps one PM_ChapterProgress per page
+  // (getChapterProgressByType filters the array by `type`). PM_LayerAbsolvedIland
+  // reads the chapter progress of the active page and the chapter island uses
+  // getChapterId/getDungeonId as its frontier:
+  //   chapterId  = chapter containing the next unlocked, uncleared dungeon
+  //   dungeonId  = that dungeon (the first still-open node)
+  //   dungeonCount = cleared dungeons in the frontier chapter
+  // PM_LayerDungeonUnit::toFight @0x159da64 proves this semantics: after a win
+  // it checks `progress.dungeonId <= clickedDungeonId`, advances the local
+  // frontier to clickedId + 1 (or the first dungeon of chapterId + 1 when the
+  // chapter ends), and unlocks the next node. Sending just one row per page
+  // also replaces the old extra "chapter 2 is unlocked with dungeonId 0" row,
+  // which left updateDungeonData with nothing touchable on the next chapter.
+  struct ProgressRow {
+    uint16_t type = 0;
+    uint16_t dungeon_id = 0;
+    uint16_t chapter_id = 0;
+    uint16_t dungeon_count = 0;
   };
-  std::vector<ChapterRow> rows;
-  // One frontier per difficulty page: the first unlocked, uncleared dungeon.
-  // Each page restarts at chapter 1 (chapterlist2's 2001 needs nothing), so a
-  // single global frontier would hide the hard and archipelago pages until the
-  // whole normal page is cleared.
-  std::array<const DungeonProto*, 6> next_by_page{};
+  std::vector<ProgressRow> rows;
+  std::vector<uint16_t> pages;
   for (const StageProto& chapter : catalog_->stages()) {
-    ChapterRow row;
-    row.chapter = &chapter;
-    for (uint32_t dungeon_id : catalog_->DungeonsOfChapter(chapter.id)) {
-      const uint8_t stars = role == nullptr ? 0 : role->DungeonStars(dungeon_id);
-      if (stars > 0) {
-        ++row.cleared;
-        row.last_dungeon = static_cast<uint16_t>(dungeon_id);
-        row.total_stars = static_cast<uint16_t>(row.total_stars + stars);
-        continue;
-      }
-      const size_t page = std::min<size_t>(chapter.page, next_by_page.size() - 1);
-      if (next_by_page[page] == nullptr) {
-        const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
-        if (dungeon != nullptr && DungeonUnlocked(role, *dungeon)) next_by_page[page] = dungeon;
-      }
+    if (std::find(pages.begin(), pages.end(), chapter.page) == pages.end()) {
+      pages.push_back(chapter.page);
     }
-    // Every chapter with progress, plus the chapter each page's frontier dungeon
-    // lives in so the page can be entered before its first clear.
-    const size_t page = std::min<size_t>(chapter.page, next_by_page.size() - 1);
-    if (row.cleared > 0 ||
-        (next_by_page[page] != nullptr && next_by_page[page]->chapter_id == chapter.id)) {
-      rows.push_back(row);
+  }
+  for (uint16_t page : pages) {
+    const StageProto* last_chapter = nullptr;
+    uint32_t last_dungeon_id = 0;
+    uint16_t last_cleared = 0;
+    bool found = false;
+    for (const StageProto& chapter : catalog_->stages()) {
+      if (chapter.page != page) continue;
+      last_chapter = &chapter;
+      uint16_t cleared = 0;
+      for (uint32_t dungeon_id : catalog_->DungeonsOfChapter(chapter.id)) {
+        last_dungeon_id = dungeon_id;
+        const uint8_t stars = role == nullptr ? 0 : role->DungeonStars(dungeon_id);
+        if (stars > 0) {
+          ++cleared;
+          continue;
+        }
+        if (found) continue;
+        const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
+        if (dungeon != nullptr && DungeonUnlocked(role, *dungeon)) {
+          rows.push_back(ProgressRow{page, static_cast<uint16_t>(dungeon_id),
+                                     static_cast<uint16_t>(chapter.id), cleared});
+          found = true;
+        }
+      }
+      last_cleared = cleared;
+    }
+    if (!found && last_chapter != nullptr && last_dungeon_id != 0) {
+      // The whole page is cleared. Keep the last chapter as the frontier and
+      // point one past its last dungeon so hasPassed/updateDungeonData treat
+      // every node as cleared without inventing a chapter.
+      rows.push_back(ProgressRow{page, static_cast<uint16_t>(last_dungeon_id + 1),
+                                 static_cast<uint16_t>(last_chapter->id), last_cleared});
     }
   }
 
   out->WriteU16(static_cast<uint16_t>(rows.size()));
-  for (const ChapterRow& row : rows) {
-    out->WriteU8(static_cast<uint8_t>(row.chapter->page));
-    out->WriteU16(row.last_dungeon);
-    out->WriteU16(static_cast<uint16_t>(row.chapter->id));
-    out->WriteU16(row.cleared);
+  for (const ProgressRow& row : rows) {
+    out->WriteU8(static_cast<uint8_t>(row.type));
+    out->WriteU16(row.dungeon_id);
+    out->WriteU16(row.chapter_id);
+    out->WriteU16(row.dungeon_count);
   }
 
   // PM_AbsolvedInterface::addPerfectDungeonID feeds a std::set<u16> that
@@ -2838,16 +2861,29 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
   for (uint16_t dungeon_id : perfect) out->WriteU16(dungeon_id);
 
   // PM_ChapterRewardState::read is {u16 chapterId, u16 totalScore, u16
-  // rewardState, u8 hasBossReward}. Claiming is a later M8 slice, so rewardState
-  // stays 0 (nothing to claim) and hasBossReward stays false.
-  std::vector<const ChapterRow*> scored;
-  for (const ChapterRow& row : rows) {
-    if (row.cleared > 0) scored.push_back(&row);
+  // rewardState, u8 hasBossReward}. The reward list is per cleared chapter,
+  // independent of the one frontier row per page above.
+  struct ChapterScore {
+    const StageProto* chapter = nullptr;
+    uint16_t total_stars = 0;
+  };
+  std::vector<ChapterScore> scored;
+  for (const StageProto& chapter : catalog_->stages()) {
+    uint16_t cleared = 0;
+    uint16_t total_stars = 0;
+    for (uint32_t dungeon_id : catalog_->DungeonsOfChapter(chapter.id)) {
+      const uint8_t stars = role == nullptr ? 0 : role->DungeonStars(dungeon_id);
+      if (stars > 0) {
+        ++cleared;
+        total_stars = static_cast<uint16_t>(total_stars + stars);
+      }
+    }
+    if (cleared > 0) scored.push_back(ChapterScore{&chapter, total_stars});
   }
   out->WriteU16(static_cast<uint16_t>(scored.size()));
-  for (const ChapterRow* row : scored) {
-    out->WriteU16(static_cast<uint16_t>(row->chapter->id));
-    out->WriteU16(row->total_stars);
+  for (const ChapterScore& row : scored) {
+    out->WriteU16(static_cast<uint16_t>(row.chapter->id));
+    out->WriteU16(row.total_stars);
     // rewardState is the claimed star-box bitmask (bit 0 = box 1), which is
     // exactly what cs_battle_star_reward sets. The last byte is misnamed
     // hasBossReward: PM_AbsolvedInterface::sc_battle_progress copies it straight
@@ -2857,17 +2893,23 @@ void World::OnBattleProgress(SessionState* session, SerBuffer* in, SerBuffer* ou
     //   5 = boss box claimed
     //   6 = boss not ready / chapter still incomplete
     // Sending 1 left the island chest looking claimed and disabled its callback.
-    out->WriteU16(role == nullptr ? 0 : role->ChapterRewardState(row->chapter->id));
+    out->WriteU16(role == nullptr ? 0 : role->ChapterRewardState(row.chapter->id));
     uint8_t boss_state = 6;
-    if (role != nullptr && row->chapter->boss_dungeon_id != 0) {
-      if (role->BossRewardClaimed(row->chapter->id)) {
+    if (role != nullptr && row.chapter->boss_dungeon_id != 0) {
+      if (role->BossRewardClaimed(row.chapter->id)) {
         boss_state = 5;
-      } else if (role->DungeonStars(row->chapter->boss_dungeon_id) > 0) {
+      } else if (role->DungeonStars(row.chapter->boss_dungeon_id) > 0) {
         boss_state = 4;
       }
     }
     out->WriteU8(boss_state);
   }
+  // PM_AbsolvedInterface::sc_battle_progress reads a trailing page hint:
+  // 1 forces the normal page, 2 forces the archipelago page, anything else
+  // leaves the client's current tab alone. The server does not track which
+  // tab a client is viewing (or whether it is on the hard page), so 0 keeps
+  // the page the player actually selected.
+  out->WriteU8(0);
 }
 
 void World::OnBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

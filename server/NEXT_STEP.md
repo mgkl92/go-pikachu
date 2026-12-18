@@ -10315,3 +10315,80 @@ item 20002=3、15618/15714/16623/16716 各 1、10313–10318 各 1、20072=10060
   龙穴攻击的帧解析/断言。
 - 基线复核：build / `--self-test` / ctest 全绿；`vertical_slice` 271 checks ×2 全
   PASS；`persistence_check` 183 checks 全 PASS。
+
+
+## 2026-12-18 A5 下一章解锁 / 切页真机闭环（ARM64 清单第 5 项）
+
+**结论**：`sc_battle_progress` 旧实现每章一行、缺失末尾 `u8` 页提示，客户端每页只能
+匹配一条 `PM_ChapterProgress`；下一章被写成一个 `dungeonId=0` 的额外行，导致章节岛
+不刷新、新章点不进。改为**每页一行 frontier** + 末尾 `u8 0`（保持玩家当前页签），
+奖励列表独立按全部有星章节聚合；真机清完 30001/30002 后章节岛即时解锁第2章，困难
+页签独立，重启冷启动保持；恢复验收前 db 后显示第5/6章 24/24、第7章 0/30。
+`ARM64_CHECKLIST.md` A5 已勾掉。
+
+**开工基线**：build / `--self-test` / ctest 全绿；改代码前 `vertical_slice` **271
+×2** / `persistence_check` **183**，改后 **272 ×2 / 184** 全绿。
+
+**协议与反编译依据**：
+
+- `PM_AbsolvedInterface::sc_battle_progress @0x0128b0d8` 在三段列表后还读一个
+  `u8`：`1` 调 `setCurrentType(1)`（普通页），`2` 调 `setCurrentType(4)`（群岛页），
+  其他（含 0）保持当前页签。客户端所有 `cs_battle_*` 的 `type` 是页 id
+  （1 普通 / 2 困难 / 4 群岛）。
+- `PM_ChapterProgress`（`{u8 type, u16 dungeonId@0x1a, u16 chapterId@0x1c,
+  u16 dungeonCount@0x1e}`）是**每页一个前沿**：`PM_AbsolvedInterface::
+  getChapterProgressByType` 按 `type` 过滤，`PM_NodeAbsolvedIland::setObject` 比较
+  `progress.chapterId` 与章节 id 决定 `尚未解放/未到达`，`PM_LayerDungeonUnit::
+  toFight @0x159da64` 胜利后比较 `progress.dungeonId <= clickedDungeonId` 把本地
+  frontier 推到 `clickedId+1` 或下一章第一个副本。
+- 旧实现 `OnBattleProgress` 为每个有进度章节发一行、并额外补 `chapter2 dungeonId=0`
+  一行；因为 `getChapterProgressByType` 只取第一条匹配，章节岛始终停在第 1 章。
+  新实现每页只发一条前沿行：`chapterId` = 下一个已解锁未通关副本所属章，
+  `dungeonId` = 该副本，`dungeonCount` = 该章已通关数；整页清完发
+  `last_dungeon_id + 1` + 末章 id；`reward` 列表单独遍历全部有星章节聚合
+  `{chapterId, totalStars, rewardState, bossState}`；末尾 `WriteU8(0)`。
+
+**真机路径与证据**：
+
+1. 备份 `data/pkq.db` 后清空 role 1 的 `dungeon_clear` / `chapter_reward` /
+   `dungeon_attempt` 并置 `highest_stage=0`；当前 build 重启 12381，`m5_launch.sh`
+   冷启动（`M5 PASS (error get=0)`）。
+2. `frida_open_chapter.py` 辅助直开章节岛，点第1章绿岛 `(540,1703)` →
+   `cs_battle_info(1,1001)`；进副本层点阿柏蛇 `(660,1480)` → 详情点「挑战」
+   `(548,1454)`（决斗/扫荡不触发战斗）→ 结算确认 `(320,1600)`；再点果然翁 `(200,850)`
+   → 挑战 → 结算。服务端日志：
+   `[world] battle role=1 dungeon=30001 chapter=1001 seed=4294967298 win=1 stars=3
+   exp=12 gold=12 rounds=2 hp=1458/1459` 与 `dungeon=30002 ... seed=4294967299`；
+   地牢节点由 30/30 变 29/30、体力 120→119，DB `dungeon_clear` 出现 30001/30002
+   各 3 星，`highest_stage=1`。
+3. 重开章节岛（本地 frontier 已由 `toFight` 推进）：第1章 `[普通]妖精世界 6/6`、
+   第2章 `[普通]海洋漂流 0/6`、第3章起 `尚未解放/未到达`；切困难页签 `(967,332)`
+   显示第1章 `[困难]妖精世界 0/30`、第2章未解放，切回普通状态保持；点第2章节点
+   `(540,1095)` 发 `0x27db`（`cs_battle_info(1,1002) out=24B`），副本层显示自己的
+   两只副本（皮宝宝 30/30、叉字蝠 30/30）。截图
+   `artifacts/a5_after_chapter1_complete_island_20261218.png`、
+   `a5_hard_tab_20261218.png`、`a5_normal_after_ch1_20261218.png`、
+   `a5_ch2_dungeons_20261218.png`。
+4. 重启 12381（保留临时测试 db）+ `m5_launch.sh` 冷启动：重开章节岛仍显示第1章
+   6/6、第2章 0/6，日志 `0x27d9 out=39B`（3 行 frontier + 2 满星 + 1 奖励 + 尾字节），
+   截图 `artifacts/a5_after_restart_ch2_20261218.png`。
+5. 恢复 `/tmp/pkq_a5_backup.db`（必须先删 `data/pkq.db-wal` / `-shm`，否则旧 WAL
+   会把验收数据重放回来），校验 role 1 `highest_stage=6` / gold 3124789 /
+   `dungeon_clear` 27 行；重启 + 冷启动后章节岛显示第5/6章 24/24、第7章 0/30、
+   第8章尚未解放（`artifacts/a5_final_island_ch7_20261218.png`），随后 `--close`
+   回到主城。
+
+**测试改动**：
+
+- `tools/vertical_slice.py::battle_progress` 返回 4 元组 `(rows, perfect, rewards,
+  page_hint)` 并断言整帧无尾字节；新号断言三页起点
+  `[(1,30001,1001,0),(2,10001,2001,0),(4,33001,3001,0)]` + hint 0；清 30001 后
+  frontier 移到 30002；清完第1章后变 `[(1,30011,1002,0),...]` 并新增
+  `cs_battle_info(1,1002)` 双节点断言；页 2/4 断言改为 frontier 领先副本 id
+  `(2,10002,2001,1)` / `(4,33002,3001,1)`；所有调用点同步 4 元组。
+- `tools/persistence_check.py` 导入 `CHAPTER_2_ID`/`DUNGEON_3`/
+  `HARD_DUNGEON_1`/`ISLAND_DUNGEON_1`，新增重启后断言「chapter 2 frontier
+  survived the restart」：`[(1,30011,1002,0),(2,10001,2001,0),(4,33001,3001,0)]`
+  + hint 0。
+- 基线复核：build / `--self-test` / ctest 全绿；`vertical_slice` **272 ×2**
+  全 PASS；`persistence_check` **184** 全 PASS。
