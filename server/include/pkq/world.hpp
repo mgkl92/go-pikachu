@@ -977,10 +977,16 @@ inline constexpr uint32_t kDragonIslandStateDead = 2;
 // number, so this is the server's ladder, deliberately large enough to survive a
 // whole evening of attacks.
 inline constexpr uint64_t kDragonIslandMaxHp = 100000;
-// `targID` of an island. It is the client's island-map key (cast to signed char)
-// and the 大boss switch value, so 6 is taken and duplicates collide: natures 1..20
-// are sent as 101..120, which are unique, fit a signed char and never equal 6.
-inline constexpr uint32_t kDragonTargIdBase = 100;
+// `targID` of an island is the client's island-map key (cast to signed char) and
+// the index into `PM_LayerDragonMain`'s CCB arrays. `gui_main_dragon.ccbi` only
+// owns five normal boss slots (m_pBossAtt1..5, m_pBossHpPercent1..5, ...), and
+// `PM_LayerDragonMain::init @0x148bf8c` branches on key 6 for the 大boss node
+// before indexing those arrays, so the wire must carry five normal slots 1..5
+// plus the 大boss slot 6. The 20 `xml/item/dragonmine` rows are nature templates:
+// a slot's `natureType` picks the template while its `targID` is the slot key.
+inline constexpr uint8_t kDragonNormalIslandSlots = 5;
+inline constexpr uint32_t kDragonBigBossTargId = 6;
+inline constexpr uint8_t kDragonActiveIslandRows = kDragonNormalIslandSlots + 1;
 // Zone of every row of the damage ranking. One process serves one zone, the same
 // assumption sc_gerBook_rank makes (kGerBookRankZone).
 inline constexpr uint32_t kDragonZone = 1;

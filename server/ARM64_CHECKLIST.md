@@ -256,10 +256,17 @@
 
 ### A4 龙穴 / 转生
 
-- [ ] **A15 龙穴面板入口/渲染**（`M23_DRAGON.md` / `M24_GUILD_PLANE.md`）
-  - 协议已在真实 `PM_DragonManager` 验过五条回包，但 `PM_LayerDragonMain::init`
-    仍可能在 `PM_NodeSmallBossPoint::create`/CCB 成员槽位空指针崩；需从公会飞机页
-    真实入口打开并确认 20 岛、宝箱、攻击/伤害 UI。
+- [x] **A15 龙穴面板入口/渲染**（`M23_DRAGON.md` §7 / `M24_GUILD_PLANE.md` §4）
+  - 2026-12-18 真机：`时空要塞(0x2c4) → 巨龙遗迹 → 进入战场(540,1958)` 发 0x3a23，
+    服务端 pre-push 0x3a12 后回 0x3a24，原 `PM_LayerDragonMain` 打开，无 SIGSEGV
+    （规则页确认玩法为 5 小首领 + 1 隐藏大首领；`xml/item/dragonmine` 20 行模板
+    全部载入 catalog）。根因是旧帧把 targID 发成 `100+nature`，`init` 用
+    `(targID-1)` 索引 5 个 CCB 槽越界；改为 `targID = nature = 1..6` 后修复。
+  - 画面显示 5 个首领（100% 血条）、大首领倒计时、`龙灵宝箱`、`伤害排名` 面板、
+    `造成伤害 +50% / 受到伤害 -50%` 文案节点，与 DB（`dragon_island` 空→满血）和
+    0x3a10/0x3a12 帧一致；截图 `artifacts/a15_dragon_panel.png`、
+    `a15_dragon_rank.png`、`a15_dragon_plane_entry.png`、`a15_dragon_rules.png`。
+  - 基线：build / self-test / ctest 1/1 / vs **287 ×2** / pc **192** 全绿（schema v37）。
 - [ ] **A16 转生入口与 UI**（`M19_TRANSMIGRATION.md`）
   - 转生按钮还没在训练师页真机定位到；确认 `0x27B7→0x27B8`、
     `0x27B5→0x27B6` 从原按钮触发，道馆 11 开启且重启保持。

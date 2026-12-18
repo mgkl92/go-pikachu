@@ -2,7 +2,7 @@
   "name": "dragon",
   "title": "PKQ MODULE: DRAGON",
   "entry": "[DRAGON]",
-  "note": "龙穴 (batch 4's third self-built module). Server side: dragon (schema v31) + dragon_island (v32). Queries: sc_carlos_relic_info @0x12699d0 and sc_carlos_relic_war_base_info @0x126c970. Writes: 0x3a0d sign / 0x3a21 unrequest / 0x3a1f buy / 0x3a18 attack / 0x3a1c open box, plus 0x3a1a active (u32 targID -> u8 status + island part when 1) and the empty 0x3a25 role-detail / 0x3a29 island-detail stubs. Nature 6 is the 大boss slot and uses targID 6; the 0x3a11 reply is followed by an unsolicited 0x3a2f carrying that row and bigBossEndTime (+0x184). An attack pushes 0x3a13 (own counters) and broadcasts 0x3a2f sc_carlos_relic_update (shared island row + counters) to every session. The attack reply reuses the island part WITHOUT the targID (updatePart = 25 bytes, the war row is 29). The [ unreq ] button has no peekable parser: 0x3a22 is handled inline in PM_DragonManager::onServerMsgRecv, whose second argument is not a SerBuffer*, so the host cannot read the frame; verify it in the server log and with `select sign from dragon`. The 0x3a1d box reply is owned by PM_LayerDragonReward, which only exists while that layer is open, so the host hooks 0x3a19/0x3a1b/0x3a2f instead.",
+  "note": "龙穴 (batch 4's third self-built module). Server side: dragon (schema v31) + dragon_island (v32). Queries: sc_carlos_relic_info @0x12699d0 and sc_carlos_relic_war_base_info @0x126c970. Writes: 0x3a0d sign / 0x3a21 unrequest / 0x3a1f buy / 0x3a18 attack / 0x3a1c open box, plus 0x3a1a active (u32 targID -> u8 status + island part when 1) and the empty 0x3a25 role-detail / 0x3a29 island-detail stubs. gui_main_dragon.ccbi owns five normal boss slots plus 大boss, so the wire carries six rows with targID == nature (1..5 normal, 6 大boss); sending 20 islands overflows PM_LayerDragonMain::init's key-1 CCB arrays. The 0x3a11 reply is followed by an unsolicited 0x3a2f carrying the 大boss row and bigBossEndTime (+0x184). An attack pushes 0x3a13 (own counters) and broadcasts 0x3a2f sc_carlos_relic_update (shared island row + counters) to every session. The attack reply reuses the island part WITHOUT the targID (updatePart = 25 bytes, the war row is 29). The [ unreq ] button has no peekable parser: 0x3a22 is handled inline in PM_DragonManager::onServerMsgRecv, whose second argument is not a SerBuffer*, so the host cannot read the frame; verify it in the server log and with `select sign from dragon`. The 0x3a1d box reply is owned by PM_LayerDragonReward, which only exists while that layer is open, so the host hooks 0x3a19/0x3a1b/0x3a2f instead.",
   "buttons": [
     {
       "label": "[ info ]",
@@ -20,7 +20,7 @@
       "label": "[ sign ]",
       "cmd": "3a0d",
       "reply": "3a0e",
-      "payload": "14"
+      "payload": "05"
     },
     {
       "label": "[ unreq ]",
@@ -29,10 +29,10 @@
       "payload": ""
     },
     {
-      "label": "[ hit20 ]",
+      "label": "[ hit5 ]",
       "cmd": "3a18",
       "reply": "3a19",
-      "payload": "00000078"
+      "payload": "00000005"
     },
     {
       "label": "[ box0 ]",
@@ -53,16 +53,16 @@
       "payload": ""
     },
     {
-      "label": "[ active20 ]",
+      "label": "[ active5 ]",
       "cmd": "3a1a",
       "reply": "3a1b",
-      "payload": "00000078"
+      "payload": "00000005"
     },
     {
-      "label": "[ detail20 ]",
+      "label": "[ detail5 ]",
       "cmd": "3a29",
       "reply": "3a2a",
-      "payload": "00000078"
+      "payload": "00000005"
     },
     {
       "label": "[ roledtl ]",

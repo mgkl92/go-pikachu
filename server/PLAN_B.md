@@ -63,7 +63,7 @@ walk/move 同步）。
 | **1** | 转生（侦察 + 实现，解锁道馆 11–16 章） | 4–5 | **已完成（1 会话）**：`0x27B7`/`0x27B5` 落地 + 道馆 11–16 转生门槛 + 修快照第 55 字段（转生等级≠竞技场排名）；规格 `M19_TRANSMIGRATION.md` |
 | **2** | 图鉴切片 2（领取 0x2D5B + state 枚举 + `pokedex_reward` 映射 + 推送） | 2–3 | **已完成（1 会话）**：0x2D5B/0x2D5C + 0x2D57 推送 + `xml/pokedex_reward` 六箱映射 + state 0/1/2 + schema v27；**顺手纠正**：0x2D5A 里的 `p_collect_unit` 是宝箱行不是 `ger_handbook_task`（那 83 行属于宝典）；规格 `M17_POKEDEX.md` |
 | **3** | 宝典 `cs_gerBook_*`（10 条，原 UI） | 3 | **切片 1+2+3+4 已完成（4 会话）**：0x5AA1/0x5AA3（八 tab 的已收集行）、0x5AA7/0x5AA9（83 条收集任务）、0x5AAA/0x5AAB（领取）+ schema v28；**切片 2**：0x5AA4/0x5AA6 跨服排行（排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10）；**切片 3**：0x5AB6/0x5AB7 限时季（本地周窗口，`isOpenLimitRank` 因此为真 → 排行窗口从 2 个页签变 4 个）、0x5AB8/0x5ABB 限时榜（每行 `owned/797` + 精灵数组）、0x5AAF/0x5AB1 与 0x5ABC/0x5ABD 两张奖励榜；**切片 4**：0x5AB2/0x5AB4 闪光能力（系别 = `general.enchantType`，等级 = `xml/ger_handbook_flash` 的「等级数量下限」，每级 1%）；应答号「请求+1」是少数（`ResponseCommandFor` 里 0x5AA4→0x5AA6、0x5AAF→0x5AB1、0x5AB2→0x5AB4、0x5AB8→0x5ABB）；**四个右侧入口全部有内容，四个排行页签全亮**；还剩 0x5AAD/0x5AAE（详情红点）、推送 0x5AAC 与 0x5AB5；规格 `M20_GERBOOK.md`；提交 `c3e2092`（切片 1） |
-| **4** | 自建模块批（公会以外：家园/龙穴/钓鱼/消消乐/次元空间/研究所…每 2 个一屏） | 20–25 | **4 个模块已落地，其中 2 个真机 L2 达成、2 个卡在入口**（模块 1 家园主城 L2 ✅；模块 4 公会+飞机 L2 ✅ 飞机战场全线真机验；模块 2 家园种植服务端 ✅ 渲染未验；模块 3 龙穴服务端 ✅ 面板无入口）。**前置（注入管线）已完成（1 会话）**：`tools/frida_module_host.py` + `tools/modules/*.json`（数据驱动，宿主不改代码），规格 `CLIENT_HARNESS.md` §10；`mail/task/dex` 三个旧面板模块用 JSON 复现、新增 `home` 空骨架证明「加屏 = 加一个 JSON」；真正模块从家园/龙穴开始；**模块 1 家园主城**（0x5141/0x5143，schema v29）、**模块 2 家园种植**（0x4eed/0x4ef7/0x4ef5/0x4ef3 + 切片 2 的 0x4eff/0x4f02，schema v30，规格 `M22_HOMELAND_FARM.md`）与**模块 3 龙穴**（查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21，
+| **4** | 自建模块批（公会以外：家园/龙穴/钓鱼/消消乐/次元空间/研究所…每 2 个一屏） | 20–25 | **4 个模块均已真机验收通过**（模块 1 家园主城 ✅；模块 2 家园种植 ✅ A10–A14；模块 3 龙穴 ✅ A15 从飞机页原入口打开面板；模块 4 公会+飞机 ✅ 飞机战场/公会大厅真机验）。**前置（注入管线）已完成（1 会话）**：`tools/frida_module_host.py` + `tools/modules/*.json`（数据驱动，宿主不改代码），规格 `CLIENT_HARNESS.md` §10；`mail/task/dex` 三个旧面板模块用 JSON 复现、新增 `home` 空骨架证明「加屏 = 加一个 JSON」；真正模块从家园/龙穴开始；**模块 1 家园主城**（0x5141/0x5143，schema v29）、**模块 2 家园种植**（0x4eed/0x4ef7/0x4ef5/0x4ef3 + 切片 2 的 0x4eff/0x4f02，schema v30，规格 `M22_HOMELAND_FARM.md`）与**模块 3 龙穴**（查询 0x3a0f/0x3a11 + 写操作 0x3a0d/0x3a18/0x3a1c/0x3a1f/0x3a21，
 schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 | **5** | 联机（真实竞技场 + 世界聊天 + 好友/送体力 + 排行榜） | 8–12 | **四个切片全关**：切片 1（真实竞技场）✅ / 切片 2（世界聊天服务端 + 原面板 L2）✅ / 切片 3（好友送体力，schema v35）✅ / **切片 5（飞机赛季排行榜 `0x3a01`→`0x3a02`，原面板 `PM_LayerKarosRank`）✅**；主城无同屏玩家，只做面板级。**注**：本 APK 没有全局角色排行榜面板（主城 CCB 只有放生榜），所以排行榜这一项做的是原 UI 里可达的飞机赛季榜（`M26_RANK.md`）；全服战力/等级榜属于新功能，未做 |
 | **6** | 收尾：回归、真机录屏、文档、部署脚本 | 5–8 | — |
@@ -109,12 +109,14 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
   @0x13f1978` 在主城都不触发，六条家园回包全部无接收者；详见 `M22_HOMELAND_FARM.md`
   §4.2。切片 2 补了加能量（产量百分比）与家园日志，并修正了信息块 +0x20 的语义
   （`energyTimes`，不是角色等级）。
-  **模块 3（龙穴）服务端 + 协议 + 持久化 + 客户端解析已满足，渲染未验**：两条查询真机每次
-  场景加载都会被 `TK_SceneLoading::initDataOnFrame` 自己发出，`tools/frida_dragon_state.py`
-  已把 `PM_DragonManager` 的字段全部读回；五条写命令（报名 / 打岛 / 开箱 / 买次数 /
-  取消报名）在真机上按过一遍，`dragon_island` 与 `dragon` 两行都跟着动（报名 → 打 → 开箱
-  闭环通了），但本客户端主城场景树里没有龙穴节点，面板本身进不去，详见
-  `M23_DRAGON.md` §4.1。**加这一屏没有改宿主逻辑**（只给 `decode` 补了 `u64`）。
+  **模块 3（龙穴）服务端 + 协议 + 持久化 + 客户端解析 + 渲染均已满足（A15，2026-12-18）**：
+  两条查询真机每次场景加载都会被 `TK_SceneLoading::initDataOnFrame` 发出，
+  `tools/frida_dragon_state.py` 读回 `rows island=6`；五条写命令在真机上按过一遍，
+  `dragon_island` 与 `dragon` 行跟着动；面板经 `时空要塞(0x2c4) → 巨龙遗迹 →
+  进入战场` 发 0x3a23 → pre-push 0x3a12（6 槽）→ 0x3a24 打开 `PM_LayerDragonMain`，
+  5 小首领+大 boss 倒计时/龙灵宝箱/伤害排名正常渲染且无 SIGSEGV（`M23` §7）。
+  根因修正：`targID` 必须 1..6（`init` 用 `targID-1` 索引 5 个 CCB 槽），20 行
+  `dragonmine` 是 `natureType` 模板。**加这一屏没有改宿主逻辑**（只给 `decode` 补了 `u64`）。
   **模块 4（公会 + 飞机）飞机已满足 L2、公会部分满足**：公会是世界级两张表、七个命令
   闭环（`guild` / `guild_member`），真机创建页能开、输入框能输，**提交还没点通**；飞机是
   `karos` 一行的状态机（报名 → 打矿 → 占矿 → 取消），真机 `PM_LayerKarosMain` 上
@@ -172,6 +174,7 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 | 2026-11-15 | 5 | **批 5 切片 5：飞机赛季排行榜**：`cs_carlos_rank_list` 0x3a01（`u8 season` 1/2）→ 0x3a02（`status/season/年/季/n + n × 14 字段行 + 自己一行`）；榜单 = `karos.sign != 0` 的行按累计 `damage` 排序（并列按 role id），上赛季不落库回空榜；面板标题两个 u32 = 本地年/季度；原面板 `PM_LayerKarosRank` 真机画出 `排名：1 / 积分：1143 / [1区-1]`，`上赛历` 走客户端自带空态；工具 `frida_open_karos_rank.py`；vs **256 ×2**（31a/31b）/ pc **182**（阶段 46，SIGKILL 前后名次与积分一致） | 见 `git log` | 27 | 20–39 |
 | 2026-12-18 | 4 | **ARM64 A8 图鉴原入口 + A9 宝典红点/推送**：A8 补三处客户端补丁（HUD reset `0x13DC728`、prime `PM_PokedexManager` `0x1767FF0`、tab 槽 null 守卫 `0x1766D04`）并恢复 `0x1E4CDC0` pushLayer 参数，主城 `(95,1182)` 真机打开原 `PM_LayerPokedex`，tab 切换/0x2D5B 领取 + 0x2D57 推送/重启保持全验；A9 schema v36 `handbook_read`，0x5AAD→0x5AAE 详情红点 + 入包推送 0x5AAC/0x5AA3/0x5AB5（MailDrawReward 触发），真机红点/推送/重启全验。vs **274 ×2** / pc **185** | 见 `git log` | 28 | 19–38 |
 | 2026-12-18 | 4 | **ARM64 A10–A14 家园与种植收尾 + AVD 验收（schema v37）**：`homeland` 扩 `unlocked/monster_uid/mating_times/mating_cool_until/mating_add`（v36→v37）；A10 收获尾补 `{u8 type=1,u32 coin}` 奖励块 + 成熟归一化 `0x4ef9` timed push；A11 `get_info` 按 DB 已解锁前缀 + 0x4ef1 顺序解锁（0x4eec 2..6）；A12 朋友家园 0x4eef/0x4f04 + 入口 `0x5149→0x514A`/`0x5152→0x5153`（离线 `LoadRoleById`、朋友加能量、日志 actor 名）；A13 合成 0x4f0b 64 条配方 + 0x4f09 三态（真机 7210→7010、4501→5010）；A14 0x4efa 守护 + 0x4f07 同步、0x4efc 交配冷却/加成 + 0x4f06 广播（真机交配）；真机 A10–A14 原面板验收通过；vs **287 ×2** / pc **192** | 见 `git log` | 29 | 18–37 |
+| 2026-12-18 | 4 | **ARM64 A15 龙穴面板入口/渲染**：`targID` 改 6 活跃槽 1..6（5 普通 + 6 大 boss；`dragonmine` 20 行仍为 natureType 模板），0x3a11 与 0x3a23 pre-push 0x3a12 改 6 行（193B），0x3a0d 槽 1..5；根因是旧 `100+nature` 使 `init` `(targID-1)` 越界。真机 `时空要塞(0x2c4)→巨龙遗迹→进入战场(540,1958)` 发 0x3a23 后打开原 `PM_LayerDragonMain`，无 SIGSEGV；5 小首领 100% 血条 + 大 boss 倒计时 + 龙灵宝箱 + 伤害排名 + 伤害/减伤 buff 文案，DB/协议一致；截图 `artifacts/a15_dragon_*`；无 schema 变更（仍 v37）；vs **287 ×2** / pc **192** | 见 `git log` | 30 | 17–36 |
 
 ---
 

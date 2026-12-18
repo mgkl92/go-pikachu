@@ -10,7 +10,19 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-18）**：**ARM64 清单 A10–A14 家园与种植收尾已落地并完成 AVD 原面板验收（schema v37）**：
+**最新（2026-12-18）**：**ARM64 清单 A15 龙穴面板真实入口/渲染已过（schema 仍 v37）**：
+根因不是 CCB 缺赋值，而是旧线缆把岛屿 `targID` 发成 `100+nature`/106，
+`PM_LayerDragonMain::init` 用 `(targID-1)` 索引 5 个槽位数组越界；改为 6 个活跃槽
+`targID = nature = 1..6`（5 普通 + 6 大 boss；20 行 `dragonmine` 仍是模板）后，
+`时空要塞(0x2c4) → 巨龙遗迹 → 进入战场(540,1958)` 发 0x3a23，服务端先 pre-push
+6 槽 0x3a12（193B）再回 0x3a24（68B），原 `PM_LayerDragonMain` 直接打开且无 SIGSEGV；
+画面显示 5 个首领 100% 血条、大 boss 倒计时、`龙灵宝箱`、`伤害排名` 与伤害/减伤 buff
+文案，与 DB/协议一致（`artifacts/a15_dragon_panel*.png`、`a15_dragon_rank.png`、
+`a15_dragon_plane_entry.png`、`a15_dragon_rules.png`）。`vertical_slice` 改为 6 槽断言
+（**287 ×2**）、`persistence_check` phase 39/40 同步（**192**），build/self-test/ctest
+全绿。下一刀 A16 转生入口与 UI。
+
+**上一轮（2026-12-18）**：**ARM64 清单 A10–A14 家园与种植收尾已落地并完成 AVD 原面板验收（schema v37）**：
 `homeland` 新增 `unlocked/monster_uid/mating_times/mating_cool_until/mating_add`
 （v36→v37）；A10 收获尾补 `{u8 type=1,u32 coin}` 奖励模板并修正成熟判定
 （`isMature` 只认 `endSecond == 0`，`SettleHomesteadRipe` 到期清 `end_sec=0` + 推
@@ -378,13 +390,15 @@ vtable 槽，`onServerMsgRecv @0x13f1978` 的 switch 里没有它）；主城按
 **报名 → 打 → 开箱**闭环已通）。龙穴的**六个要点**：
 (a) 报名页的三段（宝箱名 / 金币价 / 可否开）是**并行数组**，不是逐行；而且星级字节
 在读名字**之前**只读一次，所以三行同色（`setData` 只画前 3 行，表里却有 5 个箱子）；
-(b) 战场页的岛屿 `natureType` **只能是 1..20**：主层用 `nature-1` 索引自己的槽位
-（layer+0x348）、用 `nature+61000` 找 CCB 占位（61001..61020），表里四个 NPC 行的
-`enchant` 是 1001..1004，发出去就越界；`targID == 6` 是大 boss 分支，所以 targID 从 100 起；
+(b) 战场页的岛屿 **`targID` 只能是 1..6**（5 普通槽 + 6 大 boss；`PM_LayerDragonMain::init`
+用 `targID-1` 索引 layer+0x348 的 5 个 CCB 槽/0x370 的 5 个进度条，`targID==6` 走大
+boss 分支），旧发 `100+nature` 正是面板崩因（A15 已改）；`natureType` 1..20 是模板键
+（`dragonmine` 20 行），只用于取名字/图标，NPC 1001..1004 行不进 catalog；
 (c) 飞机列表可以发 0 行：构造函数已 new 了「我的飞机」（manager+0x140），
 `PM_NodeSmallBossPoint::setData` 的 `getMyPlayer()` 不会空指针；
-(d) **每次场景加载都会发这两条**（`TK_SceneLoading::initDataOnFrame`），所以帧一定被真机
-解析过——但本客户端主城场景树里**没有龙穴节点**，渲染侧仍然看不了（`M23` §4.1）；
+(d) **每次场景加载都会发这两条**（`TK_SceneLoading::initDataOnFrame`）；面板入口在
+`时空要塞(0x2c4) → 巨龙遗迹 → 进入战场`（`PM_LayerUnionPlaneSign::onDragonClick` /
+`onStartMatchClick` → 0x3a23），A15 已真机打开渲染（`M23` §7），主城本身没有龙穴节点；
 (e) 岛屿行有**两种长度**：战场帧 `PM_Dragon_island::update` 29B（以 `u32 targID` 开头），
 攻击帧 `updatePart @0x13692xx` **25B 没有 targID**（攻击帧自己先读 id 去查岛）。
 发成 29B 不报错，只让后面的 `p_reward` 整体错位 4 字节（实测 `islandState` = targID 120）；
@@ -616,8 +630,17 @@ PreReadString          0x1129074
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
 18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
 C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1–A14 已完成（2026-12-17/18）**，下一刀 = **A15 龙穴面板入口/渲染**
-（`M23_DRAGON.md` / `M24_GUILD_PLANE.md`；随后 A16 转生入口与 UI）。
+调整不占真机。**A1–A15 已完成（2026-12-17/18）**，下一刀 = **A16 转生入口与 UI**
+（`M19_TRANSMIGRATION.md`：在主城/训练师页确认转生入口，0x27B7/0x27B5 从原按钮触发，
+道馆 11 开启且重启保持）。
+
+**2026-12-18 A15 龙穴面板入口/渲染已完成**：真实入口 `时空要塞(0x2c4) → 巨龙遗迹 →
+进入战场(540,1958)` 发 0x3a23 → pre-push 0x3a12（6 槽，193B）+ 0x3a24（68B）→
+`PM_LayerDragonMain` 打开，无 SIGSEGV，5 小首领+大 boss 倒计时/宝箱/伤害排名/buff
+文案可见；根因与协议/DB/截图证据见 `M23_DRAGON.md` §7、`M24_GUILD_PLANE.md` §4。
+线缆修复：`world.hpp` 改 `kDragonNormalIslandSlots=5` / `kDragonActiveIslandRows=6`，
+`DragonTargIdForNature`/`DragonNatureForTargId` 只收发 1..6，`0x3a12` 与 `0x3a23`
+pre-push 各 6 行，`0x3a0d` 只收 1..5；vs/pc 同步，基线 **vs 287 ×2 / pc 192**。
 
 **2026-12-18 A10–A14 真机验收已完成**：主城平移后进 `PM_LayerHomeLandMain`，完成
 A11 解锁 plot2、A10 播种/到期 `0x4ef9` 归一化/收获奖励模板、A12 右箭头 `0x5149`/
@@ -806,16 +829,12 @@ vs **249 ×2**（新增 29a–29d）。两个自己造的坑值得记：timed wr
 （`M22` §4.2 / §5.3）。同时修了两个真机阻塞：`cs_homeboss_info` 0x3d55 的 stub 回包
 会让 `PM_HomeBossImage::getCard()` 空指针崩 GLThread（现在 `ShouldAnswer` 静默），
 以及 `tools/modules/farm.json` 的 handler 偏移漏减 0x100000。
-模块 3 龙穴的渲染侧还没验，而且 2026-11-13 又追了一轮，确认**当前客户端没有可走进去
-的门**：`PM_LayerHome::onDragonClick` 只发两条查询，面板创建点在
-`PM_LayerUnionPlaneSign::onServerMsgRecv`（公会飞机页）和
-`PM_LayerDragonOpen::onServerMsgRecv`（开场动画层）；主城公会入口原本是
-`等级:0 公会` + `TK_NodeUinionEntry`「暂未开启」，而本服没有公会模块，所以公会飞机页
-打不开。直接 `PM_LayerDragonMain::create` 会在 `PM_NodeSmallBossPoint::create(1)` 的
-大 boss 成员上空指针（强制 `param_1=0` 后仍会崩在 `init` 后续成员），说明面板依赖
-开场层/公会页准备的状态。**这是客户端入口债，不是服务端帧债**。切片 3 因此改为在
-真实 `PM_DragonManager` 里验协议：0x3a1b / 0x3a26 / 0x3a2a / 0x3a13 / 0x3a2f 五条回包
-全部 `--expect` PASS（`M23` §5.3）。
+模块 3 龙穴的渲染侧在 **A15（2026-12-18）已验**：此前记录的「客户端没有可走进去的门 /
+CCB 成员未赋值」已推翻——真实入口 `时空要塞(0x2c4) → 巨龙遗迹 → 进入战场(540,1958)`
+经 0x3a23 → pre-push 0x3a12 → 0x3a24 直接打开 `PM_LayerDragonMain`；旧崩因是线缆
+`targID=100+nature` 让 `init` 的 `(targID-1)` 槽位索引越界，改为 `targID=nature=1..6`
+后无 SIGSEGV。协议 0x3a1b / 0x3a26 / 0x3a2a / 0x3a13 / 0x3a2f 仍全部 `--expect` PASS
+（`M23` §5.3、§7）。
 
 **2026-11-13 M24 入口切片**（`M24_GUILD_PLANE.md`）：补了三条客户端在加载/开页时
 就会要、之前只有短 stub 的帧——公会探测 `cs_family_get_info` 0x3405 → 0x3406
@@ -824,10 +843,9 @@ vs **249 ×2**（新增 29a–29d）。两个自己造的坑值得记：timed wr
 `cs_carlos_relic_self` 0x3a23 → 0x3a24（68B，附带 0x3a12 五岛 pre-push）。
 真机上主城公会按钮从「等级:0 公会」变成「公会」，点开时服务端收到 0x3409 + 0x33f9；
 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染（龙穴报名页 + 4 个装备槽 + 22 架飞机图标）。
-**龙穴面板仍崩在 `PM_LayerDragonMain::init()+780`**：5 岛 pre-push 已把
-`PM_DragonManager+0xf0` 重建干净，但 CCB 成员 `this+0x348` 槽位仍是 null，
-所以不是岛数量而是机场页直接 create 的 CCB 赋值路径缺状态；服务端帧已就绪，
-渲染仍是客户端入口债（`M24` §4）。
+**龙穴面板**当时记录为 `init()+780` 崩（误判为 CCB 成员槽 null）；A15（2026-12-18）
+查明是旧线缆 `targID=101..120` 导致 `(targID-1)` 越界，改 1..6 后真实飞机页入口直接
+打开并渲染（`M23` §7 / `M24` §4）。
 第三个模块**没有改宿主逻辑**：`frida_module_host.py` 只补了 `decode` 的 `u64` 类型
 （第一版把 `maxHp` 读成 0 且整帧错位，见 `M23` §5.4）。
 
@@ -857,7 +875,7 @@ vs **249 ×2**（新增 29a–29d）。两个自己造的坑值得记：timed wr
    深度**，不再是帧：(a) ~~真机点公会创建页~~ **2026-11-15 已完成**（`M24` §12）：
    面板、按钮、落库、重启全通，卡点是 SDK 浮层与客户端敏感词表，不是服务端帧；
    (b) 飞机技能/升级（`0x3a08`/`0x39d3`，协议可先做）。
-   龙穴面板仍是客户端入口债（`M24` §4），**别用 0x3a23 强开**。
+   龙穴面板已由 **A15（2026-12-18）** 从真实飞机页入口打开并渲染，不再是入口债（`M23` §7）。
 
 家园与龙穴都已收口（`M22` §4.2 / `M23` §5.3），公会/飞机在协议层也收口了；
 之后按 `PLAN_B.md` §3 进批 5 联机：**真实竞技场 PVP 已落地**（2026-11-15，见 §1 末，
@@ -1655,7 +1673,23 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-18 A10–A14 成熟归一化修复，服务端 + 测试 + 文档）**：
+**本轮（2026-12-18 A15 龙穴面板入口/渲染，服务端 + 测试 + 文档）**：
+改动仅在 `include/pkq/world.hpp`（`kDragonNormalIslandSlots=5` /
+`kDragonBigBossTargId=6` / `kDragonActiveIslandRows=6`，删 `kDragonTargIdBase`）、
+`include/pkq/repository.hpp`（注释）、`src/world.cpp`（`DragonTargIdForNature` /
+`DragonNatureForTargId` 改 1..6、0x3a11/0x3a23 pre-push 各 6 行、0x3a0d 槽 1..5、日志
+`islands=6`）、`tools/vertical_slice.py`、`tools/persistence_check.py`、
+`tools/modules/dragon.json`（hit5/active5/detail5）、文档与截图。**schema 仍 v37，
+`data/pkq.db` 未被 A15 真机改写**（`dragon` role1 day=20261218 plane_level=1 其余 0，
+`dragon_island` 空）；`build/libgame_fix28.so` md5 仍 `91bfbc53519fe128f5caaf21659719cc`
+（本轮无客户端补丁）。12381 已是当前 build 并运行中，客户端冷启动后停在真实入口打开的
+`PM_LayerDragonMain` 面板；临时 12382/12387 均已停。基线：build / `--self-test` /
+ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_check` **192** 全绿。
+证据截图 `artifacts/a15_dragon_plane_entry.png`、`a15_dragon_panel.png`、
+`a15_dragon_panel_reopen.png`、`a15_dragon_rank.png`、`a15_dragon_rules.png`，
+server 日志 `/tmp/pkq_srv.log`（0x3a23→68B + pre-push 0x3a12→193B，无 SIGSEGV）。
+
+**上一轮（2026-12-18 A10–A14 成熟归一化修复，服务端 + 测试 + 文档）**：
 `include/pkq/world.hpp`（`kScHomesteadUpdateMachine=0x4EF9`、`SettleHomesteadRipe`）
 + `src/world.cpp`（`HomesteadMachineForWire` 四处归一化、`SettleHomesteadRipe` 到期清
 `end_sec=0` + `SaveRole` + timed push 0x4ef9、TickLoop 调用）+ `tools/persistence_check.py`

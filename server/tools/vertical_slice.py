@@ -507,12 +507,16 @@ DRAGON_BOX_RANK = 5
 DRAGON_BOX_SLOTS = 3
 DRAGON_ISLAND_MAX_HP = 100000
 DRAGON_ISLAND_STATE_ACTIVE = 1
-DRAGON_TARG_ID_BASE = 100   # targID 6 is the client's 大boss branch, so ids start above it
+# gui_main_dragon.ccbi only owns five normal boss slots; PM_LayerDragonMain::init
+# keys the island map by targID (1..5 normal, 6 大boss) and indexes the CCB arrays
+# with key-1, so the wire carries six rows and targID == nature for all of them.
+DRAGON_ACTIVE_ISLAND_ROWS = 6   # slots 1..5 + 大boss 6
+DRAGON_NORMAL_ISLAND_SLOTS = 5
 DRAGON_ZONE = 1
-# The island the write checks attack. It is the LAST row so 28g's "every island is
-# full" assertion can stay strict for the other 19 on a second run against the same
-# database (the shared pool keeps the damage).
-DRAGON_TEST_ISLAND = 20
+# The normal slot the write checks attack. It is the last normal slot so 28g's
+# "every island is full" assertion can stay strict for the others on a second run
+# against the same database (the shared pool keeps the damage).
+DRAGON_TEST_ISLAND = 5
 # 金币 per point of damage, and the three box payouts as multiples of the box's
 # `quality` (5/4/3 in xml/item/dragonBox): 金币, 钻石, 徽章.
 DRAGON_GOLD_PER_DAMAGE = 10
@@ -5580,17 +5584,17 @@ def run(port: int, account: str) -> bool:
     now = int(time.time())
     my_row = next((row for row in dragon_war["roles"] if row["roleID"] == role_id), None)
     failures += not step(
-        "cs_carlos_relic_war_base_info answers the open window and its 20 islands",
+        "cs_carlos_relic_war_base_info answers the open window and its six slots",
         done_dw and dragon_war["status"] == 1
         and now < dragon_war["end"] <= now + 86400 + 3600
-        and [i["nature"] for i in dragon_war["islands"]] == list(range(1, len(
-            dragon_war["islands"]) + 1))
-        # Nature 6 is the 大boss slot and keeps targID 6 (the switch value both
-        # PM_LayerDragonMain::init and PM_NodeSmallBossPoint::onActivateClick use);
-        # the other 19 islands are 100 + nature.
+        and len(dragon_war["islands"]) == DRAGON_ACTIVE_ISLAND_ROWS
+        and [i["nature"] for i in dragon_war["islands"]]
+        == list(range(1, DRAGON_ACTIVE_ISLAND_ROWS + 1))
+        # targID is the island-map key PM_LayerDragonMain keys on (1..5 normal,
+        # 6 大boss): it has to equal nature so init's key-1 CCB indexing and the
+        # 大boss branch both land on a real slot.
         and [i["targID"] for i in dragon_war["islands"]]
-        == [6 if i["nature"] == 6 else DRAGON_TARG_ID_BASE + i["nature"]
-            for i in dragon_war["islands"]]
+        == [i["nature"] for i in dragon_war["islands"]]
         and all(i["state"] == DRAGON_ISLAND_STATE_ACTIVE for i in dragon_war["islands"])
         and all(i["maxHp"] == DRAGON_ISLAND_MAX_HP for i in dragon_war["islands"])
         # Island DRAGON_TEST_ISLAND is the one the write checks below attack, and
@@ -5645,14 +5649,14 @@ def run(port: int, account: str) -> bool:
     # (sc_carlos_relic_sign @0x1367c08) reads ONE u8: 1 takes the 报名成功 branch
     # (text 50000110 + setIsSign(1)), 2 is 20000390, 3 is 50000119. The body is the
     # island slot PM_LayerUnionPlaneSign::goDragonSign sends as `selected + 1`, i.e.
-    # a 1-based nature, not a boolean.
+    # 1..5 (normal slot), not a boolean.
     sign_ok = Reader(client.call(CMD_DRAGON_SIGN,
                                 struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
     sign_again = Reader(client.call(CMD_DRAGON_SIGN,
                                    struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
     sign_bad = Reader(client.call(CMD_DRAGON_SIGN, struct.pack(">B", 99)).payload).u8()
     failures += not step(
-        "cs_carlos_relic_sign accepts one island slot once",
+        "cs_carlos_relic_sign accepts one normal island slot once",
         sign_ok == DRAGON_SIGN_OK and sign_again == DRAGON_SIGN_ALREADY
         and sign_bad == DRAGON_SIGN_BAD_SLOT,
         f"ok={sign_ok} again={sign_again} bad={sign_bad}")
@@ -5671,8 +5675,7 @@ def run(port: int, account: str) -> bool:
     # the one mistake that shifts the whole rest of the frame.
     def read_dragon_attack():
         rr = Reader(client.call(CMD_DRAGON_ATTACK,
-                                struct.pack(">I", DRAGON_TARG_ID_BASE
-                                            + DRAGON_TEST_ISLAND)).payload)
+                                struct.pack(">I", DRAGON_TEST_ISLAND)).payload)
         atk = {"status": rr.u8(), "flag": rr.u16(), "fighters": []}
         for _ in range(rr.u16()):
             atk["fighters"].append({
@@ -5700,7 +5703,7 @@ def run(port: int, account: str) -> bool:
     # persisted, so a repeat run against the same database starts lower than
     # kDragonIslandMaxHp. The HP the first snapshot (28g) carried is the baseline.
     island_before = next((i for i in dragon_war["islands"]
-                          if i["targID"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND), None)
+                          if i["targID"] == DRAGON_TEST_ISLAND), None)
     pool_left = dragon_attack["island"]["nowHp"]
     attack_damage = (island_before["nowHp"] if island_before is not None else 0) - pool_left
     failures += not step(
@@ -5715,7 +5718,7 @@ def run(port: int, account: str) -> bool:
         and dragon_attack["fighters"][0]["extra"]
         == -sum(a["hp_delta"] for a in dragon_attack["actions"] if a["target"] < 0)
         and dragon_attack["win"] == (1 if dragon_attack["status"] == DRAGON_ATTACK_WIN else 0)
-        and dragon_attack["targ"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND
+        and dragon_attack["targ"] == DRAGON_TEST_ISLAND
         and dragon_attack["island"]["nature"] == DRAGON_TEST_ISLAND
         and dragon_attack["island"]["maxHp"] == DRAGON_ISLAND_MAX_HP
         and dragon_attack["island"]["state"] in (DRAGON_ISLAND_STATE_ACTIVE, 2)
@@ -5769,7 +5772,7 @@ def run(port: int, account: str) -> bool:
         "the attack broadcasts 0x3a2f with the shared island row and the counters",
         broadcast is not None and broadcast["consumed"] and broadcast["crafts"] == 0
         and len(broadcast["islands"]) == 1
-        and broadcast["islands"][0]["targID"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND
+        and broadcast["islands"][0]["targID"] == DRAGON_TEST_ISLAND
         and broadcast["islands"][0]["nature"] == DRAGON_TEST_ISLAND
         and broadcast["islands"][0]["maxHp"] == DRAGON_ISLAND_MAX_HP
         and broadcast["islands"][0]["nowHp"] == pool_left
@@ -5783,7 +5786,7 @@ def run(port: int, account: str) -> bool:
     # for 1, u32 targID + updatePart. This server has no plane movement, so the
     # reply is the row the war map already carries. An unknown id is status 2.
     ar = Reader(client.call(CMD_DRAGON_ACTIVE, struct.pack(
-        ">I", DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND)).payload)
+        ">I", DRAGON_TEST_ISLAND)).payload)
     active = {"status": ar.u8()}
     if active["status"] == 1:
         active.update({"targID": ar.u32(), "state": ar.u32(), "nature": ar.u8(),
@@ -5796,7 +5799,7 @@ def run(port: int, account: str) -> bool:
     failures += not step(
         "cs_carlos_relic_active echoes the island row and refuses an unknown id",
         active["consumed"] and active["status"] == 1
-        and active["targID"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND
+        and active["targID"] == DRAGON_TEST_ISLAND
         and active["nature"] == DRAGON_TEST_ISLAND
         and active["maxHp"] == DRAGON_ISLAND_MAX_HP and active["nowHp"] == pool_left
         and active["posX"] == 0 and active["posY"] == 0
@@ -5808,7 +5811,7 @@ def run(port: int, account: str) -> bool:
     role_dtl = client.call(CMD_DRAGON_ROLE_DTL,
                            struct.pack(">II", role_id, DRAGON_ZONE))
     island_dtl = client.call(CMD_DRAGON_ISLAND_DETAIL, struct.pack(
-        ">I", DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND))
+        ">I", DRAGON_TEST_ISLAND))
     failures += not step(
         "the role and island detail commands answer with empty frames",
         role_dtl.cmd == 0x3A26 and role_dtl.payload == b""
@@ -5821,7 +5824,7 @@ def run(port: int, account: str) -> bool:
     # a war frame that still shows a full island would mean the DB write was lost.
     dragon_war2, done_dw2 = read_dragon_war()
     hit_island = next((i for i in dragon_war2["islands"]
-                       if i["targID"] == DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND), None)
+                       if i["targID"] == DRAGON_TEST_ISLAND), None)
     my_row2 = next((row for row in dragon_war2["roles"] if row["roleID"] == role_id), None)
     failures += not step(
         "the war snapshot carries the island's new HP, the counters and the ranking row",
@@ -5904,8 +5907,7 @@ def run(port: int, account: str) -> bool:
     unreq = Reader(client.call(CMD_DRAGON_UNREQUEST).payload).u8()
     unreq_again = Reader(client.call(CMD_DRAGON_UNREQUEST).payload).u8()
     attack_unsigned = Reader(client.call(
-        CMD_DRAGON_ATTACK,
-        struct.pack(">I", DRAGON_TARG_ID_BASE + DRAGON_TEST_ISLAND)).payload).u8()
+        CMD_DRAGON_ATTACK, struct.pack(">I", DRAGON_TEST_ISLAND)).payload).u8()
     failures += not step(
         "cs_carlos_relic_unrequest clears the sign-up and re-arms the attack gate",
         unreq == 1 and unreq_again == 0
@@ -5913,7 +5915,7 @@ def run(port: int, account: str) -> bool:
         f"unrequest={unreq}/{unreq_again} attack={attack_unsigned}")
 
     # The sign gate is what a re-sign has to undo, and with it back on the targID
-    # gate is reachable: 999 is not 100 + a nature any dragonmine row carries.
+    # gate is reachable: 999 is outside the active slot range 1..6.
     resign = Reader(client.call(CMD_DRAGON_SIGN,
                                 struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
     unknown_island = Reader(client.call(CMD_DRAGON_ATTACK,

@@ -1,6 +1,9 @@
 # M23 龙穴（PM_DragonManager，`xml/item/dragonmine` + `dragonBox`）
 
-> 状态：**批 4 的第三个自建模块，切片 1 + 2 + 3 都已落地**。
+> 状态：**批 4 的第三个自建模块，切片 1–4（A15 真机入口/渲染）都已落地**。
+> 切片 4（2026-12-18 A15）：`targID` 改为客户端岛屿 map 的 6 个活跃槽（1..5 普通 +
+> 6 大 boss），0x3a11/0x3a23 快照改发 6 行；从 `时空要塞 → 巨龙遗迹 → 进入战场`
+> 原入口打开面板，无 SIGSEGV（`artifacts/a15_dragon_panel*.png`）。
 > 切片 1（查询）：`cs_carlos_relic_info` 0x3a0f → 0x3a10、
 > `cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12；
 > 切片 2（写）：报名 0x3a0d → 0x3a0e、打岛 0x3a18 → 0x3a19、开箱 0x3a1c → 0x3a1d、
@@ -10,8 +13,8 @@
 > nature 6 改用 `targID 6`，0x3a11 后补一条 0x3a2f 把 `bigBossEndTime` +0x184
 > 初始化成当天结束时间。
 > schema **v31**（`dragon`）+ **v32**（`dragon_island`）。
-> 协议级断言：`tools/vertical_slice.py` 28f–28o + 28g''/28j'（28p/28q 见 M24，**218 条 ×2**）、
-> `tools/persistence_check.py` phase 39 + 40（9 条，**166 条**）。
+> 协议级断言：`tools/vertical_slice.py` 28f–28o + 28g''/28j'（28p/28q 见 M24，
+> 当前全量 **287 条 ×2**）、`tools/persistence_check.py` phase 39 + 40（9 条，当前全量 **192 条**）。
 > 客户端面板：`tools/modules/dragon.json`（`frida_module_host.py --module dragon`，
 > 11 个按钮），读回探针：`tools/frida_dragon_state.py`。
 > **切片 1 的目标之一是验证「第三个模块不用改宿主」**：宿主只加了一项能力
@@ -29,8 +32,9 @@
 
 - `cs_carlos_relic_info` 0x3a0f：挑战次数、买次数价格与剩余、飞机等级、三个宝箱行
   （名字 / 金币价 / 是否还能开）、惩罚字段；
-- `cs_carlos_relic_war_base_info` 0x3a11：开战状态、战场结束时间、20 座岛屿
-  （血量池）、空的飞机列表、伤害榜、`attack`/`damage`。
+- `cs_carlos_relic_war_base_info` 0x3a11：开战状态、战场结束时间、6 个活跃岛屿槽
+  （1..5 普通 + 6 大 boss；`xml/item/dragonmine` 的 20 行是模板）、空的飞机列表、伤害榜、
+  `attack`/`damage`。
 
 **切片 2（写）做**：
 
@@ -139,13 +143,15 @@ u16 posY         +0x3a   setPosY(posY / 10)
 - `islandState`：`PM_NodeSmallBossPoint::onResetWnd @0x1c168xx` 的映射是
   **1 = 可攻打**（播 `show`）、2 = 刚倒下（播 `dead`，要看 lastState）、3 = 复活等待
   （用 `getBigBossEndTime` 倒计时）、5 = 蛋、6 = 存活并带血条。本服发 1。
-- `natureType` **只能是 1..20**：`PM_LayerDragonMain::init @0x15895xx` 对非大 boss
-  岛屿用 `this + (nature-1)*8 + 0x348` 取自己的槽位，还要按 `nature + 61000` 找 CCB
-  占位节点（表里只有 61001..61020）。发 0 会索引 -1，发表里的 1001..1004
-  （小智/小霞/武藏/小次郎，`enchant` 就是 1001..1004）会索引到 232+，**越界写**。
-  所以 catalog 只收 `enchant` 1..20 的 20 行，四个 NPC 行直接丢掉。
-- `targID == 6` 是**大 boss 分支**（走 `CCPoint` + 服务端 posX/posY）：nature 6
-  就发 `targID 6`，其他 nature 发 `100 + nature`（避开 6 又保证 signed char 唯一）。
+- `targID` 是客户端岛屿 map 的 key（`std::_Rb_tree<signed_char,...>`），也是
+  `PM_LayerDragonMain::init` 的槽位索引：非大 boss 行用 `(targID-1)` 索引
+  `this+0x348`（5 个 CCB 占位）与 `this+0x370`（5 个进度条），`targID == 6` 走
+  **大 boss 分支**。所以线缆只能发 **1..5 普通 + 6 大 boss**；发 101..120/106
+  会让 `(targID-1)` 越界读 handler 字段，这正是旧面板 `init()+780` 崩的根因。
+- `natureType` 是模板选择键，**1..20** 对应 `dragonmine` 20 行（catalog 丢掉 1001..1004
+  的 NPC 行）；它只经 `getDragonIslandTempleteByNatureType` 取名字/图标/背景。
+  当前槽取 `targID == natureType`（1..5 普通 + 6 大 boss），`/targID` 与 audio/模板
+  解耦后仍可按槽配置任意 1..20 模板。
 - `maxHp`/`nowHp` 是 `u64`，客户端画 `nowHp*100/maxHp` 百分比。
 
 **伤害榜行 40 字节**（`PM_Dragon_Role::update @0x1366xxx`）：
@@ -273,20 +279,13 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 
 ## 4. 残余与已知取舍
 
-1. **没有真机渲染**：这个客户端的主城场景树里没有龙穴节点（`tools/frida_ui_text.py`
-   里搜不到「龙穴」），入口在飞行/世界那套 UI 上；本轮做到「真机解析 + frida 读回
-   管理器的字段 + 五条写命令真的改了库」（§5.3），但**面板本身一帧都没画出来**。
-   2026-11-13 又追了一轮入口，结论是**当前客户端没有可走进去的门**：
-   `PM_LayerHome::onDragonClick @0x16e688c` 只发 0x3a0f/0x3a11 两条查询，不建面板；
-   面板的创建点在 `PM_LayerUnionPlaneSign::onServerMsgRecv @0x1983094`（公会飞机页）
-   和 `PM_LayerDragonOpen::onServerMsgRecv @0x158cd18`（开场动画层）里。
-   主城的公会入口是 `等级:0 公会` + `TK_NodeUinionEntry` 的「暂未开启」，
-   而本服没有公会模块（schema 里没有 guild 表），所以公会飞机页打不开。
-   直接 `PM_LayerDragonMain::create @0x158a130` 也不行：它会进
-   `PM_NodeSmallBossPoint::create(1)`（大 boss 的 `obj_dragon_bigboss` /
-   `obj_dragon_bossopen` 成员在独立创建时是空指针），强制 `param_1=0` 后
-   仍会崩在 `init` 的后续成员上；**面板依赖开场层/公会页准备的状态，不能脱离入口
-   单独 create**。这条是客户端入口债，不是服务端帧债；本轮没有继续硬开。
+1. ~~入口/渲染~~ **A15（2026-12-18）已解决**：真实入口是 `时空要塞 → 巨龙遗迹
+   : 飞机页（PM_LayerUnionPlaneSign；init 默认 state=2 → onDragonClick）→ 进入战场`。
+   点击发 0x3a23，服务端先 pre-push 0x3a12（6 槽）再回 0x3a24，机场页分支同步
+   `PM_LayerDragonMain::create()`，面板不再崩。旧结论「tombstone 是 CCB 成员没赋值」
+   是误判：真正根因是旧线缆把 `targID` 发成 `100+nature`（或 106），`init` 用
+   `targID-1` 索引 5 槽数组越界；改成 1..6 后原入口直接可用。仍不建议脱离入口
+   `frida PM_LayerDragonMain::create`（它依赖 0x3a23 前 0x3a12 对 manager 的填充）。
 2. **没有飞机、没有飞行**：`mov`/`mov_stop`/`self`/`role_dlt` 都没做，所以战场页只有
    岛和榜，`sc_carlos_relic_war_update` 每次都是 0 架飞机。切片 3 补了 `active`
    0x3a1a → 0x3a1b：它只回显当前岛行（`u8 status=1, u32 targID, updatePart`），
@@ -324,32 +323,34 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
   （龙灵宝箱 / 龙魂宝箱 / 龙髓宝箱），价格 == 50000/20000/10000，`isOpen` 全 1；
   `punishState == 0`、`punishTime == 0`；**整帧被读干净**（`pos == len`）。
 - **28g** `0x3a11` → `0x3a12`：`status == 1`、`now < endTime <= now + 25h`、
-  20 座岛 `nature == 1..20`、nature 6 的 `targID == 6`、其余 `targID == 100 + nature`、
+  **6 行**（`nature == 1..6`、`targID == nature`，普通槽 1..5 + 大 boss 6）、
   `state == 1`、`maxHp == nowHp == 100000`、坐标 0；飞机 0 行；
   `bigBossEndTimeLong == endTime`；`attack == damage == 0`。
 - **28g'** 伤害榜里有本角色（`serverID == 1`、`level >= 1`、`damage == 0`），
   且每行 `serverID == 1`。
+- 面板的「伤害排名」列表实际读 `PM_DragonManager+0xb0` 的**飞机**表（`onResetWnd`
+  @0x15846fc），本服飞机 0 行所以空表；有内容的角色元数据行在上一条 0x3a12 里。
 
-> 28g 里「每座岛满血」这一条对**第 20 座岛豁免**：那正是 28i 要打的岛，而血池是共享的，
-> 同一个库上再跑一遍（第二个账号）时它已经有伤了。
+> 28g 里「每座岛满血」这一条对 **slot 5**（`DRAGON_TEST_ISLAND=5`）豁免：那正是 28i
+> 要打的岛，而血池是共享的，同一个库上再跑一遍时它已经有伤了。
 
 ### 5.1b 协议级写命令（`vertical_slice.py` 28g''/28h–28o/28j'）
 
 | 步 | 断言 |
 |---|---|
-| 28h | 0x3a0d 岛 20 → status 1；再报一次 → 2；报 99 → 3 |
-| 28i | 0x3a18 targID 120 → status ∈ {1,2}、`flag == 0`、3 个单位（slot 1/255/255、camp 0/1/1、`harm` 全 0）、`actions == 0`、`win == (status == 1)`、回显 targID 120、岛屿段 `nature == 20`、`maxHp == 100000`、`0 <= nowHp < maxHp`、`diamond/items/gers == 0`、`end == 0`、**整帧读干净** |
+| 28h | 0x3a0d 岛 5 → status 1；再报一次 → 2；报 99 → 3 |
+| 28i | 0x3a18 targID 5 → status ∈ {1,2}、`flag == 0`、3 个单位（slot 1/255/255、camp 0/1/1、`harm` 全 0）、`actions == 0`、`win == (status == 1)`、回显 targID 5、岛屿段 `nature == 5`、`maxHp == 100000`、`0 <= nowHp < maxHp`、`diamond/items/gers == 0`、`end == 0`、**整帧读干净** |
 | 28i' | 回包的 `coin == (打掉的血 / 10)`，且「打掉的血」= 28g 快照里的 `nowHp` 减去回包里的 `nowHp` |
 | 28g'' | 0x3a11 后必须收到一条 0x3a2f：`crafts == 0`、只有 1 座岛、`targID == 6`、`nature == 6`、满血、`bigBossEnd == endTime`、`attack/damage == 0` |
 | 28j | 攻击后必须收到 0x3a13：`crafts == 0`、`attack == 1`、`damage == 打掉的血` |
 | 28j' | 攻击后还必须广播 0x3a2f：`crafts == 0`、1 座岛的 `targID/nature/maxHp/nowHp` 与回包一致、坐标 0、`bigBossEnd == endTime`、`attack/damage` 与本角色一致 |
-| 28j'' | 0x3a1a 岛 120 → `status 1`、`targID 120`、`state/nature/maxHp/nowHp` 与战争页一致、坐标 0；未知 id 0xDEAD → `status 2` 且没有尾巴 |
+| 28j'' | 0x3a1a 岛 5 → `status 1`、`targID 5`、`state/nature/maxHp/nowHp` 与战争页一致、坐标 0；未知 id 0xDEAD → `status 2` 且没有尾巴 |
 | 28j''' | 0x3a25 → 0x3a26、0x3a29 → 0x3a2a 都是空帧（客户端两个 parser 都 return 1，不读字段） |
-| 28k | 再读 0x3a11：第 20 座岛的 `nowHp` 等于攻击回包里的值、`attack/damage` 与榜上行一致 |
+| 28k | 再读 0x3a11：slot 5 的 `nowHp` 等于攻击回包里的值、`attack/damage` 与榜上行一致 |
 | 28l | 0x3a1f → status 0、`battles == 3`（补回）、`buyLeft == 2`、`buyNeedGold == 20000`；再买一次 `buyLeft == 1` |
 | 28m | 0x3a1c 箱 0 → status 1、一个 `p_reward`，金币 `quality*1000`、钻石 `quality*10`、item 只有 `(20006, quality*100)`；同一箱再开 → 0；箱 9 → 0 |
 | 28n | 重读 0x3a0f：`battles == 3`、`buyLeft == 1`、`buyable == [0,1,1]` |
-| 28o | 0x3a21 → 1，再发 → 0；此后再打岛 → status 3（报名门槛生效）；重新报名 → 1，打 targID 999 → status 5（岛不存在） |
+| 28o | 0x3a21 → 1，再发 → 0；此后再打岛 → status 3（报名门槛生效）；重新报名 → 1，打 targID 999（不在 1..6） → status 5（岛不存在） |
 
 ### 5.2 持久化 / 重启（`tools/persistence_check.py` phase 39 + 40，**166 条**）
 
@@ -360,25 +361,26 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 1. 起服登录，`0x3a10` 回 `battles 1`（3-2）、`buyLeft 2`（3-1）、`plane 7`、
    `buyable [0,1,0]`（位图 101）、`punishTime` == 种的值；
 2. `0x3a12` 回 `attack 9`、`damage 1234`，本角色在榜上 `damage == 1234`，
-   20 座岛的 `nature == 1..20`、`targID == 100 + nature`、满血；
+   6 个槽的 `nature == 1..6`、`targID == nature`、满血；
 3. 库里那行**一个字节都没被改写**（`day` 是今天，所以 `DragonToday` 不重置），
    重启后再读两帧仍是同一组数字。
 
 **phase 40（写命令 + 共享血池，schema v32）**：服务停着时种 `dragon_island`
-两行——第 19 座岛 `now_hp = 99000`、第 20 座岛 `now_hp = 0`——再给角色补 20 万金币，
+两行——slot 5 `now_hp = 99000`、slot 4 `now_hp = 0`——再给角色补 20 万金币，
 然后：
 
-1. 起服读 0x3a11：19 号 99000/state 1、20 号 0/**state 2**、其余 18 座满血；
-2. 0x3a18 打 19 号岛：`status ∈ {1,2}`、回包岛屿段 `nature == 19`、
+1. 起服读 0x3a11：slot 5 99000/state 1、slot 4 0/**state 2**、其余 4 槽满血；
+2. 0x3a18 打 slot 5：`status ∈ {1,2}`、回包岛屿段 `nature == 5`、
    `coin == 打掉的血 / 10`；
-3. **库里的 `dragon_island.now_hp` 就等于回包里的 `nowHp`**（这条才证明是 handler
-   写的，不是种进去的），`dragon` 行的 `battles_used == 3`、`attack == 10`、
+3. **库里的 `dragon_island.now_hp`（targ_id=5）就等于回包里的 `nowHp`**（这条才证明
+   是 handler 写的，不是种进去的），`dragon` 行的 `battles_used == 3`、`attack == 10`、
    `damage == 1234 + 打掉的血`；
 4. 0x3a1c 开第 1 个箱（phase 39 种的位图 `0b101` 只开过 0 和 2）→ status 1、
    金币/钻石/徽章对得上、同一箱再开 → 0；
 5. 重启：血池那一行、`attack/damage`、`box_opened == 0b111` 全部不变；
 6. 0x3a21 → 1，库里 `sign` 变 0。
 
+> **历史记录（2026-11-13，旧 targID `100+nature`，已被 A15 的 1..6 取代；当前真机见 §7）**
 ### 5.3 真机（2026-11-13 07:2x / 08:0x，`data/pkq.db` 迁到 v31→v32，客户端 `fix28`）
 
 | 动作 | 结果 |
@@ -456,15 +458,15 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
 ```bash
 cmake --build build -j && ./build/pkq-server --self-test && ctest --test-dir build
 rm -f /tmp/pkq-dragon.db && ./build/pkq-server --port 12392 --db /tmp/pkq-dragon.db &
-python3 tools/vertical_slice.py 12392 drg1         # 218 条，换账号再跑一遍也全绿
-python3 tools/persistence_check.py --db /tmp/pkq-dragon2.db   # 166 条，含 phase 39/40
+python3 tools/vertical_slice.py 12392 drg1         # 当前 287 条，换账号再跑一遍也全绿
+python3 tools/persistence_check.py --db /tmp/pkq-dragon2.db   # 当前 192 条，含 phase 39/40
 
 # 真机（客户端在跑，服务端 12381 已是 HEAD 的二进制）
 export PATH="$HOME/android-sdk/platform-tools:$PATH"
 ~/pkq-venv/bin/python -u tools/frida_dragon_state.py
 for step in "info dragon_info" "war dragon_war" "sign dragon_sign" \
-            "active20 dragon_active" "detail20 dragon_island_detail" \
-            "roledtl dragon_role_dtl" "hit20 dragon_attack" \
+            "active5 dragon_active" "detail5 dragon_island_detail" \
+            "roledtl dragon_role_dtl" "hit5 dragon_attack" \
             "box1 dragon_box" "buy dragon_buy"; do
   set -- $step
   ~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon \
@@ -472,7 +474,7 @@ for step in "info dragon_info" "war dragon_war" "sign dragon_sign" \
 done
 # 一次攻击的三帧：回包 0x3a19 + 自己的 0x3a13 + 广播 0x3a2f
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon \
-    --press hit20 --expect dragon_attack,dragon_war_update,dragon_update
+    --press hit5 --expect dragon_attack,dragon_war_update,dragon_update
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --module dragon --press unreq
 ~/pkq-venv/bin/python -u tools/frida_module_host.py --remove
 # 一行看结果：
@@ -482,3 +484,50 @@ sqlite3 data/pkq.db "select * from dragon; select * from dragon_island;"
 > 真机上这些命令会改 `data/pkq.db`（报名状态、岛血池、宝箱位图、金币）。
 > 想复位：`delete from dragon_island; update dragon set sign=0, battles_used=0,
 > bought=0, box_opened=0, attack=0, damage=0;`（或用 `persistence_check` 那套临时库）。
+
+
+---
+
+## 7. A15 真机入口 / 渲染（2026-12-18，schema 未变）
+
+**根因与修复**：`PM_LayerDragonMain::init @0x158bf8c` 遍历 `PM_DragonManager+0xf0`
+的岛屿 map，读取 node 的 **key = targID**（`+0x20`），非 6 时用 `(targID-1)` 索引
+`this+0x348`（5 个 CCB 占位）和 `this+0x370`（5 个 `CCProgressTimer`）；旧线缆发
+`targID = 100 + nature`（nature 6 发 6），`targID-1` 直接把 `this` 索引到对象外，
+于是 `PM_LayerDragonMain::init()+780` 取到 null vtable 崩溃。改成 6 个活跃槽
+`targID = nature = 1..6`（5 普通 + 1 大 boss）后原入口直接渲染；`xml/item/dragonmine`
+的 20 行全部仍由 catalog 载入，`natureType` 负责选模板/名称/图标（规则面板原文：
+「巨龙遗迹的战场分布 5 个小首领和一个隐藏大首领」）。
+
+**真实入口（1080×2340，无 frida 注入面板/回包）**：
+
+1. 冷启动 `M5 PASS (error get=0)`；`frida_goto_plane.py --type 0x2c4` 进入
+   `PM_LayerUnionPlaneSign`（默认 state=2 = 巨龙遗迹），截图
+   `artifacts/a15_dragon_plane_entry.png`：`当前难度：战力>0`、`剩余次数：3`、
+   `进入战场 (540,1958)`、规则说明。
+2. 点 `进入战场` → 服务端 `[net] cmd=0x3a23 -> out=68B` + `pre-push cmd=0x3a12 out=193B`
+   （6 槽：193 = 1+4+2+6×29+2+2+4+2+2）；客户端 `PM_LayerUnionPlaneSign::onServerMsgRecv`
+   同步 `PM_LayerDragonMain::create()`，屏幕打开主面板，无 SIGSEGV。
+3. `frida_ui_text.py --nodes` 可见 `PM_LayerDragonMain`、6 个
+   `PM_NodeSmallBossPoint`、`龙灵宝箱`、`伤害排名`、5 个普通首领（疯狂的轰天龟甲兽 /
+   疯狂的幽晶黑炎龙 / 疯狂的棘齿霸王 / 疯狂的超级皮神 / 狂暴的快龙）、各自 `100%` 与
+   血量条、`12077秒后激活首领`（大 boss 倒计时）、以及 `造成的伤害 : +50%` /
+   `受到的伤害 : -50%` buff 文案节点；`frida_dragon_state.py` 读回
+   `boxes=3 rows island=6 role=1 craft=0 canBattleTime=3 planeLevel=1
+   buyNeedGold=20000 buyLeft=3 isSign=1 isInWar=1 attack=0 damage=0`。
+4. 顶部 `伤害排名 (988,434)` 打开原 `PM_LayerDragonDamage`（标题 `队伍伤害排名`，
+   表头 `名字/区服/等级/伤害`，截图 `artifacts/a15_dragon_rank.png`）；本服 0 架飞机，
+   其数据源 `PM_DragonManager+0xb0` 为空，所以表格空行符合当前模型。
+5. 返回箭头回飞机页后再次点 `进入战场`，第二遍 0x3a23 仍正常开面板
+   （`artifacts/a15_dragon_panel_reopen.png`）；全程 `logcat` 无 `signal 11/SIGSEGV`。
+6. 规则说明页（`PM_LayerFunctionRule`，`artifacts/a15_dragon_rules.png`）写明：
+   5 个小首领 + 1 个隐藏大首领、每激活法阵点提高伤害/降低受伤、3 个宝箱与伤害排名
+   挂钩；宝箱名/价格由 0x3a10（82B）与 `xml/item/dragonBox` 一致。
+7. DB 核对：`data/pkq.db` `dragon(role_id=1, day=20261218, plane_level=1,
+   battles_used=0, bought=0, box_opened=0, sign=0, attack=0, damage=0)`、
+   `dragon_island` 空 → 0x3a12 的 6 行全是 `maxHp=nowHp=100000`，与画面 5 个 `100%`
+   和满血条一致。
+
+**A15 断言/验收**：`cmake --build build -j8`、`./build/pkq-server --self-test`、
+`ctest --test-dir build --output-on-failure`（1/1）、干净库 `vertical_slice` **287 ×2**、
+`persistence_check` **192**，全部 `ALL CHECKS PASSED`。

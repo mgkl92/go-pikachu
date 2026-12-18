@@ -126,8 +126,8 @@ class Repository {
   bool SaveWorldBossSeason(const WorldBossSeason& season);
   // 龙穴 islands are one shared HP bar per island, not one per role: the war map
   // is the same for everyone, so the pools live outside the `dragon` row. Keyed by
-  // the wire targID (kDragonTargIdBase + nature), which is what the attack command
-  // carries. Only islands somebody actually hit have a row; the rest read as full.
+  // the wire targID (island slot 1..5, or 6 for 大boss), which is what the attack
+  // command carries. Only slots somebody actually hit have a row; the rest read full.
   struct DragonIslandPool {
     uint32_t targ_id = 0;
     uint64_t max_hp = 0;

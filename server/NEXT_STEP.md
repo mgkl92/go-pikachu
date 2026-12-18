@@ -10574,3 +10574,51 @@ harvest != 0`，`isGrowning` 是 `seed != 0 && serverTime < endSecond`。服务�
 12384/12387 已清理；12381 服务端为当前 build，`data/pkq.db` 保留真机验收态（role1
 unlocked=2、gold=53175474、badge=2220、homeland(1) mating_times=1、role2 guest_3
 冷却/加成、四块空地块、30005=0）。A15 龙穴面板入口待做。
+
+
+## 2026-12-18 A15 龙穴面板真实入口/渲染（schema 仍 v37，无客户端补丁）
+
+**根因修正**：`PM_LayerDragonMain::init @0x158bf8c` 遍历 `PM_DragonManager+0xf0` map
+时读取 node key = **targID**（+0x20），非 6 用 `(targID-1)` 索引 `this+0x348` 的 5 个
+CCB 槽及 `this+0x370` 的 5 个进度条，key==6 走大 boss 分支。旧线缆把 nature 映射成
+`targID = 100 + nature`（大 boss 6），`targID-1` 越界读对象才在 `init()+780` SIGSEGV；
+此前归因「CCB 成员槽 null / 入口债」是误判。修复：`world.hpp` 改
+`kDragonNormalIslandSlots=5`、`kDragonBigBossTargId=6`、`kDragonActiveIslandRows=6`；
+`DragonTargIdForNature`/`DragonNatureForTargId` 只收发 1..6；`OnDragonWarBaseInfo`、
+`OnDragonSelf` pre-push 均发 6 行（193B），`OnDragonSign` 槽只收 1..5；catalog 仍载入
+`xml/item/dragonmine` 20 行模板（`natureType` 负责选模板/名称/图标），规则页原文
+「5 个小首领 + 1 个隐藏大首领」。
+
+**真机（AVD 1080×2340，无 frida 注入面板/回包）**：
+- `frida_goto_plane.py --type 0x2c4` 进入 `PM_LayerUnionPlaneSign`（默认龙穴 tab），
+  画面「当前难度：战力>0 / 剩余次数：3 / 进入战场(540,1958)」，截图
+  `artifacts/a15_dragon_plane_entry.png`。
+- 点 `进入战场`：服务端 `[world] dragon self role=1 islands=6 attack=0 damage=0`、
+  `[net] cmd=0x3a23 in=0B -> out=68B`、`pre-push cmd=0x3a12 out=193B`；客户端同步
+  `PM_LayerDragonMain::create()`，打开主面板，`logcat` 无 SIGSEGV。
+- `frida_ui_text.py --nodes`：`PM_LayerDragonMain`、6 个 `PM_NodeSmallBossPoint`、
+  `龙灵宝箱`、`伤害排名`、5 个普通首领名（疯狂的轰天龟甲兽 / 疯狂的幽晶黑炎龙 /
+  疯狂的棘齿霸王 / 疯狂的超级皮神 / 狂暴的快龙）、各行 `100%`、`12077秒后激活首领`、
+  以及 `造成的伤害 : +50%` / `受到的伤害 : -50%` 节点；截图
+  `artifacts/a15_dragon_panel.png`。
+- `frida_dragon_state.py`：`boxes=3 rows island=6 role=1 craft=0`、
+  `canBattleTime=3 planeLevel=1 buyNeedGold=20000 buyLeft=3`、
+  `isSign=1 isInWar=1 attack=0 damage=0`。
+- 顶部 `伤害排名(988,434)` 打开原 `PM_LayerDragonDamage`（表头 名字/区服/等级/伤害，
+  标题「队伍伤害排名」）；本服 0 架飞机，数据源 `PM_DragonManager+0xb0` 为空故空表，
+  截图 `artifacts/a15_dragon_rank.png`。规则页 `artifacts/a15_dragon_rules.png`。
+- 返回飞机页再次点 `进入战场`，第二遍 0x3a23 仍正常打开（`a15_dragon_panel_reopen.png`），
+  全程无 SIGSEGV。
+- DB 一致：`data/pkq.db` `dragon(role_id=1,day=20261218,plane_level=1,battles_used=0,
+  bought=0,box_opened=0,sign=0,attack=0,damage=0)`、`dragon_island` 空 → 0x3a12
+  6 行全 `100000/100000`，对应画面 5 行 `100%` 与满血条。
+
+**断言与基线**：`tools/vertical_slice.py` 常数改 `DRAGON_ACTIVE_ISLAND_ROWS=6` /
+`DRAGON_TEST_ISLAND=5`，28g/28h/28i/28j''/28k/28o 等期望改 6 槽与 slot 5；
+`tools/persistence_check.py` phase 39 期望 1..6，phase 40 种 slot 5=99000 / slot 4=0
+并打 slot 5；`tools/modules/dragon.json` 更新 hit5/active5/detail5 与 payload
+（签 05、打/查 targID 00000005）。临时 12382/12387 各用新 db 验证：
+build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_check`
+**192**，全部 `ALL CHECKS PASSED`；schema 仍 **v37**。12381 已重启为当前 build，
+`data/pkq.db` 未改；`build/libgame_fix28.so` 未动（md5 `91bfbc53519fe128f5caaf21659719cc`）。
+下一步 A16 转生入口与 UI。

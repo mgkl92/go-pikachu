@@ -7082,19 +7082,21 @@ void WriteDragonIslandPart(SerBuffer* out, uint32_t island_state, uint8_t nature
   out->WriteU16(pos_y);
 }
 
-// The island map key. Nature 6 is the 大boss slot: PM_LayerDragonMain::init
-// @0x158c... branches on `natureType == 6` and PM_NodeSmallBossPoint::onActivateClick
-// @0x1c194c4 skips its "already active" check for `targID == 6`, so nature 6 is
-// sent as targID 6 instead of 106. Every other nature is 100 + nature, which keeps
-// the ids unique and away from the switch value.
+// The island map key. `gui_main_dragon.ccbi` only owns five normal boss slots
+// (`m_pBossAtt1..5`, `m_pBossHpPercent1..5`, ...) and PM_LayerDragonMain::init
+// @0x148bf8c branches on key 6 for 大boss, then loops `for (i = 1; i != 6; ++i)`
+// over the island map and indexes those arrays with i-1. So the wire carries
+// slots 1..5 plus slot 6, and each slot's `natureType` is the template that
+// slot renders: slot 1..5 -> natures 1..5, slot 6 -> nature 6 (大boss). The 20
+// `xml/item/dragonmine` rows stay in the catalog; only slots 1..6 are active.
 uint32_t DragonTargIdForNature(uint8_t nature) {
-  return nature == 6 ? 6 : kDragonTargIdBase + nature;
+  if (nature >= 1 && nature <= kDragonActiveIslandRows) return nature;
+  return 0;
 }
 
 uint8_t DragonNatureForTargId(uint32_t targ_id) {
-  if (targ_id == 6) return 6;
-  if (targ_id > kDragonTargIdBase && targ_id <= kDragonTargIdBase + 0xFF) {
-    return static_cast<uint8_t>(targ_id - kDragonTargIdBase);
+  if (targ_id >= 1 && targ_id <= kDragonActiveIslandRows) {
+    return static_cast<uint8_t>(targ_id);
   }
   return 0;
 }
@@ -7187,11 +7189,12 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
   //   u32 bigBossEndTimeLong (+0x188)
   //   u16 attack         (+0x1d2)
   //   u16 damage         (+0x1d4)
-  // This server does not simulate aircraft: that list is empty and the map is the
-  // 20 boss islands of xml/item/dragonmine at full HP. `natureType` has to stay
-  // 1..20 -- PM_LayerDragonMain::init @0x15895xx indexes its own slot array with
-  // `nature - 1` and looks the CCB placeholder up by `nature + 61000` (61001..61020),
-  // so anything else writes outside both.
+  // This server does not simulate aircraft: that list is empty. `gui_main_dragon.ccbi`
+  // has five normal boss slots plus 大boss (key 6), so the map is sent as slots
+  // 1..5 (natures 1..5) plus slot 6 (大boss, nature 6). PM_LayerDragonMain::init
+  // loops the island map for i = 1..5 and keys its CCB arrays with i-1; a 0x3a12
+  // entry for key 6 feeds its 大boss branch. Keys above 6 (the old 100 + nature
+  // ids) index those five-slot arrays out of bounds; 20 templates are data only.
   Role* role = RoleOf(session);
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
   const uint32_t today = LocalDay(now);
@@ -7202,13 +7205,9 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
   out->WriteU8(kDragonWarStatusRunning);
   out->WriteU32(end_time);
 
-  const auto& islands = catalog_->dragon_islands();
-  out->WriteU16(static_cast<uint16_t>(islands.size()));
-  for (const DragonIslandProto& island : islands) {
-    // Nature 6 is the 大boss slot and keeps targID 6 (the switch value both
-    // PM_LayerDragonMain::init and PM_NodeSmallBossPoint::onActivateClick check);
-    // every other nature is 100 + nature, unique and away from 6.
-    const uint32_t targ_id = DragonTargIdForNature(island.enchant);
+  out->WriteU16(kDragonActiveIslandRows);
+  for (uint32_t targ_id = 1; targ_id <= kDragonActiveIslandRows; ++targ_id) {
+    const uint8_t nature = static_cast<uint8_t>(targ_id);
     // The pool is shared and persisted (schema v32), so the map has to show the
     // damage somebody already did, not the table's full HP.
     const Repository::DragonIslandPool* pool = DragonIslandAt(targ_id);
@@ -7216,7 +7215,7 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
     const uint64_t now_hp = pool == nullptr ? kDragonIslandMaxHp : pool->now_hp;
     WriteDragonIslandRow(out, targ_id,
                          now_hp == 0 ? kDragonIslandStateDead : kDragonIslandStateActive,
-                         static_cast<uint8_t>(island.enchant), max_hp, now_hp, 0, 0);
+                         nature, max_hp, now_hp, 0, 0);
   }
 
   // Aircraft (PM_Carlos_Player): none. A row is 77 + 8 * skills bytes and nothing
@@ -7257,10 +7256,11 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
     }
   }
 
-  std::printf("[world] dragon war info role=%lld islands=%zu roles=%zu end=%u attack=%u "
+  std::printf("[world] dragon war info role=%lld islands=%u roles=%zu end=%u attack=%u "
               "damage=%u\n",
-              static_cast<long long>(role == nullptr ? 0 : role->id), islands.size(),
-              ranked.size(), end_time, state.attack,
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              static_cast<unsigned>(kDragonActiveIslandRows), ranked.size(), end_time,
+              state.attack,
               static_cast<uint32_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
 }
 
@@ -7700,7 +7700,7 @@ void World::BroadcastDragonIslandUpdate(uint32_t targ_id,
 void World::OnDragonSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // cs_carlos_relic_sign 0x3a0d carries one u8: the island slot the player picked
   // on the 报名 page (PM_LayerUnionPlaneSign::goDragonSign @0x159xxxx sends
-  // `selected + 1`, so it is 1-based and matches `natureType`).
+  // `selected + 1`, so it is 1-based). Only the five normal slots exist, so 1..5.
   uint8_t slot = 0;
   (void)in->ReadU8(&slot);
   Role* role = RoleOf(session);
@@ -7710,13 +7710,7 @@ void World::OnDragonSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
   const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
   Role::DragonState& state = role->DragonToday(today);
-  bool known = false;
-  for (const DragonIslandProto& island : catalog_->dragon_islands()) {
-    if (island.enchant == slot) {
-      known = true;
-      break;
-    }
-  }
+  const bool known = slot >= 1 && slot <= kDragonNormalIslandSlots;
   // sc_carlos_relic_sign reads a single status byte; 1 is the only one that runs
   // setIsSign(1) and pops 报名成功 (50000110). 2 (20000390) and 3 (50000119) print
   // their own text, which is what "已经报过名" and "没有这个岛" need.
@@ -9621,23 +9615,22 @@ void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU16(0);
     return;
   }
-  // PM_LayerDragonMain::init indexes m_pBossHpPercent1..5 with nature-1 and the
-  // island list it walks is PM_DragonManager+0xf0, which is rebuilt only by
+  // PM_LayerDragonMain::init indexes m_pBossHpPercent1..5 with key-1 and the
+  // island map it walks is PM_DragonManager+0xf0, which is rebuilt only by
   // sc_carlos_relic_war_base_info 0x3a12 -- the 0x3a2f island list at +0x158 is
-  // the *active* aircraft map and does not touch +0xf0. So 0x3a11 keeps the full
-  // 20-island shared pool, and entering the panel first receives a second,
-  // five-island 0x3a12 snapshot that clears +0xf0 and leaves exactly the slots
-  // the CCB can render. 0x3a24 then creates the panel synchronously.
+  // the *active* aircraft map and does not touch +0xf0. 0x3a12 therefore carries
+  // the five normal slots 1..5 plus 大boss (key 6) so init's `for (i = 1; i != 6)`
+  // loop finds every key it dereferences, and 0x3a24 then creates the panel
+  // synchronously on the 机场页 path.
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
   const uint32_t end_time = LocalDayEnd(now);
   const Role::DragonState& state = role->DragonToday(LocalDay(now));
   SerBuffer snap;
   snap.WriteU8(kDragonWarStatusRunning);
   snap.WriteU32(end_time);
-  snap.WriteU16(5);
-  for (uint8_t i = 0; i < 5; ++i) {
-    const uint8_t nature = static_cast<uint8_t>(1 + i);
-    const uint32_t targ_id = DragonTargIdForNature(nature);
+  snap.WriteU16(kDragonActiveIslandRows);
+  for (uint32_t targ_id = 1; targ_id <= kDragonActiveIslandRows; ++targ_id) {
+    const uint8_t nature = static_cast<uint8_t>(targ_id);
     const Repository::DragonIslandPool* island = DragonIslandAt(targ_id);
     WriteDragonIslandRow(&snap, targ_id,
                          island == nullptr || island->now_hp == 0
@@ -9673,8 +9666,9 @@ void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU16(0);  // skill count
   out->WriteU32(0);  // protocol tail, not read by PM_Carlos_Player::update
   out->WriteU32(0);
-  std::printf("[world] dragon self role=%lld islands=5 attack=%u damage=%u\n",
-              static_cast<long long>(role->id), state.attack, state.damage);
+  std::printf("[world] dragon self role=%lld islands=%u attack=%u damage=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(kDragonActiveIslandRows), state.attack, state.damage);
 }
 
 void World::OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -9700,7 +9694,7 @@ void World::OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer
 
 void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // cs_carlos_relic_attack 0x3a18 carries one u32: the island's targID, i.e. the
-  // map key the war frame handed out (kDragonTargIdBase + nature).
+  // map key the war frame handed out (slot 1..5, or 6 for 大boss).
   uint32_t targ_id = 0;
   if (!in->ReadU32(&targ_id)) targ_id = 0;
   Role* role = RoleOf(session);

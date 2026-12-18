@@ -19,12 +19,12 @@
 > 本轮的矿采集环 + 归属角标见 §10.5。
 > 客户端入口结论（切片 1，不变）：主城公会按钮从「等级:0 公会」变成「公会」；客户端
 > 加载完成后自己发 `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9；
-> 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染；**龙穴面板 `PM_LayerDragonMain` 仍崩在
-> `init` 的 CCB 成员上**，见 §4。
+> 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染；**龙穴面板 `PM_LayerDragonMain`
+> 已在 A15（2026-12-18）通过同一飞机页真实入口打开**，见 §4。
 > 客户端入口结论：主城公会按钮从「等级:0 公会」变成「公会」；客户端加载完成后
 > 自己发 `cs_family_create_consume` 0x3409 + `cs_family_get_list` 0x33f9。
 > 公会飞机页 `PM_LayerUnionPlaneSign` 能渲染，`PM_KarosManager` 的挑战次数来自 0x39d8；
-> **龙穴面板 `PM_LayerDragonMain` 仍崩在 `init` 的 CCB 成员上**，见 §4。
+> 龙穴入口与修因见 §4 / `M23` §7。
 
 ---
 
@@ -127,11 +127,10 @@ else              { cs_family_get_member_power(); cs_family_worship_limit(); cs_
 
 ---
 
-## 4. 龙穴面板入口：0x3a23 → 0x3a24（已补，但仍崩）
+## 4. 龙穴面板入口：0x3a23 → 0x3a24（A15 已真机通过）
 
 `PM_LayerUnionPlaneSign::onServerMsgRecv @0x1983094` 在收到 0x3a24 时同步
-`PM_LayerDragonMain::create()`。之前的服务端对它回 44B 的 generated stub，
-`PM_Carlos_Player::update` 读到的字段是错的；本切片按协议写全：
+`PM_LayerDragonMain::create()`。0x3a23 `cs_carlos_relic_self` 无 body，服务端回 68B：
 
 ```
 u32 roleID, u32 serverID,
@@ -142,33 +141,24 @@ u128 power, u16 level, u16 speed,
 u16 skillN + rows, u32 tail, u32 tail
 ```
 
-本服 skillN=0，name=角色名，power=0，总长 **68B**。
+skillN=0，name=角色名，power=0，总长 68B。回复前服务端 pre-push 一条 0x3a12
+（`QueuePrePush`，IO 线程先写，再 sleep 120ms 写 reply）：**6 个活跃槽**（193B =
+1+4+2+6×29+2+2+4+2+2，targID/nature 1..5 普通 + 6 大 boss），覆盖
+`PM_DragonManager+0xf0` 的岛屿 map，客户端 0x3a24 分支再同步建面板。
 
-为了处理 `PM_LayerDragonMain::init` 只索引 5 个 boss 槽（`nature-1`）的问题，
-0x3a23 还会在 0x3a24 **之前**预推一条 5 岛的 0x3a12（`QueuePrePush`，IO 线程先写
-pre-push，再等 120ms 写 reply）：
+**历史误判与真正根因**（2026-11-13 记录「面板崩在 `PM_LayerDragonMain::init()+780`，
+CCB 成员槽位 null/入口债」）：`init @0x158bf8c` 遍历岛屿 map 时用的是 node **key
+= targID**（`+0x20`），非 6 时以 `(targID-1)` 索引 `this+0x348`（5 个 CCB 槽）和
+`this+0x370`（5 个进度条），key==6 走大 boss 分支。旧帧把 targID 发成 `100 + nature`
+（nature 6 发 6），`targID-1` 直接越界读对象，读到 null vtable 才 SIGSEGV。A15 把线缆
+改为 `targID = nature = 1..6` 后，**机场页真实入口直接打开面板，无需客户端补丁**。
+`xml/item/dragonmine` 的 20 行仍全部载入 catalog，`natureType` 只用来选模板/名字/图标；
+规则页也明写「5 个小首领 + 1 个隐藏大首领」。
 
-- 0x3a11 仍然回 20 岛（战场页要全量）；
-- 0x3a23 的 pre-push 0x3a12 会 `removeAllObjects` 重建 `PM_DragonManager+0xf0`，
-  只留 nature 1..5；
-- 0x3a24 之后面板再创建。
-
-**结果：面板仍然崩。**（pre-push 已发出；即使客户端先解析它，`+0xf0` 只剩 1..5，崩点仍在槽位。） 真机 tombstone：
-
-```
-#00 PM_LayerDragonMain::init()+780
-#01 PM_LayerDragonMain::create()+36
-#02 PM_LayerUnionPlaneSign::onServerMsgRecv()+616
-```
-
-`init` 在 `this + (nature-1)*8 + 0x348` 取槽位对象后读 `vtable+0x120`；即使只有
-nature 1..5，这些槽位仍是 null。也就是说 **不是岛数量的问题**，而是
-`gui_main_dragon.ccbi` 的 CCB 成员（`m_pBoss...`）在「机场页直接 create」这条路径上
-没有被 `onAssignCCBMemberVariable` 赋上。正常入口要么是 `PM_LayerDragonOpen`
-的开场动画层，要么是公会页准备好状态；脱离入口单独 create 仍会崩。
-
-> 结论：0x3a24 的**服务端帧**已经补对了，面板渲染仍是**客户端入口债**。
-> 不要再用 `--fire 3a23` 去验证面板；它只会复现 tombstone。M23 §4.3 的结论不变。
+> 教训：不要一看到 CCBMemberVariable 空槽就断定「补丁缺赋值」；先核对 line
+> 缆 key 有没有让 `(key-1)` 索引越界。`frida --fire 3a23` 仍不推荐作为入口验收，
+> 真实入口是主城 → 时空要塞(0x2c4) → 巨龙遗迹 → `进入战场 (540,1958)`。
+> 真机证据、DB/协议核对与截图见 `M23_DRAGON.md` §7。
 
 ---
 

@@ -168,7 +168,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             dragon_boxes, DRAGON_BATTLES_PER_DAY, DRAGON_BUY_MAX,
                             DRAGON_BUY_GOLD, DRAGON_BOX_GOLD, DRAGON_BOX_RANK,
                             DRAGON_BOX_SLOTS, DRAGON_ISLAND_MAX_HP,
-                            DRAGON_ISLAND_STATE_ACTIVE, DRAGON_TARG_ID_BASE,
+                            DRAGON_ISLAND_STATE_ACTIVE,
+                            DRAGON_ACTIVE_ISLAND_ROWS, DRAGON_TEST_ISLAND,
                             DRAGON_ZONE,
                             CMD_FAMILY_INFO, CMD_FAMILY_CREATE,
                             CMD_FAMILY_CREATE_CONSUME, CMD_FAMILY_LEAVE,
@@ -3509,9 +3510,10 @@ def main() -> int:
             and war_now["damage"] == dragon_seed["damage"]
             and mine is not None and mine["serverID"] == DRAGON_ZONE
             and mine["damage"] == dragon_seed["damage"]
-            and [i["nature"] for i in war_now["islands"]] == list(range(1, 21))
-            and all(i["targID"] == (6 if i["nature"] == 6
-                                    else DRAGON_TARG_ID_BASE + i["nature"])
+            and len(war_now["islands"]) == DRAGON_ACTIVE_ISLAND_ROWS
+            and [i["nature"] for i in war_now["islands"]]
+            == list(range(1, DRAGON_ACTIVE_ISLAND_ROWS + 1))
+            and all(i["targID"] == i["nature"]
                     and i["state"] == DRAGON_ISLAND_STATE_ACTIVE
                     and i["maxHp"] == DRAGON_ISLAND_MAX_HP
                     and i["nowHp"] == DRAGON_ISLAND_MAX_HP
@@ -3546,19 +3548,19 @@ def main() -> int:
             and mine_again is not None and mine_again["damage"] == dragon_seed["damage"],
             f"db={stored_dragon} info={info_again} damage={war_again['damage']}")
         # phase 40: 龙穴 write commands (schema v32). The island pool is shared, so
-        # it is seeded outside the role row: one island still standing at 99000 and
-        # one already at 0. Both have to survive a restart, and an attack has to
-        # move the dented one through the handler (SaveDragonIsland) instead of
-        # through the seed -- that is the only path the write commands take.
+        # it is seeded outside the role row: one normal slot still standing at 99000
+        # and the slot below it already at 0. Both have to survive a restart, and an
+        # attack has to move the dented one through the handler (SaveDragonIsland)
+        # instead of through the seed -- that is the only path the write commands take.
         client.close()
         server.stop()
         con = sqlite3.connect(args.db)
         con.execute("INSERT INTO dragon_island(targ_id,max_hp,now_hp) VALUES(?1,?2,?3) "
                     "ON CONFLICT(targ_id) DO UPDATE SET max_hp=?2,now_hp=?3",
-                    (DRAGON_TARG_ID_BASE + 19, DRAGON_ISLAND_MAX_HP, 99000))
+                    (DRAGON_TEST_ISLAND, DRAGON_ISLAND_MAX_HP, 99000))
         con.execute("INSERT INTO dragon_island(targ_id,max_hp,now_hp) VALUES(?1,?2,0) "
                     "ON CONFLICT(targ_id) DO UPDATE SET max_hp=?2,now_hp=0",
-                    (DRAGON_TARG_ID_BASE + 20, DRAGON_ISLAND_MAX_HP))
+                    (DRAGON_TEST_ISLAND - 1, DRAGON_ISLAND_MAX_HP))
         # The box check needs gold and the six earlier phases leave the role as poor
         # as the dungeons make it, so the pool is topped up here rather than guessed.
         con.execute("UPDATE role SET gold = gold + 200000 WHERE id = ?", (role_id,))
@@ -3569,21 +3571,24 @@ def main() -> int:
 
         seeded = dragon_war_now()
         seeded_islands = {i["nature"]: i for i in seeded["islands"]}
+        dead_slot = DRAGON_TEST_ISLAND - 1
         failures += not step(
             "a restart reads the shared island pools back, including the dead one",
-            seeded["done"] and len(seeded_islands) == 20
-            and seeded_islands[19]["nowHp"] == 99000
-            and seeded_islands[19]["state"] == DRAGON_ISLAND_STATE_ACTIVE
-            and seeded_islands[20]["nowHp"] == 0
-            and seeded_islands[20]["state"] == 2
+            seeded["done"] and len(seeded_islands) == DRAGON_ACTIVE_ISLAND_ROWS
+            and seeded_islands[DRAGON_TEST_ISLAND]["nowHp"] == 99000
+            and seeded_islands[DRAGON_TEST_ISLAND]["state"] == DRAGON_ISLAND_STATE_ACTIVE
+            and seeded_islands[dead_slot]["nowHp"] == 0
+            and seeded_islands[dead_slot]["state"] == 2
             and all(seeded_islands[n]["nowHp"] == DRAGON_ISLAND_MAX_HP
-                    for n in range(1, 19)),
-            f"n19={seeded_islands.get(19)} n20={seeded_islands.get(20)}")
+                    for n in range(1, DRAGON_ACTIVE_ISLAND_ROWS + 1)
+                    if n not in (DRAGON_TEST_ISLAND, dead_slot)),
+            f"hit={seeded_islands.get(DRAGON_TEST_ISLAND)} "
+            f"dead={seeded_islands.get(dead_slot)}")
 
         # 0x3a18 on the dented island. The role still holds the sign bit from
         # phase 40's seed and one unused challenge (battles_used = 2).
         r = Reader(client.call(CMD_DRAGON_ATTACK,
-                              struct.pack(">I", DRAGON_TARG_ID_BASE + 19)).payload)
+                              struct.pack(">I", DRAGON_TEST_ISLAND)).payload)
         attack = {"status": r.u8()}
         r.u16()
         for _ in range(r.u16()):
@@ -3607,8 +3612,8 @@ def main() -> int:
         failures += not step(
             "cs_carlos_relic_attack spends a challenge and dents the shared pool",
             attack["done"] and attack["status"] in (DRAGON_ATTACK_WIN, DRAGON_ATTACK_LOSE)
-            and attack["targ"] == DRAGON_TARG_ID_BASE + 19
-            and attack["island"]["nature"] == 19
+            and attack["targ"] == DRAGON_TEST_ISLAND
+            and attack["island"]["nature"] == DRAGON_TEST_ISLAND
             and 0 <= dealt <= 99000
             and attack["coin"] == dealt // DRAGON_GOLD_PER_DAMAGE
             and attack["end"] == 0,
@@ -3617,7 +3622,7 @@ def main() -> int:
         con = sqlite3.connect(args.db)
         pool_row = con.execute(
             "SELECT max_hp,now_hp FROM dragon_island WHERE targ_id = ?",
-            (DRAGON_TARG_ID_BASE + 19,)).fetchone()
+            (DRAGON_TEST_ISLAND,)).fetchone()
         counter_row = con.execute(
             "SELECT battles_used,attack,damage FROM dragon WHERE role_id = ?",
             (role_id,)).fetchone()
@@ -3667,7 +3672,7 @@ def main() -> int:
         client = login(args.port, account)
         final_war = dragon_war_now()
         final_island = next((i for i in final_war["islands"]
-                             if i["targID"] == DRAGON_TARG_ID_BASE + 19), None)
+                             if i["targID"] == DRAGON_TEST_ISLAND), None)
         final_info = dragon_info_now()
         con = sqlite3.connect(args.db)
         box_bits = con.execute("SELECT box_opened,bought,sign FROM dragon WHERE role_id = ?",
