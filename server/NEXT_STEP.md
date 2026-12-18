@@ -10668,3 +10668,37 @@ build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_
 **基线**：无代码改动；复跑 build / `--self-test` / ctest 1/1 / `vertical_slice`
 **287 ×2** / `persistence_check` **192** 全部 `ALL CHECKS PASSED`。A 区 16/16 完成，
 下一步 B1。
+
+---
+
+## 2026-12-18 B1 扭蛋剩余三条（切片 2：开箱 + 奖池刷新时间）
+
+服务端新增 `cs_box_item 0x2EE1 → sc_box_item 0x2EE2`（单开）、
+`cs_box_item_multi 0x2EED → sc_box_item_multi 0x2EEE`（一键开 `count` 1..100）、
+`cs_box_shopboxdtl 0x2EF4 → sc_box_shopboxdtl 0x2EF5`（登录自动发，9×u32 日刷新）：
+
+- 开箱回包：`u8 status, u16 n, n×{u8 wire_type, u32 value}, u16 itemId`；status=1 成功，
+  status=2 拒绝只回 1 字节（非礼盒/未知 id/count=0/超限/库存不足）。`wire_type` 1=金币
+  （value 直接数值，底层 20007）、6=装备道具 `(id<<16)|count`、7=精灵 `(type<<16)|count`。
+- 奖池：`xml/item` Type 24 459 行无概率列，服务端按 id 家族自建确定性模型：21510→金币×1000；
+  11..17→同星 Type 50..55；21..26→同星非闪光精灵；70..76→同星 Type 94/95；134..137→Type 95；
+  158..161→Type 94；其余 `100*star` 金币。多开 `AppendBoxReward` 合并同类行（≥6 cap 0xFFFF），
+  `ApplyBoxRewards` 按精灵行 `count` 生成多只；RNG seed 含 role.id/today/item_id/开箱前库存。
+- 推送/落库：`SaveRole` 后回包；pre-push 奖励道具、`0x28ea` 新精灵、货币（新增金币时）；
+  礼盒消耗不推 `0x297b/0x2976`（客户端用尾部 itemId 自删）。
+- 协议与持久化断言：`tools/vertical_slice.py` 第 32 节 +6 条（`0x2EF5` 9 时间戳、拒绝用例、
+  金币箱单开 +1000 与库存 6→5 无礼盒删除推送、5 箱多开聚合 5000、1 星装备箱两件 Type 50..55、
+  7 星精灵蛋两只非闪光 7 星精灵 + `sc_ger_new_list`），`tools/persistence_check.py` phase 48
+  （金币/装备/精灵三池 + SIGKILL 后礼盒清零且奖励保持）。
+- 真机（arm64 AVD 原面板/原按钮，无 SIGSEGV）：登录日志 `cmd=0x2ef4 in=0B -> out=36B`，
+  `tools/frida_shopdtl_state.py` 读出 `PM_CallShopInterface` 3 卡×3 档刷新时间均为 `1797609600`；
+  背包 `(282,2119)` 礼盒页单开 84×1：`box open ... box=84 count=1 left=1 rows=1 coin=53175974`、
+  `0x2ee1 in=2B -> out=10B`、pre-push `0x277d/0x277f/0x27c3`、金币 +500；一键开 81×2：
+  `box=81 count=2 left=0 rows=1 coin=53176974`、`0x2eed in=6B -> out=10B`、金币 +1000；
+  主城 `(428,970)` 原扭蛋面板回归正常（登录已发 `0x2ee7 out=59B`、`0x2eef out=8B`）。
+  截图 `artifacts/b1_bag_box_20261218.png`、`b1_box_single_popup_20261218.png`、
+  `b1_box_multi_popup_20261218.png`、`b1_egg_panel_20261218.png`。
+- DB 终态：`role.gold 53175474 -> 53176974`、`item 84` 2→1、`81` 2→0、`63` 2，备份
+  `/tmp/pkq_b1_before.db`；schema 仍 v37。基线复跑：build / `--self-test` / ctest 1/1 /
+  `vertical_slice` **293 ×2** / `persistence_check` **194** 全 `ALL CHECKS PASSED`。
+  下一步 B2 活动中心/日常（`0x4971/0x5A45/0x2E7D/0x2EA9/0x2649`）。

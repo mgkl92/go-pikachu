@@ -10,7 +10,19 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-18）**：**ARM64 清单 A16 转生入口/UI 已过，A 区 16 项全勾（schema 仍 v37）**：
+**最新（2026-12-18）**：**ARM64 清单 B1 扭蛋剩余三条已实现并通过 arm64 真机验收（schema 仍 v37）**：
+`cs_box_item 0x2EE1 → 0x2EE2`（单开礼盒）、`cs_box_item_multi 0x2EED → 0x2EEE`（一键开箱
+`count` 1..100 合并同类行）、`cs_box_shopboxdtl 0x2EF4 → 0x2EF5`（登录自动发，9 × u32 =
+下一个本地零点）已由 `src/world.cpp` 真 handler 应答；`xml/item` Type 24 无概率列，按 id 家族
+自建确定性礼盒池（金币/同星装备/精灵），开箱结果落库并 pre-push。真机：背包礼盒页
+`(282,2119)` 开 84×1（`0x2ee1 in=2B -> out=10B`，金币 +500，库存 2→1）与 81×2 一键开
+（`0x2eed in=6B -> out=10B`，金币 +1000，库存 2→0），登录 `0x2ef4 in=0B -> out=36B`
+且只读探针 `tools/frida_shopdtl_state.py` 读出三卡 3×3 刷新时间 `1797609600`，原扭蛋面板
+`(428,970)` 回归正常；无 SIGSEGV。截图 `artifacts/b1_bag_box_20261218.png`、
+`b1_box_single_popup_20261218.png`、`b1_box_multi_popup_20261218.png`、`b1_egg_panel_20261218.png`。
+基线 **vs 293 ×2 / pc 194**（含新增 slice2 断言与 phase 48）；下一刀 **B2 活动中心/日常**。
+
+**上一轮（2026-12-18）**：**ARM64 清单 A16 转生入口/UI 已过，A 区 16 项全勾（schema 仍 v37）**：
 从主城 `队伍(94,2119)` 点训练师头像 `(81,272)` 进 `PM_LayerFormationTrainerEquip`，
 点 `转生(287,1167)`（`onRevive`）发 0x27b7→0x27b8（28B 七槽），打开原
 `PM_LayerMainTrainerRank`「训练师转生」面板：`角色等级达到50级 (50/50)`、
@@ -641,12 +653,21 @@ PreReadString          0x1129074
 ## 5. 下一步（带判据）
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
-会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项已实现待验**（常规约
-18–22 个会话，先按 A1→A16 顺序勾完）、B 区约 7–10 项未实现后必验（约 13–16 个会话）、
-C 区批 6 总回归（约 2 个会话）；总计常规约 **35 个会话**。开工先看清单，纯服务端数值
-调整不占真机。**A1–A16 全部完成（2026-12-17/18）**，A 区清空；下一刀 = **B 区首项
-B1 扭蛋剩余三条**（`cs_box_item 0x2EE1`、`cs_box_item_multi 0x2EED`、
-`cs_box_shopboxdtl 0x2EF4`，先补协议断言再上原面板）。
+会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，B 区
+约 7–10 项未实现后必验（约 13–16 个会话）、C 区批 6 总回归（约 2 个会话）；总计常规约
+**35 个会话**。开工先看清单，纯服务端数值调整不占真机。**B1 扭蛋剩余三条已完成**
+（`0x2EE1/0x2EED/0x2EF4`，2026-12-18）；下一刀 = **B2 活动中心 / 日常系统**
+（`0x4971 cs_idolking_info`、`0x5A45 cs_gerPark_time`、`0x2E7D cs_activity_get_list`、
+`0x2EA9 cs_activity_sign_emperor_info`、`0x2649 cs_questionnaire_info`，先补协议断言
+再上原面板）。
+
+**2026-12-18 B1 扭蛋剩余三条已完成**：`cs_box_item 0x2EE1` / `cs_box_item_multi 0x2EED`
+/ `cs_box_shopboxdtl 0x2EF4` 加进 `HandleCommand`；开箱回包 = `u8 status, u16 n,
+n×{u8 wire_type, u32 value}, u16 itemId`（status 1 成功 / 2 拒绝），多开合并同类行并
+pre-push 道具/新精灵/货币，礼盒库存由客户端用尾 itemId 自删（不推 0x297b/0x2976）；
+`0x2EF5` = 9 × u32 下一个本地零点。真机背包礼盒页开 84×1 + 81×2、`frida_shopdtl_state.py`
+读 3×3 刷新时间、扭蛋面板回归全部通过；规格 `M27_GACHA.md` §2.6/§2.7/§4.4/§6，基线
+**vs 293 ×2 / pc 194**。
 
 **2026-12-18 A16 转生入口/UI 已完成**：主城 `队伍(94,2119)` → 训练师头像 `(81,272)`
 → `PM_LayerFormationTrainerEquip` → `转生(287,1167)` → `0x27b7→0x27b8` →
@@ -1693,7 +1714,27 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-18 A16 转生入口/UI，仅文档 + 截图，无代码/schema 改动）**：
+**本轮（2026-12-18 B1 扭蛋切片 2，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/world.hpp`（三条命令常量、`kBoxItemType=24` / `kBoxCoin1000Id=21510`
+/ `kBoxCoin1000Amount=1000` / `kBoxItemOpenMax=100` / `kBoxItemOk=1` / `kBoxItemRefused=2`、
+`OnBoxItem/OnBoxItemMulti/OpenBoxItems/OnBoxShopBoxDtl` 声明）、`src/world.cpp`
+（`HandleCommand` 三条分支 + 礼盒奖励/合并/命中池 helper + `ApplyBoxRewards` 按 count
+生成精灵 + `OpenBoxItems` / handler）、`tools/vertical_slice.py`（第 32 节 +6 条）、
+`tools/persistence_check.py`（phase 48 两块）、新增只读探针 `tools/frida_shopdtl_state.py`、
+`M27_GACHA.md` / `ARM64_CHECKLIST.md` / `HANDOFF_NEXT.md` / `NEXT_STEP.md` / `PLAN_B.md`
+与截图 `artifacts/b1_*.png`。schema **仍 v37**（无新表）。基线复跑 build / `--self-test`
+/ ctest 1/1 / `vertical_slice` **293 ×2** / `persistence_check` **194** 全 `ALL CHECKS PASSED`。
+`data/pkq.db` 因真机开箱被改动：role 1 `gold(金币) 53175474 -> 53176974`、`diamond 13782`
+不变、`item 84` 2→1、`81` 2→0、`63` 仍为 2；验收前备份 `/tmp/pkq_b1_before.db`。
+12381 已用当前 build 重启运行（pid 14531，日志 `/tmp/pkq_srv.log`）；客户端已冷启动
+`M5 PASS (error get=0)`，当前停在原版扭蛋面板；`build/libgame_fix28.so` 未动
+（md5 `91bfbc53519fe128f5caaf21659719cc`）。日志关键行：登录 `cmd=0x2ef4 in=0B -> out=36B`；
+礼盒页 `box open ... box=84 count=1 left=1 rows=1 ... coin=53175974` + `cmd=0x2ee1 in=2B ->
+ out=10B`、`box open ... box=81 count=2 left=0 rows=1 ... coin=53176974` + `cmd=0x2eed in=6B
+-> out=10B`，每次 pre-push `0x277d/0x277f/0x27c3`；探针输出
+`rows=[[1797609600,1797609600,1797609600] × 3]`。
+
+**上一轮（2026-12-18 A16 转生入口/UI，仅文档 + 截图，无代码/schema 改动）**：
 `data/pkq.db` 本轮被真机测试写成 `role id=1 level=50 role_rank=1`
 （测试前备份 `/tmp/pkq_a16_before.db`，当时 `role_rank=0`；`dungeon_clear` 27 条、
 `dojang_clear` 1..10 条不变），schema 仍 v37。12381 已重启为当前 build 并运行中；

@@ -351,12 +351,23 @@ CMD_BOX_SHOP_INFO = 0x2EE7
 CMD_BOX_GET_COUNT = 0x2EEB
 CMD_BOX_FREE_INFO = 0x2EEF
 CMD_BOX_FREE_OPEN = 0x2EF1
+# 礼盒/一键开箱 (slice 2): 0x2EE1 {u16 itemId} -> 0x2EE2 and 0x2EED
+# {u16 itemId, u32 count} -> 0x2EEE. Both replies are {u8 status, on 1: u16 n,
+# n x {u8 type, u32 value}, u16 itemId}; status != 1 has just the status byte.
+# 0x2EF4 (empty) -> 0x2EF5 is 9 x u32 (3 cards x 3 draw modes' refresh time).
+CMD_BOX_ITEM = 0x2EE1
+CMD_BOX_ITEM_MULTI = 0x2EED
+CMD_BOX_SHOPBOXDETAIL = 0x2EF4
 BOX_SPIRIT = 24001
 BOX_SPIRIT_EQUIP = 24002
 BOX_TRAINER_EQUIP = 24100
 BOX_ITEM_SPIRIT = 20001
 BOX_ITEM_SPIRIT_EQUIP = 20002
 BOX_ITEM_TRAINER_EQUIP = 20039
+BOX_ITEM_TYPE = 24
+BOX_COIN_1000 = 21510
+BOX_EQUIP_STAR1 = 11
+BOX_SPIRIT_EGG_7 = 26
 CMD_MAIL_UNREAD_NUM = 0x2C9C
 CMD_MAIL_INFO = 0x2C89
 CMD_MAIL_DRAW_REWARD = 0x2C8E
@@ -1470,6 +1481,51 @@ def box_shop(client: "Client", box_id: int, mode: int) -> tuple[int, list[tuple[
     """cs_box_shop (0x2EE3) {u32 boxId, u8 mode} -> 0x2EE4 same pull shape."""
     return _read_box_pull(
         client.call(CMD_BOX_SHOP, struct.pack(">IB", box_id, mode)).payload)
+
+
+def _read_box_open(payload: bytes) -> tuple[int, list[tuple[int, int, int]], int]:
+    r = Reader(payload)
+    status = r.u8()
+    rewards = []
+    item_id = 0
+    if status == 1:
+        for _ in range(r.u16()):
+            wire_type = r.u8()
+            value = r.u32()
+            if wire_type >= 6:
+                rewards.append((wire_type, value >> 16, value & 0xFFFF))
+            else:
+                rewards.append((wire_type, 0, value))
+        item_id = r.u16()
+    assert r.pos == len(r.data), f"box open left {len(r.data) - r.pos} bytes"
+    return status, rewards, item_id
+
+
+def box_item(client: "Client", item_id: int) -> tuple[int, list[tuple[int, int, int]], int]:
+    """cs_box_item (0x2EE1) {u16 itemId} -> 0x2EE2 (status, rows, trailing box id)."""
+    return _read_box_open(client.call(CMD_BOX_ITEM, struct.pack(">H", item_id)).payload)
+
+
+def box_item_multi(client: "Client", item_id: int,
+                   count: int) -> tuple[int, list[tuple[int, int, int]], int]:
+    """cs_box_item_multi (0x2EED) {u16 itemId, u32 count} -> 0x2EEE."""
+    return _read_box_open(
+        client.call(CMD_BOX_ITEM_MULTI, struct.pack(">HI", item_id, count)).payload)
+
+
+def box_shopboxdetail(client: "Client") -> list[int]:
+    """cs_box_shopboxdtl (0x2EF4, empty) -> 0x2EF5: nine u32 refresh times."""
+    r = Reader(client.call(CMD_BOX_SHOPBOXDETAIL).payload)
+    values = [r.u32() for _ in range(9)]
+    assert r.pos == len(r.data), f"box_shopboxdetail left {len(r.data) - r.pos} bytes"
+    return values
+
+
+def local_day_end(now: float | None = None) -> int:
+    """Local next-midnight epoch, matching World's LocalDayEnd()."""
+    lt = time.localtime(time.time() if now is None else now)
+    return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1,
+                            0, 0, 0, 0, 0, -1)))
 
 
 def mail_unread(client: "Client") -> list[int]:
@@ -7060,6 +7116,133 @@ def run(port: int, account: str) -> bool:
         and bad_mode_status == 4 and bad_box_status == 4,
         f"drain={drain_statuses} short={short_status} "
         f"bad={bad_mode_status}/{bad_box_status} diamond={diamond_left}")
+
+    # Slice 2: cs_box_item 0x2EE1 / cs_box_item_multi 0x2EED open Type 24 boxes
+    # from xml/item; cs_box_shopboxdtl 0x2EF4 carries 9 refresh timestamps.
+    day_end = local_day_end()
+    dtl = box_shopboxdetail(client)
+    failures += not step(
+        "cs_box_shopboxdtl answers nine daily refresh timestamps (3 cards x 3 modes)",
+        len(dtl) == 9 and all(abs(v - day_end) <= 2 for v in dtl),
+        f"day_end={day_end} values={dtl}")
+
+    bad_item, bad_rewards, bad_box = box_item(client, BOX_ITEM_SPIRIT)
+    unknown_item, unknown_rewards, unknown_box = box_item(client, 42424)
+    zero_status, zero_rewards, zero_box = box_item_multi(client, BOX_COIN_1000, 0)
+    nonbox_status, nonbox_rewards, nonbox_box = box_item_multi(client, 20008, 1)
+    failures += not step(
+        "cs_box_item/cs_box_item_multi refuse non-box items, unknown ids and zero counts",
+        bad_item == 2 and bad_rewards == [] and bad_box == 0
+        and unknown_item == 2 and unknown_rewards == [] and unknown_box == 0
+        and zero_status == 2 and zero_rewards == [] and zero_box == 0
+        and nonbox_status == 2 and nonbox_rewards == [] and nonbox_box == 0,
+        f"bad={bad_item}/{bad_rewards}/{bad_box} "
+        f"unknown={unknown_item}/{unknown_rewards}/{unknown_box} "
+        f"zero={zero_status}/{zero_rewards}/{zero_box} "
+        f"nonbox={nonbox_status}/{nonbox_rewards}/{nonbox_box}")
+
+    coin_box_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "box coin",
+                               BOX_COIN_1000, 6)
+    mail_draw(client, coin_box_mail)
+    bag_before_box_open = dict(bag_items(client))
+    coin_before_box_open = role_snapshot(client)["coin"]
+    client.pushes.clear()
+    single_box_status, single_box_rewards, single_box_id = box_item(client, BOX_COIN_1000)
+    single_coin_frame = next((p for p in client.pushes if p.cmd == 0x277D), None)
+    single_box_coin_push = Reader(single_coin_frame.payload).u64() if single_coin_frame else None
+    single_box_item_pushes = item_pushes(client)
+    single_box_deletes = item_deletes(client)
+    coin_after_single_box = role_snapshot(client)["coin"]
+    bag_after_single_box = dict(bag_items(client))
+    failures += not step(
+        "cs_box_item opens one 金币*1000 box: status 1, coin row, trailing box id",
+        single_box_status == 1 and single_box_rewards == [(1, 0, 1000)]
+        and single_box_id == BOX_COIN_1000
+        and coin_after_single_box == coin_before_box_open + 1000
+        and single_box_coin_push == coin_after_single_box
+        and bag_before_box_open.get(BOX_COIN_1000, 0) == 6
+        and bag_after_single_box.get(BOX_COIN_1000, 0) == 5
+        and not any(item_id == BOX_COIN_1000 for _, _, item_id, _ in single_box_item_pushes)
+        and not single_box_deletes,
+        f"status={single_box_status} rewards={single_box_rewards} id={single_box_id} "
+        f"coin={coin_before_box_open}->{coin_after_single_box} push={single_box_coin_push} "
+        f"bag={bag_before_box_open.get(BOX_COIN_1000, 0)}->"
+        f"{bag_after_single_box.get(BOX_COIN_1000, 0)} deletes={single_box_deletes}")
+
+    client.pushes.clear()
+    multi_box_status, multi_box_rewards, multi_box_id = box_item_multi(
+        client, BOX_COIN_1000, 5)
+    multi_coin_frame = next((p for p in client.pushes if p.cmd == 0x277D), None)
+    multi_box_coin_push = Reader(multi_coin_frame.payload).u64() if multi_coin_frame else None
+    multi_box_item_pushes = item_pushes(client)
+    multi_box_deletes = item_deletes(client)
+    coin_after_multi_box = role_snapshot(client)["coin"]
+    bag_after_multi_box = dict(bag_items(client))
+    failures += not step(
+        "cs_box_item_multi aggregates five boxes into one coin row and drains the stack",
+        multi_box_status == 1 and multi_box_rewards == [(1, 0, 5000)]
+        and multi_box_id == BOX_COIN_1000
+        and coin_after_multi_box == coin_after_single_box + 5000
+        and multi_box_coin_push == coin_after_multi_box
+        and bag_after_multi_box.get(BOX_COIN_1000, 0) == 0
+        and not any(item_id == BOX_COIN_1000 for _, _, item_id, _ in multi_box_item_pushes)
+        and not multi_box_deletes,
+        f"status={multi_box_status} rewards={multi_box_rewards} id={multi_box_id} "
+        f"coin={coin_after_single_box}->{coin_after_multi_box} push={multi_box_coin_push} "
+        f"bag={bag_after_multi_box.get(BOX_COIN_1000, 0)} deletes={multi_box_deletes}")
+
+    equip_box_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "box equip",
+                                BOX_EQUIP_STAR1, 2)
+    mail_draw(client, equip_box_mail)
+    bag_before_equip_box = dict(bag_items(client))
+    client.pushes.clear()
+    ebox_status, ebox_rewards, ebox_id = box_item_multi(client, BOX_EQUIP_STAR1, 2)
+    ebox_item_pushes = item_pushes(client)
+    ebox_deletes = item_deletes(client)
+    bag_after_equip_box = dict(bag_items(client))
+    failures += not step(
+        "cs_box_item_multi on a 1星装备箱 pays two Type 50..55 1★ items and pushes them",
+        ebox_status == 1 and ebox_id == BOX_EQUIP_STAR1
+        and sum(count for _, _, count in ebox_rewards) == 2
+        and all(wire_type == 6 and item_meta.get(item_id) is not None
+                and item_meta[item_id][0] in range(50, 56)
+                and item_meta[item_id][1] == 1
+                for wire_type, item_id, _ in ebox_rewards)
+        and all(bag_after_equip_box.get(item_id, 0)
+                == bag_before_equip_box.get(item_id, 0) + count
+                for _, item_id, count in ebox_rewards)
+        and bag_after_equip_box.get(BOX_EQUIP_STAR1, 0) == 0
+        and {item_id for _, _, item_id, _ in ebox_item_pushes}
+        == {item_id for _, item_id, _ in ebox_rewards}
+        and not ebox_deletes,
+        f"status={ebox_status} rewards={ebox_rewards} id={ebox_id} "
+        f"pushes={ebox_item_pushes} deletes={ebox_deletes} "
+        f"bag={bag_before_equip_box} -> {bag_after_equip_box}")
+
+    egg_box_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "box spirit egg",
+                              BOX_SPIRIT_EGG_7, 2)
+    mail_draw(client, egg_box_mail)
+    client.pushes.clear()
+    egg_status, egg_rewards, egg_box_id = box_item_multi(client, BOX_SPIRIT_EGG_7, 2)
+    egg_ger_adds = ger_adds(client)
+    egg_deletes = item_deletes(client)
+    bag_after_egg_box = dict(bag_items(client))
+    egg_expanded = [type_id for _, type_id, count in egg_rewards for _ in range(count)]
+    failures += not step(
+        "cs_box_item_multi on a 7星精灵蛋 pays two non-light 7★ spirits and pushes them",
+        egg_status == 1 and egg_box_id == BOX_SPIRIT_EGG_7
+        and sum(count for _, _, count in egg_rewards) == 2
+        and all(wire_type == 7
+                and general_meta.get(type_id, (0, 1))[1] == 0
+                and general_meta.get(type_id, (0, 0))[0] == 7
+                for wire_type, type_id, _ in egg_rewards)
+        and bag_after_egg_box.get(BOX_SPIRIT_EGG_7, 0) == 0
+        and len(egg_ger_adds) == 2
+        and sorted(g["type_id"] for g in egg_ger_adds) == sorted(egg_expanded)
+        and not egg_deletes,
+        f"status={egg_status} rewards={egg_rewards} id={egg_box_id} "
+        f"gers={[(g['ger_id'], g['type_id'], g['star']) for g in egg_ger_adds]} "
+        f"deletes={egg_deletes} bag={bag_after_egg_box.get(BOX_SPIRIT_EGG_7, 0)}")
 
     helpers.close()
     client.close()

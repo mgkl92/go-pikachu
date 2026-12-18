@@ -286,8 +286,21 @@
 > 这些功能协议/服务端可先做并用 `vertical_slice`/`persistence_check` 验；
 > 但首次接入原面板、首次出现新协议帧/新模板 ID 时必须上 arm64 一次。
 
-- [ ] **B1 扭蛋剩余三条**：`cs_box_item 0x2EE1`、`cs_box_item_multi 0x2EED`、
-  `cs_box_shopboxdtl 0x2EF4`（宝箱详情/开箱/奖池展示）。
+- [x] **B1 扭蛋剩余三条**（`cs_box_item 0x2EE1`、`cs_box_item_multi 0x2EED`、
+  `cs_box_shopboxdtl 0x2EF4`；2026-12-18 协议/持久化断言 + arm64 真机原面板验收通过，schema 仍 v37）
+  - 协议：`0x2EE2` / `0x2EEE` = `u8 status, u16 n, n×{u8 wire_type, u32 value}, u16 itemId`
+    （status 1 成功 / 2 拒绝仅 1 字节；`wire_type` 1 金币 / 6 装备道具 / 7 精灵）；
+    `0x2EF5` = 9 × u32（三张卡×三档 `LocalDayEnd(now)` 日刷新时间）。
+  - 奖励模型：`xml/item` Type 24 无概率列，服务端按 id 家族自建确定性池
+    （21510 金币×1000；11..17 同星 Type 50..55；21..26 同星非闪光精灵；70..76 Type 94/95；
+    134..137 Type 95；158..161 Type 94；其他 `100*star` 金币），多开合并同类行并 pre-push
+    道具/新精灵/货币，礼盒库存由客户端用尾部 itemId 自删（不推 0x297b/0x2976）。
+  - 真机证据：背包 `(282,2119)` 礼盒页开 84×1（`0x2ee1 in=2B -> out=10B`，金币 +500）
+    与 81×2 一键开（`0x2eed in=6B -> out=10B`，金币 +1000，库存 2→0）；登录 `0x2ef4 in=0B ->
+    out=36B`，`tools/frida_shopdtl_state.py` 读出 3×3 个 `1797609600`；主城扭蛋面板回归正常；
+    截图 `artifacts/b1_bag_box_20261218.png`、`b1_box_single_popup_20261218.png`、
+    `b1_box_multi_popup_20261218.png`、`b1_egg_panel_20261218.png`；基线 **vs 293 ×2 / pc 194**，
+    规格 `M27_GACHA.md` §2.6/§2.7/§4.4/§6。
 - [ ] **B2 活动中心 / 日常系统**：`0x4971 cs_idolking_info`、
   `0x5A45 cs_gerPark_time`、`0x2E7D cs_activity_get_list`、
   `0x2EA9 cs_activity_sign_emperor_info`、`0x2649 cs_questionnaire_info`，

@@ -1533,6 +1533,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBoxFreeInfo: OnBoxFreeInfo(session, in, out); break;
     case kCmdBoxFreeOpen: OnBoxFreeOpen(session, in, out); break;
     case kCmdBoxShop: OnBoxShop(session, in, out); break;
+    case kCmdBoxItem: OnBoxItem(session, in, out); break;
+    case kCmdBoxItemMulti: OnBoxItemMulti(session, in, out); break;
+    case kCmdBoxShopBoxDtl: OnBoxShopBoxDtl(session, in, out); break;
     case kCmdDSignInfo: OnDSignInfo(session, in, out); break;
     case kCmdDSignSign: OnDSignSign(session, in, out); break;
     case kCmdDSignReSign: OnDSignReSign(session, in, out); break;
@@ -5068,6 +5071,142 @@ BoxReward MakeBoxReward(const Catalog& catalog, int layer, bool premium,
   return reward;
 }
 
+// ---- 礼盒开箱 (M27 slice 2) ------------------------------------------------
+// Type 24 rows in xml/item are the shipped gift boxes (459 rows). This server
+// recognizes the fixed 金币*1000 box (21510) plus the named star-banded family
+// pools; any other Type 24 row pays 100*star 金币. The client only consumes
+// the reply rows, so this deterministic model can be replaced later without
+// changing the protocol.
+
+BoxReward MakeCoinBoxReward(uint32_t amount) {
+  BoxReward reward;
+  reward.wire_type = 1;  // hard-coded by sc_box_item as 金币 (item 20007)
+  reward.wire_value = amount;
+  reward.type_id = kGoldItemId;
+  reward.count = amount;
+  return reward;
+}
+
+BoxReward MakeItemBoxReward(const Catalog& catalog, uint32_t item_id) {
+  BoxReward reward;
+  const ItemProto* item = catalog.FindItem(item_id);
+  reward.wire_type = 6;
+  reward.type_id = item_id;
+  reward.star = item == nullptr ? 0 : item->star;
+  reward.count = 1;
+  reward.wire_value = (item_id << 16) | 1u;
+  return reward;
+}
+
+BoxReward MakeSpiritBoxReward(const Catalog& catalog, uint32_t type_id) {
+  BoxReward reward;
+  const auto it = catalog.gers().find(type_id);
+  reward.spirit = true;
+  reward.wire_type = 7;
+  reward.type_id = type_id;
+  reward.star = it == catalog.gers().end() ? 0 : it->second.star;
+  reward.count = 1;
+  reward.wire_value = (type_id << 16) | 1u;
+  return reward;
+}
+
+bool PickBoxItem(const Catalog& catalog, std::initializer_list<uint16_t> types,
+                 uint8_t star, std::mt19937_64& rng, uint32_t* chosen) {
+  std::vector<uint32_t> pool;
+  for (bool exact : {true, false}) {
+    for (uint16_t type : types) {
+      for (uint32_t id : catalog.ItemsOfType(type)) {
+        const ItemProto* item = catalog.FindItem(id);
+        if (item == nullptr || item->id == 0 || item->id > 0xFFFF) continue;
+        if (exact && star != 0 && item->star != star) continue;
+        pool.push_back(id);
+      }
+    }
+    if (!pool.empty()) break;
+    pool.clear();
+  }
+  if (pool.empty()) return false;
+  std::sort(pool.begin(), pool.end());
+  pool.erase(std::unique(pool.begin(), pool.end()), pool.end());
+  *chosen = pool[rng() % pool.size()];
+  return true;
+}
+
+bool PickBoxSpirit(const Catalog& catalog, uint8_t star, std::mt19937_64& rng,
+                   uint32_t* chosen) {
+  std::vector<uint32_t> pool;
+  for (bool exact : {true, false}) {
+    for (const auto& [id, proto] : catalog.gers()) {
+      if (proto.is_light || proto.type_id == 0 || proto.type_id > 0xFFFF) continue;
+      if (exact && star != 0 && proto.star != star) continue;
+      pool.push_back(id);
+    }
+    if (!pool.empty()) break;
+    pool.clear();
+  }
+  if (pool.empty()) return false;
+  std::sort(pool.begin(), pool.end());
+  pool.erase(std::unique(pool.begin(), pool.end()), pool.end());
+  *chosen = pool[rng() % pool.size()];
+  return true;
+}
+
+BoxReward MakeBoxItemReward(const Catalog& catalog, const ItemProto& box,
+                            std::mt19937_64& rng) {
+  const uint32_t id = box.id;
+  uint32_t chosen = 0;
+  if (id == kBoxCoin1000Id) return MakeCoinBoxReward(kBoxCoin1000Amount);
+  if (id >= 11 && id <= 17) {
+    if (PickBoxItem(catalog, {50, 51, 52, 53, 54, 55}, box.star, rng, &chosen)) {
+      return MakeItemBoxReward(catalog, chosen);
+    }
+  } else if (id >= 21 && id <= 26) {
+    if (PickBoxSpirit(catalog, box.star, rng, &chosen)) {
+      return MakeSpiritBoxReward(catalog, chosen);
+    }
+  } else if (id >= 70 && id <= 76) {
+    if (PickBoxItem(catalog, {94, 95}, box.star, rng, &chosen)) {
+      return MakeItemBoxReward(catalog, chosen);
+    }
+  } else if (id >= 134 && id <= 137) {
+    if (PickBoxItem(catalog, {95}, box.star, rng, &chosen)) {
+      return MakeItemBoxReward(catalog, chosen);
+    }
+  } else if (id >= 158 && id <= 161) {
+    if (PickBoxItem(catalog, {94}, box.star, rng, &chosen)) {
+      return MakeItemBoxReward(catalog, chosen);
+    }
+  }
+  return MakeCoinBoxReward(100u * std::max<uint32_t>(box.star, 1));
+}
+
+// Merge equal reward rows (same wire type, item/spirit id and star) so a
+// multi-open returns one u16-counted row per distinct reward, capped like
+// WriteRewardValue for the packed types. `count` is the total number of
+// rewards (for spirit rows too: ApplyBoxRewards spawns count Gers).
+void AppendBoxReward(std::vector<BoxReward>* rewards, BoxReward row) {
+  for (BoxReward& existing : *rewards) {
+    if (existing.wire_type != row.wire_type || existing.type_id != row.type_id ||
+        existing.spirit != row.spirit || existing.star != row.star) {
+      continue;
+    }
+    existing.count += row.count;
+    if (existing.wire_type >= 6) {
+      existing.wire_value = (existing.type_id << 16) |
+                            std::min<uint32_t>(existing.count, 0xFFFFu);
+    } else {
+      existing.wire_value = existing.count;
+    }
+    return;
+  }
+  if (row.wire_type >= 6) {
+    row.wire_value = (row.type_id << 16) | std::min<uint32_t>(row.count, 0xFFFFu);
+  } else {
+    row.wire_value = row.count;
+  }
+  rewards->push_back(row);
+}
+
 void WriteBoxRewardRow(SerBuffer* out, const BoxReward& reward) {
   out->WriteU8(reward.wire_type);
   out->WriteU32(reward.wire_value);
@@ -5082,11 +5221,13 @@ GrantedRewards ApplyBoxRewards(Role* role, const std::vector<BoxReward>& rewards
   std::vector<size_t> new_ger_indices;
   for (const BoxReward& reward : rewards) {
     if (reward.spirit) {
-      Ger ger;
-      ger.type_id = reward.type_id;
-      ger.star = reward.star;
-      role->gers.push_back(ger);
-      new_ger_indices.push_back(role->gers.size() - 1);
+      for (uint32_t i = 0; i < reward.count; ++i) {
+        Ger ger;
+        ger.type_id = reward.type_id;
+        ger.star = reward.star;
+        role->gers.push_back(ger);
+        new_ger_indices.push_back(role->gers.size() - 1);
+      }
     } else {
       item_entries->push_back(RewardEntry{1, reward.type_id, reward.count});
     }
@@ -5297,6 +5438,97 @@ void World::OnBoxShop(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->diamond),
               static_cast<unsigned>(rewards.front().wire_type),
               static_cast<unsigned>(rewards.front().type_id));
+}
+
+void World::OpenBoxItems(SessionState* session, SerBuffer* out,
+                         uint32_t item_id, uint32_t count) {
+  Role* role = RoleOf(session);
+  if (role == nullptr || item_id == 0 || item_id > 0xFFFF || count == 0 ||
+      count > kBoxItemOpenMax) {
+    out->WriteU8(kBoxItemRefused);
+    return;
+  }
+  const ItemProto* box = catalog_->FindItem(item_id);
+  if (box == nullptr || box->type != kBoxItemType) {
+    out->WriteU8(kBoxItemRefused);
+    return;
+  }
+  const ItemStack* stack = role->FindItem(item_id);
+  if (stack == nullptr || stack->count < count) {
+    out->WriteU8(kBoxItemRefused);
+    return;
+  }
+  const uint32_t before = stack->count;
+  if (!role->ConsumeItem(item_id, count)) {
+    out->WriteU8(kBoxItemRefused);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) * 0x9e3779b97f4a7c15ULL) ^
+                        (static_cast<uint64_t>(today) << 32) ^
+                        (static_cast<uint64_t>(item_id) << 8) ^
+                        static_cast<uint64_t>(before);
+  std::mt19937_64 rng(seed);
+  std::vector<BoxReward> rewards;
+  rewards.reserve(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    AppendBoxReward(&rewards, MakeBoxItemReward(*catalog_, *box, rng));
+  }
+  std::vector<RewardEntry> item_entries;
+  const GrantedRewards granted = ApplyBoxRewards(role, rewards, &item_entries);
+  repository_->SaveRole(*role);
+  out->WriteU8(kBoxItemOk);
+  out->WriteU16(static_cast<uint16_t>(rewards.size()));
+  for (const BoxReward& reward : rewards) WriteBoxRewardRow(out, reward);
+  out->WriteU16(static_cast<uint16_t>(item_id));
+  // sc_box_item / sc_box_item_multi call ItemManager::removeItemByTypeID with
+  // the trailing itemId themselves, so the consumed box stack must NOT also be
+  // pushed as 0x297b/0x2976 (that would remove the same box twice).
+  PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+  PushGersNew(session, *role, granted.new_ger_indices, /*pre_push=*/true);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+      granted.medal != 0) {
+    PushCurrency(session, /*pre_push=*/true);
+  }
+  std::printf("[world] box open role=%lld box=%u count=%u left=%u rows=%zu "
+              "reward_type0=%u reward0=%u coin=%lld\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(item_id),
+              static_cast<unsigned>(count), static_cast<unsigned>(before - count),
+              rewards.size(), static_cast<unsigned>(rewards.front().wire_type),
+              static_cast<unsigned>(rewards.front().type_id),
+              static_cast<long long>(role->gold));
+}
+
+void World::OnBoxItem(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint16_t item_id = 0;
+  if (!in->ReadU16(&item_id)) {
+    out->WriteU8(kBoxItemRefused);
+    return;
+  }
+  OpenBoxItems(session, out, item_id, 1);
+}
+
+void World::OnBoxItemMulti(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint16_t item_id = 0;
+  uint32_t count = 0;
+  if (!in->ReadU16(&item_id) || !in->ReadU32(&count)) {
+    out->WriteU8(kBoxItemRefused);
+    return;
+  }
+  OpenBoxItems(session, out, item_id, count);
+}
+
+void World::OnBoxShopBoxDtl(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // sc_box_shopboxdtl @0x12f48dc reads 3 cards x 3 u32 into
+  // PM_CallShopTemple::setShopRefreshTime(value, mode). Each value is compared
+  // with SocketClient::getServerTime by PM_NodeCardBoxItem::onResh/timeTime;
+  // the next local midnight is the daily refresh boundary (M27 slice 2).
+  const uint32_t refresh_at =
+      LocalDayEnd(static_cast<int64_t>(std::time(nullptr)));
+  for (int i = 0; i < 9; ++i) out->WriteU32(refresh_at);
 }
 
 void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

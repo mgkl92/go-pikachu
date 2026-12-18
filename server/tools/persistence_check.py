@@ -98,6 +98,11 @@ What the check owns:
      survive a SIGKILL; the spirits they pay are persisted in `ger`, and a paid
      训练师装备 item pull consumes its 能量陀螺 and keeps the rewarded equipment
      stack across the restart.
+  27. 礼盒开箱 (phase 48, schema unchanged): cs_box_item (0x2EE1) and
+     cs_box_item_multi (0x2EED) consume Type 24 boxes from role.items and grant
+     金币 / equipment / spirit rewards through the existing role, item and ger
+     rows; cs_box_shopboxdtl (0x2EF4) reports nine daily refresh timestamps.
+     The consumed boxes and all three reward kinds survive a SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -202,11 +207,15 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             read_talk_row,
                             CMD_BOX_SHOP, CMD_BOX_SHOP_INFO, CMD_BOX_GET_COUNT,
                             CMD_BOX_FREE_INFO, CMD_BOX_FREE_OPEN,
+                            CMD_BOX_ITEM, CMD_BOX_ITEM_MULTI, CMD_BOX_SHOPBOXDETAIL,
                             BOX_SPIRIT, BOX_SPIRIT_EQUIP, BOX_TRAINER_EQUIP,
                             BOX_ITEM_SPIRIT, BOX_ITEM_SPIRIT_EQUIP,
-                            BOX_ITEM_TRAINER_EQUIP,
+                            BOX_ITEM_TRAINER_EQUIP, BOX_COIN_1000,
+                            BOX_EQUIP_STAR1, BOX_SPIRIT_EGG_7,
                             box_shop_info, box_get_count, box_free_info,
-                            box_free_open, box_shop)
+                            box_free_open, box_shop, box_item, box_item_multi,
+                            box_shopboxdetail, local_day_end, box_item_meta,
+                            box_general_meta)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -4601,6 +4610,86 @@ def main() -> int:
             f"{bag_after_paid2.get(paid_item, 0)} kept={bag_kept.get(paid_item, 0)} "
             f"item2={paid2_item}:{bag_after_paid2.get(paid2_item, 0)} "
             f"kept={bag_kept.get(paid2_item, 0)}")
+
+        # phase 48: 礼盒开箱 (0x2EE1/0x2EED) and cs_box_shopboxdtl (0x2EF4).
+        client = login(args.port, account)
+        day_end = local_day_end()
+        dtl = box_shopboxdetail(client)
+        coin_box_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "box coin",
+                                   BOX_COIN_1000, 3)
+        mail_draw(client, coin_box_mail)
+        equip_box_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "box equip",
+                                    BOX_EQUIP_STAR1, 1)
+        mail_draw(client, equip_box_mail)
+        egg_box_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "box spirit egg",
+                                  BOX_SPIRIT_EGG_7, 2)
+        mail_draw(client, egg_box_mail)
+        bag_before_boxes = dict(bag_items(client))
+        coin_before_boxes = role_snapshot(client)["coin"]
+        gers_before_boxes = login_summary(client, account)["gers"]
+        single_status, single_rewards, single_box = box_item(client, BOX_COIN_1000)
+        multi_status, multi_rewards, multi_box = box_item_multi(client, BOX_COIN_1000, 2)
+        equip_status, equip_rewards, equip_box = box_item(client, BOX_EQUIP_STAR1)
+        egg_status, egg_rewards, egg_box = box_item_multi(client, BOX_SPIRIT_EGG_7, 2)
+        bag_after_boxes = dict(bag_items(client))
+        coin_after_boxes = role_snapshot(client)["coin"]
+        item_meta = box_item_meta()
+        general_meta = box_general_meta()
+        equip_item = equip_rewards[0][1] if len(equip_rewards) == 1 else 0
+        equip_count = sum(count for _, _, count in equip_rewards)
+        egg_count = sum(count for _, _, count in egg_rewards)
+        client.close()
+        failures += not step(
+            "box opening pays coin/equipment/spirit pools and shopboxdtl carries daily refresh times",
+            len(dtl) == 9 and all(abs(v - day_end) <= 2 for v in dtl)
+            and single_status == 1 and single_rewards == [(1, 0, 1000)]
+            and single_box == BOX_COIN_1000
+            and multi_status == 1 and multi_rewards == [(1, 0, 2000)]
+            and multi_box == BOX_COIN_1000
+            and coin_after_boxes == coin_before_boxes + 3000
+            and equip_status == 1 and equip_box == BOX_EQUIP_STAR1
+            and equip_count == 1 and item_meta.get(equip_item) is not None
+            and item_meta[equip_item][0] in range(50, 56)
+            and item_meta[equip_item][1] == 1
+            and bag_after_boxes.get(equip_item, 0)
+            == bag_before_boxes.get(equip_item, 0) + 1
+            and egg_status == 1 and egg_box == BOX_SPIRIT_EGG_7
+            and egg_count == 2
+            and all(wire_type == 7
+                    and general_meta.get(type_id, (0, 1))[1] == 0
+                    and general_meta.get(type_id, (0, 0))[0] == 7
+                    for wire_type, type_id, _ in egg_rewards)
+            and bag_after_boxes.get(BOX_COIN_1000, 0) == 0
+            and bag_after_boxes.get(BOX_EQUIP_STAR1, 0) == 0
+            and bag_after_boxes.get(BOX_SPIRIT_EGG_7, 0) == 0,
+            f"dtl={dtl} day_end={day_end} single={single_status}/{single_rewards}/{single_box} "
+            f"multi={multi_status}/{multi_rewards}/{multi_box} "
+            f"equip={equip_status}/{equip_rewards}/{equip_box} "
+            f"egg={egg_status}/{egg_rewards}/{egg_box} "
+            f"coin={coin_before_boxes}->{coin_after_boxes} "
+            f"bag={bag_before_boxes}->{bag_after_boxes}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        bag_kept_boxes = dict(bag_items(client))
+        coin_kept_boxes = role_snapshot(client)["coin"]
+        gers_kept_boxes = login_summary(client, account)["gers"]
+        client.close()
+        failures += not step(
+            "opened boxes stay consumed and their rewards survive a SIGKILL",
+            bag_kept_boxes.get(BOX_COIN_1000, 0) == 0
+            and bag_kept_boxes.get(BOX_EQUIP_STAR1, 0) == 0
+            and bag_kept_boxes.get(BOX_SPIRIT_EGG_7, 0) == 0
+            and coin_kept_boxes == coin_after_boxes
+            and bag_kept_boxes.get(equip_item, 0) == bag_after_boxes.get(equip_item, 0)
+            and gers_kept_boxes == gers_before_boxes + 2,
+            f"boxes={bag_kept_boxes.get(BOX_COIN_1000, 0)}/"
+            f"{bag_kept_boxes.get(BOX_EQUIP_STAR1, 0)}/"
+            f"{bag_kept_boxes.get(BOX_SPIRIT_EGG_7, 0)} "
+            f"coin={coin_after_boxes}->{coin_kept_boxes} "
+            f"equip={equip_item}:{bag_after_boxes.get(equip_item, 0)}->"
+            f"{bag_kept_boxes.get(equip_item, 0)} "
+            f"gers={gers_before_boxes}->{gers_kept_boxes}")
 
     finally:
         server.stop()

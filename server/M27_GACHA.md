@@ -4,6 +4,8 @@
 > 点击闭环验收（§6）。主城「扭蛋」入口在 `(428,970)` 打开 `PM_LayerNewEgg`，
 > 精灵球「购买1次」在 `(918,1019)`/原按钮 `(920,1040)`，客户端发出的五条命令均由
 > 服务端真 handler 应答。
+> 2026-12-18 切片 2 落地（`cs_box_item` / `cs_box_item_multi` / `cs_box_shopboxdtl`），
+> 同日完成 arm64 真机原面板/原按钮验收（§6 第 5 条）；schema 仍 v37。
 
 ## 1. 目标与边界
 
@@ -19,12 +21,13 @@
 | `cs_box_free_info` 0x2EEF → 0x2EF0 | 查询 | 八个 u8：三层各自的每日免费已用次数 + 两个上限 |
 | `cs_box_free_open` 0x2EF1 → `sc_box_free_open` 0x2EF2 | 写 | 用一次每日免费抽卡；发奖并落库 |
 | `cs_box_shop` 0x2EE3 → `sc_box_shop` 0x2EE4 | 写 | 付费单抽 / 十连：物品抽扣货币道具，钻石抽扣钻石 |
+| `cs_box_item` 0x2EE1 → `sc_box_item` 0x2EE2 | 写 | 单开一个礼盒（`xml/item` Type 24）并发奖 |
+| `cs_box_item_multi` 0x2EED → `sc_box_item_multi` 0x2EEE | 写 | 一键开 `count` 个礼盒，合并同类奖励行 |
+| `cs_box_shopboxdtl` 0x2EF4 → `sc_box_shopboxdtl` 0x2EF5 | 查询 | 三张宝箱卡各三档奖池的刷新时间（9 × u32） |
 
-**本轮不做**（`TK_ShopBoxTemplete` 目录下仍为桩）：
-
-* `cs_box_item` 0x2EE1 / `cs_box_item_multi` 0x2EED（宝箱详情 / 一键开箱）
-* `cs_box_shopboxdtl` 0x2EF4（转盘/箱子的具体奖池展示）
-* 原版精确概率表：客户端资源里没有可直接读的概率列，见 §4「权重」。
+**仍未实现**（`TK_ShopBoxTemplete` 同族桩）：`cs_box_shop_view 0x2EF6`、
+`cs_box_shop_refresh 0x2EF8`、`cs_box_shop_get 0x2EFA`、`cs_box_free_get 0x2EFC`。
+原版精确概率表：客户端资源里没有可直接读的概率列，见 §4.3「权重」。
 
 ## 2. 线上布局（反编译依据）
 
@@ -99,6 +102,37 @@ count × { u8 type, u32 value }
   * `mode 4` 物品十连（扣 10 个对应货币道具）
 * 状态码：`1` 成功 / `2` 免费次数用完 / `3` 钻石不足 / `4` 箱子或模式非法 /
   `5` 物品货币不足。
+
+### 2.6 开箱回包（`sc_box_item @0x1f67678` / `sc_box_item_multi @0x1f67b9c` 同形）
+
+```
+u8  status            1 = 成功；2 = 拒绝（非法/非礼盒/库存不足）
+-- 仅 status == 1 时继续 --
+u16 n                 奖励行数（同开多箱时同类合并）
+n × { u8 wire_type, u32 value }
+u16 itemId            本次消耗的礼盒 id；客户端据此自己 removeItemByTypeID
+```
+
+`status == 2` 只回 1 字节，不读后续字段。`wire_type` 与 §2.4 同语义：
+`1` = 金币（`value` 直接是金币数，底层记 `kGoldItemId=20007`）、
+`6` = 道具（`value = (itemId << 16) | count`）、
+`7` = 精灵（`value = (gerTypeId << 16) | count`，`ApplyBoxRewards` 生成 `count` 只）。
+
+请求体：`cs_box_item` = `u16 itemId`；`cs_box_item_multi` = `u16 itemId, u32 count`
+（`count` 允 1..100）。非 Type 24、未知礼盒、`count == 0`、超上限或库存不足均只回
+status 2；合法开箱先扣礼盒再发奖，`SaveRole` 落库后才写回包。
+
+### 2.7 `sc_box_shopboxdtl` @0x12f48dc
+
+```
+9 × u32   // 外层 3 张卡，内层 3 档（mode 0/1/2）的刷新时间戳
+```
+
+客户端逐项调 `PM_CallShopTemple::setShopRefreshTime(value, mode)`，写入模板对象
+`+0x44/+0x48/+0x4c`；`PM_NodeCardBoxItem::onResh/timeTime` 把它与
+`SocketClient::getServerTime` 比较决定是否刷新。服务端九项统一发
+`LocalDayEnd(now)`（下一个本地零点 Unix 秒），与每日 24 点刷新语义一致。
+`cs_box_shopboxdtl` 为空包，登录时 `PM_CallShopInterface::onLoadingScene` 自动发。
 
 ## 3. 数据表与目录
 
@@ -182,12 +216,40 @@ PushGersNew`）都在回包前以 pre-push 入队，保证回包触发面板重�
 的三条协议把本服自建概率做成可查询的「概率公示」面板。若日后拿到老服务端配置
 或官方公示文本，再替换权重即可，抽卡协议不变。
 
+### 4.4 礼盒开箱模型（切片 2，自建确定性奖池）
+
+`xml/item` 的 Type 24 有 459 行，但只有 `Name/Star`、没有概率或奖励列；客户端
+`sc_box_item` 只消费回包，因此服务端按礼盒 id 家族映射到同星奖池（可换模型不影响协议）：
+
+| 礼盒 id | 奖励 |
+|---|---|
+| 21510 | 金币 × 1000（`wire_type=1`） |
+| 11..17 | 同星 `Type 50..55` 装备（空则放宽任意星），`wire_type=6` |
+| 21..26 | 同星非 `is_light` 精灵，`wire_type=7` |
+| 70..76 | 同星 `Type 94/95`（钥石/纯晶） |
+| 134..137 | 同星 `Type 95` |
+| 158..161 | 同星 `Type 94` |
+| 其他 Type 24 | 金币 × `100 * max(star, 1)`（五星普通礼盒 = 500 金币） |
+
+* **随机种子**：`role.id * 0x9e3779b97f4a7c15 ^ (today << 32) ^ (item_id << 8) ^
+  开箱前库存`，用 `std::mt19937_64`；同角色同本地日同库存可复现。
+* **多开合并**：`AppendBoxReward` 把 `wire_type/type_id/spirit/star` 相同的奖励行相加，
+  `wire_type >= 6` 时 `count` 打包上限 `0xFFFF`；精灵行在 `ApplyBoxRewards` 按总
+  `count` 逐只生成 `Ger`，金币行 `value` 为总金币。`kBoxItemOpenMax = 100`。
+* **推送顺序**：开箱回包前按 `PushItems`（奖励装备/道具）、`PushGersNew`（新精灵
+  `0x28ea`）、`PushCurrency`（若产金币等货币）做 pre-push，客户端收到回包即见新库存。
+* **不推礼盒删除**：`sc_box_item` / `sc_box_item_multi` 自己用尾部 `u16 itemId` 调
+  `ItemManager::removeItemByTypeID`；服务端不再推 `0x297b/0x2976`，否则会二次删除。
+
 ## 5. 验收
 
-* 基线：`cmake --build` / `--self-test` / `ctest` 全绿；`vertical_slice` **269 条 ×2**
-  同一 db 两账号全绿；`persistence_check` **183 条**全绿（含新增 phase 47）。
-* `vertical_slice` 第 32 节共 13 条断言（本条修复追加 3 条：道具耗空 delete_notify、
-  免费/付费精灵抽 `sc_ger_new_list` 推送）：
+* 基线：`cmake --build` / `--self-test` / `ctest` 全绿；`vertical_slice` **293 条 ×2**
+  同一 db 两账号全绿；`persistence_check` **194 条**全绿（含新增 phase 48）。
+* `vertical_slice` 第 32 节共 19 条断言（切片 1 的 13 条 + 切片 2 追加 6 条：
+  `sc_box_shopboxdtl` 9 个日刷新时间戳、拒绝用例（非礼盒/未知 id/count=0 → status 2
+  且无尾随 id）、`cs_box_item` 金币箱 +1000 币并写 0x277D 推送、库存 6→5 且无
+  礼盒 item 推送/删除、`cs_box_item_multi` 5 箱聚合为单行 5000、1 星装备箱两件
+  Type 50..55 1★ + 推送、7 星精灵蛋两只非闪光 7★ 精灵 + `sc_ger_new_list`）：
   1. `cs_box_shop_info` 三卡顺序/价格 (`24001/24002/24100`, 400/4000)
   2. `cs_box_get_spirit_equip_count` 九个数
   3. `cs_box_free_info` 初始 `[0,0,0,0,0,0,5,1]`
@@ -203,6 +265,11 @@ PushGersNew`）都在回包前以 pre-push 入队，保证回包触发面板重�
   * 两次免费精灵抽让 `ger` 数 +2 跨 SIGKILL；
   * 邮件发放 20039 后付费训练师装备物品抽扣 1 个能量陀螺、奖励装备入包并跨 SIGKILL；
   * 二次付费抽把货币栈从 1 耗到 0 后，`bag` 该栈为 0、重启后仍为 0（旧行不复活）。
+* `persistence_check` phase 48（切片 2 追加 2 条）：
+  * 金币箱（3 个）单开 + 多开 2 个合计 +3000 金币、装备箱 1 件 1★ Type 50..55、
+    精灵蛋 2 只 7★ 非闪光精灵均入包/入列，三箱库存清零，同时 9 项 `0x2EF5` 等于
+    下一个本地零点；
+  * SIGKILL 重启后三礼盒保持 0，金币、装备与精灵数保持，验证开箱落库。
 * 协议级实测记录见 `NEXT_STEP.md` 2026-12-17 扭蛋/宝箱商店条目。
 
 ## 6. 遗留
@@ -224,10 +291,30 @@ PushGersNew`）都在回包前以 pre-push 入队，保证回包触发面板重�
    `box free role=1 id=...`、`[net] session 1 pre-push cmd=0x297b out=10B`、
    `[net] session 1 pre-push cmd=0x28ea out=88B`；DB 终态见 `NEXT_STEP.md` 2026-12-17
    A1 条目。本轮修掉的三个状态同步缺陷见 §4.1。
-2. **剩余命令**：`cs_box_item` 0x2EE1、`cs_box_item_multi` 0x2EED、`cs_box_shopboxdtl`
-   0x2EF4（`TK_ShopBoxTemplete` 下有反编译参考）。
+2. **剩余同族命令**：`cs_box_shop_view 0x2EF6`、`cs_box_shop_refresh 0x2EF8`、
+   `cs_box_shop_get 0x2EFA`、`cs_box_free_get 0x2EFC`（`TK_ShopBoxTemplete` 下有反编译参考）；
+   切片 2 已实现 `0x2EE1/0x2EED/0x2EF4`。
 3. **原版概率**：已复查客户端全部 1033 张表与 APK 资产，无扭蛋概率表；客户端的
    概率公示面板（`PM_RateManager`：`0x5B69/0x5B6C/0x5B70`）也是从服务端收
    `u16 probability` 万分比，故没有官方服/历史抓包/服务端配置时无法还原精确值。
    未来拿到旧配置再替换 `BoxStarForDraw` 权重即可，协议不变。
 4. **入口**：主城扭蛋入口与 `PM_LayerNewEgg` 原面板闭环均已真机确认。
+5. **切片 2 真机验收已完成（2026-12-18，arm64 AVD 原面板/原按钮）**：
+   * 登录即发 `cs_box_shopboxdtl`：日志 `cmd=0x2ef4 in=0B -> out=36B`；只读探针
+     `tools/frida_shopdtl_state.py` 读客户端 `PM_CallShopInterface` 三张卡的
+     `PM_CallShopTemple` 为 3×3 个 `1797609600`（下一个本地零点），证明原解析器消费成功。
+   * 底栏 `背包(282,2119)` → 礼盒页（`artifacts/b1_bag_box_20261218.png`）：
+     现有 63 五星符文盒×2、81 五星一转礼盒×2、84 五星二转礼盒×2。
+   * 点单开 `(885,1790)` 开 84：`[world] box open ... box=84 count=1 left=1 rows=1
+     reward_type0=1 reward0=20007 coin=53175974`、`cmd=0x2ee1 in=2B -> out=10B`、
+     pre-push `0x277d/0x277f/0x27c3`；弹窗金币 ×500，库存 2→1
+     （`artifacts/b1_box_single_popup_20261218.png`）。
+   * 关闭弹窗后点 `(885,1905)` 开 81×2：`[world] box open ... box=81 count=2 left=0
+     rows=1 reward_type0=1 reward0=20007 coin=53176974`、`cmd=0x2eed in=6B -> out=10B`、
+     同样三项 pre-push；弹窗一行金币 ×1.00千，库存 2→0
+     （`artifacts/b1_box_multi_popup_20261218.png`）。
+   * 回归原扭蛋面板：主城 `(428,970)` 打开 `PM_LayerNewEgg`，登录后客户端已发
+     `cmd=0x2ee7 in=0B -> out=59B`、`cmd=0x2eef in=0B -> out=8B`，面板正常显示
+     （`artifacts/b1_egg_panel_20261218.png`）。全程无 SIGSEGV。
+   * DB 终态：`role.gold 53175474 -> 53176974`（+1500 = 500+2×500），`item 84` 2→1、
+     `81` 2→0，`63` 仍为 2；验收前备份 `/tmp/pkq_b1_before.db`。服务端日志 `/tmp/pkq_srv.log`。

@@ -157,6 +157,12 @@ inline constexpr uint16_t kCmdBoxShopInfo = 0x2EE7;
 inline constexpr uint16_t kCmdBoxGetSpiritEquipCount = 0x2EEB;
 inline constexpr uint16_t kCmdBoxFreeInfo = 0x2EEF;
 inline constexpr uint16_t kCmdBoxFreeOpen = 0x2EF1;
+// 礼盒开箱 / 奖池刷新时间 (M27 slice 2): cs_box_item 0x2EE1 {u16 itemId}
+// -> 0x2EE2, cs_box_item_multi 0x2EED {u16 itemId, u32 count} -> 0x2EEE,
+// cs_box_shopboxdtl 0x2EF4 (empty) -> 0x2EF5 (9 x u32 refresh timestamps).
+inline constexpr uint16_t kCmdBoxItem = 0x2EE1;
+inline constexpr uint16_t kCmdBoxItemMulti = 0x2EED;
+inline constexpr uint16_t kCmdBoxShopBoxDtl = 0x2EF4;
 // Tutorial state (M12 slice). TK_TutorialManager keeps three commands:
 //   cs_role_get_guide_state (0x27A9, empty; @0x1e8566c) is answered with
 //     0x27AA = one u16 (TK_TutorialManager::sc_role_get_guide_state @0x1e89a38
@@ -1117,6 +1123,17 @@ inline constexpr uint32_t kBoxTrainerEquipId = 24100;
 inline constexpr uint32_t kBoxSpiritItemId = 20001;
 inline constexpr uint32_t kBoxSpiritEquipItemId = 20002;
 inline constexpr uint32_t kBoxTrainerEquipItemId = 20039;
+// 礼盒 (xml/item Type 24) opened by cs_box_item / cs_box_item_multi. Rewards
+// are the server's deterministic model (M27_GACHA.md slice 2): 21510 pays
+// 金币*1000, equipment boxes 11..17 / trainer 70..76 / Z纯晶 134..137 /
+// 钥石 158..161 draw matching-star items, spirit eggs 21..26 draw matching-star
+// non-light spirits, and every other Type 24 row pays 100*star 金币.
+inline constexpr uint16_t kBoxItemType = 24;
+inline constexpr uint32_t kBoxCoin1000Id = 21510;
+inline constexpr uint32_t kBoxCoin1000Amount = 1000;
+inline constexpr uint32_t kBoxItemOpenMax = 100;
+inline constexpr uint8_t kBoxItemOk = 1;
+inline constexpr uint8_t kBoxItemRefused = 2;
 // `xml/task` type 2 = 每日任务. Their claims carry the local day they were paid
 // on (schema v23) and read as unclaimed once that day is over; every other type
 // is a one-off. Nothing else resets, because the other daily conditions are
@@ -1881,6 +1898,11 @@ class World {
   void OnBoxGetSpiritEquipCount(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBoxFreeInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBoxFreeOpen(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxItem(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxItemMulti(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OpenBoxItems(SessionState* session, SerBuffer* out, uint32_t item_id,
+                    uint32_t count);
+  void OnBoxShopBoxDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 新签到: 0x4206 draws the current month from the local date + the persisted
   // daily_sign rows, 0x4208 pays today's xml/sign rewards once.
   void OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
