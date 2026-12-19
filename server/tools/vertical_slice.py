@@ -613,6 +613,23 @@ CMD_KAROS_UNREQUEST = 0x39FF
 KAROS_BATTLES_PER_DAY = 3
 KAROS_BUY_MAX = 3
 KAROS_PLANE_LEVEL = 1
+# 飞机升阶/技能 (B4): 0x39d3 -> 0x39d4 u8 status (0 = success); 0x3a08 ->
+# 0x3a09 u8 status (0 = success, then u8 pos + u32 useTime).
+CMD_KAROS_PLANE_UPLEVEL = 0x39D3
+CMD_KAROS_USE_PLANE_SKILL = 0x3A08
+KAROS_UPLEVEL_OK = 0
+KAROS_UPLEVEL_NO_RES = 2
+KAROS_SKILL_OK = 0
+KAROS_SKILL_INVALID = 2
+KAROS_SKILL_PASSIVE = 3
+KAROS_SKILL_COOLDOWN = 4
+KAROS_SKILL_ITEM_HIDE_LV1 = 23101
+KAROS_SKILL_ITEM_SHIELD_LV1 = 23102
+KAROS_SKILL_ITEM_TIME_LV1 = 23106
+KAROS_UPGRADE_1_GOLD = 5000000
+KAROS_UPGRADE_1_DIAMOND = 1000
+KAROS_AIRCRAFT_ID_2 = 2
+KAROS_AIRCRAFT_SPEED_2 = 78
 KAROS_SIGN_OK = 0
 KAROS_SIGN_ALREADY = 5
 KAROS_ATTACK_WIN = 1
@@ -872,6 +889,19 @@ def read_karos_update(payload: bytes) -> dict:
         mines.append(row)
     return {"players": players, "mines": mines,
             "done": r.pos == len(r.data)}
+
+
+def read_karos_skill_row(r: "Reader") -> dict:
+    """PM_Carlos_BaseSkill::update @0x140cc98: 9 bytes."""
+    return {"pos": r.u8(), "skill_id": r.u16(), "use_time": r.u32(),
+            "cd": r.u16()}
+
+
+def read_karos_self(r: "Reader") -> tuple[dict, list[dict]]:
+    """sc_carlos_self @0x140b8ac: one PM_Carlos_Player row + u16 skills."""
+    plane = read_carlos_player_row(r)
+    skills = [read_karos_skill_row(r) for _ in range(r.u16())]
+    return plane, skills
 
 
 def read_carlos_player_row(r: "Reader") -> dict:
@@ -7724,6 +7754,96 @@ def run(port: int, account: str) -> bool:
         f"main={main_q0}->{main_s}->{main_q1} races={races['count']}/"
         f"{races['consumed']} horn={horn1}/{horn2} "
         f"product={rear_product} brood={rear_brood}")
+
+    # B4 飞机升阶/技能 (0x39d3 -> 0x39d4, 0x3a08 -> 0x3a09). The skill rows come
+    # from Type-105 unlock items in the bag and the upgrade cost from the current
+    # megaaircraft template's updateneed.
+    sign_b4 = Reader(client.call(CMD_KAROS_SIGN).payload).u8()
+    for item_id in (KAROS_SKILL_ITEM_HIDE_LV1, KAROS_SKILL_ITEM_SHIELD_LV1,
+                    KAROS_SKILL_ITEM_TIME_LV1):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4 skill",
+                                     item_id, 1))
+    self_b4 = Reader(client.call(CMD_KAROS_SELF).payload)
+    plane_b4, skills_b4 = read_karos_self(self_b4)
+    skill_shape_ok = (
+        plane_b4["fly"] == KAROS_AIRCRAFT_ID
+        and plane_b4["speed"] == KAROS_PLANE_SPEED
+        and [(s["pos"], s["skill_id"], s["use_time"], s["cd"]) for s in skills_b4]
+        == [(1, 1001, 0, 240), (2, 1002, 0, 240), (3, 1006, 0, 0)]
+        and self_b4.pos == len(self_b4.data))
+    use = Reader(client.call(CMD_KAROS_USE_PLANE_SKILL,
+                             struct.pack(">BII", 1, 0, 0)).payload)
+    use_status = use.u8()
+    use_pos = use_time = 0
+    if use_status == KAROS_SKILL_OK:
+        use_pos, use_time = use.u8(), use.u32()
+    use_cd = Reader(client.call(CMD_KAROS_USE_PLANE_SKILL,
+                                struct.pack(">BII", 1, 0, 0)).payload)
+    cd_status = use_cd.u8()
+    passive = Reader(client.call(CMD_KAROS_USE_PLANE_SKILL,
+                                 struct.pack(">BII", 3, 0, 0)).payload)
+    passive_status = passive.u8()
+    invalid = Reader(client.call(CMD_KAROS_USE_PLANE_SKILL,
+                                 struct.pack(">BII", 4, 0, 0)).payload)
+    invalid_status = invalid.u8()
+    self_after_skill = Reader(client.call(CMD_KAROS_SELF).payload)
+    _, skills_after_skill = read_karos_self(self_after_skill)
+    failures += not step(
+        "B4 0x3a08/0x3a09 uses an unlocked slot, sets useTime and refuses "
+        "cooldown/passive/unknown",
+        sign_b4 in (KAROS_SIGN_OK, KAROS_SIGN_ALREADY)
+        and skill_shape_ok
+        and use_status == KAROS_SKILL_OK and use_pos == 1
+        and use.pos == len(use.data)
+        and int(time.time()) <= use_time <= int(time.time()) + 260
+        and cd_status == KAROS_SKILL_COOLDOWN and len(use_cd.data) == 1
+        and passive_status == KAROS_SKILL_PASSIVE and len(passive.data) == 1
+        and invalid_status == KAROS_SKILL_INVALID and len(invalid.data) == 1
+        and skills_after_skill[0]["use_time"] == use_time
+        and skills_after_skill[1]["use_time"] == 0
+        and skills_after_skill[2]["use_time"] == 0,
+        f"sign={sign_b4} plane={plane_b4} skills={skills_b4} "
+        f"use={use_status}/{use_pos}/{use_time} cd={cd_status} "
+        f"passive={passive_status} invalid={invalid_status} "
+        f"after={skills_after_skill}")
+
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4 gold",
+                                 20007, KAROS_UPGRADE_1_GOLD))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4 diamond",
+                                 20008, KAROS_UPGRADE_1_DIAMOND))
+    wallet_before_up = role_snapshot(client)
+    up = Reader(client.call(CMD_KAROS_PLANE_UPLEVEL).payload)
+    up_status = up.u8()
+    info_up = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+    wallet_after_up = role_snapshot(client)
+    self_up = Reader(client.call(CMD_KAROS_SELF).payload)
+    plane_up, skills_up = read_karos_self(self_up)
+    war_up = read_karos_war_info(
+        Reader(client.call(CMD_KAROS_WAR_BASE_INFO).payload))
+    failures += not step(
+        "B4 0x39d3/0x39d4 charges xml/item/megaaircraft updateneed and upgrades "
+        "the plane row",
+        up_status == KAROS_UPLEVEL_OK and up.pos == len(up.data)
+        and info_up["plane"] == KAROS_AIRCRAFT_ID_2
+        and plane_up["fly"] == KAROS_AIRCRAFT_ID_2
+        and plane_up["speed"] == KAROS_AIRCRAFT_SPEED_2
+        and war_up["players"][0]["fly"] == KAROS_AIRCRAFT_ID_2
+        and war_up["players"][0]["speed"] == KAROS_AIRCRAFT_SPEED_2
+        and wallet_after_up["coin"] == wallet_before_up["coin"] - KAROS_UPGRADE_1_GOLD
+        and wallet_after_up["gold"] == wallet_before_up["gold"] - KAROS_UPGRADE_1_DIAMOND
+        and len(skills_up) == 3 and self_up.pos == len(self_up.data),
+        f"status={up_status} info={info_up} before={wallet_before_up} "
+        f"after={wallet_after_up} plane={plane_up} war={war_up['players']} "
+        f"skills={skills_up}")
+
+    poor = login_extra(account + "_b4poor")
+    poor_up = Reader(poor.call(CMD_KAROS_PLANE_UPLEVEL).payload).u8()
+    poor_info = read_karos_info(Reader(poor.call(CMD_KAROS_INFO).payload))
+    poor.close()
+    failures += not step(
+        "B4 0x39d4 refuses an upgrade when the updateneed is unaffordable",
+        poor_up == KAROS_UPLEVEL_NO_RES and poor_info["plane"] == KAROS_PLANE_LEVEL,
+        f"status={poor_up} info={poor_info}")
 
     helpers.close()
     client.close()

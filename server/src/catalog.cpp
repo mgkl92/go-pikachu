@@ -966,6 +966,79 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     for (const KarosMineProto& mine : karos_mines_) karos_mine_index_[mine.id] = mine;
   }
 
+  // `xml/airplane_skill/airplane_skill`: PM_KarosManager::initPlaneSkillXml
+  // reads the 60 skill rows into a map keyed by `id`. The file is otherwise
+  // malformed XML for strict parsers, but every `<skill .../>` tag is complete.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/airplane_skill/airplane_skill");
+    for (const XmlRow& row : ParseXmlRows(text, "skill")) {
+      const uint32_t id = ToU32(row.Get("id"));
+      if (id == 0 || id > 0xFFFF) continue;
+      AirplaneSkillProto skill;
+      skill.id = static_cast<uint16_t>(id);
+      skill.level = static_cast<uint8_t>(ToU32(row.Get("level")));
+      skill.passive = ToU32(row.Get("passive")) != 0;
+      skill.skill_cx = static_cast<uint16_t>(ToU32(row.Get("skillcx")));
+      skill.skill_cd = static_cast<uint16_t>(ToU32(row.Get("skillcd")));
+      if (const std::string* name = row.Get("name")) skill.name = *name;
+      airplane_skills_.push_back(std::move(skill));
+    }
+    std::sort(airplane_skills_.begin(), airplane_skills_.end(),
+              [](const AirplaneSkillProto& a, const AirplaneSkillProto& b) {
+                return a.id < b.id;
+              });
+    for (const AirplaneSkillProto& skill : airplane_skills_) {
+      airplane_skill_index_[skill.id] = skill;
+    }
+  }
+
+  // `xml/item/megaaircraft`: the 55 aircraft templates and their
+  // `<updateneed><item/></updateneed>` cost rows. Nested item tags need the
+  // per-`<aircraft>` block, so split on `<aircraft` before parsing.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/item/megaaircraft");
+    size_t pos = 0;
+    while ((pos = text.find("<aircraft", pos)) != std::string::npos) {
+      const size_t after = pos + 9;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>') {
+        pos = after;
+        continue;
+      }
+      const size_t open_end = text.find('>', pos);
+      if (open_end == std::string::npos) break;
+      const size_t close = text.find("</aircraft>", open_end);
+      const size_t block_end = close == std::string::npos ? text.size() : close + 11;
+      const std::string_view block(text.data() + pos, block_end - pos);
+      pos = block_end;
+      const std::vector<XmlRow> rows = ParseXmlRows(block, "aircraft");
+      if (rows.empty()) continue;
+      const XmlRow& row = rows.front();
+      const uint32_t id = ToU32(row.Get("Id"));
+      if (id == 0 || id > 0xFFFF) continue;
+      MegaAircraftProto craft;
+      craft.id = static_cast<uint16_t>(id);
+      craft.next_id = static_cast<uint16_t>(ToU32(row.Get("nextid")));
+      craft.speed = static_cast<uint16_t>(ToU32(row.Get("speed")));
+      if (const std::string* name = row.Get("Name")) craft.name = *name;
+      for (const XmlRow& item : ParseXmlRows(block, "item")) {
+        MegaAircraftCostProto cost;
+        cost.item_id = ToU32(item.Get("typeid"));
+        cost.num = ToU32(item.Get("num"));
+        cost.limit = static_cast<uint8_t>(ToU32(item.Get("limit")));
+        if (cost.item_id != 0 && cost.num != 0) craft.need.push_back(cost);
+      }
+      mega_aircraft_.push_back(std::move(craft));
+    }
+    std::sort(mega_aircraft_.begin(), mega_aircraft_.end(),
+              [](const MegaAircraftProto& a, const MegaAircraftProto& b) {
+                return a.id < b.id;
+              });
+    for (const MegaAircraftProto& craft : mega_aircraft_) {
+      mega_aircraft_index_[craft.id] = craft;
+    }
+  }
+
   // `xml/buildings_up_level`: the 家园 buildings, each with one `<build_level
   // level="N">` row per level. ParseXmlRows only reads self-closing rows, and
   // these have children, so scan the text instead: split on `<building ` and
@@ -1060,6 +1133,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               intelligence_item_exp_.size());
   std::printf("[catalog] %zu 龙穴 islands (nature 1..20), %zu 龙穴 boxes, %zu 飞机 mines\n",
               dragon_islands_.size(), dragon_boxes_.size(), karos_mines_.size());
+  std::printf("[catalog] %zu 飞机 skills, %zu 飞机 templates\n",
+              airplane_skills_.size(), mega_aircraft_.size());
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
     std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
                 chance->cost_type, chance->prices.size(), chance->prices.front());

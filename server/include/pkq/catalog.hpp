@@ -457,6 +457,39 @@ struct KarosMineProto {
   float y = 0.0f;       // `resy`
 };
 
+// `xml/airplane_skill/airplane_skill`: PM_KarosManager::initPlaneSkillXml loads
+// the 60 skill rows (15 families x levels 1..4) into a map keyed by the row's
+// `id` (1001..4015). `skill_cd` is the cooldown sc_carlos_use_plane_skill
+// counts down; passive skills have passive=1 and skill_cd=0.
+struct AirplaneSkillProto {
+  uint16_t id = 0;       // `id`, e.g. 1001 隐形
+  uint8_t level = 0;     // `level` 1..4
+  bool passive = false;  // `passive` 1 = 被动技能
+  uint16_t skill_cx = 0; // `skillcx`
+  uint16_t skill_cd = 0; // `skillcd`, seconds
+  std::string name;      // `name`, e.g. 隐形
+};
+
+// One `<updateneed><item .../></updateneed>` entry of a megaaircraft row.
+// `limit` is 0 permanent解鎖, 1 timed, 2 consumable. Cost item 20007 is 金币
+// and 20008 is 钻石; every other typeid is a bag item.
+struct MegaAircraftCostProto {
+  uint32_t item_id = 0;  // `typeid`
+  uint32_t num = 0;      // `num`
+  uint8_t limit = 0;     // `limit`
+};
+
+// `xml/item/megaaircraft`: the 55 aircraft templates PM_KarosManager reads into
+// getAirCraftTempleteByID (keyed by `Id`) and walks through `nextid` for the
+// 0x39d3 upgrade. `speed` is what the war row's speed column carries / 10.
+struct MegaAircraftProto {
+  uint16_t id = 0;       // `Id` 1..55
+  uint16_t next_id = 0;  // `nextid`, 0 = no further upgrade
+  uint16_t speed = 0;    // `speed`
+  std::string name;      // `Name`, e.g. 滑翔机
+  std::vector<MegaAircraftCostProto> need;  // updateneed items
+};
+
 // One line of `xml/ger_handbook_flash` (52 rows = 8 系别 x their levels), the
 // 闪光能力 ladder behind cs_gerBook_ability 0x5AB2. `department_id` is
 // `general.enchantType`, i.e. the 系别 a spirit belongs to, and `threshold` is the
@@ -723,6 +756,22 @@ class Catalog {
     const auto it = karos_mine_index_.find(mine_id);
     return it == karos_mine_index_.end() ? nullptr : &it->second;
   }
+  // 飞机技能模板 (xml/airplane_skill/airplane_skill) and 飞机模板
+  // (xml/item/megaaircraft), both keyed by their table id.
+  [[nodiscard]] const std::vector<AirplaneSkillProto>& airplane_skills() const {
+    return airplane_skills_;
+  }
+  [[nodiscard]] const AirplaneSkillProto* FindAirplaneSkill(uint16_t skill_id) const {
+    const auto it = airplane_skill_index_.find(skill_id);
+    return it == airplane_skill_index_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const std::vector<MegaAircraftProto>& mega_aircraft() const {
+    return mega_aircraft_;
+  }
+  [[nodiscard]] const MegaAircraftProto* FindMegaAircraft(uint16_t aircraft_id) const {
+    const auto it = mega_aircraft_index_.find(aircraft_id);
+    return it == mega_aircraft_index_.end() ? nullptr : &it->second;
+  }
 
   // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
   // 0x2900). `FindGerIntelligenceLevel` is 1-based like the table; a missing
@@ -805,6 +854,10 @@ class Catalog {
   std::vector<DragonBoxProto> dragon_boxes_;
   std::vector<KarosMineProto> karos_mines_;
   std::unordered_map<uint8_t, KarosMineProto> karos_mine_index_;
+  std::vector<AirplaneSkillProto> airplane_skills_;
+  std::unordered_map<uint16_t, AirplaneSkillProto> airplane_skill_index_;
+  std::vector<MegaAircraftProto> mega_aircraft_;
+  std::unordered_map<uint16_t, MegaAircraftProto> mega_aircraft_index_;
   std::unordered_map<uint8_t, std::vector<const HandbookFlashRowProto*>>
       flash_rows_by_department_;
   std::unordered_map<uint8_t, std::vector<const HandbookRowProto*>> handbook_rows_by_label_;

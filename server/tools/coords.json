@@ -118,6 +118,26 @@
         ]
       },
       "note_extra": "Verified 2026-12-19: tapping (316,878) selects 头像框 and paints the frame grid; screenshot artifacts/b3_change_head_20261219.png and artifacts/b3_head_frames_20261219.png."
+    },
+    "plane_warehouse_panel": {
+      "note": "Plane warehouse/upgrade panel reached from PM_LayerUnionPlaneSign (open with frida_goto_plane.py --type 0x2c4, then the plane tab/warehouse). Shows 滑翔机/直升机 and 升级.",
+      "taps": {
+        "upgrade_plane": [
+          540,
+          1915
+        ]
+      },
+      "note_extra": "Verified 2026-12-19: tapping (540,1915) hits the 升级 button and sends 0x39d3 -> 0x39d4 (plane 1 -> 2). Screenshot artifacts/b4_plane_upgraded_20261219.png."
+    },
+    "karos_war_panel": {
+      "note": "PM_LayerKarosMain opened after cs_carlos_war_base_info 0x39df (status 1) + 0x39e4 -> 0x39e5; three PM_NodePlaneSkillButton buttons sit vertically on the right.",
+      "taps": {
+        "skill_slot2": [
+          999,
+          1560
+        ]
+      },
+      "note_extra": "Verified 2026-12-19: (999,1560) hits the second PM_NodePlaneSkillButton (skill 1002, 能量护盾) and sends 0x3a08 -> 0x3a09; the button greys out with a 240s countdown. Buttons are visually centered near (999,1450/1590/1730). Screenshot artifacts/b4_skill_used_20261219.png."
     }
   },
   "flow_guild_create": [

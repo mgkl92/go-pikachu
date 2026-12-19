@@ -325,6 +325,10 @@ struct Role {
     uint32_t damage = 0;
     uint8_t mine = 0;
     uint32_t mine_until = 0;
+    // 飞机模板 id (xml/item/megaaircraft, 1..55). PM_KarosManager calls this
+    // planeLevel (+0x1f8) but it is the current aircraft template id, not a
+    // counter; 0x39d3 walks nextid to the next template.
+    uint16_t plane_level = 1;
   };
   KarosState karos;
   bool karos_dirty = false;

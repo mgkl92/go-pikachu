@@ -769,3 +769,89 @@ t+14.1s ('600', '3000')
   五个入口点击后都只有 stub 或空回包。
 - 成员页：点左侧 `成员` 时客户端发的是 `cs_family_impeach_list` 0x344c（弹劾申请），
   没做；`0x3445` 本身已有真实现（28s）。
+
+---
+
+## 13. 切片 7：飞机升级与技能（B4，2026-12-19，schema v40）
+
+§9.6 / §7 留下的最后两条是 `0x39d3 cs_carlos_plane_uplevel` 和
+`0x3a08 cs_carlos_use_plane_skill`。这一刀把升级扣费、Type105 技能行和原面板交互一起落地。
+
+### 13.1 协议定案
+
+- **`0x39d3 → 0x39d4`**：请求空；`sc_carlos_plane_uplevel @0x140b460` 读 `ReadUINT8`，
+  0 = 成功（`PM_LayerPlaneUpdate::onServerMsgRecv` 在成功时 `setPlaneLevel(getNextID())`），
+  1 = 无下一级，2 = 材料不足。升级成本 = 当前 `xml/item/megaaircraft` 模板的
+  `<updateneed>`：`20007` → `role->gold`、`20008` → `role->diamond`、其它 typeid → 背包；
+  成功后 `karos.plane_level = nextid`。`Id1` 滑翔机 → `Id2` 直升机需 5,000,000 金币 +
+  1,000 钻石，`speed` 60→78。
+- **`0x3a08 → 0x3a09`**：`cs_carlos_use_plane_skill @0x1409894` 发 `u8 pos, u32 arg1,
+  u32 arg2`；`sc_carlos_use_plane_skill @0x140998c` 读 `u8 status`，status 0 才继续读
+  `u8 pos + u32 useTime`，`PM_NodePlaneSkillButton` 据此起 `tickTime` 进度圈/倒计时；
+  拒绝只发 1B：1 未报名 / 2 无效槽 / 3 被动 / 4 冷却中。成功写
+  `KarosPlaneState::skill_use_time[pos] = now + cd`；CD 是会话状态（重连清零，单机取舍）。
+- **技能行来源**：`xml/item/item` Type 105 的 60 个道具 `23101..23415`（`月石隐形仪.Lv1`
+  … `空间牢笼.Lv4`）无客户端使用 handler，服务端按背包推导：`level=(id/100)%10`、
+  `family=id%100`（1..15），同族取最高级、按 family 升序、最多 4 槽，
+  `skill_id = level*1000 + family`。`xml/airplane_skill/airplane_skill` 60 行取
+  `skill_cd/passive`；`0x39e5` 行 9B `{u8 pos, u16 skill_id, u32 use_time, u16 cd}` 与
+  `PM_Carlos_BaseSkill::update` 对齐。
+- **联动**：`0x39e5/0x39e0` 的 `fly` 写模板 id（不能 0，否则 `setTemplete` 空指针），
+  `speed` 写 `KarosAircraftSpeed(...) * 10`；`OnKarosMove` 用当前 speed 算飞行时间。
+  `OnKarosInfo.plane` = `plane_level`。
+
+### 13.2 catalog 与 schema v40
+
+- `catalog.hpp/.cpp`：`AirplaneSkillProto` / `MegaAircraftCostProto` / `MegaAircraftProto`；
+  `airplane_skills()` / `FindAirplaneSkill()` / `mega_aircraft()` / `FindMegaAircraft()`；
+  `xml/airplane_skill/airplane_skill` 用 `ParseXmlRows(text,"skill")`，`xml/item/megaaircraft`
+  先按 `<aircraft ...> ... </aircraft>` 切块再解析嵌套 `<updateneed><item .../>`。
+  启动日志 `[catalog] 60 飞机 skills, 55 飞机 templates`。
+- `domain.hpp`：`Role::KarosState::plane_level`（默认 1）。
+- `repository.cpp`：`kSchemaVersion = 40`，v39→v40 用 `PRAGMA table_info(karos)` 幂等检查后
+  `ALTER TABLE karos ADD COLUMN plane_level INTEGER NOT NULL DEFAULT 1`；
+  `LoadKaros` 归一化 ≤0→1，`SaveKaros` 写 `?10`。
+
+### 13.3 服务端实现
+
+`world.hpp/world.cpp` 新增 `0x39D3/0x39D4`、`0x3A08/0x3A09`、`KarosAircraftSpeed`、
+`KarosTravelSeconds(..., speed)`、`KarosSkillRow` / `KarosSkillRows`、
+`OnKarosPlaneUplevel`、`OnKarosUsePlaneSkill`；`WriteCarlosPlayerPart` 写 `craft->id` 与
+`speed*10`；`OnKarosInfo` 写 `plane_level`；`OnKarosSelf` 写真实技能 count + 行；
+`HandleCommand` 加两个 case。成功/拒绝回包形状按 §13.1。
+
+### 13.4 断言
+
+- `tools/vertical_slice.py` B4 三组：`0x3a08` 成功（返回 `u8 0 + u8 pos + u32 useTime`）、
+  冷却 4、被动 3、无效 2（后三者断言只 1B）、`0x39e5` 回显 `use_time`；`0x39d3` 扣
+  5,000,000 金币 + 1,000 钻石并切到 `plane=2 / fly=2 / speed=78`；新账号贫穷拒绝 status 2。
+  总计 **303 ×2**（两个 fresh DB）。
+- `tools/persistence_check.py` `SCHEMA_VERSION=40`，phase 51 在 SIGKILL 前后断言
+  `plane_level=2`、技能行 1001、背包 23101 与钱包不变；另测删掉 `plane_level` 的 v38 库
+  迁移到 v40（`role_flag` 创建、`plane_level` 列默认 1）。总计 **202**。
+- build / `--self-test` / ctest 1/1 全绿。
+
+### 13.5 真机证据（2026-12-19，arm64 AVD 1080×2340）
+
+- 备份 `data/pkq.db` → `/tmp/pkq_b4_before.db`；升级前手塞 `23101/23102/23106` 各 1；
+  重启 12381（pid 53887，日志 `/tmp/pkq_srv.log`，schema 40）；冷启动 `M5 PASS
+  (error get=0)`。
+- 升级：`frida_goto_plane.py --wait 5` 开原 `PM_LayerUnionPlaneSign` → 仓库/升级面板，
+  点 `升级 (540,1915)` → `[world] karos plane uplevel role=1 status=0 plane=2 next=2
+  gold=48236974 diamond=12780`、`cmd=0x39d3 in=0B -> out=1B`；面板变直升机，截图
+  `artifacts/b4_plane_upgrade_before_20261219.png` / `b4_plane_upgraded_20261219.png`。
+- 技能：`frida_karos_send.py --cmd 0x39df` → `inWar=1`、`--cmd 0x39e4` 收 `0x39e5 out=89B`
+  （`plane=2 skills=3`），`PM_LayerKarosMain` 画出三个 `PM_NodePlaneSkillButton`
+  （1001/1002/1006，`等级:1`）。真实按钮中心约 `(999,1450/1590/1730)`；点第二槽
+  `(999,1560)` → `cs_carlos_use_plane_skill` → `[world] karos use plane skill role=1 pos=2
+  args=0/0 status=0 useTime=1797662677`、`cmd=0x3a08 in=9B -> out=6B`，按钮灰化显示 240s
+  倒计时/进度圈；截图 `artifacts/b4_skill_used_20261219.png`。Frida probe 仅观测
+  `ccTouchBegan/itemForTouch/ccTouchEnded/cs_carlos_use_plane_skill`，无伪造回包。
+- DB 终态：schema v40；role1 `gold=48236974/diamond=12780/energy=180/coin_buy_times=2`；
+  `karos.plane_level=2`；道具 23101/23102/23106 各 1；`libgame_fix28.so` md5 未变
+  （`91bfbc53519fe128f5caaf21659719cc`）。
+
+### 13.6 未做
+
+`0x3a06→0x3a07` 选飞机、`0x3a31→0x3a32`、`0x3a33`；`xml/airport_nature` /
+`plane_equip_sign` / `plane_equip_combine` 的装配/外观属性；冷却跨重连持久化。

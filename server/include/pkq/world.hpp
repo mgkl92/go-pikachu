@@ -780,6 +780,14 @@ inline constexpr uint16_t kCmdKarosInfo = 0x39D7;
 inline constexpr uint16_t kScKarosInfo = 0x39D8;
 inline constexpr uint16_t kCmdKarosSign = 0x39D1;
 inline constexpr uint16_t kScKarosSign = 0x39D2;
+// 飞机升级/技能 (B4). Both are request+1 on the wire:
+//   cs_carlos_plane_uplevel 0x39d3 (empty) -> 0x39d4 (u8 status; 0 = success)
+//   cs_carlos_use_plane_skill 0x3a08 (u8 skillPos, u32 arg, u32 arg)
+//     -> 0x3a09 (u8 status; on 0, u8 skillPos + u32 useTime)
+inline constexpr uint16_t kCmdKarosPlaneUplevel = 0x39D3;
+inline constexpr uint16_t kScKarosPlaneUplevel = 0x39D4;
+inline constexpr uint16_t kCmdKarosUsePlaneSkill = 0x3A08;
+inline constexpr uint16_t kScKarosUsePlaneSkill = 0x3A09;
 inline constexpr uint16_t kCmdKarosAttack = 0x39E8;
 inline constexpr uint16_t kScKarosAttack = 0x39E9;
 inline constexpr uint16_t kCmdKarosUnrequest = 0x39FF;
@@ -862,6 +870,23 @@ inline constexpr uint8_t kKarosOwnerFree = 0;
 inline constexpr uint8_t kKarosOwnerMine = 1;
 inline constexpr uint8_t kKarosPlaneSpeed = 60;
 inline constexpr uint8_t kKarosPlaneBlood = 100;
+// 0x39d4: 0 success, nonzero = text 20000393 + status in PM_LayerPlaneUpdate.
+// 0x3a09: 0 success; nonzero statuses select the client's 20000605.. message
+// table. The exact wording of each code is client-side, so these are the
+// server's own stable reason codes.
+inline constexpr uint8_t kKarosUplevelOk = 0;
+inline constexpr uint8_t kKarosUplevelNoNext = 1;
+inline constexpr uint8_t kKarosUplevelNoRes = 2;
+inline constexpr uint8_t kKarosSkillOk = 0;
+inline constexpr uint8_t kKarosSkillNotSigned = 1;
+inline constexpr uint8_t kKarosSkillInvalid = 2;
+inline constexpr uint8_t kKarosSkillPassive = 3;
+inline constexpr uint8_t kKarosSkillCooldown = 4;
+// 9-byte PM_Carlos_BaseSkill row of sc_carlos_self 0x39e5:
+// u8 skillPos, u16 skillID, u32 useTime, u16 skillCDTime.
+inline constexpr size_t kKarosMaxSkillSlots = 4;
+inline constexpr uint32_t kKarosSkillItemMin = 23101;
+inline constexpr uint32_t kKarosSkillItemMax = 23415;
 // PM_Carlos_Player's `type`: 1 = 攻方 (attacker), 2 = 守方. The war layer mirrors
 // the attack/defender sprites when the type is 2 and refreshes a mine's number
 // with attackerNum or defenderNum depending on it, so a single-player session
@@ -947,6 +972,10 @@ struct KarosPlaneState {
   uint8_t at_mine = 0;      // mine we stand on, 0 = none
   uint32_t arrive_at = 0;   // unix seconds; 0 = no flight in progress
   uint32_t arrived_at = 0;  // unix seconds we landed, drives aGas
+  // Skill slot (1..4) -> unix second the skill is next usable (0 = ready).
+  // Session state: a reconnect may clear cooldowns, while skill ownership is
+  // derived from the role's Type-105 unlock items.
+  std::array<uint32_t, kKarosMaxSkillSlots + 1> skill_use_time{};
 };
 // sc_carlos_sign status. 0 is 报名成功 (text 20000429 + setIsSign(1)); 5/6/7 are
 // 20000420/20000421/20000422, the only other three with real text. The reply also
@@ -2136,6 +2165,8 @@ class World {
   void OnKarosUnrequest(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosPlaneUplevel(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosUsePlaneSkill(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosOwnMine(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosMove(SessionState* session, SerBuffer* in, SerBuffer* out);

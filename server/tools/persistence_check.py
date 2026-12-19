@@ -189,7 +189,13 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_KAROS_WAR_BASE_INFO, CMD_KAROS_SELF, CMD_KAROS_BUY,
                             CMD_KAROS_OWN_MINE, KAROS_BUY_PRICES, KAROS_BUY_OK,
                             KAROS_MINE_SPOTS, KAROS_MINE_GAS, KAROS_OWNER_MINE,
-                            KAROS_WIN_NEED_RES,
+                            KAROS_WIN_NEED_RES, KAROS_PLANE_LEVEL,
+                            CMD_KAROS_PLANE_UPLEVEL, CMD_KAROS_USE_PLANE_SKILL,
+                            KAROS_UPLEVEL_OK, KAROS_UPLEVEL_NO_RES,
+                            KAROS_SKILL_ITEM_HIDE_LV1,
+                            KAROS_UPGRADE_1_GOLD, KAROS_UPGRADE_1_DIAMOND,
+                            KAROS_AIRCRAFT_ID_2, KAROS_AIRCRAFT_SPEED_2,
+                            read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
                             KAROS_DEFENDER_POS,
@@ -229,7 +235,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -4830,6 +4836,72 @@ def main() -> int:
             and flag_rows == [(1, 2, 1), (2, 7, 1)],
             f"pkq={restored_pkq} main={restored_main} rows={flag_rows}")
 
+        # phase 51: B4 飞机升阶/技能 (schema v40). 0x39d3 -> 0x39d4 charges the
+        # current template's updateneed and persists `karos.plane_level`; the
+        # 0x39e5 skill rows are rebuilt from the Type-105 bag items. Both survive
+        # SIGKILL, and the upgrade charge is taken only once.
+        client = login(args.port, account)
+        sign_b4 = Reader(client.call(CMD_KAROS_SIGN).payload).u8()
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4 persist skill",
+                                     KAROS_SKILL_ITEM_HIDE_LV1, 1))
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4 persist gold",
+                                     20007, KAROS_UPGRADE_1_GOLD))
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4 persist diamond",
+                                     20008, KAROS_UPGRADE_1_DIAMOND))
+        b4_role_id = role_snapshot(client)["uid"]
+        wallet_b4_before = role_snapshot(client)
+        upgrade_b4 = Reader(client.call(CMD_KAROS_PLANE_UPLEVEL).payload).u8()
+        wallet_b4_after = role_snapshot(client)
+        info_b4 = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+        b4_self = Reader(client.call(CMD_KAROS_SELF).payload)
+        b4_plane, b4_skills = read_karos_self(b4_self)
+        failures += not step(
+            "B4 0x39d3/0x39d4 charges the aircraft ladder and 0x39e5 carries the "
+            "unlocked skill row",
+            sign_b4 in (KAROS_SIGN_OK, KAROS_SIGN_ALREADY)
+            and upgrade_b4 == KAROS_UPLEVEL_OK
+            and info_b4["plane"] == KAROS_AIRCRAFT_ID_2
+            and b4_plane["fly"] == KAROS_AIRCRAFT_ID_2
+            and b4_plane["speed"] == KAROS_AIRCRAFT_SPEED_2
+            and len(b4_skills) == 1
+            and (b4_skills[0]["pos"], b4_skills[0]["skill_id"],
+                 b4_skills[0]["cd"]) == (1, 1001, 240)
+            and wallet_b4_after["coin"]
+            == wallet_b4_before["coin"] - KAROS_UPGRADE_1_GOLD
+            and wallet_b4_after["gold"]
+            == wallet_b4_before["gold"] - KAROS_UPGRADE_1_DIAMOND
+            and b4_self.pos == len(b4_self.data),
+            f"sign={sign_b4} up={upgrade_b4} info={info_b4} plane={b4_plane} "
+            f"skills={b4_skills} wallet={wallet_b4_before}->{wallet_b4_after}")
+        client.close()
+        con = sqlite3.connect(args.db)
+        stored_b4 = con.execute(
+            "SELECT plane_level FROM karos WHERE role_id = ?", (b4_role_id,)).fetchone()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_b4_kept = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+        self_b4_kept = Reader(client.call(CMD_KAROS_SELF).payload)
+        plane_b4_kept, skills_b4_kept = read_karos_self(self_b4_kept)
+        wallet_b4_kept = role_snapshot(client)
+        bag_b4_kept = dict(bag_items(client))
+        client.close()
+        failures += not step(
+            "the plane level and skill unlock survive a SIGKILL",
+            stored_b4 is not None and stored_b4[0] == KAROS_AIRCRAFT_ID_2
+            and info_b4_kept["plane"] == KAROS_AIRCRAFT_ID_2
+            and plane_b4_kept["fly"] == KAROS_AIRCRAFT_ID_2
+            and plane_b4_kept["speed"] == KAROS_AIRCRAFT_SPEED_2
+            and len(skills_b4_kept) == 1
+            and skills_b4_kept[0]["skill_id"] == 1001
+            and bag_b4_kept.get(KAROS_SKILL_ITEM_HIDE_LV1, 0) == 1
+            and wallet_b4_kept["coin"] == wallet_b4_after["coin"]
+            and wallet_b4_kept["gold"] == wallet_b4_after["gold"],
+            f"stored={stored_b4} info={info_b4_kept} plane={plane_b4_kept} "
+            f"skills={skills_b4_kept} bag={bag_b4_kept.get(KAROS_SKILL_ITEM_HIDE_LV1)} "
+            f"wallet={wallet_b4_kept}")
+
         server.stop()
         v38_path = args.db + ".v38"
         if os.path.exists(v38_path):
@@ -4839,6 +4911,7 @@ def main() -> int:
         src.backup(dst)
         src.close()
         dst.execute("DROP TABLE role_flag")
+        dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("PRAGMA user_version = 38")
         dst.commit()
         dst.close()
@@ -4853,15 +4926,20 @@ def main() -> int:
         version38 = con.execute("PRAGMA user_version").fetchone()[0]
         tables38 = {row[0] for row in con.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        karos_columns38 = {row[1] for row in con.execute("PRAGMA table_info(karos)")}
+        karos_planes38 = [row[0] for row in con.execute("SELECT plane_level FROM karos")]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v39, creates role_flag and answers flags 0",
+            "a v38 database migrates to v40, creates role_flag and adds karos plane_level",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
+            and "plane_level" in karos_columns38
+            and all(level == 1 for level in karos_planes38)
             and migrated_pkq == (2, 0) and migrated_main == (7, 0),
             f"version={version38} has_role_flag={'role_flag' in tables38} "
-            f"pkq={migrated_pkq} main={migrated_main}")
+            f"plane_col={'plane_level' in karos_columns38} "
+            f"planes={karos_planes38} pkq={migrated_pkq} main={migrated_main}")
 
     finally:
         server.stop()

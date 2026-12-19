@@ -10,7 +10,21 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-19）**：**ARM64 清单 B3 其余高命中桩已实现并通过 arm64 真机验收（schema v39）**：
+**最新（2026-12-19）**：**ARM64 清单 B4 飞机技能/升级已实现并通过 arm64 真机验收（schema v40）**：
+`0x39D3 → 0x39D4` 按 `xml/item/megaaircraft` 当前模板 `<updateneed>` 扣 `20007` 金币 /
+`20008` 钻石 / 其余背包道具并把 `karos.plane_level` 升到 `nextid`（status 0/1/2）；
+`0x3A08 → 0x3A09` 从 Type 105 道具 `23101..23415` 按族取最高等级生成最多 4 槽技能行
+（`0x39E5` 9B/行），成功回 `u8 pos + u32 useTime` 并进冷却，拒绝 1B（2 无效 / 3 被动 /
+4 冷却 / 1 未报名）；`plane_level` 同时决定 `0x39E5/0x39E0` 的 `fly` 与 `speed`
+（实测 `fly=2 speed=78`）；schema **v40** 增 `karos.plane_level`（v39→v40）。真机：原
+`PM_LayerUnionPlaneSign` → 仓库/升级面板点 `升级 (540,1915)` 发 `0x39d3 -> 0x39d4`
+（滑翔机→直升机，金币 −5,000,000 / 钻石 −1000，`artifacts/b4_plane_upgrade_before_20261219.png`、
+`b4_plane_upgraded_20261219.png`）；`PM_LayerKarosMain` 画出三个 `PM_NodePlaneSkillButton`，
+点第二槽 `(999,1560)` 发 `0x3a08 -> 0x3a09`（status 0，useTime 生效，按钮灰化 + 240s
+倒计时，`artifacts/b4_skill_used_20261219.png`）；无 SIGSEGV。基线 **vs 303 ×2 / pc 202**。
+下一刀 **B5 转生真实规则**。
+
+**上一轮（2026-12-19）**：**ARM64 清单 B3 其余高命中桩已实现并通过 arm64 真机验收（schema v39）**：
 `0x2D51 → 0x2D52` gather 五 kind 单 u32 行（kind1 已拥有精灵 `shape*10000000+gerId`，shape 夹
 1..3 避开 `PM_AbsolvedEntranceWnd::init`/`spSkeleton_create` SIGSEGV；kind2/3 道具 id、kind4 空、
 kind5 `xml/role_head_frame` 1..117）；`0x608E → 0x608F` 查询 + `0x6090 → 0x6091` 设置与
@@ -683,11 +697,21 @@ PreReadString          0x1129074
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，
-B1/B2/B3 已完成，B 区剩余约 4–7 项未实现后必验（约 10–13 个会话）、C 区批 6 总回归
-（约 2 个会话）；总计常规约 **31 个会话**。开工先看清单，纯服务端数值调整不占真机。
-**B3 其余高命中桩已完成**（`0x2D51` gather / `0x608E` pkqBook flag / `0x348B` 淘汰赛 /
-`0x38A8` 喇叭 / `0x4015` maintask flag / `0x41A3` trainerRear，2026-12-19）；
-下一刀 = **B4 飞机技能/升级**（`0x3a08` / `0x39d3`，先补协议断言再上原面板）。
+B1/B2/B3/B4 已完成，B 区剩余约 3–6 项未实现后必验（约 8–11 个会话）、C 区批 6 总回归
+（约 2 个会话）；总计常规约 **28 个会话**。开工先看清单，纯服务端数值调整不占真机。
+**B4 飞机技能/升级已完成**（`0x39d3/0x39d4` 升级扣费 + `0x3a08/0x3a09` 技能冷却，
+2026-12-19）；下一刀 = **B5 转生真实规则**（等级归 1 / 等级上限 +300、角色面板/道馆/
+成长界面同步）。
+
+**2026-12-19 B4 飞机技能/升级已完成**：`xml/item/megaaircraft` 55 个模板与
+`xml/airplane_skill/airplane_skill` 60 个技能进 catalog（`airplane_skills()` /
+`FindAirplaneSkill()` / `mega_aircraft()` / `FindMegaAircraft()`）；`0x39d3` 按当前模板的
+`<updateneed>` 扣 `20007` 金币 / `20008` 钻石 / 其它背包道具并推进 `karos.plane_level`；
+`0x3a08` 用 Type 105 道具 `23101..23415` 推导最多 4 槽技能行并写会话冷却（成功
+`u8 pos + u32 useTime`，拒绝 1B）；`0x39e5` 9B/行、`0x39e0/0x39e5` 的 `fly/speed` 读模板；
+schema v39→v40 `karos.plane_level` + phase 51；`vertical_slice` **303 ×2**、
+`persistence_check` **202**。真机原面板升级 + 技能冷却截图
+`artifacts/b4_plane_*_20261219.png` / `b4_skill_used_20261219.png`；规格 `M24` §13。
 
 **2026-12-19 B3 其余高命中桩已完成**：六组命令全部真 handler 落地，schema **v39** 新表
 `role_flag(role_id,kind,flag_key,flag_value)`（kind 1 `PM_CommonDataManager`、kind 2
@@ -1760,7 +1784,37 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-19 B3 其余高命中桩，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-19 B4 飞机技能/升级，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 新增 `AirplaneSkillProto` /
+`MegaAircraftCostProto` / `MegaAircraftProto` 与 `airplane_skills()` / `FindAirplaneSkill()` /
+`mega_aircraft()` / `FindMegaAircraft()`，解析 `xml/airplane_skill/airplane_skill`（60 行）
+与 `xml/item/megaaircraft`（55 模板，拆 `<aircraft>...</aircraft>` 后读 `<updateneed>`）；
+`include/pkq/domain.hpp` `Role::KarosState` 增 `plane_level`（模板 id，默认 1）；
+`src/repository.cpp` schema **v40**（v39→v40 `ALTER TABLE karos ADD COLUMN plane_level
+INTEGER NOT NULL DEFAULT 1`，`LoadKaros` 归一化 ≤0→1，`SaveKaros` `?10`）；
+`include/pkq/world.hpp` 新增 `kCmdKarosPlaneUplevel 0x39D3` / `kSc 0x39D4`、
+`kCmdKarosUsePlaneSkill 0x3A08` / `kSc 0x3A09`、升级/技能状态码与 Type105 id 范围、
+`KarosPlaneState::skill_use_time[5]`、`OnKarosPlaneUplevel`/`OnKarosUsePlaneSkill` 声明；
+`src/world.cpp` 新增 `KarosAircraftSpeed`、`KarosSkillRow`/`KarosSkillRows`、
+`WriteCarlosPlayerPart` 写真实 `craft->id` 与 `speed*10`、`OnKarosInfo` 写 `plane_level`、
+`OnKarosSelf` 写实际技能 count + 9B 行、`OnKarosPlaneUplevel`、`OnKarosUsePlaneSkill`、
+dispatch 两个 case + `OnKarosMove` 用飞机 speed；`tools/vertical_slice.py` B4 三组断言
+（总 **303** 条）；`tools/persistence_check.py` phase 51 + `SCHEMA_VERSION=40`（总 **202** 条）；
+`tools/coords.json` 实测升级/技能按钮坐标；文档 `ARM64_CHECKLIST.md` / `HANDOFF_NEXT.md` /
+`NEXT_STEP.md` / `PLAN_B.md` / `M7_PERSISTENCE.md` / `M24_GUILD_PLANE.md`；截图
+`artifacts/b4_plane_upgrade_before_20261219.png`、`b4_plane_upgraded_20261219.png`、
+`b4_skill_used_20261219.png`。schema **v40**（`data/pkq.db` 已迁移）。基线复跑 build /
+`--self-test` / ctest 1/1 / `vertical_slice` **303 ×2** / `persistence_check` **202** 全
+`ALL CHECKS PASSED`。`data/pkq.db` 备份 `/tmp/pkq_b4_before.db`；真机验收后 role 1
+`gold=48236974 / diamond=12780`、`karos.plane_level=2`，为验收手动塞入 `item` 23101/23102/23106
+各 1（背包技能道具保留）；12381 运行当前 build（pid 53887，日志 `/tmp/pkq_srv.log`），
+客户端冷启动 `M5 PASS (error get=0)`；`build/libgame_fix28.so` 未动（md5
+`91bfbc53519fe128f5caaf21659719cc`）。日志关键行：`[catalog] 60 飞机 skills, 55 飞机模板`、
+`karos plane uplevel role=1 status=0 plane=2 next=2 gold=48236974 diamond=12780` +
+`cmd=0x39d3 in=0B -> out=1B`、`karos use plane skill role=1 pos=2 args=0/0 status=0
+useTime=...` + `cmd=0x3a08 in=9B -> out=6B`；无 SIGSEGV。
+
+**上一轮（2026-12-19 B3 其余高命中桩，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/domain.hpp` `Role` 增 `common_flags`/`maintask_flags`（unordered_map<u64,u8>
 + dirty）、`include/pkq/repository.hpp` / `src/repository.cpp` schema **v39** `role_flag` 表 +
 v38→v39 `CREATE TABLE IF NOT EXISTS` + `LoadRoleFlags`/`SaveRoleFlags` 并入 `SaveRole` 事务；

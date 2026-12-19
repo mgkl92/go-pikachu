@@ -1638,6 +1638,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdFriendSendAllEnergy: OnFriendSendAllEnergy(session, in, out); break;
     case kCmdFriendGiveAllEnergy: OnFriendGiveAllEnergy(session, in, out); break;
     case kCmdKarosInfo: OnKarosInfo(session, in, out); break;
+    case kCmdKarosPlaneUplevel: OnKarosPlaneUplevel(session, in, out); break;
+    case kCmdKarosUsePlaneSkill: OnKarosUsePlaneSkill(session, in, out); break;
     case kCmdKarosSign: OnKarosSign(session, in, out); break;
     case kCmdKarosAttack: OnKarosAttack(session, in, out); break;
     case kCmdKarosUnrequest: OnKarosUnrequest(session, in, out); break;
@@ -9465,7 +9467,7 @@ void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU16(state.bought >= kKarosBuyMax
                     ? 0
                     : static_cast<uint16_t>(kKarosBuyMax - state.bought));
-  out->WriteU16(kKarosPlaneLevel);
+  out->WriteU16(state.plane_level);
   out->WriteU16(static_cast<uint16_t>(kKarosBuyPrices.size()));
   for (const uint32_t price : kKarosBuyPrices) out->WriteU32(price);
   out->WriteU32(kKarosWinNeedRes);  // 资源 target of the war HUD
@@ -9474,7 +9476,7 @@ void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   std::printf("[world] karos info role=%lld battles=%u buy=%u/%u plane=%u mine=%u "
               "prices=%zu\n",
               static_cast<long long>(role == nullptr ? 0 : role->id),
-              KarosBattlesLeft(state), state.bought, kKarosBuyMax, kKarosPlaneLevel,
+              KarosBattlesLeft(state), state.bought, kKarosBuyMax, state.plane_level,
               state.mine, kKarosBuyPrices.size());
 }
 
@@ -9640,6 +9642,8 @@ void World::OnKarosUnrequest(SessionState* session, SerBuffer* in, SerBuffer* ou
 
 namespace {
 
+uint16_t KarosAircraftSpeed(const Catalog& catalog, const Role& role);
+
 // PM_Carlos_Player::update @0x140c860, one row of the 飞机 battlefield. Both 0x39e0
 // (the other players) and 0x39e5 (my own plane) carry it, so the writer is shared:
 //   u32 roleID, u32 serverID, u16 startX/10, u16 startY/10, u16 endX/10,
@@ -9656,7 +9660,10 @@ void WriteCarlosPlayerPart(SerBuffer* out, const Catalog& catalog, const Role& r
   out->WriteU16(static_cast<uint16_t>(end_x * 10));
   out->WriteU16(static_cast<uint16_t>(end_y * 10));
   // The aircraft template id, not a flight flag (see kKarosAircraftId).
-  out->WriteU8(kKarosAircraftId);
+  const MegaAircraftProto* craft =
+      catalog.FindMegaAircraft(role.karos.plane_level);
+  out->WriteU8(craft == nullptr ? kKarosAircraftId
+                                : static_cast<uint8_t>(craft->id));
   out->WriteU8(kKarosPlayerTypeAttacker);
   out->WriteU8(target_id);
   out->WriteU8(kKarosPlaneBlood);
@@ -9666,7 +9673,7 @@ void WriteCarlosPlayerPart(SerBuffer* out, const Catalog& catalog, const Role& r
   out->WriteU64(0);  // power, high half
   out->WriteU64(FightPowerOf(catalog, role));
   out->WriteU16(role.level);
-  out->WriteU16(static_cast<uint16_t>(kKarosPlaneSpeed * 10));
+  out->WriteU16(static_cast<uint16_t>(KarosAircraftSpeed(catalog, role) * 10));
   out->WriteU16(0);  // attribute table (the u8-keyed map is only ever cleared)
 }
 
@@ -9725,15 +9732,72 @@ const KarosMineSpot* FindKarosSpot(uint8_t targ_id) {
   return nullptr;
 }
 
-// Seconds of flight between two map points at kKarosPlaneSpeed, floored so a hop
-// between neighbouring mines still animates.
+// The current aircraft template's speed, falling back to the 滑翔机 when the
+// table is unavailable (e.g. a partial decode tree in a unit test).
+uint16_t KarosAircraftSpeed(const Catalog& catalog, const Role& role) {
+  if (const MegaAircraftProto* craft =
+          catalog.FindMegaAircraft(role.karos.plane_level);
+      craft != nullptr && craft->speed != 0) {
+    return craft->speed;
+  }
+  return kKarosPlaneSpeed;
+}
+
+// Seconds of flight between two map points at the current aircraft's speed,
+// floored so a hop between neighbouring mines still animates.
 uint32_t KarosTravelSeconds(uint16_t from_x, uint16_t from_y, uint16_t to_x,
-                            uint16_t to_y) {
+                            uint16_t to_y, uint16_t speed) {
   const double dx = static_cast<double>(to_x) - static_cast<double>(from_x);
   const double dy = static_cast<double>(to_y) - static_cast<double>(from_y);
-  const double seconds = std::sqrt(dx * dx + dy * dy) / kKarosPlaneSpeed;
+  const double seconds = std::sqrt(dx * dx + dy * dy) /
+                         static_cast<double>(speed == 0 ? kKarosPlaneSpeed : speed);
   const uint32_t rounded = static_cast<uint32_t>(std::ceil(seconds));
   return std::max(kKarosTravelMinSeconds, rounded);
+}
+
+// One resolved skill row of sc_carlos_self 0x39e5 / sc_carlos_use_plane_skill
+// 0x3a09. Ownership is derived from the Type-105 unlock items in xml/item
+// (23101..23415: level digit * 100 + family suffix); the highest unlocked
+// level of each family wins, families are kept in suffix order and at most
+// four slots are exposed because PM_LayerKarosMain creates four buttons.
+struct KarosSkillRow {
+  uint8_t pos = 0;
+  uint16_t skill_id = 0;
+  uint32_t use_time = 0;
+  uint16_t cd = 0;
+};
+
+std::vector<KarosSkillRow> KarosSkillRows(const Catalog& catalog, const Role& role,
+                                          KarosPlaneState& plane, uint32_t now) {
+  std::array<uint8_t, 16> best_level{};
+  for (const ItemStack& item : role.items) {
+    if (item.count == 0 || item.item_id < kKarosSkillItemMin ||
+        item.item_id > kKarosSkillItemMax) {
+      continue;
+    }
+    const uint32_t level = (item.item_id / 100) % 10;
+    const uint32_t family = item.item_id % 100;
+    if (level < 1 || level > 4 || family < 1 || family > 15) continue;
+    if (level > best_level[family]) {
+      best_level[family] = static_cast<uint8_t>(level);
+    }
+  }
+  std::vector<KarosSkillRow> rows;
+  for (uint32_t family = 1; family <= 15; ++family) {
+    if (best_level[family] == 0) continue;
+    const uint16_t skill_id =
+        static_cast<uint16_t>(best_level[family] * 1000 + family);
+    const AirplaneSkillProto* skill = catalog.FindAirplaneSkill(skill_id);
+    if (skill == nullptr) continue;
+    if (rows.size() >= kKarosMaxSkillSlots) break;
+    const uint8_t pos = static_cast<uint8_t>(rows.size() + 1);
+    if (plane.skill_use_time[pos] != 0 && plane.skill_use_time[pos] <= now) {
+      plane.skill_use_time[pos] = 0;
+    }
+    rows.push_back(KarosSkillRow{pos, skill_id, plane.skill_use_time[pos],
+                                 skill->skill_cd});
+  }
+  return rows;
 }
 
 // Resource this role has collected from `targ_id`, in the same units as
@@ -9951,15 +10015,146 @@ void World::OnKarosSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU16(0);
     return;
   }
-  const KarosPlaneState& plane = KarosPlane(*role);
+  KarosPlaneState& plane = KarosPlane(*role);
   const KarosMineSpot* spot = FindKarosSpot(plane.target);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   WriteCarlosPlayerRow(out, *catalog_, *role, plane.x, plane.y,
                        spot == nullptr ? plane.x : spot->x,
-                       spot == nullptr ? plane.y : spot->y, plane.target,
-                       static_cast<uint32_t>(std::time(nullptr)));
-  out->WriteU16(0);  // skill slots: the panel draws empty buttons, no crash
-  std::printf("[world] karos self role=%lld name=%s level=%u\n",
-              static_cast<long long>(role->id), role->name.c_str(), role->level);
+                       spot == nullptr ? plane.y : spot->y, plane.target, now);
+  const std::vector<KarosSkillRow> skills =
+      KarosSkillRows(*catalog_, *role, plane, now);
+  out->WriteU16(static_cast<uint16_t>(skills.size()));
+  for (const KarosSkillRow& skill : skills) {
+    out->WriteU8(skill.pos);
+    out->WriteU16(skill.skill_id);
+    out->WriteU32(skill.use_time);
+    out->WriteU16(skill.cd);
+  }
+  std::printf("[world] karos self role=%lld name=%s level=%u plane=%u skills=%zu\n",
+              static_cast<long long>(role->id), role->name.c_str(), role->level,
+              role->karos.plane_level, skills.size());
+}
+
+void World::OnKarosPlaneUplevel(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  (void)in;  // cs_carlos_plane_uplevel 0x39d3 has no body.
+  // PM_LayerPlaneUpdate::onServerMsgRecv @0x01861958: 0x39d4 reads one u8;
+  // status 0 plays the rank animation and advances its local planeLevel to
+  // getNextID(), nonzero prints text 20000393 + status. The upgrade cost is the
+  // current template's <updateneed> list; 20007 is 金币 and 20008 is 钻石.
+  Role* role = RoleOf(session);
+  uint8_t status = kKarosUplevelNoNext;
+  uint16_t next_id = 0;
+  if (role != nullptr) {
+    const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+    Role::KarosState& state =
+        role->KarosToday(LocalDay(static_cast<int64_t>(now)));
+    const MegaAircraftProto* current =
+        catalog_->FindMegaAircraft(state.plane_level);
+    const MegaAircraftProto* next =
+        current == nullptr ? nullptr : catalog_->FindMegaAircraft(current->next_id);
+    if (current != nullptr && next != nullptr) {
+      bool affordable = true;
+      for (const MegaAircraftCostProto& cost : current->need) {
+        if (cost.item_id == 20007) {
+          if (role->gold < static_cast<int64_t>(cost.num)) affordable = false;
+        } else if (cost.item_id == 20008) {
+          if (role->diamond < static_cast<int64_t>(cost.num)) affordable = false;
+        } else {
+          const ItemStack* stack = role->FindItem(cost.item_id);
+          if (stack == nullptr || stack->count < cost.num) affordable = false;
+        }
+      }
+      if (!affordable) {
+        status = kKarosUplevelNoRes;
+      } else {
+        for (const MegaAircraftCostProto& cost : current->need) {
+          if (cost.item_id == 20007) {
+            role->gold -= static_cast<int64_t>(cost.num);
+          } else if (cost.item_id == 20008) {
+            role->diamond -= static_cast<int64_t>(cost.num);
+          } else {
+            role->ConsumeItem(cost.item_id, cost.num);
+          }
+        }
+        state.plane_level = next->id;
+        next_id = next->id;
+        role->karos_dirty = true;
+        repository_->SaveRole(*role);
+        status = kKarosUplevelOk;
+        PushCurrency(session);
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (role != nullptr) {
+    std::printf("[world] karos plane uplevel role=%lld status=%u plane=%u "
+                "next=%u gold=%lld diamond=%lld\n",
+                static_cast<long long>(role->id), status,
+                role->karos.plane_level, next_id,
+                static_cast<long long>(role->gold),
+                static_cast<long long>(role->diamond));
+  } else {
+    std::printf("[world] karos plane uplevel role=0 status=%u\n", status);
+  }
+}
+
+void World::OnKarosUsePlaneSkill(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  // cs_carlos_use_plane_skill 0x3a08 = u8 skillPos, u32 arg1, u32 arg2
+  // (PM_NodePlaneSkillButton::ccTouchEnded emits the two u32 values swapped;
+  // neither is needed for this server's cooldown model).
+  // sc_carlos_use_plane_skill 0x3a09 @0x0140998c reads u8 status; only
+  // status 0 is followed by u8 skillPos + u32 useTime, which updates the
+  // manager's PM_Carlos_BaseSkill map. Nonzero selects its 20000605.. texts.
+  uint8_t pos = 0;
+  uint32_t arg1 = 0;
+  uint32_t arg2 = 0;
+  (void)in->ReadU8(&pos);
+  (void)in->ReadU32(&arg1);
+  (void)in->ReadU32(&arg2);
+  Role* role = RoleOf(session);
+  uint8_t status = kKarosSkillNotSigned;
+  uint32_t use_time = 0;
+  if (role != nullptr) {
+    const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+    Role::KarosState& state =
+        role->KarosToday(LocalDay(static_cast<int64_t>(now)));
+    if (state.sign != 0) {
+      KarosPlaneState& plane = KarosPlane(*role);
+      const std::vector<KarosSkillRow> rows =
+          KarosSkillRows(*catalog_, *role, plane, now);
+      const KarosSkillRow* row = nullptr;
+      for (const KarosSkillRow& candidate : rows) {
+        if (candidate.pos == pos) {
+          row = &candidate;
+          break;
+        }
+      }
+      const AirplaneSkillProto* skill =
+          row == nullptr ? nullptr : catalog_->FindAirplaneSkill(row->skill_id);
+      if (row == nullptr || skill == nullptr) {
+        status = kKarosSkillInvalid;
+      } else if (skill->passive || skill->skill_cd == 0) {
+        status = kKarosSkillPassive;
+      } else if (plane.skill_use_time[pos] > now) {
+        status = kKarosSkillCooldown;
+      } else {
+        use_time = now + skill->skill_cd;
+        plane.skill_use_time[pos] = use_time;
+        status = kKarosSkillOk;
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kKarosSkillOk) {
+    out->WriteU8(pos);
+    out->WriteU32(use_time);
+  }
+  std::printf("[world] karos use plane skill role=%lld pos=%u args=%u/%u "
+              "status=%u useTime=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), pos, arg1,
+              arg2, status, use_time);
 }
 
 void World::OnKarosBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -10028,7 +10223,9 @@ void World::OnKarosMove(SessionState* session, SerBuffer* in, SerBuffer* out) {
       plane.arrived_at = 0;
     }
     plane.target = mine_id;
-    plane.arrive_at = now + KarosTravelSeconds(plane.x, plane.y, spot->x, spot->y);
+    plane.arrive_at =
+        now + KarosTravelSeconds(plane.x, plane.y, spot->x, spot->y,
+                                 KarosAircraftSpeed(*catalog_, *role));
     status = kKarosMoveOk;
     PushKarosSelf(session);
     PushKarosUpdate(session);

@@ -39,10 +39,10 @@
 | `task` (v22) | role_id, task_id, status（4 = 已领取）, value | `OnTaskOperate`（只存已领的行）+ `SaveRole` | 阶段 27 |
 | `dragon` (v31) | role_id, day, plane_level, battles_used, bought, box_opened, sign, attack, damage, punish_until | 0x3a0d 报名 / 0x3a21 取消 / 0x3a1f 买次数 / 0x3a18 打岛 / 0x3a1c 开箱 + `DragonToday` 的跨天重置，都走 `SaveRole` 同一事务 | 阶段 39–40 |
 | `dragon_island` (v32) | targ_id, max_hp, now_hp（**全场共享**，没有 role_id） | 打一次岛就 upsert 那一行（`SaveDragonIsland`）；没有行 = 满血 | 阶段 40 |
-| `karos` (v34) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 + `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 |
+| `karos` (v34, **v40**) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until, **plane_level**（镜像 `xml/item/megaaircraft` 模板 id，默认 1） | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 / 0x39d3 升级飞机（扣 `updateneed` 后推进 `plane_level`）+ `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 / 51 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（四十四阶段 180 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51，202 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）
@@ -174,6 +174,13 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 
 ## 迁移记录（最近，2026-12-19）
 
+- **schema v40**：`karos` 新增 `plane_level INTEGER NOT NULL DEFAULT 1`（v39→v40 先看
+  `PRAGMA table_info(karos)` 再 `ALTER TABLE karos ADD COLUMN plane_level ...`，幂等；
+  `LoadKaros` 读回并把 ≤0 归一化为 1，`SaveKaros` 的 INSERT/ON CONFLICT 追加 `?10`）。
+  `persistence_check.py` `SCHEMA_VERSION = 40`，phase 51 断言：0x39d3 升级扣 5,000,000 金币 +
+  1000 钻石后线缆/库中 `plane_level=2`，SIGKILL 重启后 `plane_level=2`、技能行 1001、
+  背包 23101 与钱包保持；另起一份删除 `plane_level`、`user_version=38` 的旧库启动迁移到
+  v40 后 `role_flag` 表存在、`karos.plane_level` 列存在且所有旧行默认 1、位图回答 0。
 - **schema v39**：新增 `role_flag(role_id, kind, flag_key, flag_value, PRIMARY KEY(role_id,kind,flag_key))`
   （v38→v39 `CREATE TABLE IF NOT EXISTS`；kind 1 `PM_CommonDataManager` 宝典/通用位图，kind 2
   `TK_TutorialManager` 主线教程位图；`LoadRoleFlags` 在 `LoadHandbookReads` 后载入，`SaveRoleFlags`

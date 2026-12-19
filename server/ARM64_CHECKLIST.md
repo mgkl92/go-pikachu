@@ -386,7 +386,36 @@
     `TK_TutorialManager` 无独立面板、随开局加载自动请求。以上由协议断言 + 真机实收帧覆盖。
     实测坐标写入 `tools/coords.json`（`main_city.brood/role_info`、`role_info_panel`、
     `change_head_panel`）。
-- [ ] **B4 飞机技能/升级**：`0x3a08` / `0x39d3`，确认飞机页技能与升级交互。
+- [x] **B4 飞机技能/升级**（schema **v40**）：`0x39D3 cs_carlos_plane_uplevel → 0x39D4`
+  （请求 `[]`，回 `u8 status`：0 成功 / 1 无下一级 / 2 材料不足；按 `xml/item/megaaircraft`
+  当前模板的 `<updateneed>` 扣 `20007` 金币 / `20008` 钻石 / 其余背包道具，成功后
+  `karos.plane_level` 走到 `nextid`；客户端在 `0x39d4` 成功后 `setPlaneLevel(getNextID())`）、
+  `0x3A08 cs_carlos_use_plane_skill → 0x3A09`（请求 `u8 pos, u32 arg1, u32 arg2`；成功
+  status 0 回 `u8 pos + u32 useTime`，拒绝只回 1B：2 无效 / 3 被动 / 4 冷却中 / 1 未报名）；
+  技能行按 Type 105 道具 `23101..23415` 推导（`level=(id/100)%10`、`family=id%100`，
+  同族取最高等级、按 family 排序最多 4 槽，`skill_id = level*1000 + family`；`0x39e5`
+  9B/行 `{u8 pos, u16 skill_id, u32 use_time, u16 cd}`），`plane_level` 同时决定
+  `0x39e5/0x39e0` 的 `fly`（模板 id）与 `speed`（`megaaircraft` speed）；
+  新增列 `karos.plane_level`（v39→v40 `ALTER TABLE ... DEFAULT 1`，`LoadKaros`/`SaveKaros`
+  补齐，旧库默认 1）；skill 冷却时间存会话状态 `KarosPlaneState`，重连清零（记录取舍）。
+  - 断言基线：`vertical_slice` B4 3 组（技能成功+冷却/被动/无效、升级扣费/换机、贫穷拒绝）
+    共 **303 ×2**（两个 fresh DB）；`persistence_check` phase 51（升级 + SIGKILL 后
+    `plane_level`/技能行/背包道具/钱包保持）与 v38→v40 迁移（含 `role_flag`/`plane_level`）
+    共 **202**；build / `--self-test` / ctest 1/1 全绿。
+  - 真机证据（arm64 AVD，1080×2340，冷启动 `M5 PASS (error get=0)`，无 SIGSEGV）：
+    `frida_goto_plane.py` 开原 `PM_LayerUnionPlaneSign` → 仓库/升级面板，真机点
+    `升级 (540,1915)` 发 `0x39d3 in=0B -> out=1B`、日志
+    `karos plane uplevel role=1 status=0 plane=2 next=2 gold=48236974 diamond=12780`，
+    原面板滑翔机 → 直升机，截图 `artifacts/b4_plane_upgrade_before_20261219.png`、
+    `b4_plane_upgraded_20261219.png`；`0x39df` + `0x39e4 → 0x39e5` 打开
+    `PM_LayerKarosMain`，三个 `PM_NodePlaneSkillButton` 画出 1001/1002/1006（`等级:1`），
+    点第二个技能 `(999,1560)` 发 `0x3a08 in=9B -> out=6B`、日志
+    `karos use plane skill role=1 pos=2 args=0/0 status=0 useTime=...`，原按钮灰化并出现
+    240s 倒计时与进度圈，截图 `artifacts/b4_skill_used_20261219.png`。实测坐标写入
+    `tools/coords.json`（`plane_warehouse_panel.upgrade_plane`、`karos_war_panel.skill_slot2`）。
+  - 未做（不阻塞本项闭环）：`0x3a06→0x3a07`（选飞机）、`0x3a31→0x3a32`、`0x3a33`
+    三个相邻命令；`xml/airport_nature` / `plane_equip_sign` / `plane_equip_combine`
+    的装配外观与属性未展开（本服无对应表行）。
 - [ ] **B5 转生真实规则**：等级归 1 / 等级上限 +300 等落地后，确认角色面板/道馆/
   成长界面同步，不只是 `role_rank` 加一。
 - [ ] **B6 概率公示面板**（如实现）：`cs_rate_info 0x5B69 → 0x5B6B`、

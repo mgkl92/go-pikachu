@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 39;
+constexpr int kSchemaVersion = 40;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -777,6 +777,29 @@ bool Repository::Migrate() {
       return false;
     }
     version = 39;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v39 -> v40: 飞机模板 id. PM_KarosManager's planeLevel is the current
+  // aircraft template id of xml/item/megaaircraft (1..55), so it is what
+  // 0x39d3 advances and what the war rows carry as `fly`/speed. The v34 karos
+  // table only stored the daily counters and the mine, so add the column here.
+  if (version < 40) {
+    bool has_plane_level = false;
+    {
+      Statement stmt(db_, "PRAGMA table_info(karos)");
+      while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+        const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 1));
+        if (name != nullptr && std::string(name) == "plane_level") {
+          has_plane_level = true;
+          break;
+        }
+      }
+    }
+    if (!has_plane_level &&
+        !Exec("ALTER TABLE karos ADD COLUMN plane_level INTEGER NOT NULL DEFAULT 1")) {
+      return false;
+    }
+    version = 40;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -1632,8 +1655,8 @@ bool Repository::SaveDragonIsland(const DragonIslandPool& pool) {
 
 bool Repository::LoadKaros(Role* role) {
   Statement stmt(db_,
-                 "SELECT day,battles_used,bought,sign,attack,damage,mine,mine_until "
-                 "FROM karos WHERE role_id=?1");
+                 "SELECT day,battles_used,bought,sign,attack,damage,mine,mine_until,"
+                 "plane_level FROM karos WHERE role_id=?1");
   stmt.BindInt64(1, role->id);
   if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return true;  // no row: every counter is 0
   role->karos.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
@@ -1644,6 +1667,9 @@ bool Repository::LoadKaros(Role* role) {
   role->karos.damage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
   role->karos.mine = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 6));
   role->karos.mine_until = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 7));
+  const int plane_level = sqlite3_column_int(stmt.stmt, 8);
+  role->karos.plane_level =
+      static_cast<uint16_t>(plane_level <= 0 ? 1 : plane_level);
   return true;
 }
 
@@ -1651,9 +1677,9 @@ bool Repository::SaveKaros(const Role& role) {
   if (!role.karos_dirty) return true;
   Statement stmt(db_,
                  "INSERT INTO karos(role_id,day,battles_used,bought,sign,attack,damage,"
-                 "mine,mine_until) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) "
+                 "mine,mine_until,plane_level) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) "
                  "ON CONFLICT(role_id) DO UPDATE SET day=?2,battles_used=?3,bought=?4,"
-                 "sign=?5,attack=?6,damage=?7,mine=?8,mine_until=?9");
+                 "sign=?5,attack=?6,damage=?7,mine=?8,mine_until=?9,plane_level=?10");
   stmt.BindInt64(1, role.id);
   stmt.BindInt64(2, role.karos.day);
   stmt.BindInt(3, role.karos.battles_used);
@@ -1663,6 +1689,7 @@ bool Repository::SaveKaros(const Role& role) {
   stmt.BindInt64(7, role.karos.damage);
   stmt.BindInt(8, role.karos.mine);
   stmt.BindInt64(9, role.karos.mine_until);
+  stmt.BindInt(10, role.karos.plane_level);
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] save karos failed: %s\n", sqlite3_errmsg(db_));
     return false;
