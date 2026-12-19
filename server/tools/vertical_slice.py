@@ -628,6 +628,29 @@ KAROS_KEY_PLANE11_7D = 20093
 KAROS_KEY_PLANE8_PERM = 21040
 KAROS_KEY_PLANE9_PERM = 20054
 KAROS_RENTAL_7D = 7 * 24 * 3600
+# 飞机装配/改装 (PM_PlaneEquipManager): 0x5b05/0x5b07/0x5b0b/0x5b0d -> +1.
+CMD_PLANE_EQUIP = 0x5B05
+SC_PLANE_EQUIP = 0x5B06
+CMD_PLANE_DOWN_EQUIP = 0x5B07
+SC_PLANE_DOWN_EQUIP = 0x5B08
+CMD_PLANE_EQUIP_INFO = 0x5B0B
+SC_PLANE_EQUIP_INFO = 0x5B0C
+CMD_PLANE_EQUIP_COMPOSE = 0x5B0D
+SC_PLANE_EQUIP_COMPOSE = 0x5B0E
+PLANE_EQUIP_OK = 0
+PLANE_EQUIP_REJECTED = 1
+PLANE_EQUIP_COMPOSE_NO_GOLD = 2
+PLANE_EQUIP_COMPOSE_INVALID = 3
+PLANE_EQUIP_COMPOSE_NOT_ENOUGH = 4
+PLANE_EQUIP_SLOTS = 4
+PLANE_ITEM_A = 23201
+PLANE_ITEM_B = 23202
+PLANE_ITEM_C = 23203
+PLANE_ITEM_D = 23204
+PLANE_TARGET_A = 23301
+PLANE_TARGET_B = 23302
+PLANE_TARGET_C = 23303
+PLANE_COMBINE_COST = 500000
 #   cs_carlos_sign 0x39d1 (empty) -> 0x39d2 (u8 status, u32 challengesLeft)
 #   cs_carlos_attack 0x39e8 (u32 roleID, u32 serverID, u8 targetID) -> 0x39e9
 #   cs_carlos_unrequest 0x39ff (empty) -> 0x3a00 (u8 status)
@@ -870,6 +893,19 @@ def read_karos_info(r: "Reader") -> dict:
     info["punishState"] = r.u8()
     info["punishTime"] = r.u32()
     return info
+
+
+def read_plane_equip_info(r: "Reader") -> dict:
+    """0x5b0c sc_plane_equip_info: u16 planes, then per plane u16 planeID,
+    u16 slotCount and slotCount x {u8 slot, u8 state, u64 itemUID}."""
+    out = {}
+    for _ in range(r.u16()):
+        plane_id = r.u16()
+        slots = []
+        for _ in range(r.u16()):
+            slots.append((r.u8(), r.u8(), r.u64()))
+        out[plane_id] = slots
+    return out
 
 
 def read_karos_plane_state(r: "Reader") -> dict:
@@ -1164,6 +1200,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # +0x140/+0x210 state, pushed after 0x39d7/0x3a06/
                                # 0x3a31; it has no request of its own.
                                SC_KAROS_PLANE_STATE,
+                               # 0x5b0c sc_plane_equip_info is pre-pushed after
+                               # 0x5b05/0x5b07 so the manager map stays in sync.
+                               SC_PLANE_EQUIP_INFO,
                                # 0x39E5 sc_carlos_self and 0x39EC sc_carlos_update:
                                # a 飞机 move re-sends my own plane and the craft/mine
                                # update, which is the only path that moves a sprite
@@ -8147,6 +8186,229 @@ def run(port: int, account: str) -> bool:
         f"unknown={chg_unknown} missing={chg_missing} "
         f"chg7b={chg7b} exp7b={exp7b} bag7b={bag_tail_final.get(KAROS_KEY_PLANE11_7D)} "
         f"times={now_tail}/{exp7}/{now_tail_end}")
+
+    # B4 tail 2: 飞机装配/改装 (PM_PlaneEquipManager, schema v42).
+    # 0x5b0b -> 0x5b0c reports all 55 templates x four slots; 0x5b05/0x5b07
+    # equip and remove a Type-105 item; 0x5b0d -> 0x5b0e composes five copies
+    # (mode 0 = selected id, mode 1 = every same Star/SubStar family) for the
+    # xml/plane_equip_combine gold cost.
+    for label, item_id, count in (("plane A", PLANE_ITEM_A, 5),
+                                  ("plane B", PLANE_ITEM_B, 5),
+                                  ("plane C", PLANE_ITEM_C, 5),
+                                  ("plane D", PLANE_ITEM_D, 1)):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, label, item_id, count))
+    bag_plane_before = dict(bag_items(client))
+    client.pushes.clear()
+    plane_info0_reader = Reader(client.call(CMD_PLANE_EQUIP_INFO).payload)
+    plane_info0 = read_plane_equip_info(plane_info0_reader)
+    plane_info0_tail = plane_info0_reader.pos == len(plane_info0_reader.data)
+    plane_info0_shape = (
+        sorted(plane_info0) == list(range(6, 56))
+        and all(len(slots) == PLANE_EQUIP_SLOTS
+                and [row[0] for row in slots] == [1, 2, 3, 4]
+                and all(row[1] == 1 and row[2] == 0 for row in slots)
+                for slots in plane_info0.values()))
+
+    client.pushes.clear()
+    eq1_reader = Reader(client.call(
+        CMD_PLANE_EQUIP,
+        struct.pack(">HHQH", 6, 1, PLANE_ITEM_A, 0)).payload)
+    eq1_status = eq1_reader.u8()
+    eq1_plane, eq1_slot, eq1_uid = 0, 0, 0
+    if eq1_status == PLANE_EQUIP_OK:
+        eq1_plane, eq1_slot, eq1_uid = eq1_reader.u16(), eq1_reader.u16(), eq1_reader.u64()
+    eq1_pos = eq1_reader.pos == len(eq1_reader.data)
+    eq_info_push = [read_plane_equip_info(Reader(p.payload))
+                    for p in client.pushes if p.cmd == SC_PLANE_EQUIP_INFO]
+    info_eq1 = read_plane_equip_info(Reader(client.call(CMD_PLANE_EQUIP_INFO).payload))
+    eq1_map = info_eq1.get(6, [])
+
+    client.pushes.clear()
+    eq_move_reader = Reader(client.call(
+        CMD_PLANE_EQUIP,
+        struct.pack(">HHQH", 6, 3, PLANE_ITEM_A, 6)).payload)
+    eq_move = eq_move_reader.u8()
+    eq_move_plane, eq_move_slot, eq_move_uid = 0, 0, 0
+    if eq_move == PLANE_EQUIP_OK:
+        eq_move_plane, eq_move_slot, eq_move_uid = (
+            eq_move_reader.u16(), eq_move_reader.u16(), eq_move_reader.u64())
+    eq_move_pos = eq_move_reader.pos == len(eq_move_reader.data)
+    eq_move_pushes = [read_plane_equip_info(Reader(p.payload))
+                      for p in client.pushes if p.cmd == SC_PLANE_EQUIP_INFO]
+    info_eq_move = read_plane_equip_info(
+        Reader(client.call(CMD_PLANE_EQUIP_INFO).payload))
+    move_map = info_eq_move.get(6, [])
+
+    # A second equip of the same item in the same slot is idempotent; invalid
+    # slots/items answer status 1 and only one byte.
+    same_reader = Reader(client.call(
+        CMD_PLANE_EQUIP,
+        struct.pack(">HHQH", 6, 3, PLANE_ITEM_A, 6)).payload)
+    eq_same, eq_same_pos = same_reader.u8(), same_reader.pos
+    bad_slot_reader = Reader(client.call(
+        CMD_PLANE_EQUIP,
+        struct.pack(">HHQH", 6, 5, PLANE_ITEM_A, 6)).payload)
+    eq_bad_slot, eq_bad_slot_pos = bad_slot_reader.u8(), bad_slot_reader.pos
+    bad_item_reader = Reader(client.call(
+        CMD_PLANE_EQUIP,
+        struct.pack(">HHQH", 6, 1, 999999, 6)).payload)
+    eq_bad_item, eq_bad_item_pos = bad_item_reader.u8(), bad_item_reader.pos
+    # Templates 1..5 have no plane_equip_sign row: the slot cell would lookup a
+    # null icon. They must not be emitted in info or accept an equip.
+    bad_plane_reader = Reader(client.call(
+        CMD_PLANE_EQUIP,
+        struct.pack(">HHQH", 2, 1, PLANE_ITEM_A, 0)).payload)
+    eq_bad_plane, eq_bad_plane_pos = bad_plane_reader.u8(), bad_plane_reader.pos
+
+    # Equipped items cannot be composed (status 3, bag unchanged).
+    bag_eq_before = dict(bag_items(client))
+    eq_compose_reader = Reader(client.call(
+        CMD_PLANE_EQUIP_COMPOSE,
+        struct.pack(">BQ", 0, PLANE_ITEM_A)).payload)
+    compose_equipped, compose_equipped_pos = eq_compose_reader.u8(), eq_compose_reader.pos
+    bag_eq_after = dict(bag_items(client))
+
+    client.pushes.clear()
+    down_reader = Reader(client.call(
+        CMD_PLANE_DOWN_EQUIP,
+        struct.pack(">HH", 6, 3)).payload)
+    down_status = down_reader.u8()
+    down_plane, down_slot, down_uid = 0, 0, 0
+    if down_status == PLANE_EQUIP_OK:
+        down_plane, down_slot, down_uid = down_reader.u16(), down_reader.u16(), down_reader.u64()
+    down_pos = down_reader.pos == len(down_reader.data)
+    down_pushes = [read_plane_equip_info(Reader(p.payload))
+                   for p in client.pushes if p.cmd == SC_PLANE_EQUIP_INFO]
+    info_down = read_plane_equip_info(
+        Reader(client.call(CMD_PLANE_EQUIP_INFO).payload))
+    down_map = info_down.get(6, [])
+
+    # mode 0: five of one id -> next level, charged PLANE_COMBINE_COST gold.
+    wallet_plane_before = role_snapshot(client)
+    client.pushes.clear()
+    comp0_reader = Reader(client.call(
+        CMD_PLANE_EQUIP_COMPOSE,
+        struct.pack(">BQ", 0, PLANE_ITEM_A)).payload)
+    comp0_status, comp0_pos = comp0_reader.u8(), comp0_reader.pos
+    wallet_plane_after = role_snapshot(client)
+    bag_comp0 = dict(bag_items(client))
+    # not enough copies (only one D) -> status 4; unknown id -> status 3.
+    bag_short_before = dict(bag_items(client))
+    comp_short_reader = Reader(client.call(
+        CMD_PLANE_EQUIP_COMPOSE,
+        struct.pack(">BQ", 0, PLANE_ITEM_D)).payload)
+    comp_short, comp_short_pos = comp_short_reader.u8(), comp_short_reader.pos
+    cop_short_no_bag_change = bag_short_before == dict(bag_items(client))
+    comp_bad_reader = Reader(client.call(
+        CMD_PLANE_EQUIP_COMPOSE,
+        struct.pack(">BQ", 0, 999999)).payload)
+    comp_bad, comp_bad_pos = comp_bad_reader.u8(), comp_bad_reader.pos
+
+    # mode 1: groups every Type-105 stack sharing Star/SubStar (B and C, star 5)
+    # and composes both full sets in one request.
+    client.pushes.clear()
+    comp1_reader = Reader(client.call(
+        CMD_PLANE_EQUIP_COMPOSE,
+        struct.pack(">BQ", 1, PLANE_ITEM_B)).payload)
+    comp1_status, comp1_pos = comp1_reader.u8(), comp1_reader.pos
+    wallet_comp1 = role_snapshot(client)
+    bag_comp1 = dict(bag_items(client))
+    comp1_again_reader = Reader(client.call(
+        CMD_PLANE_EQUIP_COMPOSE,
+        struct.pack(">BQ", 1, PLANE_ITEM_D)).payload)
+    comp1_again, comp1_again_pos = comp1_again_reader.u8(), comp1_again_reader.pos
+
+    # Equip the produced Lv3 item and read it back, then a new client session
+    # still sees the row (in-process reconnect, not a server restart).
+    client.pushes.clear()
+    eq_lv3_reader = Reader(client.call(
+        CMD_PLANE_EQUIP,
+        struct.pack(">HHQH", 6, 1, PLANE_TARGET_A, 0)).payload)
+    eq_lv3, eq_lv3_pos = eq_lv3_reader.u8(), eq_lv3_reader.pos
+    if eq_lv3 == PLANE_EQUIP_OK:
+        eq_lv3_reader.u16(); eq_lv3_reader.u16(); eq_lv3_reader.u64()
+        eq_lv3_pos = eq_lv3_reader.pos == len(eq_lv3_reader.data)
+    client.close()
+    client = login_extra(account)
+    info_reconnect = read_plane_equip_info(
+        Reader(client.call(CMD_PLANE_EQUIP_INFO).payload))
+    reconnect_map = info_reconnect.get(6, [])
+
+    # poor account: five copies but no gold -> status 2, bag unchanged.
+    plane_poor = login_extra(account + "_planepoor")
+    mail_draw(plane_poor, mail_grant(plane_poor, MAIL_BOX, MAIL_TID,
+                                     "plane poor", PLANE_ITEM_A, 5))
+    poor_wallet = role_snapshot(plane_poor)
+    poor_bag_before = dict(bag_items(plane_poor))
+    poor_comp_reader = Reader(plane_poor.call(
+        CMD_PLANE_EQUIP_COMPOSE,
+        struct.pack(">BQ", 0, PLANE_ITEM_A)).payload)
+    poor_comp, poor_comp_pos = poor_comp_reader.u8(), poor_comp_reader.pos
+    poor_bag_after = dict(bag_items(plane_poor))
+    plane_poor.close()
+
+    plane_checks = [
+        ("info0_shape", plane_info0_shape and plane_info0_tail),
+        ("eq1", eq1_status == PLANE_EQUIP_OK and eq1_pos
+         and (eq1_plane, eq1_slot, eq1_uid) == (6, 1, PLANE_ITEM_A)),
+        ("eq1_push", len(eq_info_push) == 1
+         and eq_info_push[0].get(6, [])[0] == (1, 1, PLANE_ITEM_A)),
+        ("info_eq1", eq1_map[0] == (1, 1, PLANE_ITEM_A)
+         and all(row[2] == 0 for row in eq1_map[1:])),
+        ("eq_move", eq_move == PLANE_EQUIP_OK and eq_move_pos
+         and (eq_move_plane, eq_move_slot, eq_move_uid) == (6, 3, PLANE_ITEM_A)),
+        ("eq_move_push", len(eq_move_pushes) == 1
+         and eq_move_pushes[0].get(6, [])[2] == (3, 1, PLANE_ITEM_A)
+         and eq_move_pushes[0].get(6, [])[0][2] == 0),
+        ("move_map", move_map[0][2] == 0 and move_map[2] == (3, 1, PLANE_ITEM_A)),
+        ("same", eq_same == PLANE_EQUIP_OK and eq_same_pos),
+        ("bad_slot", eq_bad_slot == PLANE_EQUIP_REJECTED and eq_bad_slot_pos == 1),
+        ("bad_item", eq_bad_item == PLANE_EQUIP_REJECTED and eq_bad_item_pos == 1),
+        ("bad_plane", eq_bad_plane == PLANE_EQUIP_REJECTED and eq_bad_plane_pos == 1),
+        ("compose_equipped", compose_equipped == PLANE_EQUIP_COMPOSE_INVALID
+         and compose_equipped_pos == 1 and bag_eq_before == bag_eq_after),
+        ("down", down_status == PLANE_EQUIP_OK and down_pos
+         and (down_plane, down_slot, down_uid) == (6, 3, PLANE_ITEM_A)),
+        ("down_push", len(down_pushes) == 1
+         and down_pushes[0].get(6, [])[2][2] == 0),
+        ("down_map", all(row[2] == 0 for row in down_map)),
+        ("comp0", comp0_status == PLANE_EQUIP_OK and comp0_pos
+         and bag_comp0.get(PLANE_ITEM_A, 0) == 0
+         and bag_comp0.get(PLANE_TARGET_A, 0) == 1
+         and wallet_plane_after["coin"]
+         == wallet_plane_before["coin"] - PLANE_COMBINE_COST),
+        ("comp_short", comp_short == PLANE_EQUIP_COMPOSE_NOT_ENOUGH
+         and comp_short_pos == 1 and cop_short_no_bag_change),
+        ("comp_bad", comp_bad == PLANE_EQUIP_COMPOSE_INVALID and comp_bad_pos == 1),
+        ("comp1", comp1_status == PLANE_EQUIP_OK and comp1_pos
+         and bag_comp1.get(PLANE_ITEM_B, 0) == 0
+         and bag_comp1.get(PLANE_ITEM_C, 0) == 0
+         and bag_comp1.get(PLANE_TARGET_B, 0) == 1
+         and bag_comp1.get(PLANE_TARGET_C, 0) == 1
+         and wallet_comp1["coin"]
+         == wallet_plane_after["coin"] - 2 * PLANE_COMBINE_COST),
+        ("comp1_again", comp1_again == PLANE_EQUIP_COMPOSE_NOT_ENOUGH
+         and comp1_again_pos == 1),
+        ("eq_lv3", eq_lv3 == PLANE_EQUIP_OK and eq_lv3_pos),
+        ("reconnect", reconnect_map[0] == (1, 1, PLANE_TARGET_A)),
+        ("poor", poor_wallet["coin"] < PLANE_COMBINE_COST
+         and poor_comp == PLANE_EQUIP_COMPOSE_NO_GOLD and poor_comp_pos == 1
+         and poor_bag_after == poor_bag_before),
+    ]
+    failures += not step(
+        "B4 tail 2 0x5b05/0x5b07/0x5b0b/0x5b0d: plane equip info, equip/move/down "
+        "and compose batch",
+        all(ok for _, ok in plane_checks),
+        f"failed={[name for name, ok in plane_checks if not ok]} "
+        f"info0={len(plane_info0)} eq1={eq1_status}/{eq1_plane}/{eq1_slot}/{eq1_uid} "
+        f"move={eq_move}/{eq_move_plane}/{eq_move_slot}/{eq_move_uid} "
+        f"down={down_status}/{down_plane}/{down_slot}/{down_uid} "
+        f"comp0={comp0_status} comp1={comp1_status} again={comp1_again} "
+        f"bags=({bag_comp0.get(PLANE_ITEM_A)},{bag_comp0.get(PLANE_TARGET_A)},"
+        f"{bag_comp1.get(PLANE_ITEM_B)},{bag_comp1.get(PLANE_TARGET_B)},"
+        f"{bag_comp1.get(PLANE_TARGET_C)}) "
+        f"wallet={wallet_plane_before['coin']}->{wallet_plane_after['coin']}->"
+        f"{wallet_comp1['coin']} poor={poor_comp}/{poor_wallet['coin']}")
 
     # B6 概率公示面板 (0x5B69/0x5B6C/0x5B70). Read-only tables mirroring the
     # self-built gacha/box weights; probabilities are in 0.01% units (10000=100%).

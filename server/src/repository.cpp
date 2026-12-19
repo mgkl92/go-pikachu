@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 41;
+constexpr int kSchemaVersion = 42;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -831,6 +831,22 @@ bool Repository::Migrate() {
       return false;
     }
     version = 41;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v41 -> v42: 飞机装配 (PM_PlaneEquipManager). One row per (role, plane, slot)
+  // holding the equipped Type-105 item id; the client's 0x5b0c info frame lists
+  // up to four slots for each template. The auto-increment uid in this MVP is
+  // the item id itself, so a role can equip a given item only once.
+  if (version < 42) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS plane_equip("
+              "role_id INTEGER NOT NULL,"
+              "plane_id INTEGER NOT NULL,"
+              "slot INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, plane_id, slot))")) {
+      return false;
+    }
+    version = 42;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -1713,6 +1729,20 @@ bool Repository::LoadKaros(Role* role) {
     role->karos.plane_valid[static_cast<uint16_t>(plane_id)] =
         sqlite3_column_int64(planes.stmt, 1);
   }
+  Statement equips(db_,
+                   "SELECT plane_id,slot,item_id FROM plane_equip WHERE role_id=?1");
+  equips.BindInt64(1, role->id);
+  while (sqlite3_step(equips.stmt) == SQLITE_ROW) {
+    const int plane_id = sqlite3_column_int(equips.stmt, 0);
+    const int slot = sqlite3_column_int(equips.stmt, 1);
+    const int item_id = sqlite3_column_int(equips.stmt, 2);
+    if (plane_id <= 0 || plane_id > 0xFFFF || slot < 1 || slot > 4 || item_id <= 0) {
+      continue;
+    }
+    role->karos.plane_equip[{static_cast<uint16_t>(plane_id),
+                             static_cast<uint8_t>(slot)}] =
+        static_cast<uint32_t>(item_id);
+  }
   return true;
 }
 
@@ -1755,6 +1785,25 @@ bool Repository::SaveKaros(const Role& role) {
     insert.BindInt64(3, valid_time);
     if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save karos_plane failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  Statement clear_equip(db_, "DELETE FROM plane_equip WHERE role_id=?1");
+  clear_equip.BindInt64(1, role.id);
+  if (sqlite3_step(clear_equip.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] clear plane_equip failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  for (const auto& [key, item_id] : role.karos.plane_equip) {
+    Statement insert(db_,
+                     "INSERT INTO plane_equip(role_id,plane_id,slot,item_id) "
+                     "VALUES(?1,?2,?3,?4)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt(2, key.first);
+    insert.BindInt(3, key.second);
+    insert.BindInt64(4, item_id);
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save plane_equip failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

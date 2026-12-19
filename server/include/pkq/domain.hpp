@@ -338,6 +338,10 @@ struct Role {
     // 0x3a06 选中的展示飞机: 0 = use plane_level, otherwise the unlocked
     // special template PM_KarosManager::getSepcailDisplayType (+0x210) reads.
     uint8_t special_display_type = 0;
+    // 0x5b05 飞机装配: (plane_id, slot 1..4) -> Type-105 item id. One item can
+    // only sit in one slot; sc_plane_equip_info (0x5b0c) reports four slots per
+    // template and the panel edits this map through 0x5b05 / 0x5b07.
+    std::map<std::pair<uint16_t, uint8_t>, uint32_t> plane_equip;
   };
   KarosState karos;
   bool karos_dirty = false;

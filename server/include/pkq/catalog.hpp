@@ -263,6 +263,7 @@ struct ItemProto {
   uint32_t id = 0;
   uint16_t type = 0;
   uint8_t star = 0;
+  uint8_t sub_star = 0;
   std::string name;
 };
 
@@ -489,6 +490,27 @@ struct MegaAircraftProto {
   uint16_t speed = 0;    // `speed`
   std::string name;      // `Name`, e.g. 滑翔机
   std::vector<MegaAircraftCostProto> need;  // updateneed items
+};
+
+// `xml/airport_nature`: the twelve attack/HP/... attribute slots per aircraft
+// template (ids 1..55). The values are all zero in the shipped table; the server
+// still parses the row shape so a future tuning change stays data-driven.
+struct AirportNatureProto {
+  uint16_t id = 0;
+  std::vector<std::pair<uint16_t, int32_t>> attrs;  // (attrtype, attrvalue)
+};
+
+// `xml/plane_equip_sign`: the special display icon for an aircraft template.
+struct PlaneEquipSignProto {
+  uint16_t plane_id = 0;
+  std::string icon;
+};
+
+// `xml/plane_equip_combine`: the gold cost of composing one Type-105 plane
+// equipment item into the next level (item_id -> item_id + 100).
+struct PlaneEquipCombineProto {
+  uint32_t item_id = 0;
+  uint32_t coin_use = 0;
 };
 
 // One line of `xml/ger_handbook_flash` (52 rows = 8 系别 x their levels), the
@@ -793,6 +815,28 @@ class Catalog {
     const auto it = mega_aircraft_index_.find(aircraft_id);
     return it == mega_aircraft_index_.end() ? nullptr : &it->second;
   }
+  // 飞机装配/外观 (xml/airport_nature, plane_equip_sign, plane_equip_combine).
+  [[nodiscard]] const std::vector<AirportNatureProto>& airport_natures() const {
+    return airport_natures_;
+  }
+  [[nodiscard]] const AirportNatureProto* FindAirportNature(uint16_t id) const {
+    const auto it = airport_nature_index_.find(id);
+    return it == airport_nature_index_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const std::vector<PlaneEquipSignProto>& plane_equip_signs() const {
+    return plane_equip_signs_;
+  }
+  [[nodiscard]] const PlaneEquipSignProto* FindPlaneEquipSign(uint16_t plane_id) const {
+    const auto it = plane_equip_sign_index_.find(plane_id);
+    return it == plane_equip_sign_index_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const std::vector<PlaneEquipCombineProto>& plane_equip_combines() const {
+    return plane_equip_combines_;
+  }
+  [[nodiscard]] const PlaneEquipCombineProto* FindPlaneEquipCombine(uint32_t item_id) const {
+    const auto it = plane_equip_combine_index_.find(item_id);
+    return it == plane_equip_combine_index_.end() ? nullptr : &it->second;
+  }
 
   // 资质 (精灵资质, cs_ger_intelligence_up_preview 0x2902 / cs_ger_up_intelligence
   // 0x2900). `FindGerIntelligenceLevel` is 1-based like the table; a missing
@@ -879,6 +923,12 @@ class Catalog {
   std::unordered_map<uint16_t, AirplaneSkillProto> airplane_skill_index_;
   std::vector<MegaAircraftProto> mega_aircraft_;
   std::unordered_map<uint16_t, MegaAircraftProto> mega_aircraft_index_;
+  std::vector<AirportNatureProto> airport_natures_;
+  std::unordered_map<uint16_t, AirportNatureProto> airport_nature_index_;
+  std::vector<PlaneEquipSignProto> plane_equip_signs_;
+  std::unordered_map<uint16_t, PlaneEquipSignProto> plane_equip_sign_index_;
+  std::vector<PlaneEquipCombineProto> plane_equip_combines_;
+  std::unordered_map<uint32_t, PlaneEquipCombineProto> plane_equip_combine_index_;
   std::unordered_map<uint8_t, std::vector<const HandbookFlashRowProto*>>
       flash_rows_by_department_;
   std::unordered_map<uint8_t, std::vector<const HandbookRowProto*>> handbook_rows_by_label_;

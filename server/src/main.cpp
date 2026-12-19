@@ -545,6 +545,11 @@ int SelfTest() {
   expect(pkq::ResponseCommandFor(0x3A06) == 0x3A07, "cs_carlos_plane_select reply is 0x3A07");
   expect(pkq::ResponseCommandFor(0x3A31) == 0x3A32,
          "cs_carlos_plane_change_plane reply is 0x3A32");
+  expect(pkq::ResponseCommandFor(0x5B05) == 0x5B06, "cs_plane_equip reply is 0x5B06");
+  expect(pkq::ResponseCommandFor(0x5B07) == 0x5B08, "cs_plane_down_equip reply is 0x5B08");
+  expect(pkq::ResponseCommandFor(0x5B0B) == 0x5B0C, "cs_plane_equip_info reply is 0x5B0C");
+  expect(pkq::ResponseCommandFor(0x5B0D) == 0x5B0E,
+         "cs_plane_equip_compose_batch reply is 0x5B0E");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

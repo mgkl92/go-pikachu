@@ -508,6 +508,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       item.id = ToU32(row.Get("Id"));
       item.type = static_cast<uint16_t>(ToU32(row.Get("Type")));
       item.star = static_cast<uint8_t>(ToU32(row.Get("Star")));
+      item.sub_star = static_cast<uint8_t>(ToU32(row.Get("SubStar")));
       if (const std::string* name = row.Get("Name")) item.name = *name;
       if (item.id == 0) continue;
       items_by_type_[item.type].push_back(item.id);
@@ -1039,6 +1040,84 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 飞机装配/外观 tables (B4 tail). All three are TSV with the shared
+  // name / 中文名 / INT|STRING header block; only rows whose first cell is
+  // numeric are data. The combine table's final byte is a stray U+FFFD in the
+  // decoded dump, so strtoul's digit prefix is the safe reader for the last row.
+  {
+    const auto is_numeric = [](const std::string& cell) {
+      return !cell.empty() && std::all_of(cell.begin(), cell.end(), [](unsigned char c) {
+        return std::isdigit(c) != 0;
+      });
+    };
+    const TsvTable natures =
+        ParseTsv(ReadFile(decoded_dir + "/xml/airport_nature"));
+    for (const std::vector<std::string>& row : natures.rows) {
+      if (row.size() < 3 || !is_numeric(row[0])) continue;
+      AirportNatureProto proto;
+      proto.id = static_cast<uint16_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      if (proto.id == 0) continue;
+      for (size_t col = 1; col + 1 < row.size(); col += 2) {
+        if (!is_numeric(row[col])) continue;
+        const uint16_t attr_type =
+            static_cast<uint16_t>(std::strtoul(row[col].c_str(), nullptr, 10));
+        const int32_t attr_value =
+            static_cast<int32_t>(std::strtol(row[col + 1].c_str(), nullptr, 10));
+        if (attr_type != 0) proto.attrs.emplace_back(attr_type, attr_value);
+      }
+      airport_nature_index_[proto.id] = proto;
+      airport_natures_.push_back(std::move(proto));
+    }
+    std::sort(airport_natures_.begin(), airport_natures_.end(),
+              [](const AirportNatureProto& a, const AirportNatureProto& b) {
+                return a.id < b.id;
+              });
+    for (const AirportNatureProto& proto : airport_natures_) {
+      airport_nature_index_[proto.id] = proto;
+    }
+
+    const TsvTable signs =
+        ParseTsv(ReadFile(decoded_dir + "/xml/plane_equip_sign"));
+    for (const std::vector<std::string>& row : signs.rows) {
+      if (row.size() < 2 || !is_numeric(row[0])) continue;
+      PlaneEquipSignProto proto;
+      proto.plane_id =
+          static_cast<uint16_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      if (proto.plane_id == 0) continue;
+      proto.icon = row[1];
+      plane_equip_sign_index_[proto.plane_id] = proto;
+      plane_equip_signs_.push_back(std::move(proto));
+    }
+    std::sort(plane_equip_signs_.begin(), plane_equip_signs_.end(),
+              [](const PlaneEquipSignProto& a, const PlaneEquipSignProto& b) {
+                return a.plane_id < b.plane_id;
+              });
+    for (const PlaneEquipSignProto& proto : plane_equip_signs_) {
+      plane_equip_sign_index_[proto.plane_id] = proto;
+    }
+
+    const TsvTable combines =
+        ParseTsv(ReadFile(decoded_dir + "/xml/plane_equip_combine"));
+    for (const std::vector<std::string>& row : combines.rows) {
+      if (row.size() < 2 || !is_numeric(row[0])) continue;
+      PlaneEquipCombineProto proto;
+      proto.item_id =
+          static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      if (proto.item_id == 0) continue;
+      proto.coin_use =
+          static_cast<uint32_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+      plane_equip_combine_index_[proto.item_id] = proto;
+      plane_equip_combines_.push_back(std::move(proto));
+    }
+    std::sort(plane_equip_combines_.begin(), plane_equip_combines_.end(),
+              [](const PlaneEquipCombineProto& a, const PlaneEquipCombineProto& b) {
+                return a.item_id < b.item_id;
+              });
+    for (const PlaneEquipCombineProto& proto : plane_equip_combines_) {
+      plane_equip_combine_index_[proto.item_id] = proto;
+    }
+  }
+
   // `xml/buildings_up_level`: the 家园 buildings, each with one `<build_level
   // level="N">` row per level. ParseXmlRows only reads self-closing rows, and
   // these have children, so scan the text instead: split on `<building ` and
@@ -1135,6 +1214,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               dragon_islands_.size(), dragon_boxes_.size(), karos_mines_.size());
   std::printf("[catalog] %zu 飞机 skills, %zu 飞机 templates\n",
               airplane_skills_.size(), mega_aircraft_.size());
+  std::printf("[catalog] %zu 飞机 nature rows, %zu 飞机 sign rows, %zu 飞机 combine rows\n",
+              airport_natures_.size(), plane_equip_signs_.size(),
+              plane_equip_combines_.size());
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
     std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
                 chance->cost_type, chance->prices.size(), chance->prices.front());

@@ -6636,7 +6636,9 @@ commands:
   - name: cs_plane_equip
     owner: PM_PlaneEquipManager
     cmd: 0x5b05
-    request_params: ['unsigned int', 'unsigned int', 'unsigned long']
+    # cs_plane_equip @0x1c84fcc writes planeID, slot, itemUID and the item's
+    # current planeID (u16) — the scanner only saw the first three overloads.
+    request_params: ['unsigned int', 'unsigned int', 'unsigned long', 'unsigned short']
     response_fields: ['ReadUINT8', 'ReadUINT16', 'ReadUINT16', 'ReadUINT64']
 
 

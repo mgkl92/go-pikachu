@@ -92,6 +92,11 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // the two sides of the manager's signed-char wire cannot drift.
     case 0x3A06: return 0x3A07;  // cs_carlos_plane_select -> sc_carlos_plane_select
     case 0x3A31: return 0x3A32;  // cs_carlos_plane_change_plane -> sc_carlos_plane_change_plane
+    // 飞机装配 (PM_PlaneEquipManager): every request answers with +1.
+    case 0x5B05: return 0x5B06;  // cs_plane_equip -> sc_plane_equip
+    case 0x5B07: return 0x5B08;  // cs_plane_down_equip -> sc_plane_down_equip
+    case 0x5B0B: return 0x5B0C;  // cs_plane_equip_info -> sc_plane_equip_info
+    case 0x5B0D: return 0x5B0E;  // cs_plane_equip_compose_batch -> sc_plane_equip_compose_batch
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);

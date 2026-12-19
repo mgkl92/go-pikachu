@@ -128,7 +128,7 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 - **批 6**：~~`vertical_slice` / `persistence_check` 全绿 + 一次完整录屏（登录→各入口→重启）。~~
   **已满足（2026-12-19，C1）**：`vertical_slice` **308 ×2**（两个 fresh DB）/
   `persistence_check` **207** 全绿；**同日 B4 尾补测后**基线更新为
-  `vertical_slice` **309 ×2** / `persistence_check` **208**、schema **v41**；`artifacts/c1_walkthrough_20261219.mp4` 覆盖重启后
+  `vertical_slice` **310 ×2** / `persistence_check` **209**、schema **v42**；`artifacts/c1_walkthrough_20261219.mp4` 覆盖重启后
   冷启动登录→活动/扭蛋/章节/副本/世界BOSS/道馆/转生条件页/头像/培育室/概率/背包/
   任务/签到/邮件，无 SIGSEGV；真实战斗 `30058` 3★ 过关并验证服务端重启后
   `level=3 exp=27 energy=179` / `used=1` 保持；回归后恢复设备库备份；
@@ -192,6 +192,7 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 | 2026-12-19 | 1 | **B6 概率公示面板（schema 仍 v40，只读）**：`0x5B69→0x5B6B` 返回 4 类（扭蛋概率/装备礼盒/精灵蛋/其他礼盒），`0x5B6C→0x5B6F` 返回分组+行（`u16 probability` 万分比：扭蛋按自建星级权重 7000/2500/500 等、礼盒按同星真实池均匀分摊 10000、精灵蛋单行 100% 标 N 种等概率、金币箱 `金币*1000 100%`），`0x5B70→0x5B71` 回显 ids+keyword 后按关键词/id 过滤；`ResponseCommandFor` 补 `0x5B69→0x5B6B`(+2)、`0x5B6C→0x5B6F`(+3)；真机原入口主城翻页 `(1012,1938)`→概率查询 `(890,1938)`，原 `PM_LayerRateMain` 显示 4 类/万分比组，搜索 `1` 经原 `CCEditBox`（IME 勾 `(1004,2141)`）发 `0x5b70 ids=6 keyword=1`→`0x5b71 404B` 出现「搜索结果」4 组 21 行；截图 `artifacts/b6_*_20261219.png`；基线 **vs 308 ×2** / pc 207 | 见 `git log` | 37 | 10–29 |
 | 2026-12-19 | 6 | **C1 批 6 收尾全量回归**：B 区收口审计（B7 规则项保留，B4 相邻命令不阻塞，stub_report 无高命中核心桩）；服务重启+冷启动 `M5 PASS (error get=0)` 后逐屏点通活动/扭蛋/章节岛(7/6/5)/副本/真实战斗 30058/世界BOSS/道馆/转生条件页/头像框/培育室/概率公示/背包/任务/签到/邮箱，无 SIGSEGV；真实战斗 3★ 写库并在重启后保持，随后恢复设备库备份；原等级 1 下 `赛场`(10 级)/`宝典`(60 级) 原生门槛提示正常；补齐 `tools/coords.json` 坐标；新增 `tools/deploy.sh` 并验证；录屏 `artifacts/c1_walkthrough_20261219.mp4` + 截图 `artifacts/c1_*_20261219.png`；基线 **vs 308 ×2** / pc **207**，schema v40 | 见 `git log` | 38 | 9–28 |
 | 2026-12-19 | 1 | **B4 尾 选飞机/解锁与特殊飞机状态（schema v41）**：`0x3A06→0x3A07` 选展示飞机（0 生效/1 拒绝），`0x3A31→0x3A32` 用背包钥匙解锁（1 成功/2 无道具/3 未知钥匙/4 已拥有；`limit==1` 叠加 7 天、其余永久），`0x3A33` 推送解锁表+展示飞机；新 `KarosState::plane_valid`/`special_display_type`，v40→v41 加 `karos.special_display_type` 列与 `karos_plane` 表；唯一 schema 升级 + phase 51b；真机原 `PM_LayerUnionPlaneSign` 选泡泡神→7日体验/永久期限两键解锁并自动 `0x3a06`，面板显示驾驶中，截图 `artifacts/b4tail_*_20261219.png`；基线 **vs 309 ×2** / pc **208** | 见 `git log` | 39 | 8–26 |
+| 2026-12-19 | 1 | **B4 尾 2 飞机装配/改装（schema v42）**：`0x5B05→0x5B06` 装备（`{u16 planeID,u16 slot,u64 itemUID,u16 oldPlaneID}`，成功回 13B）、`0x5B07→0x5B08` 卸下、`0x5B0B→0x5B0C` 信息（50 模板×4 槽 2202B）、`0x5B0D→0x5B0E` 合成（mode0 单个/mode1 按 Star/SubStar 分组批量，0/2/3/4）；解析 `airport_nature` 55/`plane_equip_sign` 50/`plane_equip_combine` 24；新 `KarosState::plane_equip` 与 v41→v42 `plane_equip` 表；仅 6..55 模板有 sign 行（防客户端 `createSpriteFrame` 空指针）；断言 vs **310 ×2** / pc **209**；真机原 `PM_LayerUnionPlaneSign`→槽位→`PM_LayerPlaneEquipList` 装备/卸下/单合全通并收 `0x5b05/0x5b07/0x5b0d`，截图 `artifacts/b4tail2_*_20261219.png`；MVP 堆叠模型使原 UI 批量按钮不发包（mode1 协议断言覆盖） | 见 `git log` | 40 | 7–24 |
 
 ---
 

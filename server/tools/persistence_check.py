@@ -202,6 +202,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             KAROS_PLANE_CHANGE_OK, KAROS_PLANE_PERMANENT_U32,
                             KAROS_KEY_PLANE11_7D, KAROS_KEY_PLANE9_PERM,
                             KAROS_RENTAL_7D, read_karos_plane_state,
+                            CMD_PLANE_EQUIP, CMD_PLANE_EQUIP_INFO, CMD_PLANE_DOWN_EQUIP,
+                            CMD_PLANE_EQUIP_COMPOSE, SC_PLANE_EQUIP_INFO,
+                            PLANE_EQUIP_OK, PLANE_EQUIP_COMPOSE_INVALID,
+                            PLANE_ITEM_A, PLANE_TARGET_A, PLANE_COMBINE_COST,
+                            read_plane_equip_info,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
@@ -242,7 +247,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -5050,6 +5055,66 @@ def main() -> int:
             f"bag={bag_tail_p.get(KAROS_KEY_PLANE11_7D)}:"
             f"{bag_tail_p.get(KAROS_KEY_PLANE9_PERM)}")
 
+        # phase 51c: 飞机装配/改装 (schema v42). 0x5b05 writes plane_equip,
+        # 0x5b0d composes five copies into the next-level item for the combine
+        # table's gold cost, and 0x5b0c rebuilds the four slots per template.
+        # Both the equipped row and the composed bag/gold change must survive a
+        # SIGKILL.
+        client = login(args.port, account)
+        wallet_plane_p_before = role_snapshot(client)
+        bag_plane_p_before = dict(bag_items(client))
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "plane persist",
+                                     PLANE_ITEM_A, 10))
+        comp_plane_p = Reader(client.call(
+            CMD_PLANE_EQUIP_COMPOSE,
+            struct.pack(">BQ", 0, PLANE_ITEM_A)).payload).u8()
+        eq_plane_p = Reader(client.call(
+            CMD_PLANE_EQUIP,
+            struct.pack(">HHQH", 6, 2, PLANE_ITEM_A, 0)).payload).u8()
+        info_plane_p = read_plane_equip_info(
+            Reader(client.call(CMD_PLANE_EQUIP_INFO).payload))
+        bag_plane_p = dict(bag_items(client))
+        wallet_plane_p = role_snapshot(client)
+        client.close()
+        con = sqlite3.connect(args.db)
+        stored_equip = con.execute(
+            "SELECT plane_id, slot, item_id FROM plane_equip WHERE role_id = ? "
+            "ORDER BY plane_id, slot", (b4_role_id,)).fetchall()
+        stored_comp_item = con.execute(
+            "SELECT count FROM item WHERE role_id = ? AND item_id = ?",
+            (b4_role_id, PLANE_TARGET_A)).fetchone()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_plane_p_kept = read_plane_equip_info(
+            Reader(client.call(CMD_PLANE_EQUIP_INFO).payload))
+        bag_plane_p_kept = dict(bag_items(client))
+        wallet_plane_p_kept = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "B4 tail 2 plane equip/compose survives a SIGKILL (schema v42)",
+            comp_plane_p == PLANE_EQUIP_OK and eq_plane_p == PLANE_EQUIP_OK
+            and info_plane_p.get(6, [])[1] == (2, 1, PLANE_ITEM_A)
+            and stored_equip == [(6, 2, PLANE_ITEM_A)]
+            and stored_comp_item == (1,)
+            and bag_plane_p.get(PLANE_ITEM_A, 0) == 5
+            and bag_plane_p.get(PLANE_TARGET_A, 0) == 1
+            and wallet_plane_p["coin"]
+            == wallet_plane_p_before["coin"] - PLANE_COMBINE_COST
+            and info_plane_p_kept.get(6, [])[1] == (2, 1, PLANE_ITEM_A)
+            and bag_plane_p_kept.get(PLANE_ITEM_A, 0) == 5
+            and bag_plane_p_kept.get(PLANE_TARGET_A, 0) == 1
+            and wallet_plane_p_kept["coin"] == wallet_plane_p["coin"],
+            f"comp={comp_plane_p} eq={eq_plane_p} db={stored_equip}/"
+            f"{stored_comp_item} bag_after={bag_plane_p.get(PLANE_ITEM_A)}:"
+            f"{bag_plane_p.get(PLANE_TARGET_A)} "
+            f"coin={wallet_plane_p_before['coin']}->{wallet_plane_p['coin']} "
+            f"kept={info_plane_p_kept.get(6, [])} "
+            f"bag_kept={bag_plane_p_kept.get(PLANE_ITEM_A)}:"
+            f"{bag_plane_p_kept.get(PLANE_TARGET_A)} "
+            f"coin_kept={wallet_plane_p_kept['coin']}")
+
         # phase 52: B5 等级上限 +300 的真实数值路径. Role::AddExp has to stop at
         # 300 for rank 0, resume leveling past 300 after 转生, and stop at the
         # client's 600-row exp table ceiling; every transition goes through a
@@ -5143,6 +5208,7 @@ def main() -> int:
         src.close()
         dst.execute("DROP TABLE role_flag")
         dst.execute("DROP TABLE karos_plane")
+        dst.execute("DROP TABLE plane_equip")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("PRAGMA user_version = 38")
@@ -5165,26 +5231,31 @@ def main() -> int:
             "SELECT special_display_type FROM karos")]
         karos_plane_rows38 = con.execute(
             "SELECT COUNT(*) FROM karos_plane").fetchone()[0]
+        plane_equip_rows38 = con.execute(
+            "SELECT COUNT(*) FROM plane_equip").fetchone()[0]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v41, creates role_flag/karos_plane and "
-            "adds karos plane_level/special_display_type",
+            "a v38 database migrates to v42, creates role_flag/karos_plane/plane_equip "
+            "and adds karos plane_level/special_display_type",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
+            and "plane_equip" in tables38
             and "plane_level" in karos_columns38
             and "special_display_type" in karos_columns38
             and all(level == 1 for level in karos_planes38)
             and all(special == 0 for special in karos_specials38)
             and karos_plane_rows38 == 0
+            and plane_equip_rows38 == 0
             and migrated_pkq == (2, 0) and migrated_main == (7, 0),
             f"version={version38} has_role_flag={'role_flag' in tables38} "
             f"has_plane_table={'karos_plane' in tables38} "
+            f"has_plane_equip={'plane_equip' in tables38} "
             f"plane_col={'plane_level' in karos_columns38} "
             f"special_col={'special_display_type' in karos_columns38} "
             f"planes={karos_planes38} specials={karos_specials38} "
-            f"plane_rows={karos_plane_rows38} "
+            f"plane_rows={karos_plane_rows38} equip_rows={plane_equip_rows38} "
             f"pkq={migrated_pkq} main={migrated_main}")
 
     finally:

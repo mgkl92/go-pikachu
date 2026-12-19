@@ -1644,6 +1644,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdKarosPlaneUplevel: OnKarosPlaneUplevel(session, in, out); break;
     case kCmdKarosPlaneSelect: OnKarosPlaneSelect(session, in, out); break;
     case kCmdKarosPlaneChange: OnKarosPlaneChange(session, in, out); break;
+    case kCmdPlaneEquipInfo: OnPlaneEquipInfo(session, in, out); break;
+    case kCmdPlaneEquip: OnPlaneEquip(session, in, out); break;
+    case kCmdPlaneDownEquip: OnPlaneDownEquip(session, in, out); break;
+    case kCmdPlaneEquipComposeBatch: OnPlaneEquipComposeBatch(session, in, out); break;
     case kCmdKarosUsePlaneSkill: OnKarosUsePlaneSkill(session, in, out); break;
     case kCmdKarosSign: OnKarosSign(session, in, out); break;
     case kCmdKarosAttack: OnKarosAttack(session, in, out); break;
@@ -10011,6 +10015,299 @@ void World::OnKarosPlaneChange(SessionState* session, SerBuffer* in, SerBuffer* 
               static_cast<long long>(role == nullptr ? 0 : role->id),
               static_cast<unsigned long long>(item_uid), item_id, plane_id, status,
               static_cast<long long>(valid_time));
+}
+
+namespace {
+
+bool PlaneEquipItemAvailable(const Role& role, const Catalog& catalog, uint32_t item_id) {
+  if (item_id == 0) return false;
+  const ItemProto* proto = catalog.FindItem(item_id);
+  if (proto == nullptr || proto->type != kPlaneEquipItemType) return false;
+  const ItemStack* stack = role.FindItem(item_id);
+  return stack != nullptr && stack->count != 0;
+}
+
+bool PlaneEquipItemUsed(const Role& role, uint32_t item_id) {
+  for (const auto& [key, equipped] : role.karos.plane_equip) {
+    (void)key;
+    if (equipped == item_id) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+void World::WritePlaneEquipInfo(const Role& role, SerBuffer* out) {
+  // PM_NodePlaneEquipUnit::setData looks up the equipped item's plane icon in
+  // xml/plane_equip_sign and passes the result straight to createSpriteFrame,
+  // which strnlen's it without a null check. The table only has rows 6..55, so
+  // reporting a slot row for template 1..5 lets the client equip there and die
+  // on that null. Only templates with a sign row are equip-capable.
+  std::vector<const MegaAircraftProto*> equip_crafts;
+  for (const MegaAircraftProto& craft : catalog_->mega_aircraft()) {
+    if (catalog_->FindPlaneEquipSign(craft.id) != nullptr) {
+      equip_crafts.push_back(&craft);
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(equip_crafts.size()));
+  for (const MegaAircraftProto* craft_ptr : equip_crafts) {
+    const MegaAircraftProto& craft = *craft_ptr;
+    out->WriteU16(craft.id);
+    out->WriteU16(kPlaneEquipSlots);
+    for (uint8_t slot = 1; slot <= kPlaneEquipSlots; ++slot) {
+      uint32_t item_id = 0;
+      const auto it = role.karos.plane_equip.find({craft.id, slot});
+      if (it != role.karos.plane_equip.end() &&
+          PlaneEquipItemAvailable(role, *catalog_, it->second)) {
+        item_id = it->second;
+      }
+      out->WriteU8(slot);
+      out->WriteU8(kPlaneEquipSlotPresent);
+      out->WriteU64(item_id);
+    }
+  }
+}
+
+void World::OnPlaneEquipInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  // Drop rows whose bag stack vanished (consumed by another command). The slot
+  // stays visible as empty because WritePlaneEquipInfo still emits all four.
+  bool pruned = false;
+  for (auto it = role->karos.plane_equip.begin(); it != role->karos.plane_equip.end();) {
+    if (!PlaneEquipItemAvailable(*role, *catalog_, it->second) ||
+        catalog_->FindMegaAircraft(it->first.first) == nullptr ||
+        catalog_->FindPlaneEquipSign(it->first.first) == nullptr) {
+      it = role->karos.plane_equip.erase(it);
+      pruned = true;
+    } else {
+      ++it;
+    }
+  }
+  if (pruned) {
+    role->karos_dirty = true;
+    repository_->SaveRole(*role);
+  }
+  WritePlaneEquipInfo(*role, out);
+  std::printf("[world] plane equip info role=%lld rows=%zu\n",
+              static_cast<long long>(role->id), role->karos.plane_equip.size());
+}
+
+void World::OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint16_t plane_id = 0;
+  uint16_t slot = 0;
+  uint64_t item_uid = 0;
+  uint16_t old_plane_id = 0;
+  const bool parsed = in->ReadU16(&plane_id) && in->ReadU16(&slot) &&
+                      in->ReadU64(&item_uid);
+  const bool has_old_plane = in->ReadU16(&old_plane_id);
+  (void)has_old_plane;
+  Role* role = RoleOf(session);
+  uint8_t status = kPlaneEquipRejected;
+  uint32_t item_id =
+      item_uid != 0 && item_uid <= 0xFFFFFFFFULL ? static_cast<uint32_t>(item_uid) : 0;
+  bool changed = false;
+  if (parsed && role != nullptr && slot >= 1 && slot <= kPlaneEquipSlots &&
+      catalog_->FindMegaAircraft(plane_id) != nullptr &&
+      catalog_->FindPlaneEquipSign(plane_id) != nullptr && item_id != 0 &&
+      PlaneEquipItemAvailable(*role, *catalog_, item_id)) {
+    auto& equip = role->karos.plane_equip;
+    const auto current = equip.find({plane_id, slot});
+    const bool same_slot = current != equip.end() && current->second == item_id;
+    if (same_slot) {
+      status = kPlaneEquipOk;
+    } else {
+      for (auto it = equip.begin(); it != equip.end();) {
+        if (it->second == item_id) {
+          it = equip.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      equip[{plane_id, slot}] = item_id;
+      role->karos_dirty = true;
+      repository_->SaveRole(*role);
+      status = kPlaneEquipOk;
+      changed = true;
+    }
+  }
+  out->WriteU8(status);
+  if (status == kPlaneEquipOk) {
+    out->WriteU16(plane_id);
+    out->WriteU16(slot);
+    out->WriteU64(item_id);
+    if (changed && role != nullptr) {
+      SerBuffer info;
+      WritePlaneEquipInfo(*role, &info);
+      QueuePrePush(session->id, kScPlaneEquipInfo, info.raw());
+    }
+  }
+  std::printf("[world] plane equip role=%lld plane=%u slot=%u item=%u old_plane=%u "
+              "status=%u changed=%d\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), plane_id, slot,
+              item_id, old_plane_id, status, changed ? 1 : 0);
+}
+
+void World::OnPlaneDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint16_t plane_id = 0;
+  uint16_t slot = 0;
+  const bool parsed = in->ReadU16(&plane_id) && in->ReadU16(&slot);
+  Role* role = RoleOf(session);
+  uint8_t status = kPlaneEquipRejected;
+  uint64_t removed_uid = 0;
+  if (parsed && role != nullptr && slot >= 1 && slot <= kPlaneEquipSlots &&
+      catalog_->FindMegaAircraft(plane_id) != nullptr &&
+      catalog_->FindPlaneEquipSign(plane_id) != nullptr) {
+    auto& equip = role->karos.plane_equip;
+    const auto it = equip.find({plane_id, slot});
+    if (it == equip.end()) {
+      status = kPlaneEquipOk;
+    } else {
+      removed_uid = it->second;
+      equip.erase(it);
+      role->karos_dirty = true;
+      repository_->SaveRole(*role);
+      status = kPlaneEquipOk;
+    }
+  }
+  out->WriteU8(status);
+  if (status == kPlaneEquipOk) {
+    out->WriteU16(plane_id);
+    out->WriteU16(slot);
+    out->WriteU64(removed_uid);
+    if (removed_uid != 0 && role != nullptr) {
+      SerBuffer info;
+      WritePlaneEquipInfo(*role, &info);
+      QueuePrePush(session->id, kScPlaneEquipInfo, info.raw());
+    }
+  }
+  std::printf("[world] plane down_equip role=%lld plane=%u slot=%u item=%llu status=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), plane_id, slot,
+              static_cast<unsigned long long>(removed_uid), status);
+}
+
+void World::OnPlaneEquipComposeBatch(SessionState* session, SerBuffer* in,
+                                     SerBuffer* out) {
+  uint8_t mode = 0;
+  uint64_t item_uid = 0;
+  const bool parsed = in->ReadU8(&mode) && in->ReadU64(&item_uid);
+  Role* role = RoleOf(session);
+  uint32_t item_id =
+      item_uid != 0 && item_uid <= 0xFFFFFFFFULL ? static_cast<uint32_t>(item_uid) : 0;
+  uint8_t status = kPlaneEquipComposeInvalid;
+  uint32_t total_cost = 0;
+  uint32_t total_groups = 0;
+
+  struct ComposePlan {
+    uint32_t source_id = 0;
+    uint32_t target_id = 0;
+    uint32_t groups = 0;
+  };
+  std::vector<ComposePlan> plans;
+
+  if (parsed && role != nullptr && mode <= 1 && item_id != 0 &&
+      PlaneEquipItemAvailable(*role, *catalog_, item_id) &&
+      !PlaneEquipItemUsed(*role, item_id)) {
+    const ItemProto* selected = catalog_->FindItem(item_id);
+    const PlaneEquipCombineProto* selected_combine =
+        catalog_->FindPlaneEquipCombine(item_id);
+    if (selected != nullptr && selected->type == kPlaneEquipItemType &&
+        selected_combine != nullptr &&
+        catalog_->FindItem(item_id + 100) != nullptr) {
+      if (mode == 0) {
+        const ItemStack* stack = role->FindItem(item_id);
+        const uint32_t count = stack == nullptr ? 0 : stack->count;
+        if (count < 5) {
+          status = kPlaneEquipComposeNotEnough;
+        } else {
+          plans.push_back(ComposePlan{item_id, item_id + 100, 1});
+          status = kPlaneEquipOk;
+        }
+      } else {
+        // mode 1: every Type-105 stack with the same Star/SubStar that has at
+        // least one full set of five and is not currently equipped.
+        for (const ItemStack& stack : role->items) {
+          if (stack.count < 5 || PlaneEquipItemUsed(*role, stack.item_id)) continue;
+          const ItemProto* proto = catalog_->FindItem(stack.item_id);
+          const PlaneEquipCombineProto* combine =
+              catalog_->FindPlaneEquipCombine(stack.item_id);
+          if (proto == nullptr || proto->type != kPlaneEquipItemType ||
+              combine == nullptr) {
+            continue;
+          }
+          if (proto->star != selected->star || proto->sub_star != selected->sub_star) {
+            continue;
+          }
+          if (catalog_->FindItem(stack.item_id + 100) == nullptr) continue;
+          plans.push_back(
+              ComposePlan{stack.item_id, stack.item_id + 100, stack.count / 5});
+        }
+        if (plans.empty()) {
+          status = kPlaneEquipComposeNotEnough;
+        } else {
+          status = kPlaneEquipOk;
+        }
+      }
+      if (status == kPlaneEquipOk) {
+        uint64_t cost = 0;
+        uint64_t groups = 0;
+        for (const ComposePlan& plan : plans) {
+          const PlaneEquipCombineProto* combine =
+              catalog_->FindPlaneEquipCombine(plan.source_id);
+          if (combine == nullptr) {
+            status = kPlaneEquipComposeInvalid;
+            break;
+          }
+          cost += static_cast<uint64_t>(combine->coin_use) * plan.groups;
+          groups += plan.groups;
+        }
+        if (status == kPlaneEquipOk) {
+          if (role->gold < 0 ||
+              static_cast<uint64_t>(role->gold) < cost) {
+            status = kPlaneEquipComposeNoGold;
+          } else {
+            total_cost = static_cast<uint32_t>(cost);
+            total_groups = static_cast<uint32_t>(groups);
+          }
+        }
+      }
+    }
+  }
+
+  if (status == kPlaneEquipOk && role != nullptr) {
+    std::vector<uint32_t> consumed_ids;
+    std::map<uint32_t, uint32_t> produced;
+    for (const ComposePlan& plan : plans) {
+      role->ConsumeItem(plan.source_id, plan.groups * 5);
+      consumed_ids.push_back(plan.source_id);
+      produced[plan.target_id] += plan.groups;
+    }
+    role->gold -= static_cast<int64_t>(total_cost);
+    std::vector<RewardEntry> rewards;
+    for (const auto& [target_id, count] : produced) {
+      RewardEntry entry;
+      entry.type = 1;
+      entry.value = target_id;
+      entry.count = count;
+      rewards.push_back(entry);
+    }
+    const GrantedRewards granted = GrantRewards(role, rewards);
+    repository_->SaveRole(*role);
+    PushCurrency(session, true);
+    PushItemCounts(session, consumed_ids, true);
+    PushItems(session, granted.items, granted.new_items, true);
+  }
+
+  out->WriteU8(status);
+  std::printf("[world] plane compose role=%lld mode=%u item=%u groups=%u cost=%u "
+              "status=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), mode, item_id,
+              total_groups, total_cost, status);
 }
 
 void World::OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out) {

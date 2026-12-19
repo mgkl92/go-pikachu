@@ -4,9 +4,9 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **309 ×2** /
-> `persistence_check` **208**；schema **v41**；2026-12-19 B1–B6、B4 尾与 C1 真机验收完成，
-> A 区 16 项全勾，B 区仅余 B7 规则项。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **310 ×2** /
+> `persistence_check` **209**；schema **v42**；2026-12-19 B1–B6、B4 尾（含飞机装配/改装）
+> 与 C1 真机验收完成，A 区 16 项全勾，B 区仅余 B7 规则项。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -439,8 +439,32 @@
     `artifacts/b4tail_sel11_ui_20261219.png`、`b4tail_scrolled_target_20261219.png`、
     `b4tail_7d_unlock_20261219.png`、`b4tail_perm_unlock_20261219.png`；
     验收后停服清 WAL 并恢复 `/tmp/pkq_b4tail_before.db`，重启后 schema 自动迁移到 v41。
-  - 未做（不阻塞本项闭环）：`xml/airport_nature` / `plane_equip_sign` /
-    `plane_equip_combine` 的装配外观与属性未展开（本服无对应表行）。
+  - **B4 尾 2（2026-12-19，schema v42）**：`0x5b05 cs_plane_equip → 0x5b06`（成功
+    `u8 0 + u16 planeID + u16 slot + u64 itemUID`；请求第 4 个 `u16 oldPlaneID` 为客户端
+    实际发送，已补 `protocol.yaml`）、`0x5b07 cs_plane_down_equip → 0x5b08 {u8 status}`
+    （`u16 planeID, u16 slot`）、`0x5b0b cs_plane_equip_info → 0x5b0c`
+    （`u16 n + n×{u16 planeID,u16 slots, slots×{u8 slot,u8 state,u64 itemUID}}`，2202B）、
+    `0x5b0d cs_plane_equip_compose_batch → 0x5b0e {u8 status}`（mode 0 单个/`u8 mode +
+    u64 itemUID`；0 成功/2 金币不足/3 非法/4 数量不足）。解析 `xml/airport_nature`（55 行）、
+    `plane_equip_sign`（50 行 6..55）、`plane_equip_combine`（24 行）；道具 Type 105，
+    槽 1..4 持久化到新表 `plane_equip(role_id,plane_id,slot,item_id)`（v41→v42 幂等迁移 +
+    `LoadKaros`/`SaveKaros`）。**客户端保护**：槽位只对 `plane_equip_sign` 有行的模板
+    6..55 下发/接受，否则 `PM_NodePlaneEquipUnit::setData` 会把缺失的 `plane_icon` 交给
+    `createSpriteFrame` 导致空指针 SIGSEGV（真机复现于 plane 2，已用签名表守卫消除）。
+    断言：`vertical_slice` B4 tail 2（info 55→50 模板、equip/move/幂等/坏槽/坏道具/撤销
+    plane<6、已装备不可合成、down、mode0 合成、mode1 双组、重复合成、重连保留、贫穷
+    status 2）→ **310 ×2**；`persistence_check` phase 51c（equip + compose 后 SIGKILL 保持
+    + v38→v42 迁移）→ **209**；build / `--self-test` / ctest 1/1 全绿。真机原
+    `PM_LayerUnionPlaneSign`（临时 seed plane_level=6）点槽位开原 `PM_LayerPlaneEquipList`，
+    点装备发 `0x5b05 in=14B -> out=13B` + `pre-push 0x5b0c`，槽位绘制道具图标；点卸下发
+    `0x5b07 in=4B -> out=13B`；点单次合成发 `0x5b0d in=9B -> out=1B`（扣 500,000 金币、
+    5 个 23202 → 23302）；截图 `artifacts/b4tail2_*_20261219.png`。MVP 道具按 itemID 堆叠
+    为单个 ItemData，原 UI 的“闲置数量/最大消耗”按 ItemData 行数计为 1/0，故原面板
+    “批量合成”按钮不发包（mode 1 由协议断言覆盖，非入口不可达）。验收后已恢复设备库
+    `/tmp/pkq_planetest_before.db` 并迁移到 v42，终态 role1 `gold=48236974/diamond=12780/
+    energy=180/coin_buy_times=2`、`plane_level=2`、`plane_equip` 空、无临时 Type105 道具。
+  - 未做（不阻塞本项闭环）：`airport_nature` 表数值全 0，仅解析未参与属性计算；
+    `plane_equip_sign` 仅用于客户端图标与槽位保护；技能冷却仍为会话状态。
 - [x] **B5 转生真实规则**（2026-12-19，schema 仍 v40）：
   - 规则：`role_rank 0→1` 时 `level=1`、`exp=0`、等级上限 **300→600**
     （`RoleLevelCapForRank` = 300 + 300×rank，夹到客户端 `role_level_exp` 600 级硬顶；

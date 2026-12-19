@@ -447,6 +447,32 @@
         ]
       },
       "note_extra": "Verified 2026-12-19 C1: 0x2c9c + 0x2c89 load the list and (1024,333) closes to main city."
+    },
+    "plane_equip_panel": {
+      "note": "PM_LayerUnionPlaneSign (open via frida_goto_plane.py --type 0x2c4) with karos.plane_level=6 (sign rows exist only for 6..55). Tap the top-left slot to open the original PM_LayerPlaneEquipList.",
+      "taps": {
+        "slot_tl": [
+          190,
+          1610
+        ],
+        "list_card_3": [
+          480,
+          400
+        ],
+        "equip_or_down": [
+          962,
+          2006
+        ],
+        "compose_single": [
+          523,
+          2149
+        ],
+        "compose_batch": [
+          962,
+          2149
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 B4 tail 2: (190,1610) opens list; (480,400) selects a card; (962,2006) sends 0x5b05 (equip) or 0x5b07 (down) depending on selected slot state; (523,2149) sends 0x5b0d mode 0. Batch (962,2149) stays disabled because MVP stacks same itemID into one ItemData so the client counts 1 item row / max 0. Screenshots artifacts/b4tail2_*_20261219.png."
     }
   },
   "flow_guild_create": [

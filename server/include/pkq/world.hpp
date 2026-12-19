@@ -823,6 +823,46 @@ inline constexpr uint8_t kKarosPlaneChangeUnknownKey = 3;
 inline constexpr uint8_t kKarosPlaneChangeOwned = 4;
 inline constexpr int64_t kKarosPlanePermanent = -1;
 inline constexpr uint32_t kKarosPlaneRental7Days = 7U * 24U * 60U * 60U;
+// 飞机装配/改装 (PM_PlaneEquipManager, B4 tail). All four requests answer with
+// request+1:
+//   cs_plane_equip_info 0x5b0b (empty) -> 0x5b0c
+//       {u16 planeCount, planeCount x {u16 planeID, u16 slotCount,
+//        slotCount x {u8 slot, u8 state, u64 itemUID}}}. PM_PlaneEquipManager::
+//       sc_plane_equip_info clears its map and inserts one PlaneEquipSlot per
+//       row; slot state 2 is hidden by PM_LayerUnionPlaneSign::refreshPlaneEquip
+//       and state 1 renders the slot (itemUID 0 = empty slot). Only templates
+//       with a plane_equip_sign row (6..55) are emitted: the slot cell draws the
+//       equipped item's plane icon from that table and crashes on a missing row.
+//       Each emitted template gets four slots. The item's planeID is written on
+//       every non-zero row.
+//   cs_plane_equip 0x5b05 {u16 planeID, u16 slot, u64 itemUID,
+//       u16 oldPlaneID} -> 0x5b06 {u8 status, on 0: u16 planeID, u16 slot,
+//       u64 itemUID}. Non-zero status shows text 21200161/21200162.
+//   cs_plane_down_equip 0x5b07 {u16 planeID, u16 slot} -> 0x5b08
+//       {u8 status, on 0: u16 planeID, u16 slot, u64 itemUID}.
+//   cs_plane_equip_compose_batch 0x5b0d {u8 mode, u64 itemUID} -> 0x5b0e
+//       {u8 status}: 0 = done (PM_LayerPlaneEquipList redraws), 2 = missing
+//       gold (23000424), 3 = invalid item (21200164), 4 = not enough copies
+//       (21200165). mode 0 consumes five of the selected id; mode 1 groups all
+//       Type-105 items sharing the selected item's Star/SubStar and composes
+//       every full set of five. Each target id is the source id + 100 and both
+//       the cost and the target line come from xml/plane_equip_combine.
+inline constexpr uint16_t kCmdPlaneEquip = 0x5B05;
+inline constexpr uint16_t kScPlaneEquip = 0x5B06;
+inline constexpr uint16_t kCmdPlaneDownEquip = 0x5B07;
+inline constexpr uint16_t kScPlaneDownEquip = 0x5B08;
+inline constexpr uint16_t kCmdPlaneEquipInfo = 0x5B0B;
+inline constexpr uint16_t kScPlaneEquipInfo = 0x5B0C;
+inline constexpr uint16_t kCmdPlaneEquipComposeBatch = 0x5B0D;
+inline constexpr uint16_t kScPlaneEquipComposeBatch = 0x5B0E;
+inline constexpr uint16_t kPlaneEquipItemType = 105;
+inline constexpr uint8_t kPlaneEquipSlots = 4;
+inline constexpr uint8_t kPlaneEquipSlotPresent = 1;
+inline constexpr uint8_t kPlaneEquipOk = 0;
+inline constexpr uint8_t kPlaneEquipRejected = 1;
+inline constexpr uint8_t kPlaneEquipComposeNoGold = 2;
+inline constexpr uint8_t kPlaneEquipComposeInvalid = 3;
+inline constexpr uint8_t kPlaneEquipComposeNotEnough = 4;
 inline constexpr uint16_t kCmdKarosAttack = 0x39E8;
 inline constexpr uint16_t kScKarosAttack = 0x39E9;
 inline constexpr uint16_t kCmdKarosUnrequest = 0x39FF;
@@ -2214,6 +2254,11 @@ class World {
   void OnKarosPlaneSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosPlaneChange(SessionState* session, SerBuffer* in, SerBuffer* out);
   void PushKarosPlaneState(SessionState* session, Role& role, uint32_t now);
+  void OnPlaneEquipInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPlaneDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPlaneEquipComposeBatch(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void WritePlaneEquipInfo(const Role& role, SerBuffer* out);
   void OnKarosUsePlaneSkill(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosOwnMine(SessionState* session, SerBuffer* in, SerBuffer* out);

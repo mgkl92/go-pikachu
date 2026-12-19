@@ -11305,3 +11305,82 @@ arm64 原 `PM_LayerUnionPlaneSign` 验收；schema 从 v40 升到 v41，基线 *
 - 终态查询：`pragma user_version=41`；role1 `level=1 exp=0 role_rank=1 gold=48236974
   diamond=12780 energy=180 coin_buy_times=2`；`karos` `plane_level=2
   special_display_type=0`；`karos_plane` 0 行；临时钥匙已随恢复清掉。
+
+
+## 2026-12-19 B4 尾 2 飞机装配 / 改装（schema v42；原 UI 真机验收）
+
+**结论**：`PM_PlaneEquipManager` 四个命令 `0x5b05/0x5b07/0x5b0b/0x5b0d` 已实现并完成
+arm64 原 `PM_LayerUnionPlaneSign` → `PM_LayerPlaneEquipList` 验收；schema 从 v41 升到 v42，
+基线 **vs 310 ×2 / pc 209**；`build/libgame_fix28.so` md5 仍
+`91bfbc53519fe128f5caaf21659719cc`。
+
+### 1. 反编译帧形状
+
+- `cs_plane_equip 0x5b05`：请求 `{u16 planeID, u16 slot, u64 itemUID, u16 oldPlaneID}`
+  （`protocol.yaml` 补第 4 个 `unsigned short`）；`sc_plane_equip 0x5b06`：`u8 status`，
+  成功 status=0 时追加 `{u16 planeID,u16 slot,u64 itemUID}`（13B）。
+- `cs_plane_down_equip 0x5b07`：`{u16 planeID,u16 slot}` → `0x5b08` 同样 13B 成功帧；
+  `cs_plane_equip_info 0x5b0b` 空请求 → `0x5b0c` `{u16 n, n×{u16 planeID,u16 slots,
+  slots×{u8 slot,u8 state,u64 itemUID}}}`（50×44+2=2202B）。
+- `cs_plane_equip_compose_batch 0x5b0d`：`{u8 mode, u64 itemUID}` → `0x5b0e {u8 status}`
+  （0 成功/2 金币不足/3 非法/4 数量不足）；mode 0 单合 5→1，mode 1 按选中项
+  `Star/SubStar` 分组所有未装备 Type-105 栈。
+- **客户端崩溃与守卫**：`PM_NodePlaneEquipUnit::setData` 用 `getItemPlaneID()` 查
+  `plane_equip_sign` 的 `plane_icon` 并传给 `createSpriteFrame`，表仅 6..55 行；对 1..5
+  模板下发装备槽或接受装备会空指针 SIGSEGV（真机 plane 2 复现）。服务端
+  `WritePlaneEquipInfo` / `OnPlaneEquip` / `OnPlaneDownEquip` / `OnPlaneEquipInfo` 均以
+  `FindPlaneEquipSign` 守卫。
+
+### 2. 服务端 / schema v42
+
+- `catalog`：新增 `AirportNatureProto` / `PlaneEquipSignProto` / `PlaneEquipCombineProto`
+  与 `ItemProto::sub_star`；解析 `xml/airport_nature` 55 行、`plane_equip_sign` 50 行、
+  `plane_equip_combine` 24 行（末字节 U+FFFD 用 `strtoul` 数字前缀）。
+- `domain`：`KarosState::plane_equip` `map<pair<u16,u8>,u32>`；`repository` schema v42 新建
+  `plane_equip(role_id, plane_id, slot, item_id, PRIMARY KEY(role_id, plane_id, slot))`，
+  v41→v42 幂等迁移 + `LoadKaros`/`SaveKaros`。
+- `world`：`OnPlaneEquipInfo` 清理失效行并回 2202B；`OnPlaneEquip` 校验槽/模板/道具、
+  同槽幂等、移动时清同道具其他槽、`SaveRole`、回 `0x5b06` + `pre-push 0x5b0c`；
+  `OnPlaneDownEquip` 空槽成功、有删除时 `pre-push 0x5b0c`；`OnPlaneEquipComposeBatch`
+  扣 `coin_use×groups`、`ConsumeItem` + `GrantRewards`（type=1）+ `SaveRole` + 推送
+  `0x297b/0x2975/0x2976` 与钱包。`frame.hpp` + `--self-test` 加 `0x5B05→0x5B06` 等 4 条映射。
+
+### 3. 断言与测试
+
+- `vertical_slice` B4 tail 2：50 模板×4 槽 info 初始形状、equip/move/幂等/坏槽/坏道具/
+  plane 2 拒绝、已装备不可合成、down、mode 0 单合、mode 1 双组、重复合成 status 4、
+  重连保持、贫穷 status 2；两个 fresh DB 各 **310** `ALL CHECKS PASSED`。
+- `persistence_check`：`SCHEMA_VERSION=42`；phase 51c 校验 equip + compose 后 DB
+  `plane_equip == [(6,2,23201)]`、背包/金币/推送，SIGKILL 重启后 `0x5b0b` 保持；v38→v42
+  迁移检查 `plane_equip` 表存在且 0 行；总计 **209**。
+- build / `--self-test` / ctest 1/1 全绿。
+
+### 4. arm64 原 UI 验收
+
+- 备份 `data/pkq.db` → `/tmp/pkq_planetest_before.db`（v41，无 `plane_equip` 表）；
+  停旧服，删 WAL，临时 seed `karos.plane_level=6` 与 Type105 `23201×5/23202×5/23203×1`；
+  重启 12381 迁移到 v42，`bash tools/m5_launch.sh` → `M5 PASS (error get=0)`。
+- `frida_goto_plane.py --wait 4` 打开原 `PM_LayerUnionPlaneSign`（时光机面板四槽可见）；
+  点左上槽 `(190,1610)` 打开原 `PM_LayerPlaneEquipList`；点卡 `(480,400)` 选 23201，
+  点装备 `(962,2006)` → 日志 `plane equip role=1 plane=6 slot=1 item=23201 old_plane=0
+  status=0 changed=1`、`cmd=0x5b05 in=14B -> out=13B`、`pre-push cmd=0x5b0c out=2202B`，
+  槽位绘制道具图标（`artifacts/b4tail2_equipped_20261219.png`）。
+- 再点槽 `(190,1610)` 打开列表点卸下 `(962,2006)` → `cmd=0x5b07 in=4B -> out=13B`、
+  `pre-push 0x5b0c`，槽位回空；DB `plane_equip` 空。
+- 选 23202 点单合 `(523,2149)` → `plane compose role=1 mode=0 item=23202 groups=1
+  cost=500000 status=0`、`cmd=0x5b0d in=9B -> out=1B`、`pre-push 0x297b/0x2975`；DB
+  23202 消失、23302=1、金币 -500,000。截图 `artifacts/b4tail2_slots_20261219.png`、
+  `b4tail2_equip_list_20261219.png`、`b4tail2_equipped_20261219.png`、
+  `b4tail2_down_20261219.png`、`b4tail2_compose_after_20261219.png`。
+- 批量合成（mode 1）在原 UI 按钮不发包：客户端 `闲置数量/最大消耗` 按 ItemData 行数
+  统计，MVP 同 itemID 堆叠为单个 ItemData（1 行）显示 1/0；mode 1 由协议断言覆盖。
+
+### 5. 收尾与终态
+
+- 停 12381、删 `data/pkq.db-wal`/`-shm`，从 `/tmp/pkq_planetest_before.db` 恢复
+  `data/pkq.db` 并重启；日志 `[db] schema at version 42 (was 41)`；当前 pid 97871，
+  日志 `/tmp/pkq_srv.log`。
+- 终态：`pragma user_version=42`；role1 `level=1 exp=0 role_rank=1 gold=48236974
+  diamond=12780 energy=180 coin_buy_times=2`；`karos.plane_level=2
+  special_display_type=0`；`plane_equip` 0 行；背包仅 23101/23102/23106 各 1，无临时
+  Type105 道具；`build/libgame_fix28.so` md5 未变。

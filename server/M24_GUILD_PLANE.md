@@ -851,10 +851,10 @@ t+14.1s ('600', '3000')
   `karos.plane_level=2`；道具 23101/23102/23106 各 1；`libgame_fix28.so` md5 未变
   （`91bfbc53519fe128f5caaf21659719cc`）。
 
-### 13.6 未做（B4 尾已补三项相邻命令，见 §14）
+### 13.6 未做（B4 尾已补三项相邻命令，见 §14；装配/改装见 §15）
 
-`xml/airport_nature` / `plane_equip_sign` / `plane_equip_combine` 的装配/外观属性
-仍未展开（本服无对应表行）；技能冷却仍为会话状态，跨重连持久化未做。
+`airport_nature` 表数值全 0，已解析但未参与属性计算；`plane_equip_sign` 仅用于
+槽位图标与客户端保护；技能冷却仍为会话状态，跨重连持久化未做。
 
 ---
 
@@ -916,3 +916,83 @@ t+14.1s ('600', '3000')
   energy=180/coin_buy_times=2`、`karos.plane_level=2/special_display_type=0`、
   `karos_plane` 空、无临时钥匙；`build/libgame_fix28.so` md5 未变
   `91bfbc53519fe128f5caaf21659719cc`。
+
+
+---
+
+## 15. B4 尾 2：飞机装配 / 改装（2026-12-19，schema v42）
+
+### 15.1 反编译帧形状与字段
+
+- `cs_plane_equip 0x5b05`：请求 `{u16 planeID, u16 slot, u64 itemUID, u16 oldPlaneID}`
+  （scanner 原先只认出前三个类型；客户端 `PM_NodePlaneEquipSlot`/`onControlButton3`
+  实际发 `u16 oldPlaneID`，`protocol.yaml` 已补 `['unsigned int','unsigned int',
+  'unsigned long','unsigned short']`）。`sc_plane_equip 0x5b06`：`u8 status`，成功
+  status=0 追加 `{u16 planeID, u16 slot, u64 itemUID}`（13B）。
+- `cs_plane_down_equip 0x5b07`：`{u16 planeID, u16 slot}` → `sc_plane_down_equip 0x5b08`
+  `{u8 status}` + 成功时 `{u16 planeID,u16 slot,u64 itemUID}`（13B）。
+- `cs_plane_equip_info 0x5b0b`：空请求 → `sc_plane_equip_info 0x5b0c`
+  `{u16 n, n×{u16 planeID, u16 slots, slots×{u8 slot,u8 state,u64 itemUID}}}`；本服
+  每模板固定 4 槽、`state=1`，未装备 uid=0；只下发有 `plane_equip_sign` 行的模板
+  6..55（50×44+2=2202B）。
+- `cs_plane_equip_compose_batch 0x5b0d`：`{u8 mode, u64 itemUID}` →
+  `sc_plane_equip_compose_batch 0x5b0e {u8 status}`：0 成功 / 2 金币不足 / 3 非法 /
+  4 数量不足。mode 0 将选中道具 5 份合成为 `itemID+100`；mode 1 按选中项 `Star/SubStar`
+  分组所有未装备且 `count>=5` 的 Type-105 栈，每组 `count/5` 组。
+- 客户端入口：`PM_NodePlaneEquipSlot::onButtonClick1` 打开
+  `PM_LayerPlaneEquipList`；`PM_LayerUnionPlaneSign::refreshPlaneEquip` 按
+  `currentPlaneID`（`special_display_type` 或 `plane_level`）读 4 槽；`0x5b0c` 在加载时
+  `TK_SceneLoading::initDataOnFrame` 与 `cs_plane_equip_info` 触发。
+- **真机发现的客户端崩溃**：`PM_NodePlaneEquipUnit::setData` 对有装备的槽位用
+  `ItemData::getItemPlaneID()` 查 `plane_equip_sign` 的 `plane_icon`，并直接把可能为
+  NULL 的字符串传给 `NSGameHelper::createSpriteFrame`（`strnlen` 空指针 SIGSEGV）。
+  表行只有 6..55，故服务端不得对 1..5 模板下发槽位或接受装备；`WritePlaneEquipInfo`、
+  `OnPlaneEquip`、`OnPlaneDownEquip`、`OnPlaneEquipInfo` 均加 `FindPlaneEquipSign`
+  守卫，`vertical_slice` 断言 plane 2 拒绝且 info 不含 1..5。
+
+### 15.2 schema v42 与服务端
+
+- `catalog`：新增 `AirportNatureProto`（id + 12 对 attrtype/attrvalue）、
+  `PlaneEquipSignProto`、`PlaneEquipCombineProto`（`item_id, coin_use`）与容器/查找器；
+  `ParseTsv` 解析三表（`airport_nature` 55 行、`plane_equip_sign` 50 行 6..55、
+  `plane_equip_combine` 24 行：231xx→100000、232xx→500000、233xx→1000000；combine 末
+  字节 U+FFFD 用 `strtoul` 数字前缀截断）。`ItemProto` 补 `sub_star`（mode 1 分组）。
+- `KarosState` 新增 `std::map<std::pair<uint16_t,uint8_t>, uint32_t> plane_equip`
+  （槽 1..4，值 Type-105 道具 id，MVP uid=itemID）。
+- `repository.cpp` schema **v42**：`CREATE TABLE IF NOT EXISTS plane_equip(role_id,
+  plane_id, slot, item_id, PRIMARY KEY(role_id, plane_id, slot))`；v41→v42 幂等迁移；
+  `LoadKaros`/`SaveKaros` 读写（`SaveKaros` 先清空 role 行再写）。
+- `world.cpp`：`OnPlaneEquipInfo` 清理已不在背包/无模板/无 sign 行的行后回 `0x5b0c`；
+  `OnPlaneEquip` 校验槽 1..4、sign 行、道具 Type105、同一槽幂等、先移除该道具其他槽，
+  `SaveRole`，成功回 `0x5b06` 并在前 `pre-push 0x5b0c`；`OnPlaneDownEquip` 空槽也成功、
+  有改动时 `SaveRole` + `pre-push 0x5b0c`；`OnPlaneEquipComposeBatch` 按 combine 表扣
+  `coin_use×groups`，`ConsumeItem` + `GrantRewards`（type=1）+ `SaveRole` +
+  `pre-push` `0x297b/0x2975/0x2976` 与钱包推送。`ResponseCommandFor` 显式映射
+  `0x5B05→0x5B06`、`0x5B07→0x5B08`、`0x5B0B→0x5B0C`、`0x5B0D→0x5B0E`，
+  `--self-test` 加 4 条断言。
+
+### 15.3 断言与真机验收
+
+- `vertical_slice` B4 tail 2：`read_plane_equip_info` 覆盖 50 模板×4 槽初始形状、
+  equip/move/同槽幂等/坏槽/坏道具/plane 2 拒绝、已装备不可合成、down、mode 0 单合、
+  mode 1 双组合成、重复合成 status 4、重连保留、贫穷账号 status 2；总计 **310 ×2**。
+- `persistence_check` `SCHEMA_VERSION=42`：phase 51c（equip 23201 到 (6,2) + 合成 23301，
+  校验 `plane_equip`/背包/金币与推送，SIGKILL 重启后保持）+ v38→v42 迁移断言
+  （`plane_equip` 表存在且 0 行），总计 **209**。
+- arm64 真机（AVD 1080×2340，无 Frida 伪造回包/删节点）：备份设备库后临时 seed
+  `karos.plane_level=6` 与 23201×5/23202×5/23203×1；`m5_launch.sh` 冷启动
+  `M5 PASS (error get=0)` → `frida_goto_plane.py` 打开原 `PM_LayerUnionPlaneSign`（时光机
+  面板绘 4 槽）→ 点左上槽 `(190,1610)` 开原 `PM_LayerPlaneEquipList` → 点卡 `(480,400)`
+  选 23201 → 点装备 `(962,2006)` 收 `0x5b05 in=14B -> out=13B` + `pre-push 0x5b0c`，
+  槽位绘制道具图标（`artifacts/b4tail2_equipped_20261219.png`）→ 再开槽点卸下
+  `(962,2006)` 收 `0x5b07 in=4B -> out=13B`，槽位回空 → 选 23202 点单合 `(523,2149)` 收
+  `0x5b0d in=9B -> out=1B`，日志 `plane compose role=1 mode=0 item=23202 groups=1
+  cost=500000 status=0`，DB 23202 消失、23302=1、金币 -500,000。截图
+  `artifacts/b4tail2_slots_20261219.png`、`b4tail2_equip_list_20261219.png`、
+  `b4tail2_compose_after_20261219.png` 等。MVP 把同 itemID 堆成单个 ItemData，原 UI
+  “闲置数量/最大消耗”按 ItemData 行数算（1/0），故“批量合成”按钮不发包；mode 1 由
+  `vertical_slice` / `persistence_check` 协议断言覆盖。
+- 验收后停 12381、删 `-wal/-shm`，从 `/tmp/pkq_planetest_before.db` 恢复并重启迁移到
+  v42；终态 role1 `level=1 exp=0 role_rank=1 gold=48236974 diamond=12780 energy=180
+  coin_buy_times=2`、`karos.plane_level=2 special_display_type=0`、`plane_equip` 0 行、
+  无临时 Type105 道具；`build/libgame_fix28.so` md5 未变。
