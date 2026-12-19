@@ -851,7 +851,68 @@ t+14.1s ('600', '3000')
   `karos.plane_level=2`；道具 23101/23102/23106 各 1；`libgame_fix28.so` md5 未变
   （`91bfbc53519fe128f5caaf21659719cc`）。
 
-### 13.6 未做
+### 13.6 未做（B4 尾已补三项相邻命令，见 §14）
 
-`0x3a06→0x3a07` 选飞机、`0x3a31→0x3a32`、`0x3a33`；`xml/airport_nature` /
-`plane_equip_sign` / `plane_equip_combine` 的装配/外观属性；冷却跨重连持久化。
+`xml/airport_nature` / `plane_equip_sign` / `plane_equip_combine` 的装配/外观属性
+仍未展开（本服无对应表行）；技能冷却仍为会话状态，跨重连持久化未做。
+
+---
+
+## 14. B4 尾：选飞机 / 解锁 / 特殊飞机状态（2026-12-19，schema v41）
+
+### 14.1 反编译帧形状与字段
+
+- `cs_carlos_plane_select 0x3a06` 请求 `{u8 planeID}` → `sc_carlos_plane_select 0x3a07
+  {u8 status}`（0 = 生效/客户端静默，1 = 拒绝 toast）；`ResponseCommandFor` 显式
+  `0x3A06→0x3A07`。
+- `cs_carlos_plane_change_plane 0x3a31` 请求 `{u64 itemUID}`（客户端取背包第 1 行 UID）→
+  `sc_carlos_plane_change_plane 0x3a32 {u8 status}`：1 成功（解锁动画后接着发 `0x3a06`），
+  2 无该道具，3 未知钥匙，4 已拥有。`xml/item/megaaircraft` 中钥匙行：`limit==1` 是
+  限时（叠加 7 天），`limit==0`（含 `20054/20085` 等）与 `limit==2`（`21040/21041/
+  20055`）均按永久（`valid_time=-1`）。`20007/20008` 为金币/钻石升级行，匹配钥匙时
+  跳过；模板 `id < 7` 不参与钥匙匹配。
+- `0x3a33` server→client：`{u16 n, n×{u8 planeID, u32 validTime}, u8 specialDisplayType}`；
+  `validTime=-1` 永久；空表 3B、1 条 8B。`PM_KarosManager` `+0x140` 存 `std::map<signed
+  char,int>`（id→validTime），`+0x210` 存特殊展示飞机；`PM_LayerUnionPlaneSign::
+  onActiviteClick` 用 `limit` 分流「永久期限」/「7日体验」，`onLimitActiviteClick`
+  发 `0x3a31`。
+
+### 14.2 schema v41 与服务端
+
+- `KarosState` 新增 `std::map<uint16_t,int64_t> plane_valid` 与
+  `uint8_t special_display_type`；`world.hpp` 新增 `kCmdKarosPlaneSelect 0x3A06` /
+  `kSc 0x3A07` / `kCmdKarosPlaneChange 0x3A31` / `kSc 0x3A32` / `kScKarosPlaneState
+  0x3A33` 与状态/期限常量，以及 `OnKarosPlaneSelect` / `OnKarosPlaneChange` /
+  `PushKarosPlaneState`。
+- `repository.cpp` schema **v41**：`karos` 加 `special_display_type INTEGER NOT NULL
+  DEFAULT 0`；新增 `karos_plane(role_id, plane_id, valid_time, PRIMARY KEY(role_id,
+  plane_id))`；v40→v41 幂等迁移；`LoadKaros`/`SaveKaros` 读取/写入两处。
+- `OnKarosPlaneSelect` 校验 `plane_id` 为当前 `plane_level` 或已解锁未过期项目后写
+  `special_display_type` 并回 `0x3a07`；`OnKarosPlaneChange` 找背包道具 key（跳过
+  20007/20008 与 id<7）→ 重复检查 → 限时叠加 7 天或永久 `-1` → 扣道具、`SaveRole`、
+  回 `0x3a32` + `PushKarosPlaneState`；`PushKarosPlaneState` 清理过期/无模板行并推送
+  `0x3a33`，`OnKarosInfo` 末尾刷新。
+- `protocol.yaml` `cs_carlos_plane_select` / `cs_carlos_plane_change_plane` 的
+  `response_fields` 改 `['ReadUINT8']`。
+
+### 14.3 断言与真机验收
+
+- 断言：`vertical_slice` 新增 B4 尾 7 项 tail_checks（7 天/永久/已拥有/未知钥匙/选飞机/
+  状态推送/重连后仍解锁），总计 **309 ×2**（两个 fresh DB）；`persistence_check`
+  `SCHEMA_VERSION=41` + phase 51b + v38→v41 迁移，总计 **208**；build / `--self-test` /
+  ctest 1/1 全绿。
+- 真机（arm64 AVD 1080×2340，原 `PM_LayerUnionPlaneSign`，无 Frida 伪造回包/删节点）：
+  临时 seed `role.level=40`、`karos.plane_level=6`、钥匙 `20085/20093/21040/20054` 各 1；
+  `frida_goto_plane.py --wait 4` 打开面板 → 点顶页签 `(326,369)` 切飞机页 → 左列上滚 →
+  点 id 11 图标 `(94,1931)` 发 `0x3a06 in=1B -> out=1B`、`moveSelect plane=11`；
+  点 `7日体验 (906,1830)` 发 `0x3a31 in=8B -> out=1B`，日志
+  `karos plane change role=1 uid=20093 item=20093 plane=11 status=1 valid=1798292237`
+  + 自动 `0x3a06` + `push cmd=0x3a33 out=8B`；点 `永久期限 (906,1687)` 发 `0x3a31`，
+  日志 `uid=20085 item=20085 plane=11 status=1 valid=-1`，面板显示驾驶中。
+  截图 `artifacts/b4tail_sel11_ui_20261219.png`、`b4tail_scrolled_target_20261219.png`、
+  `b4tail_7d_unlock_20261219.png`、`b4tail_perm_unlock_20261219.png`。
+- 验收后停服清 `-wal/-shm` 并从 `/tmp/pkq_b4tail_before.db` 恢复设备库，重启后迁移到
+  schema v41；终态 role 1 `level=1/exp=0/role_rank=1/gold=48236974/diamond=12780/
+  energy=180/coin_buy_times=2`、`karos.plane_level=2/special_display_type=0`、
+  `karos_plane` 空、无临时钥匙；`build/libgame_fix28.so` md5 未变
+  `91bfbc53519fe128f5caaf21659719cc`。

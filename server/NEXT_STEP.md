@@ -11214,3 +11214,94 @@ build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_
 - 改后基线复核（最终状态）：`cmake --build build -j8` / `--self-test` / ctest 1/1 /
   `vertical_slice` 两个 fresh DB 各 **308** / `persistence_check` **207** 全绿；
   schema v40；`build/libgame_fix28.so` md5 未变。
+
+---
+
+## 2026-12-19 B4 尾 选飞机 / 解锁 / 特殊飞机状态（schema v41；原 UI 真机验收）
+
+**结论**：B4 留下的三个相邻命令 `0x3a06→0x3a07`、`0x3a31→0x3a32`、`0x3a33` 已实现并完成
+arm64 原 `PM_LayerUnionPlaneSign` 验收；schema 从 v40 升到 v41，基线 **vs 309 ×2 / pc 208**。
+`build/libgame_fix28.so` md5 仍 `91bfbc53519fe128f5caaf21659719cc`。
+
+### 1. 反编译帧形状
+
+- `cs_carlos_plane_select 0x3a06`：请求 `u8 planeID` → `sc_carlos_plane_select 0x3a07
+  {u8 status}`（0 = 生效/客户端静默，1 = 拒绝 toast）；`PM_LayerUnionPlaneSign::onSelectClick
+  @0x1880bd4` 带 `getValidTimeByID` 守卫（`0 < validTime <= serverTime` 直接 return）与
+  `getSepcailDisplayType` 判定。
+- `cs_carlos_plane_change_plane 0x3a31`（Ghidra `0140b1dc`）：请求 `u64 itemUID`（客户端
+  `ItemManager::getItemEntityUID(*(u32*)(this+0x3e0), 1)`）→ `0x3a32 {u8 status}`；
+  1 = 成功（`PM_LayerUnionPlaneSign::onServerMsgRecv` 播解锁动画并接着发 `0x3a06`），
+  2..5 = 错误 toast。`0x3a32` 1 成功 / 2 无道具 / 3 未知钥匙 / 4 已拥有。
+- `0x3a33` server→client：`{u16 n, n×{u8 planeID, u32 validTime}, u8 specialDisplayType}`；
+  `-1` 永久；空表 3B、1 条 8B。`PM_KarosManager::onServerMsgRecv` 写 `+0x140`
+  `std::map<signed char,int>` 与 `+0x210`；`+0x1f8`=当前飞机模板 id、`+0x244`=max aircraft。
+- 面板成员关键偏移：`+0x410`=页签（1=卡洛斯/2=飞机）、`+0x415`=已 moveSelect、`+0x3e4`=
+  当前选中飞机 id；左列 `PM_NodeAirPlaneIcon` 顺序 55..12,11,9,8,7,10,6（id 11 在 i=44）；
+  关键 raw 坐标：顶页签 `(326,369)`、左列滚后点 id11 `(94,1931)`、`7日体验`
+  `(906,1830)`、`永久期限` `(906,1687)`、左列图标中心 x=94。
+
+### 2. 服务端 / schema v41
+
+- `include/pkq/domain.hpp`：`KarosState` 新增 `std::map<uint16_t,int64_t> plane_valid` 与
+  `uint8_t special_display_type = 0`。
+- `include/pkq/world.hpp`：新增 `kCmdKarosPlaneSelect=0x3A06` / `kScKarosPlaneSelect=0x3A07` /
+  `kCmdKarosPlaneChange=0x3A31` / `kScKarosPlaneChange=0x3A32` / `kScKarosPlaneState=0x3A33`、
+  状态码/期限常量，以及 `OnKarosPlaneSelect` / `OnKarosPlaneChange` / `PushKarosPlaneState`；
+  `include/pkq/frame.hpp` 显式映射 `0x3A06→0x3A07` / `0x3A31→0x3A32`；`src/main.cpp
+  --self-test` 新增两条映射断言。
+- `src/repository.cpp` schema **v41**：v40→v41 幂等迁移（`PRAGMA table_info(karos)` 检查后
+  `ALTER TABLE karos ADD COLUMN special_display_type INTEGER NOT NULL DEFAULT 0`；
+  `CREATE TABLE IF NOT EXISTS karos_plane(role_id, plane_id, valid_time, PRIMARY KEY(role_id,
+  plane_id))`）；`LoadKaros`/`SaveKaros` 读写展示飞机与 `karos_plane`。
+- `src/world.cpp`：dispatch 加两 case；`OnKarosPlaneSelect` 校验当前 `plane_level` 或已解锁
+  未过期飞机后写 `special_display_type`、落库、回 `0x3a07` + `PushKarosPlaneState`；
+  `OnKarosPlaneChange` 跳过 20007/20008 与 id<7 后按 `need.item_id` 匹配钥匙，
+  `limit==1` 叠加 7 天（`max(old, now) + 7d`）、其余永久 `-1`，重复永久返回 4；
+  `PushKarosPlaneState` 清理过期/无模板行、推 `0x3a33`；`OnKarosInfo` 末尾刷新（登录
+  `cs_carlos_info` 即收状态，重连不丢）。
+- `protocol.yaml`：`cs_carlos_plane_change_plane`、`cs_carlos_plane_select` 的
+  `response_fields` 改为 `['ReadUINT8']`。
+
+### 3. 断言与测试
+
+- `tools/vertical_slice.py`：新增 `CMD_KAROS_PLANE_*` / `SC_KAROS_PLANE_*`、
+  `KAROS_PLANE_*`、`read_karos_plane_state` 与 B4 尾 7 项 tail_checks（chg7/sel7/sel2/
+  chg30/chg_perm/sel9/chg7b，覆盖 7 天/永久/已拥有/未知钥匙/选飞机/状态推送/重连保持）；
+  fresh DB 两个各 **309** `ALL CHECKS PASSED`。
+- `tools/persistence_check.py`：`SCHEMA_VERSION=41`；phase 51b 断言解锁 7d+永久 → 选 9 →
+  DB `karos_plane == [(9,-1),(11,exp7p)]`、`special_display_type == 9` → SIGKILL 重启后
+  `0x39d7` 触发的 `0x3a33` 仍带 9/11 且再选 11 成功；v38→v41 迁移断言同步；总 **208**。
+- build / `--self-test` / ctest 1/1 全绿。
+
+### 4. arm64 原 UI 验收（无 Frida 伪造回包/删节点）
+
+- 备份 `data/pkq.db` → `/tmp/pkq_b4tail_before.db`；临时 seed role1 `level=40`、
+  `karos.plane_level=6`，插入 `20085/20093/21040/20054` 各 1；停服清 `-wal/-shm` 后重启
+  12381，`bash tools/m5_launch.sh` → `M5 PASS (error get=0)`。
+- `tools/frida_goto_plane.py --wait 4` 打开原 `PM_LayerUnionPlaneSign`；点顶页签
+  `(326,369)` 切飞机页（`+0x410` 2→1，标题显示 时光机/泡泡神）；左列上滚到 id 11 可见，
+  点 `(94,1931)` → hook 得 `onPlaneSelect id=11` → `moveSelect plane=11`，截图
+  `artifacts/b4tail_scrolled_target_20261219.png`、`artifacts/b4tail_sel11_ui_20261219.png`
+  （显示 泡泡神 / 移动速度提高300%。/ 永久期限 1/1 / 7日体验 1/1）。
+- 点 `7日体验 (906,1830)`：hook `onLimitActiviteClick` → `moveSelect plane=6`、
+  `moveSelect plane=11`；日志 `[world] karos plane change role=1 uid=20093 item=20093
+  plane=11 status=1 valid=1798292237`、`cmd=0x3a31 in=8B -> out=1B`、`push cmd=0x3a33
+  out=8B`、`karos plane select role=1 plane=11 status=0 special=11`、`cmd=0x3a06 in=1B ->
+  out=1B`；截图 `artifacts/b4tail_7d_unlock_20261219.png`。
+- 点 `永久期限 (906,1687)`：hook `onActiviteClick` → `moveSelect plane=11`；日志
+  `[world] karos plane change role=1 uid=20085 item=20085 plane=11 status=1 valid=-1`、
+  `0x3a31 in=8B -> out=1B`、`push cmd=0x3a33 out=8B`、`karos plane select ... status=0
+  special=11`；面板显示驾驶中且无倒计时/按钮，截图
+  `artifacts/b4tail_perm_unlock_20261219.png`。
+- 补充实证复用：`uid=21040 item=21040 plane=8 status=1 valid=-1`、`uid=20054 item=20054
+  plane=9 status=1 valid=-1`、重复 key `status=4 plane=0 valid=0`。
+
+### 5. 收尾与终态
+
+- 停 12381 服务端，删 `data/pkq.db-wal`/`-shm`，从 `/tmp/pkq_b4tail_before.db` 恢复
+  `data/pkq.db` 并重启；日志 `[db] schema at version 41 (was 40)`；当前 pid 73628，
+  日志 `/tmp/pkq_srv.log`。
+- 终态查询：`pragma user_version=41`；role1 `level=1 exp=0 role_rank=1 gold=48236974
+  diamond=12780 energy=180 coin_buy_times=2`；`karos` `plane_level=2
+  special_display_type=0`；`karos_plane` 0 行；临时钥匙已随恢复清掉。

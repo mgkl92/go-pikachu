@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -329,6 +330,14 @@ struct Role {
     // planeLevel (+0x1f8) but it is the current aircraft template id, not a
     // counter; 0x39d3 walks nextid to the next template.
     uint16_t plane_level = 1;
+    // 0x3a31 解锁的特殊飞机: plane id -> valid time. -1 means permanently
+    // unlocked; a positive value is the unix second the rental expires. This is
+    // the map PM_KarosManager::getValidTimeByID (+0x140) is filled with by the
+    // 0x3a33 push, so it is outside the daily reset above.
+    std::map<uint16_t, int64_t> plane_valid;
+    // 0x3a06 选中的展示飞机: 0 = use plane_level, otherwise the unlocked
+    // special template PM_KarosManager::getSepcailDisplayType (+0x210) reads.
+    uint8_t special_display_type = 0;
   };
   KarosState karos;
   bool karos_dirty = false;

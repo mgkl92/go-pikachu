@@ -4594,7 +4594,7 @@ commands:
     owner: PM_KarosManager
     cmd: 0x3a31
     request_params: ['long']
-    response_fields: []
+    response_fields: ['ReadUINT8']
 
 
 
@@ -4603,7 +4603,7 @@ commands:
     owner: PM_KarosManager
     cmd: 0x3a06
     request_params: ['signed char']
-    response_fields: []
+    response_fields: ['ReadUINT8']
 
 
 

@@ -39,10 +39,11 @@
 | `task` (v22) | role_id, task_id, status（4 = 已领取）, value | `OnTaskOperate`（只存已领的行）+ `SaveRole` | 阶段 27 |
 | `dragon` (v31) | role_id, day, plane_level, battles_used, bought, box_opened, sign, attack, damage, punish_until | 0x3a0d 报名 / 0x3a21 取消 / 0x3a1f 买次数 / 0x3a18 打岛 / 0x3a1c 开箱 + `DragonToday` 的跨天重置，都走 `SaveRole` 同一事务 | 阶段 39–40 |
 | `dragon_island` (v32) | targ_id, max_hp, now_hp（**全场共享**，没有 role_id） | 打一次岛就 upsert 那一行（`SaveDragonIsland`）；没有行 = 满血 | 阶段 40 |
-| `karos` (v34, **v40**) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until, **plane_level**（镜像 `xml/item/megaaircraft` 模板 id，默认 1） | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 / 0x39d3 升级飞机（扣 `updateneed` 后推进 `plane_level`）+ `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 / 51 |
+| `karos` (v34, **v40**, **v41**) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until, **plane_level**（镜像 `xml/item/megaaircraft` 模板 id，默认 1）, **special_display_type**（选中的展示飞机模板 id，默认 0） | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 / 0x39d3 升级飞机（扣 `updateneed` 后推进 `plane_level`）/ 0x3a06 选展示飞机 / 0x3a31 解锁 `karos_plane` + `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 / 51 / 51b |
+| `karos_plane` (v41) | role_id, plane_id, valid_time（`-1` 永久 / unix 秒到期） | 0x3a31 解锁限时/永久飞机；`PushKarosPlaneState` 清理过期行并推 `0x3a33` | 阶段 51b |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51，202 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51b，208 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 ## 差距（按优先级）
@@ -174,6 +175,15 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 
 ## 迁移记录（最近，2026-12-19）
 
+- **schema v41**：`karos` 新增 `special_display_type INTEGER NOT NULL DEFAULT 0`，
+  新增 `karos_plane(role_id, plane_id, valid_time, PRIMARY KEY(role_id, plane_id))`
+  （v40→v41 先 `PRAGMA table_info(karos)` 幂等检查后 `ALTER TABLE`，再
+  `CREATE TABLE IF NOT EXISTS`；`LoadKaros`/`SaveKaros` 读写 `special_display_type` 与
+  `karos_plane`）。`persistence_check.py` `SCHEMA_VERSION = 41`，phase 51b 断言：
+  0x3a31 解锁 7 天 + 永久 → 0x3a06 选飞机后 DB `karos_plane == [(9,-1),(11,exp7p)]`、
+  `special_display_type == 9` → SIGKILL 重启后 `0x39d7` 触发的 `0x3a33` 仍带 9/11 且
+  再选 11 成功；v38→v41 迁移断言检查 `role_flag`/`karos_plane` 表与
+  `karos.plane_level`/`special_display_type` 列。
 - **schema v40**：`karos` 新增 `plane_level INTEGER NOT NULL DEFAULT 1`（v39→v40 先看
   `PRAGMA table_info(karos)` 再 `ALTER TABLE karos ADD COLUMN plane_level ...`，幂等；
   `LoadKaros` 读回并把 ≤0 归一化为 1，`SaveKaros` 的 INSERT/ON CONFLICT 追加 `?10`）。

@@ -612,6 +612,22 @@ FAMILY_CREATE_COIN = 100000
 FAMILY_CREATE_DIAMOND = 300
 # 飞机战场 (PM_KarosManager): 0x39d7 -> 0x39d8 carries the plane ladder.
 CMD_KAROS_INFO = 0x39D7
+CMD_KAROS_PLANE_SELECT = 0x3A06
+SC_KAROS_PLANE_SELECT = 0x3A07
+CMD_KAROS_PLANE_CHANGE = 0x3A31
+SC_KAROS_PLANE_CHANGE = 0x3A32
+SC_KAROS_PLANE_STATE = 0x3A33
+KAROS_PLANE_SELECT_OK = 0
+KAROS_PLANE_SELECT_REJECTED = 1
+KAROS_PLANE_CHANGE_OK = 1
+KAROS_PLANE_CHANGE_NO_ITEM = 2
+KAROS_PLANE_CHANGE_UNKNOWN_KEY = 3
+KAROS_PLANE_CHANGE_OWNED = 4
+KAROS_PLANE_PERMANENT_U32 = 0xFFFFFFFF
+KAROS_KEY_PLANE11_7D = 20093
+KAROS_KEY_PLANE8_PERM = 21040
+KAROS_KEY_PLANE9_PERM = 20054
+KAROS_RENTAL_7D = 7 * 24 * 3600
 #   cs_carlos_sign 0x39d1 (empty) -> 0x39d2 (u8 status, u32 challengesLeft)
 #   cs_carlos_attack 0x39e8 (u32 roleID, u32 serverID, u8 targetID) -> 0x39e9
 #   cs_carlos_unrequest 0x39ff (empty) -> 0x3a00 (u8 status)
@@ -854,6 +870,15 @@ def read_karos_info(r: "Reader") -> dict:
     info["punishState"] = r.u8()
     info["punishTime"] = r.u32()
     return info
+
+
+def read_karos_plane_state(r: "Reader") -> dict:
+    """0x3a33 sc_carlos_plane_state: u16 n + n x {u8 planeID, u32 validTime},
+    then u8 specialDisplayType. u32 0xFFFFFFFF is the -1 permanent sentinel the
+    client stores in its std::map<signed char,int>."""
+    entries = [(r.u8(), r.u32()) for _ in range(r.u16())]
+    special = r.u8()
+    return {"entries": entries, "special": special}
 
 
 def read_carlos_mine_row(r: "Reader") -> dict:
@@ -1135,6 +1160,10 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # sc_carlos_relic_update broadcasts the shared island
                                # row to every connected session.
                                0x3A13, 0x3A2F,
+                               # 0x3A33 sc_carlos_plane_state: PM_KarosManager
+                               # +0x140/+0x210 state, pushed after 0x39d7/0x3a06/
+                               # 0x3a31; it has no request of its own.
+                               SC_KAROS_PLANE_STATE,
                                # 0x39E5 sc_carlos_self and 0x39EC sc_carlos_update:
                                # a 飞机 move re-sends my own plane and the craft/mine
                                # update, which is the only path that moves a sprite
@@ -7918,6 +7947,206 @@ def run(port: int, account: str) -> bool:
         "B4 0x39d4 refuses an upgrade when the updateneed is unaffordable",
         poor_up == KAROS_UPLEVEL_NO_RES and poor_info["plane"] == KAROS_PLANE_LEVEL,
         f"status={poor_up} info={poor_info}")
+
+    # B4 tail: 特殊飞机状态 (0x3a33), 选展示飞机 (0x3a06 -> 0x3a07) and 换/解锁
+    # (0x3a31 -> 0x3a32). 0x3a33 is pushed on every 0x39d7 reply, and the client
+    # manager fills +0x140 (planeID -> validTime, -1 permanent) / +0x210.
+    now_tail = int(time.time())
+    bag_tail_before = dict(bag_items(client))
+    for label, key_item in (("B4t 7d", KAROS_KEY_PLANE11_7D),
+                            ("B4t limit2 perm", KAROS_KEY_PLANE8_PERM),
+                            ("B4t perm", KAROS_KEY_PLANE9_PERM)):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, label,
+                                     key_item, 1))
+    bag_tail_granted = dict(bag_items(client))
+    client.pushes.clear()
+    info_tail = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+    client.call(CMD_VERSION)
+    push_tail_init = [p for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+    state_tail_init = read_karos_plane_state(Reader(push_tail_init[-1].payload)) \
+        if push_tail_init else None
+
+    sel_locked_reader = Reader(client.call(CMD_KAROS_PLANE_SELECT,
+                                           struct.pack(">B", 12)).payload)
+    sel_locked = sel_locked_reader.u8()
+    sel_locked_pos = sel_locked_reader.pos
+    client.pushes.clear()
+    chg7_reader = Reader(client.call(
+        CMD_KAROS_PLANE_CHANGE, struct.pack(">Q", KAROS_KEY_PLANE11_7D)).payload)
+    chg7 = chg7_reader.u8()
+    chg7_pos = chg7_reader.pos
+    info_chg7 = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+    client.call(CMD_VERSION)
+    state_chg7 = [read_karos_plane_state(Reader(p.payload))
+                  for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+    entries_chg7 = dict(state_chg7[-1]["entries"]) if state_chg7 else {}
+    deleted_chg7 = [p for p in client.pushes if p.cmd == 0x297B]
+    bag_tail_after_7 = dict(bag_items(client))
+    exp7 = entries_chg7.get(11, 0)
+
+    client.pushes.clear()
+    sel7_reader = Reader(client.call(CMD_KAROS_PLANE_SELECT,
+                                     struct.pack(">B", 11)).payload)
+    sel7 = sel7_reader.u8()
+    sel7_pos = sel7_reader.pos
+    client.call(CMD_VERSION)
+    state_sel7 = [read_karos_plane_state(Reader(p.payload))
+                  for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+    state_sel7 = state_sel7[-1] if state_sel7 else None
+
+    client.pushes.clear()
+    sel2_reader = Reader(client.call(CMD_KAROS_PLANE_SELECT,
+                                     struct.pack(">B", 2)).payload)
+    sel2 = sel2_reader.u8()
+    sel2_pos = sel2_reader.pos
+    client.call(CMD_VERSION)
+    state_sel2 = [read_karos_plane_state(Reader(p.payload))
+                  for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+    state_sel2 = state_sel2[-1] if state_sel2 else None
+
+    client.pushes.clear()
+    chg30_reader = Reader(client.call(
+        CMD_KAROS_PLANE_CHANGE, struct.pack(">Q", KAROS_KEY_PLANE8_PERM)).payload)
+    chg30 = chg30_reader.u8()
+    chg30_pos = chg30_reader.pos
+    client.pushes.clear()
+    chg_perm_reader = Reader(client.call(
+        CMD_KAROS_PLANE_CHANGE, struct.pack(">Q", KAROS_KEY_PLANE9_PERM)).payload)
+    chg_perm = chg_perm_reader.u8()
+    chg_perm_pos = chg_perm_reader.pos
+    info_chg = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+    client.call(CMD_VERSION)
+    state_chg = [read_karos_plane_state(Reader(p.payload))
+                 for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+    entries_chg = dict(state_chg[-1]["entries"]) if state_chg else {}
+    deleted_chg = []
+    for p in client.pushes:
+        if p.cmd == 0x297B:
+            rr = Reader(p.payload)
+            deleted_chg += [rr.u64() for _ in range(rr.u16())]
+    bag_tail_after_perm = dict(bag_items(client))
+
+    client.pushes.clear()
+    sel9_reader = Reader(client.call(CMD_KAROS_PLANE_SELECT,
+                                     struct.pack(">B", 9)).payload)
+    sel9 = sel9_reader.u8()
+    sel9_pos = sel9_reader.pos
+    client.call(CMD_VERSION)
+    state_sel9 = [read_karos_plane_state(Reader(p.payload))
+                  for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+    state_sel9 = state_sel9[-1] if state_sel9 else None
+
+    # A second permanent key is refused with status 4 and is not consumed.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4t perm dup",
+                                 KAROS_KEY_PLANE9_PERM, 1))
+    client.pushes.clear()
+    chg_owned_reader = Reader(client.call(
+        CMD_KAROS_PLANE_CHANGE, struct.pack(">Q", KAROS_KEY_PLANE9_PERM)).payload)
+    chg_owned = chg_owned_reader.u8()
+    chg_owned_pos = chg_owned_reader.pos
+    bag_tail_owned = dict(bag_items(client))
+
+    # A non-key item / unknown uid cannot unlock anything.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4t non-key",
+                                 KAROS_SKILL_ITEM_HIDE_LV1, 1))
+    bag_tail_nonkey_before = dict(bag_items(client))
+    client.pushes.clear()
+    chg_unknown_reader = Reader(client.call(
+        CMD_KAROS_PLANE_CHANGE,
+        struct.pack(">Q", KAROS_SKILL_ITEM_HIDE_LV1)).payload)
+    chg_unknown = chg_unknown_reader.u8()
+    chg_unknown_pos = chg_unknown_reader.pos
+    chg_missing_reader = Reader(client.call(
+        CMD_KAROS_PLANE_CHANGE, struct.pack(">Q", 999999)).payload)
+    chg_missing = chg_missing_reader.u8()
+    chg_missing_pos = chg_missing_reader.pos
+    bag_tail_nonkey_after = dict(bag_items(client))
+
+    # A second 7-day key extends an active rental from its current expiry.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4t 7d again",
+                                 KAROS_KEY_PLANE11_7D, 1))
+    client.pushes.clear()
+    chg7b = Reader(client.call(
+        CMD_KAROS_PLANE_CHANGE, struct.pack(">Q", KAROS_KEY_PLANE11_7D)).payload).u8()
+    info_chg7b = read_karos_info(Reader(client.call(CMD_KAROS_INFO).payload))
+    client.call(CMD_VERSION)
+    state_chg7b = [read_karos_plane_state(Reader(p.payload))
+                   for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+    entries_chg7b = dict(state_chg7b[-1]["entries"]) if state_chg7b else {}
+    exp7b = entries_chg7b.get(11, 0)
+    bag_tail_final = dict(bag_items(client))
+
+    now_tail_end = int(time.time())
+    tail_checks = [
+        ("grant7", bag_tail_granted.get(KAROS_KEY_PLANE11_7D, 0)
+         == bag_tail_before.get(KAROS_KEY_PLANE11_7D, 0) + 1),
+        ("grant8", bag_tail_granted.get(KAROS_KEY_PLANE8_PERM, 0)
+         == bag_tail_before.get(KAROS_KEY_PLANE8_PERM, 0) + 1),
+        ("grant9", bag_tail_granted.get(KAROS_KEY_PLANE9_PERM, 0)
+         == bag_tail_before.get(KAROS_KEY_PLANE9_PERM, 0) + 1),
+        ("info_plane", info_tail["plane"] == KAROS_AIRCRAFT_ID_2),
+        ("init_state", state_tail_init is not None
+         and state_tail_init["special"] == 0),
+        ("locked", sel_locked == KAROS_PLANE_SELECT_REJECTED
+         and sel_locked_pos == 1),
+        ("chg7", chg7 == KAROS_PLANE_CHANGE_OK and chg7_pos == 1),
+        ("entries7", entries_chg7.keys() == {11}),
+        ("exp7", now_tail + KAROS_RENTAL_7D - 5 <= exp7
+         <= now_tail_end + KAROS_RENTAL_7D + 5),
+        ("info_chg7", info_chg7["plane"] == KAROS_AIRCRAFT_ID_2),
+        ("deleted7", len(deleted_chg7) == 1),
+        ("bag7", bag_tail_after_7.get(KAROS_KEY_PLANE11_7D, 0) == 0),
+        ("sel7", sel7 == KAROS_PLANE_SELECT_OK and sel7_pos == 1),
+        ("state_sel7", state_sel7 is not None
+         and state_sel7["special"] == 11
+         and dict(state_sel7["entries"]) == {11: exp7}),
+        ("sel2", sel2 == KAROS_PLANE_SELECT_OK and sel2_pos == 1),
+        ("state_sel2", state_sel2 is not None
+         and state_sel2["special"] == 0),
+        ("chg30", chg30 == KAROS_PLANE_CHANGE_OK and chg30_pos == 1),
+        ("chg_perm", chg_perm == KAROS_PLANE_CHANGE_OK
+         and chg_perm_pos == 1),
+        ("entries_chg", entries_chg == {
+            8: KAROS_PLANE_PERMANENT_U32,
+            9: KAROS_PLANE_PERMANENT_U32, 11: exp7}),
+        ("deleted_chg", sorted(deleted_chg) == sorted([
+            KAROS_KEY_PLANE8_PERM, KAROS_KEY_PLANE9_PERM])),
+        ("bag30", bag_tail_after_perm.get(KAROS_KEY_PLANE8_PERM, 0) == 0),
+        ("bag_perm", bag_tail_after_perm.get(KAROS_KEY_PLANE9_PERM, 0) == 0),
+        ("sel9", sel9 == KAROS_PLANE_SELECT_OK and sel9_pos == 1),
+        ("state_sel9", state_sel9 is not None
+         and state_sel9["special"] == 9
+         and dict(state_sel9["entries"])[9] == KAROS_PLANE_PERMANENT_U32),
+        ("owned", chg_owned == KAROS_PLANE_CHANGE_OWNED
+         and chg_owned_pos == 1
+         and bag_tail_owned.get(KAROS_KEY_PLANE9_PERM, 0) == 1),
+        ("unknown", chg_unknown == KAROS_PLANE_CHANGE_UNKNOWN_KEY
+         and chg_unknown_pos == 1
+         and chg_missing == KAROS_PLANE_CHANGE_NO_ITEM
+         and chg_missing_pos == 1
+         and bag_tail_nonkey_after.get(KAROS_SKILL_ITEM_HIDE_LV1, 0)
+         == bag_tail_nonkey_before.get(KAROS_SKILL_ITEM_HIDE_LV1, 0)),
+        ("chg7b", chg7b == KAROS_PLANE_CHANGE_OK
+         and exp7b == exp7 + KAROS_RENTAL_7D
+         and dict(state_chg7b[-1]["entries"])[8]
+         == KAROS_PLANE_PERMANENT_U32
+         and dict(state_chg7b[-1]["entries"])[9]
+         == KAROS_PLANE_PERMANENT_U32
+         and bag_tail_final.get(KAROS_KEY_PLANE11_7D, 0) == 0),
+    ]
+    failures += not step(
+        "B4 tail 0x3a06/0x3a31/0x3a33: unlock keys fill plane_valid and "
+        "special display state",
+        all(ok for _, ok in tail_checks),
+        f"failed={[name for name, ok in tail_checks if not ok]} "
+        f"init={state_tail_init} locked={sel_locked} chg7={chg7} "
+        f"entries7={entries_chg7} exp7={exp7} sel7={sel7}/{state_sel7} "
+        f"sel2={sel2}/{state_sel2} chg30={chg30} chgperm={chg_perm} "
+        f"entries={entries_chg} del={deleted_chg} "
+        f"sel9={sel9}/{state_sel9} owned={chg_owned} "
+        f"unknown={chg_unknown} missing={chg_missing} "
+        f"chg7b={chg7b} exp7b={exp7b} bag7b={bag_tail_final.get(KAROS_KEY_PLANE11_7D)} "
+        f"times={now_tail}/{exp7}/{now_tail_end}")
 
     # B6 概率公示面板 (0x5B69/0x5B6C/0x5B70). Read-only tables mirroring the
     # self-built gacha/box weights; probabilities are in 0.01% units (10000=100%).

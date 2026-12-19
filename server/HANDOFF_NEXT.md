@@ -10,7 +10,27 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-19）**：**ARM64 清单 C1 批 6 收尾全量回归已通过（schema 仍 v40，无服务端代码改动）**：
+**最新（2026-12-19）**：**ARM64 清单 B4 尾 选飞机/解锁/特殊飞机状态已实现并通过 arm64 原 UI 验收（schema v41）**：
+`0x3A06 cs_carlos_plane_select → 0x3A07 {u8 status}`（0 生效/1 拒绝）、
+`0x3A31 cs_carlos_plane_change_plane → 0x3A32 {u8 status}`（请求 `u64 itemUID`；1 成功，
+2 无道具，3 未知钥匙，4 已拥有；`limit==1` 叠加 7 天，其余永久）、`0x3A33` 推送
+`{u16 n, n×{u8 planeID,u32 validTime}, u8 specialDisplayType}`；新增 `KarosState::plane_valid`
+与 `special_display_type`，schema **v40→v41** 加 `karos.special_display_type` 列与
+`karos_plane` 表，`OnKarosInfo` 末尾 `PushKarosPlaneState` 保证重连刷新。测试：
+`vertical_slice` B4 尾 7 项 tail_checks → **309 ×2**（两个 fresh DB），
+`persistence_check` phase 51b + v38→v41 迁移 → **208**，build / `--self-test` / ctest 1/1
+全绿。真机原入口 `frida_goto_plane.py` 开 `PM_LayerUnionPlaneSign` → 顶页签 `(326,369)`
+切飞机页 → 左列滚到 id 11 点 `(94,1931)` 选泡泡神（`0x3a06 in=1B -> out=1B`）→ 点
+`7日体验 (906,1830)` 发 `0x3a31`（`uid=20093 plane=11 valid=1798292237`，自动再发
+`0x3a06` + `0x3a33 out=8B`）→ 点 `永久期限 (906,1687)`（`uid=20085 valid=-1`），
+面板显示驾驶中；截图 `artifacts/b4tail_sel11_ui_20261219.png`、
+`b4tail_scrolled_target_20261219.png`、`b4tail_7d_unlock_20261219.png`、
+`b4tail_perm_unlock_20261219.png`。验收后停服清 WAL 并从 `/tmp/pkq_b4tail_before.db`
+恢复设备库（重启迁移到 v41，role1 回到 `level=1/exp=0/role_rank=1/gold=48236974/
+diamond=12780/energy=180/coin_buy_times=2`、`plane_level=2`、无临时钥匙）。
+下一步：B4 尾已完成；仅 `xml/airport_nature` / `plane_equip_*` 装配属性未展开（不阻塞）。
+
+**上一轮（2026-12-19）**：**ARM64 清单 C1 批 6 收尾全量回归已通过（schema 仍 v40，无服务端代码改动）**：
 收口审计确认 B 区冻结、B7 仅保留规则项、B4 相邻命令不阻塞、`stub_report` 无高命中核心桩。
 arm64 AVD 服务重启 + 客户端冷启动 `M5 PASS (error get=0)`，录屏
 `artifacts/c1_walkthrough_20261219.mp4`（180s）逐屏点通活动/体力→扭蛋→冒险章节岛(7/6/5)
@@ -745,11 +765,13 @@ PreReadString          0x1129074
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，
-B1–B6 与 C1 已完成，B 区仅余 B7（以后每个新玩法按需走协议断言 + 真机验收）；B 档
-清单已收口，无待办切片。开工先看清单，纯服务端数值调整不占真机。
+B1–B6、B4 尾（`0x3a06/0x3a31/0x3a33`）与 C1 已完成，B 区仅余 B7（以后每个新玩法按需走
+协议断言 + 真机验收）；B 档清单已收口，无待办切片。开工先看清单，纯服务端数值调整不占真机。
 **C1 批 6 收尾全量回归已完成**（2026-12-19：冷启动逐屏回归 + 录屏 + `tools/deploy.sh` +
-坐标补齐 + 战斗/重启持久化，详见 §1）；后续新功能继续按 B7 规则（协议断言 + 一次
-arm64 原 UI 验收）推进。
+坐标补齐 + 战斗/重启持久化，详见 §1）；**B4 尾也已补齐并完成 arm64 原 UI 验收**
+（2026-12-19，schema v41：选飞机/换解锁/特殊飞机状态，详见 §1），后续新功能继续按 B7 规则
+（协议断言 + 一次 arm64 原 UI 验收）推进；仅 `xml/airport_nature` / `plane_equip_*`
+装配属性未展开（本服无对应表行，不阻塞）。
 
 **2026-12-19 C1 批 6 收尾全量回归已完成**：B 区收口审计通过（B7 仅规则项、B4 相邻命令
 不阻塞、`stub_report` 155 个冷启动桩最高 4 次且均为被动信息帧）；服务重启+冷启动
@@ -1861,7 +1883,31 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-19 C1 批 6 收尾全量回归，文档/坐标/部署脚本 + 真机录屏）**：
+**本轮（2026-12-19 B4 尾选飞机/解锁与特殊飞机状态，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/domain.hpp` `KarosState` 加 `plane_valid` / `special_display_type`；
+`include/pkq/world.hpp` 加 5 条命令常量与 `OnKarosPlaneSelect` / `OnKarosPlaneChange` /
+`PushKarosPlaneState`；`include/pkq/frame.hpp` 显式映射 `0x3A06→0x3A07` / `0x3A31→0x3A32`；
+`src/repository.cpp` schema **v41**（`karos.special_display_type` + `karos_plane` 表，
+v40→v41 幂等迁移 + `LoadKaros`/`SaveKaros`）；`src/world.cpp` 实现三 handler、dispatch、
+`OnKarosInfo` 末尾刷新；`src/main.cpp --self-test` 加两条映射断言；
+`tools/vertical_slice.py` B4 尾断言、`tools/persistence_check.py` phase 51b +
+`SCHEMA_VERSION=41`；`protocol.yaml` `response_fields` 修正；文档
+`ARM64_CHECKLIST.md` / `M24_GUILD_PLANE.md` / `M7_PERSISTENCE.md` / `PLAN_B.md` /
+`HANDOFF_NEXT.md` / `NEXT_STEP.md`；截图 `artifacts/b4tail_*_20261219.png`。
+schema **v41**（`data/pkq.db` 已从 v40 备份恢复后迁移）。基线复跑 build / `--self-test` /
+ctest 1/1 / `vertical_slice` **309 ×2**（两个 fresh DB）/ `persistence_check` **208**
+全绿；`build/libgame_fix28.so` 未动（md5 `91bfbc53519fe128f5caaf21659719cc`）。
+真机前备份 `data/pkq.db` → `/tmp/pkq_b4tail_before.db`；临时 seed role1 level=40、
+karos.plane_level=6 与钥匙 20085/20093/21040/20054 各 1，验收后停服清 `-wal/-shm` 恢复
+备份并重启（schema 迁移到 41），终态 role1 rank=1 / level=1 / exp=0 / gold=48236974 /
+diamond=12780 / energy=180 / coin_buy_times=2、`karos.plane_level=2` /
+`special_display_type=0`、`karos_plane` 空；12381 运行当前 build（日志 `/tmp/pkq_srv.log`）。
+真机日志关键行：`0x3a06 in=1B -> out=1B`、`karos plane select role=1 plane=11 status=0
+special=11`、`0x3a31 in=8B -> out=1B`、`karos plane change role=1 uid=20093 item=20093
+plane=11 status=1 valid=1798292237`、`uid=20085 item=20085 plane=11 status=1 valid=-1`、
+`push cmd=0x3a33 out=8B`。
+
+**上一轮（2026-12-19 C1 批 6 收尾全量回归，文档/坐标/部署脚本 + 真机录屏）**：
 改动：`tools/deploy.sh` 新增（构建+self-test+ctest+重启+就绪等待，`--cold-start` 可选）；
 `tools/coords.json` 新增 main_city 入口与 egg/chapter/dungeon/battle/世界BOSS/培育室/背包/
 任务/签到/邮件等实测坐标；`ARM64_CHECKLIST.md` / `PLAN_B.md` / `HANDOFF_NEXT.md` /

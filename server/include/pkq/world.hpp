@@ -799,6 +799,30 @@ inline constexpr uint16_t kCmdKarosPlaneUplevel = 0x39D3;
 inline constexpr uint16_t kScKarosPlaneUplevel = 0x39D4;
 inline constexpr uint16_t kCmdKarosUsePlaneSkill = 0x3A08;
 inline constexpr uint16_t kScKarosUsePlaneSkill = 0x3A09;
+// B4 尾: 特殊飞机解锁/选择 and the state push.
+//   cs_carlos_plane_select 0x3a06 {u8 planeID} -> 0x3a07 {u8 status}:
+//       status 0 = applied (manager is silent); status 1 = error toast.
+//       Success also pushes 0x3a33 so the manager updates specialDisplayType.
+//   cs_carlos_plane_change_plane 0x3a31 {u64 itemUID} -> 0x3a32 {u8 status}:
+//       the client's PM_LayerUnionPlaneSign::onServerMsgRecv plays the unlock
+//       animation and follows with 0x3a06 only when status == 1; 2..5 are the
+//       four error toasts. It consumes the key item from the bag.
+//   0x3a33 (server -> client state): {u16 n, n x {u8 planeID, u32 validTime},
+//       u8 specialDisplayType}. PM_KarosManager::onServerMsgRecv inserts/updates
+//       those (planeID -> validTime, -1 = permanent) and writes +0x210.
+inline constexpr uint16_t kCmdKarosPlaneSelect = 0x3A06;
+inline constexpr uint16_t kScKarosPlaneSelect = 0x3A07;
+inline constexpr uint16_t kCmdKarosPlaneChange = 0x3A31;
+inline constexpr uint16_t kScKarosPlaneChange = 0x3A32;
+inline constexpr uint16_t kScKarosPlaneState = 0x3A33;
+inline constexpr uint8_t kKarosPlaneSelectOk = 0;
+inline constexpr uint8_t kKarosPlaneSelectRejected = 1;
+inline constexpr uint8_t kKarosPlaneChangeOk = 1;
+inline constexpr uint8_t kKarosPlaneChangeNoItem = 2;
+inline constexpr uint8_t kKarosPlaneChangeUnknownKey = 3;
+inline constexpr uint8_t kKarosPlaneChangeOwned = 4;
+inline constexpr int64_t kKarosPlanePermanent = -1;
+inline constexpr uint32_t kKarosPlaneRental7Days = 7U * 24U * 60U * 60U;
 inline constexpr uint16_t kCmdKarosAttack = 0x39E8;
 inline constexpr uint16_t kScKarosAttack = 0x39E9;
 inline constexpr uint16_t kCmdKarosUnrequest = 0x39FF;
@@ -2187,6 +2211,9 @@ class World {
   void OnKarosWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosPlaneUplevel(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosPlaneSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosPlaneChange(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void PushKarosPlaneState(SessionState* session, Role& role, uint32_t now);
   void OnKarosUsePlaneSkill(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosOwnMine(SessionState* session, SerBuffer* in, SerBuffer* out);

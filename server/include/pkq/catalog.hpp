@@ -471,8 +471,9 @@ struct AirplaneSkillProto {
 };
 
 // One `<updateneed><item .../></updateneed>` entry of a megaaircraft row.
-// `limit` is 0 permanent解鎖, 1 timed, 2 consumable. Cost item 20007 is 金币
-// and 20008 is 钻石; every other typeid is a bag item.
+// `limit` is 0 permanent unlock, 1 temporary (the rental keys' descriptions
+// say 7 days); the three season/consumable keys carry 2 with no expiry text.
+// Cost item 20007 is 金币 and 20008 is 钻石; every other typeid is a bag item.
 struct MegaAircraftCostProto {
   uint32_t item_id = 0;  // `typeid`
   uint32_t num = 0;      // `num`

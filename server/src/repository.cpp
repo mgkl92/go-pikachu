@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 40;
+constexpr int kSchemaVersion = 41;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -800,6 +800,37 @@ bool Repository::Migrate() {
       return false;
     }
     version = 40;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v40 -> v41: 特殊飞机 (B4 tail). `karos.special_display_type` is the 0x3a33
+  // field PM_KarosManager::getSepcailDisplayType (+0x210) holds; `karos_plane`
+  // keeps one row per unlocked special template with -1 = permanent or the
+  // rental expiry unix second (the same validTime map 0x3a33 fills).
+  if (version < 41) {
+    bool has_special = false;
+    {
+      Statement stmt(db_, "PRAGMA table_info(karos)");
+      while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+        const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 1));
+        if (name != nullptr && std::string(name) == "special_display_type") {
+          has_special = true;
+          break;
+        }
+      }
+    }
+    if (!has_special &&
+        !Exec("ALTER TABLE karos ADD COLUMN special_display_type "
+              "INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS karos_plane("
+              "role_id INTEGER NOT NULL,"
+              "plane_id INTEGER NOT NULL,"
+              "valid_time INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, plane_id))")) {
+      return false;
+    }
+    version = 41;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -1656,20 +1687,32 @@ bool Repository::SaveDragonIsland(const DragonIslandPool& pool) {
 bool Repository::LoadKaros(Role* role) {
   Statement stmt(db_,
                  "SELECT day,battles_used,bought,sign,attack,damage,mine,mine_until,"
-                 "plane_level FROM karos WHERE role_id=?1");
+                 "plane_level,special_display_type FROM karos WHERE role_id=?1");
   stmt.BindInt64(1, role->id);
-  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return true;  // no row: every counter is 0
-  role->karos.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
-  role->karos.battles_used = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
-  role->karos.bought = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
-  role->karos.sign = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 3));
-  role->karos.attack = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 4));
-  role->karos.damage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
-  role->karos.mine = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 6));
-  role->karos.mine_until = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 7));
-  const int plane_level = sqlite3_column_int(stmt.stmt, 8);
-  role->karos.plane_level =
-      static_cast<uint16_t>(plane_level <= 0 ? 1 : plane_level);
+  if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->karos.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+    role->karos.battles_used = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
+    role->karos.bought = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 2));
+    role->karos.sign = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 3));
+    role->karos.attack = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 4));
+    role->karos.damage = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+    role->karos.mine = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 6));
+    role->karos.mine_until = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 7));
+    const int plane_level = sqlite3_column_int(stmt.stmt, 8);
+    role->karos.plane_level =
+        static_cast<uint16_t>(plane_level <= 0 ? 1 : plane_level);
+    role->karos.special_display_type = static_cast<uint8_t>(
+        sqlite3_column_int(stmt.stmt, 9));
+  }
+  Statement planes(db_,
+                   "SELECT plane_id,valid_time FROM karos_plane WHERE role_id=?1");
+  planes.BindInt64(1, role->id);
+  while (sqlite3_step(planes.stmt) == SQLITE_ROW) {
+    const int plane_id = sqlite3_column_int(planes.stmt, 0);
+    if (plane_id <= 0 || plane_id > 0xFFFF) continue;
+    role->karos.plane_valid[static_cast<uint16_t>(plane_id)] =
+        sqlite3_column_int64(planes.stmt, 1);
+  }
   return true;
 }
 
@@ -1677,9 +1720,11 @@ bool Repository::SaveKaros(const Role& role) {
   if (!role.karos_dirty) return true;
   Statement stmt(db_,
                  "INSERT INTO karos(role_id,day,battles_used,bought,sign,attack,damage,"
-                 "mine,mine_until,plane_level) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) "
+                 "mine,mine_until,plane_level,special_display_type) "
+                 "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) "
                  "ON CONFLICT(role_id) DO UPDATE SET day=?2,battles_used=?3,bought=?4,"
-                 "sign=?5,attack=?6,damage=?7,mine=?8,mine_until=?9,plane_level=?10");
+                 "sign=?5,attack=?6,damage=?7,mine=?8,mine_until=?9,plane_level=?10,"
+                 "special_display_type=?11");
   stmt.BindInt64(1, role.id);
   stmt.BindInt64(2, role.karos.day);
   stmt.BindInt(3, role.karos.battles_used);
@@ -1690,9 +1735,28 @@ bool Repository::SaveKaros(const Role& role) {
   stmt.BindInt(8, role.karos.mine);
   stmt.BindInt64(9, role.karos.mine_until);
   stmt.BindInt(10, role.karos.plane_level);
+  stmt.BindInt(11, role.karos.special_display_type);
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] save karos failed: %s\n", sqlite3_errmsg(db_));
     return false;
+  }
+  Statement clear(db_, "DELETE FROM karos_plane WHERE role_id=?1");
+  clear.BindInt64(1, role.id);
+  if (sqlite3_step(clear.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] clear karos_plane failed: %s\n", sqlite3_errmsg(db_));
+    return false;
+  }
+  for (const auto& [plane_id, valid_time] : role.karos.plane_valid) {
+    Statement insert(db_,
+                     "INSERT INTO karos_plane(role_id,plane_id,valid_time) "
+                     "VALUES(?1,?2,?3)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt(2, plane_id);
+    insert.BindInt64(3, valid_time);
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save karos_plane failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
   }
   return true;
 }

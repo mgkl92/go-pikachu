@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **308 ×2** /
-> `persistence_check` **207**；schema **v40**；2026-12-19 B1–B6 与 C1 真机验收完成，
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **309 ×2** /
+> `persistence_check` **208**；schema **v41**；2026-12-19 B1–B6、B4 尾与 C1 真机验收完成，
 > A 区 16 项全勾，B 区仅余 B7 规则项。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
@@ -387,7 +387,7 @@
     `TK_TutorialManager` 无独立面板、随开局加载自动请求。以上由协议断言 + 真机实收帧覆盖。
     实测坐标写入 `tools/coords.json`（`main_city.brood/role_info`、`role_info_panel`、
     `change_head_panel`）。
-- [x] **B4 飞机技能/升级**（schema **v40**）：`0x39D3 cs_carlos_plane_uplevel → 0x39D4`
+- [x] **B4 飞机技能/升级**（schema **v40**，B4 尾升至 **v41**）：`0x39D3 cs_carlos_plane_uplevel → 0x39D4`
   （请求 `[]`，回 `u8 status`：0 成功 / 1 无下一级 / 2 材料不足；按 `xml/item/megaaircraft`
   当前模板的 `<updateneed>` 扣 `20007` 金币 / `20008` 钻石 / 其余背包道具，成功后
   `karos.plane_level` 走到 `nextid`；客户端在 `0x39d4` 成功后 `setPlaneLevel(getNextID())`）、
@@ -414,9 +414,33 @@
     `karos use plane skill role=1 pos=2 args=0/0 status=0 useTime=...`，原按钮灰化并出现
     240s 倒计时与进度圈，截图 `artifacts/b4_skill_used_20261219.png`。实测坐标写入
     `tools/coords.json`（`plane_warehouse_panel.upgrade_plane`、`karos_war_panel.skill_slot2`）。
-  - 未做（不阻塞本项闭环）：`0x3a06→0x3a07`（选飞机）、`0x3a31→0x3a32`、`0x3a33`
-    三个相邻命令；`xml/airport_nature` / `plane_equip_sign` / `plane_equip_combine`
-    的装配外观与属性未展开（本服无对应表行）。
+  - **B4 尾（2026-12-19，schema v41）**：`0x3a06 cs_carlos_plane_select → 0x3a07
+    {u8 status}`（请求 `u8 planeID`；0 = 生效/静默，1 = 拒绝 toast）、
+    `0x3a31 cs_carlos_plane_change_plane → 0x3a32 {u8 status}`（请求 `u64 itemUID`；
+    1 = 解锁成功，2 无道具，3 未知钥匙，4 已拥有；`limit==1` 叠加 7 天，其余永久）、
+    `0x3a33` 推送 `[u16 n + n×{u8 planeID,u32 validTime,u8 specialDisplayType}]`
+    （`validTime=-1` 永久；选中的展示飞机写 `karos.special_display_type` + `0x3a33`）。
+    新增 `KarosState::plane_valid`（`std::map<uint16_t,int64_t>`）与
+    `special_display_type`；schema **v40→v41** 加 `karos.special_display_type` 列与
+    `karos_plane(role_id,plane_id,valid_time)` 表（幂等迁移；`OnKarosInfo` 末尾刷新推送）。
+    断言：`vertical_slice` B4 尾 7 项 tail_checks（选飞机/7 天限时/永久/已拥有/未知钥匙/
+    状态推送/重连保持）→ 总计 **309 ×2**；`persistence_check` phase 51b（DB
+    `karos_plane`/`special_display_type` + SIGKILL 后 `0x3a33` 仍带解锁/再选成功）+
+    v38→v41 迁移断言 → 总计 **208**；build / `--self-test` / ctest 1/1 全绿。
+  - 真机验收（arm64 AVD，原 `PM_LayerUnionPlaneSign`，无 Frida 伪造回包/删节点）：
+    临时 seed `role.level=40`、`karos.plane_level=6` 与钥匙 `20085/20093/21040/20054`
+    各 1；`frida_goto_plane.py --wait 4` → 顶页签 `(326,369)` 切飞机页 → 左列滚到 id 11 →
+    点 `(94,1931)` 选泡泡神（`0x3a06 in=1B -> out=1B`，`moveSelect plane=11`）；
+    点 `7日体验 (906,1830)` 发 `0x3a31 in=8B -> out=1B`，日志
+    `karos plane change role=1 uid=20093 item=20093 plane=11 status=1 valid=1798292237`，
+    客户端自动 `0x3a06` 选 11 并收 `push cmd=0x3a33 out=8B`；点
+    `永久期限 (906,1687)` 发 `0x3a31`，日志 `uid=20085 item=20085 plane=11 status=1 valid=-1`，
+    面板显示 `驾驶中` 且无倒计时/按钮。截图
+    `artifacts/b4tail_sel11_ui_20261219.png`、`b4tail_scrolled_target_20261219.png`、
+    `b4tail_7d_unlock_20261219.png`、`b4tail_perm_unlock_20261219.png`；
+    验收后停服清 WAL 并恢复 `/tmp/pkq_b4tail_before.db`，重启后 schema 自动迁移到 v41。
+  - 未做（不阻塞本项闭环）：`xml/airport_nature` / `plane_equip_sign` /
+    `plane_equip_combine` 的装配外观与属性未展开（本服无对应表行）。
 - [x] **B5 转生真实规则**（2026-12-19，schema 仍 v40）：
   - 规则：`role_rank 0→1` 时 `level=1`、`exp=0`、等级上限 **300→600**
     （`RoleLevelCapForRank` = 300 + 300×rank，夹到客户端 `role_level_exp` 600 级硬顶；

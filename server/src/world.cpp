@@ -1642,6 +1642,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdFriendGiveAllEnergy: OnFriendGiveAllEnergy(session, in, out); break;
     case kCmdKarosInfo: OnKarosInfo(session, in, out); break;
     case kCmdKarosPlaneUplevel: OnKarosPlaneUplevel(session, in, out); break;
+    case kCmdKarosPlaneSelect: OnKarosPlaneSelect(session, in, out); break;
+    case kCmdKarosPlaneChange: OnKarosPlaneChange(session, in, out); break;
     case kCmdKarosUsePlaneSkill: OnKarosUsePlaneSkill(session, in, out); break;
     case kCmdKarosSign: OnKarosSign(session, in, out); break;
     case kCmdKarosAttack: OnKarosAttack(session, in, out); break;
@@ -9854,6 +9856,161 @@ void World::OnKarosInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role == nullptr ? 0 : role->id),
               KarosBattlesLeft(state), state.bought, kKarosBuyMax, state.plane_level,
               state.mine, kKarosBuyPrices.size());
+  // The manager's special-plane map (0x140) and display type (+0x210) are only
+  // filled by 0x3a33; the loading scene requests cs_carlos_info on every login,
+  // so refreshing the state here is what makes an unlock survive a reconnect.
+  if (role != nullptr) PushKarosPlaneState(session, *role, now);
+}
+
+void World::PushKarosPlaneState(SessionState* session, Role& role, uint32_t now) {
+  Role::KarosState& state = role.karos;
+  bool changed = false;
+  for (auto it = state.plane_valid.begin(); it != state.plane_valid.end();) {
+    const bool expired = it->second >= 0 && it->second <= static_cast<int64_t>(now);
+    if (expired || catalog_->FindMegaAircraft(it->first) == nullptr) {
+      it = state.plane_valid.erase(it);
+      changed = true;
+    } else {
+      ++it;
+    }
+  }
+  if (state.special_display_type != 0) {
+    const auto it = state.plane_valid.find(state.special_display_type);
+    if (it == state.plane_valid.end()) {
+      state.special_display_type = 0;
+      changed = true;
+    }
+  }
+  if (changed) {
+    role.karos_dirty = true;
+    repository_->SaveRole(role);
+  }
+  SerBuffer body;
+  body.WriteU16(static_cast<uint16_t>(state.plane_valid.size()));
+  for (const auto& [plane_id, valid_time] : state.plane_valid) {
+    body.WriteU8(static_cast<uint8_t>(plane_id));
+    body.WriteU32(static_cast<uint32_t>(valid_time));
+  }
+  body.WriteU8(state.special_display_type);
+  QueuePush(session->id, kScKarosPlaneState, body.raw());
+}
+
+void World::OnKarosPlaneSelect(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t plane_id = 0;
+  (void)in->ReadU8(&plane_id);
+  Role* role = RoleOf(session);
+  uint8_t status = kKarosPlaneSelectRejected;
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  if (role != nullptr) {
+    Role::KarosState& state =
+        role->KarosToday(LocalDay(static_cast<int64_t>(now)));
+    bool allowed = false;
+    uint8_t special = 0;
+    if (plane_id != 0 && catalog_->FindMegaAircraft(plane_id) != nullptr) {
+      if (plane_id == state.plane_level) {
+        allowed = true;
+      } else {
+        const auto it = state.plane_valid.find(plane_id);
+        if (it != state.plane_valid.end() &&
+            (it->second < 0 || it->second > static_cast<int64_t>(now))) {
+          allowed = true;
+          special = plane_id;
+        }
+      }
+    }
+    if (allowed) {
+      state.special_display_type = special;
+      role->karos_dirty = true;
+      repository_->SaveRole(*role);
+      status = kKarosPlaneSelectOk;
+    }
+  }
+  out->WriteU8(status);
+  if (role != nullptr && status == kKarosPlaneSelectOk) {
+    PushKarosPlaneState(session, *role, now);
+  }
+  std::printf("[world] karos plane select role=%lld plane=%u status=%u special=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), plane_id,
+              status, role == nullptr ? 0 : role->karos.special_display_type);
+}
+
+void World::OnKarosPlaneChange(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_plane_change_plane 0x3a31 carries a u64 item entity uid. The
+  // client gets it from ItemManager::getItemEntityUID(itemID, 1), and this
+  // server's bag uses itemID as the uid (see WriteItemBag).
+  uint64_t item_uid = 0;
+  (void)in->ReadU64(&item_uid);
+  Role* role = RoleOf(session);
+  uint8_t status = kKarosPlaneChangeNoItem;
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  uint32_t item_id = item_uid <= 0xFFFFFFFFULL ? static_cast<uint32_t>(item_uid) : 0;
+  uint16_t plane_id = 0;
+  int64_t valid_time = 0;
+  if (role != nullptr && item_id != 0) {
+    Role::KarosState& state =
+        role->KarosToday(LocalDay(static_cast<int64_t>(now)));
+    const ItemStack* stack = role->FindItem(item_id);
+    const MegaAircraftProto* craft = nullptr;
+    const MegaAircraftCostProto* cost = nullptr;
+    if (stack != nullptr && stack->count != 0) {
+      for (const MegaAircraftProto& candidate : catalog_->mega_aircraft()) {
+        if (candidate.id < 7) continue;  // 1..6 are the gold/diamond ladder
+        for (const MegaAircraftCostProto& need : candidate.need) {
+          // Gold/diamond upgrade rows also default limit to 0; only item keys
+          // in the bag are unlock/rental keys.
+          if (need.item_id == 20007 || need.item_id == 20008) continue;
+          if (need.item_id == item_id) {
+            craft = &candidate;
+            cost = &need;
+            break;
+          }
+        }
+        if (craft != nullptr) break;
+      }
+    }
+    if (stack == nullptr || stack->count == 0) {
+      status = kKarosPlaneChangeNoItem;
+    } else if (craft == nullptr || cost == nullptr) {
+      status = kKarosPlaneChangeUnknownKey;
+    } else if (stack->count < cost->num) {
+      status = kKarosPlaneChangeNoItem;
+    } else {
+      auto it = state.plane_valid.find(craft->id);
+      const int64_t old_valid = it == state.plane_valid.end() ? 0 : it->second;
+      if (old_valid < 0) {
+        status = kKarosPlaneChangeOwned;
+      } else if (role->ConsumeItem(item_id, cost->num)) {
+        // xml comment: limit 0 = 永久解锁, 1 = 暂时解锁 (the item descriptions
+        // all say 租借时间7天), 2 = the season-reward/consumable keys whose
+        // descriptions carry no expiry. Treat every non-1 key as permanent.
+        if (cost->limit == 1) {
+          const int64_t base = old_valid > static_cast<int64_t>(now)
+                                   ? old_valid
+                                   : static_cast<int64_t>(now);
+          valid_time = base + kKarosPlaneRental7Days;
+        } else {
+          valid_time = kKarosPlanePermanent;
+        }
+        state.plane_valid[craft->id] = valid_time;
+        plane_id = craft->id;
+        status = kKarosPlaneChangeOk;
+      } else {
+        status = kKarosPlaneChangeNoItem;
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (role != nullptr && status == kKarosPlaneChangeOk) {
+    role->karos_dirty = true;
+    repository_->SaveRole(*role);
+    PushItemCounts(session, {item_id});
+    PushKarosPlaneState(session, *role, now);
+  }
+  std::printf("[world] karos plane change role=%lld uid=%llu item=%u plane=%u "
+              "status=%u valid=%lld\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              static_cast<unsigned long long>(item_uid), item_id, plane_id, status,
+              static_cast<long long>(valid_time));
 }
 
 void World::OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out) {

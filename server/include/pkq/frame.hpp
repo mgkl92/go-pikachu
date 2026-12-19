@@ -87,6 +87,11 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // keeps the normal +1 (0x5b71).
     case 0x5B69: return 0x5B6B;  // cs_rate_info -> sc_rate_info
     case 0x5B6C: return 0x5B6F;  // cs_rate_class -> sc_rate_class
+    // 飞机特殊飞机 (B4 tail): select 0x3a06 -> 0x3a07 and change plane
+    // 0x3a31 -> 0x3a32 both keep the normal +1 wire pair, spelled out here so
+    // the two sides of the manager's signed-char wire cannot drift.
+    case 0x3A06: return 0x3A07;  // cs_carlos_plane_select -> sc_carlos_plane_select
+    case 0x3A31: return 0x3A32;  // cs_carlos_plane_change_plane -> sc_carlos_plane_change_plane
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);

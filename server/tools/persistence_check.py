@@ -197,6 +197,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             KAROS_SKILL_ITEM_HIDE_LV1,
                             KAROS_UPGRADE_1_GOLD, KAROS_UPGRADE_1_DIAMOND,
                             KAROS_AIRCRAFT_ID_2, KAROS_AIRCRAFT_SPEED_2,
+                            CMD_KAROS_PLANE_SELECT, CMD_KAROS_PLANE_CHANGE,
+                            SC_KAROS_PLANE_STATE, KAROS_PLANE_SELECT_OK,
+                            KAROS_PLANE_CHANGE_OK, KAROS_PLANE_PERMANENT_U32,
+                            KAROS_KEY_PLANE11_7D, KAROS_KEY_PLANE9_PERM,
+                            KAROS_RENTAL_7D, read_karos_plane_state,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
@@ -237,7 +242,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -4950,6 +4955,101 @@ def main() -> int:
             f"skills={skills_b4_kept} bag={bag_b4_kept.get(KAROS_SKILL_ITEM_HIDE_LV1)} "
             f"wallet={wallet_b4_kept}")
 
+        # phase 51b: B4 tail 特殊飞机解锁与展示 (schema v41). 0x3a31 spends a
+        # key item from xml/item/megaaircraft updateneed, fills `karos_plane`
+        # (limit 1 = 7d rental, limit 0/2 = -1 permanent) and 0x3a06 writes
+        # `karos.special_display_type`; 0x3a07/0x3a32 answer and 0x3a33 pushes
+        # the manager map. All of it has to come back after a SIGKILL.
+        client = login(args.port, account)
+        now_tail_p = int(time.time())
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4t persist 7d",
+                                     KAROS_KEY_PLANE11_7D, 1))
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, "B4t persist perm",
+                                     KAROS_KEY_PLANE9_PERM, 1))
+        client.pushes.clear()
+        chg7p = Reader(client.call(
+            CMD_KAROS_PLANE_CHANGE,
+            struct.pack(">Q", KAROS_KEY_PLANE11_7D)).payload).u8()
+        chgpermp = Reader(client.call(
+            CMD_KAROS_PLANE_CHANGE,
+            struct.pack(">Q", KAROS_KEY_PLANE9_PERM)).payload).u8()
+        info_unlocked = read_karos_info(Reader(
+            client.call(CMD_KAROS_INFO).payload))
+        client.call(CMD_VERSION)
+        states_unlock = [read_karos_plane_state(Reader(p.payload))
+                         for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+        state_unlock = states_unlock[-1] if states_unlock else None
+        entries_unlock = dict(state_unlock["entries"]) if state_unlock else {}
+        sel9p = Reader(client.call(CMD_KAROS_PLANE_SELECT,
+                                   struct.pack(">B", 9)).payload).u8()
+        client.pushes.clear()
+        client.call(CMD_KAROS_INFO)
+        client.call(CMD_VERSION)
+        states_sel = [read_karos_plane_state(Reader(p.payload))
+                      for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+        state_selp = states_sel[-1] if states_sel else None
+        bag_tail_p = dict(bag_items(client))
+        client.close()
+        exp7p = entries_unlock.get(11, 0)
+        con = sqlite3.connect(args.db)
+        stored_planes = con.execute(
+            "SELECT plane_id, valid_time FROM karos_plane WHERE role_id = ? "
+            "ORDER BY plane_id", (b4_role_id,)).fetchall()
+        stored_special = con.execute(
+            "SELECT special_display_type FROM karos WHERE role_id = ?",
+            (b4_role_id,)).fetchone()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        client.pushes.clear()
+        info_tail_kept = read_karos_info(Reader(
+            client.call(CMD_KAROS_INFO).payload))
+        client.call(CMD_VERSION)
+        states_kept = [read_karos_plane_state(Reader(p.payload))
+                       for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+        state_kept = states_kept[-1] if states_kept else None
+        sel11p = Reader(client.call(CMD_KAROS_PLANE_SELECT,
+                                    struct.pack(">B", 11)).payload).u8()
+        client.pushes.clear()
+        client.call(CMD_KAROS_INFO)
+        client.call(CMD_VERSION)
+        states_after_sel = [read_karos_plane_state(Reader(p.payload))
+                            for p in client.pushes if p.cmd == SC_KAROS_PLANE_STATE]
+        state_after_sel = states_after_sel[-1] if states_after_sel else None
+        client.close()
+        failures += not step(
+            "B4 tail 特殊飞机 unlock/display survives a SIGKILL (schema v41)",
+            chg7p == KAROS_PLANE_CHANGE_OK
+            and chgpermp == KAROS_PLANE_CHANGE_OK
+            and state_unlock is not None and state_unlock["special"] == 0
+            and entries_unlock.keys() == {9, 11}
+            and entries_unlock[9] == KAROS_PLANE_PERMANENT_U32
+            and now_tail_p + KAROS_RENTAL_7D - 5 <= exp7p
+            <= now_tail_p + KAROS_RENTAL_7D + 5
+            and sel9p == KAROS_PLANE_SELECT_OK
+            and state_selp is not None and state_selp["special"] == 9
+            and bag_tail_p.get(KAROS_KEY_PLANE11_7D, 0) == 0
+            and bag_tail_p.get(KAROS_KEY_PLANE9_PERM, 0) == 0
+            and stored_planes == [(9, -1), (11, exp7p)]
+            and stored_special == (9,)
+            and info_tail_kept["plane"] == KAROS_AIRCRAFT_ID_2
+            and state_kept is not None and state_kept["special"] == 9
+            and dict(state_kept["entries"]) == {
+                9: KAROS_PLANE_PERMANENT_U32, 11: exp7p}
+            and sel11p == KAROS_PLANE_SELECT_OK
+            and state_after_sel is not None
+            and state_after_sel["special"] == 11
+            and dict(state_after_sel["entries"]) == {
+                9: KAROS_PLANE_PERMANENT_U32, 11: exp7p},
+            f"chg={chg7p}/{chgpermp} unlock={state_unlock} "
+            f"sel9={sel9p} sel={state_selp} exp7={exp7p} "
+            f"db_planes={stored_planes} db_special={stored_special} "
+            f"kept_info={info_tail_kept} kept={state_kept} "
+            f"sel11={sel11p} after_sel={state_after_sel} "
+            f"bag={bag_tail_p.get(KAROS_KEY_PLANE11_7D)}:"
+            f"{bag_tail_p.get(KAROS_KEY_PLANE9_PERM)}")
+
         # phase 52: B5 等级上限 +300 的真实数值路径. Role::AddExp has to stop at
         # 300 for rank 0, resume leveling past 300 after 转生, and stop at the
         # client's 600-row exp table ceiling; every transition goes through a
@@ -5042,7 +5142,9 @@ def main() -> int:
         src.backup(dst)
         src.close()
         dst.execute("DROP TABLE role_flag")
+        dst.execute("DROP TABLE karos_plane")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
+        dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("PRAGMA user_version = 38")
         dst.commit()
         dst.close()
@@ -5059,18 +5161,31 @@ def main() -> int:
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         karos_columns38 = {row[1] for row in con.execute("PRAGMA table_info(karos)")}
         karos_planes38 = [row[0] for row in con.execute("SELECT plane_level FROM karos")]
+        karos_specials38 = [row[0] for row in con.execute(
+            "SELECT special_display_type FROM karos")]
+        karos_plane_rows38 = con.execute(
+            "SELECT COUNT(*) FROM karos_plane").fetchone()[0]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v40, creates role_flag and adds karos plane_level",
+            "a v38 database migrates to v41, creates role_flag/karos_plane and "
+            "adds karos plane_level/special_display_type",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
+            and "karos_plane" in tables38
             and "plane_level" in karos_columns38
+            and "special_display_type" in karos_columns38
             and all(level == 1 for level in karos_planes38)
+            and all(special == 0 for special in karos_specials38)
+            and karos_plane_rows38 == 0
             and migrated_pkq == (2, 0) and migrated_main == (7, 0),
             f"version={version38} has_role_flag={'role_flag' in tables38} "
+            f"has_plane_table={'karos_plane' in tables38} "
             f"plane_col={'plane_level' in karos_columns38} "
-            f"planes={karos_planes38} pkq={migrated_pkq} main={migrated_main}")
+            f"special_col={'special_display_type' in karos_columns38} "
+            f"planes={karos_planes38} specials={karos_specials38} "
+            f"plane_rows={karos_plane_rows38} "
+            f"pkq={migrated_pkq} main={migrated_main}")
 
     finally:
         server.stop()

@@ -542,6 +542,9 @@ int SelfTest() {
   expect(pkq::ResponseCommandFor(0x5B69) == 0x5B6B, "cs_rate_info reply is 0x5B6B");
   expect(pkq::ResponseCommandFor(0x5B6C) == 0x5B6F, "cs_rate_class reply is 0x5B6F");
   expect(pkq::ResponseCommandFor(0x5B70) == 0x5B71, "cs_rate_search reply is 0x5B71");
+  expect(pkq::ResponseCommandFor(0x3A06) == 0x3A07, "cs_carlos_plane_select reply is 0x3A07");
+  expect(pkq::ResponseCommandFor(0x3A31) == 0x3A32,
+         "cs_carlos_plane_change_plane reply is 0x3A32");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

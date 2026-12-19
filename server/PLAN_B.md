@@ -127,7 +127,8 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
   `M13_ARENA.md` §4.2）；世界聊天互通；好友送体力落库。
 - **批 6**：~~`vertical_slice` / `persistence_check` 全绿 + 一次完整录屏（登录→各入口→重启）。~~
   **已满足（2026-12-19，C1）**：`vertical_slice` **308 ×2**（两个 fresh DB）/
-  `persistence_check` **207** 全绿；`artifacts/c1_walkthrough_20261219.mp4` 覆盖重启后
+  `persistence_check` **207** 全绿；**同日 B4 尾补测后**基线更新为
+  `vertical_slice` **309 ×2** / `persistence_check` **208**、schema **v41**；`artifacts/c1_walkthrough_20261219.mp4` 覆盖重启后
   冷启动登录→活动/扭蛋/章节/副本/世界BOSS/道馆/转生条件页/头像/培育室/概率/背包/
   任务/签到/邮件，无 SIGSEGV；真实战斗 `30058` 3★ 过关并验证服务端重启后
   `level=3 exp=27 energy=179` / `used=1` 保持；回归后恢复设备库备份；
@@ -190,6 +191,7 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 | 2026-12-19 | 1 | **B5 转生真实规则（schema 仍 v40）**：`0x27B5→0x27B6` 成功后 `role_rank 0→1`、`level=1`、`exp=0`；`RoleLevelCapForRank(rank)=300+300×rank` 夹到客户端 600 级表顶（首世上限 300、转生后 600），`Role::AddExp` 按 `LevelCap()` 封顶、`cs_version 0x300E` 按登录态动态报 300/600；成功回包前 pre-push `0x277C {u64 exp=0}` + `0x277B {u16 level=1}` 让主城 HUD/角色面板/精灵成长槽即时同步；真机原入口 `队伍(94,2119)→训练师头像(81,272)→转生(287,1167)→确认(540,1737)`，面板 `(300/300)` → 顶栏 `等级1/0%`、个人信息 `等级1/经验0/10`、队伍槽回 20/40/60 级锁、道馆 11 烟墨挑战；重启保持；截图 `artifacts/b5_*_20261219.png`；基线 **vs 304 ×2** / pc **207** | 见 `git log` | 36 | 11–30 |
 | 2026-12-19 | 1 | **B6 概率公示面板（schema 仍 v40，只读）**：`0x5B69→0x5B6B` 返回 4 类（扭蛋概率/装备礼盒/精灵蛋/其他礼盒），`0x5B6C→0x5B6F` 返回分组+行（`u16 probability` 万分比：扭蛋按自建星级权重 7000/2500/500 等、礼盒按同星真实池均匀分摊 10000、精灵蛋单行 100% 标 N 种等概率、金币箱 `金币*1000 100%`），`0x5B70→0x5B71` 回显 ids+keyword 后按关键词/id 过滤；`ResponseCommandFor` 补 `0x5B69→0x5B6B`(+2)、`0x5B6C→0x5B6F`(+3)；真机原入口主城翻页 `(1012,1938)`→概率查询 `(890,1938)`，原 `PM_LayerRateMain` 显示 4 类/万分比组，搜索 `1` 经原 `CCEditBox`（IME 勾 `(1004,2141)`）发 `0x5b70 ids=6 keyword=1`→`0x5b71 404B` 出现「搜索结果」4 组 21 行；截图 `artifacts/b6_*_20261219.png`；基线 **vs 308 ×2** / pc 207 | 见 `git log` | 37 | 10–29 |
 | 2026-12-19 | 6 | **C1 批 6 收尾全量回归**：B 区收口审计（B7 规则项保留，B4 相邻命令不阻塞，stub_report 无高命中核心桩）；服务重启+冷启动 `M5 PASS (error get=0)` 后逐屏点通活动/扭蛋/章节岛(7/6/5)/副本/真实战斗 30058/世界BOSS/道馆/转生条件页/头像框/培育室/概率公示/背包/任务/签到/邮箱，无 SIGSEGV；真实战斗 3★ 写库并在重启后保持，随后恢复设备库备份；原等级 1 下 `赛场`(10 级)/`宝典`(60 级) 原生门槛提示正常；补齐 `tools/coords.json` 坐标；新增 `tools/deploy.sh` 并验证；录屏 `artifacts/c1_walkthrough_20261219.mp4` + 截图 `artifacts/c1_*_20261219.png`；基线 **vs 308 ×2** / pc **207**，schema v40 | 见 `git log` | 38 | 9–28 |
+| 2026-12-19 | 1 | **B4 尾 选飞机/解锁与特殊飞机状态（schema v41）**：`0x3A06→0x3A07` 选展示飞机（0 生效/1 拒绝），`0x3A31→0x3A32` 用背包钥匙解锁（1 成功/2 无道具/3 未知钥匙/4 已拥有；`limit==1` 叠加 7 天、其余永久），`0x3A33` 推送解锁表+展示飞机；新 `KarosState::plane_valid`/`special_display_type`，v40→v41 加 `karos.special_display_type` 列与 `karos_plane` 表；唯一 schema 升级 + phase 51b；真机原 `PM_LayerUnionPlaneSign` 选泡泡神→7日体验/永久期限两键解锁并自动 `0x3a06`，面板显示驾驶中，截图 `artifacts/b4tail_*_20261219.png`；基线 **vs 309 ×2** / pc **208** | 见 `git log` | 39 | 8–26 |
 
 ---
 
