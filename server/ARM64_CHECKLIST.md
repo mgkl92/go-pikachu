@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **300 ×2** /
-> `persistence_check` **200**；schema **v39**；2026-12-19 B1–B3 真机验收完成，A 区 16 项全勾。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **304 ×2** /
+> `persistence_check` **207**；schema **v40**；2026-12-19 B1–B5 真机验收完成，A 区 16 项全勾。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -416,8 +416,34 @@
   - 未做（不阻塞本项闭环）：`0x3a06→0x3a07`（选飞机）、`0x3a31→0x3a32`、`0x3a33`
     三个相邻命令；`xml/airport_nature` / `plane_equip_sign` / `plane_equip_combine`
     的装配外观与属性未展开（本服无对应表行）。
-- [ ] **B5 转生真实规则**：等级归 1 / 等级上限 +300 等落地后，确认角色面板/道馆/
-  成长界面同步，不只是 `role_rank` 加一。
+- [x] **B5 转生真实规则**（2026-12-19，schema 仍 v40）：
+  - 规则：`role_rank 0→1` 时 `level=1`、`exp=0`、等级上限 **300→600**
+    （`RoleLevelCapForRank` = 300 + 300×rank，夹到客户端 `role_level_exp` 600 级硬顶；
+    `Role::AddExp` 按角色 `LevelCap()` 封顶，精灵 `AddGerExp` 仍 50 级）；
+    `cs_version 0x300E` 的 `u16 maxLevel` 登录前 300、登录后按角色实际上限（rank1=600）。
+    成功时分两步 pre-push 即时刷新客户端缓存：`0x277C sc_role_update_exp {u64 0}`
+    与 `0x277B sc_role_update_level {u16 1}`（先 exp 后 level，都在 `0x27B6` 之前）。
+  - 同步证据（原 UI，无 Frida 伪造回包/删节点）：主城顶栏 `等级 300 / 99%`
+    （`artifacts/b5_role_panel_before_20261219.png`）→ 原入口
+    `队伍(94,2119)` → 训练师头像 `(81,272)` → `转生(287,1167)` → 条件面板显示
+    `角色等级达到300级 (300/300)` 三行全勾（`artifacts/b5_trainer_rank_before_20261219.png`）
+    → 点 `转生(540,1737)` 发 `0x27b5 -> 0x27b6`，日志
+    `role do_transmigration role=1 rank 0 -> 1 level 300 -> 1 cap=600` +
+    `pre-push 0x277c/0x277b`；回主城顶栏当场变 `等级 1 / 0%`
+    （`artifacts/b5_after_transmigration_20261219.png`），个人信息 `等级:1 / 经验:0/10`
+    （`artifacts/b5_role_info_after_20261219.png`），精灵成长面板队伍槽回到
+    20/40/60 级锁定态（`artifacts/b5_growth_panel_after_20261219.png`）；道馆第 11
+    「烟墨道馆」仍「挑战」、第 12 绿岭锁（`artifacts/b5_dojang_ch11_20261219.png`）；
+    服务端重启 + 客户端冷启动后 rank1/level1/exp0/`maxLevel=600` 保持
+    （`artifacts/b5_role_panel_after_restart_20261219.png`），无 SIGSEGV。
+  - 断言：`vertical_slice` **304 ×2**（`cs_version` 300/300 与 needLevel=300，
+    登录后 cs_version 仍 300），`persistence_check` phase 34（等级 300 转生、
+    pre-push 0x277B/0x277C 载荷、`cs_version` 600、SIGKILL 后 DB/wire 保持）+
+    phase 52（真实扫荡经验：rank0 299→300 封顶、rank1 599→600 封顶以及 SIGKILL 保持），
+    总计 **207**；build / `--self-test` / ctest 1/1 全绿。
+  - 实测坐标写入 `tools/coords.json`（`main_city.team/proving`、`formation_main`、
+    `trainer_equip_panel`、`trainer_rank_panel`、`proving_panel`、`dojang_panel`、
+    `flow_b5_transmigration`、`flow_b5_dojang`）。
 - [ ] **B6 概率公示面板**（如实现）：`cs_rate_info 0x5B69 → 0x5B6B`、
   `cs_rate_class 0x5B6C → 0x5B6F`、`cs_rate_search 0x5B70 → 0x5B71`；
   确认主城 `PM_NodeRateEntrance` 进入 `PM_LayerRateMain`、分组列表、万分比显示、

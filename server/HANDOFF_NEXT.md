@@ -10,7 +10,22 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-19）**：**ARM64 清单 B4 飞机技能/升级已实现并通过 arm64 真机验收（schema v40）**：
+**最新（2026-12-19）**：**ARM64 清单 B5 转生真实规则已实现并通过 arm64 真机验收（schema 仍 v40）**：
+`0x27B5 → 0x27B6` 成功分支不再只涨 `role_rank`：`role_rank 0→1`、`level=1`、`exp=0`；
+`RoleLevelCapForRank(rank) = 300 + 300×rank` 并夹到客户端 `xml/role_level_exp` 的
+600 级表顶（首世上限 300、转生后 600），`Role::AddExp` 按 `LevelCap()` 封顶，
+`cs_version 0x300E` 的 `u16 maxLevel` 在登录前报 300、登录后按当前角色报 600；
+成功回包前 pre-push `0x277C sc_role_update_exp {u64 0}` 与 `0x277B
+sc_role_update_level {u16 1}`，客户端 `TK_RoleData` 立即刷新缓存。真机原入口
+`队伍(94,2119)` → 训练师头像 `(81,272)` → `转生(287,1167)` →
+`PM_LayerMainTrainerRank` 显示 `角色等级达到300级 (300/300)` → 点 `转生(540,1737)`
+→ 日志 `role do_transmigration role=1 rank 0 -> 1 level 300 -> 1 cap=600` +
+`pre-push 0x277c/0x277b`；主城顶栏当场 `等级 1 / 0%`，个人信息 `等级:1 / 经验:0/10`，
+精灵成长面板队伍槽回到 20/40/60 级锁定态，道馆 11「烟墨道馆」仍「挑战」，重启服务 +
+冷启动后保持，无 SIGSEGV。截图 `artifacts/b5_*_20261219.png`；基线 **vs 304 ×2 /
+pc 207**（phase 34 + phase 52）；下一刀 **B6 概率公示面板**。
+
+**上一轮（2026-12-19）**：**ARM64 清单 B4 飞机技能/升级已实现并通过 arm64 真机验收（schema v40）**：
 `0x39D3 → 0x39D4` 按 `xml/item/megaaircraft` 当前模板 `<updateneed>` 扣 `20007` 金币 /
 `20008` 钻石 / 其余背包道具并把 `karos.plane_level` 升到 `nextid`（status 0/1/2）；
 `0x3A08 → 0x3A09` 从 Type 105 道具 `23101..23415` 按族取最高等级生成最多 4 槽技能行
@@ -22,7 +37,7 @@
 `b4_plane_upgraded_20261219.png`）；`PM_LayerKarosMain` 画出三个 `PM_NodePlaneSkillButton`，
 点第二槽 `(999,1560)` 发 `0x3a08 -> 0x3a09`（status 0，useTime 生效，按钮灰化 + 240s
 倒计时，`artifacts/b4_skill_used_20261219.png`）；无 SIGSEGV。基线 **vs 303 ×2 / pc 202**。
-下一刀 **B5 转生真实规则**。
+下一刀当时指向 **B5 转生真实规则**（已完成，见上）。
 
 **上一轮（2026-12-19）**：**ARM64 清单 B3 其余高命中桩已实现并通过 arm64 真机验收（schema v39）**：
 `0x2D51 → 0x2D52` gather 五 kind 单 u32 行（kind1 已拥有精灵 `shape*10000000+gerId`，shape 夹
@@ -697,11 +712,22 @@ PreReadString          0x1129074
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，
-B1/B2/B3/B4 已完成，B 区剩余约 3–6 项未实现后必验（约 8–11 个会话）、C 区批 6 总回归
-（约 2 个会话）；总计常规约 **28 个会话**。开工先看清单，纯服务端数值调整不占真机。
-**B4 飞机技能/升级已完成**（`0x39d3/0x39d4` 升级扣费 + `0x3a08/0x3a09` 技能冷却，
-2026-12-19）；下一刀 = **B5 转生真实规则**（等级归 1 / 等级上限 +300、角色面板/道馆/
-成长界面同步）。
+B1/B2/B3/B4/B5 已完成，B 区剩余约 2–4 项未实现后必验（约 5–8 个会话）、C 区批 6 总回归
+（约 2 个会话）；总计常规约 **25 个会话**。开工先看清单，纯服务端数值调整不占真机。
+**B5 转生真实规则已完成**（等级归 1 / 经验清零 / 上限 +300（300→600）+
+`0x277B/0x277C` 即时推送 + 动态 `cs_version maxLevel`，2026-12-19）；下一刀 =
+**B6 概率公示面板**（`0x5B69/0x5B6C/0x5B70`）。
+
+**2026-12-19 B5 转生真实规则已完成**：`RoleLevelCapForRank`（基础 300，每次转生
++300，600 表顶）与 `Role::LevelCap`/`Role::AddExp` 封顶；`OnRoleDoTransmigration`
+成功设 `role_rank += 1 / level = 1 / exp = 0`、先 `SaveRole` 再回 `u32 1`，并在
+`0x27B6` 前 pre-push `0x277C exp=0`、`0x277B level=1`；`cs_version 0x300E` 动态写
+当前角色上限（登录前 300、rank1 600）；`kRoleRankNeedLevel` 改 300；
+`Role::AddGerExp` 仍用 `kMaxLevel=50` 不影响精灵。测试：`vertical_slice` 304 ×2
+（`cs_version` 300/600、needLevel=300、拒绝后 level/exp/rank），`persistence_check`
+207（phase 34 转生归 1/清零/pre-push/600/SIGKILL，phase 52 真实扫荡 300 封顶、
+599→600、600 表顶与 SIGKILL）；真机 `artifacts/b5_*_20261219.png`；规格
+`M19_TRANSMIGRATION.md` §2.2/§2.2.1/§3/§5。
 
 **2026-12-19 B4 飞机技能/升级已完成**：`xml/item/megaaircraft` 55 个模板与
 `xml/airplane_skill/airplane_skill` 60 个技能进 catalog（`airplane_skills()` /
@@ -1784,7 +1810,43 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-19 B4 飞机技能/升级，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-19 B5 转生真实规则，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/catalog.hpp` 新增 `kRoleBaseMaxLevel=300` /
+`kRoleRankLevelBonus=300` / `kRoleLevelTableMax=600` / `RoleLevelCapForRank()`；
+`include/pkq/domain.hpp` / `src/domain.cpp` 新增 `Role::LevelCap()`，`Role::AddExp`
+按 `LevelCap()` 封顶（`AddGerExp` 仍 `kMaxLevel=50`）；`include/pkq/world.hpp`
+新增 `kScRoleUpdateLevel=0x277B` / `kScRoleUpdateExp=0x277C`、
+`kRoleRankNeedLevel=kRoleBaseMaxLevel`；`src/world.cpp` `OnRoleDoTransmigration`
+成功写 `level=1 exp=0`、先 `SaveRole`、pre-push `0x277C`/`0x277B`，`cs_version`
+按登录态动态写 `maxLevel`（登录前 300、rank1 600）；`src/main.cpp --self-test`
+增加 7 条角色上限/升级封顶断言；`tools/vertical_slice.py` 推送缓冲表加
+`0x277B/0x277C`、`cs_version` 300 断言、`need_level=300`、拒绝后 level/exp/rank 与
+登录后 cs_version 断言（**304 ×2**）；`tools/persistence_check.py` 阶段 34 更新为
+level300/exp123、加 pre-push 载荷与 cs_version600 断言、阶段 52（真实扫荡经验验证
+rank0 300 封顶、rank1 599→600、600 表顶、SIGKILL 保持）+ 总 **207**；schema 仍
+**v40**（无 repository 改动）。`tools/coords.json` 补 `main_city.team/proving`、
+`formation_main`、`trainer_equip_panel`、`trainer_rank_panel`、`proving_panel`、
+`dojang_panel`、`flow_b5_transmigration`、`flow_b5_dojang`。文档 `ARM64_CHECKLIST.md` /
+`HANDOFF_NEXT.md` / `NEXT_STEP.md` / `PLAN_B.md` / `M19_TRANSMIGRATION.md`；截图
+`artifacts/b5_role_panel_before_20261219.png`、
+`b5_trainer_rank_before_20261219.png`、`b5_after_transmigration_20261219.png`、
+`b5_role_info_after_20261219.png`、`b5_growth_panel_after_20261219.png`、
+`b5_dojang_ch11_20261219.png`、`b5_role_panel_after_restart_20261219.png`。
+基线复跑 build / `--self-test` / ctest 1/1 / `vertical_slice` **304 ×2** /
+`persistence_check` **207** 全 `ALL CHECKS PASSED`。
+`data/pkq.db` 真机验收前备份 `/tmp/pkq_b5_before.db`；验收把 role 1 播种为
+`level=300 exp=123 role_rank=0` 后通过原面板转生，终态 `level=1 exp=0 role_rank=1
+gold=48236974 diamond=12780 energy=180 coin_buy_times=2`、schema 40，
+`dojang_clear` 1–10（11 章因 rank1 显示挑战）。12381 运行当前 build（pid 71328，
+日志 `/tmp/pkq_srv.log`，重启后为冷启动后的新日志），客户端冷启动
+`M5 PASS (error get=0)`，主城顶栏 `等级 1 / 0%`，无 SIGSEGV；
+`build/libgame_fix28.so` 未动（md5 `91bfbc53519fe128f5caaf21659719cc`）。
+验收时观察到的关键日志：`[world] role do_transmigration role=1 rank 0 -> 1
+level 300 -> 1 cap=600`、`[net] session 1 cmd=0x27b5 in=0B -> out=4B`、
+`pre-push cmd=0x277c out=8B`、`pre-push cmd=0x277b out=2B`（重启前旧日志已被
+`m5_launch.sh` 覆盖）。
+
+**上一轮（2026-12-19 B4 飞机技能/升级，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 新增 `AirplaneSkillProto` /
 `MegaAircraftCostProto` / `MegaAircraftProto` 与 `airplane_skills()` / `FindAirplaneSkill()` /
 `mega_aircraft()` / `FindMegaAircraft()`，解析 `xml/airplane_skill/airplane_skill`（60 行）

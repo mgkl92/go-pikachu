@@ -53,9 +53,14 @@ bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
   return true;
 }
 
+uint32_t Role::LevelCap() const {
+  return RoleLevelCapForRank(role_rank);
+}
+
 void Role::AddExp(uint32_t amount, ExpCurve exp_to_next) {
   exp += amount;
-  while (level < kMaxLevel && exp >= exp_to_next(level)) {
+  const uint32_t cap = LevelCap();
+  while (level < cap && exp >= exp_to_next(level)) {
     exp -= exp_to_next(level);
     ++level;
   }

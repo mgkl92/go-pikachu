@@ -302,6 +302,8 @@ CMD_GER_UP_INTELLIGENCE = 0x2900
 # 转生: conditions 0x27B7 -> 0x27B8 (7 x u32), confirm 0x27B5 -> 0x27B6 (u32).
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
+SC_ROLE_UPDATE_LEVEL = 0x277B
+SC_ROLE_UPDATE_EXP = 0x277C
 GER_INTELLIGENCE_ITEM = 20326   # 资质道具, ten per upgrade
 GER_INTELLIGENCE_EXP_ITEM = 20327  # 资质经验道具 (+5000 万分比)
 EXP_POTION_ITEM = 32128      # 经验果, the five the role is created with
@@ -1100,6 +1102,10 @@ triggered it, which is why call() can just buffer whatever is not its own
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
                                0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x2976, 0x297B,
+                               # 转生 real rules (B5): 0x277B sc_role_update_level
+                               # and 0x277C sc_role_update_exp are pre-pushed
+                               # right before the 0x27B6 reply.
+                               SC_ROLE_UPDATE_LEVEL, SC_ROLE_UPDATE_EXP,
                                0x28EA, 0x3088, 0x4E8C,
                                # 0x28BE sc_ger_del: the 资质 upgrade spends a
                                # sacrificed spirit and announces it separately.
@@ -2401,7 +2407,9 @@ def run(port: int, account: str) -> bool:
     # is non-zero; the level cap follows as u16.
     result = r.u8()
     max_level = r.u16()
-    failures += not step("cs_version", result != 0, f"result={result} maxLevel={max_level}")
+    failures += not step(
+        "cs_version reports the 300 rank-0 role level cap",
+        result != 0 and max_level == 300, f"result={result} maxLevel={max_level}")
 
     # 2. login
     name = account.encode()
@@ -2635,7 +2643,7 @@ def run(port: int, account: str) -> bool:
     failures += not step(
         "cs_role_can_transmigration answers the seven condition slots",
         can_rank == 0 and battle_normal == 0 and battle_hard == 0
-        and need_level == 50 and need_ger == 0 and need_normal == 1 and need_hard == 0
+        and need_level == 300 and need_ger == 0 and need_normal == 1 and need_hard == 0
         and r.pos == len(r.data),
         f"can={can_rank} normal={battle_normal} hard={battle_hard} "
         f"need=({need_level},{need_ger},{need_normal},{need_hard})")
@@ -2644,11 +2652,20 @@ def run(port: int, account: str) -> bool:
     failures += not step(
         "cs_role_do_transmigration refuses a role below the level cap",
         do_status == 2 and r.pos == len(r.data), f"status={do_status}")
+    refused_snap = role_snapshot(client)
     failures += not step(
-        "a refused 转生 leaves the rank at 0 and the dojang chain gated",
-        role_snapshot(client)["role_rank"] == 0
+        "a refused 转生 leaves level 1/rank 0 and the dojang chain gated",
+        refused_snap["role_rank"] == 0 and refused_snap["level"] == 1
+        and refused_snap["exp"] == 0
         and dojang_info(client)[2][10] == (11, 1),
-        f"rank={role_snapshot(client)['role_rank']} chapter11={dojang_info(client)[2][10]}")
+        f"level={refused_snap['level']} exp={refused_snap['exp']} "
+        f"rank={refused_snap['role_rank']} chapter11={dojang_info(client)[2][10]}")
+    r = Reader(client.call(CMD_VERSION).payload)
+    logged_result, logged_cap = r.u8(), r.u16()
+    failures += not step(
+        "cs_version after login still reports the 300 rank-0 cap",
+        logged_result != 0 and logged_cap == 300,
+        f"result={logged_result} maxLevel={logged_cap}")
 
     # 6d. The fight is only legal for the chapter the chain has opened: a locked
     # one answers a non-1 status and PM_DojangManager::sc_battle_dojang_fight

@@ -2133,7 +2133,13 @@ void World::OnVersion(SessionState* session, SerBuffer* in, SerBuffer* out) {
     std::printf("[world] cs_version reply size sweep -> %d bytes\n", 3 + extra);
   }
   out->WriteU8(1);           // result: 1 = ok (client then calls cs_account_login)
-  out->WriteU16(kMaxLevel);  // level cap
+  // The u16 is the role level cap. Before login there is no role yet, so this
+  // is the rank-0 cap (300); a reconnect that already carries a role reports
+  // its 转生-adjusted cap (rank 1 = 600). The shipped 0x300E handlers only read
+  // the result byte, but the field stays protocol-accurate.
+  const Role* version_role = RoleOf(session);
+  out->WriteU16(static_cast<uint16_t>(
+      version_role == nullptr ? kRoleBaseMaxLevel : version_role->LevelCap()));
   for (int i = 0; i < extra; ++i) out->WriteU8(0);
 }
 
@@ -2398,10 +2404,24 @@ void World::OnRoleDoTransmigration(SessionState* session, SerBuffer* in, SerBuff
     return;
   }
   role->role_rank += 1;
+  // 转生 real rules: level back to 1, exp cleared, cap +300 (300 -> 600).
+  // Save before answering so a crash right after the reply cannot lose it, and
+  // pre-push the two role fields the client caches (0x277B level / 0x277C exp)
+  // so the role panel, main HUD and 成长/训练师 pages rebuild with the new level
+  // instead of keeping the pre-转生 300 until the next relog.
+  role->level = 1;
+  role->exp = 0;
   repository_->SaveRole(*role);
+  SerBuffer exp_frame;
+  exp_frame.WriteU64(role->exp);
+  QueueStatePush(session->id, kScRoleUpdateExp, exp_frame.raw(), /*pre_push=*/true);
+  SerBuffer level_frame;
+  level_frame.WriteU16(role->level);
+  QueueStatePush(session->id, kScRoleUpdateLevel, level_frame.raw(), /*pre_push=*/true);
   out->WriteU32(kTransmigrationOk);
-  std::printf("[world] role do_transmigration role=%lld rank 0 -> %u\n",
-              static_cast<long long>(role->id), role->role_rank);
+  std::printf("[world] role do_transmigration role=%lld rank 0 -> %u level 300 -> 1 "
+              "cap=%u\n",
+              static_cast<long long>(role->id), role->role_rank, role->LevelCap());
 }
 
 void World::OnGerInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

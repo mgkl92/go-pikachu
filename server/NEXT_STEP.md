@@ -10972,3 +10972,87 @@ build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_
   `build/libgame_fix28.so` md5 仍 `91bfbc53519fe128f5caaf21659719cc`。
 - 未做：`0x3a06→0x3a07`（选飞机）、`0x3a31→0x3a32`、`0x3a33`；`airport_nature` /
   `plane_equip_*` 装配外观表；技能冷却跨重连保持（当前为会话状态）。
+
+---
+
+## 2026-12-19 B5 转生真实规则（schema 仍 v40；原 UI 角色面板/成长/道馆同步验收）
+
+### 客户端证据（反编译 + 阈值）
+
+- `xml/role_level_exp` 共 600 行（1–600，600 级 `37,403,132,873`）；`TK_RoleData::getExpByLevel`
+  / `getExpByExp` / `getLevelByExp` 都读它。
+- 硬编码阈值：`PM_LayerFormationTrainerEquip::onResetWnd` 只在 `getLevel() < 301`
+  （`0x12d`）显示转生入口且 `canTrainerRevive()`=`getCanRoleRank()==1`；
+  `PM_LayerMainTrainerRank::onResetWnd` 等级行用 `level % 300`（300 显示 300/300），
+  三行条件是 `battleNormal/needNormal`、`level%300/needLevel`、`megaGer/needGer`；
+  `TK_LayerRoleDetail::onResetWnd` / `PM_NodeGerRankUpNewPanel` 有 `level < 601`
+  （`0x259`）分支。`PM_LayerMainRoleInfo` / `TK_LayerRoleInfoHeader` 画角色等级；
+  `PM_LayerFormationMain` 队伍槽用角色等级判 20/40/60 级开启。
+- `TK_RoleData::onServerMsgRecv @0x1e3bbd8`：`0x277B -> sc_role_update_level
+  @0x1f3423c` 读 `u16` 写 `+0x68`；`0x277C -> sc_role_update_exp @0x1f31c98` 读 `u64`
+  写 `+0x70`；都是纯 push。`cs_version 0x300E` 格式 `u8 result(=1) + u16 等级上限`。
+- `PM_LayerMainTrainerRank::onServerMsgRecv` 收 `0x27B6` 后若 `getRoleRank()!=0`
+  调 `PM_FunctionManager::goFunction(this, 0x12d)` 回主城。
+
+### 服务端改动
+
+- `include/pkq/catalog.hpp`：新增 `kRoleBaseMaxLevel=300`、
+  `kRoleRankLevelBonus=300`、`kRoleLevelTableMax=600` 与 `RoleLevelCapForRank(rank)`
+  （`min(300 + 300*rank, 600)`）；`kMaxLevel=50` 保留给精灵 `AddGerExp`/`TotalExpToLevel`。
+- `include/pkq/domain.hpp` / `src/domain.cpp`：`Role::LevelCap()` 返回
+  `RoleLevelCapForRank(role_rank)`；`Role::AddExp` 的 while 条件由 `level < kMaxLevel`
+  改为 `level < cap`（`AddGerExp` 不动，仍 50 级）。
+- `include/pkq/world.hpp`：`kRoleRankNeedLevel = kRoleBaseMaxLevel`（300）；新增推送
+  常量 `kScRoleUpdateLevel=0x277B`、`kScRoleUpdateExp=0x277C`。
+- `src/world.cpp`：`OnVersion`（`0x300E`）写动态上限：`RoleOf(session)` 为空时报
+  300，否则 `role->LevelCap()`（rank1 报 600）；`OnRoleDoTransmigration` 成功分支
+  改 `role_rank += 1; level = 1; exp = 0; SaveRole`，随后在回包前 pre-push
+  `0x277C {u64 0}`、`0x277B {u16 1}`（先 exp 后 level），日志改
+  `role do_transmigration role=%lld rank 0 -> %u level 300 -> 1 cap=%u`。
+- `src/main.cpp`：`--self-test` 新增上限自检（rank0=300、rank1=600、rank2 夹 600；
+  rank0 299→300 后继续加经验仍 300；rank1 599→600 后继续加经验仍 600）。
+- 无 schema 变更（仍 **v40**）；无客户端 file 改动（`build/libgame_fix28.so` md5
+  `91bfbc53519fe128f5caaf21659719cc`）。
+
+### 测试
+
+- `tools/vertical_slice.py`：`Client.call` 推送缓冲加入 `0x277B/0x277C`；
+  `cs_version` 断言 `result!=0 and maxLevel==300`；`0x27B7` 断言 `need_level==300`；
+  拒绝转生后断言 `level==1 / exp==0 / rank==0 / chapter11 锁`；新增登录后
+  `cs_version` 仍 300 断言。两个 fresh DB 各 **304** 条 `ALL CHECKS PASSED`。
+- `tools/persistence_check.py`：阶段 34 播种 `level=300, exp=123`，断言面板
+  `slots[3]==300`，转生后 `level=1/exp=0` 与 pre-push `0x277B=1 / 0x277C=0`，
+  `cs_version` 600，SIGKILL 后 `db=(1,1,0)`、`wire=(1,1,0)`、`cap=600`、道馆 11
+  state 2；新增 phase 52：真实 `0x27E6` 扫荡经验验证 rank0 299→300 封顶、rank1
+  599→600、600 级表顶与 SIGKILL 后 `(rank=1, level=600, exp=23, cs_version=600)`。
+  总 **207** 条 `ALL CHECKS PASSED`。build / self-test / ctest 1/1 全绿。
+
+### arm64 原 UI 验收（2026-12-19，AVD 1080×2340，无 Frida 伪造回包/删节点）
+
+- 备份 `data/pkq.db` → `/tmp/pkq_b5_before.db`；播种 role 1
+  `level=300, exp=123, role_rank=0`（`dungeon_clear 30001` 3★、`dojang_clear` 1–10
+  已存在）；重启 12381 新 build；冷启动 `M5 PASS (error get=0)`。
+- 原入口：主城顶栏 `等级 300 / 99%`（`b5_role_panel_before_20261219.png`）→
+  `队伍(94,2119)` → 训练师头像 `(81,272)`（首轮教学浮层需先点「点击继续」/高亮项）
+  → `转生(287,1167)` → `PM_LayerMainTrainerRank` 显示
+  `角色等级达到300级 (300/300)`、`拥有0个3转精灵 (0/0)`、`通关普通副本第100章 (27/1)`
+  三行全勾（`b5_trainer_rank_before_20261219.png`）→ 点 `转生(540,1737)` 发
+  `0x27b5 -> 0x27b6`。日志：
+  `[world] role do_transmigration role=1 rank 0 -> 1 level 300 -> 1 cap=600`、
+  `cmd=0x27b5 in=0B -> out=4B`、`pre-push cmd=0x277c out=8B`、
+  `pre-push cmd=0x277b out=2B`。
+- 即时同步：不重登回主城顶栏 `等级 1 / 0%`（`b5_after_transmigration_20261219.png`）；
+  个人信息 `(100,300)` 显示 `等级:1 / 经验:0/10`（`b5_role_info_after_20261219.png`）；
+  精灵成长面板（队伍→妙蛙种子→升级）队伍槽 20/40/60 级回到「XX级开启」锁定态
+  （`b5_growth_panel_after_20261219.png`）；道馆 `试炼(798,2119)` → `道馆(540,750)`
+  上滑第 11 烟墨仍「挑战」、第 12 绿岭 `通关转生后普通副本第30章解锁`
+  （`b5_dojang_ch11_20261219.png`）。
+- 重启：服务端重启 + 客户端冷启动 `M5 PASS (error get=0)`，主城顶栏仍
+  `等级 1 / 0%`（`b5_role_panel_after_restart_20261219.png`），`adb logcat` 无
+  `SIGSEGV`/`Fatal signal`。
+- 实测坐标写入 `tools/coords.json`：`main_city.team/proving`、`formation_main`、
+  `trainer_equip_panel`、`trainer_rank_panel`、`proving_panel`、`dojang_panel`、
+  `flow_b5_transmigration`、`flow_b5_dojang`。
+- DB 终态：schema **v40**；role 1 `level=1, exp=0, role_rank=1, gold=48236974,
+  diamond=12780, energy=180, coin_buy_times=2`；`dojang_clear` 1–10。
+

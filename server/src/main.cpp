@@ -555,6 +555,25 @@ int SelfTest() {
 
   expect(pkq::ExpToNext(1) > 0, "exp curve positive");
   expect(pkq::TotalExpToLevel(50) > pkq::TotalExpToLevel(10), "exp curve monotonic");
+  // 转生 real rules (B5): base cap 300, +300 per rank, 600 table ceiling.
+  expect(pkq::RoleLevelCapForRank(0) == 300, "role level cap starts at 300");
+  expect(pkq::RoleLevelCapForRank(1) == 600, "the first 转生 raises the cap to 600");
+  expect(pkq::RoleLevelCapForRank(2) == 600, "the client exp table caps the role at 600");
+  pkq::Role cap_role;
+  cap_role.level = 299;
+  cap_role.exp = pkq::ExpToNext(299) - 1;
+  cap_role.AddExp(1, &pkq::ExpToNext);
+  expect(cap_role.level == 300 && cap_role.exp == 0, "role levels up to the base cap");
+  cap_role.AddExp(1000000000u, &pkq::ExpToNext);
+  expect(cap_role.level == 300, "role stops at the base cap");
+  cap_role.role_rank = 1;
+  cap_role.level = 599;
+  cap_role.exp = pkq::ExpToNext(599) - 1;
+  cap_role.AddExp(1, &pkq::ExpToNext);
+  expect(cap_role.level == 600 && cap_role.exp == 0,
+         "post-转生 role levels past 300 up to 600");
+  cap_role.AddExp(1000000000u, &pkq::ExpToNext);
+  expect(cap_role.level == 600, "post-转生 role stops at the 600 table ceiling");
 
   // Star rating: no stars for a loss, otherwise the HP the team kept.
   pkq::BattleResult star_result;

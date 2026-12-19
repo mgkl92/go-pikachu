@@ -107,6 +107,7 @@ What the check owns:
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
 import argparse
+import math
 import os
 import signal
 import sqlite3
@@ -116,7 +117,8 @@ import subprocess
 import sys
 import time
 
-from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
+from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAIDS,
+                            CMD_BATTLE_PROGRESS,
                             CMD_ROLE_BUY_ENERGY, CMD_SHOP_BUY_NUM,
                             CMD_BATTLE_ELITE, CMD_BATTLE_INFO, CMD_BATTLE_OBTAIN_BOSS_REWARD,
                             CMD_BATTLE_RESET_DUNGEON, CMD_BATTLE_STAR_REWARD, CMD_ITEM_BAG,
@@ -292,6 +294,13 @@ CMD_GER_UP_RANK = 0x28B8
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
+SC_ROLE_UPDATE_LEVEL = 0x277B
+SC_ROLE_UPDATE_EXP = 0x277C
+
+
+def exp_to_next(level: int) -> int:
+    """Mirror ExpToNext in src/catalog.cpp (llround(16 * L^1.85))."""
+    return int(math.floor(16.0 * (float(level) ** 1.85) + 0.5))
 CMD_GER_UP_INTELLIGENCE = 0x2900
 CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 # 家园 (schema v29): cs_home_info 0x5141 -> 0x5142, cs_home_build 0x5143 -> 0x5144.
@@ -2866,7 +2875,7 @@ def main() -> int:
         con = sqlite3.connect(args.db)
         role_id = con.execute("SELECT id FROM role WHERE name = ?",
                               (account,)).fetchone()[0]
-        con.execute("UPDATE role SET level = 50 WHERE id = ?", (role_id,))
+        con.execute("UPDATE role SET level = 300, exp = 123 WHERE id = ?", (role_id,))
         con.execute("INSERT OR REPLACE INTO dungeon_clear"
                     "(role_id, dungeon_id, stars, best_rounds) VALUES (?, ?, 3, 1)",
                     (role_id, DUNGEON_1))
@@ -2887,36 +2896,75 @@ def main() -> int:
         snap = role_snapshot(client)
         client.close()
         failures += not step(
-            "a capped role with one clear may transmigrate",
-            slots[0] == 1 and slots[1] >= 1 and slots[3] == 50 and slots[5] == 1
-            and snap["role_rank"] == 0 and before[10] == (11, 1),
-            f"slots={slots} rank={snap['role_rank']} chapter11={before[10]}")
+            "a level-300 role with one clear may transmigrate",
+            slots[0] == 1 and slots[1] >= 1 and slots[3] == 300 and slots[5] == 1
+            and snap["role_rank"] == 0 and snap["level"] == 300
+            and before[10] == (11, 1),
+            f"slots={slots} rank={snap['role_rank']} level={snap['level']} "
+            f"chapter11={before[10]}")
 
         client = login(args.port, account)
+        client.pushes.clear()
         status = Reader(client.call(CMD_ROLE_DO_TRANSMIGRATION).payload).u32()
         after = dojang_info(client)[2]
-        rank_after = role_snapshot(client)["role_rank"]
+        snap_after = role_snapshot(client)
+        rank_after = snap_after["role_rank"]
         again = Reader(client.call(CMD_ROLE_CAN_TRANSMIGRATION).payload).u32()
+        # The two 0x277B/0x277C pre-pushes are what let an already-open role
+        # panel/main HUD refetch without a relog; buf them before the 0x27B6
+        # reply and parse their widths.
+        level_push = next((p for p in client.pushes
+                           if p.cmd == SC_ROLE_UPDATE_LEVEL), None)
+        exp_push = next((p for p in client.pushes
+                         if p.cmd == SC_ROLE_UPDATE_EXP), None)
+        pushed_level = (Reader(level_push.payload).u16()
+                        if level_push is not None else None)
+        pushed_exp = (Reader(exp_push.payload).u64()
+                      if exp_push is not None else None)
         client.close()
         failures += not step(
             "cs_role_do_transmigration raises the rank and opens 道馆 11",
             status == 1 and rank_after == 1 and after[10] == (11, 2) and again == 0,
             f"status={status} rank={rank_after} chapter11={after[10]} canAgain={again}")
+        failures += not step(
+            "转生 resets level to 1 and exp to 0 and pushes 0x277B/0x277C live",
+            snap_after["level"] == 1 and snap_after["exp"] == 0
+            and pushed_level == 1 and pushed_exp == 0,
+            f"level={snap_after['level']} exp={snap_after['exp']} "
+            f"push_level={pushed_level} push_exp={pushed_exp}")
+
+        client = login(args.port, account)
+        v = Reader(client.call(CMD_VERSION).payload)
+        cap_result, cap_after = v.u8(), v.u16()
+        client.close()
+        failures += not step(
+            "cs_version reports the +300 level cap after 转生 (300 -> 600)",
+            cap_result != 0 and cap_after == 600,
+            f"result={cap_result} maxLevel={cap_after}")
 
         con = sqlite3.connect(args.db)
-        stored = con.execute("SELECT role_rank FROM role WHERE id = ?",
-                             (role_id,)).fetchone()[0]
+        stored = con.execute(
+            "SELECT role_rank, level, exp FROM role WHERE id = ?",
+            (role_id,)).fetchone()
         con.close()
         server.stop()
         server.start()
         client = login(args.port, account)
-        persisted_rank = role_snapshot(client)["role_rank"]
+        persisted_snap = role_snapshot(client)
+        persisted_rank = persisted_snap["role_rank"]
         persisted_dojang = dojang_info(client)[2]
+        pv = Reader(client.call(CMD_VERSION).payload)
+        pv.u8()
+        persisted_cap = pv.u16()
         client.close()
         failures += not step(
-            "the 转生 rank survives a restart and keeps 道馆 11 open",
-            stored == 1 and persisted_rank == 1 and persisted_dojang[10] == (11, 2),
-            f"db={stored} wire={persisted_rank} chapter11={persisted_dojang[10]}")
+            "the 转生 reset/cap survives a restart and keeps 道馆 11 open",
+            stored == (1, 1, 0) and persisted_rank == 1
+            and persisted_snap["level"] == 1 and persisted_snap["exp"] == 0
+            and persisted_cap == 600 and persisted_dojang[10] == (11, 2),
+            f"db={stored} wire=({persisted_rank},{persisted_snap['level']},"
+            f"{persisted_snap['exp']}) cap={persisted_cap} "
+            f"chapter11={persisted_dojang[10]}")
         # phase 35: 图鉴宝箱 (M17 slice 2). A box needs every 形态 of its scope
         # (PokedexBoxNeed: 22 spirits for tab 2, 104 for the shared one), so the
         # success path needs seeded spirits and the same stop/edit/start cycle as
@@ -4901,6 +4949,89 @@ def main() -> int:
             f"stored={stored_b4} info={info_b4_kept} plane={plane_b4_kept} "
             f"skills={skills_b4_kept} bag={bag_b4_kept.get(KAROS_SKILL_ITEM_HIDE_LV1)} "
             f"wallet={wallet_b4_kept}")
+
+        # phase 52: B5 等级上限 +300 的真实数值路径. Role::AddExp has to stop at
+        # 300 for rank 0, resume leveling past 300 after 转生, and stop at the
+        # client's 600-row exp table ceiling; every transition goes through a
+        # real cs_battle_dungeon_raids exp reward and must survive SIGKILL.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        role_id = con.execute("SELECT id FROM role WHERE name = ?",
+                              (account,)).fetchone()[0]
+        for dungeon_id in (DUNGEON_1, DUNGEON_2):
+            con.execute("INSERT OR REPLACE INTO dungeon_clear"
+                        "(role_id, dungeon_id, stars, best_rounds) VALUES (?, ?, 3, 1)",
+                        (role_id, dungeon_id))
+        con.execute("DELETE FROM dungeon_attempt WHERE role_id = ?", (role_id,))
+        con.execute("UPDATE role SET level = 299, exp = ?, role_rank = 0, energy = 120 "
+                    "WHERE id = ?", (exp_to_next(299) - 1, role_id))
+        con.commit()
+        con.close()
+        server.start()
+
+        client = login(args.port, account)
+        hit_base = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
+                                      struct.pack(">H", DUNGEON_1)).payload).u8()
+        base_snap = role_snapshot(client)
+        capped = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
+                                    struct.pack(">H", DUNGEON_1)).payload).u8()
+        base_capped_snap = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "a rank-0 role levels to 300 through a real sweep and stops there",
+            hit_base == 1 and base_snap["level"] == 300
+            and capped == 1 and base_capped_snap["level"] == 300
+            and base_capped_snap["exp"] > base_snap["exp"],
+            f"status={hit_base}/{capped} level={base_snap['level']}/"
+            f"{base_capped_snap['level']} exp={base_snap['exp']}/"
+            f"{base_capped_snap['exp']}")
+
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM dungeon_attempt WHERE role_id = ?", (role_id,))
+        con.execute("UPDATE role SET level = 599, exp = ?, role_rank = 1, energy = 120 "
+                    "WHERE id = ?", (exp_to_next(599) - 1, role_id))
+        con.commit()
+        con.close()
+        server.start()
+
+        client = login(args.port, account)
+        ok599 = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
+                                   struct.pack(">H", DUNGEON_1)).payload).u8()
+        snap_600 = role_snapshot(client)
+        ok600 = Reader(client.call(CMD_BATTLE_DUNGEON_RAIDS,
+                                   struct.pack(">H", DUNGEON_1)).payload).u8()
+        snap_cap = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "after 转生 the role levels past 300 to 600 and stops at the table ceiling",
+            ok599 == 1 and snap_600["level"] == 600
+            and ok600 == 1 and snap_cap["level"] == 600
+            and snap_cap["exp"] > snap_600["exp"],
+            f"status={ok599}/{ok600} level={snap_600['level']}/"
+            f"{snap_cap['level']} exp={snap_600['exp']}/{snap_cap['exp']}")
+
+        con = sqlite3.connect(args.db)
+        stored_cap = con.execute(
+            "SELECT role_rank, level, exp FROM role WHERE id = ?",
+            (role_id,)).fetchone()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        kept_cap_snap = role_snapshot(client)
+        kept_v = Reader(client.call(CMD_VERSION).payload)
+        kept_v.u8()
+        kept_cap = kept_v.u16()
+        client.close()
+        failures += not step(
+            "the level-600 cap state survives a SIGKILL with cs_version 600",
+            stored_cap == (1, 600, snap_cap["exp"])
+            and kept_cap_snap["level"] == 600
+            and kept_cap_snap["exp"] == snap_cap["exp"]
+            and kept_cap_snap["role_rank"] == 1 and kept_cap == 600,
+            f"db={stored_cap} wire=({kept_cap_snap['role_rank']},"
+            f"{kept_cap_snap['level']},{kept_cap_snap['exp']}) cap={kept_cap}")
 
         server.stop()
         v38_path = args.db + ".v38"

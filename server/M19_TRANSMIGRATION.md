@@ -96,7 +96,7 @@ getter/setter 都落在那里），而竞技场面板的「当前排名」读的
 
 | 常量 | 值 | 依据 |
 |---|---|---|
-| `kRoleRankNeedLevel` | `kMaxLevel` = 50 | `cs_version` 报的等级上限，也就是"练满" |
+| `kRoleRankNeedLevel` | `kRoleBaseMaxLevel` = 300 | 第一世等级上限（B5：客户端 `xml/role_level_exp` 600 级、`PM_LayerFormationTrainerEquip` 在 level>=301 隐藏转生入口、`PM_LayerMainTrainerRank` 用 `level % 300` 显示，300 即第一世"练满"）|
 | `kRoleRankNeedNormal` | 1 | 至少清一个普通页副本（演示与真机都可达成） |
 | `kRoleRankNeedGer` | 0 | mega 精灵还没建模；客户端判 `0 < megaGerNum`，因此 0 恒显示勾 |
 | `kRoleRankNeedHard` | 0 | 没有困难页门槛 |
@@ -107,11 +107,35 @@ getter/setter 都落在那里），而竞技场面板的「当前排名」读的
 ### 2.2 确认
 
 `World::OnRoleDoTransmigration`：同样三条条件 + `role_rank == 0` 才通过；
-通过则 `role_rank += 1`、`SaveRole`、回 `u32 1`；否则回 `u32 2`（客户端只弹提示）。
+通过则执行 B5 真实规则：`role_rank += 1`、`level = 1`、`exp = 0`、`SaveRole`
+（先落库再回包）、回 `u32 1`；否则回 `u32 2`（客户端只弹提示）。
 
-> 这一刀**不重置等级、不改等级上限**。真实游戏里转生会把等级打回 1 并加高上限，
-> 但"等级上限"在我们这儿由 `cs_version` 的 `u32 maxLevel` 决定，要动就得同时改
-> `kMaxLevel` 与角色经验的换算，属于单独一刀；见 §5。
+> **B5 起不再是只涨 `role_rank`**：转生后等级归 1、经验清零、等级上限 +300
+> （rank 0 上限 300，rank 1 上限 600，600 是客户端 `xml/role_level_exp` 表的硬顶）。
+> 等级上限由 `Role::LevelCap()` / `RoleLevelCapForRank(role_rank)` 计算：基础
+> `kRoleBaseMaxLevel = 300` + 每次转生 `kRoleRankLevelBonus = 300`，夹到
+> `kRoleLevelTableMax = 600`；`Role::AddExp` 用该上限封顶（精灵 `AddGerExp` 仍用
+> `kMaxLevel = 50`，互不影响）。`cs_version`（0x300D→0x300E）的 `u16 等级上限`
+> 在登录前报 300、已登录则按当前角色 `LevelCap()` 报 600（rank 1）。
+
+### 2.2.1 客户端即时同步（0x277B / 0x277C + cs_version）
+
+服务端转生成功时在 `0x27B6` 回包之前 pre-push 两帧，客户端 `TK_RoleData` 的
+`onServerMsgRecv` 立即更新缓存，不必等重登：
+
+- `0x277C sc_role_update_exp @0x1f31c98`：`{u64 exp}` → `setEXP` (+0x70)，转生后发 0。
+- `0x277B sc_role_update_level @0x1f3423c`：`{u16 level}` → `setLevel` (+0x68)，
+  转生后发 1；顺手触发升级/功能刷新通知。
+- `0x27B6 sc_role_do_transmigration` 的 status=1 分支还会把 `RoleRank`
+  (+0x1a4) 设为 1、`canRank` (+0x1a8) 设为 2，并让 `PM_LayerMainTrainerRank`
+  按 `getRoleRank()!=0` 调 `goFunction(0x12d)` 回到主城。
+- 客户端里三个 300/600 阈值证据：`PM_LayerFormationTrainerEquip::onResetWnd`
+  只在 `level < 301` 显示转生入口；`PM_LayerMainTrainerRank::onResetWnd` 等级行按
+  `level % 300` 画（300 显示 `300/300`）；`TK_LayerRoleDetail::onResetWnd` /
+  `PM_NodeGerRankUpNewPanel` 在 `level < 601` 分支显示经验（表到 600 级）。
+- 同步到的原 UI：主城 HUD `等级 1 / 0%`、`PM_LayerRoleInfoHeader` 个人信息
+  `等级:1 / 经验:0/10`、`PM_LayerFormationMain` 队伍槽位回到 20/40/60 级锁定态、
+  道馆第 11「烟墨道馆」可挑战（转生门槛 `role_rank > 0`）。
 
 ### 2.3 道馆 11–16
 
@@ -133,29 +157,46 @@ chapter.id >= 11  →  还需要 role.role_rank > 0      （kDojangFirstTransmig
 
 ## 3. 验收
 
-### 3.1 协议级（`vertical_slice`，3 条）
+### 3.1 协议级（`vertical_slice`，B5 后共 5 条相关）
 
 ```
+[PASS] cs_version reports the 300 rank-0 role level cap — result=1 maxLevel=300
 [PASS] cs_role_can_transmigration answers the seven condition slots
-       — can=0 normal=0 hard=0 need=(50,0,1,0)
+       — can=0 normal=0 hard=0 need=(300,0,1,0)
 [PASS] cs_role_do_transmigration refuses a role below the level cap — status=2
-[PASS] a refused 转生 leaves the rank at 0 and the dojang chain gated
-       — rank=0 chapter11=(11, 1)
+[PASS] a refused 转生 leaves level 1/rank 0 and the dojang chain gated
+       — level=1 exp=0 rank=0 chapter11=(11, 1)
+[PASS] cs_version after login still reports the 300 rank-0 cap — result=1 maxLevel=300
 ```
 
-### 3.2 落库/重启（`persistence_check` 阶段 34，3 条）
+（B5 改动：`cs_version` 断言补 `maxLevel==300`；`needLevel` 由 50 改 300；
+拒绝后断言 level/exp/rank 与道馆门槛；新增登录后 `cs_version` 仍报 300。
+`vertical_slice` 总断言 **303 → 304**。）
+
+### 3.2 落库/重启（`persistence_check` 阶段 34 + 阶段 52，共 8 条）
 
 ```
-[PASS] a capped role with one clear may transmigrate — slots=[1, 10, 0, 50, 0, 1, 0]
-       rank=0 chapter11=(11, 1)
+[PASS] a level-300 role with one clear may transmigrate — slots=[1, 10, 0, 300, 0, 1, 0]
+       rank=0 level=300 chapter11=(11, 1)
 [PASS] cs_role_do_transmigration raises the rank and opens 道馆 11
        — status=1 rank=1 chapter11=(11, 2) canAgain=0
-[PASS] the 转生 rank survives a restart and keeps 道馆 11 open
-       — db=1 wire=1 chapter11=(11, 2)
+[PASS] 转生 resets level to 1 and exp to 0 and pushes 0x277B/0x277C live
+       — level=1 exp=0 push_level=1 push_exp=0
+[PASS] cs_version reports the +300 level cap after 转生 (300 -> 600)
+       — result=1 maxLevel=600
+[PASS] the 转生 reset/cap survives a restart and keeps 道馆 11 open
+       — db=(1, 1, 0) wire=(1,1,0) cap=600 chapter11=(11, 2)
+[PASS] a rank-0 role levels to 300 through a real sweep and stops there
+       — status=1/1 level=300/300 exp=11/23
+[PASS] after 转生 the role levels past 300 to 600 and stops at the table ceiling
+       — status=1/1 level=600/600 exp=11/23
+[PASS] the level-600 cap state survives a SIGKILL with cs_version 600
+       — db=(1, 600, 23) wire=(1,600,23) cap=600
 ```
 
-（阶段 34 先 stop/改库/start 把等级写到 50、往 `dungeon_clear` 播一个副本、把
-`dojang_clear` 播到第 10 章——这样第 11 章"锁"的唯一原因就是没转生。）
+（阶段 34 先 stop/改库/start 把等级写到 300、exp=123、往 `dungeon_clear` 播一个副本、
+把 `dojang_clear` 播到第 10 章；阶段 52 用真实 `0x27E6` 扫荡经验验证 rank0 300 封顶、
+转生后 599→600 以及 600 表顶，并在 SIGKILL 后复查 DB/wire/`cs_version`。）
 
 ### 3.3 真机（2026-11-12 15:2x–15:4x，`data/pkq.db` 播等级 50 + 一个副本 + 道馆 1–10 已通关）
 
@@ -197,6 +238,31 @@ chapter.id >= 11  →  还需要 role.role_rank > 0      （kDojangFirstTransmig
 - 证据：`artifacts/a16_trainer_equip.png`、`a16_trainer_rank_panel.png`、
   `a16_dojang_ch11.png`、`a16_dojang_ch11_after_restart.png`。
 
+**B5（2026-12-19）真机复验转生真实规则 + 原 UI 同步**：
+- 播种：备份 `data/pkq.db` → `/tmp/pkq_b5_before.db` 后把 role 1 改为
+  `level=300, exp=123, role_rank=0`（`dojang_clear` 1–10、`dungeon_clear` 30001 3★ 已具备），
+  重启 12381 新服务端；冷启动 `M5 PASS (error get=0)`，主城顶栏显示 `等级 300 / 99%`
+  （`artifacts/b5_role_panel_before_20261219.png`）。
+- 原入口：主城 `队伍(94,2119)` → 训练师头像 `(81,272)` → `转生(287,1167)` →
+  `PM_LayerMainTrainerRank` 面板显示 `角色等级达到300级 (300/300)`、
+  `拥有0个3转精灵 (0/0)`、`通关普通副本第100章 (27/1)` 三行全勾
+  （`artifacts/b5_trainer_rank_before_20261219.png`）；点 `转生(540,1737)` →
+  `[world] role do_transmigration role=1 rank 0 -> 1 level 300 -> 1 cap=600`，
+  日志 `cmd=0x27b5 in=0B -> out=4B`，随后 `pre-push cmd=0x277c out=8B`、
+  `pre-push cmd=0x277b out=2B`。
+- 客户端即时同步（无需重登）：回主城后顶栏立即变 `等级 1 / 0%`
+  （`artifacts/b5_after_transmigration_20261219.png`）；`个人信息 (100,300)` 显示
+  `等级:1 / 经验:0/10`（`artifacts/b5_role_info_after_20261219.png`）；`队伍`
+  精灵成长面板的 20/40/60 级队伍槽回到「XX级开启」锁定态
+  （`artifacts/b5_growth_panel_after_20261219.png`）。
+- 道馆：`试炼(798,2119) → 道馆(540,750)` 上滑，第 11 烟墨道馆仍显示「挑战」，
+  第 12 绿岭显示「通关转生后普通副本第30章解锁」
+  （`artifacts/b5_dojang_ch11_20261219.png`）。
+- 重启：服务端重启 + 客户端冷启动后仍为 rank1/level1/exp0，`cs_version maxLevel=600`，
+  主城顶栏仍 `等级 1 / 0%`（`artifacts/b5_role_panel_after_restart_20261219.png`），无 SIGSEGV；坐标已补 `tools/coords.json`（`main_city.team/proving`、
+  `formation_main`、`trainer_equip_panel`、`trainer_rank_panel`、`proving_panel`、
+  `dojang_panel`、`flow_b5_transmigration`、`flow_b5_dojang`）。
+
 ---
 
 ## 4. 复现
@@ -206,13 +272,14 @@ chapter.id >= 11  →  还需要 role.role_rank > 0      （kDojangFirstTransmig
 cd ~/pi-cwd/20261023/pkq/server
 rm -f /tmp/vs.db && ./build/pkq-server --port 12384 --http-ports 12480 \
   --advertise-ip 127.0.0.1 --db /tmp/vs.db > /tmp/vs.log 2>&1 &
-python3 tools/vertical_slice.py 12384 m19     # 171 条
+python3 tools/vertical_slice.py 12384 m19     # 304 条（B5）
 pkill -f "port 12384"
-rm -f /tmp/pkq-check.db && python3 tools/persistence_check.py --db /tmp/pkq-check.db  # 141 条
+rm -f /tmp/pkq-check.db && python3 tools/persistence_check.py --port 12387 \
+  --db /tmp/pkq-check.db                      # 207 条（B5）
 
-# 真机：把角色推到条件满足（等级上限 + 一个副本 + 道馆链到第 10 章），再冷启动
+# 真机：把角色推到条件满足（第一世上限 300 + 一个副本 + 道馆链到第 10 章），再冷启动
 sqlite3 data/pkq.db "
-  update role set level = 50, role_rank = 0 where id = 1;
+  update role set level = 300, exp = 123, role_rank = 0 where id = 1;
   insert or replace into dungeon_clear(role_id,dungeon_id,stars,best_rounds)
     values(1, 30001, 3, 1);
   insert or replace into dojang_clear(role_id, chapter_id)
@@ -234,10 +301,11 @@ bash tools/m5_launch.sh        # 约 3 分钟
 
 ## 5. 缺口（下一刀）
 
-1. **转生的游戏性后果**：现在只涨 `role_rank`。真实规则大概率是"等级归 1 + 等级上限
-   +300 + 拿到第二段章节链"。要接就得同时动 `cs_version` 的 `maxLevel`
-   （客户端用它画等级上限）、`kMaxLevel`（`domain.cpp` 的角色/精灵升级封顶）和
-   章节表，属于单独一刀。
+1. **第二世之后 / 章节链残留**：B5 已落地"等级归 1 + 经验清零 + 上限 +300
+   （300→600）+ `0x277C/0x277B` 即时推送 + 动态 `cs_version maxLevel`"，但当前
+   `canRank` 仍只允许 `role_rank == 0 → 1`（第二转生未开放）；客户端经验表到
+   600 级硬顶，`role_level_exp` 也没有 600 之后的行；"第二段章节链"没有独立章节表，
+   仍用 `role_rank > 0` 作为道馆 11–16 的门槛占位。
 2. **`getMegaGerNum`**（mega 精灵）没建模，所以 `needGer` 恒 0；等 mega 系统落地后
    把 `kRoleRankNeedGer` 调成真实值，服务端的 `canRank` 也要跟着数。
 3. **困难页章节**：`battleHard` 要真实数据就得让困难页（`chapterlist2`）的副本可挑战。

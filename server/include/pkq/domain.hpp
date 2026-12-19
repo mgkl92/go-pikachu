@@ -513,6 +513,9 @@ struct Role {
   [[nodiscard]] const ItemStack* FindItem(uint32_t item_id) const;
   bool AddItem(uint32_t item_id, uint32_t count);
   bool ConsumeItem(uint32_t item_id, uint32_t count);
+  // Current role level cap for this role's 转生 rank (see catalog.hpp:
+  // 300 at rank 0, 600 after the first 转生).
+  [[nodiscard]] uint32_t LevelCap() const;
   // Adds role exp, rolling levels over while the curve allows it.
   void AddExp(uint32_t amount, ExpCurve exp_to_next);
   // Adds exp to one spirit, rolling its level over.

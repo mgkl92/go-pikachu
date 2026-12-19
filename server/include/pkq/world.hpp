@@ -1347,7 +1347,7 @@ inline constexpr uint8_t kTransmigrationRefused = 2;
 // The three conditions the panel shows. needGer stays 0 because mega spirits are
 // not modelled yet: the client compares 0 < megaGerNum, so a 0 requirement always
 // draws its tick without the server having to know the count.
-inline constexpr uint32_t kRoleRankNeedLevel = kMaxLevel;  // reach the level cap
+inline constexpr uint32_t kRoleRankNeedLevel = kRoleBaseMaxLevel;  // reach the 300 cap
 inline constexpr uint32_t kRoleRankNeedGer = 0;
 inline constexpr uint32_t kRoleRankNeedNormal = 1;  // one normal dungeon cleared
 // 道馆 chapters from here on belong to the second story block: their table
@@ -1618,6 +1618,13 @@ inline constexpr uint8_t kMailDrawAllNothing = 2;
 // handler carries 金币.
 inline constexpr uint16_t kScRoleUpdateCoin = 0x277D;  // {u64 金币, u64 徽章}
 inline constexpr uint16_t kScRoleUpdateGold = 0x277F;  // {u32 钻石}
+// TK_RoleData::onServerMsgRecv @0x1e3bbd8 dispatches 0x277B to
+// sc_role_update_level @0x1f3423c (u16 level -> +0x68) and 0x277C to
+// sc_role_update_exp @0x1f31c98 (u64 exp -> +0x70). 转生 resets both on the
+// server, so they are pre-pushed with the 0x27B6 reply to keep the cached
+// trainer level on the role panel / main HUD in sync without a relog.
+inline constexpr uint16_t kScRoleUpdateLevel = 0x277B;  // {u16 level}
+inline constexpr uint16_t kScRoleUpdateExp = 0x277C;    // {u64 exp}
 // TK_RoleData::onServerMsgRecv @0x1e3bbd8 dispatches 0x2782 to
 // sc_role_update_energy @0x1e32140, which reads {u16 energy (-> +0xc4),
 // u32 nextEnergyTime (-> +0xdc)}. nextEnergyTime is an absolute server

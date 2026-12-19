@@ -503,10 +503,30 @@ struct HandbookFlashRowProto {
   std::string department_name;
 };
 
-// Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85, capped at level 50.
-// The original table (`general_exp`) goes to level 600 with a 15-trillion total
-// and is unusable for a self-hosted server (see UPGRADE_COST.md).
+// Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85. The original
+// table (`general_exp`) goes to level 600 with a 15-trillion total and is
+// unusable for a self-hosted server (see UPGRADE_COST.md), so spirit exp uses
+// the kMaxLevel=50 design cap while the role (trainer) cap follows 转生 below.
 inline constexpr uint32_t kMaxLevel = 50;
+
+// Role (trainer) level cap. The client's own tables pin both bands:
+//   - xml/role_level_exp has 600 rows and TK_RoleDetail / refreshBasicInfo stop
+//     drawing exp at level 601 (0x259);
+//   - PM_LayerMainTrainerRank::onResetWnd @0x17d8ae4 prints level%300 (0 shows
+//     as 300) and compares the raw level against the server's needLevel;
+//   - PM_LayerFormationTrainerEquip::onResetWnd @0x164d338 hides the 转生 node
+//     at level >= 301 (0x12d), i.e. 300 is the end of the first band.
+// So a fresh role caps at 300 and 转生 adds 300 more (rank 1 -> 600); the
+// client's exp table has no rows past 600, so that is the hard ceiling.
+inline constexpr uint32_t kRoleBaseMaxLevel = 300;
+inline constexpr uint32_t kRoleRankLevelBonus = 300;
+inline constexpr uint32_t kRoleLevelTableMax = 600;
+
+inline uint32_t RoleLevelCapForRank(uint32_t role_rank) {
+  const uint64_t cap = static_cast<uint64_t>(kRoleBaseMaxLevel) +
+                       static_cast<uint64_t>(kRoleRankLevelBonus) * role_rank;
+  return static_cast<uint32_t>(cap < kRoleLevelTableMax ? cap : kRoleLevelTableMax);
+}
 
 uint32_t ExpToNext(uint32_t level);
 uint32_t TotalExpToLevel(uint32_t level);

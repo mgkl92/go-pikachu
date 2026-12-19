@@ -24,9 +24,17 @@
         "role_info": [
           100,
           300
+        ],
+        "team": [
+          94,
+          2119
+        ],
+        "proving": [
+          798,
+          2119
         ]
       },
-      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19. B3 2026-12-19 verified: (631,1938) opens PM_LayerBroodMain (培育室); (100,300) opens PM_LayerRoleInfoHeader (个人信息). Tapping (1012,1938) toggles the quick-entry row page.",
+      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19. B3 2026-12-19 verified: (631,1938) opens PM_LayerBroodMain (培育室); (100,300) opens PM_LayerRoleInfoHeader (个人信息). Tapping (1012,1938) toggles the quick-entry row page. B5 2026-12-19 verified: team (94,2119) opens PM_LayerFormationMain; proving (798,2119) opens PM_LayerProvingMain.",
       "invalid": {
         "guild_alt": [
           [
@@ -138,6 +146,56 @@
         ]
       },
       "note_extra": "Verified 2026-12-19: (999,1560) hits the second PM_NodePlaneSkillButton (skill 1002, 能量护盾) and sends 0x3a08 -> 0x3a09; the button greys out with a 240s countdown. Buttons are visually centered near (999,1450/1590/1730). Screenshot artifacts/b4_skill_used_20261219.png."
+    },
+    "formation_main": {
+      "note": "PM_LayerFormationMain opened from main_city.team; the top-left trainer avatar is PM_NodeFormationRoleIcon.",
+      "taps": {
+        "trainer_avatar": [
+          81,
+          272
+        ]
+      },
+      "note_extra": "Verified 2026-12-19: after dismissing first-run tutorial overlays (点击继续 at 889,2164 and the highlighted 灵源/普通装备 targets), (81,272) opens PM_LayerFormationTrainerEquip."
+    },
+    "trainer_equip_panel": {
+      "note": "PM_LayerFormationTrainerEquip opened from formation_main.trainer_avatar; 转生 icon sits bottom-left.",
+      "taps": {
+        "transmigration": [
+          287,
+          1167
+        ]
+      },
+      "note_extra": "Verified 2026-12-19: (287,1167) calls onRevive and sends 0x27b7 -> 0x27b8, opening PM_LayerMainTrainerRank."
+    },
+    "trainer_rank_panel": {
+      "note": "PM_LayerMainTrainerRank 训练师转生 condition panel; three rows and the yellow 转生 confirm button.",
+      "taps": {
+        "transmigration": [
+          540,
+          1737
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 B5: at level 300 the first row reads 角色等级达到300级 (300/300); tapping (540,1737) sends 0x27b5 -> 0x27b6 and resets the HUD to 等级 1 / 0%."
+    },
+    "proving_panel": {
+      "note": "PM_LayerProvingMain 试炼窟 opened from main_city.proving; 道馆 is the second card.",
+      "taps": {
+        "dojang": [
+          540,
+          750
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 B5: (540,750) opens PM_LayerDojangMain."
+    },
+    "dojang_panel": {
+      "note": "PM_LayerDojangMain 道馆 list; swipe up to see chapters 9-12.",
+      "taps": {
+        "back": [
+          990,
+          235
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 B5: back arrow (990,235) returns to 试炼窟; after 转生 chapter 11 烟墨道馆 shows 挑战 while chapter 12 绿岭 shows 通关转生后普通副本第30章解锁."
     }
   },
   "flow_guild_create": [
@@ -156,6 +214,34 @@
     [
       "guild_create_dialog",
       "create_button"
+    ]
+  ],
+  "flow_b5_transmigration": [
+    [
+      "main_city",
+      "team"
+    ],
+    [
+      "formation_main",
+      "trainer_avatar"
+    ],
+    [
+      "trainer_equip_panel",
+      "transmigration"
+    ],
+    [
+      "trainer_rank_panel",
+      "transmigration"
+    ]
+  ],
+  "flow_b5_dojang": [
+    [
+      "main_city",
+      "proving"
+    ],
+    [
+      "proving_panel",
+      "dojang"
     ]
   ]
 }
