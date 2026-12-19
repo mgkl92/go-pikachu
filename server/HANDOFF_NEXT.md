@@ -10,7 +10,23 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-19）**：**ARM64 清单 B5 转生真实规则已实现并通过 arm64 真机验收（schema 仍 v40）**：
+**最新（2026-12-19）**：**ARM64 清单 B6 概率公示面板已实现并通过 arm64 真机验收（schema 仍 v40，只读）**：
+`cs_rate_info 0x5B69 → 0x5B6B`（4 类：扭蛋概率/装备礼盒/精灵蛋/其他礼盒）、
+`cs_rate_class 0x5B6C → 0x5B6F`（按 M27 自建模型发万分比：扭蛋按 `BoxStarForDraw`
+星级权重 7000/2500/500 等；装备/训练师/Z/钥石礼盒按同星真实池均匀分摊 10000；精灵蛋单行
+100% 标 N 种等概率；金币箱 `金币*1000 100%`）、`cs_rate_search 0x5B70 → 0x5B71`
+（回显 ids+keyword 后按关键词/id 过滤全部组）；`ResponseCommandFor` 补非连续
+`0x5B69→0x5B6B`、`0x5B6C→0x5B6F`，`0x5B70→0x5B71` 不变。测试：`--self-test` 三映射断言，
+`vertical_slice` 新增 B6 4 条 → **308 ×2**（两个 fresh DB），`persistence_check` **207**
+不变，build/self-test/ctest 全绿。真机原入口：主城翻页 `(1012,1938)` → 概率查询
+`(890,1938)` → 原 `PM_LayerRateMain`「道具概率查询」显示 4 类、扭蛋
+`5星5%/4星25%/3星70%`、装备箱 `5.55/5.56%`、训练师箱 `4.34/4.35%`；搜索 `1` 经原
+`CCEditBox`（IME 勾 `(1004,2141)` 提交）→ `0x5b70 ids=6 keyword=1 -> 0x5b71 404B` →
+「搜索结果」类 4 组/21 行（1星装备箱/2星精灵蛋/6星精灵蛋/金币*1000）；日志
+`rate info classes=4`、`rate class id=1/2/4 groups=6/7/16 rows=21/132/461`；
+截图 `artifacts/b6_*_20261219.png`，无 SIGSEGV、无 DB 写入。下一刀 **C1 批 6 收尾全量回归**。
+
+**上一轮（2026-12-19）**：**ARM64 清单 B5 转生真实规则已实现并通过 arm64 真机验收（schema 仍 v40）**：
 `0x27B5 → 0x27B6` 成功分支不再只涨 `role_rank`：`role_rank 0→1`、`level=1`、`exp=0`；
 `RoleLevelCapForRank(rank) = 300 + 300×rank` 并夹到客户端 `xml/role_level_exp` 的
 600 级表顶（首世上限 300、转生后 600），`Role::AddExp` 按 `LevelCap()` 封顶，
@@ -712,11 +728,20 @@ PreReadString          0x1129074
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，
-B1/B2/B3/B4/B5 已完成，B 区剩余约 2–4 项未实现后必验（约 5–8 个会话）、C 区批 6 总回归
+B1–B6 已完成，B 区剩余 B7（以后每个新玩法按需走协议断言 + 真机验收）、C 区批 6 总回归
 （约 2 个会话）；总计常规约 **25 个会话**。开工先看清单，纯服务端数值调整不占真机。
-**B5 转生真实规则已完成**（等级归 1 / 经验清零 / 上限 +300（300→600）+
-`0x277B/0x277C` 即时推送 + 动态 `cs_version maxLevel`，2026-12-19）；下一刀 =
-**B6 概率公示面板**（`0x5B69/0x5B6C/0x5B70`）。
+**B6 概率公示面板已完成**（`0x5B69→0x5B6B` 4 类、`0x5B6C→0x5B6F` 万分比分组表、
+`0x5B70→0x5B71` 搜索过滤，只读；2026-12-19）；下一刀 =
+**C1 批 6 收尾全量回归**（冷启动主线/日常逐屏点通 + 坐标补齐）。
+
+**2026-12-19 B6 概率公示面板已完成**：`ResponseCommandFor` 补 `0x5B69→0x5B6B` 与
+`0x5B6C→0x5B6F`；`world.hpp`/`world.cpp` 新增 `OnRateInfo/OnRateClass/OnRateSearch`
+与只读 `BuildRateClasses`（4 类：扭蛋概率/装备礼盒/精灵蛋/其他礼盒）；全部概率以
+0.01% 为单位，按自建模型精确填入（扭蛋星级权重、礼盒同星池均匀分摊、精灵蛋 N 种等概率、
+金币箱 `金币*1000`），搜索回显 `ids+keyword` 后按关键词/id 过滤。测试 `vertical_slice`
+**308 ×2**（两个 fresh DB）、`persistence_check` **207**、`--self-test` 映射断言；
+真机原 `PM_LayerRateMain` 面板/分组/搜索截图 `artifacts/b6_*_20261219.png`，
+坐标写入 `tools/coords.json`（`rate_panel`、`flow_b6_rate`）。
 
 **2026-12-19 B5 转生真实规则已完成**：`RoleLevelCapForRank`（基础 300，每次转生
 +300，600 表顶）与 `Role::LevelCap`/`Role::AddExp` 封顶；`OnRoleDoTransmigration`
@@ -1810,7 +1835,37 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-19 B5 转生真实规则，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-19 B6 概率公示面板，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/frame.hpp` `ResponseCommandFor` 补 `0x5B69→0x5B6B`、`0x5B6C→0x5B6F`；
+`include/pkq/world.hpp` 新增 `kCmdRateInfo=0x5B69` / `kCmdRateClass=0x5B6C` /
+`kCmdRateSearch=0x5B70` 与三个 `OnRate*` 声明；`src/world.cpp` 在 `HandleCommand` 加
+三条分支，匿名命名空间新增 `RateRow/RateGroup/RateClass/RateTier`、`RateItemPool`、
+`RateSpiritPool`、`AddUniformRateRows`、`AddGachaStarGroup`、`BuildRateClasses`、
+`RateGroupTitle/RateRowTitle`、`LowerAscii`、`WriteRateGroup`，并实现三个只读 handler
+（4 类：扭蛋概率/装备礼盒/精灵蛋/其他礼盒；万分比 0.01% 单位；搜索回显 ids+keyword
+后按关键词/id 过滤）；`src/main.cpp --self-test` 加三条映射断言；
+`tools/vertical_slice.py` 新增 `CMD_RATE_*`、`rate_info/rate_class/rate_search` 与 B6
+4 条断言（总 **308**）；`tools/coords.json` 补 `main_city.quick_page_toggle/rate_entrance`、
+`rate_panel`、`flow_b6_rate`；文档 `ARM64_CHECKLIST.md` / `HANDOFF_NEXT.md` /
+`NEXT_STEP.md` / `PLAN_B.md` / `M27_GACHA.md`；截图
+`artifacts/b6_entrance_20261219.png`、`b6_rate_panel_20261219.png`、
+`b6_rate_equip_20261219.png`、`b6_rate_other_20261219.png`、
+`b6_rate_search_20261219.png`。schema 仍 **v40**，无 repository/persistence 改动；
+`persistence_check` 仍 **207** 全绿；`vertical_slice` **308 ×2**（两个 fresh DB）全绿；
+build / `--self-test` / ctest 1/1 全绿。真机验收前备份 `data/pkq.db` →
+`/tmp/pkq_b6_before.db`，未改设备库；12381 运行当前 build（pid 81951，日志
+`/tmp/pkq_srv.log`），冷启动 `M5 PASS (error get=0)`，无 SIGSEGV；
+`build/libgame_fix28.so` 未动（md5 `91bfbc53519fe128f5caaf21659719cc`）。
+真机日志关键行：`[world] rate info classes=4`、
+`[net] session 1 cmd=0x5b69 in=0B -> out=59B`、
+`[world] rate class id=1 groups=6 rows=21`、
+`[net] session 1 cmd=0x5b6c in=1B -> out=789B`、
+`[world] rate class id=2 groups=7 rows=132`、
+`[world] rate class id=4 groups=16 rows=461`、
+`[world] rate search ids=6 keyword="1" groups=4 rows=21`、
+`[net] session 1 cmd=0x5b70 in=29B -> out=404B`。
+
+**上一轮（2026-12-19 B5 转生真实规则，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/catalog.hpp` 新增 `kRoleBaseMaxLevel=300` /
 `kRoleRankLevelBonus=300` / `kRoleLevelTableMax=600` / `RoleLevelCapForRank()`；
 `include/pkq/domain.hpp` / `src/domain.cpp` 新增 `Role::LevelCap()`，`Role::AddExp`

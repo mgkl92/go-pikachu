@@ -1574,6 +1574,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBoxItem: OnBoxItem(session, in, out); break;
     case kCmdBoxItemMulti: OnBoxItemMulti(session, in, out); break;
     case kCmdBoxShopBoxDtl: OnBoxShopBoxDtl(session, in, out); break;
+    case kCmdRateInfo: OnRateInfo(session, in, out); break;
+    case kCmdRateClass: OnRateClass(session, in, out); break;
+    case kCmdRateSearch: OnRateSearch(session, in, out); break;
     case kCmdDSignInfo: OnDSignInfo(session, in, out); break;
     case kCmdDSignSign: OnDSignSign(session, in, out); break;
     case kCmdDSignReSign: OnDSignReSign(session, in, out); break;
@@ -5641,6 +5644,242 @@ GrantedRewards ApplyBoxRewards(Role* role, const std::vector<BoxReward>& rewards
   return granted;
 }
 
+// ---- 概率公示 (B6, read-only) ---------------------------------------------
+// The client's PM_RateManager asks for {class list, group rows, search}; it
+// renders probability as `probability * 0.01` percent (10000 = 100%). The
+// shipped assets carry no original probabilities, so these tables mirror the
+// self-built gacha and box models above (M27_GACHA.md §4.2/4.4). Keeping the
+// data pure keeps the protocol deterministic and leaves persistence untouched.
+struct RateRow {
+  uint32_t id = 0;
+  std::string name;
+  uint16_t probability = 0;
+  uint32_t count = 0;
+  uint8_t type = 0;
+};
+
+struct RateGroup {
+  uint32_t id = 0;
+  std::string name;
+  std::vector<RateRow> rows;
+};
+
+struct RateClass {
+  uint8_t id = 0;
+  std::string name;
+  std::vector<RateGroup> groups;
+};
+
+struct RateTier {
+  uint8_t star = 0;
+  uint32_t weight = 0;
+};
+
+std::vector<uint32_t> RateItemPool(const Catalog& catalog,
+                                   std::initializer_list<uint16_t> types,
+                                   uint8_t star) {
+  std::vector<uint32_t> pool;
+  for (bool exact : {true, false}) {
+    for (uint16_t type : types) {
+      for (uint32_t id : catalog.ItemsOfType(type)) {
+        const ItemProto* item = catalog.FindItem(id);
+        if (item == nullptr || item->id == 0 || item->id > 0xFFFF) continue;
+        if (exact && star != 0 && item->star != star) continue;
+        pool.push_back(id);
+      }
+    }
+    if (!pool.empty()) break;
+    pool.clear();
+  }
+  std::sort(pool.begin(), pool.end());
+  pool.erase(std::unique(pool.begin(), pool.end()), pool.end());
+  return pool;
+}
+
+std::vector<uint32_t> RateSpiritPool(const Catalog& catalog, uint8_t star) {
+  std::vector<uint32_t> pool;
+  for (bool exact : {true, false}) {
+    for (const auto& [id, proto] : catalog.gers()) {
+      if (proto.is_light || proto.type_id == 0 || proto.type_id > 0xFFFF) continue;
+      if (exact && star != 0 && proto.star != star) continue;
+      pool.push_back(id);
+    }
+    if (!pool.empty()) break;
+    pool.clear();
+  }
+  std::sort(pool.begin(), pool.end());
+  pool.erase(std::unique(pool.begin(), pool.end()), pool.end());
+  return pool;
+}
+
+void AddUniformRateRows(RateGroup* group, const std::vector<uint32_t>& pool,
+                        uint8_t type) {
+  if (pool.empty()) return;
+  const uint32_t base = 10000u / static_cast<uint32_t>(pool.size());
+  const uint32_t remainder = 10000u % static_cast<uint32_t>(pool.size());
+  for (size_t i = 0; i < pool.size(); ++i) {
+    RateRow row;
+    row.id = pool[i];
+    row.probability = static_cast<uint16_t>(
+        base + (static_cast<uint32_t>(i) < remainder ? 1u : 0u));
+    row.type = type;
+    group->rows.push_back(std::move(row));
+  }
+}
+
+void AddGachaStarGroup(std::vector<RateGroup>* groups, const std::string& name,
+                       const std::vector<RateTier>& tiers,
+                       const std::string& star_suffix, uint8_t type) {
+  RateGroup group;
+  group.name = name;
+  for (const RateTier& tier : tiers) {
+    RateRow row;
+    row.name = std::to_string(static_cast<unsigned>(tier.star)) + "星" + star_suffix;
+    row.probability = static_cast<uint16_t>(tier.weight * 100u);
+    row.type = type;
+    group.rows.push_back(std::move(row));
+  }
+  groups->push_back(std::move(group));
+}
+
+std::vector<RateClass> BuildRateClasses(const Catalog& catalog) {
+  std::vector<RateClass> classes;
+
+  // 1. 扭蛋概率: exact star weights from BoxStarForDraw.
+  RateClass gacha;
+  gacha.id = 1;
+  gacha.name = "扭蛋概率";
+  AddGachaStarGroup(&gacha.groups, "精灵扭蛋（物品抽）",
+                    {{3, 70}, {4, 25}, {5, 5}}, "精灵", 0);
+  AddGachaStarGroup(&gacha.groups, "精灵扭蛋（钻石抽）",
+                    {{4, 75}, {5, 25}}, "精灵", 0);
+  AddGachaStarGroup(&gacha.groups, "精灵装备扭蛋（物品抽）",
+                    {{2, 25}, {3, 35}, {4, 25}, {5, 10}, {6, 5}}, "装备", 1);
+  AddGachaStarGroup(&gacha.groups, "精灵装备扭蛋（钻石抽）",
+                    {{4, 30}, {5, 40}, {6, 20}, {7, 10}}, "装备", 1);
+  AddGachaStarGroup(&gacha.groups, "训练师装备扭蛋（物品抽）",
+                    {{4, 35}, {5, 35}, {6, 20}, {7, 10}}, "训练师装备", 1);
+  AddGachaStarGroup(&gacha.groups, "训练师装备扭蛋（钻石抽）",
+                    {{5, 35}, {6, 35}, {7, 30}}, "训练师装备", 1);
+  classes.push_back(std::move(gacha));
+
+  // 2. 装备礼盒 11..17: same-star Type 50..55 items, uniform inside the pool.
+  RateClass equip;
+  equip.id = 2;
+  equip.name = "装备礼盒";
+  for (uint32_t box_id = 11; box_id <= 17; ++box_id) {
+    const ItemProto* box = catalog.FindItem(box_id);
+    if (box == nullptr) continue;
+    RateGroup group;
+    group.id = box_id;
+    AddUniformRateRows(&group, RateItemPool(catalog, {50, 51, 52, 53, 54, 55},
+                                            box->star),
+                       1);
+    equip.groups.push_back(std::move(group));
+  }
+  classes.push_back(std::move(equip));
+
+  // 3. 精灵蛋 21..26: one truthful aggregate row per box (the 7-star pool has
+  // 729 entries, so listing every spirit would create a huge CCListView node).
+  RateClass eggs;
+  eggs.id = 3;
+  eggs.name = "精灵蛋";
+  for (uint32_t box_id = 21; box_id <= 26; ++box_id) {
+    const ItemProto* box = catalog.FindItem(box_id);
+    if (box == nullptr) continue;
+    const std::vector<uint32_t> pool = RateSpiritPool(catalog, box->star);
+    if (pool.empty()) continue;
+    RateGroup group;
+    group.id = box_id;
+    RateRow row;
+    row.name = std::to_string(static_cast<unsigned>(box->star)) + "星精灵（" +
+               std::to_string(pool.size()) + "种等概率）";
+    row.probability = 10000;
+    group.rows.push_back(std::move(row));
+    eggs.groups.push_back(std::move(group));
+  }
+  classes.push_back(std::move(eggs));
+
+  // 4. 其他礼盒: trainer boxes 70..76, Z crystals 134..137, keystones 158..161
+  // and the fixed coin box 21510, matching MakeBoxItemReward.
+  RateClass others;
+  others.id = 4;
+  others.name = "其他礼盒";
+  for (uint32_t box_id = 70; box_id <= 76; ++box_id) {
+    const ItemProto* box = catalog.FindItem(box_id);
+    if (box == nullptr) continue;
+    RateGroup group;
+    group.id = box_id;
+    AddUniformRateRows(&group, RateItemPool(catalog, {94, 95}, box->star), 1);
+    others.groups.push_back(std::move(group));
+  }
+  for (uint32_t box_id = 134; box_id <= 137; ++box_id) {
+    const ItemProto* box = catalog.FindItem(box_id);
+    if (box == nullptr) continue;
+    RateGroup group;
+    group.id = box_id;
+    AddUniformRateRows(&group, RateItemPool(catalog, {95}, box->star), 1);
+    others.groups.push_back(std::move(group));
+  }
+  for (uint32_t box_id = 158; box_id <= 161; ++box_id) {
+    const ItemProto* box = catalog.FindItem(box_id);
+    if (box == nullptr) continue;
+    RateGroup group;
+    group.id = box_id;
+    AddUniformRateRows(&group, RateItemPool(catalog, {94}, box->star), 1);
+    others.groups.push_back(std::move(group));
+  }
+  if (catalog.FindItem(kBoxCoin1000Id) != nullptr) {
+    RateGroup group;
+    group.id = kBoxCoin1000Id;
+    RateRow row;
+    row.name = "金币";
+    row.probability = 10000;
+    row.count = kBoxCoin1000Amount;
+    row.type = 1;
+    group.rows.push_back(std::move(row));
+    others.groups.push_back(std::move(group));
+  }
+  classes.push_back(std::move(others));
+  return classes;
+}
+
+std::string RateGroupTitle(const Catalog& catalog, const RateGroup& group) {
+  if (group.id == 0) return group.name;
+  const ItemProto* item = catalog.FindItem(group.id);
+  return item == nullptr ? group.name : item->name;
+}
+
+std::string RateRowTitle(const Catalog& catalog, const RateRow& row) {
+  if (row.id == 0) return row.name;
+  if (row.type == 1) {
+    const ItemProto* item = catalog.FindItem(row.id);
+    return item == nullptr ? row.name : item->name;
+  }
+  const auto it = catalog.gers().find(row.id);
+  return it == catalog.gers().end() ? row.name : it->second.name;
+}
+
+std::string LowerAscii(std::string text) {
+  for (char& ch : text) {
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  }
+  return text;
+}
+
+void WriteRateGroup(SerBuffer* out, const RateGroup& group) {
+  out->WriteU32(group.id);
+  out->WriteString(group.name);
+  out->WriteU16(static_cast<uint16_t>(group.rows.size()));
+  for (const RateRow& row : group.rows) {
+    out->WriteU32(row.id);
+    out->WriteString(row.name);
+    out->WriteU16(row.probability);
+    out->WriteU32(row.count);
+    out->WriteU8(row.type);
+  }
+}
+
 }  // namespace
 
 void World::OnBoxShopInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -5933,6 +6172,123 @@ void World::OnBoxShopBoxDtl(SessionState* session, SerBuffer* in, SerBuffer* out
   const uint32_t refresh_at =
       LocalDayEnd(static_cast<int64_t>(std::time(nullptr)));
   for (int i = 0; i < 9; ++i) out->WriteU32(refresh_at);
+}
+
+void World::OnRateInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  const std::vector<RateClass> classes = BuildRateClasses(*catalog_);
+  out->WriteU16(static_cast<uint16_t>(classes.size()));
+  for (const RateClass& cls : classes) {
+    out->WriteU8(cls.id);
+    out->WriteString(cls.name);
+  }
+  std::printf("[world] rate info classes=%zu\n", classes.size());
+}
+
+void World::OnRateClass(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  uint8_t class_id = 0;
+  if (!in->ReadU8(&class_id)) {
+    out->WriteU8(0);
+    out->WriteU16(0);
+    return;
+  }
+  const std::vector<RateClass> classes = BuildRateClasses(*catalog_);
+  const RateClass* selected = nullptr;
+  for (const RateClass& cls : classes) {
+    if (cls.id == class_id) {
+      selected = &cls;
+      break;
+    }
+  }
+  out->WriteU8(class_id);
+  if (selected == nullptr) {
+    out->WriteU16(0);
+    std::printf("[world] rate class id=%u groups=0 rows=0\n",
+                static_cast<unsigned>(class_id));
+    return;
+  }
+  out->WriteU16(static_cast<uint16_t>(selected->groups.size()));
+  size_t rows = 0;
+  for (const RateGroup& group : selected->groups) {
+    WriteRateGroup(out, group);
+    rows += group.rows.size();
+  }
+  std::printf("[world] rate class id=%u groups=%zu rows=%zu\n",
+              static_cast<unsigned>(class_id), selected->groups.size(), rows);
+}
+
+void World::OnRateSearch(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  uint16_t id_count = 0;
+  if (!in->ReadU16(&id_count)) {
+    out->WriteU16(0);
+    out->WriteString("");
+    out->WriteU16(0);
+    return;
+  }
+  std::vector<uint32_t> ids;
+  ids.reserve(id_count);
+  for (uint16_t i = 0; i < id_count; ++i) {
+    uint32_t id = 0;
+    if (!in->ReadU32(&id)) {
+      out->WriteU16(0);
+      out->WriteString("");
+      out->WriteU16(0);
+      return;
+    }
+    ids.push_back(id);
+  }
+  std::string keyword;
+  if (!in->ReadString(&keyword)) {
+    out->WriteU16(0);
+    out->WriteString("");
+    out->WriteU16(0);
+    return;
+  }
+  const std::vector<RateClass> classes = BuildRateClasses(*catalog_);
+  const std::string needle = LowerAscii(keyword);
+  std::unordered_set<uint32_t> id_set(ids.begin(), ids.end());
+  std::vector<const RateGroup*> matches;
+  size_t rows = 0;
+  for (const RateClass& cls : classes) {
+    for (const RateGroup& group : cls.groups) {
+      bool match = needle.empty();
+      if (!match) {
+        match = LowerAscii(RateGroupTitle(*catalog_, group)).find(needle) !=
+                std::string::npos;
+      }
+      if (!match) {
+        for (const RateRow& row : group.rows) {
+          if (LowerAscii(RateRowTitle(*catalog_, row)).find(needle) !=
+              std::string::npos) {
+            match = true;
+            break;
+          }
+        }
+      }
+      if (!match && group.id != 0 && id_set.count(group.id) != 0) match = true;
+      if (!match) {
+        for (const RateRow& row : group.rows) {
+          if (row.id != 0 && id_set.count(row.id) != 0) {
+            match = true;
+            break;
+          }
+        }
+      }
+      if (!match) continue;
+      matches.push_back(&group);
+      rows += group.rows.size();
+    }
+  }
+  out->WriteU16(id_count);
+  for (uint32_t id : ids) out->WriteU32(id);
+  out->WriteString(keyword);
+  out->WriteU16(static_cast<uint16_t>(matches.size()));
+  for (const RateGroup* group : matches) WriteRateGroup(out, *group);
+  std::printf("[world] rate search ids=%zu keyword=\"%s\" groups=%zu rows=%zu\n",
+              ids.size(), keyword.c_str(), matches.size(), rows);
 }
 
 void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

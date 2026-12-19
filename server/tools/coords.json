@@ -32,9 +32,17 @@
         "proving": [
           798,
           2119
+        ],
+        "quick_page_toggle": [
+          1012,
+          1938
+        ],
+        "rate_entrance": [
+          890,
+          1938
         ]
       },
-      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19. B3 2026-12-19 verified: (631,1938) opens PM_LayerBroodMain (培育室); (100,300) opens PM_LayerRoleInfoHeader (个人信息). Tapping (1012,1938) toggles the quick-entry row page. B5 2026-12-19 verified: team (94,2119) opens PM_LayerFormationMain; proving (798,2119) opens PM_LayerProvingMain.",
+      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19. B3 2026-12-19 verified: (631,1938) opens PM_LayerBroodMain (培育室); (100,300) opens PM_LayerRoleInfoHeader (个人信息). Tapping (1012,1938) toggles the quick-entry row page. B5 2026-12-19 verified: team (94,2119) opens PM_LayerFormationMain; proving (798,2119) opens PM_LayerProvingMain. B6 2026-12-19 verified: after quick_page_toggle (1012,1938), rate_entrance (890,1938) opens PM_LayerRateMain (道具概率查询).",
       "invalid": {
         "guild_alt": [
           [
@@ -196,6 +204,51 @@
         ]
       },
       "note_extra": "Verified 2026-12-19 B5: back arrow (990,235) returns to 试炼窟; after 转生 chapter 11 烟墨道馆 shows 挑战 while chapter 12 绿岭 shows 通关转生后普通副本第30章解锁."
+    },
+    "rate_panel": {
+      "note": "PM_LayerRateMain opened from the main-city quick-entry row page 2 (概率查询). Left tabs are server classes; the right list renders groups and each row's probability * 0.01%.",
+      "taps": {
+        "class_gacha": [
+          155,
+          320
+        ],
+        "class_equip": [
+          155,
+          410
+        ],
+        "class_eggs": [
+          155,
+          505
+        ],
+        "class_other": [
+          154,
+          598
+        ],
+        "search_field": [
+          395,
+          2000
+        ],
+        "search_button": [
+          885,
+          1990
+        ],
+        "ime_done": [
+          1004,
+          2141
+        ],
+        "back": [
+          1000,
+          255
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 arm64 original UI: opened via main_city quick_page_toggle -> rate_entrance; logged 0x5b69->0x5b6b (classes=4), 0x5b6c->0x5b6f for class 1 (6 groups/21 rows), class 2 (7/132), class 4 (16/461); 扭蛋概率 shows 5星/4星/3星 5%/25%/70%; 装备礼盒 shows 1星装备箱 5.55/5.56% rows; 其他礼盒 shows 五星训练师装备箱 4.34/4.35% rows. Search '1' opens native CCEditBox overlay; tap IME check (1004,2141) commits text into the field, then search_button (885,1990) sends 0x5b70 ids=6 keyword=1 -> 0x5b71 404B and shows 搜索结果 class with 1星装备箱/2星精灵蛋/6星精灵蛋/金币*1000 (4 groups/21 rows).",
+      "evidence": [
+        "artifacts/b6_rate_panel_20261219.png",
+        "artifacts/b6_rate_equip_20261219.png",
+        "artifacts/b6_rate_other_20261219.png",
+        "artifacts/b6_rate_search_20261219.png",
+        "artifacts/b6_entrance_20261219.png"
+      ]
     }
   },
   "flow_guild_create": [
@@ -242,6 +295,36 @@
     [
       "proving_panel",
       "dojang"
+    ]
+  ],
+  "flow_b6_rate": [
+    [
+      "main_city",
+      "quick_page_toggle"
+    ],
+    [
+      "main_city",
+      "rate_entrance"
+    ],
+    [
+      "rate_panel",
+      "class_equip"
+    ],
+    [
+      "rate_panel",
+      "class_other"
+    ],
+    [
+      "rate_panel",
+      "search_field"
+    ],
+    [
+      "rate_panel",
+      "ime_done"
+    ],
+    [
+      "rate_panel",
+      "search_button"
     ]
   ]
 }

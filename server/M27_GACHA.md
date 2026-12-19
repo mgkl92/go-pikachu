@@ -241,10 +241,47 @@ PushGersNew`）都在回包前以 pre-push 入队，保证回包触发面板重�
 * **不推礼盒删除**：`sc_box_item` / `sc_box_item_multi` 自己用尾部 `u16 itemId` 调
   `ItemManager::removeItemByTypeID`；服务端不再推 `0x297b/0x2976`，否则会二次删除。
 
+### 4.5 概率公示面板（B6，2026-12-19，只读）
+
+客户端 `PM_RateManager` 的三条命令原来落到生成桩（空类别/空分组），现由
+`World::OnRateInfo/OnRateClass/OnRateSearch` 按本服自建模型真实应答，不落库、不改 schema：
+
+* `cs_rate_info 0x5B69 → sc_rate_info 0x5B6B`：`u16 count` + `{u8 classId, string name}`；
+  当前 4 类 `1 扭蛋概率 / 2 装备礼盒 / 3 精灵蛋 / 4 其他礼盒`。
+* `cs_rate_class 0x5B6C → sc_rate_class 0x5B6F`：请求 `u8 classId`；回复
+  `u8 classId` + `u16 groupCount` + 每组 `{u32 groupId, string name, u16 itemCount, item...}`，
+  行 `{u32 itemId, string itemName, u16 probability, u32 count, u8 type}`；
+  `probability` 是万分比（`10000=100%`，客户端按 `prob*0.01` 显示 `%g%%`），
+  `type==1` 为道具、否则为精灵；`groupId` 非 0 时客户端按 `xml/item` 模板名显示标题，
+  行 `itemId` 非 0 时同理按模板取名字，0 则直接用字符串名。
+* `cs_rate_search 0x5B70 → sc_rate_search 0x5B71`：请求 `{u16 count, u32 ids[], string keyword}`；
+  回复先原样回显 count/ids/keyword，再发 `u16 groupCount + groups`；客户端把结果装进
+  `classId 0`「搜索结果」并重建类别列表。服务端对组名/行名做大小写不敏感子串匹配，
+  也支持请求 ids 命中组/行的模板 id。
+* 数据来源与自建模型完全一致：
+  * 扭蛋 6 组按 `BoxStarForDraw` 星级权重换算万分比（精灵物品抽 3/4/5★ =
+    `7000/2500/500`，精灵钻石抽 4/5★ = `7500/2500`，装备物品抽 = `2500/3500/2500/1000/500`，
+    装备钻石抽 = `3000/4000/2000/1000`，训练师物品抽 = `3500/3500/2000/1000`，
+    训练师钻石抽 = `3500/3500/3000`）。
+  * 装备礼盒 11..17 = 同星 Type 50..55 池；训练师礼盒 70..76 = Type 94/95（无同星行时
+    按服务端模型放宽到全池）；Z 纯晶 134..137 = Type 95；钥石 158..161 = Type 94；
+    组内按池大小均分 `10000`（余数补给前几行，和严格 10000）。
+  * 精灵蛋 21..26：池最多 729 只，避免建立巨大列表节点，每组 1 行 `100%` 标
+    `N星精灵（N种等概率）`（N 为真实非闪光同星池数量）。
+  * 金币箱 21510：`金币*1000 100%`。
+* 响应命令映射：`ResponseCommandFor` 补 `0x5B69→0x5B6B`（+2）与 `0x5B6C→0x5B6F`（+3），
+  `0x5B70→0x5B71` 仍是 +1。
+* 真机验收（arm64 原 UI）：主城快速入口翻页 `(1012,1938)` → `概率查询 (890,1938)` →
+  `PM_LayerRateMain`「道具概率查询」显示 4 类与万分比组；搜索 `1` 经原 `CCEditBox`
+  （IME 勾 `(1004,2141)` 提交）→ `0x5b70 ids=6 keyword=1` → `0x5b71 404B` →
+  「搜索结果」4 组 21 行；截图 `artifacts/b6_*_20261219.png`。
+
 ## 5. 验收
 
-* 基线：`cmake --build` / `--self-test` / `ctest` 全绿；`vertical_slice` **293 条 ×2**
-  同一 db 两账号全绿；`persistence_check` **194 条**全绿（含新增 phase 48）。
+* B6 概率公示（2026-12-19）：`--self-test` 三条响应命令映射断言；`vertical_slice`
+  新增 B6 4 条断言 → **308 条 ×2**（两个 fresh DB）全绿；`persistence_check` **207 条**
+  全绿（无 schema 改动，仍 v40）。
+* 切片 2 基线（历史）：`vertical_slice` **293 条 ×2**；`persistence_check` **194 条**。
 * `vertical_slice` 第 32 节共 19 条断言（切片 1 的 13 条 + 切片 2 追加 6 条：
   `sc_box_shopboxdtl` 9 个日刷新时间戳、拒绝用例（非礼盒/未知 id/count=0 → status 2
   且无尾随 id）、`cs_box_item` 金币箱 +1000 币并写 0x277D 推送、库存 6→5 且无

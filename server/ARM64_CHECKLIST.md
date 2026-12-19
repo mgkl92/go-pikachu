@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **304 ×2** /
-> `persistence_check` **207**；schema **v40**；2026-12-19 B1–B5 真机验收完成，A 区 16 项全勾。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **308 ×2** /
+> `persistence_check` **207**；schema **v40**；2026-12-19 B1–B6 真机验收完成，A 区 16 项全勾。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -444,10 +444,39 @@
   - 实测坐标写入 `tools/coords.json`（`main_city.team/proving`、`formation_main`、
     `trainer_equip_panel`、`trainer_rank_panel`、`proving_panel`、`dojang_panel`、
     `flow_b5_transmigration`、`flow_b5_dojang`）。
-- [ ] **B6 概率公示面板**（如实现）：`cs_rate_info 0x5B69 → 0x5B6B`、
-  `cs_rate_class 0x5B6C → 0x5B6F`、`cs_rate_search 0x5B70 → 0x5B71`；
-  确认主城 `PM_NodeRateEntrance` 进入 `PM_LayerRateMain`、分组列表、万分比显示、
-  搜索过滤正常。
+- [x] **B6 概率公示面板**（2026-12-19，schema 仍 v40，只读）：
+  - 服务端：`include/pkq/frame.hpp` `ResponseCommandFor` 补非连续映射
+    `0x5B69→0x5B6B`（+2）与 `0x5B6C→0x5B6F`（+3），`0x5B70→0x5B71` 仍 +1；
+    `world.hpp` 新增三条命令常量与 `OnRateInfo/OnRateClass/OnRateSearch`；
+    `world.cpp` 按本服自建模型生成只读表——4 个 class（`扭蛋概率` / `装备礼盒` /
+    `精灵蛋` / `其他礼盒`）；扭蛋 6 组按 `BoxStarForDraw` 星级权重发万分比
+    （精灵物品抽 3/4/5 星 = 7000/2500/500，钻石抽 4/5 星 = 7500/2500，等）；
+    装备礼盒 11..17、训练师礼盒 70..76、Z 纯晶 134..137、钥石 158..161 按同星真实池
+    均匀分摊 `10000`（整数余数给前几行；训练师 1/2/3 星按模型放宽到全池）；
+    精灵蛋 21..26 每组单行 `100%` 标 `N种等概率`；`21510` 金币箱 `金币*1000 100%`。
+    `cs_rate_search` 解析 `{u16 count, u32 ids[], string keyword}` 后原样回显，再按
+    关键词（大小写不敏感，匹配组名/行名）或请求 ids 过滤所有 class 的组。
+  - 断言：`src/main.cpp --self-test` 新增三条 `ResponseCommandFor` 映射断言；
+    `tools/vertical_slice.py` 新增 B6 4 条（4 类名与扭蛋精确权重、礼盒池行/万分比求和
+    10000 与金币箱、搜索 `"1"`/无命中/按 id 过滤与未知 class 回空、只读快照不变）→
+    总计 **308 ×2**（两个 fresh DB）；`persistence_check` 保持 **207**；
+    build / `--self-test` / ctest 1/1 全绿。
+  - 真机（arm64 原 UI，无 Frida 伪造回包/删节点）：主城快速入口翻页 `(1012,1938)`
+    → 概率查询 `(890,1938)` 进入原 `PM_LayerRateMain`「道具概率查询」，日志
+    `rate info classes=4`、`0x5b69 in=0B -> out=59B`，自动请求首类
+    `rate class id=1 groups=6 rows=21`、`0x5b6c in=1B -> out=789B`；面板显示
+    `5星精灵 5% / 4星精灵 25% / 3星精灵 70%`；点 `装备礼盒` `(155,410)` 收
+    `id=2 groups=7 rows=132`，显示 `1星装备箱` 18 行 `5.55/5.56%`；点 `其他礼盒`
+    `(154,598)` 收 `id=4 groups=16 rows=461`，显示 `五星训练师装备箱` 23 行
+    `4.34/4.35%`。搜索：点输入框 `(395,2000)` + `adb shell input text 1`，原
+    `CCEditBox` 起原生浮层，点 IME 勾 `(1004,2141)` 提交后在底部输入框显示 `1`，
+    点 `查询` `(885,1990)` 发 `0x5b70 in=29B`（`ids=6 keyword="1"`）收
+    `0x5b71 out=404B`，出现「搜索结果」类 4 组/21 行
+    （`1星装备箱` / `2星精灵蛋` / `6星精灵蛋` / `金币*1000`）；面板全程无 SIGSEGV。
+  - 截图：`artifacts/b6_entrance_20261219.png`、`b6_rate_panel_20261219.png`、
+    `b6_rate_equip_20261219.png`、`b6_rate_other_20261219.png`、
+    `b6_rate_search_20261219.png`；实测坐标写入 `tools/coords.json`
+    （`main_city.quick_page_toggle/rate_entrance`、`rate_panel`、`flow_b6_rate`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

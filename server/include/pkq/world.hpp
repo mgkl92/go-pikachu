@@ -221,6 +221,17 @@ inline constexpr uint16_t kCmdBoxFreeOpen = 0x2EF1;
 inline constexpr uint16_t kCmdBoxItem = 0x2EE1;
 inline constexpr uint16_t kCmdBoxItemMulti = 0x2EED;
 inline constexpr uint16_t kCmdBoxShopBoxDtl = 0x2EF4;
+// 概率公示 (PM_RateManager): cs_rate_info 0x5B69 -> sc_rate_info 0x5B6B
+// (u16 count + {u8 classId, string name}), cs_rate_class 0x5B6C -> 0x5B6F
+// ({u8 classId, u16 groupCount, group...}), cs_rate_search 0x5B70 -> 0x5B71
+// (echo {u16 idCount, u32 ids[], string keyword} + u16 groupCount + groups).
+// A group row carries {u32 id, string name, u16 itemCount, item...}; an item
+// row carries {u32 id, string name, u16 probability (0.01% units), u32 count,
+// u8 type (1=item, else spirit)}. The shipped client has no local probability
+// table, so this serves the self-built gacha/box model documented in M27_GACHA.
+inline constexpr uint16_t kCmdRateInfo = 0x5B69;
+inline constexpr uint16_t kCmdRateClass = 0x5B6C;
+inline constexpr uint16_t kCmdRateSearch = 0x5B70;
 // Tutorial state (M12 slice). TK_TutorialManager keeps three commands:
 //   cs_role_get_guide_state (0x27A9, empty; @0x1e8566c) is answered with
 //     0x27AA = one u16 (TK_TutorialManager::sc_role_get_guide_state @0x1e89a38
@@ -2053,6 +2064,9 @@ class World {
   void OpenBoxItems(SessionState* session, SerBuffer* out, uint32_t item_id,
                     uint32_t count);
   void OnBoxShopBoxDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRateInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRateClass(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRateSearch(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 新签到: 0x4206 draws the current month from the local date + the persisted
   // daily_sign rows, 0x4208 pays today's xml/sign rewards once.
   void OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out);

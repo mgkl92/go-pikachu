@@ -11056,3 +11056,85 @@ build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_
 - DB 终态：schema **v40**；role 1 `level=1, exp=0, role_rank=1, gold=48236974,
   diamond=12780, energy=180, coin_buy_times=2`；`dojang_clear` 1–10。
 
+
+---
+
+## 2026-12-19 B6 概率公示面板（schema 仍 v40；只读原 UI 验收）
+
+### 反编译与协议形状
+
+- `PM_RateManager`：`cs_rate_info 0x5B69 -> sc_rate_info 0x5B6B`（`u16 n` +
+  `n×{u8 classId, string name}`）；`cs_rate_class 0x5B6C -> sc_rate_class 0x5B6F`
+  （请求 `u8 classId`；回复 `u8 classId + u16 groupCount`，每组
+  `{u32 groupId, string groupName, u16 itemCount, item×{u32 itemId, string itemName,
+  u16 probability, u32 count, u8 type}}`）；`cs_rate_search 0x5B70 -> sc_rate_search 0x5B71`
+  （请求 `{u16 count, u32 ids[count], string keyword}`；回复回显 count/ids/keyword 再发
+  `u16 groupCount + groups`）。
+- 客户端显示：`PM_NodeRateItemUnit::onResetWnd` 把 `probability * 0.01` 拼成 `%g%%`
+  （万分比）；`itemId!=0 && type==1` 取 `ItemManager` 模板名，`itemId!=0 && type!=1`
+  取 `TK_GerManager` 模板名，`itemId==0` 直接用字符串；`count>0` 时追加 `*count`。
+  `PM_NodeRateGroupUnit` 的 `groupId!=0` 取 `xml/item` 模板名，`0` 用字符串。
+- 响应 cmd 不是全 +1：`ResponseCommandFor` 必须把 `0x5B69 -> 0x5B6B`（+2）和
+  `0x5B6C -> 0x5B6F`（+3）；`0x5B70 -> 0x5B71` 保持 +1。已加到 `frame.hpp` 与
+  `main.cpp --self-test`。
+
+### 服务端改动
+
+- `include/pkq/world.hpp`：`kCmdRateInfo=0x5B69` / `kCmdRateClass=0x5B6C` /
+  `kCmdRateSearch=0x5B70` 与 `OnRateInfo/OnRateClass/OnRateSearch` 声明。
+- `src/world.cpp`：`HandleCommand` 三条分支；匿名命名空间新增只读表模型
+  `RateRow/RateGroup/RateClass/RateTier` 与 `BuildRateClasses`，以及
+  `RateItemPool`（同星/放宽）、`RateSpiritPool`、`AddUniformRateRows`（均分 10000，
+  余数给前几行）、`AddGachaStarGroup`（权重×100 → 万分比）、`RateGroupTitle/RateRowTitle`、
+  `LowerAscii`、`WriteRateGroup`。
+  * 4 类：`1 扭蛋概率`（6 组按 `BoxStarForDraw` 权重）、`2 装备礼盒`（11..17 同星
+    Type50..55 池）、`3 精灵蛋`（21..26 每组单行 `100%` 标 `N种等概率`）、
+    `4 其他礼盒`（70..76 Type94/95 池、134..137 Type95、158..161 Type94、21510
+    `金币*1000`）。
+  * `OnRateSearch` 回显请求 ids/keyword，再按组名/行名大小写不敏感子串或请求 ids
+    过滤所有 class 的组（空 keyword 返回全部）；未知 class id 回空组并回显 id。
+- 无 schema/持久化改动（仍 **v40**），无客户端 `.so` 改动。
+
+### 测试
+
+- `tools/vertical_slice.py`：新增 `CMD_RATE_*`、`rate_info/rate_class/rate_search`
+  与 B6 4 条断言（4 类名+扭蛋权重、礼盒池行/万分比求和/金币箱、搜索 `"1"`/无命中/按 id
+  过滤+未知 class、只读快照不变）；`Client.call` 映射补 `0x5B69→0x5B6B`、
+  `0x5B6C→0x5B6F`。两个 fresh DB 各 **308** 条 `ALL CHECKS PASSED`。
+- `tools/persistence_check.py` 仍 **207** 条 `ALL CHECKS PASSED`；build / `--self-test`
+  / ctest 1/1 全绿。
+
+### arm64 原 UI 验收（2026-12-19，AVD 1080×2340，无 Frida 伪造回包/删节点）
+
+- 备份 `data/pkq.db` → `/tmp/pkq_b6_before.db`；未改设备库；重启 12381 新 build
+  （pid 81951，日志 `/tmp/pkq_srv.log`），冷启动 `bash tools/m5_launch.sh` →
+  `M5 PASS (error get=0)`。
+- 原入口：主城底部快速入口行点翻页 `(1012,1938)`，点 `概率查询 (890,1938)` →
+  `PM_LayerRateMain`「道具概率查询」。日志：
+  `[world] rate info classes=4`、`[net] session 1 cmd=0x5b69 in=0B -> out=59B`、
+  客户端自动请求 `[world] rate class id=1 groups=6 rows=21`、
+  `[net] session 1 cmd=0x5b6c in=1B -> out=789B`。
+- 面板（`artifacts/b6_rate_panel_20261219.png`）：左侧 4 类 tab；首类显示
+  `精灵扭蛋（物品抽）` 的 `5星精灵 5% / 4星精灵 25% / 3星精灵 70%`、钻石抽 75/25、
+  装备物品抽 25/35/25/10/5、装备钻石抽 30/40/20/10、训练师物品抽 35/35/20/10、
+  训练师钻石抽 35/35/30，全部与 `BoxStarForDraw` 一致。
+- 切换 `装备礼盒 (155,410)` → 日志 `rate class id=2 groups=7 rows=132`、`0x5b6c out=1775B`；
+  截图 `artifacts/b6_rate_equip_20261219.png` 显示 `1星装备箱` 18 行
+  `5.55/5.56%` 与 `2星装备箱` 等组。
+- 切换 `其他礼盒 (154,598)` → `rate class id=4 groups=16 rows=461`、`out=6130B`；
+  截图 `artifacts/b6_rate_other_20261219.png` 显示 `五星训练师装备箱`（23 行
+  `4.34/4.35%`）与 `四星训练师装备箱`。
+- 搜索：点输入框 `(395,2000)`，`adb shell input text 1` 后原 `CCEditBox` 弹原生
+  EditText 浮层（顶部白框）；点 IME 勾 `(1004,2141)` 提交，键盘隐藏且底部输入框显示 `1`；
+  点 `查询 (885,1990)` → 日志 `[world] rate search ids=6 keyword="1" groups=4 rows=21`、
+  `[net] session 1 cmd=0x5b70 in=29B -> out=404B`；截图
+  `artifacts/b6_rate_search_20261219.png` 出现左侧「搜索结果」tab，4 组/21 行：
+  `1星装备箱`（18 行 5.55/5.56%）、`2星精灵蛋`（`2星精灵（212种等概率）100%`）、
+  `6星精灵蛋`（`6星精灵（170种等概率）100%`）、`金币*1000`
+  （`金币*1000 100%`）。
+- 全程 `adb logcat` 无 `SIGSEGV`/`Fatal signal`；无 DB 写入（role 1 状态未变）。
+- 实测坐标写入 `tools/coords.json`：`main_city.quick_page_toggle/rate_entrance`、
+  `rate_panel.class_gacha/class_equip/class_eggs/class_other/search_field/search_button/
+  ime_done/back`、`flow_b6_rate`；截图 `artifacts/b6_entrance_20261219.png`、
+  `b6_rate_panel_20261219.png`、`b6_rate_equip_20261219.png`、
+  `b6_rate_other_20261219.png`、`b6_rate_search_20261219.png`。

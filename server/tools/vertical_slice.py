@@ -360,6 +360,12 @@ CMD_BOX_FREE_OPEN = 0x2EF1
 CMD_BOX_ITEM = 0x2EE1
 CMD_BOX_ITEM_MULTI = 0x2EED
 CMD_BOX_SHOPBOXDETAIL = 0x2EF4
+# 概率公示 (PM_RateManager): 0x5B69 -> 0x5B6B (classes), 0x5B6C -> 0x5B6F
+# (groups + probability rows), 0x5B70 -> 0x5B71 (search; same group list shape
+# after echoing {u16 count, u32 ids[], string keyword}).
+CMD_RATE_INFO = 0x5B69
+CMD_RATE_CLASS = 0x5B6C
+CMD_RATE_SEARCH = 0x5B70
 BOX_SPIRIT = 24001
 BOX_SPIRIT_EQUIP = 24002
 BOX_TRAINER_EQUIP = 24100
@@ -1088,7 +1094,10 @@ triggered it, which is why call() can just buffer whatever is not its own
                      # ResponseCommandFor in include/pkq/frame.hpp.
                      0x279A: 0x279C,
                      # 喇叭最近列表 0x38a8 answers 0x38ad (sc_trumpet_recent_list).
-                     CMD_TRUMPET_RECENT: 0x38AD}.get(cmd)
+                     CMD_TRUMPET_RECENT: 0x38AD,
+                     # 概率公示: 0x5b69 -> 0x5b6b (+2), 0x5b6c -> 0x5b6f (+3).
+                     CMD_RATE_INFO: 0x5B6B,
+                     CMD_RATE_CLASS: 0x5B6F}.get(cmd)
         if reply_cmd is None:
             reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
@@ -1562,6 +1571,54 @@ def box_shopboxdetail(client: "Client") -> list[int]:
     values = [r.u32() for _ in range(9)]
     assert r.pos == len(r.data), f"box_shopboxdetail left {len(r.data) - r.pos} bytes"
     return values
+
+
+def _read_rate_groups(r: Reader) -> list[dict]:
+    groups = []
+    for _ in range(r.u16()):
+        group = {"id": r.u32(), "name": r.string(), "items": []}
+        for _ in range(r.u16()):
+            group["items"].append({
+                "id": r.u32(),
+                "name": r.string(),
+                "probability": r.u16(),
+                "count": r.u32(),
+                "type": r.u8(),
+            })
+        groups.append(group)
+    return groups
+
+
+def rate_info(client: "Client") -> list[tuple[int, str]]:
+    """cs_rate_info (0x5B69) -> 0x5B6B: [(class id, class name), ...]."""
+    r = Reader(client.call(CMD_RATE_INFO).payload)
+    classes = [(r.u8(), r.string()) for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"rate_info left {len(r.data) - r.pos} bytes"
+    return classes
+
+
+def rate_class(client: "Client", class_id: int) -> tuple[int, list[dict]]:
+    """cs_rate_class (0x5B6C) {u8 id} -> 0x5B6F {u8 id, u16 groups, ...}."""
+    r = Reader(client.call(CMD_RATE_CLASS, bytes([class_id])).payload)
+    echoed = r.u8()
+    groups = _read_rate_groups(r)
+    assert r.pos == len(r.data), f"rate_class left {len(r.data) - r.pos} bytes"
+    return echoed, groups
+
+
+def rate_search(client: "Client", keyword: str,
+                ids: list[int] | tuple[int, ...] = ()) -> tuple[list[int], str, list[dict]]:
+    """cs_rate_search (0x5B70) -> 0x5B71 echoes ids+keyword then groups."""
+    raw = keyword.encode("utf-8")
+    payload = (struct.pack(">H", len(ids))
+               + b"".join(struct.pack(">I", item_id) for item_id in ids)
+               + struct.pack(">H", len(raw)) + raw)
+    r = Reader(client.call(CMD_RATE_SEARCH, payload).payload)
+    echoed_ids = [r.u32() for _ in range(r.u16())]
+    echoed_keyword = r.string()
+    groups = _read_rate_groups(r)
+    assert r.pos == len(r.data), f"rate_search left {len(r.data) - r.pos} bytes"
+    return echoed_ids, echoed_keyword, groups
 
 
 def local_day_end(now: float | None = None) -> int:
@@ -7861,6 +7918,100 @@ def run(port: int, account: str) -> bool:
         "B4 0x39d4 refuses an upgrade when the updateneed is unaffordable",
         poor_up == KAROS_UPLEVEL_NO_RES and poor_info["plane"] == KAROS_PLANE_LEVEL,
         f"status={poor_up} info={poor_info}")
+
+    # B6 概率公示面板 (0x5B69/0x5B6C/0x5B70). Read-only tables mirroring the
+    # self-built gacha/box weights; probabilities are in 0.01% units (10000=100%).
+    snap_b6_before = role_snapshot(client)
+    rate_classes = rate_info(client)
+    rate_results = {cid: rate_class(client, cid) for cid, _ in rate_classes}
+    rate_loaded = {cid: groups for cid, (_, groups) in rate_results.items()}
+    rate_class_echoes = {cid: echoed for cid, (echoed, _) in rate_results.items()}
+    gacha_groups = rate_loaded.get(1, [])
+    want_gacha = [
+        [(3, 7000), (4, 2500), (5, 500)],
+        [(4, 7500), (5, 2500)],
+        [(2, 2500), (3, 3500), (4, 2500), (5, 1000), (6, 500)],
+        [(4, 3000), (5, 4000), (6, 2000), (7, 1000)],
+        [(4, 3500), (5, 3500), (6, 2000), (7, 1000)],
+        [(5, 3500), (6, 3500), (7, 3000)],
+    ]
+    failures += not step(
+        "B6 cs_rate_info/cs_rate_class serve the four classes and exact 扭蛋 star weights",
+        rate_classes == [(1, "扭蛋概率"), (2, "装备礼盒"), (3, "精灵蛋"), (4, "其他礼盒")]
+        and all(rate_class_echoes[cid] == cid for cid, _ in rate_classes)
+        and len(gacha_groups) == 6
+        and all(all(item["id"] == 0 and item["name"]
+                    and item["type"] == (0 if index < 2 else 1)
+                    and item["count"] == 0 for item in group["items"])
+                and [(int(item["name"].split("星")[0]), item["probability"])
+                     for item in group["items"]] == want
+                and sum(item["probability"] for item in group["items"]) == 10000
+                for index, (group, want) in enumerate(zip(gacha_groups, want_gacha))),
+        f"classes={rate_classes} echoes={rate_class_echoes} "
+        f"gacha={[[(i['name'], i['probability']) for i in g['items']] for g in gacha_groups]}")
+
+    equip_groups = rate_loaded.get(2, [])
+    egg_groups = rate_loaded.get(3, [])
+    other_groups = rate_loaded.get(4, [])
+    meta_item = box_item_meta()
+    meta_ger = box_general_meta()
+    star_counts = {}
+    for ger_id, (star, is_light) in meta_ger.items():
+        if ger_id and not is_light:
+            star_counts[star] = star_counts.get(star, 0) + 1
+    want_other_ids = [70, 71, 72, 73, 74, 75, 76,
+                      134, 135, 136, 137, 158, 159, 160, 161, 21510]
+    coin_group = next((g for g in other_groups if g["id"] == 21510), None)
+    failures += not step(
+        "B6 礼盒 classes serve every modelled box pool in 万分比 with pool rows summing to 100%",
+        [g["id"] for g in equip_groups] == list(range(11, 18))
+        and all(all(item["id"] > 0 and item["type"] == 1
+                    and meta_item.get(item["id"], (0, 0))[0] in (50, 51, 52, 53, 54, 55)
+                    for item in group["items"])
+                and sum(item["probability"] for item in group["items"]) == 10000
+                for group in equip_groups)
+        and [g["id"] for g in egg_groups] == list(range(21, 27))
+        and all(len(group["items"]) == 1
+                and group["items"][0]["id"] == 0
+                and group["items"][0]["probability"] == 10000
+                and group["items"][0]["type"] == 0
+                and f"{star_counts.get(box_id - 19, -1)}种等概率" in group["items"][0]["name"]
+                for group, box_id in zip(egg_groups, range(21, 27)))
+        and [g["id"] for g in other_groups] == want_other_ids
+        and all(all(item["id"] > 0 and item["type"] == 1
+                    and meta_item.get(item["id"], (0, 0))[0] in (94, 95)
+                    for item in group["items"])
+                and sum(item["probability"] for item in group["items"]) == 10000
+                for group in other_groups if group["id"] != 21510)
+        and coin_group is not None and len(coin_group["items"]) == 1
+        and coin_group["items"][0] == {"id": 0, "name": "金币", "probability": 10000,
+                                       "count": 1000, "type": 1},
+        f"equip={[(g['id'], len(g['items']), sum(i['probability'] for i in g['items'])) for g in equip_groups]} "
+        f"eggs={[(g['id'], g['items']) for g in egg_groups]} "
+        f"other={[(g['id'], len(g['items']), sum(i['probability'] for i in g['items'])) for g in other_groups]}")
+
+    bad_echo, bad_groups = rate_class(client, 99)
+    s1_ids, s1_kw, s1_groups = rate_search(client, "1")
+    s0_ids, s0_kw, s0_groups = rate_search(client, "no-such-rate")
+    sid_ids, sid_kw, sid_groups = rate_search(client, "unmatched", [12])
+    failures += not step(
+        "B6 cs_rate_search filters by keyword/id and an unknown class answers 0 groups",
+        bad_echo == 99 and bad_groups == []
+        and s1_ids == [] and s1_kw == "1" and len(s1_groups) > 0
+        and any(group["id"] == 11 for group in s1_groups)
+        and any(group["id"] == 21510 for group in s1_groups)
+        and all(group["items"] for group in s1_groups)
+        and s0_ids == [] and s0_kw == "no-such-rate" and s0_groups == []
+        and sid_ids == [12] and sid_kw == "unmatched"
+        and [group["id"] for group in sid_groups] == [12],
+        f"bad=({bad_echo},{len(bad_groups)}) s1=({s1_ids},{s1_kw},"
+        f"{[(g['id'], len(g['items'])) for g in s1_groups]}) "
+        f"s0={s0_groups} sid={[(g['id'], len(g['items'])) for g in sid_groups]}")
+
+    failures += not step(
+        "B6 probability disclosure is read-only",
+        role_snapshot(client) == snap_b6_before,
+        f"before={snap_b6_before} after={role_snapshot(client)}")
 
     helpers.close()
     client.close()
