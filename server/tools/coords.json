@@ -40,9 +40,41 @@
         "rate_entrance": [
           890,
           1938
+        ],
+        "gacha": [
+          428,
+          970
+        ],
+        "adventure": [
+          540,
+          2119
+        ],
+        "bag": [
+          282,
+          2119
+        ],
+        "pvp_menu": [
+          984,
+          2119
+        ],
+        "task": [
+          829,
+          466
+        ],
+        "dsign": [
+          692,
+          466
+        ],
+        "mail": [
+          100,
+          1828
+        ],
+        "gerbook": [
+          760,
+          1938
         ]
       },
-      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19. B3 2026-12-19 verified: (631,1938) opens PM_LayerBroodMain (培育室); (100,300) opens PM_LayerRoleInfoHeader (个人信息). Tapping (1012,1938) toggles the quick-entry row page. B5 2026-12-19 verified: team (94,2119) opens PM_LayerFormationMain; proving (798,2119) opens PM_LayerProvingMain. B6 2026-12-19 verified: after quick_page_toggle (1012,1938), rate_entrance (890,1938) opens PM_LayerRateMain (道具概率查询).",
+      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19. B3 2026-12-19 verified: (631,1938) opens PM_LayerBroodMain (培育室); (100,300) opens PM_LayerRoleInfoHeader (个人信息). Tapping (1012,1938) toggles the quick-entry row page. B5 2026-12-19 verified: team (94,2119) opens PM_LayerFormationMain; proving (798,2119) opens PM_LayerProvingMain. B6 2026-12-19 verified: after quick_page_toggle (1012,1938), rate_entrance (890,1938) opens PM_LayerRateMain (道具概率查询). C1 2026-12-19 verified cold-start walkthrough: gacha (428,970) opens PM_LayerNewEgg; adventure (540,2119) opens PM_LayerAbsolvedIland; bag (282,2119) opens PM_LayerBag; task (829,466) opens the task panel; dsign (692,466) opens 每日签到; mail (100,1828) opens 邮箱; pvp_menu (984,2119) shows level-10 gate and gerbook (760,1938) shows level-60 gate after 转生 reset to level 1.",
       "invalid": {
         "guild_alt": [
           [
@@ -70,9 +102,13 @@
         "dismiss_limit_dialog": [
           1023,
           870
+        ],
+        "back": [
+          995,
+          222
         ]
       },
-      "note_extra": "Verified 2026-12-19: tapping (306,394) switches the body to TK_LayerEventRecoveryEnergy; (530,2040) sends 0x279A; after the 2nd 招财 the client opens the VIP limit dialog itself and (1023,870) closes it."
+      "note_extra": "Verified 2026-12-19: tapping (306,394) switches the body to TK_LayerEventRecoveryEnergy; (530,2040) sends 0x279A; after the 2nd 招财 the client opens the VIP limit dialog itself and (1023,870) closes it. C1 verified (995,222) closes the activity panel back to main city."
     },
     "recovery_energy_panel": {
       "note": "TK_LayerEventRecoveryEnergy body inside the 活动 panel (体力泉水 entry). Four meal dishes are clickable slot buttons mapped to cs_role_get_energy(1..4).",
@@ -121,9 +157,13 @@
         "change_head": [
           176,
           1457
+        ],
+        "close": [
+          997,
+          591
         ]
       },
-      "note_extra": "Verified 2026-12-19: (176,1457) opens PM_ChangeHead (头像设置) with 头像/头像框 tabs."
+      "note_extra": "Verified 2026-12-19: (176,1457) opens PM_ChangeHead (头像设置) with 头像/头像框 tabs; C1 verified (997,591) closes the panel to main city."
     },
     "change_head_panel": {
       "note": "PM_ChangeHead 头像设置 opened from role_info_panel.change_head; initial 头像 tab lists avatars, 头像框 tab renders the role_head_frame list from 0x2d51 kind 5.",
@@ -131,9 +171,13 @@
         "avatar_frames_tab": [
           316,
           878
+        ],
+        "close": [
+          1000,
+          602
         ]
       },
-      "note_extra": "Verified 2026-12-19: tapping (316,878) selects 头像框 and paints the frame grid; screenshot artifacts/b3_change_head_20261219.png and artifacts/b3_head_frames_20261219.png."
+      "note_extra": "Verified 2026-12-19: tapping (316,878) selects 头像框 and paints the frame grid; screenshot artifacts/b3_change_head_20261219.png and artifacts/b3_head_frames_20261219.png. C1 verified (1000,602) closes back to role info."
     },
     "plane_warehouse_panel": {
       "note": "Plane warehouse/upgrade panel reached from PM_LayerUnionPlaneSign (open with frida_goto_plane.py --type 0x2c4, then the plane tab/warehouse). Shows 滑翔机/直升机 and 升级.",
@@ -181,19 +225,37 @@
         "transmigration": [
           540,
           1737
+        ],
+        "close": [
+          1008,
+          563
         ]
       },
-      "note_extra": "Verified 2026-12-19 B5: at level 300 the first row reads 角色等级达到300级 (300/300); tapping (540,1737) sends 0x27b5 -> 0x27b6 and resets the HUD to 等级 1 / 0%."
+      "note_extra": "Verified 2026-12-19 B5: at level 300 the first row reads 角色等级达到300级 (300/300); tapping (540,1737) sends 0x27b5 -> 0x27b6 and resets the HUD to 等级 1 / 0%. C1 verified (1008,563) closes the dialog without transmigrating."
     },
     "proving_panel": {
-      "note": "PM_LayerProvingMain 试炼窟 opened from main_city.proving; 道馆 is the second card.",
+      "note": "PM_LayerProvingMain 试炼窟 opened from main_city.proving; 世界BOSS is the first card and 道馆 is the second card.",
       "taps": {
+        "world_boss": [
+          540,
+          340
+        ],
         "dojang": [
           540,
           750
         ]
       },
-      "note_extra": "Verified 2026-12-19 B5: (540,750) opens PM_LayerDojangMain."
+      "note_extra": "Verified 2026-12-19 B5/C1: (540,340) opens PM_LayerWorldBoss (世界BOSS), (540,750) opens PM_LayerDojangMain."
+    },
+    "world_boss_panel": {
+      "note": "World boss panel opened from proving_panel.world_boss; shows Lv.10, countdown, damage counters and the 挑战 button.",
+      "taps": {
+        "back": [
+          1000,
+          225
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: (1000,225) closes the panel back to 试炼窟; login/open sends 0x3071 -> 0x3072 with 0x3073/0x3084 pushes."
     },
     "dojang_panel": {
       "note": "PM_LayerDojangMain 道馆 list; swipe up to see chapters 9-12.",
@@ -249,6 +311,142 @@
         "artifacts/b6_rate_search_20261219.png",
         "artifacts/b6_entrance_20261219.png"
       ]
+    },
+    "egg_panel": {
+      "note": "PM_LayerNewEgg 扭蛋 opened from main_city.gacha; tabs 精灵/精灵装备/训练师装备 and three card rows.",
+      "taps": {
+        "single_draw": [
+          920,
+          1040
+        ],
+        "back": [
+          995,
+          246
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: main_city.gacha (428,970) opens the panel; 0x2ee7/0x2eef/0x2eeb arrive on open and (995,246) closes back to main city. Single draw button coordinate recorded by A1."
+    },
+    "chapter_island": {
+      "note": "PM_LayerAbsolvedIland opened from main_city.adventure (540,2119); island positions depend on current highest_stage (C1 state highest_stage=6 shows chapters 7/6/5).",
+      "taps": {
+        "chapter7": [
+          540,
+          488
+        ],
+        "chapter6": [
+          540,
+          1100
+        ],
+        "chapter5": [
+          540,
+          1550
+        ],
+        "back_main": [
+          540,
+          2119
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: (540,488) opens chapter 7, (540,1100) opens chapter 6, (540,1550) opens chapter 5; (540,2119) bottom 主城 returns to main city."
+    },
+    "dungeon_list": {
+      "note": "PM_LayerDungeonUnit opened from chapter_island; nodes are chapter-specific, completed dungeons show 3 stars and 30/30 attempts.",
+      "taps": {
+        "chapter6_dungeon8": [
+          760,
+          760
+        ],
+        "chapter7_dungeon1": [
+          268,
+          1821
+        ],
+        "back": [
+          1003,
+          390
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: chapter 6 node 8 口呆花 (760,760) opens detail with 扫荡/决斗; chapter 7 node 1 绿毛虫 (268,1821) opens detail; top-right back arrow (1003,390) returns to chapter island. Old chapter-1 coords (660,1480) are not present on the current highest_stage=6 map."
+    },
+    "dungeon_detail": {
+      "note": "PM_LayerDoungenDetail; a 3-star completed dungeon shows 扫荡 and 决斗, an uncleared dungeon shows 挑战.",
+      "taps": {
+        "sweep": [
+          346,
+          1454
+        ],
+        "duel": [
+          744,
+          1476
+        ],
+        "challenge_left": [
+          450,
+          1420
+        ],
+        "close": [
+          988,
+          770
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: (744,1476) on chapter 6 node 8 sends 0x27de -> 0x27df and starts the real battle; (988,770) closes back to dungeon list; challenge_left avoids the 光环助手 ball over the uncleared-dungeon 挑战 button."
+    },
+    "battle_result": {
+      "note": "Victory settlement screen after a real duel; shows 3 stars, damage ranking, trainer exp/gold and 确定/再次挑战.",
+      "taps": {
+        "confirm": [
+          317,
+          1607
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: chapter 6 dungeon 30058 won with 3 stars; (317,1607) returns to PM_LayerDungeonUnit with energy 179/120 and 29/30 attempts, persisted across server restart."
+    },
+    "brood_panel": {
+      "note": "PM_LayerBroodMain 培育室 opened from main_city.brood; 产蛋/孵蛋 tabs.",
+      "taps": {
+        "back": [
+          1000,
+          246
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: panel shows the active egg row and countdown; 0x41a3 -> 0x41a4 arrives on entry and (1000,246) returns to main city."
+    },
+    "bag_panel": {
+      "note": "PM_LayerBag opened from main_city.bag (282,2119); 道具 tab lists server items and box stacks.",
+      "taps": {
+        "back": [
+          990,
+          260
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: (990,260) closes back to main city."
+    },
+    "task_panel": {
+      "note": "Task panel opened from main_city.task (829,466); tabs 主线任务/每日任务/个人成就.",
+      "taps": {
+        "close": [
+          1026,
+          472
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: (1026,472) closes to main city."
+    },
+    "dsign_panel": {
+      "note": "PM_NewDailyEntry 每日签到 opened from main_city.dsign (692,466).",
+      "taps": {
+        "close": [
+          1026,
+          488
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: panel opens with 0x4206 and (1026,488) closes to main city."
+    },
+    "mail_panel": {
+      "note": "邮箱 opened from main_city.mail (100,1828); lists system mails and 批量领取.",
+      "taps": {
+        "close": [
+          1024,
+          333
+        ]
+      },
+      "note_extra": "Verified 2026-12-19 C1: 0x2c9c + 0x2c89 load the list and (1024,333) closes to main city."
     }
   },
   "flow_guild_create": [

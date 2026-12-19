@@ -5,7 +5,8 @@
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
 > 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **308 ×2** /
-> `persistence_check` **207**；schema **v40**；2026-12-19 B1–B6 真机验收完成，A 区 16 项全勾。
+> `persistence_check` **207**；schema **v40**；2026-12-19 B1–B6 与 C1 真机验收完成，
+> A 区 16 项全勾，B 区仅余 B7 规则项。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -484,12 +485,40 @@
 
 ## C. 最终整机回归（1 项）
 
-- [ ] **C1 批 6 收尾全量回归**
-  - 冷启动完整主线/日常流程逐屏点通，所有新 handler 无 SIGSEGV；
-  - 把新增坐标写入 `tools/coords.json`（扭蛋入口 `(428,970)`、按钮 `(920,1040)`、
-    章节 `(540,1550)`、副本 `(660,1480)`、决斗 `(744,1476)`、结算确定 `(317,1607)`、
-    返回 `(990,275)`、试炼窟入口 `(798,2119)` 等）；
-  - 录屏、部署脚本、`m5_launch.sh` 验 `M5 PASS (error get=0)`。
+- [x] **C1 批 6 收尾全量回归**（2026-12-19，无服务端代码/schema 变更）
+  - 收口审计：B 区冻结；B7 只保留“以后每个新玩法按协议断言 + 真机验收走”的规则项；
+    B4 三个相邻命令不阻塞闭环；`tools/stub_report.py` 冷启动 155 个桩最高仅 4 次命中
+    （`panicbuy/punch/evilIrrupt/titleboss/candy_rank/rushTower/vipCustom/pkqBook_shortInfo`
+    等被动信息帧），无高命中核心桩。
+  - 冷启动主线/日常逐屏回归（arm64 AVD 1080×2340；服务重启 + 客户端冷启动
+    `M5 PASS (error get=0)`）：活动/体力泉水→扭蛋→冒险章节岛(7/6/5)→副本列表→
+    3★详情→真实战斗 `30058`（`0x27de in=3B -> out=255B`，日志
+    `battle role=1 dungeon=30058 chapter=1006 ... win=1 stars=3 exp=101 gold=101`）
+    →结算确定→试炼窟/世界BOSS→道馆→队伍/训练师/转生条件页→个人信息/更换头像框→
+    培育室→概率公示→背包→任务→签到→邮箱；登录期与各屏新增 handler 全部实收，
+    `adb logcat` 无 `SIGSEGV`/Fatal signal。
+  - B5 转生后等级 1 的原生门槛复验：`赛场 (984,2119)` 弹
+    `角色等级达到10时开启赛场`，`宝典 (760,1938)` 弹
+    `角色等级达到60级时开启宝典`，均无崩溃；符合转生重置等级后的预期。
+  - 坐标补齐 `tools/coords.json`：`main_city` 的 gacha/adventure/bag/pvp_menu/task/
+    dsign/mail/gerbook、`egg_panel`、`chapter_island`（chapter7/6/5）、`dungeon_list`、
+    `dungeon_detail`（sweep `346,1454` / duel `744,1476` / close `988,770`）、
+    `battle_result.confirm`（`317,1607`）、`world_boss_panel`、`brood_panel`、
+    `bag_panel`、`task_panel`、`dsign_panel`、`mail_panel`，以及各面板关闭/返回坐标。
+    转生后当前 `highest_stage=6` 地图不再显示旧第 1 章坐标 `(660,1480)` / `(990,275)`，
+    本轮改记实测生效的 chapter 6/5 节点与列表返回 `(1003,390)`，旧坐标保留在 `M8`/
+    `NEXT_STEP.md` 历史记录。
+  - 录屏与部署：`artifacts/c1_walkthrough_20261219.mp4`（180s，重启+冷启动登录→活动/
+    扭蛋/章节/副本/世界BOSS/道馆/转生页/头像/培育室/概率/背包/任务/签到/邮件），
+    截图 `artifacts/c1_*_20261219.png`；新增 `tools/deploy.sh`（构建+self-test+ctest+重启+
+    端口就绪等待，可选 `--cold-start`），已在 12384 临时库与 12381 上验证；
+    `bash tools/m5_launch.sh` 冷启动 `M5 PASS (error get=0)`。
+  - 持久化与终态：C1 战斗 `30058` 消耗 1 体力并写库（`level=3 exp=27 energy=179`、
+    `dungeon_attempt.used=1`）；服务端重启 + 客户端冷启动后保持；随后从备份
+    `/tmp/pkq_c1_before.db` 恢复并清 WAL 重启，终态 role_rank=1 / level=1 / exp=0 /
+    gold=48236974 / diamond=12780 / energy=180 / coin_buy_times=2、schema 仍 v40；
+    最终再冷启动 `M5 PASS (error get=0)`、无 SIGSEGV。基线 build / `--self-test` /
+    ctest 1/1 / `vertical_slice` **308 ×2** / `persistence_check` **207** 全绿。
 
 ---
 

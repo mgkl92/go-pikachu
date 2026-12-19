@@ -10,7 +10,24 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-19）**：**ARM64 清单 B6 概率公示面板已实现并通过 arm64 真机验收（schema 仍 v40，只读）**：
+**最新（2026-12-19）**：**ARM64 清单 C1 批 6 收尾全量回归已通过（schema 仍 v40，无服务端代码改动）**：
+收口审计确认 B 区冻结、B7 仅保留规则项、B4 相邻命令不阻塞、`stub_report` 无高命中核心桩。
+arm64 AVD 服务重启 + 客户端冷启动 `M5 PASS (error get=0)`，录屏
+`artifacts/c1_walkthrough_20261219.mp4`（180s）逐屏点通活动/体力→扭蛋→冒险章节岛(7/6/5)
+→副本/3★详情→真实战斗 30058（3★，`0x27de in=3B -> out=255B`）→结算确定→试炼窟/
+世界BOSS→道馆→转生条件页→头像框→培育室→概率公示→背包→任务→签到→邮箱，无 SIGSEGV；
+战斗后 `level=3 exp=27 energy=179`、30058 `used=1` 经服务重启保持；转生后 level1 的
+原生门槛 `赛场`(10 级) / `宝典`(60 级) 提示正常。`tools/coords.json` 补齐 C1 实测坐标
+（含 `main_city.gacha/adventure/bag/...`、`egg_panel`、`chapter_island`、`dungeon_list`、
+`dungeon_detail`、`battle_result.confirm`、`world_boss_panel`、`brood_panel` 等）；
+新增 `tools/deploy.sh`（构建+self-test+ctest+重启+就绪等待，`--cold-start` 可选）并在
+12384/12381 验证；回归后恢复 `/tmp/pkq_c1_before.db` 并清 WAL，终态 role_rank=1 /
+level=1 / exp=0 / gold=48236974 / diamond=12780 / energy=180 / coin_buy_times=2；最终冷启动
+`M5 PASS (error get=0)`，无 SIGSEGV；截图 `artifacts/c1_*_20261219.png`；基线
+build / `--self-test` / ctest 1/1 / `vertical_slice` **308 ×2** / `persistence_check` **207**。
+B 档清单（A/B/C，除 B7 规则项与明确不做项）收口，后续新玩法按 B7 规则走。
+
+**上一轮（2026-12-19）**：**ARM64 清单 B6 概率公示面板已实现并通过 arm64 真机验收（schema 仍 v40，只读）**：
 `cs_rate_info 0x5B69 → 0x5B6B`（4 类：扭蛋概率/装备礼盒/精灵蛋/其他礼盒）、
 `cs_rate_class 0x5B6C → 0x5B6F`（按 M27 自建模型发万分比：扭蛋按 `BoxStarForDraw`
 星级权重 7000/2500/500 等；装备/训练师/Z/钥石礼盒按同星真实池均匀分摊 10000；精灵蛋单行
@@ -24,7 +41,7 @@
 `CCEditBox`（IME 勾 `(1004,2141)` 提交）→ `0x5b70 ids=6 keyword=1 -> 0x5b71 404B` →
 「搜索结果」类 4 组/21 行（1星装备箱/2星精灵蛋/6星精灵蛋/金币*1000）；日志
 `rate info classes=4`、`rate class id=1/2/4 groups=6/7/16 rows=21/132/461`；
-截图 `artifacts/b6_*_20261219.png`，无 SIGSEGV、无 DB 写入。下一刀 **C1 批 6 收尾全量回归**。
+截图 `artifacts/b6_*_20261219.png`，无 SIGSEGV、无 DB 写入。下一刀 **C1 批 6 收尾全量回归**（已完成，见上）。
 
 **上一轮（2026-12-19）**：**ARM64 清单 B5 转生真实规则已实现并通过 arm64 真机验收（schema 仍 v40）**：
 `0x27B5 → 0x27B6` 成功分支不再只涨 `role_rank`：`role_rank 0→1`、`level=1`、`exp=0`；
@@ -728,11 +745,20 @@ PreReadString          0x1129074
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，
-B1–B6 已完成，B 区剩余 B7（以后每个新玩法按需走协议断言 + 真机验收）、C 区批 6 总回归
-（约 2 个会话）；总计常规约 **25 个会话**。开工先看清单，纯服务端数值调整不占真机。
-**B6 概率公示面板已完成**（`0x5B69→0x5B6B` 4 类、`0x5B6C→0x5B6F` 万分比分组表、
-`0x5B70→0x5B71` 搜索过滤，只读；2026-12-19）；下一刀 =
-**C1 批 6 收尾全量回归**（冷启动主线/日常逐屏点通 + 坐标补齐）。
+B1–B6 与 C1 已完成，B 区仅余 B7（以后每个新玩法按需走协议断言 + 真机验收）；B 档
+清单已收口，无待办切片。开工先看清单，纯服务端数值调整不占真机。
+**C1 批 6 收尾全量回归已完成**（2026-12-19：冷启动逐屏回归 + 录屏 + `tools/deploy.sh` +
+坐标补齐 + 战斗/重启持久化，详见 §1）；后续新功能继续按 B7 规则（协议断言 + 一次
+arm64 原 UI 验收）推进。
+
+**2026-12-19 C1 批 6 收尾全量回归已完成**：B 区收口审计通过（B7 仅规则项、B4 相邻命令
+不阻塞、`stub_report` 155 个冷启动桩最高 4 次且均为被动信息帧）；服务重启+冷启动
+`M5 PASS (error get=0)` 后录屏并逐屏点通所有可达主线/日常面板，真实战斗 30058 3★
+写库并在重启后保持（`level=3 exp=27 energy=179`、`used=1`），`adb logcat` 0 SIGSEGV；
+转生后 level1 下 `赛场`/`宝典` 原生等级门槛正常提示；新增 `tools/deploy.sh` 已实测；
+`tools/coords.json` 补齐 `egg_panel`/`chapter_island`/`dungeon_list`/`dungeon_detail`/
+`battle_result`/`world_boss_panel`/`brood_panel`/`bag_panel`/`task_panel`/`dsign_panel`/
+`mail_panel` 等实测坐标；回归后恢复 `/tmp/pkq_c1_before.db` 并清 WAL，终态与 B6 一致。
 
 **2026-12-19 B6 概率公示面板已完成**：`ResponseCommandFor` 补 `0x5B69→0x5B6B` 与
 `0x5B6C→0x5B6F`；`world.hpp`/`world.cpp` 新增 `OnRateInfo/OnRateClass/OnRateSearch`
@@ -1835,7 +1861,22 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-19 B6 概率公示面板，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-19 C1 批 6 收尾全量回归，文档/坐标/部署脚本 + 真机录屏）**：
+改动：`tools/deploy.sh` 新增（构建+self-test+ctest+重启+就绪等待，`--cold-start` 可选）；
+`tools/coords.json` 新增 main_city 入口与 egg/chapter/dungeon/battle/世界BOSS/培育室/背包/
+任务/签到/邮件等实测坐标；`ARM64_CHECKLIST.md` / `PLAN_B.md` / `HANDOFF_NEXT.md` /
+`NEXT_STEP.md` 更新；截图/录屏 `artifacts/c1_*_20261219.png`、
+`artifacts/c1_walkthrough_20261219.mp4`。无服务端/客户端代码改动；schema 仍 v40；
+基线 build / `--self-test` / ctest 1/1 / `vertical_slice` **308 ×2**（两个 fresh DB）/
+`persistence_check` **207** 全绿。真机前备份 `data/pkq.db` → `/tmp/pkq_c1_before.db`；
+回归中真实战斗 30058 写库并在服务重启后保持（`level=3 exp=27 energy=179`、used=1），
+收尾已恢复备份并清 WAL；终态 role 1 rank=1 / level=1 / exp=0 / gold=48236974 /
+diamond=12780 / energy=180 / coin_buy_times=2；12381 运行当前 build（pid 1535，日志
+`/tmp/pkq_srv.log`），
+最终冷启动 `M5 PASS (error get=0)`，无 SIGSEGV；`build/libgame_fix28.so` 未动（md5
+`91bfbc53519fe128f5caaf21659719cc`）。录屏 180s 覆盖服务重启+冷启动登录→各入口。
+
+**上一轮（2026-12-19 B6 概率公示面板，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/frame.hpp` `ResponseCommandFor` 补 `0x5B69→0x5B6B`、`0x5B6C→0x5B6F`；
 `include/pkq/world.hpp` 新增 `kCmdRateInfo=0x5B69` / `kCmdRateClass=0x5B6C` /
 `kCmdRateSearch=0x5B70` 与三个 `OnRate*` 声明；`src/world.cpp` 在 `HandleCommand` 加

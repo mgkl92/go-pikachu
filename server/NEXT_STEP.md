@@ -11138,3 +11138,79 @@ build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_
   ime_done/back`、`flow_b6_rate`；截图 `artifacts/b6_entrance_20261219.png`、
   `b6_rate_panel_20261219.png`、`b6_rate_equip_20261219.png`、
   `b6_rate_other_20261219.png`、`b6_rate_search_20261219.png`。
+
+---
+
+## 2026-12-19 C1 批 6 收尾全量回归（ARM64 清单最后一项）
+
+**结论**：C1 通过，A/B/C 清单收口（B7 仅保留后续新玩法规则项）；无服务端/客户端
+代码改动，schema 仍 **v40**，终态设备库恢复为 B6 结束态。
+
+### 1. 收口审计（动手前）
+
+- B 区冻结：B7 只是“以后每个新玩法按协议断言 + 一次 arm64 原 UI 验收走”的规则项，
+  不是具体待办；B4 的 `0x3a06→0x3a07`（选飞机）、`0x3a31→0x3a32`、`0x3a33` 与装配表
+  仍为已知非阻塞未做项；B3 三个不可达入口（`PM_LayerKingRaceGroup` /
+  `TK_LayerHornMain` / `PM_PkqBookMain`）继续保留证据。
+- `python3 tools/stub_report.py --log /tmp/pkq_srv.log --top 60`：命令 1254（已实现 166 /
+  桩 1088）；日志 414 请求 / 218 不同 cmd / 155 命中桩，最高仅 4 次
+  （`0x4fb1 cs_panicbuy_info`），其后 `0x5cf9 cs_punch_info` 3、`0x5e25`
+  `cs_evilIrrupt_time` 3、`0x484f cs_titleboss_welcome` 2、`0x4cf7 cs_candy_rank` 2、
+  `0x5c31 cs_rushTower_time` 2、`0x6019 cs_vipCustom_info` 2、`0x607d`
+  `cs_pkqBook_shortInfo` 2，均为被动信息帧，无高命中核心桩。
+- 改前基线：`cmake --build build -j8` / `./build/pkq-server --self-test` / ctest 1/1 /
+  `vertical_slice` 两个 fresh DB 各 **308** `ALL CHECKS PASSED` /
+  `persistence_check` **207** `ALL CHECKS PASSED`；设备库已备份
+  `/tmp/pkq_c1_before.db`；`build/libgame_fix28.so` md5
+  `91bfbc53519fe128f5caaf21659719cc` 未变。
+
+### 2. arm64 原 UI 逐屏回归（2026-12-19，1080×2340，无 Frida 伪造回包/删节点）
+
+- 冷启动 `bash tools/m5_launch.sh` → `M5 PASS (error get=0)`，
+  `TK_SceneMain::init loading time 0.894702`；`adb logcat` 0 SIGSEGV。
+- 逐屏路径（原始入口）：主城→活动 `(418,466)` 默认招财页 / 体力泉水 `(306,394)`，
+  返回 `(995,222)` → 扭蛋 `(428,970)` 原 `PM_LayerNewEgg`（0x2ee7/0x2eef/0x2eeb），
+  返回 `(995,246)` → 冒险 `(540,2119)` 原 `PM_LayerAbsolvedIland`（第7/6/5章），
+  第6章 `(540,1100)`→副本列表→口呆花节点 `(760,760)`→3★详情（扫荡/决斗），
+  关闭 `(988,770)`+返回 `(1003,390)`+主城 `(540,2119)` → 试炼 `(798,2119)`→
+  世界BOSS `(540,340)` / 返回 `(1000,225)`；道馆 `(540,750)` / 返回 `(990,235)` →
+  队伍 `(94,2119)`→训练师头像 `(81,272)`→转生条件页 `(287,1167)`（关闭 `(1008,563)`）→
+  个人信息 `(100,300)`→换头像 `(176,1457)`→头像框 `(316,878)`（关闭 `(1000,602)`/
+  `(997,591)`）→培育室 `(631,1938)`（返回 `(1000,246)`）→概率公示（翻页 `(1012,1938)`
+  → `(890,1938)`，返回 `(1000,255)`）→背包 `(282,2119)`（返回 `(990,260)`）→
+  任务 `(829,466)`（关闭 `(1026,472)`）→签到 `(692,466)`（关闭 `(1026,488)`）→
+  邮箱 `(100,1828)`（关闭 `(1024,333)`）。
+- 真实战斗：第6章口呆花 `30058` 详情点决斗 `(744,1476)` 发 `0x27de in=3B -> out=255B`，
+  日志 `[world] battle role=1 dungeon=30058 chapter=1006 seed=4294967298 win=1` /
+  `stars=3 exp=101 gold=101 rounds=2 hp=1458/1459`；原战斗动画后胜利结算 3★
+  （训练师经验 101 / 金币 101），点确定 `(317,1607)` 回副本页；体力 180→179、
+  `dungeon_attempt.used=1`、role 升到 `level=3 exp=27 gold=48237075`。
+- 等级门槛：B5 转生后 `level=1`，点赛场 `(984,2119)` 弹“角色等级达到10时开启赛场”，
+  点宝典 `(760,1938)` 弹“角色等级达到60级时开启宝典”，无崩溃；这是原生门槛，不是回归。
+- 录屏：`artifacts/c1_walkthrough_20261219.mp4`（180s，服务重启 + 冷启动登录→上述各入口），
+  截图 `artifacts/c1_*_20261219.png`（19 张）。
+- 服务端重启 + 客户端冷启动 `bash tools/m5_launch.sh` → `M5 PASS (error get=0)`，
+  主城顶栏 `等级 3 / 99%`、`体力 179/120`；DB 保持 level=3 / exp=27 /
+  gold=48237075 / energy=179、30058 `used=1`，证明战斗结果跨重启持久化。
+
+### 3. 坐标、部署脚本与终态恢复
+
+- `tools/coords.json` 新增 C1 实测：`main_city` 的 gacha/adventure/bag/pvp_menu/task/
+  dsign/mail/gerbook、`egg_panel`、`chapter_island`（chapter7/6/5）、`dungeon_list`
+  （chapter6_dungeon8/chapter7_dungeon1/back）、`dungeon_detail`（sweep/duel/close）、
+  `battle_result.confirm`、`world_boss_panel`、`brood_panel`、`bag_panel`、`task_panel`、
+  `dsign_panel`、`mail_panel` 及已有面板补的 close/back。当前 `highest_stage=6` 地图不
+  再出现旧第 1 章坐标 `(660,1480)` / `(990,275)`（实测 (990,275) 不触发返回，
+  当前列表返回是 `(1003,390)`）；旧坐标仍保留在 M8/NEXT_STEP 历史记录。
+- 新增 `tools/deploy.sh`：`cmake --build build -j8` + `--self-test` + ctest，按
+  `--port/--db/--log` 停旧进程、`nohup` 启动并等端口就绪，写 pid 到 `${LOG%.*}.pid`；
+  可选 `--cold-start` 调 `tools/m5_launch.sh`（要求 port 12381）。已在 `/tmp/c1_deploy.db`
+  + 12384 与 12381 上验证。
+- 收尾恢复：回归中写库后，停服删除 `data/pkq.db-wal/-shm` 并从
+  `/tmp/pkq_c1_before.db` 恢复（首次未删 WAL 导致旧写回放，已清干净）；
+  `tools/deploy.sh --no-build` 重启 12381，DB 验回 role_rank=1 / level=1 / exp=0 /
+  gold=48236974 / diamond=12780 / energy=180 / coin_buy_times=2（`dungeon_clear 30058`
+  为历史已有行）；再次 `bash tools/m5_launch.sh` → `M5 PASS (error get=0)`，无 SIGSEGV。
+- 改后基线复核（最终状态）：`cmake --build build -j8` / `--self-test` / ctest 1/1 /
+  `vertical_slice` 两个 fresh DB 各 **308** / `persistence_check` **207** 全绿；
+  schema v40；`build/libgame_fix28.so` md5 未变。
