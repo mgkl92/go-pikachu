@@ -10,7 +10,21 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-19）**：**ARM64 清单 B2 活动中心 / 日常系统已实现并通过 arm64 真机验收（schema v38）**：
+**最新（2026-12-19）**：**ARM64 清单 B3 其余高命中桩已实现并通过 arm64 真机验收（schema v39）**：
+`0x2D51 → 0x2D52` gather 五 kind 单 u32 行（kind1 已拥有精灵 `shape*10000000+gerId`，shape 夹
+1..3 避开 `PM_AbsolvedEntranceWnd::init`/`spSkeleton_create` SIGSEGV；kind2/3 道具 id、kind4 空、
+kind5 `xml/role_head_frame` 1..117）；`0x608E → 0x608F` 查询 + `0x6090 → 0x6091` 设置与
+`0x4015 → 0x4016` 查询 + `0x4017 → 0x4018` 设置（`{u64,u8}`，`PM_CommonDataManager` /
+`TK_TutorialManager`）落 schema **v39** 新表 `role_flag`；`0x348B → 0x348C` 4 区×5 场淘汰赛双
+fighter 行（`fight_type=30+area`）；`0x38A8 → 0x38AD`（不是 +1）空喇叭；`0x41A3 → 0x41A4`
+产蛋行/空孵蛋。arm64 真机冷启动 `M5 PASS (error get=0)`，六条全部实收（`0x2d51 out
+291/139/139/3/471B`、`0x608e out 9B`、`0x348b out 2622B`、`0x38a8 out 3B`、`0x4015 out 9B`、
+`0x41a3 out 26B`），无 SIGSEGV；原面板验证头像/头像框（`PM_ChangeHead` 15 帧）与培育室
+（`PM_LayerBroodMain` 产蛋倒计时），截图 `artifacts/b3_*_20261219.png`；
+`PM_LayerKingRaceGroup` / `TK_LayerHornMain` / `PM_LayerPkqBookMain` 入口实查不可达（已记录
+证据，未用 Frida 伪造回包/删节点）；基线 **vs 300 ×2 / pc 200**。下一刀 **B4 飞机技能/升级**。
+
+**上一轮（2026-12-19）**：**ARM64 清单 B2 活动中心 / 日常系统已实现并通过 arm64 真机验收（schema v38）**：
 `0x2E7D → 0x2E7E` 活动列表（固定 10 个 FunctionManager/`xml/activatys` id，`isSpecial=1`
 避免与内置 10 个函数入口重复建节点）、`0x2E86 → 0x2E87` 活动详情（回显 + 完整零值长帧）、
 `0x2EA9 → 0x2EAA` 帝王签到、`0x4971 → 0x4972` 偶像王、`0x5A45 → 0x5A46` 公园时间
@@ -669,14 +683,20 @@ PreReadString          0x1129074
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，
-B1/B2 已完成，B 区剩余约 5–8 项未实现后必验（约 11–14 个会话）、C 区批 6 总回归
-（约 2 个会话）；总计常规约 **33 个会话**。开工先看清单，纯服务端数值调整不占真机。
-**B2 活动中心 / 日常系统已完成**（`0x2E7D/0x2E86/0x2EA9/0x4971/0x5A45/0x2649` +
-tvcard + 招财/领体力，2026-12-19）；下一刀 = **B3 其余高命中桩对应原面板**
-（`0x2D51 cs_gather_get_list`、`0x608E cs_pkqBook_bit_flag`、`0x348B
-cs_race2_knockout_fighter`、`0x38A8 cs_trumpet_recent_list`、`0x4015
-cs_maintask_bit_flag`、`0x41A3 cs_trainerRear_info`，先按 `stub_report.py` 的实际命中
-面板补协议断言再上原面板）。
+B1/B2/B3 已完成，B 区剩余约 4–7 项未实现后必验（约 10–13 个会话）、C 区批 6 总回归
+（约 2 个会话）；总计常规约 **31 个会话**。开工先看清单，纯服务端数值调整不占真机。
+**B3 其余高命中桩已完成**（`0x2D51` gather / `0x608E` pkqBook flag / `0x348B` 淘汰赛 /
+`0x38A8` 喇叭 / `0x4015` maintask flag / `0x41A3` trainerRear，2026-12-19）；
+下一刀 = **B4 飞机技能/升级**（`0x3a08` / `0x39d3`，先补协议断言再上原面板）。
+
+**2026-12-19 B3 其余高命中桩已完成**：六组命令全部真 handler 落地，schema **v39** 新表
+`role_flag(role_id,kind,flag_key,flag_value)`（kind 1 `PM_CommonDataManager`、kind 2
+`TK_TutorialManager`），v38→v39 迁移 + phase 50；`0x2D51` 的 kind1 shape 夹 1..3（防
+`getGerAnimationByGerIDByShape` 空 spine 触发 `spSkeleton_create` SIGSEGV）、kind5 用
+`xml/role_head_frame` 1..117；`0x38A8 → 0x38AD`（不是 +1）；真机六条实收帧、头像框/培育室
+原面板截图、KingRace/Horn/PkqBook 入口不可达证据并入 `ARM64_CHECKLIST.md` B3 /
+`NEXT_STEP.md`；基线 **vs 300 ×2 / pc 200**，`tools/coords.json` 已补实测坐标，
+截图 `artifacts/b3_*_20261219.png`。
 
 **2026-12-19 B2 活动中心 / 日常系统已完成**：活动列表/详情/帝王签到/偶像王/公园时间/
 问卷 + tvcard 两帧 + 招财 `0x2790/0x279A→0x279C` + 活动中心领体力 `0x278E/0x2EA7`
@@ -1740,7 +1760,35 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-19 B2 活动中心/日常，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-19 B3 其余高命中桩，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/domain.hpp` `Role` 增 `common_flags`/`maintask_flags`（unordered_map<u64,u8>
++ dirty）、`include/pkq/repository.hpp` / `src/repository.cpp` schema **v39** `role_flag` 表 +
+v38→v39 `CREATE TABLE IF NOT EXISTS` + `LoadRoleFlags`/`SaveRoleFlags` 并入 `SaveRole` 事务；
+`include/pkq/catalog.hpp` / `src/catalog.cpp` 解析 `xml/role_head_frame` 1..117；
+`include/pkq/frame.hpp` `0x38a8 → 0x38ad`；`include/pkq/world.hpp` 六组命令常量 + 8 个 `On*`
+声明；`src/world.cpp` 8 个 handler（gather、pkqBook 查询/设置、maintask 查询/设置、race2
+knockout、trumpet、trainerRear）+ dispatch；`tools/vertical_slice.py` B3 断言（300 条）、
+`tools/persistence_check.py` phase 50 + `SCHEMA_VERSION=39`（200 条）；`tools/coords.json`
+实测坐标（main_city.brood/role_info、role_info_panel、change_head_panel）；文档
+`ARM64_CHECKLIST.md` / `HANDOFF_NEXT.md` / `NEXT_STEP.md` / `PLAN_B.md` /
+`M7_PERSISTENCE.md`；截图 `artifacts/b3_brood_20261219.png`、
+`b3_change_head_20261219.png`、`b3_head_frames_20261219.png`。schema **v39**（`data/pkq.db`
+已迁移）。基线复跑 build / `--self-test` / ctest 1/1 / `vertical_slice` **300 ×2** /
+`persistence_check` **200** 全 `ALL CHECKS PASSED`。`data/pkq.db` 备份
+`/tmp/pkq_b3_before.db`；真机验收只读请求未改角色数值，role 1 仍
+`gold=53236974 / diamond=13780 / energy=180 / coin_buy_times=2`、`role_daily(20261219)`
+key 2=2/14=2/15=1/16=1，`role_flag` 0 行；12381 当前运行新 build（pid 2652，`--port 12381
+--http-ports 80,11010,12380 --advertise-ip 127.0.0.1 --db data/pkq.db`，日志
+`/tmp/pkq_srv.log`）；客户端冷启动 `M5 PASS (error get=0)`，当前停在主城；
+`build/libgame_fix28.so` 未动（md5 `91bfbc53519fe128f5caaf21659719cc`）。日志关键行：
+`cmd=0x2d51 in=1B -> out={291,139,139,3,471}B`、`0x608e in=8B -> out=9B` ×5、
+`0x348b in=4B -> out=2622B` ×4、`0x38a8 in=1B -> out=3B` ×2、`0x4015 in=8B -> out=9B` ×2、
+`0x41a3 in=1B -> out=26B` ×2；无 SIGSEGV。不可达入口证据：PM_NodePkqBookEntrance 在
+PM_LayerHome 为 hidden（getOpenState 关闭态且 PM_LayerPkqBookMain 要 0x6082 回包）、
+PM_LayerKingRaceInterface::createEntryDialog 返回 0（赛场菜单无 KingRace 项）、
+TK_LayerHornBtn 不在运行场景树且 TK_LayerHornMain::create 只由 HornBtn/道具使用调用。
+
+**上一轮（2026-12-19 B2 活动中心/日常，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/catalog.hpp` / `src/catalog.cpp`（解析 `xml/activatys` 为
 `ActivityItemProto{type, need_level, name, activate_ccbi}` + `FindActivityItem`）、
 `include/pkq/frame.hpp`（0x279A→0x279C）、`include/pkq/domain.hpp` 无新字段但 schema

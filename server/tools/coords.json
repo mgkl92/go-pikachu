@@ -16,9 +16,17 @@
         "activity": [
           418,
           466
+        ],
+        "brood": [
+          631,
+          1938
+        ],
+        "role_info": [
+          100,
+          300
         ]
       },
-      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19.",
+      "note_extra": "公会 tried (888,1746) and (905,1747): both miss. The right half of the 创建 button is covered by the 光环助手 floating ball, so tap the left half. 活动 top-bar icon (418,466) opens PM_ActivatyMainLayer; verified 2026-12-19. B3 2026-12-19 verified: (631,1938) opens PM_LayerBroodMain (培育室); (100,300) opens PM_LayerRoleInfoHeader (个人信息). Tapping (1012,1938) toggles the quick-entry row page.",
       "invalid": {
         "guild_alt": [
           [
@@ -90,6 +98,26 @@
           1069
         ]
       }
+    },
+    "role_info_panel": {
+      "note": "PM_LayerRoleInfoHeader 个人信息 opened from main_city.role_info (100,300); default 个人资料 tab shows 更换头像 (176,1457) and 更换头像框.",
+      "taps": {
+        "change_head": [
+          176,
+          1457
+        ]
+      },
+      "note_extra": "Verified 2026-12-19: (176,1457) opens PM_ChangeHead (头像设置) with 头像/头像框 tabs."
+    },
+    "change_head_panel": {
+      "note": "PM_ChangeHead 头像设置 opened from role_info_panel.change_head; initial 头像 tab lists avatars, 头像框 tab renders the role_head_frame list from 0x2d51 kind 5.",
+      "taps": {
+        "avatar_frames_tab": [
+          316,
+          878
+        ]
+      },
+      "note_extra": "Verified 2026-12-19: tapping (316,878) selects 头像框 and paints the frame grid; screenshot artifacts/b3_change_head_20261219.png and artifacts/b3_head_frames_20261219.png."
     }
   },
   "flow_guild_create": [

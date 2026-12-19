@@ -1665,6 +1665,14 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdNanmLastInfo: OnNanmLastInfo(session, in, out); break;
     case kCmdNanmGetReward: OnNanmGetReward(session, in, out); break;
     case kCmdNanmBuff: OnNanmBuff(session, in, out); break;
+    case kCmdGatherGetList: OnGatherGetList(session, in, out); break;
+    case kCmdPkqBookBitFlag: OnPkqBookBitFlag(session, in, out); break;
+    case kCmdPkqBookSetBitFlag: OnPkqBookSetBitFlag(session, in, out); break;
+    case kCmdMaintaskBitFlag: OnMaintaskBitFlag(session, in, out); break;
+    case kCmdMaintaskSetBitFlag: OnMaintaskSetBitFlag(session, in, out); break;
+    case kCmdRace2KnockoutFighter: OnRace2KnockoutFighter(session, in, out); break;
+    case kCmdTrumpetRecentList: OnTrumpetRecentList(session, in, out); break;
+    case kCmdTrainerRearInfo: OnTrainerRearInfo(session, in, out); break;
     default: {
       // Fall through to the generated stubs: they decode the request using the
       // parameter types recovered from the client and answer with zeroed fields.
@@ -10741,6 +10749,208 @@ void World::OnMailGrant(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->id), static_cast<long long>(added->id),
               static_cast<unsigned>(box), static_cast<unsigned>(tid),
               static_cast<unsigned>(item_id), static_cast<unsigned>(item_count));
+}
+
+void World::OnGatherGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_gather_get_list 0x2d51 / sc_gather_get_list 0x2d52. Loading asks kinds
+  // 1..5. The client rebuilds each TK_DataShowPic array from one flat u32 list:
+  // kind 1 encodes (shape * 10000000 + gerId), kinds 2/3 carry item ids, kind 4
+  // carries role-skin ids, kind 5 carries head-frame ids.
+  uint8_t kind = 0;
+  if (in != nullptr) in->ReadU8(&kind);
+  Role* role = RoleOf(session);
+  std::vector<uint32_t> rows;
+  if (role != nullptr) {
+    std::unordered_set<uint32_t> seen;
+    if (kind == 1) {
+      for (const Ger& ger : role->gers) {
+        if (ger.type_id == 0 || ger.type_id > 0xFFFF) continue;
+        if (!seen.insert(ger.type_id).second) continue;
+        const GerProto* proto = catalog_->FindGer(ger.type_id);
+        // PM_MMOCampaignManager::getGerAnimationByGerIDByShape only knows
+        // shapes 1..3; a larger byte falls into the fallback text id whose
+        // entrance spine path is absent and crashes PM_AbsolvedEntranceWnd.
+        const uint32_t shape = proto == nullptr
+                                   ? 1u
+                                   : std::min<uint32_t>(
+                                         3u, std::max<uint32_t>(1u, proto->star));
+        rows.push_back(shape * 10000000u + (ger.type_id & 0xFFFFu));
+      }
+    } else if (kind == 2 || kind == 3) {
+      for (const ItemStack& item : role->items) {
+        if (item.item_id == 0 || item.item_id > 0xFFFF) continue;
+        if (catalog_->FindItem(item.item_id) == nullptr) continue;
+        if (!seen.insert(item.item_id).second) continue;
+        rows.push_back(item.item_id);
+      }
+    } else if (kind == 5) {
+      for (uint32_t frame_id : catalog_->role_head_frames()) {
+        if (frame_id == 0 || !seen.insert(frame_id).second) continue;
+        rows.push_back(frame_id);
+      }
+    }
+  }
+  out->WriteU8(kind);
+  const size_t count = std::min<size_t>(rows.size(), 0xFFFF);
+  out->WriteU16(static_cast<uint16_t>(count));
+  for (size_t i = 0; i < count; ++i) out->WriteU32(rows[i]);
+}
+
+void World::OnPkqBookBitFlag(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_pkqBook_bit_flag 0x608e asks for one PM_CommonDataManager flag. The
+  // client's 0x608f parser is sc_pkqBook_set_bit_flag {u64 key, u8 value}, so
+  // the reply echoes the key and the stored (default 0) flag.
+  uint64_t key = 0;
+  if (in != nullptr) in->ReadU64(&key);
+  Role* role = RoleOf(session);
+  uint8_t value = 0;
+  if (role != nullptr) {
+    const auto it = role->common_flags.find(key);
+    if (it != role->common_flags.end()) value = it->second;
+  }
+  out->WriteU64(key);
+  out->WriteU8(value);
+}
+
+void World::OnPkqBookSetBitFlag(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  uint64_t key = 0;
+  uint8_t value = 0;
+  if (in != nullptr) {
+    in->ReadU64(&key);
+    in->ReadU8(&value);
+  }
+  Role* role = RoleOf(session);
+  if (role != nullptr) {
+    role->common_flags[key] = value;
+    role->common_flags_dirty = true;
+    repository_->SaveRole(*role);
+  }
+  out->WriteU64(key);
+  out->WriteU8(value);
+}
+
+void World::OnMaintaskBitFlag(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_maintask_bit_flag 0x4015. 0x4016 (sc_maintask_bit_flag) reads
+  // {u64 functionPart, u8 flag}; value 0 resets the tutorial to firstStepID.
+  uint64_t key = 0;
+  if (in != nullptr) in->ReadU64(&key);
+  Role* role = RoleOf(session);
+  uint8_t value = 0;
+  if (role != nullptr) {
+    const auto it = role->maintask_flags.find(key);
+    if (it != role->maintask_flags.end()) value = it->second;
+  }
+  out->WriteU64(key);
+  out->WriteU8(value);
+}
+
+void World::OnMaintaskSetBitFlag(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  uint64_t key = 0;
+  uint8_t value = 0;
+  if (in != nullptr) {
+    in->ReadU64(&key);
+    in->ReadU8(&value);
+  }
+  Role* role = RoleOf(session);
+  if (role != nullptr) {
+    role->maintask_flags[key] = value;
+    role->maintask_flags_dirty = true;
+    repository_->SaveRole(*role);
+  }
+  out->WriteU64(key);
+  out->WriteU8(value);
+}
+
+void World::OnRace2KnockoutFighter(SessionState* session, SerBuffer* in,
+                                   SerBuffer* out) {
+  // cs_race2_knockout_fighter 0x348b -> sc_race2_knockout_fighter 0x348c.
+  // Five knockout rows per area (fight_type 31..34); the group layer filters
+  // by fight_type % 10 == area. Each row carries two arena_fighter records and
+  // the match metadata race2_fight_info::read parses.
+  if (in != nullptr) {
+    uint32_t param = 0;
+    in->ReadU32(&param);  // stage/area selector; catalog supplies every area
+  }
+  Role* role = RoleOf(session);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  uint64_t base_power = role == nullptr ? 0 : FightPowerOf(*catalog_, *role);
+  const uint16_t total = 20;
+  out->WriteU16(total);
+  for (uint32_t area = 1; area <= 4; ++area) {
+    for (uint32_t idx = 0; idx < 5; ++idx) {
+      out->WriteU16(2);  // arena_fighter count
+      for (uint32_t side = 0; side < 2; ++side) {
+        const bool mine = side == 0 && role != nullptr;
+        const uint32_t other = 200000u + area * 100u + idx * 2u + side;
+        const uint32_t role_id = mine ? static_cast<uint32_t>(role->id) : other;
+        const std::string name = mine ? role->name
+                                      : ("KingRival" + std::to_string(other));
+        out->WriteU32(role_id);
+        out->WriteString(name);
+        out->WriteU8(side == 0 ? 1 : 0);
+        out->WriteU8(0);
+        out->WriteU32(1);  // head
+        out->WriteU64(0);
+        out->WriteU64(base_power + other);
+        out->WriteU8(0);
+        out->WriteU32(role == nullptr ? 1 : role->level);
+        out->WriteU32(0);
+        out->WriteU16(0);
+        out->WriteU32(0);
+      }
+      out->WriteU32(now > idx * 60u ? now - idx * 60u : now);
+      out->WriteU8((idx & 1u) == 0 ? 2 : 1);  // scoreA
+      out->WriteU8((idx & 1u) == 0 ? 1 : 0);  // scoreB
+      out->WriteU32(area * 100u + idx + 1u);  // fight_rec_id
+      out->WriteU32(0);
+      out->WriteU32(30u + area);  // fight_type: area = type % 10
+      out->WriteU8(6);            // dicenumA
+      out->WriteU8(6);            // dicenumB
+    }
+  }
+}
+
+void World::OnTrumpetRecentList(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  (void)session;
+  // cs_trumpet_recent_list 0x38a8 -> sc_trumpet_recent_list 0x38ad (not +1).
+  // The server keeps no horn history table; answer the requested channel with
+  // an empty list (valid u8 kind + u16 count 0).
+  uint8_t kind = 1;
+  if (in != nullptr) in->ReadU8(&kind);
+  out->WriteU8(kind);
+  out->WriteU16(0);
+}
+
+void World::OnTrainerRearInfo(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  // cs_trainerRear_info 0x41a3 body {u8 which} -> sc_trainerRear_info 0x41a4.
+  // Request 1 asks the product (孵蛋) list; request 0 asks the brood (待孵化) list.
+  // The client clears the matching array from the `clearWhich` byte.
+  uint8_t which_req = 1;
+  if (in != nullptr) in->ReadU8(&which_req);
+  const bool products = which_req != 0;
+  out->WriteU8(1);
+  out->WriteU8(products ? 1 : 2);
+  Role* role = RoleOf(session);
+  if (products && role != nullptr && !role->gers.empty()) {
+    out->WriteU16(1);
+    out->WriteU8(1);  // sort index (local_e)
+    out->WriteU8(1);  // local_d 1 = ProductData
+    out->WriteU16(2);  // two parent slots
+    for (size_t side = 0; side < 2; ++side) {
+      const Ger& ger = role->gers[std::min(side, role->gers.size() - 1)];
+      out->WriteU32(ger.type_id);
+      out->WriteU8(ger.star);
+    }
+    const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+    out->WriteU32(now + 600u);
+    out->WriteU32(600u);
+  } else {
+    out->WriteU16(0);
+  }
 }
 
 void World::OnNanmBuff(SessionState* session, SerBuffer* in, SerBuffer* out) {

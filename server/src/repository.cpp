@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 38;
+constexpr int kSchemaVersion = 39;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -764,6 +764,21 @@ bool Repository::Migrate() {
     version = 38;
     if (!SetUserVersion(version)) return false;
   }
+  // v38 -> v39: 宝典/迷你装备 flags and 主线任务引导 flags. The client sends
+  // 0x608e / 0x4015 on every login and expects its stored value back; kind 1 is
+  // PM_CommonDataManager, kind 2 is TK_TutorialManager.
+  if (version < 39) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_flag("
+              "role_id INTEGER NOT NULL,"
+              "kind INTEGER NOT NULL,"
+              "flag_key INTEGER NOT NULL,"
+              "flag_value INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, kind, flag_key))")) {
+      return false;
+    }
+    version = 39;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -877,6 +892,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadPokedexBoxes(&role);
   LoadHandbookClaims(&role);
   LoadHandbookReads(&role);
+  LoadRoleFlags(&role);
   LoadHomeland(&role);
   LoadHomelandMachines(&role);
   LoadDragon(&role);
@@ -1153,6 +1169,7 @@ bool Repository::SaveRole(Role& role) {
   const bool pokedex_ok = SavePokedexBoxes(role);
   const bool handbook_ok = SaveHandbookClaims(role);
   const bool handbook_read_ok = SaveHandbookReads(role);
+  const bool flags_ok = SaveRoleFlags(role);
   const bool homeland_ok = SaveHomeland(role);
   const bool homeland_machines_ok = SaveHomelandMachines(role);
   const bool dragon_ok = SaveDragon(role);
@@ -1165,8 +1182,8 @@ bool Repository::SaveRole(Role& role) {
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
-      !handbook_ok || !handbook_read_ok || !homeland_ok || !homeland_machines_ok ||
-      !dragon_ok || !karos_ok) {
+      !handbook_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
+      !homeland_machines_ok || !dragon_ok || !karos_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -1184,6 +1201,8 @@ bool Repository::SaveRole(Role& role) {
   role.daily_sign_months_dirty = false;
   role.task_claims_dirty = false;
   role.daily_counters_dirty = false;
+  role.common_flags_dirty = false;
+  role.maintask_flags_dirty = false;
   role.homeland_dirty = false;
   role.homeland_machines_dirty = false;
   role.dragon_dirty = false;
@@ -1377,6 +1396,47 @@ bool Repository::SaveHandbookReads(const Role& role) {
     }
   }
   return true;
+}
+
+bool Repository::LoadRoleFlags(Role* role) {
+  Statement stmt(db_, "SELECT kind,flag_key,flag_value FROM role_flag WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int kind = sqlite3_column_int(stmt.stmt, 0);
+    const uint64_t key = static_cast<uint64_t>(
+        static_cast<int64_t>(sqlite3_column_int64(stmt.stmt, 1)));
+    const uint8_t value = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 2));
+    if (kind == 1) {
+      role->common_flags[key] = value;
+    } else if (kind == 2) {
+      role->maintask_flags[key] = value;
+    }
+  }
+  return true;
+}
+
+bool Repository::SaveRoleFlags(const Role& role) {
+  const auto save = [&](int kind, const std::unordered_map<uint64_t, uint8_t>& flags,
+                        bool dirty) {
+    if (!dirty) return true;
+    for (const auto& [key, value] : flags) {
+      Statement stmt(db_,
+                     "INSERT INTO role_flag(role_id,kind,flag_key,flag_value) "
+                     "VALUES(?1,?2,?3,?4) "
+                     "ON CONFLICT(role_id,kind,flag_key) DO UPDATE SET flag_value=?4");
+      stmt.BindInt64(1, role.id);
+      stmt.BindInt(2, kind);
+      stmt.BindInt64(3, static_cast<int64_t>(key));
+      stmt.BindInt(4, static_cast<int>(value));
+      if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+        std::fprintf(stderr, "[db] save role flag failed: %s\n", sqlite3_errmsg(db_));
+        return false;
+      }
+    }
+    return true;
+  };
+  return save(1, role.common_flags, role.common_flags_dirty) &&
+         save(2, role.maintask_flags, role.maintask_flags_dirty);
 }
 
 bool Repository::LoadHomeland(Role* role) {

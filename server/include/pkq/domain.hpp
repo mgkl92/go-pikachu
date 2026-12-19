@@ -246,6 +246,14 @@ struct Role {
   // sends cs_gerBook_ger (0x5AAD) and moves the key here.
   std::unordered_set<uint32_t> handbook_read;
   bool handbook_read_dirty = false;
+  // 宝典/迷你装备 flag map (schema v39): PM_CommonDataManager::setFlag keys from
+  // cs_pkqBook_bit_flag 0x608e / cs_pkqBook_set_bit_flag 0x6090 and the client's
+  // own setFlag(2/3, 1). The main-task tutorial flags (0x4015/0x4017) share the
+  // table under a second kind because TK_TutorialManager owns a separate map.
+  std::unordered_map<uint64_t, uint8_t> common_flags;
+  bool common_flags_dirty = false;
+  std::unordered_map<uint64_t, uint8_t> maintask_flags;
+  bool maintask_flags_dirty = false;
   // 家园 (schema v29). `homeland_builds` is indexed by the *server* building id
   // 1..8; PM_HomeLandManager::getLocalBuildTypeByServerBuildType @0x13f4xxx maps
   // it to the client's own 713/805/716/804/801/109/103/708. Level 0 = 未建造, and

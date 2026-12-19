@@ -1054,7 +1054,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_FRIEND_GIVE_ALL: SC_FRIEND_GIVE_ENERGY,
                      # 招财/多倍买体力: 0x279a answers 0x279c (+2), matching
                      # ResponseCommandFor in include/pkq/frame.hpp.
-                     0x279A: 0x279C}.get(cmd)
+                     0x279A: 0x279C,
+                     # 喇叭最近列表 0x38a8 answers 0x38ad (sc_trumpet_recent_list).
+                     CMD_TRUMPET_RECENT: 0x38AD}.get(cmd)
         if reply_cmd is None:
             reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
@@ -2254,6 +2256,105 @@ def task_notify_rows(client: "Client") -> dict[int, tuple[int, int]]:
         for _ in range(r.u16()):
             r.u32()
     return rows
+
+
+# B3 targets: the six remaining high-hit stubs.
+CMD_GATHER_GET_LIST = 0x2D51
+CMD_PKQ_BOOK_BIT_FLAG = 0x608E
+CMD_PKQ_BOOK_SET_BIT_FLAG = 0x6090
+CMD_MAINTASK_BIT_FLAG = 0x4015
+CMD_MAINTASK_SET_BIT_FLAG = 0x4017
+CMD_RACE2_KNOCKOUT = 0x348B
+CMD_TRUMPET_RECENT = 0x38A8
+CMD_TRAINER_REAR_INFO = 0x41A3
+
+
+def gather_get_list(client: "Client", kind: int) -> dict:
+    """cs_gather_get_list 0x2d51 -> sc_gather_get_list 0x2d52 {u8,u16,u32[]}."""
+    r = Reader(client.call(CMD_GATHER_GET_LIST, bytes([kind])).payload)
+    out = {"kind": r.u8(), "count": r.u16(), "rows": []}
+    out["rows"] = [r.u32() for _ in range(out["count"])]
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pkq_book_bit_flag(client: "Client", key: int) -> tuple[int, int]:
+    """cs_pkqBook_bit_flag 0x608e -> 0x608f sc_pkqBook_set_bit_flag {u64,u8}."""
+    r = Reader(client.call(CMD_PKQ_BOOK_BIT_FLAG, struct.pack(">Q", key)).payload)
+    key_out, value = r.u64(), r.u8()
+    assert r.pos == len(r.data)
+    return key_out, value
+
+
+def pkq_book_set_bit_flag(client: "Client", key: int, value: int) -> tuple[int, int]:
+    r = Reader(client.call(CMD_PKQ_BOOK_SET_BIT_FLAG,
+                           struct.pack(">QB", key, value)).payload)
+    key_out, value_out = r.u64(), r.u8()
+    assert r.pos == len(r.data)
+    return key_out, value_out
+
+
+def maintask_bit_flag(client: "Client", key: int) -> tuple[int, int]:
+    """cs_maintask_bit_flag 0x4015 -> 0x4016 sc_maintask_bit_flag {u64,u8}."""
+    r = Reader(client.call(CMD_MAINTASK_BIT_FLAG, struct.pack(">Q", key)).payload)
+    key_out, value = r.u64(), r.u8()
+    assert r.pos == len(r.data)
+    return key_out, value
+
+
+def maintask_set_bit_flag(client: "Client", key: int, value: int) -> tuple[int, int]:
+    r = Reader(client.call(CMD_MAINTASK_SET_BIT_FLAG,
+                           struct.pack(">QB", key, value)).payload)
+    key_out, value_out = r.u64(), r.u8()
+    assert r.pos == len(r.data)
+    return key_out, value_out
+
+
+def race2_knockout(client: "Client", param: int = 3) -> dict:
+    """cs_race2_knockout_fighter 0x348b -> 0x348c {u16, race2_fight_info[]}."""
+    r = Reader(client.call(CMD_RACE2_KNOCKOUT, struct.pack(">I", param)).payload)
+    rows = []
+    for _ in range(r.u16()):
+        fighters = []
+        for _ in range(r.u16()):
+            f = {"role_id": r.u32(), "name": r.string(), "is_male": r.u8(),
+                 "flag": r.u8(), "head": r.u32(), "lo": r.u64(), "hi": r.u64(),
+                 "b40": r.u8(), "level": r.u32(), "u48": r.u32(),
+                 "u4c": r.u16(), "u5c": r.u32()}
+            fighters.append(f)
+        rows.append({"fighters": fighters, "timestamp": r.u32(),
+                     "score_a": r.u8(), "score_b": r.u8(), "rec_id": r.u32(),
+                     "u2c": r.u32(), "fight_type": r.u32(),
+                     "dice_a": r.u8(), "dice_b": r.u8()})
+    return {"count": len(rows), "rows": rows, "consumed": r.pos == len(r.data)}
+
+
+def trumpet_recent(client: "Client", kind: int) -> dict:
+    """cs_trumpet_recent_list 0x38a8 -> 0x38ad {u8 kind, u16 count, rows}."""
+    resp = client.call(CMD_TRUMPET_RECENT, bytes([kind]))
+    r = Reader(resp.payload)
+    out = {"kind": r.u8(), "count": r.u16(), "rows": [], "cmd": resp.cmd}
+    for _ in range(out["count"]):
+        out["rows"].append({"type": r.u8(), "server": r.u16(), "name": r.string(),
+                            "level": r.u16(), "text": r.string(), "title": r.u8(),
+                            "time": r.u64(), "role_id": r.u32(), "head": r.u32(),
+                            "male": r.u8(), "paper": r.u32()})
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def trainer_rear_info(client: "Client", which: int) -> dict:
+    """cs_trainerRear_info 0x41a3 -> 0x41a4 sc_trainerRear_info."""
+    r = Reader(client.call(CMD_TRAINER_REAR_INFO, bytes([which])).payload)
+    out = {"flag": r.u8(), "which": r.u8(), "rows": []}
+    for _ in range(r.u16()):
+        row = {"index": r.u8(), "type": r.u8()}
+        row["entries"] = [(r.u32(), r.u8()) for _ in range(r.u16())]
+        row["end"] = r.u32()
+        row["other"] = r.u32()
+        out["rows"].append(row)
+    out["consumed"] = r.pos == len(r.data)
+    return out
 
 
 def run(port: int, account: str) -> bool:
@@ -7558,6 +7659,71 @@ def run(port: int, account: str) -> bool:
         f"cost={tinfo['costs']} select={tselect['status']}/{tselect['selected']} "
         f"bad={tbad} coin={snap_card_pre['coin']}->{snap_card_post['coin']} "
         f"push={card_coin_push}")
+
+    # B3: 其余高命中桩对应的原面板.
+    # 0x2d51 five kinds: spirits are star*10000000 + gerId; item/cloth/frame lists
+    # come from real role/xml data. 0x608e/0x4015 query the persisted flag maps and
+    # 0x6090/0x4017 set them. 0x348b returns 20 knockout fights (5 per area),
+    # 0x38a8 answers 0x38ad with an empty recent list, and 0x41a3 returns the
+    # product row built from the role's first two spirits (brood list empty).
+    snap_b3 = role_snapshot(client)
+    gather = {kind: gather_get_list(client, kind) for kind in (1, 2, 3, 4, 5)}
+    meta_b3 = box_general_meta()
+    g1 = gather[1]
+    g1_decoded = [(row // 10000000, row - (row // 10000000) * 10000000) for row in g1["rows"]]
+    bag_b3 = dict(bag_items(client))
+    g2 = gather[2]; g3 = gather[3]; g4 = gather[4]; g5 = gather[5]
+    flag_q0 = pkq_book_bit_flag(client, 2)
+    flag_s = pkq_book_set_bit_flag(client, 2, 1)
+    flag_q1 = pkq_book_bit_flag(client, 2)
+    main_q0 = maintask_bit_flag(client, 7)
+    main_s = maintask_set_bit_flag(client, 7, 1)
+    main_q1 = maintask_bit_flag(client, 7)
+    races = race2_knockout(client, 3)
+    horn1 = trumpet_recent(client, 1)
+    horn2 = trumpet_recent(client, 2)
+    rear_product = trainer_rear_info(client, 1)
+    rear_brood = trainer_rear_info(client, 0)
+    failures += not step(
+        "B3 加载面板: gather_get_list/宝典/主线/王者争霸/喇叭/孵蛋 answer their real parsers",
+        all(g["kind"] == kind and g["consumed"] for kind, g in gather.items())
+        and g1["count"] > 0
+        and all(1 <= shape <= 3 and 0 < ger_id <= 0xFFFF
+                and ger_id in meta_b3
+                and meta_b3[ger_id][0] >= shape
+                and (meta_b3[ger_id][0] == shape or shape == 3)
+                for shape, ger_id in g1_decoded)
+        and set(g2["rows"]) == set(g3["rows"])
+        and all(row in bag_b3 for row in g2["rows"])
+        and g4["count"] == 0
+        and g5["rows"] == list(range(1, 118))
+        and flag_q0 == (2, 0) and flag_s == (2, 1) and flag_q1 == (2, 1)
+        and main_q0 == (7, 0) and main_s == (7, 1) and main_q1 == (7, 1)
+        and races["consumed"] and races["count"] == 20
+        and races["rows"][0]["fighters"][0]["role_id"] == snap_b3["uid"]
+        and races["rows"][0]["fighters"][0]["name"] == snap_b3["name"]
+        and all(len(row["fighters"]) == 2 and 31 <= row["fight_type"] <= 34
+                and row["rec_id"] != 0 and row["timestamp"] > 0
+                for row in races["rows"])
+        and sorted({row["fight_type"] for row in races["rows"]}) == [31, 32, 33, 34]
+        and all(row["fight_type"] // 10 == 3 for row in races["rows"])
+        and horn1["cmd"] == 0x38AD and horn1["kind"] == 1 and horn1["count"] == 0
+        and horn1["consumed"]
+        and horn2["cmd"] == 0x38AD and horn2["kind"] == 2 and horn2["count"] == 0
+        and horn2["consumed"]
+        and rear_product["flag"] == 1 and rear_product["which"] == 1
+        and rear_product["consumed"] and len(rear_product["rows"]) == 1
+        and rear_product["rows"][0]["entries"][0][0] == snap_b3["first_ger"]
+        and rear_product["rows"][0]["end"] > rear_product["rows"][0]["other"]
+        and rear_brood["flag"] == 1 and rear_brood["which"] == 2
+        and rear_brood["rows"] == []
+        and rear_brood["consumed"],
+        f"g1={len(g1['rows'])}/{g1_decoded[:2]} g2={len(g2['rows'])} "
+        f"g3={len(g3['rows'])} g4={g4['count']} g5={g5['count']}/{g5['rows'][:1]}"
+        f"/{g5['rows'][-1:]} flags={flag_q0}->{flag_s}->{flag_q1} "
+        f"main={main_q0}->{main_s}->{main_q1} races={races['count']}/"
+        f"{races['consumed']} horn={horn1}/{horn2} "
+        f"product={rear_product} brood={rear_brood}")
 
     helpers.close()
     client.close()

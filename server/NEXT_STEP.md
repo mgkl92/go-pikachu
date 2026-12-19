@@ -10794,3 +10794,88 @@ build / `--self-test` / ctest 1/1 / `vertical_slice` **287 ×2** / `persistence_
   recovery_energy_panel）。
 - 备注：领体力按买体力/好友体力同口径允许溢出 120 挂机上限（客户端顶栏显示
   `180/120`，无裁剪）；`status=2`（体力已满）仍保留给需要拒绝的调用方。
+
+## 2026-12-19 B3 其余高命中桩（schema v39；真机六条实收 + 头像框/培育室原面板）
+
+### 协议与实现
+
+- **`0x2D51 cs_gather_get_list → 0x2D52`**：请求 `u8 kind`；回包不是旧通用
+  `5×(u16,u32)`，而是 `{u8 kind, u16 count, count × u32}`。kind 1 = 已拥有精灵去重
+  `shape*10000000 + gerId`；kind 2/3 = 已拥有且 `catalog.FindItem` 可查的道具 id；
+  kind 4 = 空；kind 5 = `xml/role_head_frame` id 1..117。`TK_DataShowPic` 把每个 kind
+  装进不同数组（`+0x38` 是精灵/道具，`+0x60` 是头像框）。
+  **真机 SIGSEGV 根因**：第一版直接把 `GerProto.star` 当 shape 发出，`PM_AbsolvedEntranceWnd::init`
+  的 `spSkeleton_create` 崩在 `fault addr 0x38`；反编译
+  `PM_MMOCampaignManager::getGerAnimationByGerIDByShape` 只处理 shape 1..3，>3 落
+  默认 `"22000060"` 文本 id、缺入口 spine 路径。修法：`shape = clamp(star, 1, 3)`
+  （`vertical_slice` 断言同样只要求 1..3 且 shape ≤ 精灵星级或夹到 3）。
+- **`0x608E cs_pkqBook_bit_flag → 0x608F`** + **`0x6090 cs_pkqBook_set_bit_flag → 0x6091`**：
+  客户端真实解析器是 `PM_CommonDataManager::sc_pkqBook_set_bit_flag`（`{u64 key,u8 value}`
+  → `setFlag`）；`sc_pkqBook_bit_flag` 本身是空 `ret`。查询回 `{u64 key,u8 stored}` 默认 0；
+  设置写 map、标 dirty、立即 `SaveRole` 并回显。落 schema v39 `role_flag` kind 1。
+- **`0x4015 cs_maintask_bit_flag → 0x4016`** + **`0x4017 cs_maintask_set_bit_flag → 0x4018`**：
+  同形 `{u64 key,u8}`，`TK_TutorialManager` 用功能位图（开局 `TK_SceneLoading` 自动问
+  key 1/4；value 0 会 `getFuncTutorialDataByFunctionPartID` 重置到 firstStepID）。落
+  `role_flag` kind 2。
+- **`0x348B cs_race2_knockout_fighter → 0x348C`**：请求 `u32`（stage/area 选择，当前四区
+  都出）；回 `u16 20` 行 = 4 area × 5。每行按 `arena_fighter::read` 写 2 个 combatant
+  （`u32 role_id, string name, u8 is_male, u8 0, u32 head, u64 0, u64 power, u8 0,
+  u32 level, u32 0, u16 0, u32 0`），随后 `u32 timestamp, u8 scoreA, u8 scoreB, u32 rec_id,
+  u32 0, u32 fight_type, u8 diceA=6, u8 diceB=6`。side 0 = 本人（真实 id/name/level），
+  其余 `KingRival<id>`、power = 自己战力 + 占位；`fight_type = 30 + area`，匹配
+  `PM_LayerKingRaceGroup` 的 `fight_type % 10 == area` 过滤。
+- **`0x38A8 cs_trumpet_recent_list → 0x38AD`**（**不是 +1**，+1 0x38A9 是别的命令；
+  `ResponseCommandFor` 加 `case 0x38A8: return 0x38AD;`）：请求 `u8 kind`；回
+  `{u8 kind, u16 0}`（本服无喇叭历史表）。
+- **`0x41A3 cs_trainerRear_info → 0x41A4`**：请求 `u8 which`（非 0 = 产蛋/Product，0 =
+  孵蛋/Brood）；回 `{u8 1, u8 which(products?1:2), u16 count, rows}`。产蛋行
+  `u8 index 1, u8 type 1, u16 2, (u32 ger_id, u8 star)×2` + `u32 expire=now+600, u32 rest=600`，
+  取 `role->gers[0..1]`；孵蛋列表空（数组由 `clearWhich` 清）。
+- **`tools/vertical_slice.py`**：新增 gather 五 kind、pkqBook/main task flag get/set/get、
+  race2 20 行（含真实 uid/name、`fight_type` 集合 {31,32,33,34}）、喇叭 kind 1/2 空表、
+  trainerRear 产蛋行 + 空孵蛋断言，总计 **300 ×2**（两个 fresh DB，`ALL CHECKS PASSED`）。
+- **schema v39**：`role_flag(role_id, kind, flag_key, flag_value, PRIMARY KEY(role_id,kind,flag_key))`；
+  v38→v39 `CREATE TABLE IF NOT EXISTS`；`LoadRoleFlags` 在 `LoadHandbookReads` 之后，
+  `SaveRoleFlags` 并入 `SaveRole` 事务并清 dirty。`tools/persistence_check.py`
+  `SCHEMA_VERSION=39`，phase 50：SIGKILL 前后 `(2,0)/(7,0)` 查询→set→查询 1、未知 key 0，
+  库 `role_flag` 精确 `[(1,2,1),(2,7,1)]`；另用删掉 `role_flag` 且 `user_version=38` 的
+  副本重启，迁移到 39 后表存在且位图回 0；总计 **200**，`ALL CHECKS PASSED`。
+
+### 真机（arm64 AVD，1080×2340，无 Frida 伪造回包/删节点）
+
+- 备份 `data/pkq.db` → `/tmp/pkq_b3_before.db`；重启 12381（pid 2652，日志
+  `/tmp/pkq_srv.log`，`[db] schema at version 39 (was 38)`）；`bash tools/m5_launch.sh`
+  冷启动 `M5 PASS (error get=0)`。
+- 服务端日志六条实收（session 1）：
+  - `0x2d51 in=1B` ×5：`out=291/139/139/3/471B`（kind 1..5 全覆盖）；
+  - `0x608e in=8B` ×5：`out=9B`；
+  - `0x348b in=4B` ×4：`out=2622B`；
+  - `0x38a8 in=1B` ×2：`out=3B`；
+  - `0x4015 in=8B` ×2：`out=9B`；
+  - `0x41a3 in=1B` ×2：`out=26B`。
+- 原面板验证：
+  - 主城头像 `(100,300)` → `PM_LayerRoleInfoHeader` 个人信息；`更换头像 (176,1457)` →
+    `PM_ChangeHead` 头像设置（`artifacts/b3_change_head_20261219.png`）；点
+    `头像框 (316,878)` → 客户端用 `0x2d51 kind 5` 的 117 帧 id 画出头像框列表
+    （`artifacts/b3_head_frames_20261219.png`）；返回主城正常。
+  - 主城 `培育室 (631,1938)` → `PM_LayerBroodMain` 培育室，产蛋栏显示双亲精灵 +
+    10 分钟倒计时（`artifacts/b3_brood_20261219.png`）。
+- 入口不可达证据（按用户要求不伪造回包/面板、不删节点）：
+  - `PM_NodePkqBookEntrance` 在 `PM_LayerHome` UI 树为 `[hidden]`；
+    `PM_PkqBookManager::getOpenState` 关闭态（`Proto_pkqBook` 未有 0x6082 回包），
+    `PM_NodePkqBookEntrance::onServerMsgRecv` 只在 `0x6082` 且 getOpenState==0 时
+    `PM_LayerPkqBookMain::create`；当前活动 0x19 入口不显示。
+  - `PM_LayerKingRaceGroup` / `PM_LayerKingRaceInterface`：`createEntryDialog` 返回 0；
+    真机 `赛场 (1000,2119)` 内只有竞技场/3V3/华丽大赛/异星战场/排位赛(锁)/海洋的珍宝
+    六项，无 KingRace 入口；`TK_LayerEventEmperor` 等入口当前也不在可操作活动列表。
+  - `TK_LayerHornBtn` 不在主城/聊天运行场景树；`TK_LayerHornMain::create` 调用方只有
+    `TK_LayerHornBtn::onChatClick/Click2` 与道具使用，聊天面板底部仅频道/表情/发送三键。
+  - `0x4015 cs_maintask_bit_flag` 消费方 `TK_TutorialManager` 无独立面板，仅开局加载
+    自动请求（真机日志 ×2）。
+- `adb logcat` 全量检查无 `Fatal signal`/`SIGSEGV`。
+- DB 终态（只读验收）：schema **v39**；role 1 `role_rank=1, pvp_rank=1996,
+  gold=53236974, diamond=13780, energy=180, coin_buy_times=2`；`role_flag` **0 行**；
+  `role_daily(20261219)` key 2=2 / 14=2 / 15=1 / 16=1（B2 状态保持，无本轮新增改动）。
+- 截图：`artifacts/b3_change_head_20261219.png`、`b3_head_frames_20261219.png`、
+  `b3_brood_20261219.png`；新增实测坐标写入 `tools/coords.json`（`main_city.brood/role_info`、
+  `role_info_panel.change_head`、`change_head_panel.avatar_frames_tab`）。

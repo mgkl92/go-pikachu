@@ -174,6 +174,12 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 
 ## 迁移记录（最近，2026-12-19）
 
+- **schema v39**：新增 `role_flag(role_id, kind, flag_key, flag_value, PRIMARY KEY(role_id,kind,flag_key))`
+  （v38→v39 `CREATE TABLE IF NOT EXISTS`；kind 1 `PM_CommonDataManager` 宝典/通用位图，kind 2
+  `TK_TutorialManager` 主线教程位图；`LoadRoleFlags` 在 `LoadHandbookReads` 后载入，`SaveRoleFlags`
+  并入 `SaveRole` 事务并清 dirty）。`persistence_check.py` `SCHEMA_VERSION = 39`，phase 50 断言
+  key (kind,key) 查询/设置、SIGKILL 后 `role_flag` 与快照保持、未知 key 0，以及一份去掉
+  `role_flag` 的 v38 旧库启动迁移到 v39 后表存在且位图回答 0。
 - **schema v38**：`role` 新增 `coin_buy_times INTEGER NOT NULL DEFAULT 0`
   （v37→v38 单条 `ALTER TABLE`；`role` 两条 SELECT 尾部追加列、`SaveRole` 绑定
   `?18`；v1 旧库顺序迁移到 38）。`persistence_check.py` `SCHEMA_VERSION = 38`，

@@ -219,7 +219,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_PROGRESS,
                             CMD_ACTIVITY_GET_LIST, CMD_ACTIVITY_ENERGY,
                             CMD_ROLE_GET_ENERGY, CMD_ROLE_MULTI_BUY_ENERGY,
                             activity_list, activity_energy, role_get_energy,
-                            role_multi_buy_energy)
+                            role_multi_buy_energy,
+                            pkq_book_bit_flag, pkq_book_set_bit_flag,
+                            maintask_bit_flag, maintask_set_bit_flag)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -227,7 +229,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -4784,10 +4786,82 @@ def main() -> int:
         os.remove(v37_path)
         server.db = args.db
         failures += not step(
-            "a v37 database migrates to v38 and adds coin_buy_times defaulting to 0",
+            "a v37 database migrates to v39 and adds coin_buy_times defaulting to 0",
             version37 == SCHEMA_VERSION and "coin_buy_times" in columns37
             and migrated37 == (account, 0),
             f"version={version37} columns={sorted(columns37)} row={migrated37}")
+
+        # phase 50: B3 flag maps (schema v39). cs_pkqBook_set_bit_flag 0x6090
+        # and cs_maintask_set_bit_flag 0x4017 persist into role_flag under kind
+        # 1/2 and the query commands 0x608e/0x4015 hand them back; both survive
+        # SIGKILL. A v38 database has no role_flag table and migrates on start.
+        server.start()
+        client = login(args.port, account)
+        pre_pkq = pkq_book_bit_flag(client, 2)
+        pre_main = maintask_bit_flag(client, 7)
+        set_pkq = pkq_book_set_bit_flag(client, 2, 1)
+        set_main = maintask_set_bit_flag(client, 7, 1)
+        post_pkq = pkq_book_bit_flag(client, 2)
+        post_main = maintask_bit_flag(client, 7)
+        unset_pkq = pkq_book_bit_flag(client, 99)
+        client.close()
+        failures += not step(
+            "B3 pkqBook/maintask set_bit_flag store and query flags before SIGKILL",
+            pre_pkq == (2, 0) and set_pkq == (2, 1) and post_pkq == (2, 1)
+            and pre_main == (7, 0) and set_main == (7, 1) and post_main == (7, 1)
+            and unset_pkq == (99, 0),
+            f"pkq={pre_pkq}->{set_pkq}->{post_pkq} main={pre_main}->{set_main}"
+            f"->{post_main} unset={unset_pkq}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        restored_pkq = pkq_book_bit_flag(client, 2)
+        restored_main = maintask_bit_flag(client, 7)
+        client.close()
+        con = sqlite3.connect(args.db)
+        rid = con.execute("SELECT id FROM role WHERE name = ?", (account,)).fetchone()[0]
+        flag_rows = sorted(con.execute(
+            "SELECT kind, flag_key, flag_value FROM role_flag WHERE role_id = ?",
+            (rid,)).fetchall())
+        con.close()
+        failures += not step(
+            "B3 role_flag rows survive a SIGKILL and query back with their values",
+            restored_pkq == (2, 1) and restored_main == (7, 1)
+            and flag_rows == [(1, 2, 1), (2, 7, 1)],
+            f"pkq={restored_pkq} main={restored_main} rows={flag_rows}")
+
+        server.stop()
+        v38_path = args.db + ".v38"
+        if os.path.exists(v38_path):
+            os.remove(v38_path)
+        src = sqlite3.connect(args.db)
+        dst = sqlite3.connect(v38_path)
+        src.backup(dst)
+        src.close()
+        dst.execute("DROP TABLE role_flag")
+        dst.execute("PRAGMA user_version = 38")
+        dst.commit()
+        dst.close()
+        server.db = v38_path
+        server.start()
+        client = login(args.port, account)
+        migrated_pkq = pkq_book_bit_flag(client, 2)
+        migrated_main = maintask_bit_flag(client, 7)
+        client.close()
+        server.stop()
+        con = sqlite3.connect(v38_path)
+        version38 = con.execute("PRAGMA user_version").fetchone()[0]
+        tables38 = {row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        con.close()
+        os.remove(v38_path)
+        server.db = args.db
+        failures += not step(
+            "a v38 database migrates to v39, creates role_flag and answers flags 0",
+            version38 == SCHEMA_VERSION and "role_flag" in tables38
+            and migrated_pkq == (2, 0) and migrated_main == (7, 0),
+            f"version={version38} has_role_flag={'role_flag' in tables38} "
+            f"pkq={migrated_pkq} main={migrated_main}")
 
     finally:
         server.stop()

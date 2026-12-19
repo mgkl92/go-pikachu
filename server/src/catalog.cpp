@@ -153,6 +153,20 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   // have a `general` row with that id whose gername equals the dungeon Name
   // (the other 14 are truncated names such as "猛毒瓦斯1" vs "猛毒瓦斯").
   size_t dungeon_count = 0;
+  // `xml/role_head_frame`: 头像框 ids used by TK_DataShowPic kind 5 (0x2d51).
+  {
+    const TsvTable table = ParseTsv(ReadFile(decoded_dir + "/xml/role_head_frame"));
+    for (const std::vector<std::string>& row : table.rows) {
+      if (row.empty() || row[0].empty() ||
+          !std::all_of(row[0].begin(), row[0].end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        continue;
+      }
+      const uint32_t id = static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      if (id != 0) role_head_frames_.push_back(id);
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     const std::string text =
         ReadFile(decoded_dir + "/xml/chapter/chapter_" + std::to_string(stage.id));

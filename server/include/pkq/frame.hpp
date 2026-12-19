@@ -80,6 +80,8 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x2DE3: return 0x2DE1;  // cs_friend_give_all_enargy -> sc_friend_give_energy
     // 招财/多倍买体力: 0x279a is answered with 0x279c, not +1.
     case 0x279A: return 0x279C;  // cs_role_multi_buy_energy -> sc_role_multi_buy_energy
+    // 喇叭最近列表: 0x38a8 is answered by 0x38ad (sc_trumpet_recent_list), not +1.
+    case 0x38A8: return 0x38AD;
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);

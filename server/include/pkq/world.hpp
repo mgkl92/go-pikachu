@@ -465,6 +465,38 @@ inline constexpr uint16_t kCmdGerBookRankReward = 0x5AAF;
 inline constexpr uint16_t kScGerBookRankReward = 0x5AB1;
 inline constexpr uint16_t kCmdGerBookLimitRankReward = 0x5ABC;
 inline constexpr uint16_t kScGerBookLimitRankReward = 0x5ABD;
+// B3: 其余高命中桩.
+//   cs_gather_get_list 0x2D51 {u32 param? -> observed u8 kind} -> 0x2D52
+//      TK_DataShowPic::sc_gather_get_list: {u8 kind, u16 count, count x u32}
+//      kind 1 = owned spirit portraits (star*10000000 + gerId -> +0x38)
+//      kind 2 = owned items (+0x48)         kind 3 = item equipped pools (+0x40/+0x50)
+//      kind 4 = role skins (+0x58)          kind 5 = head frames (+0x60, frame id)
+//   cs_pkqBook_bit_flag 0x608E {u64 key} -> 0x608F: {u64 key, u8 value} sets flag
+//      cs_pkqBook_set_bit_flag 0x6090 {u64 key,u8 value} -> 0x6091 same frame
+//   cs_maintask_bit_flag 0x4015 {u64 key} -> 0x4016: {u64 key, u8 value}
+//      cs_maintask_set_bit_flag 0x4017 {u64 key,u8 value} -> 0x4018
+//   cs_race2_knockout_fighter 0x348B {u8 0,u16 cmd,u32 param} -> 0x348C
+//      sc_race2_knockout_fighter: {u16 count, count x race2_fight_info}
+//   cs_trumpet_recent_list 0x38A8 {u8 kind} -> 0x38AD:
+//      sc_trumpet_recent_list: {u8 kind, u16 count, count x TK_HornData}
+//   cs_trainerRear_info 0x41A3 {u8 which} -> 0x41A4:
+//      sc_trainerRear_info: {u8 1, u8 clearWhich, u16 count, rows}.
+inline constexpr uint16_t kCmdGatherGetList = 0x2D51;
+inline constexpr uint16_t kScGatherGetList = 0x2D52;
+inline constexpr uint16_t kCmdPkqBookBitFlag = 0x608E;
+inline constexpr uint16_t kScPkqBookBitFlag = 0x608F;
+inline constexpr uint16_t kCmdPkqBookSetBitFlag = 0x6090;
+inline constexpr uint16_t kScPkqBookSetBitFlag = 0x6091;
+inline constexpr uint16_t kCmdMaintaskBitFlag = 0x4015;
+inline constexpr uint16_t kScMaintaskBitFlag = 0x4016;
+inline constexpr uint16_t kCmdMaintaskSetBitFlag = 0x4017;
+inline constexpr uint16_t kScMaintaskSetBitFlag = 0x4018;
+inline constexpr uint16_t kCmdRace2KnockoutFighter = 0x348B;
+inline constexpr uint16_t kScRace2KnockoutFighter = 0x348C;
+inline constexpr uint16_t kCmdTrumpetRecentList = 0x38A8;
+inline constexpr uint16_t kScTrumpetRecentList = 0x38AD;
+inline constexpr uint16_t kCmdTrainerRearInfo = 0x41A3;
+inline constexpr uint16_t kScTrainerRearInfo = 0x41A4;
 // 家园 (batch 4, first self-built module). cs_home_info 0x5141 -> 0x5142 and
 // cs_home_build 0x5143 -> 0x5144; both are request+1 because
 // PM_HomeLandManager::onServerMsgRecv registers them that way.
@@ -2198,6 +2230,16 @@ class World {
   // Role::nanm_buff_percent and answers 0x3076, then pushes 0x3088 so the panel
   // can redraw 全体加攻 without reopening.
   void OnNanmBuff(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // B3 handlers: loading-time panels whose requests used to hit the generated
+  // zeroed stubs. Each writes the real reply shape (see kCmd* comments).
+  void OnGatherGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPkqBookBitFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPkqBookSetBitFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMaintaskBitFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMaintaskSetBitFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRace2KnockoutFighter(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrumpetRecentList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerRearInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   // The season's HP pool. A season row may pin it (`max_hp != 0`); otherwise it
   // is `MakeActor(boss, level).max_hp * kNanmBossHpScale`, i.e. derived from
   // xml/general instead of a magic number. The panel bar, the fight frame and

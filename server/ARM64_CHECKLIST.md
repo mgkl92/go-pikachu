@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **287 ×2** /
-> `persistence_check` **192**；schema **v37**；2026-12-18 A15–A16 真机验收完成，A 区 16 项全勾。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **300 ×2** /
+> `persistence_check` **200**；schema **v39**；2026-12-19 B1–B3 真机验收完成，A 区 16 项全勾。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -346,10 +346,46 @@
     `b2_zhaocai_after_restart_20261219.png`、`b2_energy_after_restart_20261219.png`；
     基线 **vs 299 ×2 / pc 197**。注：领体力与买体力/好友体力一致可溢出 120 挂机上限
     （status 2 保留）。
-- [ ] **B3 其余高命中桩对应的原面板**：`0x2D51 cs_gather_get_list`、
-  `0x608E cs_pkqBook_bit_flag`、`0x348B cs_race2_knockout_fighter`、
-  `0x38A8 cs_trumpet_recent_list`、`0x4015 cs_maintask_bit_flag`、
-  `0x41A3 cs_trainerRear_info`（按 `stub_report.py` 的实际命中面板逐个验）。
+- [x] **B3 其余高命中桩对应的原面板**（2026-12-19 协议/持久化断言 + arm64 真机验收通过，schema **v39**）：
+  `0x2D51 cs_gather_get_list` → `0x2D52`（请求 `u8 kind`；回包 `{u8 kind,u16 count,n×u32}`，
+  **不是**旧通用 5×(u16,u32)）：kind 1 已拥有精灵去重 `shape*10000000+gerId`，shape 夹在
+  1..3（`PM_MMOCampaignManager::getGerAnimationByGerIDByShape` 只认 1..3；大于 3 会落
+  空 spine 路径，`PM_AbsolvedEntranceWnd::init` / `spSkeleton_create` SIGSEGV，已真机踩到并修）；
+  kind 2/3 已拥有道具 id；kind 4 空；kind 5 载入 `xml/role_head_frame` 1..117。
+  `0x608E cs_pkqBook_bit_flag` → `0x608F` 查询 + `0x6090 cs_pkqBook_set_bit_flag` → `0x6091`
+  设置，回 `{u64 key,u8 value}`（客户端真实解析器是 `PM_CommonDataManager::sc_pkqBook_set_bit_flag`；
+  `sc_pkqBook_bit_flag` 本身是空 `ret`）；`0x4015 cs_maintask_bit_flag` → `0x4016` 查询 +
+  `0x4017/0x4018` 设置，回同形（`TK_TutorialManager` 教程功能位，开局问 key 1/4）。
+  两类位图落 schema **v39** 新表 `role_flag(role_id,kind,flag_key,flag_value)`，kind 1/2；
+  v38→v39 迁移 + `persistence_check` phase 50（SIGKILL 保持 + 回环 set/get + 旧库迁移）。
+  `0x348B cs_race2_knockout_fighter` → `0x348C`（请求 `u32`；回 `u16 20` 行 = 4 区 ×5，
+  每行 2 个 `arena_fighter` + 时间/比分/`fight_rec_id`/`fight_type=30+area`/双方 dice=6，
+  side 0 为本人、其余 `KingRival`；客户端按 `fight_type%10==area` 过滤）；
+  `0x38A8 cs_trumpet_recent_list` → **`0x38AD`**（不是 +1，`ResponseCommandFor` 已映射；
+  请求 `u8 kind`，回 `{u8 kind,u16 0}`，本服无喇叭历史表）；
+  `0x41A3 cs_trainerRear_info` → `0x41A4`（请求 `u8 which`，回 `{u8 1,u8 which,u16 count,rows}`；
+  产蛋行取前两只精灵、expiry=now+600；孵蛋列表空）。
+  - 断言基线：`vertical_slice` 新增 B3 7 组（gather 五种 kind、flag 读写回环、20 行淘汰赛、
+    喇叭、rear info）共 **300 ×2**；`persistence_check` **200**（含 phase 50 与 v38→v39
+    迁移）；`--self-test` / ctest 1/1 / build 全绿。
+  - 真机证据（arm64 AVD，1080×2340，冷启动 `M5 PASS (error get=0)`，无 SIGSEGV）：
+    服务端日志实测六条全部有真实回包——`0x2d51 in=1B` ×5：out **291/139/139/3/471B**
+    （kind 1..5 全部命中）、`0x608e in=8B -> out=9B` ×5、`0x348b in=4B -> out=2622B` ×4、
+    `0x38a8 in=1B -> out=3B` ×2、`0x4015 in=8B -> out=9B` ×2、`0x41a3 in=1B -> out=26B` ×2。
+    原面板：主城头像 `(100,300)` → 个人信息 `(176,1457)` → 头像设置 → `头像框`
+    `(316,878)`，原 `PM_ChangeHead` 画出 15 张头像框（`0x2d51 kind 5` 的 117 帧数据流），
+    截图 `artifacts/b3_change_head_20261219.png`、`b3_head_frames_20261219.png`；主城
+    `培育室 (631,1938)` 打开 `PM_LayerBroodMain`，产蛋栏显示双亲精灵与 10 分钟倒计时，
+    截图 `artifacts/b3_brood_20261219.png`。
+  - 不可达原面板（无 Frida 伪造回包/无删节点）：`PM_LayerKingRaceGroup` 入口在
+    `PM_LayerKingRaceInterface::createEntryDialog` 返回 0，真机 `赛场` 菜单只见
+    竞技场/3V3/华丽大赛/异星战场/排位赛/海洋的珍宝；`TK_LayerHornBtn` 不在当前运行场景树，
+    `TK_LayerHornMain::create` 调用方只有 `TK_LayerHornBtn::onChatClick/Click2` 与道具使用；
+    `PM_NodePkqBookEntrance` 在 `PM_LayerHome` 为 `[hidden]`（`PM_PkqBookManager::getOpenState`
+    当前为关闭态，且 `PM_LayerPkqBookMain` 需 `0x6082` 回包才建）；`0x4015` 消费方
+    `TK_TutorialManager` 无独立面板、随开局加载自动请求。以上由协议断言 + 真机实收帧覆盖。
+    实测坐标写入 `tools/coords.json`（`main_city.brood/role_info`、`role_info_panel`、
+    `change_head_panel`）。
 - [ ] **B4 飞机技能/升级**：`0x3a08` / `0x39d3`，确认飞机页技能与升级交互。
 - [ ] **B5 转生真实规则**：等级归 1 / 等级上限 +300 等落地后，确认角色面板/道馆/
   成长界面同步，不只是 `role_rank` 加一。

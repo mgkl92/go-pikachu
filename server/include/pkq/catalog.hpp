@@ -650,6 +650,11 @@ class Catalog {
   [[nodiscard]] const std::vector<HandbookRowProto>& handbook_rows() const {
     return handbook_rows_;
   }
+  // `xml/role_head_frame` ids in table order (1..117). 0x2d51 kind 5 hands these
+  // to TK_DataShowPic +0x60, where PM_ChangeHead's 头像框 page draws them.
+  [[nodiscard]] const std::vector<uint32_t>& role_head_frames() const {
+    return role_head_frames_;
+  }
   // The 形态 step a spirit's base form sits on: 0 for most spirits, but the
   // 闪光/Mega lines start their own ladder. 0 when the table has no (ger_id, 0)
   // row at all.
@@ -789,6 +794,7 @@ class Catalog {
   std::vector<HandbookTaskProto> handbook_tasks_;
   std::vector<HandbookRowProto> handbook_rows_;
   std::vector<HandbookFlashRowProto> handbook_flash_rows_;
+  std::vector<uint32_t> role_head_frames_;
   std::unordered_map<uint32_t, uint8_t> home_build_max_level_;
   std::vector<HomeMachineProto> home_machines_;
   std::unordered_map<uint32_t, HomeSeedProto> home_seed_index_;

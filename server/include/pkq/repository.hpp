@@ -176,6 +176,9 @@ class Repository {
   bool SavePokedexBoxes(const Role& role);
   bool SaveHandbookClaims(const Role& role);
   bool SaveHandbookReads(const Role& role);
+  // role_flag (schema v39): common flag map (kind 1) and main-task flag map
+  // (kind 2), upserted inside SaveRole's transaction.
+  bool SaveRoleFlags(const Role& role);
   // 家园 (schema v29): one homeland row (stage + 悬赏胜率) and one homeland_build
   // row per building, same transaction.
   bool SaveHomeland(const Role& role);
@@ -208,6 +211,7 @@ class Repository {
   bool LoadPokedexBoxes(Role* role);
   bool LoadHandbookClaims(Role* role);
   bool LoadHandbookReads(Role* role);
+  bool LoadRoleFlags(Role* role);
   bool LoadHomeland(Role* role);
   bool LoadHomelandMachines(Role* role);
   bool LoadDragon(Role* role);
