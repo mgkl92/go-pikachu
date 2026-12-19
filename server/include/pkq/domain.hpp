@@ -342,6 +342,11 @@ struct Role {
     // only sit in one slot; sc_plane_equip_info (0x5b0c) reports four slots per
     // template and the panel edits this map through 0x5b05 / 0x5b07.
     std::map<std::pair<uint16_t, uint8_t>, uint32_t> plane_equip;
+    // 0x3a08 技能冷却: unlocked skill id -> unix second the skill is next usable.
+    // Keyed by skill id (not slot position) so a later unlock that shifts the
+    // slot ordering cannot transfer a cooldown to another skill. Persisted in
+    // `plane_skill_cd` (schema v43) so a reconnect keeps the countdown.
+    std::map<uint16_t, uint32_t> plane_skill_cd;
   };
   KarosState karos;
   bool karos_dirty = false;

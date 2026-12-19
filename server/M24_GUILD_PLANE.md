@@ -854,7 +854,8 @@ t+14.1s ('600', '3000')
 ### 13.6 未做（B4 尾已补三项相邻命令，见 §14；装配/改装见 §15）
 
 `airport_nature` 表数值全 0，已解析但未参与属性计算；`plane_equip_sign` 仅用于
-槽位图标与客户端保护；技能冷却仍为会话状态，跨重连持久化未做。
+槽位图标与客户端保护；技能冷却原为会话状态，已在 §16 改为 `plane_skill_cd`
+持久化（v43）。
 
 ---
 
@@ -991,8 +992,113 @@ t+14.1s ('600', '3000')
   `artifacts/b4tail2_slots_20261219.png`、`b4tail2_equip_list_20261219.png`、
   `b4tail2_compose_after_20261219.png` 等。MVP 把同 itemID 堆成单个 ItemData，原 UI
   “闲置数量/最大消耗”按 ItemData 行数算（1/0），故“批量合成”按钮不发包；mode 1 由
-  `vertical_slice` / `persistence_check` 协议断言覆盖。
+  `vertical_slice` / `persistence_check` 协议断言覆盖（后续 §16 已按份拆行修复）。
 - 验收后停 12381、删 `-wal/-shm`，从 `/tmp/pkq_planetest_before.db` 恢复并重启迁移到
   v42；终态 role1 `level=1 exp=0 role_rank=1 gold=48236974 diamond=12780 energy=180
   coin_buy_times=2`、`karos.plane_level=2 special_display_type=0`、`plane_equip` 0 行、
   无临时 Type105 道具；`build/libgame_fix28.so` md5 未变。
+
+
+---
+
+## 16. B4 尾 3：技能冷却持久化 / 战场剩余命令 / Type-105 拆行（2026-12-20，schema v43）
+
+### 16.1 技能冷却跨重连（schema v43）
+
+- `KarosState` 新增 `std::map<uint16_t,uint32_t> plane_skill_cd`（key 是 `skill_id`，
+  不是槽位 `pos`：Type-105 解锁顺序/最高等级变化时不会把冷却串到别的技能）。
+  `KarosPlaneState::skill_use_time` 删除。
+- `KarosSkillRows` 读取时清理 `use_time <= now` 的过期项并置 `karos_dirty`；
+  `PushKarosSelf` / `OnKarosSelf` 写真实技能行并在 dirty 时 `SaveRole`；
+  `OnKarosUsePlaneSkill` 成功后写 `plane_skill_cd[row->skill_id] = use_time`、
+  `karos_dirty = true`、立即 `SaveRole`，冷却判断改用 `row->use_time > now`。
+- `repository.cpp` schema **v43**：新建 `plane_skill_cd(role_id, skill_id, use_time,
+  PRIMARY KEY(role_id, skill_id))`（v42→v43 幂等）；`LoadKaros`/`SaveKaros` 读写
+  （保存先按 role 清空再插入）。`M7_PERSISTENCE.md` 已补表行与迁移段。
+- 断言：`persistence_check` `SCHEMA_VERSION=43` + phase 51d（0x3a08 成功 → 再次请求
+  status 4 → `0x39e5` use_time 与 DB `plane_skill_cd` 一致 → SIGKILL 重启后 `0x39e5`
+  保持、再次请求仍 status 4）+ v38→v43 迁移，总计 **210**。
+- arm64 真机：装备/背包有 `23202×5` 时点技能按钮 `(994,1640)` 发
+  `0x3a08 in=9B -> out=6B`（`pos=2 status=0 useTime=...`）、`(994,1786)` 发
+  `pos=1 status=0 useTime=...`，DB 落 `plane_skill_cd`（1001/2002）；停 12381 重启服务端
+  + `m5_launch.sh` 冷启动后，`0x39e4 -> 0x39e5 out=89B` 读回冷却，冷却期内点技能按钮
+  客户端不再发 `0x3a08`，到期后再点 `(994,1786)` 发 `status=0 useTime=1797698010`
+  并更新 DB。
+
+### 16.2 B4 尾 3 七个命令
+
+| 命令 | 请求 | 应答 | 服务端行为 |
+|---|---|---|---|
+| `0x39ED cs_carlos_role_dtl` | `u32 roleID, u32 serverID` | `0x39EE` 4×`u16 0`（8B） | 当前只发空成员/技能计数，原 `PM_LayerKarosPlayerReport` 可打开并显示 `vsh11106[1区-1]` |
+| `0x39EF cs_carlos_replay` | `u64 uid` | `0x39F0 u8 status` | 回 `2`（不可用）；调用方只在 `TK_SceneGame::rePlay`，战场层无入口 |
+| `0x39F6 cs_carlos_talk` | `string`（`SerBuffer::Write` 的 u16 长度前缀） | `0x39FB` `PM_Carlos_Talk{u32 roleID,string name,string text,u8 ext}` | 以 `in->ReadString` 解出文本，入内存 ring（50 行），回显并广播其它已登录会话；`ResponseCommandFor` 显式 `0x39F6→0x39FB` |
+| `0x39F7 cs_carlos_get_talk` | 空 | `0x39F8 u16 n + n×PM_Carlos_Talk` | 返回当前 ring；登录加载链与聊天面板读取 |
+| `0x39F9 cs_carlos_get_rank` | 空 | `0x39FA u16 n + n×PM_Carlos_Rank_Dtl{u32 roleID,u32 serverID,u16 level,u16 get,u16 score,u16 kill,string name,u8 type}` | 当前角色排行（最多 20 行 + 自己一行，`serverID=1`、`score=min(damage,0xFFFF)`、`get/kill/type=0`） |
+| `0x39FD cs_carlos_reborn` | 空 | `0x39FE u8 status` | 已报名返回 `1`，否则 `0`（`kKarosRebornOk/Rejected`） |
+| `0x3A04 cs_carlos_season_info` | 空 | `0x3A05 u8 status(1) + u32 endTime` | 本季末（本地季度起点次日 0 点，`KarosSeasonEndUnix`） |
+
+- `frame.hpp` `ResponseCommandFor` 新增 7 个 case（含非相邻 `0x39F6→0x39FB`），
+  `--self-test` 新增 7 条映射断言。
+- `vertical_slice.py` 新增 B4 tail 3 断言段：read_karos_talk_row/read_karos_rank_dtl_row、
+  `0x39f6` 回显 `{"role_id":..., "name":..., "text":"tail3 hello","ext":0}`、`0x39f7`
+  行数 +1 且末行相同、`0x3a04` endTime 落在 now+1..now+370 天、`0x39f9` 含自己且
+  serverID=1、`0x39ed` 8 个零字节、`0x39ef` `b"\x02"`、`0x39fd` `b"\x01"`；
+  两个 fresh DB 各 **311** `ALL CHECKS PASSED`。
+- 真机踩坑：客户端 `PM_KarosManager::cs_carlos_talk` 用 `SerBuffer::Write(buf,strlen)`
+  写字符串，即请求体是 `u16 长度 + 文本`，不是裸字节；首版按裸字节解析导致行里混入
+  `0x00 0x07` 而不显示。改为 `in->ReadString` 后 UI 正常显示
+  `vsh11106：*ai*3hi`（`t/l` 被客户端 `TK_DirtyWordsCheck::replaceDirtys` 替成 `*`）。
+
+### 16.3 Type-105 背包拆行 + 全量刷新
+
+- 根因：`PM_LayerPlaneEquipList::onResetWnd` 按背包 CCArray 中同 itemID 行数计算
+  `闲置数量/最大消耗`；MVP 原先把同 itemID 堆成单个 ItemData（number=5），面板显示
+  1/0 且“批量合成”按钮禁用（mode 1 协议断言能过但原 UI 点不到）。
+- 修法：`WriteItemBag` 对 Type-105 每份输出一行 `count=1`（0 号保留 legacy uid
+  `==item_id`，其余 `PlaneCopyUid = 0x100000000 | item_id<<16 | i`，上限 500 行）；
+  `ResolvePlaneItemUid` 在装备/合成/卸下还原 itemID；`PushItems`/`PushItemCounts` 遇
+  Type-105 降级为 `PushBagRefresh`（`0x2984 sc_item_bag` 全量刷新），合成成功
+  `PushBagRefresh(..., pre_push=true)` 只发一帧 `0x2984`、不再发 `0x2976`；
+  `OnPlaneEquip`/`OnPlaneEquipComposeBatch` 用 `ResolvePlaneItemUid`。
+- 断言：`vertical_slice` B4 tail 2 新增 `split_rows`（5 份 → 5 行 count=1、uid 唯一、
+  首行 uid==itemID）与 `comp0_refresh`（合成只 1 帧 `0x2984`、新背包含目标且无
+  `0x2976`）；所有旧断言仍绿。
+
+### 16.4 arm64 原 UI 验收（2026-12-20，AVD 1080×2340）
+
+- 备份 `/tmp/pkq_b4tail3_before.db`；临时 seed `karos.plane_level=6`、`role.level=40`、
+  `item 23202×5`，12381 迁移到 v43，冷启动 `m5_launch.sh` → `M5 PASS (error get=0)`。
+- **Type-105 拆行/批量合成**：`frida_goto_plane.py --wait 4` 打开原
+  `PM_LayerUnionPlaneSign`，点槽 `(190,1610)` 开 `PM_LayerPlaneEquipList`：显示
+  `能量防御盾.Lv2`、`闲置数量：5`、`已装备数量：0`、`单次消耗：500.00千`、`最大消耗：500.00千`，
+  “合成/批量合成”均可点（`artifacts/b4tail3_type105_split_20261219.png`）。点批量合成
+  `(962,2149)` → `plane compose role=1 mode=1 item=23202 groups=1 cost=500000 status=0`、
+  `0x5b0d in=9B -> out=1B`，只收一帧 `pre-push cmd=0x2984 out=1754B`（无 `0x2976`）；
+  DB `23302=1`、金币 `47736974`，面板刷新为 `能量防御盾.Lv3`
+  （`artifacts/b4tail3_type105_batch_after_20261219.png`）。
+- **战场/聊天/战绩/详情**：顶页签 `(354,362)` 切卡洛斯，`PM_LayerKarosSign` 显示
+  `剩余次数:3` 与 `本赛季结束倒计时`（`artifacts/b4tail3_karos_sign_20261220.png`）；
+  点进入战场 `(540,1950)` 打开 `PM_LayerKarosMain`（5 矿点 + 飞机 + 倒计时 + 技能按钮，
+  `0x39e4 -> 0x39e5 out=89B` 载入 3 条技能）。点聊天按钮 `(1045,1899)` 打开
+  `PM_LayerKarosChat`（`团队聊天/战绩`、输入框、发送），点输入框 `(440,2093)` →
+  `adb shell input text tail3hi` → `adb shell input keyevent 66` 提交关闭原生 EditText →
+  点发送 `(931,2093)`：日志 `karos talk role=1 len=7 rows=1`、`0x39f6 in=9B -> out=24B`，
+  原聊天行刷新出 `vsh11106：*ai*3hi`
+  （`artifacts/b4tail3_karos_chat_sent_20261220.png`）。点战绩页签 `(295,352)` →
+  `0x39f9 in=0B -> out=29B`、`karos get rank role=1 rows=1`，表格显示
+  `vsh11106 / [1区-1] / 40 / 0 / 0 / 1143`
+  （`artifacts/b4tail3_karos_rank_20261220.png`）。回战场点飞机中心 `(202,1331)` 展开菜单，
+  再点左侧查看按钮 `(88,1330)` → `0x39ed in=8B -> out=8B`、`karos role dtl role=1
+  target=1 server=1`，原 `PM_LayerKarosPlayerReport` 显示 `vsh11106[1区-1] /
+  载具详情 / 载具成员 / 载具技能`（`artifacts/b4tail3_karos_player_report_20261220.png`）。
+- **未在原 UI 触发的两条**：`0x39ef cs_carlos_replay` 只有 `TK_SceneGame::rePlay` 调用，
+  战场层没有入口（协议断言覆盖）；`0x39fd cs_carlos_reborn` 的“立即复活”按钮在
+  `rebornSec != 0` 时显示，本服玩家常活（`WriteCarlosPlayerPart` 写 `rebornSec=0`），
+  原 UI 入口在本轮状态不可达（协议断言覆盖，未用 Frida 伪造/删节点）。
+- 实测坐标写入 `tools/coords.json`（`karos_sign_panel`、`karos_war_panel`、
+  `karos_chat_panel`、`karos_player_report`、`plane_equip_panel`）；
+  `build/libgame_fix28.so` md5 仍 `91bfbc53519fe128f5caaf21659719cc`。
+- 验收后停 12381、删 `-wal/-shm`，从 `/tmp/pkq_b4tail3_before.db` 恢复并重启迁移到
+  v43；终态 role1 `level=1/exp=0/role_rank=1/gold=48236974/diamond=12780/energy=180`、
+  `karos.plane_level=2/special_display_type=0`、`plane_equip`/`plane_skill_cd` 0 行、
+  Type-105 仅 23101/23102/23106 各 1。

@@ -195,9 +195,29 @@
         "skill_slot2": [
           999,
           1560
+        ],
+        "chat_button": [
+          1045,
+          1899
+        ],
+        "aircraft_center": [
+          202,
+          1331
+        ],
+        "aircraft_look": [
+          88,
+          1330
+        ],
+        "skill_button_mid": [
+          994,
+          1640
+        ],
+        "skill_button_bottom": [
+          994,
+          1786
         ]
       },
-      "note_extra": "Verified 2026-12-19: (999,1560) hits the second PM_NodePlaneSkillButton (skill 1002, 能量护盾) and sends 0x3a08 -> 0x3a09; the button greys out with a 240s countdown. Buttons are visually centered near (999,1450/1590/1730). Screenshot artifacts/b4_skill_used_20261219.png."
+      "note_extra": "Verified 2026-12-19/20: (999,1560) hits the second PM_NodePlaneSkillButton and sends 0x3a08 -> 0x3a09 (skill 1002, 240s); with the Type-105 seed used on 2026-12-20, (994,1640) sent pos=2 skill 2002 and (994,1786) sent pos=1 skill 1001 (cooldown persisted across server/client restart, client blocked taps until expiry). (1045,1899) opens PM_LayerKarosChat; clicking the aircraft centre (202,1331) toggles the open menu and (88,1330) sends 0x39ed -> 0x39ee (PM_LayerKarosPlayerReport). Screenshots artifacts/b4tail3_war_map_20261219.png and b4tail3_karos_player_report_20261220.png."
     },
     "formation_main": {
       "note": "PM_LayerFormationMain opened from main_city.team; the top-left trainer avatar is PM_NodeFormationRoleIcon.",
@@ -472,7 +492,72 @@
           2149
         ]
       },
-      "note_extra": "Verified 2026-12-19 B4 tail 2: (190,1610) opens list; (480,400) selects a card; (962,2006) sends 0x5b05 (equip) or 0x5b07 (down) depending on selected slot state; (523,2149) sends 0x5b0d mode 0. Batch (962,2149) stays disabled because MVP stacks same itemID into one ItemData so the client counts 1 item row / max 0. Screenshots artifacts/b4tail2_*_20261219.png."
+      "note_extra": "Verified 2026-12-19 B4 tail 2: (190,1610) opens list; (480,400) selects a card; (962,2006) sends 0x5b05 (equip) or 0x5b07 (down) depending on selected slot state; (523,2149) sends 0x5b0d mode 0. 2026-12-20 B4 tail 3: Type-105 stacks are split into one 1-count bag row per copy, so the panel shows 闲置数量:5 / 最大消耗:500.00千 and batch compose (962,2149) now sends 0x5b0d mode 1 (groups=1 cost=500000 status=0); screenshots artifacts/b4tail3_type105_split_20261219.png and b4tail3_type105_batch_after_20261219.png.",
+      "evidence": [
+        "artifacts/b4tail2_slots_20261219.png",
+        "artifacts/b4tail2_equip_list_20261219.png",
+        "artifacts/b4tail2_equipped_20261219.png",
+        "artifacts/b4tail3_type105_split_20261219.png",
+        "artifacts/b4tail3_type105_batch_after_20261219.png"
+      ]
+    },
+    "karos_sign_panel": {
+      "note": "PM_LayerKarosSign reached from the plane/时空要塞 top tab (卡洛斯); shows 剩余次数, 本赛季结束倒计时 and 进入战场/开始匹配.",
+      "taps": {
+        "open_from_plane_tab": [
+          354,
+          362
+        ],
+        "enter_war": [
+          540,
+          1950
+        ]
+      },
+      "note_extra": "Verified 2026-12-20: frida_goto_plane.py opens 时空要塞/巨龙遗迹 first; tapping the 卡洛斯 tab (354,362) sends 0x39d7 and 0x39df; tapping 进入战场 (540,1950) sends 0x39e4 -> 0x39e5 and opens PM_LayerKarosMain. Screenshot artifacts/b4tail3_karos_sign_20261220.png."
+    },
+    "karos_chat_panel": {
+      "note": "PM_LayerKarosChat overlay inside PM_LayerKarosMain, opened by the chat button (1045,1899); tabs 团队聊天/战绩, native CCEditBox input and 发送.",
+      "taps": {
+        "team_tab": [
+          100,
+          352
+        ],
+        "rank_tab": [
+          295,
+          352
+        ],
+        "input": [
+          440,
+          2093
+        ],
+        "send": [
+          931,
+          2093
+        ],
+        "back": [
+          1023,
+          252
+        ]
+      },
+      "note_extra": "Verified 2026-12-20: focus input (440,2093); `adb shell input text tail3hi`; `adb shell input keyevent 66` closes and commits the native CCEditBox (tapping IME enter was unreliable); tap 发送 (931,2093) sends 0x39f6 in=9B (u16 len 7 + tail3hi) -> 0x39fb out=24B and renders vsh11106：*ai*3hi (client dirty-word filter). Rank tab sends 0x39f9 -> 0x39fa and lists vsh11106 [1区-1] 40 0 0 1143. Screenshots artifacts/b4tail3_karos_chat_sent_20261220.png and b4tail3_karos_rank_20261220.png."
+    },
+    "karos_player_report": {
+      "note": "PM_LayerKarosPlayerReport (载具详情) opened from the war-map aircraft open menu; shows 载具成员 / 载具技能.",
+      "taps": {
+        "aircraft_center": [
+          202,
+          1331
+        ],
+        "aircraft_look": [
+          88,
+          1330
+        ],
+        "close": [
+          1013,
+          550
+        ]
+      },
+      "note_extra": "Verified 2026-12-20: tapping aircraft centre (202,1331) shows the menu; left look button (88,1330) sends 0x39ed in=8B -> 0x39ee out=8B and shows vsh11106[1区-1]; X (1013,550) closes. Screenshot artifacts/b4tail3_karos_player_report_20261220.png."
     }
   },
   "flow_guild_create": [

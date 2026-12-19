@@ -724,6 +724,24 @@ CMD_KAROS_MINE_DETAIL = 0x39E2
 CMD_KAROS_RANK = 0x3A01
 KAROS_RANK_SEASON_NOW = 1
 KAROS_RANK_SEASON_LAST = 2
+# B4 tail 3: remaining PM_KarosManager report/chat/season/reborn commands.
+# 0x39f6 cs_carlos_talk -> 0x39fb is the only non-adjacent pair.
+CMD_KAROS_ROLE_DTL = 0x39ED
+SC_KAROS_ROLE_DTL = 0x39EE
+CMD_KAROS_REPLAY = 0x39EF
+SC_KAROS_REPLAY = 0x39F0
+CMD_KAROS_TALK = 0x39F6
+SC_KAROS_TALK = 0x39FB
+CMD_KAROS_GET_TALK = 0x39F7
+SC_KAROS_GET_TALK = 0x39F8
+CMD_KAROS_GET_RANK = 0x39F9
+SC_KAROS_GET_RANK = 0x39FA
+CMD_KAROS_REBORN = 0x39FD
+SC_KAROS_REBORN = 0x39FE
+CMD_KAROS_SEASON_INFO = 0x3A04
+SC_KAROS_SEASON_INFO = 0x3A05
+KAROS_REBORN_OK = 1
+KAROS_REPLAY_UNAVAILABLE = 2
 # The move above goes (120, 520) -> (400, 360), i.e. 322 map units / 60 = 6 s of
 # flight, and collection is measured in whole seconds.
 KAROS_TRAVEL_WAIT = 7
@@ -874,6 +892,21 @@ def read_karos_rank_row(r: "Reader") -> dict:
         "plane": r.u8(),
         "vip": r.u8(),
     }
+
+
+def read_karos_talk_row(r: "Reader") -> dict:
+    """PM_Carlos_Talk::create @0x140e5f0: u32 roleID, string name, string data,
+    u8 ext."""
+    return {"role_id": r.u32(), "name": r.string(), "text": r.string(),
+            "ext": r.u8()}
+
+
+def read_karos_rank_dtl_row(r: "Reader") -> dict:
+    """PM_Carlos_Rank_Dtl::create @0x140e2e8: u32 roleID, u32 serverID,
+    u16 level, u16 get, u16 score, u16 kill, string name, u8 type."""
+    return {"role_id": r.u32(), "server": r.u32(), "level": r.u16(),
+            "get": r.u16(), "score": r.u16(), "kill": r.u16(),
+            "name": r.string(), "type": r.u8()}
 
 
 def read_karos_info(r: "Reader") -> dict:
@@ -1158,7 +1191,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_TRUMPET_RECENT: 0x38AD,
                      # 概率公示: 0x5b69 -> 0x5b6b (+2), 0x5b6c -> 0x5b6f (+3).
                      CMD_RATE_INFO: 0x5B6B,
-                     CMD_RATE_CLASS: 0x5B6F}.get(cmd)
+                     CMD_RATE_CLASS: 0x5B6F,
+                     # 飞机聊天: cs_carlos_talk 0x39f6 answers 0x39fb.
+                     CMD_KAROS_TALK: SC_KAROS_TALK}.get(cmd)
         if reply_cmd is None:
             reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
@@ -1207,7 +1242,7 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # a 飞机 move re-sends my own plane and the craft/mine
                                # update, which is the only path that moves a sprite
                                # the war layer already has.
-                               SC_KAROS_SELF, SC_KAROS_UPDATE,
+                               SC_KAROS_SELF, SC_KAROS_UPDATE, SC_KAROS_TALK,
                                # 0x3141 sc_talk_recent_list: a 世界/公会 line is
                                # broadcast on its own clock, so it can land in
                                # front of any reply (including its own request's).
@@ -1515,22 +1550,39 @@ def read_gold(client: "Client") -> int:
     return role_snapshot(client)["coin"]
 
 
-def bag_items(client: "Client") -> list[tuple[int, int]]:
-    """Parse cs_item_bag into (item id, count) pairs.
-
-    The reply is sc_item_bag itself: u16 a, u16 b, then the sc_item_new count and
-    one 38-byte ItemData::ReadFromItemSteam record per item.
-    """
-    r = Reader(client.call(CMD_ITEM_BAG).payload)
+def parse_bag_payload(payload: bytes) -> list[tuple[int, int]]:
+    """Raw (uid, item id, count) rows of a sc_item_bag/sc_item_new payload."""
+    r = Reader(payload)
     r.u16(); r.u16()
-    items = []
+    rows = []
     for _ in range(r.u16()):
-        r.u64()
+        uid = r.u64()
         item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
         r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
-        items.append((item_id, count))
-    return items
+        rows.append((uid, item_id, count))
+    return rows
+
+
+def bag_rows(client: "Client") -> list[tuple[int, int, int]]:
+    """cs_item_bag raw (uid, item id, count) rows before aggregation."""
+    return parse_bag_payload(client.call(CMD_ITEM_BAG).payload)
+
+
+def bag_items(client: "Client") -> list[tuple[int, int]]:
+    """Aggregated (item id, total count) pairs from cs_item_bag.
+
+    Type-105 items are emitted as one 1-count row per copy (see WriteItemBag),
+    so summing by item id keeps the test-level bag view stable.
+    """
+    totals: dict[int, int] = {}
+    order: list[int] = []
+    for _uid, item_id, count in bag_rows(client):
+        if item_id not in totals:
+            order.append(item_id)
+            totals[item_id] = 0
+        totals[item_id] += count
+    return [(item_id, totals[item_id]) for item_id in order]
 
 
 def shop_buy_num(client: "Client") -> list[tuple[int, int, int, int, int]]:
@@ -8198,6 +8250,8 @@ def run(port: int, account: str) -> bool:
                                   ("plane D", PLANE_ITEM_D, 1)):
         mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, label, item_id, count))
     bag_plane_before = dict(bag_items(client))
+    plane_rows_before = bag_rows(client)
+    plane_a_rows = [row for row in plane_rows_before if row[1] == PLANE_ITEM_A]
     client.pushes.clear()
     plane_info0_reader = Reader(client.call(CMD_PLANE_EQUIP_INFO).payload)
     plane_info0 = read_plane_equip_info(plane_info0_reader)
@@ -8290,6 +8344,7 @@ def run(port: int, account: str) -> bool:
         CMD_PLANE_EQUIP_COMPOSE,
         struct.pack(">BQ", 0, PLANE_ITEM_A)).payload)
     comp0_status, comp0_pos = comp0_reader.u8(), comp0_reader.pos
+    comp0_pushes = list(client.pushes)
     wallet_plane_after = role_snapshot(client)
     bag_comp0 = dict(bag_items(client))
     # not enough copies (only one D) -> status 4; unknown id -> status 3.
@@ -8347,7 +8402,21 @@ def run(port: int, account: str) -> bool:
     poor_bag_after = dict(bag_items(plane_poor))
     plane_poor.close()
 
+    comp0_bag_pushes = [parse_bag_payload(p.payload)
+                        for p in comp0_pushes if p.cmd == 0x2984]
+    plan_comp0_bag = {item_id: count for _uid, item_id, count
+                      in (comp0_bag_pushes[0] if comp0_bag_pushes else [])}
     plane_checks = [
+        ("split_rows", len(plane_a_rows) == 5
+         and all(row[2] == 1 for row in plane_a_rows)
+         and len({row[0] for row in plane_a_rows}) == 5
+         and plane_a_rows[0][0] == PLANE_ITEM_A
+         and all(row[0] >= 0x100000000 for row in plane_a_rows[1:])
+         and bag_plane_before.get(PLANE_ITEM_A) == 5),
+        ("comp0_refresh", len(comp0_bag_pushes) == 1
+         and plan_comp0_bag.get(PLANE_ITEM_A, 0) == 0
+         and plan_comp0_bag.get(PLANE_TARGET_A, 0) == 1
+         and not any(p.cmd == 0x2976 for p in comp0_pushes)),
         ("info0_shape", plane_info0_shape and plane_info0_tail),
         ("eq1", eq1_status == PLANE_EQUIP_OK and eq1_pos
          and (eq1_plane, eq1_slot, eq1_uid) == (6, 1, PLANE_ITEM_A)),
@@ -8409,6 +8478,69 @@ def run(port: int, account: str) -> bool:
         f"{bag_comp1.get(PLANE_TARGET_C)}) "
         f"wallet={wallet_plane_before['coin']}->{wallet_plane_after['coin']}->"
         f"{wallet_comp1['coin']} poor={poor_comp}/{poor_wallet['coin']}")
+
+    # B4 tail 3: remaining PM_KarosManager report/chat/season/reborn commands.
+    # 0x39f6 -> 0x39fb is the non-adjacent chat pair; 0x39f7/0x39f9/0x39ed/
+    # 0x39ef/0x39fd/0x3a04 answer with their normal +1 frames.
+    sign_tail3 = Reader(client.call(CMD_KAROS_SIGN).payload).u8()
+    talk_before_r = Reader(client.call(CMD_KAROS_GET_TALK).payload)
+    talk_before = [read_karos_talk_row(talk_before_r)
+                   for _ in range(talk_before_r.u16())]
+    talk_before_eof = talk_before_r.pos == len(talk_before_r.data)
+
+    client.pushes.clear()
+    talk_text = b"tail3 hello"
+    # cs_carlos_talk uses SerBuffer::Write(buf, len), i.e. a u16 length prefix.
+    talk_reply_r = Reader(client.call(
+        CMD_KAROS_TALK, struct.pack(">H", len(talk_text)) + talk_text).payload)
+    talk_reply = read_karos_talk_row(talk_reply_r)
+    talk_reply_eof = talk_reply_r.pos == len(talk_reply_r.data)
+
+    talk_after_r = Reader(client.call(CMD_KAROS_GET_TALK).payload)
+    talk_after = [read_karos_talk_row(talk_after_r)
+                  for _ in range(talk_after_r.u16())]
+    talk_after_eof = talk_after_r.pos == len(talk_after_r.data)
+
+    now_tail3 = int(time.time())
+    season_r = Reader(client.call(CMD_KAROS_SEASON_INFO).payload)
+    season_status, season_end = season_r.u8(), season_r.u32()
+    season_eof = season_r.pos == len(season_r.data)
+
+    rank_r = Reader(client.call(CMD_KAROS_GET_RANK).payload)
+    report_rows = [read_karos_rank_dtl_row(rank_r) for _ in range(rank_r.u16())]
+    rank_eof = rank_r.pos == len(rank_r.data)
+    my_report = next((row for row in report_rows if row["role_id"] == role_id), None)
+
+    dtl_payload = client.call(
+        CMD_KAROS_ROLE_DTL, struct.pack(">II", role_id, 1)).payload
+    replay_payload = client.call(
+        CMD_KAROS_REPLAY, struct.pack(">Q", 12345)).payload
+    reborn_payload = client.call(CMD_KAROS_REBORN).payload
+
+    failures += not step(
+        "B4 tail 3 0x39f6/0x39f7/0x39f9/0x39ed/0x39ef/0x39fd/0x3a04: chat, "
+        "report rank, role detail, replay, reborn and season info",
+        sign_tail3 in (KAROS_SIGN_OK, KAROS_SIGN_ALREADY)
+        and talk_before_eof and talk_before_eof
+        and talk_reply == {"role_id": role_id, "name": account,
+                           "text": "tail3 hello", "ext": 0}
+        and talk_reply_eof
+        and talk_after_eof and len(talk_after) == len(talk_before) + 1
+        and talk_after[-1] == talk_reply
+        and season_status == 1 and season_eof
+        and now_tail3 < season_end <= now_tail3 + 370 * 86400
+        and rank_eof and report_rows and my_report is not None
+        and all(row["server"] == 1 for row in report_rows)
+        and my_report["name"] == account
+        and dtl_payload == b"\x00" * 8
+        and replay_payload == bytes([KAROS_REPLAY_UNAVAILABLE])
+        and reborn_payload == bytes([KAROS_REBORN_OK]),
+        f"sign={sign_tail3} before={talk_before}/{talk_before_eof} "
+        f"reply={talk_reply}/{talk_reply_eof} "
+        f"after={talk_after}/{talk_after_eof} season={season_status}/"
+        f"{season_end}/{season_eof} report={report_rows}/{rank_eof} "
+        f"dtl={dtl_payload!r} replay={replay_payload!r} "
+        f"reborn={reborn_payload!r}")
 
     # B6 概率公示面板 (0x5B69/0x5B6C/0x5B70). Read-only tables mirroring the
     # self-built gacha/box weights; probabilities are in 0.01% units (10000=100%).

@@ -194,6 +194,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             KAROS_WIN_NEED_RES, KAROS_PLANE_LEVEL,
                             CMD_KAROS_PLANE_UPLEVEL, CMD_KAROS_USE_PLANE_SKILL,
                             KAROS_UPLEVEL_OK, KAROS_UPLEVEL_NO_RES,
+                            KAROS_SKILL_OK, KAROS_SKILL_COOLDOWN,
                             KAROS_SKILL_ITEM_HIDE_LV1,
                             KAROS_UPGRADE_1_GOLD, KAROS_UPGRADE_1_DIAMOND,
                             KAROS_AIRCRAFT_ID_2, KAROS_AIRCRAFT_SPEED_2,
@@ -247,7 +248,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 42
+SCHEMA_VERSION = 43
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -397,14 +398,18 @@ def karos_rank_board(client: Client, season: int = KAROS_RANK_SEASON_NOW) -> dic
 def bag_items(client: Client) -> list[tuple[int, int]]:
     r = Reader(client.call(CMD_ITEM_BAG).payload)
     r.u16(); r.u16()
-    items = []
+    totals: dict[int, int] = {}
+    order: list[int] = []
     for _ in range(r.u16()):
         r.u64()
         item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
         r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
-        items.append((item_id, count))
-    return items
+        if item_id not in totals:
+            order.append(item_id)
+            totals[item_id] = 0
+        totals[item_id] += count
+    return [(item_id, totals[item_id]) for item_id in order]
 
 
 def read_collect_unit(r: Reader) -> tuple[int, int, int, int, int]:
@@ -5115,6 +5120,57 @@ def main() -> int:
             f"{bag_plane_p_kept.get(PLANE_TARGET_A)} "
             f"coin_kept={wallet_plane_p_kept['coin']}")
 
+        # phase 51d: 飞机技能冷却 (schema v43). 0x3a08 writes plane_skill_cd;
+        # a second request is refused with status 4, the stored unix second comes
+        # back from sc_carlos_self 0x39e5 after SIGKILL, and the cooldown still
+        # refuses the slot after reconnect.
+        client = login(args.port, account)
+        now_cd_p = int(time.time())
+        use_cd_p = Reader(client.call(
+            CMD_KAROS_USE_PLANE_SKILL,
+            struct.pack(">BII", 1, 0, 0)).payload)
+        use_cd_status = use_cd_p.u8()
+        use_cd_pos = use_cd_time = 0
+        if use_cd_status == KAROS_SKILL_OK:
+            use_cd_pos, use_cd_time = use_cd_p.u8(), use_cd_p.u32()
+        again_cd_p = Reader(client.call(
+            CMD_KAROS_USE_PLANE_SKILL,
+            struct.pack(">BII", 1, 0, 0)).payload).u8()
+        self_cd_p = Reader(client.call(CMD_KAROS_SELF).payload)
+        plane_cd_p, skills_cd_p = read_karos_self(self_cd_p)
+        client.close()
+        con = sqlite3.connect(args.db)
+        stored_cd = con.execute(
+            "SELECT skill_id, use_time FROM plane_skill_cd WHERE role_id = ? "
+            "ORDER BY skill_id", (b4_role_id,)).fetchall()
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        self_cd_kept_r = Reader(client.call(CMD_KAROS_SELF).payload)
+        plane_cd_kept, skills_cd_kept = read_karos_self(self_cd_kept_r)
+        again_cd_kept = Reader(client.call(
+            CMD_KAROS_USE_PLANE_SKILL,
+            struct.pack(">BII", 1, 0, 0)).payload).u8()
+        client.close()
+        failures += not step(
+            "B4 0x3a08 plane skill cooldown persists across SIGKILL (schema v43)",
+            use_cd_status == KAROS_SKILL_OK and use_cd_pos == 1
+            and now_cd_p < use_cd_time <= now_cd_p + 260
+            and again_cd_p == KAROS_SKILL_COOLDOWN
+            and self_cd_p.pos == len(self_cd_p.data)
+            and len(skills_cd_p) >= 1
+            and skills_cd_p[0]["use_time"] == use_cd_time
+            and stored_cd == [(skills_cd_p[0]["skill_id"], use_cd_time)]
+            and self_cd_kept_r.pos == len(self_cd_kept_r.data)
+            and len(skills_cd_kept) == len(skills_cd_p)
+            and skills_cd_kept[0]["skill_id"] == skills_cd_p[0]["skill_id"]
+            and skills_cd_kept[0]["use_time"] == use_cd_time
+            and again_cd_kept == KAROS_SKILL_COOLDOWN,
+            f"use={use_cd_status}/{use_cd_pos}/{use_cd_time} now={now_cd_p} "
+            f"again={again_cd_p} skills={skills_cd_p} stored={stored_cd} "
+            f"kept={skills_cd_kept} again_kept={again_cd_kept}")
+
         # phase 52: B5 等级上限 +300 的真实数值路径. Role::AddExp has to stop at
         # 300 for rank 0, resume leveling past 300 after 转生, and stop at the
         # client's 600-row exp table ceiling; every transition goes through a
@@ -5209,6 +5265,7 @@ def main() -> int:
         dst.execute("DROP TABLE role_flag")
         dst.execute("DROP TABLE karos_plane")
         dst.execute("DROP TABLE plane_equip")
+        dst.execute("DROP TABLE plane_skill_cd")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("PRAGMA user_version = 38")
@@ -5233,29 +5290,36 @@ def main() -> int:
             "SELECT COUNT(*) FROM karos_plane").fetchone()[0]
         plane_equip_rows38 = con.execute(
             "SELECT COUNT(*) FROM plane_equip").fetchone()[0]
+        plane_skill_cd_rows38 = con.execute(
+            "SELECT COUNT(*) FROM plane_skill_cd").fetchone()[0]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v42, creates role_flag/karos_plane/plane_equip "
+            "a v38 database migrates to v43, creates "
+            "role_flag/karos_plane/plane_equip/plane_skill_cd "
             "and adds karos plane_level/special_display_type",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
             and "plane_equip" in tables38
+            and "plane_skill_cd" in tables38
             and "plane_level" in karos_columns38
             and "special_display_type" in karos_columns38
             and all(level == 1 for level in karos_planes38)
             and all(special == 0 for special in karos_specials38)
             and karos_plane_rows38 == 0
             and plane_equip_rows38 == 0
+            and plane_skill_cd_rows38 == 0
             and migrated_pkq == (2, 0) and migrated_main == (7, 0),
             f"version={version38} has_role_flag={'role_flag' in tables38} "
             f"has_plane_table={'karos_plane' in tables38} "
             f"has_plane_equip={'plane_equip' in tables38} "
+            f"has_plane_skill_cd={'plane_skill_cd' in tables38} "
             f"plane_col={'plane_level' in karos_columns38} "
             f"special_col={'special_display_type' in karos_columns38} "
             f"planes={karos_planes38} specials={karos_specials38} "
             f"plane_rows={karos_plane_rows38} equip_rows={plane_equip_rows38} "
+            f"skill_cd_rows={plane_skill_cd_rows38} "
             f"pkq={migrated_pkq} main={migrated_main}")
 
     finally:

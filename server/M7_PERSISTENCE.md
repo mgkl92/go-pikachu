@@ -42,10 +42,17 @@
 | `karos` (v34, **v40**, **v41**) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until, **plane_level**（镜像 `xml/item/megaaircraft` 模板 id，默认 1）, **special_display_type**（选中的展示飞机模板 id，默认 0） | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 / 0x39d3 升级飞机（扣 `updateneed` 后推进 `plane_level`）/ 0x3a06 选展示飞机 / 0x3a31 解锁 `karos_plane` + `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 / 51 / 51b |
 | `karos_plane` (v41) | role_id, plane_id, valid_time（`-1` 永久 / unix 秒到期） | 0x3a31 解锁限时/永久飞机；`PushKarosPlaneState` 清理过期行并推 `0x3a33` | 阶段 51b |
 | `plane_equip` (v42) | role_id, plane_id, slot (1..4), item_id (Type-105 道具 id)；PK (role_id, plane_id, slot) | 0x5b05 装备/移动（同槽幂等、先清同道具其他槽）、0x5b07 卸下、0x5b0b 信息帧（清理失效行）修改后 `SaveRole`；仅模板 6..55（有 `plane_equip_sign` 行）可装 | 阶段 51c |
+| `plane_skill_cd` (v43) | role_id, skill_id, use_time（unix 秒冷却截止）；PK (role_id, skill_id) | 0x3a08 成功写 `KarosState::plane_skill_cd[skill_id]` + `SaveRole`；`KarosSkillRows` 清理过期行并置 `karos_dirty`，`PushKarosSelf`/`OnKarosSelf` 落库；按 skill id 键，重连/解锁顺序变化不串冷却 | 阶段 51d |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51c，209 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d，210 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
+
+Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
+`count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
+item_id<<16 | i`，上限 500 行），`ResolvePlaneItemUid` 在装备/合成时还原 itemID；
+`PushItems`/`PushItemCounts` 遇 Type-105 降级为 `0x2984` 全量刷新，合成成功
+`pre_push` 一次全量刷新、不再发 `0x2976`。
 
 ## 差距（按优先级）
 
@@ -174,8 +181,19 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 - 断言只认“重启后仍成立”的事实，不认内存状态。
 - 不再用“删库重来”当迁移方案。
 
-## 迁移记录（最近，2026-12-19）
+## 迁移记录（最近，2026-12-20）
 
+- **schema v43**：新增 `plane_skill_cd(role_id, skill_id, use_time, PRIMARY KEY(role_id,
+  skill_id))`（v42→v43 `CREATE TABLE IF NOT EXISTS`；`LoadKaros`/`SaveKaros` 读写，
+  `SaveKaros` 先按 role 清空再插入）。`KarosState` 新增 `std::map<uint16_t,uint32_t>
+  plane_skill_cd`（按 skill id 键，避免 Type-105 解锁顺序变化串冷却）；`KarosSkillRows`
+  读取时清理 `use_time <= now` 的过期项并置 `karos_dirty`，`PushKarosSelf`/`OnKarosSelf`
+  与 `OnKarosUsePlaneSkill` 成功后 `SaveRole`。`persistence_check.py` `SCHEMA_VERSION = 43`，
+  phase 51d 断言：0x3a08 使用技能 status 0/pos 1/useTime 落在 now..now+260、再次请求 status 4、
+  `0x39e5` 技能行带 use_time、DB `plane_skill_cd == [(skill_id, use_time)]` → SIGKILL 重启后
+  `0x39e4`/`0x39e5` 仍返回同一 use_time 且再次请求 status 4；v38→v43 迁移断言检查
+  `role_flag`/`karos_plane`/`plane_equip`/`plane_skill_cd` 表、`karos.plane_level` /
+  `special_display_type` 列默认值与 0 行。
 - **schema v42**：新增 `plane_equip(role_id, plane_id, slot, item_id, PRIMARY KEY(role_id,
   plane_id, slot))`（v41→v42 `CREATE TABLE IF NOT EXISTS`；`LoadKaros`/`SaveKaros`
   读写）。`persistence_check.py` `SCHEMA_VERSION = 42`，phase 51c 断言：0x5b05 把 23201

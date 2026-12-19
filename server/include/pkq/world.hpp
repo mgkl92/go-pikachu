@@ -858,6 +858,12 @@ inline constexpr uint16_t kScPlaneEquipComposeBatch = 0x5B0E;
 inline constexpr uint16_t kPlaneEquipItemType = 105;
 inline constexpr uint8_t kPlaneEquipSlots = 4;
 inline constexpr uint8_t kPlaneEquipSlotPresent = 1;
+// Deterministic synthetic bag uid for Type-105 copies after the first: row 0
+// keeps the legacy uid == item id; row i>=1 is 0x1_0000_0000 | (item_id << 16) | i.
+// The client stores each row in its own ItemData, which is what lets the plane
+// equip panel count copies by array length instead of the stack number.
+inline constexpr uint64_t kPlaneCopyUidBase = 0x100000000ULL;
+inline constexpr uint32_t kPlaneCopyMaxRows = 500;
 inline constexpr uint8_t kPlaneEquipOk = 0;
 inline constexpr uint8_t kPlaneEquipRejected = 1;
 inline constexpr uint8_t kPlaneEquipComposeNoGold = 2;
@@ -1028,6 +1034,41 @@ inline constexpr uint8_t kKarosRankSeasonNow = 1;
 inline constexpr uint8_t kKarosRankSeasonLast = 2;
 inline constexpr uint8_t kKarosRankStatusOk = 1;
 inline constexpr uint32_t kKarosRankServerId = 1;
+// B4 尾巴 3: the remaining PM_KarosManager report/chat/season/reborn commands.
+// All are request+1 except cs_carlos_talk 0x39f6 -> sc_carlos_talk 0x39fb:
+//   0x39ed cs_carlos_role_dtl {u32 roleID, u32 serverID} -> 0x39ee
+//       {u16 n + n x PM_Carlos_Fairy (17B),
+//        u16 n + n x PM_Carlos_Replay_Dtl (u8 win, u64 uid, string attack,
+//                                          string defend),
+//        u16 value, u16 n + n x u16}. Empty rows are valid; the layer opens
+//       PM_LayerKarosPlayerReport with the arrays.
+//   0x39ef cs_carlos_replay {u64 replayUID} -> 0x39f0 u8 status (2 = toast
+//       30000041; any other status continues with u16 + fight block).
+//   0x39f6 cs_carlos_talk {raw string bytes, no length prefix} -> 0x39fb
+//       one PM_Carlos_Talk row: u32 roleID, string name, string text, u8 ext.
+//   0x39f7 cs_carlos_get_talk (empty) -> 0x39f8 u16 n + n x PM_Carlos_Talk.
+//   0x39f9 cs_carlos_get_rank (empty) -> 0x39fa u16 n + n x PM_Carlos_Rank_Dtl
+//       (u32 roleID, u32 serverID, u16 level, u16 get, u16 score, u16 kill,
+//        string name, u8 type). The manager handler ignores the payload.
+//   0x39fd cs_carlos_reborn (empty) -> 0x39fe u8 status (1 clears rebornSec).
+//   0x3a04 cs_carlos_season_info (empty) -> 0x3a05 u8 status==1 + u32 endTime.
+inline constexpr uint16_t kCmdKarosRoleDtl = 0x39ED;
+inline constexpr uint16_t kScKarosRoleDtl = 0x39EE;
+inline constexpr uint16_t kCmdKarosReplay = 0x39EF;
+inline constexpr uint16_t kScKarosReplay = 0x39F0;
+inline constexpr uint16_t kCmdKarosTalk = 0x39F6;
+inline constexpr uint16_t kScKarosTalk = 0x39FB;
+inline constexpr uint16_t kCmdKarosGetTalk = 0x39F7;
+inline constexpr uint16_t kScKarosGetTalk = 0x39F8;
+inline constexpr uint16_t kCmdKarosGetRank = 0x39F9;
+inline constexpr uint16_t kScKarosGetRank = 0x39FA;
+inline constexpr uint16_t kCmdKarosReborn = 0x39FD;
+inline constexpr uint16_t kScKarosReborn = 0x39FE;
+inline constexpr uint16_t kCmdKarosSeasonInfo = 0x3A04;
+inline constexpr uint16_t kScKarosSeasonInfo = 0x3A05;
+inline constexpr uint8_t kKarosRebornOk = 1;
+inline constexpr uint8_t kKarosRebornRejected = 0;
+inline constexpr uint8_t kKarosReplayUnavailable = 2;
 // 采集: standing on a mine fills its aGas at this rate (resource units per
 // second), and `kKarosWinNeedRes` is the HUD's denominator, so one held mine
 // fills the bar in `kKarosWinNeedRes / kKarosGasPerSecond` seconds.
@@ -1047,10 +1088,8 @@ struct KarosPlaneState {
   uint8_t at_mine = 0;      // mine we stand on, 0 = none
   uint32_t arrive_at = 0;   // unix seconds; 0 = no flight in progress
   uint32_t arrived_at = 0;  // unix seconds we landed, drives aGas
-  // Skill slot (1..4) -> unix second the skill is next usable (0 = ready).
-  // Session state: a reconnect may clear cooldowns, while skill ownership is
-  // derived from the role's Type-105 unlock items.
-  std::array<uint32_t, kKarosMaxSkillSlots + 1> skill_use_time{};
+  // Skill cooldowns live in Role::KarosState::plane_skill_cd (schema v43), keyed
+  // by unlocked skill id, so reconnecting keeps the countdown.
 };
 // sc_carlos_sign status. 0 is 报名成功 (text 20000429 + setIsSign(1)); 5/6/7 are
 // 20000420/20000421/20000422, the only other three with real text. The reply also
@@ -1810,6 +1849,9 @@ inline constexpr uint8_t kBossBoxLocked = 6;
 inline constexpr uint8_t kBossRewardOk = 1;
 inline constexpr uint8_t kBossRewardRefused = 2;
 inline constexpr uint16_t kCmdItemBag = 0x2969;
+// Server-initiated full bag refresh that mirrors cs_item_bag's reply payload
+// (TK_SceneLoading::initData also waits for this during loading).
+inline constexpr uint16_t kScItemBag = 0x2984;
 // sc_item_new (0x2975) is the *incremental* item frame: ItemManager::onServerMsgRecv
 // @0x1db01c0 dispatches 0x2975 (the only command id in the `0x2974 < cmd < 0x2976`
 // branch) to sc_item_new @0x1daa6f8 after setting ItemManager+0x58 = 1, which is
@@ -2265,6 +2307,13 @@ class World {
   void OnKarosMove(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosMoveStop(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnKarosMineDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosTalk(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosGetTalk(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosGetRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosReborn(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnKarosSeasonInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   // Lands the plane when its flight is due. Both cs_carlos_mine_detail (the client's
   // own arrival signal) and cs_carlos_ownMine (the 抢夺 panel's poll) call it, and it
   // is idempotent: `at_mine` is only set once per flight.
@@ -2419,6 +2468,15 @@ class World {
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out);
+  // True for xml/item Type 105 (飞机装配/技能道具). Every copy is announced as
+  // its own 1-count row with a deterministic uid (see PlaneCopyUid) so the
+  // client's PM_LayerPlaneEquipList counts idle copies by array length instead
+  // of the stack's number field.
+  [[nodiscard]] bool IsPlaneSplitItem(uint32_t item_id) const;
+  // Full 0x2984 sc_item_bag refresh (the same payload as cs_item_bag's reply).
+  // Used instead of per-uid 0x2975/0x2976 when a Type-105 stack changed, because
+  // those frames cannot split one uid into N rows without duplicating records.
+  void PushBagRefresh(SessionState* session, bool pre_push);
   // Announces a credited reward to an already-open bag panel without the bag
   // wipe: 0x2975 sc_item_new for the ids in `new_items` (stacks the client does
   // not have yet) and 0x2976 sc_item_update for the rest (see kScItemNew).
@@ -2487,6 +2545,15 @@ class World {
   std::array<std::deque<TalkMessage>, 3> talk_ring_;
   std::array<std::deque<TalkMessage>, 3> talk_outbox_;
   uint8_t talk_dirty_mask_ = 0;  // bit(channel)
+  // 飞机战场聊天 (0x39f6/0x39f7). In-memory ring only, like the world chat:
+  // PM_Carlos_Talk rows are u32 roleID + string name + string text + u8 ext.
+  struct KarosChatLine {
+    uint32_t role_id = 0;
+    std::string name;
+    std::string text;
+    uint8_t ext = 0;
+  };
+  std::deque<KarosChatLine> karos_chat_;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
   // World-boss leaderboard. The name is captured when the role fights because
   // an idle role is no longer in roles_, and 0x307D has to name every row.

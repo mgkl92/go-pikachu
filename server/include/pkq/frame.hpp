@@ -92,6 +92,16 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // the two sides of the manager's signed-char wire cannot drift.
     case 0x3A06: return 0x3A07;  // cs_carlos_plane_select -> sc_carlos_plane_select
     case 0x3A31: return 0x3A32;  // cs_carlos_plane_change_plane -> sc_carlos_plane_change_plane
+    // 飞机战场剩余报告/聊天/复活命令 (B4 tail 3): chat 0x39f6 is answered by
+    // 0x39fb (not +1); the rest keep the normal +1 pair, spelled out so the
+    // manager's signed-char dispatch and ResponseCommandFor cannot drift.
+    case 0x39ED: return 0x39EE;  // cs_carlos_role_dtl -> sc_carlos_role_dtl
+    case 0x39EF: return 0x39F0;  // cs_carlos_replay -> sc_carlos_replay
+    case 0x39F6: return 0x39FB;  // cs_carlos_talk -> sc_carlos_talk
+    case 0x39F7: return 0x39F8;  // cs_carlos_get_talk -> sc_carlos_get_talk
+    case 0x39F9: return 0x39FA;  // cs_carlos_get_rank -> sc_carlos_get_rank
+    case 0x39FD: return 0x39FE;  // cs_carlos_reborn -> sc_carlos_reborn
+    case 0x3A04: return 0x3A05;  // cs_carlos_season_info -> sc_carlos_season_info
     // 飞机装配 (PM_PlaneEquipManager): every request answers with +1.
     case 0x5B05: return 0x5B06;  // cs_plane_equip -> sc_plane_equip
     case 0x5B07: return 0x5B08;  // cs_plane_down_equip -> sc_plane_down_equip

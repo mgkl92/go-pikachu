@@ -10,7 +10,41 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-19）**：**ARM64 清单 B4 尾 2 飞机装配/改装已实现并通过 arm64 原 UI 验收（schema v42）**：
+**最新（2026-12-20）**：**ARM64 清单 B4 尾 3 技能冷却持久化 / 战场剩余命令 / Type-105 拆行已实现并通过 arm64 原 UI 验收（schema v43）**：
+- 技能冷却：`KarosState::plane_skill_cd` 按 `skill_id` 存 unix 秒截止，schema **v42→v43**
+  新增 `plane_skill_cd(role_id, skill_id, use_time)`；`KarosSkillRows` 清理过期项并标 dirty，
+  `OnKarosUsePlaneSkill` 成功后 `SaveRole`，`PushKarosSelf`/`OnKarosSelf` 读写真实冷却；
+  `persistence_check` phase 51d 断言 SIGKILL 重启后 `0x39e5` 仍带 use_time 且再次请求 status 4；
+  真机停服重启后读回冷却、冷却期内客户端不发 `0x3a08`，到期后再点 `(994,1786)` 发
+  `status=0 useTime=1797698010`。
+- B4 尾巴 3 七命令：`0x39ed/0x39ee`（4×u16 0）、`0x39ef/0x39f0`（status 2）、
+  `0x39f6/0x39fb`（聊天；请求是 `SerBuffer::Write` 的 u16 长度前缀；内存 ring 50 行、
+  回显+广播；`ResponseCommandFor` 显式映射）、`0x39f7/0x39f8`、`0x39f9/0x39fa`（前 20 +
+  自己）、`0x39fd/0x39fe`（报名 1/否则 0）、`0x3a04/0x3a05`（本季末）；`--self-test` 7 条；
+  `vertical_slice` 新增 B4 tail 3 断言段。
+- Type-105 拆行：`WriteItemBag` 对 Type-105 按份输出 1-count 行（uid 0 号==item_id，其余
+  `0x100000000|item_id<<16|i`，上限 500 行），`ResolvePlaneItemUid` 还原 itemID；
+  `PushItems`/`PushItemCounts` 遇 Type-105 降级为 `PushBagRefresh`（`0x2984` 全量刷新）；
+  合成成功 `pre_push` 一帧 `0x2984`、不再发 `0x2976`。原 `PM_LayerPlaneEquipList` 面板
+  `闲置数量:5 / 最大消耗:500.00千`，批量合成 `(962,2149)` 发 `0x5b0d in=9B -> out=1B`
+  （`mode=1 groups=1 cost=500000 status=0`）、单帧 `0x2984 out=1754B`，DB `23302=1`。
+- 断言基线：build / `--self-test` / ctest 1/1 / `vertical_slice` **311 ×2**（两个 fresh DB）/
+  `persistence_check` **210**。arm64 原 UI 验收（无 Frida 伪造/删节点）：卡洛斯签到
+  `(354,362)` → 进战场 `(540,1950)` → 聊天 `(1045,1899)` → 输入框 `(440,2093)` 输入
+  `tail3hi` → `keyevent 66` 提交 → 发送 `(931,2093)`：`karos talk role=1 len=7 rows=1`、
+  `0x39f6 in=9B -> out=24B`，行显示 `vsh11106：*ai*3hi`；战绩 `(295,352)` →
+  `0x39f9 out=29B`，表格 `vsh11106 [1区-1] 40 0 0 1143`；飞机 `(202,1331)`→查看
+  `(88,1330)` → `0x39ed in=8B -> out=8B` 打开 `PM_LayerKarosPlayerReport`。`0x39ef` 仅
+  `TK_SceneGame::rePlay` 调用、`0x39fd` 按钮在 `rebornSec=0` 常活隐藏，协议断言覆盖并记明。
+  截图 `artifacts/b4tail3_*_20261219.png`（拆行/批量）与 `b4tail3_*_20261220.png`（签到/
+  聊天/战绩/载具详情），坐标入 `tools/coords.json`。验收后停 12381 清 WAL 并从
+  `/tmp/pkq_b4tail3_before.db` 恢复，重启迁移 v41→v43；终态 role1 `level=1/exp=0/role_rank=1/
+  gold=48236974/diamond=12780/energy=180`、`karos.plane_level=2/special_display_type=0`、
+  `plane_equip`/`plane_skill_cd` 0 行、Type-105 仅 23101/23102/23106 各 1；12381 当前 pid 21707，
+  `build/libgame_fix28.so` md5 未变 `91bfbc53519fe128f5caaf21659719cc`。
+下一步：B4 尾 3 已完成；仅 `airport_nature` 表数值全 0 未参与属性计算（不阻塞）。
+
+**上一轮（2026-12-19）**：**ARM64 清单 B4 尾 2 飞机装配/改装已实现并通过 arm64 原 UI 验收（schema v42）**：
 `0x5B05 cs_plane_equip → 0x5B06`（请求 `{u16 planeID,u16 slot,u64 itemUID,u16 oldPlaneID}`，
 成功 `u8 0 + u16 planeID + u16 slot + u64 itemUID` 13B）、`0x5B07 cs_plane_down_equip →
 0x5B08 {u8 status}`（+ 成功 13B）、`0x5B0B cs_plane_equip_info → 0x5B0C`（`u16 n +
@@ -780,15 +814,14 @@ PreReadString          0x1129074
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，
-B1–B6、B4 尾（`0x3a06/0x3a31/0x3a33`）、B4 尾 2（`0x5b05/0x5b07/0x5b0b/0x5b0d`）与
-C1 已完成，B 区仅余 B7（以后每个新玩法按需走协议断言 + 真机验收）；B 档清单已收口，
-无待办切片。开工先看清单，纯服务端数值调整不占真机。
-**C1 批 6 收尾全量回归已完成**（2026-12-19：冷启动逐屏回归 + 录屏 + `tools/deploy.sh` +
-坐标补齐 + 战斗/重启持久化，详见 §1）；**B4 尾 2 飞机装配/改装也已完成并完成 arm64
-原 UI 验收**（2026-12-19，schema v42：`0x5b05/0x5b07/0x5b0b/0x5b0d` + `plane_equip` 表，
-详见 §1），后续新功能继续按 B7 规则（协议断言 + 一次 arm64 原 UI 验收）推进；剩余仅
-`airport_nature` 表数值全 0 未参与计算（不阻塞）与原 UI 批量合成按钮因 MVP 堆叠模型
-不发包（mode 1 协议断言覆盖）。
+B1–B6、B4 尾（`0x3a06/0x3a31/0x3a33`）、B4 尾 2（`0x5b05/0x5b07/0x5b0b/0x5b0d`）、
+B4 尾 3（技能冷却持久化 + `0x39ed/0x39ef/0x39f6/0x39f7/0x39f9/0x39fd/0x3a04` +
+Type-105 拆行）与 C1 已完成，B 区仅余 B7（以后每个新玩法按需走协议断言 + 真机验收）；
+B 档清单已收口，无待办切片。开工先看清单，纯服务端数值调整不占真机。
+**B4 尾 3 已完成并完成 arm64 原 UI 验收**（2026-12-20，schema v43：`plane_skill_cd` 表 +
+七命令 + Type-105 按份拆行/`0x2984` 全量刷新，详见 §1）；后续新功能继续按 B7 规则
+（协议断言 + 一次 arm64 原 UI 验收）推进；剩余仅 `airport_nature` 表数值全 0 未参与
+计算（不阻塞）。
 
 **2026-12-19 C1 批 6 收尾全量回归已完成**：B 区收口审计通过（B7 仅规则项、B4 相邻命令
 不阻塞、`stub_report` 155 个冷启动桩最高 4 次且均为被动信息帧）；服务重启+冷启动
@@ -1900,7 +1933,31 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-19 B4 尾 2 飞机装配/改装，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-20 B4 尾 3 技能冷却/战场命令/Type-105 拆行，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/domain.hpp` `KarosState::plane_skill_cd`；`include/pkq/world.hpp`
+删 `KarosPlaneState::skill_use_time`、加 `kScItemBag`/`kPlaneCopyUidBase`/`IsPlaneSplitItem`
+守卫与 Karos 尾 7 命令常量/声明；`src/world.cpp` 实现 `KarosSkillRows` 读/清理冷却、
+`PlaneCopyUid`/`ResolvePlaneItemUid`/`WriteItemBag` 按份拆行、`PushBagRefresh`、
+`PushItems`/`PushItemCounts` 降级、`OnKarosRoleDtl/Replay/Talk/GetTalk/GetRank/Reborn/
+SeasonInfo`、`KarosSeasonEndUnix`；`src/repository.cpp` schema **v43**（`plane_skill_cd`
+表，v42→v43 迁移 + Load/Save）；`include/pkq/frame.hpp` + `src/main.cpp --self-test` 7 条
+映射；`tools/vertical_slice.py` B4 tail 3 + `split_rows`/`comp0_refresh`；
+`tools/persistence_check.py` `SCHEMA_VERSION=43` + phase 51d + v38→v43 迁移；文档
+`ARM64_CHECKLIST.md` / `M24_GUILD_PLANE.md` §16 / `M7_PERSISTENCE.md` / `PLAN_B.md` /
+`HANDOFF_NEXT.md` / `NEXT_STEP.md` / `tools/coords.json`；截图 `artifacts/b4tail3_*`。
+schema **v43**（`data/pkq.db` 已从 `/tmp/pkq_b4tail3_before.db` 恢复并迁移；终态 role1
+`level=1/exp=0/role_rank=1/gold=48236974/diamond=12780/energy=180`、`karos.plane_level=2/
+special_display_type=0`、`plane_equip`/`plane_skill_cd` 0 行、Type-105 仅 23101/23102/23106
+各 1）；12381 运行当前 build（pid 21707，日志 `/tmp/pkq_srv.log`）；基线复跑 build /
+`--self-test` / ctest 1/1 / `vertical_slice` **311 ×2** / `persistence_check` **210** 全绿；
+`build/libgame_fix28.so` 未动（md5 `91bfbc53519fe128f5caaf21659719cc`）。
+真机日志关键行：`[world] plane compose role=1 mode=1 item=23202 groups=1 cost=500000
+status=0`、`pre-push cmd=0x2984 out=1754B`、`karos talk role=1 len=7 rows=1`、
+`cmd=0x39f6 in=9B -> out=24B`、`karos get rank role=1 rows=1`、`cmd=0x39f9 in=0B ->
+out=29B`、`karos role dtl role=1 target=1 server=1`、`cmd=0x39ed in=8B -> out=8B`、
+`karos use plane skill role=1 pos=1 args=0/0 status=0 useTime=1797698010`。
+
+**上一轮（2026-12-19 B4 尾 2 飞机装配/改装，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 新增 `AirportNatureProto` /
 `PlaneEquipSignProto` / `PlaneEquipCombineProto`、`ItemProto::sub_star` 与三表解析
 （55/50/24 行）；`include/pkq/domain.hpp` 新增 `KarosState::plane_equip`；

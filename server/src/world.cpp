@@ -1660,6 +1660,13 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdKarosMoveStop: OnKarosMoveStop(session, in, out); break;
     case kCmdKarosMineDetail: OnKarosMineDetail(session, in, out); break;
     case kCmdKarosRankList: OnKarosRankList(session, in, out); break;
+    case kCmdKarosRoleDtl: OnKarosRoleDtl(session, in, out); break;
+    case kCmdKarosReplay: OnKarosReplay(session, in, out); break;
+    case kCmdKarosTalk: OnKarosTalk(session, in, out); break;
+    case kCmdKarosGetTalk: OnKarosGetTalk(session, in, out); break;
+    case kCmdKarosGetRank: OnKarosGetRank(session, in, out); break;
+    case kCmdKarosReborn: OnKarosReborn(session, in, out); break;
+    case kCmdKarosSeasonInfo: OnKarosSeasonInfo(session, in, out); break;
     case kCmdMailUnreadNum: OnMailUnreadNum(session, in, out); break;
     case kCmdMailInfo: OnMailInfo(session, in, out); break;
     case kCmdMailDrawReward: OnMailDrawReward(session, in, out); break;
@@ -1909,6 +1916,24 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   out->WriteU16(0);                                   // 16 destiny rows (none)
 }
 
+namespace {
+
+uint64_t PlaneCopyUid(uint32_t item_id, uint32_t index) {
+  if (index == 0) return static_cast<uint64_t>(item_id);
+  return kPlaneCopyUidBase | (static_cast<uint64_t>(item_id) << 16) |
+         static_cast<uint64_t>(index & 0xFFFFU);
+}
+
+uint32_t ResolvePlaneItemUid(uint64_t uid) {
+  if (uid >= kPlaneCopyUidBase) {
+    return static_cast<uint32_t>((uid >> 16) & 0xFFFFU);
+  }
+  if (uid <= 0xFFFFFFFFULL) return static_cast<uint32_t>(uid);
+  return 0;
+}
+
+}  // namespace
+
 void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out) {
   // ItemData::ReadFromItemSteam(buf, b=1) @0x1c91aa8 - sc_item_new reads the u64
   // uid itself, so the record starts at itemID and takes exactly 38 bytes:
@@ -1937,18 +1962,56 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out
   out->WriteU64(0);                                     // 15 0x70
 }
 
+bool World::IsPlaneSplitItem(uint32_t item_id) const {
+  const ItemProto* proto = catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+  return proto != nullptr && proto->type == kPlaneEquipItemType;
+}
+
 void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
   // ItemManager::sc_item_bag @0x1cb0094 reads u16 a, u16 b, returns early when
   // a < b and replaces the whole bag when b == 1 (it then calls sc_item_new,
   // which reads the u16 count and one WriteItemRecord per item).
-  const auto count = static_cast<uint16_t>(items.size());
+  //
+  // Type-105 items are the plane equip/skill materials. PM_LayerPlaneEquipList::
+  // onResetWnd counts idle/max copies from the bag CCArray rows that share an
+  // item id, and ItemData::getUsed() looks at the row's planeID (+0x50). A single
+  // row with number=5 therefore showed "闲置数量:1" and "最大消耗:0" and left the
+  // batch compose button disabled. Emit one 1-count row per copy (deterministic
+  // synthetic uids after row 0) so the panel's counts match the stack count.
+  struct BagRow {
+    uint64_t uid = 0;
+    ItemStack stack;
+  };
+  std::vector<BagRow> rows;
+  for (const ItemStack& stack : items) {
+    if (stack.count == 0) continue;
+    if (IsPlaneSplitItem(stack.item_id)) {
+      const uint32_t copies = std::min(stack.count, kPlaneCopyMaxRows);
+      for (uint32_t i = 0; i < copies; ++i) {
+        rows.push_back(BagRow{PlaneCopyUid(stack.item_id, i),
+                              ItemStack{stack.item_id, 1}});
+      }
+    } else {
+      rows.push_back(BagRow{static_cast<uint64_t>(stack.item_id), stack});
+    }
+  }
+  const auto count = static_cast<uint16_t>(rows.size());
   out->WriteU16(static_cast<uint16_t>(count + 1));  // a: total, must be >= b
   out->WriteU16(1);                                 // b: 1 = full refresh
   out->WriteU16(count);
-  for (const ItemStack& stack : items) {
-    out->WriteU64(static_cast<uint64_t>(stack.item_id));  // uid (MVP: id as uid)
-    WriteItemRecord(static_cast<uint64_t>(stack.item_id), stack, out);
+  for (const BagRow& row : rows) {
+    out->WriteU64(row.uid);
+    WriteItemRecord(row.uid, row.stack, out);
   }
+}
+
+void World::PushBagRefresh(SessionState* session, bool pre_push) {
+  if (session == nullptr) return;
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  SerBuffer bag;
+  WriteItemBag(role->items, &bag);
+  QueueStatePush(session->id, kScItemBag, bag.raw(), pre_push);
 }
 
 void World::PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
@@ -1962,6 +2025,13 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
   for (const RewardEntry* entry : items) {
     if (entry == nullptr) continue;
     if (role->FindItem(entry->value) == nullptr) continue;
+    if (IsPlaneSplitItem(entry->value)) {
+      // A Type-105 stack is announced row-by-row; 0x2975/0x2976 carry only one
+      // uid/count, so a full 0x2984 refresh is the only frame that can rebuild
+      // the copy rows without duplicating an existing uid.
+      PushBagRefresh(session, pre_push);
+      return;
+    }
     const bool is_new = std::find(new_items.begin(), new_items.end(), entry->value) !=
                         new_items.end();
     std::vector<uint32_t>& bucket = is_new ? created : grown;
@@ -2005,6 +2075,14 @@ void World::PushItemCounts(SessionState* session, const std::vector<uint32_t>& i
   // the entry from the bag array and the uid map outright.
   Role* role = RoleOf(session);
   if (session == nullptr || role == nullptr || item_ids.empty()) return;
+  for (uint32_t item_id : item_ids) {
+    if (IsPlaneSplitItem(item_id)) {
+      // Same reason as PushItems: a Type-105 count change (or deletion) has to
+      // rebuild the copy rows, which only the full 0x2984 refresh can do.
+      PushBagRefresh(session, pre_push);
+      return;
+    }
+  }
   std::vector<std::pair<uint32_t, uint32_t>> rows;
   std::vector<uint32_t> removed;
   for (uint32_t item_id : item_ids) {
@@ -3459,9 +3537,7 @@ void World::OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // TK_SceneLoading::initData also registers 0x2984 (ItemManager::sc_item_bag)
   // and its loading index only advances on that command, so the same bag has to
   // follow as a separate server-initiated frame.
-  SerBuffer bag;
-  WriteItemBag(role->items, &bag);
-  QueuePush(session->id, 0x2984, bag.raw());
+  PushBagRefresh(session, /*pre_push=*/false);
 
   // sc_item_equip (0x296D) is the only frame that carries ItemData+0x48, the
   // equipment position the formation screen looks up. It must arrive after the
@@ -10109,8 +10185,7 @@ void World::OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)has_old_plane;
   Role* role = RoleOf(session);
   uint8_t status = kPlaneEquipRejected;
-  uint32_t item_id =
-      item_uid != 0 && item_uid <= 0xFFFFFFFFULL ? static_cast<uint32_t>(item_uid) : 0;
+  uint32_t item_id = ResolvePlaneItemUid(item_uid);
   bool changed = false;
   if (parsed && role != nullptr && slot >= 1 && slot <= kPlaneEquipSlots &&
       catalog_->FindMegaAircraft(plane_id) != nullptr &&
@@ -10197,8 +10272,7 @@ void World::OnPlaneEquipComposeBatch(SessionState* session, SerBuffer* in,
   uint64_t item_uid = 0;
   const bool parsed = in->ReadU8(&mode) && in->ReadU64(&item_uid);
   Role* role = RoleOf(session);
-  uint32_t item_id =
-      item_uid != 0 && item_uid <= 0xFFFFFFFFULL ? static_cast<uint32_t>(item_uid) : 0;
+  uint32_t item_id = ResolvePlaneItemUid(item_uid);
   uint8_t status = kPlaneEquipComposeInvalid;
   uint32_t total_cost = 0;
   uint32_t total_groups = 0;
@@ -10299,8 +10373,13 @@ void World::OnPlaneEquipComposeBatch(SessionState* session, SerBuffer* in,
     const GrantedRewards granted = GrantRewards(role, rewards);
     repository_->SaveRole(*role);
     PushCurrency(session, true);
-    PushItemCounts(session, consumed_ids, true);
-    PushItems(session, granted.items, granted.new_items, true);
+    // Both the consumed source stacks and the produced Type-105 rows change;
+    // 0x2976 can only overwrite one count and 0x297b only delete one uid, so
+    // rebuild the whole bag before the reply (the panel's 0x5b0e handler reads
+    // ItemManager arrays immediately on status 0).
+    (void)consumed_ids;
+    (void)granted;
+    PushBagRefresh(session, /*pre_push=*/true);
   }
 
   out->WriteU8(status);
@@ -10597,8 +10676,8 @@ struct KarosSkillRow {
   uint16_t cd = 0;
 };
 
-std::vector<KarosSkillRow> KarosSkillRows(const Catalog& catalog, const Role& role,
-                                          KarosPlaneState& plane, uint32_t now) {
+std::vector<KarosSkillRow> KarosSkillRows(const Catalog& catalog, Role& role,
+                                          uint32_t now) {
   std::array<uint8_t, 16> best_level{};
   for (const ItemStack& item : role.items) {
     if (item.count == 0 || item.item_id < kKarosSkillItemMin ||
@@ -10612,6 +10691,7 @@ std::vector<KarosSkillRow> KarosSkillRows(const Catalog& catalog, const Role& ro
       best_level[family] = static_cast<uint8_t>(level);
     }
   }
+  auto& cooldowns = role.karos.plane_skill_cd;
   std::vector<KarosSkillRow> rows;
   for (uint32_t family = 1; family <= 15; ++family) {
     if (best_level[family] == 0) continue;
@@ -10621,11 +10701,17 @@ std::vector<KarosSkillRow> KarosSkillRows(const Catalog& catalog, const Role& ro
     if (skill == nullptr) continue;
     if (rows.size() >= kKarosMaxSkillSlots) break;
     const uint8_t pos = static_cast<uint8_t>(rows.size() + 1);
-    if (plane.skill_use_time[pos] != 0 && plane.skill_use_time[pos] <= now) {
-      plane.skill_use_time[pos] = 0;
+    uint32_t use_time = 0;
+    const auto it = cooldowns.find(skill_id);
+    if (it != cooldowns.end()) {
+      use_time = it->second;
+      if (use_time <= now) {
+        cooldowns.erase(it);
+        role.karos_dirty = true;
+        use_time = 0;
+      }
     }
-    rows.push_back(KarosSkillRow{pos, skill_id, plane.skill_use_time[pos],
-                                 skill->skill_cd});
+    rows.push_back(KarosSkillRow{pos, skill_id, use_time, skill->skill_cd});
   }
   return rows;
 }
@@ -10639,6 +10725,23 @@ uint32_t KarosCollected(const KarosPlaneState& plane, uint8_t targ_id,
   }
   const uint32_t elapsed = now > plane.arrived_at ? now - plane.arrived_at : 0;
   return std::min(kKarosMineGas, elapsed * kKarosGasPerSecond);
+}
+
+// End of the current local quarter, matching OnKarosRankList's YYYY/Q header.
+// 0x3a05 stores this into PM_KarosManager+0x20c for the season countdown.
+uint32_t KarosSeasonEndUnix(std::time_t now_sec) {
+  std::tm local{};
+  localtime_r(&now_sec, &local);
+  std::tm end = local;
+  end.tm_mon = (local.tm_mon / 3 + 1) * 3;  // Jan..Mar -> April, etc.
+  end.tm_mday = 1;
+  end.tm_hour = 0;
+  end.tm_min = 0;
+  end.tm_sec = 0;
+  end.tm_isdst = -1;
+  std::time_t end_sec = std::mktime(&end);
+  if (end_sec <= now_sec) end_sec = now_sec + 86400;
+  return static_cast<uint32_t>(end_sec);
 }
 
 }  // namespace
@@ -10656,15 +10759,23 @@ void World::PushKarosSelf(SessionState* session) {
   if (role == nullptr) return;
   const KarosPlaneState& plane = KarosPlane(*role);
   const KarosMineSpot* spot = FindKarosSpot(plane.target);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const std::vector<KarosSkillRow> skills = KarosSkillRows(*catalog_, *role, now);
+  if (role->karos_dirty) repository_->SaveRole(*role);
   // The flight is start -> end over distance / speed counted from startSec
   // (PM_NodeKarosAirCraft::ticktime), so a landed plane sends start == end and the
   // node's own tick fires cs_carlos_mine_detail at once.
   SerBuffer body;
   WriteCarlosPlayerRow(&body, *catalog_, *role, plane.x, plane.y,
                        spot == nullptr ? plane.x : spot->x,
-                       spot == nullptr ? plane.y : spot->y, plane.target,
-                       static_cast<uint32_t>(std::time(nullptr)));
-  body.WriteU16(0);  // skill slots
+                       spot == nullptr ? plane.y : spot->y, plane.target, now);
+  body.WriteU16(static_cast<uint16_t>(skills.size()));
+  for (const KarosSkillRow& skill : skills) {
+    body.WriteU8(skill.pos);
+    body.WriteU16(skill.skill_id);
+    body.WriteU32(skill.use_time);
+    body.WriteU16(skill.cd);
+  }
   QueuePush(session->id, kScKarosSelf, body.raw());
 }
 
@@ -10851,8 +10962,8 @@ void World::OnKarosSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
   WriteCarlosPlayerRow(out, *catalog_, *role, plane.x, plane.y,
                        spot == nullptr ? plane.x : spot->x,
                        spot == nullptr ? plane.y : spot->y, plane.target, now);
-  const std::vector<KarosSkillRow> skills =
-      KarosSkillRows(*catalog_, *role, plane, now);
+  const std::vector<KarosSkillRow> skills = KarosSkillRows(*catalog_, *role, now);
+  if (role->karos_dirty) repository_->SaveRole(*role);
   out->WriteU16(static_cast<uint16_t>(skills.size()));
   for (const KarosSkillRow& skill : skills) {
     out->WriteU8(skill.pos);
@@ -10951,9 +11062,9 @@ void World::OnKarosUsePlaneSkill(SessionState* session, SerBuffer* in,
     Role::KarosState& state =
         role->KarosToday(LocalDay(static_cast<int64_t>(now)));
     if (state.sign != 0) {
-      KarosPlaneState& plane = KarosPlane(*role);
       const std::vector<KarosSkillRow> rows =
-          KarosSkillRows(*catalog_, *role, plane, now);
+          KarosSkillRows(*catalog_, *role, now);
+      if (role->karos_dirty) repository_->SaveRole(*role);
       const KarosSkillRow* row = nullptr;
       for (const KarosSkillRow& candidate : rows) {
         if (candidate.pos == pos) {
@@ -10967,11 +11078,13 @@ void World::OnKarosUsePlaneSkill(SessionState* session, SerBuffer* in,
         status = kKarosSkillInvalid;
       } else if (skill->passive || skill->skill_cd == 0) {
         status = kKarosSkillPassive;
-      } else if (plane.skill_use_time[pos] > now) {
+      } else if (row->use_time > now) {
         status = kKarosSkillCooldown;
       } else {
         use_time = now + skill->skill_cd;
-        plane.skill_use_time[pos] = use_time;
+        role->karos.plane_skill_cd[row->skill_id] = use_time;
+        role->karos_dirty = true;
+        repository_->SaveRole(*role);
         status = kKarosSkillOk;
       }
     }
@@ -11234,6 +11347,187 @@ void World::OnKarosRankList(SessionState* session, SerBuffer* in, SerBuffer* out
               "self_score=%u\n",
               static_cast<long long>(role == nullptr ? 0 : role->id), season,
               board.size(), self_rank, self_score);
+}
+
+void World::OnKarosRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_role_dtl 0x39ed = {u32 roleID, u32 serverID} from
+  // PM_NodeKarosAirCraft::onLookClick. sc_carlos_role_dtl 0x39ee is four
+  // sections: fairies (PM_Carlos_Fairy 17B), replays (PM_Carlos_Replay_Dtl),
+  // a u16 value, and a u16 list capped at 4 entries. This server has neither a
+  // fairy roster nor a plane replay store yet; four empty counts are a complete
+  // frame and PM_LayerKarosPlayerReport opens with its empty-state views.
+  uint32_t role_id = 0;
+  uint32_t server_id = 0;
+  (void)in->ReadU32(&role_id);
+  (void)in->ReadU32(&server_id);
+  Role* role = RoleOf(session);
+  out->WriteU16(0);  // fairies
+  out->WriteU16(0);  // replay rows
+  out->WriteU16(0);  // header value
+  out->WriteU16(0);  // u16 list
+  std::printf("[world] karos role dtl role=%lld target=%u server=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), role_id,
+              server_id);
+}
+
+void World::OnKarosReplay(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_replay 0x39ef = {u64 replayUID}. sc_carlos_replay 0x39f0 reads a
+  // u8 status: 2 shows text 30000041 and stops; any other value immediately
+  // continues with a u16 + TK_NetStructFight::sc_fight_request and pushes a
+  // battle scene, which this server has no stored plane battle for. Answer 2.
+  uint64_t replay_uid = 0;
+  (void)in->ReadU64(&replay_uid);
+  Role* role = RoleOf(session);
+  out->WriteU8(kKarosReplayUnavailable);
+  std::printf("[world] karos replay role=%lld uid=%llu status=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              static_cast<unsigned long long>(replay_uid), kKarosReplayUnavailable);
+}
+
+void World::OnKarosTalk(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_talk 0x39f6 writes one string through SerBuffer::Write(buf,
+  // strlen(buf)), which prepends a u16 byte length (not the command header).
+  // sc_carlos_talk 0x39fb is a single PM_Carlos_Talk row:
+  //   u32 roleID, string name, string text, u8 ext.
+  std::string text;
+  if (!in->ReadString(&text)) text.clear();
+  if (text.size() > 200) text.resize(200);
+  Role* role = RoleOf(session);
+  KarosChatLine line;
+  if (role != nullptr) {
+    line.role_id = static_cast<uint32_t>(role->id);
+    line.name = role->name;
+  }
+  line.text = std::move(text);
+  line.ext = 0;
+  if (role != nullptr) {
+    karos_chat_.push_back(line);
+    while (karos_chat_.size() > 50) karos_chat_.pop_front();
+  }
+  auto write_line = [](SerBuffer* buf, const KarosChatLine& row) {
+    buf->WriteU32(row.role_id);
+    buf->WriteString(row.name);
+    buf->WriteString(row.text);
+    buf->WriteU8(row.ext);
+  };
+  write_line(out, line);
+  if (role != nullptr && !line.text.empty()) {
+    SerBuffer body;
+    write_line(&body, line);
+    for (const auto& [other_id, other] : sessions_) {
+      if (other_id == session->id || !other.LoggedIn()) continue;
+      QueuePush(other_id, kScKarosTalk, body.raw());
+    }
+  }
+  std::printf("[world] karos talk role=%lld len=%zu rows=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              line.text.size(), karos_chat_.size());
+}
+
+void World::OnKarosGetTalk(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_get_talk 0x39f7 has no body.
+  Role* role = RoleOf(session);
+  out->WriteU16(static_cast<uint16_t>(karos_chat_.size()));
+  for (const KarosChatLine& line : karos_chat_) {
+    out->WriteU32(line.role_id);
+    out->WriteString(line.name);
+    out->WriteString(line.text);
+    out->WriteU8(line.ext);
+  }
+  std::printf("[world] karos get talk role=%lld rows=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              karos_chat_.size());
+}
+
+void World::OnKarosGetRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_get_rank 0x39f9 has no body.
+  // The client's PM_KarosManager::sc_carlos_get_rank returns 1 without reading
+  // the payload, but PM_LayerKarosChat also registers 0x39fa and builds its
+  // report rows with PM_Carlos_Rank_Dtl::create:
+  //   u32 roleID, u32 serverID, u16 level, u16 get, u16 score, u16 kill,
+  //   string name, u8 type.
+  Role* role = RoleOf(session);
+  struct RankRow {
+    uint32_t role_id = 0;
+    uint32_t server_id = 1;
+    uint16_t level = 1;
+    uint16_t get = 0;
+    uint16_t score = 0;
+    uint16_t kill = 0;
+    std::string name;
+    uint8_t type = 0;
+  };
+  const std::vector<Repository::KarosRankRow> board =
+      repository_->LoadKarosRankBoard();
+  std::vector<RankRow> rows;
+  rows.reserve(std::min<size_t>(board.size(), 20) + 1);
+  bool self_seen = false;
+  for (const Repository::KarosRankRow& entry : board) {
+    if (rows.size() >= 20) break;
+    RankRow row;
+    row.role_id = static_cast<uint32_t>(entry.role_id);
+    row.level = entry.level;
+    row.score = static_cast<uint16_t>(std::min<uint32_t>(entry.damage, 0xFFFFU));
+    row.name = entry.name;
+    if (role != nullptr && entry.role_id == role->id) self_seen = true;
+    rows.push_back(std::move(row));
+  }
+  if (role != nullptr && !self_seen) {
+    RankRow row;
+    row.role_id = static_cast<uint32_t>(role->id);
+    row.level = role->level;
+    row.score = static_cast<uint16_t>(
+        std::min<uint32_t>(role->karos.damage, 0xFFFFU));
+    row.name = role->name;
+    rows.push_back(std::move(row));
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const RankRow& row : rows) {
+    out->WriteU32(row.role_id);
+    out->WriteU32(row.server_id);
+    out->WriteU16(row.level);
+    out->WriteU16(row.get);
+    out->WriteU16(row.score);
+    out->WriteU16(row.kill);
+    out->WriteString(row.name);
+    out->WriteU8(row.type);
+  }
+  std::printf("[world] karos get rank role=%lld rows=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              rows.size());
+}
+
+void World::OnKarosReborn(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_reborn 0x39fd has no body.
+  // sc_carlos_reborn 0x39fe = u8 status; 1 clears myPlayer->rebornSec, every
+  // other value shows text 20000417. A signed-in role is alive, so answer 1.
+  Role* role = RoleOf(session);
+  bool signed_in = false;
+  if (role != nullptr) {
+    const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+    Role::KarosState& state =
+        role->KarosToday(LocalDay(static_cast<int64_t>(now)));
+    signed_in = state.sign != 0;
+  }
+  const uint8_t status = signed_in ? kKarosRebornOk : kKarosRebornRejected;
+  out->WriteU8(status);
+  std::printf("[world] karos reborn role=%lld status=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), status);
+}
+
+void World::OnKarosSeasonInfo(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  (void)in;  // cs_carlos_season_info 0x3a04 has no body.
+  // sc_carlos_season_info 0x3a05 = u8 status + u32 endTime; status 1 stores
+  // endTime in PM_KarosManager+0x20c. The quarter end matches 0x3a02's header.
+  Role* role = RoleOf(session);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const uint32_t end_time =
+      KarosSeasonEndUnix(static_cast<std::time_t>(now));
+  out->WriteU8(1);
+  out->WriteU32(end_time);
+  std::printf("[world] karos season info role=%lld end=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), end_time);
 }
 
 void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {

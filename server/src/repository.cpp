@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 42;
+constexpr int kSchemaVersion = 43;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -847,6 +847,20 @@ bool Repository::Migrate() {
       return false;
     }
     version = 42;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v42 -> v43: 飞机技能冷却. `use_time` is the unix second sc_carlos_self
+  // (0x39e5) reports for that skill; keying by skill id keeps the cooldown
+  // attached to the skill when a later unlock reorders the four slot rows.
+  if (version < 43) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS plane_skill_cd("
+              "role_id INTEGER NOT NULL,"
+              "skill_id INTEGER NOT NULL,"
+              "use_time INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, skill_id))")) {
+      return false;
+    }
+    version = 43;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -1743,6 +1757,16 @@ bool Repository::LoadKaros(Role* role) {
                              static_cast<uint8_t>(slot)}] =
         static_cast<uint32_t>(item_id);
   }
+  Statement skill_cd(db_,
+                     "SELECT skill_id,use_time FROM plane_skill_cd WHERE role_id=?1");
+  skill_cd.BindInt64(1, role->id);
+  while (sqlite3_step(skill_cd.stmt) == SQLITE_ROW) {
+    const int skill_id = sqlite3_column_int(skill_cd.stmt, 0);
+    const int64_t use_time = sqlite3_column_int64(skill_cd.stmt, 1);
+    if (skill_id <= 0 || skill_id > 0xFFFF || use_time < 0) continue;
+    role->karos.plane_skill_cd[static_cast<uint16_t>(skill_id)] =
+        static_cast<uint32_t>(use_time);
+  }
   return true;
 }
 
@@ -1804,6 +1828,26 @@ bool Repository::SaveKaros(const Role& role) {
     insert.BindInt64(4, item_id);
     if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save plane_equip failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  Statement clear_skill_cd(db_, "DELETE FROM plane_skill_cd WHERE role_id=?1");
+  clear_skill_cd.BindInt64(1, role.id);
+  if (sqlite3_step(clear_skill_cd.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] clear plane_skill_cd failed: %s\n",
+                 sqlite3_errmsg(db_));
+    return false;
+  }
+  for (const auto& [skill_id, use_time] : role.karos.plane_skill_cd) {
+    Statement insert(db_,
+                     "INSERT INTO plane_skill_cd(role_id,skill_id,use_time) "
+                     "VALUES(?1,?2,?3)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt(2, skill_id);
+    insert.BindInt64(3, use_time);
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save plane_skill_cd failed: %s\n",
+                   sqlite3_errmsg(db_));
       return false;
     }
   }

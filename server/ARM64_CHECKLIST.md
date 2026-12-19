@@ -4,9 +4,10 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **310 ×2** /
-> `persistence_check` **209**；schema **v42**；2026-12-19 B1–B6、B4 尾（含飞机装配/改装）
-> 与 C1 真机验收完成，A 区 16 项全勾，B 区仅余 B7 规则项。
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **311 ×2** /
+> `persistence_check` **210**；schema **v43**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
+> 验收完成，A 区 16 项全勾，B 区仅余 B7 规则项。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -387,7 +388,7 @@
     `TK_TutorialManager` 无独立面板、随开局加载自动请求。以上由协议断言 + 真机实收帧覆盖。
     实测坐标写入 `tools/coords.json`（`main_city.brood/role_info`、`role_info_panel`、
     `change_head_panel`）。
-- [x] **B4 飞机技能/升级**（schema **v40**，B4 尾升至 **v41**）：`0x39D3 cs_carlos_plane_uplevel → 0x39D4`
+- [x] **B4 飞机技能/升级**（schema **v40**，B4 尾升至 **v43**）：`0x39D3 cs_carlos_plane_uplevel → 0x39D4`
   （请求 `[]`，回 `u8 status`：0 成功 / 1 无下一级 / 2 材料不足；按 `xml/item/megaaircraft`
   当前模板的 `<updateneed>` 扣 `20007` 金币 / `20008` 钻石 / 其余背包道具，成功后
   `karos.plane_level` 走到 `nextid`；客户端在 `0x39d4` 成功后 `setPlaneLevel(getNextID())`）、
@@ -463,8 +464,45 @@
     “批量合成”按钮不发包（mode 1 由协议断言覆盖，非入口不可达）。验收后已恢复设备库
     `/tmp/pkq_planetest_before.db` 并迁移到 v42，终态 role1 `gold=48236974/diamond=12780/
     energy=180/coin_buy_times=2`、`plane_level=2`、`plane_equip` 空、无临时 Type105 道具。
+  - **B4 尾 3（2026-12-20，schema v43）**：
+    - 技能冷却持久化：`KarosState::plane_skill_cd` 按 `skill_id` 键存 unix 秒截止，
+      schema v42→v43 新建 `plane_skill_cd(role_id, skill_id, use_time, PRIMARY KEY(
+      role_id, skill_id))`；`KarosSkillRows` 清理过期项并标 dirty，`OnKarosUsePlaneSkill`
+      成功后立即 `SaveRole`，`PushKarosSelf`/`OnKarosSelf` 读写真实冷却。`persistence_check`
+      phase 51d 断言 0x3a08 → 再次请求 status 4 → SIGKILL 重启后 `0x39e5` 仍带同一
+      use_time 且再请求 status 4。
+    - 战场剩余 7 命令：`0x39ed→0x39ee`（4×u16 0，8B）、`0x39ef→0x39f0`（status 2 不可用）、
+      `0x39f6→0x39fb`（`cs_carlos_talk` 的 `SerBuffer::Write` 字符串是 `u16 长度+文本`；
+      内存 ring 50 行，回显并广播；`ResponseCommandFor` 显式映射）、`0x39f7→0x39f8`
+      （`u16 n + n×PM_Carlos_Talk`）、`0x39f9→0x39fa`（`u16 n + n×PM_Carlos_Rank_Dtl`，
+      前 20 + 自己，serverID=1）、`0x39fd→0x39fe`（报名 1/否则 0）、`0x3a04→0x3a05`
+      （`u8 1 + u32` 本季末 `KarosSeasonEndUnix`）。`--self-test` 7 条映射断言。
+    - Type-105 拆行 + 全量刷新：`WriteItemBag` 对 Type-105 按份输出 1-count 行（0 号
+      uid==itemID，其余 `PlaneCopyUid = 0x100000000|item_id<<16|i`，上限 500），
+      `ResolvePlaneItemUid` 还原 itemID；`PushItems`/`PushItemCounts` 遇 Type-105 降级为
+      `PushBagRefresh`（`0x2984`）；合成成功 `pre_push` 一帧 `0x2984`、不发 `0x2976`。
+      原 `PM_LayerPlaneEquipList` 的闲置/最大计数与“批量合成”按钮因此可用。
+    - 断言：`vertical_slice` 新增 B4 tail 3 一条 + tail 2 `split_rows`/`comp0_refresh`，
+      两个 fresh DB 各 **311**；`persistence_check` `SCHEMA_VERSION=43` + phase 51d +
+      v38→v43 迁移断言，总计 **210**；build / `--self-test` / ctest 1/1 全绿。
+    - arm64 真机（1080×2340，`M5 PASS (error get=0)`，无 SIGSEGV，无 Frida 伪造回包/
+      删节点）：Type-105 列表显示 `能量防御盾.Lv2 / 闲置数量:5 / 最大消耗:500.00千`，
+      批量合成 `(962,2149)` → `0x5b0d in=9B -> out=1B`（`mode=1 groups=1 cost=500000
+      status=0`）、单帧 `pre-push 0x2984 out=1754B`，DB 23302=1、金币 47736974，面板变
+      Lv3；卡洛斯顶页签 `(354,362)` → 进战场 `(540,1950)` → 聊天 `(1045,1899)` →
+      输入框 `(440,2093)` 输入 `tail3hi` → `keyevent 66` 提交 → 发送 `(931,2093)`：
+      `0x39f6 in=9B -> out=24B`、`karos talk role=1 len=7 rows=1`，行显示
+      `vsh11106：*ai*3hi`；战绩页签 `(295,352)` → `0x39f9 in=0B -> out=29B` 表格显示
+      `vsh11106 [1区-1] 40 0 0 1143`；回战场点飞机 `(202,1331)` 再点查看 `(88,1330)` →
+      `0x39ed in=8B -> out=8B` 打开 `PM_LayerKarosPlayerReport`；技能冷却在停服重启
+      客户端后读回，冷却期内客户端不再发 `0x3a08`，到期后再点 `(994,1786)` 发
+      `status=0 useTime=1797698010`。`0x39ef` 仅 `TK_SceneGame::rePlay` 调用、`0x39fd`
+      按钮在 `rebornSec=0` 时常活隐藏，二者由协议断言覆盖并记明原因。截图
+      `artifacts/b4tail3_*_20261219.png`（拆行/批量）与 `artifacts/b4tail3_*_20261220.png`
+      （卡洛斯签到/聊天/战绩/载具详情）；坐标写入 `tools/coords.json`。验收后停服清
+      WAL 并从 `/tmp/pkq_b4tail3_before.db` 恢复，重启迁移到 v43。
   - 未做（不阻塞本项闭环）：`airport_nature` 表数值全 0，仅解析未参与属性计算；
-    `plane_equip_sign` 仅用于客户端图标与槽位保护；技能冷却仍为会话状态。
+    `plane_equip_sign` 仅用于客户端图标与槽位保护。
 - [x] **B5 转生真实规则**（2026-12-19，schema 仍 v40）：
   - 规则：`role_rank 0→1` 时 `level=1`、`exp=0`、等级上限 **300→600**
     （`RoleLevelCapForRank` = 300 + 300×rank，夹到客户端 `role_level_exp` 600 级硬顶；

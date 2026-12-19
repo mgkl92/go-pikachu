@@ -545,6 +545,20 @@ int SelfTest() {
   expect(pkq::ResponseCommandFor(0x3A06) == 0x3A07, "cs_carlos_plane_select reply is 0x3A07");
   expect(pkq::ResponseCommandFor(0x3A31) == 0x3A32,
          "cs_carlos_plane_change_plane reply is 0x3A32");
+  expect(pkq::ResponseCommandFor(0x39ED) == 0x39EE,
+         "cs_carlos_role_dtl reply is 0x39EE");
+  expect(pkq::ResponseCommandFor(0x39EF) == 0x39F0,
+         "cs_carlos_replay reply is 0x39F0");
+  expect(pkq::ResponseCommandFor(0x39F6) == 0x39FB,
+         "cs_carlos_talk reply is 0x39FB");
+  expect(pkq::ResponseCommandFor(0x39F7) == 0x39F8,
+         "cs_carlos_get_talk reply is 0x39F8");
+  expect(pkq::ResponseCommandFor(0x39F9) == 0x39FA,
+         "cs_carlos_get_rank reply is 0x39FA");
+  expect(pkq::ResponseCommandFor(0x39FD) == 0x39FE,
+         "cs_carlos_reborn reply is 0x39FE");
+  expect(pkq::ResponseCommandFor(0x3A04) == 0x3A05,
+         "cs_carlos_season_info reply is 0x3A05");
   expect(pkq::ResponseCommandFor(0x5B05) == 0x5B06, "cs_plane_equip reply is 0x5B06");
   expect(pkq::ResponseCommandFor(0x5B07) == 0x5B08, "cs_plane_down_equip reply is 0x5B08");
   expect(pkq::ResponseCommandFor(0x5B0B) == 0x5B0C, "cs_plane_equip_info reply is 0x5B0C");
