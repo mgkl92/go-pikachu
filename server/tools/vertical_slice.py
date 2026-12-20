@@ -711,6 +711,14 @@ DRAGON_BOX_BADGE_PER_QUALITY = 100
 # 公会 (TK_UnionManager): loading-time info probe. 0x3405 -> 0x3406, and the wire
 # flag 1 means "no union" (the client then starts cs_family_create_consume and
 # cs_family_get_list). The reply is still a full PM_FamilyInfo::update.
+# 110 联系GM (PM_FeedBackInterface, function type 0x6e). Both requests are
+# normal +1 pairs: cs_role_suggest_open 0x2794 -> 0x2795 {u8 open}, and
+# cs_role_suggest 0x2796 {string title, string content} -> 0x2797 {u8 status}
+# where 0 means accepted (the client then stores FeedBackTime) and 1 refused.
+CMD_ROLE_SUGGEST_OPEN = 0x2794
+SC_ROLE_SUGGEST_OPEN = 0x2795
+CMD_ROLE_SUGGEST = 0x2796
+SC_ROLE_SUGGEST = 0x2797
 CMD_FAMILY_INFO = 0x3405
 # The four commands that close the loop, all answered with request+1:
 #   cs_family_create 0x33fb (string name, u8 payWithDiamond) -> 0x33fc
@@ -3060,6 +3068,25 @@ def family_worship_limit(client: "Client") -> tuple[int, int, int, bool]:
     r = Reader(reply.payload)
     out = (r.u8(), r.u8(), r.u16())
     return out[0], out[1], out[2], r.pos == len(r.data)
+
+
+def role_suggest_open(client: "Client") -> tuple[int, bool]:
+    """cs_role_suggest_open (0x2794, empty) -> 0x2795 {u8 open}."""
+    reply = client.call(CMD_ROLE_SUGGEST_OPEN)
+    assert reply.cmd == SC_ROLE_SUGGEST_OPEN, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
+
+
+def role_suggest(client: "Client", title: bytes,
+                 content: bytes) -> tuple[int, bool]:
+    """cs_role_suggest (0x2796) -> 0x2797 {u8 status}; 0 = accepted."""
+    body = (struct.pack(">H", len(title)) + title
+            + struct.pack(">H", len(content)) + content)
+    reply = client.call(CMD_ROLE_SUGGEST, body)
+    assert reply.cmd == SC_ROLE_SUGGEST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
@@ -11105,6 +11132,63 @@ def run(port: int, account: str) -> bool:
 
     wo.close()
     helpers.close()
+
+    # 110 联系GM (PM_FeedBackInterface, function type 0x6e): open probe and the
+    # two-string feedback submission. Run on a fresh role so its 600s server-side
+    # throttle is clean; malformed bodies and empty title/content are refused
+    # with a single u8 status 1, the first real report answers 0 and a repeat
+    # within 600s answers 1 again.
+    gm = Client(port)
+    gm.call(CMD_VERSION)
+    gm_name = (account + "gm110").encode()
+    gm_login = Reader(gm.call(CMD_LOGIN,
+                              struct.pack(">H", len(gm_name)) + gm_name).payload)
+    gm_code = gm_login.u16()
+    drain_pushes(gm)
+    gm_open = role_suggest_open(gm)
+    gm_empty = gm.call(CMD_ROLE_SUGGEST)
+    gm_empty_title = gm.call(
+        CMD_ROLE_SUGGEST,
+        struct.pack(">H", 0) + struct.pack(">H", 4) + b"body")
+    gm_empty_content = gm.call(
+        CMD_ROLE_SUGGEST,
+        struct.pack(">H", 4) + b"title" + struct.pack(">H", 0))
+    gm_truncated = gm.call(
+        CMD_ROLE_SUGGEST,
+        struct.pack(">H", 4) + b"title" + struct.pack(">H", 8) + b"xy")
+    gm_invalid_ok = (
+        gm_empty.cmd == SC_ROLE_SUGGEST and gm_empty.payload == b"\x01"
+        and gm_empty_title.cmd == SC_ROLE_SUGGEST
+        and gm_empty_title.payload == b"\x01"
+        and gm_empty_content.cmd == SC_ROLE_SUGGEST
+        and gm_empty_content.payload == b"\x01"
+        and gm_truncated.cmd == SC_ROLE_SUGGEST
+        and gm_truncated.payload == b"\x01")
+    failures += not step(
+        "110 cs_role_suggest_open answers 1 and cs_role_suggest refuses empty, "
+        "blank or truncated string pairs with status 1",
+        gm_code == 1 and gm_open == (1, True) and gm_invalid_ok,
+        f"code={gm_code} open={gm_open} empty={gm_empty.cmd}/{gm_empty.payload!r} "
+        f"emptyTitle={gm_empty_title.payload!r} "
+        f"emptyContent={gm_empty_content.payload!r} "
+        f"truncated={gm_truncated.payload!r}")
+
+    feedback_title = "联系GM反馈".encode()
+    feedback_content = "110 feedback test".encode()
+    gm_first = role_suggest(gm, feedback_title, feedback_content)
+    failures += not step(
+        "110 cs_role_suggest accepts a title/content pair with status 0",
+        gm_first == (0, True),
+        f"first={gm_first}")
+
+    gm_repeat = role_suggest(gm, b"second title", b"second content")
+    failures += not step(
+        "110 a second cs_role_suggest inside the 600s window is refused with "
+        "status 1",
+        gm_repeat == (1, True),
+        f"repeat={gm_repeat}")
+    gm.close()
+
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
     return failures == 0

@@ -52,9 +52,10 @@
 | `role`.**union_coin/resolve_coin/honor/fly_stone/practiceland_point** (v48) | 五个商店专用货币字段，默认 0；`role_info` 字段 43/45/46/54/58 回填 | `cs_shop_buy` / `cs_shop_refresh` / `cs_shop_family_lilmit_buy` 扣费后 `SaveRole`；成功后分别 pre-push `0x2778/0x27D8/0x27CB/0x27B4/0x27C0` | 阶段 58 |
 | `role`.**worship_task_id/worship_seq/worship_task_fought/worship_fight_reward** (v49) | 404 膜拜钻石兽的当前 type-6 任务、分配序号、已挑战标记与待领钻石奖励；默认 0 | `OnFamilyWorship`（type1/2 分配）、`OnFamilyWorshipFight`（记 fought/reward）、`OnTaskOperate`（领取清空并付奖）后 `SaveRole`；`LoadRoleBy*` 读回 | 阶段 61 |
 | `guild`.**worship_day/worship_times/worship_reward** (v49) | 404 公会膜拜日 counters 与共享钻石奖池，默认 0；查询/操作时按 `LocalDay` 重置 | `OnFamilyWorship`（1 次膜拜 times+1/pool+5）、`OnTaskOperate` 64001（扣 pool）、`OnFamilyWorshipInfo` 跨天重置后 `SaveGuild`；`LoadGuilds` 读回 | 阶段 61 |
+| `feedback` (v50) | id 自增 PK, role_id, title TEXT, content TEXT, created_at unix 秒；索引 `idx_feedback_role(role_id, created_at)` | 110 `cs_role_suggest` 受理后 `SaveFeedback` 插入；`LastFeedbackAt` 读该角色 `MAX(created_at)` 执行 600 秒节流（同一行也证明成功提交落在库中） | 阶段 62 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61，235 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62，238 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -342,3 +343,18 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   重置为 `(0,0,0)` 且 guild 行 `(new_day,0,0)` SIGKILL 后保持。v36/v37/v38 迁移
   fixture 均 DROP 这 7 列后验证升到 v49 且默认 0。完整运行 **235** 条断言末行
   `ALL CHECKS PASSED`，`user_version=49`。
+
+- **schema v50（M32 联系GM 110，2026-12-20）**：新增 `feedback` 表
+  （`id INTEGER PRIMARY KEY AUTOINCREMENT, role_id, title TEXT, content TEXT,
+  created_at INTEGER`）与 `idx_feedback_role(role_id, created_at)` 索引；v49→v50
+  迁移 `CREATE TABLE IF NOT EXISTS` + `CREATE INDEX IF NOT EXISTS`。
+  `Repository::SaveFeedback` 插入受理的反馈，`LastFeedbackAt` 读取该角色最近一次
+  `created_at` 供 600 秒服务端节流。`persistence_check.py` `SCHEMA_VERSION=50`，
+  phase 62 三条断言：`cs_role_suggest_open 0x2794` 回 `(1, True)`、`cs_role_suggest
+  0x2796` 成功回 `(0, True)` 并把中文标题/正文写入 `feedback`（时间戳匹配当前 unix
+  秒），SIGKILL 后 open 仍为 1、行内容与时间戳不变；600 秒内再次提交返回 `(1, True)`，
+  再 SIGKILL 后仍拒绝且仍只有 1 行；SQL 把 `created_at` 回拨 601 秒后第二次提交回
+  `(0, True)`，表内按顺序两行，紧接的第三次提交因新行冷却回 `(1, True)`，再 SIGKILL
+  后两行保持、`user_version=50`。v36/v37/v38 迁移 fixture 均 `DROP TABLE feedback`
+  后启动，v38 断言迁移后 `feedback` 表存在且 0 行。完整运行 **238** 条断言末行
+  `ALL CHECKS PASSED`，`user_version=50`。

@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 49;
+constexpr int kSchemaVersion = 50;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -1028,6 +1028,25 @@ bool Repository::Migrate() {
       if (!present && !Exec(sql)) return false;
     }
     version = 49;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v49 -> v50: 联系GM (110, PM_FeedBackInterface). cs_role_suggest 0x2796
+  // carries two length-prefixed strings (title, content); accepted rows are
+  // kept with their server timestamp so the 600s throttle survives a restart.
+  if (version < 50) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS feedback("
+              "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+              "role_id INTEGER NOT NULL,"
+              "title TEXT NOT NULL,"
+              "content TEXT NOT NULL,"
+              "created_at INTEGER NOT NULL)")) {
+      return false;
+    }
+    if (!Exec("CREATE INDEX IF NOT EXISTS idx_feedback_role "
+              "ON feedback(role_id, created_at)")) {
+      return false;
+    }
+    version = 50;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -2374,6 +2393,29 @@ bool Repository::SaveGuild(Guild& guild) {
     return false;
   }
   return true;
+}
+
+bool Repository::SaveFeedback(int64_t role_id, const std::string& title,
+                              const std::string& content, int64_t created_at) {
+  Statement stmt(db_, "INSERT INTO feedback(role_id, title, content, created_at) "
+                      "VALUES(?, ?, ?, ?)");
+  if (stmt.stmt == nullptr) return false;
+  stmt.BindInt64(1, role_id);
+  stmt.BindText(2, title);
+  stmt.BindText(3, content);
+  stmt.BindInt64(4, created_at);
+  return sqlite3_step(stmt.stmt) == SQLITE_DONE;
+}
+
+std::optional<int64_t> Repository::LastFeedbackAt(int64_t role_id) {
+  Statement stmt(db_, "SELECT MAX(created_at) FROM feedback WHERE role_id = ?");
+  if (stmt.stmt == nullptr) return std::nullopt;
+  stmt.BindInt64(1, role_id);
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW ||
+      sqlite3_column_type(stmt.stmt, 0) == SQLITE_NULL) {
+    return std::nullopt;
+  }
+  return sqlite3_column_int64(stmt.stmt, 0);
 }
 
 bool Repository::SaveGuildMember(const GuildMember& member, int64_t guild_id) {

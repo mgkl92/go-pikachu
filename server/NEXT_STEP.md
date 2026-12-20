@@ -12046,3 +12046,43 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   `xml/functions` 404 `level=1`，此前“公会 30 级门槛”是误记）；设备服 12381 与
   `build/libgame_fix28.so` 未触碰。下一步按 P0：**110 联系GM**（`0x2796/0x2794`）→
   **804/716/713 home 剩余 7** → **114 成就**。
+
+## 2026-12-20 ★ 110 联系GM（PM_FeedBackInterface，schema v50）
+
+### 结论
+
+- `cs_role_suggest_open 0x2794`（空）→ `0x2795 {u8 open}`，本服固定下发 `1`；
+  `cs_role_suggest 0x2796`（`{string title, string content}`，两个 u16 长度前缀串）→
+  `0x2797 {u8 status}`（`0` 受理 / `1` 拒绝）。两对均相邻 +1，`--self-test` 补 2 条。
+- 拒绝条件：无绑定角色、缺任一字符串/截断、标题或正文为空、同角色距上次受理
+  不足 600 秒、SQLite 写入失败。
+
+### 实现
+
+- `include/pkq/world.hpp` / `src/world.cpp`：新增常量与 `OnRoleSuggestOpen` /
+  `OnRoleSuggest`；`OnRoleSuggestOpen` 回复 1（客户端 `sc_role_suggest_open` 写入
+  `+0x21` 供 `allowShow()`/`getIsOpen()`）；`OnRoleSuggest` 读两串、查
+  `LastFeedbackAt` 做 600 秒节流、写入 `SaveFeedback`，受理回 0（客户端据此把
+  服务端时间写入 `FeedBackTime`）。
+- `include/pkq/repository.hpp` / `src/repository.cpp`：`kSchemaVersion=50`；v49→v50
+  新建 `feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, role_id, title, content,
+  created_at)` 与 `idx_feedback_role(role_id, created_at)`；新增 `SaveFeedback` 与
+  `LastFeedbackAt`（`MAX(created_at)`，无行返回 `nullopt`）。
+- `src/main.cpp`：`ResponseCommandFor(0x2794)==0x2795`、`0x2796==0x2797` 2 条断言。
+- `tools/vertical_slice.py`：新增 `role_suggest_open` / `role_suggest` 与 3 条 110
+  断言（fresh role `account+"gm110"`：open=1 + 空包/空标题/空正文/截断第二串都回
+  1；中文标题/正文回 0；600 秒内重复回 1），总计 **381 PASS ×2**。
+- `tools/persistence_check.py`：`SCHEMA_VERSION=50`；phase 62 三条（首条中文反馈
+  落库 + SIGKILL 行/开关保持；冷却期重复提交回 1 且跨第二次 SIGKILL 仍为 1 行；
+  SQL 回拨 `created_at` 601 秒后第二条受理、两条跨 SIGKILL 保持、版本 50）；总计
+  **238 PASS**；v36/v37/v38 fixture 均 `DROP TABLE feedback`，v38 断言迁移重建空表。
+- 规格：`M32_FEEDBACK.md`；文档同步 `M7_PERSISTENCE.md` / `HANDOFF_NEXT.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md`。`protocol.yaml` 原条目已匹配（两串入参、
+  `ReadUINT8` 应答），无改动。
+
+### 待办
+
+- B7：110 原 UI 待补（角色信息/详情「联系GM」入口 → `PM_LayerFeedBackMain`
+  `gui_main_feedback.ccbi`、`TK_LayerChatList` GM 入口）；设备服 12381 与
+  `build/libgame_fix28.so` 未触碰。下一步按 P0：**804/716/713 home 剩余 7** →
+  **114 成就**。

@@ -142,6 +142,12 @@ class Repository {
   // join and a leave/disband.
   std::vector<Guild> LoadGuilds();
   bool SaveGuild(Guild& guild);          // assigns guild.id on insert
+  // 联系GM (110, schema v50): every accepted feedback row is kept for the GM
+  // inbox. The latest timestamp for a role is the server-side 600s throttle
+  // (the client keeps its own FeedBackTime too, but a restart must not forget).
+  bool SaveFeedback(int64_t role_id, const std::string& title,
+                    const std::string& content, int64_t created_at);
+  std::optional<int64_t> LastFeedbackAt(int64_t role_id);
   bool SaveGuildMember(const GuildMember& member, int64_t guild_id);
   bool DeleteGuildMember(int64_t role_id);
   bool DeleteGuild(int64_t guild_id);    // also drops the guild's member rows

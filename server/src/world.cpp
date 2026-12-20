@@ -1899,6 +1899,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleSelectGer: OnRoleSelectGer(session, in, out); break;
     case kCmdHistGetList: OnHistGetList(session, in, out); break;
     case kCmdRoleInfo: OnRoleInfo(session, in, out); break;
+    case kCmdRoleSuggestOpen: OnRoleSuggestOpen(session, in, out); break;
+    case kCmdRoleSuggest: OnRoleSuggest(session, in, out); break;
     case kCmdRoleBuyEnergy: OnRoleBuyEnergy(session, in, out); break;
     case kCmdActivityGetList: OnActivityGetList(session, in, out); break;
     case kCmdActivityInfo: OnActivityInfo(session, in, out); break;
@@ -2912,6 +2914,55 @@ void World::OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // and does not dispatch when pushed -- see the 0x27CB note in world.hpp), so all
   // this push does is rebuild the 体力 label from the snapshot's value.
   PushEnergy(session);
+}
+
+void World::OnRoleSuggestOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_role_suggest_open (0x2794) is empty; sc_role_suggest_open 0x2795 carries
+  // one u8 that PM_FeedBackInterface stores at +0x21 and its allowShow()/getIsOpen()
+  // return to the function-list filter. The shipped server has no maintenance
+  // switch for 联系GM, so the panel is always open.
+  out->WriteU8(1);
+  std::printf("[world] feedback open=1 session=%llu\n",
+              static_cast<unsigned long long>(session == nullptr ? 0 : session->id));
+}
+
+void World::OnRoleSuggest(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_role_suggest (0x2796) writes two length-prefixed strings through
+  // SerBuffer::Write: {string title, string content}. PM_FeedBackInterface::
+  // sc_role_suggest (0x2797) reads one u8: 0 means accepted (the client then
+  // stamps FeedBackTime with server time), any other byte is a refusal. The
+  // client checks title/content non-empty before sending; mirror that and keep
+  // the same 600s window per role on the server. Rows are persisted in the v50
+  // `feedback` table so a restart neither forgets a report nor reopens the window.
+  std::string title;
+  std::string content;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadString(&title) || !in->ReadString(&content) ||
+      title.empty() || content.empty()) {
+    out->WriteU8(kFeedbackRefused);
+    std::printf("[world] feedback refused invalid payload role=%lld\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id));
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const std::optional<int64_t> last = repository_->LastFeedbackAt(role->id);
+  if (last.has_value() && now - *last < kFeedbackCooldownSeconds) {
+    out->WriteU8(kFeedbackRefused);
+    std::printf("[world] feedback refused cooldown role=%lld left=%llds\n",
+                static_cast<long long>(role->id),
+                static_cast<long long>(kFeedbackCooldownSeconds - (now - *last)));
+    return;
+  }
+  if (!repository_->SaveFeedback(role->id, title, content, now)) {
+    out->WriteU8(kFeedbackRefused);
+    std::printf("[world] feedback store failed role=%lld\n",
+                static_cast<long long>(role->id));
+    return;
+  }
+  out->WriteU8(kFeedbackAccepted);
+  std::printf("[world] feedback stored role=%lld title=%zu content=%zu\n",
+              static_cast<long long>(role->id), title.size(), content.size());
 }
 
 void World::OnRoleCanTransmigration(SessionState* session, SerBuffer* in,

@@ -4,11 +4,11 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **378 ×2** /
-> `persistence_check` **235**；schema **v49**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **381 ×2** /
+> `persistence_check` **238**；schema **v50**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；B 区剩 B7 规则项、旧签到 113 / 109 商店 / 115 分解炉 /
-> 103 合成炉 / 404 膜拜钻石兽 原 UI 待验。
+> 103 合成炉 / 404 膜拜钻石兽 / 110 联系GM 原 UI 待验。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -686,6 +686,16 @@
   待真机从主城 404 原入口确认 `TK_NodeUnionOrz`/`TK_LayerUnionOrz`（`gui_union_orz.ccbi`）
   面板、任务卡、挑战战斗与刷新按钮；断言：`vertical_slice` **378 ×2**、
   `persistence_check` **235**（phase 61，`M31_WORSHIP.md`）。
+- [ ] **110 联系GM（`PM_FeedBackInterface`，schema v50）**
+  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  `cs_role_suggest_open 0x2794→0x2795 {u8 open}`（固定 1，客户端存
+  `PM_FeedBackInterface+0x21` 供 `allowShow()` 显示入口）、`cs_role_suggest
+  0x2796 {string title, string content}→0x2797 {u8 status}`（0 受理 / 1 拒绝）；
+  无角色/空串/截断与同角色 600 秒冷却均回 1，受理写 `feedback` 表并回 0。
+  待真机从角色信息/角色详情「联系GM」入口确认 `PM_LayerFeedBackMain`
+  （`gui_main_feedback.ccbi`）标题/正文输入提交，以及 `TK_LayerChatList` GM
+  入口发送路径；断言：`vertical_slice` **381 ×2**、`persistence_check` **238**
+  （phase 62，`M32_FEEDBACK.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

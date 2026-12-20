@@ -536,6 +536,10 @@ int SelfTest() {
   expect(pkq::DecodeFrame(packet, &decoded), "frame round trip");
   expect(decoded.cmd == frame.cmd, "cmd preserved");
   expect(pkq::ResponseCommandFor(0x27DE) == 0x27DF, "response cmd = request + 1");
+  expect(pkq::ResponseCommandFor(0x2794) == 0x2795,
+         "cs_role_suggest_open reply is 0x2795");
+  expect(pkq::ResponseCommandFor(0x2796) == 0x2797,
+         "cs_role_suggest reply is 0x2797");
   // cs_ger_info is the one known pair the client waits for under a non-adjacent
   // id: request 0x28A1, registered reply 0x28BB.
   expect(pkq::ResponseCommandFor(0x28A1) == 0x28BB, "cs_ger_info reply is 0x28BB");

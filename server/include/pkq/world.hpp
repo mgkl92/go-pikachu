@@ -38,6 +38,22 @@ inline constexpr uint16_t kCmdRoleNameCheck = 0x2720;
 inline constexpr uint16_t kCmdRoleSelectGer = 0x27C6;
 inline constexpr uint16_t kCmdHistGetList = 0x2CED;
 inline constexpr uint16_t kCmdRoleInfo = 0x2775;
+// 110 联系GM (PM_FeedBackInterface, function type 0x6e). The client's role-info
+// 「联系GM」 entry queries whether the feedback panel is open, then submits a
+// title + content pair through cs_role_suggest. Both replies are request + 1:
+//   0x2794 cs_role_suggest_open -> 0x2795 sc_role_suggest_open {u8 open}
+//   0x2796 cs_role_suggest {string title, string content} -> 0x2797
+//          sc_role_suggest {u8 status} (0 = accepted, 1 = refused)
+// The client's own canFeedBack() gates on FeedBackTime (set from server time on
+// status 0) with a 600s window; the server keeps the same window per role and
+// persists the accepted rows in the `feedback` table.
+inline constexpr uint16_t kCmdRoleSuggestOpen = 0x2794;
+inline constexpr uint16_t kScRoleSuggestOpen = 0x2795;
+inline constexpr uint16_t kCmdRoleSuggest = 0x2796;
+inline constexpr uint16_t kScRoleSuggest = 0x2797;
+inline constexpr uint8_t kFeedbackAccepted = 0;
+inline constexpr uint8_t kFeedbackRefused = 1;
+inline constexpr int64_t kFeedbackCooldownSeconds = 600;
 // cs_role_buy_energy (0x2779) is {u8 count}; the reply 0x277A
 // (TK_RoleData::sc_role_buy_energy @0x1e2fefc) is u8 status, then on non-zero a
 // u8 flag, and when both are 1 a u16 energy and a u16 buyTimes.
@@ -2495,6 +2511,9 @@ class World {
   void OnRoleSelectGer(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHistGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 110 联系GM: open probe and persisted feedback submission.
+  void OnRoleSuggestOpen(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleSuggest(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   // B2 活动中心/日常 local stub replies; see the command block above.
   void OnActivityGetList(SessionState* session, SerBuffer* in, SerBuffer* out);

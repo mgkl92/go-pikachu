@@ -123,6 +123,10 @@ What the check owns:
       wallets (公会货币/奥义结晶/荣誉/飞行石/修行积分) and the shop_refresh /
       shop_limit_use tables survive a SIGKILL, and a v38 database migrates to
       v48 with the five role columns and both tables.
+  33. 联系GM (phase 62, schema v50): cs_role_suggest_open (0x2794) answers
+     open=1 and cs_role_suggest (0x2796) stores title/content in `feedback`
+     with a 600s per-role throttle; the row, open flag and cooldown survive a
+     SIGKILL and a backdated row allows the next report.
   31. 旧签到 (phase 57, schema v47): cs_sign_reward_info (0x50dd) returns the
      current month's day list and 5/10/15/20/25/30 cumulative boxes;
      cs_sign_reward (0x50e0) type 1 signs day 1 once, type 2 claims threshold 5
@@ -229,6 +233,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_FAMILY_CREATE_CONSUME, CMD_FAMILY_LEAVE,
                             family_worship, family_worship_fight,
                             family_worship_info, family_worship_limit,
+                            role_suggest_open, role_suggest,
+                            CMD_ROLE_SUGGEST_OPEN, CMD_ROLE_SUGGEST,
+                            SC_ROLE_SUGGEST_OPEN, SC_ROLE_SUGGEST,
                             role_snapshot,
                             FAMILY_CREATE_OK, FAMILY_CREATE_COIN,
                             FAMILY_CREATE_DIAMOND, FAMILY_LEAVE_OK,
@@ -304,7 +311,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 49
+SCHEMA_VERSION = 50
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -3452,6 +3459,7 @@ def main() -> int:
             dst.execute(f"ALTER TABLE role DROP COLUMN {column}")
         for column in ("worship_day", "worship_times", "worship_reward"):
             dst.execute(f"ALTER TABLE guild DROP COLUMN {column}")
+        dst.execute("DROP TABLE feedback")
         dst.execute("PRAGMA user_version = 36")
         dst.commit()
         dst.close()
@@ -4932,6 +4940,7 @@ def main() -> int:
             dst.execute(f"ALTER TABLE role DROP COLUMN {column}")
         for column in ("worship_day", "worship_times", "worship_reward"):
             dst.execute(f"ALTER TABLE guild DROP COLUMN {column}")
+        dst.execute("DROP TABLE feedback")
         dst.execute("PRAGMA user_version = 37")
         dst.commit()
         dst.close()
@@ -5499,7 +5508,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 49,
+            and version_legacy == SCHEMA_VERSION == 50,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5648,7 +5657,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 49,
+            and lottery_version == SCHEMA_VERSION == 50,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5760,7 +5769,7 @@ def main() -> int:
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 49,
+            and ticket_kept_version == SCHEMA_VERSION == 50,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
@@ -5872,7 +5881,7 @@ def main() -> int:
             and legacy_sum5_again["sign"] == 5
             and legacy_row3 == (month_key, 5, today)
             and legacy_sums3 == [5]
-            and legacy_version3 == SCHEMA_VERSION == 49,
+            and legacy_version3 == SCHEMA_VERSION == 50,
             f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
             f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
             f"sums={legacy_sums3} version={legacy_version3} "
@@ -5904,7 +5913,7 @@ def main() -> int:
             and legacy_sums_kept == [5]
             and legacy_snap_kept["badge"] == legacy_snap3["badge"]
             and legacy_snap_kept["coin"] == legacy_snap3["coin"]
-            and legacy_version_kept == SCHEMA_VERSION == 49,
+            and legacy_version_kept == SCHEMA_VERSION == 50,
             f"info=({legacy_info_kept.get('signed')},"
             f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
             f"sums={legacy_sums_kept} version={legacy_version_kept} "
@@ -6046,7 +6055,7 @@ def main() -> int:
             and kept_wallets == (150, 7, 8, 9, 10)
             and kept_limits == [(1, 1), (2, 1)]
             and kept_refresh == (union_refresh_rows[0][1],)
-            and kept_version == SCHEMA_VERSION == 49,
+            and kept_version == SCHEMA_VERSION == 50,
             f"family={family_kept_status}/"
             f"{[r['use_times'] for r in family_kept_rows]} "
             f"buy={family_buy1_kept} snap="
@@ -6073,6 +6082,7 @@ def main() -> int:
         dst.execute("DROP TABLE legacy_sign_sum")
         dst.execute("DROP TABLE shop_refresh")
         dst.execute("DROP TABLE shop_limit_use")
+        dst.execute("DROP TABLE feedback")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("ALTER TABLE role DROP COLUMN ticket")
@@ -6126,14 +6136,16 @@ def main() -> int:
             "SELECT COUNT(*) FROM shop_refresh").fetchone()[0]
         shop_limit_rows38 = con.execute(
             "SELECT COUNT(*) FROM shop_limit_use").fetchone()[0]
+        feedback_rows38 = con.execute(
+            "SELECT COUNT(*) FROM feedback").fetchone()[0]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v49, creates "
+            "a v38 database migrates to v50, creates "
             "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim/"
-            "dsign_lottery/legacy_sign/legacy_sign_sum/shop_refresh/shop_limit_use "
-            "and adds karos plane_level/special_display_type + role ticket, "
+            "dsign_lottery/legacy_sign/legacy_sign_sum/shop_refresh/shop_limit_use/"
+            "feedback and adds karos plane_level/special_display_type + role ticket, "
             "the five shop wallets and the seven worship columns",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
@@ -6166,6 +6178,7 @@ def main() -> int:
             and migrated_snap.get("gold") is not None
             and "shop_refresh" in tables38 and shop_refresh_rows38 == 0
             and "shop_limit_use" in tables38 and shop_limit_rows38 == 0
+            and "feedback" in tables38 and feedback_rows38 == 0
             and karos_plane_rows38 == 0
             and plane_equip_rows38 == 0
             and plane_skill_cd_rows38 == 0
@@ -6186,6 +6199,7 @@ def main() -> int:
             f"ticket_col={'ticket' in role_columns38} ticket={migrated_ticket} "
             f"wallets={ {k: migrated_snap.get(k) for k in ('union_coin','resolve_coin','honor','fly_stone','practiceland_point')} } "
             f"shop_refresh={shop_refresh_rows38} shop_limit={shop_limit_rows38} "
+            f"feedback={'feedback' in tables38}/{feedback_rows38} "
             f"planes={karos_planes38} specials={karos_specials38} "
             f"plane_rows={karos_plane_rows38} equip_rows={plane_equip_rows38} "
             f"skill_cd_rows={plane_skill_cd_rows38} "
@@ -6352,7 +6366,7 @@ def main() -> int:
             and dec_db_items3.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items3
             and 10101 not in dec_db_items3 and 5047 not in dec_db_items3
-            and dec_version3 == SCHEMA_VERSION == 49,
+            and dec_version3 == SCHEMA_VERSION == 50,
             f"money={dec_money_status} rows={dec_money_rows} "
             f"snap3={dec_snap3['gold']}/{dec_snap3['badge']}/"
             f"{dec_snap3['resolve_coin']} "
@@ -6397,7 +6411,7 @@ def main() -> int:
             and dec_db_items_final.get(11001) == 1
             and dec_db_items_final.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items_final
-            and dec_version_final == SCHEMA_VERSION == 49,
+            and dec_version_final == SCHEMA_VERSION == 50,
             f"kept={dec_snap_kept['gold']}/{dec_snap_kept['badge']}/"
             f"{dec_snap_kept['resolve_coin']} bag_same={dec_bag_kept == dec_bag3} "
             f"costs={kept_cost_again}/{kept_cost_money} "
@@ -6728,7 +6742,7 @@ def main() -> int:
             and role_claim == (0, 0, 0, after_claim402["gold"])
             and guild_claim == (1, 5 - reward)
             and task_claim == (4,)
-            and version49 == SCHEMA_VERSION == 49,
+            and version49 == SCHEMA_VERSION == 50,
             f"fight={fight.get('status')}/{reward} rows={rows_after_fight} "
             f"second={second_fight}/{second_kept_fight} role_fight={role_fight} "
             f"claim={claim402} diamond={before_claim402['gold']}->"
@@ -6769,6 +6783,117 @@ def main() -> int:
             and guild_reset[0] > 0 and guild_reset[1:] == (0, 0)
             and info_reset_kept == (0, 0, 0, True),
             f"info={info_reset} guild={guild_reset} kept={info_reset_kept}")
+
+        # phase 62: 110 联系GM (PM_FeedBackInterface, schema v50). The feedback
+        # table is the persisted inbox and the per-role throttle reads its latest
+        # timestamp; the open flag is constant 1. First submission is stored, the
+        # 600s window blocks a repeat across two SIGKILLs, and backdating the row
+        # lets the next report through while both rows survive another restart.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM feedback WHERE role_id = ?", (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        gm_open = role_suggest_open(client)
+        gm_title1 = "联系GM反馈"
+        gm_content1 = "110 persistence first report"
+        gm_first = role_suggest(client, gm_title1.encode(), gm_content1.encode())
+        gm_now = int(time.time())
+        con = sqlite3.connect(args.db)
+        gm_row1 = con.execute(
+            "SELECT role_id,title,content,created_at FROM feedback "
+            "WHERE role_id = ? ORDER BY id", (role_id,)).fetchall()
+        con.close()
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        gm_open_kept = role_suggest_open(client)
+        con = sqlite3.connect(args.db)
+        gm_row1_kept = con.execute(
+            "SELECT role_id,title,content,created_at FROM feedback "
+            "WHERE role_id = ? ORDER BY id", (role_id,)).fetchall()
+        con.close()
+        failures += not step(
+            "110 cs_role_suggest_open returns 1 and cs_role_suggest stores the "
+            "feedback row with status 0 across a SIGKILL (schema v50)",
+            gm_open == (1, True) and gm_open_kept == (1, True)
+            and gm_first == (0, True)
+            and len(gm_row1) == 1
+            and gm_row1[0][:3] == (role_id, gm_title1, gm_content1)
+            and abs(gm_now - gm_row1[0][3]) <= 10
+            and gm_row1_kept == gm_row1,
+            f"open={gm_open}/{gm_open_kept} first={gm_first} "
+            f"row={gm_row1} kept={gm_row1_kept} now={gm_now}")
+
+        gm_repeat1 = role_suggest(client, b"repeat one", b"blocked by cooldown")
+        con = sqlite3.connect(args.db)
+        gm_count2 = con.execute(
+            "SELECT COUNT(*) FROM feedback WHERE role_id = ?",
+            (role_id,)).fetchone()[0]
+        con.close()
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        gm_repeat2 = role_suggest(client, b"repeat two", b"still blocked")
+        con = sqlite3.connect(args.db)
+        gm_count3 = con.execute(
+            "SELECT COUNT(*) FROM feedback WHERE role_id = ?",
+            (role_id,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "110 the persisted 600s feedback cooldown refuses repeats across "
+            "a second SIGKILL",
+            gm_repeat1 == (1, True) and gm_repeat2 == (1, True)
+            and gm_count2 == 1 and gm_count3 == 1,
+            f"repeat1={gm_repeat1} repeat2={gm_repeat2} "
+            f"counts={gm_count2}/{gm_count3}")
+
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE feedback SET created_at = created_at - 601 WHERE role_id = ?",
+            (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        gm_title2 = "第二次反馈"
+        gm_content2 = "110 persistence second report"
+        gm_second = role_suggest(client, gm_title2.encode(), gm_content2.encode())
+        gm_third = role_suggest(client, b"repeat three", b"new cooldown")
+        con = sqlite3.connect(args.db)
+        gm_rows = con.execute(
+            "SELECT title,content FROM feedback WHERE role_id = ? ORDER BY id",
+            (role_id,)).fetchall()
+        gm_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        con = sqlite3.connect(args.db)
+        gm_rows_kept = con.execute(
+            "SELECT title,content FROM feedback WHERE role_id = ? ORDER BY id",
+            (role_id,)).fetchall()
+        gm_version_kept = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        client.close()
+        failures += not step(
+            "110 a backdated feedback row lets the next report through and both "
+            "rows survive SIGKILL (schema v50)",
+            gm_second == (0, True) and gm_third == (1, True)
+            and gm_rows == [(gm_title1, gm_content1),
+                            (gm_title2, gm_content2)]
+            and gm_rows_kept == gm_rows
+            and gm_version == SCHEMA_VERSION == 50
+            and gm_version_kept == SCHEMA_VERSION == 50,
+            f"second={gm_second} third={gm_third} rows={gm_rows} "
+            f"kept={gm_rows_kept} version={gm_version}/{gm_version_kept}")
 
     finally:
         server.stop()

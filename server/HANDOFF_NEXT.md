@@ -10,7 +10,21 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**404 膜拜钻石兽（`TK_LayerUnionOrz` / `TK_UnionManager`，schema v49）已实现并通过协议级 + 持久化断言**：
+**最新（2026-12-20）**：**110 联系GM（`PM_FeedBackInterface`，schema v50）已实现并通过协议级 + 持久化断言**：
+- 命令：`cs_role_suggest_open 0x2794→0x2795 {u8 open}`（固定 1）、`cs_role_suggest
+  0x2796 {string title, string content}→0x2797 {u8 status}`（0 受理 / 1 拒绝）；两对均
+  相邻 +1（`--self-test` 补 2 条映射断言）；无推送。
+- 规则：无角色、请求体缺串/截断、标题或正文为空 → 1；同一角色 600 秒内再次提交 → 1；
+  受理时以当前 unix 秒写入 `feedback(role_id,title,content,created_at)` 并回 0，
+  `sc_role_suggest_open` 让 `PM_FeedBackInterface::allowShow()` 显示 110 入口。
+- schema v49→v50：新增 `feedback` 表及 `(role_id, created_at)` 索引；v36/v37/v38
+  迁移 fixture 均 `DROP TABLE feedback` 后验证可重建。
+- 断言：`vertical_slice` **381 ×2**（+3 条 110）、`persistence_check` **238**
+  （phase 62 三条；`SCHEMA_VERSION=50`，SIGKILL 验证反馈行/开关/冷却与回拨后二次提交）、
+  build / `--self-test` / ctest 1/1 全绿。未跑 arm64 原 UI（`M32_FEEDBACK.md`）；下一步
+  按 P0：**804/716/713 home 剩余 7** → **114 成就**。
+
+**上一轮（2026-12-20）**：**404 膜拜钻石兽（`TK_LayerUnionOrz` / `TK_UnionManager`，schema v49）已实现并通过协议级 + 持久化断言**：
 - 命令：`cs_family_worship 0x343A→0x343B`（`u8 type` → `u8 type, u8 result[, u32 taskId]`）、
   `cs_family_worship_fight 0x343C→0x343D`（成功 `status 1/2 + u16 + sc_fight structDatas + u32 reward`）、
   `cs_family_worship_info 0x343E→0x343F`（`u8,u8,u32`）、`cs_family_worship_limit
@@ -1078,7 +1092,15 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**404 膜拜钻石兽（`TK_LayerUnionOrz` / `TK_UnionManager`，schema v49）已完成协议级 + 持久化断言**：
+**最新（2026-12-20）**：**110 联系GM（`PM_FeedBackInterface`，schema v50）已完成协议级 + 持久化断言**：
+`cs_role_suggest_open 0x2794→0x2795`（`u8 open=1`）、`cs_role_suggest
+0x2796→0x2797`（两段长度前缀字符串 title/content → `u8 status`，0 受理 / 1 拒绝）；
+无角色/空串/截断/600 秒冷却拒绝，受理写 `feedback` 表并回 0；schema v49→v50 新表
++ 索引；`vertical_slice` **381 ×2**（+3）/ `persistence_check` **238**（phase 62 三条）。
+未跑 arm64 原 UI（`M32_FEEDBACK.md`）；下一步按 P0：**804/716/713 home 剩余 7** →
+**114 成就**。
+
+**上一轮（2026-12-20）**：**404 膜拜钻石兽（`TK_LayerUnionOrz` / `TK_UnionManager`，schema v49）已完成协议级 + 持久化断言**：
 `cs_family_worship 0x343A→0x343B`、`cs_family_worship_fight 0x343C→0x343D`、
 `cs_family_worship_info 0x343E→0x343F`、`cs_family_worship_limit 0x3443→0x3444` 全部落地，
 推送 `0x3440/0x3441/0x3442` + `0x4E8C`；`type 1` 膜拜/`type 2` 刷新、个人 3/公会 10/奖池 5、
@@ -2249,7 +2271,21 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-20 404 膜拜钻石兽，服务端 + 测试 + 文档）**：
+**本轮（2026-12-20 110 联系GM，服务端 + 测试 + 文档）**：
+改动：`include/pkq/world.hpp` / `src/world.cpp` 新增 `kCmdRoleSuggestOpen 0x2794 /
+kScRoleSuggestOpen 0x2795 / kCmdRoleSuggest 0x2796 / kScRoleSuggest 0x2797`、
+`OnRoleSuggestOpen`（固定 `u8 1`）与 `OnRoleSuggest`（两段 `ReadString` 校验、600 秒
+冷却查 `LastFeedbackAt`、写入 `SaveFeedback`）；`include/pkq/repository.hpp` /
+`src/repository.cpp` `kSchemaVersion=50`、v49→v50 建 `feedback` 表 + 索引、
+`SaveFeedback / LastFeedbackAt`；`src/main.cpp --self-test` 2 条映射断言；
+`tools/vertical_slice.py` 新增 3 条 110（总 **381 ×2**，fresh role `account+"gm110"`）；
+`tools/persistence_check.py` `SCHEMA_VERSION=50`、phase 62 三条（总 **238**），
+v36/v37/v38 fixture DROP `feedback`；文档 `M32_FEEDBACK.md` / `M7_PERSISTENCE.md` /
+`ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。设备服 12381 未触碰（pid 88274，
+db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，schema v44）；`build/libgame_fix28.so` md5
+未变 `91bfbc53519fe128f5caaf21659719cc`。下一步：**804/716/713 home 剩余 7**。
+
+**上一轮（2026-12-20 404 膜拜钻石兽，服务端 + 测试 + 文档）**：
 改动：`include/pkq/domain.hpp` `Role` 新增 `worship_task_id / worship_seq /
 worship_task_fought / worship_fight_reward`，`Guild` 新增 `worship_day / worship_times /
 worship_reward`；`include/pkq/world.hpp` / `src/world.cpp` 新增 4 条命令常量与
