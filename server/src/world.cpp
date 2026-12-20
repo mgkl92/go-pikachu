@@ -1918,6 +1918,15 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemDecomposeAgain: OnItemDecomposeAgain(session, in, out); break;
     case kCmdItemDecomposeByMoneyCost: OnItemDecomposeByMoneyCost(session, in, out); break;
     case kCmdItemDecomposeAgainCost: OnItemDecomposeAgainCost(session, in, out); break;
+    case kCmdCombineDo: OnCombineDo(session, in, out); break;
+    case kCmdCombineInfo: OnCombineInfo(session, in, out); break;
+    case kCmdCombineMegaInfo: OnCombineMegaInfo(session, in, out); break;
+    case kCmdCombineDoMega: OnCombineDoMega(session, in, out); break;
+    case kCmdCombineDecomposeBirds: OnCombineDecomposeBirds(session, in, out); break;
+    case kCmdCombineEvolution: OnCombineEvolution(session, in, out); break;
+    case kCmdGerMirrorInfo: OnGerMirrorInfo(session, in, out); break;
+    case kCmdGerMirrorConvert: OnGerMirrorConvert(session, in, out); break;
+    case kCmdGerMirrorCommit: OnGerMirrorCommit(session, in, out); break;
     case kHeartbeat: OnHeartbeat(session, in, out); break;
     case kCmdBattleReplay: OnBattleReplay(session, in, out); break;
     case kCmdNanmOpen: OnNanmOpen(session, in, out); break;
@@ -4289,6 +4298,826 @@ void World::OnItemDecomposeAgainCost(SessionState* session, SerBuffer* in,
   out->WriteU16(1);
   out->WriteU8(6);
   out->WriteU32((kDecomposePotionItemId << 16) | 1u);
+}
+
+void World::PushCombineGers(SessionState* session, const std::vector<Ger>& gers) {
+  if (session == nullptr || gers.empty()) return;
+  SerBuffer payload;
+  payload.WriteU16(static_cast<uint16_t>(gers.size()));
+  for (const Ger& ger : gers) {
+    payload.WriteU16(static_cast<uint16_t>(ger.type_id));
+    payload.WriteU16(ger.level);
+    payload.WriteU8(ger.star);
+  }
+  payload.WriteU16(0);  // optional second row group (unused)
+  QueuePush(session->id, kScCombineGer, payload.raw());
+}
+
+void World::PushCombineEquips(SessionState* session,
+                              const std::vector<std::pair<uint32_t, uint32_t>>& items) {
+  if (session == nullptr || items.empty()) return;
+  SerBuffer payload;
+  payload.WriteU16(static_cast<uint16_t>(items.size()));
+  for (const auto& [item_id, count] : items) {
+    const ItemProto* proto = catalog_->FindItem(item_id);
+    payload.WriteU16(static_cast<uint16_t>(item_id));
+    payload.WriteU32(count);
+    payload.WriteU16(0);  // item level
+    payload.WriteU8(proto == nullptr ? 0 : proto->star);
+  }
+  payload.WriteU16(0);  // optional second row group (unused)
+  QueuePush(session->id, kScCombineEquip, payload.raw());
+}
+
+namespace {
+
+// 合成炉 (103) shared planning. Every branch validates the whole request before
+// touching the role, so a rejected combine consumes nothing.
+struct CombinePlan {
+  uint64_t gold_cost = 0;
+  uint64_t diamond_cost = 0;
+  std::unordered_map<uint32_t, uint32_t> consume_items;
+  std::vector<uint64_t> remove_gers;
+  std::vector<Ger> add_gers;
+  std::vector<std::pair<uint32_t, uint32_t>> add_items;
+};
+
+uint64_t CombineNextSeed(Role* role, uint64_t serial) {
+  uint64_t x = (static_cast<uint64_t>(role == nullptr ? 0 : role->id) << 32) ^
+               (serial * 0x9E3779B97F4A7C15ULL);
+  x ^= x >> 30;
+  x *= 0xBF58476D1CE4E5B9ULL;
+  x ^= x >> 27;
+  x *= 0x94D049BB133111EBULL;
+  x ^= x >> 31;
+  return x;
+}
+
+uint64_t CombinePick(std::mt19937_64& rng, size_t size) {
+  return size == 0 ? 0 : static_cast<uint64_t>(rng() % size);
+}
+
+uint8_t CombineGerStar(const Catalog& catalog, uint16_t type_id, uint8_t fallback) {
+  if (const GerProto* proto = catalog.FindAnyGer(type_id)) return proto->star;
+  return fallback;
+}
+
+// PM_LayerStoneCompose::ComposePosIsNotNull's 1..8 mode mapping: the item type
+// range and star select one line of 3-item stone compose, whose 金币 cost is
+// 10M for modes 1/2/4/6/8 (or 10M/50M per the mode family below).
+struct StoneMode {
+  int mode = 0;
+  uint32_t coin_cost = 0;
+  uint16_t output_type = 0;
+};
+
+StoneMode ResolveStoneMode(const Catalog& catalog, uint32_t item_id) {
+  StoneMode out;
+  const ItemProto* proto = catalog.FindItem(item_id);
+  if (proto == nullptr) return out;
+  const uint16_t t = proto->type;
+  if (proto->star == 5) {
+    if (t >= 57 && t <= 60) {
+      out = {1, 10000000, t};
+    } else if (t >= 41 && t <= 44) {
+      out = {2, 50000000, t};
+    } else if (t >= 85 && t <= 88) {
+      out = {6, 10000000, t};
+    } else if (t >= 81 && t <= 84) {
+      out = {5, 50000000, t};
+    }
+  } else if (proto->star == 6) {
+    if (t >= 57 && t <= 60) {
+      out = {3, 10000000, t};
+    } else if (t >= 41 && t <= 44) {
+      out = {4, 50000000, t};
+    } else if (t >= 85 && t <= 88) {
+      out = {7, 10000000, t};
+    } else if (t >= 81 && t <= 84) {
+      out = {8, 50000000, t};
+    }
+  }
+  return out;
+}
+
+// Plan one or more random combine groups of 5 into `plan`. `uids` are item ids
+// (categories 2..7) or spirit uids (category 1).
+uint8_t PlanRandomCombine(const Catalog& catalog, const Role& role, uint8_t category,
+                          const std::vector<uint64_t>& uids,
+                          std::mt19937_64& rng, CombinePlan* plan) {
+  if (category < 1 || category > 7 || uids.empty() || uids.size() % 5 != 0) {
+    return kCombineFailBadTarget;
+  }
+  const size_t groups = uids.size() / 5;
+  std::unordered_map<uint64_t, uint32_t> ger_uses;
+  std::unordered_map<uint32_t, uint32_t> item_uses;
+  // Hold newly produced units so a batch cannot feed on itself, then merge.
+  std::vector<std::pair<uint32_t, uint32_t>> produced_items;
+  std::vector<Ger> produced_gers;
+  for (size_t g = 0; g < groups; ++g) {
+    uint32_t star = 0;
+    std::vector<uint32_t> group;
+    for (size_t i = 0; i < 5; ++i) {
+      const uint64_t uid = uids[g * 5 + i];
+      if (category == 1) {
+        const Ger* ger = FindGerById(const_cast<Role*>(&role), uid);
+        if (ger == nullptr || ++ger_uses[uid] > 1) return kCombineFailNoGer;
+        const uint8_t s = ger->star != 0 ? ger->star
+                                         : CombineGerStar(catalog, ger->type_id, 0);
+        if (star == 0) star = s;
+        if (s != star || star < 1 || star > 7) return kCombineFailBadTarget;
+      } else {
+        if (uid == 0 || uid > 0xFFFFFFFFULL) return kCombineFailBadRequest;
+        const uint32_t item_id = static_cast<uint32_t>(uid);
+        const ItemProto* proto = catalog.FindItem(item_id);
+        if (proto == nullptr ||
+            !catalog.ItemInRandomCategory(proto->type, category)) {
+          return kCombineFailBadTarget;
+        }
+        const ItemStack* stack = role.FindItem(item_id);
+        const uint32_t available = stack == nullptr ? 0 : stack->count;
+        if (++item_uses[item_id] > available) return kCombineFailItemShort;
+        if (star == 0) star = proto->star;
+        if (proto->star != star || star < 1 || star > 7) return kCombineFailBadTarget;
+        group.push_back(item_id);
+      }
+    }
+    const uint32_t cost = catalog.RandomCombineCost(category, static_cast<uint8_t>(star));
+    if (cost == 0) return kCombineFailBadTarget;
+    plan->gold_cost += cost;
+    if (plan->gold_cost > static_cast<uint64_t>(std::max<int64_t>(0, role.gold))) {
+      return kCombineFailNoCoin;
+    }
+    // Target star is one above the inputs.
+    if (category == 1) {
+      const std::vector<uint16_t> candidates =
+          catalog.RandomCombineGerCandidates(static_cast<uint8_t>(star + 1));
+      if (candidates.empty()) return kCombineFailBadTarget;
+      const uint16_t target = candidates[CombinePick(rng, candidates.size())];
+      const GerProto* proto = catalog.FindAnyGer(target);
+      Ger ger;
+      ger.type_id = target;
+      ger.star = proto == nullptr ? static_cast<uint8_t>(star + 1) : proto->star;
+      ger.level = 1;
+      produced_gers.push_back(ger);
+      for (size_t i = 0; i < 5; ++i) {
+        plan->remove_gers.push_back(uids[g * 5 + i]);
+      }
+    } else {
+      const std::vector<uint32_t> candidates =
+          catalog.RandomCombineItemCandidates(category, static_cast<uint8_t>(star + 1));
+      if (candidates.empty()) return kCombineFailBadTarget;
+      const uint32_t target =
+          candidates[CombinePick(rng, candidates.size())];
+      produced_items.emplace_back(target, 1);
+    }
+  }
+  for (const auto& [item_id, count] : item_uses) plan->consume_items[item_id] += count;
+  for (const auto& item : produced_items) {
+    bool found = false;
+    for (auto& existing : plan->add_items) {
+      if (existing.first == item.first) {
+        existing.second += item.second;
+        found = true;
+        break;
+      }
+    }
+    if (!found) plan->add_items.push_back(item);
+  }
+  for (const Ger& ger : produced_gers) plan->add_gers.push_back(ger);
+  return kCombineFailNone;
+}
+
+// Template recipe (kind 1, and kind 2 when param2 names a recipe).
+uint8_t PlanCombineRecipe(const Catalog& catalog, const Role& role, uint16_t recipe_id,
+                          uint8_t recipe_type, const std::vector<uint64_t>& uids,
+                          CombinePlan* plan) {
+  const CombineRecipeProto* recipe = catalog.FindCombineRecipe(recipe_id);
+  if (recipe == nullptr || recipe->type != recipe_type) return kCombineFailBadTarget;
+  if (uids.size() != recipe->materials.size()) return kCombineFailBadTarget;
+  std::unordered_map<uint32_t, uint32_t> need;
+  for (uint16_t material : recipe->materials) ++need[material];
+  std::unordered_map<uint32_t, uint32_t> given;
+  for (uint64_t uid : uids) {
+    if (uid == 0 || uid > 0xFFFFFFFFULL) return kCombineFailBadTarget;
+    ++given[static_cast<uint32_t>(uid)];
+  }
+  if (given != need) return kCombineFailBadTarget;
+  for (const auto& [item_id, count] : need) {
+    const ItemStack* stack = role.FindItem(item_id);
+    if (stack == nullptr || stack->count < count) return kCombineFailItemShort;
+  }
+  if (role.gold < static_cast<int64_t>(recipe->coin)) return kCombineFailNoCoin;
+  plan->gold_cost += recipe->coin;
+  for (const auto& [item_id, count] : need) plan->consume_items[item_id] += count;
+  if (recipe->type == 1) {
+    const GerProto* proto = catalog.FindGer(recipe->target);
+    if (proto == nullptr) return kCombineFailBadTarget;
+    Ger ger;
+    ger.type_id = recipe->target;
+    ger.star = proto->star;
+    ger.level = 1;
+    plan->add_gers.push_back(ger);
+  } else {
+    if (catalog.FindItem(recipe->target) == nullptr) return kCombineFailBadTarget;
+    plan->add_items.emplace_back(recipe->target, 1);
+  }
+  return kCombineFailNone;
+}
+
+}  // namespace
+
+void World::OnCombineInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // 0x3398 sc_combine_info: no lucky window / stars advertised, so the interface
+  // simply shows the normal combine panels.
+  out->WriteU32(0);
+  out->WriteU16(0);  // empty string: u16 length in SerBuffer::WriteString form
+  out->WriteU16(0);  // ger lucky star count
+  out->WriteU16(0);  // item lucky star count
+}
+
+void World::OnCombineMegaInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // 0x339A sc_combine_mega_info: each row is {u16 megaGerID, 3 x u64, item rows,
+  // ger rows}. The 20 description/mega rows are advertised with zero extra cost
+  // because the server has no separate mega-material table.
+  const std::vector<CombineMegaProto>& megas = catalog_->combine_megas();
+  out->WriteU16(static_cast<uint16_t>(megas.size()));
+  for (const CombineMegaProto& mega : megas) {
+    out->WriteU16(mega.mega_ger_id);
+    out->WriteU64(0);
+    out->WriteU64(0);
+    out->WriteU64(0);
+    out->WriteU16(0);  // item rows
+    out->WriteU16(0);  // ger rows
+  }
+}
+
+void World::OnCombineDoMega(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint16_t mega_type = 0;
+  uint64_t ger_uid = 0;
+  if (role == nullptr || !in->ReadU16(&mega_type) || !in->ReadU64(&ger_uid)) {
+    out->WriteU8(kCombineFailBadRequest);
+    return;
+  }
+  Ger* ger = FindGerById(role, ger_uid);
+  const CombineMegaProto* by_result = catalog_->FindMegaByResult(mega_type);
+  const CombineMegaProto* by_base =
+      ger == nullptr ? nullptr : catalog_->FindMegaByBase(static_cast<uint16_t>(ger->type_id));
+  if (ger == nullptr || by_result == nullptr || by_base == nullptr ||
+      by_base->mega_ger_id != mega_type || by_base->ger_id != ger->type_id) {
+    out->WriteU8(kCombineFailNoGer);
+    return;
+  }
+  const GerProto* target_proto = catalog_->FindAnyGer(mega_type);
+  Ger replacement = *ger;
+  replacement.type_id = mega_type;
+  if (target_proto != nullptr && target_proto->star != 0) replacement.star = target_proto->star;
+  const uint64_t old_uid = ger_uid;
+  role->gers.erase(std::remove_if(role->gers.begin(), role->gers.end(),
+                                  [old_uid](const Ger& g) {
+                                    return static_cast<uint64_t>(g.id) == old_uid;
+                                  }),
+                   role->gers.end());
+  role->gers.push_back(replacement);
+  const size_t new_index = role->gers.size() - 1;
+  repository_->SaveRole(*role);
+  PushGerRemoved(session, old_uid);
+  PushGersNew(session, *role, {new_index});
+  out->WriteU8(kCombineFailNone);
+  std::printf("[world] combine mega role=%lld mega=%u uid=%llu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(mega_type),
+              static_cast<unsigned long long>(old_uid));
+}
+
+void World::OnCombineDecomposeBirds(SessionState* session, SerBuffer* in,
+                                    SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint16_t tab_type = 0;
+  uint16_t count = 0;
+  if (role == nullptr || !in->ReadU16(&tab_type) || !in->ReadU16(&count) ||
+      count == 0 || count > kCombineMaxUids) {
+    out->WriteU8(kCombineBirdFail);
+    return;
+  }
+  std::vector<uint64_t> uids;
+  uids.reserve(count);
+  for (uint16_t i = 0; i < count; ++i) {
+    uint64_t uid = 0;
+    if (!in->ReadU64(&uid)) {
+      out->WriteU8(kCombineBirdFail);
+      return;
+    }
+    uids.push_back(uid);
+  }
+  if (tab_type != kCombineNirvanaBaseTypeId && tab_type != kCombineNirvanaTargetTypeId) {
+    out->WriteU8(kCombineBirdFail);
+    return;
+  }
+  // The first int is 47150 (暗金.七夕苍鸾) or 38060 (神宠.浴火凤凰); each
+  // selected copy is consumed for one 22057/22058 material.
+  const uint32_t reward_item = tab_type == kCombineNirvanaBaseTypeId
+                                   ? kCombineNirvanaFragmentItemId
+                                   : kCombineNirvanaCompleteItemId;
+  std::unordered_set<uint64_t> unique;
+  for (uint64_t uid : uids) {
+    Ger* ger = FindGerById(role, uid);
+    if (ger == nullptr || ger->type_id != tab_type || !unique.insert(uid).second) {
+      out->WriteU8(kCombineBirdFail);
+      return;
+    }
+  }
+  for (uint64_t uid : uids) {
+    role->gers.erase(std::remove_if(role->gers.begin(), role->gers.end(),
+                                    [uid](const Ger& g) {
+                                      return static_cast<uint64_t>(g.id) == uid;
+                                    }),
+                     role->gers.end());
+  }
+  role->AddItem(reward_item, count);
+  repository_->SaveRole(*role);
+  for (uint64_t uid : uids) PushGerRemoved(session, uid);
+  PushBagRefresh(session, /*pre_push=*/false);
+  out->WriteU8(kCombineBirdOk);
+  out->WriteU16(count);
+  std::printf("[world] combine decompose birds role=%lld tab=%u n=%u reward=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(tab_type),
+              static_cast<unsigned>(count), static_cast<unsigned>(reward_item));
+}
+
+void World::OnCombineEvolution(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  // PM_NirvanaRoleMainLayer::getIsGerEvloutionById treats map *presence* as
+  // "already evolved" and blocks decompose on those uids, so only the evolved
+  // 38060 rows belong here; listing the base 47150 would lock their decompose.
+  std::vector<const Ger*> rows;
+  if (role != nullptr) {
+    for (const Ger& ger : role->gers) {
+      if (ger.type_id == kCombineNirvanaTargetTypeId) rows.push_back(&ger);
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Ger* ger : rows) {
+    out->WriteU64(static_cast<uint64_t>(ger->id));
+    out->WriteU16(1);  // evolved marker
+  }
+  std::printf("[world] combine evolution role=%lld rows=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), rows.size());
+}
+
+void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t kind = 0;
+  uint16_t param2 = 0;
+  uint8_t param3 = 0;
+  uint16_t count = 0;
+  if (role == nullptr || !in->ReadU8(&kind) || !in->ReadU16(&param2) ||
+      !in->ReadU8(&param3) || !in->ReadU16(&count) || count > kCombineMaxUids) {
+    out->WriteU8(kCombineFailBadRequest);
+    return;
+  }
+  std::vector<uint64_t> uids;
+  uids.reserve(count);
+  for (uint16_t i = 0; i < count; ++i) {
+    uint64_t uid = 0;
+    if (!in->ReadU64(&uid)) {
+      out->WriteU8(kCombineFailBadRequest);
+      return;
+    }
+    uids.push_back(uid);
+  }
+  CombinePlan plan;
+  std::mt19937_64 rng(CombineNextSeed(role, ++next_combine_serial_));
+  uint8_t status = kCombineFailNone;
+  if (kind == 1) {
+    status = PlanCombineRecipe(*catalog_, *role, param2, param3, uids, &plan);
+  } else if (kind == 2 || kind == 3) {
+    if (catalog_->FindCombineRecipe(param2) != nullptr) {
+      status = PlanCombineRecipe(*catalog_, *role, param2, param3, uids, &plan);
+    } else {
+      status = PlanRandomCombine(*catalog_, *role, param3, uids, rng, &plan);
+    }
+  } else if (kind == 4) {
+    status = PlanRandomCombine(*catalog_, *role, param3, uids, rng, &plan);
+  } else if (kind == 5) {
+    // 3-item stone compose: three copies of the same star/type family.
+    if (uids.size() != 3) {
+      status = kCombineFailBadRequest;
+    } else {
+      std::vector<uint32_t> items;
+      for (uint64_t uid : uids) {
+        if (uid == 0 || uid > 0xFFFFFFFFULL) {
+          status = kCombineFailBadRequest;
+          break;
+        }
+        items.push_back(static_cast<uint32_t>(uid));
+      }
+      if (status == kCombineFailNone) {
+        const StoneMode mode = ResolveStoneMode(*catalog_, items[0]);
+        if (mode.mode == 0) {
+          status = kCombineFailBadTarget;
+        } else {
+          std::unordered_map<uint32_t, uint32_t> need;
+          for (uint32_t item_id : items) {
+            const StoneMode other = ResolveStoneMode(*catalog_, item_id);
+            if (other.mode != mode.mode || other.output_type != mode.output_type) {
+              status = kCombineFailBadTarget;
+              break;
+            }
+            ++need[item_id];
+          }
+          if (status == kCombineFailNone) {
+            for (const auto& [item_id, n] : need) {
+              const ItemStack* stack = role->FindItem(item_id);
+              if (stack == nullptr || stack->count < n) {
+                status = kCombineFailItemShort;
+                break;
+              }
+            }
+          }
+          if (status == kCombineFailNone) {
+            if (role->gold < static_cast<int64_t>(mode.coin_cost)) {
+              status = kCombineFailNoCoin;
+            } else {
+              const ItemProto* first = catalog_->FindItem(items[0]);
+              std::vector<uint32_t> candidates;
+              if (first != nullptr) {
+                const uint8_t target_star = static_cast<uint8_t>(first->star + 1);
+                for (uint32_t item_id : catalog_->ItemsOfType(mode.output_type)) {
+                  const ItemProto* proto = catalog_->FindItem(item_id);
+                  if (proto != nullptr && proto->star == target_star) {
+                    candidates.push_back(item_id);
+                  }
+                }
+              }
+              if (candidates.empty()) {
+                status = kCombineFailBadTarget;
+              } else {
+                const uint32_t target =
+                    candidates[CombinePick(rng, candidates.size())];
+                plan.gold_cost += mode.coin_cost;
+                for (const auto& [item_id, n] : need) plan.consume_items[item_id] += n;
+                plan.add_items.emplace_back(target, 1);
+              }
+            }
+          }
+        }
+      }
+    }
+  } else if (kind == 6) {
+    // Trainer Z equipment level-up (zequip_trainer_compose): aim id in param2.
+    const TrainerZEquipComposeProto* recipe = catalog_->FindTrainerZCompose(param2);
+    if (recipe == nullptr || uids.size() != recipe->need_num || recipe->coin_id != 20007) {
+      status = kCombineFailBadTarget;
+    } else {
+      for (uint64_t uid : uids) {
+        if (uid != recipe->need_id) {
+          status = kCombineFailBadTarget;
+          break;
+        }
+      }
+      if (status == kCombineFailNone) {
+        const ItemStack* stack = role->FindItem(recipe->need_id);
+        if (stack == nullptr || stack->count < recipe->need_num) {
+          status = kCombineFailItemShort;
+        } else if (role->gold < static_cast<int64_t>(recipe->coin_num)) {
+          status = kCombineFailNoCoin;
+        } else if (catalog_->FindItem(recipe->aim_id) == nullptr) {
+          status = kCombineFailBadTarget;
+        } else {
+          plan.gold_cost += recipe->coin_num;
+          plan.consume_items[recipe->need_id] += recipe->need_num;
+          plan.add_items.emplace_back(recipe->aim_id, 1);
+        }
+      }
+    }
+  } else if (kind == 7) {
+    // 阵型装备升级 (PM_LayerFormationEquipLevelup): the first uid is the target
+    // equipment and the rest are the two materials; the aim id comes from the
+    // zequip_trainer_compose row whose need_id matches the target's item id.
+    const uint32_t target_item =
+        uids.empty() || uids[0] == 0 || uids[0] > 0xFFFFFFFFULL
+            ? 0
+            : static_cast<uint32_t>(uids[0]);
+    const TrainerZEquipComposeProto* recipe =
+        target_item == 0
+            ? nullptr
+            : catalog_->FindTrainerZComposeByNeed(static_cast<uint16_t>(target_item));
+    if (recipe == nullptr || recipe->coin_id != 20007 ||
+        uids.size() != recipe->need_num) {
+      status = kCombineFailBadTarget;
+    } else {
+      for (uint64_t uid : uids) {
+        if (uid != recipe->need_id) {
+          status = kCombineFailBadTarget;
+          break;
+        }
+      }
+      if (status == kCombineFailNone) {
+        const ItemStack* stack = role->FindItem(recipe->need_id);
+        if (stack == nullptr || stack->count < recipe->need_num) {
+          status = kCombineFailItemShort;
+        } else if (role->gold < static_cast<int64_t>(recipe->coin_num)) {
+          status = kCombineFailNoCoin;
+        } else if (catalog_->FindItem(recipe->aim_id) == nullptr) {
+          status = kCombineFailBadTarget;
+        } else {
+          plan.gold_cost += recipe->coin_num;
+          plan.consume_items[recipe->need_id] += recipe->need_num;
+          plan.add_items.emplace_back(recipe->aim_id, 1);
+        }
+      }
+    }
+  } else if (kind == 8) {
+    // Alpha spirit compose: two spirits -> one supergeneral spirit.
+    if (uids.size() != 2 || uids[0] == uids[1]) {
+      status = kCombineFailBadRequest;
+    } else {
+      Ger* g1 = FindGerById(role, uids[0]);
+      Ger* g2 = FindGerById(role, uids[1]);
+      if (g1 == nullptr || g2 == nullptr) {
+        status = kCombineFailNoGer;
+      } else {
+        const AlphaGerComposeProto* recipe =
+            catalog_->FindAlphaGerCompose(static_cast<uint16_t>(g1->type_id),
+                                          static_cast<uint16_t>(g2->type_id));
+        if (recipe == nullptr) {
+          status = kCombineFailBadTarget;
+        } else {
+          uint16_t item_a = 0;
+          uint16_t item_b = 0;
+          uint32_t num_a = 0;
+          uint32_t num_b = 0;
+          if (g1->type_id == recipe->ger1) {
+            item_a = recipe->item1_id;
+            num_a = recipe->item1_num;
+            item_b = recipe->item2_id;
+            num_b = recipe->item2_num;
+          } else {
+            item_a = recipe->item2_id;
+            num_a = recipe->item2_num;
+            item_b = recipe->item1_id;
+            num_b = recipe->item1_num;
+          }
+          std::unordered_map<uint32_t, uint32_t> need;
+          need[item_a] += num_a;
+          need[item_b] += num_b;
+          for (const auto& [item_id, n] : need) {
+            const ItemStack* stack = role->FindItem(item_id);
+            if (stack == nullptr || stack->count < n) {
+              status = kCombineFailItemShort;
+              break;
+            }
+          }
+          if (status == kCombineFailNone) {
+            const GerProto* proto = catalog_->FindAnyGer(recipe->target);
+            if (proto == nullptr) {
+              status = kCombineFailBadTarget;
+            } else {
+              for (const auto& [item_id, n] : need) plan.consume_items[item_id] += n;
+              plan.remove_gers.push_back(uids[0]);
+              plan.remove_gers.push_back(uids[1]);
+              Ger ger;
+              ger.type_id = recipe->target;
+              ger.star = proto->star;
+              ger.level = 1;
+              plan.add_gers.push_back(ger);
+            }
+          }
+        }
+      }
+    }
+  } else if (kind == 9) {
+    // 远古涅槃: four 47150 with level gates 0/100/200/300 + 100x 22056.
+    if (uids.size() != 4 ||
+        catalog_->compose_target_type_id() == 0 ||
+        catalog_->compose_use_item_id() == 0 || catalog_->compose_use_item_num() == 0) {
+      status = kCombineFailBadRequest;
+    } else {
+      std::unordered_set<uint64_t> unique;
+      std::vector<uint16_t> levels;
+      for (uint64_t uid : uids) {
+        Ger* ger = FindGerById(role, uid);
+        if (ger == nullptr) {
+          status = kCombineFailNoGer;
+          break;
+        }
+        if (ger->type_id != kCombineNirvanaBaseTypeId || !unique.insert(uid).second) {
+          status = kCombineFailBadTarget;
+          break;
+        }
+        // The client checks compose_ger_need_level1..3 for slots 1..3; slot 0 is
+        // the selected base spirit with no gate, so the sorted ladder is 0/100/200/300.
+        levels.push_back(ger->level);
+      }
+      if (status == kCombineFailNone) {
+        std::sort(levels.begin(), levels.end());
+        const auto& gates = catalog_->compose_ger_need_levels();
+        for (size_t i = 0; i < 4; ++i) {
+          if (levels[i] < gates[i]) {
+            status = kCombineFailBadTarget;
+            break;
+          }
+        }
+      }
+      if (status == kCombineFailNone) {
+        const ItemStack* stack = role->FindItem(catalog_->compose_use_item_id());
+        if (stack == nullptr || stack->count < catalog_->compose_use_item_num()) {
+          status = kCombineFailItemShort;
+        } else {
+          const GerProto* proto = catalog_->FindAnyGer(catalog_->compose_target_type_id());
+          if (proto == nullptr) {
+            status = kCombineFailBadTarget;
+          } else {
+            plan.consume_items[catalog_->compose_use_item_id()] +=
+                catalog_->compose_use_item_num();
+            plan.remove_gers.insert(plan.remove_gers.end(), uids.begin(), uids.end());
+            Ger ger;
+            ger.type_id = catalog_->compose_target_type_id();
+            ger.star = proto->star;
+            ger.level = 1;
+            plan.add_gers.push_back(ger);
+          }
+        }
+      }
+    }
+  } else {
+    status = kCombineFailUnsupported;
+  }
+  if (status == kCombineFailNone) {
+    if (plan.gold_cost > static_cast<uint64_t>(std::max<int64_t>(0, role->gold))) {
+      status = kCombineFailNoCoin;
+    } else if (plan.diamond_cost > static_cast<uint64_t>(std::max<int64_t>(0, role->diamond))) {
+      status = kCombineFailNoDiamond;
+    }
+  }
+  if (status != kCombineFailNone) {
+    out->WriteU8(status);
+    return;
+  }
+  role->gold -= static_cast<int64_t>(plan.gold_cost);
+  role->diamond -= static_cast<int64_t>(plan.diamond_cost);
+  for (const auto& [item_id, n] : plan.consume_items) role->ConsumeItem(item_id, n);
+  for (uint64_t uid : plan.remove_gers) {
+    role->gers.erase(std::remove_if(role->gers.begin(), role->gers.end(),
+                                    [uid](const Ger& g) {
+                                      return static_cast<uint64_t>(g.id) == uid;
+                                    }),
+                     role->gers.end());
+  }
+  std::vector<size_t> new_ger_indices;
+  for (const Ger& ger : plan.add_gers) {
+    role->gers.push_back(ger);
+    new_ger_indices.push_back(role->gers.size() - 1);
+  }
+  for (const auto& [item_id, n] : plan.add_items) role->AddItem(item_id, n);
+  repository_->SaveRole(*role);
+  out->WriteU8(kCombineFailNone);
+  for (uint64_t uid : plan.remove_gers) PushGerRemoved(session, uid);
+  PushGersNew(session, *role, new_ger_indices);
+  if (!plan.add_gers.empty()) PushCombineGers(session, plan.add_gers);
+  if (!plan.add_items.empty()) PushCombineEquips(session, plan.add_items);
+  if (!plan.consume_items.empty() || !plan.add_items.empty()) {
+    PushBagRefresh(session, /*pre_push=*/false);
+  }
+  if (plan.gold_cost != 0 || plan.diamond_cost != 0) PushCurrency(session);
+  std::printf("[world] combine do role=%lld kind=%u p2=%u p3=%u n=%u gold=%llu "
+              "gers+%zu items+%zu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(kind),
+              static_cast<unsigned>(param2), static_cast<unsigned>(param3),
+              static_cast<unsigned>(count), static_cast<unsigned long long>(plan.gold_cost),
+              plan.add_gers.size(), plan.add_items.size());
+}
+
+void World::OnGerMirrorInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  const PendingMirror* pending = nullptr;
+  if (role != nullptr) {
+    const auto it = pending_mirrors_.find(role->id);
+    if (it != pending_mirrors_.end()) pending = &it->second;
+  }
+  out->WriteU64(pending == nullptr ? 0 : pending->old_uid);
+  out->WriteU16(pending == nullptr ? 0 : pending->new_type_id);
+  out->WriteU16(static_cast<uint16_t>(kMirrorConvertDiamondCost.size()));
+  for (uint32_t cost : kMirrorConvertDiamondCost) out->WriteU32(cost);
+}
+
+void World::OnGerMirrorConvert(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid)) {
+    out->WriteU8(kMirrorConvertInvalidGer);
+    return;
+  }
+  Ger* ger = FindGerById(role, ger_uid);
+  if (ger == nullptr) {
+    out->WriteU8(kMirrorConvertInvalidGer);
+    return;
+  }
+  uint8_t star = ger->star;
+  if (star == 0) {
+    if (const GerProto* proto = catalog_->FindAnyGer(ger->type_id)) star = proto->star;
+  }
+  if (star < 5 || star > 7) {
+    out->WriteU8(kMirrorConvertBadStar);
+    return;
+  }
+  const MirrorRangeProto* range = catalog_->FindMirrorRange(star);
+  if (range == nullptr) {
+    out->WriteU8(kMirrorConvertNoTarget);
+    return;
+  }
+  std::vector<uint16_t> candidates;
+  for (const auto& [type_id, proto] : catalog_->gers()) {
+    if (type_id >= range->min_tid && type_id <= range->max_tid && proto.star == star &&
+        type_id != ger->type_id) {
+      candidates.push_back(static_cast<uint16_t>(type_id));
+    }
+  }
+  std::sort(candidates.begin(), candidates.end());
+  if (candidates.empty()) {
+    out->WriteU8(kMirrorConvertNoTarget);
+    return;
+  }
+  const uint32_t cost = kMirrorConvertDiamondCost[star - 5];
+  if (role->diamond < static_cast<int64_t>(cost)) {
+    out->WriteU8(kMirrorConvertNoDiamond);
+    return;
+  }
+  std::mt19937_64 rng(CombineNextSeed(role, ++next_combine_serial_));
+  const uint16_t new_type = candidates[CombinePick(rng, candidates.size())];
+  PendingMirror pending;
+  pending.old_uid = ger_uid;
+  pending.old_type_id = static_cast<uint16_t>(ger->type_id);
+  pending.new_type_id = new_type;
+  pending.star = star;
+  pending.cost = cost;
+  pending_mirrors_[role->id] = pending;
+  out->WriteU8(kMirrorConvertOk);
+  out->WriteU16(new_type);
+  std::printf("[world] ger mirror convert role=%lld uid=%llu %u->%u star=%u cost=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(ger->type_id), static_cast<unsigned>(new_type),
+              static_cast<unsigned>(star), static_cast<unsigned>(cost));
+}
+
+void World::OnGerMirrorCommit(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t raw_choice = 0;
+  if (role == nullptr || !in->ReadU8(&raw_choice)) {
+    out->WriteU8(kMirrorCommitFailed);
+    return;
+  }
+  const int8_t choice = static_cast<int8_t>(raw_choice);
+  const auto it = pending_mirrors_.find(role->id);
+  if (it == pending_mirrors_.end()) {
+    out->WriteU8(choice == 2 ? kMirrorCommitAbandoned : kMirrorCommitFailed);
+    return;
+  }
+  if (choice == 2) {
+    pending_mirrors_.erase(it);
+    out->WriteU8(kMirrorCommitAbandoned);
+    return;
+  }
+  if (choice != 1) {
+    out->WriteU8(kMirrorCommitFailed);
+    return;
+  }
+  const PendingMirror pending = it->second;
+  Ger* ger = FindGerById(role, pending.old_uid);
+  if (ger == nullptr ||
+      role->diamond < static_cast<int64_t>(pending.cost)) {
+    pending_mirrors_.erase(it);
+    out->WriteU8(kMirrorCommitFailed);
+    return;
+  }
+  role->diamond -= static_cast<int64_t>(pending.cost);
+  ger->type_id = pending.new_type_id;
+  if (const GerProto* proto = catalog_->FindAnyGer(pending.new_type_id)) {
+    if (proto->star != 0) ger->star = proto->star;
+  }
+  for (size_t i = 0; i < role->gers.size(); ++i) {
+    if (static_cast<uint64_t>(role->gers[i].id) == pending.old_uid) {
+      repository_->SaveRole(*role);
+      PushGersNew(session, *role, {i});
+      break;
+    }
+  }
+  pending_mirrors_.erase(it);
+  PushCurrency(session);
+  out->WriteU8(kMirrorCommitDone);
+  std::printf("[world] ger mirror commit role=%lld uid=%llu new=%u cost=%u diamond=%lld\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(pending.old_uid),
+              static_cast<unsigned>(pending.new_type_id), static_cast<unsigned>(pending.cost),
+              static_cast<long long>(role->diamond));
 }
 
 void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -13970,9 +14799,9 @@ void World::OnMailDrawReward(SessionState* session, SerBuffer* in, SerBuffer* ou
   // resend that while a panel is open, so a grant must say what it added.
   PushItems(session, granted.items, granted.new_items);
   for (const ItemStack& stack : gers) {
-    const GerProto* proto = catalog_->FindGer(stack.item_id);
+    const GerProto* proto = catalog_->FindAnyGer(stack.item_id);
     if (proto == nullptr) {
-      std::printf("[world] mail %llu wants ger %u that is not in xml/general\n",
+      std::printf("[world] mail %llu wants ger %u that is not in xml/general or supergeneral\n",
                   static_cast<unsigned long long>(mail_id),
                   static_cast<unsigned>(stack.item_id));
       continue;
@@ -14052,7 +14881,7 @@ void World::OnMailDrawAll(SessionState* session, SerBuffer* in, SerBuffer* out) 
   for (const RewardEntry* entry : granted.items) items.emplace_back(entry->value, entry->count);
   if (granted.medal != 0) items.emplace_back(kArenaMedalItemId, granted.medal);
   for (const auto& [ger_type, ger_count] : gers) {
-    const GerProto* proto = catalog_->FindGer(ger_type);
+    const GerProto* proto = catalog_->FindAnyGer(ger_type);
     if (proto == nullptr) continue;
     for (uint32_t i = 0; i < ger_count && role->gers.size() < 200; ++i) {
       Ger ger;

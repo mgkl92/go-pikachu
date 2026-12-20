@@ -166,6 +166,12 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             decompose_bag_rewards,
                             DECOMPOSE_POTION, DECOMPOSE_RESOLVE,
                             DECOMPOSE_DIAMOND_COST,
+                            combine_do, combine_do_mega,
+                            combine_decompose_birds, combine_evolution,
+                            combine_pushes, ger_mirror_info,
+                            ger_mirror_convert, ger_mirror_commit,
+                            COMBINE_NIRVANA_BASE, COMBINE_NIRVANA_TARGET,
+                            COMBINE_NIRVANA_STONE, COMBINE_NIRVANA_COMPLETE,
                             CHAPTER_ID, CHAPTER_2_ID, DUNGEON_1,
                             DUNGEON_2, DUNGEON_3, HARD_DUNGEON_1, ISLAND_DUNGEON_1,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
@@ -6371,6 +6377,182 @@ def main() -> int:
             f"{kept_stale_money_rows} final_same={dec_snap_final == dec_snap_kept} "
             f"db_role={dec_db_role_final} db_items={dec_db_items_final} "
             f"version={dec_version_final}")
+
+        # phase 60: 103 合成炉 (PM_ComposeInterface / PM_ComposeMgr). The
+        # tables it writes are the existing role/item/ger rows, so check that
+        # kind 9 (levels seeded in SQL), kind 7, mega and mirror all survive a
+        # SIGKILL while the process-local mirror pending state expires.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE role SET gold = 60000000, diamond = 5000 WHERE id = ?",
+            (role_id,))
+        seed_items = (7030, 16401, 16501, 22056, 22058)
+        con.execute(
+            f"DELETE FROM item WHERE role_id = ? AND item_id IN "
+            f"({','.join('?' * len(seed_items))})", (role_id, *seed_items))
+        con.executemany(
+            "INSERT INTO item(role_id, item_id, count) VALUES(?, ?, ?)",
+            [(role_id, 7030, 3), (role_id, 16401, 3),
+             (role_id, COMBINE_NIRVANA_STONE, 100)])
+        con.execute(
+            "DELETE FROM ger WHERE role_id = ? AND type_id IN (?, ?, ?, ?)",
+            (role_id, COMBINE_NIRVANA_BASE, COMBINE_NIRVANA_TARGET, 5020, 7090))
+        nirvana_uids = []
+        for level in (1, 100, 200, 300):
+            cur = con.execute(
+                "INSERT INTO ger(role_id,type_id,star,level,exp,"
+                "intelligence_lv,intelligence_exp) VALUES(?,?,?,?,0,1,0)",
+                (role_id, COMBINE_NIRVANA_BASE, 7, level))
+            nirvana_uids.append(cur.lastrowid)
+        cur = con.execute(
+            "INSERT INTO ger(role_id,type_id,star,level,exp,"
+            "intelligence_lv,intelligence_exp) VALUES(?,?,?,?,0,1,0)",
+            (role_id, 5020, 5, 1))
+        mega_uid = cur.lastrowid
+        cur = con.execute(
+            "INSERT INTO ger(role_id,type_id,star,level,exp,"
+            "intelligence_lv,intelligence_exp) VALUES(?,?,?,?,0,1,0)",
+            (role_id, 7090, 7, 1))
+        mirror_uid = cur.lastrowid
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        cb_snap0 = role_snapshot(client)
+        cb_bag0 = dict(bag_items(client))
+        cb_nirvana = combine_do(client, 9, 0, 0, nirvana_uids)
+        cb_nirvana_pushes, _ = combine_pushes(client)
+        cb_snap1 = role_snapshot(client)
+        cb_bag1 = dict(bag_items(client))
+        con = sqlite3.connect(args.db)
+        cb_target_row = con.execute(
+            "SELECT id,star,level FROM ger WHERE role_id = ? AND type_id = ?",
+            (role_id, COMBINE_NIRVANA_TARGET)).fetchone()
+        cb_left_47150 = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id = ? AND type_id = ?",
+            (role_id, COMBINE_NIRVANA_BASE)).fetchone()[0]
+        cb_db_stone1 = con.execute(
+            "SELECT count FROM item WHERE role_id = ? AND item_id = ?",
+            (role_id, COMBINE_NIRVANA_STONE)).fetchone()
+        con.close()
+        cb_target_uid = cb_target_row[0] if cb_target_row else 0
+        failures += not step(
+            "103 合成炉 kind 9 consumes four 47150 (levels 1/100/200/300) + "
+            "100 凤凰精血石 and pushes a 38060",
+            cb_nirvana == 0 and cb_left_47150 == 0
+            and cb_target_row is not None and cb_target_row[1] == 8
+            and cb_target_row[2] == 1
+            and cb_bag0.get(COMBINE_NIRVANA_STONE, 0) == 100
+            and cb_bag1.get(COMBINE_NIRVANA_STONE, 0) == 0
+            and cb_db_stone1 is None
+            and cb_nirvana_pushes == [(COMBINE_NIRVANA_TARGET, 1, 8)]
+            and cb_snap1["coin"] == cb_snap0["coin"]
+            and cb_snap1["gold"] == cb_snap0["gold"]
+            and cb_snap0["coin"] == 60000000 and cb_snap0["gold"] == 5000,
+            f"status={cb_nirvana} pushes={cb_nirvana_pushes} "
+            f"target={cb_target_row} left47150={cb_left_47150} "
+            f"stone={cb_bag0.get(COMBINE_NIRVANA_STONE)}->"
+            f"{cb_bag1.get(COMBINE_NIRVANA_STONE)} "
+            f"wallet={cb_snap0['coin']}/{cb_snap0['gold']}->"
+            f"{cb_snap1['coin']}/{cb_snap1['gold']}")
+        cb_bird = combine_decompose_birds(
+            client, COMBINE_NIRVANA_TARGET, [cb_target_uid])
+        cb_evol = combine_evolution(client)
+        cb_bag2 = dict(bag_items(client))
+        cb_kind7 = combine_do(client, 7, 0, 0, [16401, 16401, 16401])
+        _, cb_kind7_equips = combine_pushes(client)
+        cb_snap2 = role_snapshot(client)
+        cb_bag3 = dict(bag_items(client))
+        cb_mega = combine_do_mega(client, 7190, mega_uid)
+        combine_pushes(client)
+        cb_mirror_code, cb_mirror_type = ger_mirror_convert(client, mirror_uid)
+        cb_mirror_info_mid = ger_mirror_info(client)
+        cb_mirror_commit = ger_mirror_commit(client, 1)
+        combine_pushes(client)
+        cb_snap3 = role_snapshot(client)
+        cb_mirror_stage, cb_mirror_stage_type = ger_mirror_convert(
+            client, mirror_uid)
+        cb_mirror_info_stage = ger_mirror_info(client)
+        con = sqlite3.connect(args.db)
+        cb_db_ger = dict(con.execute(
+            "SELECT id,type_id FROM ger WHERE role_id = ? AND id IN (?, ?)",
+            (role_id, mega_uid, mirror_uid)).fetchall())
+        cb_db_items = dict(con.execute(
+            "SELECT item_id,count FROM item WHERE role_id = ? AND item_id IN "
+            "(16401,16501,22056,22058)", (role_id,)).fetchall())
+        con.close()
+        failures += not step(
+            "103 birds decompose 38060 -> 22058, kind 7 16401 -> 16501, mega "
+            "5020 -> 7190 and mirror commit charges 2000 钻石 and persist in SQL",
+            cb_bird == (1, 1) and cb_evol == []
+            and cb_bag2.get(COMBINE_NIRVANA_COMPLETE, 0)
+            == cb_bag1.get(COMBINE_NIRVANA_COMPLETE, 0) + 1
+            and cb_kind7 == 0 and cb_kind7_equips == [(16501, 1, 0, 5)]
+            and cb_bag3.get(16401, 0) == 0
+            and cb_bag3.get(16501, 0) == cb_bag2.get(16501, 0) + 1
+            and cb_snap2["coin"] == 50000000
+            and cb_mega == 0 and cb_db_ger.get(mega_uid) == 7190
+            and cb_mirror_code == 1 and cb_mirror_type is not None
+            and 7010 <= cb_mirror_type <= 7200 and cb_mirror_type != 7090
+            and cb_mirror_info_mid
+            == (mirror_uid, cb_mirror_type, [500, 1000, 2000])
+            and cb_mirror_commit == 1
+            and cb_snap3["gold"] == cb_snap2["gold"] - 2000
+            and cb_db_ger.get(mirror_uid) == cb_mirror_type
+            and cb_mirror_stage == 1 and cb_mirror_stage_type is not None
+            and cb_mirror_info_stage
+            == (mirror_uid, cb_mirror_stage_type, [500, 1000, 2000])
+            and cb_db_items.get(16501) == 1
+            and 16401 not in cb_db_items
+            and COMBINE_NIRVANA_STONE not in cb_db_items
+            and cb_db_items.get(COMBINE_NIRVANA_COMPLETE) == 1,
+            f"bird={cb_bird} evol={cb_evol} kind7={cb_kind7}/{cb_kind7_equips} "
+            f"mega={cb_mega} mirror={cb_mirror_code}/{cb_mirror_type}/"
+            f"{cb_mirror_commit}/{cb_mirror_stage}/{cb_mirror_stage_type} "
+            f"snap={cb_snap2['coin']}/{cb_snap2['gold']}->{cb_snap3['gold']} "
+            f"db_ger={cb_db_ger} db_items={cb_db_items} "
+            f"info_mid={cb_mirror_info_mid} info_stage={cb_mirror_info_stage}")
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        cb_snap_kept = role_snapshot(client)
+        cb_bag_kept = dict(bag_items(client))
+        cb_info_kept = ger_mirror_info(client)
+        cb_commit_kept = ger_mirror_commit(client, 1)
+        cb_evol_kept = combine_evolution(client)
+        con = sqlite3.connect(args.db)
+        cb_db_role_kept = con.execute(
+            "SELECT gold,diamond FROM role WHERE id = ?", (role_id,)).fetchone()
+        cb_db_ger_kept = dict(con.execute(
+            "SELECT id,type_id FROM ger WHERE role_id = ? AND id IN (?, ?)",
+            (role_id, mega_uid, mirror_uid)).fetchall())
+        cb_db_items_kept = dict(con.execute(
+            "SELECT item_id,count FROM item WHERE role_id = ? AND item_id IN "
+            "(16401,16501,22056,22058)", (role_id,)).fetchall())
+        con.close()
+        client.close()
+        failures += not step(
+            "103 combine bag/ger/mirror changes survive SIGKILL while the "
+            "process-local mirror pending expires",
+            cb_snap_kept["coin"] == 50000000
+            and cb_snap_kept["gold"] == 3000
+            and cb_bag_kept == cb_bag3
+            and cb_db_role_kept == (50000000, 3000)
+            and cb_db_ger_kept.get(mega_uid) == 7190
+            and cb_db_ger_kept.get(mirror_uid) == cb_mirror_type
+            and cb_db_items_kept.get(16501) == 1
+            and 16401 not in cb_db_items_kept
+            and COMBINE_NIRVANA_STONE not in cb_db_items_kept
+            and cb_db_items_kept.get(COMBINE_NIRVANA_COMPLETE) == 1
+            and cb_info_kept == (0, 0, [500, 1000, 2000])
+            and cb_commit_kept == 3
+            and cb_evol_kept == [],
+            f"snap={cb_snap_kept['coin']}/{cb_snap_kept['gold']} "
+            f"bag_same={cb_bag_kept == cb_bag3} db_role={cb_db_role_kept} "
+            f"db_ger={cb_db_ger_kept} items={cb_db_items_kept} "
+            f"info={cb_info_kept} commit={cb_commit_kept} evol={cb_evol_kept}")
 
     finally:
         server.stop()

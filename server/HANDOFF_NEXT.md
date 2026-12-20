@@ -10,7 +10,28 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**115 分解炉（`ItemManager` 五条命令）已实现并通过协议级 + 持久化断言（schema 仍 v48）**：
+**最新（2026-12-20）**：**103 合成炉（`PM_ComposeInterface` / `PM_ComposeMgr`，schema 仍 v48）已实现并通过协议级 + 持久化断言**：
+- 命令：9 条均相邻 +1（`--self-test` 9 条映射）：`cs_combine_do 0x3391→0x3392`（应答
+  `u8 code` 0 成功；结果走带外推送 `0x3393 sc_combine_ger` / `0x3394 sc_combine_equip`）、
+  `cs_combine_info 0x3397→0x3398`（空列表）、`cs_combine_mega_info 0x3399→0x339A`（20 行
+  mega 表）、`cs_combine_do_mega 0x339C→0x339D`、`cs_combine_decompose_birds
+  0x339E→0x339F`（47150→22057 / 38060→22058）、`cs_combine_evolution 0x33A0→0x33A1`
+  （只列 38060）、`cs_ger_mirror_info 0x28EF→0x28F0`、`cs_ger_mirror_convert
+  0x28F1→0x28F2`、`cs_ger_mirror_commit 0x28F3→0x28F4`。
+- `cs_combine_do` kind：1 模板配方（`xml/item/combine` 115 行，type1 精灵/type2 物品）；
+  2/3 有配方按配方、否则随机类别；4 批量随机（5 个一组，类别 2/3/4/5/6/7 按客户端
+  item 池、类别 1 按精灵池）；5 升星石（三件同族，10M/50M）；6 训练师 Z 装备
+  （`zequip_trainer_compose` 96 行，`param2=aim_id`）；7 阵型装备升级（`uids[0]` 反查
+  recipe）；8 超精灵合成（`alphager_compose` 8 行）；9 远古涅槃（4×47150 等级 0/100/
+  200/300 + 100×22056 → 38060）。失败码 1 BadRequest/2 NoCoin/3 NoDiamond/4 BadTarget/
+  5 NoGer/6 Unsupported/7 ItemShort。镜像 500/1000/2000 钻石，pending 仅进程内；
+  `SaveGers` UPDATE 补写 `type_id`。
+- 断言：`vertical_slice` **368 ×2**（新增 18 条 c103 步骤）、`persistence_check`
+  **232**（phase 60 三条，schema 仍 v48）、build / `--self-test` / ctest 1/1 全绿。
+- 未跑 arm64 原 UI（`M30_COMBINE.md`）；下一步按 P0：**404 膜拜钻石兽** → **110 联系GM**
+  → **804/716/713 home 剩余 7** → **114 成就**。
+
+**上一轮（2026-12-20）**：**115 分解炉（`ItemManager` 五条命令）已实现并通过协议级 + 持久化断言（schema 仍 v48）**：
 - 命令：`cs_item_decompose 0x2994 -> 0x2995`（请求 `{u16 n, n×{u8 kind, u64 uid}}`；
   kind 1 精灵/2 装备/3 符文/4 训练师装备/5 特性书，炉内 1..4 合计上限 10；成功
   `{u8 1, u64 decomposeID, u16 n, n×{u8 type,u32 value}}`，type 3 徽章 / type 6
@@ -35,8 +56,8 @@
 - 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
   role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
   `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
-下一步仍按 `/tmp/pkq_inventory.md` §2 P0 顺序：**103 合成炉**（8 条）→ **404 膜拜钻石兽**
-→ **110 联系GM** → **804/716/713 home 剩余 7** → **114 成就**。
+下一步仍按 `/tmp/pkq_inventory.md` §2 P0 顺序：**404 膜拜钻石兽**（`0x343e/0x3443`，公会 30 级门槛）
+→ **110 联系GM**（`0x2796/0x2794`）→ **804/716/713 home 剩余 7** → **114 成就**。
 
 **上一轮（2026-12-20）**：**109 商店补齐（`TK_ShopManager` + `PM_ChargeInterface`，schema v48）已实现并通过协议级 + 持久化断言**：
 - 命令：补全 8 条 STUB：`cs_shop_encounter 0x29D6 -> 0x29D7`（2 个合成商店 6666/50000，
@@ -1035,7 +1056,17 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**115 分解炉（项目 P0）已完成协议级 + 持久化断言（schema 仍 v48）**：
+**最新（2026-12-20）**：**103 合成炉（项目 P0）已完成协议级 + 持久化断言（schema 仍 v48）**：
+`PM_ComposeInterface`/`PM_ComposeMgr` 九条命令（`0x3391/0x3397/0x3399/0x339C/0x339E/
+0x33A0/0x28EF/0x28F1/0x28F3`）全部落地：kind 1..9 合成/随机/升星石/训练师 Z/阵型/
+超精灵/涅槃、20 行 mega 表、镜像 500/1000/2000 钻石与进程内 pending、`SaveGers` 写入
+`type_id`；`Catalog` 加载 combine/RandomCombine/megaGer/mirror/alphager_compose/
+zequip_trainer_compose/supergeneral 与 commonconfig 合成键；`vertical_slice` **368 ×2**
+（新增 18 条）/ `persistence_check` **232**（phase 60）。未跑 arm64 原 UI
+（`M30_COMBINE.md`）；下一步按 P0：**404 膜拜钻石兽 → 110 联系GM → 804/716/713 home
+剩余 7 → 114 成就**。
+
+**上一轮（2026-12-20）**：**115 分解炉（项目 P0）已完成协议级 + 持久化断言（schema 仍 v48）**：
 `ItemManager` 五条 STUB 全部改为真实 handler：`0x2994/0x2995` 分解（kind 1..5、
 最多 10 件炉内材料）、`0x2999/0x299A` 耗 1 还原药剂替换、`0x2997/0x2998` 扣 30
 钻石替换、`0x299B/0x299C` 与 `0x299D/0x299E` 两条成本查询；`Catalog` 解析
@@ -2187,7 +2218,22 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-20 115 分解炉，服务端 + 测试 + 文档）**：
+**本轮（2026-12-20 103 合成炉，服务端 + 测试 + 文档）**：
+改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 加载 combine（115）/RandomCombine
+（39 成本格）/megaGer（20 行）/mirror（3 段）/alphager_compose（8）/zequip_trainer_compose
+（96）/supergeneral 与 commonconfig 合成键，并修正随机类别物品池为客户端
+ItemManager 同口径；`include/pkq/world.hpp` / `src/world.cpp` 新增 9 命令及 3393/3394
+推送、`PendingMirror`、`OnCombineDo`（kind 1..9）/`OnCombineInfo`/`OnCombineMegaInfo`/
+`OnCombineDoMega`/`OnCombineDecomposeBirds`/`OnCombineEvolution`/`OnGerMirrorInfo/Convert/
+Commit`；`src/repository.cpp` `SaveGers` UPDATE 同步可变 `type_id`（schema 仍 v48）；
+`src/main.cpp --self-test` 9 条映射断言；`tools/vertical_slice.py` 新增 18 条（总
+**368 ×2**）；`tools/persistence_check.py` phase 60 三条（总 **232**）；文档
+`M30_COMBINE.md` / `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` /
+`NEXT_STEP.md`。设备服 12381 未触碰（pid 88274，db md5
+`b8987fbb482fe3db16c6db3c5a2f4202`，schema v44）；`build/libgame_fix28.so` md5 未变
+`91bfbc53519fe128f5caaf21659719cc`。下一步：**404 膜拜钻石兽**（`0x343e/0x3443`）。
+
+**上一轮（2026-12-20 115 分解炉，服务端 + 测试 + 文档）**：
 改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 新增 `EquipDecomposeExp` /
 `DecomposeGrade` / `FindDecomposeBook` 并解析 `xml/item/equip_decompose`、
 `equip_dec_grade`、`decompose_book`；`include/pkq/world.hpp` / `src/world.cpp`

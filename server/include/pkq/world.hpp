@@ -2136,6 +2136,99 @@ struct PendingDecompose {
   uint32_t last_badge = 0;
   uint32_t last_resolve = 0;
 };
+
+// 镜像转换 pending (cs_ger_mirror_convert -> sc_ger_mirror_convert -> commit).
+// Process-local like PendingDecompose: the client has to confirm the animation
+// with cs_ger_mirror_commit before the spirit type changes and the diamonds are
+// charged, so a restart simply drops the preview. Keyed by role id.
+struct PendingMirror {
+  uint64_t old_uid = 0;
+  uint16_t old_type_id = 0;
+  uint16_t new_type_id = 0;
+  uint8_t star = 0;
+  uint32_t cost = 0;
+};
+// 合成炉 (103, PM_ComposeInterface / PM_ComposeMgr / PM_NirvanaRoleMainLayer):
+//   0x3391 cs_combine_do        {u8 kind, u16 param2, u8 param3, u16 n,
+//                                 n x u64 uid}
+//          -> 0x3392 sc_combine_fail {u8 code} (0 = accepted)
+//   0x3393 sc_combine_ger  push {u16 count, count x {u16 typeID, u16 level,
+//                                 u8 rank}, u32 extra}
+//   0x3394 sc_combine_equip push {u16 count, count x {u16 itemID, u16 num,
+//                                 u16 level, u8 rank}, u32 extra}
+//   0x3397 cs_combine_info (empty) -> 0x3398 sc_combine_info
+//          {u32 luckyDeadline, string luckyName, u16 n, n x u8 gerStars,
+//           u16 m, m x u8 itemStars}
+//   0x3399 cs_combine_mega_info (empty) -> 0x339A sc_combine_mega_info
+//          {u16 count, count x {u16 megaGerID, u64 x3, u16 itemRows,
+//           itemRows x {u32 x4}, u16 gerRows, gerRows x {u32 x4}}}
+//   0x339C cs_combine_do_mega {u16 megaGerID, u64 baseGerUID}
+//          -> 0x339D sc_combine_do_mega {u8 status}
+//   0x339E cs_combine_decompose_birds {u16 tabTypeID, u16 n, n x u64 gerUID}
+//          -> 0x339F sc_combine_decompose_birds {u8 status, status==1: u16 num}
+//   0x33A0 cs_combine_evolution (empty) -> 0x33A1 sc_combine_evolution
+//          {u16 count, count x {u64 uid, u16 flag}}
+//   0x28EF cs_ger_mirror_info (empty) -> 0x28F0 sc_ger_mirror_info
+//          {u64 oldUID, u16 newTypeID, u16 count, count x u32 cost}
+//   0x28F1 cs_ger_mirror_convert {u64 gerUID} -> 0x28F2 sc_ger_mirror_convert
+//          {u8 code, code==1: u16 newTypeID}
+//   0x28F3 cs_ger_mirror_commit {i8 choice} -> 0x28F4 sc_ger_mirror_commit
+//          {u8 code}
+// Note 0x339E is shared on wire: the live client sends cs_combine_decompose_birds
+// (PM_NirvanaRoleMainLayer) while protocol.yaml names the legacy un-routed
+// cs_combine_do_mega2; both expect 0x339F, and the legacy {u16,u64} shape fails
+// the bird parser (its second u16 is treated as an out-of-range count).
+inline constexpr uint16_t kCmdCombineDo = 0x3391;
+inline constexpr uint16_t kScCombineFail = 0x3392;
+inline constexpr uint16_t kScCombineGer = 0x3393;
+inline constexpr uint16_t kScCombineEquip = 0x3394;
+inline constexpr uint16_t kCmdCombineInfo = 0x3397;
+inline constexpr uint16_t kScCombineInfo = 0x3398;
+inline constexpr uint16_t kCmdCombineMegaInfo = 0x3399;
+inline constexpr uint16_t kScCombineMegaInfo = 0x339A;
+inline constexpr uint16_t kCmdCombineDoMega = 0x339C;
+inline constexpr uint16_t kScCombineDoMega = 0x339D;
+inline constexpr uint16_t kCmdCombineDecomposeBirds = 0x339E;
+inline constexpr uint16_t kScCombineDecomposeBirds = 0x339F;
+inline constexpr uint16_t kCmdCombineEvolution = 0x33A0;
+inline constexpr uint16_t kScCombineEvolution = 0x33A1;
+inline constexpr uint16_t kCmdGerMirrorInfo = 0x28EF;
+inline constexpr uint16_t kScGerMirrorInfo = 0x28F0;
+inline constexpr uint16_t kCmdGerMirrorConvert = 0x28F1;
+inline constexpr uint16_t kScGerMirrorConvert = 0x28F2;
+inline constexpr uint16_t kCmdGerMirrorCommit = 0x28F3;
+inline constexpr uint16_t kScGerMirrorCommit = 0x28F4;
+// cs_combine_do failure codes (>0; 0 means the request was accepted). The client
+// switches 0..10/12 to its localized messages; the mapping below is the server's
+// model and is documented in M30_COMBINE.md.
+inline constexpr uint8_t kCombineFailNone = 0;
+inline constexpr uint8_t kCombineFailBadRequest = 1;   // malformed / unknown material
+inline constexpr uint8_t kCombineFailNoCoin = 2;       // not enough 金币
+inline constexpr uint8_t kCombineFailNoDiamond = 3;    // not enough 钻石
+inline constexpr uint8_t kCombineFailBadTarget = 4;    // recipe/target/category/star
+inline constexpr uint8_t kCombineFailNoGer = 5;        // selected spirit missing
+inline constexpr uint8_t kCombineFailUnsupported = 6;  // unknown combine kind
+inline constexpr uint8_t kCombineFailItemShort = 7;    // required item/mat missing
+inline constexpr uint16_t kCombineMaxUids = 100;       // request guard
+inline constexpr uint16_t kCombineNirvanaBaseTypeId = 47150;   // 暗金.七夕苍鸾
+inline constexpr uint16_t kCombineNirvanaTargetTypeId = 38060;  // 神宠.浴火凤凰
+inline constexpr uint32_t kCombineNirvanaFragmentItemId = 22057;  // 凤凰灰烬石碎片
+inline constexpr uint32_t kCombineNirvanaCompleteItemId = 22058;  // 完整的凤凰灰烬石
+inline constexpr uint32_t kCombineNirvanaEvolveItemId = 22056;   // 凤凰精血石
+inline constexpr uint8_t kCombineBirdOk = 1;
+inline constexpr uint8_t kCombineBirdFail = 0;
+// Mirror conversion costs by star (5/6/7): the client reads three u32 and
+// indexes them by getConvertCostByStar (5->+0x84, 6->+0x88, 7->+0x8c).
+inline constexpr std::array<uint32_t, 3> kMirrorConvertDiamondCost = {{500, 1000, 2000}};
+inline constexpr uint8_t kMirrorConvertOk = 1;
+inline constexpr uint8_t kMirrorConvertNoDiamond = 2;
+inline constexpr uint8_t kMirrorConvertInvalidGer = 3;
+inline constexpr uint8_t kMirrorConvertBadStar = 4;
+inline constexpr uint8_t kMirrorConvertNoTarget = 5;
+inline constexpr uint8_t kMirrorCommitDone = 1;
+inline constexpr uint8_t kMirrorCommitAbandoned = 2;
+inline constexpr uint8_t kMirrorCommitFailed = 3;
+
 inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
 inline constexpr uint16_t kCmdBattleReplay = 0xF003;  // test-only: rerun with a seed
 inline constexpr uint16_t kCmdNanmOpen = 0x3071;      // world boss panel open
@@ -2683,6 +2776,15 @@ class World {
   void OnItemDecomposeAgain(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecomposeByMoneyCost(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecomposeAgainCost(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnCombineInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnCombineMegaInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnCombineDoMega(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnCombineDecomposeBirds(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnCombineEvolution(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerMirrorInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerMirrorConvert(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerMirrorCommit(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2788,6 +2890,13 @@ class World {
                            const std::array<uint8_t, 9>& before_levels, const Role& role);
   void PushGersNew(SessionState* session, const Role& role,
                    const std::vector<size_t>& indices, bool pre_push = false);
+  // 合成炉 (103) result frames: 0x3393 sc_combine_ger {u16 count, count x
+  // {u16 typeID, u16 level, u8 rank}, u16 tailCount} and 0x3394 sc_combine_equip
+  // {u16 count, count x {u16 itemID, u32 number, u16 level, u8 rank},
+  // u16 tailCount}. `tailCount` is always 0 on this server.
+  void PushCombineGers(SessionState* session, const std::vector<Ger>& gers);
+  void PushCombineEquips(SessionState* session,
+                         const std::vector<std::pair<uint32_t, uint32_t>>& items);
   void PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
                  const std::vector<uint32_t>& new_items, bool pre_push = false);
   // 0x4E8C sc_task_notify_change for the daily rows whose single xml/task
@@ -2852,6 +2961,8 @@ class World {
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
   std::unordered_map<int64_t, PendingDecompose> pending_decomposes_;
   uint64_t next_decompose_serial_ = 0;
+  std::unordered_map<int64_t, PendingMirror> pending_mirrors_;
+  uint64_t next_combine_serial_ = 0;
   // World-boss leaderboard. The name is captured when the role fights because
   // an idle role is no longer in roles_, and 0x307D has to name every row.
   struct NanmRankEntry {

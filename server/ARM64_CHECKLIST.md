@@ -658,6 +658,22 @@
   待真机从原分解炉面板确认 6×7 材料格、`onMultiBuyClick` 发送、奖励弹窗与
   `resolveCost` 显示；断言：`vertical_slice` **350 ×2**、`persistence_check`
   **229**（phase 59，`M29_DECOMPOSE.md`）。
+- [ ] **103 合成炉（`PM_ComposeInterface`/`PM_ComposeMgr` 九条命令，schema 仍 v48）**
+  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  `cs_combine_do 0x3391→0x3392` + 推送 `0x3393/0x3394`、`cs_combine_info 0x3397→0x3398`、
+  `cs_combine_mega_info 0x3399→0x339A`（20 行）、`cs_combine_do_mega 0x339C→0x339D`、
+  `cs_combine_decompose_birds 0x339E→0x339F`（47150→22057 / 38060→22058）、
+  `cs_combine_evolution 0x33A0→0x33A1`（只列 38060）、`cs_ger_mirror_info 0x28EF→0x28F0`、
+  `cs_ger_mirror_convert 0x28F1→0x28F2`、`cs_ger_mirror_commit 0x28F3→0x28F4`；kind 1..9
+  （模板/随机/批量随机/升星石/训练师 Z/阵型/超精灵/涅槃）；解析
+  `xml/item/combine`、`RandomCombine`、`megaGer`、`xml/mirror`、`zequip_trainer_compose`、
+  `xml/alpha_ger_equip/alphager_compose`、`xml/supergeneral`；随机类别 1..7 按客户端
+  item/精灵池；镜像 500/1000/2000 钻石，pending 仅进程内；`SaveGers` 更新持久化
+  `type_id`。待真机确认 `PM_LayerComposeMain`/`PM_LayerComposeAllMain`/
+  `PM_LayerMirrorMain`/`PM_LayerAlphaGerCompose`/`PM_LayerStoneCompose`/
+  `PM_RandomComposePlatformEx`/`PM_NirvanaRoleMainLayer`/`PM_LayerFormationEquipLevelup`/
+  `PM_LayerTrainerZEquipLevelUp` 各面板；断言：`vertical_slice` **368 ×2**、
+  `persistence_check` **232**（phase 60，`M30_COMBINE.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

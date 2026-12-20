@@ -610,6 +610,24 @@ int SelfTest() {
          "cs_item_decompose_by_money_cost reply is 0x299C");
   expect(pkq::ResponseCommandFor(0x299D) == 0x299E,
          "cs_item_decompose_again_cost reply is 0x299E");
+  expect(pkq::ResponseCommandFor(0x3391) == 0x3392,
+         "cs_combine_do reply is 0x3392 sc_combine_fail");
+  expect(pkq::ResponseCommandFor(0x3397) == 0x3398,
+         "cs_combine_info reply is 0x3398 sc_combine_info");
+  expect(pkq::ResponseCommandFor(0x3399) == 0x339A,
+         "cs_combine_mega_info reply is 0x339A sc_combine_mega_info");
+  expect(pkq::ResponseCommandFor(0x339C) == 0x339D,
+         "cs_combine_do_mega reply is 0x339D sc_combine_do_mega");
+  expect(pkq::ResponseCommandFor(0x339E) == 0x339F,
+         "cs_combine_decompose_birds reply is 0x339F");
+  expect(pkq::ResponseCommandFor(0x33A0) == 0x33A1,
+         "cs_combine_evolution reply is 0x33A1");
+  expect(pkq::ResponseCommandFor(0x28EF) == 0x28F0,
+         "cs_ger_mirror_info reply is 0x28F0");
+  expect(pkq::ResponseCommandFor(0x28F1) == 0x28F2,
+         "cs_ger_mirror_convert reply is 0x28F2");
+  expect(pkq::ResponseCommandFor(0x28F3) == 0x28F4,
+         "cs_ger_mirror_commit reply is 0x28F4");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

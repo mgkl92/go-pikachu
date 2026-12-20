@@ -422,6 +422,35 @@ DECOMPOSE_MOON_STONE = 32106
 DECOMPOSE_SOURCE_STONE = 34100
 DECOMPOSE_DIAMOND_COST = 30
 DECOMPOSE_MAX_FURNACE_ITEMS = 10
+# 合成炉 (103, PM_ComposeInterface / PM_ComposeMgr). cs_combine_do 0x3391 is
+# answered by 0x3392 sc_combine_fail {u8 code}; success is 0 and results arrive
+# as out-of-band 0x3393 sc_combine_ger / 0x3394 sc_combine_equip pushes.
+CMD_COMBINE_DO = 0x3391
+SC_COMBINE_FAIL = 0x3392
+SC_COMBINE_GER = 0x3393
+SC_COMBINE_EQUIP = 0x3394
+CMD_COMBINE_INFO = 0x3397
+SC_COMBINE_INFO = 0x3398
+CMD_COMBINE_MEGA_INFO = 0x3399
+SC_COMBINE_MEGA_INFO = 0x339A
+CMD_COMBINE_DO_MEGA = 0x339C
+SC_COMBINE_DO_MEGA = 0x339D
+CMD_COMBINE_DECOMPOSE_BIRDS = 0x339E
+SC_COMBINE_DECOMPOSE_BIRDS = 0x339F
+CMD_COMBINE_EVOLUTION = 0x33A0
+SC_COMBINE_EVOLUTION = 0x33A1
+CMD_GER_MIRROR_INFO = 0x28EF
+SC_GER_MIRROR_INFO = 0x28F0
+CMD_GER_MIRROR_CONVERT = 0x28F1
+SC_GER_MIRROR_CONVERT = 0x28F2
+CMD_GER_MIRROR_COMMIT = 0x28F3
+SC_GER_MIRROR_COMMIT = 0x28F4
+COMBINE_OK = 0
+COMBINE_NIRVANA_BASE = 47150
+COMBINE_NIRVANA_TARGET = 38060
+COMBINE_NIRVANA_FRAGMENT = 22057
+COMBINE_NIRVANA_COMPLETE = 22058
+COMBINE_NIRVANA_STONE = 22056
 # 扭蛋/宝箱商店 (TK_ShopManager): cs_box_shop_info 0x2EE7 lists the three cards
 # {u16 id, u32 cost1, u32 cost10, u8 open, u32 discount, u32 endtime};
 # cs_box_get_spirit_equip_count 0x2EEB returns nine u32 (currency items and
@@ -1366,6 +1395,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # 0x28BE sc_ger_del: the 资质 upgrade spends a
                                # sacrificed spirit and announces it separately.
                                0x28BE,
+                               # 103 合成炉: 0x3393 sc_combine_ger and 0x3394
+                               # sc_combine_equip ride behind the 0x3392 reply.
+                               SC_COMBINE_GER, SC_COMBINE_EQUIP,
                                # 0x2D57 sc_gather_manual_update: a 图鉴宝箱 claim
                                # announces the box's new state (M17 slice 2).
                                0x2D57,
@@ -1951,6 +1983,145 @@ def item_decompose_by_money(client: "Client") -> tuple[
     rows = decompose_reward_rows(r) if status == 1 else []
     assert r.pos == len(r.data), f"by_money left {len(r.data) - r.pos} bytes"
     return status, rows
+
+
+def drain_pushes(client: "Client") -> None:
+    """Read every push already queued on the socket and discard it."""
+    client.call(CMD_VERSION)
+    client.pushes.clear()
+
+
+def combine_info(client: "Client") -> tuple[int, str, list[int], list[int]]:
+    """cs_combine_info (0x3397, empty) -> 0x3398."""
+    reply = client.call(CMD_COMBINE_INFO)
+    assert reply.cmd == SC_COMBINE_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    deadline, lucky_name = r.u32(), r.string()
+    ger_stars = [r.u8() for _ in range(r.u16())]
+    item_stars = [r.u8() for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"combine_info left {len(r.data) - r.pos} bytes"
+    return deadline, lucky_name, ger_stars, item_stars
+
+
+def combine_mega_info(client: "Client") -> list[dict]:
+    """cs_combine_mega_info (0x3399, empty) -> 0x339A."""
+    reply = client.call(CMD_COMBINE_MEGA_INFO)
+    assert reply.cmd == SC_COMBINE_MEGA_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    rows = []
+    for _ in range(r.u16()):
+        row = {"mega": r.u16(), "config": [r.u64(), r.u64(), r.u64()],
+               "items": [[r.u32() for _ in range(4)] for _ in range(r.u16())],
+               "gers": [[r.u32() for _ in range(4)] for _ in range(r.u16())]}
+        rows.append(row)
+    assert r.pos == len(r.data), f"combine_mega_info left {len(r.data) - r.pos} bytes"
+    return rows
+
+
+def combine_do(client: "Client", kind: int, param2: int, param3: int,
+               uids: list[int] | tuple[int, ...]) -> int:
+    """cs_combine_do (0x3391) -> 0x3392 sc_combine_fail {u8 code}."""
+    body = struct.pack(">BHBH", kind, param2, param3, len(uids))
+    body += b"".join(struct.pack(">Q", uid) for uid in uids)
+    reply = client.call(CMD_COMBINE_DO, body)
+    assert reply.cmd == SC_COMBINE_FAIL, hex(reply.cmd)
+    assert len(reply.payload) == 1, reply.payload.hex()
+    return Reader(reply.payload).u8()
+
+
+def combine_do_mega(client: "Client", mega_ger_id: int, ger_uid: int) -> int:
+    """cs_combine_do_mega (0x339C) {u16 megaGerID, u64 baseUID} -> 0x339D."""
+    reply = client.call(CMD_COMBINE_DO_MEGA, struct.pack(">HQ", mega_ger_id, ger_uid))
+    assert reply.cmd == SC_COMBINE_DO_MEGA, hex(reply.cmd)
+    assert len(reply.payload) == 1, reply.payload.hex()
+    return Reader(reply.payload).u8()
+
+
+def combine_decompose_birds(client: "Client", tab_type: int,
+                            uids: list[int] | tuple[int, ...]) -> tuple[int, int]:
+    """cs_combine_decompose_birds (0x339E) -> 0x339F {u8 status [, u16 num]}."""
+    body = struct.pack(">HH", tab_type, len(uids))
+    body += b"".join(struct.pack(">Q", uid) for uid in uids)
+    reply = client.call(CMD_COMBINE_DECOMPOSE_BIRDS, body)
+    assert reply.cmd == SC_COMBINE_DECOMPOSE_BIRDS, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    num = r.u16() if status == 1 else 0
+    assert r.pos == len(r.data), f"decompose_birds left {len(r.data) - r.pos} bytes"
+    return status, num
+
+
+def combine_evolution(client: "Client") -> list[tuple[int, int]]:
+    """cs_combine_evolution (0x33A0, empty) -> 0x33A1 {u16 count, rows}."""
+    reply = client.call(CMD_COMBINE_EVOLUTION)
+    assert reply.cmd == SC_COMBINE_EVOLUTION, hex(reply.cmd)
+    r = Reader(reply.payload)
+    rows = [(r.u64(), r.u16()) for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"combine_evolution left {len(r.data) - r.pos} bytes"
+    return rows
+
+
+def ger_mirror_info(client: "Client") -> tuple[int, int, list[int]]:
+    """cs_ger_mirror_info (0x28EF, empty) -> 0x28F0."""
+    reply = client.call(CMD_GER_MIRROR_INFO)
+    assert reply.cmd == SC_GER_MIRROR_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    old_uid, new_type = r.u64(), r.u16()
+    costs = [r.u32() for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"ger_mirror_info left {len(r.data) - r.pos} bytes"
+    return old_uid, new_type, costs
+
+
+def ger_mirror_convert(client: "Client", ger_uid: int) -> tuple[int, int | None]:
+    """cs_ger_mirror_convert (0x28F1) {u64 gerUID} -> 0x28F2."""
+    reply = client.call(CMD_GER_MIRROR_CONVERT, struct.pack(">Q", ger_uid))
+    assert reply.cmd == SC_GER_MIRROR_CONVERT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    code = r.u8()
+    new_type = r.u16() if code == 1 else None
+    assert r.pos == len(r.data), f"ger_mirror_convert left {len(r.data) - r.pos} bytes"
+    return code, new_type
+
+
+def ger_mirror_commit(client: "Client", choice: int) -> int:
+    """cs_ger_mirror_commit (0x28F3) {i8 choice} -> 0x28F4 {u8 code}."""
+    reply = client.call(CMD_GER_MIRROR_COMMIT, struct.pack(">b", choice))
+    assert reply.cmd == SC_GER_MIRROR_COMMIT, hex(reply.cmd)
+    assert len(reply.payload) == 1, reply.payload.hex()
+    return Reader(reply.payload).u8()
+
+
+def parse_combine_ger_push(payload: bytes) -> list[tuple[int, int, int]]:
+    r = Reader(payload)
+    rows = [(r.u16(), r.u16(), r.u8()) for _ in range(r.u16())]
+    for _ in range(r.u16()):
+        r.u32(); r.u32()
+    assert r.pos == len(payload), f"combine ger push left {len(payload) - r.pos} bytes"
+    return rows
+
+
+def parse_combine_equip_push(payload: bytes) -> list[tuple[int, int, int, int]]:
+    r = Reader(payload)
+    rows = [(r.u16(), r.u32(), r.u16(), r.u8()) for _ in range(r.u16())]
+    for _ in range(r.u16()):
+        r.u32(); r.u32()
+    assert r.pos == len(payload), f"combine equip push left {len(payload) - r.pos} bytes"
+    return rows
+
+
+def combine_pushes(client: "Client") -> tuple[list[tuple[int, int, int]],
+                                                list[tuple[int, int, int, int]]]:
+    """Flush the socket and parse 0x3393 / 0x3394 result pushes."""
+    client.call(CMD_VERSION)
+    gers: list[tuple[int, int, int]] = []
+    equips: list[tuple[int, int, int, int]] = []
+    for push in client.pushes:
+        if push.cmd == SC_COMBINE_GER:
+            gers.extend(parse_combine_ger_push(push.payload))
+        elif push.cmd == SC_COMBINE_EQUIP:
+            equips.extend(parse_combine_equip_push(push.payload))
+    client.pushes.clear()
+    return gers, equips
 
 
 def box_shop_info(client: "Client") -> list[tuple[int, int, int, int, int, int]]:
@@ -10117,6 +10288,419 @@ def run(port: int, account: str) -> bool:
         f"bag20132={bag_book0.get(20132, 0)}->{bag_book1.get(20132, 0)} "
         f"by_money_empty={no_pending_status}")
 
+    # 103 合成炉 (PM_ComposeInterface / PM_ComposeMgr): 0x3397/0x3399 info,
+    # 0x3391 cs_combine_do (kinds 1/2/3/4/5/6/8/9), 0x339C mega, 0x339E birds,
+    # 0x33A0 evolution, 0x28EF/0x28F1/0x28F3 mirror. Run on a fresh role so the
+    # wallet, bag and spirit list start from the documented level-1 defaults.
+    co = Client(port)
+    co.call(CMD_VERSION)
+    co_name = (account + "c103").encode()
+    co_login = Reader(co.call(CMD_LOGIN,
+                              struct.pack(">H", len(co_name)) + co_name).payload)
+    co_code = co_login.u16()
+    drain_pushes(co)
+
+    def co_grant_item(item_id: int, count: int) -> None:
+        mid = mail_grant(co, MAIL_BOX, MAIL_TID, "combine item", item_id, count)
+        assert mail_draw(co, mid) == 1, (item_id, count)
+
+    def co_grant_ger(ger_id: int, count: int) -> None:
+        mid = mail_grant(co, MAIL_BOX, MAIL_TID, "combine ger", 0, 0,
+                         ger_id, count)
+        assert mail_draw(co, mid) == 1, (ger_id, count)
+
+    def co_gers() -> list[dict]:
+        rr = Reader(co.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        return [read_ger_record(rr) for _ in range(rr.u16())]
+
+    def co_bag() -> dict[int, int]:
+        return dict(bag_items(co))
+
+    def co_wallet() -> tuple[int, int]:
+        snap = role_snapshot(co)
+        return snap["coin"], snap["gold"]
+
+    def co_frames() -> list[int]:
+        co.call(CMD_VERSION)
+        cmds = [p.cmd for p in co.pushes]
+        co.pushes.clear()
+        return cmds
+
+    info_deadline, info_name, info_ger_stars, info_item_stars = combine_info(co)
+    mega_rows = combine_mega_info(co)
+    failures += not step(
+        "cs_combine_info is empty and cs_combine_mega_info carries 20 full rows",
+        co_code == 1 and info_deadline == 0 and info_name == ""
+        and info_ger_stars == [] and info_item_stars == []
+        and len(mega_rows) == 20
+        and any(row["mega"] == 7190 for row in mega_rows)
+        and all(len(row["config"]) == 3 for row in mega_rows),
+        f"login={co_code} info={info_deadline}/{info_name!r}/"
+        f"{info_ger_stars}/{info_item_stars} megas={len(mega_rows)} "
+        f"ids={[row['mega'] for row in mega_rows][:5]}")
+
+    # A failed combine must not charge or consume anything: no 金币 for the
+    # 3-item stone compose, no recipe for a missing template, and an unknown
+    # kind (10) is reported as 6 (Unsupported).
+    co_grant_item(5013, 3)
+    drain_pushes(co)
+    bag_f0, wallet_f0 = co_bag(), co_wallet()
+    stone_nocoin = combine_do(co, 5, 0, 0, [5013, 5013, 5013])
+    recipe_missing = combine_do(co, 1, 9999, 2, [])
+    unsupported = combine_do(co, 10, 0, 0, [])
+    empty_kind = combine_do(co, 5, 0, 0, [])
+    failures += not step(
+        "cs_combine_do refuses an unaffordable stone compose, an unknown recipe, "
+        "unknown kind 10 and an empty stone request without touching the role",
+        stone_nocoin == 2 and recipe_missing == 4 and unsupported == 6
+        and empty_kind == 1 and co_bag() == bag_f0 and co_wallet() == wallet_f0,
+        f"nocoin={stone_nocoin} recipe={recipe_missing} kind7={unsupported} "
+        f"empty={empty_kind} bag_same={co_bag() == bag_f0} "
+        f"wallet_same={co_wallet() == wallet_f0}")
+
+    # Kind 5: 3 x 5-star Type 41 equipment -> one random 6-star Type 41, 50M 金币.
+    co_grant_item(20007, 50000000)
+    drain_pushes(co)
+    bag_s0, wallet_s0 = co_bag(), co_wallet()
+    stone_status = combine_do(co, 5, 0, 0, [5013, 5013, 5013])
+    stone_gers, stone_equips = combine_pushes(co)
+    bag_s1, wallet_s1 = co_bag(), co_wallet()
+    stone_item = stone_equips[0][0] if len(stone_equips) == 1 else 0
+    stone_meta = box_item_meta().get(stone_item, (0, 0))
+    failures += not step(
+        "kind 5 stone compose charges 50M 金币 and pushes one 6-star Type 41 "
+        "equipment via 0x3394",
+        stone_status == 0 and stone_gers == [] and len(stone_equips) == 1
+        and stone_meta[0] == 41 and stone_meta[1] == 6
+        and stone_equips[0][1:] == (1, 0, 6)
+        and bag_s1.get(5013, 0) == bag_s0.get(5013, 0) - 3
+        and bag_s1.get(stone_item, 0) == bag_s0.get(stone_item, 0) + 1
+        and wallet_s1 == (wallet_s0[0] - 50000000, wallet_s0[1]),
+        f"status={stone_status} equips={stone_equips} meta={stone_meta} "
+        f"bag5013={bag_s0.get(5013)}->{bag_s1.get(5013)} "
+        f"wallet={wallet_s0}->{wallet_s1}")
+
+    # Kind 1 item recipe 1501: 2 x 10504 -> 10507 for 200,000 金币.
+    co_grant_item(10504, 2)
+    co_grant_item(20007, 200000)
+    drain_pushes(co)
+    bag_r0, wallet_r0 = co_bag(), co_wallet()
+    recipe_status = combine_do(co, 1, 1501, 2, [10504, 10504])
+    recipe_gers, recipe_equips = combine_pushes(co)
+    bag_r1, wallet_r1 = co_bag(), co_wallet()
+    failures += not step(
+        "cs_combine_do kind 1 item recipe 1501 spends its 2 materials and "
+        "200,000 金币 and pushes 10507",
+        recipe_status == 0 and recipe_gers == []
+        and recipe_equips == [(10507, 1, 0, 5)]
+        and bag_r1.get(10504, 0) == bag_r0.get(10504, 0) - 2
+        and bag_r1.get(10507, 0) == bag_r0.get(10507, 0) + 1
+        and wallet_r1 == (wallet_r0[0] - 200000, wallet_r0[1]),
+        f"status={recipe_status} equips={recipe_equips} wallet={wallet_r0}->{wallet_r1}")
+
+    # Kind 1 spirit recipe 701: 3 x 7030 -> 7090 (7-star) for 5M 金币.
+    co_grant_item(7030, 3)
+    co_grant_item(20007, 5000000)
+    drain_pushes(co)
+    bag_g0, wallet_g0 = co_bag(), co_wallet()
+    uids_before = {g["ger_id"] for g in co_gers()}
+    ger_recipe_status = combine_do(co, 1, 701, 1, [7030, 7030, 7030])
+    ger_recipe_gers, ger_recipe_equips = combine_pushes(co)
+    gers_after_recipe = co_gers()
+    mirror_row = next((g for g in gers_after_recipe
+                       if g["ger_id"] not in uids_before), None)
+    mirror_uid = mirror_row["ger_id"] if mirror_row is not None else 0
+    failures += not step(
+        "cs_combine_do kind 1 spirit recipe 701 pushes a 7-star 7090 via "
+        "0x3393 and consumes its 3 materials",
+        ger_recipe_status == 0 and ger_recipe_equips == []
+        and ger_recipe_gers == [(7090, 1, 7)]
+        and mirror_row is not None and mirror_row["type_id"] == 7090
+        and mirror_row["star"] == 7
+        and co_bag().get(7030, 0) == bag_g0.get(7030, 0) - 3
+        and co_wallet() == (wallet_g0[0] - 5000000, wallet_g0[1]),
+        f"status={ger_recipe_status} push={ger_recipe_gers} row={mirror_row} "
+        f"bag7030={bag_g0.get(7030)}->{co_bag().get(7030)}")
+
+    # Kinds 2/3/4 random combine (category 2 Item, 5-star inputs -> 6-star
+    # output): single kind 2, single kind 3 and a 10-item kind 4 batch.
+    co_grant_item(10501, 5)
+    co_grant_item(20007, 10000000)
+    drain_pushes(co)
+    bag_rnd0 = co_bag()
+    wallet_rnd0 = co_wallet()
+    rand2_status = combine_do(co, 2, 0, 2, [10501] * 5)
+    rand2_gers, rand2_equips = combine_pushes(co)
+    bag_rnd1, wallet_rnd1 = co_bag(), co_wallet()
+    rand2_item = rand2_equips[0][0] if len(rand2_equips) == 1 else 0
+    rand2_meta = box_item_meta().get(rand2_item, (0, 0))
+    failures += not step(
+        "kind 2 random combine (category 2) charges 500,000 金币 and pushes one "
+        "6-star non-speed/non-energy item",
+        rand2_status == 0 and rand2_gers == [] and len(rand2_equips) == 1
+        and rand2_meta[0] not in (61, 62, 108, 109, 110, 111)
+        and rand2_meta[1] == 6
+        and rand2_equips[0][1:] == (1, 0, 6)
+        and bag_rnd1.get(10501, 0) == bag_rnd0.get(10501, 0) - 5
+        and wallet_rnd1 == (wallet_rnd0[0] - 500000, wallet_rnd0[1]),
+        f"status={rand2_status} equips={rand2_equips} meta={rand2_meta} "
+        f"wallet={wallet_rnd0}->{wallet_rnd1}")
+
+    co_grant_item(10501, 5)
+    co_grant_item(20007, 1000000)
+    drain_pushes(co)
+    wallet_rnd2 = co_wallet()
+    rand3_status = combine_do(co, 3, 0, 2, [10501] * 5)
+    _, rand3_equips = combine_pushes(co)
+    rand3_meta = box_item_meta().get(rand3_equips[0][0], (0, 0)) if rand3_equips else (0, 0)
+    failures += not step(
+        "kind 3 random platform combine uses the same category-2 pool and cost",
+        rand3_status == 0 and len(rand3_equips) == 1
+        and rand3_meta[0] not in (61, 62, 108, 109, 110, 111)
+        and rand3_meta[1] == 6
+        and co_wallet() == (wallet_rnd2[0] - 500000, wallet_rnd2[1]),
+        f"status={rand3_status} equips={rand3_equips} meta={rand3_meta} "
+        f"wallet={wallet_rnd2}->{co_wallet()}")
+
+    co_grant_item(10501, 10)
+    co_grant_item(20007, 2000000)
+    drain_pushes(co)
+    bag_batch0 = co_bag()
+    wallet_batch0 = co_wallet()
+    rand4_status = combine_do(co, 4, 0, 2, [10501] * 10)
+    _, rand4_equips = combine_pushes(co)
+    batch_metas = [box_item_meta().get(row[0], (0, 0)) for row in rand4_equips]
+    failures += not step(
+        "kind 4 batch random combine consumes 10 inputs, charges 1M 金币 and "
+        "pushes two 6-star category-2 outputs",
+        rand4_status == 0 and len(rand4_equips) == 2
+        and all(row[1:] == (1, 0, 6) for row in rand4_equips)
+        and all(meta[0] not in (61, 62, 108, 109, 110, 111)
+                and meta[1] == 6 for meta in batch_metas)
+        and co_bag().get(10501, 0) == 0
+        and bag_batch0.get(10501, 0) == 10
+        and co_wallet() == (wallet_batch0[0] - 1000000, wallet_batch0[1]),
+        f"status={rand4_status} equips={rand4_equips} bag10501="
+        f"{bag_batch0.get(10501)}->{co_bag().get(10501)} "
+        f"wallet={wallet_batch0}->{co_wallet()}")
+
+    # Category 1 random ger combine: 5 x 5020 (5-star) -> one 6-star spirit.
+    co_grant_ger(5020, 5)
+    co_grant_item(20007, 1000000)
+    drain_pushes(co)
+    gers_before_rg = co_gers()
+    uids_before_rg = {g["ger_id"] for g in gers_before_rg}
+    all_5020 = [g["ger_id"] for g in gers_before_rg if g["type_id"] == 5020]
+    rand_ger_uids = all_5020[-5:]
+    starter_uid = all_5020[0]
+    wallet_rg0 = co_wallet()
+    rand_ger_status = combine_do(co, 3, 0, 1, rand_ger_uids)
+    rand_ger_gers, rand_ger_equips = combine_pushes(co)
+    gers_rg = co_gers()
+    rg_new = next((g for g in gers_rg if g["ger_id"] not in uids_before_rg), None)
+    failures += not step(
+        "kind 3 category-1 random combine turns five 5020 into one 6-star "
+        "spirit and keeps the untouched starter",
+        rand_ger_status == 0 and rand_ger_equips == []
+        and len(rand_ger_gers) == 1 and rand_ger_gers[0][1] == 1
+        and rand_ger_gers[0][2] == 6 and rg_new is not None
+        and rg_new["star"] == 6
+        and starter_uid in {g["ger_id"] for g in gers_rg}
+        and not (set(rand_ger_uids) & {g["ger_id"] for g in gers_rg})
+        and co_wallet() == (wallet_rg0[0] - 1000000, wallet_rg0[1]),
+        f"status={rand_ger_status} push={rand_ger_gers} new={rg_new} "
+        f"starter={starter_uid} wallet={wallet_rg0}->{co_wallet()}")
+
+    # Kind 6: 3 x 16401 + 10M 金币 -> 16501.
+    co_grant_item(16401, 3)
+    co_grant_item(20007, 10000000)
+    drain_pushes(co)
+    bag_z0, wallet_z0 = co_bag(), co_wallet()
+    z_status = combine_do(co, 6, 16501, 0, [16401, 16401, 16401])
+    z_gers, z_equips = combine_pushes(co)
+    bag_z1, wallet_z1 = co_bag(), co_wallet()
+    failures += not step(
+        "kind 6 trainer Z-equipment compose spends 3 x 16401 and 10M 金币 and "
+        "pushes 16501",
+        z_status == 0 and z_gers == [] and z_equips == [(16501, 1, 0, 5)]
+        and bag_z1.get(16401, 0) == bag_z0.get(16401, 0) - 3
+        and bag_z1.get(16501, 0) == bag_z0.get(16501, 0) + 1
+        and wallet_z1 == (wallet_z0[0] - 10000000, wallet_z0[1]),
+        f"status={z_status} equips={z_equips} wallet={wallet_z0}->{wallet_z1}")
+
+    # Kind 7 阵型装备升级 (PM_LayerFormationEquipLevelup): the same recipe row
+    # is selected from the target's item id instead of param2; the count is 3.
+    co_grant_item(16401, 3)
+    co_grant_item(20007, 10000000)
+    drain_pushes(co)
+    bag_z2, wallet_z2 = co_bag(), co_wallet()
+    form_z_status = combine_do(co, 7, 0, 0, [16401, 16401, 16401])
+    form_z_gers, form_z_equips = combine_pushes(co)
+    bag_z3, wallet_z3 = co_bag(), co_wallet()
+    failures += not step(
+        "kind 7 formation equip levelup spends 3 x 16401 and 10M 金币 and "
+        "pushes 16501",
+        form_z_status == 0 and form_z_gers == []
+        and form_z_equips == [(16501, 1, 0, 5)]
+        and bag_z3.get(16401, 0) == bag_z2.get(16401, 0) - 3
+        and bag_z3.get(16501, 0) == bag_z2.get(16501, 0) + 1
+        and wallet_z3 == (wallet_z2[0] - 10000000, wallet_z2[1]),
+        f"status={form_z_status} equips={form_z_equips} "
+        f"wallet={wallet_z2}->{wallet_z3}")
+
+    # Kind 8 alpha compose: 47230 + 47250 + 100 each of 20843/20844 -> 38010.
+    co_grant_ger(47230, 1)
+    co_grant_ger(47250, 1)
+    co_grant_item(20843, 100)
+    co_grant_item(20844, 100)
+    drain_pushes(co)
+    bag_a0, wallet_a0 = co_bag(), co_wallet()
+    gers_a0 = co_gers()
+    alpha_uids = [g["ger_id"] for g in gers_a0 if g["type_id"] in (47230, 47250)]
+    alpha_status = combine_do(co, 8, 0, 0, alpha_uids)
+    alpha_gers, alpha_equips = combine_pushes(co)
+    gers_a1 = co_gers()
+    alpha_uid_out = next((g["ger_id"] for g in gers_a1
+                          if g["type_id"] == 38010), 0)
+    failures += not step(
+        "kind 8 alpha compose consumes the two chip stacks and both spirits and "
+        "pushes 38010 (8-star)",
+        alpha_status == 0 and len(alpha_uids) == 2 and alpha_equips == []
+        and alpha_gers == [(38010, 1, 8)] and alpha_uid_out != 0
+        and not (set(alpha_uids) & {g["ger_id"] for g in gers_a1})
+        and co_bag().get(20843, 0) == bag_a0.get(20843, 0) - 100
+        and co_bag().get(20844, 0) == bag_a0.get(20844, 0) - 100
+        and co_wallet() == wallet_a0,
+        f"status={alpha_status} uids={alpha_uids} push={alpha_gers} "
+        f"bag={bag_a0.get(20843)}->{co_bag().get(20843)} "
+        f"wallet={wallet_a0}->{co_wallet()}")
+
+    # Kind 9 gates: four 47150 at level 1 + 100 x 22056 must be refused because
+    # the sorted level ladder is 0/100/200/300; nothing is consumed.
+    co_grant_ger(47150, 4)
+    co_grant_item(22056, 100)
+    drain_pushes(co)
+    nirvana_uids = [g["ger_id"] for g in co_gers() if g["type_id"] == 47150]
+    bag_n0 = co_bag()
+    nirvana_low = combine_do(co, 9, 0, 0, nirvana_uids[:4])
+    failures += not step(
+        "kind 9 远古涅槃 refuses four level-1 47150 without consuming the 100 "
+        "凤凰精血石",
+        len(nirvana_uids) == 4 and nirvana_low == 4
+        and co_bag().get(22056, 0) == bag_n0.get(22056, 0)
+        and len([g for g in co_gers() if g["type_id"] == 47150]) == 4,
+        f"status={nirvana_low} uids={nirvana_uids} "
+        f"stone={co_bag().get(22056)}")
+
+    # Mega: starter 5020 -> 7190 (xml/description/mega row 5020/7190).
+    starter_row = next(g for g in co_gers() if g["ger_id"] == starter_uid)
+    mega_status = combine_do_mega(co, 7190, starter_uid)
+    mega_pushes = co_frames()
+    gers_m1 = co_gers()
+    mega_row = next((g for g in gers_m1 if g["ger_id"] == starter_uid), None)
+    repeat_mega = combine_do_mega(co, 7190, 999999)
+    failures += not step(
+        "cs_combine_do_mega turns starter 5020 into 7190 and pushes 0x28BE + "
+        "0x28EA; a stale uid is refused with 5",
+        starter_row["type_id"] == 5020 and mega_status == 0
+        and 0x28BE in mega_pushes and 0x28EA in mega_pushes
+        and mega_row is not None and mega_row["type_id"] == 7190
+        and mega_row["star"] == 7 and repeat_mega == 5,
+        f"status={mega_status} pushes={[hex(c) for c in mega_pushes]} "
+        f"row={mega_row} repeat={repeat_mega}")
+
+    # Birds decompose: two 47150 -> 2 x 22057; one 38060 -> 22058. Also check
+    # cs_combine_evolution lists 38060 as evolved and drops it after decompose.
+    bag_b0 = co_bag()
+    bird_status = combine_decompose_birds(co, COMBINE_NIRVANA_BASE, nirvana_uids[:2])
+    bird_pushes = co_frames()
+    bag_b1 = co_bag()
+    failures += not step(
+        "cs_combine_decompose_birds 47150 consumes two spirits, pays 2 x 22057 "
+        "and pushes 0x28BE + 0x2984",
+        bird_status == (1, 2)
+        and bag_b1.get(COMBINE_NIRVANA_FRAGMENT, 0)
+        == bag_b0.get(COMBINE_NIRVANA_FRAGMENT, 0) + 2
+        and bird_pushes.count(0x28BE) == 2 and 0x2984 in bird_pushes
+        and not (set(nirvana_uids[:2]) & {g["ger_id"] for g in co_gers()}),
+        f"status={bird_status} pushes={[hex(c) for c in bird_pushes]} "
+        f"frag={bag_b0.get(COMBINE_NIRVANA_FRAGMENT)}->"
+        f"{bag_b1.get(COMBINE_NIRVANA_FRAGMENT)}")
+
+    co_grant_ger(COMBINE_NIRVANA_TARGET, 1)
+    drain_pushes(co)
+    target_rows = [g for g in co_gers() if g["type_id"] == COMBINE_NIRVANA_TARGET]
+    target_uid = target_rows[0]["ger_id"] if target_rows else 0
+    evolution_before = combine_evolution(co)
+    bag_b2 = co_bag()
+    target_bird = combine_decompose_birds(co, COMBINE_NIRVANA_TARGET, [target_uid])
+    evolution_after = combine_evolution(co)
+    failures += not step(
+        "cs_combine_evolution lists only evolved 38060 uids with flag 1 and "
+        "cs_combine_decompose_birds 38060 pays one 22058",
+        target_uid != 0 and evolution_before == [(target_uid, 1)]
+        and target_bird == (1, 1)
+        and co_bag().get(COMBINE_NIRVANA_COMPLETE, 0)
+        == bag_b2.get(COMBINE_NIRVANA_COMPLETE, 0) + 1
+        and evolution_after == [],
+        f"target={target_uid} before={evolution_before} status={target_bird} "
+        f"after={evolution_after}")
+
+    # Mirror: 7-star 7090 converts to a random 7010..7200 form. Each call to
+    # convert only stages the pending state; commit(1) replaces the type and
+    # charges 2000 钻石 while commit(2) abandons it for free.
+    co_grant_item(20008, 5000)
+    drain_pushes(co)
+    mirror_info0 = ger_mirror_info(co)
+    wallet_m0 = co_wallet()
+    mirror_code, mirror_new = ger_mirror_convert(co, mirror_uid)
+    mirror_info1 = ger_mirror_info(co)
+    commit_done = ger_mirror_commit(co, 1)
+    mirror_commit_pushes = co_frames()
+    wallet_m1 = co_wallet()
+    gers_m2 = co_gers()
+    mirror_row_after = next((g for g in gers_m2 if g["ger_id"] == mirror_uid), None)
+    mirror_info2 = ger_mirror_info(co)
+    failures += not step(
+        "cs_ger_mirror_info advertises 500/1000/2000, convert stages a 7010..7200 "
+        "type and commit(1) replaces it for 2000 钻石",
+        mirror_info0 == (0, 0, [500, 1000, 2000])
+        and mirror_code == 1 and mirror_new is not None
+        and 7010 <= mirror_new <= 7200 and mirror_new != 7090
+        and mirror_info1 == (mirror_uid, mirror_new, [500, 1000, 2000])
+        and commit_done == 1 and mirror_info2 == (0, 0, [500, 1000, 2000])
+        and mirror_row_after is not None
+        and mirror_row_after["type_id"] == mirror_new
+        and mirror_row_after["star"] == 7
+        and 0x28EA in mirror_commit_pushes
+        and wallet_m1 == (wallet_m0[0], wallet_m0[1] - 2000),
+        f"info0={mirror_info0} code={mirror_code} new={mirror_new} "
+        f"info1={mirror_info1} commit={commit_done} info2={mirror_info2} "
+        f"row={mirror_row_after} wallet={wallet_m0}->{wallet_m1}")
+
+    second_code, second_new = ger_mirror_convert(co, mirror_uid)
+    wallet_m2 = co_wallet()
+    abandon = ger_mirror_commit(co, 2)
+    row_after_abandon = next((g for g in co_gers() if g["ger_id"] == mirror_uid), None)
+    missing_convert, _ = ger_mirror_convert(co, 999999)
+    missing_commit = ger_mirror_commit(co, 1)
+    alpha_row = next((g for g in co_gers() if g["type_id"] == 38010), None)
+    bad_star_code, _ = ger_mirror_convert(co, alpha_row["ger_id"] if alpha_row else 0)
+    failures += not step(
+        "mirror commit(2) abandons without charging, a missing uid answers 3 and "
+        "an 8-star spirit answers 4",
+        second_code == 1 and second_new is not None
+        and abandon == 2 and row_after_abandon is not None
+        and row_after_abandon["type_id"] == mirror_row_after["type_id"]
+        and co_wallet() == wallet_m2 and ger_mirror_info(co)[0] == 0
+        and missing_convert == 3 and missing_commit == 3
+        and bad_star_code == 4,
+        f"second={second_code}/{second_new} abandon={abandon} "
+        f"row={row_after_abandon} wallet={wallet_m2}->{co_wallet()} "
+        f"missing={missing_convert}/{missing_commit} bad_star={bad_star_code}")
+
+    co.close()
     helpers.close()
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

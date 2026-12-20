@@ -1315,16 +1315,19 @@ bool Repository::SaveGers(Role& role) {
       ger.id = sqlite3_last_insert_rowid(db_);
       continue;
     }
+    // type_id is mutable: mega evolution (0x339C) and mirror commit (0x28F3)
+    // rewrite it in place, so the UPDATE has to carry it as well.
     Statement stmt(
         db_,
-        "UPDATE ger SET level=?1,exp=?2,star=?3,intelligence_lv=?4,intelligence_exp=?5 "
-        "WHERE id=?6");
-    stmt.BindInt(1, ger.level);
-    stmt.BindInt64(2, ger.exp);
-    stmt.BindInt(3, ger.star);
-    stmt.BindInt(4, ger.intelligence_lv);
-    stmt.BindInt64(5, static_cast<int64_t>(ger.intelligence_exp));
-    stmt.BindInt64(6, ger.id);
+        "UPDATE ger SET type_id=?1,level=?2,exp=?3,star=?4,intelligence_lv=?5,"
+        "intelligence_exp=?6 WHERE id=?7");
+    stmt.BindInt(1, ger.type_id);
+    stmt.BindInt(2, ger.level);
+    stmt.BindInt64(3, ger.exp);
+    stmt.BindInt(4, ger.star);
+    stmt.BindInt(5, ger.intelligence_lv);
+    stmt.BindInt64(6, static_cast<int64_t>(ger.intelligence_exp));
+    stmt.BindInt64(7, ger.id);
     sqlite3_step(stmt.stmt);
   }
   // Drop the rows this role no longer owns.  Without this, removing a spirit

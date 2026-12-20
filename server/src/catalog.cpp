@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string_view>
+#include <unordered_set>
 
 #include "pkq/tables.hpp"
 
@@ -66,6 +68,56 @@ double AttrDouble(const std::string& tag, const std::string& name, double fallba
 }
 
 }  // namespace
+
+bool Catalog::ItemInRandomCategory(uint16_t type, uint8_t category) const {
+  // Mirrors the client candidate pickers for the seven `RandomCombine`
+  // sections (NSGameHelper get*ItemsFromItemManagerByStar):
+  //  2 装备: every item type except speed (61/62) and energy (108..111);
+  //  3 训练师装备: old trainer gear 47..55 (types 112..114 are filtered out);
+  //  4 加速装备: types 61/62;
+  //  5 专属装备: subdivisions 101..104;
+  //  6 训练师新装备: ItemManager 0x1e8, types 112..114;
+  //  7 能量装备: subdivisions 108..111.
+  switch (category) {
+    case 2:
+      return type != 61 && type != 62 && !(type >= 108 && type <= 111);
+    case 3:
+      return type >= 47 && type <= 55;
+    case 4:
+      return type == 61 || type == 62;
+    case 5:
+      return type >= 101 && type <= 104;
+    case 6:
+      return type >= 112 && type <= 114;
+    case 7:
+      return type >= 108 && type <= 111;
+    default:
+      return false;
+  }
+}
+
+std::vector<uint32_t> Catalog::RandomCombineItemCandidates(uint8_t category,
+                                                            uint8_t star) const {
+  std::vector<uint32_t> out;
+  if (category < 2 || category > 7) return out;
+  for (const auto& [id, proto] : items_) {
+    if (proto.star == star && ItemInRandomCategory(proto.type, category)) out.push_back(id);
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::vector<uint16_t> Catalog::RandomCombineGerCandidates(uint8_t star) const {
+  std::vector<uint16_t> out;
+  if (star == 0) return out;
+  for (const auto& [id, proto] : gers_) {
+    if (proto.star == star && proto.enchant_type != 0) {
+      out.push_back(static_cast<uint16_t>(id));
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
 
 uint32_t ExpToNext(uint32_t level) {
   // 16 * L^1.85, matching the rescaled curve documented in UPGRADE_COST.md.
@@ -128,6 +180,25 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       }
     }
     gers_[proto.type_id] = std::move(proto);
+  }
+
+  // `xml/supergeneral`: the super/神宠 forms (38010.., 47150 暗金.七夕苍鸾)
+  // used by the compose furnace's alpha compose and nirvana evolution. Kept in
+  // a separate map so existing gacha/pokedex pools over `gers_` do not change.
+  {
+    const std::string super_text = ReadFile(decoded_dir + "/xml/supergeneral");
+    for (const XmlRow& row : ParseXmlRows(super_text, "sgeneral")) {
+      GerProto proto;
+      proto.type_id = ToU32(row.Get("gertypeid"));
+      if (proto.type_id == 0) continue;
+      if (const std::string* name = row.Get("gername")) proto.name = *name;
+      proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
+      proto.is_light = ToU32(row.Get("islight")) != 0;
+      proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
+      proto.attack = ToU32(row.Get("gerAttack"));
+      proto.hp = ToU32(row.Get("gerHpMax"));
+      super_gers_[proto.type_id] = std::move(proto);
+    }
   }
 
   // Three chapter lists, one per difficulty page: chapterlist is the normal page
@@ -1378,6 +1449,167 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 合成炉 (103): xml/item/combine recipes, RandomCombine cost grid,
+  // description/mega + item/megaGer, xml/mirror ranges, alphager_compose TSV
+  // and the commonconfig compose keys for the nirvana evolution.
+  {
+    const std::string combine_text = ReadFile(decoded_dir + "/xml/item/combine");
+    for (const XmlRow& row : ParseXmlRows(combine_text, "compose")) {
+      CombineRecipeProto proto;
+      proto.id = static_cast<uint16_t>(ToU32(row.Get("id")));
+      proto.type = static_cast<uint16_t>(ToU32(row.Get("type")));
+      proto.target = static_cast<uint16_t>(ToU32(row.Get("target")));
+      proto.coin = ToU32(row.Get("coin"));
+      if (const std::string* material = row.Get("material")) {
+        size_t start = 0;
+        while (start <= material->size() && proto.materials.size() < 4) {
+          const size_t comma = material->find(',', start);
+          const std::string part =
+              material->substr(start, comma == std::string::npos ? std::string::npos
+                                                                 : comma - start);
+          const uint16_t value = static_cast<uint16_t>(std::strtoul(part.c_str(), nullptr, 10));
+          if (value != 0) proto.materials.push_back(value);
+          if (comma == std::string::npos) break;
+          start = comma + 1;
+        }
+      }
+      if (proto.id == 0 || proto.type == 0 || proto.target == 0) continue;
+      combine_recipe_index_[proto.id] = combine_recipes_.size();
+      combine_recipes_.push_back(std::move(proto));
+    }
+
+    const std::string random_text = ReadFile(decoded_dir + "/xml/item/RandomCombine");
+    struct RandomSection {
+      const char* tag;
+      uint8_t category;
+    };
+    static constexpr RandomSection kRandomSections[] = {
+        {"Monster", 1}, {"Item", 2},           {"TrainerEquip", 3},
+        {"accelerateEquip", 4}, {"exclusiveEquip", 5}, {"TrainerNewEquip", 6},
+        {"NewEquip", 7}};
+    for (const RandomSection& section : kRandomSections) {
+      const std::string open_tag = std::string("<") + section.tag + ">";
+      const std::string close_tag = std::string("</") + section.tag + ">";
+      const size_t open = random_text.find(open_tag);
+      if (open == std::string::npos) continue;
+      const size_t close = random_text.find(close_tag, open + open_tag.size());
+      if (close == std::string::npos) continue;
+      const std::string_view body(random_text.data() + open + open_tag.size(),
+                                  close - open - open_tag.size());
+      for (const XmlRow& row : ParseXmlRows(body, "Combine")) {
+        const uint32_t star = ToU32(row.Get("star"));
+        const uint32_t cost = ToU32(row.Get("cost"));
+        if (star == 0 || star > 7) continue;
+        RandomCombineCostProto proto;
+        proto.category = section.category;
+        proto.star = static_cast<uint8_t>(star);
+        proto.cost = cost;
+        const uint16_t key = static_cast<uint16_t>(
+            (static_cast<uint16_t>(proto.category) << 8) | proto.star);
+        random_combine_cost_index_[key] = cost;
+        random_combine_costs_.push_back(proto);
+      }
+    }
+
+    // `item/megaGer` is the server-side "can mega" whitelist; `description/mega`
+    // carries the base -> result pairs. Only pairs whose result is a real
+    // spirit row are kept.
+    std::unordered_set<uint16_t> mega_whitelist;
+    for (const XmlRow& row : ParseXmlRows(ReadFile(decoded_dir + "/xml/item/megaGer"),
+                                          "Ger")) {
+      const uint16_t id = static_cast<uint16_t>(ToU32(row.Get("gertypeid")));
+      if (id != 0 && ToU32(row.Get("iscanmega")) != 0) mega_whitelist.insert(id);
+    }
+    for (const XmlRow& row : ParseXmlRows(ReadFile(decoded_dir + "/xml/description/mega"),
+                                          "mega")) {
+      CombineMegaProto proto;
+      proto.ger_id = static_cast<uint16_t>(ToU32(row.Get("gerID")));
+      proto.mega_ger_id = static_cast<uint16_t>(ToU32(row.Get("megaGerID")));
+      proto.rank = static_cast<uint8_t>(ToU32(row.Get("rank")));
+      if (proto.ger_id == 0 || proto.mega_ger_id == 0) continue;
+      if (!mega_whitelist.empty() && mega_whitelist.count(proto.mega_ger_id) == 0) continue;
+      if (FindAnyGer(proto.mega_ger_id) == nullptr) continue;
+      combine_megas_.push_back(proto);
+    }
+    std::sort(combine_megas_.begin(), combine_megas_.end(),
+              [](const CombineMegaProto& a, const CombineMegaProto& b) {
+                return a.mega_ger_id < b.mega_ger_id;
+              });
+    for (const CombineMegaProto& proto : combine_megas_) {
+      mega_by_base_[proto.ger_id] = &proto;
+      mega_by_result_[proto.mega_ger_id] = &proto;
+    }
+
+    for (const XmlRow& row : ParseXmlRows(ReadFile(decoded_dir + "/xml/mirror"),
+                                          "actiontime")) {
+      MirrorRangeProto proto;
+      proto.star = static_cast<uint8_t>(ToU32(row.Get("star")));
+      proto.min_tid = static_cast<uint16_t>(ToU32(row.Get("minTID")));
+      proto.max_tid = static_cast<uint16_t>(ToU32(row.Get("maxTID")));
+      if (proto.star == 0 || proto.min_tid == 0 || proto.max_tid < proto.min_tid) continue;
+      mirror_ranges_.push_back(proto);
+    }
+
+    const TsvTable zcompose =
+        ParseTsv(ReadFile(decoded_dir + "/xml/zequip_trainer_compose"));
+    for (const std::vector<std::string>& row : zcompose.rows) {
+      if (row.size() < 5 || row[0].empty() ||
+          !std::all_of(row[0].begin(), row[0].end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        continue;
+      }
+      TrainerZEquipComposeProto proto;
+      proto.aim_id = static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      proto.need_id = static_cast<uint32_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+      proto.need_num = static_cast<uint32_t>(std::strtoul(row[2].c_str(), nullptr, 10));
+      proto.coin_id = static_cast<uint32_t>(std::strtoul(row[3].c_str(), nullptr, 10));
+      proto.coin_num = static_cast<uint32_t>(std::strtoul(row[4].c_str(), nullptr, 10));
+      if (proto.aim_id == 0 || proto.need_id == 0 || proto.need_num == 0) continue;
+      trainer_z_compose_index_[static_cast<uint16_t>(proto.aim_id)] = proto;
+      if (trainer_z_compose_by_need_.find(static_cast<uint16_t>(proto.need_id)) ==
+          trainer_z_compose_by_need_.end()) {
+        trainer_z_compose_by_need_[static_cast<uint16_t>(proto.need_id)] = proto;
+      }
+    }
+
+    const TsvTable alpha =
+        ParseTsv(ReadFile(decoded_dir + "/xml/alpha_ger_equip/alphager_compose"));
+    for (const std::vector<std::string>& row : alpha.rows) {
+      if (row.size() < 8 || row[0].empty() ||
+          !std::all_of(row[0].begin(), row[0].end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        continue;
+      }
+      AlphaGerComposeProto proto;
+      proto.id = static_cast<uint16_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      proto.ger1 = static_cast<uint16_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+      proto.item1_id = static_cast<uint16_t>(std::strtoul(row[2].c_str(), nullptr, 10));
+      proto.item1_num = static_cast<uint32_t>(std::strtoul(row[3].c_str(), nullptr, 10));
+      proto.ger2 = static_cast<uint16_t>(std::strtoul(row[4].c_str(), nullptr, 10));
+      proto.item2_id = static_cast<uint16_t>(std::strtoul(row[5].c_str(), nullptr, 10));
+      proto.item2_num = static_cast<uint32_t>(std::strtoul(row[6].c_str(), nullptr, 10));
+      proto.target = static_cast<uint16_t>(std::strtoul(row[7].c_str(), nullptr, 10));
+      if (proto.id == 0 || proto.ger1 == 0 || proto.ger2 == 0 || proto.target == 0) continue;
+      alpha_ger_composes_.push_back(proto);
+    }
+
+    const std::string config = ReadFile(decoded_dir + "/xml/commonconfig");
+    auto config_u32 = [&config](const char* key) -> uint32_t {
+      const size_t at = config.find(key);
+      if (at == std::string::npos) return 0;
+      const size_t equals = config.find('=', at + std::strlen(key));
+      if (equals == std::string::npos) return 0;
+      return static_cast<uint32_t>(std::strtoul(config.c_str() + equals + 1, nullptr, 10));
+    };
+    compose_target_type_id_ = static_cast<uint16_t>(config_u32("compose_target_typeid"));
+    compose_use_item_id_ = config_u32("compose_use_item_typeid");
+    compose_use_item_num_ = config_u32("compose_use_item_num");
+    compose_ger_need_levels_ = {
+        0, static_cast<uint16_t>(config_u32("compose_ger_need_level1")),
+        static_cast<uint16_t>(config_u32("compose_ger_need_level2")),
+        static_cast<uint16_t>(config_u32("compose_ger_need_level3"))};
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -1420,6 +1652,12 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               decompose_book_.size(), decompose_grade_thresholds_.size(),
               EquipDecomposeExp(1, 7), EquipDecomposeExp(2, 7),
               EquipDecomposeExp(3, 5), EquipDecomposeExp(4, 5));
+  std::printf("[catalog] compose: %zu recipes, %zu random costs, %zu megas, "
+              "%zu mirror ranges, %zu alpha recipes, %zu supergeneral rows "
+              "(target=%u item=%u x%u)\n",
+              combine_recipes_.size(), random_combine_costs_.size(), combine_megas_.size(),
+              mirror_ranges_.size(), alpha_ger_composes_.size(), super_gers_.size(),
+              compose_target_type_id_, compose_use_item_id_, compose_use_item_num_);
   std::printf("[catalog] %zu 龙穴 islands (nature 1..20), %zu 龙穴 boxes, %zu 飞机 mines\n",
               dragon_islands_.size(), dragon_boxes_.size(), karos_mines_.size());
   std::printf("[catalog] %zu 飞机 skills, %zu 飞机 templates\n",

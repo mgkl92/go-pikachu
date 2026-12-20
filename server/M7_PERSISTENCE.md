@@ -52,7 +52,7 @@
 | `role`.**union_coin/resolve_coin/honor/fly_stone/practiceland_point** (v48) | 五个商店专用货币字段，默认 0；`role_info` 字段 43/45/46/54/58 回填 | `cs_shop_buy` / `cs_shop_refresh` / `cs_shop_family_lilmit_buy` 扣费后 `SaveRole`；成功后分别 pre-push `0x2778/0x27D8/0x27CB/0x27B4/0x27C0` | 阶段 58 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58，225 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60，232 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -309,3 +309,17 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   `0x2999` 消耗最后药剂并替换奖励（再发返回 5）；`0x2997` 扣 30 钻石（4970）替换
   奖励且 DB 一致；SIGKILL 重启后钱包/背包/库保持、pending ID 与 by_money 返回 2，
   `user_version=48`；完整运行 **229** 条断言末行 `ALL CHECKS PASSED`。
+
+- **无 schema 变更（M30 合成炉 103，2026-12-20）**：`cs_combine_do 0x3391`、
+  `cs_combine_info 0x3397`、`cs_combine_mega_info 0x3399`、`cs_combine_do_mega 0x339C`、
+  `cs_combine_decompose_birds 0x339E`、`cs_combine_evolution 0x33A0`、
+  `cs_ger_mirror_info 0x28EF`、`cs_ger_mirror_convert 0x28F1`、`cs_ger_mirror_commit 0x28F3`
+  全部复用现有 `Role`（钱包/背包/精灵）与 `SaveRole`；合成镜像 pending 同分解炉只存
+  进程内 `World::pending_mirrors_`（重启失效），故 schema 仍 v48。
+  `Repository::SaveGers` 的 UPDATE 补写可变 `type_id`（mega / mirror commit 原地改
+  type_id，SIGKILL 后必须保持）。`persistence_check.py` phase 60（3 条断言）：SQL 注入
+  金币 60M/钻石 5000、7030×3/16401×3/22056×100、4×47150（等级 1/100/200/300）及
+  5020、7090；验证 kind9 → 38060、birds 38060 → 22058、kind7 → 16501、mega 5020→7190、
+  mirror convert/commit 扣 2000 钻石后 SQL 行与钱包；SIGKILL 重启后钱包/背包/精灵保持，
+  mirror pending 失效（info 归零、commit 返回 3），`user_version=48`；完整运行 **232**
+  条断言末行 `ALL CHECKS PASSED`。

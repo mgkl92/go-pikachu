@@ -11947,3 +11947,59 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 - B7 规则：115 分解炉原 UI（arm64）验收待补；设备服 12381 与
   `build/libgame_fix28.so` 未触碰。下一步按 P0 顺序：**103 合成炉**（8 条）→
   **404 膜拜钻石兽** → **110 联系GM** → **804/716/713 home 剩余 7** → **114 成就**。
+
+## 2026-12-20 ★ 103 合成炉（PM_ComposeInterface / PM_ComposeMgr，schema 仍 v48）
+
+### 结论
+
+- 九条命令全部由 STUB 改为真实 handler（均 +1，`--self-test` 9 条映射断言）：
+  `cs_combine_do 0x3391→0x3392`、`cs_combine_info 0x3397→0x3398`、
+  `cs_combine_mega_info 0x3399→0x339A`、`cs_combine_do_mega 0x339C→0x339D`、
+  `cs_combine_decompose_birds 0x339E→0x339F`、`cs_combine_evolution 0x33A0→0x33A1`、
+  `cs_ger_mirror_info 0x28EF→0x28F0`、`cs_ger_mirror_convert 0x28F1→0x28F2`、
+  `cs_ger_mirror_commit 0x28F3→0x28F4`。
+- `cs_combine_do` 请求 `{u8 kind, u16 param2, u8 param3, u16 count, count×u64}`，
+  应答 `u8 code`（0 成功；1 BadRequest/2 NoCoin/3 NoDiamond/4 BadTarget/5 NoGer/
+  6 Unsupported/7 ItemShort），结果走带外推送 `0x3393`（`u16 count` + 行
+  `{u16 typeID,u16 level,u8 star}` + `u16 0`）与 `0x3394`（`u16 count` + 行
+  `{u16 itemID,u32 number,u16 0,u8 star}` + `u16 0`）。
+- kind：1 模板配方（`xml/item/combine` 115 行，type1 精灵/type2 物品）；2/3 命中配方
+  表走配方否则随机；4 批量随机 5 个一组；5 升星石三件同族 10M/50M；6 训练师 Z 装备
+  `param2=aim_id`（`zequip_trainer_compose` 96 行）；7 阵型装备升级 `uids[0]` 反查
+  配方；8 超精灵合成（`alphager_compose` 8 行）；9 远古涅槃（4×47150 按
+  `compose_ger_need_levels={0,100,200,300}` 门槛 + 100×22056 → 38060）。
+- 镜像：成本 500/1000/2000 钻石（星 5/6/7），`PendingMirror` 仅进程内；`0x28F3`
+  choice 1 提交扣钻替换 type/star，choice 2 放弃，无 pending 且非 2 返回 3。
+- 随机类别物品池改为与客户端 `ItemManager`/`NSGameHelper` 一致：1 精灵（排除 2..9
+  经验卡）；2 全装备类型除 61/62 与 108..111；3 类型 47..55；4 61|62；5 101..104；
+  6 112..114；7 108..111。
+- `xml/supergeneral` 单独 `super_gers_` 表，`FindAnyGer` 兼容普通+超精灵；
+  `Repository::SaveGers` UPDATE 补写 `type_id`（mega/mirror 原地改 type_id 必须落库）。
+- 无 schema 变更（仍 v48）：钱包/背包/精灵复用 `SaveRole`，镜像 pending 不落库。
+
+### 实现
+
+- `include/pkq/catalog.hpp` / `src/catalog.cpp`：`TrainerZEquipComposeProto`、
+  `CombineRecipeProto`、`CombineMegaProto`、`RandomCombineCostProto`、`MirrorRangeProto`、
+  `AlphaGerComposeProto` 与加载；`ItemInRandomCategory` / `RandomCombineItemCandidates`
+  / `RandomCombineGerCandidates`；commonconfig 合成键（`compose_target_typeid=38060`、
+  `compose_use_item_typeid=22056`、`compose_use_item_num=100`、
+  `compose_ger_need_level1..3=100/200/300`）。启动日志 `compose: 115 recipes, 39 random
+  costs, 20 megas, 3 mirror ranges, 8 alpha recipes, 44 supergeneral rows`。
+- `include/pkq/world.hpp` / `src/world.cpp`：命令/失败码/pending 结构；`CombinePlan`
+  规划器（先全量校验再原子扣费/扣物/改精灵，批量随机禁止本批自喂）；`OnCombineDo`
+  九种 kind、`OnCombineInfo`、`OnCombineMegaInfo`、`OnCombineDoMega`、
+  `OnCombineDecomposeBirds`、`OnCombineEvolution`、`OnGerMirrorInfo/Convert/Commit`；
+  `PushCombineGers/PushCombineEquips`；`SaveGers` UPDATE 加 `type_id`。
+- 断言：`tools/vertical_slice.py` 新增 18 条（fresh role `account+"c103"`）覆盖
+  info/mega info、失败路径不改状态、kind 1..9 成功与拒绝、mega 5020→7190、birds
+  47150/38060、mirror info/convert/commit/abandon/异常；总计 **368 PASS ×2**。
+  `tools/persistence_check.py` `SCHEMA_VERSION=48` 不变，phase 60（3 条）验证
+  kind9/birds/kind7/mega/mirror 落库与 SIGKILL 重启后保持、pending 失效；总计
+  **232 PASS**。build / `--self-test` / ctest 1/1 全绿。
+
+### 待办
+
+- B7：103 合成炉 arm64 原 UI 验收待补；设备服 12381 与 `build/libgame_fix28.so`
+  未触碰。下一步按 P0：**404 膜拜钻石兽**（0x343e/0x3443）→ **110 联系GM**
+  （0x2796/0x2794）→ **804/716/713 home 剩余 7** → **114 成就**。

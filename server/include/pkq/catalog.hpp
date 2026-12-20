@@ -297,6 +297,67 @@ struct DecomposeBookProto {
   uint32_t reward_count = 0;
 };
 
+// `xml/item/combine` row (PM_ComposeTemplate::init @0x0131fd84): `type` 1
+// names a spirit target and 2 an item target; `materials` are the first four
+// comma-separated ids of the `material` attribute.
+struct CombineRecipeProto {
+  uint16_t id = 0;
+  uint16_t type = 0;
+  uint16_t target = 0;
+  uint32_t coin = 0;
+  std::vector<uint16_t> materials;
+};
+
+// `description/mega` row: base spirit `ger_id` mega-evolves into `mega_ger_id`
+// at `rank` (always 5 in this build). The 20 rows cover the 5/6/7-star base
+// spirits and their 7-star mega results.
+struct CombineMegaProto {
+  uint16_t ger_id = 0;
+  uint16_t mega_ger_id = 0;
+  uint8_t rank = 0;
+};
+
+// `xml/item/RandomCombine` cost cell: category (1 Monster, 2 Item, 3
+// TrainerEquip, 4 accelerateEquip, 5 exclusiveEquip, 6 TrainerNewEquip,
+// 7 NewEquip) and input star -> 金币 cost of a 5-material random combine.
+struct RandomCombineCostProto {
+  uint8_t category = 0;
+  uint8_t star = 0;
+  uint32_t cost = 0;
+};
+
+// `xml/mirror` row: a star-5/6/7 spirit can be mirror-converted to a random
+// spirit of the same star whose type id lies in [min_tid, max_tid].
+struct MirrorRangeProto {
+  uint8_t star = 0;
+  uint16_t min_tid = 0;
+  uint16_t max_tid = 0;
+};
+
+// `xml/zequip_trainer_compose` row (PM_LayerTrainerZEquipLevelUp): aim_id is
+// the resulting item (a Z-equipment tier), need_id1 x need_num1 is the
+// material item, need_id2 (20007) x need_num2 is the 金币 cost.
+struct TrainerZEquipComposeProto {
+  uint32_t aim_id = 0;
+  uint32_t need_id = 0;
+  uint32_t need_num = 0;
+  uint32_t coin_id = 0;
+  uint32_t coin_num = 0;
+};
+
+// `xml/alpha_ger_equip/alphager_compose` row (PM_LayerAlphaGerCompose): two
+// spirits plus their materials compose into `target` (a supergeneral spirit).
+struct AlphaGerComposeProto {
+  uint16_t id = 0;
+  uint16_t ger1 = 0;
+  uint16_t item1_id = 0;
+  uint32_t item1_num = 0;
+  uint16_t ger2 = 0;
+  uint16_t item2_id = 0;
+  uint32_t item2_num = 0;
+  uint16_t target = 0;
+};
+
 // The six task lists `sc_task_get_info` (0x4E88) carries, in wire order. The
 // values are `xml/task`'s own `type` column, which is the same enum
 // PM_TaskSystemInterface::getTaskCountByType @0x1bfa954 and
@@ -709,6 +770,92 @@ class Catalog {
   [[nodiscard]] const std::vector<uint32_t>& decompose_grade_thresholds() const {
     return decompose_grade_thresholds_;
   }
+  // 合成炉 (103) tables: xml/item/combine recipes, xml/item/RandomCombine,
+  // xml/mirror, xml/item/megaGer + description/mega, and
+  // xml/alpha_ger_equip/alphager_compose. See M30_COMBINE.md.
+  [[nodiscard]] const std::vector<CombineRecipeProto>& combine_recipes() const {
+    return combine_recipes_;
+  }
+  [[nodiscard]] const CombineRecipeProto* FindCombineRecipe(uint16_t id) const {
+    const auto it = combine_recipe_index_.find(id);
+    return it == combine_recipe_index_.end() ? nullptr : &combine_recipes_[it->second];
+  }
+  [[nodiscard]] const std::vector<RandomCombineCostProto>& random_combine_costs() const {
+    return random_combine_costs_;
+  }
+  [[nodiscard]] uint32_t RandomCombineCost(uint8_t category, uint8_t star) const {
+    const auto it = random_combine_cost_index_.find(
+        static_cast<uint16_t>((static_cast<uint16_t>(category) << 8) | star));
+    return it == random_combine_cost_index_.end() ? 0 : it->second;
+  }
+  [[nodiscard]] const std::vector<CombineMegaProto>& combine_megas() const {
+    return combine_megas_;
+  }
+  [[nodiscard]] const CombineMegaProto* FindMegaByBase(uint16_t ger_id) const {
+    const auto it = mega_by_base_.find(ger_id);
+    return it == mega_by_base_.end() ? nullptr : it->second;
+  }
+  [[nodiscard]] const CombineMegaProto* FindMegaByResult(uint16_t mega_ger_id) const {
+    const auto it = mega_by_result_.find(mega_ger_id);
+    return it == mega_by_result_.end() ? nullptr : it->second;
+  }
+  [[nodiscard]] const MirrorRangeProto* FindMirrorRange(uint8_t star) const {
+    for (const MirrorRangeProto& row : mirror_ranges_) {
+      if (row.star == star) return &row;
+    }
+    return nullptr;
+  }
+  [[nodiscard]] const std::vector<MirrorRangeProto>& mirror_ranges() const {
+    return mirror_ranges_;
+  }
+  [[nodiscard]] const std::vector<AlphaGerComposeProto>& alpha_ger_composes() const {
+    return alpha_ger_composes_;
+  }
+  [[nodiscard]] const TrainerZEquipComposeProto* FindTrainerZCompose(
+      uint16_t aim_id) const {
+    const auto it = trainer_z_compose_index_.find(aim_id);
+    return it == trainer_z_compose_index_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const TrainerZEquipComposeProto* FindTrainerZComposeByNeed(
+      uint16_t need_id) const {
+    const auto it = trainer_z_compose_by_need_.find(need_id);
+    return it == trainer_z_compose_by_need_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const AlphaGerComposeProto* FindAlphaGerCompose(uint16_t ger1,
+                                                               uint16_t ger2) const {
+    for (const AlphaGerComposeProto& row : alpha_ger_composes_) {
+      if ((row.ger1 == ger1 && row.ger2 == ger2) ||
+          (row.ger1 == ger2 && row.ger2 == ger1)) {
+        return &row;
+      }
+    }
+    return nullptr;
+  }
+  // Target star / item category pools used by random combine: the item types
+  // of each `RandomCombine` category, and every catalog item of a star in that
+  // category (table order). Category 1 (Monster) is handled against spirits.
+  [[nodiscard]] bool ItemInRandomCategory(uint16_t type, uint8_t category) const;
+  [[nodiscard]] std::vector<uint32_t> RandomCombineItemCandidates(uint8_t category,
+                                                                  uint8_t star) const;
+  [[nodiscard]] std::vector<uint16_t> RandomCombineGerCandidates(uint8_t star) const;
+  // `xml/supergeneral` row lookup: compose targets 38010../47150 live only in
+  // the supergeneral sheet, not in xml/general.
+  [[nodiscard]] const GerProto* FindSuperGer(uint32_t type_id) const {
+    const auto it = super_gers_.find(type_id);
+    return it == super_gers_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const GerProto* FindAnyGer(uint32_t type_id) const {
+    if (const GerProto* proto = FindGer(type_id)) return proto;
+    return FindSuperGer(type_id);
+  }
+  // `xml/commonconfig` compose keys: 暗金.七夕苍鸾 (47150) + 100x 凤凰精血石
+  // (22056) -> 神宠.浴火凤凰 (38060), with the four level gates 0/100/200/300.
+  [[nodiscard]] uint16_t compose_target_type_id() const { return compose_target_type_id_; }
+  [[nodiscard]] uint32_t compose_use_item_id() const { return compose_use_item_id_; }
+  [[nodiscard]] uint32_t compose_use_item_num() const { return compose_use_item_num_; }
+  [[nodiscard]] const std::array<uint16_t, 4>& compose_ger_need_levels() const {
+    return compose_ger_need_levels_;
+  }
   [[nodiscard]] const std::vector<uint32_t>& ItemsOfType(uint16_t type) const {
     static const std::vector<uint32_t> kEmpty;
     const auto it = items_by_type_.find(type);
@@ -991,6 +1138,22 @@ class Catalog {
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
   std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
   std::vector<uint32_t> decompose_grade_thresholds_;
+  std::unordered_map<uint32_t, GerProto> super_gers_;
+  std::vector<CombineRecipeProto> combine_recipes_;
+  std::unordered_map<uint16_t, size_t> combine_recipe_index_;
+  std::vector<RandomCombineCostProto> random_combine_costs_;
+  std::unordered_map<uint16_t, uint32_t> random_combine_cost_index_;
+  std::vector<CombineMegaProto> combine_megas_;
+  std::unordered_map<uint16_t, const CombineMegaProto*> mega_by_base_;
+  std::unordered_map<uint16_t, const CombineMegaProto*> mega_by_result_;
+  std::vector<MirrorRangeProto> mirror_ranges_;
+  std::vector<AlphaGerComposeProto> alpha_ger_composes_;
+  std::unordered_map<uint16_t, TrainerZEquipComposeProto> trainer_z_compose_index_;
+  std::unordered_map<uint16_t, TrainerZEquipComposeProto> trainer_z_compose_by_need_;
+  uint16_t compose_target_type_id_ = 0;
+  uint32_t compose_use_item_id_ = 0;
+  uint32_t compose_use_item_num_ = 0;
+  std::array<uint16_t, 4> compose_ger_need_levels_{};
   std::unordered_map<uint8_t, DailySignProto> daily_signs_;
   std::vector<RewardEntry> daily_sign_seven_;
   std::unordered_map<uint8_t, DailySignMonthProto> daily_sign_months_;
