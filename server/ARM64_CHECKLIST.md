@@ -4,10 +4,10 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **311 ×2** /
-> `persistence_check` **210**；schema **v43**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **332 ×2** /
+> `persistence_check` **223**；schema **v47**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
-> 验收完成，A 区 16 项全勾，B 区仅余 B7 规则项。
+> 验收完成，A 区 16 项全勾；B 区剩 B7 规则项与 113 旧签到原 UI 待验。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -628,6 +628,13 @@
   `protocol.yaml` 0x2EFE 参数改 `unsigned char`；`PM_TicketInterface`/802 有正常
   create 链但本轮未跑 arm64（`M27_GACHA.md` §8）。断言：`vertical_slice`
   **331 ×2**、`persistence_check` **220**（phase 56）。
+- [ ] **M15 旧签到 113（`PM_DailyRewardDataManager`）**（2026-12-20 协议级 + 持久化断言，
+  **arm64 原 UI 待验**）：`cs_sign_reward_info 0x50DD→0x50DE`、`cs_sign_reward
+  0x50E0→0x50E1`（type1 顺序签一天一次、type2 累计档位 5/10/15/20/25/30），新表
+  `legacy_sign` / `legacy_sign_sum` v46→v47，`ResponseCommandFor` 2 条 + `--self-test`
+  2 条（`M15_LEGACY_SIGN.md`）；待真机从原 113 入口点开 `PM_DailyRewardMainLayer` 确认
+  月签/累计箱绘制、0x50E1 弹窗与刷新；断言：`vertical_slice` **332 ×2**、
+  `persistence_check` **223**（phase 57）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

@@ -453,6 +453,16 @@ struct Role {
   uint32_t dsign_lottery_day = 0;
   uint16_t dsign_pool_left = 0;
   bool dsign_lottery_dirty = false;
+  // 旧签到 (113, PM_DailyRewardDataManager, schema v47): the month list is
+  // signed strictly in day order 1..N, one sign per calendar day. `legacy_sign_days`
+  // is N (sumSignCount), `legacy_sign_last_day` is the local YYYYMMDD of the last
+  // sign (isGetSignReward) and `legacy_sign_sums` are the cumulative thresholds
+  // (5/10/15/20/25/30) already claimed for `legacy_sign_month` (YYYYMM).
+  uint32_t legacy_sign_month = 0;
+  uint32_t legacy_sign_days = 0;
+  uint32_t legacy_sign_last_day = 0;
+  std::unordered_set<uint8_t> legacy_sign_sums;
+  bool legacy_sign_dirty = false;
   // Months (`YYYYMM`, local) whose monthly box was already claimed, 1 byte each.
   std::unordered_map<uint32_t, uint8_t> daily_sign_months;
   bool daily_sign_months_dirty = false;

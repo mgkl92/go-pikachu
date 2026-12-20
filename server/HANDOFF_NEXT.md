@@ -10,7 +10,32 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**M27 切片 8 传奇扭蛋 / 点券商城（schema v46）已实现并通过协议级 + 持久化断言**：
+**最新（2026-12-20）**：**旧签到 113（`PM_DailyRewardDataManager`，schema v47）已实现并通过协议级 + 持久化断言**：
+- 命令：`cs_sign_reward_info 0x50DD -> 0x50DE`（空体；`u8 status`，1 时两段
+  `u16 count + count×{u8 signCount, u16 n, n×p_rewardValue, u8 isGet}`（月签列表/累计
+  箱列表），再 `u8 sumSignCount + u8 isGetSignReward`）；`cs_sign_reward 0x50E0
+  {u8 type, u8 signCount} -> 0x50E1`（成功 `u8 1 + u8 type + u8 signCount + u16 n +
+  n×p_rewardValue`，拒绝 3 字节 `2,type,signCount`）；`ResponseCommandFor` 2 条 +
+  `--self-test` 2 条。
+- 模型：月签按 `xml/sign` 严格顺序签（`signCount == legacy_sign_days + 1`，
+  `last_day` 记本地 YYYYMMDD，一天一次）；累计档位 `[5,10,15,20,25]`（当月≥30 天
+  再加 30），`signCount <= signed_days` 且未领才可领；新表
+  `legacy_sign(role_id,month,signed_days,last_day)` 与 `legacy_sign_sum(role_id,
+  month,threshold)` v46→v47，旧角色空；与 818 新签到表/状态互不影响（规格
+  `M15_LEGACY_SIGN.md`）。
+- 可达性：`PM_DailyInterface` 113 / 0x71 → `createFunctionDialog` →
+  `PM_DailyRewardMainLayer` 有 create 链；本轮**未跑 arm64 原 UI 验收**，按协议级 +
+  持久化断言覆盖，不做 Frida 伪造。
+- 断言：`vertical_slice` **332 ×2**（旧签到新增 1 个 step）、`persistence_check`
+  **223 PASS**（`SCHEMA_VERSION=47`，phase 57；v38→v47 迁移测试额外 DROP 并断言
+  两新表重建为空）；`--self-test` 与 ctest 1/1。
+- 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
+  role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
+  `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
+下一步：**Track 3 — 109 商店补齐**（`TK_ShopManager` 剩余 STUB）→ 其余 P0 见
+`NEXT_STEP.md` 最新节；113 原 UI 待 arm64 真机验收。
+
+**上一轮（2026-12-20）**：**M27 切片 8 传奇扭蛋 / 点券商城（schema v46）已实现并通过协议级 + 持久化断言**：
 - 命令：`cs_box_ticket_info 0x2F00 -> 0x2F01`（`u16 280, u16 2800`）、
   `cs_box_ticket_shop 0x2EFE {u8 mode} -> 0x2EFF`（`u8 status`；1 时
   `u16 count + count×{u8 7, u32 type_id<<16|1}`，mode 1 单抽 / 2 十连，其余或余额
@@ -30,9 +55,8 @@
 - 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
   role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
   `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
-下一步：**Track 1 — 113 旧签到/登陆礼包**（`PM_DailyRewardDataManager`：
-`cs_sign_reward_info 0x50DD` / `cs_sign_reward 0x50E0`）→ **Track 3 — 109 商店补齐**
-（TK_ShopManager 剩余 7 STUB）→ 其余 P0 见 `NEXT_STEP.md` 最新节。
+下一步：**Track 3 — 109 商店补齐**（TK_ShopManager 剩余 7 STUB）→ 其余 P0 见
+`NEXT_STEP.md` 最新节。
 
 **上一轮（2026-12-20）**：**M15 新签到切片 4（老虎机 / 抽奖池 / 筹码兑换，schema v45）已实现并通过协议级 + 持久化断言**：
 - 命令：`cs_dSign_draw 0x4212 -> 0x4213`（每日 1 次奖池抽，`u8 status` + 成功
@@ -954,7 +978,14 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**M27 切片 8 传奇扭蛋 / 点券商城已完成协议级 + 持久化断言
+**最新（2026-12-20）**：**旧签到 113（`PM_DailyRewardDataManager`，schema v47）
+已完成协议级 + 持久化断言**：`0x50DD/0x50DE` 月签+累计两列表、`0x50E0/0x50E1`
+type1 顺序签 / type2 累计档位 5/10/15/20/25(/30)；新表 `legacy_sign`/`legacy_sign_sum`
+v46→v47；`--self-test` 2 条；`vertical_slice` **332 ×2** / `persistence_check`
+**223**（phase 57）。本轮未跑 arm64 原 UI（`M15_LEGACY_SIGN.md`），下一步先做
+**Track 3 — 109 商店补齐**。
+
+**上一轮（2026-12-20）**：**M27 切片 8 传奇扭蛋 / 点券商城已完成协议级 + 持久化断言
 （schema v46）**：`0x2F00/0x2F01` 价格 280/2800、`0x2EFE/0x2EFF` 单抽/十连扣点券
 1/2 分发 `xml/item/showGer` 33 只精灵、pre-push `0x27B3` 余额与 `0x28EA` 新精灵；
 新列 `role.ticket` v45→v46；`--self-test` 2 条；`vertical_slice` **331 ×2** /

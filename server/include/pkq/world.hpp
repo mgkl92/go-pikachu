@@ -366,6 +366,15 @@ inline constexpr uint16_t kCmdDSignConvertChip = 0x4216;
 inline constexpr uint16_t kDSignPoolDailyDraws = 1;
 inline constexpr uint16_t kDSignPoolDrawsPerLevel = 3;
 
+// 旧签到 (113, PM_DailyRewardDataManager, M15 sibling): cs_sign_reward_info
+// 0x50dd -> sc_sign_reward_info 0x50de carries both the month list (days of the
+// current local month, signed in order 1..N) and the cumulative box list
+// (thresholds 5/10/15/20/25/30 capped at the month's length); cs_sign_reward
+// 0x50e0 {u8 type, u8 signCount} -> 0x50e1 claims either the next day (type 1)
+// or one cumulative threshold (type 2).
+inline constexpr uint16_t kCmdSignRewardInfo = 0x50DD;
+inline constexpr uint16_t kCmdSignReward = 0x50E0;
+
 // 任务 (M16_TASK.md). Two commands, both owned by PM_TaskSystemInterface:
 //   cs_task_get_info (0x4E87, empty body; @0x1bf99a4 writes
 //     WriteUINT8(0) + WriteUINT16(0x4E87) + WriteEnd) -> 0x4E88
@@ -2319,6 +2328,9 @@ class World {
   // Chip exchange (0x4216 -> 0x4217): request {u8 type, u32 amount}; type 1
   // spends diamonds for chips at dtoc, type 2 sells chips for diamonds at ctod.
   void OnDSignConvertChip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 旧签到 (PM_DailyRewardDataManager): 0x50dd info and 0x50e0 sign.
+  void OnSignRewardInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnSignReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 任务: 0x4E87 answers the six lists (main/daily/achievement/union/wor/
   // positive) with each xml/task row's status and progress; 0x4E89 pays one
   // claimable task through GrantRewards and answers the same

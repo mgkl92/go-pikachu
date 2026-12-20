@@ -110,15 +110,20 @@ What the check owns:
      view/refresh preview, the counters (17/21/11) land in role_daily, and the
      offer, bag and generator rows survive a SIGKILL with the schema intact
      (v44 at the time, now asserted against SCHEMA_VERSION).
-  29. 新签到 slice 4 (phase 55, schema v46): cs_dSign_draw (0x4212) pays one
+  29. 新签到 slice 4 (phase 55, schema v47): cs_dSign_draw (0x4212) pays one
      xml/sign_lottery row and advances the pool, cs_dSign_laohuji (0x4214) and
      cs_dSign_convert_chip (0x4216) move the chip wallet; the dsign_lottery row
      (chips/pool_lv/pool_draws/draw_day/pool_left), the granted item stack and
      the wallet survive a SIGKILL.
-  30. 传奇扭蛋 (phase 56, schema v46): cs_box_ticket_info (0x2f00) advertises
+  30. 传奇扭蛋 (phase 56, schema v47): cs_box_ticket_info (0x2f00) advertises
      280/2800 点券; a seeded role.ticket wallet pays a 1-draw and a 10-draw
      cs_box_ticket_shop (0x2efe), both pays push 0x27b3 + 0x28ea, the drawn
      spirit ids land in `ger`, and the wallet/rows survive a SIGKILL.
+  31. 旧签到 (phase 57, schema v47): cs_sign_reward_info (0x50dd) returns the
+     current month's day list and 5/10/15/20/25/30 cumulative boxes;
+     cs_sign_reward (0x50e0) type 1 signs day 1 once, type 2 claims threshold 5
+     after the stored signed-day count is seeded to 5, and the legacy_sign /
+     legacy_sign_sum rows survive a SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -161,6 +166,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             sign_lottery, sign_lottery_wire_row,
                             sign_day_price, sign_day_rewards, sign_month_items,
                             sign_seven_rewards,
+                            legacy_sign_info, legacy_sign,
                             CMD_FRIEND_GET_LIST, CMD_FRIEND_SEND_ENERGY,
                             CMD_FRIEND_GIVE_ENERGY, read_friend_row, login_summary,
                             FRIEND_SEND_OK, FRIEND_GIVE_OK, FRIEND_ENERGY_PER_CLAIM,
@@ -273,7 +279,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 46
+SCHEMA_VERSION = 47
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -5401,7 +5407,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M27 legacy box view/refresh/get/free_get agree on offers and write "
-            "role_daily keys 17/21/11 (schema v46)",
+            "role_daily keys 17/21/11 (schema v47)",
             legacy_view0_status == 1 and legacy_view0
             and legacy_refresh_status == 1 and legacy_view1_status == 1
             and legacy_view1 == legacy_refresh
@@ -5447,7 +5453,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M27 legacy box offer counter, bag and gers survive a SIGKILL "
-            "(schema v46)",
+            "(schema v47)",
             legacy_view2_kept_status == 1 and legacy_view2_kept == legacy_view2
             and legacy_free_kept == 2
             and bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)
@@ -5455,7 +5461,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 46,
+            and version_legacy == SCHEMA_VERSION == 47,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5464,7 +5470,7 @@ def main() -> int:
             f"{bag_after_free.get(legacy_free_preview[0][1], 0) if legacy_free_preview else 0} "
             f"gers={gers_kept_legacy}/{gers_after_legacy} version={version_legacy}")
 
-        # phase 55: 新签到 slice 4 (schema v46). 0x4212 pool draw pays one
+        # phase 55: 新签到 slice 4 (schema v47). 0x4212 pool draw pays one
         # xml/sign_lottery row and spends today's single draw, 0x4214 slot
         # machine and 0x4216 chip exchange move the chip wallet; the
         # dsign_lottery row, bag and wallet survive a SIGKILL.
@@ -5509,7 +5515,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M15 slice 4 0x4212 pays one xml/sign_lottery row and writes "
-            "dsign_lottery after the daily pool draw (schema v46)",
+            "dsign_lottery after the daily pool draw (schema v47)",
             lottery_info0["left_draw"] == 1 and lottery_info0["pool_lv"] == 1
             and lottery_info0["pool_lv_up_left"] == 3
             and lottery_info0["chips"] == 0
@@ -5594,7 +5600,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M15 slice 4 dsign_lottery, chips and wallet survive a SIGKILL "
-            "(schema v46)",
+            "(schema v47)",
             lottery_info_kept["left_draw"] == 0
             and lottery_info_kept["pool_lv"] == 1
             and lottery_info_kept["pool_lv_up_left"] == 2
@@ -5604,7 +5610,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 46,
+            and lottery_version == SCHEMA_VERSION == 47,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5666,7 +5672,7 @@ def main() -> int:
         want_types = [row[1] for row in one_rows + ten_rows]
         failures += not step(
             "M27 slice 8 0x2f00/0x2efe: 传奇扭蛋 charges 280/2800 点券, grants "
-            "spirits and pushes 0x27b3 (schema v46)",
+            "spirits and pushes 0x27b3 (schema v47)",
             ticket_seeded == TICKET_COST_ONE + TICKET_COST_TEN
             and ticket_snap_seeded["ticket"] == ticket_seeded
             and ticket_prices == (TICKET_COST_ONE, TICKET_COST_TEN)
@@ -5710,17 +5716,161 @@ def main() -> int:
         con.close()
         failures += not step(
             "M27 slice 8 ticket wallet, spirits and price frame survive a SIGKILL "
-            "(schema v46)",
+            "(schema v47)",
             ticket_snap_kept["ticket"] == 0
             and ticket_prices_kept == (TICKET_COST_ONE, TICKET_COST_TEN)
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 46,
+            and ticket_kept_version == SCHEMA_VERSION == 47,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
             f"stored={ticket_kept_ticket} version={ticket_kept_version}")
+
+        # phase 57: 旧签到 (113, PM_DailyRewardDataManager, schema v47).
+        # A fresh role signs day 1 through cs_sign_reward (0x50e0 type 1); the
+        # cumulative box needs five signed days, so the stored counter is seeded
+        # to 5 between two runs before cs_sign_reward type 2 claims threshold 5.
+        client = login(args.port, account)
+        legacy_info0 = legacy_sign_info(client)
+        legacy_snap0 = role_snapshot(client)
+        legacy_bag0 = dict(bag_items(client))
+        client.pushes.clear()
+        legacy_day1 = legacy_sign(client, 1, 1)
+        legacy_snap1 = role_snapshot(client)
+        legacy_bag1 = dict(bag_items(client))
+        legacy_info1 = legacy_sign_info(client)
+        legacy_repeat = legacy_sign(client, 1, 1)
+        legacy_sum_early = legacy_sign(client, 2, 5)
+        today = int(time.strftime("%Y%m%d"))
+        month_key = int(time.strftime("%Y%m"))
+        con = sqlite3.connect(args.db)
+        legacy_row1 = con.execute(
+            "SELECT month,signed_days,last_day FROM legacy_sign WHERE role_id = ?",
+            (role_id,)).fetchone()
+        legacy_sum_rows1 = con.execute(
+            "SELECT COUNT(*) FROM legacy_sign_sum WHERE role_id = ?",
+            (role_id,)).fetchone()[0]
+        con.close()
+        month_days = len(legacy_info0.get("month", []))
+        legacy_day1_ok = (legacy_day1["status"] == 1
+                          and legacy_day1["type"] == 1
+                          and legacy_day1["sign"] == 1
+                          and [(k, v) for k, v, _ in legacy_day1["rewards"]]
+                          == sign_day_rewards(1)
+                          and legacy_day1["consumed"])
+        legacy_coin_delta = sum(value for kind, value, _ in legacy_day1["rewards"]
+                                if kind == 1)
+        failures += not step(
+            "旧签到 0x50dd/0x50e0 day 1 pays xml/sign day 1, writes legacy_sign "
+            "and refuses a repeat or an unearned cumulative box (schema v47)",
+            legacy_info0["status"] == 1
+            and 28 <= month_days <= 31
+            and [row["sign"] for row in legacy_info0["month"]]
+            == list(range(1, month_days + 1))
+            and [row["sign"] for row in legacy_info0["sums"]]
+            == list(range(5, month_days + 1, 5))
+            and legacy_info0["signed"] == 0 and legacy_info0["today"] == 0
+            and legacy_day1_ok
+            and legacy_snap1["coin"] == legacy_snap0["coin"] + legacy_coin_delta
+            and legacy_info1["signed"] == 1 and legacy_info1["today"] == 1
+            and legacy_info1["month"][0]["is_get"] == 1
+            and legacy_repeat["status"] == 2 and legacy_repeat["type"] == 1
+            and legacy_repeat["sign"] == 1
+            and legacy_sum_early["status"] == 2
+            and legacy_sum_early["type"] == 2
+            and legacy_sum_early["sign"] == 5
+            and legacy_row1 == (month_key, 1, today)
+            and legacy_sum_rows1 == 0,
+            f"days={month_days} info0=({legacy_info0.get('status')},"
+            f"{legacy_info0.get('signed')},{legacy_info0.get('today')}) "
+            f"day1={legacy_day1}/{legacy_day1_ok} repeat={legacy_repeat} "
+            f"sum_early={legacy_sum_early} row1={legacy_row1} "
+            f"want={(month_key, 1, today)} sum_rows={legacy_sum_rows1} "
+            f"coin={legacy_snap0['coin']}->{legacy_snap1['coin']} "
+            f"d={legacy_coin_delta}")
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE legacy_sign SET signed_days = 5 WHERE role_id = ?",
+                    (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        legacy_info2 = legacy_sign_info(client)
+        legacy_snap2 = role_snapshot(client)
+        client.pushes.clear()
+        legacy_sum5 = legacy_sign(client, 2, 5)
+        legacy_snap3 = role_snapshot(client)
+        legacy_info3 = legacy_sign_info(client)
+        legacy_sum5_again = legacy_sign(client, 2, 5)
+        con = sqlite3.connect(args.db)
+        legacy_row3 = con.execute(
+            "SELECT month,signed_days,last_day FROM legacy_sign WHERE role_id = ?",
+            (role_id,)).fetchone()
+        legacy_sums3 = [row[0] for row in con.execute(
+            "SELECT threshold FROM legacy_sign_sum WHERE role_id = ? ORDER BY threshold",
+            (role_id,)).fetchall()]
+        legacy_version3 = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "旧签到 0x50e0 type 2 claims cumulative box 5 after signed_days=5 "
+            "(schema v47)",
+            legacy_info2["signed"] == 5 and legacy_info2["today"] == 1
+            and all(row["is_get"] == 1 for row in legacy_info2["month"][:5])
+            and all(row["is_get"] == 0 for row in legacy_info2["month"][5:])
+            and all(row["is_get"] == 0 for row in legacy_info2["sums"])
+            and legacy_sum5["status"] == 1 and legacy_sum5["type"] == 2
+            and legacy_sum5["sign"] == 5
+            and [(k, v) for k, v, _ in legacy_sum5["rewards"]]
+            == sign_day_rewards(5)
+            and legacy_snap3["badge"] == legacy_snap2["badge"] + sum(
+                value for kind, value, _ in legacy_sum5["rewards"] if kind == 3)
+            and legacy_info3["signed"] == 5 and legacy_info3["today"] == 1
+            and legacy_info3["sums"][0]["is_get"] == 1
+            and legacy_sum5_again["status"] == 2
+            and legacy_sum5_again["type"] == 2
+            and legacy_sum5_again["sign"] == 5
+            and legacy_row3 == (month_key, 5, today)
+            and legacy_sums3 == [5]
+            and legacy_version3 == SCHEMA_VERSION == 47,
+            f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
+            f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
+            f"sums={legacy_sums3} version={legacy_version3} "
+            f"badge={legacy_snap2['badge']}->{legacy_snap3['badge']} "
+            f"info3=({legacy_info3.get('signed')},{legacy_info3.get('today')},"
+            f"{[row['is_get'] for row in legacy_info3.get('sums', [])]})")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        legacy_info_kept = legacy_sign_info(client)
+        legacy_snap_kept = role_snapshot(client)
+        client.close()
+        con = sqlite3.connect(args.db)
+        legacy_row_kept = con.execute(
+            "SELECT month,signed_days,last_day FROM legacy_sign WHERE role_id = ?",
+            (role_id,)).fetchone()
+        legacy_sums_kept = [row[0] for row in con.execute(
+            "SELECT threshold FROM legacy_sign_sum WHERE role_id = ? ORDER BY threshold",
+            (role_id,)).fetchall()]
+        legacy_version_kept = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "旧签到 signed day, cumulative box claim and badge survive a SIGKILL "
+            "(schema v47)",
+            legacy_info_kept["signed"] == 5 and legacy_info_kept["today"] == 1
+            and legacy_info_kept["month"][0]["is_get"] == 1
+            and legacy_info_kept["sums"][0]["is_get"] == 1
+            and legacy_row_kept == (month_key, 5, today)
+            and legacy_sums_kept == [5]
+            and legacy_snap_kept["badge"] == legacy_snap3["badge"]
+            and legacy_snap_kept["coin"] == legacy_snap3["coin"]
+            and legacy_version_kept == SCHEMA_VERSION == 47,
+            f"info=({legacy_info_kept.get('signed')},"
+            f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
+            f"sums={legacy_sums_kept} version={legacy_version_kept} "
+            f"badge={legacy_snap_kept['badge']}/{legacy_snap3['badge']}")
 
         server.stop()
         v38_path = args.db + ".v38"
@@ -5736,6 +5886,8 @@ def main() -> int:
         dst.execute("DROP TABLE plane_skill_cd")
         dst.execute("DROP TABLE maintask_claim")
         dst.execute("DROP TABLE dsign_lottery")
+        dst.execute("DROP TABLE legacy_sign")
+        dst.execute("DROP TABLE legacy_sign_sum")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("ALTER TABLE role DROP COLUMN ticket")
@@ -5769,14 +5921,18 @@ def main() -> int:
             "SELECT COUNT(*) FROM maintask_claim").fetchone()[0]
         lottery_rows38 = con.execute(
             "SELECT COUNT(*) FROM dsign_lottery").fetchone()[0]
+        legacy_sign_rows38 = con.execute(
+            "SELECT COUNT(*) FROM legacy_sign").fetchone()[0]
+        legacy_sum_rows38 = con.execute(
+            "SELECT COUNT(*) FROM legacy_sign_sum").fetchone()[0]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v46, creates "
+            "a v38 database migrates to v47, creates "
             "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim/"
-            "dsign_lottery and adds karos plane_level/special_display_type + "
-            "role ticket",
+            "dsign_lottery/legacy_sign/legacy_sign_sum and adds karos "
+            "plane_level/special_display_type + role ticket",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
             and "plane_equip" in tables38
@@ -5785,6 +5941,10 @@ def main() -> int:
             and maintask_claim_rows38 == 0
             and "dsign_lottery" in tables38
             and lottery_rows38 == 0
+            and "legacy_sign" in tables38
+            and "legacy_sign_sum" in tables38
+            and legacy_sign_rows38 == 0
+            and legacy_sum_rows38 == 0
             and "plane_level" in karos_columns38
             and "special_display_type" in karos_columns38
             and all(level == 1 for level in karos_planes38)
@@ -5802,6 +5962,9 @@ def main() -> int:
             f"maintask_claim_rows={maintask_claim_rows38} "
             f"has_lottery={'dsign_lottery' in tables38} "
             f"lottery_rows={lottery_rows38} "
+            f"legacy_sign={'legacy_sign' in tables38}/"
+            f"{legacy_sign_rows38} legacy_sum={'legacy_sign_sum' in tables38}/"
+            f"{legacy_sum_rows38} "
             f"plane_col={'plane_level' in karos_columns38} "
             f"special_col={'special_display_type' in karos_columns38} "
             f"ticket_col={'ticket' in role_columns38} ticket={migrated_ticket} "

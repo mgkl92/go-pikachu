@@ -468,6 +468,52 @@ void WriteRewardValue(SerBuffer* out, const RewardEntry& entry) {
   }
 }
 
+// 旧签到 (113, PM_DailyRewardDataManager): the client builds its calendar from
+// the local month and expects one PM_SingleSignReward row per calendar day. The
+// month list is signed strictly in order 1..N (tableCellAtIndex only lets day
+// sumSignCount+1 be clicked while isGetSignReward is 0), and the cumulative box
+// thresholds are 5/10/15/20/25 plus 30 for a month with at least 30 days: the
+// client divides the progress bar by 25 when monthDays < 30 (sumSignCount << 2)
+// and by 30 otherwise.
+uint32_t DaysInLocalMonth(uint32_t year, uint32_t month) {
+  static constexpr uint8_t kDays[12] = {31, 28, 31, 30, 31, 30,
+                                        31, 31, 30, 31, 30, 31};
+  if (month < 1 || month > 12) return 30;
+  if (month == 2) {
+    const bool leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    return leap ? 29 : 28;
+  }
+  return kDays[month - 1];
+}
+
+std::vector<uint8_t> LegacySignThresholds(uint32_t month_days) {
+  std::vector<uint8_t> thresholds;
+  for (uint8_t threshold = 5; threshold <= 30; threshold = threshold + 5) {
+    if (threshold <= month_days) thresholds.push_back(threshold);
+  }
+  return thresholds;
+}
+
+void EnsureLegacySignMonth(Role* role, uint32_t month_key) {
+  if (role->legacy_sign_month == month_key) return;
+  role->legacy_sign_month = month_key;
+  role->legacy_sign_days = 0;
+  role->legacy_sign_last_day = 0;
+  role->legacy_sign_sums.clear();
+  role->legacy_sign_dirty = true;
+}
+
+void WriteLegacySignRow(SerBuffer* out, uint8_t sign_count,
+                        const DailySignProto* proto, bool is_get) {
+  out->WriteU8(sign_count);
+  const size_t reward_count = proto == nullptr ? 0 : proto->rewards.size();
+  out->WriteU16(static_cast<uint16_t>(reward_count));
+  if (proto != nullptr) {
+    for (const RewardEntry& entry : proto->rewards) WriteRewardValue(out, entry);
+  }
+  out->WriteU8(is_get ? 1 : 0);
+}
+
 // The preview the special-dungeon UI shows: `coin`/`exprole`/`expgeneral` and
 // the two drop items. Gold and reputation have no column in chapter_special.
 void WriteSpecialRewardInfo(SerBuffer* out, const SpecialDungeonProto& dungeon) {
@@ -1721,6 +1767,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDSignDraw: OnDSignDraw(session, in, out); break;
     case kCmdDSignLaohuji: OnDSignLaohuji(session, in, out); break;
     case kCmdDSignConvertChip: OnDSignConvertChip(session, in, out); break;
+    case kCmdSignRewardInfo: OnSignRewardInfo(session, in, out); break;
+    case kCmdSignReward: OnSignReward(session, in, out); break;
     case kCmdTaskGetInfo: OnTaskGetInfo(session, in, out); break;
     case kCmdTaskOperate: OnTaskOperate(session, in, out); break;
     case kCmdMaintaskInfo: OnMaintaskInfo(session, in, out); break;
@@ -7298,6 +7346,134 @@ void World::OnDSignConvertChip(SessionState* session, SerBuffer* in, SerBuffer* 
               static_cast<long long>(role->id), type, amount,
               static_cast<int32_t>(chip_delta), diamond_delta, role->dsign_chips,
               static_cast<long long>(role->diamond));
+}
+
+void World::OnSignRewardInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_sign_reward_info (0x50DD) has no body; 0x50DE is sc_sign_reward_info
+  // @0x133db64. The full shape is always written: status u8 (1 = valid), the
+  // month list, the cumulative list, sumSignCount u8 and isGetSignReward u8.
+  // A role-less socket gets status 2 so the parser stops before the lists.
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const LocalDate today = LocalNow(now);
+  const uint32_t month_days = DaysInLocalMonth(today.year, today.month);
+  EnsureLegacySignMonth(role, today.year * 100 + today.month);
+
+  out->WriteU8(kDSignOk);
+  out->WriteU16(static_cast<uint16_t>(month_days));
+  for (uint32_t day = 1; day <= month_days; ++day) {
+    const DailySignProto* proto = catalog_->FindDailySign(static_cast<uint8_t>(day));
+    WriteLegacySignRow(out, static_cast<uint8_t>(day), proto,
+                       role->legacy_sign_days >= day);
+  }
+  const std::vector<uint8_t> thresholds = LegacySignThresholds(month_days);
+  out->WriteU16(static_cast<uint16_t>(thresholds.size()));
+  for (uint8_t threshold : thresholds) {
+    const DailySignProto* proto = catalog_->FindDailySign(threshold);
+    WriteLegacySignRow(out, threshold, proto,
+                       role->legacy_sign_sums.count(threshold) != 0);
+  }
+  out->WriteU8(static_cast<uint8_t>(std::min<uint32_t>(role->legacy_sign_days, 0xFFu)));
+  out->WriteU8(role->legacy_sign_last_day == today.day ? 1 : 0);
+  std::printf("[world] sign reward info role=%lld month=%u day=%u signed=%u "
+              "sums=%zu totals=%u/%zu today=%u\n",
+              static_cast<long long>(role->id), today.year * 100 + today.month,
+              today.mday, role->legacy_sign_days, role->legacy_sign_sums.size(),
+              static_cast<unsigned>(thresholds.size()), role->legacy_sign_sums.size(),
+              role->legacy_sign_last_day == today.day ? 1 : 0);
+}
+
+void World::OnSignReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_sign_reward (0x50E0) is {u8 type, u8 signCount}: type 1 signs the next
+  // month-list day (signCount == sumSignCount + 1), type 2 claims one cumulative
+  // box (signCount is the threshold 5/10/15/20/25/30). 0x50E1 always starts with
+  // {u8 status, u8 type, u8 signCount}; a refusal is status 2 with no rewards.
+  uint8_t type = 0;
+  uint8_t sign_count = 0;
+  (void)in->ReadU8(&type);
+  (void)in->ReadU8(&sign_count);
+  auto refuse = [out, type, sign_count]() {
+    out->WriteU8(kDSignRefused);
+    out->WriteU8(type);
+    out->WriteU8(sign_count);
+  };
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    refuse();
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const LocalDate today = LocalNow(now);
+  const uint32_t month_key = today.year * 100 + today.month;
+  const uint32_t month_days = DaysInLocalMonth(today.year, today.month);
+  EnsureLegacySignMonth(role, month_key);
+
+  const DailySignProto* proto = catalog_->FindDailySign(sign_count);
+  if (proto == nullptr || proto->rewards.empty()) {
+    refuse();
+    std::printf("[world] sign reward role=%lld type=%u sign=%u unknown\n",
+                static_cast<long long>(role->id), type, sign_count);
+    return;
+  }
+  if (type == 1) {
+    if (role->legacy_sign_last_day == today.day) {
+      refuse();
+      std::printf("[world] sign reward role=%lld type=1 sign=%u already signed today\n",
+                  static_cast<long long>(role->id), sign_count);
+      return;
+    }
+    if (sign_count < 1 || sign_count > month_days ||
+        sign_count != role->legacy_sign_days + 1) {
+      refuse();
+      std::printf("[world] sign reward role=%lld type=1 sign=%u out of order next=%u\n",
+                  static_cast<long long>(role->id), sign_count,
+                  role->legacy_sign_days + 1);
+      return;
+    }
+    const uint8_t next_day = static_cast<uint8_t>(role->legacy_sign_days + 1);
+    role->legacy_sign_days = next_day;
+    role->legacy_sign_last_day = today.day;
+    role->legacy_sign_dirty = true;
+  } else if (type == 2) {
+    const std::vector<uint8_t> thresholds = LegacySignThresholds(month_days);
+    const bool valid_threshold =
+        std::find(thresholds.begin(), thresholds.end(), sign_count) != thresholds.end();
+    if (!valid_threshold || role->legacy_sign_sums.count(sign_count) != 0 ||
+        role->legacy_sign_days < sign_count) {
+      refuse();
+      std::printf("[world] sign reward role=%lld type=2 sign=%u refused signed=%u "
+                  "claimed=%zu\n",
+                  static_cast<long long>(role->id), sign_count, role->legacy_sign_days,
+                  role->legacy_sign_sums.count(sign_count));
+      return;
+    }
+    role->legacy_sign_sums.insert(sign_count);
+    role->legacy_sign_dirty = true;
+  } else {
+    refuse();
+    return;
+  }
+
+  const GrantedRewards granted = GrantRewards(role, proto->rewards);
+  PushItems(session, granted.items, granted.new_items);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kDSignOk);
+  out->WriteU8(type);
+  out->WriteU8(sign_count);
+  out->WriteU16(static_cast<uint16_t>(proto->rewards.size()));
+  for (const RewardEntry& entry : proto->rewards) WriteRewardValue(out, entry);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0) PushCurrency(session);
+  std::printf("[world] sign reward role=%lld type=%u sign=%u rewards=%zu coin=%u "
+              "diamond=%u badge=%u items=%zu signed=%u sums=%zu\n",
+              static_cast<long long>(role->id), type, sign_count, proto->rewards.size(),
+              granted.coin, granted.gold, granted.badge, granted.items.size(),
+              role->legacy_sign_days, role->legacy_sign_sums.size());
 }
 
 void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

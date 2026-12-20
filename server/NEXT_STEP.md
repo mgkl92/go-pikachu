@@ -11777,3 +11777,56 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 - `tools/persistence_check.py`：**220 PASS / ALL CHECKS PASSED**（`SCHEMA_VERSION=46`；
   phase 56 单抽/十连/余额/精灵顺序/SIGKILL、v36/v37/v38 旧库迁移补 `ticket` 列检查）；
 - 设备服 12381 未触碰，db/role1/libgame_fix28.so md5 保持终态。
+
+---
+
+## 2026-12-20 旧签到 113 / 登陆礼包（PM_DailyRewardDataManager，schema v47）
+
+**目标**：把 P0 第 1 项 113 旧签到（`0x50DD/0x50E0`）从 STUB 改成真实 handler，
+与 818 新签到分开建表，奖励共用 `xml/sign`。
+
+**反编译结论**：
+
+- `cs_sign_reward_info @0x133dAA4` 空体，由 `TK_SceneLoading::initDataOnFrame`
+  登录必发；`sc_sign_reward_info @0x133dB64` 读 `u8 status`，status=1 时读两段
+  `u16 count + count×PM_SingleSignReward`（行=`u8 signCount,u16 n,n×p_rewardValue,
+  u8 isGet`），最后 `u8 sumSignCount + u8 isGetSignReward`。
+- `cs_sign_reward @0x133d2C8` 为 `{u8 type, u8 signCount}`；`sc_sign_reward
+  @0x133d3B0` 先读 `u8 status, u8 type, u8 signCount`，status=1 时再读 `u16 n +
+  n×p_rewardValue`，并按 signCount 置 isGet 弹窗。
+- `PM_DailyRewardMainLayer::tableCellAtIndex @0x13455B0` 只允许
+  `signCount == sumSignCount+1` 且 `isGetSignReward==0` 的格发 type1；`onResetWnd
+  @0x134BBdc` 进度在当月<30 天按 `sumSignCount<<2`（分母25），≥30 天按
+  `sumSignCount*100/30`（分母30），故累计档位为 5/10/15/20/25，30 天月加 30；
+  `OnMenuClick1..11` 读 `sumSignArray[0..]`，未领且 `signCount <= sumSignCount`
+  才提交 type2。
+
+**实现**：
+
+- `Role` 新增 `legacy_sign_month/days/last_day/sums/dirty`；`EnsureLegacySignMonth`
+  在本地月变化时重置并标 dirty。
+- 新表 v46→v47：`legacy_sign(role_id, month, signed_days, last_day, PK(role_id,
+  month))`、`legacy_sign_sum(role_id, month, threshold, PK(role_id,month,threshold))`；
+  `LoadLegacySign`/`SaveLegacySign` 接入 `LoadRoleByAccount`/`LoadRoleById` 与
+  `SaveRole` 事务；`kSchemaVersion=47`。
+- `world.hpp` 加 `kCmdSignRewardInfo 0x50DD` / `kCmdSignReward 0x50E0`；
+  `ResponseCommandFor` 显式 2 条（0x50DD→0x50DE、0x50E0→0x50E1）+ `--self-test` 2 条。
+- `OnSignRewardInfo` 发 status=1、当月天数个月签行（1..N，isGet=day<=signed）、
+  累计档位行、`sumSignCount`、`isGetSignReward`；`OnSignReward` type1 要求
+  `last_day != today` 且 `signCount == signed_days+1` 且 ≤当月天数，type2 要求合法
+  档位/未领/`signed_days >= threshold`；发奖走 `GrantRewards`/`WriteRewardValue`，
+  `PushItems` + `SaveRole`，成功回 `1,type,signCount,u16 n,rows`，拒绝回 3 字节
+  `2,type,signCount`。
+
+**验证**：
+
+- `cmake --build build -j2`、`./build/pkq-server --self-test`（all passed）、
+  `ctest --test-dir build`（1/1）；
+- `tools/vertical_slice.py` 两个 fresh DB：**332 PASS ×2 / 0 FAIL**（旧签到新增
+  月签/累计列表形状、day1 发奖、重复/跳签/同日再签/未达档位/非法档位/非法 type 断言）；
+- `tools/persistence_check.py`：**223 PASS / ALL CHECKS PASSED**（`SCHEMA_VERSION=47`；
+  phase 57 断言 day1 写 `legacy_sign(202612,1,today)`、种 signed_days=5 后 type2
+  发徽章 200000 并写 `legacy_sign_sum(5)`、SIGKILL 保持；v38→v47 迁移额外 DROP
+  两新表后断言重建为空）；
+- 113 原 UI 待 arm64 真机验收（`M15_LEGACY_SIGN.md` §5）；设备服 12381 未触碰，
+  db/role1/libgame_fix28.so md5 保持终态。

@@ -132,6 +132,10 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 0x2eff both keep request+1; listed explicitly so the pair cannot drift.
     case 0x2F00: return 0x2F01;  // cs_box_ticket_info -> sc_box_ticket_info
     case 0x2EFE: return 0x2EFF;  // cs_box_ticket_shop -> sc_box_ticket_shop
+    // 旧签到 (PM_DailyRewardDataManager): info 0x50dd -> 0x50de and sign 0x50e0
+    // -> 0x50e1 both keep request+1; listed so the pair cannot drift.
+    case 0x50DD: return 0x50DE;  // cs_sign_reward_info -> sc_sign_reward_info
+    case 0x50E0: return 0x50E1;  // cs_sign_reward -> sc_sign_reward
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);

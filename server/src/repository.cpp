@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 46;
+constexpr int kSchemaVersion = 47;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -901,6 +901,29 @@ bool Repository::Migrate() {
     version = 46;
     if (!SetUserVersion(version)) return false;
   }
+  // v46 -> v47: 旧签到 (113, PM_DailyRewardDataManager, 0x50dd/0x50e0). One row
+  // per role per month holds the sequential signed-day count (sumSignCount) and
+  // the local YYYYMMDD of the last sign (isGetSignReward); legacy_sign_sum holds
+  // the claimed cumulative thresholds (5/10/15/20/25/30) for that month.
+  if (version < 47) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS legacy_sign("
+              "role_id INTEGER NOT NULL,"
+              "month INTEGER NOT NULL,"
+              "signed_days INTEGER NOT NULL DEFAULT 0,"
+              "last_day INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, month))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS legacy_sign_sum("
+              "role_id INTEGER NOT NULL,"
+              "month INTEGER NOT NULL,"
+              "threshold INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, month, threshold))")) {
+      return false;
+    }
+    version = 47;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1025,6 +1048,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadDojangDaily(&role);
   LoadDailySigns(&role);
   LoadDailySignProgress(&role);
+  LoadLegacySign(&role);
   LoadTaskClaims(&role);
   LoadDailyCounters(&role);
   return role;
@@ -1303,11 +1327,12 @@ bool Repository::SaveRole(Role& role) {
   const bool dojang_daily_ok = SaveDojangDaily(role);
   const bool daily_sign_ok = SaveDailySigns(role);
   const bool dsign_progress_ok = SaveDailySignProgress(role);
+  const bool legacy_sign_ok = SaveLegacySign(role);
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
-      !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
+      !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
       !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
       !homeland_machines_ok || !dragon_ok || !karos_ok) {
     Exec("ROLLBACK");
@@ -1326,6 +1351,7 @@ bool Repository::SaveRole(Role& role) {
   role.daily_sign_progress_dirty = false;
   role.daily_sign_months_dirty = false;
   role.dsign_lottery_dirty = false;
+  role.legacy_sign_dirty = false;
   role.task_claims_dirty = false;
   role.daily_counters_dirty = false;
   role.common_flags_dirty = false;
@@ -2307,6 +2333,67 @@ bool Repository::SaveDailySignProgress(const Role& role) {
     stmt.BindInt(6, role.dsign_pool_left);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save dsign lottery failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadLegacySign(Role* role) {
+  {
+    Statement stmt(db_,
+                   "SELECT month,signed_days,last_day FROM legacy_sign "
+                   "WHERE role_id=?1 ORDER BY month DESC LIMIT 1");
+    stmt.BindInt64(1, role->id);
+    if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      role->legacy_sign_month =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+      role->legacy_sign_days =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+      role->legacy_sign_last_day =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+    }
+  }
+  if (role->legacy_sign_month != 0) {
+    Statement stmt(db_,
+                   "SELECT threshold FROM legacy_sign_sum WHERE role_id=?1 AND month=?2");
+    stmt.BindInt64(1, role->id);
+    stmt.BindInt64(2, role->legacy_sign_month);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      role->legacy_sign_sums.insert(
+          static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 0)));
+    }
+  }
+  return true;
+}
+
+bool Repository::SaveLegacySign(const Role& role) {
+  if (!role.legacy_sign_dirty) return true;
+  if (role.legacy_sign_month == 0) return true;
+  {
+    Statement stmt(db_,
+                   "INSERT INTO legacy_sign(role_id,month,signed_days,last_day) "
+                   "VALUES(?1,?2,?3,?4) "
+                   "ON CONFLICT(role_id,month) DO UPDATE SET signed_days=?3,last_day=?4");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, role.legacy_sign_month);
+    stmt.BindInt64(3, role.legacy_sign_days);
+    stmt.BindInt64(4, role.legacy_sign_last_day);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save legacy sign failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (uint8_t threshold : role.legacy_sign_sums) {
+    Statement stmt(db_,
+                   "INSERT INTO legacy_sign_sum(role_id,month,threshold) "
+                   "VALUES(?1,?2,?3) ON CONFLICT(role_id,month,threshold) DO NOTHING");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, role.legacy_sign_month);
+    stmt.BindInt(3, threshold);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save legacy sign sum failed: %s\n",
+                   sqlite3_errmsg(db_));
       return false;
     }
   }

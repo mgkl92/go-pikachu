@@ -197,6 +197,9 @@ class Repository {
   // 新签到 slice 3: the 7-day counters + last feed day (dsign_progress) and the
   // claimed months (dsign_month), same transaction.
   bool SaveDailySignProgress(const Role& role);
+  // 旧签到 (schema v47): the month's signed-day count and the claimed cumulative
+  // thresholds, upserted inside SaveRole's transaction.
+  bool SaveLegacySign(const Role& role);
   // 任务 (schema v22): upserts the claimed rows of the `task` table, same
   // transaction. Only claims are stored; see TaskRecord in domain.hpp.
   bool SaveTaskClaims(const Role& role);
@@ -225,6 +228,7 @@ class Repository {
   bool LoadDojangDaily(Role* role);
   bool LoadDailySigns(Role* role);
   bool LoadDailySignProgress(Role* role);
+  bool LoadLegacySign(Role* role);
   bool LoadTaskClaims(Role* role);
   bool LoadDailyCounters(Role* role);
 

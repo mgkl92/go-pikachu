@@ -46,9 +46,10 @@
 | `maintask_claim` (v44) | role_id, task_id；PK (role_id, task_id) | 成长主线任务 0x4013 成功写 `Role::maintask_claims` + `maintask_claims_dirty`，`GrantRewards` 后 `SaveRole`；`LoadMaintaskClaims`/`SaveMaintaskClaims` 只存已领 id（当前行 = `xml/maintasks` 第一个未领行） | 阶段 53 |
 | `dsign_lottery` (v45) | role_id, chips, pool_lv, pool_draws, draw_day, pool_left | 新签到切片 4：0x4212 抽奖池 / 0x4214 老虎机 / 0x4216 筹码兑换成功后置 `Role::dsign_lottery_dirty` 并走 `SaveRole` 同事务 upsert；`LoadRoleByAccount` 读回；`dsign_pool_lv` 默认 1、每抽 3 次升级 | 阶段 55 |
 | `role`.**ticket** (v46) | 点券余额（u32，默认 0） | M27 传奇扭蛋 0x2EFE 扣 280/2800 后 `SaveRole`；`LoadRoleByAccount`/`LoadRoleById` 读回，`sc_role_info` 字段 53 与 `sc_role_update_ticket 0x27B3` 推送 | 阶段 56 |
+| `legacy_sign` / `legacy_sign_sum` (v47) | 旧签到每角色每月 `month, signed_days, last_day`；已领累计档位 `threshold`（PK role_id/month[/threshold]） | 113 旧签到 `cs_sign_reward 0x50E0` type1/type2 成功后 `SaveRole` 同事务 upsert；`LoadLegacySign` 读最新 month 行及该月 thresholds | 阶段 57 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56，220 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57，223 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -186,6 +187,18 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 
 ## 迁移记录（最近，2026-12-20）
 
+- **schema v47（旧签到 113 0x50DD/0x50E0，2026-12-20）**：新增
+  `legacy_sign(role_id, month, signed_days, last_day, PK(role_id, month))` 与
+  `legacy_sign_sum(role_id, month, threshold, PK(role_id, month, threshold))`
+  （v46→v47 幂等 `CREATE TABLE IF NOT EXISTS`）；`Role` 新增
+  `legacy_sign_month/days/last_day/sums/dirty`，`SaveRole` 内 `SaveLegacySign`
+  同事务 upsert，`LoadRoleByAccount`/`LoadRoleById` 走 `LoadLegacySign` 读最新
+  month。`persistence_check.py` `SCHEMA_VERSION=47`，phase 57 断言：新角色
+  0x50DD 月签行 28..31/累计档位 5..30、0x50E0(1,1) 发 day1 金币 50,000,000 并写
+  `legacy_sign(month,1,today)`、重复/未达 5 天拒绝；停服把 `signed_days` 置 5，
+  重启后 0x50E0(2,5) 发 day5 徽章 200,000 并写 `legacy_sign_sum(5)`，重复拒绝；
+  SIGKILL 后行/档位/货币保持；v38→v47 迁移测试先 DROP 两表再断言重建且 0 行；
+  完整运行 **223** 条断言末行 `ALL CHECKS PASSED`。
 - **schema v46（M27 传奇扭蛋 0x2EFE/0x2F00，2026-12-20）**：`role` 新增
   `ticket INTEGER NOT NULL DEFAULT 0`（v45→v46 幂等 `ALTER TABLE`；两条 SELECT
   追加 `ticket` 列，`SaveRole` 绑定 `?19`，id 变 `?20`）；`sc_role_info` 字段 53

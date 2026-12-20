@@ -8,8 +8,8 @@
 > 面板是主城悬浮页的 **818「新签到」**（`PM_NewDailyEntry`，图标
 > `new_btn_loginreward_new.png`），数据管理者 `PM_NewDailyRewardDataManager`，
 > 界面 `PM_NewDailyRewardMainLayer`（`ccbfiles/gui_reward_daily_new.ccbi`）。
-> 不是 113「登陆礼包」（那一套是 `PM_DailyRewardDataManager` 的
-> `0x50dd/0x50e0`，本文件最后一节说明为什么先不做）。
+> 不是 113「登陆礼包」（`PM_DailyRewardDataManager` 的 `0x50dd/0x50e0`），
+> 那一套已另开规格 `M15_LEGACY_SIGN.md` 并落地（schema v47）。
 
 ---
 
@@ -464,9 +464,8 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
    要做得先找别的版本的表对一下。
 
 旧的 **113「登陆礼包」**（`PM_DailyRewardDataManager`，0x50DD/0x50E0）是另一套
-月签到 + 累计签到，协议已解（`sc_sign_reward_info` 有 status、两张
-`PM_SingleSignReward` 列表；`sc_sign_reward` 多一个 type/day），但入口在悬浮页
-第二屏、且与新签到功能重叠，**本会话不实现**；要做得另开一篇规格。
+月签到 + 累计签到，已落到独立规格 `M15_LEGACY_SIGN.md`（schema v47：`legacy_sign` /
+`legacy_sign_sum`），与 818 新签到的表和状态互不影响。
 
 ---
 

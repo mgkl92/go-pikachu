@@ -475,6 +475,10 @@ CMD_DSIGN_FEED = 0x4210
 CMD_DSIGN_DRAW = 0x4212
 CMD_DSIGN_LAOHUJI = 0x4214
 CMD_DSIGN_CONVERT = 0x4216
+# 旧签到 (113, PM_DailyRewardDataManager): cs_sign_reward_info 0x50DD -> 0x50DE
+# (no body) and cs_sign_reward 0x50E0 {u8 type, u8 signCount} -> 0x50E1.
+CMD_SIGN_REWARD_INFO = 0x50DD
+CMD_SIGN_REWARD = 0x50E0
 # 任务 (M16): PM_TaskSystemInterface::cs_task_get_info @0x1bf99a4 (empty body)
 # and cs_task_operate @0x1bf9a6c ({u8 op, u32 taskId}).
 CMD_TASK_GET_INFO = 0x4E87
@@ -2500,6 +2504,44 @@ def dsign_convert(client: "Client", kind: int, amount: int) -> dict:
     out["reserved"] = r.u8()
     out["diamond_delta"] = r.u32()
     out["trailing"] = len(r.data) - r.pos
+    return out
+
+
+def legacy_sign_row(r: "Reader") -> dict:
+    return {"sign": r.u8(), "rewards": dsign_rewards(r, r.u16()), "is_get": r.u8()}
+
+
+def legacy_sign_info(client: "Client") -> dict:
+    """cs_sign_reward_info (0x50DD) -> 0x50DE.
+
+    sc_sign_reward_info @0x133db64 reads u8 status and, only for 1, two lists
+    of PM_SingleSignReward ({u8 signCount, u16 n, n x p_rewardValue, u8 isGet}),
+    then u8 sumSignCount and u8 isGetSignReward.
+    """
+    r = Reader(client.call(CMD_SIGN_REWARD_INFO).payload)
+    out = {"status": r.u8(), "month": [], "sums": [], "signed": 0, "today": 0}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    for _ in range(r.u16()):
+        out["month"].append(legacy_sign_row(r))
+    for _ in range(r.u16()):
+        out["sums"].append(legacy_sign_row(r))
+    out["signed"] = r.u8()
+    out["today"] = r.u8()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def legacy_sign(client: "Client", kind: int, sign_count: int) -> dict:
+    """cs_sign_reward (0x50E0) -> 0x50E1 {u8 status, u8 type, u8 signCount,
+    u16 n, n x p_rewardValue}; a refusal is the first three bytes only."""
+    r = Reader(client.call(CMD_SIGN_REWARD,
+                           struct.pack(">BB", kind, sign_count)).payload)
+    out = {"status": r.u8(), "type": r.u8(), "sign": r.u8(), "rewards": []}
+    if out["status"] == 1:
+        out["rewards"] = dsign_rewards(r, r.u16())
+    out["consumed"] = r.pos == len(r.data)
     return out
 
 
@@ -9470,6 +9512,85 @@ def run(port: int, account: str) -> bool:
         f"info={ticket_info} denied={ticket_denied} bad={ticket_bad_mode} "
         f"ticket={ticket_snap_before.get('ticket')}->"
         f"{ticket_snap_after.get('ticket')} pushes={[hex(p.cmd) for p in ticket_pushes]}")
+
+    # 旧签到 (113, PM_DailyRewardDataManager, schema v47). A fresh role can sign
+    # day 1 through cs_sign_reward(1, 1); the cumulative box success path needs
+    # five signed days and is covered by phase 57 of persistence_check.
+    legacy_info0 = legacy_sign_info(client)
+    legacy_snap_before = role_snapshot(client)
+    legacy_bag_before = dict(bag_items(client))
+    client.pushes.clear()
+    legacy_sign1 = legacy_sign(client, 1, 1)
+    legacy_snap_after = role_snapshot(client)
+    legacy_bag_after = dict(bag_items(client))
+    legacy_info1 = legacy_sign_info(client)
+    legacy_repeat = legacy_sign(client, 1, 1)
+    legacy_skip = legacy_sign(client, 1, 3)
+    legacy_next_same_day = legacy_sign(client, 1, 2)
+    legacy_sum_early = legacy_sign(client, 2, 5)
+    legacy_sum_bad = legacy_sign(client, 2, 7)
+    legacy_bad_type = legacy_sign(client, 3, 1)
+    legacy_snap_end = role_snapshot(client)
+    month_days = len(legacy_info0.get("month", []))
+    want_rows = [(kind, value) for kind, value, _ in legacy_sign1["rewards"]]
+    want_day1 = sign_day_rewards(1)
+    legacy_coin_delta = sum(value for kind, value, _ in legacy_sign1["rewards"]
+                            if kind == 1)
+    legacy_checks = [
+        ("info0_status", legacy_info0["status"] == 1
+         and legacy_info0.get("consumed", False)),
+        ("month_rows", 28 <= month_days <= 31
+         and [row["sign"] for row in legacy_info0["month"]]
+         == list(range(1, month_days + 1))
+         and all([(k, v) for k, v, _ in row["rewards"]] == sign_day_rewards(row["sign"])
+                 for row in legacy_info0["month"])
+         and all(row["is_get"] == 0 for row in legacy_info0["month"])),
+        ("sum_rows", [row["sign"] for row in legacy_info0["sums"]]
+         == list(range(5, month_days + 1, 5))
+         and all(row["is_get"] == 0 for row in legacy_info0["sums"])),
+        ("initial", legacy_info0["signed"] == 0 and legacy_info0["today"] == 0),
+        ("sign1", legacy_sign1["status"] == 1 and legacy_sign1["type"] == 1
+         and legacy_sign1["sign"] == 1 and want_rows == want_day1
+         and legacy_sign1["consumed"]),
+        ("sign1_wallet",
+         legacy_snap_after["coin"] == legacy_snap_before["coin"] + legacy_coin_delta
+         and all(legacy_bag_after.get(20007, 0) == legacy_bag_before.get(20007, 0)
+                 if kind != 6 else
+                 legacy_bag_after.get(item_id, 0)
+                 == legacy_bag_before.get(item_id, 0) + count
+                 for kind, item_id, count in legacy_sign1["rewards"])),
+        ("info1", legacy_info1["signed"] == 1 and legacy_info1["today"] == 1
+         and legacy_info1["month"][0]["is_get"] == 1
+         and all(row["is_get"] == 0 for row in legacy_info1["month"][1:])
+         and all(row["is_get"] == 0 for row in legacy_info1["sums"])),
+        ("repeat", legacy_repeat == {"status": 2, "type": 1, "sign": 1,
+                                     "rewards": [], "consumed": True}),
+        ("skip", legacy_skip == {"status": 2, "type": 1, "sign": 3,
+                                 "rewards": [], "consumed": True}),
+        ("same_day_next", legacy_next_same_day == {"status": 2, "type": 1, "sign": 2,
+                                                   "rewards": [], "consumed": True}),
+        ("sum_early", legacy_sum_early == {"status": 2, "type": 2, "sign": 5,
+                                           "rewards": [], "consumed": True}),
+        ("sum_bad", legacy_sum_bad == {"status": 2, "type": 2, "sign": 7,
+                                       "rewards": [], "consumed": True}),
+        ("bad_type", legacy_bad_type == {"status": 2, "type": 3, "sign": 1,
+                                         "rewards": [], "consumed": True}),
+        ("no_side_effect", legacy_snap_end == legacy_snap_after),
+    ]
+    failures += not step(
+        "旧签到 0x50DD/0x50E0: advertises the month + cumulative lists, pays "
+        "day 1 once, and refuses repeats, skips and unearned boxes",
+        all(ok for _, ok in legacy_checks),
+        f"failed={[name for name, ok in legacy_checks if not ok]} "
+        f"days={month_days} info0=({legacy_info0.get('status')},"
+        f"{legacy_info0.get('signed')},{legacy_info0.get('today')}) "
+        f"sign1=({legacy_sign1['status']},{legacy_sign1['type']},"
+        f"{legacy_sign1['sign']},{want_rows}) repeat={legacy_repeat} "
+        f"skip={legacy_skip} next={legacy_next_same_day} "
+        f"sum_early={legacy_sum_early} sum_bad={legacy_sum_bad} "
+        f"bad={legacy_bad_type} info1=({legacy_info1.get('signed')},"
+        f"{legacy_info1.get('today')}) "
+        f"coin={legacy_snap_before['coin']}->{legacy_snap_after['coin']}")
 
     helpers.close()
     client.close()

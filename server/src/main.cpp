@@ -594,6 +594,10 @@ int SelfTest() {
          "cs_box_ticket_info reply is 0x2F01");
   expect(pkq::ResponseCommandFor(0x2EFE) == 0x2EFF,
          "cs_box_ticket_shop reply is 0x2EFF");
+  expect(pkq::ResponseCommandFor(0x50DD) == 0x50DE,
+         "cs_sign_reward_info reply is 0x50DE");
+  expect(pkq::ResponseCommandFor(0x50E0) == 0x50E1,
+         "cs_sign_reward reply is 0x50E1");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);
