@@ -690,6 +690,22 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 传奇扭蛋 (function type 802, PM_TicketInterface). The manager's constructor
+  // reads xml/item/showGer twice: once for the banner spirit list (mega array,
+  // +0x38) and once for the effect map (showGerEffect). Only the spirit ids are
+  // needed server-side; de-duplicate because the file repeats some rows.
+  {
+    const std::string show_ger = ReadFile(decoded_dir + "/xml/item/showGer");
+    for (const XmlRow& row : ParseXmlRows(show_ger, "Ger")) {
+      const uint32_t type_id = ToU32(row.Get("gertypeid"));
+      if (type_id == 0) continue;
+      if (std::find(ticket_spirits_.begin(), ticket_spirits_.end(), type_id) ==
+          ticket_spirits_.end()) {
+        ticket_spirits_.push_back(type_id);
+      }
+    }
+  }
+
   // 任务 (xml/task, M16). PM_TaskConfigure::initTaskTemplete @0x1bf5db4 loads
   // the file into PM_TaskData rows; the client then pairs each row with the
   // server's PM_TaskServerData by id. Every `<task>` block owns `<condition>`
@@ -1306,6 +1322,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               "dtoc=%.2f)\n",
               daily_lottery_levels_.size(), daily_lottery_min_bet_,
               daily_lottery_max_bet_, daily_lottery_ctod_, daily_lottery_dtoc_);
+  std::printf("[catalog] %zu ticket-shop spirits (xml/item/showGer)\n",
+              ticket_spirits_.size());
   std::printf("[catalog] %zu tasks (%zu main, %zu daily, %zu achievement, %zu union, "
               "%zu wor, %zu positive)\n",
               tasks_.size(), TaskIdsOfType(1).size(), TaskIdsOfType(2).size(),

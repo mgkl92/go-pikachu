@@ -10,7 +10,31 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**M15 新签到切片 4（老虎机 / 抽奖池 / 筹码兑换，schema v45）已实现并通过协议级 + 持久化断言**：
+**最新（2026-12-20）**：**M27 切片 8 传奇扭蛋 / 点券商城（schema v46）已实现并通过协议级 + 持久化断言**：
+- 命令：`cs_box_ticket_info 0x2F00 -> 0x2F01`（`u16 280, u16 2800`）、
+  `cs_box_ticket_shop 0x2EFE {u8 mode} -> 0x2EFF`（`u8 status`；1 时
+  `u16 count + count×{u8 7, u32 type_id<<16|1}`，mode 1 单抽 / 2 十连，其余或余额
+  不足回 `u8 2`）；成功前 pre-push `sc_role_update_ticket 0x27B3 {u32 ticket}` +
+  `0x28EA` 新精灵；`ResponseCommandFor` 显式 2 条 + `--self-test` 2 条。
+- 模型：客户端无点券价目/奖励表，只有 `xml/item/showGer` 的 33 个去重精灵 id
+  （catalog 解析）；单抽 280 / 十连 2800 点券、均匀抽池为服务端自建模型；
+  `role.ticket` 新列 v45→v46（旧角色默认 0，`sc_role_info` 字段 53 回填）；
+  确定性 `mt19937_64` seed（role/day/ticket-before/mode），每次抽一只入 `ger`。
+  `protocol.yaml` 把 0x2EFE 请求参数改为 `unsigned char`（反编译 `WriteUINT8`）。
+- 可达性：`PM_TicketInterface` 绑定 802/0x322、`PM_LayerTicketMain`/`PM_NodeNewEgg`
+  有正常 create 链；本轮**未跑 arm64 原 UI 验收**，按协议级 + 持久化断言覆盖，不做
+  Frida 伪造（规格 `M27_GACHA.md` §8）。
+- 断言：`vertical_slice` **331 ×2**（M27 slice 8 新增 1 个 step）、
+  `persistence_check` **220 PASS**（`SCHEMA_VERSION=46`，phase 56；v36/v37/v38 迁移
+  补齐 `ticket` 列迁移断言）；`--self-test` 与 ctest 1/1。
+- 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
+  role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
+  `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
+下一步：**Track 1 — 113 旧签到/登陆礼包**（`PM_DailyRewardDataManager`：
+`cs_sign_reward_info 0x50DD` / `cs_sign_reward 0x50E0`）→ **Track 3 — 109 商店补齐**
+（TK_ShopManager 剩余 7 STUB）→ 其余 P0 见 `NEXT_STEP.md` 最新节。
+
+**上一轮（2026-12-20）**：**M15 新签到切片 4（老虎机 / 抽奖池 / 筹码兑换，schema v45）已实现并通过协议级 + 持久化断言**：
 - 命令：`cs_dSign_draw 0x4212 -> 0x4213`（每日 1 次奖池抽，`u8 status` + 成功
   `u8 rewardIndex + u16 poolLv + u16 1 + p_rewardValue + u16 leftDraw +
   u16 poolLvUpLeft`）、`cs_dSign_laohuji 0x4214 -> 0x4215`（`{u32 bet}`，
@@ -929,6 +953,12 @@ PreReadString          0x1129074
 ---
 
 ## 5. 下一步（带判据）
+
+**最新（2026-12-20）**：**M27 切片 8 传奇扭蛋 / 点券商城已完成协议级 + 持久化断言
+（schema v46）**：`0x2F00/0x2F01` 价格 280/2800、`0x2EFE/0x2EFF` 单抽/十连扣点券
+1/2 分发 `xml/item/showGer` 33 只精灵、pre-push `0x27B3` 余额与 `0x28EA` 新精灵；
+新列 `role.ticket` v45→v46；`--self-test` 2 条；`vertical_slice` **331 ×2** /
+`persistence_check` **220**（phase 56）。本轮未跑 arm64 原 UI（`M27_GACHA.md` §8）。
 
 **当前优先级：先推 ARM64 清单**。所有必须 arm64 确认的项目、口径、完成标准与
 会话估算统一维护在 `ARM64_CHECKLIST.md`：A 区 **16 项全部完成（2026-12-17/18）**，

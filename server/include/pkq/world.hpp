@@ -230,6 +230,28 @@ inline constexpr uint16_t kCmdBoxShopView = 0x2EF6;
 inline constexpr uint16_t kCmdBoxShopRefresh = 0x2EF8;
 inline constexpr uint16_t kCmdBoxShopGet = 0x2EFA;
 inline constexpr uint16_t kCmdBoxFreeGet = 0x2EFC;
+// 传奇扭蛋 (function type 802, PM_TicketInterface):
+//   cs_box_ticket_info 0x2F00 (empty) -> sc_box_ticket_info 0x2F01
+//     {u16 costOne, u16 costTen} (PM_TicketInterface::sc_box_ticket_info
+//     @0x1d08cac stores them at +0x30/+0x32; PM_LayerTicketMain prints X %d).
+//   cs_box_ticket_shop 0x2EFE {u8 mode} -> sc_box_ticket_shop 0x2EFF
+//     {u8 status, on 1: u16 count, count x {u8 type, u32 value}}.
+//     mode 1 = one pull, mode 2 = ten pulls; status 2 is the client's failure
+//     branch. type 7 is a spirit row (packed id << 16 | count), type 6 an item
+//     row, and types 1..5 the fixed currencies the parser maps to 20007/8/6/5/4.
+//   sc_role_update_ticket 0x27B3 = {u32 ticket} (TK_RoleData::sc_role_update_ticket
+//     @0x1f3b938 writes +0x19c), pushed before the shop reply so the panel's
+//     onResetWnd redraws the wallet immediately.
+// The shipped client has no ticket price/reward table (only the banner spirit
+// list xml/item/showGer), so the costs and draw pool are the server's own model
+// documented in M27_GACHA.md §8.
+inline constexpr uint16_t kCmdBoxTicketInfo = 0x2F00;
+inline constexpr uint16_t kCmdBoxTicketShop = 0x2EFE;
+inline constexpr uint16_t kScBoxTicketInfo = 0x2F01;
+inline constexpr uint16_t kScBoxTicketShop = 0x2EFF;
+inline constexpr uint16_t kScRoleUpdateTicket = 0x27B3;
+inline constexpr uint16_t kTicketCostOne = 280;
+inline constexpr uint16_t kTicketCostTen = 2800;
 // 概率公示 (PM_RateManager): cs_rate_info 0x5B69 -> sc_rate_info 0x5B6B
 // (u16 count + {u8 classId, string name}), cs_rate_class 0x5B6C -> 0x5B6F
 // ({u8 classId, u16 groupCount, group...}), cs_rate_search 0x5B70 -> 0x5B71
@@ -2266,6 +2288,9 @@ class World {
   void OnBoxShopRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBoxShopGet(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBoxFreeGet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 传奇扭蛋 (PM_TicketInterface): info costs + deterministic ticket draw.
+  void OnBoxTicketInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxTicketShop(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRateInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRateClass(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRateSearch(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2582,6 +2607,8 @@ class World {
   // pre_push=true sends the frames ahead of the reply, so a reply handler that
   // immediately redraws its panel (M27 gacha) renders the new numbers.
   void PushCurrency(SessionState* session, bool pre_push = false);
+  // Queues 0x27B3 sc_role_update_ticket with the role's 点券 wallet.
+  void PushTicket(SessionState* session, bool pre_push = false);
   // Queues 0x2782 (体力 + 下一点体力到达的绝对时间) so the top bar's energy
   // counter and its countdown follow a spent or bought refill immediately.
   void PushEnergy(SessionState* session, bool pre_push = false);

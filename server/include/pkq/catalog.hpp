@@ -616,6 +616,13 @@ class Catalog {
   [[nodiscard]] const std::vector<DailyLotteryLevelProto>& daily_lottery_levels() const {
     return daily_lottery_levels_;
   }
+  // `xml/item/showGer`: the legendary-egg banner spirits (PM_TicketInterface::
+  // initTemplelete @0x1d084c0 reads exactly these <Ger gertypeid .../> rows).
+  // Ordered by first appearance and de-duplicated, so the ticket shop draws
+  // only spirits the client can render.
+  [[nodiscard]] const std::vector<uint32_t>& ticket_spirits() const {
+    return ticket_spirits_;
+  }
   [[nodiscard]] const DailyLotteryLevelProto* FindDailyLotteryLevel(uint8_t type_id) const {
     const auto it = daily_lottery_level_index_.find(type_id);
     return it == daily_lottery_level_index_.end() ? nullptr
@@ -941,6 +948,7 @@ class Catalog {
   std::unordered_map<uint8_t, DailySignMonthProto> daily_sign_months_;
   std::vector<DailyLotteryLevelProto> daily_lottery_levels_;
   std::unordered_map<uint8_t, size_t> daily_lottery_level_index_;
+  std::vector<uint32_t> ticket_spirits_;
   uint32_t daily_lottery_min_bet_ = 0;
   uint32_t daily_lottery_max_bet_ = 1000;
   double daily_lottery_ctod_ = 9.0;

@@ -459,3 +459,66 @@ PushGersNew`）都在回包前以 pre-push 入队，保证回包触发面板重�
   sqlite 查 `role_daily` keys 17/21/11 = 2/1/1；SIGKILL 重启后 view2/背包/ger 保持、
   再次 free_get(2)=2、`PRAGMA user_version=44`。总 **213 PASS**。
 * 无 arm64 原 UI 验收：原因见 §7.2（原面板死代码不可达），不伪造。
+
+
+## 8. 传奇扭蛋 / 点券商城（function type 802 `PM_TicketInterface`，2026-12-20）
+
+### 8.1 命令与回包
+
+| 请求 | 请求体 | 回包 | 回包体 |
+|---|---|---|---|
+| `cs_box_ticket_info` 0x2F00 | 空 | `sc_box_ticket_info` 0x2F01 | `u16 costOne, u16 costTen`（280 / 2800） |
+| `cs_box_ticket_shop` 0x2EFE | `u8 mode` | `sc_box_ticket_shop` 0x2EFF | `u8 status`；status 1 时 `u16 count + count×{u8 type=7, u32 (type_id<<16 \| 1)}`，拒绝只回 `u8 2` |
+
+另推 `sc_role_update_ticket` 0x27B3 `{u32 ticket}`，在成功回包前 `pre_push`，让
+`TK_RoleData +0x19c` 与 `PM_LayerTicketMain::onResetWnd` 的点券余额即时刷新。
+`protocol.yaml` 原先按 `int` 记录 0x2EFE 的请求参数；反编译
+`PM_TicketInterface::cs_box_ticket_shop @0x1d08690` 实际用 `WriteUINT8`，故请求体按
+1 字节解析（yaml 同步为 `['unsigned char']`）。
+
+### 8.2 反编译依据与可达性
+
+* `cs_box_ticket_info` 发送为空体；`sc_box_ticket_info @0x1d08cac` 把两个 `u16`
+  存到 `+0x30/+0x32`，`PM_LayerTicketMain::onResetWnd` 用 “X %d” 打印。
+* `sc_box_ticket_shop @0x1d08760` 的行类型 1..5 是固定货币（20007/20008/6/5/4），
+  6 是背包道具，7 是精灵（打包 `type_id<<16 | count`）；本切片只发 type 7 且每抽 1 只。
+* `TH_RoleData/TK_RoleData::sc_role_update_ticket @0x1f3b938` 写 `+0x19c`；
+  `TK_RoleData/sc_role_update_ticket.c` 注册在 `TK_RoleData` 构造、两个析构里反注册。
+* `PM_TicketInterface::getFunctionType()` 返回 `0x322`；`xml/functions` 中 802
+  传奇扭蛋 1 级。`PM_NodeNewEgg` / `PM_LayerTicketMain` 有正常 create 链，客户端加载
+  时会发 `cs_box_ticket_info`。**本轮未跑 arm64 原 UI 验收**，只做协议级 + 持久化断言，
+  不伪造回包充作真机结论。
+
+### 8.3 服务端模型（schema v46）
+
+* shipped client 没有点券扭蛋的价格/奖励表，只有 banner 精灵清单
+  `xml/item/showGer`；catalog 解析其中 57 行 `<Ger>` 的去重 `gertypeid`（33 个：
+  7010..7360 中实际存在者，均在 `xml/general`），日志
+  `[catalog] 33 ticket-shop spirits (xml/item/showGer)`。
+* 价格与奖池是**服务端自建模型**：单抽 280 点券、十连 2800 点券；奖池对 33 个
+  `showGer` 精灵等概率均匀抽取，每抽生成一只 `Ger`（星级取 `xml/general` 的
+  `star`，缺失/0 时退 1）。点券余额为新列 `role.ticket`（v45→v46，旧角色默认 0），
+  登出/重启保持；不实现充值/退款，点券获取留给活动/运营。
+* 模式：`mode 1` 单抽、`mode 2` 十连（各回 1 / 10 行）；其它 mode 或余额不足/
+  奖池为空/无权角色一律只回 `u8 2`，不改库、不推送。
+* 抽卡确定性：`seed = role.id*0x9e3779b97f4a7c15 ^ (LocalDay<<32) ^
+  (before*0x9e3779b97f4a7c15) ^ mode`，用 `std::mt19937_64` 从池中均匀取；
+  扣除点券、追加精灵后 `SaveRole`，再 `pre_push` 0x27B3（剩余点券）与 0x28EA
+  （`sc_ger_new` 新精灵），最后回 status/count/rows。日志
+  `[world] box ticket shop role=... mode=... draws=... ticket=...->... first=...`。
+* `sc_role_info` 字段 53 改由 `WriteU32(role.ticket)` 回填（原先恒 0）。
+
+### 8.4 断言
+
+* `frame.hpp` `ResponseCommandFor` 显式补 `0x2F00→0x2F01`、`0x2EFE→0x2EFF`；
+  `main.cpp --self-test` 新增 2 条映射断言。
+* `tools/vertical_slice.py` M27 slice 8 步骤：核对 0x2F00 回 280/2800；余额 0 时
+  0x2EFE 拒绝为 `(2, [])`；非法 mode 同样回 `(2, [])` 且只回 1 字节；被拒后
+  快照不变、无 `0x27B3`/`0x28EA` 推送。总 **331 PASS**。
+* `tools/persistence_check.py` phase 56（schema v46）：DB 置点券 3080 → 0x2F00 回
+  280/2800 → 非法 mode 被拒 → 单抽回 `(1, [(7, 7070, 1)])`、点券 3080→2800 并收
+  0x27B3 推送 → 十连回 10 行（type 7、`type_id` 在 `showGer` 池内）、余额→0、
+  pre-push `0x28EA` → DB `role.ticket=0`、`ger` 增 11 且最近 11 只顺序与回包一致；
+  SIGKILL 重启后余额 0、价格仍 280/2800、空钱包再抽被拒且无推送；v36/v37/v38
+  旧库迁移路径补 `DROP COLUMN ticket` 并断言 v38→v46 重加该列默认 0。总
+  **220 PASS**，`SCHEMA_VERSION=46`。

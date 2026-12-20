@@ -1421,6 +1421,16 @@ void World::PushCurrency(SessionState* session, bool pre_push) {
   QueueStatePush(session->id, kScRoleUpdatePvpPoint, pvp_point.raw(), pre_push);
 }
 
+void World::PushTicket(SessionState* session, bool pre_push) {
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  // 0x27b3 -> TK_RoleData::sc_role_update_ticket @0x1f3b938: one u32 written to
+  // +0x19c, which PM_LayerTicketMain::onResetWnd prints as the 点券 balance.
+  SerBuffer ticket;
+  ticket.WriteU32(role->ticket);
+  QueueStatePush(session->id, kScRoleUpdateTicket, ticket.raw(), pre_push);
+}
+
 void World::PushEnergy(SessionState* session, bool pre_push) {
   Role* role = RoleOf(session);
   if (role == nullptr) return;
@@ -1697,6 +1707,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBoxShopRefresh: OnBoxShopRefresh(session, in, out); break;
     case kCmdBoxShopGet: OnBoxShopGet(session, in, out); break;
     case kCmdBoxFreeGet: OnBoxFreeGet(session, in, out); break;
+    case kCmdBoxTicketInfo: OnBoxTicketInfo(session, in, out); break;
+    case kCmdBoxTicketShop: OnBoxTicketShop(session, in, out); break;
     case kCmdRateInfo: OnRateInfo(session, in, out); break;
     case kCmdRateClass: OnRateClass(session, in, out); break;
     case kCmdRateSearch: OnRateSearch(session, in, out); break;
@@ -1971,7 +1983,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU32(0);                                      // 51 setHomelandPoint
   out->WriteU16(role.gers.empty() ? 0
                                   : static_cast<uint16_t>(role.gers.front().type_id));  // 52 setFirstGerID
-  out->WriteU32(0);                                      // 53 setTicket
+  out->WriteU32(role.ticket);                            // 53 setTicket
   out->WriteU32(0);                                      // 54 setFlyStone
   // 55 setRoleRank (+0x1a4) is the 转生 rank, NOT the arena position: the arena
   // panel's 当前排名 is the head of the 0x2A32 list and lives in
@@ -6521,6 +6533,81 @@ void World::OnBoxFreeGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
               "offer_counter=%u rows=%zu\n",
               static_cast<long long>(role->id), static_cast<unsigned>(free_id), layer,
               used + 1, counter, rewards.size());
+}
+
+void World::OnBoxTicketInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // sc_box_ticket_info @0x1d08cac: two u16 costs in this order.
+  out->WriteU16(kTicketCostOne);
+  out->WriteU16(kTicketCostTen);
+}
+
+void World::OnBoxTicketShop(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t mode = 0;
+  if (!in->ReadU8(&mode)) {
+    out->WriteU8(2);
+    return;
+  }
+  const uint32_t draws = mode == 1 ? 1u : (mode == 2 ? 10u : 0u);
+  if (draws == 0) {
+    out->WriteU8(2);
+    return;
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(2);
+    return;
+  }
+  const uint32_t cost = mode == 1 ? kTicketCostOne : kTicketCostTen;
+  if (role->ticket < cost) {
+    out->WriteU8(2);
+    return;
+  }
+  const std::vector<uint32_t>& pool = catalog_->ticket_spirits();
+  if (pool.empty()) {
+    out->WriteU8(2);
+    return;
+  }
+  const uint32_t before = role->ticket;
+  role->ticket -= cost;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const uint64_t seed =
+      (static_cast<uint64_t>(role->id) * 0x9e3779b97f4a7c15ULL) ^
+      (static_cast<uint64_t>(today) << 32) ^
+      (static_cast<uint64_t>(before) * 0x9e3779b97f4a7c15ULL) ^
+      static_cast<uint64_t>(mode);
+  std::mt19937_64 rng(seed);
+  std::vector<uint32_t> drawn;
+  drawn.reserve(draws);
+  std::vector<size_t> new_ger_indices;
+  for (uint32_t i = 0; i < draws; ++i) {
+    const uint32_t type_id =
+        pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(rng)];
+    drawn.push_back(type_id);
+    Ger ger;
+    ger.type_id = type_id;
+    const GerProto* proto = catalog_->FindGer(type_id);
+    ger.star = proto == nullptr || proto->star == 0 ? 1 : proto->star;
+    role->gers.push_back(ger);
+    new_ger_indices.push_back(role->gers.size() - 1);
+  }
+  repository_->SaveRole(*role);
+  PushTicket(session, /*pre_push=*/true);
+  PushGersNew(session, *role, new_ger_indices, /*pre_push=*/true);
+  out->WriteU8(1);
+  out->WriteU16(static_cast<uint16_t>(drawn.size()));
+  for (uint32_t type_id : drawn) {
+    // Type 7 is the spirit branch of sc_box_ticket_shop @0x1d08760; the packed
+    // u32 is type_id << 16 | count and each draw is one spirit.
+    out->WriteU8(7);
+    out->WriteU32((type_id << 16) | 1u);
+  }
+  std::printf("[world] box ticket shop role=%lld mode=%u draws=%u ticket=%u->%u "
+              "first=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(mode), draws,
+              before, role->ticket, drawn.front());
 }
 
 void World::OpenBoxItems(SessionState* session, SerBuffer* out,

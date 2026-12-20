@@ -403,6 +403,15 @@ CMD_BOX_SHOP_VIEW = 0x2EF6
 CMD_BOX_SHOP_REFRESH = 0x2EF8
 CMD_BOX_SHOP_GET = 0x2EFA
 CMD_BOX_FREE_GET = 0x2EFC
+# 传奇扭蛋 (PM_TicketInterface, M27 slice 8): info 0x2F00 -> 0x2F01 is
+# {u16 costOne, u16 costTen}; shop 0x2EFE {u8 mode} -> 0x2EFF is the same
+# {status, on 1: u16 count + count x {u8 type, u32 value}} shape as the other
+# gachas. Success pre-pushes sc_role_update_ticket 0x27B3 {u32 ticket}.
+CMD_BOX_TICKET_INFO = 0x2F00
+CMD_BOX_TICKET_SHOP = 0x2EFE
+SC_ROLE_UPDATE_TICKET = 0x27B3
+TICKET_COST_ONE = 280
+TICKET_COST_TEN = 2800
 # 概率公示 (PM_RateManager): 0x5B69 -> 0x5B6B (classes), 0x5B6C -> 0x5B6F
 # (groups + probability rows), 0x5B70 -> 0x5B71 (search; same group list shape
 # after echoing {u16 count, u32 ids[], string keyword}).
@@ -1289,6 +1298,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # and 0x277C sc_role_update_exp are pre-pushed
                                # right before the 0x27B6 reply.
                                SC_ROLE_UPDATE_LEVEL, SC_ROLE_UPDATE_EXP,
+                               # 传奇扭蛋: 0x27b3 sc_role_update_ticket is
+                               # pre-pushed before the 0x2eff shop reply.
+                               SC_ROLE_UPDATE_TICKET,
                                0x28EA, 0x3088, 0x4E8C,
                                # 成长主线任务: 0x4014 pushes the next row as
                                # 0x4012 behind the reply, and 0x4012 is also
@@ -1592,7 +1604,8 @@ def role_snapshot(client: "Client") -> dict:
     snap["pvp_point"] = r.u32()                       # 47 setPvpPoint (+0xa0 竞技场奖章)
     r.u16(); r.u16(); r.u32(); r.u32()                # 48..51
     snap["first_ger"] = r.u16()                       # 52 setFirstGerID
-    r.u32(); r.u32()                                  # 53, 54
+    snap["ticket"] = r.u32()                          # 53 setTicket (+0x19c)
+    r.u32()                                           # 54 setFlyStone
     # 55 setRoleRank is TK_RoleData+0x1a4, i.e. the 转生 rank -- NOT the arena
     # position (the panel's 当前排名 is the head of the 0x2A32 list). Filling this
     # with pvp_rank made the client believe the role had already transmigrated, so
@@ -1739,6 +1752,24 @@ def box_shop(client: "Client", box_id: int, mode: int) -> tuple[int, list[tuple[
     """cs_box_shop (0x2EE3) {u32 boxId, u8 mode} -> 0x2EE4 same pull shape."""
     return _read_box_pull(
         client.call(CMD_BOX_SHOP, struct.pack(">IB", box_id, mode)).payload)
+
+
+def box_ticket_info(client: "Client") -> tuple[int, int]:
+    """cs_box_ticket_info (0x2F00, empty) -> 0x2F01 {u16 costOne, u16 costTen}."""
+    r = Reader(client.call(CMD_BOX_TICKET_INFO).payload)
+    costs = (r.u16(), r.u16())
+    assert r.pos == len(r.data), f"box_ticket_info left {len(r.data) - r.pos} bytes"
+    return costs
+
+
+def box_ticket_shop(client: "Client", mode: int) -> tuple[int, list[tuple[int, int, int]]]:
+    """cs_box_ticket_shop (0x2EFE) {u8 mode} -> 0x2EFF pull shape.
+
+    The client's cs_box_ticket_shop @0x1d08690 writes mode with WriteUINT8 even
+    though protocol.yaml tags the argument ``int``.
+    """
+    return _read_box_pull(
+        client.call(CMD_BOX_TICKET_SHOP, bytes([mode])).payload)
 
 
 def _read_box_open(payload: bytes) -> tuple[int, list[tuple[int, int, int]], int]:
@@ -9414,6 +9445,31 @@ def run(port: int, account: str) -> bool:
         f"d1003={draw_1003} push3={push_after_1003} info3={info_after_1003} "
         f"d1004={draw_1004} again={draw_1001_again}/{draw_1005_again} "
         f"coin={snap_p1['coin']}->{snap_p1_after['coin']}")
+
+    # 传奇扭蛋 (PM_TicketInterface, M27 slice 8). A fresh role has 0 点券, so
+    # vertical_slice checks the info frame and the refusal paths; the paid
+    # success path (seeded ticket + SIGKILL persistence) is phase 56 of
+    # persistence_check because it needs a stop/UPDATE/restart to seed the wallet.
+    ticket_snap_before = role_snapshot(client)
+    client.pushes.clear()
+    ticket_info = box_ticket_info(client)
+    ticket_denied = box_ticket_shop(client, 1)
+    ticket_bad_mode = box_ticket_shop(client, 9)
+    ticket_snap_after = role_snapshot(client)
+    ticket_pushes = [p for p in client.pushes
+                     if p.cmd in (SC_ROLE_UPDATE_TICKET, 0x28EA)]
+    failures += not step(
+        "M27 slice 8 0x2F00/0x2EFE: 传奇扭蛋 advertises 280/2800 点券 and "
+        "refuses a draw when the wallet is empty",
+        ticket_info == (TICKET_COST_ONE, TICKET_COST_TEN)
+        and ticket_denied == (2, [])
+        and ticket_bad_mode == (2, [])
+        and ticket_snap_before["ticket"] == 0
+        and ticket_snap_after == ticket_snap_before
+        and ticket_pushes == [],
+        f"info={ticket_info} denied={ticket_denied} bad={ticket_bad_mode} "
+        f"ticket={ticket_snap_before.get('ticket')}->"
+        f"{ticket_snap_after.get('ticket')} pushes={[hex(p.cmd) for p in ticket_pushes]}")
 
     helpers.close()
     client.close()

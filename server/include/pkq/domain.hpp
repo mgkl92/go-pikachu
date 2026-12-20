@@ -157,6 +157,10 @@ struct Role {
   // panel shows them as the settlement's two reward icons.
   uint64_t badge = 0;
   uint32_t pvp_point = 0;
+  // 点券 (schema v46): TK_RoleData::getTicket +0x19c, pushed by
+  // sc_role_update_ticket 0x27b3 and carried in role_info field 53. The only
+  // spender today is the 传奇扭蛋 shop (PM_TicketInterface 0x2efe).
+  uint32_t ticket = 0;
   uint16_t energy = 120;
   // Refills bought with diamonds (role_buyenergy's `times` counter). Persisted so
   // the price curve does not restart on every login.

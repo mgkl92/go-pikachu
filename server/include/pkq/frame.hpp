@@ -128,6 +128,10 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x4212: return 0x4213;  // cs_dSign_draw -> sc_dSign_draw
     case 0x4214: return 0x4215;  // cs_dSign_laohuji -> sc_dSign_laohuji
     case 0x4216: return 0x4217;  // cs_dSign_convert_chip -> sc_dSign_convert_chip
+    // 传奇扭蛋 (PM_TicketInterface): info 0x2f00 -> 0x2f01 and shop 0x2efe ->
+    // 0x2eff both keep request+1; listed explicitly so the pair cannot drift.
+    case 0x2F00: return 0x2F01;  // cs_box_ticket_info -> sc_box_ticket_info
+    case 0x2EFE: return 0x2EFF;  // cs_box_ticket_shop -> sc_box_ticket_shop
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);

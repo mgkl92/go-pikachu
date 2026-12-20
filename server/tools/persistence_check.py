@@ -110,11 +110,15 @@ What the check owns:
      view/refresh preview, the counters (17/21/11) land in role_daily, and the
      offer, bag and generator rows survive a SIGKILL with the schema intact
      (v44 at the time, now asserted against SCHEMA_VERSION).
-  29. 新签到 slice 4 (phase 55, schema v45): cs_dSign_draw (0x4212) pays one
+  29. 新签到 slice 4 (phase 55, schema v46): cs_dSign_draw (0x4212) pays one
      xml/sign_lottery row and advances the pool, cs_dSign_laohuji (0x4214) and
      cs_dSign_convert_chip (0x4216) move the chip wallet; the dsign_lottery row
      (chips/pool_lv/pool_draws/draw_day/pool_left), the granted item stack and
      the wallet survive a SIGKILL.
+  30. 传奇扭蛋 (phase 56, schema v46): cs_box_ticket_info (0x2f00) advertises
+     280/2800 点券; a seeded role.ticket wallet pays a 1-draw and a 10-draw
+     cs_box_ticket_shop (0x2efe), both pays push 0x27b3 + 0x28ea, the drawn
+     spirit ids land in `ger`, and the wallet/rows survive a SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -251,6 +255,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             box_shopboxdetail, box_shop_view, box_shop_refresh,
                             box_shop_get, box_free_get, local_day_end,
                             box_item_meta, box_general_meta,
+                            CMD_BOX_TICKET_INFO, CMD_BOX_TICKET_SHOP,
+                            SC_ROLE_UPDATE_TICKET, TICKET_COST_ONE,
+                            TICKET_COST_TEN, box_ticket_info, box_ticket_shop,
                             CMD_ACTIVITY_GET_LIST, CMD_ACTIVITY_ENERGY,
                             CMD_ROLE_GET_ENERGY, CMD_ROLE_MULTI_BUY_ENERGY,
                             activity_list, activity_energy, role_get_energy,
@@ -266,7 +273,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 45
+SCHEMA_VERSION = 46
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -3405,6 +3412,7 @@ def main() -> int:
                        "mating_cool_until", "mating_add"):
             dst.execute(f"ALTER TABLE homeland DROP COLUMN {column}")
         dst.execute("ALTER TABLE role DROP COLUMN coin_buy_times")
+        dst.execute("ALTER TABLE role DROP COLUMN ticket")
         dst.execute("PRAGMA user_version = 36")
         dst.commit()
         dst.close()
@@ -4879,6 +4887,7 @@ def main() -> int:
         src.backup(dst)
         src.close()
         dst.execute("ALTER TABLE role DROP COLUMN coin_buy_times")
+        dst.execute("ALTER TABLE role DROP COLUMN ticket")
         dst.execute("PRAGMA user_version = 37")
         dst.commit()
         dst.close()
@@ -5392,7 +5401,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M27 legacy box view/refresh/get/free_get agree on offers and write "
-            "role_daily keys 17/21/11 (schema v45)",
+            "role_daily keys 17/21/11 (schema v46)",
             legacy_view0_status == 1 and legacy_view0
             and legacy_refresh_status == 1 and legacy_view1_status == 1
             and legacy_view1 == legacy_refresh
@@ -5438,7 +5447,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M27 legacy box offer counter, bag and gers survive a SIGKILL "
-            "(schema v45)",
+            "(schema v46)",
             legacy_view2_kept_status == 1 and legacy_view2_kept == legacy_view2
             and legacy_free_kept == 2
             and bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)
@@ -5446,7 +5455,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 45,
+            and version_legacy == SCHEMA_VERSION == 46,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5455,7 +5464,7 @@ def main() -> int:
             f"{bag_after_free.get(legacy_free_preview[0][1], 0) if legacy_free_preview else 0} "
             f"gers={gers_kept_legacy}/{gers_after_legacy} version={version_legacy}")
 
-        # phase 55: 新签到 slice 4 (schema v45). 0x4212 pool draw pays one
+        # phase 55: 新签到 slice 4 (schema v46). 0x4212 pool draw pays one
         # xml/sign_lottery row and spends today's single draw, 0x4214 slot
         # machine and 0x4216 chip exchange move the chip wallet; the
         # dsign_lottery row, bag and wallet survive a SIGKILL.
@@ -5500,7 +5509,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M15 slice 4 0x4212 pays one xml/sign_lottery row and writes "
-            "dsign_lottery after the daily pool draw (schema v45)",
+            "dsign_lottery after the daily pool draw (schema v46)",
             lottery_info0["left_draw"] == 1 and lottery_info0["pool_lv"] == 1
             and lottery_info0["pool_lv_up_left"] == 3
             and lottery_info0["chips"] == 0
@@ -5585,7 +5594,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M15 slice 4 dsign_lottery, chips and wallet survive a SIGKILL "
-            "(schema v45)",
+            "(schema v46)",
             lottery_info_kept["left_draw"] == 0
             and lottery_info_kept["pool_lv"] == 1
             and lottery_info_kept["pool_lv_up_left"] == 2
@@ -5595,12 +5604,123 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 45,
+            and lottery_version == SCHEMA_VERSION == 46,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
             f"diamond={lottery_snap_kept['gold']}/{lottery_snap4['gold']} "
             f"version={lottery_version}")
+
+        # phase 56: 传奇扭蛋 (M27 slice 8, schema v46). Seed the new
+        # role.ticket column while the server is stopped, then verify the price
+        # frame, both draw modes, the spirit rows / 0x27b3 push, refusals and
+        # SIGKILL persistence.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET ticket = ? WHERE id = ?",
+                    (TICKET_COST_ONE + TICKET_COST_TEN, role_id))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        con = sqlite3.connect(args.db)
+        ticket_ger_before = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id = ?", (role_id,)).fetchone()[0]
+        ticket_seeded = con.execute(
+            "SELECT ticket FROM role WHERE id = ?", (role_id,)).fetchone()[0]
+        con.close()
+        ticket_snap_seeded = role_snapshot(client)
+        ticket_prices = box_ticket_info(client)
+        client.pushes.clear()
+        ticket_bad = box_ticket_shop(client, 9)
+        ticket_bad_pushes = list(client.pushes)
+        client.pushes.clear()
+        ticket_one = box_ticket_shop(client, 1)
+        ticket_one_push = next(
+            (p for p in client.pushes if p.cmd == SC_ROLE_UPDATE_TICKET), None)
+        ticket_one_ticket = (Reader(ticket_one_push.payload).u32()
+                             if ticket_one_push is not None else None)
+        client.pushes.clear()
+        ticket_ten = box_ticket_shop(client, 2)
+        ticket_ten_push = next(
+            (p for p in client.pushes if p.cmd == SC_ROLE_UPDATE_TICKET), None)
+        ticket_ten_ticket = (Reader(ticket_ten_push.payload).u32()
+                             if ticket_ten_push is not None else None)
+        client.pushes.clear()
+        ticket_empty = box_ticket_shop(client, 1)
+        ticket_empty_pushes = list(client.pushes)
+        ticket_snap_spent = role_snapshot(client)
+        con = sqlite3.connect(args.db)
+        ticket_ger_after = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id = ?", (role_id,)).fetchone()[0]
+        ticket_latest = [row[0] for row in con.execute(
+            "SELECT type_id FROM ger WHERE role_id = ? ORDER BY id DESC LIMIT 11",
+            (role_id,)).fetchall()][::-1]
+        ticket_stored = con.execute(
+            "SELECT ticket FROM role WHERE id = ?", (role_id,)).fetchone()[0]
+        ticket_columns = {row[1] for row in con.execute("PRAGMA table_info(role)")}
+        con.close()
+        meta_general = box_general_meta()
+        one_rows = ticket_one[1]
+        ten_rows = ticket_ten[1]
+        want_types = [row[1] for row in one_rows + ten_rows]
+        failures += not step(
+            "M27 slice 8 0x2f00/0x2efe: 传奇扭蛋 charges 280/2800 点券, grants "
+            "spirits and pushes 0x27b3 (schema v46)",
+            ticket_seeded == TICKET_COST_ONE + TICKET_COST_TEN
+            and ticket_snap_seeded["ticket"] == ticket_seeded
+            and ticket_prices == (TICKET_COST_ONE, TICKET_COST_TEN)
+            and ticket_bad == (2, []) and ticket_bad_pushes == []
+            and ticket_one[0] == 1 and len(one_rows) == 1
+            and all(row[0] == 7 and row[2] == 1
+                    and row[1] in meta_general for row in one_rows)
+            and ticket_one_ticket == TICKET_COST_ONE + TICKET_COST_TEN - TICKET_COST_ONE
+            and ticket_ten[0] == 1 and len(ten_rows) == 10
+            and all(row[0] == 7 and row[2] == 1
+                    and row[1] in meta_general for row in ten_rows)
+            and ticket_ten_ticket == 0
+            and ticket_empty == (2, []) and ticket_empty_pushes == []
+            and ticket_snap_spent["ticket"] == 0
+            and ticket_ger_after == ticket_ger_before + 11
+            and ticket_latest == want_types
+            and ticket_stored == 0
+            and "ticket" in ticket_columns,
+            f"seeded={ticket_seeded}/{ticket_snap_seeded.get('ticket')} "
+            f"prices={ticket_prices} bad={ticket_bad}/{ticket_bad_pushes} "
+            f"one={ticket_one}/{ticket_one_ticket} ten_count={len(ten_rows)}/"
+            f"ten_push={ticket_ten_ticket} empty={ticket_empty}/{ticket_empty_pushes} "
+            f"ticket={ticket_snap_spent.get('ticket')} stored={ticket_stored} "
+            f"gers={ticket_ger_before}->{ticket_ger_after} "
+            f"latest={ticket_latest} want={want_types}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        ticket_snap_kept = role_snapshot(client)
+        ticket_prices_kept = box_ticket_info(client)
+        client.pushes.clear()
+        ticket_kept_denied = box_ticket_shop(client, 1)
+        ticket_kept_pushes = list(client.pushes)
+        client.close()
+        con = sqlite3.connect(args.db)
+        ticket_kept_gers = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id = ?", (role_id,)).fetchone()[0]
+        ticket_kept_ticket = con.execute(
+            "SELECT ticket FROM role WHERE id = ?", (role_id,)).fetchone()[0]
+        ticket_kept_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "M27 slice 8 ticket wallet, spirits and price frame survive a SIGKILL "
+            "(schema v46)",
+            ticket_snap_kept["ticket"] == 0
+            and ticket_prices_kept == (TICKET_COST_ONE, TICKET_COST_TEN)
+            and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
+            and ticket_kept_gers == ticket_ger_after
+            and ticket_kept_ticket == 0
+            and ticket_kept_version == SCHEMA_VERSION == 46,
+            f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
+            f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
+            f"gers={ticket_kept_gers}/{ticket_ger_after} "
+            f"stored={ticket_kept_ticket} version={ticket_kept_version}")
 
         server.stop()
         v38_path = args.db + ".v38"
@@ -5618,6 +5738,7 @@ def main() -> int:
         dst.execute("DROP TABLE dsign_lottery")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
+        dst.execute("ALTER TABLE role DROP COLUMN ticket")
         dst.execute("PRAGMA user_version = 38")
         dst.commit()
         dst.close()
@@ -5626,6 +5747,7 @@ def main() -> int:
         client = login(args.port, account)
         migrated_pkq = pkq_book_bit_flag(client, 2)
         migrated_main = maintask_bit_flag(client, 7)
+        migrated_ticket = role_snapshot(client)["ticket"]
         client.close()
         server.stop()
         con = sqlite3.connect(v38_path)
@@ -5633,6 +5755,7 @@ def main() -> int:
         tables38 = {row[0] for row in con.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         karos_columns38 = {row[1] for row in con.execute("PRAGMA table_info(karos)")}
+        role_columns38 = {row[1] for row in con.execute("PRAGMA table_info(role)")}
         karos_planes38 = [row[0] for row in con.execute("SELECT plane_level FROM karos")]
         karos_specials38 = [row[0] for row in con.execute(
             "SELECT special_display_type FROM karos")]
@@ -5650,9 +5773,10 @@ def main() -> int:
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v45, creates "
+            "a v38 database migrates to v46, creates "
             "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim/"
-            "dsign_lottery and adds karos plane_level/special_display_type",
+            "dsign_lottery and adds karos plane_level/special_display_type + "
+            "role ticket",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
             and "plane_equip" in tables38
@@ -5665,6 +5789,7 @@ def main() -> int:
             and "special_display_type" in karos_columns38
             and all(level == 1 for level in karos_planes38)
             and all(special == 0 for special in karos_specials38)
+            and "ticket" in role_columns38 and migrated_ticket == 0
             and karos_plane_rows38 == 0
             and plane_equip_rows38 == 0
             and plane_skill_cd_rows38 == 0
@@ -5679,6 +5804,7 @@ def main() -> int:
             f"lottery_rows={lottery_rows38} "
             f"plane_col={'plane_level' in karos_columns38} "
             f"special_col={'special_display_type' in karos_columns38} "
+            f"ticket_col={'ticket' in role_columns38} ticket={migrated_ticket} "
             f"planes={karos_planes38} specials={karos_specials38} "
             f"plane_rows={karos_plane_rows38} equip_rows={plane_equip_rows38} "
             f"skill_cd_rows={plane_skill_cd_rows38} "

@@ -11726,3 +11726,54 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   phase 55 断言 `dsign_lottery` 行、抽奖/兑换/老虎机、SIGKILL 保持；v38→v45 迁移含
   `dsign_lottery`）；
 - 设备服 12381 未触碰，db/role1/libgame_fix28.so md5 保持终态。
+
+
+---
+
+## 2026-12-20 M27 切片 8 传奇扭蛋 / 点券商城（schema v46）
+
+**目标**：把 P0 第 2 项 802 传奇扭蛋/点券商城从 STUB 改为真实 handler
+（`cs_box_ticket_info 0x2F00`、`cs_box_ticket_shop 0x2EFE`）。
+
+**反编译结论**：
+
+- `PM_TicketInterface::cs_box_ticket_shop @0x1d08690` 用一个 `WriteUINT8` 写 mode，
+  虽 `protocol.yaml` 原记 `['int']`，真实请求体只有 1 字节；yaml 已同步为
+  `['unsigned char']`。
+- `PM_TicketInterface::onLoadingScene` 发 `cs_box_ticket_info`；`sc_box_ticket_info
+  @0x1d08cac` 存两个 `u16` 价格到 `+0x30/+0x32`，`PM_LayerTicketMain::onResetWnd`
+  按 “X %d” 打印；`sc_box_ticket_shop @0x1d08760` 行类型 1..5 是货币、6 道具、
+  7 精灵（`type_id<<16 | count`）。
+- `TH_RoleData/TK_RoleData::sc_role_update_ticket @0x1f3b938` 写 `+0x19c`，客户端
+  `onServerMsgRecv` 处理 0x27b3、0x2efe/0x2f00 回包。`PM_TicketInterface` 的
+  `getFunctionType()` 为 `0x322`（802），`PM_LayerTicketMain` / `PM_NodeNewEgg`
+  有 create 链；本轮未跑 arm64 原 UI 验收。
+
+**实现**：
+
+- `catalog` 解析 `xml/item/showGer`（57 个 `<Ger>`，去重 33 个 `gertypeid`，
+  全部命中 `xml/general`），暴露 `ticket_spirits()`，日志
+  `[catalog] 33 ticket-shop spirits (xml/item/showGer)`。
+- `Role` 新增 `ticket`（点券，默认 0）；schema v45→v46 `ALTER TABLE role ADD COLUMN
+  ticket INTEGER NOT NULL DEFAULT 0`，`LoadRoleByAccount`/`LoadRoleById` 读回，
+  `SaveRole` 绑定 `?19`；`sc_role_info` 字段 53 回填 `role.ticket`。
+- `ResponseCommandFor` 显式映射 `0x2F00→0x2F01`、`0x2EFE→0x2EFF`；`world.hpp`
+  加 `kCmdBoxTicketInfo 0x2F00` / `kCmdBoxTicketShop 0x2EFE` /
+  `kScBoxTicketInfo 0x2F01` / `kScBoxTicketShop 0x2EFF` /
+  `kScRoleUpdateTicket 0x27B3` / `kTicketCostOne 280` / `kTicketCostTen 2800`。
+- `OnBoxTicketInfo` 回 `u16 280 + u16 2800`；`OnBoxTicketShop` mode 1/2 扣
+  280/2800，余额/参数/奖池不满足回 `u8 2`；确定性 `mt19937_64` 从 33 只精灵均匀
+  抽取，生成 Ger、`SaveRole`，`pre_push` 0x27B3（余额）与 0x28EA（新精灵），
+  回 `u8 1 + u16 count + count×{u8 7, u32 type_id<<16|1}`；日志
+  `[world] box ticket shop ...`。客户端没有价目/奖池表，280/2800 与均匀池是
+  服务端自建模型（`M27_GACHA.md` §8）。
+
+**验证**：
+
+- `cmake --build build -j2`、`./build/pkq-server --self-test`（all passed）、
+  `ctest --test-dir build`（1/1）；
+- `tools/vertical_slice.py` 两个 fresh DB：**331 PASS ×2 / 0 FAIL**（M27 slice 8
+  新增价格、空钱包拒绝、非法 mode、单抽、十连与推送断言）；
+- `tools/persistence_check.py`：**220 PASS / ALL CHECKS PASSED**（`SCHEMA_VERSION=46`；
+  phase 56 单抽/十连/余额/精灵顺序/SIGKILL、v36/v37/v38 旧库迁移补 `ticket` 列检查）；
+- 设备服 12381 未触碰，db/role1/libgame_fix28.so md5 保持终态。

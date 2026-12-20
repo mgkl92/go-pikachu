@@ -619,6 +619,15 @@
   `create()` 调用者（死 UI），0x4212 只做协议断言；老虎机/兑换本轮未跑 arm64
   原 UI（`M15_DSIGN.md` §9）。断言：`vertical_slice` **330 ×2**、
   `persistence_check` **218**（phase 55）、`--self-test` 新增 3 条。
+- [x] **M27 切片 8 传奇扭蛋 / 点券商城**（2026-12-20 协议级 + 持久化断言，
+  **无 arm64 原 UI**）：`cs_box_ticket_info 0x2F00→0x2F01`（u16 280/2800）与
+  `cs_box_ticket_shop 0x2EFE→0x2EFF`（u8 mode：1 单抽/2 十连，扣点券后发
+  `xml/item/showGer` 33 只精灵，回 `u8 1 + u16 n + n×{u8 7, u32 type_id<<16|1}`，
+  拒绝 `u8 2`）；成功前 pre-push `0x27B3` 余额与 `0x28EA` 新精灵；新列
+  `role.ticket` v45→v46；`ResponseCommandFor` 2 条 + `--self-test` 2 条；
+  `protocol.yaml` 0x2EFE 参数改 `unsigned char`；`PM_TicketInterface`/802 有正常
+  create 链但本轮未跑 arm64（`M27_GACHA.md` §8）。断言：`vertical_slice`
+  **331 ×2**、`persistence_check` **220**（phase 56）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

@@ -8101,7 +8101,7 @@ commands:
   - name: cs_box_ticket_shop
     owner: PM_TicketInterface
     cmd: 0x2efe
-    request_params: ['int']
+    request_params: ['unsigned char']
     response_fields: ['ReadUINT8', 'ReadUINT16', 'ReadUINT8', 'ReadUINT32', 'ReadUINT32']
 
 
