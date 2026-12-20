@@ -673,6 +673,45 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     task_pos = close + 7;
   }
 
+  // 成长主线任务 (M16 slice 6): PM_SevenGrowManager::initGrowMainTaskConfig
+  // @0x1ccd9ec reads xml/maintasks.xml into PM_GrowMainTask rows keyed by id.
+  // 331 rows (ids 1001..1331). The decoded file carries a stray 0xef byte after
+  // </maintasks>, so it is scanned block by block rather than with a strict XML
+  // parser; `<reward type typeid num/>` counts use `num` (not `value`).
+  const std::string main_task_text = ReadFile(decoded_dir + "/xml/maintasks");
+  size_t main_task_pos = 0;
+  while ((main_task_pos = main_task_text.find("<maintask ", main_task_pos)) !=
+         std::string::npos) {
+    const size_t close = main_task_text.find("</maintask>", main_task_pos);
+    if (close == std::string::npos) break;
+    const std::string block = main_task_text.substr(main_task_pos, close - main_task_pos);
+    const std::vector<XmlRow> heads = ParseXmlRows(block, "maintask");
+    if (!heads.empty()) {
+      const XmlRow& head = heads.front();
+      MainTaskProto task;
+      task.id = ToU32(head.Get("id"));
+      if (const std::string* desc = head.Get("desc")) task.desc = *desc;
+      task.funtype = ToU32(head.Get("funtype"));
+      task.funtype1 = ToU32(head.Get("funtype1"));
+      task.value = static_cast<uint64_t>(std::strtoull(
+          head.Get("value") == nullptr ? "0" : head.Get("value")->c_str(), nullptr, 10));
+      if (const std::string* bg = head.Get("bgImg")) task.bg_img = *bg;
+      for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+        RewardEntry entry;
+        entry.type = 1;
+        entry.value = ToU32(row.Get("typeid"));
+        entry.count = ToU32(row.Get("num"));
+        if (entry.value == 0 || entry.count == 0) continue;
+        task.rewards.push_back(entry);
+      }
+      if (task.id != 0) {
+        main_task_index_[task.id] = main_tasks_.size();
+        main_tasks_.push_back(std::move(task));
+      }
+    }
+    main_task_pos = close + 12;
+  }
+
   // 图鉴 (M17, PM_LayerPokedex). `xml/description/pokedex` holds one <index> per
   // 形态: id/gerID/area/shapecount/gerlight map straight onto PokeDexData's five
   // setters (0x1762ed0-0x1762ef4). The panel builds its 346 cells from this table
@@ -1198,6 +1237,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               tasks_.size(), TaskIdsOfType(1).size(), TaskIdsOfType(2).size(),
               TaskIdsOfType(3).size(), TaskIdsOfType(4).size(), TaskIdsOfType(6).size(),
               TaskIdsOfType(7).size());
+  std::printf("[catalog] %zu 成长主线任务 (xml/maintasks)\n", main_tasks_.size());
   std::printf("[catalog] %zu dojang chapters, unlocked at chapter %u\n",
               dojang_chapters_.size(), dojang_unlock_chapter_);
   std::printf("[catalog] %zu pokedex forms over %zu spirits / %zu areas, %zu boxes\n",

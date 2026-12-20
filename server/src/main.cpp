@@ -564,6 +564,10 @@ int SelfTest() {
   expect(pkq::ResponseCommandFor(0x5B0B) == 0x5B0C, "cs_plane_equip_info reply is 0x5B0C");
   expect(pkq::ResponseCommandFor(0x5B0D) == 0x5B0E,
          "cs_plane_equip_compose_batch reply is 0x5B0E");
+  expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
+         "cs_maintask_info reply is 0x4012");
+  expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
+         "cs_maintask_draw reply is 0x4014");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

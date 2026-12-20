@@ -916,6 +916,105 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
   }
 }
 
+// --- 成长主线任务 (M16 slice 6, xml/maintasks) -------------------------------
+// PM_GrowMainTask only stores desc, funtype/funtype1 (the Go button's
+// changePageID/smallChangePageID, not a condition), value and the rewards, so
+// each of the 331 rows is classified by its `desc` text. `value` is the target
+// the card prints as finish/value: numeric rows fill up to it (战斗力, 上阵只数,
+// 建筑等级) while the binary rows are 0 or value (= 1). The MVP cannot observe
+// 精灵进化 +N / 一转 / 二转 / 装备强化 / 装备精炼, so those rows stay at 0
+// progress (state 0) instead of claiming a condition the server cannot check.
+struct MainTaskProgress {
+  uint64_t finish = 0;
+  bool done = false;
+};
+
+uint64_t FightPowerOf(const Catalog& catalog, const Role& role);
+
+uint64_t NumberAfter(const std::string& text, size_t from) {
+  while (from < text.size() && !std::isdigit(static_cast<unsigned char>(text[from]))) ++from;
+  uint64_t value = 0;
+  while (from < text.size() && std::isdigit(static_cast<unsigned char>(text[from]))) {
+    value = value * 10 + static_cast<uint64_t>(text[from] - '0');
+    ++from;
+  }
+  return value;
+}
+
+const StageProto* FindChapterByPageNumber(const Catalog& catalog, uint16_t page,
+                                          uint32_t number) {
+  for (const StageProto& stage : catalog.stages()) {
+    if (stage.page == page && stage.number == number) return &stage;
+  }
+  return nullptr;
+}
+
+const MainTaskProto* FirstUnclaimedMainTask(const Catalog& catalog, const Role& role) {
+  for (const MainTaskProto& task : catalog.main_tasks()) {
+    if (role.maintask_claims.count(task.id) == 0) return &task;
+  }
+  return nullptr;
+}
+
+MainTaskProgress EvaluateMainTask(const Role& role, const Catalog& catalog,
+                                  const MainTaskProto& task) {
+  const uint64_t target = task.value == 0 ? 1 : task.value;
+  const auto binary = [target](bool done) {
+    return MainTaskProgress{done ? target : 0, done};
+  };
+  const std::string& d = task.desc;
+  if (d.find("训练师完成转生") != std::string::npos) {
+    return binary(role.role_rank > 0);
+  }
+  if (const size_t at = d.find("训练师等级达到"); at != std::string::npos) {
+    const uint64_t want = NumberAfter(d, at);
+    return binary(want != 0 && role.level >= want);
+  }
+  if (const size_t at = d.find("通过转生后普通关卡第"); at != std::string::npos) {
+    // chapterlist3 (page 4) numbers its 90 rows 101..190 while the in-game name
+    // says 第1章..第90章, so 转生后第N章 is the page-4 row with number 100+N.
+    const uint32_t number = static_cast<uint32_t>(NumberAfter(d, at));
+    const StageProto* chapter = FindChapterByPageNumber(catalog, 4, 100 + number);
+    return binary(chapter != nullptr && ChapterCompleted(&role, catalog, *chapter));
+  }
+  if (const size_t at = d.find("通过普通关卡第"); at != std::string::npos) {
+    const uint32_t number = static_cast<uint32_t>(NumberAfter(d, at));
+    const StageProto* chapter = FindChapterByPageNumber(catalog, 1, number);
+    return binary(chapter != nullptr && ChapterCompleted(&role, catalog, *chapter));
+  }
+  if (d.find("上阵") != std::string::npos && d.find("精灵") != std::string::npos) {
+    if (d.find('+') != std::string::npos || d.find("转") != std::string::npos) {
+      return MainTaskProgress{};
+    }
+    if (const size_t at = d.find("将一只上阵精灵升到"); at != std::string::npos) {
+      const uint64_t want = NumberAfter(d, at);
+      const bool done = !role.gers.empty() && role.gers.front().level >= want;
+      return binary(done);
+    }
+    // 上阵N只精灵: the MVP fields one spirit in slot 1 (OnGerPosList).
+    const uint64_t fielded = role.gers.empty() ? 0 : 1;
+    return MainTaskProgress{std::min(fielded, target), fielded >= target};
+  }
+  if (d.find("将上阵精灵穿戴的一件装备") != std::string::npos) {
+    return MainTaskProgress{};  // 强化/精炼 not modelled
+  }
+  if (d.find("战斗力达到") != std::string::npos) {
+    const uint64_t power = FightPowerOf(catalog, role);
+    return MainTaskProgress{std::min(power, target), power >= target};
+  }
+  if (task.funtype == 804) {
+    // funtype1 = local build type * 10 (8040 = 行政大厅 804, 1030 = 合成炉 103).
+    const uint32_t local = task.funtype1 / 10;
+    for (uint32_t server_type = 1; server_type < 9; ++server_type) {
+      if (kHomeBuildLocalType[server_type] != local) continue;
+      const uint64_t level = role.homeland_builds[server_type];
+      return MainTaskProgress{std::min(level, target), level >= target};
+    }
+    return MainTaskProgress{};
+  }
+  return MainTaskProgress{};
+}
+
 // PROBE (M16_TASK.md §6): `PKQ_TASK_PROBE=cycle` reports `taskId % 5` as the
 // status of every task instead of the real one, so all five status values can be
 // compared side by side on one screen and the one that renders a working 领取
@@ -1585,6 +1684,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDSignMarkMon: OnDSignMarkMon(session, in, out); break;
     case kCmdTaskGetInfo: OnTaskGetInfo(session, in, out); break;
     case kCmdTaskOperate: OnTaskOperate(session, in, out); break;
+    case kCmdMaintaskInfo: OnMaintaskInfo(session, in, out); break;
+    case kCmdMaintaskDraw: OnMaintaskDraw(session, in, out); break;
     case kCmdGatherManualInfo: OnGatherManualInfo(session, in, out); break;
     case kCmdGatherManualInfoForTag: OnGatherManualInfoForTag(session, in, out); break;
     case kCmdGatherManualCollectDraw: OnGatherManualCollectDraw(session, in, out); break;
@@ -6776,6 +6877,110 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
               static_cast<unsigned>(task->type), state.value, task->rewards.size(),
               granted.coin, granted.gold, granted.badge, granted.medal,
               granted.items.size(), is_box ? " box=1" : "");
+}
+
+void World::OnMaintaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_maintask_info 0x4011 is empty-bodied (TK_SceneLoading::initDataOnFrame
+  // sends it on every scene load). sc_maintask_info 0x4012
+  // (PM_SevenGrowManager::sc_maintask_info @0x1ccb400) clears the manager's
+  // array and inserts exactly one PM_ServerGrowTask {u32 taskID, u64 finish,
+  // u8 state}; PM_LayerTaskMain / PM_LayerGrowMainTask read array[0]. state is
+  // 0 = 进行中 (the card shows 前往 and finish/value) or 1 = 可领取 (领取).
+  Role* role = RoleOf(session);
+  const MainTaskProto* current =
+      role == nullptr ? nullptr : FirstUnclaimedMainTask(*catalog_, *role);
+  if (current == nullptr) {
+    out->WriteU32(0);
+    out->WriteU64(0);
+    out->WriteU8(0);
+    std::printf("[world] maintask info role=%lld none\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id));
+    return;
+  }
+  const MainTaskProgress progress = EvaluateMainTask(*role, *catalog_, *current);
+  out->WriteU32(current->id);
+  out->WriteU64(progress.finish);
+  out->WriteU8(progress.done ? 1 : 0);
+  std::printf("[world] maintask info role=%lld task=%u finish=%llu/%llu state=%u\n",
+              static_cast<long long>(role->id), current->id,
+              static_cast<unsigned long long>(progress.finish),
+              static_cast<unsigned long long>(current->value),
+              progress.done ? 1u : 0u);
+}
+
+void World::OnMaintaskDraw(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_maintask_draw 0x4013 {u32 taskID} (PM_LayerGrowMainTask::onGetClick).
+  // sc_maintask_draw 0x4014 (PM_SevenGrowManager::sc_maintask_draw @0x1ccbbec)
+  // reads u8 status and only status == 1 continues with {u16 n, n x
+  // p_rewardValue}; 2..6 each just call TK_Message::showMessage. Codes:
+  // 1 成功 / 2 任务不存在 / 3 已经领取 / 4 未完成 / 5 未开启 (the rows are a
+  // sequence, so anything after the current row is not open yet).
+  uint32_t task_id = 0;
+  Role* role = RoleOf(session);
+  if (in != nullptr) in->ReadU32(&task_id);
+  const auto refuse = [&](uint8_t status, const char* why) {
+    out->WriteU8(status);
+    std::printf("[world] maintask draw role=%lld task=%u refused status=%u(%s)\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id), task_id,
+                static_cast<unsigned>(status), why);
+  };
+  if (role == nullptr) {
+    refuse(5, "no-role");
+    return;
+  }
+  const MainTaskProto* task = catalog_->FindMainTask(task_id);
+  if (task == nullptr) {
+    refuse(2, "unknown");
+    return;
+  }
+  if (role->maintask_claims.count(task_id) != 0) {
+    refuse(3, "already-claimed");
+    return;
+  }
+  const MainTaskProto* current = FirstUnclaimedMainTask(*catalog_, *role);
+  if (current == nullptr || current->id != task_id) {
+    refuse(5, "not-open");
+    return;
+  }
+  const MainTaskProgress progress = EvaluateMainTask(*role, *catalog_, *task);
+  if (!progress.done) {
+    refuse(4, "unfinished");
+    return;
+  }
+  role->maintask_claims.insert(task_id);
+  role->maintask_claims_dirty = true;
+  const GrantedRewards granted = GrantRewards(role, task->rewards);
+  PushItems(session, granted.items, granted.new_items);
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  out->WriteU16(static_cast<uint16_t>(task->rewards.size()));
+  for (const RewardEntry& entry : task->rewards) WriteRewardValue(out, entry);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+      granted.medal != 0) {
+    PushCurrency(session);
+  }
+  // The next row travels behind the reply as 0x4012: the card's 0x4014 handler
+  // plays the claim animation and refreshes from manager array[0], so without
+  // this push it would redraw the row it just paid.
+  const MainTaskProto* next = FirstUnclaimedMainTask(*catalog_, *role);
+  SerBuffer frame;
+  if (next != nullptr) {
+    const MainTaskProgress next_progress = EvaluateMainTask(*role, *catalog_, *next);
+    frame.WriteU32(next->id);
+    frame.WriteU64(next_progress.finish);
+    frame.WriteU8(next_progress.done ? 1 : 0);
+  } else {
+    frame.WriteU32(0);
+    frame.WriteU64(0);
+    frame.WriteU8(0);
+  }
+  QueueStatePush(session->id, kScMaintaskInfo, frame.raw(), /*pre_push=*/false);
+  std::printf("[world] maintask draw role=%lld task=%u claim rewards=%zu coin=%u "
+              "diamond=%u badge=%u items=%zu next=%u\n",
+              static_cast<long long>(role->id), task_id, task->rewards.size(),
+              granted.coin, granted.gold, granted.badge, granted.items.size(),
+              next == nullptr ? 0u : next->id);
 }
 
 void World::OnGatherManualInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

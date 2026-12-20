@@ -498,6 +498,18 @@ inline constexpr uint16_t kCmdPkqBookBitFlag = 0x608E;
 inline constexpr uint16_t kScPkqBookBitFlag = 0x608F;
 inline constexpr uint16_t kCmdPkqBookSetBitFlag = 0x6090;
 inline constexpr uint16_t kScPkqBookSetBitFlag = 0x6091;
+// M16 slice 6 成长主线任务 (PM_SevenGrowManager, NOT the TK_TutorialManager
+// 0x4015/0x4017 flag chain below):
+//   cs_maintask_info 0x4011 (empty) -> sc_maintask_info 0x4012
+//      {u32 taskID, u64 finish, u8 state} - always one row, and the client's
+//      sc_maintask_info @0x1ccb400 clears the array before adding it.
+//   cs_maintask_draw 0x4013 {u32 taskID} -> sc_maintask_draw 0x4014
+//      {u8 status}; only status == 1 continues with {u16 n, n x p_rewardValue}.
+//      1 成功 / 2 任务不存在 / 3 已经领取 / 4 未完成 / 5 未开启.
+inline constexpr uint16_t kCmdMaintaskInfo = 0x4011;
+inline constexpr uint16_t kScMaintaskInfo = 0x4012;
+inline constexpr uint16_t kCmdMaintaskDraw = 0x4013;
+inline constexpr uint16_t kScMaintaskDraw = 0x4014;
 inline constexpr uint16_t kCmdMaintaskBitFlag = 0x4015;
 inline constexpr uint16_t kScMaintaskBitFlag = 0x4016;
 inline constexpr uint16_t kCmdMaintaskSetBitFlag = 0x4017;
@@ -2195,6 +2207,12 @@ class World {
   // {type, taskId, status, rewards} frame the reward popup reads.
   void OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 成长主线任务 (M16 slice 6, PM_SevenGrowManager, xml/maintasks): 0x4011 answers
+  // the single current row {taskID, finish, state} the 主线任务 card draws, and
+  // 0x4013 pays one finished row through GrantRewards (status 1/2/3/4/5 = 成功/
+  // 任务不存在/已领取/未完成/未开启) and pushes the next row as 0x4012.
+  void OnMaintaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMaintaskDraw(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 图鉴收藏: 0x2D59 answers the six boxes' shared progress (1001/2001) plus the
   // four claim flags, 0x2D54 answers one tab's manual units and that tab's two
   // boxes, and 0x2D5B pays one box through xml/pokedex_reward.

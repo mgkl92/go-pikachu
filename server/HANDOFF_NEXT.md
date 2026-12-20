@@ -10,7 +10,50 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**ARM64 清单 B4 尾 3 技能冷却持久化 / 战场剩余命令 / Type-105 拆行已实现并通过 arm64 原 UI 验收（schema v43）**：
+**最新（2026-12-20）**：**M16 切片 6 成长主线任务（`PM_SevenGrowManager` 0x4011/0x4013 + `xml/maintasks`）已实现并通过 arm64 原 UI 验收（schema v44）**：
+- 命令链（反编译确认）：`cs_maintask_info 0x4011`（空体，`TK_SceneLoading::initDataOnFrame`
+  每次进场景发）→ `sc_maintask_info 0x4012` = `{u32 taskID, u64 finish, u8 state}`
+  （管理器先清数组再只插 1 行；state 0=进行中/1=可领取）；`cs_maintask_draw 0x4013
+  {u32 taskID}` → `sc_maintask_draw 0x4014` = `{u8 status[, status==1 时 u16 n +
+  n×p_rewardValue]}`，status 1 成功/2 任务不存在/3 已领取/4 未完成/5 未开启；
+  `ResponseCommandFor` 显式映射 `0x4011→0x4012`/`0x4013→0x4014`，`--self-test` 2 条。
+  与教程 `0x4015/0x4017` 的 `role_flag` kind2 位图链无关；`xml/growtask` 371 行属于
+  7 天 `cs_payGuide_seven_*` 链，未接。
+- 表/模型：`catalog` 按块解析 `xml/maintasks` 331 行（id 1001..1331；文件尾杂散 `0xef`
+  字节，不能严格 XML parser）；`<reward type="2" typeid num/>` → `RewardEntry{1,
+  typeid, num}`。按 `desc` 前缀评估：等级/转生/普通关 page1 `number=N`/转生后关 page4
+  `number=100+N`/上阵只数（MVP 只上阵 1 只，故 1004 停 1/2）/首只精灵等级/战斗力
+  `FightPowerOf`；`funtype==804` 的 8 行家园建筑按 `funtype1/10` 经
+  `kHomeBuildLocalType` 映射 `homeland_builds[1..8]`；精灵+N 进化/一转二转/装备强化
+  与精炼暂无法观测，诚实报 0。
+- 顺序模型：当前任务 = 第一个未领行；领取成功 `GrantRewards` 发奖 + `SaveRole`，并推
+  一帧 `0x4012`（下一行），否则面板在领取动画后重画刚领掉的行。新表
+  `maintask_claim(role_id, task_id)` schema v43→v44，`LoadMaintaskClaims`/
+  `SaveMaintaskClaims`（`SaveRole` 同事务）。
+- 断言：`vertical_slice` 新增 1 条（312 ×2：info 1001 1/1、逐领 1001/1002/1003 校验
+  3 奖励 18B/下一行 push/钱袋 +5,500,000 coin 与 20072/20073 各 +1650、refuse 2/3/4/5
+  各 1B）；`persistence_check` `SCHEMA_VERSION=44`，phase 53（claim 落库/SIGKILL 后
+  1004 1/2/重领 1001 status 3）+ v38→v44 迁移断言（含 `maintask_claim` 0 行），总 **212**。
+- arm64 原 UI 验收（无 Frida 伪造/删节点）：临时把 role1 等级置 5，主城 `任务
+  (829,466)` 打开原面板默认 `主线任务` 页，`0x4011 in=0B -> out=13B`，卡片显示
+  「训练师等级达到2级 / 进度 1/1 / 完成 / 500.00千 / 600 / 600」；点 `领取奖励
+  (541,1750)` → `0x4013 in=4B -> out=18B` + `push 0x4012 out=13B`，顶栏金币
+  48.23→48.73百万、飘 `获得金币*500000/木材*600/石头*600`，卡片当场切 1002
+  （4.00百万/400/400）；再领 1002、1003 顶栏 53.73百万，卡片切 1004「上阵2只精灵
+  1/2」且按钮变 `前往`；DB `maintask_claim=[1001,1002,1003]`，无 SIGSEGV。截图
+  `artifacts/m16_maintask_before_20261220.png`、`m16_maintask_claimed_1001_20261220.png`、
+  `m16_maintask_claimed_1002_20261220.png`、`m16_maintask_next_1004_20261220.png`；
+  坐标 `task_panel.tab_main [298,527]`、`claim_or_go [541,1750]` 入 `tools/coords.json`。
+- 终态：停 12381 清 WAL 从 `/tmp/pkq_p1_pre_ui.db` 恢复并重启
+  （`[db] schema at version 44 (was 43)`），pid **45729**；role1 `level=1/role_rank=1/
+  gold=48236974/diamond=12780`，`maintask_claim` 0 行，`build/libgame_fix28.so` md5 未变。
+下一步（long tail）：**P2 M23 龙穴剩余**（0x3a14/0x3a16 move/move_stop、0x3a2b/0x3a2c
+talk/get_talk u16 串 + 0x3a12/0x3a2f/0x3a13 move 状态复用 `OnKarosMove*` 模式）→
+**P3a M27 礼盒商店**（0x2ef6/0x2ef8/0x2efa/0x2efc）→ **P3b M15 新签到**
+（0x4212/0x4214/0x4216 + 0x4206 info 槽回填）→ **P3c `airport_nature` 全 0 属性**
+（按表值全 0 只做解析/显示口径，不发明战斗公式）。
+
+**上一轮（2026-12-20）**：**ARM64 清单 B4 尾 3 技能冷却持久化 / 战场剩余命令 / Type-105 拆行已实现并通过 arm64 原 UI 验收（schema v43）**：
 - 技能冷却：`KarosState::plane_skill_cd` 按 `skill_id` 存 unix 秒截止，schema **v42→v43**
   新增 `plane_skill_cd(role_id, skill_id, use_time)`；`KarosSkillRows` 清理过期项并标 dirty，
   `OnKarosUsePlaneSkill` 成功后 `SaveRole`，`PushKarosSelf`/`OnKarosSelf` 读写真实冷却；

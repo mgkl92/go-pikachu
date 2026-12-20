@@ -43,9 +43,10 @@
 | `karos_plane` (v41) | role_id, plane_id, valid_time（`-1` 永久 / unix 秒到期） | 0x3a31 解锁限时/永久飞机；`PushKarosPlaneState` 清理过期行并推 `0x3a33` | 阶段 51b |
 | `plane_equip` (v42) | role_id, plane_id, slot (1..4), item_id (Type-105 道具 id)；PK (role_id, plane_id, slot) | 0x5b05 装备/移动（同槽幂等、先清同道具其他槽）、0x5b07 卸下、0x5b0b 信息帧（清理失效行）修改后 `SaveRole`；仅模板 6..55（有 `plane_equip_sign` 行）可装 | 阶段 51c |
 | `plane_skill_cd` (v43) | role_id, skill_id, use_time（unix 秒冷却截止）；PK (role_id, skill_id) | 0x3a08 成功写 `KarosState::plane_skill_cd[skill_id]` + `SaveRole`；`KarosSkillRows` 清理过期行并置 `karos_dirty`，`PushKarosSelf`/`OnKarosSelf` 落库；按 skill id 键，重连/解锁顺序变化不串冷却 | 阶段 51d |
+| `maintask_claim` (v44) | role_id, task_id；PK (role_id, task_id) | 成长主线任务 0x4013 成功写 `Role::maintask_claims` + `maintask_claims_dirty`，`GrantRewards` 后 `SaveRole`；`LoadMaintaskClaims`/`SaveMaintaskClaims` 只存已领 id（当前行 = `xml/maintasks` 第一个未领行） | 阶段 53 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d，210 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53，212 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -183,6 +184,14 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 
 ## 迁移记录（最近，2026-12-20）
 
+- **schema v44**：新增 `maintask_claim(role_id, task_id, PRIMARY KEY(role_id, task_id))`
+  （v43→v44 `CREATE TABLE IF NOT EXISTS`；`LoadMaintaskClaims`/`SaveMaintaskClaims`
+  读写，`SaveRole` 同事务只插 dirty 的已领 id，`ON CONFLICT DO NOTHING`）。
+  `persistence_check.py` `SCHEMA_VERSION = 44`，phase 53 断言：`0x4011` 首行 1001 1/1、
+  依次 `0x4013` 领 1001/1002/1003 各 3 条奖励、钱包 +5,500,000 coin 与 20072/20073
+  各 +1650、DB `maintask_claim == [1001,1002,1003]`、`0x4012` 推到 1004 (1/2) →
+  SIGKILL 重启后 `0x4011` 仍 1004 (1/2) 且重领 1001 status 3、背包/钱包不变；
+  v38→v44 迁移断言额外检查 `maintask_claim` 表存在且 0 行（旧库先 `DROP TABLE`）。
 - **schema v43**：新增 `plane_skill_cd(role_id, skill_id, use_time, PRIMARY KEY(role_id,
   skill_id))`（v42→v43 `CREATE TABLE IF NOT EXISTS`；`LoadKaros`/`SaveKaros` 读写，
   `SaveKaros` 先按 role 清空再插入）。`KarosState` 新增 `std::map<uint16_t,uint32_t>

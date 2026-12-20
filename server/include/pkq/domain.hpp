@@ -255,6 +255,14 @@ struct Role {
   bool common_flags_dirty = false;
   std::unordered_map<uint64_t, uint8_t> maintask_flags;
   bool maintask_flags_dirty = false;
+  // 成长主线任务 (schema v44, xml/maintasks, PM_SevenGrowManager 0x4011/0x4013):
+  // one-shot claims paid through cs_maintask_draw. The current task is simply
+  // the first xml/maintasks row not in this set (331 rows, ids 1001..1331), so
+  // only the paid ids are persisted; progress is recomputed on every 0x4012.
+  // Separate from maintask_flags above, which is TK_TutorialManager's opaque
+  // 0x4015/0x4017 flag map and not this chain.
+  std::unordered_set<uint32_t> maintask_claims;
+  bool maintask_claims_dirty = false;
   // 家园 (schema v29). `homeland_builds` is indexed by the *server* building id
   // 1..8; PM_HomeLandManager::getLocalBuildTypeByServerBuildType @0x13f4xxx maps
   // it to the client's own 713/805/716/804/801/109/103/708. Level 0 = 未建造, and

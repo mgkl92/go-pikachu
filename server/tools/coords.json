@@ -444,9 +444,17 @@
         "close": [
           1026,
           472
+        ],
+        "tab_main": [
+          298,
+          527
+        ],
+        "claim_or_go": [
+          541,
+          1750
         ]
       },
-      "note_extra": "Verified 2026-12-19 C1: (1026,472) closes to main city."
+      "note_extra": "Verified 2026-12-19 C1: (1026,472) closes to main city. 2026-12-20 M16 slice 6: the panel opens on 主线任务 by default, tab_main (298,527) reselects it; the single 0x4012 row draws 目标/进度 and reward icons, and (541,1750) is 领取奖励 when state=1 or 前往 when state=0. Claiming 1001..1003 paid gold/木材/石头 and redrew 1002/1003/1004 via the pushed 0x4012."
     },
     "dsign_panel": {
       "note": "PM_NewDailyEntry 每日签到 opened from main_city.dsign (692,466).",

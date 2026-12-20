@@ -420,6 +420,13 @@ CMD_DSIGN_FEED = 0x4210
 # 任务 (M16): PM_TaskSystemInterface::cs_task_get_info @0x1bf99a4 (empty body)
 # and cs_task_operate @0x1bf9a6c ({u8 op, u32 taskId}).
 CMD_TASK_GET_INFO = 0x4E87
+# 成长主线任务 (M16 slice 6, PM_SevenGrowManager): 0x4011 (empty) -> 0x4012
+# {u32 taskID, u64 finish, u8 state} (always one row); 0x4013 {u32 taskID} ->
+# 0x4014 {u8 status, [status == 1] u16 n + n x p_rewardValue}. Codes: 1 成功 /
+# 2 任务不存在 / 3 已经领取 / 4 未完成 / 5 未开启.
+CMD_MAINTASK_INFO = 0x4011
+SC_MAINTASK_INFO = 0x4012
+CMD_MAINTASK_DRAW = 0x4013
 CMD_TASK_OPERATE = 0x4E89
 # 图鉴收藏 (M17): 0x2D59 is empty and 0x2D54 takes one u8 tag (1..5).
 CMD_GATHER_MANUAL_INFO = 0x2D59
@@ -1212,6 +1219,11 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # right before the 0x27B6 reply.
                                SC_ROLE_UPDATE_LEVEL, SC_ROLE_UPDATE_EXP,
                                0x28EA, 0x3088, 0x4E8C,
+                               # 成长主线任务: 0x4014 pushes the next row as
+                               # 0x4012 behind the reply, and 0x4012 is also
+                               # CMD_MAINTASK_INFO's own reply (call() breaks
+                               # on the reply before buffering).
+                               SC_MAINTASK_INFO,
                                # 0x28BE sc_ger_del: the 资质 upgrade spends a
                                # sacrificed spirit and announces it separately.
                                0x28BE,
@@ -8635,6 +8647,92 @@ def run(port: int, account: str) -> bool:
         "B6 probability disclosure is read-only",
         role_snapshot(client) == snap_b6_before,
         f"before={snap_b6_before} after={role_snapshot(client)}")
+
+    # 成长主线任务 (M16 slice 6, xml/maintasks, PM_SevenGrowManager 0x4011/0x4013).
+    # The card only ever draws manager array[0], so the server walks the 331-row
+    # table sequentially: current = first unclaimed row. This role ended the run
+    # at level 5 with chapter 1 cleared, so 1001 (level 2), 1002 (chapter 1) and
+    # 1003 (level 5) are claimable while 1004 (上阵2只精灵, the MVP fields one)
+    # stops at 1/2.
+    def parse_main_row(data: bytes):
+        rr = Reader(data)
+        row = (rr.u32(), rr.u64(), rr.u8())
+        return row, rr.pos == len(rr.data)
+
+    def draw_main(task_id: int):
+        data = client.call(CMD_MAINTASK_DRAW, struct.pack(">I", task_id)).payload
+        rr = Reader(data)
+        status = rr.u8()
+        rows = dsign_rewards(rr, rr.u16()) if status == 1 else []
+        return status, rows, len(data), rr.pos == len(rr.data)
+
+    client.pushes.clear()
+    snap_p1 = role_snapshot(client)
+    bag_p1_before = dict(bag_items(client))
+    main0_payload = client.call(CMD_MAINTASK_INFO).payload
+    info0, main0_eof = parse_main_row(main0_payload)
+
+    def expect_next_push(row):
+        frame = client.read_push(SC_MAINTASK_INFO, timeout=1.0)
+        if frame is None:
+            return None
+        pushed, eof = parse_main_row(frame.payload)
+        return pushed if eof and pushed == row else (pushed, eof)
+
+    draw_unknown = draw_main(9999)
+    draw_not_open = draw_main(1005)
+    draw_1001 = draw_main(1001)
+    push_after_1001 = expect_next_push((1002, 1, 1))
+    info_after_1001 = parse_main_row(client.call(CMD_MAINTASK_INFO).payload)
+    draw_1002 = draw_main(1002)
+    push_after_1002 = expect_next_push((1003, 1, 1))
+    draw_1003 = draw_main(1003)
+    push_after_1003 = expect_next_push((1004, 1, 0))
+    info_after_1003 = parse_main_row(client.call(CMD_MAINTASK_INFO).payload)
+    draw_1004 = draw_main(1004)
+    draw_1001_again = draw_main(1001)
+    draw_1005_again = draw_main(1005)
+    bag_p1_after = dict(bag_items(client))
+    snap_p1_after = role_snapshot(client)
+
+    want_1001 = [(1, 500000, 500000), (6, 20072, 600), (6, 20073, 600)]
+    want_1002 = [(1, 4000000, 4000000), (6, 20072, 400), (6, 20073, 400)]
+    want_1003 = [(1, 1000000, 1000000), (6, 20072, 650), (6, 20073, 650)]
+    p1_checks = [
+        ("level", snap_p1["level"] >= 5),
+        ("info0", main0_eof and info0 == (1001, 1, 1)),
+        ("unknown", draw_unknown == (2, [], 1, True)),
+        ("not_open", draw_not_open == (5, [], 1, True)),
+        ("draw_1001", draw_1001 == (1, want_1001, 1 + 2 + len(want_1001) * 5,
+                                     True)),
+        ("push_1001", push_after_1001 == (1002, 1, 1)),
+        ("info_1001", info_after_1001[1] and info_after_1001[0] == (1002, 1, 1)),
+        ("draw_1002", draw_1002[0] == 1 and draw_1002[1] == want_1002
+         and draw_1002[3]),
+        ("push_1002", push_after_1002 == (1003, 1, 1)),
+        ("draw_1003", draw_1003[0] == 1 and draw_1003[1] == want_1003
+         and draw_1003[3]),
+        ("push_1003", push_after_1003 == (1004, 1, 0)),
+        ("info_1003", info_after_1003[1] and info_after_1003[0] == (1004, 1, 0)),
+        ("draw_1004_unfinished", draw_1004 == (4, [], 1, True)),
+        ("draw_1001_again", draw_1001_again == (3, [], 1, True)),
+        ("draw_1005_again", draw_1005_again == (5, [], 1, True)),
+        ("wallet",
+         snap_p1_after["coin"] == snap_p1["coin"] + 500000 + 4000000 + 1000000
+         and bag_p1_after.get(20072, 0) == bag_p1_before.get(20072, 0) + 1650
+         and bag_p1_after.get(20073, 0) == bag_p1_before.get(20073, 0) + 1650),
+    ]
+    failures += not step(
+        "M16 slice 6 0x4011/0x4013: 成长主线任务 serves the current row, pays "
+        "1001-1003 in order, pushes the next row, and refuses 2/3/4/5",
+        all(ok for _, ok in p1_checks),
+        f"failed={[name for name, ok in p1_checks if not ok]} "
+        f"info0={info0}/{main0_eof} unknown={draw_unknown} "
+        f"not_open={draw_not_open} d1001={draw_1001} push1={push_after_1001} "
+        f"info1={info_after_1001} d1002={draw_1002} push2={push_after_1002} "
+        f"d1003={draw_1003} push3={push_after_1003} info3={info_after_1003} "
+        f"d1004={draw_1004} again={draw_1001_again}/{draw_1005_again} "
+        f"coin={snap_p1['coin']}->{snap_p1_after['coin']}")
 
     helpers.close()
     client.close()

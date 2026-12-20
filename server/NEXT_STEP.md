@@ -11507,3 +11507,89 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   23101/23102/23106 各 1；`build/libgame_fix28.so` md5 未变。
 - 测试复跑：build / `--self-test` / ctest 1/1 / `vertical_slice` **311 ×2**（两个
   fresh DB）/ `persistence_check` **210** 全绿。
+
+
+---
+
+## 2026-12-20 M16 切片 6 成长主线任务（schema v44；arm64 原 UI 验收）
+
+### 1. 反编译侦察与命令链
+
+- `PM_SevenGrowManager::onServerMsgRecv` 的 0x4011/0x4013 链：`cs_maintask_info 0x4011`
+  空体（`TK_SceneLoading::initDataOnFrame` 每次进场景发；builder 写 u8 0 + u16 cmd，
+  期望 0x4012）→ `PM_SevenGrowManager::sc_maintask_info @0x1ccb400` 先清数组再只插
+  1 个 `PM_ServerGrowTask {u32 taskID, u64 finish, u8 state}`；`cs_maintask_draw 0x4013
+  {u32 taskID}`（`PM_LayerGrowMainTask::onGetClick`）→ `PM_SevenGrowManager::
+  sc_maintask_draw @0x1ccbbec` 读 `u8 status`，只有 status==1 继续
+  `u16 n + n×p_rewardValue`；状态码 1 成功/2 任务不存在/3 已经领取/4 未完成/5 未开启。
+- 明确排除：`0x4015/0x4016`、`0x4017/0x4018` 是 `TK_TutorialManager` 的位图链（已实现
+  `role_flag` kind2，教程功能）；`xml/growtask` 371 行 / 7 个 `day` 组属于
+  `cs_payGuide_seven_*`（0x3dbf/0x3dc1/0x3dc4/0x3dc5/0x3dc7）7 天链，与本切片无关。
+- `xml/maintasks`（`reverse/work/decoded_xb/xml/maintasks`）：331 行 id 1001..1331
+  连续，`<maintask id desc funtype funtype1 value bgImg>` + `<reward type="2" typeid
+  num/>`（`num` 是数量；20007 金币 ×331、20073 石头 ×331、20072 木材 ×268…）；
+  文件尾在 `</maintasks>` 后有杂散 0xef 字节，严格 XML 解析失败，服务端按块扫描。
+  `funtype` 分布 306×198 / 303×125 / 804×8，是「前往」按钮 changePageID，不是条件。
+- 章节映射：普通关 `funtype1` 的 100040/100060/102660 对应 chapterlist page1 的
+  第1/3/100章（`number=N`）；转生后 `funtype1` 102720/103460 对应 chapterlist3
+  page4 的 90 行（`number=101..190`，第N章 = `100+N`）。
+
+### 2. 实现
+
+- `catalog.hpp/cpp`：`MainTaskProto` + `main_tasks_` + `FindMainTask`/`main_task_count`；
+  按块解析 331 行，reward 映射 `RewardEntry{type=1, value=typeid, count=num}`。
+- `world.hpp/cpp`：`kCmdMaintaskInfo 0x4011`/`kScMaintaskInfo 0x4012`/
+  `kCmdMaintaskDraw 0x4013`；`EvaluateMainTask` 按 desc 前缀判定（等级、转生、普通章、
+  转生后章、上阵只数、首只精灵等级、装备强化/精炼→0、精灵进化/转生→0、战力
+  `FightPowerOf`、`funtype==804` 家园建筑经 `funtype1/10` 与 `kHomeBuildLocalType`
+  映射 `homeland_builds[1..8]`）；`OnMaintaskInfo` / `OnMaintaskDraw`（1/2/3/4/5 状态，
+  成功 `GrantRewards` + `PushItems` + `PushCurrency` + `SaveRole`，并在回复后推一帧
+  `0x4012` 带下一行）；`frame.hpp` 显式映射 0x4011→0x4012 / 0x4013→0x4014；
+  `main.cpp` `--self-test` 加 2 条。
+- `repository.cpp`：`kSchemaVersion 43→44`，`maintask_claim(role_id, task_id, PK)`；
+  `LoadMaintaskClaims`/`SaveMaintaskClaims`（只插 dirty 的已领 id，`SaveRole` 同事务）。
+- `domain.hpp`：`Role::maintask_claims` + `maintask_claims_dirty`（只存已领 id，
+  当前行 = 表里第一个未领行；与 `maintask_flags` 教程位图分开）。
+
+### 3. 测试
+
+- `vertical_slice` 新增 M16 slice 6 段：info0 (1001,1,1)、unknown 2、not_open 5、
+  领 1001 回 18B（3 条奖励）、push (1002,1,1)、领 1002、领 1003、push (1004,1,0)、
+  info (1004,1,0)、1004 拒绝 4、1001 重领 3、1005 拒绝 5；钱包 +5,500,000 coin，
+  20072/20073 各 +1650。总 **312 ×2**（fresh DB A/B/C，全部 `ALL CHECKS PASSED`）。
+- `persistence_check`：`SCHEMA_VERSION=44`，phase 53（首行 1001、三连领、DB
+  `maintask_claim=[1001,1002,1003]`、SIGKILL 后 `0x4011` 仍 1004 1/2、重领 1001 status 3、
+  钱包/背包不变）+ v38→v44 迁移（先 DROP `maintask_claim`，迁移后表存在 0 行），
+  总 **212** 全绿。
+- build / `--self-test` / ctest 1/1 全绿；`build/libgame_fix28.so` md5 未变
+  `91bfbc53519fe128f5caaf21659719cc`。
+
+### 4. arm64 原 UI 验收（无 Frida 伪造/删节点）
+
+- 服务端用当前 build 跑 `data/pkq.db`（v43→v44），临时 `UPDATE role SET level=5 WHERE
+  id=1` 让 1001/1002/1003 可领（chapter 1 已有 3★ 记录）；备份
+  `/tmp/pkq_p1_pre_ui.db` 在播种前保存。
+- AVD 重启后 `bash tools/m5_launch.sh` 冷启动 `M5 PASS (error get=0)`。
+- 主城 `任务 (829,466)` 打开原任务面板，默认停在 `主线任务` 页签：日志
+  `maintask info role=1 task=1001 finish=1/1 state=1` + `0x4011 in=0B -> out=13B`；
+  卡片显示「目标: 训练师等级达到2级 / 进度: 1/1 / 完成 / 500.00千 / 600 / 600」。
+  截图 `artifacts/m16_maintask_before_20261220.png`。
+- 点 `领取奖励 (541,1750)`：`maintask draw role=1 task=1001 claim rewards=3 coin=500000
+  ... items=2 next=1002` + `0x4013 in=4B -> out=18B` + `push cmd=0x4012 out=13B`；
+  顶栏金币 `48.23百万→48.73百万`，飘 `获得金币*500000 / 木材*600 / 石头*600`，卡片
+  当场换成 1002（4.00百万/400/400）。截图 `artifacts/m16_maintask_claimed_1001_20261220.png`。
+- 再点两次：1002 → 顶栏 52.73百万、卡片 1003；1003 → 顶栏 53.73百万、卡片切到
+  1004「目标: 上阵2只精灵 / 进度: 1/2」，按钮变 `前往`（无领取按钮，与 state 0 一致）。
+  截图 `artifacts/m16_maintask_claimed_1002_20261220.png`、
+  `artifacts/m16_maintask_next_1004_20261220.png`。
+- DB（播种后验收态）：`user_version=44`、`maintask_claim=[(1,1001),(1,1002),(1,1003)]`、
+  `role(1).level=5/gold=53736974`、item 20072 11710 / 20073 1710；`adb logcat` 无
+  SIGSEGV/Fatal。坐标写入 `tools/coords.json`：`task_panel.tab_main [298,527]`、
+  `task_panel.claim_or_go [541,1750]`。
+
+### 5. 收尾与终态
+
+- 停 12381、删 `data/pkq.db-wal`/`-shm`，从 `/tmp/pkq_p1_pre_ui.db` 恢复 `data/pkq.db`
+  并重启；日志 `[db] schema at version 44 (was 43)`；pid **45729**，日志 `/tmp/pkq_srv.log`。
+- 终态：`pragma user_version=44`；role1 `level=1/exp=0/role_rank=1/gold=48236974/
+  diamond=12780/energy=180`；`maintask_claim` 0 行；`build/libgame_fix28.so` md5 未变。

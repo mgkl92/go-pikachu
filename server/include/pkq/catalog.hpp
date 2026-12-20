@@ -326,6 +326,24 @@ struct TaskProto {
   std::vector<RewardEntry> rewards;
 };
 
+// One row of `xml/maintasks` (331 rows, ids 1001..1331) - the 成长主线任务 card
+// PM_LayerGrowMainTask draws. PM_SevenGrowManager::initGrowMainTaskConfig
+// @0x1ccd9ec parses it into PM_GrowMainTask: `funtype`/`funtype1` are the Go
+// button's changePageID/smallChangePageID (so they are jump targets, not
+// conditions), `value` is the target the card prints as finish/value and
+// `desc` is the only place a threshold ("训练师等级达到2级") is spelled out.
+// Children are `<reward type typeid num/>`, normalised like xml/task to
+// RewardEntry{type = 1, value = typeid, count = num}.
+struct MainTaskProto {
+  uint32_t id = 0;
+  std::string desc;
+  uint32_t funtype = 0;
+  uint32_t funtype1 = 0;
+  uint64_t value = 0;
+  std::string bg_img;
+  std::vector<RewardEntry> rewards;
+};
+
 // One row of `xml/description/pokedex` (346 rows): one 形态 of one spirit.
 // PM_LayerPokedex builds one PokeDexData per row (`index`/`gerID`/`area`/
 // `shapecount`/`gerlight` map 1:1 onto setindex/setGerTypeID/setArea/
@@ -596,6 +614,13 @@ class Catalog {
     return it == task_types_.end() ? kEmpty : it->second;
   }
   [[nodiscard]] size_t task_count() const { return tasks_.size(); }
+  [[nodiscard]] const MainTaskProto* FindMainTask(uint32_t id) const {
+    const auto it = main_task_index_.find(id);
+    return it == main_task_index_.end() ? nullptr : &main_tasks_[it->second];
+  }
+  // Every `xml/maintasks` row in table order (ids 1001..1331).
+  [[nodiscard]] const std::vector<MainTaskProto>& main_tasks() const { return main_tasks_; }
+  [[nodiscard]] size_t main_task_count() const { return main_tasks_.size(); }
   [[nodiscard]] const std::vector<ShopProto>& shops() const { return shops_; }
   [[nodiscard]] size_t shop_goods_count() const { return shop_goods_.size(); }
   // `xml/shop/box` rows keyed by id (扭蛋/宝箱商店 prices).
@@ -894,6 +919,8 @@ class Catalog {
   std::vector<TaskProto> tasks_;
   std::unordered_map<uint32_t, size_t> task_index_;
   std::unordered_map<uint8_t, std::vector<uint32_t>> task_types_;
+  std::vector<MainTaskProto> main_tasks_;
+  std::unordered_map<uint32_t, size_t> main_task_index_;
   std::vector<PokedexFormProto> pokedex_forms_;
   // ger id -> its shapecount values in table order.
   std::unordered_map<uint16_t, std::vector<uint8_t>> pokedex_forms_by_ger_;

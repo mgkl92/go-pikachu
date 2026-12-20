@@ -240,7 +240,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             activity_list, activity_energy, role_get_energy,
                             role_multi_buy_energy,
                             pkq_book_bit_flag, pkq_book_set_bit_flag,
-                            maintask_bit_flag, maintask_set_bit_flag)
+                            maintask_bit_flag, maintask_set_bit_flag,
+                            CMD_MAINTASK_INFO, CMD_MAINTASK_DRAW,
+                            SC_MAINTASK_INFO)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -248,7 +250,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -5254,6 +5256,68 @@ def main() -> int:
             f"db={stored_cap} wire=({kept_cap_snap['role_rank']},"
             f"{kept_cap_snap['level']},{kept_cap_snap['exp']}) cap={kept_cap}")
 
+        # phase 53: 成长主线任务 (M16 slice 6, schema v44). 0x4013 pays the first
+        # finished xml/maintasks rows into coin and item stacks and writes one
+        # maintask_claim row per paid id; the claim rows and the next current
+        # row (1004 at 1/2 because the MVP fields one spirit) survive SIGKILL.
+        client = login(args.port, account)
+        snap_mt_before = role_snapshot(client)
+        bag_mt_before = dict(bag_items(client))
+        info_mt = Reader(client.call(CMD_MAINTASK_INFO).payload)
+        mt0 = (info_mt.u32(), info_mt.u64(), info_mt.u8())
+        paid_mt = []
+        for want_id in (1001, 1002, 1003):
+            reply_mt = Reader(client.call(
+                CMD_MAINTASK_DRAW, struct.pack(">I", want_id)).payload)
+            status_mt = reply_mt.u8()
+            reward_n = reply_mt.u16() if status_mt == 1 else 0
+            paid_mt.append((want_id, status_mt, reward_n))
+            if status_mt == 1:
+                for _ in range(reward_n):
+                    reply_mt.u8()
+                    reply_mt.u32()
+                client.read_push(SC_MAINTASK_INFO, timeout=1.0)
+        info_mt_after = Reader(client.call(CMD_MAINTASK_INFO).payload)
+        mt_after = (info_mt_after.u32(), info_mt_after.u64(), info_mt_after.u8())
+        bag_mt_after = dict(bag_items(client))
+        snap_mt_after = role_snapshot(client)
+        client.close()
+        con = sqlite3.connect(args.db)
+        stored_claims = [row[0] for row in con.execute(
+            "SELECT task_id FROM maintask_claim WHERE role_id = ? ORDER BY task_id",
+            (role_id,))]
+        con.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_mt_kept = Reader(client.call(CMD_MAINTASK_INFO).payload)
+        mt_kept = (info_mt_kept.u32(), info_mt_kept.u64(), info_mt_kept.u8())
+        again_mt_kept = Reader(client.call(
+            CMD_MAINTASK_DRAW, struct.pack(">I", 1001)).payload).u8()
+        bag_mt_kept = dict(bag_items(client))
+        snap_mt_kept = role_snapshot(client)
+        client.close()
+        failures += not step(
+            "M16 slice 6 0x4013 成长主线任务 claims survive SIGKILL (schema v44)",
+            mt0 == (1001, 1, 1)
+            and paid_mt == [(1001, 1, 3), (1002, 1, 3), (1003, 1, 3)]
+            and mt_after == (1004, 1, 0)
+            and stored_claims == [1001, 1002, 1003]
+            and snap_mt_after["coin"] == snap_mt_before["coin"] + 5500000
+            and bag_mt_after.get(20072, 0) == bag_mt_before.get(20072, 0) + 1650
+            and bag_mt_after.get(20073, 0) == bag_mt_before.get(20073, 0) + 1650
+            and mt_kept == (1004, 1, 0)
+            and again_mt_kept == 3
+            and bag_mt_kept.get(20072) == bag_mt_after.get(20072)
+            and bag_mt_kept.get(20073) == bag_mt_after.get(20073)
+            and snap_mt_kept["coin"] == snap_mt_after["coin"],
+            f"t0={mt0} paid={paid_mt} after={mt_after} stored={stored_claims} "
+            f"coin={snap_mt_before['coin']}->{snap_mt_after['coin']} "
+            f"bag72={bag_mt_before.get(20072)}->{bag_mt_after.get(20072)} "
+            f"kept={mt_kept} again={again_mt_kept} "
+            f"coin_kept={snap_mt_kept['coin']} "
+            f"bag_kept={bag_mt_kept.get(20072)}/{bag_mt_kept.get(20073)}")
+
         server.stop()
         v38_path = args.db + ".v38"
         if os.path.exists(v38_path):
@@ -5266,6 +5330,7 @@ def main() -> int:
         dst.execute("DROP TABLE karos_plane")
         dst.execute("DROP TABLE plane_equip")
         dst.execute("DROP TABLE plane_skill_cd")
+        dst.execute("DROP TABLE maintask_claim")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("PRAGMA user_version = 38")
@@ -5292,17 +5357,21 @@ def main() -> int:
             "SELECT COUNT(*) FROM plane_equip").fetchone()[0]
         plane_skill_cd_rows38 = con.execute(
             "SELECT COUNT(*) FROM plane_skill_cd").fetchone()[0]
+        maintask_claim_rows38 = con.execute(
+            "SELECT COUNT(*) FROM maintask_claim").fetchone()[0]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v43, creates "
-            "role_flag/karos_plane/plane_equip/plane_skill_cd "
+            "a v38 database migrates to v44, creates "
+            "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim "
             "and adds karos plane_level/special_display_type",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
             and "plane_equip" in tables38
             and "plane_skill_cd" in tables38
+            and "maintask_claim" in tables38
+            and maintask_claim_rows38 == 0
             and "plane_level" in karos_columns38
             and "special_display_type" in karos_columns38
             and all(level == 1 for level in karos_planes38)
@@ -5315,6 +5384,8 @@ def main() -> int:
             f"has_plane_table={'karos_plane' in tables38} "
             f"has_plane_equip={'plane_equip' in tables38} "
             f"has_plane_skill_cd={'plane_skill_cd' in tables38} "
+            f"has_maintask_claim={'maintask_claim' in tables38} "
+            f"maintask_claim_rows={maintask_claim_rows38} "
             f"plane_col={'plane_level' in karos_columns38} "
             f"special_col={'special_display_type' in karos_columns38} "
             f"planes={karos_planes38} specials={karos_specials38} "

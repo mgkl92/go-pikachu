@@ -102,6 +102,10 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x39F9: return 0x39FA;  // cs_carlos_get_rank -> sc_carlos_get_rank
     case 0x39FD: return 0x39FE;  // cs_carlos_reborn -> sc_carlos_reborn
     case 0x3A04: return 0x3A05;  // cs_carlos_season_info -> sc_carlos_season_info
+    // 成长主线任务 (PM_SevenGrowManager): info/draw are adjacent pairs, listed
+    // so the mapping stays explicit next to the rest of the table.
+    case 0x4011: return 0x4012;  // cs_maintask_info -> sc_maintask_info
+    case 0x4013: return 0x4014;  // cs_maintask_draw -> sc_maintask_draw
     // 飞机装配 (PM_PlaneEquipManager): every request answers with +1.
     case 0x5B05: return 0x5B06;  // cs_plane_equip -> sc_plane_equip
     case 0x5B07: return 0x5B08;  // cs_plane_down_equip -> sc_plane_down_equip

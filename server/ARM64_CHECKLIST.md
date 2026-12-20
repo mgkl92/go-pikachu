@@ -564,6 +564,26 @@
     `b6_rate_equip_20261219.png`、`b6_rate_other_20261219.png`、
     `b6_rate_search_20261219.png`；实测坐标写入 `tools/coords.json`
     （`main_city.quick_page_toggle/rate_entrance`、`rate_panel`、`flow_b6_rate`）。
+- [x] **B8 成长主线任务（M16 切片 6，2026-12-20，schema v44）**：
+  `cs_maintask_info 0x4011`（空）→ `sc_maintask_info 0x4012` = `{u32 taskID, u64 finish,
+  u8 state}`（只下发 `xml/maintasks` 331 行的当前未领行，state 0 进行中/1 可领取）；
+  `cs_maintask_draw 0x4013 {u32 taskID}` → `sc_maintask_draw 0x4014` = `{u8 status[, 1:
+  u16 n + n×p_rewardValue]}`，状态码 1 成功/2 任务不存在/3 已领取/4 未完成/5 未开启；
+  `ResponseCommandFor` 显式 `0x4011→0x4012`/`0x4013→0x4014`；新表 `maintask_claim`
+  （v43→v44 + phase 53 + v38→v44 迁移断言），成功领取发奖后 `SaveRole` 并推下一行 `0x4012`。
+  条件按 `desc` 前缀覆盖全部 331 行（等级/转生/普通关 page1/转生后关 page4 number=100+N/
+  上阵只数/首只精灵等级/战力/`funtype=804` 家园建筑）；精灵进化+转生与装备强化/精炼
+  4 类无法观测保持 0。断言：`vertical_slice` **312 ×2**，`persistence_check` **212**，
+  `--self-test` 2 条映射。arm64 原 UI 验收（无 Frida 伪造/删节点；临时把 role1 等级置 5，
+  验后从 `/tmp/pkq_p1_pre_ui.db` 恢复）：主城 `任务 (829,466)` 默认开 `主线任务` 页，
+  `0x4011 in=0B -> out=13B`，卡片「训练师等级达到2级 / 1/1 / 完成 / 500.00千 / 600 / 600」，
+  点 `领取奖励 (541,1750)` 发 `0x4013 in=4B -> out=18B` + `push 0x4012 out=13B`，
+  顶栏金币 `48.23→48.73百万`、飘 `获得金币*500000 / 木材*600 / 石头*600`，卡片当场
+  切到 1002（4.00百万/400/400）；连领 1002/1003 后顶栏 `53.73百万`，卡片切到 1004
+  「上阵2只精灵 1/2」且按钮变 `前往`；DB `maintask_claim=[1001,1002,1003]`，无 SIGSEGV。
+  截图 `artifacts/m16_maintask_before_20261220.png`、`m16_maintask_claimed_1001_20261220.png`、
+  `m16_maintask_claimed_1002_20261220.png`、`m16_maintask_next_1004_20261220.png`；
+  坐标 `tools/coords.json` → `task_panel.tab_main [298,527]`、`claim_or_go [541,1750]`。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

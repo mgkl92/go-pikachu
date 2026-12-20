@@ -175,6 +175,10 @@ class Repository {
   // transaction. Only claimed boxes are stored.
   bool SavePokedexBoxes(const Role& role);
   bool SaveHandbookClaims(const Role& role);
+  // 成长主线任务 (schema v44): upserts the paid xml/maintasks ids, same
+  // transaction. Only claims are stored; the current task is the first
+  // unclaimed row of the table.
+  bool SaveMaintaskClaims(const Role& role);
   bool SaveHandbookReads(const Role& role);
   // role_flag (schema v39): common flag map (kind 1) and main-task flag map
   // (kind 2), upserted inside SaveRole's transaction.
@@ -210,6 +214,7 @@ class Repository {
   bool LoadDojangClears(Role* role);
   bool LoadPokedexBoxes(Role* role);
   bool LoadHandbookClaims(Role* role);
+  bool LoadMaintaskClaims(Role* role);
   bool LoadHandbookReads(Role* role);
   bool LoadRoleFlags(Role* role);
   bool LoadHomeland(Role* role);

@@ -9,7 +9,10 @@
 > 切片 4 = **世界首领时段** `3004`（12:30–13:30）/ `3003`（20:00–21:00），
 > `role_daily(key=3/4)` 在打架当下判窗口，加 `PKQ_DAILY_CLOCK=HH:MM` 时钟探针；
 > 切片 5 = **任务变化推送** 0x4E8C（计数器一动就推受影响的日常行 + 20 个宝箱行，
-> 开着的面板/宝箱当场刷新，不用冷启动，见 §2.8/§2.9）。
+> 开着的面板/宝箱当场刷新，不用冷启动，见 §2.8/§2.9）；切片 6（2026-12-20）=
+> **成长主线任务** `PM_SevenGrowManager` 0x4011/0x4013 + `xml/maintasks` 331 行 +
+> schema v44 `maintask_claim`（§2.10），与教程位图 0x4015/0x4017 及 `xml/growtask`
+> 的 7 天 `cs_payGuide_seven_*` 链都不是同一条。
 > 面板：成就/任务窗 `PM_LayerAchievementWnd`（功能号 101）与主线任务页
 > `PM_LayerTaskMain`（5 个页签 = `xml/task` 的 `display` 1/3/4/5/6），数据管理者
 > `PM_TaskSystemInterface`，表 `xml/task` 308 行。
@@ -42,10 +45,10 @@
 
 | 功能 | 命令 | 原因 |
 |---|---|---|
-| 成长任务 | `cs_maintask_draw` 0x4E? / `PM_SevenGrowManager` | 另一套表 `xml/growtask` + `maintasks`，状态码 1/2/3/4/5 =
-成功/任务不存在/已经领取/未完成/未开启（`PM_SevenGrowManager::sc_maintask_draw @0x1bcbbec`），
-和 `xml/task` 不是同一条链 |
+| `xml/growtask` 7 天成长任务 | `cs_payGuide_seven_*`（0x3dbf/0x3dc1/0x3dc4/0x3dc5/0x3dc7） | 371 行 / 7 个 `day` 组，属于 `PM_SevenGrowManager` 的 7 天乐链而不是 0x4011/0x4013 主线链；尚未接 |
 | 其余日常条件 | 见上表 16 个 type | 计数器不在服务端（好友/充值/家园/招财/符文/时段），要先建各自的玩法 |
+
+> 成长主线任务（`xml/maintasks` 331 行，0x4011/0x4013）已在**切片 6** 实现（§2.10）。
 
 ### 2.1 命令对
 
@@ -322,6 +325,52 @@ u16 removedCount, removedCount × u32 taskId
 
 已知边界：**「活跃值」标签仍然只在面板重建时刷新**（`onResetWnd` 读背包），
 0x4E8C 不会重算它；宝箱 sprite 会变（走 status），但标签数字要关掉重开。
+
+### 2.10 成长主线任务（切片 6，0x4011/0x4013，schema v44）
+
+**命令链**（反编译 `PM_SevenGrowManager` / `PM_LayerTaskMain` / `TK_SceneLoading`）：
+
+| 请求 | 处理 | 应答 | 布局 |
+|---|---|---|---|
+| `cs_maintask_info` 0x4011（空体） | `World::OnMaintaskInfo` | `sc_maintask_info` 0x4012 | `u32 taskID, u64 finish, u8 state`（`PM_SevenGrowManager::sc_maintask_info @0x1ccb400` 先清数组再只插 1 行） |
+| `cs_maintask_draw` 0x4013（`u32 taskID`） | `World::OnMaintaskDraw` | `sc_maintask_draw` 0x4014 | `u8 status`；仅 `status==1` 时继续 `u16 n + n × p_rewardValue` |
+
+- 状态码：**1 成功 / 2 任务不存在 / 3 已经领取 / 4 未完成 / 5 未开启**（面板是逐行链，
+  当前行之后的行都算未开启）；非 1 只有 1 字节。
+- 与 `0x4015/0x4017`（`TK_TutorialManager` 的 `role_flag` kind 2 位图）**不是同一条**：
+  两个命令号撞前缀但分属两个 manager；`xml/growtask`（371 行 / 7 天 `day` 组）属于
+  7 天 `cs_payGuide_seven_*` 链，也未混用。
+- 表：`xml/maintasks` **331 行**（id 1001..1331），文件尾在 `</maintasks>` 之后有杂散
+  `0xef` 字节，`catalog.cpp` 按块扫描而不是严格 XML 解析；每行
+  `<maintask id desc funtype funtype1 value bgImg>` + `<reward type="2" typeid num/>`
+  → `RewardEntry{type=1, value=typeid, count=num}`（`num` 是数量，不是 `value`）。
+  `funtype/funtype1` 是「前往」按钮的 changePageID/smallChangePageID，不是条件。
+- 模型：当前任务 = `xml/maintasks` 中第一个未领行（`Role::maintask_claims`，只落库
+  已领 id，schema **v44** 表 `maintask_claim(role_id, task_id)`，`LoadMaintaskClaims`/
+  `SaveMaintaskClaims`）。`state = 1` 当 `finish >= value`，`u64 finish` 给面板印
+  「进度: finish/value」。因此 0x4012 每次只换一行；领取成功 `GrantRewards` + `SaveRole`，
+  并在回复后推一帧 `0x4012`（下一行），否则原面板会在领取动画后重画刚领掉的行。
+- 条件评估（表里没有 condition 列，只能按 `desc` 前缀聚合；覆盖全部 331 行）：
+  - `训练师完成转生` → `role_rank > 0`；`训练师等级达到N` → `level >= N`；
+  - `通过普通关卡第N章` → page 1 `chapterlist` 的 `number == N` 整章 `ChapterCompleted`；
+  - `通过转生后普通关卡第N章` → page 4 `chapterlist3` 90 行编号 101..190，故取
+    `number == 100 + N`（第1章=101，第90章=190）；
+  - `上阵N只精灵`（以及 `+N以上`/`一转`/`二转`变体）→ MVP 只上阵 1 只，`finish = min(1, value)`；
+    含 `+`/`转` 的精灵进化/转生要求在 MVP 无法观测，保持 0；
+  - `将一只上阵精灵升到N级` → 首只精灵 `level >= N`；
+  - `将上阵精灵穿戴的一件装备强化到N级` / `精炼` → 未建模（装备强化/精炼），保持 0；
+  - `战斗力达到` → `finish = min(FightPowerOf(), value)`（value 最大到 12T）；
+  - `funtype == 804`（8 行家园建筑）→ `local = funtype1 / 10`，经
+    `kHomeBuildLocalType[1..8] = {0,713,805,716,804,801,109,103,708}` 反查
+    `role.homeland_builds[server_type]`（0=未建），`finish = min(level, value)`。
+- 已知边界：精灵进化/一转/二转与装备强化/精炼这 4 类行诚实报 0 进度（面板停在当前
+  行），其余 331 行全部有判定；`xml/growtask` 7 天链未接。
+- 验收：`vertical_slice` 新增 1 条（312 ×2）——info 1001/1/1、未知 2、未开启 5、
+  依次领 1001/1002/1003 校验 3 条奖励 18B、下一行 1002/1003/1004 push、钱包
+  +5,500,000 coin 与 20072/20073 各 +1650、1004 拒绝 4、1001 重领 3、1005 5，全部 1B；
+  `persistence_check` `SCHEMA_VERSION=44` + phase 53（claim 落库、SIGKILL 后当前行
+  1004 1/2、1001 重领 3）与 v38→v44 迁移断言，总 **212**；arm64 原 UI 验收见
+  `ARM64_CHECKLIST.md` B8 与 `NEXT_STEP.md` 2026-12-20 条目。
 
 ---
 

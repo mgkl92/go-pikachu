@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 43;
+constexpr int kSchemaVersion = 44;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -863,6 +863,19 @@ bool Repository::Migrate() {
     version = 43;
     if (!SetUserVersion(version)) return false;
   }
+  // v43 -> v44: 成长主线任务 claims (M16 slice 6). xml/maintasks has 331 one-shot
+  // rows (ids 1001..1331) and the current task is the first row not in
+  // maintask_claim, so only the paid ids are stored.
+  if (version < 44) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS maintask_claim("
+              "role_id INTEGER NOT NULL,"
+              "task_id INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, task_id))")) {
+      return false;
+    }
+    version = 44;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -975,6 +988,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadDojangClears(&role);
   LoadPokedexBoxes(&role);
   LoadHandbookClaims(&role);
+  LoadMaintaskClaims(&role);
   LoadHandbookReads(&role);
   LoadRoleFlags(&role);
   LoadHomeland(&role);
@@ -1252,6 +1266,7 @@ bool Repository::SaveRole(Role& role) {
   const bool dojang_ok = SaveDojangClears(role);
   const bool pokedex_ok = SavePokedexBoxes(role);
   const bool handbook_ok = SaveHandbookClaims(role);
+  const bool maintask_ok = SaveMaintaskClaims(role);
   const bool handbook_read_ok = SaveHandbookReads(role);
   const bool flags_ok = SaveRoleFlags(role);
   const bool homeland_ok = SaveHomeland(role);
@@ -1266,7 +1281,7 @@ bool Repository::SaveRole(Role& role) {
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
-      !handbook_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
+      !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
       !homeland_machines_ok || !dragon_ok || !karos_ok) {
     Exec("ROLLBACK");
     return false;
@@ -1287,6 +1302,7 @@ bool Repository::SaveRole(Role& role) {
   role.daily_counters_dirty = false;
   role.common_flags_dirty = false;
   role.maintask_flags_dirty = false;
+  role.maintask_claims_dirty = false;
   role.homeland_dirty = false;
   role.homeland_machines_dirty = false;
   role.dragon_dirty = false;
@@ -1448,6 +1464,31 @@ bool Repository::SaveHandbookClaims(const Role& role) {
     stmt.BindInt64(2, task_id);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save handbook claim failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadMaintaskClaims(Role* role) {
+  Statement stmt(db_, "SELECT task_id FROM maintask_claim WHERE role_id=?1 ORDER BY task_id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->maintask_claims.insert(static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)));
+  }
+  return true;
+}
+
+bool Repository::SaveMaintaskClaims(const Role& role) {
+  if (!role.maintask_claims_dirty) return true;
+  for (uint32_t task_id : role.maintask_claims) {
+    Statement stmt(db_,
+                   "INSERT INTO maintask_claim(role_id,task_id) VALUES(?1,?2) "
+                   "ON CONFLICT(role_id,task_id) DO NOTHING");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, task_id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save maintask claim failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }
