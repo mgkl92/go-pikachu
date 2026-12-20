@@ -123,6 +123,11 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x5B07: return 0x5B08;  // cs_plane_down_equip -> sc_plane_down_equip
     case 0x5B0B: return 0x5B0C;  // cs_plane_equip_info -> sc_plane_equip_info
     case 0x5B0D: return 0x5B0E;  // cs_plane_equip_compose_batch -> sc_plane_equip_compose_batch
+    // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,
+    // listed explicitly so the manager's signed-char dispatch stays in lockstep.
+    case 0x4212: return 0x4213;  // cs_dSign_draw -> sc_dSign_draw
+    case 0x4214: return 0x4215;  // cs_dSign_laohuji -> sc_dSign_laohuji
+    case 0x4216: return 0x4217;  // cs_dSign_convert_chip -> sc_dSign_convert_chip
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);

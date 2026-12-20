@@ -612,6 +612,13 @@
   （0x13c65b0）无调用者，主城扭蛋走 `PM_LayerNewEgg`，故原 UI 不可达；不做 Frida 伪造，
   用协议/持久化断言覆盖（`M27_GACHA.md` §7）。断言：`vertical_slice` **323 ×2**、
   `persistence_check` **213**（phase 54）、`--self-test` 新增 4 条。
+- [x] **M15 新签到切片 4 老虎机/抽奖池/筹码兑换**（2026-12-20 协议级 + 持久化断言，
+  **无 arm64 原 UI**）：`cs_dSign_draw 0x4212` / `cs_dSign_laohuji 0x4214` /
+  `cs_dSign_convert_chip 0x4216` + `0x4206 info` 四槽回填；`xml/sign_lottery`
+  6 级奖池解析；新表 `dsign_lottery` v44→v45；`PM_LayerDailyRewardPool` 无
+  `create()` 调用者（死 UI），0x4212 只做协议断言；老虎机/兑换本轮未跑 arm64
+  原 UI（`M15_DSIGN.md` §9）。断言：`vertical_slice` **330 ×2**、
+  `persistence_check` **218**（phase 55）、`--self-test` 新增 3 条。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

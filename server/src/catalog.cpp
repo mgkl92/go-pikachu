@@ -53,6 +53,18 @@ uint32_t AttrU32(const std::string& tag, const std::string& name) {
   return static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
 }
 
+double AttrDouble(const std::string& tag, const std::string& name, double fallback) {
+  const size_t at = tag.find(name);
+  if (at == std::string::npos) return fallback;
+  const size_t quote = tag.find('"', at + name.size());
+  if (quote == std::string::npos) return fallback;
+  const size_t end = tag.find('"', quote + 1);
+  if (end == std::string::npos) return fallback;
+  const std::string value = tag.substr(quote + 1, end - quote - 1);
+  if (value.empty()) return fallback;
+  return std::strtod(value.c_str(), nullptr);
+}
+
 }  // namespace
 
 uint32_t ExpToNext(uint32_t level) {
@@ -618,6 +630,64 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     month.item_ids[2] = ToU32(row.Get("itemid2"));
     month.ger_type_id = ToU32(row.Get("gertypeid"));
     daily_sign_months_[month.month] = month;
+  }
+
+  // 新签到 lottery pool / slot machine / chip exchange (xml/sign_lottery,
+  // PM_NewDailyRewardDataManager::initDailyPoolXml @0x1341480). The root
+  // `<lotteries min max ctod dtoc>` holds the bet bounds and the two exchange
+  // rates; each `<lottery typeid=N>` owns `<reward id type itemid num/>` rows
+  // that are payouts of pool level N (1..6).
+  {
+    const std::string lottery_text = ReadFile(decoded_dir + "/xml/sign_lottery");
+    const size_t root_open = lottery_text.find("<lotteries");
+    if (root_open != std::string::npos) {
+      const size_t root_close = lottery_text.find('>', root_open);
+      if (root_close != std::string::npos) {
+        const std::string root_tag =
+            lottery_text.substr(root_open, root_close - root_open + 1);
+        daily_lottery_min_bet_ = AttrU32(root_tag, "min");
+        const uint32_t max_bet = AttrU32(root_tag, "max");
+        if (max_bet != 0) daily_lottery_max_bet_ = max_bet;
+        daily_lottery_ctod_ = AttrDouble(root_tag, "ctod", daily_lottery_ctod_);
+        daily_lottery_dtoc_ = AttrDouble(root_tag, "dtoc", daily_lottery_dtoc_);
+      }
+      size_t lottery_pos = root_open;
+      while ((lottery_pos = lottery_text.find("<lottery ", lottery_pos)) !=
+             std::string::npos) {
+        const size_t open_close = lottery_text.find('>', lottery_pos);
+        if (open_close == std::string::npos) break;
+        const size_t close = lottery_text.find("</lottery>", open_close);
+        if (close == std::string::npos) break;
+        DailyLotteryLevelProto level;
+        level.type_id = static_cast<uint8_t>(
+            AttrU32(lottery_text.substr(lottery_pos, open_close - lottery_pos + 1),
+                    "typeid"));
+        const std::string block =
+            lottery_text.substr(open_close + 1, close - open_close - 1);
+        for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+          const uint32_t item_id = ToU32(row.Get("itemid"));
+          const uint32_t count = ToU32(row.Get("num"));
+          const uint32_t kind = ToU32(row.Get("type"));
+          if (item_id == 0 || count == 0) continue;
+          RewardEntry entry;
+          entry.type = static_cast<uint8_t>(kind == 0 ? 1 : kind);
+          entry.value = item_id;
+          entry.count = count;
+          level.rewards.push_back(entry);
+        }
+        if (level.type_id != 0 && !level.rewards.empty()) {
+          daily_lottery_levels_.push_back(std::move(level));
+        }
+        lottery_pos = close + 10;
+      }
+    }
+    std::sort(daily_lottery_levels_.begin(), daily_lottery_levels_.end(),
+              [](const DailyLotteryLevelProto& a, const DailyLotteryLevelProto& b) {
+                return a.type_id < b.type_id;
+              });
+    for (const DailyLotteryLevelProto& level : daily_lottery_levels_) {
+      daily_lottery_level_index_[level.type_id] = &level - daily_lottery_levels_.data();
+    }
   }
 
   // 任务 (xml/task, M16). PM_TaskConfigure::initTaskTemplete @0x1bf5db4 loads
@@ -1232,6 +1302,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu daily-sign days\n", daily_signs_.size());
   std::printf("[catalog] daily-sign 7-day box: %zu rewards, %zu month rows\n",
               daily_sign_seven_.size(), daily_sign_months_.size());
+  std::printf("[catalog] daily-lottery: %zu pool levels (min=%u max=%u ctod=%.2f "
+              "dtoc=%.2f)\n",
+              daily_lottery_levels_.size(), daily_lottery_min_bet_,
+              daily_lottery_max_bet_, daily_lottery_ctod_, daily_lottery_dtoc_);
   std::printf("[catalog] %zu tasks (%zu main, %zu daily, %zu achievement, %zu union, "
               "%zu wor, %zu positive)\n",
               tasks_.size(), TaskIdsOfType(1).size(), TaskIdsOfType(2).size(),

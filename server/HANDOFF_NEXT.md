@@ -10,7 +10,33 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**P3a M27 legacy 旧版扭蛋 4 命令已实现并通过协议级 + 持久化断言（schema 仍 v44）**：
+**最新（2026-12-20）**：**M15 新签到切片 4（老虎机 / 抽奖池 / 筹码兑换，schema v45）已实现并通过协议级 + 持久化断言**：
+- 命令：`cs_dSign_draw 0x4212 -> 0x4213`（每日 1 次奖池抽，`u8 status` + 成功
+  `u8 rewardIndex + u16 poolLv + u16 1 + p_rewardValue + u16 leftDraw +
+  u16 poolLvUpLeft`）、`cs_dSign_laohuji 0x4214 -> 0x4215`（`{u32 bet}`，
+  3×u8 图案 1..7 + `u32 ratio×100` + `u32 payout`，三连同号赔 `bet*symbol`）、
+  `cs_dSign_convert_chip 0x4216 -> 0x4217`（`{u8 type,u32 amount}`，
+  type1 钻→筹码按 dtoc、type2 筹码→钻按 ctod，`chipDelta` 负数补码 +
+  `u8 reserved + u32 diamondDelta`）；`ResponseCommandFor` 显式 3 条 +
+  `--self-test` 3 条。
+- 表：`xml/sign_lottery` 解析 6 级奖池与 min/max/ctod/dtoc；`dsign_lottery`
+  新表 v44→v45（`chips/pool_lv/pool_draws/draw_day/pool_left`），
+  `OnDSignInfo` 回填 `LeftDrawCount/PoolLv/PoolLvUpLeftTimes/ChipNum`，
+  签到/补签应答回真实 `role->dsign_chips`。
+- 可达性：`PM_LayerDailyRewardPool` 在 shipped client 无 `create()` 调用者（死 UI），
+  0x4212 只做协议级断言；不做 Frida 伪造；老虎机/兑换本轮未跑 arm64 原 UI。
+- 断言：`vertical_slice` **330 ×2**（M15 步骤 21d 新增 7 条）；
+  `persistence_check` **218 PASS**（`SCHEMA_VERSION=45`，phase 55 校验
+  `dsign_lottery` 行、100 钻→10 筹码、投注结算、2 筹码→18 钻、SIGKILL 保持，
+  v38→v45 迁移含 `dsign_lottery`）；`--self-test` 与 ctest 1/1。
+- 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
+  role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
+  `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
+下一步：**P3c `airport_nature` 全 0 属性**（按表值全 0 只做解析/显示口径，不发明战斗
+公式，无需 arm64）→ **非付费低等级面板可达性盘点**（102/802/115/103/105/106/
+201/725/202/114/113/851/403/837）→ 低成本实现顺序见 `NEXT_STEP.md` 最新节。
+
+**上一轮（2026-12-20）**：**P3a M27 legacy 旧版扭蛋 4 命令已实现并通过协议级 + 持久化断言（schema 仍 v44）**：
 - 命令：`cs_box_shop_view 0x2ef6 -> 0x2ef7`（`u8 status` + 1 时 `u16 count + rows`）、
   `cs_box_shop_refresh 0x2ef8 -> 0x2ef9`（同 rows + `u32 refreshTime=LocalDayEnd`）、
   `cs_box_shop_get 0x2efa -> 0x2efb`（仅 status，按当前 offer 扣货币/钻石发奖）、
@@ -29,11 +55,7 @@
 - 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
   role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
   `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
-下一步：**P3b M15 新签到**（`0x4212 cs_dSign_draw` / `0x4214 cs_dSign_laohuji` /
-`0x4216 cs_dSign_convert_chip` + 回填 `0x4206 info` 槽）→ **P3c `airport_nature` 全 0 属性**
-（按表值全 0 只做解析/显示口径，不发明战斗公式）。
-
-**上一轮（2026-12-20）**：**M23 切片 5 龙穴飞行/暂停/聊天已实现并通过 arm64 原 UI 验收（schema 仍 v44）**：
+**更早（2026-12-20）**：**M23 切片 5 龙穴飞行/暂停/聊天已实现并通过 arm64 原 UI 验收（schema 仍 v44）**：
 - 命令：`cs_carlos_relic_mov 0x3a14 {u32 targID} -> 0x3a15 u8 status`（0 成功/2 不可前往；
   `travel=max(2,ceil(hypot/speed))`）、`cs_carlos_relic_mov_stop 0x3a16 -> 0x3a17` 空回包 +
   0x3a2f 推送、`cs_carlos_relic_talk 0x3a2b {u16 len+bytes} -> 0x3a2e 单行 PM_Carlos_Talk`、

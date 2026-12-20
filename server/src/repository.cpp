@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 44;
+constexpr int kSchemaVersion = 45;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -876,6 +876,22 @@ bool Repository::Migrate() {
     version = 44;
     if (!SetUserVersion(version)) return false;
   }
+  // v44 -> v45: 新签到 slice 4 (lottery pool 0x4212 / slot machine 0x4214 /
+  // chip exchange 0x4216). One row per role keeps the chip wallet, the pool
+  // level/progress and the daily free-draw counter across restarts.
+  if (version < 45) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS dsign_lottery("
+              "role_id INTEGER PRIMARY KEY,"
+              "chips INTEGER NOT NULL DEFAULT 0,"
+              "pool_lv INTEGER NOT NULL DEFAULT 1,"
+              "pool_draws INTEGER NOT NULL DEFAULT 0,"
+              "draw_day INTEGER NOT NULL DEFAULT 0,"
+              "pool_left INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    version = 45;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1298,6 +1314,7 @@ bool Repository::SaveRole(Role& role) {
   role.daily_sign_dirty = false;
   role.daily_sign_progress_dirty = false;
   role.daily_sign_months_dirty = false;
+  role.dsign_lottery_dirty = false;
   role.task_claims_dirty = false;
   role.daily_counters_dirty = false;
   role.common_flags_dirty = false;
@@ -2213,6 +2230,25 @@ bool Repository::LoadDailySignProgress(Role* role) {
     role->daily_sign_months[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] =
         static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
   }
+  {
+    Statement lottery(db_,
+                      "SELECT chips,pool_lv,pool_draws,draw_day,pool_left "
+                      "FROM dsign_lottery WHERE role_id=?1");
+    lottery.BindInt64(1, role->id);
+    if (sqlite3_step(lottery.stmt) == SQLITE_ROW) {
+      role->dsign_chips =
+          static_cast<uint32_t>(sqlite3_column_int64(lottery.stmt, 0));
+      const uint16_t pool_lv =
+          static_cast<uint16_t>(sqlite3_column_int(lottery.stmt, 1));
+      role->dsign_pool_lv = pool_lv == 0 ? 1 : pool_lv;
+      role->dsign_pool_draws =
+          static_cast<uint32_t>(sqlite3_column_int64(lottery.stmt, 2));
+      role->dsign_lottery_day =
+          static_cast<uint32_t>(sqlite3_column_int64(lottery.stmt, 3));
+      role->dsign_pool_left =
+          static_cast<uint16_t>(sqlite3_column_int(lottery.stmt, 4));
+    }
+  }
   return true;
 }
 
@@ -2232,16 +2268,34 @@ bool Repository::SaveDailySignProgress(const Role& role) {
       return false;
     }
   }
-  if (!role.daily_sign_months_dirty) return true;
-  for (const auto& [month, claimed] : role.daily_sign_months) {
+  if (role.daily_sign_months_dirty) {
+    for (const auto& [month, claimed] : role.daily_sign_months) {
+      Statement stmt(db_,
+                     "INSERT INTO dsign_month(role_id,month,claimed) VALUES(?1,?2,?3) "
+                     "ON CONFLICT(role_id,month) DO UPDATE SET claimed=?3");
+      stmt.BindInt64(1, role.id);
+      stmt.BindInt64(2, month);
+      stmt.BindInt(3, claimed);
+      if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+        std::fprintf(stderr, "[db] save dsign month failed: %s\n", sqlite3_errmsg(db_));
+        return false;
+      }
+    }
+  }
+  if (role.dsign_lottery_dirty) {
     Statement stmt(db_,
-                   "INSERT INTO dsign_month(role_id,month,claimed) VALUES(?1,?2,?3) "
-                   "ON CONFLICT(role_id,month) DO UPDATE SET claimed=?3");
+                   "INSERT INTO dsign_lottery(role_id,chips,pool_lv,pool_draws,draw_day,"
+                   "pool_left) VALUES(?1,?2,?3,?4,?5,?6) "
+                   "ON CONFLICT(role_id) DO UPDATE SET chips=?2,pool_lv=?3,"
+                   "pool_draws=?4,draw_day=?5,pool_left=?6");
     stmt.BindInt64(1, role.id);
-    stmt.BindInt64(2, month);
-    stmt.BindInt(3, claimed);
+    stmt.BindInt64(2, role.dsign_chips);
+    stmt.BindInt(3, role.dsign_pool_lv);
+    stmt.BindInt64(4, role.dsign_pool_draws);
+    stmt.BindInt64(5, role.dsign_lottery_day);
+    stmt.BindInt(6, role.dsign_pool_left);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
-      std::fprintf(stderr, "[db] save dsign month failed: %s\n", sqlite3_errmsg(db_));
+      std::fprintf(stderr, "[db] save dsign lottery failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

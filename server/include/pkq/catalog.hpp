@@ -182,6 +182,15 @@ struct DailySignMonthProto {
   uint32_t ger_type_id = 0;   // `gertypeid`
 };
 
+// One `<lottery typeid=N>` block of `xml/sign_lottery` (新签到 lottery pool).
+// The client's PM_LayerDailyRewardPool draws from the block matching the
+// server's PoolLv; the root `<lotteries min max ctod dtoc>` also drives the
+// slot-machine bet bounds and the diamond<->chip exchange rates.
+struct DailyLotteryLevelProto {
+  uint8_t type_id = 0;  // `typeid`, 1..6 (pool level)
+  std::vector<RewardEntry> rewards;
+};
+
 // One row of `xml/activatys` (plain XML: <activaty type="502" name="招财"
 // level="1" activateccbi="ccbfiles/obj_event_btn_4.ccbi"/>). The `type` doubles
 // as the FunctionManager id of the activity panel (501 = 0x1F5 体力泉水, 502 =
@@ -602,6 +611,20 @@ class Catalog {
     const auto it = daily_sign_months_.find(month);
     return it == daily_sign_months_.end() ? nullptr : &it->second;
   }
+  // xml/sign_lottery: the pool-level reward blocks plus the root exchange / bet
+  // bounds used by cs_dSign_draw (0x4212) and cs_dSign_convert_chip (0x4216).
+  [[nodiscard]] const std::vector<DailyLotteryLevelProto>& daily_lottery_levels() const {
+    return daily_lottery_levels_;
+  }
+  [[nodiscard]] const DailyLotteryLevelProto* FindDailyLotteryLevel(uint8_t type_id) const {
+    const auto it = daily_lottery_level_index_.find(type_id);
+    return it == daily_lottery_level_index_.end() ? nullptr
+                                                 : &daily_lottery_levels_[it->second];
+  }
+  [[nodiscard]] uint32_t daily_lottery_min_bet() const { return daily_lottery_min_bet_; }
+  [[nodiscard]] uint32_t daily_lottery_max_bet() const { return daily_lottery_max_bet_; }
+  [[nodiscard]] double daily_lottery_chip_to_diamond() const { return daily_lottery_ctod_; }
+  [[nodiscard]] double daily_lottery_diamond_to_chip() const { return daily_lottery_dtoc_; }
   [[nodiscard]] const TaskProto* FindTask(uint32_t id) const {
     const auto it = task_index_.find(id);
     return it == task_index_.end() ? nullptr : &tasks_[it->second];
@@ -916,6 +939,12 @@ class Catalog {
   std::unordered_map<uint8_t, DailySignProto> daily_signs_;
   std::vector<RewardEntry> daily_sign_seven_;
   std::unordered_map<uint8_t, DailySignMonthProto> daily_sign_months_;
+  std::vector<DailyLotteryLevelProto> daily_lottery_levels_;
+  std::unordered_map<uint8_t, size_t> daily_lottery_level_index_;
+  uint32_t daily_lottery_min_bet_ = 0;
+  uint32_t daily_lottery_max_bet_ = 1000;
+  double daily_lottery_ctod_ = 9.0;
+  double daily_lottery_dtoc_ = 0.1;
   std::vector<TaskProto> tasks_;
   std::unordered_map<uint32_t, size_t> task_index_;
   std::unordered_map<uint8_t, std::vector<uint32_t>> task_types_;

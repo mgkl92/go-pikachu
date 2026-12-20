@@ -11686,3 +11686,43 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   保持、再次 free_get(2)=2）；
 - 设备服 12381 未触碰，db/role1/libgame_fix28.so md5 保持终态；无 arm64 原 UI 验收
   （死 UI，原因见规格 §7.2）。
+
+
+## 2026-12-20 M15 新签到切片 4：老虎机/抽奖池/筹码兑换（schema v45）
+
+**做了什么**：补齐 `xml/sign_lottery` 驱动的奖池抽奖、老虎机与筹码兑换，回填
+`0x4206 info` 的 4 个槽位，新增 `dsign_lottery` 表。
+
+- `cs_dSign_draw 0x4212 -> 0x4213`：每日 1 次，按当前 `pool_lv` 的
+  `xml/sign_lottery` 奖励用确定性 `mt19937_64` 抽 1 行；成功回
+  `u8 status(1) + u8 rewardIndex(1-based) + u16 poolLv + u16 1 +
+  p_rewardValue + u16 leftDraw + u16 poolLvUpLeft`；每抽 3 次升 1 级（最多 6 级）；
+  重复/无次数回 1 字节 status 2；
+- `cs_dSign_laohuji 0x4214 -> 0x4215`：`{u32 bet}`；`bet=0`/`>max=1000`/
+  `>chips` 回 2；3 个 1..7 图案，三连同号 `payout=bet*r1`，否则 0；
+  回 `u8 1 + u16 3 + 3×u8 + u32 ratio×100 + u32 payout`，钱包
+  `chips -= bet; chips += payout`；
+- `cs_dSign_convert_chip 0x4216 -> 0x4217`：`{u8 type, u32 amount}`；
+  type1 钻→筹码 `floor(amount*dtoc=0.1)`、type2 筹码→钻
+  `floor(amount*ctod=9)`；回 `u8 1 + u32 chipDelta(负数为补码) +
+  u8 reserved(type) + u32 diamondDelta`，type1/2 均 `PushCurrency`；
+- `Role` 新增 `dsign_chips/dsign_pool_lv/dsign_pool_draws/dsign_lottery_day/
+  dsign_pool_left/dsign_lottery_dirty`；`dsign_lottery(role_id PRIMARY KEY,
+  chips, pool_lv, pool_draws, draw_day, pool_left)` v44→v45；
+  `OnDSignInfo` 回填 `LeftDrawCount/PoolLv/PoolLvUpLeftTimes/ChipNum`，
+  `OnDSignSign`/`OnDSignReSign` 的 chips 槽改为 `role->dsign_chips`；
+- `ResponseCommandFor` 3 条显式映射（0x4212→0x4213、0x4214→0x4215、
+  0x4216→0x4217）+ `--self-test` 3 条；
+- 可达性：`PM_LayerDailyRewardPool` 无 `create()` 调用者（死 UI），0x4212 只做
+  协议级断言；不做 Frida 伪造；老虎机/兑换本轮未跑 arm64 原 UI。
+
+**验证**：
+
+- `cmake --build build -j8`、`./build/pkq-server --self-test`（all passed）、
+  `ctest --test-dir build`（1/1）；
+- `tools/vertical_slice.py` 两个 fresh DB：**330 PASS ×2 / 0 FAIL**（M15 步骤 21d
+  新增 7 条）；
+- `tools/persistence_check.py`：**218 PASS / ALL CHECKS PASSED**（`SCHEMA_VERSION=45`；
+  phase 55 断言 `dsign_lottery` 行、抽奖/兑换/老虎机、SIGKILL 保持；v38→v45 迁移含
+  `dsign_lottery`）；
+- 设备服 12381 未触碰，db/role1/libgame_fix28.so md5 保持终态。

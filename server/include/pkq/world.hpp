@@ -331,6 +331,19 @@ inline constexpr uint32_t kDSignMonthMinDays = 2;
 // (`changeBoxStatus` @0x124ad24 computes SevenConDays * 100 / 7).
 inline constexpr uint32_t kDSignSevenDays = 7;
 
+// 新签到 slice 4 (PM_NewDailyRewardDataManager): lottery pool draw 0x4212,
+// slot machine 0x4214 and chip exchange 0x4216. The pool panel has no create
+// caller in the shipped client (dead UI), but the protocol and the 0x4206 info
+// slots are modelled so the frame shapes are verified.
+inline constexpr uint16_t kCmdDSignDraw = 0x4212;
+inline constexpr uint16_t kCmdDSignLaohuji = 0x4214;
+inline constexpr uint16_t kCmdDSignConvertChip = 0x4216;
+// xml/sign_lottery has no threshold column, so the server defines the pool
+// cadence: one free pool draw per local day, and three draws per pool level
+// (levels 1..6 from the table's `<lottery typeid>` blocks).
+inline constexpr uint16_t kDSignPoolDailyDraws = 1;
+inline constexpr uint16_t kDSignPoolDrawsPerLevel = 3;
+
 // 任务 (M16_TASK.md). Two commands, both owned by PM_TaskSystemInterface:
 //   cs_task_get_info (0x4E87, empty body; @0x1bf99a4 writes
 //     WriteUINT8(0) + WriteUINT16(0x4E87) + WriteEnd) -> 0x4E88
@@ -2272,6 +2285,15 @@ class World {
   void OnDSignGetMonReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 喂养 report (0x4210): one per local day, status-only reply.
   void OnDSignMarkMon(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // Lottery pool draw (0x4212 -> 0x4213): consumes the daily free draw and pays
+  // one row from xml/sign_lottery for the current pool level.
+  void OnDSignDraw(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // Slot machine (0x4214 -> 0x4215): request {u32 bet}; response replays 3 reel
+  // symbols, ratio_x100 and the chip payout (triple equal pays bet * symbol).
+  void OnDSignLaohuji(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // Chip exchange (0x4216 -> 0x4217): request {u8 type, u32 amount}; type 1
+  // spends diamonds for chips at dtoc, type 2 sells chips for diamonds at ctod.
+  void OnDSignConvertChip(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 任务: 0x4E87 answers the six lists (main/daily/achievement/union/wor/
   // positive) with each xml/task row's status and progress; 0x4E89 pays one
   // claimable task through GrantRewards and answers the same

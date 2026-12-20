@@ -437,6 +437,18 @@ struct Role {
   uint32_t seven_streak = 0;
   uint32_t feed_day = 0;
   bool daily_sign_progress_dirty = false;
+
+  // 新签到 slice 4 (schema v45): lottery pool state and the slot-machine chip
+  // wallet. `dsign_lottery_day` is the local YYYYMMDD whose free draw counter
+  // `dsign_pool_left` belongs to; a different day reads as kDSignPoolDailyDraws.
+  // `dsign_pool_draws` counts draws inside the current pool level and
+  // `dsign_pool_lv` is 1..6 (xml/sign_lottery typeid).
+  uint32_t dsign_chips = 0;
+  uint16_t dsign_pool_lv = 1;
+  uint32_t dsign_pool_draws = 0;
+  uint32_t dsign_lottery_day = 0;
+  uint16_t dsign_pool_left = 0;
+  bool dsign_lottery_dirty = false;
   // Months (`YYYYMM`, local) whose monthly box was already claimed, 1 byte each.
   std::unordered_map<uint32_t, uint8_t> daily_sign_months;
   bool daily_sign_months_dirty = false;

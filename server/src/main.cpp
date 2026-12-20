@@ -584,6 +584,12 @@ int SelfTest() {
          "cs_box_shop_get reply is 0x2EFB");
   expect(pkq::ResponseCommandFor(0x2EFC) == 0x2EFD,
          "cs_box_free_get reply is 0x2EFD");
+  expect(pkq::ResponseCommandFor(0x4212) == 0x4213,
+         "cs_dSign_draw reply is 0x4213");
+  expect(pkq::ResponseCommandFor(0x4214) == 0x4215,
+         "cs_dSign_laohuji reply is 0x4215");
+  expect(pkq::ResponseCommandFor(0x4216) == 0x4217,
+         "cs_dSign_convert_chip reply is 0x4217");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -216,6 +217,25 @@ uint32_t MonthSignedDays(const Role& role, uint32_t month_key) {
     if (key / 100 == month_key) ++days;
   }
   return days;
+}
+
+// 新签到 slice 4: the lottery pool's daily free draws and level cadence. The
+// table only names levels 1..6 (xml/sign_lottery typeid) and has no threshold
+// column, so the server cadence is kDSignPoolDrawsPerLevel draws per level.
+uint16_t DSignPoolLeftToday(const Role& role, uint32_t today) {
+  return role.dsign_lottery_day == today ? role.dsign_pool_left : kDSignPoolDailyDraws;
+}
+
+uint8_t DSignPoolMaxLevel(const Catalog& catalog) {
+  if (catalog.daily_lottery_levels().empty()) return 1;
+  return catalog.daily_lottery_levels().back().type_id;
+}
+
+uint16_t DSignPoolLvUpLeft(const Role& role, const Catalog& catalog) {
+  if (role.dsign_pool_lv >= DSignPoolMaxLevel(catalog)) return 0;
+  const uint16_t done =
+      static_cast<uint16_t>(role.dsign_pool_draws % kDSignPoolDrawsPerLevel);
+  return static_cast<uint16_t>(kDSignPoolDrawsPerLevel - done);
 }
 
 // The fabricated arena ladder (M13): a single-player server has no other real
@@ -1686,6 +1706,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDSignGetSevenReward: OnDSignGetSevenReward(session, in, out); break;
     case kCmdDSignGetMonReward: OnDSignGetMonReward(session, in, out); break;
     case kCmdDSignMarkMon: OnDSignMarkMon(session, in, out); break;
+    case kCmdDSignDraw: OnDSignDraw(session, in, out); break;
+    case kCmdDSignLaohuji: OnDSignLaohuji(session, in, out); break;
+    case kCmdDSignConvertChip: OnDSignConvertChip(session, in, out); break;
     case kCmdTaskGetInfo: OnTaskGetInfo(session, in, out); break;
     case kCmdTaskOperate: OnTaskOperate(session, in, out); break;
     case kCmdMaintaskInfo: OnMaintaskInfo(session, in, out); break;
@@ -6762,10 +6785,18 @@ void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU32(0);  // LastMonSignDate
   out->WriteU16(static_cast<uint16_t>(month_rewards.size()));
   for (const RewardEntry& entry : month_rewards) WriteRewardValue(out, entry);
-  out->WriteU16(0);  // LeftDrawCount (laohuji, slice 4)
-  out->WriteU16(0);  // PoolLv
-  out->WriteU16(0);  // PoolLvUpLeftTimes
-  out->WriteU32(0);  // ChipNum
+  if (role == nullptr) {
+    out->WriteU16(0);  // LeftDrawCount
+    out->WriteU16(0);  // PoolLv
+    out->WriteU16(0);  // PoolLvUpLeftTimes
+    out->WriteU32(0);  // ChipNum
+  } else {
+    const uint32_t today = LocalDay(now);
+    out->WriteU16(DSignPoolLeftToday(*role, today));
+    out->WriteU16(role->dsign_pool_lv);
+    out->WriteU16(DSignPoolLvUpLeft(*role, *catalog_));
+    out->WriteU32(role->dsign_chips);
+  }
 }
 
 void World::OnDSignSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -6801,7 +6832,7 @@ void World::OnDSignSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(kDSignOk);
   out->WriteU16(static_cast<uint16_t>(sign->rewards.size()));
   for (const RewardEntry& entry : sign->rewards) WriteRewardValue(out, entry);
-  out->WriteU32(0);  // ChipNum (laohuji currency, slice 2)
+  out->WriteU32(role->dsign_chips);  // ChipNum (slot-machine wallet)
   PushCurrency(session);
   std::printf("[world] dsign role=%lld day=%u rewards=%zu coin=%u diamond=%u badge=%u "
               "items=%zu streak-total=%zu\n",
@@ -6884,7 +6915,7 @@ void World::OnDSignReSign(SessionState* session, SerBuffer* in, SerBuffer* out) 
   out->WriteU8(kDSignOk);
   out->WriteU16(static_cast<uint16_t>(sign->rewards.size()));
   for (const RewardEntry& entry : sign->rewards) WriteRewardValue(out, entry);
-  out->WriteU32(0);  // ChipNum (laohuji currency, slice 3)
+  out->WriteU32(role->dsign_chips);  // ChipNum (slot-machine wallet)
   PushCurrency(session);
   std::printf("[world] dsign ressign role=%lld day=%u price=%u coin=%u diamond=%u "
               "badge=%u items=%zu total=%zu\n",
@@ -7002,6 +7033,184 @@ void World::OnDSignMarkMon(SessionState* session, SerBuffer* in, SerBuffer* out)
   out->WriteU8(kDSignOk);
   std::printf("[world] dsign feed role=%lld day=%u\n", static_cast<long long>(role->id),
               day);
+}
+
+void World::OnDSignDraw(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_dSign_draw (0x4212) has no body; its panel PM_LayerDailyRewardPool has no
+  // create caller in the shipped client, so this is protocol-level coverage of
+  // the frame shape: sc_dSign_draw 0x4213 = {u8 status, u8 rewardIndex,
+  // u16 poolLv, u16 n, n x p_rewardValue, u16 LeftDrawCount, u16
+  // PoolLvUpLeftTimes}. Every non-1 status is a bare byte (the manager parser
+  // stops there and the layer pops itself).
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  uint16_t left = DSignPoolLeftToday(*role, today);
+  if (left == 0) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const uint8_t max_level = DSignPoolMaxLevel(*catalog_);
+  if (role->dsign_pool_lv == 0) role->dsign_pool_lv = 1;
+  if (role->dsign_pool_lv > max_level) role->dsign_pool_lv = max_level;
+  const DailyLotteryLevelProto* level =
+      catalog_->FindDailyLotteryLevel(role->dsign_pool_lv);
+  if (level == nullptr) {
+    const std::vector<DailyLotteryLevelProto>& levels = catalog_->daily_lottery_levels();
+    if (levels.empty() || levels.front().rewards.empty()) {
+      out->WriteU8(kDSignRefused);
+      return;
+    }
+    level = &levels.front();
+  }
+  if (level->rewards.empty()) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const uint64_t seed =
+      (static_cast<uint64_t>(role->id) * 0x9e3779b97f4a7c15ULL) ^
+      (static_cast<uint64_t>(today) << 32) ^
+      (static_cast<uint64_t>(role->dsign_pool_lv) << 16) ^
+      (static_cast<uint64_t>(role->dsign_pool_draws) * 0x9e3779b97f4a7c15ULL);
+  std::mt19937_64 rng(seed);
+  const size_t index =
+      std::uniform_int_distribution<size_t>(0, level->rewards.size() - 1)(rng);
+  const RewardEntry chosen = level->rewards[index];
+  const std::vector<RewardEntry> rewards{chosen};
+  const GrantedRewards granted = GrantRewards(role, rewards);
+  if (role->dsign_lottery_day != today) {
+    role->dsign_lottery_day = today;
+    role->dsign_pool_left = kDSignPoolDailyDraws;
+  }
+  role->dsign_pool_left = static_cast<uint16_t>(role->dsign_pool_left - 1);
+  ++role->dsign_pool_draws;
+  if (role->dsign_pool_draws >= kDSignPoolDrawsPerLevel) {
+    if (role->dsign_pool_lv < max_level) {
+      ++role->dsign_pool_lv;
+      role->dsign_pool_draws = 0;
+    } else {
+      role->dsign_pool_draws = 0;
+    }
+  }
+  role->dsign_lottery_dirty = true;
+  repository_->SaveRole(*role);
+  PushItems(session, granted.items, granted.new_items);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0) PushCurrency(session);
+  out->WriteU8(kDSignOk);
+  out->WriteU8(static_cast<uint8_t>(index + 1));  // rewardIndex (1-based row)
+  out->WriteU16(role->dsign_pool_lv);
+  out->WriteU16(1);
+  WriteRewardValue(out, chosen);
+  out->WriteU16(role->dsign_pool_left);
+  out->WriteU16(DSignPoolLvUpLeft(*role, *catalog_));
+  std::printf("[world] dsign pool draw role=%lld lv=%u index=%zu reward=%u x%u "
+              "left=%u up_left=%u\n",
+              static_cast<long long>(role->id), role->dsign_pool_lv, index + 1,
+              chosen.value, chosen.count, role->dsign_pool_left,
+              DSignPoolLvUpLeft(*role, *catalog_));
+}
+
+void World::OnDSignLaohuji(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_dSign_laohuji (0x4214) = {u32 bet}; sc_dSign_laohuji (0x4215) =
+  // {u8 status, u16 n=3, 3 x u8 reel symbols, u32 ratio_x100, u32 payout}.
+  // The client manager computes ChipNum = ChipNum - bet + payout, so the
+  // server wallet must apply exactly that net change.
+  uint32_t bet = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU32(&bet)) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  if (bet == 0 || bet > catalog_->daily_lottery_max_bet() || role->dsign_chips < bet) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint64_t seed =
+      (static_cast<uint64_t>(role->id) * 0x9e3779b97f4a7c15ULL) ^
+      static_cast<uint64_t>(now) ^
+      (static_cast<uint64_t>(role->dsign_chips) << 32) ^ bet;
+  std::mt19937_64 rng(seed);
+  std::uniform_int_distribution<int> reel(1, 7);
+  const uint8_t r1 = static_cast<uint8_t>(reel(rng));
+  const uint8_t r2 = static_cast<uint8_t>(reel(rng));
+  const uint8_t r3 = static_cast<uint8_t>(reel(rng));
+  uint32_t payout = 0;
+  if (r1 == r2 && r2 == r3) payout = bet * r1;
+  const uint32_t ratio_x100 = payout == 0 ? 0 : payout * 100 / bet;
+  role->dsign_chips = role->dsign_chips - bet + payout;
+  role->dsign_lottery_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(kDSignOk);
+  out->WriteU16(3);
+  out->WriteU8(r1);
+  out->WriteU8(r2);
+  out->WriteU8(r3);
+  out->WriteU32(ratio_x100);
+  out->WriteU32(payout);
+  std::printf("[world] dsign laohuji role=%lld bet=%u reels=%u/%u/%u payout=%u "
+              "chips=%u\n",
+              static_cast<long long>(role->id), bet, r1, r2, r3, payout,
+              role->dsign_chips);
+}
+
+void World::OnDSignConvertChip(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_dSign_convert_chip (0x4216) = {u8 type, u32 amount}; 0x4217 is parsed by
+  // two listeners: the manager reads {u8 status, u32 chipDelta}, while the
+  // exchange layer reads {u8 status, u32 chipDelta, u8 reserved, u32
+  // diamondDelta}. type 1 = diamonds -> chips at dtoc; type 2 = chips ->
+  // diamonds at ctod. `amount` is the amount spent (diamonds for type 1, chips
+  // for type 2); the chipDelta is signed two's complement for the manager's
+  // `ChipNum += delta`.
+  uint8_t type = 0;
+  uint32_t amount = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU8(&type) || !in->ReadU32(&amount) || amount == 0 ||
+      (type != 1 && type != 2)) {
+    out->WriteU8(kDSignRefused);
+    return;
+  }
+  uint32_t chip_delta = 0;
+  uint32_t diamond_delta = 0;
+  if (type == 1) {
+    const uint32_t chip_gain = static_cast<uint32_t>(
+        std::floor(static_cast<double>(amount) * catalog_->daily_lottery_diamond_to_chip()));
+    if (chip_gain == 0 || role->diamond < static_cast<int64_t>(amount)) {
+      out->WriteU8(kDSignRefused);
+      return;
+    }
+    role->diamond -= amount;
+    role->dsign_chips += chip_gain;
+    chip_delta = chip_gain;
+  } else {
+    const uint32_t diamond_gain = static_cast<uint32_t>(
+        std::floor(static_cast<double>(amount) * catalog_->daily_lottery_chip_to_diamond()));
+    if (role->dsign_chips < amount || diamond_gain == 0) {
+      out->WriteU8(kDSignRefused);
+      return;
+    }
+    role->dsign_chips -= amount;
+    role->diamond += diamond_gain;
+    chip_delta = static_cast<uint32_t>(-static_cast<int32_t>(amount));
+    diamond_delta = diamond_gain;
+  }
+  role->dsign_lottery_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(kDSignOk);
+  out->WriteU32(chip_delta);
+  out->WriteU8(type);  // reserved byte read by the exchange layer, unused
+  out->WriteU32(diamond_delta);
+  PushCurrency(session);  // diamonds moved in both directions
+  std::printf("[world] dsign convert role=%lld type=%u amount=%u chipDelta=%d "
+              "diamondDelta=%u chips=%u diamond=%lld\n",
+              static_cast<long long>(role->id), type, amount,
+              static_cast<int32_t>(chip_delta), diamond_delta, role->dsign_chips,
+              static_cast<long long>(role->diamond));
 }
 
 void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

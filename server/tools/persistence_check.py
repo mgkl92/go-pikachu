@@ -108,7 +108,13 @@ What the check owns:
      (0x2EFC) share deterministic offer counters in the existing role_daily keys
      17..25; the paid item pull and the free diamond-equip pull pay the exact
      view/refresh preview, the counters (17/21/11) land in role_daily, and the
-     offer, bag and generator rows survive a SIGKILL with schema still v44.
+     offer, bag and generator rows survive a SIGKILL with the schema intact
+     (v44 at the time, now asserted against SCHEMA_VERSION).
+  29. 新签到 slice 4 (phase 55, schema v45): cs_dSign_draw (0x4212) pays one
+     xml/sign_lottery row and advances the pool, cs_dSign_laohuji (0x4214) and
+     cs_dSign_convert_chip (0x4216) move the chip wallet; the dsign_lottery row
+     (chips/pool_lv/pool_draws/draw_day/pool_left), the granted item stack and
+     the wallet survive a SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -147,6 +153,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             pvp_get_list, pvp_fight, pvppoint_push,
                             dsign_info, dsign_sign, dsign_resign,
                             dsign_seven, dsign_mon, dsign_feed,
+                            dsign_draw, dsign_laohuji, dsign_convert,
+                            sign_lottery, sign_lottery_wire_row,
                             sign_day_price, sign_day_rewards, sign_month_items,
                             sign_seven_rewards,
                             CMD_FRIEND_GET_LIST, CMD_FRIEND_SEND_ENERGY,
@@ -258,7 +266,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 44
+SCHEMA_VERSION = 45
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -5384,7 +5392,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M27 legacy box view/refresh/get/free_get agree on offers and write "
-            "role_daily keys 17/21/11 (schema v44)",
+            "role_daily keys 17/21/11 (schema v45)",
             legacy_view0_status == 1 and legacy_view0
             and legacy_refresh_status == 1 and legacy_view1_status == 1
             and legacy_view1 == legacy_refresh
@@ -5430,7 +5438,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "M27 legacy box offer counter, bag and gers survive a SIGKILL "
-            "(schema still v44)",
+            "(schema v45)",
             legacy_view2_kept_status == 1 and legacy_view2_kept == legacy_view2
             and legacy_free_kept == 2
             and bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)
@@ -5438,7 +5446,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 44,
+            and version_legacy == SCHEMA_VERSION == 45,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5446,6 +5454,153 @@ def main() -> int:
             f"free_item={bag_kept_legacy.get(legacy_free_preview[0][1], 0) if legacy_free_preview else 0}/"
             f"{bag_after_free.get(legacy_free_preview[0][1], 0) if legacy_free_preview else 0} "
             f"gers={gers_kept_legacy}/{gers_after_legacy} version={version_legacy}")
+
+        # phase 55: 新签到 slice 4 (schema v45). 0x4212 pool draw pays one
+        # xml/sign_lottery row and spends today's single draw, 0x4214 slot
+        # machine and 0x4216 chip exchange move the chip wallet; the
+        # dsign_lottery row, bag and wallet survive a SIGKILL.
+        client = login(args.port, account)
+        lottery = sign_lottery()
+        lottery_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "lottery seed",
+                                  20008, 100)
+        mail_draw(client, lottery_mail)
+        lottery_info0 = dsign_info(client)
+        lottery_snap0 = role_snapshot(client)
+        lottery_bag0 = dict(bag_items(client))
+        client.pushes.clear()
+        lottery_draw = dsign_draw(client)
+        lottery_draw_pushes = list(client.pushes)
+        lottery_info1 = dsign_info(client)
+        lottery_snap1 = role_snapshot(client)
+        lottery_bag1 = dict(bag_items(client))
+        level1 = lottery["levels"].get(1, [])
+        lottery_pick = (level1[lottery_draw["reward_index"] - 1]
+                        if lottery_draw["status"] == 1
+                        and 1 <= lottery_draw.get("reward_index", 0) <= len(level1)
+                        else None)
+        lottery_wire = (sign_lottery_wire_row(*lottery_pick)
+                        if lottery_pick else None)
+        lottery_bag_ok = False
+        if lottery_pick is not None:
+            item_id, count = lottery_pick
+            if item_id == 20007:
+                lottery_bag_ok = lottery_snap1["coin"] == lottery_snap0["coin"] + count
+            elif item_id == 20006:
+                lottery_bag_ok = lottery_snap1["badge"] == lottery_snap0["badge"] + count
+            elif item_id == 20008:
+                lottery_bag_ok = lottery_snap1["gold"] == lottery_snap0["gold"] + count
+            else:
+                lottery_bag_ok = (lottery_bag1.get(item_id, 0)
+                                  == lottery_bag0.get(item_id, 0) + count)
+        today = int(time.strftime("%Y%m%d"))
+        con = sqlite3.connect(args.db)
+        lottery_row1 = con.execute(
+            "SELECT chips,pool_lv,pool_draws,draw_day,pool_left "
+            "FROM dsign_lottery WHERE role_id = ?", (role_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "M15 slice 4 0x4212 pays one xml/sign_lottery row and writes "
+            "dsign_lottery after the daily pool draw (schema v45)",
+            lottery_info0["left_draw"] == 1 and lottery_info0["pool_lv"] == 1
+            and lottery_info0["pool_lv_up_left"] == 3
+            and lottery_info0["chips"] == 0
+            and lottery_draw["status"] == 1 and lottery_draw["trailing"] == 0
+            and lottery_draw["pool_lv"] == 1
+            and lottery_draw["rewards"] == [lottery_wire]
+            and lottery_draw["left_draw"] == 0
+            and lottery_draw["pool_lv_up_left"] == 2
+            and lottery_bag_ok
+            and lottery_info1["left_draw"] == 0
+            and lottery_info1["pool_lv"] == 1
+            and lottery_info1["pool_lv_up_left"] == 2
+            and lottery_row1 == (0, 1, 1, today, 0),
+            f"info0={ {k: lottery_info0[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
+            f"draw={lottery_draw} pick={lottery_pick} bag_ok={lottery_bag_ok} "
+            f"info1={ {k: lottery_info1[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
+            f"row={lottery_row1} today={today} "
+            f"pushes={[hex(p.cmd) for p in lottery_draw_pushes]}")
+        client.pushes.clear()
+        lottery_buy = dsign_convert(client, 1, 100)
+        lottery_info2 = dsign_info(client)
+        lottery_snap2 = role_snapshot(client)
+        failures += not step(
+            "M15 slice 4 0x4216 type 1 turns 100 diamonds into 10 chips",
+            lottery_buy["status"] == 1 and lottery_buy["trailing"] == 0
+            and lottery_buy["chip_delta"] == math.floor(100 * lottery["dtoc"])
+            and lottery_buy["reserved"] == 1
+            and lottery_buy["diamond_delta"] == 0
+            and lottery_info2["chips"] == lottery_buy["chip_delta"]
+            and lottery_snap2["gold"] == lottery_snap1["gold"] - 100,
+            f"buy={lottery_buy} chips={lottery_info2['chips']} "
+            f"diamond={lottery_snap1['gold']}->{lottery_snap2['gold']}")
+        lottery_slot = dsign_laohuji(client, 5)
+        lottery_info3 = dsign_info(client)
+        lottery_reels = lottery_slot["reels"]
+        lottery_want_payout = (
+            5 * lottery_reels[0]
+            if len(lottery_reels) == 3 and len(set(lottery_reels)) == 1 else 0)
+        lottery_want_ratio = (lottery_want_payout * 100 // 5
+                              if lottery_want_payout else 0)
+        failures += not step(
+            "M15 slice 4 0x4214 slot machine applies ChipNum - bet + payout",
+            lottery_slot["status"] == 1 and lottery_slot["trailing"] == 0
+            and len(lottery_reels) == 3
+            and all(1 <= value <= 7 for value in lottery_reels)
+            and lottery_slot["payout"] == lottery_want_payout
+            and lottery_slot["ratio"] == lottery_want_ratio
+            and lottery_info3["chips"]
+            == lottery_info2["chips"] - 5 + lottery_want_payout,
+            f"slot={lottery_slot} chips={lottery_info2['chips']}->"
+            f"{lottery_info3['chips']}")
+        lottery_sell = dsign_convert(client, 2, 2)
+        lottery_info4 = dsign_info(client)
+        lottery_snap4 = role_snapshot(client)
+        lottery_bag4 = dict(bag_items(client))
+        failures += not step(
+            "M15 slice 4 0x4216 type 2 turns 2 chips into 18 diamonds",
+            lottery_sell["status"] == 1 and lottery_sell["trailing"] == 0
+            and lottery_sell["chip_delta"] == -2
+            and lottery_sell["reserved"] == 2
+            and lottery_sell["diamond_delta"]
+            == math.floor(2 * lottery["ctod"])
+            and lottery_snap4["gold"]
+            == lottery_snap2["gold"] + lottery_sell["diamond_delta"]
+            and lottery_info4["chips"] == lottery_info3["chips"] - 2,
+            f"sell={lottery_sell} diamond={lottery_snap2['gold']}->"
+            f"{lottery_snap4['gold']} chips={lottery_info3['chips']}->"
+            f"{lottery_info4['chips']}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        lottery_info_kept = dsign_info(client)
+        lottery_draw_kept = dsign_draw(client)
+        lottery_snap_kept = role_snapshot(client)
+        lottery_bag_kept = dict(bag_items(client))
+        client.close()
+        con = sqlite3.connect(args.db)
+        lottery_row2 = con.execute(
+            "SELECT chips,pool_lv,pool_draws,draw_day,pool_left "
+            "FROM dsign_lottery WHERE role_id = ?", (role_id,)).fetchone()
+        lottery_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "M15 slice 4 dsign_lottery, chips and wallet survive a SIGKILL "
+            "(schema v45)",
+            lottery_info_kept["left_draw"] == 0
+            and lottery_info_kept["pool_lv"] == 1
+            and lottery_info_kept["pool_lv_up_left"] == 2
+            and lottery_info_kept["chips"] == lottery_info4["chips"]
+            and lottery_draw_kept["status"] == 2
+            and lottery_draw_kept["trailing"] == 0
+            and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
+            and lottery_snap_kept["gold"] == lottery_snap4["gold"]
+            and lottery_bag_kept == lottery_bag4
+            and lottery_version == SCHEMA_VERSION == 45,
+            f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
+            f"draw={lottery_draw_kept} row={lottery_row2} "
+            f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
+            f"diamond={lottery_snap_kept['gold']}/{lottery_snap4['gold']} "
+            f"version={lottery_version}")
 
         server.stop()
         v38_path = args.db + ".v38"
@@ -5460,6 +5615,7 @@ def main() -> int:
         dst.execute("DROP TABLE plane_equip")
         dst.execute("DROP TABLE plane_skill_cd")
         dst.execute("DROP TABLE maintask_claim")
+        dst.execute("DROP TABLE dsign_lottery")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("PRAGMA user_version = 38")
@@ -5488,19 +5644,23 @@ def main() -> int:
             "SELECT COUNT(*) FROM plane_skill_cd").fetchone()[0]
         maintask_claim_rows38 = con.execute(
             "SELECT COUNT(*) FROM maintask_claim").fetchone()[0]
+        lottery_rows38 = con.execute(
+            "SELECT COUNT(*) FROM dsign_lottery").fetchone()[0]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v44, creates "
-            "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim "
-            "and adds karos plane_level/special_display_type",
+            "a v38 database migrates to v45, creates "
+            "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim/"
+            "dsign_lottery and adds karos plane_level/special_display_type",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
             and "plane_equip" in tables38
             and "plane_skill_cd" in tables38
             and "maintask_claim" in tables38
             and maintask_claim_rows38 == 0
+            and "dsign_lottery" in tables38
+            and lottery_rows38 == 0
             and "plane_level" in karos_columns38
             and "special_display_type" in karos_columns38
             and all(level == 1 for level in karos_planes38)
@@ -5515,6 +5675,8 @@ def main() -> int:
             f"has_plane_skill_cd={'plane_skill_cd' in tables38} "
             f"has_maintask_claim={'maintask_claim' in tables38} "
             f"maintask_claim_rows={maintask_claim_rows38} "
+            f"has_lottery={'dsign_lottery' in tables38} "
+            f"lottery_rows={lottery_rows38} "
             f"plane_col={'plane_level' in karos_columns38} "
             f"special_col={'special_display_type' in karos_columns38} "
             f"planes={karos_planes38} specials={karos_specials38} "

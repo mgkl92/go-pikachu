@@ -1,7 +1,10 @@
 # M15 新签到（xml/sign）
 
-> 状态：**切片 1–3 已落地并真机验证**（`0x4206` 信息 + `0x4208` 签到 +
-> `0x420A` 补签 + `0x420C` 7 天箱 + `0x420E` 月奖 + `0x4210` 喂养，schema v21）。
+> 状态：**切片 1–4 已落地**（`0x4206` 信息 + `0x4208` 签到 + `0x420A`
+> 补签 + `0x420C` 7 天箱 + `0x420E` 月奖 + `0x4210` 喂养 + 切片 4
+> `0x4212/0x4214/0x4216` 抽奖池/老虎机/筹码兑换，schema v45）。
+> 切片 1–3 已做 arm64 原 UI 验收；切片 4 只有协议级 + 持久化断言
+> （抽奖池面板 `PM_LayerDailyRewardPool` 无 `create` 调用者，属死 UI）。
 > 面板是主城悬浮页的 **818「新签到」**（`PM_NewDailyEntry`，图标
 > `new_btn_loginreward_new.png`），数据管理者 `PM_NewDailyRewardDataManager`，
 > 界面 `PM_NewDailyRewardMainLayer`（`ccbfiles/gui_reward_daily_new.ccbi`）。
@@ -21,11 +24,11 @@
 
 | 功能 | 命令 | 原因 |
 |---|---|---|
-| 老虎机 / 筹码 | `cs_dSign_laohuji` 0x4214、`cs_dSign_draw` 0x4212、`cs_dSign_convert_chip` 0x4216 | 玩法独立，性价比最低（切片 3 只把 ChipNum 继续发 0） |
 | 月奖的精灵 | `<rewardmouth gertypeid>` | 是 `supergeneral` id（37350），`xml/general` 里没有，等转生模块 |
+| 切片 4 的 arm64 原 UI | `0x4212/0x4214/0x4216` | 抽奖池面板为死 UI；老虎机/兑换只做了协议 + 持久化断言，未跑原 UI 验收 |
 
-`sc_dSign_info` 里仍是 0 的槽位：筹码/抽奖（`LeftDrawCount`/`PoolLv`/`PoolLvUpLeftTimes`/
-`ChipNum`）。客户端显示 0 不会崩；点击未实现的按钮只会发到生成器的零值桩。
+`sc_dSign_info` 的 `LeftDrawCount`/`PoolLv`/`PoolLvUpLeftTimes`/`ChipNum` 已由
+`dsign_lottery` 行驱动（见 §9），不再固定发 0。
 
 ---
 
@@ -137,7 +140,7 @@ u16 day              // [node+0x23c]，卡片上的“日”
 u8  status   // 1 = 成功；2 = 钻石不足（0x2370c28）；3 = 已经补签过（0x2379c58）
 u16 n
 n × p_rewardValue
-u32 chips    // 与签到同款“获得游戏币”槽，补签不发筹码，写 0
+u32 chips    // 与签到同款“获得游戏币”槽，补签不改筹码，回当前 ChipNum
 ```
 
 `monthStartTime` 只用来定位“年/月”，服务端必须用它 + `day` 还原出完整日期：
@@ -187,10 +190,14 @@ u32 chips    // 与签到同款“获得游戏币”槽，补签不发筹码，�
 - `daily_sign_months`：`YYYYMM -> 已领` 的 map，`MonthRewardClaimed(key)` /
   `ClaimMonthReward(key)`。
 - `feed_day`：最后一次喂养的本地日期，`RecordDailyFeed(day)` 当天只成功一次。
+- 切片 4 字段：`dsign_chips`（筹码钱包）、`dsign_pool_lv`（奖池等级，默认 1）、
+  `dsign_pool_draws`（当前等级已抽次数）、`dsign_lottery_day` / `dsign_pool_left`
+  （最近抽奖日期与当日剩余次数）、`dsign_lottery_dirty`。`DSignPoolLeftToday` /
+  `DSignPoolLvUpLeft` / `DSignPoolMaxLevel` 是共享计算。
 - 连签与当月已签天数都在 `World` 的匿名命名空间里算（`DailySignStreak` /
   `MonthSignedDays`），`OnDSignInfo` 与 `OnDSignGetSevenReward` 共用一份。
 
-### 4.2 SQLite（schema **v20**）
+### 4.2 SQLite（切片 1 schema **v20**；切片 3 v21、切片 4 v45 见 §7.3 / §9.3）
 
 ```sql
 CREATE TABLE IF NOT EXISTS daily_sign(
@@ -214,7 +221,8 @@ CREATE TABLE IF NOT EXISTS daily_sign(
    数 `signedDays`；
 3. `SevenConDays` = 从今天往回连续签到天数（今天没签就是 0）；
 4. 只发**当前月**一条 `PM_EveryMonthData`（历史月/上月奖励后续再加）；
-5. 其余槽位 0；**没有 status 字节**。
+5. 其余槽位来自 `role` / `dsign_lottery`（`LeftDrawCount`/`PoolLv`/
+   `PoolLvUpLeftTimes`/`ChipNum`）；**没有 status 字节**。
 
 无角色时仍然发完整的空帧（`monthCount = 0`），因为解析器会无条件读完所有槽位。
 
@@ -225,7 +233,7 @@ CREATE TABLE IF NOT EXISTS daily_sign(
 3. `RecordDailySign(today)` + `GrantRewards(xml/sign 当天行)`；
 4. `PushItems`（0x2975，有道具时）+ `PushCurrency`（金币/钻石/徽章）；
 5. `SaveRole`（同事务写 `daily_sign`）；
-6. 应答：`u8 1` + `u16 n` + n × p_rewardValue + `u32 0`（筹码）。
+6. 应答：`u8 1` + `u16 n` + n × p_rewardValue + `u32 role->dsign_chips`（筹码）。
 
 `World::OnDSignReSign`（0x420A）：
 
@@ -235,7 +243,7 @@ CREATE TABLE IF NOT EXISTS daily_sign(
 3. 该 `key` 已签 → `u8 3`（「已经补签过」）；
 4. 钻石 < 当天 `price` → `u8 2`（「钻石不足」，客户端自己也判一次）；
 5. 扣 `price` + `GrantRewards` + `RecordDailySign(key)` + `SaveRole`；
-6. 应答 status 1 + 奖励列表 + `u32 0`；`PushItems` / `PushCurrency` 同签到。
+6. 应答 status 1 + 奖励列表 + `u32 role->dsign_chips`；`PushItems` / `PushCurrency` 同签到。
 
 `World::OnDSignGetSevenReward`（0x420C）：
 
@@ -261,7 +269,7 @@ CREATE TABLE IF NOT EXISTS daily_sign(
 
 ## 5. 验收
 
-### 5.1 `tools/vertical_slice.py`（每账号 +13 条）
+### 5.1 `tools/vertical_slice.py`（每账号 +20 条；切片 4 是步骤 21d）
 
 步骤 21/21b（放最后，因为签到/补签会改货币/背包）：
 
@@ -280,7 +288,15 @@ CREATE TABLE IF NOT EXISTS daily_sign(
 11. 月奖按当月已签天数走成功/status 4；12. 成功后奖励列表/背包/`claimed`/
 重复回 2 全对；13. 喂养 status 1 → 2。
 
-### 5.2 `tools/persistence_check.py`（阶段 21–26，+18 条；切片 3 是 23–26）
+步骤 21d（切片 4，7 条）：14. `0x4206` info 回每日 1 次抽奖/奖池 1 级/升级剩
+3 次/chips=0，且 `xml/sign_lottery` 的 min/max/ctod/dtoc 对齐；15. `0x4212`
+抽一条 level-1 奖励并推进 pool（left=0、up_left=2）且钱包/背包变化匹配；
+16. 当天第二次 `0x4212` 回 2 且状态不变；17. `0x4216` type 1 按 dtoc 换筹码、
+扣钻石并推 `0x277F`；18. `0x4214` 零投注/超额拒绝，有效投注按三连同号倍率
+校验 `ChipNum - bet + payout` 与 ratio；19. `0x4216` type 2 按 ctod 换钻石并推
+`0x277F`；20. 空/越界/未知 type 兑换回 2。
+
+### 5.2 `tools/persistence_check.py`（阶段 21–26、55，+24 条；切片 3 是 23–26，切片 4 是 55）
 
 1. 初始 info 空月；
 2. 签到成功 + 数据库 `daily_sign` 恰好 1 行 + `user_version = 20`；
@@ -441,7 +457,7 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
 
 ## 8. 还没做（下一刀候选）
 
-1. 老虎机/筹码整条线（`0x4212/0x4214/0x4216`）性价比最低。
+1. 切片 4 的 arm64 原 UI 验收（抽奖池面板是死 UI；老虎机/兑换入口尚未真机复验）。
 2. 月奖的精灵（`gertypeid` 37350，supergeneral）：等转生/超进化模块。
 3. 月奖的档位（2/7/15/25 天）：现在只按最低档发三件碎片；真游戏的档位差
    大概率体现在 `senvenreward`/`rewardmouth` 的其它列里，本客户端的 xml 没有，
@@ -451,3 +467,66 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
 月签到 + 累计签到，协议已解（`sc_sign_reward_info` 有 status、两张
 `PM_SingleSignReward` 列表；`sc_sign_reward` 多一个 type/day），但入口在悬浮页
 第二屏、且与新签到功能重叠，**本会话不实现**；要做得另开一篇规格。
+
+---
+
+## 9. 切片 4（老虎机 / 抽奖池 / 筹码兑换，已落地协议级，schema v45）
+
+2026-12-20。数据来自 `xml/sign_lottery`：
+`<lotteries min="0" max="1000" ctod="9" dtoc="0.1">`，下面 6 个
+`<lottery typeid="1..6">` 各带若干 `<reward id type itemid num>`；
+`catalog.cpp` 解析成 `DailyLotteryLevelProto` 列表，`typeid` 为奖池等级。
+
+### 9.1 协议
+
+| 请求 | 应答 | 形状 |
+|---|---|---|
+| `cs_dSign_draw` 0x4212（空体） | 0x4213 | `u8 status`；成功时 `u8 rewardIndex`（1-based）+ `u16 poolLv` + `u16 1` + `p_rewardValue` + `u16 leftDraw` + `u16 poolLvUpLeft`；失败仅 1 字节 |
+| `cs_dSign_laohuji` 0x4214 `{u32 bet}` | 0x4215 | `u8 status`；成功时 `u16 3` + 3×`u8` 图案（1..7）+ `u32 ratio×100` + `u32 payout` |
+| `cs_dSign_convert_chip` 0x4216 `{u8 type, u32 amount}` | 0x4217 | `u8 status`；成功时 `u32 chipDelta`（负数按补码）+ `u8 reserved(=type)` + `u32 diamondDelta` |
+
+`ResponseCommandFor` 已显式补三条映射。
+
+### 9.2 规则
+
+- **抽奖池**：每天 1 次（`dsign_lottery_day` + `dsign_pool_left`），
+  `dsign_pool_lv` 从 1 开始，每抽 3 次升 1 级（最多 6 级），
+  `DSignPoolLvUpLeft` = `3 - (pool_draws % 3)`（满级回 0）。
+  当前等级奖励用 `mt19937_64` 确定性选一行（seed 来自 role/day/lv/draws），
+  发奖走 `GrantRewards`，`dsign_lottery_dirty = true` + `SaveRole`。
+- **老虎机**：`bet` 必须 `>0`、`<= max(1000)` 且 `<= dsign_chips`，否则 status 2。
+  3 个滚轮各自均匀 1..7；三个相同则 `payout = bet * symbol`，否则 0；
+  `ratio×100 = payout * 100 / bet`；钱包按 `chips = chips - bet + payout`。
+- **兑换**：`type 1` 钻石→筹码，`chips += floor(amount * dtoc)`，扣
+  `amount` 钻石；`type 2` 筹码→钻石，`diamond += floor(amount * ctod)`，扣
+  `amount` 筹码；数量为 0、越界、未知 type 或余额不足回 status 2。
+  `chipDelta` 对 type 2 写负数补码，`reserved` 回 type，`PushCurrency` 更新钻石。
+- **池面板死 UI**：`PM_LayerDailyRewardPool` 在 shipped client 里没有 `create()`
+  调用者，故 0x4212 只能协议级覆盖；不删节点、不做 Frida 伪造。
+
+### 9.3 SQLite（schema **v45**）
+
+```sql
+CREATE TABLE IF NOT EXISTS dsign_lottery(
+    role_id  INTEGER PRIMARY KEY,
+    chips    INTEGER NOT NULL DEFAULT 0,
+    pool_lv  INTEGER NOT NULL DEFAULT 1,
+    pool_draws INTEGER NOT NULL DEFAULT 0,
+    draw_day INTEGER NOT NULL DEFAULT 0,   -- 最近抽奖本地 YYYYMMDD
+    pool_left INTEGER NOT NULL DEFAULT 1);  -- 当日剩余次数
+```
+
+v44→v45 迁移 `CREATE TABLE IF NOT EXISTS`；`LoadRoleByAccount` 读回，
+`SaveRole` 同事务只在 `dsign_lottery_dirty` 时 upsert 并清 dirty。
+
+### 9.4 验收
+
+- `vertical_slice` 步骤 21d 新增 7 条（见 §5.1），两个 fresh DB 均
+  **330 PASS ×2**；
+- `persistence_check` phase 55 新增 5 条：抽奖写 `dsign_lottery` 行、兑换
+  100 钻→10 筹码、投注 5 按 `ChipNum - bet + payout`、2 筹码→18 钻、
+  SIGKILL 后 `dsign_lottery`/筹码/钱包/背包保持且再抽回 2；
+  `SCHEMA_VERSION=45`；v38→v45 迁移额外 DROP/检查 `dsign_lottery`；总
+  **218 PASS**；
+- `--self-test` 新增 3 条 `ResponseCommandFor`，ctest 1/1；
+- **未做 arm64 原 UI 验收**（见 §1/§8 第 1 条）。

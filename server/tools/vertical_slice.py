@@ -18,6 +18,7 @@ import time
 SIGN_XML = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "reverse", "work", "decoded_xb", "xml", "sign")
+SIGN_LOTTERY_XML = os.path.join(os.path.dirname(SIGN_XML), "sign_lottery")
 
 # 任务 (M16) reads xml/task for the same reason: the six list sizes and each
 # task's condition/rewards are the client table's, not the test's assumptions.
@@ -274,6 +275,39 @@ def sign_seven_rewards() -> list[tuple[int, int]]:
     return expected
 
 
+def sign_lottery() -> dict:
+    """`xml/sign_lottery`: root exchange/bet knobs and per-typeid reward rows."""
+    with open(SIGN_LOTTERY_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    root = re.search(r'<lotteries\s+([^>]*)>', text)
+    attrs = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', root.group(1))) if root else {}
+    levels = {}
+    for match in re.finditer(
+            r'<lottery\s+typeid="(\d+)"[^>]*>(.*?)</lottery>', text, re.S):
+        rows = []
+        for raw in re.findall(r'<reward\s+([^>]*)/>', match.group(2)):
+            entry = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', raw))
+            item_id = int(entry.get('itemid') or 0)
+            count = int(entry.get('num') or 0)
+            if item_id and count:
+                rows.append((item_id, count))
+        if rows:
+            levels[int(match.group(1))] = rows
+    return {
+        "min": int(attrs.get("min") or 0),
+        "max": int(attrs.get("max") or 0),
+        "ctod": float(attrs.get("ctod") or 0),
+        "dtoc": float(attrs.get("dtoc") or 0),
+        "levels": levels,
+    }
+
+
+def sign_lottery_wire_row(item_id: int, count: int) -> tuple[int, int, int]:
+    """The wire p_rewardValue tuple for one xml/sign_lottery reward row."""
+    wire_type = {20007: 1, 20008: 2, 20006: 3}.get(item_id, 6)
+    return (wire_type, item_id if wire_type >= 6 else count, count)
+
+
 def sign_month_items(month: int) -> list[int]:
     """The monthly box's items: xml/sign's `<rewardmouth mouth=N .../>` row."""
     with open(SIGN_XML, encoding="utf-8", errors="replace") as handle:
@@ -426,6 +460,12 @@ CMD_DSIGN_RESIGN = 0x420A
 CMD_DSIGN_SEVEN = 0x420C
 CMD_DSIGN_MON = 0x420E
 CMD_DSIGN_FEED = 0x4210
+# Slice 4: 0x4212 cs_dSign_draw -> 0x4213 (pool draw), 0x4214
+# cs_dSign_laohuji -> 0x4215 (slot machine), 0x4216 cs_dSign_convert_chip ->
+# 0x4217 (diamond <-> chip exchange). See M15_DSIGN.md section 9.
+CMD_DSIGN_DRAW = 0x4212
+CMD_DSIGN_LAOHUJI = 0x4214
+CMD_DSIGN_CONVERT = 0x4216
 # 任务 (M16): PM_TaskSystemInterface::cs_task_get_info @0x1bf99a4 (empty body)
 # and cs_task_operate @0x1bf9a6c ({u8 op, u32 taskId}).
 CMD_TASK_GET_INFO = 0x4E87
@@ -2379,6 +2419,57 @@ def dsign_feed(client: "Client") -> dict:
     """cs_dSign_mark_mon (0x4210) -> 0x4211 {u8 status}."""
     r = Reader(client.call(CMD_DSIGN_FEED).payload)
     return {"status": r.u8(), "trailing": len(r.data) - r.pos}
+
+
+def dsign_draw(client: "Client") -> dict:
+    """cs_dSign_draw (0x4212) -> 0x4213 pool draw."""
+    r = Reader(client.call(CMD_DSIGN_DRAW).payload)
+    out = {"status": r.u8(), "rewards": []}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    out["reward_index"] = r.u8()
+    out["pool_lv"] = r.u16()
+    out["rewards"] = dsign_rewards(r, r.u16())
+    out["left_draw"] = r.u16()
+    out["pool_lv_up_left"] = r.u16()
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
+def dsign_laohuji(client: "Client", bet: int) -> dict:
+    """cs_dSign_laohuji (0x4214) -> 0x4215 slot-machine result."""
+    r = Reader(client.call(CMD_DSIGN_LAOHUJI, struct.pack(">I", bet)).payload)
+    out = {"status": r.u8(), "reels": [], "ratio": 0, "payout": 0}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    reel_count = r.u16()
+    out["reels"] = [r.u8() for _ in range(reel_count)]
+    out["ratio"] = r.u32()
+    out["payout"] = r.u32()
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
+def dsign_convert(client: "Client", kind: int, amount: int) -> dict:
+    """cs_dSign_convert_chip (0x4216) -> 0x4217 exchange result.
+
+    The manager listener reads {u8 status, u32 chipDelta}; the exchange layer
+    additionally reads u8 reserved + u32 diamondDelta before closing.
+    """
+    r = Reader(client.call(CMD_DSIGN_CONVERT,
+                           struct.pack(">BI", kind, amount)).payload)
+    out = {"status": r.u8(), "chip_delta": 0, "reserved": 0, "diamond_delta": 0}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    raw_delta = r.u32()
+    out["chip_delta"] = struct.unpack(">i", struct.pack(">I", raw_delta))[0]
+    out["reserved"] = r.u8()
+    out["diamond_delta"] = r.u32()
+    out["trailing"] = len(r.data) - r.pos
+    return out
 
 
 # The six lists sc_task_get_info answers, in wire order: main / daily /
@@ -4545,6 +4636,150 @@ def run(port: int, account: str) -> bool:
         feed_first["status"] == 1 and feed_first["trailing"] == 0
         and feed_repeat["status"] == 2 and feed_repeat["trailing"] == 0,
         f"first={feed_first['status']} repeat={feed_repeat['status']}")
+
+    # 21d. Slice 4: 新签到 lottery pool draw (0x4212), slot machine (0x4214) and
+    # chip exchange (0x4216). The pool panel is dead UI in this client (no create
+    # caller), so the frame shape is asserted at protocol level; the slot machine
+    # and exchange are driven from the 抽奖 panel.
+    lottery = sign_lottery()
+    lottery_info_before = dsign_info(client)
+    lottery_before = role_snapshot(client)
+    bag_before_draw = dict(bag_items(client))
+    client.call(CMD_VERSION)
+    client.pushes.clear()
+    pool_draw = dsign_draw(client)
+    client.call(CMD_VERSION)
+    draw_pushes = list(client.pushes)
+    lottery_after_draw = role_snapshot(client)
+    bag_after_draw = dict(bag_items(client))
+    pool_draw_again = dsign_draw(client)
+    pool_info_after = dsign_info(client)
+    level1 = lottery["levels"].get(1, [])
+    picked = (level1[pool_draw["reward_index"] - 1]
+              if pool_draw["status"] == 1 and 1 <= pool_draw.get("reward_index", 0) <= len(level1)
+              else None)
+    want_picked_row = (sign_lottery_wire_row(*picked) if picked else None)
+    picked_delta = picked
+    draw_bag_ok = False
+    if picked_delta is not None:
+        item_id, count = picked_delta
+        if item_id == 20007:
+            draw_bag_ok = (lottery_after_draw["coin"]
+                           == lottery_before["coin"] + count)
+        elif item_id == 20006:
+            draw_bag_ok = (lottery_after_draw["badge"]
+                           == lottery_before["badge"] + count)
+        else:
+            draw_bag_ok = (bag_after_draw.get(item_id, 0)
+                           == bag_before_draw.get(item_id, 0) + count)
+    failures += not step(
+        "cs_dSign_info exposes the daily pool draw, level and chip wallet",
+        lottery_info_before["consumed"] and lottery_info_before["left_draw"] == 1
+        and lottery_info_before["pool_lv"] == 1
+        and lottery_info_before["pool_lv_up_left"] == 3
+        and lottery_info_before["chips"] == 0
+        and len(level1) >= 9 and lottery["max"] == 1000
+        and abs(lottery["ctod"] - 9.0) < 1e-6 and abs(lottery["dtoc"] - 0.1) < 1e-6,
+        f"info={ {k: lottery_info_before[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
+        f"levels={len(level1)} max={lottery['max']} ctod={lottery['ctod']} dtoc={lottery['dtoc']}")
+    failures += not step(
+        "cs_dSign_draw pays one xml/sign_lottery level-1 row and advances the pool",
+        pool_draw["status"] == 1 and pool_draw["trailing"] == 0
+        and pool_draw["pool_lv"] == 1 and len(pool_draw["rewards"]) == 1
+        and pool_draw["rewards"] == [want_picked_row]
+        and pool_draw["left_draw"] == 0 and pool_draw["pool_lv_up_left"] == 2
+        and draw_bag_ok
+        and (any(p.cmd in (0x277D, 0x277F, 0x27C3, 0x2975, 0x2976, 0x2984)
+                 for p in draw_pushes)),
+        f"draw={pool_draw} picked={picked} pushes={[hex(p.cmd) for p in draw_pushes]} "
+        f"wallet={lottery_before['coin']}/{lottery_before['badge']} -> "
+        f"{lottery_after_draw['coin']}/{lottery_after_draw['badge']} "
+        f"bag={bag_before_draw.get(picked[0] if picked else 0, 0)} -> "
+        f"{bag_after_draw.get(picked[0] if picked else 0, 0)}")
+    failures += not step(
+        "a second cs_dSign_draw the same day answers 2 and leaves the pool alone",
+        pool_draw_again["status"] == 2 and pool_draw_again["trailing"] == 0
+        and pool_info_after["left_draw"] == 0
+        and pool_info_after["pool_lv"] == 1
+        and pool_info_after["pool_lv_up_left"] == 2
+        and pool_info_after["chips"] == 0,
+        f"again={pool_draw_again} info={pool_info_after}")
+
+    # Exchange diamonds -> chips then chips -> diamonds, plus the slot machine.
+    # Fresh-account diamond balances differ, so pick a 10-diamond batch (1 chip)
+    # and only assert the table-driven rates.
+    convert_before = role_snapshot(client)
+    client.call(CMD_VERSION)
+    client.pushes.clear()
+    convert_buy = dsign_convert(client, 1, 100)
+    client.call(CMD_VERSION)
+    convert_pushes = list(client.pushes)
+    convert_after = role_snapshot(client)
+    chips_after_buy = dsign_info(client)["chips"]
+    failures += not step(
+        "cs_dSign_convert_chip type 1 turns diamonds into chips at dtoc",
+        convert_buy["status"] == 1 and convert_buy["trailing"] == 0
+        and convert_buy["chip_delta"] == math.floor(100 * lottery["dtoc"])
+        and convert_buy["reserved"] == 1 and convert_buy["diamond_delta"] == 0
+        and convert_after["gold"] == convert_before["gold"] - 100
+        and chips_after_buy == convert_buy["chip_delta"]
+        and any(p.cmd == 0x277F for p in convert_pushes),
+        f"buy={convert_buy} diamond={convert_before['gold']}->{convert_after['gold']} "
+        f"chips={chips_after_buy} pushes={[hex(p.cmd) for p in convert_pushes]}")
+
+    slot_zero = dsign_laohuji(client, 0)
+    chips_before_slot = dsign_info(client)["chips"]
+    slot_too_much = dsign_laohuji(client, chips_before_slot + 1)
+    slot_bet = 1
+    slot_result = dsign_laohuji(client, slot_bet)
+    chips_after_slot = dsign_info(client)["chips"]
+    slot_reels = slot_result["reels"]
+    want_payout = (slot_bet * slot_reels[0]
+                   if len(slot_reels) == 3 and len(set(slot_reels)) == 1 else 0)
+    want_ratio = (want_payout * 100 // slot_bet) if want_payout else 0
+    failures += not step(
+        "cs_dSign_laohuji validates the bet and pays triple-equal x symbol",
+        slot_zero["status"] == 2 and slot_zero["trailing"] == 0
+        and slot_too_much["status"] == 2 and slot_too_much["trailing"] == 0
+        and slot_result["status"] == 1 and slot_result["trailing"] == 0
+        and len(slot_reels) == 3 and all(1 <= value <= 7 for value in slot_reels)
+        and slot_result["payout"] == want_payout
+        and slot_result["ratio"] == want_ratio
+        and chips_after_slot == chips_before_slot - slot_bet + want_payout,
+        f"zero={slot_zero} too_much={slot_too_much} result={slot_result} "
+        f"chips={chips_before_slot}->{chips_after_slot}")
+
+    sell_before = role_snapshot(client)
+    chips_before_sell = dsign_info(client)["chips"]
+    sell_amount = 1
+    client.call(CMD_VERSION)
+    client.pushes.clear()
+    convert_sell = dsign_convert(client, 2, sell_amount)
+    client.call(CMD_VERSION)
+    sell_pushes = list(client.pushes)
+    sell_after = role_snapshot(client)
+    chips_after_sell = dsign_info(client)["chips"]
+    want_diamond_gain = math.floor(sell_amount * lottery["ctod"])
+    failures += not step(
+        "cs_dSign_convert_chip type 2 turns chips into diamonds at ctod",
+        sell_amount > 0 and convert_sell["status"] == 1
+        and convert_sell["trailing"] == 0
+        and convert_sell["chip_delta"] == -sell_amount
+        and convert_sell["reserved"] == 2
+        and convert_sell["diamond_delta"] == want_diamond_gain
+        and sell_after["gold"] == sell_before["gold"] + want_diamond_gain
+        and chips_after_sell == chips_before_sell - sell_amount
+        and any(p.cmd == 0x277F for p in sell_pushes),
+        f"sell={convert_sell} diamond={sell_before['gold']}->{sell_after['gold']} "
+        f"chips={chips_before_sell}->{chips_after_sell} "
+        f"pushes={[hex(p.cmd) for p in sell_pushes]}")
+    convert_refuse = dsign_convert(client, 2, chips_after_sell + 1)
+    failures += not step(
+        "cs_dSign_convert_chip refuses an empty or unaffordable exchange",
+        convert_refuse["status"] == 2 and convert_refuse["trailing"] == 0
+        and dsign_convert(client, 3, 1)["status"] == 2
+        and dsign_convert(client, 1, 0)["status"] == 2,
+        f"refuse={convert_refuse}")
 
     # 22. 任务 (M16). cs_task_get_info (0x4E87) answered the generated zero stub
     # until this slice, so the 任务 panel was empty. The reply is six lists in a
