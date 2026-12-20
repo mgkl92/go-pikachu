@@ -219,6 +219,16 @@ struct GerIntelligenceLevelProto {
   uint32_t attr_addition = 0;
 };
 
+// Synthesized encounter shops: the client's `TK_ShopManager::initShopData`
+// appends the mystery shop 0x1a0a (6666) and the guild-coin shop 50000 itself;
+// neither appears as a <ShopItem> in xml/shop/shop. Goods rows that no table
+// shop claims belong to these two pools: MoneyType 2/3 (金币/徽章) to 6666 and
+// MoneyType 6 (公会货币) to 50000. `catalog.cpp` assigns `shop_id` after parsing
+// shop.xml so cs_shop_buy can validate and `cs_shop_encounter` can list them.
+inline constexpr uint32_t kShopMysteryId = 0x1A0A;   // 6666, TK_ShopMystery
+inline constexpr uint32_t kShopUnionCoinId = 50000;  // PM_UnionShop's first tab
+inline constexpr uint32_t kShopSeedId = 0x1A14;      // 6676, 家园种子商店
+
 // One row of xml/shop/goods. `money_type` is the shop's currency id, which is
 // the same enum as `xml/description/currency` (`Type`) and
 // TK_RoleData::getCurrency(kmCurrency_Type) @0x1e2f7c8:
@@ -598,6 +608,9 @@ class Catalog {
   [[nodiscard]] const ChapterRewardProto* FindChapterReward(uint32_t id) const;
   [[nodiscard]] const ShopProto* FindShop(uint32_t id) const;
   [[nodiscard]] const ShopGoodsProto* FindShopGoods(uint32_t id) const;
+  // Goods assigned to a shop in goods-id order. Real table shops keep their
+  // xml/shop/shop order; the two synthesized pools (6666/50000) sort by id.
+  [[nodiscard]] std::vector<const ShopGoodsProto*> ShopGoodsOfShop(uint32_t shop_id) const;
   [[nodiscard]] const DailySignProto* FindDailySign(uint8_t day) const {
     const auto it = daily_signs_.find(day);
     return it == daily_signs_.end() ? nullptr : &it->second;

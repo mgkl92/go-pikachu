@@ -1467,6 +1467,43 @@ void World::PushCurrency(SessionState* session, bool pre_push) {
   QueueStatePush(session->id, kScRoleUpdatePvpPoint, pvp_point.raw(), pre_push);
 }
 
+void World::PushWalletCurrency(SessionState* session, uint8_t money_type, bool pre_push) {
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  // The five shop-only currencies each have their own TK_RoleData handler. They
+  // are only sent when the moved currency is one of them so existing PushCurrency
+  // frames (0x277D/0x277F/0x27C3) stay in the same order and count.
+  uint16_t cmd = 0;
+  uint32_t value = 0;
+  switch (money_type) {
+    case kCurrencyUnionCoin:
+      cmd = kScRoleUpdateUnionCoin;
+      value = role->union_coin;
+      break;
+    case kCurrencyResolveCoin:
+      cmd = kScRoleUpdateResolveCoin;
+      value = role->resolve_coin;
+      break;
+    case kCurrencyHonor:
+      cmd = kScRoleUpdateHonor;
+      value = role->honor;
+      break;
+    case kCurrencyFlyStone:
+      cmd = kScRoleUpdateFlyStone;
+      value = role->fly_stone;
+      break;
+    case kCurrencyPracticeland:
+      cmd = kScRoleUpdatePracticeland;
+      value = role->practiceland_point;
+      break;
+    default:
+      return;  // diamond/gold/badge/pvp are already in PushCurrency
+  }
+  SerBuffer buf;
+  buf.WriteU32(value);
+  QueueStatePush(session->id, cmd, buf.raw(), pre_push);
+}
+
 void World::PushTicket(SessionState* session, bool pre_push) {
   Role* role = RoleOf(session);
   if (role == nullptr) return;
@@ -1741,6 +1778,14 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDojangBuy: OnDojangBuy(session, in, out); break;
     case kCmdShopBuyNum: OnShopBuyNum(session, in, out); break;
     case kCmdShopBuy: OnShopBuy(session, in, out); break;
+    case kCmdShopEncounter: OnShopEncounter(session, in, out); break;
+    case kCmdShopRefresh: OnShopRefresh(session, in, out); break;
+    case kCmdShopFamilyLimitInfo: OnShopFamilyLimitInfo(session, in, out); break;
+    case kCmdShopFamilyLimitBuy: OnShopFamilyLimitBuy(session, in, out); break;
+    case kCmdShopSeed: OnShopSeed(session, in, out); break;
+    case kCmdShopSetPayType: OnShopSetPayType(session, in, out); break;
+    case kCmdRoleNewLimitAll: OnRoleNewLimitAll(session, in, out); break;
+    case kCmdActivityGetPayExtInfo: OnActivityGetPayExtInfo(session, in, out); break;
     case kCmdBoxShopInfo: OnBoxShopInfo(session, in, out); break;
     case kCmdBoxGetSpiritEquipCount: OnBoxGetSpiritEquipCount(session, in, out); break;
     case kCmdBoxFreeInfo: OnBoxFreeInfo(session, in, out); break;
@@ -2020,10 +2065,10 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU8(0);                                       // 40 setPveHasFailed
   out->WriteU8(0);                                       // 41 (function 207 +0x30)
   out->WriteU32(0);                                      // 42 (function 207 +0x3c)
-  out->WriteU32(0);                                      // 43 setUnionCoin  +0x94
+  out->WriteU32(role.union_coin);                        // 43 setUnionCoin  +0x94
   out->WriteU16(0);                                      // 44 setTalentstudyBuyTimes
-  out->WriteU32(0);                                      // 45 setResolveCoin +0x98
-  out->WriteU32(0);                                      // 46 setHonor
+  out->WriteU32(role.resolve_coin);                      // 45 setResolveCoin +0x98
+  out->WriteU32(role.honor);                             // 46 setHonor
   out->WriteU32(role.pvp_point);                         // 47 setPvpPoint +0xa0 竞技场奖章
   out->WriteU16(0);                                      // 48 setTeamPkTimes
   out->WriteU16(0);                                      // 49 setTeamPkBuyTimes
@@ -2032,7 +2077,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU16(role.gers.empty() ? 0
                                   : static_cast<uint16_t>(role.gers.front().type_id));  // 52 setFirstGerID
   out->WriteU32(role.ticket);                            // 53 setTicket
-  out->WriteU32(0);                                      // 54 setFlyStone
+  out->WriteU32(role.fly_stone);                         // 54 setFlyStone
   // 55 setRoleRank (+0x1a4) is the 转生 rank, NOT the arena position: the arena
   // panel's 当前排名 is the head of the 0x2A32 list and lives in
   // TK_DataPVPManager+0x18. Writing pvp_rank here (as this used to) left the
@@ -2042,7 +2087,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU32(role.role_rank);                          // 55 setRoleRank +0x1a4
   out->WriteU32(0);                                      // 56 setsGoldTotalPaid
   out->WriteU8(0);                                       // 57 setsvipLevel
-  out->WriteU32(0);                                      // 58 setPracticelandScore
+  out->WriteU32(role.practiceland_point);                // 58 setPracticelandScore
   out->WriteU32(0);                                      // 59 setPetCoin
   out->WriteU32(0);                                      // 60 setTowerCoin  +0xac
   out->WriteU32(0);                                      // 61 setLeagueCoin
@@ -5448,7 +5493,12 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
   const ShopProto* shop = catalog_->FindShop(shop_id);
   const ShopGoodsProto* goods = catalog_->FindShopGoods(goods_id);
-  if (shop == nullptr || goods == nullptr || goods->shop_id != shop_id || num == 0) {
+  // 6666 (mystery) and 50000 (union coin) are synthesized by the client, not
+  // <ShopItem> rows, so their goods carry the virtual shop_id assigned by the
+  // catalog and FindShop is intentionally null for them.
+  const bool virtual_shop = shop_id == kShopMysteryId || shop_id == kShopUnionCoinId;
+  if ((!virtual_shop && shop == nullptr) || goods == nullptr ||
+      goods->shop_id != shop_id || num == 0) {
     out->WriteU8(0);
     return;
   }
@@ -5492,9 +5542,46 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
         return;
       }
       break;
-    // Every other currency id (3 徽章, 4 积分, 6 公会货币, 9 奥义结晶, 10 荣誉,
-    // 12 砸蛋积分, 13 飞行石, 14 修行积分, 15 精灵印记, 16 联盟金币) has no Role
-    // field, so it reads as 0 on the client too.
+    // 徽章 is `getReputation` (+0x80) and shopresult type 4 is 声望不足, which
+    // is the badge wallet; 公会货币/奥义结晶/荣誉/飞行石/修行积分 share the
+    // generic type 6 (其它货币不足). All five are now modelled on Role (v48).
+    case kCurrencyBadge:
+      if (role->badge < static_cast<uint64_t>(cost)) {
+        out->WriteU8(kShopBuyNoReputation);
+        return;
+      }
+      break;
+    case kCurrencyUnionCoin:
+      if (role->union_coin < static_cast<uint64_t>(cost)) {
+        out->WriteU8(kShopBuyNoOtherCurrency);
+        return;
+      }
+      break;
+    case kCurrencyResolveCoin:
+      if (role->resolve_coin < static_cast<uint64_t>(cost)) {
+        out->WriteU8(kShopBuyNoOtherCurrency);
+        return;
+      }
+      break;
+    case kCurrencyHonor:
+      if (role->honor < static_cast<uint64_t>(cost)) {
+        out->WriteU8(kShopBuyNoOtherCurrency);
+        return;
+      }
+      break;
+    case kCurrencyFlyStone:
+      if (role->fly_stone < static_cast<uint64_t>(cost)) {
+        out->WriteU8(kShopBuyNoOtherCurrency);
+        return;
+      }
+      break;
+    case kCurrencyPracticeland:
+      if (role->practiceland_point < static_cast<uint64_t>(cost)) {
+        out->WriteU8(kShopBuyNoOtherCurrency);
+        return;
+      }
+      break;
+    // 4 积分/12 砸蛋积分/15 精灵印记/16 联盟金币 still have no Role field.
     default:
       std::printf("[world] shop buy refused: goods=%u money_type=%u not modelled\n",
                   static_cast<unsigned>(goods_id),
@@ -5532,6 +5619,24 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
     case kCurrencyPvpPoint:
       role->pvp_point -= static_cast<uint32_t>(cost);
       break;
+    case kCurrencyBadge:
+      role->badge -= static_cast<uint64_t>(cost);
+      break;
+    case kCurrencyUnionCoin:
+      role->union_coin -= static_cast<uint32_t>(cost);
+      break;
+    case kCurrencyResolveCoin:
+      role->resolve_coin -= static_cast<uint32_t>(cost);
+      break;
+    case kCurrencyHonor:
+      role->honor -= static_cast<uint32_t>(cost);
+      break;
+    case kCurrencyFlyStone:
+      role->fly_stone -= static_cast<uint32_t>(cost);
+      break;
+    case kCurrencyPracticeland:
+      role->practiceland_point -= static_cast<uint32_t>(cost);
+      break;
     default:
       break;  // unreachable: the switch above refused every other currency
   }
@@ -5562,15 +5667,298 @@ void World::OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
 
   out->WriteU8(kShopBuyOk);
-  PushCurrency(session);  // coin, diamond or 竞技场奖章, whichever the goods cost
+  PushCurrency(session);  // coin, diamond, badge or 竞技场奖章, whichever the goods cost
+  PushWalletCurrency(session, goods->money_type);
   std::printf("[world] shop buy role=%lld shop=%u goods=%u num=%u cost=%lld "
-              "money_type=%u bought=%u coin=%lld gold=%lld pvp_point=%u items=%zu\n",
+              "money_type=%u bought=%u coin=%lld gold=%lld pvp_point=%u "
+              "union=%u resolve=%u honor=%u fly=%u practice=%u items=%zu\n",
               static_cast<long long>(role->id), static_cast<unsigned>(shop_id),
               static_cast<unsigned>(goods_id), static_cast<unsigned>(num),
               static_cast<long long>(cost), static_cast<unsigned>(goods->money_type),
               static_cast<unsigned>(total), static_cast<long long>(role->gold),
               static_cast<long long>(role->diamond), role->pvp_point,
-              granted.items.size());
+              role->union_coin, role->resolve_coin, role->honor, role->fly_stone,
+              role->practiceland_point, granted.items.size());
+}
+
+namespace {
+
+// Guild-limit shop offers (cs_shop_family_limit_info 0x29e2). The client table
+// has no source for these rows: PM_UnionShopInfo is read straight off the wire
+// and only the first reward row's name is shown after a successful buy
+// (sc_shop_family_lilmit_buy @0x1f65c34). These four rows mirror the four
+// union_shop.xml GoodsType tiers. `shop_id` also keys the persisted use counter.
+struct FamilyLimitOffer {
+  uint8_t shop_id = 0;
+  uint8_t level_limit = 0;
+  uint16_t buy_times_limit = 0;
+  uint16_t cost_union_coin = 0;
+  std::vector<RewardEntry> rewards;
+};
+
+const std::array<FamilyLimitOffer, 4>& FamilyLimitOffers() {
+  static const std::array<FamilyLimitOffer, 4> kOffers = {{
+      {1, 0, 1, 100, {{1, 20018, 1}}},
+      {2, 0, 1, 200, {{1, 20022, 1}}},
+      {3, 0, 1, 300, {{1, 20019, 1}}},
+      {4, 0, 1, 500, {{1, 20043, 5}}},
+  }};
+  return kOffers;
+}
+
+// Writes one sc_shop_refresh 0x29e1 row (shopId, refreshSec, goods count, ids).
+void WriteEncounterShopRow(const Catalog& catalog, uint32_t shop_id, uint32_t refresh_sec,
+                           SerBuffer* out) {
+  const std::vector<const ShopGoodsProto*> goods = catalog.ShopGoodsOfShop(shop_id);
+  out->WriteU16(static_cast<uint16_t>(shop_id));
+  out->WriteU32(refresh_sec);
+  out->WriteU16(static_cast<uint16_t>(goods.size()));
+  for (const ShopGoodsProto* row : goods) {
+    out->WriteU16(static_cast<uint16_t>(row->id));
+  }
+}
+
+// Returns the stored countdown, rolling an expired (or never-set) row forward to
+// the next local midnight. Marks the role dirty when the stored value changes.
+uint32_t EncounterRefreshAt(Role* role, uint32_t shop_id, int64_t now) {
+  uint32_t& stored = role->shop_refresh_sec[shop_id];
+  const uint32_t now_u = static_cast<uint32_t>(now);
+  if (stored == 0 || stored <= now_u) {
+    stored = static_cast<uint32_t>(LocalDayEnd(now));
+    role->shop_refresh_dirty = true;
+  }
+  return stored;
+}
+
+}  // namespace
+
+void World::OnShopEncounter(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    out->WriteU32(0);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  std::array<uint32_t, 2> shops = {kShopMysteryId, kShopUnionCoinId};
+  out->WriteU16(static_cast<uint16_t>(shops.size()));
+  for (uint32_t shop_id : shops) {
+    const uint32_t refresh = EncounterRefreshAt(role, shop_id, now);
+    WriteEncounterShopRow(*catalog_, shop_id, refresh, out);
+  }
+  // Trailing u32: the union coin threshold PM_UnionShop::onFreshClick compares
+  // against getCurrency(6) before sending cs_shop_refresh(50000).
+  out->WriteU32(kUnionShopRefreshCost);
+  if (role->shop_refresh_dirty) repository_->SaveRole(*role);
+  std::printf("[world] shop encounter role=%lld mystery_refresh=%u union_refresh=%u\n",
+              static_cast<long long>(role->id), role->shop_refresh_sec[kShopMysteryId],
+              role->shop_refresh_sec[kShopUnionCoinId]);
+}
+
+void World::OnShopRefresh(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint16_t shop_id = 0;
+  if (!in->ReadU16(&shop_id)) {
+    out->WriteU8(2);
+    return;
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr ||
+      (shop_id != kShopMysteryId && shop_id != kShopUnionCoinId)) {
+    out->WriteU8(2);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (shop_id == kShopUnionCoinId) {
+    if (role->union_coin < kUnionShopRefreshCost) {
+      out->WriteU8(2);
+      return;
+    }
+    role->union_coin -= kUnionShopRefreshCost;
+  } else {
+    if (role->diamond < kMysteryShopRefreshCostDiamond) {
+      out->WriteU8(2);
+      return;
+    }
+    role->diamond -= kMysteryShopRefreshCostDiamond;
+    role->AddDailyCounter(LocalDay(now), kDailySpendDiamond,
+                          kMysteryShopRefreshCostDiamond);
+  }
+  const uint32_t refresh = static_cast<uint32_t>(now) + kShopRefreshCooldownSec;
+  role->shop_refresh_sec[shop_id] = refresh;
+  role->shop_refresh_dirty = true;
+  // sc_shop_refresh @0x1f6488c: status 1 + u16 row count + one row. The client
+  // reads a row's goodsCount and replaces the shop's goods list with those ids.
+  out->WriteU8(1);
+  out->WriteU16(1);
+  WriteEncounterShopRow(*catalog_, shop_id, refresh, out);
+  repository_->SaveRole(*role);
+  if (shop_id == kShopUnionCoinId) {
+    PushWalletCurrency(session, kCurrencyUnionCoin);
+  } else {
+    PushCurrency(session);
+  }
+  std::printf("[world] shop refresh role=%lld shop=%u refresh=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(shop_id), refresh);
+}
+
+void World::OnShopSeed(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  (void)session;
+  struct SeedRow {
+    uint16_t seed_type = 0;
+    uint32_t price = 0;
+    uint32_t goods_id = 0;
+    uint32_t harvest = 0;
+  };
+  std::vector<SeedRow> rows;
+  const ShopProto* shop = catalog_->FindShop(kShopSeedId);
+  if (shop != nullptr) {
+    for (uint32_t goods_id : shop->goods_ids) {
+      const ShopGoodsProto* goods = catalog_->FindShopGoods(goods_id);
+      if (goods == nullptr) continue;
+      uint32_t seed_item = 0;
+      uint32_t harvest = 0;
+      for (const RewardEntry& entry : goods->rewards) {
+        if (entry.type != 1) continue;
+        seed_item = entry.value;
+        harvest = entry.count;
+        break;
+      }
+      const HomeSeedProto* seed = catalog_->FindHomeSeed(seed_item);
+      rows.push_back(SeedRow{seed == nullptr ? static_cast<uint16_t>(0) : static_cast<uint16_t>(seed->type), goods->price,
+                             goods->id, harvest});
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const SeedRow& row : rows) {
+    out->WriteU16(row.seed_type);
+    out->WriteU32(row.price);
+    out->WriteU32(row.goods_id);
+    out->WriteU32(row.harvest);
+  }
+  std::printf("[world] shop seed rows=%zu\n", rows.size());
+}
+
+void World::OnShopSetPayType(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)out;
+  uint32_t pay_type = 0;
+  uint32_t channel = 0;
+  uint16_t count = 0;
+  if (!in->ReadU32(&pay_type) || !in->ReadU32(&channel) || !in->ReadU16(&count)) return;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint32_t value = 0;
+    if (!in->ReadU32(&value)) break;
+  }
+  std::printf("[world] shop set pay type pay=%u channel=%u count=%u\n",
+              pay_type, channel, static_cast<unsigned>(count));
+  // protocol.yaml lists no response fields; the client's request waits for
+  // 0x29ed with an empty body.
+}
+
+void World::OnShopFamilyLimitInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  const Role* role = RoleOf(session);
+  const auto& offers = FamilyLimitOffers();
+  out->WriteU8(1);
+  out->WriteU16(static_cast<uint16_t>(offers.size()));
+  for (const FamilyLimitOffer& offer : offers) {
+    uint16_t used = 0;
+    if (role != nullptr) {
+      const auto it = role->family_limit_uses.find(offer.shop_id);
+      if (it != role->family_limit_uses.end()) used = it->second;
+    }
+    out->WriteU8(offer.shop_id);
+    out->WriteU8(offer.level_limit);
+    out->WriteU16(offer.buy_times_limit);
+    out->WriteU16(used);
+    out->WriteU16(offer.cost_union_coin);
+    std::vector<std::pair<uint32_t, uint32_t>> items;
+    for (const RewardEntry& entry : offer.rewards) {
+      if (entry.type == 1) items.emplace_back(entry.value, entry.count);
+    }
+    // PM_UnionShopInfo::read reads the p_reward block via TK_RewardData::init,
+    // which has exactly WriteRewardInfo's shape (5 u32 counters + item/ger rows).
+    WriteRewardInfo(out, 0, 0, 0, 0, 0, items);
+  }
+}
+
+void World::OnShopFamilyLimitBuy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t requested = 0;
+  if (!in->ReadU8(&requested)) {
+    out->WriteU8(0);
+    return;
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kFamilyLimitNoRow);
+    return;
+  }
+  const FamilyLimitOffer* offer = nullptr;
+  for (const FamilyLimitOffer& row : FamilyLimitOffers()) {
+    if (row.shop_id == requested) {
+      offer = &row;
+      break;
+    }
+  }
+  if (offer == nullptr) {
+    out->WriteU8(kFamilyLimitNoRow);
+    return;
+  }
+  uint16_t& used = role->family_limit_uses[offer->shop_id];
+  if (used >= offer->buy_times_limit) {
+    out->WriteU8(kFamilyLimitUseLimit);
+    return;
+  }
+  if (role->union_coin < offer->cost_union_coin) {
+    out->WriteU8(kFamilyLimitNoUnionCoin);
+    return;
+  }
+  role->union_coin -= offer->cost_union_coin;
+  ++used;
+  role->family_limit_uses_dirty = true;
+  const GrantedRewards granted = GrantRewards(role, offer->rewards);
+  PushItems(session, granted.items, granted.new_items);
+  std::vector<size_t> new_ger_indices;
+  for (const RewardEntry& entry : offer->rewards) {
+    if (entry.type != 0) continue;
+    const GerProto* proto = catalog_->FindGer(entry.value);
+    if (proto == nullptr) continue;
+    for (uint32_t i = 0; i < entry.count; ++i) {
+      Ger ger;
+      ger.type_id = proto->type_id;
+      ger.star = proto->star;
+      role->gers.push_back(ger);
+      new_ger_indices.push_back(role->gers.size() - 1);
+    }
+  }
+  repository_->SaveRole(*role);
+  out->WriteU8(kFamilyLimitOk);
+  PushGersNew(session, *role, new_ger_indices, /*pre_push=*/false);
+  PushWalletCurrency(session, kCurrencyUnionCoin);
+  std::printf("[world] shop family limit buy role=%lld shop=%u cost=%u used=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(offer->shop_id),
+              static_cast<unsigned>(offer->cost_union_coin),
+              static_cast<unsigned>(used));
+}
+
+void World::OnRoleNewLimitAll(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // sc_role_newLimit_all 0x2658: u16 count + count x {u16 activityId, u16 used,
+  // u16 limit}. The table-backed per-activity click limits are not modelled, so
+  // an empty list is the valid "no limits yet" answer.
+  out->WriteU16(0);
+}
+
+void World::OnActivityGetPayExtInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)session;
+  (void)in;
+  // cs_activity_get_payExt_info 0x2EBC is answered by 0x2793 (a u32 payInfoId
+  // read into TK_RoleData+0x160), not 0x2ebd. XML pay tiers are not modelled, so
+  // 0 leaves the client at its default.
+  out->WriteU32(0);
 }
 
 namespace {

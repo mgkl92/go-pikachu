@@ -4,10 +4,10 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **332 ×2** /
-> `persistence_check` **223**；schema **v47**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **343 ×2** /
+> `persistence_check` **225**；schema **v48**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
-> 验收完成，A 区 16 项全勾；B 区剩 B7 规则项与 113 旧签到原 UI 待验。
+> 验收完成，A 区 16 项全勾；B 区剩 B7 规则项、113 旧签到与 109 商店原 UI 待验。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -635,6 +635,17 @@
   2 条（`M15_LEGACY_SIGN.md`）；待真机从原 113 入口点开 `PM_DailyRewardMainLayer` 确认
   月签/累计箱绘制、0x50E1 弹窗与刷新；断言：`vertical_slice` **332 ×2**、
   `persistence_check` **223**（phase 57）。
+- [ ] **109 商店补齐（`TK_ShopManager`/`PM_ChargeInterface`，schema v48）**
+  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  `cs_shop_encounter 0x29D6/0x29D7`、`cs_shop_refresh 0x29E0/0x29E1`（6666 扣 50 钻 /
+  50000 扣 50 公会货币）、`cs_shop_seed 0x29E7/0x29E8`（6676 五行种子）、
+  `cs_shop_set_pay_type 0x29EC/0x29ED`、`cs_shop_family_limit_info 0x29E2/0x29E3`、
+  `cs_shop_family_lilmit_buy 0x29E4/0x29E5`、`cs_role_newLimit_all 0x2657/0x2658`、
+  `cs_activity_get_payExt_info 0x2EBC→0x2793`；`Catalog::ShopGoodsOfShop` 合成商店
+  6666/50000（37/725 行）；`Role` 五钱包 + `shop_refresh`/`shop_limit_use` 表 v47→v48；
+  待真机确认商店面板、`PM_UnionShop` 刷新/限购、`PM_LayerHomeLandChooseSeed` 种子列表与
+  `TK_ShopMain` 支付页刷新；断言：`vertical_slice` **343 ×2**、`persistence_check`
+  **225**（phase 58，`M28_SHOP_FULL.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

@@ -161,6 +161,18 @@ struct Role {
   // sc_role_update_ticket 0x27b3 and carried in role_info field 53. The only
   // spender today is the 传奇扭蛋 shop (PM_TicketInterface 0x2efe).
   uint32_t ticket = 0;
+  // Shop-only currencies (schema v48), matching the role_info snapshot fields
+  // and TK_RoleData::getCurrency (`kmCurrency_Type`):
+  //   union_coin     +0x94 公会货币 (6), field 43, push 0x2778
+  //   resolve_coin   +0x98 奥义结晶 (9), field 45, push 0x27D8
+  //   honor          +0x9c 荣誉     (10), field 46, push 0x27CB
+  //   fly_stone      +0x1a0 飞行石  (13), field 54, push 0x27B4
+  //   practiceland_point +0xa4 修行积分 (14), field 58, push 0x27C0
+  uint32_t union_coin = 0;
+  uint32_t resolve_coin = 0;
+  uint32_t honor = 0;
+  uint32_t fly_stone = 0;
+  uint32_t practiceland_point = 0;
   uint16_t energy = 120;
   // Refills bought with diamonds (role_buyenergy's `times` counter). Persisted so
   // the price curve does not restart on every login.
@@ -215,6 +227,14 @@ struct Role {
   // belongs to exactly one shop in the table, so one map is enough.
   std::unordered_map<uint32_t, uint32_t> shop_purchases;
   bool shop_purchases_dirty = false;
+  // Encounter shop refresh countdowns (schema v48): shop_id -> unix second the
+  // stored `refreshsec` reaches zero. Only the two synthesized shops (6666/50000)
+  // use it today.
+  std::unordered_map<uint32_t, uint32_t> shop_refresh_sec;
+  bool shop_refresh_dirty = false;
+  // Guild-limit shop purchase counters (schema v48): shop_id (1..4) -> uses.
+  std::unordered_map<uint32_t, uint16_t> family_limit_uses;
+  bool family_limit_uses_dirty = false;
   // Mailbox, ordered by id the way the client re-sorts it after insert().
   // `mails_removed` carries the ids a claim dropped so the delete lands in the
   // same transaction as the reward that was paid for it.

@@ -47,9 +47,12 @@
 | `dsign_lottery` (v45) | role_id, chips, pool_lv, pool_draws, draw_day, pool_left | 新签到切片 4：0x4212 抽奖池 / 0x4214 老虎机 / 0x4216 筹码兑换成功后置 `Role::dsign_lottery_dirty` 并走 `SaveRole` 同事务 upsert；`LoadRoleByAccount` 读回；`dsign_pool_lv` 默认 1、每抽 3 次升级 | 阶段 55 |
 | `role`.**ticket** (v46) | 点券余额（u32，默认 0） | M27 传奇扭蛋 0x2EFE 扣 280/2800 后 `SaveRole`；`LoadRoleByAccount`/`LoadRoleById` 读回，`sc_role_info` 字段 53 与 `sc_role_update_ticket 0x27B3` 推送 | 阶段 56 |
 | `legacy_sign` / `legacy_sign_sum` (v47) | 旧签到每角色每月 `month, signed_days, last_day`；已领累计档位 `threshold`（PK role_id/month[/threshold]） | 113 旧签到 `cs_sign_reward 0x50E0` type1/type2 成功后 `SaveRole` 同事务 upsert；`LoadLegacySign` 读最新 month 行及该月 thresholds | 阶段 57 |
+| `shop_refresh` (v48) | role_id, shop_id, refresh_sec（6666/50000 刷新到期 unix 秒）；PK (role_id, shop_id) | 109 `cs_shop_refresh` 成功写 `Role::shop_refresh_sec` + dirty，`SaveShopState` 同事务 upsert；`LoadShopState` 读回；`cs_shop_encounter` 首次建立到期时间也标 dirty | 阶段 58 |
+| `shop_limit_use` (v48) | role_id, shop_id (1..4 公会限购档), use_times；PK (role_id, shop_id) | 109 `cs_shop_family_lilmit_buy` 成功 incremented `Role::family_limit_uses`，`SaveShopState` upsert；`LoadShopState` 读回 | 阶段 58 |
+| `role`.**union_coin/resolve_coin/honor/fly_stone/practiceland_point** (v48) | 五个商店专用货币字段，默认 0；`role_info` 字段 43/45/46/54/58 回填 | `cs_shop_buy` / `cs_shop_refresh` / `cs_shop_family_lilmit_buy` 扣费后 `SaveRole`；成功后分别 pre-push `0x2778/0x27D8/0x27CB/0x27B4/0x27C0` | 阶段 58 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57，223 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58，225 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -187,6 +190,15 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 
 ## 迁移记录（最近，2026-12-20）
 
+- **schema v48（109 商店补齐 0x29D6/0x29E0/0x29E2/0x29E4/0x29E7/0x29EC/0x2657/0x2EBC，
+  2026-12-20）**：`role` 新增 `union_coin/resolve_coin/honor/fly_stone/practiceland_point`
+  （五列条件 `ALTER TABLE`，旧库默认 0），新增 `shop_refresh(role_id,shop_id,refresh_sec)`
+  与 `shop_limit_use(role_id,shop_id,use_times)`（`CREATE TABLE IF NOT EXISTS`）。
+  `LoadShopPurchases/LoadShopState` 接入两个 SELECT 入口，`SaveRole` 同事务
+  `SaveShopState`；`WriteRoleSnapshot` 字段 43/45/46/54/58 回填真实值。`persistence_check.py`
+  `SCHEMA_VERSION=48`，phase 58 两条断言：注入钱包后登录快照/公会限购/50000 刷新扣费
+  与推送/计数，SIGKILL 后全部保持；v38→v48 迁移测试额外 DROP 两表五列后断言重建
+  且默认 0。完整运行末行 `ALL CHECKS PASSED`（225 条）。
 - **schema v47（旧签到 113 0x50DD/0x50E0，2026-12-20）**：新增
   `legacy_sign(role_id, month, signed_days, last_day, PK(role_id, month))` 与
   `legacy_sign_sum(role_id, month, threshold, PK(role_id, month, threshold))`

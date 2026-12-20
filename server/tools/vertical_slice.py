@@ -375,6 +375,34 @@ CMD_PVP_FIGHT = 0x2A34
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
 CMD_SHOP_BUY = 0x29D0
+# 109 商店补齐 (TK_ShopManager / PM_ChargeInterface). cs_shop_encounter 0x29D6
+# (empty) -> 0x29D7; cs_shop_refresh 0x29E0 {u16 shopId} -> 0x29E1; cs_shop_seed
+# 0x29E7 (empty) -> 0x29E8; cs_shop_set_pay_type 0x29EC {u32,u32,u16 n,u32[]}
+# -> 0x29ED (empty); cs_shop_family_limit_info 0x29E2 -> 0x29E3;
+# cs_shop_family_lilmit_buy 0x29E4 {u8} -> 0x29E5; cs_role_newLimit_all 0x2657
+# -> 0x2658; cs_activity_get_payExt_info 0x2EBC -> 0x2793 {u32 payInfoId}.
+CMD_SHOP_ENCOUNTER = 0x29D6
+CMD_SHOP_REFRESH = 0x29E0
+CMD_SHOP_SEED = 0x29E7
+CMD_SHOP_SET_PAY_TYPE = 0x29EC
+CMD_SHOP_FAMILY_LIMIT_INFO = 0x29E2
+CMD_SHOP_FAMILY_LIMIT_BUY = 0x29E4
+CMD_ROLE_NEW_LIMIT_ALL = 0x2657
+CMD_ACTIVITY_GET_PAY_EXT_INFO = 0x2EBC
+SC_SHOP_ENCOUNTER = 0x29D7
+SC_SHOP_REFRESH = 0x29E1
+SC_SHOP_SEED = 0x29E8
+SC_SHOP_SET_PAY_TYPE = 0x29ED
+SC_SHOP_FAMILY_LIMIT_INFO = 0x29E3
+SC_SHOP_FAMILY_LIMIT_BUY = 0x29E5
+SC_ROLE_NEW_LIMIT_ALL = 0x2658
+SC_ROLE_UPDATE_PAY_INFO = 0x2793
+SHOP_MYSTERY_ID = 0x1A0A
+SHOP_UNION_COIN_ID = 50000
+SHOP_SEED_SHOP_ID = 0x1A14
+SHOP_SEED_GOODS = [20050, 20051, 20052, 20053, 20054]
+SHOP_UNION_REFRESH_COST = 50
+SHOP_MYSTERY_REFRESH_COST = 50
 # 扭蛋/宝箱商店 (TK_ShopManager): cs_box_shop_info 0x2EE7 lists the three cards
 # {u16 id, u32 cost1, u32 cost10, u8 open, u32 discount, u32 endtime};
 # cs_box_get_spirit_equip_count 0x2EEB returns nine u32 (currency items and
@@ -1284,7 +1312,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                      # 飞机聊天: cs_carlos_talk 0x39f6 answers 0x39fb.
                      CMD_KAROS_TALK: SC_KAROS_TALK,
                      # 龙穴聊天: cs_carlos_relic_talk 0x3a2b answers 0x3a2e.
-                     CMD_DRAGON_TALK: SC_DRAGON_TALK}.get(cmd)
+                     CMD_DRAGON_TALK: SC_DRAGON_TALK,
+                     # 充值扩展信息: 0x2ebc is answered by 0x2793 (not 0x2ebd).
+                     CMD_ACTIVITY_GET_PAY_EXT_INFO: SC_ROLE_UPDATE_PAY_INFO}.get(cmd)
         if reply_cmd is None:
             reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
@@ -1298,6 +1328,9 @@ triggered it, which is why call() can just buffer whatever is not its own
         # failing the call.
         while response.cmd in (0x2984, 0x296D, 0x3B67, 0x3073, 0x3084, 0x308B,
                                0x277D, 0x277F, 0x2782, 0x2784, 0x27C3, 0x2975, 0x2976, 0x297B,
+                               # 109 商店补齐: the five shop-only wallet pushes
+                               # (公会货币/奥义结晶/荣誉/飞行石/修行积分).
+                               0x2778, 0x27D8, 0x27CB, 0x27B4, 0x27C0,
                                # 转生 real rules (B5): 0x277B sc_role_update_level
                                # and 0x277C sc_role_update_exp are pre-pushed
                                # right before the 0x27B6 reply.
@@ -1604,19 +1637,20 @@ def role_snapshot(client: "Client") -> dict:
     snap["union_coin"] = r.u32()                      # 43 setUnionCoin (公会货币)
     r.u16()                                           # 44
     snap["resolve_coin"] = r.u32()                    # 45 setResolveCoin (奥义结晶)
-    r.u32()                                           # 46 setHonor
+    snap["honor"] = r.u32()                           # 46 setHonor
     snap["pvp_point"] = r.u32()                       # 47 setPvpPoint (+0xa0 竞技场奖章)
     r.u16(); r.u16(); r.u32(); r.u32()                # 48..51
     snap["first_ger"] = r.u16()                       # 52 setFirstGerID
     snap["ticket"] = r.u32()                          # 53 setTicket (+0x19c)
-    r.u32()                                           # 54 setFlyStone
+    snap["fly_stone"] = r.u32()                       # 54 setFlyStone (+0x1a0)
     # 55 setRoleRank is TK_RoleData+0x1a4, i.e. the 转生 rank -- NOT the arena
     # position (the panel's 当前排名 is the head of the 0x2A32 list). Filling this
     # with pvp_rank made the client believe the role had already transmigrated, so
     # it never asked for the 转生 conditions at all.
     snap["role_rank"] = r.u32()                       # 55 setRoleRank (+0x1a4)
     r.u32(); r.u8()                                   # 56, 57
-    r.u32(); r.u32(); r.u32(); r.u32(); r.u32()       # 58..62
+    snap["practiceland_point"] = r.u32()              # 58 (+0xa4 修行积分)
+    r.u32(); r.u32(); r.u32(); r.u32()                # 59..62
     snap["pos"] = r.pos
     snap["consumed"] = r.pos == len(r.data)
     return snap
@@ -1704,6 +1738,108 @@ def shop_buy(client: "Client", shop_id: int, goods_id: int, num: int = 1) -> int
     """cs_shop_buy (0x29D0) -> 0x29D1: a single status byte (1 = success)."""
     return Reader(
         client.call(CMD_SHOP_BUY, struct.pack(">HHH", shop_id, goods_id, num)).payload).u8()
+
+
+def shop_encounter(client: "Client") -> tuple[
+        list[tuple[int, int, list[int]]], int]:
+    """cs_shop_encounter (0x29D6) -> 0x29D7.
+
+    TK_ShopManager::sc_shop_encounter reads u16 count, then per row u16 shopId,
+    u32 refreshsec, u16 goods count + goods ids (50000 casts to TK_MysterShopInfo);
+    the trailing u32 is the union shop's coin refresh threshold.
+    """
+    r = Reader(client.call(CMD_SHOP_ENCOUNTER).payload)
+    rows = []
+    for _ in range(r.u16()):
+        shop_id = r.u16()
+        refresh = r.u32()
+        goods = [r.u16() for _ in range(r.u16())]
+        rows.append((shop_id, refresh, goods))
+    threshold = r.u32()
+    assert r.pos == len(r.data), f"shop_encounter left {len(r.data) - r.pos} bytes"
+    return rows, threshold
+
+
+def shop_refresh(client: "Client", shop_id: int) -> tuple[
+        int, list[tuple[int, int, list[int]]]]:
+    """cs_shop_refresh (0x29E0) -> 0x29E1: status, then on 1 one goods row."""
+    r = Reader(client.call(CMD_SHOP_REFRESH, struct.pack(">H", shop_id)).payload)
+    status = r.u8()
+    rows = []
+    if status == 1:
+        for _ in range(r.u16()):
+            row_shop = r.u16()
+            refresh = r.u32()
+            goods = [r.u16() for _ in range(r.u16())]
+            rows.append((row_shop, refresh, goods))
+    assert r.pos == len(r.data), f"shop_refresh left {len(r.data) - r.pos} bytes"
+    return status, rows
+
+
+def shop_seed(client: "Client") -> list[tuple[int, int, int, int]]:
+    """cs_shop_seed (0x29E7) -> 0x29E8: (seedType, price, goodsId, harvest)."""
+    r = Reader(client.call(CMD_SHOP_SEED).payload)
+    rows = [(r.u16(), r.u32(), r.u32(), r.u32()) for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"shop_seed left {len(r.data) - r.pos} bytes"
+    return rows
+
+
+def shop_set_pay_type(client: "Client", pay_type: int, channel: int,
+                      values: list[int]) -> tuple[int, bytes]:
+    """cs_shop_set_pay_type (0x29EC): reply 0x29ED with an empty body."""
+    payload = struct.pack(">IIH", pay_type, channel, len(values))
+    payload += b"".join(struct.pack(">I", value) for value in values)
+    reply = client.call(CMD_SHOP_SET_PAY_TYPE, payload)
+    return reply.cmd, reply.payload
+
+
+def shop_family_limit_info(client: "Client") -> tuple[int, list[dict]]:
+    """cs_shop_family_limit_info (0x29E2) -> 0x29E3 (PM_UnionShopInfo::read)."""
+    r = Reader(client.call(CMD_SHOP_FAMILY_LIMIT_INFO).payload)
+    status = r.u8()
+    rows = []
+    for _ in range(r.u16()):
+        row = {"shop_id": r.u8(), "level_limit": r.u8(),
+               "buy_times_limit": r.u16(), "use_times": r.u16(),
+               "cost": r.u16()}
+        coin, role_exp, ger_exp, gold, reputation = (r.u32() for _ in range(5))
+        items = [(r.u16(), r.u16(), r.u8(), r.u16()) for _ in range(r.u16())]
+        gers = [(r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
+        row["reward"] = (coin, role_exp, ger_exp, gold, reputation, items, gers)
+        rows.append(row)
+    assert r.pos == len(r.data), f"family_limit_info left {len(r.data) - r.pos} bytes"
+    return status, rows
+
+
+def shop_family_limit_buy(client: "Client", shop_id: int) -> int:
+    """cs_shop_family_lilmit_buy (0x29E4) -> 0x29E5: one status byte."""
+    return Reader(client.call(CMD_SHOP_FAMILY_LIMIT_BUY,
+                              struct.pack(">B", shop_id)).payload).u8()
+
+
+def role_new_limit_all(client: "Client") -> list[tuple[int, int, int]]:
+    """cs_role_newLimit_all (0x2657) -> 0x2658: (activityId, used, limit)."""
+    r = Reader(client.call(CMD_ROLE_NEW_LIMIT_ALL).payload)
+    rows = [(r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"role_new_limit_all left {len(r.data) - r.pos} bytes"
+    return rows
+
+
+def activity_get_pay_ext_info(client: "Client") -> tuple[int, int]:
+    """cs_activity_get_payExt_info (0x2EBC) -> 0x2793 {u32 payInfoId}."""
+    reply = client.call(CMD_ACTIVITY_GET_PAY_EXT_INFO)
+    return reply.cmd, Reader(reply.payload).u32()
+
+
+def wallet_pushes(client: "Client") -> dict[int, int]:
+    """Flush and read the five shop-only wallet pushes (u32 payload each)."""
+    client.call(CMD_VERSION)  # flush: pushes ride behind the next reply
+    cmds = (0x2778, 0x27D8, 0x27CB, 0x27B4, 0x27C0)
+    out = {}
+    for frame in client.pushes:
+        if frame.cmd in cmds:
+            out[frame.cmd] = Reader(frame.payload).u32()
+    return out
 
 
 def box_shop_info(client: "Client") -> list[tuple[int, int, int, int, int, int]]:
@@ -9591,6 +9727,108 @@ def run(port: int, account: str) -> bool:
         f"bad={legacy_bad_type} info1=({legacy_info1.get('signed')},"
         f"{legacy_info1.get('today')}) "
         f"coin={legacy_snap_before['coin']}->{legacy_snap_after['coin']}")
+
+    # 109 商店补齐: encounter/refresh/seed/pay-type/family-limit/payExt.
+    # The mystery and union-coin shops are synthesized client-side (initShopData),
+    # not <ShopItem> rows, so cs_shop_encounter lists them with the 37/725 goods
+    # rows no table shop claims. cs_shop_refresh deducts 50 of the shop's own
+    # currency (diamond for 6666, 公会货币 for 50000) and returns the new goods
+    # list; the union success path is seeded in persistence_check phase 58.
+    diamond_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "shop wallet", 20008, 500)
+    failures += not step("the shop-wallet diamond mail arrives",
+                         mail_draw(client, diamond_mail) == 1,
+                         "mail_draw failed")
+    enc_rows, enc_threshold = shop_encounter(client)
+    enc_ids = [row[0] for row in enc_rows]
+    enc_rows_again, _ = shop_encounter(client)
+    now = int(time.time())
+    failures += not step(
+        "cs_shop_encounter lists 6666 (37 goods) and 50000 (725 goods) with "
+        "stable refresh times and the 50 公会货币 threshold",
+        enc_ids == [SHOP_MYSTERY_ID, SHOP_UNION_COIN_ID]
+        and len(enc_rows[0][2]) == 37 and len(enc_rows[1][2]) == 725
+        and all(now < row[1] <= now + 86400 + 60 for row in enc_rows)
+        and enc_rows_again == enc_rows
+        and enc_threshold == SHOP_UNION_REFRESH_COST,
+        f"ids={enc_ids} goods={[len(r[2]) for r in enc_rows]} "
+        f"refresh={[r[1] for r in enc_rows]} again={[r[1] for r in enc_rows_again]} "
+        f"threshold={enc_threshold} now={now}")
+    failures += not step(
+        "cs_shop_refresh refuses an unknown shop and the 公会货币 shop while broke",
+        shop_refresh(client, 0)[0] == 2
+        and shop_refresh(client, SHOP_UNION_COIN_ID)[0] == 2,
+        f"unknown={shop_refresh(client, 0)[0]} "
+        f"union={shop_refresh(client, SHOP_UNION_COIN_ID)[0]}")
+    snap_before_refresh = role_snapshot(client)
+    client.pushes.clear()
+    refresh_status, refresh_rows = shop_refresh(client, SHOP_MYSTERY_ID)
+    _, _, refresh_diamond_push = currency_pushes(client)
+    snap_after_refresh = role_snapshot(client)
+    failures += not step(
+        "cs_shop_refresh(6666) charges 50 钻石, returns the 37 goods and pushes "
+        "the new 钻石 count (0x277F)",
+        refresh_status == 1 and len(refresh_rows) == 1
+        and refresh_rows[0][0] == SHOP_MYSTERY_ID
+        and refresh_rows[0][2] == enc_rows[0][2]
+        and now + 6 * 3600 - 60 <= refresh_rows[0][1] <= now + 6 * 3600 + 60
+        and snap_after_refresh["gold"]
+        == snap_before_refresh["gold"] - SHOP_MYSTERY_REFRESH_COST
+        and refresh_diamond_push == snap_after_refresh["gold"],
+        f"status={refresh_status} rows={refresh_rows[:1]} "
+        f"diamond={snap_before_refresh['gold']}->{snap_after_refresh['gold']} "
+        f"push={refresh_diamond_push}")
+    after_enc, _ = shop_encounter(client)
+    failures += not step(
+        "cs_shop_encounter reports the new 6666 refresh time after a refresh",
+        after_enc[0][1] == refresh_rows[0][1]
+        and after_enc[1][1] == enc_rows[1][1],
+        f"before={enc_rows[0][1]} after={after_enc[0][1]} "
+        f"union={after_enc[1][1]}/{enc_rows[1][1]}")
+    seed_rows = shop_seed(client)
+    failures += not step(
+        "cs_shop_seed returns 6676's five seed rows (types 1..5, price 0, "
+        "harvest 1)",
+        [row[0] for row in seed_rows] == [1, 2, 3, 4, 5]
+        and [row[2] for row in seed_rows] == SHOP_SEED_GOODS
+        and all(row[1] == 0 and row[3] == 1 for row in seed_rows),
+        f"rows={seed_rows}")
+    pay_cmd, pay_payload = shop_set_pay_type(client, 1, 2, [7, 8])
+    failures += not step(
+        "cs_shop_set_pay_type consumes its payload and answers empty 0x29ED",
+        pay_cmd == SC_SHOP_SET_PAY_TYPE and pay_payload == b"",
+        f"cmd={hex(pay_cmd)} payload={pay_payload!r}")
+    family_status, family_rows = shop_family_limit_info(client)
+    failures += not step(
+        "cs_shop_family_limit_info returns four RewardData rows with 0 use_times",
+        family_status == 1 and len(family_rows) == 4
+        and [row["shop_id"] for row in family_rows] == [1, 2, 3, 4]
+        and all(row["use_times"] == 0 for row in family_rows)
+        and all(row["buy_times_limit"] == 1 for row in family_rows)
+        and all(row["cost"] > 0 for row in family_rows)
+        and all(row["reward"][5] and row["reward"][6] == []
+                for row in family_rows),
+        f"status={family_status} rows={family_rows}")
+    family_snap_before = role_snapshot(client)
+    family_buy_broke = shop_family_limit_buy(client, 1)
+    family_buy_bad = shop_family_limit_buy(client, 9)
+    family_snap_after = role_snapshot(client)
+    _, family_rows_after = shop_family_limit_info(client)
+    failures += not step(
+        "cs_shop_family_lilmit_buy refuses an empty 公会货币 wallet and an "
+        "unknown shop without touching the role",
+        family_buy_broke == 3 and family_buy_bad == 6
+        and family_snap_after == family_snap_before
+        and [row["use_times"] for row in family_rows_after] == [0, 0, 0, 0],
+        f"broke={family_buy_broke} bad={family_buy_bad} "
+        f"used={[row['use_times'] for row in family_rows_after]}")
+    failures += not step(
+        "cs_role_newLimit_all answers an empty list",
+        role_new_limit_all(client) == [], f"rows={role_new_limit_all(client)}")
+    pay_ext_cmd, pay_ext_value = activity_get_pay_ext_info(client)
+    failures += not step(
+        "cs_activity_get_payExt_info is answered by 0x2793 (not 0x2EBD)",
+        pay_ext_cmd == SC_ROLE_UPDATE_PAY_INFO and pay_ext_value == 0,
+        f"cmd={hex(pay_ext_cmd)} value={pay_ext_value}")
 
     helpers.close()
     client.close()

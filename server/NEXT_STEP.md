@@ -11830,3 +11830,62 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   两新表后断言重建为空）；
 - 113 原 UI 待 arm64 真机验收（`M15_LEGACY_SIGN.md` §5）；设备服 12381 未触碰，
   db/role1/libgame_fix28.so md5 保持终态。
+
+---
+
+## 2026-12-20 109 商店补齐（TK_ShopManager + PM_ChargeInterface，schema v48）
+
+**目标**：把 `TK_ShopManager` 剩余 7 条（实际 8 条含 `PM_ChargeInterface 0x2EBC`）
+从零值桩换成真实 handler，并让合成商店与商店专用货币完整落库。
+
+**反编译结论**：
+
+- `cs_shop_encounter 0x29d6` 空体；`sc_shop_encounter` 读 `u16 count`，每行
+  `u16 shopId + u32 refreshsec + u16 goodsCount + goodsCount×u16 goodsId`，末尾
+  再读 `u32`；50000 分支 cast `TK_MysterShopInfo`，末尾 u32 是
+  `PM_UnionShop::onFreshClick` 的 `getUnionCoinRefresh` 门槛。
+- `cs_shop_refresh 0x29e0` 写 `{u8 0,u16 0x29e0,u16 shopId}`，预期 0x29e1；
+  `sc_shop_refresh`：`u8 status`，=1 时 `u16 count + 每行 u16 shopId,u32 refreshsec,
+  u16 goodsCount + goodsIds`；6666/50000 是客户端 `initShopData` 合成的商店。
+- `cs_shop_seed 0x29e7` 读 6676 商品表，`sc_shop_seed`：`u16 count` + 每行
+  `u16,u32×3`；`cs_shop_set_pay_type 0x29ec` 请求
+  `[u32,u32,std::vector<u32>]`，协议无 response_fields；`cs_shop_family_limit_info
+  0x29e2` 空 → `u8+u16` 后 `PM_UnionShopInfo::read`（u8/u8/u16/u16/u16 +
+  `TK_RewardData`），`cs_shop_family_lilmit_buy 0x29e4` 读 1 字节；`cs_role_newLimit_all
+  0x2657` 空 → 0x2658 `u16 + 3×u16` 行；`cs_activity_get_payExt_info 0x2ebc` 的预期
+  应答号硬编码在 `PM_ChargeInterface+0x20 = 0x2793`，不是 +1。
+- `xml/shop/goods` 1336 行无重复；未归属表商店 874 行中 37 行 MT2/3 归 6666，
+  725 行 MT6 归 50000。`PM_UnionShopInfo::read`/`sc_shop_family_lilmit_buy` 的
+  `useTimes` 在客户端 row+0x1c，需服务端持久化。
+
+**实现**：
+
+- `include/pkq/catalog.hpp` / `src/catalog.cpp`：新增 `kShopMysteryId 0x1a0a`、
+  `kShopUnionCoinId 50000`、`kShopSeedId 0x1a14`；解析 shop.xml 后把未归属
+  goods 按 MT2/3→6666、MT6→50000 补 `shop_id`；新增 `ShopGoodsOfShop(shop_id)`。
+- `include/pkq/domain.hpp` / `src/repository.cpp`：`Role` 新增 `union_coin/resolve_coin/
+  honor/fly_stone/practiceland_point`、`shop_refresh_sec/family_limit_uses` 及
+  dirty；`kSchemaVersion=48`，v47→v48 条件 `ALTER TABLE role`（五列）+ 新表
+  `shop_refresh`、`shop_limit_use`；两个 SELECT 追加五列，`SaveRole` 同事务
+  `SaveShopState`；加 `LoadShopPurchases`→`LoadShopState`。
+- `include/pkq/world.hpp` / `src/world.cpp`：新增 8 组命令常量与 handler；`ResponseCommandFor`
+  加 `0x2EBC→0x2793`；`PushWalletCurrency` 按货币推
+  `0x2778/0x27D8/0x27CB/0x27B4/0x27C0`；`OnShopBuy` 支持 6666/50000 与 5 个新钱包
+  （徽章不足回 4/声望不足，其余回 6）；`WriteRoleSnapshot` 字段 43/45/46/54/58 回填。
+- `tools/vertical_slice.py`：新增 11 条 step（到 **343 ×2**），协议级覆盖上述 8 条
+  的请求/应答线形与推送；`tools/persistence_check.py`：`SCHEMA_VERSION=48`，phase 58
+  两条断言（**225 PASS**）覆盖钱包注入/SIGKILL、公会限购计数、50000 刷新计时与
+  v38→v48 迁移。
+- 规格：`M28_SHOP_FULL.md`；文档同步 `M7_PERSISTENCE.md` / `HANDOFF_NEXT.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md`。
+
+**验证**：
+
+- `cmake --build build -j8`、`./build/pkq-server --self-test`（all passed）、
+  `ctest --test-dir build`（1/1）；
+- `tools/vertical_slice.py` 两个 fresh DB：**343 PASS ×2 / 0 FAIL**；
+- `tools/persistence_check.py`：**225 PASS / ALL CHECKS PASSED**；
+- 设备服 12381 未触碰，db/role1/libgame_fix28.so md5 保持终态；109 原 UI 待 arm64 验收。
+
+下一步：`/tmp/pkq_inventory.md` §2 P0：**115 分解炉**（5 条）→ **103 合成炉**（8 条）→
+**404 膜拜钻石兽** → **110 联系GM** → **804/716/713 home 剩余 7** → **114 成就**。

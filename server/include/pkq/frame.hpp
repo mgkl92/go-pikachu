@@ -112,6 +112,10 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // so the mapping stays explicit next to the rest of the table.
     case 0x4011: return 0x4012;  // cs_maintask_info -> sc_maintask_info
     case 0x4013: return 0x4014;  // cs_maintask_draw -> sc_maintask_draw
+    // 充值扩展信息 (PM_ChargeInterface::cs_activity_get_payExt_info 0x2EBC):
+    // stores 0x2793 into request+0x20 and the reply is consumed by
+    // TK_RoleData::onServerMsgRecv (setPayInfoId, +0x160), so it is not +1.
+    case 0x2EBC: return 0x2793;  // cs_activity_get_payExt_info -> sc_role_update_pay_info
     // 旧版扭蛋面板 (TK_ShopBoxTemplete legacy, M27): view/refresh/get/free_get
     // all answer with request + 1; spelled out so the pair cannot drift.
     case 0x2EF6: return 0x2EF7;  // cs_box_shop_view -> sc_box_shop_view

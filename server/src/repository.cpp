@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 47;
+constexpr int kSchemaVersion = 48;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -924,6 +924,55 @@ bool Repository::Migrate() {
     version = 47;
     if (!SetUserVersion(version)) return false;
   }
+  // v47 -> v48: shop-only currencies + encounter shop state (109 商店补齐).
+  // role gains the five TK_RoleData currency slots (公会货币/奥义结晶/荣誉/飞行石/
+  // 修行积分); shop_refresh stores the 6666/50000 countdown and shop_limit_use the
+  // guild-limit purchase counters. Existing roles start with 0/defaults.
+  if (version < 48) {
+    // The columns are added conditionally so a database copied from a current
+    // file but rewound to an older user_version (the migration fixtures) does
+    // not fail on a duplicate-column ALTER.
+    const std::pair<const char*, const char*> kRoleColumns[] = {
+        {"union_coin", "ALTER TABLE role ADD COLUMN union_coin INTEGER NOT NULL DEFAULT 0"},
+        {"resolve_coin",
+         "ALTER TABLE role ADD COLUMN resolve_coin INTEGER NOT NULL DEFAULT 0"},
+        {"honor", "ALTER TABLE role ADD COLUMN honor INTEGER NOT NULL DEFAULT 0"},
+        {"fly_stone", "ALTER TABLE role ADD COLUMN fly_stone INTEGER NOT NULL DEFAULT 0"},
+        {"practiceland_point",
+         "ALTER TABLE role ADD COLUMN practiceland_point INTEGER NOT NULL DEFAULT 0"},
+    };
+    for (const auto& [name, sql] : kRoleColumns) {
+      bool present = false;
+      {
+        Statement stmt(db_, "PRAGMA table_info(role)");
+        while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+          const unsigned char* col = sqlite3_column_text(stmt.stmt, 1);
+          if (col != nullptr && std::string_view(reinterpret_cast<const char*>(col)) ==
+                                   name) {
+            present = true;
+            break;
+          }
+        }
+      }
+      if (!present && !Exec(sql)) return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS shop_refresh("
+              "role_id INTEGER NOT NULL,"
+              "shop_id INTEGER NOT NULL,"
+              "refresh_sec INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, shop_id))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS shop_limit_use("
+              "role_id INTEGER NOT NULL,"
+              "shop_id INTEGER NOT NULL,"
+              "use_times INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, shop_id))")) {
+      return false;
+    }
+    version = 48;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -984,7 +1033,8 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
       "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
       "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
       "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank,coin_buy_times,"
-      "ticket FROM role WHERE account_id=?1 ORDER BY id LIMIT 1",
+      "ticket,union_coin,resolve_coin,honor,fly_stone,practiceland_point "
+      "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1",
       account_id);
 }
 
@@ -993,7 +1043,8 @@ std::optional<Role> Repository::LoadRoleById(int64_t role_id) {
       "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
       "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
       "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank,coin_buy_times,"
-      "ticket FROM role WHERE id=?1 LIMIT 1",
+      "ticket,union_coin,resolve_coin,honor,fly_stone,practiceland_point "
+      "FROM role WHERE id=?1 LIMIT 1",
       role_id);
 }
 
@@ -1026,6 +1077,11 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   role.role_rank = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 19));
   role.coin_buy_times = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 20));
   role.ticket = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 21));
+  role.union_coin = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 22));
+  role.resolve_coin = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 23));
+  role.honor = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 24));
+  role.fly_stone = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 25));
+  role.practiceland_point = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 26));
 
   LoadGers(&role);
   LoadItems(&role);
@@ -1033,6 +1089,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadChapterRewards(&role);
   LoadDungeonAttempts(&role);
   LoadShopPurchases(&role);
+  LoadShopState(&role);
   LoadMails(&role);
   LoadDojangClears(&role);
   LoadPokedexBoxes(&role);
@@ -1152,6 +1209,59 @@ bool Repository::SaveShopPurchases(const Role& role) {
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save shop purchase failed: %s\n", sqlite3_errmsg(db_));
       return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::SaveShopState(const Role& role) {
+  if (role.shop_refresh_dirty) {
+    for (const auto& [shop_id, refresh_sec] : role.shop_refresh_sec) {
+      Statement stmt(db_,
+                     "INSERT INTO shop_refresh(role_id,shop_id,refresh_sec) VALUES(?1,?2,?3) "
+                     "ON CONFLICT(role_id,shop_id) DO UPDATE SET refresh_sec=?3");
+      stmt.BindInt64(1, role.id);
+      stmt.BindInt64(2, shop_id);
+      stmt.BindInt64(3, refresh_sec);
+      if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+        std::fprintf(stderr, "[db] save shop refresh failed: %s\n", sqlite3_errmsg(db_));
+        return false;
+      }
+    }
+  }
+  if (role.family_limit_uses_dirty) {
+    for (const auto& [shop_id, use_times] : role.family_limit_uses) {
+      Statement stmt(db_,
+                     "INSERT INTO shop_limit_use(role_id,shop_id,use_times) VALUES(?1,?2,?3) "
+                     "ON CONFLICT(role_id,shop_id) DO UPDATE SET use_times=?3");
+      stmt.BindInt64(1, role.id);
+      stmt.BindInt64(2, shop_id);
+      stmt.BindInt(3, use_times);
+      if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+        std::fprintf(stderr, "[db] save shop limit use failed: %s\n", sqlite3_errmsg(db_));
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadShopState(Role* role) {
+  {
+    Statement stmt(db_, "SELECT shop_id,refresh_sec FROM shop_refresh WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      role->shop_refresh_sec[static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+    }
+  }
+  {
+    Statement stmt(db_, "SELECT shop_id,use_times FROM shop_limit_use WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      role->family_limit_uses[
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0))] =
+          static_cast<uint16_t>(sqlite3_column_int64(stmt.stmt, 1));
     }
   }
   return true;
@@ -1285,7 +1395,8 @@ bool Repository::SaveRole(Role& role) {
                  "highest_stage=?6,energy_updated_at=?7,energy_buy_times=?8,"
                  "guide_state=?9,pvp_rank=?10,pvp_best_rank=?11,pvp_day=?12,pvp_used=?13,"
                  "badge=?14,pvp_point=?15,nanm_buff_percent=?16,role_rank=?17,"
-                 "coin_buy_times=?18,ticket=?19 WHERE id=?20");
+                 "coin_buy_times=?18,ticket=?19,union_coin=?20,resolve_coin=?21,"
+                 "honor=?22,fly_stone=?23,practiceland_point=?24 WHERE id=?25");
   stmt.BindInt(1, role.level);
   stmt.BindInt64(2, role.exp);
   stmt.BindInt64(3, role.gold);
@@ -1305,7 +1416,12 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt64(17, role.role_rank);
   stmt.BindInt(18, role.coin_buy_times);
   stmt.BindInt64(19, role.ticket);
-  stmt.BindInt64(20, role.id);
+  stmt.BindInt64(20, role.union_coin);
+  stmt.BindInt64(21, role.resolve_coin);
+  stmt.BindInt64(22, role.honor);
+  stmt.BindInt64(23, role.fly_stone);
+  stmt.BindInt64(24, role.practiceland_point);
+  stmt.BindInt64(25, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
@@ -1313,6 +1429,7 @@ bool Repository::SaveRole(Role& role) {
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
   const bool shop_ok = SaveShopPurchases(role);
+  const bool shop_state_ok = SaveShopState(role);
   const bool mails_ok = SaveMails(role);
   const bool dojang_ok = SaveDojangClears(role);
   const bool pokedex_ok = SavePokedexBoxes(role);
@@ -1331,7 +1448,7 @@ bool Repository::SaveRole(Role& role) {
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
-      !shop_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
+      !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
       !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
       !homeland_machines_ok || !dragon_ok || !karos_ok) {
@@ -1343,6 +1460,8 @@ bool Repository::SaveRole(Role& role) {
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;
+  role.shop_refresh_dirty = false;
+  role.family_limit_uses_dirty = false;
   role.dojang_clears_dirty = false;
   role.pokedex_boxes_dirty = false;
   role.dojang_daily_dirty = false;

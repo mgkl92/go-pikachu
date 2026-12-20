@@ -10,7 +10,36 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**旧签到 113（`PM_DailyRewardDataManager`，schema v47）已实现并通过协议级 + 持久化断言**：
+**最新（2026-12-20）**：**109 商店补齐（`TK_ShopManager` + `PM_ChargeInterface`，schema v48）已实现并通过协议级 + 持久化断言**：
+- 命令：补全 8 条 STUB：`cs_shop_encounter 0x29D6 -> 0x29D7`（2 个合成商店 6666/50000，
+  `u16 shopId,u32 refreshSec,u16 goodsCount+ids`，末尾 `u32` 公会货币刷新门槛 50）、
+  `cs_shop_refresh 0x29E0 {u16 shopId} -> 0x29E1`（6666 扣 50 钻 / 50000 扣 50 公会货币，
+  成功回一行并刷新 6h）、`cs_shop_seed 0x29E7 -> 0x29E8`（6676 的 5 行种子）、
+  `cs_shop_set_pay_type 0x29EC -> 0x29ED`（消费 `[u32,u32,vector<u32>]` 回空体）、
+  `cs_shop_family_limit_info 0x29E2 -> 0x29E3`（4 档 `PM_UnionShopInfo` + RewardData）、
+  `cs_shop_family_lilmit_buy 0x29E4 -> 0x29E5`（`u8 shopId` -> `u8 status`）、
+  `cs_role_newLimit_all 0x2657 -> 0x2658`（空列表）、`cs_activity_get_payExt_info
+  0x2EBC -> 0x2793`（**非 +1**，`ResponseCommandFor` 显式映射 + `--self-test` 1 条）。
+- 模型：`xml/shop/goods` 未归属表商店的 874 行按 `MoneyType` 归入合成商店：
+  MT2+MT3 37 行 → 神秘商店 6666（0x1a0a），MT6 725 行 → 公会商店 50000；
+  `Catalog::ShopGoodsOfShop` 按 goods-id 输出，`OnShopBuy` 支持 6666/50000 及
+  `MoneyType 3 徽章 / 6 公会货币 / 9 奥义结晶 / 10 荣誉 / 13 飞行石 / 14 修行积分`。
+  `Role` 新增五个商店钱包 + `shop_refresh / shop_limit_use` 表（v47→v48，
+  旧角色默认 0 空）；`sc_role_info` 字段 43/45/46/54/58 回填，对应五条 pre-push
+  `0x2778/0x27D8/0x27CB/0x27B4/0x27C0`。
+- 可达性：`TK_ShopManager`/`PM_ChargeInterface` 原面板链路存在（`PM_UnionShop`、
+  `TK_ShopMystery`、`PM_LayerHomeLandChooseSeed`、`TK_ShopMain::go2Page`）；本轮
+  **未跑 arm64 原 UI 验收**，按协议级 + 持久化断言覆盖（规格 `M28_SHOP_FULL.md`）。
+- 断言：`vertical_slice` **343 ×2**（＋11 steps）、`persistence_check` **225 PASS**
+  （`SCHEMA_VERSION=48`，phase 58 两条；v36/v37 迁移 fixture 与 v38→v48 迁移断言含新列新表）；
+  `--self-test` 与 ctest 1/1。
+- 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
+  role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
+  `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
+下一步：按 `/tmp/pkq_inventory.md` §2 P0 顺序：**115 分解炉**（5 条）→ **103 合成炉**（8 条）
+→ 404 膜拜钻石兽 → 110 联系GM → 804/716/713 home 剩余 7 → 114 成就（UI/验收）。
+
+**上一轮（2026-12-20）**：**旧签到 113（`PM_DailyRewardDataManager`，schema v47）已实现并通过协议级 + 持久化断言**：
 - 命令：`cs_sign_reward_info 0x50DD -> 0x50DE`（空体；`u8 status`，1 时两段
   `u16 count + count×{u8 signCount, u16 n, n×p_rewardValue, u8 isGet}`（月签列表/累计
   箱列表），再 `u8 sumSignCount + u8 isGetSignReward`）；`cs_sign_reward 0x50E0
@@ -978,7 +1007,16 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**旧签到 113（`PM_DailyRewardDataManager`，schema v47）
+**最新（2026-12-20）**：**109 商店补齐已完成协议级 + 持久化断言（schema v48）**：
+`TK_ShopManager` 剩余 8 条 STUB（0x29D6/0x29E0/0x29E2/0x29E4/0x29E7/0x29EC/0x2657）
++ `PM_ChargeInterface 0x2EBC` 全部改为真实 handler；`ResponseCommandFor` 增加
+`0x2EBC→0x2793`；`Catalog::ShopGoodsOfShop` 合成商店 6666/50000（37/725 商品）；
+`Role` 五钱包 + `shop_refresh`/`shop_limit_use` 表 v47→v48；`vertical_slice`
+**343 ×2** / `persistence_check` **225**（phase 58）。未跑 arm64 原 UI
+（`M28_SHOP_FULL.md`）；下一步按 P0：**115 分解炉 → 103 合成炉 → 404 膜拜钻石兽 →
+110 联系GM → 804/716/713 home 剩余 7 → 114 成就**。
+
+**上一轮（2026-12-20）**：**旧签到 113（`PM_DailyRewardDataManager`，schema v47）
 已完成协议级 + 持久化断言**：`0x50DD/0x50DE` 月签+累计两列表、`0x50E0/0x50E1`
 type1 顺序签 / type2 累计档位 5/10/15/20/25(/30)；新表 `legacy_sign`/`legacy_sign_sum`
 v46→v47；`--self-test` 2 条；`vertical_slice` **332 ×2** / `persistence_check`

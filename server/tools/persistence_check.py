@@ -119,6 +119,10 @@ What the check owns:
      280/2800 点券; a seeded role.ticket wallet pays a 1-draw and a 10-draw
      cs_box_ticket_shop (0x2efe), both pays push 0x27b3 + 0x28ea, the drawn
      spirit ids land in `ger`, and the wallet/rows survive a SIGKILL.
+  32. 109 商店补齐 (phase 58, schema v48): encounter/refresh/family-limit
+      wallets (公会货币/奥义结晶/荣誉/飞行石/修行积分) and the shop_refresh /
+      shop_limit_use tables survive a SIGKILL, and a v38 database migrates to
+      v48 with the five role columns and both tables.
   31. 旧签到 (phase 57, schema v47): cs_sign_reward_info (0x50dd) returns the
      current month's day list and 5/10/15/20/25/30 cumulative boxes;
      cs_sign_reward (0x50e0) type 1 signs day 1 once, type 2 claims threshold 5
@@ -150,7 +154,12 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             bag_items, battle_progress, login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy,
-                            shop_buy_num, CHAPTER_ID, CHAPTER_2_ID, DUNGEON_1,
+                            shop_buy_num,
+                            shop_encounter, shop_refresh,
+                            shop_family_limit_info, shop_family_limit_buy,
+                            wallet_pushes, SHOP_UNION_COIN_ID,
+                            SHOP_UNION_REFRESH_COST,
+                            CHAPTER_ID, CHAPTER_2_ID, DUNGEON_1,
                             DUNGEON_2, DUNGEON_3, HARD_DUNGEON_1, ISLAND_DUNGEON_1,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
                             SHOP_ARENA_ID, SHOP_ARENA_GOODS,
@@ -279,7 +288,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 48
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -5461,7 +5470,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 47,
+            and version_legacy == SCHEMA_VERSION == 48,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5610,7 +5619,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 47,
+            and lottery_version == SCHEMA_VERSION == 48,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5722,7 +5731,7 @@ def main() -> int:
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 47,
+            and ticket_kept_version == SCHEMA_VERSION == 48,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
@@ -5834,7 +5843,7 @@ def main() -> int:
             and legacy_sum5_again["sign"] == 5
             and legacy_row3 == (month_key, 5, today)
             and legacy_sums3 == [5]
-            and legacy_version3 == SCHEMA_VERSION == 47,
+            and legacy_version3 == SCHEMA_VERSION == 48,
             f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
             f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
             f"sums={legacy_sums3} version={legacy_version3} "
@@ -5866,11 +5875,156 @@ def main() -> int:
             and legacy_sums_kept == [5]
             and legacy_snap_kept["badge"] == legacy_snap3["badge"]
             and legacy_snap_kept["coin"] == legacy_snap3["coin"]
-            and legacy_version_kept == SCHEMA_VERSION == 47,
+            and legacy_version_kept == SCHEMA_VERSION == 48,
             f"info=({legacy_info_kept.get('signed')},"
             f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
             f"sums={legacy_sums_kept} version={legacy_version_kept} "
             f"badge={legacy_snap_kept['badge']}/{legacy_snap3['badge']}")
+
+        # phase 58: 109 商店补齐 (TK_ShopManager encounter/refresh/seed/pay-type/
+        # family-limit, schema v48). Seed the five shop-only wallets while the
+        # server is stopped, then exercise the family-limit rows, the union
+        # refresh and the encounter timers, and require all of it across a
+        # SIGKILL.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE role SET union_coin = ?, resolve_coin = ?, honor = ?, "
+            "fly_stone = ?, practiceland_point = ? WHERE id = ?",
+            (500, 7, 8, 9, 10, role_id))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        shop_snap_seed = role_snapshot(client)
+        family0_status, family0_rows = shop_family_limit_info(client)
+        bag_before_family = dict(bag_items(client))
+        client.pushes.clear()
+        family_buy1 = shop_family_limit_buy(client, 1)
+        wallet_after_buy1 = wallet_pushes(client)
+        snap_after_buy1 = role_snapshot(client)
+        bag_after_buy1 = dict(bag_items(client))
+        family_buy1_again = shop_family_limit_buy(client, 1)
+        client.pushes.clear()
+        family_buy2 = shop_family_limit_buy(client, 2)
+        wallet_after_buy2 = wallet_pushes(client)
+        snap_after_buy2 = role_snapshot(client)
+        bag_after_buy2 = dict(bag_items(client))
+        client.pushes.clear()
+        union_refresh_status, union_refresh_rows = shop_refresh(
+            client, SHOP_UNION_COIN_ID)
+        wallet_after_refresh = wallet_pushes(client)
+        snap_after_refresh = role_snapshot(client)
+        family_buy3 = shop_family_limit_buy(client, 3)
+        _, family_rows_after = shop_family_limit_info(client)
+        enc_after, enc_threshold = shop_encounter(client)
+        now_shop = int(time.time())
+        con = sqlite3.connect(args.db)
+        stored_wallets = con.execute(
+            "SELECT union_coin,resolve_coin,honor,fly_stone,practiceland_point "
+            "FROM role WHERE id = ?", (role_id,)).fetchone()
+        limit_rows = con.execute(
+            "SELECT shop_id,use_times FROM shop_limit_use WHERE role_id = ? "
+            "ORDER BY shop_id", (role_id,)).fetchall()
+        refresh_row = con.execute(
+            "SELECT refresh_sec FROM shop_refresh WHERE role_id = ? AND shop_id = ?",
+            (role_id, SHOP_UNION_COIN_ID)).fetchone()
+        con.close()
+        failures += not step(
+            "109 商店 cs_shop_family_limit_info/lilmit_buy + cs_shop_refresh "
+            "charge 公会货币 and persist the 5 wallets (schema v48)",
+            shop_snap_seed["union_coin"] == 500
+            and shop_snap_seed["resolve_coin"] == 7
+            and shop_snap_seed["honor"] == 8
+            and shop_snap_seed["fly_stone"] == 9
+            and shop_snap_seed["practiceland_point"] == 10
+            and family0_status == 1 and len(family0_rows) == 4
+            and [row["use_times"] for row in family0_rows] == [0, 0, 0, 0]
+            and family_buy1 == 1
+            and bag_after_buy1.get(20018, 0)
+            == bag_before_family.get(20018, 0) + 1
+            and snap_after_buy1["union_coin"] == 400
+            and wallet_after_buy1.get(0x2778) == 400
+            and family_buy1_again == 2
+            and family_buy2 == 1
+            and bag_after_buy2.get(20022, 0)
+            == bag_after_buy1.get(20022, 0) + 1
+            and snap_after_buy2["union_coin"] == 200
+            and wallet_after_buy2.get(0x2778) == 200
+            and union_refresh_status == 1 and len(union_refresh_rows) == 1
+            and union_refresh_rows[0][0] == SHOP_UNION_COIN_ID
+            and len(union_refresh_rows[0][2]) == 725
+            and now_shop + 6 * 3600 - 60
+            <= union_refresh_rows[0][1] <= now_shop + 6 * 3600 + 60
+            and snap_after_refresh["union_coin"] == 150
+            and wallet_after_refresh.get(0x2778) == 150
+            and family_buy3 == 3
+            and [row["use_times"] for row in family_rows_after] == [1, 1, 0, 0]
+            and enc_after[1][0] == SHOP_UNION_COIN_ID
+            and enc_after[1][1] == union_refresh_rows[0][1]
+            and len(enc_after[1][2]) == 725
+            and enc_threshold == SHOP_UNION_REFRESH_COST
+            and stored_wallets == (150, 7, 8, 9, 10)
+            and limit_rows == [(1, 1), (2, 1)]
+            and refresh_row == (union_refresh_rows[0][1],),
+            f"seed={ {k: shop_snap_seed.get(k) for k in ('union_coin','resolve_coin','honor','fly_stone','practiceland_point')} } "
+            f"family0={family0_status}/{[(r['shop_id'], r['use_times']) for r in family0_rows]} "
+            f"buy1={family_buy1}/{snap_after_buy1.get('union_coin')}/{wallet_after_buy1} "
+            f"repeat={family_buy1_again} buy2={family_buy2}/"
+            f"{snap_after_buy2.get('union_coin')}/{wallet_after_buy2} "
+            f"refresh={union_refresh_status}/{union_refresh_rows[:1]} "
+            f"wallet={snap_after_refresh.get('union_coin')}/{wallet_after_refresh} "
+            f"buy3={family_buy3} used={[r['use_times'] for r in family_rows_after]} "
+            f"enc={enc_after[1][:2] if len(enc_after) > 1 else enc_after} "
+            f"threshold={enc_threshold} stored={stored_wallets} "
+            f"limit_rows={limit_rows} refresh_row={refresh_row}")
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        shop_snap_kept = role_snapshot(client)
+        family_kept_status, family_kept_rows = shop_family_limit_info(client)
+        family_buy1_kept = shop_family_limit_buy(client, 1)
+        enc_kept, _ = shop_encounter(client)
+        bag_kept = dict(bag_items(client))
+        client.close()
+        con = sqlite3.connect(args.db)
+        kept_wallets = con.execute(
+            "SELECT union_coin,resolve_coin,honor,fly_stone,practiceland_point "
+            "FROM role WHERE id = ?", (role_id,)).fetchone()
+        kept_limits = con.execute(
+            "SELECT shop_id,use_times FROM shop_limit_use WHERE role_id = ? "
+            "ORDER BY shop_id", (role_id,)).fetchall()
+        kept_refresh = con.execute(
+            "SELECT refresh_sec FROM shop_refresh WHERE role_id = ? AND shop_id = ?",
+            (role_id, SHOP_UNION_COIN_ID)).fetchone()
+        kept_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "109 商店 wallet pushes, family-limit counters and refresh timers "
+            "survive a SIGKILL (schema v48)",
+            family_kept_status == 1 and len(family_kept_rows) == 4
+            and [row["use_times"] for row in family_kept_rows] == [1, 1, 0, 0]
+            and family_buy1_kept == 2
+            and shop_snap_kept["union_coin"] == 150
+            and shop_snap_kept["resolve_coin"] == 7
+            and shop_snap_kept["honor"] == 8
+            and shop_snap_kept["fly_stone"] == 9
+            and shop_snap_kept["practiceland_point"] == 10
+            and enc_kept[1][1] == union_refresh_rows[0][1]
+            and bag_kept.get(20018, 0) == bag_after_buy1.get(20018, 0)
+            and bag_kept.get(20022, 0) == bag_after_buy2.get(20022, 0)
+            and kept_wallets == (150, 7, 8, 9, 10)
+            and kept_limits == [(1, 1), (2, 1)]
+            and kept_refresh == (union_refresh_rows[0][1],)
+            and kept_version == SCHEMA_VERSION == 48,
+            f"family={family_kept_status}/"
+            f"{[r['use_times'] for r in family_kept_rows]} "
+            f"buy={family_buy1_kept} snap="
+            f"{ {k: shop_snap_kept.get(k) for k in ('union_coin','resolve_coin','honor','fly_stone','practiceland_point')} } "
+            f"enc={enc_kept[1][:2] if len(enc_kept) > 1 else enc_kept} "
+            f"wallets={kept_wallets} limits={kept_limits} "
+            f"refresh={kept_refresh} version={kept_version}")
 
         server.stop()
         v38_path = args.db + ".v38"
@@ -5888,9 +6042,16 @@ def main() -> int:
         dst.execute("DROP TABLE dsign_lottery")
         dst.execute("DROP TABLE legacy_sign")
         dst.execute("DROP TABLE legacy_sign_sum")
+        dst.execute("DROP TABLE shop_refresh")
+        dst.execute("DROP TABLE shop_limit_use")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("ALTER TABLE role DROP COLUMN ticket")
+        dst.execute("ALTER TABLE role DROP COLUMN union_coin")
+        dst.execute("ALTER TABLE role DROP COLUMN resolve_coin")
+        dst.execute("ALTER TABLE role DROP COLUMN honor")
+        dst.execute("ALTER TABLE role DROP COLUMN fly_stone")
+        dst.execute("ALTER TABLE role DROP COLUMN practiceland_point")
         dst.execute("PRAGMA user_version = 38")
         dst.commit()
         dst.close()
@@ -5899,7 +6060,8 @@ def main() -> int:
         client = login(args.port, account)
         migrated_pkq = pkq_book_bit_flag(client, 2)
         migrated_main = maintask_bit_flag(client, 7)
-        migrated_ticket = role_snapshot(client)["ticket"]
+        migrated_snap = role_snapshot(client)
+        migrated_ticket = migrated_snap["ticket"]
         client.close()
         server.stop()
         con = sqlite3.connect(v38_path)
@@ -5925,14 +6087,19 @@ def main() -> int:
             "SELECT COUNT(*) FROM legacy_sign").fetchone()[0]
         legacy_sum_rows38 = con.execute(
             "SELECT COUNT(*) FROM legacy_sign_sum").fetchone()[0]
+        shop_refresh_rows38 = con.execute(
+            "SELECT COUNT(*) FROM shop_refresh").fetchone()[0]
+        shop_limit_rows38 = con.execute(
+            "SELECT COUNT(*) FROM shop_limit_use").fetchone()[0]
         con.close()
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v47, creates "
+            "a v38 database migrates to v48, creates "
             "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim/"
-            "dsign_lottery/legacy_sign/legacy_sign_sum and adds karos "
-            "plane_level/special_display_type + role ticket",
+            "dsign_lottery/legacy_sign/legacy_sign_sum/shop_refresh/shop_limit_use "
+            "and adds karos plane_level/special_display_type + role ticket and "
+            "the five shop wallets",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
             and "plane_equip" in tables38
@@ -5950,6 +6117,14 @@ def main() -> int:
             and all(level == 1 for level in karos_planes38)
             and all(special == 0 for special in karos_specials38)
             and "ticket" in role_columns38 and migrated_ticket == 0
+            and all(col in role_columns38 for col in (
+                "union_coin", "resolve_coin", "honor", "fly_stone",
+                "practiceland_point"))
+            and all(migrated_snap.get(col) == 0 for col in (
+                "union_coin", "resolve_coin", "honor", "fly_stone",
+                "practiceland_point"))
+            and "shop_refresh" in tables38 and shop_refresh_rows38 == 0
+            and "shop_limit_use" in tables38 and shop_limit_rows38 == 0
             and karos_plane_rows38 == 0
             and plane_equip_rows38 == 0
             and plane_skill_cd_rows38 == 0
@@ -5968,6 +6143,8 @@ def main() -> int:
             f"plane_col={'plane_level' in karos_columns38} "
             f"special_col={'special_display_type' in karos_columns38} "
             f"ticket_col={'ticket' in role_columns38} ticket={migrated_ticket} "
+            f"wallets={ {k: migrated_snap.get(k) for k in ('union_coin','resolve_coin','honor','fly_stone','practiceland_point')} } "
+            f"shop_refresh={shop_refresh_rows38} shop_limit={shop_limit_rows38} "
             f"planes={karos_planes38} specials={karos_specials38} "
             f"plane_rows={karos_plane_rows38} equip_rows={plane_equip_rows38} "
             f"skill_cd_rows={plane_skill_cd_rows38} "

@@ -205,6 +205,38 @@ inline constexpr uint8_t kRaidStatusNoLevel = 7;    // 等级不足
 // adds num to its local counter), 2..18 = a text from the purchase error block.
 inline constexpr uint16_t kCmdShopBuyNum = 0x29CD;
 inline constexpr uint16_t kCmdShopBuy = 0x29D0;
+// Remaining TK_ShopManager commands (109 商店补齐):
+//   cs_shop_encounter 0x29D6 (empty) -> 0x29D7
+//   cs_shop_refresh 0x29E0 {u16 shopId} -> 0x29E1
+//   cs_shop_family_limit_info 0x29E2 (empty) -> 0x29E3
+//   cs_shop_family_lilmit_buy 0x29E4 {signed char shopId} -> 0x29E5
+//   cs_shop_seed 0x29E7 (empty) -> 0x29E8
+//   cs_shop_set_pay_type 0x29EC {u32,u32,u16 n + n u32} -> 0x29ED (empty)
+//   cs_role_newLimit_all 0x2657 (empty) -> 0x2658
+//   cs_activity_get_payExt_info 0x2EBC (empty) -> 0x2793 {u32 payInfoId}
+inline constexpr uint16_t kCmdShopEncounter = 0x29D6;
+inline constexpr uint16_t kCmdShopRefresh = 0x29E0;
+inline constexpr uint16_t kCmdShopFamilyLimitInfo = 0x29E2;
+inline constexpr uint16_t kCmdShopFamilyLimitBuy = 0x29E4;
+inline constexpr uint16_t kCmdShopSeed = 0x29E7;
+inline constexpr uint16_t kCmdShopSetPayType = 0x29EC;
+inline constexpr uint16_t kCmdRoleNewLimitAll = 0x2657;
+inline constexpr uint16_t kCmdActivityGetPayExtInfo = 0x2EBC;
+// The two synthesized encounter shops (see catalog.hpp) plus the refresh costs
+// and cooldown this server uses. 6666's quick refresh is gated client-side on
+// 50 diamonds + bound gold (`TK_ShopMystery::onQuickFreeClick`); 50000's refresh
+// is gated on getCurrency(6) >= getUnionCoinRefresh(), which is the trailing
+// u32 of sc_shop_encounter. Both are server-side costs: a paid refresh deducts
+// them and advances the persisted countdown.
+inline constexpr uint32_t kUnionShopRefreshCost = 50;
+inline constexpr uint32_t kMysteryShopRefreshCostDiamond = 50;
+inline constexpr uint32_t kShopRefreshCooldownSec = 6 * 3600;
+// Guild-limit shop (cs_shop_family_limit_info / cs_shop_family_lilmit_buy)
+// status bytes. Only 1 has a success payload (1 byte for buy, rows for info).
+inline constexpr uint8_t kFamilyLimitOk = 1;
+inline constexpr uint8_t kFamilyLimitUseLimit = 2;
+inline constexpr uint8_t kFamilyLimitNoUnionCoin = 3;
+inline constexpr uint8_t kFamilyLimitNoRow = 6;
 // 扭蛋/宝箱商店 (`TK_ShopManager`, function type 68 gashapon panel):
 // cs_box_shop_info 0x2EE7 builds the three box cards, cs_box_get_spirit_equip_count
 // 0x2EEB fills their currency item ids, cs_box_free_info 0x2EEF carries the daily
@@ -1783,6 +1815,12 @@ inline constexpr uint8_t kCurrencyGold = 2;     // 金币, Role::gold
 // PM_ShopPageBase::onResetWnd looks it up with TK_ShopManager::getShopInfoByID)
 // and asks the server for nothing until a purchase.
 inline constexpr uint8_t kCurrencyPvpPoint = 11;  // 竞技场奖章, Role::pvp_point
+inline constexpr uint8_t kCurrencyBadge = 3;         // 徽章, Role::badge
+inline constexpr uint8_t kCurrencyUnionCoin = 6;     // 公会货币, Role::union_coin
+inline constexpr uint8_t kCurrencyResolveCoin = 9;   // 奥义结晶, Role::resolve_coin
+inline constexpr uint8_t kCurrencyHonor = 10;        // 荣誉, Role::honor
+inline constexpr uint8_t kCurrencyFlyStone = 13;     // 飞行石, Role::fly_stone
+inline constexpr uint8_t kCurrencyPracticeland = 14; // 修行积分, Role::practiceland_point
 
 // Mail (M9 slice 3). cs_mail_unread_num (0x2C9C, empty body) is sent once by
 // PM_LoadingManager::onEnterGame; reply 0x2C9D
@@ -1876,6 +1914,14 @@ inline constexpr uint16_t kScRoleUpdateEnergy = 0x2782;  // {u16 体力, u32 下
 // (sprintf of getPvpPoint into the node at +0x220), i.e. only when the panel is
 // rebuilt, so a purchase needs this frame to carry the new balance.
 inline constexpr uint16_t kScRoleUpdatePvpPoint = 0x27C3;  // {u32 竞技场奖章}
+// The five shop-only wallets have their own onServerMsgRecv branches in
+// TK_RoleData::onServerMsgRecv @0x1e3bbd8; each reads one u32 into the same
+// field getCurrency returns.
+inline constexpr uint16_t kScRoleUpdateUnionCoin = 0x2778;      // {u32 公会货币}
+inline constexpr uint16_t kScRoleUpdateResolveCoin = 0x27D8;    // {u32 奥义结晶}
+inline constexpr uint16_t kScRoleUpdateHonor = 0x27CB;          // {u32 荣誉}
+inline constexpr uint16_t kScRoleUpdateFlyStone = 0x27B4;       // {u32 飞行石}
+inline constexpr uint16_t kScRoleUpdatePracticeland = 0x27C0;   // {u32 修行积分}
 // Do NOT bother pushing 0x27CB. TK_RoleData::sc_role_base_config @0x1e346f4
 // would read (the dispatch chain above maps it to 0x27CA, not 0x27CB -- whoever
 // sends 0x27CB reaches sc_role_update_honor instead, which is the other half of
@@ -2283,6 +2329,14 @@ class World {
   void OnDojangBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuyNum(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnShopBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnShopRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnShopEncounter(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnShopSeed(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnShopSetPayType(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnShopFamilyLimitInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnShopFamilyLimitBuy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRoleNewLimitAll(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnActivityGetPayExtInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBoxShop(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBoxShopInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBoxGetSpiritEquipCount(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2619,6 +2673,7 @@ class World {
   // pre_push=true sends the frames ahead of the reply, so a reply handler that
   // immediately redraws its panel (M27 gacha) renders the new numbers.
   void PushCurrency(SessionState* session, bool pre_push = false);
+  void PushWalletCurrency(SessionState* session, uint8_t money_type, bool pre_push = false);
   // Queues 0x27B3 sc_role_update_ticket with the role's 点券 wallet.
   void PushTicket(SessionState* session, bool pre_push = false);
   // Queues 0x2782 (体力 + 下一点体力到达的绝对时间) so the top bar's energy

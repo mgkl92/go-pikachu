@@ -169,6 +169,7 @@ class Repository {
   bool SaveChapterRewards(const Role& role);  // upserts chapter_reward, same transaction
   bool SaveDungeonAttempts(const Role& role);  // upserts dungeon_attempt, same transaction
   bool SaveShopPurchases(const Role& role);   // upserts shop_purchase, same transaction
+  bool SaveShopState(const Role& role);       // shop_refresh + shop_limit_use, same transaction
   bool SaveMails(Role& role);                // insert/update/delete mail, same transaction
   bool SaveDojangClears(const Role& role);   // upserts dojang_clear, same transaction
   // 图鉴宝箱 (schema v27): upserts the paid xml/pokedex_reward ids, same
@@ -213,6 +214,7 @@ class Repository {
   bool LoadChapterRewards(Role* role);
   bool LoadDungeonAttempts(Role* role);
   bool LoadShopPurchases(Role* role);
+  bool LoadShopState(Role* role);
   bool LoadMails(Role* role);
   bool LoadDojangClears(Role* role);
   bool LoadPokedexBoxes(Role* role);

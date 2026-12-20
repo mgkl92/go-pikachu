@@ -564,6 +564,27 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
     shop_pos = close + 11;
   }
+  // The client synthesizes two encounter shops in TK_ShopManager::initShopData:
+  // the mystery shop 0x1a0a (6666) and the guild-coin shop 50000. The goods rows
+  // no table shop claims are their rotating pools: MoneyType 2/3 (金币/徽章)
+  // belong to the mystery shop and MoneyType 6 (公会货币) to shop 50000.
+  size_t mystery_pool = 0;
+  size_t union_coin_pool = 0;
+  for (auto& [goods_id, goods] : shop_goods_) {
+    (void)goods_id;
+    if (goods.shop_id != 0) continue;
+    if (goods.money_type == 6) {
+      goods.shop_id = kShopUnionCoinId;
+      ++union_coin_pool;
+    } else if (goods.money_type == 2 || goods.money_type == 3) {
+      goods.shop_id = kShopMysteryId;
+      ++mystery_pool;
+    }
+  }
+  if (mystery_pool != 0 || union_coin_pool != 0) {
+    std::printf("[catalog] synthesized shop pools: mystery 0x%x=%zu, union %u=%zu\n",
+                kShopMysteryId, mystery_pool, kShopUnionCoinId, union_coin_pool);
+  }
 
   // 新签到 (xml/sign, function type 818). PM_NewDailyRewardDataManager::
   // initDailyXml @0x12408d0 reads `<signs>`; each `<sign day type price>` owns
@@ -1394,6 +1415,19 @@ const ShopProto* Catalog::FindShop(uint32_t id) const {
 const ShopGoodsProto* Catalog::FindShopGoods(uint32_t id) const {
   const auto it = shop_goods_.find(id);
   return it == shop_goods_.end() ? nullptr : &it->second;
+}
+
+std::vector<const ShopGoodsProto*> Catalog::ShopGoodsOfShop(uint32_t shop_id) const {
+  std::vector<const ShopGoodsProto*> out;
+  out.reserve(shop_id == kShopUnionCoinId ? 725 : 64);
+  for (const auto& [id, goods] : shop_goods_) {
+    (void)id;
+    if (goods.shop_id == shop_id) out.push_back(&goods);
+  }
+  std::sort(out.begin(), out.end(), [](const ShopGoodsProto* a, const ShopGoodsProto* b) {
+    return a->id < b->id;
+  });
+  return out;
 }
 
 const std::vector<uint32_t>& Catalog::DungeonsOfChapter(uint32_t chapter_id) const {
