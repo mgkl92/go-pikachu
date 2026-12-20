@@ -159,6 +159,13 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             shop_family_limit_info, shop_family_limit_buy,
                             wallet_pushes, SHOP_UNION_COIN_ID,
                             SHOP_UNION_REFRESH_COST,
+                            item_decompose, item_decompose_again,
+                            item_decompose_again_cost,
+                            item_decompose_by_money,
+                            item_decompose_by_money_cost,
+                            decompose_bag_rewards,
+                            DECOMPOSE_POTION, DECOMPOSE_RESOLVE,
+                            DECOMPOSE_DIAMOND_COST,
                             CHAPTER_ID, CHAPTER_2_ID, DUNGEON_1,
                             DUNGEON_2, DUNGEON_3, HARD_DUNGEON_1, ISLAND_DUNGEON_1,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
@@ -6149,6 +6156,221 @@ def main() -> int:
             f"plane_rows={karos_plane_rows38} equip_rows={plane_equip_rows38} "
             f"skill_cd_rows={plane_skill_cd_rows38} "
             f"pkq={migrated_pkq} main={migrated_main}")
+
+        # phase 59: 115 分解炉 (ItemManager decompose commands). The pending
+        # roll state is process-local, so only the bag/wallet changes are
+        # persisted; seed the materials and require the payout, reroll and
+        # 30-钻石 by-money path to survive a SIGKILL while the pending id dies.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE role SET diamond = ?, badge = 0, resolve_coin = 0 "
+            "WHERE id = ?", (5000, role_id))
+        dec_ids = (20035, 20036, 20037, 20101, 20102, 20103, 20104,
+                   21176, 21177, 21178, 21179, 32106, 34100,
+                   10101, 5047, 11001, 20132)
+        con.execute(
+            f"DELETE FROM item WHERE role_id = ? AND item_id IN "
+            f"({','.join('?' * len(dec_ids))})", (role_id, *dec_ids))
+        con.executemany(
+            "INSERT INTO item(role_id, item_id, count) VALUES(?, ?, ?)",
+            [(role_id, DECOMPOSE_POTION, 1), (role_id, 10101, 1),
+             (role_id, 5047, 1), (role_id, 11001, 2)])
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        dec_snap0 = role_snapshot(client)
+        dec_bag0 = dict(bag_items(client))
+        cost_again_status, cost_again_rows = item_decompose_again_cost(client)
+        cost_money_status, cost_money_value = item_decompose_by_money_cost(client)
+        dec_status1, dec_id1, dec_rows1 = item_decompose(
+            client, [(2, 10101), (3, 5047), (5, 11001)])
+        dec_snap1 = role_snapshot(client)
+        dec_bag1 = dict(bag_items(client))
+        dec_badge1 = sum(c for k, _, c in dec_rows1 if k == 3)
+        dec_resolve1 = sum(c for k, i, c in dec_rows1
+                           if k == 6 and i == DECOMPOSE_RESOLVE)
+        dec_items1 = decompose_bag_rewards(dec_rows1)
+        con = sqlite3.connect(args.db)
+        dec_db_role1 = con.execute(
+            "SELECT diamond,badge,resolve_coin FROM role WHERE id = ?",
+            (role_id,)).fetchone()
+        dec_db_items1 = dict(con.execute(
+            "SELECT item_id,count FROM item WHERE role_id = ? AND item_id IN "
+            "(10101,5047,11001,20036,20132)", (role_id,)).fetchall())
+        con.close()
+        failures += not step(
+            "115 分解炉 cs_item_decompose consumes 精灵装备/符文/特性书, pays "
+            "徽章+奥义结晶+修行积分 and persists the bag/wallet (schema v48)",
+            cost_again_status == 1
+            and cost_again_rows == [(6, DECOMPOSE_POTION, 1)]
+            and cost_money_status == 1
+            and cost_money_value == DECOMPOSE_DIAMOND_COST
+            and dec_status1 == 1 and dec_id1 != 0 and bool(dec_rows1)
+            and dec_snap0["gold"] == 5000 and dec_snap0["badge"] == 0
+            and dec_snap0["resolve_coin"] == 0
+            and dec_bag0.get(DECOMPOSE_POTION, 0) == 1
+            and dec_bag0.get(10101, 0) == 1
+            and dec_bag0.get(5047, 0) == 1
+            and dec_bag0.get(11001, 0) == 2
+            and dec_badge1 > 0 and dec_resolve1 > 0
+            and dec_items1.get(20132) == 800
+            and dec_snap1["gold"] == 5000
+            and dec_snap1["badge"] == dec_badge1
+            and dec_snap1["resolve_coin"] == dec_resolve1
+            and dec_bag1.get(DECOMPOSE_POTION, 0) == 1
+            and dec_bag1.get(10101, 0) == 0
+            and dec_bag1.get(5047, 0) == 0
+            and dec_bag1.get(11001, 0) == 1
+            and all(dec_bag1.get(i, 0) == dec_bag0.get(i, 0) + c
+                    for i, c in dec_items1.items())
+            and dec_db_role1 == (5000, dec_badge1, dec_resolve1)
+            and dec_db_items1.get(11001) == 1
+            and dec_db_items1.get(20036) == 1
+            and dec_db_items1.get(20132) == 800
+            and 10101 not in dec_db_items1 and 5047 not in dec_db_items1,
+            f"costs=({cost_again_status},{cost_again_rows})/"
+            f"({cost_money_status},{cost_money_value}) "
+            f"dec1={dec_status1}/{dec_id1} rows={dec_rows1} "
+            f"snap0={dec_snap0['gold']}/{dec_snap0['badge']}/"
+            f"{dec_snap0['resolve_coin']} snap1={dec_snap1['gold']}/"
+            f"{dec_snap1['badge']}/{dec_snap1['resolve_coin']} "
+            f"bag1={ {i: dec_bag1.get(i, 0) for i in (20036,10101,5047,11001,20132)} } "
+            f"db_role={dec_db_role1} db_items={dec_db_items1}")
+        dec_status2, dec_id2, dec_rows2 = item_decompose_again(client, dec_id1)
+        dec_snap2 = role_snapshot(client)
+        dec_bag2 = dict(bag_items(client))
+        dec_badge2 = sum(c for k, _, c in dec_rows2 if k == 3)
+        dec_resolve2 = sum(c for k, i, c in dec_rows2
+                           if k == 6 and i == DECOMPOSE_RESOLVE)
+        dec_items2 = decompose_bag_rewards(dec_rows2)
+        dec_replaced2 = set(dec_items1) | set(dec_items2)
+        dec_again_empty_status, _, _ = item_decompose_again(client, dec_id2)
+        dec_snap2b = role_snapshot(client)
+        dec_bag2b = dict(bag_items(client))
+        con = sqlite3.connect(args.db)
+        dec_db_role2 = con.execute(
+            "SELECT diamond,badge,resolve_coin FROM role WHERE id = ?",
+            (role_id,)).fetchone()
+        dec_db_potion2 = con.execute(
+            "SELECT COUNT(*) FROM item WHERE role_id = ? AND item_id = ?",
+            (role_id, DECOMPOSE_POTION)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "115 cs_item_decompose_again spends the last 还原药剂 replacing the "
+            "reward set, then answers status 5 without it",
+            dec_status2 == 1 and dec_id2 != 0 and dec_id2 != dec_id1
+            and bool(dec_rows2)
+            and dec_snap2["badge"] == dec_snap1["badge"] - dec_badge1 + dec_badge2
+            and dec_snap2["resolve_coin"]
+            == dec_snap1["resolve_coin"] - dec_resolve1 + dec_resolve2
+            and dec_bag2.get(DECOMPOSE_POTION, 0) == 0
+            and all(dec_bag2.get(i, 0)
+                    == dec_bag1.get(i, 0) - dec_items1.get(i, 0)
+                    + dec_items2.get(i, 0) for i in dec_replaced2)
+            and dec_again_empty_status == 5
+            and dec_snap2b == dec_snap2 and dec_bag2b == dec_bag2
+            and dec_db_role2 == (5000, dec_snap2["badge"],
+                                 dec_snap2["resolve_coin"])
+            and dec_db_potion2 == 0,
+            f"again={dec_status2}/{dec_id2} rows={dec_rows2} "
+            f"snap2={dec_snap2['badge']}/{dec_snap2['resolve_coin']} "
+            f"bag2={ {i: dec_bag2.get(i, 0) for i in (20036,10101,5047,11001,20132)} } "
+            f"no_potion={dec_again_empty_status} "
+            f"unchanged={dec_snap2b == dec_snap2 and dec_bag2b == dec_bag2} "
+            f"db_role={dec_db_role2} db_potion={dec_db_potion2}")
+        dec_money_status, dec_money_rows = item_decompose_by_money(client)
+        dec_snap3 = role_snapshot(client)
+        dec_bag3 = dict(bag_items(client))
+        dec_badge3 = sum(c for k, _, c in dec_money_rows if k == 3)
+        dec_resolve3 = sum(c for k, i, c in dec_money_rows
+                           if k == 6 and i == DECOMPOSE_RESOLVE)
+        dec_items3 = decompose_bag_rewards(dec_money_rows)
+        dec_replaced3 = set(dec_items2) | set(dec_items3)
+        con = sqlite3.connect(args.db)
+        dec_db_role3 = con.execute(
+            "SELECT diamond,badge,resolve_coin FROM role WHERE id = ?",
+            (role_id,)).fetchone()
+        dec_db_items3 = dict(con.execute(
+            "SELECT item_id,count FROM item WHERE role_id = ? AND item_id IN "
+            "(10101,5047,11001,20036,20132)", (role_id,)).fetchall())
+        dec_version3 = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "115 cs_item_decompose_by_money charges 30 钻石 without a potion, "
+            "replaces the rewards and persists the 5-column/48 schema role",
+            dec_money_status == 1 and bool(dec_money_rows)
+            and dec_snap3["gold"] == 5000 - DECOMPOSE_DIAMOND_COST
+            and dec_snap3["badge"]
+            == dec_snap2["badge"] - dec_badge2 + dec_badge3
+            and dec_snap3["resolve_coin"]
+            == dec_snap2["resolve_coin"] - dec_resolve2 + dec_resolve3
+            and dec_bag3.get(DECOMPOSE_POTION, 0) == 0
+            and all(dec_bag3.get(i, 0)
+                    == dec_bag2.get(i, 0) - dec_items2.get(i, 0)
+                    + dec_items3.get(i, 0) for i in dec_replaced3)
+            and dec_bag3.get(11001, 0) == 1
+            and dec_bag3.get(20132, 0) == 800
+            and dec_db_role3 == (dec_snap3["gold"], dec_snap3["badge"],
+                                 dec_snap3["resolve_coin"])
+            and dec_db_items3.get(11001) == 1
+            and dec_db_items3.get(20132) == 800
+            and DECOMPOSE_POTION not in dec_db_items3
+            and 10101 not in dec_db_items3 and 5047 not in dec_db_items3
+            and dec_version3 == SCHEMA_VERSION == 48,
+            f"money={dec_money_status} rows={dec_money_rows} "
+            f"snap3={dec_snap3['gold']}/{dec_snap3['badge']}/"
+            f"{dec_snap3['resolve_coin']} "
+            f"bag3={ {i: dec_bag3.get(i, 0) for i in (20036,10101,5047,11001,20132)} } "
+            f"db_role={dec_db_role3} db_items={dec_db_items3} "
+            f"version={dec_version3}")
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        dec_snap_kept = role_snapshot(client)
+        dec_bag_kept = dict(bag_items(client))
+        kept_cost_again = item_decompose_again_cost(client)
+        kept_cost_money = item_decompose_by_money_cost(client)
+        kept_stale_again, _, kept_stale_rows = item_decompose_again(client, dec_id2)
+        kept_stale_money, kept_stale_money_rows = item_decompose_by_money(client)
+        dec_snap_final = role_snapshot(client)
+        con = sqlite3.connect(args.db)
+        dec_db_role_final = con.execute(
+            "SELECT diamond,badge,resolve_coin FROM role WHERE id = ?",
+            (role_id,)).fetchone()
+        dec_db_items_final = dict(con.execute(
+            "SELECT item_id,count FROM item WHERE role_id = ? AND item_id IN "
+            "(10101,5047,11001,20036,20132)", (role_id,)).fetchall())
+        dec_version_final = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        client.close()
+        failures += not step(
+            "115 decompose bag/wallet changes survive SIGKILL while the "
+            "process-local pending roll and its id expire",
+            dec_snap_kept["gold"] == dec_snap3["gold"]
+            and dec_snap_kept["badge"] == dec_snap3["badge"]
+            and dec_snap_kept["resolve_coin"] == dec_snap3["resolve_coin"]
+            and dec_bag_kept == dec_bag3
+            and kept_cost_again == (1, [(6, DECOMPOSE_POTION, 1)])
+            and kept_cost_money == (1, DECOMPOSE_DIAMOND_COST)
+            and kept_stale_again == 2 and kept_stale_rows == []
+            and kept_stale_money == 2 and kept_stale_money_rows == []
+            and dec_snap_final == dec_snap_kept
+            and dec_db_role_final == (dec_snap3["gold"], dec_snap3["badge"],
+                                      dec_snap3["resolve_coin"])
+            and dec_db_items_final.get(11001) == 1
+            and dec_db_items_final.get(20132) == 800
+            and DECOMPOSE_POTION not in dec_db_items_final
+            and dec_version_final == SCHEMA_VERSION == 48,
+            f"kept={dec_snap_kept['gold']}/{dec_snap_kept['badge']}/"
+            f"{dec_snap_kept['resolve_coin']} bag_same={dec_bag_kept == dec_bag3} "
+            f"costs={kept_cost_again}/{kept_cost_money} "
+            f"stale={kept_stale_again}/{kept_stale_rows}/{kept_stale_money}/"
+            f"{kept_stale_money_rows} final_same={dec_snap_final == dec_snap_kept} "
+            f"db_role={dec_db_role_final} db_items={dec_db_items_final} "
+            f"version={dec_version_final}")
 
     finally:
         server.stop()

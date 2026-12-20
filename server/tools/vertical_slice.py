@@ -403,6 +403,25 @@ SHOP_SEED_SHOP_ID = 0x1A14
 SHOP_SEED_GOODS = [20050, 20051, 20052, 20053, 20054]
 SHOP_UNION_REFRESH_COST = 50
 SHOP_MYSTERY_REFRESH_COST = 50
+# 分解炉 (115, ItemManager 0x2994/0x2997/0x2999/0x299B/0x299D). Rewards are
+# reward-template rows: type 3 = badge, type 6 = packed (item_id << 16 | count).
+CMD_ITEM_DECOMPOSE = 0x2994
+CMD_ITEM_DECOMPOSE_BY_MONEY = 0x2997
+CMD_ITEM_DECOMPOSE_AGAIN = 0x2999
+CMD_ITEM_DECOMPOSE_BY_MONEY_COST = 0x299B
+CMD_ITEM_DECOMPOSE_AGAIN_COST = 0x299D
+SC_ITEM_DECOMPOSE = 0x2995
+SC_ITEM_DECOMPOSE_BY_MONEY = 0x2998
+SC_ITEM_DECOMPOSE_AGAIN = 0x299A
+SC_ITEM_DECOMPOSE_BY_MONEY_COST = 0x299C
+SC_ITEM_DECOMPOSE_AGAIN_COST = 0x299E
+DECOMPOSE_POTION = 20036
+DECOMPOSE_RESOLVE = 20037
+DECOMPOSE_MAGIC_FRUIT = 20035
+DECOMPOSE_MOON_STONE = 32106
+DECOMPOSE_SOURCE_STONE = 34100
+DECOMPOSE_DIAMOND_COST = 30
+DECOMPOSE_MAX_FURNACE_ITEMS = 10
 # 扭蛋/宝箱商店 (TK_ShopManager): cs_box_shop_info 0x2EE7 lists the three cards
 # {u16 id, u32 cost1, u32 cost10, u8 open, u32 discount, u32 endtime};
 # cs_box_get_spirit_equip_count 0x2EEB returns nine u32 (currency items and
@@ -1840,6 +1859,98 @@ def wallet_pushes(client: "Client") -> dict[int, int]:
         if frame.cmd in cmds:
             out[frame.cmd] = Reader(frame.payload).u32()
     return out
+
+
+def decompose_reward_rows(r: "Reader") -> list[tuple[int, int, int]]:
+    """Read one reward-template list into (wire type, item id, count) rows."""
+    rows = []
+    inline_ids = {1: 20007, 2: 20008, 3: 20006, 4: 20005, 5: 20004}
+    for _ in range(r.u16()):
+        kind = r.u8()
+        value = r.u32()
+        if kind == 6:
+            rows.append((kind, (value >> 16) & 0xFFFF, value & 0xFFFF))
+        else:
+            rows.append((kind, inline_ids.get(kind, 0), value))
+    return rows
+
+
+def decompose_bag_rewards(rows: list[tuple[int, int, int]]) -> dict[int, int]:
+    """Real bag-item rewards (packed type 6 except the resolve wallet id)."""
+    out: dict[int, int] = {}
+    for kind, item_id, count in rows:
+        if kind == 6 and item_id != DECOMPOSE_RESOLVE:
+            out[item_id] = out.get(item_id, 0) + count
+    return out
+
+
+def item_decompose(client: "Client", entries: list[tuple[int, int]]) -> tuple[
+        int, int, list[tuple[int, int, int]]]:
+    """cs_item_decompose (0x2994) -> 0x2995: status, id, reward rows."""
+    payload = struct.pack(">H", len(entries))
+    payload += b"".join(struct.pack(">BQ", kind, uid) for kind, uid in entries)
+    reply = client.call(CMD_ITEM_DECOMPOSE, payload)
+    assert reply.cmd == SC_ITEM_DECOMPOSE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    if status != 1:
+        assert r.pos == len(r.data), f"decompose fail left {len(r.data) - r.pos} bytes"
+        return status, 0, []
+    decompose_id = r.u64()
+    rows = decompose_reward_rows(r)
+    assert r.pos == len(r.data), f"decompose left {len(r.data) - r.pos} bytes"
+    return status, decompose_id, rows
+
+
+def item_decompose_again_cost(client: "Client") -> tuple[
+        int, list[tuple[int, int, int]]]:
+    """cs_item_decompose_again_cost (0x299D) -> 0x299E."""
+    reply = client.call(CMD_ITEM_DECOMPOSE_AGAIN_COST)
+    assert reply.cmd == SC_ITEM_DECOMPOSE_AGAIN_COST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    rows = decompose_reward_rows(r) if status == 1 else []
+    assert r.pos == len(r.data), f"again_cost left {len(r.data) - r.pos} bytes"
+    return status, rows
+
+
+def item_decompose_by_money_cost(client: "Client") -> tuple[int, int]:
+    """cs_item_decompose_by_money_cost (0x299B) -> 0x299C {u8, u32}."""
+    reply = client.call(CMD_ITEM_DECOMPOSE_BY_MONEY_COST)
+    assert reply.cmd == SC_ITEM_DECOMPOSE_BY_MONEY_COST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status, cost = r.u8(), r.u32()
+    assert r.pos == len(r.data), f"by_money_cost left {len(r.data) - r.pos} bytes"
+    return status, cost
+
+
+def item_decompose_again(client: "Client", decompose_id: int) -> tuple[
+        int, int, list[tuple[int, int, int]]]:
+    """cs_item_decompose_again (0x2999, u64 id) -> 0x299A."""
+    reply = client.call(CMD_ITEM_DECOMPOSE_AGAIN,
+                        struct.pack(">Q", decompose_id))
+    assert reply.cmd == SC_ITEM_DECOMPOSE_AGAIN, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    if status != 1:
+        assert r.pos == len(r.data), f"again fail left {len(r.data) - r.pos} bytes"
+        return status, 0, []
+    new_id = r.u64()
+    rows = decompose_reward_rows(r)
+    assert r.pos == len(r.data), f"again left {len(r.data) - r.pos} bytes"
+    return status, new_id, rows
+
+
+def item_decompose_by_money(client: "Client") -> tuple[
+        int, list[tuple[int, int, int]]]:
+    """cs_item_decompose_by_money (0x2997, empty) -> 0x2998."""
+    reply = client.call(CMD_ITEM_DECOMPOSE_BY_MONEY)
+    assert reply.cmd == SC_ITEM_DECOMPOSE_BY_MONEY, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    rows = decompose_reward_rows(r) if status == 1 else []
+    assert r.pos == len(r.data), f"by_money left {len(r.data) - r.pos} bytes"
+    return status, rows
 
 
 def box_shop_info(client: "Client") -> list[tuple[int, int, int, int, int, int]]:
@@ -9829,6 +9940,182 @@ def run(port: int, account: str) -> bool:
         "cs_activity_get_payExt_info is answered by 0x2793 (not 0x2EBD)",
         pay_ext_cmd == SC_ROLE_UPDATE_PAY_INFO and pay_ext_value == 0,
         f"cmd={hex(pay_ext_cmd)} value={pay_ext_value}")
+
+    # 115 分解炉 (ItemManager 0x2994/0x2997/0x2999/0x299B/0x299D). Grant a
+    # few materials through mail; the reward popup's 奥义结晶 row is display-only
+    # and the wallet push 0x27D8 moves Role::resolve_coin.
+    def ger_records() -> list[dict]:
+        rr = Reader(client.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        return [read_ger_record(rr) for _ in range(rr.u16())]
+
+    for label, item_id, amount in (
+            ("decompose equip", 10101, 20), ("decompose rune", 5047, 1),
+            ("decompose trainer", 6001, 1), ("decompose book", 11001, 2),
+            ("decompose potion", DECOMPOSE_POTION, 3)):
+        mid = mail_grant(client, MAIL_BOX, MAIL_TID, label, item_id, amount)
+        assert mail_draw(client, mid) == 1, label
+    cost_status, cost_rows = item_decompose_again_cost(client)
+    money_status, money_cost = item_decompose_by_money_cost(client)
+    failures += not step(
+        "cs_item_decompose_again_cost quotes 1 还原药剂 and by_money_cost quotes "
+        "30 钻石",
+        cost_status == 1 and cost_rows == [(6, DECOMPOSE_POTION, 1)]
+        and money_status == 1 and money_cost == DECOMPOSE_DIAMOND_COST,
+        f"again_cost=({cost_status},{cost_rows}) "
+        f"money_cost=({money_status},{money_cost})")
+
+    bag_dec0 = dict(bag_items(client))
+    snap_dec0 = role_snapshot(client)
+    bad_empty = item_decompose(client, [])
+    bad_kind = item_decompose(client, [(2, 5047)])  # 5047 is kind 3
+    bad_eleven = item_decompose(client, [(2, 10101)] * 11)
+    snap_dec_bad = role_snapshot(client)
+    bag_dec_bad = dict(bag_items(client))
+    failures += not step(
+        "cs_item_decompose refuses an empty list, a wrong category and more "
+        "than 10 furnace items without touching the role",
+        bad_empty[0] == 2 and bad_kind[0] == 2 and bad_eleven[0] == 2
+        and snap_dec_bad == snap_dec0 and bag_dec_bad == bag_dec0,
+        f"empty={bad_empty} wrong_kind={bad_kind} eleven={bad_eleven[0]} "
+        f"bag_same={bag_dec_bad == bag_dec0} snap_same={snap_dec_bad == snap_dec0}")
+
+    gers_before = ger_records()
+    ger_uid = gers_before[0]["ger_id"]
+    entries = [(2, 10101), (3, 5047), (4, 6001), (1, ger_uid)]
+    client.pushes.clear()
+    dec_status, dec_id, dec_rows = item_decompose(client, entries)
+    dec_wallet_push = wallet_pushes(client).get(0x27D8)
+    dec_badge_push = currency_pushes(client)[1]
+    snap_dec1 = role_snapshot(client)
+    bag_dec1 = dict(bag_items(client))
+    gers_after = ger_records()
+
+    def reward_sum(rows, kind, item_id=None):
+        return sum(c for k, i, c in rows
+                   if k == kind and (item_id is None or i == item_id))
+
+    dec_badge1 = reward_sum(dec_rows, 3)
+    dec_resolve1 = reward_sum(dec_rows, 6, DECOMPOSE_RESOLVE)
+    dec_items1 = decompose_bag_rewards(dec_rows)
+    want_rewards = {DECOMPOSE_MAGIC_FRUIT, DECOMPOSE_MOON_STONE, 20101, 21179}
+    failures += not step(
+        "cs_item_decompose consumes 1 精灵/装备/符文/训练师装备, returns a "
+        "decomposeID and category rewards (0x2995)",
+        dec_status == 1 and dec_id != 0 and bool(dec_rows)
+        and dec_badge1 > 0 and dec_resolve1 > 0
+        and want_rewards.issubset(dec_items1)
+        and snap_dec1["badge"] == snap_dec0["badge"] + dec_badge1
+        and snap_dec1["resolve_coin"] == snap_dec0["resolve_coin"] + dec_resolve1
+        and dec_wallet_push == snap_dec1["resolve_coin"]
+        and dec_badge_push == snap_dec1["badge"]
+        and bag_dec1.get(10101, 0) == bag_dec0.get(10101, 0) - 1
+        and bag_dec1.get(5047, 0) == bag_dec0.get(5047, 0) - 1
+        and bag_dec1.get(6001, 0) == bag_dec0.get(6001, 0) - 1
+        and ger_uid not in {g["ger_id"] for g in gers_after}
+        and all(bag_dec1.get(i, 0) == bag_dec0.get(i, 0) + c
+                for i, c in dec_items1.items()),
+        f"status={dec_status} id={dec_id} rows={dec_rows} "
+        f"badge={snap_dec0['badge']}->{snap_dec1['badge']} "
+        f"resolve={snap_dec0['resolve_coin']}->{snap_dec1['resolve_coin']} "
+        f"wallet_push={dec_wallet_push} badge_push={dec_badge_push} "
+        f"bag_ok={all(bag_dec1.get(i, 0) == bag_dec0.get(i, 0) + c for i, c in dec_items1.items())} "
+        f"bag10101={bag_dec0.get(10101, 0)}->{bag_dec1.get(10101, 0)} "
+        f"gers={len(gers_before)}->{len(gers_after)}")
+
+    client.pushes.clear()
+    again_status, again_id, again_rows = item_decompose_again(client, dec_id)
+    again_wallet_push = wallet_pushes(client).get(0x27D8)
+    snap_dec2 = role_snapshot(client)
+    bag_dec2 = dict(bag_items(client))
+    dec_badge2 = reward_sum(again_rows, 3)
+    dec_resolve2 = reward_sum(again_rows, 6, DECOMPOSE_RESOLVE)
+    dec_items2 = decompose_bag_rewards(again_rows)
+    replaced_ids = set(dec_items1) | set(dec_items2)
+    again_bag_ok = all(
+        bag_dec2.get(i, 0) == bag_dec1.get(i, 0) - dec_items1.get(i, 0)
+        + dec_items2.get(i, 0) for i in replaced_ids)
+    failures += not step(
+        "cs_item_decompose_again consumes 1 还原药剂, replaces the old reward "
+        "set and returns a new decomposeID",
+        again_status == 1 and again_id != 0 and again_id != dec_id
+        and bool(again_rows)
+        and bag_dec2.get(DECOMPOSE_POTION, 0)
+        == bag_dec1.get(DECOMPOSE_POTION, 0) - 1
+        and snap_dec2["badge"] == snap_dec1["badge"] - dec_badge1 + dec_badge2
+        and snap_dec2["resolve_coin"]
+        == snap_dec1["resolve_coin"] - dec_resolve1 + dec_resolve2
+        and again_wallet_push == snap_dec2["resolve_coin"]
+        and again_bag_ok,
+        f"status={again_status} id={again_id} rows={again_rows} "
+        f"potion={bag_dec1.get(DECOMPOSE_POTION, 0)}->"
+        f"{bag_dec2.get(DECOMPOSE_POTION, 0)} "
+        f"badge={snap_dec1['badge']}->{snap_dec2['badge']} "
+        f"resolve={snap_dec1['resolve_coin']}->{snap_dec2['resolve_coin']} "
+        f"bag_ok={again_bag_ok}")
+
+    stale_status, _, stale_rows = item_decompose_again(client, dec_id)
+    failures += not step(
+        "cs_item_decompose_again refuses the stale decomposeID",
+        stale_status == 2 and stale_rows == [],
+        f"stale={stale_status}")
+
+    snap_dec3 = role_snapshot(client)
+    bag_dec3 = dict(bag_items(client))
+    client.pushes.clear()
+    money_dec_status, money_dec_rows = item_decompose_by_money(client)
+    money_wallet_push = wallet_pushes(client).get(0x27D8)
+    money_coin_push = currency_pushes(client)
+    snap_dec4 = role_snapshot(client)
+    bag_dec4 = dict(bag_items(client))
+    dec_badge3 = reward_sum(money_dec_rows, 3)
+    dec_resolve3 = reward_sum(money_dec_rows, 6, DECOMPOSE_RESOLVE)
+    dec_items3 = decompose_bag_rewards(money_dec_rows)
+    money_replaced_ids = set(dec_items2) | set(dec_items3)
+    money_bag_ok = all(
+        bag_dec4.get(i, 0) == bag_dec3.get(i, 0) - dec_items2.get(i, 0)
+        + dec_items3.get(i, 0) for i in money_replaced_ids)
+    failures += not step(
+        "cs_item_decompose_by_money charges 30 钻石, replaces the rewards "
+        "without spending a 还原药剂 and pushes the wallet",
+        money_dec_status == 1 and bool(money_dec_rows)
+        and snap_dec4["gold"] == snap_dec3["gold"] - DECOMPOSE_DIAMOND_COST
+        and money_coin_push[2] == snap_dec4["gold"]
+        and bag_dec4.get(DECOMPOSE_POTION, 0)
+        == bag_dec3.get(DECOMPOSE_POTION, 0)
+        and snap_dec4["badge"] == snap_dec3["badge"] - dec_badge2 + dec_badge3
+        and snap_dec4["resolve_coin"]
+        == snap_dec3["resolve_coin"] - dec_resolve2 + dec_resolve3
+        and money_wallet_push == snap_dec4["resolve_coin"]
+        and money_bag_ok,
+        f"status={money_dec_status} rows={money_dec_rows} "
+        f"diamond={snap_dec3['gold']}->{snap_dec4['gold']} "
+        f"potion={bag_dec3.get(DECOMPOSE_POTION, 0)}->"
+        f"{bag_dec4.get(DECOMPOSE_POTION, 0)} "
+        f"badge={snap_dec3['badge']}->{snap_dec4['badge']} "
+        f"resolve={snap_dec3['resolve_coin']}->{snap_dec4['resolve_coin']} "
+        f"bag_ok={money_bag_ok}")
+
+    snap_book0 = role_snapshot(client)
+    bag_book0 = dict(bag_items(client))
+    book_status, book_id, book_rows = item_decompose(client, [(5, 11001)])
+    snap_book1 = role_snapshot(client)
+    bag_book1 = dict(bag_items(client))
+    no_pending_status, no_pending_rows = item_decompose_by_money(client)
+    failures += not step(
+        "kind 5 decomposes a 特性书 through xml/decompose_book into 修行积分 "
+        "and leaves the wallets alone",
+        book_status == 1 and book_id != 0
+        and book_rows == [(6, 20132, 800)]
+        and bag_book1.get(11001, 0) == bag_book0.get(11001, 0) - 1
+        and bag_book1.get(20132, 0) == bag_book0.get(20132, 0) + 800
+        and snap_book1["badge"] == snap_book0["badge"]
+        and snap_book1["resolve_coin"] == snap_book0["resolve_coin"]
+        and no_pending_status == 2 and no_pending_rows == [],
+        f"status={book_status} id={book_id} rows={book_rows} "
+        f"bag11001={bag_book0.get(11001, 0)}->{bag_book1.get(11001, 0)} "
+        f"bag20132={bag_book0.get(20132, 0)}->{bag_book1.get(20132, 0)} "
+        f"by_money_empty={no_pending_status}")
 
     helpers.close()
     client.close()

@@ -1913,6 +1913,11 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemBag: OnItemBag(session, in, out); break;
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
+    case kCmdItemDecompose: OnItemDecompose(session, in, out); break;
+    case kCmdItemDecomposeByMoney: OnItemDecomposeByMoney(session, in, out); break;
+    case kCmdItemDecomposeAgain: OnItemDecomposeAgain(session, in, out); break;
+    case kCmdItemDecomposeByMoneyCost: OnItemDecomposeByMoneyCost(session, in, out); break;
+    case kCmdItemDecomposeAgainCost: OnItemDecomposeAgainCost(session, in, out); break;
     case kHeartbeat: OnHeartbeat(session, in, out); break;
     case kCmdBattleReplay: OnBattleReplay(session, in, out); break;
     case kCmdNanmOpen: OnNanmOpen(session, in, out); break;
@@ -3806,6 +3811,192 @@ void World::OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
                    kFormationGemPos, out);
 }
 
+
+namespace {
+
+uint64_t DecomposeMix(uint64_t value) {
+  uint64_t z = value + 0x9E3779B97F4A7C15ULL;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31);
+}
+
+// Rerolls must be able to move the reward amounts a little, while one request
+// stays deterministic for its decomposeID/nonce. 0.75x .. 1.25x is enough for
+// the popup to feel refreshed without letting a single stat explode.
+double DecomposeNoise(uint64_t seed) {
+  return 0.75 + static_cast<double>(DecomposeMix(seed) % 1001ULL) / 2000.0;
+}
+
+uint32_t ScaledDecomposeCount(double base, uint64_t seed, uint32_t floor_count) {
+  if (base <= 0.0) return floor_count;
+  const double rolled = base * DecomposeNoise(seed);
+  const long long rounded = std::max<long long>(0, std::llround(rolled));
+  uint64_t value = static_cast<uint64_t>(rounded);
+  if (value < floor_count) value = floor_count;
+  if (value > 0xFFFFFFULL) value = 0xFFFFFFULL;
+  return static_cast<uint32_t>(value);
+}
+
+void AddDecomposeItem(std::unordered_map<uint32_t, uint32_t>& items, uint32_t item_id,
+                      uint64_t count) {
+  if (item_id == 0 || count == 0) return;
+  uint64_t total = static_cast<uint64_t>(items[item_id]) + count;
+  if (total > 0xFFFFFFULL) total = 0xFFFFFFULL;
+  items[item_id] = static_cast<uint32_t>(total);
+}
+
+struct DecomposePlan {
+  uint32_t badge = 0;
+  uint32_t resolve_coin = 0;
+  std::unordered_map<uint32_t, uint32_t> items;
+};
+
+uint8_t OreTierForStar(uint8_t star) {
+  if (star <= 2) return 0;
+  if (star == 3) return 1;
+  if (star == 4) return 2;
+  return 3;
+}
+
+DecomposePlan PlanDecomposeRewards(const PendingDecompose& pending) {
+  DecomposePlan plan;
+  plan.items = pending.fixed_book_items;
+  // Kind 5 (特性书分解) only pays its xml/decompose_book rows. The five
+  // furnace kinds pay the shared badge/奥义结晶 currencies plus the materials
+  // tied to their own category.
+  if (pending.input_count == 0) return plan;
+  const double grade_scale = 1.0 + 0.25 * static_cast<double>(pending.grade);
+  const uint64_t base_seed = pending.nonce * 0x9E3779B97F4A7C15ULL;
+  plan.badge = ScaledDecomposeCount(
+      static_cast<double>(pending.total_exp) * 0.25 * grade_scale, base_seed ^ 0x11ULL,
+      pending.input_count);
+  plan.resolve_coin = ScaledDecomposeCount(
+      static_cast<double>(pending.total_exp) * 0.04 * grade_scale, base_seed ^ 0x22ULL, 1);
+  if (pending.ger_count != 0) {
+    AddDecomposeItem(plan.items, kDecomposeMagicFruitItemId,
+                     ScaledDecomposeCount(pending.ger_exp * 0.10, base_seed ^ 0x31ULL,
+                                          pending.ger_count));
+    AddDecomposeItem(plan.items, kDecomposeMoonStoneItemId,
+                     ScaledDecomposeCount(pending.ger_exp * 0.04, base_seed ^ 0x32ULL,
+                                          pending.ger_count));
+  }
+  for (size_t tier = 0; tier < 4; ++tier) {
+    if (pending.gear_tier_count[tier] != 0) {
+      AddDecomposeItem(plan.items, kDecomposeOreBaseItemId + static_cast<uint32_t>(tier),
+                       ScaledDecomposeCount(pending.gear_tier_exp[tier] / 8.0,
+                                            base_seed ^ (0x40ULL + tier),
+                                            pending.gear_tier_count[tier]));
+    }
+    if (pending.rune_tier_count[tier] != 0) {
+      AddDecomposeItem(plan.items,
+                       kDecomposeRuneEnergyBaseItemId + static_cast<uint32_t>(tier),
+                       ScaledDecomposeCount(pending.rune_tier_exp[tier] / 8.0,
+                                            base_seed ^ (0x50ULL + tier),
+                                            pending.rune_tier_count[tier]));
+    }
+    if (pending.trainer_tier_count[tier] != 0) {
+      AddDecomposeItem(plan.items, kDecomposeOreBaseItemId + static_cast<uint32_t>(tier),
+                       ScaledDecomposeCount(pending.trainer_tier_exp[tier] / 120.0,
+                                            base_seed ^ (0x60ULL + tier),
+                                            pending.trainer_tier_count[tier]));
+    }
+  }
+  if (pending.exclusive_count != 0) {
+    AddDecomposeItem(plan.items, kDecomposeSourceStoneItemId,
+                     ScaledDecomposeCount(pending.exclusive_exp / 6.0, base_seed ^ 0x71ULL,
+                                          pending.exclusive_count));
+  }
+  return plan;
+}
+
+bool CanReplaceDecomposeRewards(const Role& role, const PendingDecompose& pending) {
+  if (pending.last_badge == 0 && pending.last_resolve == 0 && pending.last_items.empty()) {
+    return true;
+  }
+  if (role.badge < pending.last_badge || role.resolve_coin < pending.last_resolve) {
+    return false;
+  }
+  for (const auto& [item_id, count] : pending.last_items) {
+    const ItemStack* stack = role.FindItem(item_id);
+    if (stack == nullptr || stack->count < count) return false;
+  }
+  return true;
+}
+
+void RemoveDecomposeRewards(Role* role, PendingDecompose* pending) {
+  role->badge -= pending->last_badge;
+  role->resolve_coin -= pending->last_resolve;
+  for (const auto& [item_id, count] : pending->last_items) {
+    if (count != 0) role->ConsumeItem(item_id, count);
+  }
+  pending->last_badge = 0;
+  pending->last_resolve = 0;
+  pending->last_items.clear();
+}
+
+void ApplyDecomposeRewards(Role* role, PendingDecompose* pending,
+                           const DecomposePlan& plan) {
+  role->badge += plan.badge;
+  role->resolve_coin += plan.resolve_coin;
+  for (const auto& [item_id, count] : plan.items) role->AddItem(item_id, count);
+  pending->last_badge = plan.badge;
+  pending->last_resolve = plan.resolve_coin;
+  pending->last_items = plan.items;
+}
+
+// `PM_RewardView::readRewardTemplateValue` wire rows: 3 = badge inline amount,
+// 6 = packed item id<<16|count. 奥义结晶 is displayed with its pseudo item id
+// 20037 (the client's updateResolveCoin creates UID 1 for it); its real balance
+// is the resolve_coin wallet, so the item is never put into Role::items.
+uint16_t WriteDecomposeRewards(SerBuffer* out, const DecomposePlan& plan) {
+  std::vector<std::pair<uint8_t, uint32_t>> rows;
+  rows.reserve(plan.items.size() + 2);
+  if (plan.badge != 0) rows.emplace_back(3, plan.badge);
+  if (plan.resolve_coin != 0) {
+    const uint32_t count = std::min<uint32_t>(plan.resolve_coin, 0xFFFFu);
+    rows.emplace_back(6, (kDecomposeResolveItemId << 16) | count);
+  }
+  std::vector<uint32_t> ids;
+  ids.reserve(plan.items.size());
+  for (const auto& [item_id, count] : plan.items) {
+    (void)count;
+    if (item_id != 0) ids.push_back(item_id);
+  }
+  std::sort(ids.begin(), ids.end());
+  for (uint32_t item_id : ids) {
+    const uint32_t count = std::min<uint32_t>(plan.items.at(item_id), 0xFFFFu);
+    rows.emplace_back(6, (item_id << 16) | count);
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const auto& [type, value] : rows) {
+    out->WriteU8(type);
+    out->WriteU32(value);
+  }
+  return static_cast<uint16_t>(rows.size());
+}
+
+uint8_t DecomposeKindForItemType(uint16_t type) {
+  if ((type >= 1 && type <= 3) || (type >= 33 && type <= 36) || (type >= 61 && type <= 62)) {
+    return 2;
+  }
+  if ((type >= 40 && type <= 44) || (type >= 57 && type <= 60) ||
+      (type >= 81 && type <= 88)) {
+    return 3;
+  }
+  if ((type >= 47 && type <= 55) || (type >= 112 && type <= 114)) return 4;
+  if ((type >= 101 && type <= 104) || type == 106 || (type >= 108 && type <= 111)) {
+    return 2;  // 精灵专属装备
+  }
+  return 0;
+}
+
+bool IsExclusiveDecomposeItem(uint16_t type) {
+  return (type >= 101 && type <= 104) || type == 106 || (type >= 108 && type <= 111);
+}
+
+}  // namespace
+
 void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
   Role* role = RoleOf(session);
   uint32_t item_id = 0;
@@ -3839,6 +4030,265 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(0);
   out->WriteU64(static_cast<uint64_t>(ger_slot));
   out->WriteU32(gained);
+}
+
+void World::OnItemDecompose(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  auto fail = [&]() { out->WriteU8(kDecomposeFail); };
+  uint16_t entry_count = 0;
+  if (role == nullptr || !in->ReadU16(&entry_count) || entry_count == 0 ||
+      entry_count > kDecomposeMaxEntries) {
+    fail();
+    return;
+  }
+  struct Entry {
+    uint8_t kind = 0;
+    uint64_t uid = 0;
+  };
+  std::vector<Entry> entries;
+  entries.reserve(entry_count);
+  for (uint16_t i = 0; i < entry_count; ++i) {
+    Entry entry;
+    if (!in->ReadU8(&entry.kind) || !in->ReadU64(&entry.uid)) {
+      fail();
+      return;
+    }
+    entries.push_back(entry);
+  }
+
+  PendingDecompose pending;
+  uint32_t furnace_count = 0;
+  std::unordered_map<uint32_t, uint32_t> item_consumption;
+  std::unordered_map<uint64_t, uint32_t> ger_consumption;
+  for (const Entry& entry : entries) {
+    if (entry.kind < 1 || entry.kind > 5) {
+      fail();
+      return;
+    }
+    if (entry.kind <= 4) {
+      ++furnace_count;
+      if (furnace_count > kDecomposeMaxFurnaceItems) {
+        fail();
+        return;
+      }
+      ++pending.input_count;
+    }
+    if (entry.kind == 1) {
+      Ger* ger = FindGerById(role, entry.uid);
+      if (ger == nullptr || ++ger_consumption[entry.uid] > 1) {
+        fail();
+        return;
+      }
+      uint8_t star = ger->star;
+      if (star == 0) {
+        if (const GerProto* proto = catalog_->FindGer(ger->type_id)) star = proto->star;
+      }
+      const double exp = catalog_->EquipDecomposeExp(1, star);
+      ++pending.ger_count;
+      pending.ger_exp += exp;
+      pending.total_exp += exp;
+      continue;
+    }
+    if (entry.uid == 0 || entry.uid > 0xFFFFFFFFULL) {
+      fail();
+      return;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(entry.uid);
+    const ItemStack* stack = role->FindItem(item_id);
+    if (stack == nullptr || ++item_consumption[item_id] > stack->count) {
+      fail();
+      return;
+    }
+    if (entry.kind == 5) {
+      const DecomposeBookProto* book = catalog_->FindDecomposeBook(item_id);
+      if (book == nullptr || book->reward_item == 0 || book->reward_count == 0) {
+        fail();
+        return;
+      }
+      AddDecomposeItem(pending.fixed_book_items, book->reward_item, book->reward_count);
+      continue;
+    }
+    const ItemProto* proto = catalog_->FindItem(item_id);
+    if (proto == nullptr || DecomposeKindForItemType(proto->type) != entry.kind) {
+      fail();
+      return;
+    }
+    const double exp = catalog_->EquipDecomposeExp(entry.kind, proto->star);
+    pending.total_exp += exp;
+    if (entry.kind == 2) {
+      if (IsExclusiveDecomposeItem(proto->type)) {
+        ++pending.exclusive_count;
+        pending.exclusive_exp += exp;
+      } else {
+        const uint8_t tier = OreTierForStar(proto->star);
+        pending.gear_tier_exp[tier] += exp;
+        ++pending.gear_tier_count[tier];
+      }
+    } else if (entry.kind == 3) {
+      const uint8_t tier = OreTierForStar(proto->star);
+      pending.rune_tier_exp[tier] += exp;
+      ++pending.rune_tier_count[tier];
+    } else {
+      const uint8_t tier = OreTierForStar(proto->star);
+      pending.trainer_tier_exp[tier] += exp;
+      ++pending.trainer_tier_count[tier];
+    }
+  }
+  if (pending.input_count != 0) {
+    pending.grade = catalog_->DecomposeGrade(static_cast<uint32_t>(std::min(
+        pending.total_exp, static_cast<double>(UINT32_MAX))));
+  }
+  if (pending.input_count == 0 && pending.fixed_book_items.empty()) {
+    fail();
+    return;
+  }
+
+  std::vector<uint64_t> removed_gers;
+  removed_gers.reserve(ger_consumption.size());
+  for (const auto& [uid, copies] : ger_consumption) {
+    (void)copies;
+    removed_gers.push_back(uid);
+  }
+  for (uint64_t uid : removed_gers) {
+    role->gers.erase(std::remove_if(role->gers.begin(), role->gers.end(),
+                                    [uid](const Ger& ger) {
+                                      return static_cast<uint64_t>(ger.id) == uid;
+                                    }),
+                     role->gers.end());
+  }
+  bool item_changed = false;
+  for (const auto& [item_id, count] : item_consumption) {
+    if (!role->ConsumeItem(item_id, count)) {
+      fail();
+      return;
+    }
+    item_changed = true;
+  }
+
+  const uint64_t serial = ++next_decompose_serial_;
+  pending.id = serial;
+  pending.nonce = serial;
+  const DecomposePlan plan = PlanDecomposeRewards(pending);
+  ApplyDecomposeRewards(role, &pending, plan);
+  pending_decomposes_[role->id] = pending;
+  repository_->SaveRole(*role);
+
+  for (uint64_t uid : removed_gers) PushGerRemoved(session, uid);
+  if (item_changed || !plan.items.empty()) PushBagRefresh(session, /*pre_push=*/false);
+  out->WriteU8(kDecomposeOk);
+  out->WriteU64(pending.id);
+  WriteDecomposeRewards(out, plan);
+  PushCurrency(session);
+  PushWalletCurrency(session, kCurrencyResolveCoin);
+  std::printf("[world] item decompose role=%lld entries=%u furnace=%u id=%llu "
+              "badge=%u resolve=%u items=%zu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(entry_count),
+              furnace_count, static_cast<unsigned long long>(pending.id),
+              plan.badge, plan.resolve_coin, plan.items.size());
+}
+
+void World::OnItemDecomposeByMoney(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kDecomposeFail);
+    return;
+  }
+  const auto it = pending_decomposes_.find(role->id);
+  if (it == pending_decomposes_.end() || it->second.input_count == 0) {
+    out->WriteU8(kDecomposeFail);
+    return;
+  }
+  PendingDecompose& pending = it->second;
+  if (role->diamond < static_cast<int64_t>(kDecomposeResolveDiamondCost) ||
+      !CanReplaceDecomposeRewards(*role, pending)) {
+    out->WriteU8(kDecomposeFail);
+    return;
+  }
+  RemoveDecomposeRewards(role, &pending);
+  role->diamond -= kDecomposeResolveDiamondCost;
+  pending.nonce = ++next_decompose_serial_;
+  const DecomposePlan plan = PlanDecomposeRewards(pending);
+  ApplyDecomposeRewards(role, &pending, plan);
+  repository_->SaveRole(*role);
+  PushBagRefresh(session, /*pre_push=*/false);
+  out->WriteU8(kDecomposeOk);
+  WriteDecomposeRewards(out, plan);
+  PushCurrency(session);
+  PushWalletCurrency(session, kCurrencyResolveCoin);
+  std::printf("[world] item decompose by_money role=%lld id=%llu diamond=%lld "
+              "badge=%u resolve=%u items=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(pending.id),
+              static_cast<long long>(role->diamond), plan.badge, plan.resolve_coin,
+              plan.items.size());
+}
+
+void World::OnItemDecomposeAgain(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t decompose_id = 0;
+  if (role == nullptr || !in->ReadU64(&decompose_id)) {
+    out->WriteU8(kDecomposeFail);
+    return;
+  }
+  const auto it = pending_decomposes_.find(role->id);
+  if (it == pending_decomposes_.end() || it->second.id != decompose_id) {
+    out->WriteU8(kDecomposeFail);
+    return;
+  }
+  PendingDecompose& pending = it->second;
+  const ItemStack* potion = role->FindItem(kDecomposePotionItemId);
+  if (potion == nullptr || potion->count == 0) {
+    out->WriteU8(kDecomposeNoPotion);
+    return;
+  }
+  if (!CanReplaceDecomposeRewards(*role, pending)) {
+    out->WriteU8(kDecomposeFail);
+    return;
+  }
+  RemoveDecomposeRewards(role, &pending);
+  if (!role->ConsumeItem(kDecomposePotionItemId, 1)) {
+    out->WriteU8(kDecomposeNoPotion);
+    return;
+  }
+  const uint64_t serial = ++next_decompose_serial_;
+  pending.id = serial;
+  pending.nonce = serial;
+  const DecomposePlan plan = PlanDecomposeRewards(pending);
+  ApplyDecomposeRewards(role, &pending, plan);
+  repository_->SaveRole(*role);
+  PushBagRefresh(session, /*pre_push=*/false);
+  out->WriteU8(kDecomposeOk);
+  out->WriteU64(pending.id);
+  WriteDecomposeRewards(out, plan);
+  PushCurrency(session);
+  PushWalletCurrency(session, kCurrencyResolveCoin);
+  std::printf("[world] item decompose again role=%lld id=%llu potion=%u badge=%u "
+              "resolve=%u items=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(pending.id),
+              role->FindItem(kDecomposePotionItemId) == nullptr
+                  ? 0u
+                  : role->FindItem(kDecomposePotionItemId)->count,
+              plan.badge, plan.resolve_coin, plan.items.size());
+}
+
+void World::OnItemDecomposeByMoneyCost(SessionState* session, SerBuffer* in,
+                                       SerBuffer* out) {
+  (void)session;
+  (void)in;
+  out->WriteU8(kDecomposeOk);
+  out->WriteU32(kDecomposeResolveDiamondCost);
+}
+
+void World::OnItemDecomposeAgainCost(SessionState* session, SerBuffer* in,
+                                     SerBuffer* out) {
+  (void)session;
+  (void)in;
+  out->WriteU8(kDecomposeOk);
+  out->WriteU16(1);
+  out->WriteU8(6);
+  out->WriteU32((kDecomposePotionItemId << 16) | 1u);
 }
 
 void World::OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out) {

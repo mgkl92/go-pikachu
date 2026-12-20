@@ -10,7 +10,35 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**109 商店补齐（`TK_ShopManager` + `PM_ChargeInterface`，schema v48）已实现并通过协议级 + 持久化断言**：
+**最新（2026-12-20）**：**115 分解炉（`ItemManager` 五条命令）已实现并通过协议级 + 持久化断言（schema 仍 v48）**：
+- 命令：`cs_item_decompose 0x2994 -> 0x2995`（请求 `{u16 n, n×{u8 kind, u64 uid}}`；
+  kind 1 精灵/2 装备/3 符文/4 训练师装备/5 特性书，炉内 1..4 合计上限 10；成功
+  `{u8 1, u64 decomposeID, u16 n, n×{u8 type,u32 value}}`，type 3 徽章 / type 6
+  `item<<16|count`）、`cs_item_decompose_again 0x2999 {u64 id} -> 0x299A`
+  （耗 1 还原药剂 `20036` 替换奖励，缺药 `u8 5`）、`cs_item_decompose_by_money
+  0x2997 -> 0x2998`（扣 30 钻石替换奖励，不耗药）、`cs_item_decompose_by_money_cost
+  0x299B -> 0x299C`（30）、`cs_item_decompose_again_cost 0x299D -> 0x299E`
+  （1×20036）。五组均相邻 +1，`--self-test` 补 5 条映射。
+- 模型：`Catalog` 解析 `xml/item/equip_decompose`（四类星级经验）、
+  `xml/item/equip_dec_grade`（0/10/100/1000/5000）与 `xml/decompose_book`
+  （158 行特性书 → `20132 修行积分 ×800|15000`）；奖励按经验缩放（徽章
+  `total*0.25*grade_scale`、奥义结晶 `total*0.04*grade_scale`、果实/月球石/
+  分档矿石/独占 `34100`，特性书固定），`resolve_coin` 仍走 `Role::resolve_coin`
+  与 0x27D8 推送（不写背包 20037）。`PendingDecompose` 只存进程内，重启失效；
+  输入/钱包/背包由现有 `SaveRole` 落库，故 schema 不变（仍 v48）；
+  `CanReplaceDecomposeRewards` 防重 roll 套利。
+- 可达性：`PM_LayerHomelandCompose::sendResolve`、`PM_LayerResolveMain` 与
+  `TK_LayerRewardMore::onResolveAgainClicked` 原链路存在；本轮**未跑 arm64 原 UI
+  验收**，按 B7 规则保留待验（`M29_DECOMPOSE.md`）。
+- 断言：`vertical_slice` **350 ×2**、`persistence_check` **229**（phase 59 四条；
+  `SCHEMA_VERSION=48` 不变）、build / `--self-test` / ctest 1/1 全绿。
+- 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
+  role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
+  `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
+下一步仍按 `/tmp/pkq_inventory.md` §2 P0 顺序：**103 合成炉**（8 条）→ **404 膜拜钻石兽**
+→ **110 联系GM** → **804/716/713 home 剩余 7** → **114 成就**。
+
+**上一轮（2026-12-20）**：**109 商店补齐（`TK_ShopManager` + `PM_ChargeInterface`，schema v48）已实现并通过协议级 + 持久化断言**：
 - 命令：补全 8 条 STUB：`cs_shop_encounter 0x29D6 -> 0x29D7`（2 个合成商店 6666/50000，
   `u16 shopId,u32 refreshSec,u16 goodsCount+ids`，末尾 `u32` 公会货币刷新门槛 50）、
   `cs_shop_refresh 0x29E0 {u16 shopId} -> 0x29E1`（6666 扣 50 钻 / 50000 扣 50 公会货币，
@@ -1007,7 +1035,16 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**109 商店补齐已完成协议级 + 持久化断言（schema v48）**：
+**最新（2026-12-20）**：**115 分解炉（项目 P0）已完成协议级 + 持久化断言（schema 仍 v48）**：
+`ItemManager` 五条 STUB 全部改为真实 handler：`0x2994/0x2995` 分解（kind 1..5、
+最多 10 件炉内材料）、`0x2999/0x299A` 耗 1 还原药剂替换、`0x2997/0x2998` 扣 30
+钻石替换、`0x299B/0x299C` 与 `0x299D/0x299E` 两条成本查询；`Catalog` 解析
+`equip_decompose`/`equip_dec_grade`/`decompose_book`；pending 仅进程内存，schema
+仍 v48；`vertical_slice` **350 ×2** / `persistence_check` **229**（phase 59）。
+未跑 arm64 原 UI（`M29_DECOMPOSE.md`）；下一步按 P0：**103 合成炉 → 404 膜拜钻石兽
+→ 110 联系GM → 804/716/713 home 剩余 7 → 114 成就**。
+
+**上一轮（2026-12-20）**：**109 商店补齐已完成协议级 + 持久化断言（schema v48）**：
 `TK_ShopManager` 剩余 8 条 STUB（0x29D6/0x29E0/0x29E2/0x29E4/0x29E7/0x29EC/0x2657）
 + `PM_ChargeInterface 0x2EBC` 全部改为真实 handler；`ResponseCommandFor` 增加
 `0x2EBC→0x2793`；`Catalog::ShopGoodsOfShop` 合成商店 6666/50000（37/725 商品）；
@@ -2150,7 +2187,20 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-20 B4 尾 3 技能冷却/战场命令/Type-105 拆行，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-20 115 分解炉，服务端 + 测试 + 文档）**：
+改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 新增 `EquipDecomposeExp` /
+`DecomposeGrade` / `FindDecomposeBook` 并解析 `xml/item/equip_decompose`、
+`equip_dec_grade`、`decompose_book`；`include/pkq/world.hpp` / `src/world.cpp`
+新增五命令常量、`PendingDecompose`、`OnItemDecompose/ByMoney/Again/ByMoneyCost/AgainCost`
+与奖励规划/校验/替换/编码 helper；`src/main.cpp --self-test` 5 条映射断言；
+`tools/vertical_slice.py` 7 条断言（总 **350 ×2**）；`tools/persistence_check.py`
+phase 59 四条（总 **229**，`SCHEMA_VERSION=48` 不变）；文档 `M29_DECOMPOSE.md` /
+`M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+schema 仍 v48；设备服 12381 未触碰（pid 88274，db md5
+`b8987fbb482fe3db16c6db3c5a2f4202`，role1 终端态不变）；`build/libgame_fix28.so`
+md5 未变 `91bfbc53519fe128f5caaf21659719cc`。下一步：**103 合成炉**（8 条）。
+
+**上一轮（2026-12-20 B4 尾 3 技能冷却/战场命令/Type-105 拆行，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/domain.hpp` `KarosState::plane_skill_cd`；`include/pkq/world.hpp`
 删 `KarosPlaneState::skill_use_time`、加 `kScItemBag`/`kPlaneCopyUidBase`/`IsPlaneSplitItem`
 守卫与 Karos 尾 7 命令常量/声明；`src/world.cpp` 实现 `KarosSkillRows` 读/清理冷却、

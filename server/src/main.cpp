@@ -600,6 +600,16 @@ int SelfTest() {
          "cs_sign_reward reply is 0x50E1");
   expect(pkq::ResponseCommandFor(0x2EBC) == 0x2793,
          "cs_activity_get_payExt_info reply is 0x2793");
+  expect(pkq::ResponseCommandFor(0x2994) == 0x2995,
+         "cs_item_decompose reply is 0x2995");
+  expect(pkq::ResponseCommandFor(0x2997) == 0x2998,
+         "cs_item_decompose_by_money reply is 0x2998");
+  expect(pkq::ResponseCommandFor(0x2999) == 0x299A,
+         "cs_item_decompose_again reply is 0x299A");
+  expect(pkq::ResponseCommandFor(0x299B) == 0x299C,
+         "cs_item_decompose_by_money_cost reply is 0x299C");
+  expect(pkq::ResponseCommandFor(0x299D) == 0x299E,
+         "cs_item_decompose_again_cost reply is 0x299E");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

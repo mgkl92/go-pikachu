@@ -1326,6 +1326,58 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 分解炉 (115): equip_decompose star exp table, equip_dec_grade thresholds
+  // and the special-skill-book decompose table (xml/decompose_book).
+  {
+    const std::string eq_text = ReadFile(decoded_dir + "/xml/item/equip_decompose");
+    struct KindBlock { const char* tag; uint8_t kind; };
+    static constexpr KindBlock kBlocks[] = {
+        {"ger", 1}, {"gerEquip", 2}, {"gerStone", 3}, {"trainerEquip", 4}};
+    for (const KindBlock& block : kBlocks) {
+      const std::string open_tag = std::string("<") + block.tag + ">";
+      const std::string close_tag = std::string("</") + block.tag + ">";
+      const size_t open = eq_text.find(open_tag);
+      if (open == std::string::npos) continue;
+      const size_t close = eq_text.find(close_tag, open + open_tag.size());
+      if (close == std::string::npos) continue;
+      const std::string_view body(eq_text.data() + open + open_tag.size(),
+                                  close - open - open_tag.size());
+      for (const XmlRow& row : ParseXmlRows(body, "rank")) {
+        const uint32_t star = ToU32(row.Get("star"));
+        if (star == 0 || star > 7) continue;
+        const std::string* exp = row.Get("exp");
+        if (exp == nullptr) continue;
+        equip_decompose_exp_[block.kind][star] = std::strtod(exp->c_str(), nullptr);
+      }
+    }
+    const std::string grade_text = ReadFile(decoded_dir + "/xml/item/equip_dec_grade");
+    for (const XmlRow& row : ParseXmlRows(grade_text, "value")) {
+      decompose_grade_thresholds_.push_back(ToU32(row.Get("exp")));
+    }
+    std::sort(decompose_grade_thresholds_.begin(), decompose_grade_thresholds_.end());
+    const std::string book_text = ReadFile(decoded_dir + "/xml/decompose_book");
+    size_t book_pos = 0;
+    while ((book_pos = book_text.find("<ditem", book_pos)) != std::string::npos) {
+      const size_t open_end = book_text.find('>', book_pos);
+      if (open_end == std::string::npos) break;
+      const size_t close = book_text.find("</ditem>", open_end);
+      if (close == std::string::npos) break;
+      const std::string block = book_text.substr(book_pos, close - book_pos);
+      DecomposeBookProto proto;
+      proto.item_id = AttrU32(block.substr(0, open_end - book_pos + 1), "itemid");
+      for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+        proto.reward_type = static_cast<uint8_t>(ToU32(row.Get("rewardtype")));
+        proto.reward_item = ToU32(row.Get("itemtid"));
+        proto.reward_count = ToU32(row.Get("num"));
+        break;
+      }
+      if (proto.item_id != 0 && proto.reward_item != 0 && proto.reward_count != 0) {
+        decompose_book_[proto.item_id] = proto;
+      }
+      book_pos = close + 8;
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -1363,6 +1415,11 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               intelligence_levels_.size(),
               intelligence_levels_.empty() ? 0u : intelligence_levels_.back().level,
               intelligence_item_exp_.size());
+  std::printf("[catalog] decompose: %zu 特性书 rows, %zu grade thresholds, "
+              "exp ger(7)=%.1f gear(7)=%.1f rune(5)=%.1f trainer(5)=%.1f\n",
+              decompose_book_.size(), decompose_grade_thresholds_.size(),
+              EquipDecomposeExp(1, 7), EquipDecomposeExp(2, 7),
+              EquipDecomposeExp(3, 5), EquipDecomposeExp(4, 5));
   std::printf("[catalog] %zu 龙穴 islands (nature 1..20), %zu 龙穴 boxes, %zu 飞机 mines\n",
               dragon_islands_.size(), dragon_boxes_.size(), karos_mines_.size());
   std::printf("[catalog] %zu 飞机 skills, %zu 飞机 templates\n",

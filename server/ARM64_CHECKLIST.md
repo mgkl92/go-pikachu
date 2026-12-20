@@ -646,6 +646,18 @@
   待真机确认商店面板、`PM_UnionShop` 刷新/限购、`PM_LayerHomeLandChooseSeed` 种子列表与
   `TK_ShopMain` 支付页刷新；断言：`vertical_slice` **343 ×2**、`persistence_check`
   **225**（phase 58，`M28_SHOP_FULL.md`）。
+- [ ] **115 分解炉（`ItemManager` 五条命令，schema 仍 v48）**（2026-12-20 协议级 +
+  持久化断言，**arm64 原 UI 待验**）：`cs_item_decompose 0x2994→0x2995`（kind 1
+  精灵/2 装备/3 符文/4 训练师装备/5 特性书，最多 10 件炉内材料）、
+  `cs_item_decompose_again 0x2999→0x299A`（扣 1 还原药剂，缺药返 5）、
+  `cs_item_decompose_by_money 0x2997→0x2998`（扣 30 钻石，不耗药）、
+  `cs_item_decompose_by_money_cost 0x299B→0x299C`（30）、
+  `cs_item_decompose_again_cost 0x299D→0x299E`（1×还原药剂）；解析
+  `xml/item/equip_decompose`、`equip_dec_grade`、`decompose_book`；奖励模板行
+  type3 徽章/type6 打包物品，奥义结晶走 `Role::resolve_coin` + push 0x27D8；
+  待真机从原分解炉面板确认 6×7 材料格、`onMultiBuyClick` 发送、奖励弹窗与
+  `resolveCost` 显示；断言：`vertical_slice` **350 ×2**、`persistence_check`
+  **229**（phase 59，`M29_DECOMPOSE.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

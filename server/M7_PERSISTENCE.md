@@ -299,3 +299,13 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   `coin_buy_times=1`（快照字段 31 一致）、金币/体力、`role_daily` key 14/15/16、
   再领 slot2 成功/slot1 返回 3；另起一份 v37 库（去掉该列、`user_version=37`）
   启动后 `user_version=38`、`coin_buy_times=0`、role 行保留。
+
+- **无 schema 变更（M29 分解炉 115，2026-12-20）**：五条 `ItemManager` 分解命令
+  `0x2994/0x2997/0x2999/0x299B/0x299D` 的 pending 分解状态只保存在进程内
+  `World::pending_decomposes_`（重启即失效，旧 decomposeID 返回 2），输入消耗与
+  徽章/奥义结晶钱包/背包奖励都走 `Role` 原有 `SaveRole`，不发新表/新列，schema 仍
+  v48。`persistence_check.py` phase 59 断言：seed 钻石 5000 + 材料 → `0x2994` 后
+  DB role `(5000, badge, resolve_coin)`、背包 11001=1/20132=800、材料与药剂消耗；
+  `0x2999` 消耗最后药剂并替换奖励（再发返回 5）；`0x2997` 扣 30 钻石（4970）替换
+  奖励且 DB 一致；SIGKILL 重启后钱包/背包/库保持、pending ID 与 by_money 返回 2，
+  `user_version=48`；完整运行 **229** 条断言末行 `ALL CHECKS PASSED`。

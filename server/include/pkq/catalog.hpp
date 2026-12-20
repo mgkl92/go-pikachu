@@ -2,6 +2,7 @@
 #ifndef PKQ_CATALOG_HPP_
 #define PKQ_CATALOG_HPP_
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -284,6 +285,16 @@ struct ItemProto {
   uint8_t star = 0;
   uint8_t sub_star = 0;
   std::string name;
+};
+
+// `xml/decompose_book` row (特性书分解): item_id -> one reward row. The
+// client's PM_LayerHomelandCompose::sendResolve sends kind 5 to
+// cs_item_decompose for these items, and the reward is what this table names.
+struct DecomposeBookProto {
+  uint32_t item_id = 0;
+  uint8_t reward_type = 1;
+  uint32_t reward_item = 0;
+  uint32_t reward_count = 0;
 };
 
 // The six task lists `sc_task_get_info` (0x4E88) carries, in wire order. The
@@ -677,6 +688,27 @@ class Catalog {
     const auto it = items_.find(id);
     return it == items_.end() ? nullptr : &it->second;
   }
+  [[nodiscard]] const DecomposeBookProto* FindDecomposeBook(uint32_t item_id) const {
+    const auto it = decompose_book_.find(item_id);
+    return it == decompose_book_.end() ? nullptr : &it->second;
+  }
+  // `xml/item/equip_decompose`: kind 1 ger / 2 精灵装备 / 3 符文 / 4 训练师装备,
+  // star 1..7 -> exp. Missing cells are 0.
+  [[nodiscard]] double EquipDecomposeExp(uint8_t kind, uint8_t star) const {
+    if (kind < 1 || kind > 4 || star > 7) return 0.0;
+    return equip_decompose_exp_[kind][star];
+  }
+  // `xml/item/equip_dec_grade`: thresholds 0/10/100/1000/5000 -> grade 0..4.
+  [[nodiscard]] uint8_t DecomposeGrade(uint32_t value) const {
+    uint8_t grade = 0;
+    for (uint32_t threshold : decompose_grade_thresholds_) {
+      if (value >= threshold) grade = static_cast<uint8_t>(grade + 1);
+    }
+    return grade == 0 ? 0 : static_cast<uint8_t>(grade - 1);
+  }
+  [[nodiscard]] const std::vector<uint32_t>& decompose_grade_thresholds() const {
+    return decompose_grade_thresholds_;
+  }
   [[nodiscard]] const std::vector<uint32_t>& ItemsOfType(uint16_t type) const {
     static const std::vector<uint32_t> kEmpty;
     const auto it = items_by_type_.find(type);
@@ -956,6 +988,9 @@ class Catalog {
   std::unordered_map<uint32_t, ShopBoxProto> shop_boxes_;
   std::unordered_map<uint32_t, ItemProto> items_;
   std::unordered_map<uint16_t, std::vector<uint32_t>> items_by_type_;
+  std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
+  std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
+  std::vector<uint32_t> decompose_grade_thresholds_;
   std::unordered_map<uint8_t, DailySignProto> daily_signs_;
   std::vector<RewardEntry> daily_sign_seven_;
   std::unordered_map<uint8_t, DailySignMonthProto> daily_sign_months_;

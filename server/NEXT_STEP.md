@@ -11889,3 +11889,61 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 
 下一步：`/tmp/pkq_inventory.md` §2 P0：**115 分解炉**（5 条）→ **103 合成炉**（8 条）→
 **404 膜拜钻石兽** → **110 联系GM** → **804/716/713 home 剩余 7** → **114 成就**。
+
+
+---
+
+## 2026-12-20 115 分解炉（ItemManager 五条命令，schema 仍 v48）
+
+**结论**：`ItemManager` 五条 STUB 全改为真实 handler，`vertical_slice` **350 ×2**、
+`persistence_check` **229**（phase 59）全绿，schema 不变；115 原 UI 待 arm64 验收。
+
+### 1. 反编译与协议
+
+- `protocol.md` / `protocol.yaml`：`0x2994 cs {u16 n, n×(u8 kind, u64 uid)} ->
+  0x2995 sc {u8 status, u64 decomposeID, u16 n, n×rewardRow}`；
+  `0x2997` 空 -> `0x2998 {u8, u16 n, rows}`；`0x2999 {u64 decomposeID} ->
+  0x299A {u8, u64 newID, u16 n, rows}`；`0x299B -> 0x299C {u8, u32}`；
+  `0x299D -> 0x299E {u8, u16 1, rewardRow(type6, 20036|1)}`。
+- `PM_LayerHomelandCompose::sendResolve` 写 `0x2994`；`onMultiBuyClick` 依
+  `+0x244` 分流。`ItemManager+0xc0`=decomposeID、`+0xc8`=resolveCost、
+  `+0x410`=选中列表、`+0x420`=奖励列表、`+0xcc`=6×7 格、`+0x1d0` 槽对象；
+  `TK_LayerRewardMore::onResolveAgainClicked` 读 `+0x420/+0x270` 发 `0x2999`。
+  `sc_item_decompose` 清 `+0x410`，u8 flag 后 u64 ID 再 u16 奖励行；
+  `ItemManager::sc_item_bag` 调 `updateResolveCoin(getResolveCoin(), true)`，
+  奥义结晶是 UID 1 / item 20037 的伪背包项。
+  `PM_LayerResolveMain::onResetWnd` 用钻石（`getGold+getGoldBoune`）与
+  `getResolveCost` 比较，因此 `0x2997` 扣 **钻石**（取 30，对应还原药剂商店价 30 钻）。
+
+### 2. 实现
+
+- `include/pkq/catalog.hpp` / `src/catalog.cpp`：`EquipDecomposeExp(kind,star)`、
+  `DecomposeGrade`、`FindDecomposeBook`；解析 `xml/item/equip_decompose`
+  （ger/gerEquip/gerStone/trainerEquip）、`xml/item/equip_dec_grade`（0/10/100/1000/5000）、
+  `xml/decompose_book`（158 行，`11001..13076` → `20132 修行积分 ×800|15000`）。
+- `include/pkq/world.hpp` / `src/world.cpp`：新增 5 命令常量与 `PendingDecompose`
+  （进程内 map，重启失效）；`OnItemDecompose` 校验种类/上限 10/精灵不重复/背包数量/
+  特性书表项，再原子消耗、生成并应用奖励、`SaveRole`、推送移除精灵/背包刷新/
+  `PushCurrency`/`PushWalletCurrency(0x27D8)`；`OnItemDecomposeAgain` 消耗 1 还原药剂
+  替换奖励并递增 ID（缺药 5）；`OnItemDecomposeByMoney` 扣 30 钻石替换奖励保留原 ID；
+  两个 `*_cost` 回固定行；`CanReplaceDecomposeRewards`/`RemoveDecomposeRewards` 防
+  花掉奖励后重 roll 套利；`RewardRow` type3 徽章 / type6 `(item|count)`。
+- `src/main.cpp --self-test` 增 5 条相邻映射断言（默认 +1 规则已覆盖）。
+- 无 schema 变更（仍 v48）：pending 不落库是本命令的有意设计，奖励/消耗已由现有
+  `SaveRole` 原子落库。
+
+### 3. 断言与测试
+
+- `tools/vertical_slice.py` 新增 7 条：成本回复、三类非法请求不改角色、四类输入
+  分解与 0x27D8 推送/精灵删除/入包、0x2999 耗药替换+旧 ID 拒绝、0x2997 扣 30 钻石
+  且不耗药、kind5 特性书 `11001→20132×800` 钱包不变；总计 **350 PASS ×2**。
+- `tools/persistence_check.py`：`SCHEMA_VERSION=48` 不变；phase 59（4 条）验证
+  全链路落库、SIGKILL 重启后背包/钱包/库保持、旧 pending ID/by_money 返回 2；
+  完整运行 **229 PASS**。
+- `cmake --build build -j8`、`--self-test`、`ctest`（1/1）全绿。
+
+### 4. 待办
+
+- B7 规则：115 分解炉原 UI（arm64）验收待补；设备服 12381 与
+  `build/libgame_fix28.so` 未触碰。下一步按 P0 顺序：**103 合成炉**（8 条）→
+  **404 膜拜钻石兽** → **110 联系GM** → **804/716/713 home 剩余 7** → **114 成就**。

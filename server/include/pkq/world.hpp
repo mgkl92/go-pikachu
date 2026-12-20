@@ -2069,6 +2069,73 @@ inline constexpr uint16_t kScGerDel = 0x28BE;
 inline constexpr uint16_t kScGerNewList = 0x28EA;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
 inline constexpr uint16_t kCmdItemUse = 0x2979;
+// 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
+//   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
+//          -> 0x2995 {u8 status, status==1: u64 decomposeID, u16 n, rewards}
+//   0x2997 cs_item_decompose_by_money (empty)
+//          -> 0x2998 {u8 status, status==1: u16 n, rewards}
+//   0x2999 cs_item_decompose_again {u64 decomposeID}
+//          -> 0x299A {u8 status, status==1: u64 newID, u16 n, rewards}
+//   0x299B cs_item_decompose_by_money_cost (empty) -> 0x299C {u8 status, u32 cost}
+//   0x299D cs_item_decompose_again_cost (empty)
+//          -> 0x299E {u8 status, status==1: u16 n, rewards}
+// Rewards are reward-template rows: type 3 = 徽章 (u32 amount), type 6 = item
+// packed as id<<16 | count. 奥义结晶 is the Role::resolve_coin wallet (shown by
+// the client as synthetic bag item 20037): the popup row is item 20037 and its
+// real balance moves by push 0x27D8.
+inline constexpr uint16_t kCmdItemDecompose = 0x2994;
+inline constexpr uint16_t kCmdItemDecomposeByMoney = 0x2997;
+inline constexpr uint16_t kCmdItemDecomposeAgain = 0x2999;
+inline constexpr uint16_t kCmdItemDecomposeByMoneyCost = 0x299B;
+inline constexpr uint16_t kCmdItemDecomposeAgainCost = 0x299D;
+inline constexpr uint16_t kScItemDecompose = 0x2995;
+inline constexpr uint16_t kScItemDecomposeByMoney = 0x2998;
+inline constexpr uint16_t kScItemDecomposeAgain = 0x299A;
+inline constexpr uint16_t kScItemDecomposeByMoneyCost = 0x299C;
+inline constexpr uint16_t kScItemDecomposeAgainCost = 0x299E;
+inline constexpr uint8_t kDecomposeOk = 1;
+inline constexpr uint8_t kDecomposeFail = 2;
+inline constexpr uint8_t kDecomposeNoPotion = 5;  // 20036 还原药剂 missing
+inline constexpr uint8_t kDecomposeMaxFurnaceItems = 10;  // function_rule 115
+inline constexpr uint16_t kDecomposeMaxEntries = 1000;    // cs_item_decompose cap
+inline constexpr uint32_t kDecomposePotionItemId = 20036;
+inline constexpr uint32_t kDecomposeResolveItemId = 20037;
+inline constexpr uint32_t kDecomposeMagicFruitItemId = 20035;
+inline constexpr uint32_t kDecomposeMoonStoneItemId = 32106;
+inline constexpr uint32_t kDecomposeSourceStoneItemId = 34100;
+inline constexpr uint32_t kDecomposeOreBaseItemId = 20101;    // 20101..20104
+inline constexpr uint32_t kDecomposeRuneEnergyBaseItemId = 21176;  // 21176..21179
+// cs_item_decompose_by_money_cost returns the diamond price of using 0x2997
+// instead of a 还原药剂; the main panel compares it with 钻石 (TK_RoleData::
+// getGold at +0x88 + getGoldBoune), so the wallet spent is Role::diamond.
+inline constexpr uint32_t kDecomposeResolveDiamondCost = 30;
+
+// 分解炉 pending roll per role. Rerolling (0x2999 with decomposeID or 0x2997
+// by money) replaces the previous reward set, so the original inputs' value
+// summary plus the last paid reward rows are kept here. Process-local by
+// design: a restart invalidates pending decomposeIDs, while all item/spirit/
+// wallet changes are already persisted by SaveRole.
+struct PendingDecompose {
+  uint64_t id = 0;
+  uint64_t nonce = 0;
+  uint32_t input_count = 0;
+  double total_exp = 0.0;
+  double ger_exp = 0.0;
+  uint32_t ger_count = 0;
+  double exclusive_exp = 0.0;
+  uint32_t exclusive_count = 0;
+  std::array<double, 4> gear_tier_exp{};
+  std::array<uint32_t, 4> gear_tier_count{};
+  std::array<double, 4> rune_tier_exp{};
+  std::array<uint32_t, 4> rune_tier_count{};
+  std::array<double, 4> trainer_tier_exp{};
+  std::array<uint32_t, 4> trainer_tier_count{};
+  uint8_t grade = 0;
+  std::unordered_map<uint32_t, uint32_t> fixed_book_items;
+  std::unordered_map<uint32_t, uint32_t> last_items;
+  uint32_t last_badge = 0;
+  uint32_t last_resolve = 0;
+};
 inline constexpr uint16_t kHeartbeat = 0xF001;       // server-local extension
 inline constexpr uint16_t kCmdBattleReplay = 0xF003;  // test-only: rerun with a seed
 inline constexpr uint16_t kCmdNanmOpen = 0x3071;      // world boss panel open
@@ -2611,6 +2678,11 @@ class World {
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemDecompose(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemDecomposeByMoney(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemDecomposeAgain(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemDecomposeByMoneyCost(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemDecomposeAgainCost(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHeartbeat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnNanmOpen(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2778,6 +2850,8 @@ class World {
   // 龙穴聊天 (0x3a2b/0x3a2c), same PM_Carlos_Talk row shape and in-memory ring.
   std::deque<KarosChatLine> dragon_chat_;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
+  std::unordered_map<int64_t, PendingDecompose> pending_decomposes_;
+  uint64_t next_decompose_serial_ = 0;
   // World-boss leaderboard. The name is captured when the role fights because
   // an idle role is no longer in roles_, and 0x307D has to name every row.
   struct NanmRankEntry {
