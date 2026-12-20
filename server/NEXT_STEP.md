@@ -12003,3 +12003,46 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 - B7：103 合成炉 arm64 原 UI 验收待补；设备服 12381 与 `build/libgame_fix28.so`
   未触碰。下一步按 P0：**404 膜拜钻石兽**（0x343e/0x3443）→ **110 联系GM**
   （0x2796/0x2794）→ **804/716/713 home 剩余 7** → **114 成就**。
+
+## 2026-12-20 ★ 404 膜拜钻石兽（TK_LayerUnionOrz / TK_UnionManager，schema v49）
+
+### 结论
+
+- 新增/补全 4 条成对命令：`cs_family_worship 0x343A→0x343B`（请求 `u8 type`；应答
+  `u8 reqType, u8 result`，成功追加 `u32 taskId`）、`cs_family_worship_fight
+  0x343C→0x343D`（成功 `u8 status, u16 0, WriteStructDatas, u32 reward`，拒绝 3/4
+  单字节）、`cs_family_worship_info 0x343E→0x343F`、`cs_family_worship_limit
+  0x3443→0x3444`；`ResponseCommandFor` 加 4 条、`--self-test` 4 条映射断言。
+- 推送 `0x3440 sc_family_worship_self`（个人次数）、`0x3441
+  sc_family_worship_refresh_fight_reward`（战斗奖励）、`0x3442
+  sc_family_worship_family`（公会次数+奖池）与 `0x4E8C` 任务变化。
+
+### 实现
+
+- `include/pkq/domain.hpp` / `src/repository.cpp`：`Role` 加
+  `worship_task_id/worship_seq/worship_task_fought/worship_fight_reward`，`Guild` 加
+  `worship_day/worship_times/worship_reward`；`kSchemaVersion=49`，v48→v49 条件
+  `ALTER TABLE` 加 7 列，role/guild 的 SELECT 与 `SaveRole`/`SaveGuild` 全量读写。
+- `include/pkq/world.hpp` / `src/world.cpp`：膜拜上限个人 3 / 公会 10 / 奖池每次 +5 /
+  刷新 1000 金币；`type1` 按 `xml/task` type 6 顺序挑选当日未领且满足条件的任务，
+  `type2` 用同一选择器刷新；`EvaluateTask` 支持条件 125（`role_daily` key 26）与
+  800/801/802/803（801 精灵、802 0 阶 Type 50..55 装备进度与领取消耗）；`OnTaskGetInfo`
+  type-6 只列当前激活任务；`0x4E89` 领取 64001 时按 `worship_fight_reward` 发钻石并扣
+  公会奖池；`OnFamilyWorshipFight` 对 7020 钻石兽跑 `ResolveBattle`，`reward =
+  min(池, max(1, 伤害/100))`，战斗只记奖励不发放。
+- `tools/vertical_slice.py` 新增 10 条（fresh role `account+"w404"`：无公会拒绝、建会、
+  limit/info、无金币刷新拒绝、首次膜拜 61001、3 次上限、刷新 61004..61008、801 收集
+  62001..62004、802 收集 63001..63004、64001 挑战/领奖扣池/末次刷新），总计
+  **378 PASS ×2**。
+- `tools/persistence_check.py`：`SCHEMA_VERSION=49`；phase 61 三条断言（首次膜拜、
+  64001 奖励/领取扣池、跨天重置）跨 SIGKILL；v36/v37/v38 fixture 均 DROP 7 列再升
+  v49；总计 **235 PASS**。`protocol.yaml` 补 `cs_family_worship` / `cs_family_worship_fight`。
+- 规格：`M31_WORSHIP.md`；文档同步 `M7_PERSISTENCE.md` / `HANDOFF_NEXT.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md`。
+
+### 待办
+
+- B7：404 原 UI 验收待补（`TK_NodeUnionOrz`/`TK_LayerUnionOrz`、`gui_union_orz.ccbi`；
+  `xml/functions` 404 `level=1`，此前“公会 30 级门槛”是误记）；设备服 12381 与
+  `build/libgame_fix28.so` 未触碰。下一步按 P0：**110 联系GM**（`0x2796/0x2794`）→
+  **804/716/713 home 剩余 7** → **114 成就**。

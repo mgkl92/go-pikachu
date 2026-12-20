@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 48;
+constexpr int kSchemaVersion = 49;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -973,6 +973,63 @@ bool Repository::Migrate() {
     version = 48;
     if (!SetUserVersion(version)) return false;
   }
+  // v48 -> v49: 膜拜钻石兽 (404). The role row carries the one active type-6
+  // worship task, its deterministic assignment sequence, the challenge-done
+  // byte and the promised diamond reward until claim. The guild row carries the
+  // daily worship counters and shared diamond pool; existing rows start at 0.
+  // Columns are added conditionally for the same migration fixtures as v48.
+  if (version < 49) {
+    const std::pair<const char*, const char*> kRoleColumns[] = {
+        {"worship_task_id",
+         "ALTER TABLE role ADD COLUMN worship_task_id INTEGER NOT NULL DEFAULT 0"},
+        {"worship_seq",
+         "ALTER TABLE role ADD COLUMN worship_seq INTEGER NOT NULL DEFAULT 0"},
+        {"worship_task_fought",
+         "ALTER TABLE role ADD COLUMN worship_task_fought INTEGER NOT NULL DEFAULT 0"},
+        {"worship_fight_reward",
+         "ALTER TABLE role ADD COLUMN worship_fight_reward INTEGER NOT NULL DEFAULT 0"},
+    };
+    for (const auto& [name, sql] : kRoleColumns) {
+      bool present = false;
+      {
+        Statement stmt(db_, "PRAGMA table_info(role)");
+        while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+          const unsigned char* col = sqlite3_column_text(stmt.stmt, 1);
+          if (col != nullptr && std::string_view(reinterpret_cast<const char*>(col)) ==
+                                   name) {
+            present = true;
+            break;
+          }
+        }
+      }
+      if (!present && !Exec(sql)) return false;
+    }
+    const std::pair<const char*, const char*> kGuildColumns[] = {
+        {"worship_day",
+         "ALTER TABLE guild ADD COLUMN worship_day INTEGER NOT NULL DEFAULT 0"},
+        {"worship_times",
+         "ALTER TABLE guild ADD COLUMN worship_times INTEGER NOT NULL DEFAULT 0"},
+        {"worship_reward",
+         "ALTER TABLE guild ADD COLUMN worship_reward INTEGER NOT NULL DEFAULT 0"},
+    };
+    for (const auto& [name, sql] : kGuildColumns) {
+      bool present = false;
+      {
+        Statement stmt(db_, "PRAGMA table_info(guild)");
+        while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+          const unsigned char* col = sqlite3_column_text(stmt.stmt, 1);
+          if (col != nullptr && std::string_view(reinterpret_cast<const char*>(col)) ==
+                                   name) {
+            present = true;
+            break;
+          }
+        }
+      }
+      if (!present && !Exec(sql)) return false;
+    }
+    version = 49;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1033,7 +1090,8 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
       "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
       "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
       "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank,coin_buy_times,"
-      "ticket,union_coin,resolve_coin,honor,fly_stone,practiceland_point "
+      "ticket,union_coin,resolve_coin,honor,fly_stone,practiceland_point,"
+      "worship_task_id,worship_seq,worship_task_fought,worship_fight_reward "
       "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1",
       account_id);
 }
@@ -1043,7 +1101,8 @@ std::optional<Role> Repository::LoadRoleById(int64_t role_id) {
       "SELECT id,account_id,name,level,exp,gold,diamond,energy,highest_stage,"
       "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
       "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank,coin_buy_times,"
-      "ticket,union_coin,resolve_coin,honor,fly_stone,practiceland_point "
+      "ticket,union_coin,resolve_coin,honor,fly_stone,practiceland_point,"
+      "worship_task_id,worship_seq,worship_task_fought,worship_fight_reward "
       "FROM role WHERE id=?1 LIMIT 1",
       role_id);
 }
@@ -1082,6 +1141,11 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   role.honor = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 24));
   role.fly_stone = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 25));
   role.practiceland_point = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 26));
+  role.worship_task_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 27));
+  role.worship_seq = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 28));
+  role.worship_task_fought =
+      static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 29));
+  role.worship_fight_reward = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 30));
 
   LoadGers(&role);
   LoadItems(&role);
@@ -1399,7 +1463,9 @@ bool Repository::SaveRole(Role& role) {
                  "guide_state=?9,pvp_rank=?10,pvp_best_rank=?11,pvp_day=?12,pvp_used=?13,"
                  "badge=?14,pvp_point=?15,nanm_buff_percent=?16,role_rank=?17,"
                  "coin_buy_times=?18,ticket=?19,union_coin=?20,resolve_coin=?21,"
-                 "honor=?22,fly_stone=?23,practiceland_point=?24 WHERE id=?25");
+                 "honor=?22,fly_stone=?23,practiceland_point=?24,worship_task_id=?25,"
+                 "worship_seq=?26,worship_task_fought=?27,worship_fight_reward=?28 "
+                 "WHERE id=?29");
   stmt.BindInt(1, role.level);
   stmt.BindInt64(2, role.exp);
   stmt.BindInt64(3, role.gold);
@@ -1424,7 +1490,11 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt64(22, role.honor);
   stmt.BindInt64(23, role.fly_stone);
   stmt.BindInt64(24, role.practiceland_point);
-  stmt.BindInt64(25, role.id);
+  stmt.BindInt64(25, role.worship_task_id);
+  stmt.BindInt64(26, role.worship_seq);
+  stmt.BindInt(27, role.worship_task_fought);
+  stmt.BindInt64(28, role.worship_fight_reward);
+  stmt.BindInt64(29, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
@@ -2084,7 +2154,8 @@ std::vector<Guild> Repository::LoadGuilds() {
   std::vector<Guild> guilds;
   Statement stmt(db_,
                  "SELECT id,name,level,owner_role_id,owner_name,create_role_id,"
-                 "create_role_name,notice,slogan,active_points,score,create_time "
+                 "create_role_name,notice,slogan,active_points,score,create_time,"
+                 "worship_day,worship_times,worship_reward "
                  "FROM guild ORDER BY id");
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     Guild guild;
@@ -2105,6 +2176,9 @@ std::vector<Guild> Repository::LoadGuilds() {
     guild.active_points = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 9));
     guild.score = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 10));
     guild.create_time = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 11));
+    guild.worship_day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 12));
+    guild.worship_times = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 13));
+    guild.worship_reward = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 14));
     guilds.push_back(std::move(guild));
   }
   // One pass over the members keeps the row order stable (
@@ -2248,26 +2322,57 @@ bool Repository::PurgeFriendEnergyBefore(int64_t day) {
 }
 
 bool Repository::SaveGuild(Guild& guild) {
+  if (guild.id == 0) {
+    Statement stmt(db_,
+                   "INSERT INTO guild(name,level,owner_role_id,owner_name,create_role_id,"
+                   "create_role_name,notice,slogan,active_points,score,create_time,"
+                   "worship_day,worship_times,worship_reward) "
+                   "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
+    stmt.BindText(1, guild.name);
+    stmt.BindInt(2, guild.level);
+    stmt.BindInt64(3, guild.owner_role_id);
+    stmt.BindText(4, guild.owner_name);
+    stmt.BindInt64(5, guild.create_role_id);
+    stmt.BindText(6, guild.create_name);
+    stmt.BindText(7, guild.notice);
+    stmt.BindText(8, guild.slogan);
+    stmt.BindInt64(9, guild.active_points);
+    stmt.BindInt64(10, guild.score);
+    stmt.BindInt64(11, guild.create_time);
+    stmt.BindInt64(12, guild.worship_day);
+    stmt.BindInt64(13, guild.worship_times);
+    stmt.BindInt64(14, guild.worship_reward);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save guild failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+    guild.id = sqlite3_last_insert_rowid(db_);
+    return true;
+  }
   Statement stmt(db_,
-                 "INSERT INTO guild(name,level,owner_role_id,owner_name,create_role_id,"
-                 "create_role_name,notice,slogan,active_points,score,create_time) "
-                 "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)");
-  stmt.BindText(1, guild.name);
-  stmt.BindInt(2, guild.level);
-  stmt.BindInt64(3, guild.owner_role_id);
-  stmt.BindText(4, guild.owner_name);
-  stmt.BindInt64(5, guild.create_role_id);
-  stmt.BindText(6, guild.create_name);
-  stmt.BindText(7, guild.notice);
-  stmt.BindText(8, guild.slogan);
-  stmt.BindInt64(9, guild.active_points);
-  stmt.BindInt64(10, guild.score);
-  stmt.BindInt64(11, guild.create_time);
+                 "UPDATE guild SET name=?2,level=?3,owner_role_id=?4,owner_name=?5,"
+                 "create_role_id=?6,create_role_name=?7,notice=?8,slogan=?9,"
+                 "active_points=?10,score=?11,create_time=?12,worship_day=?13,"
+                 "worship_times=?14,worship_reward=?15 WHERE id=?1");
+  stmt.BindInt64(1, guild.id);
+  stmt.BindText(2, guild.name);
+  stmt.BindInt(3, guild.level);
+  stmt.BindInt64(4, guild.owner_role_id);
+  stmt.BindText(5, guild.owner_name);
+  stmt.BindInt64(6, guild.create_role_id);
+  stmt.BindText(7, guild.create_name);
+  stmt.BindText(8, guild.notice);
+  stmt.BindText(9, guild.slogan);
+  stmt.BindInt64(10, guild.active_points);
+  stmt.BindInt64(11, guild.score);
+  stmt.BindInt64(12, guild.create_time);
+  stmt.BindInt64(13, guild.worship_day);
+  stmt.BindInt64(14, guild.worship_times);
+  stmt.BindInt64(15, guild.worship_reward);
   if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
     std::fprintf(stderr, "[db] save guild failed: %s\n", sqlite3_errmsg(db_));
     return false;
   }
-  guild.id = sqlite3_last_insert_rowid(db_);
   return true;
 }
 

@@ -798,11 +798,6 @@ void WriteStructDatas(SerBuffer* out, const BattleActor& player, const BattleAct
 // is met. Every row in this build carries exactly one `<condition>`, so there is
 // no need to fold a list; unknown condition types stay at 0 progress instead of
 // counting as met (that would let the 领取 button pay out for anything).
-struct TaskState {
-  uint8_t status = kTaskInProgress;
-  uint32_t value = 0;
-};
-
 // Total units of one `xml/item` id in the bag. Role keeps at most one stack per
 // id (AddItem/ConsumeItem fold on item_id), but summing is cheap and immune to a
 // future split.
@@ -891,14 +886,145 @@ void WriteCollectUnit(SerBuffer* out, const PokedexBox& box) {
   out->WriteU8(box.tag);      // tag
 }
 
+// --- 膜拜钻石兽 (404) collection helpers --------------------------------------
+// Condition 801 asks for `value` spirits of `target` star; condition 802 asks
+// for `value` pieces of 0-rank spirit equipment (types 50..55) of that star.
+// "0 阶" is ItemProto::sub_star, the refinement rank on xml/item/item.
+constexpr uint32_t kWorshipEquipTypeFirst = 50;
+constexpr uint32_t kWorshipEquipTypeLast = 55;
+
+uint32_t CountWorCollectGers(const Role& role, const Catalog& catalog, uint8_t star) {
+  uint32_t count = 0;
+  for (const Ger& ger : role.gers) {
+    if (ger.type_id > 0xFFFF) continue;
+    const GerProto* proto = catalog.FindGer(static_cast<uint16_t>(ger.type_id));
+    if (proto != nullptr && proto->star == star) ++count;
+  }
+  return count;
+}
+
+uint32_t CountWorCollectEquips(const Role& role, const Catalog& catalog, uint8_t star) {
+  uint32_t count = 0;
+  for (const ItemStack& stack : role.items) {
+    const ItemProto* proto = catalog.FindItem(stack.item_id);
+    if (proto == nullptr || proto->star != star || proto->sub_star != 0) continue;
+    if (proto->type < kWorshipEquipTypeFirst || proto->type > kWorshipEquipTypeLast) {
+      continue;
+    }
+    count += stack.count;
+  }
+  return count;
+}
+
+// Removes `count` matching spirits; returns their uids for 0x28be. The caller
+// has already checked the count, so a shortfall is only possible if the catalog
+// changed between the two passes.
+bool ConsumeWorCollectGers(Role& role, const Catalog& catalog, uint8_t star,
+                           uint32_t count, std::vector<uint64_t>* removed) {
+  for (size_t i = 0; i < role.gers.size() && count > 0;) {
+    Ger& ger = role.gers[i];
+    const GerProto* proto = ger.type_id <= 0xFFFF
+                                ? catalog.FindGer(static_cast<uint16_t>(ger.type_id))
+                                : nullptr;
+    if (proto == nullptr || proto->star != star) {
+      ++i;
+      continue;
+    }
+    removed->push_back(static_cast<uint64_t>(ger.id));
+    role.gers.erase(role.gers.begin() + static_cast<std::ptrdiff_t>(i));
+    --count;
+  }
+  return count == 0;
+}
+
+bool ConsumeWorCollectEquips(Role& role, const Catalog& catalog, uint8_t star,
+                             uint32_t count, std::vector<uint32_t>* changed) {
+  for (size_t i = 0; i < role.items.size() && count > 0;) {
+    ItemStack& stack = role.items[i];
+    const ItemProto* proto = catalog.FindItem(stack.item_id);
+    const bool match =
+        proto != nullptr && proto->star == star && proto->sub_star == 0 &&
+        proto->type >= kWorshipEquipTypeFirst && proto->type <= kWorshipEquipTypeLast;
+    if (!match) {
+      ++i;
+      continue;
+    }
+    const uint32_t take = std::min(count, stack.count);
+    stack.count -= take;
+    count -= take;
+    changed->push_back(stack.item_id);
+    if (stack.count == 0) {
+      role.items.erase(role.items.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+  return count == 0;
+}
+
+uint32_t PickWorTask(const Role& role, const Catalog& catalog, uint32_t today,
+                     uint32_t* next_seq) {
+  const std::vector<uint32_t>& ids = catalog.TaskIdsOfType(kTaskTypeWor);
+  if (ids.empty()) return 0;
+  const size_t start = static_cast<size_t>(role.worship_seq) % ids.size();
+  for (size_t offset = 0; offset < ids.size(); ++offset) {
+    const uint32_t id = ids[(start + offset) % ids.size()];
+    const TaskProto* task = catalog.FindTask(id);
+    if (task == nullptr || task->conditions.empty()) continue;
+    const auto claimed = role.task_claims.find(id);
+    if (claimed != role.task_claims.end() && claimed->second.status != 0 &&
+        claimed->second.day == today) {
+      continue;
+    }
+    const TaskConditionProto& condition = task->conditions.front();
+    bool eligible = false;
+    switch (condition.type) {
+      case kTaskConditionWorGift:
+        eligible = true;
+        break;
+      case kTaskConditionWorCollectGer:
+        eligible = CountWorCollectGers(role, catalog,
+                                       static_cast<uint8_t>(condition.target)) >=
+                   condition.value;
+        break;
+      case kTaskConditionWorCollectEquip:
+        eligible = CountWorCollectEquips(role, catalog,
+                                         static_cast<uint8_t>(condition.target)) >=
+                   condition.value;
+        break;
+      case kTaskConditionWorFight:
+        eligible = true;
+        break;
+      default:
+        break;
+    }
+    if (!eligible) continue;
+    *next_seq = role.worship_seq + static_cast<uint32_t>(offset) + 1;
+    return id;
+  }
+  return 0;
+}
+
+// The guild's worship day rolls over on the first query after midnight; the
+// caller persists the guild when this returns true.
+bool ResetGuildWorshipDay(Guild& guild, uint32_t today) {
+  if (guild.worship_day == today) return false;
+  guild.worship_day = today;
+  guild.worship_times = 0;
+  guild.worship_reward = 0;
+  return true;
+}
+
 TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto& task,
                        uint32_t today) {
   const auto claimed = role.task_claims.find(task.id);
   // A claimed row stays claimed unless it is a daily task of an earlier day
   // (schema v23). Daily rows are the only ones that reset, and their counters are
   // per-day anyway, so re-deriving the status is enough.
+  const bool resets_daily =
+      task.type == kTaskTypeDaily || task.type == kTaskTypeWor;
   if (claimed != role.task_claims.end() && claimed->second.status != 0 &&
-      (task.type != kTaskTypeDaily || claimed->second.day == today)) {
+      (!resets_daily || claimed->second.day == today)) {
     return TaskState{claimed->second.status, claimed->second.value};
   }
   if (task.conditions.empty()) return TaskState{};
@@ -964,6 +1090,48 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       const bool met = claims >= condition.value;
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(claims, condition.value)};
+    }
+    case kTaskConditionWorship: {
+      // 125 = 每日膜拜一次精灵王: today's successful family worships.
+      const uint32_t times = role.DailyCounterValue(today, kDailyWorship);
+      const bool met = times >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(times, condition.value)};
+    }
+    case kTaskConditionWorGift: {
+      // 800 = 膜拜赠礼: only the active type-6 task is claimable; the worship
+      // command assigns one row per successful worship.
+      if (task.type != kTaskTypeWor || role.worship_task_id != task.id) {
+        return TaskState{};
+      }
+      return TaskState{kTaskClaimable, 1};
+    }
+    case kTaskConditionWorCollectGer: {
+      if (task.type != kTaskTypeWor || role.worship_task_id != task.id) {
+        return TaskState{};
+      }
+      const uint32_t have = CountWorCollectGers(
+          role, catalog, static_cast<uint8_t>(condition.target));
+      const bool met = have >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(have, condition.value)};
+    }
+    case kTaskConditionWorCollectEquip: {
+      if (task.type != kTaskTypeWor || role.worship_task_id != task.id) {
+        return TaskState{};
+      }
+      const uint32_t have = CountWorCollectEquips(
+          role, catalog, static_cast<uint8_t>(condition.target));
+      const bool met = have >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(have, condition.value)};
+    }
+    case kTaskConditionWorFight: {
+      if (task.type != kTaskTypeWor || role.worship_task_id != task.id) {
+        return TaskState{};
+      }
+      const bool done = role.worship_task_fought != 0;
+      return TaskState{done ? kTaskClaimable : kTaskInProgress, done ? 1u : 0u};
     }
     case kTaskConditionNanmNoon:
     case kTaskConditionNanmNight: {
@@ -1870,6 +2038,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdFamilyRequestJoin: OnFamilyRequestJoin(session, in, out); break;
     case kCmdFamilyLeave: OnFamilyLeave(session, in, out); break;
     case kCmdFamilyMemberList: OnFamilyMemberList(session, in, out); break;
+    case kCmdFamilyWorship: OnFamilyWorship(session, in, out); break;
+    case kCmdFamilyWorshipFight: OnFamilyWorshipFight(session, in, out); break;
+    case kCmdFamilyWorshipInfo: OnFamilyWorshipInfo(session, in, out); break;
+    case kCmdFamilyWorshipLimit: OnFamilyWorshipLimit(session, in, out); break;
     case kCmdTalkWorld: OnTalkWorld(session, in, out); break;
     case kCmdTalkRecentList: OnTalkRecentList(session, in, out); break;
     case kCmdFriendGetList: OnFriendGetList(session, in, out); break;
@@ -2425,6 +2597,56 @@ void World::PushTaskChange(SessionState* session,
   }
   frame.WriteU16(0);  // removed ids: this server never deletes a daily row
   QueueStatePush(session->id, kScTaskNotifyChange, frame.raw(), pre_push);
+}
+
+void World::PushWorTaskChange(SessionState* session, uint32_t task_id, TaskState state,
+                              bool removed, bool pre_push) {
+  if (session == nullptr || !session->task_info_sent || task_id == 0) return;
+  SerBuffer frame;
+  frame.WriteU8(kTaskTypeWor);
+  if (removed) {
+    frame.WriteU16(0);
+    frame.WriteU16(1);
+    frame.WriteU32(task_id);
+  } else {
+    frame.WriteU16(1);
+    frame.WriteU32(task_id);
+    frame.WriteU8(ProbedStatus(task_id, state.status));
+    frame.WriteU32(state.value);
+    frame.WriteU16(0);
+  }
+  QueueStatePush(session->id, kScTaskNotifyChange, frame.raw(), pre_push);
+}
+
+void World::PushGuildWorship(SessionState* session, Guild* guild, bool personal) {
+  if (guild == nullptr) return;
+  const uint8_t guild_times =
+      static_cast<uint8_t>(std::min<uint32_t>(guild->worship_times, 0xFFu));
+  SerBuffer family;
+  family.WriteU8(guild_times);
+  family.WriteU32(guild->worship_reward);
+  for (const auto& [session_id, peer] : sessions_) {
+    (void)peer;
+    const auto it = guild_of_role_.find(peer.role_id);
+    if (it == guild_of_role_.end() || it->second != guild->id) continue;
+    QueueStatePush(session_id, kScFamilyWorshipFamily, family.raw(), /*pre_push=*/false);
+    const auto role_it = roles_.find(peer.role_id);
+    const uint32_t fight_reward =
+        role_it == roles_.end() ? 0 : role_it->second->worship_fight_reward;
+    SerBuffer reward;
+    reward.WriteU32(fight_reward);
+    QueueStatePush(session_id, kScFamilyWorshipRefreshFightReward, reward.raw(),
+                   /*pre_push=*/false);
+  }
+  if (personal && session != nullptr) {
+    Role* role = RoleOf(session);
+    if (role == nullptr) return;
+    const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+    SerBuffer self;
+    self.WriteU8(static_cast<uint8_t>(
+        std::min<uint32_t>(role->DailyCounterValue(today, kDailyWorship), 0xFFu)));
+    QueueStatePush(session->id, kScFamilyWorshipSelf, self.raw(), /*pre_push=*/false);
+  }
 }
 
 void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
@@ -9151,13 +9373,28 @@ void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // the later lists empty instead of failing loudly.
   Role* role = RoleOf(session);
   const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  size_t wor_rows = 0;
   for (uint8_t type : kTaskTypes) {
     std::vector<const TaskProto*> rows;
-    for (uint32_t task_id : catalog_->TaskIdsOfType(type)) {
-      const TaskProto* task = catalog_->FindTask(task_id);
-      if (task == nullptr || TaskProbeLite(type, task_id)) continue;
-      rows.push_back(task);
+    if (type == kTaskTypeWor) {
+      // 膜拜钻石兽 lists only the one active task (TK_LayerUnionOrz::getTask
+      // reads index 0 and expects either the current row or nothing). The other
+      // 17 xml/task type-6 rows are reachable one per successful worship.
+      if (role != nullptr && role->worship_task_id != 0) {
+        const TaskProto* active = catalog_->FindTask(role->worship_task_id);
+        if (active != nullptr && active->type == kTaskTypeWor &&
+            !TaskProbeLite(type, active->id)) {
+          rows.push_back(active);
+        }
+      }
+    } else {
+      for (uint32_t task_id : catalog_->TaskIdsOfType(type)) {
+        const TaskProto* task = catalog_->FindTask(task_id);
+        if (task == nullptr || TaskProbeLite(type, task_id)) continue;
+        rows.push_back(task);
+      }
     }
+    if (type == kTaskTypeWor) wor_rows = rows.size();
     out->WriteU16(static_cast<uint16_t>(rows.size()));
     for (const TaskProto* task : rows) {
       const TaskState state =
@@ -9168,11 +9405,12 @@ void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
     }
   }
   std::printf("[world] task info role=%lld main=%zu daily=%zu achievement=%zu union=%zu "
-              "wor=%zu positive=%zu\n",
+              "wor=%zu/%zu positive=%zu\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               catalog_->TaskIdsOfType(1).size(), catalog_->TaskIdsOfType(2).size(),
               catalog_->TaskIdsOfType(3).size(), catalog_->TaskIdsOfType(4).size(),
-              catalog_->TaskIdsOfType(6).size(), catalog_->TaskIdsOfType(7).size());
+              wor_rows, catalog_->TaskIdsOfType(6).size(),
+              catalog_->TaskIdsOfType(7).size());
   // From here on the client owns the six lists, so a daily counter change can
   // push 0x4E8C (see PushTaskChange) instead of waiting for the next login.
   if (session != nullptr) session->task_info_sent = true;
@@ -9209,33 +9447,86 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
     return;
   }
   const TaskState state = EvaluateTask(*role, *catalog_, *task, today);
-  if (state.status != kTaskClaimable) {
-    std::printf("[world] task operate role=%lld op=%u task=%u refused status=%u\n",
+  const bool is_wor = task->type == kTaskTypeWor;
+  const bool active_wor = is_wor && role->worship_task_id == task->id;
+  if (state.status != kTaskClaimable || (is_wor && !active_wor)) {
+    std::printf("[world] task operate role=%lld op=%u task=%u refused status=%u%s\n",
                 static_cast<long long>(role->id), static_cast<unsigned>(op), task_id,
-                static_cast<unsigned>(state.status));
+                static_cast<unsigned>(state.status),
+                is_wor && !active_wor ? " inactive-wor" : "");
     out->WriteU8(task->type);
     out->WriteU32(task->id);
     out->WriteU8(state.status);
     out->WriteU16(0);
     return;
   }
+  std::vector<RewardEntry> payout = task->rewards;
+  std::vector<uint64_t> removed_gers;
+  std::vector<uint32_t> changed_items;
+  uint32_t wor_diamond_reward = 0;
+  uint16_t wor_condition = 0;
+  if (is_wor) {
+    wor_condition = task->conditions.empty() ? 0 : task->conditions.front().type;
+    const TaskConditionProto& condition = task->conditions.front();
+    if (wor_condition == kTaskConditionWorCollectGer) {
+      ConsumeWorCollectGers(*role, *catalog_, static_cast<uint8_t>(condition.target),
+                            condition.value, &removed_gers);
+    } else if (wor_condition == kTaskConditionWorCollectEquip) {
+      ConsumeWorCollectEquips(*role, *catalog_, static_cast<uint8_t>(condition.target),
+                              condition.value, &changed_items);
+    } else if (wor_condition == kTaskConditionWorFight) {
+      // Condition 803's xml row has reward value "???" (dropped by the loader),
+      // so the fight's promised diamond reward is synthesized here and shown in
+      // the claim popup just like the fixed xml rows.
+      wor_diamond_reward = role->worship_fight_reward;
+      if (wor_diamond_reward != 0) {
+        RewardEntry reward;
+        reward.type = 1;
+        reward.value = kDiamondItemId;
+        reward.count = wor_diamond_reward;
+        payout.push_back(reward);
+      }
+    }
+  }
   role->RecordTaskClaim(task->id, kTaskClaimed, state.value, today,
-                         /*daily=*/task->type == kTaskTypeDaily);
-  const GrantedRewards granted = GrantRewards(role, task->rewards);
+                         /*daily=*/task->type == kTaskTypeDaily || is_wor);
+  const GrantedRewards granted = GrantRewards(role, payout);
+  Guild* guild = GuildOf(*role);
+  if (is_wor) {
+    role->worship_task_id = 0;
+    role->worship_task_fought = 0;
+    role->worship_fight_reward = 0;
+    if (guild != nullptr && wor_condition == kTaskConditionWorFight &&
+        wor_diamond_reward != 0) {
+      ResetGuildWorshipDay(*guild, today);
+      guild->worship_reward =
+          guild->worship_reward > wor_diamond_reward
+              ? guild->worship_reward - wor_diamond_reward
+              : 0;
+      repository_->SaveGuild(*guild);
+    }
+  }
+  repository_->SaveRole(*role);
   // Same rule as the other payout paths: the bag only refreshes on
   // cs_item_bag, so a claim needs its own 0x2975 frame per new stack.
+  for (uint64_t uid : removed_gers) PushGerRemoved(session, uid);
+  if (!changed_items.empty()) PushItemCounts(session, changed_items);
   PushItems(session, granted.items, granted.new_items);
-  repository_->SaveRole(*role);
-  // A daily claim pays 活跃度 (20038), the only input of the 20 box rows
-  // (condition 2222), so push those rows and let the box sprites follow the new
-  // stack. The claimed row itself travels in the reply.
-  PushTaskChange(session, {}, /*boxes=*/true);
+  if (is_wor) {
+    PushWorTaskChange(session, task->id, TaskState{}, /*removed=*/true);
+    if (guild != nullptr) PushGuildWorship(session, guild, /*personal=*/false);
+  } else if (task->type == kTaskTypeDaily) {
+    // A daily claim pays 活跃度 (20038), the only input of the 20 box rows
+    // (condition 2222), so push those rows and let the box sprites follow the
+    // new stack. The claimed row itself travels in the reply.
+    PushTaskChange(session, {}, /*boxes=*/true);
+  }
 
   out->WriteU8(task->type);
   out->WriteU32(task->id);
   out->WriteU8(kTaskClaimed);
-  out->WriteU16(static_cast<uint16_t>(task->rewards.size()));
-  for (const RewardEntry& entry : task->rewards) WriteRewardValue(out, entry);
+  out->WriteU16(static_cast<uint16_t>(payout.size()));
+  for (const RewardEntry& entry : payout) WriteRewardValue(out, entry);
   if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
       granted.medal != 0) {
     PushCurrency(session);
@@ -9245,11 +9536,12 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // painting of the status this reply carries.
   const bool is_box = task->id >= kTaskBoxFirstId && task->id <= kTaskBoxLastId;
   std::printf("[world] task operate role=%lld op=%u task=%u type=%u claim value=%u "
-              "rewards=%zu coin=%u diamond=%u badge=%u medal=%u items=%zu%s\n",
+              "rewards=%zu coin=%u diamond=%u badge=%u medal=%u items=%zu%s%s\n",
               static_cast<long long>(role->id), static_cast<unsigned>(op), task->id,
-              static_cast<unsigned>(task->type), state.value, task->rewards.size(),
+              static_cast<unsigned>(task->type), state.value, payout.size(),
               granted.coin, granted.gold, granted.badge, granted.medal,
-              granted.items.size(), is_box ? " box=1" : "");
+              granted.items.size(), is_box ? " box=1" : "",
+              is_wor ? " wor=1" : "");
 }
 
 void World::OnMaintaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -12250,6 +12542,251 @@ void World::OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* 
   }
   std::printf("[world] family member list role=%u rows=%zu\n", role_id,
               guild == nullptr ? 0 : guild->members.size());
+}
+
+void World::OnFamilyWorshipInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  if (guild == nullptr) {
+    out->WriteU8(0);
+    out->WriteU8(0);
+    out->WriteU32(0);
+    std::printf("[world] family worship info role=%lld no-guild\n",
+                static_cast<long long>(role == nullptr ? 0 : role->id));
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  if (ResetGuildWorshipDay(*guild, today)) repository_->SaveGuild(*guild);
+  const uint32_t personal =
+      std::min<uint32_t>(role->DailyCounterValue(today, kDailyWorship), 0xFFu);
+  const uint32_t guild_times = std::min<uint32_t>(guild->worship_times, 0xFFu);
+  out->WriteU8(static_cast<uint8_t>(personal));
+  out->WriteU8(static_cast<uint8_t>(guild_times));
+  out->WriteU32(guild->worship_reward);
+  std::printf("[world] family worship info role=%lld guild=%lld personal=%u "
+              "guildTimes=%u pool=%u\n",
+              static_cast<long long>(role->id), static_cast<long long>(guild->id),
+              personal, guild_times, guild->worship_reward);
+}
+
+void World::OnFamilyWorshipLimit(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  const Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  if (guild == nullptr) {
+    out->WriteU8(0);
+    out->WriteU8(0);
+    out->WriteU16(0);
+  } else {
+    out->WriteU8(kWorshipPersonalLimit);
+    out->WriteU8(kWorshipGuildLimit);
+    out->WriteU16(kWorshipRefreshCost);
+  }
+  std::printf("[world] family worship limit role=%lld guild=%lld hasGuild=%d\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id),
+              guild == nullptr ? 0 : 1);
+}
+
+void World::OnFamilyWorship(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_family_worship 0x343a {u8 type}; sc_family_worship 0x343b
+  // {u8 reqType, u8 result} and result 1 carries {u32 taskId}. type 1 spends one
+  // of the personal/guild daily worships, assigns the next eligible type-6 task
+  // and adds kWorshipRewardPerWorship to the guild pool. type 2 costs
+  // kWorshipRefreshCost gold and assigns the next eligible task without
+  // changing either worship counter. Result codes 2..6 mirror the text ids
+  // TK_LayerUnionOrz::sc_family_worship selects (no guild / personal cap / guild
+  // cap / no pool or not enough gold / no refresh row).
+  uint8_t type = 0;
+  if (!in->ReadU8(&type)) type = 0;
+  Role* role = RoleOf(session);
+  Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const auto reply = [&](uint8_t result, uint32_t task_id) {
+    out->WriteU8(type);
+    out->WriteU8(result);
+    if (result == kWorshipResultOk) out->WriteU32(task_id);
+  };
+  if (role == nullptr || guild == nullptr) {
+    reply(kWorshipResultNoGuild, 0);
+    std::printf("[world] family worship role=%lld type=%u no-guild\n",
+                static_cast<long long>(role == nullptr ? 0 : role->id),
+                static_cast<unsigned>(type));
+    return;
+  }
+  if (ResetGuildWorshipDay(*guild, today)) repository_->SaveGuild(*guild);
+  if (type == 1) {
+    const uint32_t personal = role->DailyCounterValue(today, kDailyWorship);
+    if (personal >= kWorshipPersonalLimit) {
+      reply(kWorshipResultPersonalLimit, 0);
+      std::printf("[world] family worship role=%lld type=1 refused personal=%u\n",
+                  static_cast<long long>(role->id), personal);
+      return;
+    }
+    if (guild->worship_times >= kWorshipGuildLimit) {
+      reply(kWorshipResultGuildLimit, 0);
+      std::printf("[world] family worship role=%lld type=1 refused guildTimes=%u\n",
+                  static_cast<long long>(role->id), guild->worship_times);
+      return;
+    }
+    if (role->worship_task_id != 0) {
+      reply(kWorshipResultNoReward, 0);
+      std::printf("[world] family worship role=%lld type=1 active task=%u\n",
+                  static_cast<long long>(role->id), role->worship_task_id);
+      return;
+    }
+    uint32_t next_seq = role->worship_seq;
+    const uint32_t task_id = PickWorTask(*role, *catalog_, today, &next_seq);
+    if (task_id == 0) {
+      reply(kWorshipResultNoReward, 0);
+      std::printf("[world] family worship role=%lld type=1 no eligible task\n",
+                  static_cast<long long>(role->id));
+      return;
+    }
+    role->worship_seq = next_seq;
+    role->worship_task_id = task_id;
+    role->worship_task_fought = 0;
+    role->worship_fight_reward = 0;
+    role->AddDailyCounter(today, kDailyWorship, 1);
+    guild->worship_times += 1;
+    guild->worship_reward += kWorshipRewardPerWorship;
+    repository_->SaveGuild(*guild);
+    repository_->SaveRole(*role);
+    reply(kWorshipResultOk, task_id);
+    PushTaskChange(session, {kTaskConditionWorship}, /*boxes=*/false);
+    PushWorTaskChange(session, task_id, EvaluateTask(*role, *catalog_,
+                        *catalog_->FindTask(task_id), today), /*removed=*/false);
+    PushGuildWorship(session, guild, /*personal=*/true);
+    std::printf("[world] family worship role=%lld type=1 ok task=%u personal=%u "
+                "guildTimes=%u pool=%u\n",
+                static_cast<long long>(role->id), task_id, personal + 1,
+                guild->worship_times, guild->worship_reward);
+    return;
+  }
+  if (type == 2) {
+    if (role->worship_task_id != 0) {
+      reply(kWorshipResultRefreshEmpty, 0);
+      std::printf("[world] family worship role=%lld type=2 active task=%u\n",
+                  static_cast<long long>(role->id), role->worship_task_id);
+      return;
+    }
+    if (role->gold < static_cast<uint32_t>(kWorshipRefreshCost)) {
+      reply(kWorshipResultNoReward, 0);
+      std::printf("[world] family worship role=%lld type=2 gold=%lld cost=%u\n",
+                  static_cast<long long>(role->id),
+                  static_cast<long long>(role->gold),
+                  static_cast<unsigned>(kWorshipRefreshCost));
+      return;
+    }
+    uint32_t next_seq = role->worship_seq;
+    const uint32_t task_id = PickWorTask(*role, *catalog_, today, &next_seq);
+    if (task_id == 0) {
+      reply(kWorshipResultRefreshEmpty, 0);
+      std::printf("[world] family worship role=%lld type=2 no eligible task\n",
+                  static_cast<long long>(role->id));
+      return;
+    }
+    role->gold -= kWorshipRefreshCost;
+    role->worship_seq = next_seq;
+    role->worship_task_id = task_id;
+    role->worship_task_fought = 0;
+    role->worship_fight_reward = 0;
+    repository_->SaveRole(*role);
+    reply(kWorshipResultOk, task_id);
+    PushCurrency(session);
+    PushWorTaskChange(session, task_id, EvaluateTask(*role, *catalog_,
+                        *catalog_->FindTask(task_id), today), /*removed=*/false);
+    std::printf("[world] family worship role=%lld type=2 ok task=%u gold=%lld\n",
+                static_cast<long long>(role->id), task_id,
+                static_cast<long long>(role->gold));
+    return;
+  }
+  reply(kWorshipResultNoReward, 0);
+  std::printf("[world] family worship role=%lld unknown type=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(type));
+}
+
+void World::OnFamilyWorshipFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_family_worship_fight 0x343c has no body.
+  Role* role = RoleOf(session);
+  Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  const auto refuse = [&](uint8_t status, const char* why) {
+    out->WriteU8(status);
+    std::printf("[world] family worship fight role=%lld refused status=%u(%s)\n",
+                static_cast<long long>(role == nullptr ? 0 : role->id),
+                static_cast<unsigned>(status), why);
+  };
+  if (role == nullptr || guild == nullptr) {
+    refuse(3, "no-guild");
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  if (ResetGuildWorshipDay(*guild, today)) repository_->SaveGuild(*guild);
+  if (role->worship_task_id == 0) {
+    refuse(3, "no-task");
+    return;
+  }
+  const TaskProto* task = catalog_->FindTask(role->worship_task_id);
+  if (task == nullptr || task->type != kTaskTypeWor || task->conditions.empty() ||
+      task->conditions.front().type != kTaskConditionWorFight) {
+    refuse(3, "not-fight-task");
+    return;
+  }
+  if (role->worship_task_fought != 0) {
+    refuse(4, "already-fought");
+    return;
+  }
+  if (role->gers.empty()) {
+    refuse(4, "no-ger");
+    return;
+  }
+  const Ger& ger = role->gers.front();
+  const GerProto* player_proto = catalog_->FindAnyGer(ger.type_id);
+  const GerProto* boss_proto = catalog_->FindAnyGer(kWorshipBossTypeId);
+  if (player_proto == nullptr || boss_proto == nullptr) {
+    refuse(4, "no-proto");
+    return;
+  }
+  const BattleActor player = MakeActor(*player_proto, ger.level);
+  const BattleActor boss = MakeActor(*boss_proto, 1);
+  const uint64_t seed =
+      (static_cast<uint64_t>(role->id) << 32) ^ (++worship_fights_);
+  const BattleResult result = ResolveBattle(player, boss, seed, 0, 0);
+  uint64_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) damage_dealt += entry.damage;
+  }
+  damage_dealt = std::min<uint64_t>(damage_dealt, boss.max_hp);
+  if (damage_dealt == 0) damage_dealt = 1;
+  uint32_t reward = 0;
+  if (guild->worship_reward != 0) {
+    uint64_t share = damage_dealt / kWorshipDamagePerDiamond;
+    if (share == 0) share = 1;
+    reward = static_cast<uint32_t>(
+        std::min<uint64_t>(share, guild->worship_reward));
+    if (reward == 0) reward = 1;
+  }
+  role->worship_task_fought = 1;
+  role->worship_fight_reward = reward;
+  repository_->SaveRole(*role);
+
+  out->WriteU8(1);
+  out->WriteU16(0);  // ignored by sc_family_worship_fight
+  WriteStructDatas(out, player, boss, result, damage_dealt, boss.max_hp, result.win);
+  out->WriteU32(reward);
+  SerBuffer reward_frame;
+  reward_frame.WriteU32(reward);
+  QueueStatePush(session->id, kScFamilyWorshipRefreshFightReward, reward_frame.raw(),
+                 /*pre_push=*/false);
+  PushWorTaskChange(session, task->id,
+                    EvaluateTask(*role, *catalog_, *task, today), /*removed=*/false);
+  std::printf("[world] family worship fight role=%lld guild=%lld task=%u seed=%llu "
+              "win=%d damage=%llu reward=%u pool=%u\n",
+              static_cast<long long>(role->id), static_cast<long long>(guild->id),
+              task->id, static_cast<unsigned long long>(seed), result.win ? 1 : 0,
+              static_cast<unsigned long long>(damage_dealt), reward,
+              guild->worship_reward);
 }
 
 namespace {

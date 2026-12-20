@@ -12046,6 +12046,24 @@ commands:
 
 
 
+  - name: cs_family_worship
+    owner: TK_LayerUnionOrz
+    cmd: 0x343a
+    request_params: ['unsigned char']
+    response_fields: ['ReadUINT8', 'ReadUINT8', 'ReadUINT32']
+
+
+
+
+  - name: cs_family_worship_fight
+    owner: TK_LayerUnionOrz
+    cmd: 0x343c
+    request_params: []
+    response_fields: ['ReadUINT8', 'ReadUINT16', 'ReadUINT32']
+
+
+
+
   - name: cs_family_worship_info
     owner: TK_UnionManager
     cmd: 0x343e

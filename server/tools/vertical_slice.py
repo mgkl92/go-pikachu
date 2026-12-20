@@ -724,6 +724,17 @@ CMD_FAMILY_CREATE_CONSUME = 0x3409
 CMD_FAMILY_REQUEST_JOIN = 0x33FD
 CMD_FAMILY_LEAVE = 0x340B
 CMD_FAMILY_MEMBER_LIST = 0x3445
+CMD_FAMILY_WORSHIP = 0x343A
+SC_FAMILY_WORSHIP = 0x343B
+CMD_FAMILY_WORSHIP_FIGHT = 0x343C
+SC_FAMILY_WORSHIP_FIGHT = 0x343D
+CMD_FAMILY_WORSHIP_INFO = 0x343E
+SC_FAMILY_WORSHIP_INFO = 0x343F
+SC_FAMILY_WORSHIP_SELF = 0x3440
+SC_FAMILY_WORSHIP_REFRESH_FIGHT_REWARD = 0x3441
+SC_FAMILY_WORSHIP_FAMILY = 0x3442
+CMD_FAMILY_WORSHIP_LIMIT = 0x3443
+SC_FAMILY_WORSHIP_LIMIT = 0x3444
 # 聊天 (PM_TalkDataSource). cs_talk_world 0x3139 (u8 channel, string) -> 0x313a
 # (u8 status); cs_talk_recent_list 0x3140 (u8 channel) -> 0x3141
 # (u8 channel, u16 n, n x PM_TalkMessage). The history frame doubles as the
@@ -1387,6 +1398,12 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # pre-pushed before the 0x2eff shop reply.
                                SC_ROLE_UPDATE_TICKET,
                                0x28EA, 0x3088, 0x4E8C,
+                               # 404 膜拜钻石兽: 0x3440 self count, 0x3441 fight
+                               # reward and 0x3442 guild pool ride behind the
+                               # worship reply or the next request.
+                               SC_FAMILY_WORSHIP_SELF,
+                               SC_FAMILY_WORSHIP_REFRESH_FIGHT_REWARD,
+                               SC_FAMILY_WORSHIP_FAMILY,
                                # 成长主线任务: 0x4014 pushes the next row as
                                # 0x4012 behind the reply, and 0x4012 is also
                                # CMD_MAINTASK_INFO's own reply (call() breaks
@@ -2996,6 +3013,53 @@ def task_operate(client: "Client", op: int, task_id: int) -> dict:
     out["rewards"] = dsign_rewards(r, r.u16())
     out["trailing"] = len(r.data) - r.pos
     return out
+
+
+def family_worship(client: "Client", kind: int) -> dict:
+    """cs_family_worship (0x343A) {u8 kind} -> 0x343B
+    {u8 kind, u8 result [, u32 taskId when result == 1]}."""
+    reply = client.call(CMD_FAMILY_WORSHIP, bytes([kind]))
+    assert reply.cmd == SC_FAMILY_WORSHIP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"type": r.u8(), "result": r.u8(), "task_id": 0}
+    if out["result"] == 1:
+        out["task_id"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def family_worship_fight(client: "Client") -> dict:
+    """cs_family_worship_fight (0x343C, empty) -> 0x343D.
+    status 1/2 continues with {u16, sc_fight_request structDatas, u32 reward};
+    3/4 are a single refusal byte."""
+    reply = client.call(CMD_FAMILY_WORSHIP_FIGHT)
+    assert reply.cmd == SC_FAMILY_WORSHIP_FIGHT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] in (1, 2):
+        out["echo"] = r.u16()
+        out["fight"] = read_fight_block(r)
+        out["reward"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def family_worship_info(client: "Client") -> tuple[int, int, int, bool]:
+    """cs_family_worship_info (0x343E, empty) -> 0x343F."""
+    reply = client.call(CMD_FAMILY_WORSHIP_INFO)
+    assert reply.cmd == SC_FAMILY_WORSHIP_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = (r.u8(), r.u8(), r.u32())
+    return out[0], out[1], out[2], r.pos == len(r.data)
+
+
+def family_worship_limit(client: "Client") -> tuple[int, int, int, bool]:
+    """cs_family_worship_limit (0x3443, empty) -> 0x3444."""
+    reply = client.call(CMD_FAMILY_WORSHIP_LIMIT)
+    assert reply.cmd == SC_FAMILY_WORSHIP_LIMIT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = (r.u8(), r.u8(), r.u16())
+    return out[0], out[1], out[2], r.pos == len(r.data)
 
 
 def battle_progress(client: "Client") -> tuple[list[tuple[int, int, int, int]], list[int],
@@ -5279,6 +5343,10 @@ def run(port: int, account: str) -> bool:
     tasks = task_table()
     want_counts = [sum(1 for row in tasks.values() if row["type"] == kind)
                    for kind in TASK_WIRE_ORDER]
+    # 404 膜拜钻石兽 (type 6) only sends the one active task, so a fresh role has
+    # an empty wor section rather than all 17 xml rows; the other five lists are
+    # still the full table counts.
+    want_counts[4] = 0
     sections, task_info_consumed = task_info(client)
     got_counts = [len(section) for section in sections]
     failures += not step(
@@ -10700,7 +10768,342 @@ def run(port: int, account: str) -> bool:
         f"row={row_after_abandon} wallet={wallet_m2}->{co_wallet()} "
         f"missing={missing_convert}/{missing_commit} bad_star={bad_star_code}")
 
-    co.close()
+    # 404 膜拜钻石兽 (TK_LayerUnionOrz / TK_UnionManager, schema v49):
+    # cs_family_worship 0x343a -> 0x343b, cs_family_worship_fight 0x343c ->
+    # 0x343d, cs_family_worship_info 0x343e -> 0x343f, cs_family_worship_limit
+    # 0x3443 -> 0x3444; pushes 0x3440/0x3441/0x3442; the active type-6 task and
+    # its daily reset. Run on a fresh role so the guild and worship day start
+    # clean.
+    wo = Client(port)
+    wo.call(CMD_VERSION)
+    wo_name = (account + "w404").encode()
+    wo_login = Reader(wo.call(CMD_LOGIN,
+                              struct.pack(">H", len(wo_name)) + wo_name).payload)
+    wo_code = wo_login.u16()
+    drain_pushes(wo)
+
+    def wo_frames() -> list[int]:
+        wo.call(CMD_VERSION)
+        cmds = [p.cmd for p in wo.pushes]
+        wo.pushes.clear()
+        return cmds
+
+    def wo_grant_item(item_id: int, count: int) -> None:
+        mid = mail_grant(wo, MAIL_BOX, MAIL_TID, "worship item", item_id, count)
+        assert mail_draw(wo, mid) == 1, (item_id, count)
+
+    def wo_grant_ger(ger_id: int, count: int) -> None:
+        mid = mail_grant(wo, MAIL_BOX, MAIL_TID, "worship ger", 0, 0,
+                         ger_id, count)
+        assert mail_draw(wo, mid) == 1, (ger_id, count)
+
+    def wo_bag() -> dict[int, int]:
+        return dict(bag_items(wo))
+
+    def wo_gers(ger_id: int) -> int:
+        rr = Reader(wo.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        return sum(1 for _ in range(rr.u16())
+                   if read_ger_record(rr)["type_id"] == ger_id)
+
+    def wo_tasks() -> tuple[list[tuple[int, int, int]], bool]:
+        sections, consumed = task_info(wo)
+        return sections[4], consumed
+
+    def wo_info() -> tuple[int, int, int, bool]:
+        return family_worship_info(wo)
+
+    def wo_claim(task_id: int):
+        row = task_table()[task_id]
+        want = task_wire_rewards(row["rewards"])
+        before = role_snapshot(wo)
+        before_bag = wo_bag()
+        wo.pushes.clear()
+        claim = task_operate(wo, 2, task_id)
+        pushes = wo_frames()
+        after = role_snapshot(wo)
+        after_bag = wo_bag()
+        coin_add = sum(c for i, c in row["rewards"] if i == 20007)
+        diamond_add = sum(c for i, c in row["rewards"] if i == 20008)
+        badge_add = sum(c for i, c in row["rewards"] if i == 20006)
+        item_add = {}
+        for item_id, count in row["rewards"]:
+            if item_id in (20006, 20007, 20008, 20041):
+                continue
+            item_add[item_id] = item_add.get(item_id, 0) + count
+        ok = (claim["type"] == row["type"] and claim["task_id"] == task_id
+              and claim["status"] == 4 and claim["trailing"] == 0
+              and [(kind, value) for kind, value, _ in claim["rewards"]] == want
+              and after["coin"] == before["coin"] + coin_add
+              and after["gold"] == before["gold"] + diamond_add
+              and after["badge"] == before["badge"] + badge_add
+              and all(after_bag.get(i, 0) == before_bag.get(i, 0) + c
+                      for i, c in item_add.items())
+              and 0x4E8C in pushes)
+        return ok, claim, pushes, before, after, before_bag, after_bag
+
+    info0 = wo_info()
+    limit0 = family_worship_limit(wo)
+    wg0 = family_worship(wo, 1)
+    wf0 = family_worship_fight(wo)
+    rows0, rows0_ok = wo_tasks()
+    failures += not step(
+        "404 no-guild probes answer zeros and cs_family_worship/fight refuse "
+        "with 2 and 3 without an active task",
+        wo_code == 1 and info0 == (0, 0, 0, True)
+        and limit0 == (0, 0, 0, True)
+        and wg0 == {"type": 1, "result": 2, "task_id": 0, "consumed": True}
+        and wf0 == {"status": 3, "consumed": True}
+        and rows0 == [] and rows0_ok,
+        f"code={wo_code} info={info0} limit={limit0} worship={wg0} "
+        f"fight={wf0} wor={rows0}")
+
+    # Fund and create the guild through the same commands the 28r block uses.
+    # payWithDiamond=1 charges the 300 diamonds only, so funding just the
+    # diamond leaves the 金币 wallet empty for the refresh refusal above.
+    mail_draw(wo, mail_grant(wo, MAIL_BOX, 0, "worship guild diamond", 20008,
+                             FAMILY_CREATE_DIAMOND))
+    wo.call(CMD_FAMILY_LEAVE)
+    gname = ("膜拜" + account[:6]).encode()
+    cbody = struct.pack(">H", len(gname)) + gname + bytes([1])
+    created = Reader(wo.call(CMD_FAMILY_CREATE, cbody).payload)
+    create_status = created.u8()
+    guild = read_family_row(created)
+    created.u32()
+    limit1 = family_worship_limit(wo)
+    info1 = wo_info()
+    failures += not step(
+        "cs_family_create enables cs_family_worship_limit (3/10/1000) and "
+        "cs_family_worship_info starts at zero",
+        create_status == FAMILY_CREATE_OK and guild["familyID"] > 0
+        and limit1 == (3, 10, 1000, True)
+        and info1 == (0, 0, 0, True),
+        f"create={create_status} guild={guild.get('familyID')} "
+        f"limit={limit1} info={info1}")
+
+    no_gold_refresh = family_worship(wo, 2)
+    failures += not step(
+        "cs_family_worship refresh refuses an empty wallet with result 5",
+        no_gold_refresh == {"type": 2, "result": 5, "task_id": 0,
+                            "consumed": True},
+        f"result={no_gold_refresh}")
+
+    # First worship assigns 61001 (condition 800, claimable immediately), bumps
+    # the personal and guild counters to 1, adds 5 diamonds to the guild pool
+    # and pushes 0x3440/0x3441/0x3442 plus the daily 125 task notify.
+    drain_pushes(wo)
+    wallet_w0 = role_snapshot(wo)
+    worship1 = family_worship(wo, 1)
+    push_w1 = wo_frames()
+    info_w1 = wo_info()
+    rows_w1, rows_w1_ok = wo_tasks()
+    active_refuse = family_worship(wo, 1)
+    wrong_fight = family_worship_fight(wo)
+    failures += not step(
+        "first cs_family_worship type 1 assigns 61001, bumps 1/1/5 and pushes "
+        "0x3440, 0x3441, 0x3442 and 0x4e8c",
+        worship1 == {"type": 1, "result": 1, "task_id": 61001,
+                     "consumed": True}
+        and info_w1 == (1, 1, 5, True)
+        and rows_w1 == [(61001, 3, 1)] and rows_w1_ok
+        and active_refuse == {"type": 1, "result": 5, "task_id": 0,
+                              "consumed": True}
+        and wrong_fight == {"status": 3, "consumed": True}
+        and all(cmd in push_w1 for cmd in
+                (SC_FAMILY_WORSHIP_SELF, SC_FAMILY_WORSHIP_REFRESH_FIGHT_REWARD,
+                 SC_FAMILY_WORSHIP_FAMILY)),
+        f"worship={worship1} info={info_w1} rows={rows_w1} "
+        f"activeRefuse={active_refuse} wrongFight={wrong_fight} "
+        f"pushes={[hex(c) for c in push_w1]} wallet={wallet_w0['coin']}")
+
+    # Three type-1 worships/claims (daily cap 3), then a fourth is refused
+    # with result 3. 61001-61003 pay 金币/金币/徽章 from xml/task.
+    gift_ok = True
+    gift_detail = []
+    for tid in (61001, 61002, 61003):
+        if tid != 61001:
+            drain_pushes(wo)
+            r = family_worship(wo, 1)
+            wo_frames()
+            rows_now, _ = wo_tasks()
+            if not (r["result"] == 1 and r["task_id"] == tid
+                    and rows_now == [(tid, 3, 1)]):
+                gift_ok = False
+                gift_detail.append(("worship", tid, r, rows_now))
+        ok, claim, pushes, before, after, bb, ab = wo_claim(tid)
+        if not ok:
+            gift_ok = False
+            gift_detail.append(("claim", tid, claim, before["coin"],
+                                after["coin"], pushes))
+        rows_after_claim, _ = wo_tasks()
+        if rows_after_claim != []:
+            gift_ok = False
+            gift_detail.append(("rows", tid, rows_after_claim))
+    info_after3 = wo_info()
+    fourth_worship = family_worship(wo, 1)
+    failures += not step(
+        "three type-1 worships claim 61001-61003 and the fourth is refused "
+        "with the personal daily cap 3 (info 3/3/15)",
+        gift_ok and info_after3 == (3, 3, 15, True)
+        and fourth_worship == {"type": 1, "result": 3, "task_id": 0,
+                               "consumed": True},
+        f"ok={gift_ok} detail={gift_detail} info={info_after3} "
+        f"fourth={fourth_worship}")
+
+    # Remaining gift tasks 61004-61008 are reached by type-2 refresh (1000 金币
+    # each); the guild's worship counters stay at 3/15.
+    refresh_gift_ok = True
+    refresh_detail = []
+    for tid in (61004, 61005, 61006, 61007, 61008):
+        drain_pushes(wo)
+        before = role_snapshot(wo)
+        r = family_worship(wo, 2)
+        pushes = wo_frames()
+        after = role_snapshot(wo)
+        rows_now, _ = wo_tasks()
+        ok, claim, claim_pushes, _, _, _, _ = wo_claim(tid)
+        if not (r == {"type": 2, "result": 1, "task_id": tid, "consumed": True}
+                and after["coin"] == before["coin"] - 1000
+                and rows_now == [(tid, 3, 1)]
+                and any(cmd in pushes for cmd in (0x277D, 0x277F))
+                and ok):
+            refresh_gift_ok = False
+            refresh_detail.append((tid, r, before["coin"], after["coin"],
+                                   rows_now, claim, [hex(c) for c in pushes]))
+    failures += not step(
+        "type-2 refresh walks 61004-61008 for 1000 金币 each and leaves the "
+        "worship counters at 3/3/15",
+        refresh_gift_ok and wo_info() == (3, 3, 15, True),
+        f"ok={refresh_gift_ok} detail={refresh_detail} info={wo_info()}")
+
+    # 62001-62004 collect spirits (condition 801): exchange 4/5 two-star and
+    # 4/5 four-star spirits for 5/7-star spirit boxes (items 24/26).
+    ger_tasks = ((62001, 2010, 4, 24, 1), (62002, 2010, 5, 24, 2),
+                 (62003, 4010, 4, 26, 1), (62004, 4010, 5, 26, 2))
+    ger_collect_ok = True
+    ger_collect_detail = []
+    for tid, ger_id, need, reward_item, reward_count in ger_tasks:
+        wo_grant_ger(ger_id, need)
+        drain_pushes(wo)
+        before_ger = wo_gers(ger_id)
+        before_bag = wo_bag()
+        r = family_worship(wo, 2)
+        wo_frames()
+        rows_now, _ = wo_tasks()
+        ok, claim, claim_pushes, _, _, _, after_bag = wo_claim(tid)
+        after_ger = wo_gers(ger_id)
+        rows_after, _ = wo_tasks()
+        if not (r["result"] == 1 and r["task_id"] == tid
+                and before_ger == need and rows_now == [(tid, 3, need)]
+                and ok and after_ger == 0 and rows_after == []
+                and after_bag.get(reward_item, 0)
+                == before_bag.get(reward_item, 0) + reward_count
+                and 0x28BE in claim_pushes):
+            ger_collect_ok = False
+            ger_collect_detail.append((tid, r, before_ger, rows_now, claim,
+                                       after_ger, after_bag.get(reward_item, 0),
+                                       [hex(c) for c in claim_pushes]))
+    failures += not step(
+        "62001-62004 exchange 4/5 two-star and 4/5 four-star spirits, consume "
+        "them via 0x28be and pay 24/26 boxes",
+        ger_collect_ok,
+        f"ok={ger_collect_ok} detail={ger_collect_detail}")
+
+    # 63001-63004 collect 0-rank equipment (condition 802): exchange 4/5
+    # two-star and 4/5 four-star type-50 items for 5/7-star equipment boxes
+    # (items 15/17).
+    equip_tasks = ((63001, 15301, 4, 15, 1), (63002, 15301, 5, 15, 2),
+                   (63003, 15501, 4, 17, 1), (63004, 15501, 5, 17, 2))
+    equip_collect_ok = True
+    equip_collect_detail = []
+    for tid, item_id, need, reward_item, reward_count in equip_tasks:
+        wo_grant_item(item_id, need)
+        drain_pushes(wo)
+        before_bag = wo_bag()
+        r = family_worship(wo, 2)
+        wo_frames()
+        rows_now, _ = wo_tasks()
+        ok, claim, claim_pushes, _, _, _, after_bag = wo_claim(tid)
+        rows_after, _ = wo_tasks()
+        if not (r["result"] == 1 and r["task_id"] == tid
+                and before_bag.get(item_id, 0) == need
+                and rows_now == [(tid, 3, need)]
+                and ok and after_bag.get(item_id, 0) == 0 and rows_after == []
+                and after_bag.get(reward_item, 0)
+                == before_bag.get(reward_item, 0) + reward_count):
+            equip_collect_ok = False
+            equip_collect_detail.append(
+                (tid, r, before_bag.get(item_id, 0), rows_now, claim,
+                 after_bag.get(item_id, 0), after_bag.get(reward_item, 0),
+                 [hex(c) for c in claim_pushes]))
+    failures += not step(
+        "63001-63004 exchange 4/5 two-star and 4/5 four-star 0-rank equipment, "
+        "consume the stacks and pay 15/17 boxes",
+        equip_collect_ok and wo_info() == (3, 3, 15, True),
+        f"ok={equip_collect_ok} detail={equip_collect_detail} info={wo_info()}")
+
+    # 64001 以武会友 (condition 803): the refresh reaches it after the first 16
+    # tasks are claimed, the fight returns sc_fight_request + reward without
+    # paying until cs_task_operate claims it, and 0x3441/0x4e8c follow.
+    drain_pushes(wo)
+    r640 = family_worship(wo, 2)
+    rows640, _ = wo_tasks()
+    drain_pushes(wo)
+    fight = family_worship_fight(wo)
+    fight_pushes = wo_frames()
+    rows_after_fight, _ = wo_tasks()
+    reward640 = fight.get("reward", 0)
+    second_fight = family_worship_fight(wo)
+    failures += not step(
+        "64001 challenge returns status 1 with the fight replay and a 1..15 "
+        "diamond reward, marks the task claimable and refuses a second fight "
+        "with 4",
+        r640 == {"type": 2, "result": 1, "task_id": 64001, "consumed": True}
+        and rows640 == [(64001, 2, 0)]
+        and fight["status"] == 1 and fight["consumed"] and fight["echo"] == 0
+        and len(fight["fight"]["fighters"]) >= 2
+        and fight["fight"]["win"] in (0, 1)
+        and 1 <= reward640 <= 15
+        and rows_after_fight == [(64001, 3, 1)]
+        and second_fight == {"status": 4, "consumed": True}
+        and SC_FAMILY_WORSHIP_REFRESH_FIGHT_REWARD in fight_pushes
+        and 0x4E8C in fight_pushes,
+        f"refresh={r640} rows={rows640} fight={fight.get('status')} "
+        f"reward={reward640} rowsAfter={rows_after_fight} "
+        f"second={second_fight} pushes={[hex(c) for c in fight_pushes]}")
+
+    before_claim = role_snapshot(wo)
+    before_info = wo_info()
+    wo.pushes.clear()
+    claim640 = task_operate(wo, 2, 64001)
+    claim640_pushes = wo_frames()
+    after_claim = role_snapshot(wo)
+    after_info = wo_info()
+    rows_after_claim640, _ = wo_tasks()
+    after_refresh = family_worship(wo, 2)
+    claim640_ok = (
+        claim640["type"] == 6 and claim640["task_id"] == 64001
+        and claim640["status"] == 4 and claim640["trailing"] == 0
+        and [(k, v) for k, v, _ in claim640["rewards"]] == [(2, reward640)]
+        and after_claim["gold"] == before_claim["gold"] + reward640
+        and before_info == (3, 3, 15, True)
+        and after_info == (3, 3, 15 - reward640, True)
+        and rows_after_claim640 == []
+        and 0x4E8C in claim640_pushes
+        and SC_FAMILY_WORSHIP_FAMILY in claim640_pushes
+        and SC_FAMILY_WORSHIP_REFRESH_FIGHT_REWARD in claim640_pushes
+        and after_refresh == {"type": 2, "result": 6, "task_id": 0,
+                              "consumed": True})
+    failures += not step(
+        "claiming 64001 pays the fight reward in diamonds, drains the guild "
+        "pool, pushes 0x3442/0x3441/0x4e8c and leaves no eligible refresh task",
+        claim640_ok,
+        f"claim={claim640} reward={reward640} "
+        f"diamond={before_claim['gold']}->{after_claim['gold']} "
+        f"info={before_info}->{after_info} rows={rows_after_claim640} "
+        f"refresh={after_refresh} pushes={[hex(c) for c in claim640_pushes]}")
+
+    wo.close()
     helpers.close()
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

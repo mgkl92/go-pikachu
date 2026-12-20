@@ -628,6 +628,14 @@ int SelfTest() {
          "cs_ger_mirror_convert reply is 0x28F2");
   expect(pkq::ResponseCommandFor(0x28F3) == 0x28F4,
          "cs_ger_mirror_commit reply is 0x28F4");
+  expect(pkq::ResponseCommandFor(0x343A) == 0x343B,
+         "cs_family_worship reply is 0x343B");
+  expect(pkq::ResponseCommandFor(0x343C) == 0x343D,
+         "cs_family_worship_fight reply is 0x343D");
+  expect(pkq::ResponseCommandFor(0x343E) == 0x343F,
+         "cs_family_worship_info reply is 0x343F");
+  expect(pkq::ResponseCommandFor(0x3443) == 0x3444,
+         "cs_family_worship_limit reply is 0x3444");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

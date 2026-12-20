@@ -4,10 +4,11 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **343 ×2** /
-> `persistence_check` **225**；schema **v48**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **378 ×2** /
+> `persistence_check` **235**；schema **v49**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
-> 验收完成，A 区 16 项全勾；B 区剩 B7 规则项、113 旧签到与 109 商店原 UI 待验。
+> 验收完成，A 区 16 项全勾；B 区剩 B7 规则项、旧签到 113 / 109 商店 / 115 分解炉 /
+> 103 合成炉 / 404 膜拜钻石兽 原 UI 待验。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -674,6 +675,17 @@
   `PM_RandomComposePlatformEx`/`PM_NirvanaRoleMainLayer`/`PM_LayerFormationEquipLevelup`/
   `PM_LayerTrainerZEquipLevelUp` 各面板；断言：`vertical_slice` **368 ×2**、
   `persistence_check` **232**（phase 60，`M30_COMBINE.md`）。
+- [ ] **404 膜拜钻石兽（`TK_LayerUnionOrz`/`TK_UnionManager`，schema v49）**
+  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  `cs_family_worship 0x343A→0x343B`（`u8 type` → `u8 type,u8 result[,u32 taskId]`）、
+  `cs_family_worship_fight 0x343C→0x343D`（成功 `status + u16 + WriteStructDatas + u32 reward`）、
+  `cs_family_worship_info 0x343E→0x343F`、`cs_family_worship_limit 0x3443→0x3444`；
+  推送 `0x3440/0x3441/0x3442` 与 `0x4E8C`；膜拜 `type1`（个人 3/公会 10/奖池每次 +5）/
+  刷新 `type2`（1000 金币）；`xml/task` type6 条件 `800/801/802/803` 与 17 个任务、
+  `64001` 挑战 7020 钻石兽（奖励暂存、领取扣池）；`role` 四列 + `guild` 三列 v48→v49。
+  待真机从主城 404 原入口确认 `TK_NodeUnionOrz`/`TK_LayerUnionOrz`（`gui_union_orz.ccbi`）
+  面板、任务卡、挑战战斗与刷新按钮；断言：`vertical_slice` **378 ×2**、
+  `persistence_check` **235**（phase 61，`M31_WORSHIP.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

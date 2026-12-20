@@ -137,6 +137,14 @@ struct Guild {
   uint32_t active_points = 0;
   uint32_t score = 0;
   uint32_t create_time = 0;
+  // 膜拜钻石兽 (404, schema v49). The guild runs one daily worship pool: every
+  // successful worship adds `kWorshipRewardPerWorship` diamonds to `worship_reward`
+  // and bumps `worship_times`; a challenge spends part of that pool at claim time.
+  // `worship_day` is the local YYYYMMDD the two counters belong to, so a new day
+  // resets them on the first query.
+  uint32_t worship_day = 0;
+  uint32_t worship_times = 0;
+  uint32_t worship_reward = 0;
   std::vector<GuildMember> members;
 };
 
@@ -345,6 +353,14 @@ struct Role {
   // member rows belong to the world (`Repository::LoadGuilds`), so a guild does
   // not vanish when its last loaded role is written back. 0 = no guild.
   int64_t guild_id = 0;
+  // 膜拜钻石兽 (404, schema v49): the one active type-6 worship task, the
+  // assignment sequence that walks xml/task type 6 deterministically, the
+  // challenge-done flag for condition 803, and the diamond reward promised by
+  // cs_family_worship_fight until cs_task_operate claims it.
+  uint32_t worship_task_id = 0;
+  uint32_t worship_seq = 0;
+  uint8_t worship_task_fought = 0;
+  uint32_t worship_fight_reward = 0;
   // 飞机 (schema v34). PM_KarosManager's 报名/挑战 state: the counters are daily
   // (stamped with `day`), while `sign` and the occupied `mine` carry over. `mine`
   // is the mine id the role holds, 0 = none; `mine_until` is when it expires and

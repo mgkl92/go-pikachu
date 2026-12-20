@@ -10,7 +10,28 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**103 合成炉（`PM_ComposeInterface` / `PM_ComposeMgr`，schema 仍 v48）已实现并通过协议级 + 持久化断言**：
+**最新（2026-12-20）**：**404 膜拜钻石兽（`TK_LayerUnionOrz` / `TK_UnionManager`，schema v49）已实现并通过协议级 + 持久化断言**：
+- 命令：`cs_family_worship 0x343A→0x343B`（`u8 type` → `u8 type, u8 result[, u32 taskId]`）、
+  `cs_family_worship_fight 0x343C→0x343D`（成功 `status 1/2 + u16 + sc_fight structDatas + u32 reward`）、
+  `cs_family_worship_info 0x343E→0x343F`（`u8,u8,u32`）、`cs_family_worship_limit
+  0x3443→0x3444`（`u8,u8,u16`）；推送 `0x3440` 个人次数、`0x3441` 战斗奖励、`0x3442`
+  公会次数+奖池、`0x4E8C` 任务变化；`ResponseCommandFor` 4 条 + `--self-test` 4 条。
+- 规则：`type 1` 膜拜（个人每日 3 / 公会每日 10，按 `xml/task` type 6 顺序选第一个今日未领
+  且满足条件的任务，公会奖池 +5 钻；`type 2` 刷新耗 1000 金币）；条件 `800/801/802/803`
+  全部判定与领取消耗（801 精灵、802 0 阶 Type 50..55 装备）；`64001` 对 7020 钻石兽跑
+  `ResolveBattle`，战斗只把奖励写入 `role.worship_fight_reward`，领取 `cs_task_operate`
+  时按 `max(1, damage/100)` clamp 奖池发钻石并扣池；type-6 的 `cs_task_get_info` 只发当前
+  激活一行。`xml/functions` 404 的 `level` 是 1（405/406/407 才是 30 级，旧“公会 30 级
+  门槛”注记作废）。
+- schema v48→v49：`role` 新增 `worship_task_id / worship_seq / worship_task_fought /
+  worship_fight_reward`，`guild` 新增 `worship_day / worship_times / worship_reward`；
+  v36/v37/v38 迁移 fixture 均 DROP 7 列后验证升 v49，旧角色/旧公会默认 0。
+- 断言：`vertical_slice` **378 ×2**（新增 10 条 404 步骤，完整走 17 个任务）、
+  `persistence_check` **235**（phase 61 三条；`SCHEMA_VERSION=49`）、build / `--self-test` /
+  ctest 1/1 全绿。未跑 arm64 原 UI（`M31_WORSHIP.md`）；下一步按 P0：**110 联系GM** →
+  **804/716/713 home 剩余 7** → **114 成就**。
+
+**上一轮（2026-12-20）**：**103 合成炉（`PM_ComposeInterface` / `PM_ComposeMgr`，schema 仍 v48）已实现并通过协议级 + 持久化断言**：
 - 命令：9 条均相邻 +1（`--self-test` 9 条映射）：`cs_combine_do 0x3391→0x3392`（应答
   `u8 code` 0 成功；结果走带外推送 `0x3393 sc_combine_ger` / `0x3394 sc_combine_equip`）、
   `cs_combine_info 0x3397→0x3398`（空列表）、`cs_combine_mega_info 0x3399→0x339A`（20 行
@@ -56,8 +77,9 @@
 - 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
   role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
   `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
-下一步仍按 `/tmp/pkq_inventory.md` §2 P0 顺序：**404 膜拜钻石兽**（`0x343e/0x3443`，公会 30 级门槛）
-→ **110 联系GM**（`0x2796/0x2794`）→ **804/716/713 home 剩余 7** → **114 成就**。
+下一步仍按 `/tmp/pkq_inventory.md` §2 P0 顺序：**404 膜拜钻石兽**（`0x343a/0x343c/0x343e/0x3443`，
+`xml/functions` level=1，不是 30 级门槛；本轮已完成）→ **110 联系GM**（`0x2796/0x2794`）
+→ **804/716/713 home 剩余 7** → **114 成就**。
 
 **上一轮（2026-12-20）**：**109 商店补齐（`TK_ShopManager` + `PM_ChargeInterface`，schema v48）已实现并通过协议级 + 持久化断言**：
 - 命令：补全 8 条 STUB：`cs_shop_encounter 0x29D6 -> 0x29D7`（2 个合成商店 6666/50000，
@@ -1056,7 +1078,16 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**103 合成炉（项目 P0）已完成协议级 + 持久化断言（schema 仍 v48）**：
+**最新（2026-12-20）**：**404 膜拜钻石兽（`TK_LayerUnionOrz` / `TK_UnionManager`，schema v49）已完成协议级 + 持久化断言**：
+`cs_family_worship 0x343A→0x343B`、`cs_family_worship_fight 0x343C→0x343D`、
+`cs_family_worship_info 0x343E→0x343F`、`cs_family_worship_limit 0x3443→0x3444` 全部落地，
+推送 `0x3440/0x3441/0x3442` + `0x4E8C`；`type 1` 膜拜/`type 2` 刷新、个人 3/公会 10/奖池 5、
+1000 金币刷新；`xml/task` type 6 条件 800/801/802/803 与 17 个任务（含 64001 挑战
+7020 钻石兽、战斗奖励暂存、领取扣池）；`role`/`guild` 7 列 schema v49；`vertical_slice`
+**378 ×2**（新增 10 条）/ `persistence_check` **235**（phase 61 三条）。未跑 arm64 原 UI
+（`M31_WORSHIP.md`）；下一步按 P0：**110 联系GM → 804/716/713 home 剩余 7 → 114 成就**。
+
+**上一轮（2026-12-20）**：**103 合成炉（项目 P0）已完成协议级 + 持久化断言（schema 仍 v48）**：
 `PM_ComposeInterface`/`PM_ComposeMgr` 九条命令（`0x3391/0x3397/0x3399/0x339C/0x339E/
 0x33A0/0x28EF/0x28F1/0x28F3`）全部落地：kind 1..9 合成/随机/升星石/训练师 Z/阵型/
 超精灵/涅槃、20 行 mega 表、镜像 500/1000/2000 钻石与进程内 pending、`SaveGers` 写入
@@ -2218,7 +2249,25 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-20 103 合成炉，服务端 + 测试 + 文档）**：
+**本轮（2026-12-20 404 膜拜钻石兽，服务端 + 测试 + 文档）**：
+改动：`include/pkq/domain.hpp` `Role` 新增 `worship_task_id / worship_seq /
+worship_task_fought / worship_fight_reward`，`Guild` 新增 `worship_day / worship_times /
+worship_reward`；`include/pkq/world.hpp` / `src/world.cpp` 新增 4 条命令常量与
+`OnFamilyWorshipInfo / OnFamilyWorshipLimit / OnFamilyWorship /
+OnFamilyWorshipFight`、`PickWorTask`、`EvaluateTask` 条件 125/800/801/802/803、
+`PushWorTaskChange / PushGuildWorship`、`OnTaskOperate` type-6 领取与 64001 合成钻石
+奖励；`include/pkq/frame.hpp` `ResponseCommandFor` 4 条；`src/repository.cpp`
+`kSchemaVersion=49` + v48→v49 条件加 7 列、`SaveRole/LoadRoleBy*` 与 `SaveGuild/LoadGuilds`
+读写；`src/main.cpp --self-test` 4 条映射断言；`tools/vertical_slice.py` 新增 10 条
+（总 **378 ×2**，fresh role `account+"w404"` 完整走完 17 个任务与奖池）；`tools/persistence_check.py`
+`SCHEMA_VERSION=49`、phase 61 三条（总 **235**），v36/v37/v38 迁移 fixture 均 DROP 7 列；
+`protocol.yaml` 补 `cs_family_worship 0x343a` / `cs_family_worship_fight 0x343c`；文档
+`M31_WORSHIP.md` / `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` /
+`NEXT_STEP.md`。设备服 12381 未触碰（pid 88274，db md5
+`b8987fbb482fe3db16c6db3c5a2f4202`，schema v44）；`build/libgame_fix28.so` md5 未变
+`91bfbc53519fe128f5caaf21659719cc`。下一步：**110 联系GM**（`0x2796/0x2794`）。
+
+**上一轮（2026-12-20 103 合成炉，服务端 + 测试 + 文档）**：
 改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 加载 combine（115）/RandomCombine
 （39 成本格）/megaGer（20 行）/mirror（3 段）/alphager_compose（8）/zequip_trainer_compose
 （96）/supergeneral 与 commonconfig 合成键，并修正随机类别物品池为客户端
@@ -2231,7 +2280,7 @@ Commit`；`src/repository.cpp` `SaveGers` UPDATE 同步可变 `type_id`（schema
 `M30_COMBINE.md` / `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` /
 `NEXT_STEP.md`。设备服 12381 未触碰（pid 88274，db md5
 `b8987fbb482fe3db16c6db3c5a2f4202`，schema v44）；`build/libgame_fix28.so` md5 未变
-`91bfbc53519fe128f5caaf21659719cc`。下一步：**404 膜拜钻石兽**（`0x343e/0x3443`）。
+`91bfbc53519fe128f5caaf21659719cc`。随后由下一轮完成 **404 膜拜钻石兽**（本轮已实现）。
 
 **上一轮（2026-12-20 115 分解炉，服务端 + 测试 + 文档）**：
 改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 新增 `EquipDecomposeExp` /

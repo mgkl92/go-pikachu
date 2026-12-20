@@ -50,9 +50,11 @@
 | `shop_refresh` (v48) | role_id, shop_id, refresh_sec（6666/50000 刷新到期 unix 秒）；PK (role_id, shop_id) | 109 `cs_shop_refresh` 成功写 `Role::shop_refresh_sec` + dirty，`SaveShopState` 同事务 upsert；`LoadShopState` 读回；`cs_shop_encounter` 首次建立到期时间也标 dirty | 阶段 58 |
 | `shop_limit_use` (v48) | role_id, shop_id (1..4 公会限购档), use_times；PK (role_id, shop_id) | 109 `cs_shop_family_lilmit_buy` 成功 incremented `Role::family_limit_uses`，`SaveShopState` upsert；`LoadShopState` 读回 | 阶段 58 |
 | `role`.**union_coin/resolve_coin/honor/fly_stone/practiceland_point** (v48) | 五个商店专用货币字段，默认 0；`role_info` 字段 43/45/46/54/58 回填 | `cs_shop_buy` / `cs_shop_refresh` / `cs_shop_family_lilmit_buy` 扣费后 `SaveRole`；成功后分别 pre-push `0x2778/0x27D8/0x27CB/0x27B4/0x27C0` | 阶段 58 |
+| `role`.**worship_task_id/worship_seq/worship_task_fought/worship_fight_reward** (v49) | 404 膜拜钻石兽的当前 type-6 任务、分配序号、已挑战标记与待领钻石奖励；默认 0 | `OnFamilyWorship`（type1/2 分配）、`OnFamilyWorshipFight`（记 fought/reward）、`OnTaskOperate`（领取清空并付奖）后 `SaveRole`；`LoadRoleBy*` 读回 | 阶段 61 |
+| `guild`.**worship_day/worship_times/worship_reward** (v49) | 404 公会膜拜日 counters 与共享钻石奖池，默认 0；查询/操作时按 `LocalDay` 重置 | `OnFamilyWorship`（1 次膜拜 times+1/pool+5）、`OnTaskOperate` 64001（扣 pool）、`OnFamilyWorshipInfo` 跨天重置后 `SaveGuild`；`LoadGuilds` 读回 | 阶段 61 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60，232 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61，235 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -323,3 +325,20 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   mirror convert/commit 扣 2000 钻石后 SQL 行与钱包；SIGKILL 重启后钱包/背包/精灵保持，
   mirror pending 失效（info 归零、commit 返回 3），`user_version=48`；完整运行 **232**
   条断言末行 `ALL CHECKS PASSED`。
+
+- **schema v49（M31 膜拜钻石兽 404，2026-12-20）**：`role` 新增 `worship_task_id /
+  worship_seq / worship_task_fought / worship_fight_reward`，`guild` 新增
+  `worship_day / worship_times / worship_reward`（共 7 列，旧行默认 0）；v48→v49 迁移
+  按 `PRAGMA table_info` 条件 `ALTER TABLE`，`SaveRole/LoadRoleBy*` 与
+  `SaveGuild/LoadGuilds`（INSERT 与 UPDATE 两条路径都写入）读写这些列。
+  `persistence_check.py` `SCHEMA_VERSION=49`，phase 61 三条断言：SQL 清空公会/膜拜
+  `role_daily`/今日 type6 任务并注金币 100000/钻石 700 → 建会后 info/limit，
+  `0x343A type1` 派 61001、`role_daily(26)=1`、奖池 +5，SIGKILL 后 role
+  `(worship_task_id=61001, seq=1, fought=0, reward=0)`、钻石、guild `(day, times=1,
+  reward=5)` 与 `task_claims(61001,3)` 保持；注入 `worship_task_id=64001` →
+  `0x343C` 挑战记 fought/reward，SIGKILL 后又 `0x343C` 返回 4，`0x4E89` 领取按
+  `worship_fight_reward` 发钻石并扣池，role 膜拜列清零、guild pool 减少、今日行移除；
+  guild `worship_day=0, times=9, reward=77` + 删除 `role_daily(26)` → `info` 跨天
+  重置为 `(0,0,0)` 且 guild 行 `(new_day,0,0)` SIGKILL 后保持。v36/v37/v38 迁移
+  fixture 均 DROP 这 7 列后验证升到 v49 且默认 0。完整运行 **235** 条断言末行
+  `ALL CHECKS PASSED`，`user_version=49`。

@@ -227,6 +227,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             DRAGON_ZONE,
                             CMD_FAMILY_INFO, CMD_FAMILY_CREATE,
                             CMD_FAMILY_CREATE_CONSUME, CMD_FAMILY_LEAVE,
+                            family_worship, family_worship_fight,
+                            family_worship_info, family_worship_limit,
+                            role_snapshot,
                             FAMILY_CREATE_OK, FAMILY_CREATE_COIN,
                             FAMILY_CREATE_DIAMOND, FAMILY_LEAVE_OK,
                             FAMILY_TITLE_OWNER,
@@ -301,7 +304,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 48
+SCHEMA_VERSION = 49
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -2225,6 +2228,9 @@ def main() -> int:
         counts_before = [len(section) for section in info_before]
         want_counts = [sum(1 for row in tasks.values() if row["type"] == kind)
                        for kind in TASK_WIRE_ORDER]
+        # 404 膜拜钻石兽 (type 6) only sends the active task, so a role with no
+        # active worship task has an empty wor section.
+        want_counts[4] = 0
         rows_before = {task_id: (status, value)
                        for section in info_before
                        for task_id, status, value in section}
@@ -3441,6 +3447,11 @@ def main() -> int:
             dst.execute(f"ALTER TABLE homeland DROP COLUMN {column}")
         dst.execute("ALTER TABLE role DROP COLUMN coin_buy_times")
         dst.execute("ALTER TABLE role DROP COLUMN ticket")
+        for column in ("worship_task_id", "worship_seq",
+                       "worship_task_fought", "worship_fight_reward"):
+            dst.execute(f"ALTER TABLE role DROP COLUMN {column}")
+        for column in ("worship_day", "worship_times", "worship_reward"):
+            dst.execute(f"ALTER TABLE guild DROP COLUMN {column}")
         dst.execute("PRAGMA user_version = 36")
         dst.commit()
         dst.close()
@@ -4916,6 +4927,11 @@ def main() -> int:
         src.close()
         dst.execute("ALTER TABLE role DROP COLUMN coin_buy_times")
         dst.execute("ALTER TABLE role DROP COLUMN ticket")
+        for column in ("worship_task_id", "worship_seq",
+                       "worship_task_fought", "worship_fight_reward"):
+            dst.execute(f"ALTER TABLE role DROP COLUMN {column}")
+        for column in ("worship_day", "worship_times", "worship_reward"):
+            dst.execute(f"ALTER TABLE guild DROP COLUMN {column}")
         dst.execute("PRAGMA user_version = 37")
         dst.commit()
         dst.close()
@@ -5483,7 +5499,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 48,
+            and version_legacy == SCHEMA_VERSION == 49,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5632,7 +5648,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 48,
+            and lottery_version == SCHEMA_VERSION == 49,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5744,7 +5760,7 @@ def main() -> int:
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 48,
+            and ticket_kept_version == SCHEMA_VERSION == 49,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
@@ -5856,7 +5872,7 @@ def main() -> int:
             and legacy_sum5_again["sign"] == 5
             and legacy_row3 == (month_key, 5, today)
             and legacy_sums3 == [5]
-            and legacy_version3 == SCHEMA_VERSION == 48,
+            and legacy_version3 == SCHEMA_VERSION == 49,
             f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
             f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
             f"sums={legacy_sums3} version={legacy_version3} "
@@ -5888,7 +5904,7 @@ def main() -> int:
             and legacy_sums_kept == [5]
             and legacy_snap_kept["badge"] == legacy_snap3["badge"]
             and legacy_snap_kept["coin"] == legacy_snap3["coin"]
-            and legacy_version_kept == SCHEMA_VERSION == 48,
+            and legacy_version_kept == SCHEMA_VERSION == 49,
             f"info=({legacy_info_kept.get('signed')},"
             f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
             f"sums={legacy_sums_kept} version={legacy_version_kept} "
@@ -6030,7 +6046,7 @@ def main() -> int:
             and kept_wallets == (150, 7, 8, 9, 10)
             and kept_limits == [(1, 1), (2, 1)]
             and kept_refresh == (union_refresh_rows[0][1],)
-            and kept_version == SCHEMA_VERSION == 48,
+            and kept_version == SCHEMA_VERSION == 49,
             f"family={family_kept_status}/"
             f"{[r['use_times'] for r in family_kept_rows]} "
             f"buy={family_buy1_kept} snap="
@@ -6065,6 +6081,11 @@ def main() -> int:
         dst.execute("ALTER TABLE role DROP COLUMN honor")
         dst.execute("ALTER TABLE role DROP COLUMN fly_stone")
         dst.execute("ALTER TABLE role DROP COLUMN practiceland_point")
+        for column in ("worship_task_id", "worship_seq",
+                       "worship_task_fought", "worship_fight_reward"):
+            dst.execute(f"ALTER TABLE role DROP COLUMN {column}")
+        for column in ("worship_day", "worship_times", "worship_reward"):
+            dst.execute(f"ALTER TABLE guild DROP COLUMN {column}")
         dst.execute("PRAGMA user_version = 38")
         dst.commit()
         dst.close()
@@ -6083,6 +6104,7 @@ def main() -> int:
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         karos_columns38 = {row[1] for row in con.execute("PRAGMA table_info(karos)")}
         role_columns38 = {row[1] for row in con.execute("PRAGMA table_info(role)")}
+        guild_columns38 = {row[1] for row in con.execute("PRAGMA table_info(guild)")}
         karos_planes38 = [row[0] for row in con.execute("SELECT plane_level FROM karos")]
         karos_specials38 = [row[0] for row in con.execute(
             "SELECT special_display_type FROM karos")]
@@ -6108,11 +6130,11 @@ def main() -> int:
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v48, creates "
+            "a v38 database migrates to v49, creates "
             "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim/"
             "dsign_lottery/legacy_sign/legacy_sign_sum/shop_refresh/shop_limit_use "
-            "and adds karos plane_level/special_display_type + role ticket and "
-            "the five shop wallets",
+            "and adds karos plane_level/special_display_type + role ticket, "
+            "the five shop wallets and the seven worship columns",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
             and "plane_equip" in tables38
@@ -6136,6 +6158,12 @@ def main() -> int:
             and all(migrated_snap.get(col) == 0 for col in (
                 "union_coin", "resolve_coin", "honor", "fly_stone",
                 "practiceland_point"))
+            and all(col in role_columns38 for col in (
+                "worship_task_id", "worship_seq",
+                "worship_task_fought", "worship_fight_reward"))
+            and all(col in guild_columns38 for col in (
+                "worship_day", "worship_times", "worship_reward"))
+            and migrated_snap.get("gold") is not None
             and "shop_refresh" in tables38 and shop_refresh_rows38 == 0
             and "shop_limit_use" in tables38 and shop_limit_rows38 == 0
             and karos_plane_rows38 == 0
@@ -6324,7 +6352,7 @@ def main() -> int:
             and dec_db_items3.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items3
             and 10101 not in dec_db_items3 and 5047 not in dec_db_items3
-            and dec_version3 == SCHEMA_VERSION == 48,
+            and dec_version3 == SCHEMA_VERSION == 49,
             f"money={dec_money_status} rows={dec_money_rows} "
             f"snap3={dec_snap3['gold']}/{dec_snap3['badge']}/"
             f"{dec_snap3['resolve_coin']} "
@@ -6369,7 +6397,7 @@ def main() -> int:
             and dec_db_items_final.get(11001) == 1
             and dec_db_items_final.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items_final
-            and dec_version_final == SCHEMA_VERSION == 48,
+            and dec_version_final == SCHEMA_VERSION == 49,
             f"kept={dec_snap_kept['gold']}/{dec_snap_kept['badge']}/"
             f"{dec_snap_kept['resolve_coin']} bag_same={dec_bag_kept == dec_bag3} "
             f"costs={kept_cost_again}/{kept_cost_money} "
@@ -6553,6 +6581,194 @@ def main() -> int:
             f"bag_same={cb_bag_kept == cb_bag3} db_role={cb_db_role_kept} "
             f"db_ger={cb_db_ger_kept} items={cb_db_items_kept} "
             f"info={cb_info_kept} commit={cb_commit_kept} evol={cb_evol_kept}")
+
+        # phase 61: 404 膜拜钻石兽 (schema v49). The role row carries the one
+        # active type-6 task, its sequence, fought flag and promised reward; the
+        # guild row carries the daily worship counters and shared pool. A first
+        # worship survives SIGKILL, a seeded 64001 fight marks fought and stores
+        # its reward across another SIGKILL, claim pays it and drains the pool,
+        # and rolling the guild day back resets 0/0/0 through the info query.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM guild_member")
+        con.execute("DELETE FROM guild")
+        con.execute("DELETE FROM role_daily WHERE role_id = ?", (role_id,))
+        con.execute(
+            "DELETE FROM task WHERE role_id = ? AND task_id BETWEEN 61001 AND 64001",
+            (role_id,))
+        con.execute(
+            "UPDATE role SET gold = 100000, diamond = 1000, worship_task_id = 0,"
+            " worship_seq = 0, worship_task_fought = 0, worship_fight_reward = 0"
+            " WHERE id = ?", (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        info_noguild = family_worship_info(client)
+        limit_noguild = family_worship_limit(client)
+        gname = ("膜拜" + account[:6]).encode()
+        cbody = struct.pack(">H", len(gname)) + gname + bytes([1])
+        created = Reader(client.call(CMD_FAMILY_CREATE, cbody).payload)
+        create_status = created.u8()
+        guild = read_family_row(created)
+        created.u32()
+        guild_id = guild["familyID"]
+        w1 = family_worship(client, 1)
+        info_w1 = family_worship_info(client)
+        rows_w1, rows_w1_ok = task_info(client)
+        rows_w1 = rows_w1[4]
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_kept = family_worship_info(client)
+        rows_kept, _ = task_info(client)
+        rows_kept = rows_kept[4]
+        con = sqlite3.connect(args.db)
+        role_kept = con.execute(
+            "SELECT worship_task_id,worship_seq,worship_task_fought,"
+            "worship_fight_reward, gold, diamond FROM role WHERE id = ?",
+            (role_id,)).fetchone()
+        guild_kept = con.execute(
+            "SELECT worship_day,worship_times,worship_reward FROM guild WHERE id = ?",
+            (guild_id,)).fetchone()
+        con.close()
+        failures += not step(
+            "404 worship day/active task/personal+ guild counters survive SIGKILL",
+            create_status == FAMILY_CREATE_OK and guild_id > 0
+            and info_noguild == (0, 0, 0, True)
+            and limit_noguild == (0, 0, 0, True)
+            and w1 == {"type": 1, "result": 1, "task_id": 61001,
+                       "consumed": True}
+            and info_w1 == (1, 1, 5, True)
+            and rows_w1 == [(61001, 3, 1)] and rows_w1_ok
+            and info_kept == (1, 1, 5, True)
+            and rows_kept == [(61001, 3, 1)]
+            and role_kept[:4] == (61001, 1, 0, 0)
+            and role_kept[4:] == (100000, 700)
+            and guild_kept[0] > 0 and guild_kept[1:] == (1, 5),
+            f"create={create_status} guild={guild_id} w1={w1} info={info_w1} "
+            f"rows={rows_w1} kept={info_kept}/{rows_kept} role={role_kept} "
+            f"guild={guild_kept}")
+
+        # Seed the last type-6 task (64001, condition 803) on the same guild so
+        # the persistent fought flag, promised reward and pool deduction are
+        # exercised without walking 16 earlier rows in SQL.
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE role SET worship_task_id = 64001, worship_task_fought = 0,"
+            " worship_fight_reward = 0 WHERE id = ?", (role_id,))
+        con.execute("DELETE FROM task WHERE role_id = ? AND task_id = 64001",
+                    (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        fight = family_worship_fight(client)
+        reward = fight.get("reward", 0)
+        rows_after_fight, _ = task_info(client)
+        rows_after_fight = rows_after_fight[4]
+        second_fight = family_worship_fight(client)
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        rows_kept_fight, _ = task_info(client)
+        rows_kept_fight = rows_kept_fight[4]
+        second_kept_fight = family_worship_fight(client)
+        con = sqlite3.connect(args.db)
+        role_fight = con.execute(
+            "SELECT worship_task_id,worship_task_fought,worship_fight_reward"
+            " FROM role WHERE id = ?", (role_id,)).fetchone()
+        con.close()
+        before_claim402 = role_snapshot(client)
+        claim402 = task_operate(client, 2, 64001)
+        after_claim402 = role_snapshot(client)
+        info_claim = family_worship_info(client)
+        rows_claim, _ = task_info(client)
+        rows_claim = rows_claim[4]
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_claim_kept = family_worship_info(client)
+        rows_claim_kept, _ = task_info(client)
+        rows_claim_kept = rows_claim_kept[4]
+        con = sqlite3.connect(args.db)
+        role_claim = con.execute(
+            "SELECT worship_task_id,worship_task_fought,worship_fight_reward,"
+            "diamond FROM role WHERE id = ?", (role_id,)).fetchone()
+        guild_claim = con.execute(
+            "SELECT worship_times,worship_reward FROM guild WHERE id = ?",
+            (guild_id,)).fetchone()
+        task_claim = con.execute(
+            "SELECT status FROM task WHERE role_id = ? AND task_id = 64001",
+            (role_id,)).fetchone()
+        version49 = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "404 64001 fight/fought/reward/pool survive SIGKILL and claim pays "
+            "the diamond reward before draining the pool",
+            fight["status"] == 1 and 1 <= reward <= 5
+            and rows_after_fight == [(64001, 3, 1)]
+            and second_fight == {"status": 4, "consumed": True}
+            and rows_kept_fight == [(64001, 3, 1)]
+            and second_kept_fight == {"status": 4, "consumed": True}
+            and role_fight == (64001, 1, reward)
+            and claim402["type"] == 6 and claim402["task_id"] == 64001
+            and claim402["status"] == 4
+            and [(k, v) for k, v, _ in claim402["rewards"]] == [(2, reward)]
+            and after_claim402["gold"] == before_claim402["gold"] + reward
+            and info_claim == (1, 1, 5 - reward, True)
+            and rows_claim == []
+            and info_claim_kept == (1, 1, 5 - reward, True)
+            and rows_claim_kept == []
+            and role_claim == (0, 0, 0, after_claim402["gold"])
+            and guild_claim == (1, 5 - reward)
+            and task_claim == (4,)
+            and version49 == SCHEMA_VERSION == 49,
+            f"fight={fight.get('status')}/{reward} rows={rows_after_fight} "
+            f"second={second_fight}/{second_kept_fight} role_fight={role_fight} "
+            f"claim={claim402} diamond={before_claim402['gold']}->"
+            f"{after_claim402['gold']} info={info_claim}->{info_claim_kept} "
+            f"rows={rows_claim}/{rows_claim_kept} role={role_claim} "
+            f"guild={guild_claim} task={task_claim} version={version49}")
+
+        # Roll the guild worship day back and clear the personal counter: the
+        # info query resets the guild 0/0/0 and persists it across another kill.
+        client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE guild SET worship_day = 0, worship_times = 9,"
+            " worship_reward = 77 WHERE id = ?", (guild_id,))
+        con.execute("DELETE FROM role_daily WHERE role_id = ? AND key = 26",
+                    (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        info_reset = family_worship_info(client)
+        con = sqlite3.connect(args.db)
+        guild_reset = con.execute(
+            "SELECT worship_day,worship_times,worship_reward FROM guild WHERE id = ?",
+            (guild_id,)).fetchone()
+        con.close()
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_reset_kept = family_worship_info(client)
+        client.close()
+        failures += not step(
+            "404 worship day rollover resets personal/guild/pool to 0 and the "
+            "reset guild row survives SIGKILL",
+            info_reset == (0, 0, 0, True)
+            and guild_reset[0] > 0 and guild_reset[1:] == (0, 0)
+            and info_reset_kept == (0, 0, 0, True),
+            f"info={info_reset} guild={guild_reset} kept={info_reset_kept}")
 
     finally:
         server.stop()

@@ -781,6 +781,53 @@ inline constexpr uint16_t kScFamilyLeave = 0x340C;
 // PM_FamilyMember::create. TK_NodeUnionRank sorts the array by power itself.
 inline constexpr uint16_t kCmdFamilyMemberList = 0x3445;
 inline constexpr uint16_t kScFamilyMemberList = 0x3446;
+// 膜拜钻石兽 (404, TK_LayerUnionOrz / TK_UnionManager). The two generated STUBs
+// 0x343e / 0x3443 only cover the info/limit probes; the client also sends the
+// worship action 0x343a {u8 type} and the challenge 0x343c (empty).
+//   0x343a cs_family_worship -> 0x343b sc_family_worship
+//          {u8 reqType, u8 result}, result 1 also carries u32 taskId
+//   0x343c cs_family_worship_fight -> 0x343d sc_family_worship_fight
+//          {u8 status, u16 ignored, sc_fight structDatas, u32 reward} on 1/2
+//   0x343e cs_family_worship_info -> 0x343f sc_family_worship_info
+//          {u8 personalTimes, u8 guildTimes, u32 rewardPool}
+//   0x3443 cs_family_worship_limit -> 0x3444 sc_family_worship_limit
+//          {u8 personalLimit, u8 guildLimit, u16 refreshCost}
+// Push frames: 0x3440 {u8 personalTimes}, 0x3441 {u32 fightReward},
+// 0x3442 {u8 guildTimes, u32 rewardPool}.
+inline constexpr uint16_t kCmdFamilyWorship = 0x343A;
+inline constexpr uint16_t kScFamilyWorship = 0x343B;
+inline constexpr uint16_t kCmdFamilyWorshipFight = 0x343C;
+inline constexpr uint16_t kScFamilyWorshipFight = 0x343D;
+inline constexpr uint16_t kCmdFamilyWorshipInfo = 0x343E;
+inline constexpr uint16_t kScFamilyWorshipInfo = 0x343F;
+inline constexpr uint16_t kScFamilyWorshipSelf = 0x3440;
+inline constexpr uint16_t kScFamilyWorshipRefreshFightReward = 0x3441;
+inline constexpr uint16_t kScFamilyWorshipFamily = 0x3442;
+inline constexpr uint16_t kCmdFamilyWorshipLimit = 0x3443;
+inline constexpr uint16_t kScFamilyWorshipLimit = 0x3444;
+// sc_family_worship result codes (the client maps each to a text id; only
+// result 1 reads the trailing u32 taskId).
+inline constexpr uint8_t kWorshipResultOk = 1;
+inline constexpr uint8_t kWorshipResultNoGuild = 2;
+inline constexpr uint8_t kWorshipResultPersonalLimit = 3;
+inline constexpr uint8_t kWorshipResultGuildLimit = 4;
+inline constexpr uint8_t kWorshipResultNoReward = 5;   // type1: no eligible task; type2: not enough gold
+inline constexpr uint8_t kWorshipResultRefreshEmpty = 6;  // type2: no eligible task
+// Daily worship limits / shared pool. No xml table carries these numbers, so
+// this server picks a small ladder: 3 personal worships, 10 guild worships and
+// 5 diamonds added to the guild pool per worship; a refresh costs 1000 gold.
+inline constexpr uint8_t kWorshipPersonalLimit = 3;
+inline constexpr uint8_t kWorshipGuildLimit = 10;
+inline constexpr uint16_t kWorshipRefreshCost = 1000;
+inline constexpr uint32_t kWorshipRewardPerWorship = 5;
+// The diamond reward promised by cs_family_worship_fight is damage / this rate,
+// clamped to the guild pool; any hit (damage > 0) yields at least one diamond
+// when the pool is non-empty so the result screen is not always empty.
+inline constexpr uint32_t kWorshipDamagePerDiamond = 100;
+// 钻石兽 is xml/general 7020 (帝牙卢卡) in the generated tables; the panel's
+// boss preview and the challenge fight both resolve the same row.
+inline constexpr uint16_t kWorshipBossTypeId = 7020;
+inline constexpr uint16_t kWorshipFightTaskId = 64001;
 // sc_family_create status: 0 is the only value that sets isHasUnion(1) and the
 // seven permission flags; anything else leaves the role guild-less. The reply
 // always carries the full family row (PM_FamilyInfo::update) and a u32 request id.
@@ -1477,6 +1524,14 @@ inline constexpr uint16_t kTaskConditionActivityEnergy = 130;
 // made then, while the boss panel itself is open around the clock here.
 inline constexpr uint16_t kTaskConditionNanmNoon = 3004;
 inline constexpr uint16_t kTaskConditionNanmNight = 3003;
+// 膜拜钻石兽 (404): 125 = 每日膜拜一次精灵王 (daily 40023/40037/40051/40069);
+// 800 = 膜拜赠礼 (immediate); 801/802 = 收集 target 星 0 阶精灵/装备 value 个;
+// 803 = 挑战钻石兽一次 (the fight marks progress, claim consumes the task).
+inline constexpr uint16_t kTaskConditionWorship = 125;
+inline constexpr uint16_t kTaskConditionWorGift = 800;
+inline constexpr uint16_t kTaskConditionWorCollectGer = 801;
+inline constexpr uint16_t kTaskConditionWorCollectEquip = 802;
+inline constexpr uint16_t kTaskConditionWorFight = 803;
 // `role_daily.key` values (schema v24). 购买体力 counts refills, 消耗钻石 counts the
 // diamonds themselves, so a 3-refill purchase moves both by 3 and by its price.
 // 3/4 count world-boss challenges made inside the 12:30-13:30 / 20:00-21:00 window.
@@ -1510,6 +1565,10 @@ inline constexpr uint32_t kDailyEnergyClaimedMask = 16;
 // (mode 2). view/refresh/get/free_get share the counter so the rows returned by
 // view/refresh are exactly what get/free_get pays.
 inline constexpr uint32_t kDailyBoxOfferBase = 17;
+// 膜拜钻石兽 personal daily count (404): key 26 counts today's successful
+// worships for condition 125 and the personal limit; the legacy box offer keys
+// end at 25 (17 + 3*3 - 1).
+inline constexpr uint32_t kDailyWorship = 26;
 inline constexpr uint8_t kBoxFreeItemMax = 5;
 inline constexpr uint8_t kBoxFreeDiamondMax = 1;
 // `xml/shop/box` ids used by the gacha cards (24003 is remapped to 24100 by
@@ -1538,6 +1597,14 @@ inline constexpr uint8_t kBoxItemRefused = 2;
 // is a one-off. Nothing else resets, because the other daily conditions are
 // still stubs.
 inline constexpr uint8_t kTaskTypeDaily = 2;
+// `xml/task` type 6 = 膜拜钻石兽 tasks (61001..64001). Only the one active row is
+// listed in sc_task_get_info; claims reset daily through role.task_claims' day.
+inline constexpr uint8_t kTaskTypeWor = 6;
+// One derived/claim status row of an xml/task task: shape of EvaluateTask.
+struct TaskState {
+  uint8_t status = kTaskInProgress;
+  uint32_t value = 0;
+};
 // The 20 活跃度 boxes of `xml/task_box` (5 per level band). The client resolves
 // band -> id itself (PM_LayerTaskMain::updateTaskBoxStatus @0x182016c reads
 // TK_RoleData's level: <=24 -> 70001-70005, 25-44 -> +5, 45-59 -> +10, 60+ ->
@@ -2635,6 +2702,13 @@ class World {
   void OnFamilyGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyRequestJoin(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyLeave(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 膜拜钻石兽 (404, schema v49): sc_family_worship_info 0x343e,
+  // sc_family_worship_limit 0x3443, cs_family_worship 0x343a and
+  // cs_family_worship_fight 0x343c all run through these helpers.
+  void OnFamilyWorshipInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyWorshipLimit(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyWorship(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyWorshipFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyMemberList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTalkWorld(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTalkRecentList(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2906,6 +2980,15 @@ class World {
   // the frame updates.
   void PushTaskChange(SessionState* session, std::initializer_list<uint16_t> condition_types,
                       bool boxes, bool pre_push = false);
+  // 0x4E8C for the single active 膜拜钻石兽 task: adds `row` when `task_id != 0`
+  // and sends it in `removed` when `removed` is true. No-op until the session
+  // has fetched cs_task_get_info, like PushTaskChange.
+  void PushWorTaskChange(SessionState* session, uint32_t task_id, TaskState state,
+                         bool removed, bool pre_push = false);
+  // 膜拜钻石兽 push fan-out: 0x3442 {u8 guildTimes, u32 pool} + 0x3441
+  // {u32 fightReward} to every online member of the guild (and 0x3440
+  // {u8 personalTimes} to the acting session).
+  void PushGuildWorship(SessionState* session, Guild* guild, bool personal);
   // 16-field item record matching ItemData::ReadFromEquipSteam(buf, b=0).
   void WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
                         SerBuffer* out);
@@ -3022,6 +3105,8 @@ class World {
   std::unordered_map<int64_t, Guild> guilds_;
   std::unordered_map<int64_t, int64_t> guild_of_role_;
   bool guilds_loaded_ = false;
+  // Fight counter, 膜拜钻石兽 challenge (404).
+  uint64_t worship_fights_ = 0;
   // Fight counter, only used to seed the deterministic island battle.
   uint64_t dragon_fights_ = 0;
   // Same for the 飞机 mine fights.

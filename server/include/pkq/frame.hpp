@@ -140,6 +140,12 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // -> 0x50e1 both keep request+1; listed so the pair cannot drift.
     case 0x50DD: return 0x50DE;  // cs_sign_reward_info -> sc_sign_reward_info
     case 0x50E0: return 0x50E1;  // cs_sign_reward -> sc_sign_reward
+    // 膜拜钻石兽 (404, TK_LayerUnionOrz / TK_UnionManager): all four pairs keep
+    // request+1; listed so the client's worship ids cannot drift.
+    case 0x343A: return 0x343B;  // cs_family_worship -> sc_family_worship
+    case 0x343C: return 0x343D;  // cs_family_worship_fight -> sc_family_worship_fight
+    case 0x343E: return 0x343F;  // cs_family_worship_info -> sc_family_worship_info
+    case 0x3443: return 0x3444;  // cs_family_worship_limit -> sc_family_worship_limit
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);
