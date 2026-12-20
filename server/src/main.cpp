@@ -568,6 +568,14 @@ int SelfTest() {
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
          "cs_maintask_draw reply is 0x4014");
+  expect(pkq::ResponseCommandFor(0x3A14) == 0x3A15,
+         "cs_carlos_relic_mov reply is 0x3A15");
+  expect(pkq::ResponseCommandFor(0x3A16) == 0x3A17,
+         "cs_carlos_relic_mov_stop reply is 0x3A17");
+  expect(pkq::ResponseCommandFor(0x3A2B) == 0x3A2E,
+         "cs_carlos_relic_talk reply is 0x3A2E");
+  expect(pkq::ResponseCommandFor(0x3A2C) == 0x3A2D,
+         "cs_carlos_relic_get_talk reply is 0x3A2D");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

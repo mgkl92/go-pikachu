@@ -5,6 +5,7 @@ Wire format (reversed from libgame.so):
   [u16 BE total_len][u8 flag][u16 BE cmd][payload]
   response cmd = request cmd + 1, all integers big-endian.
 """
+import math
 import os
 import re
 import socket
@@ -511,6 +512,26 @@ CMD_DRAGON_UNREQUEST = 0x3A21
 CMD_DRAGON_ACTIVE = 0x3A1A
 CMD_DRAGON_ROLE_DTL = 0x3A25
 CMD_DRAGON_ISLAND_DETAIL = 0x3A29
+# Slice 5: 飞行/停止/聊天/历史聊天. cs_carlos_relic_talk 0x3a2b is answered by
+# 0x3a2e (not +1), the other three keep the normal +1 pair.
+CMD_DRAGON_MOVE = 0x3A14
+CMD_DRAGON_MOVE_STOP = 0x3A16
+CMD_DRAGON_TALK = 0x3A2B
+CMD_DRAGON_GET_TALK = 0x3A2C
+SC_DRAGON_TALK = 0x3A2E
+# sc_carlos_relic_mov status: 2 shows 50000108; 0 is silent (accepted).
+DRAGON_MOVE_OK = 0
+DRAGON_MOVE_REFUSED = 2
+# The caller's own PM_Carlos_Player row carries the 滑翔机 template (id 1,
+# speed 60) from xml/item/megaaircraft and starts at the map spawn (300,420).
+# Island rows carry their own map coordinates; DRAGON_TEST_ISLAND is slot 5.
+DRAGON_AIRCRAFT_ID = 1
+DRAGON_PLANE_SPEED = 60
+DRAGON_PLANE_BLOOD = 100
+DRAGON_PLANE_SPAWN_X = 300
+DRAGON_PLANE_SPAWN_Y = 420
+DRAGON_TEST_ISLAND_X = 480
+DRAGON_TEST_ISLAND_Y = 600
 # sc_carlos_relic_sign: 1 = 报名成功, 2 = 20000390 (已经报过), 3 = 50000119 (没有这个岛).
 DRAGON_SIGN_OK = 1
 DRAGON_SIGN_ALREADY = 2
@@ -1200,7 +1221,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_RATE_INFO: 0x5B6B,
                      CMD_RATE_CLASS: 0x5B6F,
                      # 飞机聊天: cs_carlos_talk 0x39f6 answers 0x39fb.
-                     CMD_KAROS_TALK: SC_KAROS_TALK}.get(cmd)
+                     CMD_KAROS_TALK: SC_KAROS_TALK,
+                     # 龙穴聊天: cs_carlos_relic_talk 0x3a2b answers 0x3a2e.
+                     CMD_DRAGON_TALK: SC_DRAGON_TALK}.get(cmd)
         if reply_cmd is None:
             reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
@@ -1255,6 +1278,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # update, which is the only path that moves a sprite
                                # the war layer already has.
                                SC_KAROS_SELF, SC_KAROS_UPDATE, SC_KAROS_TALK,
+                               # 龙穴聊天广播 (from another session) shares its
+                               # reply id 0x3a2e, so buffer it like Karos chat.
+                               SC_DRAGON_TALK,
                                # 0x3141 sc_talk_recent_list: a 世界/公会 line is
                                # broadcast on its own clock, so it can land in
                                # front of any reply (including its own request's).
@@ -6076,6 +6102,17 @@ def run(port: int, account: str) -> bool:
     # u64 damageScore (40 bytes). `natureType` has to stay 1..20 because the layer
     # indexes its own slots with nature-1 and its CCB placeholders with
     # nature+61000.
+    def read_dragon_craft_row(rr):
+        row = {"roleID": rr.u32(), "serverID": rr.u32(),
+               "startX": rr.u16(), "startY": rr.u16(),
+               "endX": rr.u16(), "endY": rr.u16(),
+               "fly": rr.u8(), "type": rr.u8(), "target": rr.u8(),
+               "blood": rr.u8(), "rebornSec": rr.u32(), "name": rr.string(),
+               "startSec": rr.u32(), "power": rr.u128(), "level": rr.u16(),
+               "speed": rr.u16()}
+        row["skills"] = [(rr.u32(), rr.u32()) for _ in range(rr.u16())]
+        return row
+
     def read_dragon_war():
         rr = Reader(client.call(CMD_DRAGON_WAR_INFO).payload)
         war = {"status": rr.u8(), "end": rr.u32()}
@@ -6083,7 +6120,7 @@ def run(port: int, account: str) -> bool:
                            "maxHp": rr.u64(), "nowHp": rr.u64(),
                            "posX": rr.u16(), "posY": rr.u16()}
                           for _ in range(rr.u16())]
-        war["crafts"] = rr.u16()
+        war["crafts"] = [read_dragon_craft_row(rr) for _ in range(rr.u16())]
         war["roles"] = [{"roleID": rr.u32(), "serverID": rr.u32(),
                          "power": rr.u128(), "level": rr.u16(), "isMale": rr.u8(),
                          "title": rr.u8(), "head": rr.u32(), "damage": rr.u64()}
@@ -6093,13 +6130,31 @@ def run(port: int, account: str) -> bool:
         war["damage"] = rr.u16()
         return war, rr.pos == len(rr.data)
 
+    def read_dragon_update_frame(payload):
+        ur = Reader(payload)
+        upd = {"crafts": [read_dragon_craft_row(ur) for _ in range(ur.u16())],
+               "islands": []}
+        for _ in range(ur.u16()):
+            upd["islands"].append({
+                "targID": ur.u32(), "state": ur.u32(), "nature": ur.u8(),
+                "maxHp": ur.u64(), "nowHp": ur.u64(),
+                "posX": ur.u16(), "posY": ur.u16()})
+        upd["bigBossEnd"] = ur.u32()
+        upd["attack"] = ur.u16()
+        upd["damage"] = ur.u16()
+        upd["consumed"] = ur.pos == len(ur.data)
+        return upd
+
     dragon_war, done_dw = read_dragon_war()
     now = int(time.time())
     my_row = next((row for row in dragon_war["roles"] if row["roleID"] == role_id), None)
     failures += not step(
         "cs_carlos_relic_war_base_info answers the open window and its six slots",
         done_dw and dragon_war["status"] == 1
-        and now < dragon_war["end"] <= now + 86400 + 3600
+        # PM_NodeSmallBossPoint::onGoClick only sends cs_carlos_relic_mov while
+        # endTime - serverTime < 2401s, so the server keeps a rolling 2400s
+        # active window instead of midnight.
+        and now < dragon_war["end"] <= now + 2401
         and len(dragon_war["islands"]) == DRAGON_ACTIVE_ISLAND_ROWS
         and [i["nature"] for i in dragon_war["islands"]]
         == list(range(1, DRAGON_ACTIVE_ISLAND_ROWS + 1))
@@ -6115,8 +6170,26 @@ def run(port: int, account: str) -> bool:
         # already dented. Every other island still has to be untouched.
         and all(i["nowHp"] == DRAGON_ISLAND_MAX_HP
                 for i in dragon_war["islands"] if i["nature"] != DRAGON_TEST_ISLAND)
-        and all(i["posX"] == 0 and i["posY"] == 0 for i in dragon_war["islands"])
-        and dragon_war["crafts"] == 0
+        and next(i for i in dragon_war["islands"]
+                 if i["targID"] == DRAGON_TEST_ISLAND)["posX"]
+        == DRAGON_TEST_ISLAND_X * 10
+        and next(i for i in dragon_war["islands"]
+                 if i["targID"] == DRAGON_TEST_ISLAND)["posY"]
+        == DRAGON_TEST_ISLAND_Y * 10
+        and all((i["posX"], i["posY"]) != (0, 0)
+                for i in dragon_war["islands"])
+        and len(dragon_war["crafts"]) == 1
+        and dragon_war["crafts"][0]["roleID"] == role_id
+        and dragon_war["crafts"][0]["serverID"] == DRAGON_ZONE
+        and dragon_war["crafts"][0]["startX"] == DRAGON_PLANE_SPAWN_X * 10
+        and dragon_war["crafts"][0]["startY"] == DRAGON_PLANE_SPAWN_Y * 10
+        and dragon_war["crafts"][0]["endX"] == DRAGON_PLANE_SPAWN_X * 10
+        and dragon_war["crafts"][0]["endY"] == DRAGON_PLANE_SPAWN_Y * 10
+        and dragon_war["crafts"][0]["fly"] == DRAGON_AIRCRAFT_ID
+        and dragon_war["crafts"][0]["target"] == 0
+        and dragon_war["crafts"][0]["blood"] == DRAGON_PLANE_BLOOD
+        and dragon_war["crafts"][0]["speed"] == DRAGON_PLANE_SPEED * 10
+        and dragon_war["crafts"][0]["skills"] == []
         and dragon_war["bigBossEnd"] == dragon_war["end"]
         and dragon_war["attack"] == 0 and dragon_war["damage"] == 0,
         f"war={ {k: v for k, v in dragon_war.items() if k != 'islands'} } "
@@ -6129,21 +6202,14 @@ def run(port: int, account: str) -> bool:
     init_push = next((p for p in client.pushes if p.cmd == 0x3A2F), None)
     init_update = None
     if init_push is not None:
-        ir = Reader(init_push.payload)
-        init_update = {"crafts": ir.u16(), "islands": []}
-        for _ in range(ir.u16()):
-            init_update["islands"].append({
-                "targID": ir.u32(), "state": ir.u32(), "nature": ir.u8(),
-                "maxHp": ir.u64(), "nowHp": ir.u64(),
-                "posX": ir.u16(), "posY": ir.u16()})
-        init_update["bigBossEnd"] = ir.u32()
-        init_update["attack"] = ir.u16()
-        init_update["damage"] = ir.u16()
-        init_update["consumed"] = ir.pos == len(ir.data)
+        init_update = read_dragon_update_frame(init_push.payload)
     failures += not step(
         "the war snapshot pushes the 大boss row with the short deadline",
         init_update is not None and init_update["consumed"]
-        and init_update["crafts"] == 0 and len(init_update["islands"]) == 1
+        and len(init_update["crafts"]) == 1
+        and init_update["crafts"][0]["roleID"] == role_id
+        and init_update["crafts"][0]["target"] == 0
+        and len(init_update["islands"]) == 1
         and init_update["islands"][0]["targID"] == 6
         and init_update["islands"][0]["nature"] == 6
         and init_update["islands"][0]["maxHp"] == DRAGON_ISLAND_MAX_HP
@@ -6255,11 +6321,15 @@ def run(port: int, account: str) -> bool:
     war_update = None
     if war_push is not None:
         wr = Reader(war_push.payload)
-        war_update = {"crafts": wr.u16(), "attack": wr.u16(), "damage": wr.u16()}
+        war_update = {"crafts": [read_dragon_craft_row(wr) for _ in range(wr.u16())],
+                      "attack": wr.u16(), "damage": wr.u16()}
         war_update["consumed"] = wr.pos == len(wr.data)
     failures += not step(
         "the attack pushes 0x3a13 with the new attack/damage counters",
-        war_update is not None and war_update["consumed"] and war_update["crafts"] == 0
+        war_update is not None and war_update["consumed"]
+        and len(war_update["crafts"]) == 1
+        and war_update["crafts"][0]["roleID"] == role_id
+        and war_update["crafts"][0]["target"] == 0
         and war_update["attack"] == 1 and war_update["damage"] == attack_damage,
         f"push={war_update}")
 
@@ -6270,27 +6340,20 @@ def run(port: int, account: str) -> bool:
     broadcast_push = next((p for p in client.pushes if p.cmd == 0x3A2F), None)
     broadcast = None
     if broadcast_push is not None:
-        br = Reader(broadcast_push.payload)
-        broadcast = {"crafts": br.u16(), "islands": []}
-        for _ in range(br.u16()):
-            broadcast["islands"].append({
-                "targID": br.u32(), "state": br.u32(), "nature": br.u8(),
-                "maxHp": br.u64(), "nowHp": br.u64(),
-                "posX": br.u16(), "posY": br.u16()})
-        broadcast["bigBossEnd"] = br.u32()
-        broadcast["attack"] = br.u16()
-        broadcast["damage"] = br.u16()
-        broadcast["consumed"] = br.pos == len(br.data)
+        broadcast = read_dragon_update_frame(broadcast_push.payload)
     failures += not step(
         "the attack broadcasts 0x3a2f with the shared island row and the counters",
-        broadcast is not None and broadcast["consumed"] and broadcast["crafts"] == 0
+        broadcast is not None and broadcast["consumed"]
+        and len(broadcast["crafts"]) == 1
+        and broadcast["crafts"][0]["roleID"] == role_id
+        and broadcast["crafts"][0]["target"] == 0
         and len(broadcast["islands"]) == 1
         and broadcast["islands"][0]["targID"] == DRAGON_TEST_ISLAND
         and broadcast["islands"][0]["nature"] == DRAGON_TEST_ISLAND
         and broadcast["islands"][0]["maxHp"] == DRAGON_ISLAND_MAX_HP
         and broadcast["islands"][0]["nowHp"] == pool_left
-        and broadcast["islands"][0]["posX"] == 0
-        and broadcast["islands"][0]["posY"] == 0
+        and broadcast["islands"][0]["posX"] == DRAGON_TEST_ISLAND_X * 10
+        and broadcast["islands"][0]["posY"] == DRAGON_TEST_ISLAND_Y * 10
         and broadcast["bigBossEnd"] == dragon_war["end"]
         and broadcast["attack"] == 1 and broadcast["damage"] == attack_damage,
         f"broadcast={broadcast}")
@@ -6315,22 +6378,45 @@ def run(port: int, account: str) -> bool:
         and active["targID"] == DRAGON_TEST_ISLAND
         and active["nature"] == DRAGON_TEST_ISLAND
         and active["maxHp"] == DRAGON_ISLAND_MAX_HP and active["nowHp"] == pool_left
-        and active["posX"] == 0 and active["posY"] == 0
+        and active["posX"] == DRAGON_TEST_ISLAND_X * 10
+        and active["posY"] == DRAGON_TEST_ISLAND_Y * 10
         and active_bad_status == 2 and active_bad.pos == len(active_bad.data),
         f"active={active} bad={active_bad_status}")
 
-    # 28j'''. The two detail commands are parsed by client-side stubs that read
-    # nothing, so both replies are empty (only the command id changes).
+    # 28j'''. The role detail reply (0x3a26) feeds PM_LayerDragonMain/
+    # PM_LayerDragonFight::onServerMsgRecv: u16 fairy rows (PM_Carlos_Fairy),
+    # u8 enchant type, u16 double-battle rank type. An empty frame left that
+    # header unset and crashed PM_LayerDragonPlayerReport::setGerArrayAddReport
+    # after the plane's 查看 button. The island detail reply (0x3a2a) feeds
+    # PM_LayerDragonMain::onServerMsgRecv, which parses u32 targID + the 25-byte
+    # island part + u16 player count (0 here) and then opens the fight layer; an
+    # empty frame left targID unset and crashed PM_Dragon_island::updatePart.
     role_dtl = client.call(CMD_DRAGON_ROLE_DTL,
                            struct.pack(">II", role_id, DRAGON_ZONE))
-    island_dtl = client.call(CMD_DRAGON_ISLAND_DETAIL, struct.pack(
-        ">I", DRAGON_TEST_ISLAND))
+    role_r = Reader(role_dtl.payload)
+    role_detail = {"fairies": role_r.u16(), "enchant": role_r.u8(),
+                   "rank": role_r.u16()}
+    role_detail["consumed"] = role_r.pos == len(role_r.data)
+    island_dtl = Reader(client.call(CMD_DRAGON_ISLAND_DETAIL, struct.pack(
+        ">I", DRAGON_TEST_ISLAND)).payload)
+    dtl = {"targID": island_dtl.u32(), "state": island_dtl.u32(),
+           "nature": island_dtl.u8(), "maxHp": island_dtl.u64(),
+           "nowHp": island_dtl.u64(), "posX": island_dtl.u16(),
+           "posY": island_dtl.u16(), "players": island_dtl.u16()}
+    island_dtl_done = island_dtl.pos == len(island_dtl.data)
     failures += not step(
-        "the role and island detail commands answer with empty frames",
-        role_dtl.cmd == 0x3A26 and role_dtl.payload == b""
-        and island_dtl.cmd == 0x3A2A and island_dtl.payload == b"",
-        f"role=0x{role_dtl.cmd:04x}/{len(role_dtl.payload)}B "
-        f"island=0x{island_dtl.cmd:04x}/{len(island_dtl.payload)}B")
+        "the role and island detail replies open the report and fight layer rows",
+        role_dtl.cmd == 0x3A26 and role_detail["consumed"]
+        and role_detail["fairies"] == 0 and role_detail["enchant"] == 0
+        and role_detail["rank"] == 0
+        and island_dtl_done and dtl["targID"] == DRAGON_TEST_ISLAND
+        and dtl["state"] == DRAGON_ISLAND_STATE_ACTIVE
+        and dtl["nature"] == DRAGON_TEST_ISLAND
+        and dtl["maxHp"] == DRAGON_ISLAND_MAX_HP and dtl["nowHp"] == pool_left
+        and dtl["posX"] == DRAGON_TEST_ISLAND_X * 10
+        and dtl["posY"] == DRAGON_TEST_ISLAND_Y * 10
+        and dtl["players"] == 0,
+        f"role=0x{role_dtl.cmd:04x}/{role_detail} island={dtl}/{island_dtl_done}")
 
 
     # 28k. The shared pool and the counters have to be what the next snapshot says:
@@ -6421,11 +6507,15 @@ def run(port: int, account: str) -> bool:
     unreq_again = Reader(client.call(CMD_DRAGON_UNREQUEST).payload).u8()
     attack_unsigned = Reader(client.call(
         CMD_DRAGON_ATTACK, struct.pack(">I", DRAGON_TEST_ISLAND)).payload).u8()
+    move_unsigned = Reader(client.call(
+        CMD_DRAGON_MOVE, struct.pack(">I", DRAGON_TEST_ISLAND)).payload).u8()
     failures += not step(
         "cs_carlos_relic_unrequest clears the sign-up and re-arms the attack gate",
         unreq == 1 and unreq_again == 0
-        and attack_unsigned == DRAGON_ATTACK_NOT_SIGNED,
-        f"unrequest={unreq}/{unreq_again} attack={attack_unsigned}")
+        and attack_unsigned == DRAGON_ATTACK_NOT_SIGNED
+        and move_unsigned == DRAGON_MOVE_REFUSED,
+        f"unrequest={unreq}/{unreq_again} attack={attack_unsigned} "
+        f"move={move_unsigned}")
 
     # The sign gate is what a re-sign has to undo, and with it back on the targID
     # gate is reachable: 999 is outside the active slot range 1..6.
@@ -6437,6 +6527,176 @@ def run(port: int, account: str) -> bool:
         "an unknown targID is refused without a fight block",
         resign == DRAGON_SIGN_OK and unknown_island == DRAGON_ATTACK_NO_ISLAND,
         f"resign={resign} status={unknown_island}")
+
+    # 28o2. 龙穴 plane move/stop (0x3a14/0x3a16) and chat (0x3a2b/0x3a2c).
+    # A successful move answers status 0 and pushes 0x3a2f with my aircraft row
+    # (start = spawn, end = target island, targetID = island, speed 60) plus the
+    # target island row. An unknown targID is status 2 and queues no push.
+    client.pushes.clear()
+    client.call(CMD_VERSION)
+    client.pushes.clear()
+    bad_move = Reader(client.call(
+        CMD_DRAGON_MOVE, struct.pack(">I", 999)).payload)
+    bad_move_status = bad_move.u8()
+    bad_move_done = bad_move.pos == len(bad_move.data)
+    client.call(CMD_VERSION)
+    bad_move_pushes = [p for p in client.pushes if p.cmd == 0x3A2F]
+    failures += not step(
+        "cs_carlos_relic_mov refuses an unknown island without pushing a frame",
+        bad_move_done and bad_move_status == DRAGON_MOVE_REFUSED
+        and bad_move_pushes == [],
+        f"status={bad_move_status} done={bad_move_done} pushes={len(bad_move_pushes)}")
+
+    client.pushes.clear()
+    move_before = int(time.time())
+    mv = Reader(client.call(
+        CMD_DRAGON_MOVE, struct.pack(">I", DRAGON_TEST_ISLAND)).payload)
+    move_status = mv.u8()
+    move_done = mv.pos == len(mv.data)
+    client.call(CMD_VERSION)  # flush: the 0x3a2f push rides behind the reply
+    move_push = next((p for p in client.pushes if p.cmd == 0x3A2F), None)
+    move_update = (read_dragon_update_frame(move_push.payload)
+                   if move_push is not None else None)
+    move_craft = (move_update["crafts"][0]
+                  if move_update is not None and len(move_update["crafts"]) == 1
+                  else {})
+    move_start_sec = move_craft.get("startSec", 0)
+    failures += not step(
+        "cs_carlos_relic_mov answers 0 and pushes 0x3a2f with my flying plane",
+        move_done and move_status == DRAGON_MOVE_OK
+        and move_update is not None and move_update["consumed"]
+        and len(move_update["crafts"]) == 1
+        and move_craft.get("roleID") == role_id
+        and move_craft.get("serverID") == DRAGON_ZONE
+        and move_craft.get("startX") == DRAGON_PLANE_SPAWN_X * 10
+        and move_craft.get("startY") == DRAGON_PLANE_SPAWN_Y * 10
+        and move_craft.get("endX") == DRAGON_TEST_ISLAND_X * 10
+        and move_craft.get("endY") == DRAGON_TEST_ISLAND_Y * 10
+        and move_craft.get("fly") == DRAGON_AIRCRAFT_ID
+        and move_craft.get("target") == DRAGON_TEST_ISLAND
+        and move_craft.get("blood") == DRAGON_PLANE_BLOOD
+        and move_craft.get("speed") == DRAGON_PLANE_SPEED * 10
+        and move_craft.get("skills") == []
+        and abs(move_craft.get("startSec", 0) - move_before) <= 3
+        and len(move_update["islands"]) == 1
+        and move_update["islands"][0]["targID"] == DRAGON_TEST_ISLAND
+        and move_update["islands"][0]["nowHp"] == pool_left
+        and move_update["bigBossEnd"] == dragon_war["end"]
+        and move_update["attack"] == 1
+        and move_update["damage"] == attack_damage,
+        f"status={move_status} move={move_update} before={move_before}")
+
+    # Stop mid-flight: 0x3a17 is empty, the push snaps targetID to 0 and writes
+    # start == end at the interpolated position (no island row).
+    client.pushes.clear()
+    stop_reply = client.call(CMD_DRAGON_MOVE_STOP)
+    client.call(CMD_VERSION)
+    stop_push = next((p for p in client.pushes if p.cmd == 0x3A2F), None)
+    stop_update = (read_dragon_update_frame(stop_push.payload)
+                   if stop_push is not None else None)
+    stop_craft = (stop_update["crafts"][0]
+                  if stop_update is not None and len(stop_update["crafts"]) == 1
+                  else {})
+    failures += not step(
+        "cs_carlos_relic_mov_stop empties the reply and pushes the stopped plane",
+        stop_reply.cmd == 0x3A17 and stop_reply.payload == b""
+        and stop_update is not None and stop_update["consumed"]
+        and len(stop_update["crafts"]) == 1
+        and stop_craft.get("roleID") == role_id
+        and stop_craft.get("target") == 0
+        and stop_craft.get("startX") == stop_craft.get("endX")
+        and stop_craft.get("startY") == stop_craft.get("endY")
+        and stop_craft.get("startX", 0) <= DRAGON_PLANE_SPAWN_X * 10
+        and stop_craft.get("startY", 0) <= DRAGON_PLANE_SPAWN_Y * 10
+        and stop_update["islands"] == []
+        and stop_update["attack"] == 1
+        and stop_update["damage"] == attack_damage,
+        f"reply=0x{stop_reply.cmd:04x}/{len(stop_reply.payload)}B stop={stop_update}")
+
+    # Move again and wait for the server-side arrival timer (travel is distance /
+    # speed rounded up, at least 2 s). After the deadline the next 0x3a11 must
+    # show the plane at the island position with targetID still set.
+    client.pushes.clear()
+    mv2 = Reader(client.call(
+        CMD_DRAGON_MOVE, struct.pack(">I", DRAGON_TEST_ISLAND)).payload)
+    move2_status = mv2.u8()
+    client.call(CMD_VERSION)
+    move2_push = next((p for p in client.pushes if p.cmd == 0x3A2F), None)
+    move2_update = (read_dragon_update_frame(move2_push.payload)
+                    if move2_push is not None else None)
+    move2_craft = (move2_update["crafts"][0]
+                   if move2_update is not None and len(move2_update["crafts"]) == 1
+                   else {})
+    sx = move2_craft.get("startX", 0) / 10.0
+    sy = move2_craft.get("startY", 0) / 10.0
+    ex = move2_craft.get("endX", 0) / 10.0
+    ey = move2_craft.get("endY", 0) / 10.0
+    travel = max(2, int(math.ceil(math.hypot(ex - sx, ey - sy)
+                                    / DRAGON_PLANE_SPEED)))
+    wait_until = move2_craft.get("startSec", 0) + travel + 0.4
+    wait = wait_until - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    arrived_war, arrived_done = read_dragon_war()
+    arrived_craft = (arrived_war["crafts"][0]
+                     if len(arrived_war["crafts"]) == 1 else {})
+    client.call(CMD_VERSION)
+    client.pushes.clear()
+    failures += not step(
+        "cs_carlos_relic_mov lands on the island once the travel time is due",
+        move2_status == DRAGON_MOVE_OK
+        and move2_update is not None and move2_update["consumed"]
+        and move2_craft.get("target") == DRAGON_TEST_ISLAND
+        and move2_craft.get("endX") == DRAGON_TEST_ISLAND_X * 10
+        and move2_craft.get("endY") == DRAGON_TEST_ISLAND_Y * 10
+        and arrived_done
+        and arrived_craft.get("roleID") == role_id
+        and arrived_craft.get("target") == DRAGON_TEST_ISLAND
+        and arrived_craft.get("startX") == DRAGON_TEST_ISLAND_X * 10
+        and arrived_craft.get("startY") == DRAGON_TEST_ISLAND_Y * 10
+        and arrived_craft.get("endX") == DRAGON_TEST_ISLAND_X * 10
+        and arrived_craft.get("endY") == DRAGON_TEST_ISLAND_Y * 10
+        and arrived_craft.get("startSec", 0) >= move2_craft.get("startSec", 0),
+        f"status={move2_status} move={move2_craft} travel={travel} "
+        f"arrived={arrived_craft}")
+
+    # Chat: 0x3a2c returns the ring (initially empty), 0x3a2b appends one
+    # PM_Carlos_Talk row {u32 roleID, string name, string text, u8 ext} and
+    # answers 0x3a2e; the text is the u16-length-prefixed string SerBuffer::Write
+    # emits on the wire, capped at 200 bytes server-side.
+    empty_talk = Reader(client.call(CMD_DRAGON_GET_TALK).payload)
+    talk_rows = empty_talk.u16()
+    empty_talk_done = empty_talk.pos == len(empty_talk.data)
+    talk_text = "hello dragon 龙穴"
+    talk_payload = struct.pack(">H", len(talk_text.encode())) + talk_text.encode()
+    tr = Reader(client.call(CMD_DRAGON_TALK, talk_payload).payload)
+    talk_reply = {"roleID": tr.u32(), "name": tr.string(), "text": tr.string(),
+                  "ext": tr.u8()}
+    talk_done = tr.pos == len(tr.data)
+    got = Reader(client.call(CMD_DRAGON_GET_TALK).payload)
+    got_rows = []
+    for _ in range(got.u16()):
+        got_rows.append({"roleID": got.u32(), "name": got.string(),
+                         "text": got.string(), "ext": got.u8()})
+    got_done = got.pos == len(got.data)
+    long_text = "x" * 260
+    tr2 = Reader(client.call(
+        CMD_DRAGON_TALK,
+        struct.pack(">H", len(long_text)) + long_text.encode()).payload)
+    long_reply = {"roleID": tr2.u32(), "name": tr2.string(), "text": tr2.string(),
+                  "ext": tr2.u8()}
+    long_done = tr2.pos == len(tr2.data)
+    failures += not step(
+        "cs_carlos_relic_talk/get_talk keep a PM_Carlos_Talk ring and answer 0x3a2e",
+        empty_talk_done and talk_rows == 0
+        and talk_done and talk_reply["roleID"] == role_id
+        and talk_reply["name"] == dragon_war["crafts"][0]["name"]
+        and talk_reply["text"] == talk_text and talk_reply["ext"] == 0
+        and got_done and len(got_rows) == 1 and got_rows[0] == talk_reply
+        and long_done and len(long_reply["text"]) == 200
+        and long_reply["text"] == "x" * 200,
+        f"empty={talk_rows}/{empty_talk_done} reply={talk_reply} "
+        f"got={got_rows} long={len(long_reply.get('text', ''))}")
 
     # 28p. 公会: TK_UnionManager::sc_family_get_info @0x1f96f88 reads a u8 flag
     # (1 = no union), then PM_FamilyInfo::update @0x1f9575c reads the whole

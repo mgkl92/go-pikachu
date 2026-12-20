@@ -1727,6 +1727,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDragonRoleDtl: OnDragonRoleDtl(session, in, out); break;
     case kCmdDragonIslandDetail: OnDragonIslandDetail(session, in, out); break;
     case kCmdDragonSelf: OnDragonSelf(session, in, out); break;
+    case kCmdDragonMove: OnDragonMove(session, in, out); break;
+    case kCmdDragonMoveStop: OnDragonMoveStop(session, in, out); break;
+    case kCmdDragonTalk: OnDragonTalk(session, in, out); break;
+    case kCmdDragonGetTalk: OnDragonGetTalk(session, in, out); break;
     case kCmdFamilyInfo: OnFamilyInfo(session, in, out); break;
     case kCmdFamilyCreate: OnFamilyCreate(session, in, out); break;
     case kCmdFamilyCreateConsume: OnFamilyCreateConsume(session, in, out); break;
@@ -8326,6 +8330,11 @@ void World::OnHomesteadUproot(SessionState* session, SerBuffer* in, SerBuffer* o
               static_cast<long long>(role->id), number, was_planted ? 1 : 0);
 }
 
+namespace {
+uint16_t DragonIslandPosX(uint32_t targ_id);
+uint16_t DragonIslandPosY(uint32_t targ_id);
+}  // namespace
+
 // One island row of sc_carlos_relic_war_base_info. PM_Dragon_island::create
 // @0x136934c calls update @0x13691b8, which reads, in this order,
 //   u32 targID (+0x18), u32 islandState (+0x1c), u8 natureType (+0x20),
@@ -8479,7 +8488,7 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
   const uint32_t today = LocalDay(now);
   const Role::DragonState state =
       role == nullptr ? Role::DragonState{} : role->DragonToday(today);
-  const uint32_t end_time = LocalDayEnd(now);
+  const uint32_t end_time = DragonWarEnd(now);
 
   out->WriteU8(kDragonWarStatusRunning);
   out->WriteU32(end_time);
@@ -8494,14 +8503,21 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
     const uint64_t now_hp = pool == nullptr ? kDragonIslandMaxHp : pool->now_hp;
     WriteDragonIslandRow(out, targ_id,
                          now_hp == 0 ? kDragonIslandStateDead : kDragonIslandStateActive,
-                         nature, max_hp, now_hp, 0, 0);
+                         nature, max_hp, now_hp,
+                         static_cast<uint16_t>(DragonIslandPosX(targ_id) * 10),
+                         static_cast<uint16_t>(DragonIslandPosY(targ_id) * 10));
   }
 
-  // Aircraft (PM_Carlos_Player): none. A row is 77 + 8 * skills bytes and nothing
-  // on this server flies, so the map shows islands only. getMyPlayer() is safe
-  // without one: PM_DragonManager's constructor allocates the "my player" object
-  // (manager+0x140) and sc_carlos_relic_self 0x3a24 is the only writer.
-  out->WriteU16(0);
+  // Aircraft (PM_Carlos_Player): one row for the caller, so PM_LayerDragonMain
+  // creates a PM_NodeDragonAirCraft for us and the damage-ranking source
+  // (PM_DragonManager+0xb0) is not empty. The row is the full update row
+  // (roleID/serverID + fields through the u16 attribute count 0).
+  if (role != nullptr) {
+    out->WriteU16(1);
+    WriteDragonPlaneRow(out, *role, static_cast<uint32_t>(now));
+  } else {
+    out->WriteU16(0);
+  }
 
   // Damage ranking. PM_DragonDamageDatasouce::sortArray re-sorts the list itself, so
   // the order is the server's choice; sorting by damage keeps the log readable.
@@ -8531,7 +8547,7 @@ void World::OnDragonWarBaseInfo(SessionState* session, SerBuffer* in, SerBuffer*
   // deadline instead of waiting for the first attack.
   if (role != nullptr) {
     if (const Repository::DragonIslandPool* boss = DragonIslandAt(6)) {
-      PushDragonUpdate(*session, *role, 6, *boss, end_time);
+      PushDragonUpdate(*session, *role, 6, boss, end_time);
     }
   }
 
@@ -8925,14 +8941,142 @@ Repository::DragonIslandPool* World::DragonIslandAt(uint32_t targ_id) {
   return &dragon_islands_.emplace(targ_id, fresh).first->second;
 }
 
+uint32_t World::DragonWarEnd(int64_t now) {
+  const uint32_t now_sec = static_cast<uint32_t>(now);
+  if (dragon_war_end_ <= now_sec) {
+    dragon_war_end_ = now_sec + kDragonWarWindowSeconds;
+  }
+  return dragon_war_end_;
+}
+
+namespace {
+
+// 龙穴的飞机模板来自 xml/item/megaaircraft（PM_DragonManager::
+// initAirCraftTemplete 读的也是它），飞机 id 用 Role::DragonState::plane_level。
+uint16_t DragonAircraftIdFor(const Catalog& catalog, const Role& role) {
+  const uint16_t level = role.dragon.plane_level == 0 ? 1 : role.dragon.plane_level;
+  const MegaAircraftProto* craft = catalog.FindMegaAircraft(level);
+  return craft == nullptr ? kDragonAircraftId : craft->id;
+}
+
+uint16_t DragonAircraftSpeedFor(const Catalog& catalog, const Role& role) {
+  const uint16_t level = role.dragon.plane_level == 0 ? 1 : role.dragon.plane_level;
+  const MegaAircraftProto* craft = catalog.FindMegaAircraft(level);
+  if (craft != nullptr && craft->speed != 0) return craft->speed;
+  return kDragonPlaneSpeed;
+}
+
+// Map coordinates (design pixels inside PM_LayerDragonMain's 640x1223 layer)
+// for the five normal islands plus the 大boss slot 6. The server owns these
+// because the client's `setPosition(getPosX(), getPosY())` puts each
+// `PM_NodeSmallBossPoint` root at the row's posX/posY; sending (0,0) stacks all
+// six nodes in the bottom-left corner and keeps their 前往 buttons off-screen
+// (design (-18,-106) relative to the root). The layout keeps each island's
+// buttons inside the open map area, away from the HUD panels.
+uint16_t DragonIslandPosX(uint32_t targ_id) {
+  switch (targ_id) {
+    case 1: return 160;
+    case 2: return 420;
+    case 3: return 540;
+    case 4: return 120;
+    case 5: return 480;
+    case 6: return 320;
+    default: return 0;
+  }
+}
+
+uint16_t DragonIslandPosY(uint32_t targ_id) {
+  switch (targ_id) {
+    case 1: return 700;
+    case 2: return 850;
+    case 3: return 860;
+    case 4: return 520;
+    case 5: return 600;
+    case 6: return 1020;
+    default: return 0;
+  }
+}
+
+uint32_t DragonTravelSeconds(uint16_t from_x, uint16_t from_y, uint16_t to_x,
+                             uint16_t to_y, uint16_t speed) {
+  const double dx = static_cast<double>(to_x) - static_cast<double>(from_x);
+  const double dy = static_cast<double>(to_y) - static_cast<double>(from_y);
+  const double seconds = std::sqrt(dx * dx + dy * dy) /
+                         static_cast<double>(speed == 0 ? kDragonPlaneSpeed : speed);
+  const uint32_t rounded = static_cast<uint32_t>(std::ceil(seconds));
+  return std::max(kDragonTravelMinSeconds, rounded);
+}
+
+}  // namespace
+
+DragonPlaneState& World::DragonPlane(const Role& role) {
+  auto it = dragon_planes_.find(role.id);
+  if (it == dragon_planes_.end()) {
+    it = dragon_planes_.emplace(role.id, DragonPlaneState{}).first;
+  }
+  return it->second;
+}
+
+bool World::DragonArriveIfDue(Role* role, uint32_t now) {
+  if (role == nullptr) return false;
+  const auto it = dragon_planes_.find(role->id);
+  if (it == dragon_planes_.end()) return false;
+  DragonPlaneState& plane = it->second;
+  if (plane.target == 0 || plane.arrive_at == 0 || now < plane.arrive_at) return false;
+  plane.x = DragonIslandPosX(plane.target);
+  plane.y = DragonIslandPosY(plane.target);
+  plane.arrive_at = 0;
+  plane.start_sec = now;
+  std::printf("[world] dragon plane arrive role=%lld island=%u at=(%u,%u)\n",
+              static_cast<long long>(role->id), plane.target, plane.x, plane.y);
+  return true;
+}
+
+// One full PM_Carlos_Player row (sc_carlos_relic_war_base_info aircraft list,
+// sc_carlos_relic_war_update 0x3a13 and sc_carlos_relic_update 0x3a2f):
+//   u32 roleID, u32 serverID, u16 startX/10, u16 startY/10, u16 endX/10,
+//   u16 endY/10, u8 fly, u8 type, u8 targetID, u8 blood, u32 rebornSec,
+//   string name, u32 startSec, u128 power, u16 level, u16 speed/10,
+//   u16 n + n x {u32, u32}.
+// A flight is start -> end over distance / speed counted from startSec; while
+// idle start == end. The last u16 is the per-player attribute map count, read by
+// PM_Carlos_Player::update/updatePart even when it is zero.
+void World::WriteDragonPlaneRow(SerBuffer* out, Role& role, uint32_t now) {
+  (void)DragonArriveIfDue(&role, now);
+  const DragonPlaneState& plane = DragonPlane(role);
+  const uint16_t end_x = plane.target == 0 ? plane.x : DragonIslandPosX(plane.target);
+  const uint16_t end_y = plane.target == 0 ? plane.y : DragonIslandPosY(plane.target);
+  const uint32_t start_sec = plane.target != 0 ? plane.start_sec : 0;
+  const uint16_t speed = DragonAircraftSpeedFor(*catalog_, role);
+  out->WriteU32(static_cast<uint32_t>(role.id));
+  out->WriteU32(kDragonZone);
+  out->WriteU16(static_cast<uint16_t>(plane.x * 10));
+  out->WriteU16(static_cast<uint16_t>(plane.y * 10));
+  out->WriteU16(static_cast<uint16_t>(end_x * 10));
+  out->WriteU16(static_cast<uint16_t>(end_y * 10));
+  out->WriteU8(static_cast<uint8_t>(DragonAircraftIdFor(*catalog_, role)));
+  out->WriteU8(kDragonPlayerType);
+  out->WriteU8(plane.target);
+  out->WriteU8(kDragonPlaneBlood);
+  out->WriteU32(0);  // rebornSec
+  out->WriteString(role.name);
+  out->WriteU32(start_sec);
+  out->WriteU64(0);  // power, high half
+  out->WriteU64(FightPowerOf(*catalog_, role));
+  out->WriteU16(role.level);
+  out->WriteU16(static_cast<uint16_t>(speed * 10));
+  out->WriteU16(0);  // attribute map count
+}
+
 // 0x3a13 sc_carlos_relic_war_update: u16 n + n x {u32 roleID, u32 serverID,
-// <PM_Carlos_Player::updatePart>}, then u16 attack and u16 damage. This server does
-// not simulate aircraft, so the list is empty and the frame only refreshes the two
-// counters under the map. Without it the war panel keeps printing the numbers the
-// 0x3a11 snapshot carried until the panel is reopened.
-void World::PushDragonWarUpdate(SessionState* session, const Role& role) {
+// <PM_Carlos_Player::updatePart>}, then u16 attack and u16 damage. The aircraft
+// row is always the caller's own plane, so the layer's upDatePlane() loop has the
+// sprite it already knows about.
+void World::PushDragonWarUpdate(SessionState* session, Role& role) {
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   SerBuffer body;
-  body.WriteU16(0);  // aircraft: none
+  body.WriteU16(1);  // aircraft: me
+  WriteDragonPlaneRow(&body, role, now);
   body.WriteU16(role.dragon.attack);
   body.WriteU16(static_cast<uint16_t>(std::min<uint32_t>(role.dragon.damage, 0xFFFF)));
   QueuePush(session->id, kScDragonWarUpdate, body.raw());
@@ -8940,24 +9084,33 @@ void World::PushDragonWarUpdate(SessionState* session, const Role& role) {
 
 // 0x3a2f sc_carlos_relic_update: u16 n + n x aircraft, u16 n + n x island
 // (`u32 targID` + the 25-byte updatePart), u32 bigBossEndTime, u16 attack,
-// u16 damage. The aircraft list is always empty here; the island list always has
-// the one row an attack just changed. Sending it to every logged-in session is
-// what makes the shared pool shared: 0x3a19 only answers the attacker and 0x3a13
-// only refreshes their own counters.
+// u16 damage. The aircraft list carries the caller's own plane (a move / stop
+// changes only that row); the island list has the one row an attack or a move
+// touched, or zero rows for a stop. Sending it to every logged-in session is what
+// makes the shared pool shared: 0x3a19 only answers the attacker and 0x3a13 only
+// refreshes their own counters.
 void World::PushDragonUpdate(const SessionState& session, Role& role, uint32_t targ_id,
-                             const Repository::DragonIslandPool& island,
+                             const Repository::DragonIslandPool* island,
                              uint32_t big_boss_end) {
-  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(static_cast<int64_t>(now));
   const Role::DragonState& state = role.DragonToday(today);
-  const uint8_t nature = DragonNatureForTargId(targ_id);
   SerBuffer body;
-  body.WriteU16(0);  // aircraft: none
-  body.WriteU16(1);  // one island row
-  body.WriteU32(targ_id);
-  WriteDragonIslandPart(&body,
-                        island.now_hp == 0 ? kDragonIslandStateDead
-                                           : kDragonIslandStateActive,
-                        nature, island.max_hp, island.now_hp, 0, 0);
+  body.WriteU16(1);  // aircraft: me, so the layer calls upDatePlane()
+  WriteDragonPlaneRow(&body, role, now);
+  if (island != nullptr) {
+    const uint8_t nature = DragonNatureForTargId(targ_id);
+    body.WriteU16(1);  // one island row
+    body.WriteU32(targ_id);
+    WriteDragonIslandPart(&body,
+                          island->now_hp == 0 ? kDragonIslandStateDead
+                                              : kDragonIslandStateActive,
+                          nature, island->max_hp, island->now_hp,
+                          static_cast<uint16_t>(DragonIslandPosX(targ_id) * 10),
+                          static_cast<uint16_t>(DragonIslandPosY(targ_id) * 10));
+  } else {
+    body.WriteU16(0);  // stop changes only the aircraft row
+  }
   body.WriteU32(big_boss_end);  // +0x184, read by ticktime / onResetWnd
   body.WriteU16(state.attack);
   body.WriteU16(static_cast<uint16_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
@@ -8972,7 +9125,7 @@ void World::BroadcastDragonIslandUpdate(uint32_t targ_id,
     if (other.role_id == 0) continue;
     const auto role_it = roles_.find(other.role_id);
     if (role_it == roles_.end()) continue;
-    PushDragonUpdate(other, *role_it->second, targ_id, island, big_boss_end);
+    PushDragonUpdate(other, *role_it->second, targ_id, &island, big_boss_end);
   }
 }
 
@@ -9159,11 +9312,149 @@ void World::OnDragonActive(SessionState* session, SerBuffer* in, SerBuffer* out)
   out->WriteU32(targ_id);
   WriteDragonIslandPart(
       out, island->now_hp == 0 ? kDragonIslandStateDead : kDragonIslandStateActive,
-      nature, island->max_hp, island->now_hp, 0, 0);
+      nature, island->max_hp, island->now_hp,
+      static_cast<uint16_t>(DragonIslandPosX(targ_id) * 10),
+      static_cast<uint16_t>(DragonIslandPosY(targ_id) * 10));
   std::printf("[world] dragon active role=%lld target=%u hp=%llu/%llu\n",
               static_cast<long long>(role->id), targ_id,
               static_cast<unsigned long long>(island->now_hp),
               static_cast<unsigned long long>(island->max_hp));
+}
+
+void World::OnDragonMove(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_mov 0x3a14 = one u32 targID from
+  // PM_NodeSmallBossPoint/BigBossPoint::onGoClick. sc_carlos_relic_mov 0x3a15 is
+  // read by PM_LayerDragonMain::onServerMsgRecv: status 2 shows 50000108
+  // (不可前往) and any other value is silent, so a refusal has to be 2.
+  uint32_t targ_id = 0;
+  if (!in->ReadU32(&targ_id)) targ_id = 0;
+  Role* role = RoleOf(session);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  uint8_t status = kDragonMoveRefused;
+  uint32_t travel = 0;
+  if (role != nullptr) {
+    const uint32_t today = LocalDay(static_cast<int64_t>(now));
+    Role::DragonState& state = role->DragonToday(today);
+    Repository::DragonIslandPool* island = DragonIslandAt(targ_id);
+    if (state.sign != 0 && island != nullptr) {
+      (void)DragonArriveIfDue(role, now);
+      DragonPlaneState& plane = DragonPlane(*role);
+      const uint16_t end_x = DragonIslandPosX(targ_id);
+      const uint16_t end_y = DragonIslandPosY(targ_id);
+      travel = DragonTravelSeconds(plane.x, plane.y, end_x, end_y,
+                                   DragonAircraftSpeedFor(*catalog_, *role));
+      plane.target = static_cast<uint8_t>(targ_id);
+      plane.start_sec = now;
+      plane.arrive_at = now + travel;
+      status = kDragonMoveOk;
+      PushDragonUpdate(*session, *role, targ_id, island,
+                       DragonWarEnd(static_cast<int64_t>(now)));
+    }
+  }
+  out->WriteU8(status);
+  std::printf("[world] dragon move role=%lld target=%u status=%u travel=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), targ_id, status,
+              travel);
+}
+
+void World::OnDragonMoveStop(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_mov_stop 0x3a16 (empty) from
+  // PM_NodeDragonAirCraft::onStopClick; sc_carlos_relic_mov_stop 0x3a17 is a stub
+  // that reads nothing, so the reply is empty and the state change rides 0x3a2f.
+  (void)in;
+  (void)out;
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const auto it = dragon_planes_.find(role->id);
+  if (it != dragon_planes_.end()) {
+    DragonPlaneState& plane = it->second;
+    if (plane.target != 0 && plane.arrive_at != 0) {
+      // Stop where the client sprite currently is instead of snapping back to
+      // the flight origin, so a stop matches what the player sees.
+      const double end_x = DragonIslandPosX(plane.target);
+      const double end_y = DragonIslandPosY(plane.target);
+      const uint32_t total = plane.arrive_at > plane.start_sec
+                                 ? plane.arrive_at - plane.start_sec
+                                 : 0;
+      const uint32_t elapsed = now > plane.start_sec ? now - plane.start_sec : 0;
+      if (total == 0 || elapsed >= total) {
+        plane.x = static_cast<uint16_t>(end_x);
+        plane.y = static_cast<uint16_t>(end_y);
+      } else {
+        plane.x = static_cast<uint16_t>(
+            static_cast<double>(plane.x) +
+            (end_x - static_cast<double>(plane.x)) *
+                (static_cast<double>(elapsed) / static_cast<double>(total)));
+        plane.y = static_cast<uint16_t>(
+            static_cast<double>(plane.y) +
+            (end_y - static_cast<double>(plane.y)) *
+                (static_cast<double>(elapsed) / static_cast<double>(total)));
+      }
+    }
+    plane.target = 0;
+    plane.arrive_at = 0;
+    plane.start_sec = 0;
+  }
+  PushDragonUpdate(*session, *role, 0, nullptr,
+                   DragonWarEnd(static_cast<int64_t>(now)));
+  const DragonPlaneState& plane = DragonPlane(*role);
+  std::printf("[world] dragon move stop role=%lld at=(%u,%u)\n",
+              static_cast<long long>(role->id), plane.x, plane.y);
+}
+
+void World::OnDragonTalk(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_carlos_relic_talk 0x2b writes one string through SerBuffer::Write, which
+  // prepends a u16 byte length. sc_carlos_relic_talk 0x2e carries a single
+  // PM_Carlos_Talk row: u32 roleID, string name, string text, u8 ext.
+  std::string text;
+  if (!in->ReadString(&text)) text.clear();
+  if (text.size() > kDragonChatMaxBytes) text.resize(kDragonChatMaxBytes);
+  Role* role = RoleOf(session);
+  KarosChatLine line;
+  if (role != nullptr) {
+    line.role_id = static_cast<uint32_t>(role->id);
+    line.name = role->name;
+  }
+  line.text = std::move(text);
+  line.ext = 0;
+  if (role != nullptr) {
+    dragon_chat_.push_back(line);
+    while (dragon_chat_.size() > kDragonChatMaxLines) dragon_chat_.pop_front();
+  }
+  auto write_line = [](SerBuffer* buf, const KarosChatLine& row) {
+    buf->WriteU32(row.role_id);
+    buf->WriteString(row.name);
+    buf->WriteString(row.text);
+    buf->WriteU8(row.ext);
+  };
+  write_line(out, line);
+  if (role != nullptr && !line.text.empty()) {
+    SerBuffer body;
+    write_line(&body, line);
+    for (const auto& [other_id, other] : sessions_) {
+      if (other_id == session->id || !other.LoggedIn()) continue;
+      QueuePush(other_id, kScDragonTalk, body.raw());
+    }
+  }
+  std::printf("[world] dragon talk role=%lld len=%zu rows=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              line.text.size(), dragon_chat_.size());
+}
+
+void World::OnDragonGetTalk(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_carlos_relic_get_talk 0x2c has no body
+  Role* role = RoleOf(session);
+  out->WriteU16(static_cast<uint16_t>(dragon_chat_.size()));
+  for (const KarosChatLine& line : dragon_chat_) {
+    out->WriteU32(line.role_id);
+    out->WriteString(line.name);
+    out->WriteString(line.text);
+    out->WriteU8(line.ext);
+  }
+  std::printf("[world] dragon get talk role=%lld rows=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              dragon_chat_.size());
 }
 
 namespace {
@@ -11763,8 +12054,20 @@ void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // loop finds every key it dereferences, and 0x3a24 then creates the panel
   // synchronously on the 机场页 path.
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
-  const uint32_t end_time = LocalDayEnd(now);
-  const Role::DragonState& state = role->DragonToday(LocalDay(now));
+  const uint32_t end_time = DragonWarEnd(now);
+  Role::DragonState& state = role->DragonToday(LocalDay(now));
+  // PM_LayerUnionPlaneSign::onStartMatchClick sends cs_carlos_relic_self right
+  // after sc_carlos_relic_war_base_info status 1 set isSign/isInWar, so entering
+  // the map already means "in war"; keep the persisted sign in step so the move
+  // and attack gates (which check state.sign) do not refuse a client that thinks
+  // it signed up. An explicit cs_carlos_relic_unrequest still clears it.
+  if (state.sign == 0) {
+    state.sign = 1;
+    role->dragon_dirty = true;
+    repository_->SaveRole(*role);
+    std::printf("[world] dragon enter auto-sign role=%lld\n",
+                static_cast<long long>(role->id));
+  }
   SerBuffer snap;
   snap.WriteU8(kDragonWarStatusRunning);
   snap.WriteU32(end_time);
@@ -11777,59 +12080,74 @@ void World::OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
                              ? kDragonIslandStateDead
                              : kDragonIslandStateActive,
                          nature, island == nullptr ? kDragonIslandMaxHp : island->max_hp,
-                         island == nullptr ? kDragonIslandMaxHp : island->now_hp, 0, 0);
+                         island == nullptr ? kDragonIslandMaxHp : island->now_hp,
+                         static_cast<uint16_t>(DragonIslandPosX(targ_id) * 10),
+                         static_cast<uint16_t>(DragonIslandPosY(targ_id) * 10));
   }
-  snap.WriteU16(0);  // aircraft
+  snap.WriteU16(1);  // the caller's own aircraft row
+  WriteDragonPlaneRow(&snap, *role, static_cast<uint32_t>(now));
   snap.WriteU16(0);  // damage ranking (the panel does not need it)
   snap.WriteU32(end_time);  // bigBossEndTimeLong
   snap.WriteU16(state.attack);
   snap.WriteU16(static_cast<uint16_t>(std::min<uint32_t>(state.damage, 0xFFFF)));
   QueuePrePush(session->id, kScDragonWarInfo, snap.raw());
 
-  out->WriteU32(static_cast<uint32_t>(role->id));
-  out->WriteU32(1);  // serverID
-  out->WriteU16(0);  // startX
-  out->WriteU16(0);  // startY
-  out->WriteU16(0);  // endX
-  out->WriteU16(0);  // endY
-  out->WriteU8(0);   // fly
-  out->WriteU8(0);   // type
-  out->WriteU8(0);   // targetID
-  out->WriteU8(0);   // blood
-  out->WriteU32(0);  // rebornSec
-  out->WriteString(role->name);
-  out->WriteU32(0);  // startSec
-  out->WriteU64(0);  // power high
-  out->WriteU64(0);  // power low
-  out->WriteU16(role->level);
-  out->WriteU16(0);  // speed
-  out->WriteU16(0);  // skill count
-  out->WriteU32(0);  // protocol tail, not read by PM_Carlos_Player::update
-  out->WriteU32(0);
+  // sc_carlos_relic_self @0x1368490 feeds PM_Carlos_Player::update directly, so
+  // the reply is the same full aircraft row the war frame uses.
+  WriteDragonPlaneRow(out, *role, static_cast<uint32_t>(now));
   std::printf("[world] dragon self role=%lld islands=%u attack=%u damage=%u\n",
               static_cast<long long>(role->id),
               static_cast<unsigned>(kDragonActiveIslandRows), state.attack, state.damage);
 }
 
 void World::OnDragonRoleDtl(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  // cs_carlos_relic_role_dtl 0x3a25 = two u32 (roleID, serverID). The client's
-  // sc_carlos_relic_role_dlt @0x1368ca0 is a stub that reads nothing, so the
-  // reply is empty; consuming the request keeps the frame parser aligned.
-  (void)session;
+  // cs_carlos_relic_role_dtl 0x3a25 = two u32 (roleID, serverID), sent by
+  // PM_NodeDragonAirCraft::onLookClick after setLastLookPlayer. The manager's
+  // sc_carlos_relic_role_dlt @0x1368ca0 is only a stub, but the layer handler
+  // (PM_LayerDragonMain/PM_LayerDragonFight::onServerMsgRecv case 0x3a26) does
+  // read the frame: u16 fairy count + PM_Carlos_Fairy rows, u8 enchant type,
+  // u16 double-battle rank type. An empty reply left the count unset and crashed
+  // PM_LayerDragonPlayerReport::setGerArrayAddReport. This server keeps no
+  // dragon fairy roster, so the player report opens with no fairies and no
+  // rank badge; the role header comes from lastLookPlayer the client set.
   uint32_t role_id = 0;
   uint32_t server_id = 0;
   (void)in->ReadU32(&role_id);
   (void)in->ReadU32(&server_id);
-  (void)out;
+  Role* role = RoleOf(session);
+  out->WriteU16(0);  // fairy rows (not persisted yet)
+  out->WriteU8(0);   // enchant type: none
+  out->WriteU16(0);  // double-battle rank type: none
+  std::printf("[world] dragon role dtl role=%lld target=%u server=%u\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id), role_id,
+              server_id);
 }
 
 void World::OnDragonIslandDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  // cs_carlos_relic_island_detail 0x3a29 = one u32 targID; the client's
-  // sc_carlos_relic_island_detail @0x1369020 returns 1 without reading anything.
-  (void)session;
+  // cs_carlos_relic_island_detail 0x3a29 = one u32 targID. The layer handler
+  // (PM_LayerDragonMain::onServerMsgRecv case 0x3a2a) reads:
+  //   u32 targID, <island updatePart 25B>, u16 player count, then that many
+  //   {u32 roleID, u32 serverID, <PM_Carlos_Player::updatePart>} rows
+  // and then opens PM_LayerDragonFight on the island. An empty stub left the
+  // local targID unset -> getDragonIslandBy returned null -> updatePart crashed;
+  // this server has no other players standing on the island, so the list is 0.
   uint32_t targ_id = 0;
-  (void)in->ReadU32(&targ_id);
-  (void)out;
+  if (!in->ReadU32(&targ_id)) targ_id = 0;
+  Role* role = RoleOf(session);
+  (void)role;
+  const uint8_t nature = DragonNatureForTargId(targ_id);
+  const Repository::DragonIslandPool* island = DragonIslandAt(targ_id);
+  const uint64_t max_hp = island == nullptr ? kDragonIslandMaxHp : island->max_hp;
+  const uint64_t now_hp = island == nullptr ? kDragonIslandMaxHp : island->now_hp;
+  const uint32_t state = island != nullptr && island->now_hp == 0
+                             ? kDragonIslandStateDead
+                             : kDragonIslandStateActive;
+  out->WriteU32(targ_id);
+  WriteDragonIslandPart(
+      out, state, nature, max_hp, now_hp,
+      static_cast<uint16_t>(DragonIslandPosX(targ_id) * 10),
+      static_cast<uint16_t>(DragonIslandPosY(targ_id) * 10));
+  out->WriteU16(0);  // players on the island (the fight layer lists opponents)
 }
 
 void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -11844,7 +12162,7 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   }
   const int64_t now_sec = static_cast<int64_t>(std::time(nullptr));
   const uint32_t today = LocalDay(now_sec);
-  const uint32_t big_boss_end = LocalDayEnd(now_sec);
+  const uint32_t big_boss_end = DragonWarEnd(now_sec);
   Role::DragonState& state = role->DragonToday(today);
   // sc_carlos_relic_attack @0x136bea4 only takes the `(byte)(status - 1) < 2` branch
   // for 1 and 2; every other value shows a message and reads nothing, so a refusal
@@ -11939,7 +12257,9 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   const uint8_t nature = DragonNatureForTargId(targ_id);
   WriteDragonIslandPart(
       out, island->now_hp == 0 ? kDragonIslandStateDead : kDragonIslandStateActive,
-      static_cast<uint8_t>(nature), island->max_hp, island->now_hp, 0, 0);
+      static_cast<uint8_t>(nature), island->max_hp, island->now_hp,
+      static_cast<uint16_t>(DragonIslandPosX(targ_id) * 10),
+      static_cast<uint16_t>(DragonIslandPosY(targ_id) * 10));
   // 金币 goes in the `coin` field (20007), the same slot the world boss pays its
   // damage reward into; 钻石/徽章 stay 0 because one attack earns neither.
   WriteRewardInfo(out, reward_gold, 0, 0, 0, 0, {});

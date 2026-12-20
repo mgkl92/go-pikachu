@@ -566,6 +566,66 @@
         ]
       },
       "note_extra": "Verified 2026-12-20: tapping aircraft centre (202,1331) shows the menu; left look button (88,1330) sends 0x39ed in=8B -> 0x39ee out=8B and shows vsh11106[1区-1]; X (1013,550) closes. Screenshot artifacts/b4tail3_karos_player_report_20261220.png."
+    },
+    "dragon_map": {
+      "note": "PM_LayerDragonMain opened from the plane page: 龙穴 tab (111,369) then 进入战场 (540,1958); five island buttons are PM_NodeSmallBossPoint roots (camera scrolls as the plane moves, so only the initial-map positions are fixed).",
+      "taps": {
+        "enter_war": [
+          540,
+          1958
+        ],
+        "island1": [
+          270,
+          1027
+        ],
+        "island2": [
+          709,
+          774
+        ],
+        "island3": [
+          911,
+          757
+        ],
+        "island4": [
+          203,
+          1330
+        ],
+        "island5": [
+          810,
+          1195
+        ],
+        "back": [
+          990,
+          250
+        ],
+        "chat_open": [
+          1045,
+          1899
+        ]
+      },
+      "note_extra": "Verified 2026-12-20 M23 slice 5: entering the map auto-signs (server log 'dragon enter auto-sign role=1') and the 0x3a12/0x3a2f payloads move the own aircraft. Double-tapping an island button (0.25s gap) sends cs_carlos_relic_mov 0x3a14 -> 0x3a15 and the plane flies there; arrival sends cs_carlos_relic_island_detail 0x3a29 -> 0x3a2a (31B) and opens the island fight layer. Tapping the plane sprite mid-flight opens its popup with 查看/暂停; the 68x68 暂停 button is inside that popup and sends cs_carlos_relic_mov_stop 0x3a16 -> 0x3a17 (0B reply, 0x3a2f push); after stop the plane stays at its current point and 暂停 hides. The plane root/island positions scroll with the map camera, so resolve them from the scene tree or a fresh screenshot. Screenshots artifacts/m23_dragon_map_20261220.png, m23_dragon_island_detail_20261220.png, m23_dragon_stop_popup_20261220.png, m23_dragon_stopped_20261220.png."
+    },
+    "dragon_chat": {
+      "note": "PM_LayerDragonChat overlay inside PM_LayerDragonMain, opened by the chat bubble (1045,1899); native CCEditBox input and 发送.",
+      "taps": {
+        "chat_open": [
+          1045,
+          1899
+        ],
+        "input": [
+          321,
+          2085
+        ],
+        "send": [
+          931,
+          2093
+        ],
+        "back": [
+          990,
+          250
+        ]
+      },
+      "note_extra": "Verified 2026-12-20 M23 slice 5: focus input (321,2085); `adb shell input text hello`; `adb shell input keyevent 66` commits the native CCEditBox; tap 发送 (931,2093) sends cs_carlos_relic_talk 0x3a2b in=7B -> 0x3a2e out=22B and the row appears in the chat list (server log 'dragon talk role=1 len=5 rows=1'). Screenshot artifacts/m23_dragon_chat_sent_20261220.png."
     }
   },
   "flow_guild_create": [

@@ -10,7 +10,43 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**M16 切片 6 成长主线任务（`PM_SevenGrowManager` 0x4011/0x4013 + `xml/maintasks`）已实现并通过 arm64 原 UI 验收（schema v44）**：
+**最新（2026-12-20）**：**M23 切片 5 龙穴飞行/暂停/聊天已实现并通过 arm64 原 UI 验收（schema 仍 v44）**：
+- 命令：`cs_carlos_relic_mov 0x3a14 {u32 targID} -> 0x3a15 u8 status`（0 成功/2 不可前往；
+  `travel=max(2,ceil(hypot/speed))`）、`cs_carlos_relic_mov_stop 0x3a16 -> 0x3a17` 空回包 +
+  0x3a2f 推送、`cs_carlos_relic_talk 0x3a2b {u16 len+bytes} -> 0x3a2e 单行 PM_Carlos_Talk`、
+  `cs_carlos_relic_get_talk 0x3a2c -> 0x3a2d u16 n + 行`；`ResponseCommandFor` 显式
+  `0x3a14→0x3a15`/`0x3a16→0x3a17`/`0x3a2b→0x3a2e`/`0x3a2c→0x3a2d`，`--self-test` 4 条。
+- 状态：0x3a12/0x3a13/0x3a2f 复用 `PM_Carlos_Player` 行；岛屿坐标服务端统一给
+  （1=(160,700)、2=(420,850)、3=(540,860)、4=(120,520)、5=(480,600)、6 大 boss=(320,1020)，
+  出生点 (300,420)，全部 ×10 上线）；`DragonWarEnd` 把战场结束时间改成滚动 2400 秒
+  （客户端 onGoClick/timeTick 用 `endTime-serverTime < 0x961` 判活）；0x3a12 进图在
+  `sign==0` 时自动置 1 并 `SaveRole`（显式 0x3a21 仍清 0）；飞机位置/聊天只放会话内存。
+- 空回包崩溃修复：0x3a29 必须回 `u32 targID + 25B island part + u16 0`（31B，否则
+  `PM_Dragon_island::updatePart+28` SIGSEGV）；0x3a25 必须回 `u16 0 + u8 0 + u16 0`（5B，
+  否则 `PM_LayerDragonPlayerReport::setGerArrayAddReport+816` SIGSEGV）。
+- 断言：`vertical_slice` **317 ×2**（28j'' 改角色/岛屿详情解析，新增 move/arrive/广播/
+  窗口/坐标/聊天断言）；`persistence_check` **212**（`SCHEMA_VERSION=44` 不变，phase 39/40
+  + 53 全绿）；`--self-test` 与 ctest 1/1。
+- arm64 原 UI（无 Frida 伪造/删节点）：龙穴 tab `(111,369)` → `进入战场 (540,1958)` 日志
+  `dragon enter auto-sign role=1` + `pre-push 0x3a12 out=253B`；双击岛5 `(810,1195)` →
+  `dragon move target=5 travel=5`/`0x3a14 out=1B`/`push 0x3a2f out=101B`，到达
+  `0x3a29 out=31B` 打开快龙战斗层 `100000/100000` 无 SIGSEGV；返回 `(990,250)` 后重飞，
+  点飞机弹出 `查看/暂停`，点暂停 → `dragon move stop role=1 at=(382,808)` /
+  `0x3a16 in=0B -> out=0B`，飞机停在原地且不触发到达；聊天 `(1045,1899)`→输入
+  `(321,2085)` 输入 `hello`+`keyevent 66`→发送 `(931,2093)` → `dragon talk len=5 rows=1`/
+  `0x3a2b in=7B -> out=22B`，列表显示消息；全程无 `Fatal signal/SIGSEGV`。
+- 截图 `artifacts/m23_dragon_map_20261220.png`、`m23_dragon_island_detail_20261220.png`、
+  `m23_dragon_stop_popup_20261220.png`、`m23_dragon_stopped_20261220.png`、
+  `m23_dragon_chat_sent_20261220.png`；坐标入 `tools/coords.json`（`dragon_map`/`dragon_chat`）。
+- 终态：停 12381 清 WAL 从 `/tmp/pkq_p2_pre_ui.db` 恢复（md5
+  `b8987fbb482fe3db16c6db3c5a2f4202`）并重启，pid **88274**，schema v44；role1
+  `level=1/exp=0/role_rank=1/gold=48236974/diamond=12780`；`build/libgame_fix28.so` md5
+  `91bfbc53519fe128f5caaf21659719cc` 未变；`dragon_island` 空。
+下一步（long tail）：**P3a M27 礼盒商店**（0x2ef6/0x2ef8/0x2efa/0x2efc）→ **P3b M15 新签到**
+（0x4212/0x4214/0x4216 + 0x4206 info 槽回填）→ **P3c `airport_nature` 全 0 属性**
+（按表值全 0 只做解析/显示口径，不发明战斗公式）。
+
+**上一轮（2026-12-20）**：**M16 切片 6 成长主线任务（`PM_SevenGrowManager` 0x4011/0x4013 + `xml/maintasks`）已实现并通过 arm64 原 UI 验收（schema v44）**：
 - 命令链（反编译确认）：`cs_maintask_info 0x4011`（空体，`TK_SceneLoading::initDataOnFrame`
   每次进场景发）→ `sc_maintask_info 0x4012` = `{u32 taskID, u64 finish, u8 state}`
   （管理器先清数组再只插 1 行；state 0=进行中/1=可领取）；`cs_maintask_draw 0x4013
@@ -47,13 +83,9 @@
 - 终态：停 12381 清 WAL 从 `/tmp/pkq_p1_pre_ui.db` 恢复并重启
   （`[db] schema at version 44 (was 43)`），pid **45729**；role1 `level=1/role_rank=1/
   gold=48236974/diamond=12780`，`maintask_claim` 0 行，`build/libgame_fix28.so` md5 未变。
-下一步（long tail）：**P2 M23 龙穴剩余**（0x3a14/0x3a16 move/move_stop、0x3a2b/0x3a2c
-talk/get_talk u16 串 + 0x3a12/0x3a2f/0x3a13 move 状态复用 `OnKarosMove*` 模式）→
-**P3a M27 礼盒商店**（0x2ef6/0x2ef8/0x2efa/0x2efc）→ **P3b M15 新签到**
-（0x4212/0x4214/0x4216 + 0x4206 info 槽回填）→ **P3c `airport_nature` 全 0 属性**
-（按表值全 0 只做解析/显示口径，不发明战斗公式）。
 
-**上一轮（2026-12-20）**：**ARM64 清单 B4 尾 3 技能冷却持久化 / 战场剩余命令 / Type-105 拆行已实现并通过 arm64 原 UI 验收（schema v43）**：
+
+**更早（2026-12-20）**：**ARM64 清单 B4 尾 3 技能冷却持久化 / 战场剩余命令 / Type-105 拆行已实现并通过 arm64 原 UI 验收（schema v43）**：
 - 技能冷却：`KarosState::plane_skill_cd` 按 `skill_id` 存 unix 秒截止，schema **v42→v43**
   新增 `plane_skill_cd(role_id, skill_id, use_time)`；`KarosSkillRows` 清理过期项并标 dirty，
   `OnKarosUsePlaneSkill` 成功后 `SaveRole`，`PushKarosSelf`/`OnKarosSelf` 读写真实冷却；

@@ -73,6 +73,12 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x3A1C: return 0x3A1D;  // cs_carlos_relic_open_reward_box -> ...
     case 0x3A1F: return 0x3A20;  // cs_carlos_relic_buy -> sc_carlos_relic_buy
     case 0x3A21: return 0x3A22;  // cs_carlos_relic_unrequest -> ...
+    // 龙穴飞行/聊天 (M23 slice 5): mov/mov_stop keep +1; talk 0x3a2b answers
+    // 0x3a2e and get_talk 0x3a2c answers 0x3a2d, so both are listed explicitly.
+    case 0x3A14: return 0x3A15;  // cs_carlos_relic_mov -> sc_carlos_relic_mov
+    case 0x3A16: return 0x3A17;  // cs_carlos_relic_mov_stop -> sc_carlos_relic_mov_stop
+    case 0x3A2B: return 0x3A2E;  // cs_carlos_relic_talk -> sc_carlos_relic_talk
+    case 0x3A2C: return 0x3A2D;  // cs_carlos_relic_get_talk -> sc_carlos_relic_get_talk
     case 0x5ABC: return 0x5ABD;  // cs_gerBook_limitRankReward -> sc_gerBook_limitRankReward
     case 0x5AB8: return 0x5ABB;  // cs_gerBook_timeLimitRank -> sc_gerBook_timeLimitRank
     // 好友送体力: 一键领取 0x2de3 is answered with the same frame as the per-row

@@ -109,7 +109,7 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
   @0x13f1978` 在主城都不触发，六条家园回包全部无接收者；详见 `M22_HOMELAND_FARM.md`
   §4.2。切片 2 补了加能量（产量百分比）与家园日志，并修正了信息块 +0x20 的语义
   （`energyTimes`，不是角色等级）。
-  **模块 3（龙穴）服务端 + 协议 + 持久化 + 客户端解析 + 渲染均已满足（A15，2026-12-18）**：
+  **模块 3（龙穴）服务端 + 协议 + 持久化 + 客户端解析 + 渲染均已满足（A15，2026-12-18；切片 5 飞行/暂停/聊天 2026-12-20 已真机验收，`M23` §8）**：
   两条查询真机每次场景加载都会被 `TK_SceneLoading::initDataOnFrame` 发出，
   `tools/frida_dragon_state.py` 读回 `rows island=6`；五条写命令在真机上按过一遍，
   `dragon_island` 与 `dragon` 行跟着动；面板经 `时空要塞(0x2c4) → 巨龙遗迹 →
@@ -195,6 +195,7 @@ schema v31 `dragon` + v32 `dragon_island`，规格 `M23_DRAGON.md`）已落地 |
 | 2026-12-19 | 1 | **B4 尾 2 飞机装配/改装（schema v42）**：`0x5B05→0x5B06` 装备（`{u16 planeID,u16 slot,u64 itemUID,u16 oldPlaneID}`，成功回 13B）、`0x5B07→0x5B08` 卸下、`0x5B0B→0x5B0C` 信息（50 模板×4 槽 2202B）、`0x5B0D→0x5B0E` 合成（mode0 单个/mode1 按 Star/SubStar 分组批量，0/2/3/4）；解析 `airport_nature` 55/`plane_equip_sign` 50/`plane_equip_combine` 24；新 `KarosState::plane_equip` 与 v41→v42 `plane_equip` 表；仅 6..55 模板有 sign 行（防客户端 `createSpriteFrame` 空指针）；断言 vs **310 ×2** / pc **209**；真机原 `PM_LayerUnionPlaneSign`→槽位→`PM_LayerPlaneEquipList` 装备/卸下/单合全通并收 `0x5b05/0x5b07/0x5b0d`，截图 `artifacts/b4tail2_*_20261219.png`；MVP 堆叠模型使原 UI 批量按钮不发包（mode1 协议断言覆盖） | 见 `git log` | 40 | 7–24 |
 | 2026-12-20 | 1 | **M16 切片 6 成长主线任务（schema v44）**：`cs_maintask_info 0x4011→0x4012`（`u32 taskID,u64 finish,u8 state` 只发 `xml/maintasks` 当前未领行）、`cs_maintask_draw 0x4013→0x4014`（`u8 status` + 成功 `u16 n + n×p_rewardValue`；1 成功/2 不存在/3 已领取/4 未完成/5 未开启）；`catalog` 按块解析 `xml/maintasks` 331 行（文件尾杂散 0xef），条件按 `desc` 前缀覆盖 331 行（等级/转生/普通关 page1/转生后关 page4 number=100+N/上阵只数/首只精灵等级/战力/FightPowerOf/funtype=804 家园建筑），精灵进化+转生与装备强化/精炼诚实报 0；新表 `maintask_claim` v43→v44 + phase 53 + v38→v44 迁移；成功领取 `GrantRewards`+`SaveRole` 并推下一行 `0x4012`；断言 vs **312 ×2** / pc **212**；arm64 原 UI：任务(829,466) 默认主线任务页 → 领取(541,1750) 1001/1002/1003，金币 48.23→53.73百万、卡片逐行切到 1004「上阵2只精灵 1/2」；截图 `artifacts/m16_maintask_*_20261220.png`，坐标入 `tools/coords.json` | 见 `git log` | 42 | 5–22 |
 | 2026-12-20 | 1 | **B4 尾 3 技能冷却/战场命令 + Type-105 拆行（schema v43）**：`plane_skill_cd` 按 skill_id 存冷却截止（v42→v43 + phase 51d，SIGKILL 后 `0x39e5` 保持且再请求 status 4）；`0x39ed/0x39ef/0x39f6/0x39f7/0x39f9/0x39fd/0x3a04` 七命令与 `ResponseCommandFor`（`0x39f6→0x39fb` 非相邻）；聊天请求按 `SerBuffer::Write` 的 u16 长度前缀解析；`WriteItemBag` 对 Type-105 按份拆 1-count 行 + `PushItems/PushItemCounts` 降级 `0x2984` 全量刷新，批量合成单帧刷新、原 UI 计数/按钮恢复；断言 vs **311 ×2** / pc **210**；真机原 UI 验收 Type-105 批合、卡洛斯签到/聊天发送/战绩/载具详情、技能冷却停服重连读回；截图 `artifacts/b4tail3_*_20261219.png`/`b4tail3_*_20261220.png`，坐标入 `tools/coords.json` | 见 `git log` | 41 | 6–23 |
+| 2026-12-20 | 1 | **M23 切片 5 龙穴飞行/暂停/聊天（schema 仍 v44）**：`0x3a14→0x3a15` 移动（u32 targID，0/2 状态，travel=max(2,ceil(hypot/speed))）、`0x3a16→0x3a17` 暂停（落在当前插值点 + 0x3a2f 推送）、`0x3a2b→0x3a2e` 团队聊天（u16 串长度 + 行广播，内存 ring 50）、`0x3a2c→0x3a2d` 历史；0x3a12/0x3a13/0x3a2f 复用 `PM_Carlos_Player` 行（坐标 ×10，岛屿 1..5 + 6 大 boss，出生点 300,420），`DragonWarEnd` 改滚动 2400 秒窗口，进图自动 `sign=1` 落库；修复 0x3a25/0x3a29 空回包 SIGSEGV（分别回 5B/31B）；断言 vs **317 ×2** / pc **212**，`--self-test` 新增 4 条映射；arm64 原 UI：自动报名、岛5 到达开战斗层无崩溃、暂停发 0x3a16 停住、聊天 0x3a2b out=22B，全程无 SIGSEGV；截图 `artifacts/m23_dragon_*_20261220.png`，坐标入 `tools/coords.json`（`dragon_map`/`dragon_chat`）；验收后恢复设备库（pid 88274） | 见 `git log` | 43 | 4–21 |
 
 ---
 

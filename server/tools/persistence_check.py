@@ -3560,7 +3560,17 @@ def main() -> int:
                                "maxHp": r.u64(), "nowHp": r.u64(),
                                "posX": r.u16(), "posY": r.u16()}
                               for _ in range(r.u16())]
-            war["crafts"] = r.u16()
+            war["crafts"] = []
+            for _ in range(r.u16()):
+                row = {"roleID": r.u32(), "serverID": r.u32(),
+                       "startX": r.u16(), "startY": r.u16(),
+                       "endX": r.u16(), "endY": r.u16(),
+                       "fly": r.u8(), "type": r.u8(), "target": r.u8(),
+                       "blood": r.u8(), "rebornSec": r.u32(), "name": r.string(),
+                       "startSec": r.u32(), "power": r.u128(), "level": r.u16(),
+                       "speed": r.u16()}
+                row["skills"] = [(r.u32(), r.u32()) for _ in range(r.u16())]
+                war["crafts"].append(row)
             war["roles"] = [{"roleID": r.u32(), "serverID": r.u32(),
                              "power": r.u128(), "level": r.u16(), "isMale": r.u8(),
                              "title": r.u8(), "head": r.u32(), "damage": r.u64()}
@@ -3595,6 +3605,18 @@ def main() -> int:
             war_now["done"] and war_now["status"] == 1
             and war_now["attack"] == dragon_seed["attack"]
             and war_now["damage"] == dragon_seed["damage"]
+            and len(war_now["crafts"]) == 1
+            and war_now["crafts"][0]["roleID"] == role_id
+            and war_now["crafts"][0]["serverID"] == DRAGON_ZONE
+            and war_now["crafts"][0]["fly"] == dragon_seed["plane_level"]
+            and war_now["crafts"][0]["speed"] == 2160
+            and war_now["crafts"][0]["startX"] == 3000
+            and war_now["crafts"][0]["startY"] == 4200
+            and war_now["crafts"][0]["endX"] == 3000
+            and war_now["crafts"][0]["endY"] == 4200
+            and war_now["crafts"][0]["target"] == 0
+            and war_now["crafts"][0]["blood"] == 100
+            and war_now["crafts"][0]["skills"] == []
             and mine is not None and mine["serverID"] == DRAGON_ZONE
             and mine["damage"] == dragon_seed["damage"]
             and len(war_now["islands"]) == DRAGON_ACTIVE_ISLAND_ROWS

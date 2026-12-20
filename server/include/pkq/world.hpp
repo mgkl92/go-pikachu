@@ -1151,6 +1151,23 @@ inline constexpr uint16_t kScDragonWarUpdate = 0x3A13;
 // attack/damage counters plus the island rows and the 大boss deadline, so every
 // connected client sees the shared pool move, not only the attacker.
 inline constexpr uint16_t kScDragonUpdate = 0x3A2F;
+// 龙穴 plane movement and chat (M23 slice 5). All four are request/reply pairs:
+//   cs_carlos_relic_mov 0x3a14 {u32 targID} -> 0x3a15 u8 status (0 = ok,
+//       2 = 50000108, the client's refusal text)
+//   cs_carlos_relic_mov_stop 0x3a16 {} -> 0x3a17 empty
+//   cs_carlos_relic_talk 0x3a2b {string text} -> 0x3a2e one PM_Carlos_Talk row
+//       (u32 roleID, string name, string text, u8 ext)
+//   cs_carlos_relic_get_talk 0x3a2c {} -> 0x3a2d u16 n + n x PM_Carlos_Talk
+inline constexpr uint16_t kCmdDragonMove = 0x3A14;
+inline constexpr uint16_t kScDragonMove = 0x3A15;
+inline constexpr uint16_t kCmdDragonMoveStop = 0x3A16;
+inline constexpr uint16_t kScDragonMoveStop = 0x3A17;
+inline constexpr uint16_t kCmdDragonTalk = 0x3A2B;
+inline constexpr uint16_t kScDragonTalk = 0x3A2E;
+inline constexpr uint16_t kCmdDragonGetTalk = 0x3A2C;
+inline constexpr uint16_t kScDragonGetTalk = 0x3A2D;
+inline constexpr uint8_t kDragonMoveOk = 0;
+inline constexpr uint8_t kDragonMoveRefused = 2;
 // sc_carlos_relic_sign status. 1 is the only value that reaches the "报名成功"
 // branch (text 50000110 + setIsSign(1)); 2 is 20000390 and 3 is 50000119, the two
 // other statuses that print real text. 0 and 4..0x16 only show a message.
@@ -1241,6 +1258,42 @@ inline constexpr uint8_t kDragonActiveIslandRows = kDragonNormalIslandSlots + 1;
 // Zone of every row of the damage ranking. One process serves one zone, the same
 // assumption sc_gerBook_rank makes (kGerBookRankZone).
 inline constexpr uint32_t kDragonZone = 1;
+// 龙穴 plane row (PM_Carlos_Player::update) uses the same ship templates the
+// client loads through PM_DragonManager::initAirCraftTemplete from
+// xml/item/megaaircraft: id 1 滑翔机 at speed 60. Positions are design pixels x10
+// on the wire; the client divides both by 10. The spawn sits in the open middle
+// of the 640x1223 map, clear of the HUD so the plane's stop button is tappable;
+// island rows carry their own map coordinates (DragonIslandPosX/Y in world.cpp),
+// so a hop still animates for kDragonTravelMinSeconds at least.
+inline constexpr uint8_t kDragonAircraftId = 1;
+inline constexpr uint16_t kDragonPlaneSpeed = 60;
+inline constexpr uint8_t kDragonPlaneBlood = 100;
+inline constexpr uint8_t kDragonPlayerType = 0;
+inline constexpr uint16_t kDragonPlaneSpawnX = 300;
+inline constexpr uint16_t kDragonPlaneSpawnY = 420;
+inline constexpr uint32_t kDragonTravelMinSeconds = 2;
+// PM_NodeSmallBossPoint::onGoClick @0x1c18e28 only sends cs_carlos_relic_mov while
+// endTime - serverTime < 0x961 (2401s); PM_LayerDragonTimeCount treats the 2400s
+// before endTime as the active war window and shows the pre-war countdown before
+// it. The server therefore keeps a rolling active window ending kDragonWarWindow
+// seconds ahead instead of pinning endTime to midnight (which would lock movement
+// until the last 40 minutes of the day).
+inline constexpr uint32_t kDragonWarWindowSeconds = 2400;
+// Talk ring limits, matching the Karos chat (PM_LayerDragonChat uses the same
+// PM_Carlos_Talk rows and the client's edit box caps input at 150 bytes).
+inline constexpr size_t kDragonChatMaxLines = 50;
+inline constexpr size_t kDragonChatMaxBytes = 200;
+// 龙穴战场里的飞机位置. Session state like KarosPlaneState: none of the wire
+// frames carries a persisted "where am I", so the map starts from the spawn point
+// after a restart. `target` is the island targID flown to / stood on (0 = idle)
+// and `arrive_at` is the unix second the hop lands (0 = not flying).
+struct DragonPlaneState {
+  uint16_t x = kDragonPlaneSpawnX;
+  uint16_t y = kDragonPlaneSpawnY;
+  uint8_t target = 0;
+  uint32_t start_sec = 0;
+  uint32_t arrive_at = 0;
+};
 inline constexpr uint16_t kCmdGerBookAbility = 0x5AB2;
 inline constexpr uint16_t kScGerBookAbility = 0x5AB4;
 // 闪光能力 value of one level, in hundredths of a percent: the client prints
@@ -2275,6 +2328,16 @@ class World {
   // row. 0x3a25 角色详情 -> 0x3a26 and 0x3a29 岛屿详情 -> 0x3a2a are client-side
   // stubs, so the replies are empty.
   void OnDragonSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 0x3a14 飞行 / 0x3a16 停止 / 0x3a2b 聊天 / 0x3a2c 拉历史聊天。
+  void OnDragonMove(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonMoveStop(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonTalk(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDragonGetTalk(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 0x3a12/0x3a13/0x3a2f 共用的一行飞机行（PM_Carlos_Player 的完整 row，收尾带
+  // u16 属性表计数 0）。`now` 会先把到点的 hop 落地，再按飞行起终点写行。
+  void WriteDragonPlaneRow(SerBuffer* out, Role& role, uint32_t now);
+  DragonPlaneState& DragonPlane(const Role& role);
+  bool DragonArriveIfDue(Role* role, uint32_t now);
   void OnFamilyInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyCreate(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyCreateConsume(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2356,6 +2419,10 @@ class World {
   // Shared island state (schema v32). Loaded once, then kept in step with
   // dragon_island; `nullptr` means the targID is not one of the war map's islands.
   Repository::DragonIslandPool* DragonIslandAt(uint32_t targ_id);
+  // Rolling war deadline: refreshed to now + kDragonWarWindowSeconds when it is
+  // missing or already past, so endTime - serverTime stays in the client's active
+  // window (< 2401s) all day and broadcasts keep the same value until refresh.
+  uint32_t DragonWarEnd(int64_t now);
   // 公会 storage (schema v33), loaded on first use like the island pools. The
   // guild rows are world state, so they live here and not in Role; the role only
   // carries `guild_id`.
@@ -2375,7 +2442,7 @@ class World {
   // 0 = no mine held; a stale `mine_until` clears it on read. Mine ids come from
   // xml/mineresource through Catalog (Catalog::FindKarosMine).
   // 0x3a13: the war map's aircraft list + the 攻打/伤害 counters under it.
-  void PushDragonWarUpdate(SessionState* session, const Role& role);
+  void PushDragonWarUpdate(SessionState* session, Role& role);
   // 聊天。`TalkListBody` 是 0x3140 历史回包的整帧（频道 + 整个环）；广播只带
   // **新行**（`talk_outbox_`），因为客户端的 `sc_talk_recent_list` 是纯追加，重复
   // 发整环会让原面板出现重复行。`PushTalkList` 只记待发行，调用方必须已经持有
@@ -2387,9 +2454,11 @@ class World {
   // TickLoop 里把上面攒下的新行发出去：有 timed writer 的直接写（<100 ms，见
   // TickLoop），其余走 QueuePush，等客户端下一次请求带走。真正写帧在锁外。
   void FlushTalkBroadcast();
-  // 0x3a2f: one island row plus the 大boss deadline and the role's counters.
+  // 0x3a2f: one aircraft row (the caller), optionally one island row, plus the
+  // 大boss deadline and the role's counters. `island == nullptr` sends no island
+  // row (used by a move stop, which changes only the plane).
   void PushDragonUpdate(const SessionState& session, Role& role, uint32_t targ_id,
-                        const Repository::DragonIslandPool& island,
+                        const Repository::DragonIslandPool* island,
                         uint32_t big_boss_end);
   // 0x3a2f to every logged-in session so the shared pool is visible to the whole
   // war map, not only to the attacker.
@@ -2572,6 +2641,8 @@ class World {
     uint8_t ext = 0;
   };
   std::deque<KarosChatLine> karos_chat_;
+  // 龙穴聊天 (0x3a2b/0x3a2c), same PM_Carlos_Talk row shape and in-memory ring.
+  std::deque<KarosChatLine> dragon_chat_;
   std::unordered_map<int64_t, std::shared_ptr<Role>> roles_;
   // World-boss leaderboard. The name is captured when the role fights because
   // an idle role is no longer in roles_, and 0x307D has to name every row.
@@ -2625,6 +2696,7 @@ class World {
   // table) and written back one island at a time as they are hit.
   std::unordered_map<uint32_t, Repository::DragonIslandPool> dragon_islands_;
   bool dragon_islands_loaded_ = false;
+  uint32_t dragon_war_end_ = 0;
   // 公会 (schema v33). Loaded lazily from `guild` + `guild_member`; `guilds_` is
   // keyed by guild id and `guild_of_role_` is the reverse index the info frame and
   // the loading probe need.
@@ -2636,6 +2708,7 @@ class World {
   // Same for the 飞机 mine fights.
   uint64_t karos_fights_ = 0;
   std::unordered_map<int64_t, KarosPlaneState> karos_planes_;
+  std::unordered_map<int64_t, DragonPlaneState> dragon_planes_;
   // Restores nanm_ranks_ and the season state; called from the constructor.
   void LoadNanmState();
   void SaveNanmEntry(int64_t role_id);

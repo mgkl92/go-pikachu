@@ -37,7 +37,7 @@
 | `daily_sign` (v20) | role_id, day (本地 YYYYMMDD) | `OnDSignSign` + `SaveRole` | 阶段 21 |
 | `dsign_progress` / `dsign_month` (v21) | 7 天箱计数器 + 已领月份 | `OnDSignGetSevenReward` / `OnDSignGetMonReward` / `OnDSignMarkMon` | 阶段 23–26 |
 | `task` (v22) | role_id, task_id, status（4 = 已领取）, value | `OnTaskOperate`（只存已领的行）+ `SaveRole` | 阶段 27 |
-| `dragon` (v31) | role_id, day, plane_level, battles_used, bought, box_opened, sign, attack, damage, punish_until | 0x3a0d 报名 / 0x3a21 取消 / 0x3a1f 买次数 / 0x3a18 打岛 / 0x3a1c 开箱 + `DragonToday` 的跨天重置，都走 `SaveRole` 同一事务 | 阶段 39–40 |
+| `dragon` (v31) | role_id, day, plane_level, battles_used, bought, box_opened, sign, attack, damage, punish_until | 0x3a0d 报名 / 0x3a21 取消 / 0x3a1f 买次数 / 0x3a18 打岛 / 0x3a1c 开箱 / 0x3a12 进图自动报名写 `sign=1` + `DragonToday` 的跨天重置，都走 `SaveRole` 同一事务 | 阶段 39–40 |
 | `dragon_island` (v32) | targ_id, max_hp, now_hp（**全场共享**，没有 role_id） | 打一次岛就 upsert 那一行（`SaveDragonIsland`）；没有行 = 满血 | 阶段 40 |
 | `karos` (v34, **v40**, **v41**) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until, **plane_level**（镜像 `xml/item/megaaircraft` 模板 id，默认 1）, **special_display_type**（选中的展示飞机模板 id，默认 0） | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 / 0x39d3 升级飞机（扣 `updateneed` 后推进 `plane_level`）/ 0x3a06 选展示飞机 / 0x3a31 解锁 `karos_plane` + `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 / 51 / 51b |
 | `karos_plane` (v41) | role_id, plane_id, valid_time（`-1` 永久 / unix 秒到期） | 0x3a31 解锁限时/永久飞机；`PushKarosPlaneState` 清理过期行并推 `0x3a33` | 阶段 51b |
@@ -184,6 +184,11 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 
 ## 迁移记录（最近，2026-12-20）
 
+- **无 schema 变更（M23 切片 5，2026-12-20）**：龙穴飞行 0x3a14/0x3a16、聊天
+  0x3a2b/0x3a2c 的飞机位置与聊天 ring 只放会话内存；`dragon.sign` 仍用 v31 已有列，
+  但 0x3a12 进图时会在 `sign==0` 时自动置 1 并 `SaveRole`（显式 0x3a21 仍清 0）。
+  `persistence_check.py` 的 `SCHEMA_VERSION=44` 不变，完整运行 **212** 条断言
+  （含 phase 53 `maintask_claim` 与 v38→v44 迁移）末行 `ALL CHECKS PASSED`。
 - **schema v44**：新增 `maintask_claim(role_id, task_id, PRIMARY KEY(role_id, task_id))`
   （v43→v44 `CREATE TABLE IF NOT EXISTS`；`LoadMaintaskClaims`/`SaveMaintaskClaims`
   读写，`SaveRole` 同事务只插 dirty 的已领 id，`ON CONFLICT DO NOTHING`）。

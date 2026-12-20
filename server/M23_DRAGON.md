@@ -1,9 +1,15 @@
 # M23 龙穴（PM_DragonManager，`xml/item/dragonmine` + `dragonBox`）
 
-> 状态：**批 4 的第三个自建模块，切片 1–4（A15 真机入口/渲染）都已落地**。
+> 状态：**批 4 的第三个自建模块，切片 1–5（A15 真机入口/渲染 + 切片 5 飞行/聊天）都已落地**。
 > 切片 4（2026-12-18 A15）：`targID` 改为客户端岛屿 map 的 6 个活跃槽（1..5 普通 +
 > 6 大 boss），0x3a11/0x3a23 快照改发 6 行；从 `时空要塞 → 巨龙遗迹 → 进入战场`
 > 原入口打开面板，无 SIGSEGV（`artifacts/a15_dragon_panel*.png`）。
+> 切片 5（2026-12-20）：飞行 `cs_carlos_relic_mov` 0x3a14 → 0x3a15、
+> `cs_carlos_relic_mov_stop` 0x3a16 → 0x3a17、聊天 `cs_carlos_relic_talk` 0x3a2b → 0x3a2e、
+> `cs_carlos_relic_get_talk` 0x3a2c → 0x3a2d，0x3a12/0x3a13/0x3a2f 复用 `PM_Carlos_Player`
+> 行的位置/目标/起始秒；岛屿坐标由服务端给定（×10 上线），战场结束时间改为滚动 2400 秒窗口，
+> 进图自动报名；修复 0x3a25 / 0x3a29 空回包导致的原客户端 SIGSEGV。schema 仍 **v44**
+> （飞机位置与聊天只放会话内存），详见 §8。
 > 切片 1（查询）：`cs_carlos_relic_info` 0x3a0f → 0x3a10、
 > `cs_carlos_relic_war_base_info` 0x3a11 → 0x3a12；
 > 切片 2（写）：报名 0x3a0d → 0x3a0e、打岛 0x3a18 → 0x3a19、开箱 0x3a1c → 0x3a1d、
@@ -14,7 +20,7 @@
 > 初始化成当天结束时间。
 > schema **v31**（`dragon`）+ **v32**（`dragon_island`）。
 > 协议级断言：`tools/vertical_slice.py` 28f–28o + 28g''/28j'（28p/28q 见 M24，
-> 当前全量 **287 条 ×2**）、`tools/persistence_check.py` phase 39 + 40（9 条，当前全量 **192 条**）。
+> 当前全量 **317 条 ×2**）、`tools/persistence_check.py` phase 39 + 40 + 53（当前全量 **212 条**）。
 > 客户端面板：`tools/modules/dragon.json`（`frida_module_host.py --module dragon`，
 > 11 个按钮），读回探针：`tools/frida_dragon_state.py`。
 > **切片 1 的目标之一是验证「第三个模块不用改宿主」**：宿主只加了一项能力
@@ -531,3 +537,85 @@ sqlite3 data/pkq.db "select * from dragon; select * from dragon_island;"
 **A15 断言/验收**：`cmake --build build -j8`、`./build/pkq-server --self-test`、
 `ctest --test-dir build --output-on-failure`（1/1）、干净库 `vertical_slice` **287 ×2**、
 `persistence_check` **192**，全部 `ALL CHECKS PASSED`。
+
+
+---
+
+## 8. 切片 5：飞行 / 暂停 / 聊天 + 原 UI 验收（2026-12-20，schema 仍 v44）
+
+**命令与回包**（`PM_Carlos_Player` 的字段布局复用卡洛斯那套 `WriteCarlosPlayerPart`，
+龙穴只换成自己的 6 座岛/飞机模板；飞机位置与聊天都是**会话内存**，不落库）：
+
+| 命令 | 请求 | 回包 | 语义 |
+|---|---|---|---|
+| `cs_carlos_relic_mov` 0x3a14 | `u32 targID` | 0x3a15 `u8 status` | `0` 成功、`2` 不可前往（客户端弹 50000108）；成功时 `travel = max(2, ceil(hypot / speed))`，并广播 0x3a2f |
+| `cs_carlos_relic_mov_stop` 0x3a16 | 空 | 0x3a17 空 | 把飞机落到当前插值坐标、清 target/start_sec，广播一帧 0x3a2f（无岛屿行） |
+| `cs_carlos_relic_talk` 0x3a2b | `u16 len + bytes`（`SerBuffer::Write` 串） | 0x3a2e 单行 `u32 roleID, string name, string text, u8 ext` | 存内存 ring 50 行，回显给发言者并推给其它在线会话 |
+| `cs_carlos_relic_get_talk` 0x3a2c | 空 | 0x3a2d `u16 n + n × 上表行` | 整环历史 |
+
+`ResponseCommandFor` 显式补了四条映射：`0x3a14→0x3a15`、`0x3a16→0x3a17`、
+`0x3a2b→0x3a2e`（不是请求+1）、`0x3a2c→0x3a2d`；`--self-test` 四条断言覆盖。
+
+**0x3a12 / 0x3a13 / 0x3a2f 的战场状态**：
+
+- 飞机行是 `u32 roleID, u32 serverID(=1), <PM_Carlos_Player>`：两坐标（起点/终点）都是
+  设计坐标 ×10，`targetID` 0 = 停泊，`startSec` 0 = 未起飞；自己的行总在 0x3a2f 的
+  飞机列表里（`upDatePlane` 才会刷自己的坐标/按钮）。
+- 岛屿位置由 `DragonIslandPosX/Y` 统一给出并在所有调用点 ×10：
+  1=(160,700)、2=(420,850)、3=(540,860)、4=(120,520)、5=(480,600)、
+  6 大 boss=(320,1020)；出生点 (300,420)。客户端 `PM_Dragon_island::update` 除以 10，
+  地图不再用默认 0,0。
+- `DragonArriveIfDue` 在每次读 0x3a11/0x3a12/0x3a13/0x3a2f 时惰性结算到达，
+  把飞机坐标落到目标岛屿；`travel` 最小 2 秒，速度取 `xml/item/megaaircraft`
+  的 `megaaircraft` 模板（缺省 60）。
+- **战场窗口是滚动 2400 秒**（`World::DragonWarEnd`，`endTime = now + 2400`），
+  不再钉到当天午夜：客户端 `PM_NodeSmallBossPoint::onGoClick` 和
+  `PM_LayerDragonTimeCount::timeTick` 都用 `endTime - serverTime < 0x961` 判断
+  可飞/激活窗口，钉午夜会让大半天都点不动。0x3a12/0x3a2f 的 `bigBossEndTime`
+  沿用同一个滚动值，窗口过期后下一次读取刷新。
+- **进图自动报名**：`PM_LayerUnionPlaneSign::onStartMatchClick` 看到
+  0x3a12 `status == 1` 就认为在战场里并立刻发 `cs_carlos_relic_self`，因此
+  `OnDragonWarBaseInfo`（0x3a12）在 `state.sign == 0` 时写入 `sign = 1` 并
+  `SaveRole`；显式取消 0x3a21 仍会清掉。否则客户端自认已报名、服务端移动门
+  却因 `sign == 0` 拒绝。
+- **空回包崩溃修复**：`cs_carlos_relic_island_detail` 0x3a29 必须回
+  `u32 targID + 25B WriteDragonIslandPart + u16 0` 玩家行（31B），空回包会在
+  `PM_Dragon_island::updatePart+28` 解空指针；`cs_carlos_relic_role_dtl` 0x3a25
+  必须回 `u16 0` 精灵行 + `u8 0` 附魔类型 + `u16 0` 双排位类型（共 5B 加头），
+  空回包会在 `PM_LayerDragonPlayerReport::setGerArrayAddReport+816` 空指针 SIGSEGV。
+
+**协议 / 持久化断言**：
+
+- `tools/vertical_slice.py`：28j'' 重写为解析角色详情四元组 + 岛屿详情 31B，
+  新增 move/arrive/广播/窗口/坐标/聊天断言，当前全量 **317 条 ×2**（两个 fresh DB）。
+- `tools/persistence_check.py`：phase 39/40 继续覆盖 3000/4200 岛屿与 phase 53
+  `maintask_claim`，本轮 `SCHEMA_VERSION=44` 不变，全量 **212**（`ALL CHECKS PASSED`）。
+- `src/main.cpp --self-test` 四条 `ResponseCommandFor` 映射；`ctest` 1/1。
+
+**arm64 原 UI 验收（新二进制，无 Frida 伪造/删节点，`data/pkq.db` 为 role1）**：
+
+1. `frida_goto_plane.py --type 0x2c4` → 龙穴 tab，点 `进入战场 (540,1958)`：日志
+   `dragon war info role=1 islands=6 roles=1 end=1797740598`（rolling），
+   `dragon enter auto-sign role=1`、`dragon self role=1 islands=6 attack=0 damage=0`、
+   `pre-push cmd=0x3a12 out=253B`，无 SIGSEGV。
+2. 双击岛屿按钮（例：岛5 `(810,1195)`）→ `dragon move role=1 target=5 status=0 travel=5`、
+   `cmd=0x3a14 in=4B -> out=1B`、`push cmd=0x3a2f out=101B`；飞机沿绿色虚线飞到岛5，
+   到达发 `cmd=0x3a29 in=4B -> out=31B`，原客户端打开岛屿战斗层（快龙
+   100000/100000，`挑战` 按钮），无崩溃；返回箭头 `(990,250)` 回到地图。
+3. 飞行中点飞机精灵 → 弹出原 `查看 / 暂停` 菜单；点 `暂停` 按钮
+   → `cmd=0x3a16 in=0B -> out=0B`、`[world] dragon move stop role=1 at=(382,808)`，
+   飞机停在当前位置，`暂停` 隐藏，之后 1.2 秒位置不再变，不触发到达/战斗层。
+4. 聊天：点 `(1045,1899)` 打开 `PM_LayerDragonChat`，点输入框 `(321,2085)`，
+   `adb shell input text hello` + `input keyevent 66` 提交 CCEditBox，点
+   `发送 (931,2093)` → `[world] dragon talk role=1 len=5 rows=1`、
+   `cmd=0x3a2b in=7B -> out=22B`，聊天列表显示消息行；`(990,250)` 返回地图。
+5. 全程 `adb logcat` 无 `Fatal signal`/`SIGSEGV`。
+
+截图：`artifacts/m23_dragon_map_20261220.png`、`m23_dragon_island_detail_20261220.png`、
+`m23_dragon_stop_popup_20261220.png`、`m23_dragon_stopped_20261220.png`、
+`m23_dragon_chat_sent_20261220.png`；坐标已写入 `tools/coords.json`
+（`dragon_map`、`dragon_chat`；飞机/岛屿随镜头滚动，固定坐标只记初始地图按钮）。
+
+**验收后设备库恢复**：停 12381、删 `data/pkq.db-wal/-shm`，从
+`/tmp/pkq_p2_pre_ui.db`（md5 `b8987fbb482fe3db16c6db3c5a2f4202`）恢复并重启；schema
+仍 v44；`build/libgame_fix28.so` md5 未变。

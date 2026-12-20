@@ -584,6 +584,26 @@
   截图 `artifacts/m16_maintask_before_20261220.png`、`m16_maintask_claimed_1001_20261220.png`、
   `m16_maintask_claimed_1002_20261220.png`、`m16_maintask_next_1004_20261220.png`；
   坐标 `tools/coords.json` → `task_panel.tab_main [298,527]`、`claim_or_go [541,1750]`。
+- [x] **B9 龙穴切片 5 飞行/暂停/聊天（M23，2026-12-20，schema 仍 v44）**：
+  `cs_carlos_relic_mov 0x3a14 {u32 targID} -> 0x3a15 u8 status`（0 成功/2 不可前往）、
+  `cs_carlos_relic_mov_stop 0x3a16 -> 0x3a17` 空回包 + 0x3a2f 推送、
+  `cs_carlos_relic_talk 0x3a2b {u16 len + bytes} -> 0x3a2e 单行 PM_Carlos_Talk`、
+  `cs_carlos_relic_get_talk 0x3a2c -> 0x3a2d u16 n + n 行`；`ResponseCommandFor` 显式
+  `0x3a14→0x3a15`、`0x3a16→0x3a17`、`0x3a2b→0x3a2e`、`0x3a2c→0x3a2d` + `--self-test`
+  4 条。岛屿坐标服务端统一给（1..5 + 6 大 boss，×10 上线，出生点 300,420），
+  0x3a12/0x3a13/0x3a2f 复用 `PM_Carlos_Player` 行；战场结束时间改滚动 2400 秒
+  （`DragonWarEnd`）以落在客户端 `endTime-serverTime < 0x961` 的激活窗口内；0x3a12
+  进图自动置 `sign=1` 落库。修复两个空回包崩溃：0x3a29 回 31B（u32 targID +
+  25B island part + u16 0 玩家）、0x3a25 回 5B（u16 0 精灵 + u8 0 附魔 + u16 0 排位）。
+  断言：`vertical_slice` **317 ×2**，`persistence_check` **212**，`--self-test` + ctest 1/1；
+  arm64 原 UI 验收（无 Frida 伪造/删节点）：进图日志 `dragon enter auto-sign role=1`、
+  `pre-push 0x3a12 out=253B`；双击岛5 飞过去 → `0x3a29 out=31B` 打开快龙战斗层无 SIGSEGV；
+  飞行中点飞机弹出 `查看/暂停`，点暂停发 `0x3a16`、落点停在 `(382,808)` 且不触发到达；
+  聊天输入 `hello` + keyevent 66 + 发送 → `0x3a2b in=7B -> out=22B` 行显示，全程无
+  `Fatal signal/SIGSEGV`。截图 `artifacts/m23_dragon_*_20261220.png`，坐标入
+  `tools/coords.json` 的 `dragon_map` / `dragon_chat`；验收后已从
+  `/tmp/pkq_p2_pre_ui.db` 恢复设备库并重启 12381（pid 88274，schema v44，md5
+  `b8987fbb482fe3db16c6db3c5a2f4202`；`libgame_fix28.so` md5 未变）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

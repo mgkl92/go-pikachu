@@ -11593,3 +11593,57 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   并重启；日志 `[db] schema at version 44 (was 43)`；pid **45729**，日志 `/tmp/pkq_srv.log`。
 - 终态：`pragma user_version=44`；role1 `level=1/exp=0/role_rank=1/gold=48236974/
   diamond=12780/energy=180`；`maintask_claim` 0 行；`build/libgame_fix28.so` md5 未变。
+
+
+## 2026-12-20 M23 切片 5：龙穴飞行 / 暂停 / 聊天（schema 仍 v44）
+
+**做了什么**：给龙穴（`PM_LayerDragonMain`）补剩余 4 条帧，并把战场状态改成能驱动原 UI
+的模型。
+
+- `cs_carlos_relic_mov 0x3a14`（`u32 targID`）→ `0x3a15 u8 status`：0 成功，2 不可前往；
+  成功时 `travel=max(2,ceil(hypot/speed))`，写 `dragon_planes_` 并广播 `0x3a2f`；
+- `cs_carlos_relic_mov_stop 0x3a16` → `0x3a17` 空回包，把飞机落到当前插值坐标再发
+  0x3a2f（无岛屿行）；
+- `cs_carlos_relic_talk 0x3a2b`（`SerBuffer::Write` 的 u16 串）→ `0x3a2e` 单行
+  `{u32 roleID, string name, string text, u8 ext}`，内存 ring 50 行并广播给其它在线会话；
+- `cs_carlos_relic_get_talk 0x3a2c`（空）→ `0x3a2d` `u16 n + n 行`；
+- `0x3a12/0x3a13/0x3a2f` 的飞机行复用 `PM_Carlos_Player` 布局（坐标 ×10）；岛屿坐标由
+  `DragonIslandPosX/Y` 统一给：1=(160,700)、2=(420,850)、3=(540,860)、4=(120,520)、
+  5=(480,600)、6 大 boss=(320,1020)，出生点 (300,420)；
+- 战场结束时间不再钉当天午夜：`DragonWarEnd(now)` 维持滚动 2400 秒窗口，保证
+  `endTime - serverTime < 0x961` 在大部分时间都成立（否则 `onGoClick` 不发 0x3a14）；
+- 进图自动报名：`OnDragonWarBaseInfo`（0x3a12）在 `sign==0` 时置 1 并 `SaveRole`，因为
+  `onStartMatchClick` 收到 status 1 会立刻发 `cs_carlos_relic_self`，显式 0x3a21 仍可清 0；
+- 两个空回包崩溃点：0x3a29 回 `u32 targID + 25B island part + u16 0`（31B）避免
+  `PM_Dragon_island::updatePart+28` SIGSEGV；0x3a25 回 `u16 0 + u8 0 + u16 0`（5B）避免
+  `PM_LayerDragonPlayerReport::setGerArrayAddReport+816` SIGSEGV；
+- `frame.hpp` + `main.cpp --self-test` 补四条 `ResponseCommandFor` 映射：`0x3a14→0x3a15`、
+  `0x3a16→0x3a17`、`0x3a2b→0x3a2e`、`0x3a2c→0x3a2d`。
+
+**为什么这样**：客户端原层 `PM_LayerDragonMain::onServerMsgRecv` 对 0x3a15 只把非 0 当
+「不可前往」；0x3a17 的 manager 处理是空实现，所以 0x3a16 的状态变化只能随 0x3a2f 推送；
+0x3a2e 的 `PM_Carlos_Talk` 行布局就是 `u32 roleID/string name/string text/u8 ext`。原 UI 的
+`PM_NodeDragonAirCraft::onGoClick` 和倒计时都看 `endTime-serverTime < 0x961`，所以旧的
+当天结束时间会让大部分白天无法起飞。空回包崩溃来自真机 `adb logcat`：`0x3a25` 触发
+`Fatal signal 11`（`setGerArrayAddReport+816`），`0x3a29` 触发 `updatePart+28`。
+
+**验证**：
+
+- `cmake --build build -j8`、`./build/pkq-server --self-test`、`ctest --test-dir build`（1/1）；
+- `tools/vertical_slice.py` 两个 fresh DB：**317 PASS ×2 / 0 FAIL**（28j'' 解析角色详情
+  四元组 + 岛屿详情 31B，move/arrive/广播/窗口/坐标/聊天断言）；
+- `tools/persistence_check.py`：**212 PASS / ALL CHECKS PASSED**（`SCHEMA_VERSION=44` 未变，
+  无新表/新列；phase 39/40 与 phase 53 全绿）；
+- arm64 原 UI（新二进制，无 Frida 伪造/删节点）：进图日志 `dragon enter auto-sign role=1`
+  + `pre-push 0x3a12 out=253B`；双击岛5 `(810,1195)` 起飞（`0x3a14 in=4B -> out=1B`、
+  `push 0x3a2f out=101B`），到达 `0x3a29 in=4B -> out=31B` 打开快龙战斗层无崩溃；返回
+  `(990,250)` 后重飞，点飞机弹 `查看/暂停`，点暂停发 `0x3a16`（`dragon move stop role=1
+  at=(382,808)`），飞机停住且 1.2 秒不再移动、不触发到达；聊天输入 `hello` + keyevent 66 +
+  发送 `(931,2093)` → `0x3a2b in=7B -> out=22B`，行显示；全程无 `Fatal signal/SIGSEGV`。
+- 截图 `artifacts/m23_dragon_map_20261220.png`、`m23_dragon_island_detail_20261220.png`、
+  `m23_dragon_stop_popup_20261220.png`、`m23_dragon_stopped_20261220.png`、
+  `m23_dragon_chat_sent_20261220.png`；坐标入 `tools/coords.json` 的 `dragon_map` /
+  `dragon_chat`。
+- 验收后停 12381、删 WAL/SHM，从 `/tmp/pkq_p2_pre_ui.db`（md5
+  `b8987fbb482fe3db16c6db3c5a2f4202`）恢复并重启，pid 88274，schema v44，
+  `libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
