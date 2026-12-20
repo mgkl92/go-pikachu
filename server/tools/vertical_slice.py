@@ -361,6 +361,14 @@ CMD_BOX_FREE_OPEN = 0x2EF1
 CMD_BOX_ITEM = 0x2EE1
 CMD_BOX_ITEM_MULTI = 0x2EED
 CMD_BOX_SHOPBOXDETAIL = 0x2EF4
+# 旧版扭蛋面板四条 (M27 legacy): 0x2EF6 view -> 0x2EF7, 0x2EF8 refresh -> 0x2EF9,
+# 0x2EFA get -> 0x2EFB, 0x2EFC free_get -> 0x2EFD. view/refresh return the pending
+# offer rows (view: status + rows; refresh: status + rows + u32 refreshTime) and
+# get/free_get pay exactly those rows, answering a bare status byte.
+CMD_BOX_SHOP_VIEW = 0x2EF6
+CMD_BOX_SHOP_REFRESH = 0x2EF8
+CMD_BOX_SHOP_GET = 0x2EFA
+CMD_BOX_FREE_GET = 0x2EFC
 # 概率公示 (PM_RateManager): 0x5B69 -> 0x5B6B (classes), 0x5B6C -> 0x5B6F
 # (groups + probability rows), 0x5B70 -> 0x5B71 (search; same group list shape
 # after echoing {u16 count, u32 ids[], string keyword}).
@@ -1729,6 +1737,49 @@ def box_shopboxdetail(client: "Client") -> list[int]:
     values = [r.u32() for _ in range(9)]
     assert r.pos == len(r.data), f"box_shopboxdetail left {len(r.data) - r.pos} bytes"
     return values
+
+
+def box_shop_view(client: "Client", box_id: int,
+                  mode: int) -> tuple[int, list[tuple[int, int, int]]]:
+    """cs_box_shop_view (0x2EF6) {u32 boxId, u8 mode} -> 0x2EF7 {status, rows}."""
+    return _read_box_pull(
+        client.call(CMD_BOX_SHOP_VIEW, struct.pack(">IB", box_id, mode)).payload)
+
+
+def box_shop_refresh(client: "Client", box_id: int, mode: int
+                     ) -> tuple[int, list[tuple[int, int, int]], int]:
+    """cs_box_shop_refresh (0x2EF8) -> 0x2EF9 {status, rows, u32 refreshTime}."""
+    r = Reader(client.call(CMD_BOX_SHOP_REFRESH,
+                           struct.pack(">IB", box_id, mode)).payload)
+    status = r.u8()
+    rewards = []
+    refresh_time = 0
+    if status == 1:
+        for _ in range(r.u16()):
+            wire_type = r.u8()
+            value = r.u32()
+            if wire_type >= 6:
+                rewards.append((wire_type, value >> 16, value & 0xFFFF))
+            else:
+                rewards.append((wire_type, 0, value))
+        refresh_time = r.u32()
+    assert r.pos == len(r.data), f"box shop refresh left {len(r.data) - r.pos} bytes"
+    return status, rewards, refresh_time
+
+
+def box_shop_get(client: "Client", box_id: int, mode: int) -> int:
+    """cs_box_shop_get (0x2EFA) -> 0x2EFB: exactly one status byte."""
+    payload = client.call(CMD_BOX_SHOP_GET,
+                          struct.pack(">IB", box_id, mode)).payload
+    assert len(payload) == 1, f"box shop get returned {len(payload)} bytes"
+    return payload[0]
+
+
+def box_free_get(client: "Client", free_id: int) -> int:
+    """cs_box_free_get (0x2EFC) {u8 freeId} -> 0x2EFD: exactly one status byte."""
+    payload = client.call(CMD_BOX_FREE_GET, bytes([free_id])).payload
+    assert len(payload) == 1, f"box free get returned {len(payload)} bytes"
+    return payload[0]
 
 
 def _read_rate_groups(r: Reader) -> list[dict]:
@@ -7960,6 +8011,141 @@ def run(port: int, account: str) -> bool:
         f"status={egg_status} rewards={egg_rewards} id={egg_box_id} "
         f"gers={[(g['ger_id'], g['type_id'], g['star']) for g in egg_ger_adds]} "
         f"deletes={egg_deletes} bag={bag_after_egg_box.get(BOX_SPIRIT_EGG_7, 0)}")
+
+    # Legacy TK_ShopBoxTemplete four commands (M27 legacy; the old
+    # PM_LayerCardBoxShop panel is dead code in this build, so these are covered
+    # at protocol level). Offers are deterministic per role/day/box/slot and the
+    # per-slot counter lives in role_daily keys 17..25; view/refresh return the
+    # exact pending rows that get/free_get pays.
+    legacy_view0_status, legacy_view0 = box_shop_view(client, BOX_SPIRIT, 0)
+    legacy_refresh_status, legacy_refresh, legacy_refresh_time = box_shop_refresh(
+        client, BOX_SPIRIT, 0)
+    legacy_view1_status, legacy_view1 = box_shop_view(client, BOX_SPIRIT, 0)
+    failures += not step(
+        "legacy box_shop_view/refresh return 3-5★ spirit offers and refresh feeds view",
+        legacy_view0_status == 1 and len(legacy_view0) == 1
+        and legacy_view0[0][0] == 7 and legacy_view0[0][2] == 1
+        and general_meta.get(legacy_view0[0][1], (0, 1))[1] == 0
+        and 3 <= general_meta.get(legacy_view0[0][1], (0, 0))[0] <= 5
+        and legacy_refresh_status == 1 and len(legacy_refresh) == 1
+        and legacy_view1_status == 1 and legacy_view1 == legacy_refresh
+        and abs(legacy_refresh_time - local_day_end()) <= 2,
+        f"view0={legacy_view0_status}/{legacy_view0} "
+        f"refresh={legacy_refresh_status}/{legacy_refresh}/{legacy_refresh_time} "
+        f"view1={legacy_view1_status}/{legacy_view1}")
+
+    bad_legacy_view = box_shop_view(client, 424242, 0)
+    bad_legacy_view_mode = box_shop_view(client, BOX_SPIRIT, 9)
+    bad_legacy_refresh = box_shop_refresh(client, 424242, 0)
+    bad_legacy_refresh_mode = box_shop_refresh(client, BOX_SPIRIT, 9)
+    bad_legacy_get = box_shop_get(client, 424242, 0)
+    bad_legacy_get_mode = box_shop_get(client, BOX_SPIRIT, 9)
+    bad_legacy_free = box_free_get(client, 7)
+    failures += not step(
+        "legacy box commands refuse unknown box/mode/freeId with a bare status 3",
+        bad_legacy_view[0] == 3 and bad_legacy_view_mode[0] == 3
+        and bad_legacy_refresh[0] == 3 and bad_legacy_refresh[1] == []
+        and bad_legacy_refresh[2] == 0
+        and bad_legacy_refresh_mode[0] == 3
+        and bad_legacy_refresh_mode[1] == []
+        and bad_legacy_get == 3 and bad_legacy_get_mode == 3
+        and bad_legacy_free == 3,
+        f"view={bad_legacy_view}/{bad_legacy_view_mode} "
+        f"refresh={bad_legacy_refresh}/{bad_legacy_refresh_mode} "
+        f"get={bad_legacy_get}/{bad_legacy_get_mode} free={bad_legacy_free}")
+
+    legacy_ball_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "legacy balls",
+                                  BOX_ITEM_SPIRIT, 11)
+    mail_draw(client, legacy_ball_mail)
+    bag_before_legacy_get = dict(bag_items(client))
+    legacy_preview_status, legacy_preview = box_shop_view(client, BOX_SPIRIT, 0)
+    client.pushes.clear()
+    legacy_get_status = box_shop_get(client, BOX_SPIRIT, 0)
+    legacy_get_gers = ger_adds(client)
+    bag_after_legacy_get = dict(bag_items(client))
+    failures += not step(
+        "legacy box_shop_get item single spends one ball and pays the view preview",
+        legacy_preview_status == 1 and len(legacy_preview) == 1
+        and legacy_preview[0][0] == 7
+        and legacy_get_status == 1
+        and bag_after_legacy_get.get(BOX_ITEM_SPIRIT, 0)
+        == bag_before_legacy_get.get(BOX_ITEM_SPIRIT, 0) - 1
+        and len(legacy_get_gers) == 1
+        and legacy_get_gers[0]["type_id"] == legacy_preview[0][1]
+        and 3 <= legacy_get_gers[0]["star"] <= 5
+        and legacy_get_gers[0]["star"]
+        == general_meta.get(legacy_preview[0][1], (0, 0))[0],
+        f"preview={legacy_preview_status}/{legacy_preview} "
+        f"get={legacy_get_status}/{[g['type_id'] for g in legacy_get_gers]} "
+        f"balls={bag_before_legacy_get.get(BOX_ITEM_SPIRIT, 0)}->"
+        f"{bag_after_legacy_get.get(BOX_ITEM_SPIRIT, 0)}")
+
+    legacy_diamond_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "legacy diamonds",
+                                     20008, 5000)
+    mail_draw(client, legacy_diamond_mail)
+    diamond_before_legacy = role_snapshot(client)["gold"]
+    legacy_dp_status, legacy_dp_preview = box_shop_view(client, BOX_SPIRIT_EQUIP, 1)
+    bag_before_legacy_diamond = dict(bag_items(client))
+    client.pushes.clear()
+    legacy_ds_status = box_shop_get(client, BOX_SPIRIT_EQUIP, 1)
+    legacy_ds_pushes = item_pushes(client)
+    bag_after_legacy_diamond = dict(bag_items(client))
+    diamond_after_legacy = role_snapshot(client)["gold"]
+    failures += not step(
+        "legacy box_shop_get diamond single charges 400 and pays the view preview",
+        legacy_dp_status == 1 and len(legacy_dp_preview) == 1
+        and legacy_dp_preview[0][0] == 6
+        and equip_ok(legacy_dp_preview[0], range(50, 56), 4, 7)
+        and legacy_ds_status == 1
+        and diamond_after_legacy == diamond_before_legacy - 400
+        and bag_after_legacy_diamond.get(legacy_dp_preview[0][1], 0)
+        == bag_before_legacy_diamond.get(legacy_dp_preview[0][1], 0) + 1
+        and any(item_id == legacy_dp_preview[0][1]
+                for _, _, item_id, _ in legacy_ds_pushes),
+        f"preview={legacy_dp_status}/{legacy_dp_preview} "
+        f"get={legacy_ds_status} diamond={diamond_before_legacy}->"
+        f"{diamond_after_legacy} pushes={legacy_ds_pushes}")
+
+    bag_before_legacy_denied = dict(bag_items(client))
+    legacy_denied_status = box_shop_get(client, BOX_TRAINER_EQUIP, 0)
+    bag_after_legacy_denied = dict(bag_items(client))
+    failures += not step(
+        "legacy box_shop_get without the trainer currency is refused with status 3 and no state change",
+        bag_before_legacy_denied.get(BOX_ITEM_TRAINER_EQUIP, 0) == 0
+        and legacy_denied_status == 3
+        and bag_after_legacy_denied == bag_before_legacy_denied,
+        f"status={legacy_denied_status} "
+        f"trainer_item={bag_before_legacy_denied.get(BOX_ITEM_TRAINER_EQUIP, 0)}->"
+        f"{bag_after_legacy_denied.get(BOX_ITEM_TRAINER_EQUIP, 0)}")
+
+    legacy_free_one = box_free_get(client, 1)
+    free_before_legacy = box_free_info(client)
+    bag_before_legacy_free = dict(bag_items(client))
+    legacy_fp_status, legacy_fp_preview = box_shop_view(client, BOX_SPIRIT_EQUIP, 1)
+    client.pushes.clear()
+    legacy_free_status = box_free_get(client, 2)
+    legacy_free_pushes = item_pushes(client)
+    bag_after_legacy_free = dict(bag_items(client))
+    free_after_legacy = box_free_info(client)
+    legacy_free_again = box_free_get(client, 2)
+    failures += not step(
+        "legacy box_free_get(2) pays the diamond-equip preview, bumps itemTime2 and refuses the second",
+        legacy_free_one == 2
+        and legacy_fp_status == 1 and len(legacy_fp_preview) == 1
+        and legacy_fp_preview[0][0] == 6
+        and equip_ok(legacy_fp_preview[0], range(50, 56), 4, 7)
+        and legacy_free_status == 1
+        and bag_after_legacy_free.get(legacy_fp_preview[0][1], 0)
+        == bag_before_legacy_free.get(legacy_fp_preview[0][1], 0) + 1
+        and any(item_id == legacy_fp_preview[0][1]
+                for _, _, item_id, _ in legacy_free_pushes)
+        and free_after_legacy[3] == free_before_legacy[3] + 1
+        and free_after_legacy[:3] == free_before_legacy[:3]
+        and free_after_legacy[4:] == free_before_legacy[4:]
+        and legacy_free_again == 2,
+        f"free1={legacy_free_one} preview={legacy_fp_status}/{legacy_fp_preview} "
+        f"free={legacy_free_status} info={free_before_legacy}->{free_after_legacy} "
+        f"again={legacy_free_again} pushes={legacy_free_pushes}")
 
     # B2 活动中心/日常. The list reply is the fixed 10-type FunctionManager order
     # (501..520 == 0x1F5..0x208), the small login pushes are zeroed shapes, and

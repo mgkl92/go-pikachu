@@ -112,6 +112,12 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // so the mapping stays explicit next to the rest of the table.
     case 0x4011: return 0x4012;  // cs_maintask_info -> sc_maintask_info
     case 0x4013: return 0x4014;  // cs_maintask_draw -> sc_maintask_draw
+    // 旧版扭蛋面板 (TK_ShopBoxTemplete legacy, M27): view/refresh/get/free_get
+    // all answer with request + 1; spelled out so the pair cannot drift.
+    case 0x2EF6: return 0x2EF7;  // cs_box_shop_view -> sc_box_shop_view
+    case 0x2EF8: return 0x2EF9;  // cs_box_shop_refresh -> sc_box_shop_refresh
+    case 0x2EFA: return 0x2EFB;  // cs_box_shop_get -> sc_box_shop_get
+    case 0x2EFC: return 0x2EFD;  // cs_box_free_get -> sc_box_free_get
     // 飞机装配 (PM_PlaneEquipManager): every request answers with +1.
     case 0x5B05: return 0x5B06;  // cs_plane_equip -> sc_plane_equip
     case 0x5B07: return 0x5B08;  // cs_plane_down_equip -> sc_plane_down_equip

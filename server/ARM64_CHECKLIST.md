@@ -604,6 +604,14 @@
   `tools/coords.json` 的 `dragon_map` / `dragon_chat`；验收后已从
   `/tmp/pkq_p2_pre_ui.db` 恢复设备库并重启 12381（pid 88274，schema v44，md5
   `b8987fbb482fe3db16c6db3c5a2f4202`；`libgame_fix28.so` md5 未变）。
+- [x] **M27 legacy 旧版扭蛋 4 命令**（2026-12-20 协议级 + 持久化断言，**无 arm64 原 UI**）：
+  `cs_box_shop_view 0x2EF6` / `cs_box_shop_refresh 0x2EF8` / `cs_box_shop_get 0x2EFA` /
+  `cs_box_free_get 0x2EFC` 与 `ResponseCommandFor` 4 条（+1）落地；offer 预生成计数
+  复用 `role_daily` keys 17..25，免费复用 keys 9/11/13，无 schema 变更（仍 v44）。
+  原 `PM_LayerCardBoxShop::create`（0x13e1a78）与 `PM_LayerCallShopNewMain::create`
+  （0x13c65b0）无调用者，主城扭蛋走 `PM_LayerNewEgg`，故原 UI 不可达；不做 Frida 伪造，
+  用协议/持久化断言覆盖（`M27_GACHA.md` §7）。断言：`vertical_slice` **323 ×2**、
+  `persistence_check` **213**（phase 54）、`--self-test` 新增 4 条。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

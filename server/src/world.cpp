@@ -1673,6 +1673,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdBoxItem: OnBoxItem(session, in, out); break;
     case kCmdBoxItemMulti: OnBoxItemMulti(session, in, out); break;
     case kCmdBoxShopBoxDtl: OnBoxShopBoxDtl(session, in, out); break;
+    case kCmdBoxShopView: OnBoxShopView(session, in, out); break;
+    case kCmdBoxShopRefresh: OnBoxShopRefresh(session, in, out); break;
+    case kCmdBoxShopGet: OnBoxShopGet(session, in, out); break;
+    case kCmdBoxFreeGet: OnBoxFreeGet(session, in, out); break;
     case kCmdRateInfo: OnRateInfo(session, in, out); break;
     case kCmdRateClass: OnRateClass(session, in, out); break;
     case kCmdRateSearch: OnRateSearch(session, in, out); break;
@@ -5831,6 +5835,60 @@ GrantedRewards ApplyBoxRewards(Role* role, const std::vector<BoxReward>& rewards
   return granted;
 }
 
+// ---- 旧版扭蛋 4 条 (M27 legacy) --------------------------------------------
+// PM_LayerCardBoxShop's protocol: view/refresh return the pending offer rows and
+// get/free_get pay exactly those rows. The offer is generated deterministically
+// from (role, day, canonical box id, normalized mode slot, per-slot counter) and
+// the counter lives in role_daily keys 17..25, so a view right after a refresh
+// (or after a restart) reproduces the same rows. mode 3/4 are the old client's
+// item ten-pull and share slot 0 with mode 0 because the client stores a 3/4
+// reply in array slot 0.
+struct BoxLegacySpec {
+  bool diamond = false;
+  uint32_t draws = 1;
+  int slot = 0;
+};
+
+bool BoxLegacySpecOf(uint8_t mode, BoxLegacySpec* spec) {
+  switch (mode) {
+    case 0: *spec = BoxLegacySpec{false, 1, 0}; return true;
+    case 1: *spec = BoxLegacySpec{true, 1, 1}; return true;
+    case 2: *spec = BoxLegacySpec{true, 10, 2}; return true;
+    case 3:
+    case 4: *spec = BoxLegacySpec{false, 10, 0}; return true;
+    default: return false;
+  }
+}
+
+uint32_t BoxLegacyOfferKey(int layer, int slot) {
+  return kDailyBoxOfferBase + static_cast<uint32_t>(layer * 3 + slot);
+}
+
+std::vector<BoxReward> MakeBoxLegacyOffer(const Catalog& catalog, const Role& role,
+                                          uint32_t today, int layer, uint8_t mode,
+                                          uint32_t counter) {
+  BoxLegacySpec spec;
+  BoxLegacySpecOf(mode, &spec);
+  const uint64_t seed =
+      (static_cast<uint64_t>(role.id) * 0x9e3779b97f4a7c15ULL) ^
+      (static_cast<uint64_t>(today) << 32) ^
+      (static_cast<uint64_t>(BoxIdOfLayer(layer)) << 8) ^
+      (static_cast<uint64_t>(spec.slot) << 4) ^
+      (static_cast<uint64_t>(counter) * 0x9e3779b97f4a7c15ULL);
+  std::mt19937_64 rng(seed);
+  std::vector<BoxReward> rewards;
+  rewards.reserve(spec.draws);
+  for (uint32_t i = 0; i < spec.draws; ++i) {
+    rewards.push_back(MakeBoxReward(catalog, layer, spec.diamond, rng));
+  }
+  return rewards;
+}
+
+void WriteBoxLegacyRows(SerBuffer* out, const std::vector<BoxReward>& rewards) {
+  out->WriteU16(static_cast<uint16_t>(rewards.size()));
+  for (const BoxReward& reward : rewards) WriteBoxRewardRow(out, reward);
+}
+
 // ---- 概率公示 (B6, read-only) ---------------------------------------------
 // The client's PM_RateManager asks for {class list, group rows, search}; it
 // renders probability as `probability * 0.01` percent (10000 = 100%). The
@@ -6268,6 +6326,178 @@ void World::OnBoxShop(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->diamond),
               static_cast<unsigned>(rewards.front().wire_type),
               static_cast<unsigned>(rewards.front().type_id));
+}
+
+void World::OnBoxShopView(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint32_t box_id = 0;
+  uint8_t mode = 0;
+  if (!in->ReadU32(&box_id) || !in->ReadU8(&mode)) {
+    out->WriteU8(3);
+    return;
+  }
+  const int layer = BoxLayerOf(box_id);
+  BoxLegacySpec spec;
+  Role* role = RoleOf(session);
+  if (layer < 0 || !BoxLegacySpecOf(mode, &spec) || role == nullptr) {
+    out->WriteU8(3);
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint32_t key = BoxLegacyOfferKey(layer, spec.slot);
+  const uint32_t counter = role->DailyCounterValue(today, key);
+  const std::vector<BoxReward> rewards =
+      MakeBoxLegacyOffer(*catalog_, *role, today, layer, mode, counter);
+  out->WriteU8(1);
+  WriteBoxLegacyRows(out, rewards);
+  std::printf("[world] box legacy view role=%lld box=%u mode=%u slot=%d "
+              "counter=%u rows=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(BoxIdOfLayer(layer)),
+              static_cast<unsigned>(mode), spec.slot, counter, rewards.size());
+}
+
+void World::OnBoxShopRefresh(SessionState* session, SerBuffer* in,
+                             SerBuffer* out) {
+  uint32_t box_id = 0;
+  uint8_t mode = 0;
+  if (!in->ReadU32(&box_id) || !in->ReadU8(&mode)) {
+    out->WriteU8(3);
+    return;
+  }
+  const int layer = BoxLayerOf(box_id);
+  BoxLegacySpec spec;
+  Role* role = RoleOf(session);
+  if (layer < 0 || !BoxLegacySpecOf(mode, &spec) || role == nullptr) {
+    out->WriteU8(3);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const uint32_t key = BoxLegacyOfferKey(layer, spec.slot);
+  const uint32_t counter = role->AddDailyCounter(today, key, 1);
+  const std::vector<BoxReward> rewards =
+      MakeBoxLegacyOffer(*catalog_, *role, today, layer, mode, counter);
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  WriteBoxLegacyRows(out, rewards);
+  out->WriteU32(LocalDayEnd(now));
+  std::printf("[world] box legacy refresh role=%lld box=%u mode=%u slot=%d "
+              "counter=%u rows=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(BoxIdOfLayer(layer)),
+              static_cast<unsigned>(mode), spec.slot, counter, rewards.size());
+}
+
+void World::OnBoxShopGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint32_t box_id = 0;
+  uint8_t mode = 0;
+  if (!in->ReadU32(&box_id) || !in->ReadU8(&mode)) {
+    out->WriteU8(3);
+    return;
+  }
+  const int layer = BoxLayerOf(box_id);
+  BoxLegacySpec spec;
+  Role* role = RoleOf(session);
+  if (layer < 0 || !BoxLegacySpecOf(mode, &spec) || role == nullptr) {
+    out->WriteU8(3);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const uint32_t key = BoxLegacyOfferKey(layer, spec.slot);
+  const uint32_t counter = role->DailyCounterValue(today, key);
+  const std::vector<BoxReward> rewards =
+      MakeBoxLegacyOffer(*catalog_, *role, today, layer, mode, counter);
+  const uint32_t canonical_id = BoxIdOfLayer(layer);
+  const uint32_t currency_item = BoxCurrencyOfLayer(layer);
+  if (!spec.diamond) {
+    if (!role->ConsumeItem(currency_item, spec.draws)) {
+      out->WriteU8(3);
+      return;
+    }
+  } else {
+    const ShopBoxProto* box = catalog_->FindShopBox(canonical_id);
+    const uint32_t cost1 = box != nullptr && box->cost1 != 0 ? box->cost1 : 400;
+    const uint32_t cost10 = box != nullptr && box->cost10 != 0 ? box->cost10 : 4000;
+    const uint32_t cost = spec.draws == 1 ? cost1 : cost10;
+    if (role->diamond < static_cast<int64_t>(cost)) {
+      out->WriteU8(3);
+      return;
+    }
+    role->diamond -= cost;
+    role->AddDailyCounter(today, kDailySpendDiamond, cost);
+  }
+  std::vector<RewardEntry> item_entries;
+  const GrantedRewards granted = ApplyBoxRewards(role, rewards, &item_entries);
+  role->AddDailyCounter(today, key, 1);
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  if (!spec.diamond) PushItemCounts(session, {currency_item}, /*pre_push=*/true);
+  PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+  PushGersNew(session, *role, granted.new_ger_indices, /*pre_push=*/true);
+  if (spec.diamond) {
+    PushCurrency(session, /*pre_push=*/true);
+    PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false,
+                   /*pre_push=*/true);
+  }
+  std::printf("[world] box legacy get role=%lld box=%u mode=%u slot=%d "
+              "counter=%u rows=%zu diamond=%lld\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(canonical_id),
+              static_cast<unsigned>(mode), spec.slot, counter, rewards.size(),
+              static_cast<long long>(role->diamond));
+}
+
+void World::OnBoxFreeGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t free_id = 0;
+  if (!in->ReadU8(&free_id)) {
+    out->WriteU8(3);
+    return;
+  }
+  int layer = -1;
+  switch (free_id) {
+    case 1:
+    case 11: layer = 0; break;
+    case 2:
+    case 12: layer = 1; break;
+    case 100:
+    case 110: layer = 2; break;
+    default: break;
+  }
+  Role* role = RoleOf(session);
+  if (layer < 0 || role == nullptr) {
+    out->WriteU8(3);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const uint32_t today = LocalDay(now);
+  const uint32_t free_key = BoxFreeKey(layer, /*diamond=*/true);
+  const uint32_t used = role->DailyCounterValue(today, free_key);
+  if (used >= BoxFreeMax(/*diamond=*/true)) {
+    out->WriteU8(2);
+    return;
+  }
+  BoxLegacySpec spec;
+  BoxLegacySpecOf(1, &spec);
+  const uint32_t offer_key = BoxLegacyOfferKey(layer, spec.slot);
+  const uint32_t counter = role->DailyCounterValue(today, offer_key);
+  const std::vector<BoxReward> rewards =
+      MakeBoxLegacyOffer(*catalog_, *role, today, layer, 1, counter);
+  std::vector<RewardEntry> item_entries;
+  const GrantedRewards granted = ApplyBoxRewards(role, rewards, &item_entries);
+  role->AddDailyCounter(today, offer_key, 1);
+  role->AddDailyCounter(today, free_key, 1);
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+  PushGersNew(session, *role, granted.new_ger_indices, /*pre_push=*/true);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+      granted.medal != 0) {
+    PushCurrency(session, /*pre_push=*/true);
+  }
+  std::printf("[world] box legacy free role=%lld id=%u layer=%d used=%u "
+              "offer_counter=%u rows=%zu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(free_id), layer,
+              used + 1, counter, rewards.size());
 }
 
 void World::OpenBoxItems(SessionState* session, SerBuffer* out,

@@ -46,7 +46,7 @@
 | `maintask_claim` (v44) | role_id, task_id；PK (role_id, task_id) | 成长主线任务 0x4013 成功写 `Role::maintask_claims` + `maintask_claims_dirty`，`GrantRewards` 后 `SaveRole`；`LoadMaintaskClaims`/`SaveMaintaskClaims` 只存已领 id（当前行 = `xml/maintasks` 第一个未领行） | 阶段 53 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53，212 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54，213 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -184,6 +184,14 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 
 ## 迁移记录（最近，2026-12-20）
 
+- **无 schema 变更（M27 legacy 旧版扭蛋 4 命令，2026-12-20）**：
+  `cs_box_shop_view 0x2ef6` / `cs_box_shop_refresh 0x2ef8` / `cs_box_shop_get 0x2efa` /
+  `cs_box_free_get 0x2efc` 的每层/模式 offer 计数复用现有 `role_daily` 表
+  keys 17..25（`17 + layer*3 + slot`，slot 0 物品/mode 0/3/4、1 钻石单抽、2 钻石十连），
+  免费次数复用 keys 9/11/13；不发新列/新表。`persistence_check.py`
+  `SCHEMA_VERSION=44` 不变，phase 54 断言 preview/refresh/get/free_get 一致、
+  写库 keys 17/21/11 = 2/1/1、SIGKILL 重启后 view2/背包/ger 保持且再次免费 status 2；
+  完整运行 **213** 条断言末行 `ALL CHECKS PASSED`。
 - **无 schema 变更（M23 切片 5，2026-12-20）**：龙穴飞行 0x3a14/0x3a16、聊天
   0x3a2b/0x3a2c 的飞机位置与聊天 ring 只放会话内存；`dragon.sign` 仍用 v31 已有列，
   但 0x3a12 进图时会在 `sign==0` 时自动置 1 并 `SaveRole`（显式 0x3a21 仍清 0）。

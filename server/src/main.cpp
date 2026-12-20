@@ -576,6 +576,14 @@ int SelfTest() {
          "cs_carlos_relic_talk reply is 0x3A2E");
   expect(pkq::ResponseCommandFor(0x3A2C) == 0x3A2D,
          "cs_carlos_relic_get_talk reply is 0x3A2D");
+  expect(pkq::ResponseCommandFor(0x2EF6) == 0x2EF7,
+         "cs_box_shop_view reply is 0x2EF7");
+  expect(pkq::ResponseCommandFor(0x2EF8) == 0x2EF9,
+         "cs_box_shop_refresh reply is 0x2EF9");
+  expect(pkq::ResponseCommandFor(0x2EFA) == 0x2EFB,
+         "cs_box_shop_get reply is 0x2EFB");
+  expect(pkq::ResponseCommandFor(0x2EFC) == 0x2EFD,
+         "cs_box_free_get reply is 0x2EFD");
 
   // Server -> client header: 32-bit length, kind byte, then the command id.
   const auto reply_packet = pkq::EncodeResponseFrame(frame);

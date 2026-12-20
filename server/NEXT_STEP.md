@@ -11647,3 +11647,42 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 - 验收后停 12381、删 WAL/SHM，从 `/tmp/pkq_p2_pre_ui.db`（md5
   `b8987fbb482fe3db16c6db3c5a2f4202`）恢复并重启，pid 88274，schema v44，
   `libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
+
+
+## 2026-12-20 P3a M27 legacy 旧版扭蛋 4 命令（schema 仍 v44）
+
+**做了什么**：把 `TK_ShopBoxTemplete` 同族最后 4 条旧命令从生成桩换成真实 handler，
+协议级 + 持久化覆盖，不改 schema。
+
+- `cs_box_shop_view 0x2EF6 {u32 boxId, u8 mode} -> 0x2EF7`：`u8 status`，1 时
+  `u16 count + count × {u8 type, u32 value}`（只读，不改状态）；
+- `cs_box_shop_refresh 0x2EF8 -> 0x2EF9`：同 rows 后追加 `u32 refreshTime =
+  LocalDayEnd(now)`，该层 slot counter +1 并 `SaveRole`；
+- `cs_box_shop_get 0x2EFA -> 0x2EFB`：仅 `u8 status`；按当前 counter 生成 offer，
+  物品模式扣 1/10 个该层货币道具，钻石模式扣 400/4000（并记 `kDailySpendDiamond`），
+  `ApplyBoxRewards` 发奖、counter +1、`SaveRole`；资源不足/非法回 3 且不改状态；
+- `cs_box_free_get 0x2EFC {u8 freeId} -> 0x2EFD`：仅 `u8 status`；freeId 1/11→layer0、
+  2/12→layer1、100/110→layer2；用钻石免费计数 keys 9/11/13 + 上限 1，已用回 2，
+  否则发放 layer/mode=1 当前 slot1 offer 并同时推进 slot counter 与免费计数；
+- 模式语义：0 物品单抽、1 钻石单抽、2 钻石十连、3/4 物品十连（slot 0 兼容）；
+  boxId 经 `BoxLayerOf` 接受 24001/24002/24003/24100；offer 计数复用 `role_daily`
+  keys 17..25（`17 + layer*3 + slot`），确定性 seed 复用 `MakeBoxReward`，保证
+  view/refresh 与 get/free_get 发奖一致；pre-push 顺序同 `OnBoxShop`；
+- `frame.hpp` + `main.cpp --self-test`：4 条显式 `ResponseCommandFor` + 4 条断言。
+
+**为什么这样**：当前客户端主城扭蛋走 `PM_LayerNewEgg`（已实现链），老
+`PM_LayerCardBoxShop::create`（0x13e1a78）与 `PM_LayerCallShopNewMain::create`
+（0x13c65b0）均无调用者，原 UI 不可达；按约束不删节点、不做 Frida 伪造，用协议断言
++ 持久化断言覆盖，并把死 UI 证据写进 `M27_GACHA.md` §7.2。
+
+**验证**：
+
+- `cmake --build build -j8`、`./build/pkq-server --self-test`（all passed）、
+  `ctest --test-dir build`（1/1）；
+- `tools/vertical_slice.py` 两个 fresh DB：**323 PASS ×2 / 0 FAIL**（M27 第 32 节
+  新增 6 条 legacy 断言）；
+- `tools/persistence_check.py`：**213 PASS / ALL CHECKS PASSED**（`SCHEMA_VERSION=44`
+  不变；phase 54 断言 role_daily keys 17/21/11 = 2/1/1、SIGKILL 后 view2/背包/ger
+  保持、再次 free_get(2)=2）；
+- 设备服 12381 未触碰，db/role1/libgame_fix28.so md5 保持终态；无 arm64 原 UI 验收
+  （死 UI，原因见规格 §7.2）。

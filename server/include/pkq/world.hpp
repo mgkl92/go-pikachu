@@ -221,6 +221,15 @@ inline constexpr uint16_t kCmdBoxFreeOpen = 0x2EF1;
 inline constexpr uint16_t kCmdBoxItem = 0x2EE1;
 inline constexpr uint16_t kCmdBoxItemMulti = 0x2EED;
 inline constexpr uint16_t kCmdBoxShopBoxDtl = 0x2EF4;
+// 旧版扭蛋面板剩余四条 (M27 legacy): 0x2EF6 cs_box_shop_view -> 0x2EF7,
+// 0x2EF8 cs_box_shop_refresh -> 0x2EF9, 0x2EFA cs_box_shop_get -> 0x2EFB,
+// 0x2EFC cs_box_free_get -> 0x2EFD. The old PM_LayerCardBoxShop UI is dead in
+// this client build (see M27_GACHA.md §7); the frames are served at protocol
+// level with deterministic offers keyed by role_daily 17..25.
+inline constexpr uint16_t kCmdBoxShopView = 0x2EF6;
+inline constexpr uint16_t kCmdBoxShopRefresh = 0x2EF8;
+inline constexpr uint16_t kCmdBoxShopGet = 0x2EFA;
+inline constexpr uint16_t kCmdBoxFreeGet = 0x2EFC;
 // 概率公示 (PM_RateManager): cs_rate_info 0x5B69 -> sc_rate_info 0x5B6B
 // (u16 count + {u8 classId, string name}), cs_rate_class 0x5B6C -> 0x5B6F
 // ({u8 classId, u16 groupCount, group...}), cs_rate_search 0x5B70 -> 0x5B71
@@ -1420,6 +1429,11 @@ inline constexpr uint32_t kDailyBoxFreeTrainerDiamond = 13;
 inline constexpr uint32_t kDailyCoinBuy = 14;
 inline constexpr uint32_t kDailyEnergyGetCount = 15;
 inline constexpr uint32_t kDailyEnergyClaimedMask = 16;
+// Legacy 扭蛋 offer counters (M27 legacy 4 commands): key = 17 + layer*3 + slot
+// with slot 0 = item (mode 0/3/4), 1 = diamond single (mode 1), 2 = diamond ten
+// (mode 2). view/refresh/get/free_get share the counter so the rows returned by
+// view/refresh are exactly what get/free_get pays.
+inline constexpr uint32_t kDailyBoxOfferBase = 17;
 inline constexpr uint8_t kBoxFreeItemMax = 5;
 inline constexpr uint8_t kBoxFreeDiamondMax = 1;
 // `xml/shop/box` ids used by the gacha cards (24003 is remapped to 24100 by
@@ -2235,6 +2249,10 @@ class World {
   void OpenBoxItems(SessionState* session, SerBuffer* out, uint32_t item_id,
                     uint32_t count);
   void OnBoxShopBoxDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxShopView(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxShopRefresh(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxShopGet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBoxFreeGet(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRateInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRateClass(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRateSearch(SessionState* session, SerBuffer* in, SerBuffer* out);

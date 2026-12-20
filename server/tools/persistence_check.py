@@ -103,6 +103,12 @@ What the check owns:
      金币 / equipment / spirit rewards through the existing role, item and ger
      rows; cs_box_shopboxdtl (0x2EF4) reports nine daily refresh timestamps.
      The consumed boxes and all three reward kinds survive a SIGKILL.
+  28. 旧版扭蛋 4 命令 (phase 54, schema unchanged): cs_box_shop_view (0x2EF6) /
+     cs_box_shop_refresh (0x2EF8) / cs_box_shop_get (0x2EFA) / cs_box_free_get
+     (0x2EFC) share deterministic offer counters in the existing role_daily keys
+     17..25; the paid item pull and the free diamond-equip pull pay the exact
+     view/refresh preview, the counters (17/21/11) land in role_daily, and the
+     offer, bag and generator rows survive a SIGKILL with schema still v44.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -127,6 +133,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
                             read_fight_actions,
                             bag_items, battle_progress, login_summary, read_gold,
+                            ger_adds, item_pushes,
                             role_snapshot, shop_buy,
                             shop_buy_num, CHAPTER_ID, CHAPTER_2_ID, DUNGEON_1,
                             DUNGEON_2, DUNGEON_3, HARD_DUNGEON_1, ISLAND_DUNGEON_1,
@@ -233,8 +240,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             BOX_EQUIP_STAR1, BOX_SPIRIT_EGG_7,
                             box_shop_info, box_get_count, box_free_info,
                             box_free_open, box_shop, box_item, box_item_multi,
-                            box_shopboxdetail, local_day_end, box_item_meta,
-                            box_general_meta,
+                            box_shopboxdetail, box_shop_view, box_shop_refresh,
+                            box_shop_get, box_free_get, local_day_end,
+                            box_item_meta, box_general_meta,
                             CMD_ACTIVITY_GET_LIST, CMD_ACTIVITY_ENERGY,
                             CMD_ROLE_GET_ENERGY, CMD_ROLE_MULTI_BUY_ENERGY,
                             activity_list, activity_energy, role_get_energy,
@@ -5339,6 +5347,105 @@ def main() -> int:
             f"kept={mt_kept} again={again_mt_kept} "
             f"coin_kept={snap_mt_kept['coin']} "
             f"bag_kept={bag_mt_kept.get(20072)}/{bag_mt_kept.get(20073)}")
+
+        # phase 54: 旧版扭蛋 4 命令 (M27 legacy, schema 不变). role_daily keys
+        # 17..25 hold the per-slot offer counters; view/refresh/get/free_get must
+        # agree on the deterministic offer and survive SIGKILL.
+        client = login(args.port, account)
+        legacy_ball_mail = mail_grant(client, MAIL_BOX, MAIL_TID, "legacy balls",
+                                      BOX_ITEM_SPIRIT, 2)
+        mail_draw(client, legacy_ball_mail)
+        legacy_view0_status, legacy_view0 = box_shop_view(client, BOX_SPIRIT, 0)
+        legacy_refresh_status, legacy_refresh, legacy_refresh_time = box_shop_refresh(
+            client, BOX_SPIRIT, 0)
+        legacy_view1_status, legacy_view1 = box_shop_view(client, BOX_SPIRIT, 0)
+        bag_before_get = dict(bag_items(client))
+        client.pushes.clear()
+        legacy_get_status = box_shop_get(client, BOX_SPIRIT, 0)
+        legacy_get_gers = ger_adds(client)
+        bag_after_get = dict(bag_items(client))
+        legacy_view2_status, legacy_view2 = box_shop_view(client, BOX_SPIRIT, 0)
+        legacy_free_preview_status, legacy_free_preview = box_shop_view(
+            client, BOX_SPIRIT_EQUIP, 1)
+        bag_before_free = dict(bag_items(client))
+        client.pushes.clear()
+        legacy_free_status = box_free_get(client, 2)
+        legacy_free_pushes = item_pushes(client)
+        bag_after_free = dict(bag_items(client))
+        legacy_free_again = box_free_get(client, 2)
+        free_info_after = box_free_info(client)
+        gers_after_legacy = login_summary(client, account)["gers"]
+        client.close()
+        today = int(time.strftime("%Y%m%d"))
+        con = sqlite3.connect(args.db)
+        daily_rows = dict(con.execute(
+            "SELECT key, value FROM role_daily WHERE role_id = ? AND day = ?",
+            (role_id, today)).fetchall())
+        con.close()
+        failures += not step(
+            "M27 legacy box view/refresh/get/free_get agree on offers and write "
+            "role_daily keys 17/21/11 (schema v44)",
+            legacy_view0_status == 1 and legacy_view0
+            and legacy_refresh_status == 1 and legacy_view1_status == 1
+            and legacy_view1 == legacy_refresh
+            and abs(legacy_refresh_time - local_day_end()) <= 2
+            and legacy_get_status == 1
+            and [g["type_id"] for g in legacy_get_gers]
+            == [row[1] for row in legacy_view1]
+            and bag_after_get.get(BOX_ITEM_SPIRIT, 0)
+            == bag_before_get.get(BOX_ITEM_SPIRIT, 0) - 1
+            and legacy_view2_status == 1
+            and legacy_free_preview_status == 1 and len(legacy_free_preview) == 1
+            and legacy_free_status == 1
+            and bag_after_free.get(legacy_free_preview[0][1], 0)
+            == bag_before_free.get(legacy_free_preview[0][1], 0) + 1
+            and any(item_id == legacy_free_preview[0][1]
+                    for _, _, item_id, _ in legacy_free_pushes)
+            and legacy_free_again == 2 and free_info_after[3] == 1
+            and daily_rows.get(17) == 2 and daily_rows.get(21) == 1
+            and daily_rows.get(11) == 1,
+            f"view0={legacy_view0_status}/{legacy_view0} "
+            f"refresh={legacy_refresh_status}/{legacy_refresh}/{legacy_refresh_time} "
+            f"view1={legacy_view1_status}/{legacy_view1} "
+            f"get={legacy_get_status}/{[g['type_id'] for g in legacy_get_gers]} "
+            f"balls={bag_before_get.get(BOX_ITEM_SPIRIT, 0)}->"
+            f"{bag_after_get.get(BOX_ITEM_SPIRIT, 0)} view2={legacy_view2_status} "
+            f"free_preview={legacy_free_preview_status}/{legacy_free_preview} "
+            f"free={legacy_free_status} again={legacy_free_again} "
+            f"bag_free={bag_before_free.get(legacy_free_preview[0][1] if legacy_free_preview else 0, 0)}"
+            f"->{bag_after_free.get(legacy_free_preview[0][1] if legacy_free_preview else 0, 0)} "
+            f"pushes={legacy_free_pushes} daily={{17:{daily_rows.get(17)},"
+            f"21:{daily_rows.get(21)},11:{daily_rows.get(11)}}}")
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        legacy_view2_kept_status, legacy_view2_kept = box_shop_view(
+            client, BOX_SPIRIT, 0)
+        legacy_free_kept = box_free_get(client, 2)
+        bag_kept_legacy = dict(bag_items(client))
+        gers_kept_legacy = login_summary(client, account)["gers"]
+        client.close()
+        con = sqlite3.connect(args.db)
+        version_legacy = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "M27 legacy box offer counter, bag and gers survive a SIGKILL "
+            "(schema still v44)",
+            legacy_view2_kept_status == 1 and legacy_view2_kept == legacy_view2
+            and legacy_free_kept == 2
+            and bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)
+            == bag_after_get.get(BOX_ITEM_SPIRIT, 0)
+            and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
+            == bag_after_free.get(legacy_free_preview[0][1], 0)
+            and gers_kept_legacy == gers_after_legacy
+            and version_legacy == SCHEMA_VERSION == 44,
+            f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
+            f"expect={legacy_view2} free_again={legacy_free_kept} "
+            f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
+            f"{bag_after_get.get(BOX_ITEM_SPIRIT, 0)} "
+            f"free_item={bag_kept_legacy.get(legacy_free_preview[0][1], 0) if legacy_free_preview else 0}/"
+            f"{bag_after_free.get(legacy_free_preview[0][1], 0) if legacy_free_preview else 0} "
+            f"gers={gers_kept_legacy}/{gers_after_legacy} version={version_legacy}")
 
         server.stop()
         v38_path = args.db + ".v38"

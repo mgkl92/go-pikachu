@@ -10,7 +10,30 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**M23 切片 5 龙穴飞行/暂停/聊天已实现并通过 arm64 原 UI 验收（schema 仍 v44）**：
+**最新（2026-12-20）**：**P3a M27 legacy 旧版扭蛋 4 命令已实现并通过协议级 + 持久化断言（schema 仍 v44）**：
+- 命令：`cs_box_shop_view 0x2ef6 -> 0x2ef7`（`u8 status` + 1 时 `u16 count + rows`）、
+  `cs_box_shop_refresh 0x2ef8 -> 0x2ef9`（同 rows + `u32 refreshTime=LocalDayEnd`）、
+  `cs_box_shop_get 0x2efa -> 0x2efb`（仅 status，按当前 offer 扣货币/钻石发奖）、
+  `cs_box_free_get 0x2efc -> 0x2efd`（仅 status，用钻石免费 keys 9/11/13，用尽回 2）；
+  `ResponseCommandFor` 显式 4 条 + `--self-test` 4 条断言。
+- 模型：boxId 经 `BoxLayerOf`（24001/24002/24003/24100）；mode 0 物品单抽 / 1 钻石单抽 /
+  2 钻石十连 / 3-4 物品十连（slot 0 归一）；offer 计数复用 `role_daily` keys 17..25
+  （`17+layer*3+slot`），确定性 seed（role/day/canonicalId/slot/counter）复用
+  `MakeBoxReward`，view/refresh 与 get/free_get 发奖一致；pre-push 同 `OnBoxShop`。
+- 可达性：老 `PM_LayerCardBoxShop::create`(0x13e1a78) 与 `PM_LayerCallShopNewMain::create`
+  (0x13c65b0) 无调用者，主城扭蛋走 `PM_LayerNewEgg`，原 UI 死代码不可达；按约束不删节点、
+  不做 Frida 伪造，证据与模型写入 `M27_GACHA.md` §7。
+- 断言：`vertical_slice` **323 ×2**（M27 第 32 节新增 6 条）；`persistence_check`
+  **213 PASS**（`SCHEMA_VERSION=44` 不变；phase 54 校验 keys 17/21/11=2/1/1、
+  SIGKILL 后 view2/背包/ger 保持、再次 free_get(2)=2）；`--self-test` 与 ctest 1/1。
+- 终态：设备服 12381 未触碰（pid 88274，db md5 `b8987fbb482fe3db16c6db3c5a2f4202`，
+  role1 `1|vsh11106|1|0|1|48236974|12780`，schema v44）；
+  `build/libgame_fix28.so` md5 `91bfbc53519fe128f5caaf21659719cc` 未变。
+下一步：**P3b M15 新签到**（`0x4212 cs_dSign_draw` / `0x4214 cs_dSign_laohuji` /
+`0x4216 cs_dSign_convert_chip` + 回填 `0x4206 info` 槽）→ **P3c `airport_nature` 全 0 属性**
+（按表值全 0 只做解析/显示口径，不发明战斗公式）。
+
+**上一轮（2026-12-20）**：**M23 切片 5 龙穴飞行/暂停/聊天已实现并通过 arm64 原 UI 验收（schema 仍 v44）**：
 - 命令：`cs_carlos_relic_mov 0x3a14 {u32 targID} -> 0x3a15 u8 status`（0 成功/2 不可前往；
   `travel=max(2,ceil(hypot/speed))`）、`cs_carlos_relic_mov_stop 0x3a16 -> 0x3a17` 空回包 +
   0x3a2f 推送、`cs_carlos_relic_talk 0x3a2b {u16 len+bytes} -> 0x3a2e 单行 PM_Carlos_Talk`、
@@ -42,11 +65,9 @@
   `b8987fbb482fe3db16c6db3c5a2f4202`）并重启，pid **88274**，schema v44；role1
   `level=1/exp=0/role_rank=1/gold=48236974/diamond=12780`；`build/libgame_fix28.so` md5
   `91bfbc53519fe128f5caaf21659719cc` 未变；`dragon_island` 空。
-下一步（long tail）：**P3a M27 礼盒商店**（0x2ef6/0x2ef8/0x2efa/0x2efc）→ **P3b M15 新签到**
-（0x4212/0x4214/0x4216 + 0x4206 info 槽回填）→ **P3c `airport_nature` 全 0 属性**
-（按表值全 0 只做解析/显示口径，不发明战斗公式）。
 
-**上一轮（2026-12-20）**：**M16 切片 6 成长主线任务（`PM_SevenGrowManager` 0x4011/0x4013 + `xml/maintasks`）已实现并通过 arm64 原 UI 验收（schema v44）**：
+
+**更早（2026-12-20）**：**M16 切片 6 成长主线任务（`PM_SevenGrowManager` 0x4011/0x4013 + `xml/maintasks`）已实现并通过 arm64 原 UI 验收（schema v44）**：
 - 命令链（反编译确认）：`cs_maintask_info 0x4011`（空体，`TK_SceneLoading::initDataOnFrame`
   每次进场景发）→ `sc_maintask_info 0x4012` = `{u32 taskID, u64 finish, u8 state}`
   （管理器先清数组再只插 1 行；state 0=进行中/1=可领取）；`cs_maintask_draw 0x4013
