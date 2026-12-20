@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 50;
+constexpr int kSchemaVersion = 51;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -1049,6 +1049,48 @@ bool Repository::Migrate() {
     version = 50;
     if (!SetUserVersion(version)) return false;
   }
+  // v50 -> v51: 家园任务 / 悬赏 / 魔藤 and the 家园点 wallet. `homeland` gains
+  // the point counter (sc_role_info field 51 / 0x279f), home_task stores the
+  // state machine of both task lists, and home_cirrus keeps the per-index
+  // production state so a restart cannot refund/duplicate rewards.
+  if (version < 51) {
+    if (!Exec("ALTER TABLE homeland ADD COLUMN homeland_point INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS home_task("
+              "role_id INTEGER NOT NULL,"
+              "template_id INTEGER NOT NULL,"
+              "kind INTEGER NOT NULL,"
+              "quality INTEGER NOT NULL,"
+              "task_level INTEGER NOT NULL,"
+              "target_num INTEGER NOT NULL,"
+              "point INTEGER NOT NULL,"
+              "name_id INTEGER NOT NULL,"
+              "state INTEGER NOT NULL,"
+              "assignee_id INTEGER NOT NULL,"
+              "owner_role_id INTEGER NOT NULL,"
+              "role_level INTEGER NOT NULL,"
+              "timeout INTEGER NOT NULL,"
+              "finish_time INTEGER NOT NULL,"
+              "ger1 INTEGER NOT NULL DEFAULT 0,"
+              "ger2 INTEGER NOT NULL DEFAULT 0,"
+              "ger3 INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, template_id))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS home_cirrus("
+              "role_id INTEGER NOT NULL,"
+              "cirrus_index INTEGER NOT NULL,"
+              "is_win INTEGER NOT NULL DEFAULT 0,"
+              "timestamp INTEGER NOT NULL DEFAULT 0,"
+              "ger_id INTEGER NOT NULL DEFAULT 0,"
+              "cost_type INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, cirrus_index))")) {
+      return false;
+    }
+    version = 51;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1182,6 +1224,8 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadRoleFlags(&role);
   LoadHomeland(&role);
   LoadHomelandMachines(&role);
+  LoadHomeTasks(&role);
+  LoadHomeCirrus(&role);
   LoadDragon(&role);
   LoadKaros(&role);
   LoadGuildId(&role);
@@ -1531,6 +1575,8 @@ bool Repository::SaveRole(Role& role) {
   const bool flags_ok = SaveRoleFlags(role);
   const bool homeland_ok = SaveHomeland(role);
   const bool homeland_machines_ok = SaveHomelandMachines(role);
+  const bool home_tasks_ok = SaveHomeTasks(role);
+  const bool home_cirrus_ok = SaveHomeCirrus(role);
   const bool dragon_ok = SaveDragon(role);
   const bool karos_ok = SaveKaros(role);
   const bool dojang_daily_ok = SaveDojangDaily(role);
@@ -1543,7 +1589,7 @@ bool Repository::SaveRole(Role& role) {
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
       !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
-      !homeland_machines_ok || !dragon_ok || !karos_ok) {
+      !homeland_machines_ok || !home_tasks_ok || !home_cirrus_ok || !dragon_ok || !karos_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -1570,6 +1616,8 @@ bool Repository::SaveRole(Role& role) {
   role.maintask_claims_dirty = false;
   role.homeland_dirty = false;
   role.homeland_machines_dirty = false;
+  role.home_tasks_dirty = false;
+  role.home_cirrus_dirty = false;
   role.dragon_dirty = false;
   role.karos_dirty = false;
   return true;
@@ -1832,7 +1880,7 @@ bool Repository::SaveRoleFlags(const Role& role) {
 bool Repository::LoadHomeland(Role* role) {
   Statement stmt(db_,
                  "SELECT stage,win_rate,unlocked,monster_uid,mating_times,"
-                 "mating_cool_until,mating_add FROM homeland WHERE role_id=?1");
+                 "mating_cool_until,mating_add,homeland_point FROM homeland WHERE role_id=?1");
   stmt.BindInt64(1, role->id);
   if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     role->homeland_stage = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 0));
@@ -1845,6 +1893,7 @@ bool Repository::LoadHomeland(Role* role) {
     role->homeland_mating_cool_until =
         static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
     role->homeland_mating_add = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 6));
+    role->homeland_point = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 7));
   }
   Statement builds(db_, "SELECT build_type,level FROM homeland_build WHERE role_id=?1");
   builds.BindInt64(1, role->id);
@@ -1861,10 +1910,11 @@ bool Repository::SaveHomeland(const Role& role) {
   {
     Statement stmt(db_,
                    "INSERT INTO homeland(role_id,stage,win_rate,unlocked,monster_uid,"
-                   "mating_times,mating_cool_until,mating_add) "
-                   "VALUES(?1,?2,?3,?4,?5,?6,?7,?8) "
+                   "mating_times,mating_cool_until,mating_add,homeland_point) "
+                   "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) "
                    "ON CONFLICT(role_id) DO UPDATE SET stage=?2,win_rate=?3,unlocked=?4,"
-                   "monster_uid=?5,mating_times=?6,mating_cool_until=?7,mating_add=?8");
+                   "monster_uid=?5,mating_times=?6,mating_cool_until=?7,mating_add=?8,"
+                   "homeland_point=?9");
     stmt.BindInt64(1, role.id);
     stmt.BindInt(2, role.homeland_stage);
     stmt.BindInt64(3, role.homeland_win_rate);
@@ -1873,6 +1923,7 @@ bool Repository::SaveHomeland(const Role& role) {
     stmt.BindInt(6, role.homeland_mating_times);
     stmt.BindInt64(7, role.homeland_mating_cool_until);
     stmt.BindInt(8, role.homeland_mating_add);
+    stmt.BindInt64(9, role.homeland_point);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save homeland failed: %s\n", sqlite3_errmsg(db_));
       return false;
@@ -1945,6 +1996,126 @@ bool Repository::SaveHomelandMachines(const Role& role) {
     stmt.BindInt(9, machine.product_times);
     if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
       std::fprintf(stderr, "[db] save homeland machine failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadHomeTasks(Role* role) {
+  Statement stmt(db_,
+                 "SELECT template_id,kind,quality,task_level,target_num,point,name_id,"
+                 "state,assignee_id,owner_role_id,role_level,timeout,finish_time,"
+                 "ger1,ger2,ger3 FROM home_task WHERE role_id=?1 ORDER BY template_id");
+  stmt.BindInt64(1, role->id);
+  role->home_tasks.clear();
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    Role::HomeTask task;
+    task.template_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+    task.kind = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
+    task.quality = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 2));
+    task.task_level = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 3));
+    task.target_num = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 4));
+    task.point = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+    task.name_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 6));
+    task.state = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 7));
+    task.assignee_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 8));
+    task.owner_role_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 9));
+    task.role_level = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 10));
+    task.timeout = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 11));
+    task.finish_time = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 12));
+    task.ger_uids[0] = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 13));
+    task.ger_uids[1] = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 14));
+    task.ger_uids[2] = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 15));
+    if (task.template_id == 0) continue;
+    if (task.target_num == 0) task.target_num = 3;
+    role->home_tasks.push_back(task);
+  }
+  return true;
+}
+
+bool Repository::SaveHomeTasks(const Role& role) {
+  if (!role.home_tasks_dirty) return true;
+  {
+    Statement stmt(db_, "DELETE FROM home_task WHERE role_id=?1");
+    stmt.BindInt64(1, role.id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] clear home tasks failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const Role::HomeTask& task : role.home_tasks) {
+    Statement stmt(
+        db_,
+        "INSERT INTO home_task(role_id,template_id,kind,quality,task_level,target_num,"
+        "point,name_id,state,assignee_id,owner_role_id,role_level,timeout,finish_time,"
+        "ger1,ger2,ger3) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, task.template_id);
+    stmt.BindInt(3, task.kind);
+    stmt.BindInt(4, task.quality);
+    stmt.BindInt64(5, task.task_level);
+    stmt.BindInt(6, task.target_num);
+    stmt.BindInt64(7, task.point);
+    stmt.BindInt64(8, task.name_id);
+    stmt.BindInt(9, task.state);
+    stmt.BindInt64(10, task.assignee_id);
+    stmt.BindInt64(11, task.owner_role_id);
+    stmt.BindInt64(12, task.role_level);
+    stmt.BindInt64(13, task.timeout);
+    stmt.BindInt64(14, task.finish_time);
+    stmt.BindInt64(15, static_cast<int64_t>(task.ger_uids[0]));
+    stmt.BindInt64(16, static_cast<int64_t>(task.ger_uids[1]));
+    stmt.BindInt64(17, static_cast<int64_t>(task.ger_uids[2]));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save home task failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadHomeCirrus(Role* role) {
+  role->home_cirrus = {};
+  Statement stmt(db_,
+                 "SELECT cirrus_index,is_win,timestamp,ger_id,cost_type "
+                 "FROM home_cirrus WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t index = sqlite3_column_int64(stmt.stmt, 0);
+    if (index < 1 || index > 8) continue;
+    Role::HomeCirrusState& state = role->home_cirrus[static_cast<size_t>(index - 1)];
+    state.is_win = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1));
+    state.timestamp = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+    state.ger_id = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 3));
+    state.cost_type = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 4));
+  }
+  return true;
+}
+
+bool Repository::SaveHomeCirrus(const Role& role) {
+  if (!role.home_cirrus_dirty) return true;
+  {
+    Statement stmt(db_, "DELETE FROM home_cirrus WHERE role_id=?1");
+    stmt.BindInt64(1, role.id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] clear home cirrus failed: %s\n", sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (uint32_t pos = 1; pos <= 8; ++pos) {
+    const Role::HomeCirrusState& state = role.home_cirrus[pos - 1];
+    Statement stmt(db_,
+                   "INSERT INTO home_cirrus(role_id,cirrus_index,is_win,timestamp,"
+                   "ger_id,cost_type) VALUES(?1,?2,?3,?4,?5,?6)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt(2, pos);
+    stmt.BindInt(3, state.is_win);
+    stmt.BindInt64(4, state.timestamp);
+    stmt.BindInt64(5, static_cast<int64_t>(state.ger_id));
+    stmt.BindInt(6, state.cost_type);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] save home cirrus failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
   }

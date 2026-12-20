@@ -1362,6 +1362,98 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // `xml/home/home_state`: per-state <updateneed> rows. The client rebuilds its
+  // upgrade gate from these, so keep both the item and build requirements.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/home/home_state");
+    size_t pos = 0;
+    while ((pos = text.find("<home ", pos)) != std::string::npos) {
+      const size_t open_end = text.find('>', pos);
+      if (open_end == std::string::npos) break;
+      const size_t close = text.find("</home>", open_end);
+      if (close == std::string::npos) break;
+      const std::string block = text.substr(pos, close + 7 - pos);
+      const std::string open_tag = text.substr(pos, open_end - pos + 1);
+      HomeStateProto proto;
+      proto.state = static_cast<uint8_t>(AttrU32(open_tag, "state"));
+      for (const XmlRow& row : ParseXmlRows(block, "item")) {
+        HomeStateItemNeed need;
+        need.item_id = ToU32(row.Get("typeid"));
+        need.count = ToU32(row.Get("num"));
+        if (need.item_id != 0 && need.count != 0) proto.items.push_back(need);
+      }
+      for (const XmlRow& row : ParseXmlRows(block, "build")) {
+        HomeStateBuildNeed need;
+        need.build_type = ToU32(row.Get("typeid"));
+        need.level = ToU32(row.Get("num"));
+        if (need.build_type != 0 && need.level != 0) proto.builds.push_back(need);
+      }
+      if (proto.state != 0) home_states_.push_back(std::move(proto));
+      pos = close + 7;
+    }
+    std::sort(home_states_.begin(), home_states_.end(),
+              [](const HomeStateProto& a, const HomeStateProto& b) {
+                return a.state < b.state;
+              });
+    for (size_t i = 0; i < home_states_.size(); ++i) {
+      home_state_index_[home_states_[i].state] = i;
+    }
+  }
+
+  // `xml/home/homecirrus`: eight 魔藤 rows. The client parses this table in
+  // PM_HomeLandManager::initMotengCoinfig and expects one PM_HomeCirrusData per
+  // position; rewards are flattened from both chance and must containers.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/home/homecirrus");
+    size_t pos = 0;
+    while ((pos = text.find("<HomeCirrus ", pos)) != std::string::npos) {
+      const size_t open_end = text.find('>', pos);
+      if (open_end == std::string::npos) break;
+      const size_t close = text.find("</HomeCirrus>", open_end);
+      if (close == std::string::npos) break;
+      const std::string block = text.substr(pos, close + 13 - pos);
+      const std::string open_tag = text.substr(pos, open_end - pos + 1);
+      HomeCirrusProto proto;
+      proto.pos = AttrU32(open_tag, "pos");
+      const size_t dungeon_at = block.find("<dungeon ");
+      if (dungeon_at != std::string::npos) {
+        const size_t dungeon_end = block.find('>', dungeon_at);
+        if (dungeon_end != std::string::npos) {
+          const std::string dungeon_tag =
+              block.substr(dungeon_at, dungeon_end - dungeon_at + 1);
+          proto.role_lv = AttrU32(dungeon_tag, "rolelv");
+          proto.cirrus_lv = AttrU32(dungeon_tag, "cirruslv");
+          proto.min_lv = AttrU32(dungeon_tag, "minlv");
+        }
+      }
+      const std::vector<XmlRow> ger_rows = ParseXmlRows(block, "Ger");
+      if (!ger_rows.empty()) {
+        for (size_t i = 0; i < proto.ger_types.size(); ++i) {
+          const std::string key = "ger" + std::to_string(i + 1);
+          const uint32_t id = ToU32(ger_rows.front().Get(key));
+          if (id <= 0xFFFFu) proto.ger_types[i] = static_cast<uint16_t>(id);
+        }
+      }
+      for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+        RewardEntry reward;
+        reward.type = static_cast<uint8_t>(ToU32(row.Get("rewardtype")));
+        reward.value = ToU32(row.Get("rewardvalue"));
+        reward.count = ToU32(row.Get("rewardnum"));
+        if (reward.type == 0 || reward.value == 0 || reward.count == 0) continue;
+        proto.rewards.push_back(reward);
+      }
+      if (proto.pos != 0) home_cirrus_.push_back(std::move(proto));
+      pos = close + 13;
+    }
+    std::sort(home_cirrus_.begin(), home_cirrus_.end(),
+              [](const HomeCirrusProto& a, const HomeCirrusProto& b) {
+                return a.pos < b.pos;
+              });
+    for (size_t i = 0; i < home_cirrus_.size(); ++i) {
+      home_cirrus_index_[home_cirrus_[i].pos] = i;
+    }
+  }
+
   // 资质 curve and its exp items (xml/ger_intelligence/*). Both files are TSV
   // with three header lines (name / 中文名 / INT|STRING types), so only a row
   // whose first cell is purely numeric is data -- the same rule as

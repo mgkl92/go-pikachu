@@ -53,9 +53,10 @@
 | `role`.**worship_task_id/worship_seq/worship_task_fought/worship_fight_reward** (v49) | 404 膜拜钻石兽的当前 type-6 任务、分配序号、已挑战标记与待领钻石奖励；默认 0 | `OnFamilyWorship`（type1/2 分配）、`OnFamilyWorshipFight`（记 fought/reward）、`OnTaskOperate`（领取清空并付奖）后 `SaveRole`；`LoadRoleBy*` 读回 | 阶段 61 |
 | `guild`.**worship_day/worship_times/worship_reward** (v49) | 404 公会膜拜日 counters 与共享钻石奖池，默认 0；查询/操作时按 `LocalDay` 重置 | `OnFamilyWorship`（1 次膜拜 times+1/pool+5）、`OnTaskOperate` 64001（扣 pool）、`OnFamilyWorshipInfo` 跨天重置后 `SaveGuild`；`LoadGuilds` 读回 | 阶段 61 |
 | `feedback` (v50) | id 自增 PK, role_id, title TEXT, content TEXT, created_at unix 秒；索引 `idx_feedback_role(role_id, created_at)` | 110 `cs_role_suggest` 受理后 `SaveFeedback` 插入；`LastFeedbackAt` 读该角色 `MAX(created_at)` 执行 600 秒节流（同一行也证明成功提交落在库中） | 阶段 62 |
+| `homeland`.**homeland_point** / `home_task` / `home_cirrus` (v51) | `homeland_point` 家园点（`sc_role_info` 字段 51、0x279F 推送）；`home_task`(role_id,template_id,kind,quality,task_level,target_num,point,name_id,state,assignee_id,owner_role_id,role_level,timeout,finish_time,ger1..3)；`home_cirrus`(role_id,cirrus_index,is_win,timestamp,ger_id,cost_type) | 家园收尾 7 命令：0x5145 升阶扣点/20045；0x514D 开始/提交/停止任务写 home_task 与 homeland_point；0x5154/0x5156 魔藤战斗/生产/领奖写 home_cirrus；0x5159 兑换扣点发 20045；均 `SaveRole` 前落库并 pre-push `0x279F`/`0x5142`/道具帧 | 阶段 63 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62，238 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63，241 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -358,3 +359,19 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   后两行保持、`user_version=50`。v36/v37/v38 迁移 fixture 均 `DROP TABLE feedback`
   后启动，v38 断言迁移后 `feedback` 表存在且 0 行。完整运行 **238** 条断言末行
   `ALL CHECKS PASSED`，`user_version=50`。
+- **schema v51（M33 家园收尾，2026-12-20）**：7 条 `PM_HomeLandManager` 命令
+  `0x5145/0x514B/0x514D/0x5150/0x5154/0x5156/0x5159` 全部真实实现，均相邻 +1，
+  `frame.hpp` 无需改；`homeland` 新增 `homeland_point INTEGER NOT NULL DEFAULT 0`
+  并新建 `home_task(role_id,template_id,kind,quality,task_level,target_num,point,
+  name_id,state,assignee_id,owner_role_id,role_level,timeout,finish_time,
+  ger1,ger2,ger3, PRIMARY KEY(role_id,template_id))` 与
+  `home_cirrus(role_id,cirrus_index,is_win,timestamp,ger_id,cost_type,
+  PRIMARY KEY(role_id,cirrus_index))`。`Load/SaveHomeTasks`、`Load/SaveHomeCirrus`
+  并入 `SaveRole` 事务；任务种子 7 自己 + 5 悬赏懒生成，提交悬赏加家园点，
+  魔藤 `isWin=1` 生产 / `3` 领取、兑换 100 点→20045，状态都在应答前落库。
+  `persistence_check.py` `SCHEMA_VERSION=51`，phase 63 三条：新角色种子与提交/兑换/
+  任务/魔藤生产跨 SIGKILL（DB `homeland_point=197500`、`home_task=12`、
+  `home_cirrus=8`、row1 `(1,ts,ger,1)`），重启后领魔藤再 SIGKILL 保持 `isWin=3`；
+  另建去掉新表/列的 v50 fixture 迁移回 v51，旧 `homeland` 行不变、新列默认 0、
+  两表存在；v36/v37/v38 fixture 同步 DROP 新表/列。完整运行 **241** 条断言末行
+  `ALL CHECKS PASSED`，`user_version=51`。

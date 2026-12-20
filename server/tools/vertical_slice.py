@@ -586,9 +586,18 @@ CMD_GER_BOOK_ABILITY = 0x5AB2
 # 家园 (batch 4's first self-built module). PM_HomeLandManager::onServerMsgRecv
 # registers both replies as request+1.
 CMD_HOME_INFO = 0x5141
+SC_HOME_INFO = 0x5142
 CMD_HOME_BUILD = 0x5143
+CMD_HOME_UP_STAGE = 0x5145
 CMD_HOME_GET_FRIEND = 0x5149
+CMD_HOME_TASK_INFO = 0x514B
+CMD_HOME_TASK_OPERATE = 0x514D
+CMD_HOME_BOUNTY_INFO = 0x5150
 CMD_HOME_CIRRUS_INFO = 0x5152
+CMD_HOME_CIRRUS_FIGHT = 0x5154
+CMD_HOME_CIRRUS_OPERATE = 0x5156
+CMD_HOME_EXCHANGE = 0x5159
+SC_ROLE_UPDATE_HOMELAND = 0x279F
 # 家园种植 (batch 4's second module). Reply ids: 0x4eed->0x4eee, 0x4ef3->0x4ef4,
 # 0x4ef5->0x4ef6, 0x4ef7->0x4ef8 -- every reply is id+1 here, unlike 宝典.
 CMD_HOMESTEAD_INFO = 0x4EED
@@ -1228,6 +1237,120 @@ def read_fight_block(r: "Reader") -> dict:
     return block
 
 
+def read_reward_blob(r: "Reader") -> dict:
+    """TK_RewardData::init @0x1e2c97c: five u32, item rows, ger rows."""
+    out = {"coin": r.u32(), "role_exp": r.u32(), "ger_exp": r.u32(),
+           "gold": r.u32(), "reputation": r.u32(), "items": [], "gers": []}
+    for _ in range(r.u16()):
+        out["items"].append({"type_id": r.u16(), "level": r.u16(),
+                             "rank": r.u8(), "num": r.u16()})
+    for _ in range(r.u16()):
+        out["gers"].append({"type_id": r.u16(), "level": r.u16(), "star": r.u16()})
+    return out
+
+
+def read_home_task_row(r: "Reader") -> dict:
+    """PM_HomeTaskData::init @0x13f7ee0."""
+    row = {"template_id": r.u32(), "quality": r.u8(), "task_level": r.u32()}
+    count = r.u16()
+    row["target_num"] = count
+    row["targets"] = [r.u32() for _ in range(count)]
+    row["timeout"] = r.u32()
+    row["finish_time"] = r.u32()
+    row["point"] = r.u32()
+    row["reward"] = read_reward_blob(r)
+    row["state"] = r.u8()
+    row["role_id"] = r.u32()
+    row["ger_uids"] = [r.u64() for _ in range(r.u16())]
+    row["ger_types"] = [r.u32() for _ in range(r.u16())]
+    row["ger_qualities"] = [r.u8() for _ in range(r.u16())]
+    row["ger_levels"] = [r.u32() for _ in range(r.u16())]
+    row["owner_role_id"] = r.u32()
+    row["name_id"] = r.u32()
+    row["role_level"] = r.u32()
+    row["owner_name"] = r.string()
+    row["dashou_name"] = r.string()
+    return row
+
+
+def read_home_cirrus_row(r: "Reader") -> dict:
+    """PM_HomeCirrusData::init @0x13f6a14."""
+    return {
+        "cirrus_index": r.u32(),
+        "need_role_level": r.u32(),
+        "need_cirrus_level": r.u32(),
+        "is_win": r.u8(),
+        "timestamp": r.u32(),
+        "ger_id": r.u64(),
+        "cost_type": r.u8(),
+        "reward": read_reward_blob(r),
+        "need_tili": r.u32(),
+        "need_gold": r.u32(),
+        "ger_type": r.u32(),
+        "ger_quality": r.u32(),
+    }
+
+
+def home_task_info(client: "Client") -> tuple[list[dict], bool]:
+    r = Reader(client.call(CMD_HOME_TASK_INFO).payload)
+    rows = [read_home_task_row(r) for _ in range(r.u16())]
+    return rows, r.pos == len(r.data)
+
+
+def home_bounty_info(client: "Client") -> tuple[list[dict], int, int, bool]:
+    r = Reader(client.call(CMD_HOME_BOUNTY_INFO).payload)
+    rows = [read_home_task_row(r) for _ in range(r.u16())]
+    accept_num, accept_max = r.u32(), r.u32()
+    return rows, accept_num, accept_max, r.pos == len(r.data)
+
+
+def home_task_operate(client: "Client", op: int, template_id: int,
+                      role_arg: int, ger_ids: list[int]) -> int:
+    # cs_home_task_operate (0x514d) writes op u8, template u32, u16 count,
+    # count x u64 (back-to-front), then the u32 role/owner id.
+    body = struct.pack(">BIH", op, template_id, len(ger_ids))
+    for uid in reversed(ger_ids):
+        body += struct.pack(">Q", uid)
+    body += struct.pack(">I", role_arg)
+    return Reader(client.call(CMD_HOME_TASK_OPERATE, body).payload).u8()
+
+
+def home_cirrus_info(client: "Client", role_id: int = 0) -> tuple[
+        int, list[dict], bool]:
+    r = Reader(client.call(CMD_HOME_CIRRUS_INFO,
+                           struct.pack(">I", role_id)).payload)
+    flag = r.u32()
+    rows = [read_home_cirrus_row(r) for _ in range(r.u16())]
+    return flag, rows, r.pos == len(r.data)
+
+
+def home_cirrus_fight(client: "Client", index: int) -> tuple[int, dict | None, bool]:
+    payload = client.call(CMD_HOME_CIRRUS_FIGHT,
+                          struct.pack(">I", index)).payload
+    r = Reader(payload)
+    status = r.u8()
+    if status >= 2:
+        return status, None, r.pos == len(r.data)
+    r.u16()
+    block = read_fight_block(r)
+    return status, block, r.pos == len(r.data)
+
+
+def home_cirrus_operate(client: "Client", op: int, index: int,
+                        ger_id: int) -> int:
+    return Reader(client.call(CMD_HOME_CIRRUS_OPERATE,
+                              struct.pack(">IIQ", op, index, ger_id)).payload).u8()
+
+
+def home_exchange(client: "Client", first: int, second: int) -> int:
+    return Reader(client.call(CMD_HOME_EXCHANGE,
+                              struct.pack(">II", first, second)).payload).u8()
+
+
+def home_up_stage(client: "Client") -> int:
+    return Reader(client.call(CMD_HOME_UP_STAGE).payload).u8()
+
+
 def refuse_live_port(*ports):
     for port in ports:
         if int(port) == LIVE_PORT:
@@ -1467,7 +1590,10 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # guardian row 0x4f07).
                                SC_HOMESTEAD_ERROR, SC_HOMESTEAD_UPDATE_MACHINE,
                                SC_HOMESTEAD_SYNC_MATING_COOL,
-                               SC_HOMESTEAD_SYNC_GER):
+                               SC_HOMESTEAD_SYNC_GER,
+                               # 家园收尾: stage-up pushes the new sc_home_info
+                               # and point pushes 0x279f before its reply.
+                               SC_HOME_INFO, SC_ROLE_UPDATE_HOMELAND):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -1715,7 +1841,8 @@ def role_snapshot(client: "Client") -> dict:
     snap["resolve_coin"] = r.u32()                    # 45 setResolveCoin (奥义结晶)
     snap["honor"] = r.u32()                           # 46 setHonor
     snap["pvp_point"] = r.u32()                       # 47 setPvpPoint (+0xa0 竞技场奖章)
-    r.u16(); r.u16(); r.u32(); r.u32()                # 48..51
+    r.u16(); r.u16(); r.u32()                         # 48..50
+    snap["homeland_point"] = r.u32()                  # 51 setHomelandPoint (+0xb8)
     snap["first_ger"] = r.u16()                       # 52 setFirstGerID
     snap["ticket"] = r.u32()                          # 53 setTicket (+0x19c)
     snap["fly_stone"] = r.u32()                       # 54 setFlyStone (+0x1a0)
@@ -6658,17 +6785,22 @@ def run(port: int, account: str) -> bool:
                      for _ in range(rr.u16())]
     friend_level = rr.u32()
     friend_build_done = rr.pos == len(rr.data)
-    cirrus_payload = client.call(CMD_HOME_CIRRUS_INFO,
-                                 struct.pack(">I", friend_id)).payload
+    friend_cirrus_flag, friend_cirrus_rows, friend_cirrus_done = home_cirrus_info(
+        client, friend_id)
     failures += not step(
-        "cs_home_get_friend answers the friend's buildings/level and cirrus is empty",
+        "cs_home_get_friend answers the friend's buildings/level and cirrus flag "
+        "1 carries the eight empty rows",
         friend_build_done and friend_build_stage == 1
         and [b["type"] for b in friend_builds] == list(range(1, 9))
         and all(b["level"] == 0 and b["max"] == 20 for b in friend_builds)
-        and friend_level == 1
-        and cirrus_payload == b"\x00\x00\x00\x00\x00\x00",
+        and friend_level == 1 and friend_cirrus_done
+        and friend_cirrus_flag == 1
+        and [row["cirrus_index"] for row in friend_cirrus_rows] == list(range(1, 9))
+        and all(row["is_win"] == 0 and row["timestamp"] == 0
+                and row["ger_id"] == 0 and row["cost_type"] == 0
+                for row in friend_cirrus_rows),
         f"stage={friend_build_stage} builds={friend_builds} level={friend_level} "
-        f"cirrus={cirrus_payload!r}")
+        f"cirrus={friend_cirrus_flag}/{len(friend_cirrus_rows)}/{friend_cirrus_done}")
 
     # A11: unlock gate. The helper is level 1 and owns plot 1 only, so plot 2
     # matches needLevel 40 and is refused with the 0x4eec toast; plot 1 already
@@ -11188,6 +11320,332 @@ def run(port: int, account: str) -> bool:
         gm_repeat == (1, True),
         f"repeat={gm_repeat}")
     gm.close()
+
+    # 111 家园收尾 (M33, schema v51): the seven 0x5145..0x515a commands. Run
+    # on a fresh role so the 7 own tasks / 5 bounties start from the server's
+    # seed and the 家园点 wallet starts at 0. Each mutation must be saved before
+    # the reply; the protocol slice checks the frames and the derived state.
+    hm = Client(port)
+    hm.call(CMD_VERSION)
+    hm_name_text = account + "hm33"
+    hm_name = hm_name_text.encode()
+    hm_login = Reader(hm.call(CMD_LOGIN, struct.pack(">H", len(hm_name)) + hm_name).payload)
+    hm_code = hm_login.u16()
+    hm_login.u8(); hm_login.u8(); hm_login.u8(); hm_login.string()
+    hm_uid = hm_login.u64()
+    hm_role_name = hm_login.string()
+    drain_pushes(hm)
+    hm_snap0 = role_snapshot(hm)
+
+    ginfo = Reader(hm.call(CMD_GER_INFO).payload)
+    ginfo.u16(); ginfo.u16()
+    hm_ger_rows = [read_ger_record(ginfo) for _ in range(ginfo.u16())]
+    hm_ger_uid = hm_ger_rows[0]["ger_id"]
+
+    def hm_ger_total() -> int:
+        rr = Reader(hm.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        return rr.u16()
+
+    own_rows, own_done = home_task_info(hm)
+    bounty_rows0, accept0, accept_max0, bounty_done = home_bounty_info(hm)
+    failures += not step(
+        "cs_home_task_info lists 7 own tasks and cs_home_bounty_task_info lists "
+        "5 bounties with accept 0/3 and role field 51 point 0",
+        hm_code == 1 and own_done and bounty_done and hm_snap0["consumed"]
+        and hm_snap0["homeland_point"] == 0
+        and [row["template_id"] for row in own_rows] == list(range(101, 108))
+        and [row["quality"] for row in own_rows] == list(range(1, 8))
+        and all(row["state"] == 1 and row["target_num"] == 3
+                and len(row["targets"]) == 3 and len(row["ger_types"]) == 3
+                and len(row["ger_qualities"]) == 3 and len(row["ger_levels"]) == 3
+                and row["role_id"] == hm_uid and row["owner_role_id"] == hm_uid
+                and row["point"] > 0 and row["owner_name"] != ""
+                for row in own_rows)
+        and [row["template_id"] for row in bounty_rows0] == list(range(201, 206))
+        and all(row["state"] == 1 and row["owner_role_id"] != hm_uid
+                for row in bounty_rows0)
+        and accept0 == 0 and accept_max0 == 3,
+        f"code={hm_code} own={len(own_rows)}/{own_done} "
+        f"templates={[row['template_id'] for row in own_rows]} "
+        f"bounty={len(bounty_rows0)}/{bounty_done} accept={accept0}/{accept_max0} "
+        f"point={hm_snap0.get('homeland_point')}")
+
+    # Own task: op 1 start, op 2 commit, op 3 stop. Start selects three spirit
+    # uids; stop returns the row to assigned? No: state 1 (claimable start)
+    # with the owner's roleID, so the same task can be started again.
+    own_start = home_task_operate(hm, 1, 101, own_rows[0]["role_id"],
+                                 [hm_ger_uid, hm_ger_uid, hm_ger_uid])
+    own_rows1, own_done1 = home_task_info(hm)
+    own_stop = home_task_operate(hm, 3, 101, hm_uid,
+                                [hm_ger_uid, hm_ger_uid, hm_ger_uid])
+    own_rows2, own_done2 = home_task_info(hm)
+    failures += not step(
+        "cs_home_task_operate starts an own task (u8,u32,u16,u64xN,u32 wire) "
+        "and stop returns it to state 1",
+        own_start == 1 and own_done1 and own_rows1[0]["state"] == 2
+        and own_rows1[0]["role_id"] == hm_uid
+        and own_rows1[0]["timeout"] > 0
+        and own_rows1[0]["ger_uids"] == [hm_ger_uid] * 3
+        and own_stop == 1 and own_done2 and own_rows2[0]["state"] == 1
+        and own_rows2[0]["timeout"] == 0 and own_rows2[0]["ger_uids"] == [],
+        f"start={own_start} row={own_rows1[0] if own_rows1 else None} "
+        f"stop={own_stop} back={own_rows2[0] if own_rows2 else None}")
+
+    # Bounty: three concurrent accepts, the fourth is status 6 (accept max);
+    # stop frees a slot and then the fourth can start.
+    started = [home_task_operate(hm, 1, row["template_id"], row["owner_role_id"],
+                                 [hm_ger_uid] * 3)
+               for row in bounty_rows0[:3]]
+    b1, acc1, _, bdone1 = home_bounty_info(hm)
+    fourth = home_task_operate(hm, 1, bounty_rows0[3]["template_id"],
+                               bounty_rows0[3]["owner_role_id"], [hm_ger_uid] * 3)
+    stop203 = home_task_operate(hm, 3, 203, b1[2]["role_id"], [hm_ger_uid] * 3)
+    b2, acc2, _, bdone2 = home_bounty_info(hm)
+    start204 = home_task_operate(hm, 1, 204, bounty_rows0[3]["owner_role_id"],
+                                 [hm_ger_uid] * 3)
+    b3, acc3, _, bdone3 = home_bounty_info(hm)
+    failures += not step(
+        "cs_home_bounty_task_info accepts three bounties, answers 6 at the "
+        "accept cap and freeing one lets the next start",
+        started == [1, 1, 1] and bdone1 and acc1 == 3
+        and all(row["state"] == 2 and row["role_id"] == hm_uid for row in b1[:3])
+        and fourth == 6 and stop203 == 1 and bdone2 and acc2 == 2
+        and b2[2]["state"] == 1 and start204 == 1 and bdone3 and acc3 == 3
+        and b3[3]["state"] == 2 and b3[3]["role_id"] == hm_uid,
+        f"started={started} acc1={acc1} fourth={fourth} stop203={stop203} "
+        f"acc2={acc2} start204={start204} acc3={acc3}")
+
+    hm.pushes.clear()
+    commit_results = [home_task_operate(hm, 2, template, hm_uid, [hm_ger_uid] * 3)
+                      for template in (201, 202, 204)]
+    hm.call(CMD_VERSION)
+    point_pushes = [Reader(payload.payload).u32() for payload in hm.pushes
+                    if payload.cmd == SC_ROLE_UPDATE_HOMELAND]
+    b4, acc4, _, bdone4 = home_bounty_info(hm)
+    expected_point = sum(row["point"] for row in (bounty_rows0[0], bounty_rows0[1],
+                                                  bounty_rows0[3]))
+    hm_snap_tasks = role_snapshot(hm)
+    failures += not step(
+        "committing bounties pays point, pushes 0x279f and marks the rows 4",
+        commit_results == [1, 1, 1] and bdone4 and acc4 == 0
+        and [row["state"] for row in b4] == [4, 4, 1, 4, 1]
+        and point_pushes == [bounty_rows0[0]["point"],
+                             bounty_rows0[0]["point"] + bounty_rows0[1]["point"],
+                             expected_point]
+        and hm_snap_tasks["homeland_point"] == expected_point,
+        f"commit={commit_results} acc4={acc4} states={[r['state'] for r in b4]} "
+        f"pushes={point_pushes} point={hm_snap_tasks['homeland_point']} "
+        f"want={expected_point}")
+
+    # cs_home_up_stage 0x5145: gates stage 1 by item 20045=990000 or the same
+    # amount of 家园点 plus building types 1..3 at level 10. Fail first, then
+    # buy those levels with gold mail and succeed via the points wallet.
+    up_fail0 = home_up_stage(hm)
+    up_fail_point = role_snapshot(hm)["homeland_point"]
+    for _ in range(14):
+        mail_grant(hm, MAIL_BOX, MAIL_TID, "home build gold", 20007, 60000)
+    mail_draw_all(hm)
+    build_results = []
+    for build_type in (1, 2, 3):
+        for _ in range(10):
+            rr = Reader(hm.call(CMD_HOME_BUILD, struct.pack(">I", build_type)).payload)
+            res = rr.u8()
+            if res == 1:
+                for _ in range(rr.u16()):
+                    rr.u32(); rr.u32(); rr.u32()
+            build_results.append(res)
+    hm.pushes.clear()
+    up_status = home_up_stage(hm)
+    hm.call(CMD_VERSION)
+    stage_push = next((p for p in hm.pushes if p.cmd == SC_HOME_INFO), None)
+    stage_push_point = [Reader(p.payload).u32() for p in hm.pushes
+                        if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+    stage_after, builds_after, win_rate_after, stage_done = read_home_info(
+        Reader(hm.call(CMD_HOME_INFO).payload))
+    point_after_up = role_snapshot(hm)["homeland_point"]
+    up_fail1 = home_up_stage(hm)
+    point_after_fail1 = role_snapshot(hm)["homeland_point"]
+    pushed_stage = None
+    if stage_push is not None:
+        pr = Reader(stage_push.payload)
+        pushed_stage = (pr.u8(), pr.pos <= len(pr.data))
+    failures += not step(
+        "cs_home_up_stage refuses unmet gates, consumes 990000 家园点 at stage 1, "
+        "pushes sc_home_info + 0x279f and reaches stage 2",
+        up_fail0 == 2 and up_fail_point == expected_point
+        and build_results == [1] * 30
+        and up_status == 1 and stage_push is not None
+        and pushed_stage is not None and pushed_stage[0] == 2
+        and stage_push_point == [expected_point - 990000]
+        and stage_done and stage_after == 2
+        and all(next(b for b in builds_after if b["type"] == t)["level"] == 10
+                for t in (1, 2, 3))
+        and point_after_up == expected_point - 990000
+        and up_fail1 == 2 and point_after_fail1 == point_after_up,
+        f"fail0={up_fail0} builds={set(build_results)} up={up_status} "
+        f"push={pushed_stage} point_push={stage_push_point} "
+        f"stage={stage_after}/{stage_done} point={point_after_up} "
+        f"fail1={up_fail1}/{point_after_fail1}")
+
+    # Cirrus info/fight: flag 0 = own list; the eight rows carry XML levels and
+    # flattened rewards. Fight answers status 1 + echo u16 + fight block and
+    # marks isWin 1 so the client's 0x5155 handler refreshes the list.
+    cirrus_flag, cirrus_rows, cirrus_done = home_cirrus_info(hm, 0)
+    fight_status, fight_block, fight_done = home_cirrus_fight(hm, 1)
+    cirrus_flag1, cirrus_rows1, cirrus_done1 = home_cirrus_info(hm, 0)
+    row1 = cirrus_rows[0] if cirrus_rows else {}
+    failures += not step(
+        "cs_home_cirrus_info exposes eight XML rows and cs_home_cirrus_fight "
+        "starts index 1 and sets isWin 1",
+        cirrus_flag == 0 and cirrus_done and len(cirrus_rows) == 8
+        and [row["cirrus_index"] for row in cirrus_rows] == list(range(1, 9))
+        and all(row["is_win"] == 0 and row["timestamp"] == 0 and row["ger_id"] == 0
+                and row["cost_type"] == 0 for row in cirrus_rows)
+        and row1.get("need_role_level") == 55 and row1.get("need_cirrus_level") == 1
+        and row1.get("need_tili", 0) > 0 and row1.get("need_gold", 0) > 0
+        and row1.get("ger_type") in (7029, 7019, 7059, 7049, 7039, 7089)
+        and row1.get("reward", {}).get("gold") == 100
+        and len(row1.get("reward", {}).get("items", [])) == 10
+        and len(row1.get("reward", {}).get("gers", [])) == 2
+        and fight_status == 1 and fight_done and fight_block is not None
+        and len(fight_block["fighters"]) >= 2 and len(fight_block["actions"]) > 0
+        and fight_block["win"] in (0, 1)
+        and cirrus_done1 and cirrus_rows1[0]["is_win"] == 1
+        and cirrus_rows1[0]["timestamp"] == 0
+        and cirrus_rows1[0]["ger_id"] == 0,
+        f"info={cirrus_flag}/{len(cirrus_rows)}/{cirrus_done} row1={row1} "
+        f"fight={fight_status}/{fight_done} times={fight_block and [len(fight_block['actions'])]} "
+        f"rows1={cirrus_rows1[0] if cirrus_rows1 else None}")
+
+    # op 1 (TiLi) starts production, takes needTiLi energy and shows a timer;
+    # op 3 claims the row's reward (diamond + items + gers) and sets isWin 3.
+    need_tili = cirrus_rows1[0]["need_tili"]
+    hm_snap_before_op = role_snapshot(hm)
+    drain_pushes(hm)  # drop the 0x2782 that follows cs_role_info
+    op_tili = home_cirrus_operate(hm, 1, 1, hm_ger_uid)
+    hm.call(CMD_VERSION)
+    energy_push = next((p for p in hm.pushes if p.cmd == 0x2782), None)
+    hm_snap_after_op = role_snapshot(hm)
+    _, cirrus_rows2, cirrus_done2 = home_cirrus_info(hm, 0)
+    bag_before_claim = dict(bag_items(hm))
+    gers_before_claim = hm_ger_total()
+    hm.pushes.clear()
+    claim_status = home_cirrus_operate(hm, 3, 1, hm_ger_uid)
+    hm.call(CMD_VERSION)
+    new_gers = ger_adds(hm)
+    claim_point_pushes = [Reader(p.payload).u32() for p in hm.pushes
+                          if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+    bag_after_claim = dict(bag_items(hm))
+    hm_snap_claim = role_snapshot(hm)
+    gers_after_claim = hm_ger_total()
+    _, cirrus_rows3, cirrus_done3 = home_cirrus_info(hm, 0)
+    claim_again = home_cirrus_operate(hm, 3, 1, hm_ger_uid)
+    expected_bag = dict(bag_before_claim)
+    for item in cirrus_rows2[0]["reward"]["items"]:
+        expected_bag[item["type_id"]] = expected_bag.get(item["type_id"], 0) + item["num"]
+    failures += not step(
+        "cs_home_cirrus_operate op 1 spends TiLi and op 3 claims the row reward "
+        "(diamond/items/gers) and isWin 3",
+        op_tili == 1 and hm_snap_after_op["energy"] == hm_snap_before_op["energy"] - need_tili
+        and energy_push is not None and Reader(energy_push.payload).u16() == hm_snap_after_op["energy"]
+        and cirrus_done2 and cirrus_rows2[0]["is_win"] == 1
+        and cirrus_rows2[0]["timestamp"] > 0
+        and cirrus_rows2[0]["cost_type"] == 1
+        and cirrus_rows2[0]["ger_id"] == hm_ger_uid
+        and claim_status == 1 and claim_point_pushes == []
+        and hm_snap_claim["gold"] == hm_snap_after_op["gold"] + cirrus_rows2[0]["reward"]["gold"]
+        and bag_after_claim == expected_bag
+        and gers_after_claim == gers_before_claim + len(cirrus_rows2[0]["reward"]["gers"])
+        and [g["type_id"] for g in new_gers]
+        == [r["type_id"] for r in cirrus_rows2[0]["reward"]["gers"]]
+        and cirrus_done3 and cirrus_rows3[0]["is_win"] == 3
+        and cirrus_rows3[0]["timestamp"] == 0 and cirrus_rows3[0]["ger_id"] == 0
+        and claim_again == 2,
+        f"op1={op_tili} energy={hm_snap_before_op['energy']}->{hm_snap_after_op['energy']} "
+        f"epush={None if energy_push is None else Reader(energy_push.payload).u16()} "
+        f"row2={cirrus_rows2[0] if cirrus_rows2 else None} claim={claim_status} "
+        f"ppush={claim_point_pushes} "
+        f"gold={hm_snap_after_op['gold']}->{hm_snap_claim['gold']} "
+        f"bag_ok={bag_after_claim == expected_bag} "
+        f"bag={bag_before_claim}->{bag_after_claim} expected={expected_bag} "
+        f"gers={gers_before_claim}->{gers_after_claim} new={[g['type_id'] for g in new_gers]} "
+        f"row3={cirrus_rows3[0] if cirrus_rows3 else None} done3={cirrus_done3} again={claim_again}")
+
+    # Fight index 2: op 2 (diamond/gold) first refuses with 3 when diamonds are
+    # short, then pays needGold diamonds and saves costType 2.
+    fight2_status, fight2_block, fight2_done = home_cirrus_fight(hm, 2)
+    _, cirrus_rows4, _ = home_cirrus_info(hm, 0)
+    need_gold = cirrus_rows4[1]["need_gold"]
+    op_gold_short = home_cirrus_operate(hm, 2, 2, hm_ger_uid)
+    mail_grant(hm, MAIL_BOX, MAIL_TID, "cirrus diamonds", 20008, 5000)
+    mail_draw_all(hm)
+    hm_snap_before_gold = role_snapshot(hm)
+    drain_pushes(hm)
+    op_gold = home_cirrus_operate(hm, 2, 2, hm_ger_uid)
+    hm.call(CMD_VERSION)
+    gold_push = next((p for p in hm.pushes if p.cmd == 0x277F), None)
+    hm_snap_after_gold = role_snapshot(hm)
+    _, cirrus_rows5, cirrus_done5 = home_cirrus_info(hm, 0)
+    failures += not step(
+        "cs_home_cirrus_operate op 2 refuses when diamonds < needGold and "
+        "spends diamonds when funded",
+        fight2_status == 1 and fight2_done and fight2_block is not None
+        and cirrus_rows4[1]["is_win"] == 1 and op_gold_short == 3
+        and op_gold == 1
+        and hm_snap_after_gold["gold"] == hm_snap_before_gold["gold"] - need_gold
+        and gold_push is not None
+        and Reader(gold_push.payload).u32() == hm_snap_after_gold["gold"]
+        and cirrus_done5 and cirrus_rows5[1]["is_win"] == 1
+        and cirrus_rows5[1]["timestamp"] > 0
+        and cirrus_rows5[1]["cost_type"] == 2
+        and cirrus_rows5[1]["ger_id"] == hm_ger_uid,
+        f"fight2={fight2_status}/{fight2_done} needGold={need_gold} "
+        f"short={op_gold_short} op2={op_gold} "
+        f"diamond={hm_snap_before_gold['gold']}->{hm_snap_after_gold['gold']} "
+        f"row={cirrus_rows5[1] if len(cirrus_rows5) > 1 else None}")
+
+    # cs_home_exchange: 100 points per unit, both counts add up; invalid and
+    # insufficient requests answer 2; success pushes 0x279f + item updates.
+    hm_snap_ex0 = role_snapshot(hm)
+    bag_before_ex = dict(bag_items(hm))
+    hm.pushes.clear()
+    ex_invalid = home_exchange(hm, 1001, 0)
+    ex_valid = home_exchange(hm, 2, 3)
+    hm.call(CMD_VERSION)
+    ex_point_pushes = [Reader(p.payload).u32() for p in hm.pushes
+                       if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+    bag_after_ex = dict(bag_items(hm))
+    ex_big = home_exchange(hm, 1000, 1000)
+    hm_snap_after_big = role_snapshot(hm)
+    ex_big2 = home_exchange(hm, 1000, 1000)
+    hm_snap_after_big2 = role_snapshot(hm)
+    bag_before_short = dict(bag_items(hm))
+    ex_short = home_exchange(hm, 100, 0)
+    hm_snap_ex1 = role_snapshot(hm)
+    bag_after_short = dict(bag_items(hm))
+    failures += not step(
+        "cs_home_exchange rejects bad/insufficient counts, spends 100 point per "
+        "unit and grants 20045 家园物资",
+        ex_invalid == 2 and ex_valid == 1
+        and ex_point_pushes == [hm_snap_ex0["homeland_point"] - 500]
+        and bag_after_ex.get(20045, 0) == bag_before_ex.get(20045, 0) + 5
+        and ex_big == 1
+        and hm_snap_after_big["homeland_point"] == hm_snap_ex0["homeland_point"] - 200500
+        and ex_big2 == 1
+        and hm_snap_after_big2["homeland_point"] == hm_snap_ex0["homeland_point"] - 400500
+        and ex_short == 2
+        and hm_snap_ex1["homeland_point"] == hm_snap_after_big2["homeland_point"]
+        and bag_after_short == bag_before_short
+        and bag_after_short.get(20045, 0) == bag_before_ex.get(20045, 0) + 4005
+        and hm_snap_ex1["homeland_point"] == 9500,
+        f"ex0={hm_snap_ex0['homeland_point']} invalid={ex_invalid} valid={ex_valid} "
+        f"pushes={ex_point_pushes} bag45={bag_before_ex.get(20045, 0)}->"
+        f"{bag_after_ex.get(20045, 0)} big={ex_big}/{hm_snap_after_big['homeland_point']} "
+        f"big2={ex_big2}/{hm_snap_after_big2['homeland_point']} "
+        f"short={ex_short}/{hm_snap_ex1['homeland_point']} bag={bag_after_short}")
+
+    hm.close()
 
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

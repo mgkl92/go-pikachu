@@ -4,11 +4,11 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **381 ×2** /
-> `persistence_check` **238**；schema **v50**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **390 ×2** /
+> `persistence_check` **241**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；B 区剩 B7 规则项、旧签到 113 / 109 商店 / 115 分解炉 /
-> 103 合成炉 / 404 膜拜钻石兽 / 110 联系GM 原 UI 待验。
+> 103 合成炉 / 404 膜拜钻石兽 / 110 联系GM / 家园收尾 7 条原 UI 待验。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -696,6 +696,16 @@
   （`gui_main_feedback.ccbi`）标题/正文输入提交，以及 `TK_LayerChatList` GM
   入口发送路径；断言：`vertical_slice` **381 ×2**、`persistence_check` **238**
   （phase 62，`M32_FEEDBACK.md`）。
+- [ ] **家园收尾 7 条（`PM_HomeLandManager`，schema v51）**
+  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  `cs_home_up_stage 0x5145→0x5146`、`cs_home_task_info 0x514B→0x514C`、
+  `cs_home_task_operate 0x514D→0x514E`、`cs_home_bounty_task_info 0x5150→0x5151`、
+  `cs_home_cirrus_info 0x5152→0x5153`、`cs_home_cirrus_fight 0x5154→0x5155`、
+  `cs_home_cirrus_operate 0x5156→0x5157`、`cs_home_exchange 0x5159→0x515A`；含
+  `xml/home/home_state` 两阶段升阶、`home_task` 7 自己 + 5 悬赏、`home_cirrus` 8 行
+  战斗/生产/领奖、`0x279F` 家园点推送与 `20045` 兑换；待真机从原家园任务大厅/悬赏/
+  魔藤生产/积分兑换面板确认各回包与 `isWin` 状态切换；断言：`vertical_slice`
+  **390 ×2**、`persistence_check` **241**（phase 63，`M33_HOME_TASK_CIRRUS.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

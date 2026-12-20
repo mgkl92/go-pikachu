@@ -12086,3 +12086,54 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   `gui_main_feedback.ccbi`、`TK_LayerChatList` GM 入口）；设备服 12381 与
   `build/libgame_fix28.so` 未触碰。下一步按 P0：**804/716/713 home 剩余 7** →
   **114 成就**。
+
+## 2026-12-20 ★ 家园收尾 7 条（PM_HomeLandManager，schema v51）
+
+### 结论
+
+- 7 条 STUB 全部改为真实 handler：`cs_home_up_stage 0x5145→0x5146`、
+  `cs_home_task_info 0x514B→0x514C`、`cs_home_task_operate 0x514D→0x514E`、
+  `cs_home_bounty_task_info 0x5150→0x5151`、`cs_home_cirrus_info 0x5152→0x5153`、
+  `cs_home_cirrus_fight 0x5154→0x5155`、`cs_home_cirrus_operate 0x5156→0x5157`、
+  `cs_home_exchange 0x5159→0x515A`；7 对均相邻 +1，`frame.hpp` / `--self-test`
+  与 `protocol.yaml` 无需改动。
+- 线序：`cs_home_task_operate` = `{u8 op,u32 templateID,u16 count,
+  count×u64 gerUID,u32 roleID}`；`sc_home_task_info` = `u16 n + n×PM_HomeTaskData`，
+  `sc_home_bounty_task_info` 尾部追加 `u32 acceptNum,u32 acceptMax`；`cs_home_cirrus_operate`
+  = `{u32 op,u32 index,u64 gerID}`；`cs_home_cirrus_info` = `{u32 flag,u16 n +
+  n×PM_HomeCirrusData}`（flag 1 = 他人，仍发该角色 8 行；找不到才空行）；
+  `cs_home_cirrus_fight` 成功 = `u8 1,u16 0 + WriteStructDatas`；`cs_home_exchange`
+  = `{u32,u32}` 合计单位 ×100 点换 `20045`，单侧上限 1000；推送 `0x279F` =
+  `{u32 家园点}`（`sc_role_info` 字段 51 实时同步）。
+- 规则：`xml/home/home_state` 两状态 gate（state1 item 20045×990000 + build 1/2/3
+  各 10 级；state2 item×2500000 + build 1/2/3 各 20 级），跨过时优先扣家园点、
+  否则扣 20045，成功后 stage+1 并 pre-push `0x5142`；任务懒种子 7 自己
+  `101..107` + 5 悬赏 `201..205`（`point=200000×quality`、`finish_time=3600`），
+  op1 开始/op2 提交（+点并推 0x279F）/op3 停止，状态码 1/2/4/6，3 个并发悬赏上限；
+  `AdvanceHomeTasks` 超时 2→3；魔藤 fight 置 `isWin=1`（isWin 3 仅 index 8 可重打），
+  op1 耗体力 `1+(index-1)/2`，op2 耗钻石 `1000×index`（客户端 `getGold/getGoldBoune`
+  实为钻石钱包），op3 领奖写 `isWin=3`、发物品/钻石/精灵并 diff 图鉴/宝典；
+  兑换/任务/魔藤/升阶都在应答前 `SaveRole`。
+- schema v50→v51：`homeland` 新增 `homeland_point`，新增 `home_task`（PK
+  `(role_id,template_id)`，含 kind/state/assignee/owner/role_level/timeout/finish_time/
+  ger1..3 等）与 `home_cirrus`（PK `(role_id,cirrus_index)`，is_win/timestamp/ger_id/
+  cost_type，固定写 8 行）。v36/v37/v38 fixture 均清理新表/列；新增 v50 fixture
+  去掉新表/列回退 `user_version=50` 启动迁移，断言回 v51、旧 homeland 行不变、
+  新列默认 0、两表存在。
+- `tools/vertical_slice.py` 新增 9 条 M33（fresh role `account+"hm33"`：列表种子、
+  own start/stop、悬赏 cap/stop/free、commit 推送与状态 4、up_stage gate/扣点/推送、
+  cirrus info/fight、op1/op3 claim、op2 钻石不足/扣费、exchange 100/unit 与 `20045`
+  发放），总计 **390 ×2**（原 381 + 9）。
+- `tools/persistence_check.py` `SCHEMA_VERSION=51`，phase 63 三条：新角色家园状态跨
+  SIGKILL（DB `homeland_point=197500`、`home_task=12`、`home_cirrus=8`、
+  `home_cirrus row=(1,ts,ger,1)`，重启后字段 51/任务 timeout+ger_uids/悬赏计数/魔藤/
+  背包 20045 保持）、重启后领魔藤并再 SIGKILL 保持 `isWin=3`、v50→v51 迁移；
+  总计 **241**（原 238 + 3）。
+- 规格：`M33_HOME_TASK_CIRRUS.md`；文档同步 `M7_PERSISTENCE.md` /
+  `HANDOFF_NEXT.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+### 待办
+
+- B7：家园任务大厅 / 悬赏 / 魔藤生产 / 积分兑换原 UI 待 arm64 验收（`M33_HOME_TASK_CIRRUS.md`）；
+  设备服 12381 与 `build/libgame_fix28.so` 未触碰。B8 剩余 187 条协议桩覆盖只登记、
+  本轮不实施；下一步按 P0：**114 成就**。

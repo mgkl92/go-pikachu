@@ -637,6 +637,55 @@ inline constexpr uint16_t kCmdHomeGetFriend = 0x5149;
 inline constexpr uint16_t kScHomeGetFriend = 0x514A;
 inline constexpr uint16_t kCmdHomeCirrusInfo = 0x5152;
 inline constexpr uint16_t kScHomeCirrusInfo = 0x5153;
+// 家园任务 / 悬赏 / 魔藤 / 家园点兑换 (M33). All seven pairs are request+1:
+//   0x5145 cs_home_up_stage        -> 0x5146 {u8 status}
+//   0x514b cs_home_task_info       -> 0x514c {u16 n, n x PM_HomeTaskData}
+//   0x514d cs_home_task_operate    -> 0x514e {u8 status}
+//   0x5150 cs_home_bounty_task_info-> 0x5151 {u16 n, rows, u32 acceptNum, u32 acceptMax}
+//   0x5154 cs_home_cirrus_fight    -> 0x5155 {u8 status[, u16 + fight struct]}
+//   0x5156 cs_home_cirrus_operate  -> 0x5157 {u8 status}
+//   0x5159 cs_home_exchange        -> 0x515a {u8 status}
+inline constexpr uint16_t kCmdHomeUpStage = 0x5145;
+inline constexpr uint16_t kScHomeUpStage = 0x5146;
+inline constexpr uint16_t kCmdHomeTaskInfo = 0x514B;
+inline constexpr uint16_t kScHomeTaskInfo = 0x514C;
+inline constexpr uint16_t kCmdHomeTaskOperate = 0x514D;
+inline constexpr uint16_t kScHomeTaskOperate = 0x514E;
+inline constexpr uint16_t kCmdHomeBountyTaskInfo = 0x5150;
+inline constexpr uint16_t kScHomeBountyTaskInfo = 0x5151;
+inline constexpr uint16_t kCmdHomeCirrusFight = 0x5154;
+inline constexpr uint16_t kScHomeCirrusFight = 0x5155;
+inline constexpr uint16_t kCmdHomeCirrusOperate = 0x5156;
+inline constexpr uint16_t kScHomeCirrusOperate = 0x5157;
+inline constexpr uint16_t kCmdHomeExchange = 0x5159;
+inline constexpr uint16_t kScHomeExchange = 0x515A;
+// Server-initiated push (TK_RoleData::onServerMsgRecv registers 0x279f):
+// sc_role_update_homeland reads one u32 and stores it at TK_RoleData+0xb8
+// (setHomelandPoint / getHomelandPoint); 0x279f is not in protocol.yaml.
+inline constexpr uint16_t kScRoleUpdateHomeland = 0x279F;
+inline constexpr uint8_t kHomeUpStageOk = 1;
+inline constexpr uint8_t kHomeUpStageFail = 2;
+inline constexpr uint8_t kHomeTaskOpStart = 1;
+inline constexpr uint8_t kHomeTaskOpCommit = 2;
+inline constexpr uint8_t kHomeTaskOpStop = 3;
+inline constexpr uint8_t kHomeTaskStatusOk = 1;
+inline constexpr uint8_t kHomeTaskStatusFail = 2;
+inline constexpr uint8_t kHomeTaskStatusNoResource = 4;
+inline constexpr uint8_t kHomeTaskStatusWinRate = 5;
+inline constexpr uint8_t kHomeTaskStatusAcceptMax = 6;
+inline constexpr uint32_t kHomeTaskAcceptMax = 3;
+inline constexpr uint32_t kHomeTaskDurationSeconds = 3600;
+inline constexpr uint32_t kHomeTaskPointPerQuality = 200000;
+inline constexpr uint8_t kHomeCirrusOpTili = 1;
+inline constexpr uint8_t kHomeCirrusOpGold = 2;
+inline constexpr uint8_t kHomeCirrusOpClaim = 3;
+inline constexpr uint8_t kHomeCirrusStatusOk = 1;
+inline constexpr uint8_t kHomeCirrusStatusFail = 2;
+inline constexpr uint8_t kHomeCirrusStatusNoResource = 3;
+inline constexpr uint8_t kHomeExchangeOk = 1;
+inline constexpr uint8_t kHomeExchangeFail = 2;
+inline constexpr uint32_t kHomeExchangeUnitCost = 100;
+inline constexpr uint32_t kHomeExchangeMaxUnits = 1000;
 // PM_HomeLandManager::getLocalBuildTypeByServerBuildType @0x13f4xxx indexes
 // rodata 0x2380d60, dumped straight out of libgame_arm64.so: server ids 1..8 are
 // 任务大厅 / 种植园 / 魔藤 / 行政大厅 / 扭蛋 / 商店 / 合成炉 / 时空要塞.
@@ -2662,7 +2711,14 @@ class World {
   void OnHomeInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeBuild(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeGetFriend(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeUpStage(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeTaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeBountyTaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeCirrusInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeCirrusFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeCirrusOperate(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeExchange(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadHarvest(SessionState* session, SerBuffer* in, SerBuffer* out);

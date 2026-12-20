@@ -2004,7 +2004,14 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHomeInfo: OnHomeInfo(session, in, out); break;
     case kCmdHomeBuild: OnHomeBuild(session, in, out); break;
     case kCmdHomeGetFriend: OnHomeGetFriend(session, in, out); break;
+    case kCmdHomeUpStage: OnHomeUpStage(session, in, out); break;
+    case kCmdHomeTaskInfo: OnHomeTaskInfo(session, in, out); break;
+    case kCmdHomeTaskOperate: OnHomeTaskOperate(session, in, out); break;
+    case kCmdHomeBountyTaskInfo: OnHomeBountyTaskInfo(session, in, out); break;
     case kCmdHomeCirrusInfo: OnHomeCirrusInfo(session, in, out); break;
+    case kCmdHomeCirrusFight: OnHomeCirrusFight(session, in, out); break;
+    case kCmdHomeCirrusOperate: OnHomeCirrusOperate(session, in, out); break;
+    case kCmdHomeExchange: OnHomeExchange(session, in, out); break;
     case kCmdHomesteadInfo: OnHomesteadInfo(session, in, out); break;
     case kCmdHomesteadSeeding: OnHomesteadSeeding(session, in, out); break;
     case kCmdHomesteadHarvest: OnHomesteadHarvest(session, in, out); break;
@@ -2261,7 +2268,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU16(0);                                      // 48 setTeamPkTimes
   out->WriteU16(0);                                      // 49 setTeamPkBuyTimes
   out->WriteU32(0);                                      // 50 setNextTeamPkTime
-  out->WriteU32(0);                                      // 51 setHomelandPoint
+  out->WriteU32(role.homeland_point);                   // 51 setHomelandPoint
   out->WriteU16(role.gers.empty() ? 0
                                   : static_cast<uint16_t>(role.gers.front().type_id));  // 52 setFirstGerID
   out->WriteU32(role.ticket);                            // 53 setTicket
@@ -10592,6 +10599,240 @@ void WriteHomeBuildRow(SerBuffer* out, uint32_t server_type, uint8_t level, uint
   out->WriteU32(max_level);
 }
 
+namespace {
+
+constexpr uint32_t kHomeCirrusReadySeconds = 1;
+constexpr uint32_t kHomeBountyOwnerBase = 0x40000000u;
+
+// sc_home_info @0x13f5378 tail is needDountyWinRate; the point wallet travels
+// through 0x279f and role_info field 51 instead.
+void WriteHomeInfoBodyLegacy(const Catalog& catalog, const Role* role, SerBuffer* out) {
+  struct Row {
+    uint32_t type = 0;
+    uint8_t level = 0;
+    uint8_t max_level = 0;
+  };
+  std::vector<Row> rows;
+  for (uint32_t type = 1; type <= 8; ++type) {
+    const uint8_t max_level = HomeBuildMaxLevel(catalog, type);
+    if (max_level == 0) continue;
+    rows.push_back({type, role == nullptr ? uint8_t{0} : role->homeland_builds[type],
+                    max_level});
+  }
+  out->WriteU8(role == nullptr ? 1 : role->homeland_stage);
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Row& row : rows) WriteHomeBuildRow(out, row.type, row.level, row.max_level);
+  out->WriteU32(role == nullptr ? 0 : role->homeland_win_rate);
+}
+
+std::array<uint16_t, 3> HomeTaskTargets(const Catalog& catalog, const Role::HomeTask& task) {
+  std::vector<uint16_t> pool;
+  for (const HomeCirrusProto& proto : catalog.home_cirrus()) {
+    for (uint16_t id : proto.ger_types) {
+      if (id == 0 || catalog.FindGer(id) == nullptr) continue;
+      if (std::find(pool.begin(), pool.end(), id) == pool.end()) pool.push_back(id);
+    }
+  }
+  if (pool.empty()) pool.push_back(static_cast<uint16_t>(kStarterTypeId));
+  std::array<uint16_t, 3> out{};
+  const size_t offset = (static_cast<size_t>(task.template_id) + task.quality) % pool.size();
+  for (size_t i = 0; i < out.size(); ++i) out[i] = pool[(offset + i) % pool.size()];
+  return out;
+}
+
+void WriteHomeTaskRow(SerBuffer* out, const Catalog& catalog, const Role& role,
+                      const Role::HomeTask& task) {
+  const uint8_t target_num =
+      task.target_num == 0 ? 3 : static_cast<uint8_t>(std::min<uint8_t>(task.target_num, 3));
+  const std::array<uint16_t, 3> targets = HomeTaskTargets(catalog, task);
+  out->WriteU32(task.template_id);
+  out->WriteU8(task.quality);
+  out->WriteU32(task.task_level);
+  out->WriteU16(target_num);
+  for (uint8_t i = 0; i < target_num; ++i) out->WriteU32(targets[i]);
+  out->WriteU32(task.timeout);
+  out->WriteU32(task.finish_time);
+  out->WriteU32(task.point);
+  // TK_RewardData::create: task rewards are represented by the home point
+  // column (+0x3c), so the embedded p_reward block is empty.
+  WriteRewardInfo(out, 0, 0, 0, 0, 0,
+                  std::vector<std::pair<uint32_t, uint32_t>>{},
+                  std::vector<std::pair<uint32_t, uint32_t>>{});
+  out->WriteU8(task.state);
+  out->WriteU32(task.assignee_id);
+  uint16_t ger_count = 0;
+  for (uint64_t uid : task.ger_uids) {
+    if (uid != 0) ++ger_count;
+  }
+  out->WriteU16(ger_count);
+  for (uint64_t uid : task.ger_uids) {
+    if (uid != 0) out->WriteU64(uid);
+  }
+  // Per-target template columns: u16 count then count x u32/u8/u32. The server
+  // always sends the three-entry target arrays so PM_LayerHomeTaskDetail::addPos
+  // can index 0..2 safely.
+  out->WriteU16(3);
+  for (size_t i = 0; i < targets.size(); ++i) out->WriteU32(targets[i]);
+  out->WriteU16(3);
+  for (size_t i = 0; i < targets.size(); ++i) {
+    out->WriteU8(static_cast<uint8_t>(1 + ((task.quality + i) % 5)));
+  }
+  out->WriteU16(3);
+  for (size_t i = 0; i < targets.size(); ++i) {
+    out->WriteU32(std::max<uint32_t>(1, task.task_level + static_cast<uint32_t>(i)));
+  }
+  out->WriteU32(task.owner_role_id);
+  out->WriteU32(task.name_id);
+  out->WriteU32(task.role_level);
+  out->WriteString(task.kind == 0 ? role.name : std::string("冒险家"));
+  out->WriteString("");
+}
+
+uint32_t ActiveAcceptedBounties(const Role& role) {
+  uint32_t count = 0;
+  for (const Role::HomeTask& task : role.home_tasks) {
+    if (task.kind != 1) continue;
+    if (task.owner_role_id == static_cast<uint32_t>(role.id)) continue;
+    if (task.assignee_id != static_cast<uint32_t>(role.id)) continue;
+    if (task.state == 2 || task.state == 3) ++count;
+  }
+  return count;
+}
+
+void EnsureHomeTasks(Role* role) {
+  if (role == nullptr || !role->home_tasks.empty()) return;
+  const uint32_t owner_id = static_cast<uint32_t>(role->id);
+  for (uint32_t i = 0; i < 7; ++i) {
+    Role::HomeTask task;
+    const uint32_t quality = i + 1;
+    task.template_id = 101 + i;
+    task.kind = 0;
+    task.quality = static_cast<uint8_t>(quality);
+    task.task_level = quality * 10;
+    task.target_num = 3;
+    task.point = kHomeTaskPointPerQuality * quality;
+    task.name_id = 1 + (i % 7);
+    task.state = 1;
+    task.assignee_id = owner_id;
+    task.owner_role_id = owner_id;
+    task.role_level = quality * 10;
+    task.finish_time = kHomeTaskDurationSeconds;
+    role->home_tasks.push_back(task);
+  }
+  for (uint32_t i = 0; i < 5; ++i) {
+    Role::HomeTask task;
+    const uint32_t quality = 1 + (i % 5);
+    task.template_id = 201 + i;
+    task.kind = 1;
+    task.quality = static_cast<uint8_t>(quality);
+    task.task_level = quality * 10;
+    task.target_num = 3;
+    task.point = kHomeTaskPointPerQuality * quality;
+    task.name_id = 1 + ((i + 1) % 7);
+    task.state = 1;
+    task.owner_role_id = kHomeBountyOwnerBase + i;
+    task.assignee_id = task.owner_role_id;
+    task.role_level = quality * 10;
+    task.finish_time = kHomeTaskDurationSeconds;
+    role->home_tasks.push_back(task);
+  }
+  role->home_tasks_dirty = true;
+}
+
+bool AdvanceHomeTasks(Role* role, uint32_t now) {
+  if (role == nullptr) return false;
+  bool changed = false;
+  for (Role::HomeTask& task : role->home_tasks) {
+    if (task.state == 2 && task.timeout != 0 && now >= task.timeout) {
+      task.state = 3;
+      changed = true;
+    }
+  }
+  if (changed) role->home_tasks_dirty = true;
+  return changed;
+}
+
+Role::HomeTask* FindHomeTask(Role* role, uint32_t template_id) {
+  if (role == nullptr) return nullptr;
+  for (Role::HomeTask& task : role->home_tasks) {
+    if (task.template_id == template_id) return &task;
+  }
+  return nullptr;
+}
+
+uint32_t HomeCirrusNeedTili(uint32_t pos) { return 1 + (pos - 1) / 2; }
+uint32_t HomeCirrusNeedGold(uint32_t pos) { return 1000u * pos; }
+
+uint32_t HomeCirrusFallbackType(const Catalog& catalog, const HomeCirrusProto& proto) {
+  for (uint16_t id : proto.ger_types) {
+    if (id != 0 && catalog.FindGer(id) != nullptr) return id;
+  }
+  return kStarterTypeId;
+}
+
+void HomeCirrusPresentation(const Catalog& catalog, const Role& role,
+                            const HomeCirrusProto& proto, const Role::HomeCirrusState& state,
+                            uint32_t* ger_type, uint32_t* ger_quality) {
+  uint32_t type = HomeCirrusFallbackType(catalog, proto);
+  uint32_t quality = 1;
+  if (state.ger_id != 0) {
+    if (const Ger* ger = role.FindGer(static_cast<int64_t>(state.ger_id))) {
+      type = ger->type_id;
+      if (const GerProto* ger_proto = catalog.FindGer(type)) {
+        quality = ger_proto->star == 0 ? 1 : ger_proto->star;
+      }
+    }
+  }
+  *ger_type = type == 0 ? kStarterTypeId : type;
+  *ger_quality = quality == 0 ? 1 : quality;
+}
+
+void WriteHomeCirrusRewardBlob(SerBuffer* out, const HomeCirrusProto& proto) {
+  uint32_t coin = 0;
+  uint32_t diamond = 0;
+  uint32_t badge = 0;
+  std::vector<std::pair<uint32_t, uint32_t>> items;
+  std::vector<std::pair<uint32_t, uint32_t>> gers;
+  for (const RewardEntry& reward : proto.rewards) {
+    if (reward.type == 1) {
+      if (reward.value == kGoldItemId) {
+        coin += reward.count;
+      } else if (reward.value == kDiamondItemId) {
+        diamond += reward.count;
+      } else if (reward.value == kBadgeItemId) {
+        badge += reward.count;
+      } else {
+        items.emplace_back(reward.value, reward.count);
+      }
+    } else if (reward.type == 2) {
+      gers.emplace_back(reward.value, reward.count);
+    }
+  }
+  WriteRewardInfo(out, coin, 0, 0, diamond, badge, items, gers);
+}
+
+void WriteHomeCirrusRow(SerBuffer* out, const Catalog& catalog, const Role& role,
+                        const HomeCirrusProto& proto) {
+  const Role::HomeCirrusState& state = role.home_cirrus[proto.pos - 1];
+  uint32_t ger_type = 0;
+  uint32_t ger_quality = 0;
+  HomeCirrusPresentation(catalog, role, proto, state, &ger_type, &ger_quality);
+  out->WriteU32(proto.pos);
+  out->WriteU32(proto.role_lv);
+  out->WriteU32(proto.cirrus_lv);
+  out->WriteU8(state.is_win);
+  out->WriteU32(state.timestamp);
+  out->WriteU64(state.ger_id);
+  out->WriteU8(state.cost_type);
+  WriteHomeCirrusRewardBlob(out, proto);
+  out->WriteU32(HomeCirrusNeedTili(proto.pos));
+  out->WriteU32(HomeCirrusNeedGold(proto.pos));
+  out->WriteU32(ger_type);
+  out->WriteU32(ger_quality);
+}
+
+}  // namespace
+
 void World::OnHomeInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
   // sc_home_info @0x13f5378: u8 stage, u16 n, n x {u32 server build type,
@@ -10604,26 +10845,10 @@ void World::OnHomeInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // The row count precedes the rows and is not known until every building has
   // been resolved, so collect first. (SerBuffer::WriteBytes is the length-prefixed
   // string writer, not a raw append.)
-  struct Row {
-    uint32_t type = 0;
-    uint8_t level = 0;
-    uint8_t max_level = 0;
-  };
-  std::vector<Row> rows;
-  for (uint32_t type = 1; type <= 8; ++type) {
-    const uint8_t max_level = HomeBuildMaxLevel(*catalog_, type);
-    if (max_level == 0) continue;
-    rows.push_back({type, role == nullptr ? uint8_t{0} : role->homeland_builds[type],
-                    max_level});
-  }
-  out->WriteU8(role == nullptr ? 1 : role->homeland_stage);
-  out->WriteU16(static_cast<uint16_t>(rows.size()));
-  for (const Row& row : rows) WriteHomeBuildRow(out, row.type, row.level, row.max_level);
-  out->WriteU32(role == nullptr ? 0 : role->homeland_win_rate);
-  const uint16_t written = static_cast<uint16_t>(rows.size());
-  std::printf("[world] home info role=%lld stage=%u builds=%u win_rate=%u\n",
+  WriteHomeInfoBodyLegacy(*catalog_, role, out);
+  std::printf("[world] home info role=%lld stage=%u builds=%zu win_rate=%u\n",
               static_cast<long long>(role == nullptr ? 0 : role->id),
-              role == nullptr ? 1 : role->homeland_stage, written,
+              role == nullptr ? 1 : role->homeland_stage, catalog_->home_cirrus().size(),
               role == nullptr ? 0 : role->homeland_win_rate);
 }
 
@@ -10713,16 +10938,471 @@ void World::OnHomeGetFriend(SessionState* session, SerBuffer* in, SerBuffer* out
               rows.size(), target == nullptr ? 0 : target->level);
 }
 
+void World::OnHomeUpStage(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kHomeUpStageFail);
+    return;
+  }
+  const size_t max_stage = catalog_->home_states().size() + 1;
+  const HomeStateProto* need = catalog_->FindHomeState(role->homeland_stage);
+  if (role->homeland_stage == 0 || role->homeland_stage >= max_stage || need == nullptr) {
+    out->WriteU8(kHomeUpStageFail);
+    return;
+  }
+  bool ready = true;
+  for (const HomeStateBuildNeed& build : need->builds) {
+    if (build.build_type > 8 || role->homeland_builds[build.build_type] < build.level) {
+      ready = false;
+      break;
+    }
+  }
+  if (ready) {
+    for (const HomeStateItemNeed& item : need->items) {
+      if (item.count == 0) continue;
+      if (role->homeland_point < item.count && ItemTotal(*role, item.item_id) < item.count) {
+        ready = false;
+        break;
+      }
+    }
+  }
+  if (!ready) {
+    out->WriteU8(kHomeUpStageFail);
+    std::printf("[world] home up_stage refused role=%lld stage=%u\n",
+                static_cast<long long>(role->id), role->homeland_stage);
+    return;
+  }
+  bool points_changed = false;
+  std::vector<uint32_t> consumed_items;
+  for (const HomeStateItemNeed& item : need->items) {
+    if (item.count == 0) continue;
+    // PM_LayerHomeLandBook::onResetWnd compares the <item> row against
+    // TK_RoleData::getHomelandPoint, while the table names item 20045. Accept
+    // either wallet (points first), so both the decompiled client gate and the
+    // XML row are honoured.
+    if (role->homeland_point >= item.count) {
+      role->homeland_point -= item.count;
+      points_changed = true;
+    } else if (role->ConsumeItem(item.item_id, item.count)) {
+      consumed_items.push_back(item.item_id);
+    }
+  }
+  role->homeland_stage = static_cast<uint8_t>(role->homeland_stage + 1);
+  role->homeland_dirty = true;
+  repository_->SaveRole(*role);
+  if (points_changed) {
+    SerBuffer point;
+    point.WriteU32(role->homeland_point);
+    QueueStatePush(session->id, kScRoleUpdateHomeland, point.raw(), true);
+  }
+  if (!consumed_items.empty()) {
+    std::sort(consumed_items.begin(), consumed_items.end());
+    consumed_items.erase(std::unique(consumed_items.begin(), consumed_items.end()),
+                         consumed_items.end());
+    PushItemCounts(session, consumed_items, true);
+  }
+  SerBuffer info;
+  WriteHomeInfoBodyLegacy(*catalog_, role, &info);
+  QueueStatePush(session->id, kScHomeInfo, info.raw(), true);
+  out->WriteU8(kHomeUpStageOk);
+  std::printf("[world] home up_stage role=%lld stage=%u builds_needed=%zu items_needed=%zu "
+              "points=%u\n",
+              static_cast<long long>(role->id), role->homeland_stage, need->builds.size(),
+              need->items.size(), role->homeland_point);
+}
+
+void World::OnHomeTaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  EnsureHomeTasks(role);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  (void)AdvanceHomeTasks(role, now);
+  std::vector<const Role::HomeTask*> rows;
+  for (const Role::HomeTask& task : role->home_tasks) {
+    if (task.kind == 0) rows.push_back(&task);
+  }
+  if (role->home_tasks_dirty) repository_->SaveRole(*role);
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Role::HomeTask* task : rows) WriteHomeTaskRow(out, *catalog_, *role, *task);
+  std::printf("[world] home task_info role=%lld rows=%zu\n",
+              static_cast<long long>(role->id), rows.size());
+}
+
+void World::OnHomeTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint8_t op = 0;
+  uint32_t task_template_id = 0;
+  uint16_t ger_count = 0;
+  uint32_t role_arg = 0;
+  // cs_home_task_operate writes u8 op, u32 template, u16 count, count x u64
+  // (the selected spirit uids, written back-to-front), then u32 role/owner id.
+  bool readable = in != nullptr && in->ReadU8(&op) && in->ReadU32(&task_template_id) &&
+                  in->ReadU16(&ger_count);
+  std::vector<uint64_t> gers;
+  if (readable && ger_count > 3) readable = false;
+  for (uint16_t i = 0; readable && i < ger_count; ++i) {
+    uint64_t uid = 0;
+    if (!in->ReadU64(&uid)) {
+      readable = false;
+      break;
+    }
+    gers.push_back(uid);
+  }
+  if (readable) readable = in->ReadU32(&role_arg);
+  Role* role = RoleOf(session);
+  if (!readable || role == nullptr) {
+    out->WriteU8(kHomeTaskStatusFail);
+    return;
+  }
+  EnsureHomeTasks(role);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const bool advanced = AdvanceHomeTasks(role, now);
+  Role::HomeTask* task = FindHomeTask(role, task_template_id);
+  if (task == nullptr) {
+    if (advanced) repository_->SaveRole(*role);
+    out->WriteU8(kHomeTaskStatusFail);
+    return;
+  }
+  const auto finish = [&](uint8_t status) {
+    if (role->home_tasks_dirty) repository_->SaveRole(*role);
+    out->WriteU8(status);
+  };
+  if (op == kHomeTaskOpStart) {
+    const uint32_t expected_arg = task->kind == 0 ? task->assignee_id : task->owner_role_id;
+    if (task->state != 1 || role_arg != expected_arg ||
+        (task->kind == 1 && task->owner_role_id == static_cast<uint32_t>(role->id))) {
+      finish(kHomeTaskStatusFail);
+      return;
+    }
+    if (task->kind == 1 && ActiveAcceptedBounties(*role) >= kHomeTaskAcceptMax) {
+      finish(kHomeTaskStatusAcceptMax);
+      return;
+    }
+    for (uint64_t uid : gers) {
+      if (uid != 0 && role->FindGer(static_cast<int64_t>(uid)) == nullptr) {
+        finish(kHomeTaskStatusNoResource);
+        return;
+      }
+    }
+    task->state = 2;
+    task->assignee_id = static_cast<uint32_t>(role->id);
+    task->timeout = now + kHomeTaskDurationSeconds;
+    task->finish_time = kHomeTaskDurationSeconds;
+    task->ger_uids = {0, 0, 0};
+    for (size_t i = 0; i < gers.size() && i < task->ger_uids.size(); ++i) {
+      task->ger_uids[i] = gers[i];
+    }
+    role->home_tasks_dirty = true;
+    finish(kHomeTaskStatusOk);
+    std::printf("[world] home task start role=%lld template=%u bounty=%u gers=%zu\n",
+                static_cast<long long>(role->id), task->template_id,
+                static_cast<unsigned>(task->kind), gers.size());
+    return;
+  }
+  if (op == kHomeTaskOpCommit) {
+    if ((task->state != 2 && task->state != 3) ||
+        role_arg != task->assignee_id) {
+      finish(kHomeTaskStatusFail);
+      return;
+    }
+    task->state = 4;
+    role->homeland_point += task->point;
+    role->homeland_dirty = true;
+    role->home_tasks_dirty = true;
+    repository_->SaveRole(*role);
+    SerBuffer point;
+    point.WriteU32(role->homeland_point);
+    QueueStatePush(session->id, kScRoleUpdateHomeland, point.raw(), true);
+    out->WriteU8(kHomeTaskStatusOk);
+    std::printf("[world] home task commit role=%lld template=%u point=%u -> %u\n",
+                static_cast<long long>(role->id), task->template_id, task->point,
+                role->homeland_point);
+    return;
+  }
+  if (op == kHomeTaskOpStop) {
+    if (task->state != 2 || role_arg != task->assignee_id) {
+      finish(kHomeTaskStatusFail);
+      return;
+    }
+    task->state = 1;
+    task->assignee_id = task->owner_role_id;
+    task->timeout = 0;
+    task->finish_time = kHomeTaskDurationSeconds;
+    task->ger_uids = {0, 0, 0};
+    role->home_tasks_dirty = true;
+    finish(kHomeTaskStatusOk);
+    std::printf("[world] home task stop role=%lld template=%u\n",
+                static_cast<long long>(role->id), task->template_id);
+    return;
+  }
+  finish(kHomeTaskStatusFail);
+}
+
+void World::OnHomeBountyTaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    out->WriteU32(0);
+    out->WriteU32(kHomeTaskAcceptMax);
+    return;
+  }
+  EnsureHomeTasks(role);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  (void)AdvanceHomeTasks(role, now);
+  std::vector<const Role::HomeTask*> rows;
+  for (const Role::HomeTask& task : role->home_tasks) {
+    if (task.kind == 1) rows.push_back(&task);
+  }
+  const uint32_t accept_num = ActiveAcceptedBounties(*role);
+  if (role->home_tasks_dirty) repository_->SaveRole(*role);
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Role::HomeTask* task : rows) WriteHomeTaskRow(out, *catalog_, *role, *task);
+  out->WriteU32(accept_num);
+  out->WriteU32(kHomeTaskAcceptMax);
+  std::printf("[world] home bounty_info role=%lld rows=%zu accept=%u/%u\n",
+              static_cast<long long>(role->id), rows.size(), accept_num,
+              kHomeTaskAcceptMax);
+}
+
 void World::OnHomeCirrusInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  (void)session;
-  // cs_home_cirrus_info 0x5152 = u32 roleID; sc_home_cirrus_info @0x13f6d94 reads
-  // u32 mode then u16 row count. This server has no cirrus model yet, so answer
-  // the empty mode (0 + 0 rows) instead of leaving the manager's buffer short.
   uint32_t role_id = 0;
-  (void)in->ReadU32(&role_id);
-  out->WriteU32(0);
+  if (in != nullptr) (void)in->ReadU32(&role_id);
+  Role* self = RoleOf(session);
+  std::optional<Role> storage;
+  Role* target = self;
+  uint32_t flag = 0;
+  if (role_id != 0 && (self == nullptr || role_id != static_cast<uint32_t>(self->id))) {
+    flag = 1;
+    target = ResolveHomeRole(static_cast<int64_t>(role_id), &storage);
+  }
+  out->WriteU32(flag);
+  if (target == nullptr) {
+    out->WriteU16(0);
+    std::printf("[world] home cirrus info role=0x%x flag=%u rows=0\n", role_id, flag);
+    return;
+  }
+  std::vector<const HomeCirrusProto*> rows;
+  for (const HomeCirrusProto& proto : catalog_->home_cirrus()) {
+    if (proto.pos >= 1 && proto.pos <= 8) rows.push_back(&proto);
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const HomeCirrusProto* proto : rows) {
+    WriteHomeCirrusRow(out, *catalog_, *target, *proto);
+  }
+  std::printf("[world] home cirrus info role=%lld target=%lld flag=%u rows=%zu\n",
+              static_cast<long long>(self == nullptr ? 0 : self->id),
+              static_cast<long long>(target->id), flag, rows.size());
+}
+
+void World::OnHomeCirrusFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint32_t cirrus_index = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || in == nullptr || !in->ReadU32(&cirrus_index)) {
+    out->WriteU8(kHomeCirrusStatusFail);
+    return;
+  }
+  const HomeCirrusProto* proto = catalog_->FindHomeCirrus(cirrus_index);
+  if (proto == nullptr || cirrus_index < 1 || cirrus_index > 8) {
+    out->WriteU8(kHomeCirrusStatusFail);
+    return;
+  }
+  Role::HomeCirrusState& state = role->home_cirrus[cirrus_index - 1];
+  // Mirrors PM_NodeHomeMoTengMission::onFunctionClick: isWin 0 starts the
+  // fight, 1/2 leave only the production panel, and 3 can be re-fought only on
+  // the final cirrus (pos 8).
+  if (state.is_win == 1 || state.is_win == 2 ||
+      (state.is_win == 3 && cirrus_index != 8)) {
+    out->WriteU8(kHomeCirrusStatusFail);
+    return;
+  }
+  state.is_win = 1;
+  state.timestamp = 0;
+  state.ger_id = 0;
+  state.cost_type = 0;
+  role->home_cirrus_dirty = true;
+  repository_->SaveRole(*role);
+
+  BattleActor player;
+  if (!role->gers.empty()) {
+    const Ger& ger = role->gers.front();
+    if (const GerProto* ger_proto = catalog_->FindGer(ger.type_id)) {
+      player = MakeActor(*ger_proto, ger.level);
+    }
+  }
+  if (player.max_hp == 0) player = MakeEnemy(*catalog_, kStarterTypeId, 1);
+  const uint32_t enemy_type = HomeCirrusFallbackType(*catalog_, *proto);
+  BattleActor enemy = MakeEnemy(
+      *catalog_, enemy_type,
+      static_cast<uint16_t>(std::max<uint32_t>(1, std::min<uint32_t>(proto->cirrus_lv, 10))));
+  if (enemy.max_hp == 0) enemy = MakeEnemy(*catalog_, kStarterTypeId, 1);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^
+                        (static_cast<uint64_t>(now) << 8) ^ cirrus_index;
+  const BattleResult battle = ResolveBattle(player, enemy, seed, 0, 0);
+  uint64_t damage = 0;
+  for (const BattleLogEntry& entry : battle.log) {
+    if (entry.actor == 0) damage += entry.damage;
+  }
+  if (damage == 0) damage = 1;
+  const uint64_t enemy_hp = enemy.max_hp == 0 ? 1 : enemy.max_hp;
+  out->WriteU8(kHomeCirrusStatusOk);
   out->WriteU16(0);
-  std::printf("[world] home cirrus info role=0x%x rows=0\n", role_id);
+  WriteStructDatas(out, player, enemy, battle, damage, enemy_hp, true);
+  std::printf("[world] home cirrus fight role=%lld index=%u enemy=%u damage=%llu\n",
+              static_cast<long long>(role->id), cirrus_index, enemy_type,
+              static_cast<unsigned long long>(damage));
+}
+
+void World::OnHomeCirrusOperate(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint32_t op = 0;
+  uint32_t cirrus_index = 0;
+  uint64_t ger_id = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || in == nullptr || !in->ReadU32(&op) || !in->ReadU32(&cirrus_index) ||
+      !in->ReadU64(&ger_id)) {
+    out->WriteU8(kHomeCirrusStatusFail);
+    return;
+  }
+  const HomeCirrusProto* proto = catalog_->FindHomeCirrus(cirrus_index);
+  if (proto == nullptr || cirrus_index < 1 || cirrus_index > 8) {
+    out->WriteU8(kHomeCirrusStatusFail);
+    return;
+  }
+  Role::HomeCirrusState& state = role->home_cirrus[cirrus_index - 1];
+  if (op == kHomeCirrusOpTili || op == kHomeCirrusOpGold) {
+    if (state.is_win != 1 || state.timestamp != 0) {
+      out->WriteU8(kHomeCirrusStatusFail);
+      return;
+    }
+    if (ger_id != 0 && role->FindGer(static_cast<int64_t>(ger_id)) == nullptr) {
+      out->WriteU8(kHomeCirrusStatusFail);
+      return;
+    }
+    const uint32_t need_tili = HomeCirrusNeedTili(cirrus_index);
+    const uint32_t need_gold = HomeCirrusNeedGold(cirrus_index);
+    if (op == kHomeCirrusOpTili) {
+      if (role->energy < need_tili) {
+        out->WriteU8(kHomeCirrusStatusNoResource);
+        return;
+      }
+      role->energy = static_cast<uint16_t>(role->energy - need_tili);
+    } else {
+      // PM_LayerHomeMotengProduce::onResetWnd compares getGold/getGoldBoune
+      // (the diamond wallet, TK_RoleData+0x88) against PM_HomeCirrusData
+      // needGold, so the gold option spends diamonds, not 金币.
+      if (role->diamond < static_cast<int64_t>(need_gold)) {
+        out->WriteU8(kHomeCirrusStatusNoResource);
+        return;
+      }
+      role->diamond -= need_gold;
+    }
+    state.cost_type = static_cast<uint8_t>(op);
+    state.timestamp = static_cast<uint32_t>(std::time(nullptr)) + kHomeCirrusReadySeconds;
+    state.ger_id = ger_id;
+    state.is_win = 1;
+    role->home_cirrus_dirty = true;
+    repository_->SaveRole(*role);
+    if (op == kHomeCirrusOpTili) {
+      PushEnergy(session, true);
+    } else {
+      PushCurrency(session, true);
+    }
+    out->WriteU8(kHomeCirrusStatusOk);
+    std::printf("[world] home cirrus produce role=%lld index=%u op=%u ger=%llu ready=%u\n",
+                static_cast<long long>(role->id), cirrus_index, op,
+                static_cast<unsigned long long>(ger_id), state.timestamp);
+    return;
+  }
+  if (op == kHomeCirrusOpClaim) {
+    if (state.is_win != 1 || state.timestamp == 0) {
+      out->WriteU8(kHomeCirrusStatusFail);
+      return;
+    }
+    const GerBookOwnedState book_before = CaptureGerBookOwnedState(*role, *catalog_);
+    std::vector<RewardEntry> entries;
+    std::vector<RewardEntry> ger_rewards;
+    for (const RewardEntry& reward : proto->rewards) {
+      if (reward.type == 1) {
+        entries.push_back(reward);
+      } else if (reward.type == 2) {
+        ger_rewards.push_back(reward);
+      }
+    }
+    const GrantedRewards granted = GrantRewards(role, entries);
+    std::vector<size_t> new_ger_indices;
+    for (const RewardEntry& reward : ger_rewards) {
+      const GerProto* ger_proto = catalog_->FindAnyGer(reward.value);
+      if (ger_proto == nullptr) continue;
+      for (uint32_t i = 0; i < reward.count && role->gers.size() < 200; ++i) {
+        Ger ger;
+        ger.type_id = ger_proto->type_id;
+        ger.star = ger_proto->star;
+        role->gers.push_back(ger);
+        new_ger_indices.push_back(role->gers.size() - 1);
+      }
+    }
+    state.is_win = 3;
+    state.timestamp = 0;
+    state.ger_id = 0;
+    state.cost_type = 0;
+    role->home_cirrus_dirty = true;
+    repository_->SaveRole(*role);
+    PushItems(session, granted.items, granted.new_items, true);
+    if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 || granted.medal != 0) {
+      PushCurrency(session, true);
+    }
+    PushGersNew(session, *role, new_ger_indices, true);
+    if (!new_ger_indices.empty()) {
+      PushGerBookAcquired(role->id, book_before.rows, book_before.dept_levels, *role);
+    }
+    out->WriteU8(kHomeCirrusStatusOk);
+    std::printf("[world] home cirrus claim role=%lld index=%u items=%zu gers=%zu\n",
+                static_cast<long long>(role->id), cirrus_index, granted.items.size(),
+                new_ger_indices.size());
+    return;
+  }
+  out->WriteU8(kHomeCirrusStatusFail);
+}
+
+void World::OnHomeExchange(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint32_t left = 0;
+  uint32_t right = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || in == nullptr || !in->ReadU32(&left) || !in->ReadU32(&right) ||
+      left > kHomeExchangeMaxUnits || right > kHomeExchangeMaxUnits ||
+      (left == 0 && right == 0)) {
+    out->WriteU8(kHomeExchangeFail);
+    return;
+  }
+  const uint64_t total_units = static_cast<uint64_t>(left) + right;
+  const uint64_t cost64 = total_units * kHomeExchangeUnitCost;
+  if (cost64 > role->homeland_point) {
+    out->WriteU8(kHomeExchangeFail);
+    return;
+  }
+  std::vector<RewardEntry> entries{
+      RewardEntry{1, 20045, static_cast<uint32_t>(total_units)}};
+  const GrantedRewards granted = GrantRewards(role, entries);
+  if (granted.items.empty()) {
+    out->WriteU8(kHomeExchangeFail);
+    return;
+  }
+  role->homeland_point -= static_cast<uint32_t>(cost64);
+  role->homeland_dirty = true;
+  repository_->SaveRole(*role);
+  PushItems(session, granted.items, granted.new_items, true);
+  SerBuffer point;
+  point.WriteU32(role->homeland_point);
+  QueueStatePush(session->id, kScRoleUpdateHomeland, point.raw(), true);
+  out->WriteU8(kHomeExchangeOk);
+  std::printf("[world] home exchange role=%lld left=%u right=%u item=%u point=%u\n",
+              static_cast<long long>(role->id), left, right,
+              static_cast<uint32_t>(total_units), role->homeland_point);
 }
 
 // One machine row of the 家园 planting frames. PM_HomeSteadMachine::read @0x13f8b90

@@ -518,6 +518,35 @@ struct HomeProductProto {
   uint32_t reputation = 0;  // `basereputation`
 };
 
+// `xml/home/home_state`: the <updateneed> rows of one home state. The client's
+// PM_LayerHomeLandBook compares item rows against TK_RoleData::getHomelandPoint
+// and build rows against the current building level, so both lists are kept.
+struct HomeStateItemNeed {
+  uint32_t item_id = 0;
+  uint32_t count = 0;
+};
+struct HomeStateBuildNeed {
+  uint32_t build_type = 0;
+  uint32_t level = 0;
+};
+struct HomeStateProto {
+  uint8_t state = 0;
+  std::vector<HomeStateItemNeed> items;
+  std::vector<HomeStateBuildNeed> builds;
+};
+
+// `xml/home/homecirrus`: one PM_MotengConfig row (eight in the table). Pos 1..8
+// is the cirrus index; rewards are the flattened <chancereward>/<mustreward>
+// rows (type 1 item, type 2 spirit), matching PM_MotengConfig's p_moteng_reward.
+struct HomeCirrusProto {
+  uint32_t pos = 0;
+  uint32_t role_lv = 0;
+  uint32_t cirrus_lv = 0;
+  uint32_t min_lv = 0;
+  std::array<uint16_t, 6> ger_types{};
+  std::vector<RewardEntry> rewards;
+};
+
 // One 家园合成 row (cs_homestead_compose_list 0x4f0b). `xml/ger_compose` gives
 // the 精灵 fragment recipes (`itemid`, `costnum`, `gerID`); the 28 mega-stone
 // recipes are the client's isMegaFragment/isMegaStone pairs (72xx -> 70xx,
@@ -1000,6 +1029,20 @@ class Catalog {
   [[nodiscard]] const std::vector<HomeMachineProto>& home_machines() const {
     return home_machines_;
   }
+  [[nodiscard]] const std::vector<HomeStateProto>& home_states() const {
+    return home_states_;
+  }
+  [[nodiscard]] const HomeStateProto* FindHomeState(uint8_t state) const {
+    const auto it = home_state_index_.find(state);
+    return it == home_state_index_.end() ? nullptr : &home_states_[it->second];
+  }
+  [[nodiscard]] const std::vector<HomeCirrusProto>& home_cirrus() const {
+    return home_cirrus_;
+  }
+  [[nodiscard]] const HomeCirrusProto* FindHomeCirrus(uint32_t pos) const {
+    const auto it = home_cirrus_index_.find(pos);
+    return it == home_cirrus_index_.end() ? nullptr : &home_cirrus_[it->second];
+  }
   [[nodiscard]] const std::vector<GerComposeProto>& ger_composes() const {
     return ger_composes_;
   }
@@ -1185,6 +1228,10 @@ class Catalog {
   std::vector<HandbookFlashRowProto> handbook_flash_rows_;
   std::vector<uint32_t> role_head_frames_;
   std::unordered_map<uint32_t, uint8_t> home_build_max_level_;
+  std::vector<HomeStateProto> home_states_;
+  std::unordered_map<uint32_t, size_t> home_state_index_;
+  std::vector<HomeCirrusProto> home_cirrus_;
+  std::unordered_map<uint32_t, size_t> home_cirrus_index_;
   std::vector<HomeMachineProto> home_machines_;
   std::unordered_map<uint32_t, HomeSeedProto> home_seed_index_;
   std::vector<HomeProductProto> home_products_;

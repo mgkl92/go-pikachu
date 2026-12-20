@@ -10,7 +10,31 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**110 联系GM（`PM_FeedBackInterface`，schema v50）已实现并通过协议级 + 持久化断言**：
+**最新（2026-12-20）**：**804/716/713 家园收尾 7 条（`PM_HomeLandManager`，schema v51）已实现并通过协议级 + 持久化断言**：
+- 命令：`cs_home_up_stage 0x5145→0x5146`、`cs_home_task_info 0x514B→0x514C`、
+  `cs_home_task_operate 0x514D→0x514E`、`cs_home_bounty_task_info 0x5150→0x5151`、
+  `cs_home_cirrus_info 0x5152→0x5153`、`cs_home_cirrus_fight 0x5154→0x5155`、
+  `cs_home_cirrus_operate 0x5156→0x5157`、`cs_home_exchange 0x5159→0x515A`；7 对全部
+  相邻 +1，`frame.hpp` / `--self-test` 无需新增；`protocol.yaml` 原条目已匹配。
+- 规则：`xml/home/home_state` 两阶段升阶 gate（build 1/2/3 各 10/20 级 + 20045
+  990000/2500000，先扣家园点否则扣 20045）；任务种子 7 自己（101..107）+ 5 悬赏
+  （201..205），开始/提交/停止（op1/2/3）与 3 个并发悬赏上限（状态 6、4=精灵不归属）；
+  `PM_HomeTaskData` 全字段线序；魔藤 8 行 `PM_HomeCirrusData`，fight 设 isWin1，
+  op1 耗体力 / op2 耗钻石（`needGold=1000×index`）/ op3 领奖并写 isWin3 + 图鉴/宝典 diff；
+  兑换 100 点/单位发 `20045`，单侧≤1000；所有变更先 `SaveRole` 再回包，推 `0x279F`、
+  `0x5142`、道具/精灵/货币帧。`sc_role_info` 字段 51 改为真实 `homeland_point`。
+- schema v50→v51：`homeland` 加 `homeland_point`，新增 `home_task`（主键
+  `(role_id,template_id)`，双任务列表）与 `home_cirrus`（每角色 8 行，is_win/timestamp/
+  ger_id/cost_type）；`EnsureHomeTasks` 懒种子，`Load/SaveHomeTasks`/`Load/SaveHomeCirrus`
+  并入 `SaveRole` 事务。
+- 断言：`vertical_slice` **390 ×2**（+9 条 M33，fresh role `account+"hm33"`）、
+  `persistence_check` **241**（phase 63 三条，`SCHEMA_VERSION=51`：家园任务/点/魔藤
+  跨 SIGKILL + 重启领奖再 kill + v50→v51 迁移；v36/v37/v38 fixture 同步清理新表/列）、
+  build / `--self-test` / ctest 1/1 全绿。规格 `M33_HOME_TASK_CIRRUS.md`；未跑 arm64
+  原 UI（任务大厅/悬赏/魔藤生产/积分兑换待 B7）。B8 剩余 187 条协议桩覆盖只登记、
+  本模块未实施；下一步按 P0：**114 成就**。
+
+**上一轮（2026-12-20）**：**110 联系GM（`PM_FeedBackInterface`，schema v50）已实现并通过协议级 + 持久化断言**：
 - 命令：`cs_role_suggest_open 0x2794→0x2795 {u8 open}`（固定 1）、`cs_role_suggest
   0x2796 {string title, string content}→0x2797 {u8 status}`（0 受理 / 1 拒绝）；两对均
   相邻 +1（`--self-test` 补 2 条映射断言）；无推送。
@@ -1092,7 +1116,15 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**110 联系GM（`PM_FeedBackInterface`，schema v50）已完成协议级 + 持久化断言**：
+**最新（2026-12-20）**：**804/716/713 家园收尾 7 条（`PM_HomeLandManager`，schema v51）已完成协议级 + 持久化断言**：
+`0x5145/0x514B/0x514D/0x5150/0x5152/0x5154/0x5156/0x5159` 全部真实 handler，
+`xml/home/home_state` 升阶、`home_task` 7+5 懒种子与开始/提交/停止、`home_cirrus` 8 行
+战斗/生产/领奖、兑换 20045 与 `0x279F` 推送；新增 v51 三表/列；`vertical_slice`
+**390 ×2**（+9）/ `persistence_check` **241**（phase 63 三条 + v50→v51 迁移）。
+未跑 arm64 原 UI（`M33_HOME_TASK_CIRRUS.md`）；下一步按 P0：**114 成就**；B8 剩余
+187 条协议桩覆盖仅登记为后续，不在本轮实施。
+
+**上一轮（2026-12-20）**：**110 联系GM（`PM_FeedBackInterface`，schema v50）已完成协议级 + 持久化断言**：
 `cs_role_suggest_open 0x2794→0x2795`（`u8 open=1`）、`cs_role_suggest
 0x2796→0x2797`（两段长度前缀字符串 title/content → `u8 status`，0 受理 / 1 拒绝）；
 无角色/空串/截断/600 秒冷却拒绝，受理写 `feedback` 表并回 0；schema v49→v50 新表
@@ -2271,7 +2303,26 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-20 110 联系GM，服务端 + 测试 + 文档）**：
+**本轮（2026-12-20 家园收尾 M33，服务端 + 测试 + 文档）**：
+改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 解析 `xml/home/home_state`
+（2 状态 build/item gate）与 `xml/home/homecirrus`（8 行、六候选精灵、chance+must
+扁平奖励）；`include/pkq/domain.hpp` 新增 `Role::homeland_point / HomeTask /
+HomeCirrusState` 与 dirty 标志；`include/pkq/world.hpp` / `src/world.cpp` 新增 7 命令
+常量、`kScRoleUpdateHomeland=0x279F` 与状态码，实现 `OnHomeUpStage / OnHomeTaskInfo /
+OnHomeTaskOperate / OnHomeBountyTaskInfo / OnHomeCirrusInfo / OnHomeCirrusFight /
+OnHomeCirrusOperate / OnHomeExchange`、任务种子/推进/行编码、魔藤行编码与奖励、
+`WriteRoleSnapshot` 字段 51 真实家园点、魔藤 op2 扣钻石；`include/pkq/repository.hpp` /
+`src/repository.cpp` `kSchemaVersion=51`，v50→v51 加 `homeland_point` 列 +
+`home_task`/`home_cirrus` 表，`Load/SaveHomeTasks`/`Load/SaveHomeCirrus` 并入
+`SaveRole`；`tools/vertical_slice.py` 新增 9 条 M33（总 **390 ×2**，fresh role
+`account+"hm33"`，推送缓冲表加 `0x279F`/`0x5142`）；`tools/persistence_check.py`
+`SCHEMA_VERSION=51`、phase 63 三条（总 **241**，含 v50→v51 迁移 fixture），
+v36/v37/v38 fixture 同步 DROP 新表/列；文档 `M33_HOME_TASK_CIRRUS.md` /
+`M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+设备库/设备服 12381、`build/libgame_fix28.so` 未触碰。下一步：**114 成就**；
+B8 剩余 187 条协议桩覆盖只登记、不实施。
+
+**上一轮（2026-12-20 110 联系GM，服务端 + 测试 + 文档）**：
 改动：`include/pkq/world.hpp` / `src/world.cpp` 新增 `kCmdRoleSuggestOpen 0x2794 /
 kScRoleSuggestOpen 0x2795 / kCmdRoleSuggest 0x2796 / kScRoleSuggest 0x2797`、
 `OnRoleSuggestOpen`（固定 `u8 1`）与 `OnRoleSuggest`（两段 `ReadString` 校验、600 秒

@@ -127,6 +127,11 @@ What the check owns:
      open=1 and cs_role_suggest (0x2796) stores title/content in `feedback`
      with a 600s per-role throttle; the row, open flag and cooldown survive a
      SIGKILL and a backdated row allows the next report.
+  34. 家园收尾 (phase 63, schema v51): cs_home_task_info/bounty (home_task
+     seeds 7 own + 5 bounty rows), cs_home_task_operate start/commit/stop,
+     cs_home_cirrus_fight/operate (home_cirrus state) and cs_home_exchange
+     (home 家园点 wallet + item 20045) survive SIGKILL, and a v50 database
+     migrates to v51 with the homeland_point column and both new tables.
   31. 旧签到 (phase 57, schema v47): cs_sign_reward_info (0x50dd) returns the
      current month's day list and 5/10/15/20/25/30 cumulative boxes;
      cs_sign_reward (0x50e0) type 1 signs day 1 once, type 2 claims threshold 5
@@ -303,7 +308,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             pkq_book_bit_flag, pkq_book_set_bit_flag,
                             maintask_bit_flag, maintask_set_bit_flag,
                             CMD_MAINTASK_INFO, CMD_MAINTASK_DRAW,
-                            SC_MAINTASK_INFO)
+                            SC_MAINTASK_INFO,
+                            home_task_info, home_bounty_info,
+                            home_task_operate, home_cirrus_info,
+                            home_cirrus_fight, home_cirrus_operate,
+                            home_exchange, SC_ROLE_UPDATE_HOMELAND)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -311,7 +320,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -3460,6 +3469,9 @@ def main() -> int:
         for column in ("worship_day", "worship_times", "worship_reward"):
             dst.execute(f"ALTER TABLE guild DROP COLUMN {column}")
         dst.execute("DROP TABLE feedback")
+        dst.execute("DROP TABLE home_task")
+        dst.execute("DROP TABLE home_cirrus")
+        dst.execute("ALTER TABLE homeland DROP COLUMN homeland_point")
         dst.execute("PRAGMA user_version = 36")
         dst.commit()
         dst.close()
@@ -4941,6 +4953,9 @@ def main() -> int:
         for column in ("worship_day", "worship_times", "worship_reward"):
             dst.execute(f"ALTER TABLE guild DROP COLUMN {column}")
         dst.execute("DROP TABLE feedback")
+        dst.execute("DROP TABLE home_task")
+        dst.execute("DROP TABLE home_cirrus")
+        dst.execute("ALTER TABLE homeland DROP COLUMN homeland_point")
         dst.execute("PRAGMA user_version = 37")
         dst.commit()
         dst.close()
@@ -5508,7 +5523,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 50,
+            and version_legacy == SCHEMA_VERSION == 51,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5657,7 +5672,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 50,
+            and lottery_version == SCHEMA_VERSION == 51,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5769,7 +5784,7 @@ def main() -> int:
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 50,
+            and ticket_kept_version == SCHEMA_VERSION == 51,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
@@ -5881,7 +5896,7 @@ def main() -> int:
             and legacy_sum5_again["sign"] == 5
             and legacy_row3 == (month_key, 5, today)
             and legacy_sums3 == [5]
-            and legacy_version3 == SCHEMA_VERSION == 50,
+            and legacy_version3 == SCHEMA_VERSION == 51,
             f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
             f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
             f"sums={legacy_sums3} version={legacy_version3} "
@@ -5913,7 +5928,7 @@ def main() -> int:
             and legacy_sums_kept == [5]
             and legacy_snap_kept["badge"] == legacy_snap3["badge"]
             and legacy_snap_kept["coin"] == legacy_snap3["coin"]
-            and legacy_version_kept == SCHEMA_VERSION == 50,
+            and legacy_version_kept == SCHEMA_VERSION == 51,
             f"info=({legacy_info_kept.get('signed')},"
             f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
             f"sums={legacy_sums_kept} version={legacy_version_kept} "
@@ -6055,7 +6070,7 @@ def main() -> int:
             and kept_wallets == (150, 7, 8, 9, 10)
             and kept_limits == [(1, 1), (2, 1)]
             and kept_refresh == (union_refresh_rows[0][1],)
-            and kept_version == SCHEMA_VERSION == 50,
+            and kept_version == SCHEMA_VERSION == 51,
             f"family={family_kept_status}/"
             f"{[r['use_times'] for r in family_kept_rows]} "
             f"buy={family_buy1_kept} snap="
@@ -6083,6 +6098,9 @@ def main() -> int:
         dst.execute("DROP TABLE shop_refresh")
         dst.execute("DROP TABLE shop_limit_use")
         dst.execute("DROP TABLE feedback")
+        dst.execute("DROP TABLE home_task")
+        dst.execute("DROP TABLE home_cirrus")
+        dst.execute("ALTER TABLE homeland DROP COLUMN homeland_point")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
         dst.execute("ALTER TABLE role DROP COLUMN ticket")
@@ -6142,7 +6160,7 @@ def main() -> int:
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v50, creates "
+            "a v38 database migrates to v51, creates "
             "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim/"
             "dsign_lottery/legacy_sign/legacy_sign_sum/shop_refresh/shop_limit_use/"
             "feedback and adds karos plane_level/special_display_type + role ticket, "
@@ -6366,7 +6384,7 @@ def main() -> int:
             and dec_db_items3.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items3
             and 10101 not in dec_db_items3 and 5047 not in dec_db_items3
-            and dec_version3 == SCHEMA_VERSION == 50,
+            and dec_version3 == SCHEMA_VERSION == 51,
             f"money={dec_money_status} rows={dec_money_rows} "
             f"snap3={dec_snap3['gold']}/{dec_snap3['badge']}/"
             f"{dec_snap3['resolve_coin']} "
@@ -6411,7 +6429,7 @@ def main() -> int:
             and dec_db_items_final.get(11001) == 1
             and dec_db_items_final.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items_final
-            and dec_version_final == SCHEMA_VERSION == 50,
+            and dec_version_final == SCHEMA_VERSION == 51,
             f"kept={dec_snap_kept['gold']}/{dec_snap_kept['badge']}/"
             f"{dec_snap_kept['resolve_coin']} bag_same={dec_bag_kept == dec_bag3} "
             f"costs={kept_cost_again}/{kept_cost_money} "
@@ -6742,7 +6760,7 @@ def main() -> int:
             and role_claim == (0, 0, 0, after_claim402["gold"])
             and guild_claim == (1, 5 - reward)
             and task_claim == (4,)
-            and version49 == SCHEMA_VERSION == 50,
+            and version49 == SCHEMA_VERSION == 51,
             f"fight={fight.get('status')}/{reward} rows={rows_after_fight} "
             f"second={second_fight}/{second_kept_fight} role_fight={role_fight} "
             f"claim={claim402} diamond={before_claim402['gold']}->"
@@ -6890,10 +6908,197 @@ def main() -> int:
             and gm_rows == [(gm_title1, gm_content1),
                             (gm_title2, gm_content2)]
             and gm_rows_kept == gm_rows
-            and gm_version == SCHEMA_VERSION == 50
-            and gm_version_kept == SCHEMA_VERSION == 50,
+            and gm_version == SCHEMA_VERSION == 51
+            and gm_version_kept == SCHEMA_VERSION == 51,
             f"second={gm_second} third={gm_third} rows={gm_rows} "
             f"kept={gm_rows_kept} version={gm_version}/{gm_version_kept}")
+
+        # phase 63: 家园收尾 (M33, schema v51). A fresh role seeds 7 own tasks
+        # and 5 bounties (home_task), commits one bounty for 家园点, starts a
+        # second bounty and an own task, fights/produces cirrus index 1
+        # (home_cirrus) and spends 2500 point on 25 家园物资 via
+        # cs_home_exchange. Every mutation has to be in SQLite before SIGKILL
+        # and come back intact through cs_role_info (field 51), both task info
+        # commands and cs_home_cirrus_info; claiming after the restart must
+        # still be allowed and survive a second kill.
+        home_account = account + "h33p"
+        client = login(args.port, home_account)
+        home_bag0 = dict(bag_items(client))
+        home_own0, home_own_ok0 = home_task_info(client)
+        home_bounty0, h_acc0, h_max0, home_bounty_ok0 = home_bounty_info(client)
+        home_snap0 = role_snapshot(client)
+        home_role_id = home_own0[0]["role_id"] if home_own0 else 0
+        home_ger_uid = ger_row(client)[0]
+        home_own_start = home_task_operate(
+            client, 1, 101, home_role_id, [home_ger_uid] * 3)
+        home_b1_start = home_task_operate(
+            client, 1, 201, home_bounty0[0]["owner_role_id"], [home_ger_uid] * 3)
+        home_b2_start = home_task_operate(
+            client, 1, 202, home_bounty0[1]["owner_role_id"], [home_ger_uid] * 3)
+        home_b1_commit = home_task_operate(
+            client, 2, 201, home_role_id, [home_ger_uid] * 3)
+        home_fight, _, home_fight_ok = home_cirrus_fight(client, 1)
+        home_produce = home_cirrus_operate(client, 1, 1, home_ger_uid)
+        home_ex = home_exchange(client, 10, 15)
+        home_point = home_bounty0[0]["point"] - 2500
+        home_own_mid, home_own_ok_mid = home_task_info(client)
+        home_bounty_mid, h_acc_mid, h_max_mid, home_bounty_ok_mid = home_bounty_info(client)
+        _, home_cirrus_mid, home_cirrus_ok_mid = home_cirrus_info(client, 0)
+        home_row_mid = home_cirrus_mid[0] if home_cirrus_mid else {}
+        home_snap_mid = role_snapshot(client)
+        home_bag_mid = dict(bag_items(client))
+        con = sqlite3.connect(args.db)
+        db_home_point = con.execute(
+            "SELECT homeland_point FROM homeland WHERE role_id = ?",
+            (home_role_id,)).fetchone()
+        db_home_tasks = con.execute(
+            "SELECT COUNT(*) FROM home_task WHERE role_id = ?",
+            (home_role_id,)).fetchone()[0]
+        db_home_cirrus = con.execute(
+            "SELECT COUNT(*) FROM home_cirrus WHERE role_id = ?",
+            (home_role_id,)).fetchone()[0]
+        db_home_row = con.execute(
+            "SELECT is_win,timestamp,ger_id,cost_type FROM home_cirrus "
+            "WHERE role_id = ? AND cirrus_index = 1",
+            (home_role_id,)).fetchone()
+        con.close()
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, home_account)
+        home_snap_kept = role_snapshot(client)
+        home_own_kept, home_own_ok_kept = home_task_info(client)
+        home_bounty_kept, h_acc_kept, h_max_kept, home_bounty_ok_kept = \
+            home_bounty_info(client)
+        _, home_cirrus_kept, home_cirrus_ok_kept = home_cirrus_info(client, 0)
+        home_row_kept = home_cirrus_kept[0] if home_cirrus_kept else {}
+        home_bag_kept = dict(bag_items(client))
+        failures += not step(
+            "家园 tasks/bounties, 家园点 and cirrus production survive "
+            "SIGKILL (schema v51)",
+            home_own_ok0 and home_bounty_ok0 and home_snap0["homeland_point"] == 0
+            and [r["template_id"] for r in home_own0] == list(range(101, 108))
+            and [r["template_id"] for r in home_bounty0] == list(range(201, 206))
+            and h_acc0 == 0 and h_max0 == 3
+            and home_own_start == 1 and home_b1_start == 1 and home_b2_start == 1
+            and home_b1_commit == 1 and home_fight == 1 and home_fight_ok
+            and home_produce == 1 and home_ex == 1
+            and home_own_ok_mid and home_bounty_ok_mid and home_cirrus_ok_mid
+            and home_own_mid[0]["state"] == 2
+            and home_own_mid[0]["timeout"] > 0
+            and home_own_mid[0]["ger_uids"] == [home_ger_uid] * 3
+            and [r["state"] for r in home_bounty_mid] == [4, 2, 1, 1, 1]
+            and h_acc_mid == 1 and h_max_mid == 3
+            and home_row_mid.get("is_win") == 1
+            and home_row_mid.get("timestamp", 0) > 0
+            and home_row_mid.get("ger_id") == home_ger_uid
+            and home_row_mid.get("cost_type") == 1
+            and home_snap_mid["homeland_point"] == home_point
+            and home_bag_mid.get(20045, 0) == home_bag0.get(20045, 0) + 25
+            and db_home_point == (home_point,)
+            and db_home_tasks == 12 and db_home_cirrus == 8
+            and db_home_row == (1, home_row_mid.get("timestamp"),
+                                home_ger_uid, 1)
+            and home_snap_kept["homeland_point"] == home_point
+            and home_snap_kept["energy"] == home_snap_mid["energy"]
+            and home_own_ok_kept
+            and home_own_kept[0]["state"] == 2
+            and home_own_kept[0]["timeout"] == home_own_mid[0]["timeout"]
+            and home_own_kept[0]["ger_uids"] == [home_ger_uid] * 3
+            and home_bounty_ok_kept and h_acc_kept == 1 and h_max_kept == 3
+            and [r["state"] for r in home_bounty_kept] == [4, 2, 1, 1, 1]
+            and home_cirrus_ok_kept
+            and home_row_kept.get("is_win") == 1
+            and home_row_kept.get("timestamp") == home_row_mid.get("timestamp")
+            and home_row_kept.get("ger_id") == home_ger_uid
+            and home_row_kept.get("cost_type") == 1
+            and home_bag_kept.get(20045, 0) == home_bag_mid.get(20045, 0),
+            f"own={home_own_start}/{home_own_mid[0]['state'] if home_own_mid else None}"
+            f"->{home_own_kept[0]['state'] if home_own_kept else None} "
+            f"bounty={home_b1_start}/{home_b2_start}/{home_b1_commit} "
+            f"states={[r['state'] for r in home_bounty_mid]}->"
+            f"{[r['state'] for r in home_bounty_kept]} acc={h_acc_mid}->{h_acc_kept} "
+            f"fight={home_fight}/{home_fight_ok} produce={home_produce} ex={home_ex} "
+            f"point={home_snap_mid['homeland_point']}->{home_snap_kept['homeland_point']} "
+            f"want={home_point} db_point={db_home_point} "
+            f"tasks={db_home_tasks} cirrus={db_home_cirrus} db_row={db_home_row} "
+            f"row={home_row_mid.get('is_win')}/{home_row_mid.get('timestamp')}/"
+            f"{home_row_mid.get('ger_id')}/{home_row_mid.get('cost_type')} "
+            f"kept={home_row_kept.get('is_win')}/{home_row_kept.get('timestamp')}/"
+            f"{home_row_kept.get('ger_id')}/{home_row_kept.get('cost_type')} "
+            f"bag45={home_bag0.get(20045, 0)}->{home_bag_mid.get(20045, 0)}"
+            f"->{home_bag_kept.get(20045, 0)} "
+            f"energy={home_snap_mid['energy']}->{home_snap_kept['energy']}")
+
+        home_claim = home_cirrus_operate(client, 3, 1, home_ger_uid)
+        _, home_cirrus_claim, home_cirrus_ok_claim = home_cirrus_info(client, 0)
+        home_claim_row = home_cirrus_claim[0] if home_cirrus_claim else {}
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, home_account)
+        _, home_cirrus_final, home_cirrus_ok_final = home_cirrus_info(client, 0)
+        home_final_row = home_cirrus_final[0] if home_cirrus_final else {}
+        client.close()
+        failures += not step(
+            "家园 cirrus claim after a restart sets isWin 3 and survives a "
+            "second SIGKILL",
+            home_claim == 1 and home_cirrus_ok_claim
+            and home_claim_row.get("is_win") == 3
+            and home_claim_row.get("timestamp") == 0
+            and home_claim_row.get("ger_id") == 0
+            and home_cirrus_ok_final
+            and home_final_row.get("is_win") == 3
+            and home_final_row.get("timestamp") == 0
+            and home_final_row.get("ger_id") == 0,
+            f"claim={home_claim} claim_row={home_claim_row} "
+            f"final={home_final_row}")
+
+        # v50 -> v51: a copy with the new home tables/column removed and
+        # user_version rewound to 50 must migrate back to 51 without touching
+        # the existing homeland rows; the new column defaults to 0.
+        server.stop()
+        v50_path = args.db + ".v50"
+        if os.path.exists(v50_path):
+            os.remove(v50_path)
+        src = sqlite3.connect(args.db)
+        dst = sqlite3.connect(v50_path)
+        src.backup(dst)
+        src.close()
+        dst.execute("DROP TABLE home_task")
+        dst.execute("DROP TABLE home_cirrus")
+        dst.execute("ALTER TABLE homeland DROP COLUMN homeland_point")
+        old_homeland = dst.execute(
+            "SELECT role_id,stage,win_rate FROM homeland ORDER BY role_id").fetchall()
+        dst.execute("PRAGMA user_version = 50")
+        dst.commit()
+        dst.close()
+        server.db = v50_path
+        server.start()
+        server.stop()
+        con = sqlite3.connect(v50_path)
+        version50 = con.execute("PRAGMA user_version").fetchone()[0]
+        tables50 = {row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        columns50 = {row[1] for row in con.execute("PRAGMA table_info(homeland)")}
+        new_homeland = con.execute(
+            "SELECT role_id,stage,win_rate FROM homeland ORDER BY role_id").fetchall()
+        points50 = [row[0] for row in con.execute("SELECT homeland_point FROM homeland")]
+        con.close()
+        os.remove(v50_path)
+        server.db = args.db
+        failures += not step(
+            "a v50 database migrates to v51 with the homeland_point column "
+            "and home_task/home_cirrus tables",
+            version50 == SCHEMA_VERSION == 51
+            and {"home_task", "home_cirrus"} <= tables50
+            and "homeland_point" in columns50
+            and new_homeland == old_homeland
+            and len(points50) == len(old_homeland)
+            and all(point == 0 for point in points50),
+            f"version={version50} tables={sorted(tables50 & {'home_task','home_cirrus'})} "
+            f"columns={sorted(columns50)} homeland_changed="
+            f"{new_homeland != old_homeland} points={set(points50)}")
 
     finally:
         server.stop()

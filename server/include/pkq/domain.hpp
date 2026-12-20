@@ -302,7 +302,44 @@ struct Role {
   uint8_t homeland_stage = 1;
   uint32_t homeland_win_rate = 0;  // needDountyWinRate, the tail of sc_home_info
   std::array<uint8_t, 9> homeland_builds{};
+  // 家园点 (schema v51): sc_role_info field 51 setHomelandPoint (+0xb8), pushed
+  // with 0x279f sc_role_update_homeland. Home tasks pay it, stage upgrades and
+  // the admin-hall exchange spend it. Kept beside stage/builds in `homeland`.
+  uint32_t homeland_point = 0;
   bool homeland_dirty = false;
+  // 家园任务 (schema v51): the 7 own tasks (cs_home_task_info) and 5 bounty
+  // tasks (cs_home_bounty_task_info). The layout mirrors PM_HomeTaskData; the
+  // target Ger template ids and local name strings are derived from homecirrus
+  // / hometask at serialization time, while the mutable state machine lives here.
+  struct HomeTask {
+    uint32_t template_id = 0;
+    uint8_t kind = 0;  // 0 = own task list, 1 = bounty/share task list
+    uint8_t quality = 0;
+    uint32_t task_level = 0;
+    uint8_t target_num = 0;
+    uint32_t point = 0;
+    uint32_t name_id = 0;
+    uint8_t state = 0;
+    uint32_t assignee_id = 0;  // wire roleID (+0x4c)
+    uint32_t owner_role_id = 0;
+    uint32_t role_level = 0;
+    uint32_t timeout = 0;      // timeoutTimeStamp (+0x34)
+    uint32_t finish_time = 0;  // finishTime (+0x38)
+    std::array<uint64_t, 3> ger_uids{};
+  };
+  std::vector<HomeTask> home_tasks;
+  bool home_tasks_dirty = false;
+  // 魔藤 (schema v51): one PM_HomeCirrusData row per index 1..8. Only the
+  // mutable fields have to survive a restart; costs/ger presentation are derived
+  // from xml/home/homecirrus.xml.
+  struct HomeCirrusState {
+    uint8_t is_win = 0;  // 0 none, 1 cleared / producing, 3 claimed
+    uint32_t timestamp = 0;
+    uint64_t ger_id = 0;
+    uint8_t cost_type = 0;  // 0 none, 1 TiLi, 2 gold
+  };
+  std::array<HomeCirrusState, 8> home_cirrus{};
+  bool home_cirrus_dirty = false;
   // 家园种植 (schema v30): one row per planted machine, keyed by the machine
   // number 1..6 from xml/homeland. The fields mirror PM_HomeSteadMachine:
   // `seed_item` 0 means the machine is empty, otherwise it grows until `end_sec`
