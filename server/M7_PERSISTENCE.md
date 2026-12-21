@@ -392,3 +392,12 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   战力/首发精灵记录（`0x28B3`/`0x34D7`）、`0x34D9` 空体、`0x28CA` 详情完整骨架与
   未建模区块全 0、未知 roleID 的结构完整空帧；总计 **248** 条断言末行
   `ALL CHECKS PASSED`，`user_version=51`。规格 `M35_VIEW_OTHER.md`。
+
+
+- **无 schema 变更（M36 王者争霸基础帧，2026-12-21，仍 v51）**：`0x3481→0x3482`、
+  `0x3485→0x3486`、`0x3496→0x3497` 三个基础帧均为只读或无状态 ack，不新增表/列；
+  空赛季帧固定 11 字节，`0x3497` 为空体，既有 `0x348C` 淘汰赛 20 行仍由原 handler
+  提供。`persistence_check` 新增 phase 66 一条：同一账号在 SIGKILL 前后验证
+  openclose 回显 `1/0`、空赛季 11 字节且完整消费、get_fight_rec 空体，以及淘汰赛
+  20 行的 rec_id/fight_type/选手行保持、角色快照不变；总计 **249** 条断言末行
+  `ALL CHECKS PASSED`，`user_version=51`。规格 `M36_KINGRACE_BASIC.md`。

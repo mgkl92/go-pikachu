@@ -244,6 +244,10 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             role_snapshot, read_ger_record,
                             CMD_GER_VIEW_OTHER, CMD_GER_VIEW_OTHER_DTL,
                             CMD_TEAM_VIEW_OTHER, CMD_TEAM_VIEW_OTHER_DTL,
+                            CMD_RACE2_KNOCKOUT, CMD_RACE2_OPENCLOSE,
+                            CMD_RACE2_INFO, CMD_RACE2_GET_FIGHT_REC,
+                            race2_knockout, race2_openclose, race2_info,
+                            race2_get_fight_rec,
                             FAMILY_CREATE_OK, FAMILY_CREATE_COIN,
                             FAMILY_CREATE_DIAMOND, FAMILY_LEAVE_OK,
                             FAMILY_TITLE_OWNER,
@@ -7267,6 +7271,75 @@ def main() -> int:
             and vo_missing_dtl["online_rows"] == 0
             and vo_missing_dtl["consumed"],
             f"ger={vo_missing} team={vo_missing_team} dtl={vo_missing_dtl}")
+
+        print("phase 66: 王者争霸基础帧 answer after SIGKILL")
+        # M36 adds the three +1 packets PM_LayerKingRaceInterface and the
+        # replay panel need: 0x3485 openclose, 0x3481 season info and 0x3496
+        # fight-replay reload. They are read-only, so after a SIGKILL the same
+        # account must still get the echoed open flag, the exact 11-byte empty
+        # season and an empty 0x3497, and the deterministic knockout roster
+        # from 0x348b must keep its 20 rows.
+        race_account = account + "r2m36"
+        race_client = login(args.port, race_account)
+        race_client.pushes.clear()
+        race_snap_before = role_snapshot(race_client)
+        race_ko_before = race2_knockout(race_client, 3)
+        race_oc_before = (race2_openclose(race_client, 1),
+                          race2_openclose(race_client, 0))
+        race_info_before = race2_info(race_client)
+        race_rec_before = race2_get_fight_rec(race_client, 0x01020304)
+        race_client.close()
+
+        server.kill()
+        server.start()
+        race_client = login(args.port, race_account)
+        race_client.pushes.clear()
+        race_snap_after = role_snapshot(race_client)
+        race_ko_after = race2_knockout(race_client, 3)
+        race_oc_after = (race2_openclose(race_client, 1),
+                         race2_openclose(race_client, 0))
+        race_info_after = race2_info(race_client)
+        race_rec_after = race2_get_fight_rec(race_client, 0x01020304)
+        race_client.close()
+
+        def race_rows_key(block: dict) -> list:
+            return [(row["rec_id"], row["fight_type"],
+                     [(f["role_id"], f["name"], f["level"]) for f in row["fighters"]])
+                    for row in block["rows"]]
+
+        race_state_same = (race_snap_before == race_snap_after
+                           and race_ko_before["count"] == 20
+                           and race_ko_after["count"] == 20
+                           and race_ko_before["consumed"]
+                           and race_ko_after["consumed"]
+                           and race_rows_key(race_ko_after)
+                           == race_rows_key(race_ko_before))
+        race_info_empty = (
+            race_info_after["cmd"] == 0x3482
+            and race_info_after["size"] == 11
+            and race_info_after["stage"] == 0
+            and race_info_after["groups"] == 0
+            and race_info_after["signup"] == 0
+            and race_info_after["stage_flag"] == 0
+            and race_info_after["fighters"] == 0
+            and race_info_after["last_replay"] == 0
+            and race_info_after["consumed"])
+        failures += not step(
+            "0x3485/0x3481/0x3496 keep answering after SIGKILL without "
+            "touching the role or losing the 0x348b roster",
+            race_state_same
+            and race_oc_after == ((0x3486, b"\x01"), (0x3486, b"\x00"))
+            and race_oc_before == race_oc_after
+            and race_info_before == race_info_after
+            and race_info_empty
+            and race_rec_after == (0x3497, b"")
+            and race_rec_before == race_rec_after,
+            f"oc={race_oc_before}/{race_oc_after} "
+            f"info={race_info_before}/{race_info_after} "
+            f"rec={race_rec_before}/{race_rec_after} "
+            f"ko={race_ko_before['count']}/{race_ko_after['count']} "
+            f"snap_same={race_snap_before == race_snap_after} "
+            f"rows_same={race_rows_key(race_ko_after) == race_rows_key(race_ko_before)}")
 
         # v50 -> v51: a copy with the new home tables/column removed and
         # user_version rewound to 50 must migrate back to 51 without touching

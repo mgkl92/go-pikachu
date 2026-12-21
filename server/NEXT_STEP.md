@@ -12233,3 +12233,32 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 - B7：arm64 原 UI 验收（3v3 队友/排行、王者争霸分组、竞技场排行/好友等入口打开角色
   对比面板，确认渲染与返回不崩）；设备服 12381 与 `build/libgame_fix28.so` 未触碰。
 - B8 剩余 183 条协议桩只登记、不批量实施；下一片优先从 `stub_report` 高调用者里选。
+
+
+## 2026-12-21 ★ M36 王者争霸基础帧（`PM_LayerKingRaceInterface`，无 schema 变更，仍 v51）
+
+### 结论
+
+- 三个零值 STUB 改为真实 handler（响应全部相邻 +1，`frame.hpp` / `protocol.yaml` /
+  `--self-test` 不改）：`cs_race2_info 0x3481→0x3482`、`cs_race2_openclose
+  0x3485→0x3486`、`cs_race2_get_fight_rec 0x3496→0x3497`。
+- `sc_race2_info @0x176649c` 真实消费顺序为 `u8 stage / u16 groupCount + u32×N /
+  u8 signup / u8 stageFlag / u16 fighterCount + arena_fighter×N / u32 lastReplayID`；
+  无赛季时回 11 字节空帧。`sc_race2_openclose` 只读 u8 丢弃，服务端归一化回显 open。
+  `sc_race2_get_fight_rec @0x17669bc` 是空函数，但 `PM_KingRaceReplay` 依赖 `0x3497`
+  头部重载既有 `0x348C` 20 行淘汰赛表，故应答空体。
+- 原 UI 入口当前不可达：`PM_LayerKingRaceInterface::createEntryDialog @0x1764778`
+  返回 0，赛场菜单无 KingRace 项；未做 arm64 验收并如实记录，不宣称闭环。
+- 断言：`vertical_slice` 新增 1 条（主账号末尾），总计 **396 PASS ×2**（同库重启
+  vs1/vs2 全绿）；`persistence_check` 新增 phase 66 一条（SIGKILL 前后 ack/空赛季/
+  淘汰赛 20 行与角色快照不变），总计 **249 PASS**，`SCHEMA_VERSION=51` 不变。
+  `stub_report --no-log`：**238 implemented / 1018 stubs**（+3）。
+- 规格 `M36_KINGRACE_BASIC.md`；文档同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+### 待办
+
+- KingRace 其余高调用者命令（sign/fight/gamble/final/arena_fighter 等）仍为 STUB，
+  按 stub_report 后续分片；B8 剩余 1018 条协议桩只登记。
+- B7 已可达原 UI 的剩余操作项仍待补（110 GM 入口、家园剩余子命令、分解/合成提交、
+  商店刷新/限购、膜拜任务战斗、M15 累计箱、M35 从其他入口打开对比面板）。

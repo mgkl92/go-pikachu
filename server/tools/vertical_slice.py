@@ -3374,6 +3374,9 @@ CMD_PKQ_BOOK_SET_BIT_FLAG = 0x6090
 CMD_MAINTASK_BIT_FLAG = 0x4015
 CMD_MAINTASK_SET_BIT_FLAG = 0x4017
 CMD_RACE2_KNOCKOUT = 0x348B
+CMD_RACE2_OPENCLOSE = 0x3485
+CMD_RACE2_INFO = 0x3481
+CMD_RACE2_GET_FIGHT_REC = 0x3496
 CMD_TRUMPET_RECENT = 0x38A8
 CMD_TRAINER_REAR_INFO = 0x41A3
 
@@ -3436,6 +3439,27 @@ def race2_knockout(client: "Client", param: int = 3) -> dict:
                      "u2c": r.u32(), "fight_type": r.u32(),
                      "dice_a": r.u8(), "dice_b": r.u8()})
     return {"count": len(rows), "rows": rows, "consumed": r.pos == len(r.data)}
+
+
+def race2_openclose(client: "Client", flag: int) -> tuple[int, bytes]:
+    response = client.call(CMD_RACE2_OPENCLOSE, bytes([flag]))
+    return response.cmd, response.payload
+
+
+def race2_info(client: "Client") -> dict:
+    response = client.call(CMD_RACE2_INFO, b"")
+    r = Reader(response.payload)
+    out = {"cmd": response.cmd, "stage": r.u8(), "groups": r.u16(),
+           "signup": r.u8(), "stage_flag": r.u8(), "fighters": r.u16(),
+           "last_replay": r.u32()}
+    out["consumed"] = r.pos == len(r.data)
+    out["size"] = len(response.payload)
+    return out
+
+
+def race2_get_fight_rec(client: "Client", rec_id: int) -> tuple[int, bytes]:
+    response = client.call(CMD_RACE2_GET_FIGHT_REC, struct.pack(">I", rec_id))
+    return response.cmd, response.payload
 
 
 def trumpet_recent(client: "Client", kind: int) -> dict:
@@ -11779,6 +11803,27 @@ def run(port: int, account: str) -> bool:
     # PM_LayerRoleCompare through PM_RoleCompareDataMgr::Read. Both detail
     # parsers read more sections than protocol.yaml lists, so parse the whole
     # frame and assert it is consumed exactly.
+    # M36 王者争霸基础帧: open/close ack, empty season info, replay reload ack.
+    oc_open = race2_openclose(client, 1)
+    oc_close = race2_openclose(client, 0)
+    oc_reject = race2_openclose(client, 2)
+    r2_info = race2_info(client)
+    r2_rec = race2_get_fight_rec(client, 0x1020304)
+    r2_ok = (oc_open == (0x3486, b"\x01")
+             and oc_close == (0x3486, b"\x00")
+             and oc_reject == (0x3486, b"\x01")
+             and r2_info["cmd"] == 0x3482 and r2_info["size"] == 11
+             and r2_info["stage"] == 0 and r2_info["groups"] == 0
+             and r2_info["signup"] == 0 and r2_info["stage_flag"] == 0
+             and r2_info["fighters"] == 0 and r2_info["last_replay"] == 0
+             and r2_info["consumed"]
+             and r2_rec == (0x3497, b""))
+    failures += not step(
+        "0x3485/0x3481/0x3496 race2 openclose echoes, info is the exact "
+        "11-byte empty season and get_fight_rec acks with empty 0x3497",
+        r2_ok,
+        f"oc={oc_open}/{oc_close}/{oc_reject} info={r2_info} rec={r2_rec}")
+
     viewer = login_extra(account + "_vo")
     drain_pushes(viewer)
     view_target_id = role_id

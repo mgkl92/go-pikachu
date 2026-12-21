@@ -626,6 +626,19 @@ inline constexpr uint16_t kCmdMaintaskSetBitFlag = 0x4017;
 inline constexpr uint16_t kScMaintaskSetBitFlag = 0x4018;
 inline constexpr uint16_t kCmdRace2KnockoutFighter = 0x348B;
 inline constexpr uint16_t kScRace2KnockoutFighter = 0x348C;
+// M36 王者争霸基础帧 (PM_LayerKingRaceInterface): all three pairs are +1.
+//   cs_race2_openclose 0x3485 {u8 open} -> 0x3486 {u8 open} (client discards)
+//   cs_race2_info 0x3481 (empty) -> 0x3482 {u8 stage, u16 groupCount,
+//      groupCount x u32, u8 signupFlag, u8 stageFlag, u16 fighterCount,
+//      fighterCount x arena_fighter, u32 lastReplayID}
+//   cs_race2_get_fight_rec 0x3496 {u32 recID} -> 0x3497 (empty body; the
+//      reply itself makes PM_LayerKingRaceReplay reload its cached list)
+inline constexpr uint16_t kCmdRace2OpenClose = 0x3485;
+inline constexpr uint16_t kScRace2OpenClose = 0x3486;
+inline constexpr uint16_t kCmdRace2Info = 0x3481;
+inline constexpr uint16_t kScRace2Info = 0x3482;
+inline constexpr uint16_t kCmdRace2GetFightRec = 0x3496;
+inline constexpr uint16_t kScRace2GetFightRec = 0x3497;
 inline constexpr uint16_t kCmdTrumpetRecentList = 0x38A8;
 inline constexpr uint16_t kScTrumpetRecentList = 0x38AD;
 inline constexpr uint16_t kCmdTrainerRearInfo = 0x41A3;
@@ -2998,6 +3011,9 @@ class World {
   void OnMaintaskBitFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMaintaskSetBitFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnRace2KnockoutFighter(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRace2OpenClose(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRace2Info(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnRace2GetFightRec(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrumpetRecentList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrainerRearInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   // The season's HP pool. A season row may pin it (`max_hp != 0`); otherwise it

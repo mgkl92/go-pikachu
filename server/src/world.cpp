@@ -2187,6 +2187,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdMaintaskBitFlag: OnMaintaskBitFlag(session, in, out); break;
     case kCmdMaintaskSetBitFlag: OnMaintaskSetBitFlag(session, in, out); break;
     case kCmdRace2KnockoutFighter: OnRace2KnockoutFighter(session, in, out); break;
+    case kCmdRace2OpenClose: OnRace2OpenClose(session, in, out); break;
+    case kCmdRace2Info: OnRace2Info(session, in, out); break;
+    case kCmdRace2GetFightRec: OnRace2GetFightRec(session, in, out); break;
     case kCmdTrumpetRecentList: OnTrumpetRecentList(session, in, out); break;
     case kCmdTrainerRearInfo: OnTrainerRearInfo(session, in, out); break;
     default: {
@@ -16560,6 +16563,60 @@ void World::OnRace2KnockoutFighter(SessionState* session, SerBuffer* in,
       out->WriteU8(6);            // dicenumB
     }
   }
+}
+
+void World::OnRace2OpenClose(SessionState* session, SerBuffer* in,
+                             SerBuffer* out) {
+  // cs_race2_openclose 0x3485 -> sc_race2_openclose 0x3486. The client calls
+  // this when PM_LayerKingRaceGroup enters (1) and leaves (0); its handler
+  // reads one byte and ignores it, so echo the requested flag.
+  uint8_t open = 0;
+  if (in != nullptr) in->ReadU8(&open);
+  open = open == 0 ? 0 : 1;
+  out->WriteU8(open);
+  std::printf("[world] race2 openclose role=%lld open=%u\n",
+              static_cast<long long>(
+                  session == nullptr || RoleOf(session) == nullptr
+                      ? 0
+                      : RoleOf(session)->id),
+              open);
+}
+
+void World::OnRace2Info(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_race2_info 0x3481 -> sc_race2_info 0x3482. Until a KingRace season is
+  // scheduled, report the valid empty state: stage 0, no groups, no fighters,
+  // no replay. sc_race2_info @0x176649c reads this exact sequence and leaves
+  // all its arrays empty instead of iterating a bogus count.
+  out->WriteU8(0);   // stage
+  out->WriteU16(0);  // group id count
+  out->WriteU8(0);   // signup flag
+  out->WriteU8(0);   // stage flag
+  out->WriteU16(0);  // fighter count
+  out->WriteU32(0);  // last replay id
+  std::printf("[world] race2 info role=%lld stage=0 groups=0 fighters=0\n",
+              static_cast<long long>(
+                  session == nullptr || RoleOf(session) == nullptr
+                      ? 0
+                      : RoleOf(session)->id));
+}
+
+void World::OnRace2GetFightRec(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  // cs_race2_get_fight_rec 0x3496 {u32 recID} -> 0x3497 (empty body). The
+  // client's sc_race2_get_fight_rec is a no-op, while PM_LayerKingRaceReplay
+  // treats the 0x3497 header as a cue to reload the fight rows already cached
+  // from sc_race2_knockout_fighter. Replying with the right command id is what
+  // unblocks that reload.
+  uint32_t rec_id = 0;
+  if (in != nullptr) in->ReadU32(&rec_id);
+  (void)out;
+  std::printf("[world] race2 get_fight_rec role=%lld rec=%u\n",
+              static_cast<long long>(
+                  session == nullptr || RoleOf(session) == nullptr
+                      ? 0
+                      : RoleOf(session)->id),
+              rec_id);
 }
 
 void World::OnTrumpetRecentList(SessionState* session, SerBuffer* in,

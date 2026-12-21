@@ -4,8 +4,8 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **395 ×2** /
-> `persistence_check` **248**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **396 ×2** /
+> `persistence_check` **249**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到通过，404 膜拜/109 商店/115 分解炉/103 合成炉/家园任务大厅与魔藤主面板
@@ -789,6 +789,9 @@
   `home task_info rows=7`、`home bounty_info rows=5 accept=0/3`）；
   截图 `m33_home_cirrus_20261221.jpg`、`m33_home_task_hall_20261221.jpg`。
   升阶/接取/战斗/领奖/兑换（0x5145/0x514D/0x5154/0x5156/0x5159）未逐项点验。
+- **M36 王者争霸基础帧（原 UI 入口不可达，未做 arm64）**：`createEntryDialog`
+  返回 0、赛场菜单无 KingRace 项，无法打开 `PM_LayerKingRaceInterface/Replay`；
+  本轮只完成协议级断言（`vertical_slice` 396 ×2 / `persistence_check` 249）。
 - **110 联系GM（未打通原 UI 入口）**：打开个人信息 → 设置仅见音响/公告
   开关，未找到 `PM_LayerMainRoleInfo::onConnectGM` 对应菜单项；点「修改」
   触发 `cs_role_chgname_freetimes` 后客户端退出到桌面（非本轮协议），

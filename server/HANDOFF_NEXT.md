@@ -10,7 +10,18 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**M35 查看他人信息 / 角色对比面板已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M36 王者争霸基础帧已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
+- 三个 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
+  `cs_race2_info 0x3481→0x3482`（无赛季时 11 字节空帧：u8 stage + u16 0 groups + u8 signup + u8 stageFlag + u16 0 fighters + u32 lastReplay）、
+  `cs_race2_openclose 0x3485→0x3486`（u8 flag 归一化回显）、
+  `cs_race2_get_fight_rec 0x3496→0x3497`（读 u32 recID，回空体触发 `PM_LayerKingRaceReplay` 重载既有 0x348C 淘汰赛行）。
+- 断言：`vertical_slice` **396 ×2**（+1 条 M36；同库重启服务后 vs1/vs2 全绿）、
+  `persistence_check` **249**（phase 66：SIGKILL 前后 ack/空赛季/淘汰赛 20 行保持、角色快照不变）、
+  `stub_report --no-log` **238 implemented / 1018 stubs**；build / `--self-test` / ctest 1/1 全绿。规格 `M36_KINGRACE_BASIC.md`。
+- 注意：`PM_LayerKingRaceInterface::createEntryDialog` 返回 0、赛场菜单无 KingRace 项，**原 UI 入口不可达**，本轮不能做 arm64 验收；
+  其余 KingRace 命令与 B8 剩余桩只登记、不批量实现。
+
+**上一轮（2026-12-20）**：**M35 查看他人信息 / 角色对比面板已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
 - 四个 STUB 命令改为真实 handler：`cs_ger_view_other 0x28B3→0x28B4`、`cs_ger_view_other_dtl 0x28CA→0x28CB`、`cs_team_view_other 0x34D7→0x34D8`、`cs_team_view_other_dtl 0x34D9→0x34DA`；全部相邻 +1，`frame.hpp` / `protocol.yaml` / `--self-test` 无需改。
 - `ResolveHomeRole` 支持目标离线从 SQLite 读取；`WriteTeamCompare` 写 `roleID/name/level/战力(首发 attack*2+hp)/最多 8 槽 WriteGerSnapshot/空交换行`，`WriteRoleCompareDetail` 按 `PM_RoleCompareDataMgr::Read` 写 `sex=1` + 精灵 + 未建模训练师/装备/伙伴/晶体/在线属性 0 行，未知目标回结构完整空帧，`0x34D9` 回空体。`0x28CA` 两条注册链由 `World::HandleCommand` 统一命中。
 - `PvpListBody` 排序把在线角色置前（其余仍 `canFight`/名次距离/role id），同库多角色并列 2000 时新账号互相可见；`vertical_slice` 同库 `vs1` 后重启服务跑 `vs2` 全绿。
@@ -1128,15 +1139,14 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**M35 查看他人信息（角色对比面板）已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
-`0x28B3/0x28CA/0x34D7/0x34D9` 四个 STUB 改为真实 handler（全部 +1）；`ResolveHomeRole` 离线读目标、
-`WriteTeamCompare`/`WriteRoleCompareDetail` 与 `PM_RoleCompareDataMgr::Read` 对齐（最多 8 槽精灵，未建模区块 0 行），
-`0x34D9` 空体；`PvpListBody` 在线优先修复同库多账号互相不可见。`vertical_slice` **395 ×2**
-（同库重启 vs1→vs2 全绿）、`persistence_check` **248**（phase 65 三条 SIGKILL 离线读取）、
-stub_report **235/1021**。未跑 arm64 原 UI（`M35_VIEW_OTHER.md`）；B8 剩余 183 条桩仅登记。
-下一步：补 B7 的 arm64 原 UI 验收，并按 stub_report 继续选下一片高调用者桩（如 `0x3496
-cs_race2_get_fight_rec` 11、`0x2973 cs_item_up_equip` 9、`0x498D cs_idolking_detail` 9、
-`0x3485 cs_race2_openclose` 9、`0x571D cs_petRaise_info` 9）。
+**最新（2026-12-21）**：**M36 王者争霸基础帧已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
+三个 STUB 改真实 handler：`0x3481→0x3482` 空赛季 11 字节、`0x3485→0x3486` open 回显、
+`0x3496→0x3497` 空体（触发回放重载）；全部相邻 +1，无需改 `frame.hpp`/`protocol.yaml`/`--self-test`。
+`vertical_slice` **396 ×2**（同库重启双账号全绿）、`persistence_check` **249**（phase 66 跨 SIGKILL）、
+stub_report **238/1018**。原 UI 入口 `createEntryDialog` 返回 0、赛场菜单无 KingRace 项，**不可达，未跑 arm64**。
+规格 `M36_KINGRACE_BASIC.md`；B8 剩余 1018 条桩只登记。下一步：补 B7 已可达原 UI 的剩余操作项，并按
+stub_report 选下一片高调用者（`0x4fb1/0x5cf9/0x5e25` 各 18 hits、`0x571d/0x2973/0x498d` 各 9 hits、
+`0x3426/0x344c` 各 6 hits 等）。
 
 **上一轮（2026-12-20）**：**114 成就（`xml/task` type 3，205 行）已完成协议级 + 持久化断言（无新增协议、无 schema 变更，仍 v51）**：
 复用 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89` 与 `task` 表；实现 `EvaluateTask` 的
