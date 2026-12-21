@@ -12366,3 +12366,23 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   搜索/邀请/同意/拒绝/取消申请入口需无公会账号或待审申请行，由断言覆盖。
 - 文档：新增 `M39_GUILD_APPLY_SEARCH_LOG.md`；同步 `HANDOFF_NEXT.md` /
   `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+## 2026-12-21 ★ M40 StoneWar 基础信息帧
+
+- `cs_stone_info 0x2A95→0x2A96`（未实现桩中调用者最多，10 callers）改为只读默认帧
+  handler，无 schema/迁移/`frame.hpp`/`protocol.yaml`/`--self-test` 改动。
+  帧序：`u8 isopen=0, u32 protectEndTime=0, u16 restAttackTimes=0,
+  u16 maxAttackTimes=0, u32 nextRestTime=0, u16 restProtectTimes=0,
+  u16 count=0, u16 tenFightUnlockLv=0`（共 19 字节），同时满足
+  `PM_StoneWarData::sc_stone_info` 与 `PM_StoneWarInterface::sc_stone_info`。
+- 断言：`vertical_slice.py` 新增 1 条 M40（两个账号请求并完整解析默认帧），
+  同库重启服务 vs1/vs2 均 **408 PASS**；`persistence_check.py` 新增 phase 70 一条
+  （SIGKILL 前后帧与角色快照一致），总计 **255 PASS**，`SCHEMA_VERSION=51` 不变；
+  `stub_report --no-log`：**253 implemented / 1003 stubs**。
+- arm64 原 UI：冷启动加载阶段客户端主动发送 `0x2A95 in=0B -> 0x2A96 out=19B`
+  （`[world] stone info role=1 open=0 chips=0`），`frida_loading_trace2.py` 见
+  `recv sc=0x2a96` 后正常进入主城；尝试从 `试炼窟` 滚动到「符文争夺」时客户端在
+  `PM_NodeEntranceIndexUnit::checkWarning` 列表单元格发生 SIGSEGV（点击该行之前），
+  未取得主面板截图；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`。
+- 文档：新增 `M40_STONEWAR_INFO.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。

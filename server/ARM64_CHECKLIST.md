@@ -4,12 +4,12 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **407 ×2** /
-> `persistence_check` **254**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **408 ×2** /
+> `persistence_check` **255**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
-> M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板
-> 通过，404 膜拜/109 商店/
+> M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
+> M40 加载阶段符文争夺信息帧通过，404 膜拜/109 商店/
 > 115 分解炉/103 合成炉/家园任务大厅与魔藤主面板已实机打开（操作子集见下方记录）；
 > 110 联系GM 与部分子面板操作仍待补。
 
@@ -815,6 +815,12 @@
   原面板正常渲染返回按钮与列表，无 SIGSEGV；截图 `artifacts/m39_guild_log_20261221.png`。
   搜索/邀请/同意/拒绝/取消申请入口需无公会账号或待审申请行，原 UI 未逐项点击，
   由 `vertical_slice` 407 ×2 / `persistence_check` 254 覆盖；验收用 `/tmp/pkq_b7.db`
+  副本，事后已恢复 12381 原服务与数据库。
+- **M40 StoneWar 基础信息帧（加载阶段通过，列表滚动崩溃）**：原 UI 冷启动加载阶段
+  自动发 `0x2A95 in=0B -> 0x2A96 out=19B`（`[world] stone info role=1 open=0 chips=0`），
+  `frida_loading_trace2.py` 见 `recv sc=0x2a96` 并正常进入主城；从 `试炼窟`
+  滚动列表至「符文争夺」时客户端在 `PM_NodeEntranceIndexUnit::checkWarning`
+  发生列表单元格 SIGSEGV（未点击该行，未取得主面板截图）；验收用 `/tmp/pkq_b7.db`
   副本，事后已恢复 12381 原服务与数据库。
 - **110 联系GM（未打通原 UI 入口）**：打开个人信息 → 设置仅见音响/公告
   开关，未找到 `PM_LayerMainRoleInfo::onConnectGM` 对应菜单项；点「修改」

@@ -10,7 +10,19 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M39 公会申请/搜索/日志/邀请已完成协议级 + 持久化断言 + arm64 原 UI 日志面板验收（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M40 StoneWar（符文争夺战）基础信息帧已完成协议级 + 持久化断言 + arm64 原 UI 加载阶段验收（无 schema 变更，仍 v51）**：
+- 未实现桩中调用者最多（10 callers）的 `cs_stone_info 0x2A95→0x2A96`（空体 → 19 字节默认帧）改为真实 handler；
+  帧布局：`u8 isopen, u32 protectEndTime, u16 restAttackTimes, u16 maxAttackTimes, u32 nextRestTime, u16 restProtectTimes, u16 chipCount + StoneChips rows, u16 tenFightUnlockLv`，当前全部为 0。
+- 无 schema/迁移/`frame.hpp`/`protocol.yaml`/`--self-test` 改动，无写库。
+- 断言：`vertical_slice` **408 ×2**（+1 条 M40，同库重启服务后 vs1/vs2 全绿）、
+  `persistence_check` **255**（phase 70 一条：SIGKILL 前后默认帧与角色快照一致）、
+  `stub_report --no-log` **253 implemented / 1003 stubs**；build / `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI 加载阶段：冷启动时客户端自动发送 `0x2A95 in=0B -> 0x2A96 out=19B`
+  （`[world] stone info role=1 open=0 chips=0`），`frida_loading_trace2.py` 观察到 `recv sc=0x2a96` 后正常进主城；
+  从 `试炼` 页滚动到「符文争夺」时客户端在 `PM_NodeEntranceIndexUnit::checkWarning` 发生列表单元格 SIGSEGV
+  （在点击该行之前，未取得主面板截图）；验收后恢复原 12381 服务。规格 `M40_STONEWAR_INFO.md`。
+
+**上一轮（2026-12-21）**：**M39 公会申请/搜索/日志/邀请已完成协议级 + 持久化断言 + arm64 原 UI 日志面板验收（无 schema 变更，仍 v51）**：
 - 六个 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
   `cs_family_cancel_join 0x33FF→0x3400`（u32 familyID → status/flag/familyID）、
   `cs_family_agree_join 0x3401→0x3402`（u32 roleID → status，成功再回 unused u8 + PM_FamilyInfo 行）、
@@ -28,7 +40,7 @@
   截图 `artifacts/m39_guild_log_20261221.png`。搜索/邀请/同意/拒绝/取消申请入口需无公会账号或待审行，
   由协议+持久化断言覆盖；验收后恢复原 12381 服务。规格 `M39_GUILD_APPLY_SEARCH_LOG.md`。
 
-**上一轮（2026-12-21）**：**M38 公会管理写命令已完成协议级 + 持久化断言 + arm64 原 UI 公告/口号写帧验收（无 schema 变更，仍 v51）**：
+**早前（2026-12-21）**：**M38 公会管理写命令已完成协议级 + 持久化断言 + arm64 原 UI 公告/口号写帧验收（无 schema 变更，仍 v51）**：
 - 五个 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
   `cs_family_kick 0x3407→0x3408`（u32 roleID → u8 status；成功再回 u8 + PM_FamilyInfo 行）、
   `cs_family_change_notice 0x340D→0x340E`（string → u8 status；成功再回 u8 + string，会长且 ≤200B）、
@@ -1187,7 +1199,17 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M39 公会申请/搜索/日志/邀请已完成协议级 + 持久化断言 + arm64 原 UI 日志面板验收（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M40 StoneWar（符文争夺战）基础信息帧已完成协议级 + 持久化断言 + arm64 原 UI 加载阶段验收（无 schema 变更，仍 v51）**：
+`cs_stone_info 0x2A95→0x2A96` 改为真实只读默认帧 handler（10 callers，19 字节全 0：
+`u8/u32/u16/u16/u32/u16 + u16 count + u16`）；无 schema/`frame.hpp`/`protocol.yaml`/`--self-test` 改动。
+`vertical_slice` **408 ×2**、`persistence_check` **255**（phase 70 一条跨 SIGKILL）、
+stub_report **253/1003**。arm64 原 UI 冷启动加载阶段实收 `0x2A95 in=0B -> 0x2A96 out=19B`
+并正常进入主城；试炼页列表滚动到符文争夺时客户端 `PM_NodeEntranceIndexUnit::checkWarning`
+发生独立 SIGSEGV（未点击行）。规格 `M40_STONEWAR_INFO.md`。下一步：按 stub_report
+选下一片剩余高调用者（如 `cs_item_up_equip` / `cs_item_down_equip`）；StoneWar 其余写帧
+与 B8 剩余 1003 条桩只登记、不批量实施。
+
+**早前（2026-12-21）**：**M39 公会申请/搜索/日志/邀请已完成协议级 + 持久化断言 + arm64 原 UI 日志面板验收（无 schema 变更，仍 v51）**：
 六个 STUB 相邻 +1：`0x33FF→0x3400`（取消申请）、`0x3401→0x3402`（同意入会）、
 `0x3403→0x3404`（拒绝入会）、`0x3412→0x3413`（空日志）、
 `0x341B→0x341C`（原始名字搜索 + summary 行）、`0x3451→0x3452`（邀请）；
@@ -2419,7 +2441,20 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-21 M39 公会申请/搜索/日志/邀请，服务端 + 测试 + 文档）**：
+**本轮（2026-12-21 M40 StoneWar 基础信息帧，服务端 + 测试 + 文档）**：
+改动：`include/pkq/world.hpp` 新增 `kCmdStoneInfo`/`kScStoneInfo` 与 `OnStoneInfo` 声明；
+`src/world.cpp` 新增 19 字节零状态 `OnStoneInfo` handler（只读、不写库、无 schema/迁移/
+`frame.hpp`/`protocol.yaml` 改动）。`tools/vertical_slice.py` 新增 1 条 M40（总 **408 ×2**，
+同库重启双账号全绿）；`tools/persistence_check.py` 新增 phase 70 一条（总 **255**，SIGKILL 前后
+帧与角色快照一致，`SCHEMA_VERSION=51` 不变）；`stub_report --no-log` **253 implemented /
+1003 stubs**。arm64 原 UI 冷启动加载阶段实收 `0x2A95→0x2A96 out=19B` 并进入主城；试炼页滚动到
+符文争夺时客户端 `PM_NodeEntranceIndexUnit::checkWarning` 列表单元格 SIGSEGV（非本轮协议解析失败），
+未取得主面板截图；已恢复设备 12381 原服务与 `/tmp/pkq_b7.db`；设备库/`build/libgame_fix28.so`
+未提交。文档 `M40_STONEWAR_INFO.md` / `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` /
+`PLAN_B.md` / `NEXT_STEP.md`。下一步：按 `stub_report` 选下一片剩余高调用者；StoneWar 其余写帧与
+B8 剩余 1003 条协议桩只登记、不批量实施。
+
+**早前（2026-12-21 M39 公会申请/搜索/日志/邀请，服务端 + 测试 + 文档）**：
 改动：`include/pkq/world.hpp` 新增六对命令常量与六个 `OnFamily*` 声明；`src/world.cpp` 新增六个
 handler（取消/拒绝/同意申请、空日志、原始名字搜索、邀请），`agree_join` 复用 `JoinGuild` 持久化
 `guild_member`；无 schema/迁移/`frame.hpp`/`protocol.yaml` 改动。`tools/vertical_slice.py` 新增 4 条

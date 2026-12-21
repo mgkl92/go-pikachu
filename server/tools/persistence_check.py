@@ -253,6 +253,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_FAMILY_INVITE_REQUEST, SC_FAMILY_INVITE_REQUEST,
                             FAMILY_TITLE_VICE, FAMILY_TITLE_MEMBER_REQUEST,
                             FAMILY_CHANGE_POWER_OK, FAMILY_IMPEACH_OK,
+                            stone_info, CMD_STONE_INFO, SC_STONE_INFO,
                             family_worship, family_worship_fight,
                             family_worship_info, family_worship_limit,
                             role_suggest_open, role_suggest,
@@ -7701,6 +7702,44 @@ def main() -> int:
             f"search={kept39_search_status}/{kept39_rows}/{kept39_search_ok} "
             f"app={kept39_no_union}/{kept39_app_family['familyID']}/"
             f"{kept39_app_family['curNum']} db={db39_members}")
+
+        print("phase 70: StoneWar 基础信息帧 (M40) answer before and after SIGKILL")
+        # M40 adds cs_stone_info (0x2A95 -> 0x2A96), a read-only default frame
+        # shared by PM_StoneWarData and PM_StoneWarInterface. The frame must be
+        # byte-identical and fully consumed after a SIGKILL without changing
+        # the role row.
+        stone_account = account + "s40"
+        stone_client = login(args.port, stone_account)
+        stone_client.pushes.clear()
+        stone_snap_before = role_snapshot(stone_client)
+        stone_before, stone_before_ok = stone_info(stone_client)
+        stone_client.close()
+
+        server.kill()
+        server.start()
+        stone_client = login(args.port, stone_account)
+        stone_client.pushes.clear()
+        stone_snap_after = role_snapshot(stone_client)
+        stone_after, stone_after_ok = stone_info(stone_client)
+        stone_client.close()
+        stone_expected = {
+            "isopen": 0,
+            "protect_end": 0,
+            "rest_attack": 0,
+            "max_attack": 0,
+            "next_rest": 0,
+            "rest_protect": 0,
+            "chips": [],
+            "ten_unlock": 0,
+        }
+        failures += not step(
+            "M40 cs_stone_info returns the same full default frame after SIGKILL",
+            stone_before == stone_expected and stone_after == stone_expected
+            and stone_before_ok and stone_after_ok
+            and stone_snap_before == stone_snap_after,
+            f"before={stone_before}/{stone_before_ok} "
+            f"after={stone_after}/{stone_after_ok} "
+            f"snap_same={stone_snap_before == stone_snap_after}")
 
         # v50 -> v51: a copy with the new home tables/column removed and
         # user_version rewound to 50 must migrate back to 51 without touching

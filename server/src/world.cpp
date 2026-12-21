@@ -2004,6 +2004,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleSetGuideState: OnRoleSetGuideState(session, in, out); break;
     case kCmdPvpGetList: OnPvpGetList(session, in, out); break;
     case kCmdPvpFight: OnPvpFight(session, in, out); break;
+    case kCmdStoneInfo: OnStoneInfo(session, in, out); break;
     case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
     case kCmdDojangFight: OnDojangFight(session, in, out); break;
     case kCmdDojangHarvest: OnDojangHarvest(session, in, out); break;
@@ -6924,6 +6925,23 @@ void World::OnIdolkingInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
   // sc_idolking_info: u32 activity status, u16 row count, rows x u32.
   out->WriteU32(0);
   out->WriteU16(0);
+}
+
+void World::OnStoneInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // PM_StoneWarData::sc_stone_info and PM_StoneWarInterface::sc_stone_info
+  // share 0x2A96. StoneWar is not modelled yet, so answer the zero/default
+  // state: closed, no protect/attack timers, empty chip list, unlock level 0.
+  out->WriteU8(0);
+  out->WriteU32(0);
+  out->WriteU16(0);
+  out->WriteU16(0);
+  out->WriteU32(0);
+  out->WriteU16(0);
+  out->WriteU16(0);
+  out->WriteU16(0);
+  std::printf("[world] stone info role=%lld open=0 chips=0\n",
+              session != nullptr ? static_cast<long long>(session->role_id) : 0LL);
 }
 
 void World::OnGerParkTime(SessionState* session, SerBuffer* in, SerBuffer* out) {

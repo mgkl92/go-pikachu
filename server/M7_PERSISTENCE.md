@@ -435,3 +435,12 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   并在 SIGKILL 重启重新登录后验证搜索仍返回 `curNum=3` 的同一公会、目标账号
   `0x3405` 公会行、SQLite `guild_member(role_id,title)` 三行一致；总计 **254**
   条断言末行 `ALL CHECKS PASSED`，`user_version=51`。规格 `M39_GUILD_APPLY_SEARCH_LOG.md`。
+
+- **无 schema 变更（M40 StoneWar 基础信息帧，2026-12-21，仍 v51）**：
+  `cs_stone_info 0x2A95→0x2A96` 改为只读默认帧 handler：`u8 isopen=0`、
+  `u32 protectEndTime=0`、`u16 restAttackTimes=0`、`u16 maxAttackTimes=0`、
+  `u32 nextRestTime=0`、`u16 restProtectTimes=0`、`u16 count=0`、
+  `u16 tenFightUnlockLv=0`（共 19 字节），不写库、无新增表/列/迁移。
+  `persistence_check.py` 新增 phase 70 一条：同一账号在 SIGKILL 前后
+  `cs_stone_info` 均返回完整 19 字节默认帧且角色快照不变；总计 **255**
+  条断言末行 `ALL CHECKS PASSED`，`user_version=51`。规格 `M40_STONEWAR_INFO.md`。

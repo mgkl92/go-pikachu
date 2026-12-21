@@ -1925,6 +1925,17 @@ inline constexpr uint8_t kPvpFightFailed = 4;
 inline constexpr uint32_t kArenaBadgePerLevel = 100;
 inline constexpr uint32_t kArenaMedalPerLevel = 20;
 
+// 符石争夺 (function type 205, 0xCD). cs_stone_info (0x2A95, empty) is shared
+// by PM_StoneWarData and PM_StoneWarInterface; 0x2A96 is read by
+// PM_StoneWarData::sc_stone_info as:
+//   u8 isopen, u32 protectEndTime, u16 restAttackTimes, u16 maxAttackTimes,
+//   u32 nextRestTime, u16 restProtectTimes,
+//   u16 count + count x StoneChips {u32 targetID, u16 first..fourth},
+//   u16 tenFightUnlockLv.
+// No StoneWar state is persisted yet, so the honest initial frame is all zero.
+inline constexpr uint16_t kCmdStoneInfo = 0x2A95;
+inline constexpr uint16_t kScStoneInfo = 0x2A96;
+
 // 道馆 (function type 813, xml/dojangchapter). cs_battle_dojang_info (0x27F5,
 // empty body; PM_DojangManager::cs_battle_dojang_info @0x1261438) is answered by
 // 0x27F6 (sc_battle_dojang_info @0x1262bc8) with exactly four fields:
@@ -2687,6 +2698,7 @@ class World {
   void OnActivityInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnActivitySignEmperorInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnIdolkingInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnStoneInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerParkTime(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnQuestionnaireInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTvcardInfo(SessionState* session, SerBuffer* in, SerBuffer* out);

@@ -789,6 +789,14 @@ CMD_FAMILY_SEARCH_BY_NAME = 0x341B
 SC_FAMILY_SEARCH_BY_NAME = 0x341C
 CMD_FAMILY_INVITE_REQUEST = 0x3451
 SC_FAMILY_INVITE_REQUEST = 0x3452
+# M40 符石争夺 (PM_StoneWarData / PM_StoneWarInterface):
+#   0x2a95 cs_stone_info (empty) -> 0x2a96
+#   {u8 isopen, u32 protectEndTime, u16 restAttackTimes, u16 maxAttackTimes,
+#    u32 nextRestTime, u16 restProtectTimes,
+#    u16 count + count x (u32 targetID, u16 first, u16 second, u16 third,
+#                         u16 fourth), u16 tenFightUnlockLv}
+CMD_STONE_INFO = 0x2A95
+SC_STONE_INFO = 0x2A96
 CMD_FAMILY_WORSHIP = 0x343A
 SC_FAMILY_WORSHIP = 0x343B
 CMD_FAMILY_WORSHIP_FIGHT = 0x343C
@@ -3320,6 +3328,27 @@ def family_invite_request(client: "Client", role_id: int) -> tuple[int, bool]:
     assert reply.cmd == SC_FAMILY_INVITE_REQUEST, hex(reply.cmd)
     r = Reader(reply.payload)
     return r.u8(), r.pos == len(r.data)
+
+
+def stone_info(client: "Client") -> tuple[dict, bool]:
+    """cs_stone_info (0x2A95, empty) -> 0x2A96 StoneWar info frame."""
+    reply = client.call(CMD_STONE_INFO)
+    assert reply.cmd == SC_STONE_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    info = {
+        "isopen": r.u8(),
+        "protect_end": r.u32(),
+        "rest_attack": r.u16(),
+        "max_attack": r.u16(),
+        "next_rest": r.u32(),
+        "rest_protect": r.u16(),
+    }
+    chips = []
+    for _ in range(r.u16()):
+        chips.append((r.u32(), r.u16(), r.u16(), r.u16(), r.u16()))
+    info["chips"] = chips
+    info["ten_unlock"] = r.u16()
+    return info, r.pos == len(r.data)
 
 
 def family_request_list(client: "Client") -> tuple[int, int, bool]:
@@ -8413,6 +8442,27 @@ def run(port: int, account: str) -> bool:
         f"{applicant_leave_row['familyID']} cur={owner_rest_family['curNum']} "
         f"members={[m['roleID'] for m in owner_rest_family['members']]}")
     applicant.close()
+
+    # M40: StoneWar info is a read-only default frame shared by both
+    # PM_StoneWarData and PM_StoneWarInterface; every byte must be consumed.
+    stone_owner, stone_owner_ok = stone_info(client)
+    stone_guest, stone_guest_ok = stone_info(guest)
+    stone_expected = {
+        "isopen": 0,
+        "protect_end": 0,
+        "rest_attack": 0,
+        "max_attack": 0,
+        "next_rest": 0,
+        "rest_protect": 0,
+        "chips": [],
+        "ten_unlock": 0,
+    }
+    failures += not step(
+        "M40 cs_stone_info answers the default StoneWar info frame and consumes it",
+        stone_owner == stone_expected and stone_guest == stone_expected
+        and stone_owner_ok and stone_guest_ok,
+        f"owner={stone_owner}/{stone_owner_ok} "
+        f"guest={stone_guest}/{stone_guest_ok}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the
