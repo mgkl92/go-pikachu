@@ -2329,6 +2329,22 @@ inline constexpr uint16_t kScGerDel = 0x28BE;
 // spirit won from a box stays invisible in the bag until the next relog.
 inline constexpr uint16_t kScGerNewList = 0x28EA;
 inline constexpr uint16_t kCmdItemEquip = 0x296C;      // reply 0x296D = sc_item_equip
+inline constexpr uint16_t kScItemEquip = 0x296D;
+// M41 装备升/降装 (ItemManager, adjacent request+1):
+//   0x2971 cs_item_down_equip {u64 gerID, u8 pos}
+//          -> 0x2972 {u8 status, status==1: u64 gerID, u8 pos}
+//   0x2973 cs_item_up_equip {u64 gerID, u8 pos, u64 itemUID, u64 oldGerID}
+//          -> 0x2974 {u8 status, status==1: u64 gerID, u8 pos, u64 itemUID}
+inline constexpr uint16_t kCmdItemDownEquip = 0x2971;
+inline constexpr uint16_t kScItemDownEquip = 0x2972;
+inline constexpr uint16_t kCmdItemUpEquip = 0x2973;
+inline constexpr uint16_t kScItemUpEquip = 0x2974;
+inline constexpr uint8_t kItemEquipOk = 1;
+inline constexpr uint8_t kItemEquipNoItem = 2;
+inline constexpr uint8_t kItemEquipNoGer = 3;
+inline constexpr uint8_t kItemEquipBadPos = 4;
+inline constexpr uint8_t kItemEquipFail = 5;
+inline constexpr uint8_t kMaxSpiritEquipPos = 65;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3070,6 +3086,8 @@ class World {
   void OnMailGrant(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecompose(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecomposeByMoney(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3182,6 +3200,10 @@ class World {
   // Used instead of per-uid 0x2975/0x2976 when a Type-105 stack changed, because
   // those frames cannot split one uid into N rows without duplicating records.
   void PushBagRefresh(SessionState* session, bool pre_push);
+  // Reattaches the persisted item_equip rows after a full bag refresh wiped
+  // every ItemData on the client (0x296D is the only frame carrying ItemData
+  // +0x48 gerID/pos).
+  void PushEquips(SessionState* session, bool pre_push);
   // Announces a credited reward to an already-open bag panel without the bag
   // wipe: 0x2975 sc_item_new for the ids in `new_items` (stacks the client does
   // not have yet) and 0x2976 sc_item_update for the rest (see kScItemNew).
@@ -3235,6 +3257,9 @@ class World {
   // 16-field item record matching ItemData::ReadFromEquipSteam(buf, b=0).
   void WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
                         SerBuffer* out);
+  // 0x296D payload: u16 count + count x WriteEquipRecord, filtered to items
+  // still owned and spirits still present.
+  void WriteEquipList(const Role& role, SerBuffer* out);
   // Gives the bound role the MVP starter stack; roles persisted before the
   // formation gem existed are backfilled so the 布阵 screen scores something.
   void EnsureStarterInventory(Role* role);

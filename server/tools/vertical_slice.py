@@ -797,6 +797,13 @@ SC_FAMILY_INVITE_REQUEST = 0x3452
 #                         u16 fourth), u16 tenFightUnlockLv}
 CMD_STONE_INFO = 0x2A95
 SC_STONE_INFO = 0x2A96
+# M41 装备升/降装 (ItemManager, adjacent request+1):
+#   0x2971 cs_item_down_equip {u64 gerID, u8 pos} -> 0x2972
+#   0x2973 cs_item_up_equip {u64 gerID, u8 pos, u64 itemUID, u64 oldGerID} -> 0x2974
+CMD_ITEM_DOWN_EQUIP = 0x2971
+SC_ITEM_DOWN_EQUIP = 0x2972
+CMD_ITEM_UP_EQUIP = 0x2973
+SC_ITEM_UP_EQUIP = 0x2974
 CMD_FAMILY_WORSHIP = 0x343A
 SC_FAMILY_WORSHIP = 0x343B
 CMD_FAMILY_WORSHIP_FIGHT = 0x343C
@@ -3328,6 +3335,54 @@ def family_invite_request(client: "Client", role_id: int) -> tuple[int, bool]:
     assert reply.cmd == SC_FAMILY_INVITE_REQUEST, hex(reply.cmd)
     r = Reader(reply.payload)
     return r.u8(), r.pos == len(r.data)
+
+
+def item_equips(client: "Client") -> list[dict]:
+    """cs_item_equip (0x296C, empty) -> 0x296D {u16 n, n x equip record}."""
+    reply = client.call(0x296C)
+    assert reply.cmd == 0x296D, hex(reply.cmd)
+    r = Reader(reply.payload)
+    rows = []
+    for _ in range(r.u16()):
+        row = {"uid": r.u64(), "item_id": r.u16()}
+        r.u16()  # level
+        r.u8()   # rank
+        row["ger_id"] = r.u64()
+        row["pos"] = r.u8()
+        r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16()  # attribute count (always 0 here)
+        r.u16(); r.u16(); r.u64()
+        rows.append(row)
+    assert r.pos == len(r.data), "sc_item_equip trailing bytes"
+    return rows
+
+
+def item_up_equip(client: "Client", ger_uid: int, pos: int, item_uid: int,
+                  old_ger: int = 0) -> tuple[int, int | None, int | None,
+                                            int | None, bool]:
+    """cs_item_up_equip (0x2973) -> 0x2974 {u8 status[, u64 ger, u8 pos, u64 uid]}."""
+    reply = client.call(CMD_ITEM_UP_EQUIP,
+                        struct.pack(">QBQQ", ger_uid, pos, item_uid, old_ger))
+    assert reply.cmd == SC_ITEM_UP_EQUIP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    ger = pos_out = item = None
+    if status == 1:
+        ger, pos_out, item = r.u64(), r.u8(), r.u64()
+    return status, ger, pos_out, item, r.pos == len(r.data)
+
+
+def item_down_equip(client: "Client", ger_uid: int,
+                    pos: int) -> tuple[int, int | None, int | None, bool]:
+    """cs_item_down_equip (0x2971) -> 0x2972 {u8 status[, u64 ger, u8 pos]}."""
+    reply = client.call(CMD_ITEM_DOWN_EQUIP, struct.pack(">QB", ger_uid, pos))
+    assert reply.cmd == SC_ITEM_DOWN_EQUIP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    ger_out = pos_out = None
+    if status == 1:
+        ger_out, pos_out = r.u64(), r.u8()
+    return status, ger_out, pos_out, r.pos == len(r.data)
 
 
 def stone_info(client: "Client") -> tuple[dict, bool]:
@@ -8463,6 +8518,57 @@ def run(port: int, account: str) -> bool:
         and stone_owner_ok and stone_guest_ok,
         f"owner={stone_owner}/{stone_owner_ok} "
         f"guest={stone_guest}/{stone_guest_ok}")
+
+    # M41: ItemManager equip up/down persists the formation gem slot. The
+    # fresh role starts with the gem equipped on its first spirit at pos 33.
+    ger_info = Reader(client.call(CMD_GER_INFO).payload)
+    ger_info.u16()
+    ger_info.u16()
+    ger_info.u16()  # count
+    owner_ger_id = read_ger_record(ger_info)["ger_id"]
+    initial_equips = item_equips(client)
+    down_bad_status, down_bad_ger, down_bad_pos, down_bad_ok = item_down_equip(
+        client, owner_ger_id, FORMATION_GEM_POS + 1)
+    down_status, down_ger, down_pos, down_ok = item_down_equip(
+        client, owner_ger_id, FORMATION_GEM_POS)
+    after_down_equips = item_equips(client)
+    up_missing_status, _, _, _, up_missing_ok = item_up_equip(
+        client, owner_ger_id, FORMATION_GEM_POS, 999999)
+    up_bad_ger_status, _, _, _, up_bad_ger_ok = item_up_equip(
+        client, 999999, FORMATION_GEM_POS, FORMATION_GEM)
+    up_bad_pos_status, _, _, _, up_bad_pos_ok = item_up_equip(
+        client, owner_ger_id, 0, FORMATION_GEM)
+    up_status, up_ger, up_pos, up_item, up_ok = item_up_equip(
+        client, owner_ger_id, FORMATION_GEM_POS, FORMATION_GEM, owner_ger_id)
+    restored_equips = item_equips(client)
+    failures += not step(
+        "M41 cs_item_down_equip/up_equip validate and persist the gem slot",
+        len(initial_equips) == 1
+        and initial_equips[0]["item_id"] == FORMATION_GEM
+        and initial_equips[0]["ger_id"] == owner_ger_id
+        and initial_equips[0]["pos"] == FORMATION_GEM_POS
+        and down_bad_status == 2 and down_bad_ger is None and down_bad_pos is None
+        and down_bad_ok
+        and down_status == 1 and down_ger == owner_ger_id
+        and down_pos == FORMATION_GEM_POS and down_ok
+        and after_down_equips == []
+        and up_missing_status == 2 and up_missing_ok
+        and up_bad_ger_status == 3 and up_bad_ger_ok
+        and up_bad_pos_status == 4 and up_bad_pos_ok
+        and up_status == 1 and up_ger == owner_ger_id
+        and up_pos == FORMATION_GEM_POS and up_item == FORMATION_GEM and up_ok
+        and len(restored_equips) == 1
+        and restored_equips[0]["item_id"] == FORMATION_GEM
+        and restored_equips[0]["ger_id"] == owner_ger_id
+        and restored_equips[0]["pos"] == FORMATION_GEM_POS,
+        f"initial={initial_equips} down_bad={down_bad_status}/{down_bad_ok} "
+        f"down={down_status}/{down_ger}/{down_pos}/{down_ok} "
+        f"after_down={after_down_equips} "
+        f"up_missing={up_missing_status}/{up_missing_ok} "
+        f"up_bad_ger={up_bad_ger_status}/{up_bad_ger_ok} "
+        f"up_bad_pos={up_bad_pos_status}/{up_bad_pos_ok} "
+        f"up={up_status}/{up_ger}/{up_pos}/{up_item}/{up_ok} "
+        f"restored={restored_equips}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

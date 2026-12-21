@@ -254,6 +254,10 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             FAMILY_TITLE_VICE, FAMILY_TITLE_MEMBER_REQUEST,
                             FAMILY_CHANGE_POWER_OK, FAMILY_IMPEACH_OK,
                             stone_info, CMD_STONE_INFO, SC_STONE_INFO,
+                            item_equips, item_up_equip, item_down_equip,
+                            CMD_ITEM_UP_EQUIP, SC_ITEM_UP_EQUIP,
+                            CMD_ITEM_DOWN_EQUIP, SC_ITEM_DOWN_EQUIP,
+                            FORMATION_GEM, FORMATION_GEM_POS,
                             family_worship, family_worship_fight,
                             family_worship_info, family_worship_limit,
                             role_suggest_open, role_suggest,
@@ -344,7 +348,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 51
+SCHEMA_VERSION = 52
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -3514,6 +3518,7 @@ def main() -> int:
         dst.execute("DROP TABLE feedback")
         dst.execute("DROP TABLE home_task")
         dst.execute("DROP TABLE home_cirrus")
+        dst.execute("DROP TABLE item_equip")
         dst.execute("ALTER TABLE homeland DROP COLUMN homeland_point")
         dst.execute("PRAGMA user_version = 36")
         dst.commit()
@@ -4998,6 +5003,7 @@ def main() -> int:
         dst.execute("DROP TABLE feedback")
         dst.execute("DROP TABLE home_task")
         dst.execute("DROP TABLE home_cirrus")
+        dst.execute("DROP TABLE item_equip")
         dst.execute("ALTER TABLE homeland DROP COLUMN homeland_point")
         dst.execute("PRAGMA user_version = 37")
         dst.commit()
@@ -5566,7 +5572,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 51,
+            and version_legacy == SCHEMA_VERSION == 52,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5715,7 +5721,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 51,
+            and lottery_version == SCHEMA_VERSION == 52,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5827,7 +5833,7 @@ def main() -> int:
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 51,
+            and ticket_kept_version == SCHEMA_VERSION == 52,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
@@ -5939,7 +5945,7 @@ def main() -> int:
             and legacy_sum5_again["sign"] == 5
             and legacy_row3 == (month_key, 5, today)
             and legacy_sums3 == [5]
-            and legacy_version3 == SCHEMA_VERSION == 51,
+            and legacy_version3 == SCHEMA_VERSION == 52,
             f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
             f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
             f"sums={legacy_sums3} version={legacy_version3} "
@@ -5971,7 +5977,7 @@ def main() -> int:
             and legacy_sums_kept == [5]
             and legacy_snap_kept["badge"] == legacy_snap3["badge"]
             and legacy_snap_kept["coin"] == legacy_snap3["coin"]
-            and legacy_version_kept == SCHEMA_VERSION == 51,
+            and legacy_version_kept == SCHEMA_VERSION == 52,
             f"info=({legacy_info_kept.get('signed')},"
             f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
             f"sums={legacy_sums_kept} version={legacy_version_kept} "
@@ -6113,7 +6119,7 @@ def main() -> int:
             and kept_wallets == (150, 7, 8, 9, 10)
             and kept_limits == [(1, 1), (2, 1)]
             and kept_refresh == (union_refresh_rows[0][1],)
-            and kept_version == SCHEMA_VERSION == 51,
+            and kept_version == SCHEMA_VERSION == 52,
             f"family={family_kept_status}/"
             f"{[r['use_times'] for r in family_kept_rows]} "
             f"buy={family_buy1_kept} snap="
@@ -6143,6 +6149,7 @@ def main() -> int:
         dst.execute("DROP TABLE feedback")
         dst.execute("DROP TABLE home_task")
         dst.execute("DROP TABLE home_cirrus")
+        dst.execute("DROP TABLE item_equip")
         dst.execute("ALTER TABLE homeland DROP COLUMN homeland_point")
         dst.execute("ALTER TABLE karos DROP COLUMN plane_level")
         dst.execute("ALTER TABLE karos DROP COLUMN special_display_type")
@@ -6203,11 +6210,11 @@ def main() -> int:
         os.remove(v38_path)
         server.db = args.db
         failures += not step(
-            "a v38 database migrates to v51, creates "
+            "a v38 database migrates to v52, creates "
             "role_flag/karos_plane/plane_equip/plane_skill_cd/maintask_claim/"
             "dsign_lottery/legacy_sign/legacy_sign_sum/shop_refresh/shop_limit_use/"
-            "feedback and adds karos plane_level/special_display_type + role ticket, "
-            "the five shop wallets and the seven worship columns",
+            "feedback/item_equip and adds karos plane_level/special_display_type + "
+            "role ticket, the five shop wallets and the seven worship columns",
             version38 == SCHEMA_VERSION and "role_flag" in tables38
             and "karos_plane" in tables38
             and "plane_equip" in tables38
@@ -6240,6 +6247,7 @@ def main() -> int:
             and "shop_refresh" in tables38 and shop_refresh_rows38 == 0
             and "shop_limit_use" in tables38 and shop_limit_rows38 == 0
             and "feedback" in tables38 and feedback_rows38 == 0
+            and "item_equip" in tables38
             and karos_plane_rows38 == 0
             and plane_equip_rows38 == 0
             and plane_skill_cd_rows38 == 0
@@ -6427,7 +6435,7 @@ def main() -> int:
             and dec_db_items3.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items3
             and 10101 not in dec_db_items3 and 5047 not in dec_db_items3
-            and dec_version3 == SCHEMA_VERSION == 51,
+            and dec_version3 == SCHEMA_VERSION == 52,
             f"money={dec_money_status} rows={dec_money_rows} "
             f"snap3={dec_snap3['gold']}/{dec_snap3['badge']}/"
             f"{dec_snap3['resolve_coin']} "
@@ -6472,7 +6480,7 @@ def main() -> int:
             and dec_db_items_final.get(11001) == 1
             and dec_db_items_final.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items_final
-            and dec_version_final == SCHEMA_VERSION == 51,
+            and dec_version_final == SCHEMA_VERSION == 52,
             f"kept={dec_snap_kept['gold']}/{dec_snap_kept['badge']}/"
             f"{dec_snap_kept['resolve_coin']} bag_same={dec_bag_kept == dec_bag3} "
             f"costs={kept_cost_again}/{kept_cost_money} "
@@ -6803,7 +6811,7 @@ def main() -> int:
             and role_claim == (0, 0, 0, after_claim402["gold"])
             and guild_claim == (1, 5 - reward)
             and task_claim == (4,)
-            and version49 == SCHEMA_VERSION == 51,
+            and version49 == SCHEMA_VERSION == 52,
             f"fight={fight.get('status')}/{reward} rows={rows_after_fight} "
             f"second={second_fight}/{second_kept_fight} role_fight={role_fight} "
             f"claim={claim402} diamond={before_claim402['gold']}->"
@@ -6951,8 +6959,8 @@ def main() -> int:
             and gm_rows == [(gm_title1, gm_content1),
                             (gm_title2, gm_content2)]
             and gm_rows_kept == gm_rows
-            and gm_version == SCHEMA_VERSION == 51
-            and gm_version_kept == SCHEMA_VERSION == 51,
+            and gm_version == SCHEMA_VERSION == 52
+            and gm_version_kept == SCHEMA_VERSION == 52,
             f"second={gm_second} third={gm_third} rows={gm_rows} "
             f"kept={gm_rows_kept} version={gm_version}/{gm_version_kept}")
 
@@ -7741,9 +7749,81 @@ def main() -> int:
             f"after={stone_after}/{stone_after_ok} "
             f"snap_same={stone_snap_before == stone_snap_after}")
 
-        # v50 -> v51: a copy with the new home tables/column removed and
-        # user_version rewound to 50 must migrate back to 51 without touching
-        # the existing homeland rows; the new column defaults to 0.
+        print("phase 71: ItemManager 装备升/降装 (M41) survives SIGKILL")
+        equip41_account = account + "e41"
+        equip41 = login(args.port, equip41_account)
+        equip41_ger, _, _, _ = ger_row(equip41)
+        equip41_initial = item_equips(equip41)
+        down41_status, down41_ger, down41_pos, down41_ok = item_down_equip(
+            equip41, equip41_ger, FORMATION_GEM_POS)
+        equip41_after_down = item_equips(equip41)
+        equip41.close()
+        failures += not step(
+            "M41 down_equip clears the formation gem slot before SIGKILL",
+            len(equip41_initial) == 1
+            and equip41_initial[0]["item_id"] == FORMATION_GEM
+            and equip41_initial[0]["ger_id"] == equip41_ger
+            and equip41_initial[0]["pos"] == FORMATION_GEM_POS
+            and down41_status == 1 and down41_ger == equip41_ger
+            and down41_pos == FORMATION_GEM_POS and down41_ok
+            and equip41_after_down == [],
+            f"initial={equip41_initial} down={down41_status}/{down41_ger}/"
+            f"{down41_pos}/{down41_ok} after={equip41_after_down}")
+
+        server.kill()
+        server.start()
+        equip41 = login(args.port, equip41_account)
+        equip41_kept_down = item_equips(equip41)
+        equip41_bag = dict(bag_items(equip41))
+        up41_status, up41_ger, up41_pos, up41_item, up41_ok = item_up_equip(
+            equip41, equip41_ger, FORMATION_GEM_POS, FORMATION_GEM, equip41_ger)
+        equip41_after_up = item_equips(equip41)
+        equip41.close()
+        con = sqlite3.connect(args.db)
+        equip41_role_id, equip41_db_after_up = con.execute(
+            "SELECT r.id, (SELECT COUNT(*) FROM item_equip e WHERE e.role_id = r.id) "
+            "FROM role r WHERE r.name = ?", (equip41_account,)).fetchone()
+        con.close()
+        failures += not step(
+            "M41 unequipped gem stays down across SIGKILL and up_equip persists it",
+            equip41_kept_down == []
+            and equip41_bag.get(FORMATION_GEM, 0) > 0
+            and up41_status == 1 and up41_ger == equip41_ger
+            and up41_pos == FORMATION_GEM_POS and up41_item == FORMATION_GEM
+            and up41_ok
+            and len(equip41_after_up) == 1
+            and equip41_after_up[0]["item_id"] == FORMATION_GEM
+            and equip41_after_up[0]["ger_id"] == equip41_ger
+            and equip41_after_up[0]["pos"] == FORMATION_GEM_POS
+            and equip41_db_after_up == 1,
+            f"kept_down={equip41_kept_down} bag={equip41_bag.get(FORMATION_GEM)} "
+            f"up={up41_status}/{up41_ger}/{up41_pos}/{up41_item}/{up41_ok} "
+            f"after_up={equip41_after_up} db_rows={equip41_db_after_up} "
+            f"role={equip41_role_id}")
+
+        server.kill()
+        server.start()
+        equip41 = login(args.port, equip41_account)
+        equip41_final = item_equips(equip41)
+        equip41.close()
+        con = sqlite3.connect(args.db)
+        equip41_db_final = con.execute(
+            "SELECT role_id,item_id,ger_id,pos FROM item_equip WHERE role_id = ?",
+            (equip41_role_id,)).fetchall()
+        con.close()
+        failures += not step(
+            "M41 equipped gem and item_equip row survive a second SIGKILL",
+            len(equip41_final) == 1
+            and equip41_final[0]["item_id"] == FORMATION_GEM
+            and equip41_final[0]["ger_id"] == equip41_ger
+            and equip41_final[0]["pos"] == FORMATION_GEM_POS
+            and equip41_db_final ==
+            [(equip41_role_id, FORMATION_GEM, equip41_ger, FORMATION_GEM_POS)],
+            f"final={equip41_final} db={equip41_db_final}")
+
+        # v50 -> v52: a copy with the new home tables/column and item_equip
+        # removed and user_version rewound to 50 must migrate back to 52 without
+        # touching the existing homeland rows; the new column defaults to 0.
         server.stop()
         v50_path = args.db + ".v50"
         if os.path.exists(v50_path):
@@ -7754,6 +7834,7 @@ def main() -> int:
         src.close()
         dst.execute("DROP TABLE home_task")
         dst.execute("DROP TABLE home_cirrus")
+        dst.execute("DROP TABLE item_equip")
         dst.execute("ALTER TABLE homeland DROP COLUMN homeland_point")
         old_homeland = dst.execute(
             "SELECT role_id,stage,win_rate FROM homeland ORDER BY role_id").fetchall()
@@ -7775,17 +7856,69 @@ def main() -> int:
         os.remove(v50_path)
         server.db = args.db
         failures += not step(
-            "a v50 database migrates to v51 with the homeland_point column "
-            "and home_task/home_cirrus tables",
-            version50 == SCHEMA_VERSION == 51
-            and {"home_task", "home_cirrus"} <= tables50
+            "a v50 database migrates to v52 with the homeland_point column "
+            "and home_task/home_cirrus/item_equip tables",
+            version50 == SCHEMA_VERSION == 52
+            and {"home_task", "home_cirrus", "item_equip"} <= tables50
             and "homeland_point" in columns50
             and new_homeland == old_homeland
             and len(points50) == len(old_homeland)
             and all(point == 0 for point in points50),
-            f"version={version50} tables={sorted(tables50 & {'home_task','home_cirrus'})} "
+            f"version={version50} "
+            f"tables={sorted(tables50 & {'home_task','home_cirrus','item_equip'})} "
             f"columns={sorted(columns50)} homeland_changed="
             f"{new_homeland != old_homeland} points={set(points50)}")
+
+        # v51 -> v52: item_equip did not exist before M41. Dropping it and
+        # rewinding user_version to 51 must recreate the table and seed the
+        # formation gem onto each role's first spirit (the old implicit MVP
+        # behavior), without disturbing existing roles/items.
+        server.stop()
+        v51_path = args.db + ".v51"
+        if os.path.exists(v51_path):
+            os.remove(v51_path)
+        src = sqlite3.connect(args.db)
+        dst = sqlite3.connect(v51_path)
+        src.backup(dst)
+        src.close()
+        dst.execute("DROP TABLE item_equip")
+        legacy_gems = dst.execute(
+            "SELECT i.role_id, i.item_id, "
+            "(SELECT g.id FROM ger g WHERE g.role_id=i.role_id ORDER BY g.id LIMIT 1), "
+            "33 FROM item i WHERE i.item_id=3503 AND i.count>0 AND EXISTS "
+            "(SELECT 1 FROM ger g WHERE g.role_id=i.role_id) ORDER BY i.role_id"
+        ).fetchall()
+        roles_before = dst.execute(
+            "SELECT id,name,level,gold,diamond FROM role ORDER BY id").fetchall()
+        dst.execute("PRAGMA user_version = 51")
+        dst.commit()
+        dst.close()
+        server.db = v51_path
+        server.start()
+        server.stop()
+        con = sqlite3.connect(v51_path)
+        version51 = con.execute("PRAGMA user_version").fetchone()[0]
+        tables51 = {row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        seeded_gems = con.execute(
+            "SELECT role_id,item_id,ger_id,pos FROM item_equip "
+            "ORDER BY role_id,item_id").fetchall()
+        roles_after = con.execute(
+            "SELECT id,name,level,gold,diamond FROM role ORDER BY id").fetchall()
+        con.close()
+        os.remove(v51_path)
+        server.db = args.db
+        failures += not step(
+            "a v51 database migrates to v52 with item_equip seeded for legacy "
+            "formation gems",
+            version51 == SCHEMA_VERSION == 52
+            and "item_equip" in tables51
+            and seeded_gems == legacy_gems
+            and len(seeded_gems) >= 1
+            and roles_after == roles_before,
+            f"version={version51} has_table={'item_equip' in tables51} "
+            f"seeded={seeded_gems} expected={legacy_gems} "
+            f"roles_kept={roles_after == roles_before}")
 
     finally:
         server.stop()

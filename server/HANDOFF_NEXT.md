@@ -10,7 +10,31 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M40 StoneWar（符文争夺战）基础信息帧已完成协议级 + 持久化断言 + arm64 原 UI 加载阶段验收（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M41 ItemManager 装备升/降装已完成协议级 + 持久化断言 + arm64 原 UI 验收（schema v52，新增 `item_equip` 表）**：
+- 两条 STUB 改为真实 handler，均相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
+  `cs_item_down_equip 0x2971→0x2972 {u64 gerID,u8 pos}`、`cs_item_up_equip 0x2973→0x2974 {u64 gerID,u8 pos,u64 itemUID,u64 oldGerID}`；
+  状态码 1 ok / 2 no item / 3 no ger / 4 bad pos / 5 save fail；位置校验精灵 1..65、训练师（gerID=1000）
+  `0x6f..0x72 / 0x79..0x7e / 0x83..0x8e`；装备覆盖同槽旧件、卸下按 `(gerID,pos)` 找记录。
+- 持久化：`Role::equips`（`item_id -> EquipRecord`）+ `equips_dirty`；schema v51→v52 建
+  `item_equip(role_id,item_id,ger_id,pos)` PK `(role_id,item_id)` + `UNIQUE(role_id,ger_id,pos)`；
+  v51 迁移给拥有 3503 且有精灵的旧角色补种 `3503@33`；`ConsumeItem` 归零同步删装备行；
+  `PushBagRefresh` 在 `0x296D` 后补推全量装备；`OnGerPosList` 按 `equips` 枚举首发精灵全部装备。
+- 断言：`vertical_slice` **409 ×2**（+1 条 M41，同库重启双账号全绿；注意两账号前 6 位不能相同，
+  否则膜拜公会名截断碰撞会误失败）、`persistence_check` **259**（M41 净 +4；phase 71 五条：down/up 跨 SIGKILL、
+  第二次 SIGKILL 保持、v50→v52 迁移改造、v51→v52 新增迁移）、`stub_report --no-log` **255 implemented / 1001 stubs**；
+  build / `--self-test` / ctest 1/1 全绿。规格 `M41_ITEM_EQUIP.md`。
+- arm64 原 UI 验收：`build/libgame_fix28.so` + `/tmp/pkq_b7.db` 副本 `/tmp/pkq_m41_ui.db`；
+  装备升装 `0x2973 in=25B→out=18B`（10316 山羊角装到 ger1@pos4，原 `PM_LayerGeneralItemList`）；
+  阵型宝石面板（布阵 → 首发宝石槽 `(132,808)`）点「卸下」`(953,1844)` 实收
+  `0x2971 in=9B→out=10B`。**本轮真机发现并修复**：`0x2972` 第二字段必须回 **gerID**（客户端
+  `sc_item_down_equip @0x1da9fc8` 按 `ItemData::getItemGerID()==字段` 匹配并清槽，原先误回 itemUID
+  导致服务端/DB 已删但客户端槽位不更新）；修正后 UI 槽位清空、有效星级 1→0、`1/4→0/4`。测试副本
+  预置 Type106 阵型宝石 `14101 火魂石LV.1`（旧 3503 是 Type65 技能宝石，原 UI 阵型宝石列表只筛 Type106，
+  故测试夹具需要真实品类宝石）。截图 `artifacts/m41_formation_equip_20261221.png`、
+  `artifacts/m41_gem_down_before_20261221.png`、`artifacts/m41_gem_down_after_20261221.png`；
+  验收后恢复 12381 原服务，`/tmp/pkq_b7.db` 启动时完成 v51→v52 迁移。
+
+**上一轮（2026-12-21）**：**M40 StoneWar（符文争夺战）基础信息帧已完成协议级 + 持久化断言 + arm64 原 UI 加载阶段验收（无 schema 变更，仍 v51）**：
 - 未实现桩中调用者最多（10 callers）的 `cs_stone_info 0x2A95→0x2A96`（空体 → 19 字节默认帧）改为真实 handler；
   帧布局：`u8 isopen, u32 protectEndTime, u16 restAttackTimes, u16 maxAttackTimes, u32 nextRestTime, u16 restProtectTimes, u16 chipCount + StoneChips rows, u16 tenFightUnlockLv`，当前全部为 0。
 - 无 schema/迁移/`frame.hpp`/`protocol.yaml`/`--self-test` 改动，无写库。
@@ -1199,7 +1223,16 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M40 StoneWar（符文争夺战）基础信息帧已完成协议级 + 持久化断言 + arm64 原 UI 加载阶段验收（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M41 ItemManager 装备升/降装已完成协议级 + 持久化断言 + arm64 原 UI 验收（schema v52）**：
+`0x2971/0x2972`（u64 gerID + u8 pos）与 `0x2973/0x2974`（u64 gerID + u8 pos + u64 itemUID + u64 oldGerID）
+两条 STUB 改为真实 handler，状态码 1..5；新表 `item_equip` + `Role::equips` v51→v52（含旧库 3503@33 补种），
+`PushBagRefresh` 在 0x296D 后补推，`OnGerPosList` 按真实装备枚举。`vertical_slice` **409 ×2**、
+`persistence_check` **259**（M41 净 +4；phase 71 五条）、`stub_report` **255/1001**。arm64 原 UI：
+升装 10316@pos4 `0x2973 in=25B→out=18B`；阵型宝石面板「卸下」`0x2971 in=9B→out=10B`；
+修复 `0x2972` 第二字段必须回 gerID（非 itemUID）的协议 bug 后 UI 槽位/有效星级即时清空。规格
+`M41_ITEM_EQUIP.md`。下一步：继续按 `stub_report` 选低成本只读/写切片；B8 剩余 1001 条桩只登记不批量实施。
+
+**上一轮（2026-12-21）**：**M40 StoneWar（符文争夺战）基础信息帧已完成协议级 + 持久化断言 + arm64 原 UI 加载阶段验收（无 schema 变更，仍 v51）**：
 `cs_stone_info 0x2A95→0x2A96` 改为真实只读默认帧 handler（10 callers，19 字节全 0：
 `u8/u32/u16/u16/u32/u16 + u16 count + u16`）；无 schema/`frame.hpp`/`protocol.yaml`/`--self-test` 改动。
 `vertical_slice` **408 ×2**、`persistence_check` **255**（phase 70 一条跨 SIGKILL）、
@@ -2441,7 +2474,26 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-21 M40 StoneWar 基础信息帧，服务端 + 测试 + 文档）**：
+**本轮（2026-12-21 M41 ItemManager 装备升/降装，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/domain.hpp` 新增 `EquipRecord`/`kTrainerEquipGerId=1000`/`Role::equips`/`equips_dirty`；
+`src/domain.cpp` `ConsumeItem` 归零同步删装备；`include/pkq/repository.hpp` / `src/repository.cpp`
+schema **v51→v52** 新表 `item_equip(role_id,item_id,ger_id,pos)` PK + `UNIQUE(role_id,ger_id,pos)`、
+v51 迁移补种 `3503@33`、`LoadEquips`/`SaveEquips` 并入 `SaveRole`；`include/pkq/world.hpp` /
+`src/world.cpp` 新增 4 个命令常量、5 个状态码、`kMaxSpiritEquipPos=65`、`WriteEquipList`/`PushEquips`
+（`PushBagRefresh` 在 0x296D 后补推）、`OnItemUpEquip`/`OnItemDownEquip`、`OnGerPosList` 按装备枚举；
+`tools/vertical_slice.py` 新增 1 条 M41（总 **409 ×2**，同库重启双账号 `m41fa1`/`m41fb2` 全绿）；
+`tools/persistence_check.py` phase 71 五条（3 条 SIGKILL + v50→v52 迁移改造 + 新增 v51→v52 迁移；总数 255 净 +4 到 **259**，`SCHEMA_VERSION=52`）；
+`stub_report --no-log` **255 implemented / 1001 stubs**。**bug 修复**：原 `OnItemDownEquip` 回包第二字段误发
+item_id，客户端 `sc_item_down_equip @0x1da9fc8` 按 gerID 匹配导致客户端槽位不更新；改为回显 gerID 并同步
+断言。arm64 原 UI：升装 `0x2973 in=25B→out=18B`（10316 山羊角@ger1 pos4）；阵型宝石面板点「卸下」
+实收 `0x2971 in=9B→out=10B`，修复后 UI 槽位清空、有效星级 1→0；测试副本预置 Type106 `14101 火魂石LV.1`
+（旧 3503 为 Type65，原 UI 阵型宝石列表只筛 Type106）；截图 `artifacts/m41_formation_equip_20261221.png`、
+`artifacts/m41_gem_down_before_20261221.png`、`artifacts/m41_gem_down_after_20261221.png`；验收后恢复 12381
+原服务（`/tmp/pkq_b7.db` 完成 v51→v52 迁移）；设备库/`build/libgame_fix28.so` 未提交。文档
+`M41_ITEM_EQUIP.md` / `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` /
+`NEXT_STEP.md`。下一步：按 `stub_report` 继续低成本切片；B8 剩余 1001 条协议桩只登记、不批量实施。
+
+**早前（2026-12-21 M40 StoneWar 基础信息帧，服务端 + 测试 + 文档）**：
 改动：`include/pkq/world.hpp` 新增 `kCmdStoneInfo`/`kScStoneInfo` 与 `OnStoneInfo` 声明；
 `src/world.cpp` 新增 19 字节零状态 `OnStoneInfo` handler（只读、不写库、无 schema/迁移/
 `frame.hpp`/`protocol.yaml` 改动）。`tools/vertical_slice.py` 新增 1 条 M40（总 **408 ×2**，

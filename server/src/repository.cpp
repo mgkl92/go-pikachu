@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 51;
+constexpr int kSchemaVersion = 52;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -1091,6 +1091,31 @@ bool Repository::Migrate() {
     version = 51;
     if (!SetUserVersion(version)) return false;
   }
+  // v51 -> v52: 装备槽 (M41). Before this table the MVP hard-coded the formation
+  // gem onto the first fielded spirit at position 33 whenever it was owned;
+  // seed that same row so existing roles keep the gem equipped after login, then
+  // let cs_item_up_equip / cs_item_down_equip manage it from here. The one row
+  // per item id matches the bag uid == itemID model.
+  if (version < 52) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS item_equip("
+              "role_id INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "ger_id INTEGER NOT NULL,"
+              "pos INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, item_id),"
+              "UNIQUE(role_id, ger_id, pos))")) {
+      return false;
+    }
+    if (!Exec("INSERT OR IGNORE INTO item_equip(role_id,item_id,ger_id,pos) "
+              "SELECT i.role_id, i.item_id, "
+              "(SELECT g.id FROM ger g WHERE g.role_id=i.role_id ORDER BY g.id LIMIT 1), "
+              "33 FROM item i WHERE i.item_id=3503 AND i.count>0 AND EXISTS "
+              "(SELECT 1 FROM ger g WHERE g.role_id=i.role_id)")) {
+      return false;
+    }
+    version = 52;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1210,6 +1235,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
 
   LoadGers(&role);
   LoadItems(&role);
+  LoadEquips(&role);
   LoadDungeonClears(&role);
   LoadChapterRewards(&role);
   LoadDungeonAttempts(&role);
@@ -1271,6 +1297,68 @@ bool Repository::LoadItems(Role* role) {
     role->items.push_back(ItemStack{static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)),
                                     static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1))});
   }
+  return true;
+}
+
+bool Repository::SaveEquips(Role& role) {
+  bool changed = role.equips_dirty;
+  for (auto it = role.equips.begin(); it != role.equips.end();) {
+    const EquipRecord& rec = it->second;
+    const bool ger_ok = rec.ger_id == kTrainerEquipGerId ||
+                        role.FindGer(static_cast<int64_t>(rec.ger_id)) != nullptr;
+    if (role.FindItem(it->first) == nullptr || !ger_ok || rec.pos == 0) {
+      it = role.equips.erase(it);
+      changed = true;
+    } else {
+      ++it;
+    }
+  }
+  if (!changed) return true;
+  {
+    Statement del(db_, "DELETE FROM item_equip WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [item_id, rec] : role.equips) {
+    Statement insert(db_,
+                     "INSERT INTO item_equip(role_id,item_id,ger_id,pos) "
+                     "VALUES(?1,?2,?3,?4)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt64(2, item_id);
+    insert.BindInt64(3, static_cast<int64_t>(rec.ger_id));
+    insert.BindInt(4, rec.pos);
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
+bool Repository::LoadEquips(Role* role) {
+  Statement stmt(db_,
+                 "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=?1 "
+                 "ORDER BY item_id");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t raw_item = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t raw_ger = sqlite3_column_int64(stmt.stmt, 1);
+    const int raw_pos = sqlite3_column_int(stmt.stmt, 2);
+    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || raw_ger <= 0 || raw_pos <= 0 ||
+        raw_pos > 0xFF) {
+      pruned = true;
+      continue;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(raw_item);
+    const uint64_t ger_id = static_cast<uint64_t>(raw_ger);
+    if (role->FindItem(item_id) == nullptr ||
+        (ger_id != kTrainerEquipGerId &&
+         role->FindGer(static_cast<int64_t>(ger_id)) == nullptr)) {
+      pruned = true;
+      continue;
+    }
+    role->equips[item_id] =
+        EquipRecord{item_id, ger_id, static_cast<uint8_t>(raw_pos)};
+  }
+  if (pruned) role->equips_dirty = true;
   return true;
 }
 
@@ -1561,6 +1649,7 @@ bool Repository::SaveRole(Role& role) {
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool items_ok = SaveItems(role);
+  const bool equips_ok = SaveEquips(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
@@ -1585,7 +1674,7 @@ bool Repository::SaveRole(Role& role) {
   const bool legacy_sign_ok = SaveLegacySign(role);
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
-  if (!row_ok || !gers_ok || !items_ok || !clears_ok || !rewards_ok || !attempts_ok ||
+  if (!row_ok || !gers_ok || !items_ok || !equips_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
       !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
@@ -1595,6 +1684,7 @@ bool Repository::SaveRole(Role& role) {
   }
   if (!Exec("COMMIT")) return false;
   role.dungeon_clears_dirty = false;
+  role.equips_dirty = false;
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;

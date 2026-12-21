@@ -49,6 +49,7 @@ bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
     items.erase(std::remove_if(items.begin(), items.end(),
                                [item_id](const ItemStack& s) { return s.item_id == item_id; }),
                 items.end());
+    if (equips.erase(item_id) != 0) equips_dirty = true;
   }
   return true;
 }

@@ -33,6 +33,18 @@ struct ItemStack {
   uint32_t count = 0;
 };
 
+// 装备槽 (M41, schema v52 table `item_equip`). The MVP bag uses itemID as the
+// item uid, so one row per owned item id stores which spirit (or trainer 1000)
+// and slot position carry it. `pos` is the client's ItemData+0x48 equipment
+// position: 1..65 on a spirit, or one of the trainer slots (111..114,
+// 121..126, 131..142) when ger_id is 1000.
+struct EquipRecord {
+  uint32_t item_id = 0;
+  uint64_t ger_id = 0;
+  uint8_t pos = 0;
+};
+inline constexpr uint64_t kTrainerEquipGerId = 1000;
+
 // One `xml/task` claim of one role (schema v22, table `task`). `status` is the
 // client's PM_TaskServerData status byte as measured on device (M16_TASK.md
 // §2.4): 2 = 进行中, 3 = 可提交（可领取）, 4 = 已完成（已领取）. Only claimed rows are
@@ -213,6 +225,10 @@ struct Role {
   uint32_t role_rank = 0;
   std::vector<Ger> gers;
   std::vector<ItemStack> items;
+  // item_id -> equipped spirit/slot (M41). Persisted by item_equip inside
+  // SaveRole; a missing row means the item is idle in the bag.
+  std::map<uint32_t, EquipRecord> equips;
+  bool equips_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;

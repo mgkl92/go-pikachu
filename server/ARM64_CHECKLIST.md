@@ -4,12 +4,12 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **408 ×2** /
-> `persistence_check` **255**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **409 ×2** /
+> `persistence_check` **259**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
-> M40 加载阶段符文争夺信息帧通过，404 膜拜/109 商店/
+> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI 通过，404 膜拜/109 商店/
 > 115 分解炉/103 合成炉/家园任务大厅与魔藤主面板已实机打开（操作子集见下方记录）；
 > 110 联系GM 与部分子面板操作仍待补。
 
@@ -822,6 +822,25 @@
   滚动列表至「符文争夺」时客户端在 `PM_NodeEntranceIndexUnit::checkWarning`
   发生列表单元格 SIGSEGV（未点击该行，未取得主面板截图）；验收用 `/tmp/pkq_b7.db`
   副本，事后已恢复 12381 原服务与数据库。
+- **M41 ItemManager 装备升/降装（原 UI 双向通过，含协议修复）**：验收库为
+  `/tmp/pkq_b7.db` 副本 `/tmp/pkq_m41_ui.db`，`build/libgame_fix28.so` 冷启动
+  `M5 PASS`。主城队伍 → 角色装备页槽位 `(84,542)`（pos 4）→ `PM_LayerGeneralItemList`
+  点「换装」`(901,1941)`，实收 `0x2973 in=25B -> 0x2974 out=18B`（
+  `item up_equip role=1 ger=1 pos=4 item=10316 old_ger=0 status=1`，`10316@4` 落库，
+  截图 `artifacts/m41_formation_equip_20261221.png`）。阵型宝石面板：主城队伍
+  `(94,2119)` → 布阵 `(1029,271)` → 首发精灵阵型宝石槽 `(132,808)` → 原
+  `PM_NodeFormationEquipUnit` 点「卸下」`(953,1844)`，实收
+  `0x2971 in=9B -> 0x2972 out=10B`（`item down_equip role=1 ger=1 pos=33 item=14101
+  status=1`）。验收测试副本给 role1 预置 Type106 宝石 `14101 火魂石LV.1` 及
+  `item_equip(1,14101,1,33)`（旧 3503 属 Type65 技能宝石，原 UI `阵型宝石` 只筛
+  Type106，不会显示；这是夹具品类补齐而非服务端硬编码）。首次卸下发现 `0x2972`
+  第二字段误回 itemUID，客户端 `sc_item_down_equip` 按 `getItemGerID()` 匹配导致槽位不刷新；
+  改为回显 gerID 后重建重验，槽位回到 `+`、有效星级 `1→0`、`1/4→0/4`，截图
+  `artifacts/m41_gem_down_before_20261221.png` / `artifacts/m41_gem_down_after_20261221.png`。
+  验收后恢复 12381 原服务（`/tmp/pkq_b7.db` 启动日志
+  `[db] schema at version 52 (was 51)`）；轨迹断言见 `vertical_slice` 409 ×2 /
+  `persistence_check` 259（M41 净 +4；phase 71 五条）/ `M41_ITEM_EQUIP.md`。
+
 - **110 联系GM（未打通原 UI 入口）**：打开个人信息 → 设置仅见音响/公告
   开关，未找到 `PM_LayerMainRoleInfo::onConnectGM` 对应菜单项；点「修改」
   触发 `cs_role_chgname_freetimes` 后客户端退出到桌面（非本轮协议），

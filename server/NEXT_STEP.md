@@ -12386,3 +12386,46 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   未取得主面板截图；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`。
 - 文档：新增 `M40_STONEWAR_INFO.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
   `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+## 2026-12-21 ★ M41 ItemManager 装备升 / 降装（schema v52）
+
+- 两条 STUB 改为真实 handler，均相邻 +1（`frame.hpp` / `protocol.yaml` /
+  `--self-test` 无需改）：`cs_item_down_equip 0x2971→0x2972`（请求
+  `{u64 gerID, u8 pos}`，成功回 `{u8 status=1, u64 gerID, u8 pos}`）、
+  `cs_item_up_equip 0x2973→0x2974`（请求
+  `{u64 gerID, u8 pos, u64 itemUID, u64 oldGerID}`，成功回
+  `{u8 status=1, u64 gerID, u8 pos, u64 itemUID}`）；状态码
+  1 ok / 2 no item / 3 no ger / 4 bad pos / 5 save fail。
+- 规则：装备槽位置合法域——精灵 `1..65`，训练师伪 gerID `1000` 为
+  `0x6f..0x72 / 0x79..0x7e / 0x83..0x8e`；up 先清空同 `(gerID,pos)` 旧装备再写入
+  该物品记录（同件移动覆盖旧槽），down 按 `(gerID,pos)` 查记录并删除；校验顺序
+  pos → ger → item；落库失败恢复内存并回 status 5。
+- 持久化 schema **v51→v52**：新表
+  `item_equip(role_id, item_id, ger_id, pos)`，PK `(role_id,item_id)`，
+  `UNIQUE(role_id,ger_id,pos)`；v51 迁移为拥有 3503 且有精灵的旧角色补种
+  `3503@第一只精灵 pos33`；`Role::equips/equips_dirty` 并入 `SaveRole` 事务，
+  `LoadEquips`/`SaveEquips` 自动清失效行；`ConsumeItem` 归零同步删装备行；
+  `PushBagRefresh` 在 `0x296D` 后补推全量装备（`sc_item_bag` 会清客户端 ItemData），
+  `OnGerPosList` 按真实 `equips` 枚举首发精灵装备。
+- 真机 bug 修复：首轮 arm64 卸装后 DB 已清但客户端槽位不刷新；核对
+  `ItemManager::sc_item_down_equip @0x1da9fc8` 发现回复第二字段用于匹配
+  `ItemData::getItemGerID()`，必须回 **gerID**（非 itemUID）；修正 handler 与
+  `vertical_slice`/`persistence_check` 期望后重验通过。
+- 断言：`vertical_slice.py` 新增 1 条 M41，同库重启服务两账号（ger 1 / 74）均
+  **409 PASS**；`persistence_check.py` phase 71 五条（3 条 SIGKILL：down/up 跨 SIGKILL、二次
+  SIGKILL 保持；既有 v50→v52 迁移改造；新增 v51→v52 迁移），总数 255 净 +4 到
+  **259 PASS**，`SCHEMA_VERSION=52`；
+  `stub_report --no-log`：**255 implemented / 1001 stubs**。
+- arm64 原 UI 验收：`m5_launch.sh` 冷启动 `M5 PASS`。升装：主城队伍 → 角色装备槽
+  `(84,542)` → `PM_LayerGeneralItemList` 点「换装」`(901,1941)` 实收
+  `0x2973 in=25B -> 0x2974 out=18B`（`10316@pos4` 落库，截图
+  `artifacts/m41_formation_equip_20261221.png`）。卸装：阵型宝石槽 `(132,808)` →
+  `PM_NodeFormationEquipUnit` 点「卸下」`(953,1844)` 实收
+  `0x2971 in=9B -> 0x2972 out=10B`（`item=14101@ger1 pos33`），修复后界面槽位变回
+  `+`、有效星级 `1→0 / 1/4→0/4`，截图
+  `artifacts/m41_gem_down_before_20261221.png` /
+  `artifacts/m41_gem_down_after_20261221.png`。验收测试副本预置 Type106 阵型宝石
+  `14101 火魂石LV.1`（旧 3503 属 Type65，原 UI 阵型宝石列表只筛 Type106）。验收后
+  恢复原 12381 服务与 `/tmp/pkq_b7.db`（启动日志 v51→v52 迁移）。
+- 文档：新增 `M41_ITEM_EQUIP.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。

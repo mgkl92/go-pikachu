@@ -54,9 +54,10 @@
 | `guild`.**worship_day/worship_times/worship_reward** (v49) | 404 公会膜拜日 counters 与共享钻石奖池，默认 0；查询/操作时按 `LocalDay` 重置 | `OnFamilyWorship`（1 次膜拜 times+1/pool+5）、`OnTaskOperate` 64001（扣 pool）、`OnFamilyWorshipInfo` 跨天重置后 `SaveGuild`；`LoadGuilds` 读回 | 阶段 61 |
 | `feedback` (v50) | id 自增 PK, role_id, title TEXT, content TEXT, created_at unix 秒；索引 `idx_feedback_role(role_id, created_at)` | 110 `cs_role_suggest` 受理后 `SaveFeedback` 插入；`LastFeedbackAt` 读该角色 `MAX(created_at)` 执行 600 秒节流（同一行也证明成功提交落在库中） | 阶段 62 |
 | `homeland`.**homeland_point** / `home_task` / `home_cirrus` (v51) | `homeland_point` 家园点（`sc_role_info` 字段 51、0x279F 推送）；`home_task`(role_id,template_id,kind,quality,task_level,target_num,point,name_id,state,assignee_id,owner_role_id,role_level,timeout,finish_time,ger1..3)；`home_cirrus`(role_id,cirrus_index,is_win,timestamp,ger_id,cost_type) | 家园收尾 7 命令：0x5145 升阶扣点/20045；0x514D 开始/提交/停止任务写 home_task 与 homeland_point；0x5154/0x5156 魔藤战斗/生产/领奖写 home_cirrus；0x5159 兑换扣点发 20045；均 `SaveRole` 前落库并 pre-push `0x279F`/`0x5142`/道具帧 | 阶段 63 |
+| `item_equip` (v52) | role_id, item_id, ger_id, pos；PK `(role_id,item_id)` + `UNIQUE(role_id,ger_id,pos)` | M41 装备升装 `0x2973`（覆盖同槽旧件/同件移动）与降装 `0x2971`（按 gerID+pos 删除），成功后 `Role::equips_dirty` + `SaveRole` 同事务全表重写并清理失效行；`ConsumeItem` 归零同步删行 | 阶段 71 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67，250 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71，259 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -192,7 +193,7 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
 - 断言只认“重启后仍成立”的事实，不认内存状态。
 - 不再用“删库重来”当迁移方案。
 
-## 迁移记录（最近，2026-12-20）
+## 迁移记录（最近，2026-12-21）
 
 - **schema v48（109 商店补齐 0x29D6/0x29E0/0x29E2/0x29E4/0x29E7/0x29EC/0x2657/0x2EBC，
   2026-12-20）**：`role` 新增 `union_coin/resolve_coin/honor/fly_stone/practiceland_point`
@@ -444,3 +445,16 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   `persistence_check.py` 新增 phase 70 一条：同一账号在 SIGKILL 前后
   `cs_stone_info` 均返回完整 19 字节默认帧且角色快照不变；总计 **255**
   条断言末行 `ALL CHECKS PASSED`，`user_version=51`。规格 `M40_STONEWAR_INFO.md`。
+
+- **schema v52（M41 装备升/降装，2026-12-21）**：`item_equip(role_id, item_id, ger_id, pos)`，
+  PK `(role_id,item_id)`、`UNIQUE(role_id,ger_id,pos)`；MVP 背包 uid==item_id 模型下
+  一件物品一行装备记录（`ger_id=1000` 为训练师伪精灵，精灵位 `1..65`、训练师位
+  `0x6f..0x72 / 0x79..0x7e / 0x83..0x8e`）。v51→v52 迁移把既有拥有 3503 且有精灵的
+  角色补种 `(role_id, 3503, 第一只精灵 id, 33)`，保持旧阵型宝石装备状态；
+  `LoadEquips`/`SaveEquips` 并入 `SaveRole` 事务（保存前剪掉物品或精灵已不存在的行），
+  `PushBagRefresh` 在 `0x296D` 后补推全量装备。`persistence_check.py`
+  `SCHEMA_VERSION=52`，phase 71 五条（总数 255 净 +4）：down 清槽后 SIGKILL 并重启仍为空、
+  up 恢复 `3503@33` 落库、第二次 SIGKILL 后保持、既有 v50 fixture 迁移扩展验证到 v52 新表、
+  新增 v51 fixture 迁移到 v52 验证补种；
+  总计 **259** 条断言末行 `ALL CHECKS PASSED`，`user_version=52`。规格
+  `M41_ITEM_EQUIP.md`。

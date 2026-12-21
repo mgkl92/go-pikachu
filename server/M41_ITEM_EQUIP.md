@@ -1,0 +1,170 @@
+# M41 ItemManager 装备升/降装（`0x2971` / `0x2973`）
+
+> 状态：**协议级 + 持久化断言 + arm64 原 UI 验收已完成**（2026-12-21）；
+> **新增 schema v52**（`item_equip` 表 + v51→v52 迁移补种）。
+> 两条 STUB 改为真实 handler：
+> `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`
+> （均相邻 +1，`frame.hpp` / `protocol.yaml` / `--self-test` 无需改动）。
+> 断言基线：`vertical_slice` **409 ×2**（原 408 + 1 条 M41，同库重启服务后
+> 两账号各跑一遍全绿）、`persistence_check` **259**（原 255 净 +4；phase 71 五条 = 3 条 SIGKILL + v50→v52 迁移改造 + v51→v52 新增）、
+> `stub_report --no-log` **255 implemented / 1001 stubs**（原 253 / 1003）；
+> build / `--self-test` / ctest 1/1 全绿。
+
+---
+
+## 1. 目标与边界
+
+**目标**：落地背包装备与精灵/训练师槽位的服务端状态：装备一件物品（覆盖旧槽位）、
+卸下（清空槽位），并把槽位状态跨重启持久化，供 `sc_item_equip`、阵型宝石面板等
+原 UI 使用。
+
+**不包含**：
+- 不做装备属性/战力计算，不校验物品类型是否允许放进某个槽位（客户端侧限制，
+  服务端只做位置合法域与归属校验）；
+- 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令；
+- 不做装备升星或物品消耗逻辑改造（唯一相关：`Role::ConsumeItem` 归零时同步删除
+  `item_equip` 记录）；
+- 不批量实施 B8 剩余 1001 条协议桩。
+
+---
+
+## 2. 反编译依据与线序
+
+- `ItemManager::cs_item_down_equip @0x1d94600`：写 `u8 tag=0, u16 cmd=0x2971,
+  u64 gerID, u8 pos`；调用前会先试 `PM_AlphaGerManager::cs_alphaEquip_down_equip_pos`。
+- `ItemManager::sc_item_down_equip @0x1da9fc8`：读 `u8 status`；`status==1` 时继续读
+  `u64 gerID`、`u8 pos`，遍历背包 ItemData 找 `getItemGerID()==gerID &&
+  getItemPos()==pos` 的项，将其 `setItemGerID(0)`、`setItemPos(0)` 并
+  `sendTheDataToArray(false)`；`gerID==1000` 走 `PM_TrainerData::getTrainerEquip/
+  setTrainerEquip`。**回包第二个字段是 gerID 而不是 item id**（本轮真机发现）。
+- `ItemManager::sc_item_up_equip @0x1daa9e0`：读 `u8 status`；`status==1` 后读
+  `u64 gerID`、`u8 pos`、`u64 itemUID`，清除该槽旧装备并设置新装备的 gerID/pos；
+  `gerID==1000` 同样走训练师装备分支。
+- `ItemManager::sc_item_equip @0x1ca9a44`：读 `u16 count`，每行
+  `WriteEquipRecord`，按 itemUID 找 ItemData 并设置 `ItemData+0x48` 的 ger/pos。
+- `PM_DataHelper::isTrainerEquipByPos`：训练师装备合法位置为 `0x6f..0x72`、
+  `0x79..0x7e`、`0x83..0x8e`；精灵装备位 `1..65`（`kMaxSpiritEquipPos=65`）。
+- `TK_NodeItemUnit::onChangeClicked` → `cs_item_up_equip`；
+  `onDownEquipClick` → `cs_item_down_equip(item->gerID, item->pos)`；
+  `PM_NodeFormationEquipUnit::onButtonClick4/5` 是原阵型宝石面板的卸下/换装入口；
+  `PM_NodeFormationTeamGer::onButtonClick2` 创建 `PM_LayerGeneralItemList`
+  `(0x18,0x21,uid,gerID,teamIndex,0x1c,0)`，类型 `0x1c` 时明细面板为
+  `PM_NodeFormationEquipUnit`，已装备项显示「卸下」按钮。
+
+### 请求 / 响应
+
+- `0x2971 cs_item_down_equip`：请求 `{u64 gerID, u8 pos}`；
+  回复 `0x2972`：`{u8 status}`，`status==1` 再跟 `{u64 gerID, u8 pos}`。
+- `0x2973 cs_item_up_equip`：请求 `{u64 gerID, u8 pos, u64 itemUID, u64 oldGerID}`；
+  回复 `0x2974`：`{u8 status}`，`status==1` 再跟 `{u64 gerID, u8 pos, u64 itemUID}`。
+- 状态码：`1 ok`、`2 no item`、`3 no ger`、`4 bad pos`、`5 save fail`；
+  校验顺序：位置合法 → 精灵存在（训练师 1000 走位置表）→ 物品存在
+  （down 按 `(gerID,pos)` 找到装备记录且该物品仍在背包）。
+
+---
+
+## 3. 服务端实现
+
+- `include/pkq/domain.hpp`：`EquipRecord {item_id, ger_id, pos}`、
+  `kTrainerEquipGerId=1000`、`Role::equips`（`item_id -> EquipRecord`）与
+  `equips_dirty`。
+- `src/domain.cpp`：`Role::ConsumeItem` 物品归零删除时同步 `equips.erase(item_id)`，
+  并置脏标记，避免残留失效槽位。
+- `include/pkq/world.hpp` / `src/world.cpp`：
+  - 新增 `kScItemEquip=0x296D`、`kCmdItemDownEquip/ kScItemDownEquip`、
+    `kCmdItemUpEquip/ kScItemUpEquip` 及五个状态码常量、`kMaxSpiritEquipPos=65`；
+  - `WriteEquipList`/`PushEquips` 输出全量装备行（过滤已无物品或无对应精灵的行）；
+  - `PushBagRefresh` 在 `0x296D` 后补推装备列表：`sc_item_bag` 会清空客户端所有
+    `ItemData`，`0x296D` 是唯一重挂 `ItemData+0x48` 的帧；
+  - `OnGerPosList` 不再硬编码“首发精灵+阵型宝石”，按 `role.equips` 枚举首发精灵
+    全部装备；
+  - `OnItemEquip` 用 `WriteEquipList` 回答任意当前装备；
+  - `OnItemUpEquip` / `OnItemDownEquip` 完整校验、更新内存、`SaveRole` 落库，失败
+    回滚内存并回状态码 5；
+  - `CreateRole` / `EnsureStarterInventory` 为有精灵的角色种下初始阵型宝石 3503@pos33
+    并落库（保持旧 MVP 行为）。
+
+---
+
+## 4. 持久化
+
+- **schema v51→v52**：`src/repository.cpp` `kSchemaVersion=52`，新建
+  `item_equip(role_id,item_id,ger_id,pos)`，主键 `(role_id,item_id)`，
+  唯一约束 `UNIQUE(role_id,ger_id,pos)`（保证同一槽位只有一件）。
+- v51 既有库迁移：把同时拥有物品 3503 且有精灵的角色补种
+  `(role_id, 3503, 第一只精灵 id, 33)`，旧角色登录后宝石仍在阵型槽。
+- `LoadEquips` 读回并清理失效行（物品不存在/精灵不存在/非法值），有清理则置脏；
+  `SaveEquips` 在 `SaveRole` 事务内先清失效行，再全表重写当前角色装备。
+- `Reset`/其它存档路径不变；无额外 schema 改动。
+- 断言：`persistence_check.py` phase 71 五条（总数净 +4，原有 v50→v51 迁移步骤扩展为 v50→v52）：
+  1. down 在 SIGKILL 前清槽；
+  2. SIGKILL 后槽保持为空、背包仍可找到宝石，随后 up_equip 重新装备并落库；
+  3. 第二次 SIGKILL 后装备与 `item_equip` 行保持；
+  4. v50→v52 迁移改造断言（新表 `item_equip` 存在、旧 `homeland` 行不变）；
+  5. v51→v52 新增迁移断言（新表存在、3503@33 补种且旧角色/物品保留）。
+
+---
+
+## 5. 测试
+
+- `tools/vertical_slice.py`：
+  - 新增 M41 常量 `CMD_ITEM_DOWN_EQUIP/SC_ITEM_DOWN_EQUIP`、
+    `CMD_ITEM_UP_EQUIP/SC_ITEM_UP_EQUIP` 与 helper `item_equips/item_up_equip/
+    item_down_equip`；
+  - 在 M40 断言后新增 M41 断言：读取首发精灵 `ger_id`（注意
+    `cs_ger_info` 是 `u16 a, u16 b, u16 count` 后才跟记录，必须跳过三个 u16），
+    初始装备为 `3503@pos33`，坏位置回 2、正常 down 回 `gerID+pos=33` 且列表清空，
+    up 缺物品回 2、坏精灵回 3、坏位置回 4、正常 up 回 `gerID/33/3503` 并恢复持久化行；
+  - 同库重启后 `vs1` / `vs2` 均 **409 PASS**（注意双账号前 6 位需不同，否则
+    公会名截断碰撞会导致与 M41 无关的膜拜用例失败）。
+- `tools/persistence_check.py`：**259 PASS**（M41 净 +4；phase 71 五条，`SCHEMA_VERSION=52`）。
+- `python3 tools/stub_report.py --no-log`：
+  **255 implemented / 1001 stubs**（本轮 +2 implemented / −2 stubs）。
+
+---
+
+## 6. arm64 原 UI 验收
+
+- 2026-12-21 使用 AVD `pkq` + `build/libgame_fix28.so` + `/tmp/pkq_b7.db` 副本
+  `/tmp/pkq_m41_ui.db` 启动服务（原库 `/tmp/pkq_b7.db` 在恢复前未改；验收后已用
+  新二进制重启 12381 并完成 v51→v52 迁移），`m5_launch.sh` 冷启动
+  `M5 PASS (error get=0)`。
+- **装备升装 `0x2973` 原 UI 实收**：主城 → 队伍 → 角色装备页，点槽位
+  `(84,542)`（pos 4，精灵装备）打开原 `PM_LayerGeneralItemList`（类型 1，
+  `TK_NodeItemUnit` 面板），列表含 `10316 牧神的山羊角`；点「换 装」
+  `(901,1941)` 后服务端日志
+  `[world] item up_equip role=1 ger=1 pos=4 item=10316 old_ger=0 status=1`，
+  `0x2973 in=25B -> 0x2974 out=18B`；DB `item_equip` 同时保留 `10316@4` 与
+  `3503@33`，界面显示「已被妙蛙种子 +5 装备」，截图
+  `artifacts/m41_formation_equip_20261221.png`。
+- **卸装 `0x2971` 原 UI 实收（含本轮修复）**：
+  - 入口：主城 → 队伍 `(94,2119)` → 布阵 `(1029,271)` 打开
+    `PM_LayerFormationTeam`；点首发精灵的阵型宝石槽 `(132,808)` 打开原
+    `选择阵型宝石` 列表；
+  - 测试副本里 `阵型宝石` 属于 Type106（`xml/item/item` 中 `14101 火魂石LV.1`），
+    而旧 MVP 的 3503 是 Type65 技能宝石（原 UI 的 `阵型宝石` 分支只筛 Type106，
+    不会显示 3503）；因此验收副本给 role1 种入 `14101`（`item` 与
+    `item_equip(1,14101,1,33)`），这属于**测试夹具预置**，不是产品逻辑；
+  - 首次点击 `PM_NodeFormationEquipUnit` 的「卸下」按钮 `(953,1844)` 时，服务端
+    日志为 `item down_equip role=1 ger=1 pos=33 item=14101 status=1`、DB 行已删，
+    但客户端槽位仍显示宝石：排查 `sc_item_down_equip @0x1da9fc8` 发现回包第二个
+    u64 被当成 **gerID** 去匹配 `ItemData::getItemGerID()`，而服务端误发了
+    `item_id=14101`；随后修正为回显 `gerID`，并同步改断言期望；
+  - 重建重启后重跑同一原 UI 路径：`0x2971 in=9B -> 0x2972 out=10B`
+    （`item down_equip role=1 ger=1 pos=33 item=14101 status=1`），DB
+    `item_equip` 只剩 `10316@4`，客户端槽位变回 `+`、阵型效果从
+    `有效星级:1 / 1/4` 更新为 `有效星级:0 / 0/4`；截图
+    `artifacts/m41_gem_down_before_20261221.png`（卸下前列表「卸下」按钮可见）与
+    `artifacts/m41_gem_down_after_20261221.png`（卸下后槽位空、有效星级 0）。
+- 验收后已停止测试库服务并恢复 12381 原服务与 `/tmp/pkq_b7.db`
+  （启动时日志 `[db] schema at version 52 (was 51)`）。
+
+---
+
+## 7. 遗留 / 待办
+
+- 装备类型/等级/条件校验、强化/精炼/附魔/锻造/镶嵌/洗练等装备后端逻辑仍为 STUB；
+- 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
+  卸下原 UI 入口以阵型宝石面板验证；
+- 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
+- B8 剩余 1001 条协议桩只登记、不批量实施。

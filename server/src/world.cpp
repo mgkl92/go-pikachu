@@ -1911,6 +1911,12 @@ void World::EnsureStarterInventory(Role* role) {
   // persisted before the gem existed are backfilled here.
   if (role->FindItem(kFormationGemItemId) != nullptr) return;
   if (!role->AddItem(kFormationGemItemId, 1)) return;
+  if (!role->gers.empty()) {
+    role->equips[kFormationGemItemId] =
+        EquipRecord{kFormationGemItemId,
+                    static_cast<uint64_t>(role->gers.front().id), kFormationGemPos};
+    role->equips_dirty = true;
+  }
   repository_->SaveRole(*role);
   std::printf("[world] role %lld backfilled with formation gem %u\n",
               static_cast<long long>(role->id),
@@ -2176,6 +2182,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdMailGrant: OnMailGrant(session, in, out); break;
     case kCmdItemBag: OnItemBag(session, in, out); break;
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
+    case kCmdItemDownEquip: OnItemDownEquip(session, in, out); break;
+    case kCmdItemUpEquip: OnItemUpEquip(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
     case kCmdItemDecompose: OnItemDecompose(session, in, out); break;
     case kCmdItemDecomposeByMoney: OnItemDecomposeByMoney(session, in, out); break;
@@ -2523,6 +2531,34 @@ void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
   }
 }
 
+void World::WriteEquipList(const Role& role, SerBuffer* out) {
+  std::vector<const EquipRecord*> rows;
+  rows.reserve(role.equips.size());
+  for (const auto& [item_id, rec] : role.equips) {
+    if (role.FindItem(item_id) == nullptr) continue;
+    if (rec.ger_id != kTrainerEquipGerId &&
+        role.FindGer(static_cast<int64_t>(rec.ger_id)) == nullptr) {
+      continue;
+    }
+    rows.push_back(&rec);
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const EquipRecord* rec : rows) {
+    WriteEquipRecord(static_cast<uint64_t>(rec->item_id),
+                     static_cast<uint16_t>(rec->item_id), rec->ger_id, rec->pos, out);
+  }
+}
+
+void World::PushEquips(SessionState* session, bool pre_push) {
+  if (session == nullptr) return;
+  Role* role = RoleOf(session);
+  if (role == nullptr || role->equips.empty()) return;
+  SerBuffer frame;
+  WriteEquipList(*role, &frame);
+  if (frame.size() <= 2) return;
+  QueueStatePush(session->id, kScItemEquip, frame.raw(), pre_push);
+}
+
 void World::PushBagRefresh(SessionState* session, bool pre_push) {
   if (session == nullptr) return;
   Role* role = RoleOf(session);
@@ -2530,6 +2566,7 @@ void World::PushBagRefresh(SessionState* session, bool pre_push) {
   SerBuffer bag;
   WriteItemBag(role->items, &bag);
   QueueStatePush(session->id, kScItemBag, bag.raw(), pre_push);
+  PushEquips(session, pre_push);
 }
 
 void World::PushItems(SessionState* session, const std::vector<const RewardEntry*>& items,
@@ -2919,6 +2956,13 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
     if (!repository_->CreateRole(&created)) {
       out->WriteU16(3);  // 3 = role creation failed
       return;
+    }
+    if (!created.gers.empty()) {
+      created.equips[kFormationGemItemId] =
+          EquipRecord{kFormationGemItemId,
+                      static_cast<uint64_t>(created.gers.front().id), kFormationGemPos};
+      created.equips_dirty = true;
+      repository_->SaveRole(created);
     }
     role = std::move(created);
   }
@@ -3491,7 +3535,15 @@ void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // fielded.
   Role* role = RoleOf(session);
   const Ger* fielded = (role != nullptr && !role->gers.empty()) ? &role->gers.front() : nullptr;
-  const bool has_gem = role != nullptr && role->FindItem(kFormationGemItemId) != nullptr;
+  std::vector<uint32_t> fielded_equips;
+  if (role != nullptr && fielded != nullptr) {
+    for (const auto& [item_id, rec] : role->equips) {
+      if (rec.ger_id == static_cast<uint64_t>(fielded->id) &&
+          role->FindItem(item_id) != nullptr) {
+        fielded_equips.push_back(item_id);
+      }
+    }
+  }
   if (fielded == nullptr) {
     out->WriteU16(0);
   } else {
@@ -3503,12 +3555,8 @@ void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
     // ItemManager and stores it with TeamDataStruct::equipUpItem(item, item->pos),
     // so the gem only reaches team slot 1 when its ItemData carries pos 33
     // (that comes from sc_item_equip, queued right after the bag).
-    if (has_gem) {
-      out->WriteU16(1);
-      out->WriteU64(static_cast<uint64_t>(kFormationGemItemId));
-    } else {
-      out->WriteU16(0);
-    }
+    out->WriteU16(static_cast<uint16_t>(fielded_equips.size()));
+    for (uint32_t item_id : fielded_equips) out->WriteU64(static_cast<uint64_t>(item_id));
   }
   out->WriteU16(0);  // extra count
   out->WriteU8(0);   // saved tag
@@ -4213,17 +4261,8 @@ void World::OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // follow as a separate server-initiated frame.
   PushBagRefresh(session, /*pre_push=*/false);
 
-  // sc_item_equip (0x296D) is the only frame that carries ItemData+0x48, the
-  // equipment position the formation screen looks up. It must arrive after the
-  // bag (sc_item_bag erases every ItemData when it refreshes).
-  const uint64_t ger_id = role->gers.empty() ? 0 : static_cast<uint64_t>(role->gers.front().id);
-  if (role->FindItem(kFormationGemItemId) != nullptr) {
-    SerBuffer equip;
-    equip.WriteU16(1);
-    WriteEquipRecord(kFormationGemItemId, static_cast<uint16_t>(kFormationGemItemId), ger_id,
-                     kFormationGemPos, &equip);
-    QueuePush(session->id, 0x296D, equip.raw());
-  }
+  // PushBagRefresh queues 0x296D sc_item_equip after the bag: it is the only
+  // frame that carries ItemData+0x48, and sc_item_bag erases every ItemData.
 }
 
 void World::OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -4231,16 +4270,132 @@ void World::OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // ItemManager::sc_item_equip @0x1ca9a44 reads u16 count and then one
   // ReadFromEquipSteam(b=0) record per item; it looks each uid up with
   // getItemDataByUID and calls setItemGerID/setItemPos on the existing ItemData.
-  // The MVP has a single formation gem, so the request payload is ignored.
   Role* role = RoleOf(session);
-  if (role == nullptr || role->FindItem(kFormationGemItemId) == nullptr) {
+  if (role == nullptr) {
     out->WriteU16(0);
     return;
   }
-  const uint64_t ger_id = role->gers.empty() ? 0 : static_cast<uint64_t>(role->gers.front().id);
-  out->WriteU16(1);
-  WriteEquipRecord(kFormationGemItemId, static_cast<uint16_t>(kFormationGemItemId), ger_id,
-                   kFormationGemPos, out);
+  WriteEquipList(*role, out);
+}
+
+namespace {
+
+bool IsTrainerEquipPos(uint8_t pos) {
+  if (pos >= 0x6f && pos <= 0x72) return true;
+  if (pos >= 0x79 && pos <= 0x7e) return true;
+  return pos >= 0x83 && pos <= 0x8e;
+}
+
+bool IsValidEquipPos(uint64_t ger_uid, uint8_t pos) {
+  if (ger_uid == kTrainerEquipGerId) return IsTrainerEquipPos(pos);
+  return pos >= 1 && pos <= kMaxSpiritEquipPos;
+}
+
+}  // namespace
+
+void World::OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  uint8_t pos = 0;
+  uint64_t item_uid = 0;
+  uint64_t old_ger_uid = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->ReadU8(&pos) ||
+      !in->ReadU64(&item_uid) || !in->ReadU64(&old_ger_uid)) {
+    out->WriteU8(kItemEquipBadPos);
+    std::printf("[world] item up_equip role=%lld malformed\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id));
+    return;
+  }
+  uint8_t status = kItemEquipOk;
+  const uint32_t item_id =
+      item_uid <= 0xFFFFFFFFULL ? static_cast<uint32_t>(item_uid) : 0;
+  if (!IsValidEquipPos(ger_uid, pos)) {
+    status = kItemEquipBadPos;
+  } else if (ger_uid != kTrainerEquipGerId &&
+             role->FindGer(static_cast<int64_t>(ger_uid)) == nullptr) {
+    status = kItemEquipNoGer;
+  } else if (item_id == 0 || role->FindItem(item_id) == nullptr) {
+    status = kItemEquipNoItem;
+  }
+  if (status == kItemEquipOk) {
+    const auto old_equips = role->equips;
+    const bool old_dirty = role->equips_dirty;
+    for (auto it = role->equips.begin(); it != role->equips.end();) {
+      if (it->second.ger_id == ger_uid && it->second.pos == pos) {
+        it = role->equips.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    role->equips.erase(item_id);
+    role->equips[item_id] = EquipRecord{item_id, ger_uid, pos};
+    role->equips_dirty = true;
+    if (!repository_->SaveRole(*role)) {
+      role->equips = old_equips;
+      role->equips_dirty = old_dirty;
+      status = kItemEquipFail;
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemEquipOk) {
+    out->WriteU64(ger_uid);
+    out->WriteU8(pos);
+    out->WriteU64(static_cast<uint64_t>(item_id));
+  }
+  std::printf("[world] item up_equip role=%lld ger=%llu pos=%u item=%llu old_ger=%llu "
+              "status=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(pos), static_cast<unsigned long long>(item_uid),
+              static_cast<unsigned long long>(old_ger_uid), static_cast<unsigned>(status));
+}
+
+void World::OnItemDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  uint8_t pos = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->ReadU8(&pos)) {
+    out->WriteU8(kItemEquipBadPos);
+    std::printf("[world] item down_equip role=%lld malformed\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id));
+    return;
+  }
+  uint8_t status = kItemEquipOk;
+  uint32_t item_id = 0;
+  if (!IsValidEquipPos(ger_uid, pos)) {
+    status = kItemEquipBadPos;
+  } else if (ger_uid != kTrainerEquipGerId &&
+             role->FindGer(static_cast<int64_t>(ger_uid)) == nullptr) {
+    status = kItemEquipNoGer;
+  } else {
+    for (const auto& [id, rec] : role->equips) {
+      if (rec.ger_id == ger_uid && rec.pos == pos && role->FindItem(id) != nullptr) {
+        item_id = id;
+        break;
+      }
+    }
+    if (item_id == 0) status = kItemEquipNoItem;
+  }
+  if (status == kItemEquipOk) {
+    const auto old_equips = role->equips;
+    const bool old_dirty = role->equips_dirty;
+    role->equips.erase(item_id);
+    role->equips_dirty = true;
+    if (!repository_->SaveRole(*role)) {
+      role->equips = old_equips;
+      role->equips_dirty = old_dirty;
+      status = kItemEquipFail;
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemEquipOk) {
+    // sc_item_down_equip @0x1da9fc8 reads the gerID and pos back, then finds
+    // the equipped ItemData by (gerID, pos) and clears its gerID/pos.
+    out->WriteU64(ger_uid);
+    out->WriteU8(pos);
+  }
+  std::printf("[world] item down_equip role=%lld ger=%llu pos=%u item=%u status=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(pos), item_id, static_cast<unsigned>(status));
 }
 
 
