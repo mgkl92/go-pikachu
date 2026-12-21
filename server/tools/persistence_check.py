@@ -236,6 +236,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             DRAGON_ZONE,
                             CMD_FAMILY_INFO, CMD_FAMILY_CREATE,
                             CMD_FAMILY_CREATE_CONSUME, CMD_FAMILY_LEAVE,
+                            CMD_FAMILY_REQUEST_JOIN, FAMILY_JOIN_OK,
+                            family_request_list, family_member_power,
+                            family_impeach_list,
                             family_worship, family_worship_fight,
                             family_worship_info, family_worship_limit,
                             role_suggest_open, role_suggest,
@@ -7340,6 +7343,98 @@ def main() -> int:
             f"ko={race_ko_before['count']}/{race_ko_after['count']} "
             f"snap_same={race_snap_before == race_snap_after} "
             f"rows_same={race_rows_key(race_ko_after) == race_rows_key(race_ko_before)}")
+
+        print("phase 67: 公会成员权限/弹劾列表/申请列表 survive SIGKILL")
+        # M37 adds three read-only TK_UnionManager commands (no schema change):
+        # 0x3426 member power, 0x344c impeach list and 0x340f request list. A
+        # fresh owner and member create/join a guild, then a SIGKILL must keep
+        # the same responses for both re-logged accounts.
+        guild37_owner_account = account + "g37o"
+        guild37_member_account = account + "g37m"
+        owner37 = login(args.port, guild37_owner_account)
+        member37 = login(args.port, guild37_member_account)
+        owner37_role = role_snapshot(owner37)["uid"]
+        member37_role = role_snapshot(member37)["uid"]
+        owner37.close()
+        member37.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold = 1000000 WHERE id IN (?, ?)",
+                    (owner37_role, member37_role))
+        con.commit()
+        con.close()
+        server.start()
+        owner37 = login(args.port, guild37_owner_account)
+        member37 = login(args.port, guild37_member_account)
+        guild37_name = "公会" + guild37_owner_account[-5:]
+        guild37_raw = guild37_name.encode()
+        guild37_created = Reader(owner37.call(
+            CMD_FAMILY_CREATE,
+            struct.pack(">H", len(guild37_raw)) + guild37_raw + bytes([0])).payload)
+        guild37_status = guild37_created.u8()
+        guild37_row = read_family_row(guild37_created)
+        guild37_created.u32()
+        guild37_id = guild37_row["familyID"]
+        owner37_power0 = family_member_power(owner37)
+        owner37_req0 = family_request_list(owner37)
+        owner37_imp0 = family_impeach_list(owner37)
+        guild37_joined = Reader(member37.call(
+            CMD_FAMILY_REQUEST_JOIN, struct.pack(">I", guild37_id)).payload)
+        guild37_join_status = guild37_joined.u8()
+        guild37_join_flag = guild37_joined.u8()
+        guild37_join_req = guild37_joined.u32()
+        guild37_join_family = guild37_joined.u32()
+        guild37_join_consumed = guild37_joined.pos == len(guild37_joined.data)
+        member37_power0 = family_member_power(member37)
+        owner37_req1 = family_request_list(owner37)
+        member37_req1 = family_request_list(member37)
+        owner37_imp1 = family_impeach_list(owner37)
+        member37_imp1 = family_impeach_list(member37)
+        owner37_hosted = family_member_power(owner37)
+        owner37.close()
+        member37.close()
+
+        server.kill()
+        server.start()
+        owner37 = login(args.port, guild37_owner_account)
+        member37 = login(args.port, guild37_member_account)
+        owner37_power_kept = family_member_power(owner37)
+        owner37_req_kept = family_request_list(owner37)
+        owner37_imp_kept = family_impeach_list(owner37)
+        member37_power_kept = family_member_power(member37)
+        member37_req_kept = family_request_list(member37)
+        member37_imp_kept = family_impeach_list(member37)
+        owner37.close()
+        member37.close()
+        failures += not step(
+            "M37 member power, impeachment list and request list match after SIGKILL",
+            guild37_status == FAMILY_CREATE_OK and guild37_id > 0
+            and guild37_join_status == FAMILY_JOIN_OK
+            and guild37_join_flag == 1 and guild37_join_req == 0
+            and guild37_join_family == guild37_id and guild37_join_consumed
+            and owner37_power0 == ([1, 2, 3, 4, 5, 6, 7], True)
+            and owner37_req0 == (0, 0, True)
+            and owner37_imp0 == (1, [], True)
+            and member37_power0 == ([], True)
+            and owner37_req1 == (0, 0, True)
+            and member37_req1 == (0, 0, True)
+            and owner37_imp1 == (1, [member37_role], True)
+            and member37_imp1 == (1, [member37_role], True)
+            and owner37_hosted == ([1, 2, 3, 4, 5, 6, 7], True)
+            and owner37_power_kept == owner37_power0
+            and owner37_req_kept == owner37_req1
+            and owner37_imp_kept == owner37_imp1
+            and member37_power_kept == member37_power0
+            and member37_req_kept == member37_req1
+            and member37_imp_kept == member37_imp1,
+            f"create={guild37_status}/{guild37_id} join={guild37_join_status}/"
+            f"{guild37_join_flag}/{guild37_join_family}/{guild37_join_consumed} "
+            f"owner_power={owner37_power0}->{owner37_power_kept} "
+            f"member_power={member37_power0}->{member37_power_kept} "
+            f"owner_req={owner37_req0}/{owner37_req1}->{owner37_req_kept} "
+            f"member_req={member37_req1}->{member37_req_kept} "
+            f"owner_imp={owner37_imp0}/{owner37_imp1}->{owner37_imp_kept} "
+            f"member_imp={member37_imp1}->{member37_imp_kept}")
 
         # v50 -> v51: a copy with the new home tables/column removed and
         # user_version rewound to 50 must migrate back to 51 without touching

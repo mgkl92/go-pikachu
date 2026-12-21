@@ -2107,6 +2107,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdDragonTalk: OnDragonTalk(session, in, out); break;
     case kCmdDragonGetTalk: OnDragonGetTalk(session, in, out); break;
     case kCmdFamilyInfo: OnFamilyInfo(session, in, out); break;
+    case kCmdFamilyRequestList: OnFamilyRequestList(session, in, out); break;
+    case kCmdFamilyGetMemberPower: OnFamilyGetMemberPower(session, in, out); break;
+    case kCmdFamilyImpeachList: OnFamilyImpeachList(session, in, out); break;
     case kCmdFamilyCreate: OnFamilyCreate(session, in, out); break;
     case kCmdFamilyCreateConsume: OnFamilyCreateConsume(session, in, out); break;
     case kCmdFamilyGetList: OnFamilyGetList(session, in, out); break;
@@ -13234,6 +13237,83 @@ void World::OnFamilyInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
                 static_cast<long long>(role->id), static_cast<long long>(guild->id),
                 guild->name.c_str(), guild->members.size(), out->size());
   }
+}
+
+void World::OnFamilyRequestList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_family_request_list 0x340f has no body.
+  // sc_family_request_list @0x1f90704 reads u8 status; only status 0 continues
+  // with u16 count + count x PM_FamilyReuest. Applications auto-approve on this
+  // server, so there is never a pending row: always answer 0/0.
+  Role* role = RoleOf(session);
+  out->WriteU8(0);
+  out->WriteU16(0);
+  std::printf("[world] family request_list role=%lld status=0 count=0\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id));
+}
+
+void World::OnFamilyGetMemberPower(SessionState* session, SerBuffer* in,
+                                   SerBuffer* out) {
+  (void)in;  // cs_family_get_member_power 0x3426 has no body.
+  // sc_family_get_member_power @0x1f91668 reads u16 count + count x u8 code.
+  // Codes 1..7 are 加人/审核申请, 踢人, 转让会长, 改职位, 公会战, 解散,
+  // 改公告/宣言. The owner gets all seven; a title-2 vice owner gets 踢人 and
+  // 改职位; a plain member (or a role with no guild) gets an empty list.
+  Role* role = RoleOf(session);
+  const Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  std::vector<uint8_t> codes;
+  if (role != nullptr && guild != nullptr) {
+    const GuildMember* self = nullptr;
+    for (const GuildMember& member : guild->members) {
+      if (member.role_id == role->id) {
+        self = &member;
+        break;
+      }
+    }
+    const bool is_owner =
+        guild->owner_role_id == role->id ||
+        (self != nullptr && self->title == kGuildTitleOwner);
+    if (is_owner) {
+      codes = {1, 2, 3, 4, 5, 6, 7};
+    } else if (self != nullptr && self->title == 2) {
+      codes = {2, 4};
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(codes.size()));
+  for (uint8_t code : codes) out->WriteU8(code);
+  std::printf("[world] family member_power role=%lld guild=%lld count=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id),
+              codes.size());
+}
+
+void World::OnFamilyImpeachList(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  (void)in;  // cs_family_impeach_list 0x344c has no body.
+  // sc_family_impeach_list @0x1f928d4 reads u8 allowed; only allowed == 1
+  // continues with u16 count + count x u32 roleID. No guild answers 0 alone;
+  // with a guild the client (TK_NodeUnionMember::setMemberData) queries its own
+  // roleID through queryCanImpeach to decide whether the 弹劾 button appears,
+  // so the list carries every non-owner member's roleID.
+  Role* role = RoleOf(session);
+  const Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  if (guild == nullptr) {
+    out->WriteU8(0);
+    std::printf("[world] family impeach_list role=%lld no-guild allowed=0 rows=0\n",
+                static_cast<long long>(role == nullptr ? 0 : role->id));
+    return;
+  }
+  std::vector<uint32_t> role_ids;
+  for (const GuildMember& member : guild->members) {
+    if (member.role_id == guild->owner_role_id) continue;
+    if (member.title == kGuildTitleOwner) continue;
+    role_ids.push_back(static_cast<uint32_t>(member.role_id));
+  }
+  out->WriteU8(1);
+  out->WriteU16(static_cast<uint16_t>(role_ids.size()));
+  for (uint32_t role_id : role_ids) out->WriteU32(role_id);
+  std::printf("[world] family impeach_list role=%lld guild=%lld allowed=1 rows=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<long long>(guild->id), role_ids.size());
 }
 
 void World::OnFamilyCreateConsume(SessionState* session, SerBuffer* in, SerBuffer* out) {

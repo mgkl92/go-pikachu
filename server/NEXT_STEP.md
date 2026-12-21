@@ -12262,3 +12262,41 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   按 stub_report 后续分片；B8 剩余 1018 条协议桩只登记。
 - B7 已可达原 UI 的剩余操作项仍待补（110 GM 入口、家园剩余子命令、分解/合成提交、
   商店刷新/限购、膜拜任务战斗、M15 累计箱、M35 从其他入口打开对比面板）。
+
+
+## 2026-12-21 ★ M37 公会成员权限与弹劾列表基础帧（`TK_UnionManager`，无 schema 变更，仍 v51）
+
+### 结论
+
+- 三个只读 STUB 改为真实 handler，均相邻 +1（`frame.hpp` / `protocol.yaml` /
+  `--self-test` 无需改）：`cs_family_get_member_power 0x3426→0x3427`、
+  `cs_family_impeach_list 0x344C→0x344D`、`cs_family_request_list 0x340F→0x3410`。
+- `0x3427` 线序：`u16 count + count×u8`；会长（`title==1` 或
+  `guild.owner_role_id==role.id`）回 `[1,2,3,4,5,6,7]`，副会（`title==2`）回
+  `[2,4]`，普通成员/无公会回空。`0x344D`：无公会只回 `u8 allowed=0`；有公会回
+  `u8 1 + u16 count + count×u32`，列表为所有非会长成员 roleID（供
+  `TK_UnionManager::queryCanImpeach` 与 `0x25a` 成员面板入口判定）。
+  `0x3410`：当前入会自动通过无待审申请，固定回 `u8 status=0 + u16 count=0`。
+- 断言：`vertical_slice` 新增 3 条（公会创建/加入/解散流程内：会长权限位图、
+  普通成员空权限、双方弹劾列表、解散后 allowed=0 与 request_list 合法 0/0），
+  总计 **399 PASS ×2**（同库重启服务 vs1/vs2 全绿）；`persistence_check` 新增
+  phase 67 一条（两账号建会/入会 + SIGKILL 重启前后 member_power/request_list/
+  impeach_list 完全一致），总计 **250 PASS**，`SCHEMA_VERSION=51` 不变。
+  `stub_report --no-log`：**241 implemented / 1015 stubs**（+3）。
+- arm64 原 UI 验收通过（AVD `pkq` + `build/libgame_fix28.so` + `/tmp/pkq_b7.db`
+  副本 `/tmp/pkq_m37_ui.db`）：`m5_launch.sh` 冷启动 `M5 PASS (error get=0)`；
+  主城公会 `(888,1722)` 打开 `TK_LayerUnionMain`，服务端实收 `0x3405→0x3406`、
+  `0x3426→0x3427 out=9B count=7`、`0x340F→0x3410 out=3B`；点左侧成员按钮
+  （`TK_NodeUnionButton 0x25a`）实收 `0x344C→0x344D out=7B allowed=1 rows=1`，
+  打开 `TK_LayerMemberManager` / `TK_LayerUnionMemberList`，渲染
+  `vsh11106`（会长）/`guest_3`（成员）两行，无 SIGSEGV；截图
+  `artifacts/m37_guild_members_20261221.png`；验收后恢复原 12381 服务。
+- 文档：新增 `M37_GUILD_MEMBER_POWER.md`；同步 `HANDOFF_NEXT.md` /
+  `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+### 待办
+
+- 公会写命令（改权限、踢人、弹劾提交/处理、转让会长、审批/拒绝申请、改名/宣言等）
+  仍为 STUB，按 `stub_report` 后续分片推进；B8 剩余 1015 条协议桩只登记。
+- 副会 title=2 权限分支已预留但当前无创建路径；成员账号视角的弹劾按钮与提交未做
+  原 UI 验收。

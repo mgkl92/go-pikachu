@@ -748,6 +748,12 @@ CMD_FAMILY_CREATE_CONSUME = 0x3409
 CMD_FAMILY_REQUEST_JOIN = 0x33FD
 CMD_FAMILY_LEAVE = 0x340B
 CMD_FAMILY_MEMBER_LIST = 0x3445
+CMD_FAMILY_REQUEST_LIST = 0x340F
+SC_FAMILY_REQUEST_LIST = 0x3410
+CMD_FAMILY_GET_MEMBER_POWER = 0x3426
+SC_FAMILY_GET_MEMBER_POWER = 0x3427
+CMD_FAMILY_IMPEACH_LIST = 0x344C
+SC_FAMILY_IMPEACH_LIST = 0x344D
 CMD_FAMILY_WORSHIP = 0x343A
 SC_FAMILY_WORSHIP = 0x343B
 CMD_FAMILY_WORSHIP_FIGHT = 0x343C
@@ -3155,6 +3161,38 @@ def task_operate(client: "Client", op: int, task_id: int) -> dict:
     out["rewards"] = dsign_rewards(r, r.u16())
     out["trailing"] = len(r.data) - r.pos
     return out
+
+
+def family_request_list(client: "Client") -> tuple[int, int, bool]:
+    """cs_family_request_list (0x340F, empty) -> 0x3410 {u8 status[, u16 n]}."""
+    reply = client.call(CMD_FAMILY_REQUEST_LIST)
+    assert reply.cmd == SC_FAMILY_REQUEST_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    count = r.u16() if status == 0 else 0
+    return status, count, r.pos == len(r.data)
+
+
+def family_member_power(client: "Client") -> tuple[list[int], bool]:
+    """cs_family_get_member_power (0x3426, empty) -> 0x3427 {u16 n, n x u8}."""
+    reply = client.call(CMD_FAMILY_GET_MEMBER_POWER)
+    assert reply.cmd == SC_FAMILY_GET_MEMBER_POWER, hex(reply.cmd)
+    r = Reader(reply.payload)
+    codes = [r.u8() for _ in range(r.u16())]
+    return codes, r.pos == len(r.data)
+
+
+def family_impeach_list(client: "Client") -> tuple[int, list[int], bool]:
+    """cs_family_impeach_list (0x344C, empty) -> 0x344D.
+
+    Reads u8 allowed; only allowed == 1 continues with u16 count + u32 roleIDs.
+    """
+    reply = client.call(CMD_FAMILY_IMPEACH_LIST)
+    assert reply.cmd == SC_FAMILY_IMPEACH_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    allowed = r.u8()
+    role_ids = [r.u32() for _ in range(r.u16())] if allowed == 1 else []
+    return allowed, role_ids, r.pos == len(r.data)
 
 
 def family_worship(client: "Client", kind: int) -> dict:
@@ -7873,6 +7911,20 @@ def run(port: int, account: str) -> bool:
         and members.pos == len(members.data),
         f"echo={echo} rows={rows} consumed={members.pos}/{len(members.data)}")
 
+    # 28s'. M37: the owner gets all seven power codes, no pending join
+    # applications, and an impeachment list that answers allowed=1 with no rows.
+    owner_power, owner_power_ok = family_member_power(client)
+    owner_req_status, owner_req_count, owner_req_ok = family_request_list(client)
+    owner_imp_allowed, owner_imp_ids, owner_imp_ok = family_impeach_list(client)
+    failures += not step(
+        "cs_family_get_member_power/request_list/impeach_list answer the owner",
+        owner_power == [1, 2, 3, 4, 5, 6, 7] and owner_power_ok
+        and owner_req_status == 0 and owner_req_count == 0 and owner_req_ok
+        and owner_imp_allowed == 1 and owner_imp_ids == [] and owner_imp_ok,
+        f"power={owner_power}/{owner_power_ok} "
+        f"request={owner_req_status}/{owner_req_count}/{owner_req_ok} "
+        f"impeach={owner_imp_allowed}/{owner_imp_ids}/{owner_imp_ok}")
+
     # 28t. A second account lists the guild and joins it. The list only answers a
     # role without a guild (TK_LayerCreateUnionList is the 创建/加入 page), and the
     # row is one PM_FamilySummary::create.
@@ -7935,6 +7987,21 @@ def run(port: int, account: str) -> bool:
         f"owner cur={owner_family['curNum']} members={member_ids} "
         f"guest noUnion={guest_no_union} cur={guest_family['curNum']}")
 
+    # 28t''. M37: a plain member has no power codes, while both accounts' impeach
+    # lists carry the non-owner member's roleID (queryCanImpeach).
+    guest_power, guest_power_ok = family_member_power(guest)
+    owner_imp2_allowed, owner_imp2_ids, owner_imp2_ok = family_impeach_list(client)
+    guest_imp_allowed, guest_imp_ids, guest_imp_ok = family_impeach_list(guest)
+    failures += not step(
+        "member power is empty and both impeach lists name the member",
+        guest_power == [] and guest_power_ok
+        and owner_imp2_allowed == 1 and owner_imp2_ids == [guest_role]
+        and owner_imp2_ok and guest_imp_allowed == 1
+        and guest_imp_ids == [guest_role] and guest_imp_ok,
+        f"member_power={guest_power}/{guest_power_ok} "
+        f"owner_impeach={owner_imp2_allowed}/{owner_imp2_ids}/{owner_imp2_ok} "
+        f"member_impeach={guest_imp_allowed}/{guest_imp_ids}/{guest_imp_ok}")
+
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the
     # (now empty) family row.
@@ -7965,6 +8032,20 @@ def run(port: int, account: str) -> bool:
         disband_status == FAMILY_LEAVE_OK and disband_row["familyID"] == 0
         and gone == 1 and disband.pos == len(disband.data),
         f"status={disband_status} row={disband_row['familyID']} probe={gone}")
+
+    # 28u'. M37: once the guild is disbanded the power list is empty, the
+    # impeachment list answers allowed=0 alone, and request_list stays 0/0.
+    gone_power, gone_power_ok = family_member_power(client)
+    gone_imp_allowed, gone_imp_ids, gone_imp_ok = family_impeach_list(client)
+    gone_req_status, gone_req_count, gone_req_ok = family_request_list(client)
+    failures += not step(
+        "M37 family frames are well-formed with no guild",
+        gone_power == [] and gone_power_ok
+        and gone_imp_allowed == 0 and gone_imp_ids == [] and gone_imp_ok
+        and gone_req_status == 0 and gone_req_count == 0 and gone_req_ok,
+        f"power={gone_power}/{gone_power_ok} "
+        f"impeach={gone_imp_allowed}/{gone_imp_ids}/{gone_imp_ok} "
+        f"request={gone_req_status}/{gone_req_count}/{gone_req_ok}")
 
     # 28v. 飞机 state machine: sign -> attack -> refuse -> unrequest. The counters
     # live in the `karos` row (schema v34); 0x39d2 carries the remaining challenges

@@ -868,6 +868,19 @@ inline constexpr uint16_t kScFamilyLeave = 0x340C;
 // PM_FamilyMember::create. TK_NodeUnionRank sorts the array by power itself.
 inline constexpr uint16_t kCmdFamilyMemberList = 0x3445;
 inline constexpr uint16_t kScFamilyMemberList = 0x3446;
+// 公会成员权限与弹劾列表 (M37, TK_UnionManager), all read-only:
+//   0x340f cs_family_request_list -> 0x3410 sc_family_request_list
+//          {u8 status, u16 n, n x PM_FamilyReuest} (this server: 0/0)
+//   0x3426 cs_family_get_member_power -> 0x3427 sc_family_get_member_power
+//          {u16 count, count x u8 code}; owner 1..7, vice 2/4, member none
+//   0x344c cs_family_impeach_list -> 0x344d sc_family_impeach_list
+//          {u8 allowed[, u16 count, count x u32 roleID]} (only when allowed=1)
+inline constexpr uint16_t kCmdFamilyRequestList = 0x340F;
+inline constexpr uint16_t kScFamilyRequestList = 0x3410;
+inline constexpr uint16_t kCmdFamilyGetMemberPower = 0x3426;
+inline constexpr uint16_t kScFamilyGetMemberPower = 0x3427;
+inline constexpr uint16_t kCmdFamilyImpeachList = 0x344C;
+inline constexpr uint16_t kScFamilyImpeachList = 0x344D;
 // 膜拜钻石兽 (404, TK_LayerUnionOrz / TK_UnionManager). The two generated STUBs
 // 0x343e / 0x3443 only cover the info/limit probes; the client also sends the
 // worship action 0x343a {u8 type} and the challenge 0x343c (empty).
@@ -2831,6 +2844,9 @@ class World {
   DragonPlaneState& DragonPlane(const Role& role);
   bool DragonArriveIfDue(Role* role, uint32_t now);
   void OnFamilyInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyRequestList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyGetMemberPower(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyImpeachList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyCreate(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyCreateConsume(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyGetList(SessionState* session, SerBuffer* in, SerBuffer* out);

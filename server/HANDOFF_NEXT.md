@@ -10,7 +10,20 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M36 王者争霸基础帧已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M37 公会成员权限与弹劾列表基础帧已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v51）**：
+- 三个只读 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
+  `cs_family_get_member_power 0x3426→0x3427`（u16 count + count×u8：会长 `[1..7]`、副会 `[2,4]`、普通成员/无公会空）、
+  `cs_family_impeach_list 0x344C→0x344D`（无公会 `u8 allowed=0`；有公会 `allowed=1` + 所有非会长 roleID 列表）、
+  `cs_family_request_list 0x340F→0x3410`（固定 `u8 status=0 + u16 count=0`，当前入会自动通过无待审申请）。
+- 断言：`vertical_slice` **399 ×2**（+3 条 M37，同库重启服务后 vs1/vs2 全绿）、
+  `persistence_check` **250**（phase 67：两账号建会/入会 + SIGKILL 前后三项回包一致）、
+  `stub_report --no-log` **241 implemented / 1015 stubs**；build / `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI 验收通过：`build/libgame_fix28.so` + `/tmp/pkq_b7.db` 副本，主城公会 → `TK_LayerUnionMain` → 成员（`TK_NodeUnionButton 0x25a`）
+  实际收到 `0x344C→0x344D out=7B allowed=1 rows=1` 并打开 `TK_LayerMemberManager` / `TK_LayerUnionMemberList` 两行成员，无 SIGSEGV；
+  截图 `artifacts/m37_guild_members_20261221.png`。规格 `M37_GUILD_MEMBER_POWER.md`。
+- 注意：公会权限修改/踢人/弹劾提交/转让等写命令仍是 STUB；B8 剩余 1015 条协议桩只登记、不批量实现。
+
+**上一轮（2026-12-21）**：**M36 王者争霸基础帧已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
 - 三个 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
   `cs_race2_info 0x3481→0x3482`（无赛季时 11 字节空帧：u8 stage + u16 0 groups + u8 signup + u8 stageFlag + u16 0 fighters + u32 lastReplay）、
   `cs_race2_openclose 0x3485→0x3486`（u8 flag 归一化回显）、
@@ -1139,14 +1152,20 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M36 王者争霸基础帧已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M37 公会成员权限与弹劾列表基础帧已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v51）**：
+三个只读命令相邻 +1：`0x3426→0x3427`（会长 `[1..7]` / 副会 `[2,4]` / 普通成员与无公会空）、
+`0x344C→0x344D`（无公会 allowed=0；有公会 allowed=1 + 非会长 roleID 列表）、
+`0x340F→0x3410`（固定 status=0 + count=0）。无需改 `frame.hpp`/`protocol.yaml`/`--self-test`。
+`vertical_slice` **399 ×2**、`persistence_check` **250**（phase 67 跨 SIGKILL）、stub_report **241/1015**。
+arm64 原 UI 已从公会成员按钮 `0x25a` 打开 `TK_LayerMemberManager` 两行成员（截图 `artifacts/m37_guild_members_20261221.png`）。
+规格 `M37_GUILD_MEMBER_POWER.md`。下一步：按 stub_report 选下一片剩余高调用者；公会写命令与 B8 剩余 1015 条桩只登记。
+
+**上一轮（2026-12-21）**：**M36 王者争霸基础帧已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
 三个 STUB 改真实 handler：`0x3481→0x3482` 空赛季 11 字节、`0x3485→0x3486` open 回显、
 `0x3496→0x3497` 空体（触发回放重载）；全部相邻 +1，无需改 `frame.hpp`/`protocol.yaml`/`--self-test`。
 `vertical_slice` **396 ×2**（同库重启双账号全绿）、`persistence_check` **249**（phase 66 跨 SIGKILL）、
 stub_report **238/1018**。原 UI 入口 `createEntryDialog` 返回 0、赛场菜单无 KingRace 项，**不可达，未跑 arm64**。
-规格 `M36_KINGRACE_BASIC.md`；B8 剩余 1018 条桩只登记。下一步：补 B7 已可达原 UI 的剩余操作项，并按
-stub_report 选下一片高调用者（`0x4fb1/0x5cf9/0x5e25` 各 18 hits、`0x571d/0x2973/0x498d` 各 9 hits、
-`0x3426/0x344c` 各 6 hits 等）。
+规格 `M36_KINGRACE_BASIC.md`；B8 剩余 1018 条桩只登记。
 
 **上一轮（2026-12-20）**：**114 成就（`xml/task` type 3，205 行）已完成协议级 + 持久化断言（无新增协议、无 schema 变更，仍 v51）**：
 复用 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89` 与 `task` 表；实现 `EvaluateTask` 的
@@ -2344,7 +2363,19 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-20 114 成就，服务端 + 测试 + 文档）**：
+**本轮（2026-12-21 M37 公会成员权限与弹劾列表，服务端 + 测试 + 文档）**：
+改动：`include/pkq/world.hpp` 新增三对命令常量与 `OnFamilyRequestList` / `OnFamilyGetMemberPower` /
+`OnFamilyImpeachList` 声明；`src/world.cpp` 新增三个只读 handler（权限位图会长 1..7、副会 2/4、
+弹劾列表非会长 roleID、申请列表固定 0/0）；无 schema/迁移/`frame.hpp`/`protocol.yaml` 改动。
+`tools/vertical_slice.py` 新增 3 条 M37（总 **399 ×2**，同库重启双账号全绿）；
+`tools/persistence_check.py` 新增 phase 67 一条（总 **250**，SIGKILL 前后三项回包一致，`SCHEMA_VERSION=51` 不变）；
+`stub_report --no-log` **241 implemented / 1015 stubs**。arm64 原 UI 已用 `build/libgame_fix28.so` +
+`/tmp/pkq_b7.db` 副本验收成员面板（截图 `artifacts/m37_guild_members_20261221.png`），随后恢复设备 12381
+原服务与 `/tmp/pkq_b7.db`；设备库/`build/libgame_fix28.so` 未提交。文档 `M37_GUILD_MEMBER_POWER.md` /
+`M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。下一步：按 `stub_report`
+选下一片剩余高调用者；公会写操作与 B8 剩余 1015 条协议桩只登记、不批量实施。
+
+**早前（2026-12-20 114 成就，服务端 + 测试 + 文档）**：
 改动：`include/pkq/domain.hpp` `SessionState::achievement_claimable`；`include/pkq/world.hpp`
 新增 `kTaskTypeAchievement`、成就条件常量（409/2001/2002/2005/2201/2202/2203/2207/2208/
 2224/2225）、`PushAchievementChange` 与 `NanmRankOfRole` 声明；`src/world.cpp`
