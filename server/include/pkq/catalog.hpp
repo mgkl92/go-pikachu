@@ -812,6 +812,12 @@ class Catalog {
   [[nodiscard]] const std::vector<RandomCombineCostProto>& random_combine_costs() const {
     return random_combine_costs_;
   }
+  [[nodiscard]] bool HasRandomCombineCost(uint8_t category, uint8_t star) const {
+    const uint16_t key =
+        static_cast<uint16_t>((static_cast<uint16_t>(category) << 8) | star);
+    return random_combine_cost_index_.find(key) !=
+           random_combine_cost_index_.end();
+  }
   [[nodiscard]] uint32_t RandomCombineCost(uint8_t category, uint8_t star) const {
     const auto it = random_combine_cost_index_.find(
         static_cast<uint16_t>((static_cast<uint16_t>(category) << 8) | star));

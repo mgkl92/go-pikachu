@@ -12522,3 +12522,35 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   `[db] schema at version 52 (was 52)`）。
 - 文档：新增 `M45_PUNCH_INFO.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
   `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+## 2026-12-21 ★ B7 原 UI 推进：115 分解炉提交 + 103 合成炉随机合成（零金币成本 bug 修复）
+
+- 115 分解炉：`/tmp/pkq_b7_m29.db` 副本 + `build/libgame_fix28.so` 冷启动
+  `M5 PASS (error get=0)`；主城横向滑到合成炉 → 分解炉 `PM_LayerResolveMain`
+  （进入时客户端发 `0x299B/0x299D` 成本查询）。点材料环空槽打开
+  `PM_LayerResolvePackage`，切「训练师装备」选 15618「精灵王的手表」（5 星）
+  确定，面板显示评分 2000/史诗；点分解经高星确认后实收
+  `0x2994 in=11B -> 0x2995 out=26B`，日志
+  `[world] item decompose role=1 entries=1 furnace=1 id=1 badge=819 resolve=124 items=1`，
+  推 `0x2984/0x296D/0x277D/0x277F/0x27C3/0x27D8`；奖励弹窗 徽章*819 /
+  奥义结晶*124 / 超级能量源矿*18。DB：消耗 15618×1，增 20104×18，徽章
+  2220→3039，resolve_coin 0→124。截图
+  `artifacts/b7_20261221/m29_decompose_pick_20261221.jpg` /
+  `m29_decompose_reward_20261221.jpg`。
+- 103 合成炉：原 UI 随机合成放入 5 件 3 星牧神装备（图腾/黄金之心/山羊角/
+  面具/铁甲），显示 `4星 装备+0`、金币消耗 0。首轮 `0x3391` 被拒且 DB 不变，
+  根因 `PlanRandomCombine` 把 `RandomCombine` 的合法 0 成本当非法；新增
+  `Catalog::HasRandomCombineCost`，改用存在性校验后重启重试成功：实收
+  `0x3391 in=46B -> out=1B`，日志
+  `[world] combine do role=1 kind=2 p2=0 p3=2 n=5 gold=0 gers+0 items+1`，
+  推 `0x3394 out=13B`，弹窗「恭喜主人获得」（兔，品阶+4、等级 0）；DB 消耗
+  10314..10318 各 1，新增 20303×1，金币不变。截图
+  `artifacts/b7_20261221/m30_compose_random_pick_20261221.jpg` /
+  `m30_compose_random_ready_20261221.jpg` /
+  `m30_compose_random_reward_20261221.jpg`。
+- 测试：`tools/vertical_slice.py` 增 1 条 category-2 3 星零金币随机合成回归，
+  同库重启双账号 `m30zeroa`/`m30zbb2` 各 **414 PASS**；`persistence_check`
+  **263 PASS**；`stub_report --no-log` **259 implemented / 997 stubs**；build /
+  `--self-test` / ctest 1/1 全绿；schema 仍 v52。验收后恢复 12381 原服务与
+  `/tmp/pkq_b7.db`。B7 未勾项剩 5 项（103 子面板、109 子操作、404 子操作、
+  110 联系GM、家园 7 条子操作）。

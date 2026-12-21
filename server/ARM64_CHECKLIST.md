@@ -4,14 +4,14 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **413 ×2** /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **414 ×2** /
 > `persistence_check` **263**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
-> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧、M45 拳动信息帧通过，404 膜拜/109 商店/
-> 115 分解炉/103 合成炉/家园任务大厅与魔藤主面板已实机打开（操作子集见下方记录）；
-> 110 联系GM 与部分子面板操作仍待补。
+> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧、M45 拳动信息帧通过，115 分解炉提交/奖励弹窗与
+> 103 合成炉随机合成提交通过，404 膜拜/109 商店/家园任务大厅与魔藤主面板已实机打开
+> （操作子集见下方记录）；110 联系GM 与部分子面板操作仍待补。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -650,8 +650,8 @@
   待真机确认商店面板、`PM_UnionShop` 刷新/限购、`PM_LayerHomeLandChooseSeed` 种子列表与
   `TK_ShopMain` 支付页刷新；断言：`vertical_slice` **343 ×2**、`persistence_check`
   **225**（phase 58，`M28_SHOP_FULL.md`）。
-- [ ] **115 分解炉（`ItemManager` 五条命令，schema 仍 v48）**（2026-12-20 协议级 +
-  持久化断言，**arm64 原 UI 待验**）：`cs_item_decompose 0x2994→0x2995`（kind 1
+- [x] **115 分解炉（`ItemManager` 五条命令，schema 仍 v48）**（2026-12-20 协议级 +
+  持久化断言，2026-12-21 arm64 原 UI 提交通过）：`cs_item_decompose 0x2994→0x2995`（kind 1
   精灵/2 装备/3 符文/4 训练师装备/5 特性书，最多 10 件炉内材料）、
   `cs_item_decompose_again 0x2999→0x299A`（扣 1 还原药剂，缺药返 5）、
   `cs_item_decompose_by_money 0x2997→0x2998`（扣 30 钻石，不耗药）、
@@ -659,11 +659,11 @@
   `cs_item_decompose_again_cost 0x299D→0x299E`（1×还原药剂）；解析
   `xml/item/equip_decompose`、`equip_dec_grade`、`decompose_book`；奖励模板行
   type3 徽章/type6 打包物品，奥义结晶走 `Role::resolve_coin` + push 0x27D8；
-  待真机从原分解炉面板确认 6×7 材料格、`onMultiBuyClick` 发送、奖励弹窗与
-  `resolveCost` 显示；断言：`vertical_slice` **350 ×2**、`persistence_check`
-  **229**（phase 59，`M29_DECOMPOSE.md`）。
+  2026-12-21 原 UI 已确认材料环/选择面板、`onMultiBuyClick` 发送、奖励弹窗与
+  `resolveCost` 成本查询（`0x299B/0x299D`）；断言：`vertical_slice` **350 ×2**、
+  `persistence_check` **229**（phase 59，`M29_DECOMPOSE.md`）。
 - [ ] **103 合成炉（`PM_ComposeInterface`/`PM_ComposeMgr` 九条命令，schema 仍 v48）**
-  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  （2026-12-20 协议级 + 持久化断言，2026-12-21 原 UI 随机合成提交通过；其余子面板待验）：
   `cs_combine_do 0x3391→0x3392` + 推送 `0x3393/0x3394`、`cs_combine_info 0x3397→0x3398`、
   `cs_combine_mega_info 0x3399→0x339A`（20 行）、`cs_combine_do_mega 0x339C→0x339D`、
   `cs_combine_decompose_birds 0x339E→0x339F`（47150→22057 / 38060→22058）、
@@ -776,14 +776,31 @@
   顶部 6 类商店、常规/限时打折、商品格与价格/购买次数均正常渲染，进入时
   发 `0x2EBC -> out=4B`；截图 `m28_shop_20261221.jpg`。限时刷新/限购/
   种子列表/支付页刷新未逐项操作。
-- **115 分解炉（原 UI 面板通过）**：主城左滑 → 合成炉 →「分解炉」打开
-  `PM_LayerHomelandCompose` 10 格材料环、清空/分解/一键分解/规则按钮；
-  截图 `m29_decompose_20261221.jpg`。未放入材料提交（`onMultiBuyClick`）。
-- **103 合成炉（原 UI 主面板通过）**：主城左滑 2 次 →「合成炉」打开
-  `PM_LayerComposeMain`（随机合成/72专场、规则/魔镜/定向兑换/重生炉/
-  分解炉/批量合成、金币/点券余额、精灵/装备/训练师装备/速度装备/专属装备
-  按钮）；启动阶段已收 `0x3397 out=10B`、`0x3399 out=602B`、`0x28EF out=24B`；
-  截图 `m30_compose_20261221.jpg`。各子面板与随机合成操作未逐项提交。
+- **115 分解炉（原 UI 提交闭环通过）**：主城横向滑到合成炉 →「分解炉」
+  打开 `PM_LayerResolveMain`，进入发 `0x299B→0x299C` / `0x299D→0x299E`
+  成本查询；点材料环空槽（540,816）→ 选择面板切「训练师装备」→ 选
+  「精灵王的手表」15618（5 星）→ 确定，评分 2000/史诗；点「分解」经高星确认后
+  实收 `0x2994 in=11B -> out=26B`，日志 `[world] item decompose role=1 entries=1
+  furnace=1 id=1 badge=819 resolve=124 items=1`，推
+  `0x2984/0x296D/0x277D/0x277F/0x27C3/0x27D8`；奖励弹窗「徽章*819 /
+  奥义结晶*124 / 超级能量源矿*18」，DB 消耗 15618、增 20104×18、徽章
+  2220→3039、resolve_coin 0→124；截图
+  `artifacts/b7_20261221/m29_decompose_pick_20261221.jpg` /
+  `m29_decompose_reward_20261221.jpg`。`again/by_money` 按钮未逐项点击。
+- **103 合成炉（原 UI 随机合成闭环通过，含零金币成本修复）**：主城横向滑到
+  合成炉 → `PM_LayerComposeMain` →「随机合成」；点空槽（540,862）打开
+  `PM_LayerGeneralItemList`，切「装备」选 3 星牧神装备并「放入」5 格
+  （图腾/黄金之心/山羊角/面具/铁甲），面板显示 `4星 装备+0`、消耗金币 0。
+  首轮 `0x3391` 被拒且不改库，定位为服务端把 `RandomCombine` 的合法 0 成本
+  当成非法；修复 `PlanRandomCombine` + `Catalog::HasRandomCombineCost` 并补回归
+  断言后重启重试：点「合成」实收 `0x3391 in=46B -> out=1B`，日志
+  `[world] combine do role=1 kind=2 p2=0 p3=2 n=5 gold=0 gers+0 items+1`，
+  推 `0x3394 out=13B`，弹「恭喜主人获得」（兔，品阶+4、等级 0）；DB 消耗
+  10314..10318 各 1、新增 20303×1、金币不变。截图
+  `artifacts/b7_20261221/m30_compose_random_pick_20261221.jpg` /
+  `m30_compose_random_ready_20261221.jpg` /
+  `m30_compose_random_reward_20261221.jpg`。魔镜/重生/升星石/批量/涅槃等
+  其余子面板仍未逐项操作。
 - **家园 7 条（最近入口子集通过）**：主城点「魔藤」发 `0x5152 -> out=1253B`
   （`home cirrus info ... rows=8`）打开 8 节点生产/领奖面板（当前全锁）；
   左滑后点「任务大厅」打开家园任务/悬赏 NPC 面板（启动/进入已收

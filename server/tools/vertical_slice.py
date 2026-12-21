@@ -11565,6 +11565,27 @@ def run(port: int, account: str) -> bool:
         f"{bag_batch0.get(10501)}->{co_bag().get(10501)} "
         f"wallet={wallet_batch0}->{co_wallet()}")
 
+    # xml/item/RandomCombine Item star 1..4 cells are zero-cost; a star-3
+    # category-2 combine must still be accepted and only consume materials.
+    co_grant_item(10313, 5)
+    drain_pushes(co)
+    bag_zero0, wallet_zero0 = co_bag(), co_wallet()
+    zero_status = combine_do(co, 2, 0, 2, [10313] * 5)
+    zero_gers, zero_equips = combine_pushes(co)
+    zero_meta = box_item_meta().get(zero_equips[0][0], (0, 0)) if zero_equips else (0, 0)
+    failures += not step(
+        "kind 2 category-2 star-3 random combine accepts the zero 金币 cost cell "
+        "and pushes one 4-star equipment",
+        zero_status == 0 and zero_gers == [] and len(zero_equips) == 1
+        and zero_meta[0] not in (61, 62, 108, 109, 110, 111)
+        and zero_meta[1] == 4
+        and zero_equips[0][1:] == (1, 0, 4)
+        and co_bag().get(10313, 0) == bag_zero0.get(10313, 0) - 5
+        and co_wallet() == wallet_zero0,
+        f"status={zero_status} equips={zero_equips} meta={zero_meta} "
+        f"bag10313={bag_zero0.get(10313)}->{co_bag().get(10313)} "
+        f"wallet={wallet_zero0}->{co_wallet()}")
+
     # Category 1 random ger combine: 5 x 5020 (5-star) -> one 6-star spirit.
     co_grant_ger(5020, 5)
     co_grant_item(20007, 1000000)

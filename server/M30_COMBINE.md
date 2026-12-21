@@ -79,6 +79,9 @@
   - `PlanCombineRecipe` / `PlanRandomCombine`：先完整校验再原子扣费/扣物/改精灵，
     成功后 `SaveRole`，然后推 `0x28BE` 删除、`0x28EA` 新精灵、`0x3393` 合成精灵、
     `0x3394` 合成装备、`0x2984` 背包、`PushCurrency` 钱包；失败不写库不改背包。
+  - `PlanRandomCombine` 用 `Catalog::HasRandomCombineCost(category, star)` 判断成本
+    是否存在，不再把 `cost == 0` 当成非法：`xml/item/RandomCombine` 的 `Item` 类
+    star 1..4 合法成本就是 0（2026-12-21 原 UI 3 星装备随机合成发现并修复）。
     批量随机同一批禁止自喂（新产出在组间合并，不参与本批材料计数）。
   - 升星石 `StoneMode`（`ResolveStoneMode`，star5 / star6 各四档）：
     star5：type 57..60 → mode1/10M；41..44 → mode2/50M；85..88 → mode6/10M；
@@ -113,7 +116,8 @@
   - mega 5020→7190（推 0x28BE+0x28EA）与 stale uid=5；birds 47150×2→22057×2、
     38060→22058；mirror info/convert/commit(1) 扣 2000 钻石/abandon(2)/missing=3/
     8 星=4。
-  - 完整运行 **368 PASS ×2**（fresh DB 两次）。
+  - 完整运行 **368 PASS ×2**（fresh DB 两次）；2026-12-21 追加 1 条 category-2
+    3 星零金币随机合成回归，当前全量 **414 ×2**。
 - `tools/persistence_check.py`：`SCHEMA_VERSION=48` 不变（合成/涅槃/镜像均复用
   `role/ger/item/save`，pending 只在进程内）；新增 phase 60（3 条断言）：
   SQL 注入金币 60M/钻石 5000、7030×3/16401×3/22056×100 与 4×47150（等级
@@ -124,10 +128,20 @@
 - `cmake --build build -j8`、`./build/pkq-server --self-test`（all checks passed）、
   `ctest --test-dir build`（1/1）全绿。
 
-## 4. 待办
+## 4. arm64 原 UI 验收与剩余
 
-- arm64 原 UI 验收（`PM_LayerComposeMain` / `PM_LayerComposeAllMain` /
-  `PM_LayerMirrorMain` / `PM_LayerAlphaGerCompose`/`2` / `PM_LayerStoneCompose` /
-  `PM_RandomComposePlatformEx` / `PM_NirvanaRoleMainLayer` /
-  `PM_LayerFormationEquipLevelup` / `PM_LayerTrainerZEquipLevelUp`）待补；
-  设备服 12381 与 `build/libgame_fix28.so` 未触碰。
+- 2026-12-21 原 UI 随机合成闭环通过（`/tmp/pkq_b7_m29.db` 副本）：主城横向滑到
+  合成炉 → `PM_LayerComposeMain` →「随机合成」；点空槽（540,862）打开
+  `PM_LayerGeneralItemList`，切「装备」tab 选 3 星牧神装备并「放入」；依次放满
+  5 格（图腾/黄金之心/山羊角/面具/铁甲），面板显示 `4星 装备+0`、消耗金币 0。
+  首轮提交暴露服务端把 `cost==0` 当非法导致 `0x3391` 被拒且不改库；修复
+  `PlanRandomCombine` 成本存在性检查并加回归断言后，重启服务 + 冷启动重试：
+  点「合成」（540,1600）实收 `0x3391 in=46B -> out=1B`，日志
+  `[world] combine do role=1 kind=2 p2=0 p3=2 n=5 gold=0 gers+0 items+1`，
+  推 `0x3394 out=13B`，弹「恭喜主人获得」（兔，品阶+4、等级 0）；DB 消耗
+  10314..10318 各 1 并新增 20303×1，金币不变。截图
+  `artifacts/b7_20261221/m30_compose_random_pick_20261221.jpg` /
+  `m30_compose_random_ready_20261221.jpg` / `m30_compose_random_reward_20261221.jpg`。
+- 其余子面板（魔镜 `PM_LayerMirrorMain` / 重生/alpha / 升星石 / 批量 / 涅槃 /
+  阵型与训练师 Z 升级）仍待 arm64 原 UI 逐项补验；设备服 12381 与
+  `build/libgame_fix28.so` 未触碰。

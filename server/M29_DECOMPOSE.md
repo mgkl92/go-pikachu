@@ -84,9 +84,21 @@
   数据库一致；SIGKILL 重启后背包/钱包/数据库保持、旧 pending ID 与 by_money
   均返回 2；完整运行 **229 PASS**。
 
-## 4. 验证与待办
+## 4. 验证与 arm64 原 UI 验收
 
 - `cmake --build build -j8`、`./build/pkq-server --self-test`（all passed）、
   `ctest --test-dir build`（1/1）全绿。
-- arm64 原 UI 验收（`PM_LayerHomelandCompose::sendResolve` / 分解炉面板）待做，
-  按 B7 规则保留为未勾项；设备服 12381 与 `build/libgame_fix28.so` 未触碰。
+- 2026-12-21 arm64 原 UI 验收（`/tmp/pkq_b7_m29.db` 副本，`m5_launch.sh`
+  冷启动 `M5 PASS (error get=0)`）：主城横向滑到合成炉（824,1371）→ 合成炉 →
+  「分解炉」（837,522）打开 `PM_LayerResolveMain`；进入面板时客户端实发
+  `0x299B→0x299C` / `0x299D→0x299E` 成本查询。点材料环空槽 →（540,816）
+  打开 `PM_LayerResolvePackage`，切「训练师装备」tab，选「精灵王的手表」
+  15618（5 星）→ 确定；面板显示评分 `2000.00`、质量「史诗」。点「分解」
+  （798,1872）弹出高星确认框，点确定后实收 `0x2994 in=11B -> 0x2995 out=26B`；
+  服务端日志 `[world] item decompose role=1 entries=1 furnace=1 id=1 badge=819
+  resolve=124 items=1`，推送 `0x2984/0x296D/0x277D/0x277F/0x27C3/0x27D8`；
+  奖励弹窗显示「徽章*819 / 奥义结晶*124 / 超级能量源矿*18」，无 SIGSEGV。
+  DB 核对：`item` 消耗 15618×1、增加 20104×18（超级能量源矿）；`role` 徽章
+  `2220→3039`、`resolve_coin 0→124`。截图
+  `artifacts/b7_20261221/m29_decompose_pick_20261221.jpg` /
+  `m29_decompose_reward_20261221.jpg`；验收后恢复 12381 原服务与 `/tmp/pkq_b7.db`。

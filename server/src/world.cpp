@@ -5027,8 +5027,12 @@ uint8_t PlanRandomCombine(const Catalog& catalog, const Role& role, uint8_t cate
         group.push_back(item_id);
       }
     }
-    const uint32_t cost = catalog.RandomCombineCost(category, static_cast<uint8_t>(star));
-    if (cost == 0) return kCombineFailBadTarget;
+    const uint8_t input_star = static_cast<uint8_t>(star);
+    // xml/item/RandomCombine has legitimate zero-cost Item cells for star 1..4.
+    if (!catalog.HasRandomCombineCost(category, input_star)) {
+      return kCombineFailBadTarget;
+    }
+    const uint32_t cost = catalog.RandomCombineCost(category, input_star);
     plan->gold_cost += cost;
     if (plan->gold_cost > static_cast<uint64_t>(std::max<int64_t>(0, role.gold))) {
       return kCombineFailNoCoin;

@@ -10,7 +10,24 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M45 拳动信息（`0x5CF9→0x5CFA`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+**最新（2026-12-21，B7 原 UI 推进）**：**115 分解炉原 UI 提交闭环 + 103 合成炉随机合成原 UI 闭环 + 零金币成本 bug 修复（无 schema 变更，仍 v52）**：
+- 115：`PM_LayerResolveMain` 选 5 星「精灵王的手表」→ `0x2994 in=11B -> out=26B`
+  （`[world] item decompose ... badge=819 resolve=124 items=1`），奖励弹窗
+  徽章 819 / 奥义结晶 124 / 超级能量源矿 18；DB 消耗 15618、增 20104×18，徽章
+  2220→3039、resolve_coin 0→124；截图 `artifacts/b7_20261221/m29_decompose_*`。
+- 103：`PM_LayerComposeMain` 随机合成本地 5×3 星装备时暴露服务端把
+  `xml/item/RandomCombine` Item star1..4 的合法 0 成本当成非法；加
+  `Catalog::HasRandomCombineCost` 并在 `PlanRandomCombine` 用存在性校验。修复后
+  原 UI 实收 `0x3391 in=46B -> out=1B`、`0x3394 out=13B`，日志
+  `[world] combine do role=1 kind=2 p2=0 p3=2 n=5 gold=0 gers+0 items+1`，奖励
+  「兔」品阶+4；DB 消耗 10314..10318、新增 20303；截图 `m30_compose_random_*`。
+- 断言/基线：`vertical_slice` 新增 1 条零金币 category-2 3 星随机合成，当前
+  **414 ×2**（同库重启 `m30zeroa`/`m30zbb2` 全绿）；`persistence_check` **263**、
+  `stub_report --no-log` **259/997** 不变；build / `--self-test` / ctest 1/1 全绿。
+- B7 未勾项剩 5 项：103 其余子面板、109 商店子操作、404 膜拜任务卡/战斗/刷新、
+  110 联系GM 入口、家园 7 条子操作。规格更新 `M29_DECOMPOSE.md` / `M30_COMBINE.md`。
+
+**最新协议切片（2026-12-21）**：**M45 拳动信息（`0x5CF9→0x5CFA`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 - `cs_punch_info 0x5CF9`（空体）STUB 改为只读真实 handler：按
   `PM_PunchManager::sc_punch_info @0x1c94858` 输出
   `u32 startTime + u32 endTime + u8 fightCount + u16 n1 + n1×{u64 roleID}

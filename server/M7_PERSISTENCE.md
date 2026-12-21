@@ -490,3 +490,9 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   `persistence_check.py` 新增 phase 75 一条：新账号 `account + "pn45"` 在
   SIGKILL 前后均返回同一 13 字节帧且完整消费、角色快照不变；总计 **263**
   条断言末行 `ALL CHECKS PASSED`，`user_version=52`。规格 `M45_PUNCH_INFO.md`。
+
+- **无 schema 变更（B7 原 UI 修正：RandomCombine 零金币成本，2026-12-21，仍 v52）**：
+  `PlanRandomCombine` 改用 `Catalog::HasRandomCombineCost` 判断成本存在性，
+  放行 `xml/item/RandomCombine` 的 `Item` star1..4 合法 0 成本；`vertical_slice`
+  增 1 条 category-2 3 星零金币随机合成回归，当前 **414 ×2**；
+  `persistence_check` 仍 **263** 条断言全绿，schema **v52**；规格 `M30_COMBINE.md`。
