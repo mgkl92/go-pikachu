@@ -683,6 +683,14 @@ struct SessionState {
   // sc_task_notify_change has something to update. Before that the push is
   // dropped by the server side (see World::PushTaskChange).
   bool task_info_sent = false;
+  // Achievement ids (xml/task type 3) whose claimable (status 3) state this
+  // socket has already been told about, either through cs_task_get_info or an
+  // earlier 0x4E8C push. PM_TaskSystemInterface::updateTask queues the global
+  // 成就完成 popup every time a type-3 row with status 3 arrives, so a row is
+  // pushed only on its 2 -> 3 transition; statuses below 3 drop the entry so a
+  // later transition can announce again. Session-local: client restarts resend
+  // cs_task_get_info, which rebuilds the set.
+  std::unordered_set<uint32_t> achievement_claimable;
   // Set once cs_gather_manual_info (0x2D59) has been answered on this socket:
   // 0x2D57 sc_gather_manual_update merges into the manager's collect lists, which
   // only exist after that frame. See World::PushPokedexUpdate.

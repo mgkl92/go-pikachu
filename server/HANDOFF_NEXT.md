@@ -10,7 +10,13 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**804/716/713 家园收尾 7 条（`PM_HomeLandManager`，schema v51）已实现并通过协议级 + 持久化断言**：
+**最新（2026-12-20）**：**114 成就（`xml/task` type 3，205 行）已补齐服务端条件、type-3 推送与断言（无新增协议、无 schema 变更，仍 v51）**：
+- 复用既有 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89` 与 `task` 表；成就页签在 101 任务面板/`PM_LayerAchievementWnd`，`PM_AchievementInterface` 0x72 独立窗口当前客户端无绑定。`frame.hpp` / `protocol.yaml` / `--self-test` 无需改。
+- 条件判定：205 行的 14 类条件中，`104` 通关章(100)、`300` 等级(30)、`2012` 招财(9)、`2202/2203` 世界首领晚/午伤害排名(7+7)、`2001` 战力(9，`FightPowerOf`)、`2002` 竞技场名次(9，`pvp_best_rank`)、`2005` 同时出战(4，单首发如实进度 1) 已实现；`409` 精炼 / `2201` 小伙伴 / `2207·2208·2225` 精灵转生 / `2224` VIP 无服务端模型，诚实返回 `(2,0)`。
+- 推送：`0x4E8C` 新增 type 3 行，只在该连接从不可领→可领（status 3）时推一次（`SessionState::achievement_claimable` 去重；首次 `0x4E87` 重建集合），避免 `PM_TaskSystemInterface::updateTask` 重复播成就完成弹窗；`OnBattleChallenge`/`OnBattleDungeonRaids`/`OnItemUse`/`OnGerEat`/`OnGerUpRank`/`OnGerUpIntelligence`/`OnPvpFight`/`FightRealRival`/`OnRoleMultiBuyEnergy`/`OnNanmFight` 接入，状态变更先 `SaveRole`。领取走原状态机写 `task` 行 status 4。
+- 断言：`vertical_slice` **393 ×2**（+3 条 114，fresh role `account+"ach114"`：205 行与条件、清第 1 章只推一次 20085 且不重复、领取 20059 与重复拒绝）、`persistence_check` **245**（phase 31 +1 条午间排名成就推送，phase 64 三条 20059 领取/DB/SIGKILL；`SCHEMA_VERSION=51` 不变）、build / `--self-test` / ctest 1/1 全绿。规格 `M34_ACHIEVEMENT.md`；arm64 原 UI（成就页签/完成弹窗）待 B7。B8 剩余 187 条协议桩覆盖仍只登记、未实施。
+
+**上一轮（2026-12-20）**：**804/716/713 家园收尾 7 条（`PM_HomeLandManager`，schema v51）已实现并通过协议级 + 持久化断言**：
 - 命令：`cs_home_up_stage 0x5145→0x5146`、`cs_home_task_info 0x514B→0x514C`、
   `cs_home_task_operate 0x514D→0x514E`、`cs_home_bounty_task_info 0x5150→0x5151`、
   `cs_home_cirrus_info 0x5152→0x5153`、`cs_home_cirrus_fight 0x5154→0x5155`、
@@ -1116,7 +1122,16 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**804/716/713 家园收尾 7 条（`PM_HomeLandManager`，schema v51）已完成协议级 + 持久化断言**：
+**最新（2026-12-20）**：**114 成就（`xml/task` type 3，205 行）已完成协议级 + 持久化断言（无新增协议、无 schema 变更，仍 v51）**：
+复用 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89` 与 `task` 表；实现 `EvaluateTask` 的
+`2001` 战力、`2002` 竞技场名次、`2005` 同时出战、`2202/2203` 世界首领晚/午排名与既有
+`104/300/2012`，未建模的 `409/2201/2207/2208/2224/2225` 保持 `(2,0)`；新增
+`PushAchievementChange` 经 `0x4E8C` type 3 推送并按连接去重，多个状态变更 handler 先
+`SaveRole` 后推送；`vertical_slice` **393 ×2**（+3）/ `persistence_check` **245**（phase 31
++1、phase 64 三条）。未跑 arm64 原 UI（`M34_ACHIEVEMENT.md`，成就页签/成就完成弹窗待 B7）；
+B8 剩余 187 条协议桩覆盖只登记、不在本轮实施。
+
+**上一轮（2026-12-20）**：**804/716/713 家园收尾 7 条（`PM_HomeLandManager`，schema v51）已完成协议级 + 持久化断言**：
 `0x5145/0x514B/0x514D/0x5150/0x5152/0x5154/0x5156/0x5159` 全部真实 handler，
 `xml/home/home_state` 升阶、`home_task` 7+5 懒种子与开始/提交/停止、`home_cirrus` 8 行
 战斗/生产/领奖、兑换 20045 与 `0x279F` 推送；新增 v51 三表/列；`vertical_slice`
@@ -2303,7 +2318,22 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-20 家园收尾 M33，服务端 + 测试 + 文档）**：
+**本轮（2026-12-20 114 成就，服务端 + 测试 + 文档）**：
+改动：`include/pkq/domain.hpp` `SessionState::achievement_claimable`；`include/pkq/world.hpp`
+新增 `kTaskTypeAchievement`、成就条件常量（409/2001/2002/2005/2201/2202/2203/2207/2208/
+2224/2225）、`PushAchievementChange` 与 `NanmRankOfRole` 声明；`src/world.cpp`
+`EvaluateTask` 新增战力/竞技场历史最高名次/同时出战/世界首领午晚排名判定与未建模条件
+诚实 0，`NanmRankOfRole` 按累计伤害排名（0 伤害返回 0），`PushAchievementChange` 用连接级
+集合去重后发 type-3 `0x4E8C`，`OnTaskGetInfo` 重建集合、`OnTaskOperate` 清集合，并在
+战斗/扫荡/道具/精灵成长/竞技场/招财/世界首领路径接入；`tools/vertical_slice.py` 新增 3 条
+114（总 **393 ×2**，fresh role `account+"ach114"`）；`tools/persistence_check.py` phase 31
+加分午间排名成就推送断言、新增 phase 64 三条（总 **245**，`SCHEMA_VERSION=51` 不变，
+无迁移 fixture 改动）；文档 `M34_ACHIEVEMENT.md` / `M16_TASK.md` / `M7_PERSISTENCE.md` /
+`ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。设备库/设备服 12381、
+`build/libgame_fix28.so` 未触碰。下一步：arm64 原 UI 验收（114 成就）与 B7 遗留面板；
+B8 剩余 187 条协议桩覆盖只登记、不实施。
+
+**上一轮（2026-12-20 家园收尾 M33，服务端 + 测试 + 文档）**：
 改动：`include/pkq/catalog.hpp` / `src/catalog.cpp` 解析 `xml/home/home_state`
 （2 状态 build/item gate）与 `xml/home/homecirrus`（8 行、六候选精灵、chance+must
 扁平奖励）；`include/pkq/domain.hpp` 新增 `Role::homeland_point / HomeTask /

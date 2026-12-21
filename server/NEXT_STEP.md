@@ -12137,3 +12137,64 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 - B7：家园任务大厅 / 悬赏 / 魔藤生产 / 积分兑换原 UI 待 arm64 验收（`M33_HOME_TASK_CIRRUS.md`）；
   设备服 12381 与 `build/libgame_fix28.so` 未触碰。B8 剩余 187 条协议桩覆盖只登记、
   本轮不实施；下一步按 P0：**114 成就**。
+
+## 2026-12-20 ★ 114 成就（xml/task type 3，无新增协议、无 schema 变更，仍 v51）
+
+### 结论
+
+- 114 成就复用 101 任务面板的 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89`
+  六段任务协议，不新增命令、不改 `frame.hpp` / `protocol.yaml` / `--self-test`；
+  `PM_AchievementInterface`（0x72）独立窗口当前客户端无绑定，成就页签在
+  `PM_LayerTaskMain` + `PM_LayerAchievementWnd`，数据在 `PM_TaskSystemInterface+0x68`。
+- 205 条 type 3 条件覆盖：`104` 通关章 100 条、`300` 等级 30 条、`2012` 招财 9 条
+  （既有）；新增 `2001` 战力 9 条（`FightPowerOf` = 首发精灵 `attack*2+hp`，与
+  `sc_role_info`/竞技场同口径）、`2002` 竞技场名次 9 条（读 `role.pvp_best_rank`，
+  初始 2000，故 20059 `(3,2000)`、20060 `(2,0)`）、`2005` 同时出战 4 条（战斗只出
+  首只，有精灵进度 1）、`2202/2203` 世界首领晚/午伤害排名 7+7 条（今日
+  `role_daily(key=4/3)` ≥1 且 `NanmRankOfRole <= target`；没有伤害记录返回 0，避免
+  没打过的角色凭排名 1 领奖）。`409` 完美精炼、`2201` 小伙伴、`2207/2208/2225`
+  精灵转生、`2224` VIP 服务端没有模型，诚实返回 `(2,0)`。
+- 推送：`PM_TaskSystemInterface::updateTask` 对 type 3 的 status 3 行会播成就完成
+  弹窗且没有旧状态判断，因此新增 `World::PushAchievementChange`：仅在
+  `session->task_info_sent` 后工作；用 `SessionState::achievement_claimable` 按连接
+  去重，只推 2→3 的新可领取行；状态不再为 3 或已领取时移除条目；`OnTaskGetInfo`
+  重建集合（首次下发的 status 3 行已由客户端本次应答拿到，不再重复弹窗）。
+  帧仍为 `{u8 type=3, u16 n, n×{u32 taskId,u8 status,u32 value}, u16 removed=0}`。
+- 触发点：`OnBattleChallenge`（300/104/2001）、`OnBattleDungeonRaids`（300/2001）、
+  `OnItemUse`/`OnGerEat`/`OnGerUpRank`/`OnGerUpIntelligence`（2001）、
+  `OnPvpFight`/`FightRealRival`（2002）、`OnRoleMultiBuyEnergy` type 5（2012）、
+  `OnNanmFight` 末尾（2203/2202）；均先 `SaveRole` 再推。领取继续走 `OnTaskOperate`：
+  计算结果为 3 才发 xml/task 奖励并写既有 `task` 行 status 4，重复领取回当前状态 4 +
+  空奖励；成就类型不跨天重置。
+
+### 实现
+
+- `include/pkq/domain.hpp`：`SessionState::achievement_claimable`。
+- `include/pkq/world.hpp` / `src/world.cpp`：`kTaskTypeAchievement=3`、条件常量
+  409/2001/2002/2005/2201/2202/2203/2207/2208/2224/2225；`EvaluateTask` 新分支与
+  `nanm_rank` 参数；`NanmRankOfRole`（累计伤害严格大于自己的角色数 +1，0 伤害返回 0）；
+  `PushAchievementChange`；`OnTaskGetInfo` 重建去重集合、`OnTaskOperate` 清集合；
+  上述 10 处 handler 推送接入。无 schema/仓库改动。
+- `tools/vertical_slice.py`：新增 3 条 114（fresh role `account+"ach114"`）：
+  1. 205 条成就经 `0x4E87` 下发，20031 按 `FightPowerOf`（实测 1512/5000）、20059
+     `(3,2000)`、20060 `(2,0)`、20040 `(2,1)`、未建模 4 条与 14 条午/晚排名行均
+     `(2,0)`，首次查询无 0x4E8C 推送；
+  2. 清完第 1 章（30001/30002）后收到唯一 type-3 帧 `{20085:(3,1)}`（removed=[]、
+     帧完整消费），再打一场同一成就不会重复推送；
+  3. 领取 20059 回 type 3 / status 4 + xml/task 奖励，重复领取 status 4 / 空奖励，
+     `0x4E87` 保持 `20059=(4,2000)` 与 `20085=(3,1)`。
+  总计 **393 PASS ×2**。
+- `tools/persistence_check.py`：phase 31 增 1 条断言（pinned 12:45 世界首领战后，
+  除 3004 daily 帧外还推 type-3 午间排名成就帧，仅 status 3 行且晚间 2202 行不为 3）；
+  新增 phase 64 三条（fresh role `account+"ach114p"`：205 行与条件评估、20059 领取 +
+  既有 `task` 行 `(4,2000)` + 重复拒绝、SIGKILL 重启后仍 `(4,2000)` 且不重复发奖）。
+  总计 **245 PASS**；`SCHEMA_VERSION=51` 与迁移 fixture 不变。
+- 文档：新增 `M34_ACHIEVEMENT.md`；同步 `M16_TASK.md` 条件表、`M7_PERSISTENCE.md`、
+  `HANDOFF_NEXT.md`、`ARM64_CHECKLIST.md`、`PLAN_B.md`。
+
+### 待办
+
+- B7：arm64 原 UI 待验——101 任务面板成就页签 205 行/进度/可领取、清章后成就完成
+  弹窗只弹一次、领取与重启后保持；`PM_AchievementInterface` 0x72 独立窗口无绑定
+  维持现状。设备服 12381 与 `build/libgame_fix28.so` 未触碰。B8 剩余 187 条协议桩
+  覆盖只登记、不实施。

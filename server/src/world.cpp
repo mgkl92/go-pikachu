@@ -1015,8 +1015,10 @@ bool ResetGuildWorshipDay(Guild& guild, uint32_t today) {
   return true;
 }
 
+uint64_t FightPowerOf(const Catalog& catalog, const Role& role);
+
 TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto& task,
-                       uint32_t today) {
+                       uint32_t today, uint32_t nanm_rank = 0) {
   const auto claimed = role.task_claims.find(task.id);
   // A claimed row stays claimed unless it is a daily task of an earlier day
   // (schema v23). Daily rows are the only ones that reset, and their counters are
@@ -1145,6 +1147,57 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(fights, condition.value)};
     }
+    case kTaskConditionFightPower: {
+      // 2001 = 战斗力达到 N (xml/task 20031..20039, 5k .. 10亿). The power the
+      // client shows and the arena ladder advertises is FightPowerOf, the same
+      // number pushed by sc_role_info and sc_pvp_get_list.
+      const uint64_t power = FightPowerOf(catalog, role);
+      const bool met = power >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       static_cast<uint32_t>(std::min<uint64_t>(power, condition.value))};
+    }
+    case kTaskConditionArenaRank: {
+      // 2002 = 竞技场名次达到 N (xml/task 20059..20067, 2000 down to 1). The
+      // ladder starts at 2000; pvp_best_rank only improves, so a later loss never
+      // takes a claimable row back.
+      const uint32_t rank = role.pvp_best_rank;
+      const bool met = rank != 0 && rank <= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       met ? condition.value : 0u};
+    }
+    case kTaskConditionFieldedGers: {
+      // 2005 = 同时出战 N 只精灵 (xml/task 20040..20043, 3..6). A battle fields
+      // only role.gers.front(), so the progress is 1 while the role owns any
+      // spirit and 0 for an empty roster.
+      const uint32_t fielded = role.gers.empty() ? 0u : 1u;
+      const bool met = fielded >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(fielded, condition.value)};
+    }
+    case kTaskConditionNanmNoonRank:
+    case kTaskConditionNanmNightRank: {
+      // 2202/2203 = 午间/晚间世界首领伤害前 N (xml/task 20165..20178). Both
+      // 3004-style presence and the ranking are required: a fight in today's
+      // window bumped the window counter, and NanmRankOfRole orders by the
+      // season's accumulated damage (0 before the first hit).
+      const uint32_t key = condition.type == kTaskConditionNanmNoonRank
+                               ? kDailyNanmNoon
+                               : kDailyNanmNight;
+      const uint32_t fights = role.DailyCounterValue(today, key);
+      const bool met = fights >= 1 && nanm_rank != 0 && nanm_rank <= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       met ? condition.value : 0u};
+    }
+    case kTaskConditionPerfectRefine:
+    case kTaskConditionPartnerCount:
+    case kTaskConditionGerTurn1:
+    case kTaskConditionGerTurn2:
+    case kTaskConditionVipLevel:
+    case kTaskConditionGerTurn3:
+      // 409 完美精炼 / 2201 小伙伴 / 2207·2208·2225 精灵转生 / 2224 VIP: the
+      // server has no refine, partner, per-spirit rebirth or recharge/VIP state,
+      // so these rows stay at 0 progress instead of faking a condition.
+      return TaskState{};
     default:
       return TaskState{};
   }
@@ -1162,8 +1215,6 @@ struct MainTaskProgress {
   uint64_t finish = 0;
   bool done = false;
 };
-
-uint64_t FightPowerOf(const Catalog& catalog, const Role& role);
 
 uint64_t NumberAfter(const std::string& text, size_t from) {
   while (from < text.size() && !std::isdigit(static_cast<unsigned char>(text[from]))) ++from;
@@ -1488,6 +1539,17 @@ void World::SettleRoleMailbox(Role* role) {
   role->arena_daily = ArenaDaily{today, 0};
   role->arena_daily_dirty = true;  // saved by the DeliverMail transaction below
   DeliverMail(role->id, std::move(mail), "arena-daily");
+}
+
+uint32_t World::NanmRankOfRole(int64_t role_id) const {
+  const auto mine = nanm_ranks_.find(role_id);
+  if (mine == nanm_ranks_.end() || mine->second.damage == 0) return 0;
+  uint32_t better = 0;
+  for (const auto& [other_id, entry] : nanm_ranks_) {
+    (void)other_id;
+    if (entry.damage > mine->second.damage) ++better;
+  }
+  return better + 1;
 }
 
 void World::SaveNanmEntry(int64_t role_id) {
@@ -2593,7 +2655,9 @@ void World::PushTaskChange(SessionState* session,
                          task->conditions.front().type) == condition_types.end()) {
       continue;
     }
-    rows.emplace_back(task_id, EvaluateTask(*role, *catalog_, *task, today));
+    rows.emplace_back(task_id,
+                      EvaluateTask(*role, *catalog_, *task, today,
+                                   NanmRankOfRole(role->id)));
   }
   if (rows.empty()) return;
   SerBuffer frame;
@@ -2625,6 +2689,53 @@ void World::PushWorTaskChange(SessionState* session, uint32_t task_id, TaskState
     frame.WriteU16(0);
   }
   QueueStatePush(session->id, kScTaskNotifyChange, frame.raw(), pre_push);
+}
+
+void World::PushAchievementChange(
+    SessionState* session, std::initializer_list<uint16_t> condition_types) {
+  // PM_LayerTaskMain::sc_task_notify_change -> PM_TaskSystemInterface::updateTask
+  // updates the achievement list and plays the 成就完成 popup for every row whose
+  // status is 3, with no old-status check. Announce each claimable row once per
+  // socket: dedupe through SessionState::achievement_claimable, and drop the id
+  // when it stops being claimable so a later transition can announce again.
+  if (session == nullptr || !session->task_info_sent) return;
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint32_t nanm_rank = NanmRankOfRole(role->id);
+  std::vector<std::pair<uint32_t, TaskState>> rows;
+  for (uint32_t task_id : catalog_->TaskIdsOfType(kTaskTypeAchievement)) {
+    const TaskProto* task = catalog_->FindTask(task_id);
+    if (task == nullptr || task->conditions.empty() ||
+        TaskProbeLite(kTaskTypeAchievement, task_id)) {
+      continue;
+    }
+    if (std::find(condition_types.begin(), condition_types.end(),
+                  task->conditions.front().type) == condition_types.end()) {
+      continue;
+    }
+    const TaskState state =
+        EvaluateTask(*role, *catalog_, *task, today, nanm_rank);
+    if (state.status == kTaskClaimable) {
+      if (session->achievement_claimable.insert(task_id).second) {
+        rows.emplace_back(task_id, state);
+      }
+    } else {
+      session->achievement_claimable.erase(task_id);
+    }
+  }
+  if (rows.empty()) return;
+  SerBuffer frame;
+  frame.WriteU8(kTaskTypeAchievement);
+  frame.WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const auto& [task_id, state] : rows) {
+    frame.WriteU32(task_id);
+    frame.WriteU8(ProbedStatus(task_id, state.status));
+    frame.WriteU32(state.value);
+  }
+  frame.WriteU16(0);  // removed ids: achievements are never deleted
+  QueueStatePush(session->id, kScTaskNotifyChange, frame.raw(),
+                 /*pre_push=*/false);
 }
 
 void World::PushGuildWorship(SessionState* session, Guild* guild, bool personal) {
@@ -3185,6 +3296,7 @@ void World::OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out) {
     if (ger->level >= kGerMaxLevel) total = 0;
     ger->exp = static_cast<uint32_t>(total);
     repository_->SaveRole(*role);
+    PushAchievementChange(session, {kTaskConditionFightPower});
   }
   out->WriteU8(status);
   out->WriteU64(ger_uid);
@@ -3231,6 +3343,7 @@ void World::OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
     }
     ger->star = static_cast<uint8_t>(ger->star + 1);
     repository_->SaveRole(*role);
+    PushAchievementChange(session, {kTaskConditionFightPower});
   }
   out->WriteU8(status);
   out->WriteU64(ger_uid);
@@ -3309,6 +3422,7 @@ void World::OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer*
     repository_->SaveRole(*role);
     PushItemCounts(session, {kGerIntelligenceMaterialItemId, item_id});
     PushGerRemoved(session, material_uid);
+    PushAchievementChange(session, {kTaskConditionFightPower});
   }
   out->WriteU8(status);
   if (status == 0) {
@@ -3806,6 +3920,11 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // 0x277D/0x277F for the gold the fight paid and 0x2782 for the energy it cost.
   PushCurrency(session);
   PushEnergy(session);
+  // Chapter clears (104) and level/first-spirit exp (300/2001) are derived from
+  // this fight; announce newly claimable achievement rows.
+  PushAchievementChange(session,
+                        {kTaskConditionLevel, kTaskConditionChapter,
+                         kTaskConditionFightPower});
 
   // Status 1 is the settlement reply. TK_NetStructFight::sc_battle_challenge
   // @0x1d9bfa4 reads three payloads in order and then pushes
@@ -4315,6 +4434,7 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // The bag and the spirit's exp changed: save before answering, otherwise a
   // reload inside the 1 Hz autosave window hands the item back or drops the exp.
   repository_->SaveRole(*role);
+  PushAchievementChange(session, {kTaskConditionFightPower});
   // Real layout (ItemManager::sc_item_use): u8, u64, u32.
   out->WriteU8(0);
   out->WriteU64(static_cast<uint64_t>(ger_slot));
@@ -5630,6 +5750,12 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     nanm_last_hitter_ = session->role_id;
     SaveNanmEntry(session->role_id);
     SaveNanmSeason();
+    // Damage changed the season ranking and maybe today's window counter, so
+    // re-evaluate 2202/2203 (both, because a rank change matters to whichever
+    // window was already fought today).
+    PushAchievementChange(
+        session,
+        {kTaskConditionNanmNoonRank, kTaskConditionNanmNightRank});
   }
 }
 
@@ -5902,6 +6028,8 @@ void World::OnBattleDungeonRaids(SessionState* session, SerBuffer* in, SerBuffer
   role->AddExp(reward_exp, &ExpToNext);
   if (!role->gers.empty()) role->AddGerExp(role->gers.front().id, reward_exp, &ExpToNext);
   repository_->SaveRole(*role);
+  PushAchievementChange(session,
+                        {kTaskConditionLevel, kTaskConditionFightPower});
 
   out->WriteU8(kRaidStatusOk);
   out->WriteU8(1);  // one daily attempt was spent (leftTime/restTimes decrement)
@@ -6209,6 +6337,7 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // The reply carries no task state, and the four 2011 rows (在竞技场中挑战1位对手)
   // follow arena_daily.used, so an open 任务 panel needs the notify to repaint them.
   PushTaskChange(session, {kTaskConditionArenaFight}, /*boxes=*/false);
+  PushAchievementChange(session, {kTaskConditionArenaRank});
 
   uint32_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
@@ -6320,6 +6449,7 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
   }
   repository_->SaveRole(role);
   PushTaskChange(session, {kTaskConditionArenaFight}, /*boxes=*/false);
+  PushAchievementChange(session, {kTaskConditionArenaRank});
 
   uint32_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
@@ -6899,6 +7029,7 @@ void World::OnRoleMultiBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer
     PushCurrency(session);
     PushTaskChange(session, {kTaskConditionCoinBuy, kTaskConditionSpendDiamond},
                    /*boxes=*/false);
+    PushAchievementChange(session, {kTaskConditionCoinBuy});
     std::printf("[world] coin multi buy role=%lld count=%u cost=%llu times=%u gold=%lld\n",
                 static_cast<long long>(role->id), count,
                 static_cast<unsigned long long>(cost), role->coin_buy_times,
@@ -9431,6 +9562,9 @@ void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // the later lists empty instead of failing loudly.
   Role* role = RoleOf(session);
   const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const uint32_t nanm_rank =
+      role == nullptr ? 0u : NanmRankOfRole(role->id);
+  std::vector<uint32_t> claimable_achievements;
   size_t wor_rows = 0;
   for (uint8_t type : kTaskTypes) {
     std::vector<const TaskProto*> rows;
@@ -9456,7 +9590,12 @@ void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
     out->WriteU16(static_cast<uint16_t>(rows.size()));
     for (const TaskProto* task : rows) {
       const TaskState state =
-          role == nullptr ? TaskState{} : EvaluateTask(*role, *catalog_, *task, today);
+          role == nullptr
+              ? TaskState{}
+              : EvaluateTask(*role, *catalog_, *task, today, nanm_rank);
+      if (type == kTaskTypeAchievement && state.status == kTaskClaimable) {
+        claimable_achievements.push_back(task->id);
+      }
       out->WriteU32(task->id);
       out->WriteU8(ProbedStatus(task->id, state.status));
       out->WriteU32(state.value);
@@ -9471,7 +9610,14 @@ void World::OnTaskGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) 
               catalog_->TaskIdsOfType(7).size());
   // From here on the client owns the six lists, so a daily counter change can
   // push 0x4E8C (see PushTaskChange) instead of waiting for the next login.
-  if (session != nullptr) session->task_info_sent = true;
+  // The first snapshot also seeds the achievement dedupe set: rows already at
+  // status 3 came through this reply, so a later push must not pop them again.
+  if (session != nullptr) {
+    session->task_info_sent = true;
+    session->achievement_claimable.clear();
+    session->achievement_claimable.insert(claimable_achievements.begin(),
+                                          claimable_achievements.end());
+  }
 }
 
 void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -9504,7 +9650,8 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
     out->WriteU16(0);
     return;
   }
-  const TaskState state = EvaluateTask(*role, *catalog_, *task, today);
+  const TaskState state =
+      EvaluateTask(*role, *catalog_, *task, today, NanmRankOfRole(role->id));
   const bool is_wor = task->type == kTaskTypeWor;
   const bool active_wor = is_wor && role->worship_task_id == task->id;
   if (state.status != kTaskClaimable || (is_wor && !active_wor)) {
@@ -9565,6 +9712,9 @@ void World::OnTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) 
     }
   }
   repository_->SaveRole(*role);
+  if (task->type == kTaskTypeAchievement && session != nullptr) {
+    session->achievement_claimable.erase(task->id);
+  }
   // Same rule as the other payout paths: the bag only refreshes on
   // cs_item_bag, so a claim needs its own 0x2975 frame per new stack.
   for (uint64_t uid : removed_gers) PushGerRemoved(session, uid);

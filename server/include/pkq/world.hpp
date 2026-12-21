@@ -1665,6 +1665,36 @@ inline constexpr uint8_t kTaskTypeDaily = 2;
 // `xml/task` type 6 = 膜拜钻石兽 tasks (61001..64001). Only the one active row is
 // listed in sc_task_get_info; claims reset daily through role.task_claims' day.
 inline constexpr uint8_t kTaskTypeWor = 6;
+// `xml/task` type 3 = 成就 (205 rows, PM_TaskSystemInterface+0x68 and
+// PM_LayerAchievementWnd). These reuse cs_task_get_info/cs_task_operate; the
+// client paints them in the 个人成就 tab and in the PM_LayerAchievementCommon
+// popups selected by `display` (1/3/4/5/6), and PM_TaskSystemInterface::
+// updateTask plays the 成就完成 popup for any pushed row with status 3.
+inline constexpr uint8_t kTaskTypeAchievement = 3;
+// Achievement-only xml/task condition types (M34_ACHIEVEMENT.md §3.1). The
+// numeric ids are PM_TaskCondition::getType values straight out of the XML:
+//   409  = 完美精炼 N 星装备 1 件 (equipment refine not modelled -> stays 0)
+//   2001 = 战斗力达到 N (FightPowerOf, the same first-spirit power sc_role_info
+//          and the arena ladder advertise)
+//   2002 = 竞技场名次达到 N (role.pvp_best_rank; the ladder starts at 2000)
+//   2005 = 同时出战 N 只精灵 (this server fields one spirit -> progress 1)
+//   2201 = 同时上阵 N 个小伙伴 (partners not modelled -> 0)
+//   2202 = 晚间的世界首领伤害前 N (today's 20:00-21:00 counter +
+//          NanmRankOfRole <= N)
+//   2203 = 午间的世界首领伤害前 N (today's 12:30-13:30 counter + same rank)
+//   2207/2208/2225 = 精灵 1/2/3 转 (per-spirit transmigration not modelled -> 0)
+//   2224 = VIP 等级达到 N (no recharge/VIP model -> 0)
+inline constexpr uint16_t kTaskConditionPerfectRefine = 409;
+inline constexpr uint16_t kTaskConditionFightPower = 2001;
+inline constexpr uint16_t kTaskConditionArenaRank = 2002;
+inline constexpr uint16_t kTaskConditionFieldedGers = 2005;
+inline constexpr uint16_t kTaskConditionPartnerCount = 2201;
+inline constexpr uint16_t kTaskConditionNanmNightRank = 2202;
+inline constexpr uint16_t kTaskConditionNanmNoonRank = 2203;
+inline constexpr uint16_t kTaskConditionGerTurn1 = 2207;
+inline constexpr uint16_t kTaskConditionGerTurn2 = 2208;
+inline constexpr uint16_t kTaskConditionVipLevel = 2224;
+inline constexpr uint16_t kTaskConditionGerTurn3 = 2225;
 // One derived/claim status row of an xml/task task: shape of EvaluateTask.
 struct TaskState {
   uint8_t status = kTaskInProgress;
@@ -3055,6 +3085,13 @@ class World {
   // the frame updates.
   void PushTaskChange(SessionState* session, std::initializer_list<uint16_t> condition_types,
                       bool boxes, bool pre_push = false);
+  // 0x4E8C for the achievement rows (xml/task type 3) whose condition is listed
+  // and which just became claimable (2 -> 3) on this socket. Sending a status-3
+  // row again would replay the client's 成就完成 popup (updateTask has no
+  // transition check), so SessionState::achievement_claimable deduplicates.
+  // No-op until the session has fetched cs_task_get_info, like PushTaskChange.
+  void PushAchievementChange(SessionState* session,
+                             std::initializer_list<uint16_t> condition_types);
   // 0x4E8C for the single active 膜拜钻石兽 task: adds `row` when `task_id != 0`
   // and sends it in `removed` when `removed` is true. No-op until the session
   // has fetched cs_task_get_info, like PushTaskChange.
@@ -3190,6 +3227,12 @@ class World {
   std::unordered_map<int64_t, DragonPlaneState> dragon_planes_;
   // Restores nanm_ranks_ and the season state; called from the constructor.
   void LoadNanmState();
+  // 1 + the number of roles with strictly more accumulated world-boss damage, or
+  // 0 when the role has no damage on the board yet. This is the same ordering
+  // OnNanmOpen uses for 当前排名, but returns 0 instead of a phantom rank 1 for a
+  // role that never fought, so achievement 2202/2203 cannot be claimed without
+  // a real hit.
+  uint32_t NanmRankOfRole(int64_t role_id) const;
   void SaveNanmEntry(int64_t role_id);
   void SaveNanmSeason();
   // Tops the bar up from the wall clock: same math for the online tick and the

@@ -11647,6 +11647,125 @@ def run(port: int, account: str) -> bool:
 
     hm.close()
 
+    # 114 成就 (xml/task type 3, PM_LayerAchievementWnd): the client's 个人成就
+    # tab reuses cs_task_get_info/cs_task_operate and the six-list cache, so this
+    # runs on a fresh role to check the condition evaluation and the new 0x4E8C
+    # type-3 push. 2002 (竞技场名次达到 N) is already met at the default ladder
+    # rank 2000, 2001 follows FightPowerOf, 2005 reports the single fielded
+    # spirit, and conditions the server does not model stay at (2, 0).
+    ach = Client(port)
+    ach.call(CMD_VERSION)
+    ach_name = (account + "ach114").encode()
+    ach_login = Reader(ach.call(CMD_LOGIN,
+                                struct.pack(">H", len(ach_name)) + ach_name).payload)
+    ach_code = ach_login.u16()
+    ach_login.u8(); ach_login.u8(); ach_login.u8(); ach_login.string()
+    ach_login.u64(); ach_login.string()
+    drain_pushes(ach)
+    ach_ger_reader = Reader(ach.call(CMD_GER_INFO).payload)
+    ach_ger_reader.u16(); ach_ger_reader.u16()
+    ach_gers = [read_ger_record(ach_ger_reader)
+                for _ in range(ach_ger_reader.u16())]
+    ach_power = ach_gers[0]["fight_power"] if ach_gers else 0
+    tasks_114 = task_table()
+    ach_info, ach_info_ok = task_info(ach)
+    ach_rows = {tid: (status, value) for section in ach_info
+                for tid, status, value in section}
+    ach_noon_ids = sorted(tid for tid, row in tasks_114.items()
+                          if row["type"] == 3 and row["condition"][0] == 2203)
+    ach_night_ids = sorted(tid for tid, row in tasks_114.items()
+                           if row["type"] == 3 and row["condition"][0] == 2202)
+    ach_pushes_after_info = [p for p in ach.pushes
+                             if p.cmd == CMD_TASK_NOTIFY_CHANGE]
+    failures += not step(
+        "成就 tab reuses cs_task_get_info and reports the 114 conditions honestly",
+        ach_code == 1 and ach_info_ok
+        and len(ach_info[2]) == sum(1 for row in tasks_114.values()
+                                    if row["type"] == 3)
+        and ach_rows.get(20031) == ((3 if ach_power >= 5000 else 2),
+                                    min(ach_power, 5000))
+        and ach_rows.get(20059) == (3, 2000)
+        and ach_rows.get(20060) == (2, 0)
+        and ach_rows.get(20040) == (2, 1)
+        and ach_rows.get(20044) == (2, 0)
+        and ach_rows.get(20056) == (2, 0)
+        and ach_rows.get(20049) == (2, 0)
+        and ach_rows.get(20180) == (2, 0)
+        and len(ach_noon_ids) == 7 and len(ach_night_ids) == 7
+        and all(ach_rows.get(tid) == (2, 0)
+                for tid in ach_noon_ids + ach_night_ids)
+        and ach_pushes_after_info == [],
+        f"code={ach_code} consumed={ach_info_ok} "
+        f"rows={len(ach_info[2] if len(ach_info) > 2 else [])} power={ach_power} "
+        f"20031={ach_rows.get(20031)} 20059={ach_rows.get(20059)} "
+        f"20040={ach_rows.get(20040)} pushes={len(ach_pushes_after_info)}")
+
+    # Clearing chapter 1001 makes 20085 (104 通关第1章) claimable; the handler's
+    # save is followed by a type-3 0x4E8C row. A later battle must not push the
+    # same status-3 row again, or updateTask would replay the 成就完成 popup.
+    def ach_notify_frames(cli: "Client") -> list[tuple[int, dict, list, bool]]:
+        cli.call(CMD_VERSION)  # flush pushes queued behind the reply
+        out = []
+        for push in cli.pushes:
+            if push.cmd != CMD_TASK_NOTIFY_CHANGE:
+                continue
+            r = Reader(push.payload)
+            kind = r.u8()
+            rows = {r.u32(): (r.u8(), r.u32()) for _ in range(r.u16())}
+            removed = [r.u32() for _ in range(r.u16())]
+            out.append((kind, rows, removed, r.pos == len(r.data)))
+        return out
+
+    ach.pushes.clear()
+    ach_f1 = challenge(ach, 1, DUNGEON_1)
+    if ach_f1["win"] == 0:
+        ach_f1 = challenge(ach, 1, DUNGEON_1)
+    ach_f2 = challenge(ach, 1, DUNGEON_2)
+    if ach_f2["win"] == 0:
+        ach_f2 = challenge(ach, 1, DUNGEON_2)
+    ach_clear_frames = ach_notify_frames(ach)
+    ach_clear_type3 = [frame for frame in ach_clear_frames if frame[0] == 3]
+    ach.pushes.clear()
+    challenge(ach, 1, DUNGEON_1)
+    ach_repeat_frames = ach_notify_frames(ach)
+    ach_repeat_20085 = [frame for frame in ach_repeat_frames if frame[0] == 3
+                        and 20085 in frame[1]]
+    failures += not step(
+        "clearing chapter 1001 pushes achievement 20085 once via 0x4E8C type 3",
+        ach_f1["win"] == 1 and ach_f2["win"] == 1
+        and len(ach_clear_type3) == 1
+        and ach_clear_type3[0][1] == {20085: (3, 1)}
+        and ach_clear_type3[0][2] == [] and ach_clear_type3[0][3]
+        and ach_repeat_20085 == [],
+        f"wins={ach_f1['win']}/{ach_f2['win']} frames={ach_clear_frames} "
+        f"repeat={ach_repeat_frames}")
+
+    # 20059 (竞技场名次达到 2000) claims through the same cs_task_operate and pays
+    # its xml/task row; a second request refuses with status 4 and no rewards.
+    ach_claim = task_operate(ach, 2, 20059)
+    ach_claim_repeat = task_operate(ach, 2, 20059)
+    ach_info_after, ach_after_ok = task_info(ach)
+    ach_rows_after = {tid: (status, value) for section in ach_info_after
+                      for tid, status, value in section}
+    want_ach_rewards = task_wire_rewards(tasks_114[20059]["rewards"])
+    failures += not step(
+        "成就 20059 claims once and answers 4 with its xml/task rewards",
+        ach_claim["type"] == tasks_114[20059]["type"]
+        and ach_claim["task_id"] == 20059 and ach_claim["status"] == 4
+        and ach_claim["trailing"] == 0
+        and [(kind, value) for kind, value, _ in ach_claim["rewards"]]
+        == want_ach_rewards
+        and ach_claim_repeat["status"] == 4
+        and ach_claim_repeat["rewards"] == []
+        and ach_claim_repeat["trailing"] == 0
+        and ach_after_ok and ach_rows_after.get(20059) == (4, 2000)
+        and ach_rows_after.get(20085) == (3, 1),
+        f"claim={ach_claim} repeat={ach_claim_repeat} "
+        f"want={want_ach_rewards} rows={ach_rows_after.get(20059)}/"
+        f"{ach_rows_after.get(20085)} consumed={ach_after_ok}")
+
+    ach.close()
+
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
     return failures == 0

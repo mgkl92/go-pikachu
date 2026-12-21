@@ -36,7 +36,7 @@
 | `role`.**nanm_buff_percent** (v19) | 勇气鼓舞百分比，赛季翻篇清零 | `OnNanmBuff`、`RollNanmSeasonIfDue` | 阶段 20 |
 | `daily_sign` (v20) | role_id, day (本地 YYYYMMDD) | `OnDSignSign` + `SaveRole` | 阶段 21 |
 | `dsign_progress` / `dsign_month` (v21) | 7 天箱计数器 + 已领月份 | `OnDSignGetSevenReward` / `OnDSignGetMonReward` / `OnDSignMarkMon` | 阶段 23–26 |
-| `task` (v22) | role_id, task_id, status（4 = 已领取）, value | `OnTaskOperate`（只存已领的行）+ `SaveRole` | 阶段 27 |
+| `task` (v22) | role_id, task_id, status（4 = 已领取）, value | `OnTaskOperate`（只存已领的行；含 type 3 成就，114 复用该表不新增 schema）+ `SaveRole` | 阶段 27 / 64 |
 | `dragon` (v31) | role_id, day, plane_level, battles_used, bought, box_opened, sign, attack, damage, punish_until | 0x3a0d 报名 / 0x3a21 取消 / 0x3a1f 买次数 / 0x3a18 打岛 / 0x3a1c 开箱 / 0x3a12 进图自动报名写 `sign=1` + `DragonToday` 的跨天重置，都走 `SaveRole` 同一事务 | 阶段 39–40 |
 | `dragon_island` (v32) | targ_id, max_hp, now_hp（**全场共享**，没有 role_id） | 打一次岛就 upsert 那一行（`SaveDragonIsland`）；没有行 = 满血 | 阶段 40 |
 | `karos` (v34, **v40**, **v41**) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until, **plane_level**（镜像 `xml/item/megaaircraft` 模板 id，默认 1）, **special_display_type**（选中的展示飞机模板 id，默认 0） | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 / 0x39d3 升级飞机（扣 `updateneed` 后推进 `plane_level`）/ 0x3a06 选展示飞机 / 0x3a31 解锁 `karos_plane` + `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 / 51 / 51b |
@@ -56,7 +56,7 @@
 | `homeland`.**homeland_point** / `home_task` / `home_cirrus` (v51) | `homeland_point` 家园点（`sc_role_info` 字段 51、0x279F 推送）；`home_task`(role_id,template_id,kind,quality,task_level,target_num,point,name_id,state,assignee_id,owner_role_id,role_level,timeout,finish_time,ger1..3)；`home_cirrus`(role_id,cirrus_index,is_win,timestamp,ger_id,cost_type) | 家园收尾 7 命令：0x5145 升阶扣点/20045；0x514D 开始/提交/停止任务写 home_task 与 homeland_point；0x5154/0x5156 魔藤战斗/生产/领奖写 home_cirrus；0x5159 兑换扣点发 20045；均 `SaveRole` 前落库并 pre-push `0x279F`/`0x5142`/道具帧 | 阶段 63 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63，241 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64，245 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -375,3 +375,12 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   另建去掉新表/列的 v50 fixture 迁移回 v51，旧 `homeland` 行不变、新列默认 0、
   两表存在；v36/v37/v38 fixture 同步 DROP 新表/列。完整运行 **241** 条断言末行
   `ALL CHECKS PASSED`，`user_version=51`。
+
+- **无 schema 变更（M34 成就 114，2026-12-20，仍 v51）**：`xml/task` type 3 共 205 条
+  成就复用 `cs_task_get_info`/`cs_task_operate` 与既有 `task` 表，不新增表/列；
+  `vertical_slice` **393 ×2**（+3 条 114）。`persistence_check` phase 31 增 1 条
+  pinned 12:45 世界首领战斗后的 type-3 午间排名成就 `0x4E8C` 断言（仅 status 3 行、
+  晚间 2202 行为 0）；新增 phase 64 三条（全新角色 20059 领取写 `task` 行
+  `(4,2000)`、重复领取 status 4 空奖励、SIGKILL 重启后保持且不重复发奖），总计
+  **245** 条断言末行 `ALL CHECKS PASSED`，`user_version=51`。规格
+  `M34_ACHIEVEMENT.md`。

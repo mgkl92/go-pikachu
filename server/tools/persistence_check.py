@@ -2707,15 +2707,34 @@ def main() -> int:
         rows_notify_noon = {tid: (status, value) for section in info_notify_noon
                             for tid, status, value in section}
         frames_noon = notify_frames(client)
+        # 2203 (午间世界首领伤害前 N, xml/task 20172..20178) becomes claimable on
+        # the same fight; it is the only type-3 family pushed here, because the
+        # night counter (2202) is still 0. PM_TaskSystemInterface::updateTask
+        # pops 成就完成 for every status-3 row in a type-3 frame.
+        noon_rank_rows = sorted(tid for tid, row in task_window.items()
+                                if row["type"] == 3 and row["condition"][0] == 2203)
+        night_rank_rows = sorted(tid for tid, row in task_window.items()
+                                 if row["type"] == 3 and row["condition"][0] == 2202)
+        want_noon_rank = {tid: rows_notify_noon.get(tid) for tid in noon_rank_rows
+                          if rows_notify_noon.get(tid, (0,))[0] == 3}
         client.close()
         failures += not step(
             "a 12:45 fight pushes the four 3004 rows",
-            len(frames_noon) == 1
+            len(frames_noon) == 2
             and frames_noon[0][0] == 2
             and frames_noon[0][1] == {tid: rows_notify_noon.get(tid) for tid in noon_rows}
             and frames_noon[0][2] == [] and frames_noon[0][3],
             f"frames={frames_noon} "
             f"want={ {tid: rows_notify_noon.get(tid) for tid in noon_rows} }")
+        failures += not step(
+            "the same fight announces the noon ranking achievements once",
+            len(frames_noon) == 2 and frames_noon[1][0] == 3
+            and frames_noon[1][1] == want_noon_rank and len(want_noon_rank) > 0
+            and frames_noon[1][2] == [] and frames_noon[1][3]
+            and all(rows_notify_noon.get(tid, (0,))[0] != 3
+                    for tid in night_rank_rows),
+            f"frame={frames_noon[1] if len(frames_noon) > 1 else None} "
+            f"want={want_noon_rank} night={[rows_notify_noon.get(t) for t in night_rank_rows]}")
 
         # A refill moves 131 (purchases) and 145 (diamonds), so one 0x4E8C must
         # carry both families, exactly as a fresh 0x4E88 would report them.
@@ -7053,6 +7072,80 @@ def main() -> int:
             and home_final_row.get("ger_id") == 0,
             f"claim={home_claim} claim_row={home_claim_row} "
             f"final={home_final_row}")
+
+        print("phase 64: 成就 (xml/task type 3) evaluation and claim survive a SIGKILL")
+        # 114 成就 reuses 0x4E87/0x4E89 and the existing `task` table (no schema
+        # change). A fresh role starts with arena best rank 2000, which already
+        # satisfies 2002 -> 20059 (名次达到 2000); 20060 (1500) stays in
+        # progress, and the unmodelled 2201/409/2207/2224 rows report (2, 0).
+        ach_tasks = task_table()
+        ach_account = account + "ach114p"
+        client = login(args.port, ach_account)
+        client.pushes.clear()
+        ach_info, ach_consumed = task_info(client)
+        ach_rows = {tid: (status, value) for section in ach_info
+                    for tid, status, value in section}
+        formula_row = ach_rows.get(20031)
+        ach_untouched = [tid for tid in (20044, 20056, 20049, 20180)
+                         if ach_rows.get(tid) == (2, 0)]
+        unmodelled_ok = len(ach_untouched) == 4
+        failures += not step(
+            "a fresh role reports 20059 claimable and honest achievement progress",
+            ach_consumed and ach_rows.get(20059) == (3, 2000)
+            and ach_rows.get(20060) == (2, 0)
+            and ach_rows.get(20040) == (2, 1)
+            and formula_row is not None and formula_row[0] == 2
+            and 0 < formula_row[1] < 5000
+            and unmodelled_ok
+            and len(ach_info[2]) == sum(1 for row in ach_tasks.values()
+                                        if row["type"] == 3),
+            f"consumed={ach_consumed} len={len(ach_info[2])} "
+            f"20059={ach_rows.get(20059)} 20060={ach_rows.get(20060)} "
+            f"20040={ach_rows.get(20040)} 20031={formula_row} "
+            f"unmodelled={ach_untouched}")
+
+        claim_ach = task_operate(client, 2, 20059)
+        repeat_ach = task_operate(client, 2, 20059)
+        client.close()
+        con = sqlite3.connect(args.db)
+        ach_role_id = con.execute(
+            "SELECT id FROM role WHERE name = ?", (ach_account,)).fetchone()
+        ach_db = None
+        if ach_role_id is not None:
+            ach_db = con.execute(
+                "SELECT status,value FROM task WHERE role_id=?1 AND task_id=20059",
+                (ach_role_id[0],)).fetchone()
+        con.close()
+        failures += not step(
+            "cs_task_operate pays 20059 once and writes the existing task row",
+            claim_ach["type"] == ach_tasks[20059]["type"]
+            and claim_ach["task_id"] == 20059
+            and claim_ach["status"] == 4 and claim_ach["trailing"] == 0
+            and [(kind, value) for kind, value, _ in claim_ach["rewards"]]
+            == task_wire_rewards(ach_tasks[20059]["rewards"])
+            and repeat_ach["status"] == 4 and repeat_ach["rewards"] == []
+            and repeat_ach["trailing"] == 0
+            and ach_db == (4, 2000),
+            f"claim={claim_ach} repeat={repeat_ach} db={ach_db}")
+
+        server.kill()
+        server.start()
+        client = login(args.port, ach_account)
+        client.pushes.clear()
+        ach_repeat_restart = task_operate(client, 2, 20059)
+        ach_info_restart, ach_restart_ok = task_info(client)
+        client.close()
+        ach_rows_restart = {tid: (status, value)
+                            for section in ach_info_restart
+                            for tid, status, value in section}
+        failures += not step(
+            "the achievement claim survives a SIGKILL and is not paid twice",
+            ach_restart_ok and ach_rows_restart.get(20059) == (4, 2000)
+            and ach_repeat_restart["status"] == 4
+            and ach_repeat_restart["rewards"] == []
+            and ach_repeat_restart["trailing"] == 0,
+            f"info={ach_rows_restart.get(20059)} "
+            f"repeat={ach_repeat_restart}")
 
         # v50 -> v51: a copy with the new home tables/column removed and
         # user_version rewound to 50 must migrate back to 51 without touching
