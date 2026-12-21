@@ -241,7 +241,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             role_suggest_open, role_suggest,
                             CMD_ROLE_SUGGEST_OPEN, CMD_ROLE_SUGGEST,
                             SC_ROLE_SUGGEST_OPEN, SC_ROLE_SUGGEST,
-                            role_snapshot,
+                            role_snapshot, read_ger_record,
+                            CMD_GER_VIEW_OTHER, CMD_GER_VIEW_OTHER_DTL,
+                            CMD_TEAM_VIEW_OTHER, CMD_TEAM_VIEW_OTHER_DTL,
                             FAMILY_CREATE_OK, FAMILY_CREATE_COIN,
                             FAMILY_CREATE_DIAMOND, FAMILY_LEAVE_OK,
                             FAMILY_TITLE_OWNER,
@@ -7146,6 +7148,125 @@ def main() -> int:
             and ach_repeat_restart["trailing"] == 0,
             f"info={ach_rows_restart.get(20059)} "
             f"repeat={ach_repeat_restart}")
+
+        print("phase 65: 查看他人信息 loads an offline target after SIGKILL")
+        # 0x28B3/0x34D7/0x28CA/0x34D9 read another role's public team and role
+        # compare panels. The target logs in once, is closed, and the server is
+        # SIGKILLed; the viewer then has to ResolveHomeRole it back from
+        # SQLite and answer the same records plus zero-filled unmodelled
+        # sections and an empty frame for a missing role.
+        view_target_account = account + "vo35t"
+        view_account = account + "vo35v"
+        view_target = login(args.port, view_target_account)
+        view_target_snap = role_snapshot(view_target)
+        view_target_id = view_target_snap["uid"]
+        view_target.close()
+        server.kill()
+        server.start()
+        viewer = login(args.port, view_account)
+        viewer.pushes.clear()
+
+        def read_team_view(cmd: int, role_id: int) -> dict:
+            payload = (struct.pack(">IHB", role_id, 0, 0)
+                       if cmd == CMD_GER_VIEW_OTHER else struct.pack(">I", role_id))
+            response = viewer.call(cmd, payload)
+            r = Reader(response.payload)
+            out = {"cmd": response.cmd, "role_id": r.u32(), "name": r.string(),
+                   "level": r.u16(), "power": r.u128(), "count": r.u16()}
+            out["gers"] = [read_ger_record(r) for _ in range(out["count"])]
+            swaps = r.u16()
+            out["swaps"] = [(r.u64(), r.u8()) for _ in range(swaps)]
+            out["consumed"] = r.pos == len(r.data)
+            return out
+
+        def read_compare_detail(role_id: int) -> dict:
+            response = viewer.call(CMD_GER_VIEW_OTHER_DTL,
+                                   struct.pack(">IHB", role_id, 0, 0))
+            r = Reader(response.payload)
+            out = {"cmd": response.cmd, "role_id": r.u32(), "name": r.string(),
+                   "sex": r.u8(), "level": r.u16(), "power": r.u128()}
+            out["gers"] = [read_ger_record(r) for _ in range(r.u16())]
+            out["equips"] = r.u16()
+            out["swaps"] = r.u16()
+            out["lieutenants"] = r.u16()
+            out["scalars"] = (r.u32(), r.u8(), r.u32(), r.u32(), r.u32())
+            out["crystal_rows"] = r.u16()
+            out["online_rows"] = r.u16()
+            out["consumed"] = r.pos == len(r.data)
+            return out
+
+        vo_ger = read_team_view(CMD_GER_VIEW_OTHER, view_target_id)
+        vo_team = read_team_view(CMD_TEAM_VIEW_OTHER, view_target_id)
+        vo_dtl = read_compare_detail(view_target_id)
+        vo_team_dtl = viewer.call(CMD_TEAM_VIEW_OTHER_DTL,
+                                  struct.pack(">I", view_target_id))
+        view_missing = 0x7FFFFFF1
+        vo_missing = read_team_view(CMD_GER_VIEW_OTHER, view_missing)
+        vo_missing_team = read_team_view(CMD_TEAM_VIEW_OTHER, view_missing)
+        vo_missing_dtl = read_compare_detail(view_missing)
+        viewer.close()
+        failures += not step(
+            "0x28B3/0x34D7 load the SIGKILLed target's role and starter from "
+            "SQLite and 0x34D9 answers an empty body",
+            vo_ger["cmd"] == 0x28B4 and vo_team["cmd"] == 0x34D8
+            and vo_ger["role_id"] == view_target_id
+            and vo_ger["name"] == view_target_snap["name"]
+            and vo_ger["level"] == view_target_snap["level"]
+            and vo_ger["count"] == 1 and vo_ger["swaps"] == []
+            and vo_ger["consumed"]
+            and vo_ger["gers"][0]["ger_id"] > 0
+            and vo_ger["gers"][0]["type_id"] > 0
+            and vo_ger["power"] == vo_ger["gers"][0]["fight_power"]
+            and vo_team["role_id"] == vo_ger["role_id"]
+            and vo_team["name"] == vo_ger["name"]
+            and vo_team["level"] == vo_ger["level"]
+            and vo_team["power"] == vo_ger["power"]
+            and vo_team["gers"] == vo_ger["gers"]
+            and vo_team["swaps"] == [] and vo_team["consumed"]
+            and vo_team_dtl.cmd == 0x34DA and vo_team_dtl.payload == b"",
+            f"target={view_target_id} name={vo_ger['name']} "
+            f"want={view_target_snap['name']} lv={vo_ger['level']} "
+            f"gers={vo_ger['count']} power={vo_ger['power']} "
+            f"team={vo_team} team_dtl={vo_team_dtl.cmd}/{len(vo_team_dtl.payload)}")
+        failures += not step(
+            "0x28CA role compare detail survives the restart with the target "
+            "ger rows and zero-filled unmodelled sections",
+            vo_dtl["cmd"] == 0x28CB and vo_dtl["role_id"] == view_target_id
+            and vo_dtl["name"] == vo_ger["name"] and vo_dtl["sex"] == 1
+            and vo_dtl["level"] == vo_ger["level"]
+            and vo_dtl["power"] == vo_ger["power"]
+            and vo_dtl["gers"] == vo_ger["gers"]
+            and vo_dtl["equips"] == 0 and vo_dtl["swaps"] == 0
+            and vo_dtl["lieutenants"] == 0
+            and vo_dtl["scalars"] == (0, 0, 0, 0, 0)
+            and vo_dtl["crystal_rows"] == 0 and vo_dtl["online_rows"] == 0
+            and vo_dtl["consumed"],
+            f"detail={vo_dtl}")
+        failures += not step(
+            "both team commands and the role compare detail answer a "
+            "well-formed empty frame for a missing role",
+            vo_missing["cmd"] == 0x28B4
+            and vo_missing_team["cmd"] == 0x34D8
+            and vo_missing["role_id"] == view_missing
+            and vo_missing_team["role_id"] == view_missing
+            and vo_missing["name"] == "" and vo_missing_team["name"] == ""
+            and vo_missing["level"] == 0 and vo_missing_team["level"] == 0
+            and vo_missing["power"] == 0 and vo_missing_team["power"] == 0
+            and vo_missing["count"] == 0 and vo_missing_team["count"] == 0
+            and vo_missing["swaps"] == [] and vo_missing_team["swaps"] == []
+            and vo_missing["consumed"] and vo_missing_team["consumed"]
+            and vo_missing_dtl["cmd"] == 0x28CB
+            and vo_missing_dtl["role_id"] == view_missing
+            and vo_missing_dtl["name"] == "" and vo_missing_dtl["sex"] == 1
+            and vo_missing_dtl["level"] == 0 and vo_missing_dtl["power"] == 0
+            and vo_missing_dtl["gers"] == []
+            and vo_missing_dtl["equips"] == 0 and vo_missing_dtl["swaps"] == 0
+            and vo_missing_dtl["lieutenants"] == 0
+            and vo_missing_dtl["scalars"] == (0, 0, 0, 0, 0)
+            and vo_missing_dtl["crystal_rows"] == 0
+            and vo_missing_dtl["online_rows"] == 0
+            and vo_missing_dtl["consumed"],
+            f"ger={vo_missing} team={vo_missing_team} dtl={vo_missing_dtl}")
 
         # v50 -> v51: a copy with the new home tables/column removed and
         # user_version rewound to 50 must migrate back to 51 without touching

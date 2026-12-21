@@ -4,11 +4,11 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **393 ×2** /
-> `persistence_check` **245**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **395 ×2** /
+> `persistence_check` **248**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；B 区剩 B7 规则项、旧签到 113 / 109 商店 / 115 分解炉 /
-> 103 合成炉 / 404 膜拜钻石兽 / 110 联系GM / 家园收尾 7 条 / 114 成就原 UI 待验。
+> 103 合成炉 / 404 膜拜钻石兽 / 110 联系GM / 家园收尾 7 条 / 114 成就 / 查看他人信息原 UI 待验。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -716,6 +716,16 @@
   205 行显示/进度/可领取状态、清章后成就完成弹窗只弹一次、领取与重启保持。断言：
   `vertical_slice` **393 ×2**、`persistence_check` **245**（phase 31/64，
   `M34_ACHIEVEMENT.md`）。
+- [ ] **查看他人信息 / 角色对比面板（`TK_TeamData` + `PM_SpriteKingInterface`，M35）**
+  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  `cs_ger_view_other 0x28B3→0x28B4`、`cs_ger_view_other_dtl 0x28CA→0x28CB`、
+  `cs_team_view_other 0x34D7→0x34D8`、`cs_team_view_other_dtl 0x34D9→0x34DA`；
+  复用 `ResolveHomeRole` 离线读取目标角色、`WriteGerSnapshot` 写最多 8 槽精灵；
+  详情 `PM_RoleCompareDataMgr::Read` 的训练师装备/阵型/伙伴/晶体/在线属性区块
+  暂以 0 行下发。待真机从 3v3 队友/排行、王者争霸分组、竞技场排行/好友等真实入口
+  打开角色对比面板，确认名称/等级/战力/精灵行/空区块渲染与返回不 SIGSEGV。
+  断言：`vertical_slice` **395 ×2**、`persistence_check` **248**（phase 65，
+  `M35_VIEW_OTHER.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
 

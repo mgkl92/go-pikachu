@@ -566,6 +566,13 @@ CMD_MAINTASK_INFO = 0x4011
 SC_MAINTASK_INFO = 0x4012
 CMD_MAINTASK_DRAW = 0x4013
 CMD_TASK_OPERATE = 0x4E89
+# 查看他人信息 (M35): cs_ger_view_other 0x28B3 -> 0x28B4, cs_ger_view_other_dtl
+# 0x28CA -> 0x28CB (shared by TK_TeamData and PM_SpriteKingInterface),
+# cs_team_view_other 0x34D7 -> 0x34D8 and cs_team_view_other_dtl 0x34D9 -> 0x34DA.
+CMD_GER_VIEW_OTHER = 0x28B3
+CMD_GER_VIEW_OTHER_DTL = 0x28CA
+CMD_TEAM_VIEW_OTHER = 0x34D7
+CMD_TEAM_VIEW_OTHER_DTL = 0x34D9
 # 图鉴收藏 (M17): 0x2D59 is empty and 0x2D54 takes one u8 tag (1..5).
 CMD_GATHER_MANUAL_INFO = 0x2D59
 CMD_GATHER_MANUAL_INFO_FOR_TAG = 0x2D54
@@ -11766,6 +11773,137 @@ def run(port: int, account: str) -> bool:
 
     ach.close()
 
+    # 查看他人信息 (M35). TK_TeamData sends (roleID, serverID, flag) and answers
+    # through TK_DataTeamCompare::read (offline target loaded from SQLite via
+    # ResolveHomeRole); PM_SpriteKingInterface/TK_TeamData 0x28CA opens
+    # PM_LayerRoleCompare through PM_RoleCompareDataMgr::Read. Both detail
+    # parsers read more sections than protocol.yaml lists, so parse the whole
+    # frame and assert it is consumed exactly.
+    viewer = login_extra(account + "_vo")
+    drain_pushes(viewer)
+    view_target_id = role_id
+    view_snap = role_snapshot(client)
+    view_gers, view_gers_ok = read_gers(client)
+    view_want_gers = view_gers[:8]
+    view_power = view_want_gers[0]["fight_power"] if view_want_gers else 0
+    viewer_gers, viewer_gers_ok = read_gers(viewer)
+
+    def read_view_team(cli: "Client", cmd: int, target_id: int) -> dict:
+        payload = (struct.pack(">IHB", target_id, 0, 0)
+                   if cmd == CMD_GER_VIEW_OTHER else struct.pack(">I", target_id))
+        response = cli.call(cmd, payload)
+        r = Reader(response.payload)
+        out = {"cmd": response.cmd, "role_id": r.u32(), "name": r.string(),
+               "level": r.u16(), "power": r.u128(), "count": r.u16()}
+        out["gers"] = [read_ger_record(r) for _ in range(out["count"])]
+        swaps = r.u16()
+        out["swaps"] = [(r.u64(), r.u8()) for _ in range(swaps)]
+        out["consumed"] = r.pos == len(r.data)
+        return out
+
+    def read_view_detail(cli: "Client", target_id: int) -> dict:
+        response = cli.call(CMD_GER_VIEW_OTHER_DTL,
+                            struct.pack(">IHB", target_id, 0, 0))
+        r = Reader(response.payload)
+        out = {"cmd": response.cmd, "role_id": r.u32(), "name": r.string(),
+               "sex": r.u8(), "level": r.u16(), "power": r.u128()}
+        count = r.u16()
+        out["gers"] = [read_ger_record(r) for _ in range(count)]
+        out["equips"] = r.u16()
+        if out["equips"]:
+            for _ in range(out["equips"]):
+                r.u64(); r.u16(); r.u16(); r.u8(); r.u64(); r.u8()
+                r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+                attrs = r.u16()
+                for _ in range(attrs):
+                    r.u8(); r.u8(); r.u32()
+                r.u16(); r.u16(); r.u64()
+        out["swaps"] = r.u16()
+        out["lieutenants"] = r.u16()
+        out["scalars"] = (r.u32(), r.u8(), r.u32(), r.u32(), r.u32())
+        out["crystal_rows"] = r.u16()
+        out["online_rows"] = r.u16()
+        out["consumed"] = r.pos == len(r.data)
+        return out
+
+    view_missing = 0x7FFFFFF1
+    v_ger = read_view_team(viewer, CMD_GER_VIEW_OTHER, view_target_id)
+    v_team = read_view_team(viewer, CMD_TEAM_VIEW_OTHER, view_target_id)
+    v_missing = read_view_team(viewer, CMD_GER_VIEW_OTHER, view_missing)
+    v_self = read_view_team(viewer, CMD_GER_VIEW_OTHER, viewer.role_uid)
+    v_dtl = read_view_detail(viewer, view_target_id)
+    v_dtl_missing = read_view_detail(viewer, view_missing)
+    v_team_dtl = viewer.call(CMD_TEAM_VIEW_OTHER_DTL,
+                             struct.pack(">I", view_target_id))
+    team_ok = (v_ger["cmd"] == 0x28B4 and v_team["cmd"] == 0x34D8
+               and v_ger["role_id"] == view_target_id
+               and v_ger["name"] == view_snap["name"]
+               and v_ger["level"] == view_snap["level"]
+               and v_ger["power"] == view_power
+               and v_ger["count"] == len(view_want_gers)
+               and v_ger["gers"] == view_want_gers
+               and v_ger["swaps"] == [] and v_ger["consumed"]
+               and v_team["role_id"] == v_ger["role_id"]
+               and v_team["name"] == v_ger["name"]
+               and v_team["level"] == v_ger["level"]
+               and v_team["power"] == v_ger["power"]
+               and v_team["gers"] == v_ger["gers"]
+               and v_team["swaps"] == [] and v_team["consumed"])
+    missing_ok = (v_missing["cmd"] == 0x28B4
+                  and v_missing["role_id"] == view_missing
+                  and v_missing["name"] == "" and v_missing["level"] == 0
+                  and v_missing["power"] == 0 and v_missing["count"] == 0
+                  and v_missing["swaps"] == [] and v_missing["consumed"])
+    self_ok = (v_self["role_id"] == viewer.role_uid
+               and v_self["name"] == viewer.role_name
+               and v_self["count"] == 1 and v_self["gers"] == viewer_gers
+               and v_self["power"] == viewer_gers[0]["fight_power"]
+               and v_self["swaps"] == [] and v_self["consumed"])
+    failures += not step(
+        "0x28B3/0x34D7 team compare returns the live target, self, an empty "
+        "missing frame and 0x34D9 an empty body",
+        view_gers_ok and viewer_gers_ok and team_ok and missing_ok and self_ok
+        and v_team_dtl.cmd == 0x34DA and v_team_dtl.payload == b"",
+        f"ger={v_ger['role_id']}/{v_ger['name']}/{v_ger['level']}/{v_ger['power']}/"
+        f"{v_ger['count']} want={view_target_id}/{view_snap['name']}/"
+        f"{view_snap['level']}/{view_power}/{len(view_want_gers)} "
+        f"team_ok={team_ok} missing={v_missing} self={v_self['name']}/"
+        f"{v_self['count']}/{self_ok} dtl={v_team_dtl.cmd}/{len(v_team_dtl.payload)}")
+
+    dtl_ok = (v_dtl["cmd"] == 0x28CB and v_dtl["role_id"] == view_target_id
+              and v_dtl["name"] == view_snap["name"] and v_dtl["sex"] == 1
+              and v_dtl["level"] == view_snap["level"]
+              and v_dtl["power"] == view_power
+              and v_dtl["gers"] == view_want_gers
+              and v_dtl["equips"] == 0 and v_dtl["swaps"] == 0
+              and v_dtl["lieutenants"] == 0 and v_dtl["scalars"] == (0, 0, 0, 0, 0)
+              and v_dtl["crystal_rows"] == 0 and v_dtl["online_rows"] == 0
+              and v_dtl["consumed"])
+    dtl_missing_ok = (v_dtl_missing["cmd"] == 0x28CB
+                      and v_dtl_missing["role_id"] == view_missing
+                      and v_dtl_missing["name"] == "" and v_dtl_missing["sex"] == 1
+                      and v_dtl_missing["level"] == 0
+                      and v_dtl_missing["power"] == 0
+                      and v_dtl_missing["gers"] == []
+                      and v_dtl_missing["equips"] == 0
+                      and v_dtl_missing["swaps"] == 0
+                      and v_dtl_missing["lieutenants"] == 0
+                      and v_dtl_missing["scalars"] == (0, 0, 0, 0, 0)
+                      and v_dtl_missing["crystal_rows"] == 0
+                      and v_dtl_missing["online_rows"] == 0
+                      and v_dtl_missing["consumed"])
+    failures += not step(
+        "0x28CA role compare detail carries the target trainer/gers and "
+        "zero-fills unmodelled equip/crystal/online sections",
+        dtl_ok and dtl_missing_ok,
+        f"detail={v_dtl['role_id']}/{v_dtl['name']}/{v_dtl['level']}/"
+        f"{v_dtl['power']}/{len(v_dtl['gers'])} equips={v_dtl['equips']} "
+        f"swaps={v_dtl['swaps']} lieu={v_dtl['lieutenants']} "
+        f"scalars={v_dtl['scalars']} crystal={v_dtl['crystal_rows']} "
+        f"online={v_dtl['online_rows']} consumed={v_dtl['consumed']} "
+        f"missing={v_dtl_missing['name']}/{v_dtl_missing['consumed']}")
+
+    viewer.close()
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
     return failures == 0

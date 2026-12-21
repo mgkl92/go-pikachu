@@ -423,6 +423,15 @@ inline constexpr uint16_t kDSignPoolDrawsPerLevel = 3;
 inline constexpr uint16_t kCmdSignRewardInfo = 0x50DD;
 inline constexpr uint16_t kCmdSignReward = 0x50E0;
 
+// 查看他人信息 (M35_VIEW_OTHER.md). Four command ids shared by TK_TeamData and
+// PM_SpriteKingInterface; every reply is request+1 so frame.hpp stays generic.
+// The two client requests append a trailing u8 server/flag byte after the
+// (u32 roleID, u16 serverID) pair that protocol.yaml models.
+inline constexpr uint16_t kCmdGerViewOther = 0x28B3;
+inline constexpr uint16_t kCmdGerViewOtherDtl = 0x28CA;
+inline constexpr uint16_t kCmdTeamViewOther = 0x34D7;
+inline constexpr uint16_t kCmdTeamViewOtherDtl = 0x34D9;
+
 // 任务 (M16_TASK.md). Two commands, both owned by PM_TaskSystemInterface:
 //   cs_task_get_info (0x4E87, empty body; @0x1bf99a4 writes
 //     WriteUINT8(0) + WriteUINT16(0x4E87) + WriteEnd) -> 0x4E88
@@ -2710,6 +2719,13 @@ class World {
   // 旧签到 (PM_DailyRewardDataManager): 0x50dd info and 0x50e0 sign.
   void OnSignRewardInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnSignReward(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 查看他人信息 (M35): 0x28B3/0x34D7 answer the 8-slot team compare frame
+  // (TK_DataTeamCompare::read), 0x28CA answers PM_RoleCompareDataMgr::Read's
+  // trainer/ger/equip crystal payload, and 0x34D9 has an empty body.
+  void OnGerViewOther(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerViewOtherDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTeamViewOther(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTeamViewOtherDtl(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 任务: 0x4E87 answers the six lists (main/daily/achievement/union/wor/
   // positive) with each xml/task row's status and progress; 0x4E89 pays one
   // claimable task through GrantRewards and answers the same
@@ -3037,6 +3053,13 @@ class World {
   void WriteRoleSnapshot(const Role& role, SerBuffer* out);
   // 31-field spirit record matching GerData::copyData.
   void WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out);
+  // 查看他人信息 (M35): resolve a live or persisted target role, then write the
+  // two compare payloads shared by the view-other commands.
+  Role* ResolveViewRole(SessionState* session, uint32_t role_id,
+                        std::optional<Role>* storage);
+  void WriteTeamCompare(const Role* target, uint32_t requested_id, SerBuffer* out);
+  void WriteRoleCompareDetail(const Role* target, uint32_t requested_id,
+                              SerBuffer* out);
   // 15-field item record matching ItemData::ReadFromItemSteam(buf, b=1).
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out);
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by

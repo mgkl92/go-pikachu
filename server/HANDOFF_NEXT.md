@@ -10,7 +10,13 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-20）**：**114 成就（`xml/task` type 3，205 行）已补齐服务端条件、type-3 推送与断言（无新增协议、无 schema 变更，仍 v51）**：
+**最新（2026-12-20）**：**M35 查看他人信息 / 角色对比面板已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
+- 四个 STUB 命令改为真实 handler：`cs_ger_view_other 0x28B3→0x28B4`、`cs_ger_view_other_dtl 0x28CA→0x28CB`、`cs_team_view_other 0x34D7→0x34D8`、`cs_team_view_other_dtl 0x34D9→0x34DA`；全部相邻 +1，`frame.hpp` / `protocol.yaml` / `--self-test` 无需改。
+- `ResolveHomeRole` 支持目标离线从 SQLite 读取；`WriteTeamCompare` 写 `roleID/name/level/战力(首发 attack*2+hp)/最多 8 槽 WriteGerSnapshot/空交换行`，`WriteRoleCompareDetail` 按 `PM_RoleCompareDataMgr::Read` 写 `sex=1` + 精灵 + 未建模训练师/装备/伙伴/晶体/在线属性 0 行，未知目标回结构完整空帧，`0x34D9` 回空体。`0x28CA` 两条注册链由 `World::HandleCommand` 统一命中。
+- `PvpListBody` 排序把在线角色置前（其余仍 `canFight`/名次距离/role id），同库多角色并列 2000 时新账号互相可见；`vertical_slice` 同库 `vs1` 后重启服务跑 `vs2` 全绿。
+- 断言：`vertical_slice` **395 ×2**（+2 条 M35；同库重启双账号全绿）、`persistence_check` **248**（phase 65 三条：SIGKILL 后离线读取角色/精灵、详情骨架、空目标）、`stub_report --no-log` **235 implemented / 1021 stubs**、build / `--self-test` / ctest 1/1 全绿。规格 `M35_VIEW_OTHER.md`；arm64 原 UI（角色对比面板）待 B7，B8 剩余 183 条桩只登记。
+
+**上一轮（2026-12-20）**：**114 成就（`xml/task` type 3，205 行）已补齐服务端条件、type-3 推送与断言（无新增协议、无 schema 变更，仍 v51）**：
 - 复用既有 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89` 与 `task` 表；成就页签在 101 任务面板/`PM_LayerAchievementWnd`，`PM_AchievementInterface` 0x72 独立窗口当前客户端无绑定。`frame.hpp` / `protocol.yaml` / `--self-test` 无需改。
 - 条件判定：205 行的 14 类条件中，`104` 通关章(100)、`300` 等级(30)、`2012` 招财(9)、`2202/2203` 世界首领晚/午伤害排名(7+7)、`2001` 战力(9，`FightPowerOf`)、`2002` 竞技场名次(9，`pvp_best_rank`)、`2005` 同时出战(4，单首发如实进度 1) 已实现；`409` 精炼 / `2201` 小伙伴 / `2207·2208·2225` 精灵转生 / `2224` VIP 无服务端模型，诚实返回 `(2,0)`。
 - 推送：`0x4E8C` 新增 type 3 行，只在该连接从不可领→可领（status 3）时推一次（`SessionState::achievement_claimable` 去重；首次 `0x4E87` 重建集合），避免 `PM_TaskSystemInterface::updateTask` 重复播成就完成弹窗；`OnBattleChallenge`/`OnBattleDungeonRaids`/`OnItemUse`/`OnGerEat`/`OnGerUpRank`/`OnGerUpIntelligence`/`OnPvpFight`/`FightRealRival`/`OnRoleMultiBuyEnergy`/`OnNanmFight` 接入，状态变更先 `SaveRole`。领取走原状态机写 `task` 行 status 4。
@@ -1122,7 +1128,17 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-20）**：**114 成就（`xml/task` type 3，205 行）已完成协议级 + 持久化断言（无新增协议、无 schema 变更，仍 v51）**：
+**最新（2026-12-20）**：**M35 查看他人信息（角色对比面板）已完成协议级 + 持久化断言（无 schema 变更，仍 v51）**：
+`0x28B3/0x28CA/0x34D7/0x34D9` 四个 STUB 改为真实 handler（全部 +1）；`ResolveHomeRole` 离线读目标、
+`WriteTeamCompare`/`WriteRoleCompareDetail` 与 `PM_RoleCompareDataMgr::Read` 对齐（最多 8 槽精灵，未建模区块 0 行），
+`0x34D9` 空体；`PvpListBody` 在线优先修复同库多账号互相不可见。`vertical_slice` **395 ×2**
+（同库重启 vs1→vs2 全绿）、`persistence_check` **248**（phase 65 三条 SIGKILL 离线读取）、
+stub_report **235/1021**。未跑 arm64 原 UI（`M35_VIEW_OTHER.md`）；B8 剩余 183 条桩仅登记。
+下一步：补 B7 的 arm64 原 UI 验收，并按 stub_report 继续选下一片高调用者桩（如 `0x3496
+cs_race2_get_fight_rec` 11、`0x2973 cs_item_up_equip` 9、`0x498D cs_idolking_detail` 9、
+`0x3485 cs_race2_openclose` 9、`0x571D cs_petRaise_info` 9）。
+
+**上一轮（2026-12-20）**：**114 成就（`xml/task` type 3，205 行）已完成协议级 + 持久化断言（无新增协议、无 schema 变更，仍 v51）**：
 复用 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89` 与 `task` 表；实现 `EvaluateTask` 的
 `2001` 战力、`2002` 竞技场名次、`2005` 同时出战、`2202/2203` 世界首领晚/午排名与既有
 `104/300/2012`，未建模的 `409/2201/2207/2208/2224/2225` 保持 `(2,0)`；新增

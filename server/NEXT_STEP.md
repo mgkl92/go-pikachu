@@ -12198,3 +12198,38 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   弹窗只弹一次、领取与重启后保持；`PM_AchievementInterface` 0x72 独立窗口无绑定
   维持现状。设备服 12381 与 `build/libgame_fix28.so` 未触碰。B8 剩余 187 条协议桩
   覆盖只登记、不实施。
+
+
+## 2026-12-20 ★ M35 查看他人信息（`TK_TeamData` / `PM_SpriteKingInterface`，无 schema 变更，仍 v51）
+
+### 结论
+
+- 四个 STUB 改为真实 handler，均相邻 +1（`frame.hpp` / `--self-test` 无需改）：
+  `cs_ger_view_other 0x28B3→0x28B4`、`cs_ger_view_other_dtl 0x28CA→0x28CB`、
+  `cs_team_view_other 0x34D7→0x34D8`、`cs_team_view_other_dtl 0x34D9→0x34DA`。
+  请求只取前 4 字节 `u32 roleID`（真实客户端还有 `u16 serverID` 与 1 字节尾，忽略）；
+  目标支持在线或离线（`ResolveHomeRole` + SQLite `LoadRoleById`），未知 roleID 返回
+  结构完整的空帧。
+- `TK_DataTeamCompare::read` / `PM_RoleCompareDataMgr::Read` 布局：`u32 roleID`、
+  `string name`、[详情多 `u8 sex=1`]、`u16 level`、`u128 fightPower`（= `FightPowerOf`
+  首发 `attack*2+hp`）、`u16 count(≤8)` + `GerData::copyData`（复用 `WriteGerSnapshot`）、
+  详情尾部 `equips=0/swaps=0/lieutenants=0`、训练师 5 标量全 0、`crystalRows=0`、
+  `onlineAttrRows=0`。`TK_TeamData` 的 `0x28CA` 接收器是纯桩，故 `0x34D9` 应答空体。
+- 同库多角色并列 2000 时原排序只看 role id，前 5 行永远是最早的离线角色；`PvpListBody`
+  现在把在线角色优先（其后仍按 `canFight` / 名次距离 / role id），同库重启服务后
+  `vs1→vs2` 全绿。
+- 断言：`vertical_slice` 新增 2 条（fresh role `account+"vo"`：`0x28B3/0x34D7` 目标
+  角色/精灵/空交换、自身、缺失目标、`0x34D9` 空体；`0x28CA` 详情完整骨架与缺失目标），
+  总计 **395 PASS ×2**（同一 DB 重启服务两账号各跑一遍全绿；另 fresh DB 也全绿）。
+  `persistence_check` phase 65 三条（目标登录后关闭 + SIGKILL，重启后另一账号经
+  `0x28B3/0x34D7/0x28CA` 读回名称/等级/战力/首发精灵、`0x34D9` 空体、详情零块与
+  缺失 roleID 空帧），总计 **248 PASS**，`SCHEMA_VERSION=51` 不变。
+- `stub_report.py --no-log`：implemented **235** / stubs **1021**（本轮 +4）。
+- 文档：新增 `M35_VIEW_OTHER.md`；同步 `M7_PERSISTENCE.md` / `M13_ARENA.md`（在线优先）/
+  `HANDOFF_NEXT.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md`。
+
+### 待办
+
+- B7：arm64 原 UI 验收（3v3 队友/排行、王者争霸分组、竞技场排行/好友等入口打开角色
+  对比面板，确认渲染与返回不崩）；设备服 12381 与 `build/libgame_fix28.so` 未触碰。
+- B8 剩余 183 条协议桩只登记、不批量实施；下一片优先从 `stub_report` 高调用者里选。

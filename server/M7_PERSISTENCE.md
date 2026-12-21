@@ -56,7 +56,7 @@
 | `homeland`.**homeland_point** / `home_task` / `home_cirrus` (v51) | `homeland_point` 家园点（`sc_role_info` 字段 51、0x279F 推送）；`home_task`(role_id,template_id,kind,quality,task_level,target_num,point,name_id,state,assignee_id,owner_role_id,role_level,timeout,finish_time,ger1..3)；`home_cirrus`(role_id,cirrus_index,is_win,timestamp,ger_id,cost_type) | 家园收尾 7 命令：0x5145 升阶扣点/20045；0x514D 开始/提交/停止任务写 home_task 与 homeland_point；0x5154/0x5156 魔藤战斗/生产/领奖写 home_cirrus；0x5159 兑换扣点发 20045；均 `SaveRole` 前落库并 pre-push `0x279F`/`0x5142`/道具帧 | 阶段 63 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64，245 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65，248 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -384,3 +384,11 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   `(4,2000)`、重复领取 status 4 空奖励、SIGKILL 重启后保持且不重复发奖），总计
   **245** 条断言末行 `ALL CHECKS PASSED`，`user_version=51`。规格
   `M34_ACHIEVEMENT.md`。
+
+- **无 schema 变更（M35 查看他人信息，2026-12-20，仍 v51）**：`0x28B3→0x28B4`、
+  `0x28CA→0x28CB`、`0x34D7→0x34D8`、`0x34D9→0x34DA` 均为只读查询，不新增表/列；
+  `ResolveHomeRole` 在目标离线时从 SQLite 读回角色与精灵。`persistence_check` 新增
+  phase 65 三条：目标登录后关闭并 SIGKILL 服务，重启后观察者读回目标名称/等级/
+  战力/首发精灵记录（`0x28B3`/`0x34D7`）、`0x34D9` 空体、`0x28CA` 详情完整骨架与
+  未建模区块全 0、未知 roleID 的结构完整空帧；总计 **248** 条断言末行
+  `ALL CHECKS PASSED`，`user_version=51`。规格 `M35_VIEW_OTHER.md`。

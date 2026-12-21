@@ -279,3 +279,7 @@ README 里这是「真人对战」；对单机服来说「真人」= **库里另
 12. **奖章不够时客户端不发包**：`PM_LayerMultiBuy::onMultiBuyClick` 先用
     `NSGameHelper::isEngouCost` 本地判断，余额不足时总价变红、点击只打一行
     `onMultiBuyClick` 日志，服务端的 status 6 只有协议层能触发（断言覆盖）。
+13. **同库多角色并列 2000 时的可见性（M35 顺手修）**：`PvpListBody` 现在先把**当前
+    在线角色**排在前面，再按 `canFight` / 名次距离 / role id 排序；否则同一 DB 里
+    最早创建的 5 个离线角色会长期占满候选列表，新登录的两个账号互相看不到。
+    `vertical_slice` 同库先跑 `vs1`、重启服务后跑 `vs2` 全绿（**395 ×2**）。
