@@ -9,8 +9,8 @@
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
-> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧、M45 拳动信息帧通过，115 分解炉提交/奖励弹窗与
-> 103 合成炉随机合成提交通过，404 膜拜/109 商店/家园任务大厅与魔藤主面板已实机打开
+> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧、M45 拳动信息帧通过，115 分解炉提交/奖励弹窗、
+> 103 合成炉随机合成提交、109 商店面板/双刷新/种子列表/支付页刷新通过，404 膜拜/家园任务大厅与魔藤主面板已实机打开
 > （操作子集见下方记录）；110 联系GM 与部分子面板操作仍待补。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
@@ -639,16 +639,18 @@
   2 条（`M15_LEGACY_SIGN.md`）；待真机从原 113 入口点开 `PM_DailyRewardMainLayer` 确认
   月签/累计箱绘制、0x50E1 弹窗与刷新；断言：`vertical_slice` **332 ×2**、
   `persistence_check` **223**（phase 57）。
-- [ ] **109 商店补齐（`TK_ShopManager`/`PM_ChargeInterface`，schema v48）**
-  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+- [x] **109 商店补齐（`TK_ShopManager`/`PM_ChargeInterface`，schema v48）**
+  （2026-12-20 协议级 + 持久化断言，2026-12-21 arm64 原 UI 主要操作通过）：
   `cs_shop_encounter 0x29D6/0x29D7`、`cs_shop_refresh 0x29E0/0x29E1`（6666 扣 50 钻 /
   50000 扣 50 公会货币）、`cs_shop_seed 0x29E7/0x29E8`（6676 五行种子）、
   `cs_shop_set_pay_type 0x29EC/0x29ED`、`cs_shop_family_limit_info 0x29E2/0x29E3`、
   `cs_shop_family_lilmit_buy 0x29E4/0x29E5`、`cs_role_newLimit_all 0x2657/0x2658`、
   `cs_activity_get_payExt_info 0x2EBC→0x2793`；`Catalog::ShopGoodsOfShop` 合成商店
   6666/50000（37/725 行）；`Role` 五钱包 + `shop_refresh`/`shop_limit_use` 表 v47→v48；
-  待真机确认商店面板、`PM_UnionShop` 刷新/限购、`PM_LayerHomeLandChooseSeed` 种子列表与
-  `TK_ShopMain` 支付页刷新；断言：`vertical_slice` **343 ×2**、`persistence_check`
+  2026-12-21 真机确认商店面板、`PM_UnionShop` 与 `TK_ShopMystery` 刷新、
+  `PM_LayerHomeShop` 种子列表（5 行）与 `TK_ShopMain`/`PM_ShopPay` 支付页刷新；
+  `cs_shop_family_limit_*` 在 readable 无调用点（仅协议/持久化断言），`0x29EC` 未点
+  支付按钮；断言：`vertical_slice` **343 ×2**、`persistence_check`
   **225**（phase 58，`M28_SHOP_FULL.md`）。
 - [x] **115 分解炉（`ItemManager` 五条命令，schema 仍 v48）**（2026-12-20 协议级 +
   持久化断言，2026-12-21 arm64 原 UI 提交通过）：`cs_item_decompose 0x2994→0x2995`（kind 1
@@ -772,10 +774,31 @@
   界面变 1/10、2/3、X5 并播放钻石兽对话；点「点击继续」走完无崩溃；
   截图 `m31_worship_20261221.jpg`、`m31_worship_after_20261221.jpg`。
   任务卡/挑战战斗/刷新按钮本轮未点验。
-- **109 商店（原 UI 面板通过）**：公会 → 公会商店打开 `TK_ShopMain`，
-  顶部 6 类商店、常规/限时打折、商品格与价格/购买次数均正常渲染，进入时
-  发 `0x2EBC -> out=4B`；截图 `m28_shop_20261221.jpg`。限时刷新/限购/
-  种子列表/支付页刷新未逐项操作。
+- **109 商店（原 UI 面板 + 双商店刷新 + 种子列表 + 支付页通过）**：
+  副本 `/tmp/pkq_b7_m28ui.db`（role1 diamond=20000、union_coin=1000，清
+  `shop_refresh`/`shop_limit_use`）。主城公会 `(888,1722)` → 公会大厅 → 公会商店
+  `(150,1400)` 打开 `TK_ShopMain`/`PM_UnionShop`（6 类商店/常规/限时打折/1000）；
+  切「限时打折」点刷新实收 `0x29e0 in=2B -> 0x29e1 out=1461B`
+  （`[world] shop refresh role=1 shop=50000 refresh=1797883348` + 推 `0x2778`），
+  DB `union_coin 1000->950`、`shop_refresh(1,50000)=1797883348`，重进显示 950 与
+  `05时50分...后刷新`；切「神秘商店」点刷新实收 `0x29e0->0x29e1 out=85B`
+  （`shop refresh role=1 shop=6666 refresh=1797883392` + 推 `0x277d/0x277f/0x27c3`），
+  DB `diamond 20000->19950`、`shop_refresh(1,6666)=1797883392`，重进显示 19950。
+  截图 `m28_shop_union_panel_20261221.jpg`、`m28_union_refresh_20261221.jpg`、
+  `m28_mystery_refresh_20261221.jpg`。
+- **109 种子列表（原 UI 通过）**：主城右滑 → 种植园 `(469,1399)` 进入家园实收
+  `0x29e7 in=0B -> 0x29e8 out=72B`（`[world] shop seed rows=5`）；点左上「商店」
+  打开 `PM_LayerHomeShop` 再次实收 `0x29e7->0x29e8 out=72B`，显示魔法金豆/海星紫晶/
+  神奇果豆/觉醒矿晶/进阶矿晶 5 行（price=0 与 XML 一致）；截图
+  `m28_seed_shop_20261221.jpg`。
+- **109 支付页刷新 / 启动限次（原 UI 通过）**：主城顶部充值 `(965,466)` 打开
+  `PM_ShopPay`，实收 `0x2ebc in=0B -> out=4B`（响应 0x2793）并二次触发
+  `0x4895 in=4B -> 0x4896 out=8B`（`[world] titleboss discount ticket info ...
+  rows=0/0`），8 档充值卡与「可用代金券：0」正常；登录加载期自动
+  `0x2657 in=0B -> 0x2658 out=2B`；截图 `m28_pay_page_20261221.jpg`。
+  未达项：`0x29e2/0x29e4` 在 readable 无 UI 调用点（`PM_UnionShopInfo` 仅 sc 行模型，
+  由协议/持久化断言覆盖），`0x29ec` 未点支付按钮。验收后恢复 12381 原服务
+  `/tmp/pkq_b7.db`（`[db] schema at version 52 (was 52)`）。
 - **115 分解炉（原 UI 提交闭环通过）**：主城横向滑到合成炉 →「分解炉」
   打开 `PM_LayerResolveMain`，进入发 `0x299B→0x299C` / `0x299D→0x299E`
   成本查询；点材料环空槽（540,816）→ 选择面板切「训练师装备」→ 选

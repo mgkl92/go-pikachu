@@ -1,8 +1,9 @@
 # M28 109 商店补齐（TK_ShopManager / PM_ChargeInterface，schema v48）
 
-> 状态：2026-12-20 协议级 + 持久化断言全绿。`TK_ShopManager` 剩余 STUB
-> 8 条命令全部换成真实 handler；本轮未跑 arm64 原 UI 验收（按 B7 规则，
-> 原入口可达但本次只做协议/持久化断言，不做 Frida 伪造）。
+> 状态：2026-12-20 协议级 + 持久化断言全绿；2026-12-21 arm64 原 UI 验收通过
+> （无代码/schema 变更，仍 v52）。`TK_ShopManager` 剩余 STUB 8 条命令全部换成真实
+> handler；`cs_shop_family_limit_*` 在本客户端 readable 无调用点、`0x29EC` 未点支付
+> 按钮，保持协议/持久化断言覆盖。
 
 ## 1. 命令与线形
 
@@ -42,10 +43,18 @@
 - `TK_ShopManager::cs_shop_encounter/cs_shop_refresh` 由商店面板（含 `PM_UnionShop`、
   `TK_ShopMystery`、`PM_ShopPoints`）发送；`TK_ShopMystery::onQuickFreeClick` 明确
   以余额门槛发 `cs_shop_refresh(0x1a0a)`；`PM_UnionShop::onFreshClick` 发 50000。
-- `cs_shop_family_limit_*` 由 `PM_UnionShopInfo` 界面组包；种子商店由
-  `PM_LayerHomeLandChooseSeed` 使用 6676 的商品表。
+- 2026-12-21 原 UI 复核：`TK_ShopMain` 顶部 6 类商店与 `PM_UnionShop` 常规/限时打折；
+  `PM_UnionShop::onFreshClick`（限时打折底部刷新按钮）实发 `cs_shop_refresh(50000)`，
+  `TK_ShopMystery::onQuickFreeClick`（神秘商店底部刷新按钮）实发 `cs_shop_refresh(6666)`；
+  `PM_LayerHomeShop`（种植园→商店）与 `PM_LayerHomeMainStruct::init` 实发
+  `cs_shop_seed` 并显示 6676 的 5 行种子（XML price=0）。
+- `cs_shop_family_limit_info/lilmit_buy` 在 readable 全量函数中只有 `TK_ShopManager`
+  定义与自身收发，`PM_UnionShopInfo` 只是 sc 行模型，没有 UI 调用者；本轮无法从原
+  UI 触发，保留 `vertical_slice`/`persistence_check` 覆盖。`cs_shop_set_pay_type` 的
+  readable 调用点在充值/PDD 支付链路，本轮未点支付按钮。
 - `cs_activity_get_payExt_info` 由 `TK_ShopMain::go2Page` 的 0x70 function 发送，
-  预期 0x2793；`PM_ShopPay` 注册该号。
+  预期 0x2793；`PM_ShopPay` 注册该号，2026-12-21 从主城充值入口实收
+  `0x2ebc->0x2793` 并二次触发 `0x4895->0x4896`。
 
 ## 4. 断言
 
@@ -59,3 +68,35 @@
   100/200 并推 0x2778 余额；重复购买拒绝；50000 刷新扣 50 并写 `shop_refresh`；
   SIGKILL 后五个钱包、公会限购次数、刷新计时、邮件/背包和遇到表保持；v38→v48 迁移
   测试 DROP 新表和新列后断言重建默认 0。
+
+## 5. arm64 原 UI 验收（2026-12-21）
+
+- 环境：`/tmp/pkq_b7.db` 副本 `/tmp/pkq_b7_m28ui.db`（role 1 `vsh11106` 置
+  gold=100000000、diamond=20000、union_coin=1000 并清空 `shop_refresh`/`shop_limit_use`），
+  `build/libgame_fix28.so`，`m5_launch.sh` 冷启动 `M5 PASS (error get=0)`。
+- 商店面板 + 公会刷新：主城公会 `(888,1722)` → 公会大厅 → 公会商店 `(150,1400)`
+  打开 `TK_ShopMain`/`PM_UnionShop`，切「限时打折」显示刷新按钮与 `消耗 50`；
+  点刷新实收 `0x29e0 in=2B -> 0x29e1 out=1461B`，日志
+  `[world] shop refresh role=1 shop=50000 refresh=1797883348`，推 `0x2778`；
+  DB `union_coin 1000->950`、`shop_refresh(1,50000)=1797883348`（now+6h），
+  重进面板显示 `950` 与 `05时50分...后刷新`。截图
+  `artifacts/b7_20261221/m28_shop_union_panel_20261221.jpg`、
+  `m28_union_refresh_20261221.jpg`。
+- 神秘商店刷新：顶部「神秘商店」显示 1/1 限购商品；点刷新实收
+  `0x29e0 in=2B -> 0x29e1 out=85B`，日志
+  `[world] shop refresh role=1 shop=6666 refresh=1797883392`，推
+  `0x277d/0x277f/0x27c3`；DB `diamond 20000->19950`、`shop_refresh(1,6666)=1797883392`，
+  重进显示 `19950` 与刷新倒计时。截图
+  `artifacts/b7_20261221/m28_mystery_refresh_20261221.jpg`。
+- 种子列表：主城右滑 → 种植园 `(469,1399)` 进入家园实收 `0x29e7 in=0B -> 0x29e8 out=72B`
+  （`[world] shop seed rows=5`）；点左上「商店」打开 `PM_LayerHomeShop`（再次实收
+  `0x29e7→0x29e8 out=72B`），列表显示魔法金豆/海星紫晶/神奇果豆/觉醒矿晶/进阶矿晶
+  5 行（price=0 与 XML 一致，剩余次数「无限」）。截图
+  `artifacts/b7_20261221/m28_seed_shop_20261221.jpg`。
+- 支付页刷新 / 启动限次：主城顶部充值 `(965,466)` 打开 `PM_ShopPay`，实收
+  `0x2ebc in=0B -> out=4B`（0x2793）并触发 `0x4895 in=4B -> 0x4896 out=8B`
+  （日志 `[world] titleboss discount ticket info ... rows=0/0`），8 档充值卡与
+  「可用代金券：0」正常渲染；登录加载期自动 `0x2657 in=0B -> 0x2658 out=2B`。
+  截图 `artifacts/b7_20261221/m28_pay_page_20261221.jpg`。
+- 未达项：`0x29e2/0x29e4` 无原 UI 调用点（协议/持久化断言覆盖），`0x29ec` 未点支付。
+- 验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`（`[db] schema at version 52 (was 52)`）。

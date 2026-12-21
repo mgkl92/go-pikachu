@@ -10,7 +10,34 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21，B7 原 UI 推进）**：**115 分解炉原 UI 提交闭环 + 103 合成炉随机合成原 UI 闭环 + 零金币成本 bug 修复（无 schema 变更，仍 v52）**：
+**最新（2026-12-21，B7 原 UI 推进：109 商店补齐）**：**109 商店面板、双子商店刷新、种子列表、支付页刷新与启动限次原 UI 通过（无代码/schema 变更，仍 v52）**：
+- 公会大厅 → 公会商店 `TK_ShopMain`/`PM_UnionShop`（6 类商店/常规/限时打折）：
+  「限时打折」点刷新实收 `0x29e0 in=2B -> 0x29e1 out=1461B`，日志
+  `[world] shop refresh role=1 shop=50000 refresh=1797883348`，推 `0x2778`；DB
+  `union_coin 1000->950`、`shop_refresh(1,50000)=1797883348`，重进显示 950 与
+  `05时50分...后刷新`。截图 `artifacts/b7_20261221/m28_shop_union_panel_20261221.jpg`、
+  `m28_union_refresh_20261221.jpg`。
+- 神秘商店 `TK_ShopMystery` 点刷新实收 `0x29e0 in=2B -> 0x29e1 out=85B`，日志
+  `shop refresh role=1 shop=6666 refresh=1797883392` + 推 `0x277d/0x277f/0x27c3`；
+  DB `diamond 20000->19950`、`shop_refresh(1,6666)=1797883392`，重进显示 19950；
+  截图 `m28_mystery_refresh_20261221.jpg`。
+- 主城右滑 → 种植园 `(469,1399)` 进家园实收 `0x29e7 in=0B -> 0x29e8 out=72B`
+  （`[world] shop seed rows=5`）；点左上「商店」打开 `PM_LayerHomeShop` 再次实收
+  `0x29e7->0x29e8 out=72B`，5 行种子（魔法金豆/海星紫晶/神奇果豆/觉醒矿晶/进阶矿晶，
+  price=0 与 XML 一致）；截图 `m28_seed_shop_20261221.jpg`。
+- 主城顶部充值 `(965,466)` 打开 `PM_ShopPay`，实收 `0x2ebc in=0B -> out=4B`（0x2793）
+  并二次触发 `0x4895 in=4B -> 0x4896 out=8B`（`titleboss discount ticket info ...
+  rows=0/0`），8 档充值卡「可用代金券：0」；加载期自动 `0x2657 -> 0x2658 out=2B`；
+  截图 `m28_pay_page_20261221.jpg`。
+- `cs_shop_family_limit_info/lilmit_buy` 在 readable 无 UI 调用点（`PM_UnionShopInfo`
+  仅 sc 行模型），协议/持久化断言覆盖；`0x29ec` 未点支付按钮。基线不变：
+  `vertical_slice` **414 ×2**、`persistence_check` **263**、`stub_report --no-log`
+  **259/997**；schema 仍 v52；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`
+  （`[db] schema at version 52 (was 52)`）。规格 `M28_SHOP_FULL.md`。
+- B7 未勾项剩 4 项：103 其余子面板、404 膜拜任务卡/战斗/刷新、110 联系GM 入口、
+  家园 7 条子操作。
+
+**上一轮（2026-12-21，B7 原 UI 推进）**：**115 分解炉原 UI 提交闭环 + 103 合成炉随机合成原 UI 闭环 + 零金币成本 bug 修复（无 schema 变更，仍 v52）**：
 - 115：`PM_LayerResolveMain` 选 5 星「精灵王的手表」→ `0x2994 in=11B -> out=26B`
   （`[world] item decompose ... badge=819 resolve=124 items=1`），奖励弹窗
   徽章 819 / 奥义结晶 124 / 超级能量源矿 18；DB 消耗 15618、增 20104×18，徽章
@@ -24,8 +51,8 @@
 - 断言/基线：`vertical_slice` 新增 1 条零金币 category-2 3 星随机合成，当前
   **414 ×2**（同库重启 `m30zeroa`/`m30zbb2` 全绿）；`persistence_check` **263**、
   `stub_report --no-log` **259/997** 不变；build / `--self-test` / ctest 1/1 全绿。
-- B7 未勾项剩 5 项：103 其余子面板、109 商店子操作、404 膜拜任务卡/战斗/刷新、
-  110 联系GM 入口、家园 7 条子操作。规格更新 `M29_DECOMPOSE.md` / `M30_COMBINE.md`。
+- B7 未勾项剩 4 项：103 其余子面板、404 膜拜任务卡/战斗/刷新、110 联系GM 入口、
+  家园 7 条子操作。规格更新 `M29_DECOMPOSE.md` / `M30_COMBINE.md`。
 
 **最新协议切片（2026-12-21）**：**M45 拳动信息（`0x5CF9→0x5CFA`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 - `cs_punch_info 0x5CF9`（空体）STUB 改为只读真实 handler：按

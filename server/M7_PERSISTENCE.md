@@ -496,3 +496,9 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   放行 `xml/item/RandomCombine` 的 `Item` star1..4 合法 0 成本；`vertical_slice`
   增 1 条 category-2 3 星零金币随机合成回归，当前 **414 ×2**；
   `persistence_check` 仍 **263** 条断言全绿，schema **v52**；规格 `M30_COMBINE.md`。
+
+- **无 schema 变更（B7 原 UI 验收：109 商店补齐，2026-12-21，仍 v52）**：
+  本次仅原 UI 验证，不改代码/表/断言；真机刷新写回
+  `shop_refresh(1,6666)=1797883392`、`shop_refresh(1,50000)=1797883348`，
+  `role.union_coin` 1000→950、`role.diamond` 20000→19950；`persistence_check`
+  仍 **263** 条断言全绿，schema **v52**；规格 `M28_SHOP_FULL.md`。

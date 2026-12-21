@@ -12554,3 +12554,47 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   `--self-test` / ctest 1/1 全绿；schema 仍 v52。验收后恢复 12381 原服务与
   `/tmp/pkq_b7.db`。B7 未勾项剩 5 项（103 子面板、109 子操作、404 子操作、
   110 联系GM、家园 7 条子操作）。
+
+## 2026-12-21 ★ B7 原 UI 验收：109 商店补齐（无代码/schema 变更，仍 v52）
+
+- 环境：`/tmp/pkq_b7.db` 复制为 `/tmp/pkq_b7_m28ui.db`（role1 `vsh11106` 置
+  gold=100000000、diamond=20000、union_coin=1000，清空 `shop_refresh`/
+  `shop_limit_use`），临时 12381 服务指向副本，`m5_launch.sh` 冷启动
+  `M5 PASS (error get=0)`；原 `/tmp/pkq_b7.db` 未触碰。
+- 启动加载期间客户端自动发 `0x2657 in=0B -> 0x2658 out=2B`；`cs_shop_encounter`
+  建立 6666/50000 刷新计时（`[world] shop encounter role=1
+  mystery_refresh=1797868800 union_refresh=1797868800`）。
+- 公会商店：主城公会 `(888,1722)` → 公会大厅 → 公会商店 `(150,1400)` 打开
+  `TK_ShopMain`/`PM_UnionShop`，切「限时打折」显示刷新按钮/`消耗 50`；点刷新实收
+  `0x29e0 in=2B -> 0x29e1 out=1461B`，日志
+  `[world] shop refresh role=1 shop=50000 refresh=1797883348` + 推 `0x2778`；
+  DB `union_coin 1000->950`、`shop_refresh(1,50000)=1797883348`（now+6h）；
+  重进页面显示 950 与 `05时50分...后刷新`。截图
+  `artifacts/b7_20261221/m28_shop_union_panel_20261221.jpg` /
+  `m28_union_refresh_20261221.jpg`。
+- 神秘商店：顶部 ICON 切「神秘商店」（`TK_ShopMystery`，1/1 限购行正常），点刷新
+  实收 `0x29e0 in=2B -> 0x29e1 out=85B`，日志
+  `[world] shop refresh role=1 shop=6666 refresh=1797883392` + 推
+  `0x277d/0x277f/0x27c3`；DB `diamond 20000->19950`、
+  `shop_refresh(1,6666)=1797883392`，重进显示 19950 与 6h 倒计时。截图
+  `artifacts/b7_20261221/m28_mystery_refresh_20261221.jpg`。
+- 种子列表：主城右滑 → 种植园 `(469,1399)` 进家园即实收 `0x29e7 in=0B ->
+  0x29e8 out=72B`（`[world] shop seed rows=5`）；点左上「商店」打开
+  `PM_LayerHomeShop` 再次实收 `0x29e7->0x29e8 out=72B`，显示魔法金豆/海星紫晶/
+  神奇果豆/觉醒矿晶/进阶矿晶 5 行（price=0 与 XML 一致）；截图
+  `artifacts/b7_20261221/m28_seed_shop_20261221.jpg`。
+- 支付页刷新：主城顶部充值 `(965,466)` 打开 `PM_ShopPay`，实收 `0x2ebc in=0B ->
+  out=4B`（0x2793）并二次触发 `0x4895 in=4B -> 0x4896 out=8B`（日志两次
+  `[world] titleboss discount ticket info role=1 selector=0 rows=0/0`）；8 档充值
+  卡与「可用代金券：0」正常渲染；截图
+  `artifacts/b7_20261221/m28_pay_page_20261221.jpg`。
+- 限制项：`cs_shop_family_limit_info/lilmit_buy` 在 readable 全量函数中只有
+  `TK_ShopManager` 定义/收发，`PM_UnionShopInfo` 没有 UI 调用者，原 UI 不可达，
+  继续由 `vertical_slice`/`persistence_check` 覆盖；`cs_shop_set_pay_type 0x29EC`
+  只存在于支付链路，本轮未点支付按钮。
+- 基线未变：`vertical_slice` **414 ×2**、`persistence_check` **263**、
+  `stub_report --no-log` **259/997**，schema 仍 v52；验收后恢复原 12381 服务
+  与 `/tmp/pkq_b7.db`（启动日志 `[db] schema at version 52 (was 52)`）。
+- 文档同步：`M28_SHOP_FULL.md` / `ARM64_CHECKLIST.md`（109 勾选 + 记录）/
+  `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `PLAN_B.md`（session 66）/
+  `NEXT_STEP.md`。
