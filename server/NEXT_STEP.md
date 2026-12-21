@@ -12478,3 +12478,25 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   `artifacts/m43_friend_explore_20261221.png`；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`。
 - 文档：新增 `M43_FRIEND_EXPLORE.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
   `ARM64_CHECKLIST.md` / `PLAN_B.md`。
+
+## 2026-12-21 ★ M44 王者Boss折扣券信息（`0x4895` → `0x4896`）
+
+- `cs_titleboss_discount_ticket_info 0x4895`（请求 `u32 selector` → `0x4896`）STUB 改为真实
+  只读 handler；无 schema/迁移/`frame.hpp`/`protocol.yaml`/`--self-test` 改动。
+  帧序按 `PM_ThemeBossManager::sc_titleboss_discount_ticket_info @0x1d05310`：
+  `u32 scalar`，`u16 n1 + n1 × {u64 ticketID, u32 configID, u32 usedFlag, u32 field3,
+  u32 field4, u8 state}`，`u16 n2 + n2 × 同行`；本服无折扣券持有模型，全 0 空帧 8 字节。
+- 断言：`vertical_slice.py` 新增 `read_discount_ticket_row`/`titleboss_discount_ticket_info`
+  与 1 条 M44 断言，同库重启双账号（`m44aa1`/`m44bb2`）均 **412 PASS**；
+  `persistence_check.py` 新增 phase 74 一条（SIGKILL 前后 8 字节空帧与角色快照一致），
+  总计 **262 PASS**，`SCHEMA_VERSION=52` 不变；`stub_report --no-log`：
+  **258 implemented / 998 stubs**。
+- arm64 原 UI：`/tmp/pkq_m44_ui.db` 副本 + `build/libgame_fix28.so`，
+  `m5_launch.sh` 冷启动 `M5 PASS (error get=0)`；主城顶部充值入口
+  `PM_ChargeEntry (965,466)` 打开原充值面板，实收 `0x4895 in=4B -> 0x4896 out=8B`
+  （日志两次 `[world] titleboss discount ticket info role=1 selector=0 rows=0/0`），
+  8 张充值卡均显示「可用代金券：0」、无 SIGSEGV；截图
+  `artifacts/m44_titleboss_discount_tickets_20261221.png`；验收后恢复原 12381 服务与
+  `/tmp/pkq_b7.db`（启动日志 `[db] schema at version 52 (was 52)`）。
+- 文档：新增 `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`；同步 `HANDOFF_NEXT.md` /
+  `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。

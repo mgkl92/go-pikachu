@@ -841,6 +841,8 @@ CMD_FRIEND_GET_ADD_LIST = 0x2DBA
 SC_FRIEND_GET_ADD_LIST = 0x2DBB
 CMD_FRIEND_EXPLORE = 0x2DC8
 SC_FRIEND_EXPLORE = 0x2DC9
+CMD_TITLEBOSS_DISCOUNT_TICKET_INFO = 0x4895
+SC_TITLEBOSS_DISCOUNT_TICKET_INFO = 0x4896
 CMD_FRIEND_GET_LIST = 0x2DB5
 SC_FRIEND_GET_LIST = 0x2DB6
 CMD_FRIEND_SEND_ENERGY = 0x2DDD
@@ -1132,6 +1134,37 @@ def friend_add_list(client: "Client") -> tuple[int, list[dict], bool]:
     count = r.u16()
     rows = [read_explore_friend_row(r) for _ in range(count)]
     return count, rows, r.pos == len(r.data)
+
+
+def read_discount_ticket_row(r: "Reader") -> dict:
+    """One discount ticket row read by sc_titleboss_discount_ticket_info."""
+    return {
+        "ticketID": r.u64(),
+        "dataID": r.u32(),
+        "flag": r.u32(),
+        "field3": r.u32(),
+        "field4": r.u32(),
+        "state": r.u8(),
+    }
+
+
+def titleboss_discount_ticket_info(
+        client: "Client", selector: int = 0) -> tuple[int, list[dict], list[dict], bool]:
+    """cs_titleboss_discount_ticket_info (0x4895, u32) -> 0x4896.
+
+    PM_ThemeBossManager::sc_titleboss_discount_ticket_info @0x1d05310 reads a
+    u32 scalar followed by two u16-counted lists of six-field ticket rows.
+    """
+    reply = client.call(CMD_TITLEBOSS_DISCOUNT_TICKET_INFO,
+                        struct.pack(">I", selector))
+    assert reply.cmd == SC_TITLEBOSS_DISCOUNT_TICKET_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    scalar = r.u32()
+    active_count = r.u16()
+    active = [read_discount_ticket_row(r) for _ in range(active_count)]
+    used_count = r.u16()
+    used = [read_discount_ticket_row(r) for _ in range(used_count)]
+    return scalar, active, used, r.pos == len(r.data)
 
 
 def friend_explore(client: "Client", query: str) -> tuple[int, list[dict], bool]:
@@ -9270,6 +9303,17 @@ def run(port: int, account: str) -> bool:
         f"count={explore_count} row={explore_row} helper={helper_row} "
         f"miss={miss_count}/{miss_rows}/{miss_ok} "
         f"self={self_count}/{self_rows}/{self_ok}")
+
+    # 30a3. 王者Boss折扣券 (0x4895 -> 0x4896): no ticket model, so both lists
+    # are empty and the leading scalar is 0.
+    ticket_scalar, active_tickets, used_tickets, ticket_ok = (
+        titleboss_discount_ticket_info(client, 0))
+    failures += not step(
+        "cs_titleboss_discount_ticket_info answers two empty discount ticket lists",
+        ticket_scalar == 0 and active_tickets == [] and used_tickets == []
+        and ticket_ok,
+        f"scalar={ticket_scalar} active={active_tickets} used={used_tickets} "
+        f"consumed={ticket_ok}")
 
     # 30b. 送体力: status 1 + the same id back, and the sender's row flips to
     # canSendEnergy = 2 (今天送过了), which is what the 已送 label reads.

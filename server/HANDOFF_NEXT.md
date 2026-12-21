@@ -10,7 +10,21 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M43 好友搜索（`0x2DC8→0x2DC9`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+**最新（2026-12-21）**：**M44 王者Boss折扣券信息（`0x4895→0x4896`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+- `cs_titleboss_discount_ticket_info 0x4895`（请求 `u32 selector`）STUB 改为真实只读 handler：
+  按 `PM_ThemeBossManager::sc_titleboss_discount_ticket_info @0x1d05310` 输出
+  `u32 scalar + u16 n1 + 行 + u16 n2 + 行`（行 `{u64 ticketID,u32 configID,u32 usedFlag,
+  u32 field3,u32 field4,u8 state}`）；本服无折扣券持有模型，回 8 字节全 0 空帧。
+- 无 `frame.hpp`/`protocol.yaml`/`--self-test`/schema/迁移改动；不写库。
+- 断言：`vertical_slice` **412 ×2**（+1 条 M44）、`persistence_check` **262**（phase 74 一条跨 SIGKILL）、
+  `stub_report --no-log` **258 implemented / 998 stubs**；build / `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI：主城顶部充值入口 `PM_ChargeEntry (965,466)` 打开充值面板，实收
+  `0x4895 in=4B→0x4896 out=8B`，日志 `[world] titleboss discount ticket info role=1 selector=0 rows=0/0`，
+  8 张充值卡均显示「可用代金券：0」无 SIGSEGV；截图
+  `artifacts/m44_titleboss_discount_tickets_20261221.png`；验收后恢复原 12381 服务与
+  `/tmp/pkq_b7.db`。规格 `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`。
+
+**上一轮（2026-12-21）**：**M43 好友搜索（`0x2DC8→0x2DC9`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 - `cs_friend_explore 0x2DC8`（请求 `string` = `u16 len + bytes`）STUB 改为真实只读 handler：
   按 `TK_FriendManager::parseExploreFriend @0x1d7485c` 输出 `u16 n` + n 行
   `{u32 roleID,u8 isMale,u16 level,u8 title,string name,u128 fightPower,u32 logoutTime,
@@ -1251,7 +1265,17 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M43 好友搜索已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+**最新（2026-12-21）**：**M44 王者Boss折扣券信息已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+`cs_titleboss_discount_ticket_info 0x4895→0x4896` STUB 改为真实只读 handler，
+读 `u32 selector` 并回 `u32 0 + u16 0 + u16 0`（8 字节空帧；客户端读取 scalar 与两组
+折扣券行，当前无持有模型）。`vertical_slice` **412 ×2**、`persistence_check` **262**
+（phase 74 跨 SIGKILL）、`stub_report` **258/998**。arm64 原 UI 点主城顶部充值入口
+`(965,466)` 打开充值面板，实收 `0x4895 in=4B→0x4896 out=8B`，8 张充值卡均显示
+「可用代金券：0」，截图 `artifacts/m44_titleboss_discount_tickets_20261221.png`。
+规格 `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`。下一步：继续按 `stub_report` 选低成本只读/写切片；
+折扣券 active/cancel/read 与 B8 剩余 998 条桩只登记不批量实施。
+
+**上一轮（2026-12-21）**：**M43 好友搜索已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 `cs_friend_explore 0x2DC8→0x2DC9` STUB 改为真实只读 handler，按 `parseExploreFriend` 输出
 `u16 n + n 行`；按名字子串搜索其它持久化角色、排除自己、`canAdd=0`。
 `vertical_slice` **411 ×2**、`persistence_check` **261**（phase 73 跨 SIGKILL）、`stub_report` **257/999**。
@@ -2519,7 +2543,24 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-21 M43 好友搜索，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-21 M44 王者Boss折扣券信息，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/world.hpp` 新增 `kCmdTitlebossDiscountTicketInfo=0x4895`/
+`kScTitlebossDiscountTicketInfo=0x4896` 与 `OnTitlebossDiscountTicketInfo` 声明；
+`src/world.cpp` 新增只读 handler（读 `u32 selector`，写 `u32 0 + u16 0 + u16 0`，日志
+`titleboss discount ticket info role=<id> selector=<n> rows=0/0`）；`frame.hpp`/`protocol.yaml`/
+`--self-test`/schema v52 均无改动。`tools/vertical_slice.py` 新增
+`read_discount_ticket_row`/`titleboss_discount_ticket_info` 与 1 条 M44 断言（总 **412 ×2**，
+同库重启双账号 `m44aa1`/`m44bb2` 全绿）；`tools/persistence_check.py` 新增 phase 74 一条
+（总 **262**，SIGKILL 前后 8 字节空帧与角色快照一致，`SCHEMA_VERSION=52` 不变）；
+`stub_report --no-log` **258 implemented / 998 stubs**。arm64 原 UI：`/tmp/pkq_m44_ui.db`
+副本 + `m5_launch.sh` 冷启动 `M5 PASS (error get=0)`；主城顶部充值入口 `PM_ChargeEntry
+(965,466)` 打开原充值面板，实收 `0x4895 in=4B→0x4896 out=8B`（两次），8 张充值卡均显示
+「可用代金券：0」，无 SIGSEGV，截图 `artifacts/m44_titleboss_discount_tickets_20261221.png`；
+验收后恢复原 12381 服务（`/tmp/pkq_b7.db`，v52）。文档 `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md` /
+`HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+下一步：按 `stub_report` 继续低成本切片；折扣券 active/cancel/read 与 B8 剩余 998 条协议桩只登记不批量实施。
+
+**上一轮（2026-12-21 M43 好友搜索，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/world.hpp` 新增 `kCmdFriendExplore=0x2DC8`/`kScFriendExplore=0x2DC9`、
 `OnFriendExplore`/`WriteExploreFriendRow` 声明并更新好友切片注释；`src/world.cpp` 新增只读
 handler（`ReadString` → `LoadArenaRivals` 排除自己并按名字子串过滤 → `u16 n + parseExploreFriend`

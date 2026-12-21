@@ -2144,6 +2144,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdTalkRecentList: OnTalkRecentList(session, in, out); break;
     case kCmdFriendGetAddList: OnFriendGetAddList(session, in, out); break;
     case kCmdFriendExplore: OnFriendExplore(session, in, out); break;
+    case kCmdTitlebossDiscountTicketInfo:
+      OnTitlebossDiscountTicketInfo(session, in, out);
+      break;
     case kCmdFriendGetList: OnFriendGetList(session, in, out); break;
     case kCmdFriendSendEnergy: OnFriendSendEnergy(session, in, out); break;
     case kCmdFriendGiveEnergy: OnFriendGiveEnergy(session, in, out); break;
@@ -14732,6 +14735,25 @@ void World::OnFriendExplore(SessionState* session, SerBuffer* in, SerBuffer* out
   std::printf("[world] friend explore role=%lld query=%s rows=%zu\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               has_query ? query.c_str() : "", count);
+}
+
+void World::OnTitlebossDiscountTicketInfo(SessionState* session, SerBuffer* in,
+                                          SerBuffer* out) {
+  // cs_titleboss_discount_ticket_info 0x4895 body: u32 selector (all 11 client
+  // callers pass 0) -> 0x4896. PM_ThemeBossManager::sc_titleboss_discount_ticket_info
+  // @0x1d05310 reads a u32 scalar into manager+0x90, then two u16-counted lists
+  // of {u64 ticketID, u32 dataID, u32 flag, u32 field3, u32 field4, u8 state}.
+  // This server has no discount-ticket table or persisted tickets, so leave the
+  // scalar at 0 and send both lists empty. Read-only, no pushes.
+  uint32_t selector = 0;
+  (void)in->ReadU32(&selector);
+  Role* role = RoleOf(session);
+  out->WriteU32(0);
+  out->WriteU16(0);
+  out->WriteU16(0);
+  std::printf("[world] titleboss discount ticket info role=%lld selector=%u rows=0/0\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              selector);
 }
 
 void World::OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {

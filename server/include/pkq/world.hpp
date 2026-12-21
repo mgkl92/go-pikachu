@@ -1074,6 +1074,13 @@ inline constexpr uint16_t kCmdFriendGiveAllEnergy = 0x2DE3;
 inline constexpr uint16_t kCmdFriendSendAllEnergy = 0x2DE5;
 inline constexpr uint16_t kScFriendSendAllEnergy = 0x2DE6;
 inline constexpr uint16_t kScFriendSendEnergyMe = 0x2DDF;
+// 王者 Boss 折扣券 (PM_ThemeBossManager). cs_titleboss_discount_ticket_info
+// 0x4895 takes a u32 selector (every caller passes 0) and 0x4896 answers
+// `u32 scalar, u16 active_count + rows, u16 used_count + rows`, each row
+// `{u64 ticketID, u32 dataID, u32 flag, u32 field3, u32 field4, u8 state}`.
+// No ticket table is modelled, so both lists are empty.
+inline constexpr uint16_t kCmdTitlebossDiscountTicketInfo = 0x4895;
+inline constexpr uint16_t kScTitlebossDiscountTicketInfo = 0x4896;
 // cs_friend_send_energy: 1 = 送出（客户端把该好友置 canSendEnergy=2；仅 status 1
 // 会去读后面的 u32 roleID），2 = 今天已经送过 / 不能送自己，3 = 找不到这个角色。
 // sc_friend_give_energy 反过来用 0 = 成功（它的 1..4 全是错误提示），所以两边不是
@@ -2965,6 +2972,8 @@ class World {
   void OnFriendGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGetAddList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendExplore(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTitlebossDiscountTicketInfo(SessionState* session, SerBuffer* in,
+                                     SerBuffer* out);
   void OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGiveEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendSendAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);

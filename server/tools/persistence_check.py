@@ -200,6 +200,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             legacy_sign_info, legacy_sign,
                             CMD_FRIEND_GET_ADD_LIST, SC_FRIEND_GET_ADD_LIST,
                             CMD_FRIEND_EXPLORE, SC_FRIEND_EXPLORE, friend_explore,
+                            CMD_TITLEBOSS_DISCOUNT_TICKET_INFO,
+                            SC_TITLEBOSS_DISCOUNT_TICKET_INFO,
+                            titleboss_discount_ticket_info,
                             friend_add_list,
                             CMD_FRIEND_GET_LIST, CMD_FRIEND_SEND_ENERGY,
                             CMD_FRIEND_GIVE_ENERGY, read_friend_row, login_summary,
@@ -8001,6 +8004,39 @@ def main() -> int:
             f"miss={miss43_count_before}/{miss43_rows_before}/{miss43_ok_before}/"
             f"{miss43_count_after}/{miss43_rows_after}/{miss43_ok_after} "
             f"snap_same={exp43_snap_before == exp43_snap_after}")
+
+        print("phase 74: 王者Boss折扣券信息帧 (M44) before and after SIGKILL")
+        # M44 turns cs_titleboss_discount_ticket_info (0x4895) into a read-only
+        # empty-list frame. Check the same 8-byte reply after a SIGKILL and
+        # that the caller's role snapshot is untouched.
+        ticket44_account = account + "tb44"
+        server.start()
+        ticket44 = login(args.port, ticket44_account)
+        ticket44.pushes.clear()
+        ticket44_snap_before = role_snapshot(ticket44)
+        scalar44_before, active44_before, used44_before, ticket44_ok_before = (
+            titleboss_discount_ticket_info(ticket44, 0))
+        ticket44.close()
+
+        server.kill()
+        server.start()
+        ticket44 = login(args.port, ticket44_account)
+        ticket44.pushes.clear()
+        ticket44_snap_after = role_snapshot(ticket44)
+        scalar44_after, active44_after, used44_after, ticket44_ok_after = (
+            titleboss_discount_ticket_info(ticket44, 0))
+        ticket44.close()
+        failures += not step(
+            "M44 cs_titleboss_discount_ticket_info returns the same empty frame after SIGKILL",
+            scalar44_before == 0 and active44_before == [] and used44_before == []
+            and ticket44_ok_before
+            and scalar44_after == 0 and active44_after == [] and used44_after == []
+            and ticket44_ok_after
+            and ticket44_snap_before == ticket44_snap_after,
+            f"before={scalar44_before}/{active44_before}/{used44_before}/"
+            f"{ticket44_ok_before} after={scalar44_after}/{active44_after}/"
+            f"{used44_after}/{ticket44_ok_after} "
+            f"snap_same={ticket44_snap_before == ticket44_snap_after}")
 
     finally:
         server.stop()
