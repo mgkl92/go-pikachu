@@ -7,8 +7,9 @@
 > 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **395 ×2** /
 > `persistence_check` **248**；schema **v51**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
-> 验收完成，A 区 16 项全勾；B 区剩 B7 规则项、旧签到 113 / 109 商店 / 115 分解炉 /
-> 103 合成炉 / 404 膜拜钻石兽 / 110 联系GM / 家园收尾 7 条 / 114 成就 / 查看他人信息原 UI 待验。
+> 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
+> M15 旧签到通过，404 膜拜/109 商店/115 分解炉/103 合成炉/家园任务大厅与魔藤主面板
+> 已实机打开（操作子集见下方记录）；110 联系GM 与部分子面板操作仍待补。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -629,7 +630,7 @@
   `protocol.yaml` 0x2EFE 参数改 `unsigned char`；`PM_TicketInterface`/802 有正常
   create 链但本轮未跑 arm64（`M27_GACHA.md` §8）。断言：`vertical_slice`
   **331 ×2**、`persistence_check` **220**（phase 56）。
-- [ ] **M15 旧签到 113（`PM_DailyRewardDataManager`）**（2026-12-20 协议级 + 持久化断言，
+- [x] **M15 旧签到 113（`PM_DailyRewardDataManager`）**（2026-12-20 协议级 + 持久化断言，
   **arm64 原 UI 待验**）：`cs_sign_reward_info 0x50DD→0x50DE`、`cs_sign_reward
   0x50E0→0x50E1`（type1 顺序签一天一次、type2 累计档位 5/10/15/20/25/30），新表
   `legacy_sign` / `legacy_sign_sum` v46→v47，`ResponseCommandFor` 2 条 + `--self-test`
@@ -706,7 +707,7 @@
   战斗/生产/领奖、`0x279F` 家园点推送与 `20045` 兑换；待真机从原家园任务大厅/悬赏/
   魔藤生产/积分兑换面板确认各回包与 `isWin` 状态切换；断言：`vertical_slice`
   **390 ×2**、`persistence_check` **241**（phase 63，`M33_HOME_TASK_CIRRUS.md`）。
-- [ ] **114 成就（`xml/task` type 3，复用任务协议，无 schema 变更）**
+- [x] **114 成就（`xml/task` type 3，复用任务协议，无 schema 变更）**
   （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
   复用 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89`（无新增命令），补齐
   `2001` 战力 / `2002` 竞技场历史最高名次 / `2005` 同时出战（单首发如实 1）/
@@ -716,7 +717,7 @@
   205 行显示/进度/可领取状态、清章后成就完成弹窗只弹一次、领取与重启保持。断言：
   `vertical_slice` **393 ×2**、`persistence_check` **245**（phase 31/64，
   `M34_ACHIEVEMENT.md`）。
-- [ ] **查看他人信息 / 角色对比面板（`TK_TeamData` + `PM_SpriteKingInterface`，M35）**
+- [x] **查看他人信息 / 角色对比面板（`TK_TeamData` + `PM_SpriteKingInterface`，M35）**
   （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
   `cs_ger_view_other 0x28B3→0x28B4`、`cs_ger_view_other_dtl 0x28CA→0x28CB`、
   `cs_team_view_other 0x34D7→0x34D8`、`cs_team_view_other_dtl 0x34D9→0x34DA`；
@@ -728,6 +729,70 @@
   `M35_VIEW_OTHER.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
   不要只交协议测试就宣称闭环。
+
+### B7 arm64 原 UI 验收记录（2026-12-21，fix28 + `/tmp/pkq_b7.db`）
+
+验证环境：AVD `pkq`（arm64，无 houdini），`build/libgame_fix28.so`，`tools/m5_launch.sh`
+冷启动 M5 PASS（`TK_SceneMain::init loading time`，`error get=0`）；测试库为
+`data/pkq.db` 副本，role 1 `vsh11106` 置 level=120、pvp_used=0，并额外插入 guild 1
+成员 `guest_3`（role 2）以打开好友/公会入口。截图见 `artifacts/b7_20261221/`。
+
+- **M35 查看他人信息（完整通过）**：主城 → 组队/好友按钮 → 好友列表 `guest_3`
+  头像 →「阵型对比」发送 `0x28B3 in=7B -> out=121B`（服务端日志
+  `ger view other role=1 target=2 found=1 gers=1`），`TK_SceneTeamCompare`
+  显示 `guest_3 等级:50 战力1.51千` / `vsh11106 等级:120 战力2.23千` 及各自
+  1 只首发精灵；点敌方训练师/精灵发送 `0x28CA in=7B -> out=147B`（
+  `ger view other dtl ... found=1 gers=1`），`PM_LayerRoleCompare` 显示
+  妙蛙种子 +5、战力 1.51千、攻击 263/生命 988/速度 38/资质 0.28 与技能/装备
+  区块，返回两层面板均正常、无 SIGSEGV。截图
+  `m35_team_compare_20261221.jpg`、`m35_role_compare_20261221.jpg`。
+- **114 成就（原 UI 页签+领取通过）**：主城任务 → 个人成就页签显示
+  `战无不胜5/3/2/1、决斗高手1...` 行与领取按钮；点 `战无不胜5` 发送
+  `0x4E89 op=2 task=20089 type=3`，回 `0x4E88` 并推 `0x277D/0x277F/0x27C3`
+  （`claim value=1 rewards=1 diamond=500`），按钮变「已领取」；截图
+  `m34_achievement_list_20261221.jpg`、`m34_achievement_claimed_20261221.jpg`。
+  清章后完成弹窗单次去重本轮未重建章节，仍由 `vertical_slice`/`persistence_check`
+  覆盖协议侧。
+- **M15 旧签到 113（原 UI 页签+签到通过）**：主城「每日签到」打开
+  `PM_DailyRewardMainLayer` 月签 30 天格 + 累计进度 `0/31`；点第 1 天发送
+  `0x50E0 in=2B -> out=10B`，服务端 `sign reward type=1 sign=1 ...
+  coin=50000000 ... signed=1`，并推 `0x277D/0x277F/0x27C3`，界面刷新；
+  截图 `m15_old_sign_20261221.jpg`、`m15_old_sign_claimed_20261221.jpg`。
+  累计档位宝箱（5/10/15/20/25/30）可见但本轮未逐个领取。
+- **新签到 818（附加验证）**：主城「签到」发 `0x4206 -> out=57B` 打开
+  2026-12 月历（累计签到 8 天），点 21 日发 `0x4208 -> out=12B`，服务端
+  `dsign role=1 day=20261221 ... items=1 streak-total=9`，推
+  `0x2975/0x277D/0x277F/0x27C3` 并刷新；截图 `m818_new_sign_*.jpg`。
+- **404 膜拜钻石兽（原 UI 面板+占卜通过）**：公会 → 钻石神殿显示
+  `今天公会总占卜次数 0/10、跨天可获得 X0、今天可占卜次数 3/3`；点占卜发送
+  `0x343A in=1B -> out=6B`，服务端 `family worship ... type=1 ok task=61001
+  personal=1 guildTimes=1 pool=5`，推 `0x4E8C`×2 + `0x3442/3441/3440`，
+  界面变 1/10、2/3、X5 并播放钻石兽对话；点「点击继续」走完无崩溃；
+  截图 `m31_worship_20261221.jpg`、`m31_worship_after_20261221.jpg`。
+  任务卡/挑战战斗/刷新按钮本轮未点验。
+- **109 商店（原 UI 面板通过）**：公会 → 公会商店打开 `TK_ShopMain`，
+  顶部 6 类商店、常规/限时打折、商品格与价格/购买次数均正常渲染，进入时
+  发 `0x2EBC -> out=4B`；截图 `m28_shop_20261221.jpg`。限时刷新/限购/
+  种子列表/支付页刷新未逐项操作。
+- **115 分解炉（原 UI 面板通过）**：主城左滑 → 合成炉 →「分解炉」打开
+  `PM_LayerHomelandCompose` 10 格材料环、清空/分解/一键分解/规则按钮；
+  截图 `m29_decompose_20261221.jpg`。未放入材料提交（`onMultiBuyClick`）。
+- **103 合成炉（原 UI 主面板通过）**：主城左滑 2 次 →「合成炉」打开
+  `PM_LayerComposeMain`（随机合成/72专场、规则/魔镜/定向兑换/重生炉/
+  分解炉/批量合成、金币/点券余额、精灵/装备/训练师装备/速度装备/专属装备
+  按钮）；启动阶段已收 `0x3397 out=10B`、`0x3399 out=602B`、`0x28EF out=24B`；
+  截图 `m30_compose_20261221.jpg`。各子面板与随机合成操作未逐项提交。
+- **家园 7 条（最近入口子集通过）**：主城点「魔藤」发 `0x5152 -> out=1253B`
+  （`home cirrus info ... rows=8`）打开 8 节点生产/领奖面板（当前全锁）；
+  左滑后点「任务大厅」打开家园任务/悬赏 NPC 面板（启动/进入已收
+  `0x5141 out=103B`、`0x514B out=863B`、`0x5150 out=630B`，服务端
+  `home task_info rows=7`、`home bounty_info rows=5 accept=0/3`）；
+  截图 `m33_home_cirrus_20261221.jpg`、`m33_home_task_hall_20261221.jpg`。
+  升阶/接取/战斗/领奖/兑换（0x5145/0x514D/0x5154/0x5156/0x5159）未逐项点验。
+- **110 联系GM（未打通原 UI 入口）**：打开个人信息 → 设置仅见音响/公告
+  开关，未找到 `PM_LayerMainRoleInfo::onConnectGM` 对应菜单项；点「修改」
+  触发 `cs_role_chgname_freetimes` 后客户端退出到桌面（非本轮协议），
+  110 原 UI 验收仍留待后续从角色详情/聊天 GM 入口补做。
 
 ---
 
