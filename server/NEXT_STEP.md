@@ -12598,3 +12598,44 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 - 文档同步：`M28_SHOP_FULL.md` / `ARM64_CHECKLIST.md`（109 勾选 + 记录）/
   `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `PLAN_B.md`（session 66）/
   `NEXT_STEP.md`。
+
+## 2026-12-21 ★ B7 原 UI 修正：404 膜拜刷新激活任务 + 任务卡/挑战/领取
+
+- 真机验收发现真实 bug：`TK_LayerUnionOrz` 的「刷新」按钮只画在激活任务卡上，
+  `onUpdateTaskClicked` 发 `cs_family_worship type=2`；旧 `OnFamilyWorship` 在
+  `worship_task_id != 0` 时一律回 result 6，所以原 UI 永远无法刷新。修正
+  `src/world.cpp`：type2 在金币足够且存在下一条可换任务时，扣 1000 金币、替换激活
+  任务并清 `worship_task_fought/worship_fight_reward`，有旧任务时先 pre-push `0x4E8C`
+  移除旧行、回包后再推新行；无其它可换任务/金币不足仍拒绝。
+- 断言：`vertical_slice` 新增 fresh role `account+"w404r"` 断言（61001 激活时 type2
+  -> 61002、金币 -1000、diamond 不变、`info 1/1/5`、`rows=[(61002,3,1)]`、推 0x4e8c
+  与钱包），同库重启双账号均 **415 PASS**；`persistence_check` 新增 phase 76 一条
+  （61001 -> active refresh 61002、DB `(61002,2,0,0,99000)` / guild `(1,5)` 跨
+  SIGKILL 保持），总计 **264 PASS**；`stub_report --no-log` **259/997**；build /
+  `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI：副本 `/tmp/pkq_b7_m31ui.db`（role1 gold=98236974 金币、diamond=20000、
+  激活 61001/seq16、guild pool=10000）；公会 `(888,1722)` → 钻石神殿 `(853,388)`，
+  初始任务卡 61001；点「刷新」实收 `0x343a in=1B -> 0x343b out=6B`，日志
+  `[world] family worship role=1 type=2 ok task=64001 from=61001 gold=98235974`，
+  pre-push `0x4e8c` out=9B + pushes `0x277d/0x277f/0x27c3` + `0x4e8c` out=14B，卡片换成
+  「以武会友」（目标挑战钻石兽、奖励*0、0/1）；关剧情后点「开始挑战」实收
+  `0x343c in=0B -> 0x343d out=238B`，日志
+  `family worship fight role=1 guild=1 task=64001 seed=4294967297 win=0 damage=487
+  reward=4 pool=10000`，推 `0x3441/0x4e8c`，战斗界面帝牙卢卡对妙蛙种子；点「跳过」
+  结算（伤害 487/100%）并「确定」返回；关闭重开钻石神殿，卡片显示 `奖励*4、1/1`
+  与「领取奖励」；点领取实收 `0x4e89 in=5B -> 0x4e8a out=13B`，日志
+  `task operate role=1 op=2 task=64001 type=6 ... diamond=4 ... wor=1`，推
+  `0x4e8c/0x3442/0x3441/0x277d/0x277f/0x27c3`。DB role `gold=98235974`（刷新扣
+  1000）、`diamond 20000->20004`、`worship_task_id=0, worship_seq=17, fought=0,
+  reward=0`，guild `worship_reward 10000->9996, worship_times=5`，
+  `task(1,64001)=status 4 day=20261221`。截图
+  `artifacts/b7_20261221/m31_worship_task_refresh_20261221.jpg` /
+  `m31_worship_fight_20261221.jpg` /
+  `m31_worship_claim_ready_20261221.jpg` /
+  `m31_worship_claimed_20261221.jpg`。
+- 验收后恢复 12381 原服务与 `/tmp/pkq_b7.db`（日志 `[db] schema at version 52
+  (was 52)`；原库 role1 `gold=98236974 diamond=13280` 未动）。B7 未勾项剩 3 项：
+  103 其余子面板、110 联系GM 入口、家园 7 条子操作。
+- 文档同步：`M31_WORSHIP.md` / `ARM64_CHECKLIST.md`（404 勾选 + 记录）/
+  `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `PLAN_B.md`（session 67）/
+  `NEXT_STEP.md`。

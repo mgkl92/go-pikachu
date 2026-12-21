@@ -50,7 +50,7 @@
 | `shop_refresh` (v48) | role_id, shop_id, refresh_sec（6666/50000 刷新到期 unix 秒）；PK (role_id, shop_id) | 109 `cs_shop_refresh` 成功写 `Role::shop_refresh_sec` + dirty，`SaveShopState` 同事务 upsert；`LoadShopState` 读回；`cs_shop_encounter` 首次建立到期时间也标 dirty | 阶段 58 |
 | `shop_limit_use` (v48) | role_id, shop_id (1..4 公会限购档), use_times；PK (role_id, shop_id) | 109 `cs_shop_family_lilmit_buy` 成功 incremented `Role::family_limit_uses`，`SaveShopState` upsert；`LoadShopState` 读回 | 阶段 58 |
 | `role`.**union_coin/resolve_coin/honor/fly_stone/practiceland_point** (v48) | 五个商店专用货币字段，默认 0；`role_info` 字段 43/45/46/54/58 回填 | `cs_shop_buy` / `cs_shop_refresh` / `cs_shop_family_lilmit_buy` 扣费后 `SaveRole`；成功后分别 pre-push `0x2778/0x27D8/0x27CB/0x27B4/0x27C0` | 阶段 58 |
-| `role`.**worship_task_id/worship_seq/worship_task_fought/worship_fight_reward** (v49) | 404 膜拜钻石兽的当前 type-6 任务、分配序号、已挑战标记与待领钻石奖励；默认 0 | `OnFamilyWorship`（type1/2 分配）、`OnFamilyWorshipFight`（记 fought/reward）、`OnTaskOperate`（领取清空并付奖）后 `SaveRole`；`LoadRoleBy*` 读回 | 阶段 61 |
+| `role`.**worship_task_id/worship_seq/worship_task_fought/worship_fight_reward** (v49) | 404 膜拜钻石兽的当前 type-6 任务、分配序号、已挑战标记与待领钻石奖励；默认 0 | `OnFamilyWorship`（type1/2 分配）、`OnFamilyWorshipFight`（记 fought/reward）、`OnTaskOperate`（领取清空并付奖）后 `SaveRole`；`LoadRoleBy*` 读回 | 阶段 61/76 |
 | `guild`.**worship_day/worship_times/worship_reward** (v49) | 404 公会膜拜日 counters 与共享钻石奖池，默认 0；查询/操作时按 `LocalDay` 重置 | `OnFamilyWorship`（1 次膜拜 times+1/pool+5）、`OnTaskOperate` 64001（扣 pool）、`OnFamilyWorshipInfo` 跨天重置后 `SaveGuild`；`LoadGuilds` 读回 | 阶段 61 |
 | `feedback` (v50) | id 自增 PK, role_id, title TEXT, content TEXT, created_at unix 秒；索引 `idx_feedback_role(role_id, created_at)` | 110 `cs_role_suggest` 受理后 `SaveFeedback` 插入；`LastFeedbackAt` 读该角色 `MAX(created_at)` 执行 600 秒节流（同一行也证明成功提交落在库中） | 阶段 62 |
 | `homeland`.**homeland_point** / `home_task` / `home_cirrus` (v51) | `homeland_point` 家园点（`sc_role_info` 字段 51、0x279F 推送）；`home_task`(role_id,template_id,kind,quality,task_level,target_num,point,name_id,state,assignee_id,owner_role_id,role_level,timeout,finish_time,ger1..3)；`home_cirrus`(role_id,cirrus_index,is_win,timestamp,ger_id,cost_type) | 家园收尾 7 命令：0x5145 升阶扣点/20045；0x514D 开始/提交/停止任务写 home_task 与 homeland_point；0x5154/0x5156 魔藤战斗/生产/领奖写 home_cirrus；0x5159 兑换扣点发 20045；均 `SaveRole` 前落库并 pre-push `0x279F`/`0x5142`/道具帧 | 阶段 63 |
@@ -502,3 +502,10 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   `shop_refresh(1,6666)=1797883392`、`shop_refresh(1,50000)=1797883348`，
   `role.union_coin` 1000→950、`role.diamond` 20000→19950；`persistence_check`
   仍 **263** 条断言全绿，schema **v52**；规格 `M28_SHOP_FULL.md`。
+
+- **无 schema 变更（B7 原 UI 修正：404 刷新替换激活任务，2026-12-21，仍 v52）**：
+  `OnFamilyWorship` type2 允许 `worship_task_id != 0`，扣 1000 金币后按同 selector
+  选下一条任务并 pre-push 旧行移除；`vertical_slice` 新增 fresh role
+  `account+"w404r"` 断言，当前 **415 ×2**；`persistence_check` 新增 phase 76 一条
+  （61001→61002、DB `(61002,2,0,0,99000)`/guild `(1,5)` 经 SIGKILL 保持），
+  总计 **264** 条断言末行 `ALL CHECKS PASSED`，schema **v52**；规格 `M31_WORSHIP.md`。

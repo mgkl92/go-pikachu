@@ -12137,6 +12137,60 @@ def run(port: int, account: str) -> bool:
         f"refresh={after_refresh} pushes={[hex(c) for c in claim640_pushes]}")
 
     wo.close()
+
+    # 404 refresh with an active task: the card's 刷新 button sends type 2 while
+    # a task is on screen, so it must charge 1000 金币 and replace the active
+    # row with the next eligible task (removing the old row first) instead of
+    # refusing. Use a fresh role so its worship sequence and guild stay clean.
+    wr = Client(port)
+    wr.call(CMD_VERSION)
+    wr_name = (account + "w404r").encode()
+    wr_login = Reader(wr.call(CMD_LOGIN,
+                              struct.pack(">H", len(wr_name)) + wr_name).payload)
+    wr_code = wr_login.u16()
+    drain_pushes(wr)
+    mail_draw(wr, mail_grant(wr, MAIL_BOX, 0, "worship refresh coin",
+                             20007, 10000))
+    mail_draw(wr, mail_grant(wr, MAIL_BOX, 0, "worship refresh diamond",
+                             20008, FAMILY_CREATE_DIAMOND))
+    wr.call(CMD_FAMILY_LEAVE)
+    wr_gname = ("膜拜R" + account[:5]).encode()
+    wr_body = struct.pack(">H", len(wr_gname)) + wr_gname + bytes([1])
+    wr_created = Reader(wr.call(CMD_FAMILY_CREATE, wr_body).payload)
+    wr_create_status = wr_created.u8()
+    read_family_row(wr_created)
+    wr_created.u32()
+    task_info(wr)
+    wr_first = family_worship(wr, 1)
+    wr_before = role_snapshot(wr)
+    wr.pushes.clear()
+    wr_refresh = family_worship(wr, 2)
+    wr_after = role_snapshot(wr)
+    wr_frames = [p.cmd for p in wr.pushes]
+    wr_rows_all, wr_rows_ok = task_info(wr)
+    wr_rows = wr_rows_all[4]
+    wr_info = family_worship_info(wr)
+    wr.close()
+    failures += not step(
+        "404 type-2 refresh replaces an active task for 1000 金币 and pushes "
+        "0x4e8c plus the wallet refresh",
+        wr_code == 1 and wr_create_status == FAMILY_CREATE_OK
+        and wr_first == {"type": 1, "result": 1, "task_id": 61001,
+                         "consumed": True}
+        and wr_refresh == {"type": 2, "result": 1, "task_id": 61002,
+                           "consumed": True}
+        and wr_rows == [(61002, 3, 1)] and wr_rows_ok
+        and wr_info == (1, 1, 5, True)
+        and wr_after["coin"] == wr_before["coin"] - 1000
+        and wr_after["gold"] == wr_before["gold"]
+        and 0x4E8C in wr_frames
+        and (0x277D in wr_frames or 0x277F in wr_frames),
+        f"code={wr_code} create={wr_create_status} first={wr_first} "
+        f"refresh={wr_refresh} rows={wr_rows} info={wr_info} "
+        f"coin={wr_before['coin']}->{wr_after['coin']} "
+        f"diamond={wr_before['gold']}->{wr_after['gold']} "
+        f"pushes={[hex(c) for c in wr_frames]}")
+
     helpers.close()
 
     # 110 联系GM (PM_FeedBackInterface, function type 0x6e): open probe and the

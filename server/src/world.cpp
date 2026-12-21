@@ -14345,12 +14345,6 @@ void World::OnFamilyWorship(SessionState* session, SerBuffer* in, SerBuffer* out
     return;
   }
   if (type == 2) {
-    if (role->worship_task_id != 0) {
-      reply(kWorshipResultRefreshEmpty, 0);
-      std::printf("[world] family worship role=%lld type=2 active task=%u\n",
-                  static_cast<long long>(role->id), role->worship_task_id);
-      return;
-    }
     if (role->gold < static_cast<uint32_t>(kWorshipRefreshCost)) {
       reply(kWorshipResultNoReward, 0);
       std::printf("[world] family worship role=%lld type=2 gold=%lld cost=%u\n",
@@ -14359,9 +14353,10 @@ void World::OnFamilyWorship(SessionState* session, SerBuffer* in, SerBuffer* out
                   static_cast<unsigned>(kWorshipRefreshCost));
       return;
     }
+    const uint32_t previous_task = role->worship_task_id;
     uint32_t next_seq = role->worship_seq;
     const uint32_t task_id = PickWorTask(*role, *catalog_, today, &next_seq);
-    if (task_id == 0) {
+    if (task_id == 0 || task_id == previous_task) {
       reply(kWorshipResultRefreshEmpty, 0);
       std::printf("[world] family worship role=%lld type=2 no eligible task\n",
                   static_cast<long long>(role->id));
@@ -14373,12 +14368,17 @@ void World::OnFamilyWorship(SessionState* session, SerBuffer* in, SerBuffer* out
     role->worship_task_fought = 0;
     role->worship_fight_reward = 0;
     repository_->SaveRole(*role);
+    if (previous_task != 0) {
+      PushWorTaskChange(session, previous_task, TaskState{}, /*removed=*/true,
+                        /*pre_push=*/true);
+    }
     reply(kWorshipResultOk, task_id);
     PushCurrency(session);
     PushWorTaskChange(session, task_id, EvaluateTask(*role, *catalog_,
                         *catalog_->FindTask(task_id), today), /*removed=*/false);
-    std::printf("[world] family worship role=%lld type=2 ok task=%u gold=%lld\n",
-                static_cast<long long>(role->id), task_id,
+    std::printf("[world] family worship role=%lld type=2 ok task=%u from=%u "
+                "gold=%lld\n",
+                static_cast<long long>(role->id), task_id, previous_task,
                 static_cast<long long>(role->gold));
     return;
   }

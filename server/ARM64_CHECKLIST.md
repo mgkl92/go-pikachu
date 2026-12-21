@@ -4,13 +4,13 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **414 ×2** /
-> `persistence_check` **263**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **415 ×2** /
+> `persistence_check` **264**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
 > M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧、M45 拳动信息帧通过，115 分解炉提交/奖励弹窗、
-> 103 合成炉随机合成提交、109 商店面板/双刷新/种子列表/支付页刷新通过，404 膜拜/家园任务大厅与魔藤主面板已实机打开
+> 103 合成炉随机合成提交、109 商店面板/双刷新/种子列表/支付页刷新、404 膜拜任务卡/刷新/挑战/领奖通过，家园任务大厅与魔藤主面板已实机打开
 > （操作子集见下方记录）；110 联系GM 与部分子面板操作仍待补。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
@@ -680,17 +680,18 @@
   `PM_RandomComposePlatformEx`/`PM_NirvanaRoleMainLayer`/`PM_LayerFormationEquipLevelup`/
   `PM_LayerTrainerZEquipLevelUp` 各面板；断言：`vertical_slice` **368 ×2**、
   `persistence_check` **232**（phase 60，`M30_COMBINE.md`）。
-- [ ] **404 膜拜钻石兽（`TK_LayerUnionOrz`/`TK_UnionManager`，schema v49）**
-  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+- [x] **404 膜拜钻石兽（`TK_LayerUnionOrz`/`TK_UnionManager`，schema v49）**
+  （2026-12-20 协议级 + 持久化断言，2026-12-21 arm64 原 UI 任务卡/刷新/挑战/领奖通过）：
   `cs_family_worship 0x343A→0x343B`（`u8 type` → `u8 type,u8 result[,u32 taskId]`）、
   `cs_family_worship_fight 0x343C→0x343D`（成功 `status + u16 + WriteStructDatas + u32 reward`）、
   `cs_family_worship_info 0x343E→0x343F`、`cs_family_worship_limit 0x3443→0x3444`；
   推送 `0x3440/0x3441/0x3442` 与 `0x4E8C`；膜拜 `type1`（个人 3/公会 10/奖池每次 +5）/
-  刷新 `type2`（1000 金币）；`xml/task` type6 条件 `800/801/802/803` 与 17 个任务、
-  `64001` 挑战 7020 钻石兽（奖励暂存、领取扣池）；`role` 四列 + `guild` 三列 v48→v49。
-  待真机从主城 404 原入口确认 `TK_NodeUnionOrz`/`TK_LayerUnionOrz`（`gui_union_orz.ccbi`）
-  面板、任务卡、挑战战斗与刷新按钮；断言：`vertical_slice` **378 ×2**、
-  `persistence_check` **235**（phase 61，`M31_WORSHIP.md`）。
+  刷新 `type2`（1000 金币，可替换激活任务并 pre-push 旧行移除）；`xml/task` type6
+  条件 `800/801/802/803` 与 17 个任务、`64001` 挑战 7020 钻石兽（奖励暂存、领取
+  扣池）；`role` 四列 + `guild` 三列 v48→v49。原 UI 真机确认 `TK_NodeUnionOrz`/
+  `TK_LayerUnionOrz`（`gui_union_orz.ccbi`）面板、占卜、任务卡、刷新替换、挑战战斗、
+  跳过/结算、领取奖励与扣池；刷新回归补齐 `vertical_slice` **415 ×2**、
+  `persistence_check` **264**（phase 61/76，`M31_WORSHIP.md`）。
 - [ ] **110 联系GM（`PM_FeedBackInterface`，schema v50）**
   （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
   `cs_role_suggest_open 0x2794→0x2795 {u8 open}`（固定 1，客户端存
@@ -767,13 +768,29 @@
   2026-12 月历（累计签到 8 天），点 21 日发 `0x4208 -> out=12B`，服务端
   `dsign role=1 day=20261221 ... items=1 streak-total=9`，推
   `0x2975/0x277D/0x277F/0x27C3` 并刷新；截图 `m818_new_sign_*.jpg`。
-- **404 膜拜钻石兽（原 UI 面板+占卜通过）**：公会 → 钻石神殿显示
-  `今天公会总占卜次数 0/10、跨天可获得 X0、今天可占卜次数 3/3`；点占卜发送
-  `0x343A in=1B -> out=6B`，服务端 `family worship ... type=1 ok task=61001
-  personal=1 guildTimes=1 pool=5`，推 `0x4E8C`×2 + `0x3442/3441/3440`，
-  界面变 1/10、2/3、X5 并播放钻石兽对话；点「点击继续」走完无崩溃；
-  截图 `m31_worship_20261221.jpg`、`m31_worship_after_20261221.jpg`。
-  任务卡/挑战战斗/刷新按钮本轮未点验。
+- **404 膜拜钻石兽（原 UI 占卜/任务卡/刷新/挑战/领奖通过）**：公会 → 钻石神殿
+  （公会大厅顶部 `(853,388)`）显示总次数/跨天池/可占卜次数；首次占卜发
+  `0x343A in=1B -> out=6B`（`type=1 ok task=61001 personal=1 guildTimes=1 pool=5`），
+  推 `0x4E8C`×2 + `0x3442/3441/3440`，界面变 1/10、2/3、X5；截图
+  `m31_worship_20261221.jpg`、`m31_worship_after_20261221.jpg`。
+  2026-12-21 副本 `/tmp/pkq_b7_m31ui.db`（role1 `gold` 金币 98236974、diamond
+  20000、激活 61001/seq16；guild pool 10000）：原刷新按钮只画在任务卡上而旧
+  `type2` 见激活任务即回 6，修正后点「刷新」实发 `0x343A in=1B -> 0x343B out=6B`，
+  日志 `family worship role=1 type=2 ok task=64001 from=61001 gold=98235974`，
+  pre-push `0x4E8C` 移除旧行 + 推 `0x277D/0x277F/0x27C3/0x4E8C` 新行，任务卡变为
+  「以武会友」（目标挑战钻石兽、奖励 *0、0/1）；点「开始挑战」实收
+  `0x343C in=0B -> 0x343D out=238B`（`family worship fight ... task=64001 seed=...
+  win=0 damage=487 reward=4 pool=10000`，推 `0x3441/0x4E8C`），战斗界面帝牙卢卡
+  对妙蛙种子，点「跳过」进入结算（伤害 487、100%）并「确定」返回；重开面板
+  卡片显示 `奖励 *4、1/1` 与「领取奖励」，点领取实收
+  `0x4E89 in=5B -> 0x4E8A out=13B`（`task operate ... task=64001 type=6 ...
+  diamond=4 ... wor=1`，推 `0x4E8C/0x3442/0x3441/0x277D/0x277F/0x27C3`）；DB
+  `role.gold=98235974`（刷新扣 1000）、`diamond 20000->20004`、
+  `worship_task_id=0, worship_seq=17`，guild `worship_reward 10000->9996`，
+  `task(1,64001)=status 4 day=20261221`。截图
+  `m31_worship_task_refresh_20261221.jpg`、`m31_worship_fight_20261221.jpg`、
+  `m31_worship_claim_ready_20261221.jpg`、`m31_worship_claimed_20261221.jpg`；
+  验收后恢复 12381 原服务与 `/tmp/pkq_b7.db`（`[db] schema at version 52 (was 52)`）。
 - **109 商店（原 UI 面板 + 双商店刷新 + 种子列表 + 支付页通过）**：
   副本 `/tmp/pkq_b7_m28ui.db`（role1 diamond=20000、union_coin=1000，清
   `shop_refresh`/`shop_limit_use`）。主城公会 `(888,1722)` → 公会大厅 → 公会商店

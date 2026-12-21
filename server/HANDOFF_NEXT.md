@@ -10,7 +10,35 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21，B7 原 UI 推进：109 商店补齐）**：**109 商店面板、双子商店刷新、种子列表、支付页刷新与启动限次原 UI 通过（无代码/schema 变更，仍 v52）**：
+**最新（2026-12-21，B7 原 UI 修正：404 刷新激活任务 + 任务卡/挑战/领取）**：**404 膜拜原 UI 全流程通过；修复「刷新」按钮只存在于任务卡但服务端拒绝激活任务的真实 bug（无 schema 变更，仍 v52）**：
+- 根因：`TK_LayerUnionOrz` 的「刷新」按钮只画在激活任务卡上，`onUpdateTaskClicked` 发
+  `cs_family_worship type=2`；旧 `OnFamilyWorship` 在 `worship_task_id != 0` 时直接回
+  result 6，原 UI 永远无法刷新。修正 type2：金币足够且有下一条可换任务时扣 1000 金币、
+  替换激活任务并清 fought/reward，pre-push `0x4E8C` 移除旧行再回包、后推新行；无其它
+  任务/金币不足仍拒绝。文件 `src/world.cpp`（`OnFamilyWorship`）。
+- 断言：`tools/vertical_slice.py` 新增 fresh role `account+"w404r"` 断言（61001 激活时
+  type2 -> 61002、金币 -1000、diamond 不变、`info 1/1/5`、`rows=[(61002,3,1)]`、
+  推 0x4e8c + 钱包），当前 **415 ×2**；`tools/persistence_check.py` 新增 phase 76
+  （61001 -> active refresh 61002、DB `(61002,2,0,0,99000)`/guild `(1,5)` 跨 SIGKILL
+  保持），当前 **264**；`stub_report --no-log` **259/997**；build/self-test/ctest 1/1 全绿。
+- arm64 原 UI：副本 `/tmp/pkq_b7_m31ui.db`（role1 gold=98236974、diamond=20000、激活
+  61001/seq16、guild pool=10000）→ 公会 `(888,1722)` → 钻石神殿 `(853,388)`；点刷新实收
+  `0x343a in=1B -> 0x343b out=6B`，日志
+  `family worship role=1 type=2 ok task=64001 from=61001 gold=98235974`，推 pre `0x4e8c`
+  + `0x277d/0x277f/0x27c3` + `0x4e8c`，任务卡变「以武会友」；开始挑战
+  `0x343c in=0B -> 0x343d out=238B`（damage=487 reward=4 pool=10000）→ 跳过/结算/确定；
+  重开卡片 `奖励 *4、1/1`，领取 `0x4e89 in=5B -> 0x4e8a out=13B`（diamond=4），DB role
+  `gold=98235974, diamond 20000->20004, worship_task_id=0, seq=17`，guild pool
+  `10000->9996`，`task(1,64001)=4`；截图
+  `artifacts/b7_20261221/m31_worship_task_refresh_20261221.jpg` /
+  `m31_worship_fight_20261221.jpg` /
+  `m31_worship_claim_ready_20261221.jpg` /
+  `m31_worship_claimed_20261221.jpg`；验收后恢复 12381 `/tmp/pkq_b7.db`（schema 52）。
+- 同步：`M31_WORSHIP.md` / `ARM64_CHECKLIST.md`（404 勾选 + 记录）/
+  `M7_PERSISTENCE.md` / `PLAN_B.md`（session 67）/ `NEXT_STEP.md`。
+- B7 未勾项剩 3 项：103 其余子面板、110 联系GM 入口、家园 7 条子操作。
+
+**上一轮（2026-12-21，B7 原 UI 推进：109 商店补齐）**：**109 商店面板、双子商店刷新、种子列表、支付页刷新与启动限次原 UI 通过（无代码/schema 变更，仍 v52）**：
 - 公会大厅 → 公会商店 `TK_ShopMain`/`PM_UnionShop`（6 类商店/常规/限时打折）：
   「限时打折」点刷新实收 `0x29e0 in=2B -> 0x29e1 out=1461B`，日志
   `[world] shop refresh role=1 shop=50000 refresh=1797883348`，推 `0x2778`；DB
@@ -34,10 +62,9 @@
   `vertical_slice` **414 ×2**、`persistence_check` **263**、`stub_report --no-log`
   **259/997**；schema 仍 v52；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`
   （`[db] schema at version 52 (was 52)`）。规格 `M28_SHOP_FULL.md`。
-- B7 未勾项剩 4 项：103 其余子面板、404 膜拜任务卡/战斗/刷新、110 联系GM 入口、
-  家园 7 条子操作。
+- B7 未勾项剩 3 项：103 其余子面板、110 联系GM 入口、家园 7 条子操作。
 
-**上一轮（2026-12-21，B7 原 UI 推进）**：**115 分解炉原 UI 提交闭环 + 103 合成炉随机合成原 UI 闭环 + 零金币成本 bug 修复（无 schema 变更，仍 v52）**：
+**更早（2026-12-21，B7 原 UI 推进）**：**115 分解炉原 UI 提交闭环 + 103 合成炉随机合成原 UI 闭环 + 零金币成本 bug 修复（无 schema 变更，仍 v52）**：
 - 115：`PM_LayerResolveMain` 选 5 星「精灵王的手表」→ `0x2994 in=11B -> out=26B`
   （`[world] item decompose ... badge=819 resolve=124 items=1`），奖励弹窗
   徽章 819 / 奥义结晶 124 / 超级能量源矿 18；DB 消耗 15618、增 20104×18，徽章
@@ -51,8 +78,8 @@
 - 断言/基线：`vertical_slice` 新增 1 条零金币 category-2 3 星随机合成，当前
   **414 ×2**（同库重启 `m30zeroa`/`m30zbb2` 全绿）；`persistence_check` **263**、
   `stub_report --no-log` **259/997** 不变；build / `--self-test` / ctest 1/1 全绿。
-- B7 未勾项剩 4 项：103 其余子面板、404 膜拜任务卡/战斗/刷新、110 联系GM 入口、
-  家园 7 条子操作。规格更新 `M29_DECOMPOSE.md` / `M30_COMBINE.md`。
+- B7 未勾项剩 3 项：103 其余子面板、110 联系GM 入口、家园 7 条子操作。
+  规格更新 `M29_DECOMPOSE.md` / `M30_COMBINE.md`。
 
 **最新协议切片（2026-12-21）**：**M45 拳动信息（`0x5CF9→0x5CFA`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 - `cs_punch_info 0x5CF9`（空体）STUB 改为只读真实 handler：按

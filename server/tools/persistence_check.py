@@ -8066,6 +8066,78 @@ def main() -> int:
             f"before={punch45_before} after={punch45_after} "
             f"snap_same={punch45_snap_before == punch45_snap_after}")
 
+        print("phase 76: 404 active-task refresh survives SIGKILL")
+        # A type-2 refresh while a task is active must charge 1000 金币 and
+        # replace that task with the next eligible row; the new active task and
+        # sequence survive SIGKILL while the guild counters stay unchanged.
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM guild_member")
+        con.execute("DELETE FROM guild")
+        con.execute("DELETE FROM role_daily WHERE role_id = ?", (role_id,))
+        con.execute(
+            "DELETE FROM task WHERE role_id = ? AND task_id BETWEEN 61001 AND 64001",
+            (role_id,))
+        con.execute(
+            "UPDATE role SET gold = 100000, diamond = 1000, worship_task_id = 0,"
+            " worship_seq = 0, worship_task_fought = 0, worship_fight_reward = 0"
+            " WHERE id = ?", (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        client = login(args.port, account)
+        gname = ("膜拜R" + account[:5]).encode()
+        cbody = struct.pack(">H", len(gname)) + gname + bytes([1])
+        created = Reader(client.call(CMD_FAMILY_CREATE, cbody).payload)
+        create_status = created.u8()
+        guild = read_family_row(created)
+        created.u32()
+        guild_id = guild["familyID"]
+        w1 = family_worship(client, 1)
+        before = role_snapshot(client)
+        w2 = family_worship(client, 2)
+        after = role_snapshot(client)
+        rows, rows_ok = task_info(client)
+        rows = rows[4]
+        info = family_worship_info(client)
+        client.close()
+        server.kill()
+        server.start()
+        client = login(args.port, account)
+        info_kept = family_worship_info(client)
+        rows_kept, _ = task_info(client)
+        rows_kept = rows_kept[4]
+        con = sqlite3.connect(args.db)
+        role_kept = con.execute(
+            "SELECT worship_task_id,worship_seq,worship_task_fought,"
+            "worship_fight_reward,gold FROM role WHERE id = ?",
+            (role_id,)).fetchone()
+        guild_kept = con.execute(
+            "SELECT worship_times,worship_reward FROM guild WHERE id = ?",
+            (guild_id,)).fetchone()
+        con.close()
+        client.close()
+        failures += not step(
+            "404 active-task refresh costs 1000 金币, replaces 61001 with 61002 "
+            "and survives SIGKILL",
+            create_status == FAMILY_CREATE_OK and guild_id > 0
+            and w1 == {"type": 1, "result": 1, "task_id": 61001,
+                       "consumed": True}
+            and w2 == {"type": 2, "result": 1, "task_id": 61002,
+                       "consumed": True}
+            and after["coin"] == before["coin"] - 1000
+            and after["gold"] == before["gold"]
+            and rows == [(61002, 3, 1)] and rows_ok
+            and info == (1, 1, 5, True)
+            and info_kept == (1, 1, 5, True)
+            and rows_kept == [(61002, 3, 1)]
+            and role_kept == (61002, 2, 0, 0, 99000)
+            and guild_kept == (1, 5),
+            f"create={create_status} guild={guild_id} w1={w1} w2={w2} "
+            f"coin={before['coin']}->{after['coin']} "
+            f"rows={rows}/{rows_kept} info={info}/{info_kept} "
+            f"role={role_kept} guild={guild_kept}")
+
     finally:
         server.stop()
 
