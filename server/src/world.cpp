@@ -2142,6 +2142,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdFamilyWorshipLimit: OnFamilyWorshipLimit(session, in, out); break;
     case kCmdTalkWorld: OnTalkWorld(session, in, out); break;
     case kCmdTalkRecentList: OnTalkRecentList(session, in, out); break;
+    case kCmdFriendGetAddList: OnFriendGetAddList(session, in, out); break;
     case kCmdFriendGetList: OnFriendGetList(session, in, out); break;
     case kCmdFriendSendEnergy: OnFriendSendEnergy(session, in, out); break;
     case kCmdFriendGiveEnergy: OnFriendGiveEnergy(session, in, out); break;
@@ -14662,6 +14663,21 @@ void World::OnFriendGetList(SessionState* session, SerBuffer* in, SerBuffer* out
   std::printf("[world] friend list type=%u role=%lld rows=%zu claimed=%u\n", type,
               static_cast<long long>(role->id), roster.size(),
               role->DailyCounterValue(static_cast<uint32_t>(day), kDailyFriendClaim));
+}
+
+void World::OnFriendGetAddList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_friend_get_add_list 0x2dba (empty body) -> 0x2dbb. The client's
+  // TK_FriendManager::sc_friend_get_add_list @0x1d74d6c clears its add list
+  // and calls parseExploreFriend @0x1d7485c, which reads `u16 n` followed by
+  // n rows of {u32 roleID, u8 isMale, u16 level, u8 title, string name,
+  // u128 fightPower, u32 logoutTime, string location, u32 head, u8 canAdd}.
+  // Every other persisted role is already a friend in this model (see
+  // OnFriendGetList), so there are no add candidates: send the count alone.
+  (void)in;
+  Role* role = RoleOf(session);
+  out->WriteU16(0);
+  std::printf("[world] friend add list role=%lld rows=0\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id));
 }
 
 void World::OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {

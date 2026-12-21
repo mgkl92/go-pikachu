@@ -1041,8 +1041,10 @@ inline constexpr size_t kTalkRingSize = 20;
 // 让 4 KB 的字符串进来。UTF-8 按字节算。
 inline constexpr size_t kTalkTextMax = 120;
 // 好友送体力 (batch 5 slice 3, TK_FriendManager). Nine requests live in the
-// class; only the four the energy loop needs are implemented, the rest (add /
-// delete / explore / get_add_list) stay unanswered on purpose.
+// class; the energy loop and the add-list inquiry are implemented, the rest
+// (add / delete / explore) stay unanswered on purpose.
+//   0x2dba cs_friend_get_add_list  body: empty
+//         -> 0x2dbb u16 n, n x parseExploreFriend row
 //   0x2db5 cs_friend_get_list  body: u8 type (1 = 好友, 2 = 申请)
 //         -> 0x2db6 u8 type, u16 n, n x PM_FriendRow, u8 已领, u8 上限
 //   0x2ddd cs_friend_send_energy  body: u32 roleID
@@ -1056,6 +1058,8 @@ inline constexpr size_t kTalkTextMax = 120;
 //         row becomes canGiveEnergy=1, i.e. "somebody sent you energy"
 // A friend is every other persisted role, exactly like the arena roster, so the
 // slice needs no 申请/同意 flow -- see Repository::LoadFriendEnergy.
+inline constexpr uint16_t kCmdFriendGetAddList = 0x2DBA;
+inline constexpr uint16_t kScFriendGetAddList = 0x2DBB;
 inline constexpr uint16_t kCmdFriendGetList = 0x2DB5;
 inline constexpr uint16_t kScFriendGetList = 0x2DB6;
 inline constexpr uint16_t kCmdFriendSendEnergy = 0x2DDD;
@@ -2955,6 +2959,7 @@ class World {
   void OnTalkWorld(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTalkRecentList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFriendGetAddList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGiveEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendSendAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);

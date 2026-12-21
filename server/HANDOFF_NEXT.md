@@ -10,7 +10,20 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M41 ItemManager 装备升/降装已完成协议级 + 持久化断言 + arm64 原 UI 验收（schema v52，新增 `item_equip` 表）**：
+**最新（2026-12-21）**：**M42 好友添加列表（`0x2DBA→0x2DBB`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+- `cs_friend_get_add_list 0x2DBA`（空体 → `0x2DBB`）STUB 改为真实只读 handler：
+  按 `TK_FriendManager::parseExploreFriend @0x1d7485c` 输出 `u16 n`（当前 `n=0`）+ n 行
+  `{u32 roleID,u8 isMale,u16 level,u8 title,string name,u128 fightPower,u32 logoutTime,
+  string location,u32 head,u8 canAdd}`；本服“其它每个 role 都是好友”，推荐列表为空。
+- 无 `frame.hpp`/`protocol.yaml`/`--self-test`/schema/迁移改动；不写库。
+- 断言：`vertical_slice` **410 ×2**（+1 条 M42）、`persistence_check` **260**（phase 72 一条跨 SIGKILL）、
+  `stub_report --no-log` **256 implemented / 1000 stubs**；build / `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI：`create(0)` 打开 `PM_LayerFriend` → 点「添加好友」`(336,461)` 实收
+  `0x2dba in=0B→0x2dbb out=2B`，日志 `[world] friend add list role=1 rows=0`，标签页空列表无 SIGSEGV；
+  截图 `artifacts/m42_friend_add_list_20261221.png`；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`。
+  规格 `M42_FRIEND_ADD_LIST.md`。
+
+**上一轮（2026-12-21）**：**M41 ItemManager 装备升/降装已完成协议级 + 持久化断言 + arm64 原 UI 验收（schema v52，新增 `item_equip` 表）**：
 - 两条 STUB 改为真实 handler，均相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
   `cs_item_down_equip 0x2971→0x2972 {u64 gerID,u8 pos}`、`cs_item_up_equip 0x2973→0x2974 {u64 gerID,u8 pos,u64 itemUID,u64 oldGerID}`；
   状态码 1 ok / 2 no item / 3 no ger / 4 bad pos / 5 save fail；位置校验精灵 1..65、训练师（gerID=1000）
@@ -1223,7 +1236,15 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M41 ItemManager 装备升/降装已完成协议级 + 持久化断言 + arm64 原 UI 验收（schema v52）**：
+**最新（2026-12-21）**：**M42 好友添加列表已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+`cs_friend_get_add_list 0x2DBA→0x2DBB` STUB 改为真实只读 handler，按客户端
+`parseExploreFriend @0x1d7485c` 输出 `u16 n`（当前 0）+ 行结构；本服所有其它 role 已是好友故为空列表。
+`vertical_slice` **410 ×2**、`persistence_check` **260**（phase 72 跨 SIGKILL）、`stub_report` **256/1000**。
+arm64 原 UI 点 `PM_LayerFriend`「添加好友」标签实收 `0x2dba in=0B→0x2dbb out=2B`，空列表无崩溃，
+截图 `artifacts/m42_friend_add_list_20261221.png`。规格 `M42_FRIEND_ADD_LIST.md`。下一步：继续按
+`stub_report` 选低成本只读/写切片；好友 add/delete/explore 与 B8 剩余 1000 条桩只登记不批量实施。
+
+**上一轮（2026-12-21）**：**M41 ItemManager 装备升/降装已完成协议级 + 持久化断言 + arm64 原 UI 验收（schema v52）**：
 `0x2971/0x2972`（u64 gerID + u8 pos）与 `0x2973/0x2974`（u64 gerID + u8 pos + u64 itemUID + u64 oldGerID）
 两条 STUB 改为真实 handler，状态码 1..5；新表 `item_equip` + `Role::equips` v51→v52（含旧库 3503@33 补种），
 `PushBagRefresh` 在 0x296D 后补推，`OnGerPosList` 按真实装备枚举。`vertical_slice` **409 ×2**、
@@ -2474,7 +2495,22 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-21 M41 ItemManager 装备升/降装，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-21 M42 好友添加列表，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/world.hpp` 新增 `kCmdFriendGetAddList=0x2DBA`/`kScFriendGetAddList=0x2DBB` 与
+`OnFriendGetAddList` 声明；`src/world.cpp` 新增只读 handler（空请求 → `u16 0` 空 `parseExploreFriend`
+列表，日志 `friend add list role=<id> rows=0`）；`frame.hpp`/`protocol.yaml`/`--self-test`/schema v52
+均无改动。`tools/vertical_slice.py` 新增 `friend_add_list` 解析 helper 与 1 条 M42 断言（总 **410 ×2**，
+同库重启双账号 `m42fa1`/`m42fc3` 全绿）；`tools/persistence_check.py` 新增 phase 72 一条（总 **260**，
+SIGKILL 前后帧与角色快照一致，`SCHEMA_VERSION=52` 不变）；`stub_report --no-log` **256 implemented /
+1000 stubs**。arm64 原 UI：`/tmp/pkq_m42_ui.db` 副本 + `m5_launch.sh` 冷启动 `M5 PASS (error get=0)`；
+`PM_LayerFriend::create(0)` 显示四个原标签页，点「添加好友」`(336,461)` 实收
+`0x2dba in=0B→0x2dbb out=2B`、`[world] friend add list role=1 rows=0`，空列表截图
+`artifacts/m42_friend_add_list_20261221.png`；验收后恢复原 12381 服务（`/tmp/pkq_b7.db`，v52）。
+文档 `M42_FRIEND_ADD_LIST.md` / `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` /
+`PLAN_B.md` / `NEXT_STEP.md`。下一步：按 `stub_report` 继续低成本切片；好友 add/delete/explore 与
+B8 剩余 1000 条协议桩只登记不批量实施。
+
+**上一轮（2026-12-21 M41 ItemManager 装备升/降装，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/domain.hpp` 新增 `EquipRecord`/`kTrainerEquipGerId=1000`/`Role::equips`/`equips_dirty`；
 `src/domain.cpp` `ConsumeItem` 归零同步删装备；`include/pkq/repository.hpp` / `src/repository.cpp`
 schema **v51→v52** 新表 `item_equip(role_id,item_id,ger_id,pos)` PK + `UNIQUE(role_id,ger_id,pos)`、

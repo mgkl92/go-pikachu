@@ -4,12 +4,12 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **409 ×2** /
-> `persistence_check` **259**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **410 ×2** /
+> `persistence_check` **260**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
-> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI 通过，404 膜拜/109 商店/
+> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧通过，404 膜拜/109 商店/
 > 115 分解炉/103 合成炉/家园任务大厅与魔藤主面板已实机打开（操作子集见下方记录）；
 > 110 联系GM 与部分子面板操作仍待补。
 
@@ -840,6 +840,14 @@
   验收后恢复 12381 原服务（`/tmp/pkq_b7.db` 启动日志
   `[db] schema at version 52 (was 51)`）；轨迹断言见 `vertical_slice` 409 ×2 /
   `persistence_check` 259（M41 净 +4；phase 71 五条）/ `M41_ITEM_EQUIP.md`。
+- **M42 好友添加列表（原 UI「添加好友」标签页通过）**：验收库为 `/tmp/pkq_b7.db`
+  副本 `/tmp/pkq_m42_ui.db`，`build/libgame_fix28.so` 冷启动 `M5 PASS (error get=0)`。
+  `PM_LayerFriend::create(0)` 打开原层后四个标签页（好友/添加好友/领体力/绝交）
+  可见，点「添加好友」`(336,461)` 实收 `0x2dba in=0B -> 0x2dbb out=2B`
+  （`[world] friend add list role=1 rows=0`），标签页切换后列表区为空、无 SIGSEGV；
+  截图 `artifacts/m42_friend_add_list_20261221.png`。验收后恢复 12381 原服务与
+  `/tmp/pkq_b7.db`（v52）；轨迹断言见 `vertical_slice` 410 ×2 /
+  `persistence_check` 260（phase 72 一条）/ `M42_FRIEND_ADD_LIST.md`。
 
 - **110 联系GM（未打通原 UI 入口）**：打开个人信息 → 设置仅见音响/公告
   开关，未找到 `PM_LayerMainRoleInfo::onConnectGM` 对应菜单项；点「修改」

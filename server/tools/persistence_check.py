@@ -198,6 +198,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             sign_day_price, sign_day_rewards, sign_month_items,
                             sign_seven_rewards,
                             legacy_sign_info, legacy_sign,
+                            CMD_FRIEND_GET_ADD_LIST, SC_FRIEND_GET_ADD_LIST,
+                            friend_add_list,
                             CMD_FRIEND_GET_LIST, CMD_FRIEND_SEND_ENERGY,
                             CMD_FRIEND_GIVE_ENERGY, read_friend_row, login_summary,
                             FRIEND_SEND_OK, FRIEND_GIVE_OK, FRIEND_ENERGY_PER_CLAIM,
@@ -7919,6 +7921,35 @@ def main() -> int:
             f"version={version51} has_table={'item_equip' in tables51} "
             f"seeded={seeded_gems} expected={legacy_gems} "
             f"roles_kept={roles_after == roles_before}")
+
+        print("phase 72: 好友推荐列表帧 (M42) answer before and after SIGKILL")
+        # M42 turns cs_friend_get_add_list (0x2dba) from an unread stub into
+        # the 2-byte parseExploreFriend empty-list frame. It is read-only, so
+        # the same bytes must come back after SIGKILL and the role snapshot
+        # must not move.
+        add42_account = account + "fa42"
+        server.start()
+        add42 = login(args.port, add42_account)
+        add42.pushes.clear()
+        add42_snap_before = role_snapshot(add42)
+        add42_count_before, add42_rows_before, add42_ok_before = friend_add_list(add42)
+        add42.close()
+
+        server.kill()
+        server.start()
+        add42 = login(args.port, add42_account)
+        add42.pushes.clear()
+        add42_snap_after = role_snapshot(add42)
+        add42_count_after, add42_rows_after, add42_ok_after = friend_add_list(add42)
+        add42.close()
+        failures += not step(
+            "M42 cs_friend_get_add_list returns the same empty list after SIGKILL",
+            add42_count_before == 0 and add42_rows_before == [] and add42_ok_before
+            and add42_count_after == 0 and add42_rows_after == [] and add42_ok_after
+            and add42_snap_before == add42_snap_after,
+            f"before={add42_count_before}/{add42_rows_before}/{add42_ok_before} "
+            f"after={add42_count_after}/{add42_rows_after}/{add42_ok_after} "
+            f"snap_same={add42_snap_before == add42_snap_after}")
 
     finally:
         server.stop()

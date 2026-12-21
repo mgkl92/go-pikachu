@@ -12429,3 +12429,26 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   恢复原 12381 服务与 `/tmp/pkq_b7.db`（启动日志 v51→v52 迁移）。
 - 文档：新增 `M41_ITEM_EQUIP.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
   `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+## 2026-12-21 ★ M42 好友添加列表（`0x2DBA` → `0x2DBB`）
+
+- `cs_friend_get_add_list 0x2DBA`（空体 → `0x2DBB`）STUB 改为真实只读 handler；
+  无 schema/迁移/`frame.hpp`/`protocol.yaml`/`--self-test` 改动。
+  帧序按 `TK_FriendManager::sc_friend_get_add_list -> parseExploreFriend @0x1d7485c`：
+  `u16 n`，后接 n 行 `{u32 roleID, u8 isMale, u16 level, u8 title, string name,
+  u128 fightPower, u32 logoutTime, string location, u32 head, u8 canAdd}`；
+  本服好友模型为「其它每个 role 都是好友」，推荐列表无候选，故返回 `u16 0`（2 字节）。
+- 断言：`vertical_slice.py` 新增 `friend_add_list` 解析与 1 条 M42 断言，
+  同库重启服务两账号（`m42fa1`/`m42fc3`）均 **410 PASS**；
+  `persistence_check.py` 新增 phase 72 一条（SIGKILL 前后帧与角色快照一致），
+  总计 **260 PASS**，`SCHEMA_VERSION=52` 不变；
+  `stub_report --no-log`：**256 implemented / 1000 stubs**。
+- arm64 原 UI：`/tmp/pkq_m42_ui.db` 副本 + `build/libgame_fix28.so`，
+  `m5_launch.sh` 冷启动 `M5 PASS (error get=0)`；`PM_LayerFriend::create(0)` 打开原层
+  （默认 `create(1)` 会按 `updateTableMenu` 隐藏标签页），四标签页显示，点
+  「添加好友」`(336,461)` 实收 `0x2dba in=0B -> 0x2dbb out=2B`
+  （`[world] friend add list role=1 rows=0`），列表为空无 SIGSEGV；截图
+  `artifacts/m42_friend_add_list_20261221.png`；验收后恢复原 12381 服务与
+  `/tmp/pkq_b7.db`（v52）。
+- 文档：新增 `M42_FRIEND_ADD_LIST.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。

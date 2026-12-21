@@ -837,6 +837,8 @@ TALK_STATUS_NO_GUILD = 5
 #   0x2de0 (u16 n + n x u32) -> 0x2de1 u8 status (0 = 成功), u16 m + m x u32, u8 已领
 #   0x2de5 (empty) -> 0x2de6 u8 status, u16 n + n x u32
 #   0x2de3 (empty) -> 0x2de1 (the 一键领取 reuses the per-row frame)
+CMD_FRIEND_GET_ADD_LIST = 0x2DBA
+SC_FRIEND_GET_ADD_LIST = 0x2DBB
 CMD_FRIEND_GET_LIST = 0x2DB5
 SC_FRIEND_GET_LIST = 0x2DB6
 CMD_FRIEND_SEND_ENERGY = 0x2DDD
@@ -1097,6 +1099,34 @@ def read_talk_row(r: "Reader") -> dict:
             "roleTitle": r.u8(), "timestamp": r.u64(), "roleID": r.u32(),
             "familyTitle": r.u8(), "familyName": r.string(), "head": r.u32(),
             "isMail": r.u8(), "vip": r.u8()}
+
+
+def friend_add_list(client: "Client") -> tuple[int, list[dict], bool]:
+    """cs_friend_get_add_list (0x2DBA, empty) -> 0x2DBB parseExploreFriend.
+
+    TK_FriendManager::parseExploreFriend @0x1d7485c reads `u16 n` then n rows
+    of {u32 roleID, u8 isMale, u16 level, u8 title, string name, u128
+    fightPower, u32 logoutTime, string location, u32 head, u8 canAdd}.
+    """
+    reply = client.call(CMD_FRIEND_GET_ADD_LIST)
+    assert reply.cmd == SC_FRIEND_GET_ADD_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    count = r.u16()
+    rows = []
+    for _ in range(count):
+        rows.append({
+            "roleID": r.u32(),
+            "isMale": r.u8(),
+            "level": r.u16(),
+            "title": r.u8(),
+            "name": r.string(),
+            "fightPower": r.u128(),
+            "logoutTime": r.u32(),
+            "location": r.string(),
+            "head": r.u32(),
+            "canAdd": r.u8(),
+        })
+    return count, rows, r.pos == len(r.data)
 
 
 def read_friend_row(r: "Reader") -> dict:
@@ -9180,6 +9210,15 @@ def run(port: int, account: str) -> bool:
         f"type={list_type} rows={len(rows)} helper={helper_row} "
         f"last={claimed_last} limit={claim_limit} "
         f"consumed={list_reader.pos}/{len(list_reader.data)}")
+
+    # 30a1. 推荐/申请加好友列表 (0x2dba -> 0x2dbb): this server treats every
+    # other role as an existing friend, so parseExploreFriend receives n=0 and
+    # the panel opens empty instead of hitting the unread stub frame.
+    add_count, add_rows, add_ok = friend_add_list(client)
+    failures += not step(
+        "cs_friend_get_add_list answers parseExploreFriend with an empty list",
+        add_count == 0 and add_rows == [] and add_ok,
+        f"count={add_count} rows={add_rows} consumed={add_ok}")
 
     # 30b. 送体力: status 1 + the same id back, and the sender's row flips to
     # canSendEnergy = 2 (今天送过了), which is what the 已送 label reads.
