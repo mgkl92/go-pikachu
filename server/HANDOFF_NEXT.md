@@ -10,7 +10,25 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M38 公会管理写命令已完成协议级 + 持久化断言 + arm64 原 UI 公告/口号写帧验收（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M39 公会申请/搜索/日志/邀请已完成协议级 + 持久化断言 + arm64 原 UI 日志面板验收（无 schema 变更，仍 v51）**：
+- 六个 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
+  `cs_family_cancel_join 0x33FF→0x3400`（u32 familyID → status/flag/familyID）、
+  `cs_family_agree_join 0x3401→0x3402`（u32 roleID → status，成功再回 unused u8 + PM_FamilyInfo 行）、
+  `cs_family_refuse_join 0x3403→0x3404`（u32 roleID → status，成功再回 unused u8）、
+  `cs_family_get_log_list 0x3412→0x3413`（空体 → 空体）、
+  `cs_family_search_by_family_name 0x341B→0x341C`（原始名字字节 → status，成功再回 u16 count + PM_FamilySummary 行）、
+  `cs_family_invite_request 0x3451→0x3452`（u32 roleID → status）。
+- `agree_join` 复用 `JoinGuild` 写 `guild_member`（会长、无公会目标、人数 <50），其余只读/ack；无待审申请表。
+- 断言：`vertical_slice` **407 ×2**（+4 条 M39，同库重启服务后 vs1/vs2 全绿）、
+  `persistence_check` **254**（phase 69 两条：日志/搜索/邀请/拒绝/取消/同意 + SIGKILL 后成员与搜索/SQLite 一致）、
+  `stub_report --no-log` **252 implemented / 1004 stubs**；build / `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI 验收通过（`build/libgame_fix28.so` + `/tmp/pkq_b7.db` 副本 `/tmp/pkq_m39_ui.db`）：
+  `m5_launch.sh` 冷启动通过；`TK_LayerUnionMain` 点左侧 `动态` 打开 `PM_LayerUnionLog`，
+  实收 `0x3412 in=0B -> 0x3413 out=0B`（`family get_log_list role=1 guild=1 rows=0`），无 SIGSEGV；
+  截图 `artifacts/m39_guild_log_20261221.png`。搜索/邀请/同意/拒绝/取消申请入口需无公会账号或待审行，
+  由协议+持久化断言覆盖；验收后恢复原 12381 服务。规格 `M39_GUILD_APPLY_SEARCH_LOG.md`。
+
+**上一轮（2026-12-21）**：**M38 公会管理写命令已完成协议级 + 持久化断言 + arm64 原 UI 公告/口号写帧验收（无 schema 变更，仍 v51）**：
 - 五个 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
   `cs_family_kick 0x3407→0x3408`（u32 roleID → u8 status；成功再回 u8 + PM_FamilyInfo 行）、
   `cs_family_change_notice 0x340D→0x340E`（string → u8 status；成功再回 u8 + string，会长且 ≤200B）、
@@ -1169,7 +1187,18 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M38 公会管理写命令已完成协议级 + 持久化断言 + arm64 原 UI 公告/口号写帧验收（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M39 公会申请/搜索/日志/邀请已完成协议级 + 持久化断言 + arm64 原 UI 日志面板验收（无 schema 变更，仍 v51）**：
+六个 STUB 相邻 +1：`0x33FF→0x3400`（取消申请）、`0x3401→0x3402`（同意入会）、
+`0x3403→0x3404`（拒绝入会）、`0x3412→0x3413`（空日志）、
+`0x341B→0x341C`（原始名字搜索 + summary 行）、`0x3451→0x3452`（邀请）；
+`agree_join` 复用 `JoinGuild` 写 `guild_member`，无 schema/`frame.hpp`/`protocol.yaml`/`--self-test` 改动。
+`vertical_slice` **407 ×2**、`persistence_check` **254**（phase 69 两条跨 SIGKILL）、
+stub_report **252/1004**。arm64 原 UI 点击公会 `动态` 打开 `PM_LayerUnionLog`，
+实收 `0x3412 in=0B -> 0x3413 out=0B`（截图 `artifacts/m39_guild_log_20261221.png`）。
+规格 `M39_GUILD_APPLY_SEARCH_LOG.md`。下一步：按 stub_report 选下一片剩余高调用者；
+公会其余写/读命令与 B8 剩余 1004 条桩只登记、不批量实施。
+
+**早前（2026-12-21）**：**M38 公会管理写命令已完成协议级 + 持久化断言 + arm64 原 UI 公告/口号写帧验收（无 schema 变更，仍 v51）**：
 五个写 STUB 相邻 +1：`0x3407→0x3408`（踢人）、`0x340D→0x340E`（公告）、
 `0x341D→0x341E`（职位/转让）、`0x3434→0x3435`（弹劾会长）、`0x3438→0x3439`（口号）；
 全部复用 `guild`/`guild_member`，无需改 `frame.hpp`/`protocol.yaml`/`--self-test`。
@@ -2390,7 +2419,19 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-21 M38 公会管理写命令，服务端 + 测试 + 文档）**：
+**本轮（2026-12-21 M39 公会申请/搜索/日志/邀请，服务端 + 测试 + 文档）**：
+改动：`include/pkq/world.hpp` 新增六对命令常量与六个 `OnFamily*` 声明；`src/world.cpp` 新增六个
+handler（取消/拒绝/同意申请、空日志、原始名字搜索、邀请），`agree_join` 复用 `JoinGuild` 持久化
+`guild_member`；无 schema/迁移/`frame.hpp`/`protocol.yaml` 改动。`tools/vertical_slice.py` 新增 4 条
+M39（总 **407 ×2**，同库重启双账号全绿）；`tools/persistence_check.py` 新增 phase 69 两条（总 **254**，
+SIGKILL 前后搜索/成员与 SQLite 行一致，`SCHEMA_VERSION=51` 不变）；`stub_report --no-log` **252 implemented /
+1004 stubs**。arm64 原 UI 已用 `build/libgame_fix28.so` + `/tmp/pkq_b7.db` 副本验收公会 `动态` 日志面板
+（截图 `artifacts/m39_guild_log_20261221.png`），随后恢复设备 12381 原服务与 `/tmp/pkq_b7.db`；
+设备库/`build/libgame_fix28.so` 未提交。文档 `M39_GUILD_APPLY_SEARCH_LOG.md` / `HANDOFF_NEXT.md` /
+`M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。下一步：按 `stub_report`
+选下一片剩余高调用者；公会其余写/读命令与 B8 剩余 1004 条协议桩只登记、不批量实施。
+
+**早前（2026-12-21 M38 公会管理写命令，服务端 + 测试 + 文档）**：
 改动：`include/pkq/world.hpp` 新增五对命令常量、`kGuildTitleVice`/`kGuildTitleMemberRequest`/
 `kGuildTextMaxBytes` 与五个 `OnFamily*` 声明；`src/world.cpp` 新增五个写 handler（踢人、公告、口号、
 职位/转让、弹劾会长），全部复用 `guild`/`guild_member` 并做失败回滚，无 schema/迁移/`frame.hpp`/

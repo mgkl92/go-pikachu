@@ -2117,6 +2117,12 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
       break;
     case kCmdFamilyOwnerImpeach: OnFamilyOwnerImpeach(session, in, out); break;
     case kCmdFamilyChangeSlogan: OnFamilyChangeSlogan(session, in, out); break;
+    case kCmdFamilyGetLogList: OnFamilyGetLogList(session, in, out); break;
+    case kCmdFamilySearchByName: OnFamilySearchByName(session, in, out); break;
+    case kCmdFamilyAgreeJoin: OnFamilyAgreeJoin(session, in, out); break;
+    case kCmdFamilyRefuseJoin: OnFamilyRefuseJoin(session, in, out); break;
+    case kCmdFamilyCancelJoin: OnFamilyCancelJoin(session, in, out); break;
+    case kCmdFamilyInviteRequest: OnFamilyInviteRequest(session, in, out); break;
     case kCmdFamilyCreate: OnFamilyCreate(session, in, out); break;
     case kCmdFamilyCreateConsume: OnFamilyCreateConsume(session, in, out); break;
     case kCmdFamilyGetList: OnFamilyGetList(session, in, out); break;
@@ -13321,6 +13327,198 @@ void World::OnFamilyImpeachList(SessionState* session, SerBuffer* in,
   std::printf("[world] family impeach_list role=%lld guild=%lld allowed=1 rows=%zu\n",
               static_cast<long long>(role->id),
               static_cast<long long>(guild->id), role_ids.size());
+}
+
+void World::OnFamilyGetLogList(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  (void)in;
+  (void)out;
+  // cs_family_get_log_list 0x3412 has no body and sc_family_get_log_list
+  // @0x1f90964 is an empty reader (returns 1 without consuming a byte), so a
+  // valid reply is the bare 0x3413 frame.
+  Role* role = RoleOf(session);
+  const Guild* guild = role == nullptr ? nullptr : GuildOf(*role);
+  std::printf("[world] family get_log_list role=%lld guild=%lld rows=0\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id));
+}
+
+void World::OnFamilySearchByName(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  // cs_family_search_by_family_name 0x341b writes the C string raw (strlen +
+  // SerBuffer::Write, no u16 length prefix). sc_family_search_by_family_name
+  // @0x1f96e34 consumes u8 status; status 1 continues with u16 count + count x
+  // PM_FamilySummary::create. A non-1 status selects an error text.
+  std::string keyword;
+  const auto raw = in->data();
+  keyword.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
+  while (!keyword.empty() && keyword.back() == '\0') keyword.pop_back();
+  Role* role = RoleOf(session);
+  LoadGuildsIfNeeded();
+  if (keyword.empty()) {
+    out->WriteU8(2);
+    std::printf("[world] family search_by_name role=%lld empty=1\n",
+                static_cast<long long>(role == nullptr ? 0 : role->id));
+    return;
+  }
+  std::vector<const Guild*> rows;
+  for (const auto& [id, guild] : guilds_) {
+    (void)id;
+    if (guild.name.find(keyword) != std::string::npos) rows.push_back(&guild);
+  }
+  std::sort(rows.begin(), rows.end(), [](const Guild* a, const Guild* b) {
+    return a->id < b->id;
+  });
+  const size_t count = std::min<size_t>(rows.size(), 0xFFFFu);
+  out->WriteU8(1);
+  out->WriteU16(static_cast<uint16_t>(count));
+  for (size_t i = 0; i < count; ++i) {
+    WriteGuildSummaryRow(*rows[i], false, out);
+  }
+  std::printf("[world] family search_by_name role=%lld query=%s rows=%zu\n",
+              static_cast<long long>(role == nullptr ? 0 : role->id),
+              keyword.c_str(), count);
+}
+
+void World::OnFamilyAgreeJoin(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  // cs_family_agree_join 0x3401 = u32 roleID. sc_family_agree_join @0x1f95e10
+  // reads u8 status; status 0 continues with u8 unused + PM_FamilyInfo::update.
+  // Applications auto-approve, so this handler also lets the owner admit a
+  // guild-less role directly (same member row/persistence path).
+  uint32_t target_id = 0;
+  (void)in->ReadU32(&target_id);
+  Role* actor = RoleOf(session);
+  Guild* guild = actor == nullptr ? nullptr : GuildOf(*actor);
+  const bool is_owner =
+      guild != nullptr && actor != nullptr && guild->owner_role_id == actor->id;
+  uint8_t status = 0;
+  Role* target = nullptr;
+  if (guild == nullptr || actor == nullptr || !is_owner) {
+    status = 1;
+  } else if (target_id == 0 || target_id == actor->id) {
+    status = 2;
+  } else {
+    const auto target_it = roles_.find(static_cast<int64_t>(target_id));
+    if (target_it == roles_.end() || target_it->second == nullptr) {
+      status = 2;
+    } else {
+      target = target_it->second.get();
+      if (GuildOf(*target) != nullptr || guild->members.size() >= 50) {
+        status = 2;
+      } else if (!JoinGuild(*guild, *target, kGuildTitleMember)) {
+        status = 3;
+      } else {
+        status = 0;
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == 0) {
+    out->WriteU8(0);  // read and unused by sc_family_agree_join
+    WriteFamilyInfo(guild, out);
+  }
+  std::printf("[world] family agree_join actor=%lld guild=%lld target=%u status=%u "
+              "members=%zu\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id), target_id,
+              status, guild == nullptr ? 0 : guild->members.size());
+}
+
+void World::OnFamilyRefuseJoin(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  // cs_family_refuse_join 0x3403 = u32 roleID. sc_family_refuse_join @0x1f90000
+  // reads u8 status; status 0 continues with one unused u8 and removes the row.
+  uint32_t target_id = 0;
+  (void)in->ReadU32(&target_id);
+  Role* actor = RoleOf(session);
+  Guild* guild = actor == nullptr ? nullptr : GuildOf(*actor);
+  const bool is_owner =
+      guild != nullptr && actor != nullptr && guild->owner_role_id == actor->id;
+  uint8_t status = 0;
+  if (guild == nullptr || actor == nullptr || !is_owner) {
+    status = 1;
+  } else if (target_id == 0 || target_id == actor->id) {
+    status = 2;
+  } else {
+    const auto target_it = roles_.find(static_cast<int64_t>(target_id));
+    if (target_it == roles_.end() || target_it->second == nullptr ||
+        GuildOf(*target_it->second) != nullptr) {
+      status = 2;
+    } else {
+      status = 0;
+    }
+  }
+  out->WriteU8(status);
+  if (status == 0) out->WriteU8(0);  // read and unused by sc_family_refuse_join
+  std::printf("[world] family refuse_join actor=%lld guild=%lld target=%u status=%u\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id), target_id,
+              status);
+}
+
+void World::OnFamilyCancelJoin(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  // cs_family_cancel_join 0x33ff = u32 familyID. sc_family_cancel_join
+  // @0x1f97278 reads u8 status, u8 flag, u32 familyID. status 0 + flag 1 marks
+  // the matching search row as no longer requested (flag 0 would ask for the
+  // request list again). The single-player server auto-approves applications,
+  // so a guild-less role's cancel is acknowledged without changing state.
+  uint32_t family_id = 0;
+  (void)in->ReadU32(&family_id);
+  Role* actor = RoleOf(session);
+  Guild* guild = GuildById(family_id);
+  uint8_t status = 0;
+  uint8_t flag = 0;
+  if (actor == nullptr || guild == nullptr) {
+    status = 1;
+    flag = 1;
+  } else if (GuildOf(*actor) != nullptr) {
+    status = 2;
+    flag = 1;
+  } else {
+    status = 0;
+    flag = 1;
+  }
+  out->WriteU8(status);
+  out->WriteU8(flag);
+  out->WriteU32(family_id);
+  std::printf("[world] family cancel_join actor=%lld guild=%u status=%u flag=%u\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id), family_id,
+              status, flag);
+}
+
+void World::OnFamilyInviteRequest(SessionState* session, SerBuffer* in,
+                                  SerBuffer* out) {
+  // cs_family_invite_request 0x3451 = u32 roleID. sc_family_invite_request
+  // @0x1f93094 reads only u8 status (1..9 select client error texts; 0 is
+  // silent). The chat-board invite has no invite storage in this model: accept
+  // a guild-less loaded target as status 0 and reject invalid targets.
+  uint32_t target_id = 0;
+  (void)in->ReadU32(&target_id);
+  Role* actor = RoleOf(session);
+  const Guild* guild = actor == nullptr ? nullptr : GuildOf(*actor);
+  uint8_t status = 0;
+  if (guild == nullptr || actor == nullptr) {
+    status = 1;
+  } else if (target_id == 0 || target_id == actor->id) {
+    status = 2;
+  } else {
+    const auto target_it = roles_.find(static_cast<int64_t>(target_id));
+    if (target_it == roles_.end() || target_it->second == nullptr) {
+      status = 3;
+    } else if (GuildOf(*target_it->second) != nullptr) {
+      status = 4;
+    } else {
+      status = 0;
+    }
+  }
+  out->WriteU8(status);
+  std::printf("[world] family invite_request actor=%lld guild=%lld target=%u "
+              "status=%u\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id), target_id,
+              status);
 }
 
 void World::OnFamilyKick(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -12340,3 +12340,29 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   公会战/科技等）仍为 STUB，按 `stub_report` 后续分片推进；B8 剩余 1010 条协议桩
   只登记。
 - 原 UI 踢人/职位/弹劾按钮交互待 B7 或后续切片补验。
+
+## 2026-12-21 ★ M39 公会申请 / 搜索 / 日志 / 邀请
+
+- 六个 STUB 改为真实 handler，均相邻 +1（`frame.hpp` / `protocol.yaml` /
+  `--self-test` 无需改）：`cs_family_cancel_join 0x33FF→0x3400`、
+  `cs_family_agree_join 0x3401→0x3402`（复用 `JoinGuild` 写 `guild_member`）、
+  `cs_family_refuse_join 0x3403→0x3404`、`cs_family_get_log_list 0x3412→0x3413`
+  （空体回空体）、`cs_family_search_by_family_name 0x341B→0x341C`（原始 C 字符串
+  请求、status + count + `PM_FamilySummary` 行）、`cs_family_invite_request
+  0x3451→0x3452`。
+- 规则：`agree_join` 仅会长、无公会目标且公会人数 <50；`refuse_join`/`invite`
+  校验操作者在会与目标状态；`cancel_join` 始终回显 `u8 status,u8 flag,u32 familyID`，
+  无公会角色取消已存在公会回 `0/1/familyID`；本服申请自动通过、无待审申请表；
+  `get_log_list` 固定空体。
+- 断言：`vertical_slice.py` 新增 4 条 M39（日志/搜索命中与未命中、邀请/取消/拒绝/
+  成员同意被拒、会长同意后三人公会与双方 `0x3405`、目标退出恢复两人公会），
+  同库重启服务 vs1/vs2 均 **407 PASS**；`persistence_check.py` 新增 phase 69 两条，
+  总计 **254 PASS**，`SCHEMA_VERSION=51` 不变；`stub_report --no-log`：
+  **252 implemented / 1004 stubs**。
+- arm64 原 UI 验收：`m5_launch.sh` 冷启动 `M5 PASS`；`TK_LayerUnionMain` 点左侧
+  `动态`（87,460）打开 `PM_LayerUnionLog`，实收 `0x3412 in=0B -> 0x3413 out=0B`
+  （`[world] family get_log_list role=1 guild=1 rows=0`），无 SIGSEGV；截图
+  `artifacts/m39_guild_log_20261221.png`；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`。
+  搜索/邀请/同意/拒绝/取消申请入口需无公会账号或待审申请行，由断言覆盖。
+- 文档：新增 `M39_GUILD_APPLY_SEARCH_LOG.md`；同步 `HANDOFF_NEXT.md` /
+  `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。

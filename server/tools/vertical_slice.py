@@ -770,6 +770,25 @@ CMD_FAMILY_OWNER_IMPEACH = 0x3434
 SC_FAMILY_OWNER_IMPEACH = 0x3435
 CMD_FAMILY_CHANGE_SLOGAN = 0x3438
 SC_FAMILY_CHANGE_SLOGAN = 0x3439
+# M39 公会申请/搜索/日志/邀请 (all request+1):
+#   0x33ff cancel_join {u32 familyID} -> 0x3400 {u8 status, u8 flag, u32 familyID}
+#   0x3401 agree_join {u32 roleID} -> 0x3402 {u8 status, on 0: u8 + family row}
+#   0x3403 refuse_join {u32 roleID} -> 0x3404 {u8 status, on 0: u8}
+#   0x3412 get_log_list {} -> 0x3413 empty body
+#   0x341b search_by_family_name {raw bytes} -> 0x341c {u8 status, u16 n, n x summary}
+#   0x3451 invite_request {u32 roleID} -> 0x3452 {u8 status}
+CMD_FAMILY_CANCEL_JOIN = 0x33FF
+SC_FAMILY_CANCEL_JOIN = 0x3400
+CMD_FAMILY_AGREE_JOIN = 0x3401
+SC_FAMILY_AGREE_JOIN = 0x3402
+CMD_FAMILY_REFUSE_JOIN = 0x3403
+SC_FAMILY_REFUSE_JOIN = 0x3404
+CMD_FAMILY_GET_LOG_LIST = 0x3412
+SC_FAMILY_GET_LOG_LIST = 0x3413
+CMD_FAMILY_SEARCH_BY_NAME = 0x341B
+SC_FAMILY_SEARCH_BY_NAME = 0x341C
+CMD_FAMILY_INVITE_REQUEST = 0x3451
+SC_FAMILY_INVITE_REQUEST = 0x3452
 CMD_FAMILY_WORSHIP = 0x343A
 SC_FAMILY_WORSHIP = 0x343B
 CMD_FAMILY_WORSHIP_FIGHT = 0x343C
@@ -3243,6 +3262,64 @@ def family_change_slogan(client: "Client", text: str) -> tuple[int, str, bool]:
     """cs_family_change_slogan (0x3438) {string} -> 0x3439."""
     return _family_change_text(client, CMD_FAMILY_CHANGE_SLOGAN,
                                SC_FAMILY_CHANGE_SLOGAN, text)
+
+
+def family_get_log_list(client: "Client") -> bool:
+    """cs_family_get_log_list (0x3412, empty) -> 0x3413 empty body."""
+    reply = client.call(CMD_FAMILY_GET_LOG_LIST)
+    assert reply.cmd == SC_FAMILY_GET_LOG_LIST, hex(reply.cmd)
+    return len(reply.payload) == 0
+
+
+def family_search_by_name(client: "Client", name: str) -> tuple[int, list[dict], bool]:
+    """cs_family_search_by_family_name (0x341B) raw C string -> 0x341C."""
+    reply = client.call(CMD_FAMILY_SEARCH_BY_NAME, name.encode())
+    assert reply.cmd == SC_FAMILY_SEARCH_BY_NAME, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    rows: list[dict] = []
+    if status == 1:
+        rows = [read_family_summary_row(r) for _ in range(r.u16())]
+    return status, rows, r.pos == len(r.data)
+
+
+def family_agree_join(client: "Client", role_id: int) -> tuple[int, dict | None, bool]:
+    """cs_family_agree_join (0x3401) {u32 roleID} -> 0x3402."""
+    reply = client.call(CMD_FAMILY_AGREE_JOIN, struct.pack(">I", role_id))
+    assert reply.cmd == SC_FAMILY_AGREE_JOIN, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    row = None
+    if status == 0:
+        r.u8()
+        row = read_family_row(r)
+    return status, row, r.pos == len(r.data)
+
+
+def family_refuse_join(client: "Client", role_id: int) -> tuple[int, int | None, bool]:
+    """cs_family_refuse_join (0x3403) {u32 roleID} -> 0x3404."""
+    reply = client.call(CMD_FAMILY_REFUSE_JOIN, struct.pack(">I", role_id))
+    assert reply.cmd == SC_FAMILY_REFUSE_JOIN, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    extra = r.u8() if status == 0 else None
+    return status, extra, r.pos == len(r.data)
+
+
+def family_cancel_join(client: "Client", family_id: int) -> tuple[int, int, int, bool]:
+    """cs_family_cancel_join (0x33FF) {u32 familyID} -> 0x3400."""
+    reply = client.call(CMD_FAMILY_CANCEL_JOIN, struct.pack(">I", family_id))
+    assert reply.cmd == SC_FAMILY_CANCEL_JOIN, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.u8(), r.u32(), r.pos == len(r.data)
+
+
+def family_invite_request(client: "Client", role_id: int) -> tuple[int, bool]:
+    """cs_family_invite_request (0x3451) {u32 roleID} -> 0x3452 {u8 status}."""
+    reply = client.call(CMD_FAMILY_INVITE_REQUEST, struct.pack(">I", role_id))
+    assert reply.cmd == SC_FAMILY_INVITE_REQUEST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
 
 
 def family_request_list(client: "Client") -> tuple[int, int, bool]:
@@ -8225,6 +8302,117 @@ def run(port: int, account: str) -> bool:
         f"kicked_no_union={kicked_no_union} "
         f"owner_cur={owner_kick_family['curNum']} self_kick={self_kick_status}/"
         f"{self_kick_ok}")
+
+    # 28t'''''''. M39: get_log_list, raw-name search, invite/cancel/refuse and
+    # agree_join. The applicant is a fresh guild-less account; keep the guild
+    # at two members after the agree_join check so the 28u leave assertions see
+    # the same roster as before.
+    applicant_account = account + "g39"
+    applicant = Client(port)
+    applicant_name = applicant_account.encode()
+    ar = Reader(applicant.call(CMD_LOGIN,
+                               struct.pack(">H", len(applicant_name)) +
+                               applicant_name).payload)
+    a_code = ar.u16()
+    ar.u8(); ar.u8(); ar.u8(); ar.string()
+    applicant_role = ar.u64()
+    Reader(applicant.call(CMD_ROLE_INFO).payload)
+    a_left = Reader(applicant.call(CMD_FAMILY_LEAVE).payload).u8()
+    log_ok = family_get_log_list(client)
+    search_status, search_rows, search_ok = family_search_by_name(
+        applicant, guild_name)
+    search_miss_status, search_miss_rows, search_miss_ok = family_search_by_name(
+        applicant, "no-such-guild-39")
+    found_row = next((row for row in search_rows
+                      if row["familyID"] == guild["familyID"]), None)
+    failures += not step(
+        "M39 get_log_list is empty and raw-name search finds the guild",
+        a_code == 1 and applicant_role > 0 and a_left in (FAMILY_LEAVE_OK, 1)
+        and log_ok and search_status == 1 and search_ok and found_row is not None
+        and found_row["name"] == guild_name and found_row["curNum"] == 2
+        and found_row["ownerRole"] == role_id
+        and found_row["notice"] == notice_text
+        and found_row["slogan"] == slogan_text
+        and search_miss_status == 1 and search_miss_rows == [] and search_miss_ok,
+        f"applicant={a_code}/{applicant_role}/{a_left} log={log_ok} "
+        f"search={search_status}/{search_ok}/{found_row} "
+        f"miss={search_miss_status}/{search_miss_rows}/{search_miss_ok}")
+
+    inv_status, inv_ok = family_invite_request(client, applicant_role)
+    inv_self_status, inv_self_ok = family_invite_request(client, role_id)
+    inv_member_status, inv_member_ok = family_invite_request(client, guest_role)
+    cancel_status, cancel_flag, cancel_fid, cancel_ok = family_cancel_join(
+        applicant, guild["familyID"])
+    cancel_bad_status, cancel_bad_flag, cancel_bad_fid, cancel_bad_ok = (
+        family_cancel_join(applicant, 999999))
+    refuse_status, refuse_extra, refuse_ok = family_refuse_join(
+        client, applicant_role)
+    refuse_member_status, refuse_member_extra, refuse_member_ok = (
+        family_refuse_join(client, guest_role))
+    member_agree, member_agree_row, member_agree_ok = family_agree_join(
+        guest, applicant_role)
+    applicant_probe = Reader(applicant.call(CMD_FAMILY_INFO).payload).u8()
+    failures += not step(
+        "M39 invite/cancel/refuse validate targets and a member cannot agree",
+        inv_status == 0 and inv_ok
+        and inv_self_status != 0 and inv_self_ok
+        and inv_member_status != 0 and inv_member_ok
+        and cancel_status == 0 and cancel_flag == 1
+        and cancel_fid == guild["familyID"] and cancel_ok
+        and cancel_bad_status != 0 and cancel_bad_flag == 1
+        and cancel_bad_fid == 999999 and cancel_bad_ok
+        and refuse_status == 0 and refuse_extra == 0 and refuse_ok
+        and refuse_member_status != 0 and refuse_member_extra is None
+        and refuse_member_ok
+        and member_agree != 0 and member_agree_row is None and member_agree_ok
+        and applicant_probe == 1,
+        f"invite={inv_status}/{inv_self_status}/{inv_member_status}/{inv_ok} "
+        f"cancel={cancel_status}/{cancel_flag}/{cancel_fid}/{cancel_ok} "
+        f"cancel_bad={cancel_bad_status}/{cancel_bad_flag}/{cancel_bad_fid}/"
+        f"{cancel_bad_ok} refuse={refuse_status}/{refuse_extra}/{refuse_ok} "
+        f"refuse_member={refuse_member_status}/{refuse_member_ok} "
+        f"member_agree={member_agree}/{member_agree_row}/{member_agree_ok} "
+        f"probe={applicant_probe}")
+
+    agree_status, agree_row, agree_ok = family_agree_join(client, applicant_role)
+    app_fam = Reader(applicant.call(CMD_FAMILY_INFO).payload)
+    app_no_union = app_fam.u8()
+    app_family = read_family_row(app_fam)
+    app_fam.u32()
+    agree_titles = {m["roleID"]: m["familyTitle"]
+                    for m in (agree_row["members"] if agree_row else [])}
+    failures += not step(
+        "M39 owner agree_join admits the role and shows it to both accounts",
+        agree_status == 0 and agree_ok and agree_row is not None
+        and agree_row["curNum"] == 3
+        and agree_titles == {role_id: FAMILY_TITLE_OWNER,
+                             guest_role: 0, applicant_role: 0}
+        and app_no_union == 0 and app_family["familyID"] == guild["familyID"]
+        and app_family["curNum"] == 3
+        and app_fam.pos == len(app_fam.data),
+        f"agree={agree_status}/{agree_ok} cur="
+        f"{None if agree_row is None else agree_row['curNum']} titles={agree_titles} "
+        f"app={app_no_union}/{app_family['familyID']}/{app_family['curNum']} "
+        f"consumed={app_fam.pos}/{len(app_fam.data)}")
+
+    applicant_leave = Reader(applicant.call(CMD_FAMILY_LEAVE).payload)
+    applicant_leave_status = applicant_leave.u8()
+    applicant_leave.u8()
+    applicant_leave_row = read_family_row(applicant_leave)
+    owner_rest = Reader(client.call(CMD_FAMILY_INFO).payload)
+    owner_rest.u8()
+    owner_rest_family = read_family_row(owner_rest)
+    failures += not step(
+        "M39 the agreed member leaves again and the guild returns to two rows",
+        applicant_leave_status == FAMILY_LEAVE_OK
+        and applicant_leave_row["familyID"] == 0
+        and owner_rest_family["curNum"] == 2
+        and sorted(m["roleID"] for m in owner_rest_family["members"])
+        == sorted([role_id, guest_role]),
+        f"status={applicant_leave_status} left="
+        f"{applicant_leave_row['familyID']} cur={owner_rest_family['curNum']} "
+        f"members={[m['roleID'] for m in owner_rest_family['members']]}")
+    applicant.close()
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

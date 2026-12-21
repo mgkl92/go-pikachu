@@ -242,6 +242,15 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             family_kick, family_change_member_power,
                             family_owner_impeach, family_change_notice,
                             family_change_slogan,
+                            family_get_log_list, family_search_by_name,
+                            family_agree_join, family_refuse_join,
+                            family_cancel_join, family_invite_request,
+                            CMD_FAMILY_GET_LOG_LIST, SC_FAMILY_GET_LOG_LIST,
+                            CMD_FAMILY_SEARCH_BY_NAME, SC_FAMILY_SEARCH_BY_NAME,
+                            CMD_FAMILY_AGREE_JOIN, SC_FAMILY_AGREE_JOIN,
+                            CMD_FAMILY_REFUSE_JOIN, SC_FAMILY_REFUSE_JOIN,
+                            CMD_FAMILY_CANCEL_JOIN, SC_FAMILY_CANCEL_JOIN,
+                            CMD_FAMILY_INVITE_REQUEST, SC_FAMILY_INVITE_REQUEST,
                             FAMILY_TITLE_VICE, FAMILY_TITLE_MEMBER_REQUEST,
                             FAMILY_CHANGE_POWER_OK, FAMILY_IMPEACH_OK,
                             family_worship, family_worship_fight,
@@ -7577,6 +7586,121 @@ def main() -> int:
             f"powers={kept38_owner_power}/{kept38_member_power}/"
             f"{kept38_kick_power} kick_no_union={kept38_kick_no_union} "
             f"db_guild={db38_guild} db_members={db38_members}")
+
+        print("phase 69: 公会申请/搜索/日志/邀请 (M39) survive SIGKILL")
+        # M39 adds six guild application/search/log helpers (no schema change).
+        # Reuse the M38 guild and a fresh guild-less applicant, then verify the
+        # admitted member row and search reply after SIGKILL.
+        owner39 = login(args.port, guild37_owner_account)
+        member39 = login(args.port, guild37_member_account)
+        applicant39_account = account + "g39p"
+        applicant39 = login(args.port, applicant39_account)
+        owner39_role = role_snapshot(owner39)["uid"]
+        member39_role = role_snapshot(member39)["uid"]
+        applicant39_role = role_snapshot(applicant39)["uid"]
+        applicant39.call(CMD_FAMILY_LEAVE)
+        log39 = family_get_log_list(owner39)
+        search39_status, search39_rows, search39_ok = family_search_by_name(
+            applicant39, guild37_name)
+        search39_row = next((row for row in search39_rows
+                             if row["familyID"] == guild37_id), None)
+        miss39_status, miss39_rows, miss39_ok = family_search_by_name(
+            applicant39, "no-such-guild-39")
+        invite39_status, invite39_ok = family_invite_request(
+            owner39, applicant39_role)
+        invite39_self, invite39_self_ok = family_invite_request(
+            owner39, owner39_role)
+        cancel39_status, cancel39_flag, cancel39_fid, cancel39_ok = (
+            family_cancel_join(applicant39, guild37_id))
+        refuse39_status, refuse39_extra, refuse39_ok = family_refuse_join(
+            owner39, applicant39_role)
+        member_agree39, member_agree39_row, member_agree39_ok = (
+            family_agree_join(member39, applicant39_role))
+        agree39_status, agree39_row, agree39_ok = family_agree_join(
+            owner39, applicant39_role)
+        app39_home = Reader(applicant39.call(CMD_FAMILY_INFO).payload)
+        app39_no_union = app39_home.u8()
+        app39_family = read_family_row(app39_home)
+        app39_home.u32()
+        owner39.close()
+        member39.close()
+        applicant39.close()
+        failures += not step(
+            "M39 search/log/invite/refuse/cancel/agree apply before SIGKILL",
+            log39 and search39_status == 1 and search39_ok
+            and search39_row is not None and search39_row["name"] == guild37_name
+            and search39_row["curNum"] == 2 and search39_row["ownerRole"] == owner39_role
+            and search39_row["notice"] == "notice38"
+            and search39_row["slogan"] == "slogan38"
+            and miss39_status == 1 and miss39_rows == [] and miss39_ok
+            and invite39_status == 0 and invite39_ok
+            and invite39_self != 0 and invite39_self_ok
+            and cancel39_status == 0 and cancel39_flag == 1
+            and cancel39_fid == guild37_id and cancel39_ok
+            and refuse39_status == 0 and refuse39_extra == 0 and refuse39_ok
+            and member_agree39 != 0 and member_agree39_row is None
+            and member_agree39_ok
+            and agree39_status == 0 and agree39_ok and agree39_row is not None
+            and agree39_row["curNum"] == 3
+            and {m["roleID"]: m["familyTitle"] for m in agree39_row["members"]}
+            == {owner39_role: FAMILY_TITLE_OWNER,
+                member39_role: 0, applicant39_role: 0}
+            and app39_no_union == 0 and app39_family["familyID"] == guild37_id
+            and app39_family["curNum"] == 3,
+            f"log={log39} search={search39_status}/{search39_row}/"
+            f"{miss39_status}/{miss39_rows}/{search39_ok}/{miss39_ok} "
+            f"invite={invite39_status}/{invite39_self}/{invite39_ok}/"
+            f"{invite39_self_ok} cancel={cancel39_status}/{cancel39_flag}/"
+            f"{cancel39_fid}/{cancel39_ok} refuse={refuse39_status}/"
+            f"{refuse39_extra}/{refuse39_ok} member_agree={member_agree39}/"
+            f"{member_agree39_row}/{member_agree39_ok} agree={agree39_status}/"
+            f"{agree39_ok}/"
+            f"{None if agree39_row is None else agree39_row['curNum']} "
+            f"app={app39_no_union}/{app39_family['familyID']}/"
+            f"{app39_family['curNum']}")
+
+        server.kill()
+        server.start()
+        owner39 = login(args.port, guild37_owner_account)
+        member39 = login(args.port, guild37_member_account)
+        applicant39 = login(args.port, applicant39_account)
+        kept39 = Reader(owner39.call(CMD_FAMILY_INFO).payload)
+        kept39.u8()
+        kept39_family = read_family_row(kept39)
+        kept39_log = family_get_log_list(owner39)
+        kept39_search_status, kept39_rows, kept39_search_ok = (
+            family_search_by_name(applicant39, guild37_name))
+        kept39_app = Reader(applicant39.call(CMD_FAMILY_INFO).payload)
+        kept39_no_union = kept39_app.u8()
+        kept39_app_family = read_family_row(kept39_app)
+        kept39_app.u32()
+        owner39.close()
+        member39.close()
+        applicant39.close()
+        con = sqlite3.connect(args.db)
+        db39_members = sorted(con.execute(
+            "SELECT role_id,title FROM guild_member WHERE guild_id = ?",
+            (guild37_id,)).fetchall())
+        con.close()
+        failures += not step(
+            "M39 admitted guild member and search reply survive SIGKILL",
+            kept39_family["curNum"] == 3
+            and sorted(m["roleID"] for m in kept39_family["members"])
+            == sorted([owner39_role, member39_role, applicant39_role])
+            and kept39_log and kept39_search_status == 1 and kept39_search_ok
+            and any(row["familyID"] == guild37_id and row["curNum"] == 3
+                    for row in kept39_rows)
+            and kept39_no_union == 0
+            and kept39_app_family["familyID"] == guild37_id
+            and kept39_app_family["curNum"] == 3
+            and db39_members == [(owner39_role, FAMILY_TITLE_OWNER),
+                                 (member39_role, 0),
+                                 (applicant39_role, 0)],
+            f"cur={kept39_family['curNum']} members="
+            f"{[m['roleID'] for m in kept39_family['members']]} log={kept39_log} "
+            f"search={kept39_search_status}/{kept39_rows}/{kept39_search_ok} "
+            f"app={kept39_no_union}/{kept39_app_family['familyID']}/"
+            f"{kept39_app_family['curNum']} db={db39_members}")
 
         # v50 -> v51: a copy with the new home tables/column removed and
         # user_version rewound to 50 must migrate back to 51 without touching

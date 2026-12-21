@@ -423,3 +423,15 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   `0x3426` 权限位图、SQLite `guild(owner_role_id,notice,slogan)` 与
   `guild_member(role_id,title)` 保持一致；总计 **252** 条断言末行
   `ALL CHECKS PASSED`，`user_version=51`。规格 `M38_GUILD_MANAGEMENT.md`。
+
+- **无 schema 变更（M39 公会申请/搜索/日志/邀请，2026-12-21，仍 v51）**：
+  `0x33FF→0x3400`（cancel_join）、`0x3401→0x3402`（agree_join）、
+  `0x3403→0x3404`（refuse_join）、`0x3412→0x3413`（get_log_list）、
+  `0x341B→0x341C`（search_by_family_name）、`0x3451→0x3452`（invite_request）
+  六个 STUB 改为真实 handler。仅 `agree_join` 复用 `JoinGuild` 写入既有
+  `guild_member` 表，其余不写库；无新增表/列，无迁移 fixture 改动。
+  `persistence_check.py` 新增 phase 69 两条：日志空体、按原始公会名搜索、
+  邀请/取消/拒绝/成员同意拒绝、会长 `agree_join` 新成员入会与三人公会行，
+  并在 SIGKILL 重启重新登录后验证搜索仍返回 `curNum=3` 的同一公会、目标账号
+  `0x3405` 公会行、SQLite `guild_member(role_id,title)` 三行一致；总计 **254**
+  条断言末行 `ALL CHECKS PASSED`，`user_version=51`。规格 `M39_GUILD_APPLY_SEARCH_LOG.md`。

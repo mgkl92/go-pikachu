@@ -885,6 +885,31 @@ inline constexpr uint16_t kCmdFamilyOwnerImpeach = 0x3434;
 inline constexpr uint16_t kScFamilyOwnerImpeach = 0x3435;
 inline constexpr uint16_t kCmdFamilyChangeSlogan = 0x3438;
 inline constexpr uint16_t kScFamilyChangeSlogan = 0x3439;
+// 公会申请/搜索/日志/邀请 (M39, TK_UnionManager). All replies are request+1:
+//   0x3412 cs_family_get_log_list -> 0x3413 (empty body)
+//   0x341b cs_family_search_by_family_name -> 0x341c
+//          body raw name bytes (no u16 prefix); reply u8 status, on 1 u16 count +
+//          count x PM_FamilySummary
+//   0x3401 cs_family_agree_join -> 0x3402
+//          body u32 roleID; reply u8 status, on 0 u8 + full family row
+//   0x3403 cs_family_refuse_join -> 0x3404
+//          body u32 roleID; reply u8 status, on 0 u8
+//   0x33ff cs_family_cancel_join -> 0x3400
+//          body u32 familyID; reply u8 status, u8 flag, u32 familyID
+//   0x3451 cs_family_invite_request -> 0x3452
+//          body u32 roleID; reply u8 status
+inline constexpr uint16_t kCmdFamilyCancelJoin = 0x33FF;
+inline constexpr uint16_t kScFamilyCancelJoin = 0x3400;
+inline constexpr uint16_t kCmdFamilyAgreeJoin = 0x3401;
+inline constexpr uint16_t kScFamilyAgreeJoin = 0x3402;
+inline constexpr uint16_t kCmdFamilyRefuseJoin = 0x3403;
+inline constexpr uint16_t kScFamilyRefuseJoin = 0x3404;
+inline constexpr uint16_t kCmdFamilyGetLogList = 0x3412;
+inline constexpr uint16_t kScFamilyGetLogList = 0x3413;
+inline constexpr uint16_t kCmdFamilySearchByName = 0x341B;
+inline constexpr uint16_t kScFamilySearchByName = 0x341C;
+inline constexpr uint16_t kCmdFamilyInviteRequest = 0x3451;
+inline constexpr uint16_t kScFamilyInviteRequest = 0x3452;
 // cs_family_get_member_list is sent by TK_NodeUnionRank::onCheckClick with the
 // rank row's roleID; the reply is u32 (read and dropped), u16 n, n x
 // PM_FamilyMember::create. TK_NodeUnionRank sorts the array by power itself.
@@ -2880,6 +2905,12 @@ class World {
   void OnFamilyChangeMemberPower(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyOwnerImpeach(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyChangeSlogan(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyGetLogList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilySearchByName(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyAgreeJoin(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyRefuseJoin(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyCancelJoin(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyInviteRequest(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyCreate(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyCreateConsume(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
