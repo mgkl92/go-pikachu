@@ -839,6 +839,8 @@ TALK_STATUS_NO_GUILD = 5
 #   0x2de3 (empty) -> 0x2de1 (the 一键领取 reuses the per-row frame)
 CMD_FRIEND_GET_ADD_LIST = 0x2DBA
 SC_FRIEND_GET_ADD_LIST = 0x2DBB
+CMD_FRIEND_EXPLORE = 0x2DC8
+SC_FRIEND_EXPLORE = 0x2DC9
 CMD_FRIEND_GET_LIST = 0x2DB5
 SC_FRIEND_GET_LIST = 0x2DB6
 CMD_FRIEND_SEND_ENERGY = 0x2DDD
@@ -1101,6 +1103,22 @@ def read_talk_row(r: "Reader") -> dict:
             "isMail": r.u8(), "vip": r.u8()}
 
 
+def read_explore_friend_row(r: "Reader") -> dict:
+    """One parseExploreFriend row @0x1d7485c (shared by 0x2dbb / 0x2dc9)."""
+    return {
+        "roleID": r.u32(),
+        "isMale": r.u8(),
+        "level": r.u16(),
+        "title": r.u8(),
+        "name": r.string(),
+        "fightPower": r.u128(),
+        "logoutTime": r.u32(),
+        "location": r.string(),
+        "head": r.u32(),
+        "canAdd": r.u8(),
+    }
+
+
 def friend_add_list(client: "Client") -> tuple[int, list[dict], bool]:
     """cs_friend_get_add_list (0x2DBA, empty) -> 0x2DBB parseExploreFriend.
 
@@ -1112,20 +1130,24 @@ def friend_add_list(client: "Client") -> tuple[int, list[dict], bool]:
     assert reply.cmd == SC_FRIEND_GET_ADD_LIST, hex(reply.cmd)
     r = Reader(reply.payload)
     count = r.u16()
-    rows = []
-    for _ in range(count):
-        rows.append({
-            "roleID": r.u32(),
-            "isMale": r.u8(),
-            "level": r.u16(),
-            "title": r.u8(),
-            "name": r.string(),
-            "fightPower": r.u128(),
-            "logoutTime": r.u32(),
-            "location": r.string(),
-            "head": r.u32(),
-            "canAdd": r.u8(),
-        })
+    rows = [read_explore_friend_row(r) for _ in range(count)]
+    return count, rows, r.pos == len(r.data)
+
+
+def friend_explore(client: "Client", query: str) -> tuple[int, list[dict], bool]:
+    """cs_friend_explore (0x2DC8, SerBuffer::Write string) -> 0x2DC9.
+
+    The client's TK_FriendManager::cs_friend_explore @0x1d72cf0 writes the
+    string with SerBuffer::Write (u16 length + bytes). sc_friend_explore
+    @0x1d74da0 parses the same parseExploreFriend row list as 0x2DBB.
+    """
+    query_bytes = query.encode()
+    body = struct.pack(">H", len(query_bytes)) + query_bytes
+    reply = client.call(CMD_FRIEND_EXPLORE, body)
+    assert reply.cmd == SC_FRIEND_EXPLORE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    count = r.u16()
+    rows = [read_explore_friend_row(r) for _ in range(count)]
     return count, rows, r.pos == len(r.data)
 
 
@@ -9219,6 +9241,35 @@ def run(port: int, account: str) -> bool:
         "cs_friend_get_add_list answers parseExploreFriend with an empty list",
         add_count == 0 and add_rows == [] and add_ok,
         f"count={add_count} rows={add_rows} consumed={add_ok}")
+
+    # 30a2. 好友搜索 (0x2dc8 -> 0x2dc9): search persisted role names by substring
+    # and return parseExploreFriend rows; self is excluded and canAdd is 0
+    # because every other role is already a friend in this model.
+    explore_count, explore_rows, explore_ok = friend_explore(client, helper_account)
+    explore_row = explore_rows[0] if len(explore_rows) == 1 else None
+    miss_count, miss_rows, miss_ok = friend_explore(
+        client, helper_account + "_no_such_name")
+    self_count, self_rows, self_ok = friend_explore(client, account)
+    failures += not step(
+        "cs_friend_explore searches other roles and returns parseExploreFriend rows",
+        explore_count == 1 and explore_row is not None and explore_ok
+        and helper_row is not None
+        and explore_row["roleID"] == helper_role
+        and explore_row["name"] == helper_account
+        and explore_row["isMale"] == 1
+        and explore_row["level"] >= 1
+        and explore_row["title"] == 0
+        and explore_row["fightPower"] == helper_row["fightPower"]
+        and explore_row["logoutTime"] == 0
+        and explore_row["location"] == ""
+        and explore_row["head"] == 0
+        and explore_row["canAdd"] == 0
+        and miss_count == 0 and miss_rows == [] and miss_ok
+        and self_count == len(self_rows) and self_ok
+        and all(row["roleID"] != role_id for row in self_rows),
+        f"count={explore_count} row={explore_row} helper={helper_row} "
+        f"miss={miss_count}/{miss_rows}/{miss_ok} "
+        f"self={self_count}/{self_rows}/{self_ok}")
 
     # 30b. 送体力: status 1 + the same id back, and the sender's row flips to
     # canSendEnergy = 2 (今天送过了), which is what the 已送 label reads.

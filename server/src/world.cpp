@@ -2143,6 +2143,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdTalkWorld: OnTalkWorld(session, in, out); break;
     case kCmdTalkRecentList: OnTalkRecentList(session, in, out); break;
     case kCmdFriendGetAddList: OnFriendGetAddList(session, in, out); break;
+    case kCmdFriendExplore: OnFriendExplore(session, in, out); break;
     case kCmdFriendGetList: OnFriendGetList(session, in, out); break;
     case kCmdFriendSendEnergy: OnFriendSendEnergy(session, in, out); break;
     case kCmdFriendGiveEnergy: OnFriendGiveEnergy(session, in, out); break;
@@ -14629,6 +14630,32 @@ void World::WriteFriendRow(const Repository::ArenaRival& friend_role,
   out->WriteU16(0);                      // titleID
 }
 
+void World::WriteExploreFriendRow(const Repository::ArenaRival& friend_role,
+                                  uint8_t can_add, SerBuffer* out) {
+  // parseExploreFriend @0x1d7485c reads these 10 fields in order. The power
+  // calculation matches WriteFriendRow so a searched role shows the same value
+  // as its friend-list row.
+  uint64_t power = 0;
+  if (!friend_role.gers.empty()) {
+    const GerProto* proto = catalog_->FindGer(friend_role.gers.front().first);
+    if (proto != nullptr) {
+      const BattleActor actor = MakeActor(*proto, friend_role.gers.front().second);
+      power = actor.attack * 2 + actor.max_hp;
+    }
+  }
+  out->WriteU32(static_cast<uint32_t>(friend_role.role_id));
+  out->WriteU8(1);  // isMale: role 表没有性别列
+  out->WriteU16(friend_role.level);
+  out->WriteU8(0);  // title
+  out->WriteString(friend_role.name);
+  out->WriteU64(0);      // fightPower 高 64 位
+  out->WriteU64(power);
+  out->WriteU32(0);      // logoutTime
+  out->WriteString("");  // location
+  out->WriteU32(0);      // head
+  out->WriteU8(can_add);
+}
+
 void World::OnFriendGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // cs_friend_get_list 0x2db5 = `u8 type`. Two callers matter: TK_SceneLoading
   // asks for type 1 at every scene load, so the panel already has the data when
@@ -14678,6 +14705,33 @@ void World::OnFriendGetAddList(SessionState* session, SerBuffer* in, SerBuffer* 
   out->WriteU16(0);
   std::printf("[world] friend add list role=%lld rows=0\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id));
+}
+
+void World::OnFriendExplore(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_friend_explore 0x2dc8 body: string (SerBuffer::Write = u16 length +
+  // bytes) -> 0x2dc9 u16 n + n rows parseExploreFriend @0x1d7485c reads. Search
+  // the persisted role names by substring; every other role is already a friend
+  // in this model (OnFriendGetList), so canAdd is 0. Self is excluded by the
+  // same LoadArenaRivals roster query.
+  std::string query;
+  const bool has_query = in->ReadString(&query);
+  Role* role = RoleOf(session);
+  std::vector<Repository::ArenaRival> matches;
+  if (role != nullptr && has_query && !query.empty()) {
+    const std::vector<Repository::ArenaRival> roster =
+        repository_->LoadArenaRivals(role->id);
+    for (const Repository::ArenaRival& row : roster) {
+      if (row.name.find(query) != std::string::npos) matches.push_back(row);
+    }
+  }
+  const size_t count = std::min<size_t>(matches.size(), 0xFFFFu);
+  out->WriteU16(static_cast<uint16_t>(count));
+  for (size_t i = 0; i < count; ++i) {
+    WriteExploreFriendRow(matches[i], 0, out);
+  }
+  std::printf("[world] friend explore role=%lld query=%s rows=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              has_query ? query.c_str() : "", count);
 }
 
 void World::OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {

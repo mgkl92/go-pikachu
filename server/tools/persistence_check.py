@@ -199,6 +199,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             sign_seven_rewards,
                             legacy_sign_info, legacy_sign,
                             CMD_FRIEND_GET_ADD_LIST, SC_FRIEND_GET_ADD_LIST,
+                            CMD_FRIEND_EXPLORE, SC_FRIEND_EXPLORE, friend_explore,
                             friend_add_list,
                             CMD_FRIEND_GET_LIST, CMD_FRIEND_SEND_ENERGY,
                             CMD_FRIEND_GIVE_ENERGY, read_friend_row, login_summary,
@@ -7950,6 +7951,56 @@ def main() -> int:
             f"before={add42_count_before}/{add42_rows_before}/{add42_ok_before} "
             f"after={add42_count_after}/{add42_rows_after}/{add42_ok_after} "
             f"snap_same={add42_snap_before == add42_snap_after}")
+
+        print("phase 73: 好友搜索帧 (M43) before and after SIGKILL")
+        # M43 turns cs_friend_explore (0x2dc8) into a read-only name search over
+        # persisted roles. Reuse the M42 role as the target, then verify the
+        # matching row and a miss stay stable across a SIGKILL without moving
+        # the searcher's role snapshot.
+        target43_account = add42_account
+        target43 = login(args.port, target43_account)
+        target43_snap = role_snapshot(target43)
+        target43.close()
+        exp43_account = account + "fe43"
+        exp43 = login(args.port, exp43_account)
+        exp43.pushes.clear()
+        exp43_snap_before = role_snapshot(exp43)
+        exp43_count_before, exp43_rows_before, exp43_ok_before = friend_explore(
+            exp43, target43_account)
+        miss43_count_before, miss43_rows_before, miss43_ok_before = friend_explore(
+            exp43, target43_account + "_no_such_name")
+        exp43.close()
+
+        server.kill()
+        server.start()
+        exp43 = login(args.port, exp43_account)
+        exp43.pushes.clear()
+        exp43_snap_after = role_snapshot(exp43)
+        exp43_count_after, exp43_rows_after, exp43_ok_after = friend_explore(
+            exp43, target43_account)
+        miss43_count_after, miss43_rows_after, miss43_ok_after = friend_explore(
+            exp43, target43_account + "_no_such_name")
+        exp43.close()
+        exp43_row = exp43_rows_before[0] if len(exp43_rows_before) == 1 else None
+        failures += not step(
+            "M43 cs_friend_explore returns the matching role before and after SIGKILL",
+            exp43_count_before == 1 and exp43_ok_before
+            and exp43_row is not None
+            and exp43_row["roleID"] == target43_snap["uid"]
+            and exp43_row["name"] == target43_account
+            and exp43_row["level"] == target43_snap["level"]
+            and exp43_row["canAdd"] == 0
+            and exp43_count_after == 1 and exp43_ok_after
+            and exp43_rows_after == exp43_rows_before
+            and miss43_count_before == 0 and miss43_rows_before == []
+            and miss43_ok_before and miss43_count_after == 0
+            and miss43_rows_after == [] and miss43_ok_after
+            and exp43_snap_before == exp43_snap_after,
+            f"before={exp43_count_before}/{exp43_rows_before}/{exp43_ok_before} "
+            f"after={exp43_count_after}/{exp43_rows_after}/{exp43_ok_after} "
+            f"miss={miss43_count_before}/{miss43_rows_before}/{miss43_ok_before}/"
+            f"{miss43_count_after}/{miss43_rows_after}/{miss43_ok_after} "
+            f"snap_same={exp43_snap_before == exp43_snap_after}")
 
     finally:
         server.stop()

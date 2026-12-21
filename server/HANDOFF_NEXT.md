@@ -10,7 +10,22 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M42 好友添加列表（`0x2DBA→0x2DBB`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+**最新（2026-12-21）**：**M43 好友搜索（`0x2DC8→0x2DC9`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+- `cs_friend_explore 0x2DC8`（请求 `string` = `u16 len + bytes`）STUB 改为真实只读 handler：
+  按 `TK_FriendManager::parseExploreFriend @0x1d7485c` 输出 `u16 n` + n 行
+  `{u32 roleID,u8 isMale,u16 level,u8 title,string name,u128 fightPower,u32 logoutTime,
+  string location,u32 head,u8 canAdd}`；用 `LoadArenaRivals` 排除自己并按名字子串过滤，
+  本服其它 role 都是好友故 `canAdd=0`。
+- 无 `frame.hpp`/`protocol.yaml`/`--self-test`/schema/迁移改动；不写库。
+- 断言：`vertical_slice` **411 ×2**（+1 条 M43）、`persistence_check` **261**（phase 73 一条跨 SIGKILL）、
+  `stub_report --no-log` **257 implemented / 999 stubs**；build / `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI：`create(0)` 打开 `PM_LayerFriend` → 添加好友页搜索 `vsi2742` 实收
+  `0x2dc8 in=9B→0x2dc9 out=46B`，日志 `[world] friend explore role=1 query=vsi2742 rows=1`，
+  原列表画出 `vsi2742 / 在线 / 等级:3 / 战斗力:1.99千`；截图
+  `artifacts/m43_friend_explore_20261221.png`；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`。
+  规格 `M43_FRIEND_EXPLORE.md`。
+
+**上一轮（2026-12-21）**：**M42 好友添加列表（`0x2DBA→0x2DBB`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 - `cs_friend_get_add_list 0x2DBA`（空体 → `0x2DBB`）STUB 改为真实只读 handler：
   按 `TK_FriendManager::parseExploreFriend @0x1d7485c` 输出 `u16 n`（当前 `n=0`）+ n 行
   `{u32 roleID,u8 isMale,u16 level,u8 title,string name,u128 fightPower,u32 logoutTime,
@@ -1236,7 +1251,16 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M42 好友添加列表已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+**最新（2026-12-21）**：**M43 好友搜索已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+`cs_friend_explore 0x2DC8→0x2DC9` STUB 改为真实只读 handler，按 `parseExploreFriend` 输出
+`u16 n + n 行`；按名字子串搜索其它持久化角色、排除自己、`canAdd=0`。
+`vertical_slice` **411 ×2**、`persistence_check` **261**（phase 73 跨 SIGKILL）、`stub_report` **257/999**。
+arm64 原 UI 在 `PM_LayerFriend`「添加好友」页搜索 `vsi2742` 实收 `0x2dc8 in=9B→0x2dc9 out=46B`，
+原列表显示 `vsi2742 / 等级:3 / 战斗力:1.99千`，截图 `artifacts/m43_friend_explore_20261221.png`。
+规格 `M43_FRIEND_EXPLORE.md`。下一步：继续按 `stub_report` 选低成本只读/写切片；好友 add/delete 与
+B8 剩余 999 条桩只登记不批量实施。
+
+**上一轮（2026-12-21）**：**M42 好友添加列表已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 `cs_friend_get_add_list 0x2DBA→0x2DBB` STUB 改为真实只读 handler，按客户端
 `parseExploreFriend @0x1d7485c` 输出 `u16 n`（当前 0）+ 行结构；本服所有其它 role 已是好友故为空列表。
 `vertical_slice` **410 ×2**、`persistence_check` **260**（phase 72 跨 SIGKILL）、`stub_report` **256/1000**。
@@ -2495,7 +2519,24 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-21 M42 好友添加列表，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-21 M43 好友搜索，服务端 + 测试 + 文档 + 截图）**：
+改动：`include/pkq/world.hpp` 新增 `kCmdFriendExplore=0x2DC8`/`kScFriendExplore=0x2DC9`、
+`OnFriendExplore`/`WriteExploreFriendRow` 声明并更新好友切片注释；`src/world.cpp` 新增只读
+handler（`ReadString` → `LoadArenaRivals` 排除自己并按名字子串过滤 → `u16 n + parseExploreFriend`
+10 字段行，`canAdd=0`，日志 `friend explore role=<id> query=<text> rows=<n>`）；
+`frame.hpp`/`protocol.yaml`/`--self-test`/schema v52 均无改动。`tools/vertical_slice.py` 新增
+`read_explore_friend_row`/`friend_explore` 与 1 条 M43 断言（总 **411 ×2**，同库重启双账号
+`m43cc3`/`m43dd4` 全绿）；`tools/persistence_check.py` 新增 phase 73 一条（总 **261**，SIGKILL
+前后命中/未命中帧与搜索账号角色快照一致，`SCHEMA_VERSION=52` 不变）；`stub_report --no-log`
+**257 implemented / 999 stubs**。arm64 原 UI：`/tmp/pkq_m43_ui.db` 副本 + `m5_launch.sh` 冷启动
+`M5 PASS (error get=0)`；`PM_LayerFriend::create(0)` 添加好友页搜索 `vsi2742` 实收
+`0x2dc8 in=9B→0x2dc9 out=46B`、`[world] friend explore role=1 query=vsi2742 rows=1`，原列表显示
+`vsi2742 / 在线 / 等级:3 / 战斗力:1.99千`，截图 `artifacts/m43_friend_explore_20261221.png`；
+验收后恢复原 12381 服务（`/tmp/pkq_b7.db`，v52）。文档 `M43_FRIEND_EXPLORE.md` /
+`HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+下一步：按 `stub_report` 继续低成本切片；好友 add/delete 与 B8 剩余 999 条协议桩只登记不批量实施。
+
+**上一轮（2026-12-21 M42 好友添加列表，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/world.hpp` 新增 `kCmdFriendGetAddList=0x2DBA`/`kScFriendGetAddList=0x2DBB` 与
 `OnFriendGetAddList` 声明；`src/world.cpp` 新增只读 handler（空请求 → `u16 0` 空 `parseExploreFriend`
 列表，日志 `friend add list role=<id> rows=0`）；`frame.hpp`/`protocol.yaml`/`--self-test`/schema v52

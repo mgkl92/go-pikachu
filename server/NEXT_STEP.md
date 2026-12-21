@@ -12452,3 +12452,29 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   `/tmp/pkq_b7.db`（v52）。
 - 文档：新增 `M42_FRIEND_ADD_LIST.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
   `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+## 2026-12-21 ★ M43 好友搜索（`0x2DC8` → `0x2DC9`）
+
+- `cs_friend_explore 0x2DC8`（请求 `string` = `u16 len + bytes` → `0x2DC9`）STUB 改为真实
+  只读 handler；无 schema/迁移/`frame.hpp`/`protocol.yaml`/`--self-test` 改动。
+  帧序按 `TK_FriendManager::sc_friend_explore -> parseExploreFriend @0x1d7485c`：
+  `u16 n`，后接 n 行 `{u32 roleID, u8 isMale, u16 level, u8 title, string name,
+  u128 fightPower, u32 logoutTime, string location, u32 head, u8 canAdd}`。
+- 规则：`LoadArenaRivals(role->id)` 取除自己外的持久化角色，按名字字节子串匹配；
+  空查询/无命中回 `u16 0`；命中行 `canAdd=0`（本服其它 role 都已是好友）；
+  `fightPower` 与好友列表行同算法（首发精灵 `attack*2+max_hp`，高 64 位 0）；
+  不写库。日志 `[world] friend explore role=<id> query=<text> rows=<n>`。
+- 断言：`vertical_slice.py` 抽出 `read_explore_friend_row`，新增 `friend_explore` 与 1 条
+  M43 断言，同库重启双账号（`m43cc3`/`m43dd4`）均 **411 PASS**；
+  `persistence_check.py` 新增 phase 73 一条（SIGKILL 前后命中 1 行/未命中 0 行与搜索账号
+  快照一致），总计 **261 PASS**，`SCHEMA_VERSION=52` 不变；
+  `stub_report --no-log`：**257 implemented / 999 stubs**。
+- arm64 原 UI：`/tmp/pkq_m43_ui.db` 副本 + `build/libgame_fix28.so`，
+  `m5_launch.sh` 冷启动 `M5 PASS (error get=0)`；`PM_LayerFriend::create(0)` 打开原层 →
+  「添加好友」标签 `(336,461)` → 搜索框输入 `vsi2742`（原生 IME 需 Enter 提交并再次隐藏
+  SDK 红包浮层）→ 点「搜索」`(937,1970)`，实收 `0x2dc8 in=9B -> 0x2dc9 out=46B`
+  （`[world] friend explore role=1 query=vsi2742 rows=1`）；原列表画出
+  `vsi2742 / 在线 / 等级:3 / 战斗力:1.99千 / 邀请` 一行、无 SIGSEGV；截图
+  `artifacts/m43_friend_explore_20261221.png`；验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`。
+- 文档：新增 `M43_FRIEND_EXPLORE.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md`。

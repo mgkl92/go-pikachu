@@ -1040,11 +1040,13 @@ inline constexpr size_t kTalkRingSize = 20;
 // 输入框的长度上界。客户端自己也有一个（CCEditBox::setMaxLength），服务端只是别
 // 让 4 KB 的字符串进来。UTF-8 按字节算。
 inline constexpr size_t kTalkTextMax = 120;
-// 好友送体力 (batch 5 slice 3, TK_FriendManager). Nine requests live in the
-// class; the energy loop and the add-list inquiry are implemented, the rest
-// (add / delete / explore) stay unanswered on purpose.
+// 好友送体力 (batch 5 slice 3, TK_FriendManager). The friend list, energy loop,
+// add-list inquiry and explore search are implemented; add / delete stay
+// unanswered on purpose.
 //   0x2dba cs_friend_get_add_list  body: empty
 //         -> 0x2dbb u16 n, n x parseExploreFriend row
+//   0x2dc8 cs_friend_explore  body: string
+//         -> 0x2dc9 u16 n, n x parseExploreFriend row
 //   0x2db5 cs_friend_get_list  body: u8 type (1 = 好友, 2 = 申请)
 //         -> 0x2db6 u8 type, u16 n, n x PM_FriendRow, u8 已领, u8 上限
 //   0x2ddd cs_friend_send_energy  body: u32 roleID
@@ -1060,6 +1062,8 @@ inline constexpr size_t kTalkTextMax = 120;
 // slice needs no 申请/同意 flow -- see Repository::LoadFriendEnergy.
 inline constexpr uint16_t kCmdFriendGetAddList = 0x2DBA;
 inline constexpr uint16_t kScFriendGetAddList = 0x2DBB;
+inline constexpr uint16_t kCmdFriendExplore = 0x2DC8;
+inline constexpr uint16_t kScFriendExplore = 0x2DC9;
 inline constexpr uint16_t kCmdFriendGetList = 0x2DB5;
 inline constexpr uint16_t kScFriendGetList = 0x2DB6;
 inline constexpr uint16_t kCmdFriendSendEnergy = 0x2DDD;
@@ -2960,6 +2964,7 @@ class World {
   void OnTalkRecentList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGetAddList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFriendExplore(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGiveEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendSendAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2971,6 +2976,9 @@ class World {
   // 好友列表的一行（PM_FriendRow 的 22 个字段，读序来自 parseFriend @0x1d722a8）。
   void WriteFriendRow(const Repository::ArenaRival& friend_role,
                       const Repository::FriendEnergy& state, SerBuffer* out);
+  // 好友搜索的一行（parseExploreFriend 的 10 个字段，canAdd=0：本服其它 role 都已是好友）。
+  void WriteExploreFriendRow(const Repository::ArenaRival& friend_role,
+                             uint8_t can_add, SerBuffer* out);
   // 领取窗口：把 pending 的角色一次结清，返回实际领到的条数（回包和推送共用）。
   std::vector<uint32_t> ClaimFriendEnergy(Role& role, int64_t day,
                                           const std::vector<uint32_t>& role_ids,
