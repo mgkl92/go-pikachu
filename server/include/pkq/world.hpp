@@ -1081,6 +1081,13 @@ inline constexpr uint16_t kScFriendSendEnergyMe = 0x2DDF;
 // No ticket table is modelled, so both lists are empty.
 inline constexpr uint16_t kCmdTitlebossDiscountTicketInfo = 0x4895;
 inline constexpr uint16_t kScTitlebossDiscountTicketInfo = 0x4896;
+// Punch activity (PM_PunchManager). cs_punch_info 0x5cf9 has no body and
+// 0x5cfa answers `u32 startTime, u32 endTime, u8 fightCount, u16 rankCount +
+// rows, u16 iconCount + rows`; rank rows are `{u64 roleID}` and icon rows are
+// `{u32 monsterID, u8 param1, u8 param2, u8 visible}`. The event is closed, so
+// both lists are empty and start/end/fightCount are zero.
+inline constexpr uint16_t kCmdPunchInfo = 0x5CF9;
+inline constexpr uint16_t kScPunchInfo = 0x5CFA;
 // cs_friend_send_energy: 1 = 送出（客户端把该好友置 canSendEnergy=2；仅 status 1
 // 会去读后面的 u32 roleID），2 = 今天已经送过 / 不能送自己，3 = 找不到这个角色。
 // sc_friend_give_energy 反过来用 0 = 成功（它的 1..4 全是错误提示），所以两边不是
@@ -2974,6 +2981,7 @@ class World {
   void OnFriendExplore(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTitlebossDiscountTicketInfo(SessionState* session, SerBuffer* in,
                                      SerBuffer* out);
+  void OnPunchInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendGiveEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFriendSendAllEnergy(SessionState* session, SerBuffer* in, SerBuffer* out);

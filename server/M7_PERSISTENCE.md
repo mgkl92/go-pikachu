@@ -57,7 +57,7 @@
 | `item_equip` (v52) | role_id, item_id, ger_id, pos；PK `(role_id,item_id)` + `UNIQUE(role_id,ger_id,pos)` | M41 装备升装 `0x2973`（覆盖同槽旧件/同件移动）与降装 `0x2971`（按 gerID+pos 删除），成功后 `Role::equips_dirty` + `SaveRole` 同事务全表重写并清理失效行；`ConsumeItem` 归零同步删行 | 阶段 71 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71/72/73/74，262 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71/72/73/74/75，263 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -482,3 +482,11 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   一条：新账号 SIGKILL 前后回包均为同一 8 字节空帧且完整消费、角色快照不变；
   总计 **262** 条断言末行 `ALL CHECKS PASSED`，`user_version=52`。规格
   `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`。
+
+- **无 schema 变更（M45 拳动信息，2026-12-21，仍 v52）**：
+  `cs_punch_info 0x5CF9→0x5CFA` 改为只读真实 handler，无请求体，回
+  `u32 startTime=0 + u32 endTime=0 + u8 fightCount=0 + u16 n1=0 + u16 n2=0`
+  （13 字节关闭态帧）；本服无拳动活动模型，不写库、无新增表/列/迁移。
+  `persistence_check.py` 新增 phase 75 一条：新账号 `account + "pn45"` 在
+  SIGKILL 前后均返回同一 13 字节帧且完整消费、角色快照不变；总计 **263**
+  条断言末行 `ALL CHECKS PASSED`，`user_version=52`。规格 `M45_PUNCH_INFO.md`。

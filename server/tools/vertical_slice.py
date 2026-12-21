@@ -843,6 +843,8 @@ CMD_FRIEND_EXPLORE = 0x2DC8
 SC_FRIEND_EXPLORE = 0x2DC9
 CMD_TITLEBOSS_DISCOUNT_TICKET_INFO = 0x4895
 SC_TITLEBOSS_DISCOUNT_TICKET_INFO = 0x4896
+CMD_PUNCH_INFO = 0x5CF9
+SC_PUNCH_INFO = 0x5CFA
 CMD_FRIEND_GET_LIST = 0x2DB5
 SC_FRIEND_GET_LIST = 0x2DB6
 CMD_FRIEND_SEND_ENERGY = 0x2DDD
@@ -1146,6 +1148,32 @@ def read_discount_ticket_row(r: "Reader") -> dict:
         "field4": r.u32(),
         "state": r.u8(),
     }
+
+
+def punch_info(
+        client: "Client") -> tuple[int, int, int, list[dict], list[dict], bool]:
+    """cs_punch_info (0x5CF9, empty) -> 0x5CFA.
+
+    PM_PunchManager::sc_punch_info @0x1c94858 reads `u32 startTime, u32
+    endTime, u8 fightCount, u16 n1 + {u64 roleID} rows, u16 n2 +
+    {u32 monsterID, u8 p1, u8 p2, u8 visible} rows`.
+    """
+    reply = client.call(CMD_PUNCH_INFO)
+    assert reply.cmd == SC_PUNCH_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    start_time = r.u32()
+    end_time = r.u32()
+    fight_count = r.u8()
+    rank_count = r.u16()
+    ranks = [{"roleID": r.u64()} for _ in range(rank_count)]
+    icon_count = r.u16()
+    icons = [{
+        "monsterID": r.u32(),
+        "p1": r.u8(),
+        "p2": r.u8(),
+        "visible": r.u8(),
+    } for _ in range(icon_count)]
+    return start_time, end_time, fight_count, ranks, icons, r.pos == len(r.data)
 
 
 def titleboss_discount_ticket_info(
@@ -9314,6 +9342,17 @@ def run(port: int, account: str) -> bool:
         and ticket_ok,
         f"scalar={ticket_scalar} active={active_tickets} used={used_tickets} "
         f"consumed={ticket_ok}")
+
+    # 30a4. 拳动信息 (0x5CF9 -> 0x5CFA): no punch activity model, so the event
+    # is closed, fight count is 0 and both arrays are empty.
+    punch_start, punch_end, punch_fights, punch_ranks, punch_icons, punch_ok = (
+        punch_info(client))
+    failures += not step(
+        "cs_punch_info answers a closed event with empty rank and icon lists",
+        punch_start == 0 and punch_end == 0 and punch_fights == 0
+        and punch_ranks == [] and punch_icons == [] and punch_ok,
+        f"start={punch_start} end={punch_end} fights={punch_fights} "
+        f"ranks={punch_ranks} icons={punch_icons} consumed={punch_ok}")
 
     # 30b. 送体力: status 1 + the same id back, and the sender's row flips to
     # canSendEnergy = 2 (今天送过了), which is what the 已送 label reads.

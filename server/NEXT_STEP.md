@@ -12500,3 +12500,25 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   `/tmp/pkq_b7.db`（启动日志 `[db] schema at version 52 (was 52)`）。
 - 文档：新增 `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`；同步 `HANDOFF_NEXT.md` /
   `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+## 2026-12-21 ★ M45 拳动信息（`0x5CF9` → `0x5CFA`）
+
+- `cs_punch_info 0x5CF9`（空请求 → `0x5CFA`）STUB 改为真实只读 handler；
+  无 schema/迁移/`frame.hpp`/`protocol.yaml`/`--self-test` 改动。
+  帧序按 `PM_PunchManager::sc_punch_info @0x1c94858`：
+  `u32 startTime + u32 endTime + u8 fightCount + u16 n1 + n1 × {u64 roleID}
+  + u16 n2 + n2 × {u32 monsterID, u8 p1, u8 p2, u8 visible}`；本服无拳动活动模型，
+  返回关闭态 13 字节全 0 帧（`isOpen` 的 `start<=now<=end` 为假，入口隐藏）。
+- 断言：`vertical_slice.py` 新增 `punch_info` 解析与 1 条 M45 断言，同库重启双账号
+  （`m45aa1`/`m45bb2`）均 **413 PASS**；`persistence_check.py` 新增 phase 75 一条
+  （SIGKILL 前后 13 字节关闭态帧与角色快照一致），总计 **263 PASS**，
+  `SCHEMA_VERSION=52` 不变；`stub_report --no-log`：**259 implemented / 997 stubs**。
+- arm64 原 UI：`/tmp/pkq_m45_ui.db` 副本 + `build/libgame_fix28.so`，
+  `m5_launch.sh` 冷启动 `M5 PASS (error get=0)`；冷启动到主城期间客户端 3 次发
+  `0x5cf9 in=0B -> out=13B`（日志 3 次
+  `[world] punch info role=1 open=0 fights=0 ranks=0 icons=0`），主城正常渲染、
+  活动入口按关闭态隐藏、无 SIGSEGV；截图 `artifacts/m45_punch_info_20261221.png`；
+  验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`（启动日志
+  `[db] schema at version 52 (was 52)`）。
+- 文档：新增 `M45_PUNCH_INFO.md`；同步 `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` /
+  `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。

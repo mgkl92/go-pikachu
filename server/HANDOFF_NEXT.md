@@ -10,7 +10,24 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M44 王者Boss折扣券信息（`0x4895→0x4896`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+**最新（2026-12-21）**：**M45 拳动信息（`0x5CF9→0x5CFA`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+- `cs_punch_info 0x5CF9`（空体）STUB 改为只读真实 handler：按
+  `PM_PunchManager::sc_punch_info @0x1c94858` 输出
+  `u32 startTime + u32 endTime + u8 fightCount + u16 n1 + n1×{u64 roleID}
+  + u16 n2 + n2×{u32 monsterID,u8 p1,u8 p2,u8 visible}`；本服无拳动活动模型，
+  关闭态回 13 字节全 0（start/end/fightCount=0、两组列表为空）。
+- 无 `frame.hpp`/`protocol.yaml`/`--self-test`/schema/迁移改动；不写库。
+- 断言：`vertical_slice` **413 ×2**（+1 条 M45，同库重启服务后 `m45aa1`/`m45bb2`
+  各跑一遍全绿）、`persistence_check` **263**（phase 75 一条跨 SIGKILL）、
+  `stub_report --no-log` **259 implemented / 997 stubs**；build / `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI：`/tmp/pkq_m45_ui.db` 副本 + `build/libgame_fix28.so`
+  `m5_launch.sh` 冷启动 `M5 PASS (error get=0)`；到主城期间客户端 3 次主动发
+  `0x5CF9`，实收 `0x5cf9 in=0B -> out=13B`（日志 3 次
+  `[world] punch info role=1 open=0 fights=0 ranks=0 icons=0`），主城正常渲染、
+  活动入口按关闭态隐藏、无 SIGSEGV；截图 `artifacts/m45_punch_info_20261221.png`；
+  验收后恢复原 12381 服务与 `/tmp/pkq_b7.db`。规格 `M45_PUNCH_INFO.md`。
+
+**上一轮（2026-12-21）**：**M44 王者Boss折扣券信息（`0x4895→0x4896`）已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 - `cs_titleboss_discount_ticket_info 0x4895`（请求 `u32 selector`）STUB 改为真实只读 handler：
   按 `PM_ThemeBossManager::sc_titleboss_discount_ticket_info @0x1d05310` 输出
   `u32 scalar + u16 n1 + 行 + u16 n2 + 行`（行 `{u64 ticketID,u32 configID,u32 usedFlag,

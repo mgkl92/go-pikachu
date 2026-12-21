@@ -2147,6 +2147,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdTitlebossDiscountTicketInfo:
       OnTitlebossDiscountTicketInfo(session, in, out);
       break;
+    case kCmdPunchInfo: OnPunchInfo(session, in, out); break;
     case kCmdFriendGetList: OnFriendGetList(session, in, out); break;
     case kCmdFriendSendEnergy: OnFriendSendEnergy(session, in, out); break;
     case kCmdFriendGiveEnergy: OnFriendGiveEnergy(session, in, out); break;
@@ -14754,6 +14755,23 @@ void World::OnTitlebossDiscountTicketInfo(SessionState* session, SerBuffer* in,
   std::printf("[world] titleboss discount ticket info role=%lld selector=%u rows=0/0\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               selector);
+}
+
+void World::OnPunchInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  // cs_punch_info 0x5cf9 (no body) -> 0x5cfa. PM_PunchManager::sc_punch_info
+  // @0x1c94858 reads `u32 startTime, u32 endTime, u8 fightCount, u16 n1 +
+  // {u64 roleID} rows, u16 n2 + {u32 monsterID, u8 p1, u8 p2, u8 visible}`.
+  // No punch activity is modelled, so the event is closed and both arrays are
+  // empty. Read-only, no pushes.
+  Role* role = RoleOf(session);
+  out->WriteU32(0);
+  out->WriteU32(0);
+  out->WriteU8(0);
+  out->WriteU16(0);
+  out->WriteU16(0);
+  std::printf("[world] punch info role=%lld open=0 fights=0 ranks=0 icons=0\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id));
 }
 
 void World::OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* out) {

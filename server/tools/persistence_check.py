@@ -203,6 +203,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_TITLEBOSS_DISCOUNT_TICKET_INFO,
                             SC_TITLEBOSS_DISCOUNT_TICKET_INFO,
                             titleboss_discount_ticket_info,
+                            CMD_PUNCH_INFO, SC_PUNCH_INFO, punch_info,
                             friend_add_list,
                             CMD_FRIEND_GET_LIST, CMD_FRIEND_SEND_ENERGY,
                             CMD_FRIEND_GIVE_ENERGY, read_friend_row, login_summary,
@@ -8037,6 +8038,33 @@ def main() -> int:
             f"{ticket44_ok_before} after={scalar44_after}/{active44_after}/"
             f"{used44_after}/{ticket44_ok_after} "
             f"snap_same={ticket44_snap_before == ticket44_snap_after}")
+
+        print("phase 75: 拳动信息帧 (M45) before and after SIGKILL")
+        # M45 turns cs_punch_info (0x5CF9) into a read-only closed-event frame.
+        # Check the same 13-byte reply after a SIGKILL and that the caller's
+        # role snapshot is untouched.
+        punch45_account = account + "pn45"
+        server.start()
+        punch45 = login(args.port, punch45_account)
+        punch45.pushes.clear()
+        punch45_snap_before = role_snapshot(punch45)
+        punch45_before = punch_info(punch45)
+        punch45.close()
+
+        server.kill()
+        server.start()
+        punch45 = login(args.port, punch45_account)
+        punch45.pushes.clear()
+        punch45_snap_after = role_snapshot(punch45)
+        punch45_after = punch_info(punch45)
+        punch45.close()
+        failures += not step(
+            "M45 cs_punch_info returns the same closed-event frame after SIGKILL",
+            punch45_before == (0, 0, 0, [], [], True)
+            and punch45_after == punch45_before
+            and punch45_snap_before == punch45_snap_after,
+            f"before={punch45_before} after={punch45_after} "
+            f"snap_same={punch45_snap_before == punch45_snap_after}")
 
     finally:
         server.stop()

@@ -4,12 +4,12 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **412 ×2** /
-> `persistence_check` **262**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **413 ×2** /
+> `persistence_check` **263**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
-> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧通过，404 膜拜/109 商店/
+> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧、M45 拳动信息帧通过，404 膜拜/109 商店/
 > 115 分解炉/103 合成炉/家园任务大厅与魔藤主面板已实机打开（操作子集见下方记录）；
 > 110 联系GM 与部分子面板操作仍待补。
 
@@ -866,6 +866,13 @@
   `artifacts/m44_titleboss_discount_tickets_20261221.png`。验收后恢复 12381 原服务与
   `/tmp/pkq_b7.db`（v52）；轨迹断言见 `vertical_slice` 412 ×2 /
   `persistence_check` 262（phase 74 一条）/ `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`。
+- **M45 拳动信息（冷启动原 UI 加载/主城路径通过）**：验收库为 `/tmp/pkq_b7.db`
+  副本 `/tmp/pkq_m45_ui.db`，`build/libgame_fix28.so` 冷启动 `M5 PASS (error get=0)`。
+  冷启动到主城期间客户端 3 次主动发送 `0x5cf9 in=0B -> out=13B`，日志 3 次
+  `[world] punch info role=1 open=0 fights=0 ranks=0 icons=0`；主城正常渲染，
+  活动入口按关闭态隐藏，无 SIGSEGV；截图 `artifacts/m45_punch_info_20261221.png`。
+  验收后恢复 12381 原服务与 `/tmp/pkq_b7.db`（v52）；轨迹断言见 `vertical_slice`
+  **413 ×2** / `persistence_check` **263**（phase 75 一条）/ `M45_PUNCH_INFO.md`。
 
 - **110 联系GM（未打通原 UI 入口）**：打开个人信息 → 设置仅见音响/公告
   开关，未找到 `PM_LayerMainRoleInfo::onConnectGM` 对应菜单项；点「修改」
