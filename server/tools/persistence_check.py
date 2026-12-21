@@ -239,6 +239,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_FAMILY_REQUEST_JOIN, FAMILY_JOIN_OK,
                             family_request_list, family_member_power,
                             family_impeach_list,
+                            family_kick, family_change_member_power,
+                            family_owner_impeach, family_change_notice,
+                            family_change_slogan,
+                            FAMILY_TITLE_VICE, FAMILY_TITLE_MEMBER_REQUEST,
+                            FAMILY_CHANGE_POWER_OK, FAMILY_IMPEACH_OK,
                             family_worship, family_worship_fight,
                             family_worship_info, family_worship_limit,
                             role_suggest_open, role_suggest,
@@ -7435,6 +7440,143 @@ def main() -> int:
             f"member_req={member37_req1}->{member37_req_kept} "
             f"owner_imp={owner37_imp0}/{owner37_imp1}->{owner37_imp_kept} "
             f"member_imp={member37_imp1}->{member37_imp_kept}")
+
+        print("phase 68: 公会管理写命令 (notice/slogan/title/kick/impeach) survive SIGKILL")
+        # M38 adds five guild write handlers (no schema change): notice/slogan
+        # edits, member title promotion/demotion/transfer, owner impeach and
+        # kick. Reuse the phase 67 guild: mutate it through every command, then
+        # SIGKILL and re-read both the wire frames and SQLite rows.
+        owner38 = login(args.port, guild37_owner_account)
+        member38 = login(args.port, guild37_member_account)
+        owner38_role = role_snapshot(owner38)["uid"]
+        member38_role = role_snapshot(member38)["uid"]
+        notice38 = "notice38"
+        slogan38 = "slogan38"
+        n38_status, n38_value, n38_ok = family_change_notice(owner38, notice38)
+        s38_status, s38_value, s38_ok = family_change_slogan(owner38, slogan38)
+        denied38_notice, denied38_value, denied38_ok = family_change_notice(
+            member38, "denied38")
+        promote38, promote38_ok = family_change_member_power(
+            owner38, member38_role, FAMILY_TITLE_VICE)
+        vice38_power = family_member_power(member38)
+        demote38, demote38_ok = family_change_member_power(
+            owner38, member38_role, FAMILY_TITLE_MEMBER_REQUEST)
+        member38_power = family_member_power(member38)
+        member38_transfer, member38_transfer_ok = family_change_member_power(
+            member38, owner38_role, FAMILY_TITLE_OWNER)
+        impeach38, impeach38_ok = family_owner_impeach(member38)
+        impeached38 = Reader(member38.call(CMD_FAMILY_INFO).payload)
+        impeached38.u8()
+        impeached38_family = read_family_row(impeached38)
+        old38_power = family_member_power(owner38)
+        new38_power = family_member_power(member38)
+        transfer38_back, transfer38_back_ok = family_change_member_power(
+            member38, owner38_role, FAMILY_TITLE_OWNER)
+        restored38 = Reader(owner38.call(CMD_FAMILY_INFO).payload)
+        restored38.u8()
+        restored38_family = read_family_row(restored38)
+        kick38_account = account + "g38k"
+        kick38 = login(args.port, kick38_account)
+        kick38_role = role_snapshot(kick38)["uid"]
+        kick38.call(CMD_FAMILY_LEAVE)
+        kick38_join = Reader(kick38.call(
+            CMD_FAMILY_REQUEST_JOIN, struct.pack(">I", guild37_id)).payload)
+        kick38_join_status = kick38_join.u8()
+        kick38_status, kick38_row, kick38_ok = family_kick(owner38, kick38_role)
+        kick38_power = family_member_power(kick38)
+        kick38_no_union = Reader(kick38.call(CMD_FAMILY_INFO).payload).u8()
+        owner38.close()
+        member38.close()
+        kick38.close()
+        failures += not step(
+            "M38 guild notice/slogan/title/transfer/impeach/kick apply before SIGKILL",
+            n38_status == 0 and n38_value == notice38 and n38_ok
+            and s38_status == 0 and s38_value == slogan38 and s38_ok
+            and denied38_notice != 0 and denied38_value == "" and denied38_ok
+            and promote38 == FAMILY_CHANGE_POWER_OK and promote38_ok
+            and vice38_power == ([2, 4], True)
+            and demote38 == FAMILY_CHANGE_POWER_OK and demote38_ok
+            and member38_power == ([], True)
+            and member38_transfer != FAMILY_CHANGE_POWER_OK
+            and member38_transfer_ok
+            and impeach38 == FAMILY_IMPEACH_OK and impeach38_ok
+            and impeached38_family["ownerRole"] == member38_role
+            and any(m["roleID"] == member38_role
+                    and m["familyTitle"] == FAMILY_TITLE_OWNER
+                    for m in impeached38_family["members"])
+            and old38_power == ([], True)
+            and new38_power == ([1, 2, 3, 4, 5, 6, 7], True)
+            and transfer38_back == FAMILY_CHANGE_POWER_OK and transfer38_back_ok
+            and restored38_family["ownerRole"] == owner38_role
+            and restored38_family["notice"] == notice38
+            and restored38_family["slogan"] == slogan38
+            and kick38_join_status == FAMILY_JOIN_OK
+            and kick38_status == 0 and kick38_ok and kick38_row is not None
+            and kick38_row["curNum"] == 2
+            and sorted(m["roleID"] for m in kick38_row["members"])
+            == sorted([owner38_role, member38_role])
+            and kick38_power == ([], True) and kick38_no_union == 1,
+            f"notice={n38_status}/{n38_value!r}/{n38_ok} "
+            f"slogan={s38_status}/{s38_value!r}/{s38_ok} "
+            f"denied={denied38_notice}/{denied38_value!r}/{denied38_ok} "
+            f"title={promote38}/{vice38_power}/{demote38}/{member38_power} "
+            f"member_transfer={member38_transfer}/{member38_transfer_ok} "
+            f"impeach={impeach38}/{impeach38_ok} "
+            f"impeached_owner={impeached38_family['ownerRole']} "
+            f"powers={old38_power}/{new38_power} transfer_back="
+            f"{transfer38_back}/{transfer38_back_ok} "
+            f"restored={restored38_family['ownerRole']}/"
+            f"{restored38_family['notice']!r}/{restored38_family['slogan']!r} "
+            f"kick={kick38_join_status}/{kick38_status}/{kick38_ok} "
+            f"row={None if kick38_row is None else kick38_row['curNum']} "
+            f"kicked_power={kick38_power} kicked_no_union={kick38_no_union}")
+
+        server.kill()
+        server.start()
+        owner38 = login(args.port, guild37_owner_account)
+        member38 = login(args.port, guild37_member_account)
+        kick38 = login(args.port, kick38_account)
+        kept38 = Reader(owner38.call(CMD_FAMILY_INFO).payload)
+        kept38.u8()
+        kept38_family = read_family_row(kept38)
+        kept38_owner_power = family_member_power(owner38)
+        kept38_member_power = family_member_power(member38)
+        kept38_kick_power = family_member_power(kick38)
+        kept38_kick_no_union = Reader(kick38.call(CMD_FAMILY_INFO).payload).u8()
+        owner38.close()
+        member38.close()
+        kick38.close()
+        con = sqlite3.connect(args.db)
+        db38_guild = con.execute(
+            "SELECT owner_role_id,notice,slogan FROM guild WHERE id = ?",
+            (guild37_id,)).fetchone()
+        db38_members = sorted(con.execute(
+            "SELECT role_id,title FROM guild_member WHERE guild_id = ?",
+            (guild37_id,)).fetchall())
+        con.close()
+        failures += not step(
+            "M38 guild edits, owner transfer and kick survive SIGKILL",
+            kept38_family["ownerRole"] == owner38_role
+            and kept38_family["ownerName"] == guild37_owner_account
+            and kept38_family["notice"] == notice38
+            and kept38_family["slogan"] == slogan38
+            and kept38_family["curNum"] == 2
+            and sorted(m["roleID"] for m in kept38_family["members"])
+            == sorted([owner38_role, member38_role])
+            and kept38_owner_power == ([1, 2, 3, 4, 5, 6, 7], True)
+            and kept38_member_power == ([], True)
+            and kept38_kick_power == ([], True)
+            and kept38_kick_no_union == 1
+            and db38_guild == (owner38_role, notice38, slogan38)
+            and db38_members == [(owner38_role, FAMILY_TITLE_OWNER),
+                                 (member38_role, 0)],
+            f"owner={kept38_family['ownerRole']}/{kept38_family['ownerName']} "
+            f"notice={kept38_family['notice']!r} slogan={kept38_family['slogan']!r} "
+            f"cur={kept38_family['curNum']} "
+            f"members={[m['roleID'] for m in kept38_family['members']]} "
+            f"powers={kept38_owner_power}/{kept38_member_power}/"
+            f"{kept38_kick_power} kick_no_union={kept38_kick_no_union} "
+            f"db_guild={db38_guild} db_members={db38_members}")
 
         # v50 -> v51: a copy with the new home tables/column removed and
         # user_version rewound to 50 must migrate back to 51 without touching

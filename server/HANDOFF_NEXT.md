@@ -10,7 +10,24 @@
 
 ## 1. 现状（一句话）
 
-**最新（2026-12-21）**：**M37 公会成员权限与弹劾列表基础帧已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M38 公会管理写命令已完成协议级 + 持久化断言 + arm64 原 UI 公告/口号写帧验收（无 schema 变更，仍 v51）**：
+- 五个 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
+  `cs_family_kick 0x3407→0x3408`（u32 roleID → u8 status；成功再回 u8 + PM_FamilyInfo 行）、
+  `cs_family_change_notice 0x340D→0x340E`（string → u8 status；成功再回 u8 + string，会长且 ≤200B）、
+  `cs_family_change_member_power 0x341D→0x341E`（u32 roleID + u16 power/title 1 转让 / 2 升副会 / 3 降成员 → u8 1 成功）、
+  `cs_family_owner_impeach 0x3434→0x3435`（空体 → u8 1 成功，非会长成员弹劾后成为新会长）、
+  `cs_family_change_slogan 0x3438→0x3439`（同公告，写 `guild.slogan`）。
+- 断言：`vertical_slice` **403 ×2**（+5 条 M38，同库重启服务后 vs1/vs2 全绿）、
+  `persistence_check` **252**（phase 68 两条：公告/口号、升副会 `[2,4]`/降职、转让拒绝、弹劾与转回、踢人 + SIGKILL 后回包/SQLite 行一致）、
+  `stub_report --no-log` **246 implemented / 1010 stubs**；build / `--self-test` / ctest 1/1 全绿。
+- arm64 原 UI 验收通过（`build/libgame_fix28.so` + `/tmp/pkq_b7.db` 副本 `/tmp/pkq_m38_ui.db`）：
+  `m5_launch.sh` 冷启动通过；原面板 `TK_LayerUnionNoticeChange` 点确定实收
+  `0x340D in=10B -> 0x340E out=12B`（status=0，DB `guild.notice` 更新）；
+  `TK_LayerUnionManager` → `公会口号` → `TK_LayerUnionChangeSlogan` 点确定实收
+  `0x3438 in=32B -> 0x3439 out=34B`（status=0）；截图 `artifacts/m38_guild_notice_20261221.png`。
+  踢人/职位/弹劾按钮未逐项 UI 点击，由协议+持久化断言覆盖；验收后恢复原 12381 服务。规格 `M38_GUILD_MANAGEMENT.md`。
+
+**上一轮（2026-12-21）**：**M37 公会成员权限与弹劾列表基础帧已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v51）**：
 - 三个只读 STUB 改为真实 handler，全部相邻 +1（`frame.hpp` / `protocol.yaml` / `--self-test` 无需改）：
   `cs_family_get_member_power 0x3426→0x3427`（u16 count + count×u8：会长 `[1..7]`、副会 `[2,4]`、普通成员/无公会空）、
   `cs_family_impeach_list 0x344C→0x344D`（无公会 `u8 allowed=0`；有公会 `allowed=1` + 所有非会长 roleID 列表）、
@@ -1152,7 +1169,17 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M37 公会成员权限与弹劾列表基础帧已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v51）**：
+**最新（2026-12-21）**：**M38 公会管理写命令已完成协议级 + 持久化断言 + arm64 原 UI 公告/口号写帧验收（无 schema 变更，仍 v51）**：
+五个写 STUB 相邻 +1：`0x3407→0x3408`（踢人）、`0x340D→0x340E`（公告）、
+`0x341D→0x341E`（职位/转让）、`0x3434→0x3435`（弹劾会长）、`0x3438→0x3439`（口号）；
+全部复用 `guild`/`guild_member`，无需改 `frame.hpp`/`protocol.yaml`/`--self-test`。
+`vertical_slice` **403 ×2**、`persistence_check` **252**（phase 68 两条跨 SIGKILL）、
+stub_report **246/1010**。arm64 原 UI 已点击公告/口号编辑并实收 `0x340D→0x340E status=0`、
+`0x3438→0x3439 status=0`（截图 `artifacts/m38_guild_notice_20261221.png`）。
+规格 `M38_GUILD_MANAGEMENT.md`。下一步：按 stub_report 选下一片剩余高调用者；
+公会其余写/读命令与 B8 剩余 1010 条桩只登记、不批量实施。
+
+**上一轮（2026-12-21）**：**M37 公会成员权限与弹劾列表基础帧已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v51）**：
 三个只读命令相邻 +1：`0x3426→0x3427`（会长 `[1..7]` / 副会 `[2,4]` / 普通成员与无公会空）、
 `0x344C→0x344D`（无公会 allowed=0；有公会 allowed=1 + 非会长 roleID 列表）、
 `0x340F→0x3410`（固定 status=0 + count=0）。无需改 `frame.hpp`/`protocol.yaml`/`--self-test`。
@@ -2363,7 +2390,20 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-21 M37 公会成员权限与弹劾列表，服务端 + 测试 + 文档）**：
+**本轮（2026-12-21 M38 公会管理写命令，服务端 + 测试 + 文档）**：
+改动：`include/pkq/world.hpp` 新增五对命令常量、`kGuildTitleVice`/`kGuildTitleMemberRequest`/
+`kGuildTextMaxBytes` 与五个 `OnFamily*` 声明；`src/world.cpp` 新增五个写 handler（踢人、公告、口号、
+职位/转让、弹劾会长），全部复用 `guild`/`guild_member` 并做失败回滚，无 schema/迁移/`frame.hpp`/
+`protocol.yaml` 改动。`tools/vertical_slice.py` 新增 5 条 M38（总 **403 ×2**，同库重启双账号全绿）；
+`tools/persistence_check.py` 新增 phase 68 两条（总 **252**，SIGKILL 前后回包与 SQLite 行一致，
+`SCHEMA_VERSION=51` 不变）；`stub_report --no-log` **246 implemented / 1010 stubs**。arm64 原 UI
+已用 `build/libgame_fix28.so` + `/tmp/pkq_b7.db` 副本验收公告/口号编辑（截图
+`artifacts/m38_guild_notice_20261221.png`），随后恢复设备 12381 原服务与 `/tmp/pkq_b7.db`；
+设备库/`build/libgame_fix28.so` 未提交。文档 `M38_GUILD_MANAGEMENT.md` / `HANDOFF_NEXT.md` /
+`M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。下一步：按 `stub_report`
+选下一片剩余高调用者；公会其余写/读命令与 B8 剩余 1010 条协议桩只登记、不批量实施。
+
+**上一轮（2026-12-21 M37 公会成员权限与弹劾列表，服务端 + 测试 + 文档）**：
 改动：`include/pkq/world.hpp` 新增三对命令常量与 `OnFamilyRequestList` / `OnFamilyGetMemberPower` /
 `OnFamilyImpeachList` 声明；`src/world.cpp` 新增三个只读 handler（权限位图会长 1..7、副会 2/4、
 弹劾列表非会长 roleID、申请列表固定 0/0）；无 schema/迁移/`frame.hpp`/`protocol.yaml` 改动。

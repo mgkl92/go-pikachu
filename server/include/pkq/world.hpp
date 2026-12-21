@@ -863,6 +863,28 @@ inline constexpr uint16_t kCmdFamilyRequestJoin = 0x33FD;
 inline constexpr uint16_t kScFamilyRequestJoin = 0x33FE;
 inline constexpr uint16_t kCmdFamilyLeave = 0x340B;
 inline constexpr uint16_t kScFamilyLeave = 0x340C;
+// 公会管理写命令 (M38, TK_UnionManager). All replies are request+1:
+//   0x3407 cs_family_kick -> 0x3408 sc_family_kick
+//          body u32 roleID; reply u8 status, and on 0 u8 + full family row
+//   0x340d cs_family_change_notice -> 0x340e sc_family_change_notice
+//          body string text; reply u8 status, on 0 u8 + string notice
+//   0x341d cs_family_change_member_power -> 0x341e sc_family_change_member_power
+//          body u32 roleID, u16 power/title (1 transfer, 2 vice, 3 member);
+//          reply u8 status (1 = success)
+//   0x3434 cs_family_owner_impeach -> 0x3435 sc_family_owner_impeach
+//          empty body; reply u8 status (1 = success)
+//   0x3438 cs_family_change_slogan -> 0x3439 sc_family_change_slogan
+//          body string text; reply u8 status, on 0 u8 + string slogan
+inline constexpr uint16_t kCmdFamilyKick = 0x3407;
+inline constexpr uint16_t kScFamilyKick = 0x3408;
+inline constexpr uint16_t kCmdFamilyChangeNotice = 0x340D;
+inline constexpr uint16_t kScFamilyChangeNotice = 0x340E;
+inline constexpr uint16_t kCmdFamilyChangeMemberPower = 0x341D;
+inline constexpr uint16_t kScFamilyChangeMemberPower = 0x341E;
+inline constexpr uint16_t kCmdFamilyOwnerImpeach = 0x3434;
+inline constexpr uint16_t kScFamilyOwnerImpeach = 0x3435;
+inline constexpr uint16_t kCmdFamilyChangeSlogan = 0x3438;
+inline constexpr uint16_t kScFamilyChangeSlogan = 0x3439;
 // cs_family_get_member_list is sent by TK_NodeUnionRank::onCheckClick with the
 // rank row's roleID; the reply is u32 (read and dropped), u16 n, n x
 // PM_FamilyMember::create. TK_NodeUnionRank sorts the array by power itself.
@@ -956,6 +978,12 @@ inline constexpr uint32_t kGuildCreateDiamond = 300;
 // panel paints next to the owner's name; 0 is a plain member.
 inline constexpr uint8_t kGuildTitleMember = 0;
 inline constexpr uint8_t kGuildTitleOwner = 1;
+inline constexpr uint8_t kGuildTitleVice = 2;
+// cs_family_change_member_power sends 3 when demoting a vice back to member.
+inline constexpr uint8_t kGuildTitleMemberRequest = 3;
+// Upper bound for notice/slogan edits (the client's edit box caps at 51 UTF-8
+// characters; 200 bytes keeps CJK input safe without an unbounded frame).
+inline constexpr size_t kGuildTextMaxBytes = 200;
 // 客户端聊天行的 CCB 没有 m_pTitle；无称号行必须发这个 id。
 inline constexpr uint8_t kTalkNoTitle = 0xFF;
 // Name limits. TK_LayerUnionCreate::init sets the edit box's max length from the
@@ -2847,6 +2875,11 @@ class World {
   void OnFamilyRequestList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyGetMemberPower(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyImpeachList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyKick(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyChangeNotice(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyChangeMemberPower(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyOwnerImpeach(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFamilyChangeSlogan(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyCreate(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyCreateConsume(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFamilyGetList(SessionState* session, SerBuffer* in, SerBuffer* out);

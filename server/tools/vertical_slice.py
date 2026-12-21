@@ -754,6 +754,22 @@ CMD_FAMILY_GET_MEMBER_POWER = 0x3426
 SC_FAMILY_GET_MEMBER_POWER = 0x3427
 CMD_FAMILY_IMPEACH_LIST = 0x344C
 SC_FAMILY_IMPEACH_LIST = 0x344D
+# M38 公会管理写命令 (all request+1):
+#   0x3407 kick {u32 roleID} -> 0x3408 {u8 status, on 0: u8 + family row}
+#   0x340d change_notice {string} -> 0x340e {u8 status, on 0: u8 + string}
+#   0x341d change_member_power {u32 roleID, u16 title} -> 0x341e {u8 status}
+#   0x3434 owner_impeach {} -> 0x3435 {u8 status}
+#   0x3438 change_slogan {string} -> 0x3439 {u8 status, on 0: u8 + string}
+CMD_FAMILY_KICK = 0x3407
+SC_FAMILY_KICK = 0x3408
+CMD_FAMILY_CHANGE_NOTICE = 0x340D
+SC_FAMILY_CHANGE_NOTICE = 0x340E
+CMD_FAMILY_CHANGE_MEMBER_POWER = 0x341D
+SC_FAMILY_CHANGE_MEMBER_POWER = 0x341E
+CMD_FAMILY_OWNER_IMPEACH = 0x3434
+SC_FAMILY_OWNER_IMPEACH = 0x3435
+CMD_FAMILY_CHANGE_SLOGAN = 0x3438
+SC_FAMILY_CHANGE_SLOGAN = 0x3439
 CMD_FAMILY_WORSHIP = 0x343A
 SC_FAMILY_WORSHIP = 0x343B
 CMD_FAMILY_WORSHIP_FIGHT = 0x343C
@@ -813,6 +829,10 @@ FAMILY_JOIN_OK = 0
 FAMILY_JOIN_ALREADY = 1
 FAMILY_LEAVE_OK = 0
 FAMILY_TITLE_OWNER = 1
+FAMILY_TITLE_VICE = 2
+FAMILY_TITLE_MEMBER_REQUEST = 3
+FAMILY_CHANGE_POWER_OK = 1
+FAMILY_IMPEACH_OK = 1
 # The create ladder this server quotes in 0x340a (no xml table carries it).
 FAMILY_CREATE_COIN = 100000
 FAMILY_CREATE_DIAMOND = 300
@@ -3161,6 +3181,68 @@ def task_operate(client: "Client", op: int, task_id: int) -> dict:
     out["rewards"] = dsign_rewards(r, r.u16())
     out["trailing"] = len(r.data) - r.pos
     return out
+
+
+def family_kick(client: "Client", role_id: int) -> tuple[int, dict | None, bool]:
+    """cs_family_kick (0x3407) {u32 roleID} -> 0x3408.
+
+    Status 0 continues with one unused u8 and the full PM_FamilyInfo row.
+    """
+    reply = client.call(CMD_FAMILY_KICK, struct.pack(">I", role_id))
+    assert reply.cmd == SC_FAMILY_KICK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    row = None
+    if status == 0:
+        r.u8()
+        row = read_family_row(r)
+    return status, row, r.pos == len(r.data)
+
+
+def family_change_member_power(client: "Client", role_id: int,
+                               power: int) -> tuple[int, bool]:
+    """cs_family_change_member_power (0x341D) {u32 roleID, u16 power} -> u8."""
+    reply = client.call(CMD_FAMILY_CHANGE_MEMBER_POWER,
+                        struct.pack(">IH", role_id, power))
+    assert reply.cmd == SC_FAMILY_CHANGE_MEMBER_POWER, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    return status, r.pos == len(r.data)
+
+
+def family_owner_impeach(client: "Client") -> tuple[int, bool]:
+    """cs_family_owner_impeach (0x3434, empty) -> 0x3435 {u8 status}."""
+    reply = client.call(CMD_FAMILY_OWNER_IMPEACH)
+    assert reply.cmd == SC_FAMILY_OWNER_IMPEACH, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    return status, r.pos == len(r.data)
+
+
+def _family_change_text(client: "Client", cmd: int, sc: int,
+                        text: str) -> tuple[int, str, bool]:
+    raw = text.encode()
+    reply = client.call(cmd, struct.pack(">H", len(raw)) + raw)
+    assert reply.cmd == sc, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    value = ""
+    if status == 0:
+        r.u8()
+        value = r.string()
+    return status, value, r.pos == len(r.data)
+
+
+def family_change_notice(client: "Client", text: str) -> tuple[int, str, bool]:
+    """cs_family_change_notice (0x340D) {string} -> 0x340E."""
+    return _family_change_text(client, CMD_FAMILY_CHANGE_NOTICE,
+                               SC_FAMILY_CHANGE_NOTICE, text)
+
+
+def family_change_slogan(client: "Client", text: str) -> tuple[int, str, bool]:
+    """cs_family_change_slogan (0x3438) {string} -> 0x3439."""
+    return _family_change_text(client, CMD_FAMILY_CHANGE_SLOGAN,
+                               SC_FAMILY_CHANGE_SLOGAN, text)
 
 
 def family_request_list(client: "Client") -> tuple[int, int, bool]:
@@ -8001,6 +8083,148 @@ def run(port: int, account: str) -> bool:
         f"member_power={guest_power}/{guest_power_ok} "
         f"owner_impeach={owner_imp2_allowed}/{owner_imp2_ids}/{owner_imp2_ok} "
         f"member_impeach={guest_imp_allowed}/{guest_imp_ids}/{guest_imp_ok}")
+
+    # 28t'''+. M38: owner edits notice/slogan; a plain member cannot. The
+    # successful replies carry the stored text back (u8 0, u8, string).
+    notice_text = "guild notice 38"
+    slogan_text = "guild slogan 38"
+    notice_status, notice_value, notice_ok = family_change_notice(client, notice_text)
+    slogan_status, slogan_value, slogan_ok = family_change_slogan(client, slogan_text)
+    denied_notice, denied_notice_value, denied_notice_ok = family_change_notice(
+        guest, "not allowed")
+    edited_fam = Reader(client.call(CMD_FAMILY_INFO).payload)
+    edited_fam.u8()
+    edited_family = read_family_row(edited_fam)
+    failures += not step(
+        "M38 owner edits guild notice/slogan and a member is refused",
+        notice_status == 0 and notice_value == notice_text and notice_ok
+        and slogan_status == 0 and slogan_value == slogan_text and slogan_ok
+        and denied_notice != 0 and denied_notice_value == "" and denied_notice_ok
+        and edited_family["notice"] == notice_text
+        and edited_family["slogan"] == slogan_text,
+        f"notice={notice_status}/{notice_value!r}/{notice_ok} "
+        f"slogan={slogan_status}/{slogan_value!r}/{slogan_ok} "
+        f"denied={denied_notice}/{denied_notice_value!r}/{denied_notice_ok} "
+        f"row_notice={edited_family['notice']!r} "
+        f"row_slogan={edited_family['slogan']!r}")
+
+    # 28t''''. M38: promote the guest to vice (code 2), which gives the vice
+    # power list [2,4], then demote with the client's title-3 request.
+    promote_status, promote_ok = family_change_member_power(
+        client, guest_role, FAMILY_TITLE_VICE)
+    vice_power, vice_power_ok = family_member_power(guest)
+    vice_view = Reader(client.call(CMD_FAMILY_INFO).payload)
+    vice_view.u8()
+    vice_family = read_family_row(vice_view)
+    vice_row = next(m for m in vice_family["members"] if m["roleID"] == guest_role)
+    demote_status, demote_ok = family_change_member_power(
+        client, guest_role, FAMILY_TITLE_MEMBER_REQUEST)
+    member_power2, member_power2_ok = family_member_power(guest)
+    demote_view = Reader(client.call(CMD_FAMILY_INFO).payload)
+    demote_view.u8()
+    demote_family = read_family_row(demote_view)
+    demoted_row = next(m for m in demote_family["members"] if m["roleID"] == guest_role)
+    member_try_transfer, member_try_transfer_ok = family_change_member_power(
+        guest, role_id, FAMILY_TITLE_OWNER)
+    after_try = Reader(client.call(CMD_FAMILY_INFO).payload)
+    after_try.u8()
+    after_try_family = read_family_row(after_try)
+    failures += not step(
+        "M38 change_member_power promotes/demotes and refuses a member transfer",
+        promote_status == FAMILY_CHANGE_POWER_OK and promote_ok
+        and vice_power == [2, 4] and vice_power_ok
+        and vice_row["familyTitle"] == FAMILY_TITLE_VICE
+        and demote_status == FAMILY_CHANGE_POWER_OK and demote_ok
+        and member_power2 == [] and member_power2_ok
+        and demoted_row["familyTitle"] == 0
+        and member_try_transfer != FAMILY_CHANGE_POWER_OK
+        and member_try_transfer_ok
+        and after_try_family["ownerRole"] == role_id,
+        f"promote={promote_status}/{promote_ok} vice_power={vice_power}/"
+        f"{vice_power_ok} vice_title={vice_row['familyTitle']} "
+        f"demote={demote_status}/{demote_ok} member_power={member_power2}/"
+        f"{member_power2_ok} demoted_title={demoted_row['familyTitle']} "
+        f"try_transfer={member_try_transfer}/{member_try_transfer_ok} "
+        f"owner={after_try_family['ownerRole']}")
+
+    # 28t'''''. M38: the member impeaches the owner (status 1, owner becomes
+    # guest), then the new owner transfers ownership back via power=1.
+    impeach_status, impeach_ok = family_owner_impeach(guest)
+    impeached = Reader(client.call(CMD_FAMILY_INFO).payload)
+    impeached.u8()
+    impeached_family = read_family_row(impeached)
+    impeached_titles = {m["roleID"]: m["familyTitle"]
+                        for m in impeached_family["members"]}
+    old_owner_power_after = family_member_power(client)
+    new_owner_power = family_member_power(guest)
+    transfer_back, transfer_back_ok = family_change_member_power(
+        guest, role_id, FAMILY_TITLE_OWNER)
+    restored = Reader(client.call(CMD_FAMILY_INFO).payload)
+    restored.u8()
+    restored_family = read_family_row(restored)
+    restored_titles = {m["roleID"]: m["familyTitle"]
+                       for m in restored_family["members"]}
+    failures += not step(
+        "M38 owner_impeach hands the guild to the member and transfer restores it",
+        impeach_status == FAMILY_IMPEACH_OK and impeach_ok
+        and impeached_family["ownerRole"] == guest_role
+        and impeached_family["ownerName"] == guest_account
+        and impeached_titles.get(guest_role) == FAMILY_TITLE_OWNER
+        and impeached_titles.get(role_id) == 0
+        and old_owner_power_after == ([], True)
+        and new_owner_power == ([1, 2, 3, 4, 5, 6, 7], True)
+        and transfer_back == FAMILY_CHANGE_POWER_OK and transfer_back_ok
+        and restored_family["ownerRole"] == role_id
+        and restored_titles.get(role_id) == FAMILY_TITLE_OWNER
+        and restored_titles.get(guest_role) == 0,
+        f"impeach={impeach_status}/{impeach_ok} "
+        f"owner_after={impeached_family['ownerRole']}/{impeached_family['ownerName']} "
+        f"titles={impeached_titles} old_power={old_owner_power_after} "
+        f"new_power={new_owner_power} transfer_back={transfer_back}/"
+        f"{transfer_back_ok} restored_owner={restored_family['ownerRole']} "
+        f"restored_titles={restored_titles}")
+
+    # 28t''''''. M38: a third account joins and is kicked by the owner. The
+    # success frame carries the remaining family row; the kicked role reads no
+    # union and no power codes.
+    kicked_account = account + "gk"
+    kicked = Client(port)
+    kicked_name = kicked_account.encode()
+    kr = Reader(kicked.call(CMD_LOGIN,
+                            struct.pack(">H", len(kicked_name)) + kicked_name).payload)
+    k_code = kr.u16()
+    kr.u8(); kr.u8(); kr.u8(); kr.string()
+    kicked_role = kr.u64()
+    Reader(kicked.call(CMD_ROLE_INFO).payload)
+    kicked.call(CMD_FAMILY_LEAVE)
+    kicked_join = Reader(kicked.call(CMD_FAMILY_REQUEST_JOIN,
+                                     struct.pack(">I", guild["familyID"])).payload)
+    kicked_join_status = kicked_join.u8()
+    kick_status, kick_row, kick_ok = family_kick(client, kicked_role)
+    kicked_power, kicked_power_ok = family_member_power(kicked)
+    kicked_no_union = Reader(kicked.call(CMD_FAMILY_INFO).payload).u8()
+    owner_after_kick = Reader(client.call(CMD_FAMILY_INFO).payload)
+    owner_after_kick.u8()
+    owner_kick_family = read_family_row(owner_after_kick)
+    self_kick_status, self_kick_row, self_kick_ok = family_kick(client, role_id)
+    kicked.close()
+    failures += not step(
+        "M38 cs_family_kick removes a member and refuses the owner",
+        k_code == 1 and kicked_join_status == FAMILY_JOIN_OK
+        and kick_status == 0 and kick_ok and kick_row is not None
+        and sorted(m["roleID"] for m in kick_row["members"])
+        == sorted([role_id, guest_role])
+        and kick_row["curNum"] == 2
+        and kicked_power == [] and kicked_power_ok and kicked_no_union == 1
+        and sorted(m["roleID"] for m in owner_kick_family["members"])
+        == sorted([role_id, guest_role])
+        and self_kick_status != 0 and self_kick_row is None and self_kick_ok,
+        f"code={k_code} join={kicked_join_status} kick={kick_status}/{kick_ok} "
+        f"row={None if kick_row is None else kick_row['curNum']} "
+        f"kicked_power={kicked_power}/{kicked_power_ok} "
+        f"kicked_no_union={kicked_no_union} "
+        f"owner_cur={owner_kick_family['curNum']} self_kick={self_kick_status}/"
+        f"{self_kick_ok}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

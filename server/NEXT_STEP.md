@@ -12300,3 +12300,43 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
   仍为 STUB，按 `stub_report` 后续分片推进；B8 剩余 1015 条协议桩只登记。
 - 副会 title=2 权限分支已预留但当前无创建路径；成员账号视角的弹劾按钮与提交未做
   原 UI 验收。
+
+
+## 2026-12-21 ★ M38 公会管理写命令（`TK_UnionManager` / `TK_LayerUnionManager`，无 schema 变更，仍 v51）
+
+### 结论
+
+- 五个写 STUB 改为真实 handler，均相邻 +1（`frame.hpp` / `protocol.yaml` /
+  `--self-test` 无需改）：`cs_family_kick 0x3407→0x3408`、
+  `cs_family_change_notice 0x340D→0x340E`、
+  `cs_family_change_member_power 0x341D→0x341E`、
+  `cs_family_owner_impeach 0x3434→0x3435`、
+  `cs_family_change_slogan 0x3438→0x3439`。
+- 线序：`0x3408` 回 `u8 status`，成功再回 unused `u8` + 完整 `PM_FamilyInfo` 行；
+  `0x340E` / `0x3439` 回 `u8 status`，成功再回 unused `u8` + 新 string；
+  `0x341E` 回单个 `u8`（1 成功）；`0x3435` 回单个 `u8`（1 成功）。
+- 规则：踢人需会长/副会、不能踢自己或会长、副会不能踢副会；公告/口号仅会长、
+  非空且 ≤200 字节；职位 1 转让 / 2 升副会 / 3 降普通成员，仅会长可转让、副会可
+  改职位、不能改自己或会长；非会长成员弹劾成功即成为新会长并把旧会长降为成员。
+  全部复用 `guild` / `guild_member`，无 schema 变更，失败回滚内存并回错误码。
+- 断言：`vertical_slice` 新增 5 条（公告/口号会长可改成员拒绝、升副会 `[2,4]`/
+  降职空权限、成员转让拒绝、弹劾换会长与转回、第三账号入会/被踢与自踢拒绝），
+  总计 **403 PASS ×2**（同库重启服务 vs1/vs2 全绿）；`persistence_check` 新增
+  phase 68 两条（五条写命令 + SIGKILL 重启后回包/SQLite 一致），总计 **252 PASS**，
+  `SCHEMA_VERSION=51` 不变。`stub_report --no-log`：**246 implemented / 1010 stubs**
+  （+5）。
+- arm64 原 UI 验收：`m5_launch.sh` 冷启动 `M5 PASS`；公会大厅打开
+  `TK_LayerUnionNoticeChange` 点确定实收 `0x340D in=10B -> 0x340E out=12B`
+  （status=0，DB `guild.notice='no***e38'`）；`TK_LayerUnionManager` → 公会口号 →
+  `TK_LayerUnionChangeSlogan` 点确定实收 `0x3438 in=32B -> 0x3439 out=34B`
+  （status=0）；截图 `artifacts/m38_guild_notice_20261221.png`；验收后恢复原 12381
+  服务与 `/tmp/pkq_b7.db`。踢人/职位/弹劾按钮未逐项 UI 点击，由断言覆盖。
+- 文档：新增 `M38_GUILD_MANAGEMENT.md`；同步 `HANDOFF_NEXT.md` /
+  `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `PLAN_B.md` / `NEXT_STEP.md`。
+
+### 待办
+
+- 公会其余写/读命令（审批/拒绝申请、公会日志、公会改名、贡献/膜拜、仓库、
+  公会战/科技等）仍为 STUB，按 `stub_report` 后续分片推进；B8 剩余 1010 条协议桩
+  只登记。
+- 原 UI 踢人/职位/弹劾按钮交互待 B7 或后续切片补验。

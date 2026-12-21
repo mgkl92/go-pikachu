@@ -2110,6 +2110,13 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdFamilyRequestList: OnFamilyRequestList(session, in, out); break;
     case kCmdFamilyGetMemberPower: OnFamilyGetMemberPower(session, in, out); break;
     case kCmdFamilyImpeachList: OnFamilyImpeachList(session, in, out); break;
+    case kCmdFamilyKick: OnFamilyKick(session, in, out); break;
+    case kCmdFamilyChangeNotice: OnFamilyChangeNotice(session, in, out); break;
+    case kCmdFamilyChangeMemberPower:
+      OnFamilyChangeMemberPower(session, in, out);
+      break;
+    case kCmdFamilyOwnerImpeach: OnFamilyOwnerImpeach(session, in, out); break;
+    case kCmdFamilyChangeSlogan: OnFamilyChangeSlogan(session, in, out); break;
     case kCmdFamilyCreate: OnFamilyCreate(session, in, out); break;
     case kCmdFamilyCreateConsume: OnFamilyCreateConsume(session, in, out); break;
     case kCmdFamilyGetList: OnFamilyGetList(session, in, out); break;
@@ -13314,6 +13321,317 @@ void World::OnFamilyImpeachList(SessionState* session, SerBuffer* in,
   std::printf("[world] family impeach_list role=%lld guild=%lld allowed=1 rows=%zu\n",
               static_cast<long long>(role->id),
               static_cast<long long>(guild->id), role_ids.size());
+}
+
+void World::OnFamilyKick(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_family_kick 0x3407 = u32 roleID. sc_family_kick @0x1f961ec reads u8
+  // status; status 0 continues with one unused u8 and a full PM_FamilyInfo row.
+  // Permission code 2 (owner/vice) is required; the owner cannot be kicked.
+  uint32_t target_id = 0;
+  (void)in->ReadU32(&target_id);
+  Role* actor = RoleOf(session);
+  Guild* guild = actor == nullptr ? nullptr : GuildOf(*actor);
+  const GuildMember* self = nullptr;
+  if (guild != nullptr && actor != nullptr) {
+    for (const GuildMember& member : guild->members) {
+      if (member.role_id == actor->id) {
+        self = &member;
+        break;
+      }
+    }
+  }
+  const bool is_owner =
+      guild != nullptr && actor != nullptr &&
+      (guild->owner_role_id == actor->id ||
+       (self != nullptr && self->title == kGuildTitleOwner));
+  const bool can_kick =
+      is_owner || (self != nullptr && self->title == kGuildTitleVice);
+
+  uint8_t status = 0;
+  if (guild == nullptr || actor == nullptr) {
+    status = 1;
+  } else if (!can_kick) {
+    status = 2;
+  } else if (target_id == 0 || target_id == actor->id ||
+             static_cast<int64_t>(target_id) == guild->owner_role_id) {
+    status = 3;
+  } else {
+    auto target_it = std::find_if(
+        guild->members.begin(), guild->members.end(),
+        [target_id](const GuildMember& member) {
+          return member.role_id == static_cast<int64_t>(target_id);
+        });
+    if (target_it == guild->members.end() ||
+        target_it->title == kGuildTitleOwner ||
+        (!is_owner && target_it->title == kGuildTitleVice)) {
+      status = 3;
+    } else if (!repository_->DeleteGuildMember(target_it->role_id)) {
+      status = 4;
+    } else {
+      const int64_t target_role_id = target_it->role_id;
+      guild->members.erase(target_it);
+      guild_of_role_.erase(target_role_id);
+      const auto role_it = roles_.find(target_role_id);
+      if (role_it != roles_.end()) role_it->second->guild_id = 0;
+      status = 0;
+    }
+  }
+  out->WriteU8(status);
+  if (status == 0) {
+    out->WriteU8(0);  // read and unused by sc_family_kick
+    WriteFamilyInfo(guild, out);
+  }
+  std::printf("[world] family kick actor=%lld guild=%lld target=%u status=%u "
+              "members=%zu\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id), target_id,
+              status, guild == nullptr ? 0 : guild->members.size());
+}
+
+void World::OnFamilyChangeMemberPower(SessionState* session, SerBuffer* in,
+                                      SerBuffer* out) {
+  // cs_family_change_member_power 0x341d = u32 roleID + u16 power.
+  // sc_family_change_member_power @0x1f90f90 reads one u8 status; 1 is the
+  // success code (anything else shows a client error text).
+  //   power 1 = transfer owner, 2 = promote to vice, 3 = demote to member.
+  // Permission code 4 covers titles; only the owner may transfer ownership.
+  uint32_t target_id = 0;
+  uint16_t power = 0;
+  (void)in->ReadU32(&target_id);
+  (void)in->ReadU16(&power);
+  Role* actor = RoleOf(session);
+  Guild* guild = actor == nullptr ? nullptr : GuildOf(*actor);
+  GuildMember* self = nullptr;
+  if (guild != nullptr && actor != nullptr) {
+    for (GuildMember& member : guild->members) {
+      if (member.role_id == actor->id) {
+        self = &member;
+        break;
+      }
+    }
+  }
+  const bool is_owner =
+      guild != nullptr && actor != nullptr &&
+      (guild->owner_role_id == actor->id ||
+       (self != nullptr && self->title == kGuildTitleOwner));
+  const bool can_change =
+      is_owner ||
+      (self != nullptr && self->title == kGuildTitleVice);
+
+  uint8_t status = 0;
+  if (guild == nullptr || actor == nullptr) {
+    status = 2;
+  } else if (power != 1 && power != 2 && power != kGuildTitleMemberRequest) {
+    status = 4;
+  } else if (power == 1 ? !is_owner : !can_change) {
+    status = 2;
+  } else if (target_id == 0 || target_id == actor->id) {
+    status = 3;
+  } else {
+    auto target_it = std::find_if(
+        guild->members.begin(), guild->members.end(),
+        [target_id](const GuildMember& member) {
+          return member.role_id == static_cast<int64_t>(target_id);
+        });
+    if (target_it == guild->members.end() ||
+        target_it->title == kGuildTitleOwner) {
+      status = 3;
+    } else if (power == 1) {
+      GuildMember& target = *target_it;
+      GuildMember* old_owner = self;
+      if (old_owner == nullptr) {
+        auto owner_it = std::find_if(
+            guild->members.begin(), guild->members.end(),
+            [guild](const GuildMember& member) {
+              return member.role_id == guild->owner_role_id;
+            });
+        if (owner_it != guild->members.end()) old_owner = &*owner_it;
+      }
+      if (old_owner == nullptr) {
+        status = 3;
+      } else {
+        const int64_t old_owner_id = guild->owner_role_id;
+        const std::string old_owner_name = guild->owner_name;
+        const uint8_t old_target_title = target.title;
+        const uint8_t old_owner_title = old_owner->title;
+        target.title = kGuildTitleOwner;
+        old_owner->title = kGuildTitleMember;
+        guild->owner_role_id = target.role_id;
+        guild->owner_name = target.name;
+        const bool saved = repository_->SaveGuild(*guild) &&
+                           repository_->SaveGuildMember(target, guild->id) &&
+                           repository_->SaveGuildMember(*old_owner, guild->id);
+        if (!saved) {
+          target.title = old_target_title;
+          old_owner->title = old_owner_title;
+          guild->owner_role_id = old_owner_id;
+          guild->owner_name = old_owner_name;
+          status = 5;
+        } else {
+          status = 1;
+        }
+      }
+    } else {
+      const uint8_t new_title =
+          power == 2 ? kGuildTitleVice : kGuildTitleMember;
+      const uint8_t old_title = target_it->title;
+      target_it->title = new_title;
+      if (!repository_->SaveGuildMember(*target_it, guild->id)) {
+        target_it->title = old_title;
+        status = 5;
+      } else {
+        status = 1;
+      }
+    }
+  }
+  out->WriteU8(status);
+  std::printf("[world] family change_member_power actor=%lld guild=%lld "
+              "target=%u power=%u status=%u\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id), target_id,
+              power, status);
+}
+
+void World::OnFamilyOwnerImpeach(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  (void)in;  // cs_family_owner_impeach 0x3434 has no body.
+  // sc_family_owner_impeach @0x1f91e90 treats status 1 as success and then sends
+  // cs_family_get_member_power. A non-owner member impeaches the current owner;
+  // on this single-player server the impeaching member becomes the new owner.
+  Role* actor = RoleOf(session);
+  Guild* guild = actor == nullptr ? nullptr : GuildOf(*actor);
+  GuildMember* self = nullptr;
+  if (guild != nullptr && actor != nullptr) {
+    for (GuildMember& member : guild->members) {
+      if (member.role_id == actor->id) {
+        self = &member;
+        break;
+      }
+    }
+  }
+  uint8_t status = 0;
+  if (guild == nullptr || actor == nullptr || self == nullptr) {
+    status = 0;
+  } else if (guild->owner_role_id == actor->id ||
+             self->title == kGuildTitleOwner) {
+    status = 2;
+  } else {
+    auto owner_it = std::find_if(
+        guild->members.begin(), guild->members.end(),
+        [guild](const GuildMember& member) {
+          return member.role_id == guild->owner_role_id ||
+                 member.title == kGuildTitleOwner;
+        });
+    if (owner_it == guild->members.end()) {
+      status = 2;
+    } else {
+      const int64_t old_owner_id = guild->owner_role_id;
+      const std::string old_owner_name = guild->owner_name;
+      const uint8_t old_owner_title = owner_it->title;
+      const uint8_t self_title = self->title;
+      owner_it->title = kGuildTitleMember;
+      self->title = kGuildTitleOwner;
+      guild->owner_role_id = actor->id;
+      guild->owner_name = actor->name;
+      const bool saved = repository_->SaveGuild(*guild) &&
+                         repository_->SaveGuildMember(*self, guild->id) &&
+                         repository_->SaveGuildMember(*owner_it, guild->id);
+      if (!saved) {
+        owner_it->title = old_owner_title;
+        self->title = self_title;
+        guild->owner_role_id = old_owner_id;
+        guild->owner_name = old_owner_name;
+        status = 0;
+      } else {
+        status = 1;
+      }
+    }
+  }
+  out->WriteU8(status);
+  std::printf("[world] family owner_impeach actor=%lld guild=%lld status=%u\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id), status);
+}
+
+void World::OnFamilyChangeNotice(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  // cs_family_change_notice 0x340d = string text. sc_family_change_notice
+  // @0x1f905a0 reads u8 status; status 0 continues with one unused u8 and the
+  // updated notice string. Permission code 7 belongs to the owner.
+  std::string text;
+  if (!in->ReadString(&text)) text.clear();
+  Role* actor = RoleOf(session);
+  Guild* guild = actor == nullptr ? nullptr : GuildOf(*actor);
+  uint8_t status = 0;
+  if (guild == nullptr || actor == nullptr) {
+    status = 1;
+  } else {
+    const bool is_owner = guild->owner_role_id == actor->id;
+    if (!is_owner) {
+      status = 2;
+    } else if (text.empty() || text.size() > kGuildTextMaxBytes) {
+      status = 3;
+    } else {
+      const std::string old_notice = guild->notice;
+      guild->notice = text;
+      if (!repository_->SaveGuild(*guild)) {
+        guild->notice = old_notice;
+        status = 4;
+      } else {
+        status = 0;
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == 0) {
+    out->WriteU8(0);  // read and unused by sc_family_change_notice
+    out->WriteString(guild->notice);
+  }
+  std::printf("[world] family change_notice actor=%lld guild=%lld status=%u "
+              "bytes=%zu\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id), status,
+              text.size());
+}
+
+void World::OnFamilyChangeSlogan(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  // cs_family_change_slogan 0x3438 = string text. sc_family_change_sloagn
+  // @0x1f90420 mirrors change_notice: u8 status, then on 0 u8 + string slogan.
+  std::string text;
+  if (!in->ReadString(&text)) text.clear();
+  Role* actor = RoleOf(session);
+  Guild* guild = actor == nullptr ? nullptr : GuildOf(*actor);
+  uint8_t status = 0;
+  if (guild == nullptr || actor == nullptr) {
+    status = 1;
+  } else {
+    const bool is_owner = guild->owner_role_id == actor->id;
+    if (!is_owner) {
+      status = 2;
+    } else if (text.empty() || text.size() > kGuildTextMaxBytes) {
+      status = 3;
+    } else {
+      const std::string old_slogan = guild->slogan;
+      guild->slogan = text;
+      if (!repository_->SaveGuild(*guild)) {
+        guild->slogan = old_slogan;
+        status = 4;
+      } else {
+        status = 0;
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == 0) {
+    out->WriteU8(0);  // read and unused by sc_family_change_sloagn
+    out->WriteString(guild->slogan);
+  }
+  std::printf("[world] family change_slogan actor=%lld guild=%lld status=%u "
+              "bytes=%zu\n",
+              static_cast<long long>(actor == nullptr ? 0 : actor->id),
+              static_cast<long long>(guild == nullptr ? 0 : guild->id), status,
+              text.size());
 }
 
 void World::OnFamilyCreateConsume(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -409,3 +409,17 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   弹劾列表 `allowed=1` 且只含非会长 roleID，并在 SIGKILL 重启重新登录后确认三项
   回包完全一致；总计 **250** 条断言末行 `ALL CHECKS PASSED`，`user_version=51`。
   规格 `M37_GUILD_MEMBER_POWER.md`。
+
+- **无 schema 变更（M38 公会管理写命令，2026-12-21，仍 v51）**：
+  `0x3407→0x3408`（kick）、`0x340D→0x340E`（change_notice）、
+  `0x341D→0x341E`（change_member_power 1 转让 / 2 副会 / 3 降成员）、
+  `0x3434→0x3435`（owner_impeach）、`0x3438→0x3439`（change_slogan）
+  五个 STUB 改为真实 handler，全部复用既有 `guild` / `guild_member` 表，
+  无新增表/列，无迁移 fixture 改动。`SaveGuild`/`SaveGuildMember`/
+  `DeleteGuildMember` 失败时恢复内存状态；kick 同时清理 `guild_of_role_` 与
+  目标 `role->guild_id`。`persistence_check.py` 新增 phase 68 两条：公告/口号、
+  升副会权限 `[2,4]`、降职空权限、成员转让拒绝、成员弹劾后新会长权限 `[1..7]`、
+  身份转回、第三账号入会/被踢，以及 SIGKILL 重启后 `0x3405` 公会行、
+  `0x3426` 权限位图、SQLite `guild(owner_role_id,notice,slogan)` 与
+  `guild_member(role_id,title)` 保持一致；总计 **252** 条断言末行
+  `ALL CHECKS PASSED`，`user_version=51`。规格 `M38_GUILD_MANAGEMENT.md`。
