@@ -880,6 +880,27 @@ int SelfTest() {
                reflect2 != nullptr && reflect2->reflect_bp == 20000 &&
                reflect_aura != nullptr && reflect_aura->reflect_bp == 2100,
            "reflect-family descriptions carry 3x/2x/21% reflect_bp");
+    const pkq::GeneratedSkillEffect* pre_ult = pkq::FindGeneratedSkill(17243);
+    const pkq::GeneratedSkillEffect* chase_normal = pkq::FindGeneratedSkill(43017);
+    const pkq::GeneratedSkillEffect* chase_ult = pkq::FindGeneratedSkill(17328);
+    const pkq::GeneratedSkillEffect* post_ult_control = pkq::FindGeneratedSkill(43024);
+    const pkq::GeneratedSkillEffect* dispel_both = pkq::FindGeneratedSkill(17284);
+    const pkq::GeneratedSkillEffect* low_hp_cond = pkq::FindGeneratedSkill(17263);
+    expect(pre_ult != nullptr &&
+               (pre_ult->timing_mask & pkq::kSkillTimingMask_BeforeUltimate) != 0 &&
+               chase_normal != nullptr &&
+               (chase_normal->timing_mask & pkq::kSkillTimingMask_NormalAttack) != 0 &&
+               chase_ult != nullptr &&
+               (chase_ult->timing_mask & pkq::kSkillTimingMask_Ultimate) != 0 &&
+               post_ult_control != nullptr &&
+               (post_ult_control->timing_mask &
+                pkq::kSkillTimingMask_AfterUltimate) != 0 &&
+               dispel_both != nullptr &&
+               (dispel_both->timing_mask & pkq::kSkillTimingMask_BeforeUltimate) != 0 &&
+               low_hp_cond != nullptr &&
+               (low_hp_cond->condition_mask &
+                pkq::kSkillConditionMask_LowHpTarget) != 0,
+           "generated timing/condition masks cover before/after ultimate and normal attacks");
     const pkq::GeneratedSkillEffect* combo = pkq::FindGeneratedSkill(43001);
     expect(combo != nullptr &&
                combo->primary_family == pkq::SkillFamily::kComboChase &&
@@ -1457,6 +1478,110 @@ int SelfTest() {
       }
       expect(result.win && reflected,
              "passive 27233 reflects basic-attack damage in team battle");
+    }
+  }
+
+  // M46b-2: event-scheduled passive triggers and two-sided dispel.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(10000, 1000, 1000, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 43017;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(5000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 201, 0, 0, &skill_catalog);
+      expect(result.win && result.log.size() >= 2 &&
+                 result.log[0].skill_id == 12011 &&
+                 result.log[0].damage == 1000 &&
+                 result.log[1].skill_id == 43017 &&
+                 result.log[1].damage > 0,
+             "43017 triggers a guaranteed extra normal attack after a normal skill");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(10000, 100, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12012;
+      hero.skill_slots[6] = 17243;
+      hero.skill_slots[7] = 17328;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(50000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 202, 0, 0, &skill_catalog);
+      bool ult_logged = false;
+      bool chase_logged = false;
+      bool round1_enemy_acted = false;
+      bool round2_enemy_acted = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.skill_id == 12012) ult_logged = true;
+        if (e.round == 1 && e.skill_id == 17328) chase_logged = true;
+        if (e.round == 1 && e.actor == 1) round1_enemy_acted = true;
+        if (e.round == 2 && e.actor == 1) round2_enemy_acted = true;
+      }
+      expect(ult_logged && chase_logged && !round1_enemy_acted &&
+                 round2_enemy_acted,
+             "17243 before-ultimate stun skips round 1 and 17328 follows the ultimate");
+    }
+
+    {
+      pkq::BattleTeam allies;
+      allies.camp = 0;
+      pkq::BattleActor caster = actor_of(1000, 100, 10, 1, 0);
+      pkq::BattleActor friend_actor = actor_of(1000, 100, 10, 2, 0);
+      pkq::BattleBuff ally_buff;
+      ally_buff.buff_id = 1007;
+      ally_buff.is_debuff = false;
+      pkq::BattleBuff ally_debuff;
+      ally_debuff.buff_id = 43027;
+      ally_debuff.is_debuff = true;
+      friend_actor.buffs.push_back(ally_buff);
+      friend_actor.buffs.push_back(ally_debuff);
+      allies.Add(caster);
+      allies.Add(friend_actor);
+      pkq::BattleTeam enemies;
+      enemies.camp = 1;
+      pkq::BattleActor enemy_actor = actor_of(1000, 100, 10, -1, 1);
+      pkq::BattleBuff enemy_buff;
+      enemy_buff.buff_id = 1007;
+      enemy_buff.is_debuff = false;
+      pkq::BattleBuff enemy_debuff;
+      enemy_debuff.buff_id = 43003;
+      enemy_debuff.is_debuff = true;
+      enemy_actor.buffs.push_back(enemy_buff);
+      enemy_actor.buffs.push_back(enemy_debuff);
+      enemies.Add(enemy_actor);
+      std::mt19937_64 rng(203);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(17284), allies.members[0], allies,
+                         enemies, rng, 1);
+      const auto& ally_buffs = allies.members[1].buffs;
+      const auto& enemy_buffs = enemies.members[0].buffs;
+      expect(cast.cast && ally_buffs.size() == 1 && !ally_buffs[0].is_debuff &&
+                 enemy_buffs.size() == 1 && enemy_buffs[0].is_debuff,
+             "17284 removes enemy buffs and ally debuffs in one cast");
     }
   }
 

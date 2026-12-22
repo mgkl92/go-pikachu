@@ -37,6 +37,8 @@ struct SkillDef {
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
   int32_t reflect_bp = 0;
+  uint32_t timing_mask = 0;
+  uint32_t condition_mask = 0;
   int16_t duration = 0;
   int16_t times = 0;
 
@@ -48,6 +50,12 @@ struct SkillDef {
   }
   [[nodiscard]] bool HasStat(uint64_t stat_mask_bit) const {
     return (stat_mask & stat_mask_bit) != 0;
+  }
+  [[nodiscard]] bool HasTiming(uint32_t timing_mask_bits) const {
+    return (timing_mask & timing_mask_bits) != 0;
+  }
+  [[nodiscard]] bool HasCondition(uint32_t condition_mask_bits) const {
+    return (condition_mask & condition_mask_bits) != 0;
   }
 };
 

@@ -55,6 +55,8 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.chance_bp = generated.chance_bp;
     def.flat_value = generated.flat_value;
     def.reflect_bp = generated.reflect_bp;
+    def.timing_mask = generated.timing_mask;
+    def.condition_mask = generated.condition_mask;
     def.duration = generated.duration;
     def.times = generated.times;
     if (catalog != nullptr) {
@@ -568,20 +570,36 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         break;
       }
       case SkillPrimitiveKind::kDispel: {
-        const bool hostile = skill.HasTag(kSkillTagMask_TargetEnemy);
-        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
-                                           enemies, rng);
+        const bool target_ally = skill.HasTag(kSkillTagMask_TargetAlly);
+        const bool hit_enemy = skill.HasTag(kSkillTagMask_TargetEnemy) || !target_ally;
+        const bool hit_ally = target_ally;
         bool any = false;
-        for (BattleActor* target : targets) {
-          if (target == nullptr) continue;
-          const size_t before = target->buffs.size();
-          target->buffs.erase(
-              std::remove_if(target->buffs.begin(), target->buffs.end(),
-                             [hostile](const BattleBuff& buff) {
-                               return hostile ? !buff.is_debuff : buff.is_debuff;
-                             }),
-              target->buffs.end());
-          if (target->buffs.size() != before) any = true;
+        if (hit_enemy) {
+          const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
+                                             enemies, rng);
+          for (BattleActor* target : targets) {
+            if (target == nullptr) continue;
+            const size_t before = target->buffs.size();
+            target->buffs.erase(
+                std::remove_if(target->buffs.begin(), target->buffs.end(),
+                               [](const BattleBuff& buff) {
+                                 return !buff.is_debuff;
+                               }),
+                target->buffs.end());
+            if (target->buffs.size() != before) any = true;
+          }
+        }
+        if (hit_ally) {
+          for (size_t i = 0; i < allies.count; ++i) {
+            BattleActor& target = allies.members[i];
+            if (target.hp == 0) continue;
+            const size_t before = target.buffs.size();
+            target.buffs.erase(
+                std::remove_if(target.buffs.begin(), target.buffs.end(),
+                               [](const BattleBuff& buff) { return buff.is_debuff; }),
+                target.buffs.end());
+            if (target.buffs.size() != before) any = true;
+          }
         }
         if (any) result.cast = true;
         break;

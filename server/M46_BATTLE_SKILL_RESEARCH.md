@@ -765,12 +765,29 @@ python3 tools/skill_coverage.py --self-check
   - 主动技能与普攻命中后，若目标带反伤 buff，按 `per_hit/raw_damage * reflect_bp / 10000`
     对攻击者反伤（反伤本身不再触发反伤），并写入带 `skill_id` 的日志；
   - 复活时写入 `heal` 日志，便于后续回放与真机核对。
+- 事件式被动调度（`timing_mask` / `condition_mask`）：
+  - `skill_coverage.py --cpp` 为每条技能生成 timing/condition 位掩码
+    （`before_ultimate` / `after_ultimate` / `normal_attack` / `low_hp_target` 等），
+    `SkillDef` 增加 `HasTiming` / `HasCondition`；
+  - 槽位 2..12 的被动在普攻/技能后按时机触发：
+    - `combo_chase`：`normal_attack` 时机在普攻后按 `chance_bp/percent_bp` 触发追加普攻
+      （如 `43017` 100% 追击），`after_ultimate/ultimate` 时机在必杀后触发（如 `17328`）；
+    - 必杀前：`control`（`17243` 念力）与 `dispel`（`17284` 圣灵净化、`43025/43026`）
+      先于必杀结算；
+    - 必杀后：`control` 类被动按 `after_ultimate` 时机再施放（如 `43024` 炫光迷神）；
+    - 追加攻击复用普攻公式、不额外回怒，并通过 `skill_id` 写入日志；
+  - `CastSkill` 的 `dispel` 支持 `TargetEnemy + TargetAlly` 双边处理：
+    `17284` 可同时移除敌方增益与我方减益。
 - 新增自测：
   - `27233` 安装 300% 反伤并用 `12011` 命中验证 3 倍反弹；
   - `1007` 光环在 5 回合战斗中持续生效（4 次 1100 满额 + 1 次击杀余量）；
   - `1025` 被动复活一次满血并产生 `skill_id=1025` 的复活日志；
   - `27233` 被动在队伍战斗中反弹普攻并反杀敌人；
-  - 生成表 `reflect_bp` 断言（`27233=30000`、`17233=20000`、`21301=2100`）。
+  - 生成表 `reflect_bp` 断言（`27233=30000`、`17233=20000`、`21301=2100`）及
+    timing/condition 掩码断言（`17243/43017/17328/43024/17284/17263`）；
+  - `43017` 在普通技能后必定追加一次普攻；
+  - `17243` 必杀前眩晕使首回合敌方跳过，`17328` 在必杀后触发追击；
+  - `17284` 单次施放同时移除敌方增益与我方减益。
 
 ### 8.4 验证记录（M46b 本轮）
 
