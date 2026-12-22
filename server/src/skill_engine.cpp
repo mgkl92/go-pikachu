@@ -55,6 +55,7 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.chance_bp = generated.chance_bp;
     def.flat_value = generated.flat_value;
     def.reflect_bp = generated.reflect_bp;
+    def.multiplier_bp = generated.multiplier_bp;
     def.timing_mask = generated.timing_mask;
     def.condition_mask = generated.condition_mask;
     def.duration = generated.duration;
@@ -326,7 +327,8 @@ uint64_t ScaleBasis(uint64_t base, int32_t basis_points) {
 
 SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                           BattleTeam& allies, BattleTeam& enemies,
-                          std::mt19937_64& rng, uint8_t round) {
+                          std::mt19937_64& rng, uint8_t round,
+                          const SkillCastModifiers* modifiers) {
   SkillCastResult result;
   const std::vector<SkillPrimitive> primitives = BuildSkillPrimitives(skill);
   const StatsResolver resolver;
@@ -358,14 +360,30 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         const int hits = primitive.kind == SkillPrimitiveKind::kMultiHit
                              ? std::max<int>(1, primitive.times)
                              : 1;
-        const uint64_t per_hit = std::max<uint64_t>(1, ScaleBasis(attack, basis));
+        uint64_t per_hit = std::max<uint64_t>(1, ScaleBasis(attack, basis));
+        if (modifiers != nullptr && modifiers->damage_bp != 10000) {
+          per_hit = std::max<uint64_t>(1, ScaleBasis(per_hit, modifiers->damage_bp));
+        }
         bool any = false;
         for (BattleActor* target : targets) {
           if (target == nullptr) continue;
           for (int hit = 0; hit < hits; ++hit) {
             if (target->hp == 0) break;
+            uint64_t hit_damage = per_hit;
+            if (modifiers != nullptr && modifiers->low_hp_threshold_bp > 0 &&
+                modifiers->low_hp_damage_bp > 0 && target->max_hp > 0) {
+              const uint64_t hp_scaled =
+                  static_cast<uint64_t>(target->hp) * 10000ULL;
+              const uint64_t threshold =
+                  static_cast<uint64_t>(target->max_hp) *
+                  static_cast<uint64_t>(modifiers->low_hp_threshold_bp);
+              if (hp_scaled < threshold) {
+                hit_damage = std::max<uint64_t>(
+                    1, ScaleBasis(hit_damage, modifiers->low_hp_damage_bp));
+              }
+            }
             const StatsResolver::DamageResult applied =
-                resolver.ApplyDamage(*target, per_hit);
+                resolver.ApplyDamage(*target, hit_damage);
             if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
             last_damage_total += applied.hp_loss;
             result.total_damage += applied.hp_loss;
@@ -394,8 +412,7 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             }
             if (reflect_bp > 0 && caster.hp > 0) {
               const uint64_t reflected_raw = std::max<uint64_t>(
-                  1, static_cast<uint64_t>(per_hit) *
-                         static_cast<uint64_t>(reflect_bp) / 10000);
+                  1, hit_damage * static_cast<uint64_t>(reflect_bp) / 10000);
               const StatsResolver::DamageResult reflected =
                   resolver.ApplyDamage(caster, reflected_raw);
               if (reflected.hp_loss > 0 || reflected.shield_absorbed > 0) {

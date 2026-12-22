@@ -901,6 +901,13 @@ int SelfTest() {
                (low_hp_cond->condition_mask &
                 pkq::kSkillConditionMask_LowHpTarget) != 0,
            "generated timing/condition masks cover before/after ultimate and normal attacks");
+    const pkq::GeneratedSkillEffect* ult_coeff = pkq::FindGeneratedSkill(12013);
+    expect(ult_coeff != nullptr && ult_coeff->primary_family == pkq::SkillFamily::kPassive &&
+               (ult_coeff->stat_mask & pkq::kSkillStatMask_DamageCoefficient) != 0 &&
+               ult_coeff->ratio_bp == 21200 &&
+               low_hp_cond != nullptr && low_hp_cond->percent_bp == 2000 &&
+               low_hp_cond->multiplier_bp == 30000,
+           "12013 carries the 212% ultimate coefficient and 17263 the 20% 3x conditional");
     const pkq::GeneratedSkillEffect* combo = pkq::FindGeneratedSkill(43001);
     expect(combo != nullptr &&
                combo->primary_family == pkq::SkillFamily::kComboChase &&
@@ -1583,6 +1590,68 @@ int SelfTest() {
                  enemy_buffs.size() == 1 && enemy_buffs[0].is_debuff,
              "17284 removes enemy buffs and ally debuffs in one cast");
     }
+  }
+
+  // M46b-2: conditional low-HP damage and passive ultimate coefficient.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    auto run_ult = [&](bool with_12013) -> uint32_t {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(10000, 1000, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12012;
+      if (with_12013) hero.skill_slots[6] = 12013;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(10000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 301, 0, 0, &skill_catalog);
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.skill_id == 12012) return e.damage;
+      }
+      return 0;
+    };
+    expect(run_ult(false) == 1700 && run_ult(true) == 3604,
+           "passive 12013 scales the ultimate damage to 212%");
+
+    auto run_low_hp = [&](uint32_t enemy_hp) -> uint32_t {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(10000, 1000, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12011;
+      hero.skill_slots[6] = 17263;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor foe = actor_of(100000, 1, 1, -1, 1);
+      foe.hp = enemy_hp;
+      enemy.Add(foe);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 302, 0, 0, &skill_catalog);
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.skill_id == 12011) return e.damage;
+      }
+      return 0;
+    };
+    expect(run_low_hp(19000) == 3000 && run_low_hp(21000) == 1000,
+           "17263 triples ultimate damage only below the 20% HP threshold");
   }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap

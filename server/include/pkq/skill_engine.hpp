@@ -37,6 +37,7 @@ struct SkillDef {
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
   int32_t reflect_bp = 0;
+  int32_t multiplier_bp = 0;
   uint32_t timing_mask = 0;
   uint32_t condition_mask = 0;
   int16_t duration = 0;
@@ -131,13 +132,22 @@ struct SkillCastResult {
   std::vector<BattleLogEntry> log;
 };
 
+// Optional outgoing modifiers supplied by the battle scheduler, e.g. a
+// passive that raises ultimate damage or a low-HP target conditional.
+struct SkillCastModifiers {
+  int32_t damage_bp = 10000;          // outgoing damage scale, 100% = 10000
+  int32_t low_hp_threshold_bp = 0;   // target HP share threshold, 100% = 10000
+  int32_t low_hp_damage_bp = 10000;  // multiplier when below the threshold
+};
+
 // Applies the immediate primitives of `skill` to the supplied teams using a
 // caller-owned seeded RNG. Triggered/passive/conditional wrappers are metadata
 // for the battle scheduler; this function executes the concrete effect part
 // (damage, heal, buff/debuff, shield, control, dispel, energy, combo, revive).
 SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                           BattleTeam& allies, BattleTeam& enemies,
-                          std::mt19937_64& rng, uint8_t round = 1);
+                          std::mt19937_64& rng, uint8_t round = 1,
+                          const SkillCastModifiers* modifiers = nullptr);
 
 }  // namespace pkq
 

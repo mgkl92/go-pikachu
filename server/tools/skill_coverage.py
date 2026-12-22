@@ -723,6 +723,13 @@ def run_self_check(records: list[SkillRecord]) -> list[str]:
     return errors
 
 
+def _multiplier_bp(record: SkillRecord) -> int:
+    """Extract a Chinese N-times multiplier (e.g. 3倍 = 30000 bps)."""
+    text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
+    m = re.search(r"(\d+(?:\.\d+)?)\s*倍", text)
+    return int(round(float(m.group(1)) * 10000.0)) if m else 0
+
+
 def write_tsv(path: Path, records: list[SkillRecord]) -> None:
     columns = [
         "skillID",
@@ -898,6 +905,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
     lines.append("  int32_t chance_bp = 0;      // first chance, 100% = 10000")
     lines.append("  int32_t flat_value = 0;     // first flat value (e.g. initial energy +100)")
     lines.append("  int32_t reflect_bp = 0;     // reflect share for reflect-family skills, 100% = 10000")
+    lines.append("  int32_t multiplier_bp = 0;  // N-times damage multiplier, 100% = 10000")
     lines.append("  uint32_t timing_mask = 0;   // when the effect fires (after_ultimate, normal_attack, ...)")
     lines.append("  uint32_t condition_mask = 0; // trigger conditions (low_hp_target, crit, dodge, ...)")
     lines.append("  int16_t duration = 0;       // first duration in rounds")
@@ -946,6 +954,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
         flat_values = r.params.get("flat_values", [])
         flat_value = int(flat_values[0]) if flat_values else 0
         reflect_bp = _reflect_bp(r)
+        multiplier_bp = _multiplier_bp(r)
         duration = int(durations[0]) if durations else 0
         hit_times = int(times[0]) if times else 0
         target_shape = ("SkillTargetShape::kAoe"
@@ -956,8 +965,8 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
             f"  {{{sid}, {int(r.damage_type or 0)}, {primary}, {target_shape}, "
             f"{families_mask}u, {tags_mask}ULL, {stat_mask}ULL, "
             f"{ratio_bp}, {ratio2_bp}, {percent_bp}, {percent2_bp}, "
-            f"{chance_bp}, {flat_value}, {reflect_bp}, {timing_mask}u, {condition_mask}u, "
-            f"{duration}, {hit_times}}},"
+            f"{chance_bp}, {flat_value}, {reflect_bp}, {multiplier_bp}, "
+            f"{timing_mask}u, {condition_mask}u, {duration}, {hit_times}}},"
         )
     lines.append("};")
     lines.append(f"inline constexpr size_t kGeneratedSkillEffectCount = "

@@ -729,7 +729,8 @@ python3 tools/skill_coverage.py --self-check
   `MakeActor` 把非零槽位复制到 `BattleActor::skill_ids`。
 - `tools/skill_coverage.py` 新增 `--cpp PATH`，生成
   `include/pkq/skill_effects_generated.hpp`（1483 条无重复：primary family、family/tag/stat
-  位掩码、target_shape、ratio/percent/chance/flat/duration/times；保持 `--self-check` 通过）。
+  位掩码、target_shape、ratio/percent/chance/flat/reflect/multiplier/duration/times 以及
+  timing/condition 位掩码；保持 `--self-check` 通过）。
 - 新增 `include/pkq/skill_engine.hpp` + `src/skill_engine.cpp`：
   - `SkillDef` / `SkillCatalog`（合并表文本与生成元数据，支持空 Catalog 自测）；
   - `BuildSkillPrimitives` 生成效果原语计划；
@@ -778,6 +779,13 @@ python3 tools/skill_coverage.py --self-check
     - 追加攻击复用普攻公式、不额外回怒，并通过 `skill_id` 写入日志；
   - `CastSkill` 的 `dispel` 支持 `TargetEnemy + TargetAlly` 双边处理：
     `17284` 可同时移除敌方增益与我方减益。
+- 条件倍率与被动伤害系数：
+  - `skill_coverage.py --cpp` 新增 `multiplier_bp`（如“3倍”=30000）；
+  - `SkillCastModifiers` 由队伍战斗按被动槽位组装并传入 `CastSkill`：
+    - `12013`（`Passive + DamageCoefficient + ultimate`）把必杀伤害系数提升到 212%；
+    - `17263`（`LowHpTarget + ultimate`）在目标生命低于 20% 时把必杀伤害乘以 3；
+  - 修正 `BuildSkillPrimitives` 的 `100%` 基准不变，条件倍率只作用于命中目标的
+    单次伤害；默认 `damage_bp=10000` 保持旧调用方行为。
 - 新增自测：
   - `27233` 安装 300% 反伤并用 `12011` 命中验证 3 倍反弹；
   - `1007` 光环在 5 回合战斗中持续生效（4 次 1100 满额 + 1 次击杀余量）；
@@ -787,7 +795,9 @@ python3 tools/skill_coverage.py --self-check
     timing/condition 掩码断言（`17243/43017/17328/43024/17284/17263`）；
   - `43017` 在普通技能后必定追加一次普攻；
   - `17243` 必杀前眩晕使首回合敌方跳过，`17328` 在必杀后触发追击；
-  - `17284` 单次施放同时移除敌方增益与我方减益。
+  - `17284` 单次施放同时移除敌方增益与我方减益；
+  - `12013` 被动把必杀伤害从 1700 提升到 3604（212%）；`17263` 仅对 20% 血量以下
+    目标把必杀伤害从 1000 提升到 3000。
 
 ### 8.4 验证记录（M46b 本轮）
 

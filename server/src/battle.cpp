@@ -570,6 +570,33 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
   };
 
+  auto build_cast_modifiers = [&](const BattleActor& actor, bool is_ultimate) {
+    SkillCastModifiers modifiers;
+    if (skills == nullptr) return modifiers;
+    for (uint32_t id : collect_passive_ids(actor)) {
+      if (id == 0 || id > 0xFFFF) continue;
+      const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+      if (def == nullptr) continue;
+      if (def->primary_family == SkillFamily::kPassive &&
+          (def->stat_mask & kSkillStatMask_DamageCoefficient) != 0 &&
+          def->ratio_bp > 0) {
+        const uint32_t timing = is_ultimate
+                                    ? kSkillTimingMask_Ultimate
+                                    : kSkillTimingMask_NormalAttack;
+        if (def->HasTiming(timing)) {
+          modifiers.damage_bp = std::max(modifiers.damage_bp, def->ratio_bp);
+        }
+      }
+      if (is_ultimate && def->HasCondition(kSkillConditionMask_LowHpTarget) &&
+          def->HasTiming(kSkillTimingMask_Ultimate) && def->percent_bp > 0 &&
+          def->multiplier_bp > 0) {
+        modifiers.low_hp_threshold_bp = def->percent_bp;
+        modifiers.low_hp_damage_bp = def->multiplier_bp;
+      }
+    }
+    return modifiers;
+  };
+
   struct TurnEntry {
     BattleActor* actor;
     uint64_t speed;
@@ -628,8 +655,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
               run_pre_ultimate_passives(attacker, own_team, foe_team, round);
             }
             if (attacker.hp > 0 && !foe_team.AllDead()) {
+              const SkillCastModifiers modifiers =
+                  build_cast_modifiers(attacker, use_ultimate);
               SkillCastResult cast =
-                  CastSkill(*def, attacker, own_team, foe_team, rng, round);
+                  CastSkill(*def, attacker, own_team, foe_team, rng, round,
+                            &modifiers);
               if (cast.cast) {
                 attacker.damage_dealt += cast.total_damage;
                 result.log.insert(result.log.end(), cast.log.begin(), cast.log.end());
