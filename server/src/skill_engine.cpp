@@ -549,8 +549,20 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         bool any = false;
         for (BattleActor* target : targets) {
           if (target == nullptr || target->hp == 0) continue;
-          const uint64_t want =
+          uint64_t want =
               std::max<uint64_t>(1, ScaleBasis(target->max_hp, primitive.basis_points));
+          int32_t heal_mod = 0;
+          for (const BattleBuff& buff : target->buffs) {
+            heal_mod += buff.heal_taken_percent * std::max<int32_t>(1, buff.stacks);
+          }
+          if (heal_mod != 0) {
+            const int64_t pct = 100 + static_cast<int64_t>(heal_mod);
+            want = pct <= 0
+                       ? 0
+                       : static_cast<uint64_t>(
+                             static_cast<__uint128_t>(want) *
+                             static_cast<uint64_t>(pct) / 100);
+          }
           const uint64_t room =
               target->max_hp > target->hp ? target->max_hp - target->hp : 0;
           const uint64_t healed = std::min(want, room);
@@ -638,7 +650,9 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
           buff.is_permanent = primitive.duration <= 0;
           if (primitive.kind == SkillPrimitiveKind::kStatDebuff) {
             buff.is_debuff = true;
-            if ((primitive.stat_mask & kSkillStatMask_Speed) != 0) {
+            if (skill.HasTag(kSkillTagMask_HealReduction)) {
+              buff.heal_taken_percent -= percent;
+            } else if ((primitive.stat_mask & kSkillStatMask_Speed) != 0) {
               buff.speed_percent -= percent;
             } else if ((primitive.stat_mask & kSkillStatMask_Attack) != 0) {
               buff.attack_percent -= percent;

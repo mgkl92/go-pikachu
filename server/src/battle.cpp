@@ -358,6 +358,19 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           if (skill_id == 0 || skill_id > 0xFFFF) continue;
           const SkillDef* def = skills->Find(static_cast<uint16_t>(skill_id));
           if (def == nullptr) continue;
+          if (def->HasStat(kSkillStatMask_EnergyMax) &&
+              def->flat_value > 0) {
+            actor.energy_max += static_cast<uint32_t>(def->flat_value);
+          }
+          if (def->HasStat(kSkillStatMask_InitialEnergy) &&
+              def->flat_value > 0) {
+            actor.anger += static_cast<uint32_t>(def->flat_value);
+          } else if (def->primary_family == SkillFamily::kEnergy &&
+                     def->HasTiming(kSkillTimingMask_OnEnter) &&
+                     def->flat_value > 0 &&
+                     !def->HasStat(kSkillStatMask_EnergyMax)) {
+            actor.anger += static_cast<uint32_t>(def->flat_value);
+          }
           if (def->HasTag(kSkillTagMask_Invulnerable) &&
               def->HasTiming(kSkillTimingMask_OnEnter) && def->duration > 0) {
             BattleBuff buff;
@@ -368,15 +381,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             buff.damage_taken_percent -= 100;
             actor.buffs.push_back(buff);
           }
-          if (def->primary_family == SkillFamily::kEnergy) {
-            if (def->HasStat(kSkillStatMask_EnergyMax) && def->flat_value > 0) {
-              actor.energy_max += static_cast<uint32_t>(def->flat_value);
-            }
-            if (def->HasStat(kSkillStatMask_InitialEnergy) &&
-                def->flat_value > 0) {
-              actor.anger += static_cast<uint32_t>(def->flat_value);
-            }
-          } else if (def->primary_family == SkillFamily::kAura ||
+          if (def->primary_family == SkillFamily::kAura ||
                      def->primary_family == SkillFamily::kReflect ||
                      (def->primary_family == SkillFamily::kShield &&
                       def->HasTiming(kSkillTimingMask_OnEnter) &&
@@ -504,6 +509,19 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             if (hot_skill == 0) hot_skill = buff.buff_id;
           }
           if (hot_total > 0) {
+            int32_t heal_mod = 0;
+            for (const BattleBuff& buff : actor.buffs) {
+              heal_mod += buff.heal_taken_percent *
+                          std::max<int32_t>(1, buff.stacks);
+            }
+            if (heal_mod != 0) {
+              const int64_t pct = 100 + static_cast<int64_t>(heal_mod);
+              hot_total = pct <= 0
+                              ? 0
+                              : static_cast<uint64_t>(
+                                    static_cast<__uint128_t>(hot_total) *
+                                    static_cast<uint64_t>(pct) / 100);
+            }
             const uint64_t room = actor.max_hp > actor.hp
                                       ? static_cast<uint64_t>(actor.max_hp - actor.hp)
                                       : 0;
@@ -747,6 +765,58 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             BattleActor& victim = *alive[pick(rng)];
             const uint32_t cost = static_cast<uint32_t>(-def->energy_value);
             victim.anger = victim.anger > cost ? victim.anger - cost : 0;
+          }
+        }
+      } else if (was_ultimate &&
+                 def->primary_family == SkillFamily::kHeal &&
+                 def->HasTiming(kSkillTimingMask_AfterUltimate |
+                                kSkillTimingMask_Ultimate) &&
+                 def->percent2_bp > 0) {
+        if (!roll_chance(trigger_chance_bp(*def))) continue;
+        const int32_t pct = def->percent2_bp / 100;
+        const bool team_heal =
+            def->HasTag(kSkillTagMask_TargetAll) ||
+            def->HasTag(kSkillTagMask_TeamEffect) ||
+            def->target_shape == SkillTargetShape::kAoe;
+        std::vector<BattleActor*> heal_targets;
+        if (team_heal) {
+          for (size_t i = 0; i < own.count; ++i) {
+            if (own.members[i].hp > 0) heal_targets.push_back(&own.members[i]);
+          }
+        } else if (actor.hp > 0) {
+          heal_targets.push_back(&actor);
+        }
+        for (BattleActor* target : heal_targets) {
+          uint64_t want = std::max<uint64_t>(
+              1, static_cast<uint64_t>(target->max_hp) *
+                     static_cast<uint64_t>(pct) / 100);
+          int32_t heal_mod = 0;
+          for (const BattleBuff& buff : target->buffs) {
+            heal_mod += buff.heal_taken_percent * std::max<int32_t>(1, buff.stacks);
+          }
+          if (heal_mod != 0) {
+            const int64_t modifier = 100 + static_cast<int64_t>(heal_mod);
+            want = modifier <= 0
+                       ? 0
+                       : static_cast<uint64_t>(
+                             static_cast<__uint128_t>(want) *
+                             static_cast<uint64_t>(modifier) / 100);
+          }
+          const uint64_t room = target->max_hp > target->hp
+                                    ? static_cast<uint64_t>(target->max_hp - target->hp)
+                                    : 0;
+          const uint64_t healed = std::min(want, room);
+          if (healed > 0) {
+            target->hp += static_cast<uint32_t>(healed);
+            BattleLogEntry heal_log;
+            heal_log.round = round;
+            heal_log.actor = actor.camp;
+            heal_log.hp_left = target->hp;
+            heal_log.target_slot = target->slot;
+            heal_log.actor_slot = actor.slot;
+            heal_log.heal = healed;
+            heal_log.skill_id = def->id;
+            result.log.push_back(heal_log);
           }
         }
       } else if (was_ultimate &&

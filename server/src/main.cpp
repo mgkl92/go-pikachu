@@ -885,6 +885,15 @@ int SelfTest() {
     const pkq::GeneratedSkillEffect* negate_stun = pkq::FindGeneratedSkill(43021);
     const pkq::GeneratedSkillEffect* invuln_enter = pkq::FindGeneratedSkill(38033);
     const pkq::GeneratedSkillEffect* invuln_ult = pkq::FindGeneratedSkill(17213);
+    const pkq::GeneratedSkillEffect* heal_reduce = pkq::FindGeneratedSkill(17224);
+    const pkq::GeneratedSkillEffect* heal_proc = pkq::FindGeneratedSkill(2003);
+    expect(heal_reduce != nullptr &&
+               heal_reduce->primary_family == pkq::SkillFamily::kDamageSingle &&
+               (heal_reduce->tag_mask & pkq::kSkillTagMask_HealReduction) != 0 &&
+               heal_proc != nullptr &&
+               heal_proc->primary_family == pkq::SkillFamily::kHeal &&
+               heal_proc->chance_bp == 200 && heal_proc->percent2_bp == 1000,
+           "17224 is damage + heal reduction and 2003 carries 2% proc / 10% heal");
     expect(jade7 != nullptr && jade7->charge_count == 7 &&
                (jade7->tag_mask & pkq::kSkillTagMask_JadeShield) != 0 &&
                jade8 != nullptr && jade8->charge_count == 8 &&
@@ -2569,6 +2578,99 @@ int SelfTest() {
     }
     expect(hot_ticks == 3 && hot_heal == 2100,
            "43030 applies a 10% HoT for 3 rounds to surviving allies on death");
+  }
+
+  // M46b-2: heal reduction and post-ultimate heal procs.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam allies;
+      allies.camp = 0;
+      pkq::BattleTeam enemies;
+      enemies.camp = 1;
+      pkq::BattleActor caster = actor_of(10000, 1000, 10, 1, 0);
+      pkq::BattleActor victim = actor_of(10000, 10, 1, -1, 1);
+      allies.Add(caster);
+      enemies.Add(victim);
+      std::mt19937_64 rng(1501);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(17224), allies.members[0], allies,
+                         enemies, rng, 1);
+      const bool reduced = !enemies.members[0].buffs.empty() &&
+                           enemies.members[0].buffs[0].heal_taken_percent == -50 &&
+                           enemies.members[0].buffs[0].turns_left == 2;
+      expect(cast.cast && enemies.members[0].hp == 9500 && reduced,
+             "17224 deals 500 damage and applies -50% healing taken for 2 rounds");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1, 1000, 1, 0);
+      hero.hp = 500;
+      pkq::BattleBuff hot;
+      hot.buff_id = 43030;
+      hot.heal_percent_per_turn = 10;
+      hot.turns_left = 1;
+      hero.buffs.push_back(hot);
+      pkq::BattleBuff reduce;
+      reduce.buff_id = 17224;
+      reduce.is_debuff = true;
+      reduce.heal_taken_percent = -50;
+      reduce.turns_left = 2;
+      hero.buffs.push_back(reduce);
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(100000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 1502, 0, 0, &skill_catalog);
+      uint64_t hot_heal = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.skill_id == 43030 && e.heal > 0) hot_heal += e.heal;
+      }
+      expect(hot_heal == 50,
+             "heal reduction halves HoT ticks from 100 to 50");
+    }
+
+    {
+      bool proc_found = false;
+      for (uint64_t seed = 1; seed <= 500 && !proc_found; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(1000, 100, 1000, 1, 0);
+        hero.hp = 500;
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 2003;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.skill_id == 2003 && e.heal == 100) {
+            proc_found = true;
+            break;
+          }
+        }
+      }
+      expect(proc_found,
+             "2003 procs a 10% max HP heal after an ultimate and grants +100 initial energy");
+    }
   }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap

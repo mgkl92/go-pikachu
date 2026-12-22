@@ -176,6 +176,7 @@ def classify(record: SkillRecord) -> None:
         re.search(r"造成[^。；\n]{0,32}(?:伤害|点伤害|\d+(?:\.\d+)?%|\d+倍)", compact)
         or re.search(r"造成\s*[^。；\n]{0,12}伤害", compact)
         or re.search(r"造成[^。；\n]{0,12}点伤害", compact)
+        or re.search(r"重创[^。；\n]{0,10}(?:敌人|敌方|目标)", compact)
     )
     target_shape, target_tags = _target_info(compact)
     tags.extend(target_tags)
@@ -203,8 +204,17 @@ def classify(record: SkillRecord) -> None:
     ):
         _add(families, tags, "multi_hit", "multi_hit")
 
-    # ---- heal -------------------------------------------------------------
-    if re.search(
+    # ---- heal / heal reduction -------------------------------------------
+    heal_reduction = bool(
+        re.search(
+            r"治疗效果(?:降低|减少|下降)|(?:降低|减少)[^。；\n]{0,8}治疗效果",
+            compact,
+        )
+    )
+    if heal_reduction:
+        _add(families, tags, "stat_debuff", "stat_down")
+        tags.append("heal_reduction")
+    elif re.search(
         r"治疗|治愈|生命回复|"
         r"(?:回复|恢复|回复了)[^。；\n]{0,14}(?:生命|血量|HP|生命值)|"
         r"(?:生命|血量)[^。；\n]{0,6}(?:回复|恢复)",
