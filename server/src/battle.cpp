@@ -367,8 +367,26 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                       def->HasTiming(kSkillTimingMask_OnEnter) &&
                       def->HasTag(kSkillTagMask_TeamEffect))) {
             // Permanent team/self buffs (attack aura, HP aura, damage aura,
-            // damage mitigation aura, reflect aura, etc.).
-            CastSkill(*def, actor, own_team, foe_team, rng, 0);
+            // damage mitigation aura, reflect aura, etc.). Strip attack/DoT
+            // families so an aura whose description also mentions a strike
+            // cannot deal silent damage during battle setup.
+            SkillDef startup_def = *def;
+            if (def->primary_family == SkillFamily::kAura) {
+              startup_def.family_mask = kSkillFamilyMask_StatBuff;
+            } else if (def->primary_family == SkillFamily::kReflect) {
+              startup_def.family_mask = kSkillFamilyMask_Reflect;
+            } else {
+              startup_def.family_mask = kSkillFamilyMask_Shield;
+            }
+            CastSkill(startup_def, actor, own_team, foe_team, rng, 0);
+          } else if (def->HasTag(kSkillTagMask_SelfMitigation) &&
+                     def->percent_bp > 0) {
+            BattleBuff buff;
+            buff.buff_id = def->id;
+            buff.is_debuff = false;
+            buff.is_permanent = true;
+            buff.damage_taken_percent -= def->percent_bp / 100;
+            actor.buffs.push_back(buff);
           } else if (def->primary_family == SkillFamily::kRevive) {
             if (actor.revive_charges == 0) {
               actor.revive_charges = 1;
@@ -741,6 +759,31 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   constexpr uint8_t kMaxRounds = 30;
   for (uint8_t round = 1; round <= kMaxRounds; ++round) {
     result.rounds = round;
+    if (skills != nullptr) {
+      // Round-start dispels (37081/47078): execute only the dispel primitive
+      // and skip weather/state-gated awakenings (37058/47057).
+      for (size_t camp = 0; camp < 2; ++camp) {
+        for (size_t i = 0; i < teams[camp].count; ++i) {
+          BattleActor& actor = teams[camp].members[i];
+          if (actor.hp == 0) continue;
+          for (uint32_t id : collect_passive_ids(actor)) {
+            if (id == 0 || id > 0xFFFF) continue;
+            const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+            if (def == nullptr) continue;
+            if (def->primary_family != SkillFamily::kDispel ||
+                !def->HasTiming(kSkillTimingMask_RoundStart) ||
+                def->HasCondition(kSkillConditionMask_Weather |
+                                  kSkillConditionMask_State)) {
+              continue;
+            }
+            SkillDef filtered = *def;
+            filtered.family_mask = kSkillFamilyMask_Dispel;
+            CastSkill(filtered, actor, teams[camp], teams[1 - camp], rng,
+                      round);
+          }
+        }
+      }
+    }
     std::vector<TurnEntry> order;
     for (size_t camp = 0; camp < 2; ++camp) {
       for (size_t i = 0; i < teams[camp].count; ++i) {

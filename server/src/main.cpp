@@ -876,11 +876,15 @@ int SelfTest() {
     const pkq::GeneratedSkillEffect* energy_max = pkq::FindGeneratedSkill(1005);
     const pkq::GeneratedSkillEffect* energy_restore = pkq::FindGeneratedSkill(17214);
     const pkq::GeneratedSkillEffect* energy_drain = pkq::FindGeneratedSkill(15024);
+    const pkq::GeneratedSkillEffect* self_mitigation = pkq::FindGeneratedSkill(37233);
     expect(energy_max != nullptr &&
                (energy_max->stat_mask & pkq::kSkillStatMask_EnergyMax) != 0 &&
                energy_restore != nullptr && energy_restore->energy_value == 25 &&
                energy_drain != nullptr && energy_drain->energy_value == -50 &&
-               energy_drain->chance_bp == 5000,
+               energy_drain->chance_bp == 5000 &&
+               self_mitigation != nullptr &&
+               (self_mitigation->tag_mask &
+                pkq::kSkillTagMask_SelfMitigation) != 0,
            "energy metadata carries EnergyMax stat and signed N点能量 deltas");
     const pkq::GeneratedSkillEffect* reflect3 = pkq::FindGeneratedSkill(27233);
     const pkq::GeneratedSkillEffect* reflect2 = pkq::FindGeneratedSkill(17233);
@@ -2004,6 +2008,139 @@ int SelfTest() {
       }
       expect(drained,
              "15024 drains 50 enemy energy after an ultimate so the rival skips its own ultimate");
+    }
+  }
+
+  // M46b-2: startup sanitization, self mitigation and enemy field auras.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1, 1, 1, 0);
+      hero.skill_slots[6] = 37233;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(100000, 1000, 2000, -1, 1);
+      rival.skill_slots[0] = 12021;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 801, 0, 0, &skill_catalog);
+      bool mitigated = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 1 && e.skill_id == 12021) {
+          mitigated = e.damage == 900;
+          break;
+        }
+      }
+      expect(mitigated, "37233 installs a permanent 10% self mitigation buff");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1, 1, 1, 0);
+      hero.skill_slots[6] = 37113;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(100000, 1000, 2000, -1, 1);
+      rival.skill_slots[0] = 12021;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 802, 0, 0, &skill_catalog);
+      bool weakened = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 1 && e.skill_id == 12021) {
+          weakened = e.damage == 900;
+          break;
+        }
+      }
+      expect(weakened, "37113 field aura lowers enemy outgoing damage by 10%");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(10000, 1, 1, 1, 0);
+      hero.skill_slots[6] = 37081;
+      pkq::BattleBuff dot;
+      dot.buff_id = 43027;
+      dot.is_debuff = true;
+      dot.dot_percent_per_turn = 10;
+      dot.turns_left = 3;
+      hero.buffs.push_back(dot);
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(100000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 804, 0, 0, &skill_catalog);
+      bool dot_ticked = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.skill_id == 43027) dot_ticked = true;
+      }
+      expect(!dot_ticked,
+             "37081 cleanses ally debuffs at round start before DoT ticks");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1, 1, 1, 0);
+      hero.skill_slots[6] = 47078;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(100000, 1000, 2000, -1, 1);
+      rival.skill_slots[0] = 12021;
+      pkq::BattleBuff enemy_buff;
+      enemy_buff.buff_id = 1007;
+      enemy_buff.is_debuff = false;
+      enemy_buff.attack_percent = 100;
+      rival.buffs.push_back(enemy_buff);
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 805, 0, 0, &skill_catalog);
+      bool dispelled = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 1 && e.skill_id == 12021) {
+          dispelled = e.damage == 1000;
+          break;
+        }
+      }
+      expect(dispelled,
+             "47078 dispels enemy buffs at round start so the attack is not doubled");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 1000, 1, 0);
+      hero.skill_slots[0] = 12021;
+      hero.skill_slots[6] = 38093;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 803, 0, 0, &skill_catalog);
+      expect(result.win && !result.log.empty() &&
+                 result.log[0].skill_id == 12021,
+             "38093 startup only installs its aura and never deals silent damage");
     }
   }
 
