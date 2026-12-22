@@ -35,6 +35,9 @@ struct BattleBuff {
   int32_t damage_dealt_percent = 0;    // outgoing damage bonus, e.g. damage auras
   int32_t shield_percent = 0;          // absorb this share of the next hit
   uint8_t shield_charges = 0;          // remaining hits the shield can absorb
+  uint8_t shield_max_charges = 0;      // rechargeable shield capacity (0 = one-shot)
+  uint8_t shield_recharge_delay = 0;   // rounds to wait before refilling charges
+  uint8_t shield_recharge_left = 0;    // countdown while depleted
   int32_t dot_percent_per_turn = 0;    // damage-over-time share of max HP
   int32_t reflect_percent = 0;         // reflected share in basis points (100% = 10000)
   bool is_stun = false;                // skip the actor's turn while active

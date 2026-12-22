@@ -142,11 +142,16 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(BattleActor& target,
     remaining -= absorb;
     absorbed += absorb;
     --buff.shield_charges;
+    if (buff.shield_charges == 0 && buff.shield_recharge_delay > 0) {
+      buff.shield_recharge_left = buff.shield_recharge_delay;
+    }
   }
   target.buffs.erase(
       std::remove_if(target.buffs.begin(), target.buffs.end(),
                      [](const BattleBuff& buff) {
-                       return buff.shield_percent > 0 && buff.shield_charges == 0;
+                       return buff.shield_percent > 0 &&
+                              buff.shield_charges == 0 &&
+                              buff.shield_recharge_delay == 0;
                      }),
       target.buffs.end());
   const uint64_t hp_loss = std::min<uint64_t>(remaining, target.hp);
@@ -387,6 +392,21 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             buff.is_permanent = true;
             buff.damage_taken_percent -= def->percent_bp / 100;
             actor.buffs.push_back(buff);
+          } else if (def->HasTag(kSkillTagMask_JadeShield) &&
+                     def->percent_bp > 0) {
+            const int charges = def->charge_count > 0 ? def->charge_count : 7;
+            const int32_t percent = std::max<int32_t>(
+                0, std::min<int32_t>(100, def->percent_bp / 100));
+            BattleBuff buff;
+            buff.buff_id = def->id;
+            buff.is_debuff = false;
+            buff.is_permanent = true;
+            buff.shield_percent = percent;
+            buff.shield_charges = static_cast<uint8_t>(
+                std::min<int>(charges, std::numeric_limits<uint8_t>::max()));
+            buff.shield_max_charges = buff.shield_charges;
+            buff.shield_recharge_delay = 2;
+            actor.buffs.push_back(buff);
           } else if (def->primary_family == SkillFamily::kRevive) {
             if (actor.revive_charges == 0) {
               actor.revive_charges = 1;
@@ -462,8 +482,15 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           log_entry.skill_id = static_cast<uint16_t>(dot_ids[d]);
           result.log.push_back(log_entry);
         }
-        // Decrement timed buffs; stun is consumed on the skipped turn instead.
+        // Recharge depleted multi-charge shields after their delay; timed buffs
+        // still decrement normally.
         for (BattleBuff& buff : actor.buffs) {
+          if (buff.shield_recharge_delay > 0 && buff.shield_charges == 0) {
+            if (buff.shield_recharge_left > 0) --buff.shield_recharge_left;
+            if (buff.shield_recharge_left == 0) {
+              buff.shield_charges = buff.shield_max_charges;
+            }
+          }
           if (buff.is_stun || buff.is_permanent) continue;
           if (buff.turns_left > 0) --buff.turns_left;
         }

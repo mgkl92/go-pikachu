@@ -20,6 +20,7 @@ SkillPrimitive MakePrimitive(SkillPrimitiveKind kind, const SkillDef& def,
   primitive.chance_bp = def.chance_bp;
   primitive.flat_value = def.flat_value;
   primitive.energy_value = def.energy_value;
+  primitive.charge_count = def.charge_count;
   primitive.reflect_bp = def.reflect_bp;
   primitive.duration = def.duration;
   primitive.times = times;
@@ -56,6 +57,7 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.chance_bp = generated.chance_bp;
     def.flat_value = generated.flat_value;
     def.energy_value = generated.energy_value;
+    def.charge_count = generated.charge_count;
     def.reflect_bp = generated.reflect_bp;
     def.multiplier_bp = generated.multiplier_bp;
     def.timing_mask = generated.timing_mask;
@@ -348,7 +350,7 @@ std::vector<uint32_t> PassiveSkillIds(const BattleActor& actor) {
 }
 
 bool RollNegatePassive(BattleActor& carrier, bool require_team_tag,
-                       std::mt19937_64& rng) {
+                       BattleActor& attacker, std::mt19937_64& rng) {
   if (carrier.hp == 0) return false;
   for (uint32_t id : PassiveSkillIds(carrier)) {
     if (id == 0 || id > 0xFFFF) continue;
@@ -368,7 +370,21 @@ bool RollNegatePassive(BattleActor& carrier, bool require_team_tag,
                                               : effect->percent_bp;
     if (chance_bp <= 0) chance_bp = 10000;
     std::uniform_int_distribution<int> dist(0, 9999);
-    if (dist(rng) < std::min<int32_t>(10000, chance_bp)) return true;
+    if (dist(rng) >= std::min<int32_t>(10000, chance_bp)) continue;
+    if (attacker.hp > 0 &&
+        (effect->tag_mask & kSkillTagMask_NegateStun) != 0) {
+      int32_t stun_chance = effect->percent2_bp > 0 ? effect->percent2_bp
+                                                    : 10000;
+      if (dist(rng) < std::min<int32_t>(10000, stun_chance)) {
+        BattleBuff stun;
+        stun.buff_id = effect->id;
+        stun.is_debuff = true;
+        stun.is_stun = true;
+        stun.turns_left = 1;
+        attacker.buffs.push_back(stun);
+      }
+    }
+    return true;
   }
   return false;
 }
@@ -376,15 +392,13 @@ bool RollNegatePassive(BattleActor& carrier, bool require_team_tag,
 }  // namespace
 
 bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
-                             const BattleActor& attacker,
-                             std::mt19937_64& rng) {
-  (void)attacker;
-  if (RollNegatePassive(target, false, rng)) return true;
+                             BattleActor& attacker, std::mt19937_64& rng) {
+  if (RollNegatePassive(target, false, attacker, rng)) return true;
   if (target_team == nullptr) return false;
   for (size_t i = 0; i < target_team->count; ++i) {
     BattleActor& carrier = target_team->members[i];
     if (&carrier == &target || carrier.hp == 0) continue;
-    if (RollNegatePassive(carrier, true, rng)) return true;
+    if (RollNegatePassive(carrier, true, attacker, rng)) return true;
   }
   return false;
 }

@@ -37,6 +37,7 @@ struct SkillDef {
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
   int32_t energy_value = 0;  // signed energy delta parsed from "N点能量"
+  int16_t charge_count = 0;  // shield/jade charge count from description
   int32_t reflect_bp = 0;
   int32_t multiplier_bp = 0;
   uint32_t timing_mask = 0;
@@ -115,6 +116,7 @@ struct SkillPrimitive {
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
   int32_t energy_value = 0;
+  int16_t charge_count = 0;
   int32_t reflect_bp = 0;
   int16_t duration = 0;
   int16_t times = 1;
@@ -149,8 +151,7 @@ struct SkillCastModifiers {
 // Rolls self/team damage-negation passives (37195/47017/47195/43021/47194/
 // 37096/47097) for one incoming hit. Returns true when the hit is avoided.
 bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
-                             const BattleActor& attacker,
-                             std::mt19937_64& rng);
+                             BattleActor& attacker, std::mt19937_64& rng);
 
 SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                           BattleTeam& allies, BattleTeam& enemies,

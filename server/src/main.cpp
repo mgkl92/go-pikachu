@@ -880,6 +880,15 @@ int SelfTest() {
     const pkq::GeneratedSkillEffect* lightning_double = pkq::FindGeneratedSkill(37293);
     const pkq::GeneratedSkillEffect* always_double = pkq::FindGeneratedSkill(38033);
     const pkq::GeneratedSkillEffect* negate_passive = pkq::FindGeneratedSkill(37195);
+    const pkq::GeneratedSkillEffect* jade7 = pkq::FindGeneratedSkill(37053);
+    const pkq::GeneratedSkillEffect* jade8 = pkq::FindGeneratedSkill(47054);
+    const pkq::GeneratedSkillEffect* negate_stun = pkq::FindGeneratedSkill(43021);
+    expect(jade7 != nullptr && jade7->charge_count == 7 &&
+               (jade7->tag_mask & pkq::kSkillTagMask_JadeShield) != 0 &&
+               jade8 != nullptr && jade8->charge_count == 8 &&
+               negate_stun != nullptr &&
+               (negate_stun->tag_mask & pkq::kSkillTagMask_NegateStun) != 0,
+           "37053/47054 carry 7/8 龙之宝玉 charges");
     expect(negate_passive != nullptr &&
                (negate_passive->tag_mask &
                 pkq::kSkillTagMask_DamageNegate) != 0 &&
@@ -2285,6 +2294,89 @@ int SelfTest() {
       }
       expect(saw_negated && saw_hit,
              "37195 negates incoming damage with a 10% roll and lets other hits through");
+    }
+  }
+
+  // M46b-2: multi-charge rechargeable jade shields.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(10000, 1, 1, 1, 0);
+      hero.skill_slots[6] = 37053;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000, 1000, 2000, -1, 1);
+      rival.skill_slots[0] = 12021;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 1001, 0, 0, &skill_catalog);
+      std::vector<uint32_t> damages;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 1 && e.skill_id == 12021) damages.push_back(e.damage);
+      }
+      expect(damages.size() >= 9 && damages[0] == 600 &&
+                 damages[6] == 600 && damages[7] == 1000 &&
+                 damages[8] == 600,
+             "37053 blocks 40% with 7 charges, recharges after 2 rounds and blocks again");
+    }
+  }
+
+  // M46b-2: negate reactions can also interrupt the attacker.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      bool saw_interrupted = false;
+      for (uint64_t seed = 1; seed <= 100 && !saw_interrupted; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(100000, 1, 1, 1, 0);
+        hero.skill_slots[6] = 43021;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        pkq::BattleActor rival = actor_of(100000, 1000, 2000, -1, 1);
+        rival.skill_slots[0] = 12021;
+        enemy.Add(rival);
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        bool round1_hit = false;
+        bool round2_hit = false;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.actor != 1 || e.skill_id != 12021) continue;
+          if (e.round == 1) round1_hit = true;
+          if (e.round == 2) round2_hit = true;
+        }
+        if (!round1_hit && !round2_hit) saw_interrupted = true;
+      }
+      expect(saw_interrupted,
+             "43021 negates an attack and stuns the attacker for the next round");
     }
   }
 

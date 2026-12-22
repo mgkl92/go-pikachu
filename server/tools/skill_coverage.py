@@ -230,6 +230,10 @@ def classify(record: SkillRecord) -> None:
         compact,
     ):
         tags.append("damage_negate")
+    if re.search(r"破坏1个龙之宝玉|拥有\d+个龙之宝玉", compact):
+        tags.append("jade_shield")
+    if re.search(r"打断敌方攻击|使得攻击方陷入幻术无法行动", compact):
+        tags.append("negate_stun")
 
     # ---- stat buff / debuff ----------------------------------------------
     stats = (
@@ -611,6 +615,10 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
         except ValueError:
             pass
 
+    charges: list[int] = []
+    for m in re.finditer(r"拥有\s*(\d+)\s*个[^，。；\n]{0,6}宝玉", compact):
+        charges.append(int(m.group(1)))
+        break
     energy_values: list[int] = []
     for m in re.finditer(
         r"(降低|减少|扣除|消耗|恢复|回复|增加|提升)[^，。；\n]{0,30}?(\d+)\s*点?能量",
@@ -632,6 +640,7 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
         "times": times,
         "flat_values": flat_values,
         "energy_values": energy_values,
+        "charges": charges,
         "stats": stats,
         "timings": timings,
         "conditions": conditions,
@@ -953,6 +962,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
     lines.append("  int32_t chance_bp = 0;      // first chance, 100% = 10000")
     lines.append("  int32_t flat_value = 0;     // first flat value (e.g. initial energy +100)")
     lines.append("  int32_t energy_value = 0;   // signed energy delta from N点能量, e.g. +25 / -50")
+    lines.append("  int16_t charge_count = 0;   // shield/jade charge count when described")
     lines.append("  int32_t reflect_bp = 0;     // reflect share for reflect-family skills, 100% = 10000")
     lines.append("  int32_t multiplier_bp = 0;  // N-times damage multiplier, 100% = 10000")
     lines.append("  uint32_t timing_mask = 0;   // when the effect fires (after_ultimate, normal_attack, ...)")
@@ -1004,6 +1014,8 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
         flat_value = int(flat_values[0]) if flat_values else _stat_flat_value(r)
         energy_values = r.params.get("energy_values", [])
         energy_value = int(energy_values[0]) if energy_values else 0
+        charge_values = r.params.get("charges", [])
+        charge_count = int(charge_values[0]) if charge_values else 0
         reflect_bp = _reflect_bp(r)
         multiplier_bp = _multiplier_bp(r)
         duration = int(durations[0]) if durations else 0
@@ -1016,7 +1028,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
             f"  {{{sid}, {int(r.damage_type or 0)}, {primary}, {target_shape}, "
             f"{families_mask}u, {tags_mask}ULL, {stat_mask}ULL, "
             f"{ratio_bp}, {ratio2_bp}, {percent_bp}, {percent2_bp}, "
-            f"{chance_bp}, {flat_value}, {energy_value}, {reflect_bp}, {multiplier_bp}, "
+            f"{chance_bp}, {flat_value}, {energy_value}, {charge_count}, {reflect_bp}, {multiplier_bp}, "
             f"{timing_mask}u, {condition_mask}u, {duration}, {hit_times}}},"
         )
     lines.append("};")
