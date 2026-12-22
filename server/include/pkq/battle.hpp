@@ -31,6 +31,7 @@ struct BattleBuff {
   int32_t defense_percent = 0;
   int32_t speed_percent = 0;
   int32_t damage_taken_percent = 0;
+  int32_t damage_dealt_percent = 0;    // outgoing damage bonus, e.g. damage auras
   int32_t shield_percent = 0;          // absorb this share of the next hit
   uint8_t shield_charges = 0;          // remaining hits the shield can absorb
   int32_t dot_percent_per_turn = 0;    // damage-over-time share of max HP
@@ -101,6 +102,7 @@ struct BattleStats {
   uint64_t defense = 0;
   uint64_t speed = 0;
   int32_t damage_taken_percent = 0;
+  int32_t damage_dealt_percent = 0;
 };
 
 // Keeps the wire/domain actor fields and runtime buff modifiers separate from

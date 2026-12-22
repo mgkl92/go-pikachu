@@ -786,6 +786,17 @@ python3 tools/skill_coverage.py --self-check
     - `17263`（`LowHpTarget + ultimate`）在目标生命低于 20% 时把必杀伤害乘以 3；
   - 修正 `BuildSkillPrimitives` 的 `100%` 基准不变，条件倍率只作用于命中目标的
     单次伤害；默认 `damage_bp=10000` 保持旧调用方行为。
+- 开场光环（`on_enter`）扩展：
+  - 生成表将“造成的伤害/提升伤害”识别为 `DamageValue` 属性，`8004/38063/37153`
+    等开场伤害光环可进入 `kStatBuff`；
+  - `SkillDef` 的 `Attack/Hp/DamageValue` 属性与 `BattleBuff` 扩展：
+    - `1028/1036/1040` 等开场攻击/生命百分比光环直接作用于全队；
+    - `1040` 等永久生命光环同步按比例放大 `max_hp` 与当前 `hp`（`TotalMaxHp` 同步）；
+    - `8004/38063` 等 `DamageValue` 光环提升 `BattleStats::damage_dealt_percent`，
+      技能与普攻伤害均按该比例放大；
+  - `8006` 等 `TeamEffect + OnEnter` 的减伤光环生成永久 `damage_taken_percent` 负值，
+    在 `StatsResolver::ApplyDamage` 中减伤；避免 `BuildSkillPrimitives` 把
+    primary=Aura 的“造成的伤害增加”误当成攻击型 damage primitive。
 - 新增自测：
   - `27233` 安装 300% 反伤并用 `12011` 命中验证 3 倍反弹；
   - `1007` 光环在 5 回合战斗中持续生效（4 次 1100 满额 + 1 次击杀余量）；
@@ -797,7 +808,10 @@ python3 tools/skill_coverage.py --self-check
   - `17243` 必杀前眩晕使首回合敌方跳过，`17328` 在必杀后触发追击；
   - `17284` 单次施放同时移除敌方增益与我方减益；
   - `12013` 被动把必杀伤害从 1700 提升到 3604（212%）；`17263` 仅对 20% 血量以下
-    目标把必杀伤害从 1000 提升到 3000。
+    目标把必杀伤害从 1000 提升到 3000；
+  - `1028` 开场攻击/生命 +50%（伤害 1500、最大生命 1500），`1040` 生命 +80%
+    （最大/当前生命 1800），`8004` 伤害 +15%（伤害 1150），`8006` 受到伤害 -15%
+    （1000 → 850）。
 
 ### 8.4 验证记录（M46b 本轮）
 

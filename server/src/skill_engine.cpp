@@ -99,9 +99,10 @@ std::vector<SkillPrimitive> BuildSkillPrimitives(const SkillDef& def) {
   std::vector<SkillPrimitive> out;
   const int32_t damage_basis = def.ratio_bp != 0 ? def.ratio_bp : def.percent_bp;
   const bool has_damage =
-      HasFamilyMask(def.family_mask, kSkillFamilyMask_DamageSingle) ||
-      HasFamilyMask(def.family_mask, kSkillFamilyMask_DamageAoe) ||
-      HasFamilyMask(def.family_mask, kSkillFamilyMask_MultiHit);
+      def.primary_family != SkillFamily::kAura &&
+      (HasFamilyMask(def.family_mask, kSkillFamilyMask_DamageSingle) ||
+       HasFamilyMask(def.family_mask, kSkillFamilyMask_DamageAoe) ||
+       HasFamilyMask(def.family_mask, kSkillFamilyMask_MultiHit));
   if (has_damage) {
     if (HasFamilyMask(def.family_mask, kSkillFamilyMask_MultiHit)) {
       out.push_back(MakePrimitive(SkillPrimitiveKind::kMultiHit, def, damage_basis,
@@ -352,7 +353,8 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
                                            enemies, rng);
         if (targets.empty()) continue;
-        const uint64_t attack = resolver.Resolve(caster).attack;
+        const BattleStats caster_stats = resolver.Resolve(caster);
+        const uint64_t attack = caster_stats.attack;
         int32_t basis = primitive.basis_points;
         if (basis <= 0) {
           basis = primitive.kind == SkillPrimitiveKind::kMultiHit ? 5000 : 10000;
@@ -361,6 +363,11 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                              ? std::max<int>(1, primitive.times)
                              : 1;
         uint64_t per_hit = std::max<uint64_t>(1, ScaleBasis(attack, basis));
+        if (caster_stats.damage_dealt_percent != 0) {
+          per_hit = std::max<uint64_t>(
+              1, StatsResolver::ScaleByPercent(per_hit,
+                                               caster_stats.damage_dealt_percent));
+        }
         if (modifiers != nullptr && modifiers->damage_bp != 10000) {
           per_hit = std::max<uint64_t>(1, ScaleBasis(per_hit, modifiers->damage_bp));
         }
@@ -478,15 +485,23 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
                                            enemies, rng);
         bool any = false;
+        const bool mitigation_aura =
+            skill.HasTag(kSkillTagMask_TeamEffect) &&
+            skill.HasTiming(kSkillTimingMask_OnEnter);
         for (BattleActor* target : targets) {
           if (target == nullptr || target->hp == 0) continue;
           BattleBuff buff;
           buff.buff_id = skill.id;
           buff.is_debuff = false;
-          buff.shield_percent = primitive.basis_points / 100;
-          buff.shield_charges = 1;
-          buff.turns_left = static_cast<uint8_t>(
-              std::max<int16_t>(1, primitive.duration));
+          if (mitigation_aura) {
+            buff.is_permanent = true;
+            buff.damage_taken_percent -= primitive.basis_points / 100;
+          } else {
+            buff.shield_percent = primitive.basis_points / 100;
+            buff.shield_charges = 1;
+            buff.turns_left = static_cast<uint8_t>(
+                std::max<int16_t>(1, primitive.duration));
+          }
           target->buffs.push_back(buff);
           any = true;
         }
@@ -536,6 +551,22 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             if ((primitive.stat_mask & kSkillStatMask_Speed) != 0 ||
                 (primitive.stat_mask & kSkillStatMask_AllStats) != 0) {
               buff.speed_percent += percent;
+            }
+            if ((primitive.stat_mask & kSkillStatMask_DamageValue) != 0 ||
+                (primitive.stat_mask & kSkillStatMask_AllStats) != 0) {
+              buff.damage_dealt_percent += percent;
+            }
+            if (buff.is_permanent &&
+                ((primitive.stat_mask & kSkillStatMask_Hp) != 0 ||
+                 (primitive.stat_mask & kSkillStatMask_AllStats) != 0)) {
+              const uint64_t scaled_max =
+                  StatsResolver::ScaleByPercent(target->max_hp, percent);
+              const uint64_t scaled_hp =
+                  StatsResolver::ScaleByPercent(target->hp, percent);
+              target->max_hp = static_cast<uint32_t>(std::min<uint64_t>(
+                  scaled_max, std::numeric_limits<uint32_t>::max()));
+              target->hp = static_cast<uint32_t>(std::min<uint64_t>(
+                  scaled_hp, target->max_hp));
             }
           }
           target->buffs.push_back(buff);

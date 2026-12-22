@@ -103,15 +103,18 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
   int32_t attack_percent = 0;
   int32_t speed_percent = 0;
   int32_t damage_taken_percent = 0;
+  int32_t damage_dealt_percent = 0;
   for (const BattleBuff& buff : actor.buffs) {
     const int32_t stacks = std::max<int32_t>(1, buff.stacks);
     attack_percent += buff.attack_percent * stacks;
     speed_percent += buff.speed_percent * stacks;
     damage_taken_percent += buff.damage_taken_percent * stacks;
+    damage_dealt_percent += buff.damage_dealt_percent * stacks;
   }
   stats.attack = ScaleByPercent(stats.attack, attack_percent);
   stats.speed = ScaleByPercent(stats.speed, speed_percent);
   stats.damage_taken_percent = damage_taken_percent;
+  stats.damage_dealt_percent = damage_dealt_percent;
   if (stats.hp > stats.max_hp) stats.hp = stats.max_hp;
   return stats;
 }
@@ -345,10 +348,12 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           if (def->primary_family == SkillFamily::kEnergy) {
             if (def->flat_value > 0) actor.anger += static_cast<uint32_t>(def->flat_value);
           } else if (def->primary_family == SkillFamily::kAura ||
-                     def->primary_family == SkillFamily::kReflect) {
-            // Permanent team/self buffs (attack aura, reflect aura, etc.).
-            const uint64_t before_anger = actor.anger;
-            (void)before_anger;
+                     def->primary_family == SkillFamily::kReflect ||
+                     (def->primary_family == SkillFamily::kShield &&
+                      def->HasTiming(kSkillTimingMask_OnEnter) &&
+                      def->HasTag(kSkillTagMask_TeamEffect))) {
+            // Permanent team/self buffs (attack aura, HP aura, damage aura,
+            // damage mitigation aura, reflect aura, etc.).
             CastSkill(*def, actor, own_team, foe_team, rng, 0);
           } else if (def->primary_family == SkillFamily::kRevive) {
             if (actor.revive_charges == 0) {
@@ -447,8 +452,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     const BattleStats attacker_stats = resolver.Resolve(attacker);
     const BattleStats defender_stats = resolver.Resolve(defender);
     const uint64_t roll = RollSpread(&rng, attacker_stats.attack);
-    const uint64_t raw_damage = DamageFromRoll(
+    uint64_t raw_damage = DamageFromRoll(
         attacker_stats.attack, defender_stats.max_hp, roll, 0);
+    raw_damage = StatsResolver::ScaleByPercent(
+        raw_damage, attacker_stats.damage_dealt_percent);
     const StatsResolver::DamageResult applied =
         resolver.ApplyDamage(defender, raw_damage);
     const uint64_t damage = applied.hp_loss;

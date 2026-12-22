@@ -533,16 +533,20 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
             times.append(int(m.group(1)))
         except ValueError:
             pass
-    stats = sorted(
-        set(
-            re.findall(
-                r"(?:神\.)?(?:攻击力?|生命值?|护甲|法抗|魔抗|双抗|速度|命中|闪避|暴击|"
-                r"韧性|破甲|法穿|抗性|抗晕|眩晕抵抗|全属性|伤害系数|伤害值|"
-                r"初始能量|能量上限|进阶等级)",
-                compact,
-            )
+    stats_set = set(
+        re.findall(
+            r"(?:神\.)?(?:攻击力?|生命值?|护甲|法抗|魔抗|双抗|速度|命中|闪避|暴击|"
+            r"韧性|破甲|法穿|抗性|抗晕|眩晕抵抗|全属性|伤害系数|伤害值|"
+            r"初始能量|能量上限|进阶等级)",
+            compact,
         )
     )
+    if "受到的伤害" not in compact and re.search(
+        r"造成的伤害(?:增加|提高|提升)|(?:提升|提高|增加)[^。；，]{0,8}伤害",
+        compact,
+    ):
+        stats_set.add("伤害值")
+    stats = sorted(stats_set)
     timings = []
     for kw, label in [
         ("登场", "on_enter"),
