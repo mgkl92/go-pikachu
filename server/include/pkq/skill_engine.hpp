@@ -36,6 +36,7 @@ struct SkillDef {
   int32_t percent2_bp = 0;
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
+  int32_t reflect_bp = 0;
   int16_t duration = 0;
   int16_t times = 0;
 
@@ -103,6 +104,7 @@ struct SkillPrimitive {
   int32_t basis_points = 0;  // 100% = 10000
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
+  int32_t reflect_bp = 0;
   int16_t duration = 0;
   int16_t times = 1;
   uint64_t stat_mask = 0;

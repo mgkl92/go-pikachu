@@ -5,6 +5,8 @@
 #include <random>
 #include <utility>
 
+#include "pkq/skill_engine.hpp"
+
 namespace pkq {
 namespace {
 
@@ -49,6 +51,7 @@ BattleActor MakeActor(const GerProto& proto, uint16_t level) {
   actor.speed = actor.attack;
   actor.camp = 0;
   actor.slot = 1;
+  actor.skill_slots = proto.skill_ids;
   for (uint16_t skill_id : proto.skill_ids) {
     if (skill_id != 0) actor.skill_ids.push_back(skill_id);
   }
@@ -141,6 +144,18 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(BattleActor& target,
   result.shield_absorbed = absorbed;
   result.dealt_damage = hp_loss + absorbed;
   result.lethal = hp_loss > 0 && target.hp == 0;
+  if (result.lethal && target.revive_charges > 0) {
+    --target.revive_charges;
+    const uint32_t pct = target.revive_hp_percent == 0 ? 100 : target.revive_hp_percent;
+    uint64_t restored = static_cast<uint64_t>(target.max_hp) * pct / 100;
+    if (restored == 0) restored = 1;
+    if (restored > target.max_hp) restored = target.max_hp;
+    target.hp = static_cast<uint32_t>(restored);
+    if (target.energy_max > 0) target.anger = target.energy_max;
+    result.revived = true;
+    result.revived_hp = target.hp;
+    result.lethal = false;
+  }
   return result;
 }
 
@@ -259,7 +274,8 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
 }
 
 BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
-                               uint64_t seed, uint32_t reward_exp, uint32_t reward_gold) {
+                               uint64_t seed, uint32_t reward_exp, uint32_t reward_gold,
+                               const SkillCatalog* skills) {
   BattleResult result;
   result.seed = seed;
   BattleTeam teams[2] = {player, enemy};
@@ -269,10 +285,147 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     for (size_t i = 0; i < teams[camp].count; ++i) {
       teams[camp].members[i].camp = static_cast<uint8_t>(camp);
       teams[camp].members[i].damage_dealt = 0;
+      if (teams[camp].members[i].energy_max == 0) {
+        teams[camp].members[i].energy_max = 100;
+      }
     }
   }
+
+  const StatsResolver resolver;
   std::mt19937_64 rng(seed);
-  StatsResolver resolver;
+
+  // Passive scheduler for raw slot indices 2..12 (skill3..skill12, skill100):
+  // energy passives add on-enter anger (e.g. 1003 初始能量 +100), aura/reflect
+  // passives install permanent team/self buffs, and revive passives grant one
+  // death save. Active slots 0/1 are never scheduled here, so a passive
+  // damage-coefficient row cannot be mistaken for an attack buff.
+  if (skills != nullptr) {
+    for (size_t camp = 0; camp < 2; ++camp) {
+      for (size_t i = 0; i < teams[camp].count; ++i) {
+        BattleActor& actor = teams[camp].members[i];
+        if (actor.hp == 0) continue;
+        BattleTeam& own_team = teams[camp];
+        BattleTeam& foe_team = teams[1 - camp];
+        bool has_slots = false;
+        for (uint16_t slot : actor.skill_slots) {
+          if (slot != 0) {
+            has_slots = true;
+            break;
+          }
+        }
+        std::vector<uint32_t> passive_ids;
+        if (has_slots) {
+          for (size_t slot = 2; slot < actor.skill_slots.size(); ++slot) {
+            if (actor.skill_slots[slot] != 0) passive_ids.push_back(actor.skill_slots[slot]);
+          }
+        } else if (actor.skill_ids.size() > 2) {
+          for (size_t slot = 2; slot < actor.skill_ids.size(); ++slot) {
+            if (actor.skill_ids[slot] != 0) passive_ids.push_back(actor.skill_ids[slot]);
+          }
+        }
+        for (uint32_t skill_id : passive_ids) {
+          if (skill_id == 0 || skill_id > 0xFFFF) continue;
+          const SkillDef* def = skills->Find(static_cast<uint16_t>(skill_id));
+          if (def == nullptr) continue;
+          if (def->primary_family == SkillFamily::kEnergy) {
+            if (def->flat_value > 0) actor.anger += static_cast<uint32_t>(def->flat_value);
+          } else if (def->primary_family == SkillFamily::kAura ||
+                     def->primary_family == SkillFamily::kReflect) {
+            // Permanent team/self buffs (attack aura, reflect aura, etc.).
+            const uint64_t before_anger = actor.anger;
+            (void)before_anger;
+            CastSkill(*def, actor, own_team, foe_team, rng, 0);
+          } else if (def->primary_family == SkillFamily::kRevive) {
+            if (actor.revive_charges == 0) {
+              actor.revive_charges = 1;
+              const int32_t pct = def->percent_bp > 0 ? def->percent_bp / 100 : 100;
+              actor.revive_hp_percent =
+                  static_cast<uint16_t>(std::max<int32_t>(1, std::min<int32_t>(100, pct)));
+              actor.revive_skill_id = def->id;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  auto has_stun = [](const BattleActor& actor) {
+    for (const BattleBuff& buff : actor.buffs) {
+      if (buff.is_stun) return true;
+    }
+    return false;
+  };
+  auto consume_stun_turn = [](BattleActor& actor) {
+    for (BattleBuff& buff : actor.buffs) {
+      if (!buff.is_stun) continue;
+      if (buff.turns_left > 0) --buff.turns_left;
+    }
+    actor.buffs.erase(
+        std::remove_if(actor.buffs.begin(), actor.buffs.end(),
+                       [](const BattleBuff& buff) {
+                         return buff.is_stun && buff.turns_left == 0;
+                       }),
+        actor.buffs.end());
+  };
+
+  auto apply_round_end_statuses = [&](uint8_t round) {
+    for (size_t camp = 0; camp < 2; ++camp) {
+      BattleTeam& own = teams[camp];
+      BattleTeam& foe = teams[1 - camp];
+      for (size_t i = 0; i < own.count; ++i) {
+        BattleActor& actor = own.members[i];
+        if (actor.hp == 0) continue;
+        // Damage-over-time ticks before buffs expire. Copy the percentage first
+        // because ApplyDamage may consume a shield buff.
+        std::vector<int32_t> dots;
+        std::vector<uint32_t> dot_ids;
+        for (const BattleBuff& buff : actor.buffs) {
+          if (buff.dot_percent_per_turn > 0) {
+            dots.push_back(buff.dot_percent_per_turn);
+            dot_ids.push_back(buff.buff_id);
+          }
+        }
+        for (size_t d = 0; d < dots.size(); ++d) {
+          if (actor.hp == 0) break;
+          const uint64_t raw = std::max<uint64_t>(
+              1, static_cast<uint64_t>(actor.max_hp) *
+                     static_cast<uint64_t>(dots[d]) / 100);
+          const StatsResolver::DamageResult applied =
+              resolver.ApplyDamage(actor, raw);
+          if (applied.hp_loss == 0) continue;
+          BattleLogEntry log_entry;
+          log_entry.round = round;
+          log_entry.actor = static_cast<uint8_t>(1 - actor.camp);
+          log_entry.damage = static_cast<uint32_t>(applied.hp_loss);
+          log_entry.hp_left = actor.hp;
+          log_entry.target_slot = actor.slot;
+          log_entry.action_id = 51;
+          log_entry.flags = static_cast<uint16_t>(applied.lethal ? 0x0030 : 0x0020);
+          log_entry.lethal = applied.lethal;
+          if (const BattleActor* source = foe.FirstAlive()) {
+            log_entry.actor_slot = source->slot;
+          } else {
+            log_entry.actor_slot = static_cast<int8_t>(actor.camp == 0 ? -1 : 1);
+          }
+          log_entry.skill_id = static_cast<uint16_t>(dot_ids[d]);
+          result.log.push_back(log_entry);
+        }
+        // Decrement timed buffs; stun is consumed on the skipped turn instead.
+        for (BattleBuff& buff : actor.buffs) {
+          if (buff.is_stun || buff.is_permanent) continue;
+          if (buff.turns_left > 0) --buff.turns_left;
+        }
+        actor.buffs.erase(
+            std::remove_if(actor.buffs.begin(), actor.buffs.end(),
+                           [](const BattleBuff& buff) {
+                             return !buff.is_stun && !buff.is_permanent &&
+                                    buff.turns_left == 0 &&
+                                    buff.shield_charges == 0;
+                           }),
+            actor.buffs.end());
+      }
+    }
+  };
 
   struct TurnEntry {
     BattleActor* actor;
@@ -298,37 +451,130 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     });
 
     bool acted = false;
+    bool skipped = false;
     for (const TurnEntry& entry : order) {
       BattleActor& attacker = *entry.actor;
       if (attacker.hp == 0) continue;
       BattleTeam& own_team = teams[attacker.camp];
       BattleTeam& foe_team = teams[1 - attacker.camp];
-      BattleActor* defender = foe_team.FirstAlive();
-      if (defender == nullptr) break;
-      const BattleStats attacker_stats = resolver.Resolve(attacker);
-      const BattleStats defender_stats = resolver.Resolve(*defender);
-      const uint64_t roll = RollSpread(&rng, attacker_stats.attack);
-      const uint64_t raw_damage = DamageFromRoll(
-          attacker_stats.attack, defender_stats.max_hp, roll, 0);
-      const StatsResolver::DamageResult applied =
-          resolver.ApplyDamage(*defender, raw_damage);
-      const uint64_t damage = applied.hp_loss;
-      attacker.damage_dealt += damage;
-      BattleLogEntry log_entry;
-      log_entry.round = round;
-      log_entry.actor = attacker.camp;
-      log_entry.damage = static_cast<uint32_t>(damage);
-      log_entry.hp_left = defender->hp;
-      log_entry.target_slot = defender->slot;
-      log_entry.action_id = 21;
-      log_entry.lethal = defender->hp == 0;
-      log_entry.actor_slot = attacker.slot;
-      result.log.push_back(log_entry);
-      acted = true;
+      if (own_team.AllDead() || foe_team.AllDead()) break;
+      if (has_stun(attacker)) {
+        consume_stun_turn(attacker);
+        skipped = true;
+        continue;
+      }
+
+      bool handled_by_skill = false;
+      if (skills != nullptr &&
+          (!attacker.skill_ids.empty() || attacker.skill_slots[0] != 0)) {
+        const uint32_t normal_id =
+            attacker.skill_slots[0] != 0 ? attacker.skill_slots[0]
+                                         : (attacker.skill_ids.empty() ? 0 : attacker.skill_ids[0]);
+        const uint32_t ultimate_id =
+            attacker.skill_slots[1] != 0
+                ? attacker.skill_slots[1]
+                : (attacker.skill_ids.size() > 1 ? attacker.skill_ids[1] : 0);
+        const bool use_ultimate =
+            ultimate_id != 0 && attacker.anger >= 100 && ultimate_id <= 0xFFFF &&
+            skills->Find(static_cast<uint16_t>(ultimate_id)) != nullptr;
+        const uint32_t chosen_id = use_ultimate ? ultimate_id : normal_id;
+        if (chosen_id != 0 && chosen_id <= 0xFFFF) {
+          const SkillDef* def = skills->Find(static_cast<uint16_t>(chosen_id));
+          if (def != nullptr) {
+            SkillCastResult cast =
+                CastSkill(*def, attacker, own_team, foe_team, rng, round);
+            if (cast.cast) {
+              attacker.damage_dealt += cast.total_damage;
+              result.log.insert(result.log.end(), cast.log.begin(), cast.log.end());
+              if (use_ultimate) {
+                attacker.anger = 0;
+              } else {
+                attacker.anger = std::min<uint32_t>(attacker.energy_max + 100,
+                                                    attacker.anger + 50);
+              }
+              handled_by_skill = true;
+              acted = true;
+            }
+          }
+        }
+      }
+
+      if (!handled_by_skill) {
+        BattleActor* defender = foe_team.FirstAlive();
+        if (defender == nullptr) break;
+        const BattleStats attacker_stats = resolver.Resolve(attacker);
+        const BattleStats defender_stats = resolver.Resolve(*defender);
+        const uint64_t roll = RollSpread(&rng, attacker_stats.attack);
+        const uint64_t raw_damage = DamageFromRoll(
+            attacker_stats.attack, defender_stats.max_hp, roll, 0);
+        const StatsResolver::DamageResult applied =
+            resolver.ApplyDamage(*defender, raw_damage);
+        const uint64_t damage = applied.hp_loss;
+        attacker.damage_dealt += damage;
+        attacker.anger = std::min<uint32_t>(attacker.energy_max + 100,
+                                            attacker.anger + 50);
+        BattleLogEntry log_entry;
+        log_entry.round = round;
+        log_entry.actor = attacker.camp;
+        log_entry.damage = static_cast<uint32_t>(damage);
+        log_entry.hp_left = defender->hp;
+        log_entry.target_slot = defender->slot;
+        log_entry.action_id = 21;
+        log_entry.lethal = defender->hp == 0;
+        log_entry.actor_slot = attacker.slot;
+        result.log.push_back(log_entry);
+        if (applied.revived && defender->hp > 0) {
+          BattleLogEntry revive_log;
+          revive_log.round = round;
+          revive_log.actor = defender->camp;
+          revive_log.hp_left = defender->hp;
+          revive_log.target_slot = defender->slot;
+          revive_log.actor_slot = defender->slot;
+          revive_log.heal = applied.revived_hp;
+          revive_log.skill_id = static_cast<uint16_t>(defender->revive_skill_id);
+          result.log.push_back(revive_log);
+        }
+        // Basic attacks also trigger the defender's reflect buffs.
+        int32_t reflect_bp = 0;
+        uint32_t reflect_skill = 0;
+        for (const BattleBuff& buff : defender->buffs) {
+          if (buff.reflect_percent > 0) {
+            reflect_bp += buff.reflect_percent;
+            if (reflect_skill == 0) reflect_skill = buff.buff_id;
+          }
+        }
+        if (reflect_bp > 0 && attacker.hp > 0) {
+          const uint64_t reflected_raw = std::max<uint64_t>(
+              1, raw_damage * static_cast<uint64_t>(reflect_bp) / 10000);
+          const StatsResolver::DamageResult reflected =
+              resolver.ApplyDamage(attacker, reflected_raw);
+          if (reflected.hp_loss > 0 || reflected.shield_absorbed > 0) {
+            defender->damage_dealt += reflected.hp_loss;
+            BattleLogEntry reflect_log;
+            reflect_log.round = round;
+            reflect_log.actor = defender->camp;
+            reflect_log.damage = static_cast<uint32_t>(reflected.hp_loss);
+            reflect_log.hp_left = attacker.hp;
+            reflect_log.target_slot = attacker.slot;
+            reflect_log.action_id = 51;
+            reflect_log.flags = static_cast<uint16_t>(
+                reflected.lethal ? 0x0030 : 0x0020);
+            reflect_log.lethal = reflected.lethal;
+            reflect_log.actor_slot = defender->slot;
+            reflect_log.skill_id = static_cast<uint16_t>(reflect_skill);
+            result.log.push_back(reflect_log);
+          }
+        }
+        acted = true;
+      }
       if (own_team.AllDead() || foe_team.AllDead()) break;
     }
     if (teams[0].AllDead() || teams[1].AllDead()) break;
-    if (!acted) break;
+    if (acted || skipped) {
+      apply_round_end_statuses(round);
+    }
+    if (teams[0].AllDead() || teams[1].AllDead()) break;
+    if (!acted && !skipped) break;
   }
 
   result.win = teams[1].AllDead() && !teams[0].AllDead();

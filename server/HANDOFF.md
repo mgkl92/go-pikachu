@@ -18,9 +18,10 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 - `persistence_check.py`：**266 PASS**（含 SIGKILL 重启与旧库迁移）
 - `stub_report.py --no-log`：259 implemented / 997 stubs
 - 当前代码基线：`5a234da feat(m33)`；文档同步与清理已提交（`398eec6`、`3c1597a`）
-- M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1 已落地 6v6 模拟与回放编码、
-  技能元数据生成表与首批效果执行器（见 `M46_BATTLE_SKILL_RESEARCH.md` §8），
-  现有 1v1 行为未改；`vertical_slice.py` 已隔离日签随机 20001 依赖，独立端口切片全绿。
+- M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
+  技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（能量、光环、反伤、
+  复活；见 `M46_BATTLE_SKILL_RESEARCH.md` §8），现有 1v1 行为未改；
+  `vertical_slice.py` 已隔离日签随机 20001 依赖，独立端口切片全绿。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 

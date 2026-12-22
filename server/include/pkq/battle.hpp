@@ -13,6 +13,8 @@
 
 namespace pkq {
 
+class SkillCatalog;
+
 // Client-side placement uses at most 10 slots per side; M46 starts with the
 // standard 6v6 team size while keeping the wire slot encoding explicit.
 inline constexpr size_t kMaxBattleTeamSize = 6;
@@ -24,6 +26,7 @@ struct BattleBuff {
   uint8_t turns_left = 0;
   bool is_debuff = false;
   bool is_overlying = false;
+  bool is_permanent = false;
   int32_t attack_percent = 0;
   int32_t defense_percent = 0;
   int32_t speed_percent = 0;
@@ -31,6 +34,7 @@ struct BattleBuff {
   int32_t shield_percent = 0;          // absorb this share of the next hit
   uint8_t shield_charges = 0;          // remaining hits the shield can absorb
   int32_t dot_percent_per_turn = 0;    // damage-over-time share of max HP
+  int32_t reflect_percent = 0;         // reflected share in basis points (100% = 10000)
   bool is_stun = false;                // skip the actor's turn while active
 };
 
@@ -54,6 +58,13 @@ struct BattleActor {
   uint32_t anger = 0;
   uint32_t energy_max = 0;
   std::vector<uint32_t> skill_ids;
+  // Raw XML slot values: indices 0..11 = skill1..skill12, index 12 = skill100.
+  // Battle uses index 0 as normal skill and index 1 as ultimate; later slots
+  // are passive/talent candidates.
+  std::array<uint16_t, 13> skill_slots{};
+  uint8_t revive_charges = 0;
+  uint16_t revive_hp_percent = 100;
+  uint32_t revive_skill_id = 0;
   std::vector<BattleBuff> buffs;
 };
 
@@ -102,6 +113,8 @@ class StatsResolver {
     uint64_t shield_absorbed = 0;
     uint64_t dealt_damage = 0;
     bool lethal = false;
+    bool revived = false;
+    uint32_t revived_hp = 0;
   };
 
   BattleStats Resolve(const BattleActor& actor) const;
@@ -146,9 +159,14 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
 
 // Deterministic 6v6 simulation. Both teams are copied; dead members are skipped,
 // living members act in speed order (ties by camp, slot, uid), and each actor
-// attacks the first living opponent.
+// attacks the first living opponent. When `skills` is supplied and an actor has
+// skill slots/skill_ids, slot 0 is used as the normal skill and slot 1 as the
+// ultimate (once anger reaches 100, or immediately with an on-enter +100 energy
+// skill). Passive slots 2..12 schedule energy, aura, reflect and revive effects
+// once at battle start.
 BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
-                               uint64_t seed, uint32_t reward_exp, uint32_t reward_gold);
+                               uint64_t seed, uint32_t reward_exp, uint32_t reward_gold,
+                               const SkillCatalog* skills = nullptr);
 
 // 0 for a loss, 1-3 for a win. None of the decrypted tables carries the real
 // star formula, so the server scores what the settlement page can show: the HP

@@ -698,7 +698,7 @@ python3 tools/skill_coverage.py --self-check
 
 ---
 
-## 8. M46b-0 / M46b-1 落地记录（本轮）
+## 8. M46b-0 / M46b-1 / M46b-2 落地记录（本轮）
 
 ### 8.1 M46b-0：6v6 内核与回放编码
 
@@ -735,13 +735,44 @@ python3 tools/skill_coverage.py --self-check
   - `BuildSkillPrimitives` 生成效果原语计划；
   - `CastSkill(skill, caster, allies, enemies, rng, round)` 首版执行器，已覆盖
     `damage_single / damage_aoe / multi_hit / heal / shield / stat_buff / stat_debuff /
-    buff_debuff / control / lifesteal / reflect(占位) / revive / energy / dispel /
-    combo_chase / aura(占位) / trigger(passive 元数据)` 的基础路径；
-    未验证的 special/被动触发仍只作为元数据，不臆造客户端表现。
+    buff_debuff / control / lifesteal / reflect / revive / energy / dispel /
+    combo_chase` 的基础路径；`aura/trigger/conditional/passive/special` 仍作为元数据，
+    未验证的触发与被动不臆造客户端表现。
 - 自测代表断言：12011、15041、37154、17061、1007、43003、43027、43028、27203、
   1003、43025、1025，以及通用 `ApplyDamage` 的易伤/护盾吸收。
 
-### 8.3 验证记录（M46b 本轮）
+### 8.3 M46b-2：队伍战斗接入技能与被动调度
+
+- `ResolveTeamBattle(..., const SkillCatalog* skills = nullptr)` 接入
+  `SkillCatalog` + `CastSkill`：
+  - 每回合按速度/camp/slot/uid 排序，行动者眩晕时跳过（`consume_stun_turn`）；
+  - 槽位 0 为普攻技能，槽位 1 为必杀；怒气 ≥100 且必杀存在时释放必杀并清零，
+    否则释放普攻并按 `+50` 回怒（上限 `energy_max + 100`）；
+  - 回合末结算 DoT（`max_hp * dot_percent_per_turn / 100`）并递减 buff 回合；
+  - `BattleBuff` 新增 `is_permanent`，避免无持续时间的被动光环/反伤在回合末被误清；
+  - `BattleActor::skill_slots[13]` 保留 XML 原始槽位（`skill1..skill12`、`skill100`），
+    `MakeActor` 同时填充 `skill_slots` 与 `skill_ids`。
+- 战斗开始被动调度（原始槽位 2..12，跳过主动槽 0/1）：
+  - `energy`：进场怒气加成（如 `1003` 初始能量 +100，首回合即可必杀）；
+  - `aura` / `reflect`：通过 `CastSkill` 安装永久团队/自身 buff（如 `1007` 全体攻击 +10%、
+    `27233` 三倍反伤、`21301` 全体反伤 +21% 光环）；
+  - `revive`：授予一次死亡复活（`revive_charges=1`、`revive_hp_percent` 取 `percent_bp/100`，
+    默认满血；复活时回满怒气，如 `1025`）。
+- 反伤与复活执行：
+  - `skill_coverage.py --cpp` 为 `reflect` 族提取 `reflect_bp`（“双倍/三倍/1-2/21%”等），
+    生成表与 `SkillDef`/`SkillPrimitive` 增加 `reflect_bp`；
+  - `StatsResolver::ApplyDamage` 在致死时消耗复活次数并恢复 HP，返回 `revived/revived_hp`；
+  - 主动技能与普攻命中后，若目标带反伤 buff，按 `per_hit/raw_damage * reflect_bp / 10000`
+    对攻击者反伤（反伤本身不再触发反伤），并写入带 `skill_id` 的日志；
+  - 复活时写入 `heal` 日志，便于后续回放与真机核对。
+- 新增自测：
+  - `27233` 安装 300% 反伤并用 `12011` 命中验证 3 倍反弹；
+  - `1007` 光环在 5 回合战斗中持续生效（4 次 1100 满额 + 1 次击杀余量）；
+  - `1025` 被动复活一次满血并产生 `skill_id=1025` 的复活日志；
+  - `27233` 被动在队伍战斗中反弹普攻并反杀敌人；
+  - 生成表 `reflect_bp` 断言（`27233=30000`、`17233=20000`、`21301=2100`）。
+
+### 8.4 验证记录（M46b 本轮）
 
 ```text
 cmake --build build -j
@@ -752,11 +783,12 @@ python3 tools/persistence_check.py --port 12388 --db /tmp/pkq_m46_pc.db --binary
 python3 tools/vertical_slice.py 12392 acc_m46bsafe   # 独立端口 + fresh DB
 ```
 
-- 构建、`--self-test`（含 M46b-0/1 新断言）、ctest 通过。
+- 构建、`--self-test`（含 M46b-0/1/2 新断言）、ctest 通过。
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`。
-- `persistence_check.py`：`ALL CHECKS PASSED`（266 PASS）。
-- `vertical_slice.py` 在独立端口 12392 + fresh DB 已通过：`ALL CHECKS PASSED`。
+- `persistence_check.py --port 12397 --db /tmp/pkq_m46b2_pc.db`：`ALL CHECKS PASSED`（266 PASS）。
+- `vertical_slice.py 12392 acc_m46b2a` 在独立端口 12392 + fresh DB 已通过：
+  `ALL CHECKS PASSED`（418 PASS）。
   为此在 `tools/vertical_slice.py` 的付费抽卡段前先消耗日签随机获得的 20001（精灵球），
   消除“初始钱包应为空”的随机假设；此前 2 条失败与战斗/技能代码无关。
 - **环境注意**：原 12381 服务同时监听 HTTP 端口 12380，且该端口也接受 framed 流量；

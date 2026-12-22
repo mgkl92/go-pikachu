@@ -873,6 +873,13 @@ int SelfTest() {
     expect(energy != nullptr &&
                energy->primary_family == pkq::SkillFamily::kEnergy,
            "1003 classified as energy");
+    const pkq::GeneratedSkillEffect* reflect3 = pkq::FindGeneratedSkill(27233);
+    const pkq::GeneratedSkillEffect* reflect2 = pkq::FindGeneratedSkill(17233);
+    const pkq::GeneratedSkillEffect* reflect_aura = pkq::FindGeneratedSkill(21301);
+    expect(reflect3 != nullptr && reflect3->reflect_bp == 30000 &&
+               reflect2 != nullptr && reflect2->reflect_bp == 20000 &&
+               reflect_aura != nullptr && reflect_aura->reflect_bp == 2100,
+           "reflect-family descriptions carry 3x/2x/21% reflect_bp");
     const pkq::GeneratedSkillEffect* combo = pkq::FindGeneratedSkill(43001);
     expect(combo != nullptr &&
                combo->primary_family == pkq::SkillFamily::kComboChase &&
@@ -1261,6 +1268,196 @@ int SelfTest() {
     expect(replay_reader.ReadU32(&replay_action_count) &&
                replay_action_count == replay.actions.size(),
            "written team replay action count matches");
+  }
+
+  // M46b-2: team battle consumes active skills from BattleActor::skill_ids.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto make_actor = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                         int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.type_id = 2010;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = make_actor(10000, 1000, 1000, 1, 0);
+      hero.skill_ids = {12011, 12012};
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(make_actor(16000, 5, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 101, 0, 0, &skill_catalog);
+      expect(result.win, "skill-driven team battle finishes with a win");
+      expect(!result.log.empty() && result.log[0].skill_id == 12011,
+             "team battle uses slot 0 normal skill first");
+      bool saw_ultimate = false;
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        saw_ultimate |= entry.skill_id == 12012;
+      }
+      expect(saw_ultimate, "team battle spends anger to use slot 1 ultimate");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = make_actor(10000, 1000, 1000, 1, 0);
+      hero.skill_ids = {12011, 12012, 0, 0, 0, 0, 1003};
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(make_actor(5000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 102, 0, 0, &skill_catalog);
+      expect(result.win && !result.log.empty() && result.log[0].skill_id == 12012,
+             "1003 initial +100 energy makes the ultimate available in round 1");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      player.Add(make_actor(10000, 10, 1000, 1, 0));
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor target = make_actor(1000, 1, 1, -1, 1);
+      pkq::BattleBuff dot;
+      dot.buff_id = 43027;
+      dot.is_debuff = true;
+      dot.dot_percent_per_turn = 10;
+      dot.turns_left = 2;
+      target.buffs.push_back(dot);
+      enemy.Add(target);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 103, 0, 0, &skill_catalog);
+      int dot_logs = 0;
+      uint64_t dot_damage = 0;
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.skill_id == 43027) {
+          ++dot_logs;
+          dot_damage += entry.damage;
+        }
+      }
+      expect(dot_logs == 2 && dot_damage == 200,
+             "round-end DoT ticks twice for 10% max HP and expires");
+    }
+  }
+
+  // M46b-2: reflect, revive and passive aura scheduling in team battles.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam allies;
+      allies.camp = 0;
+      pkq::BattleTeam enemies;
+      enemies.camp = 1;
+      pkq::BattleActor caster = actor_of(10000, 100, 10, 1, 0);
+      pkq::BattleActor victim = actor_of(10000, 1000, 1, -1, 1);
+      allies.Add(caster);
+      enemies.Add(victim);
+      std::mt19937_64 rng(11);
+      const pkq::SkillCastResult buff_cast =
+          pkq::CastSkill(*skill_catalog.Find(27233), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(buff_cast.cast && allies.members[0].buffs.size() == 1 &&
+                 allies.members[0].buffs[0].reflect_percent == 30000,
+             "27233 installs a 300% reflect buff");
+      const pkq::SkillCastResult hit_cast =
+          pkq::CastSkill(*skill_catalog.Find(12011), enemies.members[0], enemies,
+                         allies, rng, 1);
+      expect(hit_cast.cast && allies.members[0].hp == 9000 &&
+                 enemies.members[0].hp == 7000 &&
+                 hit_cast.log.size() == 2 &&
+                 hit_cast.log.back().skill_id == 27233,
+             "reflect returns 3x a normal hit to the attacker");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(10000, 1000, 1000, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 1007;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(5000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 104, 0, 0, &skill_catalog);
+      int normal_hits = 0;
+      int full_hits = 0;
+      bool all_buffed = true;
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.skill_id == 12011) {
+          ++normal_hits;
+          if (entry.damage == 1100) ++full_hits;
+          all_buffed &= entry.damage == 1100 || entry.lethal;
+        }
+      }
+      expect(result.win && normal_hits == 5 && full_hits == 4 && all_buffed,
+             "passive 1007 aura stays active and raises all normal hits by 10%");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100, 1, 1, 1, 0);
+      hero.skill_slots[6] = 1025;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000, 1000, 1000, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 105, 0, 0, &skill_catalog);
+      bool revived = false;
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.skill_id == 1025 && entry.heal == 100) revived = true;
+      }
+      expect(revived && result.rounds == 2 && !result.win,
+             "passive 1025 revives once at full HP and logs the revive");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 10, 1000, 1, 0);
+      hero.skill_slots[6] = 27233;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(100, 1000, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 106, 0, 0, &skill_catalog);
+      bool reflected = false;
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.skill_id == 27233 && entry.actor == 0 &&
+            entry.target_slot == -1 && entry.damage > 0) {
+          reflected = true;
+        }
+      }
+      expect(result.win && reflected,
+             "passive 27233 reflects basic-attack damage in team battle");
+    }
   }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap

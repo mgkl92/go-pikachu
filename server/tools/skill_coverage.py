@@ -797,6 +797,30 @@ def _bp(value: Any) -> int:
         return 0
 
 
+def _reflect_bp(record: SkillRecord) -> int:
+    """Extract the reflected-damage share for reflect-family skills.
+
+    Reflect descriptions use Chinese multipliers ("双倍"/"三倍"/"1/2") or a
+    plain percentage ("反弹+21%"); record it separately so the generic ratio
+    extractor does not have to guess.
+    """
+    if "reflect" not in record.families:
+        return 0
+    text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
+    if "四倍" in text or "4倍" in text:
+        return 40000
+    if "三倍" in text or "3倍" in text:
+        return 30000
+    if "双倍" in text or "两倍" in text or "2倍" in text:
+        return 20000
+    if "1/2" in text or "一半" in text:
+        return 5000
+    m = re.search(r"(\d+(?:\.\d+)?)%", text)
+    if m:
+        return _bp(m.group(1))
+    return 0
+
+
 def write_cpp(path: Path, records: list[SkillRecord]) -> None:
     """Emit the compact C++ metadata table consumed by pkq::SkillCatalog.
 
@@ -858,6 +882,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
     lines.append("  int32_t percent2_bp = 0;    // second percentage, if present")
     lines.append("  int32_t chance_bp = 0;      // first chance, 100% = 10000")
     lines.append("  int32_t flat_value = 0;     // first flat value (e.g. initial energy +100)")
+    lines.append("  int32_t reflect_bp = 0;     // reflect share for reflect-family skills, 100% = 10000")
     lines.append("  int16_t duration = 0;       // first duration in rounds")
     lines.append("  int16_t times = 0;          // first hit / trigger count")
     lines.append("};")
@@ -893,6 +918,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
         chance_bp = _bp(chances[0]) if chances else 0
         flat_values = r.params.get("flat_values", [])
         flat_value = int(flat_values[0]) if flat_values else 0
+        reflect_bp = _reflect_bp(r)
         duration = int(durations[0]) if durations else 0
         hit_times = int(times[0]) if times else 0
         target_shape = ("SkillTargetShape::kAoe"
@@ -903,7 +929,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
             f"  {{{sid}, {int(r.damage_type or 0)}, {primary}, {target_shape}, "
             f"{families_mask}u, {tags_mask}ULL, {stat_mask}ULL, "
             f"{ratio_bp}, {ratio2_bp}, {percent_bp}, {percent2_bp}, "
-            f"{chance_bp}, {flat_value}, {duration}, {hit_times}}},"
+            f"{chance_bp}, {flat_value}, {reflect_bp}, {duration}, {hit_times}}},"
         )
     lines.append("};")
     lines.append(f"inline constexpr size_t kGeneratedSkillEffectCount = "

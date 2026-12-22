@@ -19,6 +19,7 @@ SkillPrimitive MakePrimitive(SkillPrimitiveKind kind, const SkillDef& def,
   primitive.basis_points = basis_points;
   primitive.chance_bp = def.chance_bp;
   primitive.flat_value = def.flat_value;
+  primitive.reflect_bp = def.reflect_bp;
   primitive.duration = def.duration;
   primitive.times = times;
   primitive.stat_mask = def.stat_mask;
@@ -53,6 +54,7 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.percent2_bp = generated.percent2_bp;
     def.chance_bp = generated.chance_bp;
     def.flat_value = generated.flat_value;
+    def.reflect_bp = generated.reflect_bp;
     def.duration = generated.duration;
     def.times = generated.times;
     if (catalog != nullptr) {
@@ -129,7 +131,7 @@ std::vector<SkillPrimitive> BuildSkillPrimitives(const SkillDef& def) {
     out.push_back(MakePrimitive(SkillPrimitiveKind::kControl, def, def.percent_bp));
   }
   if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Reflect)) {
-    out.push_back(MakePrimitive(SkillPrimitiveKind::kReflect, def, damage_basis));
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kReflect, def, def.reflect_bp));
   }
   if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Revive)) {
     out.push_back(MakePrimitive(SkillPrimitiveKind::kRevive, def, def.percent_bp));
@@ -184,6 +186,7 @@ bool IsFriendlyPrimitive(SkillPrimitiveKind kind) {
     case SkillPrimitiveKind::kHeal:
     case SkillPrimitiveKind::kShield:
     case SkillPrimitiveKind::kStatBuff:
+    case SkillPrimitiveKind::kReflect:
     case SkillPrimitiveKind::kEnergy:
     case SkillPrimitiveKind::kRevive:
       return true;
@@ -366,6 +369,53 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             result.total_damage += applied.hp_loss;
             PushDamageLog(&result, skill, round, caster, *target,
                           static_cast<uint32_t>(applied.hp_loss), applied.lethal);
+            if (applied.revived) {
+              BattleLogEntry revive_log;
+              revive_log.round = round;
+              revive_log.actor = target->camp;
+              revive_log.hp_left = target->hp;
+              revive_log.target_slot = target->slot;
+              revive_log.actor_slot = target->slot;
+              revive_log.heal = applied.revived_hp;
+              revive_log.skill_id = static_cast<uint16_t>(target->revive_skill_id);
+              result.log.push_back(revive_log);
+            }
+            // A reflect buff on the victim returns a share of this hit to the
+            // caster. Reflection itself is not reflected again.
+            int32_t reflect_bp = 0;
+            uint32_t reflect_skill = 0;
+            for (const BattleBuff& buff : target->buffs) {
+              if (buff.reflect_percent > 0) {
+                reflect_bp += buff.reflect_percent;
+                if (reflect_skill == 0) reflect_skill = buff.buff_id;
+              }
+            }
+            if (reflect_bp > 0 && caster.hp > 0) {
+              const uint64_t reflected_raw = std::max<uint64_t>(
+                  1, static_cast<uint64_t>(per_hit) *
+                         static_cast<uint64_t>(reflect_bp) / 10000);
+              const StatsResolver::DamageResult reflected =
+                  resolver.ApplyDamage(caster, reflected_raw);
+              if (reflected.hp_loss > 0 || reflected.shield_absorbed > 0) {
+                BattleLogEntry reflect_log;
+                reflect_log.round = round;
+                reflect_log.actor = target->camp;
+                reflect_log.damage = static_cast<uint32_t>(reflected.hp_loss);
+                reflect_log.hp_left = caster.hp;
+                reflect_log.target_slot = caster.slot;
+                reflect_log.action_id = 51;
+                reflect_log.flags = static_cast<uint16_t>(
+                    reflected.lethal ? 0x0030 : 0x0020);
+                reflect_log.lethal = reflected.lethal;
+                reflect_log.actor_slot = target->slot;
+                reflect_log.skill_id = static_cast<uint16_t>(reflect_skill);
+                result.log.push_back(reflect_log);
+              }
+              if (caster.hp == 0) {
+                result.cast = true;
+                return result;
+              }
+            }
             any = true;
           }
         }
@@ -445,6 +495,7 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
           buff.stacks = 1;
           buff.turns_left = static_cast<uint8_t>(
               primitive.duration > 0 ? primitive.duration : 0);
+          buff.is_permanent = primitive.duration <= 0;
           if (primitive.kind == SkillPrimitiveKind::kStatDebuff) {
             buff.is_debuff = true;
             if ((primitive.stat_mask & kSkillStatMask_Speed) != 0) {
@@ -493,6 +544,29 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         if (any) result.cast = true;
         break;
       }
+      case SkillPrimitiveKind::kReflect: {
+        const int32_t pct = primitive.reflect_bp > 0
+                                ? primitive.reflect_bp
+                                : primitive.basis_points;
+        if (pct <= 0) break;
+        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
+                                           enemies, rng);
+        bool any = false;
+        for (BattleActor* target : targets) {
+          if (target == nullptr || target->hp == 0) continue;
+          BattleBuff buff;
+          buff.buff_id = skill.id;
+          buff.is_debuff = false;
+          buff.reflect_percent = pct;
+          buff.turns_left = static_cast<uint8_t>(
+              primitive.duration > 0 ? primitive.duration : 0);
+          buff.is_permanent = primitive.duration <= 0;
+          target->buffs.push_back(buff);
+          any = true;
+        }
+        if (any) result.cast = true;
+        break;
+      }
       case SkillPrimitiveKind::kDispel: {
         const bool hostile = skill.HasTag(kSkillTagMask_TargetEnemy);
         const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
@@ -531,7 +605,6 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         break;
       }
       case SkillPrimitiveKind::kAura:
-      case SkillPrimitiveKind::kReflect:
       case SkillPrimitiveKind::kTrigger:
       case SkillPrimitiveKind::kConditional:
       case SkillPrimitiveKind::kPassive:
