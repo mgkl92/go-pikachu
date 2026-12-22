@@ -12,12 +12,12 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v52**，构建/自测/ctest 全绿：
+当前 schema **v53**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**418 PASS ×2**（同一测试库、两个不同账号各跑一遍）
-- `persistence_check.py`：**266 PASS**（含 SIGKILL 重启与旧库迁移）
+- `vertical_slice.py`：**419 PASS ×2**（同一测试库、两个不同账号各跑一遍）
+- `persistence_check.py`：**269 PASS**（含 SIGKILL 重启与旧库迁移）
 - `stub_report.py --no-log`：259 implemented / 997 stubs
-- 当前代码基线：`5a234da feat(m33)`；文档同步与清理已提交（`398eec6`、`3c1597a`）
+- 当前代码基线：M46b-3 本提交（上一轮 M46b-2e `eee6ef0`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -27,16 +27,16 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   治疗减益与必杀回血、沉默、低血量条件倍率与必杀伤害系数、触发时机族
   on_damaged/on_crit/on_dodge/round_end；见
   `M46_BATTLE_SKILL_RESEARCH.md` §8），现有 1v1 行为
-  未改。M46b-3 已在副本/竞技场入口接入队伍战斗，但默认关闭，需
-  `PKQ_TEAM_BATTLE=1` 且双方总单位数 >2 才启用，等待真机回归后再切换默认；
+  未改。M46b-3 已落地真实布阵槽位（`cs_ger_standup` / `cs_ger_move_pos` /
+  `cs_ger_unload`，schema v53 `role_formation`）并把副本/世界 Boss/道馆/竞技场/
+  真实 PvP/回放/魔藤/膜拜/飞机矿/龙穴共 10 个 world 战斗入口接入 6v6，仍默认关闭，
+  需 `PKQ_TEAM_BATTLE=1` 且双方总单位数 >2 才启用，等待 M46b-4 真机回归后再切换默认；
   `vertical_slice.py` 已隔离日签随机 20001 依赖，独立端口切片全绿。
 - M46b-2e 已完成触发时机族：on_damaged（27235 反弹链接）、on_crit（17204 最小
   暴击模型：基础暴击率为 0，仅按被动明示概率判定、不虚构暴击倍率）、on_dodge
   （43029 复用 damage_negate 判定蓄能双倍）、round_end（37122/47118 电场均衡，
   顺序 DoT → HoT → 护盾充能 → buff 递减 → round_end 被动）。
-- M46 后续待办（按优先级）：M46b-3 剩余 `ResolveBattle` 入口（道馆 6806、世界 Boss
-  nanm 5902/5928、karos 11770、dungeon 6993/14590/15837/17067 等）在
-  `PKQ_TEAM_BATTLE=1` 下接入 6v6 与真实布阵槽位；M46b-4 真机 Frida 回归；后续机制组
+- M46 后续待办（按优先级）：M46b-4 真机 Frida 回归；后续机制组
   层数式 DoT、蓄力/天照、复制/召唤/链接/决斗、on_death 专属（秽土转生/星核涅槃）、
   chakra 与鬼影状态；awakeSkill/roletalent/zskill_des/medal_skill 元数据整合
   （zskill_des 24 个非主表 id 单独排期）。
@@ -132,8 +132,9 @@ export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
 - 真机工具：`tools/frida_ui_text.py --depth 14 --nodes` 查 UI 树与 `tap=` 坐标；
   `tools/coords.json` 存实测坐标；`bash tools/m5_launch.sh` 冷启动（判据
   `M5 PASS (error get=0)`）；`build/libgame_fix28.so` 是本地补丁库，**不提交**。
-- 当前恢复状态（2026-12-22）：原 12381 服务使用 `/tmp/pkq_b7.db`（`[db] schema at version
-  52 (was 52)`）；测试请用临时端口/临时库副本，不要写原库。`adb reverse --list` 应含
+- 当前恢复状态（2026-12-22）：原 12381 服务仍为旧二进制，使用 `/tmp/pkq_b7.db`（日志
+  `[db] schema at version 52 (was 52)`）；新二进制打开会递增迁移到 v53。测试请用
+  临时端口/临时库副本，不要写原库。`adb reverse --list` 应含
   80/11010/12380/12381。**注意：原 12381 服务的 HTTP 端口 12380 也接受 framed 流量，
   切片测试必须避开 12380/12381，改用独立高端口（如 12392）和 fresh DB。**
 - `tools/frida_ui_text.py` 只遍历 running scene 可达树；隐藏 `CCNode` 的子菜单不显示但可能

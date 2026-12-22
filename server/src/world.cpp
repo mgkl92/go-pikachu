@@ -728,21 +728,62 @@ void WriteStructDatas(SerBuffer* out, const BattleActor& player, const BattleAct
   FightFrameEncoder::WriteFightRequest(out, fighters, actions, win);
 }
 
-// M46b-3: build a 6v6 roster from the owned spirits in roster order. The client
-// formation panel is not modelled yet, so the first six caught spirits stand in
-// for the deployed team; single-spirit accounts keep the legacy 1v1 path.
+// First spirit standing in formation slots 1..8, in position order. Battle
+// handlers use this as the legacy 1v1 front unit so unload/standup and the
+// 6v6 roster agree on which spirit fights.
+const Ger* FirstFieldedGer(const Role& role) {
+  for (size_t slot = 0; slot < Role::kFormationSlots; ++slot) {
+    const int64_t ger_id = role.formation[slot];
+    if (ger_id == 0) continue;
+    if (const Ger* ger = role.FindGer(ger_id)) return ger;
+  }
+  // Legacy fallback: an empty formation (e.g. after the fielded spirit was
+  // consumed as upgrade material) keeps the old MVP behaviour of using the
+  // first roster spirit for 1v1 fights, power and trainer info.
+  return role.gers.empty() ? nullptr : &role.gers.front();
+}
+
+size_t FieldedGerCount(const Role& role) {
+  size_t count = 0;
+  for (size_t slot = 0; slot < Role::kFormationSlots; ++slot) {
+    const int64_t ger_id = role.formation[slot];
+    if (ger_id != 0 && role.FindGer(ger_id) != nullptr) ++count;
+  }
+  return count;
+}
+
+// M46b-3: build the player roster from the real formation slots. Slot numbers
+// come from cs_ger_standup / cs_ger_move_pos / cs_ger_unload (1..8) and are
+// kept as the wire slot; M46 caps a battle team at six members, so positions
+// beyond the sixth occupied slot stay client-side until the cap is raised.
 BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
   BattleTeam team;
   team.camp = 0;
-  for (const Ger& ger : role.gers) {
+  for (size_t slot = 0; slot < Role::kFormationSlots; ++slot) {
     if (team.count >= kMaxBattleTeamSize) break;
-    const GerProto* proto = catalog.FindGer(ger.type_id);
+    const int64_t ger_id = role.formation[slot];
+    if (ger_id == 0) continue;
+    const Ger* ger = role.FindGer(ger_id);
+    if (ger == nullptr) continue;
+    const GerProto* proto = catalog.FindGer(ger->type_id);
     if (proto == nullptr) continue;
-    BattleActor actor = MakeActor(*proto, ger.level);
+    BattleActor actor = MakeActor(*proto, ger->level);
     actor.uid = 0;
-    actor.slot = 0;
     actor.camp = 0;
+    actor.slot = static_cast<int8_t>(slot + 1);
     team.Add(actor);
+  }
+  // Keep a legacy roster-only role (or one whose fielded spirit was consumed)
+  // fighting with its first spirit instead of sending an empty team.
+  if (team.count == 0 && !role.gers.empty()) {
+    const Ger& ger = role.gers.front();
+    if (const GerProto* proto = catalog.FindGer(ger.type_id)) {
+      BattleActor actor = MakeActor(*proto, ger.level);
+      actor.uid = 0;
+      actor.camp = 0;
+      actor.slot = 1;
+      team.Add(actor);
+    }
   }
   return team;
 }
@@ -1168,10 +1209,9 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
                        met ? condition.value : 0u};
     }
     case kTaskConditionFieldedGers: {
-      // 2005 = 同时出战 N 只精灵 (xml/task 20040..20043, 3..6). A battle fields
-      // only role.gers.front(), so the progress is 1 while the role owns any
-      // spirit and 0 for an empty roster.
-      const uint32_t fielded = role.gers.empty() ? 0u : 1u;
+      // 2005 = 同时出战 N 只精灵 (xml/task 20040..20043, 3..6). The real
+      // formation slots drive the count now that cs_ger_standup/unload exist.
+      const uint32_t fielded = static_cast<uint32_t>(FieldedGerCount(role));
       const bool met = fielded >= condition.value;
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(fielded, condition.value)};
@@ -1275,11 +1315,12 @@ MainTaskProgress EvaluateMainTask(const Role& role, const Catalog& catalog,
     }
     if (const size_t at = d.find("将一只上阵精灵升到"); at != std::string::npos) {
       const uint64_t want = NumberAfter(d, at);
-      const bool done = !role.gers.empty() && role.gers.front().level >= want;
+      const Ger* ger = FirstFieldedGer(role);
+      const bool done = ger != nullptr && ger->level >= want;
       return binary(done);
     }
-    // 上阵N只精灵: the MVP fields one spirit in slot 1 (OnGerPosList).
-    const uint64_t fielded = role.gers.empty() ? 0 : 1;
+    // 上阵N只精灵: count the real formation slots.
+    const uint64_t fielded = FieldedGerCount(role);
     return MainTaskProgress{std::min(fielded, target), fielded >= target};
   }
   if (d.find("将上阵精灵穿戴的一件装备") != std::string::npos) {
@@ -1993,6 +2034,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerUpRank: OnGerUpRank(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
+    case kCmdGerStandup: OnGerStandup(session, in, out); break;
+    case kCmdGerMovePos: OnGerMovePos(session, in, out); break;
+    case kCmdGerUnload: OnGerUnload(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
     case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
@@ -2371,8 +2415,10 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU16(0);                                      // 49 setTeamPkBuyTimes
   out->WriteU32(0);                                      // 50 setNextTeamPkTime
   out->WriteU32(role.homeland_point);                   // 51 setHomelandPoint
-  out->WriteU16(role.gers.empty() ? 0
-                                  : static_cast<uint16_t>(role.gers.front().type_id));  // 52 setFirstGerID
+  const Ger* first_fielded = FirstFieldedGer(role);
+  out->WriteU16(first_fielded == nullptr
+                    ? 0
+                    : static_cast<uint16_t>(first_fielded->type_id));  // 52 setFirstGerID
   out->WriteU32(role.ticket);                            // 53 setTicket
   out->WriteU32(role.fly_stone);                         // 54 setFlyStone
   // 55 setRoleRank (+0x1a4) is the 转生 rank, NOT the arena position: the arena
@@ -2981,6 +3027,10 @@ void World::OnLogin(SessionState* session, SerBuffer* in, SerBuffer* out) {
       return;
     }
     if (!created.gers.empty()) {
+      // The starter starts in formation slot 1 (schema v53 role_formation).
+      created.formation.fill(0);
+      created.formation[0] = created.gers.front().id;
+      created.formation_dirty = true;
       created.equips[kFormationGemItemId] =
           EquipRecord{kFormationGemItemId,
                       static_cast<uint64_t>(created.gers.front().id), kFormationGemPos};
@@ -3076,7 +3126,15 @@ void World::OnRoleSelectGer(SessionState* session, SerBuffer* in, SerBuffer* out
         starter.type_id = proto->type_id;
         starter.star = proto->star;
         role->gers.push_back(starter);
-        repository_->SaveRole(*role);
+        role->formation.fill(0);
+        role->formation_dirty = true;
+        repository_->SaveRole(*role);  // assigns the new ger rowid
+        if (!role->gers.empty()) {
+          role->formation.fill(0);
+          role->formation[0] = role->gers.front().id;
+          role->formation_dirty = true;
+          repository_->SaveRole(*role);
+        }
       }
     }
   }
@@ -3545,27 +3603,31 @@ void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out
 }
 
 void World::WriteGerPosListPayload(const Role* role, SerBuffer* out) {
-  const size_t team_count =
-      role == nullptr ? 0 : std::min<size_t>(role->gers.size(), 6);
-  out->WriteU16(static_cast<uint16_t>(team_count));
+  std::vector<std::pair<uint8_t, const Ger*>> fielded;
   if (role != nullptr) {
-    for (size_t slot = 0; slot < team_count; ++slot) {
-      const Ger& ger = role->gers[slot];
-      std::vector<uint32_t> fielded_equips;
-      for (const auto& [item_id, rec] : role->equips) {
-        if (rec.ger_id == static_cast<uint64_t>(ger.id) &&
-            role->FindItem(item_id) != nullptr) {
-          fielded_equips.push_back(item_id);
-        }
-      }
-      out->WriteU64(static_cast<uint64_t>(ger.id));
-      out->WriteU8(static_cast<uint8_t>(slot + 1));
-      out->WriteU16(static_cast<uint16_t>(fielded_equips.size()));
-      for (uint32_t item_id : fielded_equips) {
-        out->WriteU64(static_cast<uint64_t>(item_id));
-      }
-      out->WriteU16(0);  // per-slot extra attribute count
+    for (uint8_t pos = 1; pos <= Role::kFormationSlots; ++pos) {
+      const int64_t ger_id = role->FormationGerAt(pos);
+      if (ger_id == 0) continue;
+      const Ger* ger = role->FindGer(ger_id);
+      if (ger != nullptr) fielded.emplace_back(pos, ger);
     }
+  }
+  out->WriteU16(static_cast<uint16_t>(fielded.size()));
+  for (const auto& [pos, ger] : fielded) {
+    std::vector<uint32_t> fielded_equips;
+    for (const auto& [item_id, rec] : role->equips) {
+      if (rec.ger_id == static_cast<uint64_t>(ger->id) &&
+          role->FindItem(item_id) != nullptr) {
+        fielded_equips.push_back(item_id);
+      }
+    }
+    out->WriteU64(static_cast<uint64_t>(ger->id));
+    out->WriteU8(pos);
+    out->WriteU16(static_cast<uint16_t>(fielded_equips.size()));
+    for (uint32_t item_id : fielded_equips) {
+      out->WriteU64(static_cast<uint64_t>(item_id));
+    }
+    out->WriteU16(0);  // per-slot extra attribute count
   }
   out->WriteU8(0);   // saved tag
   out->WriteU8(0);   // team flag
@@ -3603,6 +3665,106 @@ void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   SerBuffer power;
   power.WriteU64(0);
   QueuePush(session->id, 0x3B67, power.raw());
+}
+
+void World::OnGerStandup(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t pos = 0;
+  uint64_t uid = 0;
+  // TK_TeamData::cs_ger_standup writes {u8 pos, u64 gerUID}; 0x28a8 replies
+  // {u8 status, u8 pos, u64 gerUID} on status 1. The client's
+  // PM_NodeFormationTeamGer::onButtonClick1 passes the node's 0-based team
+  // index (setData +0x2f0) into PM_LayerGeneralItemList, which adds one.
+  if (role == nullptr || !in->ReadU8(&pos) || !in->ReadU64(&uid)) {
+    out->WriteU8(2);
+    return;
+  }
+  if (pos < 1 || pos > Role::kFormationSlots ||
+      pos > role->FormationSlotLimit()) {
+    out->WriteU8(2);
+    return;
+  }
+  Ger* ger = role->FindGer(static_cast<int64_t>(uid));
+  if (ger == nullptr) {
+    out->WriteU8(2);
+    return;
+  }
+  // If the spirit already stands in a different slot the client's gerUpByGerID
+  // only overwrites the requested slot, so refuse instead of leaving a stale
+  // duplicate client-side; dragging uses cs_ger_move_pos.
+  for (uint8_t other = 1; other <= Role::kFormationSlots; ++other) {
+    if (other != pos && role->formation[other - 1] == ger->id) {
+      out->WriteU8(2);
+      return;
+    }
+  }
+  // gerUpByGerID clears the previous occupant of the target slot before
+  // installing the new spirit; mirror that here.
+  role->SetFormationSlot(pos, ger->id);
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  out->WriteU8(pos);
+  out->WriteU64(static_cast<uint64_t>(ger->id));
+  std::printf("[world] ger standup role=%lld pos=%u uid=%llu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(pos),
+              static_cast<unsigned long long>(uid));
+}
+
+void World::OnGerMovePos(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t from = 0;
+  uint8_t to = 0;
+  // TK_TeamData::cs_ger_move_pos writes {u8 from, u8 to}; 0x28aa replies
+  // {u8 status, u8 from, u8 to} and the client swaps the two TeamDataStruct
+  // pointers via exchangeGerPos (including an empty target slot).
+  if (role == nullptr || !in->ReadU8(&from) || !in->ReadU8(&to)) {
+    out->WriteU8(2);
+    out->WriteU8(from);
+    out->WriteU8(to);
+    return;
+  }
+  if (from < 1 || from > Role::kFormationSlots || to < 1 ||
+      to > Role::kFormationSlots || to > role->FormationSlotLimit()) {
+    out->WriteU8(2);
+    out->WriteU8(from);
+    out->WriteU8(to);
+    return;
+  }
+  if (from != to) {
+    std::swap(role->formation[from - 1], role->formation[to - 1]);
+    role->formation_dirty = true;
+    repository_->SaveRole(*role);
+  }
+  out->WriteU8(1);
+  out->WriteU8(from);
+  out->WriteU8(to);
+  std::printf("[world] ger move_pos role=%lld from=%u to=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(from),
+              static_cast<unsigned>(to));
+}
+
+void World::OnGerUnload(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t pos = 0;
+  // TK_TeamData::cs_ger_unload writes one u8 pos; 0x28ee replies
+  // {u8 status, u8 pos} on status 1 (sc_ger_unload reads the pos again to find
+  // the TeamDataStruct it must clear).
+  if (role == nullptr || !in->ReadU8(&pos)) {
+    out->WriteU8(2);
+    return;
+  }
+  if (pos < 1 || pos > Role::kFormationSlots ||
+      role->formation[pos - 1] == 0) {
+    out->WriteU8(2);
+    return;
+  }
+  role->formation[pos - 1] = 0;
+  role->formation_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  out->WriteU8(pos);
+  std::printf("[world] ger unload role=%lld pos=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(pos));
 }
 
 void World::OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -3976,12 +4138,13 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU8(kBattleStatusEnergy);
     return;
   }
-  if (role->gers.empty()) {
+  const Ger* fielded = FirstFieldedGer(*role);
+  if (fielded == nullptr) {
     out->WriteU8(kBattleStatusLocked);
     return;
   }
 
-  const Ger& ger = role->gers.front();
+  const Ger& ger = *fielded;
   const GerProto* proto = catalog_->FindGer(ger.type_id);
   if (proto == nullptr) {
     out->WriteU8(kBattleStatusLocked);
@@ -5991,18 +6154,30 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   const uint64_t dealt_before = NanmTakenDamage();
   BattleActor player;
   BattleActor boss;
+  BattleTeam player_team;
+  BattleTeam enemy_team;
+  bool team_battle = false;
   uint64_t reward_gold = 0;
   uint32_t damage_dealt = 0;
   BattleResult battle;
   if (Role* role = RoleOf(session); role != nullptr && !role->gers.empty()) {
-    const Ger& ger = role->gers.front();
-    const GerProto* proto = catalog_->FindGer(ger.type_id);
+    const Ger* fielded = FirstFieldedGer(*role);
+    const GerProto* proto =
+        fielded == nullptr ? nullptr : catalog_->FindGer(fielded->type_id);
     const GerProto* boss_proto = catalog_->FindGer(nanm_boss_type_);
     if (proto != nullptr && boss_proto != nullptr) {
-      player = MakeActor(*proto, ger.level);
+      player = MakeActor(*proto, fielded->level);
       boss = MakeActor(*boss_proto, nanm_boss_level_);
+      player_team = MakePlayerTeam(*catalog_, *role);
+      enemy_team = MakeEnemyTeam(boss);
+      team_battle = UseTeamBattle(player_team, enemy_team);
       const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++nanm_fights_);
-      battle = ResolveBattle(player, boss, seed, 0, 0);
+      if (team_battle) {
+        battle = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0,
+                                   &skill_catalog_);
+      } else {
+        battle = ResolveBattle(player, boss, seed, 0, 0);
+      }
       uint64_t total = 0;
       for (const BattleLogEntry& entry : battle.log) {
         if (entry.actor == 0) total += entry.damage;
@@ -6032,7 +6207,11 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU16(0);       // sc_nanm_fight prefix
   // structDatas: the player and the 馆长/boss, with real actions and damage
   // columns (see WriteStructDatas).
-  WriteStructDatas(out, player, boss, battle, damage_dealt, pool, true);
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, battle);
+  } else {
+    WriteStructDatas(out, player, boss, battle, damage_dealt, pool, true);
+  }
   // After structDatas, sc_nanm_fight reads three more u32. The first one lands
   // in TK_NodeNanMan+0x64; the other two reach TK_SceneGame::setReward and
   // become initHulao's first two arguments, i.e. the counts of the two reward
@@ -6632,7 +6811,8 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU8(kPvpFightRankChanged);
     return;
   }
-  if (role->gers.empty()) {
+  const Ger* fielded = FirstFieldedGer(*role);
+  if (fielded == nullptr) {
     out->WriteU8(kPvpFightSilent);
     return;
   }
@@ -6644,7 +6824,7 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
     out->WriteU8(kPvpFightSilent);
     return;
   }
-  const Ger& ger = role->gers.front();
+  const Ger& ger = *fielded;
   const GerProto* proto = catalog_->FindGer(ger.type_id);
   if (proto == nullptr) {
     out->WriteU8(kPvpFightSilent);
@@ -6743,7 +6923,8 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
     out->WriteU8(kPvpFightRankChanged);
     return true;
   }
-  if (role.gers.empty() || rival->gers.empty()) {
+  const Ger* fielded = FirstFieldedGer(role);
+  if (fielded == nullptr || rival->gers.empty()) {
     out->WriteU8(kPvpFightSilent);
     return true;
   }
@@ -6753,7 +6934,7 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
     out->WriteU8(kPvpFightSilent);
     return true;
   }
-  const Ger& ger = role.gers.front();
+  const Ger& ger = *fielded;
   const GerProto* proto = catalog_->FindGer(ger.type_id);
   if (proto == nullptr) {
     out->WriteU8(kPvpFightSilent);
@@ -6887,12 +7068,13 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
   const DojangChapterProto* chapter = catalog_->FindDojangChapter(chapter_id);
   // Only the chapter the chain has opened can be fought: a passed one shows the
   // 扫荡 button instead (state 3), and a locked one has no controls at all.
+  const Ger* fielded = role == nullptr ? nullptr : FirstFieldedGer(*role);
   if (chapter == nullptr || DojangChapterState(role, chapter_id) != kDojangStateOpen ||
-      role->gers.empty()) {
+      fielded == nullptr) {
     out->WriteU8(kDojangFightRefused);
     return;
   }
-  const Ger& ger = role->gers.front();
+  const Ger& ger = *fielded;
   const GerProto* proto = catalog_->FindGer(ger.type_id);
   if (proto == nullptr) {
     out->WriteU8(kDojangFightRefused);
@@ -6901,10 +7083,19 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
 
   const BattleActor player = MakeActor(*proto, ger.level);
   const BattleActor boss = DojangBossActor(*chapter, ger.level);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(boss);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
   // The dojang tables carry no exp/coin columns, so the loot is the two items the
   // card already advertises (chapter 1: 大翼黑龙石碎片 + 炎系键石碎片).
-  const BattleResult result = ResolveBattle(player, boss, seed, 0, 0);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0,
+                               &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, boss, seed, 0, 0);
+  }
   std::vector<RewardEntry> loot;
   if (result.win) {
     if (chapter->reward_item1 != 0) {
@@ -6945,7 +7136,12 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // loadArmy dereferences the first fighter and the old `u16 0` payload was a
   // SIGSEGV in loadArmy+468 (logcat, first device run of this slice).
   out->WriteU16(1);
-  WriteStructDatas(out, player, boss, result, damage_dealt, boss.max_hp, result.win);
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(out, player, boss, result, damage_dealt, boss.max_hp,
+                     result.win);
+  }
   // No second (2v2) replay.
   out->WriteU16(0);
   std::printf("[world] dojang fight role=%lld chapter=%u boss=%u lv=%u win=%d "
@@ -7081,19 +7277,30 @@ void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out)
     return;
   }
   const DungeonProto* dungeon = catalog_->FindDungeon(dungeon_id);
-  if (dungeon == nullptr || role->gers.empty()) {
+  const Ger* fielded = role == nullptr ? nullptr : FirstFieldedGer(*role);
+  if (dungeon == nullptr || fielded == nullptr) {
     out->WriteU8(2);
     return;
   }
-  const Ger& ger = role->gers.front();
+  const Ger& ger = *fielded;
   const GerProto* proto = catalog_->FindGer(ger.type_id);
   if (proto == nullptr) {
     out->WriteU8(3);
     return;
   }
-  const BattleResult result = ResolveBattle(MakeActor(*proto, ger.level),
-                                            MakeEnemy(*catalog_, *dungeon), seed,
-                                            dungeon->reward_exp, dungeon->reward_gold);
+  const BattleActor player = MakeActor(*proto, ger.level);
+  const BattleActor enemy = MakeEnemy(*catalog_, *dungeon);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(enemy);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, dungeon->reward_exp,
+                               dungeon->reward_gold, &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, enemy, seed, dungeon->reward_exp,
+                           dungeon->reward_gold);
+  }
   out->WriteU8(0);
   out->WriteU64(seed);
   out->WriteU8(result.win ? 1 : 0);
@@ -11853,10 +12060,9 @@ void World::OnHomeCirrusFight(SessionState* session, SerBuffer* in, SerBuffer* o
   repository_->SaveRole(*role);
 
   BattleActor player;
-  if (!role->gers.empty()) {
-    const Ger& ger = role->gers.front();
-    if (const GerProto* ger_proto = catalog_->FindGer(ger.type_id)) {
-      player = MakeActor(*ger_proto, ger.level);
+  if (const Ger* ger = FirstFieldedGer(*role); ger != nullptr) {
+    if (const GerProto* ger_proto = catalog_->FindGer(ger->type_id)) {
+      player = MakeActor(*ger_proto, ger->level);
     }
   }
   if (player.max_hp == 0) player = MakeEnemy(*catalog_, kStarterTypeId, 1);
@@ -11865,10 +12071,19 @@ void World::OnHomeCirrusFight(SessionState* session, SerBuffer* in, SerBuffer* o
       *catalog_, enemy_type,
       static_cast<uint16_t>(std::max<uint32_t>(1, std::min<uint32_t>(proto->cirrus_lv, 10))));
   if (enemy.max_hp == 0) enemy = MakeEnemy(*catalog_, kStarterTypeId, 1);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(enemy);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^
                         (static_cast<uint64_t>(now) << 8) ^ cirrus_index;
-  const BattleResult battle = ResolveBattle(player, enemy, seed, 0, 0);
+  BattleResult battle;
+  if (team_battle) {
+    battle = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0,
+                               &skill_catalog_);
+  } else {
+    battle = ResolveBattle(player, enemy, seed, 0, 0);
+  }
   uint64_t damage = 0;
   for (const BattleLogEntry& entry : battle.log) {
     if (entry.actor == 0) damage += entry.damage;
@@ -11877,7 +12092,12 @@ void World::OnHomeCirrusFight(SessionState* session, SerBuffer* in, SerBuffer* o
   const uint64_t enemy_hp = enemy.max_hp == 0 ? 1 : enemy.max_hp;
   out->WriteU8(kHomeCirrusStatusOk);
   out->WriteU16(0);
-  WriteStructDatas(out, player, enemy, battle, damage, enemy_hp, true);
+  if (team_battle) {
+    battle.win = true;
+    WriteTeamStructDatas(out, player_team, enemy_team, battle);
+  } else {
+    WriteStructDatas(out, player, enemy, battle, damage, enemy_hp, true);
+  }
   std::printf("[world] home cirrus fight role=%lld index=%u enemy=%u damage=%llu\n",
               static_cast<long long>(role->id), cirrus_index, enemy_type,
               static_cast<unsigned long long>(damage));
@@ -13481,11 +13701,11 @@ namespace {
 // snapshot computes the same number as attack * 2 + maxHp of the front spirit
 // (WriteGerSnapshot), so an offline member's stored snapshot and a live one agree.
 uint64_t FightPowerOf(const Catalog& catalog, const Role& role) {
-  if (role.gers.empty()) return 0;
-  const Ger& ger = role.gers.front();
-  const GerProto* proto = catalog.FindGer(ger.type_id);
+  const Ger* ger = FirstFieldedGer(role);
+  if (ger == nullptr) return 0;
+  const GerProto* proto = catalog.FindGer(ger->type_id);
   if (proto == nullptr) return 0;
-  const BattleActor actor = MakeActor(*proto, ger.level);
+  const BattleActor actor = MakeActor(*proto, ger->level);
   return actor.attack * 2 + actor.max_hp;
 }
 
@@ -14673,11 +14893,12 @@ void World::OnFamilyWorshipFight(SessionState* session, SerBuffer* in, SerBuffer
     refuse(4, "already-fought");
     return;
   }
-  if (role->gers.empty()) {
+  const Ger* fielded = FirstFieldedGer(*role);
+  if (fielded == nullptr) {
     refuse(4, "no-ger");
     return;
   }
-  const Ger& ger = role->gers.front();
+  const Ger& ger = *fielded;
   const GerProto* player_proto = catalog_->FindAnyGer(ger.type_id);
   const GerProto* boss_proto = catalog_->FindAnyGer(kWorshipBossTypeId);
   if (player_proto == nullptr || boss_proto == nullptr) {
@@ -14686,9 +14907,18 @@ void World::OnFamilyWorshipFight(SessionState* session, SerBuffer* in, SerBuffer
   }
   const BattleActor player = MakeActor(*player_proto, ger.level);
   const BattleActor boss = MakeActor(*boss_proto, 1);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(boss);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
   const uint64_t seed =
       (static_cast<uint64_t>(role->id) << 32) ^ (++worship_fights_);
-  const BattleResult result = ResolveBattle(player, boss, seed, 0, 0);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0,
+                               &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, boss, seed, 0, 0);
+  }
   uint64_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
     if (entry.actor == 0) damage_dealt += entry.damage;
@@ -14709,7 +14939,12 @@ void World::OnFamilyWorshipFight(SessionState* session, SerBuffer* in, SerBuffer
 
   out->WriteU8(1);
   out->WriteU16(0);  // ignored by sc_family_worship_fight
-  WriteStructDatas(out, player, boss, result, damage_dealt, boss.max_hp, result.win);
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(out, player, boss, result, damage_dealt, boss.max_hp,
+                     result.win);
+  }
   out->WriteU32(reward);
   SerBuffer reward_frame;
   reward_frame.WriteU32(reward);
@@ -15916,10 +16151,9 @@ void World::OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // capped by the attacker's front spirit, the same "always beatable" rule the
   // 龙穴 islands use, so a fresh role can still take one mine.
   BattleActor player;
-  if (!role->gers.empty()) {
-    const Ger& ger = role->gers.front();
-    if (const GerProto* proto = catalog_->FindGer(ger.type_id)) {
-      player = MakeActor(*proto, ger.level);
+  if (const Ger* ger = FirstFieldedGer(*role); ger != nullptr) {
+    if (const GerProto* proto = catalog_->FindGer(ger->type_id)) {
+      player = MakeActor(*proto, ger->level);
     }
   }
   if (player.max_hp == 0) {
@@ -15934,8 +16168,17 @@ void World::OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out) 
   const uint16_t enemy_level = static_cast<uint16_t>(std::min<uint32_t>(
       static_cast<uint32_t>(mine->size) * 2 + 1, player.level == 0 ? 1 : player.level));
   const BattleActor enemy = MakeEnemy(*catalog_, kKarosEnemyType, enemy_level);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(enemy);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++karos_fights_);
-  const BattleResult result = ResolveBattle(player, enemy, seed, 0, 0);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0,
+                               &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, enemy, seed, 0, 0);
+  }
   uint32_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
     if (entry.actor == 0) damage_dealt += entry.damage;
@@ -15961,7 +16204,12 @@ void World::OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out) 
   // selected mine node), then the structDatas fight block.
   out->WriteU8(result.win ? kKarosAttackWin : kKarosAttackLose);
   out->WriteU16(target_mine);
-  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp,
+                     result.win);
+  }
   if (reward_gold != 0) PushCurrency(session);
   std::printf("[world] karos attack role=%lld target=%u/%u mine=%u tier=%u win=%d "
               "rounds=%u damage=%u gold=%u battles=%u/%u mineUntil=%u\n",
@@ -17139,10 +17387,9 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   // frame cannot carry an empty fighter list (TK_SceneGame::loadArmy dereferences
   // the first one).
   BattleActor player;
-  if (!role->gers.empty()) {
-    const Ger& ger = role->gers.front();
-    if (const GerProto* proto = catalog_->FindGer(ger.type_id)) {
-      player = MakeActor(*proto, ger.level);
+  if (const Ger* ger = FirstFieldedGer(*role); ger != nullptr) {
+    if (const GerProto* proto = catalog_->FindGer(ger->type_id)) {
+      player = MakeActor(*proto, ger->level);
     }
   }
   if (player.max_hp == 0) {
@@ -17164,8 +17411,17 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   const uint16_t island_level = static_cast<uint16_t>(
       std::min<uint32_t>(1u + nature_raw, player.level == 0 ? 1 : player.level));
   const BattleActor enemy = MakeEnemy(*catalog_, kDragonEnemyType, island_level);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(enemy);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++dragon_fights_);
-  const BattleResult result = ResolveBattle(player, enemy, seed, 0, 0);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0,
+                               &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, enemy, seed, 0, 0);
+  }
 
   uint32_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
@@ -17198,7 +17454,12 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   //   u8 end flag (+0x1d0, 1 = the war is over)
   out->WriteU8(result.win ? kDragonAttackWin : kDragonAttackLose);
   out->WriteU16(0);
-  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp,
+                     result.win);
+  }
   out->WriteU32(targ_id);
   const uint8_t nature = DragonNatureForTargId(targ_id);
   WriteDragonIslandPart(

@@ -121,6 +121,9 @@ inline constexpr uint16_t kCmdGerInfo = 0x28A1;
 inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
 inline constexpr uint16_t kScGerPosList = 0x28AC;
+inline constexpr uint16_t kCmdGerStandup = 0x28A7;   // -> 0x28A8
+inline constexpr uint16_t kCmdGerMovePos = 0x28A9;   // -> 0x28AA
+inline constexpr uint16_t kCmdGerUnload = 0x28ED;    // -> 0x28EE
 inline constexpr uint16_t kCmdGerDetail = 0x28B0;
 // cs_ger_intelligence_up_preview (0x2902) is {u64 gerUID} (the spirit's uid, not
 // its type id; TK_GerManager::cs_ger_intelligence_up_preview @0x1ea34d4 writes
@@ -2762,6 +2765,9 @@ class World {
   void OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerStandup(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerMovePos(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerUnload(SessionState* session, SerBuffer* in, SerBuffer* out);
   // Writes the sc_ger_pos_list payload (0x28AC) for the role's current team.
   void WriteGerPosListPayload(const Role* role, SerBuffer* out);
   // Pushes sc_ger_pos_list after the team roster changes so the client clears

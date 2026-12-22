@@ -1319,6 +1319,38 @@ int SelfTest() {
   }
 
   {
+    // M46b-3: formation slot unlock levels come from xml/description/formation
+    // and a spirit can occupy only one slot.
+    pkq::Role role;
+    role.level = 1;
+    expect(role.FormationSlotLimit() == 2, "level 1 unlocks formation slots 1-2");
+    role.level = 20;
+    expect(role.FormationSlotLimit() == 3, "level 20 unlocks formation slot 3");
+    role.level = 80;
+    expect(role.FormationSlotLimit() == 6, "level 80 unlocks formation slot 6");
+    role.level = 240;
+    expect(role.FormationSlotLimit() == 7, "level 240 unlocks formation slot 7");
+    role.level = 301;
+    expect(role.FormationSlotLimit() == 8, "level 301 unlocks formation slot 8");
+    pkq::Ger first;
+    first.id = 11;
+    pkq::Ger second;
+    second.id = 22;
+    role.gers = {first, second};
+    role.SetFormationSlot(1, 11);
+    role.SetFormationSlot(2, 22);
+    expect(role.FormationGerAt(1) == 11 && role.FormationGerAt(2) == 22,
+           "formation slots keep the assigned spirit ids");
+    role.SetFormationSlot(4, 11);
+    expect(role.FormationGerAt(1) == 0 && role.FormationGerAt(4) == 11,
+           "standup moves a spirit out of its previous slot");
+    role.SetFormationSlot(5, 999);
+    role.NormalizeFormation();
+    expect(role.FormationGerAt(5) == 0 && role.FormationGerAt(4) == 11,
+           "NormalizeFormation prunes spirits the role does not own");
+  }
+
+  {
     pkq::BattleTeam player;
     player.camp = 0;
     for (int i = 0; i < 6; ++i) {

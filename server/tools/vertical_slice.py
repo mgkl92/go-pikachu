@@ -513,6 +513,12 @@ CMD_MAIL_GRANT = 0xF004
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
+CMD_GER_STANDUP = 0x28A7
+SC_GER_STANDUP = 0x28A8
+CMD_GER_MOVE_POS = 0x28A9
+SC_GER_MOVE_POS = 0x28AA
+CMD_GER_UNLOAD = 0x28ED
+SC_GER_UNLOAD = 0x28EE
 CMD_NANM_OPEN = 0x3071
 CMD_NANM_FIGHT = 0x308F
 CMD_NANM_LAST_INFO = 0x307B
@@ -1538,6 +1544,23 @@ def home_exchange(client: "Client", first: int, second: int) -> int:
 
 def home_up_stage(client: "Client") -> int:
     return Reader(client.call(CMD_HOME_UP_STAGE).payload).u8()
+
+
+def ger_pos_entries(client: "Client") -> tuple[list[dict], bool]:
+    """Parse sc_ger_pos_list (0x28AC) into [{uid, pos, equips}]."""
+    r = Reader(client.call(CMD_GER_POS_LIST).payload)
+    rows = []
+    for _ in range(r.u16()):
+        uid = r.u64()
+        pos = r.u8()
+        equips = [r.u64() for _ in range(r.u16())]
+        r.u16()  # per-slot extra attributes
+        rows.append({"uid": uid, "pos": pos, "equips": equips})
+    r.u8()  # saved tag
+    r.u8()  # team flag
+    for _ in range(r.u16()):
+        r.u8(); r.u8()
+    return rows, r.pos == len(r.data)
 
 
 def refuse_live_port(*ports):
@@ -4063,6 +4086,64 @@ def run(port: int, account: str) -> bool:
                          and saved_tag == 0 and icon_count == 0,
                          f"team={team_count} uid={pos_uid} pos={pos_slot} gem={gem_uid} "
                          f"tag={saved_tag} icons={icon_count}")
+
+    # 4b2. M46b-3 real formation slots: cs_ger_move_pos (0x28A9 -> 0x28AA),
+    # cs_ger_unload (0x28ED -> 0x28EE) and cs_ger_standup (0x28A7 -> 0x28A8)
+    # answer the exact status/pos/uid tuple the client decoders read, and
+    # sc_ger_pos_list echoes the 1-based slot instead of roster order. At role
+    # level 1 formation.xml unlocks slots 1 and 2; slot 3 stays locked.
+    starter_uid = first["ger_id"]
+    move_resp = client.call(CMD_GER_MOVE_POS, bytes([1, 2]))
+    mr = Reader(move_resp.payload)
+    move_tuple = (move_resp.cmd, mr.u8(), mr.u8(), mr.u8(), mr.pos == len(mr.data))
+    moved_rows, moved_done = ger_pos_entries(client)
+    unload_resp = client.call(CMD_GER_UNLOAD, bytes([2]))
+    ur = Reader(unload_resp.payload)
+    unload_tuple = (unload_resp.cmd, ur.u8(), ur.u8(), ur.pos == len(ur.data))
+    empty_rows, empty_done = ger_pos_entries(client)
+    stand_resp = client.call(CMD_GER_STANDUP, struct.pack(">BQ", 1, starter_uid))
+    sr = Reader(stand_resp.payload)
+    stand_tuple = (stand_resp.cmd, sr.u8(), sr.u8(), sr.u64(),
+                   sr.pos == len(sr.data))
+    restored_rows, restored_done = ger_pos_entries(client)
+    locked_resp = client.call(CMD_GER_STANDUP, struct.pack(">BQ", 3, starter_uid))
+    locked_status = Reader(locked_resp.payload).u8()
+    locked_rows, locked_done = ger_pos_entries(client)
+    locked_move = Reader(client.call(CMD_GER_MOVE_POS, bytes([1, 3])).payload).u8()
+    move_slot2 = Reader(client.call(CMD_GER_MOVE_POS, bytes([1, 2])).payload)
+    move_slot2_tuple = (move_slot2.u8(), move_slot2.u8(), move_slot2.u8())
+    slot2_rows, slot2_done = ger_pos_entries(client)
+    client.call(CMD_GER_UNLOAD, bytes([2]))
+    stand_slot1 = Reader(client.call(CMD_GER_STANDUP,
+                                     struct.pack(">BQ", 2, starter_uid)).payload)
+    stand_slot1_tuple = (stand_slot1.u8(), stand_slot1.u8(), stand_slot1.u64())
+    back = Reader(client.call(CMD_GER_MOVE_POS, bytes([2, 1])).payload)
+    back_tuple = (back.u8(), back.u8(), back.u8())
+    final_rows, final_done = ger_pos_entries(client)
+    failures += not step(
+        "formation standup/move/unload update real slots and reject locked ones",
+        move_tuple == (SC_GER_MOVE_POS, 1, 1, 2, True)
+        and moved_done and len(moved_rows) == 1
+        and moved_rows[0]["uid"] == starter_uid and moved_rows[0]["pos"] == 2
+        and unload_tuple == (SC_GER_UNLOAD, 1, 2, True)
+        and empty_done and empty_rows == []
+        and stand_tuple == (SC_GER_STANDUP, 1, 1, starter_uid, True)
+        and restored_done and len(restored_rows) == 1
+        and restored_rows[0]["pos"] == 1
+        and locked_status == 2 and locked_done
+        and len(locked_rows) == 1 and locked_rows[0]["pos"] == 1
+        and locked_move == 2
+        and move_slot2_tuple == (1, 1, 2) and slot2_done
+        and len(slot2_rows) == 1 and slot2_rows[0]["pos"] == 2
+        and stand_slot1_tuple == (1, 2, starter_uid)
+        and back_tuple == (1, 2, 1) and final_done
+        and len(final_rows) == 1 and final_rows[0]["pos"] == 1
+        and final_rows[0]["uid"] == starter_uid
+        and FORMATION_GEM in final_rows[0]["equips"],
+        f"move={move_tuple}/{moved_rows} unload={unload_tuple}/{empty_rows} "
+        f"stand={stand_tuple}/{restored_rows} locked={locked_status}/{locked_rows} "
+        f"locked_move={locked_move} slot2={move_slot2_tuple}/{slot2_rows} "
+        f"stand2={stand_slot1_tuple} back={back_tuple}/{final_rows}")
 
     # 4c. shadow-team ger list: PM_TeamShadowManager::sc_miriage_gerlist
     # @0x1bfd810 reads a single u16 count and jumps straight to the epilogue when

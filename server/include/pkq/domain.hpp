@@ -223,6 +223,14 @@ struct Role {
   // the role had already transmigrated ~2000 times (measured: +0x1a4 = 1996), so
   // it never even asked cs_role_can_transmigration.
   uint32_t role_rank = 0;
+  // Formation slots 1..8 of the client's main team (TK_TeamData+0x20; the
+  // unlock levels come from xml/description/formation.xml: 0/1/20/40/60/80/
+  // 240/301). Each entry stores a Ger.id or 0 for an empty slot. The client
+  // sends cs_ger_standup / cs_ger_move_pos / cs_ger_unload against 1-based
+  // positions, and sc_ger_pos_list echoes them verbatim.
+  static constexpr size_t kFormationSlots = 8;
+  std::array<int64_t, kFormationSlots> formation{};
+  bool formation_dirty = false;
   std::vector<Ger> gers;
   std::vector<ItemStack> items;
   // item_id -> equipped spirit/slot (M41). Persisted by item_equip inside
@@ -650,6 +658,15 @@ struct Role {
 
   [[nodiscard]] Ger* FindGer(int64_t ger_id);
   [[nodiscard]] const Ger* FindGer(int64_t ger_id) const;
+  // Number of formation slots unlocked by role level (formation.xml `level`).
+  [[nodiscard]] size_t FormationSlotLimit() const;
+  [[nodiscard]] int64_t FormationGerAt(uint8_t pos) const;
+  // Places `ger_id` at 1-based `pos`, clearing any previous slot of the same
+  // spirit. Caller has already checked the slot is unlocked.
+  void SetFormationSlot(uint8_t pos, int64_t ger_id);
+  // Prunes slots whose spirit is no longer owned or duplicated. Returns true
+  // when anything changed (and marks formation_dirty).
+  bool NormalizeFormation();
   [[nodiscard]] ItemStack* FindItem(uint32_t item_id);
   [[nodiscard]] const ItemStack* FindItem(uint32_t item_id) const;
   bool AddItem(uint32_t item_id, uint32_t count);

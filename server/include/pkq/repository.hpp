@@ -174,6 +174,9 @@ class Repository {
   // 装备槽 (schema v52): rewrites item_equip when equips_dirty is set and
   // prunes rows whose item/ger vanished.
   bool SaveEquips(Role& role);
+  // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
+  // formation_dirty is set; ValidateSave prunes stale spirits first.
+  bool SaveFormation(Role& role);
   bool SaveDungeonClears(const Role& role);  // upserts dungeon_clear inside SaveRole's transaction
   bool SaveChapterRewards(const Role& role);  // upserts chapter_reward, same transaction
   bool SaveDungeonAttempts(const Role& role);  // upserts dungeon_attempt, same transaction
@@ -222,6 +225,7 @@ class Repository {
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);
   bool LoadEquips(Role* role);
+  bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);
   bool LoadDungeonAttempts(Role* role);

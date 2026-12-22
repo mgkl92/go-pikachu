@@ -19,6 +19,61 @@ const Ger* Role::FindGer(int64_t ger_id) const {
   return it == gers.end() ? nullptr : &*it;
 }
 
+size_t Role::FormationSlotLimit() const {
+  // xml/description/formation.xml: postion index 1..8 level 0/1/20/40/60/80/
+  // 240/301. TK_TeamData::getLimitGerByLevel stops at the first row whose
+  // requirement is above the role level.
+  static constexpr uint16_t kUnlockLevel[kFormationSlots] = {0, 1, 20, 40, 60,
+                                                             80, 240, 301};
+  size_t unlocked = 0;
+  for (size_t i = 0; i < kFormationSlots; ++i) {
+    if (level < kUnlockLevel[i]) break;
+    unlocked = i + 1;
+  }
+  return unlocked == 0 ? 1 : unlocked;
+}
+
+int64_t Role::FormationGerAt(uint8_t pos) const {
+  if (pos < 1 || pos > kFormationSlots) return 0;
+  return formation[pos - 1];
+}
+
+void Role::SetFormationSlot(uint8_t pos, int64_t ger_id) {
+  if (pos < 1 || pos > kFormationSlots) return;
+  bool changed = false;
+  for (size_t i = 0; i < kFormationSlots; ++i) {
+    if (i != static_cast<size_t>(pos - 1) && formation[i] == ger_id &&
+        ger_id != 0) {
+      formation[i] = 0;
+      changed = true;
+    }
+  }
+  if (formation[pos - 1] != ger_id) {
+    formation[pos - 1] = ger_id;
+    changed = true;
+  }
+  if (changed) formation_dirty = true;
+}
+
+bool Role::NormalizeFormation() {
+  bool changed = false;
+  std::vector<int64_t> seen;
+  seen.reserve(kFormationSlots);
+  for (int64_t& id : formation) {
+    if (id == 0) continue;
+    const bool duplicate =
+        std::find(seen.begin(), seen.end(), id) != seen.end();
+    if (FindGer(id) == nullptr || duplicate) {
+      id = 0;
+      changed = true;
+    } else {
+      seen.push_back(id);
+    }
+  }
+  if (changed) formation_dirty = true;
+  return changed;
+}
+
 ItemStack* Role::FindItem(uint32_t item_id) {
   const auto it = std::find_if(items.begin(), items.end(),
                                [item_id](const ItemStack& s) { return s.item_id == item_id; });

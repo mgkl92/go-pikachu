@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 52;
+constexpr int kSchemaVersion = 53;
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -1116,6 +1116,29 @@ bool Repository::Migrate() {
     version = 52;
     if (!SetUserVersion(version)) return false;
   }
+  // v52 -> v53: 布阵槽位 (M46b-3). The MVP always wrote role->gers in order as
+  // slots 1..6; seed the same first six spirits per role so existing accounts
+  // keep their fielded team. `pos` is 1-based (TK_TeamData+0x20 index + 1) and
+  // `ger_id` 0 marks an intentionally empty slot on later saves.
+  if (version < 53) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_formation("
+              "role_id INTEGER NOT NULL,"
+              "pos INTEGER NOT NULL,"
+              "ger_id INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id,pos))")) {
+      return false;
+    }
+    if (!Exec("INSERT OR IGNORE INTO role_formation(role_id,pos,ger_id) "
+              "SELECT g.role_id, "
+              "(SELECT COUNT(*) FROM ger g2 WHERE g2.role_id=g.role_id "
+              " AND g2.id<=g.id), g.id FROM ger g "
+              "WHERE (SELECT COUNT(*) FROM ger g2 WHERE g2.role_id=g.role_id "
+              " AND g2.id<=g.id) <= 6")) {
+      return false;
+    }
+    version = 53;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1236,6 +1259,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadGers(&role);
   LoadItems(&role);
   LoadEquips(&role);
+  LoadFormation(&role);
   LoadDungeonClears(&role);
   LoadChapterRewards(&role);
   LoadDungeonAttempts(&role);
@@ -1290,12 +1314,67 @@ bool Repository::LoadGers(Role* role) {
   return true;
 }
 
+bool Repository::LoadFormation(Role* role) {
+  role->formation.fill(0);
+  int rows = 0;
+  {
+    Statement stmt(db_, "SELECT pos,ger_id FROM role_formation WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      ++rows;
+      const int raw_pos = sqlite3_column_int(stmt.stmt, 0);
+      const int64_t ger_id = sqlite3_column_int64(stmt.stmt, 1);
+      if (raw_pos < 1 || raw_pos > static_cast<int>(Role::kFormationSlots)) {
+        role->formation_dirty = true;
+        continue;
+      }
+      role->formation[static_cast<size_t>(raw_pos - 1)] =
+          ger_id < 0 ? 0 : ger_id;
+    }
+  }
+  if (rows == 0) {
+    // Legacy databases (pre-v53 or a role that never saved a formation) use
+    // the old MVP rule: the first six owned spirits in roster order.
+    const size_t legacy_count = std::min<size_t>(role->gers.size(), 6);
+    for (size_t i = 0; i < legacy_count; ++i) {
+      role->formation[i] = role->gers[i].id;
+    }
+    role->formation_dirty = true;
+  } else if (rows < static_cast<int>(Role::kFormationSlots)) {
+    // Partial rows (the v52->v53 migration seed) must expand to all eight
+    // slots so an intentionally emptied slot survives the next login.
+    role->formation_dirty = true;
+  }
+  role->NormalizeFormation();
+  return true;
+}
+
 bool Repository::LoadItems(Role* role) {
   Statement stmt(db_, "SELECT item_id,count FROM item WHERE role_id=?1 ORDER BY item_id");
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     role->items.push_back(ItemStack{static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)),
                                     static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1))});
+  }
+  return true;
+}
+
+bool Repository::SaveFormation(Role& role) {
+  role.NormalizeFormation();
+  if (!role.formation_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM role_formation WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (size_t i = 0; i < Role::kFormationSlots; ++i) {
+    Statement insert(db_,
+                     "INSERT INTO role_formation(role_id,pos,ger_id) "
+                     "VALUES(?1,?2,?3)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt(2, static_cast<int>(i + 1));
+    insert.BindInt64(3, role.formation[i]);
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
   }
   return true;
 }
@@ -1648,6 +1727,7 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt64(29, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
+  const bool formation_ok = SaveFormation(role);
   const bool items_ok = SaveItems(role);
   const bool equips_ok = SaveEquips(role);
   const bool clears_ok = SaveDungeonClears(role);
@@ -1674,7 +1754,7 @@ bool Repository::SaveRole(Role& role) {
   const bool legacy_sign_ok = SaveLegacySign(role);
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
-  if (!row_ok || !gers_ok || !items_ok || !equips_ok || !clears_ok || !rewards_ok || !attempts_ok ||
+  if (!row_ok || !gers_ok || !formation_ok || !items_ok || !equips_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
       !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
@@ -1684,6 +1764,7 @@ bool Repository::SaveRole(Role& role) {
   }
   if (!Exec("COMMIT")) return false;
   role.dungeon_clears_dirty = false;
+  role.formation_dirty = false;
   role.equips_dirty = false;
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;

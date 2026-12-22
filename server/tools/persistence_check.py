@@ -356,7 +356,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 53
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -378,13 +378,15 @@ class Server:
         self.proc: subprocess.Popen | None = None
 
     def start(self, env: dict[str, str] | None = None) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.stop()
         full_env = dict(os.environ)
         full_env.update(env or {})
         self.proc = subprocess.Popen(
             [self.binary, "--port", str(self.port), "--http-ports", str(self.port + 100),
              "--advertise-ip", "127.0.0.1", "--db", self.db],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=full_env)
-        if not wait_for_port(self.port):
+        if not wait_for_port(self.port) or self.proc.poll() is not None:
             raise RuntimeError(f"server did not listen on {self.port}")
 
     def kill(self) -> None:
@@ -5580,7 +5582,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 52,
+            and version_legacy == SCHEMA_VERSION == 53,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5729,7 +5731,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 52,
+            and lottery_version == SCHEMA_VERSION == 53,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5841,7 +5843,7 @@ def main() -> int:
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 52,
+            and ticket_kept_version == SCHEMA_VERSION == 53,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
@@ -5953,7 +5955,7 @@ def main() -> int:
             and legacy_sum5_again["sign"] == 5
             and legacy_row3 == (month_key, 5, today)
             and legacy_sums3 == [5]
-            and legacy_version3 == SCHEMA_VERSION == 52,
+            and legacy_version3 == SCHEMA_VERSION == 53,
             f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
             f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
             f"sums={legacy_sums3} version={legacy_version3} "
@@ -5985,7 +5987,7 @@ def main() -> int:
             and legacy_sums_kept == [5]
             and legacy_snap_kept["badge"] == legacy_snap3["badge"]
             and legacy_snap_kept["coin"] == legacy_snap3["coin"]
-            and legacy_version_kept == SCHEMA_VERSION == 52,
+            and legacy_version_kept == SCHEMA_VERSION == 53,
             f"info=({legacy_info_kept.get('signed')},"
             f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
             f"sums={legacy_sums_kept} version={legacy_version_kept} "
@@ -6127,7 +6129,7 @@ def main() -> int:
             and kept_wallets == (150, 7, 8, 9, 10)
             and kept_limits == [(1, 1), (2, 1)]
             and kept_refresh == (union_refresh_rows[0][1],)
-            and kept_version == SCHEMA_VERSION == 52,
+            and kept_version == SCHEMA_VERSION == 53,
             f"family={family_kept_status}/"
             f"{[r['use_times'] for r in family_kept_rows]} "
             f"buy={family_buy1_kept} snap="
@@ -6443,7 +6445,7 @@ def main() -> int:
             and dec_db_items3.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items3
             and 10101 not in dec_db_items3 and 5047 not in dec_db_items3
-            and dec_version3 == SCHEMA_VERSION == 52,
+            and dec_version3 == SCHEMA_VERSION == 53,
             f"money={dec_money_status} rows={dec_money_rows} "
             f"snap3={dec_snap3['gold']}/{dec_snap3['badge']}/"
             f"{dec_snap3['resolve_coin']} "
@@ -6488,7 +6490,7 @@ def main() -> int:
             and dec_db_items_final.get(11001) == 1
             and dec_db_items_final.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items_final
-            and dec_version_final == SCHEMA_VERSION == 52,
+            and dec_version_final == SCHEMA_VERSION == 53,
             f"kept={dec_snap_kept['gold']}/{dec_snap_kept['badge']}/"
             f"{dec_snap_kept['resolve_coin']} bag_same={dec_bag_kept == dec_bag3} "
             f"costs={kept_cost_again}/{kept_cost_money} "
@@ -6856,7 +6858,7 @@ def main() -> int:
             and role_claim == (0, 0, 0, after_claim402["gold"])
             and guild_claim == (1, 5 - reward)
             and task_claim == (4,)
-            and version49 == SCHEMA_VERSION == 52,
+            and version49 == SCHEMA_VERSION == 53,
             f"fight={fight.get('status')}/{reward} rows={rows_after_fight} "
             f"second={second_fight}/{second_kept_fight} role_fight={role_fight} "
             f"claim={claim402} diamond={before_claim402['gold']}->"
@@ -7004,8 +7006,8 @@ def main() -> int:
             and gm_rows == [(gm_title1, gm_content1),
                             (gm_title2, gm_content2)]
             and gm_rows_kept == gm_rows
-            and gm_version == SCHEMA_VERSION == 52
-            and gm_version_kept == SCHEMA_VERSION == 52,
+            and gm_version == SCHEMA_VERSION == 53
+            and gm_version_kept == SCHEMA_VERSION == 53,
             f"second={gm_second} third={gm_third} rows={gm_rows} "
             f"kept={gm_rows_kept} version={gm_version}/{gm_version_kept}")
 
@@ -8027,7 +8029,7 @@ def main() -> int:
         failures += not step(
             "a v50 database migrates to v52 with the homeland_point column "
             "and home_task/home_cirrus/item_equip tables",
-            version50 == SCHEMA_VERSION == 52
+            version50 == SCHEMA_VERSION == 53
             and {"home_task", "home_cirrus", "item_equip"} <= tables50
             and "homeland_point" in columns50
             and new_homeland == old_homeland
@@ -8080,7 +8082,7 @@ def main() -> int:
         failures += not step(
             "a v51 database migrates to v52 with item_equip seeded for legacy "
             "formation gems",
-            version51 == SCHEMA_VERSION == 52
+            version51 == SCHEMA_VERSION == 53
             and "item_equip" in tables51
             and seeded_gems == legacy_gems
             and len(seeded_gems) >= 1
@@ -8299,6 +8301,282 @@ def main() -> int:
             f"coin={before['coin']}->{after['coin']} "
             f"rows={rows}/{rows_kept} info={info}/{info_kept} "
             f"role={role_kept} guild={guild_kept}")
+
+        print("phase 77: M46b-3 真实布阵槽位 + 6v6 world 入口 (schema v53)")
+        # 77a. v52 -> v53: role_formation table is recreated and seeded from
+        # the old MVP roster order (first six spirits per role).
+        server.stop()
+        v52_path = args.db + ".v52"
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(v52_path + suffix):
+                os.remove(v52_path + suffix)
+        src = sqlite3.connect(args.db)
+        dst = sqlite3.connect(v52_path)
+        src.backup(dst)
+        src.close()
+        expected_form = dst.execute(
+            "SELECT g.role_id, "
+            "(SELECT COUNT(*) FROM ger g2 WHERE g2.role_id=g.role_id AND g2.id<=g.id), "
+            "g.id FROM ger g WHERE "
+            "(SELECT COUNT(*) FROM ger g2 WHERE g2.role_id=g.role_id AND g2.id<=g.id) <= 6 "
+            "ORDER BY g.role_id, 2").fetchall()
+        dst.execute("DROP TABLE role_formation")
+        dst.execute("PRAGMA user_version = 52")
+        dst.commit()
+        dst.close()
+        server.db = v52_path
+        server.start()
+        server.stop()
+        con = sqlite3.connect(v52_path)
+        version52 = con.execute("PRAGMA user_version").fetchone()[0]
+        tables53 = {row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        seeded_form = con.execute(
+            "SELECT role_id,pos,ger_id FROM role_formation ORDER BY role_id,pos"
+        ).fetchall()
+        con.close()
+        os.remove(v52_path)
+        server.db = args.db
+        failures += not step(
+            "a v52 database migrates to v53 with role_formation seeded from "
+            "roster order",
+            version52 == SCHEMA_VERSION == 53 and "role_formation" in tables53
+            and seeded_form == expected_form and len(seeded_form) >= 1,
+            f"version={version52} table={'role_formation' in tables53} "
+            f"seeded={len(seeded_form)} expected={len(expected_form)} "
+            f"equal={seeded_form == expected_form}")
+
+        # 77b. Fresh role at level 80 owns six spirits. cs_ger_standup places
+        # them in slots 1..6, cs_ger_move_pos swaps 1/6, cs_ger_unload empties 6
+        # and the locked slot 7 stays refused; all of it survives a SIGKILL.
+        form_account = account + "f46"
+        server.start(env={"PKQ_TEAM_BATTLE": "1"})
+        seed_client = login(args.port, form_account)
+        seed_client.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        form_role_id = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (form_account,)).fetchone()[0]
+        starter_row = con.execute(
+            "SELECT id,type_id,star FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (form_role_id,)).fetchone()
+        con.execute(
+            "UPDATE role SET level=80, gold=100000, diamond=1000, energy=120, "
+            "worship_task_id=64001, worship_task_fought=0, worship_seq=0, "
+            "worship_fight_reward=0 WHERE id=?", (form_role_id,))
+        for _ in range(5):
+            con.execute(
+                "INSERT INTO ger(role_id,type_id,star,level,exp,intelligence_lv,"
+                "intelligence_exp) VALUES(?1,?2,?3,15,0,1,0)",
+                (form_role_id, starter_row[1], starter_row[2]))
+        for dungeon_id in CHAPTER_6_DUNGEONS:
+            con.execute(
+                "INSERT OR REPLACE INTO dungeon_clear(role_id,dungeon_id,stars,"
+                "best_rounds) VALUES(?1,?2,3,1)",
+                (form_role_id, dungeon_id))
+        con.commit()
+        form_gers = [row[0] for row in con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id",
+            (form_role_id,)).fetchall()]
+        con.close()
+        server.start(env={"PKQ_TEAM_BATTLE": "1"})
+        fclient = login(args.port, form_account)
+
+        def formation_rows(cli):
+            rr = Reader(cli.call(0x28AB).payload)
+            rows = []
+            for _ in range(rr.u16()):
+                uid = rr.u64()
+                pos = rr.u8()
+                for _ in range(rr.u16()):
+                    rr.u64()
+                rr.u16()
+                rows.append((pos, uid))
+            rr.u8(); rr.u8()
+            for _ in range(rr.u16()):
+                rr.u8(); rr.u8()
+            return rows, rr.pos == len(rr.data)
+
+        placements = []
+        for pos, uid in enumerate(form_gers[:6], start=1):
+            rr = Reader(fclient.call(0x28A7, struct.pack(">BQ", pos, uid)).payload)
+            status = rr.u8()
+            if status == 1:
+                placements.append((status, rr.u8(), rr.u64(),
+                                   rr.pos == len(rr.data)))
+            else:
+                placements.append((status,))
+        placed_rows, placed_done = formation_rows(fclient)
+        swap1 = Reader(fclient.call(0x28A9, bytes([1, 6])).payload)
+        swap1_t = (swap1.u8(), swap1.u8(), swap1.u8())
+        swapped_rows, swapped_done = formation_rows(fclient)
+        swap2 = Reader(fclient.call(0x28A9, bytes([1, 6])).payload)
+        swap2_t = (swap2.u8(), swap2.u8(), swap2.u8())
+        locked_move = Reader(fclient.call(0x28A9, bytes([1, 7])).payload)
+        locked_move_t = (locked_move.u8(), locked_move.u8(), locked_move.u8())
+        locked_stand = Reader(fclient.call(
+            0x28A7, struct.pack(">BQ", 7, form_gers[0])).payload).u8()
+        unloaded = Reader(fclient.call(0x28ED, bytes([6])).payload)
+        unload_t = (unloaded.u8(), unloaded.u8(), unloaded.pos == len(unloaded.data))
+        unload_rows, unload_done = formation_rows(fclient)
+        stood = Reader(fclient.call(
+            0x28A7, struct.pack(">BQ", 6, form_gers[5])).payload)
+        stood_t = (stood.u8(), stood.u8(), stood.u64(),
+                   stood.pos == len(stood.data))
+        restored_rows, restored_done = formation_rows(fclient)
+        fclient.close()
+        server.kill()
+        server.start(env={"PKQ_TEAM_BATTLE": "1"})
+        fclient = login(args.port, form_account)
+        kept_rows, kept_done = formation_rows(fclient)
+        con = sqlite3.connect(args.db)
+        db_form = con.execute(
+            "SELECT pos,ger_id FROM role_formation WHERE role_id=? ORDER BY pos",
+            (form_role_id,)).fetchall()
+        con.close()
+        want_rows = [(pos, uid) for pos, uid in enumerate(form_gers[:6], start=1)]
+        failures += not step(
+            "formation standup/move/unload drive 1..8 slots, reject locked 7 and "
+            "survive SIGKILL (schema v53)",
+            all(p == (1, pos, uid, True)
+                for p, pos, uid in zip(placements, range(1, 7), form_gers[:6]))
+            and len(placements) == 6 and placed_done and placed_rows == want_rows
+            and swap1_t == (1, 1, 6) and swapped_done
+            and swapped_rows[0] == (1, form_gers[5])
+            and swapped_rows[-1] == (6, form_gers[0])
+            and swap2_t == (1, 1, 6) and swapped_rows != []
+            and locked_move_t == (2, 1, 7) and locked_stand == 2
+            and unload_t == (1, 6, True) and unload_done
+            and unload_rows == want_rows[:5]
+            and stood_t == (1, 6, form_gers[5], True) and restored_done
+            and restored_rows == want_rows and kept_done and kept_rows == want_rows
+            and len(db_form) == 8
+            and db_form[:6] == want_rows
+            and db_form[6:] == [(7, 0), (8, 0)],
+            f"placements={placements} placed={placed_rows} swap={swap1_t}/"
+            f"{swapped_rows} locked={locked_move_t}/{locked_stand} unload="
+            f"{unload_t}/{unload_rows} stand={stood_t}/{restored_rows} kept="
+            f"{kept_rows} db={db_form}")
+
+        def fighter_summary(block):
+            return ([f["slot"] for f in block["fighters"] if f["camp"] == 0],
+                    len(block["fighters"]))
+
+        # 77c. Every world entry that used to call ResolveBattle now routes
+        # through ResolveTeamBattle when PKQ_TEAM_BATTLE=1 and the player
+        # formation holds six spirits.
+        outcomes = {}
+
+        # Dungeon challenge.
+        rr = Reader(fclient.call(
+            CMD_BATTLE_CHALLENGE, struct.pack(">BH", 1, DUNGEON_1)).payload)
+        d_status = rr.u8()
+        rr.u16()
+        d_block = read_fight_block(rr)
+        outcomes["dungeon"] = (d_status == 1, fighter_summary(d_block))
+
+        # World boss.
+        rr = Reader(fclient.call(CMD_NANM_FIGHT).payload)
+        n_result = rr.u8()
+        rr.u16()
+        n_block = read_fight_block(rr)
+        rr.u32(); rr.u32(); rr.u32()  # boss-alive flag + shown gold/badge
+        outcomes["nanm"] = (n_result == 1 and rr.pos == len(rr.data),
+                            fighter_summary(n_block))
+
+        # Dojang (chapter 1006 cleared in the seed above opens chapter 1).
+        djang = dojang_fight(fclient, 1)
+        outcomes["dojang"] = (
+            djang.get("status") == 1 and djang.get("trailing", -1) == 0,
+            ([f["slot"] for f in djang.get("fighters", []) if f["camp"] == 0],
+             len(djang.get("fighters", []))))
+
+        # Arena (the first ladder row; real rival or NPC both carry one+ enemy).
+        pvp_rank_now, pvp_rows, _, pvp_list_done = pvp_get_list(fclient)
+        pvp_target = pvp_rows[0] if pvp_rows else None
+        pvp_result = pvp_fight(fclient, pvp_target["role_id"], pvp_target["rank"]) \
+            if pvp_target is not None else {"status": 0, "fighters": []}
+        outcomes["pvp"] = (
+            pvp_result.get("status") == 1 and pvp_list_done,
+            ([f["slot"] for f in pvp_result.get("fighters", []) if f["camp"] == 0],
+             len(pvp_result.get("fighters", []))))
+
+        # Battle replay (test-only endpoint; custom compact log format).
+        def replay_once(seed):
+            rr = Reader(fclient.call(
+                0xF003, struct.pack(">IQ", DUNGEON_1, seed)).payload)
+            status = rr.u8()
+            got_seed = rr.u64()
+            win = rr.u8()
+            entries = [(rr.u8(), rr.u8(), rr.u32(), rr.u32())
+                       for _ in range(rr.u16())]
+            return (status, got_seed, win, entries, rr.pos == len(rr.data))
+        replay_a = replay_once(4242)
+        replay_b = replay_once(4242)
+        replay_ok = (replay_a == replay_b and replay_a[0] == 0
+                     and replay_a[1] == 4242 and replay_a[4]
+                     and len(replay_a[3]) > 0)
+
+        # Home cirrus fight.
+        cirrus_status, cirrus_block, cirrus_done = home_cirrus_fight(fclient, 1)
+        outcomes["cirrus"] = (
+            cirrus_status == 1 and cirrus_done and cirrus_block is not None,
+            fighter_summary(cirrus_block) if cirrus_block else ([], 0))
+
+        # Family worship fight: create a guild and assign the worship task.
+        gname = ("布阵" + account[:5]).encode()
+        created = Reader(fclient.call(
+            CMD_FAMILY_CREATE,
+            struct.pack(">H", len(gname)) + gname + bytes([1])).payload)
+        guild_status = created.u8()
+        worship = family_worship_fight(fclient)
+        outcomes["worship"] = (
+            guild_status == FAMILY_CREATE_OK
+            and worship.get("status") == 1 and worship.get("consumed", False),
+            fighter_summary(worship["fight"]) if "fight" in worship else ([], 0))
+
+        # Karos mine attack.
+        karos_sign = Reader(fclient.call(CMD_KAROS_SIGN).payload)
+        karos_sign_t = (karos_sign.u8(), karos_sign.u32())
+        rr = Reader(fclient.call(
+            CMD_KAROS_ATTACK, struct.pack(">IIB", 0, 1, KAROS_TEST_MINE)).payload)
+        k_status = rr.u8()
+        rr.u16()
+        k_block = read_fight_block(rr)
+        outcomes["karos"] = (
+            karos_sign_t[0] == KAROS_SIGN_OK
+            and k_status in (KAROS_ATTACK_WIN, KAROS_ATTACK_LOSE)
+            and rr.pos == len(rr.data),
+            fighter_summary(k_block))
+
+        # Dragon island attack.
+        dragon_sign = Reader(fclient.call(
+            CMD_DRAGON_SIGN, struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
+        rr = Reader(fclient.call(
+            CMD_DRAGON_ATTACK, struct.pack(">I", DRAGON_TEST_ISLAND)).payload)
+        dr_status = rr.u8()
+        rr.u16()
+        dr_block = read_fight_block(rr)
+        outcomes["dragon"] = (
+            dragon_sign == DRAGON_SIGN_OK
+            and dr_status in (DRAGON_ATTACK_WIN, DRAGON_ATTACK_LOSE),
+            fighter_summary(dr_block))
+        fclient.close()
+
+        six_slots = list(range(1, 7))
+        outcomes_ok = replay_ok
+        outcome_detail = [f"replay={replay_ok}"]
+        for name in ("dungeon", "nanm", "dojang", "pvp", "cirrus",
+                     "worship", "karos", "dragon"):
+            ok_flag, summary = outcomes[name]
+            outcome_detail.append(f"{name}={ok_flag}:{summary}")
+            outcomes_ok = (outcomes_ok and ok_flag
+                           and summary[0] == six_slots and summary[1] >= 7)
+        failures += not step(
+            "PKQ_TEAM_BATTLE=1 routes dungeon/nanm/dojang/pvp/replay/cirrus/"
+            "worship/karos/dragon through the 6-member formation",
+            outcomes_ok, " ".join(outcome_detail))
 
     finally:
         server.stop()

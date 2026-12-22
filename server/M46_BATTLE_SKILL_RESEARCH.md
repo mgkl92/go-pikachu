@@ -897,13 +897,13 @@ python3 tools/skill_coverage.py --self-check
 - `World` 构造时建立 `SkillCatalog skill_catalog_(catalog)`；
 - 新增 `MakePlayerTeam` / `MakeRivalTeam` / `MakeEnemyTeam` / `UseTeamBattle` /
   `WriteTeamStructDatas`：
-  - 玩家队伍取 `role.gers` 前 6 个精灵（当前客户端布阵面板尚未建模，按持有顺序占位）；
+  - 玩家队伍按真实布阵槽位 1..8 取最多 6 只（M46b-3 落地，详见 §8.7；早期实现曾按 `role.gers` 前 6 只占位）；
   - 敌方支持单个 `MakeEnemy` 或 `ArenaRival::gers` 多精灵；
   - `UseTeamBattle` 仅在 `PKQ_TEAM_BATTLE=1` 且 `player.count + enemy.count > 2` 时开启，
     默认保持旧 1v1 路径与字节布局不变（所有既有切片仍按 1v1 断言）；
   - 队伍战斗走 `ResolveTeamBattle(..., &skill_catalog_)` 与
     `BuildTeamReplay` / `WriteTeamReplay`，保留 6v6 `p_fighter` 与动作流。
-- 接入入口：`cs_battle_challenge`（副本）、竞技场 NPC 镜像战、真实 PvP 战。
+- 初始接入入口：`cs_battle_challenge`（副本）、竞技场 NPC 镜像战、真实 PvP 战；M46b-3 已扩展到其余旧 `ResolveBattle` 入口，详见 §8.7。
 - 手动验证（独立端口 + fresh DB + 2 个持有精灵 + `PKQ_TEAM_BATTLE=1`）：
   `cs_battle_challenge` 返回 3 个 fighter，slot/camp 为 `(1,0),(2,0),(255,1)`，
   动作流可解析；未设置该环境变量时同一账号返回旧 1v1 的 2 个 fighter。
@@ -1005,3 +1005,65 @@ python3 tools/vertical_slice.py 12392 acc_m46b2e
 - `persistence_check.py --port 12395 ...`：`ALL CHECKS PASSED`（266 PASS）；
 - `vertical_slice.py 12392 acc_m46b2e`：`ALL CHECKS PASSED`（418 PASS）；
 - 临时服务与 `/tmp/pkq_m46b2e.*`、`/tmp/pkq_check.db*` 已清理，未触碰 12381/12380。
+
+
+### 8.7 M46b-3：真实布阵槽位与全战斗入口 6v6 接入
+
+#### 协议对齐与持久化
+
+- `xml/description/formation` 的 `postion index/level` 给出 1..8 槽解锁等级
+  `0/1/20/40/60/80/240/301`（`TK_TeamData::getLimitGerByLevel @0x01f7cedc`），
+  `Role::FormationSlotLimit()` 按当前等级返回已解锁槽数；`TK_TeamData::getNumInTeam`
+  统计 `this+0x20..0x58` 共 8 个槽位。
+- 三个写命令按客户端解码顺序实现：
+  - `cs_ger_standup 0x28A7` `{u8 pos, u64 gerUID}` → `0x28A8` `{u8 status, u8 pos, u64 gerUID}`；
+    校验解锁/持有，拒绝把同一精灵重复放入其他槽（拖拽走 move_pos）。
+  - `cs_ger_move_pos 0x28A9` `{u8 from, u8 to}` → `0x28AA` `{u8 status, u8 from, u8 to}`；
+    两个槽（含空槽）交换，锁定目标槽返回 status 2。
+  - `cs_ger_unload 0x28ED` `{u8 pos}` → `0x28EE` `{u8 status, u8 pos}`；清空槽并落库。
+- `rol` 侧新增 `Role::formation[8]` 与 `formation_dirty`；schema v52→v53 新建
+  `role_formation(role_id,pos,ger_id)`（PK `(role_id,pos)`，1-based，`ger_id=0` 表示
+  故意空槽），迁移时按 `ger.id` 顺序为每角色 seed 前 6 只；`LoadFormation` 对无行旧库
+  fallback 旧 MVP 前 6 只，`SaveFormation` 在 `SaveRole` 同事务重写全部 8 行。
+- `sc_ger_pos_list` 改为输出真实槽位上的精灵及其 1-based `pos`；`MakePlayerTeam` 按槽位
+  顺序取最多 6 只并使用真实 wire slot；`FirstFieldedGer` / `FieldedGerCount` 统一驱动
+  1v1 前排、战力展示、`sc_role_info` 字段 52 与任务/主线进度。若布阵为空（如首只精灵
+  被当作材料消耗）保留旧 MVP 的 roster 首只 fallback，避免破坏既有 1v1 行为。
+
+#### world.cpp 全战斗入口接入
+
+在 `PKQ_TEAM_BATTLE=1` 且双方总单位数 >2 时，以下 10 个入口统一走
+`MakePlayerTeam` + `ResolveTeamBattle(..., &skill_catalog_)` + `WriteTeamStructDatas`，
+否则继续原来的 1v1 `ResolveBattle` 与字节布局：
+
+- 副本 `OnBattleChallenge`、世界 Boss `OnNanmFight`、道馆 `OnDojangFight`、
+  竞技场 `OnPvpFight` / `FightRealRival`、战斗回放 `OnBattleReplay`、
+  家园魔藤 `OnHomeCirrusFight`（保持客户端恒胜 `battle.win=true`）、
+  公会膜拜 `OnFamilyWorshipFight`、飞机矿战 `OnKarosAttack`、龙穴 `OnDragonAttack`。
+
+测试脚本同时修复了 `persistence_check.py` 的 `Server.start()`：启动前先停掉自己仍
+存活的进程，并在 `wait_for_port` 后确认新进程未退出，避免旧测试进程残留导致“连到
+旧服务”而掩盖迁移/重启断言（此前 phase 73/74 的重复 start 曾遗留旧监听）。
+
+#### 验证记录（M46b-3）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB 起服务后：
+python3 tools/vertical_slice.py 12392 acc_m46b3
+python3 tools/vertical_slice.py 12392 m46b3x
+```
+
+- 构建、`--self-test`（新增 `FormationSlotLimit`/`SetFormationSlot`/`NormalizeFormation`
+  断言）、ctest 通过；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS），其中 phase 77a 校验
+  v52→v53 迁移与 28 行 roster seed 一致，77b 校验 6 槽 standup/swap/unload/锁槽拒绝/
+  SIGKILL 后 8 行数据库，77c 校验 9 个入口在 `PKQ_TEAM_BATTLE=1` 下均输出 player slot
+  1..6（`worship` 使用 64001 任务避免依赖 61001 领取链）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），新增步骤 4b2 校验
+  move/unload/standup/锁槽拒绝且布阵宝石仍挂在原精灵；
+- 临时服务与 `/tmp/pkq_m46b3.*`、`/tmp/pkq_check.db*` 已清理，未触碰 12381/12380。
