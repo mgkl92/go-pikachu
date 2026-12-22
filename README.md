@@ -16,14 +16,14 @@ pkq/
 │       ├── TABLE_INDEX.md           数据表索引
 │       └── symbols_demangled.txt    91,993 条符号
 └── server/            ← C++ 服务端（68MB）
-    ├── HANDOFF.md     ★★ 唯一入口：分工 / 基线 / 当前任务
-    ├── PROTOCOL_REAL.md  反编译得到的真实协议（11 节）
-    ├── MVP.md            最小可行范围与验收
-    ├── ARCHITECTURE.md   架构 + ADR
-    ├── ECONOMY.md        经济/养成设计
-    ├── protocol.yaml     1,354 条命令契约
-    ├── src/ include/ tools/ ghidra-scripts/ artifacts/ .venv/
-    └── build/
+    ├── HANDOFF.md     ★★ 唯一入口：现状 / 基线 / 环境 / 文档索引
+    ├── PLAN_B.md        路线图与收口状态
+    ├── ARM64_CHECKLIST.md 原 UI 验收与不可达证据
+    ├── M7_PERSISTENCE.md 持久化规格（唯一权威）
+    ├── M*.md            各模块协议规格
+    ├── PROTOCOL_REAL.md 反编译得到的真实协议
+    ├── protocol.yaml    1,354 条命令契约
+    └── src/ include/ tools/ artifacts/ build/
 ```
 
 ## 快速开始
@@ -31,25 +31,25 @@ pkq/
 ```bash
 cd server
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j
-./build/pkq-server --port 12380              # 启动（自动读 ../reverse/work/decoded_xb）
-python3 tools/vertical_slice.py 12380 tester # 13 项验收断言（非幂等，建议换新账号名）
+./build/pkq-server --port 12380
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
 ```
 
-## 当前状态
+协议/持久化验证与 arm64 联调命令、端口和环境约束统一见 `server/HANDOFF.md` §2–§4。
+测试脚本拒绝在 12381 原服务上运行，请使用临时端口与临时数据库。
 
-| 项 | 进度 |
-|---|---|
-| 帧格式 | ✅ 完全还原且真机验证：`C->S [u16 len][u8 flag][u16 cmd]` / `S->C [u32 len][u8 kind][u16 cmd]` |
-| 数据表 | ✅ 1,033 张全部解密（`nibble_swap ^ 0x1A`） |
-| 协议契约 | 1,354 条，**81.5% 完整**（命令号 + 请求参数 + 响应字段） |
-| 服务端 | ✅ MVP 跑通；另实现**真实 HTTP 登录契约**（同端口 HTTP + 二进制帧） |
-| 命令实现 | 14 条真逻辑 + 1,254 条生成桩 |
-| 纹理 | ✅ 12,329 张可导出 PNG（掩码驱动，little-endian） |
-| 真客户端联调 | ✅ 登录→选服→连接→版本→心跳→`cs_account_login`→建号→选初始精灵→加载链 70+ 命令全应答；❌ 加载项 `0x2ced` 等未补真回包，客户端停在 `loading index 14` 后 |
+## 当前状态（2026-12-22）
 
-**新会话从 `server/HANDOFF.md` 开始读**（入口索引），现状看 `server/HANDOFF_NEXT.md`。
+- C++20 + SQLite 服务端，schema **v52**，构建 / `--self-test` / `ctest` 全绿。
+- `vertical_slice.py` **418 PASS ×2**；`persistence_check.py` **266 PASS**（含 SIGKILL、
+  重启与旧库迁移）；`stub_report.py --no-log` 为 **259 implemented / 997 stubs**。
+- B 档路线已收口：已通过协议与真机 arm64 原 UI 验收的模块见 `server/HANDOFF.md` §1；
+  不可达/客户端阻塞项（`0x5145`、110 联系GM、M36 王者争霸、M40 StoneWar 滚动崩溃等）
+  均已在 `server/ARM64_CHECKLIST.md` 留证，不记完成。
+- 剩余 997 条协议桩仅登记，不批量实施；新切片按“可达确认 → 协议/持久化断言 →
+  arm64 原 UI 验收 → 文档同步”的流程推进。
 
 ## 详细交接
 
-`server/HANDOFF.md` — 入口索引（读什么、基线命令、当前任务、维护规则）；
-`server/HANDOFF_NEXT.md` — 现状摘要（§1 现状 / §5 下一步 / §8 环境与坑）。
+**新会话从 `server/HANDOFF.md` 开始读**（唯一入口：现状、基线、环境、文档索引、坑与规则）。

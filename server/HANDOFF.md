@@ -17,7 +17,7 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 - `vertical_slice.py`：**418 PASS ×2**（同一测试库、两个不同账号各跑一遍）
 - `persistence_check.py`：**266 PASS**（含 SIGKILL 重启与旧库迁移）
 - `stub_report.py --no-log`：259 implemented / 997 stubs
-- 当前提交基线：`398eec6 docs(b7)` + `5a234da feat(m33)`
+- 当前代码基线：`5a234da feat(m33)`；文档同步与清理已提交（`398eec6`、`3c1597a`）
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 
