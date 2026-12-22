@@ -486,6 +486,7 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
               revive_log.actor_slot = target->slot;
               revive_log.heal = applied.revived_hp;
               revive_log.skill_id = static_cast<uint16_t>(target->revive_skill_id);
+              revive_log.revived = true;
               result.log.push_back(revive_log);
             }
             // A reflect buff on the victim returns a share of this hit to the
@@ -567,15 +568,38 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                                            enemies, rng);
         bool any = false;
         const bool mitigation_aura =
+            skill.primary_family == SkillFamily::kShield &&
             skill.HasTag(kSkillTagMask_TeamEffect) &&
             skill.HasTiming(kSkillTimingMask_OnEnter);
+        const bool enemy_mitigation_aura =
+            mitigation_aura && skill.HasTag(kSkillTagMask_TargetEnemy) &&
+            !skill.HasTag(kSkillTagMask_TargetAlly);
+        if (enemy_mitigation_aura) {
+          auto enemy_targets = SelectTargets(skill, SkillPrimitiveKind::kStatDebuff,
+                                             caster, allies, enemies, rng);
+          bool any = false;
+          for (BattleActor* target : enemy_targets) {
+            if (target == nullptr || target->hp == 0) continue;
+            BattleBuff debuff;
+            debuff.buff_id = skill.id;
+            debuff.is_debuff = true;
+            debuff.is_permanent = true;
+            debuff.damage_dealt_percent -= primitive.basis_points / 100;
+            target->buffs.push_back(debuff);
+            any = true;
+          }
+          if (any) result.cast = true;
+          break;
+        }
         for (BattleActor* target : targets) {
           if (target == nullptr || target->hp == 0) continue;
           BattleBuff buff;
           buff.buff_id = skill.id;
           buff.is_debuff = false;
           if (mitigation_aura) {
-            buff.is_permanent = true;
+            buff.is_permanent = primitive.duration <= 0;
+            buff.turns_left = static_cast<uint8_t>(
+                primitive.duration > 0 ? primitive.duration : 0);
             buff.damage_taken_percent -= primitive.basis_points / 100;
           } else {
             buff.shield_percent = primitive.basis_points / 100;

@@ -2454,6 +2454,79 @@ int SelfTest() {
     }
   }
 
+  // M46b-2: timed team mitigation aura (38093).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    pkq::BattleTeam player;
+    player.camp = 0;
+    pkq::BattleActor hero;
+    hero.max_hp = 100000;
+    hero.hp = 100000;
+    hero.attack = 1;
+    hero.speed = 1;
+    hero.slot = 1;
+    hero.skill_slots[6] = 38093;
+    player.Add(hero);
+    pkq::BattleTeam enemy;
+    enemy.camp = 1;
+    pkq::BattleActor rival;
+    rival.max_hp = 1000000;
+    rival.hp = 1000000;
+    rival.attack = 1000;
+    rival.speed = 2000;
+    rival.slot = -1;
+    rival.skill_slots[0] = 12021;
+    enemy.Add(rival);
+    const pkq::BattleResult result =
+        pkq::ResolveTeamBattle(player, enemy, 1201, 0, 0, &skill_catalog);
+    std::vector<uint32_t> damages;
+    for (const pkq::BattleLogEntry& e : result.log) {
+      if (e.actor == 1 && e.skill_id == 12021) damages.push_back(e.damage);
+    }
+    expect(damages.size() >= 4 && damages[0] == 800 && damages[1] == 800 &&
+               damages[2] == 800 && damages[3] == 1000,
+           "38093 applies 20% team mitigation for 3 rounds then expires");
+  }
+
+  // M46b-2: revive refreshes on-enter invulnerability (37302).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    pkq::BattleTeam player;
+    player.camp = 0;
+    pkq::BattleActor hero;
+    hero.max_hp = 1000;
+    hero.hp = 1000;
+    hero.attack = 1;
+    hero.speed = 1;
+    hero.slot = 1;
+    hero.skill_slots[6] = 37302;
+    player.Add(hero);
+    pkq::BattleTeam enemy;
+    enemy.camp = 1;
+    pkq::BattleActor rival;
+    rival.max_hp = 1000000;
+    rival.hp = 1000000;
+    rival.attack = 1000;
+    rival.speed = 2000;
+    rival.slot = -1;
+    rival.skill_slots[0] = 12021;
+    enemy.Add(rival);
+    const pkq::BattleResult result =
+        pkq::ResolveTeamBattle(player, enemy, 1301, 0, 0, &skill_catalog);
+    bool revived = false;
+    bool round3_hit = false;
+    bool round4_hit = false;
+    for (const pkq::BattleLogEntry& e : result.log) {
+      if (e.revived && e.heal == 1000) revived = true;
+      if (e.actor == 1 && e.skill_id == 12021) {
+        if (e.round == 3 && e.damage > 0) round3_hit = true;
+        if (e.round == 4 && e.damage == 1000) round4_hit = true;
+      }
+    }
+    expect(revived && !round3_hit && round4_hit,
+           "37302 revives once and refreshes its one-round invulnerability");
+  }
+
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
   // the rows in `<Dungeons>`: both used to leave the attribute names empty and
   // make the container parse as a row.

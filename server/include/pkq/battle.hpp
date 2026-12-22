@@ -85,6 +85,7 @@ struct BattleLogEntry {
   bool lethal = false;
   int8_t actor_slot = 0;
   uint16_t skill_id = 0;
+  bool revived = false;  // internal marker for on-revive passive refresh
 };
 
 struct BattleResult {

@@ -557,6 +557,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       revive_log.actor_slot = defender.slot;
       revive_log.heal = applied.revived_hp;
       revive_log.skill_id = static_cast<uint16_t>(defender.revive_skill_id);
+      revive_log.revived = true;
       result.log.push_back(revive_log);
     }
     // Basic attacks also trigger the defender's reflect buffs.
@@ -853,6 +854,44 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     return modifiers;
   };
 
+  auto process_revives = [&](size_t log_begin, size_t log_end) {
+    if (skills == nullptr) return;
+    for (size_t idx = log_begin; idx < log_end && idx < result.log.size();
+         ++idx) {
+      const BattleLogEntry& entry = result.log[idx];
+      if (!entry.revived) continue;
+      BattleTeam& team = teams[entry.actor == 0 ? 0 : 1];
+      for (size_t i = 0; i < team.count; ++i) {
+        BattleActor& member = team.members[i];
+        if (member.slot != entry.target_slot || member.hp == 0) continue;
+        for (uint32_t id : collect_passive_ids(member)) {
+          if (id == 0 || id > 0xFFFF) continue;
+          const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+          if (def == nullptr) continue;
+          if (!def->HasTag(kSkillTagMask_Invulnerable) ||
+              !def->HasTiming(kSkillTimingMask_OnEnter) ||
+              def->duration <= 0) {
+            continue;
+          }
+          member.buffs.erase(
+              std::remove_if(member.buffs.begin(), member.buffs.end(),
+                             [&](const BattleBuff& buff) {
+                               return buff.buff_id == def->id;
+                             }),
+              member.buffs.end());
+          BattleBuff buff;
+          buff.buff_id = def->id;
+          buff.is_debuff = false;
+          buff.is_permanent = false;
+          buff.turns_left = static_cast<uint8_t>(
+              std::max<int>(1, std::min<int>(99, def->duration + 1)));
+          buff.damage_taken_percent -= 100;
+          member.buffs.push_back(buff);
+        }
+      }
+    }
+  };
+
   struct TurnEntry {
     BattleActor* actor;
     uint64_t speed;
@@ -976,6 +1015,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                 const size_t action_log_end = result.log.size();
                 run_attacked_counters(attacker, own_team, foe_team, round,
                                       action_log_begin, action_log_end);
+                process_revives(action_log_begin, result.log.size());
                 if (use_ultimate) {
                   attacker.anger = 0;
                 } else {
@@ -1002,6 +1042,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         const size_t action_log_end = result.log.size();
         run_attacked_counters(attacker, own_team, foe_team, round,
                               action_log_begin, action_log_end);
+        process_revives(action_log_begin, result.log.size());
         acted = true;
         if (!foe_team.AllDead() && attacker.hp > 0) {
           run_post_action_passives(attacker, own_team, foe_team, round, false);
