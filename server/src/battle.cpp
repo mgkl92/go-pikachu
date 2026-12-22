@@ -492,6 +492,36 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           log_entry.skill_id = static_cast<uint16_t>(dot_ids[d]);
           result.log.push_back(log_entry);
         }
+        // Heal-over-time ticks after damage-over-time. Dead actors skip HoT.
+        if (actor.hp > 0) {
+          uint64_t hot_total = 0;
+          uint32_t hot_skill = 0;
+          for (const BattleBuff& buff : actor.buffs) {
+            if (buff.heal_percent_per_turn <= 0) continue;
+            hot_total += std::max<uint64_t>(
+                1, static_cast<uint64_t>(actor.max_hp) *
+                       static_cast<uint64_t>(buff.heal_percent_per_turn) / 100);
+            if (hot_skill == 0) hot_skill = buff.buff_id;
+          }
+          if (hot_total > 0) {
+            const uint64_t room = actor.max_hp > actor.hp
+                                      ? static_cast<uint64_t>(actor.max_hp - actor.hp)
+                                      : 0;
+            const uint64_t healed = std::min(hot_total, room);
+            if (healed > 0) {
+              actor.hp += static_cast<uint32_t>(healed);
+              BattleLogEntry heal_log;
+              heal_log.round = round;
+              heal_log.actor = actor.camp;
+              heal_log.hp_left = actor.hp;
+              heal_log.target_slot = actor.slot;
+              heal_log.actor_slot = actor.slot;
+              heal_log.heal = healed;
+              heal_log.skill_id = static_cast<uint16_t>(hot_skill);
+              result.log.push_back(heal_log);
+            }
+          }
+        }
         // Recharge depleted multi-charge shields after their delay; timed buffs
         // still decrement normally.
         for (BattleBuff& buff : actor.buffs) {
@@ -854,6 +884,53 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     return modifiers;
   };
 
+  std::vector<std::vector<bool>> death_handled;
+  death_handled.resize(2);
+  for (size_t camp = 0; camp < 2; ++camp) {
+    death_handled[camp].assign(teams[camp].count, false);
+  }
+  auto process_deaths = [&](uint8_t round) {
+    if (skills == nullptr) return;
+    (void)round;
+    for (size_t camp = 0; camp < 2; ++camp) {
+      BattleTeam& own = teams[camp];
+      for (size_t i = 0; i < own.count; ++i) {
+        BattleActor& dead = own.members[i];
+        if (dead.hp != 0 || death_handled[camp][i]) continue;
+        death_handled[camp][i] = true;
+        for (uint32_t id : collect_passive_ids(dead)) {
+          if (id == 0 || id > 0xFFFF) continue;
+          const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+          if (def == nullptr) continue;
+          if (def->primary_family != SkillFamily::kHeal ||
+              !def->HasTiming(kSkillTimingMask_OnDeath) ||
+              def->percent_bp <= 0 || def->duration <= 0) {
+            continue;
+          }
+          const int32_t pct = def->percent_bp / 100;
+          for (size_t j = 0; j < own.count; ++j) {
+            BattleActor& ally = own.members[j];
+            if (ally.hp == 0 || &ally == &dead) continue;
+            ally.buffs.erase(
+                std::remove_if(ally.buffs.begin(), ally.buffs.end(),
+                               [&](const BattleBuff& buff) {
+                                 return buff.buff_id == def->id;
+                               }),
+                ally.buffs.end());
+            BattleBuff hot;
+            hot.buff_id = def->id;
+            hot.is_debuff = false;
+            hot.is_permanent = false;
+            hot.turns_left = static_cast<uint8_t>(
+                std::max<int16_t>(1, def->duration));
+            hot.heal_percent_per_turn = pct;
+            ally.buffs.push_back(hot);
+          }
+        }
+      }
+    }
+  };
+
   auto process_revives = [&](size_t log_begin, size_t log_end) {
     if (skills == nullptr) return;
     for (size_t idx = log_begin; idx < log_end && idx < result.log.size();
@@ -1016,6 +1093,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                 run_attacked_counters(attacker, own_team, foe_team, round,
                                       action_log_begin, action_log_end);
                 process_revives(action_log_begin, result.log.size());
+                process_deaths(round);
                 if (use_ultimate) {
                   attacker.anger = 0;
                 } else {
@@ -1043,6 +1121,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         run_attacked_counters(attacker, own_team, foe_team, round,
                               action_log_begin, action_log_end);
         process_revives(action_log_begin, result.log.size());
+        process_deaths(round);
         acted = true;
         if (!foe_team.AllDead() && attacker.hp > 0) {
           run_post_action_passives(attacker, own_team, foe_team, round, false);
@@ -1053,6 +1132,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     if (teams[0].AllDead() || teams[1].AllDead()) break;
     if (acted || skipped) {
       apply_round_end_statuses(round);
+      process_deaths(round);
     }
     if (teams[0].AllDead() || teams[1].AllDead()) break;
     if (!acted && !skipped) break;

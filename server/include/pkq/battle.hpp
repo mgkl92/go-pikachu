@@ -39,6 +39,7 @@ struct BattleBuff {
   uint8_t shield_recharge_delay = 0;   // rounds to wait before refilling charges
   uint8_t shield_recharge_left = 0;    // countdown while depleted
   int32_t dot_percent_per_turn = 0;    // damage-over-time share of max HP
+  int32_t heal_percent_per_turn = 0;   // heal-over-time share of max HP
   int32_t reflect_percent = 0;         // reflected share in basis points (100% = 10000)
   bool is_stun = false;                // skip the actor's turn while active
 };

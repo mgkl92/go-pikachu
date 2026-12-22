@@ -2527,6 +2527,50 @@ int SelfTest() {
            "37302 revives once and refreshes its one-round invulnerability");
   }
 
+  // M46b-2: on-death heal-over-time (43030) on surviving allies.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    pkq::BattleTeam player;
+    player.camp = 0;
+    pkq::BattleActor carrier;
+    carrier.max_hp = 100;
+    carrier.hp = 100;
+    carrier.attack = 1;
+    carrier.speed = 1;
+    carrier.slot = 1;
+    carrier.skill_slots[6] = 43030;
+    player.Add(carrier);
+    pkq::BattleActor ally;
+    ally.max_hp = 10000;
+    ally.hp = 10000;
+    ally.attack = 1;
+    ally.speed = 2;
+    ally.slot = 2;
+    player.Add(ally);
+    pkq::BattleTeam enemy;
+    enemy.camp = 1;
+    pkq::BattleActor rival;
+    rival.max_hp = 1000000;
+    rival.hp = 1000000;
+    rival.attack = 1000;
+    rival.speed = 2000;
+    rival.slot = -1;
+    rival.skill_slots[0] = 15041;
+    enemy.Add(rival);
+    const pkq::BattleResult result =
+        pkq::ResolveTeamBattle(player, enemy, 1401, 0, 0, &skill_catalog);
+    int hot_ticks = 0;
+    uint64_t hot_heal = 0;
+    for (const pkq::BattleLogEntry& e : result.log) {
+      if (e.skill_id == 43030 && e.heal > 0) {
+        ++hot_ticks;
+        hot_heal += e.heal;
+      }
+    }
+    expect(hot_ticks == 3 && hot_heal == 2100,
+           "43030 applies a 10% HoT for 3 rounds to surviving allies on death");
+  }
+
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
   // the rows in `<Dungeons>`: both used to leave the attribute names empty and
   // make the container parse as a row.
