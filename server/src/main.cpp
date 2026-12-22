@@ -877,6 +877,8 @@ int SelfTest() {
     const pkq::GeneratedSkillEffect* energy_restore = pkq::FindGeneratedSkill(17214);
     const pkq::GeneratedSkillEffect* energy_drain = pkq::FindGeneratedSkill(15024);
     const pkq::GeneratedSkillEffect* self_mitigation = pkq::FindGeneratedSkill(37233);
+    const pkq::GeneratedSkillEffect* lightning_double = pkq::FindGeneratedSkill(37293);
+    const pkq::GeneratedSkillEffect* always_double = pkq::FindGeneratedSkill(38033);
     expect(energy_max != nullptr &&
                (energy_max->stat_mask & pkq::kSkillStatMask_EnergyMax) != 0 &&
                energy_restore != nullptr && energy_restore->energy_value == 25 &&
@@ -884,7 +886,12 @@ int SelfTest() {
                energy_drain->chance_bp == 5000 &&
                self_mitigation != nullptr &&
                (self_mitigation->tag_mask &
-                pkq::kSkillTagMask_SelfMitigation) != 0,
+                pkq::kSkillTagMask_SelfMitigation) != 0 &&
+               lightning_double != nullptr &&
+               lightning_double->multiplier_bp == 20000 &&
+               lightning_double->chance_bp == 2000 &&
+               always_double != nullptr &&
+               always_double->multiplier_bp == 20000,
            "energy metadata carries EnergyMax stat and signed N点能量 deltas");
     const pkq::GeneratedSkillEffect* reflect3 = pkq::FindGeneratedSkill(27233);
     const pkq::GeneratedSkillEffect* reflect2 = pkq::FindGeneratedSkill(17233);
@@ -2141,6 +2148,87 @@ int SelfTest() {
       expect(result.win && !result.log.empty() &&
                  result.log[0].skill_id == 12021,
              "38093 startup only installs its aura and never deals silent damage");
+    }
+  }
+
+  // M46b-2: before-action attack doubling and on-attacked counters.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1000, 1000, 1, 0);
+      hero.skill_slots[0] = 12021;
+      hero.skill_slots[6] = 38033;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(100000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 901, 0, 0, &skill_catalog);
+      expect(!result.log.empty() && result.log[0].skill_id == 12021 &&
+                 result.log[0].damage == 2000,
+             "38033 doubles attack before every action");
+    }
+
+    {
+      bool saw_normal = false;
+      bool saw_doubled = false;
+      for (uint64_t seed = 1; seed <= 100 && !(saw_normal && saw_doubled);
+           ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(100000, 1000, 1000, 1, 0);
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[6] = 37293;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(100000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        if (result.log.empty() || result.log[0].skill_id != 12021) continue;
+        if (result.log[0].damage == 1000) saw_normal = true;
+        if (result.log[0].damage == 2000) saw_doubled = true;
+      }
+      expect(saw_normal && saw_doubled,
+             "37293 doubles attack with a 20% roll before each action");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1000, 1000, 1, 0);
+      hero.skill_slots[0] = 12021;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(100000, 1000, 1, -1, 1);
+      rival.skill_slots[6] = 47237;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 902, 0, 0, &skill_catalog);
+      int counters = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 1 && e.skill_id == 47237 &&
+            e.damage > 0 && e.target_slot == 1) {
+          ++counters;
+        }
+      }
+      expect(counters == 1,
+             "47237 counterattacks once after being hit by an enemy action");
     }
   }
 

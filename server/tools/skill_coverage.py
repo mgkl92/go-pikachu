@@ -765,7 +765,11 @@ def _multiplier_bp(record: SkillRecord) -> int:
     """Extract a Chinese N-times multiplier (e.g. 3倍 = 30000 bps)."""
     text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
     m = re.search(r"(\d+(?:\.\d+)?)\s*倍", text)
-    return int(round(float(m.group(1)) * 10000.0)) if m else 0
+    if m:
+        return int(round(float(m.group(1)) * 10000.0))
+    if "翻倍" in text:
+        return 20000
+    return 0
 
 
 def write_tsv(path: Path, records: list[SkillRecord]) -> None:

@@ -551,6 +551,54 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
   };
 
+  auto run_attacked_counters = [&](BattleActor& attacker, BattleTeam& foe,
+                                   uint8_t round, size_t log_begin,
+                                   size_t log_end) {
+    if (skills == nullptr) return;
+    std::vector<int8_t> countered;
+    for (size_t idx = log_begin; idx < log_end; ++idx) {
+      const BattleLogEntry& entry = result.log[idx];
+      if (entry.damage == 0 || entry.actor != attacker.camp) continue;
+      BattleActor* defender = nullptr;
+      for (size_t i = 0; i < foe.count; ++i) {
+        if (foe.members[i].hp > 0 &&
+            foe.members[i].slot == entry.target_slot) {
+          defender = &foe.members[i];
+          break;
+        }
+      }
+      if (defender == nullptr) continue;
+      bool already = false;
+      for (int8_t slot : countered) {
+        if (slot == defender->slot) already = true;
+      }
+      if (already) continue;
+      for (uint32_t id : collect_passive_ids(*defender)) {
+        if (id == 0 || id > 0xFFFF) continue;
+        const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+        if (def == nullptr || def->primary_family != SkillFamily::kPassive) {
+          continue;
+        }
+        if (!def->HasTiming(kSkillTimingMask_OnAttacked) || def->times <= 0) {
+          continue;
+        }
+        if (def->HasFamily(SkillFamily::kDamageSingle) ||
+            def->HasFamily(SkillFamily::kDamageAoe) ||
+            def->HasFamily(SkillFamily::kMultiHit) ||
+            def->HasFamily(SkillFamily::kControl)) {
+          continue;
+        }
+        countered.push_back(defender->slot);
+        const int hits = std::max(1, std::min(15, static_cast<int>(def->times)));
+        for (int h = 0; h < hits; ++h) {
+          if (attacker.hp == 0 || defender->hp == 0) break;
+          basic_attack(*defender, attacker, def->id, false, round);
+        }
+        break;
+      }
+    }
+  };
+
   auto cast_trigger_skill = [&](const SkillDef& def, BattleActor& actor,
                                 BattleTeam& own, BattleTeam& foe, uint8_t round) {
     SkillCastResult cast = CastSkill(def, actor, own, foe, rng, round);
@@ -812,6 +860,34 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         skipped = true;
         continue;
       }
+      if (skills != nullptr) {
+        for (uint32_t id : collect_passive_ids(attacker)) {
+          if (id == 0 || id > 0xFFFF) continue;
+          const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+          if (def == nullptr || !def->HasTiming(kSkillTimingMask_BeforeAction)) {
+            continue;
+          }
+          if ((def->stat_mask & kSkillStatMask_Attack) == 0 ||
+              def->multiplier_bp <= 10000) {
+            continue;
+          }
+          if (!roll_chance(trigger_chance_bp(*def))) continue;
+          const int32_t boost = def->multiplier_bp / 100 - 100;
+          if (boost <= 0) continue;
+          attacker.buffs.erase(
+              std::remove_if(attacker.buffs.begin(), attacker.buffs.end(),
+                             [&](const BattleBuff& buff) {
+                               return buff.buff_id == def->id;
+                             }),
+              attacker.buffs.end());
+          BattleBuff buff;
+          buff.buff_id = def->id;
+          buff.is_debuff = false;
+          buff.attack_percent += boost;
+          buff.turns_left = 1;
+          attacker.buffs.push_back(buff);
+        }
+      }
 
       bool handled_by_skill = false;
       if (skills != nullptr &&
@@ -836,12 +912,16 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             if (attacker.hp > 0 && !foe_team.AllDead()) {
               const SkillCastModifiers modifiers =
                   build_cast_modifiers(attacker, use_ultimate);
+              const size_t action_log_begin = result.log.size();
               SkillCastResult cast =
                   CastSkill(*def, attacker, own_team, foe_team, rng, round,
                             &modifiers);
               if (cast.cast) {
                 attacker.damage_dealt += cast.total_damage;
                 result.log.insert(result.log.end(), cast.log.begin(), cast.log.end());
+                const size_t action_log_end = result.log.size();
+                run_attacked_counters(attacker, foe_team, round,
+                                      action_log_begin, action_log_end);
                 if (use_ultimate) {
                   attacker.anger = 0;
                 } else {
@@ -863,7 +943,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       if (!handled_by_skill) {
         BattleActor* defender = foe_team.FirstAlive();
         if (defender == nullptr) break;
+        const size_t action_log_begin = result.log.size();
         basic_attack(attacker, *defender, 0, true, round);
+        const size_t action_log_end = result.log.size();
+        run_attacked_counters(attacker, foe_team, round,
+                              action_log_begin, action_log_end);
         acted = true;
         if (!foe_team.AllDead() && attacker.hp > 0) {
           run_post_action_passives(attacker, own_team, foe_team, round, false);
