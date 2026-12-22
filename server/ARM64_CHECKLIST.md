@@ -4,14 +4,15 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **415 ×2** /
-> `persistence_check` **264**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **418 ×2** /
+> `persistence_check` **266**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
-> 验收完成，A 区 16 项全勾；2026-12-21 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
+> 验收完成，A 区 16 项全勾；2026-12-21/22 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
-> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧、M45 拳动信息帧通过，115 分解炉提交/奖励弹窗、
-> 103 合成炉随机合成提交、109 商店面板/双刷新/种子列表/支付页刷新、404 膜拜任务卡/刷新/挑战/领奖通过，家园任务大厅与魔藤主面板已实机打开
-> （操作子集见下方记录）；110 联系GM 与部分子面板操作仍待补。
+> M40 加载阶段符文争夺信息帧、M41 装备升/降装原 UI、M42 好友添加列表标签页帧、M43 好友搜索帧、M44 王者Boss折扣券帧、M45 拳动信息帧、115 分解炉、
+> 103 合成炉全部子面板、109 商店面板/双刷新/种子列表/支付页刷新、404 膜拜任务卡/刷新/挑战/领奖、
+> 家园任务大厅/悬赏/状态机/魔藤/兑换通过；`cs_home_up_stage 0x5145` 与 110 联系GM
+> 原 UI 不可达（均附反编译 + 真机证据留档，见下方记录）。
 
 图例：`[ ]` 待验，`[x]` 已验。每一项的完成标准均为“在原面板/真实客户端中操作成功，
 无 SIGSEGV，画面/数值与库一致；不能用 frida 直接 `create` 面板代替原入口，除非该项
@@ -664,22 +665,23 @@
   2026-12-21 原 UI 已确认材料环/选择面板、`onMultiBuyClick` 发送、奖励弹窗与
   `resolveCost` 成本查询（`0x299B/0x299D`）；断言：`vertical_slice` **350 ×2**、
   `persistence_check` **229**（phase 59，`M29_DECOMPOSE.md`）。
-- [ ] **103 合成炉（`PM_ComposeInterface`/`PM_ComposeMgr` 九条命令，schema 仍 v48）**
-  （2026-12-20 协议级 + 持久化断言，2026-12-21 原 UI 随机合成提交通过；其余子面板待验）：
+- [x] **103 合成炉（`PM_ComposeInterface`/`PM_ComposeMgr` 九条命令，schema 仍 v48）**
+  （2026-12-20 协议级 + 持久化断言，2026-12-21/22 原 UI 全部子面板通过）：
   `cs_combine_do 0x3391→0x3392` + 推送 `0x3393/0x3394`、`cs_combine_info 0x3397→0x3398`、
-  `cs_combine_mega_info 0x3399→0x339A`（20 行）、`cs_combine_do_mega 0x339C→0x339D`、
+  `cs_combine_mega_info 0x3399→0x339A`（20 行 + 基础精灵行）、`cs_combine_do_mega 0x339C→0x339D`、
   `cs_combine_decompose_birds 0x339E→0x339F`（47150→22057 / 38060→22058）、
   `cs_combine_evolution 0x33A0→0x33A1`（只列 38060）、`cs_ger_mirror_info 0x28EF→0x28F0`、
   `cs_ger_mirror_convert 0x28F1→0x28F2`、`cs_ger_mirror_commit 0x28F3→0x28F4`；kind 1..9
-  （模板/随机/批量随机/升星石/训练师 Z/阵型/超精灵/涅槃）；解析
-  `xml/item/combine`、`RandomCombine`、`megaGer`、`xml/mirror`、`zequip_trainer_compose`、
+  （模板/随机/批量随机/升星石/训练师 Z/阵型/超精灵/涅槃），其中 kind3 新增 72 专场
+  `PlanRandom72`，升星石按 family 混 type id 随机下一星，镜像按模板星级且保留质量；
+  解析 `xml/item/combine`、`RandomCombine`、`megaGer`、`xml/mirror`、`zequip_trainer_compose`、
   `xml/alpha_ger_equip/alphager_compose`、`xml/supergeneral`；随机类别 1..7 按客户端
   item/精灵池；镜像 500/1000/2000 钻石，pending 仅进程内；`SaveGers` 更新持久化
-  `type_id`。待真机确认 `PM_LayerComposeMain`/`PM_LayerComposeAllMain`/
+  `type_id`，移除精灵后推 `0x28AC` 全量队伍。原 UI 已确认 `PM_LayerComposeMain`/
   `PM_LayerMirrorMain`/`PM_LayerAlphaGerCompose`/`PM_LayerStoneCompose`/
   `PM_RandomComposePlatformEx`/`PM_NirvanaRoleMainLayer`/`PM_LayerFormationEquipLevelup`/
-  `PM_LayerTrainerZEquipLevelUp` 各面板；断言：`vertical_slice` **368 ×2**、
-  `persistence_check` **232**（phase 60，`M30_COMBINE.md`）。
+  `PM_LayerTrainerZEquipLevelUp` 提交、扣费/奖励、并落库；断言：`vertical_slice` **418 ×2**、
+  `persistence_check` **266**（phase 60，`M30_COMBINE.md`）。
 - [x] **404 膜拜钻石兽（`TK_LayerUnionOrz`/`TK_UnionManager`，schema v49）**
   （2026-12-20 协议级 + 持久化断言，2026-12-21 arm64 原 UI 任务卡/刷新/挑战/领奖通过）：
   `cs_family_worship 0x343A→0x343B`（`u8 type` → `u8 type,u8 result[,u32 taskId]`）、
@@ -693,15 +695,22 @@
   跳过/结算、领取奖励与扣池；刷新回归补齐 `vertical_slice` **415 ×2**、
   `persistence_check` **264**（phase 61/76，`M31_WORSHIP.md`）。
 - [ ] **110 联系GM（`PM_FeedBackInterface`，schema v50）**
-  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  （2026-12-20 协议级 + 持久化断言，**2026-12-22 arm64 原 UI 不可达记录**）：
   `cs_role_suggest_open 0x2794→0x2795 {u8 open}`（固定 1，客户端存
   `PM_FeedBackInterface+0x21` 供 `allowShow()` 显示入口）、`cs_role_suggest
   0x2796 {string title, string content}→0x2797 {u8 status}`（0 受理 / 1 拒绝）；
   无角色/空串/截断与同角色 600 秒冷却均回 1，受理写 `feedback` 表并回 0。
-  待真机从角色信息/角色详情「联系GM」入口确认 `PM_LayerFeedBackMain`
-  （`gui_main_feedback.ccbi`）标题/正文输入提交，以及 `TK_LayerChatList` GM
-  入口发送路径；断言：`vertical_slice` **381 ×2**、`persistence_check` **238**
-  （phase 62，`M32_FEEDBACK.md`）。
+  原 UI 验证（角色信息 + 聊天）：角色信息可正常打开/切页/关闭但无可见 GM 入口；
+  CCB `gui_main_role_information.ccbi` 有 `onConnectGM`/`new_btn_gm01.png`，Frida 读到
+  回调 `fn=0x16d18a8` 的 `CCMenuItemImage`（world tap=(915,1025)，enabled=1），
+  但其上层 `CMenu` 的父 `CCNode` `visible=0`；同坐标重叠的 ThemeBoss 菜单
+  （`fn=0x16d2104`，tap=(904,995)）接收点击并只发 `0x4859`。新聊天
+  `PM_LayerRoomChatMain`（`gui_main_new_chat.ccbi`）无 GM/反馈 tab（仅世界/本服/
+  系统/公会等 + 两个「禁言」）；旧 `TK_LayerChatList` 仍挂在屏外 (1552,771)。
+  日志 `0x2794/0x2795/0x2796/0x2797` 与 `feedback` 写入均为 0；不绕过入口/不伪造面板，
+  结论记为不可达。截图 `artifacts/b7_20261221/m32_feedback_role_info_no_entry_20261222.jpg`
+  与 `m32_feedback_chat_tabs_no_gm_20261222.jpg`；断言：`vertical_slice` **418 ×2**、
+  `persistence_check` **266**（phase 62，`M32_FEEDBACK.md`）。
 - [ ] **家园收尾 7 条（`PM_HomeLandManager`，schema v51）**
   （2026-12-21/22 原 UI 子集 + 不可达记录）：
   `cs_home_up_stage 0x5145→0x5146`、`cs_home_task_info 0x514B→0x514C`、
@@ -832,7 +841,7 @@
   2220→3039、resolve_coin 0→124；截图
   `artifacts/b7_20261221/m29_decompose_pick_20261221.jpg` /
   `m29_decompose_reward_20261221.jpg`。`again/by_money` 按钮未逐项点击。
-- **103 合成炉（原 UI 随机合成闭环通过，含零金币成本修复）**：主城横向滑到
+- **103 合成炉（原 UI 全部子面板通过，含零金币成本/72专场/协议修复）**：主城横向滑到
   合成炉 → `PM_LayerComposeMain` →「随机合成」；点空槽（540,862）打开
   `PM_LayerGeneralItemList`，切「装备」选 3 星牧神装备并「放入」5 格
   （图腾/黄金之心/山羊角/面具/铁甲），面板显示 `4星 装备+0`、消耗金币 0。
@@ -841,18 +850,24 @@
   断言后重启重试：点「合成」实收 `0x3391 in=46B -> out=1B`，日志
   `[world] combine do role=1 kind=2 p2=0 p3=2 n=5 gold=0 gers+0 items+1`，
   推 `0x3394 out=13B`，弹「恭喜主人获得」（兔，品阶+4、等级 0）；DB 消耗
-  10314..10318 各 1、新增 20303×1、金币不变。截图
-  `artifacts/b7_20261221/m30_compose_random_pick_20261221.jpg` /
-  `m30_compose_random_ready_20261221.jpg` /
-  `m30_compose_random_reward_20261221.jpg`。魔镜/重生/升星石/批量/涅槃等
-  其余子面板仍未逐项操作。
-- **家园 7 条（最近入口子集通过）**：主城点「魔藤」发 `0x5152 -> out=1253B`
-  （`home cirrus info ... rows=8`）打开 8 节点生产/领奖面板（当前全锁）；
-  左滑后点「任务大厅」打开家园任务/悬赏 NPC 面板（启动/进入已收
-  `0x5141 out=103B`、`0x514B out=863B`、`0x5150 out=630B`，服务端
-  `home task_info rows=7`、`home bounty_info rows=5 accept=0/3`）；
-  截图 `m33_home_cirrus_20261221.jpg`、`m33_home_task_hall_20261221.jpg`。
-  升阶/接取/战斗/领奖/兑换（0x5145/0x514D/0x5154/0x5156/0x5159）未逐项点验。
+  10314..10318 各 1、新增 20303×1、金币不变。后续补齐并通过：72 专场（`m30_compose_72_*`）、
+  批量/全部（`m30_compose_all`）、mega（`m30_compose_mega_*`，基础精灵行修复）、
+  mirror（`m30_compose_mirror_*`，模板星级修复）、升星石（`m30_compose_stone_ready`，
+  family 混 type 修复）、阵型/训练师 Z（`m30_compose_kind7_*`/`trainerz_*`，copy uid 修复）、
+  超精灵（`m30_compose_alpha_*`）、涅槃（`m30_compose_evolution_*`/`nirvana_*`）、随机精灵
+  （`m30_compose_random_ger`）；截图均在 `artifacts/b7_20261221/`。
+- **家园 7 条（原 UI 6/7 通过 + up_stage 不可达）**：主城点「魔藤」发
+  `0x5152 -> out=1253B`（`home cirrus info ... rows=8`）打开 8 节点生产/领奖面板；
+  左滑后点「任务大厅」打开家园任务/悬赏 NPC 面板（`0x5141 out=103B`、
+  `0x514B out=863B`、`0x5150 out=630B`，`home task_info rows=7`、
+  `bounty rows=5 accept=0/3`）；原 UI 已验任务大厅/悬赏/`0x514D` 开始·停止·上架·
+  悬赏上限·计时结算流程、魔藤战斗（`m33_home_cirrus_win`）/体力生产/领奖、积分兑换
+  （`m33_home_exchange_20261222.jpg`）；截图 `m33_home_task_hall_20261221.jpg`、
+  `m33_home_cirrus_*.jpg`。`0x5145 cs_home_up_stage` 不可达：唯一调用点
+  `PM_LayerHomeLandBook::onLevelUpClick`，面板仅由 `PM_LayerHomeMainStruct::onWorkBookClick`
+  打开，而 struct 只在 `PM_LayerHomeLandBook::onCloseClick`/`toGoHome` 创建；
+  `PM_LayerHome::initFunctions` 无 401 绑定，主城 UI 树实测无 401/家园节点（仅种植园），
+  截图 `artifacts/b7_20261221/m33_up_stage_main_city_20261222.jpg`。
 - **M36 王者争霸基础帧（原 UI 入口不可达，未做 arm64）**：`createEntryDialog`
   返回 0、赛场菜单无 KingRace 项，无法打开 `PM_LayerKingRaceInterface/Replay`；
   本轮只完成协议级断言（`vertical_slice` 396 ×2 / `persistence_check` 249）。
@@ -936,10 +951,16 @@
   验收后恢复 12381 原服务与 `/tmp/pkq_b7.db`（v52）；轨迹断言见 `vertical_slice`
   **413 ×2** / `persistence_check` **263**（phase 75 一条）/ `M45_PUNCH_INFO.md`。
 
-- **110 联系GM（未打通原 UI 入口）**：打开个人信息 → 设置仅见音响/公告
-  开关，未找到 `PM_LayerMainRoleInfo::onConnectGM` 对应菜单项；点「修改」
-  触发 `cs_role_chgname_freetimes` 后客户端退出到桌面（非本轮协议），
-  110 原 UI 验收仍留待后续从角色详情/聊天 GM 入口补做。
+- **110 联系GM（2026-12-22 复核：原 UI 入口不可达）**：角色信息原面板可正常
+  打开/切页/关闭但无可见「联系GM」入口；Frida 找到 CCB 中隐藏的 `CCMenuItemImage`
+  （回调 `fn=0x16d18a8`、tap=(915,1025)、enabled=1），其上层 `CCMenu` 的父 `CCNode`
+  `visible=0`，且重叠位置 ThemeBoss 按钮（`fn=0x16d2104`，tap=(904,995)）接走点击，
+  只发 `0x4859 cs_titleboss_show_history`；点 `(915,1025)/(915,1052)` 均无 `0x2794`。
+  新聊天面板仅 世界/本服/系统/公会 tab 与两个「禁言」label，无 GM/反馈 tab；旧
+  `TK_LayerChatList` 仍挂屏外 (1552,771)。日志 `0x2794/0x2795/0x2796/0x2797` 与
+  `feedback` 写入均 0。截图 `m32_feedback_role_info_no_entry_20261222.jpg` /
+  `m32_feedback_chat_tabs_no_gm_20261222.jpg`（`artifacts/b7_20261221/`）；协议/持久化
+  由 M32 既有断言覆盖，110 原 UI 不记通过。
 
 ---
 

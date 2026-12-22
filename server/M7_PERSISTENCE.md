@@ -57,7 +57,7 @@
 | `item_equip` (v52) | role_id, item_id, ger_id, pos；PK `(role_id,item_id)` + `UNIQUE(role_id,ger_id,pos)` | M41 装备升装 `0x2973`（覆盖同槽旧件/同件移动）与降装 `0x2971`（按 gerID+pos 删除），成功后 `Role::equips_dirty` + `SaveRole` 同事务全表重写并清理失效行；`ConsumeItem` 归零同步删行 | 阶段 71 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71/72/73/74/75，263 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71/72/73/74/75/76，266 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
@@ -509,3 +509,23 @@ duration / reward_gold` 五列；`World` 把它们读进 `nanm_boss_type_` /
   `account+"w404r"` 断言，当前 **415 ×2**；`persistence_check` 新增 phase 76 一条
   （61001→61002、DB `(61002,2,0,0,99000)`/guild `(1,5)` 经 SIGKILL 保持），
   总计 **264** 条断言末行 `ALL CHECKS PASSED`，schema **v52**；规格 `M31_WORSHIP.md`。
+
+- **无 schema 变更（M33 家园任务状态机收口 + M30 合成协议修复，2026-12-22，仍 v52）**：
+  - M33 `OnHomeTaskOperate` 改为真实状态机：op1 自己 `state1→2` / 公共悬赏
+    `state1/3→4`（上限 3、满回 6）；op2 自己 `state1→3` 上架悬赏不发点；
+    op3 自己 `state2→1` 或悬赏 `state4→3`；`AdvanceHomeTasks` 到期按状态发
+    `homeland_point`/重置并 pre-push `0x279F`，kind0 成功 pre-push `0x514C`；
+    `EnsureHomeTasks` 种子公共悬赏 `state3` 并标 `homeland_dirty`。
+  - `persistence_check.py` phase 63 重写为 3 条（任务状态机 + 计时结算 + 魔藤领奖
+    两次 SIGKILL + v50→v51 迁移），总计 **266** 条断言；`vertical_slice.py`
+    新增 72 专场/任务状态机/0x28AC/奖励行等覆盖，当前 **418 ×2**；
+    build / `--self-test` / ctest 1/1 全绿；schema 仍 **v52**。规格
+    `M33_HOME_TASK_CIRRUS.md` / `M30_COMBINE.md`。
+
+- **无 schema 变更（B7 原 UI 结论：110 联系GM 入口不可达，2026-12-22，仍 v52）**：
+  仅 UI 验收记录，无代码/表/断言变更；角色信息原面板无可见入口（CCB 有
+  `onConnectGM`/`new_btn_gm01.png`，但 Frida 测得按钮上层 CCNode `visible=0`，
+  坐标区被 ThemeBoss 菜单占据，点击仅发 `0x4859`），新聊天无 GM tab，
+  日志 `0x2794/0x2796` 与 `feedback` 写入为 0；协议/持久化仍由 M32 既有断言
+  覆盖（当前 418 ×2 / 266，schema v52），截图
+  `artifacts/b7_20261221/m32_feedback_*_20261222.jpg`；规格 `M32_FEEDBACK.md`。

@@ -93,9 +93,26 @@
   总计 **238 PASS**。
 - v36/v37/v38 迁移 fixture 改为额外 `DROP TABLE feedback`；v38 断言迁移后
   `feedback` 表存在且为空。
-- arm64 原 UI（待验）：从角色信息/角色详情入口点「联系GM」检查
-  `PM_LayerFeedBackMain`（`gui_main_feedback.ccbi`）打开、标题/正文输入与提交；
-  以及 `TK_LayerChatList` GM 入口的发送路径。本轮未跑真机。
+- arm64 原 UI（2026-12-22 结论：**原 UI 入口不可达**）：
+  - 角色信息面板可正常从主城头像打开、个人资料/设置 tab 切换与关闭都正常；
+    面板内无可见「联系GM」入口。CCB `gui_main_role_information.ccbi` 确实包含
+    `onConnectGM` / `new_btn_gm01.png`，Frida 找到 `CCMenuItemImage`（回调
+    `fn=0x16d18a8`、pos (20,-10)、sz 70x75、enabled=1、world tap=(915,1025)），
+    但其上层 `CCMenu` 的父 `CCNode` `visible=0`（地址随重开变化），且该隐藏节点
+    不属任何面板可见字段切换；同位置可见的 ThemeBoss 菜单（`fn=0x16d2104`，
+    tap=(904,995)）与 GM 菜单重叠，点击 `(915,1025)`/`(915,1052)` 等命中
+    ThemeBoss，只发 `cs_titleboss_show_history 0x4859`，从未发 `0x2794/0x2796`。
+  - 新聊天 `PM_LayerRoomChatMain`（`gui_main_new_chat.ccbi`）仅有 世界频道/
+    本服频道/系统消息/公会 等 tab 与两个「禁言」label，无 GM/反馈 tab；旧
+    `TK_LayerChatList` 仍挂在场景屏外 `(1552,771)`，未提供可达 GM 入口。
+  - 日志 `0x2794/0x2795/0x2796/0x2797` 与 `feedback` 写入计数均为 0；本项不做
+    服务端开关绕过/自造面板验收。协议与持久化已由 `vertical_slice`（3 条 110
+    断言）与 `persistence_check` phase 62 覆盖，基线当前 **418 ×2 / 266**，schema
+    仍 v52。
+  - 截图：`artifacts/b7_20261221/m32_feedback_role_info_no_entry_20261222.jpg`
+    （角色信息无入口）与 `artifacts/b7_20261221/m32_feedback_chat_tabs_no_gm_20261222.jpg`
+    （聊天面板无 GM tab）。
+  - 结论：**110 原 UI 不可达**，不以坐标误触 ThemeBoss 记为通过；不宣称已验。
 
 ## 5. 备注
 

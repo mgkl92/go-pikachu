@@ -1,12 +1,12 @@
 # M33 家园收尾（PM_HomeLandManager 剩余 7 条，schema v51）
 
-> 状态：**协议级 + 持久化断言已完成**；7 条命令均为相邻 +1，`frame.hpp`
+> 状态：**协议级 + 持久化断言已完成并提交**；7 条命令均为相邻 +1，`frame.hpp`
 > 无需新增映射，`protocol.yaml` 已有对应条目（未改）。arm64 原 UI：家园任务大厅 /
-> 悬赏 / 魔藤生产 / 积分兑换已通过；`cs_home_up_stage 0x5145` 在原 UI **不可达**
+> 悬赏 / 魔藤战斗、生产、领奖 / 积分兑换与 `0x514D` 状态机流程已通过；
+> `cs_home_up_stage 0x5145` 在原 UI **不可达**
 > （反编译与主城 UI 树均无 401/家园图鉴入口，见 §6）。
-> 断言基线：`vertical_slice` **390 ×2**（原 381 + 9 条新分片）、
-> `persistence_check` **241**（原 238 + 3 条 phase 63）、build / `--self-test` /
-> ctest 1/1 全绿；schema **v51**。
+> 断言基线：`vertical_slice` **418 ×2**、`persistence_check` **266**（phase 63 重写）、
+> build / `--self-test` / ctest 1/1 全绿；schema **v52**（本模块 v51，M41 升至 v52）。
 
 ---
 
@@ -109,32 +109,38 @@
 
 - **种子**：角色首次查询时 `EnsureHomeTasks` 懒生成并落库：自己的任务 7 条
   `template_id 101..107`（`quality 1..7`、`task_level/role_level = quality×10`、
-  `target_num=3`、`point = 200000×quality`、`name_id = 1+(i%7)`、`owner/assignee = role`）；
-  悬赏 5 条 `template_id 201..205`（quality 1..5 循环、`owner_role_id =
-  0x40000000+i`，初始 `state=1`）。两类 `template_id` 空间不重叠，`home_task` 表主键
-  `(role_id, template_id)`。
+  `target_num=3`、`point = 200000×quality`、`name_id = 1+(i%7)`、`owner/assignee = role`、
+  `state=1`）；公共悬赏 5 条 `template_id 201..205`（quality 1..5 循环、
+  `owner_role_id = 0x40000000+i`、`state=3`、`timeout=now+3600`）。两类
+  `template_id` 空间不重叠，`home_task` 表主键 `(role_id, template_id)`。
+  种子同时标 `home_tasks_dirty` 与 `homeland_dirty`。
 - **目标占位**：每行固定三个目标槽；目标精灵类型从 `home_cirrus` 的 `ger_types`
   池按 `(template_id + quality)` 轮转，三组数组长度均 3（与 `target_num=3` 一致）；
   未选精灵时 `ger_uids` 为空；`ger_uids` 为三项 `u64`（0 占位）。
-- **`OnHomeTaskInfo` / `OnHomeBountyTaskInfo`**：读取前先 `AdvanceHomeTasks`，
-  将 `state==2` 且 `timeout<=now` 的行改为 `state=3`（只翻一次，dirty 落库）；
-  只返回对应 `kind`（0 自己 / 1 悬赏），悬赏尾部 `acceptNum =` 有效悬赏
-  (`state 2/3` 且 `assignee == role` 且非自己发布) 数量，`acceptMax = 3`。
-  无参数、无推送。
+- **`OnHomeTaskInfo` / `OnHomeBountyTaskInfo`**：读取前先 `AdvanceHomeTasks`：
+  到期 `state 2`（自己任务）发 `point`、回 `state 1` 并清 assignee/timeout/ger；
+  到期 `state 3` 自己的悬赏回 `state 1`，公共悬赏只刷新 `timeout=now+3600`；
+  到期 `state 4` 被接悬赏发 `point` 并重置为自己 `state 1` 或公共 `state 3`
+  （公共重设 assignee=owner、timeout=now+3600）。家园点变化时 pre-push
+  `0x279F`；只返回对应 `kind`（0 自己 / 1 悬赏），悬赏尾部
+  `acceptNum =` 非自己发布的 kind1 且 `assignee==role` 的 `state 2/4` 行数，
+  `acceptMax = 3`。
 - **`OnHomeTaskOperate`**：
   - 线序严格为 `u8 op, u32 templateID, u16 count, count×u64, u32 roleID`；
     `count > 3`、读失败或角色无效回 2。
-  - `op 1`（开始）：`state==1`、`roleID ==` 自己的 `assignee_id`（悬赏为自己以外
-    的 `owner_role_id`）、悬赏未超 `kHomeTaskAcceptMax=3`；选中 `u64`（非 0）须归
-    本角色，否则 4；悬赏满 3 回 6；成功置 `state=2`、`assignee=roleID`、
-    `timeout=now+3600`、`finish_time=3600`，保存三类 `ger_uids`。
-  - `op 2`（提交）：仅 `state 2/3` 且 `roleID == assignee_id`；置 `state=4`，
-    `homeland_point += point`，`homeland_dirty`，`SaveRole`，回包前 pre-push
-    `0x279F` 新余额，回 `1`。
-  - `op 3`（停止）：仅 `state==2` 且 `roleID == assignee_id`；置 `state=1`、
-    `assignee=owner_role_id`、`timeout=0`、`finish_time=3600`、清空 `ger_uids`，
-    落库后回 1。
-  - 成功后均先 `SaveRole` 再回包；失败只在有 `AdvanceHomeTasks` 变化时落库。
+  - `op 1`（开始）：自己任务须 `state==1` 且 `roleID == assignee`；悬赏须
+    `state==1/3`、`roleID == owner_role_id`、非自己发布且未超上限 3；选中 `u64`
+    （非 0）须归本角色，否则 4；悬赏满 3 回 6；成功自己置 `state=2`、悬赏置
+    `state=4`，`assignee=role`、`timeout=now+3600`、`finish_time=3600`，保存
+    三类 `ger_uids`。
+  - `op 2`（悬赏上架）：仅自己的 `state==1` 且 `roleID == assignee`；置
+    `state=3`、保留本人 assignee、刷新 timeout、清 `ger_uids`，不发家园点。
+    已开始/已上架/悬赏行均拒绝回 2。
+  - `op 3`（停止）：仅自己 `state==2` 或已接悬赏 `state==4` 且
+    `roleID == assignee`；自己回 `state=1`、timeout=0，悬赏还给大厅回 `state=3`
+    并刷新 timeout，清 `ger_uids`；已上架 `state=3` 拒绝。
+  - 成功后先 `SaveRole`，kind0 成功再 pre-push `0x514C` 最新任务帧，然后回 1；
+    失败只在有 `AdvanceHomeTasks` 变化时落库。
 
 ### 3.3 魔藤 `cs_home_cirrus_info` / `fight` / `operate`
 
@@ -187,12 +193,15 @@
   均先 `DROP TABLE home_task/home_cirrus` 与 `ALTER TABLE homeland DROP COLUMN
   homeland_point`，验证可完整升级；另有一份真正的 v50 fixture（去掉新表/列、
   `user_version=50`）启动迁移回 v51，断言 `homeland` 旧行不变、新列默认 0、两表存在。
-- 持久化断言 phase 63（3 条）：新角色种子 7+5、提交悬赏得 200000 点、扣 2500 点换
-  25 个 20045、开始第二个悬赏与自己的任务、魔藤 1 体力生产 → 检查 SQLite 行
-  `homeland_point=197500`、`home_task=12`、`home_cirrus=8`、row1 `(1,ts,ger,1)`
-  → SIGKILL 重启后字段 51、任务状态/计时/三精灵 uid、悬赏计数、魔藤行、背包
-  20045 全保持；重启后领取魔藤回 1 且 `isWin=3`，再 SIGKILL 仍为 3；
-  v50→v51 迁移断言通过。
+- 持久化断言 phase 63（3 条重写）：新角色种子 7 自己（state1）+5 公共悬赏
+  （state3）→ 开始/停止 101（校验 pre-push `0x514C`）、开始 103 计时、op2 上架
+  102 为 state3、接取 201/202（state4）并停止 201 还给大厅、魔藤打/生产 index1、
+  兑换余额不足先拒 → 检查 SQLite `homeland_point`、`home_task=12`、
+  `home_cirrus=8` 与 row1 `(1,ts,ger,1)` → SQL 把 103/202 timeout 回拨后 SIGKILL
+  重启，读取任务/悬赏触发 `AdvanceHomeTasks` 结算并 pre-push `0x279F`：103 回
+  state1、202 回 state3、`homeland_point` 增加两条 task point，再兑换 10+15=25
+  单位扣 2500 点发 20045×25；状态、计分与背包经 SIGKILL 保持；重启后领取魔藤
+  回 1 且 `isWin=3`，再 SIGKILL 仍为 3；v50→v51 迁移断言通过。
 
 ---
 
@@ -208,16 +217,20 @@
   兑换消耗 `100/单位`、上限 `1000/侧`。
 - `src/world.cpp`：上述 7 个 handler、任务种子/推进/查找、魔藤行/奖励写帧、
   兑换等辅助函数；dispatch 接入；`WriteRoleSnapshot` 字段 51 改为真实
-  `homeland_point`；家园魔藤 op2 改扣钻石；每次状态修改先 `SaveRole` 再回包，
-  家园点/物品/图鉴推送走 pre-push。
+  `homeland_point`；家园魔藤 op2 改扣钻石；`WriteHomeTaskInfoPayload` 统一查询/推送
+  帧；任务状态机按 0x514D 客户端 op 语义落库并在成功后 pre-push `0x514C`；
+  `EnsureHomeTasks` 标 `homeland_dirty`，每次状态修改先 `SaveRole` 再回包，家园点/
+  物品/图鉴推送走 pre-push。
 - `include/pkq/repository.hpp` / `src/repository.cpp`：`kSchemaVersion=51`，
   v50→v51 迁移、`Load/SaveHomeTasks`、`Load/SaveHomeCirrus`、`homeland_point`
   读写，以及 `SaveRole` 事务汇总。
 - `tools/vertical_slice.py`：新增 7 条命令 helper、`read_home_task_row` /
-  `read_home_cirrus_row` / `read_reward_blob`、推送缓冲表加入 `0x279F` 与
-  `SC_HOME_INFO`；新增 9 条 M33 断言（新角色 `account+"hm33"`），总计 **390 ×2**。
-- `tools/persistence_check.py`：`SCHEMA_VERSION=51`、phase 63 三条（家园持久化 ×2 +
-  v50→v51 迁移）、v36/v37/v38 fixture 同步清理新表/新列，总计 **241**。
+  `read_home_cirrus_row` / `read_reward_blob`、推送缓冲表加入 `0x279F` / `0x514C` /
+  `SC_HOME_INFO`；覆盖任务状态机（开始/停止/悬赏上限 6/上架/拒绝/结算前无点推送）、
+  魔藤 fight/produce/claim、兑换拒绝与 up_stage 扣 20045 gate，当前全量 **418 ×2**。
+- `tools/persistence_check.py`：`SCHEMA_VERSION=51`（后随 M41 到 52）、phase 63 重写
+  三条（任务状态机/pre-push + 计时结算跨 SIGKILL + 魔藤第二次 SIGKILL）、
+  v36/v37/v38 fixture 同步清理新表/新列，当前总计 **266**。
 - `frame.hpp` / `src/main.cpp`：无需改动（7 对均相邻 +1；`--self-test` 现有基线通过）。
 - `protocol.yaml`：已有 7 条条目，无需改动。
 
@@ -226,10 +239,13 @@
 ## 6. 验证记录与遗留
 
 - 基线（改前）：`vertical_slice` 381×2、`persistence_check` 238、schema v50。
-- 改后：build / `--self-test` / ctest 1/1 / `vertical_slice` **390×2** /
-  `persistence_check` **241**；`stub_report.py --no-log` 确认 7 条不再计为 STUB。
-- 未做/不可达：arm64 原 UI 家园任务大厅、悬赏、魔藤生产/领取、积分兑换已验；
-  `cs_home_up_stage 0x5145` 原 UI 不可达——`PM_LayerHomeLandBook::onLevelUpClick`
+- 改后（2026-12-22）：build / `--self-test` / ctest 1/1 / `vertical_slice` **418×2**
+  （同库重启两轮全绿）/ `persistence_check` **266**；`stub_report.py --no-log`
+  确认 7 条不再计为 STUB；schema 当前 v52。
+- arm64 原 UI 已验：家园任务大厅（`0x514B` 7 行、`0x5150` 5 行、`0x514D`
+  开始/停止/上架/悬赏上限/计时结算流程）、魔藤 `0x5152` 8 行/`0x5154` 战斗/
+  `0x5156` 体力生产与领奖、`0x5159` 积分兑换。
+- 不可达：`cs_home_up_stage 0x5145` 原 UI 不可达——`PM_LayerHomeLandBook::onLevelUpClick`
   是唯一调用点，`PM_LayerHomeLandBook` 仅由 `PM_LayerHomeMainStruct::onWorkBookClick`
   打开，而 `PM_LayerHomeMainStruct` 只在 `PM_LayerHomeLandBook::onCloseClick` /
   `toGoHome` 中创建；`PM_LayerHome::initFunctions` 无 401（家园）绑定，主城

@@ -10,15 +10,33 @@
 
 ## 1. 现状（一句话）
 
-**B7 收尾实况（2026-12-22）**：家园升阶 `cs_home_up_stage 0x5145` 的 arm64 原 UI
-**不可达**（唯一调用点 `PM_LayerHomeLandBook::onLevelUpClick`，面板只在
-`PM_LayerHomeMainStruct::onWorkBookClick` 打开，而 struct 只由该面板自己关闭 /
-`toGoHome` 创建；`PM_LayerHome::initFunctions` 无 401 绑定，主城 UI 树实测无
-401/家园节点，仅 `PM_NodeFunctionShow` 种植园建筑）；证据截图
-`artifacts/b7_20261221/m33_up_stage_main_city_20261222.jpg`。家园其余任务大厅/悬赏/
-魔藤/兑换原 UI 已通过，详见 `M33_HOME_TASK_CIRRUS.md`。
+**B7 收尾实况（2026-12-22，代码+真机结果已定）**：
+- **协议/持久化**：已提交 `5a234da feat(m33)`（M33 任务状态机/`EnsureHomeTasks` dirty/
+  `0x514D` pre-push `0x514C`/`PlanRandom72` 72专场/升星石 family 混 type/mega 基础精灵行/
+  mirror 模板星级与质量保持/Type-94·106 拆行/`WriteRewardInfo` 精灵行顺序/`0x28AC`），
+  `44b6ac1 docs(b7)` 已记录 up_stage 不可达。当前验证链：build / `--self-test` /
+  ctest 1/1 全绿，`vertical_slice` **418 ×2**，`persistence_check` **266**（phase 63
+  重写），`stub_report --no-log` **259/997**，schema **v52**。
+- **arm64 原 UI**：M33 家园任务大厅/悬赏/`0x514D` 状态机/魔藤战斗生产领奖/积分兑换
+  通过；`cs_home_up_stage 0x5145` 不可达（唯一调用点
+  `PM_LayerHomeLandBook::onLevelUpClick`，面板只在 `PM_LayerHomeMainStruct::onWorkBookClick`
+  打开而 struct 只由该面板关闭/`toGoHome` 创建；`PM_LayerHome::initFunctions` 无 401
+  绑定，主城 UI 树无 401/家园节点，仅种植园建筑；截图
+  `artifacts/b7_20261221/m33_up_stage_main_city_20261222.jpg`）。103 合成炉全部子面板
+  （随机/72专场/批量/mega/mirror/升星石/阵型/训练师Z/超精灵/涅槃）原 UI 通过。
+- **110 联系GM 原 UI 不可达**：角色信息面板可开/切页/关但无可见 GM 入口；CCB 有
+  `onConnectGM`/`new_btn_gm01.png`，Frida 找到 `fn=0x16d18a8` 的 `CCMenuItemImage`
+  （tap=(915,1025)，enabled=1）但上层 `CMenu` 的父 `CCNode` `visible=0`，重叠区
+  ThemeBoss（`fn=0x16d2104`，tap=(904,995)）接走点击只发 `0x4859`；新聊天面板无
+  GM/反馈 tab（旧 `TK_LayerChatList` 屏外 (1552,771)）；日志无 `0x2794/0x2796`、
+  `feedback` 写入 0。截图 `m32_feedback_role_info_no_entry_20261222.jpg` /
+  `m32_feedback_chat_tabs_no_gm_20261222.jpg`，不记通过。
+- 文档同步：`M33_HOME_TASK_CIRRUS.md`（状态机/phase 63/418·266/arm64 记录）、
+  `M30_COMBINE.md`（全部子面板/协议修复）、`M32_FEEDBACK.md`（不可达证据）、
+  `M7_PERSISTENCE.md`、`ARM64_CHECKLIST.md`、`PLAN_B.md`（session 68）、`NEXT_STEP.md`。
+  验收后环境恢复原 12381 + `/tmp/pkq_b7.db`（schema v52），见 NEXT_STEP 2026-12-22。
 
-**最新（2026-12-21，B7 原 UI 修正：404 刷新激活任务 + 任务卡/挑战/领取）**：**404 膜拜原 UI 全流程通过；修复「刷新」按钮只存在于任务卡但服务端拒绝激活任务的真实 bug（无 schema 变更，仍 v52）**：
+**上一轮（2026-12-21，B7 原 UI 修正：404 刷新激活任务 + 任务卡/挑战/领取）**：**404 膜拜原 UI 全流程通过；修复「刷新」按钮只存在于任务卡但服务端拒绝激活任务的真实 bug（无 schema 变更，仍 v52）**：
 - 根因：`TK_LayerUnionOrz` 的「刷新」按钮只画在激活任务卡上，`onUpdateTaskClicked` 发
   `cs_family_worship type=2`；旧 `OnFamilyWorship` 在 `worship_task_id != 0` 时直接回
   result 6，原 UI 永远无法刷新。修正 type2：金币足够且有下一条可换任务时扣 1000 金币、
@@ -1361,7 +1379,19 @@ PreReadString          0x1129074
 
 ## 5. 下一步（带判据）
 
-**最新（2026-12-21）**：**M44 王者Boss折扣券信息已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
+**最新（2026-12-22）**：**B7 收尾完成（可验项已验，不可达项已留证）；M33/M30 代码提交 + 文档同步**：
+`5a234da` 实现家园任务状态机（0x514B/0x514D/0x5150、0x514C pre-push、0x279F 结算）、
+72专场 `PlanRandom72` 与合成协议修复（升星石 family 混 type、mega 基础精灵行、
+mirror 模板星级/质量保持、Type-94/106 拆行、奖励精灵行序、0x28AC 全量队伍）；
+`vertical_slice` **418 ×2**、`persistence_check` **266**（phase 63 重写）、
+stub_report **259/997**、build/self-test/ctest 1/1 全绿、schema v52。arm64 原 UI：
+M33 任务大厅/悬赏/状态机/魔藤/兑换通过，`cs_home_up_stage 0x5145` 不可达；103 全部
+子面板通过；110 联系GM 原 UI 不可达（角色信息隐藏 `CCNode visible=0` + 聊天无 GM tab，
+日志无 0x2794/0x2796）。规格 `M33_HOME_TASK_CIRRUS.md` / `M30_COMBINE.md` /
+`M32_FEEDBACK.md`。下一步：B8 剩余协议桩只登记；新模块继续按“协议断言 + 持久化 +
+一次 arm64 原 UI 验收”流程，入口不可达先做反编译+UI 树判定并留档。
+
+**上一轮（2026-12-21）**：**M44 王者Boss折扣券信息已完成协议级 + 持久化断言 + arm64 原 UI 验收（无 schema 变更，仍 v52）**：
 `cs_titleboss_discount_ticket_info 0x4895→0x4896` STUB 改为真实只读 handler，
 读 `u32 selector` 并回 `u32 0 + u16 0 + u16 0`（8 字节空帧；客户端读取 scalar 与两组
 折扣券行，当前无持有模型）。`vertical_slice` **412 ×2**、`persistence_check` **262**
@@ -2639,7 +2669,23 @@ grep -n "0x4E8C" NEXT_STEP.md M16_TASK.md  # 按协议号定位
 
 ## 8. 并发写者 / 环境状态（重要）
 
-**本轮（2026-12-21 M44 王者Boss折扣券信息，服务端 + 测试 + 文档 + 截图）**：
+**本轮（2026-12-22 B7 收尾，代码+tests+文档+截图+环境恢复）**：
+本轮代码已提交 `5a234da feat(m33)`（M33 家园任务状态机、72专场 `PlanRandom72`、合成
+协议修复；4 files +808/-284）与 `44b6ac1 docs(b7)`（up_stage 不可达记录）；文档同步
+`M33_HOME_TASK_CIRRUS.md` / `M30_COMBINE.md` / `M32_FEEDBACK.md` / `M7_PERSISTENCE.md` /
+`ARM64_CHECKLIST.md` / `HANDOFF_NEXT.md` / `PLAN_B.md`（session 68）/ `NEXT_STEP.md`。
+基线：build / `--self-test` / ctest 1/1、`vertical_slice` **418 ×2**、
+`persistence_check` **266**、stub_report **259/997**、schema **v52**。arm64 原 UI：
+M33 家园任务大厅/悬赏/状态机/魔藤/兑换通过，`cs_home_up_stage 0x5145` 不可达；
+103 全部子面板通过；110 联系GM 原 UI 不可达（证据 `m32_feedback_*_20261222.jpg`、
+`m33_up_stage_main_city_20261222.jpg`、`m30_compose_*` 均存 `artifacts/b7_20261221/`，
+不提交）。环境已恢复：仅保留一个服务进程原 12381 `build/pkq-server --port 12381
+--http-ports 80,11010,12380 --advertise-ip 127.0.0.1 --db /tmp/pkq_b7.db`（pid 19389，
+日志 `/tmp/pkq_b7_restore.log` `[db] schema at version 52 (was 52)`）；12387/12388 测试
+进程已杀；`adb reverse --list` 有 80/11010/12380/12381，emulator-5554 在线。新模块
+继续按“协议断言 + 持久化 + 一次 arm64 原 UI 验收”走，B8 剩余 997 条桩只登记不批量实施。
+
+**上一轮（2026-12-21 M44 王者Boss折扣券信息，服务端 + 测试 + 文档 + 截图）**：
 改动：`include/pkq/world.hpp` 新增 `kCmdTitlebossDiscountTicketInfo=0x4895`/
 `kScTitlebossDiscountTicketInfo=0x4896` 与 `OnTitlebossDiscountTicketInfo` 声明；
 `src/world.cpp` 新增只读 handler（读 `u32 selector`，写 `u32 0 + u16 0 + u16 0`，日志

@@ -12639,3 +12639,57 @@ v43，基线 **vs 311 ×2 / pc 210**；`build/libgame_fix28.so` md5 仍
 - 文档同步：`M31_WORSHIP.md` / `ARM64_CHECKLIST.md`（404 勾选 + 记录）/
   `HANDOFF_NEXT.md` / `M7_PERSISTENCE.md` / `PLAN_B.md`（session 67）/
   `NEXT_STEP.md`。
+
+## 2026-12-22 ★ B7 收尾：M33 任务状态机 + M30 合成炉全子面板 + 110 不可达记录
+
+- 代码提交 `5a234da feat(m33)`（4 files，+808/-284）：
+  - M33 家园任务状态机：`OnHomeTaskOperate` op1 自己 state1→2 / 公共悬赏
+    state1/3→4（上限 3、满回 6）、op2 自己 state1→3 上架悬赏不发点、op3 自己
+    state2→1 或悬赏 state4→3；`AdvanceHomeTasks` 按到期状态发家园点/重置并
+    pre-push `0x279F`，kind0 成功 pre-push `0x514C`；`EnsureHomeTasks` 公共悬赏
+    种子 state3 并标 `homeland_dirty`；`OnHomeUpStage` 保持优先扣点/否则扣 20045
+    口径并由断言覆盖（stage1 消耗 20045×990000、不推点、推 0x5142）。
+  - M33 持久化：phase 63 重写 3 条（任务状态机 + 计时结算 + 魔藤领奖两次
+    SIGKILL + v50→v51 迁移），总计 **266 PASS**。
+  - M30 合成协议修复：kind3 72专场 `PlanRandom72`（3 件同星，category1 限
+    2 转质量 20 精灵）、升星石 star5/6 固定 10M/50M 且 family 内可混 type、
+    mega info 20 行带基础精灵行、mirror convert 用模板星级且 commit 保持质量、
+    Type-94/106 同 Type-105 拆行、`WriteRewardInfo` 精灵行序 `(level,star,typeID)`、
+    kind6/7 copy uid 归一化、移除精灵后推 `0x28AC` 全量队伍。
+  - 断言/基线：`vertical_slice.py` 覆盖任务状态机/72专场等，当前 **418 ×2**
+    （同库重启两轮均 `418 PASS / 0 FAIL`）；`persistence_check --port 12388
+    --db /tmp/pkq_pc_m33_final.db` 末行 `ALL CHECKS PASSED`（266）；
+    `stub_report.py --no-log` 259 implemented/997 stubs；build / `--self-test` /
+    ctest 1/1 全绿；schema v52。
+- arm64 原 UI（2026-12-21/22）：
+  - M33 家园：任务大厅/悬赏面板、`0x514D` 状态机流程、魔藤 `0x5152/0x5154/
+    0x5156` 战斗·体力生产·领奖、`0x5159` 兑换通过（截图
+    `artifacts/b7_20261221/m33_home_cirrus_*.jpg`、`m33_home_task_hall_20261221.jpg`、
+    `m33_home_exchange_20261222.jpg`）；`cs_home_up_stage 0x5145` 不可达：唯一调用点
+    `PM_LayerHomeLandBook::onLevelUpClick`，面板仅由
+    `PM_LayerHomeMainStruct::onWorkBookClick` 打开而 struct 只在
+    `PM_LayerHomeLandBook::onCloseClick`/`toGoHome` 创建；`PM_LayerHome::initFunctions`
+    无 401 绑定，主城 UI 树无 401/家园节点（仅种植园建筑）；截图
+    `artifacts/b7_20261221/m33_up_stage_main_city_20261222.jpg`。
+  - M30 合成炉全部子面板通过（截图 `m30_compose_72_*`、`m30_compose_all`、
+    `m30_compose_mega_*`、`m30_compose_mirror_*`、`m30_compose_stone_ready`、
+    `m30_compose_kind7_*`、`m30_compose_trainerz_*`、`m30_compose_alpha_*`、
+    `m30_compose_evolution_*`、`m30_compose_nirvana_*`、`m30_compose_random_ger`）。
+  - M32 110 联系GM 原 UI 不可达：角色信息面板正常打开/切页/关闭但无可见 GM 入口；
+    CCB `gui_main_role_information.ccbi` 有 `onConnectGM`/`new_btn_gm01.png`，Frida
+    找到 `CCMenuItemImage fn=0x16d18a8`（tap=(915,1025)、enabled=1）但上层 `CCMenu`
+    的父 `CCNode visible=0`；同区域 ThemeBoss 菜单（`fn=0x16d2104`，tap=(904,995)）
+    接收点击只发 `0x4859 cs_titleboss_show_history`，对 `(915,1025)/(915,1052)` 等
+    测试无 `0x2794/0x2796`，`feedback` 写入 0；新聊天 `PM_LayerRoomChatMain` 无
+    GM/反馈 tab，旧 `TK_LayerChatList` 在屏外 (1552,771)。截图
+    `artifacts/b7_20261221/m32_feedback_role_info_no_entry_20261222.jpg` /
+    `m32_feedback_chat_tabs_no_gm_20261222.jpg`；结论为不可达，不记通过（协议/持久化
+    仍由 M32 既有断言覆盖）。
+- 环境恢复：杀测试服务 12387/12388 与临时 12381 测试库服务，重启原 12381
+  `./build/pkq-server --port 12381 --http-ports 80,11010,12380 --advertise-ip
+  127.0.0.1 --db /tmp/pkq_b7.db`（pid 19389，日志 `/tmp/pkq_b7_restore.log` 第 21 行
+  `[db] schema at version 52 (was 52)`）；确认仅剩 1 个 `pkq-server` 进程，
+  `adb reverse --list` 含 tcp 80/11010/12380/12381，emulator-5554 在线保留。
+- 文档同步：`M33_HOME_TASK_CIRRUS.md` / `M30_COMBINE.md` / `M32_FEEDBACK.md` /
+  `M7_PERSISTENCE.md` / `ARM64_CHECKLIST.md` / `HANDOFF_NEXT.md` /
+  `PLAN_B.md`（session 68）/ `NEXT_STEP.md`。
