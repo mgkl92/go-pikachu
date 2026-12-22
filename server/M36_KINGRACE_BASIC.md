@@ -7,7 +7,7 @@
 > `cs_race2_get_fight_rec 0x3496 → sc_race2_get_fight_rec 0x3497`（空体）；
 > 三对均相邻 +1，`frame.hpp` / `protocol.yaml` / `--self-test` 无需改动。
 > **arm64 原 UI 入口当前不可达**：`PM_LayerKingRaceInterface::createEntryDialog`
-> 是返回 0 的纯桩，赛场菜单无 KingRace 项（此前已记录于 `HANDOFF_NEXT.md`），
+> 是返回 0 的纯桩，赛场菜单无 KingRace 项（已记录于 `HANDOFF.md` 不可达项），
 > 因此本轮无法从原 UI 点开王者争霸面板；不能宣称原 UI 闭环。
 > 断言基线：`vertical_slice` **396 ×2**（原 395 + 1 条 M36，同一 DB 重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **249**（原 248 + phase 66 一条）、

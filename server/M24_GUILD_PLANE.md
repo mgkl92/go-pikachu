@@ -695,7 +695,7 @@ t+14.1s ('600', '3000')
    `(540,1406)`，所以点下去以为是「按钮没接」，其实点到了浮层。
    更坑的是点 `立即领取` 会拉起 `GameSliderBarActivityV2`（用户中心 webview）：
    用它的 `qg_btn_sliderbar_v2_close`（`(540,1069)`）关回来之后，客户端 socket 重连了
-   但**不会再发 `cs_account_login`**，于是所有点击都不发包（`HANDOFF_NEXT` §8 那条）。
+   但**不会再发 `cs_account_login`**，于是所有点击都不发包（`HANDOFF.md` §5 记录的坑）。
    现在有工具：`tools/frida_hide_sdk_popup.py`（对内容层那颗子视图
    `setVisibility(GONE)`，只在 UI 线程上做，不碰 cocos 节点）。
 

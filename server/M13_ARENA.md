@@ -1,7 +1,7 @@
 # M13 —— 竞技场（`PM_ChampionshipFunctionDialog` / `TK_DataPVPManager`）
 
-> 入口是 `HANDOFF.md`。本文件是竞技场模块的规格与验收表；状态变化写回
-> `HANDOFF_NEXT.md` §1/§5，证据流水账追加到 `NEXT_STEP.md`。
+> 入口是 `HANDOFF.md`。本文件是竞技场模块的规格与验收表；状态与证据以
+> `HANDOFF.md`、`ARM64_CHECKLIST.md` 与本文为准。
 
 ## 1. 目标与判据
 

@@ -1,8 +1,7 @@
 # M14 —— 世界BOSS 勇气鼓舞（`cs_nanm_buff` 0x3075）
 
-> 入口是 `HANDOFF.md`。世界BOSS 面板本身的规格在 `HANDOFF_M6.md` 与
-> `HANDOFF_NEXT.md` §5.1；本文件只写**勇气鼓舞**这一块，状态写回
-> `HANDOFF_NEXT.md` §1/§5/§8。
+> 入口是 `HANDOFF.md`。世界BOSS 面板的历史规格见原 `HANDOFF_M6.md`（git 历史）；
+> 本文件只写**勇气鼓舞**这一块，状态以 `HANDOFF.md` 与 `ARM64_CHECKLIST.md` 为准。
 
 ## 1. 目标与判据
 

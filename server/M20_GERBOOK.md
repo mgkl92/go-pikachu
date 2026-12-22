@@ -745,5 +745,5 @@ EOF
 |---|---|
 | `M17_POKEDEX.md` | 同一个 `xml/ger_handbook_task` 的另一个使用者（图鉴宝箱），§2.5 说明了它为什么不在图鉴帧里 |
 | `PLAN_B.md` §3 | 批 3 = 宝典；本文件是批 3 的切片 1 |
-| `HANDOFF_NEXT.md` §5 | 下一刀（批 5 联机）与本批残余 |
+| `HANDOFF.md` | 当前入口、基线、环境与不可达项 |
 | `reverse/CODE_MAP.md` | 反编译流水线与 `readable/` 目录约定 |

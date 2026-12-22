@@ -2,7 +2,7 @@
 
 > 目标：用**原版客户端**验证自建服务端，而不是靠猜协议。
 > 本文件记录环境（模拟器、SO 补丁、frida、adb reverse）与抓包手法。
-> **现状与下一步不在这里**：只看 `HANDOFF_NEXT.md` §1/§5/§8；
+> **现状与下一步不在这里**：只看 `HANDOFF.md`；
 > 一键启动就是 `bash tools/m5_launch.sh`。下面 §0 的表格已于 2026-11-08 更新。
 
 ---
@@ -463,7 +463,7 @@ at           [320, 900]
    （`assets/fonts/hyxzyj.ttf`，3.7 MB，客户端自己配好的搜索路径就有）。
    `Helvetica` 之类系统字体名在 Android 这条路上不可靠，别用。
 
-3. **拆我们自己加的节点是安全的**，和 §8（`HANDOFF_NEXT.md`）里"别用 frida 拆游戏
+3. **拆我们自己加的节点是安全的**，和 `HANDOFF.md` §5 里"别用 frida 拆游戏
    节点、`removeFromParent` 之后黑屏"不冲突：那条说的是拆客户端自己建好的面板。
    `getChildByTag` + `removeChild(...,1)` 连拆 3 个自建 label，进程存活、树上干净。
 

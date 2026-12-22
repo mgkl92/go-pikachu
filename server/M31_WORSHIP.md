@@ -160,7 +160,7 @@ xml 没有膜拜次数/奖池表，因此以下常量由服务端自建并集中
 
 ## 5. 备注
 
-- 旧 `HANDOFF_NEXT.md` 曾把 404 写成“公会 30 级门槛”，这是误记：`xml/functions`
+- 旧记录曾把 404 写成“公会 30 级门槛”，这是误记：`xml/functions`
   里 404 的 `level` 是 1，30 级的是 405/406/407；本轮文档已改为按实测配置描述。
 - `cs_family_worship_fight` 的 `reward` 同时被客户端 `PM_TaskSystemInterface::
   setRewardNum` 作为任务卡数字读取；服务端保证 `worship_fight_reward` 与实际领取
