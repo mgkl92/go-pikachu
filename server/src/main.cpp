@@ -989,6 +989,39 @@ int SelfTest() {
                combo->primary_family == pkq::SkillFamily::kComboChase &&
                combo->chance_bp == 1000 && combo->times == 1,
            "43001 carries 10% combo chase trigger");
+    const pkq::GeneratedSkillEffect* reflect_link =
+        pkq::FindGeneratedSkill(27235);
+    const pkq::GeneratedSkillEffect* dodge_charge =
+        pkq::FindGeneratedSkill(43029);
+    const pkq::GeneratedSkillEffect* crit_proc =
+        pkq::FindGeneratedSkill(17204);
+    const pkq::GeneratedSkillEffect* crit_buff =
+        pkq::FindGeneratedSkill(17173);
+    const pkq::GeneratedSkillEffect* resource_balance =
+        pkq::FindGeneratedSkill(37122);
+    const pkq::GeneratedSkillEffect* resource_balance2 =
+        pkq::FindGeneratedSkill(47118);
+    expect(reflect_link != nullptr &&
+               (reflect_link->timing_mask & pkq::kSkillTimingMask_OnDamaged) != 0 &&
+               (reflect_link->tag_mask & pkq::kSkillTagMask_ReflectLink) != 0 &&
+               reflect_link->percent_bp == 5000 &&
+               dodge_charge != nullptr &&
+               (dodge_charge->timing_mask & pkq::kSkillTimingMask_OnDodge) != 0 &&
+               (dodge_charge->tag_mask & pkq::kSkillTagMask_DodgeCharge) != 0 &&
+               dodge_charge->multiplier_bp == 20000 &&
+               crit_proc != nullptr &&
+               (crit_proc->timing_mask & pkq::kSkillTimingMask_OnCrit) != 0 &&
+               crit_proc->energy_value == 100 && crit_proc->times == 4 &&
+               (crit_proc->condition_mask & pkq::kSkillConditionMask_Crit) != 0 &&
+               crit_buff != nullptr &&
+               (crit_buff->timing_mask & pkq::kSkillTimingMask_OnCrit) == 0 &&
+               (crit_buff->timing_mask & pkq::kSkillTimingMask_Ultimate) != 0 &&
+               (crit_buff->condition_mask & pkq::kSkillConditionMask_Crit) != 0 &&
+               resource_balance != nullptr && resource_balance2 != nullptr &&
+               (resource_balance->timing_mask & pkq::kSkillTimingMask_RoundEnd) != 0 &&
+               (resource_balance->tag_mask &
+                pkq::kSkillTagMask_ResourceEqualize) != 0,
+           "on_damaged/on_crit/on_dodge/round_end metadata and tags generated");
     expect(pkq::FindGeneratedSkill(static_cast<uint16_t>(65535)) == nullptr,
            "unknown generated skill id returns null");
 
@@ -2740,6 +2773,160 @@ int SelfTest() {
       }
       expect(round1 == 0 && round2 == 0 && round3 == 12022,
              "silence forces basic attacks for two rounds then the ultimate returns");
+    }
+  }
+
+  // M46b-2e: trigger timing family on_damaged / on_crit / on_dodge / round_end.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    // 27235 reflect link: on_damaged while a reflect buff is active.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor carrier = actor_of(10000, 10, 10, 1, 0);
+      carrier.skill_slots[6] = 27233;
+      carrier.skill_slots[7] = 27235;
+      player.Add(carrier);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(100000, 1000, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 1701, 0, 0, &skill_catalog);
+      uint32_t hit = 0;
+      uint32_t linked = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1) continue;
+        if (e.actor == 1 && e.target_slot == 1 && e.damage > 0) hit = e.damage;
+        if (e.actor == 0 && e.skill_id == 27235 && e.damage > 0) {
+          linked = e.damage;
+        }
+      }
+      expect(hit > 1 && linked == hit / 2,
+             "27235 deals 50% linked damage to a random enemy on damage taken");
+    }
+
+    // 43029 dodge charge: successful 37195 negation doubles the next attack.
+    {
+      bool saw_dodge = false;
+      bool saw_normal = false;
+      bool ok = true;
+      for (uint64_t seed = 1; seed <= 300; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(1000000, 1000, 100, 1, 0);
+        hero.skill_slots[0] = 12011;
+        hero.skill_slots[6] = 37195;
+        hero.skill_slots[7] = 43029;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        bool enemy_round1_hit = false;
+        uint32_t round1 = 0;
+        uint32_t round2 = 0;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 1 && e.damage > 0) {
+            enemy_round1_hit = true;
+          }
+          if (e.actor == 0 && e.skill_id == 12011 && e.damage > 0) {
+            if (e.round == 1) round1 = e.damage;
+            if (e.round == 2) round2 = e.damage;
+          }
+        }
+        if (round1 != 1000) ok = false;
+        if (!enemy_round1_hit) {
+          saw_dodge = true;
+          if (round2 != 2000) ok = false;
+        } else {
+          saw_normal = true;
+          if (round2 != 1000) ok = false;
+        }
+      }
+      expect(saw_dodge && saw_normal && ok,
+             "43029 doubles the next attack after a successful dodge");
+    }
+
+    // 17204 on_crit: 17173 grants 30% ultimate crit -> +100 anger and an extra
+    // ultimate, capped at four triggers.
+    {
+      bool saw_crit = false;
+      bool saw_no_crit = false;
+      bool ok = true;
+      for (uint64_t seed = 1; seed <= 200; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(10000000, 1000, 100, 1, 0);
+        hero.anger = 100;
+        hero.skill_slots[0] = 12011;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 17173;
+        hero.skill_slots[7] = 17204;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        std::vector<const pkq::BattleLogEntry*> ults;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 0 && e.skill_id == 12022 &&
+              e.damage > 0) {
+            ults.push_back(&e);
+          }
+        }
+        if (ults.empty()) {
+          ok = false;
+          continue;
+        }
+        if (ults.front()->critical) {
+          saw_crit = true;
+          if (ults.size() < 2 || ults.size() > 5) ok = false;
+        } else {
+          saw_no_crit = true;
+          if (ults.size() != 1) ok = false;
+        }
+      }
+      expect(saw_crit && saw_no_crit && ok,
+             "17204 adds 100 anger and an extra ultimate on ultimate crit");
+    }
+
+    // 37122 round_end: equalizes a random enemy's hp + anger total with the
+    // global lowest total after DoT/HoT/shield/buff decrement.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1, 100, 1, 0);
+      hero.skill_slots[6] = 37122;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(5000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 1901, 0, 0, &skill_catalog);
+      uint32_t equalize_damage = 0;
+      uint32_t hp_left = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 37122) {
+          equalize_damage = e.damage;
+          hp_left = e.hp_left;
+        }
+      }
+      expect(equalize_damage == 3950 && hp_left == 1049,
+             "37122 equalizes enemy hp+anger at round end");
     }
   }
 

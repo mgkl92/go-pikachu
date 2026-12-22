@@ -930,3 +930,78 @@ python3 tools/vertical_slice.py 12392 acc_m46bsafe   # 独立端口 + fresh DB
   消除“初始钱包应为空”的随机假设；此前 2 条失败与战斗/技能代码无关。
 - **环境注意**：原 12381 服务同时监听 HTTP 端口 12380，且该端口也接受 framed 流量；
   本轮曾误在 12380 上执行切片测试，后续测试必须避开 12380/12381，使用独立高端口和临时 DB。
+
+### 8.6 M46b-2e：触发时机族（on_damaged / on_crit / on_dodge / round_end）
+
+#### 盘点与选样（待办小节，已完成）
+
+用 `tools/skill_coverage.py` 的记录分类统计四类时机（修正“受到伤害提高/减少”“附 N 点暴击”
+等非触发文本后）：
+
+- `on_damaged` 20 条（例：27235 反弹链接、37053/47054 龙之宝玉、37195 乌鸦分身、
+  38053 龙闪、38015 究极之日）；
+- `on_crit` 5 条（17204/27204 喷射水柱、17106/27106 神之连击、2006 初始流血）；
+- `on_dodge` 4 条（37177 暗影诅咒、38043 惩戒、47175 幽影替身、43029 灵巧突袭）；
+- `round_end` 6 条（37098/47098 报复/海龙报复、37122/47118 电场均衡、
+  38054 海魂龙域、38095 无极巨炮）。
+
+本轮挑出的代表技能（单效果、可确定性断言）：
+
+| 时机 | 技能 | 描述要点 | 断言 |
+|---|---|---|---|
+| on_damaged | 27235 反弹链接 | 触发返拳/镜面反射时，额外对随机 1 名敌人造成受击 50% 的链接伤害，不再被反弹 | 27233 反伤 + 27235 时，来袭伤害 `hit` 产生 `27235` 日志且伤害 = `hit/2` |
+| on_crit | 17204 喷射水柱 | 必杀若暴击则回 100 能量并追加一次必杀，最多 4 次 | 配 17173（必杀暴击 +30%）在 200 个种子内出现暴击/不暴击两态；暴击时回合 1 必杀日志 2~5 条，不暴击 1 条 |
+| on_dodge | 43029 灵巧突袭 | 成功闪避攻击后蓄能，下回合攻击双倍 | 配 37195（10% 伤害回避）在 300 个种子内同时覆盖闪避与未闪避；闪避后下回合 12011 伤害 2000，否则 1000 |
+| round_end | 37122 电场均衡 | 回合结束时把随机敌方生命+奥义总和变成全场最低值 | 固定场景第 1 回合 `skill_id=37122` 日志伤害 3950、剩余生命 1049 |
+
+#### 解析器补充
+
+- `classify()` 的 timing 从宽泛子串匹配改为按语境界定：`受到伤害时/后`（排除
+  “受到伤害增加/减少”）、`若暴击/暴击时/后/则/必触发`、`成功闪避/闪避成功`、
+  `回合结束/回合末`；`condition=crit` 只保留“必杀暴击提高 N% / 若暴击 / 必定暴击”
+  等条件语义，避免“附 10 点暴击”噪声。
+- 新增标签：`reflect_link`（27235/27236）、`dodge_charge`（43029）、
+  `resource_equalize`（37122/47118）；`_multiplier_bp` 支持“双倍/两倍”。
+- 重新生成 `include/pkq/skill_effects_generated.hpp`，主表保持
+  `1483/1483` 覆盖、`UNKNOWN PENDING (0)`，`--self-check` 仍为 20 代表/20 族。
+
+#### 战斗相位接入
+
+- `on_damaged`：新增 `ApplyOnDamagedPassives(...)`，在 `CastSkill` 命中与普攻
+  `basic_attack` 之后调用；带 `from_skill/lethal` 参数（当前 27235 对技能/普攻/
+  致死命中均触发，链接伤害不再触发反伤/回避，日志 `action_id=51`，并记入受击方
+  `damage_dealt`）。27235 这类 `reflect_link` 被动不再在开场被误当成反伤光环安装。
+- `on_crit`：战斗引擎原先没有暴击语义，本轮只做可证明的最小模型：
+  `BattleActor` 基础暴击率为 0（不虚构公式/暴击倍率），只累加被动描述里明确的
+  “必杀/普攻暴击提高 N%”（`condition=crit` + `stat_mask=Crit` + `timing`）；
+  命中暴击时给本次出手日志打内部 `BattleLogEntry.critical`（不进入 62B
+  `p_fighter` / `p_action` 线格式），并触发 `on_crit` 被动（17204 回 100 能量并
+  按槽位 1 追放必杀，`times>0` 时按次数封顶，`times=0` 保守按 1 次）。
+- `on_dodge`：`TryNegateIncomingDamage` 成功时复用同一次回避判定回调
+  `ApplyOnDodgePassives`，不再额外掷随机数；43029 安装 2 回合 `attack_percent+100`
+  buff，覆盖下回合后自然过期。
+- `round_end`：回合末顺序固定为 **DoT → HoT → 护盾充能 → timed buff 递减 →
+  `round_end` 被动 → 死亡处理**；37122/47118 随机选 1 名存活敌人，按
+  “先扣奥义再扣血 / 先加奥义（上限 `energy_max+100`）再加血”把
+  `hp+anger` 调成全场最低存活单位的总和，并写伤害/治疗日志。
+- 默认 1v1 `ResolveBattle` 与协议回放字节布局未改；新逻辑仅在 `SkillCatalog`
+  接入 `ResolveTeamBattle` 路径生效。
+
+#### 验证记录（M46b-2e）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB 起服务后：
+python3 tools/vertical_slice.py 12392 acc_m46b2e
+```
+
+- 构建、`--self-test`（含上述 4 个代表技能断言与生成表元数据断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`；
+- `persistence_check.py --port 12395 ...`：`ALL CHECKS PASSED`（266 PASS）；
+- `vertical_slice.py 12392 acc_m46b2e`：`ALL CHECKS PASSED`（418 PASS）；
+- 临时服务与 `/tmp/pkq_m46b2e.*`、`/tmp/pkq_check.db*` 已清理，未触碰 12381/12380。

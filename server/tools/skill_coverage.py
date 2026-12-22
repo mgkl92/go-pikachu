@@ -308,6 +308,18 @@ def classify(record: SkillRecord) -> None:
         compact,
     ):
         _add(families, tags, "reflect", "reflect")
+    if "reflect" in families and re.search(
+        r"触发返拳和镜面反射时|反弹链接|链接伤害", compact
+    ):
+        tags.append("reflect_link")
+    if re.search(r"成功闪避(?:攻击)?后[^。；\n]{0,8}(?:蓄能|蓄力|强化)", compact):
+        tags.append("dodge_charge")
+    if re.search(
+        r"将[^。；\n]{0,20}(?:生命|生命值)\s*\+\s*奥义值的总和"
+        r"变成和[^。；\n]{0,12}最低[^。；\n]{0,12}相同",
+        compact,
+    ):
+        tags.append("resource_equalize")
 
     # ---- revive / anti-revive --------------------------------------------
     positive_revive = re.search(
@@ -576,40 +588,40 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
         stats_set.add("伤害值")
     stats = sorted(stats_set)
     timings = []
-    for kw, label in [
-        ("登场", "on_enter"),
-        ("开场", "on_enter"),
-        ("进入战斗", "on_enter"),
-        ("战斗开始", "on_enter"),
-        ("每回合开始", "round_start"),
-        ("回合开始", "round_start"),
-        ("每回合结束", "round_end"),
-        ("回合结束", "round_end"),
-        ("出手前", "before_action"),
-        ("出手后", "after_action"),
-        ("攻击后", "after_attack"),
-        ("攻击时", "on_attack"),
-        ("受到攻击", "on_attacked"),
-        ("受到伤害", "on_damaged"),
-        ("死亡后", "on_death"),
-        ("死亡时", "on_death"),
-        ("必杀后", "after_ultimate"),
-        ("释放必杀后", "after_ultimate"),
-        ("释放必杀之前", "before_ultimate"),
-        ("释放必杀前", "before_ultimate"),
-        ("必杀前", "before_ultimate"),
-        ("闪避成功", "on_dodge"),
-        ("暴击", "on_crit"),
-        ("普攻", "normal_attack"),
-        ("必杀", "ultimate"),
+    for pattern, label in [
+        (r"登场|开场|进入战斗|战斗开始", "on_enter"),
+        (r"每回合开始|回合开始", "round_start"),
+        (r"每回合结束|回合结束|回合末", "round_end"),
+        (r"出手前", "before_action"),
+        (r"出手后", "after_action"),
+        (r"攻击后", "after_attack"),
+        (r"攻击时", "on_attack"),
+        (r"受到攻击|被攻击时|受击时", "on_attacked"),
+        (
+            r"受到(?:致命)?伤害(?:时|后)|受到伤害会(?!增加|提高|提升)|"
+            r"每次受到伤害(?![减降])|触发返拳和镜面反射时",
+            "on_damaged",
+        ),
+        (r"死亡后|死亡时", "on_death"),
+        (r"必杀后|释放必杀后", "after_ultimate"),
+        (r"释放必杀之前|释放必杀前|必杀前", "before_ultimate"),
+        (r"闪避成功|成功闪避", "on_dodge"),
+        (r"暴击(?:时|后|则|触发)|暴击必触发|若暴击", "on_crit"),
+        (r"普攻", "normal_attack"),
+        (r"必杀", "ultimate"),
     ]:
-        if kw in compact and label not in timings:
+        if re.search(pattern, compact) and label not in timings:
             timings.append(label)
 
     conditions = []
     for pattern, label in [
         (r"生命值低于|血量[^。；\n]{0,6}低于", "low_hp_target"),
-        (r"暴击", "crit"),
+        (
+            r"暴击(?:概率|率|伤害)?[^。；\n]{0,6}(?:提高|增加|提升)|"
+            r"(?:提高|增加|提升)[^。；\n]{0,6}暴击|必定暴击|若暴击|"
+            r"暴击时|暴击后|暴击则|暴击必触发",
+            "crit",
+        ),
         (r"闪避", "dodge"),
         (r"存活|未死亡", "alive"),
         (r"死亡|阵亡|击杀", "death"),
@@ -769,6 +781,25 @@ def run_self_check(records: list[SkillRecord]) -> list[str]:
     if any(r.primary_family == "unknown" for r in records):
         unknown = [r.skill_id for r in records if r.primary_family == "unknown"]
         errors.append(f"unknown pending skills: {len(unknown)}: {unknown[:20]}")
+    timing_representatives = {
+        "27235": ("on_damaged", "reflect_link"),
+        "17204": ("on_crit", None),
+        "43029": ("on_dodge", "dodge_charge"),
+        "37122": ("round_end", "resource_equalize"),
+    }
+    for skill_id, (timing, tag) in timing_representatives.items():
+        rec = by_id.get(skill_id)
+        if rec is None:
+            errors.append(f"timing representative {skill_id} missing")
+            continue
+        if timing not in rec.params.get("timings", []):
+            errors.append(
+                f"timing representative {skill_id} missing timing {timing}"
+            )
+        if tag is not None and tag not in rec.tags:
+            errors.append(
+                f"timing representative {skill_id} missing tag {tag}"
+            )
     return errors
 
 
@@ -798,7 +829,7 @@ def _multiplier_bp(record: SkillRecord) -> int:
     m = re.search(r"(\d+(?:\.\d+)?)\s*倍", text)
     if m:
         return int(round(float(m.group(1)) * 10000.0))
-    if "翻倍" in text:
+    if "翻倍" in text or "双倍" in text or "两倍" in text:
         return 20000
     return 0
 

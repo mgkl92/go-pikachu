@@ -153,6 +153,18 @@ struct SkillCastModifiers {
 bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
                              BattleActor& attacker, std::mt19937_64& rng);
 
+// Runs on-damaged passives of `victim` after an incoming hit has been applied.
+// `victim_allies`/`victim_enemies` are the two sides from the victim's point of
+// view. `from_skill` and `lethal` let each passive distinguish skill vs basic
+// damage and lethal hits; the current 27235 linked-damage passive fires on any
+// non-zero hit while a reflect buff is active. Appends logs with action_id 51
+// and credits the produced damage to `victim.damage_dealt`.
+uint64_t ApplyOnDamagedPassives(BattleActor& victim, BattleTeam& victim_allies,
+                                BattleTeam& victim_enemies, BattleActor& attacker,
+                                uint64_t damage_taken, bool from_skill,
+                                bool lethal, std::mt19937_64& rng,
+                                uint8_t round, std::vector<BattleLogEntry>& log);
+
 SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                           BattleTeam& allies, BattleTeam& enemies,
                           std::mt19937_64& rng, uint8_t round = 1,
