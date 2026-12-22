@@ -18,6 +18,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 - `persistence_check.py`：**266 PASS**（含 SIGKILL 重启与旧库迁移）
 - `stub_report.py --no-log`：259 implemented / 997 stubs
 - 当前代码基线：`5a234da feat(m33)`；文档同步与清理已提交（`398eec6`、`3c1597a`）
+- M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1 已落地 6v6 模拟与回放编码、
+  技能元数据生成表与首批效果执行器（见 `M46_BATTLE_SKILL_RESEARCH.md` §8），
+  现有 1v1 行为未改；`vertical_slice.py` 已隔离日签随机 20001 依赖，独立端口切片全绿。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 
@@ -93,7 +96,7 @@ python3 tools/stub_report.py --no-log
   `M37_GUILD_MEMBER_POWER.md`、`M38_GUILD_MANAGEMENT.md`、
   `M39_GUILD_APPLY_SEARCH_LOG.md`、`M40_STONEWAR_INFO.md`、`M41_ITEM_EQUIP.md`、
   `M42_FRIEND_ADD_LIST.md`、`M43_FRIEND_EXPLORE.md`、
-  `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`、`M45_PUNCH_INFO.md`
+  `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`、`M45_PUNCH_INFO.md`、`M46_BATTLE_SKILL_RESEARCH.md`
 
 ---
 
@@ -112,7 +115,8 @@ export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
   `M5 PASS (error get=0)`）；`build/libgame_fix28.so` 是本地补丁库，**不提交**。
 - 当前恢复状态（2026-12-22）：原 12381 服务使用 `/tmp/pkq_b7.db`（`[db] schema at version
   52 (was 52)`）；测试请用临时端口/临时库副本，不要写原库。`adb reverse --list` 应含
-  80/11010/12380/12381。
+  80/11010/12380/12381。**注意：原 12381 服务的 HTTP 端口 12380 也接受 framed 流量，
+  切片测试必须避开 12380/12381，改用独立高端口（如 12392）和 fresh DB。**
 - `tools/frida_ui_text.py` 只遍历 running scene 可达树；隐藏 `CCNode` 的子菜单不显示但可能
   仍被 touches 命中，因此**入口可达性必须以节点 `fn` 与 `visible` 链判定**，不能把坐标点击
   有其他反应当成入口可达。

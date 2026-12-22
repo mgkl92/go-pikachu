@@ -12,6 +12,7 @@
 #include <unordered_set>
 
 #include "pkq/battle.hpp"
+#include "pkq/fight_codec.hpp"
 #include "pkq/generated_handlers.hpp"
 
 namespace pkq {
@@ -574,99 +575,6 @@ bool ChapterPerfect(const Role* role, const Catalog& catalog, const StageProto& 
   return true;
 }
 
-// One `p_fighter` record (0x60 bytes), in the order
-// TK_NetStructFight::structDatas @0x1d9b334 reads it. `slot` decides where
-// TK_SceneGame::loadArmy puts the node: <= 0 is the wild/monster grid (index
-// |slot|-1), 1..10 a player position. `+0x48` (`harm`) is the spirit's effect id,
-// NOT a damage number: TK_NodeShow::init hands it to
-// NSGameHelper::setGerEffect, and a non-zero garbage value aborts the client.
-// `+0x40` (`extra`) is the unit's damage: TK_SceneGame::intertFighterInteam /
-// intertEnFighterInteam sort the team arrays by it and sum it into the totals
-// PM_LayerAllResult::showHarm / showHarm2 hand to PM_NodeGerHarmPercent::init.
-void WriteFighter(SerBuffer* out, uint64_t uid, uint16_t type, uint8_t slot, uint64_t hp,
-                  uint64_t max_hp, uint64_t attack, uint64_t speed, uint16_t pos,
-                  uint8_t camp, uint64_t damage) {
-  out->WriteU64(uid);
-  out->WriteU16(type);
-  out->WriteU8(slot);
-  out->WriteU64(hp);
-  out->WriteU64(max_hp);
-  out->WriteU64(attack);
-  out->WriteU64(speed);
-  out->WriteU16(pos);
-  out->WriteU16(pos);
-  out->WriteU8(camp);
-  out->WriteU8(0);
-  out->WriteU8(0);
-  out->WriteU32(0);  // +0x48 harm: must stay 0, see above
-  out->WriteU64(damage);
-}
-
-// The action stream is a variable-length encoding decoded by
-// TK_NetStructFight::structDatas @0x1e9b6a8:
-//   u16 actionID (big-endian)
-//   u8  control1: bit7 = negative target, bits2..6 = |target|, bit1 = ext byte
-//       present, bit0 = u16 flags present
-//   u8  control2: bits6..7 = +0x10 block selector (0 none, 1 one byte,
-//       2 length-prefixed bytes), bits3..5 = +0x20 signed-varint length
-//       selector (0 = zero, n = n+1 bytes), bits0..2 = +0x28 length selector
-//   [u8 ext] [u16 flags] [+0x10 block] [+0x20 signed varint] [+0x28 signed varint]
-// The signed varints use two's-complement big-endian bytes; the top bit marks a
-// negative value and complete64BitCode @0x1e9b254 sign-extends it.
-uint8_t SignedVarintSelector(int64_t value) {
-  if (value == 0) return 0;
-  for (int bytes = 2; bytes < 8; ++bytes) {
-    const __int128 limit = static_cast<__int128>(1) << (bytes * 8 - 1);
-    if (value >= -limit && value < limit) return static_cast<uint8_t>(bytes - 1);
-  }
-  return 7;
-}
-
-void WriteSignedVarint(SerBuffer* out, int64_t value) {
-  uint8_t selector = SignedVarintSelector(value);
-  if (selector == 0) return;
-  const int bytes = selector + 1;
-  const uint64_t bits = static_cast<uint64_t>(value);
-  for (int i = bytes - 1; i >= 0; --i) {
-    out->WriteU8(static_cast<uint8_t>((bits >> (i * 8)) & 0xFF));
-  }
-}
-
-// One round marker (actionID 10, handled by LoadOneFight @0x1f450b8 through
-// changeTurnNum / process-bar reset) and one normal attack (actionID 21,
-// pm_attack04, actionType 1) followed by the defender's hurt animation
-// (actionID 51, pm_beattack01, actionType 5). The hurt action's +0x20 is the
-// signed HP delta and its flags carry bit5 (0x20: run the HP apply branch of
-// goPlay @0x1d60a5c) plus bit4 (0x10: lethal hit, plays actionID 4 death).
-void WriteTurnMarker(SerBuffer* out) {
-  out->WriteU16(10);
-  out->WriteU8(0);
-  out->WriteU8(0);
-}
-
-void WriteAttackAction(SerBuffer* out, int target) {
-  out->WriteU16(21);
-  const uint8_t magnitude = static_cast<uint8_t>(target < 0 ? -target : target);
-  uint8_t control1 = static_cast<uint8_t>((magnitude & 0x1F) << 2);
-  if (target < 0) control1 |= 0x80;
-  out->WriteU8(control1);
-  out->WriteU8(0);
-}
-
-void WriteHurtAction(SerBuffer* out, int target, uint64_t damage, bool lethal) {
-  const int64_t delta = -static_cast<int64_t>(damage);
-  const uint8_t selector = SignedVarintSelector(delta);
-  out->WriteU16(51);
-  const uint8_t magnitude = static_cast<uint8_t>(target < 0 ? -target : target);
-  uint8_t control1 = static_cast<uint8_t>((magnitude & 0x1F) << 2);
-  if (target < 0) control1 |= 0x80;
-  control1 |= 0x01;  // u16 flags follow
-  out->WriteU8(control1);
-  out->WriteU8(static_cast<uint8_t>(selector << 3));  // +0x20 length selector
-  out->WriteU16(static_cast<uint16_t>(lethal ? 0x0030 : 0x0020));
-  WriteSignedVarint(out, delta);
-}
-
 // A `structDatas` replay: the player and enemy fighter records (each carrying
 // its damage in +0x40) followed by the real action stream reconstructed from
 // TK_SceneGame's deterministic BattleResult.log and the trailing win byte
@@ -738,13 +646,27 @@ void WriteStructDatas(SerBuffer* out, const BattleActor& player, const BattleAct
   uint64_t enemy_extra = 0;
   for (uint64_t delta : player_deltas) enemy_extra += delta;
 
-  struct ReplayAction {
-    uint16_t id = 0;
-    int target = 0;
-    uint64_t damage = 0;
-    bool lethal = false;
+  std::vector<FightActionWire> actions;
+  const auto push_turn_marker = [&actions]() {
+    FightActionWire action;
+    action.action_id = 10;
+    actions.push_back(action);
   };
-  std::vector<ReplayAction> actions;
+  const auto push_attack = [&actions](int target) {
+    FightActionWire action;
+    action.action_id = 21;
+    action.target = static_cast<int8_t>(target);
+    actions.push_back(action);
+  };
+  const auto push_hurt = [&actions](int target, uint64_t damage, bool lethal) {
+    FightActionWire action;
+    action.action_id = 51;
+    action.target = static_cast<int8_t>(target);
+    action.has_flags = true;
+    action.flags = static_cast<uint16_t>(lethal ? 0x0030 : 0x0020);
+    action.hp_delta = -static_cast<int64_t>(damage);
+    actions.push_back(action);
+  };
   size_t player_hit = 0;
   size_t enemy_hit = 0;
   uint8_t last_round = 0;
@@ -753,46 +675,56 @@ void WriteStructDatas(SerBuffer* out, const BattleActor& player, const BattleAct
   for (const BattleLogEntry& entry : result.log) {
     if (entry.round != last_round) {
       last_round = entry.round;
-      actions.push_back(ReplayAction{10, 0, 0, false});
+      push_turn_marker();
     }
     if (entry.actor == 0) {
       const uint64_t delta =
           player_hit < enemy_deltas.size() ? enemy_deltas[player_hit++] : 0;
-      actions.push_back(ReplayAction{21, 1, 0, false});
+      push_attack(1);
       if (delta != 0) {
         const uint64_t applied = std::min(delta, enemy_hp_left);
         enemy_hp_left -= applied;
-        actions.push_back(ReplayAction{51, -1, applied, enemy_hp_left == 0});
+        push_hurt(-1, applied, enemy_hp_left == 0);
       }
     } else {
       const uint64_t delta =
           enemy_hit < player_deltas.size() ? player_deltas[enemy_hit++] : 0;
-      actions.push_back(ReplayAction{21, -1, 0, false});
+      push_attack(-1);
       if (delta != 0) {
         const uint64_t applied = std::min(delta, player_hp_left);
         player_hp_left -= applied;
-        actions.push_back(ReplayAction{51, 1, applied, player_hp_left == 0});
+        push_hurt(1, applied, player_hp_left == 0);
       }
     }
   }
 
   const uint64_t player_extra = enemy_target;
-  out->WriteU16(2);  // player + enemy; a null first unit crashes loadArmy
-  WriteFighter(out, 1, player.type_id, kPlayerSlot, player.max_hp, player.max_hp,
-               player.attack, player.speed, 1, 0, player_extra);
-  WriteFighter(out, 2, enemy.type_id, kMonsterSlot, enemy_start_hp, enemy_max_hp,
-               enemy.attack, enemy.speed, 0xFFFF, 1, enemy_extra);
-  out->WriteU32(static_cast<uint32_t>(actions.size()));
-  for (const ReplayAction& action : actions) {
-    if (action.id == 10) {
-      WriteTurnMarker(out);
-    } else if (action.damage == 0) {
-      WriteAttackAction(out, action.target);
-    } else {
-      WriteHurtAction(out, action.target, action.damage, action.lethal);
-    }
-  }
-  out->WriteU8(win ? 1 : 0);
+  FightActorWire player_wire;
+  player_wire.uid = 1;
+  player_wire.type_id = static_cast<uint16_t>(player.type_id);
+  player_wire.slot = static_cast<int8_t>(kPlayerSlot);
+  player_wire.hp = player.max_hp;
+  player_wire.max_hp = player.max_hp;
+  player_wire.attack = player.attack;
+  player_wire.speed = player.speed;
+  player_wire.pos1 = 1;
+  player_wire.pos2 = 1;
+  player_wire.camp = 0;
+  player_wire.extra = player_extra;
+  FightActorWire enemy_wire;
+  enemy_wire.uid = 2;
+  enemy_wire.type_id = static_cast<uint16_t>(enemy.type_id);
+  enemy_wire.slot = static_cast<int8_t>(kMonsterSlot);
+  enemy_wire.hp = enemy_start_hp;
+  enemy_wire.max_hp = enemy_max_hp;
+  enemy_wire.attack = enemy.attack;
+  enemy_wire.speed = enemy.speed;
+  enemy_wire.pos1 = 0xFFFF;
+  enemy_wire.pos2 = 0xFFFF;
+  enemy_wire.camp = 1;
+  enemy_wire.extra = enemy_extra;
+  const std::vector<FightActorWire> fighters = {player_wire, enemy_wire};
+  FightFrameEncoder::WriteFightRequest(out, fighters, actions, win);
 }
 
 // One xml/task row's state for one role, as `sc_task_get_info` (0x4E88) sends it

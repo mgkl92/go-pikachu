@@ -3,6 +3,7 @@
 #ifndef PKQ_BATTLE_HPP_
 #define PKQ_BATTLE_HPP_
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -12,6 +13,27 @@
 
 namespace pkq {
 
+// Client-side placement uses at most 10 slots per side; M46 starts with the
+// standard 6v6 team size while keeping the wire slot encoding explicit.
+inline constexpr size_t kMaxBattleTeamSize = 6;
+
+struct BattleBuff {
+  uint32_t buff_id = 0;
+  uint16_t source_action_id = 0;
+  uint8_t stacks = 1;
+  uint8_t turns_left = 0;
+  bool is_debuff = false;
+  bool is_overlying = false;
+  int32_t attack_percent = 0;
+  int32_t defense_percent = 0;
+  int32_t speed_percent = 0;
+  int32_t damage_taken_percent = 0;
+  int32_t shield_percent = 0;          // absorb this share of the next hit
+  uint8_t shield_charges = 0;          // remaining hits the shield can absorb
+  int32_t dot_percent_per_turn = 0;    // damage-over-time share of max HP
+  bool is_stun = false;                // skip the actor's turn while active
+};
+
 struct BattleActor {
   uint32_t type_id = 0;
   std::string name;
@@ -20,6 +42,19 @@ struct BattleActor {
   uint32_t hp = 0;
   uint32_t attack = 0;
   uint32_t speed = 0;
+
+  // M46 runtime fields. The legacy 1v1 callers leave these at their defaults;
+  // MakeActor/MakeEnemy fill the placement fields and the team layer assigns
+  // uids on Add().
+  uint64_t uid = 0;
+  uint8_t camp = 0;        // 0 player, 1 enemy
+  int8_t slot = 0;         // wire slot: 1..10 player, -1..-10 enemy; 0 = auto on Add
+  uint32_t effect_id = 0;  // wire +0x48 harm (keep 0 for normal spirits)
+  uint64_t damage_dealt = 0;  // wire +0x40 extra / settlement damage
+  uint32_t anger = 0;
+  uint32_t energy_max = 0;
+  std::vector<uint32_t> skill_ids;
+  std::vector<BattleBuff> buffs;
 };
 
 struct BattleLogEntry {
@@ -27,6 +62,13 @@ struct BattleLogEntry {
   uint8_t actor = 0;   // 0 = player, 1 = enemy
   uint32_t damage = 0;
   uint32_t hp_left = 0;
+  int8_t target_slot = 0;
+  uint16_t action_id = 0;
+  uint16_t flags = 0;
+  uint64_t heal = 0;
+  bool lethal = false;
+  int8_t actor_slot = 0;
+  uint16_t skill_id = 0;
 };
 
 struct BattleResult {
@@ -41,6 +83,53 @@ struct BattleResult {
   std::vector<BattleLogEntry> log;
 };
 
+struct BattleStats {
+  uint64_t max_hp = 0;
+  uint64_t hp = 0;
+  uint64_t attack = 0;
+  uint64_t defense = 0;
+  uint64_t speed = 0;
+  int32_t damage_taken_percent = 0;
+};
+
+// Keeps the wire/domain actor fields and runtime buff modifiers separate from
+// stored state. No client-side buff display config is consulted here: the
+// server is authoritative for all numbers.
+class StatsResolver {
+ public:
+  struct DamageResult {
+    uint64_t hp_loss = 0;
+    uint64_t shield_absorbed = 0;
+    uint64_t dealt_damage = 0;
+    bool lethal = false;
+  };
+
+  BattleStats Resolve(const BattleActor& actor) const;
+  static uint64_t ScaleByPercent(uint64_t base, int32_t percent);
+  // Applies the target's damage-taken modifiers, consumes shield charges, and
+  // removes the target's HP. Returns the HP loss and absorbed damage.
+  DamageResult ApplyDamage(BattleActor& target, uint64_t raw) const;
+};
+
+// Ordered 6v6 roster. Add() fills a missing uid/slot deterministically so a
+// replay is stable for a given seed and team order.
+struct BattleTeam {
+  uint8_t camp = 0;
+  std::array<BattleActor, kMaxBattleTeamSize> members{};
+  size_t count = 0;
+
+  bool Add(BattleActor actor);
+  bool Empty() const { return count == 0; }
+  bool AllDead() const;
+  uint64_t TotalDamage() const;
+  uint64_t TotalHp() const;
+  uint64_t TotalMaxHp() const;
+  BattleActor* FindBySlot(int8_t slot);
+  const BattleActor* FindBySlot(int8_t slot) const;
+  BattleActor* FirstAlive();
+  const BattleActor* FirstAlive() const;
+};
+
 // Scales a base stat by level (8% of base per level above 1).
 uint32_t ScaleStat(uint32_t base, uint16_t level);
 
@@ -50,9 +139,16 @@ BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon);
 // `dungeon_level` pair without a DungeonProto.
 BattleActor MakeEnemy(const Catalog& catalog, uint32_t enemy_type_id, uint16_t enemy_level);
 
-// Deterministic for a given (player, enemy, seed).
+// Legacy 1v1 entry point kept byte-for-byte compatible with the existing world
+// handlers until they migrate to ResolveTeamBattle.
 BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
                            uint64_t seed, uint32_t reward_exp, uint32_t reward_gold);
+
+// Deterministic 6v6 simulation. Both teams are copied; dead members are skipped,
+// living members act in speed order (ties by camp, slot, uid), and each actor
+// attacks the first living opponent.
+BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
+                               uint64_t seed, uint32_t reward_exp, uint32_t reward_gold);
 
 // 0 for a loss, 1-3 for a win. None of the decrypted tables carries the real
 // star formula, so the server scores what the settlement page can show: the HP

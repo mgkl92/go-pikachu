@@ -27,10 +27,13 @@
 #include <vector>
 
 #include "pkq/battle.hpp"
+#include "pkq/battle_replay.hpp"
 #include "pkq/catalog.hpp"
+#include "pkq/fight_codec.hpp"
 #include "pkq/frame.hpp"
 #include "pkq/http_gateway.hpp"
 #include "pkq/repository.hpp"
+#include "pkq/skill_engine.hpp"
 #include "pkq/tables.hpp"
 #include "pkq/world.hpp"
 
@@ -688,6 +691,577 @@ int SelfTest() {
   expect(pkq::BattleStars(star_result) == 1, "one star below 40% hp");
   star_result.win = false;
   expect(pkq::BattleStars(star_result) == 0, "no stars for a loss");
+
+  // M46b-0: shared p_action codec. A hurt action targeting slot -1 with a
+  // negative HP delta must emit the signed target bit, the u16 flags, and a
+  // two-byte two's-complement big-endian varint (FF 85 for -123).
+  expect(pkq::SignedVarintSelector(0) == 0, "varint zero has selector 0");
+  expect(pkq::SignedVarintSelector(1) == 1, "varint +1 is two bytes");
+  expect(pkq::SignedVarintSelector(-1) == 1, "varint -1 is two bytes");
+  expect(pkq::SignedVarintSelector(32767) == 1, "varint +32767 fits two bytes");
+  expect(pkq::SignedVarintSelector(-32768) == 1, "varint -32768 fits two bytes");
+  expect(pkq::SignedVarintSelector(32768) == 2, "varint +32768 needs three bytes");
+  expect(pkq::SignedVarintSelector(-32769) == 2, "varint -32769 needs three bytes");
+  {
+    pkq::FightActionWire hurt;
+    hurt.action_id = 51;
+    hurt.target = -1;
+    hurt.has_flags = true;
+    hurt.flags = 0x0020;
+    hurt.hp_delta = -123;
+    pkq::SerBuffer action_buffer;
+    pkq::FightFrameEncoder::WriteAction(&action_buffer, hurt);
+    const auto bytes = action_buffer.data();
+    const std::vector<uint8_t> expected = {0x00, 0x33, 0x85, 0x08,
+                                           0x00, 0x20, 0xFF, 0x85};
+    expect(std::vector<uint8_t>(bytes.begin(), bytes.end()) == expected,
+           "hurt action encodes target -1, flags 0x20 and delta -123");
+
+    pkq::FightActionWire aoe;
+    aoe.action_id = 7;
+    aoe.target = 2;
+    aoe.target_list = {1, -1, 3};
+    pkq::SerBuffer aoe_buffer;
+    pkq::FightFrameEncoder::WriteAction(&aoe_buffer, aoe);
+    const auto aoe_bytes = aoe_buffer.data();
+    const std::vector<uint8_t> aoe_expected = {0x00, 0x07, 0x08, 0x80,
+                                              0x03, 0x01, 0xFF, 0x03};
+    expect(std::vector<uint8_t>(aoe_bytes.begin(), aoe_bytes.end()) == aoe_expected,
+           "action target list selector 2 encodes count and signed slots");
+  }
+
+  // M46b-0: a 6v6 frame carries all 12 p_fighter records (62 bytes each) and
+  // keeps the player slots positive / enemy slots negative.
+  {
+    std::vector<pkq::FightActorWire> fighters;
+    for (int i = 0; i < 6; ++i) {
+      pkq::FightActorWire actor;
+      actor.uid = static_cast<uint64_t>(i + 1);
+      actor.type_id = static_cast<uint16_t>(2000 + i);
+      actor.slot = static_cast<int8_t>(i + 1);
+      actor.hp = actor.max_hp = 1000 + i;
+      actor.attack = 100 + i;
+      actor.speed = 200 + i;
+      actor.pos1 = static_cast<uint16_t>(i + 1);
+      actor.pos2 = static_cast<uint16_t>(i + 1);
+      actor.camp = 0;
+      actor.extra = 10 + i;
+      fighters.push_back(actor);
+    }
+    for (int i = 0; i < 6; ++i) {
+      pkq::FightActorWire actor;
+      actor.uid = static_cast<uint64_t>(100 + i);
+      actor.type_id = static_cast<uint16_t>(3000 + i);
+      actor.slot = static_cast<int8_t>(-(i + 1));
+      actor.hp = actor.max_hp = 900 + i;
+      actor.attack = 90 + i;
+      actor.speed = 190 + i;
+      actor.pos1 = static_cast<uint16_t>(i + 1);
+      actor.pos2 = static_cast<uint16_t>(i + 1);
+      actor.camp = 1;
+      actor.extra = 20 + i;
+      fighters.push_back(actor);
+    }
+    std::vector<pkq::FightActionWire> actions;
+    pkq::FightActionWire marker;
+    marker.action_id = 10;
+    actions.push_back(marker);
+    pkq::FightActionWire attack;
+    attack.action_id = 21;
+    attack.target = 1;
+    actions.push_back(attack);
+    pkq::FightActionWire hurt;
+    hurt.action_id = 51;
+    hurt.target = -1;
+    hurt.has_flags = true;
+    hurt.flags = 0x0020;
+    hurt.hp_delta = -77;
+    actions.push_back(hurt);
+
+    pkq::SerBuffer frame_buffer;
+    pkq::FightFrameEncoder::WriteFightRequest(&frame_buffer, fighters, actions, true);
+    pkq::SerBuffer reader;
+    reader.raw() = frame_buffer.raw();
+    uint16_t count = 0;
+    expect(reader.ReadU16(&count) && count == 12, "6v6 frame header counts 12 fighters");
+    bool actors_ok = true;
+    for (int i = 0; i < 12; ++i) {
+      uint64_t uid = 0, hp = 0, max_hp = 0, attack = 0, speed = 0, extra = 0;
+      uint16_t type_id = 0, pos1 = 0, pos2 = 0;
+      uint8_t slot = 0, camp = 0, field_a = 0, field_b = 0;
+      uint32_t harm = 1;
+      actors_ok &= reader.ReadU64(&uid) && reader.ReadU16(&type_id) &&
+                   reader.ReadU8(&slot) && reader.ReadU64(&hp) &&
+                   reader.ReadU64(&max_hp) && reader.ReadU64(&attack) &&
+                   reader.ReadU64(&speed) && reader.ReadU16(&pos1) &&
+                   reader.ReadU16(&pos2) && reader.ReadU8(&camp) &&
+                   reader.ReadU8(&field_a) && reader.ReadU8(&field_b) &&
+                   reader.ReadU32(&harm) && reader.ReadU64(&extra);
+      actors_ok &= harm == 0;
+      if (i < 6) {
+        actors_ok &= slot == static_cast<uint8_t>(i + 1) && camp == 0;
+      } else {
+        actors_ok &= slot == static_cast<uint8_t>(-(i - 5)) && camp == 1;
+      }
+    }
+    expect(actors_ok, "6v6 fighter records preserve slot, camp and 62-byte layout");
+    uint32_t action_count = 0;
+    expect(reader.ReadU32(&action_count) && action_count == 3, "6v6 frame action count");
+    expect(reader.Skip(4 + 4 + 8), "6v6 frame action bytes present");
+    uint8_t win = 0;
+    expect(reader.ReadU8(&win) && win == 1, "6v6 frame win byte");
+    expect(reader.eof(), "6v6 frame has no trailing bytes");
+  }
+
+  // M46b-0: deterministic team simulation, buff-aware stats resolver, and slot
+  // helpers. Player side is faster so every member acts before the enemy.
+  // M46b-1: generated skill metadata covers the full 1483-row table and drives
+  // the first effect-primitive planner.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    expect(skill_catalog.skills().size() == 1483, "skill catalog covers 1483 rows");
+    expect(skill_catalog.GeneratedOnlyCount() == 0 &&
+               skill_catalog.CatalogOnlyCount() == 0,
+           "skill catalog has no unmatched rows without a table");
+    const pkq::GeneratedSkillEffect* damage =
+        pkq::FindGeneratedSkill(12011);
+    expect(damage != nullptr &&
+               damage->primary_family == pkq::SkillFamily::kDamageSingle &&
+               damage->target_shape == pkq::SkillTargetShape::kSingle &&
+               damage->ratio_bp == 10000 &&
+               (damage->family_mask & pkq::kSkillFamilyMask_DamageSingle) != 0,
+           "12011 classified as single damage with 100% ratio");
+    const pkq::GeneratedSkillEffect* aoe = pkq::FindGeneratedSkill(15041);
+    expect(aoe != nullptr &&
+               aoe->primary_family == pkq::SkillFamily::kDamageAoe &&
+               aoe->target_shape == pkq::SkillTargetShape::kAoe &&
+               aoe->ratio_bp == 7000,
+           "15041 classified as AoE damage with 70% ratio");
+    const pkq::GeneratedSkillEffect* multi = pkq::FindGeneratedSkill(37154);
+    expect(multi != nullptr &&
+               (multi->family_mask & pkq::kSkillFamilyMask_MultiHit) != 0 &&
+               multi->times == 2,
+           "37154 carries multi_hit times=2");
+    const pkq::GeneratedSkillEffect* revive = pkq::FindGeneratedSkill(1025);
+    expect(revive != nullptr &&
+               revive->primary_family == pkq::SkillFamily::kRevive &&
+               (revive->family_mask & pkq::kSkillFamilyMask_Heal) != 0 &&
+               (revive->family_mask & pkq::kSkillFamilyMask_Energy) != 0,
+           "1025 carries revive/heal/energy families");
+    const pkq::GeneratedSkillEffect* lifesteal = pkq::FindGeneratedSkill(17061);
+    expect(lifesteal != nullptr &&
+               (lifesteal->family_mask & pkq::kSkillFamilyMask_Lifesteal) != 0 &&
+               lifesteal->ratio_bp == 10000 && lifesteal->percent2_bp == 1000,
+           "17061 carries damage and 10% lifesteal");
+    const pkq::GeneratedSkillEffect* buff_debuff = pkq::FindGeneratedSkill(43027);
+    expect(buff_debuff != nullptr &&
+               (buff_debuff->family_mask & pkq::kSkillFamilyMask_BuffDebuff) != 0 &&
+               buff_debuff->chance_bp == 3000 && buff_debuff->percent2_bp == 1000 &&
+               buff_debuff->duration == 3,
+           "43027 carries 30% chance DoT and duration 3");
+    const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
+    expect(control != nullptr &&
+               (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
+               control->chance_bp == 2000,
+           "27203 carries 20% control chance");
+    const pkq::GeneratedSkillEffect* shield = pkq::FindGeneratedSkill(43028);
+    expect(shield != nullptr &&
+               (shield->family_mask & pkq::kSkillFamilyMask_Shield) != 0 &&
+               shield->ratio_bp == 3000 && shield->duration == 3,
+           "43028 carries 30% shield for 3 rounds");
+    const pkq::GeneratedSkillEffect* energy = pkq::FindGeneratedSkill(1003);
+    expect(energy != nullptr &&
+               energy->primary_family == pkq::SkillFamily::kEnergy,
+           "1003 classified as energy");
+    const pkq::GeneratedSkillEffect* combo = pkq::FindGeneratedSkill(43001);
+    expect(combo != nullptr &&
+               combo->primary_family == pkq::SkillFamily::kComboChase &&
+               combo->chance_bp == 1000 && combo->times == 1,
+           "43001 carries 10% combo chase trigger");
+    expect(pkq::FindGeneratedSkill(static_cast<uint16_t>(65535)) == nullptr,
+           "unknown generated skill id returns null");
+
+    const pkq::SkillDef* skill12011 = skill_catalog.Find(12011);
+    const auto primitives12011 = pkq::BuildSkillPrimitives(*skill12011);
+    expect(primitives12011.size() == 1 &&
+               primitives12011[0].kind == pkq::SkillPrimitiveKind::kDamage &&
+               primitives12011[0].basis_points == 10000 &&
+               primitives12011[0].target_shape == pkq::SkillTargetShape::kSingle,
+           "12011 primitive plan is one 100% single damage");
+    const auto primitives15041 =
+        pkq::BuildSkillPrimitives(*skill_catalog.Find(15041));
+    expect(primitives15041.size() == 1 &&
+               primitives15041[0].kind == pkq::SkillPrimitiveKind::kDamage &&
+               primitives15041[0].basis_points == 7000 &&
+               primitives15041[0].target_shape == pkq::SkillTargetShape::kAoe,
+           "15041 primitive plan is one 70% AoE damage");
+    const auto primitives37154 =
+        pkq::BuildSkillPrimitives(*skill_catalog.Find(37154));
+    bool has_multi_hit = false;
+    for (const pkq::SkillPrimitive& p : primitives37154) {
+      has_multi_hit |= p.kind == pkq::SkillPrimitiveKind::kMultiHit &&
+                       p.times == 2 && p.basis_points == 0;
+    }
+    expect(has_multi_hit, "37154 primitive plan has a 2-hit multi-hit");
+    const auto primitives17061 =
+        pkq::BuildSkillPrimitives(*skill_catalog.Find(17061));
+    bool has_lifesteal = false;
+    for (const pkq::SkillPrimitive& p : primitives17061) {
+      has_lifesteal |= p.kind == pkq::SkillPrimitiveKind::kLifesteal &&
+                       p.basis_points == 1000;
+    }
+    expect(has_lifesteal, "17061 primitive plan has a 10% lifesteal");
+    const auto primitives1007 =
+        pkq::BuildSkillPrimitives(*skill_catalog.Find(1007));
+    bool has_attack_buff = false;
+    for (const pkq::SkillPrimitive& p : primitives1007) {
+      has_attack_buff |= p.kind == pkq::SkillPrimitiveKind::kStatBuff &&
+                         p.basis_points == 1000 &&
+                         (p.stat_mask & pkq::kSkillStatMask_Attack) != 0;
+    }
+    expect(has_attack_buff, "1007 primitive plan has +10% attack stat buff");
+    const auto primitives43027 =
+        pkq::BuildSkillPrimitives(*skill_catalog.Find(43027));
+    bool has_dot = false;
+    for (const pkq::SkillPrimitive& p : primitives43027) {
+      has_dot |= p.kind == pkq::SkillPrimitiveKind::kBuffDebuff &&
+                 p.basis_points == 1000 && p.chance_bp == 3000 &&
+                 p.duration == 3;
+    }
+    expect(has_dot, "43027 primitive plan has chance-based 3-round DoT");
+  }
+
+  // M46b-0: GerProto skill slots flow into BattleActor for the future engine.
+  {
+    pkq::GerProto proto;
+    proto.type_id = 2010;
+    proto.name = "草伊布";
+    proto.hp = 239;
+    proto.attack = 24;
+    proto.skill_ids = {12011, 12012, 0, 0, 12013, 0, 1003, 0, 0, 0, 0, 0, 1024};
+    const pkq::BattleActor actor = pkq::MakeActor(proto, 1);
+    expect(actor.skill_ids.size() == 5 && actor.skill_ids[0] == 12011 &&
+               actor.skill_ids[2] == 12013 && actor.skill_ids[3] == 1003 &&
+               actor.skill_ids[4] == 1024,
+           "MakeActor carries non-zero general skill slots");
+    expect(proto.SkillId(1) == 12011 && proto.SkillId(5) == 12013 &&
+               proto.SkillId(7) == 1003 && proto.SkillId(100) == 1024,
+           "GerProto exposes skill1/skill5/skill7/skill100 slots");
+  }
+
+  // M46b-1: first skill executor pass across the basic effect families.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto make_fighter = [](uint32_t type_id, uint32_t hp, uint32_t attack,
+                           int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.type_id = type_id;
+      actor.name = "unit";
+      actor.level = 1;
+      actor.max_hp = hp;
+      actor.hp = hp;
+      actor.attack = attack;
+      actor.speed = attack;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    auto make_team = [&make_fighter](uint8_t camp, int count, uint32_t hp,
+                                     uint32_t attack) {
+      pkq::BattleTeam team;
+      team.camp = camp;
+      for (int i = 0; i < count; ++i) {
+        pkq::BattleActor actor = make_fighter(
+            static_cast<uint32_t>(1000 + i), hp, attack,
+            static_cast<int8_t>(camp == 0 ? i + 1 : -(i + 1)), camp);
+        team.Add(actor);
+      }
+      return team;
+    };
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 5000, 1000);
+      pkq::BattleTeam enemies = make_team(1, 1, 5000, 100);
+      std::mt19937_64 rng(1);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(12011), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && enemies.members[0].hp == 4000,
+             "12011 deals 100% attack to one enemy");
+      expect(cast.log.size() == 1 && cast.log[0].skill_id == 12011 &&
+                 cast.log[0].target_slot == -1,
+             "12011 logs one hurt entry with skill id and target slot");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 5000, 1000);
+      pkq::BattleTeam enemies = make_team(1, 2, 5000, 100);
+      std::mt19937_64 rng(2);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(15041), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && enemies.members[0].hp == 4300 &&
+                 enemies.members[1].hp == 4300,
+             "15041 deals 70% attack to both front-row enemies");
+      expect(cast.total_damage == 1400 && cast.log.size() == 2,
+             "15041 reports total damage across targets");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 2, 1000, 100);
+      pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+      std::mt19937_64 rng(3);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(1007), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && allies.members[0].buffs.size() == 1 &&
+                 allies.members[1].buffs.size() == 1 &&
+                 allies.members[0].buffs[0].attack_percent == 10,
+             "1007 applies +10% attack to every ally");
+      const pkq::BattleStats stats =
+          pkq::StatsResolver().Resolve(allies.members[0]);
+      expect(stats.attack == 110, "attack buff changes effective stats");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 1000, 100);
+      pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+      std::mt19937_64 rng(4);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(43003), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && enemies.members[0].buffs.size() == 1 &&
+                 enemies.members[0].buffs[0].damage_taken_percent == 5 &&
+                 enemies.members[0].buffs[0].turns_left == 2,
+             "43003 applies +5% damage taken for 2 rounds");
+      const pkq::StatsResolver::DamageResult applied =
+          pkq::StatsResolver().ApplyDamage(enemies.members[0], 100);
+      expect(applied.hp_loss == 105, "vulnerability debuff raises damage by 5%");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 2, 1000, 100);
+      pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+      std::mt19937_64 rng(5);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(43028), allies.members[0], allies,
+                         enemies, rng, 1);
+      int shielded = 0;
+      pkq::BattleActor* target = nullptr;
+      for (size_t i = 0; i < allies.count; ++i) {
+        if (!allies.members[i].buffs.empty()) {
+          ++shielded;
+          target = &allies.members[i];
+        }
+      }
+      expect(cast.cast && shielded == 1 && target != nullptr &&
+                 target->buffs[0].shield_percent == 30 &&
+                 target->buffs[0].turns_left == 3,
+             "43028 gives one ally a 30% 3-round shield");
+      if (target != nullptr) {
+        const pkq::StatsResolver::DamageResult applied =
+            pkq::StatsResolver().ApplyDamage(*target, 100);
+        expect(applied.hp_loss == 70 && applied.shield_absorbed == 30 &&
+                   target->buffs.empty(),
+               "shield absorbs 30% of the next hit and is consumed");
+      }
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 1000, 100);
+      pkq::BattleTeam base_enemies = make_team(1, 1, 1000, 100);
+      int landed = 0;
+      for (uint64_t seed = 1; seed <= 100 && landed == 0; ++seed) {
+        pkq::BattleTeam enemies = base_enemies;
+        std::mt19937_64 rng(seed);
+        const pkq::SkillCastResult cast =
+            pkq::CastSkill(*skill_catalog.Find(43027), allies.members[0], allies,
+                           enemies, rng, 1);
+        if (cast.cast && !enemies.members[0].buffs.empty() &&
+            enemies.members[0].buffs[0].dot_percent_per_turn == 10 &&
+            enemies.members[0].buffs[0].turns_left == 3) {
+          landed = 1;
+        }
+      }
+      expect(landed == 1, "43027 applies 10% DoT for 3 rounds when chance lands");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 1000, 1000);
+      allies.members[0].hp = 500;
+      pkq::BattleTeam enemies = make_team(1, 4, 10000, 100);
+      std::mt19937_64 rng(6);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(17061), allies.members[0], allies,
+                         enemies, rng, 1);
+      int hit = 0;
+      for (size_t i = 0; i < enemies.count; ++i) {
+        if (enemies.members[i].hp < 10000) ++hit;
+      }
+      expect(cast.cast && hit == 3 && cast.total_damage == 3000 &&
+                 allies.members[0].hp == 800 && cast.total_heal == 300,
+             "17061 hits 3 of 4 targets and leeches 10% damage");
+    }
+
+    {
+      const pkq::SkillDef* control = skill_catalog.Find(27203);
+      int stuns = 0;
+      for (uint64_t seed = 1; seed <= 100; ++seed) {
+        pkq::BattleTeam allies = make_team(0, 1, 1000, 100);
+        pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+        std::mt19937_64 rng(seed);
+        const pkq::SkillCastResult cast =
+            pkq::CastSkill(*control, allies.members[0], allies, enemies, rng, 1);
+        if (cast.cast && !enemies.members[0].buffs.empty() &&
+            enemies.members[0].buffs[0].is_stun) {
+          ++stuns;
+        }
+      }
+      expect(stuns > 0 && stuns < 100, "27203 stun chance is probabilistic");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 1000, 100);
+      pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+      std::mt19937_64 rng(7);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(1003), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && cast.energy_gain == 100 && allies.members[0].anger == 100,
+             "1003 grants +100 initial energy");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 1000, 100);
+      pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+      pkq::BattleBuff buff_up;
+      buff_up.is_debuff = false;
+      pkq::BattleBuff buff_down;
+      buff_down.is_debuff = true;
+      enemies.members[0].buffs = {buff_up, buff_down};
+      std::mt19937_64 rng(8);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(43025), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && enemies.members[0].buffs.size() == 1 &&
+                 enemies.members[0].buffs[0].is_debuff,
+             "43025 dispels enemy buffs and keeps debuffs");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 500, 100);
+      allies.members[0].hp = 0;
+      pkq::BattleTeam enemies = make_team(1, 1, 500, 100);
+      std::mt19937_64 rng(9);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(1025), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && allies.members[0].hp == 500,
+             "1025 revives a dead caster at full HP");
+    }
+  }
+
+  {
+    pkq::BattleTeam player;
+    player.camp = 0;
+    for (int i = 0; i < 6; ++i) {
+      pkq::BattleActor actor;
+      actor.type_id = static_cast<uint32_t>(2000 + i);
+      actor.max_hp = 100;
+      actor.hp = 100;
+      actor.attack = 500;
+      actor.speed = 1000 + i;
+      expect(player.Add(actor), "player team accepts six members");
+    }
+    expect(!player.Add(pkq::BattleActor{}), "team rejects a seventh member");
+    expect(player.FindBySlot(3) != nullptr && player.FindBySlot(3)->type_id == 2002,
+           "FindBySlot finds the third player");
+    pkq::BattleTeam enemy;
+    enemy.camp = 1;
+    for (int i = 0; i < 6; ++i) {
+      pkq::BattleActor actor;
+      actor.type_id = static_cast<uint32_t>(3000 + i);
+      actor.max_hp = 80;
+      actor.hp = 80;
+      actor.attack = 5;
+      actor.speed = 1;
+      expect(enemy.Add(actor), "enemy team accepts six members");
+    }
+    expect(enemy.FindBySlot(-6) != nullptr, "FindBySlot finds the enemy slot");
+    const pkq::BattleResult first = pkq::ResolveTeamBattle(player, enemy, 424242, 120, 240);
+    const pkq::BattleResult second = pkq::ResolveTeamBattle(player, enemy, 424242, 120, 240);
+    expect(first.win && first.exp == 120 && first.gold == 240, "team battle wins and pays");
+    expect(first.log.size() == second.log.size(), "team battle replay is deterministic");
+    bool logs_equal = first.log.size() == second.log.size();
+    for (size_t i = 0; logs_equal && i < first.log.size(); ++i) {
+      logs_equal = first.log[i].round == second.log[i].round &&
+                   first.log[i].actor == second.log[i].actor &&
+                   first.log[i].damage == second.log[i].damage &&
+                   first.log[i].hp_left == second.log[i].hp_left &&
+                   first.log[i].actor_slot == second.log[i].actor_slot;
+    }
+    expect(logs_equal, "team battle logs match for the same seed");
+    bool attacker_slots[6] = {false, false, false, false, false, false};
+    for (const pkq::BattleLogEntry& entry : first.log) {
+      if (entry.actor == 0 && entry.actor_slot >= 1 && entry.actor_slot <= 6) {
+        attacker_slots[entry.actor_slot - 1] = true;
+      }
+    }
+    int acted_slots = 0;
+    for (bool acted : attacker_slots) acted_slots += acted ? 1 : 0;
+    expect(acted_slots == 6, "all six player slots act in a 6v6 battle");
+    expect(first.player_hp_left == first.player_max_hp && first.player_max_hp == 600,
+           "winning team keeps its aggregate HP");
+
+    pkq::BattleActor buffed;
+    buffed.max_hp = 1000;
+    buffed.hp = 1000;
+    buffed.attack = 100;
+    buffed.speed = 100;
+    pkq::BattleBuff buff;
+    buff.attack_percent = 50;
+    buff.stacks = 2;
+    buff.speed_percent = -20;
+    buffed.buffs.push_back(buff);
+    const pkq::BattleStats stats = pkq::StatsResolver().Resolve(buffed);
+    expect(stats.attack == 200, "stacked attack buff scales by percent");
+    expect(stats.speed == 60, "negative speed buff scales by percent");
+    expect(pkq::StatsResolver::ScaleByPercent(100, -100) == 0,
+           "percent scaling clamps at zero");
+
+    const pkq::TeamReplayFrame replay =
+        pkq::BuildTeamReplay(player, enemy, first);
+    expect(replay.fighters.size() == 12 && replay.win,
+           "team replay carries all 12 fighters and win flag");
+    bool replay_actions_ok = !replay.actions.empty();
+    for (const pkq::FightActionWire& action : replay.actions) {
+      if (action.action_id == 21) {
+        replay_actions_ok &= action.target >= 1 && action.target <= 6;
+      } else if (action.action_id == 51) {
+        replay_actions_ok &= action.target <= -1 && action.target >= -6 &&
+                             action.has_flags && action.hp_delta < 0;
+      } else if (action.action_id == 10) {
+        replay_actions_ok &= action.target == 0 && !action.has_flags;
+      } else {
+        replay_actions_ok = false;
+      }
+    }
+    expect(replay_actions_ok,
+           "team replay attack/hurt actions address the correct signed slots");
+    pkq::SerBuffer replay_buffer;
+    pkq::WriteTeamReplay(&replay_buffer, replay);
+    pkq::SerBuffer replay_reader;
+    replay_reader.raw() = replay_buffer.raw();
+    uint16_t replay_fighter_count = 0;
+    expect(replay_reader.ReadU16(&replay_fighter_count) &&
+               replay_fighter_count == 12,
+           "written team replay starts with 12 fighters");
+    expect(replay_reader.Skip(12 * 62), "written team replay has 12 p_fighter records");
+    uint32_t replay_action_count = 0;
+    expect(replay_reader.ReadU32(&replay_action_count) &&
+               replay_action_count == replay.actions.size(),
+           "written team replay action count matches");
+  }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
   // the rows in `<Dungeons>`: both used to leave the attribute names empty and

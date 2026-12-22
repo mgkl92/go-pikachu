@@ -171,6 +171,33 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       if (type == 0 || type > 255) continue;
       proto.attributes[static_cast<uint8_t>(type)] = ToU32(attribute.Get("Value"));
     }
+    // Parse `<skills><skillN skillID="..."/>` without running ParseXmlRows 13
+    // times per spirit (2387 rows x 13 would be needlessly costly).
+    size_t skill_pos = 0;
+    while ((skill_pos = block.find("<skill", skill_pos)) != std::string_view::npos) {
+      size_t digit_start = skill_pos + 6;
+      size_t digit_end = digit_start;
+      while (digit_end < block.size() &&
+             std::isdigit(static_cast<unsigned char>(block[digit_end])) != 0) {
+        ++digit_end;
+      }
+      if (digit_end == digit_start) {
+        skill_pos = digit_start;
+        continue;
+      }
+      const std::string slot_text(block.substr(digit_start, digit_end - digit_start));
+      const int slot = std::atoi(slot_text.c_str());
+      const size_t tag_end = block.find('>', skill_pos);
+      if (tag_end == std::string_view::npos) break;
+      const uint32_t skill_id = AttrU32(
+          std::string(block.substr(skill_pos, tag_end - skill_pos)), "skillID");
+      if (slot >= 1 && slot <= 12 && skill_id <= 0xFFFF) {
+        proto.skill_ids[static_cast<size_t>(slot - 1)] = static_cast<uint16_t>(skill_id);
+      } else if (slot == 100 && skill_id <= 0xFFFF) {
+        proto.skill_ids[12] = static_cast<uint16_t>(skill_id);
+      }
+      skill_pos = tag_end + 1;
+    }
     // Every form of the spirit, so a dojang row's `gerImage` (which is the 3rd
     // card of the 馆长's spirit) resolves back to the type id.
     for (const char* key : {"gercard", "gercard2", "gercard3", "gercard4", "gerchangecard1",
@@ -198,6 +225,41 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       proto.attack = ToU32(row.Get("gerAttack"));
       proto.hp = ToU32(row.Get("gerHpMax"));
       super_gers_[proto.type_id] = std::move(proto);
+    }
+  }
+
+  // `xml/skill/skill`: the shared skill definition table referenced by
+  // `general`'s `<skills>` slots. The first header/type rows are skipped by
+  // ParseTsv; rows whose skillID is not numeric are ignored.
+  {
+    const std::string skill_text = ReadFile(decoded_dir + "/xml/skill/skill");
+    if (!skill_text.empty()) {
+      const TsvTable table = ParseTsv(skill_text);
+      const int id_col = table.ColumnIndex("skillID");
+      const int name_col = table.ColumnIndex("skillName");
+      const int damage_col = table.ColumnIndex("damageType");
+      const int desc_col = table.ColumnIndex("skillDescription");
+      if (id_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col)) continue;
+          const uint32_t id = ToU32(&row[static_cast<size_t>(id_col)]);
+          if (id == 0 || id > 0xFFFF) continue;
+          SkillProto proto;
+          proto.id = static_cast<uint16_t>(id);
+          if (name_col >= 0 && row.size() > static_cast<size_t>(name_col)) {
+            proto.name = row[static_cast<size_t>(name_col)];
+          }
+          if (damage_col >= 0 && row.size() > static_cast<size_t>(damage_col)) {
+            proto.damage_type = static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(damage_col)]));
+          }
+          if (desc_col >= 0 && row.size() > static_cast<size_t>(desc_col)) {
+            proto.description = row[static_cast<size_t>(desc_col)];
+          }
+          skills_[proto.id] = std::move(proto);
+        }
+      }
+    } else {
+      std::fprintf(stderr, "[catalog] cannot read %s/xml/skill/skill\n", decoded_dir.c_str());
     }
   }
 
@@ -1761,12 +1823,26 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
                 chance->cost_type, chance->prices.size(), chance->prices.front());
   }
+  size_t ger_skill_slots = 0;
+  for (const auto& [type_id, ger] : gers_) {
+    (void)type_id;
+    for (uint16_t skill_id : ger.skill_ids) {
+      if (skill_id != 0) ++ger_skill_slots;
+    }
+  }
+  std::printf("[catalog] %zu skills (xml/skill/skill), %zu spirit skill slots (xml/general)\n",
+              skills_.size(), ger_skill_slots);
   return !gers_.empty();
 }
 
 const GerProto* Catalog::FindGer(uint32_t type_id) const {
   const auto it = gers_.find(type_id);
   return it == gers_.end() ? nullptr : &it->second;
+}
+
+const SkillProto* Catalog::FindSkill(uint16_t id) const {
+  const auto it = skills_.find(id);
+  return it == skills_.end() ? nullptr : &it->second;
 }
 
 uint32_t Catalog::FindGerByCardImage(std::string_view image) const {

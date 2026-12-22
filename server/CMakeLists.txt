@@ -14,6 +14,9 @@ add_library(pkq_core
   src/domain.cpp
   src/catalog.cpp
   src/battle.cpp
+  src/battle_replay.cpp
+  src/fight_codec.cpp
+  src/skill_engine.cpp
   src/repository.cpp
   src/world.cpp
   src/generated_handlers.cpp

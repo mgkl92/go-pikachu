@@ -1,0 +1,547 @@
+#include "pkq/skill_engine.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace pkq {
+namespace {
+
+bool HasFamilyMask(uint32_t mask, uint32_t bit) {
+  return (mask & bit) != 0;
+}
+
+SkillPrimitive MakePrimitive(SkillPrimitiveKind kind, const SkillDef& def,
+                             int32_t basis_points, int16_t times = 1) {
+  SkillPrimitive primitive;
+  primitive.kind = kind;
+  primitive.target_shape = def.target_shape;
+  primitive.basis_points = basis_points;
+  primitive.chance_bp = def.chance_bp;
+  primitive.flat_value = def.flat_value;
+  primitive.duration = def.duration;
+  primitive.times = times;
+  primitive.stat_mask = def.stat_mask;
+  return primitive;
+}
+
+}  // namespace
+
+const GeneratedSkillEffect* FindGeneratedSkill(uint16_t id) {
+  for (size_t i = 0; i < kGeneratedSkillEffectCount; ++i) {
+    if (kGeneratedSkillEffects[i].id == id) return &kGeneratedSkillEffects[i];
+  }
+  return nullptr;
+}
+
+SkillCatalog::SkillCatalog(const Catalog* catalog) {
+  std::unordered_map<uint16_t, bool> seen;
+  skills_.reserve(kGeneratedSkillEffectCount);
+  for (size_t i = 0; i < kGeneratedSkillEffectCount; ++i) {
+    const GeneratedSkillEffect& generated = kGeneratedSkillEffects[i];
+    SkillDef def;
+    def.id = generated.id;
+    def.damage_type = generated.damage_type;
+    def.primary_family = generated.primary_family;
+    def.target_shape = generated.target_shape;
+    def.family_mask = generated.family_mask;
+    def.tag_mask = generated.tag_mask;
+    def.stat_mask = generated.stat_mask;
+    def.ratio_bp = generated.ratio_bp;
+    def.ratio2_bp = generated.ratio2_bp;
+    def.percent_bp = generated.percent_bp;
+    def.percent2_bp = generated.percent2_bp;
+    def.chance_bp = generated.chance_bp;
+    def.flat_value = generated.flat_value;
+    def.duration = generated.duration;
+    def.times = generated.times;
+    if (catalog != nullptr) {
+      if (const SkillProto* proto = catalog->FindSkill(def.id)) {
+        def.name = proto->name;
+        def.description = proto->description;
+      } else {
+        ++generated_only_count_;
+      }
+    }
+    if (seen.find(def.id) != seen.end()) continue;  // generated table must be unique
+    seen[def.id] = true;
+    by_id_[def.id] = def;
+    skills_.push_back(std::move(def));
+  }
+  if (catalog != nullptr) {
+    for (const auto& [id, proto] : catalog->skills()) {
+      if (by_id_.find(id) != by_id_.end()) continue;
+      ++catalog_only_count_;
+      SkillDef def;
+      def.id = id;
+      def.name = proto.name;
+      def.description = proto.description;
+      def.damage_type = proto.damage_type;
+      def.primary_family = SkillFamily::kUnknown;
+      def.family_mask = kSkillFamilyMask_Unknown;
+      by_id_[id] = def;
+      skills_.push_back(std::move(def));
+    }
+  }
+}
+
+const SkillDef* SkillCatalog::Find(uint16_t id) const {
+  const auto it = by_id_.find(id);
+  return it == by_id_.end() ? nullptr : &it->second;
+}
+
+std::vector<SkillPrimitive> BuildSkillPrimitives(const SkillDef& def) {
+  std::vector<SkillPrimitive> out;
+  const int32_t damage_basis = def.ratio_bp != 0 ? def.ratio_bp : def.percent_bp;
+  const bool has_damage =
+      HasFamilyMask(def.family_mask, kSkillFamilyMask_DamageSingle) ||
+      HasFamilyMask(def.family_mask, kSkillFamilyMask_DamageAoe) ||
+      HasFamilyMask(def.family_mask, kSkillFamilyMask_MultiHit);
+  if (has_damage) {
+    if (HasFamilyMask(def.family_mask, kSkillFamilyMask_MultiHit)) {
+      out.push_back(MakePrimitive(SkillPrimitiveKind::kMultiHit, def, damage_basis,
+                                  std::max<int16_t>(1, def.times)));
+    } else {
+      out.push_back(MakePrimitive(SkillPrimitiveKind::kDamage, def, damage_basis));
+    }
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Lifesteal)) {
+    const int32_t lifesteal_basis = def.percent2_bp != 0 ? def.percent2_bp : def.percent_bp;
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kLifesteal, def, lifesteal_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Heal)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kHeal, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Shield)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kShield, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_StatDebuff)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kStatDebuff, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_StatBuff)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kStatBuff, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_BuffDebuff)) {
+    const int32_t dot_basis = def.percent2_bp != 0 ? def.percent2_bp : def.percent_bp;
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kBuffDebuff, def, dot_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Control)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kControl, def, def.percent_bp));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Reflect)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kReflect, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Revive)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kRevive, def, def.percent_bp));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Energy)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kEnergy, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Dispel)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kDispel, def, 0));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_ComboChase)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kComboChase, def, def.ratio_bp,
+                                std::max<int16_t>(1, def.times)));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Aura)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kAura, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Trigger)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kTrigger, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Conditional)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kConditional, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Passive)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kPassive, def, damage_basis));
+  }
+  if (HasFamilyMask(def.family_mask, kSkillFamilyMask_Special)) {
+    out.push_back(MakePrimitive(SkillPrimitiveKind::kSpecial, def, damage_basis));
+  }
+  return out;
+}
+
+
+namespace {
+
+bool RollBasisPoints(int32_t chance_bp, std::mt19937_64* rng) {
+  if (chance_bp <= 0) return true;
+  std::uniform_int_distribution<int> dist(0, 9999);
+  return dist(*rng) < std::min<int>(chance_bp, 10000);
+}
+
+std::vector<BattleActor*> AliveMembers(BattleTeam& team) {
+  std::vector<BattleActor*> out;
+  for (size_t i = 0; i < team.count; ++i) {
+    if (team.members[i].hp > 0) out.push_back(&team.members[i]);
+  }
+  return out;
+}
+
+bool IsFriendlyPrimitive(SkillPrimitiveKind kind) {
+  switch (kind) {
+    case SkillPrimitiveKind::kHeal:
+    case SkillPrimitiveKind::kShield:
+    case SkillPrimitiveKind::kStatBuff:
+    case SkillPrimitiveKind::kEnergy:
+    case SkillPrimitiveKind::kRevive:
+      return true;
+    default:
+      return false;
+  }
+}
+
+int RandomTargetCount(const SkillDef& def) {
+  if (def.HasTag(kSkillTagMask_TargetRandom1)) return 1;
+  if (def.HasTag(kSkillTagMask_TargetRandom2)) return 2;
+  if (def.HasTag(kSkillTagMask_TargetRandom3)) return 3;
+  if (def.HasTag(kSkillTagMask_TargetRandom4)) return 4;
+  if (def.HasTag(kSkillTagMask_TargetRandom6)) return 6;
+  return 0;
+}
+
+std::vector<BattleActor*> SelectTargets(const SkillDef& def,
+                                        SkillPrimitiveKind kind,
+                                        BattleActor& caster, BattleTeam& allies,
+                                        BattleTeam& enemies, std::mt19937_64& rng) {
+  if (kind == SkillPrimitiveKind::kEnergy ||
+      kind == SkillPrimitiveKind::kRevive) {
+    return {&caster};
+  }
+  const bool friendly = IsFriendlyPrimitive(kind) ||
+                        (kind == SkillPrimitiveKind::kDispel &&
+                         !def.HasTag(kSkillTagMask_TargetEnemy));
+  BattleTeam& source = friendly ? allies : enemies;
+  std::vector<BattleActor*> alive = AliveMembers(source);
+  if (kind == SkillPrimitiveKind::kDispel && !friendly) {
+    // Dispel still acts on the living enemy team even when the caster is not
+    // on the ally side.
+  }
+  if (alive.empty()) {
+    if (friendly && kind != SkillPrimitiveKind::kHeal) return {&caster};
+    return {};
+  }
+  if (kind == SkillPrimitiveKind::kDispel &&
+      def.HasTag(kSkillTagMask_TargetEnemy)) {
+    if (def.target_shape == SkillTargetShape::kAoe ||
+        def.HasTag(kSkillTagMask_TargetAll)) {
+      return alive;
+    }
+    return {alive.front()};
+  }
+  if (friendly) {
+    if (def.HasTag(kSkillTagMask_TargetAll) ||
+        def.HasTag(kSkillTagMask_TeamEffect) ||
+        def.target_shape == SkillTargetShape::kAoe) {
+      return alive;
+    }
+    if (kind == SkillPrimitiveKind::kShield &&
+        def.HasTag(kSkillTagMask_TargetAlly)) {
+      std::uniform_int_distribution<size_t> pick(0, alive.size() - 1);
+      return {alive[pick(rng)]};
+    }
+    if (def.HasTag(kSkillTagMask_TargetSelf) ||
+        kind == SkillPrimitiveKind::kEnergy ||
+        kind == SkillPrimitiveKind::kRevive) {
+      return {&caster};
+    }
+    if (def.HasTag(kSkillTagMask_TargetAlly)) {
+      return {alive.front()};
+    }
+    return {&caster};
+  }
+  // Hostile targeting.
+  if (def.HasTag(kSkillTagMask_TargetLowestHp)) {
+    BattleActor* lowest = alive.front();
+    for (BattleActor* actor : alive) {
+      if (actor->hp < lowest->hp) lowest = actor;
+    }
+    return {lowest};
+  }
+  const int random_count = RandomTargetCount(def);
+  if (random_count > 0 && random_count < static_cast<int>(alive.size())) {
+    std::shuffle(alive.begin(), alive.end(), rng);
+    alive.resize(static_cast<size_t>(random_count));
+    return alive;
+  }
+  if (def.target_shape == SkillTargetShape::kAoe ||
+      def.HasTag(kSkillTagMask_TargetAll)) {
+    if (def.HasTag(kSkillTagMask_TargetFront) && alive.size() > 3) {
+      alive.resize(3);
+    } else if (def.HasTag(kSkillTagMask_TargetBack) && alive.size() > 3) {
+      alive.erase(alive.begin(), alive.end() - 3);
+    }
+    return alive;
+  }
+  if (def.HasTag(kSkillTagMask_TargetSingle)) {
+    return {alive.front()};
+  }
+  return {alive.front()};
+}
+
+void PushDamageLog(SkillCastResult* result, const SkillDef& skill,
+                   uint8_t round, const BattleActor& caster,
+                   const BattleActor& target, uint32_t damage, bool lethal) {
+  BattleLogEntry entry;
+  entry.round = round;
+  entry.actor = caster.camp;
+  entry.damage = damage;
+  entry.hp_left = target.hp;
+  entry.target_slot = target.slot;
+  entry.action_id = 51;
+  entry.flags = static_cast<uint16_t>(lethal ? 0x0030 : 0x0020);
+  entry.lethal = lethal;
+  entry.actor_slot = caster.slot;
+  entry.skill_id = skill.id;
+  result->log.push_back(entry);
+}
+
+void PushHealLog(SkillCastResult* result, const SkillDef& skill, uint8_t round,
+                 const BattleActor& caster, const BattleActor& target,
+                 uint64_t heal) {
+  BattleLogEntry entry;
+  entry.round = round;
+  entry.actor = caster.camp;
+  entry.damage = 0;
+  entry.hp_left = target.hp;
+  entry.target_slot = target.slot;
+  entry.heal = heal;
+  entry.actor_slot = caster.slot;
+  entry.skill_id = skill.id;
+  result->log.push_back(entry);
+}
+
+uint64_t ScaleBasis(uint64_t base, int32_t basis_points) {
+  return static_cast<uint64_t>(
+      static_cast<__uint128_t>(base) * static_cast<uint64_t>(basis_points) / 10000);
+}
+
+}  // namespace
+
+SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
+                          BattleTeam& allies, BattleTeam& enemies,
+                          std::mt19937_64& rng, uint8_t round) {
+  SkillCastResult result;
+  const std::vector<SkillPrimitive> primitives = BuildSkillPrimitives(skill);
+  const StatsResolver resolver;
+  uint64_t last_damage_total = 0;
+
+  for (const SkillPrimitive& primitive : primitives) {
+    switch (primitive.kind) {
+      case SkillPrimitiveKind::kDamage:
+      case SkillPrimitiveKind::kMultiHit:
+      case SkillPrimitiveKind::kComboChase: {
+        if (caster.hp == 0) continue;
+        if (primitive.kind == SkillPrimitiveKind::kComboChase &&
+            !RollBasisPoints(primitive.chance_bp, &rng)) {
+          continue;
+        }
+        if (primitive.chance_bp > 0 &&
+            primitive.kind != SkillPrimitiveKind::kComboChase &&
+            !RollBasisPoints(primitive.chance_bp, &rng)) {
+          continue;
+        }
+        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
+                                           enemies, rng);
+        if (targets.empty()) continue;
+        const uint64_t attack = resolver.Resolve(caster).attack;
+        int32_t basis = primitive.basis_points;
+        if (basis <= 0) {
+          basis = primitive.kind == SkillPrimitiveKind::kMultiHit ? 5000 : 10000;
+        }
+        const int hits = primitive.kind == SkillPrimitiveKind::kMultiHit
+                             ? std::max<int>(1, primitive.times)
+                             : 1;
+        const uint64_t per_hit = std::max<uint64_t>(1, ScaleBasis(attack, basis));
+        bool any = false;
+        for (BattleActor* target : targets) {
+          if (target == nullptr) continue;
+          for (int hit = 0; hit < hits; ++hit) {
+            if (target->hp == 0) break;
+            const StatsResolver::DamageResult applied =
+                resolver.ApplyDamage(*target, per_hit);
+            if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
+            last_damage_total += applied.hp_loss;
+            result.total_damage += applied.hp_loss;
+            PushDamageLog(&result, skill, round, caster, *target,
+                          static_cast<uint32_t>(applied.hp_loss), applied.lethal);
+            any = true;
+          }
+        }
+        if (any) result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kLifesteal: {
+        if (primitive.basis_points <= 0 || last_damage_total == 0) break;
+        const uint64_t want = ScaleBasis(last_damage_total, primitive.basis_points);
+        const uint64_t room =
+            caster.max_hp > caster.hp ? caster.max_hp - caster.hp : 0;
+        const uint64_t healed = std::min(want, room);
+        caster.hp += static_cast<uint32_t>(healed);
+        result.total_heal += healed;
+        if (healed > 0) PushHealLog(&result, skill, round, caster, caster, healed);
+        result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kHeal: {
+        if (primitive.basis_points <= 0) break;
+        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
+                                           enemies, rng);
+        bool any = false;
+        for (BattleActor* target : targets) {
+          if (target == nullptr || target->hp == 0) continue;
+          const uint64_t want =
+              std::max<uint64_t>(1, ScaleBasis(target->max_hp, primitive.basis_points));
+          const uint64_t room =
+              target->max_hp > target->hp ? target->max_hp - target->hp : 0;
+          const uint64_t healed = std::min(want, room);
+          target->hp += static_cast<uint32_t>(healed);
+          result.total_heal += healed;
+          PushHealLog(&result, skill, round, caster, *target, healed);
+          any = true;
+        }
+        if (any) result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kShield: {
+        if (primitive.basis_points <= 0) break;
+        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
+                                           enemies, rng);
+        bool any = false;
+        for (BattleActor* target : targets) {
+          if (target == nullptr || target->hp == 0) continue;
+          BattleBuff buff;
+          buff.buff_id = skill.id;
+          buff.is_debuff = false;
+          buff.shield_percent = primitive.basis_points / 100;
+          buff.shield_charges = 1;
+          buff.turns_left = static_cast<uint8_t>(
+              std::max<int16_t>(1, primitive.duration));
+          target->buffs.push_back(buff);
+          any = true;
+        }
+        if (any) result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kStatBuff:
+      case SkillPrimitiveKind::kStatDebuff:
+      case SkillPrimitiveKind::kBuffDebuff: {
+        if (primitive.chance_bp > 0 &&
+            !RollBasisPoints(primitive.chance_bp, &rng)) {
+          continue;
+        }
+        const int32_t percent = primitive.basis_points / 100;
+        if (percent == 0) {
+          break;
+        }
+        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
+                                           enemies, rng);
+        bool any = false;
+        for (BattleActor* target : targets) {
+          if (target == nullptr || target->hp == 0) continue;
+          BattleBuff buff;
+          buff.buff_id = skill.id;
+          buff.stacks = 1;
+          buff.turns_left = static_cast<uint8_t>(
+              primitive.duration > 0 ? primitive.duration : 0);
+          if (primitive.kind == SkillPrimitiveKind::kStatDebuff) {
+            buff.is_debuff = true;
+            if ((primitive.stat_mask & kSkillStatMask_Speed) != 0) {
+              buff.speed_percent -= percent;
+            } else if ((primitive.stat_mask & kSkillStatMask_Attack) != 0) {
+              buff.attack_percent -= percent;
+            } else {
+              buff.damage_taken_percent += percent;
+            }
+          } else if (primitive.kind == SkillPrimitiveKind::kBuffDebuff) {
+            buff.is_debuff = true;
+            buff.dot_percent_per_turn = percent;
+            if (buff.turns_left == 0) buff.turns_left = 1;
+          } else {
+            if ((primitive.stat_mask & kSkillStatMask_Attack) != 0 ||
+                (primitive.stat_mask & kSkillStatMask_AllStats) != 0) {
+              buff.attack_percent += percent;
+            }
+            if ((primitive.stat_mask & kSkillStatMask_Speed) != 0 ||
+                (primitive.stat_mask & kSkillStatMask_AllStats) != 0) {
+              buff.speed_percent += percent;
+            }
+          }
+          target->buffs.push_back(buff);
+          any = true;
+        }
+        if (any) result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kControl: {
+        if (!RollBasisPoints(primitive.chance_bp, &rng)) break;
+        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
+                                           enemies, rng);
+        bool any = false;
+        for (BattleActor* target : targets) {
+          if (target == nullptr || target->hp == 0) continue;
+          BattleBuff buff;
+          buff.buff_id = skill.id;
+          buff.is_debuff = true;
+          buff.is_stun = true;
+          buff.turns_left = static_cast<uint8_t>(
+              primitive.duration > 0 ? primitive.duration : 1);
+          target->buffs.push_back(buff);
+          any = true;
+        }
+        if (any) result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kDispel: {
+        const bool hostile = skill.HasTag(kSkillTagMask_TargetEnemy);
+        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
+                                           enemies, rng);
+        bool any = false;
+        for (BattleActor* target : targets) {
+          if (target == nullptr) continue;
+          const size_t before = target->buffs.size();
+          target->buffs.erase(
+              std::remove_if(target->buffs.begin(), target->buffs.end(),
+                             [hostile](const BattleBuff& buff) {
+                               return hostile ? !buff.is_debuff : buff.is_debuff;
+                             }),
+              target->buffs.end());
+          if (target->buffs.size() != before) any = true;
+        }
+        if (any) result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kEnergy: {
+        const int64_t gain = primitive.flat_value > 0
+                                 ? primitive.flat_value
+                                 : (primitive.basis_points / 100);
+        if (gain <= 0) break;
+        caster.anger += static_cast<uint32_t>(gain);
+        result.energy_gain += gain;
+        result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kRevive: {
+        if (caster.hp != 0) break;
+        caster.hp = caster.max_hp;
+        result.total_heal += caster.max_hp;
+        PushHealLog(&result, skill, round, caster, caster, caster.max_hp);
+        result.cast = true;
+        break;
+      }
+      case SkillPrimitiveKind::kAura:
+      case SkillPrimitiveKind::kReflect:
+      case SkillPrimitiveKind::kTrigger:
+      case SkillPrimitiveKind::kConditional:
+      case SkillPrimitiveKind::kPassive:
+      case SkillPrimitiveKind::kSpecial:
+        // These are scheduler/trigger metadata for now; executing them as
+        // immediate primitives would double-apply auras and passives.
+        break;
+    }
+  }
+  return result;
+}
+
+}  // namespace pkq

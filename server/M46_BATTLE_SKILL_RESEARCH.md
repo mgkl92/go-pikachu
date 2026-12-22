@@ -695,3 +695,69 @@ python3 tools/skill_coverage.py --self-check
   “无货币抽卡应 status=5”的 2 条断言失败；同库第二账号又因前次账号残留
   出现 12 条状态相关失败。本轮只新增调研工具/文档、未改服务端协议或 DB，
   该失败与 M46a 无关，记录在此避免误判为技能改动引入。
+
+---
+
+## 8. M46b-0 / M46b-1 落地记录（本轮）
+
+### 8.1 M46b-0：6v6 内核与回放编码
+
+- 新增 `include/pkq/battle.hpp` 扩展与 `src/battle.cpp`：
+  - `BattleBuff` / `BattleStats` / `StatsResolver::Resolve` / `StatsResolver::ApplyDamage`；
+  - `BattleTeam`（最多 6 个成员、自动 uid/slot、`FindBySlot` / `FirstAlive` /
+    `TotalDamage` / `TotalHp` / `TotalMaxHp`）；
+  - `ResolveTeamBattle`：seeded、确定性排序（速度 → camp → slot → uid）、30 回合上限、
+    全灭判胜、逐单位 log（带 `actor_slot` / `target_slot` / `lethal` / `skill_id`）；
+  - 既有 `ResolveBattle(player, enemy, seed, exp, gold)`、`BattleResult`、
+    `BattleLogEntry`、`BattleStars` 签名保持兼容，现有 1v1 路径行为未改。
+- 新增 `include/pkq/fight_codec.hpp` + `src/fight_codec.cpp`：
+  - `FightActorWire` / `FightActionWire` / `FightFrameEncoder`；
+  - 默认 `p_fighter` 62 字节记录、`p_action` 变长编码（target 符号位、ext/flags、
+    `+0x10` 单字节或长度前缀目标表、`+0x20/+0x28` 大端有符号 varint、`SignedVarintSelector`）；
+  - `world.cpp` 的 `WriteStructDatas` 已改用共享编码器，1v1 输出字节保持不变。
+- 新增 `include/pkq/battle_replay.hpp` + `src/battle_replay.cpp`：
+  - `BuildTeamReplay` 从 `BattleTeam + BattleResult` 生成 6v6 `p_fighter` × 12 与动作流
+    （回合标记 10、攻击 21 指向攻击者 slot、受击 51 指向目标 slot、flags `0x20/0x30`、
+    负 HP delta）；`WriteTeamReplay` 输出完整 `sc_fight_request` body。
+- 自测覆盖：12 单位帧头/62 字节布局/正负 slot、`-1` 的 `FF FF` varint、
+  `p_action` 目标表 selector 2、6v6 同 seed 确定性、6 个玩家 slot 全部行动、回放动作 slot 校验。
+
+### 8.2 M46b-1：技能元数据与首批效果执行器
+
+- `Catalog` 加载 `xml/skill/skill`（实测 **1483** 行）与 `general` 的
+  `skill1..skill12/skill100` 槽位（`GerProto::skill_ids[13]`、`SkillId(slot)`）；
+  `MakeActor` 把非零槽位复制到 `BattleActor::skill_ids`。
+- `tools/skill_coverage.py` 新增 `--cpp PATH`，生成
+  `include/pkq/skill_effects_generated.hpp`（1483 条无重复：primary family、family/tag/stat
+  位掩码、target_shape、ratio/percent/chance/flat/duration/times；保持 `--self-check` 通过）。
+- 新增 `include/pkq/skill_engine.hpp` + `src/skill_engine.cpp`：
+  - `SkillDef` / `SkillCatalog`（合并表文本与生成元数据，支持空 Catalog 自测）；
+  - `BuildSkillPrimitives` 生成效果原语计划；
+  - `CastSkill(skill, caster, allies, enemies, rng, round)` 首版执行器，已覆盖
+    `damage_single / damage_aoe / multi_hit / heal / shield / stat_buff / stat_debuff /
+    buff_debuff / control / lifesteal / reflect(占位) / revive / energy / dispel /
+    combo_chase / aura(占位) / trigger(passive 元数据)` 的基础路径；
+    未验证的 special/被动触发仍只作为元数据，不臆造客户端表现。
+- 自测代表断言：12011、15041、37154、17061、1007、43003、43027、43028、27203、
+  1003、43025、1025，以及通用 `ApplyDamage` 的易伤/护盾吸收。
+
+### 8.3 验证记录（M46b 本轮）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check
+python3 tools/persistence_check.py --port 12388 --db /tmp/pkq_m46_pc.db --binary build/pkq-server
+python3 tools/vertical_slice.py 12392 acc_m46bsafe   # 独立端口 + fresh DB
+```
+
+- 构建、`--self-test`（含 M46b-0/1 新断言）、ctest 通过。
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`。
+- `persistence_check.py`：`ALL CHECKS PASSED`（266 PASS）。
+- `vertical_slice.py` 在独立端口 12392 + fresh DB 已通过：`ALL CHECKS PASSED`。
+  为此在 `tools/vertical_slice.py` 的付费抽卡段前先消耗日签随机获得的 20001（精灵球），
+  消除“初始钱包应为空”的随机假设；此前 2 条失败与战斗/技能代码无关。
+- **环境注意**：原 12381 服务同时监听 HTTP 端口 12380，且该端口也接受 framed 流量；
+  本轮曾误在 12380 上执行切片测试，后续测试必须避开 12380/12381，使用独立高端口和临时 DB。

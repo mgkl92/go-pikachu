@@ -9608,8 +9608,16 @@ def run(port: int, account: str) -> bool:
         f"equip={equip_status}/{equip_rewards} trainer={trainer_status}/{trainer_rewards} "
         f"free={box_free_info(client)}")
 
-    # Paid item pulls: 精灵球 (20001) is the 精灵 item currency. Before any
-    # currency is granted, a paid pull is refused with status 5 (道具不足).
+    # Paid item pulls: 精灵球 (20001) is the 精灵 item currency. The daily-sign
+    # roll can independently grant 20001 before this section, so spend any such
+    # starting stack first; otherwise the "empty wallet" refusal below turns into
+    # a random test failure unrelated to the gacha path.
+    while dict(bag_items(client)).get(BOX_ITEM_SPIRIT, 0) > 0:
+        drain_status, _ = box_shop(client, BOX_SPIRIT, 0)
+        if drain_status != 1:
+            break
+    client.pushes.clear()
+    # Before any currency is granted, a paid pull is refused with status 5 (道具不足).
     empty_status, _ = box_shop(client, BOX_SPIRIT, 0)
     failures += not step(
         "a paid item pull without the currency is refused with status 5",

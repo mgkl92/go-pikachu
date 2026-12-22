@@ -1,0 +1,134 @@
+// Data-driven skill metadata and effect planning. The generated table in
+// skill_effects_generated.hpp is produced from xml/skill/skill by
+// tools/skill_coverage.py; descriptions are never parsed on the server at runtime.
+#ifndef PKQ_SKILL_ENGINE_HPP_
+#define PKQ_SKILL_ENGINE_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <random>
+
+#include "pkq/battle.hpp"
+#include "pkq/catalog.hpp"
+#include "pkq/skill_effects_generated.hpp"
+
+namespace pkq {
+
+// Merged view of one skill row: table text from Catalog plus the generated
+// classification/parameter metadata.
+struct SkillDef {
+  uint16_t id = 0;
+  std::string name;
+  std::string description;
+  uint8_t damage_type = 0;
+  SkillFamily primary_family = SkillFamily::kUnknown;
+  SkillTargetShape target_shape = SkillTargetShape::kSingle;
+  uint32_t family_mask = 0;
+  uint64_t tag_mask = 0;
+  uint64_t stat_mask = 0;
+  int32_t ratio_bp = 0;     // 100% = 10000
+  int32_t ratio2_bp = 0;
+  int32_t percent_bp = 0;
+  int32_t percent2_bp = 0;
+  int32_t chance_bp = 0;
+  int32_t flat_value = 0;
+  int16_t duration = 0;
+  int16_t times = 0;
+
+  [[nodiscard]] bool HasFamily(SkillFamily family) const {
+    return (family_mask & (1u << static_cast<uint8_t>(family))) != 0;
+  }
+  [[nodiscard]] bool HasTag(uint64_t tag_mask_bit) const {
+    return (tag_mask & tag_mask_bit) != 0;
+  }
+  [[nodiscard]] bool HasStat(uint64_t stat_mask_bit) const {
+    return (stat_mask & stat_mask_bit) != 0;
+  }
+};
+
+// Lookup over the generated table without requiring a loaded Catalog. Returns
+// nullptr for an id outside the table.
+const GeneratedSkillEffect* FindGeneratedSkill(uint16_t id);
+
+// Skill definitions keyed by skillID. `catalog` may be null in unit tests; when
+// present, the table's localized name/description are attached to each row.
+class SkillCatalog {
+ public:
+  explicit SkillCatalog(const Catalog* catalog = nullptr);
+
+  [[nodiscard]] const SkillDef* Find(uint16_t id) const;
+  [[nodiscard]] const std::vector<SkillDef>& skills() const { return skills_; }
+  [[nodiscard]] size_t CatalogOnlyCount() const { return catalog_only_count_; }
+  [[nodiscard]] size_t GeneratedOnlyCount() const { return generated_only_count_; }
+
+ private:
+  std::vector<SkillDef> skills_;
+  std::unordered_map<uint16_t, SkillDef> by_id_;
+  size_t catalog_only_count_ = 0;
+  size_t generated_only_count_ = 0;
+};
+
+enum class SkillPrimitiveKind : uint8_t {
+  kDamage = 0,
+  kMultiHit,
+  kHeal,
+  kShield,
+  kStatBuff,
+  kStatDebuff,
+  kBuffDebuff,
+  kControl,
+  kLifesteal,
+  kReflect,
+  kRevive,
+  kEnergy,
+  kDispel,
+  kComboChase,
+  kAura,
+  kTrigger,
+  kConditional,
+  kPassive,
+  kSpecial,
+};
+
+// One effect primitive derived from the generated family/tag/parameter masks.
+// This is intentionally a metadata plan; the battle executor applies concrete
+// formulas to targets and logs.
+struct SkillPrimitive {
+  SkillPrimitiveKind kind = SkillPrimitiveKind::kSpecial;
+  SkillTargetShape target_shape = SkillTargetShape::kSingle;
+  int32_t basis_points = 0;  // 100% = 10000
+  int32_t chance_bp = 0;
+  int32_t flat_value = 0;
+  int16_t duration = 0;
+  int16_t times = 1;
+  uint64_t stat_mask = 0;
+};
+
+std::vector<SkillPrimitive> BuildSkillPrimitives(const SkillDef& def);
+
+// Result of executing one skill cast. The server remains authoritative: this
+// updates actor/team HP, buffs and logs; the client only plays the resulting
+// action stream.
+struct SkillCastResult {
+  bool cast = false;
+  uint64_t total_damage = 0;
+  uint64_t total_heal = 0;
+  int64_t energy_gain = 0;
+  std::vector<BattleLogEntry> log;
+};
+
+// Applies the immediate primitives of `skill` to the supplied teams using a
+// caller-owned seeded RNG. Triggered/passive/conditional wrappers are metadata
+// for the battle scheduler; this function executes the concrete effect part
+// (damage, heal, buff/debuff, shield, control, dispel, energy, combo, revive).
+SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
+                          BattleTeam& allies, BattleTeam& enemies,
+                          std::mt19937_64& rng, uint8_t round = 1);
+
+}  // namespace pkq
+
+#endif  // PKQ_SKILL_ENGINE_HPP_

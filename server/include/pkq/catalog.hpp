@@ -27,11 +27,32 @@ struct GerProto {
   // (1 攻击 / 2 生命 / 3 破甲 / 4 护甲 / 5 法穿 / 6 法抗 / 7 暴击 / ... / 27 速度).
   // `sc_ger_detail` reads 20 of these by type; a missing type answers 0.
   std::unordered_map<uint8_t, uint32_t> attributes;
+  // `<skills>` slots from `xml/general`: index 0..11 = skill1..skill12,
+  // index 12 = skill100. 0 means the slot is empty. Slot semantics are still
+  // being catalogued in M46; the raw IDs are kept so the battle skill engine can
+  // resolve them without guessing.
+  std::array<uint16_t, 13> skill_ids{};
 
   [[nodiscard]] uint32_t Attribute(uint32_t type) const {
     const auto it = attributes.find(static_cast<uint8_t>(type));
     return it == attributes.end() ? 0 : it->second;
   }
+
+  [[nodiscard]] uint16_t SkillId(int slot) const {
+    if (slot >= 1 && slot <= 12) return skill_ids[static_cast<size_t>(slot - 1)];
+    if (slot == 100) return skill_ids[12];
+    return 0;
+  }
+};
+
+// One row of `xml/skill/skill` (1483 rows in v9.7.1). `damage_type` follows
+// TK_SkillData::getIsPhysics: 5..8 physical, 0..4 non-physical; the exact
+// element names are not verified yet, so only the raw value is stored here.
+struct SkillProto {
+  uint16_t id = 0;
+  std::string name;
+  uint8_t damage_type = 0;
+  std::string description;
 };
 
 // One line of a chapterreward block (xml/chapter/chapterreward). `type` is the
@@ -699,6 +720,10 @@ class Catalog {
   bool LoadFrom(const std::string& decoded_dir);
 
   [[nodiscard]] const GerProto* FindGer(uint32_t type_id) const;
+  [[nodiscard]] const SkillProto* FindSkill(uint16_t id) const;
+  [[nodiscard]] const std::unordered_map<uint16_t, SkillProto>& skills() const {
+    return skills_;
+  }
   // Spirit that uses `image` (a `gerImage`/`gercard` value such as
   // "car_ger/car_ger_17183.pvr.ccz") as one of its card images. 0 when no row
   // carries it.
@@ -1164,6 +1189,7 @@ class Catalog {
 
  private:
   std::unordered_map<uint32_t, GerProto> gers_;
+  std::unordered_map<uint16_t, SkillProto> skills_;
   // basename of every general row's gercard/gercard2/3/4/gerchangecard* ->
   // type id. Built while parsing `xml/general` so the dojang table can name its
   // 馆长 by picture instead of by a numeric column it does not have.
