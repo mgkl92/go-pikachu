@@ -594,6 +594,8 @@ CMD_GER_BOOK_ABILITY = 0x5AB2
 # registers both replies as request+1.
 CMD_HOME_INFO = 0x5141
 SC_HOME_INFO = 0x5142
+SC_HOME_TASK_INFO = 0x514C
+SC_GER_POS_LIST = 0x28AC
 CMD_HOME_BUILD = 0x5143
 CMD_HOME_UP_STAGE = 0x5145
 CMD_HOME_GET_FRIEND = 0x5149
@@ -1425,7 +1427,10 @@ def read_reward_blob(r: "Reader") -> dict:
         out["items"].append({"type_id": r.u16(), "level": r.u16(),
                              "rank": r.u8(), "num": r.u16()})
     for _ in range(r.u16()):
-        out["gers"].append({"type_id": r.u16(), "level": r.u16(), "star": r.u16()})
+        # p_ger_view stores its words verbatim and the client reads typeID from
+        # the third word (+4): wire order is level, star, typeID.
+        level, star, type_id = r.u16(), r.u16(), r.u16()
+        out["gers"].append({"type_id": type_id, "level": level, "star": star})
     return out
 
 
@@ -1471,10 +1476,14 @@ def read_home_cirrus_row(r: "Reader") -> dict:
     }
 
 
-def home_task_info(client: "Client") -> tuple[list[dict], bool]:
-    r = Reader(client.call(CMD_HOME_TASK_INFO).payload)
+def parse_home_task_info(payload: bytes) -> tuple[list[dict], bool]:
+    r = Reader(payload)
     rows = [read_home_task_row(r) for _ in range(r.u16())]
     return rows, r.pos == len(r.data)
+
+
+def home_task_info(client: "Client") -> tuple[list[dict], bool]:
+    return parse_home_task_info(client.call(CMD_HOME_TASK_INFO).payload)
 
 
 def home_bounty_info(client: "Client") -> tuple[list[dict], int, int, bool]:
@@ -1772,8 +1781,12 @@ triggered it, which is why call() can just buffer whatever is not its own
                                SC_HOMESTEAD_SYNC_MATING_COOL,
                                SC_HOMESTEAD_SYNC_GER,
                                # 家园收尾: stage-up pushes the new sc_home_info
-                               # and point pushes 0x279f before its reply.
-                               SC_HOME_INFO, SC_ROLE_UPDATE_HOMELAND):
+                               # and point pushes 0x279f before its reply;
+                               # own-task operate pre-pushes 0x514c task info
+                               # so the manager's mgr+0x30 list refreshes.
+                               SC_HOME_INFO, SC_HOME_TASK_INFO,
+                               # 合成删除上阵精灵后 pre-push 完整队伍列表 0x28ac.
+                               SC_GER_POS_LIST, SC_ROLE_UPDATE_HOMELAND):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -4020,31 +4033,35 @@ def run(port: int, account: str) -> bool:
                          f"type={first['type_id'] if first else '?'} "
                          f"star={first['star'] if first else '?'} lv={first['level'] if first else '?'}")
 
-    # 4b. fielded-ger list: TK_TeamData::sc_ger_pos_list @0x1e80b14 reads a u16
-    # flag; non-zero means one record follows (u64 uid, u8 slot, u16 sub-count),
-    # then saved_tag u8, u8 and the icon block (u16 count + 2 bytes per icon).
-    # Answering only two bytes left saved_tag and the icons past the end of the
-    # body, so the client never learned which spirit is fielded.
+    # 4b. fielded-ger list: TK_TeamData::sc_ger_pos_list_readList @0x1e806d8
+    # reads a u16 team count, then per slot: u64 ger uid, u8 slot+1, u16 equip
+    # count, one u64 item uid per equip, u16 extra count. Then saved_tag u8, u8
+    # and the icon block (u16 count + 2 bytes per icon). The old 2-byte reply
+    # made the client read past the buffer and crash on missing ger instances.
     r = Reader(client.call(CMD_GER_POS_LIST).payload)
-    flag = r.u16()
+    team_count = r.u16()
     pos_uid = pos_slot = None
     gem_uid = 0
-    if flag != 0:
-        pos_uid = r.u64()
-        pos_slot = r.u8()
-        # Per-slot equipment list: u16 count + one u64 item uid each. The gem
-        # only shows up here after sc_item_equip gave it position 33.
-        for _ in range(r.u16()):
-            gem_uid = r.u64()
-    r.u16()   # extra count
+    for slot_index in range(team_count):
+        uid = r.u64()
+        slot = r.u8()
+        equip_count = r.u16()
+        for _ in range(equip_count):
+            item_uid = r.u64()
+            if item_uid == FORMATION_GEM:
+                gem_uid = item_uid
+        r.u16()   # per-slot extra count
+        if slot_index == 0:
+            pos_uid = uid
+            pos_slot = slot
     saved_tag = r.u8()
     r.u8()
     icon_count = r.u16()
-    failures += not step("cs_ger_pos_list (flag + fielded ger + formation gem + icons)",
-                         flag == 1 and pos_uid == first["ger_id"] and pos_slot == 1
+    failures += not step("cs_ger_pos_list (team list + fielded ger + formation gem + icons)",
+                         team_count >= 1 and pos_uid == first["ger_id"] and pos_slot == 1
                          and gem_uid == FORMATION_GEM
                          and saved_tag == 0 and icon_count == 0,
-                         f"flag={flag} uid={pos_uid} pos={pos_slot} gem={gem_uid} "
+                         f"team={team_count} uid={pos_uid} pos={pos_slot} gem={gem_uid} "
                          f"tag={saved_tag} icons={icon_count}")
 
     # 4c. shadow-team ger list: PM_TeamShadowManager::sc_miriage_gerlist
@@ -11439,8 +11456,9 @@ def run(port: int, account: str) -> bool:
         f"empty={empty_kind} bag_same={co_bag() == bag_f0} "
         f"wallet_same={co_wallet() == wallet_f0}")
 
-    # Kind 5: 3 x 5-star Type 41 equipment -> one random 6-star Type 41, 50M 金币.
-    co_grant_item(20007, 50000000)
+    # Kind 5: 3 x 5-star Type 41..44 family item -> one random 6-star item
+    # from the same family, 10M 金币 (matches PM_LayerStoneCompose's 10.00百万).
+    co_grant_item(20007, 10000000)
     drain_pushes(co)
     bag_s0, wallet_s0 = co_bag(), co_wallet()
     stone_status = combine_do(co, 5, 0, 0, [5013, 5013, 5013])
@@ -11449,17 +11467,45 @@ def run(port: int, account: str) -> bool:
     stone_item = stone_equips[0][0] if len(stone_equips) == 1 else 0
     stone_meta = box_item_meta().get(stone_item, (0, 0))
     failures += not step(
-        "kind 5 stone compose charges 50M 金币 and pushes one 6-star Type 41 "
-        "equipment via 0x3394",
+        "kind 5 stone compose charges 10M 金币 and pushes one 6-star "
+        "Type 41..44 equipment via 0x3394",
         stone_status == 0 and stone_gers == [] and len(stone_equips) == 1
-        and stone_meta[0] == 41 and stone_meta[1] == 6
+        and 41 <= stone_meta[0] <= 44 and stone_meta[1] == 6
         and stone_equips[0][1:] == (1, 0, 6)
         and bag_s1.get(5013, 0) == bag_s0.get(5013, 0) - 3
         and bag_s1.get(stone_item, 0) == bag_s0.get(stone_item, 0) + 1
-        and wallet_s1 == (wallet_s0[0] - 50000000, wallet_s0[1]),
+        and wallet_s1 == (wallet_s0[0] - 10000000, wallet_s0[1]),
         f"status={stone_status} equips={stone_equips} meta={stone_meta} "
         f"bag5013={bag_s0.get(5013)}->{bag_s1.get(5013)} "
         f"wallet={wallet_s0}->{wallet_s1}")
+
+    # Kind 5 also accepts three different type ids from the same 5-star family,
+    # matching the UI auto-add (5013 + 5014 + 5015) and its 10M cost label.
+    co_grant_item(5013, 1)
+    co_grant_item(5014, 1)
+    co_grant_item(5015, 1)
+    co_grant_item(20007, 10000000)
+    drain_pushes(co)
+    bag_m0, wallet_m0 = co_bag(), co_wallet()
+    mixed_status = combine_do(co, 5, 0, 0, [5013, 5014, 5015])
+    mixed_gers, mixed_equips = combine_pushes(co)
+    bag_m1, wallet_m1 = co_bag(), co_wallet()
+    mixed_item = mixed_equips[0][0] if len(mixed_equips) == 1 else 0
+    mixed_meta = box_item_meta().get(mixed_item, (0, 0))
+    failures += not step(
+        "kind 5 stone compose accepts mixed type ids in one 5-star family "
+        "and charges 10M 金币",
+        mixed_status == 0 and mixed_gers == [] and len(mixed_equips) == 1
+        and 41 <= mixed_meta[0] <= 44 and mixed_meta[1] == 6
+        and mixed_equips[0][1:] == (1, 0, 6)
+        and all(bag_m1.get(i, 0) == bag_m0.get(i, 0) - 1
+                for i in (5013, 5014, 5015))
+        and bag_m1.get(mixed_item, 0) == bag_m0.get(mixed_item, 0) + 1
+        and wallet_m1 == (wallet_m0[0] - 10000000, wallet_m0[1]),
+        f"status={mixed_status} equips={mixed_equips} meta={mixed_meta} "
+        f"bag={[bag_m0.get(i) for i in (5013, 5014, 5015)]}->"
+        f"{[bag_m1.get(i) for i in (5013, 5014, 5015)]} "
+        f"wallet={wallet_m0}->{wallet_m1}")
 
     # Kind 1 item recipe 1501: 2 x 10504 -> 10507 for 200,000 金币.
     co_grant_item(10504, 2)
@@ -11527,20 +11573,25 @@ def run(port: int, account: str) -> bool:
         f"status={rand2_status} equips={rand2_equips} meta={rand2_meta} "
         f"wallet={wallet_rnd0}->{wallet_rnd1}")
 
-    co_grant_item(10501, 5)
+    co_grant_item(10501, 3)
     co_grant_item(20007, 1000000)
     drain_pushes(co)
+    bag_rnd2 = co_bag()
     wallet_rnd2 = co_wallet()
-    rand3_status = combine_do(co, 3, 0, 2, [10501] * 5)
+    rand3_status = combine_do(co, 3, 0, 2, [10501] * 3)
     _, rand3_equips = combine_pushes(co)
     rand3_meta = box_item_meta().get(rand3_equips[0][0], (0, 0)) if rand3_equips else (0, 0)
     failures += not step(
-        "kind 3 random platform combine uses the same category-2 pool and cost",
+        "kind 3 72专场 category-2 combine consumes three same-star items and "
+        "charges one 500,000 金币 cost cell",
         rand3_status == 0 and len(rand3_equips) == 1
         and rand3_meta[0] not in (61, 62, 108, 109, 110, 111)
         and rand3_meta[1] == 6
+        and rand3_equips[0][1:] == (1, 0, 6)
+        and co_bag().get(10501, 0) == bag_rnd2.get(10501, 0) - 3
         and co_wallet() == (wallet_rnd2[0] - 500000, wallet_rnd2[1]),
         f"status={rand3_status} equips={rand3_equips} meta={rand3_meta} "
+        f"bag10501={bag_rnd2.get(10501)}->{co_bag().get(10501)} "
         f"wallet={wallet_rnd2}->{co_wallet()}")
 
     co_grant_item(10501, 10)
@@ -11586,31 +11637,27 @@ def run(port: int, account: str) -> bool:
         f"bag10313={bag_zero0.get(10313)}->{co_bag().get(10313)} "
         f"wallet={wallet_zero0}->{co_wallet()}")
 
-    # Category 1 random ger combine: 5 x 5020 (5-star) -> one 6-star spirit.
-    co_grant_ger(5020, 5)
+    # 72专场 category 1 is gated to 2转 (wire quality 20) spirits; three
+    # ordinary 5-star 5020 must be refused without touching the wallet.
+    co_grant_ger(5020, 3)
     co_grant_item(20007, 1000000)
     drain_pushes(co)
     gers_before_rg = co_gers()
-    uids_before_rg = {g["ger_id"] for g in gers_before_rg}
     all_5020 = [g["ger_id"] for g in gers_before_rg if g["type_id"] == 5020]
-    rand_ger_uids = all_5020[-5:]
+    rand_ger_uids = all_5020[-3:]
     starter_uid = all_5020[0]
     wallet_rg0 = co_wallet()
     rand_ger_status = combine_do(co, 3, 0, 1, rand_ger_uids)
     rand_ger_gers, rand_ger_equips = combine_pushes(co)
     gers_rg = co_gers()
-    rg_new = next((g for g in gers_rg if g["ger_id"] not in uids_before_rg), None)
     failures += not step(
-        "kind 3 category-1 random combine turns five 5020 into one 6-star "
-        "spirit and keeps the untouched starter",
-        rand_ger_status == 0 and rand_ger_equips == []
-        and len(rand_ger_gers) == 1 and rand_ger_gers[0][1] == 1
-        and rand_ger_gers[0][2] == 6 and rg_new is not None
-        and rg_new["star"] == 6
+        "kind 3 72专场 category-1 refuses non-2转 spirits and keeps every row",
+        rand_ger_status == 4 and rand_ger_gers == [] and rand_ger_equips == []
+        and {g["ger_id"] for g in gers_rg}
+        == {g["ger_id"] for g in gers_before_rg}
         and starter_uid in {g["ger_id"] for g in gers_rg}
-        and not (set(rand_ger_uids) & {g["ger_id"] for g in gers_rg})
-        and co_wallet() == (wallet_rg0[0] - 1000000, wallet_rg0[1]),
-        f"status={rand_ger_status} push={rand_ger_gers} new={rg_new} "
+        and co_wallet() == wallet_rg0,
+        f"status={rand_ger_status} push={rand_ger_gers} "
         f"starter={starter_uid} wallet={wallet_rg0}->{co_wallet()}")
 
     # Kind 6: 3 x 16401 + 10M 金币 -> 16501.
@@ -11800,6 +11847,34 @@ def run(port: int, account: str) -> bool:
         f"second={second_code}/{second_new} abandon={abandon} "
         f"row={row_after_abandon} wallet={wallet_m2}->{co_wallet()} "
         f"missing={missing_convert}/{missing_commit} bad_star={bad_star_code}")
+
+    # Mirror tier comes from the template's 5/6/7-star field, not from
+    # gerQuallity: a fresh 5-star 5020 must convert inside 5010..5150 for 500
+    # diamonds, and commit must keep gerQuallity unchanged.
+    drain_pushes(co)
+    before_m5_uids = {g["ger_id"] for g in co_gers()}
+    co_grant_ger(5020, 1)
+    m5_row = next((g for g in co_gers() if g["ger_id"] not in before_m5_uids), None)
+    m5_uid = m5_row["ger_id"] if m5_row is not None else 0
+    wallet_5a = co_wallet()
+    m5_code, m5_new = ger_mirror_convert(co, m5_uid)
+    m5_commit = ger_mirror_commit(co, 1)
+    combine_pushes(co)
+    wallet_5b = co_wallet()
+    m5_after = next((g for g in co_gers() if g["ger_id"] == m5_uid), None)
+    failures += not step(
+        "mirror convert uses the 5-star template tier (5010..5150, 500 "
+        "diamonds) and commit preserves gerQuallity",
+        m5_row is not None and m5_row["type_id"] == 5020
+        and m5_row["star"] == 5
+        and m5_code == 1 and m5_new is not None
+        and 5010 <= m5_new <= 5150 and m5_new != 5020
+        and m5_commit == 1
+        and m5_after is not None and m5_after["type_id"] == m5_new
+        and m5_after["star"] == 5
+        and wallet_5b == (wallet_5a[0], wallet_5a[1] - 500),
+        f"row={m5_row} code={m5_code}/{m5_new} commit={m5_commit} "
+        f"after={m5_after} wallet={wallet_5a}->{wallet_5b}")
 
     # 404 膜拜钻石兽 (TK_LayerUnionOrz / TK_UnionManager, schema v49):
     # cs_family_worship 0x343a -> 0x343b, cs_family_worship_fight 0x343c ->
@@ -12291,7 +12366,9 @@ def run(port: int, account: str) -> bool:
                 and row["point"] > 0 and row["owner_name"] != ""
                 for row in own_rows)
         and [row["template_id"] for row in bounty_rows0] == list(range(201, 206))
-        and all(row["state"] == 1 and row["owner_role_id"] != hm_uid
+        and all(row["state"] == 3 and row["timeout"] > 0
+                and row["role_id"] == row["owner_role_id"]
+                and row["owner_role_id"] != hm_uid
                 for row in bounty_rows0)
         and accept0 == 0 and accept_max0 == 3,
         f"code={hm_code} own={len(own_rows)}/{own_done} "
@@ -12299,76 +12376,136 @@ def run(port: int, account: str) -> bool:
         f"bounty={len(bounty_rows0)}/{bounty_done} accept={accept0}/{accept_max0} "
         f"point={hm_snap0.get('homeland_point')}")
 
-    # Own task: op 1 start, op 2 commit, op 3 stop. Start selects three spirit
-    # uids; stop returns the row to assigned? No: state 1 (claimable start)
-    # with the owner's roleID, so the same task can be started again.
+    # Own task: op 1 start (state 2) selects three spirit uids; op 3 stop
+    # returns it to state 1 with assignee=owner and clears the uids; op 2 is
+    # the 悬赏 action and rejects state 2.
     own_start = home_task_operate(hm, 1, 101, own_rows[0]["role_id"],
                                  [hm_ger_uid, hm_ger_uid, hm_ger_uid])
+    own_start_push = next((p for p in hm.pushes
+                           if p.cmd == SC_HOME_TASK_INFO), None)
+    hm.pushes.clear()
+    own_push_rows1, own_push_done1 = (
+        parse_home_task_info(own_start_push.payload)
+        if own_start_push is not None else ([], False))
     own_rows1, own_done1 = home_task_info(hm)
-    own_stop = home_task_operate(hm, 3, 101, hm_uid,
-                                [hm_ger_uid, hm_ger_uid, hm_ger_uid])
+    own_post_during = home_task_operate(hm, 2, 101, hm_uid, [])
+    own_stop = home_task_operate(hm, 3, 101, hm_uid, [])
+    own_stop_push = next((p for p in hm.pushes
+                          if p.cmd == SC_HOME_TASK_INFO), None)
+    hm.pushes.clear()
+    own_push_rows2, own_push_done2 = (
+        parse_home_task_info(own_stop_push.payload)
+        if own_stop_push is not None else ([], False))
     own_rows2, own_done2 = home_task_info(hm)
     failures += not step(
-        "cs_home_task_operate starts an own task (u8,u32,u16,u64xN,u32 wire) "
-        "and stop returns it to state 1",
+        "cs_home_task_operate starts an own task (u8,u32,u16,u64xN,u32 wire), "
+        "rejects 悬赏 while state 2, stops back to state 1 and pre-pushes 0x514c",
         own_start == 1 and own_done1 and own_rows1[0]["state"] == 2
         and own_rows1[0]["role_id"] == hm_uid
         and own_rows1[0]["timeout"] > 0
         and own_rows1[0]["ger_uids"] == [hm_ger_uid] * 3
+        and own_push_done1 and len(own_push_rows1) == 7
+        and own_push_rows1[0]["state"] == 2
+        and own_push_rows1[0]["ger_uids"] == [hm_ger_uid] * 3
+        and own_post_during == 2
         and own_stop == 1 and own_done2 and own_rows2[0]["state"] == 1
-        and own_rows2[0]["timeout"] == 0 and own_rows2[0]["ger_uids"] == [],
+        and own_rows2[0]["role_id"] == own_rows[0]["owner_role_id"]
+        and own_rows2[0]["timeout"] == 0 and own_rows2[0]["ger_uids"] == []
+        and own_push_done2 and len(own_push_rows2) == 7
+        and own_push_rows2[0]["state"] == 1
+        and own_push_rows2[0]["ger_uids"] == [],
         f"start={own_start} row={own_rows1[0] if own_rows1 else None} "
-        f"stop={own_stop} back={own_rows2[0] if own_rows2 else None}")
+        f"push1={own_push_rows1[0] if own_push_rows1 else None} "
+        f"post_during={own_post_during} "
+        f"stop={own_stop} back={own_rows2[0] if own_rows2 else None} "
+        f"push2={own_push_rows2[0] if own_push_rows2 else None}")
 
-    # Bounty: three concurrent accepts, the fourth is status 6 (accept max);
-    # stop frees a slot and then the fourth can start.
+    # Own task op 2 is 悬赏上架: state 1 -> state 3, assignee=self, timeout set,
+    # clears selected gers, pre-pushes 0x514c and does NOT award 家园点.
+    own2_post = home_task_operate(hm, 2, 102, hm_uid, [])
+    own2_task_push = next((p for p in hm.pushes
+                           if p.cmd == SC_HOME_TASK_INFO), None)
+    own2_push_rows, own2_push_done = (
+        parse_home_task_info(own2_task_push.payload)
+        if own2_task_push is not None else ([], False))
+    own2_point_push = [Reader(p.payload).u32() for p in hm.pushes
+                       if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+    hm.pushes.clear()
+    own_rows3, own_done3 = home_task_info(hm)
+    hm_snap_own = role_snapshot(hm)
+    own_start_posted = home_task_operate(hm, 1, 102, hm_uid, [hm_ger_uid] * 3)
+    hm.pushes.clear()
+    failures += not step(
+        "cs_home_task_operate op 2 posts an own task as 悬赏 (state 3), "
+        "pre-pushes 0x514c and leaves 家园点 at 0",
+        own2_post == 1 and own_done3 and own_rows3[1]["state"] == 3
+        and own_rows3[1]["role_id"] == hm_uid
+        and own_rows3[1]["timeout"] > 0
+        and own_rows3[1]["ger_uids"] == []
+        and own2_push_done and len(own2_push_rows) == 7
+        and own2_push_rows[1]["state"] == 3
+        and own2_push_rows[1]["timeout"] > 0
+        and own2_point_push == []
+        and hm_snap_own["homeland_point"] == hm_snap0["homeland_point"]
+        and own_start_posted == 2,
+        f"post={own2_post} row={own_rows3[1] if len(own_rows3) > 1 else None} "
+        f"push={own2_push_rows[1] if len(own2_push_rows) > 1 else None} "
+        f"point_push={own2_point_push} point={hm_snap_own.get('homeland_point')} "
+        f"start_posted={own_start_posted}")
+
+    # Bounty: three concurrent accepts (state 4), the fourth is status 6
+    # (accept max); stop returns the accepted bounty to state 3 and frees a slot.
     started = [home_task_operate(hm, 1, row["template_id"], row["owner_role_id"],
                                  [hm_ger_uid] * 3)
                for row in bounty_rows0[:3]]
     b1, acc1, _, bdone1 = home_bounty_info(hm)
     fourth = home_task_operate(hm, 1, bounty_rows0[3]["template_id"],
                                bounty_rows0[3]["owner_role_id"], [hm_ger_uid] * 3)
-    stop203 = home_task_operate(hm, 3, 203, b1[2]["role_id"], [hm_ger_uid] * 3)
+    stop203 = home_task_operate(hm, 3, 203, b1[2]["role_id"], [])
     b2, acc2, _, bdone2 = home_bounty_info(hm)
     start204 = home_task_operate(hm, 1, 204, bounty_rows0[3]["owner_role_id"],
                                  [hm_ger_uid] * 3)
     b3, acc3, _, bdone3 = home_bounty_info(hm)
     failures += not step(
-        "cs_home_bounty_task_info accepts three bounties, answers 6 at the "
-        "accept cap and freeing one lets the next start",
+        "cs_home_bounty_task_info accepts three bounties as state 4, answers 6 "
+        "at the accept cap and freeing one lets the next start",
         started == [1, 1, 1] and bdone1 and acc1 == 3
-        and all(row["state"] == 2 and row["role_id"] == hm_uid for row in b1[:3])
+        and all(row["state"] == 4 and row["role_id"] == hm_uid
+                and row["timeout"] > 0 for row in b1[:3])
         and fourth == 6 and stop203 == 1 and bdone2 and acc2 == 2
-        and b2[2]["state"] == 1 and start204 == 1 and bdone3 and acc3 == 3
-        and b3[3]["state"] == 2 and b3[3]["role_id"] == hm_uid,
+        and b2[2]["state"] == 3
+        and b2[2]["role_id"] == b2[2]["owner_role_id"]
+        and b2[2]["timeout"] > 0
+        and start204 == 1 and bdone3 and acc3 == 3
+        and b3[3]["state"] == 4 and b3[3]["role_id"] == hm_uid,
         f"started={started} acc1={acc1} fourth={fourth} stop203={stop203} "
-        f"acc2={acc2} start204={start204} acc3={acc3}")
+        f"acc2={acc2} start204={start204} acc3={acc3} "
+        f"states={[r['state'] for r in b3]}")
 
+    # op 2 only posts own state-1 tasks; accepted bounties reject it. op 3 only
+    # stops state 2 own tasks or accepted state 4 bounties, not a posted state 3.
     hm.pushes.clear()
-    commit_results = [home_task_operate(hm, 2, template, hm_uid, [hm_ger_uid] * 3)
-                      for template in (201, 202, 204)]
+    commit_bounty = home_task_operate(hm, 2, 201, hm_uid, [])
+    stop_own_posted = home_task_operate(hm, 3, 102, hm_uid, [])
     hm.call(CMD_VERSION)
     point_pushes = [Reader(payload.payload).u32() for payload in hm.pushes
                     if payload.cmd == SC_ROLE_UPDATE_HOMELAND]
     b4, acc4, _, bdone4 = home_bounty_info(hm)
-    expected_point = sum(row["point"] for row in (bounty_rows0[0], bounty_rows0[1],
-                                                  bounty_rows0[3]))
     hm_snap_tasks = role_snapshot(hm)
     failures += not step(
-        "committing bounties pays point, pushes 0x279f and marks the rows 4",
-        commit_results == [1, 1, 1] and bdone4 and acc4 == 0
-        and [row["state"] for row in b4] == [4, 4, 1, 4, 1]
-        and point_pushes == [bounty_rows0[0]["point"],
-                             bounty_rows0[0]["point"] + bounty_rows0[1]["point"],
-                             expected_point]
-        and hm_snap_tasks["homeland_point"] == expected_point,
-        f"commit={commit_results} acc4={acc4} states={[r['state'] for r in b4]} "
-        f"pushes={point_pushes} point={hm_snap_tasks['homeland_point']} "
-        f"want={expected_point}")
+        "cs_home_task_operate rejects 悬赏 on bounties and stop on posted own "
+        "tasks, and settlement waits for the timer (no 0x279f yet)",
+        commit_bounty == 2 and stop_own_posted == 2 and bdone4 and acc4 == 3
+        and [row["state"] for row in b4] == [4, 4, 3, 4, 3]
+        and point_pushes == []
+        and hm_snap_tasks["homeland_point"] == hm_snap0["homeland_point"],
+        f"commit_bounty={commit_bounty} stop_posted={stop_own_posted} "
+        f"acc4={acc4} states={[r['state'] for r in b4]} pushes={point_pushes} "
+        f"point={hm_snap_tasks['homeland_point']}")
 
-    # cs_home_up_stage 0x5145: gates stage 1 by item 20045=990000 or the same
-    # amount of 家园点 plus building types 1..3 at level 10. Fail first, then
-    # buy those levels with gold mail and succeed via the points wallet.
+    # cs_home_up_stage 0x5145: gates stage 1 by building types 1..3 at level 10
+    # and item 20045=990000 (or the same amount of 家园点). Fail first, buy the
+    # levels with gold mail, then fund 20045 mail and consume the item wallet.
     up_fail0 = home_up_stage(hm)
     up_fail_point = role_snapshot(hm)["homeland_point"]
     for _ in range(14):
@@ -12383,12 +12520,16 @@ def run(port: int, account: str) -> bool:
                 for _ in range(rr.u16()):
                     rr.u32(); rr.u32(); rr.u32()
             build_results.append(res)
+    mail_grant(hm, MAIL_BOX, MAIL_TID, "home stage item", 20045, 990000)
+    mail_draw_all(hm)
+    bag_before_up = dict(bag_items(hm))
     hm.pushes.clear()
     up_status = home_up_stage(hm)
     hm.call(CMD_VERSION)
     stage_push = next((p for p in hm.pushes if p.cmd == SC_HOME_INFO), None)
     stage_push_point = [Reader(p.payload).u32() for p in hm.pushes
                         if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+    bag_after_up = dict(bag_items(hm))
     stage_after, builds_after, win_rate_after, stage_done = read_home_info(
         Reader(hm.call(CMD_HOME_INFO).payload))
     point_after_up = role_snapshot(hm)["homeland_point"]
@@ -12399,20 +12540,23 @@ def run(port: int, account: str) -> bool:
         pr = Reader(stage_push.payload)
         pushed_stage = (pr.u8(), pr.pos <= len(pr.data))
     failures += not step(
-        "cs_home_up_stage refuses unmet gates, consumes 990000 家园点 at stage 1, "
-        "pushes sc_home_info + 0x279f and reaches stage 2",
-        up_fail0 == 2 and up_fail_point == expected_point
+        "cs_home_up_stage refuses unmet gates, consumes 990000 家园物资 (20045) "
+        "at stage 1, pushes sc_home_info and reaches stage 2",
+        up_fail0 == 2 and up_fail_point == hm_snap0["homeland_point"]
         and build_results == [1] * 30
         and up_status == 1 and stage_push is not None
         and pushed_stage is not None and pushed_stage[0] == 2
-        and stage_push_point == [expected_point - 990000]
+        and stage_push_point == []
+        and bag_before_up.get(20045, 0) >= 990000
+        and bag_after_up.get(20045, 0) == bag_before_up.get(20045, 0) - 990000
         and stage_done and stage_after == 2
         and all(next(b for b in builds_after if b["type"] == t)["level"] == 10
                 for t in (1, 2, 3))
-        and point_after_up == expected_point - 990000
+        and point_after_up == hm_snap0["homeland_point"]
         and up_fail1 == 2 and point_after_fail1 == point_after_up,
         f"fail0={up_fail0} builds={set(build_results)} up={up_status} "
         f"push={pushed_stage} point_push={stage_push_point} "
+        f"bag45={bag_before_up.get(20045, 0)}->{bag_after_up.get(20045, 0)} "
         f"stage={stage_after}/{stage_done} point={point_after_up} "
         f"fail1={up_fail1}/{point_after_fail1}")
 
@@ -12534,44 +12678,28 @@ def run(port: int, account: str) -> bool:
         f"row={cirrus_rows5[1] if len(cirrus_rows5) > 1 else None}")
 
     # cs_home_exchange: 100 points per unit, both counts add up; invalid and
-    # insufficient requests answer 2; success pushes 0x279f + item updates.
+    # insufficient requests answer 2. The timed settlement that funds a
+    # successful exchange is exercised in persistence_check phase 63.
     hm_snap_ex0 = role_snapshot(hm)
     bag_before_ex = dict(bag_items(hm))
     hm.pushes.clear()
     ex_invalid = home_exchange(hm, 1001, 0)
-    ex_valid = home_exchange(hm, 2, 3)
+    ex_zero = home_exchange(hm, 0, 0)
+    ex_short = home_exchange(hm, 2, 3)
     hm.call(CMD_VERSION)
     ex_point_pushes = [Reader(p.payload).u32() for p in hm.pushes
                        if p.cmd == SC_ROLE_UPDATE_HOMELAND]
     bag_after_ex = dict(bag_items(hm))
-    ex_big = home_exchange(hm, 1000, 1000)
-    hm_snap_after_big = role_snapshot(hm)
-    ex_big2 = home_exchange(hm, 1000, 1000)
-    hm_snap_after_big2 = role_snapshot(hm)
-    bag_before_short = dict(bag_items(hm))
-    ex_short = home_exchange(hm, 100, 0)
     hm_snap_ex1 = role_snapshot(hm)
-    bag_after_short = dict(bag_items(hm))
     failures += not step(
-        "cs_home_exchange rejects bad/insufficient counts, spends 100 point per "
-        "unit and grants 20045 家园物资",
-        ex_invalid == 2 and ex_valid == 1
-        and ex_point_pushes == [hm_snap_ex0["homeland_point"] - 500]
-        and bag_after_ex.get(20045, 0) == bag_before_ex.get(20045, 0) + 5
-        and ex_big == 1
-        and hm_snap_after_big["homeland_point"] == hm_snap_ex0["homeland_point"] - 200500
-        and ex_big2 == 1
-        and hm_snap_after_big2["homeland_point"] == hm_snap_ex0["homeland_point"] - 400500
-        and ex_short == 2
-        and hm_snap_ex1["homeland_point"] == hm_snap_after_big2["homeland_point"]
-        and bag_after_short == bag_before_short
-        and bag_after_short.get(20045, 0) == bag_before_ex.get(20045, 0) + 4005
-        and hm_snap_ex1["homeland_point"] == 9500,
-        f"ex0={hm_snap_ex0['homeland_point']} invalid={ex_invalid} valid={ex_valid} "
-        f"pushes={ex_point_pushes} bag45={bag_before_ex.get(20045, 0)}->"
-        f"{bag_after_ex.get(20045, 0)} big={ex_big}/{hm_snap_after_big['homeland_point']} "
-        f"big2={ex_big2}/{hm_snap_after_big2['homeland_point']} "
-        f"short={ex_short}/{hm_snap_ex1['homeland_point']} bag={bag_after_short}")
+        "cs_home_exchange rejects >1000, zero and insufficient point requests",
+        ex_invalid == 2 and ex_zero == 2 and ex_short == 2
+        and ex_point_pushes == []
+        and hm_snap_ex1["homeland_point"] == hm_snap_ex0["homeland_point"]
+        and bag_after_ex == bag_before_ex,
+        f"point={hm_snap_ex0['homeland_point']} invalid={ex_invalid} "
+        f"zero={ex_zero} short={ex_short} pushes={ex_point_pushes} "
+        f"bag={bag_before_ex.get(20045, 0)}->{bag_after_ex.get(20045, 0)}")
 
     hm.close()
 

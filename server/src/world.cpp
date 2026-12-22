@@ -403,8 +403,13 @@ GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries)
 // five counters land on +0x18/+0x1c/+0x20/+0x24/+0x28, which
 // TK_RewardData's setCoin/setRoleExp/setGerExp/setGold/setReputation name
 // (note the game's split: coin = 金币, gold = 钻石). Item rows are 7 bytes
-// (typeID u16, level u16, rank u8, num u16) and ger rows 3 x u16
-// (typeID, level, star).
+// (typeID u16, level u16, rank u8, num u16) and ger rows 3 x u16. The client
+// stores the three ger words verbatim at +0..+5 of p_ger_view and its reward
+// conversion reads the spirit template id from +4 (the third word), e.g.
+// TK_RewardData::convert2TemplateValueArray @0x1e2ae10 and getAllItemsDetail
+// @0x1e2d??? read `*(u16*)(row + 4)`. Writing typeID first made every reward
+// spirit resolve to id 0 and crashed GerTemplete::getGerName on the popup.
+// So the wire row is (level, star, typeID).
 void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp, uint32_t ger_exp,
                      uint32_t gold, uint32_t reputation,
                      const std::vector<std::pair<uint32_t, uint32_t>>& items,
@@ -432,9 +437,10 @@ void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp, uint32_t 
   out->WriteU16(static_cast<uint16_t>(ger_rows));
   for (const auto& [ger_type, count] : gers) {
     for (uint32_t i = 0; i < count && i < 20; ++i) {
-      out->WriteU16(static_cast<uint16_t>(ger_type));
+      // p_ger_view keeps its typeID in the third u16 (+4 in TK_RewardData).
       out->WriteU16(1);  // level
       out->WriteU16(0);  // star: mail rewards do not carry one yet
+      out->WriteU16(static_cast<uint16_t>(ger_type));
     }
   }
 }
@@ -2479,14 +2485,19 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out
   (void)uid;
   out->WriteU16(static_cast<uint16_t>(stack.item_id));  //  1 0x28 setItemID
   out->WriteU16(0);                                     //  2 0x2a setItemLevel
-  out->WriteU8(0);                                      //  3 0x2c setItemRank
+  const bool exclusive_tier2 =
+      catalog_ != nullptr &&
+      (catalog_->FindItem(stack.item_id) != nullptr) &&
+      catalog_->FindItem(stack.item_id)->sub_star == 2;
+  out->WriteU8(exclusive_tier2 ? 100 : 0);              // 3 0x2c setItemRank
   out->WriteU32(stack.count);                           //  4 0x30 setItemNumber
   out->WriteU32(0);                                     //  5 0x4c
   out->WriteU32(0);                                     //  6 0x5c
   out->WriteU8(0);                                      //  7 0x60
   out->WriteU8(0);                                      //  8 0x61
   out->WriteU8(0);                                      //  9 0x62
-  out->WriteU16(0);                                     // 10 0x64 setItemUpStar
+  out->WriteU16(exclusive_tier2 ? 999 : 0);
+  // 10 0x64 setItemUpStar (exclusive Tier-2 items arrive already max refined)
   out->WriteU16(0);                                     // 11 attribute count
   out->WriteU16(0);                                     // 12 skill count
   out->WriteU16(0);                                     // 13 0x6a
@@ -2497,6 +2508,12 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out
 bool World::IsPlaneSplitItem(uint32_t item_id) const {
   const ItemProto* proto = catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
   return proto != nullptr && proto->type == kPlaneEquipItemType;
+}
+
+bool World::IsBagCopySplitItem(uint32_t item_id) const {
+  if (IsPlaneSplitItem(item_id)) return true;
+  const ItemProto* proto = catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+  return proto != nullptr && (proto->type == 94 || proto->type == 106);
 }
 
 void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
@@ -2517,7 +2534,7 @@ void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
   std::vector<BagRow> rows;
   for (const ItemStack& stack : items) {
     if (stack.count == 0) continue;
-    if (IsPlaneSplitItem(stack.item_id)) {
+    if (IsBagCopySplitItem(stack.item_id)) {
       const uint32_t copies = std::min(stack.count, kPlaneCopyMaxRows);
       for (uint32_t i = 0; i < copies; ++i) {
         rows.push_back(BagRow{PlaneCopyUid(stack.item_id, i),
@@ -2586,7 +2603,7 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
   for (const RewardEntry* entry : items) {
     if (entry == nullptr) continue;
     if (role->FindItem(entry->value) == nullptr) continue;
-    if (IsPlaneSplitItem(entry->value)) {
+    if (IsBagCopySplitItem(entry->value)) {
       // A Type-105 stack is announced row-by-row; 0x2975/0x2976 carry only one
       // uid/count, so a full 0x2984 refresh is the only frame that can rebuild
       // the copy rows without duplicating an existing uid.
@@ -2637,8 +2654,8 @@ void World::PushItemCounts(SessionState* session, const std::vector<uint32_t>& i
   Role* role = RoleOf(session);
   if (session == nullptr || role == nullptr || item_ids.empty()) return;
   for (uint32_t item_id : item_ids) {
-    if (IsPlaneSplitItem(item_id)) {
-      // Same reason as PushItems: a Type-105 count change (or deletion) has to
+    if (IsBagCopySplitItem(item_id)) {
+      // Same reason as PushItems: a split-copy count change (or deletion) has to
       // rebuild the copy rows, which only the full 0x2984 refresh can do.
       PushBagRefresh(session, pre_push);
       return;
@@ -2844,7 +2861,10 @@ void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_i
   out->WriteU64(item_uid);  //  0 0x20 setItemUID
   out->WriteU16(item_id);   //  1 0x28 setItemID
   out->WriteU16(0);         //  2 0x2a setItemLevel
-  out->WriteU8(0);          //  3 0x2c setItemRank
+  const bool exclusive_tier2 =
+      catalog_ != nullptr && catalog_->FindItem(item_id) != nullptr &&
+      catalog_->FindItem(item_id)->sub_star == 2;
+  out->WriteU8(exclusive_tier2 ? 100 : 0);  // 3 0x2c setItemRank
   out->WriteU64(ger_id);    //  4 0x38 setItemGerID
   out->WriteU8(pos);        //  5 0x48 setItemPos
   out->WriteU32(0);         //  6 0x4c
@@ -2852,7 +2872,8 @@ void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_i
   out->WriteU8(0);          //  8 0x60
   out->WriteU8(0);          //  9 0x61
   out->WriteU8(0);          // 10 0x62
-  out->WriteU16(0);         // 11 0x64 setItemUpStar
+  out->WriteU16(exclusive_tier2 ? 999 : 0);
+  // 11 0x64 setItemUpStar (exclusive Tier-2 items arrive already max refined)
   out->WriteU16(0);         // 12 attribute count
   out->WriteU16(0);         // 13 0x6a
   out->WriteU16(0);         // 14 0x6c
@@ -3527,47 +3548,57 @@ void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out
   out->WriteU32(0);            // reward list: empty
 }
 
+void World::WriteGerPosListPayload(const Role* role, SerBuffer* out) {
+  const size_t team_count =
+      role == nullptr ? 0 : std::min<size_t>(role->gers.size(), 6);
+  out->WriteU16(static_cast<uint16_t>(team_count));
+  if (role != nullptr) {
+    for (size_t slot = 0; slot < team_count; ++slot) {
+      const Ger& ger = role->gers[slot];
+      std::vector<uint32_t> fielded_equips;
+      for (const auto& [item_id, rec] : role->equips) {
+        if (rec.ger_id == static_cast<uint64_t>(ger.id) &&
+            role->FindItem(item_id) != nullptr) {
+          fielded_equips.push_back(item_id);
+        }
+      }
+      out->WriteU64(static_cast<uint64_t>(ger.id));
+      out->WriteU8(static_cast<uint8_t>(slot + 1));
+      out->WriteU16(static_cast<uint16_t>(fielded_equips.size()));
+      for (uint32_t item_id : fielded_equips) {
+        out->WriteU64(static_cast<uint64_t>(item_id));
+      }
+      out->WriteU16(0);  // per-slot extra attribute count
+    }
+  }
+  out->WriteU8(0);   // saved tag
+  out->WriteU8(0);   // team flag
+  out->WriteU16(0);  // icon count
+}
+
+void World::PushGerPosList(SessionState* session) {
+  if (session == nullptr) return;
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  SerBuffer payload;
+  WriteGerPosListPayload(role, &payload);
+  QueuePush(session->id, kScGerPosList, payload.raw());
+}
+
 void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
   // TK_TeamData::sc_ger_pos_list (0x1e80b14) reads, in order:
-  //   sc_ger_pos_list_readList (0x1e806d8) -> u16 flag; flag == 0 returns early,
-  //     otherwise u64 ger uid (looked up with TK_GerManager::getGerDataByUID,
-  //     which logs "UID:%llu ger instance not exist" on a miss), u8 pos where the
-  //     client indexes pos - 1, then a u16 sub-group count
+  //   sc_ger_pos_list_readList (0x1e806d8) -> u16 count; 0 clears the team,
+  //     otherwise per slot a u64 ger uid (looked up with
+  //     TK_GerManager::getGerDataByUID, which logs "UID:%llu ger instance not
+  //     exist" on a miss), u8 pos where the client indexes pos - 1, then a u16
+  //     sub-group count
   //   u8 saved_tag, u8 team flag, then PM_NewTeamManager::recieve_icon
   //     (0x191764c) -> u16 icon count + count * (u8, u8)
   // The old 2-byte stub stopped after the flag, so the client read saved_tag and
   // the icon list past the end of the buffer and never learned which ger is
   // fielded.
-  Role* role = RoleOf(session);
-  const Ger* fielded = (role != nullptr && !role->gers.empty()) ? &role->gers.front() : nullptr;
-  std::vector<uint32_t> fielded_equips;
-  if (role != nullptr && fielded != nullptr) {
-    for (const auto& [item_id, rec] : role->equips) {
-      if (rec.ger_id == static_cast<uint64_t>(fielded->id) &&
-          role->FindItem(item_id) != nullptr) {
-        fielded_equips.push_back(item_id);
-      }
-    }
-  }
-  if (fielded == nullptr) {
-    out->WriteU16(0);
-  } else {
-    out->WriteU16(1);
-    out->WriteU64(static_cast<uint64_t>(fielded->id));
-    out->WriteU8(1);
-    // Per-team-slot equipment list: u16 count, then one u64 item uid each.
-    // TK_TeamData::equipUpByItemUID (0x1e802c4) resolves the uid against
-    // ItemManager and stores it with TeamDataStruct::equipUpItem(item, item->pos),
-    // so the gem only reaches team slot 1 when its ItemData carries pos 33
-    // (that comes from sc_item_equip, queued right after the bag).
-    out->WriteU16(static_cast<uint16_t>(fielded_equips.size()));
-    for (uint32_t item_id : fielded_equips) out->WriteU64(static_cast<uint64_t>(item_id));
-  }
-  out->WriteU16(0);  // extra count
-  out->WriteU8(0);   // saved tag
-  out->WriteU8(0);   // team flag
-  out->WriteU16(0);  // icon count
+  WriteGerPosListPayload(RoleOf(session), out);
 
   // 0x3B67 is a broadcast, not a reply: TK_TeamData::onServerMsgRecv and
   // TK_SceneLoading::onServerMsgRecv (loading index TRFIGHTPOWER) both wait for
@@ -4948,12 +4979,14 @@ uint8_t CombineGerStar(const Catalog& catalog, uint16_t type_id, uint8_t fallbac
 }
 
 // PM_LayerStoneCompose::ComposePosIsNotNull's 1..8 mode mapping: the item type
-// range and star select one line of 3-item stone compose, whose 金币 cost is
-// 10M for modes 1/2/4/6/8 (or 10M/50M per the mode family below).
+// family and star select one line of 3-item stone compose. Three items from the
+// same family may mix type ids and produce one random next-star item from that
+// family; the client shows 10M 金币 for 5-star inputs and 50M for 6-star inputs.
 struct StoneMode {
   int mode = 0;
   uint32_t coin_cost = 0;
-  uint16_t output_type = 0;
+  uint16_t type_lo = 0;
+  uint16_t type_hi = 0;
 };
 
 StoneMode ResolveStoneMode(const Catalog& catalog, uint32_t item_id) {
@@ -4963,23 +4996,23 @@ StoneMode ResolveStoneMode(const Catalog& catalog, uint32_t item_id) {
   const uint16_t t = proto->type;
   if (proto->star == 5) {
     if (t >= 57 && t <= 60) {
-      out = {1, 10000000, t};
+      out = {1, 10000000, 57, 60};
     } else if (t >= 41 && t <= 44) {
-      out = {2, 50000000, t};
+      out = {2, 10000000, 41, 44};
     } else if (t >= 85 && t <= 88) {
-      out = {6, 10000000, t};
+      out = {6, 10000000, 85, 88};
     } else if (t >= 81 && t <= 84) {
-      out = {5, 50000000, t};
+      out = {5, 10000000, 81, 84};
     }
   } else if (proto->star == 6) {
     if (t >= 57 && t <= 60) {
-      out = {3, 10000000, t};
+      out = {3, 50000000, 57, 60};
     } else if (t >= 41 && t <= 44) {
-      out = {4, 50000000, t};
+      out = {4, 50000000, 41, 44};
     } else if (t >= 85 && t <= 88) {
-      out = {7, 10000000, t};
+      out = {7, 50000000, 85, 88};
     } else if (t >= 81 && t <= 84) {
-      out = {8, 50000000, t};
+      out = {8, 50000000, 81, 84};
     }
   }
   return out;
@@ -5077,6 +5110,90 @@ uint8_t PlanRandomCombine(const Catalog& catalog, const Role& role, uint8_t cate
   return kCombineFailNone;
 }
 
+// 72专场 (PM_RandomComposePlatformEx create72 -> PM_LayerComposePlatform
+// platform type 5): three same-star 2转 spirits (wire quality 20) or three
+// same-star category items combine into one next-star unit while the spirit
+// quality stays 20.  The RandomCombine cost grid is charged for the input star.
+uint8_t PlanRandom72(const Catalog& catalog, const Role& role, uint8_t category,
+                     const std::vector<uint64_t>& uids, std::mt19937_64& rng,
+                     CombinePlan* plan) {
+  if (category < 1 || category > 7 || uids.size() != 3) {
+    return kCombineFailBadTarget;
+  }
+  if (category == 1) {
+    uint8_t star = 0;
+    uint16_t quality = 0;
+    std::unordered_set<uint64_t> seen;
+    for (uint64_t uid : uids) {
+      const Ger* ger = FindGerById(const_cast<Role*>(&role), uid);
+      if (ger == nullptr || !seen.insert(uid).second) return kCombineFailBadTarget;
+      const GerProto* proto = catalog.FindAnyGer(ger->type_id);
+      if (proto == nullptr || proto->star < 1 || proto->star > 7) {
+        return kCombineFailBadTarget;
+      }
+      if (star == 0) {
+        star = proto->star;
+        quality = ger->star;
+      } else if (proto->star != star || ger->star != quality) {
+        return kCombineFailBadTarget;
+      }
+    }
+    if (quality != 20 || !catalog.HasRandomCombineCost(category, star)) {
+      return kCombineFailBadTarget;
+    }
+    const uint32_t cost = catalog.RandomCombineCost(category, star);
+    if (cost > static_cast<uint64_t>(std::max<int64_t>(0, role.gold))) {
+      return kCombineFailNoCoin;
+    }
+    const std::vector<uint16_t> candidates =
+        catalog.RandomCombineGerCandidates(static_cast<uint8_t>(star + 1));
+    if (candidates.empty()) return kCombineFailBadTarget;
+    const uint16_t target = candidates[CombinePick(rng, candidates.size())];
+    plan->gold_cost += cost;
+    plan->remove_gers = uids;
+    Ger ger;
+    ger.type_id = target;
+    ger.star = quality;
+    ger.level = 1;
+    plan->add_gers.push_back(ger);
+    return kCombineFailNone;
+  }
+  uint8_t star = 0;
+  std::unordered_map<uint32_t, uint32_t> need;
+  for (uint64_t uid : uids) {
+    if (uid == 0 || uid > 0xFFFFFFFFULL) return kCombineFailBadRequest;
+    const uint32_t item_id = static_cast<uint32_t>(uid);
+    const ItemProto* proto = catalog.FindItem(item_id);
+    if (proto == nullptr || !catalog.ItemInRandomCategory(proto->type, category)) {
+      return kCombineFailBadTarget;
+    }
+    if (star == 0) {
+      star = proto->star;
+    } else if (proto->star != star) {
+      return kCombineFailBadTarget;
+    }
+    ++need[item_id];
+  }
+  if (star < 1 || star > 7 || !catalog.HasRandomCombineCost(category, star)) {
+    return kCombineFailBadTarget;
+  }
+  for (const auto& [item_id, n] : need) {
+    const ItemStack* stack = role.FindItem(item_id);
+    if (stack == nullptr || stack->count < n) return kCombineFailItemShort;
+  }
+  const uint32_t cost = catalog.RandomCombineCost(category, star);
+  if (cost > static_cast<uint64_t>(std::max<int64_t>(0, role.gold))) {
+    return kCombineFailNoCoin;
+  }
+  const std::vector<uint32_t> candidates =
+      catalog.RandomCombineItemCandidates(category, static_cast<uint8_t>(star + 1));
+  if (candidates.empty()) return kCombineFailBadTarget;
+  plan->gold_cost += cost;
+  for (const auto& [item_id, n] : need) plan->consume_items[item_id] += n;
+  plan->add_items.emplace_back(candidates[CombinePick(rng, candidates.size())], 1);
+  return kCombineFailNone;
+}
+
 // Template recipe (kind 1, and kind 2 when param2 names a recipe).
 uint8_t PlanCombineRecipe(const Catalog& catalog, const Role& role, uint16_t recipe_id,
                           uint8_t recipe_type, const std::vector<uint64_t>& uids,
@@ -5131,8 +5248,10 @@ void World::OnCombineMegaInfo(SessionState* session, SerBuffer* in, SerBuffer* o
   (void)session;
   (void)in;
   // 0x339A sc_combine_mega_info: each row is {u16 megaGerID, 3 x u64, item rows,
-  // ger rows}. The 20 description/mega rows are advertised with zero extra cost
-  // because the server has no separate mega-material table.
+  // ger rows}. The 20 description/mega rows carry no item cost, but the client
+  // needs the base spirit row so the requirement label and the material picker
+  // resolve the right owned spirit (empty ger rows left both showing the first
+  // icon's Pikachu). A ger row is {u32 gerTypeID, u32 num, u32 level, u32 quality}.
   const std::vector<CombineMegaProto>& megas = catalog_->combine_megas();
   out->WriteU16(static_cast<uint16_t>(megas.size()));
   for (const CombineMegaProto& mega : megas) {
@@ -5141,7 +5260,11 @@ void World::OnCombineMegaInfo(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU64(0);
     out->WriteU64(0);
     out->WriteU16(0);  // item rows
-    out->WriteU16(0);  // ger rows
+    out->WriteU16(1);  // ger rows
+    out->WriteU32(mega.ger_id);
+    out->WriteU32(1);
+    out->WriteU32(0);
+    out->WriteU32(mega.rank);
   }
 }
 
@@ -5288,13 +5411,16 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   } else if (kind == 2 || kind == 3) {
     if (catalog_->FindCombineRecipe(param2) != nullptr) {
       status = PlanCombineRecipe(*catalog_, *role, param2, param3, uids, &plan);
+    } else if (kind == 3) {
+      status = PlanRandom72(*catalog_, *role, param3, uids, rng, &plan);
     } else {
       status = PlanRandomCombine(*catalog_, *role, param3, uids, rng, &plan);
     }
   } else if (kind == 4) {
     status = PlanRandomCombine(*catalog_, *role, param3, uids, rng, &plan);
   } else if (kind == 5) {
-    // 3-item stone compose: three copies of the same star/type family.
+    // 3-item stone compose: three items from the same star/type family, which
+    // may mix type ids inside that family, produce one random next-star item.
     if (uids.size() != 3) {
       status = kCombineFailBadRequest;
     } else {
@@ -5314,7 +5440,7 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
           std::unordered_map<uint32_t, uint32_t> need;
           for (uint32_t item_id : items) {
             const StoneMode other = ResolveStoneMode(*catalog_, item_id);
-            if (other.mode != mode.mode || other.output_type != mode.output_type) {
+            if (other.mode != mode.mode) {
               status = kCombineFailBadTarget;
               break;
             }
@@ -5337,10 +5463,12 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
               std::vector<uint32_t> candidates;
               if (first != nullptr) {
                 const uint8_t target_star = static_cast<uint8_t>(first->star + 1);
-                for (uint32_t item_id : catalog_->ItemsOfType(mode.output_type)) {
-                  const ItemProto* proto = catalog_->FindItem(item_id);
-                  if (proto != nullptr && proto->star == target_star) {
-                    candidates.push_back(item_id);
+                for (uint16_t t = mode.type_lo; t <= mode.type_hi; ++t) {
+                  for (uint32_t item_id : catalog_->ItemsOfType(t)) {
+                    const ItemProto* proto = catalog_->FindItem(item_id);
+                    if (proto != nullptr && proto->star == target_star) {
+                      candidates.push_back(item_id);
+                    }
                   }
                 }
               }
@@ -5365,7 +5493,7 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
       status = kCombineFailBadTarget;
     } else {
       for (uint64_t uid : uids) {
-        if (uid != recipe->need_id) {
+        if (ResolvePlaneItemUid(uid) != recipe->need_id) {
           status = kCombineFailBadTarget;
           break;
         }
@@ -5389,10 +5517,7 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
     // 阵型装备升级 (PM_LayerFormationEquipLevelup): the first uid is the target
     // equipment and the rest are the two materials; the aim id comes from the
     // zequip_trainer_compose row whose need_id matches the target's item id.
-    const uint32_t target_item =
-        uids.empty() || uids[0] == 0 || uids[0] > 0xFFFFFFFFULL
-            ? 0
-            : static_cast<uint32_t>(uids[0]);
+    const uint32_t target_item = uids.empty() ? 0 : ResolvePlaneItemUid(uids[0]);
     const TrainerZEquipComposeProto* recipe =
         target_item == 0
             ? nullptr
@@ -5402,7 +5527,7 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
       status = kCombineFailBadTarget;
     } else {
       for (uint64_t uid : uids) {
-        if (uid != recipe->need_id) {
+        if (ResolvePlaneItemUid(uid) != recipe->need_id) {
           status = kCombineFailBadTarget;
           break;
         }
@@ -5546,6 +5671,10 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
     }
   }
   if (status != kCombineFailNone) {
+    std::printf("[world] combine fail role=%lld kind=%u p2=%u p3=%u n=%u status=%u\n",
+                static_cast<long long>(role->id), static_cast<unsigned>(kind),
+                static_cast<unsigned>(param2), static_cast<unsigned>(param3),
+                static_cast<unsigned>(count), static_cast<unsigned>(status));
     out->WriteU8(status);
     return;
   }
@@ -5569,6 +5698,7 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(kCombineFailNone);
   for (uint64_t uid : plan.remove_gers) PushGerRemoved(session, uid);
   PushGersNew(session, *role, new_ger_indices);
+  if (!plan.remove_gers.empty()) PushGerPosList(session);
   if (!plan.add_gers.empty()) PushCombineGers(session, plan.add_gers);
   if (!plan.add_items.empty()) PushCombineEquips(session, plan.add_items);
   if (!plan.consume_items.empty() || !plan.add_items.empty()) {
@@ -5609,10 +5739,12 @@ void World::OnGerMirrorConvert(SessionState* session, SerBuffer* in, SerBuffer* 
     out->WriteU8(kMirrorConvertInvalidGer);
     return;
   }
-  uint8_t star = ger->star;
-  if (star == 0) {
-    if (const GerProto* proto = catalog_->FindAnyGer(ger->type_id)) star = proto->star;
-  }
+  // The client mirror picker only lists 2转 spirits: `ger->star` is the
+  // wire gerQuallity (1..30), while the 5/6/7-star tier lives on the template
+  // (GerTemplete::getGerStar). Keying off ger->star made every real 2转
+  // (quality 20) spirit fail here with BadStar and hid the whole list.
+  const GerProto* ger_proto = catalog_->FindAnyGer(ger->type_id);
+  const uint8_t star = ger_proto == nullptr ? 0 : ger_proto->star;
   if (star < 5 || star > 7) {
     out->WriteU8(kMirrorConvertBadStar);
     return;
@@ -5689,9 +5821,8 @@ void World::OnGerMirrorCommit(SessionState* session, SerBuffer* in, SerBuffer* o
   }
   role->diamond -= static_cast<int64_t>(pending.cost);
   ger->type_id = pending.new_type_id;
-  if (const GerProto* proto = catalog_->FindAnyGer(pending.new_type_id)) {
-    if (proto->star != 0) ger->star = proto->star;
-  }
+  // Mirror changes the form only; keep gerQuallity (2转 = 20) intact so the
+  // converted spirit stays eligible for the same 5/6/7-star mirror tier.
   for (size_t i = 0; i < role->gers.size(); ++i) {
     if (static_cast<uint64_t>(role->gers[i].id) == pending.old_uid) {
       repository_->SaveRole(*role);
@@ -11057,13 +11188,24 @@ void WriteHomeTaskRow(SerBuffer* out, const Catalog& catalog, const Role& role,
   out->WriteString("");
 }
 
+size_t WriteHomeTaskInfoPayload(const Catalog& catalog, const Role& role,
+                              SerBuffer* out) {
+  std::vector<const Role::HomeTask*> rows;
+  for (const Role::HomeTask& task : role.home_tasks) {
+    if (task.kind == 0) rows.push_back(&task);
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Role::HomeTask* task : rows) WriteHomeTaskRow(out, catalog, role, *task);
+  return rows.size();
+}
+
 uint32_t ActiveAcceptedBounties(const Role& role) {
   uint32_t count = 0;
   for (const Role::HomeTask& task : role.home_tasks) {
     if (task.kind != 1) continue;
     if (task.owner_role_id == static_cast<uint32_t>(role.id)) continue;
     if (task.assignee_id != static_cast<uint32_t>(role.id)) continue;
-    if (task.state == 2 || task.state == 3) ++count;
+    if (task.state == 2 || task.state == 4) ++count;
   }
   return count;
 }
@@ -11088,6 +11230,7 @@ void EnsureHomeTasks(Role* role) {
     task.finish_time = kHomeTaskDurationSeconds;
     role->home_tasks.push_back(task);
   }
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   for (uint32_t i = 0; i < 5; ++i) {
     Role::HomeTask task;
     const uint32_t quality = 1 + (i % 5);
@@ -11098,22 +11241,64 @@ void EnsureHomeTasks(Role* role) {
     task.target_num = 3;
     task.point = kHomeTaskPointPerQuality * quality;
     task.name_id = 1 + ((i + 1) % 7);
-    task.state = 1;
+    // Other players' posted bounties: state 3 makes them show up in the
+    // bounty hall's 悬赏任务 tab where the accept button (onBountryStart) is
+    // bound, with a fresh expiry window.
+    task.state = 3;
     task.owner_role_id = kHomeBountyOwnerBase + i;
     task.assignee_id = task.owner_role_id;
     task.role_level = quality * 10;
+    task.timeout = now + kHomeTaskDurationSeconds;
     task.finish_time = kHomeTaskDurationSeconds;
     role->home_tasks.push_back(task);
   }
   role->home_tasks_dirty = true;
+  role->homeland_dirty = true;
 }
 
 bool AdvanceHomeTasks(Role* role, uint32_t now) {
   if (role == nullptr) return false;
   bool changed = false;
   for (Role::HomeTask& task : role->home_tasks) {
-    if (task.state == 2 && task.timeout != 0 && now >= task.timeout) {
-      task.state = 3;
+    if (task.timeout == 0 || now < task.timeout) continue;
+    if (task.state == 2) {
+      // Own task finished: pay its 家园点 and make it available again.
+      role->homeland_point += task.point;
+      role->homeland_dirty = true;
+      task.state = 1;
+      task.assignee_id = task.owner_role_id;
+      task.timeout = 0;
+      task.finish_time = kHomeTaskDurationSeconds;
+      task.ger_uids = {0, 0, 0};
+      changed = true;
+    } else if (task.state == 3) {
+      if (task.kind == 0) {
+        // A posted own bounty expired without a taker.
+        task.state = 1;
+        task.assignee_id = task.owner_role_id;
+        task.timeout = 0;
+        task.finish_time = kHomeTaskDurationSeconds;
+        task.ger_uids = {0, 0, 0};
+      } else {
+        // An unaccepted public bounty refreshes its expiry.
+        task.timeout = now + kHomeTaskDurationSeconds;
+      }
+      changed = true;
+    } else if (task.state == 4) {
+      // An accepted bounty completed: pay the taker and reset the row.
+      role->homeland_point += task.point;
+      role->homeland_dirty = true;
+      if (task.kind == 0) {
+        task.state = 1;
+        task.assignee_id = task.owner_role_id;
+        task.timeout = 0;
+      } else {
+        task.state = 3;
+        task.assignee_id = task.owner_role_id;
+        task.timeout = now + kHomeTaskDurationSeconds;
+      }
+      task.finish_time = kHomeTaskDurationSeconds;
+      task.ger_uids = {0, 0, 0};
       changed = true;
     }
   }
@@ -11390,16 +11575,23 @@ void World::OnHomeTaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out)
   }
   EnsureHomeTasks(role);
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const uint32_t point_before = role->homeland_point;
   (void)AdvanceHomeTasks(role, now);
-  std::vector<const Role::HomeTask*> rows;
-  for (const Role::HomeTask& task : role->home_tasks) {
-    if (task.kind == 0) rows.push_back(&task);
+  if (role->homeland_point != point_before) {
+    SerBuffer point;
+    point.WriteU32(role->homeland_point);
+    QueueStatePush(session->id, kScRoleUpdateHomeland, point.raw(), true);
   }
   if (role->home_tasks_dirty) repository_->SaveRole(*role);
-  out->WriteU16(static_cast<uint16_t>(rows.size()));
-  for (const Role::HomeTask* task : rows) WriteHomeTaskRow(out, *catalog_, *role, *task);
+  const size_t row_count = WriteHomeTaskInfoPayload(*catalog_, *role, out);
   std::printf("[world] home task_info role=%lld rows=%zu\n",
-              static_cast<long long>(role->id), rows.size());
+              static_cast<long long>(role->id), row_count);
+}
+
+void World::PushHomeTaskInfo(SessionState* session, const Role& role) {
+  SerBuffer payload;
+  (void)WriteHomeTaskInfoPayload(*catalog_, role, &payload);
+  QueueStatePush(session->id, kScHomeTaskInfo, payload.raw(), true);
 }
 
 void World::OnHomeTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -11429,7 +11621,13 @@ void World::OnHomeTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* o
   }
   EnsureHomeTasks(role);
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const uint32_t point_before = role->homeland_point;
   const bool advanced = AdvanceHomeTasks(role, now);
+  if (role->homeland_point != point_before) {
+    SerBuffer point;
+    point.WriteU32(role->homeland_point);
+    QueueStatePush(session->id, kScRoleUpdateHomeland, point.raw(), true);
+  }
   Role::HomeTask* task = FindHomeTask(role, task_template_id);
   if (task == nullptr) {
     if (advanced) repository_->SaveRole(*role);
@@ -11438,11 +11636,19 @@ void World::OnHomeTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* o
   }
   const auto finish = [&](uint8_t status) {
     if (role->home_tasks_dirty) repository_->SaveRole(*role);
+    if (status == kHomeTaskStatusOk && task->kind == 0) {
+      PushHomeTaskInfo(session, *role);
+    }
     out->WriteU8(status);
   };
   if (op == kHomeTaskOpStart) {
+    // Own tasks start from state 1; public bounties are posted in state 3 and
+    // are accepted from the bounty hall (onBountryStart). Legacy saves may
+    // still hold a bounty in state 1, so accept that too.
     const uint32_t expected_arg = task->kind == 0 ? task->assignee_id : task->owner_role_id;
-    if (task->state != 1 || role_arg != expected_arg ||
+    const bool startable =
+        task->kind == 0 ? task->state == 1 : (task->state == 1 || task->state == 3);
+    if (!startable || role_arg != expected_arg ||
         (task->kind == 1 && task->owner_role_id == static_cast<uint32_t>(role->id))) {
       finish(kHomeTaskStatusFail);
       return;
@@ -11457,7 +11663,9 @@ void World::OnHomeTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* o
         return;
       }
     }
-    task->state = 2;
+    // Own task started: state 2 (can stop). Accepted bounty: state 4 (shows
+    // the owner name and settles on the timer).
+    task->state = task->kind == 0 ? 2 : 4;
     task->assignee_id = static_cast<uint32_t>(role->id);
     task->timeout = now + kHomeTaskDurationSeconds;
     task->finish_time = kHomeTaskDurationSeconds;
@@ -11467,45 +11675,54 @@ void World::OnHomeTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* o
     }
     role->home_tasks_dirty = true;
     finish(kHomeTaskStatusOk);
-    std::printf("[world] home task start role=%lld template=%u bounty=%u gers=%zu\n",
+    std::printf("[world] home task start role=%lld template=%u bounty=%u gers=%zu state=%u\n",
                 static_cast<long long>(role->id), task->template_id,
-                static_cast<unsigned>(task->kind), gers.size());
+                static_cast<unsigned>(task->kind), gers.size(),
+                static_cast<unsigned>(task->state));
     return;
   }
   if (op == kHomeTaskOpCommit) {
-    if ((task->state != 2 && task->state != 3) ||
-        role_arg != task->assignee_id) {
+    // op 2 is the client's 悬赏 action (onBountyClick -> "你确定要悬赏这个任务吗?"):
+    // posting an own state-1 task to the bounty hall turns it into state 3.
+    if (task->kind != 0 || task->state != 1 || role_arg != task->assignee_id) {
       finish(kHomeTaskStatusFail);
       return;
     }
-    task->state = 4;
-    role->homeland_point += task->point;
-    role->homeland_dirty = true;
-    role->home_tasks_dirty = true;
-    repository_->SaveRole(*role);
-    SerBuffer point;
-    point.WriteU32(role->homeland_point);
-    QueueStatePush(session->id, kScRoleUpdateHomeland, point.raw(), true);
-    out->WriteU8(kHomeTaskStatusOk);
-    std::printf("[world] home task commit role=%lld template=%u point=%u -> %u\n",
-                static_cast<long long>(role->id), task->template_id, task->point,
-                role->homeland_point);
-    return;
-  }
-  if (op == kHomeTaskOpStop) {
-    if (task->state != 2 || role_arg != task->assignee_id) {
-      finish(kHomeTaskStatusFail);
-      return;
-    }
-    task->state = 1;
-    task->assignee_id = task->owner_role_id;
-    task->timeout = 0;
+    task->state = 3;
+    task->assignee_id = static_cast<uint32_t>(role->id);
+    task->timeout = now + kHomeTaskDurationSeconds;
     task->finish_time = kHomeTaskDurationSeconds;
     task->ger_uids = {0, 0, 0};
     role->home_tasks_dirty = true;
     finish(kHomeTaskStatusOk);
-    std::printf("[world] home task stop role=%lld template=%u\n",
-                static_cast<long long>(role->id), task->template_id);
+    std::printf("[world] home task post_bounty role=%lld template=%u timeout=%u\n",
+                static_cast<long long>(role->id), task->template_id, task->timeout);
+    return;
+  }
+  if (op == kHomeTaskOpStop) {
+    const bool stoppable =
+        task->state == 2 || (task->kind == 1 && task->state == 4);
+    if (!stoppable || role_arg != task->assignee_id) {
+      finish(kHomeTaskStatusFail);
+      return;
+    }
+    if (task->kind == 0) {
+      task->state = 1;
+      task->assignee_id = task->owner_role_id;
+      task->timeout = 0;
+    } else {
+      // Give an accepted public bounty back to the bounty hall.
+      task->state = 3;
+      task->assignee_id = task->owner_role_id;
+      task->timeout = now + kHomeTaskDurationSeconds;
+    }
+    task->finish_time = kHomeTaskDurationSeconds;
+    task->ger_uids = {0, 0, 0};
+    role->home_tasks_dirty = true;
+    finish(kHomeTaskStatusOk);
+    std::printf("[world] home task stop role=%lld template=%u state=%u\n",
+                static_cast<long long>(role->id), task->template_id,
+                static_cast<unsigned>(task->state));
     return;
   }
   finish(kHomeTaskStatusFail);
@@ -11522,7 +11739,13 @@ void World::OnHomeBountyTaskInfo(SessionState* session, SerBuffer* in, SerBuffer
   }
   EnsureHomeTasks(role);
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  const uint32_t point_before = role->homeland_point;
   (void)AdvanceHomeTasks(role, now);
+  if (role->homeland_point != point_before) {
+    SerBuffer point;
+    point.WriteU32(role->homeland_point);
+    QueueStatePush(session->id, kScRoleUpdateHomeland, point.raw(), true);
+  }
   std::vector<const Role::HomeTask*> rows;
   for (const Role::HomeTask& task : role->home_tasks) {
     if (task.kind == 1) rows.push_back(&task);

@@ -344,10 +344,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             maintask_bit_flag, maintask_set_bit_flag,
                             CMD_MAINTASK_INFO, CMD_MAINTASK_DRAW,
                             SC_MAINTASK_INFO,
-                            home_task_info, home_bounty_info,
+                            home_task_info, home_bounty_info, read_home_task_row,
                             home_task_operate, home_cirrus_info,
                             home_cirrus_fight, home_cirrus_operate,
-                            home_exchange, SC_ROLE_UPDATE_HOMELAND)
+                            home_exchange, SC_HOME_TASK_INFO,
+                            SC_ROLE_UPDATE_HOMELAND)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -6531,7 +6532,12 @@ def main() -> int:
         cur = con.execute(
             "INSERT INTO ger(role_id,type_id,star,level,exp,"
             "intelligence_lv,intelligence_exp) VALUES(?,?,?,?,0,1,0)",
-            (role_id, 7090, 7, 1))
+            (role_id, 5020, 20, 1))
+        mirror5_uid = cur.lastrowid
+        cur = con.execute(
+            "INSERT INTO ger(role_id,type_id,star,level,exp,"
+            "intelligence_lv,intelligence_exp) VALUES(?,?,?,?,0,1,0)",
+            (role_id, 7090, 20, 1))
         mirror_uid = cur.lastrowid
         con.commit()
         con.close()
@@ -6584,6 +6590,28 @@ def main() -> int:
         cb_bag3 = dict(bag_items(client))
         cb_mega = combine_do_mega(client, 7190, mega_uid)
         combine_pushes(client)
+        cb_mirror5_code, cb_mirror5_type = ger_mirror_convert(
+            client, mirror5_uid)
+        cb_mirror5_commit = ger_mirror_commit(client, 1)
+        combine_pushes(client)
+        cb_snap_m5 = role_snapshot(client)
+        con = sqlite3.connect(args.db)
+        cb_db_mirror5 = con.execute(
+            "SELECT type_id,star FROM ger WHERE role_id = ? AND id = ?",
+            (role_id, mirror5_uid)).fetchone()
+        con.close()
+        failures += not step(
+            "103 mirror 2转 gerQuallity 20 uses the 5-star template tier "
+            "(5010..5150, 500 钻石) and persists star=20",
+            cb_mirror5_code == 1 and cb_mirror5_type is not None
+            and 5010 <= cb_mirror5_type <= 5150 and cb_mirror5_type != 5020
+            and cb_mirror5_commit == 1
+            and cb_snap_m5["coin"] == cb_snap2["coin"]
+            and cb_snap_m5["gold"] == cb_snap2["gold"] - 500
+            and cb_db_mirror5 == (cb_mirror5_type, 20),
+            f"mirror5={cb_mirror5_code}/{cb_mirror5_type}/{cb_mirror5_commit} "
+            f"snap={cb_snap2['gold']}->{cb_snap_m5['gold']} "
+            f"db={cb_db_mirror5}")
         cb_mirror_code, cb_mirror_type = ger_mirror_convert(client, mirror_uid)
         cb_mirror_info_mid = ger_mirror_info(client)
         cb_mirror_commit = ger_mirror_commit(client, 1)
@@ -6596,6 +6624,9 @@ def main() -> int:
         cb_db_ger = dict(con.execute(
             "SELECT id,type_id FROM ger WHERE role_id = ? AND id IN (?, ?)",
             (role_id, mega_uid, mirror_uid)).fetchall())
+        cb_db_ger_star = dict(con.execute(
+            "SELECT id,star FROM ger WHERE role_id = ? AND id IN (?, ?)",
+            (role_id, mirror5_uid, mirror_uid)).fetchall())
         cb_db_items = dict(con.execute(
             "SELECT item_id,count FROM item WHERE role_id = ? AND item_id IN "
             "(16401,16501,22056,22058)", (role_id,)).fetchall())
@@ -6616,8 +6647,10 @@ def main() -> int:
             and cb_mirror_info_mid
             == (mirror_uid, cb_mirror_type, [500, 1000, 2000])
             and cb_mirror_commit == 1
-            and cb_snap3["gold"] == cb_snap2["gold"] - 2000
+            and cb_snap3["gold"] == cb_snap2["gold"] - 2500
             and cb_db_ger.get(mirror_uid) == cb_mirror_type
+            and cb_db_ger_star.get(mirror5_uid) == 20
+            and cb_db_ger_star.get(mirror_uid) == 20
             and cb_mirror_stage == 1 and cb_mirror_stage_type is not None
             and cb_mirror_info_stage
             == (mirror_uid, cb_mirror_stage_type, [500, 1000, 2000])
@@ -6629,7 +6662,7 @@ def main() -> int:
             f"mega={cb_mega} mirror={cb_mirror_code}/{cb_mirror_type}/"
             f"{cb_mirror_commit}/{cb_mirror_stage}/{cb_mirror_stage_type} "
             f"snap={cb_snap2['coin']}/{cb_snap2['gold']}->{cb_snap3['gold']} "
-            f"db_ger={cb_db_ger} db_items={cb_db_items} "
+            f"db_ger={cb_db_ger} stars={cb_db_ger_star} db_items={cb_db_items} "
             f"info_mid={cb_mirror_info_mid} info_stage={cb_mirror_info_stage}")
         client.close()
         server.kill()
@@ -6646,6 +6679,9 @@ def main() -> int:
         cb_db_ger_kept = dict(con.execute(
             "SELECT id,type_id FROM ger WHERE role_id = ? AND id IN (?, ?)",
             (role_id, mega_uid, mirror_uid)).fetchall())
+        cb_db_ger_star_kept = dict(con.execute(
+            "SELECT id,star FROM ger WHERE role_id = ? AND id IN (?, ?)",
+            (role_id, mirror5_uid, mirror_uid)).fetchall())
         cb_db_items_kept = dict(con.execute(
             "SELECT item_id,count FROM item WHERE role_id = ? AND item_id IN "
             "(16401,16501,22056,22058)", (role_id,)).fetchall())
@@ -6655,11 +6691,13 @@ def main() -> int:
             "103 combine bag/ger/mirror changes survive SIGKILL while the "
             "process-local mirror pending expires",
             cb_snap_kept["coin"] == 50000000
-            and cb_snap_kept["gold"] == 3000
+            and cb_snap_kept["gold"] == 2500
             and cb_bag_kept == cb_bag3
-            and cb_db_role_kept == (50000000, 3000)
+            and cb_db_role_kept == (50000000, 2500)
             and cb_db_ger_kept.get(mega_uid) == 7190
             and cb_db_ger_kept.get(mirror_uid) == cb_mirror_type
+            and cb_db_ger_star_kept.get(mirror5_uid) == 20
+            and cb_db_ger_star_kept.get(mirror_uid) == 20
             and cb_db_items_kept.get(16501) == 1
             and 16401 not in cb_db_items_kept
             and COMBINE_NIRVANA_STONE not in cb_db_items_kept
@@ -6972,13 +7010,16 @@ def main() -> int:
             f"kept={gm_rows_kept} version={gm_version}/{gm_version_kept}")
 
         # phase 63: 家园收尾 (M33, schema v51). A fresh role seeds 7 own tasks
-        # and 5 bounties (home_task), commits one bounty for 家园点, starts a
-        # second bounty and an own task, fights/produces cirrus index 1
-        # (home_cirrus) and spends 2500 point on 25 家园物资 via
-        # cs_home_exchange. Every mutation has to be in SQLite before SIGKILL
-        # and come back intact through cs_role_info (field 51), both task info
-        # commands and cs_home_cirrus_info; claiming after the restart must
-        # still be allowed and survive a second kill.
+        # (state 1) and 5 bounties (state 3, external owner). Start/stop 101,
+        # post own 102 as 悬赏 (state 3), start own 103 for timer settlement,
+        # accept bounties 201/202, stop 201, fight/produce cirrus index 1, and
+        # confirm exchange stays refused while 家园点 is still 0. Rewinding the
+        # 103/202 timeouts in SQLite and restarting forces AdvanceHomeTasks to
+        # settle them, pushing 0x279f and resetting the rows; a 25-unit exchange
+        # then spends 2500 point and grants 20045. Every mutation has to survive
+        # SIGKILL through cs_role_info (field 51), both task info commands and
+        # cs_home_cirrus_info; claiming after the restart must still be allowed
+        # and survive a second kill.
         home_account = account + "h33p"
         client = login(args.port, home_account)
         home_bag0 = dict(bag_items(client))
@@ -6987,18 +7028,52 @@ def main() -> int:
         home_snap0 = role_snapshot(client)
         home_role_id = home_own0[0]["role_id"] if home_own0 else 0
         home_ger_uid = ger_row(client)[0]
+        client.pushes.clear()
         home_own_start = home_task_operate(
             client, 1, 101, home_role_id, [home_ger_uid] * 3)
+        home_own_push = next((p for p in client.pushes
+                              if p.cmd == SC_HOME_TASK_INFO), None)
+        client.pushes.clear()
+        home_own_push_rows = []
+        home_own_push_ok = False
+        if home_own_push is not None:
+            own_pr = Reader(home_own_push.payload)
+            home_own_push_rows = [read_home_task_row(own_pr)
+                                  for _ in range(own_pr.u16())]
+            home_own_push_ok = own_pr.pos == len(own_pr.data)
+        home_own_stop = home_task_operate(client, 3, 101, home_role_id, [])
+        home_stop_push = next((p for p in client.pushes
+                               if p.cmd == SC_HOME_TASK_INFO), None)
+        client.pushes.clear()
+        home_stop_push_rows = []
+        home_stop_push_ok = False
+        if home_stop_push is not None:
+            stop_pr = Reader(home_stop_push.payload)
+            home_stop_push_rows = [read_home_task_row(stop_pr)
+                                   for _ in range(stop_pr.u16())]
+            home_stop_push_ok = stop_pr.pos == len(stop_pr.data)
+        home_own_103_start = home_task_operate(
+            client, 1, 103, home_role_id, [home_ger_uid] * 3)
+        client.pushes.clear()
+        home_post_bounty = home_task_operate(client, 2, 102, home_role_id, [])
+        home_post_push = next((p for p in client.pushes
+                               if p.cmd == SC_HOME_TASK_INFO), None)
+        client.pushes.clear()
+        home_post_push_rows = []
+        home_post_push_ok = False
+        if home_post_push is not None:
+            post_pr = Reader(home_post_push.payload)
+            home_post_push_rows = [read_home_task_row(post_pr)
+                                   for _ in range(post_pr.u16())]
+            home_post_push_ok = post_pr.pos == len(post_pr.data)
         home_b1_start = home_task_operate(
             client, 1, 201, home_bounty0[0]["owner_role_id"], [home_ger_uid] * 3)
         home_b2_start = home_task_operate(
             client, 1, 202, home_bounty0[1]["owner_role_id"], [home_ger_uid] * 3)
-        home_b1_commit = home_task_operate(
-            client, 2, 201, home_role_id, [home_ger_uid] * 3)
+        home_b1_stop = home_task_operate(client, 3, 201, home_role_id, [])
         home_fight, _, home_fight_ok = home_cirrus_fight(client, 1)
         home_produce = home_cirrus_operate(client, 1, 1, home_ger_uid)
-        home_ex = home_exchange(client, 10, 15)
-        home_point = home_bounty0[0]["point"] - 2500
+        home_ex_before = home_exchange(client, 10, 15)
         home_own_mid, home_own_ok_mid = home_task_info(client)
         home_bounty_mid, h_acc_mid, h_max_mid, home_bounty_ok_mid = home_bounty_info(client)
         _, home_cirrus_mid, home_cirrus_ok_mid = home_cirrus_info(client, 0)
@@ -7022,71 +7097,158 @@ def main() -> int:
         con.close()
         client.close()
         server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE home_task SET timeout = 1 WHERE role_id = ? AND "
+            "template_id IN (103, 202)", (home_role_id,))
+        con.commit()
+        con.close()
         server.start()
         client = login(args.port, home_account)
-        home_snap_kept = role_snapshot(client)
+        home_snap_kept0 = role_snapshot(client)
+        client.pushes.clear()
         home_own_kept, home_own_ok_kept = home_task_info(client)
+        home_own_settle_pushes = [Reader(p.payload).u32() for p in client.pushes
+                                  if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+        client.pushes.clear()
         home_bounty_kept, h_acc_kept, h_max_kept, home_bounty_ok_kept = \
             home_bounty_info(client)
+        home_bounty_settle_pushes = [Reader(p.payload).u32()
+                                     for p in client.pushes
+                                     if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+        home_point = (home_snap0["homeland_point"]
+                      + home_own0[2]["point"] + home_bounty0[1]["point"])
+        home_snap_settled = role_snapshot(client)
+        client.pushes.clear()
+        home_ex = home_exchange(client, 10, 15)
+        home_ex_pushes = [Reader(p.payload).u32() for p in client.pushes
+                          if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+        home_snap_after_ex = role_snapshot(client)
+        home_bag_kept = dict(bag_items(client))
         _, home_cirrus_kept, home_cirrus_ok_kept = home_cirrus_info(client, 0)
         home_row_kept = home_cirrus_kept[0] if home_cirrus_kept else {}
-        home_bag_kept = dict(bag_items(client))
+        con = sqlite3.connect(args.db)
+        db_home_point2 = con.execute(
+            "SELECT homeland_point FROM homeland WHERE role_id = ?",
+            (home_role_id,)).fetchone()
+        db_own103 = con.execute(
+            "SELECT state,assignee_id,owner_role_id,timeout,ger1,ger2,ger3 "
+            "FROM home_task WHERE role_id = ? AND template_id = 103",
+            (home_role_id,)).fetchone()
+        db_bounty202 = con.execute(
+            "SELECT state,assignee_id,owner_role_id,timeout FROM home_task "
+            "WHERE role_id = ? AND template_id = 202",
+            (home_role_id,)).fetchone()
+        con.close()
         failures += not step(
             "家园 tasks/bounties, 家园点 and cirrus production survive "
             "SIGKILL (schema v51)",
             home_own_ok0 and home_bounty_ok0 and home_snap0["homeland_point"] == 0
             and [r["template_id"] for r in home_own0] == list(range(101, 108))
             and [r["template_id"] for r in home_bounty0] == list(range(201, 206))
+            and all(r["state"] == 1 for r in home_own0)
+            and all(r["state"] == 3 and r["timeout"] > 0
+                    and r["role_id"] == r["owner_role_id"] for r in home_bounty0)
             and h_acc0 == 0 and h_max0 == 3
-            and home_own_start == 1 and home_b1_start == 1 and home_b2_start == 1
-            and home_b1_commit == 1 and home_fight == 1 and home_fight_ok
-            and home_produce == 1 and home_ex == 1
+            and home_own_start == 1 and home_own_stop == 1
+            and home_post_bounty == 1 and home_own_103_start == 1
+            and home_b1_start == 1 and home_b2_start == 1 and home_b1_stop == 1
+            and home_own_push_ok and len(home_own_push_rows) == 7
+            and home_own_push_rows[0]["state"] == 2
+            and home_own_push_rows[0]["ger_uids"] == [home_ger_uid] * 3
+            and home_stop_push_ok and len(home_stop_push_rows) == 7
+            and home_stop_push_rows[0]["state"] == 1
+            and home_stop_push_rows[0]["timeout"] == 0
+            and home_stop_push_rows[0]["ger_uids"] == []
+            and home_post_push_ok and len(home_post_push_rows) == 7
+            and home_post_push_rows[1]["state"] == 3
+            and home_post_push_rows[1]["timeout"] > 0
+            and home_post_push_rows[1]["ger_uids"] == []
+            and home_fight == 1 and home_fight_ok
+            and home_produce == 1 and home_ex_before == 2
             and home_own_ok_mid and home_bounty_ok_mid and home_cirrus_ok_mid
-            and home_own_mid[0]["state"] == 2
-            and home_own_mid[0]["timeout"] > 0
-            and home_own_mid[0]["ger_uids"] == [home_ger_uid] * 3
-            and [r["state"] for r in home_bounty_mid] == [4, 2, 1, 1, 1]
+            and [r["state"] for r in home_own_mid]
+            == [1, 3, 2, 1, 1, 1, 1]
+            and home_own_mid[1]["role_id"] == home_role_id
+            and home_own_mid[1]["timeout"] > 0
+            and home_own_mid[2]["ger_uids"] == [home_ger_uid] * 3
+            and [r["state"] for r in home_bounty_mid] == [3, 4, 3, 3, 3]
             and h_acc_mid == 1 and h_max_mid == 3
             and home_row_mid.get("is_win") == 1
             and home_row_mid.get("timestamp", 0) > 0
             and home_row_mid.get("ger_id") == home_ger_uid
             and home_row_mid.get("cost_type") == 1
-            and home_snap_mid["homeland_point"] == home_point
-            and home_bag_mid.get(20045, 0) == home_bag0.get(20045, 0) + 25
-            and db_home_point == (home_point,)
+            and home_snap_mid["homeland_point"] == home_snap0["homeland_point"]
+            and home_bag_mid.get(20045, 0) == home_bag0.get(20045, 0)
+            and db_home_point == (home_snap0["homeland_point"],)
             and db_home_tasks == 12 and db_home_cirrus == 8
             and db_home_row == (1, home_row_mid.get("timestamp"),
-                                home_ger_uid, 1)
-            and home_snap_kept["homeland_point"] == home_point
-            and home_snap_kept["energy"] == home_snap_mid["energy"]
+                                home_ger_uid, 1),
+            f"own={home_own_start}/{home_own_stop}/{home_own_103_start} "
+            f"post={home_post_bounty} "
+            f"own_states={[r['state'] for r in home_own_mid]} "
+            f"bounty={home_b1_start}/{home_b2_start}/{home_b1_stop} "
+            f"states={[r['state'] for r in home_bounty_mid]} acc={h_acc_mid} "
+            f"fight={home_fight}/{home_fight_ok} produce={home_produce} "
+            f"ex_before={home_ex_before} "
+            f"point={home_snap_mid['homeland_point']} "
+            f"want={home_snap0['homeland_point']} db_point={db_home_point} "
+            f"tasks={db_home_tasks} cirrus={db_home_cirrus} db_row={db_home_row} "
+            f"row={home_row_mid.get('is_win')}/{home_row_mid.get('timestamp')}/"
+            f"{home_row_mid.get('ger_id')}/{home_row_mid.get('cost_type')} "
+            f"bag45={home_bag0.get(20045, 0)}->{home_bag_mid.get(20045, 0)}")
+
+        failures += not step(
+            "家园 timer settlement pushes 0x279f, resets own 103 / bounty 202 "
+            "and funds a 25-unit exchange after SIGKILL",
+            home_snap_kept0["homeland_point"] == home_snap0["homeland_point"]
+            and home_snap_kept0["energy"] == home_snap_mid["energy"]
             and home_own_ok_kept
-            and home_own_kept[0]["state"] == 2
-            and home_own_kept[0]["timeout"] == home_own_mid[0]["timeout"]
-            and home_own_kept[0]["ger_uids"] == [home_ger_uid] * 3
-            and home_bounty_ok_kept and h_acc_kept == 1 and h_max_kept == 3
-            and [r["state"] for r in home_bounty_kept] == [4, 2, 1, 1, 1]
+            and [r["state"] for r in home_own_kept]
+            == [1, 3, 1, 1, 1, 1, 1]
+            and home_own_kept[1]["timeout"] == home_own_mid[1]["timeout"]
+            and home_own_kept[1]["ger_uids"] == []
+            and home_own_kept[2]["timeout"] == 0
+            and home_own_kept[2]["role_id"]
+            == home_own_kept[2]["owner_role_id"]
+            and home_own_kept[2]["ger_uids"] == []
+            and home_own_settle_pushes == [home_point]
+            and home_bounty_ok_kept and h_acc_kept == 0 and h_max_kept == 3
+            and [r["state"] for r in home_bounty_kept] == [3, 3, 3, 3, 3]
+            and home_bounty_kept[1]["timeout"] > 1
+            and home_bounty_kept[1]["role_id"]
+            == home_bounty_kept[1]["owner_role_id"]
+            and home_bounty_kept[1]["ger_uids"] == []
+            and home_bounty_settle_pushes == []
+            and home_snap_settled["homeland_point"] == home_point
+            and home_ex == 1 and home_ex_pushes == [home_point - 2500]
+            and home_snap_after_ex["homeland_point"] == home_point - 2500
+            and home_bag_kept.get(20045, 0) == home_bag0.get(20045, 0) + 25
+            and db_home_point2 == (home_point - 2500,)
+            and db_own103 == (1, home_role_id, home_role_id, 0, 0, 0, 0)
+            and db_bounty202 is not None
+            and db_bounty202[0] == 3
+            and db_bounty202[1] == db_bounty202[2]
+            and db_bounty202[3] > 1
             and home_cirrus_ok_kept
             and home_row_kept.get("is_win") == 1
             and home_row_kept.get("timestamp") == home_row_mid.get("timestamp")
             and home_row_kept.get("ger_id") == home_ger_uid
-            and home_row_kept.get("cost_type") == 1
-            and home_bag_kept.get(20045, 0) == home_bag_mid.get(20045, 0),
-            f"own={home_own_start}/{home_own_mid[0]['state'] if home_own_mid else None}"
-            f"->{home_own_kept[0]['state'] if home_own_kept else None} "
-            f"bounty={home_b1_start}/{home_b2_start}/{home_b1_commit} "
-            f"states={[r['state'] for r in home_bounty_mid]}->"
-            f"{[r['state'] for r in home_bounty_kept]} acc={h_acc_mid}->{h_acc_kept} "
-            f"fight={home_fight}/{home_fight_ok} produce={home_produce} ex={home_ex} "
-            f"point={home_snap_mid['homeland_point']}->{home_snap_kept['homeland_point']} "
-            f"want={home_point} db_point={db_home_point} "
-            f"tasks={db_home_tasks} cirrus={db_home_cirrus} db_row={db_home_row} "
-            f"row={home_row_mid.get('is_win')}/{home_row_mid.get('timestamp')}/"
-            f"{home_row_mid.get('ger_id')}/{home_row_mid.get('cost_type')} "
-            f"kept={home_row_kept.get('is_win')}/{home_row_kept.get('timestamp')}/"
-            f"{home_row_kept.get('ger_id')}/{home_row_kept.get('cost_type')} "
-            f"bag45={home_bag0.get(20045, 0)}->{home_bag_mid.get(20045, 0)}"
-            f"->{home_bag_kept.get(20045, 0)} "
-            f"energy={home_snap_mid['energy']}->{home_snap_kept['energy']}")
+            and home_row_kept.get("cost_type") == 1,
+            f"kept0={home_snap_kept0['homeland_point']} "
+            f"own={[r['state'] for r in home_own_kept]} "
+            f"own_pushes={home_own_settle_pushes} "
+            f"bounty={[r['state'] for r in home_bounty_kept]} "
+            f"bounty_pushes={home_bounty_settle_pushes} "
+            f"point={home_snap_settled['homeland_point']} want={home_point} "
+            f"ex={home_ex} ex_pushes={home_ex_pushes} "
+            f"point_after_ex={home_snap_after_ex['homeland_point']} "
+            f"db_point={db_home_point2} db_103={db_own103} "
+            f"db_202={db_bounty202} "
+            f"bag45={home_bag0.get(20045, 0)}->"
+            f"{home_bag_kept.get(20045, 0)} "
+            f"row={home_row_kept.get('is_win')}/{home_row_kept.get('timestamp')}/"
+            f"{home_row_kept.get('ger_id')}/{home_row_kept.get('cost_type')}")
 
         home_claim = home_cirrus_operate(client, 3, 1, home_ger_uid)
         _, home_cirrus_claim, home_cirrus_ok_claim = home_cirrus_info(client, 0)

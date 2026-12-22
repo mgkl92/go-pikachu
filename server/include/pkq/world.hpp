@@ -119,6 +119,7 @@ inline constexpr uint8_t kGetEnergyRefused = 4;
 inline constexpr uint16_t kCmdGerInfo = 0x28A1;
 inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
+inline constexpr uint16_t kScGerPosList = 0x28AC;
 inline constexpr uint16_t kCmdGerDetail = 0x28B0;
 // cs_ger_intelligence_up_preview (0x2902) is {u64 gerUID} (the spirit's uid, not
 // its type id; TK_GerManager::cs_ger_intelligence_up_preview @0x1ea34d4 writes
@@ -2760,6 +2761,11 @@ class World {
   void OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // Writes the sc_ger_pos_list payload (0x28AC) for the role's current team.
+  void WriteGerPosListPayload(const Role* role, SerBuffer* out);
+  // Pushes sc_ger_pos_list after the team roster changes so the client clears
+  // slots that pointed at removed spirits before redrawing the formation.
+  void PushGerPosList(SessionState* session);
   void OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -2889,6 +2895,7 @@ class World {
   void OnHomeUpStage(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeTaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeTaskOperate(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void PushHomeTaskInfo(SessionState* session, const Role& role);
   void OnHomeBountyTaskInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeCirrusInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeCirrusFight(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3226,6 +3233,10 @@ class World {
   // client's PM_LayerPlaneEquipList counts idle copies by array length instead
   // of the stack's number field.
   [[nodiscard]] bool IsPlaneSplitItem(uint32_t item_id) const;
+  // Type-94 trainer Z stones are unique pieces in the client UI: the compose
+  // panels demand three distinct ItemData UIDs, so a stack is split on the wire
+  // like Type-105 plane copies.
+  [[nodiscard]] bool IsBagCopySplitItem(uint32_t item_id) const;
   // Full 0x2984 sc_item_bag refresh (the same payload as cs_item_bag's reply).
   // Used instead of per-uid 0x2975/0x2976 when a Type-105 stack changed, because
   // those frames cannot split one uid into N rows without duplicating records.
