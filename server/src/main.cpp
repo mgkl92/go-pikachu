@@ -873,6 +873,15 @@ int SelfTest() {
     expect(energy != nullptr &&
                energy->primary_family == pkq::SkillFamily::kEnergy,
            "1003 classified as energy");
+    const pkq::GeneratedSkillEffect* energy_max = pkq::FindGeneratedSkill(1005);
+    const pkq::GeneratedSkillEffect* energy_restore = pkq::FindGeneratedSkill(17214);
+    const pkq::GeneratedSkillEffect* energy_drain = pkq::FindGeneratedSkill(15024);
+    expect(energy_max != nullptr &&
+               (energy_max->stat_mask & pkq::kSkillStatMask_EnergyMax) != 0 &&
+               energy_restore != nullptr && energy_restore->energy_value == 25 &&
+               energy_drain != nullptr && energy_drain->energy_value == -50 &&
+               energy_drain->chance_bp == 5000,
+           "energy metadata carries EnergyMax stat and signed N点能量 deltas");
     const pkq::GeneratedSkillEffect* reflect3 = pkq::FindGeneratedSkill(27233);
     const pkq::GeneratedSkillEffect* reflect2 = pkq::FindGeneratedSkill(17233);
     const pkq::GeneratedSkillEffect* reflect_aura = pkq::FindGeneratedSkill(21301);
@@ -1186,6 +1195,19 @@ int SelfTest() {
                          enemies, rng, 1);
       expect(cast.cast && cast.energy_gain == 100 && allies.members[0].anger == 100,
              "1003 grants +100 initial energy");
+    }
+
+    {
+      pkq::BattleTeam allies = make_team(0, 1, 1000, 100);
+      allies.members[0].energy_max = 100;
+      pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+      std::mt19937_64 rng(9);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(1005), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && allies.members[0].energy_max == 200 &&
+                 allies.members[0].anger == 0,
+             "1005 raises energy_max by +100 without granting initial anger");
     }
 
     {
@@ -1809,6 +1831,179 @@ int SelfTest() {
       expect(!result.log.empty() && result.log[0].skill_id == 12011 &&
                  result.log[0].damage == 8001000,
              "5001 adds a flat 8,000,000 attack to the whole team");
+    }
+  }
+
+  // M46b-2: passive energy deltas and before/after-ultimate stat effects.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1000, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12012;
+      hero.skill_slots[6] = 17185;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(100000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 601, 0, 0, &skill_catalog);
+      bool marked = !result.log.empty() && result.log[0].skill_id == 12012 &&
+                    result.log[0].damage == 5100;
+      bool no_lingering_dot = true;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.skill_id == 17185 && e.damage != 0) no_lingering_dot = false;
+      }
+      expect(marked && no_lingering_dot,
+             "17185 marks one target before the ultimate for +200% damage");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1000, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12012;
+      hero.skill_slots[6] = 15144;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(100000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 602, 0, 0, &skill_catalog);
+      bool round1_ult = false;
+      bool round2_buffed = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.skill_id == 12012 && e.damage == 1700) {
+          round1_ult = true;
+        }
+        if (e.round == 2 && e.skill_id == 12011 && e.damage == 1200) {
+          round2_buffed = true;
+        }
+      }
+      expect(round1_ult && round2_buffed,
+             "15144 adds +20% damage for the round after an ultimate");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1000, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12021;
+      hero.skill_slots[1] = 12022;
+      hero.skill_slots[6] = 15104;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(100000, 1000, 2000, -1, 1);
+      rival.skill_slots[0] = 12021;
+      rival.skill_slots[1] = 12022;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 603, 0, 0, &skill_catalog);
+      bool mitigated_round2 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 2 && e.actor == 1 && e.skill_id == 12021 &&
+            e.damage == 800) {
+          mitigated_round2 = true;
+        }
+      }
+      expect(mitigated_round2,
+             "15104 reduces incoming damage by 20% during the next round");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 100, 1000, 1, 0);
+      hero.anger = 20;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12012;
+      hero.skill_slots[6] = 17214;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(100000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 604, 0, 0, &skill_catalog);
+      uint8_t first_ult_round = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.skill_id == 12012 && first_ult_round == 0) {
+          first_ult_round = e.round;
+        }
+      }
+      expect(first_ult_round == 3,
+             "17214 does not grant initial anger and restores 25 after ultimate");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000, 1000, 1, 0);
+      hero.skill_slots[0] = 12021;
+      hero.skill_slots[6] = 37156;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 605, 0, 0, &skill_catalog);
+      std::vector<uint32_t> damages;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.skill_id == 12021) damages.push_back(e.damage);
+      }
+      expect(damages.size() >= 5 && damages[0] == 1000 && damages[1] == 1300 &&
+                 damages[2] == 1600 && damages[3] == 1900 &&
+                 damages[4] == 2200,
+             "37156 adds +30% damage after each normal/ultimate up to 4 stacks");
+    }
+
+    {
+      bool drained = false;
+      for (uint64_t seed = 700; seed <= 740 && !drained; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(100000, 1000, 2000, 1, 0);
+        hero.anger = 100;
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 15024;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        pkq::BattleActor rival = actor_of(100000, 1000, 1000, -1, 1);
+        rival.anger = 100;
+        rival.skill_slots[0] = 12021;
+        rival.skill_slots[1] = 12022;
+        enemy.Add(rival);
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 1 && e.skill_id == 12021) {
+            drained = true;
+            break;
+          }
+        }
+      }
+      expect(drained,
+             "15024 drains 50 enemy energy after an ultimate so the rival skips its own ultimate");
     }
   }
 

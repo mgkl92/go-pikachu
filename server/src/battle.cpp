@@ -354,7 +354,13 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           const SkillDef* def = skills->Find(static_cast<uint16_t>(skill_id));
           if (def == nullptr) continue;
           if (def->primary_family == SkillFamily::kEnergy) {
-            if (def->flat_value > 0) actor.anger += static_cast<uint32_t>(def->flat_value);
+            if (def->HasStat(kSkillStatMask_EnergyMax) && def->flat_value > 0) {
+              actor.energy_max += static_cast<uint32_t>(def->flat_value);
+            }
+            if (def->HasStat(kSkillStatMask_InitialEnergy) &&
+                def->flat_value > 0) {
+              actor.anger += static_cast<uint32_t>(def->flat_value);
+            }
           } else if (def->primary_family == SkillFamily::kAura ||
                      def->primary_family == SkillFamily::kReflect ||
                      (def->primary_family == SkillFamily::kShield &&
@@ -545,11 +551,18 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
       if (def == nullptr) continue;
       if (!def->HasTiming(kSkillTimingMask_BeforeUltimate)) continue;
-      if (def->primary_family != SkillFamily::kControl &&
-          def->primary_family != SkillFamily::kDispel) {
+      if (def->primary_family == SkillFamily::kStatDebuff) {
+        // Only keep the stat-debuff primitive; trigger passives often also list
+        // buff_debuff/stat_buff families that would otherwise double as DoTs.
+        SkillDef filtered = *def;
+        filtered.family_mask = kSkillFamilyMask_StatDebuff;
+        cast_trigger_skill(filtered, actor, own, foe, round);
+      } else if (def->primary_family == SkillFamily::kControl ||
+                 def->primary_family == SkillFamily::kDispel) {
+        cast_trigger_skill(*def, actor, own, foe, round);
+      } else {
         continue;
       }
-      cast_trigger_skill(*def, actor, own, foe, round);
       if (actor.hp == 0 || foe.AllDead()) break;
     }
   };
@@ -576,6 +589,114 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           basic_attack(actor, *target, def->id, false, round);
         }
         if (foe.AllDead() || actor.hp == 0) break;
+      } else if (was_ultimate &&
+                 def->primary_family == SkillFamily::kEnergy &&
+                 def->HasTiming(kSkillTimingMask_AfterUltimate |
+                                kSkillTimingMask_Ultimate) &&
+                 def->energy_value != 0) {
+        if (!roll_chance(trigger_chance_bp(*def))) continue;
+        if (def->energy_value > 0) {
+          actor.anger = std::min<uint32_t>(
+              actor.energy_max + 100,
+              actor.anger + static_cast<uint32_t>(def->energy_value));
+        } else {
+          std::vector<BattleActor*> alive;
+          for (size_t i = 0; i < foe.count; ++i) {
+            if (foe.members[i].hp > 0) alive.push_back(&foe.members[i]);
+          }
+          if (!alive.empty()) {
+            std::uniform_int_distribution<size_t> pick(0, alive.size() - 1);
+            BattleActor& victim = *alive[pick(rng)];
+            const uint32_t cost = static_cast<uint32_t>(-def->energy_value);
+            victim.anger = victim.anger > cost ? victim.anger - cost : 0;
+          }
+        }
+      } else if ((def->HasFamily(SkillFamily::kStatBuff) ||
+                  def->primary_family == SkillFamily::kStatBuff) &&
+                 !def->HasFamily(SkillFamily::kDamageSingle) &&
+                 !def->HasFamily(SkillFamily::kDamageAoe) &&
+                 !def->HasFamily(SkillFamily::kMultiHit) &&
+                 !def->HasFamily(SkillFamily::kHeal) &&
+                 !def->HasFamily(SkillFamily::kControl) &&
+                 !def->HasFamily(SkillFamily::kComboChase) &&
+                 (was_ultimate
+                      ? def->HasTiming(kSkillTimingMask_AfterUltimate |
+                                       kSkillTimingMask_Ultimate)
+                      : (def->HasTiming(kSkillTimingMask_NormalAttack) &&
+                         (def->stat_mask & kSkillStatMask_DamageValue) != 0)) &&
+                 def->percent_bp > 0) {
+        BattleBuff buff;
+        buff.buff_id = def->id;
+        buff.is_debuff = false;
+        // Applied after the action, so keep one extra round-end tick to make
+        // a 1-round buff cover the following round.
+        buff.turns_left = static_cast<uint8_t>(
+            std::max<int16_t>(1, def->duration) + 1);
+        buff.is_permanent = false;
+        const int32_t percent = def->percent_bp / 100;
+        const int32_t percent2 = def->percent2_bp / 100;
+        bool applied = false;
+        if ((def->stat_mask & kSkillStatMask_DamageValue) != 0) {
+          buff.damage_dealt_percent += percent;
+          applied = true;
+        }
+        if ((def->stat_mask & kSkillStatMask_Attack) != 0 ||
+            (def->stat_mask & kSkillStatMask_AllStats) != 0) {
+          buff.attack_percent += percent;
+          applied = true;
+        }
+        if ((def->stat_mask & kSkillStatMask_Speed) != 0 ||
+            (def->stat_mask & kSkillStatMask_AllStats) != 0) {
+          buff.speed_percent += percent;
+          applied = true;
+        }
+        if (def->HasTag(kSkillTagMask_DamageMitigation)) {
+          const int32_t mitigation = percent2 > 0 ? percent2 : percent;
+          if (mitigation > 0) {
+            buff.damage_taken_percent -= mitigation;
+            applied = true;
+          }
+        }
+        if (applied) {
+          std::vector<BattleActor*> targets;
+          const bool all_allies =
+              def->HasTag(kSkillTagMask_TargetAll) ||
+              def->HasTag(kSkillTagMask_TeamEffect) ||
+              def->target_shape == SkillTargetShape::kAoe;
+          if (all_allies) {
+            for (size_t i = 0; i < own.count; ++i) {
+              if (own.members[i].hp > 0) targets.push_back(&own.members[i]);
+            }
+          } else if (def->HasTag(kSkillTagMask_TargetAlly)) {
+            for (size_t i = 0; i < own.count; ++i) {
+              if (own.members[i].hp > 0) {
+                targets.push_back(&own.members[i]);
+                break;
+              }
+            }
+          } else if (actor.hp > 0) {
+            targets.push_back(&actor);
+          }
+          for (BattleActor* target : targets) {
+            BattleBuff* existing = nullptr;
+            for (BattleBuff& active : target->buffs) {
+              if (active.buff_id == def->id) {
+                existing = &active;
+                break;
+              }
+            }
+            if (existing == nullptr) {
+              target->buffs.push_back(buff);
+            } else if (def->HasCondition(kSkillConditionMask_Stack)) {
+              if (existing->stacks < 4) ++existing->stacks;
+              existing->turns_left =
+                  std::max<uint8_t>(existing->turns_left, buff.turns_left);
+            } else {
+              existing->turns_left =
+                  std::max<uint8_t>(existing->turns_left, buff.turns_left);
+            }
+          }
+        }
       } else if (was_ultimate &&
                  def->primary_family == SkillFamily::kControl &&
                  def->HasTiming(kSkillTimingMask_AfterUltimate)) {

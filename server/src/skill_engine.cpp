@@ -19,6 +19,7 @@ SkillPrimitive MakePrimitive(SkillPrimitiveKind kind, const SkillDef& def,
   primitive.basis_points = basis_points;
   primitive.chance_bp = def.chance_bp;
   primitive.flat_value = def.flat_value;
+  primitive.energy_value = def.energy_value;
   primitive.reflect_bp = def.reflect_bp;
   primitive.duration = def.duration;
   primitive.times = times;
@@ -54,6 +55,7 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.percent2_bp = generated.percent2_bp;
     def.chance_bp = generated.chance_bp;
     def.flat_value = generated.flat_value;
+    def.energy_value = generated.energy_value;
     def.reflect_bp = generated.reflect_bp;
     def.multiplier_bp = generated.multiplier_bp;
     def.timing_mask = generated.timing_mask;
@@ -671,13 +673,37 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         break;
       }
       case SkillPrimitiveKind::kEnergy: {
-        const int64_t gain = primitive.flat_value > 0
-                                 ? primitive.flat_value
-                                 : (primitive.basis_points / 100);
-        if (gain <= 0) break;
-        caster.anger += static_cast<uint32_t>(gain);
-        result.energy_gain += gain;
-        result.cast = true;
+        if ((primitive.stat_mask & kSkillStatMask_EnergyMax) != 0 &&
+            primitive.flat_value > 0) {
+          caster.energy_max += static_cast<uint32_t>(primitive.flat_value);
+          result.cast = true;
+          break;
+        }
+        const int64_t gain =
+            primitive.energy_value != 0
+                ? primitive.energy_value
+                : (primitive.flat_value > 0 ? primitive.flat_value
+                                            : primitive.basis_points / 100);
+        if (gain == 0) break;
+        if (gain > 0) {
+          caster.anger += static_cast<uint32_t>(gain);
+          result.energy_gain += gain;
+          result.cast = true;
+          break;
+        }
+        const auto targets =
+            SelectTargets(skill, primitive.kind, caster, allies, enemies, rng);
+        bool drained = false;
+        for (BattleActor* target : targets) {
+          if (target == nullptr || target->hp == 0) continue;
+          const uint32_t before = target->anger;
+          const uint32_t cost = static_cast<uint32_t>(-gain);
+          target->anger = before > cost ? before - cost : 0;
+          result.energy_gain +=
+              static_cast<int64_t>(target->anger) - static_cast<int64_t>(before);
+          drained = true;
+        }
+        if (drained) result.cast = true;
         break;
       }
       case SkillPrimitiveKind::kRevive: {

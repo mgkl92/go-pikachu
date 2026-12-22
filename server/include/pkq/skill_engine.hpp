@@ -36,6 +36,7 @@ struct SkillDef {
   int32_t percent2_bp = 0;
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
+  int32_t energy_value = 0;  // signed energy delta parsed from "N点能量"
   int32_t reflect_bp = 0;
   int32_t multiplier_bp = 0;
   uint32_t timing_mask = 0;
@@ -113,6 +114,7 @@ struct SkillPrimitive {
   int32_t basis_points = 0;  // 100% = 10000
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
+  int32_t energy_value = 0;
   int32_t reflect_bp = 0;
   int16_t duration = 0;
   int16_t times = 1;
