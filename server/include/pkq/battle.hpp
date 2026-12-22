@@ -28,6 +28,7 @@ struct BattleBuff {
   bool is_overlying = false;
   bool is_permanent = false;
   int32_t attack_percent = 0;
+  int32_t attack_flat = 0;
   int32_t defense_percent = 0;
   int32_t speed_percent = 0;
   int32_t damage_taken_percent = 0;

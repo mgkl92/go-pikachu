@@ -26,6 +26,7 @@
 #include "pkq/repository.hpp"
 #include "pkq/dispatcher.hpp"
 #include "pkq/ser_buffer.hpp"
+#include "pkq/skill_engine.hpp"
 
 namespace pkq {
 
@@ -3322,6 +3323,7 @@ class World {
   Dispatcher generated_;
   const Catalog* catalog_;
   Repository* repository_;
+  SkillCatalog skill_catalog_;
 
   std::mutex mutex_;
   std::condition_variable cv_;

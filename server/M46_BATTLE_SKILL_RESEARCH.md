@@ -796,7 +796,10 @@ python3 tools/skill_coverage.py --self-check
       技能与普攻伤害均按该比例放大；
   - `8006` 等 `TeamEffect + OnEnter` 的减伤光环生成永久 `damage_taken_percent` 负值，
     在 `StatsResolver::ApplyDamage` 中减伤；避免 `BuildSkillPrimitives` 把
-    primary=Aura 的“造成的伤害增加”误当成攻击型 damage primitive。
+    primary=Aura 的“造成的伤害增加”误当成攻击型 damage primitive；
+  - 固定值光环：`flat_value` 支持“2000万生命/800万攻击力/护甲+50”等中文数值，
+    `BattleBuff.attack_flat` 进入 `StatsResolver::Resolve`，生命固定值光环直接加到
+    `max_hp/hp`（如 `5000` 全体 +20,000,000 生命、`5001` 全体 +8,000,000 攻击）。
 - 新增自测：
   - `27233` 安装 300% 反伤并用 `12011` 命中验证 3 倍反弹；
   - `1007` 光环在 5 回合战斗中持续生效（4 次 1100 满额 + 1 次击杀余量）；
@@ -811,9 +814,28 @@ python3 tools/skill_coverage.py --self-check
     目标把必杀伤害从 1000 提升到 3000；
   - `1028` 开场攻击/生命 +50%（伤害 1500、最大生命 1500），`1040` 生命 +80%
     （最大/当前生命 1800），`8004` 伤害 +15%（伤害 1150），`8006` 受到伤害 -15%
-    （1000 → 850）。
+    （1000 → 850）；
+  - `5000` 全体 +20,000,000 最大/当前生命，`5001` 全体 +8,000,000 攻击
+    （`12011` 伤害 8,001,000）。
 
-### 8.4 验证记录（M46b 本轮）
+### 8.4 M46b-3：world.cpp 真实战斗入口接入（opt-in）
+
+- `World` 构造时建立 `SkillCatalog skill_catalog_(catalog)`；
+- 新增 `MakePlayerTeam` / `MakeRivalTeam` / `MakeEnemyTeam` / `UseTeamBattle` /
+  `WriteTeamStructDatas`：
+  - 玩家队伍取 `role.gers` 前 6 个精灵（当前客户端布阵面板尚未建模，按持有顺序占位）；
+  - 敌方支持单个 `MakeEnemy` 或 `ArenaRival::gers` 多精灵；
+  - `UseTeamBattle` 仅在 `PKQ_TEAM_BATTLE=1` 且 `player.count + enemy.count > 2` 时开启，
+    默认保持旧 1v1 路径与字节布局不变（所有既有切片仍按 1v1 断言）；
+  - 队伍战斗走 `ResolveTeamBattle(..., &skill_catalog_)` 与
+    `BuildTeamReplay` / `WriteTeamReplay`，保留 6v6 `p_fighter` 与动作流。
+- 接入入口：`cs_battle_challenge`（副本）、竞技场 NPC 镜像战、真实 PvP 战。
+- 手动验证（独立端口 + fresh DB + 2 个持有精灵 + `PKQ_TEAM_BATTLE=1`）：
+  `cs_battle_challenge` 返回 3 个 fighter，slot/camp 为 `(1,0),(2,0),(255,1)`，
+  动作流可解析；未设置该环境变量时同一账号返回旧 1v1 的 2 个 fighter。
+- 待办：`PKQ_TEAM_BATTLE` 默认开启前需客户端布阵槽位与真机 Frida 回归确认。
+
+### 8.5 验证记录（M46b 本轮）
 
 ```text
 cmake --build build -j

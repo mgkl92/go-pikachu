@@ -727,6 +727,26 @@ def run_self_check(records: list[SkillRecord]) -> list[str]:
     return errors
 
 
+def _stat_flat_value(record: SkillRecord) -> int:
+    """Extract a flat stat bonus such as 2000万生命 / 全体护甲+50."""
+    text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
+    stats_pat = r"(?:神\.)?(?:生命值?|攻击力?|护甲|法抗|魔抗|双抗|速度|命中|闪避|暴击|韧性|破甲|法穿|抗性)"
+    m = re.search(
+        r"(?:增加|提高|提升|\+)\s*(\d+(?:\.\d+)?)(?!\d)(?!\s*%)\s*(万|亿)?\s*(?:点)?\s*"
+        + stats_pat,
+        text,
+    )
+    if m:
+        num = float(m.group(1))
+        unit = m.group(2)
+        mult = 100000000 if unit == "亿" else 10000 if unit == "万" else 1
+        return int(round(num * mult))
+    m = re.search(stats_pat + r"\s*\+\s*(\d+)(?!\d)(?!\s*%)", text)
+    if m:
+        return int(m.group(1))
+    return 0
+
+
 def _multiplier_bp(record: SkillRecord) -> int:
     """Extract a Chinese N-times multiplier (e.g. 3倍 = 30000 bps)."""
     text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
@@ -956,7 +976,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
         percent2_bp = _bp(percents[1]) if len(percents) > 1 else 0
         chance_bp = _bp(chances[0]) if chances else 0
         flat_values = r.params.get("flat_values", [])
-        flat_value = int(flat_values[0]) if flat_values else 0
+        flat_value = int(flat_values[0]) if flat_values else _stat_flat_value(r)
         reflect_bp = _reflect_bp(r)
         multiplier_bp = _multiplier_bp(r)
         duration = int(durations[0]) if durations else 0

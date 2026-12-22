@@ -516,7 +516,8 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
           continue;
         }
         const int32_t percent = primitive.basis_points / 100;
-        if (percent == 0) {
+        const int32_t flat = primitive.flat_value;
+        if (percent == 0 && flat == 0) {
           break;
         }
         const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
@@ -556,17 +557,34 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                 (primitive.stat_mask & kSkillStatMask_AllStats) != 0) {
               buff.damage_dealt_percent += percent;
             }
+            if (flat > 0 &&
+                ((primitive.stat_mask & kSkillStatMask_Attack) != 0 ||
+                 (primitive.stat_mask & kSkillStatMask_AllStats) != 0)) {
+              buff.attack_flat += flat;
+            }
             if (buff.is_permanent &&
                 ((primitive.stat_mask & kSkillStatMask_Hp) != 0 ||
                  (primitive.stat_mask & kSkillStatMask_AllStats) != 0)) {
-              const uint64_t scaled_max =
-                  StatsResolver::ScaleByPercent(target->max_hp, percent);
-              const uint64_t scaled_hp =
-                  StatsResolver::ScaleByPercent(target->hp, percent);
-              target->max_hp = static_cast<uint32_t>(std::min<uint64_t>(
-                  scaled_max, std::numeric_limits<uint32_t>::max()));
-              target->hp = static_cast<uint32_t>(std::min<uint64_t>(
-                  scaled_hp, target->max_hp));
+              if (percent != 0) {
+                const uint64_t scaled_max =
+                    StatsResolver::ScaleByPercent(target->max_hp, percent);
+                const uint64_t scaled_hp =
+                    StatsResolver::ScaleByPercent(target->hp, percent);
+                target->max_hp = static_cast<uint32_t>(std::min<uint64_t>(
+                    scaled_max, std::numeric_limits<uint32_t>::max()));
+                target->hp = static_cast<uint32_t>(std::min<uint64_t>(
+                    scaled_hp, target->max_hp));
+              }
+              if (flat > 0) {
+                const uint64_t new_max = std::min<uint64_t>(
+                    std::numeric_limits<uint32_t>::max(),
+                    static_cast<uint64_t>(target->max_hp) +
+                        static_cast<uint64_t>(flat));
+                target->max_hp = static_cast<uint32_t>(new_max);
+                target->hp = static_cast<uint32_t>(std::min<uint64_t>(
+                    new_max, static_cast<uint64_t>(target->hp) +
+                                 static_cast<uint64_t>(flat)));
+              }
             }
           }
           target->buffs.push_back(buff);

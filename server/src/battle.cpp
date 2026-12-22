@@ -101,17 +101,25 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
   stats.attack = actor.attack;
   stats.speed = actor.speed;
   int32_t attack_percent = 0;
+  int64_t attack_flat = 0;
   int32_t speed_percent = 0;
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;
   for (const BattleBuff& buff : actor.buffs) {
     const int32_t stacks = std::max<int32_t>(1, buff.stacks);
     attack_percent += buff.attack_percent * stacks;
+    attack_flat += static_cast<int64_t>(buff.attack_flat) * stacks;
     speed_percent += buff.speed_percent * stacks;
     damage_taken_percent += buff.damage_taken_percent * stacks;
     damage_dealt_percent += buff.damage_dealt_percent * stacks;
   }
   stats.attack = ScaleByPercent(stats.attack, attack_percent);
+  if (attack_flat > 0) {
+    stats.attack += static_cast<uint64_t>(attack_flat);
+  } else if (attack_flat < 0) {
+    const uint64_t drop = static_cast<uint64_t>(-attack_flat);
+    stats.attack = drop >= stats.attack ? 0 : stats.attack - drop;
+  }
   stats.speed = ScaleByPercent(stats.speed, speed_percent);
   stats.damage_taken_percent = damage_taken_percent;
   stats.damage_dealt_percent = damage_dealt_percent;

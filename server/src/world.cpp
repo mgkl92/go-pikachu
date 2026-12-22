@@ -12,6 +12,7 @@
 #include <unordered_set>
 
 #include "pkq/battle.hpp"
+#include "pkq/battle_replay.hpp"
 #include "pkq/fight_codec.hpp"
 #include "pkq/generated_handlers.hpp"
 
@@ -727,6 +728,69 @@ void WriteStructDatas(SerBuffer* out, const BattleActor& player, const BattleAct
   FightFrameEncoder::WriteFightRequest(out, fighters, actions, win);
 }
 
+// M46b-3: build a 6v6 roster from the owned spirits in roster order. The client
+// formation panel is not modelled yet, so the first six caught spirits stand in
+// for the deployed team; single-spirit accounts keep the legacy 1v1 path.
+BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
+  BattleTeam team;
+  team.camp = 0;
+  for (const Ger& ger : role.gers) {
+    if (team.count >= kMaxBattleTeamSize) break;
+    const GerProto* proto = catalog.FindGer(ger.type_id);
+    if (proto == nullptr) continue;
+    BattleActor actor = MakeActor(*proto, ger.level);
+    actor.uid = 0;
+    actor.slot = 0;
+    actor.camp = 0;
+    team.Add(actor);
+  }
+  return team;
+}
+
+BattleTeam MakeRivalTeam(const Catalog& catalog,
+                         const std::vector<std::pair<uint32_t, uint16_t>>& gers) {
+  BattleTeam team;
+  team.camp = 1;
+  for (const auto& [type_id, level] : gers) {
+    if (team.count >= kMaxBattleTeamSize) break;
+    BattleActor actor = MakeEnemy(catalog, type_id, level == 0 ? 1 : level);
+    actor.uid = 0;
+    actor.slot = 0;
+    actor.camp = 1;
+    team.Add(actor);
+  }
+  return team;
+}
+
+BattleTeam MakeEnemyTeam(const BattleActor& enemy) {
+  BattleTeam team;
+  team.camp = 1;
+  BattleActor actor = enemy;
+  actor.uid = 0;
+  actor.slot = 0;
+  actor.camp = 1;
+  team.Add(actor);
+  return team;
+}
+
+// Use the 6v6 replay writer only when the fight actually has more than the
+// legacy two units; a single player + single enemy keeps byte-identical 1v1
+// output (and every existing slice assertion).
+bool TeamBattleEnabled() {
+  const char* raw = std::getenv("PKQ_TEAM_BATTLE");
+  return raw != nullptr && raw[0] != '\0' && std::string(raw) != "0";
+}
+
+bool UseTeamBattle(const BattleTeam& player, const BattleTeam& enemy) {
+  return TeamBattleEnabled() && player.count + enemy.count > 2;
+}
+
+void WriteTeamStructDatas(SerBuffer* out, const BattleTeam& player,
+                          const BattleTeam& enemy, const BattleResult& result) {
+  const TeamReplayFrame frame = BuildTeamReplay(player, enemy, result);
+  WriteTeamReplay(out, frame);
+}
+
 // One xml/task row's state for one role, as `sc_task_get_info` (0x4E88) sends it
 // and as the 任务 panel's cells read it (PM_TaskServerData +0x1c status / +0x20
 // value).
@@ -1267,7 +1331,7 @@ bool TaskProbeLite(uint8_t type, uint32_t task_id) {
 }  // namespace
 
 World::World(const Catalog* catalog, Repository* repository)
-    : catalog_(catalog), repository_(repository) {
+    : catalog_(catalog), repository_(repository), skill_catalog_(catalog) {
   RegisterGeneratedCommands(&generated_);
   std::printf("[world] %zu generated command stubs registered\n", generated_.size());
   LoadNanmState();
@@ -3930,7 +3994,16 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // Attempts are spent on entering, win or lose, exactly like the energy.
   role->ConsumeDungeonAttempt(dungeon_id, max_times, today);
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
-  const BattleResult result = ResolveBattle(player, enemy, seed, reward_exp, reward_gold);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(enemy);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, reward_exp,
+                               reward_gold, &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, enemy, seed, reward_exp, reward_gold);
+  }
 
   role->AddGerExp(ger.id, result.exp, &ExpToNext);
   role->AddExp(result.exp, &ExpToNext);
@@ -3982,13 +4055,17 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   // (M11 slice 2 found it through the dojang; the dungeon UI is unreachable on
   // this client, so nothing ever got here). WriteStructDatas replays the battle
   // log as real attack/hurt actions and fills the damage columns of both units.
-  uint64_t damage_dealt = 0;
-  for (const BattleLogEntry& entry : result.log) {
-    if (entry.actor == 0) damage_dealt += entry.damage;
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    uint64_t damage_dealt = 0;
+    for (const BattleLogEntry& entry : result.log) {
+      if (entry.actor == 0) damage_dealt += entry.damage;
+    }
+    damage_dealt = std::min<uint64_t>(damage_dealt, enemy.max_hp);
+    if (damage_dealt == 0) damage_dealt = 1;
+    WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
   }
-  damage_dealt = std::min<uint64_t>(damage_dealt, enemy.max_hp);
-  if (damage_dealt == 0) damage_dealt = 1;
-  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
   // sc_fight_reward -> p_reward: u16 hasReward (its low byte must be non-zero,
   // 0 ends the parse), u32 exp, u32 coin, u16 spirit rows, u32 reputation,
   // u16 item rows, u16 ger rows, u32 trailer. p_reward always carries three
@@ -6582,7 +6659,15 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // arena panel's 等级 is the trainer's role level, which is only cosmetic.
   const BattleActor enemy = MakeEnemy(*catalog_, ger.type_id, npc_level);
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
-  const BattleResult result = ResolveBattle(player, enemy, seed, 0, 0);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(enemy);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0, &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, enemy, seed, 0, 0);
+  }
 
   role->ConsumeArenaFight(kArenaDailyTimes, today);
   // The result page's two reward icons are 竞技场奖章 and 徽章, not exp/金币: the
@@ -6615,7 +6700,11 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // u16 flag: 0 makes sc_pvp_fight return without building the scene (the
   // 0x1c7633c `cbz` branch), 1 means "the fight packet follows".
   out->WriteU16(1);
-  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
+  }
   out->WriteU16(role->pvp_rank);  // new rank (manager+0x18)
   out->WriteU32(medal);           // 竞技场奖章: TK_SceneGame::setReward(w1, w2)
   out->WriteU32(badge);           // 徽章 (both drawn on the result page)
@@ -6677,7 +6766,15 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
   const uint16_t enemy_level = enemy_level_raw == 0 ? 1 : enemy_level_raw;
   const BattleActor enemy = MakeEnemy(*catalog_, enemy_type, enemy_level);
   const uint64_t seed = (static_cast<uint64_t>(role.id) << 32) ^ (++next_ger_id_);
-  const BattleResult result = ResolveBattle(player, enemy, seed, 0, 0);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, role);
+  const BattleTeam enemy_team = MakeRivalTeam(*catalog_, rival->gers);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0, &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, enemy, seed, 0, 0);
+  }
 
   role.ConsumeArenaFight(kArenaDailyTimes, today);
   const uint32_t medal = result.win ? kArenaMedalPerLevel * enemy_level : 0;
@@ -6725,7 +6822,11 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
 
   out->WriteU8(kPvpFightOk);
   out->WriteU16(1);  // 1 = the fight packet follows (0 aborts without a scene)
-  WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
+  }
   out->WriteU16(role.pvp_rank);  // new rank (manager+0x18)
   out->WriteU32(medal);           // 竞技场奖章
   out->WriteU32(badge);           // 徽章

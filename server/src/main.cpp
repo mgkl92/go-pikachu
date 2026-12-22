@@ -910,6 +910,8 @@ int SelfTest() {
            "12013 carries the 212% ultimate coefficient and 17263 the 20% 3x conditional");
     const pkq::GeneratedSkillEffect* aura_stats = pkq::FindGeneratedSkill(1028);
     const pkq::GeneratedSkillEffect* aura_hp = pkq::FindGeneratedSkill(1040);
+    const pkq::GeneratedSkillEffect* flat_hp_aura = pkq::FindGeneratedSkill(5000);
+    const pkq::GeneratedSkillEffect* flat_attack_aura = pkq::FindGeneratedSkill(5001);
     const pkq::GeneratedSkillEffect* aura_damage = pkq::FindGeneratedSkill(8004);
     const pkq::GeneratedSkillEffect* aura_mitigation = pkq::FindGeneratedSkill(8006);
     const pkq::GeneratedSkillEffect* aura_phoenix = pkq::FindGeneratedSkill(38063);
@@ -923,8 +925,11 @@ int SelfTest() {
                aura_mitigation != nullptr &&
                (aura_mitigation->timing_mask & pkq::kSkillTimingMask_OnEnter) != 0 &&
                aura_phoenix != nullptr &&
-               (aura_phoenix->stat_mask & pkq::kSkillStatMask_DamageValue) != 0,
-           "on-enter aura stat masks cover attack/HP/outgoing damage/mitigation");
+               (aura_phoenix->stat_mask & pkq::kSkillStatMask_DamageValue) != 0 &&
+               flat_hp_aura != nullptr && flat_hp_aura->flat_value == 20000000 &&
+               flat_attack_aura != nullptr &&
+               flat_attack_aura->flat_value == 8000000,
+           "on-enter aura stat masks cover attack/HP/outgoing damage/mitigation and flat values");
     const pkq::GeneratedSkillEffect* combo = pkq::FindGeneratedSkill(43001);
     expect(combo != nullptr &&
                combo->primary_family == pkq::SkillFamily::kComboChase &&
@@ -1757,6 +1762,53 @@ int SelfTest() {
         }
       }
       expect(mitigated, "8006 reduces incoming skill damage by 15%");
+    }
+  }
+
+  // M46b-2: flat on-enter auras (Chinese 万 units).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 1000, 1, 0);
+      hero.skill_slots[6] = 5000;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 501, 0, 0, &skill_catalog);
+      expect(result.win && result.player_max_hp == 20001000 &&
+                 result.player_hp_left == 20001000,
+             "5000 adds a flat 20,000,000 max HP to the whole team");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(10000, 1000, 1000, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 5001;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(20000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 502, 0, 0, &skill_catalog);
+      expect(!result.log.empty() && result.log[0].skill_id == 12011 &&
+                 result.log[0].damage == 8001000,
+             "5001 adds a flat 8,000,000 attack to the whole team");
     }
   }
 
