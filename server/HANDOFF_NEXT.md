@@ -10,6 +10,14 @@
 
 ## 1. 现状（一句话）
 
+**B7 收尾实况（2026-12-22）**：家园升阶 `cs_home_up_stage 0x5145` 的 arm64 原 UI
+**不可达**（唯一调用点 `PM_LayerHomeLandBook::onLevelUpClick`，面板只在
+`PM_LayerHomeMainStruct::onWorkBookClick` 打开，而 struct 只由该面板自己关闭 /
+`toGoHome` 创建；`PM_LayerHome::initFunctions` 无 401 绑定，主城 UI 树实测无
+401/家园节点，仅 `PM_NodeFunctionShow` 种植园建筑）；证据截图
+`artifacts/b7_20261221/m33_up_stage_main_city_20261222.jpg`。家园其余任务大厅/悬赏/
+魔藤/兑换原 UI 已通过，详见 `M33_HOME_TASK_CIRRUS.md`。
+
 **最新（2026-12-21，B7 原 UI 修正：404 刷新激活任务 + 任务卡/挑战/领取）**：**404 膜拜原 UI 全流程通过；修复「刷新」按钮只存在于任务卡但服务端拒绝激活任务的真实 bug（无 schema 变更，仍 v52）**：
 - 根因：`TK_LayerUnionOrz` 的「刷新」按钮只画在激活任务卡上，`onUpdateTaskClicked` 发
   `cs_family_worship type=2`；旧 `OnFamilyWorship` 在 `worship_task_id != 0` 时直接回

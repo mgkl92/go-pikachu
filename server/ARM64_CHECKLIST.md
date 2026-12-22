@@ -703,15 +703,20 @@
   入口发送路径；断言：`vertical_slice` **381 ×2**、`persistence_check` **238**
   （phase 62，`M32_FEEDBACK.md`）。
 - [ ] **家园收尾 7 条（`PM_HomeLandManager`，schema v51）**
-  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  （2026-12-21/22 原 UI 子集 + 不可达记录）：
   `cs_home_up_stage 0x5145→0x5146`、`cs_home_task_info 0x514B→0x514C`、
   `cs_home_task_operate 0x514D→0x514E`、`cs_home_bounty_task_info 0x5150→0x5151`、
   `cs_home_cirrus_info 0x5152→0x5153`、`cs_home_cirrus_fight 0x5154→0x5155`、
-  `cs_home_cirrus_operate 0x5156→0x5157`、`cs_home_exchange 0x5159→0x515A`；含
-  `xml/home/home_state` 两阶段升阶、`home_task` 7 自己 + 5 悬赏、`home_cirrus` 8 行
-  战斗/生产/领奖、`0x279F` 家园点推送与 `20045` 兑换；待真机从原家园任务大厅/悬赏/
-  魔藤生产/积分兑换面板确认各回包与 `isWin` 状态切换；断言：`vertical_slice`
-  **390 ×2**、`persistence_check` **241**（phase 63，`M33_HOME_TASK_CIRRUS.md`）。
+  `cs_home_cirrus_operate 0x5156→0x5157`、`cs_home_exchange 0x5159→0x515A`；
+  原 UI 已通过任务大厅/悬赏/魔藤生产/领奖/积分兑换与 `0x514D` 状态机流程；
+  `cs_home_up_stage 0x5145` **原 UI 不可达**：唯一调用点
+  `PM_LayerHomeLandBook::onLevelUpClick`，面板仅由
+  `PM_LayerHomeMainStruct::onWorkBookClick` 打开，而 struct 只在
+  `PM_LayerHomeLandBook::onCloseClick` / `toGoHome` 创建；`PM_LayerHome::initFunctions`
+  无 401 绑定，主城 `PM_LayerHome` UI 树实测无 401/家园节点（仅种植园建筑），
+  截图 `artifacts/b7_20261221/m33_up_stage_main_city_20261222.jpg`。
+  断言：`vertical_slice` **418 ×2**、`persistence_check` **266**
+  （phase 63 重写，`M33_HOME_TASK_CIRRUS.md`）。
 - [x] **114 成就（`xml/task` type 3，复用任务协议，无 schema 变更）**
   （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
   复用 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89`（无新增命令），补齐

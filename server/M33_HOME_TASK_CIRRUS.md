@@ -1,8 +1,9 @@
 # M33 家园收尾（PM_HomeLandManager 剩余 7 条，schema v51）
 
 > 状态：**协议级 + 持久化断言已完成**；7 条命令均为相邻 +1，`frame.hpp`
-> 无需新增映射，`protocol.yaml` 已有对应条目（未改）。arm64 原面板（家园任务大厅 /
-> 悬赏 / 魔藤生产 / 积分兑换）**尚未真机验收**，列入 B7 待补。
+> 无需新增映射，`protocol.yaml` 已有对应条目（未改）。arm64 原 UI：家园任务大厅 /
+> 悬赏 / 魔藤生产 / 积分兑换已通过；`cs_home_up_stage 0x5145` 在原 UI **不可达**
+> （反编译与主城 UI 树均无 401/家园图鉴入口，见 §6）。
 > 断言基线：`vertical_slice` **390 ×2**（原 381 + 9 条新分片）、
 > `persistence_check` **241**（原 238 + 3 条 phase 63）、build / `--self-test` /
 > ctest 1/1 全绿；schema **v51**。
@@ -227,5 +228,11 @@
 - 基线（改前）：`vertical_slice` 381×2、`persistence_check` 238、schema v50。
 - 改后：build / `--self-test` / ctest 1/1 / `vertical_slice` **390×2** /
   `persistence_check` **241**；`stub_report.py --no-log` 确认 7 条不再计为 STUB。
-- 未做：arm64 原面板验收（家园任务大厅、悬赏、魔藤生产/领取、积分兑换），
-  列入 `ARM64_CHECKLIST.md` B7；B8 剩余 187 条协议桩覆盖仅登记，未实施。
+- 未做/不可达：arm64 原 UI 家园任务大厅、悬赏、魔藤生产/领取、积分兑换已验；
+  `cs_home_up_stage 0x5145` 原 UI 不可达——`PM_LayerHomeLandBook::onLevelUpClick`
+  是唯一调用点，`PM_LayerHomeLandBook` 仅由 `PM_LayerHomeMainStruct::onWorkBookClick`
+  打开，而 `PM_LayerHomeMainStruct` 只在 `PM_LayerHomeLandBook::onCloseClick` /
+  `toGoHome` 中创建；`PM_LayerHome::initFunctions` 无 401（家园）绑定，主城
+  `PM_LayerHome` UI 树实测无 401/家园节点（仅 `PM_NodeFunctionShow` 种植园建筑），
+  证据截图 `artifacts/b7_20261221/m33_up_stage_main_city_20261222.jpg`。
+  B8 剩余 187 条协议桩覆盖仅登记，未实施。
