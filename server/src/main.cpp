@@ -887,7 +887,10 @@ int SelfTest() {
     const pkq::GeneratedSkillEffect* invuln_ult = pkq::FindGeneratedSkill(17213);
     const pkq::GeneratedSkillEffect* heal_reduce = pkq::FindGeneratedSkill(17224);
     const pkq::GeneratedSkillEffect* heal_proc = pkq::FindGeneratedSkill(2003);
-    expect(heal_reduce != nullptr &&
+    const pkq::GeneratedSkillEffect* silence_skill = pkq::FindGeneratedSkill(37282);
+    expect(silence_skill != nullptr &&
+               (silence_skill->tag_mask & pkq::kSkillTagMask_Silence) != 0 &&
+               heal_reduce != nullptr &&
                heal_reduce->primary_family == pkq::SkillFamily::kDamageSingle &&
                (heal_reduce->tag_mask & pkq::kSkillTagMask_HealReduction) != 0 &&
                heal_proc != nullptr &&
@@ -2670,6 +2673,73 @@ int SelfTest() {
       }
       expect(proc_found,
              "2003 procs a 10% max HP heal after an ultimate and grants +100 initial energy");
+    }
+  }
+
+  // M46b-2: silence blocks skills while leaving basic attacks available.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam allies;
+      allies.camp = 0;
+      pkq::BattleTeam enemies;
+      enemies.camp = 1;
+      pkq::BattleActor caster = actor_of(10000, 100, 10, 1, 0);
+      pkq::BattleActor victim = actor_of(10000, 100, 1, -1, 1);
+      allies.Add(caster);
+      enemies.Add(victim);
+      std::mt19937_64 rng(1601);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(37282), allies.members[0], allies,
+                         enemies, rng, 1);
+      expect(cast.cast && !enemies.members[0].buffs.empty() &&
+                 enemies.members[0].buffs[0].is_silence &&
+                 !enemies.members[0].buffs[0].is_stun,
+             "37282 applies silence rather than a full stun");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1000, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12021;
+      hero.skill_slots[1] = 12022;
+      pkq::BattleBuff silence;
+      silence.buff_id = 37282;
+      silence.is_debuff = true;
+      silence.is_silence = true;
+      silence.turns_left = 2;
+      hero.buffs.push_back(silence);
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 1602, 0, 0, &skill_catalog);
+      uint16_t round1 = 0xFFFF;
+      uint16_t round2 = 0xFFFF;
+      uint16_t round3 = 0xFFFF;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.damage == 0) continue;
+        if (e.round == 1) round1 = e.skill_id;
+        if (e.round == 2) round2 = e.skill_id;
+        if (e.round == 3) round3 = e.skill_id;
+      }
+      expect(round1 == 0 && round2 == 0 && round3 == 12022,
+             "silence forces basic attacks for two rounds then the ultimate returns");
     }
   }
 

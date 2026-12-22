@@ -294,6 +294,8 @@ def classify(record: SkillRecord) -> None:
         _add(families, tags, "control", "crowd_control")
     if re.search(r"免疫[^。；\n]{0,10}控制|免疫控制|免控", compact):
         tags.append("control_immune")
+    if re.search(r"无法使用技能|沉默", compact):
+        tags.append("silence")
 
     # ---- lifesteal --------------------------------------------------------
     if "吸血" in compact:

@@ -848,7 +848,10 @@ python3 tools/skill_coverage.py --self-check
     27086/27126`），`BattleBuff.heal_taken_percent` 同时作用于 `CastSkill` 治疗
     与回合末 HoT；`2003/2007` 必杀后按 `chance_bp` 触发 `percent2_bp` 最大生命
     治疗（2% 概率回复 10%/5%），并让 `InitialEnergy/EnergyMax` 对任意 primary
-    家族的被动生效（`2003/2007` 开局正确获得 +100 能量）。
+    家族的被动生效（`2003/2007` 开局正确获得 +100 能量）；
+  - 新增沉默标签 `silence`（“无法使用技能/沉默”）：`37282/47279` 的控制 primitive
+    改为 `BattleBuff.is_silence`，被沉默角色仍可普攻但无法释放普攻技能/必杀，
+    回合结束按 timed buff 递减。
 - 新增自测：
   - `27233` 安装 300% 反伤并用 `12011` 命中验证 3 倍反弹；
   - `1007` 光环在 5 回合战斗中持续生效（4 次 1100 满额 + 1 次击杀余量）；
@@ -885,7 +888,9 @@ python3 tools/skill_coverage.py --self-check
     有效治疗量），合计 2100；
   - `17224` 造成 500 伤害并写入 2 回合 `heal_taken_percent=-50`；治疗减益下
     `43030` 的 HoT 从 100 降到 50；`2003` 在 500 个种子内触发 10% 最大生命
-    治疗 100。
+    治疗 100；
+  - `37282` 施加 `is_silence` 而非 `is_stun`；两回合沉默期间角色只用普攻
+    （`skill_id=0`），沉默结束后恢复释放必杀 `12022`。
 
 ### 8.4 M46b-3：world.cpp 真实战斗入口接入（opt-in）
 

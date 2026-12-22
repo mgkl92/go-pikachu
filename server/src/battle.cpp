@@ -442,6 +442,12 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
     return false;
   };
+  auto has_silence = [](const BattleActor& actor) {
+    for (const BattleBuff& buff : actor.buffs) {
+      if (buff.is_silence) return true;
+    }
+    return false;
+  };
   auto consume_stun_turn = [](BattleActor& actor) {
     for (BattleBuff& buff : actor.buffs) {
       if (!buff.is_stun) continue;
@@ -1130,7 +1136,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       }
 
       bool handled_by_skill = false;
-      if (skills != nullptr &&
+      if (skills != nullptr && !has_silence(attacker) &&
           (!attacker.skill_ids.empty() || attacker.skill_slots[0] != 0)) {
         const uint32_t normal_id =
             attacker.skill_slots[0] != 0 ? attacker.skill_slots[0]

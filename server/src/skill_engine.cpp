@@ -722,7 +722,11 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
           BattleBuff buff;
           buff.buff_id = skill.id;
           buff.is_debuff = true;
-          buff.is_stun = true;
+          if (skill.HasTag(kSkillTagMask_Silence)) {
+            buff.is_silence = true;
+          } else {
+            buff.is_stun = true;
+          }
           buff.turns_left = static_cast<uint8_t>(
               primitive.duration > 0 ? primitive.duration : 1);
           target->buffs.push_back(buff);

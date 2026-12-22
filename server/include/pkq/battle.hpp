@@ -43,6 +43,7 @@ struct BattleBuff {
   int32_t heal_taken_percent = 0;      // outgoing healing modifier on this target
   int32_t reflect_percent = 0;         // reflected share in basis points (100% = 10000)
   bool is_stun = false;                // skip the actor's turn while active
+  bool is_silence = false;             // block skills but allow basic attacks
 };
 
 struct BattleActor {
