@@ -1,0 +1,697 @@
+# M46a 战斗与技能反编译摸底 / 技能语义覆盖
+
+> 状态：**调研 + 覆盖工具完成；本轮不改服务端战斗行为**（2026-10-24）。
+> 基线：`cmake --build build -j`、`./build/pkq-server --self-test`、
+> `ctest --test-dir build --output-on-failure` 全绿；`SCHEMA_VERSION` 仍 v52，
+> 无协议映射变更、无 DB 迁移、无新入口。
+>
+> 交付：
+> - 新增 `server/tools/skill_coverage.py`：对客户端技能表逐条输出主/副效果族、
+>   标签、结构化参数和显式 `unknown` 待查清单；`--self-check` 内置 20 个效果族的
+>   可执行断言样例。
+> - 基线技能表 **1,483/1,483** 条已全部分类（`unknown` = 0），
+>   数量口径见 §3.1。
+> - 战斗帧/多精灵动作流协议、技能表与动作/效果/buff 配置结构见 §2、§3、§4。
+> - 统一 `BattleActor` / `BattleTeam` / `StatsResolver` 设计草案见 §5。
+> - 多精灵动作流的 readable 函数/地址证据与后续真机验证方法见 §6。
+
+---
+
+## 1. 范围与结论
+
+**本轮范围**：反编译确认原客户端 6v6 战斗帧和动作流；盘点技能表及
+action/effect/buff/trigger 配置；产出全部技能的语义分类工具；给出统一战斗模型
+设计草案。**不实现**觉醒、装备、日常系统，不批量实现协议桩，不一次性实现全部
+技能，也不在本轮改动现有 1v1 战斗逻辑。
+
+**关键结论**：
+
+1. `sc_battle_challenge @0x01e9bfa4` 的 status=1 回包按顺序消费：
+   `sc_fight_request`（战斗回放）→ `sc_fight_reward`（奖励）→
+   `sc_fight_sore`（星级字节），随后 push `TK_SceneGame::scene`。
+2. `TK_NetStructFight::structDatas @0x01e9b334` 的 `u16` 首字段是
+   **fighter_count**，不是旧注释里的“mode 0/1”；多精灵就是
+   `u16 count + count × p_fighter(62B wire) + u32 actionCount +
+   actionCount × 变长 p_action + u8 win`。
+3. 客户端用 `p_fighter+0x0c` 的 **有符号 slot** 把单位放进场景：
+   正数 `1..10` 是玩家站位数组，负数 `-1..-10`（wire `0xFF..0xF6`）是敌方站位数组；
+   `typeID == 0` 是训练师/角色展示记录，不是普通精灵。`p_fighter+0x40` 是伤害统计，
+   `+0x48` 是精灵效果 id（当前服务端必须发 0，否则 `TK_NodeShow::init` 会崩）。
+4. 动作是顺序回放：`p_action+0x00` 选本次动作所属/作用的场景节点，
+   `+0x20` 是对该节点的有符号 HP 变化，`+0x30` 是动作 flags，`+0x10` 是
+   多目标字节表，`nextActionID` 会被 `p_actionComplete @0x01e9b148` 自动展开成链。
+   `TK_SceneGame::LoadOneFight @0x01f44fec` 和 `onMainOver @0x01f453b0`
+   都按这个节点布局派发。
+5. 客户端 buff 显示由 `PM_FightBuffManager` 独立维护，按 actionID 查
+   `xml/fight_buff_show.xb`（21 条配置）；它只是显示/状态表，不是服务端战斗数值
+   的裁决者。服务端必须自己算数值，再决定发哪些显示动作。
+6. 技能表 `xml/skill/skill` 实际有 **1,483** 条唯一技能记录（1,486 个逻辑行，
+   3 行表头；`wc -l` 为 1,485 是因为最后一行没有换行符）。“1,485 技能”口径
+   差 2 条来自行数统计，不是漏掉技能；17 条 `[无]` 占位也已显式归入
+   `special/no_effect`，没有静默丢弃。
+
+---
+
+## 2. 战斗帧与反编译依据
+
+> 地址归一化：readable 文件头使用 `0x01e9...` / `0x01f4...` 一套地址；
+> `src/world.cpp` 历史注释里的 `0x1d9...` 比 readable 小 `0x100000`（Ghidra
+> image base 不同）。本文统一引用 readable 文件头的地址，并注明函数大小。
+
+### 2.1 顶层回包 `sc_battle_challenge @0x01e9bfa4`（640B）
+
+`sc_battle_challenge(SerBuffer*, char const*, int)` 先读：
+
+```
+u8  status
+u16 mapOrDungeonId        // 读入栈上，后续作为 scene 参数；服务端写 dungeonId
+if status == 1:
+    sc_fight *fight = sc_fight_request(SerBuffer*)       // 0x01e9bcb4
+    p_reward *reward = sc_fight_reward(SerBuffer*)       // 0x01e9ae5c
+    sc_fight_sore(SerBuffer*, p_reward*)                 // 0x01e9b11c
+    fight->+0x1c = (param3 == 0 ? 1 : 0x21)              // fightType
+    fight->+0x19 == 1 才把胜利奖励标记写进 p_reward
+    TK_SceneGame::scene(fight, reward, mapOrDungeonId, ..., bVar11)
+    CCDirector::pushScene(scene)
+elif status == 2: 失败/提示分支（显示 message id 0x9fbf1）
+elif status == 3: 充值分支（PM_RechargeSystem::showRechargeWndByType）
+elif status == 4: 错误提示分支
+```
+
+`src/world.cpp` 当前已经按 `status=1 + dungeonId + 三段帧 + 尾部 telemetry` 发送；
+telemetry 是客户端不消费的额外字段。注意 `sc_fight_sore @0x01e9b11c` 只是
+`ReadUINT8` 写进 `p_reward+0x24`，并不是独立对象。
+
+### 2.2 `sc_fight_request @0x01e9bcb4` 与 `structDatas @0x01e9b334`
+
+`sc_fight_request` 分配 `sc_fight`（0x38 字节），复制上一场 `this+0x10` 的 6 个
+字段；如果没有上一场则用 `0x30` 填充，然后直接调用
+`structDatas(SerBuffer*, sc_fight*)`（2432B）。
+
+`structDatas` 的线序（严格按 `Read*` 调用顺序）：
+
+```
+u16 fighterCount
+fighterCount × p_fighter (62 bytes wire):
+    u64 uid                 -> p_fighter+0x00
+    u16 typeID              -> p_fighter+0x08
+    u8  slot (signed char)  -> p_fighter+0x0c
+    u64 hp                  -> p_fighter+0x10
+    u64 maxHp               -> p_fighter+0x18
+    u64 attack              -> p_fighter+0x20
+    u64 speed               -> p_fighter+0x28
+    u16 pos1                -> p_fighter+0x30 (sign-extend to int)
+    u16 pos2                -> p_fighter+0x34 (sign-extend to int)
+    u8  camp                -> p_fighter+0x38
+    u8  fieldA              -> p_fighter+0x3a
+    u8  fieldB              -> p_fighter+0x3b
+    u32 harm                -> p_fighter+0x48
+    u64 extra               -> p_fighter+0x40   // 伤害统计
+u32 actionCount
+actionCount × p_action (变长，见 §2.3)
+u8  win                     -> sc_fight+0x19
+```
+
+`p_fighter` 结构体为 **0x60 字节**（wire 只写其中 62 字节，其余是客户端派生/
+缓存字段）：
+
+| 结构偏移 | 含义 / 来源 |
+|---|---|
+| `+0x00` | u64 uid |
+| `+0x08` / `+0x0a` | u16 typeID；`+0x0a` 在解析后复制自 `+0x08` |
+| `+0x0c` | signed char slot（玩家 1..10，敌方 -1..-10；`0` 不是普通精灵） |
+| `+0x10..+0x28` | hp / maxHp / attack / speed |
+| `+0x30` / `+0x34` | 两个 i32 位置值（wire 为 u16 后符号扩展） |
+| `+0x38` / `+0x39` | u8 camp；`+0x39` 解析后复制自 `+0x38` |
+| `+0x3a` / `+0x3b` | u8 附加字段（当前重放全 0） |
+| `+0x40` | u64 extra = 精灵伤害统计（见 `intert*FighterInteam`） |
+| `+0x48` / `+0x4c` | u32 harm = 精灵 effect id（解析时若为 1 归零；复制到 `+0x4c`） |
+| `+0x50` | 死亡/移除标记：解析完动作后，若动作 actionID == 4 或 flags bit4 置 1 |
+| `+0x51` | 皮肤 id（由 `PM_FightSkinManager` 按类型/slot 映射） |
+| `+0x58` | 下一个 `p_fighter*` 链表指针 |
+
+注意：
+
+- 旧注释把 `u16` 首字段叫 mode 0/1 是误读；代码是 `local_16`（fighter count）：
+  `if (local_16 == 1) CCLog("Error: only one fighter in the struct!")`，
+  `if (local_16 == 0) ... else` 循环读取 count 个 `p_fighter`。
+- `typeID == 0` 走单独的“角色/训练师”插入分支，`loadArmy` 也把它当
+  `TK_NodeRoleShow` 处理；普通精灵必须 `typeID != 0`。
+- `p_fighter` 链表顺序不是简单的 wire 数组顺序，`structDatas` 对 `slot <= 0`
+  与 `slot >= 1` 的记录有不同插入路径；服务器只需按槽位放入，不要把链表顺序当作
+  站位索引。
+
+### 2.3 变长动作 `p_action`（wire 与结构体）
+
+`structDatas` 每个动作分配 0x40 字节，线序：
+
+```
+u16 actionID                 // 两个 u8，大端；lookup TK_ActionData::getActionByID
+u8  control1:
+      bit7      = target 符号（1 为负）
+      bits2..6  = |target| 的 5 bit 幅值
+      bit1      = 后面有一个 u8 ext 字节
+      bit0      = 后面有一个 u16 flags
+u8  control2:
+      bits6..7  = +0x10 target block 选择器
+      bits3..5  = +0x20 signed varint 字节数选择器
+      bits0..2  = +0x28 signed varint 字节数选择器
+[if control1.bit1] u8 ext          -> p_action+0x19
+[if control1.bit0] u16 flags (BE)  -> p_action+0x30
+[+0x10 block]
+    selector 0: 无字节，+0x10 = 0
+    selector 1: u8 -> +0x10，+0x11 = 0
+    selector 2: u8 count + count 个 u8 -> +0x10..，并在 count 后补 0 终止
+    (selector 3 代码没有分支，保留不要使用)
+[+0x20 signed varint] selector n=1..7 读 n+1 字节（2..8B）大端 signed
+[+0x28 signed varint] selector n=1..7 读 n+1 字节（2..8B）大端 signed
+```
+
+有符号 varint 细节（`complete64BitCode @0x01e9b254`）：
+selector=0 表示 0；selector n>0 读 `n+1` 字节，若总字节最高位为 1，则按补码
+符号扩展到 64 位。负数 `-1` 必须用 2 字节 `FF FF`（selector=1），不能发 1 字节。
+
+`p_action` 结构体偏移与语义：
+
+| 偏移 | 语义 |
+|---|---|
+| `+0x00` | signed target：客户端 `LoadOneFight`/`onMainOver` 用它选节点（正数为玩家槽，负数为敌方槽） |
+| `+0x08` | `TK_Action*`（`TK_ActionData::getActionByID` 结果；未知 actionID 会打印 `actionid:%d not found!` 并回收） |
+| `+0x10` | 多目标/附加目标字节表（`goPlay` 在 actionID 0x209/0x269 等路径按 `+0x10` 逐字节迭代，最多 9 项；具体到技能动画的语义在 M46b 抓包确认） |
+| `+0x19` | ext 字节（`goPlay` 用 `p_action+0x19` 判断部分动作，例如 1 时进入奥义/怒气相关特效分支） |
+| `+0x20` | 主有符号 delta；`onMainOver` 通过节点 setter 应用（当前重放用它承载 HP 变化） |
+| `+0x28` | 第二有符号 delta；同样由 `onMainOver` 传给相邻 setter（能量/怒气用途待 M46b 真机确认） |
+| `+0x30` | u16 flags（见 §2.4） |
+| `+0x38` | 下一个 `p_action*` |
+
+`p_actionComplete @0x01e9b148`：读取 `TK_Action+0x224`（`nextActionID`，来自
+`xml/action/action`），只要非 0 就分配新的 `p_action` 并复制 target/`+0x10`/
+`+0x19`/`+0x20`/`+0x28`/`+0x30`，替换 `+0x08` 为下一个 `TK_Action`，接到
+`+0x38` 链表。**一个 wire 动作可能展开成多个客户端动作**，组合技/多段动作要
+把这条链算进去。
+
+动作链表解析完后，`structDatas` 再扫一遍所有动作：actionID == 4（死亡动作）或
+flags bit4（0x10）置 1 时，把所有匹配 target slot 的 fighter `+0x50 = 1`；
+actionID == 9 时把 `+0x50 = 0`（复活/恢复）。最后才读尾部 `u8` 到
+`sc_fight+0x19`。
+
+### 2.4 动作 flags（客户端实际读取的位）
+
+`onMainOver @0x01f453b0` 与 `goPlay @0x01d60a5c` 读取 `p_action+0x30`：
+
+| 位 | 客户端行为（readable 证据） |
+|---|---|
+| `0x0001` | `control1` 的 bit0 只是“wire 带 u16 flags”标志；解析后 flags 原样进入 `+0x30` |
+| `0x0002` | `onMainOver` 走 actionID 0x65/0x67 的特殊 HP/能量分支（否则正常应用 `+0x20`/`+0x28`） |
+| `0x0004` | `goPlay` 触发 actionID 8 `AttackactionOver` |
+| `0x0008` | `goPlay` 触发 actionID 7 `AttackactionOver` |
+| `0x0010` | 死亡分支：`goPlay` 播放 actionID 4 并设置 dead 标记；`onMainOver` 不再走普通动作尾处理；`structDatas` 也把它当作死亡标记 |
+| `0x0020` | `goPlay` 触发 actionID 6（`reel`，actionType 13）`AttackactionOver` |
+| `0x0040` / `0x0100` | `goPlay` 用来计算 `uVar28` / 分支标记（效果类型相关，M46b 结合动作配置确认） |
+| `0x0080` | `LoadOneFight`/`onMainOver` 选择训练师角色节点 `this+0x880`/`this+0x888`，不走普通 slot 节点 |
+
+> 修正旧注释：`src/world.cpp` 中把 “flags bit5 (0x20) = run HP apply branch of
+> goPlay” 的说法不准确。HP 应用实际发生在 `onMainOver`：只要 `bit1 == 0` 就应用
+> `+0x20`/`+0x28`；bit5 在 `goPlay` 中负责播放 actionID 6。现有重放使用
+> `0x0020`/`0x0030` 是已通过 arm64 切片验证的兼容编码，M46b 应通过抓包再确认正常
+> 受击是否应改发 `0x0000` 或保留 `0x0020`，本轮不改行为。
+
+### 2.5 `sc_fight_reward @0x01e9ae5c` 与 `sc_fight_sore @0x01e9b11c`
+
+`sc_fight_reward` 读取顺序（`p_reward` 约 0x40 字节）：
+
+```
+u16 hasReward            // 0 则直接返回空 reward，不读后续内容
+if hasReward != 0:
+    u32 exp              -> p_reward+0x00
+    u32 coin             -> p_reward+0x04
+    u16 nSpirit
+    nSpirit × {u8, u32, u8}       // 精灵经验行，链表头 p_reward+0x08
+    u32 reputation       -> p_reward+0x10
+    u16 nItem
+    nItem × {u16 typeID, u16 level, u8 rank, u16 num}
+                                   // 追加到 p_reward+0x18 链表
+    u16 nGer
+    nGer × {u16 typeID, u16 level, u16 star}
+                                   // 同样追加到 p_reward+0x18，+6 写 0xffff 作为区分标记
+    u32 trailer          -> p_reward+0x20
+```
+
+`sc_fight_sore` 再读 `u8 stars -> p_reward+0x24`。注意第二段 item 行和第三段 ger 行
+在客户端共享 `p_reward+0x18` 链表（ger 行以 `+6 = 0xFFFF` 区分）；旧文档把它们
+描述成完全独立的两条链表不影响线序，但服务端/测试断言应保持“先 item 段、再 ger 段、
+最后 u32 trailer”的字节顺序，不能省略任何一段。
+
+---
+
+## 3. 技能表与效果原语
+
+### 3.1 技能表来源与数量口径
+
+主表：`reverse/work/decoded_xb/xml/skill/skill`（`skill.bin` 除结尾一个
+非法 UTF-8 字节外内容相同，逻辑行一致）。
+
+- `skillID, skillName, skillIcon, damageType, skillDescription`，3 行表头
+  （字段名、中文名、类型名），随后数据行。
+- `splitlines()` 得 1,486 个逻辑行，去掉 3 行表头后 **1,483 条数据行**，
+  `skillID` 唯一，范围 1001–60222。
+- `wc -l` 输出 1,485 是因为最后一行没有换行符。**1,485 -> 1,483 的差异是行计数
+  口径，不是漏掉 2 条技能**；工具会打印 `source_lines`、`records`、
+  `header/line reconciliation` 三行供核对。
+- 17 条 `[无]` 占位记录（含 38042/38052 使用字面 `\n` 的占位）显式归入
+  `special` + `no_effect`，计入 1,483/1,483。
+
+### 3.2 damageType 与客户端物理/法术判定
+
+`TK_SkillManager::initSkillDataTable @0x01fb3470` 读取技能表并创建
+`TK_SkillData`；`TK_SkillData::getIsPhysics @0x01fa3b40` 只有 20 字节：
+
+```c
+return *(int *)(this + 0x34) - 5U < 4;
+```
+
+即 `damageType` 5..8 为物理，0..4 为非物理（1..4 为法术系，0 为特殊/无伤害或
+非物理技能）。表内分布：
+
+| damageType | 条数 | 客户端判定 |
+|---|---:|---|
+| 0 | 232 | 非物理 / 特殊 |
+| 1 | 212 | 非物理 |
+| 2 | 149 | 非物理 |
+| 3 | 92 | 非物理 |
+| 4 | 119 | 非物理 |
+| 5 | 175 | 物理 |
+| 6 | 131 | 物理 |
+| 7 | 210 | 物理 |
+| 8 | 163 | 物理 |
+
+> 1..4、5..8 各自对应的元素/攻击表现名未在本函数中编码，覆盖工具只输出
+> `non_physical_*` / `physical_*`，不冒充未经验证的元素名。
+
+### 3.3 相关技能/效果配置表盘点
+
+`skill_coverage.py` 同时扫描并打印下列表（仅统计，不把配置行数混入技能覆盖率）：
+
+| 表 | 格式 | 行/节点数 | 用途 |
+|---|---:|---|
+| `skill/awakeSkill` | XML | 191 `<skill>` | 觉醒被动技能（独立 skillID 体系，如 1101+） |
+| `skill/roletalent` | XML | 39 `<talent>` / 4,920 `<point>` | 天赋树与天赋点效果 |
+| `zskill_des` | TSV | 96 数据行 / 24 唯一 skill_id | Z 技能/闪光技能描述；**24 个 skill_id 均不在主技能表** |
+| `medal/medal_skill` | TSV | 31 | 勋章技能 |
+| `prayger/prayger_ger_skill` | TSV | 28 | 祈福技能 |
+| `campdefense/campdefense_skill` | TSV | 12 | 营地防守技能 |
+| `alphager_breakskill` | TSV | 2 | Alpha 突破技能 |
+| `alphager_enormous/enormous_skill` | TSV | 10 | 极巨化技能描述 |
+| `action/action` | XML | 1,916 `<action>` / 2,123 `<effect>` / 16 `<light>` / 68 `<speffect>` | 动作、动画、特效合成配置 |
+| `action/skill_effect` | TSV | 832 数据行 | 技能视觉特效：`id,effect_id,ger_shape,skin_id,effect_name,effect_logic` |
+| `action/action_logic` | TSV | 100 数据行 | actionID → `PM_ActionLogic*` 逻辑名 |
+| `action/effect_logic` | TSV | 18 数据行 | effectID → `PM_EffectLogic*` 逻辑名 |
+| `fight_buff_show` | TSV | 21 数据行 | actionID → buffId / 叠加 / 是否 debuff / 图标 |
+| `ger_fightNum_to_buff` | XML | 36 `<battle>` | 上阵数量 → 战力 buff（按 pos 递增 toadd） |
+
+这些辅助表在 M46a 只建立索引；**M46b 需要把 awaken/talent/Z 技能合并进统一
+`SkillDef`，但不要把它们算成主表 1,483 条的一部分**。
+
+### 3.4 分类规则与结果
+
+工具：`server/tools/skill_coverage.py`
+
+```bash
+python3 tools/skill_coverage.py --self-check --tsv /tmp/skill_coverage.tsv
+# 可选 --json /tmp/skill_coverage.json；--no-aux 跳过配置表摘要
+```
+
+输入按描述文本切分（保留原始描述到输出），输出：
+
+- `primary_family`：单一主效果族，用于统计工作量和排期；
+- `families`：多标签集合（一个技能可以同时是伤害+控制+怒气等）；
+- `tags`：更细的语义标签（`physical`/`magic`、`dot`、`target_aoe`、
+  `target_lowest_hp`、`conditional` 等）；
+- `params`：`damage_type`、`target_shape`、`ratios`/`percentages`、`chances`、
+  `durations`、`times`、`stats`、`timings`、`conditions`（供后续读取参数，
+  不把自然语言当作精确公式）。
+
+`unknown` 处理：没有命中任何已知规则时不会兜底猜成 `special`，而是写入
+`families=["unknown"]`、`tags=["pending_review"]`，打印完整 ID/名称/描述清单并
+以退出码 2 结束；当前为 **0 条**。
+
+**主要效果族（primary）统计（总计 1,483）**：
+
+| 主效果族 | 数量 | 说明 |
+|---|---:|---|
+| `damage_single` | 325 | 单体/单个目标伤害 |
+| `passive` | 287 | 被动/系数/替换/开场类主效果 |
+| `damage_aoe` | 180 | 群体/多目标/随机多目标伤害 |
+| `stat_buff` | 114 | 属性增益 |
+| `aura` | 108 | 光环/团队开场/领域类团队效果 |
+| `combo_chase` | 70 | 连击/追击/额外出手 |
+| `shield` | 68 | 护盾/减伤/免疫伤害 |
+| `control` | 58 | 控制（眩晕/冰冻/封印/沉默等） |
+| `revive` | 52 | 复活/涅槃/重生 |
+| `trigger` | 41 | 触发/概率/受击/回合触发 |
+| `energy` | 36 | 怒气/能量/奥义/查克拉 |
+| `dispel` | 35 | 驱散/净化/移除增益或减益 |
+| `reflect` | 23 | 反伤/反弹/返拳 |
+| `stat_debuff` | 20 | 属性减益/易伤 |
+| `special` | 20 | 特殊机制/占位/未归入单族的唯一机制 |
+| `buff_debuff` | 19 | 持续伤害/状态/标记类主效果 |
+| `heal` | 15 | 治疗/生命回复 |
+| `conditional` | 9 | 条件触发的伤害修正/效果 |
+| `lifesteal` | 3 | 吸血 |
+
+**多标签覆盖（families 成员数，可重复）**：
+
+`damage_single 403`、`damage_aoe 191`、`multi_hit 39`、`heal 41`、
+`shield 90`、`stat_buff 666`、`stat_debuff 45`、`buff_debuff 229`、
+`control 125`、`lifesteal 20`、`reflect 26`、`revive 53`、`energy 116`、
+`dispel 39`、`passive 944`、`aura 144`、`trigger 425`、`conditional 220`、
+`combo_chase 85`、`special 387`、`unknown 0`。
+
+> 分类是**描述级第一版基线**，用于确定技能引擎需要哪些原语和验收批次；
+> 不宣称每条自然语言数值都已解析为精确公式。后续每接一个效果族，应从对应
+> `primary/families` 集合里挑样例做服务端断言，并用原客户端动作流回放验证。
+
+**可执行断言样例（`--self-check`，20 族全覆盖）**：
+
+| 断言族 | skillID | 名称 | 描述摘要 | 必须包含 |
+|---|---:|---|---|---|
+| `damage_single` | 12011 | 毒雾 | 对单体目标造成100%毒素法术伤害 | `damage`, `damage_single` |
+| `damage_aoe` | 15041 | 炎之漩涡 | 对前排目标造成70%火焰法术伤害 | `damage`, `damage_aoe` |
+| `multi_hit` | 37154 | 比翼 | 同时攻击造成2段普攻伤害 | `multi_hit` |
+| `heal` | 1025 | 强化复活 | 死亡后复活，回复全部生命和奥义 | `heal` |
+| `shield` | 43028 | 魔法庇佑 | 为随机队友增加魔法护盾，抵挡下次受击30%伤害 | `shield` |
+| `stat_buff` | 1007 | 一级进击 | 增加全体精灵攻击10% | `stat_buff`, `aura` |
+| `stat_debuff` | 43003 | 裂甲 | 削弱敌方防御并使其受到的伤害提高 | `stat_debuff` |
+| `buff_debuff` | 43027 | 灵魂割裂 | 给目标增加割裂，每回合损失生命 | `buff_debuff` |
+| `control` | 27203 | 无敌音波 | 必杀有20%几率眩晕目标 | `control` |
+| `lifesteal` | 17061 | 冰封术 | 造成伤害并附加10%吸血 | `lifesteal` |
+| `reflect` | 27233 | 返拳 | 把受到的普攻伤害三倍施加给施法者 | `reflect` |
+| `revive` | 1025 | 强化复活 | 死亡后复活 | `revive` |
+| `energy` | 1003 | 沸腾之血 | 进入战斗初始能量+100 | `energy` |
+| `dispel` | 43025 | 恶灵退散 | 必杀前强行移除敌方全体增益 | `dispel` |
+| `passive` | 27133 | 狂暴 | 必杀技能伤害系数提升到160% | `passive` |
+| `aura` | 1007 | 一级进击 | 增加全体精灵攻击10% | `aura` |
+| `trigger` | 43001 | 连击 | 普攻10%几率触发连续追击 | `trigger` |
+| `conditional` | 43004 | 强力打击 | 必杀对生命值低于20%精灵造成3倍伤害 | `conditional` |
+| `combo_chase` | 43001 | 连击 | 触发1次连续追击 | `combo_chase` |
+| `special` | 37351 | !!!!! | 召唤感叹号攻击对手（特殊彩蛋） | `special` |
+
+`--self-check` 还会断言：记录数=1483、skillID 无重复、20 个效果族每族都有
+代表断言、所有记录都有主分类、`unknown` 为 0；任一不满足返回非 0。
+
+---
+
+## 4. 动作 / 效果 / buff 配置与客户端执行链
+
+### 4.1 `TK_ActionData::initActions @0x01d577e4`（2440B）
+
+加载 `xml/action/action.xml`，每个 `<action>` 分配 0x230 字节 `TK_Action`，
+解析字段（按代码中 `xmlStrcmp` 分支）：
+
+```
+actionID, actionName, actionFlipName, actionType, actionTime, delayTime,
+moveTime, moveType, isContinue, isToChange, delActionID, isAttack,
+animationName, animationLoop, animationDelay, HPShowState, isDeadAction,
+nextActionID, BuffStack
+```
+
+子节点 `<effect>` / `<light>` / `<speffect>` 解析
+`effectID, effectName, effectTime, sound, ccbirate, zOrder`。
+`TK_Action` 的 `actionID` 在 `+0xdc`，`nextActionID` 在 `+0x224`；
+`initSkillEffectConfig @0x01d59680`（1184B）加载
+`xml/action/skill_effect.xb`（832 行），按 `(effect_id, ger_shape, skin_id)`
+建立特效配置表；`action_logic` 100 行把 actionID 映射到
+`PM_ActionLogic*`，`effect_logic` 18 行映射 `PM_EffectLogic*`。
+
+### 4.2 场景装载、动作派发与多精灵节点
+
+- `TK_SceneGame::loadArmy @0x01f432c4`（2968B）：
+  - 清空玩家/敌方节点数组，读取 `sc_fight` 的 `p_fighter` 链表。
+  - `typeID == 0`：当角色/训练师记录创建 `TK_NodeRoleShow`；负 slot 绑定敌方
+    角色节点 `0x888`，正 slot 绑定我方角色节点 `0x880`。
+  - 普通精灵（`typeID != 0`）：
+    - `slot >= 1`：`idx = |slot| - 1`，`TK_NodeShow::createTK_NodeShow(fighter, camp=0, scene, false)`，
+      存入玩家数组 `this+0x760+idx*8`，挂到玩家层数组 `this+0x5d0+idx*8`。
+    - `slot < 1`：`idx = |slot| - 1`，`camp=1`，存入敌方数组
+      `this+0x7f0+idx*8`，挂到敌方层数组 `this+0x4150+idx*8`。
+  - 每个节点都调用 `PM_NodeFightProcessBar::moveToStart(fighter)`；
+    `createTK_NodeShow` 会把 hp/maxHp/attack/speed/pos/camp/skin 初始化到节点。
+  - `loadArmy` 还会根据 `sc_fight+0x1c` 的 fightType 进入特殊分支
+    （如 `0x1e` 时预创建角色节点；普通 PVE 为 1，PVP/精英分支为 0x21）；
+    6v6 第一版只需覆盖普通 `fightType=1` 的 1..6 / -1..-6。
+  - 伤害数组：`intertFighterInteam @0x01f3f968` /
+    `intertEnFighterInteam @0x01f3fa68` 按 `p_fighter+0x40` 从大到小插入
+    并累加到 `this+0x550` / `this+0x558`，结算页 `PM_LayerAllResult::showHarm` /
+    `showHarm2 @0x01463674 / 0x01463c24` 读取这些排名。因此多精灵每个单位的
+    `+0x40` 必须填真实伤害，不能全塞在单个单位上。
+- `TK_SceneGame::showStart @0x01f45a8c`：
+  - 无动作链表时直接 `onMainOver`；
+  - 首个动作 actionID 落在 `0x65..0xc7` 之外时，先播放场景 `start` CCB
+    动画并设完成回调；否则直接 `LoadOneFight`。
+- `TK_SceneGame::LoadOneFight @0x01f44fec`：
+  - 特殊 ID：`0x5f8/0x2d2/0x2b5/0x640` 加速 1.5x，
+    `0x5fc/0x2d3/0x2b7/0x642` 取消加速；`10` 回合标记
+    (`changeTurnNum` + `PM_NodeFightProcessBar::checkmoves`)；`0x1ae` 天气回合；
+    `0x10` 入场 (`ActorEnter`)；`0x117` 按 target ±1/0xff 设置
+    `setProVisible`。
+  - 普通动作：按 `p_action+0x00` target 找节点：正目标在玩家数组，负目标在
+    敌方数组（`getNode` 虚函数 `+0x420`）；如果 `flags bit7 (0x80)` 且 target
+    满足角色节点条件，则改走 `this+0x880`/`0x888` 的训练师节点。
+    找到节点后调用 `TK_NodeShow::startAction @0x01ef6ee0`（保存当前
+    `p_action` 并调用 `TK_ActionManager::playKillTheAnimation`）。
+- `TK_SceneGame::onMainOver @0x01f453b0`：
+  - 处理上面的特殊 ID 后，对普通动作选节点；
+  - 若 `flags bit1 == 0`：把 `p_action+0x20` 传给节点 `+0x368` 槽
+    （HP 变化 `changeBoold`），把 `+0x28` 传给 `+0x370` 槽；若 `bit1 == 1`，
+    只对 actionID `0x65`/`0x67` 做特殊 HP/能量更新；
+  - `flags bit4 == 1` 或 actionID 4/0x127/9 时进入死亡/恢复分支；
+  - 之后设置节点 `TK_ActionManager` action 链表并调用
+    `TK_ActionManager::goPlay`；
+  - 最后扫描场景 18 个节点（`getNode(i%9, i<9)`）判断存活状态。
+- `TK_ActionManager::goPlay @0x01d60a5c`：
+  - 调用 `PM_ActionLogicManger::onActionPlay`（按 actionID 查 `action_logic`）；
+  - 若 `TK_Action+0x100 == 1`，调用 `PM_FightBuffManager::modifyFighterBuff(
+    p_fighter*, actionID, p_action+0x20, true)`，再
+    `TK_NodeShow::displayFightBuff`；
+  - 按 flags 调用 actionID 7/6/8/4 等叠加动作，执行 `AttackactionOver`；
+  - `flags bit4` 死亡分支或 actionID 4 会写 action manager dead 标记并播放死亡动作；
+  - `p_action+0x19` 非 0 且 actionType 条件满足时进入奥义/怒气特效路径。
+- `PM_FightBuffManager`：
+  - `initFightBuffConfig @0x01396988` 加载 `xml/fight_buff_show.xb`（21 行），
+    配置字段含 `buffId`（偏移 +0x28）、`isOverlying`（+0x2c）、
+    `isDebuff`/图标资源等；
+  - `modifyFighterBuff @0x01397180` 以 `p_fighter` 的 uid 为 key 维护每个单位的
+    `CCArray` buff 显示列表；叠加型配置更新层数，否则新增/移除；
+  - `getFighterBuffDataFromArray @0x01396fdc` 按 uid 查找当前显示数据。
+  - 结论：buff 配置的 actionID 必须命中 `fight_buff_show` 才能显示图标；
+    这只影响客户端表现，**不改变服务端伤害/属性**。
+
+---
+
+## 5. 统一 `BattleActor` / `BattleTeam` / `StatsResolver` 设计草案
+
+目标：让 M46b 在保留现有 1v1 `ResolveBattle` 调用兼容的前提下，把战斗内核升级为
+服务端权威的 6v6 确定性模拟，并能编码成 §2 的真实帧。
+
+### 5.1 数据结构草图
+
+```cpp
+// include/pkq/battle.hpp (草案，不在本轮落地)
+struct BattleStats {
+  uint64_t max_hp = 0;
+  uint64_t hp = 0;
+  uint64_t attack = 0;
+  uint64_t defense = 0;
+  uint64_t speed = 0;
+  uint64_t crit = 0;        // 暴击点数/万分比，随配置确认
+  uint64_t dodge = 0;
+};
+
+struct BuffInstance {
+  uint32_t buff_id = 0;
+  uint16_t source_action_id = 0;  // 对应 fight_buff_show.actionId
+  uint8_t stacks = 1;
+  uint8_t turns_left = 0;
+  bool is_debuff = false;
+  bool is_overlying = false;
+  int64_t hp_delta_per_turn = 0;
+  // 属性修正、控制类型、护盾量等按效果族扩展
+};
+
+struct BattleActor {
+  uint64_t uid = 0;
+  uint16_t type_id = 0;
+  uint8_t slot = 0;          // wire: 1..10 玩家，0xFF..0xF6 敌方 (-1..-10)
+  uint8_t camp = 0;          // 0 玩家，1 敌方
+  uint16_t level = 1;
+  uint32_t effect_id = 0;    // wire +0x48 harm，默认 0
+  BattleStats base;
+  BattleStats stats;         // StatsResolver 输出的当前生效值
+  uint32_t anger = 0;        // 或 energy/ougi/chakra 统一资源
+  uint32_t energy_max = 0;
+  uint64_t damage_dealt = 0; // wire +0x40 extra
+  bool alive = true;
+  bool dead_marked = false;
+  std::vector<uint32_t> skill_ids;
+  std::vector<BuffInstance> buffs;
+};
+
+struct BattleTeam {
+  uint8_t camp = 0;
+  std::array<BattleActor, 6> front;  // 标准 6v6；数组容量可预留 10
+  size_t active_count = 0;
+  uint64_t total_damage() const;     // 汇总 wire +0x40，匹配 intert*Inteam
+  BattleActor* FindBySlot(int8_t slot);
+  BattleActor* LowestHpAlive();
+  bool AllDead() const;
+};
+
+class StatsResolver {
+ public:
+  // base + 被动/天赋/装备 + buff/debuff + 光环/天气/领域，不修改 wire 字段
+  BattleStats Resolve(const BattleActor& actor,
+                      const BattleContext& ctx) const;
+  // 返回本次实际 HP 变化和死亡结果；负责 shield、减伤、易伤、持续伤害
+  struct DamageResult { uint64_t hp_loss; uint64_t shield_absorbed;
+                        uint64_t dealt_damage; bool lethal; };
+  DamageResult ApplyDamage(BattleActor& target, uint64_t raw,
+                           DamageKind kind, BattleContext& ctx);
+  void Recompute(BattleTeam& team, BattleContext& ctx);
+};
+```
+
+### 5.2 技能引擎边界
+
+建议拆成四层，均使用 seeded RNG，保证同 `(player, enemy, seed)` 可重放：
+
+1. **`SkillDef` / `SkillCatalog`**：合并主技能表 + `awakeSkill` + `roletalent` +
+   `zskill_des`/`medal_skill` 等辅助来源；每条技能带 `families`、`damageType`、
+   目标形状、参数（比例/持续/次数/概率）、timing/condition tags。
+2. **目标与顺序**：`BattleTeam` 按 speed 稳定排序；同速用 camp/uid 固定规则，
+   回合上限（先用 30/50 可配置）防止无限触发；每回合生成 `BattleAction` 列表。
+3. **效果原语**（按 §3.4 分类顺序接）：
+   - 基础伤害/治疗/属性增减/护盾；
+   - `buff_debuff`（DoT、标记、层数、易伤）、`control`（控制/免控/驱散）；
+   - `energy`（初始/回能/消耗/奥义阈值）、`revive`（一次性/形态/躯干）；
+   - `reflect`/`lifesteal`/`combo_chase`/`multi_hit`/条件/光环/触发；
+   - 最后接 `special` 的唯一机制，逐条用描述样例断言。
+4. **帧编码器**：`EncodeFightRequest(const BattleTeam& player,
+   const BattleTeam& enemy, const BattleEventLog& log)` 输出 §2.2–2.3 的
+   `p_fighter` / `p_action` / win 字节；`EncodeFightReward` 按 §2.5 输出；
+   `EncodeFightSore` 输出星级字节。
+
+### 5.3 与现有代码的兼容策略
+
+- 保留 `include/pkq/battle.hpp` 的 `ResolveBattle(player, enemy, seed, exp, gold)`、
+  `BattleResult`、`BattleLogEntry` 和 `BattleStars` 签名，让 `src/world.cpp`
+  中十余处 1v1 调用（主线、道馆、世界 boss、矿点等）先继续编译通过。
+- 内部把 1v1 包装成 `BattleTeam`（玩家 slot 1，敌人 slot -1）+ 默认普通攻击
+  技能，逐步替换；新增的 `BattleActor`/`BattleTeam` API 放在独立头文件或同头
+  兼容命名空间，避免一次性改 20 多个调用点。
+- `BattleLogEntry` 未来可扩展 `action_id`、`target_slot`、`flags`、`heal/delta`
+  等字段；编码层统一决定是否为每个受影响目标拆成独立 `p_action`。
+- 多精灵动作流优先采用**每个目标一条 hurt/heal 动作**的稳定编码（每单位一条
+  `p_action`，`+0x00` 指向该单位 slot，`+0x20` 为本回合 HP delta），再按技能
+  需要叠加 `actionID`/`nextActionID`/`fight_buff_show` 配置；`p_action+0x10`
+  多目标字节表的语义在 M46b 用原客户端动作逻辑验证后再启用，避免依赖未确认的
+  客户端表现逻辑。
+
+---
+
+## 6. 多精灵动作流验证方法
+
+### 6.1 静态证据链（本轮已完成）
+
+| 环节 | readable 函数 | 地址/大小 | 证明点 |
+|---|---|---|---|
+| 回包入口 | `TK_NetStructFight::sc_battle_challenge` | `0x01e9bfa4` / 640B | status=1 依次解析三段并 push 场景 |
+| 战斗帧解析 | `TK_NetStructFight::sc_fight_request` | `0x01e9bcb4` / 184B | 分配 `sc_fight` 并复制场景字段后调用 `structDatas` |
+| 多单位/动作解析 | `TK_NetStructFight::structDatas` | `0x01e9b334` / 2432B | `u16 count + count × p_fighter + u32 actionCount + 变长 p_action + u8 win` |
+| 动作链展开 | `TK_NetStructFight::p_actionComplete` | `0x01e9b148` / 268B | 按 `nextActionID` 复制动作并串链表 |
+| 变长符号扩展 | `TK_NetStructFight::complete64BitCode` | `0x01e9b254` / 152B | 2..8 字节补码 varint 的符号扩展 |
+| 奖励/星级 | `TK_NetStructFight::sc_fight_reward` / `sc_fight_sore` | `0x01e9ae5c` / 704B；`0x01e9b11c` / 44B | reward 线序、星级写入 `p_reward+0x24` |
+| 场景装载 | `TK_SceneGame::loadArmy` | `0x01f432c4` / 2968B | 按 slot 把 p_fighter 放入玩家/敌方数组并建节点 |
+| 回合/动作入口 | `TK_SceneGame::LoadOneFight` | `0x01f44fec` / 964B | 特殊 actionID 与按 target 选节点调用 `startAction` |
+| 动作结算 | `TK_SceneGame::onMainOver` | `0x01f453b0` / 1756B | `+0x20/+0x28` 应用、死亡/flags 分支、调用 `goPlay` |
+| 动作播放 | `TK_ActionManager::goPlay` | `0x01d60a5c` / 3472B | 动作逻辑、buff 显示、连播/死亡动作 |
+| 动作配置 | `TK_ActionData::initActions` | `0x01d577e4` / 2440B | `action.xml` 字段与 `nextActionID` |
+| 特效配置 | `TK_ActionData::initSkillEffectConfig` | `0x01d59680` / 1184B | `skill_effect.xb` 映射 |
+| Buff 显示 | `PM_FightBuffManager::initFightBuffConfig` / `modifyFighterBuff` | `0x01396988` / 1204B；`0x01397180` / 492B | `fight_buff_show.xb` 按 actionID 影响客户端 buff 图标/层数 |
+| 伤害排名 | `TK_SceneGame::intertFighterInteam` / `intertEnFighterInteam` | `0x01f3f968` / 256B；`0x01f3fa68` / 256B | 按 `p_fighter+0x40` 排序并累加 team damage |
+
+多精灵动作流结论（有 readable 证据）：`structDatas` 支持任意 `fighterCount`；
+`loadArmy` 用 slot 把每个单位放进玩家/敌方数组；`LoadOneFight`/`onMainOver`
+按每个动作的 signed target 选节点；`goPlay` 按 flags/action 配置播放结果。
+当前服务端 `WriteStructDatas` 只发 2 个单位，且使用 actionID 10/21/51 的
+最小动作流；这是 M46b 之前的安全基线。
+
+### 6.2 动态验证步骤（M46b 执行，不在 12381 只读库上操作）
+
+1. **启动独立测试服务**：使用自有端口和临时 DB（**不要写
+   `12381` 上的 `/tmp/pkq_b7.db`；该库只读**），复用现有测试账号/精灵创建流程
+   或 vertical slice 工具，准备 6 只不同 `uid/typeID` 的己方精灵和 6 只敌方精灵。
+2. **构造 6v6 fixture**：发送 `sc_battle_challenge` status=1，`p_fighter` 覆盖
+   slots `1..6` 与 `-1..-6`（wire `0xFF..0xFA`），每个单位填不同的
+   `hp/maxHp/attack/speed/pos/extra`；动作流包含：
+   - 回合标记 actionID 10；
+   - 每个己方单位一条 actionID 21 attack 动画（target 为自己 slot），
+     每个敌方受击单位一条 actionID 51 hurt（target 为敌方 slot，`+0x20=-damage`）；
+   - 不同 flags 的受击（普通 vs 带 death bit4）；
+   - 至少一条正数 `+0x20`（验证治疗/恢复）和一条带 `fight_buff_show`
+     配置 actionID 的 buff 动作；
+   - 最后 `u8 win=1/0` 各验证一场。
+3. **Frida 观测**（Android SDK PATH 先配置；Frida 用
+   `/Users/zhaoshitao/pkq-venv/bin/python3` 运行，挂载 `libgame.so` 的
+   `base + readable 地址 - 0x100000?` 以实际模块加载基址和符号为准）：
+   - `structDatas`：打印 `fighterCount`、每个 `p_fighter` 的 uid/type/slot/
+     `+0x40`/`+0x48`、`actionCount`、每个 `p_action` 的 target/actionID/
+     `+0x10`/`+0x20`/`+0x28`/`+0x30`；
+   - `loadArmy`：打印每个 slot 最终落入的数组索引和 `TK_NodeShow*` 地址；
+   - `LoadOneFight` / `onMainOver`：打印每步选中节点地址、actionID、flags
+     以及 `changeBoold` 前后的 hp；
+   - `PM_FightBuffManager::modifyFighterBuff`：确认 buff actionID 命中配置并
+     出现对应 `buffId`/层数。
+4. **真机视觉验证**：用 `adb` + 截图/录屏确认 6 个己方与 6 个敌方节点位置正确、
+   只有被 target 的单位掉血/获得 buff、回合切换/结算页伤害条与 `p_fighter+0x40`
+   一致、死亡动作在 hp=0 时触发；若新增 UI 入口，按约定同时用节点 `fn` 偏移和
+   `visible` 链证明入口可达（本轮没有新增 UI 入口，不涉及）。
+5. **证据归档**：把 Frida 日志、原始 `sc_battle_challenge` 响应 dump 和截图放到
+   `server/artifacts/` 的 M46 目录，文档中记录 run 命令、构建 hash、账号/DB 路径
+   （不得提交数据库、`build/`、`.venv/`、运行库）。
+
+### 6.3 后续排期（M46b 起）
+
+- **M46b-1**：`SkillCatalog` 合并主表与辅助来源；把 `skill_coverage.py` 的
+  families/tags 导成运行时/测试可读的 `SkillDef` 元数据；先接
+  `damage_single/damage_aoe/multi_hit/heal/shield/stat_buff/stat_debuff`。
+- **M46b-2**：`BattleTeam` 6v6 顺序、伤害公式、`p_fighter`/`p_action` 多单位
+  编码器；把 `WriteStructDatas` 改为调用新编码器，保留 1v1 wrapper。
+- **M46b-3**：buff/debuff/control/energy/revive/dispel/combo_chase/aura/
+  trigger/conditional；每族使用 §3.4 代表断言 + 新增 per-family 测试。
+- **M46b-4**：用 §6.2 真机动作流回归 6v6，覆盖随机种子、回合上限、平局/失败、
+  奖励三链表和伤害排名。
+- 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
+  其余 997 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
+
+---
+
+## 7. 验证记录（本轮）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --self-check
+```
+
+- 构建、`--self-test`、ctest 通过；`skill_coverage.py --self-check` 输出
+  `classification_coverage: 1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`。
+- `persistence_check.py --port 12388 --db /tmp/pkq_m46_pc.db` 通过
+  `ALL CHECKS PASSED`（266 PASS）；`stub_report.py --no-log` 为
+  `259 implemented / 997 stubs`。
+- `vertical_slice.py` 在临时端口/临时 DB 上复跑时观察到既有失败：
+  第一账号运行中日签随机抽到 20001（精灵球），导致后面
+  “无货币抽卡应 status=5”的 2 条断言失败；同库第二账号又因前次账号残留
+  出现 12 条状态相关失败。本轮只新增调研工具/文档、未改服务端协议或 DB，
+  该失败与 M46a 无关，记录在此避免误判为技能改动引入。
