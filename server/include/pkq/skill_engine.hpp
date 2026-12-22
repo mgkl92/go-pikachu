@@ -146,6 +146,12 @@ struct SkillCastModifiers {
 // caller-owned seeded RNG. Triggered/passive/conditional wrappers are metadata
 // for the battle scheduler; this function executes the concrete effect part
 // (damage, heal, buff/debuff, shield, control, dispel, energy, combo, revive).
+// Rolls self/team damage-negation passives (37195/47017/47195/43021/47194/
+// 37096/47097) for one incoming hit. Returns true when the hit is avoided.
+bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
+                             const BattleActor& attacker,
+                             std::mt19937_64& rng);
+
 SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                           BattleTeam& allies, BattleTeam& enemies,
                           std::mt19937_64& rng, uint8_t round = 1,

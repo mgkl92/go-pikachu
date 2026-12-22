@@ -224,6 +224,12 @@ def classify(record: SkillRecord) -> None:
         _add(families, tags, "shield", "damage_mitigation")
     if re.search(r"受到伤害减伤", compact):
         tags.append("self_mitigation")
+    if re.search(
+        r"抵消本体伤害|抵消[^。；\n]{0,6}伤害|替身能承受|识破敌方攻击|"
+        r"打断敌方攻击|看破敌方攻击|躲避攻击",
+        compact,
+    ):
+        tags.append("damage_negate")
 
     # ---- stat buff / debuff ----------------------------------------------
     stats = (

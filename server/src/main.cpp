@@ -879,6 +879,12 @@ int SelfTest() {
     const pkq::GeneratedSkillEffect* self_mitigation = pkq::FindGeneratedSkill(37233);
     const pkq::GeneratedSkillEffect* lightning_double = pkq::FindGeneratedSkill(37293);
     const pkq::GeneratedSkillEffect* always_double = pkq::FindGeneratedSkill(38033);
+    const pkq::GeneratedSkillEffect* negate_passive = pkq::FindGeneratedSkill(37195);
+    expect(negate_passive != nullptr &&
+               (negate_passive->tag_mask &
+                pkq::kSkillTagMask_DamageNegate) != 0 &&
+               negate_passive->chance_bp == 1000,
+           "37195 carries the damage_negate tag and 10% chance");
     expect(energy_max != nullptr &&
                (energy_max->stat_mask & pkq::kSkillStatMask_EnergyMax) != 0 &&
                energy_restore != nullptr && energy_restore->energy_value == 25 &&
@@ -2229,6 +2235,56 @@ int SelfTest() {
       }
       expect(counters == 1,
              "47237 counterattacks once after being hit by an enemy action");
+    }
+  }
+
+  // M46b-2: damage negation passives.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      bool saw_negated = false;
+      bool saw_hit = false;
+      for (uint64_t seed = 1; seed <= 100 && !(saw_negated && saw_hit); ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(100000, 1, 1, 1, 0);
+        hero.skill_slots[6] = 37195;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        pkq::BattleActor rival = actor_of(100000, 1000, 2000, -1, 1);
+        rival.skill_slots[0] = 12021;
+        enemy.Add(rival);
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        bool hit = false;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 1 && e.skill_id == 12021 &&
+              e.damage > 0) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) {
+          saw_hit = true;
+        } else {
+          saw_negated = true;
+        }
+      }
+      expect(saw_negated && saw_hit,
+             "37195 negates incoming damage with a 10% roll and lets other hits through");
     }
   }
 

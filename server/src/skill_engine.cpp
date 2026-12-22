@@ -326,7 +326,68 @@ uint64_t ScaleBasis(uint64_t base, int32_t basis_points) {
       static_cast<__uint128_t>(base) * static_cast<uint64_t>(basis_points) / 10000);
 }
 
+std::vector<uint32_t> PassiveSkillIds(const BattleActor& actor) {
+  std::vector<uint32_t> ids;
+  bool has_slots = false;
+  for (uint16_t slot : actor.skill_slots) {
+    if (slot != 0) {
+      has_slots = true;
+      break;
+    }
+  }
+  if (has_slots) {
+    for (size_t slot = 2; slot < actor.skill_slots.size(); ++slot) {
+      if (actor.skill_slots[slot] != 0) ids.push_back(actor.skill_slots[slot]);
+    }
+  } else if (actor.skill_ids.size() > 2) {
+    for (size_t slot = 2; slot < actor.skill_ids.size(); ++slot) {
+      if (actor.skill_ids[slot] != 0) ids.push_back(actor.skill_ids[slot]);
+    }
+  }
+  return ids;
+}
+
+bool RollNegatePassive(BattleActor& carrier, bool require_team_tag,
+                       std::mt19937_64& rng) {
+  if (carrier.hp == 0) return false;
+  for (uint32_t id : PassiveSkillIds(carrier)) {
+    if (id == 0 || id > 0xFFFF) continue;
+    const GeneratedSkillEffect* effect =
+        FindGeneratedSkill(static_cast<uint16_t>(id));
+    if (effect == nullptr) continue;
+    if ((effect->tag_mask & kSkillTagMask_DamageNegate) == 0) continue;
+    if (require_team_tag &&
+        (effect->tag_mask & kSkillTagMask_TargetAlly) == 0) {
+      continue;
+    }
+    if ((effect->timing_mask &
+         (kSkillTimingMask_OnAttacked | kSkillTimingMask_OnDamaged)) == 0) {
+      continue;
+    }
+    int32_t chance_bp = effect->chance_bp > 0 ? effect->chance_bp
+                                              : effect->percent_bp;
+    if (chance_bp <= 0) chance_bp = 10000;
+    std::uniform_int_distribution<int> dist(0, 9999);
+    if (dist(rng) < std::min<int32_t>(10000, chance_bp)) return true;
+  }
+  return false;
+}
+
 }  // namespace
+
+bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
+                             const BattleActor& attacker,
+                             std::mt19937_64& rng) {
+  (void)attacker;
+  if (RollNegatePassive(target, false, rng)) return true;
+  if (target_team == nullptr) return false;
+  for (size_t i = 0; i < target_team->count; ++i) {
+    BattleActor& carrier = target_team->members[i];
+    if (&carrier == &target || carrier.hp == 0) continue;
+    if (RollNegatePassive(carrier, true, rng)) return true;
+  }
+  return false;
+}
 
 SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                           BattleTeam& allies, BattleTeam& enemies,
@@ -378,6 +439,10 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
           if (target == nullptr) continue;
           for (int hit = 0; hit < hits; ++hit) {
             if (target->hp == 0) break;
+            if (TryNegateIncomingDamage(*target, &enemies, caster, rng)) {
+              any = true;
+              continue;
+            }
             uint64_t hit_damage = per_hit;
             if (modifiers != nullptr && modifiers->low_hp_threshold_bp > 0 &&
                 modifiers->low_hp_damage_bp > 0 && target->max_hp > 0) {

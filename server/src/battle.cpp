@@ -480,9 +480,13 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   };
 
   auto basic_attack = [&](BattleActor& attacker, BattleActor& defender,
-                          uint16_t skill_id, bool grant_anger, uint8_t round) {
+                          uint16_t skill_id, bool grant_anger, uint8_t round,
+                          BattleTeam* defender_team) {
     const BattleStats attacker_stats = resolver.Resolve(attacker);
     const BattleStats defender_stats = resolver.Resolve(defender);
+    if (TryNegateIncomingDamage(defender, defender_team, attacker, rng)) {
+      return;
+    }
     const uint64_t roll = RollSpread(&rng, attacker_stats.attack);
     uint64_t raw_damage = DamageFromRoll(
         attacker_stats.attack, defender_stats.max_hp, roll, 0);
@@ -551,9 +555,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
   };
 
-  auto run_attacked_counters = [&](BattleActor& attacker, BattleTeam& foe,
-                                   uint8_t round, size_t log_begin,
-                                   size_t log_end) {
+  auto run_attacked_counters = [&](BattleActor& attacker, BattleTeam& own,
+                                   BattleTeam& foe, uint8_t round,
+                                   size_t log_begin, size_t log_end) {
     if (skills == nullptr) return;
     std::vector<int8_t> countered;
     for (size_t idx = log_begin; idx < log_end; ++idx) {
@@ -592,7 +596,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         const int hits = std::max(1, std::min(15, static_cast<int>(def->times)));
         for (int h = 0; h < hits; ++h) {
           if (attacker.hp == 0 || defender->hp == 0) break;
-          basic_attack(*defender, attacker, def->id, false, round);
+          basic_attack(*defender, attacker, def->id, false, round, &own);
         }
         break;
       }
@@ -652,7 +656,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         for (int h = 0; h < hits; ++h) {
           BattleActor* target = foe.FirstAlive();
           if (target == nullptr || actor.hp == 0) break;
-          basic_attack(actor, *target, def->id, false, round);
+          basic_attack(actor, *target, def->id, false, round, &foe);
         }
         if (foe.AllDead() || actor.hp == 0) break;
       } else if (was_ultimate &&
@@ -920,7 +924,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                 attacker.damage_dealt += cast.total_damage;
                 result.log.insert(result.log.end(), cast.log.begin(), cast.log.end());
                 const size_t action_log_end = result.log.size();
-                run_attacked_counters(attacker, foe_team, round,
+                run_attacked_counters(attacker, own_team, foe_team, round,
                                       action_log_begin, action_log_end);
                 if (use_ultimate) {
                   attacker.anger = 0;
@@ -944,9 +948,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         BattleActor* defender = foe_team.FirstAlive();
         if (defender == nullptr) break;
         const size_t action_log_begin = result.log.size();
-        basic_attack(attacker, *defender, 0, true, round);
+        basic_attack(attacker, *defender, 0, true, round, &foe_team);
         const size_t action_log_end = result.log.size();
-        run_attacked_counters(attacker, foe_team, round,
+        run_attacked_counters(attacker, own_team, foe_team, round,
                               action_log_begin, action_log_end);
         acted = true;
         if (!foe_team.AllDead() && attacker.hp > 0) {
