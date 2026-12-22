@@ -234,6 +234,8 @@ def classify(record: SkillRecord) -> None:
         tags.append("jade_shield")
     if re.search(r"打断敌方攻击|使得攻击方陷入幻术无法行动", compact):
         tags.append("negate_stun")
+    if re.search(r"无视伤害|无敌\s*\d+\s*回合", compact):
+        tags.append("invulnerable")
 
     # ---- stat buff / debuff ----------------------------------------------
     stats = (
@@ -534,7 +536,9 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
         v = float(m.group(1))
         chances.append(int(v) if v.is_integer() else v)
     durations = []
-    for m in re.finditer(r"持续\s*(\d+(?:\.\d+)?)\s*回合", compact):
+    for m in re.finditer(
+        r"(?:持续|无敌)\s*(\d+(?:\.\d+)?)\s*回合", compact
+    ):
         v = float(m.group(1))
         durations.append(int(v) if v.is_integer() else v)
     times = []

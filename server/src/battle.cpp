@@ -358,6 +358,16 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           if (skill_id == 0 || skill_id > 0xFFFF) continue;
           const SkillDef* def = skills->Find(static_cast<uint16_t>(skill_id));
           if (def == nullptr) continue;
+          if (def->HasTag(kSkillTagMask_Invulnerable) &&
+              def->HasTiming(kSkillTimingMask_OnEnter) && def->duration > 0) {
+            BattleBuff buff;
+            buff.buff_id = def->id;
+            buff.is_debuff = false;
+            buff.is_permanent = false;
+            buff.turns_left = static_cast<uint8_t>(def->duration);
+            buff.damage_taken_percent -= 100;
+            actor.buffs.push_back(buff);
+          }
           if (def->primary_family == SkillFamily::kEnergy) {
             if (def->HasStat(kSkillStatMask_EnergyMax) && def->flat_value > 0) {
               actor.energy_max += static_cast<uint32_t>(def->flat_value);
@@ -708,6 +718,19 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             victim.anger = victim.anger > cost ? victim.anger - cost : 0;
           }
         }
+      } else if (was_ultimate &&
+                 def->HasTiming(kSkillTimingMask_AfterUltimate |
+                                kSkillTimingMask_Ultimate) &&
+                 def->HasTag(kSkillTagMask_Invulnerable)) {
+        const int duration = def->duration > 0 ? def->duration : 1;
+        BattleBuff buff;
+        buff.buff_id = def->id;
+        buff.is_debuff = false;
+        buff.is_permanent = false;
+        buff.turns_left = static_cast<uint8_t>(
+            std::max<int>(1, std::min<int>(99, duration + 1)));
+        buff.damage_taken_percent -= 100;
+        actor.buffs.push_back(buff);
       } else if ((def->HasFamily(SkillFamily::kStatBuff) ||
                   def->primary_family == SkillFamily::kStatBuff) &&
                  !def->HasFamily(SkillFamily::kDamageSingle) &&

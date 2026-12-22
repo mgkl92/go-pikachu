@@ -883,11 +883,18 @@ int SelfTest() {
     const pkq::GeneratedSkillEffect* jade7 = pkq::FindGeneratedSkill(37053);
     const pkq::GeneratedSkillEffect* jade8 = pkq::FindGeneratedSkill(47054);
     const pkq::GeneratedSkillEffect* negate_stun = pkq::FindGeneratedSkill(43021);
+    const pkq::GeneratedSkillEffect* invuln_enter = pkq::FindGeneratedSkill(38033);
+    const pkq::GeneratedSkillEffect* invuln_ult = pkq::FindGeneratedSkill(17213);
     expect(jade7 != nullptr && jade7->charge_count == 7 &&
                (jade7->tag_mask & pkq::kSkillTagMask_JadeShield) != 0 &&
                jade8 != nullptr && jade8->charge_count == 8 &&
                negate_stun != nullptr &&
-               (negate_stun->tag_mask & pkq::kSkillTagMask_NegateStun) != 0,
+               (negate_stun->tag_mask & pkq::kSkillTagMask_NegateStun) != 0 &&
+               invuln_enter != nullptr &&
+               (invuln_enter->tag_mask & pkq::kSkillTagMask_Invulnerable) != 0 &&
+               invuln_enter->duration == 1 && invuln_ult != nullptr &&
+               (invuln_ult->tag_mask & pkq::kSkillTagMask_Invulnerable) != 0 &&
+               invuln_ult->duration == 1,
            "37053/47054 carry 7/8 龙之宝玉 charges");
     expect(negate_passive != nullptr &&
                (negate_passive->tag_mask &
@@ -2377,6 +2384,73 @@ int SelfTest() {
       }
       expect(saw_interrupted,
              "43021 negates an attack and stuns the attacker for the next round");
+    }
+  }
+
+  // M46b-2: invulnerability windows on entry and after ultimate.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1000, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12021;
+      hero.skill_slots[1] = 12022;
+      hero.skill_slots[6] = 17213;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(100000, 1000, 2000, -1, 1);
+      rival.skill_slots[0] = 12021;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 1101, 0, 0, &skill_catalog);
+      bool round2_hit = false;
+      bool round3_hit = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 1 || e.skill_id != 12021) continue;
+        if (e.round == 2 && e.damage > 0) round2_hit = true;
+        if (e.round == 3 && e.damage == 1000) round3_hit = true;
+      }
+      expect(!round2_hit && round3_hit,
+             "17213 makes the caster invulnerable for one round after the ultimate");
+    }
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100000, 1, 1, 1, 0);
+      hero.skill_slots[6] = 38033;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(100000, 1000, 2000, -1, 1);
+      rival.skill_slots[0] = 12021;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 1102, 0, 0, &skill_catalog);
+      bool round1_damage = false;
+      bool round2_damage = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 1 || e.skill_id != 12021) continue;
+        if (e.round == 1 && e.damage > 0) round1_damage = true;
+        if (e.round == 2 && e.damage == 1000) round2_damage = true;
+      }
+      expect(!round1_damage && round2_damage,
+             "38033 ignores damage during round 1 then takes normal damage in round 2");
     }
   }
 
