@@ -4561,9 +4561,11 @@ void World::OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out) {
       status = 1;
       if (ger == nullptr) {
         status = 2;
-      } else if (pos > 7 || row == nullptr) {
+      } else if (pos == 0 || pos > 8 || row == nullptr) {
         status = 1;
       } else {
+        // The client has eight medal buttons (onMedal1Click..onMedal8Click) and
+        // saveTagFromTeam scans slots 1..8, so the wire slot is one-based.
         // Normal medals fit star < 8 spirits and alpha medals fit star 8; the
         // shadow kind bypasses the star gate and is checked only for slot use.
         if (medal->kind == 0 && ger->star == 8) status = 3;

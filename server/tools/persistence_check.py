@@ -8841,8 +8841,10 @@ def main() -> int:
             rr = Reader(cli.call(0x4D5D).payload)
             rows = []
             for _ in range(rr.u16()):
-                row = {"id": rr.u32(), "type": rr.u8(), "prog": rr.u32(),
-                       "target": rr.u32(), "claimed": rr.u8(),
+                # p_medal_task: need (+0x20) <= progress (+0x24) gates claim;
+                # sc_medal_task_progress updates +0x24 by task type.
+                row = {"id": rr.u32(), "type": rr.u8(), "need": rr.u32(),
+                       "prog": rr.u32(), "claimed": rr.u8(),
                        "reward": rr.u32(), "extra": rr.u8()}
                 row["list"] = [rr.u64() for _ in range(rr.u16())]
                 rows.append(row)
@@ -8863,6 +8865,7 @@ def main() -> int:
                     for i, (item, seen) in enumerate(medal_book0))
             and len(medal_tasks0) == 30
             and medal_tasks0[0]["id"] == 1 and medal_tasks0[0]["reward"] == 43001
+            and medal_tasks0[0]["need"] == 1 and medal_tasks0[0]["prog"] == 1
             and medal_ger_count0 >= 1,
             f"handbook={len(medal_book0)}/{medal_show0} "
             f"tasks={len(medal_tasks0)} ger={medal_ger_count0}/{medal_ger_uid}")
@@ -9270,6 +9273,52 @@ def main() -> int:
             f"version={t_legacy_version} tables={t_legacy_tables} "
             f"cols={t_legacy_cols} meta={t_legacy_meta_cols} "
             f"info={t_legacy_info}")
+
+        print("phase 81: M46g 复核 — 槽位 1..8、star 8 门槛与只按已穿戴奖章判定")
+        md81_acct = account + "md81"
+        md81 = login(args.port, md81_acct)
+        md81_ger_r = Reader(md81.call(0x28A1).payload)
+        md81_ger_r.u16(); md81_ger_r.u16()
+        md81_ger_count = md81_ger_r.u16()
+        md81_ger_uid = md81_ger_r.u64()
+        md81_get1 = Reader(md81.call(0x4D5F, struct.pack(">I", 1)).payload).u8()
+        md81_get2 = Reader(md81.call(0x4D5F, struct.pack(">I", 2)).payload).u8()
+        md81_info0 = medal_infos(md81)
+        md81_uids = {row["item"]: row["uid"] for row in md81_info0}
+        md81_uid1 = md81_uids.get(43001, 0)
+        md81_uid2 = md81_uids.get(43002, 0)
+        md81.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE ger SET star=8 WHERE id=?", (md81_ger_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        md81 = login(args.port, md81_acct)
+        md81_alpha_trans = Reader(md81.call(
+            0x4D6A, struct.pack(">QB", md81_uid1, 1)).payload).u8()
+        md81_alpha_wear = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uid1, md81_ger_uid, 8, 1, 0)).payload).u8()
+        md81_after = {row["item"]: row for row in medal_infos(md81)}
+        md81_normal_star8 = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uid2, md81_ger_uid, 7, 1, 0)).payload).u8()
+        md81_bad_get = Reader(md81.call(
+            0x4D5F, struct.pack(">I", 999)).payload).u8()
+        md81.close()
+        failures += not step(
+            "medal slot 8 is valid, alpha wears on star 8, normal is refused "
+            "on star 8 and an unknown task id returns status 1",
+            md81_ger_count >= 1 and md81_get1 == 0 and md81_get2 == 0
+            and md81_uid1 > 0 and md81_uid2 > 0
+            and md81_alpha_trans == 0 and md81_alpha_wear == 0
+            and md81_after.get(43001, {}).get("kind") == 1
+            and md81_after.get(43001, {}).get("slot") == 8
+            and md81_after.get(43001, {}).get("ger") == md81_ger_uid
+            and md81_normal_star8 == 3 and md81_bad_get == 1,
+            f"ger={md81_ger_count}/{md81_ger_uid} get={md81_get1}/{md81_get2} "
+            f"uids={md81_uid1}/{md81_uid2} alpha={md81_alpha_trans}/"
+            f"{md81_alpha_wear} after={md81_after.get(43001)} "
+            f"normal8={md81_normal_star8} bad={md81_bad_get}")
 
     finally:
         server.stop()

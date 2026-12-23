@@ -13218,9 +13218,11 @@ def run(port: int, account: str) -> bool:
         rr = Reader(md.call(0x4D5D).payload)
         rows = []
         for _ in range(rr.u16()):
+            # p_medal_task: client checks need (+0x20) <= progress (+0x24)
+            # before cs_medal_get and sc_medal_task_progress updates +0x24.
             row = {
-                "id": rr.u32(), "type": rr.u8(), "prog": rr.u32(),
-                "target": rr.u32(), "claimed": rr.u8(), "reward": rr.u32(),
+                "id": rr.u32(), "type": rr.u8(), "need": rr.u32(),
+                "prog": rr.u32(), "claimed": rr.u8(), "reward": rr.u32(),
                 "extra": rr.u8(),
             }
             row["list"] = [rr.u64() for _ in range(rr.u16())]
@@ -13241,6 +13243,7 @@ def run(port: int, account: str) -> bool:
 
     md_comb_show, md_handbook = medal_handbook()
     md_tasks0 = medal_tasks()
+    md_bad_get = Reader(md.call(0x4D5F, struct.pack(">I", 999)).payload).u8()
     md_active_reply = md.call(0x4D64, struct.pack(">I", 43001))
     md_comb_show2, md_handbook2 = medal_handbook()
     md_active_seen = dict(md_handbook2)
@@ -13255,7 +13258,12 @@ def run(port: int, account: str) -> bool:
         and sum(state for _, state in md_handbook2) == 1
         and len(md_tasks0) == 30 and md_tasks0[0]["id"] == 1
         and md_tasks0[0]["type"] == 4 and md_tasks0[0]["claimed"] == 0
-        and md_tasks0[0]["reward"] == 43001,
+        and md_tasks0[0]["need"] == 1 and md_tasks0[0]["prog"] == 1
+        and md_tasks0[0]["reward"] == 43001 and md_bad_get == 1
+        and all(t["id"] == i and t["type"] == 4 and t["need"] == 1
+                and t["prog"] == 1 and t["reward"] == 43000 + i
+                and t["extra"] == 0 and t["list"] == [43000 + i]
+                for i, t in enumerate(md_tasks0, 1)),
         f"entries={len(md_handbook)} comb={md_comb_show}/{md_comb_show2} "
         f"seen={md_active_seen.get(43001)} tasks={len(md_tasks0)}")
 
@@ -13389,6 +13397,86 @@ def run(port: int, account: str) -> bool:
         and md_tasks_after[3]["claimed"] == 1 and md_tasks_after[5]["claimed"] == 1,
         f"claims={md_claims} wears={md_wear_statuses} psionics={md_ps_combo} "
         f"tasks={[(t['id'], t['claimed']) for t in md_tasks_after[:6]]}")
+
+    # M46g follow-up: the client has eight slot buttons (onMedal1Click..
+    # onMedal8Click, saveTagFromTeam slots 1..8), so slot 8 must be accepted.
+    # Same slot -> 3, same subtype on the same spirit -> 4, alpha medal on a
+    # star != 8 spirit -> 3, and positions outside 1..8 -> 1.
+    md_slot_claims = []
+    for tid in (5, 7):
+        rr = Reader(md.call(0x4D5F, struct.pack(">I", tid)).payload)
+        md_slot_claims.append((rr.u8(), rr.u32()))
+    md_slot_medals = {m["item"]: m["uid"] for m in medal_infos()}
+    md_slot8 = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43005], md_ger_uid, 8, 1, 0)).payload).u8()
+    md_slot_medal_info = next(
+        m for m in medal_infos() if m["item"] == 43005)
+    md_same_slot = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43007], md_ger_uid, 1, 1, 0)).payload).u8()
+    md_same_subtype = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43007], md_ger_uid, 4, 1, 0)).payload).u8()
+    md_alpha_trans = Reader(md.call(0x4D6A, struct.pack(
+        ">QB", md_slot_medals[43007], 1)).payload).u8()
+    md_alpha_gate = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43007], md_ger_uid, 4, 1, 0)).payload).u8()
+    md_pos_zero = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43007], md_ger_uid, 0, 1, 0)).payload).u8()
+    md_pos_nine = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43007], md_ger_uid, 9, 1, 0)).payload).u8()
+    failures += not step(
+        "cs_medal_wear accepts slot 8, rejects slots 0/9 and enforces same "
+        "slot (3), same subtype (4) and the alpha star gate (3)",
+        md_slot_claims == [(0, 5), (0, 7)]
+        and md_slot8 == 0 and md_slot_medal_info["slot"] == 8
+        and md_slot_medal_info["ger"] == md_ger_uid
+        and md_same_slot == 3 and md_same_subtype == 4
+        and md_alpha_trans == 0 and md_alpha_gate == 3
+        and md_pos_zero == 1 and md_pos_nine == 1,
+        f"claims={md_slot_claims} slot8={md_slot8}/{md_slot_medal_info} "
+        f"same_slot={md_same_slot} same_subtype={md_same_subtype} "
+        f"alpha={md_alpha_trans}/{md_alpha_gate} "
+        f"pos0/9={md_pos_zero}/{md_pos_nine}")
+
+    # Formations depend only on worn medal items: removing one required medal
+    # moves formation 2 back to inactive, re-wearing it restores the buff.
+    md_combo_uid6 = md_slot_medals[43006]
+    md_unwear = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_combo_uid6, md_ger_uid, 3, 0, 0)).payload).u8()
+    md_ps_off = medal_psionics()
+    md_rewear = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_combo_uid6, md_ger_uid, 3, 1, 0)).payload).u8()
+    md_ps_on = medal_psionics()
+    failures += not step(
+        "cs_medal_psionics formation 2 follows worn items only (off without "
+        "43006, back on after re-wearing it)",
+        md_unwear == 0 and 2 not in md_ps_off[0]
+        and any(cid == 2 for cid, _ in md_ps_off[1])
+        and md_rewear == 0 and 2 in md_ps_on[0]
+        and not any(cid == 2 for cid, _ in md_ps_on[1]),
+        f"unwear={md_unwear} off={md_ps_off} rewear={md_rewear} on={md_ps_on}")
+
+    # Blueprint mapping 44000 + (item_id - 43000) at the upper boundary 43030.
+    md_get30 = Reader(md.call(0x4D5F, struct.pack(">I", 30)).payload)
+    md_get30_pair = (md_get30.u8(), md_get30.u32())
+    md_bp30_mail = mail_grant(md, MAIL_BOX, MAIL_TID, "medal bp 44030", 44030, 1)
+    md_bp30_draw = mail_draw(md, md_bp30_mail)
+    md_bp30_before = dict(bag_items(md)).get(44030, 0)
+    md_uid30 = next(m for m in medal_infos() if m["item"] == 43030)["uid"]
+    md_up30 = md.call(0x4D6C, struct.pack(">QB", md_uid30, 1))
+    md_lvl30 = next(m for m in medal_infos() if m["uid"] == md_uid30)["lvl"]
+    md_bp30_after = dict(bag_items(md)).get(44030, 0)
+    md_break30 = md.call(0x4D6E, struct.pack(">Q", md_uid30))
+    md_bp30_refund = dict(bag_items(md)).get(44030, 0)
+    failures += not step(
+        "medal 43030 maps to blueprint 44030 for cs_medal_up and "
+        "cs_medal_break",
+        md_get30_pair == (0, 30) and md_bp30_draw == 1 and md_bp30_before == 1
+        and md_up30.cmd == 0x4D6D and md_up30.payload == b""
+        and md_lvl30 == 2 and md_bp30_after == 0
+        and md_break30.cmd == 0x4D6F and md_break30.payload == b""
+        and md_bp30_refund == 1,
+        f"get30={md_get30_pair} bp={md_bp30_before}/{md_bp30_after}/"
+        f"{md_bp30_refund} up={md_up30.payload} lvl={md_lvl30}")
     md.close()
 
     # M46i 天赋树 protocol. A fresh role is below the level-30 panel gate, so

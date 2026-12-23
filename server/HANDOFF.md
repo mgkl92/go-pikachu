@@ -14,9 +14,10 @@
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
 当前 schema **v56**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**429 PASS ×2**（同一测试库、两个不同账号各跑一遍）
-- `persistence_check.py`：**293 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
-  `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章与 M46i 天赋树持久化）
+- `vertical_slice.py`：**432 PASS**（M46g 复核新增 3 条；最新临时新库单账号验证）
+- `persistence_check.py`：**294 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+  `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）与 M46i
+  天赋树持久化）
 - `stub_report.py --no-log`：281 implemented / 975 stubs
 - 当前代码基线：M46i roletalent 天赋树协议/持久化/战斗属性本提交（上一轮 M46h zskill_des/zequip 元数据 `35f88da`、M46g 奖章系统 `420f835`、M46f 第二阶段 `dc04ebd`、第一阶段 `65391b7`；更早 M46e `5e19dc2`，含 M46d 元数据合并；更早 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
@@ -145,10 +146,13 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `cs_role_buy_energy 0x2779` type 7；`0x2799` restPoint 推送与 `role_info` 字段 44；
   `AttachTalentLoadout` 只挂每树 frontier 行并按 `ApplyTalentPassives` 应用
   无条件 flat/percent 属性（条件/每回合行保持 metadata-only），空天赋零影响。
-- M46 后续待办（按优先级）：复核奖章简化假设（升级/分解消耗、佩戴 star/槽位、
-  任务进度与组合开启条件）并补真机证据；可选核对主表 2001–2008 战斗语义、
-  PVP/全重置协议与 mega 第 5 槽重铸消耗；可考虑把天赋 `tenacity_bp`/`stun_resist_bp`
-  接入控制判定，以及条件/每回合天赋接入战斗管线。
+- M46g 假设复核已完成（§8.32）：修正奖章槽位 1..8；锁定图纸 43030↔44030
+  边界、star 8 门槛、同槽/同 subtype 状态码、组合仅按已穿戴开关与任务行字段；
+  真机待验证项（mirror 字节/shadow 限制、任务 type 与 0x4D61 进度来源、组合前置
+  条件、重复穿戴移动语义、升级/分解成本）已列最小抓包清单，未取证前不盲改。
+- M46 后续待办（按优先级）：按 §8.32 清单补奖章真机证据；可选核对主表
+  2001–2008 战斗语义、PVP/全重置协议与 mega 第 5 槽重铸消耗；可考虑把天赋
+  `tenacity_bp`/`stun_resist_bp` 接入控制判定，以及条件/每回合天赋接入战斗管线。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 
