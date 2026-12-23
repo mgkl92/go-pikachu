@@ -690,8 +690,10 @@ class StatsResolver {
   47139），详见 §8.16。
 - **M46c-10（已完成）**：37259 月之誓约（满月/新月切换、满月禁攻与保护、
   新月全体攻击），详见 §8.17。
-- **M46c-11（待办）**：复制（17337/27337 等）；38073-75 炼炎空间；
-  38014 究极之月；链接在 DoT/反击等非直接命中路径的传导暂缓。
+- **M46c-11（已完成）**：生命链接传导补齐到 DoT、回合前标记、反击/反射
+  （含 27235 受击反射），详见 §8.18。
+- **M46c-12（待办）**：复制（17337/27337 等）；38073-75 炼炎空间；
+  38014 究极之月。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1706,6 +1708,56 @@ python3 tools/vertical_slice.py 12392 z46c0z
 - 构建、`--self-test`（新增月相元数据/动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.18 M46c-11：生命链接非直接命中路径
+
+#### 传导路径补齐
+
+`ApplyLinkCascade` 此前只接在主动技能/普攻直接伤害、闪避代伤与太阳召唤上，
+本轮补齐其余伤害来源（保持同一 `source_uid` 编组、不递归）：
+
+- **回合末 DoT**：`apply_round_end_statuses` 的 DoT tick（含 47238 太阳灼烧
+  等）在写入主伤害日志后按 `applied.hp_loss` 触发传导。
+- **回合前标记**：回合循环中 `mark_attack_percent_per_stack` 标记伤害在记入
+  来源 `damage_dealt` 之后触发传导。
+- **反射**：
+  - 主动技能路径 `CastSkill` 的反射判定在反射日志后触发传导；
+  - 普攻路径 `basic_attack` 的反射判定在反射日志后触发传导；
+  - `ApplyOnDamagedPassives`（27235 受击反射型被动）在命中目标后触发传导。
+- 传导仍走 `ApplyDamage`，记录 `action_id=51`、`skill_id=链接技能 id`、
+  `actor=拥有者 camp`、`actor_slot=拥有者槽位`、`target_slot=受传导目标`，
+  并补齐复活日志；不会递归触发其他链接。
+
+#### 自测断言
+
+- 生成表：复用既有链接技能元数据（27254/27256 等）。
+- 动态（种子 3101~3103）：
+  - 3101：27254+27256+37237+47238 开局必杀链接全体后，太阳灼烧在第 1 回合
+    末造成 `4000` 伤害，同时另一名链接者收到 `skill_id=27254, damage=4000`
+    的传导日志；
+  - 3102：预置 38064 标记（来源攻击 1000、每层 260%）的敌方在回合前受到
+    `damage=2600` 标记伤害，另一名链接者收到同值 `27254` 传导；
+  - 3103：拥有 50% 反射 buff 的链接方分别承受敌方技能（12011）与普攻，
+    反射到 `-1`/`-2` 的伤害分别等值传导到另一槽位（双向均验证）。
+
+#### 验证记录（M46c-11）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c1x
+python3 tools/vertical_slice.py 12392 z46c1z
+```
+
+- 构建、`--self-test`、ctest 通过；
+- `skill_coverage.py`：`1483/1483`、`UNKNOWN PENDING (0)`、生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
 - `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
   未触碰 12381/12380。

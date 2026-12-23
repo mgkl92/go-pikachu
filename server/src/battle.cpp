@@ -710,6 +710,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           }
           log_entry.skill_id = static_cast<uint16_t>(dots[d].buff_id);
           result.log.push_back(log_entry);
+          ApplyLinkCascade(actor, own, foe, applied.hp_loss, round,
+                           result.log);
         }
         // Heal-over-time ticks after damage-over-time. Dead actors skip HoT.
         if (actor.hp > 0) {
@@ -930,6 +932,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         reflect_log.actor_slot = defender.slot;
         reflect_log.skill_id = static_cast<uint16_t>(reflect_skill);
         result.log.push_back(reflect_log);
+        ApplyLinkCascade(attacker, teams[attacker.camp],
+                         defender_team != nullptr
+                             ? *defender_team
+                             : teams[defender.camp],
+                         reflected.hp_loss, round, result.log);
       }
     }
   };
@@ -2563,6 +2570,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
               break;
             }
           }
+          ApplyLinkCascade(attacker, own_team, foe_team, applied.hp_loss,
+                           round, result.log);
         }
         if (attacker.hp == 0) {
           process_deaths(round);

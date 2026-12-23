@@ -679,6 +679,8 @@ uint64_t ApplyOnDamagedPassives(BattleActor& victim, BattleTeam& victim_allies,
       revive_log.revived = true;
       log.push_back(revive_log);
     }
+    ApplyLinkCascade(*target, victim_enemies, victim_allies, applied.hp_loss,
+                     round, log);
   }
   (void)victim_allies;
   return total;
@@ -901,6 +903,8 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                 reflect_log.actor_slot = target->slot;
                 reflect_log.skill_id = static_cast<uint16_t>(reflect_skill);
                 result.log.push_back(reflect_log);
+                ApplyLinkCascade(caster, allies, enemies, reflected.hp_loss,
+                                 round, result.log);
               }
               if (caster.hp == 0) {
                 result.cast = true;

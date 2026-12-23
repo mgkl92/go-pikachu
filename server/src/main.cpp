@@ -4660,6 +4660,152 @@ int SelfTest() {
     }
   }
 
+  // M46c-11: life-link cascade on DoT, pre-action marks, reflection.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12011;
+      hero.skill_slots[6] = 27254;
+      hero.skill_slots[7] = 27256;
+      hero.skill_slots[8] = 37237;
+      hero.skill_slots[9] = 47238;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      enemy.Add(actor_of(1000000000, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3101, 0, 0, &skill_catalog);
+      bool burn_4000 = false;
+      bool link_pair = false;
+      for (const pkq::BattleLogEntry& burn : result.log) {
+        if (burn.round != 1 || burn.actor != 0 || burn.skill_id != 47238 ||
+            burn.damage != 4000) {
+          continue;
+        }
+        burn_4000 = true;
+        for (const pkq::BattleLogEntry& cascade : result.log) {
+          if (cascade.round == 1 && cascade.actor == 0 &&
+              cascade.skill_id == 27254 && cascade.damage == 4000 &&
+              cascade.target_slot != burn.target_slot) {
+            link_pair = true;
+          }
+        }
+      }
+      expect(burn_4000 && link_pair,
+             "life link cascades from round-end sun scorch DoT ticks");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12011;
+      hero.skill_slots[6] = 27254;
+      hero.skill_slots[7] = 27256;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor marked = actor_of(1000000000, 1, 1, -1, 1);
+      pkq::BattleBuff mark;
+      mark.buff_id = 38064;
+      mark.is_debuff = true;
+      mark.mark_attack_percent_per_stack = 260;
+      mark.source_attack = 1000;
+      mark.source_slot = 1;
+      mark.stacks = 1;
+      mark.max_stacks = 1;
+      marked.buffs.push_back(mark);
+      enemy.Add(marked);
+      enemy.Add(actor_of(1000000000, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3102, 0, 0, &skill_catalog);
+      bool tick_2600 = false;
+      bool cascade_2600 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.skill_id == 38064 && e.target_slot == -1 &&
+            e.damage == 2600) {
+          tick_2600 = true;
+        }
+        if (e.round == 1 && e.skill_id == 27254 && e.target_slot == -2 &&
+            e.damage == 2600) {
+          cascade_2600 = true;
+        }
+      }
+      expect(tick_2600 && cascade_2600,
+             "life link cascades from pre-action mark ticks");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12011;
+      hero.skill_slots[6] = 27254;
+      hero.skill_slots[7] = 27256;
+      pkq::BattleBuff reflect;
+      reflect.buff_id = 27235;
+      reflect.is_permanent = true;
+      reflect.reflect_percent = 5000;
+      hero.buffs.push_back(reflect);
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor caster = actor_of(1000000000, 1000, 1, -1, 1);
+      caster.skill_slots[0] = 12011;
+      enemy.Add(caster);
+      enemy.Add(actor_of(1000000000, 1000, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3103, 0, 0, &skill_catalog);
+      std::vector<std::pair<int8_t, uint64_t>> reflects;
+      std::vector<std::pair<int8_t, uint64_t>> cascades;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1) continue;
+        if (e.skill_id == 27235 && e.damage > 0) {
+          reflects.emplace_back(e.target_slot, e.damage);
+        }
+        if (e.skill_id == 27254 && e.damage > 0) {
+          cascades.emplace_back(e.target_slot, e.damage);
+        }
+      }
+      bool found_forward = false;
+      bool found_backward = false;
+      for (const auto& [slot, damage] : reflects) {
+        if (slot == -1) {
+          for (const auto& [cslot, cdamage] : cascades) {
+            if (cslot == -2 && cdamage == damage) found_forward = true;
+          }
+        }
+        if (slot == -2) {
+          for (const auto& [cslot, cdamage] : cascades) {
+            if (cslot == -1 && cdamage == damage) found_backward = true;
+          }
+        }
+      }
+      const bool both_directions = found_forward && found_backward;
+      expect(both_directions,
+             "life link cascades from both skill and basic reflection damage");
+    }
+  }
+
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
   // the rows in `<Dungeons>`: both used to leave the attribute names empty and
   // make the container parse as a row.
