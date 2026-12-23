@@ -53,6 +53,7 @@ struct BattleBuff {
   bool is_undispellable = false;       // dispel cannot remove this debuff
   bool is_stun = false;                // skip the actor's turn while active
   bool is_silence = false;             // block skills but allow basic attacks
+  bool is_curse = false;               // 38075 curse: only attacks own allies
 };
 
 struct BattleActor {
@@ -113,6 +114,7 @@ struct BattleActor {
   uint8_t necrozma_form = 0;          // 0 = moon, 1 = day
   bool necrozma_blessed = false;      // 38014 blessing: lethal damage leaves 1 HP
   uint32_t flame_hits = 0;            // 38074 attack count for execute chance
+  uint8_t ghost_servants = 0;         // 38075 servants created from duel kills
   std::vector<BattleBuff> buffs;
 };
 

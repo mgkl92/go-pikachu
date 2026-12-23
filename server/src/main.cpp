@@ -1149,6 +1149,12 @@ int SelfTest() {
                flame_curse->ratio2_bp == 40000 &&
                (flame_curse->timing_mask & pkq::kSkillTimingMask_OnDeath) != 0,
            "38075 flame curse carries 2-round ghost and 400% metadata");
+    const pkq::GeneratedSkillEffect* star_core_38013 =
+        pkq::FindGeneratedSkill(38013);
+    expect(star_core_38013 != nullptr && star_core_38013->percent_bp == 7000 &&
+               (star_core_38013->timing_mask & pkq::kSkillTimingMask_OnDeath) != 0 &&
+               (star_core_38013->condition_mask & pkq::kSkillConditionMask_State) != 0,
+           "38013 ultimate star core carries 70% mitigation metadata");
     for (uint16_t id : {uint16_t{17337}, uint16_t{27337}}) {
       const pkq::GeneratedSkillEffect* clone = pkq::FindGeneratedSkill(id);
       expect(clone != nullptr &&
@@ -5239,6 +5245,106 @@ int SelfTest() {
       }
       expect(result.win && hit_1 && hit_2,
              "38074 chains an immediate second duel after winning the first");
+    }
+  }
+
+  // M46c-15: 38013 star core, 38075 ghost bomb and curse.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[6] = 38013;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 12000, 50, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3501, 0, 0, &skill_catalog);
+      bool revived_5000 = false;
+      bool reduced_hit = false;
+      bool evolved_heal = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 38013 &&
+            e.revived && e.heal == 5000 && e.hp_left == 5000) {
+          revived_5000 = true;
+        }
+        if (e.round == 2 && e.actor == 1 && e.target_slot == 1 &&
+            e.damage > 0 && e.damage < 5000 && e.hp_left > 0) {
+          reduced_hit = true;
+        }
+        if (e.round == 2 && e.actor == 0 && e.skill_id == 38013 &&
+            e.heal > 0 && e.hp_left == 5000) {
+          evolved_heal = true;
+        }
+      }
+      expect(revived_5000 && reduced_hit && evolved_heal,
+             "38013 revives at full HP with 70% damage reduction then re-evolves after one round");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[6] = 38073;
+      hero.skill_slots[7] = 38075;
+      pkq::BattleBuff dot;
+      dot.buff_id = 9999;
+      dot.is_debuff = true;
+      dot.is_permanent = true;
+      dot.dot_percent_per_turn = 100;
+      hero.buffs.push_back(dot);
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(5000, 1, 1, -1, 1));
+      enemy.Add(actor_of(5000, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3502, 0, 0, &skill_catalog);
+      bool bomb_4000 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.skill_id == 38075 && e.actor == 0 && e.damage == 4000) {
+          bomb_4000 = true;
+        }
+      }
+      expect(bomb_4000,
+             "38075 ghost servant releases a 400% ghost bomb when Dezai dies");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(100, 1, 100, 1, 0);
+      hero.skill_slots[6] = 38075;
+      player.Add(hero);
+      player.Add(actor_of(5000, 1, 1, 2, 0));
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1000, 80, -1, 1));
+      enemy.Add(actor_of(5000, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3503, 0, 0, &skill_catalog);
+      bool cursed_attacks_ally = false;
+      bool cursed_hits_player = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 2 && e.actor == 1 && e.actor_slot == -1 &&
+            e.damage > 0) {
+          if (e.target_slot == -2) cursed_attacks_ally = true;
+          if (e.target_slot == 2) cursed_hits_player = true;
+        }
+      }
+      expect(cursed_attacks_ally && !cursed_hits_player,
+             "38075 killer is cursed for two rounds and only attacks its own ally");
     }
   }
 

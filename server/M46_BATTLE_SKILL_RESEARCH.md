@@ -699,8 +699,11 @@ class StatsResolver {
 - **M46c-14（已完成）**：38073-75 炼炎空间：攻击后 15 次决斗、35% 必暴
   追击、秒杀概率累积、胜利 ×3 叠加与连斗、决斗后回满状态、追击次数 AOE、
   鬼影标记；鬼影仆役/鬼泣炸弹/诅咒与 5% 无视无敌暂缓，详见 §8.21。
-- **M46c-15（待办）**：38013 究极星核、38016/38018 究极之光、38017 神之
-  领域；38075 鬼影仆役/炸弹/诅咒。
+- **M46c-15（已完成）**：38013 究极星核（满血复活 + 70% 减伤 + 1 回合后
+  进化）、38075 鬼影仆役计数与死亡 400% 鬼泣炸弹、击杀者 2 回合诅咒（只
+  打队友），详见 §8.22。
+- **M46c-16（待办）**：38016/38018 究极之光、38017 神之领域；38074 的
+  5% 无视无敌。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1979,6 +1982,70 @@ python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary 
 # 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
 python3 tools/vertical_slice.py 12392 m46c4x
 python3 tools/vertical_slice.py 12392 z46c4z
+```
+
+- 构建、`--self-test`、ctest 通过；
+- `skill_coverage.py`：`1483/1483`、`UNKNOWN PENDING (0)`、生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.22 M46c-15：究极星核与炼炎诅咒补全（38013 / 38075）
+
+#### 38013 究极星核
+
+- 开场被动调度识别 `38013`（`Heal` + `OnDeath` + `State`，`percent_bp=7000`）
+  并安装专属复活 `special_revive_kind=4`。
+- 首次死亡（`try_special_revive`）：
+  - 恢复满血满怒并记录 `special_state_round=round`；
+  - 附加 `buff_id=38013` 的永久减伤 `damage_taken_percent=-70`（后续受击
+    只承受 30% 伤害）；
+  - 写入 `skill_id=38013, revived=true, heal=max_hp` 复活日志。
+- 同一回合内再次被击杀：移除 38013 减伤并永久禁用该复活。
+- `advance_special_forms`：若存活过本回合（`round > special_state_round`），
+  进入下一回合前清除 38013 减伤与所有 `is_debuff`，恢复满血满怒并写
+  `skill_id=38013` 治疗日志（重新进化）。
+
+#### 38075 鬼影仆役 / 鬼泣炸弹 / 诅咒
+
+- `BattleActor` 新增 `ghost_servants` 计数；决斗中目标死亡且攻击方拥有
+  `38075` 时，`ghost_servants += 1`（上限 255）。
+- 德赛德死亡（`process_deaths`）：
+  - **鬼泣炸弹**：若 `ghost_servants > 0`，对敌方全体存活单位造成
+    `攻击力 × 4 × 仆役数量` 的 AOE 伤害（`action_id=51, skill_id=38075`，
+    计入 `damage_dealt`，走 `ApplyDamage` 与复活日志），随后清零计数；
+  - **诅咒**：从战斗日志反向查找最后击杀德赛德的来源槽位，给对应存活单位
+    附加 `buff_id=38075, is_curse=true` 的 2 回合诅咒（`turns_left=2`）；
+    `clear_ghost_marks_for` 会跳过诅咒 buff，不会被鬼影清理误删。
+- 诅咒生效（回合循环）：拥有 `is_curse` 的角色若己方仍有其他存活队友，跳过
+  主动技能并随机向 1 名己方队友执行普通攻击（`basic_attack`），回合结束由
+  定时 buff 递减自然到期；无队友时诅咒不生效，正常行动。
+- 已知简化：诅咒只实现普通攻击指向队友（未接管主动技能的目标重定向）；
+  “5% 无视无敌”仍未实现（已登记 M46c-16）。
+
+#### 自测断言
+
+- 生成表：38013 `percent_bp=7000`、`OnDeath`、`State`。
+- 动态（种子 3501~3503）：
+  - 3501：38013 首次死亡满血复活（`heal=5000, hp_left=5000`）；第 2 回合
+    敌方 12000 攻击被 70% 减伤后伤害 `< 5000` 且存活；回合末重新进化
+    恢复满血并产生 `skill=38013` 治疗日志；
+  - 3502：38073+38075 角色决斗击杀 1 名敌人后由回合末 DoT 死亡，触发
+    `skill=38075, damage=4000`（1000 × 4 × 1）鬼泣炸弹；
+  - 3503：38075 角色被击杀后，击杀者在第 2 回合只攻击己方槽位 `-2`，
+    不再攻击玩家槽位 `2`。
+
+#### 验证记录（M46c-15）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c5x
+python3 tools/vertical_slice.py 12392 z46c5z
 ```
 
 - 构建、`--self-test`、ctest 通过；

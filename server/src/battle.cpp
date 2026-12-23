@@ -498,7 +498,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         buffs.erase(
             std::remove_if(buffs.begin(), buffs.end(),
                            [&](const BattleBuff& buff) {
-                             return buff.is_debuff &&
+                             return buff.is_debuff && !buff.is_curse &&
                                     (buff.buff_id == kGhostMarkSkill ||
                                      buff.buff_id == 38075) &&
                                     buff.source_uid == source_uid;
@@ -719,6 +719,12 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
               actor.revive_skill_id = def->id;
             }
           }
+          if (def->id == 38013) {
+            actor.special_revive_skill_id = 38013;
+            actor.special_revive_kind = 4;
+            actor.special_revive_stage = 0;
+            actor.repair_left = 0;
+          }
         }
       }
     }
@@ -735,6 +741,12 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     if (actor.control_immune) return false;
     for (const BattleBuff& buff : actor.buffs) {
       if (buff.is_silence) return true;
+    }
+    return false;
+  };
+  auto has_curse = [](const BattleActor& actor) {
+    for (const BattleBuff& buff : actor.buffs) {
+      if (buff.is_curse) return true;
     }
     return false;
   };
@@ -1750,6 +1762,32 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       disable_special_revive(dead);
       return false;
     }
+    if (dead.special_revive_kind == 4) {
+      // 38013: death -> base form with full HP/anger and -70% damage taken;
+      // if destroyed before next round it dies, otherwise it evolves.
+      if (dead.special_revive_stage == 0) {
+        dead.special_revive_stage = 1;
+        dead.special_state_round = round;
+        dead.hp = dead.max_hp;
+        dead.anger = dead.energy_max;
+        BattleBuff core;
+        core.buff_id = 38013;
+        core.is_debuff = false;
+        core.is_permanent = true;
+        core.damage_taken_percent = -70;
+        dead.buffs.push_back(core);
+        push_revive_log(dead.max_hp);
+        return true;
+      }
+      dead.buffs.erase(
+          std::remove_if(dead.buffs.begin(), dead.buffs.end(),
+                         [](const BattleBuff& buff) {
+                           return buff.buff_id == 38013;
+                         }),
+          dead.buffs.end());
+      disable_special_revive(dead);
+      return false;
+    }
     disable_special_revive(dead);
     return false;
   };
@@ -1767,6 +1805,93 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         }
         if (is_ghost_owner(dead) || has_passive_id_any(dead, 38075)) {
           clear_ghost_marks_for(dead.uid);
+        }
+        if (has_passive_id_any(dead, 38075)) {
+          if (dead.ghost_servants > 0) {
+            BattleTeam& foe = teams[1 - camp];
+            const uint64_t atk = resolver.Resolve(dead).attack;
+            const uint64_t raw = std::max<uint64_t>(
+                1, static_cast<uint64_t>(
+                       static_cast<__uint128_t>(atk) * 4ULL *
+                       static_cast<uint64_t>(dead.ghost_servants)));
+            for (size_t j = 0; j < foe.count; ++j) {
+              BattleActor& victim = foe.members[j];
+              if (victim.hp == 0) continue;
+              const StatsResolver::DamageResult applied =
+                  resolver.ApplyDamage(victim, raw);
+              if (applied.hp_loss == 0 && applied.shield_absorbed == 0) {
+                continue;
+              }
+              dead.damage_dealt += applied.hp_loss;
+              BattleLogEntry bomb;
+              bomb.round = round;
+              bomb.actor = dead.camp;
+              bomb.damage = static_cast<uint32_t>(applied.hp_loss);
+              bomb.hp_left = victim.hp;
+              bomb.target_slot = victim.slot;
+              bomb.action_id = 51;
+              bomb.flags = static_cast<uint16_t>(
+                  applied.lethal ? 0x0030 : 0x0020);
+              bomb.lethal = applied.lethal;
+              bomb.actor_slot = dead.slot;
+              bomb.skill_id = 38075;
+              result.log.push_back(bomb);
+              if (applied.revived && victim.hp > 0) {
+                BattleLogEntry revive_log;
+                revive_log.round = round;
+                revive_log.actor = victim.camp;
+                revive_log.hp_left = victim.hp;
+                revive_log.target_slot = victim.slot;
+                revive_log.actor_slot = victim.slot;
+                revive_log.heal = applied.revived_hp;
+                revive_log.skill_id =
+                    static_cast<uint16_t>(victim.revive_skill_id);
+                revive_log.revived = true;
+                result.log.push_back(revive_log);
+              }
+            }
+            dead.ghost_servants = 0;
+          }
+          int8_t killer_slot = 0;
+          bool found_killer = false;
+          for (size_t li = result.log.size(); li > 0; --li) {
+            const BattleLogEntry& entry = result.log[li - 1];
+            if (entry.target_slot == dead.slot && entry.damage > 0 &&
+                entry.actor == static_cast<uint8_t>(1 - camp)) {
+              killer_slot = entry.actor_slot;
+              found_killer = true;
+              break;
+            }
+          }
+          if (found_killer) {
+            BattleTeam& foe = teams[1 - camp];
+            for (size_t j = 0; j < foe.count; ++j) {
+              BattleActor& killer = foe.members[j];
+              if (killer.slot != killer_slot || killer.hp == 0) continue;
+              bool refreshed = false;
+              for (BattleBuff& buff : killer.buffs) {
+                if (buff.is_curse && buff.source_uid == dead.uid) {
+                  buff.turns_left = 2;
+                  refreshed = true;
+                  break;
+                }
+              }
+              if (!refreshed) {
+                BattleBuff curse;
+                curse.buff_id = 38075;
+                curse.is_debuff = true;
+                curse.is_curse = true;
+                curse.is_permanent = false;
+                curse.turns_left = 2;
+                curse.source_uid = dead.uid;
+                curse.source_slot = dead.slot;
+                curse.stacks = 1;
+                curse.max_stacks = 1;
+                killer.buffs.push_back(curse);
+              }
+              break;
+            }
+          }
         }
         for (uint32_t id : collect_passive_ids(dead)) {
           if (id == 0 || id > 0xFFFF) continue;
@@ -1891,6 +2016,20 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
               std::remove_if(actor.buffs.begin(), actor.buffs.end(),
                              [](const BattleBuff& buff) {
                                return buff.is_debuff;
+                             }),
+              actor.buffs.end());
+          const uint32_t before = actor.hp;
+          actor.hp = actor.max_hp;
+          if (actor.energy_max > 0) actor.anger = actor.energy_max;
+          push_heal_log(static_cast<uint64_t>(actor.hp - before));
+        } else if (actor.special_revive_kind == 4 &&
+                   actor.special_revive_stage == 1 &&
+                   round > actor.special_state_round) {
+          actor.special_revive_stage = 0;
+          actor.buffs.erase(
+              std::remove_if(actor.buffs.begin(), actor.buffs.end(),
+                             [](const BattleBuff& buff) {
+                               return buff.is_debuff || buff.buff_id == 38013;
                              }),
               actor.buffs.end());
           const uint32_t before = actor.hp;
@@ -2316,6 +2455,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           ghost.max_stacks = 1;
           defender.buffs.push_back(ghost);
         }
+      } else if (attacker.ghost_servants < 255) {
+        ++attacker.ghost_servants;
       }
     }
     const bool duel_won = attacker.hp > 0 && defender.hp == 0;
@@ -2946,6 +3087,26 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                            round, result.log);
         }
         if (attacker.hp == 0) {
+          process_deaths(round);
+          acted = true;
+          if (own_team.AllDead() || foe_team.AllDead()) break;
+          continue;
+        }
+      }
+      if (has_curse(attacker)) {
+        std::vector<BattleActor*> own_targets;
+        for (size_t i = 0; i < own_team.count; ++i) {
+          BattleActor* ally = &own_team.members[i];
+          if (ally == &attacker || ally->hp == 0) continue;
+          own_targets.push_back(ally);
+        }
+        if (!own_targets.empty()) {
+          std::uniform_int_distribution<size_t> pick(0,
+                                                     own_targets.size() - 1);
+          BattleActor* victim = own_targets[pick(rng)];
+          const size_t log_begin = result.log.size();
+          basic_attack(attacker, *victim, 0, false, round, &own_team, false);
+          process_revives(log_begin, result.log.size());
           process_deaths(round);
           acted = true;
           if (own_team.AllDead() || foe_team.AllDead()) break;
