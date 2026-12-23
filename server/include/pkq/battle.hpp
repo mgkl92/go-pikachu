@@ -112,6 +112,7 @@ struct BattleActor {
   bool necrozma_day = false;          // 38015 ultimate sun form upgrade
   uint8_t necrozma_form = 0;          // 0 = moon, 1 = day
   bool necrozma_blessed = false;      // 38014 blessing: lethal damage leaves 1 HP
+  uint32_t flame_hits = 0;            // 38074 attack count for execute chance
   std::vector<BattleBuff> buffs;
 };
 
@@ -223,6 +224,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
 // 17337/27337 clone I plus 17333-17338/27333-27338 upgrades: returns the
 // copied advancement level (5..30), or 0 when the actor has no clone skill.
 uint8_t ResolveCloneAdvanceLevel(const BattleActor& actor);
+
+// 38074 flame space execute chance after `attack_count` attacks: starts at 1%
+// and gains +1% per 10 attacks (10000 = 100%).
+int32_t FlameExecuteChanceBp(uint32_t attack_count);
 
 // 0 for a loss, 1-3 for a win. None of the decrypted tables carries the real
 // star formula, so the server scores what the settlement page can show: the HP

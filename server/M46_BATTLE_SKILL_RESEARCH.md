@@ -696,8 +696,11 @@ class StatsResolver {
   与主动技能、进阶等级 5~30，详见 §8.19。
 - **M46c-13（已完成）**：38014/38015 究极之月/日（祝福 1 血保护、月日
   切换治疗、日形态 10 倍召唤、神日标记、月形态永久降抗），详见 §8.20。
-- **M46c-14（待办）**：38073-75 炼炎空间；38013/38016/38017/38018 究极
-  系列其余组件。
+- **M46c-14（已完成）**：38073-75 炼炎空间：攻击后 15 次决斗、35% 必暴
+  追击、秒杀概率累积、胜利 ×3 叠加与连斗、决斗后回满状态、追击次数 AOE、
+  鬼影标记；鬼影仆役/鬼泣炸弹/诅咒与 5% 无视无敌暂缓，详见 §8.21。
+- **M46c-15（待办）**：38013 究极星核、38016/38018 究极之光、38017 神之
+  领域；38075 鬼影仆役/炸弹/诅咒。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1904,6 +1907,78 @@ python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary 
 # 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
 python3 tools/vertical_slice.py 12392 m46c3x
 python3 tools/vertical_slice.py 12392 z46c3z
+```
+
+- 构建、`--self-test`、ctest 通过；
+- `skill_coverage.py`：`1483/1483`、`UNKNOWN PENDING (0)`、生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.21 M46c-14：炼炎空间（38073 / 38074 / 38075）
+
+#### 38073 炼炎空间
+
+- 攻击后决斗：回合循环在主动技能/普攻完成（`turn_action_done`）后，若
+  拥有 `38073`，随机选 1 名存活敌人执行 15 次双方交替普攻（`skill_id=38073`）；
+  决斗消耗整回合（`acted=true`），不触发额外技能/特殊效果。
+- 决斗强化：
+  - 每次攻击有 35% 概率额外追加 1 次普攻且必定暴击（`extra_chance_bp=3500`,
+    `extra_crit=true`，与 47136 同级并存取最大值）；
+  - 受到致命伤害时进入濒死：强制保留 1 血并免疫后续 3 次伤害（每场战斗
+    1 次），与 37137/47137 共用 `duel_guard_hits` / `duel_last_stand_used`。
+
+#### 38074 炼炎加持
+
+- `FlameExecuteChanceBp(attack_count)` 返回秒杀概率：第 1~10 次攻击为 1%，
+  每 10 次 +1%，最高 100%（`10000`）。
+- 决斗中每次攻击（含追击）为拥有者累计 `BattleActor::flame_hits`；触发秒杀时
+  概率重置为 0，本次伤害以 `target.hp + 1000000`、`ignore_mitigation=true`
+  结算（仍受复活/1 血保护影响）。
+- 决斗胜利：获得/叠加 `buff_id=38074`（`damage_dealt_percent=200`，等效
+  伤害 ×3，可叠加），并立刻向敌方随机存活单位再次发起决斗（`run_duel_sequence`
+  支持最多 8 连斗）。
+- 决斗结束后若拥有者存活：恢复决斗前 HP 与怒气（`pre_duel_hp/pre_duel_anger`）。
+- 决斗结束后若拥有者存活且本场追击次数 > 0：对敌方全体造成
+  `攻击力 × 追击次数` 的 AOE 伤害（`action_id=51, skill_id=38074`），
+  计入 `damage_dealt`、链接传导与死亡结算。
+
+#### 38075 炼炎诅咒（已完成部分）
+
+- 决斗结束后目标存活：附加 2 回合鬼影 `buff_id=38075`（
+  `damage_taken_percent=100`，受击伤害 +100%），`source_uid/source_slot`
+  指向德赛德；重复附加刷新到 2 回合。
+- 德赛德死亡时：`process_deaths` 触发 `clear_ghost_marks_for(uid)`，同时
+  清除 37173 与 38075 来源的鬼影。
+- 暂缓项（已登记到 M46c-15）：目标战死变鬼影仆役与鬼泣炸弹 400% 自爆、
+  击杀者 2 回合诅咒（只打队友）、每次出手 5% 无视无敌。
+
+#### 自测断言
+
+- 生成表：38073 `times=15, percent_bp=3500`，时机 `NormalAttack|AfterAttack|
+  OnDamaged`，条件 `State|Round`；38074 `multiplier_bp=30000, times=10`；
+  38075 `duration=2, ratio2_bp=40000, OnDeath`。
+- 概率公式：`FlameExecuteChanceBp` 1/10→100、11→200、21→300、991→10000。
+- 动态（种子 3401~3405）：
+  - 3401：38073+38074 决斗基础 15 次 + 追击次数 = 英雄日志数；AOE 日志
+    `skill=38074` 伤害 = `1000 × 追击次数`；
+  - 3402：`flame_hits=990` 下首次决斗攻击概率 100%，秒杀 10 亿血目标
+    （`damage >= 999999000, lethal=true`）；
+  - 3403：决斗中敌方命中英雄后胜利，`result.player_hp_left` 恢复为决斗前 3000；
+  - 3404：38075 决斗后存活目标第 1 回合承伤 1、第 2 回合 2（+100% 生效）；
+  - 3405：38074 胜利后立即连斗并击杀两个敌方槽位。
+
+#### 验证记录（M46c-14）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c4x
+python3 tools/vertical_slice.py 12392 z46c4z
 ```
 
 - 构建、`--self-test`、ctest 通过；

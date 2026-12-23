@@ -1120,6 +1120,35 @@ int SelfTest() {
                    (pkq::kSkillConditionMask_State |
                     pkq::kSkillConditionMask_Stack),
            "38015 ultimate day carries 10x sun metadata");
+    const pkq::GeneratedSkillEffect* flame_space =
+        pkq::FindGeneratedSkill(38073);
+    expect(flame_space != nullptr &&
+               flame_space->times == 15 &&
+               flame_space->percent_bp == 3500 &&
+               (flame_space->timing_mask &
+                (pkq::kSkillTimingMask_NormalAttack |
+                 pkq::kSkillTimingMask_AfterAttack |
+                 pkq::kSkillTimingMask_OnDamaged)) ==
+                   (pkq::kSkillTimingMask_NormalAttack |
+                    pkq::kSkillTimingMask_AfterAttack |
+                    pkq::kSkillTimingMask_OnDamaged) &&
+               (flame_space->condition_mask &
+                (pkq::kSkillConditionMask_State |
+                 pkq::kSkillConditionMask_Round)) ==
+                   (pkq::kSkillConditionMask_State |
+                    pkq::kSkillConditionMask_Round),
+           "38073 flame space carries 15-hit and 35% metadata");
+    const pkq::GeneratedSkillEffect* flame_boost =
+        pkq::FindGeneratedSkill(38074);
+    expect(flame_boost != nullptr && flame_boost->multiplier_bp == 30000 &&
+               flame_boost->times == 10,
+           "38074 flame boost carries 3x damage and 10-attack metadata");
+    const pkq::GeneratedSkillEffect* flame_curse =
+        pkq::FindGeneratedSkill(38075);
+    expect(flame_curse != nullptr && flame_curse->duration == 2 &&
+               flame_curse->ratio2_bp == 40000 &&
+               (flame_curse->timing_mask & pkq::kSkillTimingMask_OnDeath) != 0,
+           "38075 flame curse carries 2-round ghost and 400% metadata");
     for (uint16_t id : {uint16_t{17337}, uint16_t{27337}}) {
       const pkq::GeneratedSkillEffect* clone = pkq::FindGeneratedSkill(id);
       expect(clone != nullptr &&
@@ -5060,6 +5089,156 @@ int SelfTest() {
       }
       expect(round1_1000 && round2_1240 && consumed_mark,
              "38014 moon hits consume sun marks into permanent 8%-per-stack resistance down");
+    }
+  }
+
+  // M46c-14: 38073-38075 flame space duel engine.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    expect(pkq::FlameExecuteChanceBp(1) == 100 &&
+               pkq::FlameExecuteChanceBp(10) == 100 &&
+               pkq::FlameExecuteChanceBp(11) == 200 &&
+               pkq::FlameExecuteChanceBp(21) == 300 &&
+               pkq::FlameExecuteChanceBp(991) == 10000,
+           "38074 execute chance starts at 1% and grows 1% per 10 attacks");
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[6] = 38073;
+      hero.skill_slots[7] = 38074;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3401, 0, 0, &skill_catalog);
+      int hero_duel_hits = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 38073 &&
+            e.damage > 0) {
+          ++hero_duel_hits;
+        }
+      }
+      int chase_hits = hero_duel_hits - 15;
+      bool explosion_ok = false;
+      if (chase_hits > 0) {
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 0 && e.skill_id == 38074 &&
+              e.target_slot == -1 &&
+              e.damage == static_cast<uint32_t>(1000 * chase_hits)) {
+            explosion_ok = true;
+          }
+        }
+      }
+      expect(hero_duel_hits >= 15 && chase_hits > 0 && explosion_ok,
+             "38073 duel gives 35% guaranteed-crit follow-ups and 38074 AOE scales with chase count");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[6] = 38073;
+      hero.skill_slots[7] = 38074;
+      hero.flame_hits = 990;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3402, 0, 0, &skill_catalog);
+      bool executed = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 38073 &&
+            e.damage >= 999999000 && e.lethal) {
+          executed = true;
+        }
+      }
+      expect(executed,
+             "38074 guaranteed execute kills a high-HP target on the next duel hit");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.hp = 3000;
+      hero.skill_slots[6] = 38073;
+      hero.skill_slots[7] = 38074;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(2000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3403, 0, 0, &skill_catalog);
+      bool enemy_hit_hero = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 1 && e.skill_id == 38073 &&
+            e.damage > 0) {
+          enemy_hit_hero = true;
+        }
+      }
+      expect(result.win && enemy_hit_hero && result.player_hp_left == 3000,
+             "38074 restores the pre-duel HP after a surviving duel");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[6] = 38073;
+      hero.skill_slots[7] = 38075;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3404, 0, 0, &skill_catalog);
+      bool round1_one = false;
+      bool round2_two = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.skill_id == 38073 && e.damage > 0) {
+          if (e.round == 1 && e.damage == 1) round1_one = true;
+          if (e.round == 2 && e.damage == 2) round2_two = true;
+        }
+      }
+      expect(round1_one && round2_two,
+             "38075 ghost mark amplifies a surviving duel target's damage taken by 100%");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.hp = 3000;
+      hero.skill_slots[6] = 38073;
+      hero.skill_slots[7] = 38074;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1500, 1, 1, -1, 1));
+      enemy.Add(actor_of(1500, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3405, 0, 0, &skill_catalog);
+      bool hit_1 = false;
+      bool hit_2 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 38073 &&
+            e.damage > 0) {
+          if (e.target_slot == -1) hit_1 = true;
+          if (e.target_slot == -2) hit_2 = true;
+        }
+      }
+      expect(result.win && hit_1 && hit_2,
+             "38074 chains an immediate second duel after winning the first");
     }
   }
 

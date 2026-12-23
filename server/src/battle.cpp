@@ -339,6 +339,12 @@ uint8_t ResolveCloneAdvanceLevel(const BattleActor& actor) {
   return 5;
 }
 
+int32_t FlameExecuteChanceBp(uint32_t attack_count) {
+  if (attack_count == 0) return 100;
+  const int64_t bonus = static_cast<int64_t>((attack_count - 1) / 10) * 100;
+  return static_cast<int32_t>(std::min<int64_t>(10000, 100 + bonus));
+}
+
 BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
                                uint64_t seed, uint32_t reward_exp, uint32_t reward_gold,
                                const SkillCatalog* skills) {
@@ -444,6 +450,12 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
     return passive_ids;
   };
+  auto has_passive_id_any = [&](const BattleActor& actor, uint32_t want) {
+    for (uint32_t id : collect_passive_ids(actor)) {
+      if (id == want) return true;
+    }
+    return false;
+  };
   auto trigger_chance_bp = [](const SkillDef& def) {
     if (def.chance_bp > 0) return def.chance_bp;
     if (def.percent_bp > 0) return def.percent_bp;
@@ -487,7 +499,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             std::remove_if(buffs.begin(), buffs.end(),
                            [&](const BattleBuff& buff) {
                              return buff.is_debuff &&
-                                    buff.buff_id == kGhostMarkSkill &&
+                                    (buff.buff_id == kGhostMarkSkill ||
+                                     buff.buff_id == 38075) &&
                                     buff.source_uid == source_uid;
                            }),
             buffs.end());
@@ -1752,7 +1765,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           death_handled[camp][i] = false;
           continue;
         }
-        if (is_ghost_owner(dead)) clear_ghost_marks_for(dead.uid);
+        if (is_ghost_owner(dead) || has_passive_id_any(dead, 38075)) {
+          clear_ghost_marks_for(dead.uid);
+        }
         for (uint32_t id : collect_passive_ids(dead)) {
           if (id == 0 || id > 0xFFFF) continue;
           const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
@@ -2134,7 +2149,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   };
 
   auto run_duel = [&](BattleActor& attacker, BattleActor& defender,
-                      uint8_t round, uint32_t duel_skill_id, int hits_each) {
+                      uint8_t round, uint32_t duel_skill_id, int hits_each,
+                      int* chase_out) {
+    const uint32_t pre_duel_hp = attacker.hp;
+    const uint32_t pre_duel_anger = attacker.anger;
+    int chase_hits = 0;
     auto has_passive_id = [&](const BattleActor& actor, uint32_t want) {
       for (uint32_t id : collect_passive_ids(actor)) {
         if (id == want) return true;
@@ -2155,6 +2174,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       for (uint32_t id : collect_passive_ids(actor)) {
         if (id == 37134) chance = std::max(chance, 1000);  // 追打 10%
         if (id == 47136) {  // 角逐 35% + guaranteed crit
+          chance = std::max(chance, 3500);
+          *extra_crit = true;
+        }
+        if (id == 38073) {  // 炼炎空间 35% follow-up with guaranteed crit
           chance = std::max(chance, 3500);
           *extra_crit = true;
         }
@@ -2195,8 +2218,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         push_duel_log(0, false);
         return;
       }
-      const bool has_last_stand =
-          has_passive_id(def, 37137) || has_passive_id(def, 47137);
+      const bool has_last_stand = has_passive_id(def, 37137) ||
+                                  has_passive_id(def, 47137) ||
+                                  has_passive_id(def, 38073);
       if (has_last_stand && !def.duel_last_stand_used && def.hp > 0) {
         const uint64_t predicted =
             StatsResolver::ScaleByPercent(raw, def_stats.damage_taken_percent);
@@ -2209,8 +2233,21 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           return;
         }
       }
+      bool execute = false;
+      if (has_passive_id(atk, 38074) && def.hp > 0) {
+        ++atk.flame_hits;
+        const int32_t chance_bp = FlameExecuteChanceBp(atk.flame_hits);
+        std::uniform_int_distribution<int> dist(0, 9999);
+        if (dist(rng) < chance_bp) {
+          execute = true;
+          atk.flame_hits = 0;
+        }
+      }
+      const uint64_t hit_raw =
+          execute ? (static_cast<uint64_t>(def.hp) + 1000000ULL) : raw;
       const StatsResolver::DamageResult applied =
-          resolver.ApplyDamage(def, raw);
+          execute ? resolver.ApplyDamage(def, hit_raw, true)
+                  : resolver.ApplyDamage(def, raw);
       if (applied.revived && def.hp > 0) {
         def.duel_last_stand_used = false;
         def.duel_guard_hits = 0;
@@ -2237,6 +2274,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       if (extra_bp <= 0) return;
       std::uniform_int_distribution<int> dist(0, 9999);
       if (dist(rng) < std::min<int32_t>(10000, extra_bp)) {
+        ++chase_hits;
         perform_hit(atk, def, extra_crit);
       }
     };
@@ -2247,6 +2285,39 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       perform_with_extra(defender, attacker);
     }
     process_deaths(round);
+    if (has_passive_id(attacker, 38074) && attacker.hp > 0) {
+      attacker.hp = pre_duel_hp;
+      attacker.anger = pre_duel_anger;
+    }
+    if (has_passive_id(attacker, 38075)) {
+      if (defender.hp > 0) {
+        BattleBuff* existing = nullptr;
+        for (BattleBuff& buff : defender.buffs) {
+          if (buff.buff_id == 38075 && buff.is_debuff &&
+              buff.source_uid == attacker.uid) {
+            existing = &buff;
+            break;
+          }
+        }
+        if (existing != nullptr) {
+          existing->turns_left = std::max<uint8_t>(existing->turns_left, 2);
+          existing->damage_taken_percent = 100;
+          existing->source_slot = attacker.slot;
+        } else {
+          BattleBuff ghost;
+          ghost.buff_id = 38075;
+          ghost.is_debuff = true;
+          ghost.is_permanent = false;
+          ghost.turns_left = 2;
+          ghost.damage_taken_percent = 100;
+          ghost.source_uid = attacker.uid;
+          ghost.source_slot = attacker.slot;
+          ghost.stacks = 1;
+          ghost.max_stacks = 1;
+          defender.buffs.push_back(ghost);
+        }
+      }
+    }
     const bool duel_won = attacker.hp > 0 && defender.hp == 0;
     if (duel_won) {
       if (has_passive_id(attacker, 37140)) {
@@ -2289,8 +2360,97 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           attacker.buffs.push_back(buff);
         }
       }
+      if (has_passive_id(attacker, 38074)) {
+        BattleBuff* existing = nullptr;
+        for (BattleBuff& buff : attacker.buffs) {
+          if (buff.buff_id == 38074 && !buff.is_debuff) {
+            existing = &buff;
+            break;
+          }
+        }
+        if (existing != nullptr) {
+          existing->stacks = static_cast<uint8_t>(
+              std::min<int32_t>(99, static_cast<int32_t>(existing->stacks) + 1));
+        } else {
+          BattleBuff buff;
+          buff.buff_id = 38074;
+          buff.is_debuff = false;
+          buff.is_permanent = true;
+          buff.damage_dealt_percent = 200;
+          attacker.buffs.push_back(buff);
+        }
+      }
     }
+    if (chase_out != nullptr) *chase_out = chase_hits;
     return duel_won;
+  };
+
+  auto run_duel_sequence = [&](BattleActor& attacker, BattleTeam& foe_team,
+                               uint8_t round, uint32_t duel_skill_id,
+                               int hits_each, bool chain_on_win) {
+    int duel_guard = 0;
+    bool keep_dueling = true;
+    while (keep_dueling && attacker.hp > 0 && !foe_team.AllDead() &&
+           duel_guard < 8) {
+      std::vector<BattleActor*> targets;
+      for (size_t i = 0; i < foe_team.count; ++i) {
+        if (foe_team.members[i].hp > 0) targets.push_back(&foe_team.members[i]);
+      }
+      if (targets.empty()) break;
+      std::uniform_int_distribution<size_t> pick(0, targets.size() - 1);
+      BattleActor* target = targets[pick(rng)];
+      int chase_hits = 0;
+      const bool won = run_duel(attacker, *target, round, duel_skill_id,
+                                hits_each, &chase_hits);
+      ++duel_guard;
+      const bool has_flame_boost = has_passive_id_any(attacker, 38074);
+      if (has_flame_boost && attacker.hp > 0 && chase_hits > 0) {
+        const uint64_t raw = std::max<uint64_t>(
+            1, resolver.Resolve(attacker).attack *
+                   static_cast<uint64_t>(chase_hits));
+        BattleTeam& own = teams[attacker.camp];
+        bool any = false;
+        for (size_t i = 0; i < foe_team.count; ++i) {
+          BattleActor& victim = foe_team.members[i];
+          if (victim.hp == 0) continue;
+          const StatsResolver::DamageResult applied =
+              resolver.ApplyDamage(victim, raw);
+          if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
+          attacker.damage_dealt += applied.hp_loss;
+          BattleLogEntry entry;
+          entry.round = round;
+          entry.actor = attacker.camp;
+          entry.damage = static_cast<uint32_t>(applied.hp_loss);
+          entry.hp_left = victim.hp;
+          entry.target_slot = victim.slot;
+          entry.action_id = 51;
+          entry.flags = static_cast<uint16_t>(
+              applied.lethal ? 0x0030 : 0x0020);
+          entry.lethal = applied.lethal;
+          entry.actor_slot = attacker.slot;
+          entry.skill_id = 38074;
+          result.log.push_back(entry);
+          if (applied.revived && victim.hp > 0) {
+            BattleLogEntry revive_log;
+            revive_log.round = round;
+            revive_log.actor = victim.camp;
+            revive_log.hp_left = victim.hp;
+            revive_log.target_slot = victim.slot;
+            revive_log.actor_slot = victim.slot;
+            revive_log.heal = applied.revived_hp;
+            revive_log.skill_id =
+                static_cast<uint16_t>(victim.revive_skill_id);
+            revive_log.revived = true;
+            result.log.push_back(revive_log);
+          }
+          ApplyLinkCascade(victim, foe_team, own, applied.hp_loss, round,
+                           result.log);
+          any = true;
+        }
+        if (any) process_deaths(round);
+      }
+      keep_dueling = won && (chain_on_win || has_flame_boost);
+    }
   };
 
   auto crit_chance_for_action = [&](const BattleActor& actor,
@@ -2816,26 +2976,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           for (uint32_t id : collect_passive_ids(attacker)) {
             if (id == 37142 || id == 47139) chain_duel = true;
           }
-          int duel_guard = 0;
-          bool keep_dueling = true;
-          while (keep_dueling && attacker.hp > 0 && !foe_team.AllDead() &&
-                 duel_guard < 8) {
-            std::vector<BattleActor*> targets;
-            for (size_t i = 0; i < foe_team.count; ++i) {
-              if (foe_team.members[i].hp > 0) {
-                targets.push_back(&foe_team.members[i]);
-              }
-            }
-            if (targets.empty()) break;
-            std::uniform_int_distribution<size_t> pick(0, targets.size() - 1);
-            BattleActor* target = targets[pick(rng)];
-            const bool won =
-                run_duel(attacker, *target, round, duel_skill_id, hits_each);
-            handled_by_skill = true;
-            acted = true;
-            ++duel_guard;
-            keep_dueling = won && chain_duel;
-          }
+          run_duel_sequence(attacker, foe_team, round, duel_skill_id,
+                            hits_each, chain_duel);
+          handled_by_skill = true;
+          acted = true;
         }
       }
       if (!handled_by_skill && attacker.chakra_max > 0 &&
@@ -2968,6 +3112,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             run_on_crit_passives(attacker, own_team, foe_team, round, false);
           }
         }
+      }
+      if (skills != nullptr && turn_action_done && attacker.hp > 0 &&
+          !foe_team.AllDead() && has_passive_id_any(attacker, 38073)) {
+        run_duel_sequence(attacker, foe_team, round, 38073, 15, false);
+        acted = true;
       }
       if (basic_action_done && attacker.hp > 0 && !foe_team.AllDead()) {
         run_necrozma_day_followup(attacker, own_team, foe_team, round);
