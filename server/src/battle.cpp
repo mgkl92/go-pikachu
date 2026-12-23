@@ -425,6 +425,14 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                      !def->HasStat(kSkillStatMask_EnergyMax)) {
             actor.anger += static_cast<uint32_t>(def->flat_value);
           }
+          if (def->primary_family == SkillFamily::kPassive &&
+              def->HasStat(kSkillStatMask_Dodge) &&
+              def->HasCondition(kSkillConditionMask_Dodge) &&
+              def->percent_bp > 0) {
+            actor.dodge_bp = static_cast<uint16_t>(std::min<int32_t>(
+                10000, static_cast<int32_t>(actor.dodge_bp) +
+                           def->percent_bp));
+          }
           if (def->HasTag(kSkillTagMask_Chakra) &&
               (def->chakra_max > 0 || def->chakra_cost_attack > 0 ||
                def->chakra_cost_damaged > 0)) {
@@ -707,7 +715,39 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                           BattleTeam* defender_team, bool critical) {
     const BattleStats attacker_stats = resolver.Resolve(attacker);
     const BattleStats defender_stats = resolver.Resolve(defender);
-    if (TryNegateIncomingDamage(defender, defender_team, attacker, rng)) {
+    DodgeRedirect dodge_redirect;
+    if (TryNegateIncomingDamage(defender, defender_team, attacker, rng,
+                                &teams[1 - defender.camp], &dodge_redirect)) {
+      if (dodge_redirect.active() && dodge_redirect.recipient != nullptr &&
+          dodge_redirect.recipient->hp > 0) {
+        const uint64_t roll = RollSpread(&rng, attacker_stats.attack);
+        uint64_t redirected_base = DamageFromRoll(
+            attacker_stats.attack, defender_stats.max_hp, roll, 0);
+        redirected_base = StatsResolver::ScaleByPercent(
+            redirected_base, attacker_stats.damage_dealt_percent);
+        const uint64_t redirected_raw = std::max<uint64_t>(
+            1, static_cast<uint64_t>(
+                   static_cast<__uint128_t>(redirected_base) *
+                   static_cast<uint64_t>(dodge_redirect.multiplier_bp) /
+                   10000));
+        const StatsResolver::DamageResult redirected =
+            resolver.ApplyDamage(*dodge_redirect.recipient, redirected_raw);
+        if (redirected.hp_loss > 0 || redirected.shield_absorbed > 0) {
+          BattleLogEntry redirect_log;
+          redirect_log.round = round;
+          redirect_log.actor = defender.camp;
+          redirect_log.damage = static_cast<uint32_t>(redirected.hp_loss);
+          redirect_log.hp_left = dodge_redirect.recipient->hp;
+          redirect_log.target_slot = dodge_redirect.recipient->slot;
+          redirect_log.action_id = 51;
+          redirect_log.flags = static_cast<uint16_t>(
+              redirected.lethal ? 0x0030 : 0x0020);
+          redirect_log.lethal = redirected.lethal;
+          redirect_log.actor_slot = defender.slot;
+          redirect_log.skill_id = dodge_redirect.skill_id;
+          result.log.push_back(redirect_log);
+        }
+      }
       return;
     }
     const uint64_t roll = RollSpread(&rng, attacker_stats.attack);

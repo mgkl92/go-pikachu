@@ -93,6 +93,7 @@ struct BattleActor {
   uint8_t special_revive_stage = 0;  // form-specific stage
   uint8_t repair_left = 0;           // 1 while in the untargetable repair state
   uint8_t special_state_round = 0;   // round when repair/core state started
+  uint16_t dodge_bp = 0;  // percentage dodge chance, 10000 = 100%
   std::vector<BattleBuff> buffs;
 };
 

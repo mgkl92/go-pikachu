@@ -165,10 +165,27 @@ BattleBuff* FindOrAddMarkBuff(BattleActor& target, uint32_t buff_id,
 // caller-owned seeded RNG. Triggered/passive/conditional wrappers are metadata
 // for the battle scheduler; this function executes the concrete effect part
 // (damage, heal, buff/debuff, shield, control, dispel, energy, combo, revive).
+// Filled when a successful dodge triggers an on-dodge damage redirect
+// (37177 暗影诅咒 / 47175 幽影替身): a ghost-marked actor takes the hit
+// instead, scaled by multiplier_bp.
+struct DodgeRedirect {
+  BattleActor* recipient = nullptr;
+  uint16_t skill_id = 0;
+  int32_t multiplier_bp = 0;
+  [[nodiscard]] bool active() const {
+    return recipient != nullptr && multiplier_bp > 10000;
+  }
+};
+
 // Rolls self/team damage-negation passives (37195/47017/47195/43021/47194/
-// 37096/47097) for one incoming hit. Returns true when the hit is avoided.
+// 37096/47097) and the actor's percentage dodge chance for one incoming hit.
+// Returns true when the hit is avoided. `attacker_team` is used to locate a
+// ghost-marked redirect recipient; `redirect` is filled when the dodge passive
+// redirects the hit (37177/47175).
 bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
-                             BattleActor& attacker, std::mt19937_64& rng);
+                             BattleActor& attacker, std::mt19937_64& rng,
+                             BattleTeam* attacker_team = nullptr,
+                             DodgeRedirect* redirect = nullptr);
 
 // Runs on-damaged passives of `victim` after an incoming hit has been applied.
 // `victim_allies`/`victim_enemies` are the two sides from the victim's point of

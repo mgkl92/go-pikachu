@@ -429,21 +429,71 @@ bool RollNegatePassive(BattleActor& carrier, bool require_team_tag,
 }  // namespace
 
 bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
-                             BattleActor& attacker, std::mt19937_64& rng) {
-  if (RollNegatePassive(target, false, attacker, rng)) {
-    ApplyOnDodgePassives(target);
-    return true;
-  }
-  if (target_team == nullptr) return false;
-  for (size_t i = 0; i < target_team->count; ++i) {
-    BattleActor& carrier = target_team->members[i];
-    if (&carrier == &target || carrier.hp == 0) continue;
-    if (RollNegatePassive(carrier, true, attacker, rng)) {
-      ApplyOnDodgePassives(target);
-      return true;
+                             BattleActor& attacker, std::mt19937_64& rng,
+                             BattleTeam* attacker_team,
+                             DodgeRedirect* redirect) {
+  bool dodged = false;
+  if (target.dodge_bp > 0) {
+    std::uniform_int_distribution<int> dist(0, 9999);
+    if (dist(rng) < std::min<int32_t>(10000, target.dodge_bp)) {
+      dodged = true;
     }
   }
-  return false;
+  if (!dodged && RollNegatePassive(target, false, attacker, rng)) {
+    dodged = true;
+  }
+  if (!dodged && target_team != nullptr) {
+    for (size_t i = 0; i < target_team->count; ++i) {
+      BattleActor& carrier = target_team->members[i];
+      if (&carrier == &target || carrier.hp == 0) continue;
+      if (RollNegatePassive(carrier, true, attacker, rng)) {
+        dodged = true;
+        break;
+      }
+    }
+  }
+  if (!dodged) return false;
+  ApplyOnDodgePassives(target);
+  if (redirect != nullptr) {
+    for (uint32_t id : PassiveSkillIds(target)) {
+      if (id == 0 || id > 0xFFFF) continue;
+      const GeneratedSkillEffect* effect =
+          FindGeneratedSkill(static_cast<uint16_t>(id));
+      if (effect == nullptr) continue;
+      if ((effect->timing_mask & kSkillTimingMask_OnDodge) == 0) continue;
+      if ((effect->condition_mask & kSkillConditionMask_Dodge) == 0) continue;
+      if ((effect->tag_mask & kSkillTagMask_DodgeCharge) != 0) continue;
+      if (effect->multiplier_bp <= 10000) continue;
+      BattleActor* recipient = nullptr;
+      auto find_marked = [&](BattleTeam* team) {
+        if (team == nullptr || recipient != nullptr) return;
+        for (size_t i = 0; i < team->count; ++i) {
+          BattleActor& candidate = team->members[i];
+          if (&candidate == &target || candidate.hp == 0) continue;
+          bool marked = false;
+          for (const BattleBuff& buff : candidate.buffs) {
+            if (buff.is_debuff && buff.buff_id == 37173) {
+              marked = true;
+              break;
+            }
+          }
+          if (marked) {
+            recipient = &candidate;
+            return;
+          }
+        }
+      };
+      find_marked(target_team);
+      find_marked(attacker_team);
+      if (recipient != nullptr) {
+        redirect->recipient = recipient;
+        redirect->skill_id = effect->id;
+        redirect->multiplier_bp = effect->multiplier_bp;
+      }
+      break;
+    }
+  }
+  return true;
 }
 
 uint64_t ApplyOnDamagedPassives(BattleActor& victim, BattleTeam& victim_allies,
@@ -621,10 +671,6 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
           if (target == nullptr) continue;
           for (int hit = 0; hit < hits; ++hit) {
             if (target->hp == 0) break;
-            if (TryNegateIncomingDamage(*target, &enemies, caster, rng)) {
-              any = true;
-              continue;
-            }
             uint64_t hit_damage = per_hit;
             if (modifiers != nullptr && modifiers->low_hp_threshold_bp > 0 &&
                 modifiers->low_hp_damage_bp > 0 && target->max_hp > 0) {
@@ -650,6 +696,39 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                   break;
                 }
               }
+            }
+            DodgeRedirect redirect;
+            if (TryNegateIncomingDamage(*target, &enemies, caster, rng,
+                                        &allies, &redirect)) {
+              any = true;
+              if (redirect.active() && redirect.recipient != nullptr &&
+                  redirect.recipient->hp > 0) {
+                const uint64_t redirected_raw = std::max<uint64_t>(
+                    1, static_cast<uint64_t>(
+                           static_cast<__uint128_t>(hit_damage) *
+                           static_cast<uint64_t>(redirect.multiplier_bp) /
+                           10000));
+                const StatsResolver::DamageResult redirected =
+                    resolver.ApplyDamage(*redirect.recipient, redirected_raw);
+                if (redirected.hp_loss > 0 ||
+                    redirected.shield_absorbed > 0) {
+                  result.total_damage += redirected.hp_loss;
+                  BattleLogEntry entry;
+                  entry.round = round;
+                  entry.actor = target->camp;
+                  entry.damage = static_cast<uint32_t>(redirected.hp_loss);
+                  entry.hp_left = redirect.recipient->hp;
+                  entry.target_slot = redirect.recipient->slot;
+                  entry.action_id = 51;
+                  entry.flags = static_cast<uint16_t>(
+                      redirected.lethal ? 0x0030 : 0x0020);
+                  entry.lethal = redirected.lethal;
+                  entry.actor_slot = target->slot;
+                  entry.skill_id = redirect.skill_id;
+                  result.log.push_back(entry);
+                }
+              }
+              continue;
             }
             if (modifiers != nullptr && modifiers->anti_revive) {
               target->revive_blocked = true;

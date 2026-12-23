@@ -676,7 +676,9 @@ class StatsResolver {
   （37173/37174/37175/47174），详见 §8.9。
 - **M46c-3（已完成）**：on_death 专属形态（秽土转生 47193/38085、星核涅槃
   37236/47234），详见 §8.10。
-- **M46c-4（待办）**：37177 暗影诅咒闪避代伤、复制/召唤/链接/决斗。
+- **M46c-4（已完成）**：闪避几率与暗影诅咒代伤（37176/37178/37177/47175），
+  详见 §8.11。
+- **M46c-5（待办）**：复制/召唤/链接/决斗。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1278,6 +1280,61 @@ python3 tools/vertical_slice.py 12392 z46c3z
 ```
 
 - 构建、`--self-test`（新增 on_death 形态元数据与动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.11 M46c-4：闪避几率与暗影诅咒代伤
+
+#### 数据识别与接入
+
+- `BattleActor` 新增内部字段 `dodge_bp`（万分比，10000 = 100%）：开场被动调度把
+  `primary_family == Passive`、`stat_mask` 含 `Dodge`、`condition_mask` 含
+  `Dodge` 且 `percent_bp > 0` 的被动累加到 `dodge_bp`（上限 10000），覆盖
+  37176（+20%）、37178（+30%，与 37176 合计 50%）、47175（+55%）。
+- `TryNegateIncomingDamage` 在既有伤害抵消被动之前先按 `dodge_bp` 掷一次闪避；
+  原有无闪避字段的 actor 不额外消耗 RNG，伤害抵消被动（37195/47017/47194/
+  37096 等）的随机顺序保持不变。
+- 任意一次成功闪避（闪避几率或抵消被动）都会调用 `ApplyOnDodgePassives`，继续
+  支持 43029 的下回合双倍蓄能。
+- 新增 `DodgeRedirect` 输出：当闪避者携带 `timing=on_dodge`、`condition=dodge`、
+  非 `dodge_charge` 且 `multiplier_bp > 10000` 的被动时，从双方队伍中查找第一个
+  存活的、带 `37173` 鬼影标记的非闪避者作为代伤目标，记录技能 id 与倍率；
+  37177/47175 的 `multiplier_bp` 均为 20000。没有鬼影目标时按普通闪避处理，
+  不产生代伤日志。
+- 主动技能路径（`CastSkill`）与普攻路径（`basic_attack`）都在命中伤害计算完成后
+  应用代伤：以该次攻击的最终伤害为基数乘以 `multiplier_bp/10000`（2 倍），
+  再进入代伤目标的 `ApplyDamage`（正常受其减伤/护盾/复活影响）；成功造成伤害时
+  写 `action_id=51`、`skill_id=37177/47175`、`actor_slot=闪避者`、
+  `target_slot=代伤目标` 的日志，原目标不受伤。普攻代伤只在该次闪避真正触发
+  代伤时才补掷伤害浮动，不影响普通闪避的随机序列。
+
+#### 自测断言
+
+- 生成表：37176/37178 是 `Passive` 且带 `Dodge` 属性与 `Dodge` 条件，
+  `percent_bp` 分别为 2000/3000；37177/47175 带 `OnDodge` 与 `Dodge` 条件且
+  `multiplier_bp=20000`；47175 同时带 5500 的 `Dodge` 属性。
+- 动态：强制 100% 闪避的 37177 与 47175 分别面对 12011 技能和普攻时，鬼影目标
+  代替承受 2 倍伤害（技能首击 2000，日志 `actor=0/target_slot=-2/skill_id=被动`），
+  闪避者全程 0 伤害；场上没有鬼影目标时 37177 只闪避不产生代伤日志且闪避者仍为
+  0 伤害。
+
+#### 验证记录（M46c-4）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c4x
+python3 tools/vertical_slice.py 12392 z46c4z
+```
+
+- 构建、`--self-test`（新增闪避与代伤元数据/动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；

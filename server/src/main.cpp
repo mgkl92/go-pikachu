@@ -959,6 +959,33 @@ int SelfTest() {
                (star_core->stat_mask & pkq::kSkillStatMask_Hp) != 0 &&
                (star_core_ii->stat_mask & pkq::kSkillStatMask_Hp) != 0,
            "47193/38085/37236/47234 carry state-gated special revive metadata");
+    const pkq::GeneratedSkillEffect* shadow_dodge =
+        pkq::FindGeneratedSkill(37176);
+    const pkq::GeneratedSkillEffect* shadow_up =
+        pkq::FindGeneratedSkill(37178);
+    const pkq::GeneratedSkillEffect* shadow_curse =
+        pkq::FindGeneratedSkill(37177);
+    const pkq::GeneratedSkillEffect* twilight_stand =
+        pkq::FindGeneratedSkill(47175);
+    expect(shadow_dodge != nullptr && shadow_up != nullptr &&
+               shadow_curse != nullptr && twilight_stand != nullptr &&
+               shadow_dodge->primary_family == pkq::SkillFamily::kPassive &&
+               shadow_up->primary_family == pkq::SkillFamily::kPassive &&
+               (shadow_dodge->stat_mask & pkq::kSkillStatMask_Dodge) != 0 &&
+               (shadow_dodge->condition_mask &
+                pkq::kSkillConditionMask_Dodge) != 0 &&
+               shadow_dodge->percent_bp == 2000 &&
+               shadow_up->percent_bp == 3000 &&
+               (shadow_curse->timing_mask &
+                pkq::kSkillTimingMask_OnDodge) != 0 &&
+               shadow_curse->multiplier_bp == 20000 &&
+               (twilight_stand->stat_mask &
+                pkq::kSkillStatMask_Dodge) != 0 &&
+               twilight_stand->percent_bp == 5500 &&
+               (twilight_stand->timing_mask &
+                pkq::kSkillTimingMask_OnDodge) != 0 &&
+               twilight_stand->multiplier_bp == 20000,
+           "37176/37178 grant dodge chance and 37177/47175 redirect dodged hits");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -3767,6 +3794,92 @@ int SelfTest() {
       }
       expect(!revived && !result.win && result.rounds == 1,
              "revive_blocked prevents special on-death revive forms");
+    }
+  }
+
+  // M46c-4: dodge percentage + ghost-marked damage redirect (37177/47175).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    auto add_ghost_mark = [](pkq::BattleActor& actor) {
+      pkq::BattleBuff mark;
+      mark.buff_id = 37173;
+      mark.is_debuff = true;
+      mark.turns_left = 2;
+      actor.buffs.push_back(mark);
+    };
+    auto run_redirect = [&](uint16_t passive_id) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1, 1, 1, 0);
+      hero.skill_slots[6] = passive_id;
+      hero.dodge_bp = 10000;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor striker = actor_of(1000000000, 1000, 100, -1, 1);
+      striker.skill_slots[0] = 12011;
+      enemy.Add(striker);
+      pkq::BattleActor marked = actor_of(1000000000, 1, 99, -2, 1);
+      add_ghost_mark(marked);
+      enemy.Add(marked);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2401, 0, 0, &skill_catalog);
+      uint32_t redirect_logs = 0;
+      uint32_t hero_damage = 0;
+      bool skill_redirect_2000 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.skill_id == passive_id &&
+            e.action_id == 51 && e.target_slot == -2 && e.damage > 0) {
+          ++redirect_logs;
+          if (e.damage == 2000 && e.hp_left == 1000000000 - 2000) {
+            skill_redirect_2000 = true;
+          }
+        }
+        if (e.actor == 1 && e.target_slot == 1 && e.damage > 0) {
+          hero_damage += e.damage;
+        }
+      }
+      return redirect_logs >= 2 && hero_damage == 0 &&
+             skill_redirect_2000;
+    };
+    expect(run_redirect(37177) && run_redirect(47175),
+           "37177/47175 redirect dodged skill and basic hits to a ghost-marked actor at 2x");
+
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1, 1, 1, 0);
+      hero.skill_slots[6] = 37177;
+      hero.dodge_bp = 10000;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor striker = actor_of(1000000000, 1000, 100, -1, 1);
+      striker.skill_slots[0] = 12011;
+      enemy.Add(striker);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2402, 0, 0, &skill_catalog);
+      uint32_t redirect_logs = 0;
+      uint32_t hero_damage = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.skill_id == 37177) ++redirect_logs;
+        if (e.actor == 1 && e.target_slot == 1 && e.damage > 0) {
+          hero_damage += e.damage;
+        }
+      }
+      expect(redirect_logs == 0 && hero_damage == 0,
+             "37177 dodge without a ghost-marked target avoids damage normally");
     }
   }
 
