@@ -694,7 +694,10 @@ class StatsResolver {
   （含 27235 受击反射），详见 §8.18。
 - **M46c-12（已完成）**：克隆 I/II~VI（17337/27337 及升级）复制敌方外观
   与主动技能、进阶等级 5~30，详见 §8.19。
-- **M46c-13（待办）**：38073-75 炼炎空间；38014 究极之月。
+- **M46c-13（已完成）**：38014/38015 究极之月/日（祝福 1 血保护、月日
+  切换治疗、日形态 10 倍召唤、神日标记、月形态永久降抗），详见 §8.20。
+- **M46c-14（待办）**：38073-75 炼炎空间；38013/38016/38017/38018 究极
+  系列其余组件。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1814,6 +1817,93 @@ python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary 
 # 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
 python3 tools/vertical_slice.py 12392 m46c2x
 python3 tools/vertical_slice.py 12392 z46c2z
+```
+
+- 构建、`--self-test`、ctest 通过；
+- `skill_coverage.py`：`1483/1483`、`UNKNOWN PENDING (0)`、生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.20 M46c-13：究极之月 / 究极之日（38014 / 38015）
+
+#### 运行时状态与开场祝福
+
+- `BattleActor` 新增内部字段：
+  - `necrozma_stance`（拥有 38014）；
+  - `necrozma_day`（拥有 38015）；
+  - `necrozma_form`（0 = 月形态，1 = 日形态）；
+  - `necrozma_blessed`（月神祝福，致死伤害强制保留 1 血）。
+- 开场被动调度：
+  - 读到 `38014`：`necrozma_stance=true`、`necrozma_form=0`、
+    `necrozma_blessed=true`，并从同队其他存活成员中随机选至多 2 名设置
+    `necrozma_blessed=true`（使用战斗 RNG）；
+  - 读到 `38015`：`necrozma_day=true`。
+- `StatsResolver::ApplyDamage` 将 `necrozma_blessed` 与 `moon_guard`/
+  `lunar_protect` 同等处理：致死伤害截断为 `hp-1`（`hp=1` 时伤害 0）。
+- 回合开始：
+  - 第 1 回合保持月形态；
+  - 持有 `38015` 的 `38014` 单位从第 2 回合起每回合翻转月/日形态；
+  - 每次形态切换（第 2 回合起）为同队所有存活且受祝福（`necrozma_blessed`）
+    的单位恢复 `owner.max_hp * 5%`（至少 1，受最大生命上限截断），并写入
+    `skill_id=38014` 的治疗日志。
+
+#### 日形态（38015）
+
+- **普攻后召唤究极之日**：仅在本回合实际执行了普通攻击时触发
+  （`basic_action_done`）；随机选 1 名存活敌人，造成 `攻击力 × 10`
+  的伤害（`action_id=51, skill_id=38015`），计入来源 `damage_dealt`，
+  并走链接传导与死亡结算。
+- **神日标记**：新增 `AddSunMark(target, owner, stacks)`，在目标身上维护
+  `buff_id=38015` 的永久减益，`stacks` 上限 20，`mark_attack_percent_per_stack=800`
+  （8 倍攻击/层），`source_attack/source_slot/source_uid` 指向拥有者。
+  - 日形态拥有者的主动技能/普攻命中时，目标获得 +1 层；
+  - 日形态召唤命中时，目标获得 +1 层；
+  - 日形态拥有者受到直接伤害时，攻击方获得 +2 层；
+  - 标记在目标自身回合开始通过既有回合前标记路径结算
+    `source_attack × 8 × stacks`（`skill_id=38015, action_id=51`）。
+
+#### 月形态（38014）
+
+- **消耗神日标记降抗**：`ConsumeMoonMark(target, owner)` 在月形态拥有者的
+  主动技能/普攻命中后执行：移除目标全部 `38015` 神日标记，并按
+  `8% × 层数` 永久增加目标 `damage_taken_percent`（使用 `buff_id=38014`
+  的永久减益，多次命中叠加到同一减益上）。
+
+#### 已知简化
+
+- 38014/38015 的月日切换按每回合交替实现（描述只明示“月形态下个回合切到日
+  形态”）；38013 究极星核、38016/38018 究极之光、38017 神之领域不在本块，
+  列入 M46c-14。
+- 神日标记对日形态拥有者受击的 +2 层目前只接主动技能与普通攻击直接命中，
+  未接 DoT/反伤等间接伤害。
+
+#### 自测断言
+
+- 生成表：38014 为 `Aoe` + `OnEnter` + `State` 条件；38015
+  `multiplier_bp=100000`，时机含 `NormalAttack|OnDamaged`，条件含
+  `State|Stack`。
+- 直接伤害断言：`necrozma_blessed` 单位受到 99999 致死伤害后 `hp=1`、
+  `hp_loss=4999`、`lethal=false`。
+- 动态（种子 3301/3302）：
+  - 3301：38014+38015 第 1 回合月形态不触发日召唤；第 2 回合切换日形态，
+    治疗日志 `skill=38014, heal=250`；普攻后召唤 `skill=38015, damage=10000`；
+    敌方回合前神日标记结算 `skill=38015, damage=16000`（2 层 × 8 × 1000）；
+  - 3302：38014 月形态第 1 回合 12011 命中带 3 层神日标记的敌人造成 1000，
+    清除标记并附加 24% 永久降抗；第 2 回合 12011 伤害变为 1240，且全程不出
+    现神日标记回合前伤害日志。
+
+#### 验证记录（M46c-13）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c3x
+python3 tools/vertical_slice.py 12392 z46c3z
 ```
 
 - 构建、`--self-test`、ctest 通过；

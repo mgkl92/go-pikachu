@@ -1096,6 +1096,30 @@ int SelfTest() {
                    0 &&
                (sun_scorch->tag_mask & pkq::kSkillTagMask_Dot) != 0,
            "37257/47255 moon guards and 47238 sun scorch carry metadata");
+    const pkq::GeneratedSkillEffect* ultimate_moon =
+        pkq::FindGeneratedSkill(38014);
+    expect(ultimate_moon != nullptr &&
+               ultimate_moon->target_shape == pkq::SkillTargetShape::kAoe &&
+               (ultimate_moon->timing_mask &
+                pkq::kSkillTimingMask_OnEnter) != 0 &&
+               (ultimate_moon->condition_mask &
+                pkq::kSkillConditionMask_State) != 0,
+           "38014 ultimate moon carries on-enter state metadata");
+    const pkq::GeneratedSkillEffect* ultimate_day =
+        pkq::FindGeneratedSkill(38015);
+    expect(ultimate_day != nullptr &&
+               ultimate_day->multiplier_bp == 100000 &&
+               (ultimate_day->timing_mask &
+                (pkq::kSkillTimingMask_NormalAttack |
+                 pkq::kSkillTimingMask_OnDamaged)) ==
+                   (pkq::kSkillTimingMask_NormalAttack |
+                    pkq::kSkillTimingMask_OnDamaged) &&
+               (ultimate_day->condition_mask &
+                (pkq::kSkillConditionMask_State |
+                 pkq::kSkillConditionMask_Stack)) ==
+                   (pkq::kSkillConditionMask_State |
+                    pkq::kSkillConditionMask_Stack),
+           "38015 ultimate day carries 10x sun metadata");
     for (uint16_t id : {uint16_t{17337}, uint16_t{27337}}) {
       const pkq::GeneratedSkillEffect* clone = pkq::FindGeneratedSkill(id);
       expect(clone != nullptr &&
@@ -4913,6 +4937,129 @@ int SelfTest() {
       }
       expect(copied_skill && !original_skill,
              "27337 clone I copies the enemy's active skills for flash form");
+    }
+  }
+
+  // M46c-13: 38014/38015 Necrozma ultimate moon/day forms.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    {
+      pkq::BattleActor blessed;
+      blessed.max_hp = 5000;
+      blessed.hp = 5000;
+      blessed.necrozma_blessed = true;
+      const pkq::StatsResolver resolver;
+      const pkq::StatsResolver::DamageResult applied =
+          resolver.ApplyDamage(blessed, 99999);
+      expect(blessed.hp == 1 && !applied.lethal &&
+                 applied.hp_loss == 4999,
+             "38014 blessed units are clamped to 1 HP on lethal damage");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero;
+      hero.max_hp = 5000;
+      hero.hp = 5000;
+      hero.attack = 1000;
+      hero.speed = 100;
+      hero.slot = 1;
+      hero.skill_slots[6] = 38014;
+      hero.skill_slots[7] = 38015;
+      player.Add(hero);
+      pkq::BattleActor ally;
+      ally.max_hp = 1000;
+      ally.hp = 1000;
+      ally.attack = 1;
+      ally.speed = 1;
+      ally.slot = 2;
+      player.Add(ally);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor target;
+      target.max_hp = 100000;
+      target.hp = 100000;
+      target.attack = 1000;
+      target.speed = 50;
+      target.slot = -1;
+      enemy.Add(target);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3301, 0, 0, &skill_catalog);
+      bool round1_no_day_summon = true;
+      bool switch_heal = false;
+      bool day_summon = false;
+      bool mark_tick = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.skill_id == 38015 && e.damage > 0) {
+          round1_no_day_summon = false;
+        }
+        if (e.round == 2 && e.actor == 0 && e.actor_slot == 1 &&
+            e.target_slot == 1 && e.skill_id == 38014 && e.heal == 250) {
+          switch_heal = true;
+        }
+        if (e.round == 2 && e.actor == 0 && e.actor_slot == 1 &&
+            e.target_slot == -1 && e.skill_id == 38015 &&
+            e.damage == 10000) {
+          day_summon = true;
+        }
+        if (e.round == 2 && e.actor == 0 && e.actor_slot == 1 &&
+            e.target_slot == -1 && e.skill_id == 38015 &&
+            e.damage == 16000) {
+          mark_tick = true;
+        }
+      }
+      expect(round1_no_day_summon && switch_heal && day_summon && mark_tick,
+             "38014/38015 switch to day, heal blessed allies, summon sun and tick marks");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero;
+      hero.max_hp = 5000;
+      hero.hp = 5000;
+      hero.attack = 1000;
+      hero.speed = 100;
+      hero.slot = 1;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 38014;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor marked;
+      marked.max_hp = 1000000000;
+      marked.hp = 1000000000;
+      marked.attack = 1;
+      marked.speed = 1;
+      marked.slot = -1;
+      pkq::BattleBuff sun_mark;
+      sun_mark.buff_id = 38015;
+      sun_mark.is_debuff = true;
+      sun_mark.is_permanent = true;
+      sun_mark.stacks = 3;
+      sun_mark.max_stacks = 20;
+      sun_mark.mark_attack_percent_per_stack = 800;
+      sun_mark.source_attack = 1000;
+      sun_mark.source_slot = 1;
+      marked.buffs.push_back(sun_mark);
+      enemy.Add(marked);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3302, 0, 0, &skill_catalog);
+      bool round1_1000 = false;
+      bool round2_1240 = false;
+      bool consumed_mark = true;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage == 1000) {
+          round1_1000 = true;
+        }
+        if (e.round == 2 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage == 1240) {
+          round2_1240 = true;
+        }
+        if (e.skill_id == 38015 && e.damage > 0) consumed_mark = false;
+      }
+      expect(round1_1000 && round2_1240 && consumed_mark,
+             "38014 moon hits consume sun marks into permanent 8%-per-stack resistance down");
     }
   }
 

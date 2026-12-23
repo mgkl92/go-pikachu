@@ -169,7 +169,9 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
                      }),
       target.buffs.end());
   uint64_t hp_loss = std::min<uint64_t>(remaining, target.hp);
-  if ((target.moon_guard || target.lunar_protect) && hp_loss >= target.hp) {
+  if ((target.moon_guard || target.lunar_protect ||
+       target.necrozma_blessed) &&
+      hp_loss >= target.hp) {
     hp_loss = target.hp > 1 ? static_cast<uint64_t>(target.hp - 1) : 0;
   }
   target.hp -= static_cast<uint32_t>(hp_loss);
@@ -535,6 +537,29 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             actor.lunar_stance = true;
             actor.lunar_phase = 0;
             actor.lunar_protect = false;
+          }
+          if (def->id == 38014) {
+            actor.necrozma_stance = true;
+            actor.necrozma_form = 0;
+            actor.necrozma_blessed = true;
+            std::vector<BattleActor*> candidates;
+            for (size_t j = 0; j < own_team.count; ++j) {
+              BattleActor* ally = &own_team.members[j];
+              if (ally == &actor || ally->hp == 0) continue;
+              candidates.push_back(ally);
+            }
+            for (int pick_count = 0;
+                 pick_count < 2 && !candidates.empty(); ++pick_count) {
+              std::uniform_int_distribution<size_t> pick(
+                  0, candidates.size() - 1);
+              const size_t idx = pick(rng);
+              candidates[idx]->necrozma_blessed = true;
+              candidates.erase(candidates.begin() +
+                               static_cast<long>(idx));
+            }
+          }
+          if (def->id == 38015) {
+            actor.necrozma_day = true;
           }
           if (def->HasTag(kSkillTagMask_ControlImmune)) {
             actor.control_immune = true;
@@ -988,6 +1013,19 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       revive_log.skill_id = static_cast<uint16_t>(defender.revive_skill_id);
       revive_log.revived = true;
       result.log.push_back(revive_log);
+    }
+    if (damage > 0) {
+      if (defender.necrozma_stance && defender.necrozma_form == 1 &&
+          attacker.hp > 0) {
+        AddSunMark(attacker, defender, 2);
+      }
+      if (attacker.necrozma_stance) {
+        if (attacker.necrozma_form == 1) {
+          AddSunMark(defender, attacker, 1);
+        } else {
+          ConsumeMoonMark(defender, attacker);
+        }
+      }
     }
     if (defender_team != nullptr) {
       ApplyOnDamagedPassives(defender, *defender_team,
@@ -2046,6 +2084,55 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     if (any) process_deaths(round);
   };
 
+  auto run_necrozma_day_followup = [&](BattleActor& actor, BattleTeam& own,
+                                       BattleTeam& foe, uint8_t round) {
+    if (skills == nullptr || !actor.necrozma_stance || !actor.necrozma_day ||
+        actor.necrozma_form != 1 || actor.hp == 0 || foe.AllDead()) {
+      return;
+    }
+    std::vector<BattleActor*> targets;
+    for (size_t i = 0; i < foe.count; ++i) {
+      if (foe.members[i].hp > 0) targets.push_back(&foe.members[i]);
+    }
+    if (targets.empty()) return;
+    std::uniform_int_distribution<size_t> pick(0, targets.size() - 1);
+    BattleActor* target = targets[pick(rng)];
+    const uint64_t raw =
+        std::max<uint64_t>(1, resolver.Resolve(actor).attack * 10ULL);
+    const StatsResolver::DamageResult applied =
+        resolver.ApplyDamage(*target, raw);
+    if (applied.hp_loss == 0 && applied.shield_absorbed == 0) return;
+    actor.damage_dealt += applied.hp_loss;
+    BattleLogEntry entry;
+    entry.round = round;
+    entry.actor = actor.camp;
+    entry.damage = static_cast<uint32_t>(applied.hp_loss);
+    entry.hp_left = target->hp;
+    entry.target_slot = target->slot;
+    entry.action_id = 51;
+    entry.flags = static_cast<uint16_t>(
+        applied.lethal ? 0x0030 : 0x0020);
+    entry.lethal = applied.lethal;
+    entry.actor_slot = actor.slot;
+    entry.skill_id = 38015;
+    result.log.push_back(entry);
+    if (applied.revived && target->hp > 0) {
+      BattleLogEntry revive_log;
+      revive_log.round = round;
+      revive_log.actor = target->camp;
+      revive_log.hp_left = target->hp;
+      revive_log.target_slot = target->slot;
+      revive_log.actor_slot = target->slot;
+      revive_log.heal = applied.revived_hp;
+      revive_log.skill_id = static_cast<uint16_t>(target->revive_skill_id);
+      revive_log.revived = true;
+      result.log.push_back(revive_log);
+    }
+    AddSunMark(*target, actor, 1);
+    ApplyLinkCascade(*target, foe, own, applied.hp_loss, round, result.log);
+    process_deaths(round);
+  };
+
   auto run_duel = [&](BattleActor& attacker, BattleActor& defender,
                       uint8_t round, uint32_t duel_skill_id, int hits_each) {
     auto has_passive_id = [&](const BattleActor& actor, uint32_t want) {
@@ -2552,6 +2639,38 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         }
       }
     }
+    // 38014/38015: moon form protects self + 2 allies; moon->day toggles every
+    // round after round 1 and switching heals every blessed unit by 5% max HP.
+    for (size_t camp = 0; camp < 2; ++camp) {
+      for (size_t i = 0; i < teams[camp].count; ++i) {
+        BattleActor& owner = teams[camp].members[i];
+        if (!owner.necrozma_stance || owner.hp == 0) continue;
+        if (round > 1 && owner.necrozma_day) {
+          owner.necrozma_form = owner.necrozma_form == 0 ? 1 : 0;
+          uint64_t heal_amount =
+              static_cast<uint64_t>(owner.max_hp) * 500 / 10000;
+          if (heal_amount == 0) heal_amount = 1;
+          for (size_t j = 0; j < teams[camp].count; ++j) {
+            BattleActor& ally = teams[camp].members[j];
+            if (!ally.necrozma_blessed || ally.hp == 0) continue;
+            const uint64_t room =
+                ally.max_hp > ally.hp ? ally.max_hp - ally.hp : 0;
+            const uint64_t healed = std::min(heal_amount, room);
+            if (healed == 0) continue;
+            ally.hp += static_cast<uint32_t>(healed);
+            BattleLogEntry heal_log;
+            heal_log.round = round;
+            heal_log.actor = static_cast<uint8_t>(camp);
+            heal_log.hp_left = ally.hp;
+            heal_log.target_slot = ally.slot;
+            heal_log.heal = healed;
+            heal_log.actor_slot = owner.slot;
+            heal_log.skill_id = 38014;
+            result.log.push_back(heal_log);
+          }
+        }
+      }
+    }
     if (skills != nullptr) {
       // Round-start dispels (37081/47078): execute only the dispel primitive
       // and skip weather/state-gated awakenings (37058/47057).
@@ -2811,6 +2930,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         }
       }
 
+      bool basic_action_done = false;
       if (!handled_by_skill) {
         std::vector<BattleActor*> basic_targets;
         if (attacker.lunar_stance && attacker.lunar_phase == 1) {
@@ -2840,6 +2960,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         process_deaths(round);
         acted = true;
         turn_action_done = true;
+        basic_action_done = true;
         if (!foe_team.AllDead() && attacker.hp > 0) {
           run_post_action_passives(attacker, own_team, foe_team, round, false,
                                    action_log_begin, action_log_end);
@@ -2847,6 +2968,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             run_on_crit_passives(attacker, own_team, foe_team, round, false);
           }
         }
+      }
+      if (basic_action_done && attacker.hp > 0 && !foe_team.AllDead()) {
+        run_necrozma_day_followup(attacker, own_team, foe_team, round);
       }
       if (turn_action_done && attacker.hp > 0 && !foe_team.AllDead()) {
         run_sun_followup(attacker, foe_team, round);

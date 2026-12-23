@@ -603,6 +603,69 @@ uint64_t ApplyLinkCascade(BattleActor& victim, BattleTeam& victim_side,
   return total_extra;
 }
 
+void AddSunMark(BattleActor& target, const BattleActor& owner, int stacks) {
+  if (stacks <= 0 || target.hp == 0) return;
+  BattleBuff* existing = nullptr;
+  for (BattleBuff& buff : target.buffs) {
+    if (buff.buff_id == 38015 && buff.is_debuff) {
+      existing = &buff;
+      break;
+    }
+  }
+  if (existing != nullptr) {
+    existing->stacks = static_cast<uint8_t>(
+        std::min<int>(20, static_cast<int>(existing->stacks) + stacks));
+    existing->max_stacks = 20;
+    existing->mark_attack_percent_per_stack = 800;
+    existing->source_attack = owner.attack;
+    existing->source_uid = owner.uid;
+    existing->source_slot = owner.slot;
+    return;
+  }
+  BattleBuff mark;
+  mark.buff_id = 38015;
+  mark.is_debuff = true;
+  mark.is_permanent = true;
+  mark.stacks = static_cast<uint8_t>(std::min(20, stacks));
+  mark.max_stacks = 20;
+  mark.mark_attack_percent_per_stack = 800;
+  mark.source_attack = owner.attack;
+  mark.source_uid = owner.uid;
+  mark.source_slot = owner.slot;
+  target.buffs.push_back(mark);
+}
+
+void ConsumeMoonMark(BattleActor& target, const BattleActor& owner) {
+  if (!owner.necrozma_stance || owner.necrozma_form != 0) return;
+  int32_t stacks = 0;
+  for (const BattleBuff& buff : target.buffs) {
+    if (buff.buff_id == 38015 && buff.is_debuff) {
+      stacks += std::max<int32_t>(1, buff.stacks);
+    }
+  }
+  if (stacks <= 0) return;
+  target.buffs.erase(
+      std::remove_if(target.buffs.begin(), target.buffs.end(),
+                     [](const BattleBuff& buff) {
+                       return buff.buff_id == 38015 && buff.is_debuff;
+                     }),
+      target.buffs.end());
+  const int32_t debuff = 8 * stacks;
+  for (BattleBuff& buff : target.buffs) {
+    if (buff.buff_id == 38014 && buff.is_debuff) {
+      buff.damage_taken_percent += debuff;
+      return;
+    }
+  }
+  BattleBuff resistance;
+  resistance.buff_id = 38014;
+  resistance.is_debuff = true;
+  resistance.is_permanent = true;
+  resistance.stacks = 1;
+  resistance.damage_taken_percent = debuff;
+  target.buffs.push_back(resistance);
+}
+
 uint64_t ApplyOnDamagedPassives(BattleActor& victim, BattleTeam& victim_allies,
                                 BattleTeam& victim_enemies, BattleActor& attacker,
                                 uint64_t damage_taken, bool from_skill,
@@ -868,6 +931,19 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
               revive_log.skill_id = static_cast<uint16_t>(target->revive_skill_id);
               revive_log.revived = true;
               result.log.push_back(revive_log);
+            }
+            if (applied.hp_loss > 0) {
+              if (target->necrozma_stance && target->necrozma_form == 1 &&
+                  caster.hp > 0) {
+                AddSunMark(caster, *target, 2);
+              }
+              if (caster.necrozma_stance) {
+                if (caster.necrozma_form == 1) {
+                  AddSunMark(*target, caster, 1);
+                } else {
+                  ConsumeMoonMark(*target, caster);
+                }
+              }
             }
             ApplyOnDamagedPassives(*target, enemies, allies, caster,
                                    applied.hp_loss, true, applied.lethal, rng,

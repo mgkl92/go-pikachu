@@ -108,6 +108,10 @@ struct BattleActor {
   bool clone_flash = false;           // 27337: copied flash variant
   uint8_t clone_advance_level = 0;    // 5/10/15/20/25/30 from clone upgrades
   uint32_t clone_source_type_id = 0;  // appearance copied from this enemy type
+  bool necrozma_stance = false;       // 38014 ultimate moon stance
+  bool necrozma_day = false;          // 38015 ultimate sun form upgrade
+  uint8_t necrozma_form = 0;          // 0 = moon, 1 = day
+  bool necrozma_blessed = false;      // 38014 blessing: lethal damage leaves 1 HP
   std::vector<BattleBuff> buffs;
 };
 

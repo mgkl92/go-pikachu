@@ -196,6 +196,14 @@ uint64_t ApplyLinkCascade(BattleActor& victim, BattleTeam& victim_side,
                           BattleTeam& other_side, uint64_t damage,
                           uint8_t round, std::vector<BattleLogEntry>& log);
 
+// 38015 sun marks: stack up to 20 on a target, ticking at the target's turn
+// for `owner.attack * 8 * stacks` through the shared pre-action mark path.
+void AddSunMark(BattleActor& target, const BattleActor& owner, int stacks);
+
+// 38014 moon form: consume the target's sun marks and permanently add
+// 8% * stacks damage-taken debuff (buff_id 38014) to the target.
+void ConsumeMoonMark(BattleActor& target, const BattleActor& owner);
+
 // Runs on-damaged passives of `victim` after an incoming hit has been applied.
 // `victim_allies`/`victim_enemies` are the two sides from the victim's point of
 // view. `from_skill` and `lethal` let each passive distinguish skill vs basic
