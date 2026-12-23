@@ -680,7 +680,10 @@ class StatsResolver {
   详见 §8.11。
 - **M46c-5（已完成）**：太阳召唤与后续触发（37237/37238/37240/37241/47235），
   详见 §8.12。
-- **M46c-6（待办）**：复制/其他召唤/生命链接/决斗；47238 灼烧、月亮系召唤暂缓。
+- **M46c-6（已完成）**：生命链接（15034/17254/27254/27146/17146、17256/27256、
+  17255/27255），详见 §8.13。
+- **M46c-7（待办）**：复制/决斗；47238 灼烧、月亮系召唤、链接在 DoT/反击等非
+  直接命中路径的传导暂缓。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1390,6 +1393,64 @@ python3 tools/vertical_slice.py 12392 z46c5z
 ```
 
 - 构建、`--self-test`（新增太阳召唤元数据/动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.13 M46c-6：生命链接（15034 / 17254 / 27254 / 27146 / 17146）
+
+#### 状态与链接形成
+
+- `BattleBuff` 新增内部字段 `link_share_bp`（万分比，0 表示非生命链接），链接标记
+  复用已有的 `source_uid`（链接拥有者）、`source_slot` 与 `damage_taken_percent`
+  （哀伤之触增伤），`is_debuff=true`、`is_permanent=true`。
+- 被动识别：`15034`（50%）、`17254/17146`（70%）、`27254/27146`（100%）作为
+  链接技能；`17256` 令链接目标 +1（随机补一个未被命中的存活敌人），`27256`
+  令链接目标变为敌方全体；`17255` 令被链接单位承伤 +50%，`27255` 令其承伤 +100%
+  （写入链接标记的 `damage_taken_percent`）。
+- 触发时机：拥有者在回合中释放必杀（`use_ultimate` 且非蓄力释放）后，从本次必杀
+  日志里收集被命中的敌方槽位；若携带 `27256` 直接取全部存活敌人；若携带 `17256`
+  再随机补充一个未命中敌人。形成新链接前先清除该拥有者旧的链接标记，再给目标挂
+  上新的链接标记（`buff_id=链接技能 id`、`link_share_bp=percent_bp`）。
+- 新增 `ApplyLinkCascade`：当一个带链接标记的单位受到直接伤害 `D` 时，双方队伍中
+  所有拥有同一 `source_uid` 链接标记的其他单位承受
+  `D × link_share_bp / 10000` 的额外伤害（走 `ApplyDamage`，受目标承伤增减、
+  护盾、复活影响）。额外伤害不会递归再触发链接；成功造成伤害时写
+  `action_id=51`、`skill_id=链接技能 id`、`actor=链接拥有者`、`actor_slot=拥有者槽位`、
+  `target_slot=被传导目标` 的日志，并补写目标的复活日志（若触发复活）。
+- 已接入的伤害路径：`CastSkill` 的直接伤害与闪避代伤、`basic_attack` 的直接伤害与
+  闪避代伤、太阳召唤伤害。DoT、回合前标记、被动反击/反射等路径的链接传导暂未接入，
+  已列入 M46c-7 待办。
+
+#### 自测断言
+
+- 生成表：15034/17254/27254/27146 的 `percent_bp` 分别为 5000/7000/10000/10000
+  且带 `Ultimate` 时机；17255 `ratio_bp=5000`、27255 `multiplier_bp=20000`；
+  17256 为 Passive、27256 `target_shape=aoe`。
+- 动态：
+  - 15034 + 17256：必杀命中 -1 后链接 -1 与随机一个其他敌人（3 敌中仅额外 1 个），
+    首回合不产生链接日志；第 2 回合 12011 命中 -1 后，另一个被链接敌人承受
+    `D × 50%` 的额外伤害；
+  - 27254 + 27256：链接全部 3 个敌人，第 2 回合命中 -1 后 -2/-3 各承受与命中伤害
+    相同的 100% 传导伤害；
+  - 27255：同种子对比下被链接单位的承伤翻倍，且传导伤害等于翻倍后的命中伤害。
+
+#### 验证记录（M46c-6）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c6x
+python3 tools/vertical_slice.py 12392 z46c6z
+```
+
+- 构建、`--self-test`（新增生命链接元数据/动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；

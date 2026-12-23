@@ -187,6 +187,15 @@ bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
                              BattleTeam* attacker_team = nullptr,
                              DodgeRedirect* redirect = nullptr);
 
+// Propagates a direct hit through life-link marks (15034/17254/27254/27146/
+// 17146): every other actor carrying a link mark from the same owner takes
+// `damage * link_share_bp / 10000` extra damage. The extra damage does not
+// recursively propagate. Returns the total extra HP lost and appends
+// action_id=51 logs with the link skill id.
+uint64_t ApplyLinkCascade(BattleActor& victim, BattleTeam& victim_side,
+                          BattleTeam& other_side, uint64_t damage,
+                          uint8_t round, std::vector<BattleLogEntry>& log);
+
 // Runs on-damaged passives of `victim` after an incoming hit has been applied.
 // `victim_allies`/`victim_enemies` are the two sides from the victim's point of
 // view. `from_skill` and `lethal` let each passive distinguish skill vs basic

@@ -496,6 +496,112 @@ bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
   return true;
 }
 
+uint64_t ApplyLinkCascade(BattleActor& victim, BattleTeam& victim_side,
+                          BattleTeam& other_side, uint64_t damage,
+                          uint8_t round, std::vector<BattleLogEntry>& log) {
+  if (damage == 0) return 0;
+  struct LinkGroup {
+    uint64_t source_uid = 0;
+    uint16_t skill_id = 0;
+    int32_t share_bp = 0;
+    int8_t source_slot = 0;
+    uint8_t owner_camp = 0;
+    bool owner_found = false;
+  };
+  std::vector<LinkGroup> groups;
+  for (const BattleBuff& buff : victim.buffs) {
+    if (buff.link_share_bp <= 0) continue;
+    bool seen = false;
+    for (const LinkGroup& group : groups) {
+      if (group.source_uid == buff.source_uid &&
+          group.skill_id == buff.buff_id) {
+        seen = true;
+        break;
+      }
+    }
+    if (seen) continue;
+    LinkGroup group;
+    group.source_uid = buff.source_uid;
+    group.skill_id = static_cast<uint16_t>(buff.buff_id);
+    group.share_bp = buff.link_share_bp;
+    group.source_slot = buff.source_slot;
+    group.owner_camp = buff.source_slot >= 0 ? 0 : 1;
+    groups.push_back(group);
+  }
+  if (groups.empty()) return 0;
+  auto find_owner = [&](uint64_t uid) -> BattleActor* {
+    for (size_t i = 0; i < victim_side.count; ++i) {
+      if (victim_side.members[i].uid == uid) return &victim_side.members[i];
+    }
+    for (size_t i = 0; i < other_side.count; ++i) {
+      if (other_side.members[i].uid == uid) return &other_side.members[i];
+    }
+    return nullptr;
+  };
+  for (LinkGroup& group : groups) {
+    BattleActor* owner = find_owner(group.source_uid);
+    if (owner != nullptr) {
+      group.source_slot = owner->slot;
+      group.owner_camp = owner->camp;
+      group.owner_found = true;
+    }
+  }
+  StatsResolver resolver;
+  uint64_t total_extra = 0;
+  auto apply_to_actor = [&](BattleActor& actor) {
+    if (&actor == &victim || actor.hp == 0) return;
+    for (const LinkGroup& group : groups) {
+      int32_t share_bp = 0;
+      for (const BattleBuff& buff : actor.buffs) {
+        if (buff.link_share_bp <= 0) continue;
+        if (buff.source_uid != group.source_uid) continue;
+        share_bp = std::max(share_bp, buff.link_share_bp);
+      }
+      if (share_bp <= 0) continue;
+      const uint64_t extra_raw = std::max<uint64_t>(
+          1, static_cast<uint64_t>(
+                 static_cast<__uint128_t>(damage) *
+                 static_cast<uint64_t>(share_bp) / 10000));
+      const StatsResolver::DamageResult applied =
+          resolver.ApplyDamage(actor, extra_raw);
+      if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
+      total_extra += applied.hp_loss;
+      BattleLogEntry entry;
+      entry.round = round;
+      entry.actor = group.owner_camp;
+      entry.damage = static_cast<uint32_t>(applied.hp_loss);
+      entry.hp_left = actor.hp;
+      entry.target_slot = actor.slot;
+      entry.action_id = 51;
+      entry.flags = static_cast<uint16_t>(
+          applied.lethal ? 0x0030 : 0x0020);
+      entry.lethal = applied.lethal;
+      entry.actor_slot = group.source_slot;
+      entry.skill_id = group.skill_id;
+      log.push_back(entry);
+      if (applied.revived && actor.hp > 0) {
+        BattleLogEntry revive_log;
+        revive_log.round = round;
+        revive_log.actor = actor.camp;
+        revive_log.hp_left = actor.hp;
+        revive_log.target_slot = actor.slot;
+        revive_log.actor_slot = actor.slot;
+        revive_log.heal = applied.revived_hp;
+        revive_log.skill_id = static_cast<uint16_t>(actor.revive_skill_id);
+        revive_log.revived = true;
+        log.push_back(revive_log);
+      }
+    }
+  };
+  for (size_t i = 0; i < victim_side.count; ++i) {
+    apply_to_actor(victim_side.members[i]);
+  }
+  for (size_t i = 0; i < other_side.count; ++i) {
+    apply_to_actor(other_side.members[i]);
+  }
+  return total_extra;
+}
+
 uint64_t ApplyOnDamagedPassives(BattleActor& victim, BattleTeam& victim_allies,
                                 BattleTeam& victim_enemies, BattleActor& attacker,
                                 uint64_t damage_taken, bool from_skill,
@@ -726,6 +832,8 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                   entry.actor_slot = target->slot;
                   entry.skill_id = redirect.skill_id;
                   result.log.push_back(entry);
+                  ApplyLinkCascade(*redirect.recipient, enemies, allies,
+                                   redirected.hp_loss, round, result.log);
                 }
               }
               continue;
@@ -761,6 +869,8 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             ApplyOnDamagedPassives(*target, enemies, allies, caster,
                                    applied.hp_loss, true, applied.lethal, rng,
                                    round, result.log);
+            ApplyLinkCascade(*target, enemies, allies, applied.hp_loss, round,
+                             result.log);
             // A reflect buff on the victim returns a share of this hit to the
             // caster. Reflection itself is not reflected again.
             int32_t reflect_bp = 0;

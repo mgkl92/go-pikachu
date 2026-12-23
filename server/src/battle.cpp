@@ -746,6 +746,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           redirect_log.actor_slot = defender.slot;
           redirect_log.skill_id = dodge_redirect.skill_id;
           result.log.push_back(redirect_log);
+          if (defender_team != nullptr) {
+            ApplyLinkCascade(*dodge_redirect.recipient, *defender_team,
+                             teams[attacker.camp], redirected.hp_loss, round,
+                             result.log);
+          }
         }
       }
       return;
@@ -825,6 +830,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       ApplyOnDamagedPassives(defender, *defender_team,
                              teams[1 - defender.camp], attacker, damage,
                              false, applied.lethal, rng, round, result.log);
+      ApplyLinkCascade(defender, *defender_team, teams[attacker.camp], damage,
+                       round, result.log);
     }
     // Basic attacks also trigger the defender's reflect buffs.
     int32_t reflect_bp = 0;
@@ -1669,6 +1676,105 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
   };
 
+  auto is_life_link_skill = [](uint32_t id) {
+    return id == 15034 || id == 17146 || id == 17254 || id == 27146 ||
+           id == 27254;
+  };
+  auto apply_life_link_marks = [&](BattleActor& owner, BattleTeam& foe,
+                                   size_t log_begin, size_t log_end) {
+    if (skills == nullptr || owner.hp == 0 || foe.AllDead()) return;
+    const SkillDef* link_def = nullptr;
+    bool target_plus_one = false;
+    bool target_all = false;
+    int32_t amp_percent = 0;
+    for (uint32_t id : collect_passive_ids(owner)) {
+      if (id == 0 || id > 0xFFFF) continue;
+      if (is_life_link_skill(id)) {
+        const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+        if (def == nullptr || def->percent_bp <= 0) continue;
+        if (link_def == nullptr || def->percent_bp > link_def->percent_bp) {
+          link_def = def;
+        }
+      } else if (id == 17256) {
+        target_plus_one = true;
+      } else if (id == 27256) {
+        target_all = true;
+      } else if (id == 17255) {
+        amp_percent = std::max<int32_t>(amp_percent, 50);
+      } else if (id == 27255) {
+        amp_percent = std::max<int32_t>(amp_percent, 100);
+      }
+    }
+    if (link_def == nullptr) return;
+    std::vector<BattleActor*> targets;
+    if (target_all) {
+      for (size_t i = 0; i < foe.count; ++i) {
+        if (foe.members[i].hp > 0) targets.push_back(&foe.members[i]);
+      }
+    } else {
+      for (size_t idx = log_begin;
+           idx < log_end && idx < result.log.size(); ++idx) {
+        const BattleLogEntry& entry = result.log[idx];
+        if (entry.actor != owner.camp || entry.target_slot == 0) continue;
+        BattleActor* hit = nullptr;
+        for (size_t i = 0; i < foe.count; ++i) {
+          if (foe.members[i].hp > 0 &&
+              foe.members[i].slot == entry.target_slot) {
+            hit = &foe.members[i];
+            break;
+          }
+        }
+        if (hit == nullptr) continue;
+        bool already = false;
+        for (const BattleActor* candidate : targets) {
+          if (candidate == hit) already = true;
+        }
+        if (!already) targets.push_back(hit);
+      }
+      if (target_plus_one) {
+        std::vector<BattleActor*> extras;
+        for (size_t i = 0; i < foe.count; ++i) {
+          BattleActor* candidate = &foe.members[i];
+          if (candidate->hp == 0) continue;
+          bool already = false;
+          for (const BattleActor* hit : targets) {
+            if (hit == candidate) already = true;
+          }
+          if (!already) extras.push_back(candidate);
+        }
+        if (!extras.empty()) {
+          std::uniform_int_distribution<size_t> pick(0, extras.size() - 1);
+          targets.push_back(extras[pick(rng)]);
+        }
+      }
+    }
+    if (targets.empty()) return;
+    // A new ultimate link replaces this owner's previous link marks.
+    for (size_t camp = 0; camp < 2; ++camp) {
+      for (size_t i = 0; i < teams[camp].count; ++i) {
+        std::vector<BattleBuff>& buffs = teams[camp].members[i].buffs;
+        buffs.erase(
+            std::remove_if(buffs.begin(), buffs.end(),
+                           [&](const BattleBuff& buff) {
+                             return buff.link_share_bp > 0 &&
+                                    buff.source_uid == owner.uid;
+                           }),
+            buffs.end());
+      }
+    }
+    for (BattleActor* target : targets) {
+      if (target == nullptr || target->hp == 0) continue;
+      BattleBuff link;
+      link.buff_id = link_def->id;
+      link.is_debuff = true;
+      link.is_permanent = true;
+      link.source_uid = owner.uid;
+      link.source_slot = owner.slot;
+      link.link_share_bp = link_def->percent_bp;
+      link.damage_taken_percent = amp_percent;
+      target->buffs.push_back(link);
+    }
+  };
   auto run_sun_followup = [&](BattleActor& actor, BattleTeam& foe,
                               uint8_t round) {
     if (skills == nullptr || actor.hp == 0 || foe.AllDead()) return;
@@ -1720,6 +1826,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         revive_log.revived = true;
         result.log.push_back(revive_log);
       }
+      ApplyLinkCascade(*target, foe, teams[actor.camp], applied.hp_loss, round,
+                       result.log);
       any = true;
     }
     if (any) process_deaths(round);
@@ -2007,6 +2115,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     attacker.damage_dealt += cast.total_damage;
     result.log.insert(result.log.end(), cast.log.begin(), cast.log.end());
     const size_t action_log_end = result.log.size();
+    if (use_ultimate && !charged_release) {
+      apply_life_link_marks(attacker, foe_team, action_log_begin,
+                            action_log_end);
+    }
     if (charged_release) {
       apply_charge_aftermath(attacker, foe_team, def, action_log_begin,
                              action_log_end);

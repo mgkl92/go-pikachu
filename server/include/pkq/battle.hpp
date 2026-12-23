@@ -48,6 +48,7 @@ struct BattleBuff {
   int32_t heal_percent_per_turn = 0;   // heal-over-time share of max HP
   int32_t heal_taken_percent = 0;      // outgoing healing modifier on this target
   int32_t reflect_percent = 0;         // reflected share in basis points (100% = 10000)
+  int32_t link_share_bp = 0;           // life-link extra share per linked ally (100% = 10000)
   bool is_stun = false;                // skip the actor's turn while active
   bool is_silence = false;             // block skills but allow basic attacks
 };

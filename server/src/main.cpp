@@ -1015,6 +1015,36 @@ int SelfTest() {
                super_sun->multiplier_bp == 50000 &&
                super_sun->times == 2,
            "37237/37238/37240/37241/47235 carry sun summon metadata");
+    const pkq::GeneratedSkillEffect* link_50 =
+        pkq::FindGeneratedSkill(15034);
+    const pkq::GeneratedSkillEffect* link_70 =
+        pkq::FindGeneratedSkill(17254);
+    const pkq::GeneratedSkillEffect* link_100 =
+        pkq::FindGeneratedSkill(27254);
+    const pkq::GeneratedSkillEffect* link_100_alt =
+        pkq::FindGeneratedSkill(27146);
+    const pkq::GeneratedSkillEffect* link_amp_50 =
+        pkq::FindGeneratedSkill(17255);
+    const pkq::GeneratedSkillEffect* link_amp_100 =
+        pkq::FindGeneratedSkill(27255);
+    const pkq::GeneratedSkillEffect* link_plus_one =
+        pkq::FindGeneratedSkill(17256);
+    const pkq::GeneratedSkillEffect* link_all =
+        pkq::FindGeneratedSkill(27256);
+    expect(link_50 != nullptr && link_70 != nullptr &&
+               link_100 != nullptr && link_100_alt != nullptr &&
+               link_amp_50 != nullptr && link_amp_100 != nullptr &&
+               link_plus_one != nullptr && link_all != nullptr &&
+               link_50->percent_bp == 5000 &&
+               (link_50->timing_mask & pkq::kSkillTimingMask_Ultimate) != 0 &&
+               link_70->percent_bp == 7000 &&
+               link_100->percent_bp == 10000 &&
+               link_100_alt->percent_bp == 10000 &&
+               link_amp_50->ratio_bp == 5000 &&
+               link_amp_100->multiplier_bp == 20000 &&
+               link_plus_one->primary_family == pkq::SkillFamily::kPassive &&
+               link_all->target_shape == pkq::SkillTargetShape::kAoe,
+           "15034/17254/27254/27146 and link upgrades carry metadata");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -4010,6 +4040,98 @@ int SelfTest() {
       expect(hits == 4 && damage == 20000 && targets_ok,
              "47235 sun hits pick random living enemy targets");
     }
+  }
+
+  // M46c-6: life links (ultimate hit links, 17256/27256 target upgrades,
+  // 17255/27255 damage amplification).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    struct LinkRun {
+      uint64_t basic_damage = 0;
+      uint32_t round1_link_logs = 0;
+      std::vector<std::pair<int8_t, uint64_t>> link_hits;
+    };
+    auto run_link = [&](uint16_t link_skill, bool plus_one, bool all_enemies,
+                        uint16_t amp_skill, int enemy_count, uint32_t seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12011;
+      size_t slot = 6;
+      hero.skill_slots[slot++] = link_skill;
+      if (plus_one) hero.skill_slots[slot++] = 17256;
+      if (all_enemies) hero.skill_slots[slot++] = 27256;
+      if (amp_skill != 0) hero.skill_slots[slot++] = amp_skill;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      for (int i = 0; i < enemy_count; ++i) {
+        pkq::BattleActor rival = actor_of(1000000000, 1, 1,
+                                          static_cast<int8_t>(-(i + 1)), 1);
+        enemy.Add(rival);
+      }
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+      LinkRun out;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.action_id == 51 &&
+            e.skill_id == link_skill) {
+          ++out.round1_link_logs;
+        }
+        if (e.round != 2 || e.actor != 0) continue;
+        if (e.action_id == 51 && e.skill_id == 12011 &&
+            e.target_slot == -1 && e.damage > 0) {
+          out.basic_damage += e.damage;
+        }
+        if (e.action_id == 51 && e.skill_id == link_skill &&
+            e.damage > 0) {
+          out.link_hits.emplace_back(e.target_slot, e.damage);
+        }
+      }
+      return out;
+    };
+    const auto base = run_link(15034, true, false, 0, 3, 2601);
+    bool base_target_ok = base.link_hits.size() == 1 &&
+                          base.link_hits[0].first != -1 &&
+                          base.link_hits[0].first >= -3 &&
+                          base.link_hits[0].first <= -2;
+    expect(base.round1_link_logs == 0 && base.basic_damage > 0 &&
+               base_target_ok &&
+               base.link_hits[0].second == base.basic_damage * 50 / 100,
+           "15034 ultimate links hit target plus one extra with 50% cascade");
+
+    const auto all = run_link(27254, false, true, 0, 3, 2602);
+    bool all_targets_ok = all.link_hits.size() == 2;
+    for (const auto& [slot, damage] : all.link_hits) {
+      if ((slot != -2 && slot != -3) || damage != all.basic_damage) {
+        all_targets_ok = false;
+      }
+    }
+    expect(all_targets_ok && all.basic_damage > 0,
+           "27254/27256 links all enemies and cascades 100% to both allies");
+
+    const auto amp_base = run_link(15034, true, false, 0, 2, 2603);
+    const auto amp_100 = run_link(15034, true, false, 27255, 2, 2603);
+    bool amp_ok = amp_100.link_hits.size() == 1 &&
+                  amp_100.link_hits[0].first == -2 &&
+                  amp_base.basic_damage > 0 &&
+                  amp_100.basic_damage == amp_base.basic_damage * 2 &&
+                  amp_100.link_hits[0].second == amp_100.basic_damage;
+    expect(amp_ok,
+           "27255 doubles damage taken by linked units and their cascade hits");
   }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
