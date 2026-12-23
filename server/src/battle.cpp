@@ -143,6 +143,10 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
       magic_pen_flat > 0 ? static_cast<uint64_t>(magic_pen_flat) : 0;
   stats.crit = static_cast<int32_t>(
       std::max<int64_t>(0, std::min<int64_t>(10000, crit_points)));
+  stats.dodge_bp = static_cast<int32_t>(actor.dodge_bp);
+  stats.hit_bp = actor.hit_bp;
+  stats.tenacity_bp = actor.tenacity_bp;
+  stats.stun_resist_bp = actor.stun_resist_bp;
   stats.speed = ScaleByPercent(stats.speed, speed_percent);
   stats.damage_taken_percent = damage_taken_percent;
   stats.damage_dealt_percent = damage_dealt_percent;
@@ -564,6 +568,124 @@ void ApplyAwakeStartup(const SkillCatalog& skills, BattleTeam& team) {
   }
 }
 
+namespace {
+
+bool DescriptionIncreasesPercent(const std::string& text) {
+  size_t pos = 0;
+  while ((pos = text.find('%', pos)) != std::string::npos) {
+    const size_t start = pos > 8 ? pos - 8 : 0;
+    const std::string piece = text.substr(start, pos - start);
+    if ((piece.find("增加") != std::string::npos ||
+         piece.find("提高") != std::string::npos ||
+         piece.find("提升") != std::string::npos) &&
+        piece.find("降低") == std::string::npos &&
+        piece.find("恢复") == std::string::npos) {
+      return true;
+    }
+    ++pos;
+  }
+  return false;
+}
+
+}  // namespace
+
+void ApplyTalentPassives(const SkillCatalog& skills, BattleTeam& team) {
+  constexpr uint64_t kAllFlatStats =
+      kSkillStatMask_Attack | kSkillStatMask_Hp | kSkillStatMask_Armor |
+      kSkillStatMask_ArmorBreak | kSkillStatMask_MagicResist |
+      kSkillStatMask_MagicPen | kSkillStatMask_Crit | kSkillStatMask_Dodge |
+      kSkillStatMask_Hit | kSkillStatMask_Tenacity | kSkillStatMask_StunResist;
+  for (size_t i = 0; i < team.count; ++i) {
+    BattleActor& actor = team.members[i];
+    if (actor.hp == 0) continue;
+    for (uint32_t point_id : actor.talent_point_ids) {
+      const SkillDef* def = skills.FindTalentPoint(point_id);
+      if (def == nullptr) continue;
+      // Conditional/triggered rows need live battle state that this metadata
+      // slice does not model yet; keeping them out avoids granting them
+      // unconditionally.
+      if (def->condition_mask != 0 || def->timing_mask != 0) continue;
+      if (def->flat_value > 0 && (def->stat_mask & kAllFlatStats) != 0) {
+        const int32_t amount = def->flat_value;
+        BattleBuff buff;
+        buff.buff_id = TalentPointBuffId(point_id);
+        buff.is_debuff = false;
+        buff.is_permanent = true;
+        bool has_buff = false;
+        if (def->HasStat(kSkillStatMask_Attack)) {
+          buff.attack_flat += amount;
+          has_buff = true;
+        }
+        if (def->HasStat(kSkillStatMask_Armor)) {
+          buff.armor_flat += amount;
+          has_buff = true;
+        }
+        if (def->HasStat(kSkillStatMask_ArmorBreak)) {
+          buff.armor_break_flat += amount;
+          has_buff = true;
+        }
+        if (def->HasStat(kSkillStatMask_MagicResist)) {
+          buff.magic_resist_flat += amount;
+          has_buff = true;
+        }
+        if (def->HasStat(kSkillStatMask_MagicPen)) {
+          buff.magic_pen_flat += amount;
+          has_buff = true;
+        }
+        if (def->HasStat(kSkillStatMask_Crit)) {
+          buff.crit_flat += amount;
+          has_buff = true;
+        }
+        if (def->HasStat(kSkillStatMask_Hp)) {
+          const uint64_t add = static_cast<uint64_t>(amount);
+          const uint64_t new_max = std::min<uint64_t>(
+              std::numeric_limits<uint32_t>::max(),
+              static_cast<uint64_t>(actor.max_hp) + add);
+          actor.max_hp = static_cast<uint32_t>(new_max);
+          actor.hp = static_cast<uint32_t>(std::min<uint64_t>(
+              new_max, static_cast<uint64_t>(actor.hp) + add));
+        }
+        if (def->HasStat(kSkillStatMask_Dodge)) {
+          actor.dodge_bp = static_cast<uint16_t>(
+              std::min<int32_t>(10000, static_cast<int32_t>(actor.dodge_bp) + amount));
+        }
+        if (def->HasStat(kSkillStatMask_Hit)) actor.hit_bp += amount;
+        if (def->HasStat(kSkillStatMask_Tenacity)) actor.tenacity_bp += amount;
+        if (def->HasStat(kSkillStatMask_StunResist)) actor.stun_resist_bp += amount;
+        if (has_buff) actor.buffs.push_back(buff);
+      }
+      if (def->percent_bp <= 0) continue;
+      if (def->description.find("转奥义值") != std::string::npos) continue;
+      if (!def->description.empty() &&
+          !DescriptionIncreasesPercent(def->description)) {
+        continue;
+      }
+      const int32_t percent = def->percent_bp / 100;
+      if (percent <= 0) continue;
+      BattleBuff buff;
+      buff.buff_id = TalentPointBuffId(point_id);
+      buff.is_debuff = false;
+      buff.is_permanent = true;
+      bool has_buff = false;
+      if (def->HasStat(kSkillStatMask_Attack)) {
+        buff.attack_percent += percent;
+        has_buff = true;
+      }
+      if (def->HasStat(kSkillStatMask_Hp)) {
+        actor.max_hp = static_cast<uint32_t>(std::min<uint64_t>(
+            std::numeric_limits<uint32_t>::max(),
+            StatsResolver::ScaleByPercent(actor.max_hp, percent)));
+        actor.hp = static_cast<uint32_t>(std::min<uint64_t>(
+            std::min<uint64_t>(actor.max_hp,
+                               std::numeric_limits<uint32_t>::max()),
+            StatsResolver::ScaleByPercent(actor.hp, percent)));
+        if (actor.hp > actor.max_hp) actor.hp = actor.max_hp;
+      }
+      if (has_buff) actor.buffs.push_back(buff);
+    }
+  }
+}
+
 BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
                                uint64_t seed, uint32_t reward_exp, uint32_t reward_gold,
                                const SkillCatalog* skills) {
@@ -964,6 +1086,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     for (size_t camp = 0; camp < 2; ++camp) {
       ApplyMedalCombinations(*skills, teams[camp]);
       ApplyAwakeStartup(*skills, teams[camp]);
+      ApplyTalentPassives(*skills, teams[camp]);
     }
   }
 

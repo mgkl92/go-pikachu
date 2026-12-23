@@ -12,13 +12,13 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v55**，构建/自测/ctest 全绿：
+当前 schema **v56**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**428 PASS ×2**（同一测试库、两个不同账号各跑一遍）
-- `persistence_check.py`：**282 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
-  `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒与 M46g 奖章持久化）
-- `stub_report.py --no-log`：277 implemented / 979 stubs
-- 当前代码基线：M46h zskill_des/zequip 元数据独立命名空间本提交（上一轮 M46g 奖章系统 `420f835`、M46f 第二阶段 `dc04ebd`、第一阶段 `65391b7`；更早 M46e `5e19dc2`，含 M46d 元数据合并；更早 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `vertical_slice.py`：**429 PASS ×2**（同一测试库、两个不同账号各跑一遍）
+- `persistence_check.py`：**293 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+  `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章与 M46i 天赋树持久化）
+- `stub_report.py --no-log`：281 implemented / 975 stubs
+- 当前代码基线：M46i roletalent 天赋树协议/持久化/战斗属性本提交（上一轮 M46h zskill_des/zequip 元数据 `35f88da`、M46g 奖章系统 `420f835`、M46f 第二阶段 `dc04ebd`、第一阶段 `65391b7`；更早 M46e `5e19dc2`，含 M46d 元数据合并；更早 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -138,10 +138,17 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   标为 `special/placeholder`，保留 27350 1 级重复行 29 与 27360 缺 1 级原始异常；
   `skill_coverage.py` 生成 `kGeneratedZSkillEffects[96]` 与
   `kGeneratedZEquipItems[96]`，现有战斗/协议行为不变。
-- M46 后续待办（按优先级）：roletalent 4,920 point 天赋树效果解析、
-  `cs_talent_get_info`、加点/撤销与持久化；复核奖章简化假设（升级/分解消耗、
-  佩戴 star/槽位、任务进度与组合开启条件）并补真机证据；可选核对主表
-  2001–2008 战斗语义、PVP/全重置协议与 mega 第 5 槽重铸消耗。
+- M46i 已完成 roletalent 天赋树（§8.31，schema v56）：`Catalog` 容错解析 39 棵
+  天赋树 / 4,920 个 point 行，`skill_coverage.py --cpp` 补齐 `flat_value`；
+  新增 `role_talent` / `role_talent_meta` 两表与 `cs_talent_get_info 0x3909`、
+  `cs_talent_study 0x390C`、`cs_talent_undo 0x390E`、`cs_talent_cooldown 0x3910`、
+  `cs_role_buy_energy 0x2779` type 7；`0x2799` restPoint 推送与 `role_info` 字段 44；
+  `AttachTalentLoadout` 只挂每树 frontier 行并按 `ApplyTalentPassives` 应用
+  无条件 flat/percent 属性（条件/每回合行保持 metadata-only），空天赋零影响。
+- M46 后续待办（按优先级）：复核奖章简化假设（升级/分解消耗、佩戴 star/槽位、
+  任务进度与组合开启条件）并补真机证据；可选核对主表 2001–2008 战斗语义、
+  PVP/全重置协议与 mega 第 5 槽重铸消耗；可考虑把天赋 `tenacity_bp`/`stun_resist_bp`
+  接入控制判定，以及条件/每回合天赋接入战斗管线。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 

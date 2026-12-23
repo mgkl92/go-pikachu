@@ -141,6 +141,12 @@ What the check owns:
      active/wear/trans/up/break/destroy over the three tables medal /
      medal_state / medal_task; SIGKILL keeps the worn alpha level-2 medal,
      seen 43009 and claims 1..3, and a v54 fixture migrates in place.
+  36. M46i 天赋树 (phase 80, schema v56): cs_talent_get_info (0x3909),
+     cs_talnet_study (0x390c), cs_talent_undo (0x390e) and cs_talent_cooldown
+     (0x3910) over role_talent / role_talent_meta; locks, level-30 rest point
+     formula, cost items 20035/20147, rank-up gate, cooldown speedup, type-7
+     study-time purchase and role_info field 44 survive SIGKILL, and a v55
+     fixture migrates idempotently.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -360,7 +366,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 55
+SCHEMA_VERSION = 56
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -9041,6 +9047,229 @@ def main() -> int:
             f"version={legacy_version} tables={legacy_tables} "
             f"cols={legacy_cols} index={legacy_index} info={len(legacy_info)} "
             f"book={len(legacy_book)} tasks={len(legacy_tasks)}")
+
+        print("phase 80: M46i 天赋树协议/两表持久化 (schema v56) survive SIGKILL")
+        talent_acct = account + "tal80"
+
+        def talent_info(cli: "Client") -> tuple[list[tuple[int, int]], int, int]:
+            rr = Reader(cli.call(0x3909).payload)
+            rows = [(rr.u32(), rr.u32()) for _ in range(rr.u16())]
+            rest = rr.u16()
+            unlock = rr.u32()
+            assert rr.pos == len(rr.data)
+            return rows, rest, unlock
+
+        def talent_study(cli: "Client", talent_id: int):
+            rr = Reader(cli.call(0x390C, struct.pack(">I", talent_id)).payload)
+            out = (rr.u8(), rr.u32(), rr.u32(), rr.u32(), rr.u16())
+            assert rr.pos == len(rr.data)
+            return out
+
+        def talent_undo(cli: "Client", talent_id: int) -> int:
+            return Reader(cli.call(0x390E, struct.pack(">I", talent_id)).payload).u8()
+
+        def talent_cd(cli: "Client", talent_id: int) -> int:
+            return Reader(cli.call(0x3910, struct.pack(">I", talent_id)).payload).u8()
+
+        talent = login(args.port, talent_acct)
+        t_rows0, t_rest0, t_unlock0 = talent_info(talent)
+        t_low_code = talent_study(talent, 12000)[0]
+        failures += not step(
+            "cs_talent_get_info starts empty at unlock level 30 and study is "
+            "refused below level 30",
+            t_rows0 == [] and t_rest0 == 0 and t_unlock0 == 30
+            and t_low_code == 2,
+            f"rows={t_rows0} rest={t_rest0} unlock={t_unlock0} code={t_low_code}")
+        talent.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET level=150 WHERE name=?", (talent_acct,))
+        con.commit()
+        con.close()
+        server.start()
+        talent = login(args.port, talent_acct)
+        t_rows1, t_rest1, t_unlock1 = talent_info(talent)
+        t_lock_code, t_lock_point, _, _, _ = talent_study(talent, 11000)
+        failures += not step(
+            "level 150 gives (150-29)*20=2420 rest points and the 12000->11000 "
+            "lock refuses study with code 5",
+            t_rows1 == [] and t_rest1 == 2420 and t_unlock1 == 30
+            and t_lock_code == 5 and t_lock_point == 0,
+            f"rows={t_rows1} rest={t_rest1} unlock={t_unlock1} "
+            f"lock={t_lock_code}/{t_lock_point}")
+
+        mail_draw(talent, mail_grant(talent, MAIL_BOX, MAIL_TID, "talent fruit",
+                                     20035, 100000))
+        mail_draw(talent, mail_grant(talent, MAIL_BOX, MAIL_TID, "talent diamond",
+                                     20008, 1000))
+        t_bag_before = dict(bag_items(talent)).get(20035, 0)
+        first = talent_study(talent, 12000)
+        t_bag_first = dict(bag_items(talent)).get(20035, 0)
+        failures += not step(
+            "first study 12000->12001 costs one 20035 and pushes rest points",
+            first[0] == 1 and first[1] == 12001 and first[4] == 10
+            and t_bag_first == t_bag_before - 1,
+            f"first={first} fruit={t_bag_before}->{t_bag_first}")
+        loop_ok = True
+        loop_bad = None
+        for point_id in range(12002, 12201):
+            code, ret_point, _, _, _ = talent_study(talent, 12000)
+            if code != 1 or ret_point != point_id:
+                loop_ok = False
+                loop_bad = (point_id, code, ret_point)
+                break
+        t_rows200, t_rest200, _ = talent_info(talent)
+        failures += not step(
+            "studying rank-0 points 12002..12200 reaches the 200-point frontier",
+            loop_ok and len(t_rows200) == 200
+            and t_rows200[-1][0] == 12200 and t_rows200[-1][1] == 0,
+            f"ok={loop_ok} bad={loop_bad} rows={len(t_rows200)} "
+            f"last={t_rows200[-1] if t_rows200 else None} rest={t_rest200}")
+        rank_blocked = talent_study(talent, 12000)
+        t_rows_blocked, t_rest_blocked, _ = talent_info(talent)
+        failures += not step(
+            "rank-up 12201 needs costtype3 item 20147 x60 and is refused while absent",
+            rank_blocked[0] == 6 and rank_blocked[1] == 12201
+            and len(t_rows_blocked) == 200 and t_rest_blocked == t_rest200,
+            f"reply={rank_blocked} rows={len(t_rows_blocked)} rest={t_rest_blocked}")
+        mail_draw(talent, mail_grant(talent, MAIL_BOX, MAIL_TID, "talent rank item 2",
+                                     20147, 60))
+        rank_ok = talent_study(talent, 12000)
+        t_rank_20147 = dict(bag_items(talent)).get(20147, 0)
+        t_rows201, t_rest201, _ = talent_info(talent)
+        failures += not step(
+            "mailing 60x20147 unlocks rank 1 point 12201 and consumes the stack",
+            rank_ok[0] == 1 and rank_ok[1] == 12201 and t_rank_20147 == 0
+            and len(t_rows201) == 201 and t_rows201[-1][0] == 12201
+            and t_rest201 == t_rest200 - 1,
+            f"reply={rank_ok} item={t_rank_20147} rows={len(t_rows201)} "
+            f"rest={t_rest200}->{t_rest201}")
+        undo_ok = talent_undo(talent, 12000)
+        t_rows_undo, t_rest_undo, _ = talent_info(talent)
+        undo_missing = talent_undo(talent, 99999)
+        failures += not step(
+            "cs_talent_undo drops the frontier point and refunds its rest point",
+            undo_ok == 1 and len(t_rows_undo) == 200
+            and t_rows_undo[-1][0] == 12200 and t_rest_undo == t_rest201 + 1
+            and undo_missing == 2,
+            f"undo={undo_ok} rows={len(t_rows_undo)} "
+            f"last={t_rows_undo[-1] if t_rows_undo else None} "
+            f"rest={t_rest_undo} missing={undo_missing}")
+
+        talent.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE role_talent SET cooldown_until=? WHERE talent_id=12000",
+            (int(time.time()) + 600,))
+        con.commit()
+        con.close()
+        server.start()
+        talent = login(args.port, talent_acct)
+        t_rows_cd, t_rest_cd, _ = talent_info(talent)
+        cd_block = talent_study(talent, 12000)
+        t_need_gold = cd_block[3]
+        t_diamond_before = role_snapshot(talent)["gold"]
+        cd_ok = talent_cd(talent, 12000)
+        t_diamond_after = role_snapshot(talent)["gold"]
+        cd_again = talent_cd(talent, 12000)
+        t_rows_after_cd, _, _ = talent_info(talent)
+        failures += not step(
+            "active cooldown blocks study (code 4 with needGold) and "
+            "cs_talent_cooldown spends diamonds then clears it",
+            len(t_rows_cd) == 200 and t_rows_cd[-1][1] > int(time.time())
+            and cd_block[0] == 4 and t_need_gold > 0 and cd_ok == 1
+            and cd_again == 2
+            and 1 <= t_diamond_before - t_diamond_after <= t_need_gold
+            and t_rows_after_cd[-1][1] == 0,
+            f"rows={len(t_rows_cd)} last_cd={t_rows_cd[-1] if t_rows_cd else None} "
+            f"block={cd_block} cd={cd_ok}/{cd_again} "
+            f"diamond={t_diamond_before}->{t_diamond_after}")
+        t_diamond_before_buy = role_snapshot(talent)["gold"]
+        buy_reply = Reader(talent.call(0x2779, struct.pack(">B", 7)).payload)
+        buy_status, buy_type = buy_reply.u8(), buy_reply.u8()
+        buy_field1, buy_times = buy_reply.u16(), buy_reply.u16()
+        buy_done = buy_reply.pos == len(buy_reply.data)
+        buy_diamond_after = role_snapshot(talent)["gold"]
+        buy_snap = role_snapshot(talent)
+        failures += not step(
+            "cs_role_buy_energy type 7 buys a study time and updates role_info "
+            "field 44",
+            buy_status == 1 and buy_type == 7 and buy_field1 == 0
+            and buy_times == 2 and buy_done
+            and t_diamond_before_buy - buy_diamond_after == 50
+            and buy_snap["talent_study_buy_times"] == 2,
+            f"reply=({buy_status},{buy_type},{buy_field1},{buy_times},{buy_done}) "
+            f"diamond={t_diamond_before_buy}->{buy_diamond_after} "
+            f"field44={buy_snap['talent_study_buy_times']}")
+        t_before_restart_rest = talent_info(talent)[1]
+        t_before_restart_diamond = buy_diamond_after
+        talent.close()
+        server.kill()
+        server.start()
+        talent2 = login(args.port, talent_acct)
+        t_rows2, t_rest2, _ = talent_info(talent2)
+        t_snap2 = role_snapshot(talent2)
+        con = sqlite3.connect(args.db)
+        t_db_rows = con.execute(
+            "SELECT talent_id,now_active,cooldown_until FROM role_talent "
+            "WHERE role_id=(SELECT id FROM role WHERE name=?)",
+            (talent_acct,)).fetchall()
+        t_db_meta = con.execute(
+            "SELECT study_buy_times FROM role_talent_meta "
+            "WHERE role_id=(SELECT id FROM role WHERE name=?)",
+            (talent_acct,)).fetchall()
+        con.close()
+        talent2.close()
+        failures += not step(
+            "talent frontier, cleared cooldown, type-7 buy times and wallet "
+            "survive SIGKILL",
+            len(t_rows2) == 200 and t_rows2[-1][0] == 12200
+            and t_rest2 == t_before_restart_rest
+            and t_snap2["talent_study_buy_times"] == 2
+            and t_snap2["gold"] == t_before_restart_diamond
+            and t_db_rows == [(12000, 200, 0)]
+            and t_db_meta == [(2,)],
+            f"rows={len(t_rows2)} last={t_rows2[-1] if t_rows2 else None} "
+            f"rest={t_rest2}/{t_before_restart_rest} "
+            f"field44={t_snap2['talent_study_buy_times']} "
+            f"gold={t_snap2['gold']}/{t_before_restart_diamond} "
+            f"db={t_db_rows}/{t_db_meta}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_talent")
+        con.execute("DROP TABLE role_talent_meta")
+        con.execute("PRAGMA user_version=55")
+        con.commit()
+        con.close()
+        server.start()
+        talent_legacy = login(args.port, account + "tal80legacy")
+        t_legacy_info = talent_info(talent_legacy)
+        talent_legacy.close()
+        con = sqlite3.connect(args.db)
+        t_legacy_version = con.execute("PRAGMA user_version").fetchone()[0]
+        t_legacy_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+            "('role_talent','role_talent_meta') ORDER BY name").fetchall()]
+        t_legacy_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(role_talent)").fetchall()]
+        t_legacy_meta_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(role_talent_meta)").fetchall()]
+        con.close()
+        failures += not step(
+            "a v55 database migrates idempotently to v56 with role_talent and "
+            "role_talent_meta",
+            t_legacy_version == SCHEMA_VERSION
+            and t_legacy_tables == ["role_talent", "role_talent_meta"]
+            and t_legacy_cols == ["role_id", "talent_id", "now_active",
+                                  "cooldown_until"]
+            and t_legacy_meta_cols == ["role_id", "study_buy_times"]
+            and t_legacy_info[0] == [] and t_legacy_info[1] == 0
+            and t_legacy_info[2] == 30,
+            f"version={t_legacy_version} tables={t_legacy_tables} "
+            f"cols={t_legacy_cols} meta={t_legacy_meta_cols} "
+            f"info={t_legacy_info}")
 
     finally:
         server.stop()

@@ -1068,6 +1068,28 @@ def normalize_awake_skill(record: SkillRecord) -> None:
     record.params["timings"] = timings
 
 
+def normalize_talent(record: SkillRecord) -> None:
+    """Fill flat_values for roletalent rows whose wording defeated _stat_flat_value.
+
+    The generic extractor only accepts "N点<stat>" or "<stat>+N"; talent
+    descriptions also use "<stat>永久增加N点", "永久增加奥义N点" and conditional
+    clauses with a percentage threshold. Percentages and energy deltas stay in
+    their own columns; only the flat point amount is recorded here.
+    """
+    text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
+    if not text or re.search(r"\d+\s*点?能量", text):
+        return
+    text = re.sub(r"\d+(?:\.\d+)?\s*%", "", text)
+    match = re.search(
+        r"(?:增加|提高|提升|强化)[^。；，\d]{0,16}?(\d+(?:\.\d+)?)\s*[万亿]?\s*点",
+        text,
+    )
+    if not match:
+        return
+    value = float(match.group(1))
+    record.params["flat_values"] = [int(round(value))]
+
+
 def auxiliary_config_summary(root: Path) -> list[tuple[str, str, int, str]]:
     xml = root / "reverse/work/decoded_xb/xml"
     items: list[tuple[str, str, int, str]] = []
@@ -1301,6 +1323,34 @@ def run_aux_self_check(
         errors.append("roletalent 51001: missing 1% percentage")
     if "81001" in talent_by_id and -10 not in talent_by_id["81001"].params.get("energy_values", []):
         errors.append("roletalent 81001: missing -10 energy value")
+    talent_flat_expectations = {
+        "11001": 1,
+        "12001": 100,
+        "12201": 22200,
+        "12250": 32000,
+        "41001": 5000,
+        "52001": 300,
+        "71001": 2,
+        "72001": 1,
+        "92001": 600,
+        "93001": 6000,
+        "111001": 6,
+        "121001": 20,
+    }
+    for point_id, expected in talent_flat_expectations.items():
+        rec = talent_by_id.get(point_id)
+        if rec is None:
+            continue
+        got = rec.params.get("flat_values", [])
+        if got != [expected]:
+            errors.append(f"roletalent {point_id}: expected flat {expected}, got {got}")
+    for point_id in ("51001", "54001", "61001", "101001"):
+        rec = talent_by_id.get(point_id)
+        if rec is not None and rec.params.get("flat_values"):
+            errors.append(
+                f"roletalent {point_id}: expected no flat value, "
+                f"got {rec.params.get('flat_values')}"
+            )
 
     if len(medal_rows) != 30:
         errors.append(f"medal_skill: expected 30 rows, got {len(medal_rows)}")
@@ -2113,6 +2163,7 @@ def main() -> int:
             normalize_awake_skill(rec)
         for rec in talent_records:
             classify(rec)
+            normalize_talent(rec)
         for rec in medal_combinations:
             classify(rec)
             normalize_medal_combination(rec)

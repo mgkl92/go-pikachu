@@ -60,6 +60,14 @@ struct Medal {
 // and slot position carry it. `pos` is the client's ItemData+0x48 equipment
 // position: 1..65 on a spirit, or one of the trainer slots (111..114,
 // 121..126, 131..142) when ger_id is 1000.
+// 天赋树 (M46i, schema v56): one unlocked point frontier per roletalent tree
+// plus the server-side cooldown deadline. `now_active` is the highest studied
+// point index (0 = untouched); the point rows carry the cumulative effect.
+struct TalentState {
+  uint16_t now_active = 0;
+  int64_t cooldown_until = 0;
+};
+
 struct EquipRecord {
   uint32_t item_id = 0;
   uint64_t ger_id = 0;
@@ -264,6 +272,11 @@ struct Role {
   bool medal_states_dirty = false;
   std::unordered_set<uint32_t> medal_task_claims;
   bool medal_tasks_dirty = false;
+  // 天赋树 (M46i, schema v56): talent_id -> study frontier/cooldown, and the
+  // 研习次数 bought through cs_role_buy_energy type 7 (role_info field 44).
+  std::unordered_map<uint32_t, TalentState> talents;
+  bool talents_dirty = false;
+  uint16_t talent_study_buy_times = 0;
   [[nodiscard]] Medal* FindMedal(int64_t uid) {
     for (Medal& medal : medals) {
       if (medal.id == uid) return &medal;

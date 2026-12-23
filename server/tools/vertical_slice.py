@@ -1812,7 +1812,10 @@ triggered it, which is why call() can just buffer whatever is not its own
                                SC_GER_POS_LIST, SC_ROLE_UPDATE_HOMELAND,
                                # M46g 奖章: sc_medal_add 0x4d66 rides behind
                                # cs_medal_get 0x4d5f.
-                               0x4D66):
+                               0x4D66,
+                               # M46i 天赋: rest-point push 0x2799 and item
+                               # count pushes ride behind study/undo replies.
+                               0x2799):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -2056,7 +2059,7 @@ def role_snapshot(client: "Client") -> dict:
                                                       # 39 setPayInfoId, 40 bool
     r.u8(); r.u32()                                   # 41..42 (function 207 object)
     snap["union_coin"] = r.u32()                      # 43 setUnionCoin (公会货币)
-    r.u16()                                           # 44
+    snap["talent_study_buy_times"] = r.u16()         # 44 setTalentstudyBuyTimes
     snap["resolve_coin"] = r.u32()                    # 45 setResolveCoin (奥义结晶)
     snap["honor"] = r.u32()                           # 46 setHonor
     snap["pvp_point"] = r.u32()                       # 47 setPvpPoint (+0xa0 竞技场奖章)
@@ -13387,6 +13390,59 @@ def run(port: int, account: str) -> bool:
         f"claims={md_claims} wears={md_wear_statuses} psionics={md_ps_combo} "
         f"tasks={[(t['id'], t['claimed']) for t in md_tasks_after[:6]]}")
     md.close()
+
+    # M46i 天赋树 protocol. A fresh role is below the level-30 panel gate, so
+    # cs_talent_get_info returns the empty frontier and study/undo/cooldown
+    # refuse; the type-7 cs_role_buy_energy path still buys a study time and
+    # updates role_info field 44. The level-150 study/rank-up/SIGKILL path is
+    # covered by tools/persistence_check.py phase 80.
+    tal = login_extra(account + "_talent")
+
+    def talent_info(cli: "Client") -> tuple[list[tuple[int, int]], int, int]:
+        rr = Reader(cli.call(0x3909).payload)
+        rows = [(rr.u32(), rr.u32()) for _ in range(rr.u16())]
+        rest = rr.u16()
+        unlock = rr.u32()
+        assert rr.pos == len(rr.data)
+        return rows, rest, unlock
+
+    def talent_study(cli: "Client", talent_id: int):
+        rr = Reader(cli.call(0x390C, struct.pack(">I", talent_id)).payload)
+        out = (rr.u8(), rr.u32(), rr.u32(), rr.u32(), rr.u16())
+        assert rr.pos == len(rr.data)
+        return out
+
+    tal_rows0, tal_rest0, tal_unlock0 = talent_info(tal)
+    tal_study0 = talent_study(tal, 12000)
+    tal_undo0 = Reader(tal.call(0x390E, struct.pack(">I", 12000)).payload).u8()
+    tal_cd0 = Reader(tal.call(0x3910, struct.pack(">I", 12000)).payload).u8()
+    tal_diamond0 = role_snapshot(tal)["gold"]
+    mail_draw(tal, mail_grant(tal, MAIL_BOX, MAIL_TID, "talent buy", 20008, 100))
+    tal_diamond1 = role_snapshot(tal)["gold"]
+    tal_buy1_r = Reader(tal.call(0x2779, struct.pack(">B", 7)).payload)
+    tal_buy1 = (tal_buy1_r.u8(), tal_buy1_r.u8(), tal_buy1_r.u16(),
+                tal_buy1_r.u16())
+    tal_buy1_done = tal_buy1_r.pos == len(tal_buy1_r.data)
+    tal_buy2_r = Reader(tal.call(0x2779, struct.pack(">B", 7)).payload)
+    tal_buy2 = (tal_buy2_r.u8(), tal_buy2_r.u8(), tal_buy2_r.u16(),
+                tal_buy2_r.u16())
+    tal_diamond2 = role_snapshot(tal)["gold"]
+    tal_field44 = role_snapshot(tal)["talent_study_buy_times"]
+    failures += not step(
+        "M46i cs_talent_get_info empty at level 1, study/undo/cooldown refuse, "
+        "and cs_role_buy_energy type 7 updates field 44",
+        tal_rows0 == [] and tal_rest0 == 0 and tal_unlock0 == 30
+        and tal_study0 == (2, 0, 0, 0, 10)
+        and tal_undo0 == 2 and tal_cd0 == 2
+        and tal_buy1_done and tal_buy1 == (1, 7, 0, 1)
+        and tal_buy2 == (1, 7, 0, 2)
+        and tal_diamond1 - tal_diamond2 == 100
+        and tal_field44 == 2,
+        f"info=({tal_rows0},{tal_rest0},{tal_unlock0}) study={tal_study0} "
+        f"undo={tal_undo0} cd={tal_cd0} buy1={tal_buy1}/{tal_buy1_done} "
+        f"buy2={tal_buy2} diamond={tal_diamond0}->{tal_diamond1}->"
+        f"{tal_diamond2} field44={tal_field44}")
+    tal.close()
 
     viewer.close()
     client.close()

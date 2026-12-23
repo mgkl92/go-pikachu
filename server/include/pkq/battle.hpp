@@ -95,6 +95,9 @@ struct BattleActor {
   std::vector<uint16_t> awake_skill_ids;
   std::vector<uint16_t> medal_skill_ids;
   std::vector<uint16_t> medal_combination_ids;
+  // M46i talent points unlocked by this role (all living team members share
+  // the same list); empty for enemies and untouched roles.
+  std::vector<uint32_t> talent_point_ids;
   uint8_t revive_charges = 0;
   uint16_t revive_hp_percent = 100;
   uint8_t revive_anger_percent = 100;  // 43022: revive restores 50% anger
@@ -114,6 +117,9 @@ struct BattleActor {
   uint8_t repair_left = 0;           // 1 while in the untargetable repair state
   uint8_t special_state_round = 0;   // round when repair/core state started
   uint16_t dodge_bp = 0;  // percentage dodge chance, 10000 = 100%
+  int32_t hit_bp = 0;       // accuracy points subtracted from the target dodge
+  int32_t tenacity_bp = 0;  // control/tenacity points from talent trees
+  int32_t stun_resist_bp = 0;  // stun-resistance points from talent trees
   bool control_immune = false;  // 37257/47255 moon: immune to control and ghost marks
   bool moon_guard = false;      // 37257/47255 moon: lethal damage leaves 1 HP
   bool lunar_stance = false;    // 37259 月之誓约: toggling full/new moon
@@ -175,6 +181,10 @@ struct BattleStats {
   uint64_t magic_resist = 0;
   uint64_t magic_pen = 0;
   int32_t crit = 0;          // crit points (10000 = 100%)
+  int32_t dodge_bp = 0;
+  int32_t hit_bp = 0;
+  int32_t tenacity_bp = 0;
+  int32_t stun_resist_bp = 0;
   uint64_t speed = 0;
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;
@@ -232,6 +242,11 @@ inline constexpr uint32_t AwakeSkillBuffId(uint16_t awake_id) {
   return 0x41000000u | static_cast<uint32_t>(awake_id);
 }
 
+// Reserved buff id for role talent point stat buffs (point ids are < 2^24).
+inline constexpr uint32_t TalentPointBuffId(uint32_t point_id) {
+  return 0x7A000000u | (point_id & 0x00FFFFFFu);
+}
+
 // Applies active medal formations to every living member of `team`. Active
 // ids come from BattleActor::medal_combination_ids; duplicate ids are applied
 // once. Does nothing when the actors have no formations.
@@ -240,6 +255,12 @@ void ApplyMedalCombinations(const SkillCatalog& skills, BattleTeam& team);
 // Applies awakeSkill on-enter stat/aura/crit passives to every living member
 // of `team` using BattleActor::awake_skill_ids. Does nothing for empty slots.
 void ApplyAwakeStartup(const SkillCatalog& skills, BattleTeam& team);
+
+// Applies the role's unlocked roletalent point effects using
+// BattleActor::talent_point_ids. Unconditional flat stat/percent rows become
+// permanent buffs (or direct HP/dodge/accuracy fields); conditional and
+// per-round rows stay metadata-only. Does nothing for empty lists.
+void ApplyTalentPassives(const SkillCatalog& skills, BattleTeam& team);
 
 // Scales a base stat by level (8% of base per level above 1).
 uint32_t ScaleStat(uint32_t base, uint16_t level);

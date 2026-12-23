@@ -1507,8 +1507,47 @@ int SelfTest() {
     const pkq::GeneratedTalentPointEffect* generated_talent =
         pkq::FindGeneratedTalentPoint(11001);
     expect(generated_talent != nullptr && generated_talent->talent_id == 11000 &&
-               generated_talent->level == 1 && generated_talent->update_need == 2,
+               generated_talent->level == 1 && generated_talent->update_need == 2 &&
+               generated_talent->flat_value == 1,
            "generated talent row keeps its parent tree and level columns");
+    const pkq::SkillDef* talent_12001 = skill_catalog.FindTalentPoint(12001);
+    const pkq::SkillDef* talent_12201 = skill_catalog.FindTalentPoint(12201);
+    const pkq::SkillDef* talent_41001 = skill_catalog.FindTalentPoint(41001);
+    const pkq::SkillDef* talent_72001 = skill_catalog.FindTalentPoint(72001);
+    const pkq::SkillDef* talent_111001 = skill_catalog.FindTalentPoint(111001);
+    const pkq::SkillDef* talent_121001 = skill_catalog.FindTalentPoint(121001);
+    const pkq::GeneratedTalentPointEffect* generated_12201 =
+        pkq::FindGeneratedTalentPoint(12201);
+    expect(talent_12001 != nullptr && talent_12001->flat_value == 100 &&
+               generated_12201 != nullptr && generated_12201->rank == 1 &&
+               talent_12201 != nullptr && talent_12201->flat_value == 22200 &&
+               talent_41001 != nullptr && talent_41001->flat_value == 5000 &&
+               talent_72001 != nullptr && talent_72001->flat_value == 1 &&
+               talent_111001 != nullptr && talent_111001->flat_value == 6 &&
+               talent_121001 != nullptr && talent_121001->flat_value == 20,
+           "talent flat values survive varied description wording");
+    pkq::BattleTeam talent_team;
+    talent_team.camp = 0;
+    pkq::BattleActor talent_hero;
+    talent_hero.max_hp = 10000;
+    talent_hero.hp = 10000;
+    talent_hero.attack = 1000;
+    talent_hero.speed = 1000;
+    talent_hero.slot = 1;
+    talent_hero.talent_point_ids = {11001, 12001, 13001, 14001, 21001,
+                                    24001, 33001, 51001};
+    talent_team.Add(talent_hero);
+    pkq::ApplyTalentPassives(skill_catalog, talent_team);
+    const pkq::BattleStats talent_stats =
+        pkq::StatsResolver().Resolve(talent_team.members[0]);
+    expect(talent_stats.attack == 1110 && talent_stats.max_hp == 11000 &&
+               talent_team.members[0].hp == 11000 &&
+               talent_stats.armor == 1 && talent_stats.magic_resist == 1 &&
+               talent_stats.armor_break == 1 && talent_stats.magic_pen == 1 &&
+               talent_stats.hit_bp == 1 && talent_stats.tenacity_bp == 1 &&
+               talent_stats.dodge_bp == 0 && talent_team.members[0].dodge_bp == 0,
+           "ApplyTalentPassives applies unconditional flat/percent stats and "
+           "skips conditional rows");
 
     const pkq::SkillDef* medal_43028 = skill_catalog.FindMedalSkill(43028);
     expect(medal_43028 != nullptr && medal_43028->id == 43028 &&

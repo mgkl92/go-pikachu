@@ -195,8 +195,7 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
   }
 
   // Role talent point effects use pointid (11001..122030) and are not spirit
-  // skill slots; they remain lookup-only metadata until the role talent state
-  // is implemented.
+  // skill slots; ApplyTalentPassives applies active rows through this lookup.
   talent_points_.reserve(kGeneratedTalentPointEffectCount);
   for (const GeneratedTalentPointEffect& generated : kGeneratedTalentPointEffects) {
     SkillDef def;
@@ -709,9 +708,12 @@ bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
                              BattleTeam* attacker_team,
                              DodgeRedirect* redirect) {
   bool dodged = false;
-  if (target.dodge_bp > 0) {
+  const int32_t effective_dodge =
+      std::max<int32_t>(0, std::min<int32_t>(10000, target.dodge_bp) -
+                               attacker.hit_bp);
+  if (effective_dodge > 0) {
     std::uniform_int_distribution<int> dist(0, 9999);
-    if (dist(rng) < std::min<int32_t>(10000, target.dodge_bp)) {
+    if (dist(rng) < effective_dodge) {
       dodged = true;
     }
   }

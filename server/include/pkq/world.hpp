@@ -59,6 +59,33 @@ inline constexpr int64_t kFeedbackCooldownSeconds = 600;
 // (TK_RoleData::sc_role_buy_energy @0x1e2fefc) is u8 status, then on non-zero a
 // u8 flag, and when both are 1 a u16 energy and a u16 buyTimes.
 inline constexpr uint16_t kCmdRoleBuyEnergy = 0x2779;
+// 天赋树 (M46i). The legacy cs_role_buy_energy u8 is the client's type enum;
+// type 7 buys 研习次数 (sc_role_buy_energy case 7 sets +0x166).
+//   0x3909 cs_talent_get_info -> 0x390A sc_talent_get_info
+//          {u16 count, count x {u32 point_id, u32 cd_time}, u16 restPoint,
+//           u32 unLockLevel}
+//   0x390C cs_talnet_study {u32 talentId} -> 0x390D sc_talent_study
+//          {u8 code, u32 pointId, u32, u32 needGold, u16 canBuyTimes}
+//   0x390E cs_talent_undo {u32 talentId} -> 0x390F sc_talent_undo {u8 code}
+//   0x3910 cs_talent_cooldown {u32 talentId} -> 0x3911 sc_talent_cooldown {u8}
+//   0x2799 sc_talent_update_rest_point {u16 restPoint}
+inline constexpr uint16_t kCmdTalentGetInfo = 0x3909;
+inline constexpr uint16_t kScTalentGetInfo = 0x390A;
+inline constexpr uint16_t kCmdTalentStudy = 0x390C;
+inline constexpr uint16_t kScTalentStudy = 0x390D;
+inline constexpr uint16_t kCmdTalentUndo = 0x390E;
+inline constexpr uint16_t kScTalentUndo = 0x390F;
+inline constexpr uint16_t kCmdTalentCooldown = 0x3910;
+inline constexpr uint16_t kScTalentCooldown = 0x3911;
+inline constexpr uint16_t kScTalentRestPoint = 0x2799;
+inline constexpr uint16_t kTalentUnlockLevel = 30;
+// xml/commonconfig roletelant_costtype1/2/3.
+inline constexpr uint32_t kTalentCostItem1 = 20035;  // 神奇果实
+inline constexpr uint32_t kTalentCostItem2 = 20148;  // 奇异方块
+inline constexpr uint32_t kTalentCostItem3 = 20147;  // 智慧装置
+inline constexpr uint16_t kTalentStudyCanBuyTimes = 10;
+inline constexpr int64_t kTalentCooldownGoldPerSecond = 10;
+inline constexpr int64_t kTalentStudyBuyDiamondCost = 50;
 // B2 活动中心/日常. Every request below is a local stub reply that keeps the
 // shipped activity/daily panels open without modelling remote operations:
 //   0x2E7D cs_activity_get_list -> 0x2E7E {u16 n, n x p_activity}
@@ -2800,6 +2827,13 @@ class World {
   void OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 觉醒: unlock slot, paid recast, pick a candidate, cancel a pending recast.
   void OnAwakeGer(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 天赋树 (M46i).
+  void OnTalentGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTalentStudy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTalentUndo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTalentCooldown(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTalentStudyBuy(SessionState* session, SerBuffer* out);
+  void PushTalentRestPoint(SessionState* session, bool pre_push = false);
   // 奖章 (M46g).
   void OnMedalInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMedalHandbook(SessionState* session, SerBuffer* in, SerBuffer* out);

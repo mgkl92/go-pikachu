@@ -2629,3 +2629,90 @@ python3 tools/vertical_slice.py 23693 m46fb
   zskill=96 zequip=96`，主表分类覆盖仍为 `1483/1483`、`UNKNOWN PENDING (0)`。
 - 临时端口/临时库启动日志确认 `96 Z skills / 96 Z equip items`；schema 仍为
   v55，未触碰 12381/12380。
+
+### 8.31 M46i：roletalent 天赋树协议、持久化与战斗属性
+
+#### 数据与公式
+
+- `Catalog::LoadFrom` 容错解析 `reverse/work/decoded_xb/xml/roletalent`：原文件在
+  `</talents>` 后有残留字节，`ET.parse` 不是合法 XML，因此按 `<talent`…`</talent>`
+  切块再 `ParseXmlRows`；得到 **39 棵天赋树 / 4,920 个 point 行**，属性名与 `=` 间
+  允许空格。
+- rank 状态只有 0/1 两态：rank0 行数为 `max_points * 2 / 3`、rank1 为 `max_points / 3`
+  （如树 12000：`max=300`，点 12001..12200 为 rank0，12201 起 rank1，
+  `rankcost=60`）；跨 rank 的前沿点使用 `rankcost` 个 `roletelant_costtype3=20147`
+  （智慧装置），rank0 每点使用该 point 的 `update_need` 个
+  `roletelant_costtype1=20035`（神奇果实）。`roletelant_costtype2=20148`（奇异方块）
+  当前数据未走到。
+- 每个 point 行携带的是**该等级累计效果**（11001 +1、11002 +2、…），不是增量；
+  因此战斗挂载与点数计算都只取 frontier 行 / `now_active` 计数，绝不累加每点行。
+  `num1` 不是展示数值；`skill_coverage.py` 新增 `normalize_talent()` 从描述解析
+  `flat_value`（剥离百分比、忽略“N 点能量”），并加 12 个正例与 4 个反例自检。
+- 等级门槛 30：`maxPoint(level) = level < 30 ? 0 : (min(level, 600) - 29) * 20`
+  （level 30 → 20 点，level 150 → 2,420 点）；`restPoint = maxPoint - sum(now_active)`，
+  不单独持久化 restPoint。天赋锁 `total_talent` / `locks` 逐条比较依赖树已学点数。
+
+#### 协议（`include/pkq/world.hpp`）
+
+- `cs_talent_get_info 0x3909` → `sc_talent_get_info 0x390A`：
+  `{u16 count, count × {u32 point_id, u32 cd_time}, u16 restPoint, u32 unLockLevel=30}`；
+  行按 catalog 树序展开每棵已学树的 `1..now_active` point，只有最后 frontier 行在
+  `cooldown_until > now` 时带到期时间戳（否则 0）。
+- `cs_talent_study 0x390C` 请求 `{u32 talent_id}` → 应答
+  `{u8 code, u32 point_id, u32 0, u32 needGold, u16 canBuyTimes(10)}`：
+  `0` 参数/树不存在；`1` 成功（扣 `20035×update_need` 或跨 rank `20147×rankcost` 后
+  `now_active++`、设置 `cooldown_until = now + next_point->time`、落库、推 `0x2799`
+  与道具计数）；`2` 等级不足/无剩余点；`3` rank0 缺 20035（返回缺位 point）；
+  `4` 冷却中（返回 frontier point 与加速所需 `needGold`）；`5` 树锁未满足；
+  `6` 已达 `max_points`、rank 跃迁非法或 rank1 缺 20147。
+- `cs_talent_undo 0x390E` 请求 `{u32 talent_id}` → `sc_talent_undo 0x390F {u8 code}`：
+  `1` 成功（`now_active--`、清冷却、为 0 时删行、推 `0x2799`）；`2` 无该树/已为 0；
+  `4` 冷却中；`0` 参数错。
+- `cs_talent_cooldown 0x3910` 请求 `{u32 talent_id}` → `sc_talent_cooldown 0x3911 {u8 code}`：
+  `1` 成功（扣钻石 = 剩余秒数 / 10 向上取整，至少 1；清冷却；`study_buy_times++`；
+  推货币）；`2` 无冷却或钻石不足；`4` 已用满 10 次；`0` 参数错。
+- `cs_role_buy_energy 0x2779` 的 u8 在客户端是 type 枚举，`type == 7` 走
+  `OnTalentStudyBuy`：`sc_role_buy_energy 0x277A {u8 code, u8 7, u16 0, u16 buyTimes}`
+  （`1` 成功扣 50 钻石、`study_buy_times++`、落库推货币；`2` 钻石不足；`4` 达 10 次）；
+  其他 type 既有行为不变。`sc_role_info` 字段 44 写 `talent_study_buy_times`；
+  `sc_talent_rest_point 0x2799` 推送 `{u16 restPoint}`。
+- `cooldown` 加速与 type 7 买次数共享同一 `study_buy_times` 上限 10；配置 `time=0`
+  时学习不进入冷却，但持久化字段仍保留服务器时间戳供后续配置生效。
+
+#### 持久化（schema v56）
+
+- 新增 `role_talent(role_id,talent_id,now_active,cooldown_until)` 主键
+  `(role_id,talent_id)` 与 `role_talent_meta(role_id,study_buy_times)` 主键 `role_id`；
+  `kSchemaVersion` 与 `persistence_check.py` 的 `SCHEMA_VERSION` 同步升到 56，
+  迁移为幂等 `CREATE TABLE IF NOT EXISTS`；`SaveTalents` 仅在 `talents_dirty` 时
+  整表 DELETE+INSERT 并 upsert meta，`LoadTalents` 跳过 `now_active=0` 行；
+  `SaveRole` 事务纳入 `talents_ok`，成功后清 dirty。
+
+#### 战斗接入与边界
+
+- `MakePlayerTeam` 在奖章挂载后调用 `AttachTalentLoadout`：每棵已学树只把
+  `point_ids[now_active-1]`（frontier 行）写入 `BattleActor::talent_point_ids`；
+  `battle.cpp` 在 `ApplyMedalCombinations` / `ApplyAwakeStartup` 后调用
+  `ApplyTalentPassives`。空 `talent_point_ids` 时不产生 buff 或 RNG 消耗。
+- `ApplyTalentPassives` 只把 `condition_mask == 0 && timing_mask == 0` 的 point 行
+  应用到战斗：`flat_value > 0` 命中攻击/护甲/破甲/法抗/法穿/暴击/生命直接加，
+  `Dodge` 加 `dodge_bp`（上限 10000），`Hit`/`Tenacity`/`StunResist` 加对应 actor 字段；
+  `percent_bp > 0` 仅当描述在 8 字符窗口内出现增强词且不含“降低/恢复”，并跳过
+  “转奥义值”行；HP 百分比直接 `ScaleByPercent`，其它百分比走永久 buff。
+- `StatsResolver::Resolve` 增加 `dodge_bp/hit_bp/tenacity_bp/stun_resist_bp` 汇总；
+  `TryNegateIncomingDamage` 用 `effective_dodge = clamp(target.dodge_bp -
+  attacker.hit_bp, 0, 10000)`。条件/每回合/控制抗性类天赋行保持 metadata-only，
+  `tenacity_bp`/`stun_resist_bp` 暂未接入控制判定。
+
+#### 自测与验证
+
+- `src/main.cpp --self-test` 新增 talent flat 值（12001=100、12201=22200、41001=5000、
+  72001=1、111001=6、121001=20）与 `ApplyTalentPassives` 属性断言（攻击 1000→1110、
+  生命 10000→11000、双穿/双抗/命中/韧性与条件行跳过）。
+- `persistence_check.py` 新增 phase 80（11 条，282→293 PASS）：空初始态/等级 30 拒绝、
+  level 150 rest=2420、锁 code 5、首学扣 20035、循环到 200 点前沿、rank-up 缺 20147
+  code 6、邮寄 60×20147 成功后清堆叠、undo 退还 frontier、SIGKILL 后前沿/冷却/次数/
+  字段 44 保留、v55→v56 幂等迁移；`vertical_slice.py` 新增 1 条天赋切片（428→429 PASS）
+  覆盖 level 1 空态与 study/undo/cooldown 拒绝、type 7 两次购买与字段 44。
+- `stub_report.py --no-log`：281 implemented / 975 stubs；`--self-test`、ctest 1/1、
+  `git diff --check` 全绿；测试仅使用临时端口与临时库，未触碰 12381/12380。

@@ -788,6 +788,23 @@ void AttachMedalLoadout(const Catalog& catalog, const Role& role, const Ger& ger
   }
 }
 
+// M46i: attach one active roletalent point per tree. A point row already
+// carries the cumulative effect for its level (11001 +1, 11002 +2, ...), so only
+// the frontier row selected by `now_active` contributes; summing all earlier
+// rows would double-count the tree.
+void AttachTalentLoadout(const Catalog& catalog, const Role& role,
+                         BattleActor* actor) {
+  if (role.talents.empty()) return;
+  for (const auto& [talent_id, state] : role.talents) {
+    if (state.now_active == 0) continue;
+    const TalentProto* talent = catalog.FindTalent(talent_id);
+    if (talent == nullptr || talent->point_ids.empty()) continue;
+    const size_t frontier =
+        std::min<size_t>(state.now_active, talent->point_ids.size());
+    actor->talent_point_ids.push_back(talent->point_ids[frontier - 1]);
+  }
+}
+
 BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
   BattleTeam team;
   team.camp = 0;
@@ -804,6 +821,7 @@ BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
     actor.camp = 0;
     actor.slot = static_cast<int8_t>(slot + 1);
     AttachMedalLoadout(catalog, role, *ger, &actor);
+    AttachTalentLoadout(catalog, role, &actor);
     team.Add(actor);
   }
   // Keep a legacy roster-only role (or one whose fielded spirit was consumed)
@@ -816,6 +834,7 @@ BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
       actor.camp = 0;
       actor.slot = 1;
       AttachMedalLoadout(catalog, role, ger, &actor);
+      AttachTalentLoadout(catalog, role, &actor);
       team.Add(actor);
     }
   }
@@ -2072,6 +2091,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
     case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
     case kCmdAwakeCancelSkill: OnAwakeCancelSkill(session, in, out); break;
+    case kCmdTalentGetInfo: OnTalentGetInfo(session, in, out); break;
+    case kCmdTalentStudy: OnTalentStudy(session, in, out); break;
+    case kCmdTalentUndo: OnTalentUndo(session, in, out); break;
+    case kCmdTalentCooldown: OnTalentCooldown(session, in, out); break;
     case kCmdMedalInfo: OnMedalInfo(session, in, out); break;
     case kCmdMedalHandbook: OnMedalHandbook(session, in, out); break;
     case kCmdMedalGetList: OnMedalGetList(session, in, out); break;
@@ -2458,7 +2481,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
   out->WriteU8(0);                                       // 41 (function 207 +0x30)
   out->WriteU32(0);                                      // 42 (function 207 +0x3c)
   out->WriteU32(role.union_coin);                        // 43 setUnionCoin  +0x94
-  out->WriteU16(0);                                      // 44 setTalentstudyBuyTimes
+  out->WriteU16(role.talent_study_buy_times);            // 44 setTalentstudyBuyTimes
   out->WriteU32(role.resolve_coin);                      // 45 setResolveCoin +0x98
   out->WriteU32(role.honor);                             // 46 setHonor
   out->WriteU32(role.pvp_point);                         // 47 setPvpPoint +0xa0 竞技场奖章
@@ -4046,6 +4069,310 @@ void World::PushMedalAdd(SessionState* session, const std::vector<Medal>& added)
     WriteMedalInfo(empty, medal, &payload);
   }
   QueuePush(session->id, kScMedalAdd, payload.raw());
+}
+
+namespace {
+
+constexpr uint32_t kTalentMaxLevel = 600;
+
+uint32_t TalentMaxPoints(uint16_t level) {
+  if (level < kTalentUnlockLevel) return 0;
+  const uint32_t capped = std::min<uint32_t>(level, kTalentMaxLevel);
+  return (capped - 29u) * 20u;
+}
+
+uint32_t TalentSpentPoints(const Role& role) {
+  uint32_t spent = 0;
+  for (const auto& [talent_id, state] : role.talents) {
+    (void)talent_id;
+    spent += state.now_active;
+  }
+  return spent;
+}
+
+uint16_t TalentRestPoints(const Role& role) {
+  const uint32_t max_points = TalentMaxPoints(role.level);
+  const uint32_t spent = TalentSpentPoints(role);
+  if (max_points <= spent) return 0;
+  return static_cast<uint16_t>(std::min<uint32_t>(65535, max_points - spent));
+}
+
+const TalentProto* FindTalentRow(const Catalog& catalog, uint32_t talent_id) {
+  return catalog.FindTalent(talent_id);
+}
+
+const TalentState* FindTalentState(const Role& role, uint32_t talent_id) {
+  const auto it = role.talents.find(talent_id);
+  return it == role.talents.end() ? nullptr : &it->second;
+}
+
+uint16_t TalentActivePoints(const Role& role, uint32_t talent_id) {
+  const TalentState* state = FindTalentState(role, talent_id);
+  return state == nullptr ? 0 : state->now_active;
+}
+
+bool TalentLocksMet(const Catalog& catalog, const Role& role,
+                    const TalentProto& talent) {
+  for (const TalentLockProto& lock : talent.locks) {
+    if (catalog.FindTalent(lock.need_id) == nullptr) return false;
+    if (TalentActivePoints(role, lock.need_id) < lock.need_point) return false;
+  }
+  // TK_NatureTemplete::checkIsUnlock also compares unLockNeedTotalTalent with
+  // the already spent points (maxPoint - restPoint); every v9.7.1 row uses 0.
+  return TalentSpentPoints(role) >= talent.total_talent;
+}
+
+int64_t TalentSpeedupGold(const TalentState& state, int64_t now) {
+  if (state.cooldown_until <= now) return 0;
+  const int64_t remaining = state.cooldown_until - now;
+  const int64_t gold =
+      (remaining + kTalentCooldownGoldPerSecond - 1) / kTalentCooldownGoldPerSecond;
+  return std::max<int64_t>(1, gold);
+}
+
+}  // namespace
+
+void World::PushTalentRestPoint(SessionState* session, bool pre_push) {
+  Role* role = RoleOf(session);
+  if (session == nullptr || role == nullptr) return;
+  SerBuffer frame;
+  frame.WriteU16(TalentRestPoints(*role));
+  QueueStatePush(session->id, kScTalentRestPoint, frame.raw(), pre_push);
+}
+
+void World::OnTalentGetInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr) {
+    out->WriteU16(0);
+    out->WriteU16(0);
+    out->WriteU32(kTalentUnlockLevel);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  std::vector<std::pair<uint32_t, uint32_t>> rows;
+  for (const TalentProto& talent : catalog_->talents()) {
+    uint16_t active = TalentActivePoints(*role, talent.id);
+    if (active > talent.point_ids.size()) {
+      active = static_cast<uint16_t>(talent.point_ids.size());
+    }
+    if (active == 0) continue;
+    const TalentState* state = FindTalentState(*role, talent.id);
+    for (uint16_t i = 0; i < active; ++i) {
+      const uint32_t cd =
+          (i + 1 == active && state != nullptr && state->cooldown_until > now)
+              ? static_cast<uint32_t>(
+                    std::min<int64_t>(state->cooldown_until, 0xFFFFFFFFLL))
+              : 0u;
+      rows.emplace_back(talent.point_ids[i], cd);
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(std::min<size_t>(65535, rows.size())));
+  for (const auto& [point_id, cd_time] : rows) {
+    out->WriteU32(point_id);
+    out->WriteU32(cd_time);
+  }
+  out->WriteU16(TalentRestPoints(*role));
+  out->WriteU32(kTalentUnlockLevel);
+}
+
+void World::OnTalentStudy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint32_t talent_id = 0;
+  const auto respond = [&](uint8_t code, uint32_t point_id, uint32_t need_gold) {
+    out->WriteU8(code);
+    out->WriteU32(point_id);
+    out->WriteU32(0);
+    out->WriteU32(need_gold);
+    out->WriteU16(kTalentStudyCanBuyTimes);
+  };
+  if (role == nullptr || catalog_ == nullptr || !in->ReadU32(&talent_id)) {
+    respond(0, 0, 0);
+    return;
+  }
+  const TalentProto* talent = FindTalentRow(*catalog_, talent_id);
+  if (talent == nullptr || talent->point_ids.empty()) {
+    respond(0, talent_id, 0);
+    return;
+  }
+  const TalentState* state = FindTalentState(*role, talent_id);
+  const uint16_t now_active = state == nullptr ? 0 : state->now_active;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (state != nullptr && state->cooldown_until > now) {
+    const int64_t need_gold = TalentSpeedupGold(*state, now);
+    const uint32_t current_point = now_active == 0 ? 0 : talent->point_ids[now_active - 1];
+    respond(4, current_point,
+            static_cast<uint32_t>(std::min<int64_t>(0xFFFFFFFFLL, need_gold)));
+    return;
+  }
+  if (now_active >= talent->max_points || now_active >= talent->point_ids.size()) {
+    respond(6, now_active == 0 ? 0 : talent->point_ids[now_active - 1], 0);
+    return;
+  }
+  const uint16_t max_points = static_cast<uint16_t>(TalentMaxPoints(role->level));
+  const uint16_t rest = TalentRestPoints(*role);
+  if (max_points == 0 || rest == 0) {
+    respond(2, now_active == 0 ? 0 : talent->point_ids[now_active - 1], 0);
+    return;
+  }
+  if (!TalentLocksMet(*catalog_, *role, *talent)) {
+    respond(5, now_active == 0 ? 0 : talent->point_ids[now_active - 1], 0);
+    return;
+  }
+  const uint16_t next_index = static_cast<uint16_t>(now_active + 1);
+  const uint32_t next_point_id = talent->point_ids[now_active];
+  const TalentPointProto* next_point = catalog_->FindTalentPoint(next_point_id);
+  if (next_point == nullptr) {
+    respond(0, next_point_id, 0);
+    return;
+  }
+  uint8_t current_rank = 0;
+  if (now_active > 0) {
+    const TalentPointProto* current_point =
+        catalog_->FindTalentPoint(talent->point_ids[now_active - 1]);
+    if (current_point != nullptr) current_rank = current_point->rank;
+  }
+  uint32_t cost_item = 0;
+  uint32_t cost_count = 0;
+  const bool rank_up = next_point->rank != current_rank;
+  if (rank_up) {
+    if (next_point->rank != 1 || current_rank != 0 || talent->rank_cost == 0) {
+      respond(6, next_point_id, 0);
+      return;
+    }
+    cost_item = kTalentCostItem3;
+    cost_count = talent->rank_cost;
+  } else {
+    cost_item = kTalentCostItem1;
+    cost_count = next_point->update_need;
+  }
+  if (cost_count > 0) {
+    const ItemStack* stack = role->FindItem(cost_item);
+    if (stack == nullptr || stack->count < cost_count) {
+      respond(rank_up ? 6 : 3, next_point_id, 0);
+      return;
+    }
+  }
+  if (cost_count > 0 && !role->ConsumeItem(cost_item, cost_count)) {
+    respond(3, next_point_id, 0);
+    return;
+  }
+  TalentState& updated = role->talents[talent_id];
+  updated.now_active = next_index;
+  updated.cooldown_until =
+      next_point->time == 0 ? 0 : now + static_cast<int64_t>(next_point->time);
+  role->talents_dirty = true;
+  repository_->SaveRole(*role);
+  respond(1, next_point_id, 0);
+  PushTalentRestPoint(session);
+  if (cost_count > 0) PushItemCounts(session, {cost_item});
+  std::printf("[world] talent study role=%lld talent=%u point=%u -> active=%u cost=%u x%u\n",
+              static_cast<long long>(role->id), talent_id, next_point_id,
+              static_cast<unsigned>(next_index), cost_item, cost_count);
+}
+
+void World::OnTalentUndo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint32_t talent_id = 0;
+  if (role == nullptr || catalog_ == nullptr || !in->ReadU32(&talent_id)) {
+    out->WriteU8(0);
+    return;
+  }
+  const auto it = role->talents.find(talent_id);
+  if (it == role->talents.end() || it->second.now_active == 0) {
+    out->WriteU8(2);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (it->second.cooldown_until > now) {
+    out->WriteU8(4);
+    return;
+  }
+  it->second.now_active =
+      static_cast<uint16_t>(it->second.now_active - 1);
+  it->second.cooldown_until = 0;
+  if (it->second.now_active == 0) role->talents.erase(it);
+  role->talents_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  PushTalentRestPoint(session);
+  std::printf("[world] talent undo role=%lld talent=%u -> active=%u\n",
+              static_cast<long long>(role->id), talent_id,
+              static_cast<unsigned>(TalentActivePoints(*role, talent_id)));
+}
+
+void World::OnTalentCooldown(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint32_t talent_id = 0;
+  if (role == nullptr || catalog_ == nullptr || !in->ReadU32(&talent_id)) {
+    out->WriteU8(0);
+    return;
+  }
+  auto it = role->talents.find(talent_id);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (it == role->talents.end() || it->second.now_active == 0 ||
+      it->second.cooldown_until <= now) {
+    out->WriteU8(2);
+    return;
+  }
+  if (role->talent_study_buy_times >= kTalentStudyCanBuyTimes) {
+    out->WriteU8(4);
+    return;
+  }
+  const int64_t need_gold = TalentSpeedupGold(it->second, now);
+  if (role->diamond < need_gold) {
+    out->WriteU8(2);
+    return;
+  }
+  role->diamond -= need_gold;
+  it->second.cooldown_until = 0;
+  role->talent_study_buy_times = static_cast<uint16_t>(
+      role->talent_study_buy_times + 1);
+  role->talents_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  PushCurrency(session);
+  std::printf("[world] talent cooldown role=%lld talent=%u gold=%lld buy_times=%u\n",
+              static_cast<long long>(role->id), talent_id,
+              static_cast<long long>(need_gold),
+              static_cast<unsigned>(role->talent_study_buy_times));
+}
+
+void World::OnTalentStudyBuy(SessionState* session, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    out->WriteU8(7);
+    return;
+  }
+  if (role->talent_study_buy_times >= kTalentStudyCanBuyTimes) {
+    out->WriteU8(4);
+    out->WriteU8(7);
+    out->WriteU16(0);
+    out->WriteU16(role->talent_study_buy_times);
+    return;
+  }
+  if (role->diamond < kTalentStudyBuyDiamondCost) {
+    out->WriteU8(2);
+    out->WriteU8(7);
+    out->WriteU16(0);
+    out->WriteU16(role->talent_study_buy_times);
+    return;
+  }
+  role->diamond -= kTalentStudyBuyDiamondCost;
+  role->talent_study_buy_times =
+      static_cast<uint16_t>(role->talent_study_buy_times + 1);
+  role->talents_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  out->WriteU8(7);
+  out->WriteU16(0);
+  out->WriteU16(role->talent_study_buy_times);
+  PushCurrency(session);
+  std::printf("[world] talent study buy role=%lld buy_times=%u cost=%lld\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(role->talent_study_buy_times),
+              static_cast<long long>(kTalentStudyBuyDiamondCost));
 }
 
 void World::OnMedalInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -8110,6 +8437,11 @@ void World::OnRoleBuyEnergy(SessionState* session, SerBuffer* in, SerBuffer* out
   // status 0 is "failed" and ends the parse, any other status shows a text.
   if (role == nullptr || !in->ReadU8(&count)) {
     out->WriteU8(0);
+    return;
+  }
+  if (count == 7) {
+    // Client cs_role_buy_energy parameter is its type enum; 7 is 研习次数.
+    OnTalentStudyBuy(session, out);
     return;
   }
   if (count == 0) {
