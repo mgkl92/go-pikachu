@@ -1101,6 +1101,10 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         bool any = false;
         for (BattleActor* target : targets) {
           if (target == nullptr || target->hp == 0) continue;
+          if (target->control_immune) {
+            any = true;
+            continue;
+          }
           BattleBuff buff;
           buff.buff_id = skill.id;
           buff.is_debuff = true;
@@ -1167,7 +1171,10 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             const size_t before = target.buffs.size();
             target.buffs.erase(
                 std::remove_if(target.buffs.begin(), target.buffs.end(),
-                               [](const BattleBuff& buff) { return buff.is_debuff; }),
+                               [](const BattleBuff& buff) {
+                                 return buff.is_debuff &&
+                                        !buff.is_undispellable;
+                               }),
                 target.buffs.end());
             if (target.buffs.size() != before) any = true;
           }

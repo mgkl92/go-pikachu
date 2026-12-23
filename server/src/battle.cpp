@@ -168,7 +168,10 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
                               buff.shield_recharge_delay == 0;
                      }),
       target.buffs.end());
-  const uint64_t hp_loss = std::min<uint64_t>(remaining, target.hp);
+  uint64_t hp_loss = std::min<uint64_t>(remaining, target.hp);
+  if (target.moon_guard && hp_loss >= target.hp) {
+    hp_loss = target.hp > 1 ? static_cast<uint64_t>(target.hp - 1) : 0;
+  }
   target.hp -= static_cast<uint32_t>(hp_loss);
   result.hp_loss = hp_loss;
   result.shield_absorbed = absorbed;
@@ -433,6 +436,28 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                 10000, static_cast<int32_t>(actor.dodge_bp) +
                            def->percent_bp));
           }
+          if (def->HasTag(kSkillTagMask_ControlImmune)) {
+            actor.control_immune = true;
+            actor.moon_guard = true;
+            if (def->id == 47255) {
+              actor.speed += 350;
+              std::vector<BattleActor*> candidates;
+              for (size_t j = 0; j < own_team.count; ++j) {
+                BattleActor* ally = &own_team.members[j];
+                if (ally == &actor || ally->hp == 0) continue;
+                candidates.push_back(ally);
+              }
+              for (int pick_count = 0;
+                   pick_count < 2 && !candidates.empty(); ++pick_count) {
+                std::uniform_int_distribution<size_t> pick(
+                    0, candidates.size() - 1);
+                const size_t idx = pick(rng);
+                candidates[idx]->moon_guard = true;
+                candidates.erase(candidates.begin() +
+                                 static_cast<long>(idx));
+              }
+            }
+          }
           if (def->HasTag(kSkillTagMask_Chakra) &&
               (def->chakra_max > 0 || def->chakra_cost_attack > 0 ||
                def->chakra_cost_damaged > 0)) {
@@ -556,12 +581,14 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   }
 
   auto has_stun = [](const BattleActor& actor) {
+    if (actor.control_immune) return false;
     for (const BattleBuff& buff : actor.buffs) {
       if (buff.is_stun) return true;
     }
     return false;
   };
   auto has_silence = [](const BattleActor& actor) {
+    if (actor.control_immune) return false;
     for (const BattleBuff& buff : actor.buffs) {
       if (buff.is_silence) return true;
     }
@@ -592,17 +619,25 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         struct DotTick {
           int32_t percent_per_turn = 0;
           int32_t energy_percent_per_turn = 0;
+          int32_t attack_percent_per_stack = 0;
+          uint64_t source_attack = 0;
+          int8_t source_slot = 0;
           uint8_t stacks = 1;
           uint32_t buff_id = 0;
         };
         std::vector<DotTick> dots;
         for (const BattleBuff& buff : actor.buffs) {
           if (buff.dot_percent_per_turn > 0 ||
-              buff.dot_energy_percent_per_turn > 0) {
+              buff.dot_energy_percent_per_turn > 0 ||
+              buff.dot_attack_percent_per_stack > 0) {
             DotTick tick;
             tick.percent_per_turn = buff.dot_percent_per_turn;
             tick.energy_percent_per_turn =
                 buff.dot_energy_percent_per_turn;
+            tick.attack_percent_per_stack =
+                buff.dot_attack_percent_per_stack;
+            tick.source_attack = buff.source_attack;
+            tick.source_slot = buff.source_slot;
             tick.stacks =
                 static_cast<uint8_t>(std::max<int32_t>(1, buff.stacks));
             tick.buff_id = buff.buff_id;
@@ -617,11 +652,18 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                 1, static_cast<uint64_t>(actor.max_hp) *
                        static_cast<uint64_t>(dots[d].percent_per_turn) *
                        static_cast<uint64_t>(dots[d].stacks) / 100);
-          } else {
+          } else if (dots[d].energy_percent_per_turn > 0) {
             raw = std::max<uint64_t>(
                 1, static_cast<uint64_t>(actor.energy_max) *
                        static_cast<uint64_t>(dots[d].energy_percent_per_turn) /
                        100);
+          } else {
+            raw = std::max<uint64_t>(
+                1, static_cast<uint64_t>(
+                       static_cast<__uint128_t>(dots[d].source_attack) *
+                       static_cast<uint64_t>(
+                           dots[d].attack_percent_per_stack) *
+                       static_cast<uint64_t>(dots[d].stacks) / 100));
           }
           const StatsResolver::DamageResult applied =
               resolver.ApplyDamage(actor, raw);
@@ -635,7 +677,20 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           log_entry.action_id = 51;
           log_entry.flags = static_cast<uint16_t>(applied.lethal ? 0x0030 : 0x0020);
           log_entry.lethal = applied.lethal;
-          if (const BattleActor* source = foe.FirstAlive()) {
+          BattleActor* burn_source = nullptr;
+          if (dots[d].source_slot != 0) {
+            for (size_t j = 0; j < foe.count; ++j) {
+              if (foe.members[j].slot == dots[d].source_slot) {
+                burn_source = &foe.members[j];
+                break;
+              }
+            }
+          }
+          if (burn_source != nullptr) {
+            log_entry.actor = burn_source->camp;
+            log_entry.actor_slot = burn_source->slot;
+            burn_source->damage_dealt += applied.hp_loss;
+          } else if (const BattleActor* source = foe.FirstAlive()) {
             log_entry.actor_slot = source->slot;
           } else {
             log_entry.actor_slot = static_cast<int8_t>(actor.camp == 0 ? -1 : 1);
@@ -989,7 +1044,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
               break;
             }
           }
-          if (target == nullptr || is_ghost_owner(*target)) continue;
+          if (target == nullptr || is_ghost_owner(*target) ||
+              target->control_immune) {
+            continue;
+          }
           bool already = false;
           for (const BattleActor* candidate : candidates) {
             if (candidate == target) already = true;
@@ -1781,6 +1839,16 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     const SunConfig cfg = sun_config_for(actor);
     if (!cfg.active) return;
     const uint64_t attack = resolver.Resolve(actor).attack;
+    bool sun_scorch = false;
+    int32_t scorch_percent = 400;
+    for (uint32_t id : collect_passive_ids(actor)) {
+      if (id != 47238) continue;
+      sun_scorch = true;
+      const SkillDef* def = skills->Find(47238);
+      if (def != nullptr && def->multiplier_bp > 0) {
+        scorch_percent = def->multiplier_bp / 100;
+      }
+    }
     const uint64_t raw = std::max<uint64_t>(
         1, static_cast<uint64_t>(
                static_cast<__uint128_t>(attack) *
@@ -1825,6 +1893,36 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         revive_log.skill_id = static_cast<uint16_t>(target->revive_skill_id);
         revive_log.revived = true;
         result.log.push_back(revive_log);
+      }
+      if (sun_scorch) {
+        BattleBuff* existing = nullptr;
+        for (BattleBuff& buff : target->buffs) {
+          if (buff.buff_id == 47238 && buff.is_debuff) {
+            existing = &buff;
+            break;
+          }
+        }
+        if (existing == nullptr) {
+          BattleBuff burn;
+          burn.buff_id = 47238;
+          burn.is_debuff = true;
+          burn.is_permanent = true;
+          burn.is_undispellable = true;
+          burn.dot_attack_percent_per_stack = scorch_percent;
+          burn.source_attack = attack;
+          burn.source_uid = actor.uid;
+          burn.source_slot = actor.slot;
+          burn.stacks = 1;
+          burn.max_stacks = 25;
+          target->buffs.push_back(burn);
+        } else {
+          if (existing->stacks < 25) ++existing->stacks;
+          existing->max_stacks = 25;
+          existing->dot_attack_percent_per_stack = scorch_percent;
+          existing->source_attack = attack;
+          existing->source_uid = actor.uid;
+          existing->source_slot = actor.slot;
+        }
       }
       ApplyLinkCascade(*target, foe, teams[actor.camp], applied.hp_loss, round,
                        result.log);

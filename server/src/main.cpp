@@ -1075,6 +1075,27 @@ int SelfTest() {
                (duel_contest->timing_mask &
                 pkq::kSkillTimingMask_AfterAttack) != 0,
            "37132/47134 and duel upgrades carry metadata");
+    const pkq::GeneratedSkillEffect* moon_self =
+        pkq::FindGeneratedSkill(37257);
+    const pkq::GeneratedSkillEffect* moon_super =
+        pkq::FindGeneratedSkill(47255);
+    const pkq::GeneratedSkillEffect* sun_scorch =
+        pkq::FindGeneratedSkill(47238);
+    expect(moon_self != nullptr && moon_super != nullptr &&
+               sun_scorch != nullptr &&
+               (moon_self->tag_mask & pkq::kSkillTagMask_ControlImmune) != 0 &&
+               (moon_self->timing_mask & pkq::kSkillTimingMask_OnEnter) != 0 &&
+               (moon_super->tag_mask &
+                pkq::kSkillTagMask_ControlImmune) != 0 &&
+               (moon_super->tag_mask & pkq::kSkillTagMask_TargetAlly) != 0 &&
+               (moon_super->stat_mask & pkq::kSkillStatMask_Speed) != 0 &&
+               sun_scorch->multiplier_bp == 40000 &&
+               (sun_scorch->timing_mask &
+                pkq::kSkillTimingMask_NormalAttack) != 0 &&
+               (sun_scorch->condition_mask & pkq::kSkillConditionMask_Stack) !=
+                   0 &&
+               (sun_scorch->tag_mask & pkq::kSkillTagMask_Dot) != 0,
+           "37257/47255 moon guards and 47238 sun scorch carry metadata");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -4252,6 +4273,156 @@ int SelfTest() {
     }
     expect(one_target && duel_multi.hero_hits == 15,
            "duel picks one random living enemy as its target");
+  }
+
+  // M46c-8: moon guard/control immunity (37257/47255) and sun scorch (47238).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 1, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 37257;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor striker = actor_of(1000000000, 1000, 100, -1, 1);
+      striker.skill_slots[0] = 12011;
+      enemy.Add(striker);
+      pkq::BattleActor silencer = actor_of(1000000000, 1, 99, -2, 1);
+      silencer.skill_slots[0] = 37282;
+      enemy.Add(silencer);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2801, 0, 0, &skill_catalog);
+      bool guarded_to_one = false;
+      bool acted_while_silenced = false;
+      bool acted_next_round = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 1 && e.skill_id == 12011 &&
+            e.target_slot == 1 && e.damage == 999 && e.hp_left == 1 &&
+            !e.lethal) {
+          guarded_to_one = true;
+        }
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage > 0) {
+          acted_while_silenced = true;
+        }
+        if (e.round == 2 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage > 0) {
+          acted_next_round = true;
+        }
+      }
+      expect(guarded_to_one && acted_while_silenced && acted_next_round,
+             "37257 guards self to 1 HP and blocks control/silence");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 3000, 1, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 47255;
+      player.Add(hero);
+      player.Add(actor_of(1000, 1, 1, 2, 0));
+      player.Add(actor_of(1000, 1, 1, 3, 0));
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor bomber = actor_of(1000000000, 3000, 300, -1, 1);
+      bomber.skill_slots[0] = 15041;
+      enemy.Add(bomber);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2802, 0, 0, &skill_catalog);
+      bool hero_went_first = false;
+      std::array<bool, 3> guarded{};
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (!hero_went_first && e.round == 1 && e.damage > 0) {
+          hero_went_first =
+              e.actor == 0 && e.skill_id == 12011 && e.target_slot == -1;
+        }
+        if (e.round == 1 && e.actor == 1 && e.skill_id == 15041 &&
+            e.damage == 999 && e.hp_left == 1 && !e.lethal &&
+            e.target_slot >= 1 && e.target_slot <= 3) {
+          guarded[e.target_slot - 1] = true;
+        }
+      }
+      expect(hero_went_first && guarded[0] && guarded[1] && guarded[2] &&
+                 result.player_hp_left == 3 &&
+                 result.player_max_hp == 3000,
+             "47255 grants +350 speed and moon guard to self plus two allies");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 47235;
+      hero.skill_slots[7] = 47238;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2803, 0, 0, &skill_catalog);
+      uint64_t burn_round1 = 0;
+      uint64_t burn_round2 = 0;
+      uint64_t max_burn = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.skill_id != 47238 || e.damage == 0) continue;
+        if (e.round == 1) burn_round1 += e.damage;
+        if (e.round == 2) burn_round2 += e.damage;
+        max_burn = std::max<uint64_t>(max_burn, e.damage);
+      }
+      expect(burn_round1 == 16000 && burn_round2 == 32000 &&
+                 max_burn == 100000,
+             "47238 sun scorch stacks 4x-ATK burn with 25-stack cap");
+    }
+    {
+      pkq::BattleTeam allies;
+      allies.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 43026;
+      allies.Add(hero);
+      pkq::BattleBuff burn;
+      burn.buff_id = 47238;
+      burn.is_debuff = true;
+      burn.is_permanent = true;
+      burn.is_undispellable = true;
+      burn.dot_attack_percent_per_stack = 400;
+      pkq::BattleBuff silence;
+      silence.buff_id = 43003;
+      silence.is_debuff = true;
+      silence.is_silence = true;
+      silence.turns_left = 2;
+      allies.members[0].buffs = {burn, silence};
+      pkq::BattleTeam enemies;
+      enemies.camp = 1;
+      enemies.Add(actor_of(1000, 1, 1, -1, 1));
+      std::mt19937_64 rng(2804);
+      const pkq::SkillCastResult cast =
+          pkq::CastSkill(*skill_catalog.Find(43026), allies.members[0], allies,
+                         enemies, rng, 1);
+      const auto& buffs = allies.members[0].buffs;
+      bool kept_burn = false;
+      bool removed_silence = true;
+      for (const pkq::BattleBuff& buff : buffs) {
+        if (buff.buff_id == 47238 && buff.is_undispellable) kept_burn = true;
+        if (buff.is_silence) removed_silence = false;
+      }
+      expect(cast.cast && kept_burn && removed_silence,
+             "47238 burn is undispellable while normal debuffs are dispelled");
+    }
   }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap

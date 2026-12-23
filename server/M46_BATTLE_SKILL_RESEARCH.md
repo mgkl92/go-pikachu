@@ -684,9 +684,11 @@ class StatsResolver {
   17255/27255），详见 §8.13。
 - **M46c-7（已完成）**：决斗基础与追打/必暴击（37132/47134、37134/47135/
   37138/47136），详见 §8.14。
-- **M46c-8（待办）**：复制/其他召唤；47238 灼烧、月亮系召唤；决斗剩余强化
+- **M46c-8（已完成）**：月亮守护/免控（37257/47255）与旭日灼烧（47238），
+  详见 §8.15。
+- **M46c-9（待办）**：复制（17337/27337 等）；决斗剩余强化
   （37137/47137 濒死、37140/37142/47139 胜利增益与连斗、38073-75）；
-  链接在 DoT/反击等非直接命中路径的传导暂缓。
+  37259/38014 月相切换；链接在 DoT/反击等非直接命中路径的传导暂缓。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1425,7 +1427,7 @@ python3 tools/vertical_slice.py 12392 z46c5z
   `target_slot=被传导目标` 的日志，并补写目标的复活日志（若触发复活）。
 - 已接入的伤害路径：`CastSkill` 的直接伤害与闪避代伤、`basic_attack` 的直接伤害与
   闪避代伤、太阳召唤伤害。DoT、回合前标记、被动反击/反射等路径的链接传导暂未接入，
-  已列入 M46c-7 待办。
+  已列入后续待办。
 
 #### 自测断言
 
@@ -1514,6 +1516,74 @@ python3 tools/vertical_slice.py 12392 z46c7z
 ```
 
 - 构建、`--self-test`（新增决斗元数据/动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.15 M46c-8：月亮守护/免控（37257/47255）与旭日灼烧（47238）
+
+#### 月亮守护与免控
+
+- `BattleActor` 新增内部字段 `control_immune` 与 `moon_guard`。开场被动调度遇到
+  `tag_mask` 含 `ControlImmune` 的被动（37257/47255）时：
+  - 自身 `control_immune=true`、`moon_guard=true`；
+  - 47255 额外令自身速度 +350，并从其他存活队友中随机抽最多 2 个
+    `moon_guard=true`。
+- **免控**：`has_stun`/`has_silence` 对 `control_immune` 角色直接返回 false；
+  `CastSkill` 的控制 primitive 对免控目标不再挂眩晕/沉默，但仍算一次成功施法
+  （避免调度器回退普攻）；37173 鬼影标记对免控目标也跳过。
+- **1 血守护**：`StatsResolver::ApplyDamage` 在扣血前若目标 `moon_guard=true` 且本次
+  伤害足以致死，则将实际 `hp_loss` 截断为 `target.hp - 1`（`hp=1` 时为 0），
+  目标保持 1 点生命且不触发死亡/复活。该守护在整场战斗持续生效（月亮未实现为
+  独立可击杀单位，已列入后续可细化项）。
+
+#### 旭日灼烧
+
+- `BattleBuff` 新增内部字段 `dot_attack_percent_per_stack`（按来源攻击力每层百分比）
+  与 `is_undispellable`。47238 由太阳召唤器携带时，每次太阳命中目标会：
+  - 没有灼烧则创建永久、不可驱散减益（`buff_id=47238`、`stacks=1`、
+    `max_stacks=25`、`dot_attack_percent_per_stack = multiplier_bp/100 = 400`、
+    `source_attack=当前攻击`、`source_slot`/`source_uid` 记录来源）；
+  - 已有灼烧则叠层 +1（上限 25），并刷新来源攻击/槽位/层百分比。
+- 回合末 DoT 结算新增攻击力层数分支：
+  `raw = source_attack × dot_attack_percent_per_stack × stacks / 100`，
+  走 `ApplyDamage`；日志 `action_id=51`、`skill_id=buff_id`、`actor/actor_slot`
+  指向真实来源（按 `source_slot` 在敌方队伍查找），并把伤害计入来源
+  `damage_dealt`；普通百分比 DoT 与能量 DoT 逻辑保持不变。
+- `CastSkill` 驱散分支在移除友方减益时跳过 `is_undispellable` 标记，灼烧不会被
+  43026 等驱散移除。
+
+#### 自测断言
+
+- 生成表：37257/47255 含 `ControlImmune` 标签且为 `OnEnter`；47255 额外含
+  `TargetAlly` 与 `Speed` 属性；47238 `multiplier_bp=40000`、`NormalAttack` 时机、
+  `Stack` 条件与 `Dot` 标签。
+- 动态：
+  - 37257：敌方致死攻击后自身保留 1 血（`damage=999, hp_left=1, lethal=false`），
+    敌方 37282 沉默无法阻止自身当回合与下一回合继续释放 12011；
+  - 47255：自身基础速度 1 加 350 后先于速度 300 的敌方出手；敌方 15041 AOE
+    命中自身与 2 个队友后三者均保留 1 血（各 `damage=999, hp_left=1`），
+    30 回合后玩家总血量仍为 3；
+  - 47238 + 47235：第 1 回合 4 层灼烧结算 16000，第 2 回合 8 层结算 32000，
+    后续层数封顶 25 层，最高单次灼烧 100000；
+  - 43026 驱散友方减益时移除普通沉默但保留不可驱散的 47238 灼烧。
+
+#### 验证记录（M46c-8）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c8x
+python3 tools/vertical_slice.py 12392 z46c8z
+```
+
+- 构建、`--self-test`（新增月亮/灼烧元数据与动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；

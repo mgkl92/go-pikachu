@@ -49,6 +49,8 @@ struct BattleBuff {
   int32_t heal_taken_percent = 0;      // outgoing healing modifier on this target
   int32_t reflect_percent = 0;         // reflected share in basis points (100% = 10000)
   int32_t link_share_bp = 0;           // life-link extra share per linked ally (100% = 10000)
+  int32_t dot_attack_percent_per_stack = 0;  // burn tick share of source ATK per stack
+  bool is_undispellable = false;       // dispel cannot remove this debuff
   bool is_stun = false;                // skip the actor's turn while active
   bool is_silence = false;             // block skills but allow basic attacks
 };
@@ -95,6 +97,8 @@ struct BattleActor {
   uint8_t repair_left = 0;           // 1 while in the untargetable repair state
   uint8_t special_state_round = 0;   // round when repair/core state started
   uint16_t dodge_bp = 0;  // percentage dodge chance, 10000 = 100%
+  bool control_immune = false;  // 37257/47255 moon: immune to control and ghost marks
+  bool moon_guard = false;      // 37257/47255 moon: lethal damage leaves 1 HP
   std::vector<BattleBuff> buffs;
 };
 
