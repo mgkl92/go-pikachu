@@ -1833,6 +1833,90 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     if (any) process_deaths(round);
   };
 
+  auto run_duel = [&](BattleActor& attacker, BattleActor& defender,
+                      uint8_t round, uint32_t duel_skill_id, int hits_each) {
+    auto crit_chance_bp = [&](const BattleActor& actor) {
+      int32_t chance = 0;
+      for (uint32_t id : collect_passive_ids(actor)) {
+        if (id == 37138) chance = 10000;  // 终极打击: always crit
+        if (id == 37135 && chance < 3000) chance = 3000;  // 要害打击 +30%
+      }
+      return chance;
+    };
+    auto extra_chance_bp = [&](const BattleActor& actor, bool* extra_crit) {
+      int32_t chance = 0;
+      *extra_crit = false;
+      for (uint32_t id : collect_passive_ids(actor)) {
+        if (id == 37134) chance = std::max(chance, 1000);  // 追打 10%
+        if (id == 47136) {  // 角逐 35% + guaranteed crit
+          chance = std::max(chance, 3500);
+          *extra_crit = true;
+        }
+      }
+      return chance;
+    };
+    auto perform_hit = [&](BattleActor& atk, BattleActor& def,
+                           bool force_crit) {
+      if (atk.hp == 0 || def.hp == 0) return;
+      const BattleStats atk_stats = resolver.Resolve(atk);
+      const BattleStats def_stats = resolver.Resolve(def);
+      const uint64_t roll = RollSpread(&rng, atk_stats.attack);
+      uint64_t raw = DamageFromRoll(atk_stats.attack, def_stats.max_hp, roll, 0);
+      raw = StatsResolver::ScaleByPercent(raw, atk_stats.damage_dealt_percent);
+      bool critical = force_crit;
+      const int32_t crit_bp = crit_chance_bp(atk);
+      if (!critical && crit_bp > 0) {
+        std::uniform_int_distribution<int> dist(0, 9999);
+        if (dist(rng) < std::min<int32_t>(10000, crit_bp)) critical = true;
+      }
+      const StatsResolver::DamageResult applied =
+          resolver.ApplyDamage(def, raw);
+      atk.damage_dealt += applied.hp_loss;
+      BattleLogEntry entry;
+      entry.round = round;
+      entry.actor = atk.camp;
+      entry.damage = static_cast<uint32_t>(applied.hp_loss);
+      entry.hp_left = def.hp;
+      entry.target_slot = def.slot;
+      entry.action_id = 21;
+      entry.lethal = def.hp == 0;
+      entry.actor_slot = atk.slot;
+      entry.skill_id = static_cast<uint16_t>(duel_skill_id);
+      entry.critical = critical;
+      result.log.push_back(entry);
+      if (applied.revived && def.hp > 0) {
+        BattleLogEntry revive_log;
+        revive_log.round = round;
+        revive_log.actor = def.camp;
+        revive_log.hp_left = def.hp;
+        revive_log.target_slot = def.slot;
+        revive_log.actor_slot = def.slot;
+        revive_log.heal = applied.revived_hp;
+        revive_log.skill_id = static_cast<uint16_t>(def.revive_skill_id);
+        revive_log.revived = true;
+        result.log.push_back(revive_log);
+      }
+    };
+    auto perform_with_extra = [&](BattleActor& atk, BattleActor& def) {
+      perform_hit(atk, def, false);
+      if (atk.hp == 0 || def.hp == 0) return;
+      bool extra_crit = false;
+      const int32_t extra_bp = extra_chance_bp(atk, &extra_crit);
+      if (extra_bp <= 0) return;
+      std::uniform_int_distribution<int> dist(0, 9999);
+      if (dist(rng) < std::min<int32_t>(10000, extra_bp)) {
+        perform_hit(atk, def, extra_crit);
+      }
+    };
+    for (int i = 0; i < hits_each; ++i) {
+      if (attacker.hp == 0 || defender.hp == 0) break;
+      perform_with_extra(attacker, defender);
+      if (attacker.hp == 0 || defender.hp == 0) break;
+      perform_with_extra(defender, attacker);
+    }
+    process_deaths(round);
+  };
+
   auto crit_chance_for_action = [&](const BattleActor& actor,
                                     bool is_ultimate) {
     if (skills == nullptr) return 0;
@@ -2268,14 +2352,50 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           continue;
         }
       }
-      if (attacker.chakra_max > 0 && attacker.chakra_cost_attack > 0) {
+      bool handled_by_skill = false;
+      bool turn_action_done = false;
+      if (skills != nullptr && attacker.hp > 0 && !foe_team.AllDead()) {
+        uint16_t duel_skill_id = 0;
+        int hits_each = 0;
+        for (uint32_t id : collect_passive_ids(attacker)) {
+          if (id == 0 || id > 0xFFFF) continue;
+          const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+          if (def == nullptr) continue;
+          if (def->primary_family != SkillFamily::kComboChase ||
+              !def->HasTiming(kSkillTimingMask_NormalAttack) ||
+              !def->HasCondition(kSkillConditionMask_Round) ||
+              def->times <= 0) {
+            continue;
+          }
+          duel_skill_id = static_cast<uint16_t>(id);
+          hits_each = std::max(1, std::min(15, static_cast<int>(def->times)));
+          break;
+        }
+        if (duel_skill_id != 0) {
+          std::vector<BattleActor*> targets;
+          for (size_t i = 0; i < foe_team.count; ++i) {
+            if (foe_team.members[i].hp > 0) {
+              targets.push_back(&foe_team.members[i]);
+            }
+          }
+          if (!targets.empty()) {
+            std::uniform_int_distribution<size_t> pick(0, targets.size() - 1);
+            BattleActor* target = targets[pick(rng)];
+            run_duel(attacker, *target, round, duel_skill_id, hits_each);
+            handled_by_skill = true;
+            acted = true;
+          }
+        }
+      }
+      if (!handled_by_skill && attacker.chakra_max > 0 &&
+          attacker.chakra_cost_attack > 0) {
         if (attacker.chakra < attacker.chakra_cost_attack) {
           skipped = true;
           continue;
         }
         attacker.chakra -= attacker.chakra_cost_attack;
       }
-      if (skills != nullptr) {
+      if (!handled_by_skill && skills != nullptr) {
         for (uint32_t id : collect_passive_ids(attacker)) {
           if (id == 0 || id > 0xFFFF) continue;
           const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
@@ -2303,10 +2423,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           attacker.buffs.push_back(buff);
         }
       }
-
-      bool handled_by_skill = false;
-      bool turn_action_done = false;
-      if (skills != nullptr && !has_silence(attacker) &&
+      if (!handled_by_skill && skills != nullptr && !has_silence(attacker) &&
           (!attacker.skill_ids.empty() || attacker.skill_slots[0] != 0)) {
         if (attacker.charge_left > 0 && attacker.charge_skill_id != 0) {
           const uint32_t charged_id = attacker.charge_skill_id;

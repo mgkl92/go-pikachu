@@ -682,8 +682,11 @@ class StatsResolver {
   详见 §8.12。
 - **M46c-6（已完成）**：生命链接（15034/17254/27254/27146/17146、17256/27256、
   17255/27255），详见 §8.13。
-- **M46c-7（待办）**：复制/决斗；47238 灼烧、月亮系召唤、链接在 DoT/反击等非
-  直接命中路径的传导暂缓。
+- **M46c-7（已完成）**：决斗基础与追打/必暴击（37132/47134、37134/47135/
+  37138/47136），详见 §8.14。
+- **M46c-8（待办）**：复制/其他召唤；47238 灼烧、月亮系召唤；决斗剩余强化
+  （37137/47137 濒死、37140/37142/47139 胜利增益与连斗、38073-75）；
+  链接在 DoT/反击等非直接命中路径的传导暂缓。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1451,6 +1454,66 @@ python3 tools/vertical_slice.py 12392 z46c6z
 ```
 
 - 构建、`--self-test`（新增生命链接元数据/动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.14 M46c-7：决斗基础与追打/必暴击（37132 / 47134 / 37134 / 37135 / 37138 / 47136）
+
+#### 触发与结算
+
+- 识别方式：被动槽内 `primary_family=ComboChase`、`timing=NormalAttack`、
+  `condition=Round`、`times>0` 的技能（当前命中 37132/47134，`times=15`）。
+- 触发时机：角色在自身回合完成回合前标记结算后、查克拉/主动技能/普攻之前检查；
+  若找到决斗技能且敌方有存活目标，则随机选择 1 个存活敌方（`rng` 均匀抽取），
+  直接执行决斗并跳过本回合的查克拉消耗、主动技能与普攻；决斗后标记 `acted=true`，
+  仍参与回合结束状态结算。
+- 决斗过程：双方轮流进行普攻，各最多 `times`（15）次；任一方死亡立即中止。
+  每次攻击独立结算：攻击方 `Resolve().attack` + `RollSpread` + `DamageFromRoll`
+  + 攻击方 `damage_dealt_percent`，再走 `ApplyDamage`（正常受目标减伤/护盾/复活
+  影响）；日志 `action_id=21`、`skill_id=决斗技能 id`、`actor/actor_slot` 为攻击方、
+  `target_slot` 为对手；不触发 `ApplyOnDamagedPassives`、反击、反射、生命链接传导、
+  太阳召唤与 on_dodge 等额外效果（符合“过程中无法触发技能和特殊效果”）。
+  决斗结束后调用 `process_deaths` 处理死亡。
+- 强化：
+  - `37134` 追打：每次攻击后 10% 概率追加 1 次不递归的普攻；
+  - `47136` 角逐：每次攻击后 35% 概率追加 1 次普攻且该追加攻击必定暴击；
+  - `37135` 要害打击：决斗攻击暴击率 +30%；
+  - `37138` 终极打击：决斗攻击必定暴击（日志 `critical=true`）。
+  追打/角逐的额外攻击均为“每次基础攻击后最多追加 1 次”，追加攻击本身不再掷追加。
+- 暂未实现：37137/47137 决斗濒死保 1 血+免疫 3 次、37140/37142/47139 决斗胜利
+  增益/连续决斗、37133/47135 必杀后恢复决斗前状态、38073-75 炼炎空间，
+  已列入 M46c-8。
+
+#### 自测断言
+
+- 生成表：37132/47134 为 `ComboChase`、`NormalAttack` + `Round` 条件且
+  `times=15`；37134 `chance_bp=1000`；37135 `percent_bp=3000`；
+  37138 带 `Crit` 属性；47136 `chance_bp=3500` 且带 `AfterAttack`。
+- 动态：
+  - 37132/47134 在携带 12011 的回合仍只执行决斗：首回合双方各 15 次
+    `action_id=21、skill_id=决斗 id` 日志，未释放 12011；
+  - 37134 与 47136 均产生超过 15 次的决斗攻击；47136 的额外攻击全部
+    `critical=true` 且数量等于总攻击数减 15；
+  - 37138 使 15 次决斗攻击全部 `critical=true`；
+  - 双目标场景下决斗 15 次攻击全部落在随机选中的同一个存活敌方槽位（-1 或 -2）。
+
+#### 验证记录（M46c-7）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c7x
+python3 tools/vertical_slice.py 12392 z46c7z
+```
+
+- 构建、`--self-test`（新增决斗元数据/动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；

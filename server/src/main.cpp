@@ -1045,6 +1045,36 @@ int SelfTest() {
                link_plus_one->primary_family == pkq::SkillFamily::kPassive &&
                link_all->target_shape == pkq::SkillTargetShape::kAoe,
            "15034/17254/27254/27146 and link upgrades carry metadata");
+    const pkq::GeneratedSkillEffect* duel_base =
+        pkq::FindGeneratedSkill(37132);
+    const pkq::GeneratedSkillEffect* duel_old =
+        pkq::FindGeneratedSkill(47134);
+    const pkq::GeneratedSkillEffect* duel_chase =
+        pkq::FindGeneratedSkill(37134);
+    const pkq::GeneratedSkillEffect* duel_crit =
+        pkq::FindGeneratedSkill(37135);
+    const pkq::GeneratedSkillEffect* duel_always_crit =
+        pkq::FindGeneratedSkill(37138);
+    const pkq::GeneratedSkillEffect* duel_contest =
+        pkq::FindGeneratedSkill(47136);
+    expect(duel_base != nullptr && duel_old != nullptr &&
+               duel_chase != nullptr && duel_crit != nullptr &&
+               duel_always_crit != nullptr && duel_contest != nullptr &&
+               duel_base->primary_family == pkq::SkillFamily::kComboChase &&
+               duel_old->primary_family == pkq::SkillFamily::kComboChase &&
+               (duel_base->timing_mask &
+                pkq::kSkillTimingMask_NormalAttack) != 0 &&
+               (duel_base->condition_mask &
+                pkq::kSkillConditionMask_Round) != 0 &&
+               duel_base->times == 15 && duel_old->times == 15 &&
+               duel_chase->chance_bp == 1000 &&
+               duel_crit->percent_bp == 3000 &&
+               (duel_always_crit->stat_mask &
+                pkq::kSkillStatMask_Crit) != 0 &&
+               duel_contest->chance_bp == 3500 &&
+               (duel_contest->timing_mask &
+                pkq::kSkillTimingMask_AfterAttack) != 0,
+           "37132/47134 and duel upgrades carry metadata");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -4132,6 +4162,96 @@ int SelfTest() {
                   amp_100.link_hits[0].second == amp_100.basic_damage;
     expect(amp_ok,
            "27255 doubles damage taken by linked units and their cascade hits");
+  }
+
+  // M46c-7: duel (37132/47134 + 37134/37135/37138/47136).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    struct DuelRun {
+      uint32_t hero_hits = 0;
+      uint32_t hero_crits = 0;
+      uint32_t enemy_hits = 0;
+      uint32_t hero_skills = 0;
+      std::vector<int8_t> hero_targets;
+    };
+    auto run_duel_case = [&](uint16_t duel_id,
+                             std::initializer_list<uint16_t> passives,
+                             uint32_t seed, int enemies = 1) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(15000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      size_t slot = 6;
+      hero.skill_slots[slot++] = duel_id;
+      for (uint16_t id : passives) hero.skill_slots[slot++] = id;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      for (int i = 0; i < enemies; ++i) {
+        enemy.Add(actor_of(15000, 1000, 1,
+                           static_cast<int8_t>(-(i + 1)), 1));
+      }
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+      DuelRun out;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1) continue;
+        if (e.actor == 0 && e.skill_id == 12011) ++out.hero_skills;
+        if (e.action_id != 21 || e.skill_id != duel_id) continue;
+        if (e.actor == 0) {
+          ++out.hero_hits;
+          if (e.critical) ++out.hero_crits;
+          out.hero_targets.push_back(e.target_slot);
+        } else if (e.actor == 1) {
+          ++out.enemy_hits;
+        }
+      }
+      return out;
+    };
+    const auto duel_base_run = run_duel_case(37132, {}, 2701);
+    const auto duel_old_run = run_duel_case(47134, {}, 2702);
+    expect(duel_base_run.hero_hits == 15 && duel_base_run.enemy_hits == 15 &&
+               duel_base_run.hero_skills == 0 &&
+               duel_old_run.hero_hits == 15 && duel_old_run.enemy_hits == 15 &&
+               duel_old_run.hero_skills == 0,
+           "37132/47134 duel replaces the turn action with 15 basic hits each side");
+
+    const auto duel_chase_run = run_duel_case(37132, {37134}, 2703);
+    const auto duel_contest_run = run_duel_case(37132, {47136}, 2704);
+    expect(duel_chase_run.hero_hits > 15 &&
+               duel_chase_run.hero_hits < 15 * 2 &&
+               duel_contest_run.hero_hits > 15 &&
+               duel_contest_run.hero_crits > 0 &&
+               duel_contest_run.hero_crits ==
+                   duel_contest_run.hero_hits - 15,
+           "37134/47136 add extra duel hits with 47136 extra hits always crit");
+
+    const auto duel_crit_run = run_duel_case(37132, {37138}, 2705);
+    expect(duel_crit_run.hero_hits == 15 &&
+               duel_crit_run.hero_crits == duel_crit_run.hero_hits,
+           "37138 makes every duel attack crit");
+
+    const auto duel_multi = run_duel_case(37132, {}, 2706, 2);
+    bool one_target = !duel_multi.hero_targets.empty();
+    for (int8_t slot : duel_multi.hero_targets) {
+      if (slot != duel_multi.hero_targets.front() ||
+          (slot != -1 && slot != -2)) {
+        one_target = false;
+      }
+    }
+    expect(one_target && duel_multi.hero_hits == 15,
+           "duel picks one random living enemy as its target");
   }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
