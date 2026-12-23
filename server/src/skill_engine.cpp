@@ -147,6 +147,8 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.id = generated.id;
     def.source = SkillSource::kAwake;
     def.source_mask = SkillSourceBit(SkillSource::kAwake);
+    def.value1 = generated.value1;
+    def.value2 = generated.value2;
     def.primary_family = generated.primary_family;
     def.target_shape = generated.target_shape;
     def.family_mask = generated.family_mask;

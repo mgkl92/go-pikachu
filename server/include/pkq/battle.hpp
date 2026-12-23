@@ -30,8 +30,11 @@ struct BattleBuff {
   int32_t attack_percent = 0;
   int32_t attack_flat = 0;
   int32_t defense_percent = 0;
-  int32_t armor_flat = 0;        // team formation flat armor bonus
-  int32_t armor_break_flat = 0;  // team formation flat armor-break bonus
+  int32_t armor_flat = 0;        // flat armor bonus (formation / awake stat)
+  int32_t armor_break_flat = 0;  // flat armor-break bonus
+  int32_t magic_resist_flat = 0;
+  int32_t magic_pen_flat = 0;
+  int32_t crit_flat = 0;         // crit points (10000 = 100%)
   int32_t speed_percent = 0;
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;    // outgoing damage bonus, e.g. damage auras
@@ -167,8 +170,11 @@ struct BattleStats {
   uint64_t hp = 0;
   uint64_t attack = 0;
   uint64_t defense = 0;
-  uint64_t armor = 0;        // formation armor bonus minus armor break
-  uint64_t armor_break = 0;  // formation armor-break amount
+  uint64_t armor = 0;        // armor bonus
+  uint64_t armor_break = 0;  // armor-break amount
+  uint64_t magic_resist = 0;
+  uint64_t magic_pen = 0;
+  int32_t crit = 0;          // crit points (10000 = 100%)
   uint64_t speed = 0;
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;
@@ -220,10 +226,20 @@ inline constexpr uint32_t MedalCombinationBuffId(uint16_t combination_id) {
   return 0x4D430000u | static_cast<uint32_t>(combination_id);
 }
 
+// Reserved buff id for awakeSkill effects. Low 16 bits retain the awake id so
+// action logs still show it while avoiding collisions with main skill buffs.
+inline constexpr uint32_t AwakeSkillBuffId(uint16_t awake_id) {
+  return 0x41000000u | static_cast<uint32_t>(awake_id);
+}
+
 // Applies active medal formations to every living member of `team`. Active
 // ids come from BattleActor::medal_combination_ids; duplicate ids are applied
 // once. Does nothing when the actors have no formations.
 void ApplyMedalCombinations(const SkillCatalog& skills, BattleTeam& team);
+
+// Applies awakeSkill on-enter stat/aura/crit passives to every living member
+// of `team` using BattleActor::awake_skill_ids. Does nothing for empty slots.
+void ApplyAwakeStartup(const SkillCatalog& skills, BattleTeam& team);
 
 // Scales a base stat by level (8% of base per level above 1).
 uint32_t ScaleStat(uint32_t base, uint16_t level);

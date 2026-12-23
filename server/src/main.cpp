@@ -1867,6 +1867,217 @@ int SelfTest() {
            "medal 43030 heals living allies 10% max HP per turn after death");
   }
 
+  // M46f: awakeSkill runtime (phase 1, synthetic awake_skill_ids).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    const pkq::SkillDef* awake_4101 = skill_catalog.FindAwake(4101);
+    const pkq::SkillDef* awake_4201 = skill_catalog.FindAwake(4201);
+    const pkq::SkillDef* awake_4301 = skill_catalog.FindAwake(4301);
+    const pkq::SkillDef* awake_5501 = skill_catalog.FindAwake(5501);
+    const pkq::SkillDef* awake_1301 = skill_catalog.FindAwake(1301);
+    expect(awake_4101 != nullptr &&
+               awake_4101->HasTiming(pkq::kSkillTimingMask_NormalAttack) &&
+               !awake_4101->HasTiming(pkq::kSkillTimingMask_Ultimate),
+           "awake 4101 is a normal-skill damage coefficient passive");
+    expect(awake_4201 != nullptr &&
+               awake_4201->HasTiming(pkq::kSkillTimingMask_Ultimate) &&
+               awake_4301 != nullptr &&
+               awake_4301->HasTiming(pkq::kSkillTimingMask_NormalAttack) &&
+               awake_4301->HasTiming(pkq::kSkillTimingMask_Ultimate),
+           "awake 4201/4301 expose ultimate-only and both-skill coefficients");
+    expect(awake_5501 != nullptr &&
+               awake_5501->HasTiming(pkq::kSkillTimingMask_Ultimate) &&
+               !awake_5501->HasTiming(pkq::kSkillTimingMask_NormalAttack),
+           "awake 5501 extra-attack trigger fires only after the ultimate");
+    expect(awake_1301 != nullptr && awake_1301->value1 == 2500.0f &&
+               awake_1301->value2 == 25000.0f,
+           "awake 1301 keeps both raw stat values (attack and HP)");
+
+    pkq::BattleTeam stat_team;
+    stat_team.camp = 0;
+    pkq::BattleActor stat_hero = actor_of(100000, 1000, 1000, 1, 0);
+    stat_hero.awake_skill_ids = {1101, 1201, 1301, 2101,
+                                 2201, 2301, 2401};
+    stat_team.Add(stat_hero);
+    pkq::ApplyAwakeStartup(skill_catalog, stat_team);
+    const pkq::BattleStats stat_result =
+        pkq::StatsResolver().Resolve(stat_team.members[0]);
+    expect(stat_result.attack == 8500 && stat_result.max_hp == 175000 &&
+               stat_team.members[0].hp == 175000 &&
+               stat_result.armor == 20 && stat_result.armor_break == 40 &&
+               stat_result.magic_pen == 40 && stat_result.magic_resist == 20 &&
+               stat_result.crit == 40,
+           "ApplyAwakeStartup applies flat attack/HP/armor/magic/crit passives");
+
+    pkq::BattleTeam aura_team;
+    aura_team.camp = 0;
+    pkq::BattleActor aura_hero = actor_of(10000, 1000, 1000, 1, 0);
+    aura_hero.awake_skill_ids = {3101, 3301};
+    pkq::BattleActor aura_ally = actor_of(10000, 500, 500, 2, 0);
+    aura_team.Add(aura_hero);
+    aura_team.Add(aura_ally);
+    pkq::ApplyAwakeStartup(skill_catalog, aura_team);
+    const pkq::BattleStats aura_hero_stats =
+        pkq::StatsResolver().Resolve(aura_team.members[0]);
+    const pkq::BattleStats aura_ally_stats =
+        pkq::StatsResolver().Resolve(aura_team.members[1]);
+    expect(aura_hero_stats.attack == 1450 && aura_hero_stats.max_hp == 11500 &&
+               aura_team.members[0].hp == 11500 &&
+               aura_ally_stats.attack == 725 &&
+               aura_ally_stats.max_hp == 11500 &&
+               aura_team.members[1].hp == 11500,
+           "awake 3101/3301 attack and HP auras cover every living ally");
+
+    auto run_awake_battle = [&](std::vector<uint16_t> awake_ids,
+                                uint32_t seed, bool ultimate,
+                                uint32_t enemy_hp, uint32_t enemy_attack,
+                                uint32_t enemy_speed, uint32_t hero_hp,
+                                uint32_t hero_attack, uint32_t hero_speed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero =
+          actor_of(hero_hp, hero_attack, hero_speed, 1, 0);
+      if (hero_hp != 20000) hero.hp = hero_hp / 2;
+      if (ultimate) hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12012;
+      hero.awake_skill_ids = std::move(awake_ids);
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(enemy_hp, enemy_attack, enemy_speed, -1, 1));
+      return pkq::ResolveTeamBattle(player, enemy, seed, 0, 0,
+                                   &skill_catalog);
+    };
+
+    auto normal_damage = [&](uint16_t awake_id) -> uint32_t {
+      const pkq::BattleResult result = run_awake_battle(
+          {awake_id}, 1, false, 200000, 1, 1, 20000, 1000, 2000);
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.actor == 0 && entry.skill_id == 12011) {
+          return entry.damage;
+        }
+      }
+      return 0;
+    };
+    auto ultimate_damage = [&](uint16_t awake_id) -> uint32_t {
+      const pkq::BattleResult result = run_awake_battle(
+          {awake_id}, 1, true, 200000, 1, 1, 20000, 1000, 2000);
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.actor == 0 && entry.skill_id == 12012) {
+          return entry.damage;
+        }
+      }
+      return 0;
+    };
+    expect(normal_damage(4101) == 1090 && ultimate_damage(4101) == 1700,
+           "awake 4101 raises only normal-skill damage by 9%");
+    expect(ultimate_damage(4201) == 1853 && normal_damage(4201) == 1000,
+           "awake 4201 raises only ultimate damage by 9%");
+    expect(normal_damage(4301) == 1045 && ultimate_damage(4301) == 1776,
+           "awake 4301 raises both normal and ultimate damage by 4.5%");
+
+    bool control_seen = false;
+    for (uint32_t seed = 1; seed <= 100 && !control_seen; ++seed) {
+      const pkq::BattleResult result = run_awake_battle(
+          {5307}, seed, true, 200000, 10000, 1000, 20000, 1, 2000);
+      bool enemy_hit_round1 = false;
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.round == 1 && entry.actor == 1 &&
+            entry.action_id == 21) {
+          enemy_hit_round1 = true;
+        }
+      }
+      if (!enemy_hit_round1) control_seen = true;
+    }
+    expect(control_seen,
+           "awake 5307 can stun the ultimate victim for one round");
+
+    bool explosion_seen = false;
+    for (uint32_t seed = 1; seed <= 100 && !explosion_seen; ++seed) {
+      const pkq::BattleResult result = run_awake_battle(
+          {5217}, seed, true, 200000, 1, 1, 20000, 1000, 2000);
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.skill_id == 5217 && entry.action_id == 51 &&
+            entry.damage == 850) {
+          explosion_seen = true;
+          break;
+        }
+      }
+    }
+    expect(explosion_seen,
+           "awake 5217 explodes for 50% of the ultimate's damage");
+
+    bool chase_seen = false;
+    for (uint32_t seed = 1; seed <= 100 && !chase_seen; ++seed) {
+      const pkq::BattleResult result = run_awake_battle(
+          {5507}, seed, true, 200000, 1, 1, 20000, 1000, 2000);
+      int extras = 0;
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.round == 1 && entry.actor == 0 &&
+            entry.action_id == 21 && entry.skill_id == 5507) {
+          ++extras;
+        }
+      }
+      if (extras == 1) chase_seen = true;
+    }
+    expect(chase_seen,
+           "awake 5507 triggers one extra basic attack after the ultimate");
+
+    bool heal_seen = false;
+    for (uint32_t seed = 1; seed <= 100 && !heal_seen; ++seed) {
+      const pkq::BattleResult result = run_awake_battle(
+          {5417}, seed, true, 200000, 1, 1, 10000, 1000, 2000);
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.skill_id == 5417 && entry.heal == 1000) {
+          heal_seen = true;
+          break;
+        }
+      }
+    }
+    expect(heal_seen,
+           "awake 5417 heals 10% max HP after the ultimate");
+
+    bool bleed_seen = false;
+    for (uint32_t seed = 1; seed <= 100 && !bleed_seen; ++seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(20000, 1000, 2000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12012;
+      hero.skill_slots[2] = 17173;  // +30% ultimate crit chance
+      hero.awake_skill_ids = {5701};
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(200000, 1, 1, -1, 1));
+      const pkq::BattleResult result = pkq::ResolveTeamBattle(
+          player, enemy, seed, 0, 0, &skill_catalog);
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.skill_id == 5701 && entry.action_id == 51 &&
+            entry.damage == 170) {
+          bleed_seen = true;
+          break;
+        }
+      }
+    }
+    expect(bleed_seen,
+           "awake 5701 applies a 10% ultimate-damage bleed on critical ultimates");
+  }
+
   // M46b-1: first skill executor pass across the basic effect families.
   {
     const pkq::SkillCatalog skill_catalog;

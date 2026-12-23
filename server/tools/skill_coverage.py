@@ -943,6 +943,21 @@ def normalize_medal_combination(record: SkillRecord) -> None:
         params["stats"] = []
 
 
+def normalize_awake_skill(record: SkillRecord) -> None:
+    """Fix the few awake descriptions whose trigger wording is easy to misread."""
+    text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
+    timings = list(record.params.get("timings", []))
+    if "普通技能伤害系数" in text and "normal_attack" not in timings:
+        timings.append("normal_attack")
+    if "必杀技能伤害系数" in text and "ultimate" not in timings:
+        timings.append("ultimate")
+    if "必杀有" in text and "额外触发1次普攻" in text:
+        # 5501..5507: the trigger is after the ultimate; the extra 普攻 is the
+        # effect, not a normal-attack trigger.
+        timings = ["ultimate"]
+    record.params["timings"] = timings
+
+
 def auxiliary_config_summary(root: Path) -> list[tuple[str, str, int, str]]:
     xml = root / "reverse/work/decoded_xb/xml"
     items: list[tuple[str, str, int, str]] = []
@@ -1080,6 +1095,8 @@ def run_aux_self_check(
 ) -> list[str]:
     errors: list[str] = []
     main_by_id = {r.skill_id: r for r in main_records}
+    for rec in awake:
+        normalize_awake_skill(rec)
 
     if len(awake) != 191:
         errors.append(f"awakeSkill: expected 191 rows, got {len(awake)}")
@@ -1121,6 +1138,24 @@ def run_aux_self_check(
             errors.append("awakeSkill 3101: missing 30% percentage")
         if "on_enter" not in awake_by_id["3101"].params.get("timings", []):
             errors.append("awakeSkill 3101: missing on_enter timing")
+    timing_expectations = {
+        "4101": {"normal_attack"},
+        "4201": {"ultimate"},
+        "4301": {"normal_attack", "ultimate"},
+        "5501": {"ultimate"},
+    }
+    for sid, expected in timing_expectations.items():
+        rec = awake_by_id.get(sid)
+        if rec is None:
+            errors.append(f"awakeSkill timing representative {sid} missing")
+            continue
+        got = set(rec.params.get("timings", []))
+        if got != expected:
+            errors.append(
+                f"awakeSkill {sid}: expected timings {sorted(expected)}, got {sorted(got)}"
+            )
+    if "5501" in awake_by_id and awake_by_id["5501"].params.get("timings") != ["ultimate"]:
+        errors.append("awakeSkill 5501: extra-attack trigger must only be ultimate")
 
     if talent_count != 39:
         errors.append(f"roletalent: expected 39 talents, got {talent_count}")
@@ -1775,6 +1810,7 @@ def main() -> int:
         medal_combinations = read_medal_combinations(aux_paths["medal_combination"])
         for rec in awake_records:
             classify(rec)
+            normalize_awake_skill(rec)
         for rec in talent_records:
             classify(rec)
         for rec in medal_combinations:

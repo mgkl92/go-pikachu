@@ -2409,3 +2409,81 @@ python3 tools/vertical_slice.py 23593 tester2
   `UNKNOWN PENDING (0)`、aux `awake=191 talents=39/points=4920 medal=30
   combinations=7`；`persistence_check.py` 与 `vertical_slice.py` 均
   `ALL CHECKS PASSED`。临时服务/DB 已清理，未触碰 12381/12380。
+
+### 8.27 M46f：awakeSkill 运行时第一阶段（无 schema / 无协议）
+
+#### 只读盘点
+
+- `awakeSkill` 191 条可归为 19 种字段形状（7 条一档或 18 条三档变体），无 unknown：
+  - `stat_buff` 49：斗志/圣光/战魂/咒刃/利刃/双抗 flat 属性 42 条（1101..2307），
+    撕裂必杀暴击流血 7 条（5701..5707）。
+  - `aura` 21：主宰之环攻击%、统治效应生命%、均衡之力攻/生%（3101..3307）。
+  - `passive` 28：碾压 flat 暴击 7 条（2401..2407）、压制普攻系数 7 条
+    （4101..4107）、狂怒必杀系数 7 条（4201..4207）、力量冲击双系数 7 条
+    （4301..4307）。
+  - `control` 14：冰封/触电必杀概率眩晕 1 回合（5101..5307）。
+  - `heal` 36：自然之触自身回复 18 条（5411..5437）、超感原力上阵回复 18 条
+    （5611..5637）。
+  - `trigger` 25：炎爆必杀追加伤害 18 条（5211..5237）、追击必杀后额外普攻 7 条
+    （5501..5507）。
+  - `shield` 18：石化必杀后自身减伤 2 回合（5801..5827）。
+- 分类修正：
+  - `4101/4102..4107` 补 `normal_attack` timing；`4301..4307` 同时补
+    `normal_attack` + 保留 `ultimate`；`5501..5507` 仅保留 `ultimate` 触发
+    （“额外触发1次普攻”是效果不是触发时机）。
+  - `1301..1307` 同时带 `value1`（攻击）与 `value2`（生命），`SkillDef` 新增
+    `value1/value2` 保留原始两列；`2301..2307` 双抗共用 flat 值。
+- 口径说明：暴击 flat 按 `10000 = 100%` 的点数写入 `BattleStats::crit` 并直接
+  叠加到 `crit_chance_for_action`（2401 +40 点 → +0.4%）；`5701` 流血按本次必杀
+  对目标伤害的 `percent_bp/10000` 作为每回合固定伤害（复用
+  `dot_attack_percent_per_stack` 与 `source_attack`），持续 2 回合；
+  `5611..5637` 因 `TargetAlly` 标签按全体存活队友回复。
+
+#### 实现
+
+- `battle.hpp`：`AwakeSkillBuffId(id) = 0x41000000 | id`（低 16 位保留 skill id，
+  日志可读且不与主表 buff 冲突）；`BattleBuff` 增加
+  `magic_resist_flat`/`magic_pen_flat`/`crit_flat`；`BattleStats` 增加
+  `magic_resist`/`magic_pen`/`crit`；新增公开入口
+  `ApplyAwakeStartup(const SkillCatalog&, BattleTeam&)`。
+- `ApplyAwakeStartup`：按 `awake_skill_ids` 查询 `FindAwake`，应用 flat 属性
+  （攻击/生命/法穿/破甲/护甲/法抗/暴击；生命直接加到 `max_hp/hp`，兼容
+  1301 的双值）与团队攻击%/生命%光环（3101/3201/3301），每次战斗开场调用一次。
+- `build_cast_modifiers`：读取 awake `DamageCoefficient` 被动（4101/4201/4301），
+  按普攻/必杀 timing 叠加 `+ratio_bp` 到 `damage_bp`。
+- `crit_chance_for_action`：叠加 `StatsResolver().Resolve(actor).crit`。
+- `run_awake_post_action`（`execute_skill_action` 必杀后调用，仅 `awake_skill_ids`
+  显式存在时生效）：
+  - 5101/5307 概率眩晕必杀目标 1 回合（尊重免控/神之领域）；
+  - 5211..5237 概率追加爆炸伤害（本次必杀目标伤害 × 50%/75%/100%）；
+  - 5411..5437 自愈 / 5611..5637 全队回血（`percent2_bp/10000`，受治疗修正）；
+  - 5501..5507 概率追加 1 次普攻；
+  - 5701..5707 必杀暴击时给目标挂 2 回合流血（每回合 `percent_bp/10000` 必杀伤害）；
+  - 5801..5827 概率获得 2 回合自身减伤（10%/20%/30%）。
+- 默认空 `awake_skill_ids` 的所有分支不触发、不消费 RNG；不改 schema（仍 v53）、
+  不改协议、不改手持状态。
+
+#### 自测与验证
+
+- self-test 新增：4101/4201/4301/5501 timing、1301 双值；`ApplyAwakeStartup`
+  flat 属性（攻击 8500/生命 175000/护甲 20/破甲 40/法穿 40/法抗 20/暴击 40）与
+  3101/3301 团队光环；4101/4201/4301 伤害（1090/1853/1045/1776）；5307 控制、
+  5217 爆炸 850、5507 追加普攻、5417 自愈 1000、5701 暴击流血 170。
+- `skill_coverage.py --self-check` 增加 awake timing 代表断言，aux 输出保持
+  `awake=191 talents=39/points=4920 medal=30 combinations=7`，生成头 `cmp` 一致。
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 23687 --db /tmp/pkq_m46f_persist.db
+# 独立端口 + fresh DB，各跑一个账号：
+python3 tools/vertical_slice.py 23692 m46fa
+python3 tools/vertical_slice.py 23693 m46fb
+```
+
+- 构建、`--self-test`、ctest 通过；`skill_coverage.py` 主表 `1483/1483`、
+  `UNKNOWN PENDING (0)`、aux 计数不变；`persistence_check.py` 与
+  `vertical_slice.py` 均 `ALL CHECKS PASSED`。临时服务/DB 已清理，未触碰
+  12381/12380。

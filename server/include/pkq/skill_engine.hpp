@@ -53,6 +53,8 @@ struct SkillDef {
   int32_t percent2_bp = 0;
   int32_t chance_bp = 0;
   int32_t flat_value = 0;
+  float value1 = 0.0f;       // raw awakeSkill value1 (e.g. 1301 attack value)
+  float value2 = 0.0f;       // raw awakeSkill value2 (e.g. 1301 HP value)
   int32_t energy_value = 0;  // signed energy delta parsed from "N点能量"
   int16_t charge_count = 0;  // shield/jade charge count from description
   int32_t reflect_bp = 0;
