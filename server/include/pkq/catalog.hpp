@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pkq {
@@ -19,6 +20,9 @@ struct GerProto {
   // regular `xml/general` rows.
   bool is_divine = false;
   uint8_t star = 0;
+  // `supergeneral.super_star` (0/1/2; 0 for regular `general` rows), the
+  // GerTemplete "sub star" that selects awake unlock and consume tables.
+  uint8_t sub_star = 0;
   // `general.islight` = 1 for the 闪光 variant (22010 for 2010 etc.). The
   // pokedex counts those separately (ger_handbook_task type 9).
   bool is_light = false;
@@ -70,6 +74,36 @@ struct AwakeSkillProto {
   std::string description;
   float value1 = 0.0f;
   float value2 = 0.0f;
+};
+
+// One row of `xml/description/awakeunlock` (3 rows in v9.7.1): class 0 is
+// regular spirits, class 1 mega spirits (xml/item/megaGer), class 2 super
+// spirits (supergeneral.super_star != 0). unlock_ranks[slot - 1] is the wire
+// gerQuallity required to activate that slot; 0 means slot 1 is free.
+struct AwakeUnlockProto {
+  uint8_t class_id = 0;
+  uint8_t max_awake_skill = 0;
+  std::array<uint8_t, 5> unlock_ranks{};
+};
+
+struct AwakeConsumeItemProto {
+  uint32_t item_type_id = 0;
+  uint32_t item_num = 0;
+};
+
+// One `<level>` row under `xml/item/AwakeConsume`'s `<IsMega value="N">`.
+struct AwakeLevelConsumeProto {
+  uint8_t level = 0;
+  uint8_t consume_same_ger_num = 0;
+  std::vector<AwakeConsumeItemProto> items;
+};
+
+// One `<level>` row of `xml/item/ResetAwakeConsume`. Levels 1..3 carry generic
+// items; levels 4..5 carry one `<Ger typeID=...>` cost block per spirit id.
+struct ResetAwakeLevelProto {
+  uint8_t level = 0;
+  std::vector<AwakeConsumeItemProto> items;
+  std::unordered_map<uint16_t, std::vector<AwakeConsumeItemProto>> ger_items;
 };
 
 struct TalentLockProto {
@@ -803,6 +837,16 @@ class Catalog {
   [[nodiscard]] const std::vector<AwakeSkillProto>& awake_skills() const {
     return awake_skills_;
   }
+  // Awake class for a spirit: 0 regular, 1 mega (megaGer whitelist), 2 super
+  // (supergeneral super_star != 0). 255 when the type id is unknown.
+  [[nodiscard]] uint8_t AwakeClassOf(uint16_t type_id) const;
+  [[nodiscard]] uint8_t AwakeMaxSkills(uint16_t type_id) const;
+  [[nodiscard]] uint8_t AwakeUnlockRank(uint16_t type_id, uint8_t slot) const;
+  [[nodiscard]] const AwakeLevelConsumeProto* FindAwakeConsume(uint8_t class_id,
+                                                               uint8_t level) const;
+  // Fills `out` with the reset cost of activating `slot` on `type_id`.
+  [[nodiscard]] bool FindResetAwakeConsume(uint8_t slot, uint16_t type_id,
+                                           std::vector<AwakeConsumeItemProto>* out) const;
   [[nodiscard]] const TalentProto* FindTalent(uint32_t id) const;
   [[nodiscard]] const std::vector<TalentProto>& talents() const { return talents_; }
   [[nodiscard]] const TalentPointProto* FindTalentPoint(uint32_t id) const;
@@ -1393,6 +1437,10 @@ class Catalog {
   std::unordered_map<uint32_t, uint32_t> intelligence_item_exp_;
   std::vector<AwakeSkillProto> awake_skills_;
   std::unordered_map<uint16_t, size_t> awake_skill_index_;
+  std::array<AwakeUnlockProto, 3> awake_unlocks_{};
+  std::array<std::array<AwakeLevelConsumeProto, 6>, 3> awake_consumes_{};
+  std::array<ResetAwakeLevelProto, 6> reset_awake_consumes_{};
+  std::unordered_set<uint16_t> mega_ger_ids_;
   std::vector<TalentProto> talents_;
   std::unordered_map<uint32_t, size_t> talent_index_;
   std::vector<TalentPointProto> talent_points_;

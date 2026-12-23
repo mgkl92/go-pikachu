@@ -356,7 +356,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 53
+SCHEMA_VERSION = 54
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -5582,7 +5582,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 53,
+            and version_legacy == SCHEMA_VERSION == 54,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5731,7 +5731,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 53,
+            and lottery_version == SCHEMA_VERSION == 54,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5843,7 +5843,7 @@ def main() -> int:
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 53,
+            and ticket_kept_version == SCHEMA_VERSION == 54,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
@@ -5955,7 +5955,7 @@ def main() -> int:
             and legacy_sum5_again["sign"] == 5
             and legacy_row3 == (month_key, 5, today)
             and legacy_sums3 == [5]
-            and legacy_version3 == SCHEMA_VERSION == 53,
+            and legacy_version3 == SCHEMA_VERSION == 54,
             f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
             f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
             f"sums={legacy_sums3} version={legacy_version3} "
@@ -5987,7 +5987,7 @@ def main() -> int:
             and legacy_sums_kept == [5]
             and legacy_snap_kept["badge"] == legacy_snap3["badge"]
             and legacy_snap_kept["coin"] == legacy_snap3["coin"]
-            and legacy_version_kept == SCHEMA_VERSION == 53,
+            and legacy_version_kept == SCHEMA_VERSION == 54,
             f"info=({legacy_info_kept.get('signed')},"
             f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
             f"sums={legacy_sums_kept} version={legacy_version_kept} "
@@ -6129,7 +6129,7 @@ def main() -> int:
             and kept_wallets == (150, 7, 8, 9, 10)
             and kept_limits == [(1, 1), (2, 1)]
             and kept_refresh == (union_refresh_rows[0][1],)
-            and kept_version == SCHEMA_VERSION == 53,
+            and kept_version == SCHEMA_VERSION == 54,
             f"family={family_kept_status}/"
             f"{[r['use_times'] for r in family_kept_rows]} "
             f"buy={family_buy1_kept} snap="
@@ -6445,7 +6445,7 @@ def main() -> int:
             and dec_db_items3.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items3
             and 10101 not in dec_db_items3 and 5047 not in dec_db_items3
-            and dec_version3 == SCHEMA_VERSION == 53,
+            and dec_version3 == SCHEMA_VERSION == 54,
             f"money={dec_money_status} rows={dec_money_rows} "
             f"snap3={dec_snap3['gold']}/{dec_snap3['badge']}/"
             f"{dec_snap3['resolve_coin']} "
@@ -6490,7 +6490,7 @@ def main() -> int:
             and dec_db_items_final.get(11001) == 1
             and dec_db_items_final.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items_final
-            and dec_version_final == SCHEMA_VERSION == 53,
+            and dec_version_final == SCHEMA_VERSION == 54,
             f"kept={dec_snap_kept['gold']}/{dec_snap_kept['badge']}/"
             f"{dec_snap_kept['resolve_coin']} bag_same={dec_bag_kept == dec_bag3} "
             f"costs={kept_cost_again}/{kept_cost_money} "
@@ -6858,7 +6858,7 @@ def main() -> int:
             and role_claim == (0, 0, 0, after_claim402["gold"])
             and guild_claim == (1, 5 - reward)
             and task_claim == (4,)
-            and version49 == SCHEMA_VERSION == 53,
+            and version49 == SCHEMA_VERSION == 54,
             f"fight={fight.get('status')}/{reward} rows={rows_after_fight} "
             f"second={second_fight}/{second_kept_fight} role_fight={role_fight} "
             f"claim={claim402} diamond={before_claim402['gold']}->"
@@ -7006,8 +7006,8 @@ def main() -> int:
             and gm_rows == [(gm_title1, gm_content1),
                             (gm_title2, gm_content2)]
             and gm_rows_kept == gm_rows
-            and gm_version == SCHEMA_VERSION == 53
-            and gm_version_kept == SCHEMA_VERSION == 53,
+            and gm_version == SCHEMA_VERSION == 54
+            and gm_version_kept == SCHEMA_VERSION == 54,
             f"second={gm_second} third={gm_third} rows={gm_rows} "
             f"kept={gm_rows_kept} version={gm_version}/{gm_version_kept}")
 
@@ -8029,7 +8029,7 @@ def main() -> int:
         failures += not step(
             "a v50 database migrates to v52 with the homeland_point column "
             "and home_task/home_cirrus/item_equip tables",
-            version50 == SCHEMA_VERSION == 53
+            version50 == SCHEMA_VERSION == 54
             and {"home_task", "home_cirrus", "item_equip"} <= tables50
             and "homeland_point" in columns50
             and new_homeland == old_homeland
@@ -8082,7 +8082,7 @@ def main() -> int:
         failures += not step(
             "a v51 database migrates to v52 with item_equip seeded for legacy "
             "formation gems",
-            version51 == SCHEMA_VERSION == 53
+            version51 == SCHEMA_VERSION == 54
             and "item_equip" in tables51
             and seeded_gems == legacy_gems
             and len(seeded_gems) >= 1
@@ -8340,7 +8340,7 @@ def main() -> int:
         failures += not step(
             "a v52 database migrates to v53 with role_formation seeded from "
             "roster order",
-            version52 == SCHEMA_VERSION == 53 and "role_formation" in tables53
+            version52 == SCHEMA_VERSION == 54 and "role_formation" in tables53
             and seeded_form == expected_form and len(seeded_form) >= 1,
             f"version={version52} table={'role_formation' in tables53} "
             f"seeded={len(seeded_form)} expected={len(expected_form)} "
@@ -8597,6 +8597,209 @@ def main() -> int:
             [f["slot"] for f in optout_block["fighters"]] == [1, 255],
             f"status={optout_status} fighters={len(optout_block['fighters'])} "
             f"slots={[f['slot'] for f in optout_block['fighters']]}")
+
+        print("phase 78: M46f 觉醒槽/消耗/重铸/换技能 (schema v54) survive SIGKILL")
+        # M46f phase 2: cs_awake_ger (0x5079), cs_awake_recast_ger (0x507B),
+        # cs_awake_exchange_skill (0x507D) and cs_awake_cancel_skill (0x5080).
+        # A fresh starter (5020, star5, regular class) unlocks slot 1 (rank 0)
+        # but not slot 2 (rank 10); activation needs one same-type non-fielded
+        # duplicate plus 20M 金币 and 200 觉醒石. Recast slot 1 with count 2
+        # costs 3x2 觉醒石 from ResetAwakeConsume level 1.
+        awake_acct = account + "aw78"
+        awake_probe = login(args.port, awake_acct)
+        awake_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        awake_role = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (awake_acct,)).fetchone()[0]
+        awake_uid, awake_type, awake_star = con.execute(
+            "SELECT id,type_id,star FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (awake_role,)).fetchone()
+        dup_cur = con.execute(
+            "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?,?,?,?,0)",
+            (awake_role, awake_type, awake_star, 1))
+        dup_uid = dup_cur.lastrowid
+        con.execute("UPDATE role SET gold=100000000 WHERE id=?", (awake_role,))
+        con.execute("DELETE FROM item WHERE role_id=? AND item_id=20043", (awake_role,))
+        con.execute("INSERT INTO item(role_id,item_id,count) VALUES(?,20043,2000)",
+                    (awake_role,))
+        con.commit()
+        con.close()
+        server.start(env={"PKQ_TEAM_BATTLE": "1"})
+        awake = login(args.port, awake_acct)
+
+        def awake_gers(cli: "Client") -> dict:
+            rr = Reader(cli.call(CMD_GER_INFO).payload)
+            rr.u16(); rr.u16()
+            out = {}
+            for _ in range(rr.u16()):
+                uid = rr.u64(); type_id = rr.u16(); star = rr.u16(); rr.u16()
+                rr.u64(); rr.u64(); rr.u128(); rr.u64(); rr.u64()
+                rows = []
+                for _ in range(rr.u16()):
+                    slot = rr.u8(); skill = rr.u32(); active = rr.u8()
+                    ids = tuple(rr.u32() for _ in range(rr.u16()))
+                    rows.append((slot, skill, active, ids))
+                for _ in range(rr.u16()):
+                    rr.u8(); rr.u32(); rr.u32()
+                rr.u32(); rr.u32(); rr.u8(); rr.u8(); rr.u64()
+                for _ in range(rr.u16()):
+                    rr.u8(); rr.u8(); rr.u32()
+                out[uid] = {"type_id": type_id, "star": star, "awake": rows}
+            assert rr.pos == len(rr.data), (rr.pos, len(rr.data))
+            return out
+
+        def bag_count(cli: "Client", item_id: int) -> int:
+            return dict(bag_items(cli)).get(item_id, 0)
+
+        before78 = awake_gers(awake)
+        before78_coin = role_snapshot(awake)["coin"]
+        act_r = Reader(awake.call(
+            0x5079, struct.pack(">QB", awake_uid, 1)).payload)
+        act_status = act_r.u8(); active_skill = act_r.u32()
+        act_uid = act_r.u64(); act_slot = act_r.u8()
+        act_done = act_r.pos == len(act_r.data)
+        after_act = awake_gers(awake)
+        after_act_coin = role_snapshot(awake)["coin"]
+        after_act_stones = bag_count(awake, 20043)
+        slot2_r = Reader(awake.call(
+            0x5079, struct.pack(">QB", awake_uid, 2)).payload)
+        slot2_status = slot2_r.u8()
+        unlock_again = Reader(awake.call(
+            0x5079, struct.pack(">QB", awake_uid, 1)).payload).u8()
+        missing_ger = Reader(awake.call(
+            0x5079, struct.pack(">QB", 999999999, 1)).payload).u8()
+        failures += not step(
+            "cs_awake_ger unlocks slot 1, pays 20M/200 觉醒石 and consumes one "
+            "same-type duplicate (slot 2 star-gated)",
+            len(before78) == 2 and awake_uid in before78
+            and before78[awake_uid]["awake"] == []
+            and before78[dup_uid]["awake"] == []
+            and act_status == 1 and active_skill > 0
+            and act_uid == awake_uid and act_slot == 1 and act_done
+            and after_act[awake_uid]["awake"]
+            == [(1, active_skill, 0, ())]
+            and dup_uid not in after_act and len(after_act) == 1
+            and after_act_coin == before78_coin - 20000000
+            and after_act_stones == 1800
+            and slot2_status == 4 and unlock_again == 3 and missing_ger == 2,
+            f"status={act_status} skill={active_skill} uid={act_uid}/{act_slot}/"
+            f"{act_done} coin={before78_coin}->{after_act_coin} "
+            f"stones={after_act_stones} slot2={slot2_status} again={unlock_again} "
+            f"missing={missing_ger} awake={after_act.get(awake_uid)} "
+            f"gers={list(after_act)} dup={dup_uid}")
+
+        recast_r = Reader(awake.call(
+            0x507B, struct.pack(">QBB", awake_uid, 1, 2)).payload)
+        recast_status = recast_r.u8()
+        recast_n = recast_r.u16()
+        recast_ids = tuple(recast_r.u32() for _ in range(recast_n))
+        recast_uid = recast_r.u64(); recast_slot = recast_r.u8()
+        recast_done = recast_r.pos == len(recast_r.data)
+        after_recast = awake_gers(awake)
+        recast_coin = role_snapshot(awake)["coin"]
+        recast_stones = bag_count(awake, 20043)
+        bad_recast = Reader(awake.call(
+            0x507B, struct.pack(">QBB", awake_uid, 1, 0)).payload).u8()
+        failures += not step(
+            "cs_awake_recast_ger keeps the active skill, charges 3x2 觉醒石 and "
+            "stores two distinct pending candidates",
+            recast_status == 1 and recast_n == 2 and len(recast_ids) == 2
+            and len(set(recast_ids)) == 2 and all(x > 0 for x in recast_ids)
+            and recast_uid == awake_uid and recast_slot == 1 and recast_done
+            and after_recast[awake_uid]["awake"]
+            == [(1, active_skill, 0, recast_ids)]
+            and recast_coin == after_act_coin
+            and recast_stones == after_act_stones - 6 and bad_recast == 4,
+            f"status={recast_status} n={recast_n} ids={recast_ids} "
+            f"uid={recast_uid}/{recast_slot}/{recast_done} "
+            f"awake={after_recast.get(awake_uid)} coin={recast_coin} "
+            f"stones={recast_stones} bad={bad_recast}")
+
+        awake.close()
+        server.kill()
+        server.start(env={"PKQ_TEAM_BATTLE": "1"})
+        awake = login(args.port, awake_acct)
+        kept78 = awake_gers(awake)
+        con = sqlite3.connect(args.db)
+        db_awake = con.execute(
+            "SELECT awake_skills,awake_resets FROM ger WHERE id=?",
+            (awake_uid,)).fetchone()
+        con.close()
+        failures += not step(
+            "active awake skill and pending recast candidates survive SIGKILL "
+            "in ger.awake_skills / ger.awake_resets",
+            kept78[awake_uid]["awake"] == [(1, active_skill, 0, recast_ids)]
+            and db_awake is not None and db_awake[0].startswith(
+                f"{active_skill},") and db_awake[1].startswith("1:"),
+            f"awake={kept78.get(awake_uid)} db={db_awake}")
+
+        bad_exchange_r = Reader(awake.call(
+            0x507D, struct.pack(">QBI", awake_uid, 1, 999999)).payload)
+        bad_exchange = bad_exchange_r.u8()
+        bad_exchange_kept = awake_gers(awake)[awake_uid]["awake"]
+        chosen = recast_ids[0] if recast_ids[0] != active_skill else recast_ids[1]
+        ex_r = Reader(awake.call(
+            0x507D, struct.pack(">QBI", awake_uid, 1, chosen)).payload)
+        ex_status = ex_r.u8(); ex_uid = ex_r.u64(); ex_slot = ex_r.u8()
+        ex_skill = ex_r.u32(); ex_done = ex_r.pos == len(ex_r.data)
+        after_ex = awake_gers(awake)
+        failures += not step(
+            "cs_awake_exchange_skill rejects a non-candidate and applies a "
+            "pending choice, clearing the slot's candidate list",
+            bad_exchange == 4
+            and bad_exchange_kept == [(1, active_skill, 0, recast_ids)]
+            and ex_status == 1 and ex_uid == awake_uid and ex_slot == 1
+            and ex_skill == chosen and ex_done
+            and after_ex[awake_uid]["awake"] == [(1, chosen, 0, ())]
+            and bag_count(awake, 20043) == recast_stones,
+            f"bad={bad_exchange}/{bad_exchange_kept} status={ex_status} "
+            f"uid={ex_uid}/{ex_slot} skill={ex_skill}/{chosen}/{ex_done} "
+            f"awake={after_ex.get(awake_uid)}")
+
+        cancel_missing = Reader(awake.call(
+            0x5080, struct.pack(">QB", awake_uid, 1)).payload).u8()
+        recast2_r = Reader(awake.call(
+            0x507B, struct.pack(">QBB", awake_uid, 1, 1)).payload)
+        recast2_status = recast2_r.u8(); recast2_n = recast2_r.u16()
+        recast2_id = recast2_r.u32() if recast2_n else 0
+        recast2_r.u64(); recast2_r.u8()
+        cancel_r = Reader(awake.call(
+            0x5080, struct.pack(">QB", awake_uid, 1)).payload)
+        cancel_status = cancel_r.u8(); cancel_uid = cancel_r.u64()
+        cancel_slot = cancel_r.u8()
+        cancel_done = cancel_r.pos == len(cancel_r.data)
+        after_cancel = awake_gers(awake)
+        failures += not step(
+            "cs_awake_cancel_skill drops pending picks without changing the "
+            "active skill and survives the next restart",
+            cancel_missing == 3 and recast2_status == 1 and recast2_n == 1
+            and recast2_id > 0 and cancel_status == 1
+            and cancel_uid == awake_uid and cancel_slot == 1 and cancel_done
+            and after_cancel[awake_uid]["awake"] == [(1, chosen, 0, ())]
+            and bag_count(awake, 20043) == recast_stones - 3,
+            f"missing={cancel_missing} recast={recast2_status}/{recast2_id} "
+            f"cancel={cancel_status}/{cancel_uid}/{cancel_slot}/{cancel_done} "
+            f"awake={after_cancel.get(awake_uid)} "
+            f"stones={bag_count(awake, 20043)}/{recast_stones - 3}")
+        awake.close()
+        server.kill()
+        server.start(env={"PKQ_TEAM_BATTLE": "1"})
+        awake = login(args.port, awake_acct)
+        final78 = awake_gers(awake)
+        con = sqlite3.connect(args.db)
+        final_db = con.execute(
+            "SELECT awake_skills,awake_resets FROM ger WHERE id=?",
+            (awake_uid,)).fetchone()
+        con.close()
+        awake.close()
+        failures += not step(
+            "post-cancel awake state and empty awake_resets survive SIGKILL",
+            final78[awake_uid]["awake"] == [(1, chosen, 0, ())]
+            and final_db is not None and final_db[0].startswith(f"{chosen},")
+            and final_db[1] == "",
+            f"awake={final78.get(awake_uid)} db={final_db}")
 
     finally:
         server.stop()

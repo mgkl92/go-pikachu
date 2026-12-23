@@ -12,13 +12,13 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v53**，构建/自测/ctest 全绿：
+当前 schema **v54**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**419 PASS ×2**（同一测试库、两个不同账号各跑一遍）
-- `persistence_check.py`：**270 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
-  `PKQ_TEAM_BATTLE=0` 回退）
-- `stub_report.py --no-log`：262 implemented / 994 stubs
-- 当前代码基线：M46f 本提交（上一轮 M46e `5e19dc2`，含 M46d 元数据合并；更早 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `vertical_slice.py`：**422 PASS ×2**（同一测试库、两个不同账号各跑一遍）
+- `persistence_check.py`：**276 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+  `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒持久化）
+- `stub_report.py --no-log`：266 implemented / 990 stubs
+- 当前代码基线：M46f 第二阶段本提交（第一阶段 `65391b7`；上一轮 M46e `5e19dc2`，含 M46d 元数据合并；更早 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -117,9 +117,15 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   普攻/必杀伤害系数、必杀后控制/爆炸/回血/追加普攻/暴击流血/减伤），
   `ApplyAwakeStartup` 在开场应用 stat/aura/crit 被动；`BattleStats` 增加
   `magic_resist`/`magic_pen`/`crit`，`BattleBuff` 增加对应 flat 字段；
-  `awake_skill_ids` 默认空时既有 1v1/6v6 行为不变；无 schema/协议改动。
+  `awake_skill_ids` 默认空时既有 1v1/6v6 行为不变。
+- M46f 第二阶段已完成（§8.28，schema v54）：解析 `awakeunlock`（常规/mega/超级
+  三档）、`AwakeConsume` 与 `ResetAwakeConsume`；`ger` 新增
+  `awake_skills`/`awake_resets` 文本列并读写快照 awake 行；
+  `cs_awake_ger 0x5079`（消耗同名精灵 + 金币/觉醒石）、
+  `cs_awake_recast_ger 0x507B`（按槽位与数量扣重置石并随机候选）、
+  `cs_awake_exchange_skill 0x507D`、`cs_awake_cancel_skill 0x5080` 全部落地；
+  `persistence_check` phase 78 与 `vertical_slice` 觉醒切片覆盖 SIGKILL 持久化。
 - M46 后续待办（按优先级）：`zskill_des` 24 个主表缺失技能单独排期；
-  觉醒 `awakeunlock` 状态、`cs_awake_*` 协议与精灵持久化（预计 schema v54）；
   天赋树 point 效果与角色持久化/协议；奖章穿戴/组合选择协议与背包持久化
   （当前仅战斗参数与效果层，未接 `cs_medal_*` stub）。
 
@@ -215,7 +221,7 @@ export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
   `tools/coords.json` 存实测坐标；`bash tools/m5_launch.sh` 冷启动（判据
   `M5 PASS (error get=0)`）；`build/libgame_fix28.so` 是本地补丁库，**不提交**。
 - 当前恢复状态（2026-12-22）：原 12381 服务仍为旧二进制，使用 `/tmp/pkq_b7.db`（日志
-  `[db] schema at version 52 (was 52)`）；新二进制打开会递增迁移到 v53。测试请用
+  `[db] schema at version 52 (was 52)`）；新二进制打开会递增迁移到 v54。测试请用
   临时端口/临时库副本，不要写原库。`adb reverse --list` 应含
   80/11010/12380/12381。**注意：原 12381 服务的 HTTP 端口 12380 也接受 framed 流量，
   切片测试必须避开 12380/12381，改用独立高端口（如 12392）和 fresh DB。**

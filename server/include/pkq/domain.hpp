@@ -26,6 +26,12 @@ struct Ger {
   // value is never allowed to drop to 0.
   uint8_t intelligence_lv = 1;
   uint64_t intelligence_exp = 0;
+  // 觉醒槽 (M46f phase 2, schema v54): five wire slots (AwakeSkill slots
+  // 1..5). awake_skill_ids is the active skill of each slot (0 = locked/empty)
+  // and reset_awake_skill_ids holds the unpicked candidates of a paid recast.
+  // Both are persisted as text on the `ger` row.
+  std::array<uint16_t, 5> awake_skill_ids{};
+  std::array<std::vector<uint16_t>, 5> reset_awake_skill_ids;
 };
 
 struct ItemStack {

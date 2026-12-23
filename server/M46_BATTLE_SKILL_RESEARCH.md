@@ -2487,3 +2487,36 @@ python3 tools/vertical_slice.py 23693 m46fb
   `UNKNOWN PENDING (0)`、aux 计数不变；`persistence_check.py` 与
   `vertical_slice.py` 均 `ALL CHECKS PASSED`。临时服务/DB 已清理，未触碰
   12381/12380。
+
+### 8.28 M46f 第二阶段：awakeunlock / cs_awake_* / schema v54
+
+- `xml/description/awakeunlock` 三行 `awakeger`：class 0 常规 `MaxAwakeSkill=3`
+  `UnlockGerRank=[0,10,20,0,0]`；class 1 mega（`xml/item/megaGer iscanmega=1`）
+  `=5 [0,5,10,15,20]`；class 2 超级（`xml/supergeneral super_star!=0`）`=5
+  [0,2,4,7,10]`。`Catalog` 新增 `AwakeClassOf/AwakeMaxSkills/AwakeUnlockRank/
+  FindAwakeConsume/FindResetAwakeConsume`，并解析 `AwakeConsume`（IsMega 三块
+  × level + `ConsumeSameGerNum`）与 `ResetAwakeConsume`（level1..3 通用
+  `20043` 3/6/10；level4/5 每 `<Ger typeID>` 的 `20043×20` + 专属碎片）。
+- 协议（`TK_GerManager`，均 `u8 status == 1` 为成功）：
+  - `cs_awake_ger 0x5079` `{u64 gerUID, u8 slot}` → `sc_awake_ger 0x507A`
+    `{u8 status, u32 skillID, u64 gerUID, u8 slot}`：校验 class max/连续槽/
+    `ger.star >= UnlockRank[slot]`，消耗 `ConsumeSameGerNum` 个未上阵同名精灵，
+    扣金币/道具后从 191 条 awakeSkill 随机 1 个技能；
+  - `cs_awake_recast_ger 0x507B` `{u64 gerUID, u8 slot, u8 count}` → `0x507C`
+    `{u8 status, u16 count, count×u32 skillID, u64 gerUID, u8 slot}`：按
+    ResetAwakeConsume 的槽位固定消耗 × count（1..20），保留 active skill，
+    写入该槽 resetAwake 候选列表（候选不与 active 重复）；
+  - `cs_awake_exchange_skill 0x507D` `{u64 gerUID, u8 slot, u32 skillID}` →
+    `0x507E` `{u8 status, u64 gerUID, u8 slot, u32 skillID}`：skillID 必须
+    属于该槽待选列表，成功后替换 active 并清空该槽 reset 列表；
+  - `cs_awake_cancel_skill 0x5080` `{u64 gerUID, u8 slot}` → `0x5081`
+    `{u8 status, u64 gerUID, u8 slot}`：清空该槽待选列表，不改 active。
+- 持久化 schema v54：`ger` 新增 `awake_skills`（5 槽逗号分隔）与
+  `awake_resets`（`slot:id,id;...`）文本列，`LoadGers`/`SaveGers` 解码/编码；
+  `WriteGerSnapshot` 的 awake 行输出 `{u8 slot, u32 skillID, u8 active,
+  u16 n, n×u32 resetIDs}`；迁移对旧库条件 ADD COLUMN（兼容回拨
+  `user_version` 的 fixture）。
+- 测试：`vertical_slice.py` 新增 3 条觉醒协议用例（422 PASS/账号）；
+  `persistence_check.py` 新增 phase 78（6 条，276 PASS）覆盖成功激活、
+  rank 拒绝、重铸扣石/候选、SIGKILL 后 DB 两列与快照恢复、exchange/cancel
+  与二次重启；默认空槽快照仍为既有的单 u16 0，既有 1v1/6v6 行为不变。

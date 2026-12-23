@@ -174,6 +174,21 @@ inline constexpr uint16_t kCmdGerEat = 0x28B6;
 // removeGerByUID(material) and then re-requests cs_ger_detail for the kept uid.
 inline constexpr uint16_t kCmdGerUpRank = 0x28B8;
 
+// 觉醒 (M46f phase 2): four client commands from TK_GerManager. Each reply is
+// {u8 status, ...} where status 1 means success.
+//   cs_awake_ger 0x5079 {u64 gerUID, u8 slot} -> sc_awake_ger 0x507A
+//     {u8 status, u32 skillID, u64 gerUID, u8 slot}
+//   cs_awake_recast_ger 0x507B {u64 gerUID, u8 slot, u8 count} -> 0x507C
+//     {u8 status, u16 count, count x u32 skillID, u64 gerUID, u8 slot}
+//   cs_awake_exchange_skill 0x507D {u64 gerUID, u8 slot, u32 skillID} -> 0x507E
+//     {u8 status, u64 gerUID, u8 slot, u32 skillID}
+//   cs_awake_cancel_skill 0x5080 {u64 gerUID, u8 slot} -> 0x5081
+//     {u8 status, u64 gerUID, u8 slot}
+inline constexpr uint16_t kCmdAwakeGer = 0x5079;
+inline constexpr uint16_t kCmdAwakeRecastGer = 0x507B;
+inline constexpr uint16_t kCmdAwakeExchangeSkill = 0x507D;
+inline constexpr uint16_t kCmdAwakeCancelSkill = 0x5080;
+
 // Server-side growth curve.  The real per-level table has not been located yet
 // (xml/general carries the base stats but no exp curve), so this slice uses one
 // documented rule and the client just renders whatever level/exp we report.
@@ -2757,6 +2772,11 @@ class World {
   // 提升资质: spends the material item + the sacrificed spirit and raises the
   // target's 资质 level.
   void OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 觉醒: unlock slot, paid recast, pick a candidate, cancel a pending recast.
+  void OnAwakeGer(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAwakeRecastGer(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAwakeExchangeSkill(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAwakeCancelSkill(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 转生: the 训练师RANK panel's conditions (0x27b7 -> 0x27b8) and its confirm
   // button (0x27b5 -> 0x27b6).
   void OnRoleCanTransmigration(SessionState* session, SerBuffer* in, SerBuffer* out);

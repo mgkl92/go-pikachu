@@ -13062,6 +13062,124 @@ def run(port: int, account: str) -> bool:
         f"online={v_dtl['online_rows']} consumed={v_dtl['consumed']} "
         f"missing={v_dtl_missing['name']}/{v_dtl_missing['consumed']}")
 
+    # M46f phase 2: 觉醒协议 on a fresh role. The level-1 starter (5020, star 5)
+    # is regular class (slot 1 open, slot 2 needs star 10). Mail grants 金币,
+    # 觉醒石 and one duplicate spirit, then cs_awake_ger 0x5079 activates slot 1,
+    # recast 0x507B rolls two candidates for 6 觉醒石, exchange 0x507D applies
+    # one, and cancel 0x5080 clears a second pending list.
+    aw = login_extra(account + "_awake")
+    drain_pushes(aw)
+
+    def awake_gers() -> dict:
+        rr = Reader(aw.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        out = {}
+        for _ in range(rr.u16()):
+            uid = rr.u64(); type_id = rr.u16(); star = rr.u16(); rr.u16()
+            rr.u64(); rr.u64(); rr.u128(); rr.u64(); rr.u64()
+            rows = []
+            for _ in range(rr.u16()):
+                slot = rr.u8(); skill = rr.u32(); active = rr.u8()
+                ids = tuple(rr.u32() for _ in range(rr.u16()))
+                rows.append((slot, skill, active, ids))
+            for _ in range(rr.u16()):
+                rr.u8(); rr.u32(); rr.u32()
+            rr.u32(); rr.u32(); rr.u8(); rr.u8(); rr.u64()
+            for _ in range(rr.u16()):
+                rr.u8(); rr.u8(); rr.u32()
+            out[uid] = {"type_id": type_id, "star": star, "awake": rows}
+        assert rr.pos == len(rr.data)
+        return out
+
+    def awake_item_count(item_id: int) -> int:
+        return dict(bag_items(aw)).get(item_id, 0)
+
+    aw_mid1 = mail_grant(aw, MAIL_BOX, MAIL_TID, "awake gold", 20007, 100000000)
+    aw_mid2 = mail_grant(aw, MAIL_BOX, MAIL_TID, "awake stone", 20043, 1000)
+    aw_mid3 = mail_grant(aw, MAIL_BOX, MAIL_TID, "awake dup", 0, 0, 5020, 1)
+    aw_draws = [mail_draw(aw, mid) for mid in (aw_mid1, aw_mid2, aw_mid3)]
+    drain_pushes(aw)
+    aw_before = awake_gers()
+    aw_starter = next(uid for uid, g in aw_before.items() if g["type_id"] == 5020)
+    aw_dup = next(uid for uid, g in aw_before.items()
+                  if g["type_id"] == 5020 and uid != aw_starter)
+    aw_coin0 = role_snapshot(aw)["coin"]
+    aw_act_r = Reader(aw.call(0x5079, struct.pack(">QB", aw_starter, 1)).payload)
+    aw_act_status = aw_act_r.u8(); aw_skill = aw_act_r.u32()
+    aw_act_uid = aw_act_r.u64(); aw_act_slot = aw_act_r.u8()
+    aw_act_done = aw_act_r.pos == len(aw_act_r.data)
+    aw_after = awake_gers()
+    aw_slot2 = Reader(aw.call(0x5079, struct.pack(">QB", aw_starter, 2)).payload).u8()
+    failures += not step(
+        "0x5079 cs_awake_ger activates slot 1, consumes duplicate + 20M gold + "
+        "200 stones and rejects star-gated slot 2",
+        len(aw_before) == 2 and aw_draws == [1, 1, 1]
+        and aw_act_status == 1 and aw_skill > 0 and aw_act_uid == aw_starter
+        and aw_act_slot == 1 and aw_act_done
+        and aw_after[aw_starter]["awake"] == [(1, aw_skill, 0, ())]
+        and aw_dup not in aw_after and len(aw_after) == 1
+        and role_snapshot(aw)["coin"] == aw_coin0 - 20000000
+        and awake_item_count(20043) == 800 and aw_slot2 == 4,
+        f"draws={aw_draws} gers={len(aw_before)}->{len(aw_after)} "
+        f"status={aw_act_status} skill={aw_skill} uid={aw_act_uid}/{aw_act_slot} "
+        f"done={aw_act_done} awake={aw_after.get(aw_starter)} "
+        f"coin={aw_coin0}->{role_snapshot(aw)['coin']} "
+        f"stones={awake_item_count(20043)} slot2={aw_slot2}")
+
+    aw_recast_r = Reader(aw.call(
+        0x507B, struct.pack(">QBB", aw_starter, 1, 2)).payload)
+    aw_recast_status = aw_recast_r.u8(); aw_recast_n = aw_recast_r.u16()
+    aw_recast_ids = tuple(aw_recast_r.u32() for _ in range(aw_recast_n))
+    aw_recast_uid = aw_recast_r.u64(); aw_recast_slot = aw_recast_r.u8()
+    aw_recast_done = aw_recast_r.pos == len(aw_recast_r.data)
+    aw_pending = awake_gers()[aw_starter]["awake"]
+    failures += not step(
+        "0x507B cs_awake_recast_ger charges 3x2 stones and stores two distinct "
+        "pending candidates alongside the active skill",
+        aw_recast_status == 1 and aw_recast_n == 2 and len(set(aw_recast_ids)) == 2
+        and all(x > 0 for x in aw_recast_ids)
+        and aw_recast_uid == aw_starter and aw_recast_slot == 1 and aw_recast_done
+        and aw_pending == [(1, aw_skill, 0, aw_recast_ids)]
+        and awake_item_count(20043) == 794,
+        f"status={aw_recast_status} n={aw_recast_n} ids={aw_recast_ids} "
+        f"uid={aw_recast_uid}/{aw_recast_slot}/{aw_recast_done} "
+        f"pending={aw_pending} stones={awake_item_count(20043)}")
+
+    aw_bad_ex = Reader(aw.call(
+        0x507D, struct.pack(">QBI", aw_starter, 1, 999999)).payload).u8()
+    aw_chosen = aw_recast_ids[0] if aw_recast_ids[0] != aw_skill else aw_recast_ids[1]
+    aw_ex_r = Reader(aw.call(
+        0x507D, struct.pack(">QBI", aw_starter, 1, aw_chosen)).payload)
+    aw_ex_status = aw_ex_r.u8(); aw_ex_uid = aw_ex_r.u64()
+    aw_ex_slot = aw_ex_r.u8(); aw_ex_skill = aw_ex_r.u32()
+    aw_ex_done = aw_ex_r.pos == len(aw_ex_r.data)
+    aw_after_ex = awake_gers()[aw_starter]["awake"]
+    aw_recast2_r = Reader(aw.call(
+        0x507B, struct.pack(">QBB", aw_starter, 1, 1)).payload)
+    aw_recast2_ok = (aw_recast2_r.u8() == 1 and aw_recast2_r.u16() == 1)
+    aw_recast2_id = aw_recast2_r.u32() if aw_recast2_ok else 0
+    aw_recast2_r.u64(); aw_recast2_r.u8()
+    aw_cancel_r = Reader(aw.call(
+        0x5080, struct.pack(">QB", aw_starter, 1)).payload)
+    aw_cancel_status = aw_cancel_r.u8(); aw_cancel_uid = aw_cancel_r.u64()
+    aw_cancel_slot = aw_cancel_r.u8(); aw_cancel_done = aw_cancel_r.pos == len(aw_cancel_r.data)
+    aw_final = awake_gers()[aw_starter]["awake"]
+    failures += not step(
+        "0x507D exchanges to a pending candidate (rejecting non-candidates) and "
+        "0x5080 cancels pending picks while keeping the active skill",
+        aw_bad_ex == 4 and aw_ex_status == 1 and aw_ex_uid == aw_starter
+        and aw_ex_slot == 1 and aw_ex_skill == aw_chosen and aw_ex_done
+        and aw_after_ex == [(1, aw_chosen, 0, ())]
+        and aw_recast2_ok and aw_recast2_id > 0 and aw_cancel_status == 1
+        and aw_cancel_uid == aw_starter and aw_cancel_slot == 1 and aw_cancel_done
+        and aw_final == [(1, aw_chosen, 0, ())],
+        f"bad={aw_bad_ex} ex={aw_ex_status}/{aw_ex_uid}/{aw_ex_slot}/"
+        f"{aw_ex_skill}/{aw_ex_done} after_ex={aw_after_ex} "
+        f"recast2={aw_recast2_ok}/{aw_recast2_id} "
+        f"cancel={aw_cancel_status}/{aw_cancel_uid}/{aw_cancel_slot}/"
+        f"{aw_cancel_done} final={aw_final}")
+    aw.close()
+
     viewer.close()
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

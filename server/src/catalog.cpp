@@ -253,6 +253,12 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       proto.is_divine = true;
       if (const std::string* name = row.Get("gername")) proto.name = *name;
       proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
+      // initTempleteSRGer writes setSubStar(1) before reading `super_star`,
+      // which may override it to 0/1/2.
+      proto.sub_star = 1;
+      if (const std::string* value = row.Get("super_star")) {
+        proto.sub_star = static_cast<uint8_t>(ToU32(value));
+      }
       proto.is_light = ToU32(row.Get("islight")) != 0;
       proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
       proto.attack = ToU32(row.Get("gerAttack"));
@@ -333,6 +339,117 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
         awake_skill_index_[proto.id] = awake_skills_.size();
         awake_skills_.push_back(std::move(proto));
       }
+    }
+  }
+
+  // `xml/description/awakeunlock`: three `awakeger` rows (index 0 regular,
+  // 1 mega, 2 super) with MaxAwakeSkill and UnlockGerRank1..5.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/description/awakeunlock");
+    if (!text.empty()) {
+      for (const XmlRow& row : ParseXmlRows(text, "awakeger")) {
+        const uint32_t index = ToU32(row.Get("index"));
+        if (index > 2) continue;
+        AwakeUnlockProto proto;
+        proto.class_id = static_cast<uint8_t>(index);
+        proto.max_awake_skill = static_cast<uint8_t>(ToU32(row.Get("MaxAwakeSkill")));
+        for (size_t slot = 0; slot < proto.unlock_ranks.size(); ++slot) {
+          const std::string key = "UnlockGerRank" + std::to_string(slot + 1);
+          proto.unlock_ranks[slot] = static_cast<uint8_t>(ToU32(row.Get(key)));
+        }
+        awake_unlocks_[index] = proto;
+      }
+    }
+  }
+  // The two awake cost tables are nested, so parse their blocks by hand.
+  // AwakeConsume root children are `<IsMega value=N>` -> `<level ...>` ->
+  // `<ConsumeItem itemtypeid number/>`; ResetAwakeConsume root children are
+  // `<level value=N>` with either flat ConsumeItem rows (levels 1..3) or one
+  // `<Ger typeID=...>` block per spirit (levels 4..5).
+  {
+    const auto collect_items = [](std::string_view body,
+                                  std::vector<AwakeConsumeItemProto>* out) {
+      size_t pos = 0;
+      while ((pos = body.find("<ConsumeItem", pos)) != std::string_view::npos) {
+        const size_t end = body.find('>', pos);
+        if (end == std::string_view::npos) break;
+        const std::string tag(body.substr(pos, end - pos));
+        AwakeConsumeItemProto item;
+        item.item_type_id = AttrU32(tag, "itemtypeid");
+        item.item_num = AttrU32(tag, "number");
+        if (item.item_type_id != 0 && item.item_num != 0) out->push_back(item);
+        pos = end + 1;
+      }
+    };
+    const std::string awake_text = ReadFile(decoded_dir + "/xml/item/AwakeConsume");
+    size_t class_pos = 0;
+    while ((class_pos = awake_text.find("<IsMega", class_pos)) != std::string::npos) {
+      const size_t open_end = awake_text.find('>', class_pos);
+      if (open_end == std::string::npos) break;
+      const uint32_t class_id = AttrU32(awake_text.substr(class_pos, open_end - class_pos),
+                                        "value");
+      size_t class_end = awake_text.find("</IsMega>", open_end);
+      if (class_end == std::string::npos) class_end = awake_text.size();
+      const std::string_view class_body(awake_text.data() + open_end + 1,
+                                        class_end - open_end - 1);
+      class_pos = class_end + 9;
+      if (class_id > 2) continue;
+      size_t level_pos = 0;
+      while ((level_pos = class_body.find("<level", level_pos)) !=
+             std::string_view::npos) {
+        const size_t level_open_end = class_body.find('>', level_pos);
+        if (level_open_end == std::string_view::npos) break;
+        const std::string level_tag(
+            class_body.substr(level_pos, level_open_end - level_pos));
+        const uint32_t level = AttrU32(level_tag, "value");
+        size_t level_end = class_body.find("</level>", level_open_end);
+        if (level_end == std::string_view::npos) level_end = class_body.size();
+        const std::string_view level_body(
+            class_body.substr(level_open_end + 1, level_end - level_open_end - 1));
+        level_pos = level_end + 8;
+        if (level == 0 || level > 5) continue;
+        AwakeLevelConsumeProto& consume = awake_consumes_[class_id][level];
+        consume.level = static_cast<uint8_t>(level);
+        consume.consume_same_ger_num =
+            static_cast<uint8_t>(AttrU32(level_tag, "ConsumeSameGerNum"));
+        collect_items(level_body, &consume.items);
+      }
+    }
+    const std::string reset_text =
+        ReadFile(decoded_dir + "/xml/item/ResetAwakeConsume");
+    size_t level_pos = 0;
+    while ((level_pos = reset_text.find("<level", level_pos)) != std::string::npos) {
+      const size_t open_end = reset_text.find('>', level_pos);
+      if (open_end == std::string::npos) break;
+      const std::string level_tag(reset_text.substr(level_pos, open_end - level_pos));
+      const uint32_t level = AttrU32(level_tag, "value");
+      size_t level_end = reset_text.find("</level>", open_end);
+      if (level_end == std::string::npos) level_end = reset_text.size();
+      const std::string level_body =
+          reset_text.substr(open_end + 1, level_end - open_end - 1);
+      level_pos = level_end + 8;
+      if (level == 0 || level > 5) continue;
+      ResetAwakeLevelProto& row = reset_awake_consumes_[level];
+      row.level = static_cast<uint8_t>(level);
+      size_t ger_pos = 0;
+      bool found_ger = false;
+      while ((ger_pos = level_body.find("<Ger", ger_pos)) != std::string::npos) {
+        const size_t ger_open_end = level_body.find('>', ger_pos);
+        if (ger_open_end == std::string::npos) break;
+        const std::string ger_tag(
+            level_body.substr(ger_pos, ger_open_end - ger_pos));
+        size_t ger_end = level_body.find("</Ger>", ger_open_end);
+        if (ger_end == std::string::npos) ger_end = level_body.size();
+        const uint16_t type_id = static_cast<uint16_t>(AttrU32(ger_tag, "typeID"));
+        const std::string ger_body =
+            level_body.substr(ger_open_end + 1, ger_end - ger_open_end - 1);
+        if (type_id != 0) {
+          found_ger = true;
+          collect_items(ger_body, &row.ger_items[type_id]);
+        }
+        ger_pos = ger_end + 6;
+      }
+      if (!found_ger) collect_items(level_body, &row.items);
     }
   }
 
@@ -1909,11 +2026,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     // `item/megaGer` is the server-side "can mega" whitelist; `description/mega`
     // carries the base -> result pairs. Only pairs whose result is a real
     // spirit row are kept.
-    std::unordered_set<uint16_t> mega_whitelist;
     for (const XmlRow& row : ParseXmlRows(ReadFile(decoded_dir + "/xml/item/megaGer"),
                                           "Ger")) {
       const uint16_t id = static_cast<uint16_t>(ToU32(row.Get("gertypeid")));
-      if (id != 0 && ToU32(row.Get("iscanmega")) != 0) mega_whitelist.insert(id);
+      if (id != 0 && ToU32(row.Get("iscanmega")) != 0) mega_ger_ids_.insert(id);
     }
     for (const XmlRow& row : ParseXmlRows(ReadFile(decoded_dir + "/xml/description/mega"),
                                           "mega")) {
@@ -1922,7 +2038,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       proto.mega_ger_id = static_cast<uint16_t>(ToU32(row.Get("megaGerID")));
       proto.rank = static_cast<uint8_t>(ToU32(row.Get("rank")));
       if (proto.ger_id == 0 || proto.mega_ger_id == 0) continue;
-      if (!mega_whitelist.empty() && mega_whitelist.count(proto.mega_ger_id) == 0) continue;
+      if (!mega_ger_ids_.empty() && mega_ger_ids_.count(proto.mega_ger_id) == 0) continue;
       if (FindAnyGer(proto.mega_ger_id) == nullptr) continue;
       combine_megas_.push_back(proto);
     }
@@ -2093,6 +2209,52 @@ const SkillProto* Catalog::FindSkill(uint16_t id) const {
 const AwakeSkillProto* Catalog::FindAwakeSkill(uint16_t id) const {
   const auto it = awake_skill_index_.find(id);
   return it == awake_skill_index_.end() ? nullptr : &awake_skills_[it->second];
+}
+
+uint8_t Catalog::AwakeClassOf(uint16_t type_id) const {
+  const GerProto* proto = FindAnyGer(type_id);
+  if (proto == nullptr) return 255;
+  if (proto->sub_star != 0) return 2;
+  if (mega_ger_ids_.count(type_id) != 0) return 1;
+  return 0;
+}
+
+uint8_t Catalog::AwakeMaxSkills(uint16_t type_id) const {
+  const uint8_t class_id = AwakeClassOf(type_id);
+  if (class_id > 2) return 0;
+  return awake_unlocks_[class_id].max_awake_skill;
+}
+
+uint8_t Catalog::AwakeUnlockRank(uint16_t type_id, uint8_t slot) const {
+  const uint8_t class_id = AwakeClassOf(type_id);
+  if (class_id > 2 || slot == 0 || slot > 5) return 0;
+  const AwakeUnlockProto& row = awake_unlocks_[class_id];
+  if (slot > row.max_awake_skill) return 0;
+  return row.unlock_ranks[slot - 1];
+}
+
+const AwakeLevelConsumeProto* Catalog::FindAwakeConsume(uint8_t class_id,
+                                                        uint8_t level) const {
+  if (class_id > 2 || level == 0 || level > 5) return nullptr;
+  const AwakeLevelConsumeProto& row = awake_consumes_[class_id][level];
+  if (row.level != level) return nullptr;
+  return &row;
+}
+
+bool Catalog::FindResetAwakeConsume(uint8_t slot, uint16_t type_id,
+                                    std::vector<AwakeConsumeItemProto>* out) const {
+  if (slot == 0 || slot > 5) return false;
+  const ResetAwakeLevelProto& row = reset_awake_consumes_[slot];
+  if (row.level != slot) return false;
+  if (!row.ger_items.empty()) {
+    const auto it = row.ger_items.find(type_id);
+    if (it == row.ger_items.end()) return false;
+    if (out != nullptr) *out = it->second;
+    return true;
+  }
+  if (row.items.empty()) return false;
+  if (out != nullptr) *out = row.items;
+  return true;
 }
 
 const TalentProto* Catalog::FindTalent(uint32_t id) const {

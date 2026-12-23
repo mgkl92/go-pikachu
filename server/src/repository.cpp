@@ -71,7 +71,77 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 53;
+constexpr int kSchemaVersion = 54;
+
+namespace {
+
+std::string EncodeAwakeSkills(const std::array<uint16_t, 5>& skills) {
+  std::string out;
+  for (size_t i = 0; i < skills.size(); ++i) {
+    if (i != 0) out.push_back(',');
+    out += std::to_string(skills[i]);
+  }
+  return out;
+}
+
+void DecodeAwakeSkills(const char* text,
+                       std::array<uint16_t, 5>* out) {
+  out->fill(0);
+  if (text == nullptr) return;
+  size_t slot = 0;
+  const char* p = text;
+  while (*p != '\0' && slot < out->size()) {
+    char* end = nullptr;
+    const unsigned long value = std::strtoul(p, &end, 10);
+    if (end == p) break;
+    if (value <= 0xFFFF) (*out)[slot] = static_cast<uint16_t>(value);
+    ++slot;
+    p = end;
+    if (*p == ',') ++p;
+  }
+}
+
+std::string EncodeAwakeResets(const std::array<std::vector<uint16_t>, 5>& resets) {
+  std::string out;
+  for (size_t i = 0; i < resets.size(); ++i) {
+    if (resets[i].empty()) continue;
+    if (!out.empty()) out.push_back(';');
+    out += std::to_string(i + 1);
+    out.push_back(':');
+    for (size_t j = 0; j < resets[i].size(); ++j) {
+      if (j != 0) out.push_back(',');
+      out += std::to_string(resets[i][j]);
+    }
+  }
+  return out;
+}
+
+void DecodeAwakeResets(const char* text,
+                       std::array<std::vector<uint16_t>, 5>* out) {
+  for (auto& list : *out) list.clear();
+  if (text == nullptr) return;
+  const char* p = text;
+  while (*p != '\0') {
+    char* end = nullptr;
+    const unsigned long slot = std::strtoul(p, &end, 10);
+    if (end == p) break;
+    p = end;
+    if (*p != ':') break;
+    ++p;
+    if (slot < 1 || slot > 5) break;
+    std::vector<uint16_t>& list = (*out)[slot - 1];
+    while (*p != '\0' && *p != ';') {
+      const unsigned long value = std::strtoul(p, &end, 10);
+      if (end == p) break;
+      if (value <= 0xFFFF) list.push_back(static_cast<uint16_t>(value));
+      p = end;
+      if (*p == ',') ++p;
+    }
+    if (*p == ';') ++p;
+  }
+}
+
+}  // namespace
 
 bool Repository::Open(const std::string& path) {
   Close();
@@ -1139,6 +1209,37 @@ bool Repository::Migrate() {
     version = 53;
     if (!SetUserVersion(version)) return false;
   }
+  // v53 -> v54: 觉醒 (M46f phase 2). The two wire fields sc_ger_info carries
+  // per spirit (awakeMap slot->skillID and resetAwakeMap slot->candidate
+  // list) live on the ger row as compact text so a restart preserves active
+  // skills and unpaid recast picks.
+  if (version < 54) {
+    // Guard each column: migration fixtures copy a current database and then
+    // rewind user_version, so the columns may already exist.
+    const std::pair<const char*, const char*> kGerColumns[] = {
+        {"awake_skills",
+         "ALTER TABLE ger ADD COLUMN awake_skills TEXT NOT NULL DEFAULT ''"},
+        {"awake_resets",
+         "ALTER TABLE ger ADD COLUMN awake_resets TEXT NOT NULL DEFAULT ''"},
+    };
+    for (const auto& [name, sql] : kGerColumns) {
+      bool present = false;
+      {
+        Statement stmt(db_, "PRAGMA table_info(ger)");
+        while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+          const unsigned char* col = sqlite3_column_text(stmt.stmt, 1);
+          if (col != nullptr && std::string_view(reinterpret_cast<const char*>(col)) ==
+                                   name) {
+            present = true;
+            break;
+          }
+        }
+      }
+      if (!present && !Exec(sql)) return false;
+    }
+    version = 54;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1296,8 +1397,8 @@ std::optional<Role> Repository::LoadFirstRole() {
 
 bool Repository::LoadGers(Role* role) {
   Statement stmt(db_,
-                 "SELECT id,type_id,star,level,exp,intelligence_lv,intelligence_exp "
-                 "FROM ger WHERE role_id=?1 ORDER BY id");
+                 "SELECT id,type_id,star,level,exp,intelligence_lv,intelligence_exp,"
+                 "awake_skills,awake_resets FROM ger WHERE role_id=?1 ORDER BY id");
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     Ger ger;
@@ -1309,6 +1410,12 @@ bool Repository::LoadGers(Role* role) {
     const int lv = sqlite3_column_int(stmt.stmt, 5);
     ger.intelligence_lv = static_cast<uint8_t>(lv <= 0 ? 1 : lv);
     ger.intelligence_exp = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 6));
+    DecodeAwakeSkills(
+        reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 7)),
+        &ger.awake_skill_ids);
+    DecodeAwakeResets(
+        reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 8)),
+        &ger.reset_awake_skill_ids);
     role->gers.push_back(ger);
   }
   return true;
@@ -1596,8 +1703,8 @@ bool Repository::SaveGers(Role& role) {
     if (ger.id == 0) {
       Statement insert(
           db_,
-          "INSERT INTO ger(role_id,type_id,star,level,exp,intelligence_lv,intelligence_exp) "
-          "VALUES(?1,?2,?3,?4,?5,?6,?7)");
+          "INSERT INTO ger(role_id,type_id,star,level,exp,intelligence_lv,intelligence_exp,"
+          "awake_skills,awake_resets) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)");
       insert.BindInt64(1, role.id);
       insert.BindInt64(2, ger.type_id);
       insert.BindInt(3, ger.star);
@@ -1605,6 +1712,8 @@ bool Repository::SaveGers(Role& role) {
       insert.BindInt64(5, ger.exp);
       insert.BindInt(6, ger.intelligence_lv);
       insert.BindInt64(7, static_cast<int64_t>(ger.intelligence_exp));
+      insert.BindText(8, EncodeAwakeSkills(ger.awake_skill_ids));
+      insert.BindText(9, EncodeAwakeResets(ger.reset_awake_skill_ids));
       sqlite3_step(insert.stmt);
       ger.id = sqlite3_last_insert_rowid(db_);
       continue;
@@ -1614,14 +1723,16 @@ bool Repository::SaveGers(Role& role) {
     Statement stmt(
         db_,
         "UPDATE ger SET type_id=?1,level=?2,exp=?3,star=?4,intelligence_lv=?5,"
-        "intelligence_exp=?6 WHERE id=?7");
+        "intelligence_exp=?6,awake_skills=?7,awake_resets=?8 WHERE id=?9");
     stmt.BindInt(1, ger.type_id);
     stmt.BindInt(2, ger.level);
     stmt.BindInt64(3, ger.exp);
     stmt.BindInt(4, ger.star);
     stmt.BindInt(5, ger.intelligence_lv);
     stmt.BindInt64(6, static_cast<int64_t>(ger.intelligence_exp));
-    stmt.BindInt64(7, ger.id);
+    stmt.BindText(7, EncodeAwakeSkills(ger.awake_skill_ids));
+    stmt.BindText(8, EncodeAwakeResets(ger.reset_awake_skill_ids));
+    stmt.BindInt64(9, ger.id);
     sqlite3_step(stmt.stmt);
   }
   // Drop the rows this role no longer owns.  Without this, removing a spirit

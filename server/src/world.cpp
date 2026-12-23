@@ -2034,6 +2034,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleDoTransmigration: OnRoleDoTransmigration(session, in, out); break;
     case kCmdGerEat: OnGerEat(session, in, out); break;
     case kCmdGerUpRank: OnGerUpRank(session, in, out); break;
+    case kCmdAwakeGer: OnAwakeGer(session, in, out); break;
+    case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
+    case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
+    case kCmdAwakeCancelSkill: OnAwakeCancelSkill(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerStandup: OnGerStandup(session, in, out); break;
@@ -2483,7 +2487,26 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   out->WriteU64(fight_power);                         //    low 64 bits
   out->WriteU64(ger.exp);                             //  7 gerExp
   out->WriteU64(0);                                   //  8 gerProMean
-  out->WriteU16(0);                                   //  9 awake rows (none)
+  // 9 awake rows: one per slot carrying an active skill or a pending recast,
+  // {u8 slot, u32 skillID, u8 active, u16 n, n x u32 resetAwakeIDs}. Empty
+  // slots are omitted, so the default Ger still emits a single u16 zero here.
+  uint16_t awake_rows = 0;
+  for (size_t i = 0; i < ger.awake_skill_ids.size(); ++i) {
+    if (ger.awake_skill_ids[i] != 0 || !ger.reset_awake_skill_ids[i].empty()) {
+      ++awake_rows;
+    }
+  }
+  out->WriteU16(awake_rows);
+  for (size_t i = 0; i < ger.awake_skill_ids.size(); ++i) {
+    const uint16_t skill_id = ger.awake_skill_ids[i];
+    const std::vector<uint16_t>& resets = ger.reset_awake_skill_ids[i];
+    if (skill_id == 0 && resets.empty()) continue;
+    out->WriteU8(static_cast<uint8_t>(i + 1));
+    out->WriteU32(skill_id);
+    out->WriteU8(0);
+    out->WriteU16(static_cast<uint16_t>(resets.size()));
+    for (uint16_t candidate : resets) out->WriteU32(candidate);
+  }
   out->WriteU16(0);                                   // 10 damage-rate rows (none)
   out->WriteU32(0);                                   // 11 skinID
   out->WriteU32(proto == nullptr ? 0 : proto->Attribute(27));  // 12 speed
@@ -3589,6 +3612,314 @@ void World::OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer*
               ger == nullptr ? 0 : ger->intelligence_lv,
               static_cast<unsigned long long>(ger == nullptr ? 0 : ger->intelligence_exp),
               static_cast<unsigned long long>(gained));
+}
+
+namespace {
+
+uint64_t CombineNextSeed(Role* role, uint64_t serial);
+
+bool AwakeCostsAffordable(const Role& role,
+                          const std::vector<AwakeConsumeItemProto>& items,
+                          uint64_t multiplier) {
+  for (const AwakeConsumeItemProto& item : items) {
+    const uint64_t amount = static_cast<uint64_t>(item.item_num) * multiplier;
+    switch (item.item_type_id) {
+      case 20007:
+        if (role.gold < 0 || static_cast<uint64_t>(role.gold) < amount) return false;
+        break;
+      case 20008:
+        if (role.diamond < 0 || static_cast<uint64_t>(role.diamond) < amount) return false;
+        break;
+      case 20006:
+        if (role.badge < amount) return false;
+        break;
+      case 20041:
+        if (role.pvp_point < amount) return false;
+        break;
+      default: {
+        if (amount > 0xFFFFFFFFULL) return false;
+        const ItemStack* stack = role.FindItem(item.item_type_id);
+        if (stack == nullptr || stack->count < static_cast<uint32_t>(amount)) return false;
+        break;
+      }
+    }
+  }
+  return true;
+}
+
+// Deducts a validated awake cost. `gold_changed` covers the 金币 field (0x277D
+// PushCurrency), `bag_ids` lists normal stacks to announce.
+bool AwakePayCosts(Role* role, const std::vector<AwakeConsumeItemProto>& items,
+                   uint64_t multiplier, bool* gold_changed,
+                   std::vector<uint32_t>* bag_ids) {
+  if (!AwakeCostsAffordable(*role, items, multiplier)) return false;
+  for (const AwakeConsumeItemProto& item : items) {
+    const uint64_t amount = static_cast<uint64_t>(item.item_num) * multiplier;
+    switch (item.item_type_id) {
+      case 20007:
+        role->gold -= static_cast<int64_t>(amount);
+        *gold_changed = true;
+        break;
+      case 20008:
+        role->diamond -= static_cast<int64_t>(amount);
+        *gold_changed = true;
+        break;
+      case 20006:
+        role->badge -= amount;
+        *gold_changed = true;
+        break;
+      case 20041:
+        role->pvp_point -= static_cast<uint32_t>(amount);
+        *gold_changed = true;
+        break;
+      default:
+        role->ConsumeItem(item.item_type_id, static_cast<uint32_t>(amount));
+        if (std::find(bag_ids->begin(), bag_ids->end(), item.item_type_id) ==
+            bag_ids->end()) {
+          bag_ids->push_back(item.item_type_id);
+        }
+        break;
+    }
+  }
+  return true;
+}
+
+std::vector<uint16_t> RollAwakeCandidates(const Catalog& catalog, Role* role,
+                                          uint64_t serial, size_t count,
+                                          uint16_t exclude_id = 0) {
+  std::vector<uint16_t> pool;
+  pool.reserve(catalog.awake_skills().size());
+  for (const AwakeSkillProto& skill : catalog.awake_skills()) {
+    if (exclude_id != 0 && skill.id == exclude_id) continue;
+    pool.push_back(skill.id);
+  }
+  std::mt19937_64 rng(CombineNextSeed(role, serial));
+  std::shuffle(pool.begin(), pool.end(), rng);
+  if (count < pool.size()) pool.resize(count);
+  return pool;
+}
+
+}  // namespace
+
+void World::OnAwakeGer(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_awake_ger (0x5079) {u64 gerUID, u8 slot} -> sc_awake_ger (0x507A)
+  // {u8 status, u32 skillID, u64 gerUID, u8 slot}.
+  // Activation rules come from xml/description/awakeunlock (class selected by
+  // sub_star > 0 -> super, megaGer whitelist -> mega, else regular) and
+  // xml/item/AwakeConsume (ConsumeSameGerNum duplicates + item costs).
+  uint64_t ger_uid = 0;
+  uint8_t slot = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = 1;
+  uint32_t skill_id = 0;
+  bool gold_changed = false;
+  std::vector<uint32_t> bag_ids;
+  std::vector<uint64_t> removed_uids;
+  if (!in->ReadU64(&ger_uid) || !in->ReadU8(&slot)) {
+    status = 2;
+  } else if (slot == 0 || slot > 5) {
+    status = 3;
+  } else if (role == nullptr) {
+    status = 2;
+  } else if (Ger* ger = FindGerById(role, ger_uid); ger == nullptr) {
+    status = 2;
+  } else {
+    const uint8_t max_slots = catalog_->AwakeMaxSkills(static_cast<uint16_t>(ger->type_id));
+    uint8_t next_slot = 1;
+    while (next_slot <= 5 && ger->awake_skill_ids[next_slot - 1] != 0) ++next_slot;
+    const uint8_t class_id = catalog_->AwakeClassOf(static_cast<uint16_t>(ger->type_id));
+    const AwakeLevelConsumeProto* consume =
+        catalog_->FindAwakeConsume(class_id, slot);
+    const uint8_t unlock_rank =
+        catalog_->AwakeUnlockRank(static_cast<uint16_t>(ger->type_id), slot);
+    std::vector<uint64_t> duplicates;
+    if (slot > max_slots || slot != next_slot || consume == nullptr) {
+      status = 3;
+    } else if (ger->star < unlock_rank) {
+      status = 4;
+    } else {
+      if (consume->consume_same_ger_num != 0) {
+        for (const Ger& other : role->gers) {
+          if (other.id == ger->id || other.type_id != ger->type_id) continue;
+          const bool fielded =
+              std::find(role->formation.begin(), role->formation.end(), other.id) !=
+              role->formation.end();
+          if (!fielded) duplicates.push_back(static_cast<uint64_t>(other.id));
+        }
+        std::sort(duplicates.begin(), duplicates.end());
+        if (duplicates.size() < consume->consume_same_ger_num) status = 5;
+      }
+    }
+    if (status == 1 && !AwakeCostsAffordable(*role, consume->items, 1)) status = 5;
+    if (status == 1) {
+      const std::vector<uint16_t> pool = RollAwakeCandidates(
+          *catalog_, role, ++next_combine_serial_, 1);
+      if (pool.empty()) {
+        status = 3;
+      } else {
+        skill_id = pool.front();
+        // Mutate the target before erasing duplicates: erasing invalidates
+        // vector iterators/references to other elements in role->gers.
+        ger->awake_skill_ids[slot - 1] = static_cast<uint16_t>(skill_id);
+        ger->reset_awake_skill_ids[slot - 1].clear();
+        AwakePayCosts(role, consume->items, 1, &gold_changed, &bag_ids);
+        const size_t remove_count = std::min<size_t>(
+            consume->consume_same_ger_num, duplicates.size());
+        removed_uids.assign(duplicates.begin(), duplicates.begin() + remove_count);
+        role->gers.erase(
+            std::remove_if(role->gers.begin(), role->gers.end(),
+                           [&removed_uids](const Ger& g) {
+                             return std::find(removed_uids.begin(), removed_uids.end(),
+                                              static_cast<uint64_t>(g.id)) !=
+                                    removed_uids.end();
+                           }),
+            role->gers.end());
+        repository_->SaveRole(*role);
+        if (gold_changed) PushCurrency(session);
+        PushItemCounts(session, bag_ids);
+        for (uint64_t removed : removed_uids) PushGerRemoved(session, removed);
+        PushAchievementChange(session, {kTaskConditionFightPower});
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == 1) {
+    out->WriteU32(skill_id);
+    out->WriteU64(ger_uid);
+    out->WriteU8(slot);
+  }
+  std::printf("[world] awake_ger role=%lld uid=%llu slot=%u status=%u skill=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), slot, status, skill_id);
+}
+
+void World::OnAwakeRecastGer(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_awake_recast_ger (0x507B) {u64 gerUID, u8 slot, u8 count} -> 0x507C
+  // {u8 status, u16 count, count x u32 skillID, u64 gerUID, u8 slot}.
+  // A recast keeps the active skill and replaces the slot's pending candidate
+  // list. The cost is ResetAwakeConsume's row for the slot, multiplied by the
+  // requested candidate count.
+  uint64_t ger_uid = 0;
+  uint8_t slot = 0;
+  uint8_t count = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = 1;
+  std::vector<uint16_t> candidates;
+  bool gold_changed = false;
+  std::vector<uint32_t> bag_ids;
+  std::vector<AwakeConsumeItemProto> costs;
+  if (!in->ReadU64(&ger_uid) || !in->ReadU8(&slot) || !in->ReadU8(&count)) {
+    status = 2;
+  } else if (slot == 0 || slot > 5) {
+    status = 3;
+  } else if (role == nullptr) {
+    status = 2;
+  } else if (Ger* ger = FindGerById(role, ger_uid); ger == nullptr) {
+    status = 2;
+  } else if (ger->awake_skill_ids[slot - 1] == 0) {
+    status = 3;
+  } else if (count == 0 || count > 20 ||
+             count > catalog_->awake_skills().size() ||
+             !catalog_->FindResetAwakeConsume(slot,
+                                              static_cast<uint16_t>(ger->type_id),
+                                              &costs) ||
+             !AwakeCostsAffordable(*role, costs, count)) {
+    status = 4;
+  } else {
+    candidates = RollAwakeCandidates(*catalog_, role, ++next_combine_serial_, count,
+                                     ger->awake_skill_ids[slot - 1]);
+    ger->reset_awake_skill_ids[slot - 1] = candidates;
+    AwakePayCosts(role, costs, count, &gold_changed, &bag_ids);
+    repository_->SaveRole(*role);
+    if (gold_changed) PushCurrency(session);
+    PushItemCounts(session, bag_ids);
+  }
+  out->WriteU8(status);
+  if (status == 1) {
+    out->WriteU16(static_cast<uint16_t>(candidates.size()));
+    for (uint16_t candidate : candidates) out->WriteU32(candidate);
+    out->WriteU64(ger_uid);
+    out->WriteU8(slot);
+  }
+  std::printf("[world] awake_recast role=%lld uid=%llu slot=%u count=%u status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), slot, count, status);
+}
+
+void World::OnAwakeExchangeSkill(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_awake_exchange_skill (0x507D) {u64 gerUID, u8 slot, u32 skillID} -> 0x507E
+  // {u8 status, u64 gerUID, u8 slot, u32 skillID}. The selected id must be one
+  // of the slot's pending recast candidates; applying it clears the candidate
+  // list and replaces the active skill.
+  uint64_t ger_uid = 0;
+  uint8_t slot = 0;
+  uint32_t skill_id = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = 1;
+  if (!in->ReadU64(&ger_uid) || !in->ReadU8(&slot) || !in->ReadU32(&skill_id)) {
+    status = 2;
+  } else if (slot == 0 || slot > 5) {
+    status = 3;
+  } else if (role == nullptr) {
+    status = 2;
+  } else if (Ger* ger = FindGerById(role, ger_uid); ger == nullptr) {
+    status = 2;
+  } else if (ger->reset_awake_skill_ids[slot - 1].empty()) {
+    status = 3;
+  } else {
+    std::vector<uint16_t>& pending = ger->reset_awake_skill_ids[slot - 1];
+    const auto it = std::find(pending.begin(), pending.end(),
+                              static_cast<uint16_t>(skill_id));
+    if (skill_id > 0xFFFF || it == pending.end() ||
+        catalog_->FindAwakeSkill(static_cast<uint16_t>(skill_id)) == nullptr) {
+      status = 4;
+    } else {
+      ger->awake_skill_ids[slot - 1] = static_cast<uint16_t>(skill_id);
+      pending.clear();
+      repository_->SaveRole(*role);
+    }
+  }
+  out->WriteU8(status);
+  if (status == 1) {
+    out->WriteU64(ger_uid);
+    out->WriteU8(slot);
+    out->WriteU32(skill_id);
+  }
+  std::printf("[world] awake_exchange role=%lld uid=%llu slot=%u skill=%u status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), slot, skill_id, status);
+}
+
+void World::OnAwakeCancelSkill(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_awake_cancel_skill (0x5080) {u64 gerUID, u8 slot} -> 0x5081
+  // {u8 status, u64 gerUID, u8 slot}. Drops a pending recast list without
+  // touching the active skill (the client discards its cached picks).
+  uint64_t ger_uid = 0;
+  uint8_t slot = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = 1;
+  if (!in->ReadU64(&ger_uid) || !in->ReadU8(&slot)) {
+    status = 2;
+  } else if (slot == 0 || slot > 5) {
+    status = 3;
+  } else if (role == nullptr) {
+    status = 2;
+  } else if (Ger* ger = FindGerById(role, ger_uid); ger == nullptr) {
+    status = 2;
+  } else if (ger->reset_awake_skill_ids[slot - 1].empty()) {
+    status = 3;
+  } else {
+    ger->reset_awake_skill_ids[slot - 1].clear();
+    repository_->SaveRole(*role);
+  }
+  out->WriteU8(status);
+  if (status == 1) {
+    out->WriteU64(ger_uid);
+    out->WriteU8(slot);
+  }
+  std::printf("[world] awake_cancel role=%lld uid=%llu slot=%u status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), slot, status);
 }
 
 void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
