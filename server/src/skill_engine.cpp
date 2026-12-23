@@ -64,6 +64,7 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.condition_mask = generated.condition_mask;
     def.duration = generated.duration;
     def.times = generated.times;
+    def.charge_turns = generated.charge_turns;
     if (catalog != nullptr) {
       if (const SkillProto* proto = catalog->FindSkill(def.id)) {
         def.name = proto->name;
@@ -107,8 +108,11 @@ std::vector<SkillPrimitive> BuildSkillPrimitives(const SkillDef& def) {
       (HasFamilyMask(def.family_mask, kSkillFamilyMask_DamageSingle) ||
        HasFamilyMask(def.family_mask, kSkillFamilyMask_DamageAoe) ||
        HasFamilyMask(def.family_mask, kSkillFamilyMask_MultiHit));
+  const bool charge_multi_hit =
+      def.HasTag(kSkillTagMask_Charge) && def.times > 1;
   if (has_damage) {
-    if (HasFamilyMask(def.family_mask, kSkillFamilyMask_MultiHit)) {
+    if (HasFamilyMask(def.family_mask, kSkillFamilyMask_MultiHit) ||
+        charge_multi_hit) {
       out.push_back(MakePrimitive(SkillPrimitiveKind::kMultiHit, def, damage_basis,
                                   std::max<int16_t>(1, def.times)));
     } else {
@@ -520,6 +524,50 @@ uint64_t ApplyOnDamagedPassives(BattleActor& victim, BattleTeam& victim_allies,
   return total;
 }
 
+BattleBuff* FindOrAddMarkBuff(BattleActor& target, uint32_t buff_id,
+                              int32_t speed_percent_per_stack,
+                              int32_t attack_percent_per_stack,
+                              int16_t duration, uint8_t max_stacks,
+                              int8_t source_slot, uint64_t source_attack) {
+  const uint8_t turns =
+      static_cast<uint8_t>(std::max<int>(1, std::min<int>(255, duration)));
+  BattleBuff* existing = nullptr;
+  for (BattleBuff& buff : target.buffs) {
+    if (buff.buff_id == buff_id && buff.is_debuff) {
+      existing = &buff;
+      break;
+    }
+  }
+  if (existing == nullptr) {
+    BattleBuff buff;
+    buff.buff_id = buff_id;
+    buff.is_debuff = true;
+    buff.is_permanent = false;
+    buff.stacks = 1;
+    buff.max_stacks = std::max<uint8_t>(1, max_stacks);
+    buff.turns_left = turns;
+    buff.speed_percent = speed_percent_per_stack;
+    buff.mark_attack_percent_per_stack = attack_percent_per_stack;
+    buff.source_slot = source_slot;
+    buff.source_attack = source_attack;
+    target.buffs.push_back(buff);
+    return &target.buffs.back();
+  }
+  const uint8_t cap = std::max<uint8_t>(1, max_stacks);
+  if (cap > 1 && existing->stacks < cap) {
+    ++existing->stacks;
+  } else if (cap <= 1) {
+    existing->stacks = 1;
+  }
+  existing->max_stacks = cap;
+  existing->turns_left = std::max<uint8_t>(existing->turns_left, turns);
+  existing->speed_percent = speed_percent_per_stack;
+  existing->mark_attack_percent_per_stack = attack_percent_per_stack;
+  existing->source_slot = source_slot;
+  existing->source_attack = source_attack;
+  return existing;
+}
+
 SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                           BattleTeam& allies, BattleTeam& enemies,
                           std::mt19937_64& rng, uint8_t round,
@@ -587,8 +635,25 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                     1, ScaleBasis(hit_damage, modifiers->low_hp_damage_bp));
               }
             }
-            const StatsResolver::DamageResult applied =
-                resolver.ApplyDamage(*target, hit_damage);
+            if (modifiers != nullptr &&
+                modifiers->marked_target_buff_id != 0 &&
+                modifiers->marked_target_damage_bp > 10000) {
+              for (const BattleBuff& mark : target->buffs) {
+                if (mark.buff_id == modifiers->marked_target_buff_id &&
+                    mark.is_debuff) {
+                  hit_damage = std::max<uint64_t>(
+                      1, ScaleBasis(hit_damage,
+                                    modifiers->marked_target_damage_bp));
+                  break;
+                }
+              }
+            }
+            if (modifiers != nullptr && modifiers->anti_revive) {
+              target->revive_blocked = true;
+            }
+            const StatsResolver::DamageResult applied = resolver.ApplyDamage(
+                *target, hit_damage,
+                modifiers != nullptr && modifiers->ignore_mitigation);
             if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
             last_damage_total += applied.hp_loss;
             result.total_damage += applied.hp_loss;

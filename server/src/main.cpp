@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -859,6 +860,37 @@ int SelfTest() {
                buff_debuff->chance_bp == 3000 && buff_debuff->percent2_bp == 1000 &&
                buff_debuff->duration == 3,
            "43027 carries 30% chance DoT and duration 3");
+    const pkq::GeneratedSkillEffect* charge_amaterasu =
+        pkq::FindGeneratedSkill(37202);
+    const pkq::GeneratedSkillEffect* charge_ougi =
+        pkq::FindGeneratedSkill(47199);
+    expect(charge_amaterasu != nullptr && charge_ougi != nullptr &&
+               (charge_amaterasu->tag_mask & pkq::kSkillTagMask_Charge) != 0 &&
+               charge_amaterasu->charge_turns == 1 &&
+               charge_amaterasu->times == 20 &&
+               charge_amaterasu->percent2_bp == 2500 &&
+               (charge_amaterasu->tag_mask &
+                pkq::kSkillTagMask_AntiRevive) != 0 &&
+               (charge_ougi->tag_mask & pkq::kSkillTagMask_Charge) != 0 &&
+               charge_ougi->charge_turns == 1 && charge_ougi->times == 20,
+           "37202/47199 carry charge 1 turn, 20 hits, 25% burn and anti-revive");
+    const pkq::GeneratedSkillEffect* phoenix_flame =
+        pkq::FindGeneratedSkill(38064);
+    expect(phoenix_flame != nullptr &&
+               phoenix_flame->primary_family ==
+                   pkq::SkillFamily::kStatDebuff &&
+               phoenix_flame->ratio_bp == 500 &&
+               phoenix_flame->ratio2_bp == 38000 &&
+               phoenix_flame->percent2_bp == 26000 &&
+               phoenix_flame->duration == 2 &&
+               (phoenix_flame->condition_mask &
+                pkq::kSkillConditionMask_Stack) != 0 &&
+               (phoenix_flame->timing_mask &
+                (pkq::kSkillTimingMask_BeforeAction |
+                 pkq::kSkillTimingMask_AfterAction)) ==
+                   (pkq::kSkillTimingMask_BeforeAction |
+                    pkq::kSkillTimingMask_AfterAction),
+           "38064 carries 5% speed/stack, 260% pre-action burn and 380% marked damage");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -2959,6 +2991,261 @@ int SelfTest() {
       }
       expect(equalize_damage == 3950 && hp_left == 1049,
              "37122 equalizes enemy hp+anger at round end");
+    }
+  }
+
+  // M46c-1: stacking marks (38064), post-ultimate DoT (43027), and charge
+  // release skills (37202/47199) with burn + anti-revive.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    // 43027: 30% chance after an ultimate; 10% max HP for 3 rounds.
+    {
+      bool saw_applied = false;
+      bool saw_skipped = false;
+      bool ok = true;
+      for (uint64_t seed = 1; seed <= 60; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(1000000, 1000, 1000, 1, 0);
+        hero.anger = 100;
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 43027;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        uint32_t ticks = 0;
+        uint64_t total = 0;
+        bool per_tick_ok = true;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.actor == 0 && e.skill_id == 43027 && e.action_id == 51 &&
+              e.target_slot == -1 && e.damage > 0) {
+            ++ticks;
+            total += e.damage;
+            if (e.damage > 100000000ULL) per_tick_ok = false;
+            if (e.damage < 100000000ULL &&
+                !(e.lethal && e.hp_left == 0)) {
+              per_tick_ok = false;
+            }
+          }
+        }
+        if (ticks == 3 && total == 300000000ULL) {
+          saw_applied = true;
+        } else if (ticks == 0) {
+          saw_skipped = true;
+        } else if (ticks < 3 || !per_tick_ok) {
+          ok = false;
+        }
+      }
+      expect(ok && saw_applied && saw_skipped,
+             "43027 procs after ultimate for 3 rounds of 10% max HP DoT");
+    }
+
+    // 38064: stacking mark (max 5), -5% speed per stack, 260% ATK pre-action
+    // burn per stack, and 380% damage on already marked targets.
+    {
+      pkq::BattleActor dummy = actor_of(100000, 1000, 100, -1, 1);
+      for (int i = 0; i < 7; ++i) {
+        pkq::FindOrAddMarkBuff(dummy, 38064, -5, 260, 2, 5, 1, 1000);
+      }
+      const pkq::StatsResolver resolver;
+      expect(dummy.buffs.size() == 1 && dummy.buffs[0].stacks == 5 &&
+                 dummy.buffs[0].max_stacks == 5 &&
+                 dummy.buffs[0].speed_percent == -5 &&
+                 dummy.buffs[0].turns_left == 2 &&
+                 resolver.Resolve(dummy).speed == 75,
+             "38064 mark caps at 5 stacks and reduces speed by 5% per stack");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 38064;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2101, 0, 0, &skill_catalog);
+      std::array<uint32_t, 6> hero_hits{};
+      std::array<uint32_t, 6> mark_ticks{};
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round < 1 || e.round > 6) continue;
+        if (e.actor != 0 || e.target_slot != -1) continue;
+        if (e.skill_id == 12011 && e.damage > 0) {
+          hero_hits[e.round - 1] += e.damage;
+        }
+        if (e.skill_id == 38064 && e.action_id == 51 && e.damage > 0) {
+          mark_ticks[e.round - 1] += e.damage;
+        }
+      }
+      expect(hero_hits[0] == 1000 && hero_hits[1] == 3800 &&
+                 hero_hits[2] == 3800 &&
+                 mark_ticks[0] == 2600 && mark_ticks[1] == 5200 &&
+                 mark_ticks[2] == 7800 && mark_ticks[3] == 10400 &&
+                 mark_ticks[4] == 13000 && mark_ticks[5] == 13000,
+             "38064 marks stack before action and boost marked target damage to 380%");
+    }
+    {
+      auto run_basic = [&](bool marked) -> uint32_t {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(100000, 1000000, 100, 1, 0);
+        hero.skill_slots[6] = 38064;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        pkq::BattleActor victim = actor_of(10000000, 1, 1, -1, 1);
+        if (marked) {
+          pkq::BattleBuff mark;
+          mark.buff_id = 38064;
+          mark.is_debuff = true;
+          mark.speed_percent = -5;
+          mark.mark_attack_percent_per_stack = 260;
+          mark.source_slot = 1;
+          mark.source_attack = 1000000;
+          mark.turns_left = 2;
+          mark.max_stacks = 5;
+          victim.buffs.push_back(mark);
+        }
+        enemy.Add(victim);
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, 2102, 0, 0, &skill_catalog);
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 0 && e.damage > 0) return e.damage;
+        }
+        return 0;
+      };
+      const uint32_t normal_damage = run_basic(false);
+      const uint32_t marked_damage = run_basic(true);
+      expect(normal_damage > 0 &&
+                 marked_damage == normal_damage * 380 / 100,
+             "38064 marked targets take 380% basic attack damage");
+    }
+
+    // 37202: one turn of charge, then 20 hits x 50% ATK ignoring mitigation,
+    // permanent 25% energy-cap burn, and repeat charge on the next turn.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 37202;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1, 1, -1, 1);
+      rival.energy_max = 80;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2103, 0, 0, &skill_catalog);
+      std::array<uint32_t, 31> hit_counts{};
+      uint32_t burn_ticks = 0;
+      uint64_t burn_total = 0;
+      bool bad_hit = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.skill_id != 37202) continue;
+        if (e.damage == 500) {
+          if (e.round <= 30) ++hit_counts[e.round];
+        } else if (e.damage == 20 && e.action_id == 51 &&
+                   e.target_slot == -1) {
+          ++burn_ticks;
+          burn_total += e.damage;
+        } else if (e.damage > 0) {
+          bad_hit = true;
+        }
+      }
+      bool rounds_ok = true;
+      for (uint8_t r = 1; r <= 30; ++r) {
+        const uint32_t want = (r % 2 == 0) ? 20u : 0u;
+        if (hit_counts[r] != want) rounds_ok = false;
+      }
+      expect(rounds_ok && !bad_hit && burn_ticks == 29 &&
+                 burn_total == 580,
+             "37202 charges 1 round, hits 20x500 every other round and burns 25% energy cap");
+    }
+
+    // 37202 ignores invulnerability and blocks the target's revive passive.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 37202;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000, 1, 1, -1, 1);
+      rival.revive_charges = 1;
+      rival.revive_hp_percent = 100;
+      pkq::BattleBuff invuln;
+      invuln.buff_id = 37213;
+      invuln.turns_left = 5;
+      invuln.damage_taken_percent = -100;
+      rival.buffs.push_back(invuln);
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2104, 0, 0, &skill_catalog);
+      uint32_t hits = 0;
+      bool all_500 = true;
+      bool any_revive = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.skill_id == 37202 && e.damage > 0) {
+          ++hits;
+          if (e.damage != 500) all_500 = false;
+        }
+        if (e.revived || e.heal > 0) any_revive = true;
+      }
+      expect(result.win && hits == 2 && all_500 && !any_revive,
+             "37202 ignores invulnerability and prevents the target from reviving");
+    }
+
+    // 47199: ultimate-slot charge skill consumes anger on release and then
+    // returns to the normal skill.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000, 100, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 47199;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1, 1, -1, 1);
+      rival.energy_max = 80;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2105, 0, 0, &skill_catalog);
+      uint32_t round1_ougi = 0;
+      uint32_t round2_ougi = 0;
+      bool round3_normal = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0) continue;
+        if (e.skill_id == 47199 && e.damage == 500) {
+          if (e.round == 1) ++round1_ougi;
+          if (e.round == 2) ++round2_ougi;
+        }
+        if (e.round == 3 && e.skill_id == 12011 && e.damage == 1000) {
+          round3_normal = true;
+        }
+      }
+      expect(round1_ougi == 0 && round2_ougi == 20 && round3_normal,
+             "47199 charges in round 1, releases in round 2 and resets anger");
     }
   }
 

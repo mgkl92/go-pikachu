@@ -16,8 +16,8 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 
 - `vertical_slice.py`：**419 PASS ×2**（同一测试库、两个不同账号各跑一遍）
 - `persistence_check.py`：**269 PASS**（含 SIGKILL 重启与旧库迁移）
-- `stub_report.py --no-log`：259 implemented / 997 stubs
-- 当前代码基线：M46b-3 本提交（上一轮 M46b-2e `eee6ef0`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `stub_report.py --no-log`：262 implemented / 994 stubs
+- 当前代码基线：M46c-1 本提交（上一轮 M46b-3 `9b71147`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -32,13 +32,17 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   真实 PvP/回放/魔藤/膜拜/飞机矿/龙穴共 10 个 world 战斗入口接入 6v6，仍默认关闭，
   需 `PKQ_TEAM_BATTLE=1` 且双方总单位数 >2 才启用，等待 M46b-4 真机回归后再切换默认；
   `vertical_slice.py` 已隔离日签随机 20001 依赖，独立端口切片全绿。
+- M46c-1 已完成层数式标记/DoT 与蓄力天照：38064 凤炎 5 层标记（每层 -5% 速度、
+  出手前 260% 攻击/层伤害、已标记目标 380% 伤害）、43027 必杀后 30% 概率 3 回合
+  10% 最大生命 DoT、37202/47199 蓄力 1 回合后 20 段 50% 攻击（无视无敌/减伤）、
+  目标能量上限 25% 永久灼烧与禁复活；解析器新增 `charge` 标签与 `charge_turns`。
 - M46b-2e 已完成触发时机族：on_damaged（27235 反弹链接）、on_crit（17204 最小
   暴击模型：基础暴击率为 0，仅按被动明示概率判定、不虚构暴击倍率）、on_dodge
   （43029 复用 damage_negate 判定蓄能双倍）、round_end（37122/47118 电场均衡，
   顺序 DoT → HoT → 护盾充能 → buff 递减 → round_end 被动）。
 - M46 后续待办（按优先级）：M46b-4 真机 Frida 回归；后续机制组
-  层数式 DoT、蓄力/天照、复制/召唤/链接/决斗、on_death 专属（秽土转生/星核涅槃）、
-  chakra 与鬼影状态；awakeSkill/roletalent/zskill_des/medal_skill 元数据整合
+  on_death 专属（秽土转生/星核涅槃）、查克拉消耗、鬼影状态、复制/召唤/链接/决斗；
+  awakeSkill/roletalent/zskill_des/medal_skill 元数据整合
   （zskill_des 24 个非主表 id 单独排期）。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：

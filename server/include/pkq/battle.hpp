@@ -39,6 +39,11 @@ struct BattleBuff {
   uint8_t shield_recharge_delay = 0;   // rounds to wait before refilling charges
   uint8_t shield_recharge_left = 0;    // countdown while depleted
   int32_t dot_percent_per_turn = 0;    // damage-over-time share of max HP
+  int32_t dot_energy_percent_per_turn = 0;  // damage share of target energy cap
+  int32_t mark_attack_percent_per_stack = 0;  // pre-action hit share of source ATK
+  uint64_t source_attack = 0;          // source ATK snapshot for mark ticks
+  int8_t source_slot = 0;              // source wire slot for logs
+  uint8_t max_stacks = 1;              // stacking limit for mark/buff refresh
   int32_t heal_percent_per_turn = 0;   // heal-over-time share of max HP
   int32_t heal_taken_percent = 0;      // outgoing healing modifier on this target
   int32_t reflect_percent = 0;         // reflected share in basis points (100% = 10000)
@@ -73,6 +78,9 @@ struct BattleActor {
   uint8_t revive_charges = 0;
   uint16_t revive_hp_percent = 100;
   uint32_t revive_skill_id = 0;
+  bool revive_blocked = false;  // set by anti-revive hits (37202/47199)
+  uint8_t charge_left = 0;      // remaining charge turns before release
+  uint16_t charge_skill_id = 0; // skill being charged
   std::vector<BattleBuff> buffs;
 };
 
@@ -133,7 +141,8 @@ class StatsResolver {
   static uint64_t ScaleByPercent(uint64_t base, int32_t percent);
   // Applies the target's damage-taken modifiers, consumes shield charges, and
   // removes the target's HP. Returns the HP loss and absorbed damage.
-  DamageResult ApplyDamage(BattleActor& target, uint64_t raw) const;
+  DamageResult ApplyDamage(BattleActor& target, uint64_t raw,
+                           bool ignore_mitigation = false) const;
 };
 
 // Ordered 6v6 roster. Add() fills a missing uid/slot deterministically so a

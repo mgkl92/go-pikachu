@@ -44,6 +44,7 @@ struct SkillDef {
   uint32_t condition_mask = 0;
   int16_t duration = 0;
   int16_t times = 0;
+  int16_t charge_turns = 0;  // charge turns before release (0 = not a charge skill)
 
   [[nodiscard]] bool HasFamily(SkillFamily family) const {
     return (family_mask & (1u << static_cast<uint8_t>(family))) != 0;
@@ -142,7 +143,20 @@ struct SkillCastModifiers {
   int32_t damage_bp = 10000;          // outgoing damage scale, 100% = 10000
   int32_t low_hp_threshold_bp = 0;   // target HP share threshold, 100% = 10000
   int32_t low_hp_damage_bp = 10000;  // multiplier when below the threshold
+  // A stacking mark carried by a passive: targets already marked take this
+  // outgoing damage multiplier (e.g. 38064 凤炎 -> 380%).
+  uint32_t marked_target_buff_id = 0;
+  int32_t marked_target_damage_bp = 10000;
+  bool ignore_mitigation = false;  // ignores invulnerability / damage-reduction buffs
+  bool anti_revive = false;        // hits block the target's revive passives
 };
+
+// Applies a stacking mark buff to one target. Exposed for battle scheduling.
+BattleBuff* FindOrAddMarkBuff(BattleActor& target, uint32_t buff_id,
+                              int32_t speed_percent_per_stack,
+                              int32_t attack_percent_per_stack,
+                              int16_t duration, uint8_t max_stacks,
+                              int8_t source_slot, uint64_t source_attack);
 
 // Applies the immediate primitives of `skill` to the supplied teams using a
 // caller-owned seeded RNG. Triggered/passive/conditional wrappers are metadata

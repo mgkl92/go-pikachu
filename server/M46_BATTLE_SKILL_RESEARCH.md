@@ -670,8 +670,12 @@ class StatsResolver {
   trigger/conditional；每族使用 §3.4 代表断言 + 新增 per-family 测试。
 - **M46b-4**：用 §6.2 真机动作流回归 6v6，覆盖随机种子、回合上限、平局/失败、
   奖励三链表和伤害排名。
+- **M46c-1（已完成）**：层数式标记/DoT 与蓄力/天照机制组（38064 凤炎、43027
+  必杀后概率 DoT、37202/47199 蓄力+灼烧+禁复活），详见 §8.8。
+- **M46c-2（待办）**：on_death 专属（秽土转生/星核涅槃）、查克拉消耗、鬼影状态、
+  复制/召唤/链接/决斗。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
-  其余 997 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
+  其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
 ---
 
@@ -1067,3 +1071,75 @@ python3 tools/vertical_slice.py 12392 m46b3x
 - `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），新增步骤 4b2 校验
   move/unload/standup/锁槽拒绝且布阵宝石仍挂在原精灵；
 - 临时服务与 `/tmp/pkq_m46b3.*`、`/tmp/pkq_check.db*` 已清理，未触碰 12381/12380。
+
+### 8.8 M46c-1：层数式标记/DoT 与蓄力天照
+
+#### 解析器补充
+
+- `tools/skill_coverage.py` 新增 `charge` 标签与 `charge_turns` 参数：匹配
+  “蓄力 N 回合”以及“需要一回合进行蓄力”，代表为 37202 天照、47199 天照.奥义
+  （均 `charge_turns=1, times=20, percent2_bp=2500, anti_revive`）与 38084
+  天照.血瞳。
+- `GeneratedSkillEffect` / `SkillDef` 末尾追加 `charge_turns`；重新生成
+  `include/pkq/skill_effects_generated.hpp`。由于 tag 名按字母排序，新标签会让
+  其后 tag 位序整体后移；源码全部使用 `kSkillTagMask_*` 命名常量，不依赖数值。
+- `--self-check` 的 timing 代表新增 `37202 -> (normal_attack, charge)`；生成表保持
+  `1483/1483`、`UNKNOWN PENDING (0)`、20 代表/20 族。
+
+#### 战斗接入
+
+- **38064 凤凰火炎（层数标记）**：`BattleBuff` 新增内部字段
+  `max_stacks / mark_attack_percent_per_stack / source_attack / source_slot`；
+  `FindOrAddMarkBuff` 把命中标记叠加至 5 层并刷新到 2 回合，每层 `speed_percent=-5`
+  （`StatsResolver` 已按层数乘算），出手前按
+  `source_attack * 260% * stacks` 造成一次 `action_id=51` 火焰伤害；已有标记的目标
+  受到凤王伤害时按 `ratio2_bp=38000` 放大到 380%（技能走
+  `SkillCastModifiers::marked_target_*`，普攻在 `basic_attack` 中同样检查）。
+- **43027 灵魂割裂（必杀后概率 DoT）**：`run_post_action_passives` 在必杀动作后按
+  `chance_bp=3000` 掷概率，对本次必杀命中的存活目标挂 3 回合
+  `dot_percent_per_turn=percent2_bp/100=10`；回合末 DoT 计算改为显式乘 `stacks`。
+  既有测试中 `stacks=1` 的 DoT 数值不变。
+- **37202/47199 天照（蓄力 1 回合）**：`BattleActor` 新增内部字段
+  `charge_left / charge_skill_id`。选中带 `charge` 标签的技能时消耗本回合进入蓄力；
+  下一回合无论怒气直接释放并清空蓄力（必杀槽释放时仍消耗 100 怒气并清零）。
+  释放时仅执行伤害族 primitive（`times=20` 走多段），`ignore_mitigation` 无视无敌/
+  减伤使 20 段各 50% 攻击生效，`anti_revive` 在命中前给目标打
+  `revive_blocked`（`ApplyDamage` 的 `revive_charges` 分支检查它）。
+- **灼烧与禁复活**：蓄力技能带 `dot` 标签且目标存活时，挂永久 `dot_energy_percent_per_turn
+  =25`（按目标 `energy_max` 的 25% 每回合扣血，直到死亡，不再随回合递减）。
+  `BattleBuff` 新增 `dot_energy_percent_per_turn`；回合末 DoT 队列同时收集
+  `dot_percent_per_turn`（最大生命）与 `dot_energy_percent_per_turn`（能量上限），
+  前者按层数乘算。
+
+#### 自测断言
+
+- 生成表元数据：37202/47199 的 `charge` 标签/`charge_turns=1`/`times=20`/
+  `percent2_bp=2500`/`anti_revive`；38064 的 `ratio_bp=500`/`ratio2_bp=38000`/
+  `percent2_bp=26000`/`duration=2`/stack 条件/before_action+after_action 时机。
+- 动态：43027 必杀后 30% 概率触发 3 回合 10% 最大生命 DoT（同时覆盖触发与未触发
+  种子）；38064 标记在 1..5 层递进/封顶、速度 `100->75`、出手前 2600→13000 伤害
+  及已标记目标 380% 增伤（技能与普攻两条路径）；37202 奇数回合蓄力/偶数回合 20 段
+  500 伤害与 29 次 20 点能量上限灼烧；37202 穿透无敌并无视复活；47199 必杀槽
+  蓄力、释放清零怒气并回到普攻。
+
+#### 验证记录（M46c-1）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB 起服务；账号前缀互异（避免公会名 12 字节碰撞），
+# 两个账号之间重启同一 DB 的临时服务（清空内存态 talk_ring/karos 状态）：
+python3 tools/vertical_slice.py 12392 m46c1x
+python3 tools/vertical_slice.py 12392 z46c1z
+```
+
+- 构建、`--self-test`（新增 M46c-1 元数据与动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件
+  与 `--cpp` 输出逐字节一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍为 v53，无迁移）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380；`stub_report.py --no-log` 保持 `262 implemented / 994 stubs`。

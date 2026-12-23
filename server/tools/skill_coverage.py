@@ -424,6 +424,10 @@ def classify(record: SkillRecord) -> None:
     ):
         _add(families, tags, "passive", "passive")
 
+    # ---- charge (蓄力) ----------------------------------------------------
+    if re.search(r"蓄力", compact):
+        tags.append("charge")
+
     # ---- special unique mechanics ----------------------------------------
     special_keywords = re.search(
         r"秒杀|直接击杀|变身|变身成|形态|极巨化|决斗|查克拉|羁绊|契约|献祭|"
@@ -647,6 +651,10 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
     for m in re.finditer(r"拥有\s*(\d+)\s*个[^，。；\n]{0,6}宝玉", compact):
         charges.append(int(m.group(1)))
         break
+    charge_turns = 0
+    if "蓄力" in compact:
+        m = re.search(r"蓄力\s*(\d+)\s*回合", compact)
+        charge_turns = int(m.group(1)) if m else 1
     energy_values: list[int] = []
     for m in re.finditer(
         r"(降低|减少|扣除|消耗|恢复|回复|增加|提升)[^，。；\n]{0,30}?(\d+)\s*点?能量",
@@ -669,6 +677,7 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
         "flat_values": flat_values,
         "energy_values": energy_values,
         "charges": charges,
+        "charge_turns": charge_turns,
         "stats": stats,
         "timings": timings,
         "conditions": conditions,
@@ -786,6 +795,7 @@ def run_self_check(records: list[SkillRecord]) -> list[str]:
         "17204": ("on_crit", None),
         "43029": ("on_dodge", "dodge_charge"),
         "37122": ("round_end", "resource_equalize"),
+        "37202": ("normal_attack", "charge"),
     }
     for skill_id, (timing, tag) in timing_representatives.items():
         rec = by_id.get(skill_id)
@@ -1016,6 +1026,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
     lines.append("  uint32_t condition_mask = 0; // trigger conditions (low_hp_target, crit, dodge, ...)")
     lines.append("  int16_t duration = 0;       // first duration in rounds")
     lines.append("  int16_t times = 0;          // first hit / trigger count")
+    lines.append("  int16_t charge_turns = 0;   // charge turns before release (0 = not a charge skill)")
     lines.append("};")
     lines.append("")
     lines.append("inline constexpr GeneratedSkillEffect kGeneratedSkillEffects[] = {")
@@ -1067,6 +1078,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
         multiplier_bp = _multiplier_bp(r)
         duration = int(durations[0]) if durations else 0
         hit_times = int(times[0]) if times else 0
+        charge_turns = int(r.params.get("charge_turns", 0))
         target_shape = ("SkillTargetShape::kAoe"
                         if r.params.get("target_shape") == "aoe"
                         else "SkillTargetShape::kSingle")
@@ -1076,7 +1088,7 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
             f"{families_mask}u, {tags_mask}ULL, {stat_mask}ULL, "
             f"{ratio_bp}, {ratio2_bp}, {percent_bp}, {percent2_bp}, "
             f"{chance_bp}, {flat_value}, {energy_value}, {charge_count}, {reflect_bp}, {multiplier_bp}, "
-            f"{timing_mask}u, {condition_mask}u, {duration}, {hit_times}}},"
+            f"{timing_mask}u, {condition_mask}u, {duration}, {hit_times}, {charge_turns}}},"
         )
     lines.append("};")
     lines.append(f"inline constexpr size_t kGeneratedSkillEffectCount = "
