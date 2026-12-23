@@ -688,8 +688,10 @@ class StatsResolver {
   详见 §8.15。
 - **M46c-9（已完成）**：决斗濒死/胜利增益/连斗（37137/47137、37140/37142/
   47139），详见 §8.16。
-- **M46c-10（待办）**：复制（17337/27337 等）；38073-75 炼炎空间；
-  37259/38014 月相切换；链接在 DoT/反击等非直接命中路径的传导暂缓。
+- **M46c-10（已完成）**：37259 月之誓约（满月/新月切换、满月禁攻与保护、
+  新月全体攻击），详见 §8.17。
+- **M46c-11（待办）**：复制（17337/27337 等）；38073-75 炼炎空间；
+  38014 究极之月；链接在 DoT/反击等非直接命中路径的传导暂缓。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1646,6 +1648,62 @@ python3 tools/vertical_slice.py 12392 z46c9z
 ```
 
 - 构建、`--self-test`（新增决斗强化元数据/动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.17 M46c-10：月之誓约（37259）
+
+#### 月相状态与切换
+
+- `BattleActor` 新增内部字段 `lunar_stance`（是否拥有 37259）、`lunar_phase`
+  （0 = 满月，1 = 新月）与 `lunar_protect`（当前满月保护的队友）。
+- 开场被动调度识别 37259 后设置 `lunar_stance=true`、`lunar_phase=0`。
+- 回合开始时统一处理月相：
+  - 清除双方所有角色的 `lunar_protect`；
+  - `round 1` 保持初始满月；`round >= 2` 起每回合开始切换一次月相
+    （满月 ↔ 新月）；
+  - 若切换/处于满月：从同队其他存活角色中随机选 1 个设置 `lunar_protect=true`
+    （除月神外；没有队友则无人受保护）；
+  - 若为新月的月相：不设置保护，上一回合的保护已在上一步清除。
+- **满月**：`lunar_stance && lunar_phase == 0` 的角色在自身回合跳过行动
+  （`skipped=true`），不消耗查克拉、不触发技能/普攻/决斗。
+- **新月**：`lunar_stance && lunar_phase == 1` 的角色攻击目标变为敌方全体：
+  - `SelectTargets` 对敌对 primitive 直接返回全部存活敌人（技能/控制/减益等）；
+  - 普攻分支改为对每个存活敌人依次执行 `basic_attack`（共享一次 action_critical
+    判定与统一的后处理/日志区间）。
+- **满月保护**：`StatsResolver::ApplyDamage` 对 `lunar_protect` 目标套用与
+  `moon_guard` 相同的 1 血截断（`hp_loss` 最大到 `hp-1`，`hp=1` 时为 0，
+  不触发死亡/复活）；切换新月时保护被清除，之后可正常死亡。
+
+#### 自测断言
+
+- 生成表：37259 为 `Control`、`Aoe`，带 `RoundStart` 时机与 `State`/`Round`
+  条件。
+- 动态：
+  - 满月（第 1 回合）持有者不产生任何伤害日志；敌方 15041 AOE 命中被保护的
+    队友时 `damage=999, hp_left=1, lethal=false`；
+  - 新月（第 2 回合）持有者释放 12011 同时命中 `-1` 与 `-2`，各 `damage=1000`；
+    保护已清除，该队友在第 2 回合 AOE 中 `lethal=true, hp_left=0`；
+  - 无主动技能时，新月（第 2 回合）普攻分别命中 `-1` 与 `-2`（`action_id=21`），
+    满月（第 1 回合）完全不攻击。
+
+#### 验证记录（M46c-10）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c0x
+python3 tools/vertical_slice.py 12392 z46c0z
+```
+
+- 构建、`--self-test`（新增月相元数据/动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；

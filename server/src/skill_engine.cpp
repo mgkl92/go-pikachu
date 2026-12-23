@@ -270,6 +270,7 @@ std::vector<BattleActor*> SelectTargets(const SkillDef& def,
     return {&caster};
   }
   // Hostile targeting.
+  if (caster.lunar_stance && caster.lunar_phase == 1) return alive;
   if (def.HasTag(kSkillTagMask_TargetLowestHp)) {
     BattleActor* lowest = alive.front();
     for (BattleActor* actor : alive) {

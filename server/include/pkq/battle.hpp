@@ -99,6 +99,9 @@ struct BattleActor {
   uint16_t dodge_bp = 0;  // percentage dodge chance, 10000 = 100%
   bool control_immune = false;  // 37257/47255 moon: immune to control and ghost marks
   bool moon_guard = false;      // 37257/47255 moon: lethal damage leaves 1 HP
+  bool lunar_stance = false;    // 37259 月之誓约: toggling full/new moon
+  uint8_t lunar_phase = 0;      // 0 = full moon, 1 = new moon
+  bool lunar_protect = false;   // 37259 full-moon protected ally (1 HP floor)
   uint8_t duel_guard_hits = 0;  // 37137/47137: remaining duel hits fully ignored
   bool duel_last_stand_used = false;  // 37137/47137: once per life
   std::vector<BattleBuff> buffs;

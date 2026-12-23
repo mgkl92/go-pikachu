@@ -169,7 +169,7 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
                      }),
       target.buffs.end());
   uint64_t hp_loss = std::min<uint64_t>(remaining, target.hp);
-  if (target.moon_guard && hp_loss >= target.hp) {
+  if ((target.moon_guard || target.lunar_protect) && hp_loss >= target.hp) {
     hp_loss = target.hp > 1 ? static_cast<uint64_t>(target.hp - 1) : 0;
   }
   target.hp -= static_cast<uint32_t>(hp_loss);
@@ -437,6 +437,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             actor.dodge_bp = static_cast<uint16_t>(std::min<int32_t>(
                 10000, static_cast<int32_t>(actor.dodge_bp) +
                            def->percent_bp));
+          }
+          if (def->id == 37259) {
+            actor.lunar_stance = true;
+            actor.lunar_phase = 0;
+            actor.lunar_protect = false;
           }
           if (def->HasTag(kSkillTagMask_ControlImmune)) {
             actor.control_immune = true;
@@ -2421,6 +2426,32 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   constexpr uint8_t kMaxRounds = 30;
   for (uint8_t round = 1; round <= kMaxRounds; ++round) {
     result.rounds = round;
+    // 37259 月之誓约: round 1 starts in full moon, then toggles every round.
+    for (size_t camp = 0; camp < 2; ++camp) {
+      for (size_t i = 0; i < teams[camp].count; ++i) {
+        teams[camp].members[i].lunar_protect = false;
+      }
+    }
+    for (size_t camp = 0; camp < 2; ++camp) {
+      for (size_t i = 0; i < teams[camp].count; ++i) {
+        BattleActor& owner = teams[camp].members[i];
+        if (!owner.lunar_stance || owner.hp == 0) continue;
+        if (round > 1) owner.lunar_phase = owner.lunar_phase == 0 ? 1 : 0;
+        if (owner.lunar_phase == 0) {
+          std::vector<BattleActor*> candidates;
+          for (size_t j = 0; j < teams[camp].count; ++j) {
+            BattleActor& ally = teams[camp].members[j];
+            if (&ally == &owner || ally.hp == 0) continue;
+            candidates.push_back(&ally);
+          }
+          if (!candidates.empty()) {
+            std::uniform_int_distribution<size_t> pick(0,
+                                                       candidates.size() - 1);
+            candidates[pick(rng)]->lunar_protect = true;
+          }
+        }
+      }
+    }
     if (skills != nullptr) {
       // Round-start dispels (37081/47078): execute only the dispel primitive
       // and skip weather/state-gated awakenings (37058/47057).
@@ -2475,6 +2506,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         continue;
       }
       if (attacker.repair_left > 0) {
+        skipped = true;
+        continue;
+      }
+      if (attacker.lunar_stance && attacker.lunar_phase == 0) {
         skipped = true;
         continue;
       }
@@ -2675,12 +2710,27 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       }
 
       if (!handled_by_skill) {
-        BattleActor* defender = foe_team.FirstAlive();
-        if (defender == nullptr) break;
+        std::vector<BattleActor*> basic_targets;
+        if (attacker.lunar_stance && attacker.lunar_phase == 1) {
+          for (size_t i = 0; i < foe_team.count; ++i) {
+            if (foe_team.members[i].hp > 0) {
+              basic_targets.push_back(&foe_team.members[i]);
+            }
+          }
+        } else {
+          BattleActor* defender = foe_team.FirstAlive();
+          if (defender != nullptr) basic_targets.push_back(defender);
+        }
+        if (basic_targets.empty()) break;
         const bool action_critical = roll_action_crit(attacker, false);
         const size_t action_log_begin = result.log.size();
-        basic_attack(attacker, *defender, 0, true, round, &foe_team,
-                     action_critical);
+        for (BattleActor* defender : basic_targets) {
+          if (attacker.hp == 0 || defender == nullptr || defender->hp == 0) {
+            continue;
+          }
+          basic_attack(attacker, *defender, 0, true, round, &foe_team,
+                       action_critical);
+        }
         const size_t action_log_end = result.log.size();
         run_attacked_counters(attacker, own_team, foe_team, round,
                               action_log_begin, action_log_end);

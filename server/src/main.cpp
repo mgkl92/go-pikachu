@@ -1124,6 +1124,18 @@ int SelfTest() {
                (duel_veteran->condition_mask &
                 pkq::kSkillConditionMask_Stack) != 0,
            "37137/47137/37140/37142/47139 duel upgrades carry metadata");
+    const pkq::GeneratedSkillEffect* lunar_stance =
+        pkq::FindGeneratedSkill(37259);
+    expect(lunar_stance != nullptr &&
+               lunar_stance->primary_family == pkq::SkillFamily::kControl &&
+               lunar_stance->target_shape == pkq::SkillTargetShape::kAoe &&
+               (lunar_stance->timing_mask &
+                pkq::kSkillTimingMask_RoundStart) != 0 &&
+               (lunar_stance->condition_mask &
+                pkq::kSkillConditionMask_State) != 0 &&
+               (lunar_stance->condition_mask &
+                pkq::kSkillConditionMask_Round) != 0,
+           "37259 lunar stance carries round-start state metadata");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -4555,6 +4567,97 @@ int SelfTest() {
     expect(again.won && again.rounds == 1 && again.round1_targets[0] &&
                again.round1_targets[1] && again.round1_max <= 675,
            "37142 immediately chain-duels another enemy without a damage buff");
+  }
+
+  // M46c-10: 37259 lunar stance (full-moon skip/protect, new-moon AOE).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 37259;
+      player.Add(hero);
+      player.Add(actor_of(1000, 1, 1, 2, 0));
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor bomber = actor_of(1000000000, 3000, 50, -1, 1);
+      bomber.skill_slots[0] = 15041;
+      enemy.Add(bomber);
+      enemy.Add(actor_of(1000000000, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3001, 0, 0, &skill_catalog);
+      bool round1_no_attack = true;
+      bool ally_guarded_round1 = false;
+      bool round2_aoe_1 = false;
+      bool round2_aoe_2 = false;
+      bool ally_died_round2 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.actor_slot == 1 &&
+            e.damage > 0) {
+          round1_no_attack = false;
+        }
+        if (e.round == 1 && e.actor == 1 && e.skill_id == 15041 &&
+            e.target_slot == 2 && e.damage == 999 && e.hp_left == 1 &&
+            !e.lethal) {
+          ally_guarded_round1 = true;
+        }
+        if (e.round == 2 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage == 1000) {
+          if (e.target_slot == -1) round2_aoe_1 = true;
+          if (e.target_slot == -2) round2_aoe_2 = true;
+        }
+        if (e.round == 2 && e.actor == 1 && e.skill_id == 15041 &&
+            e.target_slot == 2 && e.lethal && e.hp_left == 0) {
+          ally_died_round2 = true;
+        }
+      }
+      expect(round1_no_attack && ally_guarded_round1 && round2_aoe_1 &&
+                 round2_aoe_2 && ally_died_round2,
+             "37259 full moon skips attack and guards an ally until new moon");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[6] = 37259;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      enemy.Add(actor_of(1000000000, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3002, 0, 0, &skill_catalog);
+      bool round1_no_attack = true;
+      bool round2_basic_all = false;
+      bool hit_1 = false;
+      bool hit_2 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.damage > 0) {
+          round1_no_attack = false;
+        }
+        if (e.round == 2 && e.actor == 0 && e.action_id == 21 &&
+            e.skill_id == 0 && e.damage > 0) {
+          if (e.target_slot == -1) hit_1 = true;
+          if (e.target_slot == -2) hit_2 = true;
+          if (hit_1 && hit_2) round2_basic_all = true;
+        }
+      }
+      expect(round1_no_attack && round2_basic_all,
+             "37259 new moon makes a basic attack hit every living enemy");
+    }
   }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
