@@ -18,7 +18,7 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 - `persistence_check.py`：**270 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退）
 - `stub_report.py --no-log`：262 implemented / 994 stubs
-- 当前代码基线：M46c-16 本提交（上一轮 M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+- 当前代码基线：M46e 本提交（含 M46d 元数据合并；上一轮 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -98,9 +98,24 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   暴击模型：基础暴击率为 0，仅按被动明示概率判定、不虚构暴击倍率）、on_dodge
   （43029 复用 damage_negate 判定蓄能双倍）、round_end（37122/47118 电场均衡，
   顺序 DoT → HoT → 护盾充能 → buff 递减 → round_end 被动）。
-- M46 后续待办（按优先级）：awakeSkill / roletalent / medal_skill
-  元数据整合（zskill_des 24 个非主表 id 单独排期）；38016/38018、
-  38017、38074 的 5% 无视无敌已完成 M46c-16（§8.24）。
+- M46d 已完成 awakeSkill / roletalent / medal_skill 元数据整合（§8.25）：
+  生成表追加 191 条 awake、4,920 条 talent point、30 条 medal 行；`Catalog`
+  与 `SkillCatalog` 按独立命名空间查询（awake 1101..1106 不覆盖主表，
+  talent point 支持 u32 id，medal 映射主表 43001..43030 且保留
+  damage_type 冲突审计值）；`BattleActor` 增加默认空的 awake/medal 被动槽，
+  现有 seeded 1v1/6v6 行为不变；无 schema 迁移。
+- M46e 已完成奖章组合（medal_combination 灵能阵，7 条）与奖章技能（43001..43030）
+  战斗接入（§8.26）：`medal_combination` 解析进 `Catalog`/`SkillCatalog` 独立命名空间，
+  `BattleActor::medal_combination_ids` 在开场由 `ApplyMedalCombinations` 施加团队
+  破甲/攻击/护甲、减伤 10%、增伤 5%、20% 血量盾与 3 回合连击 buff；`medal_skill_ids`
+  补齐 43003/07/11 必杀后破防、43010/14/18/28 必杀后随机队友护盾/减伤、
+  43012/16/20 血量斩杀、43015/19 必杀后 3/5 连击、43021 团队打断、43022 复活
+  50% 怒气、43023 禁复活+击杀后自伤 -50%、43030 死亡后全队 HOT 10%×3；
+  现有 1v1/6v6 默认空槽行为不变，无 schema 迁移。
+- M46 后续待办（按优先级）：`zskill_des` 24 个主表缺失技能单独排期；
+  觉醒（awakeSkill）被动运行时与 `awakeunlock` 状态（预计 schema v54）；
+  天赋树 point 效果与角色持久化/协议；奖章穿戴/组合选择协议与背包持久化
+  （当前仅战斗参数与效果层，未接 `cs_medal_*` stub）。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 

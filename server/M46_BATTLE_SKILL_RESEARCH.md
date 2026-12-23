@@ -297,7 +297,7 @@ return *(int *)(this + 0x34) - 5U < 4;
 | `skill/awakeSkill` | XML | 191 `<skill>` | 觉醒被动技能（独立 skillID 体系，如 1101+） |
 | `skill/roletalent` | XML | 39 `<talent>` / 4,920 `<point>` | 天赋树与天赋点效果 |
 | `zskill_des` | TSV | 96 数据行 / 24 唯一 skill_id | Z 技能/闪光技能描述；**24 个 skill_id 均不在主技能表** |
-| `medal/medal_skill` | TSV | 31 | 勋章技能 |
+| `medal/medal_skill` | TSV | 30 | 勋章技能 |
 | `prayger/prayger_ger_skill` | TSV | 28 | 祈福技能 |
 | `campdefense/campdefense_skill` | TSV | 12 | 营地防守技能 |
 | `alphager_breakskill` | TSV | 2 | Alpha 突破技能 |
@@ -310,7 +310,9 @@ return *(int *)(this + 0x34) - 5U < 4;
 | `ger_fightNum_to_buff` | XML | 36 `<battle>` | 上阵数量 → 战力 buff（按 pos 递增 toadd） |
 
 这些辅助表在 M46a 只建立索引；**M46b 需要把 awaken/talent/Z 技能合并进统一
-`SkillDef`，但不要把它们算成主表 1,483 条的一部分**。
+`SkillDef`，但不要把它们算成主表 1,483 条的一部分**。M46d 已接入
+`awakeSkill` / `roletalent` / `medal_skill`（见 §8.25）；`zskill_des` 的 24 个
+主表缺失 id 仍单独排期，不与本轮合并。
 
 ### 3.4 分类规则与结果
 
@@ -2257,3 +2259,153 @@ python3 tools/vertical_slice.py 12392 w46c2b
 - `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
   未触碰 12381/12380。测试账号前 6 个字符需互异（膜拜公会名为
   `膜拜` + `account[:6]`，否则第二账号 guild 重名返回 3）。
+
+### 8.25 M46d：awakeSkill / roletalent / medal_skill 元数据整合
+
+#### 只读审计结论
+
+- `xml/skill/awakeSkill`：191 条 `<skill>`，字段 `skillID/skillName/skillRank/`
+  `skillIcon/skillDescription/value1/value2`；id 按 7 档成组（1101..5827）。
+  描述含 `{prop ...}` 颜色标签与 `%0.2f` 占位符，需用 `value1/value2` 代入，
+  且“血量”统一按“生命”口径分类。归一化后分类为
+  `stat_buff 49 / heal 36 / passive 28 / trigger 25 / aura 21 / shield 18 / control 14`，
+  `unknown 0`。与主技能表有 6 个数值重叠（1101..1106），但语义不同
+  （主表 1101=魔龙之力，awake 1101=斗志-I），不能按 id 覆盖主表。
+- `xml/skill/roletalent`：39 个 `<talent>`、4,920 个 `<point>`、50 个 `<lock>`；
+  `<talent>` 字段 `talentid/posx/posy/icon/icon1/rankcost/name/name1`，
+  `<points max>` 给出每棵树点数，`<locks tatoltalent>` + `<lock needid needpoint>`
+  给出前置条件，`<point>` 含 `pointid/des/level1/rank/num1/updateneed/time`。
+  point id 为 11001..122030，超出 u16 且属于角色天赋状态而非精灵技能槽；
+  与主表有 163 个数值相同 id，同样不能直接合并。分类为
+  `aura 2160 / stat_buff 1035 / energy 845 / shield 300 / passive 300 / reflect 90 /
+  lifesteal 90 / heal 55 / control 45`，`unknown 0`。
+- `xml/medal/medal_skill`：TSV 30 条数据行（id 1..30），`skill_id` 43001..43030
+  全部已存在于主技能表，名称/描述一致（去掉解码尾部替换字符后比对）；
+  但 30 行 `damage_type=1` 与主表对应行 `damageType=8` 全部冲突，因此主表字段
+  保持权威、medal 行保留原始值供审计。奖章还涉及佩戴槽与组合阵法，本轮只做
+  技能元数据映射，不实现奖章系统/协议。
+- `zskill_des` 的 24 个主表缺失 id 不在本轮范围，继续单独排期。
+
+#### 合并方案与落地
+
+- `tools/skill_coverage.py` 增加辅助表解析与 self-check，保持主表 1,483 条
+  口径不变，仅追加三个独立生成表：
+  `kGeneratedAwakeSkillEffects[191]`、`kGeneratedTalentPointEffects[4920]`、
+  `kGeneratedMedalSkills[30]`。主表 `kGeneratedSkillEffectCount` 与原有
+  `GeneratedOnlyCount/CatalogOnlyCount` 语义不变；`--cpp` 仍由工具生成，不手改。
+- `Catalog` 新增 typed 解析与只读入口：
+  `FindAwakeSkill` / `awake_skills`、`FindTalent` / `FindTalentPoint` / `talents` /
+  `talent_points`、`FindMedalSkill` / `FindMedalSkillRow` / `medal_skills`；
+  加载日志新增一行辅助表计数。
+- `SkillCatalog` 用独立命名空间承载三类来源：
+  - main 表仍由 `Find(id)` 查询；medal 表把 43001..43030 标为 `kMedal` 来源位，
+    `FindMedalSkill(skill_id)` 返回主表 `SkillDef`，`FindMedalSkillByRow(row_id)` 映射行 id；
+  - awake 使用 `FindAwake(id)` / `awake_skills()`，不写入主表 `by_id_`，保证
+    1101..1106 不互相覆盖；
+  - talent point 使用 `FindTalentPoint(point_id)` / `talent_points()`，支持 u32 id。
+- `SkillDef` 增加 `source` 与 `source_mask`（`SkillSource::kMain/kAwake/kTalentPoint/kMedal`）
+  及 `HasSource`。`BattleActor` 增加默认空的 `awake_skill_ids` / `medal_skill_ids`
+  槽位；`CollectPassiveSkillIds` 合并精灵原被动槽与 medal id（主表命名空间），
+  `CollectAwakeSkillIds` 单独返回 awake id，避免数值碰撞误查主表。
+- 不改 SQLite schema（仍 v53），不改协议与手持状态；现有 seeded 1v1/6v6 战斗
+  因新槽位默认为空而保持字节/数值行为不变。觉醒/天赋/奖章的持久化与 UI/协议
+  接入后续单独排期。
+
+#### 自测与验证
+
+- self-test 新增断言：辅助记录数（191/4920/30）、main 1101 与 awake 1101 隔离、
+  awake 1201 血量→生命/3101 30% 光环/5101 冰冻、talent 51001 1% 攻击光环/
+  81001 -10 能量、u32 point id、medal 行映射与来源位、被动收集不把 awake id
+  混入主表命名空间。
+- `skill_coverage.py --self-check` 新增辅助来源断言：overlap 1101..1106、
+  三条代表 awake/talent、30 条 medal 全在主表及 damage_type 冲突计数。
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 23487 --db /tmp/pkq_m46d_persist.db
+# 独立端口 + 独立 fresh DB，各跑一个账号：
+python3 tools/vertical_slice.py 23492 m46da1
+python3 tools/vertical_slice.py 23493 m46db2
+```
+
+- 构建、`--self-test`、ctest 通过；`skill_coverage.py` 主表
+  `1483/1483`、`UNKNOWN PENDING (0)`、`SELF-CHECK PASSED`（aux awake=191 /
+  talents=39 / points=4920 / medal=30）；`persistence_check.py` 与
+  `vertical_slice.py` 均 `ALL CHECKS PASSED`。临时服务/DB 已清理，未触碰
+  12381/12380。
+
+### 8.26 M46e：medal_combination 灵能阵与奖章技能战斗接入
+
+#### 只读审计与接入口径
+
+- `xml/medal/medal_combination`：TSV 头
+  `id, combination_type, combination_name, combination_compose_medal, combination_des`，
+  7 条数据行，`combination_type` 1=三奖章、2=四奖章：
+  1. 破敌先机（43001/43002/43005）：全体破甲 +500
+  2. 会心一击（43003/43004/43006）：全体攻击力 +1000
+  3. 龟从甲意（43007/43008/43011）：全体护甲 +1000
+  4. 坚韧之躯（43007/43011/43010）：全体受到伤害 -10%
+  5. 蓄意轰拳（43009/43010/43013/43014）：全体造成伤害 +5%
+  6. 光辉之盾（43012/43015/43016/43018）：开场全体附加自身生命 20% 护盾
+  7. 古金之力（43012/43016/43019/43020）：开场全体连击 buff，每回合发动 2 次
+     攻击，持续 3 回合
+  组合 id 1..7 与主技能 id 冲突，必须放入独立生成表/命名空间；生成器按描述补齐
+  “提高/增加 N 点”的 `flat_value`，并将“受到伤害减少/造成伤害增加”归正为
+  `shield(减伤)`/`stat_buff(伤害值)`，7 条全部可分类且无 unknown。
+- `medal_skill` 30 条（43001..43030）继续映射主表；M46e 在
+  `SkillCatalog` 新增 `FindMedalCombination`/`medal_combinations()`，生成表为
+  `GeneratedMedalCombinationEffect[7]`，来源位 `SkillSource::kMedalCombination`。
+- 战斗侧新增 `BattleActor::medal_combination_ids` 与公开入口
+  `ApplyMedalCombinations(const SkillCatalog&, BattleTeam&)`，在
+  `ResolveTeamBattle` 开场被动调度后按存活成员 dedupe 组合 id 并施加永久/限时
+  buff（`MedalCombinationBuffId` 隔离主技能 buff id）。`BattleStats` 新增
+  `armor`/`armor_break`；`BattleBuff` 新增 `armor_flat`/`armor_break_flat`、
+  `shield_hp`/`shield_hp_max`（先于百分比护盾吸收并在耗尽后移除）、
+  `attacks_per_turn`（回合内额外普攻）。`StatsResolver` 增加 43022 复活
+  `revive_anger_percent`（默认 100，43022=50）。
+
+#### 奖章技能补齐（仅在 `medal_skill_ids` 显式携带时生效）
+
+- 已由既有调度覆盖：43001/05/09/13/17 连击追击、43002/06 必杀后抽能、
+  43004/08 低血倍率、43024 必杀后眩晕、43025/26 必杀前驱散、43027 必杀后
+  DoT、43029 闪避蓄能双倍。
+- 新增：
+  - 43003/07/11：必杀后目标受到伤害 +5%/+10%/+15%，持续 2 回合；
+  - 43010/14/18/28：必杀后随机存活队友获得 15%/30%/50% 减伤或 30% 血量盾；
+  - 43012/16/20：必杀后按 3%/5%/8% 概率斩杀必杀目标（禁复活）；
+  - 43015/19：必杀后随机目标 3/5 连击（不涨怒）；
+  - 43021：己方存活成员受击时 25% 概率打断来袭普攻/技能；
+  - 43022：复活回复 50% 生命与 50% 怒气；
+  - 43023：击杀目标禁复活；击杀后自身本场伤害 -50%（一次）；
+  - 43030：死亡后为存活队友施加每回合 10% 最大生命 HOT，持续 3 回合。
+- 新分支均要求 `medal_skill_ids` 显式携带对应 id，默认空槽的既有 seeded
+  1v1/6v6 行为不变；不接 `cs_medal_*` 协议与奖章背包/佩戴持久化。
+
+#### 自测与验证
+
+- self-test 新增：7 条组合元数据字段/namespace；`ApplyMedalCombinations` 全队
+  属性（攻击 2000/护甲 1000/破甲 500/减伤 -10/增伤 +5/护盾 2000/连击 2 次 ×3 回合）；
+  20% 血量盾吸收；组合 4/5 伤害对比；组合 7 第 1 回合 2 次普攻且第 4 回合恢复 1 次；
+  43003 破防 5%、43010 减伤 15%、43015/19 连击次数、43020 斩杀、
+  43022 复活 50% 怒气、43023 禁复活+伤害减半、43021 团队打断。
+- `skill_coverage.py --self-check` 增加组合表 7 条与 typo-free 分类断言，
+  输出 `medal=30 combinations=7`；生成头与仓库文件 `cmp` 一致。
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 23587 --db /tmp/pkq_m46e_persist.db
+# 独立端口 + fresh DB，各跑一个账号：
+python3 tools/vertical_slice.py 23592 tester
+python3 tools/vertical_slice.py 23593 tester2
+```
+
+- 构建、`--self-test`、ctest 通过；`skill_coverage.py` 主表 `1483/1483`、
+  `UNKNOWN PENDING (0)`、aux `awake=191 talents=39/points=4920 medal=30
+  combinations=7`；`persistence_check.py` 与 `vertical_slice.py` 均
+  `ALL CHECKS PASSED`。临时服务/DB 已清理，未触碰 12381/12380。

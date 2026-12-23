@@ -107,6 +107,8 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
   int32_t speed_percent = 0;
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;
+  int64_t armor_flat = 0;
+  int64_t armor_break_flat = 0;
   for (const BattleBuff& buff : actor.buffs) {
     const int32_t stacks = std::max<int32_t>(1, buff.stacks);
     attack_percent += buff.attack_percent * stacks;
@@ -114,6 +116,8 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
     speed_percent += buff.speed_percent * stacks;
     damage_taken_percent += buff.damage_taken_percent * stacks;
     damage_dealt_percent += buff.damage_dealt_percent * stacks;
+    armor_flat += static_cast<int64_t>(buff.armor_flat) * stacks;
+    armor_break_flat += static_cast<int64_t>(buff.armor_break_flat) * stacks;
   }
   stats.attack = ScaleByPercent(stats.attack, attack_percent);
   if (attack_flat > 0) {
@@ -122,6 +126,9 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
     const uint64_t drop = static_cast<uint64_t>(-attack_flat);
     stats.attack = drop >= stats.attack ? 0 : stats.attack - drop;
   }
+  stats.armor = armor_flat > 0 ? static_cast<uint64_t>(armor_flat) : 0;
+  stats.armor_break =
+      armor_break_flat > 0 ? static_cast<uint64_t>(armor_break_flat) : 0;
   stats.speed = ScaleByPercent(stats.speed, speed_percent);
   stats.damage_taken_percent = damage_taken_percent;
   stats.damage_dealt_percent = damage_dealt_percent;
@@ -150,7 +157,15 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
   }
   uint64_t absorbed = 0;
   for (BattleBuff& buff : target.buffs) {
-    if (buff.shield_percent <= 0 || buff.shield_charges == 0) continue;
+    if (buff.shield_hp > 0 && remaining > 0) {
+      const uint64_t absorb = std::min<uint64_t>(remaining, buff.shield_hp);
+      buff.shield_hp -= absorb;
+      remaining -= absorb;
+      absorbed += absorb;
+    }
+    if (buff.shield_percent <= 0 || buff.shield_charges == 0 || remaining == 0) {
+      continue;
+    }
     const int32_t percent =
         std::max<int32_t>(0, std::min<int32_t>(100, buff.shield_percent));
     const uint64_t absorb = remaining * static_cast<uint64_t>(percent) / 100;
@@ -164,9 +179,10 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
   target.buffs.erase(
       std::remove_if(target.buffs.begin(), target.buffs.end(),
                      [](const BattleBuff& buff) {
-                       return buff.shield_percent > 0 &&
-                              buff.shield_charges == 0 &&
-                              buff.shield_recharge_delay == 0;
+                       return (buff.shield_percent > 0 &&
+                               buff.shield_charges == 0 &&
+                               buff.shield_recharge_delay == 0) ||
+                              (buff.shield_hp_max > 0 && buff.shield_hp == 0);
                      }),
       target.buffs.end());
   uint64_t hp_loss = std::min<uint64_t>(remaining, target.hp);
@@ -187,7 +203,12 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
     if (restored == 0) restored = 1;
     if (restored > target.max_hp) restored = target.max_hp;
     target.hp = static_cast<uint32_t>(restored);
-    if (target.energy_max > 0) target.anger = target.energy_max;
+    if (target.energy_max > 0) {
+      const uint32_t anger_pct =
+          target.revive_anger_percent == 0 ? 100 : target.revive_anger_percent;
+      target.anger = static_cast<uint32_t>(
+          static_cast<uint64_t>(target.energy_max) * anger_pct / 100);
+    }
     result.revived = true;
     result.revived_hp = target.hp;
     result.lethal = false;
@@ -346,6 +367,88 @@ int32_t FlameExecuteChanceBp(uint32_t attack_count) {
   return static_cast<int32_t>(std::min<int64_t>(10000, 100 + bonus));
 }
 
+void ApplyMedalCombinations(const SkillCatalog& skills, BattleTeam& team) {
+  std::vector<uint16_t> active;
+  for (size_t i = 0; i < team.count; ++i) {
+    for (uint16_t id : team.members[i].medal_combination_ids) {
+      if (id == 0) continue;
+      if (std::find(active.begin(), active.end(), id) == active.end() &&
+          skills.FindMedalCombination(id) != nullptr) {
+        active.push_back(id);
+      }
+    }
+  }
+  for (uint16_t id : active) {
+    const SkillDef* def = skills.FindMedalCombination(id);
+    if (def == nullptr) continue;
+    const uint32_t buff_id = MedalCombinationBuffId(id);
+    for (size_t i = 0; i < team.count; ++i) {
+      BattleActor& actor = team.members[i];
+      if (actor.hp == 0) continue;
+      BattleBuff buff;
+      buff.buff_id = buff_id;
+      buff.is_debuff = false;
+      bool has_effect = false;
+      if (def->primary_family == SkillFamily::kStatBuff) {
+        const int32_t percent = def->percent_bp / 100;
+        if (def->flat_value != 0) {
+          if (def->HasStat(kSkillStatMask_Attack)) {
+            buff.attack_flat += def->flat_value;
+            has_effect = true;
+          }
+          if (def->HasStat(kSkillStatMask_Armor)) {
+            buff.armor_flat += def->flat_value;
+            has_effect = true;
+          }
+          if (def->HasStat(kSkillStatMask_ArmorBreak)) {
+            buff.armor_break_flat += def->flat_value;
+            has_effect = true;
+          }
+        }
+        if (percent != 0 && def->HasStat(kSkillStatMask_DamageValue)) {
+          buff.damage_dealt_percent += percent;
+          has_effect = true;
+        }
+        if (percent != 0 && def->HasStat(kSkillStatMask_Attack)) {
+          buff.attack_percent += percent;
+          has_effect = true;
+        }
+        if (percent != 0 && def->HasStat(kSkillStatMask_Armor)) {
+          buff.defense_percent += percent;
+          has_effect = true;
+        }
+        buff.is_permanent = true;
+      } else if (def->primary_family == SkillFamily::kShield) {
+        const int32_t percent = def->percent_bp / 100;
+        if (def->HasTiming(kSkillTimingMask_OnEnter) &&
+            def->HasStat(kSkillStatMask_Hp) && percent > 0) {
+          uint64_t pool = static_cast<uint64_t>(actor.max_hp) *
+                          static_cast<uint64_t>(percent) / 100;
+          if (pool == 0) pool = 1;
+          buff.shield_hp = pool;
+          buff.shield_hp_max = pool;
+          buff.is_permanent = true;
+          has_effect = true;
+        } else if (percent != 0) {
+          buff.damage_taken_percent -= percent;
+          buff.is_permanent = true;
+          has_effect = true;
+        }
+      } else if (def->primary_family == SkillFamily::kComboChase &&
+                 def->HasTiming(kSkillTimingMask_OnEnter) &&
+                 def->times > 1) {
+        buff.attacks_per_turn =
+            static_cast<uint8_t>(std::min<int16_t>(255, def->times));
+        buff.turns_left = static_cast<uint8_t>(
+            std::max<int16_t>(1, std::min<int16_t>(255, def->duration)));
+        buff.is_permanent = false;
+        has_effect = true;
+      }
+      if (has_effect) actor.buffs.push_back(buff);
+    }
+  }
+}
+
 BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
                                uint64_t seed, uint32_t reward_exp, uint32_t reward_gold,
                                const SkillCatalog* skills) {
@@ -434,24 +537,27 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   }
 
   auto collect_passive_ids = [](const BattleActor& actor) {
-    std::vector<uint32_t> passive_ids;
-    bool has_slots = false;
-    for (uint16_t slot : actor.skill_slots) {
-      if (slot != 0) {
-        has_slots = true;
+    return CollectPassiveSkillIds(actor);
+  };
+  auto has_medal_skill_id = [](const BattleActor& actor, uint16_t want) {
+    for (uint16_t id : actor.medal_skill_ids) {
+      if (id == want) return true;
+    }
+    return false;
+  };
+  auto try_interrupt_medal_attack = [&](const BattleTeam* defender_team) {
+    if (defender_team == nullptr) return false;
+    bool has_interrupt = false;
+    for (size_t i = 0; i < defender_team->count; ++i) {
+      const BattleActor& member = defender_team->members[i];
+      if (member.hp > 0 && has_medal_skill_id(member, 43021)) {
+        has_interrupt = true;
         break;
       }
     }
-    if (has_slots) {
-      for (size_t slot = 2; slot < actor.skill_slots.size(); ++slot) {
-        if (actor.skill_slots[slot] != 0) passive_ids.push_back(actor.skill_slots[slot]);
-      }
-    } else if (actor.skill_ids.size() > 2) {
-      for (size_t slot = 2; slot < actor.skill_ids.size(); ++slot) {
-        if (actor.skill_ids[slot] != 0) passive_ids.push_back(actor.skill_ids[slot]);
-      }
-    }
-    return passive_ids;
+    if (!has_interrupt) return false;
+    std::uniform_int_distribution<int> dist(0, 9999);
+    return dist(rng) < 2500;
   };
   auto has_passive_id_any = [&](const BattleActor& actor, uint32_t want) {
     for (uint32_t id : collect_passive_ids(actor)) {
@@ -723,6 +829,12 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
               actor.revive_hp_percent =
                   static_cast<uint16_t>(std::max<int32_t>(1, std::min<int32_t>(100, pct)));
               actor.revive_skill_id = def->id;
+              if (def->id == 43022) {
+                const int32_t anger_pct =
+                    def->ratio_bp > 0 ? def->ratio_bp / 100 : 100;
+                actor.revive_anger_percent = static_cast<uint8_t>(
+                    std::max<int32_t>(0, std::min<int32_t>(100, anger_pct)));
+              }
             }
           }
           if (def->id == 38013) {
@@ -733,6 +845,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           }
         }
       }
+    }
+    for (size_t camp = 0; camp < 2; ++camp) {
+      ApplyMedalCombinations(*skills, teams[camp]);
     }
   }
 
@@ -932,6 +1047,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   auto basic_attack = [&](BattleActor& attacker, BattleActor& defender,
                           uint16_t skill_id, bool grant_anger, uint8_t round,
                           BattleTeam* defender_team, bool critical) {
+    if (try_interrupt_medal_attack(defender_team)) return;
     const BattleStats attacker_stats = resolver.Resolve(attacker);
     const BattleStats defender_stats = resolver.Resolve(defender);
     DodgeRedirect dodge_redirect;
@@ -1015,6 +1131,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
     const bool ignore_invulnerability =
         attacker.action_ignore_invulnerability && defender.is_divine;
+    if (has_medal_skill_id(attacker, 43023) && raw_damage >= defender.hp) {
+      defender.revive_blocked = true;
+    }
     const StatsResolver::DamageResult applied =
         resolver.ApplyDamage(defender, raw_damage, ignore_invulnerability);
     const uint64_t damage = applied.hp_loss;
@@ -1196,6 +1315,90 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       if (id == 0 || id > 0xFFFF) continue;
       const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
       if (def == nullptr) continue;
+      if (has_medal_skill_id(actor, static_cast<uint16_t>(def->id)) &&
+          (def->id == 43010 || def->id == 43014 || def->id == 43015 ||
+           def->id == 43018 || def->id == 43019 || def->id == 43028)) {
+        // These medal skills are handled by run_medal_ultimate_followups with
+        // their exact single-ally / 3-or-5-hit semantics.
+        continue;
+      }
+      if (def->id == 43023 && has_medal_skill_id(actor, 43023)) {
+        // 43023: after defeating a target, the wearer deals 50% less damage
+        // for the rest of the battle (applied once).
+        bool killed = false;
+        for (size_t idx = log_begin;
+             idx < log_end && idx < result.log.size(); ++idx) {
+          const BattleLogEntry& entry = result.log[idx];
+          if (entry.actor == actor.camp && entry.lethal) {
+            killed = true;
+            break;
+          }
+        }
+        if (killed) {
+          bool has_penalty = false;
+          for (const BattleBuff& buff : actor.buffs) {
+            if (buff.buff_id == 43023) has_penalty = true;
+          }
+          if (!has_penalty) {
+            BattleBuff penalty;
+            penalty.buff_id = 43023;
+            penalty.is_debuff = false;
+            penalty.is_permanent = true;
+            penalty.damage_dealt_percent = -50;
+            actor.buffs.push_back(penalty);
+          }
+        }
+        continue;
+      }
+      if (was_ultimate && has_medal_skill_id(actor, static_cast<uint16_t>(def->id)) &&
+          def->primary_family == SkillFamily::kStatDebuff &&
+          def->HasTiming(kSkillTimingMask_AfterUltimate |
+                         kSkillTimingMask_Ultimate) &&
+          def->percent_bp > 0 && def->duration > 0 &&
+          (def->id == 43003 || def->id == 43007 || def->id == 43011)) {
+        BattleActor* target = nullptr;
+        for (size_t idx = log_end; idx > log_begin; --idx) {
+          const BattleLogEntry& entry = result.log[idx - 1];
+          if (entry.actor != actor.camp || entry.damage == 0) continue;
+          for (size_t i = 0; i < foe.count; ++i) {
+            if (foe.members[i].hp > 0 &&
+                foe.members[i].slot == entry.target_slot) {
+              target = &foe.members[i];
+              break;
+            }
+          }
+          if (target != nullptr) break;
+        }
+        if (target == nullptr) target = foe.FirstAlive();
+        if (target != nullptr &&
+            !DivineDomainBlocksSkillEffect(*target, actor)) {
+          BattleBuff* existing = nullptr;
+          for (BattleBuff& buff : target->buffs) {
+            if (buff.buff_id == def->id && buff.is_debuff) {
+              existing = &buff;
+              break;
+            }
+          }
+          if (existing == nullptr) {
+            BattleBuff debuff;
+            debuff.buff_id = def->id;
+            debuff.is_debuff = true;
+            debuff.is_permanent = false;
+            debuff.turns_left = static_cast<uint8_t>(
+                std::max<int>(1, std::min<int>(99, def->duration)));
+            debuff.damage_taken_percent += def->percent_bp / 100;
+            debuff.stacks = 1;
+            debuff.max_stacks = 1;
+            target->buffs.push_back(debuff);
+          } else {
+            existing->turns_left = std::max<uint8_t>(
+                existing->turns_left,
+                static_cast<uint8_t>(std::max<int>(1, def->duration)));
+            existing->damage_taken_percent = def->percent_bp / 100;
+          }
+        }
+        continue;
+      }
       const bool chase_timing =
           was_ultimate
               ? def->HasTiming(kSkillTimingMask_AfterUltimate | kSkillTimingMask_Ultimate)
@@ -1814,6 +2017,41 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         if (try_special_revive(dead, camp, round)) {
           death_handled[camp][i] = false;
           continue;
+        }
+        for (uint16_t medal_id : dead.medal_skill_ids) {
+          if (medal_id != 43030) continue;
+          const SkillDef* def = skills->FindMedalSkill(43030);
+          if (def == nullptr || def->percent_bp <= 0 || def->duration <= 0) {
+            continue;
+          }
+          const int32_t pct = def->percent_bp / 100;
+          const uint8_t turns = static_cast<uint8_t>(
+              std::max<int>(1, std::min<int>(99, def->duration)));
+          for (size_t j = 0; j < own.count; ++j) {
+            BattleActor& ally = own.members[j];
+            if (&ally == &dead || ally.hp == 0) continue;
+            BattleBuff* existing = nullptr;
+            for (BattleBuff& buff : ally.buffs) {
+              if (buff.buff_id == 43030) {
+                existing = &buff;
+                break;
+              }
+            }
+            if (existing == nullptr) {
+              BattleBuff hot;
+              hot.buff_id = 43030;
+              hot.is_debuff = false;
+              hot.is_permanent = false;
+              hot.turns_left = turns;
+              hot.heal_percent_per_turn = pct;
+              hot.stacks = 1;
+              hot.max_stacks = 1;
+              ally.buffs.push_back(hot);
+            } else {
+              existing->turns_left = std::max(existing->turns_left, turns);
+              existing->heal_percent_per_turn = pct;
+            }
+          }
         }
         if (is_ghost_owner(dead) || has_passive_id_any(dead, 38075)) {
           clear_ghost_marks_for(dead.uid);
@@ -2862,10 +3100,117 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
   };
 
+  auto run_medal_ultimate_followups = [&](BattleActor& attacker,
+                                          BattleTeam& own_team,
+                                          BattleTeam& foe_team, uint8_t round,
+                                          size_t log_begin, size_t log_end) {
+    if (skills == nullptr || attacker.hp == 0) return;
+    for (uint16_t medal_id : attacker.medal_skill_ids) {
+      if (attacker.hp == 0 || foe_team.AllDead()) break;
+      const SkillDef* def = skills->FindMedalSkill(medal_id);
+      if (def == nullptr) continue;
+      if (medal_id == 43010 || medal_id == 43014 || medal_id == 43018 ||
+          medal_id == 43028) {
+        // Low-voice / magic blessing: grant a random living ally a timed
+        // damage-reduction buff, or (43028) a one-shot 30% HP shield.
+        std::vector<BattleActor*> allies;
+        for (size_t i = 0; i < own_team.count; ++i) {
+          if (own_team.members[i].hp > 0) allies.push_back(&own_team.members[i]);
+        }
+        if (allies.empty()) continue;
+        BattleActor* target = allies.front();
+        if (allies.size() > 1) {
+          std::uniform_int_distribution<size_t> pick(0, allies.size() - 1);
+          target = allies[pick(rng)];
+        }
+        target->buffs.erase(
+            std::remove_if(target->buffs.begin(), target->buffs.end(),
+                           [&](const BattleBuff& buff) {
+                             return buff.buff_id == def->id;
+                           }),
+            target->buffs.end());
+        BattleBuff buff;
+        buff.buff_id = def->id;
+        buff.is_debuff = false;
+        buff.is_permanent = false;
+        buff.turns_left = static_cast<uint8_t>(
+            std::max<int>(1, std::min<int>(99, def->duration)));
+        if (medal_id == 43028) {
+          buff.shield_percent = def->percent_bp / 100;
+          buff.shield_charges = 1;
+        } else {
+          buff.damage_taken_percent = -(def->percent_bp / 100);
+        }
+        target->buffs.push_back(buff);
+      } else if (medal_id == 43012 || medal_id == 43016 || medal_id == 43020) {
+        // 秒杀 series: chance-based execution on the ultimate's victim.
+        if (!roll_chance(def->percent_bp)) continue;
+        BattleActor* victim = nullptr;
+        for (size_t idx = log_end; idx > log_begin; --idx) {
+          const BattleLogEntry& entry = result.log[idx - 1];
+          if (entry.actor != attacker.camp || entry.damage == 0) continue;
+          for (size_t i = 0; i < foe_team.count; ++i) {
+            if (foe_team.members[i].hp > 0 &&
+                foe_team.members[i].slot == entry.target_slot) {
+              victim = &foe_team.members[i];
+              break;
+            }
+          }
+          if (victim != nullptr) break;
+        }
+        if (victim == nullptr) victim = foe_team.FirstAlive();
+        if (victim == nullptr || victim->hp == 0) continue;
+        const uint32_t old_hp = victim->hp;
+        victim->revive_blocked = true;
+        victim->hp = 0;
+        BattleLogEntry kill_log;
+        kill_log.round = round;
+        kill_log.actor = attacker.camp;
+        kill_log.damage = old_hp;
+        kill_log.hp_left = 0;
+        kill_log.target_slot = victim->slot;
+        kill_log.action_id = 51;
+        kill_log.flags = 0x0030;
+        kill_log.lethal = true;
+        kill_log.actor_slot = attacker.slot;
+        kill_log.skill_id = medal_id;
+        result.log.push_back(kill_log);
+        process_deaths(round);
+      } else if (medal_id == 43015 || medal_id == 43019) {
+        // 旋风连攻: after ultimate, 3/5 random basic attacks without anger.
+        const int hits = medal_id == 43015 ? 3 : 5;
+        std::vector<BattleActor*> alive;
+        for (size_t i = 0; i < foe_team.count; ++i) {
+          if (foe_team.members[i].hp > 0) alive.push_back(&foe_team.members[i]);
+        }
+        for (int h = 0; h < hits && attacker.hp > 0 && !alive.empty(); ++h) {
+          size_t idx = 0;
+          if (alive.size() > 1) {
+            std::uniform_int_distribution<size_t> pick(0, alive.size() - 1);
+            idx = pick(rng);
+          }
+          BattleActor* target = alive[idx];
+          if (target->hp == 0) {
+            alive.erase(alive.begin() + static_cast<long>(idx));
+            continue;
+          }
+          basic_attack(attacker, *target, medal_id, false, round, &foe_team,
+                       false);
+          alive.clear();
+          for (size_t i = 0; i < foe_team.count; ++i) {
+            if (foe_team.members[i].hp > 0) alive.push_back(&foe_team.members[i]);
+          }
+        }
+        process_deaths(round);
+      }
+    }
+  };
+
   auto execute_skill_action = [&](BattleActor& attacker, BattleTeam& own_team,
                                   BattleTeam& foe_team, uint8_t round,
                                   const SkillDef& def, bool use_ultimate,
                                   bool charged_release) {
+    if (try_interrupt_medal_attack(&foe_team)) return true;
     if (use_ultimate) {
       run_pre_ultimate_passives(attacker, own_team, foe_team, round);
     }
@@ -2892,8 +3237,20 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
     const bool action_critical = roll_action_crit(attacker, use_ultimate);
     const size_t action_log_begin = result.log.size();
+    std::vector<std::pair<BattleActor*, bool>> revive_snapshot;
+    if (has_medal_skill_id(attacker, 43023)) {
+      for (size_t i = 0; i < foe_team.count; ++i) {
+        BattleActor& target = foe_team.members[i];
+        if (target.hp == 0) continue;
+        revive_snapshot.push_back({&target, target.revive_blocked});
+        target.revive_blocked = true;
+      }
+    }
     SkillCastResult cast = CastSkill(cast_def, attacker, own_team, foe_team,
                                      rng, round, &modifiers);
+    for (const auto& entry : revive_snapshot) {
+      if (entry.first->hp > 0) entry.first->revive_blocked = entry.second;
+    }
     if (!cast.cast) return false;
     if (action_critical) {
       for (BattleLogEntry& e : cast.log) {
@@ -2927,6 +3284,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       run_post_action_passives(attacker, own_team, foe_team, round,
                                use_ultimate, action_log_begin,
                                action_log_end);
+      if (use_ultimate && attacker.hp > 0 && !foe_team.AllDead()) {
+        run_medal_ultimate_followups(attacker, own_team, foe_team, round,
+                                     action_log_begin, action_log_end);
+      }
       if (action_critical && attacker.hp > 0 && !foe_team.AllDead()) {
         run_on_crit_passives(attacker, own_team, foe_team, round,
                              use_ultimate);
@@ -3328,6 +3689,28 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           if (action_critical && attacker.hp > 0 && !foe_team.AllDead()) {
             run_on_crit_passives(attacker, own_team, foe_team, round, false);
           }
+        }
+      }
+      if (turn_action_done && attacker.hp > 0 && !foe_team.AllDead()) {
+        int extra_attacks = 0;
+        for (const BattleBuff& buff : attacker.buffs) {
+          if (buff.attacks_per_turn > 1) {
+            extra_attacks = std::max(
+                extra_attacks,
+                static_cast<int>(buff.attacks_per_turn) - 1);
+          }
+        }
+        for (int extra = 0;
+             extra < extra_attacks && attacker.hp > 0 && !foe_team.AllDead();
+             ++extra) {
+          BattleActor* target = foe_team.FirstAlive();
+          if (target == nullptr) break;
+          const size_t extra_begin = result.log.size();
+          basic_attack(attacker, *target, 0, false, round, &foe_team, false);
+          run_attacked_counters(attacker, own_team, foe_team, round,
+                                extra_begin, result.log.size());
+          process_revives(extra_begin, result.log.size());
+          process_deaths(round);
         }
       }
       if (skills != nullptr && turn_action_done && attacker.hp > 0 &&

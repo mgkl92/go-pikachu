@@ -30,16 +30,21 @@ struct BattleBuff {
   int32_t attack_percent = 0;
   int32_t attack_flat = 0;
   int32_t defense_percent = 0;
+  int32_t armor_flat = 0;        // team formation flat armor bonus
+  int32_t armor_break_flat = 0;  // team formation flat armor-break bonus
   int32_t speed_percent = 0;
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;    // outgoing damage bonus, e.g. damage auras
   int32_t shield_percent = 0;          // absorb this share of the next hit
+  uint64_t shield_hp = 0;              // one-shot HP shield pool (0 = none)
+  uint64_t shield_hp_max = 0;          // initial pool, used to expire spent shield
   uint8_t shield_charges = 0;          // remaining hits the shield can absorb
   uint8_t shield_max_charges = 0;      // rechargeable shield capacity (0 = one-shot)
   uint8_t shield_recharge_delay = 0;   // rounds to wait before refilling charges
   uint8_t shield_recharge_left = 0;    // countdown while depleted
   int32_t dot_percent_per_turn = 0;    // damage-over-time share of max HP
   int32_t dot_energy_percent_per_turn = 0;  // damage share of target energy cap
+  uint8_t attacks_per_turn = 0;        // >1: extra basic attacks each round (combo 7)
   int32_t mark_attack_percent_per_stack = 0;  // pre-action hit share of source ATK
   uint64_t source_attack = 0;          // source ATK snapshot for mark ticks
   uint64_t source_uid = 0;             // mark owner for death-triggered cleanup
@@ -81,8 +86,15 @@ struct BattleActor {
   // Battle uses index 0 as normal skill and index 1 as ultimate; later slots
   // are passive/talent candidates.
   std::array<uint16_t, 13> skill_slots{};
+  // M46d auxiliary passives. Awake ids use their own namespace and must be
+  // resolved via SkillCatalog::FindAwake; medal ids alias main-table rows.
+  // Both stay empty for existing seeded battles so behavior is unchanged.
+  std::vector<uint16_t> awake_skill_ids;
+  std::vector<uint16_t> medal_skill_ids;
+  std::vector<uint16_t> medal_combination_ids;
   uint8_t revive_charges = 0;
   uint16_t revive_hp_percent = 100;
+  uint8_t revive_anger_percent = 100;  // 43022: revive restores 50% anger
   uint32_t revive_skill_id = 0;
   bool revive_blocked = false;  // set by anti-revive hits (37202/47199)
   uint8_t charge_left = 0;      // remaining charge turns before release
@@ -155,6 +167,8 @@ struct BattleStats {
   uint64_t hp = 0;
   uint64_t attack = 0;
   uint64_t defense = 0;
+  uint64_t armor = 0;        // formation armor bonus minus armor break
+  uint64_t armor_break = 0;  // formation armor-break amount
   uint64_t speed = 0;
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;
@@ -200,6 +214,16 @@ struct BattleTeam {
   BattleActor* FirstAlive();
   const BattleActor* FirstAlive() const;
 };
+
+// Reserved buff id for effects created by a medal formation (1..7).
+inline constexpr uint32_t MedalCombinationBuffId(uint16_t combination_id) {
+  return 0x4D430000u | static_cast<uint32_t>(combination_id);
+}
+
+// Applies active medal formations to every living member of `team`. Active
+// ids come from BattleActor::medal_combination_ids; duplicate ids are applied
+// once. Does nothing when the actors have no formations.
+void ApplyMedalCombinations(const SkillCatalog& skills, BattleTeam& team);
 
 // Scales a base stat by level (8% of base per level above 1).
 uint32_t ScaleStat(uint32_t base, uint16_t level);

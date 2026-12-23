@@ -59,6 +59,77 @@ struct SkillProto {
   std::string description;
 };
 
+// One row of `xml/skill/awakeSkill` (191 rows in v9.7.1). The ids live in a
+// separate namespace from `xml/skill/skill`: 1101..1106 collide numerically with
+// main skills such as 魔龙之力 but describe different awaken passives.
+struct AwakeSkillProto {
+  uint16_t id = 0;
+  uint8_t rank = 0;
+  std::string name;
+  std::string icon;
+  std::string description;
+  float value1 = 0.0f;
+  float value2 = 0.0f;
+};
+
+struct TalentLockProto {
+  uint32_t need_id = 0;
+  uint32_t need_point = 0;
+};
+
+// One node of `xml/skill/roletalent` (39 talent trees / 4920 point rows in
+// v9.7.1). Point ids exceed uint16 and are role-level passives, not spirit
+// skill slots.
+struct TalentProto {
+  uint32_t id = 0;
+  uint32_t pos_x = 0;
+  uint32_t pos_y = 0;
+  uint32_t rank_cost = 0;
+  uint32_t max_points = 0;
+  uint32_t total_talent = 0;
+  std::string name;
+  std::string name1;
+  std::string icon;
+  std::string icon1;
+  std::vector<TalentLockProto> locks;
+  std::vector<uint32_t> point_ids;
+};
+
+struct TalentPointProto {
+  uint32_t id = 0;
+  uint32_t talent_id = 0;
+  uint16_t level = 0;
+  uint8_t rank = 0;
+  int32_t num1 = 0;
+  uint32_t update_need = 0;
+  uint32_t time = 0;
+  std::string description;
+};
+
+// One data row of `xml/medal/medal_skill` (30 rows in v9.7.1). Its skill_id
+// always exists in the main skill table; the row's own damage_type=1 conflicts
+// with the main table's damageType=8, so the main row stays authoritative for
+// combat and the raw medal row is preserved for audit.
+struct MedalSkillProto {
+  uint16_t id = 0;
+  uint32_t action_id = 0;
+  uint16_t skill_id = 0;
+  uint8_t damage_type = 0;
+  std::string name;
+  std::string description;
+};
+
+// One row of `xml/medal/medal_combination` (7 formations in v9.7.1).
+// combination_type 1 = 3-medal formation, 2 = 4-medal formation. The compose
+// column lists the medal skill ids required to activate the formation.
+struct MedalCombinationProto {
+  uint16_t id = 0;
+  uint8_t type = 0;
+  std::string name;
+  std::vector<uint16_t> medal_skill_ids;
+  std::string description;
+};
+
 // One line of a chapterreward block (xml/chapter/chapterreward). `type` is the
 // table's rewardtype: 1 = item. 20007 and 20008 are the gold and diamond
 // currencies (they live on the role, not in the bag); everything else is a bag
@@ -728,6 +799,25 @@ class Catalog {
   [[nodiscard]] const std::unordered_map<uint16_t, SkillProto>& skills() const {
     return skills_;
   }
+  [[nodiscard]] const AwakeSkillProto* FindAwakeSkill(uint16_t id) const;
+  [[nodiscard]] const std::vector<AwakeSkillProto>& awake_skills() const {
+    return awake_skills_;
+  }
+  [[nodiscard]] const TalentProto* FindTalent(uint32_t id) const;
+  [[nodiscard]] const std::vector<TalentProto>& talents() const { return talents_; }
+  [[nodiscard]] const TalentPointProto* FindTalentPoint(uint32_t id) const;
+  [[nodiscard]] const std::vector<TalentPointProto>& talent_points() const {
+    return talent_points_;
+  }
+  [[nodiscard]] const MedalSkillProto* FindMedalSkill(uint16_t skill_id) const;
+  [[nodiscard]] const MedalSkillProto* FindMedalSkillRow(uint16_t row_id) const;
+  [[nodiscard]] const std::vector<MedalSkillProto>& medal_skills() const {
+    return medal_skills_;
+  }
+  [[nodiscard]] const MedalCombinationProto* FindMedalCombination(uint16_t id) const;
+  [[nodiscard]] const std::vector<MedalCombinationProto>& medal_combinations() const {
+    return medal_combinations_;
+  }
   // Spirit that uses `image` (a `gerImage`/`gercard` value such as
   // "car_ger/car_ger_17183.pvr.ccz") as one of its card images. 0 when no row
   // carries it.
@@ -1301,6 +1391,17 @@ class Catalog {
   // index = level - 1, so [0] is level 1.
   std::vector<GerIntelligenceLevelProto> intelligence_levels_;
   std::unordered_map<uint32_t, uint32_t> intelligence_item_exp_;
+  std::vector<AwakeSkillProto> awake_skills_;
+  std::unordered_map<uint16_t, size_t> awake_skill_index_;
+  std::vector<TalentProto> talents_;
+  std::unordered_map<uint32_t, size_t> talent_index_;
+  std::vector<TalentPointProto> talent_points_;
+  std::unordered_map<uint32_t, size_t> talent_point_index_;
+  std::vector<MedalSkillProto> medal_skills_;
+  std::unordered_map<uint16_t, size_t> medal_skill_index_;
+  std::unordered_map<uint16_t, size_t> medal_skill_row_index_;
+  std::vector<MedalCombinationProto> medal_combinations_;
+  std::unordered_map<uint16_t, size_t> medal_combination_index_;
 };
 
 }  // namespace pkq

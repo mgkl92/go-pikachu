@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <random>
@@ -18,10 +19,26 @@
 
 namespace pkq {
 
+// Where a SkillDef came from. Awake and talent ids overlap the main table and
+// must never be looked up through the main `Find(id)` map.
+enum class SkillSource : uint8_t {
+  kMain = 0,
+  kAwake = 1,
+  kTalentPoint = 2,
+  kMedal = 3,
+  kMedalCombination = 4,
+};
+
+inline constexpr uint8_t SkillSourceBit(SkillSource source) {
+  return static_cast<uint8_t>(1u << static_cast<uint8_t>(source));
+}
+
 // Merged view of one skill row: table text from Catalog plus the generated
 // classification/parameter metadata.
 struct SkillDef {
-  uint16_t id = 0;
+  uint32_t id = 0;
+  SkillSource source = SkillSource::kMain;
+  uint8_t source_mask = SkillSourceBit(SkillSource::kMain);
   std::string name;
   std::string description;
   uint8_t damage_type = 0;
@@ -49,6 +66,9 @@ struct SkillDef {
   int32_t chakra_cost_attack = 0;   // chakra spent per attack
   int32_t chakra_cost_damaged = 0;  // chakra spent per incoming hit
 
+  [[nodiscard]] bool HasSource(SkillSource from) const {
+    return (source_mask & SkillSourceBit(from)) != 0;
+  }
   [[nodiscard]] bool HasFamily(SkillFamily family) const {
     return (family_mask & (1u << static_cast<uint8_t>(family))) != 0;
   }
@@ -69,21 +89,57 @@ struct SkillDef {
 // Lookup over the generated table without requiring a loaded Catalog. Returns
 // nullptr for an id outside the table.
 const GeneratedSkillEffect* FindGeneratedSkill(uint16_t id);
+const GeneratedAwakeSkillEffect* FindGeneratedAwakeSkill(uint16_t id);
+const GeneratedTalentPointEffect* FindGeneratedTalentPoint(uint32_t point_id);
+const GeneratedMedalSkill* FindGeneratedMedalSkill(uint16_t skill_id);
+const GeneratedMedalCombinationEffect* FindGeneratedMedalCombination(uint16_t id);
 
 // Skill definitions keyed by skillID. `catalog` may be null in unit tests; when
 // present, the table's localized name/description are attached to each row.
+// Auxiliary sources are exposed through their own lookups:
+//   - awakeSkill: separate id namespace (1101..1106 overlap main rows)
+//   - roletalent: point ids outside u16 and role-level, not spirit slots
+//   - medal_skill: aliases existing main IDs 43001..43030 (marked with kMedal)
 class SkillCatalog {
  public:
   explicit SkillCatalog(const Catalog* catalog = nullptr);
 
   [[nodiscard]] const SkillDef* Find(uint16_t id) const;
   [[nodiscard]] const std::vector<SkillDef>& skills() const { return skills_; }
+  [[nodiscard]] const SkillDef* FindAwake(uint16_t id) const;
+  [[nodiscard]] const SkillDef* FindTalentPoint(uint32_t point_id) const;
+  [[nodiscard]] const SkillDef* FindMedalSkill(uint16_t skill_id) const;
+  [[nodiscard]] const SkillDef* FindMedalSkillByRow(uint16_t row_id) const;
+  [[nodiscard]] const SkillDef* FindMedalCombination(uint16_t id) const;
+  [[nodiscard]] const std::vector<SkillDef>& medal_combinations() const {
+    return medal_combinations_;
+  }
+  [[nodiscard]] const std::vector<SkillDef>& awake_skills() const {
+    return awake_skills_;
+  }
+  [[nodiscard]] const std::vector<SkillDef>& talent_points() const {
+    return talent_points_;
+  }
+  [[nodiscard]] size_t AwakeCount() const { return awake_skills_.size(); }
+  [[nodiscard]] size_t TalentPointCount() const { return talent_points_.size(); }
+  [[nodiscard]] size_t MedalSkillCount() const { return medal_skill_ids_.size(); }
+  [[nodiscard]] size_t MedalCombinationCount() const {
+    return medal_combinations_.size();
+  }
   [[nodiscard]] size_t CatalogOnlyCount() const { return catalog_only_count_; }
   [[nodiscard]] size_t GeneratedOnlyCount() const { return generated_only_count_; }
 
  private:
   std::vector<SkillDef> skills_;
   std::unordered_map<uint16_t, SkillDef> by_id_;
+  std::vector<SkillDef> awake_skills_;
+  std::unordered_map<uint16_t, SkillDef> awake_by_id_;
+  std::vector<SkillDef> talent_points_;
+  std::unordered_map<uint32_t, SkillDef> talent_point_by_id_;
+  std::unordered_set<uint16_t> medal_skill_ids_;
+  std::unordered_map<uint16_t, uint16_t> medal_row_to_skill_;
+  std::vector<SkillDef> medal_combinations_;
+  std::unordered_map<uint16_t, SkillDef> medal_combination_by_id_;
   size_t catalog_only_count_ = 0;
   size_t generated_only_count_ = 0;
 };
@@ -128,6 +184,13 @@ struct SkillPrimitive {
 };
 
 std::vector<SkillPrimitive> BuildSkillPrimitives(const SkillDef& def);
+
+// Passive ids from an actor's spirit slots (indices 2..) plus attached medal
+// skills, which live in the main skill namespace. Awake ids are returned
+// separately because their ids collide with main rows; they must be resolved
+// with SkillCatalog::FindAwake rather than Find.
+std::vector<uint32_t> CollectPassiveSkillIds(const BattleActor& actor);
+std::vector<uint16_t> CollectAwakeSkillIds(const BattleActor& actor);
 
 // Result of executing one skill cast. The server remains authoritative: this
 // updates actor/team HP, buffs and logs; the client only plays the resulting

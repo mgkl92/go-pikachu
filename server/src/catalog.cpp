@@ -29,6 +29,16 @@ uint32_t ToU32(const std::string* text) {
   return static_cast<uint32_t>(std::strtoul(text->c_str(), nullptr, 10));
 }
 
+int32_t ToI32(const std::string* text) {
+  if (text == nullptr || text->empty()) return 0;
+  return static_cast<int32_t>(std::strtol(text->c_str(), nullptr, 10));
+}
+
+float ToFloat(const std::string* text) {
+  if (text == nullptr || text->empty()) return 0.0f;
+  return std::strtof(text->c_str(), nullptr);
+}
+
 // `car_ger/car_ger_17183.pvr.ccz` and `car_ger_17183.pvr.ccz` are the same
 // picture, so the index is keyed by the basename without the texture suffix.
 std::string CardImageKey(std::string_view image) {
@@ -298,6 +308,199 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       }
     } else {
       std::fprintf(stderr, "[catalog] cannot read %s/xml/skill/skill\n", decoded_dir.c_str());
+    }
+  }
+
+  // `xml/skill/awakeSkill`: awaken passives, separate from the main skill id
+  // namespace (1101..1106 collide with main rows). Keep the raw row values; the
+  // generated table carries the source-specific classification.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/skill/awakeSkill");
+    if (!text.empty()) {
+      for (const XmlRow& row : ParseXmlRows(text, "skill")) {
+        AwakeSkillProto proto;
+        const uint32_t id = ToU32(row.Get("skillID"));
+        if (id == 0 || id > 0xFFFF) continue;
+        proto.id = static_cast<uint16_t>(id);
+        proto.rank = static_cast<uint8_t>(ToU32(row.Get("skillRank")));
+        if (const std::string* value = row.Get("skillName")) proto.name = *value;
+        if (const std::string* value = row.Get("skillIcon")) proto.icon = *value;
+        if (const std::string* value = row.Get("skillDescription")) {
+          proto.description = *value;
+        }
+        proto.value1 = ToFloat(row.Get("value1"));
+        proto.value2 = ToFloat(row.Get("value2"));
+        awake_skill_index_[proto.id] = awake_skills_.size();
+        awake_skills_.push_back(std::move(proto));
+      }
+    }
+  }
+
+  // `xml/skill/roletalent`: 39 talent trees, each owning a <points max> block
+  // and point rows. The tree block must be isolated because ParseXmlRows cannot
+  // associate nested point rows with their parent talent.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/skill/roletalent");
+    size_t pos = 0;
+    while ((pos = text.find("<talent", pos)) != std::string::npos) {
+      const size_t after = pos + 7;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>' &&
+          text[after] != '/') {
+        pos = after;
+        continue;
+      }
+      const size_t open_end = text.find('>', pos);
+      if (open_end == std::string::npos) break;
+      const size_t close = text.find("</talent>", open_end);
+      const size_t block_end = close == std::string::npos ? text.size() : close + 9;
+      const std::string block = text.substr(pos, block_end - pos);
+      pos = block_end;
+      const std::vector<XmlRow> talent_rows = ParseXmlRows(block, "talent");
+      if (talent_rows.empty()) continue;
+      const XmlRow& row = talent_rows.front();
+      TalentProto talent;
+      talent.id = ToU32(row.Get("talentid"));
+      if (talent.id == 0) continue;
+      talent.pos_x = ToU32(row.Get("posx"));
+      talent.pos_y = ToU32(row.Get("posy"));
+      talent.rank_cost = ToU32(row.Get("rankcost"));
+      if (const std::string* value = row.Get("name")) talent.name = *value;
+      if (const std::string* value = row.Get("name1")) talent.name1 = *value;
+      if (const std::string* value = row.Get("icon")) talent.icon = *value;
+      if (const std::string* value = row.Get("icon1")) talent.icon1 = *value;
+      for (const XmlRow& locks_row : ParseXmlRows(block, "locks")) {
+        talent.total_talent = ToU32(locks_row.Get("tatoltalent"));
+      }
+      for (const XmlRow& lock_row : ParseXmlRows(block, "lock")) {
+        TalentLockProto lock;
+        lock.need_id = ToU32(lock_row.Get("needid"));
+        lock.need_point = ToU32(lock_row.Get("needpoint"));
+        if (lock.need_id != 0 || lock.need_point != 0) {
+          talent.locks.push_back(lock);
+        }
+      }
+      for (const XmlRow& points_row : ParseXmlRows(block, "points")) {
+        talent.max_points = ToU32(points_row.Get("max"));
+      }
+      for (const XmlRow& point_row : ParseXmlRows(block, "point")) {
+        TalentPointProto point;
+        point.id = ToU32(point_row.Get("pointid"));
+        if (point.id == 0) continue;
+        point.talent_id = talent.id;
+        point.level = static_cast<uint16_t>(ToU32(point_row.Get("level1")));
+        point.rank = static_cast<uint8_t>(ToU32(point_row.Get("rank")));
+        point.num1 = ToI32(point_row.Get("num1"));
+        point.update_need = ToU32(point_row.Get("updateneed"));
+        point.time = ToU32(point_row.Get("time"));
+        if (const std::string* value = point_row.Get("des")) point.description = *value;
+        talent.point_ids.push_back(point.id);
+        talent_point_index_[point.id] = talent_points_.size();
+        talent_points_.push_back(std::move(point));
+      }
+      talent_index_[talent.id] = talents_.size();
+      talents_.push_back(std::move(talent));
+    }
+  }
+
+  // `xml/medal/medal_skill`: medals reuse main-table skill ids (43001..43030);
+  // preserve the row's raw damage_type while main skill metadata stays canonical.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/medal/medal_skill");
+    if (!text.empty()) {
+      const TsvTable table = ParseTsv(text);
+      const int id_col = table.ColumnIndex("id");
+      const int action_col = table.ColumnIndex("action_id");
+      const int skill_col = table.ColumnIndex("skill_id");
+      const int name_col = table.ColumnIndex("skill_name");
+      const int damage_col = table.ColumnIndex("damage_type");
+      const int desc_col = table.ColumnIndex("skill_description");
+      if (id_col >= 0 && skill_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(skill_col)) {
+            continue;
+          }
+          const uint32_t row_id = ToU32(&row[static_cast<size_t>(id_col)]);
+          const uint32_t skill_id = ToU32(&row[static_cast<size_t>(skill_col)]);
+          if (row_id == 0 || row_id > 0xFFFF || skill_id == 0 || skill_id > 0xFFFF) {
+            continue;
+          }
+          MedalSkillProto proto;
+          proto.id = static_cast<uint16_t>(row_id);
+          proto.skill_id = static_cast<uint16_t>(skill_id);
+          if (action_col >= 0 && row.size() > static_cast<size_t>(action_col)) {
+            proto.action_id = ToU32(&row[static_cast<size_t>(action_col)]);
+          }
+          if (name_col >= 0 && row.size() > static_cast<size_t>(name_col)) {
+            proto.name = row[static_cast<size_t>(name_col)];
+          }
+          if (damage_col >= 0 && row.size() > static_cast<size_t>(damage_col)) {
+            proto.damage_type =
+                static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(damage_col)]));
+          }
+          if (desc_col >= 0 && row.size() > static_cast<size_t>(desc_col)) {
+            proto.description = row[static_cast<size_t>(desc_col)];
+          }
+          const size_t index = medal_skills_.size();
+          medal_skill_index_[proto.skill_id] = index;
+          medal_skill_row_index_[proto.id] = index;
+          medal_skills_.push_back(std::move(proto));
+        }
+      }
+    }
+  }
+
+  // `xml/medal/medal_combination`: formation definitions. Format parsed here so
+  // battle startup can activate team-wide bonuses without client authority.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/medal/medal_combination");
+    if (!text.empty()) {
+      const TsvTable table = ParseTsv(text);
+      const int id_col = table.ColumnIndex("id");
+      const int type_col = table.ColumnIndex("combination_type");
+      const int name_col = table.ColumnIndex("combination_name");
+      const int compose_col = table.ColumnIndex("combination_compose_medal");
+      const int desc_col = table.ColumnIndex("combination_des");
+      if (id_col >= 0 && compose_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(compose_col)) {
+            continue;
+          }
+          const uint32_t id = ToU32(&row[static_cast<size_t>(id_col)]);
+          if (id == 0 || id > 0xFFFF) continue;
+          MedalCombinationProto proto;
+          proto.id = static_cast<uint16_t>(id);
+          if (type_col >= 0 && row.size() > static_cast<size_t>(type_col)) {
+            proto.type = static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(type_col)]));
+          }
+          if (name_col >= 0 && row.size() > static_cast<size_t>(name_col)) {
+            proto.name = row[static_cast<size_t>(name_col)];
+          }
+          if (desc_col >= 0 && row.size() > static_cast<size_t>(desc_col)) {
+            proto.description = row[static_cast<size_t>(desc_col)];
+          }
+          const std::string& compose = row[static_cast<size_t>(compose_col)];
+          size_t start = 0;
+          while (start <= compose.size()) {
+            const size_t comma = compose.find(',', start);
+            const size_t end = comma == std::string::npos ? compose.size() : comma;
+            const std::string item = compose.substr(start, end - start);
+            if (!item.empty()) {
+              const uint32_t medal_id = ToU32(&item);
+              if (medal_id > 0 && medal_id <= 0xFFFF) {
+                proto.medal_skill_ids.push_back(static_cast<uint16_t>(medal_id));
+              }
+            }
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+          }
+          const size_t index = medal_combinations_.size();
+          medal_combination_index_[proto.id] = index;
+          medal_combinations_.push_back(std::move(proto));
+        }
+      }
     }
   }
 
@@ -1870,6 +2073,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   }
   std::printf("[catalog] %zu skills (xml/skill/skill), %zu spirit skill slots (xml/general)\n",
               skills_.size(), ger_skill_slots);
+  std::printf("[catalog] %zu awake skills, %zu talents / %zu talent points, %zu medal skills, "
+              "%zu medal formations\n",
+              awake_skills_.size(), talents_.size(), talent_points_.size(),
+              medal_skills_.size(), medal_combinations_.size());
   return !gers_.empty();
 }
 
@@ -1881,6 +2088,37 @@ const GerProto* Catalog::FindGer(uint32_t type_id) const {
 const SkillProto* Catalog::FindSkill(uint16_t id) const {
   const auto it = skills_.find(id);
   return it == skills_.end() ? nullptr : &it->second;
+}
+
+const AwakeSkillProto* Catalog::FindAwakeSkill(uint16_t id) const {
+  const auto it = awake_skill_index_.find(id);
+  return it == awake_skill_index_.end() ? nullptr : &awake_skills_[it->second];
+}
+
+const TalentProto* Catalog::FindTalent(uint32_t id) const {
+  const auto it = talent_index_.find(id);
+  return it == talent_index_.end() ? nullptr : &talents_[it->second];
+}
+
+const TalentPointProto* Catalog::FindTalentPoint(uint32_t id) const {
+  const auto it = talent_point_index_.find(id);
+  return it == talent_point_index_.end() ? nullptr : &talent_points_[it->second];
+}
+
+const MedalSkillProto* Catalog::FindMedalSkill(uint16_t skill_id) const {
+  const auto it = medal_skill_index_.find(skill_id);
+  return it == medal_skill_index_.end() ? nullptr : &medal_skills_[it->second];
+}
+
+const MedalSkillProto* Catalog::FindMedalSkillRow(uint16_t row_id) const {
+  const auto it = medal_skill_row_index_.find(row_id);
+  return it == medal_skill_row_index_.end() ? nullptr : &medal_skills_[it->second];
+}
+
+const MedalCombinationProto* Catalog::FindMedalCombination(uint16_t id) const {
+  const auto it = medal_combination_index_.find(id);
+  if (it == medal_combination_index_.end()) return nullptr;
+  return &medal_combinations_[it->second];
 }
 
 uint32_t Catalog::FindGerByCardImage(std::string_view image) const {

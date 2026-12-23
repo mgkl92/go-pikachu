@@ -37,13 +37,52 @@ const GeneratedSkillEffect* FindGeneratedSkill(uint16_t id) {
   return nullptr;
 }
 
+const GeneratedAwakeSkillEffect* FindGeneratedAwakeSkill(uint16_t id) {
+  for (const GeneratedAwakeSkillEffect& effect : kGeneratedAwakeSkillEffects) {
+    if (effect.id == id) return &effect;
+  }
+  return nullptr;
+}
+
+const GeneratedTalentPointEffect* FindGeneratedTalentPoint(uint32_t point_id) {
+  for (const GeneratedTalentPointEffect& effect : kGeneratedTalentPointEffects) {
+    if (effect.point_id == point_id) return &effect;
+  }
+  return nullptr;
+}
+
+const GeneratedMedalSkill* FindGeneratedMedalSkill(uint16_t skill_id) {
+  for (const GeneratedMedalSkill& row : kGeneratedMedalSkills) {
+    if (row.skill_id == skill_id) return &row;
+  }
+  return nullptr;
+}
+
+const GeneratedMedalCombinationEffect* FindGeneratedMedalCombination(uint16_t id) {
+  for (const GeneratedMedalCombinationEffect& effect :
+       kGeneratedMedalCombinationEffects) {
+    if (effect.id == id) return &effect;
+  }
+  return nullptr;
+}
+
 SkillCatalog::SkillCatalog(const Catalog* catalog) {
   std::unordered_map<uint16_t, bool> seen;
+  std::unordered_set<uint16_t> medal_ids;
+  for (const GeneratedMedalSkill& row : kGeneratedMedalSkills) {
+    medal_ids.insert(row.skill_id);
+    medal_row_to_skill_[row.row_id] = row.skill_id;
+  }
   skills_.reserve(kGeneratedSkillEffectCount);
   for (size_t i = 0; i < kGeneratedSkillEffectCount; ++i) {
     const GeneratedSkillEffect& generated = kGeneratedSkillEffects[i];
     SkillDef def;
     def.id = generated.id;
+    def.source = SkillSource::kMain;
+    def.source_mask = SkillSourceBit(SkillSource::kMain);
+    if (medal_ids.count(generated.id) != 0) {
+      def.source_mask |= SkillSourceBit(SkillSource::kMedal);
+    }
     def.damage_type = generated.damage_type;
     def.primary_family = generated.primary_family;
     def.target_shape = generated.target_shape;
@@ -69,7 +108,7 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.chakra_cost_attack = generated.chakra_cost_attack;
     def.chakra_cost_damaged = generated.chakra_cost_damaged;
     if (catalog != nullptr) {
-      if (const SkillProto* proto = catalog->FindSkill(def.id)) {
+      if (const SkillProto* proto = catalog->FindSkill(static_cast<uint16_t>(def.id))) {
         def.name = proto->name;
         def.description = proto->description;
       } else {
@@ -96,11 +135,161 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
       skills_.push_back(std::move(def));
     }
   }
+  for (uint16_t id : medal_ids) {
+    if (by_id_.find(id) != by_id_.end()) medal_skill_ids_.insert(id);
+  }
+
+  // Awake skills keep their own namespace; 1101..1106 intentionally do not
+  // overwrite the main-table rows in by_id_.
+  awake_skills_.reserve(kGeneratedAwakeSkillEffectCount);
+  for (const GeneratedAwakeSkillEffect& generated : kGeneratedAwakeSkillEffects) {
+    SkillDef def;
+    def.id = generated.id;
+    def.source = SkillSource::kAwake;
+    def.source_mask = SkillSourceBit(SkillSource::kAwake);
+    def.primary_family = generated.primary_family;
+    def.target_shape = generated.target_shape;
+    def.family_mask = generated.family_mask;
+    def.tag_mask = generated.tag_mask;
+    def.stat_mask = generated.stat_mask;
+    def.ratio_bp = generated.ratio_bp;
+    def.ratio2_bp = generated.ratio2_bp;
+    def.percent_bp = generated.percent_bp;
+    def.percent2_bp = generated.percent2_bp;
+    def.chance_bp = generated.chance_bp;
+    def.flat_value = generated.flat_value;
+    def.energy_value = generated.energy_value;
+    def.reflect_bp = generated.reflect_bp;
+    def.multiplier_bp = generated.multiplier_bp;
+    def.timing_mask = generated.timing_mask;
+    def.condition_mask = generated.condition_mask;
+    def.duration = generated.duration;
+    def.times = generated.times;
+    if (catalog != nullptr) {
+      if (const AwakeSkillProto* proto = catalog->FindAwakeSkill(generated.id)) {
+        def.name = proto->name;
+        def.description = proto->description;
+      }
+    }
+    if (awake_by_id_.find(static_cast<uint16_t>(def.id)) != awake_by_id_.end()) {
+      continue;
+    }
+    awake_by_id_[static_cast<uint16_t>(def.id)] = def;
+    awake_skills_.push_back(std::move(def));
+  }
+
+  // Role talent point effects use pointid (11001..122030) and are not spirit
+  // skill slots; they remain lookup-only metadata until the role talent state
+  // is implemented.
+  talent_points_.reserve(kGeneratedTalentPointEffectCount);
+  for (const GeneratedTalentPointEffect& generated : kGeneratedTalentPointEffects) {
+    SkillDef def;
+    def.id = generated.point_id;
+    def.source = SkillSource::kTalentPoint;
+    def.source_mask = SkillSourceBit(SkillSource::kTalentPoint);
+    def.primary_family = generated.primary_family;
+    def.target_shape = generated.target_shape;
+    def.family_mask = generated.family_mask;
+    def.tag_mask = generated.tag_mask;
+    def.stat_mask = generated.stat_mask;
+    def.ratio_bp = generated.ratio_bp;
+    def.ratio2_bp = generated.ratio2_bp;
+    def.percent_bp = generated.percent_bp;
+    def.percent2_bp = generated.percent2_bp;
+    def.chance_bp = generated.chance_bp;
+    def.flat_value = generated.flat_value;
+    def.energy_value = generated.energy_value;
+    def.reflect_bp = generated.reflect_bp;
+    def.multiplier_bp = generated.multiplier_bp;
+    def.timing_mask = generated.timing_mask;
+    def.condition_mask = generated.condition_mask;
+    def.duration = generated.duration;
+    def.times = generated.times;
+    if (catalog != nullptr) {
+      if (const TalentPointProto* proto = catalog->FindTalentPoint(generated.point_id)) {
+        def.description = proto->description;
+        if (const TalentProto* talent = catalog->FindTalent(proto->talent_id)) {
+          def.name = talent->name;
+        }
+      }
+    }
+    if (talent_point_by_id_.find(def.id) != talent_point_by_id_.end()) continue;
+    talent_point_by_id_[def.id] = def;
+    talent_points_.push_back(std::move(def));
+  }
+
+  // Medal formation effects use their own id namespace (1..7) because the
+  // medal_combination ids collide with low main-table skill ids.
+  medal_combinations_.reserve(kGeneratedMedalCombinationEffectCount);
+  for (const GeneratedMedalCombinationEffect& generated :
+       kGeneratedMedalCombinationEffects) {
+    SkillDef def;
+    def.id = generated.id;
+    def.source = SkillSource::kMedalCombination;
+    def.source_mask = SkillSourceBit(SkillSource::kMedalCombination);
+    def.primary_family = generated.primary_family;
+    def.target_shape = generated.target_shape;
+    def.family_mask = generated.family_mask;
+    def.tag_mask = generated.tag_mask;
+    def.stat_mask = generated.stat_mask;
+    def.ratio_bp = generated.ratio_bp;
+    def.ratio2_bp = generated.ratio2_bp;
+    def.percent_bp = generated.percent_bp;
+    def.percent2_bp = generated.percent2_bp;
+    def.chance_bp = generated.chance_bp;
+    def.flat_value = generated.flat_value;
+    def.energy_value = generated.energy_value;
+    def.reflect_bp = generated.reflect_bp;
+    def.multiplier_bp = generated.multiplier_bp;
+    def.timing_mask = generated.timing_mask;
+    def.condition_mask = generated.condition_mask;
+    def.duration = generated.duration;
+    def.times = generated.times;
+    if (catalog != nullptr) {
+      if (const MedalCombinationProto* proto =
+              catalog->FindMedalCombination(generated.id)) {
+        def.name = proto->name;
+        def.description = proto->description;
+      }
+    }
+    if (medal_combination_by_id_.find(generated.id) !=
+        medal_combination_by_id_.end()) {
+      continue;
+    }
+    medal_combination_by_id_[generated.id] = def;
+    medal_combinations_.push_back(std::move(def));
+  }
 }
 
 const SkillDef* SkillCatalog::Find(uint16_t id) const {
   const auto it = by_id_.find(id);
   return it == by_id_.end() ? nullptr : &it->second;
+}
+
+const SkillDef* SkillCatalog::FindAwake(uint16_t id) const {
+  const auto it = awake_by_id_.find(id);
+  return it == awake_by_id_.end() ? nullptr : &it->second;
+}
+
+const SkillDef* SkillCatalog::FindTalentPoint(uint32_t point_id) const {
+  const auto it = talent_point_by_id_.find(point_id);
+  return it == talent_point_by_id_.end() ? nullptr : &it->second;
+}
+
+const SkillDef* SkillCatalog::FindMedalSkill(uint16_t skill_id) const {
+  if (medal_skill_ids_.find(skill_id) == medal_skill_ids_.end()) return nullptr;
+  return Find(skill_id);
+}
+
+const SkillDef* SkillCatalog::FindMedalSkillByRow(uint16_t row_id) const {
+  const auto it = medal_row_to_skill_.find(row_id);
+  if (it == medal_row_to_skill_.end()) return nullptr;
+  return FindMedalSkill(it->second);
+}
+
+const SkillDef* SkillCatalog::FindMedalCombination(uint16_t id) const {
+  const auto it = medal_combination_by_id_.find(id);
+  return it == medal_combination_by_id_.end() ? nullptr : &it->second;
 }
 
 std::vector<SkillPrimitive> BuildSkillPrimitives(const SkillDef& def) {
@@ -312,7 +501,7 @@ void PushDamageLog(SkillCastResult* result, const SkillDef& skill,
   entry.flags = static_cast<uint16_t>(lethal ? 0x0030 : 0x0020);
   entry.lethal = lethal;
   entry.actor_slot = caster.slot;
-  entry.skill_id = skill.id;
+  entry.skill_id = static_cast<uint16_t>(skill.id);
   result->log.push_back(entry);
 }
 
@@ -327,7 +516,7 @@ void PushHealLog(SkillCastResult* result, const SkillDef& skill, uint8_t round,
   entry.target_slot = target.slot;
   entry.heal = heal;
   entry.actor_slot = caster.slot;
-  entry.skill_id = skill.id;
+  entry.skill_id = static_cast<uint16_t>(skill.id);
   result->log.push_back(entry);
 }
 
@@ -337,24 +526,7 @@ uint64_t ScaleBasis(uint64_t base, int32_t basis_points) {
 }
 
 std::vector<uint32_t> PassiveSkillIds(const BattleActor& actor) {
-  std::vector<uint32_t> ids;
-  bool has_slots = false;
-  for (uint16_t slot : actor.skill_slots) {
-    if (slot != 0) {
-      has_slots = true;
-      break;
-    }
-  }
-  if (has_slots) {
-    for (size_t slot = 2; slot < actor.skill_slots.size(); ++slot) {
-      if (actor.skill_slots[slot] != 0) ids.push_back(actor.skill_slots[slot]);
-    }
-  } else if (actor.skill_ids.size() > 2) {
-    for (size_t slot = 2; slot < actor.skill_ids.size(); ++slot) {
-      if (actor.skill_ids[slot] != 0) ids.push_back(actor.skill_ids[slot]);
-    }
-  }
-  return ids;
+  return CollectPassiveSkillIds(actor);
 }
 
 void ApplyOnDodgePassives(BattleActor& target) {
@@ -428,6 +600,39 @@ bool RollNegatePassive(BattleActor& carrier, bool require_team_tag,
 }
 
 }  // namespace
+
+std::vector<uint32_t> CollectPassiveSkillIds(const BattleActor& actor) {
+  std::vector<uint32_t> ids;
+  bool has_slots = false;
+  for (uint16_t slot : actor.skill_slots) {
+    if (slot != 0) {
+      has_slots = true;
+      break;
+    }
+  }
+  if (has_slots) {
+    for (size_t slot = 2; slot < actor.skill_slots.size(); ++slot) {
+      if (actor.skill_slots[slot] != 0) ids.push_back(actor.skill_slots[slot]);
+    }
+  } else if (actor.skill_ids.size() > 2) {
+    for (size_t slot = 2; slot < actor.skill_ids.size(); ++slot) {
+      if (actor.skill_ids[slot] != 0) ids.push_back(actor.skill_ids[slot]);
+    }
+  }
+  for (uint16_t id : actor.medal_skill_ids) {
+    if (id != 0) ids.push_back(id);
+  }
+  return ids;
+}
+
+std::vector<uint16_t> CollectAwakeSkillIds(const BattleActor& actor) {
+  std::vector<uint16_t> ids;
+  ids.reserve(actor.awake_skill_ids.size());
+  for (uint16_t id : actor.awake_skill_ids) {
+    if (id != 0) ids.push_back(id);
+  }
+  return ids;
+}
 
 bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
                              BattleActor& attacker, std::mt19937_64& rng,

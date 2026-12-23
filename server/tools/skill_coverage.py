@@ -94,6 +94,27 @@ class SkillRecord:
     families: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     params: dict[str, Any] = field(default_factory=dict)
+    # Auxiliary sources keep their own metadata; these fields stay default for
+    # the main `xml/skill/skill` rows.
+    rank: int = 0
+    value1: float = 0.0
+    value2: float = 0.0
+    talent_id: int = 0
+    level: int = 0
+    num1: int = 0
+    update_need: int = 0
+    combination_type: int = 0
+    medal_skill_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class MedalSkillRow:
+    row_id: int
+    action_id: int
+    skill_id: str
+    name: str
+    damage_type: int
+    description: str
 
 
 def _add(families: list[str], tags: list[str], family: str, *new_tags: str) -> None:
@@ -729,6 +750,199 @@ def read_skills(path: Path) -> tuple[list[SkillRecord], int, int]:
     return records, len(lines), len(lines) - 3
 
 
+_XML_ATTR_RE = re.compile(r"(\w+)\s*=\s*\"([^\"]*)\"")
+_PROP_TAG_RE = re.compile(r"\{[^}]*\}")
+_PRINTF_FLOAT_RE = re.compile(r"%(\d*)\.?(\d*)f")
+
+
+def _format_awake_description(description: str, value1: str, value2: str) -> str:
+    """Strip prop color tags and substitute %f placeholders with value1/value2."""
+    values = [float(value1 or 0), float(value2 or 0)]
+    used = 0
+    text = _PROP_TAG_RE.sub("", description)
+
+    def repl(match: re.Match[str]) -> str:
+        nonlocal used
+        value = values[used] if used < len(values) else 0.0
+        used += 1
+        precision = match.group(2)
+        if precision:
+            return f"{value:.{int(precision)}f}"
+        return f"{value:g}"
+
+    text = _PRINTF_FLOAT_RE.sub(repl, text)
+    return text.replace("血量", "生命")
+
+
+def read_awake_skills(path: Path) -> list[SkillRecord]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    records: list[SkillRecord] = []
+    for match in re.finditer(r"<skill\s+([^>]+?)/>", text):
+        attrs = dict(_XML_ATTR_RE.findall(match.group(1)))
+        desc = _format_awake_description(
+            attrs.get("skillDescription", ""),
+            attrs.get("value1", "0"),
+            attrs.get("value2", "0"),
+        )
+        records.append(
+            SkillRecord(
+                skill_id=attrs.get("skillID", "").strip(),
+                name=attrs.get("skillName", "").strip(),
+                icon=attrs.get("skillIcon", "").strip(),
+                damage_type="0",
+                description=desc,
+                rank=int(attrs.get("skillRank", "0") or 0),
+                value1=float(attrs.get("value1", "0") or 0),
+                value2=float(attrs.get("value2", "0") or 0),
+            )
+        )
+    return records
+
+
+def read_talents(path: Path) -> tuple[int, list[SkillRecord]]:
+    """Return (talent_count, talent point rows) from xml/skill/roletalent."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    talent_count = 0
+    records: list[SkillRecord] = []
+    for block in re.finditer(r"<talent\s+([^>]*)>(.*?)</talent>", text, re.S):
+        talent_count += 1
+        attrs = dict(_XML_ATTR_RE.findall(block.group(1)))
+        talent_id = int(attrs.get("talentid", "0") or 0)
+        for point in re.finditer(r"<point\s+([^>]+?)/>", block.group(2)):
+            pattrs = dict(_XML_ATTR_RE.findall(point.group(1)))
+            records.append(
+                SkillRecord(
+                    skill_id=pattrs.get("pointid", "").strip(),
+                    name=attrs.get("name", "").strip(),
+                    icon=attrs.get("icon", "").strip(),
+                    damage_type="0",
+                    description=pattrs.get("des", ""),
+                    rank=int(pattrs.get("rank", "0") or 0),
+                    talent_id=talent_id,
+                    level=int(pattrs.get("level1", "0") or 0),
+                    num1=int(pattrs.get("num1", "0") or 0),
+                    update_need=int(pattrs.get("updateneed", "0") or 0),
+                )
+            )
+    return talent_count, records
+
+
+def read_medal_skills(path: Path) -> list[MedalSkillRow]:
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    lines = raw.splitlines()
+    header = lines[0].split("\t") if lines else []
+    expected = [
+        "id",
+        "action_id",
+        "skill_id",
+        "skill_name",
+        "damage_type",
+        "skill_description",
+    ]
+    if [h.strip() for h in header[:6]] != expected:
+        raise ValueError(f"unexpected medal_skill header in {path}: {header[:6]}")
+    rows: list[MedalSkillRow] = []
+    for line in lines[3:]:
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 6:
+            continue
+        try:
+            row_id = int(parts[0].strip())
+            action_id = int(parts[1].strip())
+            damage_type = int(parts[4].strip())
+        except ValueError:
+            continue
+        skill_id = parts[2].strip()
+        if row_id <= 0 or not skill_id.isdigit():
+            continue
+        rows.append(
+            MedalSkillRow(
+                row_id=row_id,
+                action_id=action_id,
+                skill_id=skill_id,
+                name=parts[3].strip(),
+                damage_type=damage_type,
+                description=parts[5],
+            )
+        )
+    return rows
+
+
+def read_medal_combinations(path: Path) -> list[SkillRecord]:
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    lines = raw.splitlines()
+    header = lines[0].split("\t") if lines else []
+    expected = [
+        "id",
+        "combination_type",
+        "combination_name",
+        "combination_compose_medal",
+        "combination_des",
+    ]
+    if [h.strip() for h in header[:5]] != expected:
+        raise ValueError(f"unexpected medal_combination header in {path}: {header[:5]}")
+    records: list[SkillRecord] = []
+    for line in lines[3:]:
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        try:
+            combo_id = int(parts[0].strip())
+            combo_type = int(parts[1].strip())
+        except ValueError:
+            continue
+        medal_ids = [x.strip() for x in parts[3].split(",") if x.strip().isdigit()]
+        if combo_id <= 0:
+            continue
+        records.append(
+            SkillRecord(
+                skill_id=str(combo_id),
+                name=parts[2].strip(),
+                icon="",
+                damage_type="0",
+                description=parts[4].replace("\ufffd", "").strip(),
+                combination_type=combo_type,
+                medal_skill_ids=medal_ids,
+            )
+        )
+    return records
+
+
+def normalize_medal_combination(record: SkillRecord) -> None:
+    """Correct classifier gaps for the seven formation descriptions."""
+    text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
+    params = record.params
+    flat_match = re.search(r"(?:提高|增加|提升)\s*(\d+(?:\.\d+)?)(?!\d)(?!\s*%)", text)
+    if flat_match and not params.get("percentages"):
+        params["flat_values"] = [int(round(float(flat_match.group(1))))]
+    if "受到伤害减少" in text:
+        pct = re.search(r"减少\s*(\d+(?:\.\d+)?)\s*%", text)
+        record.primary_family = "shield"
+        record.families = ["shield"]
+        record.tags = []
+        params["target_shape"] = "aoe"
+        params["stats"] = []
+        params["timings"] = []
+        params["conditions"] = []
+        params["percentages"] = [float(pct.group(1))] if pct else params.get("percentages", [])
+    elif "造成伤害增加" in text:
+        pct = re.search(r"增加\s*(\d+(?:\.\d+)?)\s*%", text)
+        record.primary_family = "stat_buff"
+        record.families = ["stat_buff"]
+        record.tags = []
+        params["target_shape"] = "aoe"
+        params["stats"] = ["伤害值"]
+        params["timings"] = []
+        params["conditions"] = []
+        params["percentages"] = [float(pct.group(1))] if pct else params.get("percentages", [])
+    elif "发动" in text and "次攻击" in text:
+        # "每回合发动2次攻击，持续3回合": the classifier picked up a false
+        # attack-stat keyword from the word 攻击; keep only the timed combo buff.
+        params["stats"] = []
+
+
 def auxiliary_config_summary(root: Path) -> list[tuple[str, str, int, str]]:
     xml = root / "reverse/work/decoded_xb/xml"
     items: list[tuple[str, str, int, str]] = []
@@ -738,7 +952,8 @@ def auxiliary_config_summary(root: Path) -> list[tuple[str, str, int, str]]:
         if not p.exists():
             return
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        data_rows = max(0, len(lines) - 3)
+        # Ignore the trailing decoder artifact line that has no TSV columns.
+        data_rows = sum(1 for line in lines[3:] if line.strip() and "\t" in line)
         header = lines[0].strip() if lines else ""
         items.append((rel, "TSV", data_rows, header + (f" ({note})" if note else "")))
 
@@ -756,6 +971,7 @@ def auxiliary_config_summary(root: Path) -> list[tuple[str, str, int, str]]:
     add_tsv("alphager_breakskill", "alpha break skills")
     add_tsv("alphager_enormous/enormous_skill", "enormous form skills")
     add_tsv("medal/medal_skill", "medal skills")
+    add_tsv("medal/medal_combination", "medal formation effects")
     add_tsv("prayger/prayger_ger_skill", "blessing skills")
     add_tsv("campdefense/campdefense_skill", "camp defense skills")
     add_tsv("action/action_logic", "action -> PM_ActionLogic* mapping")
@@ -851,6 +1067,173 @@ def run_self_check(records: list[SkillRecord]) -> list[str]:
             errors.append(
                 f"timing representative {skill_id} missing tag {tag}"
             )
+    return errors
+
+
+def run_aux_self_check(
+    awake: list[SkillRecord],
+    talent_count: int,
+    talents: list[SkillRecord],
+    medal_rows: list[MedalSkillRow],
+    medal_combinations: list[SkillRecord],
+    main_records: list[SkillRecord],
+) -> list[str]:
+    errors: list[str] = []
+    main_by_id = {r.skill_id: r for r in main_records}
+
+    if len(awake) != 191:
+        errors.append(f"awakeSkill: expected 191 rows, got {len(awake)}")
+    awake_by_id = {r.skill_id: r for r in awake}
+    if len(awake_by_id) != len(awake):
+        errors.append("awakeSkill: duplicate skillID rows present")
+    if any(r.primary_family == "unknown" for r in awake):
+        unknown = [r.skill_id for r in awake if r.primary_family == "unknown"]
+        errors.append(f"awakeSkill: unknown pending rows: {unknown[:20]}")
+    overlap = sorted(set(awake_by_id) & set(main_by_id), key=int)
+    if len(overlap) != 6 or overlap != [str(i) for i in range(1101, 1107)]:
+        errors.append(f"awakeSkill: expected 6 overlapping ids 1101..1106, got {overlap}")
+    if "1101" in awake_by_id and "1101" in main_by_id:
+        if awake_by_id["1101"].name == main_by_id["1101"].name:
+            errors.append("awakeSkill: overlap check failed, names should differ")
+    awake_representatives = {
+        "1101": ("stat_buff", "攻击", 5000.0),
+        "1201": ("stat_buff", "生命", 50000.0),
+        "3101": ("aura", "攻击", 30.0),
+        "4301": ("passive", None, 4.5),
+        "5101": ("control", None, 2.0),
+        "5622": ("heal", None, 2.0),
+    }
+    for skill_id, (family, stat, value1) in awake_representatives.items():
+        rec = awake_by_id.get(skill_id)
+        if rec is None:
+            errors.append(f"awakeSkill representative {skill_id} missing")
+            continue
+        if rec.primary_family != family:
+            errors.append(
+                f"awakeSkill {skill_id}: expected primary {family}, got {rec.primary_family}"
+            )
+        if stat is not None and stat not in rec.params.get("stats", []):
+            errors.append(f"awakeSkill {skill_id}: expected stat {stat}, got {rec.params.get('stats')}")
+        if abs(rec.value1 - value1) > 1e-6:
+            errors.append(f"awakeSkill {skill_id}: expected value1 {value1}, got {rec.value1}")
+    if "3101" in awake_by_id:
+        if 30 not in awake_by_id["3101"].params.get("percentages", []):
+            errors.append("awakeSkill 3101: missing 30% percentage")
+        if "on_enter" not in awake_by_id["3101"].params.get("timings", []):
+            errors.append("awakeSkill 3101: missing on_enter timing")
+
+    if talent_count != 39:
+        errors.append(f"roletalent: expected 39 talents, got {talent_count}")
+    if len(talents) != 4920:
+        errors.append(f"roletalent: expected 4920 point rows, got {len(talents)}")
+    talent_by_id = {r.skill_id: r for r in talents}
+    if len(talent_by_id) != len(talents):
+        errors.append("roletalent: duplicate pointid rows present")
+    if any(r.primary_family == "unknown" for r in talents):
+        unknown = [r.skill_id for r in talents if r.primary_family == "unknown"]
+        errors.append(f"roletalent: unknown pending rows: {unknown[:20]}")
+    talent_representatives = {
+        "11001": ("aura", "破甲"),
+        "51001": ("aura", "攻击"),
+        "81001": ("energy", None),
+    }
+    for point_id, (family, stat) in talent_representatives.items():
+        rec = talent_by_id.get(point_id)
+        if rec is None:
+            errors.append(f"roletalent representative {point_id} missing")
+            continue
+        if rec.primary_family != family:
+            errors.append(
+                f"roletalent {point_id}: expected primary {family}, got {rec.primary_family}"
+            )
+        if stat is not None and stat not in rec.params.get("stats", []):
+            errors.append(f"roletalent {point_id}: expected stat {stat}, got {rec.params.get('stats')}")
+    if "51001" in talent_by_id and 1 not in talent_by_id["51001"].params.get("percentages", []):
+        errors.append("roletalent 51001: missing 1% percentage")
+    if "81001" in talent_by_id and -10 not in talent_by_id["81001"].params.get("energy_values", []):
+        errors.append("roletalent 81001: missing -10 energy value")
+
+    if len(medal_rows) != 30:
+        errors.append(f"medal_skill: expected 30 rows, got {len(medal_rows)}")
+    if len({r.row_id for r in medal_rows}) != len(medal_rows):
+        errors.append("medal_skill: duplicate row ids present")
+    if len({r.skill_id for r in medal_rows}) != len(medal_rows):
+        errors.append("medal_skill: duplicate skill_id rows present")
+    mismatch_damage_type = 0
+    for row in medal_rows:
+        rec = main_by_id.get(row.skill_id)
+        if rec is None:
+            errors.append(f"medal_skill {row.row_id}: skill_id {row.skill_id} missing from main table")
+            continue
+        if rec.name != row.name:
+            errors.append(
+                f"medal_skill {row.row_id}: name mismatch {row.name!r} != {rec.name!r}"
+            )
+        left_desc = rec.description.replace("\ufffd", "").strip()
+        right_desc = row.description.replace("\ufffd", "").strip()
+        if left_desc != right_desc:
+            errors.append(f"medal_skill {row.row_id}: description mismatch for {row.skill_id}")
+        if int(rec.damage_type or 0) != row.damage_type:
+            mismatch_damage_type += 1
+    if mismatch_damage_type != len(medal_rows):
+        errors.append(
+            f"medal_skill: expected all {len(medal_rows)} damage_type mismatches "
+            f"against main table, got {mismatch_damage_type}"
+        )
+
+    if len(medal_combinations) != 7:
+        errors.append(f"medal_combination: expected 7 rows, got {len(medal_combinations)}")
+    combo_by_id = {r.skill_id: r for r in medal_combinations}
+    if len(combo_by_id) != len(medal_combinations):
+        errors.append("medal_combination: duplicate id rows present")
+    if any(r.primary_family == "unknown" for r in medal_combinations):
+        unknown = [r.skill_id for r in medal_combinations if r.primary_family == "unknown"]
+        errors.append(f"medal_combination: unknown pending rows: {unknown}")
+    combo_checks = {
+        "1": ("stat_buff", ["破甲"], [500], []),
+        "2": ("stat_buff", ["攻击力"], [1000], []),
+        "3": ("stat_buff", ["护甲"], [1000], []),
+        "4": ("shield", [], [], [10]),
+        "5": ("stat_buff", ["伤害值"], [], [5]),
+        "6": ("shield", ["生命"], [], [20]),
+        "7": ("combo_chase", [], [], []),
+    }
+    for combo_id, (family, stats, flat, percents) in combo_checks.items():
+        rec = combo_by_id.get(combo_id)
+        if rec is None:
+            errors.append(f"medal_combination {combo_id} missing")
+            continue
+        if rec.primary_family != family:
+            errors.append(
+                f"medal_combination {combo_id}: expected primary {family}, got {rec.primary_family}"
+            )
+        if stats and rec.params.get("stats", []) != stats:
+            errors.append(
+                f"medal_combination {combo_id}: expected stats {stats}, got {rec.params.get('stats')}"
+            )
+        if flat and rec.params.get("flat_values", []) != flat:
+            errors.append(
+                f"medal_combination {combo_id}: expected flat {flat}, got {rec.params.get('flat_values')}"
+            )
+        if percents and rec.params.get("percentages", []) != percents:
+            errors.append(
+                f"medal_combination {combo_id}: expected percentages {percents}, got {rec.params.get('percentages')}"
+            )
+        if rec.params.get("target_shape") != "aoe":
+            errors.append(f"medal_combination {combo_id}: expected aoe target")
+    if "6" in combo_by_id and "on_enter" not in combo_by_id["6"].params.get("timings", []):
+        errors.append("medal_combination 6: missing on_enter timing")
+    if "7" in combo_by_id:
+        rec = combo_by_id["7"]
+        if rec.params.get("times", []) != [2] or rec.params.get("durations", []) != [3]:
+            errors.append(
+                f"medal_combination 7: expected times [2] and duration [3], got "
+                f"{rec.params.get('times')}/{rec.params.get('durations')}"
+            )
+        if "on_enter" not in rec.params.get("timings", []):
+            errors.append("medal_combination 7: missing on_enter timing")
+        if rec.medal_skill_ids != ["43012", "43016", "43019", "43020"]:
+            errors.append(f"medal_combination 7: unexpected compose list {rec.medal_skill_ids}")
     return errors
 
 
@@ -984,14 +1367,25 @@ def _reflect_bp(record: SkillRecord) -> int:
     return 0
 
 
-def write_cpp(path: Path, records: list[SkillRecord]) -> None:
-    """Emit the compact C++ metadata table consumed by pkq::SkillCatalog.
+def write_cpp(
+    path: Path,
+    records: list[SkillRecord],
+    awake_skills: list[SkillRecord] | None = None,
+    talent_points: list[SkillRecord] | None = None,
+    medal_rows: list[MedalSkillRow] | None = None,
+    medal_combinations: list[SkillRecord] | None = None,
+) -> None:
+    """Emit the compact C++ metadata tables consumed by pkq::SkillCatalog.
 
-    The generated header is data-only: it carries the classification bitmasks
-    and the first extracted numeric parameters. C++ never parses descriptions
-    at runtime, and the generated file can be regenerated deterministically
-    from the same `xml/skill/skill` row set.
+    The generated header is data-only: main-table rows carry classification
+    bitmasks and extracted numeric parameters; auxiliary awake/talent/medal
+    sources stay in separate tables because their ids overlap or need a source
+    namespace. C++ never parses descriptions at runtime.
     """
+    awake_skills = awake_skills or []
+    talent_points = talent_points or []
+    medal_rows = medal_rows or []
+    medal_combinations = medal_combinations or []
     family_names = list(FAMILY_LABELS.keys())
     tag_names = sorted({tag for r in records for tag in r.tags})
     stat_names = sorted({STAT_CPP_NAMES.get(stat, _cpp_pascal(stat))
@@ -1079,8 +1473,8 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
     family_index = {name: idx for idx, name in enumerate(family_names)}
     timing_index = {name: idx for idx, name in enumerate(timing_names)}
     condition_index = {name: idx for idx, name in enumerate(condition_names)}
-    for r in records:
-        sid = int(r.skill_id)
+
+    def packed_fields(r: SkillRecord) -> dict[str, Any]:
         families_mask = 0
         for fam in r.families:
             if fam in family_index:
@@ -1107,40 +1501,208 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
         chances = r.params.get("chances", [])
         durations = r.params.get("durations", [])
         times = r.params.get("times", [])
-        ratio_bp = _bp(ratios[0]) if ratios else 0
-        ratio2_bp = _bp(ratios[1]) if len(ratios) > 1 else 0
-        percent_bp = _bp(percents[0]) if percents else 0
-        percent2_bp = _bp(percents[1]) if len(percents) > 1 else 0
-        chance_bp = _bp(chances[0]) if chances else 0
         flat_values = r.params.get("flat_values", [])
         flat_value = int(flat_values[0]) if flat_values else _stat_flat_value(r)
         energy_values = r.params.get("energy_values", [])
-        energy_value = int(energy_values[0]) if energy_values else 0
         charge_values = r.params.get("charges", [])
-        charge_count = int(charge_values[0]) if charge_values else 0
-        reflect_bp = _reflect_bp(r)
-        multiplier_bp = _multiplier_bp(r)
-        duration = int(durations[0]) if durations else 0
-        hit_times = int(times[0]) if times else 0
-        charge_turns = int(r.params.get("charge_turns", 0))
-        chakra_max = int(r.params.get("chakra_max", 0))
-        chakra_cost_attack = int(r.params.get("chakra_cost_attack", 0))
-        chakra_cost_damaged = int(r.params.get("chakra_cost_damaged", 0))
         target_shape = ("SkillTargetShape::kAoe"
                         if r.params.get("target_shape") == "aoe"
                         else "SkillTargetShape::kSingle")
-        primary = f"SkillFamily::k{_cpp_pascal(r.primary_family)}"
+        return {
+            "primary": f"SkillFamily::k{_cpp_pascal(r.primary_family)}",
+            "target_shape": target_shape,
+            "families_mask": families_mask,
+            "tags_mask": tags_mask,
+            "stat_mask": stat_mask,
+            "ratio_bp": _bp(ratios[0]) if ratios else 0,
+            "ratio2_bp": _bp(ratios[1]) if len(ratios) > 1 else 0,
+            "percent_bp": _bp(percents[0]) if percents else 0,
+            "percent2_bp": _bp(percents[1]) if len(percents) > 1 else 0,
+            "chance_bp": _bp(chances[0]) if chances else 0,
+            "flat_value": flat_value,
+            "energy_value": int(energy_values[0]) if energy_values else 0,
+            "charge_count": int(charge_values[0]) if charge_values else 0,
+            "reflect_bp": _reflect_bp(r),
+            "multiplier_bp": _multiplier_bp(r),
+            "timing_mask": timing_mask,
+            "condition_mask": condition_mask,
+            "duration": int(durations[0]) if durations else 0,
+            "times": int(times[0]) if times else 0,
+            "charge_turns": int(r.params.get("charge_turns", 0)),
+            "chakra_max": int(r.params.get("chakra_max", 0)),
+            "chakra_cost_attack": int(r.params.get("chakra_cost_attack", 0)),
+            "chakra_cost_damaged": int(r.params.get("chakra_cost_damaged", 0)),
+        }
+
+    def common_defaults(r: SkillRecord) -> dict[str, Any]:
+        f = packed_fields(r)
+        # Awake flat-stat rows state "attack increases 5000.00 points"; the
+        # generic extractor only parses stat-after-number order, so use value1
+        # for those stat rows when no percentage was present.
+        if not r.params.get("percentages") and not r.params.get("flat_values"):
+            if r.value1 and r.description and "点" in r.description:
+                f["flat_value"] = int(round(r.value1))
+        return f
+
+    for r in records:
+        f = packed_fields(r)
+        sid = int(r.skill_id)
         lines.append(
-            f"  {{{sid}, {int(r.damage_type or 0)}, {primary}, {target_shape}, "
-            f"{families_mask}u, {tags_mask}ULL, {stat_mask}ULL, "
-            f"{ratio_bp}, {ratio2_bp}, {percent_bp}, {percent2_bp}, "
-            f"{chance_bp}, {flat_value}, {energy_value}, {charge_count}, {reflect_bp}, {multiplier_bp}, "
-            f"{timing_mask}u, {condition_mask}u, {duration}, {hit_times}, {charge_turns}, "
-            f"{chakra_max}, {chakra_cost_attack}, {chakra_cost_damaged}}},"
+            f"  {{{sid}, {int(r.damage_type or 0)}, {f['primary']}, {f['target_shape']}, "
+            f"{f['families_mask']}u, {f['tags_mask']}ULL, {f['stat_mask']}ULL, "
+            f"{f['ratio_bp']}, {f['ratio2_bp']}, {f['percent_bp']}, {f['percent2_bp']}, "
+            f"{f['chance_bp']}, {f['flat_value']}, {f['energy_value']}, {f['charge_count']}, "
+            f"{f['reflect_bp']}, {f['multiplier_bp']}, "
+            f"{f['timing_mask']}u, {f['condition_mask']}u, {f['duration']}, {f['times']}, "
+            f"{f['charge_turns']}, {f['chakra_max']}, {f['chakra_cost_attack']}, "
+            f"{f['chakra_cost_damaged']}}},"
         )
     lines.append("};")
     lines.append(f"inline constexpr size_t kGeneratedSkillEffectCount = "
                  f"{len(records)};")
+    lines.append("")
+
+    lines.append("// Awake skills keep their own namespace: ids 1101..1106 collide with main rows.")
+    lines.append("struct GeneratedAwakeSkillEffect {")
+    lines.append("  uint16_t id = 0;")
+    lines.append("  uint8_t rank = 0;")
+    lines.append("  float value1 = 0.0f;")
+    lines.append("  float value2 = 0.0f;")
+    lines.append("  SkillFamily primary_family = SkillFamily::kUnknown;")
+    lines.append("  SkillTargetShape target_shape = SkillTargetShape::kSingle;")
+    lines.append("  uint32_t family_mask = 0;")
+    lines.append("  uint64_t tag_mask = 0;")
+    lines.append("  uint64_t stat_mask = 0;")
+    lines.append("  int32_t ratio_bp = 0;")
+    lines.append("  int32_t ratio2_bp = 0;")
+    lines.append("  int32_t percent_bp = 0;")
+    lines.append("  int32_t percent2_bp = 0;")
+    lines.append("  int32_t chance_bp = 0;")
+    lines.append("  int32_t flat_value = 0;")
+    lines.append("  int32_t energy_value = 0;")
+    lines.append("  int32_t reflect_bp = 0;")
+    lines.append("  int32_t multiplier_bp = 0;")
+    lines.append("  uint32_t timing_mask = 0;")
+    lines.append("  uint32_t condition_mask = 0;")
+    lines.append("  int16_t duration = 0;")
+    lines.append("  int16_t times = 0;")
+    lines.append("};")
+    lines.append("")
+    lines.append("inline constexpr GeneratedAwakeSkillEffect kGeneratedAwakeSkillEffects[] = {")
+    for r in awake_skills:
+        f = common_defaults(r)
+        lines.append(
+            f"  {{{int(r.skill_id)}, {r.rank}, {r.value1:.2f}f, {r.value2:.2f}f, "
+            f"{f['primary']}, {f['target_shape']}, {f['families_mask']}u, "
+            f"{f['tags_mask']}ULL, {f['stat_mask']}ULL, "
+            f"{f['ratio_bp']}, {f['ratio2_bp']}, {f['percent_bp']}, {f['percent2_bp']}, "
+            f"{f['chance_bp']}, {f['flat_value']}, {f['energy_value']}, "
+            f"{f['reflect_bp']}, {f['multiplier_bp']}, "
+            f"{f['timing_mask']}u, {f['condition_mask']}u, {f['duration']}, {f['times']}}},"
+        )
+    lines.append("};")
+    lines.append(f"inline constexpr size_t kGeneratedAwakeSkillEffectCount = "
+                 f"{len(awake_skills)};")
+    lines.append("")
+
+    lines.append("// Role talent tree point effects (pointid is outside the u16 skill id space).")
+    lines.append("struct GeneratedTalentPointEffect {")
+    lines.append("  uint32_t point_id = 0;")
+    lines.append("  uint32_t talent_id = 0;")
+    lines.append("  uint16_t level = 0;")
+    lines.append("  uint8_t rank = 0;")
+    lines.append("  int32_t num1 = 0;")
+    lines.append("  uint32_t update_need = 0;")
+    lines.append("  SkillFamily primary_family = SkillFamily::kUnknown;")
+    lines.append("  SkillTargetShape target_shape = SkillTargetShape::kSingle;")
+    lines.append("  uint32_t family_mask = 0;")
+    lines.append("  uint64_t tag_mask = 0;")
+    lines.append("  uint64_t stat_mask = 0;")
+    lines.append("  int32_t ratio_bp = 0;")
+    lines.append("  int32_t ratio2_bp = 0;")
+    lines.append("  int32_t percent_bp = 0;")
+    lines.append("  int32_t percent2_bp = 0;")
+    lines.append("  int32_t chance_bp = 0;")
+    lines.append("  int32_t flat_value = 0;")
+    lines.append("  int32_t energy_value = 0;")
+    lines.append("  int32_t reflect_bp = 0;")
+    lines.append("  int32_t multiplier_bp = 0;")
+    lines.append("  uint32_t timing_mask = 0;")
+    lines.append("  uint32_t condition_mask = 0;")
+    lines.append("  int16_t duration = 0;")
+    lines.append("  int16_t times = 0;")
+    lines.append("};")
+    lines.append("")
+    lines.append("inline constexpr GeneratedTalentPointEffect kGeneratedTalentPointEffects[] = {")
+    for r in talent_points:
+        f = common_defaults(r)
+        lines.append(
+            f"  {{{int(r.skill_id)}, {r.talent_id}, {r.level}, {r.rank}, {r.num1}, "
+            f"{r.update_need}u, {f['primary']}, {f['target_shape']}, "
+            f"{f['families_mask']}u, {f['tags_mask']}ULL, {f['stat_mask']}ULL, "
+            f"{f['ratio_bp']}, {f['ratio2_bp']}, {f['percent_bp']}, {f['percent2_bp']}, "
+            f"{f['chance_bp']}, {f['flat_value']}, {f['energy_value']}, "
+            f"{f['reflect_bp']}, {f['multiplier_bp']}, "
+            f"{f['timing_mask']}u, {f['condition_mask']}u, {f['duration']}, {f['times']}}},"
+        )
+    lines.append("};")
+    lines.append(f"inline constexpr size_t kGeneratedTalentPointEffectCount = "
+                 f"{len(talent_points)};")
+    lines.append("")
+
+    lines.append("// medal_skill rows link medal item row id -> existing main skill id.")
+    lines.append("struct GeneratedMedalSkill {")
+    lines.append("  uint16_t row_id = 0;")
+    lines.append("  uint16_t skill_id = 0;")
+    lines.append("};")
+    lines.append("")
+    lines.append("inline constexpr GeneratedMedalSkill kGeneratedMedalSkills[] = {")
+    for row in medal_rows:
+        lines.append(f"  {{{row.row_id}, {int(row.skill_id)}}},")
+    lines.append("};")
+    lines.append(f"inline constexpr size_t kGeneratedMedalSkillCount = "
+                 f"{len(medal_rows)};")
+    lines.append("")
+
+    lines.append("// medal_combination formation effects (ids 1..7, separate from skill ids).")
+    lines.append("struct GeneratedMedalCombinationEffect {")
+    lines.append("  uint16_t id = 0;")
+    lines.append("  uint8_t combination_type = 0;")
+    lines.append("  SkillFamily primary_family = SkillFamily::kUnknown;")
+    lines.append("  SkillTargetShape target_shape = SkillTargetShape::kSingle;")
+    lines.append("  uint32_t family_mask = 0;")
+    lines.append("  uint64_t tag_mask = 0;")
+    lines.append("  uint64_t stat_mask = 0;")
+    lines.append("  int32_t ratio_bp = 0;")
+    lines.append("  int32_t ratio2_bp = 0;")
+    lines.append("  int32_t percent_bp = 0;")
+    lines.append("  int32_t percent2_bp = 0;")
+    lines.append("  int32_t chance_bp = 0;")
+    lines.append("  int32_t flat_value = 0;")
+    lines.append("  int32_t energy_value = 0;")
+    lines.append("  int32_t reflect_bp = 0;")
+    lines.append("  int32_t multiplier_bp = 0;")
+    lines.append("  uint32_t timing_mask = 0;")
+    lines.append("  uint32_t condition_mask = 0;")
+    lines.append("  int16_t duration = 0;")
+    lines.append("  int16_t times = 0;")
+    lines.append("};")
+    lines.append("")
+    lines.append("inline constexpr GeneratedMedalCombinationEffect kGeneratedMedalCombinationEffects[] = {")
+    for r in medal_combinations:
+        f = common_defaults(r)
+        lines.append(
+            f"  {{{int(r.skill_id)}, {r.combination_type}, {f['primary']}, "
+            f"{f['target_shape']}, {f['families_mask']}u, {f['tags_mask']}ULL, "
+            f"{f['stat_mask']}ULL, {f['ratio_bp']}, {f['ratio2_bp']}, "
+            f"{f['percent_bp']}, {f['percent2_bp']}, {f['chance_bp']}, "
+            f"{f['flat_value']}, {f['energy_value']}, {f['reflect_bp']}, "
+            f"{f['multiplier_bp']}, {f['timing_mask']}u, {f['condition_mask']}u, "
+            f"{f['duration']}, {f['times']}}},"
+        )
+    lines.append("};")
+    lines.append(f"inline constexpr size_t kGeneratedMedalCombinationEffectCount = "
+                 f"{len(medal_combinations)};")
     lines.append("")
     lines.append("}  // namespace pkq")
     lines.append("")
@@ -1190,6 +1752,35 @@ def main() -> int:
     for rec in records:
         classify(rec)
 
+    xml_root = args.repo_root / "reverse/work/decoded_xb/xml"
+    aux_paths = {
+        "awakeSkill": xml_root / "skill/awakeSkill",
+        "roletalent": xml_root / "skill/roletalent",
+        "medal_skill": xml_root / "medal/medal_skill",
+        "medal_combination": xml_root / "medal/medal_combination",
+    }
+    missing_aux = [str(p) for p in aux_paths.values() if not p.exists()]
+    if missing_aux and (args.cpp or args.self_check):
+        print(f"error: auxiliary skill table(s) not found: {missing_aux}", file=sys.stderr)
+        return 1
+    awake_records: list[SkillRecord] = []
+    talent_count = 0
+    talent_records: list[SkillRecord] = []
+    medal_rows: list[MedalSkillRow] = []
+    medal_combinations: list[SkillRecord] = []
+    if not missing_aux:
+        awake_records = read_awake_skills(aux_paths["awakeSkill"])
+        talent_count, talent_records = read_talents(aux_paths["roletalent"])
+        medal_rows = read_medal_skills(aux_paths["medal_skill"])
+        medal_combinations = read_medal_combinations(aux_paths["medal_combination"])
+        for rec in awake_records:
+            classify(rec)
+        for rec in talent_records:
+            classify(rec)
+        for rec in medal_combinations:
+            classify(rec)
+            normalize_medal_combination(rec)
+
     primary_counter = Counter(r.primary_family for r in records)
     family_counter = Counter(f for r in records for f in r.families)
     unknown = [r for r in records if r.primary_family == "unknown"]
@@ -1236,18 +1827,27 @@ def main() -> int:
         write_json(args.json, records)
         print(f"wrote JSON: {args.json}")
     if args.cpp:
-        write_cpp(args.cpp, records)
+        write_cpp(args.cpp, records, awake_records, talent_records, medal_rows,
+                  medal_combinations)
         print(f"wrote C++ header: {args.cpp}")
 
     if args.self_check:
         errors = run_self_check(records)
+        errors.extend(
+            run_aux_self_check(
+                awake_records, talent_count, talent_records, medal_rows,
+                medal_combinations, records
+            )
+        )
         if errors:
             print("\nSELF-CHECK FAILED:")
             for err in errors:
                 print(f"  - {err}")
             return 2
         print(f"\nSELF-CHECK PASSED: {len(REPRESENTATIVE_ASSERTIONS)} representatives, "
-              f"{len(FAMILY_LABELS) - 1} families covered")
+              f"{len(FAMILY_LABELS) - 1} families covered; "
+              f"aux awake={len(awake_records)} talents={talent_count}/points={len(talent_records)} "
+              f"medal={len(medal_rows)} combinations={len(medal_combinations)}")
 
     return 2 if unknown else 0
 

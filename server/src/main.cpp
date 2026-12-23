@@ -1447,6 +1447,426 @@ int SelfTest() {
            "GerProto exposes skill1/skill5/skill7/skill100 slots");
   }
 
+  // M46d: awakeSkill / roletalent / medal_skill metadata merge. Auxiliary
+  // sources stay separated in their own lookups so overlapping ids cannot
+  // shadow main skill rows or change existing seeded battles.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    expect(skill_catalog.AwakeCount() == 191 && skill_catalog.TalentPointCount() == 4920 &&
+               skill_catalog.MedalSkillCount() == 30,
+           "SkillCatalog exposes all awake, talent point and medal metadata");
+    const pkq::SkillDef* main_1101 = skill_catalog.Find(1101);
+    const pkq::SkillDef* awake_1101 = skill_catalog.FindAwake(1101);
+    expect(main_1101 != nullptr && awake_1101 != nullptr && main_1101 != awake_1101,
+           "awake 1101 is distinct from main skill 1101");
+    expect(main_1101 != nullptr && main_1101->source == pkq::SkillSource::kMain &&
+               main_1101->flat_value == 12000 && !main_1101->HasSource(pkq::SkillSource::kMedal),
+           "main 1101 keeps its own stats and namespace");
+    expect(awake_1101 != nullptr && awake_1101->source == pkq::SkillSource::kAwake &&
+               !awake_1101->HasSource(pkq::SkillSource::kMain) &&
+               awake_1101->primary_family == pkq::SkillFamily::kStatBuff &&
+               awake_1101->flat_value == 5000 &&
+               awake_1101->HasStat(pkq::kSkillStatMask_Attack),
+           "awake 1101 carries its own attack flat buff");
+    const pkq::GeneratedAwakeSkillEffect* generated_awake =
+        pkq::FindGeneratedAwakeSkill(1101);
+    expect(generated_awake != nullptr && generated_awake->rank == 1 &&
+               generated_awake->value1 == 5000.0f && generated_awake->value2 == 0.0f,
+           "generated awake row keeps raw rank and value columns");
+    const pkq::SkillDef* awake_1201 = skill_catalog.FindAwake(1201);
+    expect(awake_1201 != nullptr && awake_1201->flat_value == 50000 &&
+               awake_1201->HasStat(pkq::kSkillStatMask_Hp),
+           "awake 1201 converts 血量 description to a 生命 flat buff");
+    const pkq::SkillDef* awake_3101 = skill_catalog.FindAwake(3101);
+    expect(awake_3101 != nullptr && awake_3101->primary_family == pkq::SkillFamily::kAura &&
+               awake_3101->percent_bp == 3000 &&
+               awake_3101->HasTiming(pkq::kSkillTimingMask_OnEnter),
+           "awake 3101 keeps its enter-battle 30% team attack aura");
+    const pkq::SkillDef* awake_5101 = skill_catalog.FindAwake(5101);
+    expect(awake_5101 != nullptr && awake_5101->primary_family == pkq::SkillFamily::kControl &&
+               awake_5101->percent_bp == 200 && awake_5101->duration == 1,
+           "awake 5101 keeps its ultimate freeze chance and duration");
+    expect(skill_catalog.FindAwake(12011) == nullptr && skill_catalog.Find(9999) == nullptr,
+           "auxiliary lookups stay restricted to their own namespaces");
+
+    const pkq::SkillDef* talent_51001 = skill_catalog.FindTalentPoint(51001);
+    const pkq::SkillDef* talent_81001 = skill_catalog.FindTalentPoint(81001);
+    expect(talent_51001 != nullptr &&
+               talent_51001->source == pkq::SkillSource::kTalentPoint &&
+               talent_51001->primary_family == pkq::SkillFamily::kAura &&
+               talent_51001->percent_bp == 100 &&
+               talent_51001->HasStat(pkq::kSkillStatMask_Attack),
+           "talent point 51001 carries its 1% team attack aura");
+    expect(talent_81001 != nullptr &&
+               talent_81001->primary_family == pkq::SkillFamily::kEnergy &&
+               talent_81001->energy_value == -10,
+           "talent point 81001 carries its -10 round energy drain");
+    expect(skill_catalog.FindTalentPoint(11001) != nullptr &&
+               skill_catalog.FindTalentPoint(999999) == nullptr,
+           "talent point lookup handles 32-bit point ids");
+    const pkq::GeneratedTalentPointEffect* generated_talent =
+        pkq::FindGeneratedTalentPoint(11001);
+    expect(generated_talent != nullptr && generated_talent->talent_id == 11000 &&
+               generated_talent->level == 1 && generated_talent->update_need == 2,
+           "generated talent row keeps its parent tree and level columns");
+
+    const pkq::SkillDef* medal_43028 = skill_catalog.FindMedalSkill(43028);
+    expect(medal_43028 != nullptr && medal_43028->id == 43028 &&
+               medal_43028->source == pkq::SkillSource::kMain &&
+               medal_43028->HasSource(pkq::SkillSource::kMedal) &&
+               medal_43028->source_mask ==
+                   (pkq::SkillSourceBit(pkq::SkillSource::kMain) |
+                    pkq::SkillSourceBit(pkq::SkillSource::kMedal)),
+           "medal_skill 43028 aliases the existing main skill row");
+    expect(skill_catalog.FindMedalSkillByRow(1) != nullptr &&
+               skill_catalog.FindMedalSkillByRow(1)->id == 43001 &&
+               skill_catalog.FindMedalSkillByRow(30) != nullptr &&
+               skill_catalog.FindMedalSkillByRow(30)->id == 43030 &&
+               skill_catalog.FindMedalSkillByRow(31) == nullptr,
+           "medal row ids map to their main skill ids");
+    expect(skill_catalog.FindMedalSkill(12011) == nullptr &&
+               pkq::FindGeneratedMedalSkill(43030) != nullptr &&
+               pkq::FindGeneratedMedalSkill(43030)->row_id == 30 &&
+               pkq::FindGeneratedMedalSkill(12011) == nullptr,
+           "medal lookups reject ids outside medal_skill");
+
+    pkq::BattleActor actor;
+    actor.skill_slots[2] = 1007;
+    actor.medal_skill_ids = {43028};
+    actor.awake_skill_ids = {3101};
+    bool saw_slot = false;
+    bool saw_medal = false;
+    bool saw_awake_as_main = false;
+    for (uint32_t id : pkq::CollectPassiveSkillIds(actor)) {
+      if (id == 1007) saw_slot = true;
+      if (id == 43028) saw_medal = true;
+      if (id == 3101) saw_awake_as_main = true;
+    }
+    const std::vector<uint16_t> awake_ids = pkq::CollectAwakeSkillIds(actor);
+    expect(saw_slot && saw_medal && !saw_awake_as_main && awake_ids.size() == 1 &&
+               awake_ids[0] == 3101,
+           "passive collection keeps awake ids out of the main passive namespace");
+  }
+
+  // M46e: medal formations (灵能阵) and medal passive behavior.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    expect(skill_catalog.MedalCombinationCount() == 7,
+           "SkillCatalog exposes all 7 medal formations");
+    const pkq::MedalCombinationProto* combo1_proto =
+        nullptr;  // catalog-free tests still resolve generated metadata
+    (void)combo1_proto;
+    const pkq::SkillDef* combo1 = skill_catalog.FindMedalCombination(1);
+    const pkq::SkillDef* combo2 = skill_catalog.FindMedalCombination(2);
+    const pkq::SkillDef* combo3 = skill_catalog.FindMedalCombination(3);
+    const pkq::SkillDef* combo4 = skill_catalog.FindMedalCombination(4);
+    const pkq::SkillDef* combo5 = skill_catalog.FindMedalCombination(5);
+    const pkq::SkillDef* combo6 = skill_catalog.FindMedalCombination(6);
+    const pkq::SkillDef* combo7 = skill_catalog.FindMedalCombination(7);
+    expect(combo1 != nullptr && combo1->source == pkq::SkillSource::kMedalCombination &&
+               combo1->flat_value == 500 &&
+               combo1->HasStat(pkq::kSkillStatMask_ArmorBreak) &&
+               combo1->target_shape == pkq::SkillTargetShape::kAoe,
+           "formation 1 is a team-wide +500 armor-break effect");
+    expect(combo2 != nullptr && combo2->flat_value == 1000 &&
+               combo2->HasStat(pkq::kSkillStatMask_Attack) &&
+               combo3 != nullptr && combo3->flat_value == 1000 &&
+               combo3->HasStat(pkq::kSkillStatMask_Armor),
+           "formation 2/3 grant +1000 attack/armor to the team");
+    expect(combo4 != nullptr && combo4->primary_family == pkq::SkillFamily::kShield &&
+               combo4->percent_bp == 1000 &&
+               combo5 != nullptr && combo5->primary_family == pkq::SkillFamily::kStatBuff &&
+               combo5->percent_bp == 500 &&
+               combo5->HasStat(pkq::kSkillStatMask_DamageValue),
+           "formation 4/5 apply -10% damage taken and +5% damage dealt");
+    expect(combo6 != nullptr && combo6->primary_family == pkq::SkillFamily::kShield &&
+               combo6->percent_bp == 2000 &&
+               combo6->HasTiming(pkq::kSkillTimingMask_OnEnter) &&
+               combo6->HasStat(pkq::kSkillStatMask_Hp),
+           "formation 6 is an on-enter 20% max-HP team shield");
+    expect(combo7 != nullptr && combo7->primary_family == pkq::SkillFamily::kComboChase &&
+               combo7->times == 2 && combo7->duration == 3 &&
+               combo7->HasTiming(pkq::kSkillTimingMask_OnEnter),
+           "formation 7 grants two attacks per round for 3 rounds");
+    expect(skill_catalog.FindMedalCombination(8) == nullptr,
+           "formation lookup rejects unknown ids");
+
+    pkq::BattleTeam formation_team;
+    formation_team.camp = 0;
+    pkq::BattleActor hero = actor_of(10000, 1000, 1000, 1, 0);
+    hero.medal_combination_ids = {1, 2, 3, 4, 5, 6, 7, 7};
+    pkq::BattleActor ally = actor_of(10000, 500, 500, 2, 0);
+    formation_team.Add(hero);
+    formation_team.Add(ally);
+    pkq::ApplyMedalCombinations(skill_catalog, formation_team);
+    const pkq::BattleStats hero_stats =
+        pkq::StatsResolver().Resolve(formation_team.members[0]);
+    const pkq::BattleStats ally_stats =
+        pkq::StatsResolver().Resolve(formation_team.members[1]);
+    expect(hero_stats.attack == 2000 && ally_stats.attack == 1500 &&
+               hero_stats.armor == 1000 && hero_stats.armor_break == 500 &&
+               hero_stats.damage_taken_percent == -10 &&
+               hero_stats.damage_dealt_percent == 5,
+           "ApplyMedalCombinations applies team stats to every living member");
+    uint64_t shield_pool = 0;
+    int shield_buffs = 0;
+    int combo7_buffs = 0;
+    int combo7_turns = 0;
+    int combo7_attacks = 0;
+    for (const pkq::BattleBuff& buff : formation_team.members[0].buffs) {
+      if (buff.buff_id == pkq::MedalCombinationBuffId(6)) {
+        shield_pool = buff.shield_hp;
+        ++shield_buffs;
+      }
+      if (buff.buff_id == pkq::MedalCombinationBuffId(7)) {
+        ++combo7_buffs;
+        combo7_turns = buff.turns_left;
+        combo7_attacks = buff.attacks_per_turn;
+      }
+    }
+    expect(shield_buffs == 1 && shield_pool == 2000 &&
+               combo7_buffs == 1 && combo7_turns == 3 &&
+               combo7_attacks == 2,
+           "formation 6/7 install one HP shield and one 2-attack buff per member");
+
+    pkq::BattleTeam shield_team;
+    shield_team.camp = 0;
+    pkq::BattleActor shielded = actor_of(10000, 100, 100, 1, 0);
+    shielded.medal_combination_ids = {6};
+    shield_team.Add(shielded);
+    pkq::ApplyMedalCombinations(skill_catalog, shield_team);
+    const pkq::StatsResolver::DamageResult shield_hit =
+        pkq::StatsResolver().ApplyDamage(shield_team.members[0], 3000);
+    expect(shield_hit.shield_absorbed == 2000 && shield_hit.hp_loss == 1000 &&
+               shield_team.members[0].hp == 9000,
+           "formation 6 HP shield absorbs 20% max HP before HP loss");
+
+    auto run_formation_skill = [&](bool player_combo5, bool enemy_combo4) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor p = actor_of(10000, 1000, 2000, 1, 0);
+      p.skill_slots[0] = 12011;
+      if (player_combo5) p.medal_combination_ids = {5};
+      player.Add(p);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor e = actor_of(10000, 1, 1, -1, 1);
+      if (enemy_combo4) e.medal_combination_ids = {4};
+      enemy.Add(e);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 901, 0, 0, &skill_catalog);
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.actor == 0 && entry.skill_id == 12011) return entry.damage;
+      }
+      return 0u;
+    };
+    expect(run_formation_skill(true, false) == 1050 &&
+               run_formation_skill(false, true) == 900,
+           "formation 5 raises outgoing damage 5% and formation 4 cuts damage taken 10%");
+
+    pkq::BattleTeam combo7_player;
+    combo7_player.camp = 0;
+    pkq::BattleActor combo7_hero = actor_of(20000, 1000, 2000, 1, 0);
+    combo7_hero.medal_combination_ids = {7};
+    combo7_player.Add(combo7_hero);
+    pkq::BattleTeam combo7_enemy;
+    combo7_enemy.camp = 1;
+    combo7_enemy.Add(actor_of(200000, 1, 1, -1, 1));
+    const pkq::BattleResult combo7_result = pkq::ResolveTeamBattle(
+        combo7_player, combo7_enemy, 903, 0, 0, &skill_catalog);
+    int combo7_round1_hits = 0;
+    int combo7_round4_hits = 0;
+    for (const pkq::BattleLogEntry& entry : combo7_result.log) {
+      if (entry.actor != 0 || entry.action_id != 21) continue;
+      if (entry.round == 1) ++combo7_round1_hits;
+      if (entry.round == 4) ++combo7_round4_hits;
+    }
+    expect(combo7_round1_hits == 2 && combo7_round4_hits == 1,
+           "formation 7 adds a second basic attack for exactly 3 rounds");
+
+    auto run_medal_ultimate = [&](uint16_t medal_id, uint32_t seed,
+                                  int8_t target_slot, bool with_medal) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor p = actor_of(20000, 1000, 2000, 1, 0);
+      p.anger = 100;
+      p.skill_slots[0] = 12011;
+      p.skill_slots[1] = 12012;
+      if (with_medal) p.medal_skill_ids = {medal_id};
+      player.Add(p);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor e = actor_of(200000, 1, 1, target_slot, 1);
+      enemy.Add(e);
+      return pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+    };
+    const pkq::BattleResult debuff_with =
+        run_medal_ultimate(43003, 906, -1, true);
+    const pkq::BattleResult debuff_without =
+        run_medal_ultimate(43003, 906, -1, false);
+    auto round2_skill_damage = [](const pkq::BattleResult& result) -> uint32_t {
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.actor == 0 && entry.round == 2 &&
+            entry.skill_id == 12011) {
+          return entry.damage;
+        }
+      }
+      return 0;
+    };
+    expect(round2_skill_damage(debuff_with) == 1050 &&
+               round2_skill_damage(debuff_without) == 1000,
+           "medal 43003 applies its post-ultimate -5% defense debuff");
+
+    int trio_hits = 0;
+    int quint_hits = 0;
+    for (const pkq::BattleLogEntry& entry :
+         run_medal_ultimate(43015, 904, -1, true).log) {
+      if (entry.actor == 0 && entry.round == 1 && entry.action_id == 21 &&
+          entry.skill_id == 43015) {
+        ++trio_hits;
+      }
+    }
+    for (const pkq::BattleLogEntry& entry :
+         run_medal_ultimate(43019, 904, -1, true).log) {
+      if (entry.actor == 0 && entry.round == 1 && entry.action_id == 21 &&
+          entry.skill_id == 43019) {
+        ++quint_hits;
+      }
+    }
+    expect(trio_hits == 3 && quint_hits == 5,
+           "medals 43015/43019 fire 3/5 follow-up attacks after the ultimate");
+
+    auto first_enemy_basic_damage = [&](bool with_43010) -> uint32_t {
+      const pkq::BattleResult result =
+          run_medal_ultimate(43010, 905, -1, with_43010);
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.actor == 1 && entry.action_id == 21) return entry.damage;
+      }
+      return 0;
+    };
+    const uint32_t hit_with = first_enemy_basic_damage(true);
+    const uint32_t hit_without = first_enemy_basic_damage(false);
+    expect(hit_without > 0 && hit_with == hit_without * 85 / 100,
+           "medal 43010 reduces the next incoming hit by 15%");
+
+    int executes_found = 0;
+    for (uint32_t seed = 1; seed <= 400 && executes_found == 0; ++seed) {
+      const pkq::BattleResult result =
+          run_medal_ultimate(43020, seed, -1, true);
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.actor == 0 && entry.skill_id == 43020 &&
+            entry.lethal) {
+          ++executes_found;
+          break;
+        }
+      }
+    }
+    expect(executes_found == 1,
+           "medal 43020 can execute its ultimate victim on a lethal roll");
+
+    pkq::BattleTeam revive_player;
+    revive_player.camp = 0;
+    pkq::BattleActor revive_hero = actor_of(20000, 1000, 2000, 1, 0);
+    revive_hero.revive_charges = 1;
+    revive_hero.revive_hp_percent = 50;
+    revive_hero.revive_anger_percent = 50;
+    revive_hero.energy_max = 200;
+    revive_player.Add(revive_hero);
+    const pkq::StatsResolver::DamageResult revive_hit =
+        pkq::StatsResolver().ApplyDamage(revive_player.members[0], 50000);
+    expect(revive_hit.revived && revive_player.members[0].hp == 10000 &&
+               revive_player.members[0].anger == 100,
+           "revive restores configured HP and anger percentages (43022: 50%)");
+
+    pkq::BattleTeam penalty_player;
+    penalty_player.camp = 0;
+    pkq::BattleActor penalty_hero = actor_of(20000, 1000, 2000, 1, 0);
+    penalty_hero.skill_slots[0] = 12011;
+    penalty_hero.medal_skill_ids = {43023};
+    penalty_player.Add(penalty_hero);
+    pkq::BattleTeam penalty_enemy;
+    penalty_enemy.camp = 1;
+    pkq::BattleActor victim = actor_of(10000, 1, 1, -1, 1);
+    victim.hp = 500;
+    victim.revive_charges = 1;
+    victim.revive_hp_percent = 100;
+    penalty_enemy.Add(victim);
+    penalty_enemy.Add(actor_of(200000, 1, 1, -2, 1));
+    const pkq::BattleResult penalty_result = pkq::ResolveTeamBattle(
+        penalty_player, penalty_enemy, 908, 0, 0, &skill_catalog);
+    bool victim_revived = false;
+    uint32_t next_round_damage = 0;
+    for (const pkq::BattleLogEntry& entry : penalty_result.log) {
+      if (entry.actor == 1 && entry.revived && entry.target_slot == -1) {
+        victim_revived = true;
+      }
+      if (entry.actor == 0 && entry.round == 2 &&
+          entry.skill_id == 12011 && entry.target_slot == -2) {
+        next_round_damage = entry.damage;
+      }
+    }
+    expect(!victim_revived && next_round_damage == 500,
+           "medal 43023 blocks revive and halves the wearer's later damage");
+
+    int interrupt_seen = 0;
+    for (uint32_t seed = 1; seed <= 200 && interrupt_seen == 0; ++seed) {
+      pkq::BattleTeam low_player;
+      low_player.camp = 0;
+      pkq::BattleActor fragile = actor_of(100, 1, 1, 1, 0);
+      fragile.medal_skill_ids = {43021};
+      low_player.Add(fragile);
+      pkq::BattleTeam killer_enemy;
+      killer_enemy.camp = 1;
+      killer_enemy.Add(actor_of(100000, 1000, 2000, -1, 1));
+      const pkq::BattleResult result = pkq::ResolveTeamBattle(
+          low_player, killer_enemy, seed, 0, 0, &skill_catalog);
+      bool enemy_damaged_round1 = false;
+      for (const pkq::BattleLogEntry& entry : result.log) {
+        if (entry.round == 1 && entry.actor == 1 && entry.damage > 0) {
+          enemy_damaged_round1 = true;
+        }
+      }
+      if (!enemy_damaged_round1) ++interrupt_seen;
+    }
+    expect(interrupt_seen > 0,
+           "medal 43021 team passive can interrupt an incoming attack");
+
+    pkq::BattleTeam hot_player;
+    hot_player.camp = 0;
+    pkq::BattleActor fallen = actor_of(1000, 1, 1, 1, 0);
+    fallen.medal_skill_ids = {43030};
+    pkq::BattleActor mourner = actor_of(2000, 1, 1, 2, 0);
+    mourner.hp = 1000;
+    hot_player.Add(fallen);
+    hot_player.Add(mourner);
+    pkq::BattleTeam hot_enemy;
+    hot_enemy.camp = 1;
+    hot_enemy.Add(actor_of(100000, 10000, 2000, -1, 1));
+    const pkq::BattleResult hot_result = pkq::ResolveTeamBattle(
+        hot_player, hot_enemy, 909, 0, 0, &skill_catalog);
+    uint64_t hot_heal = 0;
+    for (const pkq::BattleLogEntry& entry : hot_result.log) {
+      if (entry.actor == 0 && entry.skill_id == 43030 && entry.heal > 0) {
+        hot_heal = entry.heal;
+        break;
+      }
+    }
+    expect(hot_heal == 200,
+           "medal 43030 heals living allies 10% max HP per turn after death");
+  }
+
   // M46b-1: first skill executor pass across the basic effect families.
   {
     const pkq::SkillCatalog skill_catalog;
