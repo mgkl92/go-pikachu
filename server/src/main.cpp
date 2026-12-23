@@ -986,6 +986,35 @@ int SelfTest() {
                 pkq::kSkillTimingMask_OnDodge) != 0 &&
                twilight_stand->multiplier_bp == 20000,
            "37176/37178 grant dodge chance and 37177/47175 redirect dodged hits");
+    const pkq::GeneratedSkillEffect* sun_summon =
+        pkq::FindGeneratedSkill(37237);
+    const pkq::GeneratedSkillEffect* sun_flare =
+        pkq::FindGeneratedSkill(37238);
+    const pkq::GeneratedSkillEffect* sun_attack_up =
+        pkq::FindGeneratedSkill(37240);
+    const pkq::GeneratedSkillEffect* sun_attack_up_ii =
+        pkq::FindGeneratedSkill(37241);
+    const pkq::GeneratedSkillEffect* super_sun =
+        pkq::FindGeneratedSkill(47235);
+    const uint32_t sun_timing = pkq::kSkillTimingMask_OnEnter |
+                                pkq::kSkillTimingMask_AfterAction |
+                                pkq::kSkillTimingMask_NormalAttack;
+    expect(sun_summon != nullptr && sun_flare != nullptr &&
+               sun_attack_up != nullptr && sun_attack_up_ii != nullptr &&
+               super_sun != nullptr &&
+               sun_summon->primary_family == pkq::SkillFamily::kTrigger &&
+               (sun_summon->timing_mask & sun_timing) == sun_timing &&
+               sun_summon->multiplier_bp == 30000 &&
+               sun_flare->multiplier_bp == 50000 &&
+               sun_attack_up->primary_family ==
+                   pkq::SkillFamily::kComboChase &&
+               sun_attack_up_ii->primary_family ==
+                   pkq::SkillFamily::kComboChase &&
+               super_sun->primary_family == pkq::SkillFamily::kTrigger &&
+               (super_sun->timing_mask & sun_timing) == sun_timing &&
+               super_sun->multiplier_bp == 50000 &&
+               super_sun->times == 2,
+           "37237/37238/37240/37241/47235 carry sun summon metadata");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -3880,6 +3909,106 @@ int SelfTest() {
       }
       expect(redirect_logs == 0 && hero_damage == 0,
              "37177 dodge without a ghost-marked target avoids damage normally");
+    }
+  }
+
+  // M46c-5: sun summon follow-up (37237/37238/37240/37241/47235).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    auto run_sun = [&](std::initializer_list<uint16_t> passives,
+                       bool use_skill, uint16_t log_skill_id) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      if (use_skill) hero.skill_slots[0] = 12011;
+      size_t slot = 6;
+      for (uint16_t id : passives) {
+        hero.skill_slots[slot++] = id;
+      }
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2501, 0, 0, &skill_catalog);
+      uint32_t round1_hits = 0;
+      uint64_t round1_damage = 0;
+      bool slots_ok = true;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1 || e.actor != 0 || e.skill_id != log_skill_id ||
+            e.damage == 0) {
+          continue;
+        }
+        ++round1_hits;
+        round1_damage += e.damage;
+        if (e.action_id != 51 || e.target_slot != -1) slots_ok = false;
+      }
+      return std::array<uint64_t, 3>{
+          static_cast<uint64_t>(round1_hits), round1_damage,
+          slots_ok ? 1ULL : 0ULL};
+    };
+    const auto base_skill = run_sun({37237}, true, 37237);
+    const auto base_basic = run_sun({37237}, false, 37237);
+    const auto flare = run_sun({37237, 37238}, true, 37237);
+    const auto plus_one = run_sun({37237, 37240}, true, 37237);
+    const auto plus_two = run_sun({37237, 37241}, true, 37237);
+    const auto plus_replace =
+        run_sun({37237, 37240, 37241}, true, 37237);
+    const auto super_sun_result = run_sun({47235}, true, 47235);
+    expect(base_skill[0] == 1 && base_skill[1] == 3000 &&
+               base_skill[2] == 1 &&
+               base_basic[0] == 1 && base_basic[1] == 3000 &&
+               base_basic[2] == 1,
+           "37237 fires one 3x-ATK sun hit after both skill and basic actions");
+    expect(flare[0] == 1 && flare[1] == 5000 && flare[2] == 1,
+           "37238 raises the summoned sun multiplier from 3x to 5x");
+    expect(plus_one[0] == 2 && plus_one[1] == 6000 &&
+               plus_one[2] == 1 && plus_two[0] == 3 &&
+               plus_two[1] == 9000 && plus_two[2] == 1 &&
+               plus_replace[0] == 3 && plus_replace[1] == 9000 &&
+               plus_replace[2] == 1,
+           "37240/37241 add one/two sun hits and 37241 replaces 37240");
+    expect(super_sun_result[0] == 4 && super_sun_result[1] == 20000 &&
+               super_sun_result[2] == 1,
+           "47235 summons two suns each firing two 5x-ATK hits per action");
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 47235;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      enemy.Add(actor_of(1000000000, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2502, 0, 0, &skill_catalog);
+      uint32_t hits = 0;
+      uint64_t damage = 0;
+      bool targets_ok = true;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1 || e.actor != 0 || e.skill_id != 47235 ||
+            e.damage == 0) {
+          continue;
+        }
+        ++hits;
+        damage += e.damage;
+        if (e.target_slot != -1 && e.target_slot != -2) targets_ok = false;
+      }
+      expect(hits == 4 && damage == 20000 && targets_ok,
+             "47235 sun hits pick random living enemy targets");
     }
   }
 

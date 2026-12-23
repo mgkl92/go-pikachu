@@ -1295,6 +1295,55 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
   };
 
+  struct SunConfig {
+    bool active = false;
+    int suns = 1;
+    int hits = 1;
+    int32_t multiplier_bp = 30000;
+    uint16_t skill_id = 0;
+  };
+  auto sun_config_for = [&](const BattleActor& actor) {
+    SunConfig cfg;
+    if (skills == nullptr) return cfg;
+    bool has_plus_one = false;
+    bool has_plus_two = false;
+    bool super_summon = false;
+    for (uint32_t id : collect_passive_ids(actor)) {
+      if (id == 0 || id > 0xFFFF) continue;
+      const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
+      if (id == 37237) {
+        cfg.active = true;
+        if (cfg.skill_id == 0) cfg.skill_id = 37237;
+        if (def != nullptr && def->multiplier_bp > 0) {
+          cfg.multiplier_bp = def->multiplier_bp;
+        }
+      } else if (id == 47235) {
+        cfg.active = true;
+        cfg.skill_id = 47235;
+        cfg.suns = 2;
+        super_summon = true;
+        if (def != nullptr) {
+          if (def->multiplier_bp > 0) cfg.multiplier_bp = def->multiplier_bp;
+          cfg.hits = std::max(1, static_cast<int>(def->times));
+        }
+      } else if (id == 37238) {
+        if (def != nullptr && def->multiplier_bp > cfg.multiplier_bp) {
+          cfg.multiplier_bp = def->multiplier_bp;
+        }
+      } else if (id == 37240) {
+        has_plus_one = true;
+      } else if (id == 37241) {
+        has_plus_two = true;
+      }
+    }
+    if (!cfg.active) return cfg;
+    if (!super_summon) {
+      cfg.hits = 1 + (has_plus_two ? 2 : (has_plus_one ? 1 : 0));
+    } else if (has_plus_two || has_plus_one) {
+      cfg.hits += has_plus_two ? 2 : 1;
+    }
+    return cfg;
+  };
   auto build_cast_modifiers = [&](const BattleActor& actor, bool is_ultimate) {
     SkillCastModifiers modifiers;
     if (skills == nullptr) return modifiers;
@@ -1618,6 +1667,62 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         }
       }
     }
+  };
+
+  auto run_sun_followup = [&](BattleActor& actor, BattleTeam& foe,
+                              uint8_t round) {
+    if (skills == nullptr || actor.hp == 0 || foe.AllDead()) return;
+    const SunConfig cfg = sun_config_for(actor);
+    if (!cfg.active) return;
+    const uint64_t attack = resolver.Resolve(actor).attack;
+    const uint64_t raw = std::max<uint64_t>(
+        1, static_cast<uint64_t>(
+               static_cast<__uint128_t>(attack) *
+               static_cast<uint64_t>(cfg.multiplier_bp) / 10000));
+    const int total_hits =
+        std::max(1, cfg.suns) * std::max(1, cfg.hits);
+    bool any = false;
+    for (int hit = 0; hit < total_hits; ++hit) {
+      if (actor.hp == 0 || foe.AllDead()) break;
+      std::vector<BattleActor*> targets;
+      for (size_t i = 0; i < foe.count; ++i) {
+        if (foe.members[i].hp > 0) targets.push_back(&foe.members[i]);
+      }
+      if (targets.empty()) break;
+      std::uniform_int_distribution<size_t> pick(0, targets.size() - 1);
+      BattleActor* target = targets[pick(rng)];
+      const StatsResolver::DamageResult applied =
+          resolver.ApplyDamage(*target, raw);
+      if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
+      actor.damage_dealt += applied.hp_loss;
+      BattleLogEntry entry;
+      entry.round = round;
+      entry.actor = actor.camp;
+      entry.damage = static_cast<uint32_t>(applied.hp_loss);
+      entry.hp_left = target->hp;
+      entry.target_slot = target->slot;
+      entry.action_id = 51;
+      entry.flags = static_cast<uint16_t>(
+          applied.lethal ? 0x0030 : 0x0020);
+      entry.lethal = applied.lethal;
+      entry.actor_slot = actor.slot;
+      entry.skill_id = cfg.skill_id;
+      result.log.push_back(entry);
+      if (applied.revived && target->hp > 0) {
+        BattleLogEntry revive_log;
+        revive_log.round = round;
+        revive_log.actor = target->camp;
+        revive_log.hp_left = target->hp;
+        revive_log.target_slot = target->slot;
+        revive_log.actor_slot = target->slot;
+        revive_log.heal = applied.revived_hp;
+        revive_log.skill_id = static_cast<uint16_t>(target->revive_skill_id);
+        revive_log.revived = true;
+        result.log.push_back(revive_log);
+      }
+      any = true;
+    }
+    if (any) process_deaths(round);
   };
 
   auto crit_chance_for_action = [&](const BattleActor& actor,
@@ -2088,6 +2193,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       }
 
       bool handled_by_skill = false;
+      bool turn_action_done = false;
       if (skills != nullptr && !has_silence(attacker) &&
           (!attacker.skill_ids.empty() || attacker.skill_slots[0] != 0)) {
         if (attacker.charge_left > 0 && attacker.charge_skill_id != 0) {
@@ -2107,6 +2213,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                                      *charged_def, charged_ultimate, true)) {
               handled_by_skill = true;
               acted = true;
+              turn_action_done = true;
             }
           }
         } else {
@@ -2130,11 +2237,13 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                 attacker.charge_skill_id = static_cast<uint16_t>(chosen_id);
                 handled_by_skill = true;
                 acted = true;
+                turn_action_done = true;
               } else if (execute_skill_action(attacker, own_team, foe_team,
                                               round, *def, use_ultimate,
                                               false)) {
                 handled_by_skill = true;
                 acted = true;
+                turn_action_done = true;
               }
             }
           }
@@ -2154,6 +2263,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         process_revives(action_log_begin, result.log.size());
         process_deaths(round);
         acted = true;
+        turn_action_done = true;
         if (!foe_team.AllDead() && attacker.hp > 0) {
           run_post_action_passives(attacker, own_team, foe_team, round, false,
                                    action_log_begin, action_log_end);
@@ -2161,6 +2271,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             run_on_crit_passives(attacker, own_team, foe_team, round, false);
           }
         }
+      }
+      if (turn_action_done && attacker.hp > 0 && !foe_team.AllDead()) {
+        run_sun_followup(attacker, foe_team, round);
       }
       if (own_team.AllDead() || foe_team.AllDead()) break;
     }

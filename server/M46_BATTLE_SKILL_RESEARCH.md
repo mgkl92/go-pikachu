@@ -678,7 +678,9 @@ class StatsResolver {
   37236/47234），详见 §8.10。
 - **M46c-4（已完成）**：闪避几率与暗影诅咒代伤（37176/37178/37177/47175），
   详见 §8.11。
-- **M46c-5（待办）**：复制/召唤/链接/决斗。
+- **M46c-5（已完成）**：太阳召唤与后续触发（37237/37238/37240/37241/47235），
+  详见 §8.12。
+- **M46c-6（待办）**：复制/其他召唤/生命链接/决斗；47238 灼烧、月亮系召唤暂缓。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1335,6 +1337,59 @@ python3 tools/vertical_slice.py 12392 z46c4z
 ```
 
 - 构建、`--self-test`（新增闪避与代伤元数据/动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.12 M46c-5：太阳召唤（37237 / 37238 / 37240 / 37241 / 47235）
+
+#### 识别与配置
+
+- 不新增 `BattleActor` 字段，按被动槽内的技能 id 组合计算召唤配置：
+  - **37237**：基础太阳（`multiplier_bp=30000`，1 个太阳、每次 1 次攻击）；
+  - **47235**：超级召唤（`multiplier_bp=50000`、`times=2`，2 个太阳、每次 2 次攻击）；
+  - **37238**：太阳耀斑，将倍率提升到 `def->multiplier_bp=50000`（基础形态 5 倍）；
+  - **37240**：攻击次数 +1；
+  - **37241**：攻击次数 +2，存在时替换 37240（两者同时携带按 +2 计算，不叠加）；
+  - 同时携带 47235 与 37240/37241 时在基础 2 次上继续按替换规则增加次数。
+- 触发点位于回合循环的“本次出手完成”标记之后：主动技能、普攻、蓄力起手都算一次
+  出手；被眩晕、修复状态、查克拉不足跳过时不触发。触发条件要求施法者存活且敌方
+  仍有目标。
+- 每次触发按 `太阳数 × 攻击次数` 逐次结算；每次随机从存活敌方中选 1 个目标，
+  造成 `施法者攻击 × multiplier_bp / 10000` 的伤害（走 `ApplyDamage`，受目标
+  减伤/护盾/复活影响），日志 `action_id=51`、`skill_id=37237/47235`、
+  `actor_slot=施法者`、`target_slot=太阳目标`，伤害计入施法者 `damage_dealt`；
+  产生伤害后调用 `process_deaths` 处理死亡。47238 的不可驱散灼烧暂未接入。
+
+#### 自测断言
+
+- 生成表：37237/47235 均为 `Trigger` 且 `timing_mask` 含 `OnEnter|AfterAction|
+  NormalAttack`，倍率分别为 30000/50000，47235 `times=2`；37238 倍率 50000；
+  37240/37241 均为 `ComboChase`。
+- 动态：
+  - 37237 在主动技能 12011 后与普攻后都只触发 1 次、每次 3000（3 倍攻击）；
+  - 37238 将单次伤害提升到 5000；
+  - 37240 → 2 次共 6000，37241 → 3 次共 9000，37240+37241 同时携带仍为 3 次
+    共 9000；
+  - 47235 单次出手触发 4 次（2 太阳 × 2 次）每次 5000、合计 20000；双目标场景下
+    4 次攻击均命中 -1/-2 中存活的敌人。
+
+#### 验证记录（M46c-5）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c5x
+python3 tools/vertical_slice.py 12392 z46c5z
+```
+
+- 构建、`--self-test`（新增太阳召唤元数据/动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
