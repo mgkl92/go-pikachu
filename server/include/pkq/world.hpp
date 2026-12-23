@@ -189,6 +189,32 @@ inline constexpr uint16_t kCmdAwakeRecastGer = 0x507B;
 inline constexpr uint16_t kCmdAwakeExchangeSkill = 0x507D;
 inline constexpr uint16_t kCmdAwakeCancelSkill = 0x5080;
 
+// 奖章 (M46g): PM_MedalManager client commands and replies. `p_medal_info` is
+// {u64 uid, u64 wornGerUid, u8 slot, u32 itemId, u16 x3, u8 kind,
+//  u16 n×{u8,u64}, u16 n×u32, u16 n×{u8,u64}, u16 n×{u16,u64}}.
+inline constexpr uint16_t kCmdMedalInfo = 0x4D59;
+inline constexpr uint16_t kScMedalInfo = 0x4D5A;
+inline constexpr uint16_t kCmdMedalHandbook = 0x4D5B;
+inline constexpr uint16_t kScMedalHandbook = 0x4D5C;
+inline constexpr uint16_t kCmdMedalGetList = 0x4D5D;
+inline constexpr uint16_t kScMedalGetList = 0x4D5E;
+inline constexpr uint16_t kCmdMedalGet = 0x4D5F;
+inline constexpr uint16_t kScMedalGet = 0x4D60;
+inline constexpr uint16_t kScMedalTaskProgress = 0x4D61;
+inline constexpr uint16_t kCmdMedalPsionics = 0x4D62;
+inline constexpr uint16_t kScMedalPsionics = 0x4D63;
+inline constexpr uint16_t kCmdMedalActive = 0x4D64;
+inline constexpr uint16_t kScMedalAdd = 0x4D66;
+inline constexpr uint16_t kScMedalRemove = 0x4D67;
+inline constexpr uint16_t kCmdMedalWear = 0x4D68;
+inline constexpr uint16_t kScMedalWear = 0x4D69;
+inline constexpr uint16_t kCmdMedalTrans = 0x4D6A;
+inline constexpr uint16_t kScMedalTrans = 0x4D6B;
+inline constexpr uint16_t kCmdMedalUp = 0x4D6C;
+inline constexpr uint16_t kCmdMedalBreak = 0x4D6E;
+inline constexpr uint16_t kCmdMedalDestroy = 0x4D70;
+inline constexpr uint16_t kScMedalDurable = 0x4D72;
+
 // Server-side growth curve.  The real per-level table has not been located yet
 // (xml/general carries the base stats but no exp curve), so this slice uses one
 // documented rule and the client just renders whatever level/exp we report.
@@ -2774,6 +2800,21 @@ class World {
   void OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer* out);
   // 觉醒: unlock slot, paid recast, pick a candidate, cancel a pending recast.
   void OnAwakeGer(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 奖章 (M46g).
+  void OnMedalInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalHandbook(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalGet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalPsionics(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalActive(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalTrans(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalUp(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalBreak(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalDestroy(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void WriteMedalInfo(const Role& role, const Medal& medal, SerBuffer* out);
+  void WriteMedalList(const Role& role, SerBuffer* out);
+  void PushMedalAdd(SessionState* session, const std::vector<Medal>& added);
   void OnAwakeRecastGer(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnAwakeExchangeSkill(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnAwakeCancelSkill(SessionState* session, SerBuffer* in, SerBuffer* out);

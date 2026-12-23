@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 54;
+constexpr int kSchemaVersion = 55;
 
 namespace {
 
@@ -1240,6 +1240,38 @@ bool Repository::Migrate() {
     version = 54;
     if (!SetUserVersion(version)) return false;
   }
+  // v54 -> v55: 奖章 (M46g). Instance inventory (medal), handbook seen flags
+  // (medal_state) and claimed medal task ids (medal_task). All three are
+  // idempotent CREATE TABLE IF NOT EXISTS because migration fixtures rewind
+  // user_version over a current file.
+  if (version < 55) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS medal("
+              "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+              "role_id INTEGER NOT NULL REFERENCES role(id),"
+              "item_id INTEGER NOT NULL,"
+              "kind INTEGER NOT NULL DEFAULT 0,"
+              "slot INTEGER NOT NULL DEFAULT 0,"
+              "ger_id INTEGER NOT NULL DEFAULT 0,"
+              "attr_value INTEGER NOT NULL DEFAULT 0,"
+              "level INTEGER NOT NULL DEFAULT 1)")) {
+      return false;
+    }
+    if (!Exec("CREATE INDEX IF NOT EXISTS idx_medal_role ON medal(role_id)")) return false;
+    if (!Exec("CREATE TABLE IF NOT EXISTS medal_state("
+              "role_id INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, item_id))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS medal_task("
+              "role_id INTEGER NOT NULL,"
+              "task_id INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, task_id))")) {
+      return false;
+    }
+    version = 55;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1359,6 +1391,9 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
 
   LoadGers(&role);
   LoadItems(&role);
+  LoadMedals(&role);
+  LoadMedalStates(&role);
+  LoadMedalTasks(&role);
   LoadEquips(&role);
   LoadFormation(&role);
   LoadDungeonClears(&role);
@@ -1453,6 +1488,43 @@ bool Repository::LoadFormation(Role* role) {
     role->formation_dirty = true;
   }
   role->NormalizeFormation();
+  return true;
+}
+
+bool Repository::LoadMedals(Role* role) {
+  Statement stmt(db_,
+                 "SELECT id,item_id,kind,slot,ger_id,attr_value,level "
+                 "FROM medal WHERE role_id=?1 ORDER BY id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    Medal medal;
+    medal.id = sqlite3_column_int64(stmt.stmt, 0);
+    medal.item_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+    medal.kind = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 2));
+    medal.slot = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 3));
+    medal.ger_id = sqlite3_column_int64(stmt.stmt, 4);
+    medal.attr_value = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+    medal.level = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 6));
+    role->medals.push_back(medal);
+  }
+  return true;
+}
+
+bool Repository::LoadMedalStates(Role* role) {
+  Statement stmt(db_, "SELECT item_id FROM medal_state WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->medal_states.insert(static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)));
+  }
+  return true;
+}
+
+bool Repository::LoadMedalTasks(Role* role) {
+  Statement stmt(db_, "SELECT task_id FROM medal_task WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->medal_task_claims.insert(static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)));
+  }
   return true;
 }
 
@@ -1759,6 +1831,93 @@ bool Repository::SaveGers(Role& role) {
   return true;
 }
 
+bool Repository::SaveMedals(Role& role) {
+  if (!role.medals_dirty) return true;
+  std::vector<int64_t> owned;
+  owned.reserve(role.medals.size());
+  for (const Medal& medal : role.medals) {
+    if (medal.id != 0) owned.push_back(medal.id);
+  }
+  std::vector<int64_t> dead;
+  {
+    Statement q(db_, "SELECT id FROM medal WHERE role_id=?1");
+    q.BindInt64(1, role.id);
+    while (sqlite3_step(q.stmt) == SQLITE_ROW) {
+      const int64_t id = sqlite3_column_int64(q.stmt, 0);
+      if (std::find(owned.begin(), owned.end(), id) == owned.end()) dead.push_back(id);
+    }
+  }
+  for (const int64_t id : dead) {
+    Statement del(db_, "DELETE FROM medal WHERE role_id=?1 AND id=?2");
+    del.BindInt64(1, role.id);
+    del.BindInt64(2, id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (Medal& medal : role.medals) {
+    if (medal.id == 0) {
+      Statement insert(db_,
+                       "INSERT INTO medal(role_id,item_id,kind,slot,ger_id,attr_value,level) "
+                       "VALUES(?1,?2,?3,?4,?5,?6,?7)");
+      insert.BindInt64(1, role.id);
+      insert.BindInt64(2, medal.item_id);
+      insert.BindInt(3, medal.kind);
+      insert.BindInt(4, medal.slot);
+      insert.BindInt64(5, medal.ger_id);
+      insert.BindInt64(6, medal.attr_value);
+      insert.BindInt(7, medal.level);
+      if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+      medal.id = sqlite3_last_insert_rowid(db_);
+      continue;
+    }
+    Statement stmt(db_,
+                   "UPDATE medal SET item_id=?1,kind=?2,slot=?3,ger_id=?4,"
+                   "attr_value=?5,level=?6 WHERE id=?7 AND role_id=?8");
+    stmt.BindInt64(1, medal.item_id);
+    stmt.BindInt(2, medal.kind);
+    stmt.BindInt(3, medal.slot);
+    stmt.BindInt64(4, medal.ger_id);
+    stmt.BindInt64(5, medal.attr_value);
+    stmt.BindInt(6, medal.level);
+    stmt.BindInt64(7, medal.id);
+    stmt.BindInt64(8, role.id);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) return false;
+  }
+  role.medals_dirty = false;
+  return true;
+}
+
+bool Repository::SaveMedalStates(const Role& role) {
+  if (!role.medal_states_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM medal_state WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const uint32_t item_id : role.medal_states) {
+    Statement ins(db_, "INSERT INTO medal_state(role_id,item_id) VALUES(?1,?2)");
+    ins.BindInt64(1, role.id);
+    ins.BindInt64(2, item_id);
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
+bool Repository::SaveMedalTasks(const Role& role) {
+  if (!role.medal_tasks_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM medal_task WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const uint32_t task_id : role.medal_task_claims) {
+    Statement ins(db_, "INSERT INTO medal_task(role_id,task_id) VALUES(?1,?2)");
+    ins.BindInt64(1, role.id);
+    ins.BindInt64(2, task_id);
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
 bool Repository::SaveItems(const Role& role) {
   // A stack consumed down to zero is erased from role.items, so an upsert-only
   // save left its last nonzero row in the table and LoadItems resurrected it on
@@ -1840,6 +1999,9 @@ bool Repository::SaveRole(Role& role) {
   const bool gers_ok = SaveGers(role);
   const bool formation_ok = SaveFormation(role);
   const bool items_ok = SaveItems(role);
+  const bool medals_ok = SaveMedals(role);
+  const bool medal_states_ok = SaveMedalStates(role);
+  const bool medal_tasks_ok = SaveMedalTasks(role);
   const bool equips_ok = SaveEquips(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
@@ -1865,7 +2027,8 @@ bool Repository::SaveRole(Role& role) {
   const bool legacy_sign_ok = SaveLegacySign(role);
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
-  if (!row_ok || !gers_ok || !formation_ok || !items_ok || !equips_ok || !clears_ok || !rewards_ok || !attempts_ok ||
+  if (!row_ok || !gers_ok || !formation_ok || !items_ok || !medals_ok || !medal_states_ok ||
+      !medal_tasks_ok || !equips_ok || !clears_ok || !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
       !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||

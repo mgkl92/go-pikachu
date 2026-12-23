@@ -56,9 +56,10 @@
 | `item_equip` (v52) | role_id, item_id, ger_id, pos；PK `(role_id,item_id)` + `UNIQUE(role_id,ger_id,pos)` | M41 装备升装 `0x2973`（覆盖同槽旧件/同件移动）与降装 `0x2971`（按 gerID+pos 删除），成功后 `Role::equips_dirty` + `SaveRole` 同事务全表重写并清理失效行；`ConsumeItem` 归零同步删行 | 阶段 71 |
 | `role_formation` (v53) | role_id, pos（1..8，1-based）, ger_id（0 = 故意空槽）；PK `(role_id,pos)` | M46b-3 `cs_ger_standup 0x28A7` / `cs_ger_move_pos 0x28A9` / `cs_ger_unload 0x28ED` 成功后置 `Role::formation_dirty` 并 `SaveRole` 同事务 DELETE + INSERT 8 行；`LoadRoleBy*` 读回并 `NormalizeFormation` 清理失效/重复精灵，无行时按旧 MVP 前 6 只 fallback；v52→v53 迁移按 `ger.id` 顺序 seed 前 6 槽 | 阶段 77 |
 | `ger`.**awake_skills/awake_resets** (v54) | TEXT：`awake_skills` 为 5 槽逗号分隔 skill id，`awake_resets` 为 `slot:id,id;...` 的待选重铸列表，默认空串（读回 0/空） | M46f 第二阶段 `cs_awake_ger 0x5079` / `cs_awake_recast_ger 0x507B` / `cs_awake_exchange_skill 0x507D` / `cs_awake_cancel_skill 0x5080` 成功后修改 `Ger` 并 `SaveRole`；`SaveGers` 写两列（消化同名精灵同时 DELETE 失踪行），`LoadGers` 解码，`sc_ger_info` awake 行按槽输出 active skill 与候选 id；v53→v54 条件 ADD COLUMN | 阶段 78 |
+| `medal` / `medal_state` / `medal_task` (v55) | `medal(id,role_id,item_id,kind,slot,ger_id,attr_value,level)` + 索引 `idx_medal_role`；`medal_state(role_id,item_id)` 图鉴已见；`medal_task(role_id,task_id)` 已领任务 | M46g `cs_medal_get 0x4D5F` / `active 0x4D64` / `wear 0x4D68` / `trans 0x4D6A` / `up 0x4D6C` / `break 0x4D6E` / `destroy 0x4D70` 成功后修改 `Role` 并 `SaveRole`；`LoadMedals`/`SaveMedals` 按缺删增量写各行、回填自增 id，`LoadMedalStates`/`SaveMedalStates` 与 `LoadMedalTasks`/`SaveMedalTasks` 同步整表；迁移用 `CREATE TABLE IF NOT EXISTS` + `CREATE INDEX IF NOT EXISTS`（v54→v55 兼容回拨 fixture） | 阶段 79 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78，276 条断言，末行
+验收脚本：`python3 tools/persistence_check.py`（phase 51d/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79，282 条断言，末行
 `ALL CHECKS PASSED`）。**任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出

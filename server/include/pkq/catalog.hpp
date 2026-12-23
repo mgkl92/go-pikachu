@@ -140,6 +140,32 @@ struct TalentPointProto {
   std::string description;
 };
 
+// One row of `xml/medal/medal_handbook_list` (30 normal + 30 alpha + 30 shadow
+// rows in v9.7.1). `id` is the handbook row id, `type` is 1 normal / 2 alpha /
+// 3 shadow, and the three types reuse the same `item_id` (43001..43030) and
+// `medal_id` (1..30). `medal_attr` is the attribute template; the instance value
+// is rolled in [medal_range_min, medal_range_max] and formatted as a percent of
+// 100 when `medal_percent` is 1.
+struct MedalHandbookProto {
+  uint32_t id = 0;
+  uint16_t medal_id = 0;
+  uint32_t item_id = 0;
+  uint8_t type = 0;            // 1 normal, 2 alpha, 3 shadow
+  uint8_t quality = 0;         // 1..5
+  uint8_t mystic = 0;
+  uint8_t subtype = 0;
+  std::string name;
+  std::string description;
+  uint8_t effect_type = 0;     // 1 team-wide
+  std::string effect;
+  std::string condition;
+  uint16_t medal_skill_id = 0;
+  uint32_t medal_attr = 0;
+  uint32_t medal_range_min = 0;
+  uint32_t medal_range_max = 0;
+  uint8_t medal_percent = 0;
+};
+
 // One data row of `xml/medal/medal_skill` (30 rows in v9.7.1). Its skill_id
 // always exists in the main skill table; the row's own damage_type=1 conflicts
 // with the main table's damageType=8, so the main row stays authoritative for
@@ -853,6 +879,14 @@ class Catalog {
   [[nodiscard]] const std::vector<TalentPointProto>& talent_points() const {
     return talent_points_;
   }
+  [[nodiscard]] const MedalHandbookProto* FindMedalHandbook(uint32_t id) const;
+  // `type` is the handbook type (1 normal, 2 alpha, 3 shadow), matching the
+  // client's getMedalByItemId(type = kind + 1, item_id).
+  [[nodiscard]] const MedalHandbookProto* FindMedalHandbookByItem(
+      uint32_t item_id, uint8_t type) const;
+  [[nodiscard]] const std::vector<MedalHandbookProto>& medal_handbooks() const {
+    return medal_handbooks_;
+  }
   [[nodiscard]] const MedalSkillProto* FindMedalSkill(uint16_t skill_id) const;
   [[nodiscard]] const MedalSkillProto* FindMedalSkillRow(uint16_t row_id) const;
   [[nodiscard]] const std::vector<MedalSkillProto>& medal_skills() const {
@@ -1445,6 +1479,9 @@ class Catalog {
   std::unordered_map<uint32_t, size_t> talent_index_;
   std::vector<TalentPointProto> talent_points_;
   std::unordered_map<uint32_t, size_t> talent_point_index_;
+  std::vector<MedalHandbookProto> medal_handbooks_;
+  std::unordered_map<uint32_t, size_t> medal_handbook_index_;
+  std::unordered_map<uint64_t, size_t> medal_handbook_item_index_;
   std::vector<MedalSkillProto> medal_skills_;
   std::unordered_map<uint16_t, size_t> medal_skill_index_;
   std::unordered_map<uint16_t, size_t> medal_skill_row_index_;

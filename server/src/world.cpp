@@ -756,6 +756,38 @@ size_t FieldedGerCount(const Role& role) {
 // come from cs_ger_standup / cs_ger_move_pos / cs_ger_unload (1..8) and are
 // kept as the wire slot; M46 caps a battle team at six members, so positions
 // beyond the sixth occupied slot stay client-side until the cap is raised.
+// M46g: attach worn medal skills and the formations satisfied by the medals
+// worn on this spirit. Empty when the role owns no medals, so seeded battles
+// keep their exact legacy actor state.
+void AttachMedalLoadout(const Catalog& catalog, const Role& role, const Ger& ger,
+                        BattleActor* actor) {
+  if (role.medals.empty()) return;
+  std::unordered_set<uint32_t> worn;
+  for (const Medal& medal : role.medals) {
+    if (medal.ger_id != ger.id) continue;
+    const MedalHandbookProto* row = catalog.FindMedalHandbookByItem(
+        medal.item_id, static_cast<uint8_t>(medal.kind + 1));
+    if (row == nullptr) continue;
+    worn.insert(medal.item_id);
+    if (row->medal_skill_id != 0 &&
+        std::find(actor->medal_skill_ids.begin(), actor->medal_skill_ids.end(),
+                  row->medal_skill_id) == actor->medal_skill_ids.end()) {
+      actor->medal_skill_ids.push_back(row->medal_skill_id);
+    }
+  }
+  if (worn.empty()) return;
+  for (const MedalCombinationProto& combo : catalog.medal_combinations()) {
+    bool active = !combo.medal_skill_ids.empty();
+    for (uint16_t required : combo.medal_skill_ids) {
+      if (worn.find(required) == worn.end()) {
+        active = false;
+        break;
+      }
+    }
+    if (active) actor->medal_combination_ids.push_back(combo.id);
+  }
+}
+
 BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
   BattleTeam team;
   team.camp = 0;
@@ -771,6 +803,7 @@ BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
     actor.uid = 0;
     actor.camp = 0;
     actor.slot = static_cast<int8_t>(slot + 1);
+    AttachMedalLoadout(catalog, role, *ger, &actor);
     team.Add(actor);
   }
   // Keep a legacy roster-only role (or one whose fielded spirit was consumed)
@@ -782,6 +815,7 @@ BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
       actor.uid = 0;
       actor.camp = 0;
       actor.slot = 1;
+      AttachMedalLoadout(catalog, role, ger, &actor);
       team.Add(actor);
     }
   }
@@ -2038,6 +2072,17 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
     case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
     case kCmdAwakeCancelSkill: OnAwakeCancelSkill(session, in, out); break;
+    case kCmdMedalInfo: OnMedalInfo(session, in, out); break;
+    case kCmdMedalHandbook: OnMedalHandbook(session, in, out); break;
+    case kCmdMedalGetList: OnMedalGetList(session, in, out); break;
+    case kCmdMedalGet: OnMedalGet(session, in, out); break;
+    case kCmdMedalPsionics: OnMedalPsionics(session, in, out); break;
+    case kCmdMedalActive: OnMedalActive(session, in, out); break;
+    case kCmdMedalWear: OnMedalWear(session, in, out); break;
+    case kCmdMedalTrans: OnMedalTrans(session, in, out); break;
+    case kCmdMedalUp: OnMedalUp(session, in, out); break;
+    case kCmdMedalBreak: OnMedalBreak(session, in, out); break;
+    case kCmdMedalDestroy: OnMedalDestroy(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerStandup: OnGerStandup(session, in, out); break;
@@ -3920,6 +3965,415 @@ void World::OnAwakeCancelSkill(SessionState* session, SerBuffer* in, SerBuffer* 
   std::printf("[world] awake_cancel role=%lld uid=%llu slot=%u status=%u\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               static_cast<unsigned long long>(ger_uid), slot, status);
+}
+
+namespace {
+
+uint32_t RollMedalAttr(Role* role, const MedalHandbookProto& row, uint64_t serial) {
+  const uint32_t lo = std::min(row.medal_range_min, row.medal_range_max);
+  const uint32_t hi = std::max(row.medal_range_min, row.medal_range_max);
+  if (lo == hi) return lo;
+  std::mt19937_64 rng(CombineNextSeed(role, serial));
+  std::uniform_int_distribution<uint32_t> dist(lo, hi);
+  return dist(rng);
+}
+
+uint32_t MedalBlueprintId(uint32_t item_id) {
+  if (item_id < 43001 || item_id > 43030) return 0;
+  return 44000 + (item_id - 43000);
+}
+
+}  // namespace
+
+void World::WriteMedalInfo(const Role& role, const Medal& medal, SerBuffer* out) {
+  (void)role;
+  const MedalHandbookProto* row =
+      catalog_ == nullptr ? nullptr
+                          : catalog_->FindMedalHandbookByItem(
+                                medal.item_id, static_cast<uint8_t>(medal.kind + 1));
+  out->WriteU64(static_cast<uint64_t>(medal.id));
+  out->WriteU64(static_cast<uint64_t>(medal.ger_id));
+  out->WriteU8(medal.slot);
+  out->WriteU32(medal.item_id);
+  out->WriteU16(row == nullptr ? 0 : row->quality);
+  out->WriteU16(medal.level);
+  out->WriteU16(row == nullptr ? 0 : row->subtype);
+  out->WriteU8(medal.kind);
+  // p_medal_info+0x38: vector<p_medal_attr*> (u8 type, u64 value).
+  out->WriteU16(1);
+  out->WriteU8(row == nullptr ? 0 : row->subtype);
+  out->WriteU64(medal.attr_value);
+  // p_medal_info+0x50: vector<int> (medal skill ids).
+  const bool has_skill = row != nullptr && row->medal_skill_id != 0;
+  out->WriteU16(has_skill ? 1 : 0);
+  if (has_skill) out->WriteU32(row->medal_skill_id);
+  // p_medal_info+0x68: normal medals ({u8 type, u64 value}).
+  if (medal.kind == 0) {
+    out->WriteU16(1);
+    out->WriteU8(row == nullptr ? 0 : row->subtype);
+    out->WriteU64(medal.attr_value);
+  } else {
+    out->WriteU16(0);
+  }
+  // p_medal_info+0x70: alpha medals ({u16 type, u64 value}).
+  if (medal.kind == 1) {
+    out->WriteU16(1);
+    out->WriteU16(row == nullptr ? 0 : row->subtype);
+    out->WriteU64(medal.attr_value);
+  } else {
+    out->WriteU16(0);
+  }
+}
+
+void World::WriteMedalList(const Role& role, SerBuffer* out) {
+  std::vector<const Medal*> rows;
+  rows.reserve(role.medals.size());
+  for (const Medal& medal : role.medals) rows.push_back(&medal);
+  std::sort(rows.begin(), rows.end(),
+            [](const Medal* a, const Medal* b) { return a->id < b->id; });
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Medal* medal : rows) WriteMedalInfo(role, *medal, out);
+}
+
+void World::PushMedalAdd(SessionState* session, const std::vector<Medal>& added) {
+  if (session == nullptr || added.empty()) return;
+  SerBuffer payload;
+  payload.WriteU16(static_cast<uint16_t>(added.size()));
+  for (const Medal& medal : added) {
+    // The response path uses a Role only for consistency; serialization needs
+    // no role state beyond the catalog row.
+    Role empty;
+    WriteMedalInfo(empty, medal, &payload);
+  }
+  QueuePush(session->id, kScMedalAdd, payload.raw());
+}
+
+void World::OnMedalInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  WriteMedalList(*role, out);
+}
+
+void World::OnMedalHandbook(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  std::vector<const MedalHandbookProto*> rows;
+  if (catalog_ != nullptr) {
+    for (const MedalHandbookProto& row : catalog_->medal_handbooks()) {
+      if (row.type == 1) rows.push_back(&row);
+    }
+  }
+  std::sort(rows.begin(), rows.end(),
+            [](const MedalHandbookProto* a, const MedalHandbookProto* b) {
+              return a->id < b->id;
+            });
+  out->WriteU8(1);  // 灵能阵 entry visible
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const MedalHandbookProto* row : rows) {
+    out->WriteU32(row->item_id);
+    const bool seen =
+        role != nullptr && role->medal_states.find(row->item_id) != role->medal_states.end();
+    out->WriteU8(seen ? 1 : 0);
+  }
+}
+
+void World::OnMedalGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  std::vector<const MedalHandbookProto*> rows;
+  if (catalog_ != nullptr) {
+    for (const MedalHandbookProto& row : catalog_->medal_handbooks()) {
+      if (row.type == 1) rows.push_back(&row);
+    }
+  }
+  std::sort(rows.begin(), rows.end(),
+            [](const MedalHandbookProto* a, const MedalHandbookProto* b) {
+              return a->id < b->id;
+            });
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const MedalHandbookProto* row : rows) {
+    const bool claimed =
+        role != nullptr && role->medal_task_claims.find(row->id) != role->medal_task_claims.end();
+    out->WriteU32(row->id);
+    out->WriteU8(4);   // task type 4: show progress + reward item name
+    out->WriteU32(1);  // progress
+    out->WriteU32(1);  // target
+    out->WriteU8(claimed ? 1 : 0);
+    out->WriteU32(row->item_id);
+    out->WriteU8(0);
+    out->WriteU16(1);
+    out->WriteU64(row->item_id);
+  }
+}
+
+void World::OnMedalGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint32_t task_id = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = 1;
+  bool added = false;
+  Medal created;
+  if (!in->ReadU32(&task_id) || role == nullptr) {
+    task_id = 0;
+  } else {
+    const MedalHandbookProto* row =
+        catalog_ == nullptr ? nullptr : catalog_->FindMedalHandbook(task_id);
+    if (row == nullptr || row->type != 1) {
+      status = 1;
+    } else if (role->medal_task_claims.find(task_id) != role->medal_task_claims.end()) {
+      status = 2;
+    } else {
+      Medal medal;
+      medal.item_id = row->item_id;
+      medal.kind = 0;
+      medal.level = 1;
+      medal.attr_value = RollMedalAttr(role, *row, ++next_combine_serial_);
+      role->medals.push_back(medal);
+      role->medal_task_claims.insert(task_id);
+      role->medals_dirty = true;
+      role->medal_tasks_dirty = true;
+      repository_->SaveRole(*role);
+      created = role->medals.back();
+      added = true;
+      status = 0;
+    }
+  }
+  out->WriteU8(status);
+  out->WriteU32(task_id);
+  if (added) PushMedalAdd(session, {created});
+}
+
+void World::OnMedalPsionics(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  std::unordered_set<uint32_t> worn;
+  if (role != nullptr) {
+    for (const Medal& medal : role->medals) {
+      if (medal.ger_id == 0) continue;
+      if (role->FindGer(medal.ger_id) == nullptr) continue;
+      worn.insert(medal.item_id);
+    }
+  }
+  struct Entry {
+    uint16_t id;
+    std::vector<uint16_t> required;
+  };
+  std::vector<uint16_t> active;
+  std::vector<Entry> inactive;
+  if (catalog_ != nullptr) {
+    for (const MedalCombinationProto& combo : catalog_->medal_combinations()) {
+      bool all = !combo.medal_skill_ids.empty();
+      for (uint16_t required : combo.medal_skill_ids) {
+        if (worn.find(required) == worn.end()) {
+          all = false;
+          break;
+        }
+      }
+      if (all) {
+        active.push_back(combo.id);
+      } else {
+        inactive.push_back(Entry{combo.id, combo.medal_skill_ids});
+      }
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(active.size()));
+  for (uint16_t id : active) out->WriteU32(id);
+  out->WriteU16(static_cast<uint16_t>(inactive.size()));
+  for (const Entry& entry : inactive) {
+    out->WriteU32(entry.id);
+    out->WriteU16(static_cast<uint16_t>(entry.required.size()));
+    for (uint16_t id : entry.required) out->WriteU32(id);
+  }
+}
+
+void World::OnMedalActive(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)out;
+  uint32_t item_id = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU32(&item_id)) return;
+  if (catalog_ == nullptr || catalog_->FindMedalHandbookByItem(item_id, 1) == nullptr) return;
+  if (role->medal_states.insert(item_id).second) {
+    role->medal_states_dirty = true;
+    repository_->SaveRole(*role);
+  }
+}
+
+void World::OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint64_t uid = 0;
+  uint64_t ger_uid = 0;
+  uint8_t pos = 0;
+  uint8_t wear = 0;
+  uint8_t mirror = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = 1;
+  if (!in->ReadU64(&uid) || !in->ReadU64(&ger_uid) || !in->ReadU8(&pos) ||
+      !in->ReadU8(&wear) || !in->ReadU8(&mirror) || role == nullptr) {
+    status = 1;
+  } else if (Medal* medal = role->FindMedal(static_cast<int64_t>(uid))) {
+    if (wear == 0) {
+      if (medal->ger_id == 0) {
+        status = 3;
+      } else if (ger_uid != 0 && medal->ger_id != static_cast<int64_t>(ger_uid)) {
+        status = 2;
+      } else {
+        medal->ger_id = 0;
+        medal->slot = 0;
+        role->medals_dirty = true;
+        repository_->SaveRole(*role);
+        status = 0;
+      }
+    } else {
+      Ger* ger = FindGerById(role, static_cast<int64_t>(ger_uid));
+      const MedalHandbookProto* row =
+          catalog_ == nullptr ? nullptr
+                              : catalog_->FindMedalHandbookByItem(
+                                    medal->item_id, static_cast<uint8_t>(medal->kind + 1));
+      status = 1;
+      if (ger == nullptr) {
+        status = 2;
+      } else if (pos > 7 || row == nullptr) {
+        status = 1;
+      } else {
+        // Normal medals fit star < 8 spirits and alpha medals fit star 8; the
+        // shadow kind bypasses the star gate and is checked only for slot use.
+        if (medal->kind == 0 && ger->star == 8) status = 3;
+        if (medal->kind == 1 && ger->star != 8) status = 3;
+        if (status == 0 || status == 1) {
+          status = 0;
+          for (const Medal& other : role->medals) {
+            if (other.id == medal->id || other.ger_id != static_cast<int64_t>(ger_uid)) {
+              continue;
+            }
+            if (other.slot == pos) {
+              status = 3;
+              break;
+            }
+            const MedalHandbookProto* other_row =
+                catalog_ == nullptr ? nullptr
+                                    : catalog_->FindMedalHandbookByItem(
+                                          other.item_id, static_cast<uint8_t>(other.kind + 1));
+            if (other_row != nullptr && other_row->subtype == row->subtype) {
+              status = 4;
+              break;
+            }
+          }
+        }
+        if (status == 0) {
+          medal->ger_id = static_cast<int64_t>(ger_uid);
+          medal->slot = pos;
+          role->medals_dirty = true;
+          repository_->SaveRole(*role);
+        }
+      }
+    }
+  }
+  (void)mirror;
+  out->WriteU8(status);
+  out->WriteU64(uid);
+  out->WriteU64(ger_uid);
+  out->WriteU8(pos);
+  out->WriteU8(wear);
+  out->WriteU8(mirror);
+  std::printf("[world] medal_wear role=%lld uid=%llu ger=%llu pos=%u wear=%u mirror=%u status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(uid), static_cast<unsigned long long>(ger_uid),
+              pos, wear, mirror, status);
+}
+
+void World::OnMedalTrans(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint64_t uid = 0;
+  uint8_t kind = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = 1;
+  if (!in->ReadU64(&uid) || !in->ReadU8(&kind) || role == nullptr) {
+    status = 1;
+  } else if (Medal* medal = role->FindMedal(static_cast<int64_t>(uid))) {
+    if (kind > 2 || kind == medal->kind) {
+      status = 2;
+    } else {
+      const MedalHandbookProto* row =
+          catalog_ == nullptr ? nullptr
+                              : catalog_->FindMedalHandbookByItem(
+                                    medal->item_id, static_cast<uint8_t>(kind + 1));
+      if (row == nullptr) {
+        status = 2;
+      } else {
+        medal->kind = kind;
+        medal->attr_value = RollMedalAttr(role, *row, ++next_combine_serial_);
+        role->medals_dirty = true;
+        repository_->SaveRole(*role);
+        status = 0;
+      }
+    }
+  }
+  out->WriteU8(status);
+  out->WriteU64(uid);
+  out->WriteU8(kind);
+}
+
+void World::OnMedalUp(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)out;
+  uint64_t uid = 0;
+  uint8_t arg = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU64(&uid) || !in->ReadU8(&arg)) return;
+  Medal* medal = role->FindMedal(static_cast<int64_t>(uid));
+  if (medal == nullptr) return;
+  const uint32_t count = arg == 0 ? 1 : static_cast<uint32_t>(arg);
+  const uint32_t blueprint = MedalBlueprintId(medal->item_id);
+  if (blueprint == 0 || role->FindItem(blueprint) == nullptr ||
+      role->FindItem(blueprint)->count < count) {
+    return;
+  }
+  role->ConsumeItem(blueprint, count);
+  medal->level = static_cast<uint8_t>(std::min<uint32_t>(100, medal->level + count));
+  const MedalHandbookProto* row =
+      catalog_ == nullptr ? nullptr
+                          : catalog_->FindMedalHandbookByItem(
+                                medal->item_id, static_cast<uint8_t>(medal->kind + 1));
+  if (row != nullptr) {
+    medal->attr_value = RollMedalAttr(role, *row, ++next_combine_serial_);
+  }
+  role->medals_dirty = true;
+  repository_->SaveRole(*role);
+  std::printf("[world] medal_up role=%lld uid=%llu level=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned long long>(uid),
+              medal->level);
+}
+
+void World::OnMedalBreak(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)out;
+  uint64_t uid = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU64(&uid)) return;
+  auto it = std::find_if(role->medals.begin(), role->medals.end(),
+                         [uid](const Medal& medal) {
+                           return medal.id == static_cast<int64_t>(uid);
+                         });
+  if (it == role->medals.end()) return;
+  const uint32_t blueprint = MedalBlueprintId(it->item_id);
+  role->medals.erase(it);
+  role->medals_dirty = true;
+  if (blueprint != 0) role->AddItem(blueprint, 1);
+  repository_->SaveRole(*role);
+}
+
+void World::OnMedalDestroy(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)out;
+  uint64_t uid = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU64(&uid)) return;
+  auto it = std::find_if(role->medals.begin(), role->medals.end(),
+                         [uid](const Medal& medal) {
+                           return medal.id == static_cast<int64_t>(uid);
+                         });
+  if (it == role->medals.end()) return;
+  role->medals.erase(it);
+  role->medals_dirty = true;
+  repository_->SaveRole(*role);
 }
 
 void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

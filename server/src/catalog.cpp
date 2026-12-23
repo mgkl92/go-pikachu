@@ -520,6 +520,103 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // `xml/medal/medal_handbook_list`: 90 rows (30 normal, 30 alpha, 30 shadow).
+  // The three types share item ids 43001..43030 and are keyed by (type, item).
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/medal/medal_handbook_list");
+    if (!text.empty()) {
+      const TsvTable table = ParseTsv(text);
+      const int id_col = table.ColumnIndex("id");
+      const int medal_id_col = table.ColumnIndex("medal_id");
+      const int item_id_col = table.ColumnIndex("item_id");
+      const int type_col = table.ColumnIndex("type");
+      const int quality_col = table.ColumnIndex("quality");
+      const int mystic_col = table.ColumnIndex("mystic");
+      const int subtype_col = table.ColumnIndex("subtype");
+      const int name_col = table.ColumnIndex("name");
+      const int des_col = table.ColumnIndex("des");
+      const int effect_type_col = table.ColumnIndex("effect_type");
+      const int effect_col = table.ColumnIndex("effect");
+      const int condition_col = table.ColumnIndex("condition");
+      const int skill_col = table.ColumnIndex("medal_skill_id");
+      const int attr_col = table.ColumnIndex("medal_attr");
+      const int min_col = table.ColumnIndex("medal_range_min");
+      const int max_col = table.ColumnIndex("medal_range_max");
+      const int percent_col = table.ColumnIndex("medal_percent");
+      if (id_col >= 0 && item_id_col >= 0 && type_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(item_id_col) ||
+              row.size() <= static_cast<size_t>(type_col)) {
+            continue;
+          }
+          const uint32_t id = ToU32(&row[static_cast<size_t>(id_col)]);
+          const uint32_t item_id = ToU32(&row[static_cast<size_t>(item_id_col)]);
+          const uint32_t type = ToU32(&row[static_cast<size_t>(type_col)]);
+          if (id == 0 || item_id == 0 || type == 0 || type > 3) continue;
+          MedalHandbookProto proto;
+          proto.id = id;
+          proto.item_id = item_id;
+          proto.type = static_cast<uint8_t>(type);
+          if (medal_id_col >= 0 && row.size() > static_cast<size_t>(medal_id_col)) {
+            proto.medal_id =
+                static_cast<uint16_t>(ToU32(&row[static_cast<size_t>(medal_id_col)]));
+          }
+          if (quality_col >= 0 && row.size() > static_cast<size_t>(quality_col)) {
+            proto.quality =
+                static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(quality_col)]));
+          }
+          if (mystic_col >= 0 && row.size() > static_cast<size_t>(mystic_col)) {
+            proto.mystic =
+                static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(mystic_col)]));
+          }
+          if (subtype_col >= 0 && row.size() > static_cast<size_t>(subtype_col)) {
+            proto.subtype =
+                static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(subtype_col)]));
+          }
+          if (name_col >= 0 && row.size() > static_cast<size_t>(name_col)) {
+            proto.name = row[static_cast<size_t>(name_col)];
+          }
+          if (des_col >= 0 && row.size() > static_cast<size_t>(des_col)) {
+            proto.description = row[static_cast<size_t>(des_col)];
+          }
+          if (effect_type_col >= 0 && row.size() > static_cast<size_t>(effect_type_col)) {
+            proto.effect_type =
+                static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(effect_type_col)]));
+          }
+          if (effect_col >= 0 && row.size() > static_cast<size_t>(effect_col)) {
+            proto.effect = row[static_cast<size_t>(effect_col)];
+          }
+          if (condition_col >= 0 && row.size() > static_cast<size_t>(condition_col)) {
+            proto.condition = row[static_cast<size_t>(condition_col)];
+          }
+          if (skill_col >= 0 && row.size() > static_cast<size_t>(skill_col)) {
+            proto.medal_skill_id =
+                static_cast<uint16_t>(ToU32(&row[static_cast<size_t>(skill_col)]));
+          }
+          if (attr_col >= 0 && row.size() > static_cast<size_t>(attr_col)) {
+            proto.medal_attr = ToU32(&row[static_cast<size_t>(attr_col)]);
+          }
+          if (min_col >= 0 && row.size() > static_cast<size_t>(min_col)) {
+            proto.medal_range_min = ToU32(&row[static_cast<size_t>(min_col)]);
+          }
+          if (max_col >= 0 && row.size() > static_cast<size_t>(max_col)) {
+            proto.medal_range_max = ToU32(&row[static_cast<size_t>(max_col)]);
+          }
+          if (percent_col >= 0 && row.size() > static_cast<size_t>(percent_col)) {
+            proto.medal_percent =
+                static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(percent_col)]));
+          }
+          const size_t index = medal_handbooks_.size();
+          medal_handbook_index_[proto.id] = index;
+          const uint64_t key = (static_cast<uint64_t>(proto.type) << 32) | proto.item_id;
+          medal_handbook_item_index_[key] = index;
+          medal_handbooks_.push_back(std::move(proto));
+        }
+      }
+    }
+  }
+
   // `xml/medal/medal_skill`: medals reuse main-table skill ids (43001..43030);
   // preserve the row's raw damage_type while main skill metadata stays canonical.
   {
@@ -2265,6 +2362,18 @@ const TalentProto* Catalog::FindTalent(uint32_t id) const {
 const TalentPointProto* Catalog::FindTalentPoint(uint32_t id) const {
   const auto it = talent_point_index_.find(id);
   return it == talent_point_index_.end() ? nullptr : &talent_points_[it->second];
+}
+
+const MedalHandbookProto* Catalog::FindMedalHandbook(uint32_t id) const {
+  const auto it = medal_handbook_index_.find(id);
+  return it == medal_handbook_index_.end() ? nullptr : &medal_handbooks_[it->second];
+}
+
+const MedalHandbookProto* Catalog::FindMedalHandbookByItem(
+    uint32_t item_id, uint8_t type) const {
+  const uint64_t key = (static_cast<uint64_t>(type) << 32) | item_id;
+  const auto it = medal_handbook_item_index_.find(key);
+  return it == medal_handbook_item_index_.end() ? nullptr : &medal_handbooks_[it->second];
 }
 
 const MedalSkillProto* Catalog::FindMedalSkill(uint16_t skill_id) const {

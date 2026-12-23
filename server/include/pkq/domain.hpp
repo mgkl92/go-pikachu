@@ -39,6 +39,22 @@ struct ItemStack {
   uint32_t count = 0;
 };
 
+// 奖章 (M46g, schema v55). Each owned medal is one instance (`id` is the wire
+// uid) of an item id 43001..43030 in one of the three handbook kinds (0 normal,
+// 1 alpha, 2 shadow). `slot` is the 0..7 wear slot while `ger_id != 0`; an
+// unworn medal has ger_id == 0. `attr_value` is the rolled instance value
+// stored in the handbook row's [min, max] range (already in basis points when
+// the row has medal_percent == 1).
+struct Medal {
+  int64_t id = 0;
+  uint32_t item_id = 0;
+  uint8_t kind = 0;
+  uint8_t slot = 0;
+  int64_t ger_id = 0;
+  uint32_t attr_value = 0;
+  uint8_t level = 1;
+};
+
 // 装备槽 (M41, schema v52 table `item_equip`). The MVP bag uses itemID as the
 // item uid, so one row per owned item id stores which spirit (or trainer 1000)
 // and slot position carry it. `pos` is the client's ItemData+0x48 equipment
@@ -239,6 +255,27 @@ struct Role {
   bool formation_dirty = false;
   std::vector<Ger> gers;
   std::vector<ItemStack> items;
+  // 奖章 (M46g, schema v55): owned instances, handbook unlock/seen flags keyed
+  // by item_id (0 unseen, present = seen after cs_medal_active) and the claimed
+  // medal task ids.
+  std::vector<Medal> medals;
+  bool medals_dirty = false;
+  std::unordered_set<uint32_t> medal_states;
+  bool medal_states_dirty = false;
+  std::unordered_set<uint32_t> medal_task_claims;
+  bool medal_tasks_dirty = false;
+  [[nodiscard]] Medal* FindMedal(int64_t uid) {
+    for (Medal& medal : medals) {
+      if (medal.id == uid) return &medal;
+    }
+    return nullptr;
+  }
+  [[nodiscard]] const Medal* FindMedal(int64_t uid) const {
+    for (const Medal& medal : medals) {
+      if (medal.id == uid) return &medal;
+    }
+    return nullptr;
+  }
   // item_id -> equipped spirit/slot (M41). Persisted by item_equip inside
   // SaveRole; a missing row means the item is idle in the bag.
   std::map<uint32_t, EquipRecord> equips;

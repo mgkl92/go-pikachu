@@ -171,6 +171,9 @@ class Repository {
   std::optional<Role> LoadRoleWithQuery(const char* sql, int64_t key);
   bool SaveGers(Role& role);             // INSERTs gers with id==0 and assigns rowids
   bool SaveItems(const Role& role);
+  bool SaveMedals(Role& role);           // upserts/deletes medal instances, same transaction
+  bool SaveMedalStates(const Role& role);    // rewrites seen handbook item ids
+  bool SaveMedalTasks(const Role& role);     // rewrites claimed medal task ids
   // 装备槽 (schema v52): rewrites item_equip when equips_dirty is set and
   // prunes rows whose item/ger vanished.
   bool SaveEquips(Role& role);
@@ -224,6 +227,9 @@ class Repository {
   bool SaveDailyCounters(const Role& role);
   bool LoadGers(Role* role);
   bool LoadItems(Role* role);
+  bool LoadMedals(Role* role);
+  bool LoadMedalStates(Role* role);
+  bool LoadMedalTasks(Role* role);
   bool LoadEquips(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);

@@ -12,13 +12,13 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v54**，构建/自测/ctest 全绿：
+当前 schema **v55**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**422 PASS ×2**（同一测试库、两个不同账号各跑一遍）
-- `persistence_check.py`：**276 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
-  `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒持久化）
-- `stub_report.py --no-log`：266 implemented / 990 stubs
-- 当前代码基线：M46f 第二阶段本提交（第一阶段 `65391b7`；上一轮 M46e `5e19dc2`，含 M46d 元数据合并；更早 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `vertical_slice.py`：**428 PASS ×2**（同一测试库、两个不同账号各跑一遍）
+- `persistence_check.py`：**282 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+  `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒与 M46g 奖章持久化）
+- `stub_report.py --no-log`：277 implemented / 979 stubs
+- 当前代码基线：M46g 奖章系统本提交（上一轮 M46f 第二阶段 `dc04ebd`、第一阶段 `65391b7`；更早 M46e `5e19dc2`，含 M46d 元数据合并；更早 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -125,9 +125,15 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `cs_awake_recast_ger 0x507B`（按槽位与数量扣重置石并随机候选）、
   `cs_awake_exchange_skill 0x507D`、`cs_awake_cancel_skill 0x5080` 全部落地；
   `persistence_check` phase 78 与 `vertical_slice` 觉醒切片覆盖 SIGKILL 持久化。
+- M46g 已完成奖章协议与持久化（§8.29，schema v55）：`Catalog` 解析
+  `medal_handbook_list` 90 行；11 个 `cs_medal_*` handler 落地
+  （info/handbook/get_list/get/psionics/active/wear/trans/up/break/destroy）；
+  `medal`/`medal_state`/`medal_task` 三表保存实例、图鉴已见与任务领取；
+  `AttachMedalLoadout` 在 `MakePlayerTeam` 挂载已穿戴奖章技能与激活组合，
+  默认空奖章战斗 actor/随机序列不变；phase 79 与奖章切片覆盖 SIGKILL 与 v54→v55 迁移。
 - M46 后续待办（按优先级）：`zskill_des` 24 个主表缺失技能单独排期；
-  天赋树 point 效果与角色持久化/协议；奖章穿戴/组合选择协议与背包持久化
-  （当前仅战斗参数与效果层，未接 `cs_medal_*` stub）。
+  roletalent 4,920 point 天赋树效果与协议/持久化；奖章任务进度与组合开启条件
+  仍按当前简化模型，待真机 UI 证据补齐。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 

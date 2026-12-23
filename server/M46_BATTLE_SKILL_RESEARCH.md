@@ -2520,3 +2520,58 @@ python3 tools/vertical_slice.py 23693 m46fb
   `persistence_check.py` 新增 phase 78（6 条，276 PASS）覆盖成功激活、
   rank 拒绝、重铸扣石/候选、SIGKILL 后 DB 两列与快照恢复、exchange/cancel
   与二次重启；默认空槽快照仍为既有的单 u16 0，既有 1v1/6v6 行为不变。
+
+### 8.29 M46g 奖章协议、穿戴与 schema v55
+
+- 数据：`xml/medal/medal_handbook_list` 90 行（type 1/2/3 各 30 行，对应
+  normal / alpha / shadow；`item_id` 43001..43030 三类共用，查表键为
+  `(type, item_id)`）；`medal_combination` 7 条（三/四奖章组合）；
+  `medal_skill` 30 行（30 个技能全部已在主技能表，来源位 `kMedal`）。
+- `Catalog` 新增 `MedalHandbookProto`（id/item_id/medal_id/type/quality/mystic/
+  subtype/name/description/effect_type/effect/condition/medal_skill_id/
+  medal_attr/medal_range_min/max/medal_percent）与 `FindMedalHandbook` /
+  `FindMedalHandbookByItem` / `medal_handbooks`；`medal_handbook_list` 在
+  medal_skill 前加载，缺少 id/item/type 或 type>3 的行跳过。
+- `Role` 新增 `Medal {id,item_id,kind,slot,ger_id,attr_value,level}`、
+  `medal_states`（已见图鉴 item_id）与 `medal_task_claims`。持久化 schema v55：
+  - `medal(id PK, role_id, item_id, kind, slot, ger_id, attr_value, level)` +
+    `idx_medal_role`；
+  - `medal_state(role_id, item_id)`；
+  - `medal_task(role_id, task_id)`；
+  - `LoadMedals`/`SaveMedals` 增量写（缺删、INSERT 回填自增 id、UPDATE），
+    `LoadMedalStates`/`SaveMedalStates` 与 `LoadMedalTasks`/`SaveMedalTasks`
+    挂入 `LoadRole`/`SaveRole` 事务；迁移全部 `CREATE TABLE/INDEX IF NOT EXISTS`。
+- 协议（`world.cpp` 手写入口）：
+  - `cs_medal_info 0x4D59` → `sc_medal_info 0x4D5A`：`u16 count + count×
+    WriteMedalInfo`（`u64 uid/u64 ger_uid/u8 slot/u32 item_id/u16 quality/
+    u16 level/u16 subtype/u8 kind/u16{1}{u8,u64} attr/u16 skill{u32}/
+    u16 normal/u16 alpha`，按 uid/id 排序）；
+  - `cs_medal_handbook 0x4D5B` → `0x4D5C`：`u8 1 + u16 + (u32 item_id,u8 seen)`
+    输出普通 30 行；
+  - `cs_medal_get_list 0x4D5D` → `0x4D5E`：`u16 + 每任务 {u32 id,u8 4,u32 1,
+    u32 1,u8 claimed,u32 item_id,u8 0,u16 1,u64 item_id}`；
+  - `cs_medal_get 0x4D5F` `{u32 task_id}` → `0x4D60 {u8 status,u32 task_id}`：
+    成功 status 0 并授予该任务奖章 + push `sc_medal_add 0x4D66`
+    `{u16 n + n×WriteMedalInfo}`，已领 status 2，非法 status 1；
+  - `cs_medal_psionics 0x4D62` → `0x4D63`：`u16 active + u32*`，`u16 inactive +
+    (u32 combo_id,u16 n,u32* required_item_ids)`，按已穿戴（`ger_id!=0`）奖章
+    匹配 7 条组合；
+  - `cs_medal_active 0x4D64` `{u32 item_id}`：记录图鉴已见并 `SaveRole`；
+  - `cs_medal_wear 0x4D68` `{u64 uid,u64 ger_uid,u8 pos,u8 wear,u8 mirror}` →
+    `0x4D69 {u8 status,u64 uid,u64 ger_uid,u8 pos,u8 wear,u8 mirror}`：
+    wear=0 卸下；普通 kind0 要求 star!=8、alpha kind1 要求 star==8、shadow
+    仅校验槽位；同槽/同 subtype 分别返回 status 3/4；
+  - `cs_medal_trans 0x4D6A` `{u64 uid,u8 kind}` → `0x4D6B {u8 status,u64 uid,
+    u8 kind}`：kind 0/1/2 切换并重掷属性，非法或相同返回 2；
+  - `cs_medal_up 0x4D6C` `{u64 uid,u8 arg}`：消耗 `44000+(item_id-43000)` 蓝图纸
+    `arg==0?1:arg` 张，等级 +count（上限 100）并重掷属性；
+  - `cs_medal_break 0x4D6E` `{u64 uid}` 分解实例并返还 1 张对应蓝图纸；
+  - `cs_medal_destroy 0x4D70` `{u64 uid}` 删除实例不返还。
+- 属性掷点统一走 `CombineNextSeed(role, ++next_combine_serial_)` 的
+  `uniform_int_distribution`，范围取对应 `(type, item_id)` 行。
+- 战斗挂载：`MakePlayerTeam` 中的 `AttachMedalLoadout` 仅在 `role.medals` 非空
+  时填充 `BattleActor::medal_skill_ids` 与满足条件的 `medal_combination_ids`，
+  不与默认空槽 seeded 1v1/6v6 共享随机消耗；组合开启/禁用仍按当前目录规则。
+- 测试：`vertical_slice.py` 新增 6 条奖章切片（428 PASS/账号）；`persistence_check.py`
+  新增 phase 79（6 条，282 PASS）覆盖 info/handbook/task、get+push、wear/trans/up、
+  break/destroy、三表 SIGKILL 恢复与 v54→v55 幂等迁移；schema version 断言同步 v55。

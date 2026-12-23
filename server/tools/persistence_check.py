@@ -137,6 +137,10 @@ What the check owns:
      cs_sign_reward (0x50e0) type 1 signs day 1 once, type 2 claims threshold 5
      after the stored signed-day count is seeded to 5, and the legacy_sign /
      legacy_sign_sum rows survive a SIGKILL.
+  35. M46g 奖章 (phase 79, schema v55): cs_medal_info/handbook/get_list/get,
+     active/wear/trans/up/break/destroy over the three tables medal /
+     medal_state / medal_task; SIGKILL keeps the worn alpha level-2 medal,
+     seen 43009 and claims 1..3, and a v54 fixture migrates in place.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -356,7 +360,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 54
+SCHEMA_VERSION = 55
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -5582,7 +5586,7 @@ def main() -> int:
             and bag_kept_legacy.get(legacy_free_preview[0][1], 0)
             == bag_after_free.get(legacy_free_preview[0][1], 0)
             and gers_kept_legacy == gers_after_legacy
-            and version_legacy == SCHEMA_VERSION == 54,
+            and version_legacy == SCHEMA_VERSION,
             f"view2={legacy_view2_kept_status}/{legacy_view2_kept} "
             f"expect={legacy_view2} free_again={legacy_free_kept} "
             f"balls={bag_kept_legacy.get(BOX_ITEM_SPIRIT, 0)}/"
@@ -5731,7 +5735,7 @@ def main() -> int:
             and lottery_row2 == (lottery_info4["chips"], 1, 1, today, 0)
             and lottery_snap_kept["gold"] == lottery_snap4["gold"]
             and lottery_bag_kept == lottery_bag4
-            and lottery_version == SCHEMA_VERSION == 54,
+            and lottery_version == SCHEMA_VERSION,
             f"kept={ {k: lottery_info_kept[k] for k in ('left_draw','pool_lv','pool_lv_up_left','chips')} } "
             f"draw={lottery_draw_kept} row={lottery_row2} "
             f"want={ (lottery_info4['chips'], 1, 1, today, 0) } "
@@ -5843,7 +5847,7 @@ def main() -> int:
             and ticket_kept_denied == (2, []) and ticket_kept_pushes == []
             and ticket_kept_gers == ticket_ger_after
             and ticket_kept_ticket == 0
-            and ticket_kept_version == SCHEMA_VERSION == 54,
+            and ticket_kept_version == SCHEMA_VERSION,
             f"ticket={ticket_snap_kept.get('ticket')} prices={ticket_prices_kept} "
             f"denied={ticket_kept_denied}/{ticket_kept_pushes} "
             f"gers={ticket_kept_gers}/{ticket_ger_after} "
@@ -5955,7 +5959,7 @@ def main() -> int:
             and legacy_sum5_again["sign"] == 5
             and legacy_row3 == (month_key, 5, today)
             and legacy_sums3 == [5]
-            and legacy_version3 == SCHEMA_VERSION == 54,
+            and legacy_version3 == SCHEMA_VERSION,
             f"info2=({legacy_info2.get('signed')},{legacy_info2.get('today')}) "
             f"sum5={legacy_sum5} again={legacy_sum5_again} row3={legacy_row3} "
             f"sums={legacy_sums3} version={legacy_version3} "
@@ -5987,7 +5991,7 @@ def main() -> int:
             and legacy_sums_kept == [5]
             and legacy_snap_kept["badge"] == legacy_snap3["badge"]
             and legacy_snap_kept["coin"] == legacy_snap3["coin"]
-            and legacy_version_kept == SCHEMA_VERSION == 54,
+            and legacy_version_kept == SCHEMA_VERSION,
             f"info=({legacy_info_kept.get('signed')},"
             f"{legacy_info_kept.get('today')}) row={legacy_row_kept} "
             f"sums={legacy_sums_kept} version={legacy_version_kept} "
@@ -6129,7 +6133,7 @@ def main() -> int:
             and kept_wallets == (150, 7, 8, 9, 10)
             and kept_limits == [(1, 1), (2, 1)]
             and kept_refresh == (union_refresh_rows[0][1],)
-            and kept_version == SCHEMA_VERSION == 54,
+            and kept_version == SCHEMA_VERSION,
             f"family={family_kept_status}/"
             f"{[r['use_times'] for r in family_kept_rows]} "
             f"buy={family_buy1_kept} snap="
@@ -6445,7 +6449,7 @@ def main() -> int:
             and dec_db_items3.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items3
             and 10101 not in dec_db_items3 and 5047 not in dec_db_items3
-            and dec_version3 == SCHEMA_VERSION == 54,
+            and dec_version3 == SCHEMA_VERSION,
             f"money={dec_money_status} rows={dec_money_rows} "
             f"snap3={dec_snap3['gold']}/{dec_snap3['badge']}/"
             f"{dec_snap3['resolve_coin']} "
@@ -6490,7 +6494,7 @@ def main() -> int:
             and dec_db_items_final.get(11001) == 1
             and dec_db_items_final.get(20132) == 800
             and DECOMPOSE_POTION not in dec_db_items_final
-            and dec_version_final == SCHEMA_VERSION == 54,
+            and dec_version_final == SCHEMA_VERSION,
             f"kept={dec_snap_kept['gold']}/{dec_snap_kept['badge']}/"
             f"{dec_snap_kept['resolve_coin']} bag_same={dec_bag_kept == dec_bag3} "
             f"costs={kept_cost_again}/{kept_cost_money} "
@@ -6858,7 +6862,7 @@ def main() -> int:
             and role_claim == (0, 0, 0, after_claim402["gold"])
             and guild_claim == (1, 5 - reward)
             and task_claim == (4,)
-            and version49 == SCHEMA_VERSION == 54,
+            and version49 == SCHEMA_VERSION,
             f"fight={fight.get('status')}/{reward} rows={rows_after_fight} "
             f"second={second_fight}/{second_kept_fight} role_fight={role_fight} "
             f"claim={claim402} diamond={before_claim402['gold']}->"
@@ -7006,8 +7010,8 @@ def main() -> int:
             and gm_rows == [(gm_title1, gm_content1),
                             (gm_title2, gm_content2)]
             and gm_rows_kept == gm_rows
-            and gm_version == SCHEMA_VERSION == 54
-            and gm_version_kept == SCHEMA_VERSION == 54,
+            and gm_version == SCHEMA_VERSION
+            and gm_version_kept == SCHEMA_VERSION,
             f"second={gm_second} third={gm_third} rows={gm_rows} "
             f"kept={gm_rows_kept} version={gm_version}/{gm_version_kept}")
 
@@ -8029,7 +8033,7 @@ def main() -> int:
         failures += not step(
             "a v50 database migrates to v52 with the homeland_point column "
             "and home_task/home_cirrus/item_equip tables",
-            version50 == SCHEMA_VERSION == 54
+            version50 == SCHEMA_VERSION
             and {"home_task", "home_cirrus", "item_equip"} <= tables50
             and "homeland_point" in columns50
             and new_homeland == old_homeland
@@ -8082,7 +8086,7 @@ def main() -> int:
         failures += not step(
             "a v51 database migrates to v52 with item_equip seeded for legacy "
             "formation gems",
-            version51 == SCHEMA_VERSION == 54
+            version51 == SCHEMA_VERSION
             and "item_equip" in tables51
             and seeded_gems == legacy_gems
             and len(seeded_gems) >= 1
@@ -8340,7 +8344,7 @@ def main() -> int:
         failures += not step(
             "a v52 database migrates to v53 with role_formation seeded from "
             "roster order",
-            version52 == SCHEMA_VERSION == 54 and "role_formation" in tables53
+            version52 == SCHEMA_VERSION and "role_formation" in tables53
             and seeded_form == expected_form and len(seeded_form) >= 1,
             f"version={version52} table={'role_formation' in tables53} "
             f"seeded={len(seeded_form)} expected={len(expected_form)} "
@@ -8800,6 +8804,243 @@ def main() -> int:
             and final_db is not None and final_db[0].startswith(f"{chosen},")
             and final_db[1] == "",
             f"awake={final78.get(awake_uid)} db={final_db}")
+
+        print("phase 79: M46g 奖章协议/三表持久化 (schema v55) survive SIGKILL")
+        medal_acct = account + "md79"
+        medal = login(args.port, medal_acct)
+
+        def medal_handbook(cli: "Client") -> tuple[int, list[tuple[int, int]]]:
+            rr = Reader(cli.call(0x4D5B).payload)
+            show = rr.u8()
+            rows = [(rr.u32(), rr.u8()) for _ in range(rr.u16())]
+            assert rr.pos == len(rr.data)
+            return show, rows
+
+        def medal_infos(cli: "Client") -> list[dict]:
+            rr = Reader(cli.call(0x4D59).payload)
+            rows = []
+            for _ in range(rr.u16()):
+                row = {"uid": rr.u64(), "ger": rr.u64(), "slot": rr.u8(),
+                       "item": rr.u32(), "quality": rr.u16(), "lvl": rr.u16(),
+                       "sub": rr.u16(), "kind": rr.u8()}
+                row["attrs"] = [(rr.u8(), rr.u64()) for _ in range(rr.u16())]
+                row["skills"] = [rr.u32() for _ in range(rr.u16())]
+                row["norm"] = [(rr.u8(), rr.u64()) for _ in range(rr.u16())]
+                row["alpha"] = [(rr.u16(), rr.u64()) for _ in range(rr.u16())]
+                rows.append(row)
+            assert rr.pos == len(rr.data)
+            return rows
+
+        def medal_tasks(cli: "Client") -> list[dict]:
+            rr = Reader(cli.call(0x4D5D).payload)
+            rows = []
+            for _ in range(rr.u16()):
+                row = {"id": rr.u32(), "type": rr.u8(), "prog": rr.u32(),
+                       "target": rr.u32(), "claimed": rr.u8(),
+                       "reward": rr.u32(), "extra": rr.u8()}
+                row["list"] = [rr.u64() for _ in range(rr.u16())]
+                rows.append(row)
+            assert rr.pos == len(rr.data)
+            return rows
+
+        medal_show0, medal_book0 = medal_handbook(medal)
+        medal_tasks0 = medal_tasks(medal)
+        medal_ger_r = Reader(medal.call(0x28A1).payload)
+        medal_ger_r.u16(); medal_ger_r.u16()
+        medal_ger_count0 = medal_ger_r.u16()
+        medal_ger_uid = medal_ger_r.u64()
+        failures += not step(
+            "cs_medal_info starts empty while handbook/task lists return 30 rows",
+            medal_infos(medal) == [] and medal_show0 == 1
+            and len(medal_book0) == 30
+            and all(item == 43001 + i and seen == 0
+                    for i, (item, seen) in enumerate(medal_book0))
+            and len(medal_tasks0) == 30
+            and medal_tasks0[0]["id"] == 1 and medal_tasks0[0]["reward"] == 43001
+            and medal_ger_count0 >= 1,
+            f"handbook={len(medal_book0)}/{medal_show0} "
+            f"tasks={len(medal_tasks0)} ger={medal_ger_count0}/{medal_ger_uid}")
+
+        medal_seen_reply = medal.call(0x4D64, struct.pack(">I", 43009))
+        _, medal_book1 = medal_handbook(medal)
+        medal_seen_map = dict(medal_book1)
+        medal_get1 = Reader(medal.call(0x4D5F, struct.pack(">I", 1)).payload)
+        medal_get1_status = medal_get1.u8(); medal_get1_task = medal_get1.u32()
+        medal_get1_done = medal_get1.pos == len(medal_get1.data)
+        medal_get1_again = Reader(
+            medal.call(0x4D5F, struct.pack(">I", 1)).payload).u8()
+        medal_a = medal_infos(medal)
+        medal_get2 = Reader(medal.call(0x4D5F, struct.pack(">I", 2)).payload).u8()
+        medal_b_uid = medal_infos(medal)[1]["uid"]
+        medal_get3 = Reader(medal.call(0x4D5F, struct.pack(">I", 3)).payload).u8()
+        medal_all_items = [row["item"] for row in medal_infos(medal)]
+        medal_c_uid = medal_infos(medal)[2]["uid"]
+        failures += not step(
+            "cs_medal_get pays unique tasks 1..3, rejects a repeat with status 2 "
+            "and cs_medal_active records seen item 43009",
+            medal_seen_reply.cmd == 0x4D65 and medal_seen_reply.payload == b""
+            and medal_seen_map.get(43009) == 1
+            and sum(medal_seen_map.values()) == 1
+            and medal_get1_status == 0 and medal_get1_task == 1
+            and medal_get1_done and medal_get1_again == 2
+            and [row["item"] for row in medal_a] == [43001]
+            and medal_all_items == [43001, 43002, 43003]
+            and medal_get2 == 0 and medal_get3 == 0
+            and medal_b_uid > 0 and medal_c_uid > 0,
+            f"seen={medal_seen_map.get(43009)}/sum({sum(medal_seen_map.values())}) "
+            f"get1={medal_get1_status}/{medal_get1_task}/{medal_get1_done}/"
+            f"{medal_get1_again} items={[r['item'] for r in medal_a]}/"
+            f"{medal_all_items} get2={medal_get2} get3={medal_get3}")
+
+        medal_a_uid = medal_a[0]["uid"]
+        medal_wear_r = Reader(medal.call(
+            0x4D68, struct.pack(">QQBBB", medal_a_uid, medal_ger_uid, 1, 1, 0)).payload)
+        medal_wear = tuple(medal_wear_r.u8() if i == 0 else
+                           medal_wear_r.u64() if i in (1, 2) else medal_wear_r.u8()
+                           for i in range(6))
+        medal_wear_done = medal_wear_r.pos == len(medal_wear_r.data)
+        medal_tr_r = Reader(medal.call(
+            0x4D6A, struct.pack(">QB", medal_a_uid, 1)).payload)
+        medal_tr = (medal_tr_r.u8(), medal_tr_r.u64(), medal_tr_r.u8())
+        medal_tr_done = medal_tr_r.pos == len(medal_tr_r.data)
+        medal_bp_mail = mail_grant(medal, MAIL_BOX, MAIL_TID, "medal blueprint",
+                                   44001, 1)
+        medal_bp_draw = mail_draw(medal, medal_bp_mail)
+        medal_bp_before = dict(bag_items(medal)).get(44001, 0)
+        medal_up_reply = medal.call(0x4D6C, struct.pack(">QB", medal_a_uid, 1))
+        medal_bp_after = dict(bag_items(medal)).get(44001, 0)
+        medal_a_after_up = next(row for row in medal_infos(medal)
+                                if row["uid"] == medal_a_uid)
+        medal_break_reply = medal.call(0x4D6E, struct.pack(">Q", medal_b_uid))
+        medal_bp_refund = dict(bag_items(medal)).get(44002, 0)
+        medal_destroy_reply = medal.call(0x4D70, struct.pack(">Q", medal_c_uid))
+        medal_final = medal_infos(medal)
+        medal_tasks1 = medal_tasks(medal)
+        failures += not step(
+            "cs_medal_wear/trans/up mutate medal 1 (worn slot 1, alpha kind, "
+            "level 2) while break/destroy delete medals 2/3 with/without refund",
+            medal_wear == (0, medal_a_uid, medal_ger_uid, 1, 1, 0)
+            and medal_wear_done and medal_tr == (0, medal_a_uid, 1)
+            and medal_tr_done and medal_bp_draw == 1 and medal_bp_before == 1
+            and medal_up_reply.cmd == 0x4D6D and medal_up_reply.payload == b""
+            and medal_bp_after == 0
+            and medal_a_after_up["kind"] == 1
+            and medal_a_after_up["lvl"] == 2
+            and medal_a_after_up["ger"] == medal_ger_uid
+            and medal_a_after_up["slot"] == 1
+            and 100 <= medal_a_after_up["attrs"][0][1] <= 120
+            and medal_break_reply.cmd == 0x4D6F
+            and medal_break_reply.payload == b""
+            and medal_bp_refund == 1
+            and medal_destroy_reply.cmd == 0x4D71
+            and medal_destroy_reply.payload == b""
+            and len(medal_final) == 1
+            and medal_final[0]["uid"] == medal_a_uid
+            and [t["claimed"] for t in medal_tasks1[:3]] == [1, 1, 1]
+            and sum(t["claimed"] for t in medal_tasks1) == 3,
+            f"wear={medal_wear}/{medal_wear_done} tr={medal_tr}/{medal_tr_done} "
+            f"bp={medal_bp_draw}/{medal_bp_before}/{medal_bp_after}/{medal_bp_refund} "
+            f"up={medal_up_reply.payload} after={medal_a_after_up} "
+            f"final={medal_final} claimed={[t['claimed'] for t in medal_tasks1[:3]]}")
+        medal.close()
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        medal_role = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (medal_acct,)).fetchone()[0]
+        medal_db_rows = con.execute(
+            "SELECT item_id,kind,slot,ger_id,level,attr_value FROM medal "
+            "WHERE role_id=? ORDER BY id", (medal_role,)).fetchall()
+        medal_state_rows = con.execute(
+            "SELECT item_id FROM medal_state WHERE role_id=? ORDER BY item_id",
+            (medal_role,)).fetchall()
+        medal_task_rows = con.execute(
+            "SELECT task_id FROM medal_task WHERE role_id=? ORDER BY task_id",
+            (medal_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "schema v55 writes one medal row, medal_state 43009 and three "
+            "medal_task claim rows before SIGKILL",
+            medal_db_rows and len(medal_db_rows) == 1
+            and medal_db_rows[0][0] == 43001 and medal_db_rows[0][1] == 1
+            and medal_db_rows[0][2] == 1
+            and medal_db_rows[0][3] == medal_ger_uid
+            and medal_db_rows[0][4] == 2
+            and 100 <= medal_db_rows[0][5] <= 120
+            and medal_state_rows == [(43009,)]
+            and medal_task_rows == [(1,), (2,), (3,)],
+            f"medal={medal_db_rows} state={medal_state_rows} "
+            f"tasks={medal_task_rows}")
+
+        server.start(env={"PKQ_TEAM_BATTLE": "1"})
+        medal2 = login(args.port, medal_acct)
+        medal2_infos = medal_infos(medal2)
+        medal2_show, medal2_book = medal_handbook(medal2)
+        medal2_seen = dict(medal2_book)
+        medal2_tasks = medal_tasks(medal2)
+        medal2_claim_again = Reader(
+            medal2.call(0x4D5F, struct.pack(">I", 1)).payload).u8()
+        medal2.close()
+        failures += not step(
+            "medal instance, alpha transform, level, seen state and task claims "
+            "all survive SIGKILL and reload through the medal protocol",
+            len(medal2_infos) == 1
+            and medal2_infos[0]["uid"] == medal_a_uid
+            and medal2_infos[0]["item"] == 43001
+            and medal2_infos[0]["kind"] == 1
+            and medal2_infos[0]["lvl"] == 2
+            and medal2_infos[0]["ger"] == medal_ger_uid
+            and medal2_infos[0]["slot"] == 1
+            and 100 <= medal2_infos[0]["attrs"][0][1] <= 120
+            and medal2_show == 1 and medal2_seen.get(43009) == 1
+            and sum(medal2_seen.values()) == 1
+            and [t["claimed"] for t in medal2_tasks[:3]] == [1, 1, 1]
+            and sum(t["claimed"] for t in medal2_tasks) == 3
+            and medal2_claim_again == 2,
+            f"infos={medal2_infos} seen={medal2_seen.get(43009)}/"
+            f"{sum(medal2_seen.values())} "
+            f"claimed={[t['claimed'] for t in medal2_tasks[:3]]} "
+            f"again={medal2_claim_again}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE medal")
+        con.execute("DROP TABLE medal_state")
+        con.execute("DROP TABLE medal_task")
+        con.execute("PRAGMA user_version=54")
+        con.commit()
+        con.close()
+        server.start()
+        legacy79 = login(args.port, account + "md79legacy")
+        legacy_info = medal_infos(legacy79)
+        legacy_show, legacy_book = medal_handbook(legacy79)
+        legacy_tasks = medal_tasks(legacy79)
+        legacy79.close()
+        con = sqlite3.connect(args.db)
+        legacy_version = con.execute("PRAGMA user_version").fetchone()[0]
+        legacy_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+            "('medal','medal_state','medal_task') ORDER BY name").fetchall()]
+        legacy_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(medal)").fetchall()]
+        legacy_index = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND "
+            "name='idx_medal_role'").fetchall()]
+        con.close()
+        failures += not step(
+            "a v54 database migrates idempotently to v55 with the three medal "
+            "tables and idx_medal_role",
+            legacy_version == SCHEMA_VERSION
+            and legacy_tables == ["medal", "medal_state", "medal_task"]
+            and legacy_cols == ["id", "role_id", "item_id", "kind", "slot",
+                                "ger_id", "attr_value", "level"]
+            and legacy_index == ["idx_medal_role"]
+            and legacy_info == [] and legacy_show == 1
+            and len(legacy_book) == 30 and len(legacy_tasks) == 30,
+            f"version={legacy_version} tables={legacy_tables} "
+            f"cols={legacy_cols} index={legacy_index} info={len(legacy_info)} "
+            f"book={len(legacy_book)} tasks={len(legacy_tasks)}")
 
     finally:
         server.stop()
