@@ -132,6 +132,7 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
     BattleActor& target, uint64_t raw, bool ignore_mitigation) const {
   DamageResult result;
   if (raw == 0) return result;
+  if (target.repair_left > 0) return result;  // 秽土 repair state ignores damage
   const BattleStats stats = Resolve(target);
   uint64_t remaining =
       ignore_mitigation ? raw : ScaleByPercent(raw, stats.damage_taken_percent);
@@ -522,7 +523,18 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             buff.shield_recharge_delay = 2;
             actor.buffs.push_back(buff);
           } else if (def->primary_family == SkillFamily::kRevive) {
-            if (actor.revive_charges == 0) {
+            if (def->HasCondition(kSkillConditionMask_State)) {
+              actor.special_revive_skill_id = def->id;
+              if ((def->stat_mask & kSkillStatMask_Hp) != 0) {
+                actor.special_revive_kind = 3;  // star core (37236/47234)
+              } else if (def->multiplier_bp > 10000) {
+                actor.special_revive_kind = 2;  // 38085 repair + tailed beast hit
+              } else {
+                actor.special_revive_kind = 1;  // 47193 two-stage body
+              }
+              actor.special_revive_stage = 0;
+              actor.repair_left = 0;
+            } else if (actor.revive_charges == 0) {
               actor.revive_charges = 1;
               const int32_t pct = def->percent_bp > 0 ? def->percent_bp / 100 : 100;
               actor.revive_hp_percent =
@@ -1286,15 +1298,155 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   for (size_t camp = 0; camp < 2; ++camp) {
     death_handled[camp].assign(teams[camp].count, false);
   }
+  auto has_other_living_ally = [&](size_t camp, const BattleActor& actor) {
+    for (size_t j = 0; j < teams[camp].count; ++j) {
+      if (&teams[camp].members[j] == &actor) continue;
+      if (teams[camp].members[j].hp > 0) return true;
+    }
+    return false;
+  };
+  auto disable_special_revive = [](BattleActor& actor) {
+    actor.special_revive_skill_id = 0;
+    actor.special_revive_kind = 0;
+    actor.special_revive_stage = 0;
+    actor.repair_left = 0;
+  };
+  auto tailed_beast_volley = [&](BattleActor& dead, size_t camp,
+                                 uint8_t round, const SkillDef& def) {
+    BattleTeam& foe = teams[1 - camp];
+    std::vector<BattleActor*> targets;
+    for (size_t i = 0; i < foe.count; ++i) {
+      if (foe.members[i].hp > 0) targets.push_back(&foe.members[i]);
+    }
+    const uint64_t attack = resolver.Resolve(dead).attack;
+    const uint64_t raw = std::max<uint64_t>(
+        1, static_cast<uint64_t>(
+               static_cast<__uint128_t>(attack) *
+               static_cast<uint64_t>(def.multiplier_bp) / 10000));
+    int hits = 0;
+    while (!targets.empty() && hits < 3) {
+      std::uniform_int_distribution<size_t> pick(0, targets.size() - 1);
+      const size_t idx = pick(rng);
+      BattleActor* target = targets[idx];
+      targets.erase(targets.begin() + static_cast<long>(idx));
+      if (target == nullptr || target->hp == 0) continue;
+      ++hits;
+      const StatsResolver::DamageResult applied =
+          resolver.ApplyDamage(*target, raw);
+      if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
+      dead.damage_dealt += applied.hp_loss;
+      BattleLogEntry entry;
+      entry.round = round;
+      entry.actor = dead.camp;
+      entry.damage = static_cast<uint32_t>(applied.hp_loss);
+      entry.hp_left = target->hp;
+      entry.target_slot = target->slot;
+      entry.action_id = 51;
+      entry.flags = static_cast<uint16_t>(
+          applied.lethal ? 0x0030 : 0x0020);
+      entry.lethal = applied.lethal;
+      entry.actor_slot = dead.slot;
+      entry.skill_id = def.id;
+      result.log.push_back(entry);
+    }
+  };
+  auto try_special_revive = [&](BattleActor& dead, size_t camp,
+                                uint8_t round) {
+    if (dead.special_revive_skill_id == 0 || dead.special_revive_kind == 0 ||
+        skills == nullptr) {
+      return false;
+    }
+    const SkillDef* def =
+        skills->Find(static_cast<uint16_t>(dead.special_revive_skill_id));
+    if (def == nullptr || dead.revive_blocked) {
+      disable_special_revive(dead);
+      return false;
+    }
+    auto push_revive_log = [&](uint64_t healed) {
+      BattleLogEntry entry;
+      entry.round = round;
+      entry.actor = dead.camp;
+      entry.hp_left = dead.hp;
+      entry.target_slot = dead.slot;
+      entry.actor_slot = dead.slot;
+      entry.heal = healed;
+      entry.skill_id = def->id;
+      entry.revived = true;
+      result.log.push_back(entry);
+    };
+    if (dead.special_revive_kind == 1) {
+      // 47193: first death -> broken body (full HP/anger), second death ->
+      // one-round repair state, then restore full HP/anger if allies survive.
+      if (dead.special_revive_stage == 0) {
+        dead.special_revive_stage = 1;
+        dead.hp = dead.max_hp;
+        dead.anger = dead.energy_max;
+        push_revive_log(dead.max_hp);
+        return true;
+      }
+      if (dead.special_revive_stage == 1) {
+        if (!has_other_living_ally(camp, dead)) {
+          disable_special_revive(dead);
+          return false;
+        }
+        dead.special_revive_stage = 2;
+        dead.repair_left = 1;
+        dead.special_state_round = round;
+        dead.hp = 1;
+        dead.anger = 0;
+        return true;
+      }
+      disable_special_revive(dead);
+      return false;
+    }
+    if (dead.special_revive_kind == 2) {
+      // 38085: death -> repair + immediate 5x tailed-beast volley on up to 3
+      // random enemies; repair fails if no other ally is alive.
+      if (dead.special_revive_stage == 0) {
+        if (!has_other_living_ally(camp, dead)) {
+          disable_special_revive(dead);
+          return false;
+        }
+        dead.special_revive_stage = 2;
+        dead.repair_left = 1;
+        dead.special_state_round = round;
+        dead.hp = 1;
+        dead.anger = 0;
+        tailed_beast_volley(dead, camp, round, *def);
+        return true;
+      }
+      disable_special_revive(dead);
+      return false;
+    }
+    if (dead.special_revive_kind == 3) {
+      // 37236/47234: death -> star core with full HP/anger; if destroyed in
+      // the next round it dies permanently, otherwise it evolves and dispels.
+      if (dead.special_revive_stage == 0) {
+        dead.special_revive_stage = 1;
+        dead.special_state_round = round;
+        dead.hp = dead.max_hp;
+        dead.anger = dead.energy_max;
+        push_revive_log(dead.max_hp);
+        return true;
+      }
+      disable_special_revive(dead);
+      return false;
+    }
+    disable_special_revive(dead);
+    return false;
+  };
   auto process_deaths = [&](uint8_t round) {
     if (skills == nullptr) return;
-    (void)round;
     for (size_t camp = 0; camp < 2; ++camp) {
       BattleTeam& own = teams[camp];
       for (size_t i = 0; i < own.count; ++i) {
         BattleActor& dead = own.members[i];
         if (dead.hp != 0 || death_handled[camp][i]) continue;
         death_handled[camp][i] = true;
+        if (try_special_revive(dead, camp, round)) {
+          death_handled[camp][i] = false;
+          continue;
+        }
         if (is_ghost_owner(dead)) clear_ghost_marks_for(dead.uid);
         for (uint32_t id : collect_passive_ids(dead)) {
           if (id == 0 || id > 0xFFFF) continue;
@@ -1325,6 +1477,18 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             ally.buffs.push_back(hot);
           }
         }
+      }
+    }
+    // Repair state fails immediately once every other ally is dead.
+    for (size_t camp = 0; camp < 2; ++camp) {
+      BattleTeam& own = teams[camp];
+      for (size_t i = 0; i < own.count; ++i) {
+        BattleActor& actor = own.members[i];
+        if (actor.repair_left == 0) continue;
+        if (has_other_living_ally(camp, actor)) continue;
+        actor.hp = 0;
+        disable_special_revive(actor);
+        death_handled[camp][i] = true;
       }
     }
   };
@@ -1362,6 +1526,55 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
               std::max<int>(1, std::min<int>(99, def->duration + 1)));
           buff.damage_taken_percent -= 100;
           member.buffs.push_back(buff);
+        }
+      }
+    }
+  };
+
+  auto advance_special_forms = [&](uint8_t round) {
+    if (skills == nullptr) return;
+    for (size_t camp = 0; camp < 2; ++camp) {
+      BattleTeam& own = teams[camp];
+      for (size_t i = 0; i < own.count; ++i) {
+        BattleActor& actor = own.members[i];
+        if (actor.hp == 0 || actor.special_revive_skill_id == 0) continue;
+        const uint16_t skill_id = actor.special_revive_skill_id;
+        auto push_heal_log = [&](uint64_t healed) {
+          if (healed == 0) return;
+          BattleLogEntry entry;
+          entry.round = round;
+          entry.actor = actor.camp;
+          entry.hp_left = actor.hp;
+          entry.target_slot = actor.slot;
+          entry.actor_slot = actor.slot;
+          entry.heal = healed;
+          entry.skill_id = skill_id;
+          result.log.push_back(entry);
+        };
+        if (actor.repair_left > 0 && round > actor.special_state_round) {
+          actor.repair_left = 0;
+          actor.special_revive_stage = 0;
+          const uint32_t before = actor.hp;
+          actor.hp = actor.max_hp;
+          if (actor.special_revive_kind == 1 && actor.energy_max > 0) {
+            actor.anger = actor.energy_max;
+          }
+          push_heal_log(static_cast<uint64_t>(actor.hp - before));
+        } else if (actor.special_revive_kind == 3 &&
+                   actor.special_revive_stage == 1 &&
+                   actor.repair_left == 0 &&
+                   round > actor.special_state_round) {
+          actor.special_revive_stage = 0;
+          actor.buffs.erase(
+              std::remove_if(actor.buffs.begin(), actor.buffs.end(),
+                             [](const BattleBuff& buff) {
+                               return buff.is_debuff;
+                             }),
+              actor.buffs.end());
+          const uint32_t before = actor.hp;
+          actor.hp = actor.max_hp;
+          if (actor.energy_max > 0) actor.anger = actor.energy_max;
+          push_heal_log(static_cast<uint64_t>(actor.hp - before));
         }
       }
     }
@@ -1736,6 +1949,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         skipped = true;
         continue;
       }
+      if (attacker.repair_left > 0) {
+        skipped = true;
+        continue;
+      }
       {
         // Stacking pre-action marks (38064): tick from a snapshot so damage
         // application cannot invalidate buff iteration.
@@ -1914,6 +2131,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       apply_round_end_statuses(round);
       run_round_end_passives(round);
       process_deaths(round);
+      advance_special_forms(round);
     }
     if (teams[0].AllDead() || teams[1].AllDead()) break;
     if (!acted && !skipped) break;

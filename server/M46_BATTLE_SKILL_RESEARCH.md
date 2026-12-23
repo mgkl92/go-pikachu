@@ -674,8 +674,9 @@ class StatsResolver {
   必杀后概率 DoT、37202/47199 蓄力+灼烧+禁复活），详见 §8.8。
 - **M46c-2（已完成）**：查克拉消耗（37213/37217/37220/37223/47215）与鬼影标记
   （37173/37174/37175/47174），详见 §8.9。
-- **M46c-3（待办）**：on_death 专属（秽土转生 47193/38085、星核涅槃 37236/47234）、
-  37177 暗影诅咒闪避代伤、复制/召唤/链接/决斗。
+- **M46c-3（已完成）**：on_death 专属形态（秽土转生 47193/38085、星核涅槃
+  37236/47234），详见 §8.10。
+- **M46c-4（待办）**：37177 暗影诅咒闪避代伤、复制/召唤/链接/决斗。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1209,6 +1210,74 @@ python3 tools/vertical_slice.py 12392 z46c2z
 ```
 
 - 构建、`--self-test`（新增查克拉/鬼影元数据与动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.10 M46c-3：on_death 专属形态（秽土转生 / 星核涅槃）
+
+#### 识别方式与状态字段
+
+- 开场被动调度把 `primary_family == Revive` 且带 `condition=state` 的被动识别为
+  专属形态，不再安装通用的一次满血复活；按数据字段分型：
+  - `stat_mask` 含 `Hp`：星核涅槃（37236/47234，`special_revive_kind=3`）；
+  - `multiplier_bp > 10000`：超.秽土转生（38085，`multiplier_bp=50000`，
+    `special_revive_kind=2`）；
+  - 其余：秽土转生躯体（47193，`special_revive_kind=1`）。
+- `BattleActor` 新增内部字段：`special_revive_skill_id / special_revive_kind /
+  special_revive_stage / repair_left / special_state_round`。通用复活
+  `revive_charges` 路径与协议字段保持不变。
+- `TrySpecialRevive` 逻辑放在 `process_deaths`：先于鬼影清理和 on_death 治疗执行，
+  复活后重置 `death_handled`；`revive_blocked`（37202/47199 禁复活）同样阻止专属形态。
+- 修复状态（`repair_left=1`）在 `StatsResolver::ApplyDamage` 开头直接返回 0 伤害，
+  在回合循环中跳过出手；回合末 `advance_special_forms` 在进入后的下一回合结束时
+  恢复形态并写治疗日志。
+
+#### 形态行为
+
+- **47193 秽土转生躯体**：第一次死亡 → 破损躯体，恢复最大生命与怒气并写
+  `revived=true` 日志；第二次死亡 → 进入 1 回合修复状态（`hp=1`、无法出手、
+  不受伤害）；若此时其他己方单位全部存活则回合末恢复满血满怒并写
+  `heal=max_hp-1` 日志，否则修复失败直接死亡。修复使用
+  `special_state_round` 保证至少跳过下一回合。
+- **38085 超.秽土转生**：死亡直接进入修复状态；进入时若还有其他存活己方，则立即
+  对随机至多 3 个存活敌人各造成 `5 × 攻击` 的尾兽螺旋丸伤害（
+  `action_id=51`、`skill_id=38085`），随后进入免伤/禁手修复状态；1 回合后恢复全部
+  生命；无其他存活己方时立即失败（不触发攻击）。
+- **37236/47234 星核涅槃**：第一次死亡 → 回到星核，恢复满血满怒并写 revive 日志；
+  星核在下一回合结束前若被击毁则永久死亡；若存活过该回合，则进化为原形态、
+  恢复满血满怒并清除全部 `is_debuff` 负面效果。
+- 修复失败检查在每次 `process_deaths` 末尾扫描所有 `repair_left>0` 单位：若队内无
+  其他 `hp>0` 单位立即置零死亡并禁用专属形态；`advance_special_forms` 在回合末
+  `process_deaths` 之后执行，避免被同一回合的 DoT/反击误判。
+
+#### 自测断言
+
+- 生成表：47193/38085/37236/47234 均为 `Revive` 且带 `State` 条件；38085
+  `multiplier_bp=50000`；星核两个技能 `stat_mask` 含 `Hp`。
+- 动态：47193 两段死亡（第 1 回合复活满血、第 2 回合进入修复、第 3 回合免伤/禁手、
+  第 4 回合恢复后继续 12011 输出 1000），以及无队友时第 2 次死亡直接失败；
+  38085 首回合死亡触发 3 目标各 5000 伤害（合计 15000）、第 2 回合免伤且治疗 999、
+  第 3 回合恢复输出，以及无队友时立即失败且不触发攻击；37236/47234 星核在同一
+  回合被二次击杀永久死亡，或在存活一回合后进化并驱散沉默使第 3 回合重新释放
+  12011；`revive_blocked` 阻止 47193 复活。
+
+#### 验证记录（M46c-3）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；账号前缀互异，两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c3x
+python3 tools/vertical_slice.py 12392 z46c3z
+```
+
+- 构建、`--self-test`（新增 on_death 形态元数据与动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；

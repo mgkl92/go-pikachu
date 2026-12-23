@@ -933,6 +933,32 @@ int SelfTest() {
                ghost_power->ratio_bp == 5000 &&
                ghost_mark_ii->ratio_bp == 7500,
            "37173/37174/37175/47174 carry ghost mark chance/power/duration");
+    const pkq::GeneratedSkillEffect* edo_body =
+        pkq::FindGeneratedSkill(47193);
+    const pkq::GeneratedSkillEffect* edo_super =
+        pkq::FindGeneratedSkill(38085);
+    const pkq::GeneratedSkillEffect* star_core =
+        pkq::FindGeneratedSkill(37236);
+    const pkq::GeneratedSkillEffect* star_core_ii =
+        pkq::FindGeneratedSkill(47234);
+    expect(edo_body != nullptr && edo_super != nullptr &&
+               star_core != nullptr && star_core_ii != nullptr &&
+               edo_body->primary_family == pkq::SkillFamily::kRevive &&
+               edo_super->primary_family == pkq::SkillFamily::kRevive &&
+               star_core->primary_family == pkq::SkillFamily::kRevive &&
+               star_core_ii->primary_family == pkq::SkillFamily::kRevive &&
+               (edo_body->condition_mask &
+                pkq::kSkillConditionMask_State) != 0 &&
+               (edo_super->condition_mask &
+                pkq::kSkillConditionMask_State) != 0 &&
+               (star_core->condition_mask &
+                pkq::kSkillConditionMask_State) != 0 &&
+               (star_core_ii->condition_mask &
+                pkq::kSkillConditionMask_State) != 0 &&
+               edo_super->multiplier_bp == 50000 &&
+               (star_core->stat_mask & pkq::kSkillStatMask_Hp) != 0 &&
+               (star_core_ii->stat_mask & pkq::kSkillStatMask_Hp) != 0,
+           "47193/38085/37236/47234 carry state-gated special revive metadata");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -3474,6 +3500,273 @@ int SelfTest() {
       }
       expect(ok && saw_two,
              "37173 caps active ghost marks at two on the field");
+    }
+  }
+
+  // M46c-3: special on-death forms (47193/38085/37236/47234).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    // 47193: first death -> broken body with full HP/anger, second death ->
+    // one-turn repair state (cannot act, takes no damage), then full restore.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 47193;
+      player.Add(hero);
+      pkq::BattleActor ally = actor_of(1000000, 1, 90, 2, 0);
+      player.Add(ally);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1000, 95, -1, 1);
+      rival.skill_slots[0] = 12011;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2301, 0, 0, &skill_catalog);
+      uint32_t revive_logs = 0;
+      uint64_t revive_heal = 0;
+      uint32_t round3_hero_damage = 0;
+      uint32_t round3_hero_taken = 0;
+      uint32_t round4_hero_damage = 0;
+      bool repair_heal = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.revived && e.skill_id == 47193 &&
+            e.heal == 1000) {
+          ++revive_logs;
+          revive_heal = e.heal;
+        }
+        if (e.round == 3 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage > 0) {
+          round3_hero_damage += e.damage;
+        }
+        if (e.round == 3 && e.actor == 1 && e.target_slot == 1 &&
+            e.damage > 0) {
+          round3_hero_taken += e.damage;
+        }
+        if (e.round == 3 && e.actor == 0 && e.skill_id == 47193 &&
+            e.heal == 999 && e.hp_left == 1000) {
+          repair_heal = true;
+        }
+        if (e.round == 4 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage > 0) {
+          round4_hero_damage += e.damage;
+        }
+      }
+      expect(revive_logs == 1 && revive_heal == 1000 && repair_heal &&
+                 round3_hero_damage == 0 && round3_hero_taken == 0 &&
+                 round4_hero_damage == 1000,
+             "47193 revives as a broken body then repairs for one untargetable round");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 47193;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1000, 95, -1, 1);
+      rival.skill_slots[0] = 12011;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2302, 0, 0, &skill_catalog);
+      uint32_t revived = 0;
+      bool repaired = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.revived && e.skill_id == 47193) ++revived;
+        if (!e.revived && e.skill_id == 47193 && e.heal > 0) repaired = true;
+      }
+      expect(revived == 1 && !repaired && !result.win && result.rounds == 2,
+             "47193 repair fails and dies when no other ally is alive");
+    }
+
+    // 38085: death enters repair and launches a 5x hit on three random
+    // enemies; repair restores HP after one skipped round.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 38085;
+      player.Add(hero);
+      pkq::BattleActor ally = actor_of(1000000, 1, 90, 2, 0);
+      player.Add(ally);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      for (int i = 0; i < 3; ++i) {
+        pkq::BattleActor rival = actor_of(1000000000, 1000, 1,
+                                          static_cast<int8_t>(-(i + 1)), 1);
+        rival.skill_slots[0] = 12011;
+        enemy.Add(rival);
+      }
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2303, 0, 0, &skill_catalog);
+      uint32_t volley_hits = 0;
+      uint64_t volley_total = 0;
+      std::array<bool, 3> volley_targets{};
+      uint32_t round2_taken = 0;
+      bool repair_heal = false;
+      uint32_t round3_hero_damage = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 38085 &&
+            e.damage > 0) {
+          ++volley_hits;
+          volley_total += e.damage;
+          if (e.target_slot >= -3 && e.target_slot <= -1) {
+            volley_targets[-e.target_slot - 1] = true;
+          }
+        }
+        if (e.round == 2 && e.actor == 1 && e.target_slot == 1 &&
+            e.damage > 0) {
+          round2_taken += e.damage;
+        }
+        if (e.round == 2 && e.actor == 0 && e.skill_id == 38085 &&
+            e.heal == 999 && e.hp_left == 1000) {
+          repair_heal = true;
+        }
+        if (e.round == 3 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage > 0) {
+          round3_hero_damage += e.damage;
+        }
+      }
+      expect(volley_hits == 3 && volley_total == 15000 &&
+                 volley_targets[0] && volley_targets[1] &&
+                 volley_targets[2] && round2_taken == 0 && repair_heal &&
+                 round3_hero_damage == 1000,
+             "38085 repairs after one untargetable round and fires a 3x 5x-ATK volley");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 38085;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1000, 95, -1, 1);
+      rival.skill_slots[0] = 12011;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2304, 0, 0, &skill_catalog);
+      bool any_38085 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.skill_id == 38085) any_38085 = true;
+      }
+      expect(!any_38085 && !result.win && result.rounds == 1,
+             "38085 repair fails immediately when no other ally is alive");
+    }
+
+    // 37236/47234 star core: destroyed inside one round = permanent death.
+    auto star_core_destroyed = [&](uint16_t skill_id) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = skill_id;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      for (int i = 0; i < 2; ++i) {
+        pkq::BattleActor rival = actor_of(1000000000, 1000, 99 - i,
+                                          static_cast<int8_t>(-(i + 1)), 1);
+        rival.skill_slots[0] = 12011;
+        enemy.Add(rival);
+      }
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2305, 0, 0, &skill_catalog);
+      uint32_t revives = 0;
+      uint32_t round2_hero_damage = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.revived && e.skill_id == skill_id) ++revives;
+        if (e.round == 2 && e.actor == 0 && e.damage > 0) {
+          round2_hero_damage += e.damage;
+        }
+      }
+      return revives == 1 && round2_hero_damage == 0 && !result.win &&
+             result.rounds == 1;
+    };
+    expect(star_core_destroyed(37236) && star_core_destroyed(47234),
+           "37236/47234 star cores die permanently if destroyed within one round");
+
+    // 37236/47234 survive the core round, evolve and dispel debuffs.
+    auto star_core_survives = [&](uint16_t skill_id) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.hp = 400;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = skill_id;
+      pkq::BattleBuff silence;
+      silence.buff_id = 37282;
+      silence.is_debuff = true;
+      silence.is_silence = true;
+      silence.turns_left = 10;
+      hero.buffs.push_back(silence);
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1000, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2306, 0, 0, &skill_catalog);
+      uint32_t revives = 0;
+      uint32_t early_skill = 0;
+      uint32_t round3_skill = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.revived && e.skill_id == skill_id && e.round == 1 &&
+            e.heal == 1000) {
+          ++revives;
+        }
+        if ((e.round == 1 || e.round == 2) && e.actor == 0 &&
+            e.skill_id == 12011 && e.damage > 0) {
+          early_skill += e.damage;
+        }
+        if (e.round == 3 && e.actor == 0 && e.skill_id == 12011 &&
+            e.damage > 0) {
+          round3_skill += e.damage;
+        }
+      }
+      return revives == 1 && early_skill == 0 && round3_skill == 1000;
+    };
+    expect(star_core_survives(37236) && star_core_survives(47234),
+           "37236/47234 star cores evolve after one round and dispel silence");
+
+    // Anti-revive blocks the special on-death form entirely.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 47193;
+      hero.revive_blocked = true;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1000, 95, -1, 1);
+      rival.skill_slots[0] = 12011;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2307, 0, 0, &skill_catalog);
+      bool revived = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.revived && e.skill_id == 47193) revived = true;
+      }
+      expect(!revived && !result.win && result.rounds == 1,
+             "revive_blocked prevents special on-death revive forms");
     }
   }
 

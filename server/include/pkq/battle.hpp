@@ -88,6 +88,11 @@ struct BattleActor {
   uint32_t chakra_cost_damaged = 0;  // chakra cost per incoming hit
   int32_t chakra_mitigation_bp = 0;  // share of incoming hit mitigated (100% = 10000)
   int32_t chakra_attack_multiplier_bp = 10000;  // outgoing attack multiplier
+  uint16_t special_revive_skill_id = 0;  // 47193/38085/37236/47234 passive
+  uint8_t special_revive_kind = 0;  // 1=edo two-stage, 2=edo repair, 3=star core
+  uint8_t special_revive_stage = 0;  // form-specific stage
+  uint8_t repair_left = 0;           // 1 while in the untargetable repair state
+  uint8_t special_state_round = 0;   // round when repair/core state started
   std::vector<BattleBuff> buffs;
 };
 
