@@ -1096,6 +1096,34 @@ int SelfTest() {
                    0 &&
                (sun_scorch->tag_mask & pkq::kSkillTagMask_Dot) != 0,
            "37257/47255 moon guards and 47238 sun scorch carry metadata");
+    const pkq::GeneratedSkillEffect* duel_last_stand =
+        pkq::FindGeneratedSkill(37137);
+    const pkq::GeneratedSkillEffect* duel_last_stand_ii =
+        pkq::FindGeneratedSkill(47137);
+    const pkq::GeneratedSkillEffect* duel_courage =
+        pkq::FindGeneratedSkill(37140);
+    const pkq::GeneratedSkillEffect* duel_again =
+        pkq::FindGeneratedSkill(37142);
+    const pkq::GeneratedSkillEffect* duel_veteran =
+        pkq::FindGeneratedSkill(47139);
+    expect(duel_last_stand != nullptr && duel_last_stand_ii != nullptr &&
+               duel_courage != nullptr && duel_again != nullptr &&
+               duel_veteran != nullptr &&
+               duel_last_stand->primary_family ==
+                   pkq::SkillFamily::kRevive &&
+               duel_last_stand_ii->primary_family ==
+                   pkq::SkillFamily::kRevive &&
+               duel_last_stand->times == 3 &&
+               duel_last_stand_ii->times == 3 &&
+               duel_courage->multiplier_bp == 20000 &&
+               (duel_courage->condition_mask &
+                pkq::kSkillConditionMask_Stack) != 0 &&
+               duel_again->primary_family ==
+                   pkq::SkillFamily::kComboChase &&
+               duel_veteran->multiplier_bp == 25000 &&
+               (duel_veteran->condition_mask &
+                pkq::kSkillConditionMask_Stack) != 0,
+           "37137/47137/37140/37142/47139 duel upgrades carry metadata");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -4423,6 +4451,110 @@ int SelfTest() {
       expect(cast.cast && kept_burn && removed_silence,
              "47238 burn is undispellable while normal debuffs are dispelled");
     }
+  }
+
+  // M46c-9: duel last stand, win buffs and chain duels.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    auto run_last_stand = [&](uint16_t guard_skill, uint32_t seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(15000, 1000, 100, 1, 0);
+      hero.skill_slots[6] = 37132;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(2000, 1000, 1, -1, 1);
+      rival.skill_slots[6] = guard_skill;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+      uint32_t zero_hits = 0;
+      bool trigger_to_one = false;
+      bool lethal_after = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1 || e.actor != 0 || e.skill_id != 37132) continue;
+        if (e.damage == 0 && !e.lethal) ++zero_hits;
+        if (e.damage > 0 && e.hp_left == 1 && !e.lethal) {
+          trigger_to_one = true;
+        }
+        if (e.lethal && e.hp_left == 0) lethal_after = true;
+      }
+      return zero_hits == 3 && trigger_to_one && lethal_after;
+    };
+    expect(run_last_stand(37137, 2901) && run_last_stand(47137, 2902),
+           "37137/47137 duel last stand keeps 1 HP then ignores 3 hits");
+
+    auto run_two_enemy_duel = [&](std::initializer_list<uint16_t> passives,
+                                  uint32_t seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(15000, 1000, 100, 1, 0);
+      size_t slot = 6;
+      hero.skill_slots[slot++] = 37132;
+      for (uint16_t id : passives) hero.skill_slots[slot++] = id;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(3000, 1, 1, -1, 1));
+      enemy.Add(actor_of(3000, 1, 1, -2, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+      struct RunStats {
+        uint32_t round1_hits = 0;
+        uint64_t round1_max = 0;
+        uint32_t round2_hits = 0;
+        uint64_t round2_max = 0;
+        std::array<bool, 2> round1_targets{};
+        bool won = false;
+        uint8_t rounds = 0;
+      } out;
+      out.won = result.win;
+      out.rounds = result.rounds;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.skill_id != 37132 || e.action_id != 21) continue;
+        if (e.round == 1) {
+          ++out.round1_hits;
+          out.round1_max = std::max<uint64_t>(out.round1_max, e.damage);
+          if (e.target_slot >= -2 && e.target_slot <= -1) {
+            out.round1_targets[static_cast<size_t>(-e.target_slot - 1)] = true;
+            out.round1_max = std::max<uint64_t>(out.round1_max, e.damage);
+          }
+        }
+        if (e.round == 2) {
+          ++out.round2_hits;
+          out.round2_max = std::max<uint64_t>(out.round2_max, e.damage);
+        }
+      }
+      return out;
+    };
+    const auto courage = run_two_enemy_duel({37140}, 2903);
+    expect(courage.won && courage.rounds == 2 &&
+               (courage.round1_targets[0] != courage.round1_targets[1]) &&
+               courage.round2_hits > 0 && courage.round2_max >= 900,
+           "37140 doubles attack after a duel win and stacks across duels");
+
+    const auto veteran = run_two_enemy_duel({47139}, 2904);
+    expect(veteran.won && veteran.rounds == 1 &&
+               veteran.round1_targets[0] && veteran.round1_targets[1] &&
+               veteran.round1_max >= 900,
+           "47139 buffs duel damage and immediately chain-duels another enemy");
+
+    const auto again = run_two_enemy_duel({37142}, 2905);
+    expect(again.won && again.rounds == 1 && again.round1_targets[0] &&
+               again.round1_targets[1] && again.round1_max <= 675,
+           "37142 immediately chain-duels another enemy without a damage buff");
   }
 
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap

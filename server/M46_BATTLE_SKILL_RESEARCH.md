@@ -686,8 +686,9 @@ class StatsResolver {
   37138/47136），详见 §8.14。
 - **M46c-8（已完成）**：月亮守护/免控（37257/47255）与旭日灼烧（47238），
   详见 §8.15。
-- **M46c-9（待办）**：复制（17337/27337 等）；决斗剩余强化
-  （37137/47137 濒死、37140/37142/47139 胜利增益与连斗、38073-75）；
+- **M46c-9（已完成）**：决斗濒死/胜利增益/连斗（37137/47137、37140/37142/
+  47139），详见 §8.16。
+- **M46c-10（待办）**：复制（17337/27337 等）；38073-75 炼炎空间；
   37259/38014 月相切换；链接在 DoT/反击等非直接命中路径的传导暂缓。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
@@ -1584,6 +1585,67 @@ python3 tools/vertical_slice.py 12392 z46c8z
 ```
 
 - 构建、`--self-test`（新增月亮/灼烧元数据与动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.16 M46c-9：决斗濒死、胜利增益与连斗（37137/47137、37140/37142/47139）
+
+#### 新增状态与触发修正
+
+- `BattleActor` 新增内部字段 `duel_guard_hits` 与 `duel_last_stand_used`。
+- 开场复活调度显式排除 `37136/37137/47136/47137`：这些 `Revive` 家族技能是
+  决斗专用强化（追加攻击 / 濒死保命），不再安装通用的一次复活或专属形态，
+  避免在决斗外意外触发。普通复活/星核判定时原有复活路径不变。
+- 普通复活（`ApplyDamage` 触发或日志复活处理）会把
+  `duel_last_stand_used=false`、`duel_guard_hits=0`，满足“复活后刷新”。
+
+#### 决斗强化
+
+- **37137/47137 无尽怒火/怒火**：决斗中任意一方攻击使持有者即将死亡时，若本次
+  尚未触发，则强制保留 1 点生命（`hp_loss` 截断为 `hp-1`，`duel_last_stand_used=true`）
+  并获得 3 次伤害免疫（`duel_guard_hits=3`）。后续 3 次决斗攻击记 `damage=0`
+  日志并消耗免疫次数，之后再次受击才会死亡；每场战斗每条命仅触发一次。
+- **37140 勇气激增**：决斗胜利（对手死亡且自身存活）后获得/叠加永久增益：
+  每层 `attack_percent=+100`（`buff_id=37140`，攻击力翻倍，可叠加）。
+- **47139 身经百战**：决斗胜利后获得/叠加永久增益：
+  每层 `damage_dealt_percent=+150`（`buff_id=47139`，伤害 ×2.5，可叠加）。
+- **37142 打十个 / 47139 连斗**：决斗胜利后若自身存活且敌方仍有存活目标，
+  立即再随机选择 1 个存活敌人发起下一场决斗；同一回合最多循环 8 次以防死循环
+  （当前上限 6 人队伍自然收敛）。未胜利或自身死亡则停止连斗。
+- 决斗结算函数 `run_duel` 返回是否胜利；胜利判定在 `process_deaths` 之后进行，
+  因此复活/专属形态后仍存活的目标不算被击败。
+
+#### 自测断言
+
+- 生成表：37137/47137 为 `Revive`、`times=3`；37140 `multiplier_bp=20000` 且带
+  `Stack` 条件；37142 为 `ComboChase`；47139 `multiplier_bp=25000` 且带 `Stack`
+  条件。
+- 动态：
+  - 37137 与 47137：敌方在决斗中首次致死后保留 1 血（`hp_left=1, lethal=false`），
+    后续恰好 3 次攻击日志 `damage=0`，第 4 次攻击才 `lethal=true` 击杀；
+  - 37140：第 1 回合击杀一个敌人（最大伤害 ≤675），第 2 回合对另一个敌人决斗
+    时最大伤害 ≥900，证明攻击翻倍且跨回合保留；
+  - 47139：同一回合内连续击败两个敌人（两个目标槽位均出现在第 1 回合日志，
+    且第二场最高伤害 ≥900），战斗在 1 回合内获胜；
+  - 37142：同样在第 1 回合连续击败两个敌人，但无伤害增益（最高伤害 ≤675）。
+
+#### 验证记录（M46c-9）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c9x
+python3 tools/vertical_slice.py 12392 z46c9z
+```
+
+- 构建、`--self-test`（新增决斗强化元数据/动态断言）、ctest 通过；
 - `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；

@@ -99,6 +99,8 @@ struct BattleActor {
   uint16_t dodge_bp = 0;  // percentage dodge chance, 10000 = 100%
   bool control_immune = false;  // 37257/47255 moon: immune to control and ghost marks
   bool moon_guard = false;      // 37257/47255 moon: lethal damage leaves 1 HP
+  uint8_t duel_guard_hits = 0;  // 37137/47137: remaining duel hits fully ignored
+  bool duel_last_stand_used = false;  // 37137/47137: once per life
   std::vector<BattleBuff> buffs;
 };
 
