@@ -59,6 +59,7 @@ struct BattleBuff {
 struct BattleActor {
   uint32_t type_id = 0;
   std::string name;
+  bool is_divine = false;  // 神宠: built from a `supergeneral` row
   uint16_t level = 1;
   uint32_t max_hp = 0;
   uint32_t hp = 0;
@@ -113,6 +114,8 @@ struct BattleActor {
   bool necrozma_day = false;          // 38015 ultimate sun form upgrade
   uint8_t necrozma_form = 0;          // 0 = moon, 1 = day
   bool necrozma_blessed = false;      // 38014 blessing: lethal damage leaves 1 HP
+  bool divine_domain = false;         // 38017 神之领域: hostile skill effects immune
+  bool action_ignore_invulnerability = false;  // 38074 per-action 5% vs 神宠
   uint32_t flame_hits = 0;            // 38074 attack count for execute chance
   uint8_t ghost_servants = 0;         // 38075 servants created from duel kills
   std::vector<BattleBuff> buffs;

@@ -14,6 +14,10 @@ namespace pkq {
 struct GerProto {
   uint32_t type_id = 0;
   std::string name;
+  // 神宠 marker from `xml/supergeneral`: 38017 神之领域 and the clone
+  // "不能复制超级精灵" rules need to distinguish super spirits from the
+  // regular `xml/general` rows.
+  bool is_divine = false;
   uint8_t star = 0;
   // `general.islight` = 1 for the 闪光 variant (22010 for 2010 etc.). The
   // pokedex counts those separately (ger_handbook_task type 9).

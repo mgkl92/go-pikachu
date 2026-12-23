@@ -212,18 +212,56 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   // `xml/supergeneral`: the super/神宠 forms (38010.., 47150 暗金.七夕苍鸾)
   // used by the compose furnace's alpha compose and nirvana evolution. Kept in
   // a separate map so existing gacha/pokedex pools over `gers_` do not change.
+  // Its `<skill skillid="..." rank="..."/>` list is ordered like the general
+  // sheet slots, but uses lowercase `skillid` and no numeric slot prefix.
   {
     const std::string super_text = ReadFile(decoded_dir + "/xml/supergeneral");
-    for (const XmlRow& row : ParseXmlRows(super_text, "sgeneral")) {
+    size_t super_pos = 0;
+    while ((super_pos = super_text.find("<sgeneral", super_pos)) !=
+           std::string::npos) {
+      const size_t after = super_pos + 9;
+      if (after < super_text.size() && super_text[after] != ' ' &&
+          super_text[after] != '\t' && super_text[after] != '\r' &&
+          super_text[after] != '\n' && super_text[after] != '>') {
+        super_pos = after;
+        continue;
+      }
+      const size_t open_end = super_text.find('>', super_pos);
+      if (open_end == std::string::npos) break;
+      const size_t close = super_text.find("</sgeneral>", open_end);
+      const size_t block_end =
+          close == std::string::npos ? super_text.size() : close + 11;
+      const std::string_view block(super_text.data() + super_pos,
+                                   block_end - super_pos);
+      super_pos = block_end;
+      const std::vector<XmlRow> rows = ParseXmlRows(block, "sgeneral");
+      if (rows.empty()) continue;
+      const XmlRow& row = rows.front();
       GerProto proto;
       proto.type_id = ToU32(row.Get("gertypeid"));
       if (proto.type_id == 0) continue;
+      proto.is_divine = true;
       if (const std::string* name = row.Get("gername")) proto.name = *name;
       proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
       proto.is_light = ToU32(row.Get("islight")) != 0;
       proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
       proto.attack = ToU32(row.Get("gerAttack"));
       proto.hp = ToU32(row.Get("gerHpMax"));
+      size_t skill_pos = 0;
+      size_t slot = 0;
+      while (slot < proto.skill_ids.size() &&
+             (skill_pos = block.find("<skill", skill_pos)) !=
+                 std::string_view::npos) {
+        const size_t tag_end = block.find('>', skill_pos);
+        if (tag_end == std::string_view::npos) break;
+        const std::string tag(block.substr(skill_pos, tag_end - skill_pos));
+        uint32_t skill_id = AttrU32(tag, "skillid");
+        if (skill_id == 0) skill_id = AttrU32(tag, "skillID");
+        if (skill_id != 0 && skill_id <= 0xFFFF) {
+          proto.skill_ids[slot++] = static_cast<uint16_t>(skill_id);
+        }
+        skill_pos = tag_end + 1;
+      }
       super_gers_[proto.type_id] = std::move(proto);
     }
   }

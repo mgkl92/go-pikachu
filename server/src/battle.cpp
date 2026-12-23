@@ -44,6 +44,7 @@ BattleActor MakeActor(const GerProto& proto, uint16_t level) {
   BattleActor actor;
   actor.type_id = proto.type_id;
   actor.name = proto.name;
+  actor.is_divine = proto.is_divine;
   actor.level = level;
   actor.max_hp = ScaleStat(proto.hp, level);
   actor.hp = actor.max_hp;
@@ -367,7 +368,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   std::mt19937_64 rng(seed);
 
   // 17337/27337: copy a random living enemy's appearance and active skills.
-  // Super-spirit exclusion has no marker in the current catalog model.
+  // Super/神宠 enemies (xml/supergeneral) are excluded ("不能复制超级精灵").
   struct CloneSnapshot {
     uint32_t type_id = 0;
     std::string name;
@@ -401,7 +402,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       const BattleTeam& foe = teams[1 - camp];
       std::vector<size_t> alive_indices;
       for (size_t j = 0; j < foe.count; ++j) {
-        if (foe.members[j].hp > 0) alive_indices.push_back(j);
+        if (foe.members[j].hp > 0 && !foe.members[j].is_divine) {
+          alive_indices.push_back(j);
+        }
       }
       if (alive_indices.empty()) continue;
       size_t picked = alive_indices.front();
@@ -573,6 +576,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           }
           if (def->id == 38015) {
             actor.necrozma_day = true;
+          }
+          if (def->id == 38017) {
+            actor.divine_domain = true;
           }
           if (def->HasTag(kSkillTagMask_ControlImmune)) {
             actor.control_immune = true;
@@ -1007,8 +1013,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                  static_cast<uint64_t>(attacker.chakra_attack_multiplier_bp) /
                  10000));
     }
+    const bool ignore_invulnerability =
+        attacker.action_ignore_invulnerability && defender.is_divine;
     const StatsResolver::DamageResult applied =
-        resolver.ApplyDamage(defender, raw_damage);
+        resolver.ApplyDamage(defender, raw_damage, ignore_invulnerability);
     const uint64_t damage = applied.hp_loss;
     attacker.damage_dealt += damage;
     if (grant_anger) {
@@ -1221,7 +1229,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             }
           }
           if (target == nullptr || is_ghost_owner(*target) ||
-              target->control_immune) {
+              target->control_immune ||
+              DivineDomainBlocksSkillEffect(*target, actor)) {
             continue;
           }
           bool already = false;
@@ -1436,6 +1445,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           for (size_t i = 0; i < foe.count; ++i) {
             BattleActor& target = foe.members[i];
             if (target.hp == 0 || target.slot != slot) continue;
+            if (DivineDomainBlocksSkillEffect(target, actor)) continue;
             FindOrAddMarkBuff(target, def->id, speed_per_stack,
                               attack_pct_per_stack, def->duration, 5,
                               actor.slot, source_attack);
@@ -1620,6 +1630,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       modifiers.damage_bp =
           std::max(modifiers.damage_bp, actor.chakra_attack_multiplier_bp);
     }
+    modifiers.ignore_invulnerability_vs_divine =
+        actor.action_ignore_invulnerability;
     return modifiers;
   };
 
@@ -1868,6 +1880,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             for (size_t j = 0; j < foe.count; ++j) {
               BattleActor& killer = foe.members[j];
               if (killer.slot != killer_slot || killer.hp == 0) continue;
+              if (DivineDomainBlocksSkillEffect(killer, dead)) break;
               bool refreshed = false;
               for (BattleBuff& buff : killer.buffs) {
                 if (buff.is_curse && buff.source_uid == dead.uid) {
@@ -2172,8 +2185,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       if (targets.empty()) break;
       std::uniform_int_distribution<size_t> pick(0, targets.size() - 1);
       BattleActor* target = targets[pick(rng)];
-      const StatsResolver::DamageResult applied =
-          resolver.ApplyDamage(*target, raw);
+      const StatsResolver::DamageResult applied = resolver.ApplyDamage(
+          *target, raw,
+          actor.action_ignore_invulnerability && target->is_divine);
       if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
       actor.damage_dealt += applied.hp_loss;
       BattleLogEntry entry;
@@ -2253,8 +2267,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     BattleActor* target = targets[pick(rng)];
     const uint64_t raw =
         std::max<uint64_t>(1, resolver.Resolve(actor).attack * 10ULL);
-    const StatsResolver::DamageResult applied =
-        resolver.ApplyDamage(*target, raw);
+    const StatsResolver::DamageResult applied = resolver.ApplyDamage(
+        *target, raw,
+        actor.action_ignore_invulnerability && target->is_divine);
     if (applied.hp_loss == 0 && applied.shield_absorbed == 0) return;
     actor.damage_dealt += applied.hp_loss;
     BattleLogEntry entry;
@@ -2384,9 +2399,12 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       }
       const uint64_t hit_raw =
           execute ? (static_cast<uint64_t>(def.hp) + 1000000ULL) : raw;
+      const bool ignore_invulnerability =
+          execute || (atk.action_ignore_invulnerability && def.is_divine);
       const StatsResolver::DamageResult applied =
-          execute ? resolver.ApplyDamage(def, hit_raw, true)
-                  : resolver.ApplyDamage(def, raw);
+          ignore_invulnerability
+              ? resolver.ApplyDamage(def, hit_raw, true)
+              : resolver.ApplyDamage(def, raw);
       if (applied.revived && def.hp > 0) {
         def.duel_last_stand_used = false;
         def.duel_guard_hits = 0;
@@ -2429,7 +2447,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       attacker.anger = pre_duel_anger;
     }
     if (has_passive_id(attacker, 38075)) {
-      if (defender.hp > 0) {
+      if (defender.hp > 0 &&
+          !DivineDomainBlocksSkillEffect(defender, attacker)) {
         BattleBuff* existing = nullptr;
         for (BattleBuff& buff : defender.buffs) {
           if (buff.buff_id == 38075 && buff.is_debuff &&
@@ -2554,8 +2573,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         for (size_t i = 0; i < foe_team.count; ++i) {
           BattleActor& victim = foe_team.members[i];
           if (victim.hp == 0) continue;
-          const StatsResolver::DamageResult applied =
-              resolver.ApplyDamage(victim, raw);
+          const StatsResolver::DamageResult applied = resolver.ApplyDamage(
+              victim, raw,
+              attacker.action_ignore_invulnerability && victim.is_divine);
           if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
           attacker.damage_dealt += applied.hp_loss;
           BattleLogEntry entry;
@@ -2856,7 +2876,16 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                              kSkillFamilyMask_DamageAoe |
                              kSkillFamilyMask_MultiHit;
     }
+    if (cast_def.id == 38011 || cast_def.id == 38016 ||
+        cast_def.id == 38018) {
+      // 究极之光 aliases: the text classifier over-matches their "日月状态"
+      // and "对单个目标造成300%" wording as stat buffs; only the 300%
+      // single-target damage primitive is part of this skill.
+      cast_def.family_mask = kSkillFamilyMask_DamageSingle;
+    }
     SkillCastModifiers modifiers = build_cast_modifiers(attacker, use_ultimate);
+    modifiers.ignore_invulnerability_vs_divine =
+        attacker.action_ignore_invulnerability;
     if (charged_release) {
       modifiers.ignore_mitigation = true;
       modifiers.anti_revive = def.HasTag(kSkillTagMask_AntiRevive);
@@ -3017,6 +3046,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     for (const TurnEntry& entry : order) {
       BattleActor& attacker = *entry.actor;
       if (attacker.hp == 0) continue;
+      struct ActionFlagReset {
+        BattleActor* actor;
+        ~ActionFlagReset() { actor->action_ignore_invulnerability = false; }
+      } action_flag_reset{&attacker};
+      attacker.action_ignore_invulnerability = false;
       BattleTeam& own_team = teams[attacker.camp];
       BattleTeam& foe_team = teams[1 - attacker.camp];
       if (own_team.AllDead() || foe_team.AllDead()) break;
@@ -3113,6 +3147,23 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           continue;
         }
       }
+      // 38074 炼炎加持: each action has a 5% chance to ignore invulnerability,
+      // effective only against 神宠 targets. Do not consume RNG when no living
+      // divine enemy is present so non-divine battles stay deterministic.
+      if (skills != nullptr && attacker.hp > 0 && !foe_team.AllDead() &&
+          has_passive_id_any(attacker, 38074)) {
+        bool has_divine_foe = false;
+        for (size_t i = 0; i < foe_team.count; ++i) {
+          if (foe_team.members[i].hp > 0 && foe_team.members[i].is_divine) {
+            has_divine_foe = true;
+            break;
+          }
+        }
+        if (has_divine_foe) {
+          std::uniform_int_distribution<int> dist(0, 9999);
+          attacker.action_ignore_invulnerability = dist(rng) < 500;
+        }
+      }
       bool handled_by_skill = false;
       bool turn_action_done = false;
       if (skills != nullptr && attacker.hp > 0 && !foe_team.AllDead()) {
@@ -3187,7 +3238,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
               skills->Find(static_cast<uint16_t>(charged_id));
           attacker.charge_left = 0;
           attacker.charge_skill_id = 0;
-          if (charged_def != nullptr) {
+          if (charged_def != nullptr &&
+              ((charged_id != 38016 && charged_id != 38018) ||
+               attacker.necrozma_stance || attacker.necrozma_day)) {
             const uint32_t ultimate_id =
                 attacker.skill_slots[1] != 0
                     ? attacker.skill_slots[1]
@@ -3215,7 +3268,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           const uint32_t chosen_id = use_ultimate ? ultimate_id : normal_id;
           if (chosen_id != 0 && chosen_id <= 0xFFFF) {
             const SkillDef* def = skills->Find(static_cast<uint16_t>(chosen_id));
-            if (def != nullptr) {
+            const bool light_state_ok =
+                (chosen_id != 38016 && chosen_id != 38018) ||
+                attacker.necrozma_stance || attacker.necrozma_day;
+            if (def != nullptr && light_state_ok) {
               if (def->HasTag(kSkillTagMask_Charge) && def->charge_turns > 0) {
                 attacker.charge_left = static_cast<uint8_t>(std::max<int>(
                     1, std::min<int>(99, def->charge_turns)));

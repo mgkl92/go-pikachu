@@ -5358,6 +5358,307 @@ int SelfTest() {
     }
   }
 
+  // M46c-16: 38016/38018 究极之光, 38017 神之领域 and 38074 5% ignore
+  // invulnerability against 神宠.
+  {
+    const pkq::GeneratedSkillEffect* light16 =
+        pkq::FindGeneratedSkill(38016);
+    const pkq::GeneratedSkillEffect* light18 =
+        pkq::FindGeneratedSkill(38018);
+    const pkq::GeneratedSkillEffect* domain =
+        pkq::FindGeneratedSkill(38017);
+    expect(light16 != nullptr && light18 != nullptr &&
+               light16->primary_family == pkq::SkillFamily::kDamageSingle &&
+               light18->primary_family == pkq::SkillFamily::kDamageSingle &&
+               light16->ratio_bp == 30000 && light18->ratio_bp == 30000 &&
+               (light16->condition_mask & pkq::kSkillConditionMask_State) != 0 &&
+               (light18->condition_mask & pkq::kSkillConditionMask_State) != 0,
+           "38016/38018 holy light carry 300% state-gated single-target metadata");
+    expect(domain != nullptr &&
+               (domain->tag_mask & pkq::kSkillTagMask_Passive) != 0,
+           "38017 divine domain exists as passive metadata");
+
+    pkq::GerProto divine_proto;
+    divine_proto.type_id = 38010;
+    divine_proto.name = "Ultra Necrozma";
+    divine_proto.attack = 1000;
+    divine_proto.hp = 5000;
+    divine_proto.is_divine = true;
+    const pkq::BattleActor divine_actor = pkq::MakeActor(divine_proto, 1);
+    pkq::GerProto normal_proto;
+    normal_proto.type_id = 2010;
+    normal_proto.attack = 100;
+    normal_proto.hp = 500;
+    const pkq::BattleActor normal_actor = pkq::MakeActor(normal_proto, 1);
+    expect(divine_actor.is_divine && !normal_actor.is_divine,
+           "MakeActor carries the supergeneral 神宠 marker");
+
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    {
+      // Clone I must skip a super/神宠 enemy because no eligible target exists.
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 100, 100, 1, 0);
+      hero.skill_slots[0] = 15041;
+      hero.skill_slots[6] = 27337;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor divine = actor_of(1000000000, 1, 1, -1, 1);
+      divine.is_divine = true;
+      divine.skill_slots[0] = 12011;
+      enemy.Add(divine);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3610, 0, 0, &skill_catalog);
+      bool copied = false;
+      bool used_own = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0) continue;
+        if (e.skill_id == 12011 && e.damage > 0) copied = true;
+        if (e.skill_id == 15041 && e.damage > 0) used_own = true;
+      }
+      expect(!copied && used_own,
+             "27337 clone I excludes 神宠 targets and keeps its own skills");
+    }
+    {
+      // Without moon/day state the 38016 skill is unavailable and basic
+      // attacks take over.
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 38016;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3611, 0, 0, &skill_catalog);
+      bool used_light = false;
+      bool used_basic = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.damage == 0) continue;
+        if (e.skill_id == 38016) used_light = true;
+        if (e.skill_id == 0) used_basic = true;
+      }
+      expect(!used_light && used_basic,
+             "38016 holy light is unavailable without moon/day state");
+    }
+    {
+      // Moon form enables 38016; day form enables 38018. The false-positive
+      // stat-buff family bits must not inflate the 300% damage.
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 38016;
+      hero.skill_slots[6] = 38014;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3612, 0, 0, &skill_catalog);
+      bool moon_3000 = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.skill_id == 38016 &&
+            e.damage == 3000) {
+          moon_3000 = true;
+        }
+      }
+      expect(moon_3000,
+             "38016 holy light deals 300% single-target damage in moon state");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 38018;
+      hero.skill_slots[6] = 38014;
+      hero.skill_slots[7] = 38015;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3613, 0, 0, &skill_catalog);
+      bool moon_3000 = false;
+      bool day_3000 = false;
+      bool early_inflated = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.skill_id != 38018) continue;
+        if (e.round == 1 && e.damage == 3000) moon_3000 = true;
+        if (e.round == 2 && e.damage == 3000) day_3000 = true;
+        // Later rounds legitimately scale from moon-form permanent
+        // resistance-down marks; only the first two actions prove there is
+        // no leaked +300% self attack buff.
+        if (e.round <= 2 && e.damage > 3000) early_inflated = true;
+      }
+      expect(moon_3000 && day_3000 && !early_inflated,
+             "38018 holy light deals 300% in day state without stat-buff leakage");
+    }
+    {
+      // 38017 blocks hostile control and stat debuffs from non-divine sources.
+      auto make_teams = [&](bool divine_source) {
+        pkq::BattleTeam allies;
+        allies.camp = 0;
+        pkq::BattleActor caster = actor_of(5000, 100, 100, 1, 0);
+        caster.is_divine = divine_source;
+        allies.Add(caster);
+        pkq::BattleTeam enemies;
+        enemies.camp = 1;
+        pkq::BattleActor target = actor_of(5000, 100, 100, -1, 1);
+        target.divine_domain = true;
+        enemies.Add(target);
+        return std::make_pair(allies, enemies);
+      };
+      pkq::SkillDef control;
+      control.id = 17203;
+      control.primary_family = pkq::SkillFamily::kControl;
+      control.family_mask = pkq::kSkillFamilyMask_Control;
+      control.target_shape = pkq::SkillTargetShape::kSingle;
+      control.duration = 1;
+      pkq::SkillDef stat_down;
+      stat_down.id = 17253;
+      stat_down.primary_family = pkq::SkillFamily::kStatDebuff;
+      stat_down.family_mask = pkq::kSkillFamilyMask_StatDebuff;
+      stat_down.target_shape = pkq::SkillTargetShape::kSingle;
+      stat_down.percent_bp = 1500;
+      stat_down.duration = 2;
+      auto [allies0, enemies0] = make_teams(false);
+      std::mt19937_64 rng0(3620);
+      const pkq::SkillCastResult blocked_control =
+          pkq::CastSkill(control, allies0.members[0], allies0, enemies0, rng0, 1);
+      const bool no_stun = enemies0.members[0].buffs.empty();
+      const pkq::SkillCastResult blocked_down =
+          pkq::CastSkill(stat_down, allies0.members[0], allies0, enemies0, rng0, 1);
+      const bool no_debuff = enemies0.members[0].buffs.empty();
+      auto [allies1, enemies1] = make_teams(true);
+      std::mt19937_64 rng1(3621);
+      pkq::CastSkill(control, allies1.members[0], allies1, enemies1, rng1, 1);
+      const bool divine_stun =
+          !enemies1.members[0].buffs.empty() &&
+          enemies1.members[0].buffs.front().is_stun;
+      enemies1.members[0].buffs.clear();
+      pkq::CastSkill(stat_down, allies1.members[0], allies1, enemies1, rng1, 1);
+      const bool divine_debuff =
+          !enemies1.members[0].buffs.empty() &&
+          enemies1.members[0].buffs.front().is_debuff;
+      expect(blocked_control.cast && blocked_down.cast && no_stun && no_debuff &&
+                 divine_stun && divine_debuff,
+             "38017 blocks non-divine control/stat debuffs but allows divine sources");
+
+      pkq::BattleActor mark_target = actor_of(5000, 100, 100, -1, 1);
+      mark_target.divine_domain = true;
+      pkq::BattleActor non_divine = actor_of(5000, 100, 100, 1, 0);
+      pkq::AddSunMark(mark_target, non_divine, 1);
+      const bool blocked_mark = mark_target.buffs.empty();
+      pkq::BattleActor divine_owner = actor_of(5000, 100, 100, 1, 0);
+      divine_owner.is_divine = true;
+      pkq::AddSunMark(mark_target, divine_owner, 1);
+      const bool allowed_mark = mark_target.buffs.size() == 1 &&
+                                mark_target.buffs[0].buff_id == 38015;
+      expect(blocked_mark && allowed_mark,
+             "38017 blocks non-divine sun marks but allows divine marks");
+    }
+    {
+      // 38017 installed from slot 6 stops a non-divine enemy's control skill.
+      int without_stun_loss = 0;
+      bool with_never_stunned = true;
+      for (uint64_t seed = 3622; seed < 3642; ++seed) {
+        for (int installed = 0; installed < 2; ++installed) {
+          pkq::BattleTeam player;
+          player.camp = 0;
+          pkq::BattleActor hero = actor_of(1000000000, 1, 100, 1, 0);
+          hero.is_divine = true;
+          if (installed != 0) hero.skill_slots[6] = 38017;
+          player.Add(hero);
+          pkq::BattleTeam enemy;
+          enemy.camp = 1;
+          pkq::BattleActor caster = actor_of(1000000000, 1, 50, -1, 1);
+          caster.skill_slots[0] = 17203;
+          enemy.Add(caster);
+          const pkq::BattleResult result = pkq::ResolveTeamBattle(
+              player, enemy, seed, 0, 0, &skill_catalog);
+          int hero_actions = 0;
+          for (const pkq::BattleLogEntry& e : result.log) {
+            if (e.actor == 0 && e.damage > 0) ++hero_actions;
+          }
+          if (installed == 0 && hero_actions < 30) ++without_stun_loss;
+          if (installed != 0 && hero_actions != 30) with_never_stunned = false;
+        }
+      }
+      expect(without_stun_loss > 0 && with_never_stunned,
+             "38017 passive blocks non-divine control across the seeded baseline");
+    }
+    {
+      // 38074: per-action 5% ignores invulnerability only against 神宠.
+      int divine_success = 0;
+      int divine_fail = 0;
+      for (uint64_t seed = 3701; seed < 3761; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+        hero.skill_slots[6] = 38074;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        pkq::BattleActor target = actor_of(10000, 1, 1, -1, 1);
+        target.is_divine = true;
+        pkq::BattleBuff invulnerable;
+        invulnerable.buff_id = 17213;
+        invulnerable.is_permanent = true;
+        invulnerable.damage_taken_percent = -100;
+        target.buffs.push_back(invulnerable);
+        enemy.Add(target);
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        bool breakthrough = false;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.actor == 0 && e.damage > 0) breakthrough = true;
+        }
+        if (breakthrough) {
+          ++divine_success;
+        } else {
+          ++divine_fail;
+        }
+      }
+      bool non_divine_never = true;
+      for (uint64_t seed = 3701; seed < 3741; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(5000, 1000, 100, 1, 0);
+        hero.skill_slots[6] = 38074;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        pkq::BattleActor target = actor_of(10000, 1, 1, -1, 1);
+        pkq::BattleBuff invulnerable;
+        invulnerable.buff_id = 17213;
+        invulnerable.is_permanent = true;
+        invulnerable.damage_taken_percent = -100;
+        target.buffs.push_back(invulnerable);
+        enemy.Add(target);
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.actor == 0 && e.damage > 0) non_divine_never = false;
+        }
+      }
+      expect(divine_success > 0 && divine_fail > 0 && non_divine_never,
+             "38074 5% action ignore-invulnerability works on 神宠 only");
+    }
+  }
+
   // Chapter dungeon tables write `ID = "30001"` (spaces around the '=') and wrap
   // the rows in `<Dungeons>`: both used to leave the attribute names empty and
   // make the container parse as a row.

@@ -698,12 +698,13 @@ class StatsResolver {
   切换治疗、日形态 10 倍召唤、神日标记、月形态永久降抗），详见 §8.20。
 - **M46c-14（已完成）**：38073-75 炼炎空间：攻击后 15 次决斗、35% 必暴
   追击、秒杀概率累积、胜利 ×3 叠加与连斗、决斗后回满状态、追击次数 AOE、
-  鬼影标记；鬼影仆役/鬼泣炸弹/诅咒与 5% 无视无敌暂缓，详见 §8.21。
+  鬼影标记；鬼影仆役/鬼泣炸弹/诅咒见 §8.22，5% 无视无敌见 §8.24。
 - **M46c-15（已完成）**：38013 究极星核（满血复活 + 70% 减伤 + 1 回合后
   进化）、38075 鬼影仆役计数与死亡 400% 鬼泣炸弹、击杀者 2 回合诅咒（只
   打队友），详见 §8.22。
-- **M46c-16（待办）**：38016/38018 究极之光、38017 神之领域；38074 的
-  5% 无视无敌。
+- **M46c-16（已完成）**：38016/38018 究极之光（神宠日月形态 300% 单体）、
+  38017 神之领域（非神宠技能效果免疫）与 38074 每次出手 5% 无视无敌
+  （仅神宠生效），详见 §8.24。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1882,8 +1883,8 @@ python3 tools/vertical_slice.py 12392 z46c2z
 #### 已知简化
 
 - 38014/38015 的月日切换按每回合交替实现（描述只明示“月形态下个回合切到日
-  形态”）；38013 究极星核、38016/38018 究极之光、38017 神之领域不在本块，
-  列入 M46c-14。
+  形态”）；38013 究极星核见 M46c-15（§8.22），38016/38018 究极之光与
+  38017 神之领域见 M46c-16（§8.24）。
 - 神日标记对日形态拥有者受击的 +2 层目前只接主动技能与普通攻击直接命中，
   未接 DoT/反伤等间接伤害。
 
@@ -1956,8 +1957,8 @@ python3 tools/vertical_slice.py 12392 z46c3z
   指向德赛德；重复附加刷新到 2 回合。
 - 德赛德死亡时：`process_deaths` 触发 `clear_ghost_marks_for(uid)`，同时
   清除 37173 与 38075 来源的鬼影。
-- 暂缓项（已登记到 M46c-15）：目标战死变鬼影仆役与鬼泣炸弹 400% 自爆、
-  击杀者 2 回合诅咒（只打队友）、每次出手 5% 无视无敌。
+- 后续项：目标战死变鬼影仆役与鬼泣炸弹 400% 自爆、击杀者 2 回合诅咒
+  （只打队友）已在 M46c-15 完成；每次出手 5% 无视无敌已在 M46c-16 完成。
 
 #### 自测断言
 
@@ -2024,7 +2025,7 @@ python3 tools/vertical_slice.py 12392 z46c4z
   主动技能并随机向 1 名己方队友执行普通攻击（`basic_attack`），回合结束由
   定时 buff 递减自然到期；无队友时诅咒不生效，正常行动。
 - 已知简化：诅咒只实现普通攻击指向队友（未接管主动技能的目标重定向）；
-  “5% 无视无敌”仍未实现（已登记 M46c-16）。
+  “5% 无视无敌”已由 M46c-16（§8.24）实现。
 
 #### 自测断言
 
@@ -2169,3 +2170,90 @@ python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_m46b4_pc2.db --bin
   `22000060=spine_hangup/ger_jng_2/ger_jng_2.json`，而 APK 未提供该 spine 会崩溃；
   因此 `m46b4_prepare.py` 把前 4 槽 seed 为 starter id（5130/5120/5020/5100），
   其余 2 槽为 2010/2020。fixture 自身仍覆盖 2010..2060 与 3010..3060 全 12 种 type。
+
+### 8.24 M46c-16：究极之光、神之领域与炼炎 5% 无视无敌（38016 / 38017 / 38018 / 38074）
+
+#### 神宠标记与克隆排除
+
+- `xml/supergeneral` 按 `<sgeneral>` 块解析（校验开标签、以 `</sgeneral>`
+  截断，避免通用行解析器跨块）；每条记录置 `GerProto::is_divine=true`，
+  并按块内 `<skill skillid="..."/>` 顺序填充技能槽（兼容 `skillID`，最多
+  17 槽）。`MakeActor` 把标记复制到 `BattleActor::is_divine`。
+- 超级/神宠只存在于 `super_gers_`，普通 `xml/general` 行不置该标记；
+  `FindAnyGer` 仍同时查询两张表。
+- 克隆 I/II~VI（17337/27337）随机复制敌方目标时跳过 `is_divine` 单位；
+  无可用目标则不复制，保留自身主动技能。
+
+#### 38016 / 38018 究极之光
+
+- 生成表已有 `ratio_bp=30000` 与 `State` 条件（月形态 38016、日形态 38018
+  分别释放 300% 单体神圣攻击），`primary_family` 已是 `kDamageSingle`，但
+  文本分类器把“日月状态/神圣”误匹配进 `family_mask` 的
+  `kStatBuff`/`kBuffDebuff` 位。不改生成头文件，在 `execute_skill_action`
+  中把 38011/38016/38018 的 `family_mask` 覆写为
+  `kSkillFamilyMask_DamageSingle`，避免误触发增益分支并保持 300% 倍率。
+- 可用性：`38016/38018` 需要 `necrozma_stance || necrozma_day`（装备
+  38014/38015）；无日月形态时蓄力释放与普通/必杀选择均退回普通攻击。
+- 月形态 38016、日形态 38018 均造成 300% 单体伤害；不泄漏任何自身
+  攻击/增伤 buff。
+
+#### 38017 神之领域
+
+- 开场被动调度识别 38017 后置 `BattleActor::divine_domain=true`。
+- 统一判定：`DivineDomainBlocksSkillEffect(target, source)` 返回
+  `target.divine_domain && !source.is_divine`（神宠来源不受限）。
+- 已接入免疫的非神宠技能效果路径：
+  - 神日标记 `AddSunMark` / 月形态消耗 `ConsumeMoonMark`；
+  - `CastSkill` 的敌方减伤光环（`kShield` 敌方目标）、敌方目标
+    `kStatBuff`/`kStatDebuff`/`kBuffDebuff`、`kControl`（眩晕/沉默）、
+    敌方 `kDispel`、敌方能量抽取 `kEnergy`；
+  - 37173 鬼影标记、38064 凤炎标记、38075 决斗后鬼影与击杀者诅咒。
+- 已知简化：仅按“技能效果”屏蔽上述路径，直接伤害、DoT、链接伤害仍正常
+  结算；不改变复活/1 血保护等非技能效果。
+
+#### 38074 每次出手 5% 无视无敌
+
+- 回合循环在拥有 38074 且敌方存在存活神宠时，按行动 roll 一次 0..9999
+  `< 500`，写入 `BattleActor::action_ignore_invulnerability`；回合结束由
+  RAII 守卫复位。敌方无存活神宠时不 roll，避免消耗 RNG 改变既有 seeded
+  基线。
+- 该标记在本次行动的伤害结算中作为 `ignore_mitigation=true` 传给
+  `ApplyDamage`，且仅当目标 `is_divine` 时生效：主动技能/普攻、决斗每次
+  攻击与追击、决斗后追击次数 AOE、日形态召唤、太阳追击/月形态消耗路径。
+- 对非神宠的常见无敌（`damage_taken_percent=-100`）不生效；护盾/1 血保护
+  等仍按既有规则结算。47138 的“神宠不生效”变体不在本块。
+
+#### 自测断言
+
+- 生成表：38016/38018 为 `DamageSingle` + 30000bp + `State` 条件；
+  38017 为带 `Passive` 标签的被动。
+- `MakeActor` 传递 `is_divine`；27337 克隆在仅有神宠敌人时不复制技能。
+- 38016 无日月形态时不可用并退回普攻；装备 38014 的月形态第 1 回合
+  38016 伤害 3000（1000 攻击 ×300%）。
+- 装备 38014+38015 时 38018 第 1/2 回合（月/日）伤害均为 3000，前两回合
+  无额外增伤泄漏（后续回合因月形态永久降抗合法放大）。
+- 38017：非神宠来源的控制与属性减益不生效，神宠来源生效；非神宠神日标记
+  被挡、神宠标记放行；20 个 seed 中安装被动后英雄始终保有完整 30 次行动，
+  未安装时存在被控损失。
+- 38074：60 个 seed 中对带 -100% 承伤无敌的神宠既有突破也有未突破，
+  40 个 seed 中非神宠无敌从未被突破。
+
+#### 验证记录（M46c-16）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_m46c16_pc3.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 q46c1a
+python3 tools/vertical_slice.py 12392 w46c2b
+```
+
+- 构建、`--self-test`（含上述 M46c-16 断言）、ctest 通过；
+- `skill_coverage.py`：`1483/1483`、`UNKNOWN PENDING (0)`、`SELF-CHECK PASSED`；
+- `persistence_check.py`：`ALL CHECKS PASSED`（270 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。测试账号前 6 个字符需互异（膜拜公会名为
+  `膜拜` + `account[:6]`，否则第二账号 guild 重名返回 3）。

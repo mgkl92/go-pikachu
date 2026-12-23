@@ -151,6 +151,9 @@ struct SkillCastModifiers {
   uint32_t marked_target_buff_id = 0;
   int32_t marked_target_damage_bp = 10000;
   bool ignore_mitigation = false;  // ignores invulnerability / damage-reduction buffs
+  // 38074 炼炎加持: this action's 5% ignore-invulnerability only applies when
+  // the target is a 神宠 (`BattleActor::is_divine`).
+  bool ignore_invulnerability_vs_divine = false;
   bool anti_revive = false;        // hits block the target's revive passives
 };
 
@@ -195,6 +198,11 @@ bool TryNegateIncomingDamage(BattleActor& target, BattleTeam* target_team,
 uint64_t ApplyLinkCascade(BattleActor& victim, BattleTeam& victim_side,
                           BattleTeam& other_side, uint64_t damage,
                           uint8_t round, std::vector<BattleLogEntry>& log);
+
+// 38017 神之领域: hostile skill effects from non-divine pets are ignored by a
+// target carrying the 38017 passive.
+[[nodiscard]] bool DivineDomainBlocksSkillEffect(const BattleActor& target,
+                                                 const BattleActor& source);
 
 // 38015 sun marks: stack up to 20 on a target, ticking at the target's turn
 // for `owner.attack * 8 * stacks` through the shared pre-action mark path.

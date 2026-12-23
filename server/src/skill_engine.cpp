@@ -603,8 +603,14 @@ uint64_t ApplyLinkCascade(BattleActor& victim, BattleTeam& victim_side,
   return total_extra;
 }
 
+bool DivineDomainBlocksSkillEffect(const BattleActor& target,
+                                   const BattleActor& source) {
+  return target.divine_domain && !source.is_divine;
+}
+
 void AddSunMark(BattleActor& target, const BattleActor& owner, int stacks) {
   if (stacks <= 0 || target.hp == 0) return;
+  if (DivineDomainBlocksSkillEffect(target, owner)) return;
   BattleBuff* existing = nullptr;
   for (BattleBuff& buff : target.buffs) {
     if (buff.buff_id == 38015 && buff.is_debuff) {
@@ -637,6 +643,7 @@ void AddSunMark(BattleActor& target, const BattleActor& owner, int stacks) {
 
 void ConsumeMoonMark(BattleActor& target, const BattleActor& owner) {
   if (!owner.necrozma_stance || owner.necrozma_form != 0) return;
+  if (DivineDomainBlocksSkillEffect(target, owner)) return;
   int32_t stacks = 0;
   for (const BattleBuff& buff : target.buffs) {
     if (buff.buff_id == 38015 && buff.is_debuff) {
@@ -907,9 +914,13 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             if (modifiers != nullptr && modifiers->anti_revive) {
               target->revive_blocked = true;
             }
+            const bool ignore_invulnerability =
+                modifiers != nullptr &&
+                (modifiers->ignore_mitigation ||
+                 (modifiers->ignore_invulnerability_vs_divine &&
+                  target->is_divine));
             const StatsResolver::DamageResult applied = resolver.ApplyDamage(
-                *target, hit_damage,
-                modifiers != nullptr && modifiers->ignore_mitigation);
+                *target, hit_damage, ignore_invulnerability);
             if (applied.hp_loss == 0 && applied.shield_absorbed == 0) {
               // A fully mitigated / invulnerable hit still counts as a cast so
               // the scheduler does not fall back to a second basic attack.
@@ -1055,6 +1066,10 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
           bool any = false;
           for (BattleActor* target : enemy_targets) {
             if (target == nullptr || target->hp == 0) continue;
+            if (DivineDomainBlocksSkillEffect(*target, caster)) {
+              any = true;
+              continue;
+            }
             BattleBuff debuff;
             debuff.buff_id = skill.id;
             debuff.is_debuff = true;
@@ -1105,6 +1120,11 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         bool any = false;
         for (BattleActor* target : targets) {
           if (target == nullptr || target->hp == 0) continue;
+          if (target->camp != caster.camp &&
+              DivineDomainBlocksSkillEffect(*target, caster)) {
+            any = true;
+            continue;
+          }
           BattleBuff buff;
           buff.buff_id = skill.id;
           buff.stacks = 1;
@@ -1182,7 +1202,8 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         bool any = false;
         for (BattleActor* target : targets) {
           if (target == nullptr || target->hp == 0) continue;
-          if (target->control_immune) {
+          if (target->control_immune ||
+              DivineDomainBlocksSkillEffect(*target, caster)) {
             any = true;
             continue;
           }
@@ -1235,6 +1256,10 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                                              enemies, rng);
           for (BattleActor* target : targets) {
             if (target == nullptr) continue;
+            if (DivineDomainBlocksSkillEffect(*target, caster)) {
+              any = true;
+              continue;
+            }
             const size_t before = target->buffs.size();
             target->buffs.erase(
                 std::remove_if(target->buffs.begin(), target->buffs.end(),
@@ -1287,6 +1312,10 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         bool drained = false;
         for (BattleActor* target : targets) {
           if (target == nullptr || target->hp == 0) continue;
+          if (DivineDomainBlocksSkillEffect(*target, caster)) {
+            drained = true;
+            continue;
+          }
           const uint32_t before = target->anger;
           const uint32_t cost = static_cast<uint32_t>(-gain);
           target->anger = before > cost ? before - cost : 0;
