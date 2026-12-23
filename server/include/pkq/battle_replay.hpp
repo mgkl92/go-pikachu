@@ -25,7 +25,9 @@ struct TeamReplayFrame {
 TeamReplayFrame BuildTeamReplay(const BattleTeam& player, const BattleTeam& enemy,
                                 const BattleResult& result);
 
-// Appends the complete structDatas payload for `frame`.
+// Appends the complete structDatas payload for `frame`.  The action stream is
+// written in reverse logical order because structDatas builds its play chain by
+// prepending each decoded wire action.
 void WriteTeamReplay(SerBuffer* out, const TeamReplayFrame& frame);
 
 }  // namespace pkq

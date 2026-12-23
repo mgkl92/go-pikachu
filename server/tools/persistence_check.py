@@ -8427,7 +8427,8 @@ def main() -> int:
         restored_rows, restored_done = formation_rows(fclient)
         fclient.close()
         server.kill()
-        server.start(env={"PKQ_TEAM_BATTLE": "1"})
+        # M46b-4: team battle is now the default; no PKQ_TEAM_BATTLE env.
+        server.start()
         fclient = login(args.port, form_account)
         kept_rows, kept_done = formation_rows(fclient)
         con = sqlite3.connect(args.db)
@@ -8464,8 +8465,8 @@ def main() -> int:
                     len(block["fighters"]))
 
         # 77c. Every world entry that used to call ResolveBattle now routes
-        # through ResolveTeamBattle when PKQ_TEAM_BATTLE=1 and the player
-        # formation holds six spirits.
+        # through ResolveTeamBattle by default when the player formation holds
+        # six spirits (PKQ_TEAM_BATTLE is enabled unless explicitly 0).
         outcomes = {}
 
         # Dungeon challenge.
@@ -8574,9 +8575,28 @@ def main() -> int:
             outcomes_ok = (outcomes_ok and ok_flag
                            and summary[0] == six_slots and summary[1] >= 7)
         failures += not step(
-            "PKQ_TEAM_BATTLE=1 routes dungeon/nanm/dojang/pvp/replay/cirrus/"
+            "default team battle routes dungeon/nanm/dojang/pvp/replay/cirrus/"
             "worship/karos/dragon through the 6-member formation",
             outcomes_ok, " ".join(outcome_detail))
+
+        # 77d. PKQ_TEAM_BATTLE=0 is the explicit opt-out back to the legacy
+        # 2-fighter writer for the same six-spirit formation.
+        fclient.close()
+        server.kill()
+        server.start(env={"PKQ_TEAM_BATTLE": "0"})
+        optout = login(args.port, form_account)
+        rr = Reader(optout.call(
+            CMD_BATTLE_CHALLENGE, struct.pack(">BH", 1, DUNGEON_1)).payload)
+        optout_status = rr.u8()
+        rr.u16()
+        optout_block = read_fight_block(rr)
+        optout.close()
+        failures += not step(
+            "PKQ_TEAM_BATTLE=0 opts back into the 2-fighter battle writer",
+            optout_status == 1 and len(optout_block["fighters"]) == 2 and
+            [f["slot"] for f in optout_block["fighters"]] == [1, 255],
+            f"status={optout_status} fighters={len(optout_block['fighters'])} "
+            f"slots={[f['slot'] for f in optout_block['fighters']]}")
 
     finally:
         server.stop()

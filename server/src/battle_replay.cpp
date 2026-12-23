@@ -95,7 +95,13 @@ TeamReplayFrame BuildTeamReplay(const BattleTeam& player, const BattleTeam& enem
 }
 
 void WriteTeamReplay(SerBuffer* out, const TeamReplayFrame& frame) {
-  FightFrameEncoder::WriteFightRequest(out, frame.fighters, frame.actions,
+  // TK_NetStructFight::structDatas prepends each wire p_action to its play
+  // chain, so the client plays the wire stream from the last action to the
+  // first.  Reverse the logical result log here so playback still runs in
+  // chronological order (turn markers, attacks and hurts, heals/buffs).
+  const std::vector<FightActionWire> ordered(frame.actions.rbegin(),
+                                             frame.actions.rend());
+  FightFrameEncoder::WriteFightRequest(out, frame.fighters, ordered,
                                        frame.win);
 }
 

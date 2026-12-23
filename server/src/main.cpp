@@ -1804,6 +1804,16 @@ int SelfTest() {
     expect(replay_reader.ReadU32(&replay_action_count) &&
                replay_action_count == replay.actions.size(),
            "written team replay action count matches");
+    // structDatas prepends each wire action, so the client plays the stream
+    // backwards; WriteTeamReplay must reverse the logical log to compensate.
+    pkq::SerBuffer ordered_buffer;
+    pkq::FightFrameEncoder::WriteFightRequest(
+        &ordered_buffer, replay.fighters,
+        std::vector<pkq::FightActionWire>(replay.actions.rbegin(),
+                                          replay.actions.rend()),
+        replay.win);
+    expect(replay_buffer.raw() == ordered_buffer.raw(),
+           "written team replay reverses wire actions for client playback");
   }
 
   // M46b-2: team battle consumes active skills from BattleActor::skill_ids.

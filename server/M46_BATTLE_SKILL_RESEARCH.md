@@ -933,15 +933,17 @@ python3 tools/skill_coverage.py --self-check
   `WriteTeamStructDatas`：
   - 玩家队伍按真实布阵槽位 1..8 取最多 6 只（M46b-3 落地，详见 §8.7；早期实现曾按 `role.gers` 前 6 只占位）；
   - 敌方支持单个 `MakeEnemy` 或 `ArenaRival::gers` 多精灵；
-  - `UseTeamBattle` 仅在 `PKQ_TEAM_BATTLE=1` 且 `player.count + enemy.count > 2` 时开启，
-    默认保持旧 1v1 路径与字节布局不变（所有既有切片仍按 1v1 断言）；
+  - `UseTeamBattle` 在 `PKQ_TEAM_BATTLE` 未显式设为 `0` 且
+    `player.count + enemy.count > 2` 时开启（M46b-4 已切为默认开启；
+    单玩家+单敌人仍走旧 1v1 路径与字节布局）；
   - 队伍战斗走 `ResolveTeamBattle(..., &skill_catalog_)` 与
     `BuildTeamReplay` / `WriteTeamReplay`，保留 6v6 `p_fighter` 与动作流。
 - 初始接入入口：`cs_battle_challenge`（副本）、竞技场 NPC 镜像战、真实 PvP 战；M46b-3 已扩展到其余旧 `ResolveBattle` 入口，详见 §8.7。
 - 手动验证（独立端口 + fresh DB + 2 个持有精灵 + `PKQ_TEAM_BATTLE=1`）：
   `cs_battle_challenge` 返回 3 个 fighter，slot/camp 为 `(1,0),(2,0),(255,1)`，
   动作流可解析；未设置该环境变量时同一账号返回旧 1v1 的 2 个 fighter。
-- 待办：`PKQ_TEAM_BATTLE` 默认开启前需客户端布阵槽位与真机 Frida 回归确认。
+- 已完成：客户端布阵槽位与真机 Frida 6v6 回归见 §8.23；`PKQ_TEAM_BATTLE`
+  已默认开启，`PKQ_TEAM_BATTLE=0` 可显式回退旧 1v1 writer。
 
 ### 8.5 验证记录（M46b 本轮）
 
@@ -1066,7 +1068,8 @@ python3 tools/vertical_slice.py 12392 acc_m46b2e
 
 #### world.cpp 全战斗入口接入
 
-在 `PKQ_TEAM_BATTLE=1` 且双方总单位数 >2 时，以下 10 个入口统一走
+在 `PKQ_TEAM_BATTLE` 未设为 `0`（M46b-4 起默认开启）且双方总单位数 >2 时，
+以下 10 个入口统一走
 `MakePlayerTeam` + `ResolveTeamBattle(..., &skill_catalog_)` + `WriteTeamStructDatas`，
 否则继续原来的 1v1 `ResolveBattle` 与字节布局：
 
@@ -2053,3 +2056,116 @@ python3 tools/vertical_slice.py 12392 z46c5z
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
 - `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
   未触碰 12381/12380。
+
+### 8.23 M46b-4：真机 6v6 Frida 回归与默认开启
+
+#### 回归配置与证据
+
+- 独立临时服务：`build/pkq-server --port 12393 --http-ports 11110,18080
+  --advertise-ip 127.0.0.1 --db /tmp/pkq_m46b4_dev.db`（不触碰常驻 12381/12380 与
+  `data/pkq.db`）；`tools/m46b4_prepare.py` 建库并 seed 6 只己方精灵
+  （`[5130,5120,5020,5100,2010,2020]`，布阵槽位 1..6）。
+- 环回代理 `tools/m46b4_proxy.py --listen 12394 --upstream 12393` 仅把
+  `sc_battle_challenge`（`0x27DF`）中的 `sc_fight_request` 替换为
+  `tools/m46b4_fixture.py` 生成的 12 单位帧（6 己方 slots 1..6 + 6 敌方 slots -1..-6，
+  wire `0xFF..0xFA`），保留服务端 reward/score/telemetry 后缀；mode 文件热切换
+  `win1` / `win0` / `off`。证据（不提交）：`server/artifacts/M46/` 下的
+  `sc_battle_challenge_win{1_1,1_2,1_4,0_3}_{orig,fixture,summary}`、
+  `m46b4_server.log`、`m46b4_proxy.log`。
+- Frida 探针 `tools/frida_m46b4_battle.py` 挂载 6 个指定函数：
+  `TK_NetStructFight::structDatas`、`TK_SceneGame::loadArmy`、
+  `TK_SceneGame::LoadOneFight`、`TK_SceneGame::onMainOver`、
+  `TK_ActionManager::goPlay`、`PM_FightBuffManager::modifyFighterBuff`，并辅助挂
+  `changeBoold` / `whenDead` / `startAction` / `AttackactionOver` /
+  `displayFightBuff`。完整事件日志：
+  `artifacts/M46/frida_m46b4_win1.log` 与 `frida_m46b4_win0.log`，各 187 事件
+  （`AttackactionOver 35`、`LoadOneFight 49`、`startAction 25`、`goPlay 50`、
+  `changeBoold 12`、`modifyFighterBuff 6`、`displayFightBuff 3`、`whenDead 2`、
+  `structDatas/loadArmy/onMainOver` 各 1）。
+- 真机视觉证据（不提交）：`artifacts/M46/shots/33_battle_start_final.png`
+  （第 1 回合 12 个精灵节点全部落位，含名字标签与血条）、
+  `shots/seq_win1/f01..f14.png`（其中 `f02.png` 第 2 回合：被击杀敌方单位离场并显示
+  精灵球死亡特效，`跳过` 可用）、`34_battle_after_final.png`、`35_win1_result_final.png`、
+  `40_win0_result_final.png`；录屏 `m46_win1.mp4`、`m46_win1b.mp4`、`m46_win0.mp4`。
+  截图/录屏中存在原生 SDK 红包浮层遮挡画面中部（`frida_hide_sdk_popup.py` 只隐藏启动
+  弹窗），但战斗队列、回合数、结算页可读。
+
+#### 校验结果
+
+- **帧与加载**：`structDatas` 读到 `fighterCount=12, actionCount=27, win=1/0`；
+  12 个 fighter 的 uid、typeID（2010..2060 / 3010..3060）、slot（1..6 / -1..-6）、
+  hp/maxHp/attack/speed、pos1/pos2（1..12）、camp（0/1）、field/extra 全部与 fixture 一致。
+  `loadArmy` 读到 `playerCount=6, enemyCount=6`，玩家节点落在 layerBase+1888 的
+  arrayIndex 0..5、敌方节点落在 layerBase+2032 的 arrayIndex 0..5，节点地址/战斗对象
+  地址已落日志。
+- **动作流与播放顺序**：客户端按以下逻辑顺序播放（不再倒序）：
+  回合标记 `actionID=10` → 我方 6 次 `21`（target 1..6）→ 敌方 6 次 `51`
+  （target -1..-6，`+0x20` HP delta 分别为 `-180,-260,-340,-420,-500,-1500`；
+  前 5 个 `flags=0x20` 为普通受击，slot -6 为 `flags=0x30` 死亡分支）→
+  回合标记 `10` → 敌方 5 次 `21`（target -1..-5）→ 我方 5 次 `51`
+  （target 1..5，delta `-20,-30,-40,-50,-60`，`flags=0x20`）→
+  治疗 `actionID=2, target=2, +0x20=+250` → `actionID=1157`（`isContinue=1`）
+  目标 2 的 buff 动作两次，`+0x20` 依次为 `1`、`3` → `onMainOver`。
+  每个目标 receive 一条独立 hurt，未命中的单位（如 slot 6）无 hurt；至少一条正数
+  `+0x20`（治疗 +250）。
+- **HP / 分支 / Buff**：`changeBoold` 前后 HP 均按目标独立变化：敌方 2001..2005
+  （slot -1..-5）扣血 180..500、2006（slot -6）1500→0；我方 1001..1005 扣血 -20..-60，
+  1002（slot 2）治疗 `970 -> 1220 (+250)`。`whenDead` 仅见 uid 2006 slot -6
+  （`hp 1500 -> 0`，触发死亡动作），普通受击走 `0x20` 分支不含死亡。
+  `modifyFighterBuff` / `displayFightBuff` 仅作用于 uid 1002 slot 2：
+  `buffId=1` layer 1 → 3（`valueArg` 1/3），`onMainOver` 后清理为 0 层并刷新显示。
+- **视觉结算**：`win=1` 结算页显示「胜利」、星级动画、我方伤害排名
+  `瓦斯弹 1.50千(46.9%) / 波波 500(15.6%) / 蚊香蝌蚪 420(13.1%) /
+  喇叭芽 340(10.6%) / 皮宝宝 260(8.1%) / 草伊布 180(5.6%)`，与 12 个 fighter 的
+  `extra`（1500/500/420/340/260/180）及血条长度一致；奖励格显示训练师经验 12、金币 12
+  （其余 3 格空）。`win=0` 结算页显示「失败」与同一伤害排名；`0x30` 死亡后该单位从
+  战斗场景消失并触发死亡特效。
+
+#### 发现并修复的 Bug：structDatas 动作链表倒序
+
+- 反编译确认 `TK_NetStructFight::structDatas` 每解码一条 wire `p_action` 就把它
+  **prepend** 到播放链表（`p_actionComplete` 链接在 `+0x38`），因此客户端实际从
+  最后一条 wire action 向前播放。原 `WriteTeamReplay` 按逻辑顺序写出，导致真机先播
+  第 2 回合/治疗/buff 再播第 1 回合（旧探针日志
+  `artifacts/M46/frida_m46b4_win1_partial_oldprobe.log` 已留存证据）。
+- 修复在 `src/battle_replay.cpp`：`WriteTeamReplay` 在调用
+  `FightFrameEncoder::WriteFightRequest` 前把 `frame.actions` 反转为 wire order；
+  `include/pkq/battle_replay.hpp` 注释说明协议约束；`src/main.cpp` self-test 新增断言
+  校验 `WriteTeamReplay` 输出字节等于显式反向动作列表编码（
+  `"written team replay reverses wire actions for client playback"`）。
+- 测试侧：`tools/m46b4_fixture.py` 同样按客户端 prepend 语义以 `reversed(actions)`
+  写 fixture；`tools/frida_m46b4_battle.py` 按播放链正向枚举动作（并修正 64 位 delta
+  读取），覆盖了 win1/win0 两轮。
+
+#### 默认开启与验证
+
+- `src/world.cpp` 的 `TeamBattleEnabled()` 改为默认开启：未设置
+  `PKQ_TEAM_BATTLE` 或设为非 `0` 值均启用，`PKQ_TEAM_BATTLE=0` 显式回退旧 1v1 writer；
+  `UseTeamBattle` 仍要求 `player.count + enemy.count > 2`，因此单精灵/单敌人 1v1
+  字节布局与既有切片断言不变。
+- `tools/persistence_check.py` 77c 改为不传环境变量验证 9 个入口默认走 6 人布阵，
+  77d 校验 `PKQ_TEAM_BATTLE=0` 回到 2-fighter writer（wire enemy slot 仍为旧 `0xFF`）。
+
+#### 验证记录（M46b-4）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46v3x
+python3 tools/vertical_slice.py 12392 z46w4z
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_m46b4_pc2.db --binary build/pkq-server
+```
+
+- 构建、`--self-test`（含动作反转断言）、ctest 通过；
+- `skill_coverage.py`：`1483/1483`、`UNKNOWN PENDING (0)`、self-check 通过；
+- `vertical_slice.py`：两个账号均 `ALL CHECKS PASSED`（419 PASS ×2）；
+- `persistence_check.py`：`ALL CHECKS PASSED`（270 PASS；77c 默认开启 6 人布阵入口、
+  77d `PKQ_TEAM_BATTLE=0` 回退 2-fighter writer 均覆盖）。
+- 已知测试环境约束（非服务端缺陷）：真机客户端 `PM_AbsolvedEntranceWnd::init`
+  取 `cs_gather_get_list` kind 1 首只精灵时，非 starter id 会走 fallback 文本
+  `22000060=spine_hangup/ger_jng_2/ger_jng_2.json`，而 APK 未提供该 spine 会崩溃；
+  因此 `m46b4_prepare.py` 把前 4 槽 seed 为 starter id（5130/5120/5020/5100），
+  其余 2 槽为 2010/2020。fixture 自身仍覆盖 2010..2060 与 3010..3060 全 12 种 type。

@@ -816,10 +816,12 @@ BattleTeam MakeEnemyTeam(const BattleActor& enemy) {
 
 // Use the 6v6 replay writer only when the fight actually has more than the
 // legacy two units; a single player + single enemy keeps byte-identical 1v1
-// output (and every existing slice assertion).
+// output (and every existing slice assertion).  Enabled by default after the
+// M46b-4 device regression; set PKQ_TEAM_BATTLE=0 to opt back into the legacy
+// 1v1 writer for an otherwise multi-unit fight.
 bool TeamBattleEnabled() {
   const char* raw = std::getenv("PKQ_TEAM_BATTLE");
-  return raw != nullptr && raw[0] != '\0' && std::string(raw) != "0";
+  return raw == nullptr || raw[0] == '\0' || std::string(raw) != "0";
 }
 
 bool UseTeamBattle(const BattleTeam& player, const BattleTeam& enemy) {
