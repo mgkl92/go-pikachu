@@ -140,6 +140,30 @@ struct TalentPointProto {
   std::string description;
 };
 
+// One row of `xml/zskill_des` (96 rows / 24 flash/Z skill ids in v9.7.1).
+// These ids (27130..37290) are absent from the main `xml/skill/skill` table and
+// carry descriptions per level instead of a damageType column. Row 29 is a
+// duplicate 27350 level-1 row named 闪光·呆呆; the raw row is preserved and
+// `FindZSkill(skill_id, level)` keeps the first row (row 13).
+struct ZSkillProto {
+  uint16_t row_id = 0;
+  uint16_t skill_id = 0;
+  uint8_t level = 0;
+  std::string name;
+  std::string description;
+};
+
+// One row of `xml/zequip` with a non-zero skill_id (96 key-stone items in
+// v9.7.1): item 164xx/165xx/166xx/167xx map to power_level 1..4 and energy
+// 5..8 for the 24 Z skills.
+struct ZEquipProto {
+  uint32_t item_id = 0;
+  uint8_t energy = 0;
+  uint8_t power_level = 0;
+  uint16_t ger_id = 0;
+  uint16_t skill_id = 0;
+};
+
 // One row of `xml/medal/medal_handbook_list` (30 normal + 30 alpha + 30 shadow
 // rows in v9.7.1). `id` is the handbook row id, `type` is 1 normal / 2 alpha /
 // 3 shadow, and the three types reuse the same `item_id` (43001..43030) and
@@ -879,6 +903,19 @@ class Catalog {
   [[nodiscard]] const std::vector<TalentPointProto>& talent_points() const {
     return talent_points_;
   }
+  [[nodiscard]] const ZSkillProto* FindZSkillRow(uint16_t row_id) const;
+  // First row for (skill_id, level); all 96 raw rows stay in `z_skills()`.
+  [[nodiscard]] const ZSkillProto* FindZSkill(uint16_t skill_id,
+                                               uint8_t level) const;
+  [[nodiscard]] const std::vector<ZSkillProto>& z_skills() const {
+    return z_skills_;
+  }
+  [[nodiscard]] const ZEquipProto* FindZEquip(uint32_t item_id) const;
+  [[nodiscard]] const ZEquipProto* FindZEquipBySkillLevel(
+      uint16_t skill_id, uint8_t power_level) const;
+  [[nodiscard]] const std::vector<ZEquipProto>& z_equips() const {
+    return z_equips_;
+  }
   [[nodiscard]] const MedalHandbookProto* FindMedalHandbook(uint32_t id) const;
   // `type` is the handbook type (1 normal, 2 alpha, 3 shadow), matching the
   // client's getMedalByItemId(type = kind + 1, item_id).
@@ -1479,6 +1516,12 @@ class Catalog {
   std::unordered_map<uint32_t, size_t> talent_index_;
   std::vector<TalentPointProto> talent_points_;
   std::unordered_map<uint32_t, size_t> talent_point_index_;
+  std::vector<ZSkillProto> z_skills_;
+  std::unordered_map<uint16_t, size_t> z_skill_row_index_;
+  std::unordered_map<uint32_t, size_t> z_skill_level_index_;
+  std::vector<ZEquipProto> z_equips_;
+  std::unordered_map<uint32_t, size_t> z_equip_index_;
+  std::unordered_map<uint32_t, size_t> z_equip_skill_level_index_;
   std::vector<MedalHandbookProto> medal_handbooks_;
   std::unordered_map<uint32_t, size_t> medal_handbook_index_;
   std::unordered_map<uint64_t, size_t> medal_handbook_item_index_;

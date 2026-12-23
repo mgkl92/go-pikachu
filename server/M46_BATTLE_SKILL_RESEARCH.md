@@ -312,7 +312,7 @@ return *(int *)(this + 0x34) - 5U < 4;
 这些辅助表在 M46a 只建立索引；**M46b 需要把 awaken/talent/Z 技能合并进统一
 `SkillDef`，但不要把它们算成主表 1,483 条的一部分**。M46d 已接入
 `awakeSkill` / `roletalent` / `medal_skill`（见 §8.25）；`zskill_des` 的 24 个
-主表缺失 id 仍单独排期，不与本轮合并。
+主表缺失 id 已按独立命名空间接入（见 §8.30），不计入主表 1,483 条口径。
 
 ### 3.4 分类规则与结果
 
@@ -707,8 +707,9 @@ class StatsResolver {
 - **M46c-16（已完成）**：38016/38018 究极之光（神宠日月形态 300% 单体）、
   38017 神之领域（非神宠技能效果免疫）与 38074 每次出手 5% 无视无敌
   （仅神宠生效），详见 §8.24。
-- 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
-  其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
+- 暂不做：觉醒/装备/日常系统、`zskill_des` 24 个缺失技能的 Z 手环/钥石协议与
+  战斗释放（元数据见 §8.30）、其余 994 条协议桩、`world.cpp` 中与本轮无关的
+  1v1 调用迁移。
 
 ---
 
@@ -2575,3 +2576,56 @@ python3 tools/vertical_slice.py 23693 m46fb
 - 测试：`vertical_slice.py` 新增 6 条奖章切片（428 PASS/账号）；`persistence_check.py`
   新增 phase 79（6 条，282 PASS）覆盖 info/handbook/task、get+push、wear/trans/up、
   break/destroy、三表 SIGKILL 恢复与 v54→v55 幂等迁移；schema version 断言同步 v55。
+
+### 8.30 M46h：zskill_des / zequip 独立命名空间审计与接入
+
+#### 只读审计结论
+
+- `xml/zskill_des`：96 数据行，5 列
+  `id, skill_id, skill_level, skill_name, skill_des`，无 `damageType` 列；
+  按唯一 `skill_id` 共 **24** 个（27130/27200/27220/27250/27260/27270/
+  27340/27350/27360 + 37010/37030/37050/37070/37090/37110/37130/37150/
+  37170/37190/37210/37230/37250/37270/37290），**全部不存在于主技能表
+  1,483 条中**。其中 9 个 27xxx 为闪光技能，15 个 37xxx 为 Z 招式。
+- 等级分布：22 个技能各 4 级（1..4）；异常来自 v9.7.1 原始数据——行 29
+  (`id=29, skill_id=27350, skill_level=1, name=闪光·呆呆`) 与行 13 的
+  27350 1 级重复，导致 27350 有 5 行（1..4 + 重复 1 级），而 27360 只有
+  2..4 级共 3 行、缺 1 级。实现保留全部 96 原始行，
+  `FindZSkill(skill_id, level)` 首次命中优先（27350 1 级保留行 13），
+  `FindZSkillByRow(29)` 仍可按原始行号审计。
+- 占位描述：27260/27270/27350/27360 共 16 行的 `skill_des` 是模板文本
+  （“我是…第N级Z技能…XXXX点伤害…”），不伪造数值；归一化为
+  `special` + `placeholder` 标签，数值参数清空。
+- `xml/zequip`：122 行中 96 行带非零 `skill_id`，恰好是 24 个 Z 技能 ×
+  `power_level` 1..4；四个档位对应 `xml/item/item` 的 164xx/165xx/166xx/
+  167xx 钥石（普通/稀有/罕见/无暇，Type=94），`energy` = 5/6/7/8，
+  `ger_id == skill_id`。`zequip_trainer_compose` 的 164xx→165xx→166xx→167xx
+  合成链已在既有 Trainer Z 装备逻辑中解析。
+
+#### 实现（无 schema / 无协议 / 无战斗改动）
+
+- `tools/skill_coverage.py` 新增 `read_z_skills` / `read_z_equips` /
+  `normalize_z_skill` 与 self-check（96 行、24 个唯一 id、与主表零重叠、
+  16 条占位、27350/27360 数据异常、`zequip` 24×4 映射、`energy=level+4`）；
+  `--cpp` 生成独立表 `kGeneratedZSkillEffects[96]` 与
+  `kGeneratedZEquipItems[96]`，并新增 `kSkillTagMask_Placeholder`。
+- `Catalog` 新增 `ZSkillProto` / `ZEquipProto`，解析 `xml/zskill_des` 与
+  `xml/zequip`，提供 `FindZSkillRow` / `FindZSkill(skill_id, level)` /
+  `z_skills()` / `FindZEquip(item_id)` / `FindZEquipBySkillLevel(skill_id,
+  power_level)` / `z_equips()`；加载日志新增 `96 Z skills / 96 Z equip items`。
+- `SkillCatalog` 新增 `SkillSource::kZSkill` 独立命名空间与
+  `FindZSkill` / `FindZSkillByRow` / `z_skills()` / `ZSkillCount()==96`；
+  `SkillDef` 增加 `row_id` / `level` 字段。24 个 Z id 不进入主表 `Find(id)`，
+  现有 1v1/6v6 行为与 RNG 不受影响。
+
+#### 自测与验证
+
+- `--self-test` 新增断言：Z 表 96 行、27130 1 级 160%×6 段 AOE、27250 1 级
+  135% 奥义/2 倍生命、37010 1 级 13 段 75% 多段、占位技能 special/placeholder、
+  27350 重复行按行号保留且 `(skill_id, level)` 首次命中、缺失等级与主表 id
+  查询返回空、`zequip` 96 条与 16401/16724 映射。
+- `skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp`
+  输出 `aux awake=191 talents=39/points=4920 medal=30 combinations=7
+  zskill=96 zequip=96`，主表分类覆盖仍为 `1483/1483`、`UNKNOWN PENDING (0)`。
+- 临时端口/临时库启动日志确认 `96 Z skills / 96 Z equip items`；schema 仍为
+  v55，未触碰 12381/12380。

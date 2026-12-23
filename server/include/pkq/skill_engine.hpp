@@ -27,6 +27,7 @@ enum class SkillSource : uint8_t {
   kTalentPoint = 2,
   kMedal = 3,
   kMedalCombination = 4,
+  kZSkill = 5,
 };
 
 inline constexpr uint8_t SkillSourceBit(SkillSource source) {
@@ -37,6 +38,8 @@ inline constexpr uint8_t SkillSourceBit(SkillSource source) {
 // classification/parameter metadata.
 struct SkillDef {
   uint32_t id = 0;
+  uint16_t row_id = 0;  // raw table row id for Z-skill rows (0 otherwise)
+  uint16_t level = 0;   // Z-skill/talent level when the source carries one
   SkillSource source = SkillSource::kMain;
   uint8_t source_mask = SkillSourceBit(SkillSource::kMain);
   std::string name;
@@ -95,6 +98,8 @@ const GeneratedAwakeSkillEffect* FindGeneratedAwakeSkill(uint16_t id);
 const GeneratedTalentPointEffect* FindGeneratedTalentPoint(uint32_t point_id);
 const GeneratedMedalSkill* FindGeneratedMedalSkill(uint16_t skill_id);
 const GeneratedMedalCombinationEffect* FindGeneratedMedalCombination(uint16_t id);
+const GeneratedZSkillEffect* FindGeneratedZSkill(uint16_t row_id);
+const GeneratedZEquipItem* FindGeneratedZEquip(uint32_t item_id);
 
 // Skill definitions keyed by skillID. `catalog` may be null in unit tests; when
 // present, the table's localized name/description are attached to each row.
@@ -102,6 +107,7 @@ const GeneratedMedalCombinationEffect* FindGeneratedMedalCombination(uint16_t id
 //   - awakeSkill: separate id namespace (1101..1106 overlap main rows)
 //   - roletalent: point ids outside u16 and role-level, not spirit slots
 //   - medal_skill: aliases existing main IDs 43001..43030 (marked with kMedal)
+//   - zskill_des/zequip: 24 flash/Z ids absent from the main table, per level
 class SkillCatalog {
  public:
   explicit SkillCatalog(const Catalog* catalog = nullptr);
@@ -113,6 +119,9 @@ class SkillCatalog {
   [[nodiscard]] const SkillDef* FindMedalSkill(uint16_t skill_id) const;
   [[nodiscard]] const SkillDef* FindMedalSkillByRow(uint16_t row_id) const;
   [[nodiscard]] const SkillDef* FindMedalCombination(uint16_t id) const;
+  [[nodiscard]] const SkillDef* FindZSkill(uint16_t skill_id, uint8_t level) const;
+  [[nodiscard]] const SkillDef* FindZSkillByRow(uint16_t row_id) const;
+  [[nodiscard]] const std::vector<SkillDef>& z_skills() const { return z_skills_; }
   [[nodiscard]] const std::vector<SkillDef>& medal_combinations() const {
     return medal_combinations_;
   }
@@ -128,6 +137,7 @@ class SkillCatalog {
   [[nodiscard]] size_t MedalCombinationCount() const {
     return medal_combinations_.size();
   }
+  [[nodiscard]] size_t ZSkillCount() const { return z_skills_.size(); }
   [[nodiscard]] size_t CatalogOnlyCount() const { return catalog_only_count_; }
   [[nodiscard]] size_t GeneratedOnlyCount() const { return generated_only_count_; }
 
@@ -142,6 +152,9 @@ class SkillCatalog {
   std::unordered_map<uint16_t, uint16_t> medal_row_to_skill_;
   std::vector<SkillDef> medal_combinations_;
   std::unordered_map<uint16_t, SkillDef> medal_combination_by_id_;
+  std::vector<SkillDef> z_skills_;
+  std::unordered_map<uint32_t, SkillDef> z_skill_by_level_;
+  std::unordered_map<uint16_t, SkillDef> z_skill_by_row_;
   size_t catalog_only_count_ = 0;
   size_t generated_only_count_ = 0;
 };

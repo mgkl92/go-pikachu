@@ -111,6 +111,7 @@ inline constexpr uint64_t kSkillTagMask_TargetSelf = 1ULL << 49;
 inline constexpr uint64_t kSkillTagMask_TargetSingle = 1ULL << 50;
 inline constexpr uint64_t kSkillTagMask_TeamEffect = 1ULL << 51;
 inline constexpr uint64_t kSkillTagMask_Triggered = 1ULL << 52;
+inline constexpr uint64_t kSkillTagMask_Placeholder = 1ULL << 53;
 
 inline constexpr uint64_t kSkillStatMask_None = 0;
 inline constexpr uint64_t kSkillStatMask_AdvanceLevel = 1ULL << 0;
@@ -6934,6 +6935,241 @@ inline constexpr GeneratedMedalCombinationEffect kGeneratedMedalCombinationEffec
   {7, 2, SkillFamily::kComboChase, SkillTargetShape::kAoe, 901252u, 6755575543631872ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4096u, 32u, 3, 2},
 };
 inline constexpr size_t kGeneratedMedalCombinationEffectCount = 7;
+
+// Z/flash skill rows keyed by (skill_id, level); ids 27xxx/37xxx
+// are absent from xml/skill/skill and live in their own namespace.
+struct GeneratedZSkillEffect {
+  uint16_t row_id = 0;
+  uint16_t skill_id = 0;
+  uint8_t level = 0;
+  SkillFamily primary_family = SkillFamily::kUnknown;
+  SkillTargetShape target_shape = SkillTargetShape::kSingle;
+  uint32_t family_mask = 0;
+  uint64_t tag_mask = 0;
+  uint64_t stat_mask = 0;
+  int32_t ratio_bp = 0;
+  int32_t ratio2_bp = 0;
+  int32_t percent_bp = 0;
+  int32_t percent2_bp = 0;
+  int32_t chance_bp = 0;
+  int32_t flat_value = 0;
+  int32_t energy_value = 0;
+  int32_t reflect_bp = 0;
+  int32_t multiplier_bp = 0;
+  uint32_t timing_mask = 0;
+  uint32_t condition_mask = 0;
+  int16_t duration = 0;
+  int16_t times = 0;
+};
+
+inline constexpr GeneratedZSkillEffect kGeneratedZSkillEffects[] = {
+  {1, 27130, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 532642u, 565342250205696ULL, 64ULL, 16000, 0, 16000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 6},
+  {2, 27130, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 532642u, 565342250205696ULL, 64ULL, 22000, 0, 22000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 7},
+  {3, 27130, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 532642u, 565342250205696ULL, 64ULL, 28000, 0, 28000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 8},
+  {4, 27130, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 532642u, 565342250205696ULL, 64ULL, 34000, 0, 34000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 9},
+  {5, 27340, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 876710u, 5068941886493184ULL, 80ULL, 0, 0, 20000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 5},
+  {6, 27340, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 876710u, 5068941886493184ULL, 80ULL, 0, 0, 30000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 5},
+  {7, 27340, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 876710u, 5068941886493184ULL, 80ULL, 0, 0, 40000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 5},
+  {8, 27340, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 876710u, 5068941886493184ULL, 80ULL, 0, 0, 50000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 5},
+  {9, 27260, 1, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {10, 27260, 2, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {11, 27260, 3, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {12, 27260, 4, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {13, 27350, 1, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {14, 27350, 2, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {15, 27350, 3, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {16, 27350, 4, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {17, 27250, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 536706u, 565325208748544ULL, 524288ULL, 0, 0, 13500, 0, 0, 0, 0, 0, 20000, 0u, 128u, 0, 0},
+  {18, 27250, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 536706u, 565325208748544ULL, 524288ULL, 0, 0, 17000, 0, 0, 0, 0, 0, 30000, 0u, 128u, 0, 0},
+  {19, 27250, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 536706u, 565325208748544ULL, 524288ULL, 0, 0, 20500, 0, 0, 0, 0, 0, 40000, 0u, 128u, 0, 0},
+  {20, 27250, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 536706u, 565325208748544ULL, 524288ULL, 0, 0, 24000, 0, 0, 0, 0, 0, 50000, 0u, 128u, 0, 0},
+  {21, 27270, 1, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {22, 27270, 2, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {23, 27270, 3, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {24, 27270, 4, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {25, 27200, 1, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 352389u, 5068782972703232ULL, 64ULL, 3000, 0, 3000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 10},
+  {26, 27200, 2, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 352389u, 5068782972703232ULL, 64ULL, 4000, 0, 4000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 12},
+  {27, 27200, 3, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 352389u, 5068782972703232ULL, 64ULL, 5000, 0, 5000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 14},
+  {28, 27200, 4, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 352389u, 5068782972703232ULL, 64ULL, 6000, 0, 6000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 16},
+  {29, 27350, 1, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {30, 27360, 2, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {31, 27360, 3, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {32, 27360, 4, SkillFamily::kSpecial, SkillTargetShape::kAoe, 524288u, 9009535716950016ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {33, 27220, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 270502u, 1691237862609408ULL, 80ULL, 20000, 0, 20000, 20000, 0, 0, 0, 0, 0, 0u, 128u, 0, 22},
+  {34, 27220, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 270502u, 1691237862609408ULL, 80ULL, 26000, 0, 26000, 26000, 0, 0, 0, 0, 0, 0u, 128u, 0, 28},
+  {35, 27220, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 270502u, 1691237862609408ULL, 80ULL, 32000, 0, 32000, 32000, 0, 0, 0, 0, 0, 0u, 128u, 0, 34},
+  {36, 27220, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 270502u, 1691237862609408ULL, 80ULL, 40000, 0, 40000, 40000, 0, 0, 0, 0, 0, 0u, 128u, 0, 40},
+  {37, 37010, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 1007782u, 5068941886493200ULL, 96ULL, 7500, 0, 7500, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 13},
+  {38, 37010, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 1007782u, 5068941886493200ULL, 96ULL, 10000, 0, 10000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 13},
+  {39, 37010, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 1007782u, 5068941886493200ULL, 96ULL, 12500, 0, 12500, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 13},
+  {40, 37010, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 1007782u, 5068941886493200ULL, 96ULL, 15000, 0, 15000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 13},
+  {41, 37030, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 745634u, 5068941885964816ULL, 16777328ULL, 15000, 0, 15000, 0, 0, 0, 0, 0, 0, 0u, 160u, 0, 6},
+  {42, 37030, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 745634u, 5068941885964816ULL, 16777328ULL, 20000, 0, 20000, 0, 0, 0, 0, 0, 0, 0u, 160u, 0, 6},
+  {43, 37030, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 745634u, 5068941885964816ULL, 16777328ULL, 25000, 0, 25000, 0, 0, 0, 0, 0, 0, 0u, 160u, 0, 6},
+  {44, 37030, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 745634u, 5068941885964816ULL, 16777328ULL, 30000, 0, 30000, 0, 0, 0, 0, 0, 0, 0u, 160u, 0, 6},
+  {45, 37050, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 745650u, 5068941885997712ULL, 112ULL, 20000, 0, 20000, 1000, 0, 0, 0, 0, 0, 0u, 160u, 1, 4},
+  {46, 37050, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 745650u, 5068941885997712ULL, 112ULL, 25000, 0, 25000, 1500, 0, 0, 0, 0, 0, 0u, 160u, 1, 4},
+  {47, 37050, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 745650u, 5068941885997712ULL, 112ULL, 30000, 0, 30000, 2000, 0, 0, 0, 0, 0, 0u, 160u, 1, 4},
+  {48, 37050, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 745650u, 5068941885997712ULL, 112ULL, 35000, 0, 35000, 3000, 0, 0, 0, 0, 0, 0u, 160u, 1, 4},
+  {49, 37070, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 532610u, 600646881378816ULL, 16ULL, 50000, 0, 50000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 0},
+  {50, 37070, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 532610u, 635831253467648ULL, 16ULL, 60000, 0, 60000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 0},
+  {51, 37070, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 532610u, 635831253467648ULL, 16ULL, 70000, 0, 70000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 0},
+  {52, 37070, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 532610u, 706199997645312ULL, 16ULL, 80000, 0, 80000, 0, 0, 0, 0, 0, 0, 0u, 128u, 0, 0},
+  {53, 37090, 1, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 868518u, 5068941886492672ULL, 80ULL, 10000, 0, 10000, 0, 0, 0, 0, 0, 0, 128u, 0u, 0, 8},
+  {54, 37090, 2, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 868518u, 5068941886492672ULL, 80ULL, 13000, 0, 13000, 0, 0, 0, 0, 0, 0, 128u, 0u, 0, 8},
+  {55, 37090, 3, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 868518u, 5068941886492672ULL, 80ULL, 16000, 0, 16000, 0, 0, 0, 0, 0, 0, 128u, 0u, 0, 8},
+  {56, 37090, 4, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 868518u, 5068941886492672ULL, 80ULL, 20000, 0, 20000, 0, 0, 0, 0, 0, 0, 128u, 0u, 0, 8},
+  {57, 37110, 1, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 4097u, 28862318641152ULL, 0ULL, 0, 0, 1000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {58, 37110, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 4098u, 46454504685568ULL, 0ULL, 0, 0, 1200, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {59, 37110, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 4098u, 81638876774400ULL, 0ULL, 0, 0, 1400, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {60, 37110, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 4098u, 152007620952064ULL, 0ULL, 0, 0, 1600, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {61, 37130, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 34u, 37812892073984ULL, 16ULL, 50000, 0, 50000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 3},
+  {62, 37130, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 34u, 37812892073984ULL, 16ULL, 80000, 0, 80000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 5},
+  {63, 37130, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 34u, 143366008340480ULL, 16ULL, 100000, 0, 100000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 5},
+  {64, 37130, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 34u, 143366008340480ULL, 16ULL, 120000, 0, 120000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 8},
+  {65, 37150, 1, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 262406u, 2336462737472ULL, 0ULL, 10000, 0, 10000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 1},
+  {66, 37150, 2, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 262406u, 2336462737472ULL, 0ULL, 10000, 0, 10000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 2},
+  {67, 37150, 3, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 262406u, 2336462737472ULL, 0ULL, 10000, 0, 10000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 3},
+  {68, 37150, 4, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 262406u, 2336462737472ULL, 0ULL, 10000, 0, 10000, 0, 0, 0, 0, 0, 0, 0u, 0u, 0, 4},
+  {69, 37170, 1, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 282886u, 2336609538112ULL, 0ULL, 0, 0, 2000, 0, 0, 0, 0, 0, 80000, 32768u, 32u, 1, 3},
+  {70, 37170, 2, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 282886u, 2336609538112ULL, 0ULL, 0, 0, 2000, 0, 0, 0, 0, 0, 120000, 32768u, 32u, 1, 4},
+  {71, 37170, 3, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 282886u, 2336609538112ULL, 0ULL, 0, 0, 2000, 0, 0, 0, 0, 0, 160000, 32768u, 32u, 1, 5},
+  {72, 37170, 4, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 282886u, 2336609538112ULL, 0ULL, 0, 0, 2000, 0, 0, 0, 0, 0, 200000, 32768u, 32u, 1, 6},
+  {73, 37190, 1, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 282662u, 2628667314176ULL, 0ULL, 0, 0, 1500, 0, 0, 0, 0, 0, 30000, 32768u, 0u, 0, 3},
+  {74, 37190, 2, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 282662u, 2628667314176ULL, 0ULL, 0, 0, 2500, 0, 0, 0, 0, 0, 60000, 32768u, 0u, 0, 4},
+  {75, 37190, 3, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 282662u, 2628667314176ULL, 0ULL, 0, 0, 3500, 0, 0, 0, 0, 0, 90000, 32768u, 0u, 0, 5},
+  {76, 37190, 4, SkillFamily::kMultiHit, SkillTargetShape::kAoe, 282662u, 2628667314176ULL, 0ULL, 0, 0, 5000, 0, 0, 0, 0, 0, 120000, 32768u, 0u, 0, 6},
+  {77, 37210, 1, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 34u, 1128253548920832ULL, 0ULL, 80000, 100000, 80000, 100000, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {78, 37210, 2, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 34u, 1128253548920832ULL, 0ULL, 120000, 150000, 120000, 150000, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {79, 37210, 3, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 34u, 1128253548920832ULL, 0ULL, 160000, 200000, 160000, 200000, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {80, 37210, 4, SkillFamily::kDamageAoe, SkillTargetShape::kAoe, 34u, 1128253548920832ULL, 0ULL, 200000, 250000, 200000, 250000, 0, 0, 0, 0, 0, 0u, 0u, 0, 0},
+  {81, 37230, 1, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 81921u, 4505798659014656ULL, 16ULL, 0, 0, 0, 0, 0, 0, 0, 0, 80000, 32u, 0u, 0, 0},
+  {82, 37230, 2, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 81921u, 4505798659014656ULL, 16ULL, 0, 0, 0, 0, 0, 0, 0, 0, 120000, 32u, 0u, 0, 0},
+  {83, 37230, 3, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 81921u, 4505798659014656ULL, 16ULL, 0, 0, 0, 0, 0, 0, 0, 0, 160000, 32u, 0u, 0, 0},
+  {84, 37230, 4, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 81921u, 4505798659014656ULL, 16ULL, 0, 0, 0, 0, 0, 0, 0, 0, 200000, 32u, 0u, 0, 0},
+  {85, 37250, 1, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 86017u, 4505798793232384ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 20000, 32u, 0u, 0, 0},
+  {86, 37250, 2, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 86017u, 4505798793232384ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 40000, 32u, 0u, 0, 0},
+  {87, 37250, 3, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 86017u, 4505798793232384ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 60000, 32u, 0u, 0, 0},
+  {88, 37250, 4, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 86017u, 4505798793232384ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 80000, 32u, 0u, 0, 0},
+  {89, 37270, 1, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 802821u, 4303884288ULL, 16ULL, 0, 0, 0, 0, 0, 0, 0, 0, 80000, 32768u, 0u, 0, 2},
+  {90, 37270, 2, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 802821u, 4303884288ULL, 16ULL, 0, 0, 0, 0, 0, 0, 0, 0, 100000, 32768u, 0u, 0, 4},
+  {91, 37270, 3, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 802821u, 4303884288ULL, 16ULL, 0, 0, 0, 0, 0, 0, 0, 0, 120000, 32768u, 0u, 0, 6},
+  {92, 37270, 4, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 802821u, 4303884288ULL, 16ULL, 0, 0, 0, 0, 0, 0, 0, 0, 150000, 32768u, 0u, 0, 8},
+  {93, 37290, 1, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 606209u, 4505802953981952ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 20000, 32u, 0u, 0, 8},
+  {94, 37290, 2, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 606209u, 4505802953981952ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 40000, 32u, 0u, 0, 10},
+  {95, 37290, 3, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 606209u, 4505802953981952ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 60000, 32u, 0u, 0, 12},
+  {96, 37290, 4, SkillFamily::kDamageSingle, SkillTargetShape::kSingle, 606209u, 4505802953981952ULL, 0ULL, 0, 0, 0, 0, 0, 0, 0, 0, 80000, 32u, 0u, 0, 15},
+};
+inline constexpr size_t kGeneratedZSkillEffectCount = 96;
+
+// xml/zequip key-stone item -> Z skill and power level (96 rows).
+struct GeneratedZEquipItem {
+  uint32_t item_id = 0;
+  uint8_t energy = 0;
+  uint8_t power_level = 0;
+  uint16_t ger_id = 0;
+  uint16_t skill_id = 0;
+};
+
+inline constexpr GeneratedZEquipItem kGeneratedZEquipItems[] = {
+  {16401, 5, 1, 27130, 27130},
+  {16402, 5, 1, 27260, 27260},
+  {16403, 5, 1, 27350, 27350},
+  {16404, 5, 1, 27340, 27340},
+  {16405, 5, 1, 27250, 27250},
+  {16406, 5, 1, 27270, 27270},
+  {16407, 5, 1, 27200, 27200},
+  {16408, 5, 1, 27360, 27360},
+  {16409, 5, 1, 27220, 27220},
+  {16410, 5, 1, 37010, 37010},
+  {16411, 5, 1, 37030, 37030},
+  {16412, 5, 1, 37050, 37050},
+  {16413, 5, 1, 37070, 37070},
+  {16414, 5, 1, 37090, 37090},
+  {16415, 5, 1, 37110, 37110},
+  {16416, 5, 1, 37130, 37130},
+  {16417, 5, 1, 37150, 37150},
+  {16418, 5, 1, 37170, 37170},
+  {16419, 5, 1, 37190, 37190},
+  {16420, 5, 1, 37210, 37210},
+  {16421, 5, 1, 37230, 37230},
+  {16422, 5, 1, 37250, 37250},
+  {16423, 5, 1, 37270, 37270},
+  {16424, 5, 1, 37290, 37290},
+  {16501, 6, 2, 27130, 27130},
+  {16502, 6, 2, 27260, 27260},
+  {16503, 6, 2, 27350, 27350},
+  {16504, 6, 2, 27340, 27340},
+  {16505, 6, 2, 27250, 27250},
+  {16506, 6, 2, 27270, 27270},
+  {16507, 6, 2, 27200, 27200},
+  {16508, 6, 2, 27360, 27360},
+  {16509, 6, 2, 27220, 27220},
+  {16510, 6, 2, 37010, 37010},
+  {16511, 6, 2, 37030, 37030},
+  {16512, 6, 2, 37050, 37050},
+  {16513, 6, 2, 37070, 37070},
+  {16514, 6, 2, 37090, 37090},
+  {16515, 6, 2, 37110, 37110},
+  {16516, 6, 2, 37130, 37130},
+  {16517, 6, 2, 37150, 37150},
+  {16518, 6, 2, 37170, 37170},
+  {16519, 6, 2, 37190, 37190},
+  {16520, 6, 2, 37210, 37210},
+  {16521, 6, 2, 37230, 37230},
+  {16522, 6, 2, 37250, 37250},
+  {16523, 6, 2, 37270, 37270},
+  {16524, 6, 2, 37290, 37290},
+  {16601, 7, 3, 27130, 27130},
+  {16602, 7, 3, 27260, 27260},
+  {16603, 7, 3, 27350, 27350},
+  {16604, 7, 3, 27340, 27340},
+  {16605, 7, 3, 27250, 27250},
+  {16606, 7, 3, 27270, 27270},
+  {16607, 7, 3, 27200, 27200},
+  {16608, 7, 3, 27360, 27360},
+  {16609, 7, 3, 27220, 27220},
+  {16610, 7, 3, 37010, 37010},
+  {16611, 7, 3, 37030, 37030},
+  {16612, 7, 3, 37050, 37050},
+  {16613, 7, 3, 37070, 37070},
+  {16614, 7, 3, 37090, 37090},
+  {16615, 7, 3, 37110, 37110},
+  {16616, 7, 3, 37130, 37130},
+  {16617, 7, 3, 37150, 37150},
+  {16618, 7, 3, 37170, 37170},
+  {16619, 7, 3, 37190, 37190},
+  {16620, 7, 3, 37210, 37210},
+  {16621, 7, 3, 37230, 37230},
+  {16622, 7, 3, 37250, 37250},
+  {16623, 7, 3, 37270, 37270},
+  {16624, 7, 3, 37290, 37290},
+  {16701, 8, 4, 27130, 27130},
+  {16702, 8, 4, 27260, 27260},
+  {16703, 8, 4, 27350, 27350},
+  {16704, 8, 4, 27340, 27340},
+  {16705, 8, 4, 27250, 27250},
+  {16706, 8, 4, 27270, 27270},
+  {16707, 8, 4, 27200, 27200},
+  {16708, 8, 4, 27360, 27360},
+  {16709, 8, 4, 27220, 27220},
+  {16710, 8, 4, 37010, 37010},
+  {16711, 8, 4, 37030, 37030},
+  {16712, 8, 4, 37050, 37050},
+  {16713, 8, 4, 37070, 37070},
+  {16714, 8, 4, 37090, 37090},
+  {16715, 8, 4, 37110, 37110},
+  {16716, 8, 4, 37130, 37130},
+  {16717, 8, 4, 37150, 37150},
+  {16718, 8, 4, 37170, 37170},
+  {16719, 8, 4, 37190, 37190},
+  {16720, 8, 4, 37210, 37210},
+  {16721, 8, 4, 37230, 37230},
+  {16722, 8, 4, 37250, 37250},
+  {16723, 8, 4, 37270, 37270},
+  {16724, 8, 4, 37290, 37290},
+};
+inline constexpr size_t kGeneratedZEquipItemCount = 96;
 
 }  // namespace pkq
 

@@ -105,6 +105,7 @@ class SkillRecord:
     update_need: int = 0
     combination_type: int = 0
     medal_skill_ids: list[str] = field(default_factory=list)
+    row_id: int = 0
 
 
 @dataclass
@@ -799,6 +800,115 @@ def read_awake_skills(path: Path) -> list[SkillRecord]:
     return records
 
 
+def read_z_skills(path: Path) -> list[SkillRecord]:
+    """Read the 96 flash/Z skill description rows (24 skill ids x levels 1..4).
+
+    The table has no damageType column; it is keyed by (id, skill_id,
+    skill_level).  Raw rows are preserved as-is, including the v9.7.1
+    duplicate 27350 level-1 row 29 whose name belongs to 27360.
+    """
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    lines = raw.splitlines()
+    header = lines[0].split("\t") if lines else []
+    expected = ["id", "skill_id", "skill_level", "skill_name", "skill_des"]
+    if [h.strip() for h in header[:5]] != expected:
+        raise ValueError(f"unexpected zskill_des header in {path}: {header[:5]}")
+    records: list[SkillRecord] = []
+    for line in lines[3:]:
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        try:
+            row_id = int(parts[0].strip())
+            skill_id = int(parts[1].strip())
+            level = int(parts[2].strip())
+        except ValueError:
+            continue
+        if row_id <= 0 or skill_id <= 0 or level <= 0:
+            continue
+        records.append(
+            SkillRecord(
+                skill_id=str(skill_id),
+                name=parts[3].strip(),
+                icon="",
+                damage_type="0",
+                description=parts[4],
+                rank=level,
+                level=level,
+                row_id=row_id,
+            )
+        )
+    return records
+
+
+def read_z_equips(path: Path) -> list[dict[str, int]]:
+    """Read xml/zequip: 96 key-stone items mapping to the 24 Z skills."""
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    lines = raw.splitlines()
+    header = lines[0].split("\t") if lines else []
+    expected = ["id", "energy", "power_level", "ger_id", "skill_id"]
+    if [h.strip() for h in header[:5]] != expected:
+        raise ValueError(f"unexpected zequip header in {path}: {header[:5]}")
+    rows: list[dict[str, int]] = []
+    for line in lines[3:]:
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        try:
+            item_id, energy, power_level, ger_id, skill_id = (
+                int(parts[i].strip()) for i in range(5)
+            )
+        except ValueError:
+            continue
+        if item_id <= 0 or skill_id <= 0:
+            continue
+        rows.append(
+            {
+                "item_id": item_id,
+                "energy": energy,
+                "power_level": power_level,
+                "ger_id": ger_id,
+                "skill_id": skill_id,
+            }
+        )
+    return rows
+
+
+def normalize_z_skill(record: SkillRecord) -> None:
+    """Mark the four placeholder Z-skill descriptions that carry only XXXX."""
+    text = re.sub(r"\s+", " ", record.description.replace("\ufffd", "")).strip()
+    if "XXXX" not in text and "我很强很无敌很酷" not in text:
+        return
+    target_shape, target_tags = _target_info(text)
+    record.primary_family = "special"
+    record.families = ["special"]
+    record.tags = sorted(set(target_tags + ["placeholder"]))
+    record.params = {
+        "damage_type": "special_or_none",
+        "target_shape": target_shape,
+        "ratios": [],
+        "percentages": [],
+        "chances": [],
+        "durations": [],
+        "times": [],
+        "flat_values": [],
+        "energy_values": [],
+        "charges": [],
+        "charge_turns": 0,
+        "chakra_max": 0,
+        "chakra_cost_attack": 0,
+        "chakra_cost_damaged": 0,
+        "stats": [],
+        "timings": [],
+        "conditions": [],
+        "placeholder": True,
+    }
+
+
 def read_talents(path: Path) -> tuple[int, list[SkillRecord]]:
     """Return (talent_count, talent point rows) from xml/skill/roletalent."""
     text = path.read_text(encoding="utf-8", errors="replace")
@@ -1091,12 +1201,16 @@ def run_aux_self_check(
     talents: list[SkillRecord],
     medal_rows: list[MedalSkillRow],
     medal_combinations: list[SkillRecord],
+    z_skills: list[SkillRecord],
+    z_equips: list[dict[str, int]],
     main_records: list[SkillRecord],
 ) -> list[str]:
     errors: list[str] = []
     main_by_id = {r.skill_id: r for r in main_records}
     for rec in awake:
         normalize_awake_skill(rec)
+    for rec in z_skills:
+        normalize_z_skill(rec)
 
     if len(awake) != 191:
         errors.append(f"awakeSkill: expected 191 rows, got {len(awake)}")
@@ -1269,6 +1383,95 @@ def run_aux_self_check(
             errors.append("medal_combination 7: missing on_enter timing")
         if rec.medal_skill_ids != ["43012", "43016", "43019", "43020"]:
             errors.append(f"medal_combination 7: unexpected compose list {rec.medal_skill_ids}")
+
+    if len(z_skills) != 96:
+        errors.append(f"zskill_des: expected 96 rows, got {len(z_skills)}")
+    if len({r.row_id for r in z_skills}) != len(z_skills):
+        errors.append("zskill_des: duplicate row ids present")
+    z_by_id = {r.skill_id for r in z_skills}
+    if len(z_by_id) != 24:
+        errors.append(f"zskill_des: expected 24 unique skill ids, got {len(z_by_id)}")
+    overlap_main = sorted(z_by_id & set(main_by_id), key=int)
+    if overlap_main:
+        errors.append(f"zskill_des: ids unexpectedly present in main table: {overlap_main}")
+    if any(r.primary_family == "unknown" for r in z_skills):
+        unknown = [r.row_id for r in z_skills if r.primary_family == "unknown"]
+        errors.append(f"zskill_des: unknown pending rows: {unknown[:20]}")
+    placeholders = sorted(
+        {r.skill_id for r in z_skills if "placeholder" in r.tags}, key=int
+    )
+    if placeholders != ["27260", "27270", "27350", "27360"]:
+        errors.append(f"zskill_des: unexpected placeholder ids: {placeholders}")
+    placeholder_rows = [r for r in z_skills if "placeholder" in r.tags]
+    if len(placeholder_rows) != 16:
+        errors.append(
+            f"zskill_des: expected 16 placeholder rows, got {len(placeholder_rows)}"
+        )
+    if any(r.primary_family != "special" for r in placeholder_rows):
+        errors.append("zskill_des: placeholder rows must classify as special")
+    # v9.7.1 data audit: row 29 is a duplicate 27350 level-1 row whose name
+    # belongs to 27360, leaving 27360 without a level-1 row.
+    dup_27350_l1 = [
+        r for r in z_skills if r.skill_id == "27350" and r.level == 1
+    ]
+    if sorted(r.row_id for r in dup_27350_l1) != [13, 29]:
+        errors.append("zskill_des: expected duplicate 27350 level-1 rows 13 and 29")
+    lvls_27360 = sorted(r.level for r in z_skills if r.skill_id == "27360")
+    if lvls_27360 != [2, 3, 4]:
+        errors.append(f"zskill_des: expected 27360 levels [2, 3, 4], got {lvls_27360}")
+    z_checks = {
+        1: ("27130", 1, "damage_aoe", 16000, 6),
+        17: ("27250", 1, "damage_aoe", 0, 0),
+        37: ("37010", 1, "damage_aoe", 7500, 13),
+        65: ("37150", 1, "multi_hit", 10000, 1),
+    }
+    z_by_row = {r.row_id: r for r in z_skills}
+    for row_id, (skill_id, level, family, ratio_bp, times) in z_checks.items():
+        rec = z_by_row.get(row_id)
+        if rec is None:
+            errors.append(f"zskill_des row {row_id} missing")
+            continue
+        if rec.skill_id != skill_id or rec.level != level:
+            errors.append(
+                f"zskill_des row {row_id}: expected {skill_id} lv{level}, got {rec.skill_id} lv{rec.level}"
+            )
+        if rec.primary_family != family:
+            errors.append(
+                f"zskill_des row {row_id}: expected primary {family}, got {rec.primary_family}"
+            )
+        ratios = rec.params.get("ratios", [])
+        got_ratio_bp = _bp(ratios[0]) if ratios else 0
+        if got_ratio_bp != ratio_bp:
+            errors.append(
+                f"zskill_des row {row_id}: expected ratio_bp {ratio_bp}, got {got_ratio_bp}"
+            )
+        got_times = rec.params.get("times", [0])[0] if rec.params.get("times") else 0
+        if got_times != times:
+            errors.append(
+                f"zskill_des row {row_id}: expected times {times}, got {got_times}"
+            )
+    if "29" in z_by_row and "placeholder" not in z_by_row[29].tags:
+        errors.append("zskill_des row 29 must stay a placeholder row")
+    if "17" in z_by_row and 135 not in z_by_row[17].params.get("percentages", []):
+        errors.append("zskill_des row 17: missing 135% ougi percentage")
+
+    if len(z_equips) != 96:
+        errors.append(f"zequip: expected 96 rows, got {len(z_equips)}")
+    if len({r["item_id"] for r in z_equips}) != len(z_equips):
+        errors.append("zequip: duplicate item ids present")
+    equip_skills = {str(r["skill_id"]) for r in z_equips}
+    if equip_skills != z_by_id:
+        errors.append("zequip: skill ids do not match the 24 zskill_des ids")
+    equip_pairs = {(str(r["skill_id"]), r["power_level"]) for r in z_equips}
+    expected_pairs = {(sid, lv) for sid in z_by_id for lv in range(1, 5)}
+    if equip_pairs != expected_pairs:
+        errors.append("zequip: expected all 24 skill ids x power levels 1..4")
+    if any(r["ger_id"] != r["skill_id"] for r in z_equips):
+        errors.append("zequip: ger_id must match skill_id on every row")
+    if any(r["energy"] != r["power_level"] + 4 for r in z_equips):
+        errors.append("zequip: expected energy = power_level + 4")
+    if "16401" not in {str(r["item_id"]) for r in z_equips}:
+        errors.append("zequip: missing 16401 item source row")
     return errors
 
 
@@ -1409,11 +1612,13 @@ def write_cpp(
     talent_points: list[SkillRecord] | None = None,
     medal_rows: list[MedalSkillRow] | None = None,
     medal_combinations: list[SkillRecord] | None = None,
+    z_skills: list[SkillRecord] | None = None,
+    z_equips: list[dict[str, int]] | None = None,
 ) -> None:
     """Emit the compact C++ metadata tables consumed by pkq::SkillCatalog.
 
     The generated header is data-only: main-table rows carry classification
-    bitmasks and extracted numeric parameters; auxiliary awake/talent/medal
+    bitmasks and extracted numeric parameters; auxiliary awake/talent/medal/Z
     sources stay in separate tables because their ids overlap or need a source
     namespace. C++ never parses descriptions at runtime.
     """
@@ -1421,14 +1626,40 @@ def write_cpp(
     talent_points = talent_points or []
     medal_rows = medal_rows or []
     medal_combinations = medal_combinations or []
+    z_skills = z_skills or []
+    z_equips = z_equips or []
+    aux_records = awake_skills + talent_points + medal_combinations + z_skills
+
+    def ordered_names(base_values, extra_values):
+        names = sorted(set(base_values))
+        seen = set(names)
+        for value in sorted(set(extra_values)):
+            if value not in seen:
+                names.append(value)
+                seen.add(value)
+        return names
+
     family_names = list(FAMILY_LABELS.keys())
-    tag_names = sorted({tag for r in records for tag in r.tags})
-    stat_names = sorted({STAT_CPP_NAMES.get(stat, _cpp_pascal(stat))
-                         for r in records for stat in r.params.get("stats", [])})
-    timing_names = sorted({timing for r in records
-                           for timing in r.params.get("timings", [])})
-    condition_names = sorted({condition for r in records
-                              for condition in r.params.get("conditions", [])})
+    # Keep existing main-table enum bit positions stable; append any new
+    # auxiliary-only names at the end.
+    tag_names = ordered_names(
+        [tag for r in records for tag in r.tags],
+        [tag for r in aux_records for tag in r.tags],
+    )
+    stat_names = ordered_names(
+        [STAT_CPP_NAMES.get(stat, _cpp_pascal(stat))
+         for r in records for stat in r.params.get("stats", [])],
+        [STAT_CPP_NAMES.get(stat, _cpp_pascal(stat))
+         for r in aux_records for stat in r.params.get("stats", [])],
+    )
+    timing_names = ordered_names(
+        [timing for r in records for timing in r.params.get("timings", [])],
+        [timing for r in aux_records for timing in r.params.get("timings", [])],
+    )
+    condition_names = ordered_names(
+        [condition for r in records for condition in r.params.get("conditions", [])],
+        [condition for r in aux_records for condition in r.params.get("conditions", [])],
+    )
     lines: list[str] = []
     lines.append("// generated by tools/skill_coverage.py --cpp - do not edit")
     lines.append("#ifndef PKQ_SKILL_EFFECTS_GENERATED_HPP_")
@@ -1739,6 +1970,69 @@ def write_cpp(
     lines.append(f"inline constexpr size_t kGeneratedMedalCombinationEffectCount = "
                  f"{len(medal_combinations)};")
     lines.append("")
+
+    lines.append("// Z/flash skill rows keyed by (skill_id, level); ids 27xxx/37xxx")
+    lines.append("// are absent from xml/skill/skill and live in their own namespace.")
+    lines.append("struct GeneratedZSkillEffect {")
+    lines.append("  uint16_t row_id = 0;")
+    lines.append("  uint16_t skill_id = 0;")
+    lines.append("  uint8_t level = 0;")
+    lines.append("  SkillFamily primary_family = SkillFamily::kUnknown;")
+    lines.append("  SkillTargetShape target_shape = SkillTargetShape::kSingle;")
+    lines.append("  uint32_t family_mask = 0;")
+    lines.append("  uint64_t tag_mask = 0;")
+    lines.append("  uint64_t stat_mask = 0;")
+    lines.append("  int32_t ratio_bp = 0;")
+    lines.append("  int32_t ratio2_bp = 0;")
+    lines.append("  int32_t percent_bp = 0;")
+    lines.append("  int32_t percent2_bp = 0;")
+    lines.append("  int32_t chance_bp = 0;")
+    lines.append("  int32_t flat_value = 0;")
+    lines.append("  int32_t energy_value = 0;")
+    lines.append("  int32_t reflect_bp = 0;")
+    lines.append("  int32_t multiplier_bp = 0;")
+    lines.append("  uint32_t timing_mask = 0;")
+    lines.append("  uint32_t condition_mask = 0;")
+    lines.append("  int16_t duration = 0;")
+    lines.append("  int16_t times = 0;")
+    lines.append("};")
+    lines.append("")
+    lines.append("inline constexpr GeneratedZSkillEffect kGeneratedZSkillEffects[] = {")
+    for r in z_skills:
+        f = packed_fields(r)
+        lines.append(
+            f"  {{{r.row_id}, {int(r.skill_id)}, {r.level}, {f['primary']}, "
+            f"{f['target_shape']}, {f['families_mask']}u, {f['tags_mask']}ULL, "
+            f"{f['stat_mask']}ULL, {f['ratio_bp']}, {f['ratio2_bp']}, "
+            f"{f['percent_bp']}, {f['percent2_bp']}, {f['chance_bp']}, "
+            f"{f['flat_value']}, {f['energy_value']}, {f['reflect_bp']}, "
+            f"{f['multiplier_bp']}, {f['timing_mask']}u, "
+            f"{f['condition_mask']}u, {f['duration']}, {f['times']}}},"
+        )
+    lines.append("};")
+    lines.append(f"inline constexpr size_t kGeneratedZSkillEffectCount = "
+                 f"{len(z_skills)};")
+    lines.append("")
+
+    lines.append("// xml/zequip key-stone item -> Z skill and power level (96 rows).")
+    lines.append("struct GeneratedZEquipItem {")
+    lines.append("  uint32_t item_id = 0;")
+    lines.append("  uint8_t energy = 0;")
+    lines.append("  uint8_t power_level = 0;")
+    lines.append("  uint16_t ger_id = 0;")
+    lines.append("  uint16_t skill_id = 0;")
+    lines.append("};")
+    lines.append("")
+    lines.append("inline constexpr GeneratedZEquipItem kGeneratedZEquipItems[] = {")
+    for row in z_equips:
+        lines.append(
+            f"  {{{row['item_id']}, {row['energy']}, {row['power_level']}, "
+            f"{row['ger_id']}, {row['skill_id']}}},"
+        )
+    lines.append("};")
+    lines.append(f"inline constexpr size_t kGeneratedZEquipItemCount = "
+                 f"{len(z_equips)};")
+    lines.append("")
     lines.append("}  // namespace pkq")
     lines.append("")
     lines.append("#endif  // PKQ_SKILL_EFFECTS_GENERATED_HPP_")
@@ -1793,6 +2087,8 @@ def main() -> int:
         "roletalent": xml_root / "skill/roletalent",
         "medal_skill": xml_root / "medal/medal_skill",
         "medal_combination": xml_root / "medal/medal_combination",
+        "zskill_des": xml_root / "zskill_des",
+        "zequip": xml_root / "zequip",
     }
     missing_aux = [str(p) for p in aux_paths.values() if not p.exists()]
     if missing_aux and (args.cpp or args.self_check):
@@ -1803,11 +2099,15 @@ def main() -> int:
     talent_records: list[SkillRecord] = []
     medal_rows: list[MedalSkillRow] = []
     medal_combinations: list[SkillRecord] = []
+    z_skills: list[SkillRecord] = []
+    z_equips: list[dict[str, int]] = []
     if not missing_aux:
         awake_records = read_awake_skills(aux_paths["awakeSkill"])
         talent_count, talent_records = read_talents(aux_paths["roletalent"])
         medal_rows = read_medal_skills(aux_paths["medal_skill"])
         medal_combinations = read_medal_combinations(aux_paths["medal_combination"])
+        z_skills = read_z_skills(aux_paths["zskill_des"])
+        z_equips = read_z_equips(aux_paths["zequip"])
         for rec in awake_records:
             classify(rec)
             normalize_awake_skill(rec)
@@ -1816,6 +2116,9 @@ def main() -> int:
         for rec in medal_combinations:
             classify(rec)
             normalize_medal_combination(rec)
+        for rec in z_skills:
+            classify(rec)
+            normalize_z_skill(rec)
 
     primary_counter = Counter(r.primary_family for r in records)
     family_counter = Counter(f for r in records for f in r.families)
@@ -1864,7 +2167,7 @@ def main() -> int:
         print(f"wrote JSON: {args.json}")
     if args.cpp:
         write_cpp(args.cpp, records, awake_records, talent_records, medal_rows,
-                  medal_combinations)
+                  medal_combinations, z_skills, z_equips)
         print(f"wrote C++ header: {args.cpp}")
 
     if args.self_check:
@@ -1872,7 +2175,7 @@ def main() -> int:
         errors.extend(
             run_aux_self_check(
                 awake_records, talent_count, talent_records, medal_rows,
-                medal_combinations, records
+                medal_combinations, z_skills, z_equips, records
             )
         )
         if errors:
@@ -1883,7 +2186,8 @@ def main() -> int:
         print(f"\nSELF-CHECK PASSED: {len(REPRESENTATIVE_ASSERTIONS)} representatives, "
               f"{len(FAMILY_LABELS) - 1} families covered; "
               f"aux awake={len(awake_records)} talents={talent_count}/points={len(talent_records)} "
-              f"medal={len(medal_rows)} combinations={len(medal_combinations)}")
+              f"medal={len(medal_rows)} combinations={len(medal_combinations)} "
+              f"zskill={len(z_skills)} zequip={len(z_equips)}")
 
     return 2 if unknown else 0
 

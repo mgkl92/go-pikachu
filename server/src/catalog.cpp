@@ -520,6 +520,100 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // `xml/zskill_des`: 96 description rows for 24 flash/Z skill ids absent from
+  // the main skill table. Row 29 duplicates 27350 level 1 with a 27360 name;
+  // preserve every raw row and keep the first row for (skill_id, level).
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/zskill_des");
+    if (!text.empty()) {
+      const TsvTable table = ParseTsv(text);
+      const int id_col = table.ColumnIndex("id");
+      const int skill_col = table.ColumnIndex("skill_id");
+      const int level_col = table.ColumnIndex("skill_level");
+      const int name_col = table.ColumnIndex("skill_name");
+      const int des_col = table.ColumnIndex("skill_des");
+      if (id_col >= 0 && skill_col >= 0 && level_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(skill_col) ||
+              row.size() <= static_cast<size_t>(level_col)) {
+            continue;
+          }
+          const uint32_t row_id = ToU32(&row[static_cast<size_t>(id_col)]);
+          const uint32_t skill_id = ToU32(&row[static_cast<size_t>(skill_col)]);
+          const uint32_t level = ToU32(&row[static_cast<size_t>(level_col)]);
+          if (row_id == 0 || row_id > 0xFFFF || skill_id == 0 ||
+              skill_id > 0xFFFF || level == 0 || level > 5) {
+            continue;
+          }
+          ZSkillProto proto;
+          proto.row_id = static_cast<uint16_t>(row_id);
+          proto.skill_id = static_cast<uint16_t>(skill_id);
+          proto.level = static_cast<uint8_t>(level);
+          if (name_col >= 0 && row.size() > static_cast<size_t>(name_col)) {
+            proto.name = row[static_cast<size_t>(name_col)];
+          }
+          if (des_col >= 0 && row.size() > static_cast<size_t>(des_col)) {
+            proto.description = row[static_cast<size_t>(des_col)];
+          }
+          const size_t index = z_skills_.size();
+          z_skill_row_index_[proto.row_id] = index;
+          const uint32_t key = (skill_id << 8) | level;
+          z_skill_level_index_.emplace(key, index);
+          z_skills_.push_back(std::move(proto));
+        }
+      }
+    }
+  }
+
+  // `xml/zequip`: key-stone items map to Z skill id, power level (1..4) and
+  // energy (5..8). Rows without a skill id are unrelated placeholders.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/zequip");
+    if (!text.empty()) {
+      const TsvTable table = ParseTsv(text);
+      const int id_col = table.ColumnIndex("id");
+      const int energy_col = table.ColumnIndex("energy");
+      const int power_col = table.ColumnIndex("power_level");
+      const int ger_col = table.ColumnIndex("ger_id");
+      const int skill_col = table.ColumnIndex("skill_id");
+      if (id_col >= 0 && skill_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(skill_col)) {
+            continue;
+          }
+          const uint32_t item_id = ToU32(&row[static_cast<size_t>(id_col)]);
+          const uint32_t skill_id = ToU32(&row[static_cast<size_t>(skill_col)]);
+          if (item_id == 0 || skill_id == 0 || skill_id > 0xFFFF) continue;
+          ZEquipProto proto;
+          proto.item_id = item_id;
+          proto.skill_id = static_cast<uint16_t>(skill_id);
+          if (energy_col >= 0 && row.size() > static_cast<size_t>(energy_col)) {
+            proto.energy =
+                static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(energy_col)]));
+          }
+          if (power_col >= 0 && row.size() > static_cast<size_t>(power_col)) {
+            proto.power_level =
+                static_cast<uint8_t>(ToU32(&row[static_cast<size_t>(power_col)]));
+          }
+          if (ger_col >= 0 && row.size() > static_cast<size_t>(ger_col)) {
+            const uint32_t ger_id = ToU32(&row[static_cast<size_t>(ger_col)]);
+            if (ger_id <= 0xFFFF) proto.ger_id = static_cast<uint16_t>(ger_id);
+          }
+          const size_t index = z_equips_.size();
+          z_equip_index_[proto.item_id] = index;
+          if (proto.power_level != 0) {
+            const uint32_t key =
+                (static_cast<uint32_t>(proto.skill_id) << 8) | proto.power_level;
+            z_equip_skill_level_index_.emplace(key, index);
+          }
+          z_equips_.push_back(std::move(proto));
+        }
+      }
+    }
+  }
+
   // `xml/medal/medal_handbook_list`: 90 rows (30 normal, 30 alpha, 30 shadow).
   // The three types share item ids 43001..43030 and are keyed by (type, item).
   {
@@ -2287,9 +2381,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu skills (xml/skill/skill), %zu spirit skill slots (xml/general)\n",
               skills_.size(), ger_skill_slots);
   std::printf("[catalog] %zu awake skills, %zu talents / %zu talent points, %zu medal skills, "
-              "%zu medal formations\n",
+              "%zu medal formations, %zu Z skills / %zu Z equip items\n",
               awake_skills_.size(), talents_.size(), talent_points_.size(),
-              medal_skills_.size(), medal_combinations_.size());
+              medal_skills_.size(), medal_combinations_.size(),
+              z_skills_.size(), z_equips_.size());
   return !gers_.empty();
 }
 
@@ -2362,6 +2457,29 @@ const TalentProto* Catalog::FindTalent(uint32_t id) const {
 const TalentPointProto* Catalog::FindTalentPoint(uint32_t id) const {
   const auto it = talent_point_index_.find(id);
   return it == talent_point_index_.end() ? nullptr : &talent_points_[it->second];
+}
+
+const ZSkillProto* Catalog::FindZSkillRow(uint16_t row_id) const {
+  const auto it = z_skill_row_index_.find(row_id);
+  return it == z_skill_row_index_.end() ? nullptr : &z_skills_[it->second];
+}
+
+const ZSkillProto* Catalog::FindZSkill(uint16_t skill_id, uint8_t level) const {
+  const uint32_t key = (static_cast<uint32_t>(skill_id) << 8) | level;
+  const auto it = z_skill_level_index_.find(key);
+  return it == z_skill_level_index_.end() ? nullptr : &z_skills_[it->second];
+}
+
+const ZEquipProto* Catalog::FindZEquip(uint32_t item_id) const {
+  const auto it = z_equip_index_.find(item_id);
+  return it == z_equip_index_.end() ? nullptr : &z_equips_[it->second];
+}
+
+const ZEquipProto* Catalog::FindZEquipBySkillLevel(
+    uint16_t skill_id, uint8_t power_level) const {
+  const uint32_t key = (static_cast<uint32_t>(skill_id) << 8) | power_level;
+  const auto it = z_equip_skill_level_index_.find(key);
+  return it == z_equip_skill_level_index_.end() ? nullptr : &z_equips_[it->second];
 }
 
 const MedalHandbookProto* Catalog::FindMedalHandbook(uint32_t id) const {

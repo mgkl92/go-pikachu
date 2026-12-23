@@ -66,6 +66,20 @@ const GeneratedMedalCombinationEffect* FindGeneratedMedalCombination(uint16_t id
   return nullptr;
 }
 
+const GeneratedZSkillEffect* FindGeneratedZSkill(uint16_t row_id) {
+  for (const GeneratedZSkillEffect& effect : kGeneratedZSkillEffects) {
+    if (effect.row_id == row_id) return &effect;
+  }
+  return nullptr;
+}
+
+const GeneratedZEquipItem* FindGeneratedZEquip(uint32_t item_id) {
+  for (const GeneratedZEquipItem& item : kGeneratedZEquipItems) {
+    if (item.item_id == item_id) return &item;
+  }
+  return nullptr;
+}
+
 SkillCatalog::SkillCatalog(const Catalog* catalog) {
   std::unordered_map<uint16_t, bool> seen;
   std::unordered_set<uint16_t> medal_ids;
@@ -187,6 +201,7 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
   for (const GeneratedTalentPointEffect& generated : kGeneratedTalentPointEffects) {
     SkillDef def;
     def.id = generated.point_id;
+    def.level = generated.level;
     def.source = SkillSource::kTalentPoint;
     def.source_mask = SkillSourceBit(SkillSource::kTalentPoint);
     def.primary_family = generated.primary_family;
@@ -261,6 +276,48 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     medal_combination_by_id_[generated.id] = def;
     medal_combinations_.push_back(std::move(def));
   }
+
+  // Z/flash skills keep a separate id namespace (24 ids absent from the main
+  // table). All 96 raw rows are exposed; (skill_id, level) keeps the first row
+  // so the duplicate 27350 level-1 row 29 stays queryable only by row id.
+  z_skills_.reserve(kGeneratedZSkillEffectCount);
+  for (const GeneratedZSkillEffect& generated : kGeneratedZSkillEffects) {
+    SkillDef def;
+    def.id = generated.skill_id;
+    def.row_id = generated.row_id;
+    def.level = generated.level;
+    def.source = SkillSource::kZSkill;
+    def.source_mask = SkillSourceBit(SkillSource::kZSkill);
+    def.primary_family = generated.primary_family;
+    def.target_shape = generated.target_shape;
+    def.family_mask = generated.family_mask;
+    def.tag_mask = generated.tag_mask;
+    def.stat_mask = generated.stat_mask;
+    def.ratio_bp = generated.ratio_bp;
+    def.ratio2_bp = generated.ratio2_bp;
+    def.percent_bp = generated.percent_bp;
+    def.percent2_bp = generated.percent2_bp;
+    def.chance_bp = generated.chance_bp;
+    def.flat_value = generated.flat_value;
+    def.energy_value = generated.energy_value;
+    def.reflect_bp = generated.reflect_bp;
+    def.multiplier_bp = generated.multiplier_bp;
+    def.timing_mask = generated.timing_mask;
+    def.condition_mask = generated.condition_mask;
+    def.duration = generated.duration;
+    def.times = generated.times;
+    if (catalog != nullptr) {
+      if (const ZSkillProto* proto = catalog->FindZSkillRow(generated.row_id)) {
+        def.name = proto->name;
+        def.description = proto->description;
+      }
+    }
+    const uint32_t level_key =
+        (static_cast<uint32_t>(generated.skill_id) << 8) | generated.level;
+    z_skill_by_level_.emplace(level_key, def);
+    z_skill_by_row_[generated.row_id] = def;
+    z_skills_.push_back(std::move(def));
+  }
 }
 
 const SkillDef* SkillCatalog::Find(uint16_t id) const {
@@ -292,6 +349,17 @@ const SkillDef* SkillCatalog::FindMedalSkillByRow(uint16_t row_id) const {
 const SkillDef* SkillCatalog::FindMedalCombination(uint16_t id) const {
   const auto it = medal_combination_by_id_.find(id);
   return it == medal_combination_by_id_.end() ? nullptr : &it->second;
+}
+
+const SkillDef* SkillCatalog::FindZSkill(uint16_t skill_id, uint8_t level) const {
+  const uint32_t key = (static_cast<uint32_t>(skill_id) << 8) | level;
+  const auto it = z_skill_by_level_.find(key);
+  return it == z_skill_by_level_.end() ? nullptr : &it->second;
+}
+
+const SkillDef* SkillCatalog::FindZSkillByRow(uint16_t row_id) const {
+  const auto it = z_skill_by_row_.find(row_id);
+  return it == z_skill_by_row_.end() ? nullptr : &it->second;
 }
 
 std::vector<SkillPrimitive> BuildSkillPrimitives(const SkillDef& def) {

@@ -1548,6 +1548,67 @@ int SelfTest() {
            "passive collection keeps awake ids out of the main passive namespace");
   }
 
+  // M46h: zskill_des / zequip metadata in their own namespace (24 ids absent
+  // from the main table; 96 raw Z rows and 96 key-stone item mappings).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    expect(skill_catalog.ZSkillCount() == 96 &&
+               skill_catalog.z_skills().size() == 96,
+           "SkillCatalog exposes all 96 raw Z-skill level rows");
+    const pkq::SkillDef* z27130 = skill_catalog.FindZSkill(27130, 1);
+    expect(z27130 != nullptr && z27130->source == pkq::SkillSource::kZSkill &&
+               z27130->row_id == 1 && z27130->level == 1 &&
+               z27130->primary_family == pkq::SkillFamily::kDamageAoe &&
+               z27130->ratio_bp == 16000 && z27130->times == 6 &&
+               !z27130->HasSource(pkq::SkillSource::kMain) &&
+               skill_catalog.Find(27130) == nullptr,
+           "Z skill 27130 level 1 stays out of the main table namespace");
+    const pkq::SkillDef* z27250 = skill_catalog.FindZSkill(27250, 1);
+    expect(z27250 != nullptr && z27250->percent_bp == 13500 &&
+               z27250->multiplier_bp == 20000,
+           "Z skill 27250 level 1 keeps its 135% ougi and 2x HP damage");
+    const pkq::SkillDef* z37010 = skill_catalog.FindZSkill(37010, 1);
+    expect(z37010 != nullptr && z37010->ratio_bp == 7500 &&
+               z37010->times == 13 &&
+               z37010->HasFamily(pkq::SkillFamily::kMultiHit) &&
+               z37010->HasFamily(pkq::SkillFamily::kDamageAoe),
+           "Z skill 37010 level 1 carries 13 hits at 75% AoE damage");
+    const pkq::SkillDef* placeholder = skill_catalog.FindZSkill(27260, 1);
+    expect(placeholder != nullptr &&
+               placeholder->primary_family == pkq::SkillFamily::kSpecial &&
+               placeholder->HasTag(pkq::kSkillTagMask_Placeholder) &&
+               placeholder->percent_bp == 0 && placeholder->times == 0,
+           "placeholder Z skill descriptions are marked special/placeholder");
+    const pkq::SkillDef* dup_level = skill_catalog.FindZSkill(27350, 1);
+    const pkq::SkillDef* row29 = skill_catalog.FindZSkillByRow(29);
+    expect(dup_level != nullptr && dup_level->row_id == 13 &&
+               row29 != nullptr && row29->row_id == 29 &&
+               row29->HasTag(pkq::kSkillTagMask_Placeholder),
+           "duplicate 27350 level-1 row 29 stays queryable by row id");
+    expect(skill_catalog.FindZSkill(27360, 1) == nullptr &&
+               skill_catalog.FindZSkill(27130, 5) == nullptr &&
+               skill_catalog.FindZSkill(12011, 1) == nullptr,
+           "Z-skill lookups reject missing levels and main-table ids");
+    const pkq::GeneratedZSkillEffect* generated_z =
+        pkq::FindGeneratedZSkill(37);
+    expect(generated_z != nullptr && generated_z->skill_id == 37010 &&
+               generated_z->level == 1 && generated_z->ratio_bp == 7500 &&
+               generated_z->times == 13,
+           "generated Z-skill row keeps raw row id, level and fields");
+    const pkq::GeneratedZEquipItem* equip_first =
+        pkq::FindGeneratedZEquip(16401);
+    const pkq::GeneratedZEquipItem* equip_last =
+        pkq::FindGeneratedZEquip(16724);
+    expect(pkq::kGeneratedZEquipItemCount == 96 &&
+               equip_first != nullptr && equip_first->energy == 5 &&
+               equip_first->power_level == 1 && equip_first->ger_id == 27130 &&
+               equip_first->skill_id == 27130 &&
+               equip_last != nullptr && equip_last->energy == 8 &&
+               equip_last->power_level == 4 && equip_last->skill_id == 37290 &&
+               pkq::FindGeneratedZEquip(99999) == nullptr,
+           "zequip key-stone items map to all 24 Z skills and levels 1..4");
+  }
+
   // M46e: medal formations (灵能阵) and medal passive behavior.
   {
     const pkq::SkillCatalog skill_catalog;
