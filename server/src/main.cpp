@@ -1096,6 +1096,24 @@ int SelfTest() {
                    0 &&
                (sun_scorch->tag_mask & pkq::kSkillTagMask_Dot) != 0,
            "37257/47255 moon guards and 47238 sun scorch carry metadata");
+    for (uint16_t id : {uint16_t{17337}, uint16_t{27337}}) {
+      const pkq::GeneratedSkillEffect* clone = pkq::FindGeneratedSkill(id);
+      expect(clone != nullptr &&
+                 clone->primary_family == pkq::SkillFamily::kPassive &&
+                 (clone->timing_mask & pkq::kSkillTimingMask_OnEnter) != 0 &&
+                 (clone->stat_mask & pkq::kSkillStatMask_AdvanceLevel) != 0,
+             "17337/27337 clone I carry on-enter advance-level metadata");
+    }
+    for (uint16_t id : {uint16_t{17333}, uint16_t{17334}, uint16_t{17335},
+                        uint16_t{17336}, uint16_t{17338}, uint16_t{27333},
+                        uint16_t{27334}, uint16_t{27335}, uint16_t{27336},
+                        uint16_t{27338}}) {
+      const pkq::GeneratedSkillEffect* upgrade = pkq::FindGeneratedSkill(id);
+      expect(upgrade != nullptr &&
+                 upgrade->primary_family == pkq::SkillFamily::kPassive &&
+                 (upgrade->stat_mask & pkq::kSkillStatMask_AdvanceLevel) != 0,
+             "clone II-VI upgrades carry advance-level metadata");
+    }
     const pkq::GeneratedSkillEffect* duel_last_stand =
         pkq::FindGeneratedSkill(37137);
     const pkq::GeneratedSkillEffect* duel_last_stand_ii =
@@ -4803,6 +4821,98 @@ int SelfTest() {
       const bool both_directions = found_forward && found_backward;
       expect(both_directions,
              "life link cascades from both skill and basic reflection damage");
+    }
+  }
+
+  // M46c-12: 17337/27337 clone I copy enemy appearance and active skills.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto clone_level = [](uint16_t base, std::initializer_list<uint16_t> extra) {
+      pkq::BattleActor actor;
+      size_t slot = 6;
+      actor.skill_slots[slot++] = base;
+      for (uint16_t id : extra) actor.skill_slots[slot++] = id;
+      return pkq::ResolveCloneAdvanceLevel(actor);
+    };
+    expect(clone_level(17337, {}) == 5 &&
+               clone_level(17337, {17338}) == 10 &&
+               clone_level(17337, {17333}) == 15 &&
+               clone_level(17337, {17334}) == 20 &&
+               clone_level(17337, {17335}) == 25 &&
+               clone_level(17337, {17336}) == 30 &&
+               clone_level(27337, {}) == 5 &&
+               clone_level(27337, {27338}) == 10 &&
+               clone_level(27337, {27336}) == 30,
+           "clone II-VI upgrades set copied advance level 10..30");
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero;
+      hero.max_hp = 5000;
+      hero.hp = 5000;
+      hero.attack = 1000;
+      hero.speed = 100;
+      hero.slot = 1;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12011;
+      hero.skill_slots[6] = 17337;
+      hero.skill_slots[7] = 17338;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor source;
+      source.max_hp = 1000000000;
+      source.hp = 1000000000;
+      source.attack = 1;
+      source.speed = 1;
+      source.slot = -1;
+      source.skill_slots[0] = 15041;
+      enemy.Add(source);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3201, 0, 0, &skill_catalog);
+      bool copied_skill = false;
+      bool original_skill = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1 || e.actor != 0) continue;
+        if (e.skill_id == 15041 && e.damage == 700) copied_skill = true;
+        if (e.skill_id == 12011) original_skill = true;
+      }
+      expect(copied_skill && !original_skill,
+             "17337 clone I replaces active skills with the copied enemy's");
+    }
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero;
+      hero.max_hp = 5000;
+      hero.hp = 5000;
+      hero.attack = 1000;
+      hero.speed = 100;
+      hero.slot = 1;
+      hero.skill_slots[0] = 15041;
+      hero.skill_slots[6] = 27337;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor source;
+      source.max_hp = 1000000000;
+      source.hp = 1000000000;
+      source.attack = 1;
+      source.speed = 1;
+      source.slot = -1;
+      source.skill_slots[0] = 12011;
+      enemy.Add(source);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 3202, 0, 0, &skill_catalog);
+      bool copied_skill = false;
+      bool original_skill = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1 || e.actor != 0) continue;
+        if (e.skill_id == 12011 && e.damage == 1000) copied_skill = true;
+        if (e.skill_id == 15041) original_skill = true;
+      }
+      expect(copied_skill && !original_skill,
+             "27337 clone I copies the enemy's active skills for flash form");
     }
   }
 

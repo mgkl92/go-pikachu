@@ -308,6 +308,35 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
   return result;
 }
 
+uint8_t ResolveCloneAdvanceLevel(const BattleActor& actor) {
+  auto has_passive = [&actor](uint32_t id) {
+    bool has_slots = false;
+    for (uint16_t slot : actor.skill_slots) {
+      if (slot != 0) {
+        has_slots = true;
+        break;
+      }
+    }
+    if (has_slots) {
+      for (size_t slot = 2; slot < actor.skill_slots.size(); ++slot) {
+        if (actor.skill_slots[slot] == id) return true;
+      }
+      return false;
+    }
+    for (size_t slot = 2; slot < actor.skill_ids.size(); ++slot) {
+      if (actor.skill_ids[slot] == id) return true;
+    }
+    return false;
+  };
+  if (!has_passive(17337) && !has_passive(27337)) return 0;
+  if (has_passive(17336) || has_passive(27336)) return 30;
+  if (has_passive(17335) || has_passive(27335)) return 25;
+  if (has_passive(17334) || has_passive(27334)) return 20;
+  if (has_passive(17333) || has_passive(27333)) return 15;
+  if (has_passive(17338) || has_passive(27338)) return 10;
+  return 5;
+}
+
 BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
                                uint64_t seed, uint32_t reward_exp, uint32_t reward_gold,
                                const SkillCatalog* skills) {
@@ -328,6 +357,70 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
 
   const StatsResolver resolver;
   std::mt19937_64 rng(seed);
+
+  // 17337/27337: copy a random living enemy's appearance and active skills.
+  // Super-spirit exclusion has no marker in the current catalog model.
+  struct CloneSnapshot {
+    uint32_t type_id = 0;
+    std::string name;
+    uint16_t normal = 0;
+    uint16_t ultimate = 0;
+  };
+  std::array<std::vector<CloneSnapshot>, 2> clone_snapshots;
+  for (size_t camp = 0; camp < 2; ++camp) {
+    clone_snapshots[camp].reserve(teams[camp].count);
+    for (size_t i = 0; i < teams[camp].count; ++i) {
+      const BattleActor& actor = teams[camp].members[i];
+      CloneSnapshot snap;
+      snap.type_id = actor.type_id;
+      snap.name = actor.name;
+      snap.normal =
+          actor.skill_slots[0] != 0
+              ? actor.skill_slots[0]
+              : (actor.skill_ids.empty() ? 0 : actor.skill_ids[0]);
+      snap.ultimate =
+          actor.skill_slots[1] != 0
+              ? actor.skill_slots[1]
+              : (actor.skill_ids.size() > 1 ? actor.skill_ids[1] : 0);
+      clone_snapshots[camp].push_back(snap);
+    }
+  }
+  for (size_t camp = 0; camp < 2; ++camp) {
+    for (size_t i = 0; i < teams[camp].count; ++i) {
+      BattleActor& actor = teams[camp].members[i];
+      const uint8_t clone_level = ResolveCloneAdvanceLevel(actor);
+      if (clone_level == 0) continue;
+      const BattleTeam& foe = teams[1 - camp];
+      std::vector<size_t> alive_indices;
+      for (size_t j = 0; j < foe.count; ++j) {
+        if (foe.members[j].hp > 0) alive_indices.push_back(j);
+      }
+      if (alive_indices.empty()) continue;
+      size_t picked = alive_indices.front();
+      if (alive_indices.size() > 1) {
+        std::uniform_int_distribution<size_t> pick(0,
+                                                   alive_indices.size() - 1);
+        picked = alive_indices[pick(rng)];
+      }
+      const CloneSnapshot& snap = clone_snapshots[1 - camp][picked];
+      actor.clone_applied = true;
+      actor.clone_flash = false;
+      for (size_t slot = 2; slot < actor.skill_slots.size(); ++slot) {
+        if (actor.skill_slots[slot] == 27337) actor.clone_flash = true;
+      }
+      for (size_t slot = 2; slot < actor.skill_ids.size(); ++slot) {
+        if (actor.skill_ids[slot] == 27337) actor.clone_flash = true;
+      }
+      actor.clone_advance_level = clone_level;
+      actor.clone_source_type_id = snap.type_id;
+      actor.type_id = snap.type_id;
+      actor.name = snap.name;
+      actor.skill_slots[0] = snap.normal;
+      actor.skill_slots[1] = snap.ultimate;
+      if (!actor.skill_ids.empty()) actor.skill_ids[0] = snap.normal;
+      if (actor.skill_ids.size() > 1) actor.skill_ids[1] = snap.ultimate;
+    }
+  }
 
   auto collect_passive_ids = [](const BattleActor& actor) {
     std::vector<uint32_t> passive_ids;

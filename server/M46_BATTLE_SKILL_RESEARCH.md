@@ -692,8 +692,9 @@ class StatsResolver {
   新月全体攻击），详见 §8.17。
 - **M46c-11（已完成）**：生命链接传导补齐到 DoT、回合前标记、反击/反射
   （含 27235 受击反射），详见 §8.18。
-- **M46c-12（待办）**：复制（17337/27337 等）；38073-75 炼炎空间；
-  38014 究极之月。
+- **M46c-12（已完成）**：克隆 I/II~VI（17337/27337 及升级）复制敌方外观
+  与主动技能、进阶等级 5~30，详见 §8.19。
+- **M46c-13（待办）**：38073-75 炼炎空间；38014 究极之月。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1754,6 +1755,65 @@ python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary 
 # 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
 python3 tools/vertical_slice.py 12392 m46c1x
 python3 tools/vertical_slice.py 12392 z46c1z
+```
+
+- 构建、`--self-test`、ctest 通过；
+- `skill_coverage.py`：`1483/1483`、`UNKNOWN PENDING (0)`、生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。
+
+### 8.19 M46c-12：克隆 I/II~VI（17337/27337 及升级）
+
+#### 数据特征
+
+- `17337` / `27337`（克隆 I）为 `Passive`、`Single`、`OnEnter`、`stat_mask`
+  含 `AdvanceLevel`；`27337` 额外表示复制目标的闪光形态。
+- `17333`~`17336`、`17338` 与 `27333`~`27336`、`27338`（克隆 II~VI）均为
+  无时机触发的 `Passive` + `AdvanceLevel` 升级件，仅决定复制后的进阶等级：
+  5（基础）/ 10（II）/ 15（III）/ 20（IV）/ 25（V）/ 30（VI）。
+
+#### 运行时行为
+
+- `BattleActor` 新增内部字段：
+  - `clone_applied`（是否已触发复制）；
+  - `clone_flash`（是否 `27337` 闪光形态复制）；
+  - `clone_advance_level`（5~30）；
+  - `clone_source_type_id`（复制来源的外观 type id）。
+- `ResolveCloneAdvanceLevel(actor)` 从 `skill_slots[2..]`（或 `skill_ids[2..]`）
+  读取克隆 I 与 II~VI 升级件，返回对应进阶等级（无克隆 I 返回 0）。
+- `ResolveTeamBattle` 在战斗开始、被动调度之前对双方分别处理克隆：
+  - 对每名有克隆 I 的角色，从敌方存活成员中随机选 1 个目标（使用战斗 RNG）；
+  - 复制目标的 `type_id` / `name`（外观），以及槽位 0（普通）/ 槽位 1（必杀）
+    的主动技能 id（同时同步 `skill_ids[0..1]`）；保留自身被动槽 2..12；
+  - 记录 `clone_applied/clone_flash/clone_advance_level/clone_source_type_id`。
+- **已知简化**：当前 `Catalog`/`BattleActor` 没有“超级精灵”标记，无法排除
+  超级精灵目标；该字段缺失不影响的普通复制行为已实现，后续如补数据标记再
+  加过滤。
+
+#### 自测断言
+
+- 生成表：`17337/27337` 为 `Passive` + `OnEnter` + `AdvanceLevel`；所有
+  `17333`~`17336`/`17338` 与 `27333`~`27336`/`27338` 均含 `AdvanceLevel`。
+- `ResolveCloneAdvanceLevel`：基础 5，加 II~VI 依次 10/15/20/25/30，闪光系
+  `27337` 同样生效。
+- 动态（种子 3201/3202）：
+  - 3201：带 `17337+17338` 的英雄原主动为 12011/12011，复制唯一敌方（15041）
+    后第 1 回合改用 `15041` 造成 `700` 伤害，不再出现 `12011`；
+  - 3202：带 `27337` 的英雄原主动为 15041，复制唯一敌方（12011）后第 1 回合
+    改用 `12011` 造成 `1000` 伤害。
+
+#### 验证记录（M46c-12）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c2x
+python3 tools/vertical_slice.py 12392 z46c2z
 ```
 
 - 构建、`--self-test`、ctest 通过；

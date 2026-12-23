@@ -104,6 +104,10 @@ struct BattleActor {
   bool lunar_protect = false;   // 37259 full-moon protected ally (1 HP floor)
   uint8_t duel_guard_hits = 0;  // 37137/47137: remaining duel hits fully ignored
   bool duel_last_stand_used = false;  // 37137/47137: once per life
+  bool clone_applied = false;         // 17337/27337: on-enter enemy copy fired
+  bool clone_flash = false;           // 27337: copied flash variant
+  uint8_t clone_advance_level = 0;    // 5/10/15/20/25/30 from clone upgrades
+  uint32_t clone_source_type_id = 0;  // appearance copied from this enemy type
   std::vector<BattleBuff> buffs;
 };
 
@@ -211,6 +215,10 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
 BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
                                uint64_t seed, uint32_t reward_exp, uint32_t reward_gold,
                                const SkillCatalog* skills = nullptr);
+
+// 17337/27337 clone I plus 17333-17338/27333-27338 upgrades: returns the
+// copied advancement level (5..30), or 0 when the actor has no clone skill.
+uint8_t ResolveCloneAdvanceLevel(const BattleActor& actor);
 
 // 0 for a loss, 1-3 for a win. None of the decrypted tables carries the real
 // star formula, so the server scores what the settlement page can show: the HP
