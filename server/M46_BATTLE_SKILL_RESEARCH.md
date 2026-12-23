@@ -672,8 +672,10 @@ class StatsResolver {
   奖励三链表和伤害排名。
 - **M46c-1（已完成）**：层数式标记/DoT 与蓄力/天照机制组（38064 凤炎、43027
   必杀后概率 DoT、37202/47199 蓄力+灼烧+禁复活），详见 §8.8。
-- **M46c-2（待办）**：on_death 专属（秽土转生/星核涅槃）、查克拉消耗、鬼影状态、
-  复制/召唤/链接/决斗。
+- **M46c-2（已完成）**：查克拉消耗（37213/37217/37220/37223/47215）与鬼影标记
+  （37173/37174/37175/47174），详见 §8.9。
+- **M46c-3（待办）**：on_death 专属（秽土转生 47193/38085、星核涅槃 37236/47234）、
+  37177 暗影诅咒闪避代伤、复制/召唤/链接/决斗。
 - 暂不做：觉醒/装备/日常系统、`zskill_des` 缺失的 24 个技能补录（单独排期）、
   其余 994 条协议桩、`world.cpp` 中与本轮无关的 1v1 调用迁移。
 
@@ -1143,3 +1145,72 @@ python3 tools/vertical_slice.py 12392 z46c1z
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍为 v53，无迁移）；
 - `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
   未触碰 12381/12380；`stub_report.py --no-log` 保持 `262 implemented / 994 stubs`。
+
+### 8.9 M46c-2：查克拉资源与鬼影标记
+
+#### 解析器补充
+
+- `tools/skill_coverage.py` 新增 3 个数值参数并写入 `GeneratedSkillEffect` /
+  `SkillDef` 末尾：`chakra_max`、`chakra_cost_attack`、`chakra_cost_damaged`。
+  `chakra_max` 从“查克拉提升到 N 点”提取，缺省为 100；攻击消耗匹配
+  “每次发动攻击/攻击/释放技能/消耗 N 点查克拉”，受击消耗匹配
+  “每次受到伤害…消耗 N 点查克拉”。
+- 代表值：37213 `(100,15,10)`、37217 `(100,30,20)`、37220 `(100,50,30)`、
+  37223 `(100,120,80)`、47215 `(100,0,80)`；`--self-check` 增加
+  `chakra_representatives` 逐项断言，主表仍为 `1483/1483`、`UNKNOWN PENDING (0)`。
+- 鬼影标记沿用已有字段：37173 `ratio_bp=3000/chance_bp=5000/duration=2`，
+  37174 `percent_bp=10000`（概率升为 100%），37175 `ratio_bp=5000`（增伤 50%），
+  47174 `ratio_bp=7500`（增伤 75%）。
+
+#### 战斗接入
+
+- **查克拉资源**：`BattleActor` 新增内部字段 `chakra / chakra_max /
+  chakra_cost_attack / chakra_cost_damaged / chakra_mitigation_bp /
+  chakra_attack_multiplier_bp`。开场被动调度识别带 `chakra` 标签的被动，装满
+  查克拉池、累计攻击/受击消耗与减伤比例，并按 `percent2_bp>0` 的后续阶段应用
+  常驻攻击加成（37217/37220/37223）。
+  - 每次出手前检查攻击消耗：不足时该回合无法攻击（`skipped`），足够则先扣查克拉；
+    技能 `SkillCastModifiers::damage_bp` 与 `basic_attack` 同时乘以
+    `multiplier_bp`（2/6/12/20 倍）。
+  - `StatsResolver::ApplyDamage` 在伤害减免之后检查受击查克拉：足够支付时扣除
+    `chakra_cost_damaged` 并按 `chakra_mitigation_bp` 缩放本次伤害；100% 抵御时
+    直接返回 0 伤害且不消耗护盾。
+  - 修复 `CastSkill`：攻击被无敌/100% 减伤完全抵消时也把 `result.cast` 置为
+    true，避免调度器把已释放技能误判为失败后补一次普攻。
+- **鬼影标记**：`run_post_action_passives` 处理 37173（timing `after_attack` +
+  dispel 家族 + 概率/时长）：命中敌人后按 50% 概率（带 37174 时 100%）挂
+  `buff_id=37173`、持续 2 回合的 debuff，`damage_taken_percent` 为 30%（带 37175
+  为 50%，带 47174 为 75%）。鬼影拥有者（携带 37173/37174/37175/47174 任一个）
+  免疫；全场同时最多存在 2 个鬼影标记；标记记录 `source_uid`，来源拥有者死亡时
+  `process_deaths` 清除其施加的全部鬼影。
+- 37177 暗影诅咒需要把命中伤害值/来源/日志传入现有的闪避判定钩子，本轮未接入，
+  已列入 §6.3 M46c-3 待办，不静默兜底。
+
+#### 自测断言
+
+- 生成表：37213/37217/37220/37223/47215 的 `chakra_max/attack/damaged` 数值，
+  37173/37174/37175/47174 的增伤/概率/时长字段。
+- 动态：37213 两次攻击/受击后耗尽查克拉（4 回 2000 伤害、4 回 900 承伤、第 5 回
+  起停止攻击且承伤回到 1000）；47215 用 80 查克拉完全抵消一次 1000 伤害后失效；
+  鬼影 30%/50%/75% 三档增伤、鬼影拥有者免疫、来源死亡清除标记，以及 3 名鬼影
+  攻击者打 3 目标时每回合最多 2 个目标出现 910 增伤（封顶 2 个在场）。
+
+#### 验证记录（M46c-2）
+
+```text
+cmake --build build -j
+./build/pkq-server --self-test
+ctest --test-dir build --output-on-failure
+python3 tools/skill_coverage.py --no-aux --self-check --cpp include/pkq/skill_effects_generated.hpp
+python3 tools/persistence_check.py --port 12395 --db /tmp/pkq_check.db --binary build/pkq-server
+# 独立端口 12392 + fresh DB；账号前缀互异，两个账号之间重启同一 DB 临时服务：
+python3 tools/vertical_slice.py 12392 m46c2x
+python3 tools/vertical_slice.py 12392 z46c2z
+```
+
+- 构建、`--self-test`（新增查克拉/鬼影元数据与动态断言）、ctest 通过；
+- `skill_coverage.py --self-check`：`1483/1483`、`UNKNOWN PENDING (0)`、
+  `SELF-CHECK PASSED: 20 representatives, 20 families covered`，生成头文件一致；
+- `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍 v53）；
+- `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
+  未触碰 12381/12380。

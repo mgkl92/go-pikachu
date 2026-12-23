@@ -42,6 +42,7 @@ struct BattleBuff {
   int32_t dot_energy_percent_per_turn = 0;  // damage share of target energy cap
   int32_t mark_attack_percent_per_stack = 0;  // pre-action hit share of source ATK
   uint64_t source_attack = 0;          // source ATK snapshot for mark ticks
+  uint64_t source_uid = 0;             // mark owner for death-triggered cleanup
   int8_t source_slot = 0;              // source wire slot for logs
   uint8_t max_stacks = 1;              // stacking limit for mark/buff refresh
   int32_t heal_percent_per_turn = 0;   // heal-over-time share of max HP
@@ -81,6 +82,12 @@ struct BattleActor {
   bool revive_blocked = false;  // set by anti-revive hits (37202/47199)
   uint8_t charge_left = 0;      // remaining charge turns before release
   uint16_t charge_skill_id = 0; // skill being charged
+  uint32_t chakra = 0;          // current chakra pool (0 = no chakra resource)
+  uint32_t chakra_max = 0;      // chakra cap installed by chakra passives
+  uint32_t chakra_cost_attack = 0;   // chakra cost per attack action
+  uint32_t chakra_cost_damaged = 0;  // chakra cost per incoming hit
+  int32_t chakra_mitigation_bp = 0;  // share of incoming hit mitigated (100% = 10000)
+  int32_t chakra_attack_multiplier_bp = 10000;  // outgoing attack multiplier
   std::vector<BattleBuff> buffs;
 };
 

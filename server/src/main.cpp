@@ -891,6 +891,48 @@ int SelfTest() {
                    (pkq::kSkillTimingMask_BeforeAction |
                     pkq::kSkillTimingMask_AfterAction),
            "38064 carries 5% speed/stack, 260% pre-action burn and 380% marked damage");
+    const pkq::GeneratedSkillEffect* chakra13 =
+        pkq::FindGeneratedSkill(37213);
+    const pkq::GeneratedSkillEffect* chakra17 =
+        pkq::FindGeneratedSkill(37217);
+    const pkq::GeneratedSkillEffect* chakra20 =
+        pkq::FindGeneratedSkill(37220);
+    const pkq::GeneratedSkillEffect* chakra23 =
+        pkq::FindGeneratedSkill(37223);
+    const pkq::GeneratedSkillEffect* chakra15 =
+        pkq::FindGeneratedSkill(47215);
+    expect(chakra13 != nullptr && chakra17 != nullptr &&
+               chakra20 != nullptr && chakra23 != nullptr &&
+               chakra15 != nullptr &&
+               chakra13->chakra_max == 100 &&
+               chakra13->chakra_cost_attack == 15 &&
+               chakra13->chakra_cost_damaged == 10 &&
+               chakra17->chakra_cost_attack == 30 &&
+               chakra17->chakra_cost_damaged == 20 &&
+               chakra20->chakra_cost_attack == 50 &&
+               chakra20->chakra_cost_damaged == 30 &&
+               chakra23->chakra_cost_attack == 120 &&
+               chakra23->chakra_cost_damaged == 80 &&
+               chakra15->chakra_cost_attack == 0 &&
+               chakra15->chakra_cost_damaged == 80,
+           "37213/37217/37220/37223/47215 carry parsed chakra caps and costs");
+    const pkq::GeneratedSkillEffect* ghost_mark =
+        pkq::FindGeneratedSkill(37173);
+    const pkq::GeneratedSkillEffect* ghost_chance =
+        pkq::FindGeneratedSkill(37174);
+    const pkq::GeneratedSkillEffect* ghost_power =
+        pkq::FindGeneratedSkill(37175);
+    const pkq::GeneratedSkillEffect* ghost_mark_ii =
+        pkq::FindGeneratedSkill(47174);
+    expect(ghost_mark != nullptr && ghost_chance != nullptr &&
+               ghost_power != nullptr && ghost_mark_ii != nullptr &&
+               ghost_mark->ratio_bp == 3000 &&
+               ghost_mark->chance_bp == 5000 &&
+               ghost_mark->duration == 2 &&
+               ghost_chance->percent_bp == 10000 &&
+               ghost_power->ratio_bp == 5000 &&
+               ghost_mark_ii->ratio_bp == 7500,
+           "37173/37174/37175/47174 carry ghost mark chance/power/duration");
     const pkq::GeneratedSkillEffect* control = pkq::FindGeneratedSkill(27203);
     expect(control != nullptr &&
                (control->family_mask & pkq::kSkillFamilyMask_Control) != 0 &&
@@ -3246,6 +3288,192 @@ int SelfTest() {
       }
       expect(round1_ougi == 0 && round2_ougi == 20 && round3_normal,
              "47199 charges in round 1, releases in round 2 and resets anger");
+    }
+  }
+
+  // M46c-2: chakra resource costs and ghost-mark state (37173/37174/37175/47174).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    // 37213: 100 chakra, -15 per attack with 2x damage, -10 per incoming hit
+    // for 10% mitigation, and no attacks once chakra drops below 15.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 37213;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1000, 1, -1, 1);
+      rival.skill_slots[0] = 12011;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2201, 0, 0, &skill_catalog);
+      std::array<uint32_t, 7> hero_hits{};
+      std::array<uint32_t, 7> hero_taken{};
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round < 1 || e.round > 6) continue;
+        if (e.actor == 0 && e.target_slot == -1 && e.skill_id == 12011 &&
+            e.damage > 0) {
+          hero_hits[e.round - 1] += e.damage;
+        }
+        if (e.actor == 1 && e.target_slot == 1 && e.skill_id == 12011 &&
+            e.damage > 0) {
+          hero_taken[e.round - 1] += e.damage;
+        }
+      }
+      expect(hero_hits[0] == 2000 && hero_hits[1] == 2000 &&
+                 hero_hits[2] == 2000 && hero_hits[3] == 2000 &&
+                 hero_hits[4] == 0 && hero_hits[5] == 0 &&
+                 hero_taken[0] == 900 && hero_taken[1] == 900 &&
+                 hero_taken[2] == 900 && hero_taken[3] == 900 &&
+                 hero_taken[4] == 1000 && hero_taken[5] == 1000,
+             "37213 spends chakra on attacks and damage, then stops attacking when empty");
+    }
+
+    // 47215: 80 chakra mitigates a whole incoming hit, then stops working when
+    // the pool cannot pay the cost.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000, 100, 1, 0);
+      hero.skill_slots[6] = 47215;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1000, 1, -1, 1);
+      rival.skill_slots[0] = 12011;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2202, 0, 0, &skill_catalog);
+      std::array<uint32_t, 4> taken{};
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round < 1 || e.round > 3) continue;
+        if (e.actor == 1 && e.target_slot == 1 && e.damage > 0) {
+          taken[e.round - 1] += e.damage;
+        }
+      }
+      expect(taken[0] == 0 && taken[1] == 1000 && taken[2] == 1000,
+             "47215 spends 80 chakra to negate one hit completely then stops mitigating");
+    }
+
+    auto run_ghost_damage = [&](uint16_t upgrade, bool enemy_immune) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000, 100, 1, 0);
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[6] = 37173;
+      hero.skill_slots[7] = 37174;
+      if (upgrade != 0) hero.skill_slots[8] = upgrade;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1, 1, -1, 1);
+      if (enemy_immune) {
+        rival.skill_slots[6] = 37173;
+        rival.skill_slots[7] = 37174;
+      }
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2203, 0, 0, &skill_catalog);
+      uint32_t round2 = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 2 && e.actor == 0 && e.target_slot == -1 &&
+            e.skill_id == 12011 && e.damage > 0) {
+          round2 += e.damage;
+        }
+      }
+      return round2;
+    };
+    expect(run_ghost_damage(0, false) == 1300 &&
+               run_ghost_damage(37175, false) == 1500 &&
+               run_ghost_damage(47174, false) == 1750 &&
+               run_ghost_damage(0, true) == 1000,
+           "37173 ghost mark boosts damage 30/50/75% and ghost owners are immune");
+
+    // The source's death clears every ghost mark it applied.
+    auto run_ghost_death = [&](uint32_t ghost_hp) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor ghost = actor_of(ghost_hp, 1000, 100, 1, 0);
+      ghost.skill_slots[0] = 12011;
+      ghost.skill_slots[6] = 37173;
+      ghost.skill_slots[7] = 37174;
+      player.Add(ghost);
+      pkq::BattleActor ally = actor_of(1000000, 1000, 90, 2, 0);
+      ally.skill_slots[0] = 12011;
+      player.Add(ally);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 1000, 95, -1, 1);
+      rival.skill_slots[0] = 12011;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 2204, 0, 0, &skill_catalog);
+      uint32_t ally_damage = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 0 && e.target_slot == -1 &&
+            e.skill_id == 12011 && e.actor_slot == 2 && e.damage > 0) {
+          ally_damage += e.damage;
+        }
+      }
+      return ally_damage;
+    };
+    expect(run_ghost_death(2000) == 1300 && run_ghost_death(500) == 1000,
+           "37173 ghost marks clear when their ghost owner dies");
+
+    // At most two ghost marks can be active at once.
+    {
+      bool saw_two = false;
+      bool ok = true;
+      for (uint64_t seed = 1; seed <= 6; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        for (int i = 0; i < 3; ++i) {
+          pkq::BattleActor ghost = actor_of(1000000, 1000, 100 - i,
+                                            static_cast<int8_t>(1 + i), 0);
+          ghost.skill_slots[0] = 15041;
+          ghost.skill_slots[6] = 37173;
+          ghost.skill_slots[7] = 37174;
+          player.Add(ghost);
+        }
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        for (int i = 0; i < 3; ++i) {
+          pkq::BattleActor rival = actor_of(1000000000, 1, 1,
+                                            static_cast<int8_t>(-(i + 1)), 1);
+          enemy.Add(rival);
+        }
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        for (uint8_t round = 2; round <= 8; ++round) {
+          std::array<bool, 3> boosted{};
+          for (const pkq::BattleLogEntry& e : result.log) {
+            if (e.round != round || e.actor != 0 || e.damage != 910) continue;
+            const int idx = -e.target_slot - 1;
+            if (idx >= 0 && idx < 3) boosted[idx] = true;
+          }
+          int count = 0;
+          for (bool b : boosted) count += b ? 1 : 0;
+          if (count > 2) ok = false;
+          if (count == 2) saw_two = true;
+        }
+      }
+      expect(ok && saw_two,
+             "37173 caps active ghost marks at two on the field");
     }
   }
 

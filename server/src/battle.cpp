@@ -135,6 +135,17 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
   const BattleStats stats = Resolve(target);
   uint64_t remaining =
       ignore_mitigation ? raw : ScaleByPercent(raw, stats.damage_taken_percent);
+  if (!ignore_mitigation && remaining > 0 && target.chakra_max > 0 &&
+      target.chakra_cost_damaged > 0 && target.chakra_mitigation_bp > 0 &&
+      target.chakra >= target.chakra_cost_damaged) {
+    target.chakra -= target.chakra_cost_damaged;
+    const int32_t keep_bp = std::max<int32_t>(
+        0, 10000 - std::min<int32_t>(10000, target.chakra_mitigation_bp));
+    remaining = static_cast<uint64_t>(
+        static_cast<__uint128_t>(remaining) * static_cast<uint64_t>(keep_bp) /
+        10000);
+    if (remaining == 0) return result;
+  }
   uint64_t absorbed = 0;
   for (BattleBuff& buff : target.buffs) {
     if (buff.shield_percent <= 0 || buff.shield_charges == 0) continue;
@@ -343,6 +354,46 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     return dist(rng) < std::min<int>(10000, chance_bp);
   };
 
+  constexpr uint16_t kGhostMarkSkill = 37173;
+  constexpr uint16_t kGhostChanceUpgrade = 37174;
+  constexpr uint16_t kGhostPowerUpgrade = 37175;
+  constexpr uint16_t kGhostMarkUpgradeII = 47174;
+  auto is_ghost_owner = [&](const BattleActor& actor) {
+    for (uint32_t id : collect_passive_ids(actor)) {
+      if (id == kGhostMarkSkill || id == kGhostChanceUpgrade ||
+          id == kGhostPowerUpgrade || id == kGhostMarkUpgradeII) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto count_ghost_marks = [&]() {
+    int count = 0;
+    for (size_t camp = 0; camp < 2; ++camp) {
+      for (size_t i = 0; i < teams[camp].count; ++i) {
+        for (const BattleBuff& buff : teams[camp].members[i].buffs) {
+          if (buff.is_debuff && buff.buff_id == kGhostMarkSkill) ++count;
+        }
+      }
+    }
+    return count;
+  };
+  auto clear_ghost_marks_for = [&](uint64_t source_uid) {
+    for (size_t camp = 0; camp < 2; ++camp) {
+      for (size_t i = 0; i < teams[camp].count; ++i) {
+        std::vector<BattleBuff>& buffs = teams[camp].members[i].buffs;
+        buffs.erase(
+            std::remove_if(buffs.begin(), buffs.end(),
+                           [&](const BattleBuff& buff) {
+                             return buff.is_debuff &&
+                                    buff.buff_id == kGhostMarkSkill &&
+                                    buff.source_uid == source_uid;
+                           }),
+            buffs.end());
+      }
+    }
+  };
+
   // Passive scheduler for raw slot indices 2..12 (skill3..skill12, skill100):
   // energy passives add on-enter anger (e.g. 1003 初始能量 +100), aura/reflect
   // passives install permanent team/self buffs, and revive passives grant one
@@ -372,6 +423,51 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                      def->flat_value > 0 &&
                      !def->HasStat(kSkillStatMask_EnergyMax)) {
             actor.anger += static_cast<uint32_t>(def->flat_value);
+          }
+          if (def->HasTag(kSkillTagMask_Chakra) &&
+              (def->chakra_max > 0 || def->chakra_cost_attack > 0 ||
+               def->chakra_cost_damaged > 0)) {
+            if (def->chakra_max > 0) {
+              actor.chakra_max = std::max<uint32_t>(
+                  actor.chakra_max, static_cast<uint32_t>(def->chakra_max));
+              actor.chakra = actor.chakra_max;
+            }
+            if (def->chakra_cost_attack > 0) {
+              actor.chakra_cost_attack = std::max<uint32_t>(
+                  actor.chakra_cost_attack,
+                  static_cast<uint32_t>(def->chakra_cost_attack));
+            }
+            if (def->chakra_cost_damaged > 0) {
+              actor.chakra_cost_damaged = std::max<uint32_t>(
+                  actor.chakra_cost_damaged,
+                  static_cast<uint32_t>(def->chakra_cost_damaged));
+              const int32_t mitigation =
+                  def->percent2_bp > 0 ? def->percent2_bp : def->percent_bp;
+              actor.chakra_mitigation_bp =
+                  std::max(actor.chakra_mitigation_bp, mitigation);
+            }
+            if (def->chakra_cost_attack > 0 && def->multiplier_bp > 10000) {
+              actor.chakra_attack_multiplier_bp = std::max(
+                  actor.chakra_attack_multiplier_bp, def->multiplier_bp);
+            }
+            if (def->percent2_bp > 0 && def->percent_bp > 0 &&
+                (def->stat_mask &
+                 (kSkillStatMask_Attack | kSkillStatMask_AllStats)) != 0) {
+              const int32_t pct = def->percent_bp / 100;
+              if (pct > 0) {
+                BattleBuff buff;
+                buff.buff_id = def->id;
+                buff.is_debuff = false;
+                buff.is_permanent = true;
+                buff.attack_percent = pct;
+                if ((def->stat_mask &
+                     (kSkillStatMask_Armor | kSkillStatMask_MagicResist |
+                      kSkillStatMask_AllStats)) != 0) {
+                  buff.defense_percent = pct;
+                }
+                actor.buffs.push_back(buff);
+              }
+            }
           }
           if (def->HasTag(kSkillTagMask_Invulnerable) &&
               def->HasTiming(kSkillTimingMask_OnEnter) && def->duration > 0) {
@@ -633,6 +729,14 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         }
       }
     }
+    if (attacker.chakra_cost_attack > 0 &&
+        attacker.chakra_attack_multiplier_bp > 10000) {
+      raw_damage = std::max<uint64_t>(
+          1, static_cast<uint64_t>(
+                 static_cast<__uint128_t>(raw_damage) *
+                 static_cast<uint64_t>(attacker.chakra_attack_multiplier_bp) /
+                 10000));
+    }
     const StatsResolver::DamageResult applied =
         resolver.ApplyDamage(defender, raw_damage);
     const uint64_t damage = applied.hp_loss;
@@ -798,7 +902,76 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           was_ultimate
               ? def->HasTiming(kSkillTimingMask_AfterUltimate | kSkillTimingMask_Ultimate)
               : def->HasTiming(kSkillTimingMask_NormalAttack);
-      if (def->primary_family == SkillFamily::kComboChase && chase_timing) {
+      if (def->HasTiming(kSkillTimingMask_AfterAttack) &&
+          def->HasFamily(SkillFamily::kDispel) && def->ratio_bp > 0 &&
+          def->duration > 0 && def->chance_bp > 0) {
+        // 37173 鬼影缠身: after an attack, chance (100% with 37174) to apply a
+        // 2-round ghost mark (max 2 on field). 37175/47174 raise the damage
+        // amplification from 30% to 50%/75%; ghost owners are immune.
+        int32_t bonus_pct = std::max<int32_t>(1, def->ratio_bp / 100);
+        bool guaranteed = false;
+        for (uint32_t pid : collect_passive_ids(actor)) {
+          if (pid == kGhostChanceUpgrade) guaranteed = true;
+          if (pid == kGhostPowerUpgrade) bonus_pct = 50;
+          if (pid == kGhostMarkUpgradeII) bonus_pct = 75;
+        }
+        const int32_t chance = guaranteed ? 10000 : trigger_chance_bp(*def);
+        if (!roll_chance(chance)) continue;
+        std::vector<BattleActor*> candidates;
+        for (size_t idx = log_begin;
+             idx < log_end && idx < result.log.size(); ++idx) {
+          const BattleLogEntry& entry = result.log[idx];
+          if (entry.actor != actor.camp || entry.target_slot == 0) continue;
+          BattleActor* target = nullptr;
+          for (size_t i = 0; i < foe.count; ++i) {
+            if (foe.members[i].hp > 0 &&
+                foe.members[i].slot == entry.target_slot) {
+              target = &foe.members[i];
+              break;
+            }
+          }
+          if (target == nullptr || is_ghost_owner(*target)) continue;
+          bool already = false;
+          for (const BattleActor* candidate : candidates) {
+            if (candidate == target) already = true;
+          }
+          if (!already) candidates.push_back(target);
+        }
+        if (candidates.empty()) continue;
+        BattleActor* target = candidates.front();
+        if (candidates.size() > 1) {
+          std::uniform_int_distribution<size_t> pick(0, candidates.size() - 1);
+          target = candidates[pick(rng)];
+        }
+        BattleBuff* existing = nullptr;
+        for (BattleBuff& buff : target->buffs) {
+          if (buff.buff_id == kGhostMarkSkill && buff.is_debuff) {
+            existing = &buff;
+            break;
+          }
+        }
+        const uint8_t turns = static_cast<uint8_t>(
+            std::max<int>(1, std::min<int>(99, def->duration)));
+        if (existing != nullptr) {
+          existing->turns_left =
+              std::max<uint8_t>(existing->turns_left, turns);
+          existing->damage_taken_percent = bonus_pct;
+          existing->source_uid = actor.uid;
+          existing->source_slot = actor.slot;
+        } else if (count_ghost_marks() < 2) {
+          BattleBuff mark;
+          mark.buff_id = kGhostMarkSkill;
+          mark.is_debuff = true;
+          mark.is_permanent = false;
+          mark.turns_left = turns;
+          mark.damage_taken_percent = bonus_pct;
+          mark.source_uid = actor.uid;
+          mark.source_slot = actor.slot;
+          mark.stacks = 1;
+          mark.max_stacks = 1;
+          target->buffs.push_back(mark);
+        }
+      } else if (def->primary_family == SkillFamily::kComboChase && chase_timing) {
         if (!roll_chance(trigger_chance_bp(*def))) continue;
         const int hits = std::max(
             1, std::min(15, static_cast<int>(def->times > 0 ? def->times : 1)));
@@ -1100,6 +1273,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         modifiers.marked_target_damage_bp = def->ratio2_bp;
       }
     }
+    if (actor.chakra_cost_attack > 0 &&
+        actor.chakra_attack_multiplier_bp > 10000) {
+      modifiers.damage_bp =
+          std::max(modifiers.damage_bp, actor.chakra_attack_multiplier_bp);
+    }
     return modifiers;
   };
 
@@ -1117,6 +1295,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         BattleActor& dead = own.members[i];
         if (dead.hp != 0 || death_handled[camp][i]) continue;
         death_handled[camp][i] = true;
+        if (is_ghost_owner(dead)) clear_ghost_marks_for(dead.uid);
         for (uint32_t id : collect_passive_ids(dead)) {
           if (id == 0 || id > 0xFFFF) continue;
           const SkillDef* def = skills->Find(static_cast<uint16_t>(id));
@@ -1614,6 +1793,13 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           if (own_team.AllDead() || foe_team.AllDead()) break;
           continue;
         }
+      }
+      if (attacker.chakra_max > 0 && attacker.chakra_cost_attack > 0) {
+        if (attacker.chakra < attacker.chakra_cost_attack) {
+          skipped = true;
+          continue;
+        }
+        attacker.chakra -= attacker.chakra_cost_attack;
       }
       if (skills != nullptr) {
         for (uint32_t id : collect_passive_ids(attacker)) {

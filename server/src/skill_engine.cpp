@@ -65,6 +65,9 @@ SkillCatalog::SkillCatalog(const Catalog* catalog) {
     def.duration = generated.duration;
     def.times = generated.times;
     def.charge_turns = generated.charge_turns;
+    def.chakra_max = generated.chakra_max;
+    def.chakra_cost_attack = generated.chakra_cost_attack;
+    def.chakra_cost_damaged = generated.chakra_cost_damaged;
     if (catalog != nullptr) {
       if (const SkillProto* proto = catalog->FindSkill(def.id)) {
         def.name = proto->name;
@@ -654,7 +657,12 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             const StatsResolver::DamageResult applied = resolver.ApplyDamage(
                 *target, hit_damage,
                 modifiers != nullptr && modifiers->ignore_mitigation);
-            if (applied.hp_loss == 0 && applied.shield_absorbed == 0) continue;
+            if (applied.hp_loss == 0 && applied.shield_absorbed == 0) {
+              // A fully mitigated / invulnerable hit still counts as a cast so
+              // the scheduler does not fall back to a second basic attack.
+              any = true;
+              continue;
+            }
             last_damage_total += applied.hp_loss;
             result.total_damage += applied.hp_loss;
             PushDamageLog(&result, skill, round, caster, *target,

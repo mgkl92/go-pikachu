@@ -655,6 +655,23 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
     if "蓄力" in compact:
         m = re.search(r"蓄力\s*(\d+)\s*回合", compact)
         charge_turns = int(m.group(1)) if m else 1
+    chakra_max = 0
+    chakra_cost_attack = 0
+    chakra_cost_damaged = 0
+    if "查克拉" in compact:
+        m = re.search(r"查克拉(?:提升|提高|增加)?到?\s*(\d+)\s*点", compact)
+        chakra_max = int(m.group(1)) if m else 100
+        m = re.search(
+            r"每次(?:发动攻击|攻击|释放技能|消耗)[^。；\n]{0,6}?(\d+)\s*点?查克拉",
+            compact,
+        )
+        if m:
+            chakra_cost_attack = int(m.group(1))
+        m = re.search(
+            r"每次受到伤害[^。；\n]{0,8}?消耗\s*(\d+)\s*点?查克拉", compact
+        )
+        if m:
+            chakra_cost_damaged = int(m.group(1))
     energy_values: list[int] = []
     for m in re.finditer(
         r"(降低|减少|扣除|消耗|恢复|回复|增加|提升)[^，。；\n]{0,30}?(\d+)\s*点?能量",
@@ -678,6 +695,9 @@ def extract_params(record: SkillRecord, target_shape: str) -> dict[str, Any]:
         "energy_values": energy_values,
         "charges": charges,
         "charge_turns": charge_turns,
+        "chakra_max": chakra_max,
+        "chakra_cost_attack": chakra_cost_attack,
+        "chakra_cost_damaged": chakra_cost_damaged,
         "stats": stats,
         "timings": timings,
         "conditions": conditions,
@@ -790,6 +810,27 @@ def run_self_check(records: list[SkillRecord]) -> list[str]:
     if any(r.primary_family == "unknown" for r in records):
         unknown = [r.skill_id for r in records if r.primary_family == "unknown"]
         errors.append(f"unknown pending skills: {len(unknown)}: {unknown[:20]}")
+    chakra_representatives = {
+        "37213": (100, 15, 10),
+        "37217": (100, 30, 20),
+        "37220": (100, 50, 30),
+        "37223": (100, 120, 80),
+        "47215": (100, 0, 80),
+    }
+    for skill_id, expected in chakra_representatives.items():
+        rec = by_id.get(skill_id)
+        if rec is None:
+            errors.append(f"chakra representative {skill_id} missing")
+            continue
+        got = (
+            rec.params.get("chakra_max", 0),
+            rec.params.get("chakra_cost_attack", 0),
+            rec.params.get("chakra_cost_damaged", 0),
+        )
+        if got != expected:
+            errors.append(
+                f"chakra representative {skill_id} got {got} expected {expected}"
+            )
     timing_representatives = {
         "27235": ("on_damaged", "reflect_link"),
         "17204": ("on_crit", None),
@@ -1027,6 +1068,9 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
     lines.append("  int16_t duration = 0;       // first duration in rounds")
     lines.append("  int16_t times = 0;          // first hit / trigger count")
     lines.append("  int16_t charge_turns = 0;   // charge turns before release (0 = not a charge skill)")
+    lines.append("  int32_t chakra_max = 0;     // chakra resource cap (0 = no chakra pool)")
+    lines.append("  int32_t chakra_cost_attack = 0;   // chakra spent per attack")
+    lines.append("  int32_t chakra_cost_damaged = 0;  // chakra spent per incoming hit")
     lines.append("};")
     lines.append("")
     lines.append("inline constexpr GeneratedSkillEffect kGeneratedSkillEffects[] = {")
@@ -1079,6 +1123,9 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
         duration = int(durations[0]) if durations else 0
         hit_times = int(times[0]) if times else 0
         charge_turns = int(r.params.get("charge_turns", 0))
+        chakra_max = int(r.params.get("chakra_max", 0))
+        chakra_cost_attack = int(r.params.get("chakra_cost_attack", 0))
+        chakra_cost_damaged = int(r.params.get("chakra_cost_damaged", 0))
         target_shape = ("SkillTargetShape::kAoe"
                         if r.params.get("target_shape") == "aoe"
                         else "SkillTargetShape::kSingle")
@@ -1088,7 +1135,8 @@ def write_cpp(path: Path, records: list[SkillRecord]) -> None:
             f"{families_mask}u, {tags_mask}ULL, {stat_mask}ULL, "
             f"{ratio_bp}, {ratio2_bp}, {percent_bp}, {percent2_bp}, "
             f"{chance_bp}, {flat_value}, {energy_value}, {charge_count}, {reflect_bp}, {multiplier_bp}, "
-            f"{timing_mask}u, {condition_mask}u, {duration}, {hit_times}, {charge_turns}}},"
+            f"{timing_mask}u, {condition_mask}u, {duration}, {hit_times}, {charge_turns}, "
+            f"{chakra_max}, {chakra_cost_attack}, {chakra_cost_damaged}}},"
         )
     lines.append("};")
     lines.append(f"inline constexpr size_t kGeneratedSkillEffectCount = "

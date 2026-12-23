@@ -45,6 +45,9 @@ struct SkillDef {
   int16_t duration = 0;
   int16_t times = 0;
   int16_t charge_turns = 0;  // charge turns before release (0 = not a charge skill)
+  int32_t chakra_max = 0;           // chakra resource cap (0 = no chakra pool)
+  int32_t chakra_cost_attack = 0;   // chakra spent per attack
+  int32_t chakra_cost_damaged = 0;  // chakra spent per incoming hit
 
   [[nodiscard]] bool HasFamily(SkillFamily family) const {
     return (family_mask & (1u << static_cast<uint8_t>(family))) != 0;
