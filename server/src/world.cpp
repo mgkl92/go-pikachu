@@ -1093,6 +1093,9 @@ bool ConsumeWorCollectEquips(Role& role, const Catalog& catalog, uint8_t star,
     count -= take;
     changed->push_back(stack.item_id);
     if (stack.count == 0) {
+      if (role.item_enchants.erase(stack.item_id) != 0) {
+        role.item_enchants_dirty = true;
+      }
       role.items.erase(role.items.begin() + static_cast<std::ptrdiff_t>(i));
     } else {
       ++i;
@@ -2402,6 +2405,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemUpEquip: OnItemUpEquip(session, in, out); break;
     case kCmdItemReinforce: OnItemReinforce(session, in, out); break;
     case kCmdItemMaxReinforce: OnItemMaxReinforce(session, in, out); break;
+    case kCmdItemEnchant: OnItemEnchant(session, in, out); break;
     case kCmdItemAutoMaxReinforceForGer:
       OnItemAutoMaxReinforceForGer(session, in, out);
       break;
@@ -2709,6 +2713,7 @@ uint32_t ResolvePlaneItemUid(uint64_t uid) {
 }  // namespace
 
 void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
+                           uint8_t enchant_type, uint8_t enchant_level,
                            SerBuffer* out) {
   // ItemData::ReadFromItemSteam(buf, b=1) @0x1c91aa8 - sc_item_new reads the u64
   // uid itself, so the record starts at itemID and takes exactly 38 bytes:
@@ -2730,9 +2735,9 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level
   out->WriteU32(stack.count);                           //  4 0x30 setItemNumber
   out->WriteU32(0);                                     //  5 0x4c
   out->WriteU32(0);                                     //  6 0x5c
-  out->WriteU8(0);                                      //  7 0x60
-  out->WriteU8(0);                                      //  8 0x61
-  out->WriteU8(0);                                      //  9 0x62
+  out->WriteU8(enchant_type);                           //  7 0x60 setEnchantType
+  out->WriteU8(enchant_level);                          //  8 0x61 setEnchantLevel
+  out->WriteU8(0);                                      //  9 0x62 setLegendLevel
   out->WriteU16(exclusive_tier2 ? 999 : 0);
   // 10 0x64 setItemUpStar (exclusive Tier-2 items arrive already max refined)
   out->WriteU16(0);                                     // 11 attribute count
@@ -2788,7 +2793,9 @@ void World::WriteItemBag(const Role& role, SerBuffer* out) {
   out->WriteU16(count);
   for (const BagRow& row : rows) {
     out->WriteU64(row.uid);
-    WriteItemRecord(row.uid, row.stack, role.ItemLevel(row.stack.item_id), out);
+    const ItemEnchantState enchant = role.ItemEnchant(row.stack.item_id);
+    WriteItemRecord(row.uid, row.stack, role.ItemLevel(row.stack.item_id),
+                    enchant.type, enchant.level, out);
   }
 }
 
@@ -2805,8 +2812,9 @@ void World::WriteEquipList(const Role& role, SerBuffer* out) {
   }
   out->WriteU16(static_cast<uint16_t>(rows.size()));
   for (const EquipRecord* rec : rows) {
-    WriteEquipRecord(static_cast<uint64_t>(rec->item_id),
-                     static_cast<uint16_t>(rec->item_id), rec->ger_id, rec->pos, out);
+    WriteEquipRecord(role, static_cast<uint64_t>(rec->item_id),
+                     static_cast<uint16_t>(rec->item_id), rec->ger_id, rec->pos,
+                     out);
   }
 }
 
@@ -2866,8 +2874,10 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
     for (uint32_t item_id : created) {
       const ItemStack* stack = role->FindItem(item_id);
       frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
+      const ItemEnchantState enchant = role->ItemEnchant(item_id);
       WriteItemRecord(static_cast<uint64_t>(item_id), *stack,
-                      role->ItemLevel(item_id), &frame);
+                      role->ItemLevel(item_id), enchant.type, enchant.level,
+                      &frame);
     }
     QueueStatePush(session->id, kScItemNew, frame.raw(), pre_push);
   }
@@ -3092,14 +3102,15 @@ void World::PushGuildWorship(SessionState* session, Guild* guild, bool personal)
   }
 }
 
-void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
+void World::WriteEquipRecord(const Role& role, uint64_t item_uid,
+                             uint16_t item_id, uint64_t ger_id, uint8_t pos,
                              SerBuffer* out) {
   // ItemData::ReadFromEquipSteam(buf, b=0) @0x1ca8a28 - unlike the bag record the
   // equip record carries the uid, the owning ger and the equipment position, and
   // it has no skill list. 49 bytes when attributeCount is zero.
   out->WriteU64(item_uid);  //  0 0x20 setItemUID
   out->WriteU16(item_id);   //  1 0x28 setItemID
-  out->WriteU16(0);         //  2 0x2a setItemLevel
+  out->WriteU16(role.ItemLevel(item_id));  // 2 0x2a setItemLevel
   const bool exclusive_tier2 =
       catalog_ != nullptr && catalog_->FindItem(item_id) != nullptr &&
       catalog_->FindItem(item_id)->sub_star == 2;
@@ -3108,9 +3119,10 @@ void World::WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_i
   out->WriteU8(pos);        //  5 0x48 setItemPos
   out->WriteU32(0);         //  6 0x4c
   out->WriteU32(0);         //  7 0x5c
-  out->WriteU8(0);          //  8 0x60
-  out->WriteU8(0);          //  9 0x61
-  out->WriteU8(0);          // 10 0x62
+  const ItemEnchantState enchant = role.ItemEnchant(item_id);
+  out->WriteU8(enchant.type);   //  8 0x60 setEnchantType
+  out->WriteU8(enchant.level);  //  9 0x61 setEnchantLevel
+  out->WriteU8(0);              // 10 0x62 setLegendLevel
   out->WriteU16(exclusive_tier2 ? 999 : 0);
   // 11 0x64 setItemUpStar (exclusive Tier-2 items arrive already max refined)
   out->WriteU16(0);         // 12 attribute count
@@ -6771,6 +6783,236 @@ void World::OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
               static_cast<unsigned>(status));
 }
 
+
+namespace {
+
+// The six spirit-equipment item types PM_EnchantManage::
+// getEnchantAddTypeByEquipType @0x0137f438 recognises (1, 2, 33, 34, 35, 36):
+// 武器/头盔?/衣服/翅膀/神石/图腾. The client's 元素法阵 rule text
+// (function_rule functionType 117) names exactly these six categories; every
+// other item type is rejected with 60000062.
+bool IsEnchantableItemType(uint16_t type) {
+  return type == 1 || type == 2 || type == 33 || type == 34 || type == 35 ||
+         type == 36;
+}
+
+// PM_EnchantManage::getEnchantStoneUidByEnchantType @0x0137f488:
+//   1 水->7010, 2 炎->7030, 3 草->7020, 4 雷->7070,
+//   5 飞行->7040, 6 格斗->7080, 7 超能->7060, 8 岩石->7050.
+// These are the 键石 ids (Type 19, Star 5) in xml/item/item; 0 = invalid type.
+uint32_t EnchantStoneItemId(uint8_t type) {
+  switch (type) {
+    case 1: return 7010;
+    case 2: return 7030;
+    case 3: return 7020;
+    case 4: return 7070;
+    case 5: return 7040;
+    case 6: return 7080;
+    case 7: return 7060;
+    case 8: return 7050;
+    default: return 0;
+  }
+}
+
+}  // namespace
+
+void World::OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t enchant_type = 0;
+  uint64_t ger_uid = 0;
+  uint64_t item_uid = 0;
+  uint8_t status = kItemEnchantNoItem;
+  uint32_t item_id = 0;
+  uint8_t old_level = 0;
+  uint8_t new_level = 0;
+  if (role == nullptr || !in->ReadU8(&enchant_type) || !in->ReadU64(&ger_uid) ||
+      !in->ReadU64(&item_uid)) {
+    out->WriteU8(status);
+    return;
+  }
+  if (item_uid == 0 || item_uid > UINT32_MAX) {
+    out->WriteU8(status);
+    std::printf("[world] item enchant role=%lld item=%llu type=%u status=%u\n",
+                static_cast<long long>(role->id),
+                static_cast<unsigned long long>(item_uid),
+                static_cast<unsigned>(enchant_type),
+                static_cast<unsigned>(status));
+    return;
+  }
+  item_id = static_cast<uint32_t>(item_uid);
+  const ItemStack* stack = role->FindItem(item_id);
+  const ItemProto* proto = catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+  const uint32_t stone_item_id = EnchantStoneItemId(enchant_type);
+  const ItemEnchantState old_enchant = role->ItemEnchant(item_id);
+  old_level = old_enchant.level;
+
+  if (stack == nullptr || stack->count == 0 || proto == nullptr) {
+    status = kItemEnchantNoItem;
+  } else if (stone_item_id == 0) {
+    status = kItemEnchantBadType;
+  } else if (!IsEnchantableItemType(proto->type)) {
+    status = kItemEnchantUnsupported;
+  } else if (role->level < kEnchantUnlockRoleLevel) {
+    status = kItemEnchantLowLevel;
+  } else if (old_enchant.type == enchant_type &&
+             old_level >= kMaxItemEnchantLevel) {
+    status = kItemEnchantMaxLevel;
+  } else {
+    // PM_EnchantMain::updateDescription shows the level-1 recipe and resets
+    // the preview to level 1 whenever the selected type differs from the
+    // item's current type (function_rule 117: 附魔其它属性会覆盖掉以前的附魔).
+    const bool overwrite = old_enchant.type != 0 &&
+                           old_enchant.type != enchant_type;
+    new_level = overwrite ? 1 : static_cast<uint8_t>(old_level + 1);
+    const EnchantConsumeProto* consume =
+        catalog_->FindEnchantConsume(new_level);
+    if (consume == nullptr) {
+      status = kItemEnchantMaxLevel;
+    } else {
+      std::map<uint32_t, uint64_t> needs;
+      for (const EnchantConsumeItemProto& row : consume->items) {
+        if (row.item_id != 0 && row.count != 0) {
+          needs[row.item_id] += row.count;
+        }
+      }
+      if (consume->stone_count != 0) {
+        needs[stone_item_id] += consume->stone_count;
+      }
+      bool affordable = !needs.empty();
+      for (const auto& [need_id, need_count] : needs) {
+        if (need_id == 20007) {
+          if (need_count > static_cast<uint64_t>(INT64_MAX) ||
+              role->gold < static_cast<int64_t>(need_count)) {
+            affordable = false;
+          }
+        } else if (need_id == 20006) {
+          if (role->badge < need_count) affordable = false;
+        } else {
+          const ItemStack* material = role->FindItem(need_id);
+          if (material == nullptr ||
+              static_cast<uint64_t>(material->count) < need_count) {
+            affordable = false;
+          }
+        }
+      }
+      if (!affordable) {
+        status = kItemEnchantNoConsume;
+      } else {
+        const int64_t old_gold = role->gold;
+        const uint64_t old_badge = role->badge;
+        const bool old_enchants_dirty = role->item_enchants_dirty;
+        const bool had_enchant =
+            role->item_enchants.find(item_id) != role->item_enchants.end();
+        const ItemEnchantState old_enchant =
+            had_enchant ? role->item_enchants[item_id] : ItemEnchantState{};
+        struct MaterialSnapshot {
+          uint32_t count = 0;
+          bool had_enchant = false;
+          ItemEnchantState enchant;
+        };
+        std::map<uint32_t, MaterialSnapshot> consumed;
+        bool consumed_ok = true;
+        for (const auto& [need_id, need_count] : needs) {
+          if (need_id == 20007) {
+            role->gold -= static_cast<int64_t>(need_count);
+            continue;
+          }
+          if (need_id == 20006) {
+            role->badge -= need_count;
+            continue;
+          }
+          const ItemStack* material = role->FindItem(need_id);
+          if (material == nullptr) {
+            consumed_ok = false;
+            break;
+          }
+          MaterialSnapshot snap;
+          snap.count = material->count;
+          const auto ench_it = role->item_enchants.find(need_id);
+          snap.had_enchant = ench_it != role->item_enchants.end();
+          snap.enchant =
+              snap.had_enchant ? ench_it->second : ItemEnchantState{};
+          consumed[need_id] = snap;
+          if (need_count > UINT32_MAX ||
+              !role->ConsumeItem(need_id, static_cast<uint32_t>(need_count))) {
+            consumed_ok = false;
+            break;
+          }
+        }
+        auto restore_consumed = [&]() {
+          role->gold = old_gold;
+          role->badge = old_badge;
+          for (const auto& [need_id, snap] : consumed) {
+            ItemStack* material = role->FindItem(need_id);
+            if (material == nullptr) {
+              role->AddItem(need_id, snap.count);
+            } else {
+              material->count = snap.count;
+            }
+            if (snap.had_enchant) {
+              role->item_enchants[need_id] = snap.enchant;
+            } else {
+              role->item_enchants.erase(need_id);
+            }
+          }
+          role->item_enchants_dirty = old_enchants_dirty;
+        };
+        if (!consumed_ok) {
+          restore_consumed();
+          status = kItemEnchantNoConsume;
+        } else {
+          role->SetItemEnchant(item_id, enchant_type, new_level);
+          if (!repository_->SaveRole(*role)) {
+            restore_consumed();
+            if (had_enchant) {
+              role->item_enchants[item_id] = old_enchant;
+            } else {
+              role->item_enchants.erase(item_id);
+            }
+            role->item_enchants_dirty = old_enchants_dirty;
+            status = kItemEnchantNoConsume;
+          } else {
+            status = kItemEnchantOk;
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemEnchantOk) {
+    const bool exclusive_tier2 =
+        proto != nullptr && proto->sub_star == 2;
+    uint64_t reply_ger = ger_uid;
+    uint8_t reply_pos = 0;
+    const auto equip_it = role->equips.find(item_id);
+    if (equip_it != role->equips.end()) {
+      reply_ger = equip_it->second.ger_id;
+      reply_pos = equip_it->second.pos;
+    }
+    out->WriteU64(item_uid);
+    out->WriteU16(static_cast<uint16_t>(item_id));
+    out->WriteU16(role->ItemLevel(item_id));
+    out->WriteU8(exclusive_tier2 ? 100 : 0);
+    out->WriteU64(reply_ger);
+    out->WriteU8(reply_pos);
+    out->WriteU32(0);
+    out->WriteU32(0);
+    out->WriteU8(enchant_type);
+    out->WriteU8(new_level);
+    PushCurrency(session);
+    PushEquips(session, /*pre_push=*/false);
+  }
+  std::printf("[world] item enchant role=%lld item=%u ger=%llu type=%u "
+              "level=%u->%u gold=%lld badge=%llu status=%u\n",
+              static_cast<long long>(role->id), item_id,
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(enchant_type),
+              static_cast<unsigned>(old_level),
+              static_cast<unsigned>(new_level),
+              static_cast<long long>(role->gold),
+              static_cast<unsigned long long>(role->badge),
+              static_cast<unsigned>(status));
+}
 
 namespace {
 

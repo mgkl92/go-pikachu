@@ -545,6 +545,8 @@ int SelfTest() {
          "cs_role_suggest_open reply is 0x2795");
   expect(pkq::ResponseCommandFor(0x29AB) == 0x29AD,
          "cs_item_auto_max_reinforce_for_ger reply is 0x29AD");
+  expect(pkq::ResponseCommandFor(0x299F) == 0x29A0,
+         "cs_item_enchant reply is 0x29A0");
   expect(pkq::ResponseCommandFor(0x2796) == 0x2797,
          "cs_role_suggest reply is 0x2797");
   // cs_ger_info is the one known pair the client waits for under a non-adjacent

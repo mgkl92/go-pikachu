@@ -848,6 +848,8 @@ SC_ITEM_UP_EQUIP = 0x2974
 #   0x297c cs_item_reinforce {u64 itemUID, u64 gerID}
 #          -> 0x297d {u8 status, status==1: u64 itemUID, u16 level}
 CMD_ITEM_REINFORCE = 0x297C
+CMD_ITEM_ENCHANT = 0x299F
+SC_ITEM_ENCHANT = 0x29A0
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -2198,6 +2200,23 @@ def bag_levels(client: "Client") -> dict[int, int]:
         r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
     return levels
+
+
+def bag_enchants(client: "Client") -> dict[int, tuple[int, int]]:
+    """item id -> (enchant type, enchant level) from ItemData+0x60/+0x61."""
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    enchants: dict[int, tuple[int, int]] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        r.u16(); r.u8(); r.u32()
+        r.u32(); r.u32()
+        enchant_type, enchant_level = r.u8(), r.u8()
+        r.u8(); r.u16()
+        enchants[item_id] = (enchant_type, enchant_level)
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+    return enchants
 
 
 def bag_items(client: "Client") -> list[tuple[int, int]]:
@@ -3697,6 +3716,29 @@ def item_max_reinforce(client: "Client", item_uid: int,
         item_out = r.u64()
         levels = [r.u16() for _ in range(r.u16())]
     return status, item_out, levels, r.pos == len(r.data)
+
+
+def item_enchant(client: "Client", enchant_type: int, ger_uid: int,
+                 item_uid: int) -> dict:
+    """cs_item_enchant (0x299F) -> 0x29A0 status+ItemData fields."""
+    reply = client.call(CMD_ITEM_ENCHANT,
+                        struct.pack(">BQQ", enchant_type, ger_uid, item_uid))
+    assert reply.cmd == SC_ITEM_ENCHANT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["uid"] = r.u64()
+        out["item_id"] = r.u16()
+        out["level"] = r.u16()
+        out["rank"] = r.u8()
+        out["ger_id"] = r.u64()
+        out["pos"] = r.u8()
+        out["rank_over_tim"] = r.u32()
+        out["exp"] = r.u32()
+        out["enchant_type"] = r.u8()
+        out["enchant_level"] = r.u8()
+    out["ok"] = r.pos == len(r.data)
+    return out
 
 
 def item_auto_max_reinforce_for_ger(
@@ -9194,6 +9236,37 @@ def run(port: int, account: str) -> bool:
         f"level={auto_level_before}->{auto_level_after}/limit={auto_level_limit} "
         f"gold={auto_gold_before}->{auto_gold_after}")
 
+    # M41 equipment enchant refusals (0x299F -> 0x29A0). The fresh role is
+    # level 1, so the valid Type-1 weapon 10101 and Type-33 wing 10304 stop at
+    # status 7 (等级不足, 元素法阵 opens at 150); the trainer gear 15201 is not
+    # one of the six enchantable equipment types (status 6). Nothing is
+    # consumed and the ItemData enchant bytes stay zero.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 enchant trainer gear", 15201, 1))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 enchant wing", 10304, 1))
+    enchant_gold_before = read_gold(client)
+    enchant_missing = item_enchant(client, 1, 0, 999999)
+    enchant_bad_type = item_enchant(client, 99, 0, 10101)
+    enchant_unsupported = item_enchant(client, 1, 0, 15201)
+    enchant_low_level = item_enchant(client, 1, 0, 10304)
+    enchant_gold_after = read_gold(client)
+    enchant_bag = bag_enchants(client)
+    failures += not step(
+        "M41 cs_item_enchant refuses missing/bad type/unsupported/low level",
+        enchant_missing == {"status": 2, "ok": True}
+        and enchant_bad_type == {"status": 3, "ok": True}
+        and enchant_unsupported == {"status": 6, "ok": True}
+        and enchant_low_level == {"status": 7, "ok": True}
+        and enchant_gold_before == enchant_gold_after
+        and enchant_bag.get(10101) == (0, 0)
+        and enchant_bag.get(10304) == (0, 0)
+        and enchant_bag.get(15201) == (0, 0),
+        f"missing={enchant_missing} bad={enchant_bad_type} "
+        f"unsupported={enchant_unsupported} low={enchant_low_level} "
+        f"gold={enchant_gold_before}->{enchant_gold_after} "
+        f"bag={(enchant_bag.get(10101), enchant_bag.get(10304), enchant_bag.get(15201))}")
+
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the
     # (now empty) family row.
@@ -10250,11 +10323,14 @@ def run(port: int, account: str) -> bool:
         f"single={ds_status}/{ds_rewards} ten={dt_status}/{len(dt_rewards)} "
         f"diamond={diamond_before_box}->{diamond_after_single}->{diamond_after_ten}")
 
-    # Spend the rest down below 400 with 4000-diamond ten-pulls, then a single
-    # pull is refused with status 3 (钻石不足). Unknown box ids and modes answer 4.
+    # Spend the rest down below 400 with 4000-diamond ten-pulls, then drain
+    # any leftover 400-diamond singles so a single pull is refused with status
+    # 3 (钻石不足). Unknown box ids and modes answer 4.
     drain_statuses = []
     while role_snapshot(client)["gold"] >= 4000:
         drain_statuses.append(box_shop(client, BOX_SPIRIT_EQUIP, 2)[0])
+    while role_snapshot(client)["gold"] >= 400:
+        drain_statuses.append(box_shop(client, BOX_SPIRIT_EQUIP, 1)[0])
     short_status, _ = box_shop(client, BOX_SPIRIT_EQUIP, 1)
     bad_mode_status, _ = box_shop(client, BOX_SPIRIT_EQUIP, 9)
     bad_box_status, _ = box_shop(client, 424242, 0)

@@ -204,6 +204,14 @@ What the check owns:
      trainer gear 15201 and spends the remaining affordable 114 badge step
      (level 2->3) while reporting one-increment rows; all state survives a
      second SIGKILL.
+  46. M41 equipment enchant (phase 91, schema v63): cs_item_enchant
+     (0x299F -> 0x29A0) refuses a missing item (2), invalid type (3),
+     non-enchantable trainer gear (6), a level cap on the same type (4) and
+     missing stone currency (5); a Type-1 weapon enchanted with water stone
+     7010 reaches level 2 (level 1 + 2 each cost 10m/20m gold and 10k/20k
+     badge plus one stone), a different type overwrites and resets to level 1
+     with its own stone, the reply carries the full ItemData enchant fields,
+     rows live in item_enchant, survive SIGKILL, and a v62 fixture migrates.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -231,6 +239,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             bag_items, bag_levels, battle_progress,
                             item_auto_max_reinforce_for_ger,
                             item_max_reinforce, item_reinforce,
+                            bag_enchants, item_enchant,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -430,7 +439,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 62
+SCHEMA_VERSION = 63
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -11045,6 +11054,235 @@ def main() -> int:
             f"badge={rein90_max_reload_snap['badge']} "
             f"bag={(rein90_max_reload_bag.get(10101), rein90_max_reload_bag.get(10419), rein90_max_reload_bag.get(15201))} "
             f"rows={rein90_max_reload_rows} equips={rein90_max_reload_equips}")
+
+        print("phase 91: M41 装备附魔 cs_item_enchant (0x299F) / item_enchant (schema v63)")
+        enc91_acct = account + "ench91"
+        enc91_probe = login(args.port, enc91_acct)
+        enc91_uid = role_snapshot(enc91_probe)["uid"]
+        enc91_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET level=150 WHERE id=?", (enc91_uid,))
+        con.execute("DROP TABLE item_enchant")
+        con.execute("PRAGMA user_version=62")
+        con.commit()
+        con.close()
+        server.start()
+        enc91 = login(args.port, enc91_acct)
+        con = sqlite3.connect(args.db)
+        enc91_version = con.execute("PRAGMA user_version").fetchone()[0]
+        enc91_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='item_enchant'").fetchall()]
+        enc91_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(item_enchant)").fetchall()]
+        con.close()
+        for enc91_item, enc91_count, enc91_title in (
+                (20007, 60000000, "enc91 gold"),
+                (20006, 60000, "enc91 badge"),
+                (10101, 1, "enc91 weapon"),
+                (10103, 1, "enc91 clothes"),
+                (10304, 1, "enc91 wing"),
+                (15201, 1, "enc91 trainer"),
+                (7010, 3, "enc91 water stone"),
+                (7070, 1, "enc91 electric stone"),
+                (7030, 1, "enc91 fire stone")):
+            mail_draw(enc91, mail_grant(enc91, MAIL_BOX, MAIL_TID,
+                                        enc91_title, enc91_item, enc91_count))
+        enc91_snap0 = role_snapshot(enc91)
+        enc91_bag0 = dict(bag_items(enc91))
+        enc91_ench0 = bag_enchants(enc91)
+        enc91_missing = item_enchant(enc91, 1, 0, 999999)
+        enc91_bad_type = item_enchant(enc91, 99, 0, 10101)
+        enc91_unsupported = item_enchant(enc91, 1, 0, 15201)
+        enc91_lv1 = item_enchant(enc91, 1, 0, 10101)
+        enc91_snap1 = role_snapshot(enc91)
+        enc91_bag1 = dict(bag_items(enc91))
+        enc91_ench1 = bag_enchants(enc91)
+        failures += not step(
+            "a v62 database migrates to v63; cs_item_enchant refuses missing/"
+            "type/unsupported items and enchants 10101 to water level 1",
+            enc91_version == SCHEMA_VERSION
+            and enc91_tables == ["item_enchant"]
+            and enc91_cols == ["role_id", "item_id", "enchant_type",
+                               "enchant_level"]
+            and enc91_missing == {"status": 2, "ok": True}
+            and enc91_bad_type == {"status": 3, "ok": True}
+            and enc91_unsupported == {"status": 6, "ok": True}
+            and enc91_lv1 == {"status": 1, "uid": 10101, "item_id": 10101,
+                              "level": 1, "rank": 0, "ger_id": 0, "pos": 0,
+                              "rank_over_tim": 0, "exp": 0,
+                              "enchant_type": 1, "enchant_level": 1,
+                              "ok": True}
+            and enc91_bag0.get(10101) == 1
+            and enc91_bag1.get(10101) == 1
+            and enc91_bag0.get(7010) == 3 and enc91_bag1.get(7010) == 2
+            and enc91_bag0.get(7070) == 1 and enc91_bag1.get(7070) == 1
+            and enc91_ench0.get(10101) == (0, 0)
+            and enc91_ench1.get(10101) == (1, 1)
+            and enc91_snap0["coin"] - enc91_snap1["coin"] == 10000000
+            and enc91_snap0["badge"] - enc91_snap1["badge"] == 10000,
+            f"mig={(enc91_version, enc91_tables, enc91_cols)} "
+            f"missing={enc91_missing} bad={enc91_bad_type} "
+            f"unsupported={enc91_unsupported} lv1={enc91_lv1} "
+            f"gold={enc91_snap0['coin']}->{enc91_snap1['coin']} "
+            f"badge={enc91_snap0['badge']}->{enc91_snap1['badge']} "
+            f"stones={enc91_bag0.get(7010)}->{enc91_bag1.get(7010)}/"
+            f"{enc91_bag0.get(7070)}->{enc91_bag1.get(7070)} "
+            f"ench={enc91_ench0.get(10101)}->{enc91_ench1.get(10101)}")
+
+        enc91_lv2 = item_enchant(enc91, 1, 0, 10101)
+        enc91_snap2 = role_snapshot(enc91)
+        enc91_bag2 = dict(bag_items(enc91))
+        enc91_ench2 = bag_enchants(enc91)
+        enc91_overwrite = item_enchant(enc91, 4, 0, 10101)
+        enc91_snap3 = role_snapshot(enc91)
+        enc91_bag3 = dict(bag_items(enc91))
+        enc91_ench3 = bag_enchants(enc91)
+        enc91_no_stone = item_enchant(enc91, 8, 0, 10103)
+        enc91_snap4 = role_snapshot(enc91)
+        enc91_bag4 = dict(bag_items(enc91))
+        enc91_ench4 = bag_enchants(enc91)
+        con = sqlite3.connect(args.db)
+        enc91_rows = con.execute(
+            "SELECT item_id,enchant_type,enchant_level FROM item_enchant "
+            "WHERE role_id=? ORDER BY item_id", (enc91_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_enchant upgrades water to level 2, overwrites with "
+            "electric at level 1, and refuses missing stone without charge",
+            enc91_lv2 == {"status": 1, "uid": 10101, "item_id": 10101,
+                          "level": 1, "rank": 0, "ger_id": 0, "pos": 0,
+                          "rank_over_tim": 0, "exp": 0,
+                          "enchant_type": 1, "enchant_level": 2,
+                          "ok": True}
+            and enc91_ench2.get(10101) == (1, 2)
+            and enc91_bag2.get(7010) == 1
+            and enc91_snap1["coin"] - enc91_snap2["coin"] == 20000000
+            and enc91_snap1["badge"] - enc91_snap2["badge"] == 20000
+            and enc91_overwrite == {"status": 1, "uid": 10101,
+                                    "item_id": 10101, "level": 1, "rank": 0,
+                                    "ger_id": 0, "pos": 0,
+                                    "rank_over_tim": 0, "exp": 0,
+                                    "enchant_type": 4, "enchant_level": 1,
+                                    "ok": True}
+            and enc91_ench3.get(10101) == (4, 1)
+            and enc91_bag3.get(7010) == 1
+            and enc91_bag3.get(7070, 0) == 0
+            and enc91_snap2["coin"] - enc91_snap3["coin"] == 10000000
+            and enc91_snap2["badge"] - enc91_snap3["badge"] == 10000
+            and enc91_no_stone == {"status": 5, "ok": True}
+            and enc91_snap4["coin"] == enc91_snap3["coin"]
+            and enc91_snap4["badge"] == enc91_snap3["badge"]
+            and enc91_bag4 == enc91_bag3
+            and enc91_ench4.get(10101) == (4, 1)
+            and enc91_ench4.get(10103) == (0, 0)
+            and enc91_rows == [(10101, 4, 1)],
+            f"lv2={enc91_lv2} overwrite={enc91_overwrite} "
+            f"no_stone={enc91_no_stone} "
+            f"gold={enc91_snap1['coin']}->{enc91_snap2['coin']}->"
+            f"{enc91_snap3['coin']}->{enc91_snap4['coin']} "
+            f"badge={enc91_snap1['badge']}->{enc91_snap2['badge']}->"
+            f"{enc91_snap3['badge']}->{enc91_snap4['badge']} "
+            f"stones7010={enc91_bag1.get(7010)}->{enc91_bag2.get(7010)}->"
+            f"{enc91_bag3.get(7010)} stones7070={enc91_bag2.get(7070)}->"
+            f"{enc91_bag3.get(7070)} "
+            f"ench={enc91_ench1.get(10101)}->{enc91_ench2.get(10101)}->"
+            f"{enc91_ench3.get(10101)} no_stone_ench="
+            f"{enc91_ench4.get(10103)} rows={enc91_rows}")
+        enc91.close()
+
+        server.kill()
+        server.start()
+        enc91_reload = login(args.port, enc91_acct)
+        enc91_reload_snap = role_snapshot(enc91_reload)
+        enc91_reload_bag = dict(bag_items(enc91_reload))
+        enc91_reload_ench = bag_enchants(enc91_reload)
+        enc91_reload.close()
+        con = sqlite3.connect(args.db)
+        enc91_reload_rows = con.execute(
+            "SELECT item_id,enchant_type,enchant_level FROM item_enchant "
+            "WHERE role_id=? ORDER BY item_id", (enc91_uid,)).fetchall()
+        enc91_reload_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "enchant type/level, wallet and stone counts survive SIGKILL",
+            enc91_reload_snap["coin"] == enc91_snap4["coin"]
+            and enc91_reload_snap["badge"] == enc91_snap4["badge"]
+            and enc91_reload_bag.get(7010) == 1
+            and enc91_reload_bag.get(7070, 0) == 0
+            and enc91_reload_bag.get(7030) == 1
+            and enc91_reload_ench.get(10101) == (4, 1)
+            and enc91_reload_ench.get(10103) == (0, 0)
+            and enc91_reload_rows == [(10101, 4, 1)]
+            and enc91_reload_version == SCHEMA_VERSION,
+            f"gold={enc91_reload_snap['coin']} badge={enc91_reload_snap['badge']} "
+            f"bag7010={enc91_reload_bag.get(7010)} "
+            f"bag7070={enc91_reload_bag.get(7070)} "
+            f"bag7030={enc91_reload_bag.get(7030)} "
+            f"ench={enc91_reload_ench.get(10101)}/"
+            f"{enc91_reload_ench.get(10103)} rows={enc91_reload_rows} "
+            f"version={enc91_reload_version}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE item_enchant SET enchant_type=1,enchant_level=20 "
+                    "WHERE role_id=? AND item_id=10101", (enc91_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        enc91_cap = login(args.port, enc91_acct)
+        enc91_cap_same = item_enchant(enc91_cap, 1, 0, 10101)
+        enc91_cap_bag0 = dict(bag_items(enc91_cap))
+        enc91_cap_switch = item_enchant(enc91_cap, 2, 0, 10101)
+        enc91_cap_snap = role_snapshot(enc91_cap)
+        enc91_cap_bag1 = dict(bag_items(enc91_cap))
+        enc91_cap_ench1 = bag_enchants(enc91_cap)
+        enc91_cap_close = enc91_cap
+        failures += not step(
+            "level-20 enchant refuses the same type with 4 but a different "
+            "type overwrites it to level 1 with the selected stone",
+            enc91_cap_same == {"status": 4, "ok": True}
+            and enc91_cap_bag0.get(7010) == 1
+            and enc91_cap_switch == {"status": 1, "uid": 10101,
+                                     "item_id": 10101, "level": 1, "rank": 0,
+                                     "ger_id": 0, "pos": 0,
+                                     "rank_over_tim": 0, "exp": 0,
+                                     "enchant_type": 2, "enchant_level": 1,
+                                     "ok": True}
+            and enc91_cap_ench1.get(10101) == (2, 1)
+            and enc91_cap_bag1.get(7010) == 1
+            and enc91_cap_bag1.get(7030, 0) == 0
+            and enc91_reload_snap["coin"] - enc91_cap_snap["coin"] == 10000000
+            and enc91_reload_snap["badge"] - enc91_cap_snap["badge"] == 10000,
+            f"same={enc91_cap_same} switch={enc91_cap_switch} "
+            f"gold={enc91_reload_snap['coin']}->{enc91_cap_snap['coin']} "
+            f"badge={enc91_reload_snap['badge']}->{enc91_cap_snap['badge']} "
+            f"stone7010={enc91_cap_bag0.get(7010)}->{enc91_cap_bag1.get(7010)} "
+            f"stone7030={enc91_cap_bag0.get(7030)}->{enc91_cap_bag1.get(7030)} "
+            f"ench={enc91_cap_ench1.get(10101)}")
+        enc91_cap_close.close()
+
+        server.kill()
+        server.start()
+        enc91_final = login(args.port, enc91_acct)
+        enc91_final_bag = bag_enchants(enc91_final)
+        enc91_final_snap = role_snapshot(enc91_final)
+        enc91_final.close()
+        con = sqlite3.connect(args.db)
+        enc91_final_rows = con.execute(
+            "SELECT item_id,enchant_type,enchant_level FROM item_enchant "
+            "WHERE role_id=? ORDER BY item_id", (enc91_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "the overwritten level-1 fire enchant survives a final SIGKILL",
+            enc91_final_bag.get(10101) == (2, 1)
+            and enc91_final_snap["coin"] == enc91_cap_snap["coin"]
+            and enc91_final_snap["badge"] == enc91_cap_snap["badge"]
+            and enc91_final_rows == [(10101, 2, 1)],
+            f"ench={enc91_final_bag.get(10101)} "
+            f"gold={enc91_final_snap['coin']} badge={enc91_final_snap['badge']} "
+            f"rows={enc91_final_rows}")
 
     finally:
         server.stop()

@@ -89,6 +89,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 精灵一键强化: 0x29ab registers 0x29ad
     // (ItemManager::cs_item_auto_max_reinforce_for_ger writes 0x29ad), not +1.
     case 0x29AB: return 0x29AD;
+    // 装备附魔 keeps the normal +1 pair (0x299f -> 0x29a0); listed so the
+    // explicit wire table cannot drift from ItemManager::cs_item_enchant.
+    case 0x299F: return 0x29A0;
     // 喇叭最近列表: 0x38a8 is answered by 0x38ad (sc_trumpet_recent_list), not +1.
     case 0x38A8: return 0x38AD;
     // 概率公示 (B6): cs_rate_info 0x5b69 waits for 0x5b6b (+2) and

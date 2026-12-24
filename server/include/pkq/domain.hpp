@@ -90,6 +90,15 @@ inline constexpr uint64_t kTrainerEquipGerId = 1000;
 // to reinforce an item at or above the role level, and the shipped ladder
 // (`xml/description/enhance_level_cost`) ends at level 600.
 inline constexpr uint16_t kMaxItemReinforceLevel = 600;
+// M41 equipment enchant (`cs_item_enchant` 0x299F): ItemData+0x60 enchantType
+// (1..8, 0 = none) and +0x61 enchantLevel (1..20, 0 = none). `xml/item/EnchantConsume`
+// has rows 1..20 and the client's isCanEnchant caps at 0x14.
+inline constexpr uint8_t kMaxItemEnchantLevel = 20;
+
+struct ItemEnchantState {
+  uint8_t type = 0;
+  uint8_t level = 0;
+};
 
 // One `xml/task` claim of one role (schema v22, table `task`). `status` is the
 // client's PM_TaskServerData status byte as measured on device (M16_TASK.md
@@ -332,6 +341,10 @@ struct Role {
   // SaveRole. Level 1 is the implicit default and has no row.
   std::map<uint32_t, uint16_t> item_levels;
   bool item_levels_dirty = false;
+  // item_id -> enchant type/level (M41, table `item_enchant`). Unenchanted
+  // items have no row; ConsumeItem clears the entry with the item.
+  std::map<uint32_t, ItemEnchantState> item_enchants;
+  bool item_enchants_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -797,6 +810,25 @@ struct Role {
     if (it != item_levels.end() && it->second == level) return;
     item_levels[item_id] = level;
     item_levels_dirty = true;
+  }
+  // Equipment enchant state (M41, table `item_enchant`). Missing rows mean
+  // type 0 / level 0 (not enchanted).
+  [[nodiscard]] ItemEnchantState ItemEnchant(uint32_t item_id) const {
+    const auto it = item_enchants.find(item_id);
+    return it == item_enchants.end() ? ItemEnchantState{} : it->second;
+  }
+  void SetItemEnchant(uint32_t item_id, uint8_t type, uint8_t level) {
+    if (type == 0 || level == 0) {
+      if (item_enchants.erase(item_id) != 0) item_enchants_dirty = true;
+      return;
+    }
+    const auto it = item_enchants.find(item_id);
+    if (it != item_enchants.end() && it->second.type == type &&
+        it->second.level == level) {
+      return;
+    }
+    item_enchants[item_id] = ItemEnchantState{type, level};
+    item_enchants_dirty = true;
   }
   // Current role level cap for this role's 转生 rank (see catalog.hpp:
   // 300 at rank 0, 600 after the first 转生).

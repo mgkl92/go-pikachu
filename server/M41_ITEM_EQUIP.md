@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装与强化（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB`）
+# M41 ItemManager 装备升/降装、强化与附魔（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -9,9 +9,11 @@
 > 切片 3 无 schema 改动，`cs_item_max_reinforce 0x297E → 0x297F` 改为真实 handler。
 > 切片 4 无 schema 改动，`cs_item_auto_max_reinforce_for_ger 0x29AB → 0x29AD`
 > 改为真实 handler。
-> 当前断言基线：`vertical_slice` **457 PASS**、`persistence_check` **331 PASS**
-> （含 phase 71 切片 1、phase 90 切片 2/3/4 五条）、
-> `stub_report --no-log` **306 implemented / 950 stubs**；
+> 切片 5 新增 schema v63（`item_enchant` 表 + v62→v63 迁移），
+> `cs_item_enchant 0x299F → 0x29A0` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **458 PASS**、`persistence_check` **336 PASS**
+> （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条）、
+> `stub_report --no-log` **307 implemented / 949 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -25,7 +27,7 @@
 **不包含**：
 - 不做装备属性/战力计算，不校验物品类型是否允许放进某个槽位（客户端侧限制，
   服务端只做位置合法域与归属校验）；
-- 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化已在切片 2–4 落地）；
+- 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化与附魔已在切片 2–5 落地）；
 - 不做装备升星或物品消耗逻辑改造（唯一相关：`Role::ConsumeItem` 归零时同步删除
   `item_equip` 记录）；
 - 不批量实施 B8 剩余 1001 条协议桩。
@@ -263,9 +265,51 @@
     `pos=111`，发 mode 2；118 徽章只能负担 114 徽章的一步，15201 升到 3 级、行增量 `[1]`、
     余额剩 4 徽章；SIGKILL 后等级、`item_level` 行、训练师装备与钱包全部保留。
 
-## 10. 遗留 / 待办
+## 10. 切片 5：装备附魔（`cs_item_enchant 0x299F` → `0x29A0`）
 
-- 精炼/附魔/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
+- **反编译依据**：
+  - `ItemManager::cs_item_enchant @0x1d95d2c` 写
+    `u16 0x299F + u8 selectEnchantType + u64 gerID + u64 itemUID`，请求对象期望回包
+    `0x29A0`（普通 +1，`ResponseCommandFor` 仍显式登记）。
+  - `ItemManager::sc_item_enchant @0x1da8e9c` 成功状态 1 后按顺序读
+    `u64 itemUID, u16 itemID, u16 itemLevel, u8 itemRank, u64 gerID, u8 pos, u32 rankOverTim,
+    u32 exp, u8 enchantType, u8 enchantLevel` 并写回 `ItemData+0x28/+0x2a/+0x2c/+0x38/+0x48/+0x4c/+0x5c/+0x60/+0x61`；
+    状态 2..7 分别映射 lang 60000058..60000063（道具/装备不存在、类型非法、等级已满、
+    消耗不足、不能附魔的道具、角色等级不足）。
+  - `PM_EnchantManage::getEnchantStoneUidByEnchantType @0x137f488` 按选择类型返回键石：
+    1 水→7010、2 炎→7030、3 草→7020、4 雷→7070、5 飞行→7040、6 格斗→7080、
+    7 超能→7060、8 岩石→7050；`getEnchantAddTypeByEquipType @0x137f438` 允许的装备
+    Type 为 1/2/33/34/35/36（其余回 0，对应 60000062）。
+  - `PM_EnchantMain::updateDescription`：已附魔装备改选其它类型时预览按 1 级并覆盖旧
+    附魔（`function_rule` functionType 117 同述）；同类型则按 `当前等级+1` 查消耗。
+  - `xml/item/EnchantConsume` 1..20 级：金币 20007 = 10000000×等级、徽章 20006 =
+    10000×等级、所选键石 `counsumeStoneNum`=1（1..5 级）/2（6..10 级）/3（11..15 级）/
+    4（16..20 级）；`xml/functions` type 117 开放等级 150。
+- **服务端实现**：
+  - `Catalog` 解析 `xml/item/EnchantConsume`（`FindEnchantConsume(level)`）；
+    `WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x60/+0x61` 的真实附魔
+    type/level。
+  - `OnItemEnchant` 校验顺序：物品存在→类型合法→装备类型可附魔→角色≥150→同类型上限
+    20（4）→按目标等级读取消耗并检查钱包/键石（5）。不同类型覆盖时目标等级归 1，
+    不消耗旧附魔；同类型递增。成功扣金币/徽章/键石、`Role::SetItemEnchant` 并
+    `SaveRole`（失败回滚钱包/材料/dirty），应答完整 `sc_item_enchant` 记录并推钱包与
+    装备列表；`gerID`/`pos` 优先取装备状态。
+  - schema v63 新增 `item_enchant(role_id,item_id,enchant_type,enchant_level)`
+    PK `(role_id,item_id)`；`LoadItemEnchants`/`SaveItemEnchants` 与 `SaveRole` 同事务，
+    `Role::ConsumeItem` 归零时同步清除。
+- **测试**：
+  - `vertical_slice.py`（新增 1 条）：验证缺失物品 2、类型非法 3、训练师装备 15201
+    不受支持 6、Type-33 翅膀 10304 在角色 1 级被 7 拒绝，金币与背包附魔字节不变；
+    另修复扭蛋钻石耗尽用例未继续用单抽清理余量导致原基线 1 条误报，当前 458 PASS。
+  - `persistence_check.py` phase 91（5 条）：v62→v63 迁移与 `item_enchant` 列校验；
+    150 级角色水附魔 7010 从 0→1→2（扣 10m/10k 与 20m/20k 金币/徽章及各 1 键石）；
+    改选雷附魔 7070 覆盖并回到 1 级（扣 10m/10k + 1 键石）；缺键石回 5 不扣费；
+    数据库行、SIGKILL 后 4/1 保留；将行置 20 级后同类型回 4、改火附魔 7030 覆盖回 1 级；
+    最终 SIGKILL 后仍为 type2 level1。
+
+## 11. 遗留 / 待办
+
+- 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；

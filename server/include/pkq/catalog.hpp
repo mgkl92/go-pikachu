@@ -471,6 +471,20 @@ struct ShopBoxProto {
 // `type` separates spirits' equipment (50..55 = 武器/手套/圣衣/眼镜/战靴/手环)
 // from trainers' Z equipment (94/95 = 钥石/纯晶), and `star` filters the draw
 // band. The other columns (icon, description, ...) stay on the client.
+// One `<ConsumeItem>` row of `xml/item/EnchantConsume`. The table carries two
+// virtual currency ids (20007 金币, 20006 徽章) plus `counsumeStoneNum` stones of
+// the selected enchant type (mapping in ItemManager::cs_item_enchant /
+// PM_EnchantManage::getEnchantStoneUidByEnchantType).
+struct EnchantConsumeItemProto {
+  uint32_t item_id = 0;
+  uint32_t count = 0;
+};
+
+struct EnchantConsumeProto {
+  uint8_t stone_count = 0;
+  std::vector<EnchantConsumeItemProto> items;
+};
+
 struct ItemProto {
   uint32_t id = 0;
   uint16_t type = 0;
@@ -1168,6 +1182,14 @@ class Catalog {
   [[nodiscard]] ItemEnhanceQuote ItemEnhanceCost(
       uint32_t item_id, uint16_t type, uint8_t star, uint16_t current_level,
       bool trainer) const;
+  // xml/item/EnchantConsume: the level (1..20) is the enchant level *after*
+  // the operation, matching PM_NodeEquipMentTrainButton::isPreCanEnhant's
+  // `getEnchantLevel() + 1` lookup.
+  [[nodiscard]] const EnchantConsumeProto* FindEnchantConsume(
+      uint8_t level) const {
+    const auto it = enchant_consumes_.find(level);
+    return it == enchant_consumes_.end() ? nullptr : &it->second;
+  }
   [[nodiscard]] const DecomposeBookProto* FindDecomposeBook(uint32_t item_id) const {
     const auto it = decompose_book_.find(item_id);
     return it == decompose_book_.end() ? nullptr : &it->second;
@@ -1595,6 +1617,7 @@ class Catalog {
   std::unordered_map<uint8_t, uint16_t> enhance_star_ratios_;
   std::unordered_map<uint32_t, uint16_t> bg_speed_equip_level_rates_;
   std::unordered_set<uint32_t> pink_equips_;
+  std::unordered_map<uint8_t, EnchantConsumeProto> enchant_consumes_;
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
   std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
   std::vector<uint32_t> decompose_grade_thresholds_;

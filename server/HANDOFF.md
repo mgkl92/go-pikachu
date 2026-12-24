@@ -12,15 +12,15 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v62**，构建/自测/ctest 全绿：
+当前 schema **v63**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**457 PASS**（M41 精灵一键强化新增 1 条；此前 M41 一键强化为 456 PASS）
-- `persistence_check.py`：**331 PASS**（M41 phase 90 现 5 条含 v61→v62 迁移、单次/一键/精灵一键强化与 SIGKILL；此前 M16 phase 89 2 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**458 PASS**（M41 装备附魔新增 1 条并修复扭蛋钻石耗尽用例未清余量的原基线误报；此前 M41 精灵一键强化 457 PASS）
+- `persistence_check.py`：**336 PASS**（M41 phase 91 现 5 条含 v62→v63 迁移与附魔覆盖/SIGKILL；此前 phase 90 5 条含 v61→v62 迁移、单次/一键/精灵一键强化；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
-- `stub_report.py --no-log`：306 implemented / 950 stubs
-- 当前代码基线：M41 装备强化/一键强化/精灵一键强化（schema v62 `item_level`，`cs_item_reinforce 0x297C → 0x297D`、`cs_item_max_reinforce 0x297E → 0x297F`、`cs_item_auto_max_reinforce_for_ger 0x29AB → 0x29AD`，普通/宝石/训练师装备三套消耗与金币/徽章扣费、等级上限、逐级新等级列表与持久化）；M16 日常条件 900/902（Karos/Dragon 报名成功写 `role_daily` key 29/30 并推 `0x4E8C`）；M53 家园首领主动循环（schema v61 `role_homeboss`，`cs_homeboss_info/self/attack/buy_times/get_reward` 0x3D55..0x3D60、日常条件 601、领奖推 `0x3D56`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `stub_report.py --no-log`：307 implemented / 949 stubs
+- 当前代码基线：M41 装备附魔（schema v63 `item_enchant`，`cs_item_enchant 0x299F → 0x29A0`，键石 7010/7030/7020/7070/7040/7080/7060/7050 映射、1..20 级金币/徽章/键石消耗、覆盖重置 1 级、状态 2..7、`ItemData+0x60/+0x61` 输出与持久化），叠加 M41 装备强化/一键强化/精灵一键强化（schema v62 `item_level`，`cs_item_reinforce 0x297C → 0x297D`、`cs_item_max_reinforce 0x297E → 0x297F`、`cs_item_auto_max_reinforce_for_ger 0x29AB → 0x29AD`，普通/宝石/训练师装备三套消耗与金币/徽章扣费、等级上限、逐级新等级列表与持久化）；M16 日常条件 900/902（Karos/Dragon 报名成功写 `role_daily` key 29/30 并推 `0x4E8C`）；M53 家园首领主动循环（schema v61 `role_homeboss`，`cs_homeboss_info/self/attack/buy_times/get_reward` 0x3D55..0x3D60、日常条件 601、领奖推 `0x3D56`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -247,6 +247,16 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   无可用升级时回状态 2/3/4/5；复用 `item_level` 落库并推货币。验证见
   `M41_ITEM_EQUIP.md` §8、`vertical_slice.py`（当时 456 PASS）、
   `persistence_check.py` phase 90（当时 330 PASS，含 SIGKILL）、`stub_report` 当时 305/951。
+- M41 切片 5 已完成装备附魔 `cs_item_enchant 0x299F → sc_item_enchant 0x29A0`
+  （schema v63 新增 `item_enchant`）：解析 `xml/item/EnchantConsume` 1..20 级
+  （金币 10000000×等级、徽章 10000×等级、所选键石 1..4 个）；`getEnchantStoneUidByEnchantType`
+  八系键石映射（水 7010/炎 7030/草 7020/雷 7070/飞行 7040/格斗 7080/超能 7060/岩石 7050）；
+  仅 Type 1/2/33/34/35/36 可附魔，角色≥150；同类型升一级（上限 20），不同类型覆盖并
+  重置 1 级；状态 1 成功、2 物品不存在、3 类型非法、4 满级、5 消耗不足、6 不可附魔、
+  7 等级不足；成功 `SaveRole` 同事务写 `item_enchant` 并推钱包/装备列表。验证见
+  `M41_ITEM_EQUIP.md` §10、`vertical_slice.py`（当前 458 PASS，含修复扭蛋钻石耗尽基线
+  用例）、`persistence_check.py` phase 91（当前 336 PASS，5 条含 v62→v63 迁移、升级/
+  覆盖/缺料/SIGKILL）、`stub_report` 307/949。
 - M41 切片 4 已完成精灵一键强化 `cs_item_auto_max_reinforce_for_ger 0x29AB →
   sc_item_auto_max_reinforce_for_ger 0x29AD`（无 schema 改动）：`ItemManager` 请求
   `{u64 gerID, u8 mode}`（mode 1 精灵装备 / 2 训练师装备），服务端对目标精灵/训练师

@@ -1717,6 +1717,45 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       const uint32_t item_id = ToU32(id);
       if (item_id != 0) pink_equips_.insert(item_id);
     }
+    // xml/item/EnchantConsume: target level -> {counsumeStoneNum, ConsumeItem x2}.
+    // The client reads this in PM_EnchantManage::initEnchantConsumeXml and
+    // indexes it by the enchant level being reached (1-based, max 20).
+    {
+      const std::string consume_text =
+          ReadFile(decoded_dir + "/xml/item/EnchantConsume");
+      size_t pos = 0;
+      while ((pos = consume_text.find("<level", pos)) != std::string::npos) {
+        const size_t open_end = consume_text.find('>', pos);
+        if (open_end == std::string::npos) break;
+        const size_t close = consume_text.find("</level>", open_end);
+        if (close == std::string::npos) break;
+        const std::string block =
+            consume_text.substr(pos, close + 8 - pos);
+        const std::string head =
+            consume_text.substr(pos, open_end - pos + 1);
+        pos = close + 8;
+        const std::vector<XmlRow> heads = ParseXmlRows(head, "level");
+        EnchantConsumeProto proto;
+        uint8_t level = 0;
+        if (!heads.empty()) {
+          const std::string* value = heads.front().Get("value");
+          if (value != nullptr) level = static_cast<uint8_t>(ToU32(value));
+          const std::string* stones = heads.front().Get("counsumeStoneNum");
+          if (stones != nullptr) {
+            proto.stone_count = static_cast<uint8_t>(ToU32(stones));
+          }
+        }
+        for (const XmlRow& row : ParseXmlRows(block, "ConsumeItem")) {
+          EnchantConsumeItemProto item;
+          const std::string* id = row.Get("itemtypeid");
+          const std::string* count = row.Get("number");
+          if (id != nullptr) item.item_id = ToU32(id);
+          if (count != nullptr) item.count = ToU32(count);
+          if (item.item_id != 0) proto.items.push_back(item);
+        }
+        if (level != 0) enchant_consumes_[level] = std::move(proto);
+      }
+    }
     const std::string speed_text =
         ReadFile(decoded_dir + "/xml/item/bg_speed_equip");
     {

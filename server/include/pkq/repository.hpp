@@ -203,6 +203,9 @@ class Repository {
   // 装备强化等级 (schema v62): rewrites item_level when item_levels_dirty is
   // set; level 1 is implicit and rows for vanished items are pruned.
   bool SaveItemLevels(const Role& role);
+  // 装备附魔 (schema v63): rewrites item_enchant when item_enchants_dirty is
+  // set; unenchanted/invalid items have no row.
+  bool SaveItemEnchants(const Role& role);
   // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
   // formation_dirty is set; ValidateSave prunes stale spirits first.
   bool SaveFormation(Role& role);
@@ -264,6 +267,7 @@ class Repository {
   bool LoadTrainerProf(Role* role);
   bool LoadEquips(Role* role);
   bool LoadItemLevels(Role* role);
+  bool LoadItemEnchants(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);

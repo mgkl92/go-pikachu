@@ -2575,6 +2575,23 @@ inline constexpr uint16_t kScItemMaxReinforce = 0x297F;
 // init (which walks them backwards) lands every item on its new level.
 inline constexpr uint16_t kCmdItemAutoMaxReinforceForGer = 0x29AB;
 inline constexpr uint16_t kScItemAutoMaxReinforceForGer = 0x29AD;
+// 装备附魔 (M41 切片 5, ItemManager cs_item_enchant 0x299F -> 0x29A0):
+// request {u8 enchantType, u64 gerID, u64 itemUID}; success reply is the full
+// ItemData record fields sc_item_enchant @0x1da8e9c copies:
+// {u8 status=1, u64 itemUID, u16 itemID, u16 itemLevel, u8 itemRank,
+//  u64 gerID, u8 pos, u32 rankOverTim, u32 exp, u8 enchantType,
+//  u8 enchantLevel}. Status texts 60000058..60000063 map 2..7 below;
+// kEnchantUnlockRoleLevel mirrors the 元素法阵 function (type 117) needLevel.
+inline constexpr uint16_t kCmdItemEnchant = 0x299F;
+inline constexpr uint16_t kScItemEnchant = 0x29A0;
+inline constexpr uint8_t kItemEnchantOk = 1;
+inline constexpr uint8_t kItemEnchantNoItem = 2;       // 60000058 附魔装备不存在
+inline constexpr uint8_t kItemEnchantBadType = 3;      // 60000059 附魔类型不合法
+inline constexpr uint8_t kItemEnchantMaxLevel = 4;     // 60000060 附魔等级达到最大
+inline constexpr uint8_t kItemEnchantNoConsume = 5;    // 60000061 附魔消耗不足
+inline constexpr uint8_t kItemEnchantUnsupported = 6;  // 60000062 这是不能进行附魔的道具
+inline constexpr uint8_t kItemEnchantLowLevel = 7;     // 60000063 等级不足
+inline constexpr uint16_t kEnchantUnlockRoleLevel = 150;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3398,6 +3415,7 @@ class World {
   void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3502,6 +3520,7 @@ class World {
                               SerBuffer* out);
   // 15-field item record matching ItemData::ReadFromItemSteam(buf, b=1).
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
+                       uint8_t enchant_type, uint8_t enchant_level,
                        SerBuffer* out);
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
@@ -3574,8 +3593,8 @@ class World {
   // {u8 personalTimes} to the acting session).
   void PushGuildWorship(SessionState* session, Guild* guild, bool personal);
   // 16-field item record matching ItemData::ReadFromEquipSteam(buf, b=0).
-  void WriteEquipRecord(uint64_t item_uid, uint16_t item_id, uint64_t ger_id, uint8_t pos,
-                        SerBuffer* out);
+  void WriteEquipRecord(const Role& role, uint64_t item_uid, uint16_t item_id,
+                        uint64_t ger_id, uint8_t pos, SerBuffer* out);
   // 0x296D payload: u16 count + count x WriteEquipRecord, filtered to items
   // still owned and spirits still present.
   void WriteEquipList(const Role& role, SerBuffer* out);
