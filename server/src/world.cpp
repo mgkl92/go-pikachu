@@ -1919,14 +1919,6 @@ bool World::ShouldAnswer(uint16_t cmd) {
   // answer: the shipped client builds its objects straight out of these replies
   // and several handlers crash on a mostly-zero payload.
   switch (cmd) {
-    // cs_homeboss_info 0x3D55 is sent by PM_LayerHomeLandMain::onLoadingScene.
-    // Its generated stub replies 0x3D56 with a zeroed body, and the client then
-    // builds PM_NodeHomeBossBoss from a PM_HomeBossData whose card is null:
-    // PM_HomeBossImage::getCard() dereferences 0x20 and the GL thread dies
-    // (2026-11-13, tombstone in M22_HOMELAND_FARM.md §4.2). Nothing in the
-    // homestead slice needs the boss, so silence is the safe answer.
-    case 0x3D55:  // cs_homeboss_info
-      return false;
     // cs_nanm_last_info is answered with 0x307C or 0x307D (see
     // World::OnNanmLastInfo). Letting the transport also send the generic
     // request+1 reply would deliver 0x307C *and* the chosen frame, and the
@@ -2290,6 +2282,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHomesteadCompose: OnHomesteadCompose(session, in, out); break;
     case kCmdHomesteadChangeGer: OnHomesteadChangeGer(session, in, out); break;
     case kCmdHomesteadMating: OnHomesteadMating(session, in, out); break;
+    case kCmdHomeBossInfo: OnHomeBossInfo(session, in, out); break;
+    case kCmdHomeBossSelf: OnHomeBossSelf(session, in, out); break;
     case kCmdDragonInfo: OnDragonInfo(session, in, out); break;
     case kCmdDragonWarInfo: OnDragonWarBaseInfo(session, in, out); break;
     case kCmdDragonSign: OnDragonSign(session, in, out); break;
@@ -15226,6 +15220,55 @@ void World::OnHomesteadMating(SessionState* session, SerBuffer* in, SerBuffer* o
               static_cast<long long>(self->id), target_id, guardian->type_id,
               self->homeland_mating_times, target->homeland_mating_cool_until,
               target->homeland_mating_add);
+}
+
+void World::OnHomeBossInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homeboss_info 0x3D55 = `u32 roleID` (0 = own home, otherwise the friend
+  // whose home is open). PM_HomeBossManager::sc_homeboss_info @0x13ebd7c always
+  // creates two PM_HomeBossData rows from 0x3D56, and PM_HomeBossData::update
+  // @0x13eb93c reads:
+  //   u32 activTime, u32 fromeRole, u32 ownRole, u8 isRead, u8 rewardState,
+  //   PM_RewardInfo {5 x u32, u16 item rows, u16 ger rows},
+  //   u8 bossType, u8 dungeonID, u64 totalBlood, u64 nowBlood, string ownRoleName.
+  // A zero activTime makes both PM_LayerHomeLandMain::sc_home_boss_info and
+  // PM_LayerHomeMainStruct::sc_home_boss_info skip the boss/email/box nodes, so
+  // this is the closed-event snapshot. Keep bossType/dungeonID on real
+  // xml/description/homeemail rows (1/1 -> key 11, 2/1 -> key 21) as a second
+  // guard: any later UI that resolves the image/email by those fields still gets
+  // a non-null card and template.
+  uint32_t target = 0;
+  (void)in->ReadU32(&target);
+  for (uint8_t boss_index = 0; boss_index < 2; ++boss_index) {
+    out->WriteU32(0);  // activTime: 0 = closed, no HomeBossData nodes are built
+    out->WriteU32(0);  // fromeRole
+    out->WriteU32(0);  // ownRole
+    out->WriteU8(0);   // isRead
+    out->WriteU8(0);   // rewardState
+    for (int i = 0; i < 5; ++i) out->WriteU32(0);  // PM_RewardInfo scalars
+    out->WriteU16(0);  // PM_RewardInfo item rows
+    out->WriteU16(0);  // PM_RewardInfo ger rows
+    out->WriteU8(static_cast<uint8_t>(kHomeBossTypeRocket + boss_index));
+    out->WriteU8(kHomeBossClosedDungeonId);
+    out->WriteU64(0);  // totalBlood
+    out->WriteU64(0);  // nowBlood
+    out->WriteString("");  // ownRoleName
+  }
+  std::printf("[world] homeboss info role=%lld target=%u closed=1\n",
+              session == nullptr ? 0LL : static_cast<long long>(session->role_id),
+              target);
+}
+
+void World::OnHomeBossSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homeboss_self 0x3D5B is empty-bodied. PM_HomeBossManager::sc_homeboss_self
+  // @0x13ec3e8 reads u8 fightTimes, u8 buyTimes, u16 maxTimes, then maxTimes x u16
+  // buyCost. The closed event has no challenges or purchase ladder yet, so the
+  // honest reply is three zeros (4 bytes total).
+  (void)in;
+  out->WriteU8(0);
+  out->WriteU8(0);
+  out->WriteU16(0);
+  std::printf("[world] homeboss self role=%lld fight=0 buy=0 max=0\n",
+              session == nullptr ? 0LL : static_cast<long long>(session->role_id));
 }
 
 Repository::DragonIslandPool* World::DragonIslandAt(uint32_t targ_id) {

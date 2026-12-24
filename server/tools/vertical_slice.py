@@ -651,6 +651,11 @@ SC_HOMESTEAD_ERROR = 0x4EEC
 SC_HOMESTEAD_UPDATE_MACHINE = 0x4EF9
 SC_HOMESTEAD_SYNC_MATING_COOL = 0x4F06
 SC_HOMESTEAD_SYNC_GER = 0x4F07
+# M53 HomeBoss read-only snapshot: both pairs are request+1.
+CMD_HOMEBOSS_INFO = 0x3D55
+SC_HOMEBOSS_INFO = 0x3D56
+CMD_HOMEBOSS_SELF = 0x3D5B
+SC_HOMEBOSS_SELF = 0x3D5C
 HOME_ERR_LEVEL = 3
 HOME_ERR_ALREADY_UNLOCKED = 5
 HOME_ERR_UNKNOWN_ROLE = 7
@@ -14163,6 +14168,66 @@ def run(port: int, account: str) -> bool:
         f"gers={[rec['type_id'] for rec in sale_gers_after]} "
         f"bag={sale_bag(sale)}")
     sale.close()
+
+    # M53 HomeBoss closed read-only snapshot. 0x3D56 always carries two
+    # PM_HomeBossData rows and 0x3D5C carries fightTimes/buyTimes/maxTimes.
+    # Closed rows use activTime=0 and valid homeemail boss types (1/2, dungeon 1)
+    # so the client builds no boss/email/box node and never dereferences a null
+    # card when entering the homestead scene.
+    homeboss = login_extra(account + "_hb")
+
+    def homeboss_self(cli: "Client"):
+        reply = cli.call(CMD_HOMEBOSS_SELF)
+        rr = Reader(reply.payload)
+        row = (rr.u8(), rr.u8(), rr.u16())
+        return reply.cmd, row, rr.pos == len(rr.data)
+
+    def homeboss_info(cli: "Client", target: int):
+        reply = cli.call(CMD_HOMEBOSS_INFO, struct.pack(">I", target))
+        rr = Reader(reply.payload)
+        rows = []
+        for _ in range(2):
+            row = {
+                "activ": rr.u32(), "frome": rr.u32(), "own": rr.u32(),
+                "is_read": rr.u8(), "reward_state": rr.u8(),
+                "reward_scalars": [rr.u32() for _ in range(5)],
+                "reward_items": rr.u16(), "reward_gers": rr.u16(),
+                "boss_type": rr.u8(), "dungeon": rr.u8(),
+                "total_blood": rr.u64(), "now_blood": rr.u64(),
+                "own_name": rr.string(),
+            }
+            rows.append(row)
+        return reply.cmd, rows, rr.pos == len(rr.data)
+
+    hb_self_cmd, hb_self_row, hb_self_done = homeboss_self(homeboss)
+    hb_info_self_cmd, hb_info_self_rows, hb_info_self_done = homeboss_info(
+        homeboss, 0)
+    hb_info_friend_cmd, hb_info_friend_rows, hb_info_friend_done = homeboss_info(
+        homeboss, homeboss.role_uid)
+    hb_want_types = [1, 2]
+    hb_rows_ok = all(
+        row["activ"] == 0 and row["frome"] == 0 and row["own"] == 0
+        and row["is_read"] == 0 and row["reward_state"] == 0
+        and row["reward_scalars"] == [0, 0, 0, 0, 0]
+        and row["reward_items"] == 0 and row["reward_gers"] == 0
+        and row["boss_type"] == hb_want_types[index]
+        and row["dungeon"] == 1
+        and row["total_blood"] == 0 and row["now_blood"] == 0
+        and row["own_name"] == ""
+        for index, row in enumerate(hb_info_self_rows))
+    failures += not step(
+        "M53 HomeBoss self/info answer a closed two-row snapshot without null cards",
+        hb_self_cmd == SC_HOMEBOSS_SELF and hb_self_row == (0, 0, 0)
+        and hb_self_done
+        and hb_info_self_cmd == SC_HOMEBOSS_INFO
+        and hb_info_self_done and hb_info_self_rows == hb_info_friend_rows
+        and hb_info_friend_cmd == SC_HOMEBOSS_INFO
+        and hb_info_friend_done and hb_rows_ok,
+        f"self={(hex(hb_self_cmd), hb_self_row, hb_self_done)} "
+        f"info={hex(hb_info_self_cmd)}/{hb_info_self_done} "
+        f"rows={hb_info_self_rows} friend={hb_info_friend_rows} "
+        f"friend_done={hb_info_friend_done}")
+    homeboss.close()
 
     viewer.close()
     client.close()

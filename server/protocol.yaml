@@ -4099,7 +4099,7 @@ commands:
     owner: PM_HomeBossManager
     cmd: 0x3d55
     request_params: ['int']
-    response_fields: []
+    response_fields: ['ReadUINT32', 'ReadUINT32', 'ReadUINT32', 'ReadUINT8', 'ReadUINT8', 'ReadUINT32', 'ReadUINT32', 'ReadUINT32', 'ReadUINT32', 'ReadUINT32', 'ReadUINT16', 'ReadUINT16', 'ReadUINT8', 'ReadUINT8', 'ReadUINT64', 'ReadUINT64', 'ReadString', 'ReadUINT32', 'ReadUINT32', 'ReadUINT32', 'ReadUINT8', 'ReadUINT8', 'ReadUINT32', 'ReadUINT32', 'ReadUINT32', 'ReadUINT32', 'ReadUINT32', 'ReadUINT16', 'ReadUINT16', 'ReadUINT8', 'ReadUINT8', 'ReadUINT64', 'ReadUINT64', 'ReadString']
 
 
 
@@ -4108,7 +4108,7 @@ commands:
     owner: PM_HomeBossManager
     cmd: 0x3d5b
     request_params: []
-    response_fields: ['ReadUINT8', 'ReadUINT8', 'ReadUINT16', 'ReadUINT16']
+    response_fields: ['ReadUINT8', 'ReadUINT8', 'ReadUINT16']
 
 
 

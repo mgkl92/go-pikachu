@@ -14,13 +14,13 @@
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
 当前 schema **v60**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**448 PASS**（M52 日常条件 3009/600 新增 3 条；最新临时新库单账号验证）
-- `persistence_check.py`：**319 PASS**（M52 phase 87 新增 2 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**449 PASS**（M53 HomeBoss 只读快照新增 1 条；上一轮 M52 日常条件 3009/600 新增 3 条）
+- `persistence_check.py`：**321 PASS**（M53 phase 88 新增 2 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
-- `stub_report.py --no-log`：298 implemented / 958 stubs
-- 当前代码基线：M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `stub_report.py --no-log`：300 implemented / 956 stubs
+- 当前代码基线：M53 家园首领只读快照（`cs_homeboss_info 0x3D55→0x3D56` / `cs_homeboss_self 0x3D5B→0x3D5C`，两条合法 `bossType=1/2,dungeonID=1` 关闭行、`fight/buy/max=0`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -228,6 +228,13 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   计数并推 `0x4E8C`）；`EvaluateTask` 按目标值封顶进度并转可领取，失败/重复请求不计数。
   验证见 `M16_TASK.md` §2.12、`M52_TASK_COUNTERS.md`、`vertical_slice.py`（+3）与
   `persistence_check.py` phase 87（+2，含 SIGKILL）。
+- M53 切片 1 已完成家园首领只读快照（无 schema 改动）：解除 `0x3D55` 静默，新增
+  `cs_homeboss_info 0x3D55 → 0x3D56` 固定两条 `PM_HomeBossData` 关闭行（`activTime=0`，
+  `bossType=1/2`、`dungeonID=1` 均落在 `xml/description/homeemail` 真实条目，避免
+  `PM_HomeBossImage::getCard()` 空指针），以及 `cs_homeboss_self 0x3D5B → 0x3D5C`
+  回 `fightTimes/buyTimes/maxTimes=0`；攻击/买次数/领奖与日常条件 `601` 留待切片 2。
+  详见 `M53_HOMEBOSS.md`、`vertical_slice.py`（+1，449 PASS）与 `persistence_check.py`
+  phase 88（+2，321 PASS，SIGKILL 前后字节一致）；`stub_report` 300/956。
 - M13 13.7 PVP 前八战报/回放已落地（schema v60）：`0x2A36` → `0x2A37`
   列表（`u16 count`，每条 `winner/loser/winnerRank/u16 0/u64 uid/u32 time`），
   `0x2A39` → `0x2A3A`（`u8 status`，成功 1 后直接跟 `structDatas`，失败 2）；
@@ -338,7 +345,7 @@ python3 tools/stub_report.py --no-log
   `M37_GUILD_MEMBER_POWER.md`、`M38_GUILD_MANAGEMENT.md`、
   `M39_GUILD_APPLY_SEARCH_LOG.md`、`M40_STONEWAR_INFO.md`、`M41_ITEM_EQUIP.md`、
   `M42_FRIEND_ADD_LIST.md`、`M43_FRIEND_EXPLORE.md`、
-  `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`、`M45_PUNCH_INFO.md`、`M46_BATTLE_SKILL_RESEARCH.md`、`M47_TEAM_SHADOW.md`、`M48_TRAINER_PROF.md`、`M51_ITEM_SELL.md`、`M52_TASK_COUNTERS.md`
+  `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`、`M45_PUNCH_INFO.md`、`M46_BATTLE_SKILL_RESEARCH.md`、`M47_TEAM_SHADOW.md`、`M48_TRAINER_PROF.md`、`M51_ITEM_SELL.md`、`M52_TASK_COUNTERS.md`、`M53_HOMEBOSS.md`
 
 ---
 
@@ -386,7 +393,7 @@ export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
 
 ## 6. 下一步与维护规则
 
-1. B8 剩余 997 条协议桩只登记，不批量实施；需要新模块时按“入口确认 → 协议/持久化断言 →
+1. B8 剩余 956 条协议桩只登记，不批量实施；需要新模块时按“入口确认 → 协议/持久化断言 →
    arm64 原 UI 验收 → 文档同步”的流程，一次一个可交付并单独提交。
 2. 入口不可达先做反编译调用链 + UI 树证据，写入 `ARM64_CHECKLIST.md` 与对应模块文档，
    不宣称通过。

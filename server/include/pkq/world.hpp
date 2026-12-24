@@ -860,6 +860,19 @@ inline constexpr uint16_t kCmdHomesteadCompose = 0x4F09;
 inline constexpr uint16_t kScHomesteadCompose = 0x4F0A;
 inline constexpr uint16_t kCmdHomesteadComposeList = 0x4F0B;
 inline constexpr uint16_t kScHomesteadComposeList = 0x4F0C;
+// M53 HomeBoss read-only snapshot (PM_HomeBossManager). Both requests are
+// request+1: cs_homeboss_self 0x3D5B -> sc_homeboss_self 0x3D5C and
+// cs_homeboss_info 0x3D55 -> sc_homeboss_info 0x3D56. The client always creates
+// two PM_HomeBossData rows from 0x3D56; the server currently answers them as a
+// closed event with valid homeemail bossType/dungeonID values so no null card
+// is dereferenced and no boss/email/box node is created.
+inline constexpr uint16_t kCmdHomeBossInfo = 0x3D55;
+inline constexpr uint16_t kScHomeBossInfo = 0x3D56;
+inline constexpr uint16_t kCmdHomeBossSelf = 0x3D5B;
+inline constexpr uint16_t kScHomeBossSelf = 0x3D5C;
+inline constexpr uint8_t kHomeBossTypeRocket = 1;
+inline constexpr uint8_t kHomeBossTypeFriend = 2;
+inline constexpr uint8_t kHomeBossClosedDungeonId = 1;
 // Error toast channel sc_homestead_error (0x4eec): one u8 whose remainder mod 28
 // selects the client text (getHomeSteadError @0x12f960c). The codes stay below
 // 0x10 so none hits the (error & ~2) == 0x10 friend-info special case.
@@ -3118,6 +3131,10 @@ class World {
   void OnHomesteadCompose(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadChangeGer(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadMating(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // M53 HomeBoss read-only state: 0x3D55 answers two closed PM_HomeBossData rows
+  // and 0x3D5B answers the fight/buy counters with no purchase ladder rows.
+  void OnHomeBossInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeBossSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
   // Writes PM_HomeSteadInformation::read: role name, energyTimes, matingTimes,
   // matingCoolSecond, matingAdd, guardian type/uid/quality/level, refresh and
   // skin. Shared by 0x4eee and the friend frame 0x4ef0.

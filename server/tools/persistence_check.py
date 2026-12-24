@@ -182,6 +182,11 @@ What the check owns:
      40031/40045/40063), cs_friend_send_energy bumps key 6 (condition 3009 rows
      40024/40038/40056/40076), and both task states and daily rows survive a
      SIGKILL.
+  43. M53 HomeBoss 只读关闭快照 (phase 88, schema unchanged): cs_homeboss_self
+     (0x3D5B -> 0x3D5C) answers fight/buy/max all 0 (4 bytes), cs_homeboss_info
+     (0x3D55 -> 0x3D56, target 0) answers two closed PM_HomeBossData rows with
+     activTime=0 and valid homeemail boss types 1/2, dungeon 1; the same bytes
+     return after a SIGKILL and the client builds no boss/email/box node.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -10486,6 +10491,68 @@ def main() -> int:
             f"600={ {tid: task87_reload_rows.get(tid) for tid in (40031, 40045, 40063)} } "
             f"3009={ {tid: task87_reload_rows.get(tid) for tid in (40024, 40038, 40056, 40076)} } "
             f"daily={task87_reload_daily}")
+
+        print("phase 88: M53 HomeBoss 只读关闭快照 (0x3D55/0x3D5B)")
+        task88_acct = account + "hb88"
+
+        def hb88_parse(cli: "Client"):
+            self_reply = cli.call(0x3D5B)
+            sr = Reader(self_reply.payload)
+            self_row = (sr.u8(), sr.u8(), sr.u16())
+            self_done = sr.pos == len(sr.data)
+            info_reply = cli.call(0x3D55, struct.pack(">I", 0))
+            ir = Reader(info_reply.payload)
+            rows = []
+            for _ in range(2):
+                row = {
+                    "activ": ir.u32(), "frome": ir.u32(), "own": ir.u32(),
+                    "is_read": ir.u8(), "reward_state": ir.u8(),
+                    "reward_scalars": [ir.u32() for _ in range(5)],
+                    "reward_items": ir.u16(), "reward_gers": ir.u16(),
+                    "boss_type": ir.u8(), "dungeon": ir.u8(),
+                    "total_blood": ir.u64(), "now_blood": ir.u64(),
+                    "own_name": ir.string(),
+                }
+                rows.append(row)
+            info_done = ir.pos == len(ir.data)
+            return (self_reply.cmd, self_row, self_done,
+                    info_reply.cmd, rows, info_done,
+                    bytes(self_reply.payload), bytes(info_reply.payload))
+
+        hb88 = login(args.port, task88_acct)
+        hb88_first = hb88_parse(hb88)
+        hb88.close()
+        hb88_self_cmd, hb88_self_row, hb88_self_done, hb88_info_cmd, \
+            hb88_rows, hb88_info_done, hb88_self_bytes, hb88_info_bytes = hb88_first
+        hb88_ok = (
+            hb88_self_cmd == 0x3D5C and hb88_self_row == (0, 0, 0)
+            and hb88_self_done and hb88_info_cmd == 0x3D56 and hb88_info_done
+            and len(hb88_rows) == 2
+            and [row["boss_type"] for row in hb88_rows] == [1, 2]
+            and all(row["activ"] == 0 and row["frome"] == 0 and row["own"] == 0
+                    and row["is_read"] == 0 and row["reward_state"] == 0
+                    and row["reward_scalars"] == [0, 0, 0, 0, 0]
+                    and row["reward_items"] == 0 and row["reward_gers"] == 0
+                    and row["dungeon"] == 1 and row["total_blood"] == 0
+                    and row["now_blood"] == 0 and row["own_name"] == ""
+                    for row in hb88_rows))
+        failures += not step(
+            "M53 HomeBoss self/info answer closed two-row snapshot on a fresh role",
+            hb88_ok,
+            f"self={(hex(hb88_self_cmd), hb88_self_row, hb88_self_done)} "
+            f"info={(hex(hb88_info_cmd), hb88_info_done)} rows={hb88_rows} "
+            f"bytes={len(hb88_self_bytes)}/{len(hb88_info_bytes)}")
+
+        server.kill()
+        server.start()
+        hb88_reload = login(args.port, task88_acct)
+        hb88_second = hb88_parse(hb88_reload)
+        hb88_reload.close()
+        failures += not step(
+            "M53 HomeBoss closed snapshot is identical after SIGKILL",
+            hb88_ok and hb88_second == hb88_first,
+            f"same={hb88_second == hb88_first} "
+            f"first={hb88_first[:6]} second={hb88_second[:6]}")
 
     finally:
         server.stop()
