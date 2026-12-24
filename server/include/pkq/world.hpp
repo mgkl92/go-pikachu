@@ -145,7 +145,9 @@ inline constexpr uint8_t kGetEnergyFull = 2;
 inline constexpr uint8_t kGetEnergyClaimed = 3;
 inline constexpr uint8_t kGetEnergyRefused = 4;
 inline constexpr uint16_t kCmdGerInfo = 0x28A1;
-inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;
+inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;    // -> 0x3B62
+inline constexpr uint16_t kCmdTrSpecialSelect = 0x3B63;  // -> 0x3B64
+inline constexpr uint16_t kCmdTrSpecialClear = 0x3B65;   // -> 0x3B66
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
 inline constexpr uint16_t kScGerPosList = 0x28AC;
 inline constexpr uint16_t kCmdGerStandup = 0x28A7;   // -> 0x28A8
@@ -2875,6 +2877,8 @@ class World {
   void OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerStandup(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerMovePos(SessionState* session, SerBuffer* in, SerBuffer* out);

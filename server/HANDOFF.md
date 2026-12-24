@@ -12,14 +12,14 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v56**，构建/自测/ctest 全绿：
+当前 schema **v57**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**432 PASS**（M46g 复核新增 3 条；最新临时新库单账号验证）
-- `persistence_check.py`：**295 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**436 PASS**（M46i 训练师专精协议新增 1 条；最新临时新库单账号验证）
+- `persistence_check.py`：**298 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）与 M46i
-  天赋树持久化）
-- `stub_report.py --no-log`：281 implemented / 975 stubs
-- 当前代码基线：M46i roletalent 天赋树协议/持久化/战斗属性本提交（上一轮 M46h zskill_des/zequip 元数据 `35f88da`、M46g 奖章系统 `420f835`、M46f 第二阶段 `dc04ebd`、第一阶段 `65391b7`；更早 M46e `5e19dc2`，含 M46d 元数据合并；更早 M46c-16，M46b-4 `9f7df85`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+  天赋树/训练师专精持久化）
+- `stub_report.py --no-log`：285 implemented / 971 stubs
+- 当前代码基线：M46i 训练师专精模型协议/持久化/111000–114000 战斗接入本提交（上一轮 71000 低血量目标双穿 `1e0e307`；更早 PVP 免费挑战与全重置协议 `882a01d`、天赋树条件被动 `6a61ed8`、mega 第 5 槽测试 `4c291b2`、神兽 2001–2008 `902faef`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -140,7 +140,7 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   标为 `special/placeholder`，保留 27350 1 级重复行 29 与 27360 缺 1 级原始异常；
   `skill_coverage.py` 生成 `kGeneratedZSkillEffects[96]` 与
   `kGeneratedZEquipItems[96]`，现有战斗/协议行为不变。
-- M46i 已完成 roletalent 天赋树（§8.31，schema v56）：`Catalog` 容错解析 39 棵
+- M46i 已完成 roletalent 天赋树（§8.31，schema v57）：`Catalog` 容错解析 39 棵
   天赋树 / 4,920 个 point 行，`skill_coverage.py --cpp` 补齐 `flat_value`；
   新增 `role_talent` / `role_talent_meta` 两表与 `cs_talent_get_info 0x3909`、
   `cs_talent_study 0x390C`、`cs_talent_undo 0x390E`、`cs_talent_cooldown 0x3910`、
@@ -148,7 +148,11 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `AttachTalentLoadout` 只挂每树 frontier 行并按 `ApplyTalentPassives` 应用
   无条件 flat/percent 属性，空天赋零影响；`ApplyTalentBattlePassives` 已接入
   前后排/存活条件/每回合天赋及入场减益，`tenacity_bp`/`stun_resist_bp` 已接入
-  控制概率判定（沉默只受韧性影响；111000 训练师专精模型待办）。71000 目标低血量
+  控制概率判定（沉默只受韧性影响）。111000–114000 训练师专精模型已接入：
+  `role_trainer` 持久化 `PM_TrainerData` 的 `trainer_id/special_id`（0 或 1001..1004），
+  `0x3B61/63/65` 协议补齐；`BattleActor` 携带 `enchant_type`/`trainer_special_id`，
+  四棵友谊树按同系全额/异系折半给暴击、攻击%、生命%、韧性，空专精不生效且不引入
+  额外 RNG 消耗。71000 目标低血量
   动态破甲/法穿已接入：`DamageFromRoll` 按 `SkillDef::damage_type` 消费
   `armor_break`/`magic_pen`，零穿透路径与 RNG 顺序保持不变（无 schema 改动）。
 - M46g 真机复核已完成（§8.32）：真机抓包确认普通详情 `pos=7/mirror=0`、暗影详情
@@ -173,7 +177,7 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   structDatas`，走 `ResolveTeamBattle`/`WriteTeamStructDatas`，不扣次数、
   不改排名、不发奖，证据与断言见 `M13_ARENA.md` §3.5。
 - M46 后续待办（按优先级）：继续补 §8.32 剩余官方证据项；
-  训练师专精模型（111000 天赋）。
+  M46g 剩余未知证据项；低优先 PVP 八强回放 0x2A39/0x2A36、幻影奖章面板 0x4DBD。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 

@@ -11952,16 +11952,14 @@ bool Handle_PM_TopLevelManager__cs_ger2_unlimitlevel_up(SessionContext* session,
 bool Handle_PM_TrainerData__cs_trSpecial_clear(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
   (void)in;
-  (void)out;
   std::printf("[cs_trSpecial_clear] (no params)\n");
-  out->WriteU8(0);
+  out->WriteU8(1);
   return true;
 }
 
 bool Handle_PM_TrainerData__cs_trSpecial_info(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
   (void)in;
-  (void)out;
   std::printf("[cs_trSpecial_info] (no params)\n");
   out->WriteU16(0);
   out->WriteU32(0);
@@ -11971,12 +11969,10 @@ bool Handle_PM_TrainerData__cs_trSpecial_info(SessionContext* session, SerBuffer
 
 bool Handle_PM_TrainerData__cs_trSpecial_select(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
-  (void)in;
-  (void)out;
   uint16_t arg0 = 0;
   in->ReadU16(&arg0);
   std::printf("[cs_trSpecial_select] %llu\n", static_cast<unsigned long long>(arg0));
-  out->WriteU8(0);
+  out->WriteU8(arg0 >= 1001 && arg0 <= 1004 ? 1 : 0);
   return true;
 }
 

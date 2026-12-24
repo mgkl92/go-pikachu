@@ -1781,6 +1781,133 @@ int SelfTest() {
              "skill catalog is available");
     }
 
+    {
+      const pkq::SkillDef* talent_112001 =
+          skill_catalog.FindTalentPoint(112001);
+      const pkq::SkillDef* talent_113001 =
+          skill_catalog.FindTalentPoint(113001);
+      const pkq::SkillDef* talent_114001 =
+          skill_catalog.FindTalentPoint(114001);
+      expect(talent_112001 != nullptr && talent_112001->percent_bp == 400 &&
+                 talent_112001->HasStat(pkq::kSkillStatMask_Attack) &&
+                 talent_113001 != nullptr &&
+                 talent_113001->percent_bp == 400 &&
+                 talent_113001->HasStat(pkq::kSkillStatMask_Hp) &&
+                 talent_114001 != nullptr && talent_114001->flat_value == 6 &&
+                 talent_114001->HasStat(pkq::kSkillStatMask_Tenacity),
+             "111000..114000 friendship trees expose crit/attack/HP/tenacity");
+
+      auto friendship_stats = [&](uint8_t enchant_type, uint16_t spec,
+                                  std::initializer_list<uint32_t> points) {
+        pkq::BattleTeam team;
+        team.camp = 0;
+        pkq::BattleActor actor;
+        actor.max_hp = 10000;
+        actor.hp = 10000;
+        actor.attack = 1000;
+        actor.speed = 1000;
+        actor.slot = 1;
+        actor.camp = 0;
+        actor.enchant_type = enchant_type;
+        actor.trainer_special_id = spec;
+        actor.talent_point_ids.assign(points.begin(), points.end());
+        team.Add(actor);
+        pkq::ApplyTalentPassives(skill_catalog, team);
+        return pkq::StatsResolver().Resolve(team.members[0]);
+      };
+
+      const auto same_water =
+          friendship_stats(1, 1001, {111001, 112001, 113001, 114001});
+      const auto same_flying =
+          friendship_stats(5, 1001, {111001, 112001, 113001, 114001});
+      const auto diff_water =
+          friendship_stats(2, 1001, {111001, 112001, 113001, 114001});
+      const auto no_spec =
+          friendship_stats(1, 0, {111001, 112001, 113001, 114001});
+      expect(same_water.crit == 6 && same_water.attack == 1040 &&
+                 same_water.max_hp == 10400 && same_water.hp == 10400 &&
+                 same_water.tenacity_bp == 6 &&
+                 same_flying.crit == 6 && same_flying.attack == 1040 &&
+                 same_flying.max_hp == 10400 &&
+                 diff_water.crit == 3 && diff_water.attack == 1020 &&
+                 diff_water.max_hp == 10200 && diff_water.hp == 10200 &&
+                 diff_water.tenacity_bp == 3 &&
+                 no_spec.crit == 0 && no_spec.attack == 1000 &&
+                 no_spec.max_hp == 10000 && no_spec.tenacity_bp == 0,
+             "friendship trees pay full stats for matching enchantType, "
+             "half for other spirits, and stay inactive without a "
+             "specialization");
+      expect(friendship_stats(7, 1002, {111001}).crit == 6 &&
+                 friendship_stats(3, 1003, {111001}).crit == 6 &&
+                 friendship_stats(8, 1003, {111001}).crit == 6 &&
+                 friendship_stats(4, 1004, {111001}).crit == 6 &&
+                 friendship_stats(6, 1004, {111001}).crit == 6 &&
+                 friendship_stats(6, 1004, {111001, 112001, 113001, 114001})
+                         .attack == 1040 &&
+                 friendship_stats(6, 1004, {111001, 112001, 113001, 114001})
+                         .max_hp == 10400 &&
+                 friendship_stats(6, 1004, {111001, 112001, 113001, 114001})
+                         .tenacity_bp == 6,
+             "all four specialization pairs (water/flying, fire/psychic, "
+             "grass/rock, electric/fighting) match their two enchantTypes");
+
+      auto make_friendship_battle = [&](bool with_talent,
+                                        uint16_t spec) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero;
+        hero.max_hp = 5000;
+        hero.hp = 5000;
+        hero.attack = 500;
+        hero.speed = 500;
+        hero.slot = 1;
+        hero.camp = 0;
+        hero.enchant_type = 1;
+        hero.trainer_special_id = spec;
+        if (with_talent) hero.talent_point_ids = {111001};
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        pkq::BattleActor foe;
+        foe.max_hp = 5000;
+        foe.hp = 5000;
+        foe.attack = 500;
+        foe.speed = 500;
+        foe.slot = -1;
+        foe.camp = 1;
+        enemy.Add(foe);
+        return pkq::ResolveTeamBattle(player, enemy, 42, 0, 0, &skill_catalog);
+      };
+      const pkq::BattleResult base_battle =
+          make_friendship_battle(false, 0);
+      const pkq::BattleResult empty_spec_battle =
+          make_friendship_battle(true, 0);
+      auto same_battle_log = [](const pkq::BattleResult& a,
+                                const pkq::BattleResult& b) {
+        if (a.win != b.win || a.rounds != b.rounds ||
+            a.log.size() != b.log.size()) {
+          return false;
+        }
+        for (size_t i = 0; i < a.log.size(); ++i) {
+          const pkq::BattleLogEntry& x = a.log[i];
+          const pkq::BattleLogEntry& y = b.log[i];
+          if (x.round != y.round || x.actor != y.actor ||
+              x.damage != y.damage || x.hp_left != y.hp_left ||
+              x.target_slot != y.target_slot ||
+              x.action_id != y.action_id || x.flags != y.flags ||
+              x.heal != y.heal || x.lethal != y.lethal ||
+              x.skill_id != y.skill_id || x.critical != y.critical) {
+            return false;
+          }
+        }
+        return true;
+      };
+      expect(!base_battle.log.empty() &&
+                 same_battle_log(base_battle, empty_spec_battle),
+             "empty trainer specialization keeps seeded battle logs and RNG "
+             "identical");
+    }
+
     const pkq::SkillDef* medal_43028 = skill_catalog.FindMedalSkill(43028);
     expect(medal_43028 != nullptr && medal_43028->id == 43028 &&
                medal_43028->source == pkq::SkillSource::kMain &&

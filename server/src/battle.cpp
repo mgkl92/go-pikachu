@@ -54,6 +54,7 @@ BattleActor MakeActor(const GerProto& proto, uint16_t level) {
   actor.type_id = proto.type_id;
   actor.name = proto.name;
   actor.is_divine = proto.is_divine;
+  actor.enchant_type = proto.enchant_type;
   actor.level = level;
   actor.max_hp = ScaleStat(proto.hp, level);
   actor.hp = actor.max_hp;
@@ -634,6 +635,26 @@ bool DescriptionIncreasesPercent(const std::string& text) {
   return false;
 }
 
+// The four friendship specialization trees (111000..114000) pair each trid
+// with two xml/general enchantType values (xml/item/EnchantTypeIcon +
+// xml/description/trspecail):
+//   trid 1 = water 1 + flying 5
+//   trid 2 = fire 2 + psychic 7
+//   trid 3 = grass 3 + rock 8
+//   trid 4 = electric 4 + fighting 6
+bool ActorMatchesTrainerSpecialization(const BattleActor& actor) {
+  if (!IsValidTrainerSpecialId(actor.trainer_special_id)) return false;
+  const uint16_t trid = static_cast<uint16_t>(actor.trainer_special_id - 1000);
+  const uint8_t type = actor.enchant_type;
+  switch (trid) {
+    case 1: return type == 1 || type == 5;
+    case 2: return type == 2 || type == 7;
+    case 3: return type == 3 || type == 8;
+    case 4: return type == 4 || type == 6;
+    default: return false;
+  }
+}
+
 }  // namespace
 
 void ApplyTalentPassives(const SkillCatalog& skills, BattleTeam& team) {
@@ -648,6 +669,56 @@ void ApplyTalentPassives(const SkillCatalog& skills, BattleTeam& team) {
     for (uint32_t point_id : actor.talent_point_ids) {
       const SkillDef* def = skills.FindTalentPoint(point_id);
       if (def == nullptr) continue;
+      const uint32_t tree = (point_id / 1000u) * 1000u;
+      // 友谊树 (111000..114000 stat rows). The generator marks 111000 rows with
+      // condition_mask Crit because their description mentions 暴击, but they
+      // are unconditional passive crit grants once a specialization is set, so
+      // handle them before the generic condition gate.
+      if (tree >= 111000 && tree <= 114000) {
+        // 友谊树: same-enchant spirits get the full value, all others half.
+        // Without a chosen trainer specialization these rows stay inactive so
+        // untouched roles keep their pre-111000 stats and RNG sequence.
+        if (!IsValidTrainerSpecialId(actor.trainer_special_id)) continue;
+        const bool same_type = ActorMatchesTrainerSpecialization(actor);
+        const auto scaled = [same_type](int32_t value) {
+          return same_type ? value : value / 2;
+        };
+        BattleBuff buff;
+        buff.buff_id = TalentPointBuffId(point_id);
+        buff.is_debuff = false;
+        buff.is_permanent = true;
+        bool has_buff = false;
+        if (tree == 111000 && def->HasStat(kSkillStatMask_Crit) &&
+            def->flat_value > 0) {
+          buff.crit_flat += scaled(def->flat_value);
+          has_buff = true;
+        } else if (tree == 112000 && def->HasStat(kSkillStatMask_Attack) &&
+                   def->percent_bp > 0) {
+          const int32_t percent = scaled(def->percent_bp) / 100;
+          if (percent > 0) {
+            buff.attack_percent += percent;
+            has_buff = true;
+          }
+        } else if (tree == 113000 && def->HasStat(kSkillStatMask_Hp) &&
+                   def->percent_bp > 0) {
+          const int32_t percent = scaled(def->percent_bp) / 100;
+          if (percent > 0) {
+            actor.max_hp = static_cast<uint32_t>(std::min<uint64_t>(
+                std::numeric_limits<uint32_t>::max(),
+                StatsResolver::ScaleByPercent(actor.max_hp, percent)));
+            actor.hp = static_cast<uint32_t>(std::min<uint64_t>(
+                std::min<uint64_t>(actor.max_hp,
+                                   std::numeric_limits<uint32_t>::max()),
+                StatsResolver::ScaleByPercent(actor.hp, percent)));
+            if (actor.hp > actor.max_hp) actor.hp = actor.max_hp;
+          }
+        } else if (tree == 114000 && def->HasStat(kSkillStatMask_Tenacity) &&
+                   def->flat_value > 0) {
+          actor.tenacity_bp += scaled(def->flat_value);
+        }
+        if (has_buff) actor.buffs.push_back(buff);
+        continue;
+      }
       // Conditional/triggered rows need live battle state that this metadata
       // slice does not model yet; keeping them out avoids granting them
       // unconditionally.
@@ -830,8 +901,8 @@ void ApplyTalentBattlePassives(const SkillCatalog& skills, BattleTeam& own,
         }
         continue;
       }
-      // 111000 trainer-specialization crit needs a trainer attribute model
-      // that the server does not store yet; keep it metadata-only.
+      // 111000..114000 specialization stat rows are handled as unconditional
+      // stat passives by ApplyTalentPassives; nothing to do in battle phases.
     }
 
     if (tree == 22000 || tree == 23000) {

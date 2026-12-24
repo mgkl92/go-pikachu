@@ -70,6 +70,9 @@ struct BattleActor {
   uint32_t type_id = 0;
   std::string name;
   bool is_divine = false;  // 神宠: built from a `supergeneral` row
+  // 精灵系别 (xml/general enchantType 1..8), used by the 111000..114000
+  // trainer-specialization talent trees. 0 = unknown / legacy actors.
+  uint8_t enchant_type = 0;
   uint16_t level = 1;
   uint32_t max_hp = 0;
   uint32_t hp = 0;
@@ -100,6 +103,10 @@ struct BattleActor {
   // M46i talent points unlocked by this role (all living team members share
   // the same list); empty for enemies and untouched roles.
   std::vector<uint32_t> talent_point_ids;
+  // 训练师专精 id (0 = none, 1001..1004) shared by the role's team. The
+  // 111000..114000 talent trees scale their stat bonus by whether this
+  // actor's enchant_type matches the specialization pair.
+  uint16_t trainer_special_id = 0;
   uint8_t revive_charges = 0;
   uint16_t revive_hp_percent = 100;
   uint8_t revive_anger_percent = 100;  // 43022: revive restores 50% anger

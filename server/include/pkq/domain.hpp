@@ -68,6 +68,18 @@ struct TalentState {
   int64_t cooldown_until = 0;
 };
 
+// 训练师专精 (M46i, schema v57): mirrors PM_TrainerData's two wire fields.
+// `trainer_id` is the u32 returned by sc_trSpecial_info (+0xd8) and
+// `trainer_special_id` is the u16 specialization (+0xdc): 0 = none, otherwise
+// 1001..1004 = trid 1..4 (water/flying, fire/psychic, grass/rock,
+// electric/fighting).  The client also treats 1000+selection as the field it
+// sends back in cs_trSpecial_select.
+inline constexpr uint16_t kTrainerSpecialMin = 1001;
+inline constexpr uint16_t kTrainerSpecialMax = 1004;
+inline bool IsValidTrainerSpecialId(uint16_t special_id) {
+  return special_id >= kTrainerSpecialMin && special_id <= kTrainerSpecialMax;
+}
+
 struct EquipRecord {
   uint32_t item_id = 0;
   uint64_t ger_id = 0;
@@ -277,6 +289,10 @@ struct Role {
   std::unordered_map<uint32_t, TalentState> talents;
   bool talents_dirty = false;
   uint16_t talent_study_buy_times = 0;
+  // 训练师专精 (M46i, schema v57), persisted in role_trainer.
+  uint32_t trainer_id = 0;
+  uint16_t trainer_special_id = 0;
+  bool trainer_dirty = false;
   [[nodiscard]] Medal* FindMedal(int64_t uid) {
     for (Medal& medal : medals) {
       if (medal.id == uid) return &medal;

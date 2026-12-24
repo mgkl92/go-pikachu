@@ -175,6 +175,7 @@ class Repository {
   bool SaveMedalStates(const Role& role);    // rewrites seen handbook item ids
   bool SaveMedalTasks(const Role& role);     // rewrites claimed medal task ids
   bool SaveTalents(const Role& role);        // rewrites talent frontiers + buy times
+  bool SaveTrainer(const Role& role);        // upserts role_trainer (v57)
   // 装备槽 (schema v52): rewrites item_equip when equips_dirty is set and
   // prunes rows whose item/ger vanished.
   bool SaveEquips(Role& role);
@@ -232,6 +233,7 @@ class Repository {
   bool LoadMedalStates(Role* role);
   bool LoadMedalTasks(Role* role);
   bool LoadTalents(Role* role);
+  bool LoadTrainer(Role* role);
   bool LoadEquips(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);

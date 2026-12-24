@@ -2751,7 +2751,21 @@ python3 tools/vertical_slice.py 23693 m46fb
     （严格 `target.hp*10000 < target.max_hp*percent_bp`）的对应 `flat_value`；
     无 `skills` 目录或目标未低于阈值时保持原路径。`CastSkill` 的主动技能倍率管线
     未引入护甲/法抗公式，仍不消费双穿。
-  - 仍未接入：111000 需要训练师专精属性模型（服务端未存）。
+  - **111000..114000 训练师专精（schema v57）**：`PM_TrainerData` 的两个字段落在
+    `Role::trainer_id`（sc_trSpecial_info u32 `+0xd8`）与
+    `Role::trainer_special_id`（u16 `+0xdc`：0 未选，1001..1004 = trid 1..4）。
+    协议 `cs_trSpecial_info 0x3B61 → {u16 special,u32 trainer,u32 rewardCount}`、
+    `cs_trSpecial_select 0x3B63 {u16} → {u8 status}`（合法 id 写库并回 1）、
+    `cs_trSpecial_clear 0x3B65 → {u8 status}` 清零；客户端创建/专精面板据此选初始
+    精灵并刷新 0x3B64/0x3B66。四个友谊树按 trid 对应 `xml/general.enchantType`
+    两系：1↔{水1,飞行5}、2↔{火2,超能7}、3↔{草3,岩石8}、4↔{雷4,格斗6}
+    （`EnchantTypeIcon` 名称 + `trspecail` 注释）。`BattleActor` 新增
+    `enchant_type`（`MakeActor` 从 GerProto 填）与 `trainer_special_id`
+    （`AttachTalentLoadout` 从 Role 填，含 free-fight 对手）。`ApplyTalentPassives`
+    对 111000（暴击 flat）、112000（攻击 %）、113000（生命 %）、114000（韧性 flat）
+    按同系全额 / 异系整数折半结算；生成表把 111000 标成 `condition_mask=2`
+    （描述含“暴击”），因此这四棵树在通用条件闸门前单独处理。未选专精（0）时
+    四棵树保持不生效，seed/战斗日志与无天赋完全一致（无额外 RNG 消费）。
 
 #### 自测与验证
 
@@ -2769,7 +2783,11 @@ python3 tools/vertical_slice.py 23693 m46fb
   字段 44 保留、v55→v56 幂等迁移；`vertical_slice.py` 新增 1 条天赋切片（428→429 PASS）
   覆盖 level 1 空态与 study/undo/cooldown 拒绝、type 7 两次购买与字段 44；
   战斗切片扩展为要求固定 seed 重放与实时结算完全一致（覆盖零穿透默认路径）。
-- `stub_report.py --no-log`：281 implemented / 975 stubs；`--self-test`、ctest 1/1、
+- 训练师专精后续新增 phase 83（3 条，295→298 PASS：0x3B61/63/65 往返、非法 id 拒绝、
+  1001 选后 SIGKILL 保留 `role_trainer`、clear 后删行并跨重启保持、v56→v57 幂等迁移）
+  与 `vertical_slice.py` 1 条协议切片（435→436 PASS）；`--self-test` 补 111000..114000
+  四树同系全额/异系折半/无专精不生效、四组系别映射、空专精同 seed 日志完全一致。
+- `stub_report.py --no-log`：285 implemented / 971 stubs；`--self-test`、ctest 1/1、
   `git diff --check` 全绿；测试仅使用临时端口与临时库，未触碰 12381/12380。
 
 ### 8.32 M46g 复核与真机取证：槽位/状态码/任务行已修正，剩余未知项

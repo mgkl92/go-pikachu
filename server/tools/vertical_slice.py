@@ -13638,6 +13638,50 @@ def run(port: int, account: str) -> bool:
         f"{tal_diamond2} field44={tal_field44}")
     tal.close()
 
+    # M46i trainer specialization protocol (PM_TrainerData): sc_trSpecial_info
+    # is {u16 specailID, u32 trainerID, u32 rewardInfoCount}; select/clear answer
+    # one status byte (1 = applied) and only valid 1001..1004 ids are accepted.
+    trs = login_extra(account + "_trspecial")
+
+    def trs_info(cli: "Client") -> tuple[int, int, int]:
+        rr = Reader(cli.call(0x3B61).payload)
+        out = (rr.u16(), rr.u32(), rr.u32())
+        assert rr.pos == len(rr.data)
+        return out
+
+    def trs_select(cli: "Client", spec: int) -> int:
+        rr = Reader(cli.call(0x3B63, struct.pack(">H", spec)).payload)
+        code = rr.u8()
+        assert rr.pos == len(rr.data)
+        return code
+
+    def trs_clear(cli: "Client") -> int:
+        rr = Reader(cli.call(0x3B65).payload)
+        code = rr.u8()
+        assert rr.pos == len(rr.data)
+        return code
+
+    trs_info0 = trs_info(trs)
+    trs_bad = (trs_select(trs, 1000), trs_select(trs, 1005))
+    trs_info_bad = trs_info(trs)
+    trs_cycle = []
+    for spec in (1001, 1002, 1003, 1004):
+        code = trs_select(trs, spec)
+        trs_cycle.append((code, trs_info(trs)))
+    trs_clear_code = trs_clear(trs)
+    trs_info_cleared = trs_info(trs)
+    failures += not step(
+        "M46i trainer specialization info/select/clear: empty initial state, "
+        "invalid ids refused, 1001..1004 round-trip and clear resets",
+        trs_info0 == (0, 0, 0) and trs_bad == (0, 0)
+        and trs_info_bad == (0, 0, 0)
+        and trs_cycle == [(1, (1001, 0, 0)), (1, (1002, 0, 0)),
+                          (1, (1003, 0, 0)), (1, (1004, 0, 0))]
+        and trs_clear_code == 1 and trs_info_cleared == (0, 0, 0),
+        f"info0={trs_info0} bad={trs_bad}/{trs_info_bad} "
+        f"cycle={trs_cycle} clear={trs_clear_code}/{trs_info_cleared}")
+    trs.close()
+
     viewer.close()
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

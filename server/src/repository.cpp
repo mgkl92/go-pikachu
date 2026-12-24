@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 56;
+constexpr int kSchemaVersion = 57;
 
 namespace {
 
@@ -1292,6 +1292,20 @@ bool Repository::Migrate() {
     version = 56;
     if (!SetUserVersion(version)) return false;
   }
+  // v56 -> v57: trainer specialization (PM_TrainerData). One row per role
+  // stores the sc_trSpecial_info u32 trainer id and u16 specialization id
+  // (0 = none, 1001..1004 = trid 1..4). CREATE TABLE IF NOT EXISTS keeps the
+  // migration idempotent for fixture databases with a rewound user_version.
+  if (version < 57) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_trainer("
+              "role_id INTEGER PRIMARY KEY REFERENCES role(id),"
+              "trainer_id INTEGER NOT NULL DEFAULT 0,"
+              "special_id INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    version = 57;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1415,6 +1429,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadMedalStates(&role);
   LoadMedalTasks(&role);
   LoadTalents(&role);
+  LoadTrainer(&role);
   LoadEquips(&role);
   LoadFormation(&role);
   LoadDungeonClears(&role);
@@ -1574,6 +1589,19 @@ bool Repository::LoadTalents(Role* role) {
       role->talent_study_buy_times =
           static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 0));
     }
+  }
+  return true;
+}
+
+bool Repository::LoadTrainer(Role* role) {
+  Statement stmt(db_, "SELECT trainer_id,special_id FROM role_trainer WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->trainer_id = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+    const uint16_t special =
+        static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 1));
+    role->trainer_special_id =
+        IsValidTrainerSpecialId(special) ? special : 0;
   }
   return true;
 }
@@ -1995,6 +2023,24 @@ bool Repository::SaveTalents(const Role& role) {
   return true;
 }
 
+bool Repository::SaveTrainer(const Role& role) {
+  if (!role.trainer_dirty) return true;
+  if (role.trainer_id == 0 && role.trainer_special_id == 0) {
+    Statement del(db_, "DELETE FROM role_trainer WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    return sqlite3_step(del.stmt) == SQLITE_DONE;
+  }
+  Statement stmt(db_,
+                 "INSERT INTO role_trainer(role_id,trainer_id,special_id) "
+                 "VALUES(?1,?2,?3) "
+                 "ON CONFLICT(role_id) DO UPDATE SET "
+                 "trainer_id=?2,special_id=?3");
+  stmt.BindInt64(1, role.id);
+  stmt.BindInt64(2, role.trainer_id);
+  stmt.BindInt(3, role.trainer_special_id);
+  return sqlite3_step(stmt.stmt) == SQLITE_DONE;
+}
+
 bool Repository::SaveItems(const Role& role) {
   // A stack consumed down to zero is erased from role.items, so an upsert-only
   // save left its last nonzero row in the table and LoadItems resurrected it on
@@ -2080,6 +2126,7 @@ bool Repository::SaveRole(Role& role) {
   const bool medal_states_ok = SaveMedalStates(role);
   const bool medal_tasks_ok = SaveMedalTasks(role);
   const bool talents_ok = SaveTalents(role);
+  const bool trainer_ok = SaveTrainer(role);
   const bool equips_ok = SaveEquips(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
@@ -2106,7 +2153,8 @@ bool Repository::SaveRole(Role& role) {
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !formation_ok || !items_ok || !medals_ok || !medal_states_ok ||
-      !medal_tasks_ok || !talents_ok || !equips_ok || !clears_ok || !rewards_ok || !attempts_ok ||
+      !medal_tasks_ok || !talents_ok || !trainer_ok || !equips_ok || !clears_ok ||
+      !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
       !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
@@ -2144,6 +2192,7 @@ bool Repository::SaveRole(Role& role) {
   role.dragon_dirty = false;
   role.karos_dirty = false;
   role.talents_dirty = false;
+  role.trainer_dirty = false;
   return true;
 }
 

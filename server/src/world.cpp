@@ -795,6 +795,7 @@ void AttachMedalLoadout(const Catalog& catalog, const Role& role, const Ger& ger
 // rows would double-count the tree.
 void AttachTalentLoadout(const Catalog& catalog, const Role& role,
                          BattleActor* actor) {
+  actor->trainer_special_id = role.trainer_special_id;
   if (role.talents.empty()) return;
   for (const auto& [talent_id, state] : role.talents) {
     if (state.now_active == 0) continue;
@@ -2128,6 +2129,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdMedalBreak: OnMedalBreak(session, in, out); break;
     case kCmdMedalDestroy: OnMedalDestroy(session, in, out); break;
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
+    case kCmdTrSpecialSelect: OnTrSpecialSelect(session, in, out); break;
+    case kCmdTrSpecialClear: OnTrSpecialClear(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerStandup: OnGerStandup(session, in, out); break;
     case kCmdGerMovePos: OnGerMovePos(session, in, out); break;
@@ -4750,16 +4753,57 @@ void World::OnMedalDestroy(SessionState* session, SerBuffer* in, SerBuffer* out)
 }
 
 void World::OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  (void)session;
   (void)in;
   // PM_TrainerData::sc_trSpecial_info @0x1c0fa44 reads:
-  //   u16 -> this+0xdc, u32 -> this+0xd8, then PM_RewardInfo (u32 count).
-  // The client builds its starter-spirit list from these two values; while they
-  // were both zero the list stayed empty, which is why TK_SceneRoleCreate showed
-  // seven sprites stacked at one point and never sent cs_role_select_ger.
-  out->WriteU16(1);            // one selectable starter
-  out->WriteU32(kStarterTypeId);
-  out->WriteU32(0);            // reward list: empty
+  //   u16 specailID -> this+0xdc, u32 trainerID -> this+0xd8, then
+  //   PM_RewardInfo (u32 row count; zero = no forget cost rows).
+  // PM_LayerSelectMonster::init uses specailID (1001..1004) to choose the
+  // starter spirit: 1001 water 5100 / 1002 fire 5120 / 1003 grass 5020 /
+  // 1004 electric 5130. 0 means no specialization selected yet.
+  const Role* role = RoleOf(session);
+  out->WriteU16(role == nullptr ? 0 : role->trainer_special_id);
+  out->WriteU32(role == nullptr ? 0 : role->trainer_id);
+  out->WriteU32(0);  // PM_RewardInfo batch count: empty forget cost
+}
+
+void World::OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  uint16_t special_id = 0;
+  Role* role = RoleOf(session);
+  // cs_trSpecial_select @0x1d0faa0 writes the u16 specialization (trid+1000).
+  // sc_trSpecial_select @0x1d0fb88 reads one u8 and only swaps the active id on
+  // 1; any other value leaves the old selection untouched.
+  if (role == nullptr || !in->ReadU16(&special_id) ||
+      !IsValidTrainerSpecialId(special_id)) {
+    out->WriteU8(0);
+    std::printf("[world] trSpecial select refused role=%lld spec=%u\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id),
+                static_cast<unsigned>(special_id));
+    return;
+  }
+  role->trainer_special_id = special_id;
+  role->trainer_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  std::printf("[world] trSpecial select role=%lld spec=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(special_id));
+}
+
+void World::OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  // cs_trSpecial_clear @0x1d0fbf4 carries no fields; sc_trSpecial_clear
+  // @0x1d0fcc8 resets +0xdc on 1 and only displays a toast on 2/3.
+  if (role == nullptr) {
+    out->WriteU8(0);
+    return;
+  }
+  role->trainer_special_id = 0;
+  role->trainer_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(1);
+  std::printf("[world] trSpecial clear role=%lld\n",
+              static_cast<long long>(role->id));
 }
 
 void World::WriteGerPosListPayload(const Role* role, SerBuffer* out) {

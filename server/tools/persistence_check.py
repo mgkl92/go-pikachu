@@ -147,6 +147,10 @@ What the check owns:
      formula, cost items 20035/20147, rank-up gate, cooldown speedup, type-7
      study-time purchase and role_info field 44 survive SIGKILL, and a v55
      fixture migrates idempotently.
+  37. M46i 训练师专精 (phase 83, schema v57): cs_trSpecial_info (0x3b61),
+     cs_trSpecial_select (0x3b63) and cs_trSpecial_clear (0x3b65) over
+     role_trainer; invalid ids are refused, 1001..1004 round-trip, selection
+     survives SIGKILL, clear deletes the row, and a v56 fixture migrates.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -366,7 +370,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 56
+SCHEMA_VERSION = 57
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -9510,6 +9514,107 @@ def main() -> int:
             f"bag1=({m82_bag1.get(20043)},{m82_bag1.get(7805)},"
             f"{m82_bag1.get(7270)}) coin2={m82_coin2} "
             f"after={m82_recast_after} kept={m82_kept}")
+
+        print("phase 83: M46i 训练师专精协议 (0x3B61/63/65) 与 role_trainer 持久化 (schema v57)")
+        m83_acct = account + "tr83"
+        m83 = login(args.port, m83_acct)
+
+        def m83_info(cli: "Client") -> tuple[int, int, int]:
+            rr = Reader(cli.call(0x3B61).payload)
+            out = (rr.u16(), rr.u32(), rr.u32())
+            assert rr.pos == len(rr.data)
+            return out
+
+        def m83_select(cli: "Client", spec: int) -> int:
+            rr = Reader(cli.call(0x3B63, struct.pack(">H", spec)).payload)
+            code = rr.u8()
+            assert rr.pos == len(rr.data)
+            return code
+
+        def m83_clear(cli: "Client") -> int:
+            rr = Reader(cli.call(0x3B65).payload)
+            code = rr.u8()
+            assert rr.pos == len(rr.data)
+            return code
+
+        m83_info0 = m83_info(m83)
+        m83_bad_low = m83_select(m83, 1000)
+        m83_bad_high = m83_select(m83, 1005)
+        m83_info_bad = m83_info(m83)
+        m83_sel1 = m83_select(m83, 1001)
+        m83_info1 = m83_info(m83)
+        m83.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        m83_row1 = con.execute(
+            "SELECT trainer_id,special_id FROM role_trainer "
+            "WHERE role_id=(SELECT id FROM role WHERE name=?)",
+            (m83_acct,)).fetchall()
+        con.close()
+        server.start()
+        m83 = login(args.port, m83_acct)
+        m83_info_kept = m83_info(m83)
+        m83_sel2 = m83_select(m83, 1002)
+        m83_info2 = m83_info(m83)
+        m83_clear_ok = m83_clear(m83)
+        m83_info_cleared = m83_info(m83)
+        m83.close()
+        failures += not step(
+            "cs_trSpecial_info/select/clear round-trip and 1001+select persists "
+            "through SIGKILL while invalid ids are refused",
+            m83_info0 == (0, 0, 0) and m83_bad_low == 0 and m83_bad_high == 0
+            and m83_info_bad == (0, 0, 0) and m83_sel1 == 1
+            and m83_info1 == (1001, 0, 0) and m83_row1 == [(0, 1001)]
+            and m83_info_kept == (1001, 0, 0) and m83_sel2 == 1
+            and m83_info2 == (1002, 0, 0) and m83_clear_ok == 1
+            and m83_info_cleared == (0, 0, 0),
+            f"info0={m83_info0} bad={m83_bad_low}/{m83_bad_high}/"
+            f"{m83_info_bad} sel1={m83_sel1}/{m83_info1} row1={m83_row1} "
+            f"kept={m83_info_kept} sel2={m83_sel2}/{m83_info2} "
+            f"clear={m83_clear_ok}/{m83_info_cleared}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        m83_row_gone = con.execute(
+            "SELECT trainer_id,special_id FROM role_trainer "
+            "WHERE role_id=(SELECT id FROM role WHERE name=?)",
+            (m83_acct,)).fetchall()
+        con.close()
+        server.start()
+        m83 = login(args.port, m83_acct)
+        m83_info_after_clear = m83_info(m83)
+        m83.close()
+        failures += not step(
+            "cleared trainer specialization deletes the role_trainer row and "
+            "stays cleared after SIGKILL",
+            m83_row_gone == [] and m83_info_after_clear == (0, 0, 0),
+            f"row={m83_row_gone} info={m83_info_after_clear}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_trainer")
+        con.execute("PRAGMA user_version=56")
+        con.commit()
+        con.close()
+        server.start()
+        m83_legacy = login(args.port, account + "tr83legacy")
+        m83_legacy_info = m83_info(m83_legacy)
+        m83_legacy.close()
+        con = sqlite3.connect(args.db)
+        m83_version = con.execute("PRAGMA user_version").fetchone()[0]
+        m83_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='role_trainer'").fetchall()]
+        m83_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(role_trainer)").fetchall()]
+        con.close()
+        failures += not step(
+            "a v56 database migrates idempotently to v57 with role_trainer",
+            m83_version == SCHEMA_VERSION and m83_tables == ["role_trainer"]
+            and m83_cols == ["role_id", "trainer_id", "special_id"]
+            and m83_legacy_info == (0, 0, 0),
+            f"version={m83_version} tables={m83_tables} cols={m83_cols} "
+            f"info={m83_legacy_info}")
 
     finally:
         server.stop()
