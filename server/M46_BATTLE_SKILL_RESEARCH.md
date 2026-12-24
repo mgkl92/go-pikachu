@@ -2742,9 +2742,16 @@ python3 tools/vertical_slice.py 23693 m46fb
     追加护甲/法抗，并按存活数动态开关；62000 每回合叠加破甲/法穿；81000 每回合
     扣全体敌人能量；101000 每回合给全体己方回能量（上限 `energy_max + 100`）。
   - `kRoundEnd`：63000 按 `max_hp * percent_bp / 10000` 治疗全体己方并写 heal 日志。
-  - 仍未接入：111000 需要训练师专精属性模型（服务端未存）；71000 的低血量目标
-    破甲/法穿条件需要按目标动态注入属性，而当前 `DamageFromRoll` 尚未消费
-    `armor_break/magic_pen`，两者保持 metadata-only 并登记待办。
+  - `71000` 低血量目标动态破甲/法穿已接入：`ResolveAttackDamageType` 按
+    `SkillDef::damage_type` 区分物理（5..8 消费 `armor_break`）、法术（1..4 消费
+    `magic_pen`）、特殊（0 不消费）；`DamageFromRoll` 新增可选
+    `armor_break/magic_pen/damage_type` 参数，将 `defender_max_hp/40` 的 mitigation
+    扣减至 0 为止，零穿透时结果与 RNG 序列不变。`basic_attack` 与决斗
+    `perform_hit` 每次命中前按目标当前血量动态累加攻击者 `LowHpTarget` 天赋
+    （严格 `target.hp*10000 < target.max_hp*percent_bp`）的对应 `flat_value`；
+    无 `skills` 目录或目标未低于阈值时保持原路径。`CastSkill` 的主动技能倍率管线
+    未引入护甲/法抗公式，仍不消费双穿。
+  - 仍未接入：111000 需要训练师专精属性模型（服务端未存）。
 
 #### 自测与验证
 
@@ -2753,12 +2760,15 @@ python3 tools/vertical_slice.py 23693 m46fb
   生命 10000→11000、双穿/双抗/命中/韧性/抗晕与条件行跳过）；另覆盖控制抗性
   （100% 抗晕/韧性、沉默只受韧性、必中控制缩放）、前后排暴击/闪避、22000/23000
   动态条件、62000 逐回合叠加、81000/101000 能量、91000/94000 入场减益、63000
-  回合治疗及 `ResolveTeamBattle` 管线日志。
+  回合治疗及 `ResolveTeamBattle` 管线日志；`71000` 断言覆盖生成表阈值/双属性、
+  `DamageFromRoll` 物理/法术/特殊与穿透封顶，以及同一 seed 下低血量目标 +2、
+  恰好 30% 不触发、无目录不触发的动态对比。
 - `persistence_check.py` 新增 phase 80（11 条，282→293 PASS）：空初始态/等级 30 拒绝、
   level 150 rest=2420、锁 code 5、首学扣 20035、循环到 200 点前沿、rank-up 缺 20147
   code 6、邮寄 60×20147 成功后清堆叠、undo 退还 frontier、SIGKILL 后前沿/冷却/次数/
   字段 44 保留、v55→v56 幂等迁移；`vertical_slice.py` 新增 1 条天赋切片（428→429 PASS）
-  覆盖 level 1 空态与 study/undo/cooldown 拒绝、type 7 两次购买与字段 44。
+  覆盖 level 1 空态与 study/undo/cooldown 拒绝、type 7 两次购买与字段 44；
+  战斗切片扩展为要求固定 seed 重放与实时结算完全一致（覆盖零穿透默认路径）。
 - `stub_report.py --no-log`：281 implemented / 975 stubs；`--self-test`、ctest 1/1、
   `git diff --check` 全绿；测试仅使用临时端口与临时库，未触碰 12381/12380。
 

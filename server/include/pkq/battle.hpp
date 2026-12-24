@@ -192,6 +192,15 @@ struct BattleStats {
   int32_t damage_dealt_percent = 0;
 };
 
+// Deterministic damage roll shared by basic attacks and duel attacks.
+// `damage_type` follows SkillDef::damage_type: 5..8 consume armor_break,
+// 1..4 consume magic_pen, and 0 consumes neither. Penetration only reduces the
+// built-in defense mitigation (defender_max_hp / 40) and never goes below zero.
+uint64_t DamageFromRoll(uint64_t attack, uint64_t defender_max_hp, uint64_t roll,
+                        int32_t damage_taken_percent,
+                        uint64_t armor_break = 0, uint64_t magic_pen = 0,
+                        uint8_t damage_type = 0);
+
 // Keeps the wire/domain actor fields and runtime buff modifiers separate from
 // stored state. No client-side buff display config is consulted here: the
 // server is authoritative for all numbers.

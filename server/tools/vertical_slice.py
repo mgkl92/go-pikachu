@@ -4399,9 +4399,11 @@ def run(port: int, account: str) -> bool:
     r2 = Reader(client.call(CMD_REPLAY, request).payload)
     code2 = r2.u8(); r2.u64(); win2 = r2.u8(); n2 = r2.u16()
     log2 = [(r2.u8(), r2.u8(), r2.u32(), r2.u32()) for _ in range(n2)]
-    failures += not step("same seed replays identically",
-                         code1 == 0 and code2 == 0 and win1 == win2 and log1 == log2,
-                         f"rounds={n1} win={win1}")
+    failures += not step(
+        "same seed replays identically and reproduces the live settlement",
+        code1 == 0 and code2 == 0 and win1 == win2 and log1 == log2
+        and win1 == win and log1 == log,
+        f"rounds={n1} win={win1} live={win}/{len(log)}")
 
     # 10. progress after the first clear: chapter 1001 reports the cleared
     # dungeon and its count; 1002 stays hidden because 30002 is still open.

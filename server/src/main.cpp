@@ -1711,6 +1711,76 @@ int SelfTest() {
              "ResolveTeamBattle runs conditional round-end talent healing");
     }
 
+    {
+      const pkq::SkillDef* talent_71001 =
+          skill_catalog.FindTalentPoint(71001);
+      expect(talent_71001 != nullptr &&
+                 talent_71001->HasCondition(
+                     pkq::kSkillConditionMask_LowHpTarget) &&
+                 talent_71001->percent_bp == 3000 &&
+                 talent_71001->flat_value == 2 &&
+                 talent_71001->HasStat(pkq::kSkillStatMask_ArmorBreak) &&
+                 talent_71001->HasStat(pkq::kSkillStatMask_MagicPen),
+             "talent 71001 tracks the 30% target HP break/pen threshold");
+
+      // Zero penetration keeps the original roll formula; physical damage
+      // consumes armor_break, magic damage consumes magic_pen, and special
+      // damage consumes neither. Penetration floors mitigation at zero.
+      expect(pkq::DamageFromRoll(1000, 4000, 100, 0) == 500 &&
+                 pkq::DamageFromRoll(1000, 4000, 100, 0, 0, 0, 6) == 500 &&
+                 pkq::DamageFromRoll(1000, 4000, 100, 0, 30, 0, 6) == 530 &&
+                 pkq::DamageFromRoll(1000, 4000, 100, 0, 0, 100, 2) == 600 &&
+                 pkq::DamageFromRoll(1000, 4000, 100, 0, 30, 100, 2) == 600 &&
+                 pkq::DamageFromRoll(1000, 4000, 100, 0, 100, 0, 2) == 500 &&
+                 pkq::DamageFromRoll(1000, 4000, 100, 0, 30, 100, 0) == 500 &&
+                 pkq::DamageFromRoll(1000, 4000, 100, 0, 500, 0, 6) == 600,
+             "DamageFromRoll consumes armor_break/magic_pen by damage type "
+             "without changing the zero-penetration path");
+
+      auto run_basic_damage = [&](uint32_t defender_hp, bool with_talent,
+                                  bool with_catalog) -> uint32_t {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero;
+        hero.max_hp = 100000;
+        hero.hp = 100000;
+        hero.attack = 1000;
+        hero.speed = 1000;
+        hero.slot = 1;
+        if (with_talent) hero.talent_point_ids = {71001};
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        pkq::BattleActor target;
+        target.max_hp = 4000;
+        target.hp = defender_hp;
+        target.attack = 1;
+        target.speed = 1;
+        target.slot = -1;
+        enemy.Add(target);
+        const pkq::BattleResult result = pkq::ResolveTeamBattle(
+            player, enemy, 7, 0, 0, with_catalog ? &skill_catalog : nullptr);
+        for (const pkq::BattleLogEntry& entry : result.log) {
+          if (entry.action_id == 21 && entry.actor == 0 && entry.damage > 0) {
+            return entry.damage;
+          }
+        }
+        return 0;
+      };
+      const uint32_t low_base = run_basic_damage(1000, false, true);
+      const uint32_t low_talent = run_basic_damage(1000, true, true);
+      const uint32_t low_no_catalog = run_basic_damage(1000, true, false);
+      const uint32_t exact_threshold_base =
+          run_basic_damage(1200, false, true);
+      const uint32_t exact_threshold_talent =
+          run_basic_damage(1200, true, true);
+      expect(low_base > 1 && low_talent == low_base + 2 &&
+                 low_no_catalog == low_base &&
+                 exact_threshold_talent == exact_threshold_base,
+             "71000 adds dynamic break/pen only below 30% target HP when the "
+             "skill catalog is available");
+    }
+
     const pkq::SkillDef* medal_43028 = skill_catalog.FindMedalSkill(43028);
     expect(medal_43028 != nullptr && medal_43028->id == 43028 &&
                medal_43028->source == pkq::SkillSource::kMain &&

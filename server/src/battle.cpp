@@ -12,10 +12,26 @@
 namespace pkq {
 namespace {
 
+uint64_t RollSpread(std::mt19937_64* rng, uint64_t attack) {
+  const uint64_t spread = std::max<uint64_t>(1, attack / 4);
+  std::uniform_int_distribution<uint64_t> roll(0, spread);
+  return roll(*rng);
+}
+
+}  // namespace
+
 uint64_t DamageFromRoll(uint64_t attack, uint64_t defender_max_hp, uint64_t roll,
-                        int32_t damage_taken_percent) {
+                        int32_t damage_taken_percent, uint64_t armor_break,
+                        uint64_t magic_pen, uint8_t damage_type) {
   const uint64_t base = std::max<uint64_t>(1, attack / 2);
-  const uint64_t mitigation = defender_max_hp / 40;
+  uint64_t mitigation = defender_max_hp / 40;
+  uint64_t penetration = 0;
+  if (damage_type >= 5 && damage_type <= 8) {
+    penetration = armor_break;
+  } else if (damage_type >= 1 && damage_type <= 4) {
+    penetration = magic_pen;
+  }
+  mitigation = penetration >= mitigation ? 0 : mitigation - penetration;
   const int64_t raw = static_cast<int64_t>(base) + static_cast<int64_t>(roll) -
                       static_cast<int64_t>(mitigation);
   uint64_t damage = raw <= 0 ? 1u : static_cast<uint64_t>(raw);
@@ -27,14 +43,6 @@ uint64_t DamageFromRoll(uint64_t attack, uint64_t defender_max_hp, uint64_t roll
   }
   return std::max<uint64_t>(1, damage);
 }
-
-uint64_t RollSpread(std::mt19937_64* rng, uint64_t attack) {
-  const uint64_t spread = std::max<uint64_t>(1, attack / 4);
-  std::uniform_int_distribution<uint64_t> roll(0, spread);
-  return roll(*rng);
-}
-
-}  // namespace
 
 uint32_t ScaleStat(uint32_t base, uint16_t level) {
   if (level <= 1) return base;
@@ -569,6 +577,45 @@ void ApplyAwakeStartup(const SkillCatalog& skills, BattleTeam& team) {
 }
 
 namespace {
+
+uint8_t ResolveAttackDamageType(const SkillCatalog* skills, uint16_t skill_id) {
+  if (skills == nullptr) return 0;
+  // Empty/missing skill slots perform a physical basic attack.
+  if (skill_id == 0) return 5;
+  if (const SkillDef* awake = skills->FindAwake(skill_id)) {
+    return awake->damage_type;
+  }
+  const SkillDef* def = skills->Find(skill_id);
+  return def == nullptr ? 5 : def->damage_type;
+}
+
+void AddTargetLowHpTalentPenetration(const SkillCatalog* skills,
+                                     const BattleActor& attacker,
+                                     const BattleActor& defender,
+                                     uint64_t* armor_break,
+                                     uint64_t* magic_pen) {
+  if (skills == nullptr || defender.max_hp == 0 || defender.hp == 0) return;
+  for (uint32_t point_id : attacker.talent_point_ids) {
+    const SkillDef* def = skills->FindTalentPoint(point_id);
+    if (def == nullptr ||
+        !def->HasCondition(kSkillConditionMask_LowHpTarget) ||
+        def->percent_bp <= 0 || def->flat_value <= 0) {
+      continue;
+    }
+    const uint64_t threshold =
+        static_cast<uint64_t>(defender.max_hp) *
+        static_cast<uint64_t>(def->percent_bp);
+    const uint64_t scaled_hp =
+        static_cast<uint64_t>(defender.hp) * 10000ULL;
+    if (scaled_hp >= threshold) continue;  // strictly below the HP threshold
+    if (def->HasStat(kSkillStatMask_ArmorBreak) && armor_break != nullptr) {
+      *armor_break += static_cast<uint64_t>(def->flat_value);
+    }
+    if (def->HasStat(kSkillStatMask_MagicPen) && magic_pen != nullptr) {
+      *magic_pen += static_cast<uint64_t>(def->flat_value);
+    }
+  }
+}
 
 bool DescriptionIncreasesPercent(const std::string& text) {
   size_t pos = 0;
@@ -1510,6 +1557,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     if (try_interrupt_medal_attack(defender_team)) return;
     const BattleStats attacker_stats = resolver.Resolve(attacker);
     const BattleStats defender_stats = resolver.Resolve(defender);
+    uint64_t armor_break = attacker_stats.armor_break;
+    uint64_t magic_pen = attacker_stats.magic_pen;
+    AddTargetLowHpTalentPenetration(skills, attacker, defender, &armor_break,
+                                    &magic_pen);
+    const uint8_t damage_type = ResolveAttackDamageType(skills, skill_id);
     DodgeRedirect dodge_redirect;
     if (TryNegateIncomingDamage(defender, defender_team, attacker, rng,
                                 &teams[1 - defender.camp], &dodge_redirect)) {
@@ -1517,7 +1569,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           dodge_redirect.recipient->hp > 0) {
         const uint64_t roll = RollSpread(&rng, attacker_stats.attack);
         uint64_t redirected_base = DamageFromRoll(
-            attacker_stats.attack, defender_stats.max_hp, roll, 0);
+            attacker_stats.attack, defender_stats.max_hp, roll, 0,
+            armor_break, magic_pen, damage_type);
         redirected_base = StatsResolver::ScaleByPercent(
             redirected_base, attacker_stats.damage_dealt_percent);
         const uint64_t redirected_raw = std::max<uint64_t>(
@@ -1552,7 +1605,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
     const uint64_t roll = RollSpread(&rng, attacker_stats.attack);
     uint64_t raw_damage = DamageFromRoll(
-        attacker_stats.attack, defender_stats.max_hp, roll, 0);
+        attacker_stats.attack, defender_stats.max_hp, roll, 0,
+        armor_break, magic_pen, damage_type);
     raw_damage = StatsResolver::ScaleByPercent(
         raw_damage, attacker_stats.damage_dealt_percent);
     uint32_t mark_buff_id = 0;
@@ -3216,8 +3270,15 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       if (atk.hp == 0 || def.hp == 0) return;
       const BattleStats atk_stats = resolver.Resolve(atk);
       const BattleStats def_stats = resolver.Resolve(def);
+      uint64_t armor_break = atk_stats.armor_break;
+      uint64_t magic_pen = atk_stats.magic_pen;
+      AddTargetLowHpTalentPenetration(skills, atk, def, &armor_break,
+                                      &magic_pen);
+      const uint8_t damage_type = ResolveAttackDamageType(
+          skills, static_cast<uint16_t>(duel_skill_id));
       const uint64_t roll = RollSpread(&rng, atk_stats.attack);
-      uint64_t raw = DamageFromRoll(atk_stats.attack, def_stats.max_hp, roll, 0);
+      uint64_t raw = DamageFromRoll(atk_stats.attack, def_stats.max_hp, roll, 0,
+                                    armor_break, magic_pen, damage_type);
       raw = StatsResolver::ScaleByPercent(raw, atk_stats.damage_dealt_percent);
       bool critical = force_crit;
       const int32_t crit_bp = crit_chance_bp(atk);
