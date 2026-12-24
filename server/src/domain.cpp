@@ -107,6 +107,7 @@ bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
     if (equips.erase(item_id) != 0) equips_dirty = true;
     if (item_levels.erase(item_id) != 0) item_levels_dirty = true;
     if (item_enchants.erase(item_id) != 0) item_enchants_dirty = true;
+    if (item_up_stars.erase(item_id) != 0) item_up_stars_dirty = true;
   }
   return true;
 }

@@ -1717,6 +1717,48 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       const uint32_t item_id = ToU32(id);
       if (item_id != 0) pink_equips_.insert(item_id);
     }
+    // xml/pink_equip_starup_idmap + xml/pink_equip_starup: pink-equipment
+    // up-star (cs_item_up_star 0x5B0F). `getUpStarConfigID` reads the
+    // `tableid` column of the idmap for the item id and looks up
+    // `tableid * 100 + level` in the cost table; cost_item 0 means max level.
+    {
+      const TsvTable idmap = ParseTsv(
+          ReadFile(decoded_dir + "/xml/pink_equip_starup_idmap"));
+      const int item_col = idmap.ColumnIndex("Qitemid");
+      const int table_col = idmap.ColumnIndex("tableid");
+      if (item_col >= 0 && table_col >= 0) {
+        for (const auto& row : idmap.rows) {
+          if (row.size() <= static_cast<size_t>(item_col) ||
+              row.size() <= static_cast<size_t>(table_col)) {
+            continue;
+          }
+          const uint32_t item_id = ToU32(&row[static_cast<size_t>(item_col)]);
+          const uint32_t table_id = ToU32(&row[static_cast<size_t>(table_col)]);
+          if (item_id == 0 || table_id == 0 || table_id > 0xFFFF) continue;
+          pink_equip_starup_table_[item_id] =
+              static_cast<uint16_t>(table_id);
+        }
+      }
+      const TsvTable costs =
+          ParseTsv(ReadFile(decoded_dir + "/xml/pink_equip_starup"));
+      const int id_col = costs.ColumnIndex("id");
+      const int cost_item_col = costs.ColumnIndex("cost_item");
+      const int cost_num_col = costs.ColumnIndex("cost_num");
+      if (id_col >= 0 && cost_item_col >= 0 && cost_num_col >= 0) {
+        for (const auto& row : costs.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(cost_item_col) ||
+              row.size() <= static_cast<size_t>(cost_num_col)) {
+            continue;
+          }
+          const uint32_t config_id = ToU32(&row[static_cast<size_t>(id_col)]);
+          if (config_id == 0) continue;
+          pink_equip_starup_costs_[config_id] = PinkUpStarCostProto{
+              ToU32(&row[static_cast<size_t>(cost_item_col)]),
+              ToU32(&row[static_cast<size_t>(cost_num_col)])};
+        }
+      }
+    }
     // xml/item/EnchantConsume: target level -> {counsumeStoneNum, ConsumeItem x2}.
     // The client reads this in PM_EnchantManage::initEnchantConsumeXml and
     // indexes it by the enchant level being reached (1-based, max 20).

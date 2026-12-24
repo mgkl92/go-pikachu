@@ -485,6 +485,16 @@ struct EnchantConsumeProto {
   std::vector<EnchantConsumeItemProto> items;
 };
 
+// One `xml/pink_equip_starup` row reached through
+// `PM_DataHelper::getUpStarConfigID(itemID, level) = tableid * 100 + level`.
+// The client's PM_NodePinkEquipmentTrainUpStar::onResetWnd and
+// PM_NodeEquipMentTrainButton::isCanUpStar check `cost_item == 0` as max level;
+// `xml/pink_equip_starup_idmap` maps the 222 pink equipment ids to tableid 1..36.
+struct PinkUpStarCostProto {
+  uint32_t cost_item = 0;
+  uint32_t cost_num = 0;
+};
+
 struct ItemProto {
   uint32_t id = 0;
   uint16_t type = 0;
@@ -1190,6 +1200,23 @@ class Catalog {
     const auto it = enchant_consumes_.find(level);
     return it == enchant_consumes_.end() ? nullptr : &it->second;
   }
+  // `xml/pink_equip_starup`: the cost to raise `item_id` from
+  // target_level-1 to target_level. Returns nullptr when the item is not in the
+  // idmap, the row is missing, or `cost_item == 0` (the client's max-level
+  // sentinel).
+  [[nodiscard]] const PinkUpStarCostProto* FindPinkUpStarCost(
+      uint32_t item_id, uint16_t target_level) const {
+    const auto table_it = pink_equip_starup_table_.find(item_id);
+    if (table_it == pink_equip_starup_table_.end()) return nullptr;
+    const uint32_t config_id =
+        static_cast<uint32_t>(table_it->second) * 100u + target_level;
+    const auto row_it = pink_equip_starup_costs_.find(config_id);
+    if (row_it == pink_equip_starup_costs_.end() ||
+        row_it->second.cost_item == 0) {
+      return nullptr;
+    }
+    return &row_it->second;
+  }
   [[nodiscard]] const DecomposeBookProto* FindDecomposeBook(uint32_t item_id) const {
     const auto it = decompose_book_.find(item_id);
     return it == decompose_book_.end() ? nullptr : &it->second;
@@ -1618,6 +1645,8 @@ class Catalog {
   std::unordered_map<uint32_t, uint16_t> bg_speed_equip_level_rates_;
   std::unordered_set<uint32_t> pink_equips_;
   std::unordered_map<uint8_t, EnchantConsumeProto> enchant_consumes_;
+  std::unordered_map<uint32_t, uint16_t> pink_equip_starup_table_;
+  std::unordered_map<uint32_t, PinkUpStarCostProto> pink_equip_starup_costs_;
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
   std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
   std::vector<uint32_t> decompose_grade_thresholds_;

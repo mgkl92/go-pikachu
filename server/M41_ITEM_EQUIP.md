@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化与附魔（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F`）
+# M41 ItemManager 装备升/降装、强化、附魔与升星（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -11,9 +11,11 @@
 > 改为真实 handler。
 > 切片 5 新增 schema v63（`item_enchant` 表 + v62→v63 迁移），
 > `cs_item_enchant 0x299F → 0x29A0` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **458 PASS**、`persistence_check` **336 PASS**
-> （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条）、
-> `stub_report --no-log` **307 implemented / 949 stubs**；
+> 切片 6 新增 schema v64（`item_up_star` 表 + v63→v64 迁移），
+> `cs_item_up_star 0x5B0F → 0x5B10` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **459 PASS**、`persistence_check` **340 PASS**
+> （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
+> phase 92 切片 6 四条）、`stub_report --no-log` **308 implemented / 948 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -27,9 +29,10 @@
 **不包含**：
 - 不做装备属性/战力计算，不校验物品类型是否允许放进某个槽位（客户端侧限制，
   服务端只做位置合法域与归属校验）；
-- 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化与附魔已在切片 2–5 落地）；
-- 不做装备升星或物品消耗逻辑改造（唯一相关：`Role::ConsumeItem` 归零时同步删除
-  `item_equip` 记录）；
+- 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化、附魔、
+  升星已在切片 2–6 落地）；
+- 物品消耗逻辑不改造（`Role::ConsumeItem` 归零时同步删除 `item_equip` / `item_level` /
+  `item_enchant` / `item_up_star` 对应状态）；
 - 不批量实施 B8 剩余 1001 条协议桩。
 
 ---
@@ -307,10 +310,53 @@
     数据库行、SIGKILL 后 4/1 保留；将行置 20 级后同类型回 4、改火附魔 7030 覆盖回 1 级；
     最终 SIGKILL 后仍为 type2 level1。
 
-## 11. 遗留 / 待办
+## 11. 切片 6：粉色装备升星（`cs_item_up_star 0x5B0F` → `0x5B10`）
+
+- **反编译依据**：
+  - `ItemManager::cs_item_up_star @0x1d97b30` 写
+    `u16 0x5B0F + u64 itemUID`（请求对象期望回包 `0x5B10`，普通 +1），调用方为
+    `PM_NodePinkEquipmentTrainUpStar::onControlButton1`。
+  - `ItemManager::sc_item_up_star @0x1d9cbac` 先读 `u8 status`：`0` 成功时继续读
+    `u64 itemUID + u16 upStar` 并写回 `ItemData+0x64`；`4` 时弹 `60000008`（道具不足）。
+    客户端只处理 0 与 4 两个状态，因此服务端把缺失物品/非升星物品/满级/材料不足
+    全部回 `4`（不构造未取证状态码）。
+  - `PM_DataHelper::getUpStarConfigID @0x13524e0` = `xml/pink_equip_starup_idmap`
+    的 `tableid * 100 + level`；`PM_NodePinkEquipmentTrainUpStar::onResetWnd`、
+    `PM_NodeEquipMentTrainButton::isCanUpStar`、`PM_DataHelper::isItemMaxUpStar`
+    都以目标行 `cost_item == 0` 判定满级。
+  - `xml/pink_equip_starup_idmap` 覆盖 222 件粉色装备（Star 7 / SubStar 1 或 2 /
+    Type 1、2、33..36）映射 tableid 1..36；`xml/pink_equip_starup` 共 1296 行
+    （level 0..35，`tableid*100+level`），1..35 级固定消耗 `cost_item=20425`
+    （极光星尘），`cost_num` 按等级 135/165/195/220/275/…/835；level 0 的
+    `cost_item` 为 0、level 36 无行，故上限 35。`SubStar=2` 专享装备继续以
+    `upStar=999` 展示/起算，目标行不存在因而拒绝升星。
+- **服务端实现**：
+  - `Catalog` 解析上述两张 TSV，`FindPinkUpStarCost(item_id, target_level)` 返回
+    目标级消耗；idmap 缺失、行缺失或 `cost_item==0` 返回 `nullptr`。
+  - `OnItemUpStar` 校验物品存在与目标级消耗，扣对应数量 20425，调用
+    `Role::SetItemUpStar` 并 `SaveRole`（失败回滚星尘数量与 up-star dirty）；
+    成功回 `{u8 0, u64 itemUID, u16 newUpStar}` 并 `PushItemCounts` 更新星尘堆。
+  - `WriteItemRecord` / `WriteEquipRecord` 输出 `ItemData+0x64` 真实 up-star
+    （无存储行时 `SubStar==2` 仍输出 999）。
+  - schema v64 新增 `item_up_star(role_id,item_id,up_star)` PK
+    `(role_id,item_id)`；`LoadItemUpStars`/`SaveItemUpStars` 与 `SaveRole` 同事务，
+    `ConsumeItem` 归零与膜拜装备消耗同步清除。
+- **测试**：
+  - `vertical_slice.py`（新增 1 条）：缺失 uid 999999 与非升星物品 10101 回 4；
+    10801 从 0→1 扣 135 星尘（300→165）、1→2 扣 165 星尘（→0），背包
+    `ItemData+0x64` 分别为 1、2；星尘耗尽后再请求回 4 且 up-star 保持 2。
+  - `persistence_check.py` phase 92（4 条）：v63→v64 迁移与 `item_up_star` 列校验；
+    10801 升 1 级扣 135 星尘且无钱包变化；升 2 级扣 165 星尘、耗尽后拒绝；SIGKILL
+    后 up-star 2 与空星尘保留；把行置 35 级后请求回 4 且 100 星尘不扣，最终 SIGKILL
+    后仍为 35 级与 100 星尘。
+
+## 12. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
+- `cs_item_up_rank 0x2981`、`cs_item_stone_uprank 0x29A8`、`cs_item_stone_legend 0x29B2`、
+  `cs_item_god_forge 0x29B8`、`cs_item_make_legend 0x29AE`、`cs_stone_eat 0x2992`
+  等装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 950 条协议桩只登记、不批量实施。
+- B8 剩余 948 条协议桩只登记、不批量实施。

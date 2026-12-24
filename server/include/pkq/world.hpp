@@ -2592,6 +2592,18 @@ inline constexpr uint8_t kItemEnchantNoConsume = 5;    // 60000061 附魔消耗�
 inline constexpr uint8_t kItemEnchantUnsupported = 6;  // 60000062 这是不能进行附魔的道具
 inline constexpr uint8_t kItemEnchantLowLevel = 7;     // 60000063 等级不足
 inline constexpr uint16_t kEnchantUnlockRoleLevel = 150;
+// 粉色装备升星 (M41 切片 6, ItemManager cs_item_up_star @0x1d97b30 ->
+// sc_item_up_star @0x1d9cbac):
+//   request  {u64 itemUID}
+//   reply    0x5B10 {u8 status; status==0: u64 itemUID, u16 newUpStar}
+// The client only reads status 0 (success) and 4 (60000008 道具不足); all
+// refusals answer 4 with no trailing fields. Cost comes from
+// xml/pink_equip_starup via PM_DataHelper::getUpStarConfigID(itemID, lv+1):
+// tableid = idmap[itemID], row = tableid*100 + targetLevel, item 20425.
+inline constexpr uint16_t kCmdItemUpStar = 0x5B0F;
+inline constexpr uint16_t kScItemUpStar = 0x5B10;
+inline constexpr uint8_t kItemUpStarOk = 0;
+inline constexpr uint8_t kItemUpStarRefused = 4;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3416,6 +3428,7 @@ class World {
   void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemUpStar(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3521,7 +3534,7 @@ class World {
   // 15-field item record matching ItemData::ReadFromItemSteam(buf, b=1).
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
                        uint8_t enchant_type, uint8_t enchant_level,
-                       SerBuffer* out);
+                       uint16_t up_star, SerBuffer* out);
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const Role& role, SerBuffer* out);

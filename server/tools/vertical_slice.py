@@ -850,6 +850,10 @@ SC_ITEM_UP_EQUIP = 0x2974
 CMD_ITEM_REINFORCE = 0x297C
 CMD_ITEM_ENCHANT = 0x299F
 SC_ITEM_ENCHANT = 0x29A0
+# M41 粉色装备升星 (0x5b0f -> 0x5b10):
+#   request {u64 itemUID} -> reply {u8 status, status==0: u64 itemUID, u16 upStar}
+CMD_ITEM_UP_STAR = 0x5B0F
+SC_ITEM_UP_STAR = 0x5B10
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -2217,6 +2221,22 @@ def bag_enchants(client: "Client") -> dict[int, tuple[int, int]]:
         enchants[item_id] = (enchant_type, enchant_level)
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
     return enchants
+
+
+def bag_up_stars(client: "Client") -> dict[int, int]:
+    """item id -> ItemData+0x64 up-star level from the full bag record."""
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    up_stars: dict[int, int] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        r.u16(); r.u8(); r.u32()
+        r.u32(); r.u32()
+        r.u8(); r.u8(); r.u8()
+        up_stars[item_id] = r.u16()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+    return up_stars
 
 
 def bag_items(client: "Client") -> list[tuple[int, int]]:
@@ -3739,6 +3759,19 @@ def item_enchant(client: "Client", enchant_type: int, ger_uid: int,
         out["enchant_level"] = r.u8()
     out["ok"] = r.pos == len(r.data)
     return out
+
+
+def item_up_star(client: "Client", item_uid: int) -> tuple[
+        int, int | None, int | None, bool]:
+    """cs_item_up_star (0x5B0F) -> 0x5B10 {u8 status[, u64 uid, u16 upStar]}."""
+    reply = client.call(CMD_ITEM_UP_STAR, struct.pack(">Q", item_uid))
+    assert reply.cmd == SC_ITEM_UP_STAR, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    uid_out = up_star = None
+    if status == 0:
+        uid_out, up_star = r.u64(), r.u16()
+    return status, uid_out, up_star, r.pos == len(r.data)
 
 
 def item_auto_max_reinforce_for_ger(
@@ -9266,6 +9299,45 @@ def run(port: int, account: str) -> bool:
         f"unsupported={enchant_unsupported} low={enchant_low_level} "
         f"gold={enchant_gold_before}->{enchant_gold_after} "
         f"bag={(enchant_bag.get(10101), enchant_bag.get(10304), enchant_bag.get(15201))}")
+
+    # M41 pink equipment up-star (0x5B0F -> 0x5B10). 10801 is idmap tableid 1;
+    # 0->1 costs 135 极光星尘 (20425) and 1->2 costs 165. Missing items, non-pink
+    # items and an exhausted dust stack answer status 4 (the only error status
+    # sc_item_up_star handles besides 0) and leave the bag unchanged.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 upstar blade", 10801, 1))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 upstar dust", 20425, 300))
+    upstar_bad_uid = item_up_star(client, 999999)
+    upstar_not_pink = item_up_star(client, 10101)
+    upstar_first = item_up_star(client, 10801)
+    upstar_bag1 = bag_up_stars(client)
+    upstar_items1 = dict(bag_items(client))
+    upstar_second = item_up_star(client, 10801)
+    upstar_bag2 = bag_up_stars(client)
+    upstar_items2 = dict(bag_items(client))
+    upstar_empty = item_up_star(client, 10801)
+    upstar_bag3 = bag_up_stars(client)
+    upstar_items3 = dict(bag_items(client))
+    failures += not step(
+        "M41 cs_item_up_star consumes 135/165 dust and raises up-star",
+        upstar_bad_uid == (4, None, None, True)
+        and upstar_not_pink == (4, None, None, True)
+        and upstar_first == (0, 10801, 1, True)
+        and upstar_bag1.get(10801) == 1
+        and upstar_items1.get(20425) == 165
+        and upstar_second == (0, 10801, 2, True)
+        and upstar_bag2.get(10801) == 2
+        and upstar_items2.get(20425, 0) == 0
+        and upstar_empty == (4, None, None, True)
+        and upstar_bag3.get(10801) == 2
+        and upstar_items3.get(20425, 0) == 0,
+        f"bad={upstar_bad_uid} not_pink={upstar_not_pink} "
+        f"first={upstar_first} bag1=({upstar_bag1.get(10801)},"
+        f"{upstar_items1.get(20425)}) second={upstar_second} "
+        f"bag2=({upstar_bag2.get(10801)},{upstar_items2.get(20425, 0)}) "
+        f"empty={upstar_empty} bag3=({upstar_bag3.get(10801)},"
+        f"{upstar_items3.get(20425, 0)})")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

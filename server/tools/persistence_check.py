@@ -212,6 +212,12 @@ What the check owns:
      badge plus one stone), a different type overwrites and resets to level 1
      with its own stone, the reply carries the full ItemData enchant fields,
      rows live in item_enchant, survive SIGKILL, and a v62 fixture migrates.
+  47. M41 pink equipment up-star (phase 92, schema v64): cs_item_up_star
+     (0x5B0F -> 0x5B10) refuses missing/non-pink items with status 4, raises
+     10801 from 0 to 1 and 2 consuming 135/165 极光星尘 (20425), returns
+     {0, itemUID, upStar}, updates ItemData+0x64 in the bag, persists rows in
+     item_up_star, refuses an exhausted dust stack and a seeded level-35 item
+     without charging, survives SIGKILL, and a v63 fixture migrates.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -240,6 +246,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_auto_max_reinforce_for_ger,
                             item_max_reinforce, item_reinforce,
                             bag_enchants, item_enchant,
+                            bag_up_stars, item_up_star,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -439,7 +446,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 63
+SCHEMA_VERSION = 64
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -11283,6 +11290,172 @@ def main() -> int:
             f"ench={enc91_final_bag.get(10101)} "
             f"gold={enc91_final_snap['coin']} badge={enc91_final_snap['badge']} "
             f"rows={enc91_final_rows}")
+
+        print("phase 92: M41 粉色装备升星 cs_item_up_star (0x5B0F) / item_up_star (schema v64)")
+        up92_acct = account + "upstar92"
+        up92_probe = login(args.port, up92_acct)
+        up92_uid = role_snapshot(up92_probe)["uid"]
+        up92_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_up_star")
+        con.execute("PRAGMA user_version=63")
+        con.commit()
+        con.close()
+        server.start()
+        up92 = login(args.port, up92_acct)
+        con = sqlite3.connect(args.db)
+        up92_version = con.execute("PRAGMA user_version").fetchone()[0]
+        up92_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='item_up_star'").fetchall()]
+        up92_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(item_up_star)").fetchall()]
+        con.close()
+        for up92_item, up92_count, up92_title in (
+                (10801, 1, "up92 blade"),
+                (10101, 1, "up92 plain weapon"),
+                (20425, 300, "up92 dust")):
+            mail_draw(up92, mail_grant(up92, MAIL_BOX, MAIL_TID,
+                                       up92_title, up92_item, up92_count))
+        up92_snap0 = role_snapshot(up92)
+        up92_bag0 = dict(bag_items(up92))
+        up92_up0 = bag_up_stars(up92)
+        up92_missing = item_up_star(up92, 999999)
+        up92_not_pink = item_up_star(up92, 10101)
+        up92_first = item_up_star(up92, 10801)
+        up92_snap1 = role_snapshot(up92)
+        up92_bag1 = dict(bag_items(up92))
+        up92_up1 = bag_up_stars(up92)
+        con = sqlite3.connect(args.db)
+        up92_rows1 = con.execute(
+            "SELECT item_id,up_star FROM item_up_star WHERE role_id=? "
+            "ORDER BY item_id", (up92_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "a v63 database migrates to v64; cs_item_up_star refuses missing/"
+            "non-pink items and raises 10801 to level 1 for 135 dust",
+            up92_version == SCHEMA_VERSION
+            and up92_tables == ["item_up_star"]
+            and up92_cols == ["role_id", "item_id", "up_star"]
+            and up92_missing == (4, None, None, True)
+            and up92_not_pink == (4, None, None, True)
+            and up92_first == (0, 10801, 1, True)
+            and up92_bag0.get(10801) == 1
+            and up92_bag0.get(20425) == 300
+            and up92_bag1.get(20425) == 165
+            and up92_up0.get(10801) == 0
+            and up92_up1.get(10801) == 1
+            and up92_rows1 == [(10801, 1)]
+            and up92_snap0["coin"] == up92_snap1["coin"]
+            and up92_snap0["badge"] == up92_snap1["badge"],
+            f"mig={(up92_version, up92_tables, up92_cols)} "
+            f"missing={up92_missing} not_pink={up92_not_pink} "
+            f"first={up92_first} dust={up92_bag0.get(20425)}->"
+            f"{up92_bag1.get(20425)} up={up92_up0.get(10801)}->"
+            f"{up92_up1.get(10801)} rows={up92_rows1}")
+
+        up92_second = item_up_star(up92, 10801)
+        up92_snap2 = role_snapshot(up92)
+        up92_bag2 = dict(bag_items(up92))
+        up92_up2 = bag_up_stars(up92)
+        up92_empty = item_up_star(up92, 10801)
+        up92_snap3 = role_snapshot(up92)
+        up92_bag3 = dict(bag_items(up92))
+        up92_up3 = bag_up_stars(up92)
+        con = sqlite3.connect(args.db)
+        up92_rows2 = con.execute(
+            "SELECT item_id,up_star FROM item_up_star WHERE role_id=? "
+            "ORDER BY item_id", (up92_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_up_star raises 10801 to level 2 for 165 dust and "
+            "refuses an exhausted dust stack without changing level 2",
+            up92_second == (0, 10801, 2, True)
+            and up92_bag2.get(20425, 0) == 0
+            and up92_up2.get(10801) == 2
+            and up92_empty == (4, None, None, True)
+            and up92_bag3.get(20425, 0) == 0
+            and up92_up3.get(10801) == 2
+            and up92_rows2 == [(10801, 2)]
+            and up92_snap1["coin"] == up92_snap2["coin"]
+            and up92_snap2["coin"] == up92_snap3["coin"]
+            and up92_snap1["badge"] == up92_snap2["badge"]
+            and up92_snap3["badge"] == up92_snap2["badge"],
+            f"second={up92_second} dust={up92_bag1.get(20425)}->"
+            f"{up92_bag2.get(20425, 0)}->{up92_bag3.get(20425, 0)} "
+            f"up={up92_up1.get(10801)}->{up92_up2.get(10801)}->"
+            f"{up92_up3.get(10801)} rows={up92_rows2} "
+            f"empty={up92_empty}")
+
+        up92.close()
+        server.kill()
+        server.start()
+        up92_reload = login(args.port, up92_acct)
+        up92_reload_bag = dict(bag_items(up92_reload))
+        up92_reload_up = bag_up_stars(up92_reload)
+        up92_reload_snap = role_snapshot(up92_reload)
+        up92_topup = mail_grant(up92_reload, MAIL_BOX, MAIL_TID,
+                                "up92 max dust", 20425, 100)
+        mail_draw(up92_reload, up92_topup)
+        up92_reload.close()
+        con = sqlite3.connect(args.db)
+        up92_reload_rows = con.execute(
+            "SELECT item_id,up_star FROM item_up_star WHERE role_id=? "
+            "ORDER BY item_id", (up92_uid,)).fetchall()
+        up92_reload_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "up-star level 2 and the consumed dust survive SIGKILL",
+            up92_reload_up.get(10801) == 2
+            and up92_reload_bag.get(20425, 0) == 0
+            and up92_reload_rows == [(10801, 2)]
+            and up92_reload_snap["coin"] == up92_snap3["coin"]
+            and up92_reload_snap["badge"] == up92_snap3["badge"]
+            and up92_reload_version == SCHEMA_VERSION,
+            f"up={up92_reload_up.get(10801)} "
+            f"dust={up92_reload_bag.get(20425, 0)} rows={up92_reload_rows} "
+            f"coin={up92_reload_snap['coin']} badge={up92_reload_snap['badge']} "
+            f"version={up92_reload_version}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE item_up_star SET up_star=35 WHERE role_id=? AND "
+                    "item_id=10801", (up92_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        up92_cap = login(args.port, up92_acct)
+        up92_cap_bag0 = dict(bag_items(up92_cap))
+        up92_cap_res = item_up_star(up92_cap, 10801)
+        up92_cap_bag1 = dict(bag_items(up92_cap))
+        up92_cap_up = bag_up_stars(up92_cap)
+        up92_cap.close()
+        server.kill()
+        server.start()
+        up92_final = login(args.port, up92_acct)
+        up92_final_up = bag_up_stars(up92_final)
+        up92_final_bag = dict(bag_items(up92_final))
+        up92_final.close()
+        con = sqlite3.connect(args.db)
+        up92_final_rows = con.execute(
+            "SELECT item_id,up_star FROM item_up_star WHERE role_id=? "
+            "ORDER BY item_id", (up92_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "level-35 up-star refuses with 4 and keeps its dust and row "
+            "across a final SIGKILL",
+            up92_cap_bag0.get(20425) == 100
+            and up92_cap_res == (4, None, None, True)
+            and up92_cap_bag1.get(20425) == 100
+            and up92_cap_up.get(10801) == 35
+            and up92_final_up.get(10801) == 35
+            and up92_final_bag.get(20425) == 100
+            and up92_final_rows == [(10801, 35)],
+            f"cap_res={up92_cap_res} dust={up92_cap_bag0.get(20425)}->"
+            f"{up92_cap_bag1.get(20425)} up={up92_cap_up.get(10801)}/"
+            f"{up92_final_up.get(10801)} "
+            f"final_dust={up92_final_bag.get(20425)} rows={up92_final_rows}")
 
     finally:
         server.stop()

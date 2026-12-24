@@ -1096,6 +1096,9 @@ bool ConsumeWorCollectEquips(Role& role, const Catalog& catalog, uint8_t star,
       if (role.item_enchants.erase(stack.item_id) != 0) {
         role.item_enchants_dirty = true;
       }
+      if (role.item_up_stars.erase(stack.item_id) != 0) {
+        role.item_up_stars_dirty = true;
+      }
       role.items.erase(role.items.begin() + static_cast<std::ptrdiff_t>(i));
     } else {
       ++i;
@@ -2406,6 +2409,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemReinforce: OnItemReinforce(session, in, out); break;
     case kCmdItemMaxReinforce: OnItemMaxReinforce(session, in, out); break;
     case kCmdItemEnchant: OnItemEnchant(session, in, out); break;
+    case kCmdItemUpStar: OnItemUpStar(session, in, out); break;
     case kCmdItemAutoMaxReinforceForGer:
       OnItemAutoMaxReinforceForGer(session, in, out);
       break;
@@ -2714,7 +2718,7 @@ uint32_t ResolvePlaneItemUid(uint64_t uid) {
 
 void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
                            uint8_t enchant_type, uint8_t enchant_level,
-                           SerBuffer* out) {
+                           uint16_t up_star, SerBuffer* out) {
   // ItemData::ReadFromItemSteam(buf, b=1) @0x1c91aa8 - sc_item_new reads the u64
   // uid itself, so the record starts at itemID and takes exactly 38 bytes:
   //   u16 itemID, u16 level, u8 rank, u32 number, u32, u32, u8, u8, u8,
@@ -2738,8 +2742,8 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level
   out->WriteU8(enchant_type);                           //  7 0x60 setEnchantType
   out->WriteU8(enchant_level);                          //  8 0x61 setEnchantLevel
   out->WriteU8(0);                                      //  9 0x62 setLegendLevel
-  out->WriteU16(exclusive_tier2 ? 999 : 0);
-  // 10 0x64 setItemUpStar (exclusive Tier-2 items arrive already max refined)
+  out->WriteU16(up_star != 0 ? up_star : (exclusive_tier2 ? 999 : 0));
+  // 10 0x64 setItemUpStar (unstored exclusive Tier-2 items read as 999)
   out->WriteU16(0);                                     // 11 attribute count
   out->WriteU16(0);                                     // 12 skill count
   out->WriteU16(0);                                     // 13 0x6a
@@ -2794,8 +2798,15 @@ void World::WriteItemBag(const Role& role, SerBuffer* out) {
   for (const BagRow& row : rows) {
     out->WriteU64(row.uid);
     const ItemEnchantState enchant = role.ItemEnchant(row.stack.item_id);
+    const ItemProto* proto = catalog_ == nullptr
+                                 ? nullptr
+                                 : catalog_->FindItem(row.stack.item_id);
+    const uint16_t up_star =
+        role.ItemUpStar(row.stack.item_id) != 0
+            ? role.ItemUpStar(row.stack.item_id)
+            : (proto != nullptr && proto->sub_star == 2 ? 999 : 0);
     WriteItemRecord(row.uid, row.stack, role.ItemLevel(row.stack.item_id),
-                    enchant.type, enchant.level, out);
+                    enchant.type, enchant.level, up_star, out);
   }
 }
 
@@ -2875,9 +2886,15 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
       const ItemStack* stack = role->FindItem(item_id);
       frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
       const ItemEnchantState enchant = role->ItemEnchant(item_id);
+      const ItemProto* proto =
+          catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+      const uint16_t up_star =
+          role->ItemUpStar(item_id) != 0
+              ? role->ItemUpStar(item_id)
+              : (proto != nullptr && proto->sub_star == 2 ? 999 : 0);
       WriteItemRecord(static_cast<uint64_t>(item_id), *stack,
                       role->ItemLevel(item_id), enchant.type, enchant.level,
-                      &frame);
+                      up_star, &frame);
     }
     QueueStatePush(session->id, kScItemNew, frame.raw(), pre_push);
   }
@@ -3123,8 +3140,11 @@ void World::WriteEquipRecord(const Role& role, uint64_t item_uid,
   out->WriteU8(enchant.type);   //  8 0x60 setEnchantType
   out->WriteU8(enchant.level);  //  9 0x61 setEnchantLevel
   out->WriteU8(0);              // 10 0x62 setLegendLevel
-  out->WriteU16(exclusive_tier2 ? 999 : 0);
-  // 11 0x64 setItemUpStar (exclusive Tier-2 items arrive already max refined)
+  const uint16_t stored_up_star = role.ItemUpStar(item_id);
+  out->WriteU16(stored_up_star != 0
+                    ? stored_up_star
+                    : (exclusive_tier2 ? 999 : 0));
+  // 11 0x64 setItemUpStar (unstored exclusive Tier-2 items read as 999)
   out->WriteU16(0);         // 12 attribute count
   out->WriteU16(0);         // 13 0x6a
   out->WriteU16(0);         // 14 0x6c
@@ -6814,6 +6834,16 @@ uint32_t EnchantStoneItemId(uint8_t type) {
   }
 }
 
+// ItemData+0x64: the client starts exclusive Tier-2 (SubStar=2) items at 999
+// so PM_DataHelper::isItemMaxUpStar sees a missing cost row, while every other
+// pink item starts at 0. Anything stored in item_up_star overrides that.
+uint16_t EffectiveItemUpStar(const Role& role, const ItemProto* proto,
+                             uint32_t item_id) {
+  const uint16_t stored = role.ItemUpStar(item_id);
+  if (stored != 0) return stored;
+  return proto != nullptr && proto->sub_star == 2 ? 999 : 0;
+}
+
 }  // namespace
 
 void World::OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -7011,6 +7041,69 @@ void World::OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out) 
               static_cast<unsigned>(new_level),
               static_cast<long long>(role->gold),
               static_cast<unsigned long long>(role->badge),
+              static_cast<unsigned>(status));
+}
+
+void World::OnItemUpStar(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint8_t status = kItemUpStarRefused;
+  uint16_t new_up_star = 0;
+  uint32_t cost_item = 0;
+  if (role != nullptr && in->ReadU64(&item_uid) && item_uid != 0 &&
+      item_uid <= UINT32_MAX) {
+    const uint32_t item_id = static_cast<uint32_t>(item_uid);
+    ItemStack* stack = role->FindItem(item_id);
+    const ItemProto* proto =
+        catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+    if (stack != nullptr && stack->count != 0 && proto != nullptr) {
+      const uint16_t current = EffectiveItemUpStar(*role, proto, item_id);
+      const uint16_t target = static_cast<uint16_t>(current + 1);
+      const PinkUpStarCostProto* cost =
+          catalog_->FindPinkUpStarCost(item_id, target);
+      if (cost != nullptr && cost->cost_item != 0 && cost->cost_num != 0) {
+        ItemStack* material = role->FindItem(cost->cost_item);
+        if (material != nullptr && material->count >= cost->cost_num) {
+          cost_item = cost->cost_item;
+          const uint32_t material_count = material->count;
+          const uint16_t old_up_star = role->ItemUpStar(item_id);
+          const bool old_dirty = role->item_up_stars_dirty;
+          bool consumed = role->ConsumeItem(cost_item, cost->cost_num);
+          if (consumed) {
+            role->SetItemUpStar(item_id, target);
+            if (repository_->SaveRole(*role)) {
+              status = kItemUpStarOk;
+              new_up_star = target;
+            } else {
+              if (ItemStack* restored = role->FindItem(cost_item)) {
+                restored->count = material_count;
+              } else {
+                role->AddItem(cost_item, material_count);
+              }
+              if (old_up_star == 0) {
+                role->item_up_stars.erase(item_id);
+              } else {
+                role->item_up_stars[item_id] = old_up_star;
+              }
+              role->item_up_stars_dirty = old_dirty;
+            }
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemUpStarOk) {
+    out->WriteU64(item_uid);
+    out->WriteU16(new_up_star);
+    PushItemCounts(session, {cost_item}, /*pre_push=*/false);
+  }
+  std::printf("[world] item up_star role=%lld item=%llu up_star=%u "
+              "cost_item=%u status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(item_uid),
+              static_cast<unsigned>(new_up_star),
+              static_cast<unsigned>(cost_item),
               static_cast<unsigned>(status));
 }
 

@@ -206,6 +206,9 @@ class Repository {
   // 装备附魔 (schema v63): rewrites item_enchant when item_enchants_dirty is
   // set; unenchanted/invalid items have no row.
   bool SaveItemEnchants(const Role& role);
+  // 粉色装备升星 (schema v64): rewrites item_up_star when item_up_stars_dirty
+  // is set; un-up-starred/invalid items have no row.
+  bool SaveItemUpStars(const Role& role);
   // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
   // formation_dirty is set; ValidateSave prunes stale spirits first.
   bool SaveFormation(Role& role);
@@ -268,6 +271,7 @@ class Repository {
   bool LoadEquips(Role* role);
   bool LoadItemLevels(Role* role);
   bool LoadItemEnchants(Role* role);
+  bool LoadItemUpStars(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);
