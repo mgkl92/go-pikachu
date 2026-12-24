@@ -849,6 +849,12 @@ SC_ITEM_UP_EQUIP = 0x2974
 #          -> 0x297d {u8 status, status==1: u64 itemUID, u16 level}
 CMD_ITEM_REINFORCE = 0x297C
 SC_ITEM_REINFORCE = 0x297D
+# M41 一键强化 (adjacent request+1):
+#   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
+#          -> 0x297f {u8 status, status==1: u64 itemUID, u16 count,
+#                     count x u16 cumulative new level}
+CMD_ITEM_MAX_REINFORCE = 0x297E
+SC_ITEM_MAX_REINFORCE = 0x297F
 CMD_FAMILY_WORSHIP = 0x343A
 SC_FAMILY_WORSHIP = 0x343B
 CMD_FAMILY_WORSHIP_FIGHT = 0x343C
@@ -3666,6 +3672,22 @@ def item_reinforce(client: "Client", item_uid: int,
     if status == 1:
         item_out, level_out = r.u64(), r.u16()
     return status, item_out, level_out, r.pos == len(r.data)
+
+
+def item_max_reinforce(client: "Client", item_uid: int,
+                       ger_uid: int) -> tuple[int, int | None, list[int], bool]:
+    """cs_item_max_reinforce (0x297E) -> 0x297F cumulative new-level list."""
+    reply = client.call(CMD_ITEM_MAX_REINFORCE,
+                        struct.pack(">QQ", item_uid, ger_uid))
+    assert reply.cmd == SC_ITEM_MAX_REINFORCE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    item_out = None
+    levels: list[int] = []
+    if status == 1:
+        item_out = r.u64()
+        levels = [r.u16() for _ in range(r.u16())]
+    return status, item_out, levels, r.pos == len(r.data)
 
 
 def stone_info(client: "Client") -> tuple[dict, bool]:
@@ -9084,6 +9106,37 @@ def run(port: int, account: str) -> bool:
         f"{reinf_missing_ok} reinforce={reinf_status}/{reinf_uid}/"
         f"{reinf_level}/{reinf_ok} gold={reinforce_gold_before}->"
         f"{reinforce_gold_after}")
+
+    # M41 auto-max reinforcement: from level 2 it walks to min(600, role level)
+    # or stops when the next level is unaffordable, returning every cumulative
+    # new level in order (the client turns them into per-step increments).
+    max_cap = min(600, role_snapshot(client)["level"])
+    max_gold_before = read_gold(client)
+    max_missing_status, _, _, max_missing_ok = item_max_reinforce(
+        client, 999999, owner_ger_id)
+    max_status, max_uid, max_levels, max_ok = item_max_reinforce(
+        client, 10101, owner_ger_id)
+    max_after_levels = bag_levels(client)
+    max_gold_after = read_gold(client)
+    max_final = max_after_levels.get(10101, 0)
+    max_again_status, _, _, max_again_ok = item_max_reinforce(
+        client, 10101, owner_ger_id)
+    max_gold_again = read_gold(client)
+    max_expected_again = 3 if max_final >= max_cap else 2
+    failures += not step(
+        "M41 cs_item_max_reinforce returns cumulative levels and charges gold",
+        max_missing_status == 4 and max_missing_ok
+        and max_status == 1 and max_uid == 10101 and max_ok
+        and max_levels == list(range(3, max_final + 1))
+        and max_final > 2
+        and max_gold_before - max_gold_after > 0
+        and max_again_status == max_expected_again and max_again_ok
+        and max_gold_again == max_gold_after,
+        f"cap={max_cap} missing={max_missing_status}/{max_missing_ok} "
+        f"max=({max_status},{max_uid},{max_levels[:4]}..{max_levels[-2:]},"
+        f"{max_ok}) final={max_final} gold={max_gold_before}->"
+        f"{max_gold_after} again=({max_again_status}/{max_expected_again},"
+        f"{max_gold_again})")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

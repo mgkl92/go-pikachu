@@ -1,14 +1,15 @@
-# M41 ItemManager 装备升/降装与强化（`0x2971` / `0x2973` / `0x297C`）
+# M41 ItemManager 装备升/降装与强化（`0x2971` / `0x2973` / `0x297C` / `0x297E`）
 
-> 状态：**切片 1 升/降装 + 切片 2 装备强化均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
 > 切片 2 新增 schema v62（`item_level` 表 + v61→v62 迁移），
 > `cs_item_reinforce 0x297C → 0x297D` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **455 PASS**、`persistence_check` **328 PASS**
-> （含 phase 71 切片 1、phase 90 切片 2 两条）、
-> `stub_report --no-log` **304 implemented / 952 stubs**；
+> 切片 3 无 schema 改动，`cs_item_max_reinforce 0x297E → 0x297F` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **456 PASS**、`persistence_check` **330 PASS**
+> （含 phase 71 切片 1、phase 90 切片 2/3 四条）、
+> `stub_report --no-log` **305 implemented / 951 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -208,11 +209,28 @@
   （13 金币 / 30 徽章 / 52 徽章）、上限状态 3、缺物品状态 4、SIGKILL 后背包等级与
   `item_level` 行保留。
 
-## 8. 遗留 / 待办
+## 8. 切片 3：一键强化（`cs_item_max_reinforce 0x297E` → `sc_item_max_reinforce 0x297F`）
 
-- 精炼/附魔/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；装备强化 max/auto 类命令
-  （`cs_item_max_reinforce 0x297E` 等）仍为 STUB；
+- **请求 / 响应**：请求 `{u64 itemUID, u64 gerID}`。成功回 `{u8 status=1, u64 itemUID,
+  u16 count, count x u16 cumulativeNewLevel}` 并推 `PushCurrency`；失败只回 `u8 status`
+  （2 货币不足、3 已达等级上限、4 装备不存在、5 未知错误）。
+- **语义**：服务端按 `cs_item_reinforce` 同一套费用/货币/上限规则从当前等级逐级
+  尝试，直到 `min(角色等级, 普通 600 / 训练师 300)` 或下一级货币不足；每升一级把
+  累计后的新等级追加到列表。`ItemManager::sc_item_max_reinforce @0x1dabd70` 读取
+  `count` 个 u16 后从后往前做差分并减去当前等级，把列表还原为每级增量，最终把物品
+  等级设成最后一个累计等级；因此列表必须是 `[old+1, old+2, ..., final]`，不能发增量。
+- **实现**：`World::OnItemMaxReinforce` 一次求和并只做一次 `SaveRole`；失败回滚
+  金币/徽章与 `item_level` dirty 状态。无 schema 改动，复用 `item_level`。
+- **测试**：`vertical_slice.py` 验证列表顺序、最终背包等级、二次请求状态 3；
+  `persistence_check.py` phase 90 扩展两条：角色等级 5 时 10101 从 2 升到 5，
+  返回 `[3,4,5]`、扣 158 金币（29+51+78），且 SIGKILL 后等级与金币保留。
+
+## 9. 遗留 / 待办
+
+- 精炼/附魔/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；按精灵自动一键强化
+  （`cs_item_auto_max_reinforce_for_ger 0x29AB`，回包为 `ItemReinforeResult` 列表）
+  仍为 STUB；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 952 条协议桩只登记、不批量实施。
+- B8 剩余 951 条协议桩只登记、不批量实施。

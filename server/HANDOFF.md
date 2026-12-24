@@ -14,13 +14,13 @@
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
 当前 schema **v62**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**455 PASS**（M41 装备强化新增 1 条；此前 M16 日常条件 900/902 为 454 PASS）
-- `persistence_check.py`：**328 PASS**（M41 phase 90 新增 2 条含 v61→v62 迁移与 SIGKILL；此前 M16 phase 89 2 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**456 PASS**（M41 一键强化新增 1 条；此前 M41 单次强化为 455 PASS）
+- `persistence_check.py`：**330 PASS**（M41 phase 90 现 4 条含 v61→v62 迁移、一键强化与 SIGKILL；此前 M16 phase 89 2 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
-- `stub_report.py --no-log`：304 implemented / 952 stubs
-- 当前代码基线：M41 装备强化（schema v62 `item_level`，`cs_item_reinforce 0x297C → 0x297D`，普通/宝石/训练师装备三套消耗与金币/徽章扣费、等级上限与持久化）；M16 日常条件 900/902（Karos/Dragon 报名成功写 `role_daily` key 29/30 并推 `0x4E8C`）；M53 家园首领主动循环（schema v61 `role_homeboss`，`cs_homeboss_info/self/attack/buy_times/get_reward` 0x3D55..0x3D60、日常条件 601、领奖推 `0x3D56`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `stub_report.py --no-log`：305 implemented / 951 stubs
+- 当前代码基线：M41 装备强化与一键强化（schema v62 `item_level`，`cs_item_reinforce 0x297C → 0x297D`、`cs_item_max_reinforce 0x297E → 0x297F`，普通/宝石/训练师装备三套消耗与金币/徽章扣费、等级上限、逐级新等级列表与持久化）；M16 日常条件 900/902（Karos/Dragon 报名成功写 `role_daily` key 29/30 并推 `0x4E8C`）；M53 家园首领主动循环（schema v61 `role_homeboss`，`cs_homeboss_info/self/attack/buy_times/get_reward` 0x3D55..0x3D60、日常条件 601、领奖推 `0x3D56`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -240,7 +240,13 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   3 等级达上限、4 装备不存在、5 未知错误。`WriteItemRecord` 现输出真实 level。
   验证见 `M41_ITEM_EQUIP.md` §7、`vertical_slice.py`（当前 455 PASS）、
   `persistence_check.py` phase 90（2 条，当前 328 PASS，含 v61→v62 迁移与 SIGKILL）、
-  `stub_report` 304/952。
+  `stub_report` 当时 304/952。
+- M41 切片 3 已完成一键强化 `cs_item_max_reinforce 0x297E → 0x297F`（无 schema
+  改动）：按单次强化同一套费用/上限从当前等级连续升到 `min(角色等级, 硬上限)` 或
+  货币不足，成功回 `{u8 1, u64 itemUID, u16 count, count x u16 cumulativeLevel}`，
+  无可用升级时回状态 2/3/4/5；复用 `item_level` 落库并推货币。验证见
+  `M41_ITEM_EQUIP.md` §8、`vertical_slice.py`（当前 456 PASS）、
+  `persistence_check.py` phase 90（当前 330 PASS，含 SIGKILL）、`stub_report` 305/951。
 - M16 切片 9 已完成日常条件 `900` 卡洛斯 / `902` 巨龙遗迹（无 schema/协议改动）：
   `cs_carlos_sign` / `cs_carlos_relic_sign` 报名成功分别写 `role_daily` key 29/30 并推
   `0x4E8C` 对应两行（40052/40070、40054/40072），`EvaluateTask` 读回计数；重复报名不
@@ -418,7 +424,7 @@ export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
 
 ## 6. 下一步与维护规则
 
-1. B8 剩余 952 条协议桩只登记，不批量实施；需要新模块时按“入口确认 → 协议/持久化断言 →
+1. B8 剩余 951 条协议桩只登记，不批量实施；需要新模块时按“入口确认 → 协议/持久化断言 →
    arm64 原 UI 验收 → 文档同步”的流程，一次一个可交付并单独提交。
 2. 入口不可达先做反编译调用链 + UI 树证据，写入 `ARM64_CHECKLIST.md` 与对应模块文档，
    不宣称通过。

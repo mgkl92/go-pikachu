@@ -2401,6 +2401,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemDownEquip: OnItemDownEquip(session, in, out); break;
     case kCmdItemUpEquip: OnItemUpEquip(session, in, out); break;
     case kCmdItemReinforce: OnItemReinforce(session, in, out); break;
+    case kCmdItemMaxReinforce: OnItemMaxReinforce(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
     case kCmdItemSell: OnItemSell(session, in, out); break;
     case kCmdItemDecompose: OnItemDecompose(session, in, out); break;
@@ -6475,6 +6476,120 @@ void World::OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out
               static_cast<long long>(role->id), item_id,
               static_cast<unsigned long long>(ger_uid), static_cast<unsigned>(old_level),
               static_cast<unsigned>(new_level), cost, static_cast<unsigned>(currency),
+              static_cast<long long>(role->gold),
+              static_cast<unsigned long long>(role->badge),
+              static_cast<unsigned>(status));
+}
+
+void World::OnItemMaxReinforce(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint64_t ger_uid = 0;
+  if (role == nullptr || !in->ReadU64(&item_uid) || !in->ReadU64(&ger_uid)) {
+    out->WriteU8(kItemReinforceNoItem);
+    std::printf("[world] item max_reinforce role=%lld malformed\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id));
+    return;
+  }
+  uint8_t status = kItemReinforceOk;
+  uint32_t item_id = 0;
+  uint16_t old_level = 1;
+  uint16_t final_level = 1;
+  uint8_t currency = kCurrencyGold;
+  uint64_t total_cost = 0;
+  std::vector<uint16_t> levels;
+  const bool trainer = ger_uid == kTrainerEquipGerId;
+  if (item_uid == 0 || item_uid > UINT32_MAX) {
+    status = kItemReinforceNoItem;
+  } else {
+    item_id = static_cast<uint32_t>(item_uid);
+    const ItemStack* stack = role->FindItem(item_id);
+    const ItemProto* proto = catalog_->FindItem(item_id);
+    if (stack == nullptr || stack->count == 0 || proto == nullptr) {
+      status = kItemReinforceNoItem;
+    } else {
+      old_level = role->ItemLevel(item_id);
+      const uint16_t hard_cap = trainer ? 300 : kMaxItemReinforceLevel;
+      const uint16_t cap = std::min<uint16_t>(hard_cap, role->level);
+      if (old_level >= cap) {
+        status = kItemReinforceLevelCap;
+      } else {
+        uint64_t budget = 0;
+        bool budget_known = false;
+        bool quote_valid = false;
+        uint16_t current = old_level;
+        while (current < cap) {
+          const Catalog::ItemEnhanceQuote quote = catalog_->ItemEnhanceCost(
+              item_id, proto->type, proto->star, current, trainer);
+          if (quote.cost == 0 ||
+              (quote.currency != kCurrencyGold &&
+               quote.currency != kCurrencyBadge)) {
+            break;
+          }
+          if (!budget_known) {
+            currency = quote.currency;
+            budget = currency == kCurrencyBadge
+                         ? role->badge
+                         : static_cast<uint64_t>(std::max<int64_t>(0, role->gold));
+            budget_known = true;
+          } else if (quote.currency != currency) {
+            break;
+          }
+          quote_valid = true;
+          if (total_cost + quote.cost > budget) break;
+          total_cost += quote.cost;
+          ++current;
+          levels.push_back(current);
+        }
+        if (levels.empty()) {
+          status = quote_valid ? kItemReinforceNoGold : kItemReinforceFail;
+        } else {
+          final_level = current;
+          const int64_t old_gold = role->gold;
+          const uint64_t old_badge = role->badge;
+          const auto level_it = role->item_levels.find(item_id);
+          const bool had_level = level_it != role->item_levels.end();
+          const uint16_t previous = had_level ? level_it->second : 1;
+          const bool old_dirty = role->item_levels_dirty;
+          if (currency == kCurrencyBadge) {
+            role->badge -= total_cost;
+          } else {
+            role->gold -= static_cast<int64_t>(total_cost);
+          }
+          role->SetItemLevel(item_id, final_level);
+          if (!repository_->SaveRole(*role)) {
+            role->gold = old_gold;
+            role->badge = old_badge;
+            if (had_level) {
+              role->item_levels[item_id] = previous;
+            } else {
+              role->item_levels.erase(item_id);
+            }
+            role->item_levels_dirty = old_dirty;
+            status = kItemReinforceFail;
+            levels.clear();
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemReinforceOk) {
+    out->WriteU64(item_uid);
+    out->WriteU16(static_cast<uint16_t>(levels.size()));
+    for (const uint16_t level : levels) out->WriteU16(level);
+    PushCurrency(session);
+  }
+  std::printf("[world] item max_reinforce role=%lld item=%u ger=%llu "
+              "level=%u->%u steps=%zu cost=%llu currency=%u gold=%lld "
+              "badge=%llu status=%u\n",
+              static_cast<long long>(role->id), item_id,
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(old_level),
+              static_cast<unsigned>(final_level), levels.size(),
+              static_cast<unsigned long long>(total_cost),
+              static_cast<unsigned>(currency),
               static_cast<long long>(role->gold),
               static_cast<unsigned long long>(role->badge),
               static_cast<unsigned>(status));

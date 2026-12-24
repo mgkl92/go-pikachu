@@ -2561,6 +2561,11 @@ inline constexpr uint8_t kItemReinforceNoGold = 2;
 inline constexpr uint8_t kItemReinforceLevelCap = 3;
 inline constexpr uint8_t kItemReinforceNoItem = 4;
 inline constexpr uint8_t kItemReinforceFail = 5;
+// 一键强化 (adjacent request+1): request {u64 itemUID, u64 gerID}; status 1
+// answers {u64 itemUID, u16 count, count x u16 newLevel} where newLevel is the
+// cumulative level after each paid step. Failure statuses match 0x297D.
+inline constexpr uint16_t kCmdItemMaxReinforce = 0x297E;
+inline constexpr uint16_t kScItemMaxReinforce = 0x297F;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3383,6 +3388,7 @@ class World {
   void OnItemDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemSell(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecompose(SessionState* session, SerBuffer* in, SerBuffer* out);
