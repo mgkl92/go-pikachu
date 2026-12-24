@@ -39,6 +39,72 @@ float ToFloat(const std::string* text) {
   return std::strtof(text->c_str(), nullptr);
 }
 
+uint32_t FirstU32InText(const std::string& text) {
+  size_t pos = 0;
+  while (pos < text.size() &&
+         std::isdigit(static_cast<unsigned char>(text[pos])) == 0) {
+    ++pos;
+  }
+  if (pos == text.size()) return 0;
+  uint32_t value = 0;
+  while (pos < text.size() &&
+         std::isdigit(static_cast<unsigned char>(text[pos])) != 0) {
+    value = value * 10 + static_cast<uint32_t>(text[pos] - '0');
+    ++pos;
+  }
+  return value;
+}
+
+// Recover the p_medal_task row fields that the reward page renders. The client
+// formats `80821000 + type` (special-casing type 1 with need/10 and type 4 with
+// the first list item's template name), and the handbook's `condition` column
+// is the matching human-readable target, e.g. item 43001 "在战斗中打出888万的
+// 伤害" -> type 17 ("战斗过程中造成%d万的伤害") with need 888.
+void FillMedalTaskFields(MedalHandbookProto* proto) {
+  const std::string& condition = proto->condition;
+  if (condition.empty()) return;
+  proto->task_need = FirstU32InText(condition);
+  if (proto->task_need == 0) return;
+  if (condition.find("在战斗中打出") != std::string::npos) {
+    proto->task_type =
+        condition.find("亿") != std::string::npos ? 21 : 17;
+  } else if (condition.find("修行之地") != std::string::npos) {
+    proto->task_type = 16;
+  } else if (condition.find("大冒险") != std::string::npos) {
+    proto->task_type = 8;
+  } else if (condition.find("友谊比拼") != std::string::npos) {
+    proto->task_type =
+        condition.find("团队") != std::string::npos ? 19 : 18;
+  } else if (condition.find("钓鱼活动") != std::string::npos) {
+    proto->task_type = 5;
+  } else if (condition.find("圣堂复刻") != std::string::npos) {
+    proto->task_type = 4;
+    if (condition.find("超究极球") != std::string::npos) {
+      proto->task_item = 21517;  // 复刻.超究极球
+    } else if (condition.find("究极球") != std::string::npos) {
+      proto->task_item = 21514;  // 复刻.究极球
+    } else if (condition.find("梦境球") != std::string::npos) {
+      proto->task_item = 21518;  // 复刻.梦境球
+    }
+  } else if (condition.find("累计充值") != std::string::npos) {
+    proto->task_type = 20;
+  } else if (condition.find("糖豆活动") != std::string::npos) {
+    proto->task_type = 2;
+  } else if (condition.find("捕捉") != std::string::npos) {
+    proto->task_type = 7;
+  } else if (condition.find("时空要塞") != std::string::npos) {
+    proto->task_type = 6;
+  } else if (condition.find("宝可梦消消乐") != std::string::npos) {
+    proto->task_type = 11;
+  } else if (condition.find("排位赛") != std::string::npos) {
+    proto->task_type = 13;
+  } else if (condition.find("世界BOSS") != std::string::npos) {
+    proto->task_type = 12;
+  }
+  // "活动获得" rows (43027..43030) have no template text and are not task rows.
+  if (proto->task_type == 0) proto->task_need = 0;
+}
+
 // `car_ger/car_ger_17183.pvr.ccz` and `car_ger_17183.pvr.ccz` are the same
 // picture, so the index is keyed by the basename without the texture suffix.
 std::string CardImageKey(std::string_view image) {
@@ -279,6 +345,76 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
         skill_pos = tag_end + 1;
       }
       super_gers_[proto.type_id] = std::move(proto);
+    }
+  }
+
+  // `xml/mirgeneral`: 62 phantom/shadow-team spirits (type ids 50000..). Kept
+  // separate from gers_ so existing gacha/pokedex pools do not change, while
+  // `FindAnyGer` still resolves them for role rows inserted by the shadow team.
+  {
+    const std::string mirage_text = ReadFile(decoded_dir + "/xml/mirgeneral");
+    size_t mirage_pos = 0;
+    while ((mirage_pos = mirage_text.find("<general", mirage_pos)) !=
+           std::string::npos) {
+      const size_t after = mirage_pos + 8;
+      if (after < mirage_text.size() && mirage_text[after] != ' ' &&
+          mirage_text[after] != '\t' && mirage_text[after] != '\r' &&
+          mirage_text[after] != '\n' && mirage_text[after] != '>' &&
+          mirage_text[after] != '/') {
+        mirage_pos = after;
+        continue;
+      }
+      const size_t open_end = mirage_text.find('>', mirage_pos);
+      if (open_end == std::string::npos) break;
+      const size_t close = mirage_text.find("</general>", open_end);
+      const size_t block_end =
+          close == std::string::npos ? mirage_text.size() : close + 10;
+      const std::string_view block(mirage_text.data() + mirage_pos,
+                                   block_end - mirage_pos);
+      mirage_pos = block_end;
+      const std::vector<XmlRow> rows = ParseXmlRows(block, "general");
+      if (rows.empty()) continue;
+      const XmlRow& row = rows.front();
+      GerProto proto;
+      proto.type_id = ToU32(row.Get("gertypeid"));
+      if (proto.type_id == 0) continue;
+      proto.is_mirage = true;
+      proto.born_medal_slot =
+          static_cast<uint8_t>(ToU32(row.Get("bornMedalSlot")));
+      if (const std::string* name = row.Get("gername")) proto.name = *name;
+      proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
+      proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
+      proto.attack = ToU32(row.Get("gerAttack"));
+      proto.hp = ToU32(row.Get("gerHpMax"));
+      for (const XmlRow& attribute : ParseXmlRows(block, "Attribute")) {
+        const uint32_t type = ToU32(attribute.Get("Type"));
+        if (type == 0 || type > 255) continue;
+        proto.attributes[static_cast<uint8_t>(type)] =
+            ToU32(attribute.Get("Value"));
+      }
+      size_t skill_pos = 0;
+      size_t slot = 0;
+      while (slot < proto.skill_ids.size() &&
+             (skill_pos = block.find("<skill", skill_pos)) !=
+                 std::string_view::npos) {
+        if (skill_pos + 6 < block.size() &&
+            block[skill_pos + 6] != ' ' && block[skill_pos + 6] != '>' &&
+            block[skill_pos + 6] != '/') {
+          skill_pos += 6;
+          continue;
+        }
+        const size_t tag_end = block.find('>', skill_pos);
+        if (tag_end == std::string_view::npos) break;
+        const std::string tag(block.substr(skill_pos, tag_end - skill_pos));
+        uint32_t skill_id = AttrU32(tag, "skillID");
+        if (skill_id == 0) skill_id = AttrU32(tag, "skillid");
+        if (skill_id != 0 && skill_id <= 0xFFFF) {
+          proto.skill_ids[slot] = static_cast<uint16_t>(skill_id);
+        }
+        ++slot;
+        skill_pos = tag_end + 1;
+      }
+      mirage_gers_[proto.type_id] = std::move(proto);
     }
   }
 
@@ -683,6 +819,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
           }
           if (condition_col >= 0 && row.size() > static_cast<size_t>(condition_col)) {
             proto.condition = row[static_cast<size_t>(condition_col)];
+            FillMedalTaskFields(&proto);
           }
           if (skill_col >= 0 && row.size() > static_cast<size_t>(skill_col)) {
             proto.medal_skill_id =

@@ -13247,25 +13247,40 @@ def run(port: int, account: str) -> bool:
     md_active_reply = md.call(0x4D64, struct.pack(">I", 43001))
     md_comb_show2, md_handbook2 = medal_handbook()
     md_active_seen = dict(md_handbook2)
+    # Task rows derive from medal_handbook_list.condition: PM_LayerMedalRewardUnit
+    # ::getTaskDesc renders text 80821000+type and type 4 resolves list[0]; the
+    # four "活动获得" medals (43027..43030) are not task rows.
+    md_task_expect = {
+        1: (17, 888, 0), 2: (16, 50, 0), 3: (8, 50, 0), 4: (18, 1, 0),
+        5: (17, 8888, 0), 6: (16, 200, 0), 7: (5, 200, 0), 8: (19, 1, 0),
+        9: (21, 888, 0), 10: (4, 20, 21517), 11: (5, 1000, 0),
+        12: (20, 1000, 0), 13: (21, 8888, 0), 14: (4, 50, 21514),
+        15: (2, 1000, 0), 16: (20, 5000, 0), 17: (21, 15000, 0),
+        18: (4, 50, 21518), 19: (2, 5000, 0), 20: (20, 10000, 0),
+        21: (7, 2000, 0), 22: (6, 50, 0), 23: (6, 150, 0),
+        24: (11, 100, 0), 25: (13, 500, 0), 26: (12, 50, 0),
+    }
     failures += not step(
-        "cs_medal_handbook exposes 30 unseen rows, cs_medal_get_list 30 tasks "
-        "and cs_medal_active marks 43001 seen",
+        "cs_medal_handbook exposes 30 unseen rows, cs_medal_get_list 26 typed "
+        "task rows and cs_medal_active marks 43001 seen",
         md_comb_show == 1 and len(md_handbook) == 30
         and all(item == 43001 + i and state == 0
                 for i, (item, state) in enumerate(md_handbook))
         and md_active_reply.cmd == 0x4D65 and md_active_reply.payload == b""
         and md_comb_show2 == 1 and md_active_seen.get(43001) == 1
         and sum(state for _, state in md_handbook2) == 1
-        and len(md_tasks0) == 30 and md_tasks0[0]["id"] == 1
-        and md_tasks0[0]["type"] == 4 and md_tasks0[0]["claimed"] == 0
-        and md_tasks0[0]["need"] == 1 and md_tasks0[0]["prog"] == 1
-        and md_tasks0[0]["reward"] == 43001 and md_bad_get == 1
-        and all(t["id"] == i and t["type"] == 4 and t["need"] == 1
-                and t["prog"] == 1 and t["reward"] == 43000 + i
-                and t["extra"] == 0 and t["list"] == [43000 + i]
+        and len(md_tasks0) == 26 and md_bad_get == 1
+        and all(t["id"] == i and t["type"] == md_task_expect[i][0]
+                and t["need"] == md_task_expect[i][1]
+                and t["prog"] == md_task_expect[i][1]
+                and t["claimed"] == 0 and t["reward"] == 43000 + i
+                and t["extra"] == 0
+                and t["list"] == ([md_task_expect[i][2]]
+                                  if md_task_expect[i][2] else [])
                 for i, t in enumerate(md_tasks0, 1)),
         f"entries={len(md_handbook)} comb={md_comb_show}/{md_comb_show2} "
-        f"seen={md_active_seen.get(43001)} tasks={len(md_tasks0)}")
+        f"seen={md_active_seen.get(43001)} tasks={len(md_tasks0)} "
+        f"first={md_tasks0[0] if md_tasks0 else None}")
 
     md_get_r = Reader(md.call(0x4D5F, struct.pack(">I", 1)).payload)
     md_get_status = md_get_r.u8(); md_get_task = md_get_r.u32()
@@ -13294,18 +13309,18 @@ def run(port: int, account: str) -> bool:
     md_ger_uid = md_ger_r.u64()
     md_medal_uid = md_infos[0]["uid"]
     md_wear_r = Reader(md.call(
-        0x4D68, struct.pack(">QQBBB", md_medal_uid, md_ger_uid, 1, 1, 0)).payload)
+        0x4D68, struct.pack(">QQBBB", md_medal_uid, md_ger_uid, 7, 1, 0)).payload)
     md_wear = (md_wear_r.u8(), md_wear_r.u64(), md_wear_r.u64(),
                md_wear_r.u8(), md_wear_r.u8(), md_wear_r.u8())
     md_wear_done = md_wear_r.pos == len(md_wear_r.data)
     md_worn = medal_infos()
     md_ps0 = medal_psionics()
     failures += not step(
-        "cs_medal_wear puts the medal on spirit slot 1 and cs_medal_psionics "
-        "lists 7 inactive formations with their item requirements",
-        md_ger_count >= 1 and md_wear == (0, md_medal_uid, md_ger_uid, 1, 1, 0)
+        "cs_medal_wear puts the medal on spirit slot 7 (normal UI pos=7) and "
+        "cs_medal_psionics lists 7 inactive formations with their item requirements",
+        md_ger_count >= 1 and md_wear == (0, md_medal_uid, md_ger_uid, 7, 1, 0)
         and md_wear_done and len(md_worn) == 1
-        and md_worn[0]["ger"] == md_ger_uid and md_worn[0]["slot"] == 1
+        and md_worn[0]["ger"] == md_ger_uid and md_worn[0]["slot"] == 7
         and md_ps0[0] == [] and len(md_ps0[1]) == 7
         and md_ps0[1][0] == (1, [43001, 43002, 43005]),
         f"ger={md_ger_count}/{md_ger_uid} wear={md_wear}/{md_wear_done} "
@@ -13377,7 +13392,7 @@ def run(port: int, account: str) -> bool:
         rr = Reader(md.call(0x4D5F, struct.pack(">I", tid)).payload)
         md_claims.append((rr.u8(), rr.u32()))
     md_combo_medals = {m["item"]: m["uid"] for m in medal_infos()}
-    md_slot = 1
+    md_slot = 0
     md_wear_statuses = []
     for item in (43003, 43004, 43006):
         rr = Reader(md.call(0x4D68, struct.pack(
@@ -13398,53 +13413,65 @@ def run(port: int, account: str) -> bool:
         f"claims={md_claims} wears={md_wear_statuses} psionics={md_ps_combo} "
         f"tasks={[(t['id'], t['claimed']) for t in md_tasks_after[:6]]}")
 
-    # M46g follow-up: the client has eight slot buttons (onMedal1Click..
-    # onMedal8Click, saveTagFromTeam slots 1..8), so slot 8 must be accepted.
-    # Same slot -> 3, same subtype on the same spirit -> 4, alpha medal on a
-    # star != 8 spirit -> 3, and positions outside 1..8 -> 1.
+    # M46g follow-up from the device capture: normal detail sends pos=7 and
+    # shadow detail sends pos=0..7 with mirror=1, so wear slots are 0..7.
+    # sc_medal_wear statuses: 1 slot occupied, 2 cannot wear here (star gate /
+    # subtype / invalid slot), 3 unknown medal, 4 unknown spirit.
     md_slot_claims = []
-    for tid in (5, 7):
+    for tid in (5, 7, 21):
         rr = Reader(md.call(0x4D5F, struct.pack(">I", tid)).payload)
         md_slot_claims.append((rr.u8(), rr.u32()))
     md_slot_medals = {m["item"]: m["uid"] for m in medal_infos()}
-    md_slot8 = Reader(md.call(0x4D68, struct.pack(
-        ">QQBBB", md_slot_medals[43005], md_ger_uid, 8, 1, 0)).payload).u8()
+    md_slot3 = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43005], md_ger_uid, 3, 1, 0)).payload).u8()
+    # The mirage main-team branch sends the same wear request once per scanned
+    # slot; a repeat on the same gem must stay idempotent (status 0).
+    md_repeat_wear = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43005], md_ger_uid, 3, 1, 0)).payload).u8()
     md_slot_medal_info = next(
         m for m in medal_infos() if m["item"] == 43005)
     md_same_slot = Reader(md.call(0x4D68, struct.pack(
-        ">QQBBB", md_slot_medals[43007], md_ger_uid, 1, 1, 0)).payload).u8()
+        ">QQBBB", md_slot_medals[43021], md_ger_uid, 3, 1, 0)).payload).u8()
     md_same_subtype = Reader(md.call(0x4D68, struct.pack(
         ">QQBBB", md_slot_medals[43007], md_ger_uid, 4, 1, 0)).payload).u8()
     md_alpha_trans = Reader(md.call(0x4D6A, struct.pack(
-        ">QB", md_slot_medals[43007], 1)).payload).u8()
+        ">QB", md_slot_medals[43021], 1)).payload).u8()
     md_alpha_gate = Reader(md.call(0x4D68, struct.pack(
-        ">QQBBB", md_slot_medals[43007], md_ger_uid, 4, 1, 0)).payload).u8()
-    md_pos_zero = Reader(md.call(0x4D68, struct.pack(
-        ">QQBBB", md_slot_medals[43007], md_ger_uid, 0, 1, 0)).payload).u8()
-    md_pos_nine = Reader(md.call(0x4D68, struct.pack(
-        ">QQBBB", md_slot_medals[43007], md_ger_uid, 9, 1, 0)).payload).u8()
+        ">QQBBB", md_slot_medals[43021], md_ger_uid, 4, 1, 0)).payload).u8()
+    md_pos_eight = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43021], md_ger_uid, 8, 1, 0)).payload).u8()
+    md_pos_max = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43021], md_ger_uid, 255, 1, 0)).payload).u8()
+    md_missing_medal = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", 999999, md_ger_uid, 4, 1, 0)).payload).u8()
+    md_missing_ger = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43021], 999999, 4, 1, 0)).payload).u8()
     failures += not step(
-        "cs_medal_wear accepts slot 8, rejects slots 0/9 and enforces same "
-        "slot (3), same subtype (4) and the alpha star gate (3)",
-        md_slot_claims == [(0, 5), (0, 7)]
-        and md_slot8 == 0 and md_slot_medal_info["slot"] == 8
+        "cs_medal_wear accepts slot 3, rejects slot 8/255 and enforces status "
+        "1 same slot, 2 same subtype/alpha star gate, 3 unknown medal, 4 unknown spirit",
+        md_slot_claims == [(0, 5), (0, 7), (0, 21)]
+        and md_slot3 == 0 and md_repeat_wear == 0
+        and md_slot_medal_info["slot"] == 3
         and md_slot_medal_info["ger"] == md_ger_uid
-        and md_same_slot == 3 and md_same_subtype == 4
-        and md_alpha_trans == 0 and md_alpha_gate == 3
-        and md_pos_zero == 1 and md_pos_nine == 1,
-        f"claims={md_slot_claims} slot8={md_slot8}/{md_slot_medal_info} "
+        and md_same_slot == 1 and md_same_subtype == 2
+        and md_alpha_trans == 0 and md_alpha_gate == 2
+        and md_pos_eight == 2 and md_pos_max == 2
+        and md_missing_medal == 3 and md_missing_ger == 4,
+        f"claims={md_slot_claims} slot3={md_slot3}/{md_repeat_wear}/"
+        f"{md_slot_medal_info} "
         f"same_slot={md_same_slot} same_subtype={md_same_subtype} "
         f"alpha={md_alpha_trans}/{md_alpha_gate} "
-        f"pos0/9={md_pos_zero}/{md_pos_nine}")
+        f"pos8/255={md_pos_eight}/{md_pos_max} "
+        f"missing={md_missing_medal}/{md_missing_ger}")
 
     # Formations depend only on worn medal items: removing one required medal
     # moves formation 2 back to inactive, re-wearing it restores the buff.
     md_combo_uid6 = md_slot_medals[43006]
     md_unwear = Reader(md.call(0x4D68, struct.pack(
-        ">QQBBB", md_combo_uid6, md_ger_uid, 3, 0, 0)).payload).u8()
+        ">QQBBB", md_combo_uid6, md_ger_uid, 2, 0, 0)).payload).u8()
     md_ps_off = medal_psionics()
     md_rewear = Reader(md.call(0x4D68, struct.pack(
-        ">QQBBB", md_combo_uid6, md_ger_uid, 3, 1, 0)).payload).u8()
+        ">QQBBB", md_combo_uid6, md_ger_uid, 2, 1, 0)).payload).u8()
     md_ps_on = medal_psionics()
     failures += not step(
         "cs_medal_psionics formation 2 follows worn items only (off without "

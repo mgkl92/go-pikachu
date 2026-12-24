@@ -127,11 +127,12 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `cs_awake_exchange_skill 0x507D`、`cs_awake_cancel_skill 0x5080` 全部落地；
   `persistence_check` phase 78 与 `vertical_slice` 觉醒切片覆盖 SIGKILL 持久化。
 - M46g 已完成奖章协议与持久化（§8.29，schema v55）：`Catalog` 解析
-  `medal_handbook_list` 90 行；11 个 `cs_medal_*` handler 落地
-  （info/handbook/get_list/get/psionics/active/wear/trans/up/break/destroy）；
-  `medal`/`medal_state`/`medal_task` 三表保存实例、图鉴已见与任务领取；
-  `AttachMedalLoadout` 在 `MakePlayerTeam` 挂载已穿戴奖章技能与激活组合，
-  默认空奖章战斗 actor/随机序列不变；phase 79 与奖章切片覆盖 SIGKILL 与 v54→v55 迁移。
+  `medal_handbook_list` 90 行与 `xml/mirgeneral` 62 个幻影精灵；11 个
+  `cs_medal_*` handler 落地（info/handbook/get_list/get/psionics/active/wear/
+  trans/up/break/destroy）；`medal`/`medal_state`/`medal_task` 三表保存实例、
+  图鉴已见与任务领取；`AttachMedalLoadout` 在 `MakePlayerTeam` 挂载已穿戴奖章
+  技能与激活组合，默认空奖章战斗 actor/随机序列不变；phase 79 与奖章切片覆盖
+  SIGKILL 与 v54→v55 迁移。
 - M46h 已完成 `zskill_des` / `zequip` 元数据独立接入（§8.30，无 schema/协议改动）：
   审计 96 行 / 24 个主表缺失 Z/闪光技能 id 与 `zequip` 96 条钥石来源映射；
   `Catalog`/`SkillCatalog` 新增 `kZSkill` 命名空间、`FindZSkill(skill_id, level)` /
@@ -146,13 +147,16 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `cs_role_buy_energy 0x2779` type 7；`0x2799` restPoint 推送与 `role_info` 字段 44；
   `AttachTalentLoadout` 只挂每树 frontier 行并按 `ApplyTalentPassives` 应用
   无条件 flat/percent 属性（条件/每回合行保持 metadata-only），空天赋零影响。
-- M46g 假设复核已完成（§8.32）：修正奖章槽位 1..8；锁定图纸 43030↔44030
-  边界、star 8 门槛、同槽/同 subtype 状态码、组合仅按已穿戴开关与任务行字段；
-  真机待验证项（mirror 字节/shadow 限制、任务 type 与 0x4D61 进度来源、组合前置
-  条件、重复穿戴移动语义、升级/分解成本）已列最小抓包清单，未取证前不盲改。
-- M46 后续待办（按优先级）：按 §8.32 清单补奖章真机证据；可选核对主表
-  2001–2008 战斗语义、PVP/全重置协议与 mega 第 5 槽重铸消耗；可考虑把天赋
-  `tenacity_bp`/`stun_resist_bp` 接入控制判定，以及条件/每回合天赋接入战斗管线。
+- M46g 真机复核已完成（§8.32）：真机抓包确认普通详情 `pos=7/mirror=0`、暗影详情
+  `pos=0..7/mirror=1`，槽位修正为 0..7；状态码按 `sc_medal_wear` 消息对齐
+  （1 同槽/2 不可穿戴或星级与 subtype/3 奖章不存在/4 精灵不存在）；任务行按
+  `condition` 映射为 26 条 `type/need/list`（43027..43030 为活动奖章不输出）；
+  mirage（`xml/mirgeneral` 62 行）跳过 normal/alpha 星级门槛；幻影主阵容重复
+  穿戴请求保持幂等。`progress=need` 仍为合成值，官方任务进度/`0x4D61` 来源、
+  mirror/shadow 服务端约束、组合战斗实际 buff 与升级/分解成本仍待证据（§8.32）。
+- M46 后续待办（按优先级）：核对主表 2001–2008 战斗语义、PVP/全重置协议与 mega
+  第 5 槽重铸消耗；把天赋 `tenacity_bp`/`stun_resist_bp` 接入控制判定及条件/
+  每回合天赋接入战斗管线；继续补 §8.32 剩余官方证据项。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 

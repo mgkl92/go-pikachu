@@ -2516,7 +2516,7 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
 
 void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   (void)role;
-  const GerProto* proto = catalog_->FindGer(ger.type_id);
+  const GerProto* proto = catalog_->FindAnyGer(ger.type_id);
   const uint32_t attack = proto == nullptr ? 0 : ScaleStat(proto->attack, ger.level);
   const uint32_t hp = proto == nullptr ? 0 : ScaleStat(proto->hp, ger.level);
   // 16 top-level fields, 78 bytes when every list is empty. The order is the
@@ -4421,19 +4421,31 @@ void World::OnMedalGetList(SessionState* session, SerBuffer* in, SerBuffer* out)
             [](const MedalHandbookProto* a, const MedalHandbookProto* b) {
               return a->id < b->id;
             });
-  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  // `PM_LayerMedalRewardUnit::getTaskDesc` formats text key 80821000 + type
+  // (type 4 also resolves list[0] for %s), and the handbook conditions carry
+  // the matching type/need/list values. Rows with condition "活动获得"
+  // (43027..43030) are event grants, not task rows.
+  std::vector<const MedalHandbookProto*> tasks;
   for (const MedalHandbookProto* row : rows) {
+    if (row->task_type != 0 && row->task_need != 0) tasks.push_back(row);
+  }
+  out->WriteU16(static_cast<uint16_t>(tasks.size()));
+  for (const MedalHandbookProto* row : tasks) {
     const bool claimed =
         role != nullptr && role->medal_task_claims.find(row->id) != role->medal_task_claims.end();
     out->WriteU32(row->id);
-    out->WriteU8(4);   // task type 4: show progress + reward item name
-    out->WriteU32(1);  // progress
-    out->WriteU32(1);  // target
+    out->WriteU8(row->task_type);
+    out->WriteU32(row->task_need);
+    out->WriteU32(row->task_need);  // synthetic progress: tasks stay claimable
     out->WriteU8(claimed ? 1 : 0);
     out->WriteU32(row->item_id);
     out->WriteU8(0);
-    out->WriteU16(1);
-    out->WriteU64(row->item_id);
+    if (row->task_item != 0) {
+      out->WriteU16(1);
+      out->WriteU64(row->task_item);
+    } else {
+      out->WriteU16(0);
+    }
   }
 }
 
@@ -4535,14 +4547,19 @@ void World::OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out) {
   uint8_t wear = 0;
   uint8_t mirror = 0;
   Role* role = RoleOf(session);
-  uint8_t status = 1;
+  // sc_medal_wear status messages (PM_MedalManager::sc_medal_wear 0x1a07d74):
+  //   1 80890004 "该徽章已穿戴在该位置"   -> slot already occupied
+  //   2 80890005 "该徽章不能穿戴在该位置" -> bad slot/star gate/subtype
+  //   3 80890002 "该徽章不存在"           -> medal uid not found
+  //   4 80890006 "没有这个精灵"           -> spirit uid not found
+  uint8_t status = 3;
   if (!in->ReadU64(&uid) || !in->ReadU64(&ger_uid) || !in->ReadU8(&pos) ||
       !in->ReadU8(&wear) || !in->ReadU8(&mirror) || role == nullptr) {
-    status = 1;
+    status = 2;
   } else if (Medal* medal = role->FindMedal(static_cast<int64_t>(uid))) {
     if (wear == 0) {
       if (medal->ger_id == 0) {
-        status = 3;
+        status = 2;
       } else if (ger_uid != 0 && medal->ger_id != static_cast<int64_t>(ger_uid)) {
         status = 2;
       } else {
@@ -4558,26 +4575,30 @@ void World::OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out) {
           catalog_ == nullptr ? nullptr
                               : catalog_->FindMedalHandbookByItem(
                                     medal->item_id, static_cast<uint8_t>(medal->kind + 1));
-      status = 1;
       if (ger == nullptr) {
+        status = 4;
+      } else if (pos > 7 || row == nullptr) {
         status = 2;
-      } else if (pos == 0 || pos > 8 || row == nullptr) {
-        status = 1;
       } else {
-        // The client has eight medal buttons (onMedal1Click..onMedal8Click) and
-        // saveTagFromTeam scans slots 1..8, so the wire slot is one-based.
-        // Normal medals fit star < 8 spirits and alpha medals fit star 8; the
-        // shadow kind bypasses the star gate and is checked only for slot use.
-        if (medal->kind == 0 && ger->star == 8) status = 3;
-        if (medal->kind == 1 && ger->star != 8) status = 3;
-        if (status == 0 || status == 1) {
+        const GerProto* ger_proto =
+            catalog_ == nullptr ? nullptr : catalog_->FindAnyGer(ger->type_id);
+        const bool is_mirage = ger_proto != nullptr && ger_proto->is_mirage;
+        // The normal detail page hardcodes slot 7 (PM_LayerFormationGerEquip::
+        // onMedalClick / refreshMedalInfo); shadow detail and the mirage
+        // formation refresh scan slots 0..7 (observed on device: normal wear
+        // sends pos=7 mirror=0, shadow wear sends pos=0..7 mirror=1). Normal
+        // medals fit star < 8 spirits and alpha medals fit star 8, while mirage
+        // spirits (xml/mirgeneral) have no star gate.
+        if (!is_mirage && medal->kind == 0 && ger->star == 8) status = 2;
+        if (!is_mirage && medal->kind == 1 && ger->star != 8) status = 2;
+        if (status == 3) {
           status = 0;
           for (const Medal& other : role->medals) {
             if (other.id == medal->id || other.ger_id != static_cast<int64_t>(ger_uid)) {
               continue;
             }
             if (other.slot == pos) {
-              status = 3;
+              status = 1;
               break;
             }
             const MedalHandbookProto* other_row =
@@ -4585,7 +4606,7 @@ void World::OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out) {
                                     : catalog_->FindMedalHandbookByItem(
                                           other.item_id, static_cast<uint8_t>(other.kind + 1));
             if (other_row != nullptr && other_row->subtype == row->subtype) {
-              status = 4;
+              status = 2;
               break;
             }
           }

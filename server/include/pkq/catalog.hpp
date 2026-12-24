@@ -19,6 +19,11 @@ struct GerProto {
   // "不能复制超级精灵" rules need to distinguish super spirits from the
   // regular `xml/general` rows.
   bool is_divine = false;
+  // `xml/mirgeneral`: phantom/shadow-team spirits ("幻.*"), `Templete::isMirage`
+  // at +0x77. Their main-team medal row renders 8 slots (0..7) and skips the
+  // normal/alpha star gate; `born_medal_slot` is the row's `bornMedalSlot`.
+  bool is_mirage = false;
+  uint8_t born_medal_slot = 0;
   uint8_t star = 0;
   // `supergeneral.super_star` (0/1/2; 0 for regular `general` rows), the
   // GerTemplete "sub star" that selects awake unlock and consume tables.
@@ -183,6 +188,13 @@ struct MedalHandbookProto {
   uint8_t effect_type = 0;     // 1 team-wide
   std::string effect;
   std::string condition;
+  // Medal task row rendered by PM_LayerMedalRewardUnit::getTaskDesc: the client
+  // looks up text key 0x4D13B08 + type (`80821000 + type`); type 4 also reads
+  // `list[0]` as an item id for the `%s` name. Derived from `condition` at load
+  // time; 0 means the row has no task row (condition "活动获得").
+  uint8_t task_type = 0;
+  uint32_t task_need = 0;
+  uint64_t task_item = 0;
   uint16_t medal_skill_id = 0;
   uint32_t medal_attr = 0;
   uint32_t medal_range_min = 0;
@@ -1113,9 +1125,17 @@ class Catalog {
     const auto it = super_gers_.find(type_id);
     return it == super_gers_.end() ? nullptr : &it->second;
   }
+  [[nodiscard]] const GerProto* FindMirageGer(uint32_t type_id) const {
+    const auto it = mirage_gers_.find(type_id);
+    return it == mirage_gers_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] bool IsMirageGer(uint32_t type_id) const {
+    return mirage_gers_.find(type_id) != mirage_gers_.end();
+  }
   [[nodiscard]] const GerProto* FindAnyGer(uint32_t type_id) const {
     if (const GerProto* proto = FindGer(type_id)) return proto;
-    return FindSuperGer(type_id);
+    if (const GerProto* proto = FindSuperGer(type_id)) return proto;
+    return FindMirageGer(type_id);
   }
   // `xml/commonconfig` compose keys: 暗金.七夕苍鸾 (47150) + 100x 凤凰精血石
   // (22056) -> 神宠.浴火凤凰 (38060), with the four level gates 0/100/200/300.
@@ -1423,6 +1443,7 @@ class Catalog {
   std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
   std::vector<uint32_t> decompose_grade_thresholds_;
   std::unordered_map<uint32_t, GerProto> super_gers_;
+  std::unordered_map<uint32_t, GerProto> mirage_gers_;
   std::vector<CombineRecipeProto> combine_recipes_;
   std::unordered_map<uint16_t, size_t> combine_recipe_index_;
   std::vector<RandomCombineCostProto> random_combine_costs_;

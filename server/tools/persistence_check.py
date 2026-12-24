@@ -8858,17 +8858,26 @@ def main() -> int:
         medal_ger_count0 = medal_ger_r.u16()
         medal_ger_uid = medal_ger_r.u64()
         failures += not step(
-            "cs_medal_info starts empty while handbook/task lists return 30 rows",
+            "cs_medal_info starts empty while handbook has 30 rows and "
+            "cs_medal_get_list has 26 typed task rows",
             medal_infos(medal) == [] and medal_show0 == 1
             and len(medal_book0) == 30
             and all(item == 43001 + i and seen == 0
                     for i, (item, seen) in enumerate(medal_book0))
-            and len(medal_tasks0) == 30
+            and len(medal_tasks0) == 26
             and medal_tasks0[0]["id"] == 1 and medal_tasks0[0]["reward"] == 43001
-            and medal_tasks0[0]["need"] == 1 and medal_tasks0[0]["prog"] == 1
+            and medal_tasks0[0]["type"] == 17
+            and medal_tasks0[0]["need"] == 888 and medal_tasks0[0]["prog"] == 888
+            and medal_tasks0[0]["list"] == []
+            and medal_tasks0[9]["id"] == 10 and medal_tasks0[9]["type"] == 4
+            and medal_tasks0[9]["need"] == 20
+            and medal_tasks0[9]["list"] == [21517]
+            and medal_tasks0[13]["list"] == [21514]
+            and medal_tasks0[17]["list"] == [21518]
             and medal_ger_count0 >= 1,
             f"handbook={len(medal_book0)}/{medal_show0} "
-            f"tasks={len(medal_tasks0)} ger={medal_ger_count0}/{medal_ger_uid}")
+            f"tasks={len(medal_tasks0)} first={medal_tasks0[0] if medal_tasks0 else None} "
+            f"ger={medal_ger_count0}/{medal_ger_uid}")
 
         medal_seen_reply = medal.call(0x4D64, struct.pack(">I", 43009))
         _, medal_book1 = medal_handbook(medal)
@@ -8903,7 +8912,7 @@ def main() -> int:
 
         medal_a_uid = medal_a[0]["uid"]
         medal_wear_r = Reader(medal.call(
-            0x4D68, struct.pack(">QQBBB", medal_a_uid, medal_ger_uid, 1, 1, 0)).payload)
+            0x4D68, struct.pack(">QQBBB", medal_a_uid, medal_ger_uid, 7, 1, 0)).payload)
         medal_wear = tuple(medal_wear_r.u8() if i == 0 else
                            medal_wear_r.u64() if i in (1, 2) else medal_wear_r.u8()
                            for i in range(6))
@@ -8926,9 +8935,9 @@ def main() -> int:
         medal_final = medal_infos(medal)
         medal_tasks1 = medal_tasks(medal)
         failures += not step(
-            "cs_medal_wear/trans/up mutate medal 1 (worn slot 1, alpha kind, "
+            "cs_medal_wear/trans/up mutate medal 1 (worn slot 7, alpha kind, "
             "level 2) while break/destroy delete medals 2/3 with/without refund",
-            medal_wear == (0, medal_a_uid, medal_ger_uid, 1, 1, 0)
+            medal_wear == (0, medal_a_uid, medal_ger_uid, 7, 1, 0)
             and medal_wear_done and medal_tr == (0, medal_a_uid, 1)
             and medal_tr_done and medal_bp_draw == 1 and medal_bp_before == 1
             and medal_up_reply.cmd == 0x4D6D and medal_up_reply.payload == b""
@@ -8936,7 +8945,7 @@ def main() -> int:
             and medal_a_after_up["kind"] == 1
             and medal_a_after_up["lvl"] == 2
             and medal_a_after_up["ger"] == medal_ger_uid
-            and medal_a_after_up["slot"] == 1
+            and medal_a_after_up["slot"] == 7
             and 100 <= medal_a_after_up["attrs"][0][1] <= 120
             and medal_break_reply.cmd == 0x4D6F
             and medal_break_reply.payload == b""
@@ -8973,7 +8982,7 @@ def main() -> int:
             "medal_task claim rows before SIGKILL",
             medal_db_rows and len(medal_db_rows) == 1
             and medal_db_rows[0][0] == 43001 and medal_db_rows[0][1] == 1
-            and medal_db_rows[0][2] == 1
+            and medal_db_rows[0][2] == 7
             and medal_db_rows[0][3] == medal_ger_uid
             and medal_db_rows[0][4] == 2
             and 100 <= medal_db_rows[0][5] <= 120
@@ -9000,7 +9009,7 @@ def main() -> int:
             and medal2_infos[0]["kind"] == 1
             and medal2_infos[0]["lvl"] == 2
             and medal2_infos[0]["ger"] == medal_ger_uid
-            and medal2_infos[0]["slot"] == 1
+            and medal2_infos[0]["slot"] == 7
             and 100 <= medal2_infos[0]["attrs"][0][1] <= 120
             and medal2_show == 1 and medal2_seen.get(43009) == 1
             and sum(medal2_seen.values()) == 1
@@ -9046,7 +9055,7 @@ def main() -> int:
                                 "ger_id", "attr_value", "level"]
             and legacy_index == ["idx_medal_role"]
             and legacy_info == [] and legacy_show == 1
-            and len(legacy_book) == 30 and len(legacy_tasks) == 30,
+            and len(legacy_book) == 30 and len(legacy_tasks) == 26,
             f"version={legacy_version} tables={legacy_tables} "
             f"cols={legacy_cols} index={legacy_index} info={len(legacy_info)} "
             f"book={len(legacy_book)} tasks={len(legacy_tasks)}")
@@ -9274,7 +9283,7 @@ def main() -> int:
             f"cols={t_legacy_cols} meta={t_legacy_meta_cols} "
             f"info={t_legacy_info}")
 
-        print("phase 81: M46g 复核 — 槽位 1..8、star 8 门槛与只按已穿戴奖章判定")
+        print("phase 81: M46g 复核 — 槽位 0..7、mirage 免星级、mirage 多槽与只按已穿戴奖章判定")
         md81_acct = account + "md81"
         md81 = login(args.port, md81_acct)
         md81_ger_r = Reader(md81.call(0x28A1).payload)
@@ -9291,6 +9300,13 @@ def main() -> int:
         server.kill()
         con = sqlite3.connect(args.db)
         con.execute("UPDATE ger SET star=8 WHERE id=?", (md81_ger_uid,))
+        md81_role_id = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (md81_acct,)).fetchone()[0]
+        md81_cur = con.execute(
+            "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?1,50000,2,1,0)",
+            (md81_role_id,))
+        md81_mirage_uid = md81_cur.lastrowid
         con.commit()
         con.close()
         server.start()
@@ -9298,27 +9314,90 @@ def main() -> int:
         md81_alpha_trans = Reader(md81.call(
             0x4D6A, struct.pack(">QB", md81_uid1, 1)).payload).u8()
         md81_alpha_wear = Reader(md81.call(
-            0x4D68, struct.pack(">QQBBB", md81_uid1, md81_ger_uid, 8, 1, 0)).payload).u8()
+            0x4D68, struct.pack(">QQBBB", md81_uid1, md81_ger_uid, 7, 1, 0)).payload).u8()
         md81_after = {row["item"]: row for row in medal_infos(md81)}
         md81_normal_star8 = Reader(md81.call(
             0x4D68, struct.pack(">QQBBB", md81_uid2, md81_ger_uid, 7, 1, 0)).payload).u8()
         md81_bad_get = Reader(md81.call(
             0x4D5F, struct.pack(">I", 999)).payload).u8()
+
+        # Mirage (type 50000) bypasses the normal/alpha star gate, supports the
+        # shadow detail path (mirror=1, pos=0..7), and keeps the slot/subtype
+        # checks. Claim tasks 3/5/7/9 to cover normal, alpha and shadow kinds.
+        md81_claims = {}
+        for tid in (3, 4, 5, 7, 9):
+            rr = Reader(md81.call(0x4D5F, struct.pack(">I", tid)).payload)
+            md81_claims[tid] = (rr.u8(), rr.u32())
+        md81_uids = {row["item"]: row["uid"] for row in medal_infos(md81)}
+        md81_mirage_pos0 = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43002], md81_mirage_uid,
+                                0, 1, 1)).payload).u8()
+        md81_mirage_alpha = Reader(md81.call(
+            0x4D6A, struct.pack(">QB", md81_uids[43003], 1)).payload).u8()
+        md81_mirage_alpha_wear = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43003], md81_mirage_uid,
+                                1, 1, 0)).payload).u8()
+        md81_mirage_normal = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43005], md81_mirage_uid,
+                                2, 1, 0)).payload).u8()
+        md81_mirage_slot_conflict = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_mirage_uid,
+                                2, 1, 0)).payload).u8()
+        md81_mirage_subtype = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43007], md81_mirage_uid,
+                                4, 1, 0)).payload).u8()
+        md81_mirage_pos8 = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43007], md81_mirage_uid,
+                                8, 1, 0)).payload).u8()
+        md81_mirage_shadow_trans = Reader(md81.call(
+            0x4D6A, struct.pack(">QB", md81_uids[43004], 2)).payload).u8()
+        md81_mirage_shadow_wear = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_mirage_uid,
+                                4, 1, 1)).payload).u8()
+        md81_mirage_unwear = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_mirage_uid,
+                                4, 0, 1)).payload).u8()
+        md81_mirage_rows = medal_infos(md81)
+        md81_mirage_by_item = {row["item"]: row for row in md81_mirage_rows}
         md81.close()
         failures += not step(
-            "medal slot 8 is valid, alpha wears on star 8, normal is refused "
-            "on star 8 and an unknown task id returns status 1",
+            "normal pos 7 alpha wears on star 8, normal is refused with status "
+            "2, an unknown task id returns 1 and mirage type 50000 accepts "
+            "pos 0 / alpha / shadow mirror=1",
             md81_ger_count >= 1 and md81_get1 == 0 and md81_get2 == 0
             and md81_uid1 > 0 and md81_uid2 > 0
             and md81_alpha_trans == 0 and md81_alpha_wear == 0
             and md81_after.get(43001, {}).get("kind") == 1
-            and md81_after.get(43001, {}).get("slot") == 8
+            and md81_after.get(43001, {}).get("slot") == 7
             and md81_after.get(43001, {}).get("ger") == md81_ger_uid
-            and md81_normal_star8 == 3 and md81_bad_get == 1,
-            f"ger={md81_ger_count}/{md81_ger_uid} get={md81_get1}/{md81_get2} "
-            f"uids={md81_uid1}/{md81_uid2} alpha={md81_alpha_trans}/"
-            f"{md81_alpha_wear} after={md81_after.get(43001)} "
-            f"normal8={md81_normal_star8} bad={md81_bad_get}")
+            and md81_normal_star8 == 2 and md81_bad_get == 1
+            and md81_mirage_uid > 0
+            and md81_claims == {3: (0, 3), 4: (0, 4), 5: (0, 5),
+                                7: (0, 7), 9: (0, 9)}
+            and md81_mirage_pos0 == 0
+            and md81_mirage_alpha == 0 and md81_mirage_alpha_wear == 0
+            and md81_mirage_normal == 0
+            and md81_mirage_slot_conflict == 1 and md81_mirage_subtype == 2
+            and md81_mirage_pos8 == 2
+            and md81_mirage_shadow_trans == 0 and md81_mirage_shadow_wear == 0
+            and md81_mirage_unwear == 0
+            and md81_mirage_by_item.get(43002, {}).get("ger") == md81_mirage_uid
+            and md81_mirage_by_item.get(43002, {}).get("slot") == 0
+            and md81_mirage_by_item.get(43003, {}).get("kind") == 1
+            and md81_mirage_by_item.get(43003, {}).get("slot") == 1
+            and md81_mirage_by_item.get(43005, {}).get("slot") == 2
+            and md81_mirage_by_item.get(43004, {}).get("kind") == 2
+            and md81_mirage_by_item.get(43004, {}).get("ger") == 0
+            and md81_mirage_by_item.get(43004, {}).get("slot") == 0,
+            f"normal={md81_alpha_trans}/{md81_alpha_wear}/"
+            f"{md81_normal_star8}/{md81_bad_get} after={md81_after.get(43001)} "
+            f"mirage={md81_mirage_uid} claims={md81_claims} "
+            f"pos0={md81_mirage_pos0} alpha={md81_mirage_alpha}/"
+            f"{md81_mirage_alpha_wear} normal={md81_mirage_normal} "
+            f"slot/subtype/pos8={md81_mirage_slot_conflict}/"
+            f"{md81_mirage_subtype}/{md81_mirage_pos8} "
+            f"shadow={md81_mirage_shadow_trans}/{md81_mirage_shadow_wear}/"
+            f"{md81_mirage_unwear} rows={md81_mirage_by_item}")
 
     finally:
         server.stop()

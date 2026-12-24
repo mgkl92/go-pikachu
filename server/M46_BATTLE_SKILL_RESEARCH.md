@@ -2552,8 +2552,9 @@ python3 tools/vertical_slice.py 23693 m46fb
   - `cs_medal_get_list 0x4D5D` → `0x4D5E`：`u16 + 每任务 {u32 id,u8 type,
     u32 need,u32 progress,u8 claimed,u32 reward_item_id,u8 extra,u16 n,
     n×u64 list}`；客户端的领取门槛是 `need (+0x20) <= progress (+0x24)`，
-    `sc_medal_task_progress 0x4D61` 也只更新 `+0x24`。当前 30 行统一填
-    `type=4/need=1/progress=1/reward=43000+id/list=[reward_item_id]`；
+    `sc_medal_task_progress 0x4D61` 也只更新 `+0x24`。当前输出 26 条任务
+    （`type/need/list` 由 `medal_handbook_list.condition` 映射，见 §8.32；
+    `progress=need` 仍是合成值），43027..43030 活动奖章不作为任务行；
   - `cs_medal_get 0x4D5F` `{u32 task_id}` → `0x4D60 {u8 status,u32 task_id}`：
     成功 status 0 并授予该任务奖章 + push `sc_medal_add 0x4D66`
     `{u16 n + n×WriteMedalInfo}`，已领 status 2，非法 status 1；
@@ -2563,10 +2564,10 @@ python3 tools/vertical_slice.py 23693 m46fb
   - `cs_medal_active 0x4D64` `{u32 item_id}`：记录图鉴已见并 `SaveRole`；
   - `cs_medal_wear 0x4D68` `{u64 uid,u64 ger_uid,u8 pos,u8 wear,u8 mirror}` →
     `0x4D69 {u8 status,u64 uid,u64 ger_uid,u8 pos,u8 wear,u8 mirror}`：
-    wear=0 卸下；普通 kind0 要求 star!=8、alpha kind1 要求 star==8、shadow
-    仅校验槽位；槽位是 **1..8**（客户端 8 个 `onMedalNClick` 按钮与
-    `saveTagFromTeam` 的 1..8 循环），0/9 返回 status 1；同槽/同 subtype
-    分别返回 status 3/4；
+    wear=0 卸下；普通 kind0 要求 star!=8、alpha kind1 要求 star==8（mirage
+    精灵 `xml/mirgeneral` 免星级门槛）；槽位 **0..7**（普通 UI 固定发 7，
+    幻影/暗影页 0..7），同槽 status 1、不可穿戴/星级/subtype status 2、
+    奖章不存在 status 3、精灵不存在 status 4（详见 §8.32）；
   - `cs_medal_trans 0x4D6A` `{u64 uid,u8 kind}` → `0x4D6B {u8 status,u64 uid,
     u8 kind}`：kind 0/1/2 切换并重掷属性，非法或相同返回 2；
   - `cs_medal_up 0x4D6C` `{u64 uid,u8 arg}`：消耗 `44000+(item_id-43000)` 蓝图纸
@@ -2580,9 +2581,10 @@ python3 tools/vertical_slice.py 23693 m46fb
   不与默认空槽 seeded 1v1/6v6 共享随机消耗；组合开启/禁用仍按当前目录规则。
 - 测试：M46g 初始切片 6 条 + M46g 复核新增 3 条（当前 `vertical_slice.py` 为
   432 PASS/账号）；`persistence_check.py` phase 79（6 条）与 phase 81（1 条，当前
-  294 PASS）覆盖 info/handbook/task、get+push、wear/trans/up、break/destroy、
-  槽位 1..8/star 8 门槛/组合仅按已穿戴开关、图纸 43030↔44030 边界、三表 SIGKILL
-  恢复与 v54→v55 幂等迁移；schema version 断言同步 v55。
+  294 PASS）覆盖 info/handbook/26 条 typed task、get+push、wear/trans/up、
+  break/destroy、槽位 0..7/star 8 门槛/mirage type 50000 多槽与免星级/组合仅按
+  已穿戴开关、图纸 43030↔44030 边界、三表 SIGKILL 恢复与 v54→v55 幂等迁移；
+  schema version 断言同步 v56。
 
 ### 8.30 M46h：zskill_des / zequip 独立命名空间审计与接入
 
@@ -2724,69 +2726,84 @@ python3 tools/vertical_slice.py 23693 m46fb
 - `stub_report.py --no-log`：281 implemented / 975 stubs；`--self-test`、ctest 1/1、
   `git diff --check` 全绿；测试仅使用临时端口与临时库，未触碰 12381/12380。
 
-### 8.32 M46g 假设复核：已对齐项、待真机证据与最小抓包清单
+### 8.32 M46g 复核与真机取证：槽位/状态码/任务行已修正，剩余未知项
 
-#### 已对齐（静态客户端 + 测试锁定）
+#### 真机/Frida 取证记录（模拟器 + 自建 pkq-server，高级端口 + `/tmp` 临时库）
 
-1. **图纸映射**：物品表 `43001..43030`（type 143 奖章）对应
-   `44001..44030`（type 19 图纸），服务端 `44000 + (item_id - 43000)` 与边界
-   一致；`vertical_slice.py` 新增 43030 任务领取、邮寄 44030、升级扣图纸、
-   分解返还图纸断言。
-2. **槽位范围**：`PM_LayerTeamShadow*` 的 `onMedal1Click..onMedal8Click` 和
-   `saveTagFromTeam` 的 1..8 循环证明线上槽位为一基 1..8。服务端原先拒绝槽位 8
-   是不对的，已改为 `pos == 0 || pos > 8` 返回 status 1；测试覆盖槽位 8 成功、
-   0/9 拒绝、同槽 status 3、同 subtype status 4。
-3. **星级门槛**：`PM_NodeMedalChooseDetail::onWearClick` 对普通/alpha 行按
-   `GerData::getTemplateStar()` 判定（normal 要求 star != 8，alpha 要求 star == 8），
-   shadow 的暗影队伍详情页不检查星级。服务端保持 normal/alpha 门槛与 shadow
-   免星级；`persistence_check.py` phase 81 将精灵改为 star 8 后验证 alpha 可戴、
-   normal 返回 status 3。
-4. **任务行字段语义**：客户端 `p_medal_task` 的 `+0x20` 是 need（需求值）、
-   `+0x24` 是 progress（当前值），`+0x28` 是 claimed，`+0x2c` 是奖励物品，
-   末尾 `list` 在 type 4 下取 `list[0]` 作为展示物品模板。服务端与两份测试
-   变量命名已改为 `need/prog`；测试断言 30 行字段形状、`claim` 重复返回 2、
-   未知任务 id 999 返回 1。
-5. **组合仅按已穿戴奖章**：`AttachMedalLoadout` 只从 `ger_id != 0` 的奖章收集
-   技能，满足组合全部 item_id 要求才放入 `medal_combination_ids`；测试验证
-   卸下 43006 后组合 2 回到 inactive、重新戴上恢复 active。
+- **普通奖章详情**（`PM_LayerMedalChoose` 路径）：在真机打开精灵 9 的奖章选择页
+  （`choose 9 7`）点击穿戴，探针截获真实 `cs_medal_wear 0x4D68` 原始请求
+  `{uid=15, ger=9, pos=7, wear=1, mirror=0}`；服务端日志
+  `medal_wear ... pos=7 ... mirror=0 status=0`，DB `medal.id=15 slot=7`。
+  证实普通精灵唯一槽位是 **7（0-based）**，且普通详情页发 `mirror=0`。
+- **暗影/幻影详情**（`PM_LayerMedalChooseShadowDetail::onWearClick`，直接调
+  create/onWearClick 构造对象）：真实客户端发出 `{uid=16, ger=10, pos=0,
+  wear=1, mirror=1}`；旧服务端因 `pos==0` 返回 status 1 并被日志记录，证实
+  暗影页槽位是 **0..7**，且发 `mirror=1`。用 `pos=3` 重发旧服务端接受
+  （status 0，DB slot=3）。
+- **任务奖励页渲染**：真机截图显示旧 30 行统一 `type=4/need=1/list=[43001]`
+  被客户端渲染成“圣堂复刻放置1个小试牛刀可领取”。从设备 APK 抽出
+  `assets/language/language_zh.ini` 并核对 `PM_LayerMedalRewardUnit::getTaskDesc`：
+  文本 key 为 `0x4D13B08 + type`（`80821000 + type`），type 4 还读取
+  `list[0]` 的 item 模板名；`medal_handbook_list.condition` 与文本表一一对应
+  （43001 在战斗中打出888万伤害 → type 17 need 888；43010/14/18 圣堂复刻 →
+  type 4 need 20/50/50、list 21517/21514/21518；43027..43030 “活动获得”无对应
+  模板文本，不是任务行）。
+- **状态码语义**：`PM_MedalManager::sc_medal_wear` 按 status 映射消息：
+  1→80890004“该徽章已穿戴在该位置”、2→80890005“该徽章不能穿戴在该位置”、
+  3→80890002“该徽章不存在”、4→80890006“没有这个精灵”；`sc_medal_trans`
+  1→80890002、2→80890003“该徽章不能转换”。
+- **客户端重复/移动路径**：普通/暗影详情页在 `onWearClick` 本地阻止已穿戴实例
+  （80890010）并本地检查同 subtype（80890008）；幻影精灵在主阵容详情页走另一
+  分支，扫描 8 个槽并重复发送 7 次同一 `cs_medal_wear(uid,ger,wearPos,1,0)`，
+  服务端同槽重复写入保持 status 0（幂等），测试已锁定。
+- **升级/分解/销毁**：反编译代码中 `PM_MedalManager::cs_medal_up/break/destroy`
+  没有任何调用者，`sc_medal_up`/`sc_medal_break` 为 4 字节空函数；当前 UI 无法
+  触达这三条协议，保留既有实现不再猜测成本。
 
-#### 仍需真机/Frida 证据（不要按现状盲改）
+#### 已按证据修正
 
-1. **`cs_medal_wear` 的 mirror 字节**：客户端暗影详情页发送 `mirror=1`，服务端当前
-   忽略该字节；待抓包确认 `mirror` 是否会限制 shadow kind2 只能戴在幻影/暗影队伍
-   精灵、以及 shadow 与 normal/alpha 是否共用同槽与同 subtype 规则。
-2. **任务真实进度来源与 type 含义**：30 个任务当前全部 `type=4`、`need=progress=1`
-   即可领取；但 `sc_medal_task_progress 0x4D61` 在客户端按 task 的 `type (+0x1c)`
-   查找并只改 `+0x24`，若 30 行同 type 会只命中第一行。需要真机抓 `0x4D5E` 原始
-   payload 看真实 type/need/progress/list，以及完成伤害/收集/战斗条件后是否收到
-   `0x4D61`、领取是否仍只由 need<=progress 决定。
-3. **组合开启前置条件**：当前 `cs_medal_handbook` 固定 `comb_show=1`，组合只看
-   已穿戴 item_id 集合。需确认真实服务端是否还要求图鉴已见、任务已领、槽位数量/
-   等级或特定幻影队；抓 `cs_medal_psionics 0x4D63` 的 active 变化与战斗 actor 是否
-   实际带组合 buff。
-4. **重复穿戴/移动语义**：客户端普通详情页只阻止已穿戴实例再次选择，shadow 详情页
-   额外检查同 subtype；服务端对所有奖章统一返回同槽 3、同 subtype 4，且允许把同一
-   实例从旧精灵原子移动。需抓“同一 uid 换精灵”与“同 subtype shadow”响应确认
-   status 码与移动/拒绝语义。
-5. **升级/分解消耗细节**：当前 `cs_medal_up` 按 `arg==0?1:arg` 张图纸、
-   `level<100`，`cs_medal_break` 固定返 1 张图纸。需抓客户端实际发送的 arg 值、
-   升级一次扣多张/等级上限和分解返还是否随等级变化。
+1. **槽位范围 0..7**：普通 UI 固定 slot 7；暗影详情和 `refreshMirMedalInfo`
+   扫描 0..7。`OnMedalWear` 改为 `pos > 7` 拒绝（status 2），`pos=0..7` 合法；
+  测试由 1..8/8 成功改为 7/3 成功、8/255 拒绝，并覆盖同槽重复幂等。
+2. **状态码对齐消息**：未知奖章返回 3，未知精灵返回 4，槽位/星级/subtype 错误
+   返回 2，同槽占用返回 1；卸下未穿戴或不匹配返回 2。测试同步断言新状态码。
+3. **mirage 免星级**：`Catalog` 解析 `xml/mirgeneral` 62 行到独立
+   `mirage_gers_`（`GerProto::is_mirage/born_medal_slot`，`FindAnyGer` 可查）；
+   `OnMedalWear` 对 mirage 精灵跳过 normal/alpha star 门槛，普通精灵保持
+   kind0 star!=8 / kind1 star==8。`persistence_check.py` phase 81 插入 type
+   50000 精灵验证 pos 0、alpha、shadow kind2+mirror=1、多槽组合与突破。
+4. **任务行按 condition 映射**：`MedalHandbookProto` 新增 `task_type/task_need/
+   task_item`；`cs_medal_get_list` 输出 26 行（43027..43030 活动奖章不输出）：
+   - 43001/05/09/13/17 → type 17/17/21/21/21，need 888/8888/888/8888/15000；
+   - 43002/06/12/16/20 等按 template 16/20/...；43010/14/18 type 4 且
+     list 21517/21514/21518；43015/19 type 2 need 1000/5000；
+   - 其余 1..26 的完整映射由 `vertical_slice.py` 与 phase 79 断言锁定。
+   `progress` 仍固定为 `need`（任务可领取），本轮不引入真实进度引擎。
+5. **组合前置条件**：客户端唯一入口门槛是 `PM_LayerMedalMain::onPage1Clicked`
+   查 `getIsCombShow`（来自 `sc_medal_handbook` 首字节），组合图标置灰只依据
+   `sc_medal_psionics` active 列表；服务端保持 `comb_show=1` 且仅按已穿戴
+   item_id 判定，未发现额外客户端前置条件。
 
-#### 真机最小抓包清单（基于现有 `tools/frida_driver.py` / `tools/frida_capture_session.py`）
+#### 仍需官方服务端/真机证据（不要盲改）
 
-- 新角色登录后抓 `cs_medal_get_list 0x4D5D` 应答 `0x4D5E` 原始 hex（type/need/
-  progress/list 字段）；`cs_medal_get` 领任务 1 前后、重复领取、未知/未达成任务。
-- 普通精灵穿戴槽位 1 与槽位 8、卸下、同槽冲突、同 subtype 冲突；把一只精灵 star
-  调到 8 后分别戴 normal/alpha；观察 `0x4D69` status。
-- 幻影/暗影队伍用 shadow kind2 奖章发送 `mirror=1` 与 `mirror=0`，抓 `0x4D69`
-  与 `sc_medal_psionics 0x4D63`。
-- 领齐组合 2 的 43003/43004/43006，先不戴抓 `0x4D63`，再逐只佩戴并卸下一只，
-  同时保存进入战斗请求/回放中的组合 buff 证据。
-- 升级 43001（arg=0、arg=2）、分解、确认背包里 44001 数量变化；确认 43030/44030
-  边界是否同样成立。
-- 完成一次可能推进奖章任务的条件（如造成伤害/获得奖章）后，检查是否收到
-  `0x4D61 sc_medal_task_progress` 及 payload 的 type/progress 字节。
+1. **mirror 与 shadow kind2 约束**：真机确认普通发 mirror=0、暗影发 mirror=1，
+   但官方服务端是否拒绝普通精灵戴 shadow kind2、是否按 mirror 区分幻影队伍，
+   尚未从官方包取得服务端响应；服务端仍记录但忽略 mirror，mirage 免星级已按
+   客户端分支落地。
+2. **任务进度来源与 `0x4D61`**：`sc_medal_task_progress` 在客户端按 `type` 查找
+   并只更新首个匹配任务，而 26 行中存在同 type 的多档任务（如 17/21/16/4/2/20/6/5）；
+   真实服务端如何推进/推送（是否只推当前可领任务、是否分开发不同 type、是否在
+   伤害/充值/活动结算时推）仍未知。当前 `progress=need` 只是可领取合成值，
+   未接任何玩法进度。
+3. **组合战斗实际效果**：客户端不要求图鉴/任务/槽位数量等额外条件，但官方
+   `sc_medal_psionics 0x4D63` 的 active 是否与战斗 actor 组合 buff 完全一致，
+   仍需抓官方战斗请求/回放确认；本地仅锁定已穿戴开关与现有战斗挂载。
+4. **官方状态码/移动语义**：状态码已按客户端消息文本对齐，但“同一 uid 换精灵/
+   换槽”由修改客户端触发，官方服务端是原子移动还是拒绝仍未知；服务端保留原子
+   移动，重复同槽写入保持幂等以兼容幻影主阵容分支。
+5. **升级/分解/销毁成本**：客户端无调用者，无法真机抓包；保留
+   `arg==0?1:arg` 张图纸、等级上限 100、break 返 1 张的现状，待有入口证据再改。
 
-当前复核基线（临时高端口 + `/tmp` 新库）：`vertical_slice.py` 432 PASS；
-`persistence_check.py` 294 PASS；schema 仍为 v56，无新增迁移。未抓真机前不修改
-mirror/shadow 限制、任务 type/progress、组合前置条件和升级/分解成本。
+当前验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.py` 432 PASS；
+`persistence_check.py` 294 PASS；schema 仍为 v56，无新增迁移；未触碰常驻端口
+12380/12381/19389。
