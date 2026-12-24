@@ -19,7 +19,7 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入持久化）
 - `stub_report.py --no-log`：294 implemented / 962 stubs
-- 当前代码基线：M49a 训练师战斗技能基础属性接入本提交（上一轮 M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、71000 低血量目标双穿 `1e0e307`；更早 PVP 免费挑战与全重置协议 `882a01d`、天赋树条件被动 `6a61ed8`、mega 第 5 槽测试 `4c291b2`、神兽 2001–2008 `902faef`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+- 当前代码基线：M49b 训练师战斗技能特殊效果接入本提交（上一轮 M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、71000 低血量目标双穿 `1e0e307`；更早 PVP 免费挑战与全重置协议 `882a01d`、天赋树条件被动 `6a61ed8`、mega 第 5 槽测试 `4c291b2`、神兽 2001–2008 `902faef`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -176,7 +176,27 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `WriteGerSnapshot` 的 gerAttack/gerHpMax/战力与 `FightPowerOf` 均改用该入口；
   SelfTest 以临时配表验证公式/截断/护甲破甲法抗法穿，phase 85 验证 career 3
   技能 2 级后快照与战斗回放 actor 的 `attack = floor(base*1.04)+1600`、
-  `HP = floor(baseHp*1.04)+16000`。type 3..6 特殊效果与 schema 仍不在本里程碑。
+  `HP = floor(baseHp*1.04)+16000`。type 3..6 特殊效果在本轮 M49b 继续接入。
+- M49b 已完成训练师战斗技能 type 3..6 特殊效果（无 schema 改动）：
+  `MakePlayerActor` 继续按战斗职业技能等级与技能 3..6 等级填 actor 派生字段，
+  等级按 `attr.lvmax` 截断：
+  - type 3 碾压：`value1% × level + addvalue1%` 为触发率，`trainerlv>=4`
+    时 4 倍伤害否则 3 倍；普攻与技能伤害命中后、`ApplyDamage` 前结算，
+    `ResolveBattle` legacy 1v1 也接入。
+  - type 4 护盾减伤：`value1% × level + addvalue1%` 为减伤率，仅当目标存在
+    激活护盾（`shield_hp>0` 或 `shield_percent>0 && shield_charges>0`）时在
+    `StatsResolver::ApplyDamage` 扣除，`ignore_mitigation` 可绕过。
+  - type 5 回合减速：`value1 × level + addvalue1` 点速度，`trainerlv>=5`
+    随机 4 个敌方否则 2 个（场上存活不足时取全部），每回合开始每阵营仅触发
+    一次并挂 `TrainerProfBuffId(5)` 一回合 `speed_flat` 减益；team 与 legacy
+    1v1 均在回合开始生效，回合结束移除。
+  - type 6 受击净化：`value1% × level + addvalue1%` 为触发率，普攻/技能造成
+    真实伤害（含被护盾吸收）后触发；目标存活且存在 stun/silence/curse 时才
+    掷骰，成功清除全部此类控制 buff。
+  空职业/未解锁/缺 attr 行保持原数值且不消耗 RNG；无控制时不掷净化骰。
+  SelfTest 新增 fixture 断言 type 3..6 字段派生、`lvmax` 截断、basic/skill/
+  legacy 碾压 3x/4x、type 4 护盾减伤与绕过、type 5 团队/legacy 先手翻转与
+  `speed_flat` 结算、type 6 控制清除与首回合行动。
 - M46g 真机复核已完成（§8.32）：真机抓包确认普通详情 `pos=7/mirror=0`、暗影详情
   `pos=0..7/mirror=1`，槽位修正为 0..7；状态码按 `sc_medal_wear` 消息对齐
   （1 同槽/2 不可穿戴或星级与 subtype/3 奖章不存在/4 精灵不存在）；任务行按

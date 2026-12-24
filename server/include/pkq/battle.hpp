@@ -37,6 +37,7 @@ struct BattleBuff {
   int32_t magic_pen_flat = 0;
   int32_t crit_flat = 0;         // crit points (10000 = 100%)
   int32_t speed_percent = 0;
+  int32_t speed_flat = 0;        // flat speed delta (M49b trainer round slow)
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;    // outgoing damage bonus, e.g. damage auras
   int32_t shield_percent = 0;          // absorb this share of the next hit
@@ -107,6 +108,14 @@ struct BattleActor {
   // 111000..114000 talent trees scale their stat bonus by whether this
   // actor's enchant_type matches the specialization pair.
   uint16_t trainer_special_id = 0;
+  // M49b battle trainer skill passives (types 3..6), derived by
+  // MakePlayerActor from xml/item/battle_trainer_attr. All zero = inactive.
+  int32_t trainer_crush_chance_bp = 0;      // type 3: chance for bonus damage
+  uint8_t trainer_crush_multiplier = 0;     // type 3: 0 off, 3 or 4
+  int32_t trainer_shield_reduction_bp = 0;  // type 4: shield damage reduction
+  int32_t trainer_round_slow_points = 0;    // type 5: speed points per round
+  uint8_t trainer_round_slow_targets = 0;   // type 5: 2 or 4 random enemies
+  int32_t trainer_control_cleanse_bp = 0;   // type 6: cleanse chance on hit
   uint8_t revive_charges = 0;
   uint16_t revive_hp_percent = 100;
   uint8_t revive_anger_percent = 100;  // 43022: revive restores 50% anger

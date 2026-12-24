@@ -18,6 +18,42 @@ uint64_t RollSpread(std::mt19937_64* rng, uint64_t attack) {
   return roll(*rng);
 }
 
+void ApplyTrainerRoundSlow(const BattleActor& source,
+                           std::vector<BattleActor*> targets,
+                           std::mt19937_64& rng) {
+  if (source.trainer_round_slow_points <= 0 ||
+      source.trainer_round_slow_targets == 0) {
+    return;
+  }
+  targets.erase(
+      std::remove_if(targets.begin(), targets.end(),
+                     [](const BattleActor* target) {
+                       return target == nullptr || target->hp == 0;
+                     }),
+      targets.end());
+  if (targets.empty()) return;
+  const int want = std::min<int>(targets.size(),
+                                 source.trainer_round_slow_targets);
+  const int32_t points = std::min<int32_t>(
+      source.trainer_round_slow_points, std::numeric_limits<int32_t>::max());
+  for (int i = 0; i < want && !targets.empty(); ++i) {
+    size_t picked = 0;
+    if (targets.size() > 1) {
+      std::uniform_int_distribution<size_t> pick(0, targets.size() - 1);
+      picked = pick(rng);
+    }
+    BattleActor* target = targets[picked];
+    BattleBuff slow;
+    slow.buff_id = TrainerProfBuffId(5);
+    slow.is_debuff = true;
+    slow.is_permanent = false;
+    slow.turns_left = 1;
+    slow.speed_flat = -points;
+    target->buffs.push_back(slow);
+    targets.erase(targets.begin() + static_cast<long>(picked));
+  }
+}
+
 }  // namespace
 
 uint64_t DamageFromRoll(uint64_t attack, uint64_t defender_max_hp, uint64_t roll,
@@ -129,6 +165,40 @@ BattleActor MakePlayerActor(const Catalog& catalog, const Role& role,
     }
   }
 
+  for (uint8_t skill_type : {uint8_t{3}, uint8_t{4}, uint8_t{5},
+                             uint8_t{6}}) {
+    const uint16_t skill_level = role.TrainerSkillLevel(skill_type);
+    if (skill_level == 0) continue;
+    const TrainerSkillAttrProto* attr =
+        catalog.FindTrainerSkillAttr(skill_type, career_level);
+    if (attr == nullptr || attr->lvmax == 0) continue;
+    const uint16_t effective_level = std::min(skill_level, attr->lvmax);
+    const double raw_value =
+        attr->value1 * static_cast<double>(effective_level) +
+        attr->add_value1;
+    if (skill_type == 3 || skill_type == 4 || skill_type == 6) {
+      const int32_t bp = static_cast<int32_t>(
+          std::clamp<int64_t>(std::llround(raw_value * 100.0), 0, 10000));
+      if (skill_type == 3) {
+        actor.trainer_crush_chance_bp = bp;
+        actor.trainer_crush_multiplier =
+            static_cast<uint8_t>(attr->trainer_lv >= 4 ? 4 : 3);
+      } else if (skill_type == 4) {
+        actor.trainer_shield_reduction_bp = bp;
+      } else {
+        actor.trainer_control_cleanse_bp = bp;
+      }
+    } else {
+      const int32_t points = static_cast<int32_t>(std::clamp<int64_t>(
+          std::llround(raw_value), 0,
+          std::numeric_limits<int32_t>::max()));
+      actor.trainer_round_slow_points = points;
+      actor.trainer_round_slow_targets =
+          points > 0 ? static_cast<uint8_t>(attr->trainer_lv >= 5 ? 4 : 2)
+                     : 0;
+    }
+  }
+
   if (attack_percent > 0) {
     actor.attack = static_cast<uint32_t>(std::min<uint64_t>(
         StatsResolver::ScaleByPercent(actor.attack, attack_percent),
@@ -217,6 +287,7 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
   int32_t attack_percent = 0;
   int64_t attack_flat = 0;
   int32_t speed_percent = 0;
+  int64_t speed_flat = 0;
   int32_t damage_taken_percent = 0;
   int32_t damage_dealt_percent = 0;
   int64_t armor_flat = 0;
@@ -229,6 +300,7 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
     attack_percent += buff.attack_percent * stacks;
     attack_flat += static_cast<int64_t>(buff.attack_flat) * stacks;
     speed_percent += buff.speed_percent * stacks;
+    speed_flat += static_cast<int64_t>(buff.speed_flat) * stacks;
     damage_taken_percent += buff.damage_taken_percent * stacks;
     damage_dealt_percent += buff.damage_dealt_percent * stacks;
     armor_flat += static_cast<int64_t>(buff.armor_flat) * stacks;
@@ -259,6 +331,15 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
   stats.tenacity_bp = actor.tenacity_bp;
   stats.stun_resist_bp = actor.stun_resist_bp;
   stats.speed = ScaleByPercent(stats.speed, speed_percent);
+  if (speed_flat > 0) {
+    const uint64_t add = static_cast<uint64_t>(speed_flat);
+    stats.speed = add > std::numeric_limits<uint64_t>::max() - stats.speed
+                      ? std::numeric_limits<uint64_t>::max()
+                      : stats.speed + add;
+  } else if (speed_flat < 0) {
+    const uint64_t drop = static_cast<uint64_t>(-speed_flat);
+    stats.speed = drop >= stats.speed ? 0 : stats.speed - drop;
+  }
   stats.damage_taken_percent = damage_taken_percent;
   stats.damage_dealt_percent = damage_dealt_percent;
   if (stats.hp > stats.max_hp) stats.hp = stats.max_hp;
@@ -283,6 +364,25 @@ StatsResolver::DamageResult StatsResolver::ApplyDamage(
         static_cast<__uint128_t>(remaining) * static_cast<uint64_t>(keep_bp) /
         10000);
     if (remaining == 0) return result;
+  }
+  if (!ignore_mitigation && remaining > 0 &&
+      target.trainer_shield_reduction_bp > 0) {
+    bool has_shield = false;
+    for (const BattleBuff& buff : target.buffs) {
+      if (buff.shield_hp > 0 ||
+          (buff.shield_percent > 0 && buff.shield_charges > 0)) {
+        has_shield = true;
+        break;
+      }
+    }
+    if (has_shield) {
+      const int32_t bp = std::max<int32_t>(
+          0, std::min<int32_t>(10000, target.trainer_shield_reduction_bp));
+      remaining = static_cast<uint64_t>(
+          static_cast<__uint128_t>(remaining) *
+          static_cast<uint64_t>(10000 - bp) / 10000);
+      if (remaining == 0) return result;
+    }
   }
   uint64_t absorbed = 0;
   for (BattleBuff& buff : target.buffs) {
@@ -424,17 +524,31 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
   BattleActor foe = enemy;
   std::mt19937_64 rng(seed);
 
-  const bool player_first = self.speed >= foe.speed;
+  bool player_first = self.speed >= foe.speed;
   auto damage_of = [&rng](const BattleActor& attacker, const BattleActor& defender) {
     const uint32_t spread = std::max<uint32_t>(1, attacker.attack / 4);
     std::uniform_int_distribution<uint32_t> roll(0, spread);
     const uint64_t roll_value = roll(rng);
+    uint64_t damage =
+        DamageFromRoll(attacker.attack, defender.max_hp, roll_value, 0);
+    damage = ApplyTrainerCrushDamage(attacker, damage, rng);
     return static_cast<uint32_t>(
-        DamageFromRoll(attacker.attack, defender.max_hp, roll_value, 0));
+        std::min<uint64_t>(damage, std::numeric_limits<uint32_t>::max()));
   };
 
   for (uint8_t round = 1; round <= 20; ++round) {
     result.rounds = round;
+    const bool self_slow = self.trainer_round_slow_points > 0 &&
+                           self.trainer_round_slow_targets > 0;
+    const bool foe_slow = foe.trainer_round_slow_points > 0 &&
+                          foe.trainer_round_slow_targets > 0;
+    if (self_slow || foe_slow) {
+      if (self_slow) ApplyTrainerRoundSlow(self, {&foe}, rng);
+      if (foe_slow) ApplyTrainerRoundSlow(foe, {&self}, rng);
+      const StatsResolver resolver;
+      player_first = resolver.Resolve(self).speed >=
+                     resolver.Resolve(foe).speed;
+    }
     for (int turn = 0; turn < 2; ++turn) {
       const bool self_attacks = (turn == 0) == player_first;
       BattleActor& attacker = self_attacks ? self : foe;
@@ -444,6 +558,15 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
       result.log.push_back(BattleLogEntry{round, static_cast<uint8_t>(self_attacks ? 0 : 1),
                                           damage, defender.hp});
       if (defender.hp == 0) break;
+    }
+    for (BattleActor* actor : {&self, &foe}) {
+      actor->buffs.erase(
+          std::remove_if(actor->buffs.begin(), actor->buffs.end(),
+                         [](const BattleBuff& buff) {
+                           return buff.buff_id == TrainerProfBuffId(5) &&
+                                  !buff.is_permanent;
+                         }),
+          actor->buffs.end());
     }
     if (self.hp == 0 || foe.hp == 0) break;
   }
@@ -1816,6 +1939,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                  static_cast<uint64_t>(attacker.chakra_attack_multiplier_bp) /
                  10000));
     }
+    raw_damage = ApplyTrainerCrushDamage(attacker, raw_damage, rng);
     const bool ignore_invulnerability =
         attacker.action_ignore_invulnerability && defender.is_divine;
     if (has_medal_skill_id(attacker, 43023) && raw_damage >= defender.hp) {
@@ -1823,6 +1947,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     }
     const StatsResolver::DamageResult applied =
         resolver.ApplyDamage(defender, raw_damage, ignore_invulnerability);
+    if ((applied.hp_loss > 0 || applied.shield_absorbed > 0) &&
+        defender.hp > 0) {
+      ApplyTrainerControlCleanse(defender, rng);
+    }
     const uint64_t damage = applied.hp_loss;
     attacker.damage_dealt += damage;
     if (grant_anger) {
@@ -4533,6 +4661,25 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                                   TalentPassivePhase::kRoundStart, round,
                                   &result.log);
       }
+    }
+    for (size_t camp = 0; camp < 2; ++camp) {
+      BattleTeam& own = teams[camp];
+      BattleTeam& foe = teams[1 - camp];
+      const BattleActor* slow_source = nullptr;
+      for (size_t i = 0; i < own.count; ++i) {
+        const BattleActor& actor = own.members[i];
+        if (actor.hp > 0 && actor.trainer_round_slow_points > 0 &&
+            actor.trainer_round_slow_targets > 0) {
+          slow_source = &actor;
+          break;
+        }
+      }
+      if (slow_source == nullptr) continue;
+      std::vector<BattleActor*> targets;
+      for (size_t i = 0; i < foe.count; ++i) {
+        if (foe.members[i].hp > 0) targets.push_back(&foe.members[i]);
+      }
+      ApplyTrainerRoundSlow(*slow_source, targets, rng);
     }
     std::vector<TurnEntry> order;
     for (size_t camp = 0; camp < 2; ++camp) {

@@ -867,7 +867,8 @@ struct HandbookFlashRowProto {
 //     神奇果实 cost for each target level.
 //   xml/item/battle_trainer_attr: per-career-level cap and attribute values
 //     (value1..4/addvalue1) for the same skill type. M49a consumes type 1/2
-//     values in MakePlayerActor; type 3..6 special effects remain future work.
+//     stat values in MakePlayerActor; M49b consumes type 3..6 special chance /
+//     damage reduction / round-slow / control-cleanse values.
 struct TrainerCareerTaskProto {
   uint8_t type = 0;
   uint32_t num1 = 0;

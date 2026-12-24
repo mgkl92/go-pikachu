@@ -1953,6 +1953,22 @@ int SelfTest() {
                  "<points name=\"b\" trainerlv=\"3\" lvmax=\"100\" "
                  "value1=\"8000\" value2=\"2\" value3=\"2\" value4=\"2\"/>"
                  "</skill>"
+                 "<skill type=\"3\" unlocklv=\"2\">"
+                 "<points name=\"c\" trainerlv=\"5\" lvmax=\"120\" "
+                 "value1=\"0.07\" addvalue1=\"1\"/>"
+                 "</skill>"
+                 "<skill type=\"4\" unlocklv=\"3\">"
+                 "<points name=\"d\" trainerlv=\"5\" lvmax=\"120\" "
+                 "value1=\"0.1\" addvalue1=\"1\"/>"
+                 "</skill>"
+                 "<skill type=\"5\" unlocklv=\"4\">"
+                 "<points name=\"e\" trainerlv=\"5\" lvmax=\"200\" "
+                 "value1=\"2\" addvalue1=\"0\"/>"
+                 "</skill>"
+                 "<skill type=\"6\" unlocklv=\"5\">"
+                 "<points name=\"f\" trainerlv=\"5\" lvmax=\"100\" "
+                 "value1=\"0.02\" addvalue1=\"1\"/>"
+                 "</skill>"
                  "</skills>\n";
       }
       pkq::Catalog catalog;
@@ -1975,6 +1991,245 @@ int SelfTest() {
           pkq::MakePlayerActor(catalog, role, proto, 10);
       expect(capped.attack == 1720 * 300 / 100 + 80000,
              "trainer battle skills clamp the skill level to attrs lvmax");
+
+      // M49b: types 3..6 derive crush / shield reduction / round slow /
+      // control cleanse from the same attr table, capped at lvmax.
+      role.SetTrainerCareerLevel(1, 5);
+      role.SetTrainerSkillLevel(3, 10);
+      role.SetTrainerSkillLevel(4, 10);
+      role.SetTrainerSkillLevel(5, 10);
+      role.SetTrainerSkillLevel(6, 10);
+      const pkq::BattleActor special =
+          pkq::MakePlayerActor(catalog, role, proto, 10);
+      expect(special.trainer_crush_chance_bp == 170 &&
+                 special.trainer_crush_multiplier == 4 &&
+                 special.trainer_shield_reduction_bp == 200 &&
+                 special.trainer_round_slow_points == 20 &&
+                 special.trainer_round_slow_targets == 4 &&
+                 special.trainer_control_cleanse_bp == 120,
+             "trainer battle skills types 3..6 derive special passives");
+      role.SetTrainerSkillLevel(3, 200);
+      role.SetTrainerSkillLevel(5, 300);
+      role.SetTrainerSkillLevel(6, 200);
+      const pkq::BattleActor capped_special =
+          pkq::MakePlayerActor(catalog, role, proto, 10);
+      expect(capped_special.trainer_crush_chance_bp == 940 &&
+                 capped_special.trainer_round_slow_points == 400 &&
+                 capped_special.trainer_control_cleanse_bp == 300,
+             "trainer battle skills types 3..6 clamp to attrs lvmax");
+
+      // Type 3 applies to basic attacks and skill casts (3x / 4x).
+      auto duel_actor = [](uint32_t hp, uint32_t attack, uint32_t speed,
+                           uint8_t camp) {
+        pkq::BattleActor actor;
+        actor.max_hp = hp;
+        actor.hp = hp;
+        actor.attack = attack;
+        actor.speed = speed;
+        actor.camp = camp;
+        actor.slot = camp == 0 ? 1 : -1;
+        return actor;
+      };
+      auto basic_crush_damage = [&](int32_t crush_bp) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = duel_actor(100000, 10000, 1000, 0);
+        hero.trainer_crush_chance_bp = crush_bp;
+        hero.trainer_crush_multiplier = crush_bp > 0 ? 3 : 0;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(duel_actor(100000, 1, 1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, 77, 0, 0, &skill_catalog);
+        for (const pkq::BattleLogEntry& entry : result.log) {
+          if (entry.actor == 0 && entry.damage > 0) return entry.damage;
+        }
+        return uint32_t{0};
+      };
+      const uint32_t plain_hit = basic_crush_damage(0);
+      expect(plain_hit > 0 && basic_crush_damage(10000) == plain_hit * 3,
+             "trainer type 3 triples non-crushing basic attack damage");
+      auto skill_crush_damage = [&](int32_t crush_bp) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = duel_actor(100000, 10000, 1000, 0);
+        hero.skill_slots[0] = 12011;
+        hero.trainer_crush_chance_bp = crush_bp;
+        hero.trainer_crush_multiplier = crush_bp > 0 ? 4 : 0;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(duel_actor(100000, 1, 1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, 78, 0, 0, &skill_catalog);
+        for (const pkq::BattleLogEntry& entry : result.log) {
+          if (entry.actor == 0 && entry.skill_id == 12011 &&
+              entry.damage > 0) {
+            return entry.damage;
+          }
+        }
+        return uint32_t{0};
+      };
+      const uint32_t plain_skill = skill_crush_damage(0);
+      expect(plain_skill > 0 &&
+                 skill_crush_damage(10000) == plain_skill * 4,
+             "trainer type 3 quadruples a 4x crush skill hit");
+      auto legacy_crush_damage = [&](int32_t crush_bp) {
+        pkq::BattleActor player = duel_actor(100000, 10000, 1000, 0);
+        player.trainer_crush_chance_bp = crush_bp;
+        player.trainer_crush_multiplier = crush_bp > 0 ? 3 : 0;
+        const pkq::BattleActor enemy = duel_actor(100000, 1, 1, 1);
+        const pkq::BattleResult result =
+            pkq::ResolveBattle(player, enemy, 77, 0, 0);
+        for (const pkq::BattleLogEntry& entry : result.log) {
+          if (entry.actor == 0 && entry.damage > 0) return entry.damage;
+        }
+        return uint32_t{0};
+      };
+      const uint32_t legacy_plain = legacy_crush_damage(0);
+      expect(legacy_plain > 0 &&
+                 legacy_crush_damage(10000) == legacy_plain * 3,
+             "trainer type 3 triples legacy 1v1 basic attack damage");
+
+      // Type 4 halves damage taken only while an active shield is present.
+      pkq::BattleActor shield_target;
+      shield_target.max_hp = 100000;
+      shield_target.hp = 100000;
+      pkq::BattleBuff shield;
+      shield.buff_id = 1234;
+      shield.shield_hp = 10000;
+      shield.shield_hp_max = 10000;
+      shield.shield_charges = 10;
+      shield_target.buffs.push_back(shield);
+      const pkq::StatsResolver resolver;
+      pkq::BattleActor reduced_target = shield_target;
+      reduced_target.trainer_shield_reduction_bp = 5000;
+      pkq::BattleActor unreduced_target = shield_target;
+      pkq::BattleActor no_shield_target;
+      no_shield_target.max_hp = 100000;
+      no_shield_target.hp = 100000;
+      no_shield_target.trainer_shield_reduction_bp = 5000;
+      const auto reduced_hit =
+          resolver.ApplyDamage(reduced_target, 20000, false);
+      const auto unreduced_hit =
+          resolver.ApplyDamage(unreduced_target, 20000, false);
+      const auto exposed_hit =
+          resolver.ApplyDamage(no_shield_target, 20000, false);
+      pkq::BattleActor pierced_target = shield_target;
+      pierced_target.trainer_shield_reduction_bp = 5000;
+      const auto pierced_hit =
+          resolver.ApplyDamage(pierced_target, 20000, true);
+      expect(reduced_hit.shield_absorbed == 10000 &&
+                 reduced_hit.hp_loss == 0 && unreduced_hit.hp_loss == 10000 &&
+                 exposed_hit.hp_loss == 20000 &&
+                 pierced_hit.hp_loss == 10000,
+             "trainer type 4 halves shield-mitigated damage and is bypassed "
+             "by ignore_mitigation");
+
+      // Type 5 slows random enemy targets at round start (2 or 4).
+      auto round_slow_first_actor = [&](bool legacy) {
+        pkq::BattleActor player = duel_actor(1000, 10, 100, 0);
+        player.trainer_round_slow_points = 20;
+        player.trainer_round_slow_targets = 2;
+        pkq::BattleActor enemy = duel_actor(1000, 100, 110, 1);
+        if (!legacy) {
+          pkq::BattleTeam team;
+          team.camp = 0;
+          team.Add(player);
+          pkq::BattleTeam foes;
+          foes.camp = 1;
+          foes.Add(enemy);
+          const pkq::BattleResult result =
+              pkq::ResolveTeamBattle(team, foes, 21, 0, 0, &skill_catalog);
+          return result.log.empty() ? -1 : int(result.log.front().actor);
+        }
+        const pkq::BattleResult result =
+            pkq::ResolveBattle(player, enemy, 21, 0, 0);
+        return result.log.empty() ? -1 : int(result.log.front().actor);
+      };
+      auto baseline_first_actor = [&](bool legacy) {
+        pkq::BattleActor player = duel_actor(1000, 10, 100, 0);
+        pkq::BattleActor enemy = duel_actor(1000, 100, 110, 1);
+        if (!legacy) {
+          pkq::BattleTeam team;
+          team.camp = 0;
+          team.Add(player);
+          pkq::BattleTeam foes;
+          foes.camp = 1;
+          foes.Add(enemy);
+          const pkq::BattleResult result =
+              pkq::ResolveTeamBattle(team, foes, 21, 0, 0, &skill_catalog);
+          return result.log.empty() ? -1 : int(result.log.front().actor);
+        }
+        const pkq::BattleResult result =
+            pkq::ResolveBattle(player, enemy, 21, 0, 0);
+        return result.log.empty() ? -1 : int(result.log.front().actor);
+      };
+      expect(baseline_first_actor(false) == 1 &&
+                 round_slow_first_actor(false) == 0 &&
+                 baseline_first_actor(true) == 1 &&
+                 round_slow_first_actor(true) == 0,
+             "trainer type 5 round slow flips turn order in team and legacy "
+             "battles");
+      pkq::BattleActor slow_target;
+      slow_target.max_hp = 1000;
+      slow_target.hp = 1000;
+      slow_target.speed = 300;
+      pkq::BattleBuff slow_buff;
+      slow_buff.buff_id = pkq::TrainerProfBuffId(5);
+      slow_buff.is_debuff = true;
+      slow_buff.turns_left = 1;
+      slow_buff.speed_flat = -20;
+      slow_target.buffs.push_back(slow_buff);
+      expect(pkq::StatsResolver().Resolve(slow_target).speed == 280,
+             "trainer type 5 speed_flat reduces resolved speed");
+
+      // Type 6 cleanses control buffs when the owner is hit; only after real
+      // damage and only while control is present.
+      pkq::BattleActor cleanser;
+      cleanser.max_hp = 1000;
+      cleanser.hp = 1000;
+      cleanser.trainer_control_cleanse_bp = 10000;
+      pkq::BattleBuff stun;
+      stun.buff_id = 901;
+      stun.is_stun = true;
+      stun.is_debuff = true;
+      stun.turns_left = 2;
+      cleanser.buffs.push_back(stun);
+      pkq::BattleBuff silence = stun;
+      silence.buff_id = 902;
+      silence.is_stun = false;
+      silence.is_silence = true;
+      cleanser.buffs.push_back(silence);
+      std::mt19937_64 cleanse_rng(5);
+      pkq::ApplyTrainerControlCleanse(cleanser, cleanse_rng);
+      expect(cleanser.buffs.empty(),
+             "trainer type 6 cleanses stun and silence on proc");
+      pkq::BattleActor hit_cleanse = duel_actor(1000, 100, 100, 0);
+      hit_cleanse.trainer_control_cleanse_bp = 10000;
+      hit_cleanse.buffs.push_back(stun);
+      auto round_one_actor_hit = [&](bool with_cleanse) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = hit_cleanse;
+        if (!with_cleanse) hero.trainer_control_cleanse_bp = 0;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(duel_actor(1000, 100, 200, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, 33, 0, 0, &skill_catalog);
+        for (const pkq::BattleLogEntry& entry : result.log) {
+          if (entry.round == 1 && entry.actor == 0 && entry.damage > 0) {
+            return true;
+          }
+        }
+        return false;
+      };
+      expect(!round_one_actor_hit(false) && round_one_actor_hit(true),
+             "trainer type 6 cleanses stun after the first incoming hit so "
+             "the owner acts in round one");
     }
 
     const pkq::SkillDef* medal_43028 = skill_catalog.FindMedalSkill(43028);

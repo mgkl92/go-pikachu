@@ -91,6 +91,15 @@ struct SkillDef {
   }
 };
 
+// M49b trainer battle passives shared by basic attacks and skill casts.
+// ApplyTrainerCrushDamage rolls the type-3 chance only when the actor has the
+// passive configured; returns damage multiplied by 3/4 on proc (saturated).
+uint64_t ApplyTrainerCrushDamage(const BattleActor& attacker, uint64_t damage,
+                                 std::mt19937_64& rng);
+// Rolls the type-6 cleanse chance only when the target actually carries a
+// control effect; on proc removes stun/silence/curse buffs.
+void ApplyTrainerControlCleanse(BattleActor& target, std::mt19937_64& rng);
+
 // Lookup over the generated table without requiring a loaded Catalog. Returns
 // nullptr for an id outside the table.
 const GeneratedSkillEffect* FindGeneratedSkill(uint16_t id);

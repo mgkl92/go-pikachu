@@ -5,6 +5,48 @@
 #include <utility>
 
 namespace pkq {
+
+uint64_t ApplyTrainerCrushDamage(const BattleActor& attacker, uint64_t damage,
+                                 std::mt19937_64& rng) {
+  if (damage == 0 || attacker.trainer_crush_chance_bp <= 0 ||
+      attacker.trainer_crush_multiplier < 2) {
+    return damage;
+  }
+  const int32_t chance = std::max<int32_t>(
+      0, std::min<int32_t>(10000, attacker.trainer_crush_chance_bp));
+  std::uniform_int_distribution<int> dist(0, 9999);
+  if (dist(rng) >= chance) return damage;
+  const __uint128_t scaled =
+      static_cast<__uint128_t>(damage) * attacker.trainer_crush_multiplier;
+  if (scaled > std::numeric_limits<uint64_t>::max()) {
+    return std::numeric_limits<uint64_t>::max();
+  }
+  return static_cast<uint64_t>(scaled);
+}
+
+void ApplyTrainerControlCleanse(BattleActor& target, std::mt19937_64& rng) {
+  if (target.hp == 0 || target.trainer_control_cleanse_bp <= 0) return;
+  bool has_control = false;
+  for (const BattleBuff& buff : target.buffs) {
+    if (buff.is_stun || buff.is_silence || buff.is_curse) {
+      has_control = true;
+      break;
+    }
+  }
+  if (!has_control) return;
+  const int32_t chance = std::max<int32_t>(
+      0, std::min<int32_t>(10000, target.trainer_control_cleanse_bp));
+  std::uniform_int_distribution<int> dist(0, 9999);
+  if (dist(rng) >= chance) return;
+  target.buffs.erase(
+      std::remove_if(target.buffs.begin(), target.buffs.end(),
+                     [](const BattleBuff& buff) {
+                       return buff.is_stun || buff.is_silence ||
+                              buff.is_curse;
+                     }),
+      target.buffs.end());
+}
+
 namespace {
 
 bool HasFamilyMask(uint32_t mask, uint32_t bit) {
@@ -1196,13 +1238,18 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                 (modifiers->ignore_mitigation ||
                  (modifiers->ignore_invulnerability_vs_divine &&
                   target->is_divine));
+            const uint64_t crushed =
+                ApplyTrainerCrushDamage(caster, hit_damage, rng);
             const StatsResolver::DamageResult applied = resolver.ApplyDamage(
-                *target, hit_damage, ignore_invulnerability);
+                *target, crushed, ignore_invulnerability);
             if (applied.hp_loss == 0 && applied.shield_absorbed == 0) {
               // A fully mitigated / invulnerable hit still counts as a cast so
               // the scheduler does not fall back to a second basic attack.
               any = true;
               continue;
+            }
+            if (target->hp > 0) {
+              ApplyTrainerControlCleanse(*target, rng);
             }
             last_damage_total += applied.hp_loss;
             result.total_damage += applied.hp_loss;

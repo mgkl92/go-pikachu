@@ -101,9 +101,9 @@ v58→v59 使用幂等 `CREATE TABLE IF NOT EXISTS`，覆盖 rewound fixture。
 - `tools/persistence_check.py` phase 85：两职业 0→1→2→3 / 满级 / 缺道具 5；
   技能解锁、重复解锁 4、职业门槛 4、升级 20035 扣除、技能不足 4、职业上限
   100 时技能上限返回 3；SIGKILL 后等级与物品保持；v58 fixture 迁移 v59。
-- M49a 后：`battle_trainer_attr` type 1/2 基础属性已进入玩家 actor、快照与
-  战力（见 §6）；暂不做 trskill 主动技能、能量核心、无双状态、破绽、暴风雪
-  与 type 3..6 特殊效果。
+- M49a/M49b 后：`battle_trainer_attr` type 1/2 基础属性与 type 3..6 特殊效果
+  已进入玩家 actor（见 §6、§7）；暂不做 trskill 主动技能、能量核心、无双状态、
+  破绽、暴风雪。
 
 ## 6. M49a · type 1/2 基础属性被动进战斗（无 schema 改动）
 
@@ -142,3 +142,39 @@ v58→v59 使用幂等 `CREATE TABLE IF NOT EXISTS`，覆盖 rewound fixture。
   catalog/无职业 no-op；`persistence_check.py` phase 85 在 career 3、技能 1/2
   均为 2 级时断言 `cs_ger_info` 快照与副本回放 camp 0 actor：
   `attack = base*1.04//1 + 1600`、`maxHp = hp = baseHp*1.04//1 + 16000`。
+
+## 7. M49b · type 3..6 特殊效果（无 schema 改动）
+
+`MakePlayerActor` 与 §6 同一入口读取职业 `TrainerCareerLevel(1)` 与技能
+`TrainerSkillLevel(type)`，按 `FindTrainerSkillAttr(type, career)` 取 attr；技能
+等级截断到 `attr.lvmax`。type 3/4/6 的百分比原始值先按
+`value1 * effective_level + add_value1` 求出，再 `llround(raw * 100)` 转 basis
+points（clamp 0..10000）；type 5 用 `llround(raw)` 得速度点数。
+
+- type 3 碾压：actor 派生 `trainer_crush_chance_bp` 与
+  `trainer_crush_multiplier`（`attr.trainer_lv >= 4` 为 4，否则 3）。
+  `ApplyTrainerCrushDamage` 在基础攻击与技能每段命中时于 `ApplyDamage` 前触发；
+  proc 后伤害乘 3/4 并饱和到 uint64。`ResolveBattle` legacy 1v1 也调用。
+- type 4 护盾减伤：actor 派生 `trainer_shield_reduction_bp`。
+  `StatsResolver::ApplyDamage` 在 `damage_taken_percent` / 查克拉减伤之后、护盾
+  吸收之前，仅当目标存在激活护盾（`shield_hp > 0` 或
+  `shield_percent > 0 && shield_charges > 0`）时按 bp 减少剩余伤害；
+  `ignore_mitigation` 为 true 时不生效。无护盾不改伤害。
+- type 5 回合减速：actor 派生 `trainer_round_slow_points` 与
+  `trainer_round_slow_targets`（`attr.trainer_lv >= 5` 为 4，否则 2）。
+  每回合开始排序前，每个阵营找首个存活且带该被动的成员触发一次；从敌方存活
+  精灵中随机选 N 个不同目标（少于 N 个时取全部；只有一个目标时不消耗 RNG），
+  挂 `TrainerProfBuffId(5)` 的 `speed_flat = -points`、`turns_left = 1`
+  减益。team battle 在 buff 递减阶段移除，legacy 1v1 每回合结束手动清除。
+  `StatsResolver::Resolve` 在 `speed_percent` 后叠加 `speed_flat` 并 clamp 到 0。
+- type 6 受击净化：actor 派生 `trainer_control_cleanse_bp`。
+  `ApplyTrainerControlCleanse` 在基础攻击/技能造成真实伤害（hp_loss > 0 或
+  shield_absorbed > 0）且目标仍存活后调用；目标没有 stun/silence/curse 时不掷
+  骰，存在时按 bp 掷骰，成功清除全部 stun/silence/curse buff。
+- 零影响：空职业、未解锁技能、缺 attr 行时 actor 派生字段全 0，数值与原逻辑
+  一致，且不会新增 RNG 消耗。legacy `ResolveBattle` 没有护盾/控制管线，因此
+  type 4/6 只在 6v6/技能管线生效；type 3/5 在两条路径都生效。
+- 验证：`--self-test` 临时 fixture 断言 type 3..6 派生值与 `lvmax` 截断、
+  type 3 basic/skill/legacy 3x/4x、type 4 护盾减伤及 `ignore_mitigation`
+  绕过、type 5 team/legacy 先手翻转与 `speed_flat`、type 6 控制清除与受击后
+  首回合可行动。
