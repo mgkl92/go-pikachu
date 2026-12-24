@@ -9583,7 +9583,7 @@ commands:
   - name: cs_pvp_free_fight
     owner: TK_DataPVPManager
     cmd: 0x2a3b
-    request_params: ['int', 'int', 'std::string']
+    request_params: ['unsigned int', 'unsigned int']
     response_fields: ['ReadUINT8']
 
 

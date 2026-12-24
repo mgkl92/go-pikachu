@@ -2512,6 +2512,15 @@ python3 tools/vertical_slice.py 23693 m46fb
     属于该槽待选列表，成功后替换 active 并清空该槽 reset 列表；
   - `cs_awake_cancel_skill 0x5080` `{u64 gerUID, u8 slot}` → `0x5081`
     `{u8 status, u64 gerUID, u8 slot}`：清空该槽待选列表，不改 active。
+- 「全重置」不是独立协议：`PM_LayerResetAwake/OnAllResetClick1.c`、
+  `PM_LayerResetAwake/OnAllResetClick2.c`、`PM_GerAwakeDetailUnit/onAllRestClick.c`
+  都打开 `PM_LayerAllReset::create(gerUID, slot=觉醒等级 1..5)`；
+  `PM_LayerAllReset::onOKClick @0x145bb1c` / `commit @0x145c79c` 调用的就是
+  `TK_GerManager::cs_awake_recast_ger(gerUID, slot, count=10)`（UI 可改
+  1..20），响应 `0x507C` 成功后弹 `PM_LayerResultAllReset`。因此全重置复用
+  `0x507B/0x507C` 重铸协议：服务端按 `ResetAwakeConsume` 对应觉醒等级
+  （level 1..3 通用，level 4/5 按 `<Ger typeID>`）扣 `count` 份材料、保留
+  active skill、写入 pending 候选列表；无需新 opcode。
 - 持久化 schema v54：`ger` 新增 `awake_skills`（5 槽逗号分隔）与
   `awake_resets`（`slot:id,id;...`）文本列，`LoadGers`/`SaveGers` 解码/编码；
   `WriteGerSnapshot` 的 awake 行输出 `{u8 slot, u32 skillID, u8 active,

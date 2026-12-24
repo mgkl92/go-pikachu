@@ -15,6 +15,7 @@
 #include "pkq/battle_replay.hpp"
 #include "pkq/fight_codec.hpp"
 #include "pkq/generated_handlers.hpp"
+#include <optional>
 
 namespace pkq {
 namespace {
@@ -837,6 +838,26 @@ BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
       AttachTalentLoadout(catalog, role, &actor);
       team.Add(actor);
     }
+  }
+  return team;
+}
+
+// Build the opponent's full team for a friendly duel (free fight). The edge
+// role is another persisted role whose formation and loadouts are attached by
+// MakePlayerTeam; mirror it onto camp 1 while preserving the formation slot's
+// front/back magnitude so talent passives keep working for the defender.
+BattleTeam MakeFreeFightEnemyTeam(const Catalog& catalog, const Role& role) {
+  const BattleTeam source = MakePlayerTeam(catalog, role);
+  BattleTeam team;
+  team.camp = 1;
+  for (size_t i = 0; i < source.count; ++i) {
+    BattleActor actor = source.members[i];
+    actor.uid = 0;
+    actor.camp = 1;
+    const int magnitude = actor.slot < 0 ? -static_cast<int>(actor.slot)
+                                         : static_cast<int>(actor.slot);
+    actor.slot = static_cast<int8_t>(-std::max(1, magnitude));
+    team.Add(actor);
   }
   return team;
 }
@@ -2130,6 +2151,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleSetGuideState: OnRoleSetGuideState(session, in, out); break;
     case kCmdPvpGetList: OnPvpGetList(session, in, out); break;
     case kCmdPvpFight: OnPvpFight(session, in, out); break;
+    case kCmdPvpFreeFight: OnPvpFreeFight(session, in, out); break;
+    case kCmdPvpGetFreeFightLevel: OnPvpGetFreeFightLevel(session, in, out); break;
     case kCmdStoneInfo: OnStoneInfo(session, in, out); break;
     case kCmdDojangInfo: OnDojangInfo(session, in, out); break;
     case kCmdDojangFight: OnDojangFight(session, in, out); break;
@@ -8042,6 +8065,52 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->id), target_id, npc_rank, role->pvp_rank,
               result.win ? 1 : 0, result.rounds, medal, badge,
               ArenaTimesLeft(*role, today));
+}
+
+void World::OnPvpGetFreeFightLevel(SessionState* session, SerBuffer* in,
+                                   SerBuffer* out) {
+  (void)session;
+  (void)in;
+  out->WriteU32(kFreeFightNeedLevel);
+}
+
+void World::OnPvpFreeFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_pvp_free_fight (0x2A3B) {u32 targetRoleID, u32 zoneOrZero} -> 0x2A3C
+  // {u8 status, status==1 ? structDatas}. TK_DataPVPManager::sc_pvp_free_fight
+  // starts TK_SceneGame::scene(fight, 0xf, opponentName) only for status 1.
+  // Nothing is persisted and no arena attempt, rank, medal or badge changes.
+  Role* role = RoleOf(session);
+  uint32_t target_id = 0;
+  uint32_t target_zone = 0;
+  if (role == nullptr || !in->ReadU32(&target_id) || !in->ReadU32(&target_zone)) {
+    out->WriteU8(0);
+    return;
+  }
+  (void)target_zone;
+  if (target_id == 0 || target_id == static_cast<uint32_t>(role->id)) {
+    out->WriteU8(0);
+    return;
+  }
+  const std::optional<Role> target = repository_->LoadRoleById(target_id);
+  if (!target.has_value()) {
+    out->WriteU8(0);
+    return;
+  }
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeFreeFightEnemyTeam(*catalog_, *target);
+  if (player_team.count == 0 || enemy_team.count == 0) {
+    out->WriteU8(0);
+    return;
+  }
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
+  const BattleResult result =
+      ResolveTeamBattle(player_team, enemy_team, seed, 0, 0, &skill_catalog_);
+  out->WriteU8(1);
+  WriteTeamStructDatas(out, player_team, enemy_team, result);
+  std::printf("[world] pvp free fight role=%lld target=%u win=%d rounds=%u "
+              "fighters=%zu\n",
+              static_cast<long long>(role->id), target_id, result.win ? 1 : 0,
+              result.rounds, player_team.count + enemy_team.count);
 }
 
 bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id,

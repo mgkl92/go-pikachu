@@ -371,6 +371,10 @@ CMD_PVP_GET_LIST = 0x2A31
 # u8 status, and on 1: u16 flag, structDatas, u16 newRank, u32 exp, u32 gold,
 # u32 rewardGold.
 CMD_PVP_FIGHT = 0x2A34
+# Free fight (M13 13.6): 0x2A3B {u32 targetRoleID, u32 zoneOrZero} -> 0x2A3C
+# {u8 status, status==1 ? structDatas}; 0x2A3D empty -> 0x2A3E {u32 needLv}.
+CMD_PVP_FREE_FIGHT = 0x2A3B
+CMD_PVP_GET_FREE_FIGHT_LEVEL = 0x2A3D
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -3145,6 +3149,36 @@ def pvp_fight(client: "Client", target_id: int, target_rank: int) -> dict:
     return out
 
 
+def pvp_free_fight(client: "Client", target_id: int, zone: int = 0) -> dict:
+    """cs_pvp_free_fight (0x2A3B) -> sc_pvp_free_fight (0x2A3C).
+
+    TK_DataPVPManager::sc_pvp_free_fight@0x1d76e08 reads u8 status and, only
+    for status 1, feeds the rest directly to TK_NetStructFight::sc_fight_request
+    (no flag, rank or reward fields). A free fight is a friendly replay with no
+    arena attempt/rank/currency side effects.
+    """
+    r = Reader(client.call(CMD_PVP_FREE_FIGHT,
+                           struct.pack(">II", target_id, zone)).payload)
+    out = {"status": r.u8(), "fighters": [], "actions": None, "win": -1}
+    if out["status"] != 1:
+        out["trailing"] = len(r.data) - r.pos
+        return out
+    for _ in range(r.u16()):
+        uid, type_id, slot = r.u64(), r.u16(), r.u8()
+        hp, max_hp, attack, speed = r.u64(), r.u64(), r.u64(), r.u64()
+        pos, pos2, camp = r.u16(), r.u16(), r.u8()
+        r.u8(); r.u8()
+        harm, extra = r.u32(), r.u64()
+        out["fighters"].append({"uid": uid, "type": type_id, "slot": slot,
+                                "hp": hp, "max_hp": max_hp, "attack": attack,
+                                "speed": speed, "pos": pos, "pos2": pos2,
+                                "camp": camp, "harm": harm, "extra": extra})
+    out["actions"] = read_fight_actions(r)
+    out["win"] = r.u8()
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
 def dsign_rewards(r: "Reader", count: int) -> list[tuple[int, int, int]]:
     """Read PM_RewardView::readRewardTemplateValue rows.
 
@@ -5548,6 +5582,49 @@ def run(port: int, account: str) -> bool:
         f"mirror_enemy={mirror['fighters'][1] if mirror else None} "
         f"rank={rival_own_rank}->{real_fight['new_rank']} want={want_rival_rank} "
         f"win={real_fight['win']} medal={real_fight['medal']}")
+    # 20y. Free fight (M13 13.6). 0x2A3D reports the chat PK threshold from
+    # xml/functions `<restrict type="503" name="聊天" level="45"/>` and 0x2A3B
+    # replays a friendly battle against another role's team without spending
+    # attempts, moving rank or paying currencies.
+    free_level = Reader(client.call(CMD_PVP_GET_FREE_FIGHT_LEVEL).payload)
+    free_level_value = free_level.u32()
+    free_level_trailing = len(free_level.data) - free_level.pos
+    snap_before_free = role_snapshot(client)
+    free_fight = pvp_free_fight(client, rival.role_uid, 0)
+    snap_after_free = role_snapshot(client)
+    self_free = pvp_free_fight(client, role_id, 0)
+    unknown_free = pvp_free_fight(client, 123456, 0)
+    rival_front = (mirror["fighters"][0]
+                   if mirror and mirror.get("fighters") else None)
+    failures += not step(
+        "cs_pvp_get_free_fight_level returns the chat PK threshold 45",
+        free_level_value == 45 and free_level_trailing == 0,
+        f"needLv={free_level_value} trailing={free_level_trailing}")
+    failures += not step(
+        "cs_pvp_free_fight replays a friendly battle with no arena side effects",
+        free_fight["status"] == 1 and free_fight["trailing"] == 0
+        and len(free_fight["fighters"]) >= 2
+        and len(free_fight["actions"]) >= 4
+        and free_fight["win"] in (0, 1)
+        and rival_front is not None
+        and any(f["camp"] == 1 and f["type"] == rival_front["type"]
+                for f in free_fight["fighters"])
+        and snap_after_free["pvp_times"] == snap_before_free["pvp_times"]
+        and snap_after_free["pvp_point"] == snap_before_free["pvp_point"]
+        and snap_after_free["badge"] == snap_before_free["badge"]
+        and snap_after_free["coin"] == snap_before_free["coin"]
+        and snap_after_free["gold"] == snap_before_free["gold"],
+        f"status={free_fight['status']} fighters={len(free_fight['fighters'])} "
+        f"actions={len(free_fight['actions'] or [])} win={free_fight['win']} "
+        f"rival_front={rival_front} trailing={free_fight['trailing']} "
+        f"times {snap_before_free['pvp_times']}->{snap_after_free['pvp_times']} "
+        f"medal {snap_before_free['pvp_point']}->{snap_after_free['pvp_point']}")
+    failures += not step(
+        "cs_pvp_free_fight refuses self/unknown targets without a scene",
+        self_free["status"] == 0 and self_free["trailing"] == 0
+        and unknown_free["status"] == 0 and unknown_free["trailing"] == 0,
+        f"self={self_free['status']}/{self_free['trailing']} "
+        f"unknown={unknown_free['status']}/{unknown_free['trailing']}")
     # Both sides always agree on the outcome: on an upward win the beaten role drops
     # to the winner's old place and the winner's connection reads its new place out
     # of 0x2A32; two fresh roles tie at 2000, and a tie deliberately moves nobody

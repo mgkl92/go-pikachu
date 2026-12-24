@@ -2013,6 +2013,22 @@ inline constexpr uint8_t kPvpFightOk = 1;
 inline constexpr uint8_t kPvpFightRankChanged = 2;
 inline constexpr uint8_t kPvpFightSilent = 3;  // no UI at all
 inline constexpr uint8_t kPvpFightFailed = 4;
+
+// 免费挑战 (M13 13.6): TK_DataPVPManager::cs_pvp_free_fight @0x1d76ce0 writes
+// {u32 targetRoleID, u32 zoneOrZero}; the std::string in its C++ signature is
+// kept client-side for the scene's opponent name and is not on the wire.
+// sc_pvp_free_fight @0x1d76e08 reads only u8 status and, when status == 1,
+// runs TK_NetStructFight::sc_fight_request immediately (no flag, rank, reward
+// or trailing fields) with the fight type set to 0xf. A free fight is a friendly
+// replay: it never spends arena attempts, changes rank or pays currencies.
+inline constexpr uint16_t kCmdPvpFreeFight = 0x2A3B;
+// cs_pvp_get_free_fight_level @0x1d76ed4 is empty; sc_pvp_get_free_fight_level
+// reads one u32 into TK_DataPVPManager+0x30 (getFreeFightNeedLv). The chat
+// board hides the PK button while role level < this value; xml/functions has
+// `<restrict type="503" name="聊天" level="45"/>`, so the official threshold
+// is 45.
+inline constexpr uint16_t kCmdPvpGetFreeFightLevel = 0x2A3D;
+inline constexpr uint32_t kFreeFightNeedLevel = 45;
 // The arena tables carry no reward columns, so a win pays 100 徽章 and 20 竞技场
 // 奖章 per opponent level. 竞技场奖章 is currency type 11 (TK_RoleData+0xa0,
 // setPvpPoint) and 徽章 is type 3 (+0x80, setReputation); the result page labels
@@ -2887,6 +2903,8 @@ class World {
   void OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPvpFreeFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPvpGetFreeFightLevel(SessionState* session, SerBuffer* in, SerBuffer* out);
   // The 0x2A32 body: real roles of this database first, the fabricated ladder rows
   // filling the rest. Shared by the reply and by the frame the beaten role gets.
   std::vector<uint8_t> PvpListBody(const Role& role);

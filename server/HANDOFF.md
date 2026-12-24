@@ -163,7 +163,14 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 - M46f mega 第 5 槽觉醒/重铸消耗已核验（§8.28 phase 82）：class-1 五槽逐级消耗
   与槽 5 每次重铸 `20043×30 + 7805×1 + 7270×1`（不扣金币）已用协议/SIGKILL
   测试锁定。
-- M46 后续待办（按优先级）：核对 PVP/全重置协议；继续补 §8.32 剩余官方证据项；
+- PVP/全重置协议核对完成（2026-12）：全重置 = `PM_LayerAllReset` 调
+  `cs_awake_recast_ger 0x507B`（`count=10` 可调 1..20，复用的 `0x507B/0x507C`
+  已实现，无新 opcode）；免费挑战 `cs_pvp_free_fight 0x2A3B`（线上
+  `{u32 targetRoleID, u32 0}`，无 string）与 `cs_pvp_get_free_fight_level
+  0x2A3D`（返回 `xml/functions` 聊天限制 45）已落地：成功回 `u8 1 +
+  structDatas`，走 `ResolveTeamBattle`/`WriteTeamStructDatas`，不扣次数、
+  不改排名、不发奖，证据与断言见 `M13_ARENA.md` §3.5。
+- M46 后续待办（按优先级）：继续补 §8.32 剩余官方证据项；
   训练师专精模型（111000 天赋）与目标动态消耗破甲/法穿（71000 天赋）。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：

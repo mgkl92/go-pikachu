@@ -14,7 +14,7 @@
 | 13.3 | 挑战商店 `cs_shop_buy` 0x29D0（ShopId 20000，MoneyType 11）| 竞技场面板 `商店` → 竞技场商店面板 → 点商品 → `购买`，扣 `pvp_point`、道具进包；重启后余额/限购计数仍在 | **已落地并真机验** |
 | 13.5 | 每日排名奖励（面板的「今日奖励 / 距离下次领奖」，无客户端领奖命令）| 跨天后登录，分类 1 收到「竞技场每日结算」邮件（80 钻石 / 20 竞技场奖章 / 20 徽章），领取后三个货币到账；同一天不重复发 | **已落地并真机验**（`M10_MAIL.md` §7）|
 | 13.4 | **真人对手**（`0x2A31`/`0x2A34` 直接打库里别的 role 行）| 第二个账号登录一次就能在主号的列表里看到并打到它；向上赢两边名次互换；重启后两边都在；规格 §4.2 | **已落地**（2026-11-15，`PLAN_B` 批 5 切片 1）|
-| 13.6 | 免费挑战 `cs_pvp_free_fight` 0x2A3B / `cs_pvp_get_free_fight_level` 0x2A3D | 45 级才开；面板按钮只在解锁后出现 | 待做（低优先）|
+| 13.6 | 免费挑战 `cs_pvp_free_fight` 0x2A3B / `cs_pvp_get_free_fight_level` 0x2A3D | 45 级才开；面板按钮只在解锁后出现；0x2A3B 返回可播放的友方战斗且不扣次数/不改排名/不发奖 | **已落地**（2026-12，协议+切片）|
 
 ## 2. 入口（真机已探通）
 
@@ -35,8 +35,8 @@
 |---|---|---|---|
 | `cs_pvp_get_list` | 0x2A31，空 | 0x2A32，见 §3.2 | `cs_pvp_get_list @0x1c760bc`：`WriteBegin` → `WriteUINT8(0)` → `WriteUINT16(0x2a31)` → `WriteEnd`，期望 cmd 0x2A32 |
 | `cs_pvp_fight` | 0x2A34 = `{u32 targetRoleId, u16 ?}` | 0x2A35 | `cs_pvp_fight @0x1c7617c`；回包字段表见 `protocol.yaml`（13.2 再逐个钉） |
-| `cs_pvp_free_fight` | 0x2A3B = `{int, int, string}` | 0x2A3C = `u8` | `cs_pvp_free_fight @0x1c76ce0` |
-| `cs_pvp_get_free_fight_level` | 0x2A3D，空 | 0x2A3E = `u32` | `cs_pvp_get_free_fight_level @0x1c76ed4`；`TK_DataPVPManager+0x30 getFreeFightNeedLv` |
+| `cs_pvp_free_fight` | 0x2A3B = `{u32 targetRoleID, u32 zoneOrZero}`（**无 string**；可读反编译签名里的 `std::string` 只存在客户端） | 0x2A3C = `u8 status`；status 1 后直接跟 `structDatas` | `TK_DataPVPManager::cs_pvp_free_fight @0x1d76ce0` / `sc_pvp_free_fight @0x1d76e08` |
+| `cs_pvp_get_free_fight_level` | 0x2A3D，空 | 0x2A3E = `u32` | `cs_pvp_get_free_fight_level @0x1d76ed4`；`TK_DataPVPManager+0x30 getFreeFightNeedLv` |
 
 `PM_ChampionshipFunctionDialog::OnClickScramble @0x12036e4` 注册 0x2A32 并
 `cs_pvp_get_list()`；`PM_ChampionshipFunctionDialog::init @0x12058e4` 在
@@ -125,6 +125,33 @@ status == 1:
 - 名次字段只在**胜利**时被写进 `p_result_ranking+0x10`；失败时该字段保持 0，
   客户端回到面板后会弹一个假的「2000 ➡ 0 提升了2000名」→ **失败必现的客户端
   显示 bug**，服务端无法修（见 §6）。
+
+### 3.5 免费挑战（13.6）—— `cs_pvp_free_fight` / `cs_pvp_get_free_fight_level`
+
+- 门槛：`TK_LayerChatBoard::init @0x1dc5684` 从 `TK_DataPVPManager+0x30`
+  `getFreeFightNeedLv()` 取门槛，角色等级低于它就把聊天面板的 PK 按钮隐藏
+  （`this+0x1f0` 的 `setVisible(false)`）；`TK_SceneLoading::initDataOnFrame`
+  在 loading 阶段 3 发 `cs_pvp_get_free_fight_level 0x2A3D` 拉这个值，回包
+  `sc_pvp_get_free_fight_level .c` 读一个 `u32` 写回 `+0x30`。官方门槛取
+  `xml/functions` 的 `<restrict type="503" name="聊天" level="45" vip="1"/>`，
+  服务端返回 **45**。
+- 请求：`cs_pvp_free_fight @0x1d76ce0` 的 C++ 签名是 `(int, int, std::string)`，
+  但线上只写 `WriteUINT32(param_1); WriteUINT32(param_2);`，**string 不上线**；
+  客户端把 `param_1` 存进 `TK_DataPVPManager+0x34`、把 string 存进 `+0x38`
+  （场景里显示的对手名）。`TK_LayerChatBoard::onPKClick` 传聊天对象的
+  `roleID` 和 `0`；`PM_LayerAllResult::onFightClick` 的 mode 15 传上一场
+  保存的对手 `roleID` 和 `0`。服务端忽略第二个 `zoneOrZero`。
+- 回包：`sc_pvp_free_fight @0x1d76e08` 只读 `u8 status`；`status == 1` 时直接
+  调用 `TK_NetStructFight::sc_fight_request` 读 `structDatas`（没有 `0x2A35`
+  的 `u16 flag`，也没有 rank/奖章/徽章字段），把 `sc_fight+0x1c` 置 `0xf`，
+  再用缓存的对手名 `TK_SceneGame::scene`。因此服务端成功回包是
+  `u8 1 + WriteTeamStructDatas(...)`，不写任何尾随字段；status 0 客户端静默忽略。
+- 语义：免费挑战是聊天/结果页的友好回放，不扣竞技场次数、不改双方排名、不发
+  奖章/徽章/金币，失败/目标不存在/自战/空队伍都回 status 0。服务端从库里
+  `LoadRoleById(target)` 取对方角色，`MakePlayerTeam` 取玩家阵容，
+  `MakeFreeFightEnemyTeam` 保留对方阵容与槽位前后排语义并翻到 camp 1，走
+  `ResolveTeamBattle` + `WriteTeamStructDatas`；切片断言回放结构（兵表/动作/win）
+  且 `role_info` 的次数、奖章、徽章、金币、钻石全部不变。
 
 ## 4. 服务端模型（13.1 / 13.2 / 13.3）
 

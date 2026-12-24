@@ -738,7 +738,9 @@ void ApplyTalentBattlePassives(const SkillCatalog& skills, BattleTeam& own,
         for (size_t i = 0; i < own.count; ++i) {
           BattleActor& actor = own.members[i];
           if (actor.hp == 0) continue;
-          const bool front = actor.slot >= 1 && actor.slot <= 4;
+          const int slot_magnitude = actor.slot < 0 ? -static_cast<int>(actor.slot)
+                                                   : static_cast<int>(actor.slot);
+          const bool front = slot_magnitude >= 1 && slot_magnitude <= 4;
           if (front != want_front) continue;
           if (want_dodge) {
             actor.dodge_bp = static_cast<uint16_t>(
