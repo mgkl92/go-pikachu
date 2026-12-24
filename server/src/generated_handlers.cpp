@@ -11473,52 +11473,39 @@ bool Handle_PM_TaskSystemInterface__cs_task_operate(SessionContext* session, Ser
 bool Handle_PM_TeamShadowManager__cs_mirage_gerlist(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
   (void)in;
-  (void)out;
-  std::printf("[cs_mirage_gerlist] (no params)\n");
+  std::printf("[cs_mirage_gerlist] (no params; routed to World::OnMirageGerList)\n");
   out->WriteU16(0);
   return true;
 }
 
 bool Handle_PM_TeamShadowManager__cs_mirage_move_pos(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
-  (void)in;
-  (void)out;
-  uint8_t arg0 = 0;
-  in->ReadU8(&arg0);
-  uint8_t arg1 = 0;
-  in->ReadU8(&arg1);
-  std::printf("[cs_mirage_move_pos] %llu, %llu\n", static_cast<unsigned long long>(arg0), static_cast<unsigned long long>(arg1));
-  out->WriteU8(0);
-  out->WriteU8(0);
-  out->WriteU8(0);
+  uint8_t from = 0;
+  in->ReadU8(&from);
+  uint8_t to = 0;
+  in->ReadU8(&to);
+  std::printf("[cs_mirage_move_pos] %llu, %llu\n", static_cast<unsigned long long>(from), static_cast<unsigned long long>(to));
+  out->WriteU8(1);
   return true;
 }
 
 bool Handle_PM_TeamShadowManager__cs_mirage_standup(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
-  (void)in;
-  (void)out;
-  uint64_t arg0 = 0;
-  in->ReadU64(&arg0);
-  uint8_t arg1 = 0;
-  in->ReadU8(&arg1);
-  std::printf("[cs_mirage_standup] %llu, %llu\n", static_cast<unsigned long long>(arg0), static_cast<unsigned long long>(arg1));
-  out->WriteU8(0);
-  out->WriteU64(0);
-  out->WriteU8(0);
-  out->WriteU16(0);
+  uint8_t slot = 0;
+  in->ReadU8(&slot);
+  uint64_t uid = 0;
+  in->ReadU64(&uid);
+  std::printf("[cs_mirage_standup] slot=%llu, uid=%llu\n", static_cast<unsigned long long>(slot), static_cast<unsigned long long>(uid));
+  out->WriteU8(1);
   return true;
 }
 
 bool Handle_PM_TeamShadowManager__cs_mirage_unload(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
-  (void)in;
-  (void)out;
-  uint8_t arg0 = 0;
-  in->ReadU8(&arg0);
-  std::printf("[cs_mirage_unload] %llu\n", static_cast<unsigned long long>(arg0));
-  out->WriteU8(0);
-  out->WriteU8(0);
+  uint8_t slot = 0;
+  in->ReadU8(&slot);
+  std::printf("[cs_mirage_unload] %llu\n", static_cast<unsigned long long>(slot));
+  out->WriteU8(1);
   return true;
 }
 

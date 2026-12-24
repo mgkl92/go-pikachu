@@ -293,6 +293,15 @@ struct Role {
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;
   bool trainer_dirty = false;
+  // 幻影队伍 (M47, schema v58), persisted in role_mirage_team. Indexed by
+  // the client's wire slot byte (PM_TeamShadowManager: this+0x18..+0x50);
+  // slots 1..7 are the seven usable entries, 0 is the client's reserved slot
+  // that its getTeamMemberByUId skips. Values are Ger.id or 0.
+  static constexpr size_t kMirageTeamSlots = 8;
+  static constexpr uint8_t kMirageTeamMinSlot = 1;
+  static constexpr uint8_t kMirageTeamMaxSlot = 7;
+  std::array<int64_t, kMirageTeamSlots> mirage_team{};
+  bool mirage_team_dirty = false;
   [[nodiscard]] Medal* FindMedal(int64_t uid) {
     for (Medal& medal : medals) {
       if (medal.id == uid) return &medal;

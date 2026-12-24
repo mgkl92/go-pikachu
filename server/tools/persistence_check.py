@@ -151,6 +151,12 @@ What the check owns:
      cs_trSpecial_select (0x3b63) and cs_trSpecial_clear (0x3b65) over
      role_trainer; invalid ids are refused, 1001..1004 round-trip, selection
      survives SIGKILL, clear deletes the row, and a v56 fixture migrates.
+  38. M47 幻影队伍 (phase 84, schema v58): cs_mirage_gerlist (0x4dbd),
+     cs_mirage_standup (0x4dc1), cs_mirage_unload (0x4dc3) and
+     cs_mirage_move_pos (0x4dc5) over role_mirage_team; only owned
+     xml/mirgeneral gers can stand up, slots 1..7 swap/unload, the last
+     member is protected, the team survives SIGKILL, and a v57 fixture
+     migrates.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -370,7 +376,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 57
+SCHEMA_VERSION = 58
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -9615,6 +9621,177 @@ def main() -> int:
             and m83_legacy_info == (0, 0, 0),
             f"version={m83_version} tables={m83_tables} cols={m83_cols} "
             f"info={m83_legacy_info}")
+
+        print("phase 84: M47 幻影队伍协议 (0x4DBD/4DC1/4DC3/4DC5) 与 role_mirage_team 持久化 (schema v58)")
+        m84_acct = account + "shadow84"
+        m84 = login(args.port, m84_acct)
+        m84_starter_r = Reader(m84.call(0x28A1).payload)
+        m84_starter_r.u16(); m84_starter_r.u16()
+        m84_starter_count = m84_starter_r.u16()
+        m84_starter_uid = m84_starter_r.u64()
+        m84.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        m84_role_id = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (m84_acct,)).fetchone()[0]
+        m84_cur1 = con.execute(
+            "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?1,50000,2,1,0)",
+            (m84_role_id,))
+        m84_uid1 = m84_cur1.lastrowid
+        m84_cur2 = con.execute(
+            "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?1,50010,2,1,0)",
+            (m84_role_id,))
+        m84_uid2 = m84_cur2.lastrowid
+        con.commit()
+        con.close()
+        server.start()
+        m84 = login(args.port, m84_acct)
+
+        def m84_list(cli: "Client") -> list[tuple[int, int, int]]:
+            rr = Reader(cli.call(0x4DBD).payload)
+            rows = []
+            for _ in range(rr.u16()):
+                uid = rr.u64(); slot = rr.u8(); extra = rr.u16()
+                assert extra == 0
+                rows.append((uid, slot, extra))
+            assert rr.pos == len(rr.data)
+            return rows
+
+        def m84_standup(cli: "Client", slot: int, uid: int):
+            rr = Reader(cli.call(0x4DC1, struct.pack(">BQ", slot, uid)).payload)
+            status = rr.u8()
+            out = (status,)
+            if status == 0:
+                out = (status, rr.u64(), rr.u8(), rr.u16())
+            assert rr.pos == len(rr.data)
+            return out
+
+        def m84_unload(cli: "Client", slot: int):
+            rr = Reader(cli.call(0x4DC3, struct.pack(">B", slot)).payload)
+            status = rr.u8()
+            out = (status,)
+            if status == 0:
+                out = (status, rr.u8())
+            assert rr.pos == len(rr.data)
+            return out
+
+        def m84_move(cli: "Client", src: int, dst: int):
+            rr = Reader(cli.call(0x4DC5, struct.pack(">BB", src, dst)).payload)
+            status = rr.u8()
+            out = (status,)
+            if status == 0:
+                out = (status, rr.u8(), rr.u8())
+            assert rr.pos == len(rr.data)
+            return out
+
+        m84_list0 = m84_list(m84)
+        m84_bad_slots = (m84_standup(m84, 0, m84_uid1),
+                         m84_standup(m84, 8, m84_uid1))
+        m84_bad_uid = (m84_standup(m84, 1, 999999),
+                       m84_standup(m84, 1, m84_starter_uid))
+        m84_unload_empty = (m84_unload(m84, 1),
+                            m84_unload(m84, 0),
+                            m84_unload(m84, 8))
+        m84_move_empty = (m84_move(m84, 1, 2),
+                          m84_move(m84, 0, 1),
+                          m84_move(m84, 1, 8))
+        failures += not step(
+            "cs_mirage_gerlist empty and standup/unload/move reject bad slots, "
+            "non-owned or non-mirage spirits on a seeded role",
+            m84_starter_count >= 1 and m84_list0 == []
+            and m84_bad_slots == ((1,), (1,))
+            and m84_bad_uid == ((2,), (2,))
+            and m84_unload_empty == ((2,), (1,), (1,))
+            and m84_move_empty == ((2,), (1,), (1,)),
+            f"list0={m84_list0} slots={m84_bad_slots} uid={m84_bad_uid} "
+            f"unload={m84_unload_empty} move={m84_move_empty}")
+
+        m84_add1 = m84_standup(m84, 3, m84_uid1)
+        m84_duplicate = m84_standup(m84, 4, m84_uid1)
+        m84_occupied = m84_standup(m84, 3, m84_uid2)
+        m84_add2 = m84_standup(m84, 1, m84_uid2)
+        m84_list1 = m84_list(m84)
+        m84_move_to_empty = m84_move(m84, 3, 2)
+        m84_list2 = m84_list(m84)
+        m84_move_swap = m84_move(m84, 1, 2)
+        m84_list3 = m84_list(m84)
+        m84_move_bad_src = m84_move(m84, 5, 1)
+        m84_unload1 = m84_unload(m84, 1)
+        m84_list4 = m84_list(m84)
+        m84_unload_last = m84_unload(m84, 2)
+        m84_list5 = m84_list(m84)
+        m84.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        m84_rows_saved = con.execute(
+            "SELECT slot,ger_id FROM role_mirage_team WHERE role_id=? "
+            "ORDER BY slot", (m84_role_id,)).fetchall()
+        con.close()
+        server.start()
+        m84 = login(args.port, m84_acct)
+        m84_list_kept = m84_list(m84)
+        failures += not step(
+            "mirage standup/list/swap/unload round-trip, last member refused, "
+            "and the surviving slot persists through SIGKILL",
+            m84_add1 == (0, m84_uid1, 3, 0)
+            and m84_duplicate == (1,)
+            and m84_occupied == (3,)
+            and m84_add2 == (0, m84_uid2, 1, 0)
+            and m84_list1 == [(m84_uid2, 1, 0), (m84_uid1, 3, 0)]
+            and m84_move_to_empty == (0, 3, 2)
+            and m84_list2 == [(m84_uid2, 1, 0), (m84_uid1, 2, 0)]
+            and m84_move_swap == (0, 1, 2)
+            and m84_list3 == [(m84_uid1, 1, 0), (m84_uid2, 2, 0)]
+            and m84_move_bad_src == (2,)
+            and m84_unload1 == (0, 1)
+            and m84_list4 == [(m84_uid2, 2, 0)]
+            and m84_unload_last == (3,)
+            and m84_list5 == [(m84_uid2, 2, 0)]
+            and m84_rows_saved == [(2, m84_uid2)]
+            and m84_list_kept == [(m84_uid2, 2, 0)],
+            f"uids=({m84_uid1},{m84_uid2},starter={m84_starter_uid}) "
+            f"add1={m84_add1} dup={m84_duplicate} occ={m84_occupied} "
+            f"add2={m84_add2} lists={m84_list1}/{m84_list2}/{m84_list3}/"
+            f"{m84_list4}/{m84_list5} move={m84_move_to_empty}/"
+            f"{m84_move_swap}/{m84_move_bad_src} unload={m84_unload1}/"
+            f"{m84_unload_last} saved={m84_rows_saved} kept={m84_list_kept}")
+
+        m84_unload_last_kept = m84_unload(m84, 2)
+        m84_list_after_refusal = m84_list(m84)
+        m84.close()
+        failures += not step(
+            "last mirage team member remains protected after restart",
+            m84_unload_last_kept == (3,)
+            and m84_list_after_refusal == [(m84_uid2, 2, 0)],
+            f"uid2={m84_uid2} unload={m84_unload_last_kept} list={m84_list_after_refusal}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_mirage_team")
+        con.execute("PRAGMA user_version=57")
+        con.commit()
+        con.close()
+        server.start()
+        m84_legacy = login(args.port, account + "shadow84legacy")
+        m84_legacy_list = m84_list(m84_legacy)
+        m84_legacy.close()
+        con = sqlite3.connect(args.db)
+        m84_version = con.execute("PRAGMA user_version").fetchone()[0]
+        m84_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='role_mirage_team'").fetchall()]
+        m84_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(role_mirage_team)").fetchall()]
+        con.close()
+        failures += not step(
+            "a v57 database migrates idempotently to v58 with role_mirage_team",
+            m84_version == SCHEMA_VERSION
+            and m84_tables == ["role_mirage_team"]
+            and m84_cols == ["role_id", "slot", "ger_id"]
+            and m84_legacy_list == [],
+            f"version={m84_version} tables={m84_tables} cols={m84_cols} "
+            f"list={m84_legacy_list}")
 
     finally:
         server.stop()

@@ -348,9 +348,11 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
-  // `xml/mirgeneral`: 62 phantom/shadow-team spirits (type ids 50000..). Kept
-  // separate from gers_ so existing gacha/pokedex pools do not change, while
-  // `FindAnyGer` still resolves them for role rows inserted by the shadow team.
+  // `xml/mirgeneral`: 62 phantom/shadow-team spirits (type ids 50000.. / 60000..).
+  // The sheet has no </general> closing tags, so rows are split at the next
+  // `<general` open tag. Kept separate from gers_ so existing gacha/pokedex
+  // pools do not change, while `FindAnyGer` still resolves them for role rows
+  // inserted by the shadow team.
   {
     const std::string mirage_text = ReadFile(decoded_dir + "/xml/mirgeneral");
     size_t mirage_pos = 0;
@@ -366,9 +368,12 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       }
       const size_t open_end = mirage_text.find('>', mirage_pos);
       if (open_end == std::string::npos) break;
-      const size_t close = mirage_text.find("</general>", open_end);
-      const size_t block_end =
-          close == std::string::npos ? mirage_text.size() : close + 10;
+      // xml/mirgeneral has no </general> closing tags: each <general ...> row
+      // is followed by <Atrributes>/<skills> and then the next <general>.
+      // Searching for </general> collapsed the whole file into the first block
+      // and loaded only type 50000, so split at the next row start instead.
+      const size_t next = mirage_text.find("<general", open_end + 1);
+      const size_t block_end = next == std::string::npos ? mirage_text.size() : next;
       const std::string_view block(mirage_text.data() + mirage_pos,
                                    block_end - mirage_pos);
       mirage_pos = block_end;

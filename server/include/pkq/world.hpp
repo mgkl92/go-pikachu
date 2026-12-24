@@ -148,6 +148,10 @@ inline constexpr uint16_t kCmdGerInfo = 0x28A1;
 inline constexpr uint16_t kCmdTrSpecialInfo = 0x3B61;    // -> 0x3B62
 inline constexpr uint16_t kCmdTrSpecialSelect = 0x3B63;  // -> 0x3B64
 inline constexpr uint16_t kCmdTrSpecialClear = 0x3B65;   // -> 0x3B66
+inline constexpr uint16_t kCmdMirageGerList = 0x4DBD;   // -> 0x4DBE
+inline constexpr uint16_t kCmdMirageStandup = 0x4DC1;   // -> 0x4DC2
+inline constexpr uint16_t kCmdMirageUnload = 0x4DC3;    // -> 0x4DC4
+inline constexpr uint16_t kCmdMirageMovePos = 0x4DC5;   // -> 0x4DC6
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
 inline constexpr uint16_t kScGerPosList = 0x28AC;
 inline constexpr uint16_t kCmdGerStandup = 0x28A7;   // -> 0x28A8
@@ -2879,6 +2883,10 @@ class World {
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMirageGerList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMirageStandup(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMirageUnload(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMirageMovePos(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerStandup(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerMovePos(SessionState* session, SerBuffer* in, SerBuffer* out);

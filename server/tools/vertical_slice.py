@@ -534,6 +534,9 @@ CMD_NANM_GET_REWARD = 0x30A4
 CMD_NANM_BUFF = 0x3075
 CMD_NANM_BUFF_SYNC = 0x3088
 CMD_MIRAGE_GERLIST = 0x4DBD
+CMD_MIRAGE_STANDUP = 0x4DC1
+CMD_MIRAGE_UNLOAD = 0x4DC3
+CMD_MIRAGE_MOVE_POS = 0x4DC5
 # 新签到 (function type 818). 0x4206 -> 0x4207 has no status byte: it starts
 # with u32 BirthDay, u32 SevenConDays, u32 HistroySignTotal, then a month list
 # {u32 startTime, u32 signBitmap, u16 signedDays, u8 monthRewardClaimed}, then
@@ -4186,14 +4189,23 @@ def run(port: int, account: str) -> bool:
         f"stand2={stand_slot1_tuple} back={back_tuple}/{final_rows}")
 
     # 4c. shadow-team ger list: PM_TeamShadowManager::sc_miriage_gerlist
-    # @0x1bfd810 reads a single u16 count and jumps straight to the epilogue when
-    # it is zero. This command used to answer with an empty body, so the client
-    # read past the buffer, invented a non-zero count and then looked up garbage
-    # ger uids -- the source of the 121 "ger instance not exist" log lines.
+    # @0x1bfd810 reads u16 count, then per member {u64 uid, u8 slot, u16 extra}
+    # and allocates even the zeroed placeholder entries. A fresh role has no
+    # shadow team, so the full record list is empty and still consumes the frame.
     r = Reader(client.call(CMD_MIRAGE_GERLIST).payload)
     mirage_count = r.u16()
-    failures += not step("cs_mirage_gerlist (u16 count only)", mirage_count == 0,
-                         f"count={mirage_count}")
+    mirage_rows = []
+    for _ in range(mirage_count):
+        muid = r.u64()
+        mslot = r.u8()
+        extra = r.u16()
+        for _ in range(extra):
+            pass  # extra placeholders carry no wire fields
+        mirage_rows.append((muid, mslot, extra))
+    failures += not step(
+        "cs_mirage_gerlist full member records parse (empty shadow team)",
+        mirage_count == 0 and mirage_rows == [] and r.pos == len(r.data),
+        f"count={mirage_count} rows={mirage_rows} pos={r.pos}/{len(r.data)}")
 
     # 5. ger detail (slot index)
     # TK_GerManager::sc_ger_detail @0x1faf8c0 reads u64 uid, then 16 attribute
@@ -13681,6 +13693,78 @@ def run(port: int, account: str) -> bool:
         f"info0={trs_info0} bad={trs_bad}/{trs_info_bad} "
         f"cycle={trs_cycle} clear={trs_clear_code}/{trs_info_cleared}")
     trs.close()
+
+    # M47 TeamShadow protocol on a fresh role: empty list, invalid slots and
+    # non-mirage/unknown gers are refused with the documented status codes.
+    # Full add/swap/unload + SIGKILL persistence lives in persistence_check
+    # phase 84 (it needs a seeded xml/mirgeneral type 50000/50010 ger).
+    shadow = login_extra(account + "_shadow")
+    starter_r = Reader(shadow.call(0x28A1).payload)
+    starter_r.u16(); starter_r.u16()
+    shadow_starter_count = starter_r.u16()
+    shadow_starter_uid = starter_r.u64()
+
+    def shadow_list(cli: "Client") -> list[tuple[int, int, int]]:
+        rr = Reader(cli.call(CMD_MIRAGE_GERLIST).payload)
+        out = []
+        for _ in range(rr.u16()):
+            uid = rr.u64(); slot = rr.u8(); extra = rr.u16()
+            assert extra == 0 and rr.pos == len(rr.data)
+            out.append((uid, slot, extra))
+        assert rr.pos == len(rr.data)
+        return out
+
+    def shadow_standup(cli: "Client", slot: int, uid: int):
+        rr = Reader(cli.call(CMD_MIRAGE_STANDUP,
+                             struct.pack(">BQ", slot, uid)).payload)
+        status = rr.u8()
+        out = (status,)
+        if status == 0:
+            out = (status, rr.u64(), rr.u8(), rr.u16())
+        assert rr.pos == len(rr.data), f"standup leftover {rr.pos}/{len(rr.data)}"
+        return out
+
+    def shadow_unload(cli: "Client", slot: int):
+        rr = Reader(cli.call(CMD_MIRAGE_UNLOAD, struct.pack(">B", slot)).payload)
+        status = rr.u8()
+        out = (status,)
+        if status == 0:
+            out = (status, rr.u8())
+        assert rr.pos == len(rr.data)
+        return out
+
+    def shadow_move(cli: "Client", src: int, dst: int):
+        rr = Reader(cli.call(CMD_MIRAGE_MOVE_POS,
+                             struct.pack(">BB", src, dst)).payload)
+        status = rr.u8()
+        out = (status,)
+        if status == 0:
+            out = (status, rr.u8(), rr.u8())
+        assert rr.pos == len(rr.data)
+        return out
+
+    sh_list0 = shadow_list(shadow)
+    sh_bad_slots = (shadow_standup(shadow, 0, shadow_starter_uid),
+                    shadow_standup(shadow, 8, shadow_starter_uid))
+    sh_bad_ger = (shadow_standup(shadow, 1, 999999),
+                  shadow_standup(shadow, 1, shadow_starter_uid))
+    sh_unload_empty = (shadow_unload(shadow, 1),
+                       shadow_unload(shadow, 0),
+                       shadow_unload(shadow, 8))
+    sh_move_empty = (shadow_move(shadow, 1, 2),
+                     shadow_move(shadow, 0, 1))
+    failures += not step(
+        "M47 cs_mirage_gerlist/standup/unload/move_pos validate slots, "
+        "ownership and mirage type on a fresh role",
+        shadow_starter_count >= 1
+        and sh_list0 == []
+        and sh_bad_slots == ((1,), (1,))
+        and sh_bad_ger == ((2,), (2,))
+        and sh_unload_empty == ((2,), (1,), (1,))
+        and sh_move_empty == ((2,), (1,)),
+        f"list={sh_list0} slots={sh_bad_slots} ger={sh_bad_ger} "
+        f"unload={sh_unload_empty} move={sh_move_empty}")
+    shadow.close()
 
     viewer.close()
     client.close()

@@ -2131,6 +2131,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdTrSpecialInfo: OnTrSpecialInfo(session, in, out); break;
     case kCmdTrSpecialSelect: OnTrSpecialSelect(session, in, out); break;
     case kCmdTrSpecialClear: OnTrSpecialClear(session, in, out); break;
+    case kCmdMirageGerList: OnMirageGerList(session, in, out); break;
+    case kCmdMirageStandup: OnMirageStandup(session, in, out); break;
+    case kCmdMirageUnload: OnMirageUnload(session, in, out); break;
+    case kCmdMirageMovePos: OnMirageMovePos(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerStandup: OnGerStandup(session, in, out); break;
     case kCmdGerMovePos: OnGerMovePos(session, in, out); break;
@@ -4806,6 +4810,51 @@ void World::OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* ou
               static_cast<long long>(role->id));
 }
 
+// M47 幻影队伍 (PM_TeamShadowManager). `xml/mirgeneral` rows are the only
+// spirits allowed in the shadow team; the client's type-12 item picker filters
+// on GerData::getTemplateIsMirage and the world map units only call standup for
+// those gers.
+bool IsMirageGer(const Catalog* catalog, const Ger* ger) {
+  if (catalog == nullptr || ger == nullptr) return false;
+  const GerProto* proto = catalog->FindAnyGer(ger->type_id);
+  return proto != nullptr && proto->is_mirage;
+}
+
+size_t MirageTeamMemberCount(const Catalog* catalog, const Role& role) {
+  size_t count = 0;
+  for (uint8_t slot = Role::kMirageTeamMinSlot;
+       slot <= Role::kMirageTeamMaxSlot; ++slot) {
+    const int64_t ger_id = role.mirage_team[slot];
+    if (ger_id != 0 && IsMirageGer(catalog, role.FindGer(ger_id))) ++count;
+  }
+  return count;
+}
+
+// PM_TeamShadowManager::sc_miriage_gerlist @0x1bfd810 reads:
+//   u16 count, then count * {u64 gerUID, u8 slot, u16 extraCount,
+//                            extraCount * (empty placeholder)}
+// Slot 0 is skipped by getTeamMemberByUId @0x1bfdb88 and loadTeamData only
+// walks 1..7, so the server stores and sends slots 1..7 in ascending order.
+// The inner objects are allocated with all fields zero and no SerBuffer read,
+// so the extra count is always sent as zero.
+void WriteMirageTeamPayload(const Catalog* catalog, const Role& role,
+                            SerBuffer* out) {
+  std::vector<std::pair<uint8_t, const Ger*>> members;
+  for (uint8_t slot = Role::kMirageTeamMinSlot;
+       slot <= Role::kMirageTeamMaxSlot; ++slot) {
+    const int64_t ger_id = role.mirage_team[slot];
+    const Ger* ger = ger_id == 0 ? nullptr : role.FindGer(ger_id);
+    if (!IsMirageGer(catalog, ger)) continue;
+    members.emplace_back(slot, ger);
+  }
+  out->WriteU16(static_cast<uint16_t>(members.size()));
+  for (const auto& [slot, ger] : members) {
+    out->WriteU64(static_cast<uint64_t>(ger->id));
+    out->WriteU8(slot);
+    out->WriteU16(0);  // extra placeholder count: client reads no entry fields
+  }
+}
+
 void World::WriteGerPosListPayload(const Role* role, SerBuffer* out) {
   std::vector<std::pair<uint8_t, const Ger*>> fielded;
   if (role != nullptr) {
@@ -4845,6 +4894,131 @@ void World::PushGerPosList(SessionState* session) {
   SerBuffer payload;
   WriteGerPosListPayload(role, &payload);
   QueuePush(session->id, kScGerPosList, payload.raw());
+}
+
+void World::OnMirageGerList(SessionState* session, SerBuffer* in,
+                           SerBuffer* out) {
+  (void)in;
+  const Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  WriteMirageTeamPayload(catalog_, *role, out);
+}
+
+void World::OnMirageStandup(SessionState* session, SerBuffer* in,
+                            SerBuffer* out) {
+  Role* role = RoleOf(session);
+  // cs_mirage_standup @0x1cfd134 writes {u8 slot, u64 gerUID}.
+  // sc_mirage_standup @0x1bfd3c8 reads {u8 status}; status 0 is followed by
+  // {u64 gerUID, u8 slot, u16 extraCount}. PM_LayerGeneralItemList maps
+  // 1 -> 50000045, 2 -> 60000079, 3 -> 80920002.
+  uint8_t slot = 0;
+  uint64_t uid = 0;
+  if (role == nullptr || !in->ReadU8(&slot) || !in->ReadU64(&uid)) {
+    out->WriteU8(1);
+    return;
+  }
+  if (slot < Role::kMirageTeamMinSlot || slot > Role::kMirageTeamMaxSlot) {
+    out->WriteU8(1);
+    return;
+  }
+  Ger* ger = role->FindGer(static_cast<int64_t>(uid));
+  if (!IsMirageGer(catalog_, ger)) {
+    out->WriteU8(2);
+    return;
+  }
+  for (uint8_t other = Role::kMirageTeamMinSlot;
+       other <= Role::kMirageTeamMaxSlot; ++other) {
+    if (role->mirage_team[other] == ger->id) {
+      out->WriteU8(1);
+      return;
+    }
+  }
+  if (role->mirage_team[slot] != 0) {
+    out->WriteU8(3);
+    return;
+  }
+  role->mirage_team[slot] = ger->id;
+  role->mirage_team_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(0);
+  out->WriteU64(static_cast<uint64_t>(ger->id));
+  out->WriteU8(slot);
+  out->WriteU16(0);
+  std::printf("[world] mirage standup role=%lld slot=%u uid=%llu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(slot),
+              static_cast<unsigned long long>(uid));
+}
+
+void World::OnMirageUnload(SessionState* session, SerBuffer* in,
+                           SerBuffer* out) {
+  Role* role = RoleOf(session);
+  // cs_mirage_unload @0x1cfd218 writes {u8 slot}; sc_mirage_unload @0x1bfd5a0
+  // reads {u8 status} and, only on 0, the removed {u8 slot}.
+  // PM_LayerGeneralItemList maps 1 -> 50000045, 2 -> 80920003,
+  // 3 -> 80920004 (the last shadow spirit cannot be unloaded, mirroring the
+  // main formation's 20000353 guard in PM_LayerGeneralItemList::cs_ger_unload).
+  uint8_t slot = 0;
+  if (role == nullptr || !in->ReadU8(&slot)) {
+    out->WriteU8(1);
+    return;
+  }
+  if (slot < Role::kMirageTeamMinSlot || slot > Role::kMirageTeamMaxSlot) {
+    out->WriteU8(1);
+    return;
+  }
+  if (!IsMirageGer(catalog_, role->FindGer(role->mirage_team[slot]))) {
+    out->WriteU8(2);
+    return;
+  }
+  if (MirageTeamMemberCount(catalog_, *role) <= 1) {
+    out->WriteU8(3);
+    return;
+  }
+  role->mirage_team[slot] = 0;
+  role->mirage_team_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(0);
+  out->WriteU8(slot);
+  std::printf("[world] mirage unload role=%lld slot=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(slot));
+}
+
+void World::OnMirageMovePos(SessionState* session, SerBuffer* in,
+                            SerBuffer* out) {
+  Role* role = RoleOf(session);
+  // cs_mirage_move_pos @0x1cfd2e4 writes {u8 from, u8 to}; sc_mirage_move_pos
+  // @0x1bfd690 reads {u8 status} then on 0 {u8 from, u8 to}, swaps the two
+  // member pointers and rewrites each member's slot byte. Empty target slots
+  // are allowed, matching the client's pointer swap.
+  uint8_t from = 0;
+  uint8_t to = 0;
+  if (role == nullptr || !in->ReadU8(&from) || !in->ReadU8(&to)) {
+    out->WriteU8(1);
+    return;
+  }
+  if (from < Role::kMirageTeamMinSlot || from > Role::kMirageTeamMaxSlot ||
+      to < Role::kMirageTeamMinSlot || to > Role::kMirageTeamMaxSlot) {
+    out->WriteU8(1);
+    return;
+  }
+  if (!IsMirageGer(catalog_, role->FindGer(role->mirage_team[from]))) {
+    out->WriteU8(2);
+    return;
+  }
+  if (from != to) {
+    std::swap(role->mirage_team[from], role->mirage_team[to]);
+    role->mirage_team_dirty = true;
+    repository_->SaveRole(*role);
+  }
+  out->WriteU8(0);
+  out->WriteU8(from);
+  out->WriteU8(to);
+  std::printf("[world] mirage move_pos role=%lld from=%u to=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(from),
+              static_cast<unsigned>(to));
 }
 
 void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {
