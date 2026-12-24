@@ -1807,6 +1807,14 @@ inline constexpr uint16_t kTaskConditionWorGift = 800;
 inline constexpr uint16_t kTaskConditionWorCollectGer = 801;
 inline constexpr uint16_t kTaskConditionWorCollectEquip = 802;
 inline constexpr uint16_t kTaskConditionWorFight = 803;
+// 3009 = 向 N 位好友赠送体力 (xml/task 40024/40038/40056/40076, targets 5/10/15/
+// 20). The friend-energy handlers already keep today's count in role_daily key 6,
+// so the daily row reads that same counter.
+inline constexpr uint16_t kTaskConditionFriendSend = 3009;
+// 600 = 在家园进行 1 次种植 (xml/task 40031/40045/40063). Only a successful
+// cs_homestead_seeding bumps key 27; refused seeds (unknown/busy plot, missing
+// seed) leave the daily row untouched.
+inline constexpr uint16_t kTaskConditionHomePlant = 600;
 // `role_daily.key` values (schema v24). 购买体力 counts refills, 消耗钻石 counts the
 // diamonds themselves, so a 3-refill purchase moves both by 3 and by its price.
 // 3/4 count world-boss challenges made inside the 12:30-13:30 / 20:00-21:00 window.
@@ -1844,6 +1852,9 @@ inline constexpr uint32_t kDailyBoxOfferBase = 17;
 // worships for condition 125 and the personal limit; the legacy box offer keys
 // end at 25 (17 + 3*3 - 1).
 inline constexpr uint32_t kDailyWorship = 26;
+// Home planting counter for condition 600 (xml/task daily rows): one bump per
+// successful cs_homestead_seeding, stored next to the other role_daily keys.
+inline constexpr uint32_t kDailyHomePlant = 27;
 inline constexpr uint8_t kBoxFreeItemMax = 5;
 inline constexpr uint8_t kBoxFreeDiamondMax = 1;
 // `xml/shop/box` ids used by the gacha cards (24003 is remapped to 24100 by

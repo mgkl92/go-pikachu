@@ -14,13 +14,13 @@
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
 当前 schema **v60**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**445 PASS**（M51 出售切片新增 3 条；最新临时新库单账号验证）
-- `persistence_check.py`：**317 PASS**（M51 phase 86 新增 2 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**448 PASS**（M52 日常条件 3009/600 新增 3 条；最新临时新库单账号验证）
+- `persistence_check.py`：**319 PASS**（M52 phase 87 新增 2 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
 - `stub_report.py --no-log`：298 implemented / 958 stubs
-- 当前代码基线：M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
+- 当前代码基线：M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -222,6 +222,12 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `cs_ger_sell 0x28AE → 0x28AF` 按 types 2..9 映射 goods 12001..12008 的 500 金币出售，
   按 typeID 聚合回包并推 `0x28BE` 删除帧与 `0x277D` 金币；空/未知/重复 uid 回 2，
   不可售回 3，全部校验通过才落库；详见 `M51_ITEM_SELL.md`。
+- M52 已完成两条日常任务条件（无 schema/协议改动）：`3009` 向 N 位好友赠送体力直接读
+  `role_daily` key 6（`cs_friend_send_energy` / `cs_friend_send_all_enargy` 成功后各推
+  `0x4E8C`），`600` 在家园进行 1 次种植写入 key 27（仅 `cs_homestead_seeding` 成功时
+  计数并推 `0x4E8C`）；`EvaluateTask` 按目标值封顶进度并转可领取，失败/重复请求不计数。
+  验证见 `M16_TASK.md` §2.12、`M52_TASK_COUNTERS.md`、`vertical_slice.py`（+3）与
+  `persistence_check.py` phase 87（+2，含 SIGKILL）。
 - M13 13.7 PVP 前八战报/回放已落地（schema v60）：`0x2A36` → `0x2A37`
   列表（`u16 count`，每条 `winner/loser/winnerRank/u16 0/u64 uid/u32 time`），
   `0x2A39` → `0x2A3A`（`u8 status`，成功 1 后直接跟 `structDatas`，失败 2）；
@@ -332,7 +338,7 @@ python3 tools/stub_report.py --no-log
   `M37_GUILD_MEMBER_POWER.md`、`M38_GUILD_MANAGEMENT.md`、
   `M39_GUILD_APPLY_SEARCH_LOG.md`、`M40_STONEWAR_INFO.md`、`M41_ITEM_EQUIP.md`、
   `M42_FRIEND_ADD_LIST.md`、`M43_FRIEND_EXPLORE.md`、
-  `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`、`M45_PUNCH_INFO.md`、`M46_BATTLE_SKILL_RESEARCH.md`、`M47_TEAM_SHADOW.md`、`M48_TRAINER_PROF.md`、`M51_ITEM_SELL.md`
+  `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`、`M45_PUNCH_INFO.md`、`M46_BATTLE_SKILL_RESEARCH.md`、`M47_TEAM_SHADOW.md`、`M48_TRAINER_PROF.md`、`M51_ITEM_SELL.md`、`M52_TASK_COUNTERS.md`
 
 ---
 

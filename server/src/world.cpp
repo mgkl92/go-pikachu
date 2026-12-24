@@ -1239,6 +1239,21 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(times, condition.value)};
     }
+    case kTaskConditionFriendSend: {
+      // 3009 = 向 N 位好友赠送体力: today's successful sends (key 6), shared
+      // with the friend-energy list's 今日已送 count.
+      const uint32_t sent = role.DailyCounterValue(today, kDailyFriendSend);
+      const bool met = sent >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(sent, condition.value)};
+    }
+    case kTaskConditionHomePlant: {
+      // 600 = 在家园进行 1 次种植: successful homestead seedings today (key 27).
+      const uint32_t planted = role.DailyCounterValue(today, kDailyHomePlant);
+      const bool met = planted >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(planted, condition.value)};
+    }
     case kTaskConditionWorGift: {
       // 800 = 膜拜赠礼: only the active type-6 task is claimable; the worship
       // command assigns one row per successful worship.
@@ -14544,7 +14559,9 @@ void World::OnHomesteadSeeding(SessionState* session, SerBuffer* in, SerBuffer* 
   machine.product_times = 1;
   role->homeland_machines[number] = machine;
   role->homeland_machines_dirty = true;
+  role->AddDailyCounter(LocalDay(static_cast<int64_t>(now)), kDailyHomePlant, 1);
   repository_->SaveRole(*role);
+  PushTaskChange(session, {kTaskConditionHomePlant}, /*boxes=*/false);
   PushHomeLog(role, role->name, kHomeLogOther, std::to_string(seed_item), number, now);
   WriteHomeMachineRow(out, number, machine);
   std::printf("[world] homestead seeding role=%lld machine=%u seed=%u end=%u "
@@ -17384,6 +17401,7 @@ void World::OnFriendSendEnergy(SessionState* session, SerBuffer* in, SerBuffer* 
     repository_->SetFriendEnergy(static_cast<int64_t>(target), day, role->id, his);
     role->AddDailyCounter(static_cast<uint32_t>(day), kDailyFriendSend, 1);
     repository_->SaveRole(*role);
+    PushTaskChange(session, {kTaskConditionFriendSend}, /*boxes=*/false);
     // 0x2ddf tells the other side "somebody sent you energy" without a request of
     // its own; an offline target picks it up on the next list query.
     SessionState* online = SessionForRole(static_cast<int64_t>(target));
@@ -17505,6 +17523,7 @@ void World::OnFriendSendAllEnergy(SessionState* session, SerBuffer* in, SerBuffe
       role->AddDailyCounter(static_cast<uint32_t>(day), kDailyFriendSend,
                             static_cast<uint32_t>(sent.size()));
       repository_->SaveRole(*role);
+      PushTaskChange(session, {kTaskConditionFriendSend}, /*boxes=*/false);
     }
   }
   out->WriteU8(sent.empty() ? 0 : 1);

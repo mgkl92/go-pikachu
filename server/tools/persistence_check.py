@@ -177,6 +177,11 @@ What the check owns:
      12001..12008, 500 金币), groups rows by type, pushes 0x28BE deletions and
      0x277D 金币; both walk and persist the role gold/item/ger rows across
      SIGKILL.
+  42. M52 日常任务条件 3009/600 (phase 87, schema unchanged): a successful
+     cs_homestead_seeding bumps role_daily key 27 (condition 600 rows
+     40031/40045/40063), cs_friend_send_energy bumps key 6 (condition 3009 rows
+     40024/40038/40056/40076), and both task states and daily rows survive a
+     SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -10401,6 +10406,86 @@ def main() -> int:
             f"db_gers={sale86_db_gers} reload_coin={sale86_reload_coin} "
             f"reload_bag={sale86_reload_bag} "
             f"reload_gers={sale86_reload_gers}")
+
+        print("phase 87: M52 任务日常条件 3009/600 与 role_daily 持久化")
+        task87_acct = account + "task87"
+        task87_probe = login(args.port, task87_acct)
+        task87_probe.close()
+        con = sqlite3.connect(args.db)
+        task87_role_id = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (task87_acct,)).fetchone()[0]
+        task87_target_id = con.execute(
+            "SELECT id FROM role WHERE id!=? ORDER BY id LIMIT 1",
+            (task87_role_id,)).fetchone()[0]
+        con.execute(
+            "INSERT INTO item(role_id,item_id,count) VALUES(?,?,?) "
+            "ON CONFLICT(role_id,item_id) DO UPDATE SET count=count+excluded.count",
+            (task87_role_id, 30005, 1))
+        con.commit()
+        con.close()
+        server.start()
+        task87 = login(args.port, task87_acct)
+
+        def task87_states(cli: "Client") -> dict[int, tuple[int, int]]:
+            r = Reader(cli.call(0x4E87).payload)
+            rows = {}
+            for _ in range(6):
+                for _ in range(r.u16()):
+                    task_id, status, value = r.u32(), r.u8(), r.u32()
+                    rows[task_id] = (status, value)
+            assert r.pos == len(r.data)
+            return rows
+
+        seed_r = Reader(task87.call(0x4EF7,
+                                    struct.pack(">BH", 1, 30005)).payload)
+        seed_num, seed_item = seed_r.u8(), seed_r.u16()
+        seed_r.u32(); seed_r.u32(); seed_r.u32(); seed_r.u32()
+        seed_r.u8(); seed_r.u32()
+        seed_done = seed_r.pos == len(seed_r.data)
+        send_status = Reader(task87.call(
+            0x2DDD, struct.pack(">I", task87_target_id)).payload).u8()
+        task87_rows = task87_states(task87)
+        task87_home = {tid: task87_rows.get(tid)
+                       for tid in (40031, 40045, 40063)}
+        task87_friend = {tid: task87_rows.get(tid)
+                         for tid in (40024, 40038, 40056, 40076)}
+        task87.close()
+        con = sqlite3.connect(args.db)
+        task87_daily = dict(con.execute(
+            "SELECT key,value FROM role_daily WHERE role_id=?",
+            (task87_role_id,)).fetchall())
+        con.close()
+        failures += not step(
+            "homestead planting and friend energy write role_daily 27/6 and open 600/3009",
+            seed_done and seed_num == 1 and seed_item == 30005
+            and send_status == 1
+            and all(state == (3, 1) for state in task87_home.values())
+            and all(state == (2, 1) for state in task87_friend.values())
+            and task87_daily == {6: 1, 27: 1},
+            f"seed={seed_num}/{seed_item}/{seed_done} send={send_status} "
+            f"600={task87_home} 3009={task87_friend} daily={task87_daily}")
+
+        server.kill()
+        server.start()
+        task87_reload = login(args.port, task87_acct)
+        task87_reload_rows = task87_states(task87_reload)
+        task87_reload.close()
+        con = sqlite3.connect(args.db)
+        task87_reload_daily = dict(con.execute(
+            "SELECT key,value FROM role_daily WHERE role_id=?",
+            (task87_role_id,)).fetchall())
+        con.close()
+        failures += not step(
+            "600/3009 daily task state survives SIGKILL",
+            all(task87_reload_rows.get(tid) == (3, 1)
+                for tid in (40031, 40045, 40063))
+            and all(task87_reload_rows.get(tid) == (2, 1)
+                    for tid in (40024, 40038, 40056, 40076))
+            and task87_reload_daily == {6: 1, 27: 1},
+            f"600={ {tid: task87_reload_rows.get(tid) for tid in (40031, 40045, 40063)} } "
+            f"3009={ {tid: task87_reload_rows.get(tid) for tid in (40024, 40038, 40056, 40076)} } "
+            f"daily={task87_reload_daily}")
 
     finally:
         server.stop()

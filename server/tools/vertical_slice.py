@@ -7267,9 +7267,17 @@ def run(port: int, account: str) -> bool:
         row["done"] = rr.pos == len(rr.data)
         return row
 
+    client.pushes.clear()
     planted = read_machine_row(CMD_HOMESTEAD_SEEDING,
                                struct.pack(">BH", 1, HOME_SEED_ITEM))
     bag_after = seeds_in_bag()
+    home_notify = task_notify_rows(client)
+    home_info, home_info_done = task_info(client)
+    home_rows = {tid: (st, val) for section in home_info
+                 for tid, st, val in section}
+    home_task_ids = sorted(tid for tid, row in task_table().items()
+                           if row["type"] == 2 and row["condition"][0] == 600)
+    drain_pushes(client)
     failures += not step(
         "cs_homestead_seeding plants a seed and consumes it",
         planted["done"] and planted["number"] == 1
@@ -7278,6 +7286,14 @@ def run(port: int, account: str) -> bool:
         and planted["end"] - planted["start"] == HOME_SEED_RIPE_SECONDS
         and bag_after == bag_before - 1,
         f"row={planted} seeds {bag_before} -> {bag_after}")
+    failures += not step(
+        "homestead planting bumps role_daily 27 and opens the 600 daily rows",
+        len(home_task_ids) == 3
+        and all(home_notify.get(tid) == (3, 1) for tid in home_task_ids)
+        and home_info_done
+        and all(home_rows.get(tid) == (3, 1) for tid in home_task_ids),
+        f"ids={home_task_ids} notify={home_notify} rows="
+        f"{ {tid: home_rows.get(tid) for tid in home_task_ids} }")
 
     _, _, hh_machines2, done_hh2 = read_homestead_info()
     planted_in_info = next((m for m in hh_machines2 if m["number"] == 1), None)
@@ -9635,7 +9651,9 @@ def run(port: int, account: str) -> bool:
 
     # 30b. 送体力: status 1 + the same id back, and the sender's row flips to
     # canSendEnergy = 2 (今天送过了), which is what the 已送 label reads.
+    client.pushes.clear()
     send_status = send_friend_energy(client, helper_role)
+    send_notify = task_notify_rows(client)
     _, rows, _, _, _ = friend_list(client)
     sent_row = friend_row_of(rows, helper_role)
     again_status = send_friend_energy(client, helper_role)
@@ -9650,6 +9668,15 @@ def run(port: int, account: str) -> bool:
         and unknown_status == FRIEND_SEND_NO_ROLE,
         f"send={send_status} row={sent_row} again={again_status} "
         f"self={self_status} unknown={unknown_status}")
+    friend_task_ids = sorted(tid for tid, row in task_table().items()
+                             if row["type"] == 2 and row["condition"][0] == 3009)
+    failures += not step(
+        "friend energy send bumps role_daily 6 and the 3009 daily rows follow",
+        len(friend_task_ids) == 4
+        and all(send_notify.get(tid) == (2, 1) for tid in friend_task_ids),
+        f"ids={friend_task_ids} notify="
+        f"{ {tid: send_notify.get(tid) for tid in friend_task_ids} }")
+    drain_pushes(client)
 
     # 30c. 领取: the receiver sees the sender as canGiveEnergy = 1 (the 0x2ddf push
     # also arrives on this socket before the claim's own reply), claims it, gets
@@ -9697,11 +9724,17 @@ def run(port: int, account: str) -> bool:
     give_all_again = Reader(client.call(CMD_FRIEND_GIVE_ALL).payload)
     again_status, again_count = give_all_again.u8(), give_all_again.u16()
     again_ids = [give_all_again.u32() for _ in range(again_count)]
+    client.pushes.clear()
     all_send = Reader(client.call(CMD_FRIEND_SEND_ALL).payload)
     all_send_status, all_send_count = all_send.u8(), all_send.u16()
     all_send_ids = [all_send.u32() for _ in range(all_send_count)]
+    send_all_notify = task_notify_rows(client)
     all_send_again_status = Reader(client.call(CMD_FRIEND_SEND_ALL).payload).u8()
     empty_type, empty_rows, _, _, empty_reader = friend_list(client, 2)
+    send_all_info, send_all_info_done = task_info(client)
+    send_all_rows = {tid: (st, val) for section in send_all_info
+                     for tid, st, val in section}
+    drain_pushes(client)
     failures += not step(
         "the 一键领/一键送 frames claim every pending row and then report an empty batch",
         reverse_send == FRIEND_SEND_OK
@@ -9718,6 +9751,20 @@ def run(port: int, account: str) -> bool:
         f"last={all_give_last} energy={energy_before_all}->{energy_after_all} "
         f"again={again_status}/{again_ids} sendAll={all_send_status}/{all_send_ids} "
         f"sendAllAgain={all_send_again_status} type2={empty_rows}")
+    expected_sent = 1 + len(all_send_ids)
+    failures += not step(
+        "friend send-all pushes the 3009 rows with the new today count",
+        len(friend_task_ids) == 4
+        and send_all_info_done
+        and all(send_all_notify.get(tid)
+                == (3 if expected_sent >= task_table()[tid]["condition"][1] else 2,
+                    min(expected_sent, task_table()[tid]["condition"][1]))
+                for tid in friend_task_ids)
+        and all(send_all_rows.get(tid) == send_all_notify.get(tid)
+                for tid in friend_task_ids),
+        f"sent={expected_sent} ids={friend_task_ids} "
+        f"notify={ {tid: send_all_notify.get(tid) for tid in friend_task_ids} } "
+        f"rows={ {tid: send_all_rows.get(tid) for tid in friend_task_ids} }")
 
     # 30e. 关机再开：今天的 flags 在 friend_energy 里，不在内存里。助手这一侧已经
     # 领过，所以它的行必须还是 canSendEnergy = 2（自己送出去的标记）。
