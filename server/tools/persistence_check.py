@@ -157,13 +157,14 @@ What the check owns:
      xml/mirgeneral gers can stand up, slots 1..7 swap/unload, the last
      member is protected, the team survives SIGKILL, and a v57 fixture
      migrates.
-  39. M48 训练师职业与战斗技能 (phase 85, schema v59):
+  39. M48 训练师职业与战斗技能 / M49a 战斗被动 (phase 85, schema v59):
      cs_trainerprof_info/uplevel (0x40d9/0x40dc),
      cs_trainerProf_battle_info/unlock/uplevel (0x410b/0x4110/0x410e) over
      role_trainer_prof; xml/item/trainer_career task gates and item costs,
      xml/item/battle_trainer costs, xml/item/battle_trainer_attr career caps,
-     shortages consume nothing, levels survive SIGKILL, and a v58 fixture
-     migrates idempotently.
+     shortages consume nothing, levels survive SIGKILL, career-3 type 1/2
+     skills raise cs_ger_info snapshot and dungeon replay actor attack/HP,
+     and a v58 fixture migrates idempotently.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -179,6 +180,7 @@ import sys
 import time
 
 from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAIDS,
+                            CMD_GER_INFO,
                             CMD_BATTLE_PROGRESS,
                             CMD_ROLE_BUY_ENERGY, CMD_SHOP_BUY_NUM,
                             CMD_BATTLE_ELITE, CMD_BATTLE_INFO, CMD_BATTLE_OBTAIN_BOSS_REWARD,
@@ -9800,7 +9802,7 @@ def main() -> int:
             f"version={m84_version} tables={m84_tables} cols={m84_cols} "
             f"list={m84_legacy_list}")
 
-        print("phase 85: M48 训练师职业修为与战斗技能协议 (0x40D9/0x40DC/0x410B/0x410E/0x4110) 与 role_trainer_prof 持久化 (schema v59)")
+        print("phase 85: M48 训练师职业修为与战斗技能协议 (0x40D9/0x40DC/0x410B/0x410E/0x4110) / M49a 战斗被动 与 role_trainer_prof 持久化 (schema v59)")
         m85_acct = account + "prof85"
         m85 = login(args.port, m85_acct)
         m85.close()
@@ -9855,6 +9857,18 @@ def main() -> int:
             out = [(rr.u8(), rr.u8()) for _ in range(rr.u16())]
             assert rr.pos == len(rr.data)
             return out
+
+        def m85_starter_record(cli: "Client") -> dict:
+            rr = Reader(cli.call(CMD_GER_INFO).payload)
+            rr.u16()
+            rr.u16()
+            for _ in range(rr.u16()):
+                rec = read_ger_record(rr)
+                if rec["ger_id"] == m85_starter[0]:
+                    return rec
+            raise AssertionError("starter missing from cs_ger_info")
+
+        m85_base_record = m85_starter_record(m85)
 
         def m85_uplevel(cli: "Client", career: int):
             rr = Reader(cli.call(0x40DC, struct.pack(">B", career)).payload)
@@ -9911,6 +9925,21 @@ def main() -> int:
         m85_battle2 = m85_battle_info(m85)
         m85_skill1_2 = m85_skill_up(m85, 1)
         m85_skill2_2 = m85_skill_up(m85, 2)
+        # M49a: career 3 gives battle_trainer_attr rows type 1/2 trainerlv=3:
+        # attack value1=800 value2=2 plus break/pen 2, HP value1=8000 value2=2
+        # plus armor/resist 2. At skill levels 2 the front spirit gains
+        # floor(base*104/100)+1600 attack and floor(baseHp*104/100)+16000 HP.
+        m85_boosted_record = m85_starter_record(m85)
+        m85_expected_attack = m85_base_record["attack"] * 104 // 100 + 1600
+        m85_expected_hp = m85_base_record["hp"] * 104 // 100 + 16000
+        m85_fight_reply = Reader(m85.call(
+            CMD_BATTLE_CHALLENGE, struct.pack(">BH", 1, DUNGEON_1)).payload)
+        m85_fight_status = m85_fight_reply.u8()
+        m85_fight_dungeon = m85_fight_reply.u16()
+        m85_fight_block = read_fight_block(m85_fight_reply)
+        m85_fight_front = next(
+            (unit for unit in m85_fight_block["fighters"] if unit["camp"] == 0),
+            None)
         m85_skill1_short = m85_skill_up(m85, 1)
         m85_skill3_short = m85_skill_up(m85, 3)
         m85_skill_bad = m85_skill_up(m85, 0)
@@ -9968,6 +9997,21 @@ def main() -> int:
             f"{m85_skill3_short}/{m85_skill_bad}/{m85_skill_locked} "
             f"info1={m85_info1} saved={m85_saved} "
             f"items={m85_item_saved}")
+        failures += not step(
+            "career-3 battle skills boost spirit snapshots and battle replay "
+            "actors (attack x1.04+1600, HP x1.04+16000) and armor/pen apply",
+            m85_fight_status == 1 and m85_fight_dungeon == DUNGEON_1
+            and m85_boosted_record["attack"] == m85_expected_attack
+            and m85_boosted_record["hp"] == m85_expected_hp
+            and m85_fight_front is not None
+            and m85_fight_front["attack"] == m85_expected_attack
+            and m85_fight_front["hp"] == m85_expected_hp
+            and m85_fight_front["maxHp"] == m85_expected_hp,
+            f"base={m85_base_record['attack']}/{m85_base_record['hp']} "
+            f"snapshot={m85_boosted_record['attack']}/{m85_boosted_record['hp']} "
+            f"want={m85_expected_attack}/{m85_expected_hp} "
+            f"status={m85_fight_status} dungeon={m85_fight_dungeon} "
+            f"front={m85_fight_front}")
 
         server.start()
         m85 = login(args.port, m85_acct)

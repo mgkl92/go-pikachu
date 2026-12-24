@@ -77,6 +77,108 @@ BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon) {
   return MakeEnemy(catalog, dungeon.enemy_type_id, dungeon.enemy_level);
 }
 
+BattleActor MakePlayerActor(const Catalog& catalog, const Role& role,
+                            const GerProto& proto, uint16_t level) {
+  BattleActor actor = MakeActor(proto, level);
+  const uint8_t career_level = role.TrainerCareerLevel(1);
+  if (career_level == 0) return actor;
+
+  auto scaled = [](double per_level, uint16_t skill_level, double add_value) {
+    return static_cast<int64_t>(
+        std::llround(per_level * static_cast<double>(skill_level) + add_value));
+  };
+  auto clamp_add = [](uint64_t base, int64_t flat) {
+    if (flat <= 0) return base;
+    const uint64_t add = static_cast<uint64_t>(flat);
+    return add > std::numeric_limits<uint64_t>::max() - base
+               ? std::numeric_limits<uint64_t>::max()
+               : base + add;
+  };
+
+  int32_t attack_percent = 0;
+  int64_t attack_flat = 0;
+  int32_t hp_percent = 0;
+  int64_t hp_flat = 0;
+  int64_t armor_break = 0;
+  int64_t magic_pen = 0;
+  int64_t armor = 0;
+  int64_t magic_resist = 0;
+  for (uint8_t skill_type : {uint8_t{1}, uint8_t{2}}) {
+    const uint16_t skill_level = role.TrainerSkillLevel(skill_type);
+    if (skill_level == 0) continue;
+    const TrainerSkillAttrProto* attr =
+        catalog.FindTrainerSkillAttr(skill_type, career_level);
+    if (attr == nullptr || attr->lvmax == 0) continue;
+    const uint16_t effective_level = std::min(skill_level, attr->lvmax);
+    if (skill_type == 1) {
+      attack_flat = scaled(attr->value1, effective_level, attr->add_value1);
+      attack_percent = static_cast<int32_t>(
+          std::clamp<int64_t>(
+              scaled(attr->value2, effective_level, attr->add_value1), 0,
+              std::numeric_limits<int32_t>::max()));
+      armor_break = scaled(attr->value3, effective_level, attr->add_value1);
+      magic_pen = scaled(attr->value4, effective_level, attr->add_value1);
+    } else {
+      hp_flat = scaled(attr->value1, effective_level, attr->add_value1);
+      hp_percent = static_cast<int32_t>(
+          std::clamp<int64_t>(
+              scaled(attr->value2, effective_level, attr->add_value1), 0,
+              std::numeric_limits<int32_t>::max()));
+      armor = scaled(attr->value3, effective_level, attr->add_value1);
+      magic_resist = scaled(attr->value4, effective_level, attr->add_value1);
+    }
+  }
+
+  if (attack_percent > 0) {
+    actor.attack = static_cast<uint32_t>(std::min<uint64_t>(
+        StatsResolver::ScaleByPercent(actor.attack, attack_percent),
+        std::numeric_limits<uint32_t>::max()));
+  }
+  if (attack_flat > 0) {
+    actor.attack = static_cast<uint32_t>(std::min<uint64_t>(
+        clamp_add(actor.attack, attack_flat),
+        std::numeric_limits<uint32_t>::max()));
+  }
+  if (hp_percent > 0 || hp_flat > 0) {
+    uint64_t max_hp = actor.max_hp;
+    uint64_t hp = actor.hp;
+    if (hp_percent > 0) {
+      max_hp = StatsResolver::ScaleByPercent(max_hp, hp_percent);
+      hp = StatsResolver::ScaleByPercent(hp, hp_percent);
+    }
+    if (hp_flat > 0) {
+      max_hp = clamp_add(max_hp, hp_flat);
+      hp = clamp_add(hp, hp_flat);
+    }
+    actor.max_hp = static_cast<uint32_t>(std::min<uint64_t>(
+        max_hp, std::numeric_limits<uint32_t>::max()));
+    actor.hp = static_cast<uint32_t>(
+        std::min<uint64_t>(hp, actor.max_hp));
+  }
+
+  auto clamp_buff = [](int64_t value) {
+    return static_cast<int32_t>(std::clamp<int64_t>(
+        value, 0, std::numeric_limits<int32_t>::max()));
+  };
+  if (armor != 0 || magic_resist != 0) {
+    BattleBuff buff;
+    buff.buff_id = TrainerProfBuffId(2);
+    buff.is_permanent = true;
+    buff.armor_flat = clamp_buff(armor);
+    buff.magic_resist_flat = clamp_buff(magic_resist);
+    actor.buffs.push_back(buff);
+  }
+  if (armor_break != 0 || magic_pen != 0) {
+    BattleBuff buff;
+    buff.buff_id = TrainerProfBuffId(1);
+    buff.is_permanent = true;
+    buff.armor_break_flat = clamp_buff(armor_break);
+    buff.magic_pen_flat = clamp_buff(magic_pen);
+    actor.buffs.push_back(buff);
+  }
+  return actor;
+}
+
 BattleActor MakeEnemy(const Catalog& catalog, uint32_t type_id, uint16_t level) {
   if (const GerProto* proto = catalog.FindGer(type_id)) {
     BattleActor actor = MakeActor(*proto, level);

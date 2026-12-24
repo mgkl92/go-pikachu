@@ -265,6 +265,11 @@ inline constexpr uint32_t TalentPointBuffId(uint32_t point_id) {
   return 0x7A000000u | (point_id & 0x00FFFFFFu);
 }
 
+// Reserved buff id for trainer battle-skill passives (1 attack, 2 defense).
+inline constexpr uint32_t TrainerProfBuffId(uint8_t skill_type) {
+  return 0x4D480000u | static_cast<uint32_t>(skill_type);
+}
+
 // Applies active medal formations to every living member of `team`. Active
 // ids come from BattleActor::medal_combination_ids; duplicate ids are applied
 // once. Does nothing when the actors have no formations.
@@ -325,6 +330,10 @@ inline int32_t ScaleControlChanceBp(int32_t chance_bp,
 uint32_t ScaleStat(uint32_t base, uint16_t level);
 
 BattleActor MakeActor(const GerProto& proto, uint16_t level);
+// Player-side actor: MakeActor at the spirit's level plus the role's unlocked
+// battle trainer skill bonuses (xml/item/battle_trainer_attr type 1/2).
+BattleActor MakePlayerActor(const Catalog& catalog, const Role& role,
+                            const GerProto& proto, uint16_t level);
 BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon);
 // Shared with the special dungeons, which carry the same `dungeon_icon` /
 // `dungeon_level` pair without a DungeonProto.

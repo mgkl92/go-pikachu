@@ -21,6 +21,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 #include <thread>
@@ -1906,6 +1907,74 @@ int SelfTest() {
                  same_battle_log(base_battle, empty_spec_battle),
              "empty trainer specialization keeps seeded battle logs and RNG "
              "identical");
+    }
+
+    {
+      pkq::GerProto proto;
+      proto.type_id = 5020;
+      proto.name = "皮卡丘";
+      proto.hp = 10000;
+      proto.attack = 1000;
+      const pkq::BattleActor base = pkq::MakeActor(proto, 10);
+      pkq::Catalog empty_catalog;
+      pkq::Role role;
+      const pkq::BattleActor no_career =
+          pkq::MakePlayerActor(empty_catalog, role, proto, 10);
+      role.SetTrainerCareerLevel(1, 3);
+      role.SetTrainerSkillLevel(1, 2);
+      role.SetTrainerSkillLevel(2, 2);
+      const pkq::BattleActor no_table =
+          pkq::MakePlayerActor(empty_catalog, role, proto, 10);
+      expect(no_career.attack == base.attack &&
+                 no_career.max_hp == base.max_hp &&
+                 no_career.hp == base.hp && no_career.buffs.empty() &&
+                 no_table.attack == base.attack &&
+                 no_table.max_hp == base.max_hp &&
+                 no_table.buffs.empty(),
+             "trainer battle passives are a no-op without a battle career or "
+             "battle_trainer_attr rows");
+
+      const std::filesystem::path fixture =
+          std::filesystem::temp_directory_path() /
+          ("pkq_trainer_selftest_" + std::to_string(::getpid()));
+      std::filesystem::remove_all(fixture);
+      std::filesystem::create_directories(fixture / "xml/item");
+      {
+        std::ofstream general(fixture / "xml/general");
+        general << "<general gertypeid=\"5020\" gername=\"皮卡丘\" "
+                   "gerAttack=\"1000\" gerHpMax=\"10000\"/>\n";
+        std::ofstream attrs(fixture / "xml/item/battle_trainer_attr");
+        attrs << "<skills>"
+                 "<skill type=\"1\" unlocklv=\"1\">"
+                 "<points name=\"a\" trainerlv=\"3\" lvmax=\"100\" "
+                 "value1=\"800\" value2=\"2\" value3=\"2\" value4=\"2\"/>"
+                 "</skill>"
+                 "<skill type=\"2\" unlocklv=\"1\">"
+                 "<points name=\"b\" trainerlv=\"3\" lvmax=\"100\" "
+                 "value1=\"8000\" value2=\"2\" value3=\"2\" value4=\"2\"/>"
+                 "</skill>"
+                 "</skills>\n";
+      }
+      pkq::Catalog catalog;
+      const bool loaded = catalog.LoadFrom(fixture.string());
+      std::filesystem::remove_all(fixture);
+      expect(loaded, "trainer fixture catalog loads");
+      const pkq::BattleActor boosted =
+          pkq::MakePlayerActor(catalog, role, proto, 10);
+      const pkq::BattleStats stats = pkq::StatsResolver().Resolve(boosted);
+      expect(base.attack == 1720 && base.max_hp == 17200 &&
+                 boosted.attack == 3388 && boosted.max_hp == 33888 &&
+                 boosted.hp == 33888 && stats.armor_break == 4 &&
+                 stats.magic_pen == 4 && stats.armor == 4 &&
+                 stats.magic_resist == 4,
+             "trainer battle skills apply x1.04+flat attack/HP and "
+             "armor/break/pen/resist passives");
+
+      role.SetTrainerSkillLevel(1, 150);
+      const pkq::BattleActor capped =
+          pkq::MakePlayerActor(catalog, role, proto, 10);
+      expect(capped.attack == 1720 * 300 / 100 + 80000,
+             "trainer battle skills clamp the skill level to attrs lvmax");
     }
 
     const pkq::SkillDef* medal_43028 = skill_catalog.FindMedalSkill(43028);

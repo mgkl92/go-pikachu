@@ -1,8 +1,9 @@
-# M48 · 训练师职业修为与战斗技能面板
+# M48 · 训练师职业修为与战斗技能面板（含 M49a 战斗接入）
 
 > 范围：`PM_TrainerProfManager` 职业修为（0x40D9/0x40DC）与
 > `PM_TrainerSkillManager` 战斗训练师技能面板（0x410B/0x410E/0x4110）。
-> 本文记录线格式、配表语义、状态码与持久化口径；主动技能/能量核心/战斗效果不在本里程碑。
+> 本文记录线格式、配表语义、状态码与持久化口径；M49a 已接入 type 1/2
+> 基础属性被动到战斗，主动技能/能量核心/type 3..6 特殊效果仍不在本里程碑。
 
 ## 1. 协议与客户端证据
 
@@ -53,7 +54,8 @@
 - `xml/item/battle_trainer`：技能 `type`、`unlocklv`（战斗职业等级门槛）、
   各目标等级 `lv` 的 `upcost`（0 级免费，1→2 起按表扣 20035）。
 - `xml/item/battle_trainer_attr`：`type`/`trainerlv` 对应的 `lvmax` 与
-  `value1..4/addvalue1`（客户端显示用，服务端当前只消费 `lvmax`；战斗数值后续里程碑）。
+  `value1..4/addvalue1`；M48 用 `lvmax` 限制技能升级，M49a 消费 type 1/2
+  的 `value1..4/addvalue1` 进战斗（见 §6）。
 
 ## 3. Handler 行为与状态码
 
@@ -99,5 +101,44 @@ v58→v59 使用幂等 `CREATE TABLE IF NOT EXISTS`，覆盖 rewound fixture。
 - `tools/persistence_check.py` phase 85：两职业 0→1→2→3 / 满级 / 缺道具 5；
   技能解锁、重复解锁 4、职业门槛 4、升级 20035 扣除、技能不足 4、职业上限
   100 时技能上限返回 3；SIGKILL 后等级与物品保持；v58 fixture 迁移 v59。
-- 暂不做：trskill 主动技能、能量核心、无双状态、破绽、暴风雪等战斗效果；
-  `battle_trainer_attr` 的 value 属性暂不下发/不进战斗。
+- M49a 后：`battle_trainer_attr` type 1/2 基础属性已进入玩家 actor、快照与
+  战力（见 §6）；暂不做 trskill 主动技能、能量核心、无双状态、破绽、暴风雪
+  与 type 3..6 特殊效果。
+
+## 6. M49a · type 1/2 基础属性被动进战斗（无 schema 改动）
+
+- 入口 `MakePlayerActor(catalog, role, proto, level)`（`battle.hpp`）：
+  先按 `MakeActor(proto, level)` 得到等级缩放后的基础 actor，再读取战斗职业
+  `career = role.TrainerCareerLevel(1)`；`career == 0` 直接返回原 actor。
+- 仅当技能 type 1/2 已解锁（`TrainerSkillLevel(type) > 0`）且
+  `FindTrainerSkillAttr(type, career)` 存在时生效；技能等级截断到
+  `attr.lvmax`。数值按客户端 `PM_NodeTrainerSkillUnit/onResetWnd` 的显示公式
+  `valueN * skillLevel + addvalue1` 计算（`llround`；type 1/2 的 addvalue1 为 0）。
+- type 1（攻击）：
+  - `value1` → `attack_flat`
+  - `value2` → `attack_percent`（百分点，如 2 = +2%）
+  - `value3` → `armor_break_flat`，`value4` → `magic_pen_flat`
+  - actor.attack 先按 `ScaleByPercent(base, percent)` 再叠加固定值，饱和到
+    uint32；破甲/法穿写入 `TrainerProfBuffId(1)=0x4D480001` 永久 buff 的
+    `armor_break_flat`/`magic_pen_flat` 字段。
+- type 2（防御）：
+  - `value1` → `hp_flat`，`value2` → `hp_percent`
+  - `value3` → `armor_flat`，`value4` → `magic_resist_flat`
+  - actor.max_hp/hp 同样先百分比后固定值（hp 不超过 max_hp）；护甲/法抗写入
+    `TrainerProfBuffId(2)=0x4D480002` 永久 buff 的 `armor_flat`/
+    `magic_resist_flat` 字段，由 `StatsResolver` 汇总进 `BattleStats`。
+- 接入点：
+  - `MakePlayerTeam`（6v6 全 world 入口）与免费挑战 `MakeFreeFightEnemyTeam`
+    的镜像敌方（由目标 Role 构建，保留目标训练师加成）。
+  - world 内所有 legacy 1v1/回放路径的玩家 actor（副本、世界 Boss、道馆、
+    竞技场、真实 PvP、活动地、家园魔藤、膜拜、飞机矿、龙穴等）。
+  - `WriteGerSnapshot` 的 `gerAttack`/`gerHpMax`/`gerFightPower` 与
+    `FightPowerOf`（公会成员/条件战力共用）。
+  - 敌方 `MakeEnemy`、`MakeRivalTeam` 与无 Role 状态的对手/好友快照不读取
+    训练师职业等级，保持原数值；空职业、未解锁技能、缺 attr 行时与原
+    `MakeActor` 完全一致，不消耗额外 RNG。
+- 验证：`--self-test` 用临时 `xml/general` + `battle_trainer_attr` fixture 断言
+  attack/HP 百分比+固定值、type1/2 四项防御穿透属性与 `lvmax` 截断，以及空
+  catalog/无职业 no-op；`persistence_check.py` phase 85 在 career 3、技能 1/2
+  均为 2 级时断言 `cs_ger_info` 快照与副本回放 camp 0 actor：
+  `attack = base*1.04//1 + 1600`、`maxHp = hp = baseHp*1.04//1 + 16000`。
