@@ -110,9 +110,10 @@ v58→v59 使用幂等 `CREATE TABLE IF NOT EXISTS`，覆盖 rewound fixture。
 
 ## 6. M49a · type 1/2 基础属性被动进战斗（无 schema 改动）
 
-- 入口 `MakePlayerActor(catalog, role, proto, level)`（`battle.hpp`）：
-  先按 `MakeActor(proto, level)` 得到等级缩放后的基础 actor，再读取战斗职业
-  `career = role.TrainerCareerLevel(1)`；`career == 0` 直接返回原 actor。
+- 入口 `MakePlayerActor(catalog, role, proto, level, intelligence_lv)`
+  （`battle.hpp`）：先按 `MakeActor(proto, level)` 得到等级缩放后的基础 actor，
+  再套用精灵资质 `attr_addition`（M50，见 `M18_GROWTH.md` §4.2.6），最后读取
+  战斗职业 `career = role.TrainerCareerLevel(1)`；`career == 0` 时仍保留资质加成。
 - 仅当技能 type 1/2 已解锁（`TrainerSkillLevel(type) > 0`）且
   `FindTrainerSkillAttr(type, career)` 存在时生效；技能等级截断到
   `attr.lvmax`。数值按客户端 `PM_NodeTrainerSkillUnit/onResetWnd` 的显示公式

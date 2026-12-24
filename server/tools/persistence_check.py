@@ -480,6 +480,15 @@ GER_INTELLIGENCE_ITEM = 20326      # 资质道具, ten per upgrade
 GER_INTELLIGENCE_EXP_ITEM = 20328  # 资质经验道具, exp_addition 10000 (= x2.0)
 
 
+def ger_records(client: "Client") -> list[dict]:
+    """All spirit records from cs_ger_info (the 78-byte copyData layout)."""
+    r = Reader(client.call(CMD_GER_INFO).payload)
+    r.u16(); r.u16()
+    records = [read_ger_record(r) for _ in range(r.u16())]
+    assert r.pos == len(r.data)
+    return records
+
+
 def ger_row(client: "Client") -> tuple[int, int, int, int]:
     """(uid, level, exp, star) of the role's first spirit from cs_ger_info.
 
@@ -3011,6 +3020,8 @@ def main() -> int:
 
         client = login(args.port, account)
         client.pushes.clear()
+        intel_before = next(rec for rec in ger_records(client)
+                            if rec["ger_id"] == ger_uid)
         up = Reader(client.call(CMD_GER_UP_INTELLIGENCE,
                                 struct.pack(">QQI", ger_uid, sacrifice,
                                             GER_INTELLIGENCE_EXP_ITEM)).payload)
@@ -3022,6 +3033,8 @@ def main() -> int:
         # Pushes are queued behind the reply, so they only arrive with the next
         # command on the same socket (the same pattern the nanm/task steps use).
         client.call(CMD_GER_INFO)
+        intel_after = next(rec for rec in ger_records(client)
+                           if rec["ger_id"] == ger_uid)
         # The reply only carries the new level/exp, so the sacrifice has to be
         # announced separately (0x28be sc_ger_del) and the two spent stacks get
         # an incremental 0x2976 sc_item_update. Both reach the open panel.
@@ -3064,6 +3077,20 @@ def main() -> int:
             echo == ger_uid and [row[1] for row in rows] == [2, 3]
             and all(row[2] > 0 for row in rows) and preview.pos == len(preview.data),
             f"echo={echo} rows={rows}")
+        failures += not step(
+            "aptitude attr_addition boosts cs_ger_info attack/HP/fightPower "
+            "by the preview's bonus and leaves speed unchanged",
+            intel_after["intelligence_lv"] == 4
+            and rows[0][2] > 0 and rows[1][2] > 0
+            and intel_after["attack"] == intel_before["attack"] + rows[0][2]
+            and intel_after["hp"] == intel_before["hp"] + rows[1][2]
+            and intel_after["fight_power"]
+            == intel_after["attack"] * 2 + intel_after["hp"]
+            and intel_after["speed"] == intel_before["speed"],
+            f"before={intel_before['attack']}/{intel_before['hp']} "
+            f"after={intel_after['attack']}/{intel_after['hp']} "
+            f"bonus={rows} fight={intel_after['fight_power']} "
+            f"speed={intel_before['speed']}->{intel_after['speed']}")
 
         con = sqlite3.connect(args.db)
         sacrifice_gone = con.execute("SELECT COUNT(*) FROM ger WHERE id = ?",
@@ -3089,10 +3116,22 @@ def main() -> int:
                                    struct.pack(">Q", ger_uid)).payload)
         again_echo = again.u64()
         again_rows = again.u16()
+        intel_reloaded = next(rec for rec in ger_records(client)
+                              if rec["ger_id"] == ger_uid)
         client.close()
         failures += not step(
             "the 资质 level survives a restart",
             again_echo == ger_uid and again_rows == 2, f"echo={again_echo} rows={again_rows}")
+        failures += not step(
+            "the aptitude attack/HP/fightPower bonus survives SIGKILL",
+            intel_reloaded["intelligence_lv"] == intel_after["intelligence_lv"]
+            and intel_reloaded["attack"] == intel_after["attack"]
+            and intel_reloaded["hp"] == intel_after["hp"]
+            and intel_reloaded["fight_power"] == intel_after["fight_power"],
+            f"after={intel_after['attack']}/{intel_after['hp']}/"
+            f"{intel_after['fight_power']} reloaded="
+            f"{intel_reloaded['attack']}/{intel_reloaded['hp']}/"
+            f"{intel_reloaded['fight_power']}")
         # phase 34: 转生 (M19). The 训练师RANK panel needs level >= the cap and one
         # cleared normal dungeon; the reward is rank 1, which is what role_info
         # field 55 (setRoleRank, TK_RoleData+0x1a4) has to carry afterwards and
@@ -9890,9 +9929,12 @@ def main() -> int:
         m85_starter = con.execute(
             "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
             (m85_role_id,)).fetchone()
+        # M50: seed aptitude level 4 (attr_addition 300 = +3%) so the snapshot
+        # and dungeon replay both prove the aptitude bonus stacks with career-3
+        # trainer skills.
         con.execute(
-            "UPDATE ger SET type_id=20019,star=7,level=100 WHERE id=?",
-            (m85_starter[0],))
+            "UPDATE ger SET type_id=20019,star=7,level=100,intelligence_lv=4 "
+            "WHERE id=?", (m85_starter[0],))
         # Career-2 level 1 wants 100 owned spirits of each star 2..5.
         m85_owned = []
         for m85_star, m85_type in ((2, 12127), (3, 13047),
@@ -9944,6 +9986,20 @@ def main() -> int:
             raise AssertionError("starter missing from cs_ger_info")
 
         m85_base_record = m85_starter_record(m85)
+        m85_preview_reply = Reader(m85.call(
+            CMD_GER_INTELLIGENCE_PREVIEW,
+            struct.pack(">Q", m85_starter[0])).payload)
+        m85_preview_reply.u64()
+        m85_preview_rows = [(m85_preview_reply.u8(), m85_preview_reply.u8(),
+                             m85_preview_reply.u32())
+                            for _ in range(m85_preview_reply.u16())]
+        assert m85_preview_reply.pos == len(m85_preview_reply.data)
+        m85_intel_attack_bonus = next(
+            (value for _slot, attr, value in m85_preview_rows if attr == 2), 0)
+        m85_intel_hp_bonus = next(
+            (value for _slot, attr, value in m85_preview_rows if attr == 3), 0)
+        m85_raw_attack = m85_base_record["attack"] - m85_intel_attack_bonus
+        m85_raw_hp = m85_base_record["hp"] - m85_intel_hp_bonus
 
         def m85_uplevel(cli: "Client", career: int):
             rr = Reader(cli.call(0x40DC, struct.pack(">B", career)).payload)
@@ -10072,6 +10128,18 @@ def main() -> int:
             f"{m85_skill3_short}/{m85_skill_bad}/{m85_skill_locked} "
             f"info1={m85_info1} saved={m85_saved} "
             f"items={m85_item_saved}")
+        failures += not step(
+            "M50 aptitude attr_addition (+3%) boosts the live spirit snapshot "
+            "before career-3 trainer skills and survives into the battle replay",
+            m85_intel_attack_bonus > 0 and m85_intel_hp_bonus > 0
+            and m85_raw_attack > 0 and m85_raw_hp > 0
+            and m85_raw_attack + m85_raw_attack * 300 // 10000
+            == m85_base_record["attack"]
+            and m85_raw_hp + m85_raw_hp * 300 // 10000
+            == m85_base_record["hp"]
+            and m85_boosted_record["intelligence_lv"] == 4,
+            f"preview={m85_preview_rows} base={m85_base_record['attack']}/"
+            f"{m85_base_record['hp']} raw={m85_raw_attack}/{m85_raw_hp}")
         failures += not step(
             "career-3 battle skills boost spirit snapshots and battle replay "
             "actors (attack x1.04+1600, HP x1.04+16000) and armor/pen apply",

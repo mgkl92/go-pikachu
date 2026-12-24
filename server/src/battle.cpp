@@ -54,6 +54,16 @@ void ApplyTrainerRoundSlow(const BattleActor& source,
   }
 }
 
+uint32_t ApplyIntelligenceBonus(uint32_t base, uint32_t attr_addition) {
+  if (base == 0 || attr_addition == 0) return base;
+  const uint64_t bonus =
+      static_cast<uint64_t>(base) * attr_addition / 10000u;
+  const uint64_t total = static_cast<uint64_t>(base) + bonus;
+  return total > std::numeric_limits<uint32_t>::max()
+             ? std::numeric_limits<uint32_t>::max()
+             : static_cast<uint32_t>(total);
+}
+
 }  // namespace
 
 uint64_t DamageFromRoll(uint64_t attack, uint64_t defender_max_hp, uint64_t roll,
@@ -114,8 +124,22 @@ BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon) {
 }
 
 BattleActor MakePlayerActor(const Catalog& catalog, const Role& role,
-                            const GerProto& proto, uint16_t level) {
+                            const GerProto& proto, uint16_t level,
+                            uint8_t intelligence_lv) {
   BattleActor actor = MakeActor(proto, level);
+  // Aptitude attr_addition is a per-10000 bonus on the spirit's scaled
+  // attack/HP, matching 0x2903's preview rows and the panel's percentage display.
+  // Apply it before the trainer's percentage/flat bonuses so every player-side
+  // snapshot, battle actor and power figure uses one order. Speed is derived
+  // from base attack in MakeActor and intentionally stays unboosted, like the
+  // trainer attack bonuses.
+  const uint32_t intelligence_attr =
+      catalog.GerIntelligenceAttr(intelligence_lv);
+  if (intelligence_attr != 0) {
+    actor.attack = ApplyIntelligenceBonus(actor.attack, intelligence_attr);
+    actor.max_hp = ApplyIntelligenceBonus(actor.max_hp, intelligence_attr);
+    actor.hp = actor.max_hp;
+  }
   const uint8_t career_level = role.TrainerCareerLevel(1);
   if (career_level == 0) return actor;
 

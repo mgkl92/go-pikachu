@@ -818,7 +818,8 @@ BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
     if (ger == nullptr) continue;
     const GerProto* proto = catalog.FindGer(ger->type_id);
     if (proto == nullptr) continue;
-    BattleActor actor = MakePlayerActor(catalog, role, *proto, ger->level);
+    BattleActor actor = MakePlayerActor(catalog, role, *proto, ger->level,
+                                        ger->intelligence_lv);
     actor.uid = 0;
     actor.camp = 0;
     actor.slot = static_cast<int8_t>(slot + 1);
@@ -831,7 +832,8 @@ BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role) {
   if (team.count == 0 && !role.gers.empty()) {
     const Ger& ger = role.gers.front();
     if (const GerProto* proto = catalog.FindGer(ger.type_id)) {
-      BattleActor actor = MakePlayerActor(catalog, role, *proto, ger.level);
+      BattleActor actor = MakePlayerActor(catalog, role, *proto, ger.level,
+                                          ger.intelligence_lv);
       actor.uid = 0;
       actor.camp = 0;
       actor.slot = 1;
@@ -2573,8 +2575,8 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   uint32_t attack = 0;
   uint32_t hp = 0;
   if (proto != nullptr) {
-    const BattleActor actor =
-        MakePlayerActor(*catalog_, role, *proto, ger.level);
+    const BattleActor actor = MakePlayerActor(
+        *catalog_, role, *proto, ger.level, ger.intelligence_lv);
     attack = actor.attack;
     hp = actor.max_hp;
   }
@@ -5888,8 +5890,8 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
     out->WriteU8(kBattleStatusLocked);
     return;
   }
-  const BattleActor player =
-      MakePlayerActor(*catalog_, *role, *proto, ger.level);
+  const BattleActor player = MakePlayerActor(
+      *catalog_, *role, *proto, ger.level, ger.intelligence_lv);
   const BattleActor enemy = MakeEnemy(*catalog_, enemy_type_id, enemy_level);
 
   role->energy = static_cast<uint16_t>(role->energy - energy_cost);
@@ -7905,7 +7907,8 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
         fielded == nullptr ? nullptr : catalog_->FindGer(fielded->type_id);
     const GerProto* boss_proto = catalog_->FindGer(nanm_boss_type_);
     if (proto != nullptr && boss_proto != nullptr) {
-      player = MakePlayerActor(*catalog_, *role, *proto, fielded->level);
+      player = MakePlayerActor(*catalog_, *role, *proto, fielded->level,
+                               fielded->intelligence_lv);
       boss = MakeActor(*boss_proto, nanm_boss_level_);
       player_team = MakePlayerTeam(*catalog_, *role);
       enemy_team = MakeEnemyTeam(boss);
@@ -8571,8 +8574,8 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   }
   const int npc_level_raw = static_cast<int>(ger.level) + static_cast<int>(npc.level_offset);
   const uint16_t npc_level = static_cast<uint16_t>(npc_level_raw <= 0 ? 1 : npc_level_raw);
-  const BattleActor player =
-      MakePlayerActor(*catalog_, *role, *proto, ger.level);
+  const BattleActor player = MakePlayerActor(
+      *catalog_, *role, *proto, ger.level, ger.intelligence_lv);
   // A mirror duel: the opponent fields the same spirit at its own level. The
   // level hangs off the player's *spirit* (not the role) so the ladder stays
   // winnable while the role and its spirits level up at different speeds - the
@@ -8788,8 +8791,8 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
     out->WriteU8(kPvpFightSilent);
     return true;
   }
-  const BattleActor player =
-      MakePlayerActor(*catalog_, role, *proto, ger.level);
+  const BattleActor player = MakePlayerActor(
+      *catalog_, role, *proto, ger.level, ger.intelligence_lv);
   // A real opponent fields its own front spirit at its own level - no fabricated
   // offset - which is the whole difference from the ladder's mirror duel.
   const auto [enemy_type, enemy_level_raw] = rival->gers.front();
@@ -8940,8 +8943,8 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
     return;
   }
 
-  const BattleActor player =
-      MakePlayerActor(*catalog_, *role, *proto, ger.level);
+  const BattleActor player = MakePlayerActor(
+      *catalog_, *role, *proto, ger.level, ger.intelligence_lv);
   const BattleActor boss = DojangBossActor(*chapter, ger.level);
   const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
   const BattleTeam enemy_team = MakeEnemyTeam(boss);
@@ -9148,8 +9151,8 @@ void World::OnBattleReplay(SessionState* session, SerBuffer* in, SerBuffer* out)
     out->WriteU8(3);
     return;
   }
-  const BattleActor player =
-      MakePlayerActor(*catalog_, *role, *proto, ger.level);
+  const BattleActor player = MakePlayerActor(
+      *catalog_, *role, *proto, ger.level, ger.intelligence_lv);
   const BattleActor enemy = MakeEnemy(*catalog_, *dungeon);
   const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
   const BattleTeam enemy_team = MakeEnemyTeam(enemy);
@@ -13928,7 +13931,8 @@ void World::OnHomeCirrusFight(SessionState* session, SerBuffer* in, SerBuffer* o
   BattleActor player;
   if (const Ger* ger = FirstFieldedGer(*role); ger != nullptr) {
     if (const GerProto* ger_proto = catalog_->FindGer(ger->type_id)) {
-      player = MakePlayerActor(*catalog_, *role, *ger_proto, ger->level);
+      player = MakePlayerActor(*catalog_, *role, *ger_proto, ger->level,
+                               ger->intelligence_lv);
     }
   }
   if (player.max_hp == 0) player = MakeEnemy(*catalog_, kStarterTypeId, 1);
@@ -15571,7 +15575,8 @@ uint64_t FightPowerOf(const Catalog& catalog, const Role& role) {
   if (ger == nullptr) return 0;
   const GerProto* proto = catalog.FindGer(ger->type_id);
   if (proto == nullptr) return 0;
-  const BattleActor actor = MakePlayerActor(catalog, role, *proto, ger->level);
+  const BattleActor actor = MakePlayerActor(catalog, role, *proto, ger->level,
+                                            ger->intelligence_lv);
   return actor.attack * 2 + actor.max_hp;
 }
 
@@ -16771,8 +16776,8 @@ void World::OnFamilyWorshipFight(SessionState* session, SerBuffer* in, SerBuffer
     refuse(4, "no-proto");
     return;
   }
-  const BattleActor player =
-      MakePlayerActor(*catalog_, *role, *player_proto, ger.level);
+  const BattleActor player = MakePlayerActor(
+      *catalog_, *role, *player_proto, ger.level, ger.intelligence_lv);
   const BattleActor boss = MakeActor(*boss_proto, 1);
   const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
   const BattleTeam enemy_team = MakeEnemyTeam(boss);
@@ -18020,7 +18025,8 @@ void World::OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out) 
   BattleActor player;
   if (const Ger* ger = FirstFieldedGer(*role); ger != nullptr) {
     if (const GerProto* proto = catalog_->FindGer(ger->type_id)) {
-      player = MakePlayerActor(*catalog_, *role, *proto, ger->level);
+      player = MakePlayerActor(*catalog_, *role, *proto, ger->level,
+                               ger->intelligence_lv);
     }
   }
   if (player.max_hp == 0) {
@@ -19256,7 +19262,8 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   BattleActor player;
   if (const Ger* ger = FirstFieldedGer(*role); ger != nullptr) {
     if (const GerProto* proto = catalog_->FindGer(ger->type_id)) {
-      player = MakePlayerActor(*catalog_, *role, *proto, ger->level);
+      player = MakePlayerActor(*catalog_, *role, *proto, ger->level,
+                               ger->intelligence_lv);
     }
   }
   if (player.max_hp == 0) {

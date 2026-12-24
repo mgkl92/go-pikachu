@@ -1958,7 +1958,7 @@ def read_ger_record(r: "Reader") -> dict:
     for _ in range(r.u16()):       # damage-rate rows: u8, u32, u32
         r.u8(); r.u32(); r.u32()
     r.u32()                        # skinID
-    r.u32()                        # speed
+    rec["speed"] = r.u32()
     rec["artifact_level"] = r.u8()
     rec["intelligence_lv"] = r.u8()
     rec["intelligence_exp"] = r.u64()
@@ -6647,6 +6647,13 @@ def run(port: int, account: str) -> bool:
         and first["intelligence_exp"] == 0 and preview_rows == 0,
         f"level={first and first['intelligence_lv']} "
         f"exp={first and first['intelligence_exp']} rows={preview_rows}")
+    failures += not step(
+        "a level-1 aptitude spirit keeps its base cs_ger_info attack/HP and "
+        "consistent fightPower",
+        first is not None and first["attack"] > 0 and first["hp"] > 0
+        and first["fight_power"] == first["attack"] * 2 + first["hp"],
+        f"attack={first and first['attack']} hp={first and first['hp']} "
+        f"fight={first and first['fight_power']}")
 
     # 24b. 0x2903 for a spirit the role does not own still has to echo the uid
     # (that is the crash guard), with no rows.

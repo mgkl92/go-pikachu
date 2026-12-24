@@ -14,13 +14,13 @@
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
 当前 schema **v60**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**441 PASS**（M49c 训练师专精选初始精灵新增 1 条；最新临时新库单账号验证）
-- `persistence_check.py`：**312 PASS**（M49c phase 83 新增 1 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**442 PASS**（M50 资质战斗面快照断言新增 1 条；最新临时新库单账号验证）
+- `persistence_check.py`：**315 PASS**（M50 phase 33/85 新增 3 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
 - `stub_report.py --no-log`：296 implemented / 960 stubs
-- 当前代码基线：M49c 训练师专精配表元数据与按专精选初始精灵；此前 M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
+- 当前代码基线：M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -207,6 +207,15 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `M48_TRAINER_PROF.md` §8、`--self-test`、`vertical_slice.py`（+1）与
   `persistence_check.py` phase 83（+1）；`trskill` 主动技能数值仍缺官方表，
   不猜测实现。
+- M50 已完成资质加成战斗面（无 schema/协议改动）：`MakePlayerActor` 新增
+  `intelligence_lv`，在 `MakeActor` 后先按 `xml/ger_intelligence/ger_intelligence_level`
+  的 `attr_addition`（万分比，`floor(base*attr/10000)`）提升攻击/生命，再叠加
+  训练师职业 type 1/2 百分比/固定值；速度保持基础值。`MakePlayerTeam`、全部
+  1v1/回放/副本/道场/世界 Boss/PvP/家园/膜拜/飞机矿/龙穴入口、
+  `WriteGerSnapshot`、`FightPowerOf` 都传 `Ger::intelligence_lv`；无 `Ger`
+  的敌方/好友快照保持 no-op。验证见 `M18_GROWTH.md` §4.2.6：`--self-test`
+  断言公式/叠加/未知等级，`vertical_slice.py`（+1），`persistence_check.py`
+  phase 33（+2，升级后快照增量+重启保留）与 phase 85（+1，真实副本回放叠加）。
 - M13 13.7 PVP 前八战报/回放已落地（schema v60）：`0x2A36` → `0x2A37`
   列表（`u16 count`，每条 `winner/loser/winnerRank/u16 0/u64 uid/u32 time`），
   `0x2A39` → `0x2A3A`（`u8 status`，成功 1 后直接跟 `structDatas`，失败 2）；

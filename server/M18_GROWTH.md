@@ -7,6 +7,8 @@
 > 见 §4.2.0）；**资质数值模型**用客户端自己的
 > `xml/ger_intelligence/ger_intelligence_level` 表 + `0x2903` 行（§4.2）；
 > **精灵记录布局从 151 字节修成 78 字节**（§4.3，多精灵以前会错位）。
+> 2026-12-24 补：M50 已把资质 `attr_addition` 接入所有玩家侧 actor、
+> `cs_ger_info` 快照与战力/战力排行（§4.2.6）。
 > 转生仍属批 1。路线图 `PLAN_B.md`；入口可达性 `NEXT_STEP.md`
 > 「2026-11-12 精灵成长面板前置确认」。
 
@@ -304,6 +306,29 @@ tab 的面板：排除理由（「是升星面板」）本身没错，但**这�
 [PASS] the 资质 level survives a restart
 ```
 
+### 4.2.6 M50 · 资质加成的战斗面
+
+- 入口：`MakePlayerActor(catalog, role, proto, level, intelligence_lv)`
+  （`battle.hpp` / `battle.cpp`）。先 `MakeActor(proto, level)` 得到等级缩放后的
+  基础攻击/生命，再按 `intelligence_lv` 查
+  `xml/ger_intelligence/ger_intelligence_level` 的 `attr_addition`（万分比），
+  用 `floor(base * attr_addition / 10000)` 叠加到 `attack`、`max_hp` 和 `hp`，
+  饱和到 uint32。`speed` 保持 `MakeActor` 的攻击派生基准值，与训练师攻击加成
+  一致；`intelligence_lv=0`、缺表或 `attr_addition=0` 完全 no-op。
+- 叠加顺序：**资质加成 → 训练师职业 type 1/2 百分比/固定值**。因此
+  `cs_ger_info` 快照、`FightPowerOf`（`attack*2+max_hp`）和每个玩家侧战斗 actor
+  都使用同一个最终攻击/生命。所有 `MakePlayerActor` 调用点（`MakePlayerTeam`
+  6v6/免费挑战镜像敌方、各 1v1/回放/副本/道场/世界 Boss/PvP/家园/膜拜/飞机矿/
+  龙穴等、`WriteGerSnapshot`、`FightPowerOf`）显式传入 `Ger::intelligence_lv`。
+- 敌方无 `Role`/`Ger` 状态的 `MakeEnemy`、`MakeRivalTeam` 与好友快照不读资质，
+  保持原数值；无资质表/等级 1 角色与原输出逐字节一致且不改变 RNG。
+- 验证：`--self-test` 用临时 `ger_intelligence_level` fixture 断言等级 1/2/3 和
+  未知等级的 `floor(base*attr/10000)`、速度不变、与 type 1/2 百分比/固定值的
+  叠加结果；`vertical_slice.py` 断言新精灵 level 1 的快照/战力仍一致；
+  `persistence_check.py` phase 33 断言升级到资质 4（+3%）后 `cs_ger_info`
+  attack/HP 恰增预览行给出的加成、`fightPower` 更新、速度不变，SIGKILL 后保留；
+  phase 85 在真实副本回放 actor 与 `cs_ger_info` 上验证资质 + 训练师技能叠加。
+
 ---
 
 ## 4.3 修掉一个真 bug：精灵记录是 78 字节，不是 151
@@ -348,10 +373,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 2. ~~`提升资质` 的确认命令~~ **已完成**（`0x2900`, §4.2.2）。
 3. ~~升级 / 进化 的确认命令~~ **已完成**：升级 `0x28B6`、进化 = 升星 `0x28B8`
    （§4.2.0）。
-4. **资质加成的战斗面**：现在 `0x2903` 的行和面板的百分比是「加成多少」，
-   但 `ResolveBattle` 的玩家单位仍用 `MakeActor(proto, level)`，没有乘
-   `(10000 + attr_addition)/10000`。要接就得改 `MakeActor` 的 5 个调用点 + 队伍战力
-   那一行，留作单独一刀（现有一致性：帧里的攻击/生命也没乘，所以显示与战斗仍然自洽）。
+4. ~~**资质加成的战斗面**~~ **已完成（M50，§4.2.6）**：玩家侧 `MakePlayerActor`
+   已按资质 `attr_addition` 乘算 attack/HP，并贯通快照、战力与全部战斗入口。
 5. **出售 / 升星入口**：这个界面没有，等详情页能开后再找；找不到就按 PLAN_B 降级。
 6. ~~`sc_ger_detail` 0x28B1 的帧还没对上~~ **2026-12-17 已修**：真实布局
    `u64 uid` + 16 个 `readValue(idx)` 属性值 + `u16` 行数 + 4 个尾部 u32 属性

@@ -339,10 +339,14 @@ inline int32_t ScaleControlChanceBp(int32_t chance_bp,
 uint32_t ScaleStat(uint32_t base, uint16_t level);
 
 BattleActor MakeActor(const GerProto& proto, uint16_t level);
-// Player-side actor: MakeActor at the spirit's level plus the role's unlocked
-// battle trainer skill bonuses (xml/item/battle_trainer_attr type 1/2).
+// Player-side actor: MakeActor at the spirit's level, the spirit's aptitude
+// attr_addition (xml/ger_intelligence/ger_intelligence_level, per 10000) applied
+// to attack/HP, then the role's unlocked battle trainer skill bonuses
+// (xml/item/battle_trainer_attr type 1/2). `intelligence_lv` is
+// Ger::intelligence_lv (1-based; 0/unknown means no aptitude bonus).
 BattleActor MakePlayerActor(const Catalog& catalog, const Role& role,
-                            const GerProto& proto, uint16_t level);
+                            const GerProto& proto, uint16_t level,
+                            uint8_t intelligence_lv);
 BattleActor MakeEnemy(const Catalog& catalog, const DungeonProto& dungeon);
 // Shared with the special dungeons, which carry the same `dungeon_icon` /
 // `dungeon_level` pair without a DungeonProto.

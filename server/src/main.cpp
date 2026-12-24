@@ -1919,12 +1919,12 @@ int SelfTest() {
       pkq::Catalog empty_catalog;
       pkq::Role role;
       const pkq::BattleActor no_career =
-          pkq::MakePlayerActor(empty_catalog, role, proto, 10);
+          pkq::MakePlayerActor(empty_catalog, role, proto, 10, 1);
       role.SetTrainerCareerLevel(1, 3);
       role.SetTrainerSkillLevel(1, 2);
       role.SetTrainerSkillLevel(2, 2);
       const pkq::BattleActor no_table =
-          pkq::MakePlayerActor(empty_catalog, role, proto, 10);
+          pkq::MakePlayerActor(empty_catalog, role, proto, 10, 1);
       expect(no_career.attack == base.attack &&
                  no_career.max_hp == base.max_hp &&
                  no_career.hp == base.hp && no_career.buffs.empty() &&
@@ -1940,6 +1940,7 @@ int SelfTest() {
       std::filesystem::remove_all(fixture);
       std::filesystem::create_directories(fixture / "xml/item");
       std::filesystem::create_directories(fixture / "xml/description");
+      std::filesystem::create_directories(fixture / "xml/ger_intelligence");
       {
         std::ofstream general(fixture / "xml/general");
         general << "<general gertypeid=\"5020\" gername=\"皮卡丘\" "
@@ -1971,6 +1972,14 @@ int SelfTest() {
                  "value1=\"0.02\" addvalue1=\"1\"/>"
                  "</skill>"
                  "</skills>\n";
+        std::ofstream intel_levels(
+            fixture / "xml/ger_intelligence/ger_intelligence_level");
+        intel_levels << "level\texp\tdesc\tattr_addition\n"
+                        "等级\t经验值\t等级描述\t加成系数(万分比)\n"
+                        "INT\tINT\tSTRING \tINT\n"
+                        "1\t100\t普通I\t0\n"
+                        "2\t260\t普通II\t1800\n"
+                        "3\t480\t普通III\t2500\n";
         std::ofstream trspecail(fixture / "xml/description/trspecail");
         trspecail << "<trskills resource=\"pic_role.plist\">"
                      "<trskill trid = \"1\" normal = \"icon_n.png\" "
@@ -2010,6 +2019,12 @@ int SelfTest() {
           catalog.FindTrainerSpecialSkill(101);
       const pkq::TrainerSpecialSkillProto* trs_406 =
           catalog.FindTrainerSpecialSkill(406);
+      expect(catalog.ger_intelligence_levels() == 3 &&
+                 catalog.GerIntelligenceAttr(1) == 0 &&
+                 catalog.GerIntelligenceAttr(2) == 1800 &&
+                 catalog.GerIntelligenceAttr(3) == 2500 &&
+                 catalog.GerIntelligenceAttr(4) == 0,
+             "ger_intelligence fixture loads attr_addition by 1-based level");
       expect(catalog.trainer_special_skills().size() == 3 &&
                  trs_icon != nullptr && trs_icon->normal == "icon_n.png" &&
                  trs_icon->selected == "icon_s.png" && trs_icon->name.empty() &&
@@ -2044,7 +2059,7 @@ int SelfTest() {
                  pkq::DefaultStarterTypeIdForTrainerSpecial(1005) == 5020,
              "trainer specialization maps to the client's starter default");
       const pkq::BattleActor boosted =
-          pkq::MakePlayerActor(catalog, role, proto, 10);
+          pkq::MakePlayerActor(catalog, role, proto, 10, 1);
       const pkq::BattleStats stats = pkq::StatsResolver().Resolve(boosted);
       expect(base.attack == 1720 && base.max_hp == 17200 &&
                  boosted.attack == 3388 && boosted.max_hp == 33888 &&
@@ -2056,7 +2071,7 @@ int SelfTest() {
 
       role.SetTrainerSkillLevel(1, 150);
       const pkq::BattleActor capped =
-          pkq::MakePlayerActor(catalog, role, proto, 10);
+          pkq::MakePlayerActor(catalog, role, proto, 10, 1);
       expect(capped.attack == 1720 * 300 / 100 + 80000,
              "trainer battle skills clamp the skill level to attrs lvmax");
 
@@ -2068,7 +2083,7 @@ int SelfTest() {
       role.SetTrainerSkillLevel(5, 10);
       role.SetTrainerSkillLevel(6, 10);
       const pkq::BattleActor special =
-          pkq::MakePlayerActor(catalog, role, proto, 10);
+          pkq::MakePlayerActor(catalog, role, proto, 10, 1);
       expect(special.trainer_crush_chance_bp == 170 &&
                  special.trainer_crush_multiplier == 4 &&
                  special.trainer_shield_reduction_bp == 200 &&
@@ -2080,11 +2095,48 @@ int SelfTest() {
       role.SetTrainerSkillLevel(5, 300);
       role.SetTrainerSkillLevel(6, 200);
       const pkq::BattleActor capped_special =
-          pkq::MakePlayerActor(catalog, role, proto, 10);
+          pkq::MakePlayerActor(catalog, role, proto, 10, 1);
       expect(capped_special.trainer_crush_chance_bp == 940 &&
                  capped_special.trainer_round_slow_points == 400 &&
                  capped_special.trainer_control_cleanse_bp == 300,
              "trainer battle skills types 3..6 clamp to attrs lvmax");
+
+      // M50 aptitude bonus: attr_addition is a per-10000 multiplier on the
+      // level-scaled base attack/HP, applied before trainer percent/flat
+      // bonuses. Speed stays the base attack-derived value; unknown levels are
+      // a no-op.
+      pkq::Role intel_only_role;
+      const pkq::BattleActor intel_fresh =
+          pkq::MakePlayerActor(catalog, intel_only_role, proto, 10, 1);
+      const pkq::BattleActor intel_lv2 =
+          pkq::MakePlayerActor(catalog, intel_only_role, proto, 10, 2);
+      const pkq::BattleActor intel_lv3 =
+          pkq::MakePlayerActor(catalog, intel_only_role, proto, 10, 3);
+      const pkq::BattleActor intel_unknown =
+          pkq::MakePlayerActor(catalog, intel_only_role, proto, 10, 9);
+      expect(intel_fresh.attack == 1720 && intel_fresh.max_hp == 17200 &&
+                 intel_fresh.hp == 17200 && intel_fresh.speed == 1720 &&
+                 intel_lv2.attack == 2029 && intel_lv2.max_hp == 20296 &&
+                 intel_lv2.hp == 20296 && intel_lv2.speed == 1720 &&
+                 intel_lv3.attack == 2150 && intel_lv3.max_hp == 21500 &&
+                 intel_lv3.hp == 21500 &&
+                 intel_unknown.attack == 1720 &&
+                 intel_unknown.max_hp == 17200 &&
+                 intel_unknown.hp == 17200,
+             "spirit aptitude attr_addition boosts attack and HP with the "
+             "preview's truncating per-10000 formula and leaves speed untouched");
+      pkq::Role intel_trainer_role;
+      intel_trainer_role.SetTrainerCareerLevel(1, 3);
+      intel_trainer_role.SetTrainerSkillLevel(1, 2);
+      intel_trainer_role.SetTrainerSkillLevel(2, 2);
+      const pkq::BattleActor intel_stacked = pkq::MakePlayerActor(
+          catalog, intel_trainer_role, proto, 10, 2);
+      expect(intel_stacked.attack == 3710 &&
+                 intel_stacked.max_hp == 37107 &&
+                 intel_stacked.hp == 37107 &&
+                 intel_stacked.speed == 1720,
+             "spirit aptitude boosts apply before trainer percent and flat "
+             "bonuses");
 
       // Type 3 applies to basic attacks and skill casts (3x / 4x).
       auto duel_actor = [](uint32_t hp, uint32_t attack, uint32_t speed,
