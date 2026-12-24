@@ -1535,7 +1535,7 @@ int SelfTest() {
     talent_hero.speed = 1000;
     talent_hero.slot = 1;
     talent_hero.talent_point_ids = {11001, 12001, 13001, 14001, 21001,
-                                    24001, 33001, 51001};
+                                    24001, 33001, 51001, 73001};
     talent_team.Add(talent_hero);
     pkq::ApplyTalentPassives(skill_catalog, talent_team);
     const pkq::BattleStats talent_stats =
@@ -1545,9 +1545,171 @@ int SelfTest() {
                talent_stats.armor == 1 && talent_stats.magic_resist == 1 &&
                talent_stats.armor_break == 1 && talent_stats.magic_pen == 1 &&
                talent_stats.hit_bp == 1 && talent_stats.tenacity_bp == 1 &&
+               talent_stats.stun_resist_bp == 1 &&
                talent_stats.dodge_bp == 0 && talent_team.members[0].dodge_bp == 0,
            "ApplyTalentPassives applies unconditional flat/percent stats and "
            "skips conditional rows");
+
+    {
+      // Conditional/per-round talent rows use live battle state and are
+      // deduplicated across team members sharing the account talent list.
+      auto make_talent_actor = [](uint32_t hp, int8_t slot, uint8_t camp) {
+        pkq::BattleActor actor;
+        actor.max_hp = hp;
+        actor.hp = hp;
+        actor.attack = 100;
+        actor.speed = 100;
+        actor.slot = slot;
+        actor.camp = camp;
+        return actor;
+      };
+      pkq::BattleTeam positional;
+      positional.camp = 0;
+      pkq::BattleActor front = make_talent_actor(10000, 1, 0);
+      front.talent_point_ids = {32001, 34001};
+      pkq::BattleActor back = make_talent_actor(10000, 5, 0);
+      back.talent_point_ids = {31001, 33001};
+      positional.Add(front);
+      positional.Add(back);
+      pkq::BattleTeam empty_foe;
+      empty_foe.camp = 1;
+      empty_foe.Add(make_talent_actor(10000, -1, 1));
+      pkq::ApplyTalentBattlePassives(skill_catalog, positional, empty_foe,
+                                     pkq::TalentPassivePhase::kOnEnter, 0,
+                                     nullptr);
+      const pkq::BattleStats front_pos =
+          pkq::StatsResolver().Resolve(positional.members[0]);
+      const pkq::BattleStats back_pos =
+          pkq::StatsResolver().Resolve(positional.members[1]);
+      expect(front_pos.crit == 1 && front_pos.dodge_bp == 1 &&
+                 back_pos.crit == 1 && back_pos.dodge_bp == 1,
+             "talent front/back row crit and dodge rows apply by formation slot");
+
+      pkq::BattleTeam condition_own;
+      condition_own.camp = 0;
+      for (int i = 0; i < 3; ++i) {
+        pkq::BattleActor ally =
+            make_talent_actor(100000, static_cast<int8_t>(i + 1), 0);
+        if (i == 0) {
+          ally.talent_point_ids = {22001, 23001, 62001, 81001, 101001};
+        }
+        condition_own.Add(ally);
+      }
+      pkq::BattleTeam condition_foe;
+      condition_foe.camp = 1;
+      for (int i = 0; i < 4; ++i) {
+        pkq::BattleActor enemy =
+            make_talent_actor(100000, static_cast<int8_t>(-(i + 1)), 1);
+        enemy.anger = static_cast<uint32_t>(50 * (i + 1));
+        condition_foe.Add(enemy);
+      }
+      pkq::ApplyTalentBattlePassives(
+          skill_catalog, condition_own, condition_foe,
+          pkq::TalentPassivePhase::kOnEnter, 0, nullptr);
+      pkq::BattleStats cond_stats =
+          pkq::StatsResolver().Resolve(condition_own.members[1]);
+      expect(cond_stats.armor == 1 && cond_stats.magic_resist == 1 &&
+                 cond_stats.armor_break == 0 && cond_stats.magic_pen == 0,
+             "23000 activates with three allies while 22000 stays off vs four foes");
+      condition_foe.members[0].hp = 0;
+      pkq::ApplyTalentBattlePassives(
+          skill_catalog, condition_own, condition_foe,
+          pkq::TalentPassivePhase::kRoundStart, 1, nullptr);
+      cond_stats = pkq::StatsResolver().Resolve(condition_own.members[1]);
+      expect(cond_stats.armor_break == 3 && cond_stats.magic_pen == 3 &&
+                 condition_own.members[1].anger == 10 &&
+                 condition_foe.members[1].anger == 90 &&
+                 condition_foe.members[2].anger == 140 &&
+                 condition_foe.members[3].anger == 190,
+             "22000 activates at <=3 foes and round rows add pen/energy once per team");
+      condition_own.members[2].hp = 0;
+      pkq::ApplyTalentBattlePassives(
+          skill_catalog, condition_own, condition_foe,
+          pkq::TalentPassivePhase::kRoundStart, 2, nullptr);
+      cond_stats = pkq::StatsResolver().Resolve(condition_own.members[1]);
+      expect(cond_stats.armor == 0 && cond_stats.magic_resist == 0 &&
+                 cond_stats.armor_break == 5 && cond_stats.magic_pen == 5 &&
+                 condition_own.members[1].anger == 20,
+             "23000 turns off below three allies while 62000 accumulates per round");
+
+      pkq::BattleTeam enter_own;
+      enter_own.camp = 0;
+      for (int i = 0; i < 2; ++i) {
+        pkq::BattleActor ally =
+            make_talent_actor(10000, static_cast<int8_t>(i + 1), 0);
+        ally.talent_point_ids = {91001, 94001};
+        enter_own.Add(ally);
+      }
+      pkq::BattleTeam enter_foe;
+      enter_foe.camp = 1;
+      for (int i = 0; i < 2; ++i) {
+        enter_foe.Add(
+            make_talent_actor(10000, static_cast<int8_t>(-(i + 1)), 1));
+      }
+      pkq::ApplyTalentBattlePassives(
+          skill_catalog, enter_own, enter_foe,
+          pkq::TalentPassivePhase::kOnEnter, 0, nullptr);
+      int reflect_debuffs = 0;
+      int lifesteal_debuffs = 0;
+      for (const pkq::BattleBuff& buff : enter_foe.members[0].buffs) {
+        if (buff.buff_id == pkq::TalentPointBuffId(91001)) {
+          ++reflect_debuffs;
+          expect(buff.reflect_percent == -100,
+                 "91001 reduces enemy reflect by 1%");
+        }
+        if (buff.buff_id == pkq::TalentPointBuffId(94001)) {
+          ++lifesteal_debuffs;
+          expect(buff.lifesteal_percent == -100,
+                 "94001 reduces enemy lifesteal by 1%");
+        }
+      }
+      expect(reflect_debuffs == 1 && lifesteal_debuffs == 1,
+             "on-enter enemy debuffs apply once per team despite shared talents");
+
+      pkq::BattleTeam heal_own;
+      heal_own.camp = 0;
+      for (int i = 0; i < 2; ++i) {
+        pkq::BattleActor ally =
+            make_talent_actor(4000, static_cast<int8_t>(i + 1), 0);
+        ally.hp = 1000;
+        if (i == 0) ally.talent_point_ids = {63001};
+        heal_own.Add(ally);
+      }
+      std::vector<pkq::BattleLogEntry> heal_log;
+      pkq::ApplyTalentBattlePassives(
+          skill_catalog, heal_own, empty_foe,
+          pkq::TalentPassivePhase::kRoundEnd, 1, &heal_log);
+      expect(heal_own.members[0].hp == 1010 && heal_own.members[1].hp == 1010 &&
+                 heal_log.size() == 2 && heal_log[0].skill_id == 63001 &&
+                 heal_log[0].heal == 10,
+             "63000 heals every ally 0.25% max HP once per round and logs it");
+
+      pkq::BattleTeam pipeline_player;
+      pipeline_player.camp = 0;
+      pkq::BattleActor player_hero = make_talent_actor(1000000, 1, 0);
+      player_hero.hp = 500000;
+      player_hero.attack = 1;
+      player_hero.speed = 1;
+      player_hero.talent_point_ids = {63001};
+      pipeline_player.Add(player_hero);
+      pkq::BattleTeam pipeline_enemy;
+      pipeline_enemy.camp = 1;
+      pkq::BattleActor enemy_unit = make_talent_actor(1000000, -1, 1);
+      enemy_unit.attack = 1;
+      enemy_unit.speed = 1;
+      pipeline_enemy.Add(enemy_unit);
+      const pkq::BattleResult pipeline_result = pkq::ResolveTeamBattle(
+          pipeline_player, pipeline_enemy, 7, 0, 0, &skill_catalog);
+      bool pipeline_heal_seen = false;
+      for (const pkq::BattleLogEntry& entry : pipeline_result.log) {
+        if (entry.skill_id == 63001 && entry.heal == 2500) {
+          pipeline_heal_seen = true;
+          break;
+        }
+      }
+      expect(pipeline_heal_seen,
+             "ResolveTeamBattle runs conditional round-end talent healing");
+    }
 
     const pkq::SkillDef* medal_43028 = skill_catalog.FindMedalSkill(43028);
     expect(medal_43028 != nullptr && medal_43028->id == 43028 &&
@@ -2330,6 +2492,18 @@ int SelfTest() {
       expect(cast.cast && hit == 3 && cast.total_damage == 3000 &&
                  allies.members[0].hp == 800 && cast.total_heal == 300,
              "17061 hits 3 of 4 targets and leeches 10% damage");
+      pkq::BattleBuff lifesteal_down;
+      lifesteal_down.buff_id = pkq::TalentPointBuffId(94001);
+      lifesteal_down.is_debuff = true;
+      lifesteal_down.is_permanent = true;
+      lifesteal_down.lifesteal_percent = -10000;
+      allies.members[0].buffs.push_back(lifesteal_down);
+      std::mt19937_64 rng_down(6);
+      const pkq::SkillCastResult debuffed =
+          pkq::CastSkill(*skill_catalog.Find(17061), allies.members[0], allies,
+                         enemies, rng_down, 1);
+      expect(debuffed.cast && debuffed.total_heal == 0,
+             "94001 lifesteal debuff suppresses lifesteal healing");
     }
 
     {
@@ -2347,6 +2521,80 @@ int SelfTest() {
         }
       }
       expect(stuns > 0 && stuns < 100, "27203 stun chance is probabilistic");
+    }
+
+    {
+      const pkq::SkillDef* control = skill_catalog.Find(27203);
+      int base_stuns = 0;
+      int resist_stuns = 0;
+      int tenacity_stuns = 0;
+      for (uint64_t seed = 1; seed <= 100; ++seed) {
+        pkq::BattleTeam allies = make_team(0, 1, 1000, 100);
+        pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+        std::mt19937_64 rng(seed);
+        pkq::CastSkill(*control, allies.members[0], allies, enemies, rng, 1);
+        if (!enemies.members[0].buffs.empty() &&
+            enemies.members[0].buffs[0].is_stun) {
+          ++base_stuns;
+        }
+        pkq::BattleTeam enemies_resist = make_team(1, 1, 1000, 100);
+        enemies_resist.members[0].stun_resist_bp = 10000;
+        std::mt19937_64 rng_resist(seed);
+        pkq::CastSkill(*control, allies.members[0], allies, enemies_resist,
+                       rng_resist, 1);
+        if (!enemies_resist.members[0].buffs.empty() &&
+            enemies_resist.members[0].buffs[0].is_stun) {
+          ++resist_stuns;
+        }
+        pkq::BattleTeam enemies_tenacity = make_team(1, 1, 1000, 100);
+        enemies_tenacity.members[0].tenacity_bp = 10000;
+        std::mt19937_64 rng_tenacity(seed);
+        pkq::CastSkill(*control, allies.members[0], allies, enemies_tenacity,
+                       rng_tenacity, 1);
+        if (!enemies_tenacity.members[0].buffs.empty() &&
+            enemies_tenacity.members[0].buffs[0].is_stun) {
+          ++tenacity_stuns;
+        }
+      }
+      expect(base_stuns > 0 && resist_stuns == 0 && tenacity_stuns == 0,
+             "stun resistance and tenacity remove stun chance at 100%");
+
+      const pkq::SkillDef* silence = skill_catalog.Find(37282);
+      pkq::BattleTeam allies = make_team(0, 1, 1000, 100);
+      pkq::BattleTeam enemies = make_team(1, 1, 1000, 100);
+      enemies.members[0].stun_resist_bp = 10000;
+      std::mt19937_64 rng_silence(1);
+      pkq::CastSkill(*silence, allies.members[0], allies, enemies, rng_silence,
+                     1);
+      const bool silence_ignores_stun_resist =
+          !enemies.members[0].buffs.empty() &&
+          enemies.members[0].buffs[0].is_silence;
+      pkq::BattleTeam enemies_silenced = make_team(1, 1, 1000, 100);
+      enemies_silenced.members[0].tenacity_bp = 10000;
+      std::mt19937_64 rng_tenacity(1);
+      pkq::CastSkill(*silence, allies.members[0], allies, enemies_silenced,
+                     rng_tenacity, 1);
+      expect(silence_ignores_stun_resist &&
+                 enemies_silenced.members[0].buffs.empty(),
+             "silence ignores stun resistance but is blocked by tenacity");
+
+      pkq::SkillDef guaranteed = *control;
+      guaranteed.id = 17203;
+      guaranteed.percent_bp = 0;
+      pkq::BattleTeam plain_allies = make_team(0, 1, 1000, 100);
+      pkq::BattleTeam plain_enemies = make_team(1, 1, 1000, 100);
+      std::mt19937_64 rng_plain(1);
+      pkq::CastSkill(guaranteed, plain_allies.members[0], plain_allies,
+                     plain_enemies, rng_plain, 1);
+      pkq::BattleTeam resist_allies = make_team(0, 1, 1000, 100);
+      pkq::BattleTeam resist_enemies = make_team(1, 1, 1000, 100);
+      resist_enemies.members[0].stun_resist_bp = 10000;
+      std::mt19937_64 rng_guaranteed(1);
+      pkq::CastSkill(guaranteed, resist_allies.members[0], resist_allies,
+                     resist_enemies, rng_guaranteed, 1);
+      expect(!plain_enemies.members[0].buffs.empty() &&
+                 resist_enemies.members[0].buffs.empty(),
+             "guaranteed control is scaled to zero by full control resistance");
     }
 
     {

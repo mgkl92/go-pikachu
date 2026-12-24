@@ -654,7 +654,9 @@ bool RollNegatePassive(BattleActor& carrier, bool require_team_tag,
         (effect->tag_mask & kSkillTagMask_NegateStun) != 0) {
       int32_t stun_chance = effect->percent2_bp > 0 ? effect->percent2_bp
                                                     : 10000;
-      if (dist(rng) < std::min<int32_t>(10000, stun_chance)) {
+      const int32_t effective =
+          ScaleControlChanceBp(stun_chance, attacker, true);
+      if (effective > 0 && dist(rng) < effective) {
         BattleBuff stun;
         stun.buff_id = effect->id;
         stun.is_debuff = true;
@@ -957,13 +959,11 @@ uint64_t ApplyOnDamagedPassives(BattleActor& victim, BattleTeam& victim_allies,
                                 uint8_t round, std::vector<BattleLogEntry>& log) {
   (void)attacker;
   if (damage_taken == 0) return 0;
-  bool has_reflect = false;
+  int32_t total_reflect = 0;
   for (const BattleBuff& buff : victim.buffs) {
-    if (buff.reflect_percent > 0) {
-      has_reflect = true;
-      break;
-    }
+    total_reflect += buff.reflect_percent;
   }
+  const bool has_reflect = total_reflect > 0;
   if (!has_reflect) return 0;
   const StatsResolver resolver;
   uint64_t total = 0;
@@ -1243,11 +1243,14 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             int32_t reflect_bp = 0;
             uint32_t reflect_skill = 0;
             for (const BattleBuff& buff : target->buffs) {
-              if (buff.reflect_percent > 0) {
+              if (buff.reflect_percent != 0) {
                 reflect_bp += buff.reflect_percent;
-                if (reflect_skill == 0) reflect_skill = buff.buff_id;
+                if (buff.reflect_percent > 0 && reflect_skill == 0) {
+                  reflect_skill = buff.buff_id;
+                }
               }
             }
+            if (reflect_bp < 0) reflect_bp = 0;
             if (reflect_bp > 0 && caster.hp > 0) {
               const uint64_t reflected_raw = std::max<uint64_t>(
                   1, hit_damage * static_cast<uint64_t>(reflect_bp) / 10000);
@@ -1282,8 +1285,14 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         break;
       }
       case SkillPrimitiveKind::kLifesteal: {
-        if (primitive.basis_points <= 0 || last_damage_total == 0) break;
-        const uint64_t want = ScaleBasis(last_damage_total, primitive.basis_points);
+        int32_t lifesteal_bp = primitive.basis_points;
+        for (const BattleBuff& buff : caster.buffs) {
+          lifesteal_bp += buff.lifesteal_percent *
+                          std::max<int32_t>(1, buff.stacks);
+        }
+        lifesteal_bp = std::max<int32_t>(0, std::min<int32_t>(10000, lifesteal_bp));
+        if (lifesteal_bp <= 0 || last_damage_total == 0) break;
+        const uint64_t want = ScaleBasis(last_damage_total, lifesteal_bp);
         const uint64_t room =
             caster.max_hp > caster.hp ? caster.max_hp - caster.hp : 0;
         const uint64_t healed = std::min(want, room);
@@ -1473,9 +1482,46 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
         break;
       }
       case SkillPrimitiveKind::kControl: {
-        if (!RollBasisPoints(primitive.chance_bp, &rng)) break;
-        const auto targets = SelectTargets(skill, primitive.kind, caster, allies,
-                                           enemies, rng);
+        const bool is_stun = !skill.HasTag(kSkillTagMask_Silence);
+        bool has_resist = false;
+        for (size_t i = 0; i < enemies.count; ++i) {
+          if (enemies.members[i].hp > 0 &&
+              ControlResistBp(enemies.members[i], is_stun) > 0) {
+            has_resist = true;
+            break;
+          }
+        }
+        if (!has_resist) {
+          // Preserve the legacy RNG sequence when no target has resistance.
+          if (!RollBasisPoints(primitive.chance_bp, &rng)) break;
+          const auto targets = SelectTargets(skill, primitive.kind, caster,
+                                             allies, enemies, rng);
+          bool any = false;
+          for (BattleActor* target : targets) {
+            if (target == nullptr || target->hp == 0) continue;
+            if (target->control_immune ||
+                DivineDomainBlocksSkillEffect(*target, caster)) {
+              any = true;
+              continue;
+            }
+            BattleBuff buff;
+            buff.buff_id = skill.id;
+            buff.is_debuff = true;
+            if (!is_stun) {
+              buff.is_silence = true;
+            } else {
+              buff.is_stun = true;
+            }
+            buff.turns_left = static_cast<uint8_t>(
+                primitive.duration > 0 ? primitive.duration : 1);
+            target->buffs.push_back(buff);
+            any = true;
+          }
+          if (any) result.cast = true;
+          break;
+        }
+        const auto targets = SelectTargets(skill, primitive.kind, caster,
+                                           allies, enemies, rng);
         bool any = false;
         for (BattleActor* target : targets) {
           if (target == nullptr || target->hp == 0) continue;
@@ -1484,10 +1530,13 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             any = true;
             continue;
           }
+          const int32_t chance =
+              ScaleControlChanceBp(primitive.chance_bp, *target, is_stun);
+          if (chance <= 0 || !RollBasisPoints(chance, &rng)) continue;
           BattleBuff buff;
           buff.buff_id = skill.id;
           buff.is_debuff = true;
-          if (skill.HasTag(kSkillTagMask_Silence)) {
+          if (!is_stun) {
             buff.is_silence = true;
           } else {
             buff.is_stun = true;

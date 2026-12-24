@@ -3,6 +3,7 @@
 #ifndef PKQ_BATTLE_HPP_
 #define PKQ_BATTLE_HPP_
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -56,6 +57,7 @@ struct BattleBuff {
   int32_t heal_percent_per_turn = 0;   // heal-over-time share of max HP
   int32_t heal_taken_percent = 0;      // outgoing healing modifier on this target
   int32_t reflect_percent = 0;         // reflected share in basis points (100% = 10000)
+  int32_t lifesteal_percent = 0;       // outgoing lifesteal modifier in basis points
   int32_t link_share_bp = 0;           // life-link extra share per linked ally (100% = 10000)
   int32_t dot_attack_percent_per_stack = 0;  // burn tick share of source ATK per stack
   bool is_undispellable = false;       // dispel cannot remove this debuff
@@ -259,8 +261,49 @@ void ApplyAwakeStartup(const SkillCatalog& skills, BattleTeam& team);
 // Applies the role's unlocked roletalent point effects using
 // BattleActor::talent_point_ids. Unconditional flat stat/percent rows become
 // permanent buffs (or direct HP/dodge/accuracy fields); conditional and
-// per-round rows stay metadata-only. Does nothing for empty lists.
+// per-round rows are handled by ApplyTalentBattlePassives below. Does nothing
+// for empty lists.
 void ApplyTalentPassives(const SkillCatalog& skills, BattleTeam& team);
+
+// Phase for conditional/per-round talent rows that need live battle state.
+// kOnEnter installs on-enter enemy debuffs and positional/team-count rows;
+// kRoundStart re-evaluates team-count conditions and applies per-round energy
+// or stacking penetration; kRoundEnd applies per-round healing and logs.
+enum class TalentPassivePhase : uint8_t {
+  kOnEnter = 0,
+  kRoundStart = 1,
+  kRoundEnd = 2,
+};
+
+// Applies conditional and per-round roletalent effects once per team (unique
+// point ids are deduplicated across members). `log` receives heal entries for
+// kRoundEnd and may be null when only state assertions are needed.
+void ApplyTalentBattlePassives(const SkillCatalog& skills, BattleTeam& own,
+                               BattleTeam& foe, TalentPassivePhase phase,
+                               uint8_t round,
+                               std::vector<BattleLogEntry>* log);
+
+// Control resistance: tenacity reduces all control chances; stun resistance
+// additionally reduces stun (not silence) chances. Both are basis-point
+// values (10000 = 100%). Returns the post-resistance chance in basis points;
+// `chance_bp <= 0` follows the existing "guaranteed" convention.
+inline int32_t ControlResistBp(const BattleActor& target, bool is_stun) {
+  int64_t resist = target.tenacity_bp;
+  if (is_stun) resist += target.stun_resist_bp;
+  if (resist <= 0) return 0;
+  if (resist >= 10000) return 10000;
+  return static_cast<int32_t>(resist);
+}
+
+inline int32_t ScaleControlChanceBp(int32_t chance_bp,
+                                    const BattleActor& target, bool is_stun) {
+  const int32_t base = chance_bp <= 0 ? 10000 : std::min(chance_bp, 10000);
+  const int32_t resist = ControlResistBp(target, is_stun);
+  if (resist <= 0) return base;
+  return static_cast<int32_t>(
+      static_cast<int64_t>(base) * static_cast<int64_t>(10000 - resist) /
+      10000);
+}
 
 // Scales a base stat by level (8% of base per level above 1).
 uint32_t ScaleStat(uint32_t base, uint16_t level);

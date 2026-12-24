@@ -2716,14 +2716,35 @@ python3 tools/vertical_slice.py 23693 m46fb
   “转奥义值”行；HP 百分比直接 `ScaleByPercent`，其它百分比走永久 buff。
 - `StatsResolver::Resolve` 增加 `dodge_bp/hit_bp/tenacity_bp/stun_resist_bp` 汇总；
   `TryNegateIncomingDamage` 用 `effective_dodge = clamp(target.dodge_bp -
-  attacker.hit_bp, 0, 10000)`。条件/每回合/控制抗性类天赋行保持 metadata-only，
-  `tenacity_bp`/`stun_resist_bp` 暂未接入控制判定。
+  attacker.hit_bp, 0, 10000)`。
+- **控制抗性**：`ControlResistBp(target, is_stun) = clamp(tenacity_bp +
+  (is_stun ? stun_resist_bp : 0), 0, 10000)`，`ScaleControlChanceBp` 将控制概率
+  按 `base * (10000 - resist) / 10000` 缩放（`chance_bp <= 0` 仍表示必中，仅在
+  目标有抗性时展开为 10000 再缩放）。已接入 `CastSkill` 的 `kControl` 分支、
+  `RollNegatePassive` 反震眩晕以及 `run_awake_post_action` 的必杀后控制；抗性为 0
+  时保留原 RNG 调用顺序（不新增掷点），满抗性把必中控制也降为 0。`韧性
+  (tenacity)` 抵抗全部控制，`抗晕 (stun_resist)` 只抵抗眩晕（不抵抗沉默）。
+- **条件/每回合天赋**：新增 `ApplyTalentBattlePassives(skills, own, foe, phase,
+  round, log)`，按队伍去重（同伴共享同一天赋列表时只触发一次团队效果）：
+  - `kOnEnter`：前后排天赋 31000/32000/33000/34000 按 `slot 1..4 前排、5..8 后排`
+    给对应精灵加暴击/闪避；91000/94000 给全体敌人永久挂 `reflect_percent -
+    percent_bp` / `lifesteal_percent - percent_bp` 减益；首次评估 22000/23000。
+  - `kRoundStart`：22000（敌方存活 `<=3`）追加破甲/法穿、23000（我方存活 `>=3`）
+    追加护甲/法抗，并按存活数动态开关；62000 每回合叠加破甲/法穿；81000 每回合
+    扣全体敌人能量；101000 每回合给全体己方回能量（上限 `energy_max + 100`）。
+  - `kRoundEnd`：63000 按 `max_hp * percent_bp / 10000` 治疗全体己方并写 heal 日志。
+  - 仍未接入：111000 需要训练师专精属性模型（服务端未存）；71000 的低血量目标
+    破甲/法穿条件需要按目标动态注入属性，而当前 `DamageFromRoll` 尚未消费
+    `armor_break/magic_pen`，两者保持 metadata-only 并登记待办。
 
 #### 自测与验证
 
 - `src/main.cpp --self-test` 新增 talent flat 值（12001=100、12201=22200、41001=5000、
   72001=1、111001=6、121001=20）与 `ApplyTalentPassives` 属性断言（攻击 1000→1110、
-  生命 10000→11000、双穿/双抗/命中/韧性与条件行跳过）。
+  生命 10000→11000、双穿/双抗/命中/韧性/抗晕与条件行跳过）；另覆盖控制抗性
+  （100% 抗晕/韧性、沉默只受韧性、必中控制缩放）、前后排暴击/闪避、22000/23000
+  动态条件、62000 逐回合叠加、81000/101000 能量、91000/94000 入场减益、63000
+  回合治疗及 `ResolveTeamBattle` 管线日志。
 - `persistence_check.py` 新增 phase 80（11 条，282→293 PASS）：空初始态/等级 30 拒绝、
   level 150 rest=2420、锁 code 5、首学扣 20035、循环到 200 点前沿、rank-up 缺 20147
   code 6、邮寄 60×20147 成功后清堆叠、undo 退还 frontier、SIGKILL 后前沿/冷却/次数/

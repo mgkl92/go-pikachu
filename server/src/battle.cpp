@@ -686,6 +686,221 @@ void ApplyTalentPassives(const SkillCatalog& skills, BattleTeam& team) {
   }
 }
 
+void ApplyTalentBattlePassives(const SkillCatalog& skills, BattleTeam& own,
+                               BattleTeam& foe, TalentPassivePhase phase,
+                               uint8_t round,
+                               std::vector<BattleLogEntry>* log) {
+  std::vector<uint32_t> point_ids;
+  auto collect = [&](const BattleTeam& team) {
+    for (size_t i = 0; i < team.count; ++i) {
+      for (uint32_t pid : team.members[i].talent_point_ids) {
+        if (std::find(point_ids.begin(), point_ids.end(), pid) ==
+            point_ids.end()) {
+          point_ids.push_back(pid);
+        }
+      }
+    }
+  };
+  collect(own);
+
+  auto find_buff = [](BattleActor& actor, uint32_t buff_id) -> BattleBuff* {
+    for (BattleBuff& buff : actor.buffs) {
+      if (buff.buff_id == buff_id) return &buff;
+    }
+    return nullptr;
+  };
+  auto find_owner_slot = [&](uint32_t point_id) -> int8_t {
+    for (size_t i = 0; i < own.count; ++i) {
+      const BattleActor& actor = own.members[i];
+      if (actor.hp == 0) continue;
+      if (std::find(actor.talent_point_ids.begin(),
+                    actor.talent_point_ids.end(),
+                    point_id) != actor.talent_point_ids.end()) {
+        return actor.slot;
+      }
+    }
+    return own.count > 0 ? own.members[0].slot : 0;
+  };
+
+  for (uint32_t pid : point_ids) {
+    const SkillDef* def = skills.FindTalentPoint(pid);
+    if (def == nullptr) continue;
+    const uint32_t tree = (pid / 1000u) * 1000u;
+    const uint32_t buff_id = TalentPointBuffId(pid);
+
+    if (phase == TalentPassivePhase::kOnEnter) {
+      if (tree == 31000 || tree == 32000 || tree == 33000 ||
+          tree == 34000) {
+        const bool want_front = tree == 32000 || tree == 34000;
+        const bool want_dodge = tree == 33000 || tree == 34000;
+        const int32_t amount = def->flat_value;
+        if (amount <= 0) continue;
+        for (size_t i = 0; i < own.count; ++i) {
+          BattleActor& actor = own.members[i];
+          if (actor.hp == 0) continue;
+          const bool front = actor.slot >= 1 && actor.slot <= 4;
+          if (front != want_front) continue;
+          if (want_dodge) {
+            actor.dodge_bp = static_cast<uint16_t>(
+                std::min<int32_t>(10000, static_cast<int32_t>(actor.dodge_bp) +
+                                             amount));
+          } else {
+            BattleBuff* buff = find_buff(actor, buff_id);
+            if (buff == nullptr) {
+              BattleBuff created;
+              created.buff_id = buff_id;
+              created.is_permanent = true;
+              actor.buffs.push_back(created);
+              buff = &actor.buffs.back();
+            }
+            buff->crit_flat = amount;
+          }
+        }
+        continue;
+      }
+      if (tree == 91000 || tree == 94000) {
+        const int8_t owner_slot = find_owner_slot(pid);
+        for (size_t i = 0; i < foe.count; ++i) {
+          BattleActor& target = foe.members[i];
+          if (target.hp == 0) continue;
+          BattleBuff* buff = find_buff(target, buff_id);
+          if (buff == nullptr) {
+            BattleBuff debuff;
+            debuff.buff_id = buff_id;
+            debuff.is_debuff = true;
+            debuff.is_permanent = true;
+            debuff.source_slot = owner_slot;
+            target.buffs.push_back(debuff);
+            buff = &target.buffs.back();
+          }
+          if (tree == 91000) {
+            buff->reflect_percent = -def->percent_bp;
+          } else {
+            buff->lifesteal_percent = -def->percent_bp;
+          }
+        }
+        continue;
+      }
+      // 111000 trainer-specialization crit needs a trainer attribute model
+      // that the server does not store yet; keep it metadata-only.
+    }
+
+    if (tree == 22000 || tree == 23000) {
+      if (phase != TalentPassivePhase::kOnEnter &&
+          phase != TalentPassivePhase::kRoundStart) {
+        continue;
+      }
+      size_t own_alive = 0;
+      size_t foe_alive = 0;
+      for (size_t i = 0; i < own.count; ++i) {
+        if (own.members[i].hp > 0) ++own_alive;
+      }
+      for (size_t i = 0; i < foe.count; ++i) {
+        if (foe.members[i].hp > 0) ++foe_alive;
+      }
+      const bool active =
+          tree == 22000 ? foe_alive <= 3 : own_alive >= 3;
+      for (size_t i = 0; i < own.count; ++i) {
+        BattleActor& actor = own.members[i];
+        if (actor.hp == 0) continue;
+        BattleBuff* buff = find_buff(actor, buff_id);
+        if (!active) {
+          if (buff != nullptr) {
+            actor.buffs.erase(
+                std::remove_if(actor.buffs.begin(), actor.buffs.end(),
+                               [&](const BattleBuff& item) {
+                                 return item.buff_id == buff_id;
+                               }),
+                actor.buffs.end());
+          }
+          continue;
+        }
+        if (buff == nullptr) {
+          BattleBuff created;
+          created.buff_id = buff_id;
+          created.is_permanent = true;
+          actor.buffs.push_back(created);
+          buff = &actor.buffs.back();
+        }
+        if (tree == 22000) {
+          buff->armor_break_flat = def->flat_value;
+          buff->magic_pen_flat = def->flat_value;
+        } else {
+          buff->armor_flat = def->flat_value;
+          buff->magic_resist_flat = def->flat_value;
+        }
+      }
+      continue;
+    }
+
+    if (phase == TalentPassivePhase::kRoundStart) {
+      if (tree == 62000 && def->flat_value > 0) {
+        for (size_t i = 0; i < own.count; ++i) {
+          BattleActor& actor = own.members[i];
+          if (actor.hp == 0) continue;
+          BattleBuff* buff = find_buff(actor, buff_id);
+          if (buff == nullptr) {
+            BattleBuff created;
+            created.buff_id = buff_id;
+            created.is_permanent = true;
+            actor.buffs.push_back(created);
+            buff = &actor.buffs.back();
+          }
+          buff->armor_break_flat += def->flat_value;
+          buff->magic_pen_flat += def->flat_value;
+        }
+      } else if (tree == 81000 && def->energy_value < 0) {
+        const uint32_t cost =
+            static_cast<uint32_t>(-def->energy_value);
+        for (size_t i = 0; i < foe.count; ++i) {
+          BattleActor& target = foe.members[i];
+          if (target.hp == 0) continue;
+          target.anger = target.anger > cost ? target.anger - cost : 0;
+        }
+      } else if (tree == 101000 && def->energy_value > 0) {
+        const int32_t gain = def->energy_value;
+        for (size_t i = 0; i < own.count; ++i) {
+          BattleActor& actor = own.members[i];
+          if (actor.hp == 0) continue;
+          const uint32_t cap = actor.energy_max + 100;
+          actor.anger = static_cast<uint32_t>(std::min<int64_t>(
+              cap, static_cast<int64_t>(actor.anger) + gain));
+        }
+      }
+      continue;
+    }
+
+    if (phase == TalentPassivePhase::kRoundEnd && tree == 63000 &&
+        def->percent_bp > 0) {
+      const int8_t owner_slot = find_owner_slot(pid);
+      for (size_t i = 0; i < own.count; ++i) {
+        BattleActor& target = own.members[i];
+        if (target.hp == 0) continue;
+        uint64_t amount = static_cast<uint64_t>(
+            static_cast<__uint128_t>(target.max_hp) *
+            static_cast<uint64_t>(def->percent_bp) / 10000);
+        if (amount == 0) amount = 1;
+        const uint64_t room =
+            target.max_hp > target.hp ? target.max_hp - target.hp : 0;
+        const uint64_t healed = std::min(amount, room);
+        if (healed == 0) continue;
+        target.hp += static_cast<uint32_t>(healed);
+        if (log != nullptr) {
+          BattleLogEntry heal_log;
+          heal_log.round = round;
+          heal_log.actor = own.camp;
+          heal_log.hp_left = target.hp;
+          heal_log.heal = healed;
+          heal_log.target_slot = target.slot;
+          heal_log.actor_slot = owner_slot;
+          heal_log.skill_id = static_cast<uint16_t>(pid);
+          log->push_back(heal_log);
+        }
+      }
+    }
+  }
+}
+
 BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy,
                                uint64_t seed, uint32_t reward_exp, uint32_t reward_gold,
                                const SkillCatalog* skills) {
@@ -1088,6 +1303,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       ApplyAwakeStartup(*skills, teams[camp]);
       ApplyTalentPassives(*skills, teams[camp]);
     }
+    for (size_t camp = 0; camp < 2; ++camp) {
+      ApplyTalentBattlePassives(*skills, teams[camp], teams[1 - camp],
+                                TalentPassivePhase::kOnEnter, 0, &result.log);
+    }
   }
 
   auto has_stun = [](const BattleActor& actor) {
@@ -1429,11 +1648,14 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     int32_t reflect_bp = 0;
     uint32_t reflect_skill = 0;
     for (const BattleBuff& buff : defender.buffs) {
-      if (buff.reflect_percent > 0) {
+      if (buff.reflect_percent != 0) {
         reflect_bp += buff.reflect_percent;
-        if (reflect_skill == 0) reflect_skill = buff.buff_id;
+        if (buff.reflect_percent > 0 && reflect_skill == 0) {
+          reflect_skill = buff.buff_id;
+        }
       }
     }
+    if (reflect_bp < 0) reflect_bp = 0;
     if (reflect_bp > 0 && attacker.hp > 0) {
       const uint64_t reflected_raw = std::max<uint64_t>(
           1, raw_damage * static_cast<uint64_t>(reflect_bp) / 10000);
@@ -3557,8 +3779,14 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         continue;
       }
       if (def->primary_family == SkillFamily::kControl) {
-        if (!roll_chance(def->percent_bp)) continue;
         BattleActor* target = last_hit_target();
+        int32_t control_chance = def->percent_bp;
+        if (target != nullptr && target->hp != 0 &&
+            ControlResistBp(*target, true) > 0) {
+          control_chance =
+              ScaleControlChanceBp(control_chance, *target, true);
+        }
+        if (!roll_chance(control_chance)) continue;
         if (target == nullptr || target->hp == 0) continue;
         if (target->control_immune ||
             DivineDomainBlocksSkillEffect(*target, actor)) {
@@ -4064,6 +4292,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           }
         }
       }
+      for (size_t camp = 0; camp < 2; ++camp) {
+        ApplyTalentBattlePassives(*skills, teams[camp], teams[1 - camp],
+                                  TalentPassivePhase::kRoundStart, round,
+                                  &result.log);
+      }
     }
     std::vector<TurnEntry> order;
     for (size_t camp = 0; camp < 2; ++camp) {
@@ -4410,6 +4643,13 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       // round_end passives.
       apply_round_end_statuses(round);
       run_round_end_passives(round);
+      if (skills != nullptr) {
+        for (size_t camp = 0; camp < 2; ++camp) {
+          ApplyTalentBattlePassives(*skills, teams[camp], teams[1 - camp],
+                                    TalentPassivePhase::kRoundEnd, round,
+                                    &result.log);
+        }
+      }
       process_deaths(round);
       advance_special_forms(round);
     }

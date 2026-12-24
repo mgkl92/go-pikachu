@@ -146,7 +146,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `cs_talent_study 0x390C`、`cs_talent_undo 0x390E`、`cs_talent_cooldown 0x3910`、
   `cs_role_buy_energy 0x2779` type 7；`0x2799` restPoint 推送与 `role_info` 字段 44；
   `AttachTalentLoadout` 只挂每树 frontier 行并按 `ApplyTalentPassives` 应用
-  无条件 flat/percent 属性（条件/每回合行保持 metadata-only），空天赋零影响。
+  无条件 flat/percent 属性，空天赋零影响；`ApplyTalentBattlePassives` 已接入
+  前后排/存活条件/每回合天赋及入场减益，`tenacity_bp`/`stun_resist_bp` 已接入
+  控制概率判定（沉默只受韧性影响；71000 目标动态破甲/法穿与 111000 训练师专精模型待办）。
 - M46g 真机复核已完成（§8.32）：真机抓包确认普通详情 `pos=7/mirror=0`、暗影详情
   `pos=0..7/mirror=1`，槽位修正为 0..7；状态码按 `sc_medal_wear` 消息对齐
   （1 同槽/2 不可穿戴或星级与 subtype/3 奖章不存在/4 精灵不存在）；任务行按
@@ -161,9 +163,8 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 - M46f mega 第 5 槽觉醒/重铸消耗已核验（§8.28 phase 82）：class-1 五槽逐级消耗
   与槽 5 每次重铸 `20043×30 + 7805×1 + 7270×1`（不扣金币）已用协议/SIGKILL
   测试锁定。
-- M46 后续待办（按优先级）：核对 PVP/全重置协议；把天赋
-  `tenacity_bp`/`stun_resist_bp` 接入控制判定及条件/每回合天赋接入战斗管线；
-  继续补 §8.32 剩余官方证据项。
+- M46 后续待办（按优先级）：核对 PVP/全重置协议；继续补 §8.32 剩余官方证据项；
+  训练师专精模型（111000 天赋）与目标动态消耗破甲/法穿（71000 天赋）。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 
