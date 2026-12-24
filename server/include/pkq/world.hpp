@@ -152,6 +152,17 @@ inline constexpr uint16_t kCmdMirageGerList = 0x4DBD;   // -> 0x4DBE
 inline constexpr uint16_t kCmdMirageStandup = 0x4DC1;   // -> 0x4DC2
 inline constexpr uint16_t kCmdMirageUnload = 0x4DC3;    // -> 0x4DC4
 inline constexpr uint16_t kCmdMirageMovePos = 0x4DC5;   // -> 0x4DC6
+inline constexpr uint16_t kCmdTrainerProfInfo = 0x40D9;  // -> 0x40DA
+inline constexpr uint16_t kCmdTrainerProfUpLevel = 0x40DC;  // -> 0x40DD
+inline constexpr uint16_t kCmdTrainerBattleInfo = 0x410B;  // -> 0x410C
+inline constexpr uint16_t kCmdTrainerBattleUpLevel = 0x410E;  // -> 0x410F
+inline constexpr uint16_t kCmdTrainerBattleUnlock = 0x4110;  // -> 0x4111
+// Status bytes of the three trainer profession answers (0x40DD/0x410F/0x4111).
+inline constexpr uint8_t kTrainerUpOk = 1;
+inline constexpr uint8_t kTrainerUpInvalid = 2;
+inline constexpr uint8_t kTrainerUpMax = 3;
+inline constexpr uint8_t kTrainerUpLocked = 4;
+inline constexpr uint8_t kTrainerUpNeedItems = 5;  // career 0x40DD only
 inline constexpr uint16_t kCmdGerPosList = 0x28AB;
 inline constexpr uint16_t kScGerPosList = 0x28AC;
 inline constexpr uint16_t kCmdGerStandup = 0x28A7;   // -> 0x28A8
@@ -2887,6 +2898,11 @@ class World {
   void OnMirageStandup(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMirageUnload(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMirageMovePos(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerProfInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerProfUpLevel(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerBattleInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerBattleUpLevel(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerBattleUnlock(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerStandup(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerMovePos(SessionState* session, SerBuffer* in, SerBuffer* out);

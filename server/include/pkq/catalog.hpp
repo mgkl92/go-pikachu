@@ -856,6 +856,56 @@ struct HandbookFlashRowProto {
   std::string department_name;
 };
 
+// 训练师职业/修为 (PM_TrainerProfManager, 0x40D9/0x40DC) and 战斗训练师技能
+// (PM_TrainerSkillManager, 0x410B/0x410E/0x4110). These three XML files are
+// loaded by the client's managers, not sent on the wire:
+//   xml/item/trainer_career: career type (1 战斗 / 2 饲育; 3 协调 is only in the
+//     header comment), per-level `trainer` rows and their task conditions
+//     (1 level, 2 fight power, 3 chapter frontier, 4 active talent,
+//      5 owned X-star spirits, 6 consume item).
+//   xml/item/battle_trainer: battle skill type/unlock level and the 20035
+//     神奇果实 cost for each target level.
+//   xml/item/battle_trainer_attr: per-career-level cap and attribute values
+//     (value1..4/addvalue1) for the same skill type.
+struct TrainerCareerTaskProto {
+  uint8_t type = 0;
+  uint32_t num1 = 0;
+  uint32_t num2 = 0;
+};
+
+struct TrainerCareerLevelProto {
+  uint8_t lv = 0;
+  std::vector<TrainerCareerTaskProto> tasks;
+};
+
+struct TrainerCareerProto {
+  uint8_t type = 0;
+  uint8_t lvmax = 0;
+  std::vector<TrainerCareerLevelProto> levels;
+};
+
+struct TrainerSkillCostProto {
+  uint16_t lv = 0;
+  uint32_t upcost = 0;
+};
+
+struct TrainerSkillAttrProto {
+  uint8_t trainer_lv = 0;
+  uint16_t lvmax = 0;
+  double value1 = 0.0;
+  double value2 = 0.0;
+  double value3 = 0.0;
+  double value4 = 0.0;
+  double add_value1 = 0.0;
+};
+
+struct TrainerSkillProto {
+  uint8_t type = 0;
+  uint8_t unlock_lv = 0;
+  std::vector<TrainerSkillCostProto> costs;
+  std::vector<TrainerSkillAttrProto> attrs;
+};
+
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85. The original
 // table (`general_exp`) goes to level 600 with a 15-trillion total and is
 // unusable for a self-hosted server (see UPGRADE_COST.md), so spirit exp uses
@@ -915,6 +965,24 @@ class Catalog {
   [[nodiscard]] const std::vector<TalentPointProto>& talent_points() const {
     return talent_points_;
   }
+  [[nodiscard]] const TrainerCareerProto* FindTrainerCareer(uint8_t type) const;
+  [[nodiscard]] const std::vector<TrainerCareerProto>& trainer_careers() const {
+    return trainer_careers_;
+  }
+  [[nodiscard]] const TrainerCareerLevelProto* FindTrainerCareerLevel(
+      uint8_t type, uint8_t lv) const;
+  [[nodiscard]] const TrainerSkillProto* FindTrainerSkill(uint8_t type) const;
+  [[nodiscard]] const std::vector<TrainerSkillProto>& trainer_skills() const {
+    return trainer_skills_;
+  }
+  [[nodiscard]] const TrainerSkillCostProto* FindTrainerSkillCost(
+      uint8_t type, uint16_t lv) const;
+  [[nodiscard]] const TrainerSkillAttrProto* FindTrainerSkillAttr(
+      uint8_t type, uint8_t trainer_lv) const;
+  // `lvmax` of the attr row whose `trainerlv` equals the battle career level;
+  // 0 when the skill is not available at that career level.
+  [[nodiscard]] uint16_t TrainerSkillMaxLevel(uint8_t type,
+                                              uint8_t career_lv) const;
   [[nodiscard]] const ZSkillProto* FindZSkillRow(uint16_t row_id) const;
   // First row for (skill_id, level); all 96 raw rows stay in `z_skills()`.
   [[nodiscard]] const ZSkillProto* FindZSkill(uint16_t skill_id,
@@ -1537,6 +1605,8 @@ class Catalog {
   std::unordered_map<uint32_t, size_t> talent_index_;
   std::vector<TalentPointProto> talent_points_;
   std::unordered_map<uint32_t, size_t> talent_point_index_;
+  std::vector<TrainerCareerProto> trainer_careers_;
+  std::vector<TrainerSkillProto> trainer_skills_;
   std::vector<ZSkillProto> z_skills_;
   std::unordered_map<uint16_t, size_t> z_skill_row_index_;
   std::unordered_map<uint32_t, size_t> z_skill_level_index_;

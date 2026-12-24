@@ -2135,6 +2135,11 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdMirageStandup: OnMirageStandup(session, in, out); break;
     case kCmdMirageUnload: OnMirageUnload(session, in, out); break;
     case kCmdMirageMovePos: OnMirageMovePos(session, in, out); break;
+    case kCmdTrainerProfInfo: OnTrainerProfInfo(session, in, out); break;
+    case kCmdTrainerProfUpLevel: OnTrainerProfUpLevel(session, in, out); break;
+    case kCmdTrainerBattleInfo: OnTrainerBattleInfo(session, in, out); break;
+    case kCmdTrainerBattleUpLevel: OnTrainerBattleUpLevel(session, in, out); break;
+    case kCmdTrainerBattleUnlock: OnTrainerBattleUnlock(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerStandup: OnGerStandup(session, in, out); break;
     case kCmdGerMovePos: OnGerMovePos(session, in, out); break;
@@ -5019,6 +5024,334 @@ void World::OnMirageMovePos(SessionState* session, SerBuffer* in,
   std::printf("[world] mirage move_pos role=%lld from=%u to=%u\n",
               static_cast<long long>(role->id), static_cast<unsigned>(from),
               static_cast<unsigned>(to));
+}
+
+namespace {
+
+// PM_NodeTrainerProfNeed::onResetWnd compares the normal-page frontier
+// PM_ChapterProgress::getChapterId() (`sc_battle_progress` row with page=1)
+// against the task's num2: `chapterId < num2` fails. Recompute that same
+// frontier chapter here: the chapter of the first unlocked, uncleared dungeon
+// (or the last chapter once the whole page is cleared).
+bool TrainerCareerChapterReached(const Catalog& catalog, const Role& role,
+                                 uint16_t target_chapter) {
+  const StageProto* last_chapter = nullptr;
+  for (const StageProto& chapter : catalog.stages()) {
+    if (chapter.page != 1) continue;
+    last_chapter = &chapter;
+    for (uint32_t dungeon_id : catalog.DungeonsOfChapter(chapter.id)) {
+      if (role.DungeonStars(dungeon_id) > 0) continue;
+      const DungeonProto* dungeon = catalog.FindDungeon(dungeon_id);
+      if (dungeon != nullptr && DungeonUnlocked(&role, *dungeon)) {
+        return chapter.id >= target_chapter;
+      }
+    }
+  }
+  return last_chapter != nullptr && last_chapter->id >= target_chapter;
+}
+
+// `xml/item/trainer_career` task types (see PM_NodeTrainerProfNeed):
+// 1 role level, 2 fight power, 3 chapter progress id, 4 active talent,
+// 5 owned X-star spirits, 6 consume item. Type 6 is handled by the caller
+// after every non-item condition has passed so a shortage consumes nothing.
+bool TrainerCareerTaskMet(const Catalog& catalog, const Role& role,
+                          const TrainerCareerTaskProto& task) {
+  switch (task.type) {
+    case 1:
+      return role.level >= task.num1;
+    case 2:
+      return FightPowerOf(catalog, role) >= task.num1;
+    case 3:
+      return TrainerCareerChapterReached(
+          catalog, role, static_cast<uint16_t>(task.num2));
+    case 4: {
+      const auto it = role.talents.find(task.num2);
+      // Client compares `getNowActive() > 0 ? 1 : 0` with num1 (1/1 for 42000).
+      const uint32_t active = it != role.talents.end() &&
+                                      it->second.now_active > 0
+                                  ? 1u
+                                  : 0u;
+      return active >= task.num1;
+    }
+    case 5: {
+      uint32_t count = 0;
+      for (const Ger& ger : role.gers) {
+        // NSGameHelper::checkIsExperienceCard: type ids 2..9 are exp cards,
+        // never counted as owned spirits by the career requirement.
+        if (ger.type_id >= 2 && ger.type_id <= 9) continue;
+        uint8_t star = ger.star;
+        if (star == 0) {
+          const GerProto* proto = catalog.FindAnyGer(ger.type_id);
+          star = proto == nullptr ? 0 : proto->star;
+        }
+        if (star == task.num2) ++count;
+      }
+      return count >= task.num1;
+    }
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
+void World::OnTrainerProfInfo(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  (void)in;
+  // PM_TrainerProfManager::sc_trainerprof_info @0x1d10d84 reads u16 count,
+  // then count * {u8 career type, u8 career level} into the ordered tree at
+  // +0x28 keyed by type. Only unlocked levels are reported (0 = locked).
+  const Role* role = RoleOf(session);
+  std::vector<std::pair<uint8_t, uint8_t>> rows;
+  if (role != nullptr) {
+    for (const auto& [type, level] : role->trainer_career_levels) {
+      if (type != 0 && level != 0) rows.emplace_back(type, level);
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const auto& [type, level] : rows) {
+    out->WriteU8(type);
+    out->WriteU8(level);
+  }
+  std::printf("[world] trainerprof info role=%lld careers=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              rows.size());
+}
+
+void World::OnTrainerProfUpLevel(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t career_type = 0;
+  // cs_trainerprof_uplevel @0x1d10f0c writes one u8 career type.
+  // sc_trainerprof_uplevel @0x1d10fdc reads u8 status; on 1 it reads the new
+  // {u8 level, u8 type} and updates the tree entry.
+  if (role == nullptr || catalog_ == nullptr ||
+      !in->ReadU8(&career_type)) {
+    out->WriteU8(kTrainerUpInvalid);
+    return;
+  }
+  const TrainerCareerProto* career =
+      catalog_->FindTrainerCareer(career_type);
+  if (career == nullptr || career->type == 0) {
+    out->WriteU8(kTrainerUpInvalid);
+    std::printf("[world] trainerprof uplevel role=%lld type=%u invalid\n",
+                static_cast<long long>(role->id),
+                static_cast<unsigned>(career_type));
+    return;
+  }
+  const uint8_t current = role->TrainerCareerLevel(career_type);
+  if (current >= career->lvmax) {
+    out->WriteU8(kTrainerUpMax);
+    std::printf("[world] trainerprof uplevel role=%lld type=%u max=%u\n",
+                static_cast<long long>(role->id),
+                static_cast<unsigned>(career_type),
+                static_cast<unsigned>(current));
+    return;
+  }
+  const uint8_t next_level = static_cast<uint8_t>(current + 1);
+  const TrainerCareerLevelProto* level =
+      catalog_->FindTrainerCareerLevel(career_type, next_level);
+  if (level == nullptr) {
+    out->WriteU8(kTrainerUpInvalid);
+    return;
+  }
+  std::map<uint32_t, uint64_t> costs;
+  for (const TrainerCareerTaskProto& task : level->tasks) {
+    if (task.type == 6) {
+      if (task.num2 == 0 || task.num1 == 0) {
+        out->WriteU8(kTrainerUpInvalid);
+        return;
+      }
+      costs[task.num2] += task.num1;
+      continue;
+    }
+    if (!TrainerCareerTaskMet(*catalog_, *role, task)) {
+      out->WriteU8(kTrainerUpLocked);
+      std::printf("[world] trainerprof uplevel role=%lld type=%u -> %u "
+                  "task=%u unmet (num1=%u num2=%u)\n",
+                  static_cast<long long>(role->id),
+                  static_cast<unsigned>(career_type),
+                  static_cast<unsigned>(next_level),
+                  static_cast<unsigned>(task.type), task.num1, task.num2);
+      return;
+    }
+  }
+  for (const auto& [item_id, need] : costs) {
+    const ItemStack* stack = role->FindItem(item_id);
+    if (stack == nullptr ||
+        static_cast<uint64_t>(stack->count) < need) {
+      out->WriteU8(kTrainerUpNeedItems);
+      std::printf("[world] trainerprof uplevel role=%lld type=%u -> %u "
+                  "short item=%u need=%llu have=%u\n",
+                  static_cast<long long>(role->id),
+                  static_cast<unsigned>(career_type),
+                  static_cast<unsigned>(next_level), item_id,
+                  static_cast<unsigned long long>(need),
+                  stack == nullptr ? 0u : stack->count);
+      return;
+    }
+  }
+  std::vector<uint32_t> consumed;
+  for (const auto& [item_id, need] : costs) {
+    if (need == 0) continue;
+    if (!role->ConsumeItem(item_id, static_cast<uint32_t>(need))) {
+      out->WriteU8(kTrainerUpNeedItems);
+      return;
+    }
+    consumed.push_back(item_id);
+  }
+  role->SetTrainerCareerLevel(career_type, next_level);
+  repository_->SaveRole(*role);
+  out->WriteU8(kTrainerUpOk);
+  out->WriteU8(next_level);
+  out->WriteU8(career_type);
+  if (!consumed.empty()) PushItemCounts(session, consumed);
+  std::printf("[world] trainerprof uplevel role=%lld type=%u %u -> %u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(career_type),
+              static_cast<unsigned>(current),
+              static_cast<unsigned>(next_level));
+}
+
+void World::OnTrainerBattleInfo(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  (void)in;
+  // PM_TrainerSkillManager::sc_trainerProf_battle_info @0x1d127b4 reads
+  // u16 count, then count * {u8 skill type, u16 level}. It replaces the
+  // manager's +0x38 array; only unlocked skills (level > 0) are reported.
+  const Role* role = RoleOf(session);
+  std::vector<std::pair<uint8_t, uint16_t>> rows;
+  if (role != nullptr) {
+    for (const auto& [type, level] : role->trainer_skill_levels) {
+      if (type != 0 && level != 0) rows.emplace_back(type, level);
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const auto& [type, level] : rows) {
+    out->WriteU8(type);
+    out->WriteU16(level);
+  }
+  std::printf("[world] trainerprof battle_info role=%lld skills=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              rows.size());
+}
+
+void World::OnTrainerBattleUnlock(SessionState* session, SerBuffer* in,
+                                  SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t skill_type = 0;
+  // cs_trainerProf_battle_unlock @0x1d1363c writes one u8 skill type.
+  // sc_trainerProf_battle_unlock @0x1d13708 reads u8 status; only status 1
+  // is followed by {u8 skill type} and adds a level-1 row client-side.
+  if (role == nullptr || catalog_ == nullptr || !in->ReadU8(&skill_type)) {
+    out->WriteU8(kTrainerUpInvalid);
+    return;
+  }
+  const TrainerSkillProto* skill = catalog_->FindTrainerSkill(skill_type);
+  if (skill == nullptr || skill->type == 0) {
+    out->WriteU8(kTrainerUpInvalid);
+    return;
+  }
+  if (role->TrainerSkillLevel(skill_type) != 0) {
+    out->WriteU8(kTrainerUpLocked);
+    std::printf("[world] trainerprof unlock role=%lld type=%u already\n",
+                static_cast<long long>(role->id),
+                static_cast<unsigned>(skill_type));
+    return;
+  }
+  if (role->TrainerCareerLevel(1) < skill->unlock_lv) {
+    out->WriteU8(kTrainerUpLocked);
+    std::printf("[world] trainerprof unlock role=%lld type=%u career=%u "
+                "need=%u\n",
+                static_cast<long long>(role->id),
+                static_cast<unsigned>(skill_type),
+                static_cast<unsigned>(role->TrainerCareerLevel(1)),
+                static_cast<unsigned>(skill->unlock_lv));
+    return;
+  }
+  role->SetTrainerSkillLevel(skill_type, 1);
+  repository_->SaveRole(*role);
+  out->WriteU8(kTrainerUpOk);
+  out->WriteU8(skill_type);
+  std::printf("[world] trainerprof unlock role=%lld type=%u -> level=1\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(skill_type));
+}
+
+void World::OnTrainerBattleUpLevel(SessionState* session, SerBuffer* in,
+                                   SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t skill_type = 0;
+  // cs_trainerProf_battle_uplevel @0x1d128f4 writes one u8 skill type.
+  // sc_trainerProf_battle_uplevel @0x1d129c0 reads u8 status; only status 1
+  // is followed by {u8 skill type}, and the client increments that row's
+  // stored level (the new level itself is not on the wire).
+  if (role == nullptr || catalog_ == nullptr || !in->ReadU8(&skill_type)) {
+    out->WriteU8(kTrainerUpInvalid);
+    return;
+  }
+  const uint16_t current = role->TrainerSkillLevel(skill_type);
+  if (current == 0) {
+    out->WriteU8(kTrainerUpInvalid);
+    std::printf("[world] trainerprof battle_uplevel role=%lld type=%u "
+                "not unlocked\n",
+                static_cast<long long>(role->id),
+                static_cast<unsigned>(skill_type));
+    return;
+  }
+  const TrainerSkillProto* skill = catalog_->FindTrainerSkill(skill_type);
+  const uint8_t career_level = role->TrainerCareerLevel(1);
+  const uint16_t max_level =
+      skill == nullptr ? 0 : catalog_->TrainerSkillMaxLevel(skill_type, career_level);
+  if (max_level == 0 || current >= max_level) {
+    out->WriteU8(kTrainerUpMax);
+    std::printf("[world] trainerprof battle_uplevel role=%lld type=%u "
+                "level=%u max=%u career=%u\n",
+                static_cast<long long>(role->id),
+                static_cast<unsigned>(skill_type),
+                static_cast<unsigned>(current),
+                static_cast<unsigned>(max_level),
+                static_cast<unsigned>(career_level));
+    return;
+  }
+  const uint16_t next_level = static_cast<uint16_t>(current + 1);
+  const TrainerSkillCostProto* cost =
+      catalog_->FindTrainerSkillCost(skill_type, next_level);
+  const uint32_t cost_count = cost == nullptr ? 0 : cost->upcost;
+  if (cost_count > 0) {
+    const ItemStack* stack = role->FindItem(kDecomposeMagicFruitItemId);
+    if (stack == nullptr || stack->count < cost_count) {
+      // sc_trainerProf_battle_uplevel only strings status 2..4, so the
+      // insufficient-cost answer is 4 (kTrainerUpLocked), not the career-only 5.
+      out->WriteU8(kTrainerUpLocked);
+      std::printf("[world] trainerprof battle_uplevel role=%lld type=%u -> %u "
+                  "short item=%u need=%u have=%u\n",
+                  static_cast<long long>(role->id),
+                  static_cast<unsigned>(skill_type),
+                  static_cast<unsigned>(next_level),
+                  kDecomposeMagicFruitItemId, cost_count,
+                  stack == nullptr ? 0u : stack->count);
+      return;
+    }
+    if (!role->ConsumeItem(kDecomposeMagicFruitItemId, cost_count)) {
+      out->WriteU8(kTrainerUpLocked);
+      return;
+    }
+  }
+  role->SetTrainerSkillLevel(skill_type, next_level);
+  repository_->SaveRole(*role);
+  out->WriteU8(kTrainerUpOk);
+  out->WriteU8(skill_type);
+  if (cost_count > 0) {
+    PushItemCounts(session, {kDecomposeMagicFruitItemId});
+  }
+  std::printf("[world] trainerprof battle_uplevel role=%lld type=%u "
+              "%u -> %u cost=%u item=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(skill_type),
+              static_cast<unsigned>(current),
+              static_cast<unsigned>(next_level), cost_count,
+              kDecomposeMagicFruitItemId);
 }
 
 void World::OnGerPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -39,6 +39,11 @@ float ToFloat(const std::string* text) {
   return std::strtof(text->c_str(), nullptr);
 }
 
+double ToDouble(const std::string* text) {
+  if (text == nullptr || text->empty()) return 0.0;
+  return std::strtod(text->c_str(), nullptr);
+}
+
 uint32_t FirstU32InText(const std::string& text) {
   size_t pos = 0;
   while (pos < text.size() &&
@@ -658,6 +663,176 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       }
       talent_index_[talent.id] = talents_.size();
       talents_.push_back(std::move(talent));
+    }
+  }
+
+  // `xml/item/trainer_career`: career templates and per-level upgrade tasks.
+  // XML comments document career types 1 战斗 / 2 饲育 / 3 协调 (the shipped
+  // file has only 1 and 2) and task types 1 等级 / 2 战斗力 / 3 通关章节 /
+  // 4 天赋 / 5 拥有X个Y星精灵 / 6 道具消耗.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/item/trainer_career");
+    size_t pos = 0;
+    while ((pos = text.find("<career", pos)) != std::string::npos) {
+      const size_t after = pos + 7;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>') {
+        pos = after;
+        continue;
+      }
+      const size_t open_end = text.find('>', pos);
+      if (open_end == std::string::npos) break;
+      const std::vector<XmlRow> career_rows =
+          ParseXmlRows(text.substr(pos, open_end - pos + 1), "career");
+      if (career_rows.empty()) {
+        pos = open_end + 1;
+        continue;
+      }
+      TrainerCareerProto career;
+      career.type = static_cast<uint8_t>(ToU32(career_rows.front().Get("type")));
+      career.lvmax = static_cast<uint8_t>(ToU32(career_rows.front().Get("lvmax")));
+      const size_t close = text.find("</career>", open_end);
+      const size_t block_end = close == std::string::npos ? text.size() : close + 9;
+      const std::string block =
+          text.substr(open_end + 1, block_end - open_end - 1);
+      size_t trainer_pos = 0;
+      while ((trainer_pos = block.find("<trainer", trainer_pos)) !=
+             std::string::npos) {
+        const size_t t_after = trainer_pos + 8;
+        if (t_after < block.size() && block[t_after] != ' ' &&
+            block[t_after] != '\t' && block[t_after] != '\r' &&
+            block[t_after] != '\n' && block[t_after] != '>') {
+          trainer_pos = t_after;
+          continue;
+        }
+        const size_t t_open = block.find('>', trainer_pos);
+        if (t_open == std::string::npos) break;
+        const std::vector<XmlRow> trainer_rows =
+            ParseXmlRows(block.substr(trainer_pos, t_open - trainer_pos + 1),
+                         "trainer");
+        if (trainer_rows.empty()) {
+          trainer_pos = t_open + 1;
+          continue;
+        }
+        TrainerCareerLevelProto level;
+        level.lv = static_cast<uint8_t>(ToU32(trainer_rows.front().Get("lv")));
+        const size_t t_close = block.find("</trainer>", t_open);
+        const size_t t_end =
+            t_close == std::string::npos ? block.size() : t_close + 10;
+        const std::string t_block = block.substr(t_open + 1, t_end - t_open - 1);
+        for (const XmlRow& task_row : ParseXmlRows(t_block, "task")) {
+          TrainerCareerTaskProto task;
+          task.type = static_cast<uint8_t>(ToU32(task_row.Get("type")));
+          task.num1 = ToU32(task_row.Get("num1"));
+          task.num2 = ToU32(task_row.Get("num2"));
+          if (task.type != 0) level.tasks.push_back(task);
+        }
+        if (level.lv != 0) career.levels.push_back(std::move(level));
+        trainer_pos = t_end;
+      }
+      if (career.type != 0) trainer_careers_.push_back(std::move(career));
+      pos = block_end;
+    }
+  }
+
+  // `xml/item/battle_trainer`: battle career skill unlock levels and the
+  // 20035 cost curve for each target skill level.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/item/battle_trainer");
+    size_t pos = 0;
+    while ((pos = text.find("<skill", pos)) != std::string::npos) {
+      const size_t after = pos + 6;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>') {
+        pos = after;
+        continue;
+      }
+      const size_t open_end = text.find('>', pos);
+      if (open_end == std::string::npos) break;
+      const std::vector<XmlRow> skill_rows =
+          ParseXmlRows(text.substr(pos, open_end - pos + 1), "skill");
+      if (skill_rows.empty()) {
+        pos = open_end + 1;
+        continue;
+      }
+      TrainerSkillProto skill;
+      skill.type =
+          static_cast<uint8_t>(ToU32(skill_rows.front().Get("type")));
+      skill.unlock_lv =
+          static_cast<uint8_t>(ToU32(skill_rows.front().Get("unlocklv")));
+      const size_t close = text.find("</skill>", open_end);
+      const size_t block_end = close == std::string::npos ? text.size() : close + 8;
+      const std::string block =
+          text.substr(open_end + 1, block_end - open_end - 1);
+      for (const XmlRow& point_row : ParseXmlRows(block, "point")) {
+        TrainerSkillCostProto point;
+        point.lv = static_cast<uint16_t>(ToU32(point_row.Get("lv")));
+        point.upcost = ToU32(point_row.Get("upcost"));
+        if (point.lv != 0) skill.costs.push_back(point);
+      }
+      if (skill.type != 0) trainer_skills_.push_back(std::move(skill));
+      pos = block_end;
+    }
+  }
+
+  // `xml/item/battle_trainer_attr`: per-career-level caps and value columns
+  // for the battle skills. The rows are keyed by (skill type, trainerlv).
+  {
+    const std::string text =
+        ReadFile(decoded_dir + "/xml/item/battle_trainer_attr");
+    size_t pos = 0;
+    while ((pos = text.find("<skill", pos)) != std::string::npos) {
+      const size_t after = pos + 6;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>') {
+        pos = after;
+        continue;
+      }
+      const size_t open_end = text.find('>', pos);
+      if (open_end == std::string::npos) break;
+      const std::vector<XmlRow> skill_rows =
+          ParseXmlRows(text.substr(pos, open_end - pos + 1), "skill");
+      if (skill_rows.empty()) {
+        pos = open_end + 1;
+        continue;
+      }
+      const uint8_t skill_type =
+          static_cast<uint8_t>(ToU32(skill_rows.front().Get("type")));
+      TrainerSkillProto* skill = nullptr;
+      for (TrainerSkillProto& row : trainer_skills_) {
+        if (row.type == skill_type) {
+          skill = &row;
+          break;
+        }
+      }
+      if (skill == nullptr) {
+        if (skill_type == 0) {
+          pos = open_end + 1;
+          continue;
+        }
+        trainer_skills_.push_back(TrainerSkillProto{});
+        skill = &trainer_skills_.back();
+        skill->type = skill_type;
+        skill->unlock_lv =
+            static_cast<uint8_t>(ToU32(skill_rows.front().Get("unlocklv")));
+      }
+      const size_t close = text.find("</skill>", open_end);
+      const size_t block_end = close == std::string::npos ? text.size() : close + 8;
+      const std::string block =
+          text.substr(open_end + 1, block_end - open_end - 1);
+      for (const XmlRow& point_row : ParseXmlRows(block, "points")) {
+        TrainerSkillAttrProto attr;
+        attr.trainer_lv =
+            static_cast<uint8_t>(ToU32(point_row.Get("trainerlv")));
+        attr.lvmax = static_cast<uint16_t>(ToU32(point_row.Get("lvmax")));
+        attr.value1 = ToDouble(point_row.Get("value1"));
+        attr.value2 = ToDouble(point_row.Get("value2"));
+        attr.value3 = ToDouble(point_row.Get("value3"));
+        attr.value4 = ToDouble(point_row.Get("value4"));
+        attr.add_value1 = ToDouble(point_row.Get("addvalue1"));
+        if (attr.trainer_lv != 0) skill->attrs.push_back(attr);
+      }
+      pos = block_end;
     }
   }
 
@@ -2599,6 +2774,55 @@ const TalentProto* Catalog::FindTalent(uint32_t id) const {
 const TalentPointProto* Catalog::FindTalentPoint(uint32_t id) const {
   const auto it = talent_point_index_.find(id);
   return it == talent_point_index_.end() ? nullptr : &talent_points_[it->second];
+}
+
+const TrainerCareerProto* Catalog::FindTrainerCareer(uint8_t type) const {
+  for (const TrainerCareerProto& career : trainer_careers_) {
+    if (career.type == type) return &career;
+  }
+  return nullptr;
+}
+
+const TrainerCareerLevelProto* Catalog::FindTrainerCareerLevel(
+    uint8_t type, uint8_t lv) const {
+  const TrainerCareerProto* career = FindTrainerCareer(type);
+  if (career == nullptr) return nullptr;
+  for (const TrainerCareerLevelProto& level : career->levels) {
+    if (level.lv == lv) return &level;
+  }
+  return nullptr;
+}
+
+const TrainerSkillProto* Catalog::FindTrainerSkill(uint8_t type) const {
+  for (const TrainerSkillProto& skill : trainer_skills_) {
+    if (skill.type == type) return &skill;
+  }
+  return nullptr;
+}
+
+const TrainerSkillCostProto* Catalog::FindTrainerSkillCost(
+    uint8_t type, uint16_t lv) const {
+  const TrainerSkillProto* skill = FindTrainerSkill(type);
+  if (skill == nullptr) return nullptr;
+  for (const TrainerSkillCostProto& cost : skill->costs) {
+    if (cost.lv == lv) return &cost;
+  }
+  return nullptr;
+}
+
+const TrainerSkillAttrProto* Catalog::FindTrainerSkillAttr(
+    uint8_t type, uint8_t trainer_lv) const {
+  const TrainerSkillProto* skill = FindTrainerSkill(type);
+  if (skill == nullptr) return nullptr;
+  for (const TrainerSkillAttrProto& attr : skill->attrs) {
+    if (attr.trainer_lv == trainer_lv) return &attr;
+  }
+  return nullptr;
+}
+
+uint16_t Catalog::TrainerSkillMaxLevel(uint8_t type, uint8_t career_lv) const {
+  const TrainerSkillAttrProto* attr = FindTrainerSkillAttr(type, career_lv);
+  return attr == nullptr ? 0 : attr->lvmax;
 }
 
 const ZSkillProto* Catalog::FindZSkillRow(uint16_t row_id) const {

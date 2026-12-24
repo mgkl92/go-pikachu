@@ -537,6 +537,11 @@ CMD_MIRAGE_GERLIST = 0x4DBD
 CMD_MIRAGE_STANDUP = 0x4DC1
 CMD_MIRAGE_UNLOAD = 0x4DC3
 CMD_MIRAGE_MOVE_POS = 0x4DC5
+CMD_TRAINER_PROF_INFO = 0x40D9
+CMD_TRAINER_PROF_UPLEVEL = 0x40DC
+CMD_TRAINER_BATTLE_INFO = 0x410B
+CMD_TRAINER_BATTLE_UPLEVEL = 0x410E
+CMD_TRAINER_BATTLE_UNLOCK = 0x4110
 # 新签到 (function type 818). 0x4206 -> 0x4207 has no status byte: it starts
 # with u32 BirthDay, u32 SevenConDays, u32 HistroySignTotal, then a month list
 # {u32 startTime, u32 signBitmap, u16 signedDays, u8 monthRewardClaimed}, then
@@ -13765,6 +13770,75 @@ def run(port: int, account: str) -> bool:
         f"list={sh_list0} slots={sh_bad_slots} ger={sh_bad_ger} "
         f"unload={sh_unload_empty} move={sh_move_empty}")
     shadow.close()
+
+    # M48 trainer career/修为 and battle skill panel on a fresh role: both
+    # info lists are empty, invalid career/skill types are refused, and the
+    # career-1 requirements (level 80 / power / chapter / talent) are unmet.
+    prof = login_extra(account + "_prof")
+
+    def prof_info(cli: "Client") -> list[tuple[int, int]]:
+        rr = Reader(cli.call(CMD_TRAINER_PROF_INFO).payload)
+        out = [(rr.u8(), rr.u8()) for _ in range(rr.u16())]
+        assert rr.pos == len(rr.data)
+        return out
+
+    def prof_uplevel(cli: "Client", career: int):
+        rr = Reader(cli.call(CMD_TRAINER_PROF_UPLEVEL,
+                             struct.pack(">B", career)).payload)
+        status = rr.u8()
+        out = (status,)
+        if status == 1:
+            out = (status, rr.u8(), rr.u8())
+        assert rr.pos == len(rr.data)
+        return out
+
+    def battle_info(cli: "Client") -> list[tuple[int, int]]:
+        rr = Reader(cli.call(CMD_TRAINER_BATTLE_INFO).payload)
+        out = [(rr.u8(), rr.u16()) for _ in range(rr.u16())]
+        assert rr.pos == len(rr.data)
+        return out
+
+    def battle_unlock(cli: "Client", skill: int):
+        rr = Reader(cli.call(CMD_TRAINER_BATTLE_UNLOCK,
+                             struct.pack(">B", skill)).payload)
+        status = rr.u8()
+        out = (status,)
+        if status == 1:
+            out = (status, rr.u8())
+        assert rr.pos == len(rr.data)
+        return out
+
+    def battle_uplevel(cli: "Client", skill: int):
+        rr = Reader(cli.call(CMD_TRAINER_BATTLE_UPLEVEL,
+                             struct.pack(">B", skill)).payload)
+        status = rr.u8()
+        out = (status,)
+        if status == 1:
+            out = (status, rr.u8())
+        assert rr.pos == len(rr.data)
+        return out
+
+    pf_info0 = prof_info(prof)
+    bf_info0 = battle_info(prof)
+    pf_bad = (prof_uplevel(prof, 0), prof_uplevel(prof, 3),
+              prof_uplevel(prof, 255))
+    pf_locked = (prof_uplevel(prof, 1), prof_uplevel(prof, 2))
+    pf_after = prof_info(prof)
+    bf_bad_unlock = (battle_unlock(prof, 0), battle_unlock(prof, 1),
+                     battle_unlock(prof, 255))
+    bf_bad_up = (battle_uplevel(prof, 0), battle_uplevel(prof, 1))
+    bf_after = battle_info(prof)
+    failures += not step(
+        "M48 trainerprof/battle skill panels: empty on a fresh role, unknown "
+        "types refused (2), unmet career conditions (4), skill unlock gated",
+        pf_info0 == [] and bf_info0 == []
+        and pf_bad == ((2,), (2,), (2,))
+        and pf_locked == ((4,), (4,)) and pf_after == []
+        and bf_bad_unlock == ((2,), (4,), (2,))
+        and bf_bad_up == ((2,), (2,)) and bf_after == [],
+        f"info0={pf_info0}/{bf_info0} bad={pf_bad} locked={pf_locked}/"
+        f"{pf_after} unlock={bf_bad_unlock} up={bf_bad_up}/{bf_after}")
+    prof.close()
 
     viewer.close()
     client.close()

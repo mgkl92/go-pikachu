@@ -12,14 +12,14 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v58**，构建/自测/ctest 全绿：
+当前 schema **v59**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**437 PASS**（M47 幻影队伍协议新增 1 条；最新临时新库单账号验证）
-- `persistence_check.py`：**302 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**438 PASS**（M48 训练师职业/战斗技能面板新增 1 条；最新临时新库单账号验证）
+- `persistence_check.py`：**307 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
-  天赋树/训练师专精与 M47 幻影队伍持久化）
-- `stub_report.py --no-log`：289 implemented / 967 stubs
-- 当前代码基线：M47 幻影队伍协议/持久化本提交（上一轮 M46i 训练师专精 `1a32d2f`、71000 低血量目标双穿 `1e0e307`；更早 PVP 免费挑战与全重置协议 `882a01d`、天赋树条件被动 `6a61ed8`、mega 第 5 槽测试 `4c291b2`、神兽 2001–2008 `902faef`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+  天赋树/训练师专精、M47 幻影队伍与 M48 职业修为/战斗技能持久化）
+- `stub_report.py --no-log`：294 implemented / 962 stubs
+- 当前代码基线：M48 训练师职业/战斗技能本提交（上一轮 M47 幻影队伍协议/持久化、M46i 训练师专精 `1a32d2f`、71000 低血量目标双穿 `1e0e307`；更早 PVP 免费挑战与全重置协议 `882a01d`、天赋树条件被动 `6a61ed8`、mega 第 5 槽测试 `4c291b2`、神兽 2001–2008 `902faef`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -159,6 +159,13 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `cs_mirage_gerlist 0x4DBD` / `cs_mirage_standup 0x4DC1` / `cs_mirage_unload 0x4DC3` /
   `cs_mirage_move_pos 0x4DC5`；修复 `xml/mirgeneral` 无 `</general>` 导致只加载
   50000 的解析缺陷，62 个幻影模板全部可用；详见 `M47_TEAM_SHADOW.md`。
+- M48 已完成训练师职业修为与战斗训练师技能面板（schema v59）：`Catalog` 新增
+  `xml/item/trainer_career`（2 职业 × 5 级任务条件/消耗）、`xml/item/battle_trainer`
+  （6 技能解锁与 20035 升级曲线）、`xml/item/battle_trainer_attr`（每职业等级
+  `lvmax` 与属性值）；五个 handler 真实化：`cs_trainerprof_info 0x40D9`、
+  `cs_trainerprof_uplevel 0x40DC`、`cs_trainerProf_battle_info 0x410B`、
+  `cs_trainerProf_battle_unlock 0x4110`、`cs_trainerProf_battle_uplevel 0x410E`；
+  `role_trainer_prof` 幂等迁移 v58→v59；详见 `M48_TRAINER_PROF.md`。
 - M46g 真机复核已完成（§8.32）：真机抓包确认普通详情 `pos=7/mirror=0`、暗影详情
   `pos=0..7/mirror=1`，槽位修正为 0..7；状态码按 `sc_medal_wear` 消息对齐
   （1 同槽/2 不可穿戴或星级与 subtype/3 奖章不存在/4 精灵不存在）；任务行按
@@ -257,7 +264,7 @@ python3 tools/stub_report.py --no-log
   `M37_GUILD_MEMBER_POWER.md`、`M38_GUILD_MANAGEMENT.md`、
   `M39_GUILD_APPLY_SEARCH_LOG.md`、`M40_STONEWAR_INFO.md`、`M41_ITEM_EQUIP.md`、
   `M42_FRIEND_ADD_LIST.md`、`M43_FRIEND_EXPLORE.md`、
-  `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`、`M45_PUNCH_INFO.md`、`M46_BATTLE_SKILL_RESEARCH.md`、`M47_TEAM_SHADOW.md`
+  `M44_TITLEBOSS_DISCOUNT_TICKET_INFO.md`、`M45_PUNCH_INFO.md`、`M46_BATTLE_SKILL_RESEARCH.md`、`M47_TEAM_SHADOW.md`、`M48_TRAINER_PROF.md`
 
 ---
 

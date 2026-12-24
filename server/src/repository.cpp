@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 58;
+constexpr int kSchemaVersion = 59;
 
 namespace {
 
@@ -1321,6 +1321,23 @@ bool Repository::Migrate() {
     version = 58;
     if (!SetUserVersion(version)) return false;
   }
+  // v58 -> v59: 训练师职业修为 and 战斗训练师技能 (M48,
+  // PM_TrainerProfManager / PM_TrainerSkillManager). kind 0 = career level
+  // (xml/item/trainer_career), kind 1 = battle skill level
+  // (xml/item/battle_trainer). Idempotent CREATE TABLE IF NOT EXISTS because
+  // migration fixtures rewind user_version over a current database.
+  if (version < 59) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_trainer_prof("
+              "role_id INTEGER NOT NULL REFERENCES role(id),"
+              "kind INTEGER NOT NULL,"
+              "type INTEGER NOT NULL,"
+              "level INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, kind, type))")) {
+      return false;
+    }
+    version = 59;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1446,6 +1463,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadTalents(&role);
   LoadTrainer(&role);
   LoadMirageTeam(&role);
+  LoadTrainerProf(&role);
   LoadEquips(&role);
   LoadFormation(&role);
   LoadDungeonClears(&role);
@@ -1642,6 +1660,42 @@ bool Repository::LoadMirageTeam(Role* role) {
     role->mirage_team[static_cast<size_t>(slot)] = ger_id;
   }
   role->mirage_team_dirty = !clean;
+  return true;
+}
+
+bool Repository::LoadTrainerProf(Role* role) {
+  role->trainer_career_levels.clear();
+  role->trainer_skill_levels.clear();
+  bool clean = true;
+  Statement stmt(db_,
+                 "SELECT kind,type,level FROM role_trainer_prof WHERE role_id=?1 "
+                 "ORDER BY kind,type");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t kind = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t type = sqlite3_column_int64(stmt.stmt, 1);
+    const int64_t level = sqlite3_column_int64(stmt.stmt, 2);
+    if (kind == 0) {
+      if (type <= 0 || type > 255 || level <= 0 || level > 255 ||
+          role->trainer_career_levels.count(static_cast<uint8_t>(type)) != 0) {
+        clean = false;
+        continue;
+      }
+      role->trainer_career_levels[static_cast<uint8_t>(type)] =
+          static_cast<uint8_t>(level);
+    } else if (kind == 1) {
+      if (type <= 0 || type > 255 || level <= 0 || level > 65535 ||
+          role->trainer_skill_levels.count(static_cast<uint8_t>(type)) != 0) {
+        clean = false;
+        continue;
+      }
+      role->trainer_skill_levels[static_cast<uint8_t>(type)] =
+          static_cast<uint16_t>(level);
+    } else {
+      clean = false;
+    }
+  }
+  role->trainer_prof_dirty = !clean;
   return true;
 }
 
@@ -2107,6 +2161,36 @@ bool Repository::SaveMirageTeam(Role& role) {
   return true;
 }
 
+bool Repository::SaveTrainerProf(const Role& role) {
+  if (!role.trainer_prof_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM role_trainer_prof WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [type, level] : role.trainer_career_levels) {
+    if (type == 0 || level == 0) continue;
+    Statement insert(db_,
+                     "INSERT INTO role_trainer_prof(role_id,kind,type,level) "
+                     "VALUES(?1,0,?2,?3)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt(2, type);
+    insert.BindInt(3, level);
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [type, level] : role.trainer_skill_levels) {
+    if (type == 0 || level == 0) continue;
+    Statement insert(db_,
+                     "INSERT INTO role_trainer_prof(role_id,kind,type,level) "
+                     "VALUES(?1,1,?2,?3)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt(2, type);
+    insert.BindInt(3, level);
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
 bool Repository::SaveItems(const Role& role) {
   // A stack consumed down to zero is erased from role.items, so an upsert-only
   // save left its last nonzero row in the table and LoadItems resurrected it on
@@ -2194,6 +2278,7 @@ bool Repository::SaveRole(Role& role) {
   const bool medal_tasks_ok = SaveMedalTasks(role);
   const bool talents_ok = SaveTalents(role);
   const bool trainer_ok = SaveTrainer(role);
+  const bool trainer_prof_ok = SaveTrainerProf(role);
   const bool equips_ok = SaveEquips(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
@@ -2220,7 +2305,8 @@ bool Repository::SaveRole(Role& role) {
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
-      !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok || !equips_ok ||
+      !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
+      !trainer_prof_ok || !equips_ok ||
       !clears_ok ||
       !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
@@ -2262,6 +2348,7 @@ bool Repository::SaveRole(Role& role) {
   role.karos_dirty = false;
   role.talents_dirty = false;
   role.trainer_dirty = false;
+  role.trainer_prof_dirty = false;
   return true;
 }
 

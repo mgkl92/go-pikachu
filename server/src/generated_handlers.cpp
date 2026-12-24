@@ -11966,23 +11966,18 @@ bool Handle_PM_TrainerData__cs_trSpecial_select(SessionContext* session, SerBuff
 bool Handle_PM_TrainerProfManager__cs_trainerprof_info(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
   (void)in;
-  (void)out;
   std::printf("[cs_trainerprof_info] (no params)\n");
+  // sc_trainerprof_info: u16 count + count * {u8 career, u8 level}.
   out->WriteU16(0);
-  out->WriteU8(0);
-  out->WriteU8(0);
   return true;
 }
 
 bool Handle_PM_TrainerProfManager__cs_trainerprof_uplevel(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
-  (void)in;
-  (void)out;
-  uint8_t arg0 = 0;
-  in->ReadU8(&arg0);
-  std::printf("[cs_trainerprof_uplevel] %llu\n", static_cast<unsigned long long>(arg0));
-  out->WriteU8(0);
-  out->WriteU8(0);
+  uint8_t career = 0;
+  in->ReadU8(&career);
+  std::printf("[cs_trainerprof_uplevel] %llu\n", static_cast<unsigned long long>(career));
+  // sc_trainerprof_uplevel: u8 status (+ u8 level, u8 career on success).
   out->WriteU8(0);
   return true;
 }
@@ -11990,32 +11985,28 @@ bool Handle_PM_TrainerProfManager__cs_trainerprof_uplevel(SessionContext* sessio
 bool Handle_PM_TrainerSkillManager__cs_trainerProf_battle_info(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
   (void)in;
-  (void)out;
   std::printf("[cs_trainerProf_battle_info] (no params)\n");
-  out->WriteU16(0);
-  out->WriteU8(0);
+  // sc_trainerProf_battle_info: u16 count + count * {u8 skill, u16 level}.
   out->WriteU16(0);
   return true;
 }
 
 bool Handle_PM_TrainerSkillManager__cs_trainerProf_battle_unlock(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
-  (void)in;
-  (void)out;
-  // unresolved parameter type: signed char
-  std::printf("[cs_trainerProf_battle_unlock] (no params)\n");
-  out->WriteU8(0);
+  uint8_t skill = 0;
+  in->ReadU8(&skill);
+  std::printf("[cs_trainerProf_battle_unlock] %llu\n", static_cast<unsigned long long>(skill));
+  // sc_trainerProf_battle_unlock: u8 status (+ u8 skill on success).
   out->WriteU8(0);
   return true;
 }
 
 bool Handle_PM_TrainerSkillManager__cs_trainerProf_battle_uplevel(SessionContext* session, SerBuffer* in, SerBuffer* out) {
   (void)session;
-  (void)in;
-  (void)out;
-  // unresolved parameter type: signed char
-  std::printf("[cs_trainerProf_battle_uplevel] (no params)\n");
-  out->WriteU8(0);
+  uint8_t skill = 0;
+  in->ReadU8(&skill);
+  std::printf("[cs_trainerProf_battle_uplevel] %llu\n", static_cast<unsigned long long>(skill));
+  // sc_trainerProf_battle_uplevel: u8 status (+ u8 skill on success).
   out->WriteU8(0);
   return true;
 }

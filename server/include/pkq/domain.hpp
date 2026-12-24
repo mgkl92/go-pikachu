@@ -289,6 +289,12 @@ struct Role {
   std::unordered_map<uint32_t, TalentState> talents;
   bool talents_dirty = false;
   uint16_t talent_study_buy_times = 0;
+  // 训练师职业修为与战斗技能等级 (M48, schema v59), persisted in
+  // role_trainer_prof. Career types follow xml/item/trainer_career (1 战斗,
+  // 2 饲育), skill types follow xml/item/battle_trainer (1 攻击, 2 生命, ...).
+  std::map<uint8_t, uint8_t> trainer_career_levels;
+  std::map<uint8_t, uint16_t> trainer_skill_levels;
+  bool trainer_prof_dirty = false;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;
@@ -759,6 +765,31 @@ struct Role {
   void AddExp(uint32_t amount, ExpCurve exp_to_next);
   // Adds exp to one spirit, rolling its level over.
   bool AddGerExp(int64_t ger_id, uint32_t amount, ExpCurve exp_to_next);
+
+  [[nodiscard]] uint8_t TrainerCareerLevel(uint8_t type) const {
+    const auto it = trainer_career_levels.find(type);
+    return it == trainer_career_levels.end() ? 0 : it->second;
+  }
+  void SetTrainerCareerLevel(uint8_t type, uint8_t level) {
+    if (level == 0) {
+      trainer_career_levels.erase(type);
+    } else {
+      trainer_career_levels[type] = level;
+    }
+    trainer_prof_dirty = true;
+  }
+  [[nodiscard]] uint16_t TrainerSkillLevel(uint8_t type) const {
+    const auto it = trainer_skill_levels.find(type);
+    return it == trainer_skill_levels.end() ? 0 : it->second;
+  }
+  void SetTrainerSkillLevel(uint8_t type, uint16_t level) {
+    if (level == 0) {
+      trainer_skill_levels.erase(type);
+    } else {
+      trainer_skill_levels[type] = level;
+    }
+    trainer_prof_dirty = true;
+  }
 };
 
 // 聊天（批 5 切片 2）。一行就是 `PM_TalkMessage::read` 的那 11 个字段，读序固定：

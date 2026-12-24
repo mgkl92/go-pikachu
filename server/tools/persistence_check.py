@@ -157,6 +157,13 @@ What the check owns:
      xml/mirgeneral gers can stand up, slots 1..7 swap/unload, the last
      member is protected, the team survives SIGKILL, and a v57 fixture
      migrates.
+  39. M48 训练师职业与战斗技能 (phase 85, schema v59):
+     cs_trainerprof_info/uplevel (0x40d9/0x40dc),
+     cs_trainerProf_battle_info/unlock/uplevel (0x410b/0x4110/0x410e) over
+     role_trainer_prof; xml/item/trainer_career task gates and item costs,
+     xml/item/battle_trainer costs, xml/item/battle_trainer_attr career caps,
+     shortages consume nothing, levels survive SIGKILL, and a v58 fixture
+     migrates idempotently.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -376,7 +383,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 58
+SCHEMA_VERSION = 59
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -9792,6 +9799,254 @@ def main() -> int:
             and m84_legacy_list == [],
             f"version={m84_version} tables={m84_tables} cols={m84_cols} "
             f"list={m84_legacy_list}")
+
+        print("phase 85: M48 训练师职业修为与战斗技能协议 (0x40D9/0x40DC/0x410B/0x410E/0x4110) 与 role_trainer_prof 持久化 (schema v59)")
+        m85_acct = account + "prof85"
+        m85 = login(args.port, m85_acct)
+        m85.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        m85_role_id = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (m85_acct,)).fetchone()[0]
+        # Starter type 20019 at level 100 exceeds the career-1 1e8 power gate.
+        m85_starter = con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (m85_role_id,)).fetchone()
+        con.execute(
+            "UPDATE ger SET type_id=20019,star=7,level=100 WHERE id=?",
+            (m85_starter[0],))
+        # Career-2 level 1 wants 100 owned spirits of each star 2..5.
+        m85_owned = []
+        for m85_star, m85_type in ((2, 12127), (3, 13047),
+                                   (4, 24170), (5, 25100)):
+            for _ in range(100):
+                m85_owned.append((m85_role_id, m85_type, m85_star))
+        con.executemany(
+            "INSERT INTO ger(role_id,type_id,star,level,exp) "
+            "VALUES(?,?,?,1,0)", m85_owned)
+        # Career-1 level 1 type-3 compares the page-1 frontier chapterId with
+        # num2=1031 ("通过普通副本30章"): clearing chapters 1001..1030 makes the
+        # frontier chapter 1031 without requiring chapter 1031 itself cleared.
+        # Type-4 wants active talent 42000 > 0.
+        con.executemany(
+            "INSERT OR REPLACE INTO dungeon_clear(role_id,dungeon_id,stars) "
+            "VALUES(?,?,3)",
+            [(m85_role_id, m85_dungeon) for m85_dungeon in range(30001, 30301)])
+        con.execute(
+            "INSERT OR REPLACE INTO role_talent(role_id,talent_id,now_active,"
+            "cooldown_until) VALUES(?,42000,1,0)", (m85_role_id,))
+        con.execute("UPDATE role SET level=100 WHERE id=?", (m85_role_id,))
+        # Level-1/2/3 career upgrades consume 50000/90000/140000 of each
+        # 32058..32065; skill upgrades consume 20035 magic fruit.
+        for m85_item in [20035] + list(range(32058, 32066)):
+            m85_count = 50 if m85_item == 20035 else 200000
+            con.execute(
+                "INSERT INTO item(role_id,item_id,count) VALUES(?,?,?) "
+                "ON CONFLICT(role_id,item_id) DO UPDATE SET count=excluded.count",
+                (m85_role_id, m85_item, m85_count))
+        con.commit()
+        con.close()
+        server.start()
+        m85 = login(args.port, m85_acct)
+
+        def m85_info(cli: "Client") -> list[tuple[int, int]]:
+            rr = Reader(cli.call(0x40D9).payload)
+            out = [(rr.u8(), rr.u8()) for _ in range(rr.u16())]
+            assert rr.pos == len(rr.data)
+            return out
+
+        def m85_uplevel(cli: "Client", career: int):
+            rr = Reader(cli.call(0x40DC, struct.pack(">B", career)).payload)
+            status = rr.u8()
+            out = (status,)
+            if status == 1:
+                out = (status, rr.u8(), rr.u8())
+            assert rr.pos == len(rr.data)
+            return out
+
+        def m85_battle_info(cli: "Client") -> list[tuple[int, int]]:
+            rr = Reader(cli.call(0x410B).payload)
+            out = [(rr.u8(), rr.u16()) for _ in range(rr.u16())]
+            assert rr.pos == len(rr.data)
+            return out
+
+        def m85_unlock(cli: "Client", skill: int):
+            rr = Reader(cli.call(0x4110, struct.pack(">B", skill)).payload)
+            status = rr.u8()
+            out = (status,)
+            if status == 1:
+                out = (status, rr.u8())
+            assert rr.pos == len(rr.data)
+            return out
+
+        def m85_skill_up(cli: "Client", skill: int):
+            rr = Reader(cli.call(0x410E, struct.pack(">B", skill)).payload)
+            status = rr.u8()
+            out = (status,)
+            if status == 1:
+                out = (status, rr.u8())
+            assert rr.pos == len(rr.data)
+            return out
+
+        m85_info0 = m85_info(m85)
+        m85_battle0 = m85_battle_info(m85)
+        m85_gate = (m85_unlock(m85, 1), m85_unlock(m85, 2))
+        m85_career1_1 = m85_uplevel(m85, 1)
+        m85_unlock1 = m85_unlock(m85, 1)
+        m85_unlock1_dup = m85_unlock(m85, 1)
+        m85_unlock2 = m85_unlock(m85, 2)
+        m85_unlock3_gate = m85_unlock(m85, 3)
+        m85_battle1 = m85_battle_info(m85)
+        m85_career1_2 = m85_uplevel(m85, 1)
+        m85_career1_3 = m85_uplevel(m85, 1)
+        m85_career2_1 = m85_uplevel(m85, 2)
+        m85_career2_2 = m85_uplevel(m85, 2)
+        m85_career2_short = m85_uplevel(m85, 2)
+        m85_career1_short = m85_uplevel(m85, 1)
+        m85_unlock3 = m85_unlock(m85, 3)
+        m85_unlock4 = m85_unlock(m85, 4)
+        m85_unlock5_gate = m85_unlock(m85, 5)
+        m85_unlock6_gate = m85_unlock(m85, 6)
+        m85_battle2 = m85_battle_info(m85)
+        m85_skill1_2 = m85_skill_up(m85, 1)
+        m85_skill2_2 = m85_skill_up(m85, 2)
+        m85_skill1_short = m85_skill_up(m85, 1)
+        m85_skill3_short = m85_skill_up(m85, 3)
+        m85_skill_bad = m85_skill_up(m85, 0)
+        m85_skill_locked = m85_skill_up(m85, 5)
+        m85_battle3 = m85_battle_info(m85)
+        m85_info1 = m85_info(m85)
+        m85.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        m85_saved = con.execute(
+            "SELECT kind,type,level FROM role_trainer_prof WHERE role_id=? "
+            "ORDER BY kind,type", (m85_role_id,)).fetchall()
+        m85_item_saved = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? AND "
+            "(item_id=20035 OR item_id BETWEEN 32058 AND 32065) ORDER BY item_id",
+            (m85_role_id,)).fetchall()
+        con.close()
+        failures += not step(
+            "trainerprof career/skill handlers enforce career gates, task "
+            "conditions and costs, report max/shortage without consuming, "
+            "and persist role_trainer_prof plus consumed items",
+            m85_info0 == [] and m85_battle0 == []
+            and m85_gate == ((4,), (4,))
+            and m85_career1_1 == (1, 1, 1)
+            and m85_unlock1 == (1, 1) and m85_unlock1_dup == (4,)
+            and m85_unlock2 == (1, 2) and m85_unlock3_gate == (4,)
+            and m85_battle1 == [(1, 1), (2, 1)]
+            and m85_career1_2 == (1, 2, 1)
+            and m85_career1_3 == (1, 3, 1)
+            and m85_career2_1 == (1, 1, 2)
+            and m85_career2_2 == (1, 2, 2)
+            and m85_career2_short == (5,)
+            and m85_career1_short == (5,)
+            and m85_unlock3 == (1, 3) and m85_unlock4 == (1, 4)
+            and m85_unlock5_gate == (4,) and m85_unlock6_gate == (4,)
+            and m85_battle2 == [(1, 1), (2, 1), (3, 1), (4, 1)]
+            and m85_skill1_2 == (1, 1) and m85_skill2_2 == (1, 2)
+            and m85_skill1_short == (4,) and m85_skill3_short == (4,)
+            and m85_skill_bad == (2,) and m85_skill_locked == (2,)
+            and m85_battle3 == [(1, 2), (2, 2), (3, 1), (4, 1)]
+            and m85_info1 == [(1, 3), (2, 2)]
+            and m85_saved == [(0, 1, 3), (0, 2, 2),
+                              (1, 1, 2), (1, 2, 2), (1, 3, 1), (1, 4, 1)]
+            and m85_item_saved == [(20035, 16)] +
+                [(m85_item, 10000) for m85_item in range(32058, 32066)],
+            f"info0={m85_info0}/{m85_battle0} gate={m85_gate} "
+            f"c1={m85_career1_1}/{m85_career1_2}/{m85_career1_3} "
+            f"c2={m85_career2_1}/{m85_career2_2}/{m85_career2_short} "
+            f"c1short={m85_career1_short} "
+            f"unlock={m85_unlock1}/{m85_unlock1_dup}/{m85_unlock2}/"
+            f"{m85_unlock3_gate}/{m85_unlock3}/{m85_unlock4}/"
+            f"{m85_unlock5_gate}/{m85_unlock6_gate} "
+            f"battle={m85_battle1}/{m85_battle2}/{m85_battle3} "
+            f"skill={m85_skill1_2}/{m85_skill2_2}/{m85_skill1_short}/"
+            f"{m85_skill3_short}/{m85_skill_bad}/{m85_skill_locked} "
+            f"info1={m85_info1} saved={m85_saved} "
+            f"items={m85_item_saved}")
+
+        server.start()
+        m85 = login(args.port, m85_acct)
+        m85_info_reloaded = m85_info(m85)
+        m85_battle_reloaded = m85_battle_info(m85)
+        m85_c2_still_short = m85_uplevel(m85, 2)
+        m85_skill_still_short = m85_skill_up(m85, 3)
+        m85.close()
+        failures += not step(
+            "trainerprof career/skill levels and item counts survive SIGKILL",
+            m85_info_reloaded == [(1, 3), (2, 2)]
+            and m85_battle_reloaded == [(1, 2), (2, 2), (3, 1), (4, 1)]
+            and m85_c2_still_short == (5,)
+            and m85_skill_still_short == (4,),
+            f"info={m85_info_reloaded} battle={m85_battle_reloaded} "
+            f"career2={m85_c2_still_short} skill3={m85_skill_still_short}")
+
+        # Battle skill cap comes from battle_trainer_attr lvmax for the current
+        # battle-career level: type 1 is 100 at career level 3.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE role_trainer_prof SET level=100 WHERE role_id=? AND "
+            "kind=1 AND type=1", (m85_role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        m85 = login(args.port, m85_acct)
+        m85_skill_max = m85_skill_up(m85, 1)
+        m85.close()
+        failures += not step(
+            "battle skill uplevel refuses level 100 at career level 3 (cap 100)",
+            m85_skill_max == (3,), f"uplevel={m85_skill_max}")
+
+        # Career max is xml/item/trainer_career lvmax (5).
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE role_trainer_prof SET level=5 WHERE role_id=? AND "
+            "kind=0 AND type=1", (m85_role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        m85 = login(args.port, m85_acct)
+        m85_career_max = m85_uplevel(m85, 1)
+        m85_info_max = m85_info(m85)
+        m85.close()
+        failures += not step(
+            "trainer career uplevel refuses level 5 (lvmax 5)",
+            m85_career_max == (3,) and m85_info_max == [(1, 5), (2, 2)],
+            f"uplevel={m85_career_max} info={m85_info_max}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_trainer_prof")
+        con.execute("PRAGMA user_version=58")
+        con.commit()
+        con.close()
+        server.start()
+        m85_legacy = login(args.port, account + "prof85legacy")
+        m85_legacy_info = m85_info(m85_legacy)
+        m85_legacy_battle = m85_battle_info(m85_legacy)
+        m85_legacy.close()
+        con = sqlite3.connect(args.db)
+        m85_version = con.execute("PRAGMA user_version").fetchone()[0]
+        m85_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='role_trainer_prof'").fetchall()]
+        m85_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(role_trainer_prof)").fetchall()]
+        con.close()
+        failures += not step(
+            "a v58 database migrates idempotently to v59 with role_trainer_prof",
+            m85_version == SCHEMA_VERSION
+            and m85_tables == ["role_trainer_prof"]
+            and m85_cols == ["role_id", "kind", "type", "level"]
+            and m85_legacy_info == [] and m85_legacy_battle == [],
+            f"version={m85_version} tables={m85_tables} cols={m85_cols} "
+            f"info={m85_legacy_info} battle={m85_legacy_battle}")
 
     finally:
         server.stop()
