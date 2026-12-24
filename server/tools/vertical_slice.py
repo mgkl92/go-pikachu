@@ -375,6 +375,11 @@ CMD_PVP_FIGHT = 0x2A34
 # {u8 status, status==1 ? structDatas}; 0x2A3D empty -> 0x2A3E {u32 needLv}.
 CMD_PVP_FREE_FIGHT = 0x2A3B
 CMD_PVP_GET_FREE_FIGHT_LEVEL = 0x2A3D
+# PVP 前八战报 (M13 13.7): 0x2A36 empty -> 0x2A37 {u16 count, count x
+# {string winner, string loser, u16 winnerRank, u16 unused, u64 uid, u32 time}};
+# 0x2A39 {u64 uid} -> 0x2A3A {u8 status, status==1 ? structDatas}.
+CMD_PVP_GET_FIRST_EIGHT_REPLAYS = 0x2A36
+CMD_PVP_EIGHT_REPLAY = 0x2A39
 # Shop: 0x29CD (no body) asks how many units of every goods the role bought,
 # 0x29D0 is {u16 shopId, u16 goodsId, u16 num} and answers one status byte.
 CMD_SHOP_BUY_NUM = 0x29CD
@@ -3123,6 +3128,28 @@ def pvp_get_list(client: "Client") -> tuple[int, list[dict], int, bool]:
     return rank, rows, best, r.pos == len(r.data)
 
 
+def read_fight_frame(r: "Reader") -> dict:
+    """Read TK_NetStructFight::structDatas: fighters, actions and the win byte.
+
+    Shared by cs_pvp_fight, cs_pvp_free_fight and cs_pvp_eight_replay, all of
+    which hand the same body to structDatas @0x1e9b334.
+    """
+    out = {"fighters": [], "actions": None, "win": -1}
+    for _ in range(r.u16()):
+        uid, type_id, slot = r.u64(), r.u16(), r.u8()
+        hp, max_hp, attack, speed = r.u64(), r.u64(), r.u64(), r.u64()
+        pos, pos2, camp = r.u16(), r.u16(), r.u8()
+        r.u8(); r.u8()
+        harm, extra = r.u32(), r.u64()
+        out["fighters"].append({"uid": uid, "type": type_id, "slot": slot,
+                                "hp": hp, "max_hp": max_hp, "attack": attack,
+                                "speed": speed, "pos": pos, "pos2": pos2,
+                                "camp": camp, "harm": harm, "extra": extra})
+    out["actions"] = read_fight_actions(r)
+    out["win"] = r.u8()
+    return out
+
+
 def pvp_fight(client: "Client", target_id: int, target_rank: int) -> dict:
     """cs_pvp_fight (0x2A34) -> the 0x2A35 settlement payload.
 
@@ -3139,18 +3166,7 @@ def pvp_fight(client: "Client", target_id: int, target_rank: int) -> dict:
         out["trailing"] = len(r.data) - r.pos
         return out
     out["has_fight"] = r.u16()
-    for _ in range(r.u16()):
-        uid, type_id, slot = r.u64(), r.u16(), r.u8()
-        hp, max_hp, attack, speed = r.u64(), r.u64(), r.u64(), r.u64()
-        pos, pos2, camp = r.u16(), r.u16(), r.u8()
-        r.u8(); r.u8()
-        harm, extra = r.u32(), r.u64()
-        out["fighters"].append({"uid": uid, "type": type_id, "slot": slot,
-                                "hp": hp, "max_hp": max_hp, "attack": attack,
-                                "speed": speed, "pos": pos, "pos2": pos2,
-                                "camp": camp, "harm": harm, "extra": extra})
-    out["actions"] = read_fight_actions(r)
-    out["win"] = r.u8()
+    out.update(read_fight_frame(r))
     out["new_rank"] = r.u16()
     out["medal"], out["badge"], out["reward_gold"] = r.u32(), r.u32(), r.u32()
     out["trailing"] = len(r.data) - r.pos
@@ -3171,18 +3187,38 @@ def pvp_free_fight(client: "Client", target_id: int, zone: int = 0) -> dict:
     if out["status"] != 1:
         out["trailing"] = len(r.data) - r.pos
         return out
+    out.update(read_fight_frame(r))
+    out["trailing"] = len(r.data) - r.pos
+    return out
+
+
+def pvp_replays(client: "Client") -> tuple[list[dict], bool]:
+    """cs_pvp_get_first_eight_replays (0x2A36) -> 0x2A37 report list.
+
+    TK_LyaerReportTop8::setData @0x1e2d364 reads a bare u16 count (no status
+    byte) and installSingleData @0x1e2d960 reads winner string, loser string,
+    u16 winnerRank, u16 unused, u64 uid, u32 timestamp per row.
+    """
+    r = Reader(client.call(CMD_PVP_GET_FIRST_EIGHT_REPLAYS).payload)
+    rows = []
     for _ in range(r.u16()):
-        uid, type_id, slot = r.u64(), r.u16(), r.u8()
-        hp, max_hp, attack, speed = r.u64(), r.u64(), r.u64(), r.u64()
-        pos, pos2, camp = r.u16(), r.u16(), r.u8()
-        r.u8(); r.u8()
-        harm, extra = r.u32(), r.u64()
-        out["fighters"].append({"uid": uid, "type": type_id, "slot": slot,
-                                "hp": hp, "max_hp": max_hp, "attack": attack,
-                                "speed": speed, "pos": pos, "pos2": pos2,
-                                "camp": camp, "harm": harm, "extra": extra})
-    out["actions"] = read_fight_actions(r)
-    out["win"] = r.u8()
+        rows.append({"winner": r.string(), "loser": r.string(),
+                     "winner_rank": r.u16(), "unused": r.u16(),
+                     "uid": r.u64(), "time": r.u32()})
+    return rows, r.pos == len(r.data)
+
+
+def pvp_eight_replay(client: "Client", uid: int) -> dict:
+    """cs_pvp_eight_replay (0x2A39) -> 0x2A3A {u8 status, status==1 ? structDatas}.
+
+    TK_PvpTable and PM_ChampionshipFunctionDialog sc_pvp_eight_replay read u8
+    status; status 2 shows a message, otherwise the rest goes straight to
+    TK_NetStructFight::sc_fight_request (no flag/rank/reward fields).
+    """
+    r = Reader(client.call(CMD_PVP_EIGHT_REPLAY, struct.pack(">Q", uid)).payload)
+    out = {"status": r.u8(), "fighters": [], "actions": None, "win": -1}
+    if out["status"] == 1:
+        out.update(read_fight_frame(r))
     out["trailing"] = len(r.data) - r.pos
     return out
 
@@ -5501,6 +5537,7 @@ def run(port: int, account: str) -> bool:
     target = next((row for row in synthetic
                    if row["rank"] == arena_rank_before - 2),
                   synthetic[0] if synthetic else arena_rows[-1])
+    reports_before, reports_before_done = pvp_replays(client)
     arena = pvp_fight(client, target["role_id"], target["rank"])
     snap_after_arena = role_snapshot(client)
     want_rank = target["rank"] if arena.get("win") == 1 else arena_rank_before
@@ -5524,6 +5561,41 @@ def run(port: int, account: str) -> bool:
         "the fight spends one arena attempt (role_info 15 -> 14)",
         snap_after_arena["pvp_times"] == 14,
         f"times={snap_after_arena['pvp_times']}")
+    # 20r. PVP 前八战报 (M13 13.7). Every arena fight appends its structDatas
+    # replay to arena_replay; 0x2A37 lists the newest rows and 0x2A39 serves the
+    # exact same fight body. The first fight on a fresh DB must produce one row.
+    reports_after, reports_after_done = pvp_replays(client)
+    report = reports_after[0] if reports_after else None
+    replayed = pvp_eight_replay(client, report["uid"]) if report else {
+        "status": 0, "fighters": [], "actions": None, "win": -1, "trailing": -1}
+    want_winner = role_name if arena.get("win") == 1 else target["name"]
+    want_loser = target["name"] if arena.get("win") == 1 else role_name
+    want_winner_rank = (arena["new_rank"] if arena.get("win") == 1
+                        else target["rank"])
+    failures += not step(
+        "0x2A36 lists the arena report and 0x2A39 replays the same fight",
+        reports_before == [] and reports_before_done
+        and reports_after_done and len(reports_after) == 1
+        and report["winner"] == want_winner
+        and report["loser"] == want_loser
+        and report["winner_rank"] == want_winner_rank
+        and report["unused"] == 0 and report["uid"] > 0 and report["time"] > 0
+        and replayed["status"] == 1 and replayed["trailing"] == 0
+        and replayed["fighters"] == arena["fighters"]
+        and replayed["actions"] == arena["actions"]
+        and replayed["win"] == arena["win"],
+        f"before={reports_before}/{reports_before_done} "
+        f"after={reports_after}/{reports_after_done} "
+        f"want={(want_winner, want_loser, want_winner_rank)} "
+        f"replayed=({replayed['status']},{replayed['win']},"
+        f"{len(replayed['fighters'])},{len(replayed['actions'] or [])},"
+        f"trailing={replayed['trailing']})")
+    unknown_replay = pvp_eight_replay(client, 0xFFFFFFFFFFFFFFFF)
+    failures += not step(
+        "0x2A39 rejects an unknown report uid with status 2",
+        unknown_replay["status"] == 2 and unknown_replay["trailing"] == 0
+        and unknown_replay["fighters"] == [],
+        f"reply={unknown_replay}")
     # The two numbers on the result page are 竞技场奖章 / 徽章, and the server has
     # to pay exactly those two currencies (role_info field 47 / field 9).
     failures += not step(

@@ -14,6 +14,8 @@ struct sqlite3;
 
 namespace pkq {
 
+inline constexpr size_t kArenaReplayHistory = 8;
+
 class Repository {
  public:
   Repository() = default;
@@ -57,6 +59,23 @@ class Repository {
   // so the swap cannot go through SaveRole (which would need the whole row and
   // would rewrite items/mail for a two-column change).
   bool SetRolePvpRank(int64_t role_id, uint16_t pvp_rank, uint16_t pvp_best_rank);
+  // PVP 前八战报 / 回放 (M13 13.7, schema v60). The client's 0x2A37 list rows
+  // carry two names, a rank, a u64 report uid and a u32 timestamp; 0x2A39 asks
+  // for the stored structDatas replay behind that uid. The feed is global and
+  // bounded to the newest kArenaReplayHistory rows.
+  struct ArenaReplay {
+    uint64_t uid = 0;
+    std::string winner_name;
+    std::string loser_name;
+    uint16_t winner_rank = 0;
+    uint32_t created_at = 0;
+  };
+  uint64_t AppendArenaReplay(int64_t role_id, const std::string& winner_name,
+                             const std::string& loser_name,
+                             uint16_t winner_rank, uint32_t created_at,
+                             const std::vector<uint8_t>& replay);
+  std::vector<ArenaReplay> LoadRecentArenaReplays();
+  std::optional<std::vector<uint8_t>> LoadArenaReplay(uint64_t uid);
   // 飞机赛季排行榜 (0x3a01). Only roles that signed up for the plane war have a
   // `karos` row, and `damage` is cumulative (Role::KarosToday only resets the
   // daily challenge/buy counters), so it doubles as the season score. Win/loss

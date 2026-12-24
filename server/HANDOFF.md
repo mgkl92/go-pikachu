@@ -12,14 +12,15 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v59**，构建/自测/ctest 全绿：
+当前 schema **v60**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**438 PASS**（M48 训练师职业/战斗技能面板新增 1 条；最新临时新库单账号验证）
-- `persistence_check.py`：**308 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**440 PASS**（M13 13.7 PVP 前八战报/回放新增 2 条；最新临时新库单账号验证）
+- `persistence_check.py`：**311 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
-  天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入持久化）
-- `stub_report.py --no-log`：294 implemented / 962 stubs
-- 当前代码基线：M49b 训练师战斗技能特殊效果接入本提交（上一轮 M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、71000 低血量目标双穿 `1e0e307`；更早 PVP 免费挑战与全重置协议 `882a01d`、天赋树条件被动 `6a61ed8`、mega 第 5 槽测试 `4c291b2`、神兽 2001–2008 `902faef`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+  天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
+  M13 13.7 战报/回放持久化）
+- `stub_report.py --no-log`：296 implemented / 960 stubs
+- 当前代码基线：M13 13.7 PVP 前八战报/回放落地（上一轮 §8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`；更早 PVP 免费挑战与全重置协议 `882a01d`）；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -197,6 +198,13 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   SelfTest 新增 fixture 断言 type 3..6 字段派生、`lvmax` 截断、basic/skill/
   legacy 碾压 3x/4x、type 4 护盾减伤与绕过、type 5 团队/legacy 先手翻转与
   `speed_flat` 结算、type 6 控制清除与首回合行动。
+- M13 13.7 PVP 前八战报/回放已落地（schema v60）：`0x2A36` → `0x2A37`
+  列表（`u16 count`，每条 `winner/loser/winnerRank/u16 0/u64 uid/u32 time`），
+  `0x2A39` → `0x2A3A`（`u8 status`，成功 1 后直接跟 `structDatas`，失败 2）；
+  每个竞技场战斗（NPC/真人，1v1/6v6）把回给 `0x2A35` 的同一份回放存入
+  `arena_replay`，全局保留最近 8 条。官方“前八名”筛选规则无证据，单机服采用
+  “库里最近 8 场战斗”feed；断言见 `M13_ARENA.md` §3.6/§5，持久化见
+  `M7_PERSISTENCE.md`（阶段 16 + v59→v60 fixture）。
 - M46g 真机复核已完成（§8.32）：真机抓包确认普通详情 `pos=7/mirror=0`、暗影详情
   `pos=0..7/mirror=1`，槽位修正为 0..7；状态码按 `sc_medal_wear` 消息对齐
   （1 同槽/2 不可穿戴或星级与 subtype/3 奖章不存在/4 精灵不存在）；任务行按
@@ -223,8 +231,8 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   structDatas`，走 `ResolveTeamBattle`/`WriteTeamStructDatas`，不扣次数、
   不改排名、不发奖，证据与断言见 `M13_ARENA.md` §3.5。
 - M46 后续待办（按优先级）：继续补 §8.32 剩余官方证据项（`0x4D61` 触发源、
-  mirror/shadow 约束、组合战斗 buff、升级/分解成本）；低优先 PVP 八强回放
-  0x2A39/0x2A36、幻影奖章面板 0x4DBD seed。
+  mirror/shadow 约束、组合战斗 buff、升级/分解成本）；低优先幻影奖章面板
+  0x4DBD seed。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 

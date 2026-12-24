@@ -165,6 +165,11 @@ What the check owns:
      shortages consume nothing, levels survive SIGKILL, career-3 type 1/2
      skills raise cs_ger_info snapshot and dungeon replay actor attack/HP,
      and a v58 fixture migrates idempotently.
+  40. PVP 前八战报/回放 (phase 16, schema v60): cs_pvp_fight also stores its
+     structDatas in arena_replay; cs_pvp_get_first_eight_replays (0x2A36 ->
+     0x2A37) lists winner/loser/rank/uid/time and cs_pvp_eight_replay (0x2A39 ->
+     0x2A3A) replays the same body after a SIGKILL; unknown uids answer 2 and a
+     v59 fixture gains the arena_replay table.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -219,7 +224,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             dojang_buy, dojang_fight, dojang_harvest, dojang_info,
                             guide_state, log_guide_state, set_guide_state,
                             nanm_buff, nanm_buff_percent,
-                            pvp_get_list, pvp_fight, pvppoint_push,
+                            pvp_get_list, pvp_fight, pvp_replays,
+                            pvp_eight_replay, pvppoint_push,
                             dsign_info, dsign_sign, dsign_resign,
                             dsign_seven, dsign_mon, dsign_feed,
                             dsign_draw, dsign_laohuji, dsign_convert,
@@ -385,7 +391,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 59
+SCHEMA_VERSION = 60
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -1643,6 +1649,12 @@ def main() -> int:
         after_fight = role_snapshot(client)
         expected_rank = target["rank"] if arena["win"] == 1 else 1234
         wire_rank = pvp_get_list(client)[0]   # the panel's 当前排名 is the list head
+        arena_reports, arena_reports_done = pvp_replays(client)
+        arena_report = arena_reports[0] if arena_reports else None
+        arena_replay = (pvp_eight_replay(client, arena_report["uid"])
+                        if arena_report else {"status": 0, "fighters": [],
+                                             "actions": None, "win": -1,
+                                             "trailing": -1})
         client.close()
         failures += not step(
             "cs_pvp_fight spends an attempt, moves the rank and pays 奖章/徽章",
@@ -1657,11 +1669,37 @@ def main() -> int:
             f" trailing={arena['trailing']} times={after_fight['pvp_times']} "
             f"rank=1234->{wire_rank} want={expected_rank} "
             f"medal={arena['medal']} badge={arena['badge']}")
+        want_winner = account if arena["win"] == 1 else target["name"]
+        want_loser = target["name"] if arena["win"] == 1 else account
+        want_winner_rank = (arena["new_rank"] if arena["win"] == 1
+                            else target["rank"])
+        failures += not step(
+            "cs_pvp_fight stores a 0x2A37 report and 0x2A39 replays its body",
+            arena_reports_done and len(arena_reports) >= 1
+            and arena_report is not None
+            and arena_report["winner"] == want_winner
+            and arena_report["loser"] == want_loser
+            and arena_report["winner_rank"] == want_winner_rank
+            and arena_report["unused"] == 0
+            and arena_report["uid"] > 0 and arena_report["time"] > 0
+            and arena_replay["status"] == 1
+            and arena_replay["trailing"] == 0
+            and arena_replay["fighters"] == arena["fighters"]
+            and arena_replay["actions"] == arena["actions"]
+            and arena_replay["win"] == arena["win"],
+            f"done={arena_reports_done} reports={arena_reports} "
+            f"want={(want_winner, want_loser, want_winner_rank)} "
+            f"replay=({arena_replay['status']},{arena_replay['win']},"
+            f"{len(arena_replay['fighters'])},{len(arena_replay['actions'] or [])},"
+            f"trailing={arena_replay['trailing']})")
         server.kill()
         server.start()
         client = login(args.port, account)
         restart_snap = role_snapshot(client)
         restart_rank, restart_rows, restart_best, _ = pvp_get_list(client)
+        restart_reports, restart_reports_done = pvp_replays(client)
+        restart_report_uid = (arena_report["uid"] if arena_report else 0)
+        restart_replay = pvp_eight_replay(client, restart_report_uid)
         client.close()
         failures += not step(
             "the spent attempt, the new rank and both currencies survive a SIGKILL",
@@ -1674,6 +1712,18 @@ def main() -> int:
             f"times={restart_snap['pvp_times']} rank={restart_rank} "
             f"best={restart_best} medal={restart_snap['pvp_point']} "
             f"badge={restart_snap['badge']} rows={[row['rank'] for row in restart_rows]}")
+        failures += not step(
+            "the arena report list and 0x2A39 replay survive a SIGKILL",
+            restart_reports_done and restart_reports == arena_reports
+            and restart_replay["status"] == 1
+            and restart_replay["trailing"] == 0
+            and restart_replay["fighters"] == arena["fighters"]
+            and restart_replay["actions"] == arena["actions"]
+            and restart_replay["win"] == arena["win"],
+            f"done={restart_reports_done} reports={restart_reports} "
+            f"first={arena_reports[:1]} "
+            f"replay=({restart_replay['status']},{restart_replay['win']},"
+            f"{len(restart_replay['fighters'])},trailing={restart_replay['trailing']})")
 
         print("phase 17: the arena shop spends and keeps 竞技场奖章")
         # 竞技场商店 = ShopId 20000: all 30 goods are priced in MoneyType 11
@@ -10091,6 +10141,37 @@ def main() -> int:
             and m85_legacy_info == [] and m85_legacy_battle == [],
             f"version={m85_version} tables={m85_tables} cols={m85_cols} "
             f"info={m85_legacy_info} battle={m85_legacy_battle}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE arena_replay")
+        con.execute("PRAGMA user_version=59")
+        con.commit()
+        con.close()
+        server.start()
+        m86_legacy = login(args.port, account + "pvp86legacy")
+        m86_reports, m86_reports_done = pvp_replays(m86_legacy)
+        m86_unknown = pvp_eight_replay(m86_legacy, 1)
+        m86_legacy.close()
+        con = sqlite3.connect(args.db)
+        m86_version = con.execute("PRAGMA user_version").fetchone()[0]
+        m86_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='arena_replay'").fetchall()]
+        m86_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(arena_replay)").fetchall()]
+        con.close()
+        failures += not step(
+            "a v59 database migrates idempotently to v60 with arena_replay",
+            m86_version == SCHEMA_VERSION
+            and m86_tables == ["arena_replay"]
+            and m86_cols == ["uid", "role_id", "winner_name", "loser_name",
+                             "winner_rank", "created_at", "replay"]
+            and m86_reports_done and m86_reports == []
+            and m86_unknown["status"] == 2
+            and m86_unknown["trailing"] == 0,
+            f"version={m86_version} tables={m86_tables} cols={m86_cols} "
+            f"reports={m86_reports}/{m86_reports_done} unknown={m86_unknown}")
 
     finally:
         server.stop()

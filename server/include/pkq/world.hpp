@@ -2025,6 +2025,21 @@ inline constexpr uint16_t kArenaOpponentCount = 5;
 // The panel's 剩余次数 label is TK_RoleData::getPVPTimes (+0xf0), refreshed by
 // sc_role_update_pvptimes (0x2784) = {u16 times, u32 next refill time}.
 inline constexpr uint16_t kCmdPvpFight = 0x2A34;
+// PVP 前八战报 / 回放 (M13 13.7). Both TK_PvpTable and PM_Championship send the
+// same pair: cs_pvp_get_first_eight_replays (0x2A36, empty) -> 0x2A37 read by
+// TK_LyaerReportTop8::setData/installSingleData as u16 count + count x
+// {string winner, string loser, u16 winnerRank, u16 unused, u64 reportUid,
+// u32 timestamp}; cs_pvp_eight_replay (0x2A39, u64 uid) -> 0x2A3A read by
+// TK_PvpTable/PM_ChampionshipFunctionDialog::sc_pvp_eight_replay as u8 status
+// (2 = showMessage; otherwise the rest is sc_fight_request/structDatas, no
+// flag/rank/reward fields). TK_NodeReportBox::setReportInfo formats the email
+// text with tid 301 ("winner defeated loser; winner rank rose to: %d") using
+// the two names and winnerRank, and stores reportUid/timestamp separately.
+// The shipped client never reads the second u16; the server sends 0 there.
+inline constexpr uint16_t kCmdPvpGetFirstEightReplays = 0x2A36;
+inline constexpr uint16_t kCmdPvpEightReplay = 0x2A39;
+inline constexpr uint8_t kPvpEightReplayOk = 1;
+inline constexpr uint8_t kPvpEightReplayFailed = 2;
 inline constexpr uint16_t kScRoleUpdatePvpTimes = 0x2784;
 inline constexpr uint8_t kPvpFightOk = 1;
 inline constexpr uint8_t kPvpFightRankChanged = 2;
@@ -2931,6 +2946,8 @@ class World {
   void OnRoleSetGuideState(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPvpGetFirstEightReplays(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPvpEightReplay(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpFreeFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPvpGetFreeFightLevel(SessionState* session, SerBuffer* in, SerBuffer* out);
   // The 0x2A32 body: real roles of this database first, the fabricated ladder rows

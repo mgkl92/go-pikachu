@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 59;
+constexpr int kSchemaVersion = 60;
 
 namespace {
 
@@ -1336,6 +1336,24 @@ bool Repository::Migrate() {
       return false;
     }
     version = 59;
+    if (!SetUserVersion(version)) return false;
+  }
+  // v59 -> v60: PVP 前八战报与回放 (M13 13.7). One row per arena fight, newest
+  // 8 kept (uid autoincrement orders the feed and identifies 0x2A39 requests).
+  // Idempotent CREATE TABLE IF NOT EXISTS because migration fixtures rewind
+  // user_version over a current database.
+  if (version < 60) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS arena_replay("
+              "uid INTEGER PRIMARY KEY AUTOINCREMENT,"
+              "role_id INTEGER NOT NULL,"
+              "winner_name TEXT NOT NULL,"
+              "loser_name TEXT NOT NULL,"
+              "winner_rank INTEGER NOT NULL,"
+              "created_at INTEGER NOT NULL,"
+              "replay BLOB NOT NULL)")) {
+      return false;
+    }
+    version = 60;
     if (!SetUserVersion(version)) return false;
   }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
@@ -3192,6 +3210,76 @@ bool Repository::SetRolePvpRank(int64_t role_id, uint16_t pvp_rank,
     return false;
   }
   return true;
+}
+
+uint64_t Repository::AppendArenaReplay(int64_t role_id,
+                                       const std::string& winner_name,
+                                       const std::string& loser_name,
+                                       uint16_t winner_rank, uint32_t created_at,
+                                       const std::vector<uint8_t>& replay) {
+  Statement stmt(db_,
+                 "INSERT INTO arena_replay(role_id,winner_name,loser_name,"
+                 "winner_rank,created_at,replay) VALUES(?1,?2,?3,?4,?5,?6)");
+  stmt.BindInt64(1, role_id);
+  stmt.BindText(2, winner_name);
+  stmt.BindText(3, loser_name);
+  stmt.BindInt(4, winner_rank);
+  stmt.BindInt64(5, created_at);
+  const uint8_t empty_byte = 0;
+  const void* blob =
+      replay.empty() ? static_cast<const void*>(&empty_byte)
+                     : static_cast<const void*>(replay.data());
+  sqlite3_bind_blob(stmt.stmt, 6, blob, static_cast<int>(replay.size()),
+                    SQLITE_TRANSIENT);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] insert arena replay failed: %s\n",
+                 sqlite3_errmsg(db_));
+    return 0;
+  }
+  const uint64_t uid = static_cast<uint64_t>(sqlite3_last_insert_rowid(db_));
+  Statement prune(db_,
+                  "DELETE FROM arena_replay WHERE uid NOT IN "
+                  "(SELECT uid FROM arena_replay ORDER BY uid DESC LIMIT ?1)");
+  prune.BindInt(1, static_cast<int>(kArenaReplayHistory));
+  if (sqlite3_step(prune.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] prune arena replay failed: %s\n",
+                 sqlite3_errmsg(db_));
+  }
+  return uid;
+}
+
+std::vector<Repository::ArenaReplay> Repository::LoadRecentArenaReplays() {
+  std::vector<ArenaReplay> rows;
+  Statement stmt(db_,
+                 "SELECT uid,winner_name,loser_name,winner_rank,created_at "
+                 "FROM arena_replay ORDER BY uid DESC LIMIT ?1");
+  stmt.BindInt(1, static_cast<int>(kArenaReplayHistory));
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    ArenaReplay row;
+    row.uid = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 0));
+    const auto* winner =
+        reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 1));
+    const auto* loser =
+        reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 2));
+    row.winner_name = winner == nullptr ? "" : winner;
+    row.loser_name = loser == nullptr ? "" : loser;
+    row.winner_rank = static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 3));
+    row.created_at =
+        static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 4));
+    rows.push_back(std::move(row));
+  }
+  return rows;
+}
+
+std::optional<std::vector<uint8_t>> Repository::LoadArenaReplay(uint64_t uid) {
+  Statement stmt(db_, "SELECT replay FROM arena_replay WHERE uid=?1");
+  stmt.BindInt64(1, static_cast<int64_t>(uid));
+  if (sqlite3_step(stmt.stmt) != SQLITE_ROW) return std::nullopt;
+  const void* blob = sqlite3_column_blob(stmt.stmt, 0);
+  const int bytes = sqlite3_column_bytes(stmt.stmt, 0);
+  if (bytes <= 0 || blob == nullptr) return std::nullopt;
+  const auto* begin = static_cast<const uint8_t*>(blob);
+  return std::vector<uint8_t>(begin, begin + bytes);
 }
 
 std::map<int64_t, Repository::FriendEnergy> Repository::LoadFriendEnergy(

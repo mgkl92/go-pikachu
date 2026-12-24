@@ -909,6 +909,23 @@ void WriteTeamStructDatas(SerBuffer* out, const BattleTeam& player,
   WriteTeamReplay(out, frame);
 }
 
+// Persist one arena battle's structDatas for the 0x2A37 list / 0x2A39 replay.
+// Reports are a global feed in this single-player world: there is no official
+// top-8 bracket model, so every arena fight (NPC or real rival) is appended and
+// the repository keeps the newest kArenaReplayHistory rows.
+void StoreArenaReplay(Repository* repository, int64_t role_id,
+                      const std::string& winner_name,
+                      const std::string& loser_name, uint16_t winner_rank,
+                      uint32_t created_at, const std::vector<uint8_t>& replay) {
+  if (repository == nullptr || replay.empty()) return;
+  const uint64_t uid = repository->AppendArenaReplay(
+      role_id, winner_name, loser_name, winner_rank, created_at, replay);
+  if (uid == 0) {
+    std::printf("[world] failed to store arena replay for role=%lld\n",
+                static_cast<long long>(role_id));
+  }
+}
+
 // One xml/task row's state for one role, as `sc_task_get_info` (0x4E88) sends it
 // and as the 任务 panel's cells read it (PM_TaskServerData +0x1c status / +0x20
 // value).
@@ -2163,6 +2180,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleSetGuideState: OnRoleSetGuideState(session, in, out); break;
     case kCmdPvpGetList: OnPvpGetList(session, in, out); break;
     case kCmdPvpFight: OnPvpFight(session, in, out); break;
+    case kCmdPvpGetFirstEightReplays: OnPvpGetFirstEightReplays(session, in, out); break;
+    case kCmdPvpEightReplay: OnPvpEightReplay(session, in, out); break;
     case kCmdPvpFreeFight: OnPvpFreeFight(session, in, out); break;
     case kCmdPvpGetFreeFightLevel: OnPvpGetFreeFightLevel(session, in, out); break;
     case kCmdStoneInfo: OnStoneInfo(session, in, out); break;
@@ -8594,15 +8613,27 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   damage_dealt = std::min<uint32_t>(damage_dealt, enemy.max_hp);
   if (damage_dealt == 0) damage_dealt = 1;
 
+  SerBuffer replay;
+  if (team_battle) {
+    WriteTeamStructDatas(&replay, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(&replay, player, enemy, result, damage_dealt, enemy.max_hp,
+                     result.win);
+  }
+  const std::string winner_name =
+      result.win ? role->name : std::string(npc.name);
+  const std::string loser_name =
+      result.win ? std::string(npc.name) : role->name;
+  const uint16_t winner_rank = result.win ? role->pvp_rank : npc_rank;
+  StoreArenaReplay(repository_, role->id, winner_name, loser_name, winner_rank,
+                   static_cast<uint32_t>(now), replay.raw());
+
   out->WriteU8(kPvpFightOk);
   // u16 flag: 0 makes sc_pvp_fight return without building the scene (the
   // 0x1c7633c `cbz` branch), 1 means "the fight packet follows".
   out->WriteU16(1);
-  if (team_battle) {
-    WriteTeamStructDatas(out, player_team, enemy_team, result);
-  } else {
-    WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
-  }
+  const auto replay_bytes = replay.data();
+  out->raw().insert(out->raw().end(), replay_bytes.begin(), replay_bytes.end());
   out->WriteU16(role->pvp_rank);  // new rank (manager+0x18)
   out->WriteU32(medal);           // 竞技场奖章: TK_SceneGame::setReward(w1, w2)
   out->WriteU32(badge);           // 徽章 (both drawn on the result page)
@@ -8623,6 +8654,56 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<long long>(role->id), target_id, npc_rank, role->pvp_rank,
               result.win ? 1 : 0, result.rounds, medal, badge,
               ArenaTimesLeft(*role, today));
+}
+
+void World::OnPvpGetFirstEightReplays(SessionState* session, SerBuffer* in,
+                                      SerBuffer* out) {
+  (void)in;  // cs_pvp_get_first_eight_replays carries no parameters
+  const Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  // sc_pvp_get_first_eight_replays (0x2A37): TK_LyaerReportTop8::setData reads a
+  // bare u16 count (no status byte) and installSingleData then reads
+  //   string winner, string loser, u16 winnerRank, u16 unused, u64 uid, u32 time
+  // per row. setData caps the client loop at 10; our feed is capped at 8.
+  const std::vector<Repository::ArenaReplay> rows =
+      repository_->LoadRecentArenaReplays();
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const Repository::ArenaReplay& row : rows) {
+    out->WriteString(row.winner_name);
+    out->WriteString(row.loser_name);
+    out->WriteU16(row.winner_rank);
+    out->WriteU16(0);  // +0x12 is copied but never read by the shipped client
+    out->WriteU64(row.uid);
+    out->WriteU32(row.created_at);
+  }
+}
+
+void World::OnPvpEightReplay(SessionState* session, SerBuffer* in,
+                             SerBuffer* out) {
+  // cs_pvp_eight_replay (0x2A39) writes one u64 report uid. On success 0x2A3A is
+  // u8 1 followed directly by the stored structDatas body (TK_PvpTable and
+  // PM_ChampionshipFunctionDialog::sc_pvp_eight_replay hand the same buffer to
+  // TK_NetStructFight::sc_fight_request); status 2 shows the client's message.
+  const Role* role = RoleOf(session);
+  uint64_t uid = 0;
+  if (role == nullptr || !in->ReadU64(&uid)) {
+    out->WriteU8(kPvpEightReplayFailed);
+    return;
+  }
+  const std::optional<std::vector<uint8_t>> replay =
+      repository_->LoadArenaReplay(uid);
+  if (!replay.has_value() || replay->empty()) {
+    out->WriteU8(kPvpEightReplayFailed);
+    return;
+  }
+  out->WriteU8(kPvpEightReplayOk);
+  out->raw().insert(out->raw().end(), replay->begin(), replay->end());
+  std::printf("[world] arena replay role=%lld uid=%llu bytes=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(uid), replay->size());
 }
 
 void World::OnPvpGetFreeFightLevel(SessionState* session, SerBuffer* in,
@@ -8766,13 +8847,23 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
   damage_dealt = std::min<uint32_t>(damage_dealt, enemy.max_hp);
   if (damage_dealt == 0) damage_dealt = 1;
 
+  SerBuffer replay;
+  if (team_battle) {
+    WriteTeamStructDatas(&replay, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(&replay, player, enemy, result, damage_dealt, enemy.max_hp,
+                     result.win);
+  }
+  const std::string winner_name = result.win ? role.name : rival->name;
+  const std::string loser_name = result.win ? rival->name : role.name;
+  const uint16_t winner_rank = result.win ? role.pvp_rank : rival->pvp_rank;
+  StoreArenaReplay(repository_, role.id, winner_name, loser_name, winner_rank,
+                   static_cast<uint32_t>(now), replay.raw());
+
   out->WriteU8(kPvpFightOk);
   out->WriteU16(1);  // 1 = the fight packet follows (0 aborts without a scene)
-  if (team_battle) {
-    WriteTeamStructDatas(out, player_team, enemy_team, result);
-  } else {
-    WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp, result.win);
-  }
+  const auto replay_bytes = replay.data();
+  out->raw().insert(out->raw().end(), replay_bytes.begin(), replay_bytes.end());
   out->WriteU16(role.pvp_rank);  // new rank (manager+0x18)
   out->WriteU32(medal);           // 竞技场奖章
   out->WriteU32(badge);           // 徽章

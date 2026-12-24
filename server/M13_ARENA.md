@@ -15,6 +15,7 @@
 | 13.5 | 每日排名奖励（面板的「今日奖励 / 距离下次领奖」，无客户端领奖命令）| 跨天后登录，分类 1 收到「竞技场每日结算」邮件（80 钻石 / 20 竞技场奖章 / 20 徽章），领取后三个货币到账；同一天不重复发 | **已落地并真机验**（`M10_MAIL.md` §7）|
 | 13.4 | **真人对手**（`0x2A31`/`0x2A34` 直接打库里别的 role 行）| 第二个账号登录一次就能在主号的列表里看到并打到它；向上赢两边名次互换；重启后两边都在；规格 §4.2 | **已落地**（2026-11-15，`PLAN_B` 批 5 切片 1）|
 | 13.6 | 免费挑战 `cs_pvp_free_fight` 0x2A3B / `cs_pvp_get_free_fight_level` 0x2A3D | 45 级才开；面板按钮只在解锁后出现；0x2A3B 返回可播放的友方战斗且不扣次数/不改排名/不发奖 | **已落地**（2026-12，协议+切片）|
+| 13.7 | 前八战报/回放 `cs_pvp_get_first_eight_replays` 0x2A36 / `cs_pvp_eight_replay` 0x2A39 | 0x2A37 列出最近战报（胜者/败者/胜者排名/uid/时间），0x2A39 返回可播放的 structDatas 回放；战报与回放跨 SIGKILL 保留，未知 uid 回 2 | **已落地**（schema v60，协议+切片+持久化）|
 
 ## 2. 入口（真机已探通）
 
@@ -153,6 +154,51 @@ status == 1:
   `ResolveTeamBattle` + `WriteTeamStructDatas`；切片断言回放结构（兵表/动作/win）
   且 `role_info` 的次数、奖章、徽章、金币、钻石全部不变。
 
+### 3.6 前八战报与回放（13.7）—— `0x2A36` / `0x2A39`
+
+- 两个入口共用同一对协议：`TK_PvpTable` 和 `PM_ChampionshipFunctionDialog`
+  都调用 `cs_pvp_get_first_eight_replays (0x2A36，空)` 与
+  `cs_pvp_eight_replay (0x2A39，{u64 reportUid})`；回包分别为 `0x2A37` / `0x2A3A`
+  （`TK_PvpTable/cs_pvp_get_first_eight_replays.c @0x1f29a1c`、
+  `TK_PvpTable/cs_pvp_eight_replay.c @0x1f29c08`、
+  `PM_Championship/cs_pvp_*` 同签名）。
+- `0x2A37`（`sc_pvp_get_first_eight_replays`）没有 status 前缀。
+  `TK_LyaerReportTop8::setData @0x1e2d364` 先读 `u16 count`（客户端上限 10），
+  `installSingleData @0x1e2d960` 逐行读：
+  ```
+  string winner          // TK_NodeReportBox::setReportInfo 的 email tid 301 第 1 个 %s
+  string loser           // tid 301 第 2 个 %s
+  u16    winnerRank      // tid 301 第 3 个 %s 后 %d：胜者排位升到
+  u16    unused          // 客户端只复制到 +0x1e2，从未读取；服务端发 0
+  u64    reportUid       // TK_NodeReportBox+0x1c8 (setReportUid)
+  u32    timestamp       // TK_NodeReportBox+0x1f8 (setTime)
+  ```
+  `TK_NodeReportBox::setReportInfo @0x1ef1aa8` 用 `email_content.xml` 的
+  tid `0x12d`（301：训练师%s将训练师%s击败，训练师%s排位上升到：%d）格式化前
+  4 项，并把 uid/timestamp 分别存进 `setReportUid` / `setTime`；因此列表里的
+  `winner/loser/winnerRank` 必须按胜者口径填。
+- `0x2A3A`（`sc_pvp_eight_replay`）：`u8 status`；`status == 2` 走
+  `TK_Message::showMessage` 错误提示，其余值直接交给
+  `TK_NetStructFight::sc_fight_request` 读 `structDatas`（没有 `0x2A35` 的
+  `u16 flag`、排名或奖励字段）。成功回 `u8 1 + structDatas`，未知 uid 回
+  `u8 2`。`TK_PvpTable/sc_pvp_eight_replay @0x1f29d48` 与
+  `PM_ChampionshipFunctionDialog/sc_pvp_eight_replay @0x13054f8` 对 status 的
+  分支一致。
+- 服务端模型（单机服）：`arena_replay` 表（schema v60）保存每场竞技场战斗的
+  `uid`（自增）、`role_id`（发起者，审计用）、`winner_name`、`loser_name`、
+  `winner_rank`、`created_at` 和 `replay BLOB`；全局 feed 只保留最近
+  `kArenaReplayHistory = 8` 条（`AppendArenaReplay` 插入后裁剪）。
+  - 官方“前八名”的具体筛选规则没有反编译证据，单机服没有真实的 top-8
+    赛制；这里采用可验证的“库里最近 8 场竞技场战斗”全局战报流，NPC 与真人
+    对手战斗都会入表。
+  - `OnPvpFight`（NPC）与 `FightRealRival`（真人）把已经写进 `0x2A35` 的同一份
+    `structDatas`（1v1 或 6v6）存为 BLOB，再原样从 `0x2A3A` 返回；不重算战斗，
+    因此回放与当次结算逐字节一致。
+  - 发起者输给 NPC/真人时，`winner = npc.name / rival.name`、`winner_rank =
+    npc_rank / rival.pvp_rank`；胜利时 `winner = role.name`、
+    `winner_rank = role.pvp_rank`（向上赢已更新后的名次）。
+  - `0x2A36`/`0x2A39` 只读；不扣次数、不改排名、不发奖、不写角色行。
+
 ## 4. 服务端模型（13.1 / 13.2 / 13.3）
 
 对手有两类：**库里已经存在的角色**（别的账号登录过一次留下的 role 行，在线离线都算）
@@ -262,14 +308,17 @@ README 里这是「真人对战」；对单机服来说「真人」= **库里另
 | `tools/vertical_slice.py`（步骤 20b）| `0x29D0` 用 ShopId 20000 买 52003×2：status 1、`pvp_point` -60、背包 20018 +2、金币/钻石不动、`0x27C3` 推的数额等于快照；`0x29CE` 出现 `(20000, 52003, 2)`；100 万奖章的商品回 6 且不扣钱；同一 goods 走 22001 回 0 |
 | `tools/persistence_check.py`（阶段 17）| 把 `pvp_point=100` 写进库 → 买 52003×2（-60）→ SIGKILL 重启：余额 40、背包 20018 两个、`0x29CE` 仍报 2 |
 | `tools/persistence_check.py`（阶段 18）/ `tools/vertical_slice.py`（步骤 13h）| 13.5 每日排名奖励：跨天登录收到 `[(20008,80),(20041,20),(20006,20)]` 邮件、领取后三个货币到账、SIGKILL 不重发；邮件发 `20006`/`20041` 时它们算货币不算背包（详见 `M10_MAIL.md` §7）|
+| `tools/vertical_slice.py`（步骤 20r）| 13.7 战报/回放：新库第一次 `0x2A36` 为空；`0x2A35` 打完一场后 `0x2A37` 只有 1 条且 `winner/loser/winner_rank` 按胜负口径正确、`unused=0`、`uid/time>0`；`0x2A39` 返回的 `structDatas`（fighters/actions/win）与 `0x2A35` 当次战斗逐字段一致、`trailing=0`；未知 uid 回 `2` 且无尾随 |
+| `tools/persistence_check.py`（阶段 16）| 13.7 战报/回放：`0x2A34` 后 `0x2A37` 有该场记录且 `0x2A39` 回放一致；SIGKILL 重启后列表（winner/loser/rank/uid/time）与回放 fighters/actions/win 均仍在；v59 fixture 幂等迁移到 v60 并建 `arena_replay`，新角色空列表、未知 uid 回 2 |
 | 真机 | 竞技场面板 `商店` (250,390) → 竞技场商店（标题「竞技场商店」，右上「拥有 140」）→ `转生材料` 页签 → 月亮精华 30 → 数量框 → `购买` (450,1400) → 服务端 `shop=20000 goods=52003 money_type=11 cost=30 pvp_point=140->110`，面板「拥有」**当场变 110**，库 `role.pvp_point=110` / `item 20018 ×1` / `shop_purchase (1,52003,1)` |
 | 真机（道具同步）| 再买一次（110→80）：回包后紧跟 `push cmd=0x2975 out=48B`（= 2 + 8 + 38，一个“stack”），不重登直接开背包，月亮精华 `×1 → ×2`；库 `item 20018 = 2` |
 | 真机 | 竞技场面板 5 行对手、`当前排名 1996 / 历史最高 1996 / 剩余次数 11/15`；点 `决斗` → 战斗 → 结算页 `胜利 / 徽章 700 / 竞技场奖章 140 / 排名变化 1998→1996` → `确定` → 排名提升弹窗 → 退出重进面板数字全部对上 |
 
 ## 6. 缺口
 
-1. 对手是库里的真 role 行 + NPC 补位（§4.2），没有 PVP 战报（`0x2A35` 的 `flag=0`
-   分支没发过）、没有换一批（0x2A31 每次返回同一批）。
+1. 对手是库里的真 role 行 + NPC 补位（§4.2）；`0x2A35` 的 `flag=0` 分支仍没发过，
+   没有换一批（0x2A31 每次返回同一批）。PVP 前八战报/回放（13.7）已落地为
+   “库里最近 8 场竞技场战斗”的全局 feed（官方 top-8 筛选规则无证据）。
 2. `cs_pvp_fight`（13.2）的回包布局还没逐个字段钉；`protocol.yaml` 只给了
    6 个 `Read*`，不可信（道馆 fight 就错成 int）。
 3. 「今日奖励 80 钻石 / 20 / 20」和 `距离下次领奖` 是客户端本地倒计时 +
