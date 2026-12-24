@@ -2161,6 +2161,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdTrainerBattleUnlock: OnTrainerBattleUnlock(session, in, out); break;
     case kCmdGerPosList: OnGerPosList(session, in, out); break;
     case kCmdGerStandup: OnGerStandup(session, in, out); break;
+    case kCmdGerSell: OnGerSell(session, in, out); break;
     case kCmdGerMovePos: OnGerMovePos(session, in, out); break;
     case kCmdGerUnload: OnGerUnload(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
@@ -2367,6 +2368,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemDownEquip: OnItemDownEquip(session, in, out); break;
     case kCmdItemUpEquip: OnItemUpEquip(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
+    case kCmdItemSell: OnItemSell(session, in, out); break;
     case kCmdItemDecompose: OnItemDecompose(session, in, out); break;
     case kCmdItemDecomposeByMoney: OnItemDecomposeByMoney(session, in, out); break;
     case kCmdItemDecomposeAgain: OnItemDecomposeAgain(session, in, out); break;
@@ -6570,6 +6572,86 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU32(gained);
 }
 
+void World::OnItemSell(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kSellMissing);
+    return;
+  }
+  uint16_t count = 0;
+  if (!in->ReadU16(&count) || count == 0 || count > kSellMaxUids) {
+    out->WriteU8(kSellMissing);
+    return;
+  }
+  struct SoldItem {
+    uint32_t item_id = 0;
+    uint32_t sold = 0;
+  };
+  std::vector<SoldItem> sales;
+  sales.reserve(count);
+  std::unordered_set<uint32_t> seen;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint64_t uid = 0;
+    if (!in->ReadU64(&uid) || uid == 0 || uid > UINT32_MAX) {
+      out->WriteU8(kSellMissing);
+      return;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(uid);
+    if (!seen.insert(item_id).second) {
+      out->WriteU8(kSellMissing);
+      return;
+    }
+    const ItemStack* stack = role->FindItem(item_id);
+    if (stack == nullptr) {
+      out->WriteU8(kSellMissing);
+      return;
+    }
+    const ItemProto* proto = catalog_->FindItem(item_id);
+    if (!catalog_->IsSaleItem(item_id) || proto == nullptr) {
+      out->WriteU8(kSellUnsellable);
+      return;
+    }
+    sales.push_back(SoldItem{item_id, stack->count});
+  }
+  uint64_t total = 0;
+  for (const SoldItem& sale : sales) {
+    const ItemProto* proto = catalog_->FindItem(sale.item_id);
+    if (proto == nullptr) {
+      out->WriteU8(kSellUnsellable);
+      return;
+    }
+    const uint64_t line = static_cast<uint64_t>(proto->cost) * sale.sold;
+    if (total > UINT64_MAX - line) {
+      out->WriteU8(kSellUnsellable);
+      return;
+    }
+    total += line;
+  }
+  if (role->gold < 0 ||
+      total > static_cast<uint64_t>(INT64_MAX - role->gold)) {
+    out->WriteU8(kSellUnsellable);
+    return;
+  }
+  for (const SoldItem& sale : sales) {
+    (void)role->ConsumeItem(sale.item_id, sale.sold);
+  }
+  role->gold += static_cast<int64_t>(total);
+  repository_->SaveRole(*role);
+  PushCurrency(session);
+  out->WriteU8(kSellOk);
+  out->WriteU16(static_cast<uint16_t>(sales.size()));
+  for (const SoldItem& sale : sales) {
+    out->WriteU8(1);  // kind 1 = item, read by PM_LayerSale::sc_item_sell
+    out->WriteU16(static_cast<uint16_t>(sale.item_id));
+    out->WriteU32(sale.sold);
+  }
+  out->WriteU32(static_cast<uint32_t>(total));
+  std::printf("[world] item sell role=%lld items=%zu gold=%lld total=%llu\n",
+              static_cast<long long>(role->id), sales.size(),
+              static_cast<long long>(role->gold),
+              static_cast<unsigned long long>(total));
+}
+
 void World::OnItemDecompose(SessionState* session, SerBuffer* in, SerBuffer* out) {
   Role* role = RoleOf(session);
   auto fail = [&]() { out->WriteU8(kDecomposeFail); };
@@ -7624,6 +7706,117 @@ void World::OnCombineDo(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<unsigned>(param2), static_cast<unsigned>(param3),
               static_cast<unsigned>(count), static_cast<unsigned long long>(plan.gold_cost),
               plan.add_gers.size(), plan.add_items.size());
+}
+
+void World::OnGerSell(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kSellMissing);
+    return;
+  }
+  uint16_t count = 0;
+  if (!in->ReadU16(&count) || count == 0 || count > kSellMaxUids) {
+    out->WriteU8(kSellMissing);
+    return;
+  }
+  struct SoldGer {
+    uint64_t uid = 0;
+    uint16_t type_id = 0;
+    uint32_t price = 0;
+  };
+  std::vector<SoldGer> sales;
+  sales.reserve(count);
+  std::unordered_set<uint64_t> seen;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint64_t uid = 0;
+    if (!in->ReadU64(&uid) || uid == 0 ||
+        uid > static_cast<uint64_t>(INT64_MAX) || !seen.insert(uid).second) {
+      out->WriteU8(kSellMissing);
+      return;
+    }
+    Ger* ger = role->FindGer(static_cast<int64_t>(uid));
+    if (ger == nullptr) {
+      out->WriteU8(kSellMissing);
+      return;
+    }
+    const uint32_t price = catalog_->GerSalePrice(ger->type_id);
+    if (price == 0) {
+      out->WriteU8(kSellUnsellable);
+      return;
+    }
+    sales.push_back(SoldGer{uid, static_cast<uint16_t>(ger->type_id), price});
+  }
+  uint64_t total = 0;
+  for (const SoldGer& sale : sales) total += sale.price;
+  if (role->gold < 0 ||
+      total > static_cast<uint64_t>(INT64_MAX - role->gold)) {
+    out->WriteU8(kSellUnsellable);
+    return;
+  }
+  // cs_ger_sell selects each spirit once; aggregate the response by type so
+  // the title/detail rows group identical blocks (TK_GerManager::sc_ger_sell
+  // formats one `sold <name> x<count>` row per response entry).
+  std::vector<std::pair<uint16_t, uint32_t>> rows;
+  for (const SoldGer& sale : sales) {
+    auto it = std::find_if(rows.begin(), rows.end(),
+                           [&sale](const auto& row) {
+                             return row.first == sale.type_id;
+                           });
+    if (it == rows.end()) {
+      rows.emplace_back(sale.type_id, 1);
+    } else {
+      ++it->second;
+    }
+  }
+  for (const SoldGer& sale : sales) {
+    role->gers.erase(
+        std::remove_if(role->gers.begin(), role->gers.end(),
+                       [&sale](const Ger& ger) {
+                         return static_cast<uint64_t>(ger.id) == sale.uid;
+                       }),
+        role->gers.end());
+    for (int64_t& slot : role->formation) {
+      if (slot == static_cast<int64_t>(sale.uid)) {
+        slot = 0;
+        role->formation_dirty = true;
+      }
+    }
+    for (int64_t& slot : role->mirage_team) {
+      if (slot == static_cast<int64_t>(sale.uid)) {
+        slot = 0;
+        role->mirage_team_dirty = true;
+      }
+    }
+  }
+  bool equips_changed = false;
+  for (auto it = role->equips.begin(); it != role->equips.end();) {
+    const bool sold = std::any_of(
+        sales.begin(), sales.end(), [&it](const SoldGer& sale) {
+          return sale.uid == it->second.ger_id;
+        });
+    if (sold) {
+      it = role->equips.erase(it);
+      equips_changed = true;
+    } else {
+      ++it;
+    }
+  }
+  if (equips_changed) role->equips_dirty = true;
+  role->gold += static_cast<int64_t>(total);
+  repository_->SaveRole(*role);
+  for (const SoldGer& sale : sales) PushGerRemoved(session, sale.uid);
+  if (equips_changed) PushEquips(session, /*pre_push=*/false);
+  PushCurrency(session);
+  out->WriteU8(kSellOk);
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const auto& [type_id, sold] : rows) {
+    out->WriteU8(2);  // kind 2 = spirit, read by PM_LayerSale::sc_ger_sell
+    out->WriteU16(type_id);
+    out->WriteU32(sold);
+  }
+  std::printf("[world] ger sell role=%lld gers=%zu gold=%lld\n",
+              static_cast<long long>(role->id), sales.size(),
+              static_cast<long long>(role->gold));
 }
 
 void World::OnGerMirrorInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {

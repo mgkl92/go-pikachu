@@ -169,6 +169,16 @@ inline constexpr uint16_t kCmdGerStandup = 0x28A7;   // -> 0x28A8
 inline constexpr uint16_t kCmdGerMovePos = 0x28A9;   // -> 0x28AA
 inline constexpr uint16_t kCmdGerUnload = 0x28ED;    // -> 0x28EE
 inline constexpr uint16_t kCmdGerDetail = 0x28B0;
+// cs_ger_sell (0x28AE) sends {u16 count, count x u64 gerUID}; 0x28AF answers
+// {u8 status, [u16 n, n x {u8 kind=2, u16 typeID, u32 count}]}.
+inline constexpr uint16_t kCmdGerSell = 0x28AE;   // -> 0x28AF
+inline constexpr uint16_t kScGerSell = 0x28AF;
+// ItemManager::sc_item_sell and TK_GerManager::sc_ger_sell share the three
+// xml/description/item_sell_result status codes.
+inline constexpr uint8_t kSellOk = 1;
+inline constexpr uint8_t kSellMissing = 2;
+inline constexpr uint8_t kSellUnsellable = 3;
+inline constexpr uint16_t kSellMaxUids = 1000;
 // cs_ger_intelligence_up_preview (0x2902) is {u64 gerUID} (the spirit's uid, not
 // its type id; TK_GerManager::cs_ger_intelligence_up_preview @0x1ea34d4 writes
 // one WriteUINT64). 0x2903 sc_ger_intelligence_up_preview @0x1ea35a4 reads
@@ -2422,6 +2432,10 @@ inline constexpr uint8_t kBossBoxLocked = 6;
 inline constexpr uint8_t kBossRewardOk = 1;
 inline constexpr uint8_t kBossRewardRefused = 2;
 inline constexpr uint16_t kCmdItemBag = 0x2969;
+// cs_item_sell (0x296F) sends {u16 count, count x u64 itemUID}; 0x2970 answers
+// {u8 status, [u16 n, n x {u8 kind=1, u16 itemID, u32 count}, u32 totalGold]}.
+inline constexpr uint16_t kCmdItemSell = 0x296F;  // -> 0x2970
+inline constexpr uint16_t kScItemSell = 0x2970;
 // Server-initiated full bag refresh that mirrors cs_item_bag's reply payload
 // (TK_SceneLoading::initData also waits for this during loading).
 inline constexpr uint16_t kScItemBag = 0x2984;
@@ -3304,6 +3318,7 @@ class World {
   void OnItemDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemSell(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecompose(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecomposeByMoney(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecomposeAgain(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3315,6 +3330,7 @@ class World {
   void OnCombineDoMega(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnCombineDecomposeBirds(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnCombineEvolution(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerSell(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerMirrorInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerMirrorConvert(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerMirrorCommit(SessionState* session, SerBuffer* in, SerBuffer* out);

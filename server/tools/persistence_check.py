@@ -170,6 +170,13 @@ What the check owns:
      0x2A37) lists winner/loser/rank/uid/time and cs_pvp_eight_replay (0x2A39 ->
      0x2A3A) replays the same body after a SIGKILL; unknown uids answer 2 and a
      v59 fixture gains the arena_replay table.
+  41. M51 背包/精灵出售 (phase 86, schema v60): cs_item_sell (0x296F ->
+     0x2970) consumes whole xml/saleitem stacks at item Cost and answers
+     {status, u16 rows [kind=1, itemID, count], u32 totalGold};
+     cs_ger_sell (0x28AE -> 0x28AF) sells getSalePrice types 2..9 (shop goods
+     12001..12008, 500 金币), groups rows by type, pushes 0x28BE deletions and
+     0x277D 金币; both walk and persist the role gold/item/ger rows across
+     SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -196,7 +203,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             read_fight_actions,
                             bag_items, battle_progress, login_summary, read_gold,
                             ger_adds, item_pushes,
-                            role_snapshot, shop_buy,
+                            role_snapshot, shop_buy, currency_pushes,
                             shop_buy_num,
                             shop_encounter, shop_refresh,
                             shop_family_limit_info, shop_family_limit_buy,
@@ -10265,6 +10272,135 @@ def main() -> int:
             and m86_unknown["trailing"] == 0,
             f"version={m86_version} tables={m86_tables} cols={m86_cols} "
             f"reports={m86_reports}/{m86_reports_done} unknown={m86_unknown}")
+
+        print("phase 86: M51 背包/精灵出售 (0x296F/0x28AE) 与金币/物品/精灵持久化 (schema v60)")
+        sale86_acct = account + "sale86"
+        sale86_probe = login(args.port, sale86_acct)
+        sale86_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        sale86_role_id = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (sale86_acct,)).fetchone()[0]
+        con.execute("UPDATE role SET gold=1000 WHERE id=?", (sale86_role_id,))
+        con.executemany(
+            "INSERT INTO item(role_id,item_id,count) VALUES(?,?,?)",
+            [(sale86_role_id, 33107, 5), (sale86_role_id, 33108, 2),
+             (sale86_role_id, 10101, 1)])
+        con.executemany(
+            "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?,?,1,1,0)",
+            [(sale86_role_id, 2), (sale86_role_id, 2),
+             (sale86_role_id, 9)])
+        con.commit()
+        con.close()
+        server.start()
+        sale86 = login(args.port, sale86_acct)
+        sale86.call(CMD_VERSION)
+        sale86.pushes.clear()
+
+        def sale86_item(cli: "Client", uids: list[int]):
+            payload = struct.pack(">H", len(uids))
+            payload += b"".join(struct.pack(">Q", uid) for uid in uids)
+            rr = Reader(cli.call(0x296F, payload).payload)
+            status = rr.u8()
+            rows = []
+            total = None
+            if status == 1:
+                rows = [(rr.u8(), rr.u16(), rr.u32())
+                        for _ in range(rr.u16())]
+                total = rr.u32()
+            assert rr.pos == len(rr.data)
+            return status, rows, total
+
+        def sale86_ger(cli: "Client", uids: list[int]):
+            payload = struct.pack(">H", len(uids))
+            payload += b"".join(struct.pack(">Q", uid) for uid in uids)
+            rr = Reader(cli.call(0x28AE, payload).payload)
+            status = rr.u8()
+            rows = []
+            if status == 1:
+                rows = [(rr.u8(), rr.u16(), rr.u32())
+                        for _ in range(rr.u16())]
+            assert rr.pos == len(rr.data)
+            return status, rows
+
+        sale86_bag0 = dict(bag_items(sale86))
+        sale86_gers0 = ger_records(sale86)
+        sale86_coin0 = role_snapshot(sale86)["coin"]
+        sale86_type2 = [rec["ger_id"] for rec in sale86_gers0
+                        if rec["type_id"] == 2]
+        sale86_type9 = [rec["ger_id"] for rec in sale86_gers0
+                        if rec["type_id"] == 9]
+        sale86.call(CMD_VERSION)
+        sale86.pushes.clear()
+        sale86_sold_item = sale86_item(sale86, [33107])
+        sale86_push1 = currency_pushes(sale86)
+        sale86.pushes.clear()
+        sale86_coin1 = role_snapshot(sale86)["coin"]
+        sale86_pushes_after_item = list(sale86.pushes)
+        sale86_sold_ger = sale86_ger(sale86, [sale86_type2[0]])
+        sale86_push2 = currency_pushes(sale86)
+        sale86_ger_del = [p for p in sale86.pushes if p.cmd == 0x28BE]
+        sale86.pushes.clear()
+        sale86_coin2 = role_snapshot(sale86)["coin"]
+        sale86_bag1 = dict(bag_items(sale86))
+        sale86_gers1 = ger_records(sale86)
+        sale86.close()
+        sale86_ok = (
+            sale86_coin0 == 1000
+            and sale86_bag0 == {3503: 1, 32128: 5, 33107: 5, 33108: 2,
+                                10101: 1}
+            and sorted(rec["type_id"] for rec in sale86_gers0)
+                == [2, 2, 9, 5020]
+            and sale86_sold_item == (1, [(1, 33107, 5)], 500)
+            and sale86_push1[0] == 1500 and sale86_coin1 == 1500
+            and sale86_sold_ger == (1, [(2, 2, 1)])
+            and sale86_push2[0] == 2000 and sale86_coin2 == 2000
+            and len(sale86_ger_del) == 1
+            and sale86_pushes_after_item == []
+            and sale86_bag1 == {3503: 1, 32128: 5, 33108: 2, 10101: 1}
+            and sorted(rec["type_id"] for rec in sale86_gers1)
+                == [2, 9, 5020])
+        failures += not step(
+            "M51 item/ger sell charges full stacks for 金币 and survives SIGKILL",
+            sale86_ok,
+            f"coin={sale86_coin0}->{sale86_coin1}->{sale86_coin2} "
+            f"bag={sale86_bag0}->{sale86_bag1} "
+            f"ger={[r['type_id'] for r in sale86_gers0]}->"
+            f"{[r['type_id'] for r in sale86_gers1]} "
+            f"item={sale86_sold_item} ger_sale={sale86_sold_ger} "
+            f"push1={sale86_push1} push2={sale86_push2}")
+        con = sqlite3.connect(args.db)
+        sale86_db_gold = con.execute(
+            "SELECT gold FROM role WHERE id=?", (sale86_role_id,)).fetchone()[0]
+        sale86_db_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? ORDER BY item_id",
+            (sale86_role_id,)).fetchall()
+        sale86_db_gers = con.execute(
+            "SELECT type_id,COUNT(*) FROM ger WHERE role_id=? "
+            "GROUP BY type_id ORDER BY type_id",
+            (sale86_role_id,)).fetchall()
+        con.close()
+        server.start()
+        sale86_reload = login(args.port, sale86_acct)
+        sale86_reload_coin = role_snapshot(sale86_reload)["coin"]
+        sale86_reload_bag = dict(bag_items(sale86_reload))
+        sale86_reload_gers = sorted(
+            rec["type_id"] for rec in ger_records(sale86_reload))
+        sale86_reload.close()
+        failures += not step(
+            "M51 sale result is in the role/item/ger tables and reloads cleanly",
+            sale86_db_gold == 2000
+            and sale86_db_items == [(3503, 1), (10101, 1), (32128, 5),
+                                    (33108, 2)]
+            and sale86_db_gers == [(2, 1), (9, 1), (5020, 1)]
+            and sale86_reload_coin == 2000
+            and sale86_reload_bag == {3503: 1, 32128: 5, 33108: 2, 10101: 1}
+            and sale86_reload_gers == [2, 9, 5020],
+            f"db_gold={sale86_db_gold} db_items={sale86_db_items} "
+            f"db_gers={sale86_db_gers} reload_coin={sale86_reload_coin} "
+            f"reload_bag={sale86_reload_bag} "
+            f"reload_gers={sale86_reload_gers}")
 
     finally:
         server.stop()

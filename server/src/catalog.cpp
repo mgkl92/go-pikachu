@@ -1597,10 +1597,25 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       item.type = static_cast<uint16_t>(ToU32(row.Get("Type")));
       item.star = static_cast<uint8_t>(ToU32(row.Get("Star")));
       item.sub_star = static_cast<uint8_t>(ToU32(row.Get("SubStar")));
+      item.cost = ToU32(row.Get("Cost"));
       if (const std::string* name = row.Get("Name")) item.name = *name;
       if (item.id == 0) continue;
       items_by_type_[item.type].push_back(item.id);
       items_[item.id] = std::move(item);
+    }
+    // xml/saleitem is a one-column TSV after three header rows (`saleitem` /
+    // `物品id` / `INT`). Only numeric data rows name sellable items.
+    const TsvTable sale_items =
+        ParseTsv(ReadFile(decoded_dir + "/xml/saleitem"));
+    for (const std::vector<std::string>& row : sale_items.rows) {
+      if (row.empty() || row[0].empty() ||
+          !std::all_of(row[0].begin(), row[0].end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        continue;
+      }
+      const uint32_t item_id =
+          static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
+      if (item_id != 0) sale_item_ids_.insert(item_id);
     }
   }
 

@@ -1941,10 +1941,27 @@ int SelfTest() {
       std::filesystem::create_directories(fixture / "xml/item");
       std::filesystem::create_directories(fixture / "xml/description");
       std::filesystem::create_directories(fixture / "xml/ger_intelligence");
+      std::filesystem::create_directories(fixture / "xml/shop");
       {
         std::ofstream general(fixture / "xml/general");
         general << "<general gertypeid=\"5020\" gername=\"皮卡丘\" "
                    "gerAttack=\"1000\" gerHpMax=\"10000\"/>\n";
+        std::ofstream saleitem(fixture / "xml/saleitem");
+        saleitem << "saleitem\n物品id\nINT\n33107\n33108\n";
+        std::ofstream items(fixture / "xml/item/item");
+        items << "<Items>"
+                 "<Item Id=\"33107\" Type=\"19\" Star=\"5\" Cost=\"100\" "
+                 "Name=\"赛球\"/>"
+                 "<Item Id=\"33108\" Type=\"19\" Star=\"5\" Cost=\"250\" "
+                 "Name=\"奖杯\"/>"
+                 "</Items>\n";
+        std::ofstream goods(fixture / "xml/shop/goods");
+        for (uint32_t i = 0; i < 8; ++i) {
+          goods << "<GoodsItem GoodsID = \"" << (12001 + i)
+                << "\" GoodsName = \"g\" GoodsType = \"0\" Star = \"4\" "
+                   "BuyNum = \"1\" MoneyType = \"2\" Price = \"500\" "
+                   "needVipLevel = \"-1\"></GoodsItem>\n";
+        }
         std::ofstream attrs(fixture / "xml/item/battle_trainer_attr");
         attrs << "<skills>"
                  "<skill type=\"1\" unlocklv=\"1\">"
@@ -2013,6 +2030,19 @@ int SelfTest() {
       const bool loaded = catalog.LoadFrom(fixture.string());
       std::filesystem::remove_all(fixture);
       expect(loaded, "trainer fixture catalog loads");
+      expect(catalog.sale_item_count() == 2 &&
+                 catalog.IsSaleItem(33107) && catalog.IsSaleItem(33108) &&
+                 !catalog.IsSaleItem(10101) && !catalog.IsSaleItem(99999) &&
+                 catalog.FindItem(33107) != nullptr &&
+                 catalog.FindItem(33107)->cost == 100 &&
+                 catalog.FindItem(33108) != nullptr &&
+                 catalog.FindItem(33108)->cost == 250 &&
+                 catalog.GerSalePrice(2) == 500 &&
+                 catalog.GerSalePrice(9) == 500 &&
+                 catalog.GerSalePrice(1) == 0 &&
+                 catalog.GerSalePrice(10) == 0 &&
+                 catalog.GerSalePrice(5020) == 0,
+             "saleitem whitelist, item Cost and getSalePrice goods map load");
       const pkq::TrainerSpecialSkillProto* trs_icon =
           catalog.FindTrainerSpecialSkill(1);
       const pkq::TrainerSpecialSkillProto* trs_101 =

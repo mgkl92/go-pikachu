@@ -201,8 +201,8 @@ commands:
   - name: cs_item_sell
     owner: ItemManager
     cmd: 0x296f
-    request_params: []
-    response_fields: ['ReadUINT8']
+    request_params: ['unsigned short', 'unsigned long*']
+    response_fields: ['ReadUINT8', 'ReadUINT16', 'ReadUINT8', 'ReadUINT16', 'ReadUINT32', 'ReadUINT32']
 
 
 
@@ -10159,8 +10159,8 @@ commands:
   - name: cs_ger_sell
     owner: TK_GerManager
     cmd: 0x28ae
-    request_params: []
-    response_fields: ['ReadUINT8']
+    request_params: ['unsigned short', 'unsigned long*']
+    response_fields: ['ReadUINT8', 'ReadUINT16', 'ReadUINT8', 'ReadUINT16', 'ReadUINT32']
 
 
 

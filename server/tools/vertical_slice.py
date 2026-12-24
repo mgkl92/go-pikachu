@@ -13962,6 +13962,161 @@ def run(port: int, account: str) -> bool:
         f"{pf_after} unlock={bf_bad_unlock} up={bf_bad_up}/{bf_after}")
     prof.close()
 
+    # M51 item/spirit sale (cs_item_sell 0x296F -> 0x2970, cs_ger_sell
+    # 0x28AE -> 0x28AF): only xml/saleitem items and getSalePrice types 2..9
+    # sell, the full selected stack/spirit is consumed, and 金币 lands with
+    # 0x277D. The wire reply matches ItemManager::sc_item_sell's
+    # {status, u16 rows, [u8 kind, u16 id, u32 count], u32 totalGold} and
+    # TK_GerManager::sc_ger_sell's no-total variant.
+    sale = login_extra(account + "_sale")
+
+    def sale_grant_item(cli: "Client", item_id: int, item_count: int) -> None:
+        mid = mail_grant(cli, MAIL_BOX, MAIL_TID, "sale item", item_id,
+                         item_count)
+        assert mail_draw(cli, mid) == 1, (item_id, item_count)
+
+    def sale_grant_ger(cli: "Client", ger_id: int, ger_count: int) -> None:
+        mid = mail_grant(cli, MAIL_BOX, MAIL_TID, "sale ger", 0, 0,
+                         ger_id, ger_count)
+        assert mail_draw(cli, mid) == 1, (ger_id, ger_count)
+
+    def sale_gers(cli: "Client") -> list[dict]:
+        rr = Reader(cli.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        records = [read_ger_record(rr) for _ in range(rr.u16())]
+        assert rr.pos == len(rr.data)
+        return records
+
+    def sale_bag(cli: "Client") -> dict[int, int]:
+        return dict(bag_items(cli))
+
+    def sale_item(cli: "Client", uids: list[int]):
+        payload = struct.pack(">H", len(uids))
+        payload += b"".join(struct.pack(">Q", uid) for uid in uids)
+        rr = Reader(cli.call(0x296F, payload).payload)
+        status = rr.u8()
+        rows = []
+        total = None
+        if status == 1:
+            rows = [(rr.u8(), rr.u16(), rr.u32())
+                    for _ in range(rr.u16())]
+            total = rr.u32()
+        assert rr.pos == len(rr.data), (
+            f"item sell reply left {len(rr.data) - rr.pos} bytes")
+        return status, rows, total
+
+    def sale_ger(cli: "Client", uids: list[int]):
+        payload = struct.pack(">H", len(uids))
+        payload += b"".join(struct.pack(">Q", uid) for uid in uids)
+        rr = Reader(cli.call(0x28AE, payload).payload)
+        status = rr.u8()
+        rows = []
+        if status == 1:
+            rows = [(rr.u8(), rr.u16(), rr.u32())
+                    for _ in range(rr.u16())]
+        assert rr.pos == len(rr.data), (
+            f"ger sell reply left {len(rr.data) - rr.pos} bytes")
+        return status, rows
+
+    qq_ball, trophy, unsellable_item = 33107, 33108, 10101
+    sale_grant_item(sale, qq_ball, 3)
+    sale_grant_item(sale, trophy, 2)
+    sale_grant_item(sale, unsellable_item, 1)
+    sale_grant_ger(sale, 2, 2)   # 初级能量块, getSalePrice 12001 -> 500
+    sale_grant_ger(sale, 9, 1)   # 铀晶能量块, 12008 -> 500
+    drain_pushes(sale)
+    sale_bag0 = sale_bag(sale)
+    sale_gers0 = sale_gers(sale)
+    sale_snap0 = role_snapshot(sale)
+    sale_type2_uids = [rec["ger_id"] for rec in sale_gers0
+                       if rec["type_id"] == 2]
+    sale_type9_uids = [rec["ger_id"] for rec in sale_gers0
+                       if rec["type_id"] == 9]
+    sale_starter_uid = next(rec["ger_id"] for rec in sale_gers0
+                            if rec["type_id"] == 5020)
+    sale_bad_item = (sale_item(sale, []),
+                     sale_item(sale, [999999]),
+                     sale_item(sale, [qq_ball, qq_ball]),
+                     sale_item(sale, [unsellable_item]))
+    sale_bad_ger = (sale_ger(sale, []),
+                    sale_ger(sale, [999999]),
+                    sale_ger(sale, [sale_type2_uids[0], sale_type2_uids[0]]),
+                    sale_ger(sale, [sale_starter_uid]))
+    failures += not step(
+        "M51 sale validation: empty/unknown/duplicate uids answer 2, "
+        "non-whitelisted items and unsellable spirit types answer 3",
+        sale_bag0.get(qq_ball) == 3 and sale_bag0.get(trophy) == 2
+        and sale_bag0.get(unsellable_item) == 1
+        and len(sale_type2_uids) == 2 and len(sale_type9_uids) == 1
+        and sale_bad_item == ((2, [], None), (2, [], None),
+                              (2, [], None), (3, [], None))
+        and sale_bad_ger == ((2, []), (2, []), (2, []), (3, []))
+        and sale_bag(sale) == sale_bag0
+        and [rec["ger_id"] for rec in sale_gers(sale)]
+            == [rec["ger_id"] for rec in sale_gers0],
+        f"bad_item={sale_bad_item} bad_ger={sale_bad_ger} "
+        f"bag={sale_bag0}->{sale_bag(sale)}")
+
+    drain_pushes(sale)
+    item_status, item_rows, item_total = sale_item(sale, [qq_ball, trophy])
+    item_push = currency_pushes(sale)
+    item_ger_push = [p for p in sale.pushes if p.cmd == 0x28BE]
+    sale.pushes.clear()
+    sale_snap_item = role_snapshot(sale)
+    sale_bag_item = sale_bag(sale)
+    failures += not step(
+        "M51 cs_item_sell consumes full stacks at Cost and pushes 金币: "
+        "33107 x3 + 33108 x2 = 500, reply rows and total match",
+        item_status == 1
+        and item_rows == [(1, qq_ball, 3), (1, trophy, 2)]
+        and item_total == 500
+        and item_push[0] == sale_snap0["coin"] + 500
+        and item_push[2] == sale_snap0["gold"]
+        and sale_snap_item["coin"] == sale_snap0["coin"] + 500
+        and item_ger_push == []
+        and qq_ball not in sale_bag_item and trophy not in sale_bag_item
+        and sale_bag_item.get(unsellable_item) == 1
+        and len(sale_gers(sale)) == len(sale_gers0),
+        f"status={item_status} rows={item_rows} total={item_total} "
+        f"coin={sale_snap0['coin']}->{item_push[0]}/"
+        f"{sale_snap_item['coin']} bag={sale_bag_item} "
+        f"unexpected_ger_pushes={len(item_ger_push)}")
+
+    drain_pushes(sale)
+    ger_sale_uids = [sale_type2_uids[0], sale_type2_uids[1],
+                     sale_type9_uids[0]]
+    ger_status, ger_rows = sale_ger(sale, ger_sale_uids)
+    ger_push = currency_pushes(sale)
+    ger_del_frames = [p for p in sale.pushes if p.cmd == 0x28BE]
+    ger_del_uids = []
+    for frame in ger_del_frames:
+        rr = Reader(frame.payload)
+        assert rr.u16() == 1
+        ger_del_uids.append(rr.u64())
+        assert rr.pos == len(rr.data)
+    sale.pushes.clear()
+    sale_snap_ger = role_snapshot(sale)
+    sale_gers_after = sale_gers(sale)
+    failures += not step(
+        "M51 cs_ger_sell sells getSalePrice types 2..9 for 500 each, "
+        "groups reply rows by type, deletes the spirits and pushes 金币",
+        ger_status == 1
+        and ger_rows == [(2, 2, 2), (2, 9, 1)]
+        and ger_push[0] == sale_snap_item["coin"] + 1500
+        and ger_push[2] == sale_snap_item["gold"]
+        and sale_snap_ger["coin"] == sale_snap_item["coin"] + 1500
+        and sorted(ger_del_uids) == sorted(ger_sale_uids)
+        and [rec["type_id"] for rec in sale_gers_after] == [5020]
+        and sale_bag(sale) == sale_bag_item
+        and sale_item(sale, [qq_ball]) == (2, [], None)
+        and sale_ger(sale, [sale_type2_uids[0]]) == (2, []),
+        f"status={ger_status} rows={ger_rows} "
+        f"coin={sale_snap_item['coin']}->{ger_push[0]}/"
+        f"{sale_snap_ger['coin']} del={ger_del_uids} "
+        f"gers={[rec['type_id'] for rec in sale_gers_after]} "
+        f"bag={sale_bag(sale)}")
+    sale.close()
+
     viewer.close()
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")

@@ -476,6 +476,8 @@ struct ItemProto {
   uint16_t type = 0;
   uint8_t star = 0;
   uint8_t sub_star = 0;
+  // `Cost` in xml/item/item: the 金币 paid per unit by ItemManager sell.
+  uint32_t cost = 0;
   std::string name;
 };
 
@@ -1063,6 +1065,19 @@ class Catalog {
   [[nodiscard]] const ChapterRewardProto* FindChapterReward(uint32_t id) const;
   [[nodiscard]] const ShopProto* FindShop(uint32_t id) const;
   [[nodiscard]] const ShopGoodsProto* FindShopGoods(uint32_t id) const;
+  // xml/saleitem: the bag items PM_LayerSaleList accepts for sale.
+  [[nodiscard]] bool IsSaleItem(uint32_t item_id) const {
+    return sale_item_ids_.count(item_id) != 0;
+  }
+  [[nodiscard]] size_t sale_item_count() const { return sale_item_ids_.size(); }
+  // TK_GerManager::getSalePrice @0x01fa3954: types 2..9 map to shop goods
+  // 12001..12008 and return that goods' Price; every other type returns 0.
+  [[nodiscard]] uint32_t GerSalePrice(uint16_t ger_type_id) const {
+    if (ger_type_id < 2 || ger_type_id > 9) return 0;
+    const ShopGoodsProto* goods =
+        FindShopGoods(static_cast<uint32_t>(12001 + ger_type_id - 2));
+    return goods == nullptr ? 0 : goods->price;
+  }
   // Goods assigned to a shop in goods-id order. Real table shops keep their
   // xml/shop/shop order; the two synthesized pools (6666/50000) sort by id.
   [[nodiscard]] std::vector<const ShopGoodsProto*> ShopGoodsOfShop(uint32_t shop_id) const;
@@ -1544,6 +1559,7 @@ class Catalog {
   std::vector<ShopProto> shops_;
   std::unordered_map<uint32_t, size_t> shop_index_;
   std::unordered_map<uint32_t, ShopGoodsProto> shop_goods_;
+  std::unordered_set<uint32_t> sale_item_ids_;
   std::unordered_map<uint32_t, ShopBoxProto> shop_boxes_;
   std::unordered_map<uint32_t, ItemProto> items_;
   std::unordered_map<uint16_t, std::vector<uint32_t>> items_by_type_;
