@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 60;
+constexpr int kSchemaVersion = 61;
 
 namespace {
 
@@ -1356,6 +1356,24 @@ bool Repository::Migrate() {
     version = 60;
     if (!SetUserVersion(version)) return false;
   }
+  // v60 -> v61: 家园首领 (M53 slice 2). One row per role holds the current
+  // 3x5 stage, live blood, reward-box bit, read bit and the daily fight/buy
+  // counters. Idempotent CREATE TABLE IF NOT EXISTS for rewound fixtures.
+  if (version < 61) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_homeboss("
+              "role_id INTEGER PRIMARY KEY REFERENCES role(id),"
+              "day INTEGER NOT NULL DEFAULT 0,"
+              "stage INTEGER NOT NULL DEFAULT 0,"
+              "hp INTEGER NOT NULL DEFAULT 0,"
+              "reward_state INTEGER NOT NULL DEFAULT 0,"
+              "is_read INTEGER NOT NULL DEFAULT 0,"
+              "fight_used INTEGER NOT NULL DEFAULT 0,"
+              "buy_times INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    version = 61;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1498,6 +1516,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadRoleFlags(&role);
   LoadHomeland(&role);
   LoadHomelandMachines(&role);
+  LoadHomeBoss(&role);
   LoadHomeTasks(&role);
   LoadHomeCirrus(&role);
   LoadDragon(&role);
@@ -2312,6 +2331,7 @@ bool Repository::SaveRole(Role& role) {
   const bool flags_ok = SaveRoleFlags(role);
   const bool homeland_ok = SaveHomeland(role);
   const bool homeland_machines_ok = SaveHomelandMachines(role);
+  const bool homeboss_ok = SaveHomeBoss(role);
   const bool home_tasks_ok = SaveHomeTasks(role);
   const bool home_cirrus_ok = SaveHomeCirrus(role);
   const bool dragon_ok = SaveDragon(role);
@@ -2330,7 +2350,8 @@ bool Repository::SaveRole(Role& role) {
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
       !handbook_ok || !maintask_ok || !handbook_read_ok || !flags_ok || !homeland_ok ||
-      !homeland_machines_ok || !home_tasks_ok || !home_cirrus_ok || !dragon_ok || !karos_ok) {
+      !homeland_machines_ok || !homeboss_ok || !home_tasks_ok || !home_cirrus_ok ||
+      !dragon_ok || !karos_ok) {
     Exec("ROLLBACK");
     return false;
   }
@@ -2360,6 +2381,7 @@ bool Repository::SaveRole(Role& role) {
   role.maintask_claims_dirty = false;
   role.homeland_dirty = false;
   role.homeland_machines_dirty = false;
+  role.homeboss_dirty = false;
   role.home_tasks_dirty = false;
   role.home_cirrus_dirty = false;
   role.dragon_dirty = false;
@@ -2745,6 +2767,48 @@ bool Repository::SaveHomelandMachines(const Role& role) {
       std::fprintf(stderr, "[db] save homeland machine failed: %s\n", sqlite3_errmsg(db_));
       return false;
     }
+  }
+  return true;
+}
+
+bool Repository::LoadHomeBoss(Role* role) {
+  Statement stmt(db_,
+                 "SELECT day,stage,hp,reward_state,is_read,fight_used,buy_times "
+                 "FROM role_homeboss WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->homeboss.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0));
+    role->homeboss.stage =
+        static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 1) % 15);
+    role->homeboss.hp = static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 2));
+    role->homeboss.reward_state =
+        static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 3));
+    role->homeboss.is_read = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 4));
+    role->homeboss.fight_used =
+        static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 5));
+    role->homeboss.buy_times = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 6));
+  }
+  return true;
+}
+
+bool Repository::SaveHomeBoss(const Role& role) {
+  if (!role.homeboss_dirty) return true;
+  Statement stmt(db_,
+                 "INSERT INTO role_homeboss(role_id,day,stage,hp,reward_state,"
+                 "is_read,fight_used,buy_times) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) "
+                 "ON CONFLICT(role_id) DO UPDATE SET day=?2,stage=?3,hp=?4,"
+                 "reward_state=?5,is_read=?6,fight_used=?7,buy_times=?8");
+  stmt.BindInt64(1, role.id);
+  stmt.BindInt64(2, role.homeboss.day);
+  stmt.BindInt(3, role.homeboss.stage);
+  stmt.BindInt64(4, static_cast<int64_t>(role.homeboss.hp));
+  stmt.BindInt(5, role.homeboss.reward_state);
+  stmt.BindInt(6, role.homeboss.is_read);
+  stmt.BindInt(7, role.homeboss.fight_used);
+  stmt.BindInt(8, role.homeboss.buy_times);
+  if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+    std::fprintf(stderr, "[db] save homeboss failed: %s\n", sqlite3_errmsg(db_));
+    return false;
   }
   return true;
 }

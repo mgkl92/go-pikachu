@@ -182,11 +182,14 @@ What the check owns:
      40031/40045/40063), cs_friend_send_energy bumps key 6 (condition 3009 rows
      40024/40038/40056/40076), and both task states and daily rows survive a
      SIGKILL.
-  43. M53 HomeBoss 只读关闭快照 (phase 88, schema unchanged): cs_homeboss_self
-     (0x3D5B -> 0x3D5C) answers fight/buy/max all 0 (4 bytes), cs_homeboss_info
-     (0x3D55 -> 0x3D56, target 0) answers two closed PM_HomeBossData rows with
-     activTime=0 and valid homeemail boss types 1/2, dungeon 1; the same bytes
-     return after a SIGKILL and the client builds no boss/email/box node.
+  43. M53 HomeBoss 主动循环 (phase 88, schema v61): cs_homeboss_attack
+     (0x3D59 -> 0x3D5A) spends one of the three daily fights, writes
+     role_homeboss + role_daily key 28 and opens daily condition 601
+     (40032/40046/40064); cs_homeboss_get_reward (0x3D5F -> 0x3D60) pays
+     200 金币/20 钻石/10 徽章/2 源质晶簇 and advances stage 0->1;
+     cs_homeboss_buy_times (0x3D5D -> 0x3D5E) charges the 50/80/110 diamond
+     ladder. All state survives SIGKILL and a v60 fixture migrates to v61
+     with the role_homeboss table.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -214,6 +217,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             bag_items, battle_progress, login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
+                            read_fight_frame,
                             shop_buy_num,
                             shop_encounter, shop_refresh,
                             shop_family_limit_info, shop_family_limit_buy,
@@ -408,7 +412,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 60
+SCHEMA_VERSION = 61
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -10492,67 +10496,258 @@ def main() -> int:
             f"3009={ {tid: task87_reload_rows.get(tid) for tid in (40024, 40038, 40056, 40076)} } "
             f"daily={task87_reload_daily}")
 
-        print("phase 88: M53 HomeBoss 只读关闭快照 (0x3D55/0x3D5B)")
+        print("phase 88: M53 HomeBoss 主动循环 (0x3D59/0x3D5D/0x3D5F, schema v61)")
+        task88_mig_acct = account + "hb88mig"
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_homeboss")
+        con.execute("PRAGMA user_version=60")
+        con.commit()
+        con.close()
+        server.start()
+        hb88_mig = login(args.port, task88_mig_acct)
+        hb88_mig.close()
+        con = sqlite3.connect(args.db)
+        hb88_mig_version = con.execute("PRAGMA user_version").fetchone()[0]
+        hb88_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='role_homeboss'").fetchall()]
+        hb88_mig_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(role_homeboss)").fetchall()]
+        con.close()
+        failures += not step(
+            "a v60 database migrates idempotently to v61 with role_homeboss",
+            hb88_mig_version == SCHEMA_VERSION
+            and hb88_mig_tables == ["role_homeboss"]
+            and hb88_mig_cols == ["role_id", "day", "stage", "hp",
+                                  "reward_state", "is_read", "fight_used",
+                                  "buy_times"],
+            f"version={hb88_mig_version} tables={hb88_mig_tables} "
+            f"cols={hb88_mig_cols}")
+
         task88_acct = account + "hb88"
 
-        def hb88_parse(cli: "Client"):
-            self_reply = cli.call(0x3D5B)
-            sr = Reader(self_reply.payload)
-            self_row = (sr.u8(), sr.u8(), sr.u16())
-            self_done = sr.pos == len(sr.data)
-            info_reply = cli.call(0x3D55, struct.pack(">I", 0))
-            ir = Reader(info_reply.payload)
-            rows = []
-            for _ in range(2):
-                row = {
-                    "activ": ir.u32(), "frome": ir.u32(), "own": ir.u32(),
-                    "is_read": ir.u8(), "reward_state": ir.u8(),
-                    "reward_scalars": [ir.u32() for _ in range(5)],
-                    "reward_items": ir.u16(), "reward_gers": ir.u16(),
-                    "boss_type": ir.u8(), "dungeon": ir.u8(),
-                    "total_blood": ir.u64(), "now_blood": ir.u64(),
-                    "own_name": ir.string(),
-                }
-                rows.append(row)
-            info_done = ir.pos == len(ir.data)
-            return (self_reply.cmd, self_row, self_done,
-                    info_reply.cmd, rows, info_done,
-                    bytes(self_reply.payload), bytes(info_reply.payload))
+        def hb88_reward(r: "Reader"):
+            scalars = [r.u32() for _ in range(5)]
+            items = [(r.u16(), r.u16(), r.u8(), r.u16())
+                     for _ in range(r.u16())]
+            gers = [(r.u16(), r.u16(), r.u16()) for _ in range(r.u16())]
+            return scalars, items, gers
 
+        def hb88_row(r: "Reader") -> dict:
+            return {
+                "activ": r.u32(), "frome": r.u32(), "own": r.u32(),
+                "is_read": r.u8(), "reward_state": r.u8(),
+                "reward": hb88_reward(r),
+                "boss_type": r.u8(), "dungeon": r.u8(),
+                "total_blood": r.u64(), "now_blood": r.u64(),
+                "own_name": r.string(),
+            }
+
+        def hb88_self(cli: "Client"):
+            reply = cli.call(0x3D5B)
+            rr = Reader(reply.payload)
+            fight, buy, maxt = rr.u8(), rr.u8(), rr.u16()
+            costs = [rr.u16() for _ in range(maxt)]
+            return reply.cmd, (fight, buy, maxt, costs), rr.pos == len(rr.data)
+
+        def hb88_info(cli: "Client"):
+            reply = cli.call(0x3D55, struct.pack(">I", 0))
+            rr = Reader(reply.payload)
+            rows = [hb88_row(rr) for _ in range(2)]
+            return reply.cmd, rows, rr.pos == len(rr.data)
+
+        def hb88_attack(cli: "Client", owner: int) -> dict:
+            reply = cli.call(0x3D59, struct.pack(">IB", owner, 1))
+            rr = Reader(reply.payload)
+            out = {"cmd": reply.cmd, "status": rr.u8()}
+            if out["status"] == 1:
+                out["pad1"] = rr.u16()
+                out["fight"] = read_fight_frame(rr)
+                out["pad2"] = rr.u16()
+                out["row"] = hb88_row(rr)
+                out["reward_flag"] = rr.u16()
+            out["done"] = rr.pos == len(rr.data)
+            return out
+
+        def hb88_states(cli: "Client") -> dict[int, tuple[int, int]]:
+            r = Reader(cli.call(0x4E87).payload)
+            rows = {}
+            for _ in range(6):
+                for _ in range(r.u16()):
+                    task_id, status, value = r.u32(), r.u8(), r.u32()
+                    rows[task_id] = (status, value)
+            assert r.pos == len(r.data)
+            return rows
+
+        def hb88_flush(cli: "Client") -> None:
+            cli.call(CMD_VERSION)
+            cli.pushes.clear()
+
+        def hb88_db(task_role_id: int):
+            con = sqlite3.connect(args.db)
+            row = con.execute(
+                "SELECT day,stage,hp,reward_state,is_read,fight_used,buy_times "
+                "FROM role_homeboss WHERE role_id=?", (task_role_id,)).fetchone()
+            daily = dict(con.execute(
+                "SELECT key,value FROM role_daily WHERE role_id=?",
+                (task_role_id,)).fetchall())
+            con.close()
+            return row, daily
+
+        hb88_probe = login(args.port, task88_acct)
+        hb88_uid = role_snapshot(hb88_probe)["uid"]
+        hb88_probe.close()
         hb88 = login(args.port, task88_acct)
-        hb88_first = hb88_parse(hb88)
-        hb88.close()
-        hb88_self_cmd, hb88_self_row, hb88_self_done, hb88_info_cmd, \
-            hb88_rows, hb88_info_done, hb88_self_bytes, hb88_info_bytes = hb88_first
-        hb88_ok = (
-            hb88_self_cmd == 0x3D5C and hb88_self_row == (0, 0, 0)
-            and hb88_self_done and hb88_info_cmd == 0x3D56 and hb88_info_done
-            and len(hb88_rows) == 2
-            and [row["boss_type"] for row in hb88_rows] == [1, 2]
-            and all(row["activ"] == 0 and row["frome"] == 0 and row["own"] == 0
-                    and row["is_read"] == 0 and row["reward_state"] == 0
-                    and row["reward_scalars"] == [0, 0, 0, 0, 0]
-                    and row["reward_items"] == 0 and row["reward_gers"] == 0
-                    and row["dungeon"] == 1 and row["total_blood"] == 0
-                    and row["now_blood"] == 0 and row["own_name"] == ""
-                    for row in hb88_rows))
+        hb88_self0 = hb88_self(hb88)
+        hb88_info0 = hb88_info(hb88)
+        hb88_row0, hb88_row1 = hb88_info0[1]
+        hb88_fresh_ok = (
+            hb88_self0 == (0x3D5C, (3, 0, 3, [50, 80, 110]), True)
+            and hb88_info0[0] == 0x3D56 and hb88_info0[2]
+            and hb88_row0["activ"] > 0 and hb88_row0["frome"] == hb88_uid
+            and hb88_row0["own"] == 0 and hb88_row0["is_read"] == 0
+            and hb88_row0["reward_state"] == 0
+            and hb88_row0["reward"] == ([200, 0, 0, 20, 10],
+                                        [(32024, 0, 0, 2)], [])
+            and hb88_row0["boss_type"] == 1 and hb88_row0["dungeon"] == 1
+            and hb88_row0["total_blood"] == 239
+            and hb88_row0["now_blood"] == 239
+            and hb88_row0["own_name"] == task88_acct
+            and hb88_row1["activ"] == 0 and hb88_row1["boss_type"] == 2
+            and hb88_row1["dungeon"] == 1 and hb88_row1["total_blood"] == 0
+            and hb88_row1["now_blood"] == 0 and hb88_row1["own_name"] == "")
+        hb88_states(hb88)
+        hb88_clear = hb88_attack(hb88, hb88_uid)
+        hb88_attack_task = hb88_states(hb88)
+        hb88_attack_daily = hb88_db(hb88_uid)[1]
+        hb88_self1 = hb88_self(hb88)
+        hb88_info1 = hb88_info(hb88)
+        hb88_db_attack = hb88_db(hb88_uid)[0]
         failures += not step(
-            "M53 HomeBoss self/info answer closed two-row snapshot on a fresh role",
-            hb88_ok,
-            f"self={(hex(hb88_self_cmd), hb88_self_row, hb88_self_done)} "
-            f"info={(hex(hb88_info_cmd), hb88_info_done)} rows={hb88_rows} "
-            f"bytes={len(hb88_self_bytes)}/{len(hb88_info_bytes)}")
+            "M53 attack spends one fight, sets reward_state/is_read, writes "
+            "role_homeboss + daily 28 and opens task 601",
+            hb88_fresh_ok and hb88_clear["status"] == 1
+            and hb88_clear["done"] and hb88_clear["fight"]["win"] == 1
+            and len(hb88_clear["fight"]["fighters"]) == 2
+            and hb88_clear["row"]["reward_state"] == 1
+            and hb88_clear["row"]["is_read"] == 1
+            and hb88_clear["row"]["now_blood"] == 0
+            and hb88_attack_task.get(40032) == (3, 1)
+            and hb88_attack_task.get(40046) == (3, 1)
+            and hb88_attack_task.get(40064) == (3, 1)
+            and hb88_attack_daily == {28: 1}
+            and hb88_self1 == (0x3D5C, (2, 0, 3, [50, 80, 110]), True)
+            and hb88_info1[1][0]["reward_state"] == 1
+            and hb88_info1[1][0]["now_blood"] == 0
+            and hb88_db_attack is not None
+            and hb88_db_attack[1:7] == (0, 239, 1, 1, 1, 0),
+            f"fresh={hb88_fresh_ok} attack={(hb88_clear['status'], hb88_clear.get('row'))} "
+            f"task601={ {tid: hb88_attack_task.get(tid) for tid in (40032, 40046, 40064)} } "
+            f"daily={hb88_attack_daily} self1={hb88_self1} db={hb88_db_attack}")
 
+        hb88.close()
         server.kill()
         server.start()
         hb88_reload = login(args.port, task88_acct)
-        hb88_second = hb88_parse(hb88_reload)
+        hb88_reload_self = hb88_self(hb88_reload)
+        hb88_reload_info = hb88_info(hb88_reload)
+        hb88_reload_task = hb88_states(hb88_reload)
+        hb88_reload_db = hb88_db(hb88_uid)
+        hb88_refuse = hb88_attack(hb88_reload, hb88_uid)
+        failures += not step(
+            "M53 attacked box, fight count and task 601 survive SIGKILL",
+            hb88_reload_self == (0x3D5C, (2, 0, 3, [50, 80, 110]), True)
+            and hb88_reload_info[1][0]["reward_state"] == 1
+            and hb88_reload_info[1][0]["now_blood"] == 0
+            and hb88_reload_info[1][0]["is_read"] == 1
+            and hb88_reload_task.get(40032) == (3, 1)
+            and hb88_reload_db[0] is not None
+            and hb88_reload_db[0][1:7] == (0, 239, 1, 1, 1, 0)
+            and hb88_reload_db[1] == {28: 1}
+            and hb88_refuse["status"] == 2 and hb88_refuse["done"],
+            f"self={hb88_reload_self} info={hb88_reload_info[1][0]} "
+            f"task601={hb88_reload_task.get(40032)} db={hb88_reload_db} "
+            f"refuse={(hb88_refuse['status'], hb88_refuse['done'])}")
+
+        hb88_snap0 = role_snapshot(hb88_reload)
+        hb88_bag0 = dict(bag_items(hb88_reload))
+        hb88_flush(hb88_reload)
+        hb88_claim = Reader(hb88_reload.call(0x3D5F).payload).u8()
+        hb88_snap1 = role_snapshot(hb88_reload)
+        hb88_bag1 = dict(bag_items(hb88_reload))
+        hb88_info2 = hb88_info(hb88_reload)
+        hb88_flush(hb88_reload)
+        mail_draw(hb88_reload, mail_grant(hb88_reload, MAIL_BOX, MAIL_TID,
+                                          "hb88 diamond", 20008, 200))
+        hb88_flush(hb88_reload)
+        hb88_snap_buy0 = role_snapshot(hb88_reload)
+        hb88_buy_reply = Reader(hb88_reload.call(
+            0x3D5D, struct.pack(">B", 1)).payload)
+        hb88_buy_status, hb88_buy_new = hb88_buy_reply.u8(), hb88_buy_reply.u8()
+        hb88_buy_done = hb88_buy_reply.pos == len(hb88_buy_reply.data)
+        hb88_snap_buy1 = role_snapshot(hb88_reload)
+        hb88_self_buy = hb88_self(hb88_reload)
+        hb88_buy_task = hb88_states(hb88_reload)
+        hb88_db_buy = hb88_db(hb88_uid)
         hb88_reload.close()
         failures += not step(
-            "M53 HomeBoss closed snapshot is identical after SIGKILL",
-            hb88_ok and hb88_second == hb88_first,
-            f"same={hb88_second == hb88_first} "
-            f"first={hb88_first[:6]} second={hb88_second[:6]}")
+            "M53 claim advances stage and pays 200/20/10/2; buy_times charges "
+            "50 diamonds and raises fights",
+            hb88_claim == 1
+            and hb88_snap1["coin"] == hb88_snap0["coin"] + 200
+            and hb88_snap1["badge"] == hb88_snap0["badge"] + 10
+            and hb88_snap1["gold"] == hb88_snap0["gold"] + 20
+            and hb88_bag1.get(32024, 0) == hb88_bag0.get(32024, 0) + 2
+            and hb88_info2[1][0]["boss_type"] == 1
+            and hb88_info2[1][0]["dungeon"] == 2
+            and hb88_info2[1][0]["reward_state"] == 0
+            and hb88_info2[1][0]["now_blood"] == hb88_info2[1][0]["total_blood"]
+            and hb88_buy_status == 1 and hb88_buy_new == 1 and hb88_buy_done
+            and hb88_snap_buy1["gold"] == hb88_snap_buy0["gold"] - 50
+            and hb88_self_buy == (0x3D5C, (3, 1, 3, [50, 80, 110]), True)
+            and all(hb88_buy_task.get(tid) == (2, 50)
+                    for tid in (40012, 40013, 40014, 40015))
+            and hb88_db_buy[0] is not None
+            and hb88_db_buy[0][1:7] == (1, 0, 0, 0, 1, 1)
+            and hb88_db_buy[1] == {2: 50, 28: 1},
+            f"claim={hb88_claim} coin={hb88_snap0['coin']}->{hb88_snap1['coin']} "
+            f"badge={hb88_snap0['badge']}->{hb88_snap1['badge']} "
+            f"diamond={hb88_snap0['gold']}->{hb88_snap1['gold']} "
+            f"bag={hb88_bag0.get(32024, 0)}->{hb88_bag1.get(32024, 0)} "
+            f"stage={hb88_info2[1][0]} buy={(hb88_buy_status, hb88_buy_new, hb88_self_buy)} "
+            f"buy_gold={hb88_snap_buy0['gold']}->{hb88_snap_buy1['gold']} "
+            f"db={hb88_db_buy}")
+
+        server.kill()
+        server.start()
+        hb88_final = login(args.port, task88_acct)
+        hb88_final_self = hb88_self(hb88_final)
+        hb88_final_info = hb88_info(hb88_final)
+        hb88_final_task = hb88_states(hb88_final)
+        hb88_final_snap = role_snapshot(hb88_final)
+        hb88_final_bag = dict(bag_items(hb88_final))
+        hb88_final_db = hb88_db(hb88_uid)
+        hb88_final.close()
+        failures += not step(
+            "M53 stage 1 boss, buy count, wallets, bag and daily rows survive "
+            "the second SIGKILL",
+            hb88_final_self[1] == (3, 1, 3, [50, 80, 110])
+            and hb88_final_info[1][0]["dungeon"] == 2
+            and hb88_final_info[1][0]["reward_state"] == 0
+            and hb88_final_task.get(40032) == (3, 1)
+            and hb88_final_snap["coin"] == hb88_snap1["coin"]
+            and hb88_final_snap["gold"] == hb88_snap_buy1["gold"]
+            and hb88_final_snap["badge"] == hb88_snap1["badge"]
+            and hb88_final_bag.get(32024, 0) == hb88_bag1.get(32024, 0)
+            and hb88_final_db[0] is not None
+            and hb88_final_db[0][1:7] == (1, 0, 0, 0, 1, 1)
+            and hb88_final_db[1] == {2: 50, 28: 1},
+            f"self={hb88_final_self} info={hb88_final_info[1][0]} "
+            f"task601={hb88_final_task.get(40032)} "
+            f"snap={hb88_final_snap['coin']}/{hb88_final_snap['badge']}/"
+            f"{hb88_final_snap['gold']} bag32024={hb88_final_bag.get(32024, 0)} "
+            f"db={hb88_final_db}")
 
     finally:
         server.stop()

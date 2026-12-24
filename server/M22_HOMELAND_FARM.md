@@ -234,7 +234,8 @@ switch 分支），所以拒绝时是把**当前那一行**原样回一遍——
    让 `PM_NodeHomeBossBoss::init` 拿到 null card，`PM_HomeBossImage::getCard()+0`
    读 `0x20` 段错误（tombstone 在 GLThread）。当时 `World::ShouldAnswer` 把
    0x3d55 静默（和 `cs_activity_get_list` 同一类），场景不再建那颗 boss；
-   现已由 **M53 切片 1** 替换为两条合法关闭行（见 `M53_HOMEBOSS.md`）；
+   现已由 **M53 切片 2** 替换为 active 两行快照（第一行活首领/待领箱、第二行关闭槽，
+   见 `M53_HOMEBOSS.md`）；
 3. `tools/modules/farm.json` 的 handler 原来写的是 Ghidra 地址，而宿主是
    `base + handler`（运行时偏移 = Ghidra vaddr - 0x100000），六条 hook 全部
    偏了 1 MiB，`--expect` 永远不命中。现在改成
@@ -318,7 +319,8 @@ phase 41 的顺序值得一提：种下 → 加能量（+10%）→ **重启**（
 ### 5.3 真机（2026-11-13 已进场景）
 
 进入主城后先把 805 种植园升到 1（`homeland_build` 里 type 2 = 0 → 1，5000 金币），
-再点主城的「种植园」；当时 `cs_homeboss_info 0x3d55` 静默，场景不再崩（M53 起改为关闭行）。
+再点主城的「种植园」；当时 `cs_homeboss_info 0x3d55` 静默，场景不再崩（M53 切片 1 起
+改为合法快照，切片 2 起为 active 两行状态）。
 
 服务端日志（同一次会话，`[db] schema at version 32 (was 32)`、`M5 PASS`）：
 

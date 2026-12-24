@@ -651,11 +651,21 @@ SC_HOMESTEAD_ERROR = 0x4EEC
 SC_HOMESTEAD_UPDATE_MACHINE = 0x4EF9
 SC_HOMESTEAD_SYNC_MATING_COOL = 0x4F06
 SC_HOMESTEAD_SYNC_GER = 0x4F07
-# M53 HomeBoss read-only snapshot: both pairs are request+1.
+# M53 HomeBoss: all pairs are request+1.
 CMD_HOMEBOSS_INFO = 0x3D55
 SC_HOMEBOSS_INFO = 0x3D56
+CMD_HOMEBOSS_ATTACK = 0x3D59
+SC_HOMEBOSS_ATTACK = 0x3D5A
 CMD_HOMEBOSS_SELF = 0x3D5B
 SC_HOMEBOSS_SELF = 0x3D5C
+CMD_HOMEBOSS_BUY_TIMES = 0x3D5D
+SC_HOMEBOSS_BUY_TIMES = 0x3D5E
+CMD_HOMEBOSS_GET_REWARD = 0x3D5F
+SC_HOMEBOSS_GET_REWARD = 0x3D60
+HOME_BOSS_FIGHTS = 3
+HOME_BOSS_MAX_TIMES = 3
+HOME_BOSS_BUY_COSTS = [50, 80, 110]
+HOME_BOSS_REWARD_ITEM = 32024
 HOME_ERR_LEVEL = 3
 HOME_ERR_ALREADY_UNLOCKED = 5
 HOME_ERR_UNKNOWN_ROLE = 7
@@ -1837,7 +1847,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                0x4D66,
                                # M46i 天赋: rest-point push 0x2799 and item
                                # count pushes ride behind study/undo replies.
-                               0x2799):
+                               0x2799,
+                               # M53 HomeBoss claim pushes refreshed 0x3D56.
+                               SC_HOMEBOSS_INFO):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -14169,64 +14181,236 @@ def run(port: int, account: str) -> bool:
         f"bag={sale_bag(sale)}")
     sale.close()
 
-    # M53 HomeBoss closed read-only snapshot. 0x3D56 always carries two
-    # PM_HomeBossData rows and 0x3D5C carries fightTimes/buyTimes/maxTimes.
-    # Closed rows use activTime=0 and valid homeemail boss types (1/2, dungeon 1)
-    # so the client builds no boss/email/box node and never dereferences a null
-    # card when entering the homestead scene.
+    # M53 HomeBoss active loop: info/self -> attack -> box reward -> buy times.
+    # Wire order follows PM_HomeBossManager (0x3D56 two PM_HomeBossData rows,
+    # 0x3D5A status + structDatas + row + reward flag, 0x3D5C counters+ladder,
+    # 0x3D5E new buy count, 0x3D60 status plus pushes from claim).
     homeboss = login_extra(account + "_hb")
+
+    def read_hb_row(rr: "Reader") -> dict:
+        row = {
+            "activ": rr.u32(), "frome": rr.u32(), "own": rr.u32(),
+            "is_read": rr.u8(), "reward_state": rr.u8(),
+            "reward": read_reward_blob(rr),
+            "boss_type": rr.u8(), "dungeon": rr.u8(),
+            "total_blood": rr.u64(), "now_blood": rr.u64(),
+            "own_name": rr.string(),
+        }
+        return row
 
     def homeboss_self(cli: "Client"):
         reply = cli.call(CMD_HOMEBOSS_SELF)
         rr = Reader(reply.payload)
-        row = (rr.u8(), rr.u8(), rr.u16())
-        return reply.cmd, row, rr.pos == len(rr.data)
+        fight, buy, maxt = rr.u8(), rr.u8(), rr.u16()
+        costs = [rr.u16() for _ in range(maxt)]
+        return reply.cmd, (fight, buy, maxt, costs), rr.pos == len(rr.data)
 
     def homeboss_info(cli: "Client", target: int):
         reply = cli.call(CMD_HOMEBOSS_INFO, struct.pack(">I", target))
         rr = Reader(reply.payload)
-        rows = []
-        for _ in range(2):
-            row = {
-                "activ": rr.u32(), "frome": rr.u32(), "own": rr.u32(),
-                "is_read": rr.u8(), "reward_state": rr.u8(),
-                "reward_scalars": [rr.u32() for _ in range(5)],
-                "reward_items": rr.u16(), "reward_gers": rr.u16(),
-                "boss_type": rr.u8(), "dungeon": rr.u8(),
-                "total_blood": rr.u64(), "now_blood": rr.u64(),
-                "own_name": rr.string(),
-            }
-            rows.append(row)
+        rows = [read_hb_row(rr) for _ in range(2)]
         return reply.cmd, rows, rr.pos == len(rr.data)
 
-    hb_self_cmd, hb_self_row, hb_self_done = homeboss_self(homeboss)
-    hb_info_self_cmd, hb_info_self_rows, hb_info_self_done = homeboss_info(
-        homeboss, 0)
-    hb_info_friend_cmd, hb_info_friend_rows, hb_info_friend_done = homeboss_info(
+    def homeboss_attack(cli: "Client", owner: int):
+        reply = cli.call(CMD_HOMEBOSS_ATTACK, struct.pack(">IB", owner, 1))
+        rr = Reader(reply.payload)
+        out = {"cmd": reply.cmd, "status": rr.u8()}
+        if out["status"] == 1:
+            out["pad1"] = rr.u16()
+            out["fight"] = read_fight_frame(rr)
+            out["pad2"] = rr.u16()
+            out["row"] = read_hb_row(rr)
+            out["reward_flag"] = rr.u16()
+            out["reward"] = read_reward_blob(rr) if out["reward_flag"] else None
+        out["done"] = rr.pos == len(rr.data)
+        return out
+
+    def homeboss_buy(cli: "Client", count: int):
+        reply = cli.call(CMD_HOMEBOSS_BUY_TIMES, struct.pack(">B", count))
+        rr = Reader(reply.payload)
+        status = rr.u8()
+        new_buy = rr.u8() if status == 1 else None
+        return reply.cmd, status, new_buy, rr.pos == len(rr.data)
+
+    def homeboss_get_reward(cli: "Client") -> int:
+        reply = cli.call(CMD_HOMEBOSS_GET_REWARD)
+        assert reply.cmd == SC_HOMEBOSS_GET_REWARD, hex(reply.cmd)
+        rr = Reader(reply.payload)
+        status = rr.u8()
+        assert rr.pos == len(rr.data)
+        return status
+
+    def homeboss_flush(cli: "Client") -> list:
+        cli.call(CMD_VERSION)
+        frames = list(cli.pushes)
+        cli.pushes.clear()
+        return frames
+
+    def homeboss_expected_reward(stage: int) -> dict:
+        return {"coin": 200 + 100 * stage, "role_exp": 0, "ger_exp": 0,
+                "gold": 20 + 5 * stage, "reputation": 10 + 5 * stage,
+                "items": [{"type_id": HOME_BOSS_REWARD_ITEM, "level": 0,
+                           "rank": 0, "num": 2 + stage}],
+                "gers": []}
+
+    def hb_static(row: dict) -> dict:
+        return {k: v for k, v in row.items() if k != "activ"}
+
+    hb_self0_cmd, hb_self0, hb_self0_done = homeboss_self(homeboss)
+    hb_info0_cmd, hb_info0_rows, hb_info0_done = homeboss_info(homeboss, 0)
+    hb_info_own_cmd, hb_info_own_rows, hb_info_own_done = homeboss_info(
         homeboss, homeboss.role_uid)
-    hb_want_types = [1, 2]
-    hb_rows_ok = all(
-        row["activ"] == 0 and row["frome"] == 0 and row["own"] == 0
-        and row["is_read"] == 0 and row["reward_state"] == 0
-        and row["reward_scalars"] == [0, 0, 0, 0, 0]
-        and row["reward_items"] == 0 and row["reward_gers"] == 0
-        and row["boss_type"] == hb_want_types[index]
-        and row["dungeon"] == 1
-        and row["total_blood"] == 0 and row["now_blood"] == 0
-        and row["own_name"] == ""
-        for index, row in enumerate(hb_info_self_rows))
+    hb_row0, hb_row1 = hb_info0_rows
+    hb_closed_ok = (
+        hb_row1["activ"] == 0 and hb_row1["frome"] == 0 and hb_row1["own"] == 0
+        and hb_row1["is_read"] == 0 and hb_row1["reward_state"] == 0
+        and hb_row1["reward"]["coin"] == 0 and hb_row1["reward"]["gold"] == 0
+        and hb_row1["reward"]["reputation"] == 0
+        and hb_row1["reward"]["items"] == [] and hb_row1["reward"]["gers"] == []
+        and hb_row1["boss_type"] == 2 and hb_row1["dungeon"] == 1
+        and hb_row1["total_blood"] == 0 and hb_row1["now_blood"] == 0
+        and hb_row1["own_name"] == "")
+    hb_open_ok = (
+        hb_row0["activ"] > 0 and hb_row0["frome"] == homeboss.role_uid
+        and hb_row0["own"] == 0 and hb_row0["is_read"] == 0
+        and hb_row0["reward_state"] == 0
+        and hb_row0["reward"] == homeboss_expected_reward(0)
+        and hb_row0["boss_type"] == 1 and hb_row0["dungeon"] == 1
+        and hb_row0["total_blood"] > 0
+        and hb_row0["now_blood"] == hb_row0["total_blood"]
+        and hb_row0["own_name"] == account + "_hb")
     failures += not step(
-        "M53 HomeBoss self/info answer a closed two-row snapshot without null cards",
-        hb_self_cmd == SC_HOMEBOSS_SELF and hb_self_row == (0, 0, 0)
-        and hb_self_done
-        and hb_info_self_cmd == SC_HOMEBOSS_INFO
-        and hb_info_self_done and hb_info_self_rows == hb_info_friend_rows
-        and hb_info_friend_cmd == SC_HOMEBOSS_INFO
-        and hb_info_friend_done and hb_rows_ok,
-        f"self={(hex(hb_self_cmd), hb_self_row, hb_self_done)} "
-        f"info={hex(hb_info_self_cmd)}/{hb_info_self_done} "
-        f"rows={hb_info_self_rows} friend={hb_info_friend_rows} "
-        f"friend_done={hb_info_friend_done}")
+        "M53 HomeBoss fresh self/info: 3 fights, 3 buy slots, live stage 0 boss",
+        hb_self0_cmd == SC_HOMEBOSS_SELF
+        and hb_self0 == (HOME_BOSS_FIGHTS, 0, HOME_BOSS_MAX_TIMES,
+                         HOME_BOSS_BUY_COSTS) and hb_self0_done
+        and hb_info0_cmd == SC_HOMEBOSS_INFO and hb_info0_done
+        and hb_info_own_cmd == SC_HOMEBOSS_INFO and hb_info_own_done
+        and hb_static(hb_row0) == hb_static(hb_info_own_rows[0])
+        and hb_static(hb_row1) == hb_static(hb_info_own_rows[1])
+        and hb_open_ok and hb_closed_ok,
+        f"self={(hex(hb_self0_cmd), hb_self0, hb_self0_done)} "
+        f"open={hb_open_ok} closed={hb_closed_ok} "
+        f"rows={hb_info0_rows} own={hb_info_own_rows}")
+
+    task_info(homeboss)
+    hb_attack = homeboss_attack(homeboss, homeboss.role_uid)
+    hb_task_rows = task_notify_rows(homeboss)
+    homeboss.pushes.clear()
+    hb_self1_cmd, hb_self1, hb_self1_done = homeboss_self(homeboss)
+    hb_info1_cmd, hb_info1_rows, hb_info1_done = homeboss_info(homeboss, 0)
+    hb_attack_ok = (
+        hb_attack["cmd"] == SC_HOMEBOSS_ATTACK and hb_attack["status"] == 1
+        and hb_attack["pad1"] == 0 and hb_attack["pad2"] == 0
+        and hb_attack["done"] and len(hb_attack["fight"]["fighters"]) == 2
+        and hb_attack["fight"]["win"] == 1
+        and hb_attack["reward_flag"] == 0 and hb_attack["reward"] is None
+        and hb_attack["row"]["reward_state"] == 1
+        and hb_attack["row"]["is_read"] == 1
+        and hb_attack["row"]["now_blood"] == 0
+        and hb_attack["row"]["total_blood"] == hb_row0["total_blood"]
+        and hb_attack["row"]["reward"] == homeboss_expected_reward(0)
+        and hb_task_rows.get(40032) == (3, 1)
+        and hb_self1 == (2, 0, HOME_BOSS_MAX_TIMES, HOME_BOSS_BUY_COSTS)
+        and hb_info1_rows[0]["reward_state"] == 1
+        and hb_info1_rows[0]["now_blood"] == 0
+        and hb_info1_rows[0]["is_read"] == 1)
+    failures += not step(
+        "M53 cs_homeboss_attack wins, consumes one fight, sets reward_state "
+        "and pushes task 601",
+        hb_attack_ok,
+        f"attack={hb_attack} task={hb_task_rows.get(40032)} "
+        f"self1={hb_self1} info1={hb_info1_rows}")
+
+    hb_snap_claim0 = role_snapshot(homeboss)
+    hb_bag_claim0 = dict(bag_items(homeboss))
+    homeboss_flush(homeboss)
+    hb_claim1 = homeboss_get_reward(homeboss)
+    hb_claim_frames = homeboss_flush(homeboss)
+    hb_info_pushes = [f for f in hb_claim_frames if f.cmd == SC_HOMEBOSS_INFO]
+    hb_coin_push = next(f for f in hb_claim_frames if f.cmd == 0x277D)
+    hb_gold_push = next(f for f in hb_claim_frames if f.cmd == 0x277F)
+    hb_coin_r = Reader(hb_coin_push.payload)
+    hb_gold_r = Reader(hb_gold_push.payload)
+    hb_coin_after, hb_badge_after = hb_coin_r.u64(), hb_coin_r.u64()
+    hb_diamond_after = hb_gold_r.u32()
+    hb_claim_info_rows = []
+    if hb_info_pushes:
+        hb_push_r = Reader(hb_info_pushes[-1].payload)
+        hb_claim_info_rows = [read_hb_row(hb_push_r) for _ in range(2)]
+    hb_bag_claim1 = dict(bag_items(homeboss))
+    hb_claim2 = homeboss_get_reward(homeboss)
+    hb_claim_ok = (
+        hb_claim1 == 1
+        and hb_coin_after == hb_snap_claim0["coin"] + 200
+        and hb_badge_after == hb_snap_claim0["badge"] + 10
+        and hb_diamond_after == hb_snap_claim0["gold"] + 20
+        and hb_bag_claim1.get(HOME_BOSS_REWARD_ITEM, 0)
+            == hb_bag_claim0.get(HOME_BOSS_REWARD_ITEM, 0) + 2
+        and len(hb_info_pushes) == 1 and len(hb_claim_info_rows) == 2
+        and hb_claim_info_rows[0]["boss_type"] == 1
+        and hb_claim_info_rows[0]["dungeon"] == 2
+        and hb_claim_info_rows[0]["reward_state"] == 0
+        and hb_claim_info_rows[0]["is_read"] == 0
+        and hb_claim_info_rows[0]["now_blood"] == hb_claim_info_rows[0]["total_blood"]
+        and hb_claim_info_rows[0]["reward"] == homeboss_expected_reward(1)
+        and hb_claim_info_rows[1]["activ"] == 0
+        and hb_claim2 == 2)
+    failures += not step(
+        "M53 cs_homeboss_get_reward grants 200 gold/20 diamond/10 badge/item, "
+        "advances to stage 1 and pushes refreshed 0x3D56",
+        hb_claim_ok,
+        f"status=({hb_claim1},{hb_claim2}) coin={hb_snap_claim0['coin']}->"
+        f"{hb_coin_after} badge={hb_snap_claim0['badge']}->{hb_badge_after} "
+        f"diamond={hb_snap_claim0['gold']}->{hb_diamond_after} "
+        f"bag={hb_bag_claim0.get(HOME_BOSS_REWARD_ITEM, 0)}->"
+        f"{hb_bag_claim1.get(HOME_BOSS_REWARD_ITEM, 0)} "
+        f"pushes={[(hex(f.cmd)) for f in hb_claim_frames]} "
+        f"info={hb_claim_info_rows}")
+
+    mail_draw(homeboss, mail_grant(homeboss, MAIL_BOX, MAIL_TID, "hb diamond",
+                                  20008, 200))
+    homeboss_flush(homeboss)
+    hb_snap_buy0 = role_snapshot(homeboss)
+    hb_buy1_cmd, hb_buy1_status, hb_buy1_new, hb_buy1_done = homeboss_buy(homeboss, 1)
+    hb_buy1_frames = homeboss_flush(homeboss)
+    hb_buy1_coin = next(f for f in hb_buy1_frames if f.cmd == 0x277D)
+    hb_buy1_gold = next(f for f in hb_buy1_frames if f.cmd == 0x277F)
+    hb_buy1_coin_r = Reader(hb_buy1_coin.payload)
+    hb_buy1_coin_r.u64()
+    hb_buy1_coin_r.u64()
+    hb_buy1_diamond = Reader(hb_buy1_gold.payload).u32()
+    hb_self2_cmd, hb_self2, hb_self2_done = homeboss_self(homeboss)
+    hb_buy1_ok = (
+        hb_buy1_cmd == SC_HOMEBOSS_BUY_TIMES and hb_buy1_status == 1
+        and hb_buy1_new == 1 and hb_buy1_done
+        and hb_buy1_diamond == hb_snap_buy0["gold"] - 50
+        and hb_self2 == (3, 1, HOME_BOSS_MAX_TIMES, HOME_BOSS_BUY_COSTS))
+    hb_buy2_cmd, hb_buy2_status, hb_buy2_new, hb_buy2_done = homeboss_buy(homeboss, 1)
+    hb_buy2_frames = homeboss_flush(homeboss)
+    hb_buy2_gold = next(f for f in hb_buy2_frames if f.cmd == 0x277F)
+    hb_buy2_diamond = Reader(hb_buy2_gold.payload).u32()
+    hb_self3_cmd, hb_self3, hb_self3_done = homeboss_self(homeboss)
+    hb_snap_buy_bad = role_snapshot(homeboss)
+    hb_buy_bad_cmd, hb_buy_bad_status, hb_buy_bad_new, hb_buy_bad_done = (
+        homeboss_buy(homeboss, 2))
+    hb_buy_bad_frames = homeboss_flush(homeboss)
+    hb_self_bad_cmd, hb_self_bad, hb_self_bad_done = homeboss_self(homeboss)
+    hb_snap_buy_after = role_snapshot(homeboss)
+    failures += not step(
+        "M53 cs_homeboss_buy_times charges the 50/80 ladder, raises fights and "
+        "refuses over maxTimes without charging",
+        hb_buy1_ok and hb_buy2_status == 1 and hb_buy2_new == 2
+        and hb_buy2_done and hb_buy2_diamond == hb_buy1_diamond - 80
+        and hb_self3 == (4, 2, HOME_BOSS_MAX_TIMES, HOME_BOSS_BUY_COSTS)
+        and hb_buy_bad_status == 2 and hb_buy_bad_new is None
+        and hb_buy_bad_done
+        and hb_self_bad == hb_self3
+        and hb_snap_buy_after["gold"] == hb_snap_buy_bad["gold"],
+        f"buy1={(hb_buy1_status, hb_buy1_new, hb_buy1_diamond, hb_self2)} "
+        f"buy2={(hb_buy2_status, hb_buy2_new, hb_buy2_diamond, hb_self3)} "
+        f"bad={(hb_buy_bad_status, hb_buy_bad_new, hb_buy_bad_frames, hb_self_bad)} "
+        f"diamond={hb_snap_buy_bad['gold']}->{hb_snap_buy_after['gold']}")
     homeboss.close()
 
     viewer.close()

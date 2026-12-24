@@ -475,6 +475,22 @@ struct Role {
   uint8_t homeland_mating_times = 0;
   uint32_t homeland_mating_cool_until = 0;
   uint8_t homeland_mating_add = 0;
+  // 家园首领 (M53 slice 2, schema v61): one row in role_homeboss. `stage` is the
+  // 0..14 index into the 3 boss types x 5 homeemail dungeons; `hp` holds the
+  // live boss blood (0 with reward_state=0 means full), `reward_state` 1 means
+  // the boss died and its box waits to be claimed; `day` scopes the daily
+  // fight/buy counters. The server's local tuning lives in world.cpp.
+  struct HomeBossState {
+    uint8_t stage = 0;
+    uint64_t hp = 0;
+    uint8_t reward_state = 0;
+    uint8_t is_read = 0;
+    uint32_t day = 0;
+    uint8_t fight_used = 0;
+    uint8_t buy_times = 0;
+  };
+  HomeBossState homeboss;
+  bool homeboss_dirty = false;
   // 龙穴 (schema v31). One row per role, mirroring what the two frames answer:
   // `battles_used`/`bought`/`box_opened` are daily (stamped with `day` and reset
   // when LocalDay changes), while `plane_level`/`sign`/`attack`/`damage`/

@@ -226,6 +226,8 @@ class Repository {
   // row per building, same transaction.
   bool SaveHomeland(const Role& role);
   bool SaveHomelandMachines(const Role& role);
+  // 家园首领 (schema v61): one role_homeboss row, same transaction.
+  bool SaveHomeBoss(const Role& role);
   bool SaveHomeTasks(const Role& role);
   bool SaveHomeCirrus(const Role& role);
   // 龙穴 (schema v31): one dragon row per role holding the daily counters, the box
@@ -273,6 +275,7 @@ class Repository {
   bool LoadRoleFlags(Role* role);
   bool LoadHomeland(Role* role);
   bool LoadHomelandMachines(Role* role);
+  bool LoadHomeBoss(Role* role);
   bool LoadHomeTasks(Role* role);
   bool LoadHomeCirrus(Role* role);
   bool LoadDragon(Role* role);

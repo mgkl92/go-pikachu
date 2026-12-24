@@ -1254,6 +1254,13 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(planted, condition.value)};
     }
+    case kTaskConditionHomeBossAttack: {
+      // 601 = 挑战 1 次家园首领: every status-1 cs_homeboss_attack bumps key 28.
+      const uint32_t attacked = role.DailyCounterValue(today, kDailyHomeBossAttack);
+      const bool met = attacked >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(attacked, condition.value)};
+    }
     case kTaskConditionWorGift: {
       // 800 = 膜拜赠礼: only the active type-6 task is claimable; the worship
       // command assigns one row per successful worship.
@@ -2283,7 +2290,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdHomesteadChangeGer: OnHomesteadChangeGer(session, in, out); break;
     case kCmdHomesteadMating: OnHomesteadMating(session, in, out); break;
     case kCmdHomeBossInfo: OnHomeBossInfo(session, in, out); break;
+    case kCmdHomeBossAttack: OnHomeBossAttack(session, in, out); break;
     case kCmdHomeBossSelf: OnHomeBossSelf(session, in, out); break;
+    case kCmdHomeBossBuyTimes: OnHomeBossBuyTimes(session, in, out); break;
+    case kCmdHomeBossGetReward: OnHomeBossGetReward(session, in, out); break;
     case kCmdDragonInfo: OnDragonInfo(session, in, out); break;
     case kCmdDragonWarInfo: OnDragonWarBaseInfo(session, in, out); break;
     case kCmdDragonSign: OnDragonSign(session, in, out); break;
@@ -15222,53 +15232,345 @@ void World::OnHomesteadMating(SessionState* session, SerBuffer* in, SerBuffer* o
               target->homeland_mating_add);
 }
 
+// HomeBoss local tuning (M53 slice 2). The client tables do not expose the
+// server's boss HP, fight/buy allowance or reward rows; these values are the
+// server's deterministic closed loop and are documented in M53_HOMEBOSS.md.
+uint16_t HomeBossEnemyLevel(uint8_t stage) {
+  return static_cast<uint16_t>(1 + stage / 3);
+}
+
+uint64_t HomeBossTotalHp(const Catalog& catalog, uint8_t stage) {
+  return MakeEnemy(catalog, 2010, HomeBossEnemyLevel(stage)).max_hp;
+}
+
+struct HomeBossRewardSpec {
+  uint32_t coin;
+  uint32_t diamond;
+  uint32_t badge;
+  uint32_t item_count;
+};
+
+HomeBossRewardSpec HomeBossRewardForStage(uint8_t stage) {
+  return HomeBossRewardSpec{200u + 100u * stage, 20u + 5u * stage,
+                            10u + 5u * stage, 2u + stage};
+}
+
+uint16_t HomeBossBuyCostAt(uint32_t index) {
+  // Three purchase slots, one per maxTimes; price ladder rises per slot.
+  return static_cast<uint16_t>(50u + 30u * index);
+}
+
+bool EnsureHomeBossDay(Role& role, uint32_t today) {
+  if (role.homeboss.day == today) return false;
+  role.homeboss.day = today;
+  role.homeboss.fight_used = 0;
+  role.homeboss.buy_times = 0;
+  role.homeboss_dirty = true;
+  return true;
+}
+
+uint32_t HomeBossRemainingFights(const Role& role) {
+  const uint32_t allowance =
+      static_cast<uint32_t>(kHomeBossDailyFights) + role.homeboss.buy_times;
+  return allowance > role.homeboss.fight_used
+             ? allowance - role.homeboss.fight_used
+             : 0;
+}
+
+void WriteHomeBossRewardInfo(SerBuffer* out, uint8_t stage) {
+  const HomeBossRewardSpec reward = HomeBossRewardForStage(stage);
+  out->WriteU32(reward.coin);
+  out->WriteU32(0);  // role experience
+  out->WriteU32(0);  // spirit experience
+  out->WriteU32(reward.diamond);
+  out->WriteU32(reward.badge);
+  out->WriteU16(1);  // one item row
+  out->WriteU16(32024);  // 源质晶簇
+  out->WriteU16(0);      // level
+  out->WriteU8(0);       // rank
+  out->WriteU16(static_cast<uint16_t>(reward.item_count));
+  out->WriteU16(0);  // spirit rows
+}
+
+void WriteHomeBossClosedRow(SerBuffer* out, uint8_t boss_type) {
+  for (int i = 0; i < 3; ++i) out->WriteU32(0);  // activ/frome/own
+  out->WriteU8(0);  // isRead
+  out->WriteU8(0);  // rewardState
+  for (int i = 0; i < 5; ++i) out->WriteU32(0);  // PM_RewardInfo scalars
+  out->WriteU16(0);  // item rows
+  out->WriteU16(0);  // spirit rows
+  out->WriteU8(boss_type);
+  out->WriteU8(kHomeBossClosedDungeonId);
+  out->WriteU64(0);  // totalBlood
+  out->WriteU64(0);  // nowBlood
+  out->WriteString("");
+}
+
+void WriteHomeBossRow(SerBuffer* out, const Catalog& catalog, const Role& owner,
+                      uint32_t now, bool friend_view) {
+  const Role::HomeBossState& state = owner.homeboss;
+  const uint64_t total = HomeBossTotalHp(catalog, state.stage);
+  const uint64_t hp = state.hp == 0 || state.hp > total ? total : state.hp;
+  const uint64_t now_blood = state.reward_state ? 0 : hp;
+  out->WriteU32(static_cast<uint32_t>(now + 86400));  // active window deadline
+  out->WriteU32(static_cast<uint32_t>(owner.id));     // home owner role
+  out->WriteU32(friend_view ? static_cast<uint32_t>(owner.id) : 0);  // ownRole
+  out->WriteU8(state.is_read);
+  out->WriteU8(state.reward_state);
+  WriteHomeBossRewardInfo(out, state.stage);
+  out->WriteU8(static_cast<uint8_t>(state.stage / 5 + 1));  // bossType 1..3
+  out->WriteU8(static_cast<uint8_t>(state.stage % 5 + 1));  // dungeonID 1..5
+  out->WriteU64(total);
+  out->WriteU64(now_blood);
+  out->WriteString(owner.name);
+}
+
+void WriteHomeBossInfoPair(SerBuffer* out, const Catalog& catalog,
+                           const Role* owner, uint32_t now, bool friend_view) {
+  if (owner != nullptr) {
+    WriteHomeBossRow(out, catalog, *owner, now, friend_view);
+  } else {
+    WriteHomeBossClosedRow(out, kHomeBossTypeRocket);
+  }
+  // Second PM_HomeBossData row is always the closed slot with a valid card
+  // key (bossType 2 / dungeon 1) so PM_HomeBossImage never gets a null card.
+  WriteHomeBossClosedRow(out, kHomeBossTypeFriend);
+}
+
 void World::OnHomeBossInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  // cs_homeboss_info 0x3D55 = `u32 roleID` (0 = own home, otherwise the friend
-  // whose home is open). PM_HomeBossManager::sc_homeboss_info @0x13ebd7c always
-  // creates two PM_HomeBossData rows from 0x3D56, and PM_HomeBossData::update
-  // @0x13eb93c reads:
-  //   u32 activTime, u32 fromeRole, u32 ownRole, u8 isRead, u8 rewardState,
-  //   PM_RewardInfo {5 x u32, u16 item rows, u16 ger rows},
-  //   u8 bossType, u8 dungeonID, u64 totalBlood, u64 nowBlood, string ownRoleName.
-  // A zero activTime makes both PM_LayerHomeLandMain::sc_home_boss_info and
-  // PM_LayerHomeMainStruct::sc_home_boss_info skip the boss/email/box nodes, so
-  // this is the closed-event snapshot. Keep bossType/dungeonID on real
-  // xml/description/homeemail rows (1/1 -> key 11, 2/1 -> key 21) as a second
-  // guard: any later UI that resolves the image/email by those fields still gets
-  // a non-null card and template.
+  // cs_homeboss_info 0x3D55 = `u32 roleID` (own role id or 0 = own home,
+  // otherwise the friend's home). 0x3D56 always carries two PM_HomeBossData
+  // rows. Row 1 is the live boss of the selected home; row 2 is the closed
+  // slot whose valid bossType/dungeonID keeps the client card non-null.
   uint32_t target = 0;
   (void)in->ReadU32(&target);
-  for (uint8_t boss_index = 0; boss_index < 2; ++boss_index) {
-    out->WriteU32(0);  // activTime: 0 = closed, no HomeBossData nodes are built
-    out->WriteU32(0);  // fromeRole
-    out->WriteU32(0);  // ownRole
-    out->WriteU8(0);   // isRead
-    out->WriteU8(0);   // rewardState
-    for (int i = 0; i < 5; ++i) out->WriteU32(0);  // PM_RewardInfo scalars
-    out->WriteU16(0);  // PM_RewardInfo item rows
-    out->WriteU16(0);  // PM_RewardInfo ger rows
-    out->WriteU8(static_cast<uint8_t>(kHomeBossTypeRocket + boss_index));
-    out->WriteU8(kHomeBossClosedDungeonId);
-    out->WriteU64(0);  // totalBlood
-    out->WriteU64(0);  // nowBlood
-    out->WriteString("");  // ownRoleName
+  Role* self = RoleOf(session);
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  if (self == nullptr) {
+    WriteHomeBossInfoPair(out, *catalog_, nullptr, now, false);
+    return;
   }
-  std::printf("[world] homeboss info role=%lld target=%u closed=1\n",
-              session == nullptr ? 0LL : static_cast<long long>(session->role_id),
-              target);
+  bool friend_view = target != 0 && target != static_cast<uint32_t>(self->id);
+  Role* owner = self;
+  std::optional<Role> storage;
+  if (friend_view) {
+    owner = ResolveHomeRole(target, &storage);
+    if (owner == nullptr) {
+      owner = self;
+      friend_view = false;
+    }
+  } else if (EnsureHomeBossDay(*self, LocalDay(now))) {
+    repository_->SaveRole(*self);
+  }
+  WriteHomeBossInfoPair(out, *catalog_, owner, now, friend_view);
+  std::printf("[world] homeboss info role=%lld target=%u owner=%lld stage=%u "
+              "hp=%llu reward=%u fight=%u buy=%u friend=%d\n",
+              static_cast<long long>(self->id), target,
+              owner == nullptr ? 0LL : static_cast<long long>(owner->id),
+              owner == nullptr ? 0 : owner->homeboss.stage,
+              static_cast<unsigned long long>(owner == nullptr ? 0 : owner->homeboss.hp),
+              owner == nullptr ? 0 : owner->homeboss.reward_state,
+              owner == nullptr ? 0 : HomeBossRemainingFights(*owner),
+              owner == nullptr ? 0 : owner->homeboss.buy_times, friend_view ? 1 : 0);
 }
 
 void World::OnHomeBossSelf(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  // cs_homeboss_self 0x3D5B is empty-bodied. PM_HomeBossManager::sc_homeboss_self
-  // @0x13ec3e8 reads u8 fightTimes, u8 buyTimes, u16 maxTimes, then maxTimes x u16
-  // buyCost. The closed event has no challenges or purchase ladder yet, so the
-  // honest reply is three zeros (4 bytes total).
+  // cs_homeboss_self 0x3D5B is empty-bodied. 0x3D5C = u8 fightTimes,
+  // u8 buyTimes, u16 maxTimes, then maxTimes x u16 buyCost.
   (void)in;
-  out->WriteU8(0);
-  out->WriteU8(0);
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    out->WriteU8(0);
+    out->WriteU16(0);
+    return;
+  }
+  const uint32_t today = LocalDay(std::time(nullptr));
+  if (EnsureHomeBossDay(*role, today)) repository_->SaveRole(*role);
+  out->WriteU8(static_cast<uint8_t>(HomeBossRemainingFights(*role)));
+  out->WriteU8(role->homeboss.buy_times);
+  out->WriteU16(kHomeBossMaxBuyTimes);
+  for (uint32_t i = 0; i < kHomeBossMaxBuyTimes; ++i) {
+    out->WriteU16(HomeBossBuyCostAt(i));
+  }
+  std::printf("[world] homeboss self role=%lld fight=%u buy=%u max=%u\n",
+              static_cast<long long>(role->id), HomeBossRemainingFights(*role),
+              role->homeboss.buy_times, kHomeBossMaxBuyTimes);
+}
+
+void World::OnHomeBossAttack(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homeboss_attack 0x3D59 = u32 ownerRoleID + u8 bossNum (1 = active boss).
+  // 0x3D5A layout from PM_HomeBossManager::sc_homeboss_attack:
+  //   u8 status=1, u16 ignored, structDatas, u16 ignored,
+  //   PM_HomeBossData updated row, u16 hasReward (+ PM_RewardInfo if >0).
+  uint32_t owner_id = 0;
+  uint8_t boss_num = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU32(&owner_id) || !in->ReadU8(&boss_num) || role == nullptr ||
+      (owner_id != 0 && owner_id != static_cast<uint32_t>(role->id)) ||
+      boss_num != 1) {
+    out->WriteU8(kHomeBossInvalid);
+    return;
+  }
+  const uint32_t today = LocalDay(std::time(nullptr));
+  EnsureHomeBossDay(*role, today);
+  if (role->homeboss.reward_state != 0 || HomeBossRemainingFights(*role) == 0) {
+    out->WriteU8(kHomeBossRefused);
+    if (role->homeboss_dirty) repository_->SaveRole(*role);
+    return;
+  }
+  const Ger* fielded = FirstFieldedGer(*role);
+  const GerProto* proto = fielded == nullptr ? nullptr : catalog_->FindGer(fielded->type_id);
+  if (proto == nullptr) {
+    out->WriteU8(kHomeBossRefused);
+    if (role->homeboss_dirty) repository_->SaveRole(*role);
+    return;
+  }
+  const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+  const uint32_t now_u32 = static_cast<uint32_t>(now);
+  const uint8_t stage = role->homeboss.stage;
+  const uint16_t enemy_level = HomeBossEnemyLevel(stage);
+  const BattleActor player = MakePlayerActor(*catalog_, *role, *proto, fielded->level,
+                                             fielded->intelligence_lv);
+  const BattleActor boss = MakeEnemy(*catalog_, 2010, enemy_level);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(boss);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0, &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, boss, seed, 0, 0);
+  }
+  uint64_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) damage_dealt += entry.damage;
+  }
+  damage_dealt = std::min<uint64_t>(damage_dealt, boss.max_hp);
+  if (damage_dealt == 0) damage_dealt = 1;
+  const uint64_t total = HomeBossTotalHp(*catalog_, stage);
+  const uint64_t hp_before =
+      role->homeboss.hp == 0 || role->homeboss.hp > total ? total : role->homeboss.hp;
+  const uint64_t hp_after = hp_before > damage_dealt ? hp_before - damage_dealt : 0;
+  role->homeboss.is_read = 1;
+  ++role->homeboss.fight_used;
+  if (result.win || hp_after == 0) {
+    role->homeboss.hp = total;
+    role->homeboss.reward_state = 1;
+  } else {
+    role->homeboss.hp = hp_after;
+  }
+  role->homeboss_dirty = true;
+  role->AddDailyCounter(today, kDailyHomeBossAttack, 1);
+  repository_->SaveRole(*role);
+
+  out->WriteU8(kHomeBossOk);
   out->WriteU16(0);
-  std::printf("[world] homeboss self role=%lld fight=0 buy=0 max=0\n",
-              session == nullptr ? 0LL : static_cast<long long>(session->role_id));
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    WriteStructDatas(out, player, boss, result, damage_dealt, boss.max_hp, result.win);
+  }
+  out->WriteU16(0);
+  WriteHomeBossRow(out, *catalog_, *role, now_u32, false);
+  out->WriteU16(0);  // no PM_RewardInfo in the attack reply
+  PushTaskChange(session, {kTaskConditionHomeBossAttack}, /*boxes=*/false);
+  std::printf("[world] homeboss attack role=%lld stage=%u lv=%u win=%d "
+              "damage=%llu reward=%u fight_left=%u task=%u\n",
+              static_cast<long long>(role->id), stage, enemy_level,
+              result.win ? 1 : 0, static_cast<unsigned long long>(damage_dealt),
+              role->homeboss.reward_state, HomeBossRemainingFights(*role),
+              role->DailyCounterValue(today, kDailyHomeBossAttack));
+}
+
+void World::OnHomeBossBuyTimes(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homeboss_buy_times 0x3D5D = u8 buyCount. 0x3D5E success = {u8 1,
+  // u8 newBuyTimes}; failure = {u8 2/3}. The client updates its fight counter
+  // by (newBuyTimes - oldBuyTimes), so buy_times is the cumulative purchased
+  // count capped by maxTimes.
+  uint8_t count = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU8(&count) || count == 0) {
+    out->WriteU8(kHomeBossInvalid);
+    return;
+  }
+  const uint32_t today = LocalDay(std::time(nullptr));
+  EnsureHomeBossDay(*role, today);
+  const uint32_t old_buy = role->homeboss.buy_times;
+  if (old_buy + count > kHomeBossMaxBuyTimes) {
+    out->WriteU8(kHomeBossRefused);
+    return;
+  }
+  uint32_t cost = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    cost += HomeBossBuyCostAt(old_buy + i);
+  }
+  if (role->diamond < cost) {
+    out->WriteU8(kHomeBossRefused);
+    return;
+  }
+  role->diamond -= cost;
+  role->homeboss.buy_times = static_cast<uint8_t>(old_buy + count);
+  role->homeboss_dirty = true;
+  role->AddDailyCounter(today, kDailySpendDiamond, cost);
+  repository_->SaveRole(*role);
+  out->WriteU8(kHomeBossOk);
+  out->WriteU8(role->homeboss.buy_times);
+  PushCurrency(session);
+  PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false);
+  std::printf("[world] homeboss buy role=%lld count=%u buy=%u cost=%u "
+              "fight_left=%u diamond=%lld\n",
+              static_cast<long long>(role->id), count, role->homeboss.buy_times,
+              cost, HomeBossRemainingFights(*role),
+              static_cast<long long>(role->diamond));
+}
+
+void World::OnHomeBossGetReward(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_homeboss_get_reward 0x3D5F is empty. 0x3D60 = u8 status (1 claimed,
+  // 2 nothing to claim, 3 invalid). On success advance stage, persist and push
+  // the refreshed two-row info so the box node is replaced by the next boss.
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(kHomeBossInvalid);
+    return;
+  }
+  const uint32_t today = LocalDay(std::time(nullptr));
+  EnsureHomeBossDay(*role, today);
+  if (role->homeboss.reward_state != 1) {
+    out->WriteU8(kHomeBossRefused);
+    if (role->homeboss_dirty) repository_->SaveRole(*role);
+    return;
+  }
+  const uint8_t stage = role->homeboss.stage;
+  const HomeBossRewardSpec reward = HomeBossRewardForStage(stage);
+  std::vector<RewardEntry> entries;
+  entries.push_back(RewardEntry{1, kGoldItemId, reward.coin});
+  entries.push_back(RewardEntry{1, kDiamondItemId, reward.diamond});
+  entries.push_back(RewardEntry{1, kBadgeItemId, reward.badge});
+  entries.push_back(RewardEntry{1, 32024, reward.item_count});
+  const GrantedRewards granted = GrantRewards(role, entries);
+  if (stage + 1 >= kHomeBossStages) {
+    role->homeboss.stage = 0;
+  } else {
+    role->homeboss.stage = static_cast<uint8_t>(stage + 1);
+  }
+  role->homeboss.hp = 0;
+  role->homeboss.reward_state = 0;
+  role->homeboss.is_read = 0;
+  role->homeboss_dirty = true;
+  repository_->SaveRole(*role);
+  out->WriteU8(kHomeBossOk);
+  PushItems(session, granted.items, granted.new_items);
+  PushCurrency(session);
+  SerBuffer info;
+  WriteHomeBossInfoPair(&info, *catalog_, role, static_cast<uint32_t>(std::time(nullptr)), false);
+  QueuePush(session->id, kScHomeBossInfo, info.raw());
+  std::printf("[world] homeboss get_reward role=%lld claim_stage=%u next_stage=%u "
+              "coin=%u diamond=%u badge=%u item=32024x%u\n",
+              static_cast<long long>(role->id), stage, role->homeboss.stage,
+              reward.coin, reward.diamond, reward.badge, reward.item_count);
 }
 
 Repository::DragonIslandPool* World::DragonIslandAt(uint32_t targ_id) {

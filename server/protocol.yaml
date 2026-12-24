@@ -4072,7 +4072,7 @@ commands:
     owner: PM_HomeBossManager
     cmd: 0x3d59
     request_params: ['int', 'signed char']
-    response_fields: ['ReadUINT8', 'ReadUINT16', 'ReadUINT16', 'ReadUINT16']
+    response_fields: ['ReadUINT8', 'ReadUINT16', 'ReadStructDatas', 'ReadUINT16', 'ReadHomeBossRow', 'ReadUINT16']
 
 
 
@@ -4080,7 +4080,7 @@ commands:
   - name: cs_homeboss_buy_times
     owner: PM_HomeBossManager
     cmd: 0x3d5d
-    request_params: ['signed char']
+    request_params: ['unsigned char']
     response_fields: ['ReadUINT8', 'ReadUINT8']
 
 
@@ -4090,7 +4090,7 @@ commands:
     owner: PM_HomeBossManager
     cmd: 0x3d5f
     request_params: []
-    response_fields: ['ReadUINT8']
+    response_fields: ['ReadUINT8', 'PushHomeBossInfo', 'PushCurrency', 'PushItems']
 
 
 

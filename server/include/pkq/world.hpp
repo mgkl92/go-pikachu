@@ -860,19 +860,29 @@ inline constexpr uint16_t kCmdHomesteadCompose = 0x4F09;
 inline constexpr uint16_t kScHomesteadCompose = 0x4F0A;
 inline constexpr uint16_t kCmdHomesteadComposeList = 0x4F0B;
 inline constexpr uint16_t kScHomesteadComposeList = 0x4F0C;
-// M53 HomeBoss read-only snapshot (PM_HomeBossManager). Both requests are
-// request+1: cs_homeboss_self 0x3D5B -> sc_homeboss_self 0x3D5C and
-// cs_homeboss_info 0x3D55 -> sc_homeboss_info 0x3D56. The client always creates
-// two PM_HomeBossData rows from 0x3D56; the server currently answers them as a
-// closed event with valid homeemail bossType/dungeonID values so no null card
-// is dereferenced and no boss/email/box node is created.
+// M53 HomeBoss (PM_HomeBossManager): request+1 pairs for info/self/attack/
+// buy_times/get_reward. 0x3D56 always carries two PM_HomeBossData rows; row 1
+// is the live/finished boss of the target home and row 2 is the closed slot.
 inline constexpr uint16_t kCmdHomeBossInfo = 0x3D55;
 inline constexpr uint16_t kScHomeBossInfo = 0x3D56;
+inline constexpr uint16_t kCmdHomeBossAttack = 0x3D59;
+inline constexpr uint16_t kScHomeBossAttack = 0x3D5A;
 inline constexpr uint16_t kCmdHomeBossSelf = 0x3D5B;
 inline constexpr uint16_t kScHomeBossSelf = 0x3D5C;
+inline constexpr uint16_t kCmdHomeBossBuyTimes = 0x3D5D;
+inline constexpr uint16_t kScHomeBossBuyTimes = 0x3D5E;
+inline constexpr uint16_t kCmdHomeBossGetReward = 0x3D5F;
+inline constexpr uint16_t kScHomeBossGetReward = 0x3D60;
 inline constexpr uint8_t kHomeBossTypeRocket = 1;
 inline constexpr uint8_t kHomeBossTypeFriend = 2;
+inline constexpr uint8_t kHomeBossTypeKing = 3;
 inline constexpr uint8_t kHomeBossClosedDungeonId = 1;
+inline constexpr uint8_t kHomeBossStages = 15;
+inline constexpr uint8_t kHomeBossDailyFights = 3;
+inline constexpr uint8_t kHomeBossMaxBuyTimes = 3;
+inline constexpr uint8_t kHomeBossOk = 1;
+inline constexpr uint8_t kHomeBossRefused = 2;
+inline constexpr uint8_t kHomeBossInvalid = 3;
 // Error toast channel sc_homestead_error (0x4eec): one u8 whose remainder mod 28
 // selects the client text (getHomeSteadError @0x12f960c). The codes stay below
 // 0x10 so none hits the (error & ~2) == 0x10 friend-info special case.
@@ -1868,6 +1878,10 @@ inline constexpr uint32_t kDailyWorship = 26;
 // Home planting counter for condition 600 (xml/task daily rows): one bump per
 // successful cs_homestead_seeding, stored next to the other role_daily keys.
 inline constexpr uint32_t kDailyHomePlant = 27;
+// HomeBoss attack counter for condition 601 (xml/task 40032/40046/40064):
+// one bump per status-1 cs_homeboss_attack.
+inline constexpr uint16_t kTaskConditionHomeBossAttack = 601;
+inline constexpr uint32_t kDailyHomeBossAttack = 28;
 inline constexpr uint8_t kBoxFreeItemMax = 5;
 inline constexpr uint8_t kBoxFreeDiamondMax = 1;
 // `xml/shop/box` ids used by the gacha cards (24003 is remapped to 24100 by
@@ -3131,10 +3145,12 @@ class World {
   void OnHomesteadCompose(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadChangeGer(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomesteadMating(SessionState* session, SerBuffer* in, SerBuffer* out);
-  // M53 HomeBoss read-only state: 0x3D55 answers two closed PM_HomeBossData rows
-  // and 0x3D5B answers the fight/buy counters with no purchase ladder rows.
+  // M53 HomeBoss: info/self/attack/buy_times/get_reward (0x3D55..0x3D60).
   void OnHomeBossInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnHomeBossSelf(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeBossAttack(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeBossBuyTimes(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnHomeBossGetReward(SessionState* session, SerBuffer* in, SerBuffer* out);
   // Writes PM_HomeSteadInformation::read: role name, energyTimes, matingTimes,
   // matingCoolSecond, matingAdd, guardian type/uid/quality/level, refresh and
   // skin. Shared by 0x4eee and the friend frame 0x4ef0.
