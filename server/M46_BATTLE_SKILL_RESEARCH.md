@@ -2521,6 +2521,12 @@ python3 tools/vertical_slice.py 23693 m46fb
   `persistence_check.py` 新增 phase 78（6 条，276 PASS）覆盖成功激活、
   rank 拒绝、重铸扣石/候选、SIGKILL 后 DB 两列与快照恢复、exchange/cancel
   与二次重启；默认空槽快照仍为既有的单 u16 0，既有 1v1/6v6 行为不变。
+- mega 第 5 槽补充核验（phase 82，295 PASS）：mega 7130（class 1、star 20）
+  逐槽激活消耗 `AwakeConsume` IsMega=1：金币 20/40/60/80/100M、觉醒石
+  200/400/800/1500/3000、同名精灵 1/1/2/2/3；槽 5 重铸按
+  `ResetAwakeConsume` level 5 的 `<Ger typeID="7130">` 行每次扣
+  `20043×30 + 7805×1(暴走皮神石碎片) + 7270×1(雷系键石碎片)`，不扣金币；
+  `count=0` 返回 status 4，pending 列表 SIGKILL 重启后保留。
 
 ### 8.29 M46g 奖章协议、穿戴与 schema v55
 

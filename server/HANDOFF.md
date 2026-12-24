@@ -15,7 +15,7 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 当前 schema **v56**，构建/自测/ctest 全绿：
 
 - `vertical_slice.py`：**432 PASS**（M46g 复核新增 3 条；最新临时新库单账号验证）
-- `persistence_check.py`：**294 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `persistence_check.py`：**295 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）与 M46i
   天赋树持久化）
 - `stub_report.py --no-log`：281 implemented / 975 stubs
@@ -158,7 +158,10 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   +100 之外，修正 2001/2004 必杀后控制只认 `AfterUltimate` 不认 `Ultimate` 的
   缺口并过滤 family 避免二次扣能量；新增 2002 必杀 50% 爆发、2005 额外普攻、
   2006 暴击后 10% 流血两回合；2008 补上 2% 概率门槛；自测逐条覆盖。
-- M46 后续待办（按优先级）：核对 PVP/全重置协议与 mega 第 5 槽重铸消耗；把天赋
+- M46f mega 第 5 槽觉醒/重铸消耗已核验（§8.28 phase 82）：class-1 五槽逐级消耗
+  与槽 5 每次重铸 `20043×30 + 7805×1 + 7270×1`（不扣金币）已用协议/SIGKILL
+  测试锁定。
+- M46 后续待办（按优先级）：核对 PVP/全重置协议；把天赋
   `tenacity_bp`/`stun_resist_bp` 接入控制判定及条件/每回合天赋接入战斗管线；
   继续补 §8.32 剩余官方证据项。
 

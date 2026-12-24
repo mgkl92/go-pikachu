@@ -9399,6 +9399,118 @@ def main() -> int:
             f"shadow={md81_mirage_shadow_trans}/{md81_mirage_shadow_wear}/"
             f"{md81_mirage_unwear} rows={md81_mirage_by_item}")
 
+        print("phase 82: M46f mega 第 5 槽觉醒/重铸消耗")
+        m82_acct = account + "aw82mega"
+        m82 = login(args.port, m82_acct)
+        m82.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        m82_role = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (m82_acct,)).fetchone()[0]
+        m82_target = con.execute(
+            "INSERT INTO ger(role_id,type_id,star,level,exp) VALUES(?1,7130,20,1,0)",
+            (m82_role,)).lastrowid
+        for _ in range(9):
+            con.execute(
+                "INSERT INTO ger(role_id,type_id,star,level,exp) "
+                "VALUES(?1,7130,7,1,0)", (m82_role,))
+        con.execute("UPDATE role SET gold=400000000 WHERE id=?", (m82_role,))
+        for item_id, count in ((20043, 10000), (7805, 5), (7270, 5)):
+            con.execute(
+                "INSERT INTO item(role_id,item_id,count) VALUES(?,?,?) "
+                "ON CONFLICT(role_id,item_id) DO UPDATE SET count=excluded.count",
+                (m82_role, item_id, count))
+        con.commit()
+        con.close()
+        server.start()
+
+        def m82_awake(cli: "Client") -> dict:
+            rr = Reader(cli.call(CMD_GER_INFO).payload)
+            rr.u16(); rr.u16()
+            out = {}
+            for _ in range(rr.u16()):
+                uid = rr.u64(); type_id = rr.u16(); star = rr.u16(); rr.u16()
+                rr.u64(); rr.u64(); rr.u128(); rr.u64(); rr.u64()
+                rows = []
+                for _ in range(rr.u16()):
+                    slot = rr.u8(); skill = rr.u32(); active = rr.u8()
+                    ids = tuple(rr.u32() for _ in range(rr.u16()))
+                    rows.append((slot, skill, active, ids))
+                for _ in range(rr.u16()):
+                    rr.u8(); rr.u32(); rr.u32()
+                rr.u32(); rr.u32(); rr.u8(); rr.u8(); rr.u64()
+                for _ in range(rr.u16()):
+                    rr.u8(); rr.u8(); rr.u32()
+                out[uid] = {"type_id": type_id, "star": star, "awake": rows}
+            assert rr.pos == len(rr.data)
+            return out
+
+        m82 = login(args.port, m82_acct)
+        m82_act = []
+        for slot in range(1, 6):
+            rr = Reader(m82.call(0x5079, struct.pack(">QB", m82_target, slot)).payload)
+            status = rr.u8()
+            skill = rr.u32() if status == 1 else 0
+            uid = rr.u64() if status == 1 else 0
+            out_slot = rr.u8() if status == 1 else 0
+            m82_act.append((status, skill, uid, out_slot,
+                            rr.pos == len(rr.data)))
+        m82_after = m82_awake(m82)
+        m82_rows = m82_after[m82_target]["awake"]
+        m82_coin = role_snapshot(m82)["coin"]
+        m82_bag0 = dict(bag_items(m82))
+        m82_recast = Reader(m82.call(
+            0x507B, struct.pack(">QBB", m82_target, 5, 1)).payload)
+        m82_recast_status = m82_recast.u8()
+        m82_recast_n = m82_recast.u16()
+        m82_recast_ids = tuple(m82_recast.u32() for _ in range(m82_recast_n))
+        m82_recast_uid = m82_recast.u64()
+        m82_recast_slot = m82_recast.u8()
+        m82_recast_done = m82_recast.pos == len(m82_recast.data)
+        m82_bag1 = dict(bag_items(m82))
+        m82_recast_after = m82_awake(m82)[m82_target]["awake"]
+        m82_bad = Reader(m82.call(
+            0x507B, struct.pack(">QBB", m82_target, 5, 0)).payload).u8()
+        m82_coin2 = role_snapshot(m82)["coin"]
+        m82.close()
+        server.kill()
+        server.start()
+        m82 = login(args.port, m82_acct)
+        m82_kept = m82_awake(m82)[m82_target]["awake"]
+        m82.close()
+        failures += not step(
+            "mega 7130 unlocks five awake slots via class-1 costs and slot-5 "
+            "recast charges 30x20043 + 1x7805 + 1x7270",
+            len(m82_act) == 5
+            and all(a[0] == 1 and a[1] > 0 and a[2] == m82_target
+                    and a[3] == i + 1 and a[4]
+                    for i, a in enumerate(m82_act))
+            and len(m82_rows) == 5
+            and all(row[0] == i + 1 and row[1] > 0 and row[2] == 0
+                    and row[3] == () for i, row in enumerate(m82_rows))
+            and m82_coin == 100000000
+            and m82_bag0.get(20043) == 4100
+            and m82_bag0.get(7805) == 5 and m82_bag0.get(7270) == 5
+            and m82_recast_status == 1 and m82_recast_n == 1
+            and len(m82_recast_ids) == 1 and m82_recast_ids[0] > 0
+            and m82_recast_uid == m82_target and m82_recast_slot == 5
+            and m82_recast_done and m82_bad == 4
+            and m82_bag1.get(20043) == 4070
+            and m82_bag1.get(7805) == 4 and m82_bag1.get(7270) == 4
+            and m82_coin2 == 100000000
+            and m82_recast_after[4] == (5, m82_rows[4][1], 0,
+                                        m82_recast_ids)
+            and m82_kept == m82_recast_after,
+            f"act={m82_act} rows={m82_rows} coin={m82_coin} "
+            f"bag0=({m82_bag0.get(20043)},{m82_bag0.get(7805)},"
+            f"{m82_bag0.get(7270)}) recast={m82_recast_status}/"
+            f"{m82_recast_n}/{m82_recast_ids}/{m82_recast_uid}/"
+            f"{m82_recast_slot}/{m82_recast_done}/{m82_bad} "
+            f"bag1=({m82_bag1.get(20043)},{m82_bag1.get(7805)},"
+            f"{m82_bag1.get(7270)}) coin2={m82_coin2} "
+            f"after={m82_recast_after} kept={m82_kept}")
+
     finally:
         server.stop()
 
