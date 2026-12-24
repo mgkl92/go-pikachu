@@ -13761,13 +13761,34 @@ def run(port: int, account: str) -> bool:
         assert rr.pos == len(rr.data)
         return code
 
+    def trs_select_starter(cli: "Client", type_id: int) -> int:
+        rr = Reader(cli.call(0x27C6, struct.pack(">H", type_id)).payload)
+        code = rr.u8()
+        assert rr.pos == len(rr.data)
+        return code
+
+    def trs_starter_types(cli: "Client") -> list[int]:
+        rr = Reader(cli.call(CMD_GER_INFO).payload)
+        rr.u16(); rr.u16()
+        types = [read_ger_record(rr)["type_id"] for _ in range(rr.u16())]
+        assert rr.pos == len(rr.data)
+        return types
+
+    trs_starter0 = trs_starter_types(trs)
+    trs_default_code = trs_select_starter(trs, 0)
+    trs_starter_default = trs_starter_types(trs)
     trs_info0 = trs_info(trs)
     trs_bad = (trs_select(trs, 1000), trs_select(trs, 1005))
     trs_info_bad = trs_info(trs)
     trs_cycle = []
+    trs_starter_cycle = []
     for spec in (1001, 1002, 1003, 1004):
         code = trs_select(trs, spec)
         trs_cycle.append((code, trs_info(trs)))
+        trs_select_starter(trs, 0)
+        trs_starter_cycle.append(trs_starter_types(trs))
+    trs_explicit_code = trs_select_starter(trs, 5120)
+    trs_starter_explicit = trs_starter_types(trs)
     trs_clear_code = trs_clear(trs)
     trs_info_cleared = trs_info(trs)
     failures += not step(
@@ -13780,6 +13801,17 @@ def run(port: int, account: str) -> bool:
         and trs_clear_code == 1 and trs_info_cleared == (0, 0, 0),
         f"info0={trs_info0} bad={trs_bad}/{trs_info_bad} "
         f"cycle={trs_cycle} clear={trs_clear_code}/{trs_info_cleared}")
+    failures += not step(
+        "M46i cs_role_select_ger default follows PM_LayerSelectMonster's "
+        "specialization starter map while explicit type ids win",
+        trs_starter0 == [5020] and trs_default_code == 1
+        and trs_starter_default == [5020]
+        and trs_starter_cycle == [[5100], [5120], [5020], [5130]]
+        and trs_explicit_code == 1
+        and trs_starter_explicit == [5120],
+        f"starter0={trs_starter0} default={trs_default_code}/"
+        f"{trs_starter_default} cycle={trs_starter_cycle} "
+        f"explicit={trs_explicit_code}/{trs_starter_explicit}")
     trs.close()
 
     # M47 TeamShadow protocol on a fresh role: empty list, invalid slots and

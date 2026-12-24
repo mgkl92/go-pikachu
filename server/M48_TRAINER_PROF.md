@@ -1,9 +1,11 @@
-# M48 · 训练师职业修为与战斗技能面板（含 M49a 战斗接入）
+# M48 · 训练师职业修为与战斗技能面板（含 M49a/b/c 战斗与专精接入）
 
 > 范围：`PM_TrainerProfManager` 职业修为（0x40D9/0x40DC）与
-> `PM_TrainerSkillManager` 战斗训练师技能面板（0x410B/0x410E/0x4110）。
-> 本文记录线格式、配表语义、状态码与持久化口径；M49a 已接入 type 1/2
-> 基础属性被动到战斗，主动技能/能量核心/type 3..6 特殊效果仍不在本里程碑。
+> `PM_TrainerSkillManager` 战斗训练师技能面板（0x410B/0x410E/0x4110），
+> 以及 `trspecail` / `trspecail_character` 专精配表元数据与选初始精灵默认值。
+> 本文记录线格式、配表语义、状态码与持久化口径；M49a/M49b 已接入
+> `battle_trainer_attr` type 1..6，M49c 接入专精元数据与 `trSpecial` 默认初始
+> 精灵。`trskill` 主动技能/能量核心/无双状态仍缺官方数值，见 §8。
 
 ## 1. 协议与客户端证据
 
@@ -102,8 +104,9 @@ v58→v59 使用幂等 `CREATE TABLE IF NOT EXISTS`，覆盖 rewound fixture。
   技能解锁、重复解锁 4、职业门槛 4、升级 20035 扣除、技能不足 4、职业上限
   100 时技能上限返回 3；SIGKILL 后等级与物品保持；v58 fixture 迁移 v59。
 - M49a/M49b 后：`battle_trainer_attr` type 1/2 基础属性与 type 3..6 特殊效果
-  已进入玩家 actor（见 §6、§7）；暂不做 trskill 主动技能、能量核心、无双状态、
-  破绽、暴风雪。
+  已进入玩家 actor（见 §6、§7）；M49c 补齐 `trspecail` 元数据与专精默认初始
+  精灵（见 §8）。trskill 主动技能、能量核心、无双状态、破绽、暴风雪因只有
+  `%%d%%` 占位无数值证据，仍不实现。
 
 ## 6. M49a · type 1/2 基础属性被动进战斗（无 schema 改动）
 
@@ -178,3 +181,51 @@ points（clamp 0..10000）；type 5 用 `llround(raw)` 得速度点数。
   type 3 basic/skill/legacy 3x/4x、type 4 护盾减伤及 `ignore_mitigation`
   绕过、type 5 team/legacy 先手翻转与 `speed_flat`、type 6 控制清除与受击后
   首回合可行动。
+
+## 8. M49c · trspecail 元数据与按专精选初始精灵（无 schema/协议改动）
+
+### 配表审计
+
+- `xml/description/trspecail` 共 **28** 条 `<trskill>`：
+  - `trid=1..4` 是四系专精图标行，只有 `normal/selected` 两个 sprite frame 字段；
+  - `trid=101..106 / 201..206 / 301..306 / 401..406` 共 24 条技能描述行，
+    每组 6 条：`x01` 被动（圣光恩惠/毁灭战刃/自然守护/狂暴之路）、`x02` 破绽、
+    `x03` 普通状态偶数回合（祝福/嗜血/石化/主宰）、`x04` 无双状态、`x05` 无双奇数
+    回合（群体祝福/群体嗜血/群体石化/群体主宰）、`x06` 无双偶数回合
+    （暴风雪/陨石/斩杀/毒伤）。
+  - 24 条技能的 `trdes` 在 v9.7.1 原表中仍为字面 `%%d%%` / `%%d` 占位符；
+    客户端 `PM_LayerFormationTRSpecail` / `PM_GuideFightManager` 只解析展示文本，
+    没有把占位符替换成数值的代码或数值配表。因此本轮只把文本与条件原样保存进
+    `Catalog` 供审计，不猜测任何主动技能伤害/治疗/概率数值，也不接入战斗或协议。
+- `xml/description/trspecail_character` 共 **4** 组 `<trskill trid=1..4>`，
+  每组 3 张 `<trcharacter id=101..103>` 卡（`pic` + 带 `{prop ...}` 标记的
+  `chades` 简介）；`PM_GuideFightManager::initTrDesXml @0x013ea7c8` 按 trid
+  建 `PM_TrspecialTotalData`。
+- `Catalog` 新增 `TrainerSpecialSkillProto` / `TrainerSpecialCharacterProto`、
+  `FindTrainerSpecialSkill` / `FindTrainerSpecialCharacter` 与两个完整列表；
+  加载真实配表得到 28 条技能行 + 12 条角色卡，自测用临时 fixture 校验图标行、
+  多行文本、`%%d%%` 原样保留与 trid 分组。
+
+### 初始精灵默认映射
+
+- `PM_LayerSelectMonster::init @0x018e836c` 读取 `PM_TrainerData::getSpecailID`，
+  把选怪页默认类型写入 `+0x460`：`1001` 水/飞行 → `5100`（`0x13ec`）、
+  `1002` 炎/超能 → `5120`（`0x1400`）、`1003` 草/岩石 → `5020`（`0x139c`）、
+  `1004` 雷/格斗 → `5130`（`0x140a`）。`PM_LayerSelectMonster::cs_role_select_ger
+  @0x018e8ce8` 与 `TK_SceneRoleCreate/PM_LayerCampaign` 均直接写这个 **type id**
+  （不是 1..4 索引）到 `0x27C6`。
+- `OnRoleSelectGer` 修正旧注释中“payload 是 1-based 索引”的误判；缺包或
+  `< 1000` 的旧探针值现在按 `DefaultStarterTypeIdForTrainerSpecial` 取当前专精的
+  默认初始精灵（未选专精仍回落 `5020`），显式合法 type id 仍优先。`role_trainer`
+  持久化不变。
+- 验证：`--self-test` 断言四系映射 1001→5100 / 1002→5120 / 1003→5020 /
+  1004→5130 与非法 id 回落 5020；`vertical_slice.py` 新增 1 条（`trspecial`
+  新号先验 0 值保持 5020，四系选择后发 0 分别落到 5100/5120/5020/5130，
+  显式发 5120 覆盖默认）；`persistence_check.py` phase 83 新增 1 条验证 1001
+  默认 5100 且 SIGKILL 后保留。
+
+### 仍未实现（缺官方数值证据）
+
+- `trskill` 的 24 条专精主动/被动数值（治疗/伤害/减伤/破绽标记倍率/能量核心
+  回复与消耗/无双技能伤害）在包内只有 `%%d%%` 占位，无 `battle_trainer_attr`
+  或其它数值表对应；不填猜测值。等有真机战斗抓包或官方服务端回包后再做。

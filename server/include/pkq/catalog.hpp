@@ -908,6 +908,32 @@ struct TrainerSkillProto {
   std::vector<TrainerSkillAttrProto> attrs;
 };
 
+// `xml/description/trspecail`: 28 `<trskill>` rows. trid 1..4 are the four
+// specialization icon rows (`normal`/`selected` only); trid 101..106, 201..206,
+// 301..306 and 401..406 are the 24 specialization skills. Their descriptions
+// still contain literal `%%d%%`/`%%d` placeholders in v9.7.1 - no numeric table
+// or client formatting source supplies those values, so the rows are preserved
+// verbatim for audit rather than converted into guessed battle numbers.
+struct TrainerSpecialSkillProto {
+  uint16_t id = 0;  // `trid`
+  std::string normal;
+  std::string selected;
+  std::string name;
+  std::string description;
+  std::string condition;
+  std::string effect;
+};
+
+// `xml/description/trspecail_character`: 4 `<trskill trid=1..4>` groups with
+// three `<trcharacter id=101..103>` cards each. `PM_GuideFightManager::
+// initTrDesXml @0x013ea7c8` reads them into PM_TrspecialTotalData keyed by trid.
+struct TrainerSpecialCharacterProto {
+  uint8_t trainer_id = 0;  // parent `<trskill trid>` 1..4
+  uint8_t id = 0;          // `<trcharacter id>` 101..103
+  std::string pic;
+  std::string description;
+};
+
 // Level curve used by the MVP: exp_to_next(L) = 16 * L^1.85. The original
 // table (`general_exp`) goes to level 600 with a 15-trillion total and is
 // unusable for a self-hosted server (see UPGRADE_COST.md), so spirit exp uses
@@ -985,6 +1011,18 @@ class Catalog {
   // 0 when the skill is not available at that career level.
   [[nodiscard]] uint16_t TrainerSkillMaxLevel(uint8_t type,
                                               uint8_t career_lv) const;
+  [[nodiscard]] const TrainerSpecialSkillProto* FindTrainerSpecialSkill(
+      uint16_t id) const;
+  [[nodiscard]] const std::vector<TrainerSpecialSkillProto>&
+  trainer_special_skills() const {
+    return trainer_special_skills_;
+  }
+  [[nodiscard]] const TrainerSpecialCharacterProto* FindTrainerSpecialCharacter(
+      uint8_t trainer_id, uint8_t id) const;
+  [[nodiscard]] const std::vector<TrainerSpecialCharacterProto>&
+  trainer_special_characters() const {
+    return trainer_special_characters_;
+  }
   [[nodiscard]] const ZSkillProto* FindZSkillRow(uint16_t row_id) const;
   // First row for (skill_id, level); all 96 raw rows stay in `z_skills()`.
   [[nodiscard]] const ZSkillProto* FindZSkill(uint16_t skill_id,
@@ -1609,6 +1647,10 @@ class Catalog {
   std::unordered_map<uint32_t, size_t> talent_point_index_;
   std::vector<TrainerCareerProto> trainer_careers_;
   std::vector<TrainerSkillProto> trainer_skills_;
+  std::vector<TrainerSpecialSkillProto> trainer_special_skills_;
+  std::unordered_map<uint16_t, size_t> trainer_special_skill_index_;
+  std::vector<TrainerSpecialCharacterProto> trainer_special_characters_;
+  std::unordered_map<uint16_t, size_t> trainer_special_character_index_;
   std::vector<ZSkillProto> z_skills_;
   std::unordered_map<uint16_t, size_t> z_skill_row_index_;
   std::unordered_map<uint32_t, size_t> z_skill_level_index_;

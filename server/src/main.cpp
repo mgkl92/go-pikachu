@@ -1939,6 +1939,7 @@ int SelfTest() {
           ("pkq_trainer_selftest_" + std::to_string(::getpid()));
       std::filesystem::remove_all(fixture);
       std::filesystem::create_directories(fixture / "xml/item");
+      std::filesystem::create_directories(fixture / "xml/description");
       {
         std::ofstream general(fixture / "xml/general");
         general << "<general gertypeid=\"5020\" gername=\"皮卡丘\" "
@@ -1970,11 +1971,78 @@ int SelfTest() {
                  "value1=\"0.02\" addvalue1=\"1\"/>"
                  "</skill>"
                  "</skills>\n";
+        std::ofstream trspecail(fixture / "xml/description/trspecail");
+        trspecail << "<trskills resource=\"pic_role.plist\">"
+                     "<trskill trid = \"1\" normal = \"icon_n.png\" "
+                     "selected = \"icon_s.png\"/>"
+                     "<trskill trid = \"101\" normal = \"n101.png\" "
+                     "selected = \"s101.png\" trname = \"圣光恩惠\" "
+                     "trdes=\"治疗效果提高%%d%%%%\" "
+                     "trcondition=\"被动技能\" "
+                     "treffect=\"水、飞行系训练师专属\"/>"
+                     "<trskill trid = \"406\" normal = \"n406.png\" "
+                     "selected = \"s406.png\" trname = \"毒伤\" "
+                     "trdes=\"造成%%d点伤害\" "
+                     "trcondition=\"偶数回合\" treffect=\"消耗2点能量核心\"/>"
+                     "</trskills>\n";
+        std::ofstream trchars(
+            fixture / "xml/description/trspecail_character");
+        trchars << "<trscharacters>"
+                   "<trskill trid = \"1\">"
+                   "<trcharacter id = \"101\" pic = \"p101.png\" "
+                   "chades=\"water\"/>"
+                   "<trcharacter id = \"102\" pic = \"p102.png\" "
+                   "chades=\"heal\"/>"
+                   "</trskill>"
+                   "<trskill trid = \"4\">"
+                   "<trcharacter id = \"103\" pic = \"p403.png\" "
+                   "chades=\"poison\"/>"
+                   "</trskill>"
+                   "</trscharacters>\n";
       }
       pkq::Catalog catalog;
       const bool loaded = catalog.LoadFrom(fixture.string());
       std::filesystem::remove_all(fixture);
       expect(loaded, "trainer fixture catalog loads");
+      const pkq::TrainerSpecialSkillProto* trs_icon =
+          catalog.FindTrainerSpecialSkill(1);
+      const pkq::TrainerSpecialSkillProto* trs_101 =
+          catalog.FindTrainerSpecialSkill(101);
+      const pkq::TrainerSpecialSkillProto* trs_406 =
+          catalog.FindTrainerSpecialSkill(406);
+      expect(catalog.trainer_special_skills().size() == 3 &&
+                 trs_icon != nullptr && trs_icon->normal == "icon_n.png" &&
+                 trs_icon->selected == "icon_s.png" && trs_icon->name.empty() &&
+                 trs_101 != nullptr && trs_101->name == "圣光恩惠" &&
+                 trs_101->condition == "被动技能" &&
+                 trs_101->effect == "水、飞行系训练师专属" &&
+                 trs_101->description.find("%%d%%") != std::string::npos &&
+                 trs_406 != nullptr && trs_406->name == "毒伤" &&
+                 trs_406->condition == "偶数回合" &&
+                 catalog.FindTrainerSpecialSkill(102) == nullptr,
+             "trspecail parser keeps icon rows and raw %%d%% skill "
+             "placeholders");
+      const pkq::TrainerSpecialCharacterProto* trc_1_101 =
+          catalog.FindTrainerSpecialCharacter(1, 101);
+      const pkq::TrainerSpecialCharacterProto* trc_4_103 =
+          catalog.FindTrainerSpecialCharacter(4, 103);
+      expect(catalog.trainer_special_characters().size() == 3 &&
+                 trc_1_101 != nullptr && trc_1_101->trainer_id == 1 &&
+                 trc_1_101->id == 101 && trc_1_101->pic == "p101.png" &&
+                 trc_1_101->description == "water" &&
+                 trc_4_103 != nullptr && trc_4_103->trainer_id == 4 &&
+                 trc_4_103->id == 103 && trc_4_103->description == "poison" &&
+                 catalog.FindTrainerSpecialCharacter(5, 101) == nullptr &&
+                 catalog.FindTrainerSpecialCharacter(1, 103) == nullptr,
+             "trspecail_character groups cards under their parent trid");
+      expect(pkq::DefaultStarterTypeIdForTrainerSpecial(0) == 5020 &&
+                 pkq::DefaultStarterTypeIdForTrainerSpecial(1000) == 5020 &&
+                 pkq::DefaultStarterTypeIdForTrainerSpecial(1001) == 5100 &&
+                 pkq::DefaultStarterTypeIdForTrainerSpecial(1002) == 5120 &&
+                 pkq::DefaultStarterTypeIdForTrainerSpecial(1003) == 5020 &&
+                 pkq::DefaultStarterTypeIdForTrainerSpecial(1004) == 5130 &&
+                 pkq::DefaultStarterTypeIdForTrainerSpecial(1005) == 5020,
+             "trainer specialization maps to the client's starter default");
       const pkq::BattleActor boosted =
           pkq::MakePlayerActor(catalog, role, proto, 10);
       const pkq::BattleStats stats = pkq::StatsResolver().Resolve(boosted);

@@ -3249,23 +3249,26 @@ void World::OnAccountCreate(SessionState* session, SerBuffer* in, SerBuffer* out
 }
 
 void World::OnRoleSelectGer(SessionState* session, SerBuffer* in, SerBuffer* out) {
-  // cs_role_select_ger carries the chosen starter's type id (u16).
-  // sc_role_select_ger reads one UINT8; on 1 the client asks for
-  // cs_role_info + cs_ger_info + cs_ger_pos_list and leaves the create scene.
-  uint16_t type_id = 0;
-  // A caller that reaches the sender without going through the spirit selector
-  // (tools/frida_poll_select_ger.py does exactly that) still sends 0 here, and a
-  // ger with type_id 0 makes the client consider the role spiritless: it drops
-  // back to the server list and re-enters the login chain in a loop. Treat 0 as
-  // "use the default starter" so the flow can complete either way.
-  // The value is really the index of the picked spirit (1-based) rather than a
-  // type id: the real client sends 1..N, and our frida sender sends 0 or 2.
-  // The chooseger table maps those positions to the actual type ids, so anything
-  // that cannot be a type id is treated as "use the default starter".
-  if (!in->ReadU16(&type_id) || type_id < 1000) {
-    type_id = static_cast<uint16_t>(kStarterTypeId);
-  }
+  // cs_role_select_ger carries the chosen starter's type id (u16). Both real
+  // senders write the actual type id: PM_LayerSelectMonster::cs_role_select_ger
+  // @0x018e8ce8 sends `+0x460` (initialized by init() from getSpecailID to one
+  // of 5100/5120/5020/5130), and TK_SceneRoleCreate / PM_LayerCampaign send the
+  // chooseger type id directly. sc_role_select_ger reads one UINT8; on 1 the
+  // client asks for cs_role_info + cs_ger_info + cs_ger_pos_list and leaves the
+  // create scene.
   Role* role = RoleOf(session);
+  uint16_t type_id = 0;
+  // Old probe senders (tools/frida_poll_select_ger.py) send 0 or 2 without going
+  // through the spirit selector. A ger with type_id 0 makes the client consider
+  // the role spiritless and re-enter login in a loop, so treat values below
+  // 1000 as "use the default starter" - which for a selected trainer
+  // specialization is the same type id PM_LayerSelectMonster preselects.
+  if (!in->ReadU16(&type_id) || type_id < 1000) {
+    type_id = role == nullptr
+                  ? static_cast<uint16_t>(kStarterTypeId)
+                  : DefaultStarterTypeIdForTrainerSpecial(
+                        role->trainer_special_id);
+  }
   if (role != nullptr) {
     if (const GerProto* proto = catalog_->FindGer(type_id)) {
       // The role is created with a default starter, so gating this on

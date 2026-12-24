@@ -836,6 +836,83 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // `xml/description/trspecail`: 28 trskill rows for the trainer
+  // specializations. Four are icon rows (trid 1..4) and 24 are skill cards
+  // (101..106, 201..206, 301..306, 401..406); the numeric `%%d%%` markers are
+  // literal placeholders in v9.7.1, so keep the raw text.
+  {
+    const std::string text =
+        ReadFile(decoded_dir + "/xml/description/trspecail");
+    if (!text.empty()) {
+      for (const XmlRow& row : ParseXmlRows(text, "trskill")) {
+        TrainerSpecialSkillProto proto;
+        proto.id = static_cast<uint16_t>(ToU32(row.Get("trid")));
+        if (proto.id == 0) continue;
+        if (const std::string* value = row.Get("normal")) proto.normal = *value;
+        if (const std::string* value = row.Get("selected")) proto.selected = *value;
+        if (const std::string* value = row.Get("trname")) proto.name = *value;
+        if (const std::string* value = row.Get("trdes")) proto.description = *value;
+        if (const std::string* value = row.Get("trcondition")) {
+          proto.condition = *value;
+        }
+        if (const std::string* value = row.Get("treffect")) proto.effect = *value;
+        const size_t index = trainer_special_skills_.size();
+        trainer_special_skill_index_[proto.id] = index;
+        trainer_special_skills_.push_back(std::move(proto));
+      }
+    }
+  }
+
+  // `xml/description/trspecail_character`: one parent `<trskill trid=N>`
+  // owns three `<trcharacter id=101..103>` cards. Track the open parent because
+  // the row itself has no trainer id attribute.
+  {
+    const std::string text =
+        ReadFile(decoded_dir + "/xml/description/trspecail_character");
+    size_t pos = 0;
+    while (!text.empty() &&
+           (pos = text.find("<trskill", pos)) != std::string::npos) {
+      const size_t after = pos + 8;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>' &&
+          text[after] != '/') {
+        pos = after;
+        continue;
+      }
+      const size_t open_end = text.find('>', pos);
+      if (open_end == std::string::npos) break;
+      const std::vector<XmlRow> head_rows =
+          ParseXmlRows(text.substr(pos, open_end - pos + 1), "trskill");
+      const size_t close = text.find("</trskill>", open_end);
+      const size_t block_end =
+          close == std::string::npos ? text.size() : close + 10;
+      if (!head_rows.empty()) {
+        const uint8_t trainer_id =
+            static_cast<uint8_t>(ToU32(head_rows.front().Get("trid")));
+        const std::string block =
+            text.substr(open_end + 1, block_end - open_end - 1);
+        if (trainer_id != 0) {
+          for (const XmlRow& row : ParseXmlRows(block, "trcharacter")) {
+            TrainerSpecialCharacterProto proto;
+            proto.trainer_id = trainer_id;
+            proto.id = static_cast<uint8_t>(ToU32(row.Get("id")));
+            if (proto.id == 0) continue;
+            if (const std::string* value = row.Get("pic")) proto.pic = *value;
+            if (const std::string* value = row.Get("chades")) {
+              proto.description = *value;
+            }
+            const uint16_t key =
+                static_cast<uint16_t>((trainer_id << 8) | proto.id);
+            const size_t index = trainer_special_characters_.size();
+            trainer_special_character_index_[key] = index;
+            trainer_special_characters_.push_back(std::move(proto));
+          }
+        }
+      }
+      pos = block_end;
+    }
+  }
+
   // `xml/zskill_des`: 96 description rows for 24 flash/Z skill ids absent from
   // the main skill table. Row 29 duplicates 27350 level 1 with a 27360 name;
   // preserve every raw row and keep the first row for (skill_id, level).
@@ -2702,6 +2779,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               awake_skills_.size(), talents_.size(), talent_points_.size(),
               medal_skills_.size(), medal_combinations_.size(),
               z_skills_.size(), z_equips_.size());
+  std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
+              trainer_special_skills_.size(), trainer_special_characters_.size());
   return !gers_.empty();
 }
 
@@ -2823,6 +2902,23 @@ const TrainerSkillAttrProto* Catalog::FindTrainerSkillAttr(
 uint16_t Catalog::TrainerSkillMaxLevel(uint8_t type, uint8_t career_lv) const {
   const TrainerSkillAttrProto* attr = FindTrainerSkillAttr(type, career_lv);
   return attr == nullptr ? 0 : attr->lvmax;
+}
+
+const TrainerSpecialSkillProto* Catalog::FindTrainerSpecialSkill(
+    uint16_t id) const {
+  const auto it = trainer_special_skill_index_.find(id);
+  return it == trainer_special_skill_index_.end()
+             ? nullptr
+             : &trainer_special_skills_[it->second];
+}
+
+const TrainerSpecialCharacterProto* Catalog::FindTrainerSpecialCharacter(
+    uint8_t trainer_id, uint8_t id) const {
+  const uint16_t key = static_cast<uint16_t>((trainer_id << 8) | id);
+  const auto it = trainer_special_character_index_.find(key);
+  return it == trainer_special_character_index_.end()
+             ? nullptr
+             : &trainer_special_characters_[it->second];
 }
 
 const ZSkillProto* Catalog::FindZSkillRow(uint16_t row_id) const {

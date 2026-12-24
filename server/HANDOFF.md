@@ -14,13 +14,13 @@
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
 当前 schema **v60**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**440 PASS**（M13 13.7 PVP 前八战报/回放新增 2 条；最新临时新库单账号验证）
-- `persistence_check.py`：**311 PASS**（含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**441 PASS**（M49c 训练师专精选初始精灵新增 1 条；最新临时新库单账号验证）
+- `persistence_check.py`：**312 PASS**（M49c phase 83 新增 1 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
 - `stub_report.py --no-log`：296 implemented / 960 stubs
-- 当前代码基线：M13 13.7 PVP 前八战报/回放落地（上一轮 §8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`；更早 PVP 免费挑战与全重置协议 `882a01d`）；更早文档同步与清理见 `398eec6`、`3c1597a`
+- 当前代码基线：M49c 训练师专精配表元数据与按专精选初始精灵；此前 M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -198,6 +198,15 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   SelfTest 新增 fixture 断言 type 3..6 字段派生、`lvmax` 截断、basic/skill/
   legacy 碾压 3x/4x、type 4 护盾减伤与绕过、type 5 团队/legacy 先手翻转与
   `speed_flat` 结算、type 6 控制清除与首回合行动。
+- M49c 已完成训练师专精配表元数据与按专精选初始精灵（无 schema/协议改动）：
+  `Catalog` 解析 `xml/description/trspecail` 28 条 `<trskill>`（4 图标 + 24
+  技能描述，保留 `%%d%%` 原文）与 `trspecail_character` 4×3 角色卡；
+  `DefaultStarterTypeIdForTrainerSpecial` 按 `PM_LayerSelectMonster::init` 的
+  默认选怪映射（1001→5100 / 1002→5120 / 1003→5020 / 1004→5130）修正
+  `cs_role_select_ger 0x27C6` 的 `<1000` 回落，显式 type id 优先；验证见
+  `M48_TRAINER_PROF.md` §8、`--self-test`、`vertical_slice.py`（+1）与
+  `persistence_check.py` phase 83（+1）；`trskill` 主动技能数值仍缺官方表，
+  不猜测实现。
 - M13 13.7 PVP 前八战报/回放已落地（schema v60）：`0x2A36` → `0x2A37`
   列表（`u16 count`，每条 `winner/loser/winnerRank/u16 0/u64 uid/u32 time`），
   `0x2A39` → `0x2A3A`（`u8 status`，成功 1 后直接跟 `structDatas`，失败 2）；

@@ -2751,6 +2751,19 @@ inline constexpr uint32_t kNanmDurationSec = 3600;
 inline constexpr int64_t kNanmRewardGold = 5000;
 
 inline constexpr uint32_t kStarterTypeId = 5020;      // 妙蛙种子
+// PM_LayerSelectMonster::init @0x018e836c seeds the starter picker default
+// (+0x460) from PM_TrainerData::getSpecailID: 1001 water 5100 (0x13ec),
+// 1002 fire 5120 (0x1400), 1003 grass 5020 (0x139c), 1004 electric 5130
+// (0x140a). 0/unknown keeps the generic starter.
+inline uint16_t DefaultStarterTypeIdForTrainerSpecial(uint16_t special_id) {
+  switch (special_id) {
+    case 1001: return 5100;
+    case 1002: return 5120;
+    case 1003: return 5020;
+    case 1004: return 5130;
+    default: return static_cast<uint16_t>(kStarterTypeId);
+  }
+}
 inline constexpr uint32_t kExpPotionItemId = 32128;   // 经验果
 inline constexpr uint32_t kExpPotionValue = 500;
 // 7级眩晕宝石: Type 65 / SType 1 / Star 5 in xml/item (3105 is the Star 1 one).

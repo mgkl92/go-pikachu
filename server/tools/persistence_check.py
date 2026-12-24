@@ -9602,11 +9602,27 @@ def main() -> int:
             assert rr.pos == len(rr.data)
             return code
 
+        def m83_select_starter(cli: "Client", type_id: int) -> int:
+            rr = Reader(cli.call(0x27C6, struct.pack(">H", type_id)).payload)
+            code = rr.u8()
+            assert rr.pos == len(rr.data)
+            return code
+
+        def m83_starter_types(cli: "Client") -> list[int]:
+            rr = Reader(cli.call(CMD_GER_INFO).payload)
+            rr.u16(); rr.u16()
+            out = [read_ger_record(rr)["type_id"] for _ in range(rr.u16())]
+            assert rr.pos == len(rr.data)
+            return out
+
+        m83_starter0 = m83_starter_types(m83)
         m83_info0 = m83_info(m83)
         m83_bad_low = m83_select(m83, 1000)
         m83_bad_high = m83_select(m83, 1005)
         m83_info_bad = m83_info(m83)
         m83_sel1 = m83_select(m83, 1001)
+        m83_starter_fallback = (m83_select_starter(m83, 0),
+                                m83_starter_types(m83))
         m83_info1 = m83_info(m83)
         m83.close()
         server.kill()
@@ -9619,6 +9635,7 @@ def main() -> int:
         server.start()
         m83 = login(args.port, m83_acct)
         m83_info_kept = m83_info(m83)
+        m83_starter_kept = m83_starter_types(m83)
         m83_sel2 = m83_select(m83, 1002)
         m83_info2 = m83_info(m83)
         m83_clear_ok = m83_clear(m83)
@@ -9637,6 +9654,14 @@ def main() -> int:
             f"{m83_info_bad} sel1={m83_sel1}/{m83_info1} row1={m83_row1} "
             f"kept={m83_info_kept} sel2={m83_sel2}/{m83_info2} "
             f"clear={m83_clear_ok}/{m83_info_cleared}")
+        failures += not step(
+            "cs_role_select_ger fallback uses the specialization starter 5100 "
+            "and the choice persists through SIGKILL",
+            m83_starter0 == [5020]
+            and m83_starter_fallback == (1, [5100])
+            and m83_starter_kept == [5100],
+            f"starter0={m83_starter0} fallback={m83_starter_fallback} "
+            f"kept={m83_starter_kept}")
 
         server.kill()
         con = sqlite3.connect(args.db)
