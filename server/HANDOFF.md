@@ -202,8 +202,12 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   （1 同槽/2 不可穿戴或星级与 subtype/3 奖章不存在/4 精灵不存在）；任务行按
   `condition` 映射为 26 条 `type/need/list`（43027..43030 为活动奖章不输出）；
   mirage（`xml/mirgeneral` 62 行）跳过 normal/alpha 星级门槛；幻影主阵容重复
-  穿戴请求保持幂等。`progress=need` 仍为合成值，官方任务进度/`0x4D61` 来源、
-  mirror/shadow 服务端约束、组合战斗实际 buff 与升级/分解成本仍待证据（§8.32）。
+  穿戴请求保持幂等。§8.32 补充取证已收口线格式：`0x4D61` 为纯服务端推送
+  （`{u8 type, u32 progress, u16 n, n×u64}`，无客户端请求发射点）、`0x4D63`
+  第二段为未激活阵型 `{u32 comboId, u16 reqCount, reqCount×u32 medalId}`、`0x4DBE`
+  成员奖章子项无任何可选线字段（客户端只建零初始化占位对象）；`progress=need`
+  仍为合成值，`0x4D61` 真实触发源、mirror/shadow 服务端约束、组合战斗实际 buff
+  与升级/分解成本仍待证据（§8.32、`M47_TEAM_SHADOW.md`）。
 - M46 主表 2001–2008 神兽 `skill5` 被动语义已核对并补齐（§8.33）：初始能量
   +100 之外，修正 2001/2004 必杀后控制只认 `AfterUltimate` 不认 `Ultimate` 的
   缺口并过滤 family 避免二次扣能量；新增 2002 必杀 50% 爆发、2005 额外普攻、
@@ -218,8 +222,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   0x2A3D`（返回 `xml/functions` 聊天限制 45）已落地：成功回 `u8 1 +
   structDatas`，走 `ResolveTeamBattle`/`WriteTeamStructDatas`，不扣次数、
   不改排名、不发奖，证据与断言见 `M13_ARENA.md` §3.5。
-- M46 后续待办（按优先级）：继续补 §8.32 剩余官方证据项；
-  M46g 剩余未知证据项；低优先 PVP 八强回放 0x2A39/0x2A36、幻影奖章面板 0x4DBD。
+- M46 后续待办（按优先级）：继续补 §8.32 剩余官方证据项（`0x4D61` 触发源、
+  mirror/shadow 约束、组合战斗 buff、升级/分解成本）；低优先 PVP 八强回放
+  0x2A39/0x2A36、幻影奖章面板 0x4DBD seed。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 

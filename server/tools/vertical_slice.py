@@ -13411,14 +13411,25 @@ def run(port: int, account: str) -> bool:
     md_wear_done = md_wear_r.pos == len(md_wear_r.data)
     md_worn = medal_infos()
     md_ps0 = medal_psionics()
+    # PM_MedalManager::sc_medal_psionics reads a second segment per inactive
+    # formation as {u32 comboId, u16 requiredCount, requiredCount * u32 medalId};
+    # the full 7-row catalog order is part of the wire contract.
+    md_ps_expected = [
+        (1, [43001, 43002, 43005]),
+        (2, [43003, 43004, 43006]),
+        (3, [43007, 43008, 43011]),
+        (4, [43007, 43011, 43010]),
+        (5, [43009, 43010, 43013, 43014]),
+        (6, [43012, 43015, 43016, 43018]),
+        (7, [43012, 43016, 43019, 43020]),
+    ]
     failures += not step(
         "cs_medal_wear puts the medal on spirit slot 7 (normal UI pos=7) and "
         "cs_medal_psionics lists 7 inactive formations with their item requirements",
         md_ger_count >= 1 and md_wear == (0, md_medal_uid, md_ger_uid, 7, 1, 0)
         and md_wear_done and len(md_worn) == 1
         and md_worn[0]["ger"] == md_ger_uid and md_worn[0]["slot"] == 7
-        and md_ps0[0] == [] and len(md_ps0[1]) == 7
-        and md_ps0[1][0] == (1, [43001, 43002, 43005]),
+        and md_ps0[0] == [] and md_ps0[1] == md_ps_expected,
         f"ger={md_ger_count}/{md_ger_uid} wear={md_wear}/{md_wear_done} "
         f"worn={md_worn} psionics={md_ps0}")
 

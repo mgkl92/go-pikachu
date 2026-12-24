@@ -66,8 +66,14 @@ move `1` 非法槽、`2` 来源槽非己有幻影（目标槽允许为空，便�
 
 ## 5. 明确未建模
 
-- `sc_mirage_*` 成员块里的奖章子列表在客户端当前版本只读取 `u16 extraCount`，
-  其项字段未消费；服务端恒发 0，不建立幻影奖章关联。
+- `sc_mirage_*` 成员块里的奖章子列表：`PM_TeamShadowManager/sc_miriage_gerlist.c`
+  与 `sc_mirage_standup.c` 只读取 `u16 extraCount`，随后为每个 count 创建
+  `p_mirage_medal` 占位对象，内层循环没有任何 `SerBuffer::Read*` 调用，
+  `+0x28`（槽位）/`+0x2c`（奖章 id）/`+0x30` 全为零初始化。消费方
+  `isHaveFreeMedalByGerUId`、`PM_LayerTeamShadowMain::showMedal`、
+  `PM_LayerTeamShadowMedal::onResetWnd` 只读这些从未被线数据填充的字段，所以
+  官方响应中该子列表没有可选线字段；服务端恒发 `extraCount=0` 即为完整语义，
+  不建立幻影奖章关联。
 - `PM_TeamShadowManager::getLeftPowerByUId` 客户端为空桩返回 0；
   官方幻影队伍战力/属性加成和镜像约束未在服务端计算。
 - 幻影上阵/下阵是否需联动主阵容或奖章系统尚未见客户端服务端硬校验，保持现状不联动。

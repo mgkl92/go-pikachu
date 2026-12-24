@@ -2857,8 +2857,9 @@ python3 tools/vertical_slice.py 23693 m46fb
 2. **任务进度来源与 `0x4D61`**：`sc_medal_task_progress` 在客户端按 `type` 查找
    并只更新首个匹配任务，而 26 行中存在同 type 的多档任务（如 17/21/16/4/2/20/6/5）；
    真实服务端如何推进/推送（是否只推当前可领任务、是否分开发不同 type、是否在
-   伤害/充值/活动结算时推）仍未知。当前 `progress=need` 只是可领取合成值，
-   未接任何玩法进度。
+   伤害/充值/活动结算时推）仍未知。补证见下方 §8.32 补充取证：`0x4D61` 是纯服务端
+   推送，没有客户端请求发射点；线格式已完整还原。当前 `progress=need` 仍只是可领取
+   合成值，未接任何玩法进度。
 3. **组合战斗实际效果**：客户端不要求图鉴/任务/槽位数量等额外条件，但官方
    `sc_medal_psionics 0x4D63` 的 active 是否与战斗 actor 组合 buff 完全一致，
    仍需抓官方战斗请求/回放确认；本地仅锁定已穿戴开关与现有战斗挂载。
@@ -2868,8 +2869,44 @@ python3 tools/vertical_slice.py 23693 m46fb
 5. **升级/分解/销毁成本**：客户端无调用者，无法真机抓包；保留
    `arg==0?1:arg` 张图纸、等级上限 100、break 返 1 张的现状，待有入口证据再改。
 
-当前验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.py` 432 PASS；
-`persistence_check.py` 294 PASS；schema 仍为 v56，无新增迁移；未触碰常驻端口
+#### §8.32 补充取证（反编译收口：`0x4D61` / `0x4D63` / `0x4DBE`）
+
+- **`0x4D61 sc_medal_task_progress`**：
+  - 线格式（`PM_MedalManager/sc_medal_task_progress.c`）：`u16 count`，每条
+    `{u8 type, u32 progress, u16 listCount, listCount × u64}`。客户端按 `type`
+    在任务树中找首个匹配任务，只更新 `+0x24` progress 并把 `+0x38` 列表替换为
+    这组 u64；无匹配 type 则忽略该条。
+  - 只注册而从不发送：`PM_MedalManager::registerMsg` 和
+    `PM_LayerMedalEntrance` 监听 `0x4D61`，后者收到即刷新入口红点
+    （`getTaskRedCou()/getActiveRedCou()`）；`PM_MedalManager` 没有
+    `cs_medal_task_progress` 请求函数，客户端也不存在写 `0x4D61` 的发射点，
+    所以它是纯服务端推送。
+  - 推送触发源（伤害/充值/活动结算等）在客户端不可见，仍无官方证据；服务端不新增
+    猜测性推送，任务进度维持现有合成 `need`。
+- **`0x4D63 sc_medal_psionics` 第二段**：
+  - `PM_MedalManager/sc_medal_psionics.c`：`u16 activeCount + u32*`（对象
+    `+0x1c=1`），随后 `u16 inactiveCount`，每条
+    `{u32 comboId, u16 requiredCount, requiredCount × u32 medalItemId}`
+    （对象 `+0x28` 为 `vector<int>`，`+0x1c=0`）。
+  - `PM_LayerMedalCombShow::onResetWnd` 用 `getCombById` 查这些未激活阵型并把
+    所需奖章标灰；第二段就是“未激活阵型 id + 需求奖章 item id 列表”，没有其它字段。
+    服务端 `OnMedalPsionics` 已按同一结构输出全部 7 条、需求顺序与
+    `xml/medal/medal_combination` 一致；切片已逐条锁定。
+- **`0x4DBE` / `0x4DC2` 成员块**：
+  - `PM_TeamShadowManager/sc_miriage_gerlist.c` 与 `sc_mirage_standup.c` 对每个
+    成员只读 `{u64 uid, u8 slot, u16 extraCount}`，然后为 `extraCount` 创建
+    `p_mirage_medal` 占位对象；内层循环没有调用任何 `SerBuffer::Read*`，对象字段
+    `+0x28`（槽位）、`+0x2c`（奖章 id）、`+0x30` 保持零初始化。
+  - 消费路径：`PM_TeamShadowManager::getTeamMemberByUId` 从 `+0x20`（槽 1）开始
+    跳过槽 0；`isHaveFreeMedalByGerUId`、`PM_LayerTeamShadowMain::showMedal`、
+    `PM_LayerTeamShadowMedal::onResetWnd` 读取 `+0x28/+0x2c` 做槽位匹配与奖章
+    查询，但解析器从不填充这些字段，因此官方响应里的奖章子项没有可选线字段；
+    服务端恒发 `extraCount=0` 与客户端解析完全一致，不建幻影奖章关联。
+- 仍待官方入口证据：`0x4D61` 的真实进度触发源、mirror/shadow 服务端约束、
+  组合战斗 buff 与官方 `0x4D63` 是否逐字一致、升级/分解/销毁成本。
+
+M46g 当时验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.py` 432 PASS；
+`persistence_check.py` 294 PASS；schema 为 v56，无新增迁移；未触碰常驻端口
 12380/12381/19389。
 
 ### 8.33 主表 2001–2008 神兽专属被动（skill5）战斗语义
