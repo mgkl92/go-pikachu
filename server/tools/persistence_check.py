@@ -267,6 +267,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_TASK_GET_INFO, CMD_TASK_OPERATE, CMD_TASK_NOTIFY_CHANGE,
                             TASK_WIRE_ORDER,
                             task_info, task_operate, task_table, task_wire_rewards,
+                            task_notify_rows,
                             CMD_GATHER_MANUAL_INFO, CMD_GATHER_MANUAL_INFO_FOR_TAG,
                             CMD_GATHER_MANUAL_COLLECT_DRAW,
                             POKEDEX_BOX_ALL_NORMAL, POKEDEX_BOX_ALL_LIGHT,
@@ -10748,6 +10749,90 @@ def main() -> int:
             f"snap={hb88_final_snap['coin']}/{hb88_final_snap['badge']}/"
             f"{hb88_final_snap['gold']} bag32024={hb88_final_bag.get(32024, 0)} "
             f"db={hb88_final_db}")
+
+        print("phase 89: M16 daily conditions 900/902 on Karos/Dragon sign-up (role_daily, schema unchanged)")
+        task89_acct = account + "task89"
+
+        def task89_rows(cli: "Client") -> dict[int, tuple[int, int]]:
+            info, consumed = task_info(cli)
+            assert consumed
+            return {tid: (status, value) for section in info
+                    for tid, status, value in section}
+
+        task89 = login(args.port, task89_acct)
+        task89_before = task89_rows(task89)
+        task89.pushes.clear()
+        task89_karos_reply = Reader(task89.call(CMD_KAROS_SIGN).payload)
+        task89_karos_status = task89_karos_reply.u8()
+        task89_karos_battles = task89_karos_reply.u32()
+        task89_karos_done = task89_karos_reply.pos == len(task89_karos_reply.data)
+        task89_karos_notify = task_notify_rows(task89)
+        task89.pushes.clear()
+        task89_dragon_status = Reader(task89.call(
+            CMD_DRAGON_SIGN,
+            struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
+        task89_dragon_notify = task_notify_rows(task89)
+        task89_after = task89_rows(task89)
+        task89_karos_again = Reader(task89.call(CMD_KAROS_SIGN).payload).u8()
+        task89_again = task89_rows(task89)
+        task89.close()
+        con = sqlite3.connect(args.db)
+        task89_role_id = con.execute(
+            "SELECT r.id FROM role r JOIN account a ON a.id=r.account_id "
+            "WHERE a.name=?", (task89_acct,)).fetchone()[0]
+        task89_daily = dict(con.execute(
+            "SELECT key,value FROM role_daily WHERE role_id=?",
+            (task89_role_id,)).fetchall())
+        con.close()
+        want89_before = {tid: (2, 0) for tid in (40052, 40070, 40054, 40072)}
+        want89_after = {tid: (3, 1) for tid in (40052, 40070, 40054, 40072)}
+        failures += not step(
+            "Karos/Dragon sign-up bumps role_daily 29/30, pushes and opens 900/902",
+            all(task89_before.get(tid) == state
+                for tid, state in want89_before.items())
+            and task89_karos_status == KAROS_SIGN_OK
+            and task89_karos_battles == KAROS_BATTLES_PER_DAY
+            and task89_karos_done
+            and set(task89_karos_notify) == {40052, 40070}
+            and all(task89_karos_notify.get(tid) == (3, 1)
+                    for tid in (40052, 40070))
+            and task89_dragon_status == DRAGON_SIGN_OK
+            and set(task89_dragon_notify) == {40054, 40072}
+            and all(task89_dragon_notify.get(tid) == (3, 1)
+                    for tid in (40054, 40072))
+            and all(task89_after.get(tid) == state
+                    for tid, state in want89_after.items())
+            and task89_karos_again == KAROS_SIGN_ALREADY
+            and all(task89_again.get(tid) == state
+                    for tid, state in want89_after.items())
+            and task89_daily == {29: 1, 30: 1},
+            f"before={ {tid: task89_before.get(tid) for tid in want89_after} } "
+            f"karos=({task89_karos_status},{task89_karos_battles},"
+            f"{task89_karos_done},{task89_karos_notify}) "
+            f"dragon=({task89_dragon_status},{task89_dragon_notify}) "
+            f"after={ {tid: task89_after.get(tid) for tid in want89_after} } "
+            f"again=({task89_karos_again},{ {tid: task89_again.get(tid) for tid in want89_after} }) "
+            f"daily={task89_daily}")
+
+        server.kill()
+        server.start()
+        task89_reload = login(args.port, task89_acct)
+        task89_reload_rows = task89_rows(task89_reload)
+        task89_reload.close()
+        con = sqlite3.connect(args.db)
+        task89_reload_daily = dict(con.execute(
+            "SELECT key,value FROM role_daily WHERE role_id=?",
+            (task89_role_id,)).fetchall())
+        task89_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "daily conditions 900/902 and role_daily 29/30 survive SIGKILL",
+            all(task89_reload_rows.get(tid) == state
+                for tid, state in want89_after.items())
+            and task89_reload_daily == {29: 1, 30: 1}
+            and task89_version == SCHEMA_VERSION,
+            f"rows={ {tid: task89_reload_rows.get(tid) for tid in want89_after} } "
+            f"daily={task89_reload_daily} version={task89_version}")
 
     finally:
         server.stop()

@@ -1882,6 +1882,15 @@ inline constexpr uint32_t kDailyHomePlant = 27;
 // one bump per status-1 cs_homeboss_attack.
 inline constexpr uint16_t kTaskConditionHomeBossAttack = 601;
 inline constexpr uint32_t kDailyHomeBossAttack = 28;
+// 900 = 成功参与卡洛斯 1 次 (xml/task 40052/40070) and 902 = 成功参与巨龙遗迹 1 次
+// (40054/40072). Both module sign-up commands answer 报名成功 on success
+// (cs_carlos_sign 0x39d1 status 0, cs_carlos_relic_sign 0x3a0d status 1), so each
+// successful sign-up bumps its own role_daily key. 901/903/950 stay at 0 until
+// the Galactica / Twins / DoubleBattle command families exist.
+inline constexpr uint16_t kTaskConditionKarosJoin = 900;
+inline constexpr uint16_t kTaskConditionDragonRelicJoin = 902;
+inline constexpr uint32_t kDailyKarosJoin = 29;
+inline constexpr uint32_t kDailyDragonRelicJoin = 30;
 inline constexpr uint8_t kBoxFreeItemMax = 5;
 inline constexpr uint8_t kBoxFreeDiamondMax = 1;
 // `xml/shop/box` ids used by the gacha cards (24003 is remapped to 24100 by

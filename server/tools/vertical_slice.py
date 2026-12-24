@@ -7970,6 +7970,7 @@ def run(port: int, account: str) -> bool:
     # (text 50000110 + setIsSign(1)), 2 is 20000390, 3 is 50000119. The body is the
     # island slot PM_LayerUnionPlaneSign::goDragonSign sends as `selected + 1`, i.e.
     # 1..5 (normal slot), not a boolean.
+    client.pushes.clear()
     sign_ok = Reader(client.call(CMD_DRAGON_SIGN,
                                 struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
     sign_again = Reader(client.call(CMD_DRAGON_SIGN,
@@ -7980,6 +7981,35 @@ def run(port: int, account: str) -> bool:
         sign_ok == DRAGON_SIGN_OK and sign_again == DRAGON_SIGN_ALREADY
         and sign_bad == DRAGON_SIGN_BAD_SLOT,
         f"ok={sign_ok} again={sign_again} bad={sign_bad}")
+
+    # 28h'. The sign-up's 报名成功 (status 1) is the "成功参与巨龙遗迹 1 次" trigger:
+    # it bumps role_daily key 30 and pushes the two condition-902 daily rows
+    # (40054/40072) through 0x4E8C. Only the successful sign bumps anything; the
+    # already/bad-slot calls above must not add a second frame or a second count.
+    dragon_resign_probe = Reader(client.call(
+        CMD_DRAGON_SIGN, struct.pack(">B", DRAGON_TEST_ISLAND)).payload).u8()
+    dragon_task_notify = task_notify_rows(client)
+    dragon_notify_frames = [p for p in client.pushes
+                            if p.cmd == CMD_TASK_NOTIFY_CHANGE]
+    dragon_task_info, dragon_task_info_ok = task_info(client)
+    dragon_task_rows = {task_id: (status, value)
+                        for section in dragon_task_info
+                        for task_id, status, value in section}
+    failures += not step(
+        "cs_carlos_relic_sign opens daily condition 902 and pushes the two rows once",
+        dragon_resign_probe == DRAGON_SIGN_ALREADY
+        and set(dragon_task_notify) == {40054, 40072}
+        and dragon_task_notify.get(40054) == (3, 1)
+        and dragon_task_notify.get(40072) == (3, 1)
+        and len(dragon_notify_frames) == 1
+        and dragon_task_info_ok
+        and dragon_task_rows.get(40054) == (3, 1)
+        and dragon_task_rows.get(40072) == (3, 1)
+        and dragon_task_rows.get(40052) == (2, 0)
+        and dragon_task_rows.get(40070) == (2, 0),
+        f"resign={dragon_resign_probe} notify={dragon_task_notify} "
+        f"frames={len(dragon_notify_frames)} "
+        f"rows={ {tid: dragon_task_rows.get(tid) for tid in (40052, 40070, 40054, 40072)} }")
 
     # 28i. cs_carlos_relic_attack (0x3a18, u32 targID) -> 0x3a19
     # (sc_carlos_relic_attack @0x136bea4), in wire order:
@@ -9043,6 +9073,7 @@ def run(port: int, account: str) -> bool:
     # 28v. 飞机 state machine: sign -> attack -> refuse -> unrequest. The counters
     # live in the `karos` row (schema v34); 0x39d2 carries the remaining challenges
     # as a u32 into PM_KarosManager+0x240.
+    client.pushes.clear()
     sign = Reader(client.call(CMD_KAROS_SIGN).payload)
     sign_status, sign_battles = sign.u8(), sign.u32()
     sign_again = Reader(client.call(CMD_KAROS_SIGN).payload)
@@ -9054,6 +9085,31 @@ def run(port: int, account: str) -> bool:
         and sign_again_battles == KAROS_BATTLES_PER_DAY
         and sign.pos == len(sign.data) and sign_again.pos == len(sign_again.data),
         f"first={sign_status}/{sign_battles} second={sign_again_status}/{sign_again_battles}")
+
+    # 28v'. The sign-up's 报名成功 (status 0) is the "成功参与卡洛斯 1 次" trigger:
+    # it bumps role_daily key 29 and pushes the two condition-900 daily rows
+    # (40052/40070) through 0x4E8C; the already-signed call above adds no second
+    # frame or count, and dragon's 902 rows stay claimable from 28h'.
+    karos_task_notify = task_notify_rows(client)
+    karos_notify_frames = [p for p in client.pushes
+                           if p.cmd == CMD_TASK_NOTIFY_CHANGE]
+    karos_task_info, karos_task_info_ok = task_info(client)
+    karos_task_rows = {task_id: (status, value)
+                       for section in karos_task_info
+                       for task_id, status, value in section}
+    failures += not step(
+        "cs_carlos_sign opens daily condition 900 and pushes the two rows once",
+        set(karos_task_notify) == {40052, 40070}
+        and karos_task_notify.get(40052) == (3, 1)
+        and karos_task_notify.get(40070) == (3, 1)
+        and len(karos_notify_frames) == 1
+        and karos_task_info_ok
+        and karos_task_rows.get(40052) == (3, 1)
+        and karos_task_rows.get(40070) == (3, 1)
+        and karos_task_rows.get(40054) == (3, 1)
+        and karos_task_rows.get(40072) == (3, 1),
+        f"notify={karos_task_notify} frames={len(karos_notify_frames)} "
+        f"rows={ {tid: karos_task_rows.get(tid) for tid in (40052, 40070, 40054, 40072)} }")
 
     # 28w. 飞机战场: 0x39df -> 0x39e0 is what opens the plane war. status 1 sets
     # PM_KarosManager::isInWar and schedules toShowTip, which creates

@@ -1261,6 +1261,20 @@ TaskState EvaluateTask(const Role& role, const Catalog& catalog, const TaskProto
       return TaskState{met ? kTaskClaimable : kTaskInProgress,
                        std::min(attacked, condition.value)};
     }
+    case kTaskConditionKarosJoin: {
+      // 900 = 成功参与卡洛斯 1 次: successful cs_carlos_sign bumps key 29.
+      const uint32_t joined = role.DailyCounterValue(today, kDailyKarosJoin);
+      const bool met = joined >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(joined, condition.value)};
+    }
+    case kTaskConditionDragonRelicJoin: {
+      // 902 = 成功参与巨龙遗迹 1 次: successful cs_carlos_relic_sign bumps key 30.
+      const uint32_t joined = role.DailyCounterValue(today, kDailyDragonRelicJoin);
+      const bool met = joined >= condition.value;
+      return TaskState{met ? kTaskClaimable : kTaskInProgress,
+                       std::min(joined, condition.value)};
+    }
     case kTaskConditionWorGift: {
       // 800 = 膜拜赠礼: only the active type-6 task is claimable; the worship
       // command assigns one row per successful worship.
@@ -15821,9 +15835,11 @@ void World::OnDragonSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
     return;
   }
   state.sign = 1;
+  role->AddDailyCounter(today, kDailyDragonRelicJoin, 1);
   role->dragon_dirty = true;
   repository_->SaveRole(*role);
   out->WriteU8(kDragonSignOk);
+  PushTaskChange(session, {kTaskConditionDragonRelicJoin}, /*boxes=*/false);
   std::printf("[world] dragon sign role=%lld slot=%u\n", static_cast<long long>(role->id),
               slot);
 }
@@ -18502,12 +18518,13 @@ void World::OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // handler @0x1755xxx reads the u8 and toggles its two buttons. Status 0 is
   // 报名成功 (text 20000429); 5/6/7 are the only other statuses with real text.
   Role* role = RoleOf(session);
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
   Role::KarosState state;
   uint8_t status = kKarosSignOk;
   if (role == nullptr) {
     status = kKarosSignNoBattle;
   } else {
-    state = role->KarosToday(LocalDay(static_cast<int64_t>(std::time(nullptr))));
+    state = role->KarosToday(today);
     if (state.sign != 0) {
       status = kKarosSignAlready;
     } else if (KarosBattlesLeft(state) == 0) {
@@ -18515,12 +18532,16 @@ void World::OnKarosSign(SessionState* session, SerBuffer* in, SerBuffer* out) {
     } else {
       role->karos.sign = 1;
       role->karos_dirty = true;
+      role->AddDailyCounter(today, kDailyKarosJoin, 1);
       state.sign = 1;
       repository_->SaveRole(*role);
     }
   }
   out->WriteU8(status);
   out->WriteU32(KarosBattlesLeft(state));
+  if (status == kKarosSignOk) {
+    PushTaskChange(session, {kTaskConditionKarosJoin}, /*boxes=*/false);
+  }
   std::printf("[world] karos sign role=%lld status=%u battles=%u\n",
               static_cast<long long>(role == nullptr ? 0 : role->id), status,
               KarosBattlesLeft(state));
