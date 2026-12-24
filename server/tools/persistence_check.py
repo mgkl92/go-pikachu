@@ -199,7 +199,10 @@ What the check owns:
      capped item with 3 and a missing item with 4, elevates ItemData level in
      the bag to 2, persists rows in item_level, survives SIGKILL, and a v61
      fixture migrates with the item_level table; cs_item_max_reinforce
-     (0x297E -> 0x297F) upgrades levels 2->5 for 158 gold and survives a
+     (0x297E -> 0x297F) upgrades levels 2->5 for 158 gold;
+     cs_item_auto_max_reinforce_for_ger (0x29AB -> 0x29AD, mode 2) equips
+     trainer gear 15201 and spends the remaining affordable 114 badge step
+     (level 2->3) while reporting one-increment rows; all state survives a
      second SIGKILL.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
@@ -226,6 +229,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
                             read_fight_actions,
                             bag_items, bag_levels, battle_progress,
+                            item_auto_max_reinforce_for_ger,
                             item_max_reinforce, item_reinforce,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
@@ -10964,6 +10968,13 @@ def main() -> int:
         rein90_max_bag = bag_levels(rein90_max)
         rein90_max_cap = item_max_reinforce(rein90_max, 10101, 0)
         rein90_max_snap2 = role_snapshot(rein90_max)
+        rein90_auto_up = item_up_equip(rein90_max, 1000, 111, 15201, 0)
+        rein90_auto_snap0 = role_snapshot(rein90_max)
+        rein90_auto_ger, rein90_auto_status, rein90_auto_rows, rein90_auto_ok = \
+            item_auto_max_reinforce_for_ger(rein90_max, 1000, 2)
+        rein90_auto_snap1 = role_snapshot(rein90_max)
+        rein90_auto_bag = bag_levels(rein90_max)
+        rein90_auto_equips = item_equips(rein90_max)
         rein90_max.close()
         con = sqlite3.connect(args.db)
         rein90_max_rows = con.execute(
@@ -10980,17 +10991,40 @@ def main() -> int:
             and rein90_max_bag.get(10101) == 5
             and rein90_max_cap[:1] == (3,) and rein90_max_cap[3]
             and rein90_max_snap2["coin"] == rein90_max_snap1["coin"]
-            and rein90_max_rows == [(10101, 5), (10419, 2), (15201, 2)],
+            and rein90_auto_snap0["coin"] == rein90_max_snap1["coin"]
+            and rein90_auto_snap0["badge"] == rein90_max_snap1["badge"],
             f"missing={rein90_max_missing} res={rein90_max_res} "
             f"coin={rein90_max_snap0['coin']}->{rein90_max_snap1['coin']} "
             f"bag10101={rein90_max_bag.get(10101)} cap={rein90_max_cap} "
-            f"coin_again={rein90_max_snap2['coin']} rows={rein90_max_rows}")
+            f"coin_again={rein90_max_snap2['coin']} "
+            f"pre_auto={rein90_auto_snap0}")
+
+        failures += not step(
+            "M41 cs_item_auto_max_reinforce_for_ger mode 2 spends the "
+            "affordable trainer step (15201 level 2->3 for 114 badge)",
+            rein90_auto_up[:1] == (1,) and rein90_auto_up[4]
+            and rein90_auto_ger == 1000 and rein90_auto_status == 1
+            and rein90_auto_ok
+            and rein90_auto_rows == [{"uid": 15201, "type_id": 15201,
+                                      "result": 1, "increments": [1]}]
+            and rein90_auto_snap0["badge"] - rein90_auto_snap1["badge"] == 114
+            and rein90_auto_snap1["coin"] == rein90_auto_snap0["coin"]
+            and rein90_auto_bag.get(15201) == 3
+            and rein90_max_rows == [(10101, 5), (10419, 2), (15201, 3)]
+            and any(e["item_id"] == 15201 and e["ger_id"] == 1000
+                    and e["pos"] == 111 for e in rein90_auto_equips),
+            f"up={rein90_auto_up} ger={rein90_auto_ger} status={rein90_auto_status} "
+            f"rows={rein90_auto_rows} ok={rein90_auto_ok} "
+            f"badge={rein90_auto_snap0['badge']}->{rein90_auto_snap1['badge']} "
+            f"coin={rein90_auto_snap1['coin']} bag15201={rein90_auto_bag.get(15201)} "
+            f"rows_db={rein90_max_rows} equips={rein90_auto_equips}")
 
         server.kill()
         server.start()
         rein90_max_reload = login(args.port, rein90_acct)
         rein90_max_reload_snap = role_snapshot(rein90_max_reload)
         rein90_max_reload_bag = bag_levels(rein90_max_reload)
+        rein90_max_reload_equips = item_equips(rein90_max_reload)
         rein90_max_reload.close()
         con = sqlite3.connect(args.db)
         rein90_max_reload_rows = con.execute(
@@ -10998,15 +11032,19 @@ def main() -> int:
             "ORDER BY item_id", (rein90_uid,)).fetchall()
         con.close()
         failures += not step(
-            "max reinforced level 5 and 829 gold survive SIGKILL",
+            "max level 5, auto trainer level 3 and 829 gold/4 badge survive SIGKILL",
             rein90_max_reload_snap["coin"] == rein90_max_snap1["coin"]
+            and rein90_max_reload_snap["badge"] == rein90_auto_snap1["badge"]
             and rein90_max_reload_bag.get(10101) == 5
             and rein90_max_reload_bag.get(10419) == 2
-            and rein90_max_reload_bag.get(15201) == 2
-            and rein90_max_reload_rows == [(10101, 5), (10419, 2), (15201, 2)],
+            and rein90_max_reload_bag.get(15201) == 3
+            and rein90_max_reload_rows == [(10101, 5), (10419, 2), (15201, 3)]
+            and any(e["item_id"] == 15201 and e["ger_id"] == 1000
+                    and e["pos"] == 111 for e in rein90_max_reload_equips),
             f"coin={rein90_max_reload_snap['coin']} "
+            f"badge={rein90_max_reload_snap['badge']} "
             f"bag={(rein90_max_reload_bag.get(10101), rein90_max_reload_bag.get(10419), rein90_max_reload_bag.get(15201))} "
-            f"rows={rein90_max_reload_rows}")
+            f"rows={rein90_max_reload_rows} equips={rein90_max_reload_equips}")
 
     finally:
         server.stop()

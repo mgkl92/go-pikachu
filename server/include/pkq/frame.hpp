@@ -86,6 +86,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x2DE3: return 0x2DE1;  // cs_friend_give_all_enargy -> sc_friend_give_energy
     // 招财/多倍买体力: 0x279a is answered with 0x279c, not +1.
     case 0x279A: return 0x279C;  // cs_role_multi_buy_energy -> sc_role_multi_buy_energy
+    // 精灵一键强化: 0x29ab registers 0x29ad
+    // (ItemManager::cs_item_auto_max_reinforce_for_ger writes 0x29ad), not +1.
+    case 0x29AB: return 0x29AD;
     // 喇叭最近列表: 0x38a8 is answered by 0x38ad (sc_trumpet_recent_list), not +1.
     case 0x38A8: return 0x38AD;
     // 概率公示 (B6): cs_rate_info 0x5b69 waits for 0x5b6b (+2) and

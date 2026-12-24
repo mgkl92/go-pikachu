@@ -2566,6 +2566,15 @@ inline constexpr uint8_t kItemReinforceFail = 5;
 // cumulative level after each paid step. Failure statuses match 0x297D.
 inline constexpr uint16_t kCmdItemMaxReinforce = 0x297E;
 inline constexpr uint16_t kScItemMaxReinforce = 0x297F;
+// 精灵一键强化 (ItemManager.cs_item_auto_max_reinforce_for_ger @0x1d95048):
+// request {u64 gerID, u8 mode}; mode 1 = spirit equipment, 2 = trainer gear
+// (PM_LayerAllItemEnhance::cs_item_auto_max_reinforce_for_ger sends 1 or 2).
+// Reply 0x29AD {u64 gerID, u8 status, u16 count, count x ItemReinforeResult}:
+// each row {u64 equipID, u16 equipTypeID, u8 result, u16 count,
+// count x u16 level increment}. Increments are each 1 so ItemReinforeResult::
+// init (which walks them backwards) lands every item on its new level.
+inline constexpr uint16_t kCmdItemAutoMaxReinforceForGer = 0x29AB;
+inline constexpr uint16_t kScItemAutoMaxReinforceForGer = 0x29AD;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3389,6 +3398,8 @@ class World {
   void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
+                                    SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemSell(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecompose(SessionState* session, SerBuffer* in, SerBuffer* out);

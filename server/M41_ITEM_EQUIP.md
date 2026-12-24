@@ -1,15 +1,17 @@
-# M41 ItemManager 装备升/降装与强化（`0x2971` / `0x2973` / `0x297C` / `0x297E`）
+# M41 ItemManager 装备升/降装与强化（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
 > 切片 2 新增 schema v62（`item_level` 表 + v61→v62 迁移），
 > `cs_item_reinforce 0x297C → 0x297D` 改为真实 handler。
 > 切片 3 无 schema 改动，`cs_item_max_reinforce 0x297E → 0x297F` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **456 PASS**、`persistence_check` **330 PASS**
-> （含 phase 71 切片 1、phase 90 切片 2/3 四条）、
-> `stub_report --no-log` **305 implemented / 951 stubs**；
+> 切片 4 无 schema 改动，`cs_item_auto_max_reinforce_for_ger 0x29AB → 0x29AD`
+> 改为真实 handler。
+> 当前断言基线：`vertical_slice` **457 PASS**、`persistence_check` **331 PASS**
+> （含 phase 71 切片 1、phase 90 切片 2/3/4 五条）、
+> `stub_report --no-log` **306 implemented / 950 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -23,7 +25,7 @@
 **不包含**：
 - 不做装备属性/战力计算，不校验物品类型是否允许放进某个槽位（客户端侧限制，
   服务端只做位置合法域与归属校验）；
-- 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化已在切片 2 落地）；
+- 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化已在切片 2–4 落地）；
 - 不做装备升星或物品消耗逻辑改造（唯一相关：`Role::ConsumeItem` 归零时同步删除
   `item_equip` 记录）；
 - 不批量实施 B8 剩余 1001 条协议桩。
@@ -225,12 +227,46 @@
   `persistence_check.py` phase 90 扩展两条：角色等级 5 时 10101 从 2 升到 5，
   返回 `[3,4,5]`、扣 158 金币（29+51+78），且 SIGKILL 后等级与金币保留。
 
-## 9. 遗留 / 待办
+## 9. 切片 4：精灵一键强化（`cs_item_auto_max_reinforce_for_ger 0x29AB` → `0x29AD`）
 
-- 精炼/附魔/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；按精灵自动一键强化
-  （`cs_item_auto_max_reinforce_for_ger 0x29AB`，回包为 `ItemReinforeResult` 列表）
-  仍为 STUB；
+- **反编译依据**：
+  - `PM_LayerAllItemEnhance::cs_item_auto_max_reinforce_for_ger` 遍历 6 个装备槽并调用
+    `ItemManager::cs_item_auto_max_reinforce_for_ger(gerUID, bool)`；`PM_LayerAllItemEnhance::
+    init(param)` 中 `this+0x268!=0` 是精灵装备层，发 `gerUID + mode=1`（`false`）；
+    `param==0` 是训练师装备层，发 `gerUID + mode=2`（`true`），实际 `gerID=1000`。
+  - `ItemManager::cs_item_auto_max_reinforce_for_ger @0x1d95048` 写
+    `u16 0x29AB + u64 gerID + u8 mode`，并把请求对象期望回包设为 `0x29AD`（非 +1，
+    因此 `ResponseCommandFor` 显式映射 `0x29AB → 0x29AD`）。
+  - `ItemManager::sc_item_auto_max_reinforce_for_ger @0x1daba34` 读
+    `{u64, u8, u16 count}`，随后按 `ItemReinforeResult::init @0x1dab634` 读每行
+    `{u64 equipID, u16 equipTypeID, u8 result, u16 count, count x u16 increment}`；
+    `init` 从最后一个增量向前累加到当前等级，并 `sendTheDataToArray` 刷新背包。
+    `PM_LayerAllItemEnhance::sc_item_auto_max_reinforce_for_ger` 对 `result==1` 或非空增量
+    列表展示成功，其余按 2/3/4/5 展示失败结果。
+
+- **服务端实现**：
+  - `AutoMaxReinforceRun ApplyAutoMaxReinforce(...)` 复用 `ItemEnhanceCost` 的逐级报价，
+    对单件已装备物品从当前等级累加到 `min(角色等级, 普通 600 / 训练师 300)` 或下一级
+    货币不足；`mode==2 || gerID==1000` 走训练师分支，其余（mode 1）要求精灵存在。
+  - `OnItemAutoMaxReinforceForGer` 按 `(pos,item_id)` 顺序处理目标精灵或训练师 1000 的
+    全部已装备物品，逐件扣费/设等级，成功行 `result=1` 且输出 `count=new-old` 个值为
+    `1` 的增量（逆序累加后仍等于 `newLevel`）；对不可升级/余额不足行输出 2/3/5。
+    全部行处理完只做一次 `SaveRole`；失败回滚钱包、`item_levels` 与 dirty 标记并清空行。
+    `equipTypeID` 填物品模板 id（当前 MVP uid==item_id）。有实际扣费时 `PushCurrency`。
+  - 非法 mode/未知精灵回 `{u64 请求 gerID, u8 5, u16 0}`。
+
+- **测试**：
+  - `vertical_slice.py`：未知精灵回状态 5 空行；对 `owner_ger` 发 mode 1 只处理已装备的
+    3503，从 1 升到 `min(600,角色等级)=5`，回单行
+    `{uid:3503,type_id:3503,result:1,increments:[1,1,1,1]}` 并扣 1021 金币。
+  - `persistence_check.py` phase 90：角色等级 5、15201 已升到 2 级后装入训练师槽
+    `pos=111`，发 mode 2；118 徽章只能负担 114 徽章的一步，15201 升到 3 级、行增量 `[1]`、
+    余额剩 4 徽章；SIGKILL 后等级、`item_level` 行、训练师装备与钱包全部保留。
+
+## 10. 遗留 / 待办
+
+- 精炼/附魔/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 951 条协议桩只登记、不批量实施。
+- B8 剩余 950 条协议桩只登记、不批量实施。

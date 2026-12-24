@@ -855,6 +855,13 @@ SC_ITEM_REINFORCE = 0x297D
 #                     count x u16 cumulative new level}
 CMD_ITEM_MAX_REINFORCE = 0x297E
 SC_ITEM_MAX_REINFORCE = 0x297F
+# M41 精灵一键强化 (0x29ab -> 0x29ad):
+#   request {u64 gerID, u8 mode} (mode 1 spirit gear, 2 trainer gear)
+#   reply {u64 gerID, u8 status, u16 count, count x {u64 equipID,
+#          u16 equipTypeID, u8 result, u16 count,
+#          count x u16 level increment}}
+CMD_ITEM_AUTO_MAX_REINFORCE_FOR_GER = 0x29AB
+SC_ITEM_AUTO_MAX_REINFORCE_FOR_GER = 0x29AD
 CMD_FAMILY_WORSHIP = 0x343A
 SC_FAMILY_WORSHIP = 0x343B
 CMD_FAMILY_WORSHIP_FIGHT = 0x343C
@@ -1749,6 +1756,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                      # 招财/多倍买体力: 0x279a answers 0x279c (+2), matching
                      # ResponseCommandFor in include/pkq/frame.hpp.
                      0x279A: 0x279C,
+                     # 精灵一键强化 0x29ab answers 0x29ad (+2).
+                     CMD_ITEM_AUTO_MAX_REINFORCE_FOR_GER: 0x29AD,
                      # 喇叭最近列表 0x38a8 answers 0x38ad (sc_trumpet_recent_list).
                      CMD_TRUMPET_RECENT: 0x38AD,
                      # 概率公示: 0x5b69 -> 0x5b6b (+2), 0x5b6c -> 0x5b6f (+3).
@@ -3688,6 +3697,23 @@ def item_max_reinforce(client: "Client", item_uid: int,
         item_out = r.u64()
         levels = [r.u16() for _ in range(r.u16())]
     return status, item_out, levels, r.pos == len(r.data)
+
+
+def item_auto_max_reinforce_for_ger(
+        client: "Client", ger_uid: int, mode: int
+) -> tuple[int | None, int, list[dict], bool]:
+    """cs_item_auto_max_reinforce_for_ger (0x29AB) -> 0x29AD row list."""
+    reply = client.call(CMD_ITEM_AUTO_MAX_REINFORCE_FOR_GER,
+                        struct.pack(">QB", ger_uid, mode))
+    assert reply.cmd == SC_ITEM_AUTO_MAX_REINFORCE_FOR_GER, hex(reply.cmd)
+    r = Reader(reply.payload)
+    ger_out, status = r.u64(), r.u8()
+    rows = []
+    for _ in range(r.u16()):
+        row = {"uid": r.u64(), "type_id": r.u16(), "result": r.u8()}
+        row["increments"] = [r.u16() for _ in range(r.u16())]
+        rows.append(row)
+    return ger_out, status, rows, r.pos == len(r.data)
 
 
 def stone_info(client: "Client") -> tuple[dict, bool]:
@@ -9137,6 +9163,36 @@ def run(port: int, account: str) -> bool:
         f"{max_ok}) final={max_final} gold={max_gold_before}->"
         f"{max_gold_after} again=({max_again_status}/{max_expected_again},"
         f"{max_gold_again})")
+
+    # M41 spirit auto-max (0x29AB mode 1): 3503 is still the only item equipped
+    # on owner_ger.  Every equipped item gets one ItemReinforeResult row whose
+    # increments are all 1 (the client replays them backwards).
+    auto_unknown_ger, auto_unknown_status, auto_unknown_rows, auto_unknown_ok = \
+        item_auto_max_reinforce_for_ger(client, 999999999, 1)
+    auto_level_before = bag_levels(client).get(FORMATION_GEM, 0)
+    auto_gold_before = read_gold(client)
+    auto_level_limit = min(600, role_snapshot(client)["level"])
+    auto_ger, auto_status, auto_rows, auto_ok = \
+        item_auto_max_reinforce_for_ger(client, owner_ger_id, 1)
+    auto_level_after = bag_levels(client).get(FORMATION_GEM, 0)
+    auto_gold_after = read_gold(client)
+    auto_expected_increments = [1] * max(0, auto_level_after - auto_level_before)
+    failures += not step(
+        "M41 cs_item_auto_max_reinforce_for_ger upgrades equipped 3503",
+        auto_unknown_status == 5 and auto_unknown_rows == [] and auto_unknown_ok
+        and auto_ger == owner_ger_id and auto_status == 1 and auto_ok
+        and auto_level_before == 1
+        and auto_level_after == auto_level_limit
+        and len(auto_rows) == 1
+        and auto_rows[0] == {"uid": FORMATION_GEM, "type_id": FORMATION_GEM,
+                             "result": 1,
+                             "increments": auto_expected_increments}
+        and auto_gold_before - auto_gold_after > 0,
+        f"unknown=({auto_unknown_ger},{auto_unknown_status},"
+        f"{auto_unknown_rows},{auto_unknown_ok}) "
+        f"ger={auto_ger} status={auto_status} rows={auto_rows} ok={auto_ok} "
+        f"level={auto_level_before}->{auto_level_after}/limit={auto_level_limit} "
+        f"gold={auto_gold_before}->{auto_gold_after}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the
