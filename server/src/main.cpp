@@ -3834,6 +3834,237 @@ int SelfTest() {
       expect(proc_found,
              "2003 procs a 10% max HP heal after an ultimate and grants +100 initial energy");
     }
+
+    // 2001 冰冻 / 2004 麻痹: initial +100 energy and a 2% post-ultimate stun
+    // that skips the victim's first action.
+    for (uint16_t passive_id : {static_cast<uint16_t>(2001),
+                                static_cast<uint16_t>(2004)}) {
+      bool stunned_seed = false;
+      bool acted_seed = false;
+      bool ult_first = true;
+      for (uint64_t seed = 1; seed <= 1000; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(1000000, 1000, 1000, 1, 0);
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = passive_id;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        bool first_ult = false;
+        bool enemy_round1 = false;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 0 && e.skill_id == 12022 &&
+              e.damage > 0) {
+            first_ult = true;
+          }
+          if (e.round == 1 && e.actor == 1 && e.action_id == 21) {
+            enemy_round1 = true;
+          }
+        }
+        if (!first_ult) ult_first = false;
+        if (first_ult && !enemy_round1) stunned_seed = true;
+        if (first_ult && enemy_round1) acted_seed = true;
+        if (stunned_seed && acted_seed) break;
+      }
+      expect(ult_first && stunned_seed && acted_seed,
+             passive_id == 2001
+                 ? "2001 grants +100 energy and 2% post-ultimate freeze stun"
+                 : "2004 grants +100 energy and 2% post-ultimate paralysis stun");
+    }
+
+    // 2002 爆炸: 2% chance to deal 50% of the ultimate damage as extra burst.
+    {
+      bool burst_ok = false;
+      bool no_burst = false;
+      for (uint64_t seed = 1; seed <= 1000; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(1000000, 1000, 1000, 1, 0);
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 2002;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        uint64_t ult_damage = 0;
+        uint64_t burst_damage = 0;
+        int bursts = 0;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round != 1 || e.actor != 0 || e.damage == 0) continue;
+          if (e.skill_id == 12022) ult_damage += e.damage;
+          if (e.skill_id == 2002) {
+            ++bursts;
+            burst_damage += e.damage;
+          }
+        }
+        if (bursts > 0) {
+          const uint64_t expected =
+              std::max<uint64_t>(1, ult_damage * 5000 / 10000);
+          if (bursts == 1 && burst_damage == expected) burst_ok = true;
+        } else {
+          no_burst = true;
+        }
+        if (burst_ok && no_burst) break;
+      }
+      expect(burst_ok && no_burst,
+             "2002 procs a one-time burst equal to 50% of ultimate damage");
+    }
+
+    // 2005 连击: 2% chance to make one extra basic attack after the ultimate.
+    {
+      bool combo_ok = false;
+      bool no_combo = false;
+      for (uint64_t seed = 1; seed <= 1000; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(1000000, 1000, 1000, 1, 0);
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 2005;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        int extra_attacks = 0;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 0 && e.skill_id == 2005 &&
+              e.damage > 0) {
+            ++extra_attacks;
+          }
+        }
+        if (extra_attacks == 1) combo_ok = true;
+        if (extra_attacks == 0) no_combo = true;
+        if (combo_ok && no_combo) break;
+      }
+      expect(combo_ok && no_combo,
+             "2005 procs one extra post-ultimate basic attack");
+    }
+
+    // 2006 流血: a critical ultimate applies 10% of its damage as a 2-round DoT.
+    {
+      auto run_bleed = [&](bool force_crit) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(1000000, 1000, 1000, 1, 0);
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 2006;
+        if (force_crit) {
+          pkq::BattleBuff crit;
+          crit.buff_id = 99999;
+          crit.is_permanent = true;
+          crit.crit_flat = 10000;
+          hero.buffs.push_back(crit);
+        }
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, 4242, 0, 0, &skill_catalog);
+        uint64_t ult_damage = 0;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.round == 1 && e.actor == 0 && e.skill_id == 12022 &&
+              e.damage > 0) {
+            ult_damage += e.damage;
+          }
+        }
+        int ticks = 0;
+        bool amounts_ok = true;
+        const uint64_t expected =
+            std::max<uint64_t>(1, ult_damage * 1000 / 10000);
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.skill_id != 2006 || e.damage == 0) continue;
+          if (e.round <= 2) {
+            ++ticks;
+            if (e.damage != expected) amounts_ok = false;
+          }
+        }
+        return ticks == 2 && amounts_ok;
+      };
+      expect(run_bleed(true) && !run_bleed(false),
+             "2006 crit ultimate applies 10% bleed for two rounds only on crit");
+    }
+
+    // 2007 回复: 2% chance to heal all living allies for 5% max HP.
+    {
+      bool team_heal_ok = false;
+      bool no_proc = false;
+      for (uint64_t seed = 1; seed <= 1000; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(1000, 1000, 1000, 1, 0);
+        hero.hp = 500;
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 2007;
+        player.Add(hero);
+        pkq::BattleActor ally = actor_of(1000, 1, 1, 2, 0);
+        ally.hp = 500;
+        player.Add(ally);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        bool hero_healed = false;
+        bool ally_healed = false;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.skill_id != 2007 || e.heal == 0) continue;
+          if (e.target_slot == 1 && e.heal == 50) hero_healed = true;
+          if (e.target_slot == 2 && e.heal == 50) ally_healed = true;
+        }
+        if (hero_healed && ally_healed) team_heal_ok = true;
+        if (!hero_healed && !ally_healed) no_proc = true;
+        if (team_heal_ok && no_proc) break;
+      }
+      expect(team_heal_ok && no_proc,
+             "2007 procs a 5% max HP heal on all living allies");
+    }
+
+    // 2008 石化: 2% chance to take 10% less damage for 2 rounds.
+    {
+      bool dr_seen = false;
+      bool expired_seen = false;
+      for (uint64_t seed = 1; seed <= 2000; ++seed) {
+        pkq::BattleTeam player;
+        player.camp = 0;
+        pkq::BattleActor hero = actor_of(40, 1, 1000, 1, 0);
+        hero.skill_slots[0] = 12021;
+        hero.skill_slots[1] = 12022;
+        hero.skill_slots[6] = 2008;
+        player.Add(hero);
+        pkq::BattleTeam enemy;
+        enemy.camp = 1;
+        enemy.Add(actor_of(1000000000, 0, 1, -1, 1));
+        const pkq::BattleResult result =
+            pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+        bool zero_hit = false;
+        bool later_full_hit = false;
+        for (const pkq::BattleLogEntry& e : result.log) {
+          if (e.actor != 1 || e.action_id != 21) continue;
+          if (e.damage == 0) zero_hit = true;
+          if (zero_hit && e.damage == 1) later_full_hit = true;
+        }
+        if (zero_hit && later_full_hit) {
+          dr_seen = true;
+          expired_seen = true;
+          break;
+        }
+      }
+      expect(dr_seen && expired_seen,
+             "2008 procs 10% damage reduction for two rounds then expires");
+    }
   }
 
   // M46b-2: silence blocks skills while leaving basic attacks available.

@@ -2807,3 +2807,42 @@ python3 tools/vertical_slice.py 23693 m46fb
 当前验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.py` 432 PASS；
 `persistence_check.py` 294 PASS；schema 仍为 v56，无新增迁移；未触碰常驻端口
 12380/12381/19389。
+
+### 8.33 主表 2001–2008 神兽专属被动（skill5）战斗语义
+
+`xml/skill/skill` 中 2001–2008 为 `general_songshen` 的 `skill5` 被动，描述统一
+“进入战斗初始能量+100”并附带必杀后触发；`skill_coverage.py` 已把它们归入主表
+（`family_mask` 含 `Passive|Energy|Trigger`，`stat_mask` 含 `InitialEnergy`，
+`flat_value=100`）。本轮逐条核对并补齐缺口：
+
+- **初始能量**：八条都由启动被动循环按 `InitialEnergy + flat_value(100)` 给
+  `anger += 100`（首回合即可放必杀），既有 2003 自测已覆盖。
+- **2001 冰冻 / 2004 麻痹**：`kControl`，2% 概率（`chance_bp=200`）必杀后使目标
+  无法行动 1 回合。旧代码的必杀后控制分支只检查 `AfterUltimate`，而这批行生成的是
+  `Ultimate`（无 `AfterUltimate`），实际不会触发。现改为接受
+  `AfterUltimate | Ultimate`，并把触发用 `SkillDef` 的 family 过滤为
+  `kControl`，避免主行里同时带有的 `Energy/StatBuff` 被 `CastSkill` 二次消费。
+- **2002 爆炸**：`kEnergy`，`ratio_bp=5000`、`chance_bp=200`。补上必杀后 2% 概率
+  按本次必杀对目标造成的伤害 50% 结算一次额外爆发（日志 `skill_id=2002`，
+  `action_id=51`，经 `StatsResolver::ApplyDamage` 与链接伤害）。
+- **2003 治疗**：已有通用 `kHeal` 必杀后分支，2% 概率恢复自身 10% 最大生命。
+- **2005 连击**：`kEnergy`，`times=1`、`chance_bp=200`。补上必杀后 2% 概率额外
+  触发 1 次普攻（`basic_attack`，日志 `skill_id=2005`）。
+- **2006 流血**：`kEnergy` + `Dot` + `Condition::Crit`，`percent_bp=1000`、
+  `duration=2`。补上仅当真必杀记录 `critical` 时，对命中目标施加 2 回合流血：
+  `dot_attack_percent_per_stack=10`、`source_attack=该目标承受的必杀伤害`，
+  每回合损失必杀伤害的 10%（复用既有 round-end DoT 管线）。
+- **2007 回复**：已有通用 `kHeal` 必杀后分支（`TeamEffect`），2% 概率为所有存活
+  友方恢复 5% 最大生命。
+- **2008 石化**：`kShield` + `DamageMitigation` + `TargetSelf`，`chance_bp=200`、
+  `percent2_bp=1000`、`duration=2`；走通用必杀后减伤 buff 分支，但旧代码未掷
+  `chance_bp`，等于每回合必触发。现对 `Condition::State + StatusEffect +
+  DamageMitigation` 行先滚 2% 概率，再施加 10% 减伤 2 回合（after-action buff
+  多保留一轮 end tick，使实际覆盖后续 2 回合）。
+
+自测（`src/main.cpp`）对 8 条逐一补断言：2001/2004 首回合必杀+2% 眩晕跳过首动、
+2002 额外爆发恰为必杀伤害 50%、2005 额外一次普攻、2006 仅暴击触发且连续两回合
+各扣必杀伤害 10%、2007 全队 5% 治疗、2008 触发窗口敌方伤害从 1 降为 0 且到期
+恢复；`--self-test`、ctest、`vertical_slice.py`（432 PASS）、
+`persistence_check.py`（294 PASS）均通过。未改 schema/协议/RNG 顺序，空被动槽
+行为不变。

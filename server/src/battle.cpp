@@ -1747,6 +1747,148 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
             victim.anger = victim.anger > cost ? victim.anger - cost : 0;
           }
         }
+      } else if (was_ultimate && def->id >= 2001 && def->id <= 2008 &&
+                 def->primary_family == SkillFamily::kEnergy &&
+                 def->HasTiming(kSkillTimingMask_AfterUltimate |
+                                kSkillTimingMask_Ultimate) &&
+                 def->ratio_bp > 0 && def->energy_value == 0 &&
+                 def->times == 0) {
+        // 2002 爆炸: 2% chance to deal an extra burst equal to 50% of the
+        // ultimate damage dealt to its target.
+        if (!roll_chance(trigger_chance_bp(*def))) continue;
+        int8_t target_slot = 0;
+        for (size_t idx = log_end; idx > log_begin; --idx) {
+          const BattleLogEntry& entry = result.log[idx - 1];
+          if (entry.actor == actor.camp && entry.damage > 0) {
+            target_slot = entry.target_slot;
+            break;
+          }
+        }
+        BattleActor* target = nullptr;
+        for (size_t i = 0; i < foe.count; ++i) {
+          if (foe.members[i].hp > 0 && foe.members[i].slot == target_slot) {
+            target = &foe.members[i];
+            break;
+          }
+        }
+        if (target == nullptr) target = foe.FirstAlive();
+        if (target == nullptr) continue;
+        uint64_t base_damage = 0;
+        for (size_t idx = log_begin;
+             idx < log_end && idx < result.log.size(); ++idx) {
+          const BattleLogEntry& entry = result.log[idx];
+          if (entry.actor == actor.camp && entry.damage > 0 &&
+              entry.target_slot == target->slot) {
+            base_damage += entry.damage;
+          }
+        }
+        if (base_damage == 0) continue;
+        const uint64_t raw = std::max<uint64_t>(
+            1, static_cast<uint64_t>(
+                   static_cast<__uint128_t>(base_damage) *
+                   static_cast<uint64_t>(def->ratio_bp) / 10000));
+        const StatsResolver::DamageResult applied =
+            resolver.ApplyDamage(*target, raw);
+        if (applied.hp_loss > 0 || applied.shield_absorbed > 0) {
+          BattleLogEntry burst;
+          burst.round = round;
+          burst.actor = actor.camp;
+          burst.damage = static_cast<uint32_t>(applied.hp_loss);
+          burst.hp_left = target->hp;
+          burst.target_slot = target->slot;
+          burst.action_id = 51;
+          burst.flags = static_cast<uint16_t>(
+              applied.lethal ? 0x0030 : 0x0020);
+          burst.lethal = applied.lethal;
+          burst.actor_slot = actor.slot;
+          burst.skill_id = def->id;
+          result.log.push_back(burst);
+          actor.damage_dealt += applied.hp_loss;
+          ApplyLinkCascade(*target, foe, own, applied.hp_loss, round,
+                           result.log);
+        }
+      } else if (was_ultimate && def->id >= 2001 && def->id <= 2008 &&
+                 def->primary_family == SkillFamily::kEnergy &&
+                 def->HasTiming(kSkillTimingMask_AfterUltimate |
+                                kSkillTimingMask_Ultimate) &&
+                 def->times > 0 && def->energy_value == 0 &&
+                 def->ratio_bp == 0) {
+        // 2005 连击: 2% chance to enter rapid mode and make one extra normal
+        // attack after the ultimate.
+        if (!roll_chance(trigger_chance_bp(*def))) continue;
+        const int hits = std::max(
+            1, std::min(15, static_cast<int>(def->times)));
+        for (int h = 0; h < hits && actor.hp > 0 && !foe.AllDead(); ++h) {
+          BattleActor* target = foe.FirstAlive();
+          if (target == nullptr) break;
+          basic_attack(actor, *target, def->id, false, round, &foe, false);
+        }
+        if (foe.AllDead() || actor.hp == 0) break;
+      } else if (was_ultimate && def->id >= 2001 && def->id <= 2008 &&
+                 def->HasTag(kSkillTagMask_Dot) &&
+                 def->HasCondition(kSkillConditionMask_Crit) &&
+                 def->percent_bp > 0 && def->duration > 0 &&
+                 def->percent2_bp == 0) {
+        // 2006 流血: a critical ultimate applies a two-round bleed equal to
+        // 10% of the damage dealt to each target.
+        bool action_critical = false;
+        for (size_t idx = log_begin;
+             idx < log_end && idx < result.log.size(); ++idx) {
+          const BattleLogEntry& entry = result.log[idx];
+          if (entry.actor == actor.camp && entry.critical &&
+              entry.damage > 0) {
+            action_critical = true;
+            break;
+          }
+        }
+        if (!action_critical) continue;
+        std::map<int8_t, uint64_t> damage_by_slot;
+        for (size_t idx = log_begin;
+             idx < log_end && idx < result.log.size(); ++idx) {
+          const BattleLogEntry& entry = result.log[idx];
+          if (entry.actor != actor.camp || entry.damage == 0) continue;
+          damage_by_slot[entry.target_slot] += entry.damage;
+        }
+        const uint8_t turns = static_cast<uint8_t>(
+            std::max<int>(1, std::min<int>(99, def->duration)));
+        for (const auto& [slot, damage] : damage_by_slot) {
+          if (damage == 0) continue;
+          BattleActor* target = nullptr;
+          for (size_t i = 0; i < foe.count; ++i) {
+            if (foe.members[i].hp > 0 && foe.members[i].slot == slot) {
+              target = &foe.members[i];
+              break;
+            }
+          }
+          if (target == nullptr) continue;
+          BattleBuff* existing = nullptr;
+          for (BattleBuff& buff : target->buffs) {
+            if (buff.buff_id == def->id && buff.is_debuff) {
+              existing = &buff;
+              break;
+            }
+          }
+          if (existing == nullptr) {
+            BattleBuff bleed;
+            bleed.buff_id = def->id;
+            bleed.is_debuff = true;
+            bleed.is_permanent = false;
+            bleed.turns_left = turns;
+            bleed.dot_attack_percent_per_stack = def->percent_bp / 100;
+            bleed.source_attack = damage;
+            bleed.source_slot = actor.slot;
+            bleed.source_uid = actor.uid;
+            bleed.stacks = 1;
+            bleed.max_stacks = 1;
+            target->buffs.push_back(bleed);
+          } else {
+            existing->turns_left = std::max(existing->turns_left, turns);
+            existing->dot_attack_percent_per_stack = def->percent_bp / 100;
+            existing->source_attack = damage;
+            existing->source_slot = actor.slot;
+            existing->source_uid = actor.uid;
+          }
+        }
       } else if (was_ultimate &&
                  def->primary_family == SkillFamily::kHeal &&
                  def->HasTiming(kSkillTimingMask_AfterUltimate |
@@ -1907,6 +2049,13 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                       : (def->HasTiming(kSkillTimingMask_NormalAttack) &&
                          (def->stat_mask & kSkillStatMask_DamageValue) != 0)) &&
                  def->percent_bp > 0) {
+        if (def->HasCondition(kSkillConditionMask_State) &&
+            def->HasTag(kSkillTagMask_StatusEffect) &&
+            def->HasTag(kSkillTagMask_DamageMitigation) &&
+            def->chance_bp > 0 &&
+            !roll_chance(trigger_chance_bp(*def))) {
+          continue;
+        }
         BattleBuff buff;
         buff.buff_id = def->id;
         buff.is_debuff = false;
@@ -1981,8 +2130,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
         }
       } else if (was_ultimate &&
                  def->primary_family == SkillFamily::kControl &&
-                 def->HasTiming(kSkillTimingMask_AfterUltimate)) {
-        cast_trigger_skill(*def, actor, own, foe, round);
+                 def->HasTiming(kSkillTimingMask_AfterUltimate |
+                                kSkillTimingMask_Ultimate)) {
+        SkillDef filtered = *def;
+        filtered.family_mask = kSkillFamilyMask_Control;
+        cast_trigger_skill(filtered, actor, own, foe, round);
         if (foe.AllDead() || actor.hp == 0) break;
       }
     }
