@@ -1,13 +1,14 @@
-# M41 ItemManager 装备升/降装（`0x2971` / `0x2973`）
+# M41 ItemManager 装备升/降装与强化（`0x2971` / `0x2973` / `0x297C`）
 
-> 状态：**协议级 + 持久化断言 + arm64 原 UI 验收已完成**（2026-12-21）；
-> **新增 schema v52**（`item_equip` 表 + v51→v52 迁移补种）。
-> 两条 STUB 改为真实 handler：
-> `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`
-> （均相邻 +1，`frame.hpp` / `protocol.yaml` / `--self-test` 无需改动）。
-> 断言基线：`vertical_slice` **409 ×2**（原 408 + 1 条 M41，同库重启服务后
-> 两账号各跑一遍全绿）、`persistence_check` **259**（原 255 净 +4；phase 71 五条 = 3 条 SIGKILL + v50→v52 迁移改造 + v51→v52 新增）、
-> `stub_report --no-log` **255 implemented / 1001 stubs**（原 253 / 1003）；
+> 状态：**切片 1 升/降装 + 切片 2 装备强化均已完成协议级 + 持久化断言**；
+> 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
+> 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
+> `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
+> 切片 2 新增 schema v62（`item_level` 表 + v61→v62 迁移），
+> `cs_item_reinforce 0x297C → 0x297D` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **455 PASS**、`persistence_check` **328 PASS**
+> （含 phase 71 切片 1、phase 90 切片 2 两条）、
+> `stub_report --no-log` **304 implemented / 952 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -21,7 +22,7 @@
 **不包含**：
 - 不做装备属性/战力计算，不校验物品类型是否允许放进某个槽位（客户端侧限制，
   服务端只做位置合法域与归属校验）；
-- 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令；
+- 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化已在切片 2 落地）；
 - 不做装备升星或物品消耗逻辑改造（唯一相关：`Role::ConsumeItem` 归零时同步删除
   `item_equip` 记录）；
 - 不批量实施 B8 剩余 1001 条协议桩。
@@ -161,10 +162,57 @@
 
 ---
 
-## 7. 遗留 / 待办
+## 7. 切片 2：装备强化（`cs_item_reinforce 0x297C` → `sc_item_reinforce 0x297D`）
 
-- 装备类型/等级/条件校验、强化/精炼/附魔/锻造/镶嵌/洗练等装备后端逻辑仍为 STUB；
+**范围**：Level up 装备强化协议、消耗计算、等级上限、持久化与背包等级回读。
+请求 `{u64 itemUID, u64 gerID}`；成功回包 `{u8 status=1, u64 itemUID, u16 newLevel}`
+并推 `0x277D/0x277F/0x27C3`（`PushCurrency`）。失败只回 `u8 status`。
+
+- **反编译依据**：
+  - `ItemManager::sc_item_reinforce @0x1dabaf0` 读 `u8 status`；`==1` 继续读 `u64 uid`、
+    `u16 level` 并写入 `getEnhanceLevelList`；等级落在 `ItemData+0x2a`，由
+    `ItemData::ReadFromItemSteam` 的第二个 u16 输出。
+  - `PM_NodeEquipmentTrainLevelup::onClickEnhance`：角色等级 `<601` 时要求
+    `itemLevel < roleLevel`，否则（`>=601`）要求 `itemLevel <=599`；
+    `PM_NodeEquipmentTrainRoleItemUpdate::onClickEnhance`（训练师装备）要求
+    `itemLevel <=299` 且 `itemLevel < roleLevel`。两处最后都发 `cs_item_reinforce(uid, gerID)`。
+  - `ItemManager::getEnhanceItemCostByUID @0x1da64c0`：按类型选等级表
+    （普通色 `enhance_level_cost(_pink)`；Type 61/62/108..111 走 `accelerate_consume(_pink)`），
+    再乘 `itemtype.EnhanceCostRatio`、`enhance_star_ratio.EnhanceCostRatio` 以及
+    Type 61/62/108..111 的 `bg_speed_equip.levelrate`（缺省 1.0），最终截断取整；
+    普通装备用 `getCurrency(2)=金币`，Type 61/62/108..111 用 `getCurrency(3)=徽章`。
+  - `PM_NodeEquipmentTrainRoleItemUpdate::onRefreshCost`：`gerID==1000` 的训练师装备
+    直接读 `enhance_trianer_level_cost(_pink)`，不再乘比例，扣 `getCurrency(3)=徽章`。
+  - 状态码按 `xml/description/enhance_item_result`：1 成功、2 银两不足、
+    3 装备等级 ≥ 角色等级、4 装备不存在、5 未知错误。
+
+- **服务端实现**：
+  - `include/pkq/domain.hpp` / `src/domain.cpp`：`kMaxItemReinforceLevel=600`，
+    `Role::item_levels` (`item_id -> u16`)、`item_levels_dirty`、`ItemLevel(item_id)`
+    （缺省 1）与 `SetItemLevel()`；`ConsumeItem` 清空物品时同步删等级。
+  - `include/pkq/catalog.hpp` / `src/catalog.cpp`：解析 `enhance_level_cost(_pink)`、
+    `enhance_trianer_level_cost(_pink)`、`accelerate_consume(_pink)`、`itemtype`（全部
+    带 `EnhanceCostRatio` 类型）、`enhance_star_ratio`、`xml/item/super_equip`
+    （粉色装备集合）与 `xml/item/bg_speed_equip`（levelrate），并实现
+    `ItemEnhanceCost(item_id,type,star,level,trainer)` 返回 `{cost,currency}`。
+  - `src/world.cpp`：`OnItemReinforce` 校验 item 存在/可算费/货币充足/等级上限，
+    扣费并 `SetItemLevel`；`SaveRole` 失败回滚金币/徽章与等级 dirty 状态；
+    `WriteItemRecord` 输出 `ItemLevel(item_id)`，`WriteItemBag` 传入 Role。
+  - 校验顺序：itemUID 合法 → 物品存在 → 等级上限（`old >= min(hard_cap, role.level)`，
+    hard_cap 普通 600 / 训练师 300）→ 算费有效 → 货币充足 → 落库。
+
+- **持久化**：schema **v62**，`item_level(role_id,item_id,level)` PK `(role_id,item_id)`；
+  level=1 不存行。`LoadItemLevels` 跳过非法/无物品/level≤1 行并标脏；
+  `SaveItemLevels` 在 `SaveRole` 事务内 DELETE+INSERT；迁移 v61→v62 幂等建表，无补种。
+  断言 `persistence_check.py` phase 90：v61 库迁移、普通/宝石/训练师三支费用
+  （13 金币 / 30 徽章 / 52 徽章）、上限状态 3、缺物品状态 4、SIGKILL 后背包等级与
+  `item_level` 行保留。
+
+## 8. 遗留 / 待办
+
+- 精炼/附魔/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；装备强化 max/auto 类命令
+  （`cs_item_max_reinforce 0x297E` 等）仍为 STUB；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 1001 条协议桩只登记、不批量实施。
+- B8 剩余 952 条协议桩只登记、不批量实施。

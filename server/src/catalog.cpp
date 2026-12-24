@@ -150,6 +150,57 @@ double AttrDouble(const std::string& tag, const std::string& name, double fallba
 
 }  // namespace
 
+Catalog::ItemEnhanceQuote Catalog::ItemEnhanceCost(
+    uint32_t item_id, uint16_t type, uint8_t star, uint16_t current_level,
+    bool trainer) const {
+  const bool pink = IsPinkEquip(item_id);
+  const bool special_type =
+      type == 61 || type == 62 || (type >= 108 && type <= 111);
+  const std::unordered_map<uint16_t, uint32_t>* table = nullptr;
+  if (trainer) {
+    table = pink ? &enhance_pink_trainer_level_costs_
+                 : &enhance_trainer_level_costs_;
+  } else if (special_type) {
+    table = pink ? &accelerate_consume_pink_costs_
+                 : &accelerate_consume_costs_;
+  } else {
+    table = pink ? &enhance_level_costs_pink_ : &enhance_level_costs_;
+  }
+  const auto base_it = table->find(current_level);
+  if (base_it == table->end() || base_it->second == 0) return {};
+  // PM_NodeEquipmentTrainRoleItemUpdate::onRefreshCost returns the trainer
+  // table value unchanged and pays currency 3. The spirit path additionally
+  // scales it by itemtype.EnhanceCostRatio, enhance_star_ratio and (for types
+  // 61/62/108..111) bg_speed_equip.levelrate.
+  if (trainer) {
+    return ItemEnhanceQuote{base_it->second, 3};
+  }
+  const auto type_it = item_type_enhance_ratios_.find(type);
+  const auto star_it = enhance_star_ratios_.find(star);
+  if (type_it == item_type_enhance_ratios_.end() ||
+      star_it == enhance_star_ratios_.end()) {
+    return {};
+  }
+  const uint8_t currency = special_type ? 3 : 2;
+  // Match ItemManager::getEnhanceItemCostByUID @0x1da64c0: each ratio is an
+  // integer percent stored in a float and the final product is truncated to
+  // int. Keeping the float operations also preserves its precision loss for
+  // the large level-600 costs.
+  const float level_cost = static_cast<float>(base_it->second);
+  const float type_ratio =
+      static_cast<float>(static_cast<double>(type_it->second) / 100.0);
+  const float star_ratio =
+      static_cast<float>(static_cast<double>(star_it->second) / 100.0);
+  const float level_rate =
+      special_type
+          ? static_cast<float>(static_cast<double>(ItemLevelRate(item_id)) / 100.0)
+          : 1.0f;
+  const float result = type_ratio * level_cost * star_ratio * level_rate;
+  if (!(result > 0.0f)) return {};
+  return ItemEnhanceQuote{
+      static_cast<uint32_t>(static_cast<int32_t>(result)), currency};
+}
+
 bool Catalog::ItemInRandomCategory(uint16_t type, uint8_t category) const {
   // Mirrors the client candidate pickers for the seven `RandomCombine`
   // sections (NSGameHelper get*ItemsFromItemManagerByStar):
@@ -1616,6 +1667,78 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       const uint32_t item_id =
           static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
       if (item_id != 0) sale_item_ids_.insert(item_id);
+    }
+    // M41 equipment reinforcement cost tables. The level-keyed XML tables are
+    // indexed by the item's *current* level (the client's 1-based
+    // ItemData::getItemLevel), and the ratios multiply the base cost the same
+    // way ItemManager::getEnhanceItemCostByUID does.
+    auto load_level_costs = [&](const char* file,
+                                std::unordered_map<uint16_t, uint32_t>* out) {
+      const std::string text =
+          ReadFile(decoded_dir + "/xml/description/" + file);
+      for (const XmlRow& row : ParseXmlRows(text, "level")) {
+        const uint16_t level =
+            static_cast<uint16_t>(ToU32(row.Get("value")));
+        if (level == 0) continue;
+        (*out)[level] = ToU32(row.Get("exp"));
+      }
+    };
+    load_level_costs("enhance_level_cost", &enhance_level_costs_);
+    load_level_costs("enhance_level_cost_pink", &enhance_level_costs_pink_);
+    load_level_costs("enhance_trianer_level_cost",
+                     &enhance_trainer_level_costs_);
+    load_level_costs("enhance_pink_trianer_level_cost",
+                     &enhance_pink_trainer_level_costs_);
+    load_level_costs("accelerate_consume", &accelerate_consume_costs_);
+    load_level_costs("accelerate_consume_pink",
+                     &accelerate_consume_pink_costs_);
+    const std::string item_type_text =
+        ReadFile(decoded_dir + "/xml/description/itemtype");
+    for (const XmlRow& row : ParseXmlRows(item_type_text, "ItemType")) {
+      const uint16_t type = static_cast<uint16_t>(ToU32(row.Get("Type")));
+      const std::string* ratio = row.Get("EnhanceCostRatio");
+      if (type == 0 || ratio == nullptr) continue;
+      item_type_enhance_ratios_[type] =
+          static_cast<uint16_t>(ToU32(ratio));
+    }
+    const std::string star_ratio_text =
+        ReadFile(decoded_dir + "/xml/description/enhance_star_ratio");
+    for (const XmlRow& row : ParseXmlRows(star_ratio_text, "star")) {
+      const uint8_t star = static_cast<uint8_t>(ToU32(row.Get("num")));
+      if (star == 0) continue;
+      enhance_star_ratios_[star] =
+          static_cast<uint16_t>(ToU32(row.Get("EnhanceCostRatio")));
+    }
+    const std::string super_equip_text =
+        ReadFile(decoded_dir + "/xml/item/super_equip");
+    for (const XmlRow& row : ParseXmlRows(super_equip_text, "item")) {
+      const std::string* id = row.Get("itemid");
+      if (id == nullptr) continue;
+      const uint32_t item_id = ToU32(id);
+      if (item_id != 0) pink_equips_.insert(item_id);
+    }
+    const std::string speed_text =
+        ReadFile(decoded_dir + "/xml/item/bg_speed_equip");
+    {
+      std::istringstream lines(speed_text);
+      std::string line;
+      while (std::getline(lines, line)) {
+        if (line.empty() ||
+            std::isdigit(static_cast<unsigned char>(line[0])) == 0) {
+          continue;
+        }
+        const size_t first_tab = line.find('\t');
+        if (first_tab == std::string::npos) continue;
+        const size_t second_tab = line.find('\t', first_tab + 1);
+        if (second_tab == std::string::npos) continue;
+        const std::string id_text = line.substr(0, first_tab);
+        const std::string rate_text =
+            line.substr(first_tab + 1, second_tab - first_tab - 1);
+        const uint32_t item_id = ToU32(&id_text);
+        if (item_id == 0) continue;
+        bg_speed_equip_level_rates_[item_id] =
+            static_cast<uint16_t>(ToU32(&rate_text));
+      }
     }
   }
 

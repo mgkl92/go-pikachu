@@ -200,6 +200,9 @@ class Repository {
   // 装备槽 (schema v52): rewrites item_equip when equips_dirty is set and
   // prunes rows whose item/ger vanished.
   bool SaveEquips(Role& role);
+  // 装备强化等级 (schema v62): rewrites item_level when item_levels_dirty is
+  // set; level 1 is implicit and rows for vanished items are pruned.
+  bool SaveItemLevels(const Role& role);
   // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
   // formation_dirty is set; ValidateSave prunes stale spirits first.
   bool SaveFormation(Role& role);
@@ -260,6 +263,7 @@ class Repository {
   bool LoadMirageTeam(Role* role);
   bool LoadTrainerProf(Role* role);
   bool LoadEquips(Role* role);
+  bool LoadItemLevels(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);

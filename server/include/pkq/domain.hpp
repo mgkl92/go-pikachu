@@ -86,6 +86,10 @@ struct EquipRecord {
   uint8_t pos = 0;
 };
 inline constexpr uint64_t kTrainerEquipGerId = 1000;
+// M41 equipment reinforcement (`cs_item_reinforce` 0x297C): the client refuses
+// to reinforce an item at or above the role level, and the shipped ladder
+// (`xml/description/enhance_level_cost`) ends at level 600.
+inline constexpr uint16_t kMaxItemReinforceLevel = 600;
 
 // One `xml/task` claim of one role (schema v22, table `task`). `status` is the
 // client's PM_TaskServerData status byte as measured on device (M16_TASK.md
@@ -324,6 +328,10 @@ struct Role {
   // SaveRole; a missing row means the item is idle in the bag.
   std::map<uint32_t, EquipRecord> equips;
   bool equips_dirty = false;
+  // item_id -> reinforcement level (>1), persisted by item_level inside
+  // SaveRole. Level 1 is the implicit default and has no row.
+  std::map<uint32_t, uint16_t> item_levels;
+  bool item_levels_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -774,6 +782,22 @@ struct Role {
   [[nodiscard]] const ItemStack* FindItem(uint32_t item_id) const;
   bool AddItem(uint32_t item_id, uint32_t count);
   bool ConsumeItem(uint32_t item_id, uint32_t count);
+  // Equipment reinforcement level (M41, table `item_level`). Missing rows
+  // mean the client's ItemData default level 1.
+  [[nodiscard]] uint16_t ItemLevel(uint32_t item_id) const {
+    const auto it = item_levels.find(item_id);
+    return it == item_levels.end() ? 1 : it->second;
+  }
+  void SetItemLevel(uint32_t item_id, uint16_t level) {
+    if (level <= 1) {
+      if (item_levels.erase(item_id) != 0) item_levels_dirty = true;
+      return;
+    }
+    const auto it = item_levels.find(item_id);
+    if (it != item_levels.end() && it->second == level) return;
+    item_levels[item_id] = level;
+    item_levels_dirty = true;
+  }
   // Current role level cap for this role's 转生 rank (see catalog.hpp:
   // 300 at rank 0, 600 after the first 转生).
   [[nodiscard]] uint32_t LevelCap() const;

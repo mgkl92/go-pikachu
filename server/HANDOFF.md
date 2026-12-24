@@ -12,15 +12,15 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v61**，构建/自测/ctest 全绿：
+当前 schema **v62**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**454 PASS**（M16 日常条件 900/902 新增 2 条；上一轮 M53 HomeBoss 主动循环为 452 PASS）
-- `persistence_check.py`：**326 PASS**（M16 phase 89 现 2 条；此前 M53 phase 88 5 条含 schema v61 迁移；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**455 PASS**（M41 装备强化新增 1 条；此前 M16 日常条件 900/902 为 454 PASS）
+- `persistence_check.py`：**328 PASS**（M41 phase 90 新增 2 条含 v61→v62 迁移与 SIGKILL；此前 M16 phase 89 2 条；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
-- `stub_report.py --no-log`：303 implemented / 953 stubs
-- 当前代码基线：M16 日常条件 900/902（Karos/Dragon 报名成功写 `role_daily` key 29/30 并推 `0x4E8C`）；M53 家园首领主动循环（schema v61 `role_homeboss`，`cs_homeboss_info/self/attack/buy_times/get_reward` 0x3D55..0x3D60、日常条件 601、领奖推 `0x3D56`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `stub_report.py --no-log`：304 implemented / 952 stubs
+- 当前代码基线：M41 装备强化（schema v62 `item_level`，`cs_item_reinforce 0x297C → 0x297D`，普通/宝石/训练师装备三套消耗与金币/徽章扣费、等级上限与持久化）；M16 日常条件 900/902（Karos/Dragon 报名成功写 `role_daily` key 29/30 并推 `0x4E8C`）；M53 家园首领主动循环（schema v61 `role_homeboss`，`cs_homeboss_info/self/attack/buy_times/get_reward` 0x3D55..0x3D60、日常条件 601、领奖推 `0x3D56`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -228,11 +228,24 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   计数并推 `0x4E8C`）；`EvaluateTask` 按目标值封顶进度并转可领取，失败/重复请求不计数。
   验证见 `M16_TASK.md` §2.12、`M52_TASK_COUNTERS.md`、`vertical_slice.py`（+3）与
   `persistence_check.py` phase 87（+2，含 SIGKILL）。
+- M41 切片 2 已完成装备强化（schema v62 新增 `item_level`）：
+  `cs_item_reinforce 0x297C → sc_item_reinforce 0x297D` 读 `{u64 itemUID, u64 gerID}`，
+  成功回 `{u8 1, u64 itemUID, u16 newLevel}` 并推 `0x277D/0x277F/0x27C3`。费用按
+  `ItemManager::getEnhanceItemCostByUID` / `PM_NodeEquipmentTrainRoleItemUpdate::onRefreshCost`
+  分三支：普通/粉色装备用 `enhance_level_cost(_pink)` × itemtype × star；
+  宝石/石板/护盾核心（Type 61/62/108..111）用 `accelerate_consume(_pink)` × 上述比例
+  × `bg_speed_equip.levelrate`；训练师装备（gerID=1000）直接取
+  `enhance_trianer_level_cost(_pink)`。普通支扣 `Role::gold`，后两支扣 `Role::badge`；
+  上限为 `min(装备硬上限, 角色等级)`（普通 600 / 训练师 300），状态码 1 成功、2 银两不足、
+  3 等级达上限、4 装备不存在、5 未知错误。`WriteItemRecord` 现输出真实 level。
+  验证见 `M41_ITEM_EQUIP.md` §7、`vertical_slice.py`（当前 455 PASS）、
+  `persistence_check.py` phase 90（2 条，当前 328 PASS，含 v61→v62 迁移与 SIGKILL）、
+  `stub_report` 304/952。
 - M16 切片 9 已完成日常条件 `900` 卡洛斯 / `902` 巨龙遗迹（无 schema/协议改动）：
   `cs_carlos_sign` / `cs_carlos_relic_sign` 报名成功分别写 `role_daily` key 29/30 并推
   `0x4E8C` 对应两行（40052/40070、40054/40072），`EvaluateTask` 读回计数；重复报名不
-  重复计数。验证见 `M16_TASK.md` §2.11、`vertical_slice.py` 28h'/28v'（454 PASS）与
-  `persistence_check.py` phase 89（326 PASS，含 SIGKILL）。
+  重复计数。验证见 `M16_TASK.md` §2.11、`vertical_slice.py` 28h'/28v'（当时 454 PASS）与
+  `persistence_check.py` phase 89（当时 326 PASS，含 SIGKILL）。
 - M53 切片 2 已完成家园首领主动循环（schema v61 新增 `role_homeboss`）：
   `cs_homeboss_info 0x3D55 → 0x3D56` 第一行改为当前 stage 活首领/待领箱
   （`activTime=now+86400`、`fromeRole=owner.id`、`ownRole=0`），第二行保留合法关闭槽；
@@ -242,8 +255,8 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   2+stage 个 32024 并推进 stage（推钱包/道具/刷新 `0x3D56`）；`cs_homeboss_buy_times
   0x3D5D → 0x3D5E` 按 50/80/110 钻石阶梯买次数并计入每日消耗钻（`145`）。
   本地闭环参数集中在 `HomeBoss*` helper，官方表出现后可直接替换。详见
-  `M53_HOMEBOSS.md`、`vertical_slice.py`（当前 454 PASS）与 `persistence_check.py`
-  phase 88（5 条，当前 326 PASS，含 v60→v61 迁移与两次 SIGKILL）；`stub_report`
+  `M53_HOMEBOSS.md`、`vertical_slice.py`（当时 454 PASS）与 `persistence_check.py`
+  phase 88（5 条，当时 326 PASS，含 v60→v61 迁移与两次 SIGKILL）；`stub_report`
   303/953。
 - M53 切片 1 曾完成只读关闭快照（无 schema 改动，`0x3D55/0x3D5B` 解除静默并避免
   null card），现已被切片 2 的 active 状态替换。
@@ -405,7 +418,7 @@ export PATH="$HOME/android-sdk/platform-tools:$HOME/android-sdk/emulator:$PATH"
 
 ## 6. 下一步与维护规则
 
-1. B8 剩余 953 条协议桩只登记，不批量实施；需要新模块时按“入口确认 → 协议/持久化断言 →
+1. B8 剩余 952 条协议桩只登记，不批量实施；需要新模块时按“入口确认 → 协议/持久化断言 →
    arm64 原 UI 验收 → 文档同步”的流程，一次一个可交付并单独提交。
 2. 入口不可达先做反编译调用链 + UI 树证据，写入 `ARM64_CHECKLIST.md` 与对应模块文档，
    不宣称通过。

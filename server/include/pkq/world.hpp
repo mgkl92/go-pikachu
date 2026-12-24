@@ -2549,6 +2549,18 @@ inline constexpr uint8_t kItemEquipNoGer = 3;
 inline constexpr uint8_t kItemEquipBadPos = 4;
 inline constexpr uint8_t kItemEquipFail = 5;
 inline constexpr uint8_t kMaxSpiritEquipPos = 65;
+// M41 equipment reinforcement (ItemManager cs_item_reinforce 0x297C ->
+// sc_item_reinforce 0x297D). Request {u64 itemUID, u64 gerID}; reply status 1
+// carries {u64 itemUID, u16 newLevel}. Status codes mirror
+// xml/description/enhance_item_result: 2 银两不足, 3 装备等级>=角色等级,
+// 4 装备不存在, 5 未知错误.
+inline constexpr uint16_t kCmdItemReinforce = 0x297C;
+inline constexpr uint16_t kScItemReinforce = 0x297D;
+inline constexpr uint8_t kItemReinforceOk = 1;
+inline constexpr uint8_t kItemReinforceNoGold = 2;
+inline constexpr uint8_t kItemReinforceLevelCap = 3;
+inline constexpr uint8_t kItemReinforceNoItem = 4;
+inline constexpr uint8_t kItemReinforceFail = 5;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3370,6 +3382,7 @@ class World {
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemSell(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDecompose(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3471,10 +3484,11 @@ class World {
   void WriteRoleCompareDetail(const Role* target, uint32_t requested_id,
                               SerBuffer* out);
   // 15-field item record matching ItemData::ReadFromItemSteam(buf, b=1).
-  void WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out);
+  void WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
+                       SerBuffer* out);
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
-  void WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out);
+  void WriteItemBag(const Role& role, SerBuffer* out);
   // True for xml/item Type 105 (飞机装配/技能道具). Every copy is announced as
   // its own 1-count row with a deterministic uid (see PlaneCopyUid) so the
   // client's PM_LayerPlaneEquipList counts idle copies by array length instead

@@ -1147,6 +1147,27 @@ class Catalog {
     const auto it = items_.find(id);
     return it == items_.end() ? nullptr : &it->second;
   }
+  // M41 equipment reinforcement (`cs_item_reinforce` 0x297C / 0x297D).
+  // `currency` uses TK_RoleData::getCurrency's values: 2 = 金币 (Role::gold),
+  // 3 = 徽章 (Role::badge). Mirrors ItemManager::getEnhanceItemCostByUID and
+  // PM_NodeEquipmentTrainRoleItemUpdate::onRefreshCost: item types 61/62 and
+  // 108..111 plus trainer gear (gerID=1000) pay 徽章, everything else 金币;
+  // pink gear (`xml/item/super_equip`) and trainer gear each pick their own
+  // cost table.
+  struct ItemEnhanceQuote {
+    uint32_t cost = 0;
+    uint8_t currency = 0;
+  };
+  [[nodiscard]] bool IsPinkEquip(uint32_t item_id) const {
+    return pink_equips_.find(item_id) != pink_equips_.end();
+  }
+  [[nodiscard]] uint16_t ItemLevelRate(uint32_t item_id) const {
+    const auto it = bg_speed_equip_level_rates_.find(item_id);
+    return it == bg_speed_equip_level_rates_.end() ? 100 : it->second;
+  }
+  [[nodiscard]] ItemEnhanceQuote ItemEnhanceCost(
+      uint32_t item_id, uint16_t type, uint8_t star, uint16_t current_level,
+      bool trainer) const;
   [[nodiscard]] const DecomposeBookProto* FindDecomposeBook(uint32_t item_id) const {
     const auto it = decompose_book_.find(item_id);
     return it == decompose_book_.end() ? nullptr : &it->second;
@@ -1563,6 +1584,17 @@ class Catalog {
   std::unordered_map<uint32_t, ShopBoxProto> shop_boxes_;
   std::unordered_map<uint32_t, ItemProto> items_;
   std::unordered_map<uint16_t, std::vector<uint32_t>> items_by_type_;
+  // M41 reinforce tables, indexed by the client's level/star/type keys.
+  std::unordered_map<uint16_t, uint32_t> enhance_level_costs_;
+  std::unordered_map<uint16_t, uint32_t> enhance_level_costs_pink_;
+  std::unordered_map<uint16_t, uint32_t> enhance_trainer_level_costs_;
+  std::unordered_map<uint16_t, uint32_t> enhance_pink_trainer_level_costs_;
+  std::unordered_map<uint16_t, uint32_t> accelerate_consume_costs_;
+  std::unordered_map<uint16_t, uint32_t> accelerate_consume_pink_costs_;
+  std::unordered_map<uint16_t, uint16_t> item_type_enhance_ratios_;
+  std::unordered_map<uint8_t, uint16_t> enhance_star_ratios_;
+  std::unordered_map<uint32_t, uint16_t> bg_speed_equip_level_rates_;
+  std::unordered_set<uint32_t> pink_equips_;
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
   std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
   std::vector<uint32_t> decompose_grade_thresholds_;

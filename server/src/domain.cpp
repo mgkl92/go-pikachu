@@ -105,6 +105,7 @@ bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
                                [item_id](const ItemStack& s) { return s.item_id == item_id; }),
                 items.end());
     if (equips.erase(item_id) != 0) equips_dirty = true;
+    if (item_levels.erase(item_id) != 0) item_levels_dirty = true;
   }
   return true;
 }

@@ -844,6 +844,11 @@ CMD_ITEM_DOWN_EQUIP = 0x2971
 SC_ITEM_DOWN_EQUIP = 0x2972
 CMD_ITEM_UP_EQUIP = 0x2973
 SC_ITEM_UP_EQUIP = 0x2974
+# M41 装备强化 (ItemManager, adjacent request+1):
+#   0x297c cs_item_reinforce {u64 itemUID, u64 gerID}
+#          -> 0x297d {u8 status, status==1: u64 itemUID, u16 level}
+CMD_ITEM_REINFORCE = 0x297C
+SC_ITEM_REINFORCE = 0x297D
 CMD_FAMILY_WORSHIP = 0x343A
 SC_FAMILY_WORSHIP = 0x343B
 CMD_FAMILY_WORSHIP_FIGHT = 0x343C
@@ -2163,6 +2168,21 @@ def parse_bag_payload(payload: bytes) -> list[tuple[int, int]]:
 def bag_rows(client: "Client") -> list[tuple[int, int, int]]:
     """cs_item_bag raw (uid, item id, count) rows before aggregation."""
     return parse_bag_payload(client.call(CMD_ITEM_BAG).payload)
+
+
+def bag_levels(client: "Client") -> dict[int, int]:
+    """item id -> ItemData level read from the full bag record."""
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    levels: dict[int, int] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        levels[item_id] = r.u16()
+        r.u8(); r.u32()
+        r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+    return levels
 
 
 def bag_items(client: "Client") -> list[tuple[int, int]]:
@@ -3633,6 +3653,19 @@ def item_down_equip(client: "Client", ger_uid: int,
     if status == 1:
         ger_out, pos_out = r.u64(), r.u8()
     return status, ger_out, pos_out, r.pos == len(r.data)
+
+
+def item_reinforce(client: "Client", item_uid: int,
+                   ger_uid: int) -> tuple[int, int | None, int | None, bool]:
+    """cs_item_reinforce (0x297C) -> 0x297D {u8 status[, u64 itemUID, u16 level]}."""
+    reply = client.call(CMD_ITEM_REINFORCE, struct.pack(">QQ", item_uid, ger_uid))
+    assert reply.cmd == SC_ITEM_REINFORCE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    item_out = level_out = None
+    if status == 1:
+        item_out, level_out = r.u64(), r.u16()
+    return status, item_out, level_out, r.pos == len(r.data)
 
 
 def stone_info(client: "Client") -> tuple[dict, bool]:
@@ -9024,6 +9057,33 @@ def run(port: int, account: str) -> bool:
         f"up_bad_pos={up_bad_pos_status}/{up_bad_pos_ok} "
         f"up={up_status}/{up_ger}/{up_pos}/{up_item}/{up_ok} "
         f"restored={restored_equips}")
+
+    # M41 equipment reinforcement: 10101 is a star-1 Type-1 weapon, so level 1
+    # costs floor(80 * 17/100) = 13 金币 and the new level must survive in the
+    # bag record (ItemData+0x2a) as well as the sc_item_reinforce reply.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 reinforce weapon", 10101, 1))
+    reinforce_levels_before = bag_levels(client)
+    reinforce_gold_before = read_gold(client)
+    reinf_missing_status, _, _, reinf_missing_ok = item_reinforce(
+        client, 999999, owner_ger_id)
+    reinf_status, reinf_uid, reinf_level, reinf_ok = item_reinforce(
+        client, 10101, owner_ger_id)
+    reinforce_levels_after = bag_levels(client)
+    reinforce_gold_after = read_gold(client)
+    failures += not step(
+        "M41 cs_item_reinforce charges 13 gold and raises item level to 2",
+        reinforce_levels_before.get(10101) == 1
+        and reinf_missing_status == 4 and reinf_missing_ok
+        and reinf_status == 1 and reinf_uid == 10101 and reinf_level == 2
+        and reinf_ok
+        and reinforce_levels_after.get(10101) == 2
+        and reinforce_gold_before - reinforce_gold_after == 13,
+        f"levels={reinforce_levels_before.get(10101)}->"
+        f"{reinforce_levels_after.get(10101)} missing={reinf_missing_status}/"
+        f"{reinf_missing_ok} reinforce={reinf_status}/{reinf_uid}/"
+        f"{reinf_level}/{reinf_ok} gold={reinforce_gold_before}->"
+        f"{reinforce_gold_after}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

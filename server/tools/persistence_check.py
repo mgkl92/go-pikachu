@@ -190,6 +190,15 @@ What the check owns:
      cs_homeboss_buy_times (0x3D5D -> 0x3D5E) charges the 50/80/110 diamond
      ladder. All state survives SIGKILL and a v60 fixture migrates to v61
      with the role_homeboss table.
+  44. M16 daily conditions 900/902 (phase 89, schema unchanged): successful
+     cs_carlos_sign and cs_carlos_relic_sign bump role_daily 29/30, push task
+     notify rows for 40052/40070 and 40054/40072, and survive SIGKILL.
+  45. M41 equipment reinforcement (phase 90, schema v62): cs_item_reinforce
+     (0x297C -> 0x297D) charges 13 gold for a star-1 Type-1 weapon, 30 badge
+     for a Type-61 gem and 52 badge for trainer gear (gerID=1000), refuses a
+     capped item with 3 and a missing item with 4, elevates ItemData level in
+     the bag to 2, persists rows in item_level, survives SIGKILL, and a v61
+     fixture migrates with the item_level table.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -214,7 +223,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN,
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
                             read_fight_actions,
-                            bag_items, battle_progress, login_summary, read_gold,
+                            bag_items, bag_levels, battle_progress,
+                            item_reinforce, login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
                             read_fight_frame,
@@ -413,7 +423,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 61
+SCHEMA_VERSION = 62
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -10833,6 +10843,109 @@ def main() -> int:
             and task89_version == SCHEMA_VERSION,
             f"rows={ {tid: task89_reload_rows.get(tid) for tid in want89_after} } "
             f"daily={task89_reload_daily} version={task89_version}")
+
+        print("phase 90: M41 装备强化 cs_item_reinforce (0x297C) / item_level (schema v62)")
+        rein90_acct = account + "rein90"
+        rein90_probe = login(args.port, rein90_acct)
+        rein90_uid = role_snapshot(rein90_probe)["uid"]
+        rein90_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET level=2 WHERE id=?", (rein90_uid,))
+        con.execute("DROP TABLE item_level")
+        con.execute("PRAGMA user_version=61")
+        con.commit()
+        con.close()
+        server.start()
+        rein90 = login(args.port, rein90_acct)
+        con = sqlite3.connect(args.db)
+        rein90_version = con.execute("PRAGMA user_version").fetchone()[0]
+        rein90_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='item_level'").fetchall()]
+        rein90_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(item_level)").fetchall()]
+        con.close()
+        for mail_item, mail_count, title in (
+                (20007, 1000, "rein90 gold"),
+                (20006, 200, "rein90 badge"),
+                (10101, 1, "rein90 weapon"),
+                (10419, 1, "rein90 gem"),
+                (15201, 1, "rein90 trainer")):
+            mail_draw(rein90, mail_grant(rein90, MAIL_BOX, MAIL_TID,
+                                         title, mail_item, mail_count))
+        rein90.pushes.clear()
+        rein90_snap0 = role_snapshot(rein90)
+        rein90_bag0 = bag_levels(rein90)
+        rein90_missing = item_reinforce(rein90, 999999, 0)
+        rein90_std = item_reinforce(rein90, 10101, 0)
+        rein90_gem = item_reinforce(rein90, 10419, 0)
+        rein90_trainer = item_reinforce(rein90, 15201, 1000)
+        rein90_cap = item_reinforce(rein90, 10101, 0)
+        rein90_snap1 = role_snapshot(rein90)
+        rein90_bag1 = bag_levels(rein90)
+        con = sqlite3.connect(args.db)
+        rein90_rows = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (rein90_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "a v61 database migrates to v62 and cs_item_reinforce charges "
+            "13 gold / 30 badge / 52 badge for normal, gem and trainer gear",
+            rein90_version == SCHEMA_VERSION
+            and rein90_tables == ["item_level"]
+            and rein90_cols == ["role_id", "item_id", "level"]
+            and rein90_bag0.get(10101) == 1
+            and rein90_bag0.get(10419) == 1
+            and rein90_bag0.get(15201) == 1
+            and rein90_missing[:1] == (4,) and rein90_missing[3]
+            and rein90_std[:1] == (1,) and rein90_std[1:3] == (10101, 2)
+            and rein90_std[3]
+            and rein90_gem[:1] == (1,) and rein90_gem[1:3] == (10419, 2)
+            and rein90_gem[3]
+            and rein90_trainer[:1] == (1,) and rein90_trainer[1:3] == (15201, 2)
+            and rein90_trainer[3]
+            and rein90_cap[:1] == (3,) and rein90_cap[3]
+            and rein90_snap1["coin"] == rein90_snap0["coin"] - 13
+            and rein90_snap1["badge"] == rein90_snap0["badge"] - 82
+            and rein90_bag1.get(10101) == 2
+            and rein90_bag1.get(10419) == 2
+            and rein90_bag1.get(15201) == 2
+            and rein90_rows == [(10101, 2), (10419, 2), (15201, 2)],
+            f"mig={(rein90_version, rein90_tables, rein90_cols)} "
+            f"bag0={(rein90_bag0.get(10101), rein90_bag0.get(10419), rein90_bag0.get(15201))} "
+            f"missing={rein90_missing} std={rein90_std} gem={rein90_gem} "
+            f"trainer={rein90_trainer} cap={rein90_cap} "
+            f"coin={rein90_snap0['coin']}->{rein90_snap1['coin']} "
+            f"badge={rein90_snap0['badge']}->{rein90_snap1['badge']} "
+            f"bag1={(rein90_bag1.get(10101), rein90_bag1.get(10419), rein90_bag1.get(15201))} "
+            f"rows={rein90_rows}")
+        rein90.close()
+
+        server.kill()
+        server.start()
+        rein90_reload = login(args.port, rein90_acct)
+        rein90_reload_snap = role_snapshot(rein90_reload)
+        rein90_reload_bag = bag_levels(rein90_reload)
+        rein90_reload.close()
+        con = sqlite3.connect(args.db)
+        rein90_reload_rows = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (rein90_uid,)).fetchall()
+        rein90_reload_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "reinforced item levels and wallet changes survive SIGKILL",
+            rein90_reload_snap["coin"] == rein90_snap1["coin"]
+            and rein90_reload_snap["badge"] == rein90_snap1["badge"]
+            and rein90_reload_bag.get(10101) == 2
+            and rein90_reload_bag.get(10419) == 2
+            and rein90_reload_bag.get(15201) == 2
+            and rein90_reload_rows == [(10101, 2), (10419, 2), (15201, 2)]
+            and rein90_reload_version == SCHEMA_VERSION,
+            f"coin={rein90_reload_snap['coin']} badge={rein90_reload_snap['badge']} "
+            f"bag={(rein90_reload_bag.get(10101), rein90_reload_bag.get(10419), rein90_reload_bag.get(15201))} "
+            f"rows={rein90_reload_rows} version={rein90_reload_version}")
 
     finally:
         server.stop()

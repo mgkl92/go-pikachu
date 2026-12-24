@@ -2400,6 +2400,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
     case kCmdItemDownEquip: OnItemDownEquip(session, in, out); break;
     case kCmdItemUpEquip: OnItemUpEquip(session, in, out); break;
+    case kCmdItemReinforce: OnItemReinforce(session, in, out); break;
     case kCmdItemUse: OnItemUse(session, in, out); break;
     case kCmdItemSell: OnItemSell(session, in, out); break;
     case kCmdItemDecompose: OnItemDecompose(session, in, out); break;
@@ -2703,7 +2704,8 @@ uint32_t ResolvePlaneItemUid(uint64_t uid) {
 
 }  // namespace
 
-void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out) {
+void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
+                           SerBuffer* out) {
   // ItemData::ReadFromItemSteam(buf, b=1) @0x1c91aa8 - sc_item_new reads the u64
   // uid itself, so the record starts at itemID and takes exactly 38 bytes:
   //   u16 itemID, u16 level, u8 rank, u32 number, u32, u32, u8, u8, u8,
@@ -2715,7 +2717,7 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, SerBuffer* out
   // looked up a garbage itemID in sendTheDataToArray.
   (void)uid;
   out->WriteU16(static_cast<uint16_t>(stack.item_id));  //  1 0x28 setItemID
-  out->WriteU16(0);                                     //  2 0x2a setItemLevel
+  out->WriteU16(level == 0 ? 1 : level);                //  2 0x2a setItemLevel
   const bool exclusive_tier2 =
       catalog_ != nullptr &&
       (catalog_->FindItem(stack.item_id) != nullptr) &&
@@ -2747,7 +2749,8 @@ bool World::IsBagCopySplitItem(uint32_t item_id) const {
   return proto != nullptr && (proto->type == 94 || proto->type == 106);
 }
 
-void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
+void World::WriteItemBag(const Role& role, SerBuffer* out) {
+  const std::vector<ItemStack>& items = role.items;
   // ItemManager::sc_item_bag @0x1cb0094 reads u16 a, u16 b, returns early when
   // a < b and replaces the whole bag when b == 1 (it then calls sc_item_new,
   // which reads the u16 count and one WriteItemRecord per item).
@@ -2781,7 +2784,7 @@ void World::WriteItemBag(const std::vector<ItemStack>& items, SerBuffer* out) {
   out->WriteU16(count);
   for (const BagRow& row : rows) {
     out->WriteU64(row.uid);
-    WriteItemRecord(row.uid, row.stack, out);
+    WriteItemRecord(row.uid, row.stack, role.ItemLevel(row.stack.item_id), out);
   }
 }
 
@@ -2818,7 +2821,7 @@ void World::PushBagRefresh(SessionState* session, bool pre_push) {
   Role* role = RoleOf(session);
   if (role == nullptr) return;
   SerBuffer bag;
-  WriteItemBag(role->items, &bag);
+  WriteItemBag(*role, &bag);
   QueueStatePush(session->id, kScItemBag, bag.raw(), pre_push);
   PushEquips(session, pre_push);
 }
@@ -2859,7 +2862,8 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
     for (uint32_t item_id : created) {
       const ItemStack* stack = role->FindItem(item_id);
       frame.WriteU64(static_cast<uint64_t>(item_id));  // uid (MVP: id as uid)
-      WriteItemRecord(static_cast<uint64_t>(item_id), *stack, &frame);
+      WriteItemRecord(static_cast<uint64_t>(item_id), *stack,
+                      role->ItemLevel(item_id), &frame);
     }
     QueueStatePush(session->id, kScItemNew, frame.raw(), pre_push);
   }
@@ -6239,7 +6243,7 @@ void World::OnItemBag(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // prefixed a stray u8, so sc_item_bag read b as 0x0100 (no refresh) and
   // sc_item_new read count = items << 8: one item survived on stale stack
   // values, two items made it look up a garbage itemID and crash.
-  WriteItemBag(role->items, out);
+  WriteItemBag(*role, out);
 
   // TK_SceneLoading::initData also registers 0x2984 (ItemManager::sc_item_bag)
   // and its loading index only advances on that command, so the same bag has to
@@ -6381,6 +6385,99 @@ void World::OnItemDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out
   std::printf("[world] item down_equip role=%lld ger=%llu pos=%u item=%u status=%u\n",
               static_cast<long long>(role->id), static_cast<unsigned long long>(ger_uid),
               static_cast<unsigned>(pos), item_id, static_cast<unsigned>(status));
+}
+
+void World::OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint64_t ger_uid = 0;
+  if (role == nullptr || !in->ReadU64(&item_uid) || !in->ReadU64(&ger_uid)) {
+    out->WriteU8(kItemReinforceNoItem);
+    std::printf("[world] item reinforce role=%lld malformed\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id));
+    return;
+  }
+  uint8_t status = kItemReinforceOk;
+  uint32_t item_id = 0;
+  uint32_t cost = 0;
+  uint8_t currency = kCurrencyGold;
+  uint16_t old_level = 1;
+  uint16_t new_level = 1;
+  const ItemProto* proto = nullptr;
+  const bool trainer = ger_uid == kTrainerEquipGerId;
+  if (item_uid == 0 || item_uid > UINT32_MAX) {
+    status = kItemReinforceNoItem;
+  } else {
+    item_id = static_cast<uint32_t>(item_uid);
+    const ItemStack* stack = role->FindItem(item_id);
+    proto = catalog_->FindItem(item_id);
+    if (stack == nullptr || stack->count == 0 || proto == nullptr) {
+      status = kItemReinforceNoItem;
+    } else {
+      old_level = role->ItemLevel(item_id);
+      // Trainer gear's PM_NodeEquipmentTrainRoleItemUpdate caps at 300; spirit
+      // gear's PM_NodeEquipmentTrainLevelup caps at 600. Both refuse an item
+      // whose current level is >= the role level while the role is below the
+      // hard cap, which is the same as newLevel <= min(cap, role.level).
+      const uint16_t hard_cap = trainer ? 300 : kMaxItemReinforceLevel;
+      const uint16_t cap = std::min<uint16_t>(hard_cap, role->level);
+      if (old_level >= cap) {
+        status = kItemReinforceLevelCap;
+      } else {
+        const Catalog::ItemEnhanceQuote quote = catalog_->ItemEnhanceCost(
+            item_id, proto->type, proto->star, old_level, trainer);
+        cost = quote.cost;
+        currency = quote.currency;
+        if (cost == 0 || (currency != kCurrencyGold && currency != kCurrencyBadge)) {
+          status = kItemReinforceFail;
+        } else if (currency == kCurrencyBadge
+                       ? role->badge < cost
+                       : role->gold < static_cast<int64_t>(cost)) {
+          status = kItemReinforceNoGold;
+        } else {
+          const int64_t old_gold = role->gold;
+          const uint64_t old_badge = role->badge;
+          const auto level_it = role->item_levels.find(item_id);
+          const bool had_level = level_it != role->item_levels.end();
+          const uint16_t previous = had_level ? level_it->second : 1;
+          const bool old_dirty = role->item_levels_dirty;
+          if (currency == kCurrencyBadge) {
+            role->badge -= cost;
+          } else {
+            role->gold -= static_cast<int64_t>(cost);
+          }
+          role->SetItemLevel(item_id, static_cast<uint16_t>(old_level + 1));
+          if (!repository_->SaveRole(*role)) {
+            role->gold = old_gold;
+            role->badge = old_badge;
+            if (had_level) {
+              role->item_levels[item_id] = previous;
+            } else {
+              role->item_levels.erase(item_id);
+            }
+            role->item_levels_dirty = old_dirty;
+            status = kItemReinforceFail;
+          } else {
+            new_level = static_cast<uint16_t>(old_level + 1);
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemReinforceOk) {
+    out->WriteU64(item_uid);
+    out->WriteU16(new_level);
+    PushCurrency(session);
+  }
+  std::printf("[world] item reinforce role=%lld item=%u ger=%llu level=%u->%u "
+              "cost=%u currency=%u gold=%lld badge=%llu status=%u\n",
+              static_cast<long long>(role->id), item_id,
+              static_cast<unsigned long long>(ger_uid), static_cast<unsigned>(old_level),
+              static_cast<unsigned>(new_level), cost, static_cast<unsigned>(currency),
+              static_cast<long long>(role->gold),
+              static_cast<unsigned long long>(role->badge),
+              static_cast<unsigned>(status));
 }
 
 
