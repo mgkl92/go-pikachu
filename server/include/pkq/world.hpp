@@ -2604,6 +2604,26 @@ inline constexpr uint16_t kCmdItemUpStar = 0x5B0F;
 inline constexpr uint16_t kScItemUpStar = 0x5B10;
 inline constexpr uint8_t kItemUpStarOk = 0;
 inline constexpr uint8_t kItemUpStarRefused = 4;
+// 装备升品 (M41 切片 7, ItemManager cs_item_up_rank @0x1d954ec ->
+// sc_item_up_rank @0x1dae5f4):
+//   request  {u64 itemUID, u64 costUID, u64 itemGerID, u64 costGerID}
+//   reply    0x2982 {u8 status; status==1: u64 itemUID, u64 costUID,
+//                    u16 itemLevel, u8 newRank}
+// Status codes match the client's sc_item_up_rank strings (0x23eebb8..):
+// 2 最高品阶, 3 主道具不存在, 4 材料道具不存在, 5 不同道具不能吞噬,
+// 6 金币不足, 7 非装备, 8 未知错误, 9 徽章不足, 10 完美精炼材料.
+inline constexpr uint16_t kCmdItemUpRank = 0x2981;
+inline constexpr uint16_t kScItemUpRank = 0x2982;
+inline constexpr uint8_t kItemUpRankOk = 1;
+inline constexpr uint8_t kItemUpRankMaxRank = 2;
+inline constexpr uint8_t kItemUpRankNoItem = 3;
+inline constexpr uint8_t kItemUpRankNoMaterial = 4;
+inline constexpr uint8_t kItemUpRankBadMaterial = 5;
+inline constexpr uint8_t kItemUpRankNoGold = 6;
+inline constexpr uint8_t kItemUpRankNotEquip = 7;
+inline constexpr uint8_t kItemUpRankUnknownError = 8;
+inline constexpr uint8_t kItemUpRankNoBadge = 9;
+inline constexpr uint8_t kItemUpRankPerfectMaterial = 10;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3429,6 +3449,7 @@ class World {
   void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpStar(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3533,7 +3554,7 @@ class World {
                               SerBuffer* out);
   // 15-field item record matching ItemData::ReadFromItemSteam(buf, b=1).
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
-                       uint8_t enchant_type, uint8_t enchant_level,
+                       uint8_t rank, uint8_t enchant_type, uint8_t enchant_level,
                        uint16_t up_star, SerBuffer* out);
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).

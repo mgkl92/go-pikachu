@@ -98,6 +98,10 @@ inline constexpr uint8_t kMaxItemEnchantLevel = 20;
 // xml/pink_equip_starup for tableid 1..36 has levels 0..35, and `cost_item` is
 // zero only at level 0. ItemData+0x64 is a u16; stored rows use 1..35.
 inline constexpr uint16_t kMaxItemUpStarLevel = 35;
+// M41 equipment up-rank (`cs_item_up_rank` 0x2981): the normal upgrade caps
+// ItemData+0x2c at 10 (PM_NodeEquipMentTrainButton::isRoleEquipCanEnhance checks
+// getItemRank() < 10). Perfect-enhance ranks above 10 are a separate command.
+inline constexpr uint8_t kMaxItemUpRankLevel = 10;
 
 struct ItemEnchantState {
   uint8_t type = 0;
@@ -354,6 +358,11 @@ struct Role {
   // exclusive Tier-2 items, derived from ItemProto::sub_star == 2).
   std::map<uint32_t, uint16_t> item_up_stars;
   bool item_up_stars_dirty = false;
+  // item_id -> equipment up-rank level (M41, table `item_rank`). Unranked
+  // items have no row; ItemData+0x2c defaults to 0 (or 100 for exclusive
+  // Tier-2 items, derived from ItemProto::sub_star == 2).
+  std::map<uint32_t, uint8_t> item_ranks;
+  bool item_ranks_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -854,6 +863,21 @@ struct Role {
     if (it != item_up_stars.end() && it->second == level) return;
     item_up_stars[item_id] = level;
     item_up_stars_dirty = true;
+  }
+  // Equipment up-rank level (M41, table `item_rank`). Missing rows mean 0.
+  [[nodiscard]] uint8_t ItemRank(uint32_t item_id) const {
+    const auto it = item_ranks.find(item_id);
+    return it == item_ranks.end() ? 0 : it->second;
+  }
+  void SetItemRank(uint32_t item_id, uint8_t rank) {
+    if (rank == 0) {
+      if (item_ranks.erase(item_id) != 0) item_ranks_dirty = true;
+      return;
+    }
+    const auto it = item_ranks.find(item_id);
+    if (it != item_ranks.end() && it->second == rank) return;
+    item_ranks[item_id] = rank;
+    item_ranks_dirty = true;
   }
   // Current role level cap for this role's 转生 rank (see catalog.hpp:
   // 300 at rank 0, 600 after the first 转生).

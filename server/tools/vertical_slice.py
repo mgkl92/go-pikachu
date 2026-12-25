@@ -854,6 +854,11 @@ SC_ITEM_ENCHANT = 0x29A0
 #   request {u64 itemUID} -> reply {u8 status, status==0: u64 itemUID, u16 upStar}
 CMD_ITEM_UP_STAR = 0x5B0F
 SC_ITEM_UP_STAR = 0x5B10
+# M41 装备升品 (0x2981 -> 0x2982):
+#   request {u64 itemUID, u64 costUID, u64 itemGerID, u64 costGerID}
+#   reply {u8 status, status==1: u64 itemUID, u64 costUID, u16 level, u8 rank}
+CMD_ITEM_UP_RANK = 0x2981
+SC_ITEM_UP_RANK = 0x2982
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -2237,6 +2242,22 @@ def bag_up_stars(client: "Client") -> dict[int, int]:
         up_stars[item_id] = r.u16()
         r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
     return up_stars
+
+
+def bag_ranks(client: "Client") -> dict[int, int]:
+    """item id -> ItemData+0x2c item rank from the full bag record."""
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    ranks: dict[int, int] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        r.u16()
+        ranks[item_id] = r.u8()
+        r.u32(); r.u32(); r.u32()
+        r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+    return ranks
 
 
 def bag_items(client: "Client") -> list[tuple[int, int]]:
@@ -3772,6 +3793,24 @@ def item_up_star(client: "Client", item_uid: int) -> tuple[
     if status == 0:
         uid_out, up_star = r.u64(), r.u16()
     return status, uid_out, up_star, r.pos == len(r.data)
+
+
+def item_up_rank(client: "Client", item_uid: int, cost_uid: int,
+                 item_ger: int = 0, cost_ger: int = 0) -> dict:
+    """cs_item_up_rank (0x2981) -> 0x2982 status + updated ItemData fields."""
+    reply = client.call(CMD_ITEM_UP_RANK,
+                        struct.pack(">QQQQ", item_uid, cost_uid,
+                                    item_ger, cost_ger))
+    assert reply.cmd == SC_ITEM_UP_RANK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["uid"] = r.u64()
+        out["cost_uid"] = r.u64()
+        out["level"] = r.u16()
+        out["rank"] = r.u8()
+    out["ok"] = r.pos == len(r.data)
+    return out
 
 
 def item_auto_max_reinforce_for_ger(
@@ -9338,6 +9377,72 @@ def run(port: int, account: str) -> bool:
         f"bag2=({upstar_bag2.get(10801)},{upstar_items2.get(20425, 0)}) "
         f"empty={upstar_empty} bag3=({upstar_bag3.get(10801)},"
         f"{upstar_items3.get(20425, 0)})")
+
+    # M41 equipment up-rank (0x2981 -> 0x2982). Missing/mismatched/non-equip
+    # requests answer 3/4/5/7. A trainer item consumes a duplicate copy (the
+    # client's getCostItem requires the same Name) for 1322 徽章; star-4 normals
+    # chain 10407+10413 -> rank 1 (4054 金币) then 10401+10407(rank 1) -> rank 2
+    # (12164 = 16218 - 0 - 4054 金币).
+    for rank_item, rank_count, rank_title in (
+            (20007, 1000000, "M41 uprank gold"),
+            (20006, 100000, "M41 uprank badge"),
+            (10401, 1, "M41 uprank blade"),
+            (10407, 1, "M41 uprank claw"),
+            (10413, 1, "M41 uprank scythe"),
+            (6007, 2, "M41 uprank trainer stone"),
+            (10204, 1, "M41 uprank mismatch wing"),
+            (20425, 1, "M41 uprank dust")):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                     rank_title, rank_item, rank_count))
+    rank_snap0 = role_snapshot(client)
+    rank_missing = item_up_rank(client, 999999, 10407)
+    rank_no_material = item_up_rank(client, 10401, 999998)
+    rank_mismatch = item_up_rank(client, 10401, 10204)
+    rank_not_equip = item_up_rank(client, 20425, 10401)
+    rank_trainer = item_up_rank(client, 6007, 6007)
+    rank_snap1 = role_snapshot(client)
+    rank_first = item_up_rank(client, 10407, 10413)
+    rank_snap2 = role_snapshot(client)
+    rank_second = item_up_rank(client, 10401, 10407)
+    rank_snap3 = role_snapshot(client)
+    rank_bag = dict(bag_items(client))
+    rank_ranks = bag_ranks(client)
+    failures += not step(
+        "M41 cs_item_up_rank refuses 3/4/5/7, upgrades trainer and chains ranks",
+        rank_missing == {"status": 3, "ok": True}
+        and rank_no_material == {"status": 4, "ok": True}
+        and rank_mismatch == {"status": 5, "ok": True}
+        and rank_not_equip == {"status": 7, "ok": True}
+        and rank_trainer == {"status": 1, "uid": 6007, "cost_uid": 0,
+                             "level": 1, "rank": 1, "ok": True}
+        and rank_snap1["badge"] == rank_snap0["badge"] - 1322
+        and rank_snap1["coin"] == rank_snap0["coin"]
+        and rank_first == {"status": 1, "uid": 10407, "cost_uid": 10413,
+                           "level": 1, "rank": 1, "ok": True}
+        and rank_snap2["coin"] == rank_snap1["coin"] - 4054
+        and rank_second == {"status": 1, "uid": 10401, "cost_uid": 10407,
+                            "level": 1, "rank": 2, "ok": True}
+        and rank_snap3["coin"] == rank_snap0["coin"] - 16218
+        and rank_bag.get(6007) == 1
+        and rank_bag.get(10401) == 1
+        and rank_bag.get(10407, 0) == 0
+        and rank_bag.get(10413, 0) == 0
+        and rank_bag.get(10204) == 1
+        and rank_bag.get(20425) == 1
+        and rank_ranks.get(6007) == 1
+        and rank_ranks.get(10401) == 2
+        and rank_ranks.get(10407, 0) == 0
+        and rank_ranks.get(10413, 0) == 0,
+        f"refuse=({rank_missing},{rank_no_material},{rank_mismatch},"
+        f"{rank_not_equip}) trainer={rank_trainer} "
+        f"badge={rank_snap0['badge']}->{rank_snap1['badge']} "
+        f"first={rank_first} coin={rank_snap1['coin']}->{rank_snap2['coin']} "
+        f"second={rank_second} coin2={rank_snap2['coin']}->{rank_snap3['coin']} "
+        f"bag=({rank_bag.get(6007)},{rank_bag.get(10401)},"
+        f"{rank_bag.get(10407, 0)},{rank_bag.get(10413, 0)},"
+        f"{rank_bag.get(10204)},{rank_bag.get(20425)}) "
+        f"ranks=({rank_ranks.get(6007)},{rank_ranks.get(10401)},"
+        f"{rank_ranks.get(10407, 0)},{rank_ranks.get(10413, 0)})")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

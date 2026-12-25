@@ -1798,6 +1798,23 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
         if (level != 0) enchant_consumes_[level] = std::move(proto);
       }
     }
+    // M41 equipment up-rank cost tables: cumulative coin/reputation per
+    // [star 1..7][quality 0..10]. `trainer_item_rank` and
+    // `accelerate_rank` are byte-identical in this build, but keep them
+    // separate so a future table change is picked up per equipment family.
+    auto load_rank_costs = [&](const char* file, const char* cost_attr,
+                               std::array<std::array<uint32_t, 11>, 8>* out) {
+      const std::string text = ReadFile(decoded_dir + "/xml/item/" + file);
+      for (const XmlRow& row : ParseXmlRows(text, "rank")) {
+        const uint32_t star = ToU32(row.Get("star"));
+        const uint32_t quality = ToU32(row.Get("quality"));
+        if (star == 0 || star > 7 || quality > 10) continue;
+        (*out)[star][quality] = ToU32(row.Get(cost_attr));
+      }
+    };
+    load_rank_costs("item_rank", "coin", &item_rank_costs_);
+    load_rank_costs("trainer_item_rank", "reputation", &trainer_rank_costs_);
+    load_rank_costs("accelerate_rank", "reputation", &accelerate_rank_costs_);
     const std::string speed_text =
         ReadFile(decoded_dir + "/xml/item/bg_speed_equip");
     {

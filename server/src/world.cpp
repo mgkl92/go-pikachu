@@ -1099,6 +1099,9 @@ bool ConsumeWorCollectEquips(Role& role, const Catalog& catalog, uint8_t star,
       if (role.item_up_stars.erase(stack.item_id) != 0) {
         role.item_up_stars_dirty = true;
       }
+      if (role.item_ranks.erase(stack.item_id) != 0) {
+        role.item_ranks_dirty = true;
+      }
       role.items.erase(role.items.begin() + static_cast<std::ptrdiff_t>(i));
     } else {
       ++i;
@@ -2410,6 +2413,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemMaxReinforce: OnItemMaxReinforce(session, in, out); break;
     case kCmdItemEnchant: OnItemEnchant(session, in, out); break;
     case kCmdItemUpStar: OnItemUpStar(session, in, out); break;
+    case kCmdItemUpRank: OnItemUpRank(session, in, out); break;
     case kCmdItemAutoMaxReinforceForGer:
       OnItemAutoMaxReinforceForGer(session, in, out);
       break;
@@ -2714,11 +2718,17 @@ uint32_t ResolvePlaneItemUid(uint64_t uid) {
   return 0;
 }
 
+// Defined with the other M41 item helpers below; declared here because the bag
+// and equip serializers above need the effective ItemData+0x2c rank byte.
+uint8_t EffectiveItemRank(const Role& role, const ItemProto* proto,
+                          uint32_t item_id);
+
 }  // namespace
 
 void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
-                           uint8_t enchant_type, uint8_t enchant_level,
-                           uint16_t up_star, SerBuffer* out) {
+                           uint8_t rank, uint8_t enchant_type,
+                           uint8_t enchant_level, uint16_t up_star,
+                           SerBuffer* out) {
   // ItemData::ReadFromItemSteam(buf, b=1) @0x1c91aa8 - sc_item_new reads the u64
   // uid itself, so the record starts at itemID and takes exactly 38 bytes:
   //   u16 itemID, u16 level, u8 rank, u32 number, u32, u32, u8, u8, u8,
@@ -2735,7 +2745,7 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level
       catalog_ != nullptr &&
       (catalog_->FindItem(stack.item_id) != nullptr) &&
       catalog_->FindItem(stack.item_id)->sub_star == 2;
-  out->WriteU8(exclusive_tier2 ? 100 : 0);              // 3 0x2c setItemRank
+  out->WriteU8(rank);                                   // 3 0x2c setItemRank
   out->WriteU32(stack.count);                           //  4 0x30 setItemNumber
   out->WriteU32(0);                                     //  5 0x4c
   out->WriteU32(0);                                     //  6 0x5c
@@ -2805,8 +2815,9 @@ void World::WriteItemBag(const Role& role, SerBuffer* out) {
         role.ItemUpStar(row.stack.item_id) != 0
             ? role.ItemUpStar(row.stack.item_id)
             : (proto != nullptr && proto->sub_star == 2 ? 999 : 0);
+    const uint8_t rank = EffectiveItemRank(role, proto, row.stack.item_id);
     WriteItemRecord(row.uid, row.stack, role.ItemLevel(row.stack.item_id),
-                    enchant.type, enchant.level, up_star, out);
+                    rank, enchant.type, enchant.level, up_star, out);
   }
 }
 
@@ -2892,9 +2903,10 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
           role->ItemUpStar(item_id) != 0
               ? role->ItemUpStar(item_id)
               : (proto != nullptr && proto->sub_star == 2 ? 999 : 0);
+      const uint8_t rank = EffectiveItemRank(*role, proto, item_id);
       WriteItemRecord(static_cast<uint64_t>(item_id), *stack,
-                      role->ItemLevel(item_id), enchant.type, enchant.level,
-                      up_star, &frame);
+                      role->ItemLevel(item_id), rank, enchant.type,
+                      enchant.level, up_star, &frame);
     }
     QueueStatePush(session->id, kScItemNew, frame.raw(), pre_push);
   }
@@ -3128,10 +3140,11 @@ void World::WriteEquipRecord(const Role& role, uint64_t item_uid,
   out->WriteU64(item_uid);  //  0 0x20 setItemUID
   out->WriteU16(item_id);   //  1 0x28 setItemID
   out->WriteU16(role.ItemLevel(item_id));  // 2 0x2a setItemLevel
+  const ItemProto* item_proto =
+      catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
   const bool exclusive_tier2 =
-      catalog_ != nullptr && catalog_->FindItem(item_id) != nullptr &&
-      catalog_->FindItem(item_id)->sub_star == 2;
-  out->WriteU8(exclusive_tier2 ? 100 : 0);  // 3 0x2c setItemRank
+      item_proto != nullptr && item_proto->sub_star == 2;
+  out->WriteU8(EffectiveItemRank(role, item_proto, item_id));  // 3 0x2c setItemRank
   out->WriteU64(ger_id);    //  4 0x38 setItemGerID
   out->WriteU8(pos);        //  5 0x48 setItemPos
   out->WriteU32(0);         //  6 0x4c
@@ -6844,6 +6857,27 @@ uint16_t EffectiveItemUpStar(const Role& role, const ItemProto* proto,
   return proto != nullptr && proto->sub_star == 2 ? 999 : 0;
 }
 
+uint8_t EffectiveItemRank(const Role& role, const ItemProto* proto,
+                          uint32_t item_id) {
+  const uint8_t stored = role.ItemRank(item_id);
+  if (stored != 0) return stored;
+  return proto != nullptr && proto->sub_star == 2 ? 100 : 0;
+}
+
+bool IsTrainerEquipType(uint16_t type) {
+  return (type >= 47 && type <= 55) || (type >= 112 && type <= 114);
+}
+
+bool IsAccelerateEquipType(uint16_t type) {
+  return type == 61 || type == 62 || (type >= 108 && type <= 111);
+}
+
+bool IsUpRankEquipType(uint16_t type) {
+  return type == 1 || type == 2 || (type >= 33 && type <= 36) ||
+         (type >= 41 && type <= 44) || (type >= 47 && type <= 62) ||
+         (type >= 73 && type <= 89) || (type >= 112 && type <= 118);
+}
+
 }  // namespace
 
 void World::OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -7042,6 +7076,172 @@ void World::OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out) 
               static_cast<long long>(role->gold),
               static_cast<unsigned long long>(role->badge),
               static_cast<unsigned>(status));
+}
+
+void World::OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint64_t cost_uid = 0;
+  uint64_t item_ger_uid = 0;
+  uint64_t cost_ger_uid = 0;
+  (void)item_ger_uid;
+  (void)cost_ger_uid;
+  uint8_t status = kItemUpRankUnknownError;
+  uint32_t item_id = 0;
+  uint32_t cost_id = 0;
+  uint8_t new_rank = 0;
+  uint32_t cost_amount = 0;
+  uint64_t cost_uid_out = 0;
+  bool consumed_same_id = false;
+  bool badge_currency = false;
+  uint32_t target_level = 1;
+  if (role != nullptr && in->ReadU64(&item_uid) && in->ReadU64(&cost_uid) &&
+      in->ReadU64(&item_ger_uid) && in->ReadU64(&cost_ger_uid)) {
+    status = kItemUpRankNoItem;
+    if (item_uid != 0 && item_uid <= UINT32_MAX) {
+      item_id = static_cast<uint32_t>(item_uid);
+      ItemStack* target = role->FindItem(item_id);
+      const ItemProto* target_proto =
+          catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+      if (target != nullptr && target->count != 0 && target_proto != nullptr) {
+        status = kItemUpRankNotEquip;
+        if (IsUpRankEquipType(target_proto->type)) {
+          const uint8_t current_stored = role->ItemRank(item_id);
+          const uint8_t current_rank =
+              EffectiveItemRank(*role, target_proto, item_id);
+          status = kItemUpRankMaxRank;
+          if (current_rank < kMaxItemUpRankLevel) {
+            status = kItemUpRankNoMaterial;
+            bool have_material = false;
+            uint32_t material_count = 0;
+            if (cost_uid != 0 && cost_uid <= UINT32_MAX) {
+              cost_id = static_cast<uint32_t>(cost_uid);
+              if (cost_id == item_id) {
+                have_material = target->count >= 2;
+                material_count = target->count;
+              } else {
+                ItemStack* material = role->FindItem(cost_id);
+                have_material = material != nullptr && material->count != 0;
+                material_count = have_material ? material->count : 0;
+              }
+            }
+            const ItemProto* material_proto =
+                have_material && catalog_ != nullptr
+                    ? catalog_->FindItem(cost_id)
+                    : nullptr;
+            if (have_material && material_proto != nullptr) {
+              status = kItemUpRankBadMaterial;
+              const bool trainer = IsTrainerEquipType(target_proto->type);
+              const bool same_kind =
+                  material_proto->type == target_proto->type &&
+                  material_proto->star == target_proto->star &&
+                  (!trainer || material_proto->name == target_proto->name);
+              if (same_kind && !catalog_->IsPinkEquip(cost_id)) {
+                const uint8_t material_rank =
+                    EffectiveItemRank(*role, material_proto, cost_id);
+                status = kItemUpRankPerfectMaterial;
+                if (material_rank <= kMaxItemUpRankLevel) {
+                  const bool special =
+                      IsAccelerateEquipType(target_proto->type);
+                  badge_currency = trainer || special;
+                  const uint8_t combined = static_cast<uint8_t>(
+                      static_cast<uint8_t>(current_rank + material_rank) + 1);
+                  new_rank = combined < kMaxItemUpRankLevel
+                                 ? combined
+                                 : kMaxItemUpRankLevel;
+                  const uint32_t to_cost = catalog_->ItemUpRankCost(
+                      trainer, special, target_proto->star, new_rank);
+                  const uint32_t from_target = catalog_->ItemUpRankCost(
+                      trainer, special, target_proto->star, current_rank);
+                  const uint32_t from_material = catalog_->ItemUpRankCost(
+                      trainer, special, target_proto->star, material_rank);
+                  cost_amount = to_cost > from_target + from_material
+                                    ? to_cost - from_target - from_material
+                                    : 0;
+                  status = badge_currency ? kItemUpRankNoBadge
+                                          : kItemUpRankNoGold;
+                  const bool affordable =
+                      badge_currency
+                          ? role->badge >= cost_amount
+                          : role->gold >= static_cast<int64_t>(cost_amount);
+                  if (affordable) {
+                    const bool old_target_dirty = role->item_ranks_dirty;
+                    const uint8_t old_material_stored =
+                        cost_id == item_id ? 0 : role->ItemRank(cost_id);
+                    const int64_t old_gold = role->gold;
+                    const uint64_t old_badge = role->badge;
+                    consumed_same_id = cost_id == item_id;
+                    if (badge_currency) {
+                      role->badge -= cost_amount;
+                    } else {
+                      role->gold -= static_cast<int64_t>(cost_amount);
+                    }
+                    bool consumed = false;
+                    if (consumed_same_id) {
+                      if (ItemStack* stack = role->FindItem(item_id)) {
+                        stack->count -= 1;
+                        consumed = true;
+                      }
+                    } else {
+                      consumed = role->ConsumeItem(cost_id, 1);
+                    }
+                    if (consumed) {
+                      role->SetItemRank(item_id, new_rank);
+                      if (repository_->SaveRole(*role)) {
+                        status = kItemUpRankOk;
+                        cost_uid_out = consumed_same_id ? 0 : cost_id;
+                        target_level = role->ItemLevel(item_id);
+                      } else {
+                        if (consumed_same_id) {
+                          if (ItemStack* stack = role->FindItem(item_id)) {
+                            stack->count = material_count;
+                          }
+                        } else {
+                          if (ItemStack* stack = role->FindItem(cost_id)) {
+                            stack->count = material_count;
+                          } else {
+                            role->AddItem(cost_id, material_count);
+                          }
+                          if (old_material_stored == 0) {
+                            role->item_ranks.erase(cost_id);
+                          } else {
+                            role->item_ranks[cost_id] = old_material_stored;
+                          }
+                        }
+                        if (current_stored == 0) {
+                          role->item_ranks.erase(item_id);
+                        } else {
+                          role->item_ranks[item_id] = current_stored;
+                        }
+                        role->item_ranks_dirty = old_target_dirty;
+                        role->gold = old_gold;
+                        role->badge = old_badge;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemUpRankOk) {
+    out->WriteU64(item_id);
+    out->WriteU64(cost_uid_out);
+    out->WriteU16(static_cast<uint16_t>(target_level == 0 ? 1 : target_level));
+    out->WriteU8(new_rank);
+    PushCurrency(session);
+    if (consumed_same_id) PushItemCounts(session, {item_id}, /*pre_push=*/false);
+    PushEquips(session, /*pre_push=*/false);
+  }
+  std::printf("[world] item up_rank role=%lld item=%u cost=%u rank=%u "
+              "cost_amount=%u badge=%d status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              item_id, cost_id, static_cast<unsigned>(new_rank), cost_amount,
+              badge_currency ? 1 : 0, static_cast<unsigned>(status));
 }
 
 void World::OnItemUpStar(SessionState* session, SerBuffer* in, SerBuffer* out) {

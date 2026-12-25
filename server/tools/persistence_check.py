@@ -247,6 +247,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_max_reinforce, item_reinforce,
                             bag_enchants, item_enchant,
                             bag_up_stars, item_up_star,
+                            bag_ranks, item_up_rank,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -446,7 +447,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 64
+SCHEMA_VERSION = 65
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -11456,6 +11457,239 @@ def main() -> int:
             f"{up92_cap_bag1.get(20425)} up={up92_cap_up.get(10801)}/"
             f"{up92_final_up.get(10801)} "
             f"final_dust={up92_final_bag.get(20425)} rows={up92_final_rows}")
+
+        print("phase 93: M41 装备升品 cs_item_up_rank (0x2981) / item_rank (schema v65)")
+        up93_acct = account + "uprank93"
+        up93_probe = login(args.port, up93_acct)
+        up93_uid = role_snapshot(up93_probe)["uid"]
+        up93_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_rank")
+        con.execute("PRAGMA user_version=64")
+        con.commit()
+        con.close()
+        server.start()
+        up93 = login(args.port, up93_acct)
+        con = sqlite3.connect(args.db)
+        up93_version = con.execute("PRAGMA user_version").fetchone()[0]
+        up93_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='item_rank'").fetchall()]
+        up93_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(item_rank)").fetchall()]
+        con.close()
+        for up93_item, up93_count, up93_title in (
+                (20007, 1000000, "up93 gold"),
+                (20006, 100000, "up93 badge"),
+                (10401, 1, "up93 blade"),
+                (10407, 1, "up93 claw"),
+                (10413, 1, "up93 scythe"),
+                (6007, 2, "up93 trainer stone"),
+                (10201, 1, "up93 max target"),
+                (10207, 1, "up93 max material"),
+                (10204, 1, "up93 gold target"),
+                (10210, 1, "up93 gold material"),
+                (6002, 2, "up93 badge trainer"),
+                (10301, 1, "up93 perfect target"),
+                (10307, 1, "up93 perfect material"),
+                (20425, 1, "up93 dust")):
+            mail_draw(up93, mail_grant(up93, MAIL_BOX, MAIL_TID,
+                                       up93_title, up93_item, up93_count))
+        up93_snap0 = role_snapshot(up93)
+        up93_missing = item_up_rank(up93, 999999, 10407)
+        up93_no_material = item_up_rank(up93, 10401, 999998)
+        up93_mismatch = item_up_rank(up93, 10401, 10204)
+        up93_not_equip = item_up_rank(up93, 20425, 10401)
+        up93_trainer = item_up_rank(up93, 6007, 6007)
+        up93_snap1 = role_snapshot(up93)
+        up93_first = item_up_rank(up93, 10407, 10413)
+        up93_snap2 = role_snapshot(up93)
+        up93_bag1 = dict(bag_items(up93))
+        up93_ranks1 = bag_ranks(up93)
+        con = sqlite3.connect(args.db)
+        up93_rows1 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up93_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "a v64 database migrates to v65; cs_item_up_rank refuses 3/4/5/7 "
+            "and upgrades trainer 6007 and normal 10407 to rank 1",
+            up93_version == SCHEMA_VERSION
+            and up93_tables == ["item_rank"]
+            and up93_cols == ["role_id", "item_id", "item_rank"]
+            and up93_missing == {"status": 3, "ok": True}
+            and up93_no_material == {"status": 4, "ok": True}
+            and up93_mismatch == {"status": 5, "ok": True}
+            and up93_not_equip == {"status": 7, "ok": True}
+            and up93_trainer == {"status": 1, "uid": 6007, "cost_uid": 0,
+                                 "level": 1, "rank": 1, "ok": True}
+            and up93_snap1["badge"] == up93_snap0["badge"] - 1322
+            and up93_snap1["coin"] == up93_snap0["coin"]
+            and up93_first == {"status": 1, "uid": 10407,
+                               "cost_uid": 10413, "level": 1, "rank": 1,
+                               "ok": True}
+            and up93_snap2["coin"] == up93_snap0["coin"] - 4054
+            and up93_snap2["badge"] == up93_snap1["badge"]
+            and up93_bag1.get(6007) == 1
+            and up93_bag1.get(10407) == 1
+            and up93_bag1.get(10413, 0) == 0
+            and up93_ranks1.get(6007) == 1
+            and up93_ranks1.get(10407) == 1
+            and up93_rows1 == [(6007, 1), (10407, 1)],
+            f"mig={(up93_version, up93_tables, up93_cols)} "
+            f"refuse=({up93_missing},{up93_no_material},{up93_mismatch},"
+            f"{up93_not_equip}) trainer={up93_trainer} "
+            f"badge={up93_snap0['badge']}->{up93_snap1['badge']} "
+            f"first={up93_first} coin={up93_snap1['coin']}->{up93_snap2['coin']} "
+            f"bag=({up93_bag1.get(6007)},{up93_bag1.get(10407)},"
+            f"{up93_bag1.get(10413, 0)}) "
+            f"ranks=({up93_ranks1.get(6007)},{up93_ranks1.get(10407)}) "
+            f"rows={up93_rows1}")
+
+        up93_second = item_up_rank(up93, 10401, 10407)
+        up93_snap3 = role_snapshot(up93)
+        up93_bag2 = dict(bag_items(up93))
+        up93_ranks2 = bag_ranks(up93)
+        con = sqlite3.connect(args.db)
+        up93_rows2 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up93_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "a rank-1 material 10407 raises 10401 to rank 2 for 12164 金币 "
+            "and its item_rank row disappears",
+            up93_second == {"status": 1, "uid": 10401, "cost_uid": 10407,
+                            "level": 1, "rank": 2, "ok": True}
+            and up93_snap3["coin"] == up93_snap0["coin"] - 16218
+            and up93_snap3["badge"] == up93_snap2["badge"]
+            and up93_bag2.get(10401) == 1
+            and up93_bag2.get(10407, 0) == 0
+            and up93_ranks2.get(10401) == 2
+            and up93_ranks2.get(10407, 0) == 0
+            and up93_rows2 == [(6007, 1), (10401, 2)],
+            f"second={up93_second} coin={up93_snap2['coin']}->"
+            f"{up93_snap3['coin']} bag=({up93_bag2.get(10401)},"
+            f"{up93_bag2.get(10407, 0)}) ranks=({up93_ranks2.get(10401)},"
+            f"{up93_ranks2.get(10407, 0)}) rows={up93_rows2}")
+
+        up93.close()
+        server.kill()
+        server.start()
+        up93_reload = login(args.port, up93_acct)
+        up93_reload_bag = dict(bag_items(up93_reload))
+        up93_reload_ranks = bag_ranks(up93_reload)
+        up93_reload_snap = role_snapshot(up93_reload)
+        up93_reload.close()
+        con = sqlite3.connect(args.db)
+        up93_reload_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up93_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "rank 1 trainer 6007 and rank 2 weapon 10401 survive SIGKILL",
+            up93_reload_ranks.get(6007) == 1
+            and up93_reload_ranks.get(10401) == 2
+            and up93_reload_bag.get(6007) == 1
+            and up93_reload_bag.get(10401) == 1
+            and up93_reload_bag.get(10407, 0) == 0
+            and up93_reload_bag.get(10413, 0) == 0
+            and up93_reload_snap["coin"] == up93_snap3["coin"]
+            and up93_reload_snap["badge"] == up93_snap3["badge"]
+            and up93_reload_rows == [(6007, 1), (10401, 2)],
+            f"ranks=({up93_reload_ranks.get(6007)},"
+            f"{up93_reload_ranks.get(10401)}) "
+            f"bag=({up93_reload_bag.get(6007)},{up93_reload_bag.get(10401)},"
+            f"{up93_reload_bag.get(10407, 0)},{up93_reload_bag.get(10413, 0)}) "
+            f"coin={up93_reload_snap['coin']} badge={up93_reload_snap['badge']} "
+            f"rows={up93_reload_rows}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,10)", (up93_uid, 10201))
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,11)", (up93_uid, 10307))
+        con.execute("UPDATE role SET gold=0,badge=0 WHERE id=?", (up93_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        up93_cap = login(args.port, up93_acct)
+        up93_max = item_up_rank(up93_cap, 10201, 10207)
+        up93_no_gold = item_up_rank(up93_cap, 10204, 10210)
+        up93_no_badge = item_up_rank(up93_cap, 6002, 6002)
+        up93_perfect = item_up_rank(up93_cap, 10301, 10307)
+        up93_cap_snap = role_snapshot(up93_cap)
+        up93_cap_bag = dict(bag_items(up93_cap))
+        up93_cap_ranks = bag_ranks(up93_cap)
+        up93_cap.close()
+        con = sqlite3.connect(args.db)
+        up93_cap_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up93_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "rank 10 target/perfect material/gold/badge refusals answer 2/10/6/9 "
+            "without consuming anything",
+            up93_max == {"status": 2, "ok": True}
+            and up93_no_gold == {"status": 6, "ok": True}
+            and up93_no_badge == {"status": 9, "ok": True}
+            and up93_perfect == {"status": 10, "ok": True}
+            and up93_cap_snap["coin"] == 0
+            and up93_cap_snap["badge"] == 0
+            and up93_cap_bag.get(10207) == 1
+            and up93_cap_bag.get(10210) == 1
+            and up93_cap_bag.get(6002) == 2
+            and up93_cap_bag.get(10301) == 1
+            and up93_cap_bag.get(10307) == 1
+            and up93_cap_ranks.get(10201) == 10
+            and up93_cap_ranks.get(10307) == 11
+            and up93_cap_ranks.get(6002, 0) == 0
+            and up93_cap_rows == [(6007, 1), (10201, 10), (10307, 11),
+                                  (10401, 2)],
+            f"res=({up93_max},{up93_no_gold},{up93_no_badge},{up93_perfect}) "
+            f"coin={up93_cap_snap['coin']} badge={up93_cap_snap['badge']} "
+            f"bag=({up93_cap_bag.get(10207)},{up93_cap_bag.get(10210)},"
+            f"{up93_cap_bag.get(6002)},{up93_cap_bag.get(10301)},"
+            f"{up93_cap_bag.get(10307)}) "
+            f"ranks=({up93_cap_ranks.get(10201)},{up93_cap_ranks.get(10307)},"
+            f"{up93_cap_ranks.get(6002, 0)}) rows={up93_cap_rows}")
+
+        server.kill()
+        server.start()
+        up93_final = login(args.port, up93_acct)
+        up93_final_ranks = bag_ranks(up93_final)
+        up93_final_bag = dict(bag_items(up93_final))
+        up93_final_snap = role_snapshot(up93_final)
+        up93_final.close()
+        con = sqlite3.connect(args.db)
+        up93_final_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up93_uid,)).fetchall()
+        up93_final_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "refused up-rank keeps every rank row and zero wallet across SIGKILL",
+            up93_final_ranks.get(6007) == 1
+            and up93_final_ranks.get(10201) == 10
+            and up93_final_ranks.get(10307) == 11
+            and up93_final_ranks.get(10401) == 2
+            and up93_final_bag.get(10207) == 1
+            and up93_final_bag.get(10210) == 1
+            and up93_final_bag.get(6002) == 2
+            and up93_final_bag.get(10307) == 1
+            and up93_final_snap["coin"] == 0
+            and up93_final_snap["badge"] == 0
+            and up93_final_rows == [(6007, 1), (10201, 10), (10307, 11),
+                                    (10401, 2)]
+            and up93_final_version == SCHEMA_VERSION,
+            f"ranks=({up93_final_ranks.get(6007)},"
+            f"{up93_final_ranks.get(10201)},{up93_final_ranks.get(10307)},"
+            f"{up93_final_ranks.get(10401)}) "
+            f"bag=({up93_final_bag.get(10207)},{up93_final_bag.get(10210)},"
+            f"{up93_final_bag.get(6002)},{up93_final_bag.get(10307)}) "
+            f"coin={up93_final_snap['coin']} badge={up93_final_snap['badge']} "
+            f"rows={up93_final_rows} version={up93_final_version}")
 
     finally:
         server.stop()

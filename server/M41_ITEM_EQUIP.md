@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔与升星（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星与升品（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -13,9 +13,11 @@
 > `cs_item_enchant 0x299F → 0x29A0` 改为真实 handler。
 > 切片 6 新增 schema v64（`item_up_star` 表 + v63→v64 迁移），
 > `cs_item_up_star 0x5B0F → 0x5B10` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **459 PASS**、`persistence_check` **340 PASS**
+> 切片 7 新增 schema v65（`item_rank` 表 + v64→v65 迁移），
+> `cs_item_up_rank 0x2981 → 0x2982` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **460 PASS**、`persistence_check` **345 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
-> phase 92 切片 6 四条）、`stub_report --no-log` **308 implemented / 948 stubs**；
+> phase 92 切片 6 四条、phase 93 切片 7 五条）、`stub_report --no-log` **309 implemented / 947 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -303,7 +305,7 @@
 - **测试**：
   - `vertical_slice.py`（新增 1 条）：验证缺失物品 2、类型非法 3、训练师装备 15201
     不受支持 6、Type-33 翅膀 10304 在角色 1 级被 7 拒绝，金币与背包附魔字节不变；
-    另修复扭蛋钻石耗尽用例未继续用单抽清理余量导致原基线 1 条误报，当前 458 PASS。
+    另修复扭蛋钻石耗尽用例未继续用单抽清理余量导致原基线 1 条误报。
   - `persistence_check.py` phase 91（5 条）：v62→v63 迁移与 `item_enchant` 列校验；
     150 级角色水附魔 7010 从 0→1→2（扣 10m/10k 与 20m/20k 金币/徽章及各 1 键石）；
     改选雷附魔 7070 覆盖并回到 1 级（扣 10m/10k + 1 键石）；缺键石回 5 不扣费；
@@ -350,13 +352,62 @@
     后 up-star 2 与空星尘保留；把行置 35 级后请求回 4 且 100 星尘不扣，最终 SIGKILL
     后仍为 35 级与 100 星尘。
 
-## 12. 遗留 / 待办
+## 12. 切片 7：装备升品（`cs_item_up_rank 0x2981` → `0x2982`）
+
+- **反编译依据**：
+  - `ItemManager::cs_item_up_rank @0x1d954ec` 写
+    `u16 0x2981 + u64 itemUID + u64 costUID + u64 itemGerID + u64 costGerID`，
+    调用方为 `PM_NodeEquipmentTrainEnhance::onCommit @0x1ac0bd0` 与
+    `PM_NodeEquipmentTrainRoleItemEnhance::onCommit @0x1ae6d9c`；请求对象期望回包
+    `0x2982`（`ResponseCommandFor` 仍显式登记）。
+  - `ItemManager::sc_item_up_rank @0x1dae5f4` 先读 `u8 status`：`1` 成功时按顺序读
+    `u64 itemUID, u64 costUID, u16 itemLevel, u8 newRank`，从背包移除 costUID
+    （已装备则先 `equipDownByItemUID`），再找到 itemUID 并写回 `ItemData+0x2a/+0x2c`。
+    状态 2..10 对应 `0x23eebb8..0x23eece8`：2 已达到最高品阶、3 主道具不存在、
+    4 材料道具不存在、5 不同道具不能吞噬、6 金币不足、7 非装备不能升品、
+    8 未知错误、9 徽章不足、10 完美精炼过的装备不能当作材料。
+  - `PM_NodeEquipmentTrainEnhance::getCostItem @0x1ad2830`：材料须与主道具同 Type、
+    同 Star、未装备、非粉色装备、材料 rank `< 0xb`；`PM_NodeEquipmentTrainRoleItemEnhance::getCostItem @0x01aec468`
+    对训练师装备额外要求模板 Name 相同（因此实际只能吞同名副本）。
+  - `resetCost @0x1ac2be0` / `onResetWnd`：新 rank = `min(10, targetRank + materialRank + 1)`，
+    费用 = `cost(star,newRank) - cost(star,targetRank) - cost(star,materialRank)`；
+    `PM_NodeEquipMentTrainButton::isRoleEquipCanEnhance @0x15be5a0` 以
+    `getItemRank() < 10` 为可升品门槛。普通装备用 `xml/item/item_rank`（coin/金币）；
+    训练师装备用 `xml/item/trainer_item_rank`（reputation/徽章）；Type 61/62/108..111
+    用 `xml/item/accelerate_rank`（表格与 trainer 字节一致，reputation/徽章）。
+  - `ItemManager::sc_item_update_rank` 读 `{u64 uid, u8 rank, u32 rankOverTim}` 并写
+    `ItemData+0x2c/+0x4c`；`sc_item_up_rank` 成功后按新 record 刷新。
+- **服务端实现**：
+  - `Catalog` 解析三张表为 `item_rank_costs_` / `trainer_rank_costs_` /
+    `accelerate_rank_costs_`，提供 `ItemUpRankCost(trainer, special_type, star, quality)`。
+  - `OnItemUpRank` 校验顺序：主道具存在（3）→目标为装备类型（7）→rank < 10（2）→
+    材料存在（4；同 itemID 需 stack count >= 2）→同 Type/Star（训练师另需同 Name）
+    且材料非粉色（5）→材料 rank <= 10（10）→按表算费并检查金币（6）/徽章（9）。
+    成功扣费、消耗材料（同 itemID 用 stack 数量并回 costUID=0 + `PushItemCounts`）、
+    `SetItemRank`、`SaveRole`（失败回滚数量、rank map dirty 与钱包），应答
+    `{u8 1, u64 itemUID, u64 costUID, u16 itemLevel, u8 newRank}` 并
+    `PushCurrency`/`PushEquips`。
+  - `WriteItemRecord` 新增 rank 参数，`WriteItemRecord`/`WriteEquipRecord` 输出
+    `ItemData+0x2c` 的真实 rank（无存储行时 SubStar==2 仍输出 100）。
+  - schema v65 新增 `item_rank(role_id,item_id,item_rank)` PK `(role_id,item_id)`；
+    `LoadItemRanks`/`SaveItemRanks` 与 `SaveRole` 同事务，`ConsumeItem` 与
+    膜拜装备消耗同步清理。
+- **测试**：
+  - `vertical_slice.py`（新增 1 条）：缺失目标 3、缺失材料 4、不同装备 5、非装备 7；
+    训练师 6007 同副本升到 rank 1 扣 1322 徽章；普通 10407+10413 升 rank 1 扣 4054 金币，
+    再用 rank1 的 10407 把 10401 升到 rank 2 扣 12164 金币，背包与 rank map 同步。
+  - `persistence_check.py` phase 93（5 条）：v64→v65 迁移与 `item_rank` 列校验；
+    3/4/5/7 拒绝 + 训练师/普通升 rank 1；rank1 材料链升 rank 2 且材料行消失；
+    SIGKILL 保留；植入 rank10/rank11 并把钱包清零后验证 2/10/6/9 拒绝且无任何消耗，
+    最终 SIGKILL 保留全部行与零钱包。
+
+## 13. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
-- `cs_item_up_rank 0x2981`、`cs_item_stone_uprank 0x29A8`、`cs_item_stone_legend 0x29B2`、
+- `cs_item_stone_uprank 0x29A8`、`cs_item_stone_legend 0x29B2`、
   `cs_item_god_forge 0x29B8`、`cs_item_make_legend 0x29AE`、`cs_stone_eat 0x2992`
   等装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 948 条协议桩只登记、不批量实施。
+- B8 剩余 947 条协议桩只登记、不批量实施。

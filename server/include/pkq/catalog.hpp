@@ -1192,6 +1192,18 @@ class Catalog {
   [[nodiscard]] ItemEnhanceQuote ItemEnhanceCost(
       uint32_t item_id, uint16_t type, uint8_t star, uint16_t current_level,
       bool trainer) const;
+  // M41 equipment up-rank (`cs_item_up_rank` 0x2981 / 0x2982). The three
+  // shipped tables are cumulative [star][quality] costs:
+  // `xml/item/item_rank` (金币), `trainer_item_rank` and `accelerate_rank`
+  // (identical rows, 徽章). `quality` is the rank level 0..10.
+  [[nodiscard]] uint32_t ItemUpRankCost(bool trainer, bool special_type,
+                                        uint8_t star, uint8_t quality) const {
+    if (star == 0 || star > 7 || quality > 10) return 0;
+    const auto& rows = trainer ? trainer_rank_costs_
+                      : special_type ? accelerate_rank_costs_
+                                     : item_rank_costs_;
+    return rows[star][quality];
+  }
   // xml/item/EnchantConsume: the level (1..20) is the enchant level *after*
   // the operation, matching PM_NodeEquipMentTrainButton::isPreCanEnhant's
   // `getEnchantLevel() + 1` lookup.
@@ -1647,6 +1659,10 @@ class Catalog {
   std::unordered_map<uint8_t, EnchantConsumeProto> enchant_consumes_;
   std::unordered_map<uint32_t, uint16_t> pink_equip_starup_table_;
   std::unordered_map<uint32_t, PinkUpStarCostProto> pink_equip_starup_costs_;
+  // M41 up-rank tables, indexed [star 1..7][quality 0..10].
+  std::array<std::array<uint32_t, 11>, 8> item_rank_costs_{};
+  std::array<std::array<uint32_t, 11>, 8> trainer_rank_costs_{};
+  std::array<std::array<uint32_t, 11>, 8> accelerate_rank_costs_{};
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
   std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
   std::vector<uint32_t> decompose_grade_thresholds_;
