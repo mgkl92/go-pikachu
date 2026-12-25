@@ -859,6 +859,11 @@ SC_ITEM_UP_STAR = 0x5B10
 #   reply {u8 status, status==1: u64 itemUID, u64 costUID, u16 level, u8 rank}
 CMD_ITEM_UP_RANK = 0x2981
 SC_ITEM_UP_RANK = 0x2982
+# M41 传奇装备锻造 (0x29ae -> 0x29af):
+#   request {u64 itemUID, u64 itemGerID}
+#   reply {u8 status, status==1: u64 itemUID, u16 newItemID}
+CMD_ITEM_MAKE_LEGEND = 0x29AE
+SC_ITEM_MAKE_LEGEND = 0x29AF
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3809,6 +3814,21 @@ def item_up_rank(client: "Client", item_uid: int, cost_uid: int,
         out["cost_uid"] = r.u64()
         out["level"] = r.u16()
         out["rank"] = r.u8()
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def item_make_legend(client: "Client", item_uid: int,
+                     item_ger: int = 0) -> dict:
+    """cs_item_make_legend (0x29AE) -> 0x29AF status + new item id."""
+    reply = client.call(CMD_ITEM_MAKE_LEGEND,
+                        struct.pack(">QQ", item_uid, item_ger))
+    assert reply.cmd == SC_ITEM_MAKE_LEGEND, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["uid"] = r.u64()
+        out["item_id"] = r.u16()
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -9443,6 +9463,91 @@ def run(port: int, account: str) -> bool:
         f"{rank_bag.get(10204)},{rank_bag.get(20425)}) "
         f"ranks=({rank_ranks.get(6007)},{rank_ranks.get(10401)},"
         f"{rank_ranks.get(10407, 0)},{rank_ranks.get(10413, 0)})")
+
+    # M41 legendary forge (0x29AE -> 0x29AF): 10719 (阿波罗的光剑) is the
+    # rank-10 pink precursor of legendary 10769 (阿图姆的光剑), costtype 1
+    # consumes 200 each of 32027..32030. Refusals cover missing/bad-main/
+    # low-rank/already/insufficient and must not consume anything. Four same-id
+    # up-rank calls walk 10719 from rank 0 -> 1 -> 3 -> 7 -> 10 for 20,780,452
+    # 金币; equipping it then forging rekeys item_rank and item_equip to 10769
+    # and clears all four material stacks.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 legend gold", 20007, 30000000))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 legend precursor", 10719, 5))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 legend already", 10770, 1))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 legend not main", 10101, 1))
+    legend_missing = item_make_legend(client, 999999)
+    legend_bad_main = item_make_legend(client, 10101)
+    legend_low_rank = item_make_legend(client, 10719)
+    legend_already = item_make_legend(client, 10770)
+    legend_snap0 = role_snapshot(client)
+    legend_rank_calls = [item_up_rank(client, 10719, 10719) for _ in range(4)]
+    legend_rank_bag = bag_ranks(client)
+    legend_equip = item_up_equip(client, owner_ger_id, 1, 10719)
+    legend_equips_before = item_equips(client)
+    legend_no_material = item_make_legend(client, 10719, owner_ger_id)
+    legend_after_refuse_bag = dict(bag_items(client))
+    failures += not step(
+        "M41 cs_item_make_legend refuses 2/4/6 and stays at 10719 before forging",
+        legend_missing == {"status": 2, "ok": True}
+        and legend_bad_main == {"status": 4, "ok": True}
+        and legend_low_rank == {"status": 4, "ok": True}
+        and legend_already == {"status": 5, "ok": True}
+        and [call.get("rank") for call in legend_rank_calls] == [1, 3, 7, 10]
+        and all(call == {"status": 1, "uid": 10719, "cost_uid": 0,
+                         "level": 1, "rank": expected, "ok": True}
+                for call, expected in zip(legend_rank_calls,
+                                          (1, 3, 7, 10)))
+        and legend_rank_bag.get(10719) == 10
+        and legend_equip == (1, owner_ger_id, 1, 10719, True)
+        and any(row["item_id"] == 10719 and row["ger_id"] == owner_ger_id
+                and row["pos"] == 1 for row in legend_equips_before)
+        and legend_no_material == {"status": 6, "ok": True}
+        and legend_after_refuse_bag.get(10719) == 1
+        and legend_after_refuse_bag.get(10770) == 1
+        and all(legend_after_refuse_bag.get(mid, 0) == 0
+                for mid in (32027, 32028, 32029, 32030)),
+        f"refuse=({legend_missing},{legend_bad_main},{legend_low_rank},"
+        f"{legend_already},{legend_no_material}) "
+        f"calls={legend_rank_calls} ranks={legend_rank_bag.get(10719)} "
+        f"equip={legend_equip} equips={legend_equips_before} "
+        f"bag=({legend_after_refuse_bag.get(10719)},"
+        f"{legend_after_refuse_bag.get(10770, 0)})")
+
+    for legend_material in (32027, 32028, 32029, 32030):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                     f"M41 legend material {legend_material}",
+                                     legend_material, 200))
+    legend_ok = item_make_legend(client, 10719, owner_ger_id)
+    legend_snap1 = role_snapshot(client)
+    legend_after_bag = dict(bag_items(client))
+    legend_after_ranks = bag_ranks(client)
+    legend_after_equips = item_equips(client)
+    legend_after_already = item_make_legend(client, 10769)
+    failures += not step(
+        "M41 cs_item_make_legend consumes 4x200 materials and rekeys 10719->10769",
+        legend_ok == {"status": 1, "uid": 10719, "item_id": 10769, "ok": True}
+        and legend_snap1["coin"] == legend_snap0["coin"] - 20780452
+        and legend_after_bag.get(10719, 0) == 0
+        and legend_after_bag.get(10769) == 1
+        and legend_after_bag.get(10770) == 1
+        and all(legend_after_bag.get(mid, 0) == 0
+                for mid in (32027, 32028, 32029, 32030))
+        and legend_after_ranks.get(10769) == 10
+        and legend_after_ranks.get(10719, 0) == 0
+        and any(row["item_id"] == 10769 and row["ger_id"] == owner_ger_id
+                and row["pos"] == 1 for row in legend_after_equips)
+        and not any(row["item_id"] == 10719 for row in legend_after_equips)
+        and legend_after_already == {"status": 5, "ok": True},
+        f"ok={legend_ok} coin={legend_snap0['coin']}->{legend_snap1['coin']} "
+        f"bag=({legend_after_bag.get(10719, 0)},"
+        f"{legend_after_bag.get(10769, 0)},{legend_after_bag.get(10770, 0)},"
+        f"{[legend_after_bag.get(mid, 0) for mid in (32027, 32028, 32029, 32030)]}) "
+        f"ranks=({legend_after_ranks.get(10769)},{legend_after_ranks.get(10719, 0)}) "
+        f"equips={legend_after_equips} again={legend_after_already}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

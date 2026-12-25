@@ -495,6 +495,25 @@ struct PinkUpStarCostProto {
   uint32_t cost_num = 0;
 };
 
+// One row of `xml/description/legendary_item` (36 rows in v9.7.1). The
+// forward rows map a rank-10 pink item (`item` 10719..10730 / 10750..10755)
+// to its legendary form (`legitem` 10769..10786) and name the `xml/legendary`
+// consume list (`costtype` 1/2/5). The reverse rows carry `costtype="-1"` and
+// let the server answer status 5 (已经是传奇) for an already-forged item.
+struct LegendaryTransformProto {
+  uint32_t item_id = 0;
+  uint32_t leg_item_id = 0;
+  int16_t cost_type = 0;
+};
+
+// One `<consume itemId num/>` line of `xml/legendary`. Item ids 20006/20007/20008
+// are the 徽章/金币/钻石 wallets, matching the client's initWnd special cases;
+// every other id is summed from the bag.
+struct LegendaryConsumeProto {
+  uint32_t item_id = 0;
+  uint32_t num = 0;
+};
+
 struct ItemProto {
   uint32_t id = 0;
   uint16_t type = 0;
@@ -1216,6 +1235,19 @@ class Catalog {
   // target_level-1 to target_level. Returns nullptr when the item is not in the
   // idmap, the row is missing, or `cost_item == 0` (the client's max-level
   // sentinel).
+  // M41 legendary forge (`cs_item_make_legend` 0x29AE / 0x29AF).
+  // `xml/description/legendary_item` maps the pink precursor to its legendary
+  // form and `xml/legendary` holds the consume list keyed by costtype.
+  [[nodiscard]] const LegendaryTransformProto* FindLegendaryTransform(
+      uint32_t item_id) const {
+    const auto it = legendary_transforms_.find(item_id);
+    return it == legendary_transforms_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const std::vector<LegendaryConsumeProto>*
+  FindLegendaryConsumes(uint16_t cost_type) const {
+    const auto it = legendary_consumes_.find(cost_type);
+    return it == legendary_consumes_.end() ? nullptr : &it->second;
+  }
   [[nodiscard]] const PinkUpStarCostProto* FindPinkUpStarCost(
       uint32_t item_id, uint16_t target_level) const {
     const auto table_it = pink_equip_starup_table_.find(item_id);
@@ -1663,6 +1695,10 @@ class Catalog {
   std::array<std::array<uint32_t, 11>, 8> item_rank_costs_{};
   std::array<std::array<uint32_t, 11>, 8> trainer_rank_costs_{};
   std::array<std::array<uint32_t, 11>, 8> accelerate_rank_costs_{};
+  std::unordered_map<uint32_t, LegendaryTransformProto>
+      legendary_transforms_;
+  std::unordered_map<uint16_t, std::vector<LegendaryConsumeProto>>
+      legendary_consumes_;
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
   std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
   std::vector<uint32_t> decompose_grade_thresholds_;

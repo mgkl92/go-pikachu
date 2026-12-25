@@ -1815,6 +1815,52 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     load_rank_costs("item_rank", "coin", &item_rank_costs_);
     load_rank_costs("trainer_item_rank", "reputation", &trainer_rank_costs_);
     load_rank_costs("accelerate_rank", "reputation", &accelerate_rank_costs_);
+    // M41 legendary forge: xml/description/legendary_item maps a pink precursor
+    // (`item`) to its legendary result (`legitem`) and names the consume list
+    // (`costtype`; -1 marks the reverse/already-legendary rows), while
+    // xml/legendary holds the `<legendary typeID>` consume blocks. The client
+    // reads both via PM_LegendManager and PM_NodeEquipmentTrainLayerLegendMain.
+    {
+      const std::string transform_text =
+          ReadFile(decoded_dir + "/xml/description/legendary_item");
+      for (const XmlRow& row : ParseXmlRows(transform_text, "item")) {
+        LegendaryTransformProto proto;
+        proto.item_id = ToU32(row.Get("item"));
+        proto.leg_item_id = ToU32(row.Get("legitem"));
+        proto.cost_type = static_cast<int16_t>(ToI32(row.Get("costtype")));
+        if (proto.item_id == 0 || proto.leg_item_id == 0) continue;
+        legendary_transforms_[proto.item_id] = proto;
+      }
+      const std::string consume_text =
+          ReadFile(decoded_dir + "/xml/legendary");
+      size_t pos = 0;
+      while ((pos = consume_text.find("<legendary ", pos)) !=
+             std::string::npos) {
+        const size_t open_end = consume_text.find('>', pos);
+        if (open_end == std::string::npos) break;
+        const size_t close = consume_text.find("</legendary>", open_end);
+        if (close == std::string::npos) break;
+        const std::string block =
+            consume_text.substr(pos, close + 12 - pos);
+        const std::vector<XmlRow> heads =
+            ParseXmlRows(block.substr(0, open_end - pos + 1), "legendary");
+        pos = close + 12;
+        if (heads.empty()) continue;
+        const uint32_t type_id = ToU32(heads.front().Get("typeID"));
+        if (type_id == 0 || type_id > 0xFFFF) continue;
+        std::vector<LegendaryConsumeProto> consumes;
+        for (const XmlRow& row : ParseXmlRows(block, "consume")) {
+          LegendaryConsumeProto consume;
+          consume.item_id = ToU32(row.Get("itemId"));
+          consume.num = ToU32(row.Get("num"));
+          if (consume.item_id != 0 && consume.num != 0) {
+            consumes.push_back(consume);
+          }
+        }
+        legendary_consumes_[static_cast<uint16_t>(type_id)] =
+            std::move(consumes);
+      }
+    }
     const std::string speed_text =
         ReadFile(decoded_dir + "/xml/item/bg_speed_equip");
     {

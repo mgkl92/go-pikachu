@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星与升品（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品与传奇锻造（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -15,9 +15,11 @@
 > `cs_item_up_star 0x5B0F → 0x5B10` 改为真实 handler。
 > 切片 7 新增 schema v65（`item_rank` 表 + v64→v65 迁移），
 > `cs_item_up_rank 0x2981 → 0x2982` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **460 PASS**、`persistence_check` **345 PASS**
+> 切片 8 无 schema 改动，`cs_item_make_legend 0x29AE → 0x29AF` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **462 PASS**、`persistence_check` **348 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
-> phase 92 切片 6 四条、phase 93 切片 7 五条）、`stub_report --no-log` **309 implemented / 947 stubs**；
+> phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条）、
+> `stub_report --no-log` **310 implemented / 946 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -32,7 +34,7 @@
 - 不做装备属性/战力计算，不校验物品类型是否允许放进某个槽位（客户端侧限制，
   服务端只做位置合法域与归属校验）；
 - 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化、附魔、
-  升星已在切片 2–6 落地）；
+  升星、升品与传奇锻造已在切片 2–8 落地）；
 - 物品消耗逻辑不改造（`Role::ConsumeItem` 归零时同步删除 `item_equip` / `item_level` /
   `item_enchant` / `item_up_star` 对应状态）；
 - 不批量实施 B8 剩余 1001 条协议桩。
@@ -401,13 +403,56 @@
     SIGKILL 保留；植入 rank10/rank11 并把钱包清零后验证 2/10/6/9 拒绝且无任何消耗，
     最终 SIGKILL 保留全部行与零钱包。
 
-## 13. 遗留 / 待办
+## 13. 切片 8：传奇装备锻造（`cs_item_make_legend 0x29AE` → `0x29AF`）
+
+- **反编译依据**：
+  - `ItemManager::cs_item_make_legend @0x1c95324` 写
+    `u16 0x29AE + u64 itemUID + u64 itemGerID`；请求对象期望回包 `0x29AF`
+    （普通 +1，`frame.hpp` 显式登记）。
+  - `ItemManager::sc_item_make_legend @0x1ca4078` 先读 `u8 status`：`1` 成功时继续读
+    `u64 itemUID + u16 newItemID`，`getItemDataByUID` 后 `setItemID`（写
+    `ItemData+0x28`）；其余分支对应 `0x23ee700..` 文案：2 `失败,没找到主道具`、
+    3 `失败,消耗材料不满足条件`、4 `失败,主材料不满足打造传奇条件`、
+    5 `失败,已经是传奇`、6 `锻造材料不足`。
+  - `PM_NodeEquipmentTrainLayerLegendMain::selectLegendCost @0x1ad59f8` 只列出
+    `getItemRank() > 9` 的粉色装备；`PM_LegendManager::initLegendConsumeXml` 从
+    `xml/legendary` 按 `typeID` 读 `<consume itemId num/>`；
+    `xml/description/legendary_item` 正向行 `item -> legitem`（`costtype=1/2/5`）
+    与反向行 `costtype=-1`；`xml/item/legendary_item` 的 `<transformpink>`
+    10769..10786 白名单只用于校验目标 id；客户端 `initWnd` 把材料
+    20006/20007/20008 当钱包（徽章/金币/钻石），其余计入背包堆叠。
+  - 配表：`xml/description/legendary_item` 36 行。type1：10719..10724 →
+    10769..10774，消耗 32027/32028/32029/32030 各 200；type2：10725..10730 →
+    10775..10780，消耗 32031..32034 各 200；type5：10750..10755 → 10781..10786，
+    消耗 32096..32099 各 200；反向 18 行 `costtype=-1`。
+- **服务端实现**：
+  - `Catalog` 解析 `xml/description/legendary_item` 为 `legendary_transforms_`、
+    `xml/legendary` 为 `legendary_consumes_`，提供 `FindLegendaryTransform` /
+    `FindLegendaryConsumes`；本切片无 schema 改动，沿用 v65。
+  - `OnItemMakeLegend` 校验：主道具不存在/非法 uid → 2；无正向转换或
+    `EffectiveItemRank < 10` → 4；`costtype < 0`（反向行）→ 5；消耗表缺失/不合法
+    → 3；钱包或背包堆叠不足 → 6。成功后扣 20006/20007/20008 钱包与各材料堆叠（多行
+    同 id 合并），把背包堆叠的 `item_id` 从旧 id 改为新 id，并同步重键
+    `item_ranks` / `item_levels` / `item_enchants` / `item_up_stars` /
+    `item_equips`（保留 ger/pos；若新 id 已存在则合并 stack 并清理旧状态），一次
+    `SaveRole` 失败则全量回滚。成功应答 `{u8 1, u64 oldUID, u16 newItemID}` 并
+    `PushCurrency` + `PushBagRefresh`。
+  - 复用现有 `item_rank` / `item_equip` 持久化，无新表/迁移。
+- **测试**：
+  - `vertical_slice.py`（新增 2 条）：缺失/非主/低 rank/已传奇/缺材料回 2/4/4/5/6
+    且不消耗材料或旧 id；4 次同 id 升品把 10719 推到 rank 10（0→1→3→7→10，
+    扣 20,780,452 金币），装备后锻造成功（4×200 材料消失、10719 → 10769、
+    `item_ranks`/`item_equip` 迁移，再锻造回 5）。
+  - `persistence_check.py` phase 94（3 条）：预置 10719 rank 10 + `item_equip` 行，
+    验证 2/4/5/6 拒绝不扣材料不移行；补齐 32030 后锻造成功并迁移 bag/rank/equip 行；
+    SIGKILL 后 10769/rank 10/装备行保留且再次锻造回 5，schema 仍为 v65。
+
+## 14. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - `cs_item_stone_uprank 0x29A8`、`cs_item_stone_legend 0x29B2`、
-  `cs_item_god_forge 0x29B8`、`cs_item_make_legend 0x29AE`、`cs_stone_eat 0x2992`
-  等装备后端命令仍待按证据逐条实现；
+  `cs_item_god_forge 0x29B8`、`cs_stone_eat 0x2992` 等装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 947 条协议桩只登记、不批量实施。
+- B8 剩余 946 条协议桩只登记、不批量实施。

@@ -247,7 +247,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_max_reinforce, item_reinforce,
                             bag_enchants, item_enchant,
                             bag_up_stars, item_up_star,
-                            bag_ranks, item_up_rank,
+                            bag_ranks, item_up_rank, item_make_legend,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -11690,6 +11690,159 @@ def main() -> int:
             f"{up93_final_bag.get(6002)},{up93_final_bag.get(10307)}) "
             f"coin={up93_final_snap['coin']} badge={up93_final_snap['badge']} "
             f"rows={up93_final_rows} version={up93_final_version}")
+
+        print("phase 94: M41 传奇装备锻造 cs_item_make_legend (0x29AE) / 10719->10769")
+        up94_acct = account + "legend94"
+        up94_probe = login(args.port, up94_acct)
+        up94_uid = role_snapshot(up94_probe)["uid"]
+        for up94_item, up94_count, up94_title in (
+                (10719, 1, "up94 precursor"),
+                (10770, 1, "up94 already"),
+                (10101, 1, "up94 not main"),
+                (32027, 200, "up94 mat 32027"),
+                (32028, 200, "up94 mat 32028"),
+                (32029, 200, "up94 mat 32029")):
+            mail_draw(up94_probe, mail_grant(up94_probe, MAIL_BOX, MAIL_TID,
+                                             up94_title, up94_item, up94_count))
+        up94_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,10)", (up94_uid, 10719))
+        con.execute("INSERT INTO item_equip(role_id,item_id,ger_id,pos) "
+                    "VALUES(?,?,1000,1)", (up94_uid, 10719))
+        con.commit()
+        con.close()
+        server.start()
+        up94 = login(args.port, up94_acct)
+        up94_missing = item_make_legend(up94, 999999)
+        up94_bad = item_make_legend(up94, 10101)
+        up94_already = item_make_legend(up94, 10770)
+        up94_short = item_make_legend(up94, 10719, 1000)
+        up94_bag0 = dict(bag_items(up94))
+        up94_ranks0 = bag_ranks(up94)
+        up94_equips0 = item_equips(up94)
+        con = sqlite3.connect(args.db)
+        up94_rows0 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up94_uid,)).fetchall()
+        up94_equip_rows0 = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id", (up94_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_make_legend refuses 2/4/5/6 without consuming materials "
+            "or moving the seeded rank/equip rows",
+            up94_missing == {"status": 2, "ok": True}
+            and up94_bad == {"status": 4, "ok": True}
+            and up94_already == {"status": 5, "ok": True}
+            and up94_short == {"status": 6, "ok": True}
+            and up94_bag0.get(10719) == 1
+            and up94_bag0.get(10770) == 1
+            and up94_bag0.get(10101) == 1
+            and all(up94_bag0.get(mid) == 200
+                    for mid in (32027, 32028, 32029))
+            and up94_bag0.get(32030, 0) == 0
+            and up94_ranks0.get(10719) == 10
+            and any(row["item_id"] == 10719 and row["ger_id"] == 1000
+                    and row["pos"] == 1 for row in up94_equips0)
+            and up94_rows0 == [(10719, 10)]
+            and (10719, 1000, 1) in up94_equip_rows0
+            and not any(row[0] == 10719 and row[1] != 1000
+                        for row in up94_equip_rows0),
+            f"refuse=({up94_missing},{up94_bad},{up94_already},{up94_short}) "
+            f"bag=({up94_bag0.get(10719)},{up94_bag0.get(10770)},"
+            f"{up94_bag0.get(10101)},{up94_bag0.get(32027)},"
+            f"{up94_bag0.get(32028)},{up94_bag0.get(32029)},"
+            f"{up94_bag0.get(32030, 0)}) ranks={up94_ranks0} "
+            f"equips={up94_equips0} rows={up94_rows0}/{up94_equip_rows0}")
+
+        mail_draw(up94, mail_grant(up94, MAIL_BOX, MAIL_TID,
+                                   "up94 mat 32030", 32030, 200))
+        up94_snap0 = role_snapshot(up94)
+        up94_res = item_make_legend(up94, 10719, 1000)
+        up94_snap1 = role_snapshot(up94)
+        up94_bag1 = dict(bag_items(up94))
+        up94_ranks1 = bag_ranks(up94)
+        up94_equips1 = item_equips(up94)
+        con = sqlite3.connect(args.db)
+        up94_rows1 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up94_uid,)).fetchall()
+        up94_equip_rows1 = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id", (up94_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_make_legend consumes 4x200 materials, turns 10719 into "
+            "10769 and rekeys both the rank and equip rows",
+            up94_res == {"status": 1, "uid": 10719, "item_id": 10769,
+                         "ok": True}
+            and up94_snap1["coin"] == up94_snap0["coin"]
+            and up94_bag1.get(10719, 0) == 0
+            and up94_bag1.get(10769) == 1
+            and up94_bag1.get(10770) == 1
+            and up94_bag1.get(10101) == 1
+            and all(up94_bag1.get(mid, 0) == 0
+                    for mid in (32027, 32028, 32029, 32030))
+            and up94_ranks1.get(10769) == 10
+            and up94_ranks1.get(10719, 0) == 0
+            and any(row["item_id"] == 10769 and row["ger_id"] == 1000
+                    and row["pos"] == 1 for row in up94_equips1)
+            and not any(row["item_id"] == 10719 for row in up94_equips1)
+            and up94_rows1 == [(10769, 10)]
+            and (10769, 1000, 1) in up94_equip_rows1
+            and not any(row[0] == 10719 for row in up94_equip_rows1),
+            f"res={up94_res} coin={up94_snap0['coin']}->{up94_snap1['coin']} "
+            f"bag=({up94_bag1.get(10719, 0)},{up94_bag1.get(10769)},"
+            f"{up94_bag1.get(10770)},{up94_bag1.get(10101)},"
+            f"{[up94_bag1.get(mid, 0) for mid in (32027, 32028, 32029, 32030)]}) "
+            f"ranks={up94_ranks1} equips={up94_equips1} "
+            f"rows={up94_rows1}/{up94_equip_rows1}")
+
+        up94.close()
+        server.kill()
+        server.start()
+        up94_reload = login(args.port, up94_acct)
+        up94_reload_bag = dict(bag_items(up94_reload))
+        up94_reload_ranks = bag_ranks(up94_reload)
+        up94_reload_equips = item_equips(up94_reload)
+        up94_reload_snap = role_snapshot(up94_reload)
+        up94_again = item_make_legend(up94_reload, 10769)
+        up94_reload.close()
+        con = sqlite3.connect(args.db)
+        up94_reload_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up94_uid,)).fetchall()
+        up94_reload_equip_rows = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id", (up94_uid,)).fetchall()
+        up94_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "legendary 10769, rank 10 and its item_rank/item_equip rows "
+            "survive SIGKILL while a second forge answers 5",
+            up94_reload_bag.get(10719, 0) == 0
+            and up94_reload_bag.get(10769) == 1
+            and all(up94_reload_bag.get(mid, 0) == 0
+                    for mid in (32027, 32028, 32029, 32030))
+            and up94_reload_ranks.get(10769) == 10
+            and any(row["item_id"] == 10769 and row["ger_id"] == 1000
+                    and row["pos"] == 1 for row in up94_reload_equips)
+            and up94_reload_snap["coin"] == up94_snap1["coin"]
+            and up94_again == {"status": 5, "ok": True}
+            and up94_reload_rows == [(10769, 10)]
+            and (10769, 1000, 1) in up94_reload_equip_rows
+            and not any(row[0] == 10719 for row in up94_reload_equip_rows)
+            and up94_reload_version == SCHEMA_VERSION,
+            f"bag=({up94_reload_bag.get(10719, 0)},"
+            f"{up94_reload_bag.get(10769)}) "
+            f"mats={[up94_reload_bag.get(mid, 0) for mid in (32027, 32028, 32029, 32030)]} "
+            f"ranks={up94_reload_ranks} equips={up94_reload_equips} "
+            f"coin={up94_reload_snap['coin']} again={up94_again} "
+            f"rows={up94_reload_rows}/{up94_reload_equip_rows} "
+            f"version={up94_reload_version}")
 
     finally:
         server.stop()

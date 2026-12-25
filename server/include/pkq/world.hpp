@@ -2624,6 +2624,27 @@ inline constexpr uint8_t kItemUpRankNotEquip = 7;
 inline constexpr uint8_t kItemUpRankUnknownError = 8;
 inline constexpr uint8_t kItemUpRankNoBadge = 9;
 inline constexpr uint8_t kItemUpRankPerfectMaterial = 10;
+// 传奇装备锻造 (M41, ItemManager cs_item_make_legend @0x1c95324 ->
+// sc_item_make_legend @0x1ca4078):
+//   request  0x29AE {u64 itemUID, u64 itemGerID}
+//   reply    0x29AF {u8 status; status==1: u64 itemUID, u16 newItemID}
+// `xml/description/legendary_item` maps a rank>=10 pink precursor (item)
+// to its legendary form (legitem) with costtype 1/2/5 selecting the
+// `xml/legendary` consume block; costtype -1 marks the reverse rows. The
+// client's sc_item_make_legend strings map statuses 2..6:
+// 2 失败,没找到主道具, 3 失败,消耗材料不满足条件,
+// 4 失败,主材料不满足打造传奇条件, 5 失败,已经是传奇, 6 锻造材料不足.
+inline constexpr uint16_t kCmdItemMakeLegend = 0x29AE;
+inline constexpr uint16_t kScItemMakeLegend = 0x29AF;
+inline constexpr uint8_t kItemMakeLegendOk = 1;
+inline constexpr uint8_t kItemMakeLegendNoItem = 2;
+inline constexpr uint8_t kItemMakeLegendBadConsume = 3;
+inline constexpr uint8_t kItemMakeLegendBadMain = 4;
+inline constexpr uint8_t kItemMakeLegendAlready = 5;
+inline constexpr uint8_t kItemMakeLegendNoMaterial = 6;
+inline constexpr uint32_t kLegendaryBadgeItemId = 20006;
+inline constexpr uint32_t kLegendaryCoinItemId = 20007;
+inline constexpr uint32_t kLegendaryDiamondItemId = 20008;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3450,6 +3471,7 @@ class World {
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpStar(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemMakeLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);

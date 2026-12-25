@@ -96,6 +96,8 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x5B0F: return 0x5B10;
     // 装备升品 keeps the normal +1 pair (0x2981 -> 0x2982).
     case 0x2981: return 0x2982;
+    // 传奇装备锻造 keeps the normal +1 pair (0x29ae -> 0x29af).
+    case 0x29AE: return 0x29AF;
     // 喇叭最近列表: 0x38a8 is answered by 0x38ad (sc_trumpet_recent_list), not +1.
     case 0x38A8: return 0x38AD;
     // 概率公示 (B6): cs_rate_info 0x5b69 waits for 0x5b6b (+2) and
