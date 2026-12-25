@@ -544,9 +544,24 @@ struct ItemProto {
   uint16_t type = 0;
   uint8_t star = 0;
   uint8_t sub_star = 0;
+  // `RankMax` in xml/item/item (15/10/100 depending on the family). The god
+  // forge 0x29B8 rank gate is the source item's RankMax.
+  uint8_t rank_max = 0;
   // `Cost` in xml/item/item: the 金币 paid per unit by ItemManager sell.
   uint32_t cost = 0;
   std::string name;
+};
+
+// One row of the three god-forge tables used by cs_item_god_forge 0x29B8:
+//   kind 1 = xml/item/transformpink (God forge, 10769 -> 10801 + 32100 x1)
+//   kind 2 = xml/blackgold_forge (unique forge, 10837 -> 13001 + 32159 x5)
+//   kind 3 = xml/pink_trainer_pink (trainer pink, 15813 -> 16813 + 32150 x2)
+struct ForgeRecipeProto {
+  uint32_t old_item_id = 0;
+  uint32_t new_item_id = 0;
+  uint32_t material_id = 0;
+  uint32_t material_count = 0;
+  uint8_t kind = 0;
 };
 
 // `xml/decompose_book` row (特性书分解): item_id -> one reward row. The
@@ -1290,6 +1305,11 @@ class Catalog {
     const auto it = perfect_legend_steps_.find(item_id);
     return it == perfect_legend_steps_.end() ? 0 : it->second.size();
   }
+  [[nodiscard]] const ForgeRecipeProto* FindForgeRecipe(
+      uint32_t item_id) const {
+    const auto it = forge_recipes_.find(item_id);
+    return it == forge_recipes_.end() ? nullptr : &it->second;
+  }
   [[nodiscard]] const LegendaryTransformProto* FindLegendaryTransform(
       uint32_t item_id) const {
     const auto it = legendary_transforms_.find(item_id);
@@ -1747,6 +1767,7 @@ class Catalog {
   std::array<std::array<uint32_t, 11>, 8> item_rank_costs_{};
   std::array<std::array<uint32_t, 11>, 8> trainer_rank_costs_{};
   std::array<std::array<uint32_t, 11>, 8> accelerate_rank_costs_{};
+  std::unordered_map<uint32_t, ForgeRecipeProto> forge_recipes_;
   std::unordered_map<uint32_t, LegendaryTransformProto>
       legendary_transforms_;
   std::unordered_map<uint32_t, std::vector<PerfectEnhanceStepProto>>

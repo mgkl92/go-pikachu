@@ -1974,7 +1974,7 @@ bool Repository::SaveItemRanks(const Role& role) {
     if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
   }
   for (const auto& [item_id, rank] : role.item_ranks) {
-    if (rank == 0 || rank > 15) continue;
+    if (rank == 0 || rank > kMaxStoredItemRank) continue;
     if (role.FindItem(item_id) == nullptr) continue;
     Statement insert(db_,
                      "INSERT INTO item_rank(role_id,item_id,item_rank) "
@@ -1996,7 +1996,8 @@ bool Repository::LoadItemRanks(Role* role) {
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     const int64_t raw_item = sqlite3_column_int64(stmt.stmt, 0);
     const int rank = sqlite3_column_int(stmt.stmt, 1);
-    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || rank <= 0 || rank > 15) {
+    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || rank <= 0 ||
+        rank > kMaxStoredItemRank) {
       pruned = true;
       continue;
     }

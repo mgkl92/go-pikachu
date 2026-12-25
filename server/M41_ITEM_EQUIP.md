@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼与传奇锻造进阶（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶与神赐锻造（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -19,11 +19,13 @@
 > 切片 9 无 schema 改动，`cs_item_pft_uprank 0x29A6 → 0x29A7` 改为真实 handler。
 > 切片 10 新增 schema v66（`item_legend` 表 + v65→v66 迁移），
 > `cs_legend_uprank 0x29B0 → 0x29B1` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **466 PASS**、`persistence_check` **354 PASS**
+> 切片 11 无 schema 改动（仅把 `item_rank` 持久化上限从 15 放宽到 100 以容纳
+> 超凡/粉装 rank），`cs_item_god_forge 0x29B8 → 0x29B9` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **468 PASS**、`persistence_check` **357 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
-> phase 95 切片 9 三条、phase 96 切片 10 三条）、
-> `stub_report --no-log` **312 implemented / 944 stubs**；
+> phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条）、
+> `stub_report --no-log` **313 implemented / 943 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -546,14 +548,58 @@
     SIGKILL 后等级/rank/装备 legend 字段/扣料与表行保留，下一阶段 needs rank 12
     回 5。
 
-## 16. 遗留 / 待办
+## 16. 切片 11：神赐锻造（`cs_item_god_forge 0x29B8` → `0x29B9`）
 
-- 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
+- **反编译依据**：
+  - `ItemManager::cs_item_god_forge @0x1c95408` 写 `u16 0x29B8 + u64 itemUID +
+    u64 itemGerID`；`ItemManager::sc_item_god_forge @0x1cab30c` 先读 `u8 status`，
+    `1` 成功时读 `u64 itemUID + u16 newItemID` 并按 uid 找 ItemData 设
+    `ItemData+0x28` 后刷新；状态 2..5 对应 `0x23ee980..0x23ee9d8` 文案：
+    2 失败,不是神装、3 失败,精炼等级不足、4 失败,传奇锻造等级不足、5 失败,材料不足。
+  - 调用方 `PM_LayerGodForge::onGodForgeClick @0x16b1430` 传物品 UID 与
+    `getItemGerID()`；`PM_LayerGodForge::onResetWnd` 按物品 id 依次查
+    `getGodForgeItemTemplate`（`xml/item/transformpink`）、
+    `getUniqueForgeItemTemplate`（`xml/blackgold_forge`）、
+    `getPinkTrainerPinkTemlate`（`xml/pink_trainer_pink`），分别显示目标 id
+    与所需材料数量；`TK_NodeItemUnit::initNormal` 的入口门槛为 transformpink
+    需 `rank > 9`（传奇形态另需 rank 15 + legendLevel 5：`rank > 14 &&
+    legend > 4`），blackgold 需 `isPinkEquip && rank > 99`，trainer pink 需
+    `rank > 9`。`xml/item/item` 的 `RankMax` 对应 15/10/100。
+  - 三张配表：`xml/item/transformpink` 48 行（`itemid/pinkitemid` + 1 条
+    `reward itemtype=1 itemid/itemnum`，如 10769->10801 + 32100×1）；
+    `xml/blackgold_forge` TSV 104 行（`oldid newid item1 itemnumb1`，如
+    10837->13001 + 32159×5）；`xml/pink_trainer_pink` TSV 12 行
+    （`ID NewID StuffID Num`，如 15813->16813 + 32150×2）。
+- **服务端实现**：
+  - `Catalog` 解析三张表合并为 `ForgeRecipeProto{old_item_id,new_item_id,
+    material_id,material_count,kind}`（kind 1 transformpink / 2 blackgold /
+    3 trainer pink），提供 `FindForgeRecipe`；`ItemProto` 新增 `rank_max`
+    （解析 `RankMax`）。
+  - `OnItemGodForge` 校验顺序：非法/缺失/不在三表内 → 2；rank 低于门槛
+    （transformpink = 源 `RankMax`，blackgold = 100，trainer = 10）→ 3；
+    transformpink 传奇形态（`legendary_item` 逆向行 `costtype < 0`）且
+    legendLevel < 5 → 4；材料堆叠不足 → 5；成功 `ConsumeItem` 后把背包堆叠
+    item_id 从旧 id 改为新 id，并重键 `item_equips`/`item_levels`/
+    `item_enchants`/`item_up_stars`/`item_ranks`/`item_legends`（新 id 已存在则
+    合并 stack 并按既有重键规则移行），`SaveRole` 失败全量回滚；应答
+    `{u8 1, u64 oldUID, u16 newItemID}` 并 `PushBagRefresh`（内部含装备列表）。
+  - `item_rank` 持久化上限由 15 放宽到 `kMaxStoredItemRank=100`（无 DDL/schema
+    变化，`item_rank` 列本就是 INTEGER），以保留超凡/粉装 0..100 rank。
+- **测试**：
+  - `vertical_slice.py`（新增 2 条）：缺失/非三表物品回 2，10770 低精炼 3、
+    10837/15813 低精炼 3、10769 缺 32100 回 5 且不消耗；补 32100 后
+    10769->10801 成功、32100 扣空、10769 从背包消失、10801 增加并继承装备槽。
+  - `persistence_check.py` phase 97（3 条）：SQL 预置 rank 15/15/100/10 与
+    10769 legend 5，验证 2/2/4/5/5/5 拒绝不消耗；补三种材料后三表各锻造一次
+    （10801/13001/16813）并核对背包、rank、legend、装备行与 DB 行；SIGKILL
+    后全部保留且旧 uid 再请求回 2，schema 仍为 v66。
+
+## 17. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - `cs_item_stone_uprank 0x29A8`、`cs_item_stone_legend 0x29B2`、
-  `cs_item_god_forge 0x29B8`、`cs_stone_eat 0x2992` 等装备后端命令仍待按证据逐条实现；
+  `cs_stone_eat 0x2992` 与 `cs_item_up_rank_pink 0x29B6` 等装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 944 条协议桩只登记、不批量实施。
+- B8 剩余 943 条协议桩只登记、不批量实施。

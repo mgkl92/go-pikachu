@@ -102,6 +102,11 @@ inline constexpr uint16_t kMaxItemUpStarLevel = 35;
 // ItemData+0x2c at 10 (PM_NodeEquipMentTrainButton::isRoleEquipCanEnhance checks
 // getItemRank() < 10). Perfect-enhance ranks above 10 are a separate command.
 inline constexpr uint8_t kMaxItemUpRankLevel = 10;
+// ItemData+0x2c is a u8 rank byte. Normal up-rank stops at 10 and perfect
+// refine at 15, while super/pink equipment (`xml/item/super_equip_rank_level`
+// levels 0..100 and the god-forge blackgold rank>99 gate) legitimately reaches
+// 100, so the shared persistence tables must keep values up to 100.
+inline constexpr uint8_t kMaxStoredItemRank = 100;
 // M41 legendary refine (`cs_legend_uprank` 0x29B0): six legendary stages
 // legendary=101..105 raise ItemData+0x62 legendLevel 0..5 with needrank 11..15.
 inline constexpr uint8_t kMaxItemLegendLevel = 5;

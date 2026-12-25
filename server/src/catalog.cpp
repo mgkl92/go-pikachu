@@ -1648,6 +1648,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       item.type = static_cast<uint16_t>(ToU32(row.Get("Type")));
       item.star = static_cast<uint8_t>(ToU32(row.Get("Star")));
       item.sub_star = static_cast<uint8_t>(ToU32(row.Get("SubStar")));
+      item.rank_max = static_cast<uint8_t>(ToU32(row.Get("RankMax")));
       item.cost = ToU32(row.Get("Cost"));
       if (const std::string* name = row.Get("Name")) item.name = *name;
       if (item.id == 0) continue;
@@ -1945,6 +1946,78 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
                     return a.legendary_rank < b.legendary_rank;
                   });
       }
+    }
+    // M41 god forge (cs_item_god_forge 0x29B8): the three tables all map a
+    // source equipment/stone id to its upgraded id plus one material stack.
+    // transformpink is XML (`itemid`/`pinkitemid` + one `reward` child), while
+    // blackgold_forge and pink_trainer_pink are 3-header-line TSVs.
+    {
+      const std::string text =
+          ReadFile(decoded_dir + "/xml/item/transformpink");
+      size_t pos = 0;
+      while ((pos = text.find("<item ", pos)) != std::string::npos) {
+        const size_t open_end = text.find('>', pos);
+        if (open_end == std::string::npos) break;
+        const std::string tag = text.substr(pos, open_end - pos + 1);
+        const size_t close = text.find("</item>", open_end);
+        if (close == std::string::npos) break;
+        const std::string block =
+            text.substr(open_end + 1, close - open_end - 1);
+        pos = close + 7;
+        ForgeRecipeProto recipe;
+        recipe.old_item_id = AttrU32(tag, "itemid");
+        recipe.new_item_id = AttrU32(tag, "pinkitemid");
+        const size_t reward = block.find("<reward ");
+        if (reward != std::string::npos) {
+          const size_t reward_end = block.find('>', reward);
+          if (reward_end != std::string::npos) {
+            const std::string rtag =
+                block.substr(reward, reward_end - reward + 1);
+            recipe.material_id = AttrU32(rtag, "itemid");
+            recipe.material_count = AttrU32(rtag, "itemnum");
+          }
+        }
+        recipe.kind = 1;
+        if (recipe.old_item_id != 0 && recipe.new_item_id != 0 &&
+            recipe.material_id != 0 && recipe.material_count != 0) {
+          forge_recipes_.emplace(recipe.old_item_id, recipe);
+        }
+      }
+      const auto load_tsv_forge = [&](const char* file, uint8_t kind) {
+        std::istringstream lines(
+            ReadFile(decoded_dir + "/xml/" + file));
+        std::string line;
+        while (std::getline(lines, line)) {
+          if (line.empty() ||
+              std::isdigit(static_cast<unsigned char>(line[0])) == 0) {
+            continue;
+          }
+          std::vector<std::string> cols;
+          size_t start = 0;
+          while (start <= line.size()) {
+            const size_t tab = line.find('\t', start);
+            if (tab == std::string::npos) {
+              cols.push_back(line.substr(start));
+              break;
+            }
+            cols.push_back(line.substr(start, tab - start));
+            start = tab + 1;
+          }
+          if (cols.size() < 4) continue;
+          ForgeRecipeProto recipe;
+          recipe.old_item_id = ToU32(&cols[0]);
+          recipe.new_item_id = ToU32(&cols[1]);
+          recipe.material_id = ToU32(&cols[2]);
+          recipe.material_count = ToU32(&cols[3]);
+          recipe.kind = kind;
+          if (recipe.old_item_id != 0 && recipe.new_item_id != 0 &&
+              recipe.material_id != 0 && recipe.material_count != 0) {
+            forge_recipes_.emplace(recipe.old_item_id, recipe);
+          }
+        }
+      };
+      load_tsv_forge("blackgold_forge", 2);
+      load_tsv_forge("pink_trainer_pink", 3);
     }
     const std::string speed_text =
         ReadFile(decoded_dir + "/xml/item/bg_speed_equip");

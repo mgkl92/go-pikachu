@@ -875,6 +875,11 @@ SC_ITEM_PFT_UPRANK = 0x29A7
 #   reply {u8 status, status==1: u64 itemUID, u8 newLegendLevel}
 CMD_LEGEND_UPRANK = 0x29B0
 SC_LEGEND_UPRANK = 0x29B1
+# M41 神赐锻造 (0x29b8 -> 0x29b9):
+#   request {u64 itemUID, u64 itemGerID}
+#   reply {u8 status, status==1: u64 itemUID, u16 newItemID}
+CMD_ITEM_GOD_FORGE = 0x29B8
+SC_ITEM_GOD_FORGE = 0x29B9
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3892,6 +3897,21 @@ def item_legend_uprank(client: "Client", item_uid: int,
     if out["status"] == 1:
         out["uid"] = r.u64()
         out["level"] = r.u8()
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def item_god_forge(client: "Client", item_uid: int,
+                   item_ger: int = 0) -> dict:
+    """cs_item_god_forge (0x29B8) -> 0x29B9 status/new item id."""
+    reply = client.call(CMD_ITEM_GOD_FORGE,
+                        struct.pack(">QQ", item_uid, item_ger))
+    assert reply.cmd == SC_ITEM_GOD_FORGE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["uid"] = r.u64()
+        out["item_id"] = r.u16()
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -9741,6 +9761,53 @@ def run(port: int, account: str) -> bool:
         f"{[leg2_bag1.get(mid, 0) for mid in (32027, 32028, 32029, 32030, 32035)]} "
         f"legends={leg2_legends1.get(10769)} equips={leg2_equips1} "
         f"max={leg2_max}")
+
+    # M41 god forge (0x29B8 -> 0x29B9): 10769 is rank 15 + legend level 5
+    # and equipped after the legendary-refine slice, so it satisfies
+    # xml/item/transformpink's 10769 -> 10801 recipe (32100 x1). 10770 (rank 0)
+    # checks the 精炼等级 gate, 10837/15813 check the blackgold rank-100 and
+    # trainer rank-10 gates, and 10101 is not in any forge table.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 god forge unique", 10837, 1))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 god forge trainer", 15813, 1))
+    gf_missing = item_god_forge(client, 999999)
+    gf_not_god = item_god_forge(client, 10101)
+    gf_low_god = item_god_forge(client, 10770)
+    gf_low_unique = item_god_forge(client, 10837)
+    gf_low_trainer = item_god_forge(client, 15813)
+    gf_short = item_god_forge(client, 10769, owner_ger_id)
+    gf_bag0 = dict(bag_items(client))
+    failures += not step(
+        "M41 cs_item_god_forge refuses 2/3/5 and consumes nothing",
+        gf_missing == {"status": 2, "ok": True}
+        and gf_not_god == {"status": 2, "ok": True}
+        and gf_low_god == {"status": 3, "ok": True}
+        and gf_low_unique == {"status": 3, "ok": True}
+        and gf_low_trainer == {"status": 3, "ok": True}
+        and gf_short == {"status": 5, "ok": True}
+        and gf_bag0.get(10769) == 1
+        and gf_bag0.get(32100, 0) == 0,
+        f"refuse=({gf_missing},{gf_not_god},{gf_low_god},{gf_low_unique},"
+        f"{gf_low_trainer},{gf_short}) "
+        f"bag=({gf_bag0.get(10769)},{gf_bag0.get(32100, 0)})")
+
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 god forge material", 32100, 1))
+    gf_ok = item_god_forge(client, 10769, owner_ger_id)
+    gf_bag1 = dict(bag_items(client))
+    gf_equips1 = item_equips(client)
+    failures += not step(
+        "M41 cs_item_god_forge transforms 10769->10801 and moves the equip row",
+        gf_ok == {"status": 1, "uid": 10769, "item_id": 10801, "ok": True}
+        and gf_bag1.get(10769, 0) == 0
+        and gf_bag1.get(10801) == 2
+        and gf_bag1.get(32100, 0) == 0
+        and any(row["item_id"] == 10801 and row["ger_id"] == owner_ger_id
+                and row["pos"] == 1 for row in gf_equips1)
+        and not any(row["item_id"] == 10769 for row in gf_equips1),
+        f"ok={gf_ok} bag=({gf_bag1.get(10769, 0)},{gf_bag1.get(10801)},"
+        f"{gf_bag1.get(32100, 0)}) equips={gf_equips1}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

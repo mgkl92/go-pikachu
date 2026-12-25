@@ -2420,6 +2420,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemMakeLegend: OnItemMakeLegend(session, in, out); break;
     case kCmdItemPftUpRank: OnItemPftUpRank(session, in, out); break;
     case kCmdLegendUpRank: OnItemLegendUpRank(session, in, out); break;
+    case kCmdItemGodForge: OnItemGodForge(session, in, out); break;
     case kCmdItemAutoMaxReinforceForGer:
       OnItemAutoMaxReinforceForGer(session, in, out);
       break;
@@ -7484,6 +7485,184 @@ void World::OnItemPftUpRank(SessionState* session, SerBuffer* in,
               cost_rankstone, static_cast<unsigned>(status));
 }
 
+
+void World::OnItemGodForge(SessionState* session, SerBuffer* in,
+                           SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint64_t item_ger_uid = 0;
+  (void)item_ger_uid;
+  uint8_t status = kItemGodForgeNotGod;
+  uint32_t old_item_id = 0;
+  uint16_t new_item_id = 0;
+  uint32_t material_id = 0;
+  uint32_t material_count = 0;
+  uint8_t recipe_kind = 0;
+  if (role != nullptr && in->ReadU64(&item_uid) && in->ReadU64(&item_ger_uid)) {
+    if (item_uid != 0 && item_uid <= UINT32_MAX) {
+      old_item_id = static_cast<uint32_t>(item_uid);
+      ItemStack* target = role->FindItem(old_item_id);
+      const ItemProto* proto =
+          catalog_ == nullptr ? nullptr : catalog_->FindItem(old_item_id);
+      const ForgeRecipeProto* recipe =
+          catalog_ == nullptr ? nullptr : catalog_->FindForgeRecipe(old_item_id);
+      if (target != nullptr && target->count != 0 && proto != nullptr &&
+          recipe != nullptr &&
+          catalog_->FindItem(recipe->new_item_id) != nullptr &&
+          recipe->material_id != 0 && recipe->material_count != 0) {
+        recipe_kind = recipe->kind;
+        new_item_id = static_cast<uint16_t>(recipe->new_item_id);
+        material_id = recipe->material_id;
+        material_count = recipe->material_count;
+        uint8_t need_rank = proto->rank_max;
+        if (recipe->kind == 2) {
+          need_rank = kForgeUniqueRank;
+        } else if (recipe->kind == 3) {
+          need_rank = kForgeTrainerRank;
+        }
+        const uint8_t current_rank =
+            EffectiveItemRank(*role, proto, old_item_id);
+        const LegendaryTransformProto* transform =
+            catalog_->FindLegendaryTransform(old_item_id);
+        const bool need_legend =
+            recipe->kind == 1 && transform != nullptr &&
+            transform->cost_type < 0;
+        if (need_rank == 0 || current_rank < need_rank) {
+          status = kItemGodForgeLowRefine;
+        } else if (need_legend &&
+                   role->ItemLegendLevel(old_item_id) <
+                       kForgeMaxLegendLevel) {
+          status = kItemGodForgeLowLegend;
+        } else {
+          const ItemStack* material = role->FindItem(material_id);
+          if (material == nullptr ||
+              static_cast<uint64_t>(material->count) < material_count) {
+            status = kItemGodForgeNoMaterial;
+          } else {
+            const std::vector<ItemStack> old_items = role->items;
+            const std::map<uint32_t, EquipRecord> old_equips = role->equips;
+            const std::map<uint32_t, uint16_t> old_levels =
+                role->item_levels;
+            const std::map<uint32_t, ItemEnchantState> old_enchants =
+                role->item_enchants;
+            const std::map<uint32_t, uint16_t> old_up_stars =
+                role->item_up_stars;
+            const std::map<uint32_t, uint8_t> old_ranks = role->item_ranks;
+            const std::map<uint32_t, uint8_t> old_legends =
+                role->item_legends;
+            const bool old_equips_dirty = role->equips_dirty;
+            const bool old_levels_dirty = role->item_levels_dirty;
+            const bool old_enchants_dirty = role->item_enchants_dirty;
+            const bool old_up_stars_dirty = role->item_up_stars_dirty;
+            const bool old_ranks_dirty = role->item_ranks_dirty;
+            const bool old_legends_dirty = role->item_legends_dirty;
+            auto restore = [&]() {
+              role->items = old_items;
+              role->equips = old_equips;
+              role->item_levels = old_levels;
+              role->item_enchants = old_enchants;
+              role->item_up_stars = old_up_stars;
+              role->item_ranks = old_ranks;
+              role->item_legends = old_legends;
+              role->equips_dirty = old_equips_dirty;
+              role->item_levels_dirty = old_levels_dirty;
+              role->item_enchants_dirty = old_enchants_dirty;
+              role->item_up_stars_dirty = old_up_stars_dirty;
+              role->item_ranks_dirty = old_ranks_dirty;
+              role->item_legends_dirty = old_legends_dirty;
+            };
+            bool consumed = role->ConsumeItem(material_id, material_count);
+            bool transformed = consumed;
+            if (transformed) {
+              ItemStack* old_stack = role->FindItem(old_item_id);
+              if (old_stack == nullptr) {
+                transformed = false;
+              } else if (role->FindItem(new_item_id) != nullptr) {
+                const uint32_t old_count = old_stack->count;
+                const auto equip_it = role->equips.find(old_item_id);
+                if (equip_it != role->equips.end()) {
+                  EquipRecord rec = equip_it->second;
+                  role->equips.erase(equip_it);
+                  if (role->equips.find(new_item_id) == role->equips.end()) {
+                    rec.item_id = new_item_id;
+                    role->equips[new_item_id] = rec;
+                  }
+                  role->equips_dirty = true;
+                }
+                role->items.erase(
+                    std::remove_if(role->items.begin(), role->items.end(),
+                                   [old_item_id](const ItemStack& stack) {
+                                     return stack.item_id == old_item_id;
+                                   }),
+                    role->items.end());
+                if (ItemStack* merged = role->FindItem(new_item_id)) {
+                  merged->count += old_count;
+                }
+                if (role->item_levels.erase(old_item_id) != 0) {
+                  role->item_levels_dirty = true;
+                }
+                if (role->item_enchants.erase(old_item_id) != 0) {
+                  role->item_enchants_dirty = true;
+                }
+                if (role->item_up_stars.erase(old_item_id) != 0) {
+                  role->item_up_stars_dirty = true;
+                }
+                if (role->item_ranks.erase(old_item_id) != 0) {
+                  role->item_ranks_dirty = true;
+                }
+                if (role->item_legends.erase(old_item_id) != 0) {
+                  role->item_legends_dirty = true;
+                }
+              } else {
+                old_stack->item_id = new_item_id;
+                const auto equip_it = role->equips.find(old_item_id);
+                if (equip_it != role->equips.end()) {
+                  EquipRecord rec = equip_it->second;
+                  rec.item_id = new_item_id;
+                  role->equips.erase(equip_it);
+                  role->equips[new_item_id] = rec;
+                  role->equips_dirty = true;
+                }
+                auto rekey = [&](auto& rows, bool& dirty) {
+                  const auto it = rows.find(old_item_id);
+                  if (it == rows.end()) return;
+                  const auto value = it->second;
+                  rows.erase(it);
+                  rows[new_item_id] = value;
+                  dirty = true;
+                };
+                rekey(role->item_levels, role->item_levels_dirty);
+                rekey(role->item_enchants, role->item_enchants_dirty);
+                rekey(role->item_up_stars, role->item_up_stars_dirty);
+                rekey(role->item_ranks, role->item_ranks_dirty);
+                rekey(role->item_legends, role->item_legends_dirty);
+              }
+            }
+            if (transformed && repository_->SaveRole(*role)) {
+              status = kItemGodForgeOk;
+            } else {
+              restore();
+              status = consumed ? kItemGodForgeNotGod
+                                : kItemGodForgeNoMaterial;
+            }
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemGodForgeOk) {
+    out->WriteU64(static_cast<uint64_t>(old_item_id));
+    out->WriteU16(new_item_id);
+    PushBagRefresh(session, /*pre_push=*/false);
+  }
+  std::printf("[world] item god_forge role=%lld item=%u material=%u "
+              "new=%u kind=%u status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              old_item_id, material_id, static_cast<unsigned>(new_item_id),
+              static_cast<unsigned>(recipe_kind),
+              static_cast<unsigned>(status));
+}
 
 void World::OnItemLegendUpRank(SessionState* session, SerBuffer* in,
                                SerBuffer* out) {

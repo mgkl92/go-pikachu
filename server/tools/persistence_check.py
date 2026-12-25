@@ -250,6 +250,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             bag_ranks, item_up_rank, item_make_legend,
                             item_pft_up_rank,
                             item_legend_uprank, bag_legends,
+                            item_god_forge,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -12159,6 +12160,162 @@ def main() -> int:
             f"ranks={leg96_reload_ranks} equips={leg96_reload_equips} "
             f"next={leg96_next} rows={leg96_reload_rows} "
             f"version={leg96_reload_version}")
+
+        print("phase 97: M41 神赐锻造 cs_item_god_forge (0x29B8) / transformpink+blackgold+pink_trainer")
+        gf97_acct = account + "gf97"
+        gf97_probe = login(args.port, gf97_acct)
+        gf97_uid = role_snapshot(gf97_probe)["uid"]
+        for gf97_item, gf97_count, gf97_title in (
+                (10769, 1, "gf97 god main"),
+                (10770, 1, "gf97 low legend"),
+                (10837, 1, "gf97 unique main"),
+                (15813, 1, "gf97 trainer main")):
+            mail_draw(gf97_probe, mail_grant(gf97_probe, MAIL_BOX, MAIL_TID,
+                                             gf97_title, gf97_item,
+                                             gf97_count))
+        gf97_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        for gf97_seed_id, gf97_seed_rank in (
+                (10769, 15), (10770, 15), (10837, 100), (15813, 10)):
+            con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                        "VALUES(?,?,?)",
+                        (gf97_uid, gf97_seed_id, gf97_seed_rank))
+        con.execute("INSERT INTO item_legend(role_id,item_id,legend_level) "
+                    "VALUES(?,?,5)", (gf97_uid, 10769))
+        con.execute("INSERT INTO item_equip(role_id,item_id,ger_id,pos) "
+                    "VALUES(?,?,1000,1)", (gf97_uid, 10769))
+        con.commit()
+        con.close()
+        server.start()
+        gf97 = login(args.port, gf97_acct)
+        gf97_missing = item_god_forge(gf97, 999999)
+        gf97_not_god = item_god_forge(gf97, 10101)
+        gf97_legend = item_god_forge(gf97, 10770)
+        gf97_unique_short = item_god_forge(gf97, 10837)
+        gf97_trainer_short = item_god_forge(gf97, 15813)
+        gf97_god_short = item_god_forge(gf97, 10769, 1000)
+        gf97_bag0 = dict(bag_items(gf97))
+        gf97_ranks0 = bag_ranks(gf97)
+        failures += not step(
+            "cs_item_god_forge refuses 2/3/4/5 across the three forge tables "
+            "without consuming anything",
+            gf97_missing == {"status": 2, "ok": True}
+            and gf97_not_god == {"status": 2, "ok": True}
+            and gf97_legend == {"status": 4, "ok": True}
+            and gf97_unique_short == {"status": 5, "ok": True}
+            and gf97_trainer_short == {"status": 5, "ok": True}
+            and gf97_god_short == {"status": 5, "ok": True}
+            and gf97_bag0.get(10769) == 1
+            and gf97_bag0.get(10770) == 1
+            and gf97_bag0.get(10837) == 1
+            and gf97_bag0.get(15813) == 1
+            and gf97_bag0.get(32100, 0) == 0
+            and gf97_ranks0.get(10837) == 100,
+            f"refuse=({gf97_missing},{gf97_not_god},{gf97_legend},"
+            f"{gf97_unique_short},{gf97_trainer_short},{gf97_god_short}) "
+            f"bag=({gf97_bag0.get(10769)},{gf97_bag0.get(10770)},"
+            f"{gf97_bag0.get(10837)},{gf97_bag0.get(15813)},"
+            f"{gf97_bag0.get(32100, 0)}) ranks={gf97_ranks0}")
+
+        for gf97_item, gf97_count, gf97_title in (
+                (32100, 1, "gf97 god mat"), (32159, 5, "gf97 unique mat"),
+                (32150, 2, "gf97 trainer mat")):
+            mail_draw(gf97, mail_grant(gf97, MAIL_BOX, MAIL_TID, gf97_title,
+                                       gf97_item, gf97_count))
+        gf97_god = item_god_forge(gf97, 10769, 1000)
+        gf97_unique = item_god_forge(gf97, 10837)
+        gf97_trainer = item_god_forge(gf97, 15813)
+        gf97_bag1 = dict(bag_items(gf97))
+        gf97_ranks1 = bag_ranks(gf97)
+        gf97_legends1 = bag_legends(gf97)
+        gf97_equips1 = item_equips(gf97)
+        con = sqlite3.connect(args.db)
+        gf97_rank_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (gf97_uid,)).fetchall()
+        gf97_legend_rows = con.execute(
+            "SELECT item_id,legend_level FROM item_legend WHERE role_id=? "
+            "ORDER BY item_id", (gf97_uid,)).fetchall()
+        gf97_equip_rows = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id", (gf97_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_god_forge transforms 10769->10801, 10837->13001 and "
+            "15813->16813, consuming 32100/32159x5/32150x2 and rekeying state",
+            gf97_god == {"status": 1, "uid": 10769, "item_id": 10801,
+                         "ok": True}
+            and gf97_unique == {"status": 1, "uid": 10837, "item_id": 13001,
+                                "ok": True}
+            and gf97_trainer == {"status": 1, "uid": 15813,
+                                 "item_id": 16813, "ok": True}
+            and gf97_bag1.get(10769, 0) == 0
+            and gf97_bag1.get(10801) == 1
+            and gf97_bag1.get(10837, 0) == 0
+            and gf97_bag1.get(13001) == 1
+            and gf97_bag1.get(15813, 0) == 0
+            and gf97_bag1.get(16813) == 1
+            and all(gf97_bag1.get(mid, 0) == 0
+                    for mid in (32100, 32159, 32150))
+            and gf97_ranks1.get(10801) == 15
+            and gf97_ranks1.get(13001) == 100
+            and gf97_ranks1.get(16813) == 10
+            and gf97_ranks1.get(10769, 0) == 0
+            and gf97_legends1.get(10801) == 5
+            and any(row["item_id"] == 10801 and row["ger_id"] == 1000
+                    and row["pos"] == 1 for row in gf97_equips1)
+            and not any(row["item_id"] == 10769 for row in gf97_equips1)
+            and gf97_rank_rows == [(10770, 15), (10801, 15), (13001, 100),
+                                   (16813, 10)]
+            and gf97_legend_rows == [(10801, 5)]
+            and (10801, 1000, 1) in gf97_equip_rows
+            and not any(row[0] == 10769 for row in gf97_equip_rows),
+            f"ok=({gf97_god},{gf97_unique},{gf97_trainer}) "
+            f"bag=({gf97_bag1.get(10769, 0)},{gf97_bag1.get(10801)},"
+            f"{gf97_bag1.get(10837, 0)},{gf97_bag1.get(13001)},"
+            f"{gf97_bag1.get(15813, 0)},{gf97_bag1.get(16813)},"
+            f"{[gf97_bag1.get(mid, 0) for mid in (32100, 32159, 32150)]}) "
+            f"ranks={gf97_ranks1} legends={gf97_legends1} "
+            f"equips={gf97_equips1} rows={gf97_rank_rows}/"
+            f"{gf97_legend_rows}/{gf97_equip_rows}")
+
+        gf97.close()
+        server.kill()
+        server.start()
+        gf97_reload = login(args.port, gf97_acct)
+        gf97_reload_bag = dict(bag_items(gf97_reload))
+        gf97_reload_ranks = bag_ranks(gf97_reload)
+        gf97_reload_legends = bag_legends(gf97_reload)
+        gf97_reload_equips = item_equips(gf97_reload)
+        gf97_again = item_god_forge(gf97_reload, 10769)
+        gf97_reload.close()
+        con = sqlite3.connect(args.db)
+        gf97_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "god-forged 10801/13001/16813, their ranks/legend/equip row and "
+            "consumed materials survive SIGKILL",
+            gf97_reload_bag.get(10769, 0) == 0
+            and gf97_reload_bag.get(10801) == 1
+            and gf97_reload_bag.get(13001) == 1
+            and gf97_reload_bag.get(16813) == 1
+            and all(gf97_reload_bag.get(mid, 0) == 0
+                    for mid in (32100, 32159, 32150))
+            and gf97_reload_ranks.get(10801) == 15
+            and gf97_reload_ranks.get(13001) == 100
+            and gf97_reload_ranks.get(16813) == 10
+            and gf97_reload_legends.get(10801) == 5
+            and any(row["item_id"] == 10801 and row["ger_id"] == 1000
+                    and row["pos"] == 1 for row in gf97_reload_equips)
+            and gf97_again == {"status": 2, "ok": True}
+            and gf97_reload_version == SCHEMA_VERSION,
+            f"bag=({gf97_reload_bag.get(10769, 0)},"
+            f"{gf97_reload_bag.get(10801)},{gf97_reload_bag.get(13001)},"
+            f"{gf97_reload_bag.get(16813)}) ranks={gf97_reload_ranks} "
+            f"legends={gf97_reload_legends} equips={gf97_reload_equips} "
+            f"again={gf97_again} version={gf97_reload_version}")
 
     finally:
         server.stop()

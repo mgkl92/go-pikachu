@@ -2667,6 +2667,26 @@ inline constexpr uint8_t kLegendUpRankCannot = 3;
 inline constexpr uint8_t kLegendUpRankMaxLevel = 4;
 inline constexpr uint8_t kLegendUpRankNeedPerfect = 5;
 inline constexpr uint8_t kLegendUpRankNoMaterial = 6;
+// 神赐锻造 / 超凡锻造 / 训练师粉装锻造 (M41, ItemManager cs_item_god_forge
+// @0x1c95408 -> sc_item_god_forge @0x1cab30c):
+//   request  0x29B8 {u64 itemUID, u64 itemGerID}
+//   reply    0x29B9 {u8 status; status==1: u64 itemUID, u16 newItemID}
+// Three tables share the command: xml/item/transformpink (kind 1, source
+// RankMax + legendary level 5 gate for legendary forms), xml/blackgold_forge
+// (kind 2, rank 100 gate) and xml/pink_trainer_pink (kind 3, rank 10 gate).
+// sc_item_god_forge status strings at 0x23ee980..0x23ee9d8:
+// 2 失败,不是神装, 3 失败,精炼等级不足, 4 失败,传奇锻造等级不足,
+// 5 失败,材料不足.
+inline constexpr uint16_t kCmdItemGodForge = 0x29B8;
+inline constexpr uint16_t kScItemGodForge = 0x29B9;
+inline constexpr uint8_t kItemGodForgeOk = 1;
+inline constexpr uint8_t kItemGodForgeNotGod = 2;
+inline constexpr uint8_t kItemGodForgeLowRefine = 3;
+inline constexpr uint8_t kItemGodForgeLowLegend = 4;
+inline constexpr uint8_t kItemGodForgeNoMaterial = 5;
+inline constexpr uint8_t kForgeUniqueRank = 100;
+inline constexpr uint8_t kForgeTrainerRank = 10;
+inline constexpr uint8_t kForgeMaxLegendLevel = 5;
 inline constexpr uint16_t kCmdItemPftUpRank = 0x29A6;
 inline constexpr uint16_t kScItemPftUpRank = 0x29A7;
 inline constexpr uint8_t kItemPftUpRankOk = 1;
@@ -3508,6 +3528,7 @@ class World {
   void OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemPftUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemLegendUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemGodForge(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMakeLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
