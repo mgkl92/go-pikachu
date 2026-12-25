@@ -1861,6 +1861,73 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
             std::move(consumes);
       }
     }
+    // M41 perfect refine: xml/item/rank_item_perfect has 36 Item blocks
+    // (10719..10730, 10750..10755 and legendary 10769..10786) each carrying
+    // five normal stages (rank 1..5) with coin/rankstone/item counts plus
+    // optional legendary stages (legendary=101..105) owned by 0x29B0. Parse
+    // only the normal stages here; AttrU32 is safe because the normal consume
+    // tag has explicit coin/rankstone/standalone item attributes.
+    {
+      const std::string text =
+          ReadFile(decoded_dir + "/xml/item/rank_item_perfect");
+      size_t pos = 0;
+      while ((pos = text.find("<Item ", pos)) != std::string::npos) {
+        const size_t open_end = text.find('>', pos);
+        if (open_end == std::string::npos) break;
+        const std::string item_tag =
+            text.substr(pos, open_end - pos + 1);
+        uint32_t item_id = AttrU32(item_tag, "Id");
+        if (item_id == 0) item_id = AttrU32(item_tag, "ID");
+        const size_t close = text.find("</Item>", open_end);
+        if (close == std::string::npos) break;
+        const std::string block =
+            text.substr(open_end + 1, close - open_end - 1);
+        pos = close + 7;
+        if (item_id == 0) continue;
+        size_t stage_pos = 0;
+        while ((stage_pos = block.find("<stage", stage_pos)) !=
+               std::string::npos) {
+          const size_t stage_open = block.find('>', stage_pos);
+          if (stage_open == std::string::npos) break;
+          const std::string stage_tag =
+              block.substr(stage_pos, stage_open - stage_pos + 1);
+          const size_t stage_close = block.find("</stage>", stage_open);
+          if (stage_close == std::string::npos) break;
+          const std::string stage_body =
+              block.substr(stage_open + 1, stage_close - stage_open - 1);
+          stage_pos = stage_close + 8;
+          const uint32_t stage_rank = AttrU32(stage_tag, "rank");
+          if (stage_rank == 0 || stage_rank >= 100 || stage_rank > 5) {
+            continue;
+          }
+          const size_t consume_pos = stage_body.find("<consume");
+          if (consume_pos == std::string::npos) continue;
+          const size_t consume_end = stage_body.find('>', consume_pos);
+          if (consume_end == std::string::npos) continue;
+          const std::string consume_tag =
+              stage_body.substr(consume_pos, consume_end - consume_pos + 1);
+          if (consume_tag.find("coin") == std::string::npos ||
+              consume_tag.find("rankstone") == std::string::npos) {
+            continue;
+          }
+          PerfectEnhanceStepProto step;
+          step.rank = static_cast<uint8_t>(stage_rank);
+          step.coin = AttrU32(consume_tag, "coin");
+          step.rankstone = AttrU32(consume_tag, "rankstone");
+          step.material_count = AttrU32(consume_tag, " item");
+          if (step.material_count == 0) {
+            step.material_count = AttrU32(consume_tag, "\titem");
+          }
+          perfect_enhance_steps_[item_id].push_back(step);
+        }
+        auto& steps = perfect_enhance_steps_[item_id];
+        std::sort(steps.begin(), steps.end(),
+                  [](const PerfectEnhanceStepProto& a,
+                     const PerfectEnhanceStepProto& b) {
+                    return a.rank < b.rank;
+                  });
+      }
+    }
     const std::string speed_text =
         ReadFile(decoded_dir + "/xml/item/bg_speed_equip");
     {

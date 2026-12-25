@@ -864,6 +864,12 @@ SC_ITEM_UP_RANK = 0x2982
 #   reply {u8 status, status==1: u64 itemUID, u16 newItemID}
 CMD_ITEM_MAKE_LEGEND = 0x29AE
 SC_ITEM_MAKE_LEGEND = 0x29AF
+# M41 装备完美精炼 (0x29a6 -> 0x29a7):
+#   request {u64 itemUID, u64 itemGerID, u16 count, count x u64 materialUID}
+#   reply {u8 status, status==1: u8 newRank, u64 itemUID, u16 count,
+#          count x u16 materialID}
+CMD_ITEM_PFT_UPRANK = 0x29A6
+SC_ITEM_PFT_UPRANK = 0x29A7
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3829,6 +3835,26 @@ def item_make_legend(client: "Client", item_uid: int,
     if out["status"] == 1:
         out["uid"] = r.u64()
         out["item_id"] = r.u16()
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def item_pft_up_rank(client: "Client", item_uid: int,
+                     material_uids: list[int],
+                     item_ger: int = 0) -> dict:
+    """cs_item_pft_uprank (0x29A6) -> 0x29A7 status/rank/materials."""
+    payload = struct.pack(">QQH", item_uid, item_ger, len(material_uids))
+    for uid in material_uids:
+        payload += struct.pack(">Q", uid)
+    reply = client.call(CMD_ITEM_PFT_UPRANK, payload)
+    assert reply.cmd == SC_ITEM_PFT_UPRANK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["rank"] = r.u8()
+        out["uid"] = r.u64()
+        count = r.u16()
+        out["materials"] = [r.u16() for _ in range(count)]
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -9548,6 +9574,74 @@ def run(port: int, account: str) -> bool:
         f"{[legend_after_bag.get(mid, 0) for mid in (32027, 32028, 32029, 32030)]}) "
         f"ranks=({legend_after_ranks.get(10769)},{legend_after_ranks.get(10719, 0)}) "
         f"equips={legend_after_equips} again={legend_after_already}")
+
+    # M41 perfect refine (0x29A6 -> 0x29A7): 10769 (rank 10, equipped) advances
+    # through xml/item/rank_item_perfect stages 1..5 to rank 15. Stage key is
+    # itemRank-9, costs are coin 5m/15m/45m/100m/300m (465m total), rankstone
+    # 20044 500/650/900/1250/1700 (5000 total) and 1/2/3/4/5 copies of 10719
+    # (reverse legendary_item row legitem). The fifth call then answers 5.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 pft coin", 20007, 520000000))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 pft material", 10719, 15))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 pft low rank", 10720, 1))
+    pft_snap0 = role_snapshot(client)
+    pft_missing = item_pft_up_rank(client, 999999, [])
+    pft_cannot = item_pft_up_rank(client, 10101, [])
+    pft_low = item_pft_up_rank(client, 10720, [])
+    pft_no_material = item_pft_up_rank(client, 10769, [999998])
+    pft_short = item_pft_up_rank(client, 10769, [10719])
+    pft_bag0 = dict(bag_items(client))
+    pft_ranks0 = bag_ranks(client)
+    pft_snap1 = role_snapshot(client)
+    failures += not step(
+        "M41 cs_item_pft_uprank refuses 2/8/7/3/6 and consumes nothing",
+        pft_missing == {"status": 2, "ok": True}
+        and pft_cannot == {"status": 8, "ok": True}
+        and pft_low == {"status": 7, "ok": True}
+        and pft_no_material == {"status": 3, "ok": True}
+        and pft_short == {"status": 6, "ok": True}
+        and pft_bag0.get(10719) == 15
+        and pft_bag0.get(10720) == 1
+        and pft_bag0.get(20044, 0) == 0
+        and pft_ranks0.get(10769) == 10
+        and pft_snap1["coin"] == pft_snap0["coin"],
+        f"refuse=({pft_missing},{pft_cannot},{pft_low},{pft_no_material},"
+        f"{pft_short}) bag=({pft_bag0.get(10719)},"
+        f"{pft_bag0.get(10720)},{pft_bag0.get(20044, 0)}) "
+        f"rank={pft_ranks0.get(10769)} coin={pft_snap0['coin']}->"
+        f"{pft_snap1['coin']}")
+
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 pft rankstone", 20044, 5000))
+    pft_chain_snap0 = role_snapshot(client)
+    pft_calls = []
+    for pft_need in (1, 2, 3, 4, 5):
+        pft_calls.append(item_pft_up_rank(client, 10769, [10719] * pft_need,
+                                          owner_ger_id))
+    pft_chain_snap1 = role_snapshot(client)
+    pft_bag1 = dict(bag_items(client))
+    pft_ranks1 = bag_ranks(client)
+    pft_equips1 = item_equips(client)
+    pft_max = item_pft_up_rank(client, 10769, [])
+    failures += not step(
+        "M41 cs_item_pft_uprank chains rank 10->15 over five stages and refuses 5 at max",
+        all(call == {"status": 1, "rank": 11 + idx, "uid": 10769,
+                     "materials": [10719] * need, "ok": True}
+            for idx, (call, need) in enumerate(zip(pft_calls,
+                                                   (1, 2, 3, 4, 5))))
+        and pft_chain_snap0["coin"] - pft_chain_snap1["coin"] == 465000000
+        and pft_bag1.get(10719, 0) == 0
+        and pft_bag1.get(20044, 0) == 0
+        and pft_ranks1.get(10769) == 15
+        and any(row["item_id"] == 10769 and row["ger_id"] == owner_ger_id
+                and row["pos"] == 1 for row in pft_equips1)
+        and pft_max == {"status": 5, "ok": True},
+        f"calls={pft_calls} coin={pft_chain_snap0['coin']}->"
+        f"{pft_chain_snap1['coin']} bag=({pft_bag1.get(10719, 0)},"
+        f"{pft_bag1.get(20044, 0)}) rank={pft_ranks1.get(10769)} "
+        f"equips={pft_equips1} max={pft_max}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

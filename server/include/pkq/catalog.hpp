@@ -514,6 +514,20 @@ struct LegendaryConsumeProto {
   uint32_t num = 0;
 };
 
+// One normal (rank 1..5) stage of `xml/item/rank_item_perfect` used by
+// ItemManager cs_item_pft_uprank (0x29A6 -> 0x29A7). The client's
+// PM_PerfectEnhanceManager maps the current itemRank 10..14 to stage
+// itemRank - 9 and consumes `coin`, `rankstone` (item 20044) and
+// `material_count` copies of the same id (or the precursor id from
+// xml/description/legendary_item for reverse rows). Legendary stages
+// (legendary=101..105) belong to cs_legend_uprank 0x29B0 instead.
+struct PerfectEnhanceStepProto {
+  uint8_t rank = 0;
+  uint32_t coin = 0;
+  uint32_t rankstone = 0;
+  uint32_t material_count = 0;
+};
+
 struct ItemProto {
   uint32_t id = 0;
   uint16_t type = 0;
@@ -1238,6 +1252,20 @@ class Catalog {
   // M41 legendary forge (`cs_item_make_legend` 0x29AE / 0x29AF).
   // `xml/description/legendary_item` maps the pink precursor to its legendary
   // form and `xml/legendary` holds the consume list keyed by costtype.
+  // M41 perfect refine (`cs_item_pft_uprank` 0x29A6 / 0x29A7).
+  [[nodiscard]] const PerfectEnhanceStepProto* FindPerfectEnhanceStep(
+      uint32_t item_id, uint32_t stage_rank) const {
+    const auto it = perfect_enhance_steps_.find(item_id);
+    if (it == perfect_enhance_steps_.end()) return nullptr;
+    for (const PerfectEnhanceStepProto& step : it->second) {
+      if (step.rank == stage_rank) return &step;
+    }
+    return nullptr;
+  }
+  [[nodiscard]] size_t PerfectEnhanceStepCount(uint32_t item_id) const {
+    const auto it = perfect_enhance_steps_.find(item_id);
+    return it == perfect_enhance_steps_.end() ? 0 : it->second.size();
+  }
   [[nodiscard]] const LegendaryTransformProto* FindLegendaryTransform(
       uint32_t item_id) const {
     const auto it = legendary_transforms_.find(item_id);
@@ -1697,6 +1725,8 @@ class Catalog {
   std::array<std::array<uint32_t, 11>, 8> accelerate_rank_costs_{};
   std::unordered_map<uint32_t, LegendaryTransformProto>
       legendary_transforms_;
+  std::unordered_map<uint32_t, std::vector<PerfectEnhanceStepProto>>
+      perfect_enhance_steps_;
   std::unordered_map<uint16_t, std::vector<LegendaryConsumeProto>>
       legendary_consumes_;
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;

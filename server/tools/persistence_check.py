@@ -248,6 +248,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             bag_enchants, item_enchant,
                             bag_up_stars, item_up_star,
                             bag_ranks, item_up_rank, item_make_legend,
+                            item_pft_up_rank,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -11843,6 +11844,144 @@ def main() -> int:
             f"coin={up94_reload_snap['coin']} again={up94_again} "
             f"rows={up94_reload_rows}/{up94_reload_equip_rows} "
             f"version={up94_reload_version}")
+
+        print("phase 95: M41 完美精炼 cs_item_pft_uprank (0x29A6) / rank_item_perfect")
+        up95_acct = account + "pft95"
+        up95_probe = login(args.port, up95_acct)
+        up95_uid = role_snapshot(up95_probe)["uid"]
+        for up95_item, up95_count, up95_title in (
+                (10769, 1, "up95 legend main"),
+                (10770, 1, "up95 success main"),
+                (10719, 3, "up95 ranked material"),
+                (10720, 1, "up95 low material"),
+                (10780, 1, "up95 max main"),
+                (10101, 1, "up95 not in perfect"),
+                (20007, 5000000, "up95 coin")):
+            mail_draw(up95_probe, mail_grant(up95_probe, MAIL_BOX, MAIL_TID,
+                                             up95_title, up95_item, up95_count))
+        up95_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        for up95_seed_id, up95_seed_rank in (
+                (10769, 10), (10770, 10), (10719, 1), (10780, 15)):
+            con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                        "VALUES(?,?,?)",
+                        (up95_uid, up95_seed_id, up95_seed_rank))
+        con.commit()
+        con.close()
+        server.start()
+        up95 = login(args.port, up95_acct)
+        up95_missing = item_pft_up_rank(up95, 999999, [])
+        up95_cannot = item_pft_up_rank(up95, 10101, [])
+        up95_low = item_pft_up_rank(up95, 10720, [])
+        up95_no_material = item_pft_up_rank(up95, 10769, [999998])
+        up95_ranked_material = item_pft_up_rank(up95, 10769, [10719])
+        up95_max = item_pft_up_rank(up95, 10780, [])
+        up95_short = item_pft_up_rank(up95, 10770, [10720])
+        up95_bag0 = dict(bag_items(up95))
+        up95_ranks0 = bag_ranks(up95)
+        up95_snap0 = role_snapshot(up95)
+        con = sqlite3.connect(args.db)
+        up95_rows0 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up95_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_pft_uprank refuses 2/8/7/3/4/5/6 without consuming items "
+            "or moving the seeded rank rows",
+            up95_missing == {"status": 2, "ok": True}
+            and up95_cannot == {"status": 8, "ok": True}
+            and up95_low == {"status": 7, "ok": True}
+            and up95_no_material == {"status": 3, "ok": True}
+            and up95_ranked_material == {"status": 4, "ok": True}
+            and up95_max == {"status": 5, "ok": True}
+            and up95_short == {"status": 6, "ok": True}
+            and up95_bag0.get(10719) == 3
+            and up95_bag0.get(10720) == 1
+            and up95_bag0.get(10770) == 1
+            and up95_bag0.get(20044, 0) == 0
+            and up95_ranks0.get(10769) == 10
+            and up95_ranks0.get(10770) == 10
+            and up95_ranks0.get(10719) == 1
+            and up95_ranks0.get(10780) == 15
+            and up95_snap0["coin"] == 5000000
+            and up95_rows0 == [(10719, 1), (10769, 10), (10770, 10),
+                               (10780, 15)],
+            f"refuse=({up95_missing},{up95_cannot},{up95_low},"
+            f"{up95_no_material},{up95_ranked_material},{up95_max},"
+            f"{up95_short}) bag=({up95_bag0.get(10719)},"
+            f"{up95_bag0.get(10720)},{up95_bag0.get(10770)},"
+            f"{up95_bag0.get(20044, 0)}) ranks={up95_ranks0} "
+            f"coin={up95_snap0['coin']} rows={up95_rows0}")
+
+        mail_draw(up95, mail_grant(up95, MAIL_BOX, MAIL_TID,
+                                   "up95 rankstone", 20044, 500))
+        up95_res = item_pft_up_rank(up95, 10770, [10720])
+        up95_bag1 = dict(bag_items(up95))
+        up95_ranks1 = bag_ranks(up95)
+        up95_snap1 = role_snapshot(up95)
+        con = sqlite3.connect(args.db)
+        up95_rows1 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up95_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_pft_uprank spends 5m coin, 500 进阶石 and 10720 to raise "
+            "10770 from rank 10 to 11",
+            up95_res == {"status": 1, "rank": 11, "uid": 10770,
+                         "materials": [10720], "ok": True}
+            and up95_snap1["coin"] == 0
+            and up95_bag1.get(10770) == 1
+            and up95_bag1.get(10720, 0) == 0
+            and up95_bag1.get(20044, 0) == 0
+            and up95_bag1.get(10719) == 3
+            and up95_ranks1.get(10770) == 11
+            and up95_ranks1.get(10769) == 10
+            and up95_ranks1.get(10719) == 1
+            and up95_ranks1.get(10780) == 15
+            and up95_rows1 == [(10719, 1), (10769, 10), (10770, 11),
+                               (10780, 15)],
+            f"res={up95_res} coin={up95_snap1['coin']} bag="
+            f"({up95_bag1.get(10770)},{up95_bag1.get(10720, 0)},"
+            f"{up95_bag1.get(20044, 0)},{up95_bag1.get(10719)}) "
+            f"ranks={up95_ranks1} rows={up95_rows1}")
+
+        up95.close()
+        server.kill()
+        server.start()
+        up95_reload = login(args.port, up95_acct)
+        up95_reload_bag = dict(bag_items(up95_reload))
+        up95_reload_ranks = bag_ranks(up95_reload)
+        up95_reload_snap = role_snapshot(up95_reload)
+        up95_next = item_pft_up_rank(up95_reload, 10770, [])
+        up95_reload.close()
+        con = sqlite3.connect(args.db)
+        up95_reload_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (up95_uid,)).fetchall()
+        up95_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "rank 11 10770, consumed items and empty coin survive SIGKILL with "
+            "schema v65; the next empty stage answers 6",
+            up95_reload_bag.get(10770) == 1
+            and up95_reload_bag.get(10720, 0) == 0
+            and up95_reload_bag.get(20044, 0) == 0
+            and up95_reload_bag.get(10719) == 3
+            and up95_reload_ranks.get(10770) == 11
+            and up95_reload_ranks.get(10769) == 10
+            and up95_reload_snap["coin"] == 0
+            and up95_next == {"status": 6, "ok": True}
+            and up95_reload_rows == [(10719, 1), (10769, 10), (10770, 11),
+                                     (10780, 15)]
+            and up95_reload_version == SCHEMA_VERSION,
+            f"bag=({up95_reload_bag.get(10770)},"
+            f"{up95_reload_bag.get(10720, 0)},"
+            f"{up95_reload_bag.get(20044, 0)},{up95_reload_bag.get(10719)}) "
+            f"ranks={up95_reload_ranks} coin={up95_reload_snap['coin']} "
+            f"next={up95_next} rows={up95_reload_rows} "
+            f"version={up95_reload_version}")
 
     finally:
         server.stop()

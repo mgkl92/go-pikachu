@@ -2415,6 +2415,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemUpStar: OnItemUpStar(session, in, out); break;
     case kCmdItemUpRank: OnItemUpRank(session, in, out); break;
     case kCmdItemMakeLegend: OnItemMakeLegend(session, in, out); break;
+    case kCmdItemPftUpRank: OnItemPftUpRank(session, in, out); break;
     case kCmdItemAutoMaxReinforceForGer:
       OnItemAutoMaxReinforceForGer(session, in, out);
       break;
@@ -7243,6 +7244,238 @@ void World::OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
               role == nullptr ? -1LL : static_cast<long long>(role->id),
               item_id, cost_id, static_cast<unsigned>(new_rank), cost_amount,
               badge_currency ? 1 : 0, static_cast<unsigned>(status));
+}
+
+void World::OnItemPftUpRank(SessionState* session, SerBuffer* in,
+                            SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint64_t item_ger_uid = 0;
+  uint16_t material_count = 0;
+  (void)item_ger_uid;
+  std::vector<uint64_t> material_uids;
+  uint8_t status = kItemPftUpRankNoItem;
+  uint32_t item_id = 0;
+  uint8_t new_rank = 0;
+  const PerfectEnhanceStepProto* step = nullptr;
+  uint32_t material_id = 0;
+  uint32_t cost_coin = 0;
+  uint32_t cost_rankstone = 0;
+  if (role != nullptr && in->ReadU64(&item_uid) && in->ReadU64(&item_ger_uid) &&
+      in->ReadU16(&material_count)) {
+    status = kItemPftUpRankNotReady;
+    if (material_count <= 64) {
+      bool parsed = true;
+      material_uids.reserve(material_count);
+      for (uint16_t i = 0; i < material_count; ++i) {
+        uint64_t uid = 0;
+        if (!in->ReadU64(&uid)) {
+          parsed = false;
+          break;
+        }
+        material_uids.push_back(uid);
+      }
+      if (!parsed) {
+        status = kItemPftUpRankNoMaterial;
+      } else if (item_uid != 0 && item_uid <= UINT32_MAX) {
+        item_id = static_cast<uint32_t>(item_uid);
+        ItemStack* target = role->FindItem(item_id);
+        const ItemProto* proto =
+            catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+        if (target == nullptr || target->count == 0 || proto == nullptr) {
+          status = kItemPftUpRankNoItem;
+        } else {
+          const size_t stage_count =
+              catalog_ == nullptr ? 0 : catalog_->PerfectEnhanceStepCount(item_id);
+          if (stage_count == 0) {
+            status = kItemPftUpRankCannot;
+          } else {
+            const uint8_t current_rank =
+                EffectiveItemRank(*role, proto, item_id);
+            if (current_rank < kPerfectEnhanceStartRank) {
+              status = kItemPftUpRankNotReady;
+            } else if (current_rank >= kMaxPerfectEnhanceRank) {
+              status = kItemPftUpRankMaxLevel;
+            } else {
+              const uint32_t stage_rank =
+                  static_cast<uint32_t>(current_rank) -
+                  (kPerfectEnhanceStartRank - 1);
+              step = catalog_->FindPerfectEnhanceStep(item_id, stage_rank);
+              if (step == nullptr) {
+                status = stage_rank > stage_count ? kItemPftUpRankMaxLevel
+                                                  : kItemPftUpRankCannot;
+              } else {
+                material_id = item_id;
+                const LegendaryTransformProto* transform =
+                    catalog_->FindLegendaryTransform(item_id);
+                if (transform != nullptr && transform->cost_type < 0) {
+                  material_id = transform->leg_item_id;
+                }
+                cost_coin = step->coin;
+                cost_rankstone = step->rankstone;
+                status = kItemPftUpRankNotReady;
+                bool materials_ok = true;
+                for (uint64_t uid : material_uids) {
+                  if (uid == 0 || uid > UINT32_MAX) {
+                    status = kItemPftUpRankNoMaterial;
+                    materials_ok = false;
+                    break;
+                  }
+                  const uint32_t mid = static_cast<uint32_t>(uid);
+                  ItemStack* stack = role->FindItem(mid);
+                  const ItemProto* mproto = catalog_->FindItem(mid);
+                  if (stack == nullptr || stack->count == 0 ||
+                      mproto == nullptr) {
+                    status = kItemPftUpRankNoMaterial;
+                    materials_ok = false;
+                    break;
+                  }
+                  if (mid != material_id ||
+                      (material_id != item_id && mid == item_id)) {
+                    status = kItemPftUpRankNotReady;
+                    materials_ok = false;
+                    break;
+                  }
+                  if (material_id != item_id) {
+                    // Legendary form consumes precursor copies; a ranked or
+                    // equipped precursor is not a valid perfect material
+                    // (ItemData::getItemRank()==0 && getUsed()==false).
+                    if (role->ItemRank(mid) != 0) {
+                      status = kItemPftUpRankMaterialRanked;
+                      materials_ok = false;
+                      break;
+                    }
+                    if (role->equips.find(mid) != role->equips.end()) {
+                      status = kItemPftUpRankNotReady;
+                      materials_ok = false;
+                      break;
+                    }
+                  }
+                }
+                if (materials_ok) {
+                  if (material_count < step->material_count) {
+                    status = kItemPftUpRankNoConsume;
+                  } else if (material_count > step->material_count) {
+                    status = kItemPftUpRankNotReady;
+                  } else {
+                    status = kItemPftUpRankNoConsume;
+                    const uint32_t need_material = step->material_count;
+                    ItemStack* material_stack = role->FindItem(material_id);
+                    const uint32_t available =
+                        material_stack == nullptr ? 0 : material_stack->count;
+                    const uint32_t reserved = material_id == item_id ? 1 : 0;
+                    const bool have_material =
+                        material_stack != nullptr &&
+                        available >= need_material + reserved;
+                    ItemStack* stone =
+                        role->FindItem(kPerfectEnhanceRankStoneItemId);
+                    const bool have_stone =
+                        cost_rankstone == 0 ||
+                        (stone != nullptr && stone->count >= cost_rankstone);
+                    const bool have_coin =
+                        role->gold >= 0 &&
+                        static_cast<uint64_t>(role->gold) >= cost_coin;
+                    if (have_material && have_stone && have_coin) {
+                      const std::vector<ItemStack> old_items = role->items;
+                      const std::map<uint32_t, EquipRecord> old_equips =
+                          role->equips;
+                      const std::map<uint32_t, uint16_t> old_levels =
+                          role->item_levels;
+                      const std::map<uint32_t, ItemEnchantState> old_enchants =
+                          role->item_enchants;
+                      const std::map<uint32_t, uint16_t> old_up_stars =
+                          role->item_up_stars;
+                      const std::map<uint32_t, uint8_t> old_ranks =
+                          role->item_ranks;
+                      const bool old_equips_dirty = role->equips_dirty;
+                      const bool old_levels_dirty = role->item_levels_dirty;
+                      const bool old_enchants_dirty =
+                          role->item_enchants_dirty;
+                      const bool old_up_stars_dirty =
+                          role->item_up_stars_dirty;
+                      const bool old_ranks_dirty = role->item_ranks_dirty;
+                      const int64_t old_gold = role->gold;
+                      auto restore = [&]() {
+                        role->items = old_items;
+                        role->equips = old_equips;
+                        role->item_levels = old_levels;
+                        role->item_enchants = old_enchants;
+                        role->item_up_stars = old_up_stars;
+                        role->item_ranks = old_ranks;
+                        role->equips_dirty = old_equips_dirty;
+                        role->item_levels_dirty = old_levels_dirty;
+                        role->item_enchants_dirty = old_enchants_dirty;
+                        role->item_up_stars_dirty = old_up_stars_dirty;
+                        role->item_ranks_dirty = old_ranks_dirty;
+                        role->gold = old_gold;
+                      };
+                      bool consumed = true;
+                      role->gold -= static_cast<int64_t>(cost_coin);
+                      if (cost_rankstone != 0 &&
+                          !role->ConsumeItem(kPerfectEnhanceRankStoneItemId,
+                                             cost_rankstone)) {
+                        consumed = false;
+                      }
+                      if (consumed) {
+                        if (material_id == item_id) {
+                          ItemStack* main_stack = role->FindItem(item_id);
+                          if (main_stack != nullptr &&
+                              main_stack->count > need_material) {
+                            main_stack->count -= need_material;
+                          } else {
+                            consumed = false;
+                          }
+                        } else if (!role->ConsumeItem(material_id,
+                                                      need_material)) {
+                          consumed = false;
+                        }
+                      }
+                      new_rank = static_cast<uint8_t>(current_rank + 1);
+                      if (consumed) {
+                        role->SetItemRank(item_id, new_rank);
+                        if (repository_->SaveRole(*role)) {
+                          status = kItemPftUpRankOk;
+                        } else {
+                          restore();
+                          status = kItemPftUpRankCannot;
+                        }
+                      } else {
+                        restore();
+                        status = kItemPftUpRankNoConsume;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      status = kItemPftUpRankNotReady;
+    }
+  }
+  std::vector<uint16_t> reply_materials;
+  if (status == kItemPftUpRankOk) {
+    for (uint64_t uid : material_uids) {
+      if (uid == item_uid) continue;
+      reply_materials.push_back(static_cast<uint16_t>(uid));
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemPftUpRankOk) {
+    out->WriteU8(new_rank);
+    out->WriteU64(item_uid);
+    out->WriteU16(static_cast<uint16_t>(reply_materials.size()));
+    for (uint16_t uid : reply_materials) out->WriteU16(uid);
+    PushCurrency(session);
+    PushBagRefresh(session, /*pre_push=*/false);
+  }
+  std::printf("[world] item pft_uprank role=%lld item=%u material=%u "
+              "rank=%u coin=%u stone=%u status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              item_id, material_id, static_cast<unsigned>(new_rank), cost_coin,
+              cost_rankstone, static_cast<unsigned>(status));
 }
 
 void World::OnItemMakeLegend(SessionState* session, SerBuffer* in,

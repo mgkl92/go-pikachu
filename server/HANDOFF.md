@@ -14,13 +14,13 @@
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
 当前 schema **v65**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**462 PASS**（M41 传奇锻造新增 2 条；此前装备升品 460 PASS、粉色装备升星 459 PASS）
-- `persistence_check.py`：**348 PASS**（M41 phase 94 现 3 条含 10719→10769 重键/SIGKILL；此前 phase 93 5 条含 v64→v65 迁移、升品消耗/SIGKILL；phase 92 4 条含 v63→v64 迁移、升星消耗/SIGKILL；phase 91 5 条含 v62→v63 迁移与附魔覆盖/SIGKILL、phase 90 5 条含 v61→v62 迁移、单次/一键/精灵一键强化；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
+- `vertical_slice.py`：**464 PASS**（M41 完美精炼新增 2 条；此前传奇锻造 462 PASS、装备升品 460 PASS、粉色装备升星 459 PASS）
+- `persistence_check.py`：**351 PASS**（M41 phase 95 现 3 条含完美精炼 10→11/SIGKILL；此前 phase 94 3 条含 10719→10769 重键/SIGKILL；phase 93 5 条含 v64→v65 迁移、升品消耗/SIGKILL；phase 92 4 条含 v63→v64 迁移、升星消耗/SIGKILL；phase 91 5 条含 v62→v63 迁移与附魔覆盖/SIGKILL、phase 90 5 条含 v61→v62 迁移、单次/一键/精灵一键强化；含 SIGKILL 重启、旧库迁移、默认 6v6 入口与
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
-- `stub_report.py --no-log`：310 implemented / 946 stubs
-- 当前代码基线：M41 传奇装备锻造（无 schema 改动，`cs_item_make_legend 0x29AE → 0x29AF`，解析 `xml/legendary` 与 `xml/description/legendary_item`，rank≥10 粉装前体 + costtype 1/2/5 材料、状态 1..6、背包/`item_rank`/`item_equip` 重键与刷新），叠加 M41 装备升品（schema v65 `item_rank`，`cs_item_up_rank 0x2981 → 0x2982`，`item_rank`/`trainer_item_rank`/`accelerate_rank` 表解析、金币/徽章费用、材料同 Type/Star（训练师另同 Name）、rank 0..10 上限、状态 1..10、`ItemData+0x2c` 输出与持久化），叠加 M41 粉色装备升星（schema v64 `item_up_star`，`cs_item_up_star 0x5B0F → 0x5B10`，`pink_equip_starup_idmap`/`pink_equip_starup` 表解析、20425 极光星尘 135/165/… 消耗、1..35 级上限、状态 0/4、`ItemData+0x64` 输出与持久化），叠加 M41 装备附魔（schema v63 `item_enchant`，`cs_item_enchant 0x299F → 0x29A0`，键石 7010/7030/7020/7070/7040/7080/7060/7050 映射、1..20 级金币/徽章/键石消耗、覆盖重置 1 级、状态 2..7、`ItemData+0x60/+0x61` 输出与持久化），叠加 M41 装备强化/一键强化/精灵一键强化（schema v62 `item_level`，`cs_item_reinforce 0x297C → 0x297D`、`cs_item_max_reinforce 0x297E → 0x297F`、`cs_item_auto_max_reinforce_for_ger 0x29AB → 0x29AD`，普通/宝石/训练师装备三套消耗与金币/徽章扣费、等级上限、逐级新等级列表与持久化）；M16 日常条件 900/902（Karos/Dragon 报名成功写 `role_daily` key 29/30 并推 `0x4E8C`）；M53 家园首领主动循环（schema v61 `role_homeboss`，`cs_homeboss_info/self/attack/buy_times/get_reward` 0x3D55..0x3D60、日常条件 601、领奖推 `0x3D56`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
+- `stub_report.py --no-log`：311 implemented / 945 stubs
+- 当前代码基线：M41 完美精炼（无 schema 改动，`cs_item_pft_uprank 0x29A6 → 0x29A7`，解析 `xml/item/rank_item_perfect` 5 阶段，rank 10..15，金币/20044 进阶石/副本或传奇前体材料、状态 1..8），叠加 M41 传奇装备锻造（无 schema 改动，`cs_item_make_legend 0x29AE → 0x29AF`，解析 `xml/legendary` 与 `xml/description/legendary_item`，rank≥10 粉装前体 + costtype 1/2/5 材料、状态 1..6、背包/`item_rank`/`item_equip` 重键与刷新），叠加 M41 装备升品（schema v65 `item_rank`，`cs_item_up_rank 0x2981 → 0x2982`，`item_rank`/`trainer_item_rank`/`accelerate_rank` 表解析、金币/徽章费用、材料同 Type/Star（训练师另同 Name）、rank 0..10 上限、状态 1..10、`ItemData+0x2c` 输出与持久化），叠加 M41 粉色装备升星（schema v64 `item_up_star`，`cs_item_up_star 0x5B0F → 0x5B10`，`pink_equip_starup_idmap`/`pink_equip_starup` 表解析、20425 极光星尘 135/165/… 消耗、1..35 级上限、状态 0/4、`ItemData+0x64` 输出与持久化），叠加 M41 装备附魔（schema v63 `item_enchant`，`cs_item_enchant 0x299F → 0x29A0`，键石 7010/7030/7020/7070/7040/7080/7060/7050 映射、1..20 级金币/徽章/键石消耗、覆盖重置 1 级、状态 2..7、`ItemData+0x60/+0x61` 输出与持久化），叠加 M41 装备强化/一键强化/精灵一键强化（schema v62 `item_level`，`cs_item_reinforce 0x297C → 0x297D`、`cs_item_max_reinforce 0x297E → 0x297F`、`cs_item_auto_max_reinforce_for_ger 0x29AB → 0x29AD`，普通/宝石/训练师装备三套消耗与金币/徽章扣费、等级上限、逐级新等级列表与持久化）；M16 日常条件 900/902（Karos/Dragon 报名成功写 `role_daily` key 29/30 并推 `0x4E8C`）；M53 家园首领主动循环（schema v61 `role_homeboss`，`cs_homeboss_info/self/attack/buy_times/get_reward` 0x3D55..0x3D60、日常条件 601、领奖推 `0x3D56`）；M52 日常任务条件 3009/600（复用 `role_daily` key 6/27）；M51 背包/精灵出售（`cs_item_sell 0x296F` / `cs_ger_sell 0x28AE`）；M50 资质 attr_addition 接入玩家侧战斗/快照/战力；此前 M49c 训练师专精配表元数据与按专精选初始精灵 `ce5149e`、M13 13.7 PVP 前八战报/回放 `7b90c1b`、§8.32 补充取证 `13d150b`、M49b 训练师战斗技能特殊效果 `2cce1e1`、M49a 训练师战斗技能基础属性 `c33957d`、M48 训练师职业/战斗技能 `f08813e`、M47 幻影队伍协议/持久化 `a4d714c`、M46i 训练师专精 `1a32d2f`、PVP 免费挑战与全重置协议 `882a01d`；更早文档同步与清理见 `398eec6`、`3c1597a`
 - M46a 调研/分类工具已提交 `7b4b7cf`；M46b-0/1/2 已落地 6v6 模拟与回放编码、
   技能元数据生成表、首批效果执行器及队伍战斗技能/被动调度（初始/上限能量、
   必杀后回能/抽能、百分比/固定值攻击/生命/伤害/减伤光环、反伤、复活、时机触发
@@ -238,9 +238,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `enhance_trianer_level_cost(_pink)`。普通支扣 `Role::gold`，后两支扣 `Role::badge`；
   上限为 `min(装备硬上限, 角色等级)`（普通 600 / 训练师 300），状态码 1 成功、2 银两不足、
   3 等级达上限、4 装备不存在、5 未知错误。`WriteItemRecord` 现输出真实 level。
-  验证见 `M41_ITEM_EQUIP.md` §7、`vertical_slice.py`（当前 462 PASS）、
-  `persistence_check.py` phase 90（2 条，当前 348 PASS，含 v61→v62 迁移与 SIGKILL）、
-  `stub_report` 当前 310/946。
+  验证见 `M41_ITEM_EQUIP.md` §7、`vertical_slice.py`（当前 464 PASS）、
+  `persistence_check.py` phase 90（2 条，当前 351 PASS，含 v61→v62 迁移与 SIGKILL）、
+  `stub_report` 当前 311/945。
 - M41 切片 3 已完成一键强化 `cs_item_max_reinforce 0x297E → 0x297F`（无 schema
   改动）：按单次强化同一套费用/上限从当前等级连续升到 `min(角色等级, 硬上限)` 或
   货币不足，成功回 `{u8 1, u64 itemUID, u16 count, count x u16 cumulativeLevel}`，
@@ -254,9 +254,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   仅 Type 1/2/33/34/35/36 可附魔，角色≥150；同类型升一级（上限 20），不同类型覆盖并
   重置 1 级；状态 1 成功、2 物品不存在、3 类型非法、4 满级、5 消耗不足、6 不可附魔、
   7 等级不足；成功 `SaveRole` 同事务写 `item_enchant` 并推钱包/装备列表。验证见
-  `M41_ITEM_EQUIP.md` §10、`vertical_slice.py`（当前 462 PASS）、
-  `persistence_check.py` phase 91（当前 348 PASS，5 条含 v62→v63 迁移、升级/
-  覆盖/缺料/SIGKILL）、`stub_report` 310/946。
+  `M41_ITEM_EQUIP.md` §10、`vertical_slice.py`（当前 464 PASS）、
+  `persistence_check.py` phase 91（当前 351 PASS，5 条含 v62→v63 迁移、升级/
+  覆盖/缺料/SIGKILL）、`stub_report` 311/945。
 - M41 切片 6 已完成粉色装备升星 `cs_item_up_star 0x5B0F → sc_item_up_star 0x5B10`
   （schema v64 新增 `item_up_star`）：解析 `xml/pink_equip_starup_idmap`（222 件粉装
   -> tableid 1..36）与 `xml/pink_equip_starup`（`tableid*100+level`，level 0..35，
@@ -264,9 +264,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `{u64 itemUID}`，成功回 `{u8 0, u64 itemUID, u16 newUpStar}` 并推星尘数量更新，
   缺失/非升星/满级/材料不足统一回 4（`sc_item_up_star` 仅处理 0 与 4）；成功
   `SaveRole` 同事务写 `item_up_star`，`WriteItemRecord`/`WriteEquipRecord` 输出
-  `ItemData+0x64`。验证见 `M41_ITEM_EQUIP.md` §11、`vertical_slice.py`（当前 462 PASS）、
-  `persistence_check.py` phase 92（当前 348 PASS，4 条含 v63→v64 迁移、升星/耗尽/35 级
-  上限/SIGKILL）、`stub_report` 310/946。
+  `ItemData+0x64`。验证见 `M41_ITEM_EQUIP.md` §11、`vertical_slice.py`（当前 464 PASS）、
+  `persistence_check.py` phase 92（当前 351 PASS，4 条含 v63→v64 迁移、升星/耗尽/35 级
+  上限/SIGKILL）、`stub_report` 311/945。
 - M41 切片 7 已完成装备升品 `cs_item_up_rank 0x2981 → sc_item_up_rank 0x2982`
   （schema v65 新增 `item_rank`）：解析 `xml/item/item_rank`（金币）、
   `trainer_item_rank` 与 `accelerate_rank`（徽章）；请求
@@ -276,9 +276,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   费用按 `cost(star,newRank) - cost(star,targetRank) - cost(star,matRank)`，
   训练师装备与 Type 61/62/108..111 扣徽章，其余扣金币；成功 `SaveRole` 同事务写
   `item_rank`，`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x2c`。
-  验证见 `M41_ITEM_EQUIP.md` §12、`vertical_slice.py`（当前 462 PASS）、
-  `persistence_check.py` phase 93（当前 348 PASS，5 条含 v64→v65 迁移、升品链/
-  SIGKILL/2·10·6·9 拒绝）、`stub_report` 310/946。
+  验证见 `M41_ITEM_EQUIP.md` §12、`vertical_slice.py`（当前 464 PASS）、
+  `persistence_check.py` phase 93（当前 351 PASS，5 条含 v64→v65 迁移、升品链/
+  SIGKILL/2·10·6·9 拒绝）、`stub_report` 311/945。
 - M41 切片 8 已完成传奇装备锻造 `cs_item_make_legend 0x29AE → sc_item_make_legend
   0x29AF`（无 schema 改动）：解析 `xml/description/legendary_item` 的
   `item -> legitem` / `costtype`（1/2/5 正向，-1 已传奇）与 `xml/legendary`
@@ -287,8 +287,19 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   4 非 rank≥10 粉装前体、5 已是传奇、6 材料不足；成功后扣钱包/材料并把背包堆叠及
   `item_rank`/`item_level`/`item_enchant`/`item_up_star`/`item_equip` 从旧 id 重键到
   新 id，`SaveRole` 失败全量回滚。验证见 `M41_ITEM_EQUIP.md` §13、
-  `vertical_slice.py`（当前 462 PASS，新增 2 条）、`persistence_check.py` phase 94
-  （当前 348 PASS，3 条）、`stub_report` 当前 310/946。
+  `vertical_slice.py`（当前 464 PASS，新增 2 条）、`persistence_check.py` phase 94
+  （当前 351 PASS，3 条）、`stub_report` 当前 311/945。
+- M41 切片 9 已完成完美精炼 `cs_item_pft_uprank 0x29A6 → sc_item_pft_uprank
+  0x29A7`（无 schema 改动）：解析 `xml/item/rank_item_perfect` 36 件装备的
+  普通 5 阶段（coin/rankstone=20044/材料件数），请求
+  `{u64 itemUID, u64 itemGerID, u16 count, count x u64 materialUID}`，回复
+  `{u8 status[, u8 newRank, u64 itemUID, u16 count, count x u16 materialID]}`；
+  rank 须 10..14（stage key=rank-9，新 rank=rank+1 至 15），材料为同 id 副本或
+  `legendary_item` 反向前体（10769 消耗 10719），状态 2..8 分别覆盖主道具/材料缺失、
+  材料已升品、满级、材料/金币/进阶石不足、条件不符与无法继续；成功扣金币/20044/
+  材料并 `SaveRole` 后推货币与背包刷新。验证见 `M41_ITEM_EQUIP.md` §14、
+  `vertical_slice.py`（当前 464 PASS，新增 2 条）、`persistence_check.py` phase 95
+  （当前 351 PASS，3 条）、`stub_report` 当前 311/945。
 - M41 切片 4 已完成精灵一键强化 `cs_item_auto_max_reinforce_for_ger 0x29AB →
   sc_item_auto_max_reinforce_for_ger 0x29AD`（无 schema 改动）：`ItemManager` 请求
   `{u64 gerID, u8 mode}`（mode 1 精灵装备 / 2 训练师装备），服务端对目标精灵/训练师
@@ -298,8 +309,8 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `result=1` 且增量列表为全 1（`ItemReinforeResult::init` 反向累加，保证落到新等级），
   失败行沿用 2/3/4/5 状态，余额不足时保留已付的可负担步数。`ResponseCommandFor`
   显式映射 `0x29AB → 0x29AD`。验证见 `M41_ITEM_EQUIP.md` §9、
-  `vertical_slice.py`（当前 462 PASS）、`persistence_check.py` phase 90（当前 348 PASS，
-  含训练师装备 15201 从 2 升到 3 的 114 徽章部分步进与 SIGKILL）、`stub_report` 310/946。
+  `vertical_slice.py`（当前 464 PASS）、`persistence_check.py` phase 90（当前 351 PASS，
+  含训练师装备 15201 从 2 升到 3 的 114 徽章部分步进与 SIGKILL）、`stub_report` 311/945。
 - M16 切片 9 已完成日常条件 `900` 卡洛斯 / `902` 巨龙遗迹（无 schema/协议改动）：
   `cs_carlos_sign` / `cs_carlos_relic_sign` 报名成功分别写 `role_daily` key 29/30 并推
   `0x4E8C` 对应两行（40052/40070、40054/40072），`EvaluateTask` 读回计数；重复报名不

@@ -2645,6 +2645,32 @@ inline constexpr uint8_t kItemMakeLegendNoMaterial = 6;
 inline constexpr uint32_t kLegendaryBadgeItemId = 20006;
 inline constexpr uint32_t kLegendaryCoinItemId = 20007;
 inline constexpr uint32_t kLegendaryDiamondItemId = 20008;
+// 装备完美精炼 (M41, ItemManager cs_item_pft_uprank @0x1ca3eb8 ->
+// sc_item_pft_uprank @0x1cadf00):
+//   request  0x29A6 {u64 itemUID, u64 itemGerID, u16 count,
+//                    count x u64 materialUID}
+//   reply    0x29A7 {u8 status; status==1: u8 newRank, u64 itemUID,
+//                    u16 count, count x u16 materialItemID}
+// PM_PerfectEnhanceManager loads xml/item/rank_item_perfect; main itemRank
+// must be 10..14 (stage key itemRank-9, newRank itemRank+1 up to 15). Cost
+// is coin (Role::gold), `rankstone` 20044 and `item` duplicate copies of the
+// current id (or precursor legitem when description/legendary_item costtype<0).
+// Statuses mirror sc_item_pft_uprank's strings 0x23eeac0..:
+// 2 没找到主道具, 3 没找打材料道具, 4 材料道具已经升品, 5 完美精炼已满级,
+// 6 完美精炼材料不足, 7 不满足升品条件, 8 该道具已无法继续升品.
+inline constexpr uint16_t kCmdItemPftUpRank = 0x29A6;
+inline constexpr uint16_t kScItemPftUpRank = 0x29A7;
+inline constexpr uint8_t kItemPftUpRankOk = 1;
+inline constexpr uint8_t kItemPftUpRankNoItem = 2;
+inline constexpr uint8_t kItemPftUpRankNoMaterial = 3;
+inline constexpr uint8_t kItemPftUpRankMaterialRanked = 4;
+inline constexpr uint8_t kItemPftUpRankMaxLevel = 5;
+inline constexpr uint8_t kItemPftUpRankNoConsume = 6;
+inline constexpr uint8_t kItemPftUpRankNotReady = 7;
+inline constexpr uint8_t kItemPftUpRankCannot = 8;
+inline constexpr uint32_t kPerfectEnhanceRankStoneItemId = 20044;
+inline constexpr uint8_t kPerfectEnhanceStartRank = 10;
+inline constexpr uint8_t kMaxPerfectEnhanceRank = 15;
 inline constexpr uint16_t kCmdItemUse = 0x2979;
 // 分解炉 (115, ItemManager). All five pairs are adjacent request+1:
 //   0x2994 cs_item_decompose {u16 n, n x (u8 kind, u64 uid)}
@@ -3471,6 +3497,7 @@ class World {
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpStar(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemPftUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMakeLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
