@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v68**，`vertical_slice` **500 PASS**，`persistence_check` **391 PASS**，
-> `stub_report --no-log` **322 implemented / 934 stubs**。
+> 基线（当前）：schema **v68**，`vertical_slice` **504 PASS**，`persistence_check` **395 PASS**，
+> `stub_report --no-log` **323 implemented / 933 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -18,7 +18,7 @@
 4. 工作量单位：一个“切片” = 取证 + 实现 + 单测/持久化 + 文档 + 独立提交；
    1 个切片约 0.5–1.5 人日（复杂模式 2–3 人日）。
 
-## 1. A1：装备/物品收尾（30 条剩余桩）
+## 1. A1：装备/物品收尾（29 条剩余桩）
 
 范围：`ItemManager`、`PM_ZEquipManager`、`PM_ExcluEquipManager`、
 `PM_FormationEquipManager`、`PM_AlphaGerManager`。
@@ -61,12 +61,11 @@
 | `0x4920` | `cs_alphaEquip_alphaRankUp` | `PM_AlphaGerManager` | 1 |
 | `0x4922` | `cs_alphaEquip_down_equip_pos` | `PM_AlphaGerManager` | 3 |
 | `0x4925` | `cs_alphaEquip_spirit` | `PM_AlphaGerManager` | 1 |
-| `0x5471` | `cs_diamond_batch_combine` | `ItemManager` | 2 |
 | `0x5b09` | `cs_plane_item_equip` | `ItemManager` | 1 |
 
 已完成：`0x2990 cs_item_auto_up_equip`（切片 18，`0x2990 → 0x2991`，无 schema 改动；
 见 `M41_ITEM_EQUIP.md` §23）；`0x29a2 cs_item_x_get`（切片 19，`0x29a2 → 0x29a3`，
-无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）。
+无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）。
 
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。

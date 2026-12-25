@@ -254,6 +254,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_stone_uprank, item_stone_legend,
                             item_stone_eat, item_eat, item_down_rank,
                             item_auto_up_equip, item_x_get, diamond_combine,
+                            diamond_batch_combine,
                             bag_rank_over_tims, item_up_rank_pink,
                             item_equip_rank_over_tims,
                             login_summary, read_gold,
@@ -13909,6 +13910,132 @@ def main() -> int:
             f"again={dc106_reload_gold} "
             f"version={dc106_reload_version}")
         dc106_reload.close()
+
+        print("phase 107: M41 技能宝石批量合成 cs_diamond_batch_combine (0x5471)")
+        db107_acct = account + "db107"
+        db107_probe = login(args.port, db107_acct)
+        db107_uid = role_snapshot(db107_probe)["uid"]
+        mail_draw(db107_probe, mail_grant(
+            db107_probe, MAIL_BOX, MAIL_TID, "db107 gem 3101", 3101, 3))
+        mail_draw(db107_probe, mail_grant(
+            db107_probe, MAIL_BOX, MAIL_TID, "db107 gem 3102", 3102, 2))
+        db107_probe.close()
+        db107 = login(args.port, db107_acct)
+        db107_bag0 = dict(bag_items(db107))
+        db107_snap0 = role_snapshot(db107)
+        db107_empty = diamond_batch_combine(db107, [])
+        db107_unknown = diamond_batch_combine(db107, [9999])
+        db107_final = diamond_batch_combine(db107, [3701])
+        db107_dup = diamond_batch_combine(db107, [3101, 3101])
+        db107_nogold = diamond_batch_combine(db107, [3101, 3102])
+        db107_bag1 = dict(bag_items(db107))
+        db107_snap1 = role_snapshot(db107)
+        failures += not step(
+            "cs_diamond_batch_combine refuses empty/duplicate 4, unknown/final "
+            "2 and zero 金币 5 without mutating",
+            db107_empty == (4, True) and db107_unknown == (2, True)
+            and db107_final == (2, True) and db107_dup == (4, True)
+            and db107_nogold == (5, True)
+            and db107_bag1.get(3101, 0) == db107_bag0.get(3101, 0) == 3
+            and db107_bag1.get(3102, 0) == db107_bag0.get(3102, 0) == 2
+            and db107_bag1.get(3201, 0) == db107_bag0.get(3201, 0)
+            and db107_snap1["coin"] == db107_snap0["coin"],
+            f"status=({db107_empty},{db107_unknown},{db107_final},"
+            f"{db107_dup},{db107_nogold}) "
+            f"bag1={ {k: db107_bag1.get(k, 0) for k in (3101,3102,3201)} } "
+            f"coin={db107_snap0['coin']}->{db107_snap1['coin']}")
+        db107.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=15000 WHERE id=?", (db107_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        db107 = login(args.port, db107_acct)
+        db107_partial = diamond_batch_combine(db107, [3101, 3102])
+        db107_bag2 = dict(bag_items(db107))
+        db107_snap2 = role_snapshot(db107)
+        con = sqlite3.connect(args.db)
+        db107_rows2 = dict(con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "ORDER BY item_id", (db107_uid,)).fetchall())
+        db107_db_gold2 = con.execute(
+            "SELECT gold FROM role WHERE id=?", (db107_uid,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_diamond_batch_combine partial 8 consumes 3x3101 for 10000 "
+            "金币 and persists 3x3102 + 5000 金币",
+            db107_partial == (8, True)
+            and db107_bag2.get(3101, 0) == 0
+            and db107_bag2.get(3102, 0) == 3
+            and db107_bag2.get(3201, 0) == 0
+            and db107_snap2["coin"] == 5000
+            and db107_rows2.get(3101, 0) == 0
+            and db107_rows2.get(3102) == 3
+            and db107_rows2.get(3201, 0) == 0
+            and db107_db_gold2 == 5000,
+            f"status={db107_partial} "
+            f"bag={ {k: db107_bag2.get(k, 0) for k in (3101,3102,3201)} } "
+            f"rows={db107_rows2} coin={db107_snap2['coin']} "
+            f"db_gold={db107_db_gold2}")
+        db107.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=55000 WHERE id=?", (db107_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        db107 = login(args.port, db107_acct)
+        db107_full = diamond_batch_combine(db107, [3102])
+        db107_bag3 = dict(bag_items(db107))
+        db107_snap3 = role_snapshot(db107)
+        con = sqlite3.connect(args.db)
+        db107_rows3 = dict(con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "ORDER BY item_id", (db107_uid,)).fetchall())
+        db107_db_gold3 = con.execute(
+            "SELECT gold FROM role WHERE id=?", (db107_uid,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_diamond_batch_combine second pass consumes 3x3102 for 50000 "
+            "金币 and persists 3201 + 5000 金币",
+            db107_full == (1, True)
+            and db107_bag3.get(3101, 0) == 0
+            and db107_bag3.get(3102, 0) == 0
+            and db107_bag3.get(3201, 0) == 1
+            and db107_snap3["coin"] == 5000
+            and db107_rows3.get(3102, 0) == 0
+            and db107_rows3.get(3201) == 1
+            and db107_db_gold3 == 5000,
+            f"status={db107_full} "
+            f"bag={ {k: db107_bag3.get(k, 0) for k in (3101,3102,3201)} } "
+            f"rows={db107_rows3} coin={db107_snap3['coin']} "
+            f"db_gold={db107_db_gold3}")
+        db107.close()
+        server.kill()
+        server.start()
+        db107_reload = login(args.port, db107_acct)
+        db107_reload_bag = dict(bag_items(db107_reload))
+        db107_reload_snap = role_snapshot(db107_reload)
+        db107_reload_again = diamond_batch_combine(db107_reload, [3201])
+        db107_reload_bag_after = dict(bag_items(db107_reload))
+        con = sqlite3.connect(args.db)
+        db107_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "batch-combined 3201 and 5000 金币 survive SIGKILL on schema v68 "
+            "and a lone 3201 answers 3",
+            db107_reload_bag.get(3101, 0) == 0
+            and db107_reload_bag.get(3102, 0) == 0
+            and db107_reload_bag.get(3201, 0) == 1
+            and db107_reload_snap["coin"] == 5000
+            and db107_reload_again == (3, True)
+            and db107_reload_bag_after == db107_reload_bag
+            and db107_reload_version == SCHEMA_VERSION,
+            f"bag={db107_reload_bag} snap={db107_reload_snap} "
+            f"again={db107_reload_again} version={db107_reload_version}")
+        db107_reload.close()
 
     finally:
         server.stop()

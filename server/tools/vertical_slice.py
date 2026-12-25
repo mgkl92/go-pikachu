@@ -857,6 +857,10 @@ SC_ITEM_X_GET = 0x29A3
 #   request {u16 materialTypeID, u16 count} -> reply {u8 status}
 CMD_DIAMOND_COMBINE = 0x5462
 SC_DIAMOND_COMBINE = 0x5463
+# M41 技能宝石批量合成 (0x5471 -> 0x5472):
+#   request {u16 count, count x u64 itemUID} -> reply {u8 status}
+CMD_DIAMOND_BATCH_COMBINE = 0x5471
+SC_DIAMOND_BATCH_COMBINE = 0x5472
 # M41 装备强化 (ItemManager, adjacent request+1):
 #   0x297c cs_item_reinforce {u64 itemUID, u64 gerID}
 #          -> 0x297d {u8 status, status==1: u64 itemUID, u16 level}
@@ -3809,6 +3813,17 @@ def diamond_combine(client: "Client", material_id: int,
     reply = client.call(CMD_DIAMOND_COMBINE,
                         struct.pack(">HH", material_id, count))
     assert reply.cmd == SC_DIAMOND_COMBINE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
+
+
+def diamond_batch_combine(client: "Client",
+                          uids: list[int]) -> tuple[int, bool]:
+    """cs_diamond_batch_combine (0x5471) -> 0x5472 {u8 status}."""
+    body = struct.pack(">H", len(uids))
+    body += b"".join(struct.pack(">Q", uid) for uid in uids)
+    reply = client.call(CMD_DIAMOND_BATCH_COMBINE, body)
+    assert reply.cmd == SC_DIAMOND_BATCH_COMBINE, hex(reply.cmd)
     r = Reader(reply.payload)
     return r.u8(), r.pos == len(r.data)
 
@@ -16398,6 +16413,121 @@ def run(port: int, account: str) -> bool:
         f"bag5={ {k: dc_bag5.get(k, 0) for k in (3101,3102)} } "
         f"coin={dc_snap4['coin']}->{dc_snap5['coin']}")
     dc.close()
+
+    # 28v. M41 技能宝石批量合成 (cs_diamond_batch_combine 0x5471 -> 0x5472).
+    # onResetWnd selects every non-final gem stack in the Type/SType tab and
+    # previews the root-up cascade; the server performs it up to available
+    # 金币, answering 1 full, 8 partial, 2 no target, 3 insufficient gems,
+    # 4 abnormal and 5 no gold, then pushes 0x277D + 0x2984 on 1/8.
+    db = login_extra(account + "db")
+    mail_draw(db, mail_grant(db, MAIL_BOX, MAIL_TID, "db gem 3101", 3101, 2))
+    mail_draw(db, mail_grant(db, MAIL_BOX, MAIL_TID, "db gem 3103", 3103, 1))
+    db_bag0 = dict(bag_items(db))
+    db_snap0 = role_snapshot(db)
+    db_empty = diamond_batch_combine(db, [])
+    db_unknown = diamond_batch_combine(db, [9999])
+    db_final = diamond_batch_combine(db, [3701])
+    db_dup = diamond_batch_combine(db, [3101, 3101])
+    db_mixed = diamond_batch_combine(db, [3101, 3103])
+    db_short = diamond_batch_combine(db, [3101])
+    db_unowned = diamond_batch_combine(db, [3105])
+    db_bag1 = dict(bag_items(db))
+    db_snap1 = role_snapshot(db)
+    failures += not step(
+        "M41 cs_diamond_batch_combine refuses empty/duplicate 4, unknown/final "
+        "2, mixed chain 4 and short/unowned 3 without mutating",
+        db_empty == (4, True) and db_unknown == (2, True)
+        and db_final == (2, True) and db_dup == (4, True)
+        and db_mixed == (4, True) and db_short == (3, True)
+        and db_unowned == (3, True)
+        and db_bag1.get(3101, 0) == db_bag0.get(3101, 0) == 2
+        and db_bag1.get(3103, 0) == db_bag0.get(3103, 0) == 1
+        and db_bag1.get(3102, 0) == db_bag0.get(3102, 0)
+        and db_bag1.get(3201, 0) == db_bag0.get(3201, 0)
+        and db_snap1["coin"] == db_snap0["coin"],
+        f"status=({db_empty},{db_unknown},{db_final},{db_dup},{db_mixed},"
+        f"{db_short},{db_unowned}) "
+        f"bag0={ {k: db_bag0.get(k, 0) for k in (3101,3102,3103,3201)} } "
+        f"bag1={ {k: db_bag1.get(k, 0) for k in (3101,3102,3103,3201)} } "
+        f"coin={db_snap0['coin']}->{db_snap1['coin']}")
+    db.close()
+
+    dbc = login_extra(account + "dbc")
+    mail_draw(dbc, mail_grant(dbc, MAIL_BOX, MAIL_TID, "dbc gem 3101", 3101, 3))
+    mail_draw(dbc, mail_grant(dbc, MAIL_BOX, MAIL_TID, "dbc gem 3102", 3102, 2))
+    mail_draw(dbc, mail_grant(dbc, MAIL_BOX, MAIL_TID, "dbc gold", 20007, 100000))
+    dbc_bag0 = dict(bag_items(dbc))
+    dbc_snap0 = role_snapshot(dbc)
+    dbc_res = diamond_batch_combine(dbc, [3101, 3102])
+    dbc.call(CMD_VERSION)
+    dbc_frames = list(dbc.pushes)
+    dbc.pushes.clear()
+    dbc_bag1 = dict(bag_items(dbc))
+    dbc_snap1 = role_snapshot(dbc)
+    dbc_frame_cmds = {f.cmd for f in dbc_frames}
+    failures += not step(
+        "M41 cs_diamond_batch_combine cascades 3x3101+2x3102 -> 3201 for "
+        "60000 金币 and pushes currency + bag refresh",
+        dbc_res == (1, True)
+        and dbc_bag1.get(3101, 0) == 0
+        and dbc_bag1.get(3102, 0) == 0
+        and dbc_bag1.get(3201, 0) == dbc_bag0.get(3201, 0) + 1
+        and dbc_snap1["coin"] == dbc_snap0["coin"] - 60000
+        and 0x277D in dbc_frame_cmds and 0x2984 in dbc_frame_cmds,
+        f"status={dbc_res} "
+        f"bag0={ {k: dbc_bag0.get(k, 0) for k in (3101,3102,3201)} } "
+        f"bag1={ {k: dbc_bag1.get(k, 0) for k in (3101,3102,3201)} } "
+        f"coin={dbc_snap0['coin']}->{dbc_snap1['coin']} "
+        f"frames={[hex(c) for c in sorted(dbc_frame_cmds)]}")
+    dbc.close()
+
+    dbp = login_extra(account + "dbp")
+    mail_draw(dbp, mail_grant(dbp, MAIL_BOX, MAIL_TID, "dbp gem 3101", 3101, 3))
+    mail_draw(dbp, mail_grant(dbp, MAIL_BOX, MAIL_TID, "dbp gem 3102", 3102, 2))
+    mail_draw(dbp, mail_grant(dbp, MAIL_BOX, MAIL_TID, "dbp gold", 20007, 15000))
+    dbp_bag0 = dict(bag_items(dbp))
+    dbp_snap0 = role_snapshot(dbp)
+    dbp_res = diamond_batch_combine(dbp, [3101, 3102])
+    dbp.call(CMD_VERSION)
+    dbp_frames = list(dbp.pushes)
+    dbp.pushes.clear()
+    dbp_bag1 = dict(bag_items(dbp))
+    dbp_snap1 = role_snapshot(dbp)
+    dbp_frame_cmds = {f.cmd for f in dbp_frames}
+    failures += not step(
+        "M41 cs_diamond_batch_combine stops after the affordable root step, "
+        "answers 8 partial and leaves 3x3102 + 5000 金币",
+        dbp_res == (8, True)
+        and dbp_bag1.get(3101, 0) == 0
+        and dbp_bag1.get(3102, 0) == dbp_bag0.get(3102, 0) + 1 == 3
+        and dbp_bag1.get(3201, 0) == dbp_bag0.get(3201, 0)
+        and dbp_snap1["coin"] == dbp_snap0["coin"] - 10000
+        and 0x277D in dbp_frame_cmds and 0x2984 in dbp_frame_cmds,
+        f"status={dbp_res} "
+        f"bag0={ {k: dbp_bag0.get(k, 0) for k in (3101,3102,3201)} } "
+        f"bag1={ {k: dbp_bag1.get(k, 0) for k in (3101,3102,3201)} } "
+        f"coin={dbp_snap0['coin']}->{dbp_snap1['coin']} "
+        f"frames={[hex(c) for c in sorted(dbp_frame_cmds)]}")
+    dbp.close()
+
+    dbg = login_extra(account + "dbg")
+    mail_draw(dbg, mail_grant(dbg, MAIL_BOX, MAIL_TID, "dbg gem 3101", 3101, 3))
+    dbg_bag0 = dict(bag_items(dbg))
+    dbg_snap0 = role_snapshot(dbg)
+    dbg_res = diamond_batch_combine(dbg, [3101])
+    dbg_bag1 = dict(bag_items(dbg))
+    dbg_snap1 = role_snapshot(dbg)
+    failures += not step(
+        "M41 cs_diamond_batch_combine answers 5 when 金币 cannot afford the "
+        "first 10000 combine and keeps 3x3101",
+        dbg_res == (5, True)
+        and dbg_bag1.get(3101, 0) == dbg_bag0.get(3101, 0) == 3
+        and dbg_bag1.get(3102, 0) == dbg_bag0.get(3102, 0)
+        and dbg_snap1["coin"] == dbg_snap0["coin"],
+        f"status={dbg_res} bag0={dbg_bag0.get(3101)} "
+        f"bag1={dbg_bag1.get(3101)} coin={dbg_snap0['coin']}->"
+        f"{dbg_snap1['coin']}")
+    dbg.close()
 
     viewer.close()
     client.close()

@@ -2614,6 +2614,21 @@ inline constexpr uint8_t kDiamondCombineNoMaterial = 3;
 inline constexpr uint8_t kDiamondCombineInvalid = 4;
 inline constexpr uint8_t kDiamondCombineNoGold = 5;
 inline constexpr uint32_t kDiamondCombineMaterialCost = 3;
+// 技能宝石批量合成 (ItemManager cs_diamond_batch_combine 0x5471 ->
+// sc_diamond_batch_combine 0x5472). Request {u16 count, count x u64 itemUID};
+// the client selects every non-final gem stack in the current Type/SType tab.
+// Reply is one status byte: 1 技能宝石批量合成成功, 2 没有对应的目标技能宝石,
+// 3 技能宝石不足, 4 异常, 5 消耗金币不足, 8 技能宝石部分合成成功. The server
+// cascades 3-for-1 from the chain root upward, spending as much on the next
+// level's coin as the role can afford; a shortfall after some combines is 8.
+inline constexpr uint16_t kCmdDiamondBatchCombine = 0x5471;
+inline constexpr uint16_t kScDiamondBatchCombine = 0x5472;
+inline constexpr uint8_t kDiamondBatchCombineOk = 1;
+inline constexpr uint8_t kDiamondBatchCombineNoTarget = 2;
+inline constexpr uint8_t kDiamondBatchCombineNoMaterial = 3;
+inline constexpr uint8_t kDiamondBatchCombineInvalid = 4;
+inline constexpr uint8_t kDiamondBatchCombineNoGold = 5;
+inline constexpr uint8_t kDiamondBatchCombinePartial = 8;
 // M41 equipment reinforcement (ItemManager cs_item_reinforce 0x297C ->
 // sc_item_reinforce 0x297D). Request {u64 itemUID, u64 gerID}; reply status 1
 // carries {u64 itemUID, u16 newLevel}. Status codes mirror
@@ -3723,6 +3738,8 @@ class World {
   void OnItemAutoUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemXGet(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDiamondCombine(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDiamondBatchCombine(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
   void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);

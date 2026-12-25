@@ -2419,6 +2419,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemAutoUpEquip: OnItemAutoUpEquip(session, in, out); break;
     case kCmdItemXGet: OnItemXGet(session, in, out); break;
     case kCmdDiamondCombine: OnDiamondCombine(session, in, out); break;
+    case kCmdDiamondBatchCombine:
+      OnDiamondBatchCombine(session, in, out);
+      break;
     case kCmdItemReinforce: OnItemReinforce(session, in, out); break;
     case kCmdItemMaxReinforce: OnItemMaxReinforce(session, in, out); break;
     case kCmdItemEnchant: OnItemEnchant(session, in, out); break;
@@ -7021,6 +7024,253 @@ void World::OnDiamondCombine(SessionState* session, SerBuffer* in,
               role == nullptr ? -1LL : static_cast<long long>(role->id),
               material_id, target_id, static_cast<unsigned>(count),
               static_cast<unsigned long long>(gold_cost),
+              static_cast<unsigned>(status));
+}
+
+void World::OnDiamondBatchCombine(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint16_t uid_count = 0;
+  uint8_t status = kDiamondBatchCombineInvalid;
+  std::vector<uint32_t> uids;
+  if (role != nullptr && catalog_ != nullptr && in->ReadU16(&uid_count) &&
+      uid_count != 0) {
+    bool read_ok = true;
+    uids.reserve(uid_count);
+    std::unordered_set<uint32_t> seen;
+    for (uint16_t i = 0; i < uid_count; ++i) {
+      uint64_t raw = 0;
+      if (!in->ReadU64(&raw) || raw == 0 || raw > UINT32_MAX) {
+        read_ok = false;
+        break;
+      }
+      const uint32_t id = static_cast<uint32_t>(raw);
+      if (!seen.insert(id).second) {
+        read_ok = false;
+        break;
+      }
+      uids.push_back(id);
+    }
+    if (!read_ok || uids.empty()) {
+      status = kDiamondBatchCombineInvalid;
+    } else {
+      status = kDiamondBatchCombineOk;
+      bool has_root = false;
+      uint32_t root_id = 0;
+      std::vector<uint32_t> chain;
+      for (size_t i = 0; i < uids.size() && status == kDiamondBatchCombineOk;
+           ++i) {
+        const SkillStoneProto* source =
+            catalog_->FindSkillStone(uids[i]);
+        if (source == nullptr || source->next_id == 0) {
+          status = kDiamondBatchCombineNoTarget;
+          break;
+        }
+        if (role->FindItem(uids[i]) == nullptr) {
+          status = kDiamondBatchCombineNoMaterial;
+          break;
+        }
+        if (!has_root) {
+          uint32_t cursor = uids[i];
+          bool root_found = false;
+          for (int depth = 0; depth < 64; ++depth) {
+            const SkillStoneProto* step =
+                catalog_->FindSkillStone(cursor);
+            if (step == nullptr) break;
+            if (step->pre_id == 0) {
+              root_id = cursor;
+              root_found = true;
+              break;
+            }
+            if (step->pre_id == cursor) break;
+            cursor = step->pre_id;
+          }
+          if (!root_found) {
+            status = kDiamondBatchCombineInvalid;
+            break;
+          }
+          uint32_t walk = root_id;
+          bool chain_ok = true;
+          for (int depth = 0; depth < 64; ++depth) {
+            const SkillStoneProto* step = catalog_->FindSkillStone(walk);
+            if (step == nullptr) {
+              chain_ok = false;
+              break;
+            }
+            chain.push_back(walk);
+            if (step->next_id == 0) break;
+            if (std::find(chain.begin(), chain.end(), step->next_id) !=
+                chain.end()) {
+              chain_ok = false;
+              break;
+            }
+            if (catalog_->FindItem(step->next_id) == nullptr) {
+              status = kDiamondBatchCombineNoTarget;
+              break;
+            }
+            walk = step->next_id;
+          }
+          if (!chain_ok || (status == kDiamondBatchCombineOk &&
+                            chain.size() < 2)) {
+            status = kDiamondBatchCombineInvalid;
+            break;
+          }
+          if (status != kDiamondBatchCombineOk) break;
+          has_root = true;
+        }
+        if (std::find(chain.begin(), chain.end(), uids[i]) == chain.end()) {
+          status = kDiamondBatchCombineInvalid;
+          break;
+        }
+      }
+      if (status == kDiamondBatchCombineOk) {
+        std::vector<uint64_t> initial(chain.size(), 0);
+        for (uint32_t id : uids) {
+          const size_t idx = static_cast<size_t>(
+              std::find(chain.begin(), chain.end(), id) - chain.begin());
+          const ItemStack* stack = role->FindItem(id);
+          initial[idx] = stack == nullptr ? 0 : stack->count;
+        }
+        std::vector<uint64_t> final_counts(chain.size(), 0);
+        uint64_t remaining_gold =
+            role->gold > 0 ? static_cast<uint64_t>(role->gold) : 0;
+        uint64_t total_cost = 0;
+        uint64_t done = 0;
+        uint64_t carry = 0;
+        bool shortfall = false;
+        for (size_t i = 0; i < chain.size(); ++i) {
+          const uint64_t available = initial[i] + carry;
+          if (i + 1 == chain.size()) {
+            final_counts[i] = available;
+            break;
+          }
+          const SkillStoneProto* target =
+              catalog_->FindSkillStone(chain[i + 1]);
+          const uint64_t unit_cost =
+              target == nullptr ? 0 : target->coin;
+          const uint64_t possible = available / kDiamondCombineMaterialCost;
+          uint64_t take = possible;
+          if (possible > 0 && unit_cost > 0) {
+            const uint64_t affordable = remaining_gold / unit_cost;
+            take = std::min(possible, affordable);
+            remaining_gold -= take * unit_cost;
+            total_cost += take * unit_cost;
+          }
+          done += take;
+          final_counts[i] =
+              available - take * kDiamondCombineMaterialCost;
+          carry = take;
+          if (take < possible) {
+            shortfall = true;
+            if (i + 1 < chain.size()) {
+              final_counts[i + 1] = initial[i + 1] + carry;
+              for (size_t j = i + 2; j < chain.size(); ++j) {
+                final_counts[j] = initial[j];
+              }
+            }
+            break;
+          }
+        }
+        bool overflow = false;
+        for (uint64_t value : final_counts) {
+          if (value > UINT32_MAX) overflow = true;
+        }
+        if (overflow) {
+          status = kDiamondBatchCombineInvalid;
+        } else if (done == 0) {
+          status = shortfall ? kDiamondBatchCombineNoGold
+                             : kDiamondBatchCombineNoMaterial;
+        } else {
+          const uint8_t success_status =
+              shortfall ? kDiamondBatchCombinePartial
+                        : kDiamondBatchCombineOk;
+          const std::vector<ItemStack> old_items = role->items;
+          const std::map<uint32_t, EquipRecord> old_equips = role->equips;
+          const std::map<uint32_t, uint16_t> old_levels = role->item_levels;
+          const std::map<uint32_t, ItemEnchantState> old_enchants =
+              role->item_enchants;
+          const std::map<uint32_t, uint16_t> old_up_stars =
+              role->item_up_stars;
+          const std::map<uint32_t, uint8_t> old_ranks = role->item_ranks;
+          const std::map<uint32_t, uint8_t> old_legends = role->item_legends;
+          const std::map<uint32_t, uint32_t> old_exps = role->item_exps;
+          const std::map<uint32_t, uint32_t> old_rank_over_tims =
+              role->item_rank_over_tims;
+          const bool old_equips_dirty = role->equips_dirty;
+          const bool old_levels_dirty = role->item_levels_dirty;
+          const bool old_enchants_dirty = role->item_enchants_dirty;
+          const bool old_up_stars_dirty = role->item_up_stars_dirty;
+          const bool old_ranks_dirty = role->item_ranks_dirty;
+          const bool old_legends_dirty = role->item_legends_dirty;
+          const bool old_exps_dirty = role->item_exps_dirty;
+          const bool old_rank_over_tims_dirty =
+              role->item_rank_over_tims_dirty;
+          const int64_t old_gold = role->gold;
+          auto restore = [&]() {
+            role->items = old_items;
+            role->equips = old_equips;
+            role->item_levels = old_levels;
+            role->item_enchants = old_enchants;
+            role->item_up_stars = old_up_stars;
+            role->item_ranks = old_ranks;
+            role->item_legends = old_legends;
+            role->item_exps = old_exps;
+            role->item_rank_over_tims = old_rank_over_tims;
+            role->equips_dirty = old_equips_dirty;
+            role->item_levels_dirty = old_levels_dirty;
+            role->item_enchants_dirty = old_enchants_dirty;
+            role->item_up_stars_dirty = old_up_stars_dirty;
+            role->item_ranks_dirty = old_ranks_dirty;
+            role->item_legends_dirty = old_legends_dirty;
+            role->item_exps_dirty = old_exps_dirty;
+            role->item_rank_over_tims_dirty = old_rank_over_tims_dirty;
+            role->gold = old_gold;
+          };
+          bool changed = true;
+          for (size_t i = 0; i < chain.size() && changed; ++i) {
+            if (final_counts[i] < initial[i]) {
+              const uint64_t delta = initial[i] - final_counts[i];
+              if (delta > UINT32_MAX ||
+                  !role->ConsumeItem(chain[i],
+                                     static_cast<uint32_t>(delta))) {
+                changed = false;
+              }
+            }
+          }
+          for (size_t i = 0; i < chain.size() && changed; ++i) {
+            if (final_counts[i] > initial[i]) {
+              const uint64_t delta = final_counts[i] - initial[i];
+              if (delta > UINT32_MAX ||
+                  !role->AddItem(chain[i], static_cast<uint32_t>(delta))) {
+                changed = false;
+              }
+            }
+          }
+          if (changed) {
+            role->gold -= static_cast<int64_t>(total_cost);
+            if (repository_ != nullptr && repository_->SaveRole(*role)) {
+              status = success_status;
+            } else {
+              restore();
+              status = kDiamondBatchCombineInvalid;
+            }
+          } else {
+            restore();
+            status = kDiamondBatchCombineInvalid;
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kDiamondBatchCombineOk ||
+      status == kDiamondBatchCombinePartial) {
+    PushCurrency(session, /*pre_push=*/false);
+    PushBagRefresh(session, /*pre_push=*/false);
+  }
+  std::printf("[world] diamond batch_combine role=%lld uids=%u status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              static_cast<unsigned>(uid_count),
               static_cast<unsigned>(status));
 }
 
