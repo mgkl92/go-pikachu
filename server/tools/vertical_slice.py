@@ -1073,6 +1073,25 @@ EXCLUE_EQUIP_FAILED = 5
 EXCLUE_EQUIP_STAR4_ITEM = 34101
 EXCLUE_EQUIP_STAR7_ITEM = 34401
 EXCLUE_EQUIP_COST_ITEM = 34100
+# 日常奖励面板 (TK_LayerDailyReward): 0x2af9 -> 0x2afa {u16 n, n x {u8 type,
+# u8 value, u8 isGet}}; 0x2afd {u8 type} -> 0x2afe {u8 status[, u8 type,
+# u8 value, u8 isGet]}. type 1 = title reward (reward_title row 0), type 2 =
+# daily login reward (reward_daily row 1..30 then 31..90 loop).
+CMD_DAILY_GET_LIST = 0x2AF9
+SC_DAILY_GET_LIST = 0x2AFA
+CMD_DAILY_DRAW = 0x2AFD
+SC_DAILY_DRAW = 0x2AFE
+DAILY_TYPE_TITLE = 1
+DAILY_TYPE_DAILY = 2
+DAILY_DRAW_OK = 1
+DAILY_DRAW_INVALID = 2
+DAILY_DRAW_ALREADY = 3
+DAILY_DRAW_NO_CONFIG = 4
+DAILY_DRAW_FAILED = 5
+DAILY_TITLE_BADGE = 100
+DAILY_DAY1_ITEMS = (20001, 20002)
+DAILY_DAY1_COUNT = 3
+DAILY_DAY1_BADGE = 1000
 #   cs_carlos_sign 0x39d1 (empty) -> 0x39d2 (u8 status, u32 challengesLeft)
 #   cs_carlos_attack 0x39e8 (u32 roleID, u32 serverID, u8 targetID) -> 0x39e9
 #   cs_carlos_unrequest 0x39ff (empty) -> 0x3a00 (u8 status)
@@ -1504,6 +1523,30 @@ def exclue_equip_levelup(client: "Client", item_uid: int, cost_id: int,
     assert reply.cmd == SC_EXCLUE_EQUIP_LEVELUP, hex(reply.cmd)
     r = Reader(reply.payload)
     return r.u8(), r.pos == len(r.data)
+
+
+def read_daily_reward_list(
+        client: "Client") -> tuple[list[tuple[int, int, int]], bool]:
+    """cs_daily_get_list (0x2af9) -> 0x2afa {u16 n, n x (u8 type, value, isGet)}."""
+    reply = client.call(CMD_DAILY_GET_LIST)
+    assert reply.cmd == SC_DAILY_GET_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    rows = [(r.u8(), r.u8(), r.u8()) for _ in range(r.u16())]
+    return rows, r.pos == len(r.data)
+
+
+def daily_draw(
+        client: "Client", reward_type: int
+) -> tuple[int, tuple[int, int, int] | None, bool]:
+    """cs_daily_draw (0x2afd) -> 0x2afe. Success carries (type, value, isGet)."""
+    reply = client.call(CMD_DAILY_DRAW, struct.pack(">B", reward_type))
+    assert reply.cmd == SC_DAILY_DRAW, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    data = None
+    if status == DAILY_DRAW_OK:
+        data = (r.u8(), r.u8(), r.u8())
+    return status, data, r.pos == len(r.data)
 
 
 def read_karos_plane_state(r: "Reader") -> dict:
@@ -16738,6 +16781,67 @@ def run(port: int, account: str) -> bool:
         f"level={ex7_levels.get(EXCLUE_EQUIP_STAR7_ITEM)} "
         f"exp={ex7_exps.get(EXCLUE_EQUIP_STAR7_ITEM)}")
     ex7.close()
+
+    # 28z. M41 日常奖励面板 (TK_LayerDailyReward / PM_ChampionshipFunctionDialog):
+    # 0x2af9 -> 0x2afa {u16 n, n x (u8 type, u8 value, u8 isGet)};
+    # 0x2afd {u8 type} -> 0x2afe {u8 status} (+ type/value/isGet on status 1).
+    da = login_extra(account + "da")
+    da_snap0 = role_snapshot(da)
+    da_list0, da_list0_tail = read_daily_reward_list(da)
+    da_bad0 = daily_draw(da, 0)
+    da_bad3 = daily_draw(da, 3)
+    da_list1, da_list1_tail = read_daily_reward_list(da)
+    da_title = daily_draw(da, DAILY_TYPE_TITLE)
+    da_snap1 = role_snapshot(da)
+    da_list2, da_list2_tail = read_daily_reward_list(da)
+    da_title_again = daily_draw(da, DAILY_TYPE_TITLE)
+    da_snap2 = role_snapshot(da)
+    failures += not step(
+        "M41 cs_daily_get_list lists title + day1 rewards, cs_daily_draw "
+        "refuses invalid types, pays the title badge and refuses a second claim",
+        da_list0 == [(DAILY_TYPE_TITLE, 0, 0), (DAILY_TYPE_DAILY, 1, 0)]
+        and da_list0_tail
+        and da_bad0 == (DAILY_DRAW_INVALID, None, True)
+        and da_bad3 == (DAILY_DRAW_INVALID, None, True)
+        and da_list1 == da_list0 and da_list1_tail
+        and da_title == (DAILY_DRAW_OK, (DAILY_TYPE_TITLE, 0, 1), True)
+        and da_snap1["badge"] == da_snap0["badge"] + DAILY_TITLE_BADGE
+        and da_list2 == [(DAILY_TYPE_TITLE, 0, 1), (DAILY_TYPE_DAILY, 1, 0)]
+        and da_list2_tail
+        and da_title_again == (DAILY_DRAW_ALREADY, None, True)
+        and da_snap2["badge"] == da_snap1["badge"],
+        f"list0={da_list0}/{da_list0_tail} invalid=({da_bad0},{da_bad3}) "
+        f"list1={da_list1}/{da_list1_tail} title={da_title} "
+        f"badge={da_snap0['badge']}->{da_snap1['badge']}->{da_snap2['badge']} "
+        f"list2={da_list2}/{da_list2_tail} again={da_title_again}")
+    da_bag0 = dict(bag_items(da))
+    da_day1 = daily_draw(da, DAILY_TYPE_DAILY)
+    da_bag1 = dict(bag_items(da))
+    da_snap3 = role_snapshot(da)
+    da_list3, da_list3_tail = read_daily_reward_list(da)
+    da_day1_again = daily_draw(da, DAILY_TYPE_DAILY)
+    da_bag2 = dict(bag_items(da))
+    da_snap4 = role_snapshot(da)
+    failures += not step(
+        "M41 cs_daily_draw type 2 pays reward_daily day 1 (20001/20002 x3 + "
+        "1000 badge), updates the list to claimed and refuses a second draw",
+        da_day1 == (DAILY_DRAW_OK, (DAILY_TYPE_DAILY, 1, 1), True)
+        and da_bag1.get(20001, 0) == da_bag0.get(20001, 0) + DAILY_DAY1_COUNT
+        and da_bag1.get(20002, 0) == da_bag0.get(20002, 0) + DAILY_DAY1_COUNT
+        and da_snap3["badge"] == da_snap2["badge"] + DAILY_DAY1_BADGE
+        and da_list3 == [(DAILY_TYPE_TITLE, 0, 1), (DAILY_TYPE_DAILY, 1, 1)]
+        and da_list3_tail
+        and da_day1_again == (DAILY_DRAW_ALREADY, None, True)
+        and da_bag2.get(20001, 0) == da_bag1.get(20001, 0)
+        and da_bag2.get(20002, 0) == da_bag1.get(20002, 0)
+        and da_snap4["badge"] == da_snap3["badge"],
+        f"day1={da_day1} bag0="
+        f"{(da_bag0.get(20001), da_bag0.get(20002))} bag1="
+        f"{(da_bag1.get(20001), da_bag1.get(20002))} bag2="
+        f"{(da_bag2.get(20001), da_bag2.get(20002))} "
+        f"badge={da_snap2['badge']}->{da_snap3['badge']}->{da_snap4['badge']} "
+        f"list3={da_list3}/{da_list3_tail} again={da_day1_again}")
+    da.close()
 
     viewer.close()
     client.close()

@@ -722,6 +722,15 @@ struct Role {
   uint32_t legacy_sign_last_day = 0;
   std::unordered_set<uint8_t> legacy_sign_sums;
   bool legacy_sign_dirty = false;
+  // 日常奖励面板 (M41 切片 24, schema v69). `daily_reward_claimed_day` is the
+  // local YYYYMMDD of the last type-2 claim; `daily_reward_generic_id` is the
+  // xml/item/reward_daily row (0 = none yet, 1..30 first month, 31..90 the
+  // repeating 5-day loop) paid by that claim. `daily_reward_title_mask` flips
+  // bit i once the xml/item/reward_title row i (0..9) has been paid.
+  uint32_t daily_reward_claimed_day = 0;
+  uint8_t daily_reward_generic_id = 0;
+  uint16_t daily_reward_title_mask = 0;
+  bool daily_reward_dirty = false;
   // Months (`YYYYMM`, local) whose monthly box was already claimed, 1 byte each.
   std::unordered_map<uint32_t, uint8_t> daily_sign_months;
   bool daily_sign_months_dirty = false;

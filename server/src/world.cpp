@@ -401,6 +401,28 @@ GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries)
   return granted;
 }
 
+// xml/item/reward_daily mixes type-1 items/currencies with type-2 spirit
+// templates. Currencies/items keep the GrantRewards path; spirits spawn Ger rows
+// like home cirrus and the ticket shop do (cap 200 owned spirits). `entries`
+// must outlive the returned GrantedRewards because `items` points into it.
+GrantedRewards GrantDailyRewards(Role* role, const Catalog& catalog,
+                                 const std::vector<RewardEntry>& entries) {
+  GrantedRewards granted = GrantRewards(role, entries);
+  for (const RewardEntry& entry : entries) {
+    if (entry.type != 2) continue;
+    const GerProto* proto = catalog.FindAnyGer(entry.value);
+    if (proto == nullptr) continue;
+    for (uint32_t i = 0; i < entry.count && role->gers.size() < 200; ++i) {
+      Ger ger;
+      ger.type_id = proto->type_id;
+      ger.star = proto->star;
+      role->gers.push_back(ger);
+      granted.new_ger_indices.push_back(role->gers.size() - 1);
+    }
+  }
+  return granted;
+}
+
 // PM_RewardInfo::Read @0x11e9adc: five u32 counters, then a pItemView list and a
 // p_ger_view list. pItemView::read @0x1e9cab4 is typeID/level/rank/num.
 // This is also the `p_reward` block TK_RewardData::init @0x1e2c97c reads: the
@@ -2385,6 +2407,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdKarosPlaneChange: OnKarosPlaneChange(session, in, out); break;
     case kCmdPlaneEquipInfo: OnPlaneEquipInfo(session, in, out); break;
     case kCmdPlaneItemEquip: OnPlaneItemEquip(session, in, out); break;
+    case kCmdDailyGetList: OnDailyGetList(session, in, out); break;
+    case kCmdDailyDraw: OnDailyDraw(session, in, out); break;
     case kCmdExclueEquipFlag: OnExclueEquipFlag(session, in, out); break;
     case kCmdExclueEquipLevelUp: OnExclueEquipLevelUp(session, in, out); break;
     case kCmdPlaneEquip: OnPlaneEquip(session, in, out); break;
@@ -22107,6 +22131,194 @@ void World::OnPlaneItemEquip(SessionState* session, SerBuffer* in, SerBuffer* ou
   }
   std::printf("[world] plane item equip role=%lld rows=%zu\n",
               static_cast<long long>(role->id), rows.size());
+}
+
+void World::OnDailyGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_daily_get_list 0x2AF9 has no body
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  const uint32_t today = LocalDay(static_cast<int64_t>(std::time(nullptr)));
+  const bool daily_claimed = role->daily_reward_claimed_day == today;
+  // ItemManager::sc_daily_get_list: u16 n, n x {u8 type, u8 value, u8 isGet}.
+  // type 1 is the title reward (reward_title row 0 for the MVP title);
+  // type 2 is today's daily login reward. When today's row is already claimed
+  // `value` stays on the claimed id; otherwise it names the next row so the
+  // panel's 29-cell table starts at tomorrow's reward (array index == id).
+  out->WriteU16(2);
+  out->WriteU8(kDailyRewardTypeTitle);
+  out->WriteU8(kDailyRewardTitleId);
+  out->WriteU8((role->daily_reward_title_mask &
+                (1u << kDailyRewardTitleId)) != 0
+                   ? 1
+                   : 0);
+  uint8_t daily_id = role->daily_reward_generic_id;
+  if (!daily_claimed) {
+    if (daily_id == 0) {
+      daily_id = 1;
+    } else if (daily_id == 30 || daily_id >= kDailyRewardLastId) {
+      daily_id = kDailyRewardLoopStart;
+    } else {
+      daily_id = static_cast<uint8_t>(daily_id + 1);
+    }
+  }
+  out->WriteU8(kDailyRewardTypeDaily);
+  out->WriteU8(daily_id);
+  out->WriteU8(daily_claimed ? 1 : 0);
+  std::printf("[world] daily get list role=%lld today=%u title_get=%u daily=%u "
+              "daily_get=%u\n",
+              static_cast<long long>(role->id), today,
+              (role->daily_reward_title_mask & 1u) != 0 ? 1u : 0u,
+              static_cast<unsigned>(daily_id), daily_claimed ? 1u : 0u);
+}
+
+void World::OnDailyDraw(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  // cs_daily_draw 0x2AFD is {u8 type}: 1 = title reward
+  // (PM_ChampionshipFunctionDialog::OnClickReward), 2 = daily login reward
+  // (TK_LayerDailyReward::onCommitClicked). Success replies {status=1, type,
+  // value, isGet=1}; failures only carry the status byte.
+  uint8_t type = 0;
+  Role* role = RoleOf(session);
+  uint8_t status = kDailyDrawInvalid;
+  uint8_t value = 0;
+  if (role != nullptr && catalog_ != nullptr && in->ReadU8(&type)) {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const uint32_t today = LocalDay(now);
+    const uint32_t title_bit = 1u << kDailyRewardTitleId;
+    if (type == kDailyRewardTypeTitle) {
+      value = kDailyRewardTitleId;
+      const std::vector<RewardEntry>* entries =
+          catalog_->FindTitleReward(kDailyRewardTitleId);
+      if ((role->daily_reward_title_mask & title_bit) != 0) {
+        status = kDailyDrawAlready;
+      } else if (entries == nullptr || entries->empty()) {
+        status = kDailyDrawNoConfig;
+      } else {
+        const std::vector<ItemStack> old_items = role->items;
+        const std::vector<Ger> old_gers = role->gers;
+        const int64_t old_gold = role->gold;
+        const int64_t old_diamond = role->diamond;
+        const uint64_t old_badge = role->badge;
+        const uint32_t old_pvp_point = role->pvp_point;
+        const uint16_t old_title_mask = role->daily_reward_title_mask;
+        const bool old_dirty = role->daily_reward_dirty;
+        role->daily_reward_title_mask =
+            static_cast<uint16_t>(role->daily_reward_title_mask | title_bit);
+        role->daily_reward_dirty = true;
+        const GerBookOwnedState book_before =
+            CaptureGerBookOwnedState(*role, *catalog_);
+        const GrantedRewards granted = GrantDailyRewards(role, *catalog_, *entries);
+        if (repository_ != nullptr && !repository_->SaveRole(*role)) {
+          role->items = old_items;
+          role->gers = old_gers;
+          role->gold = old_gold;
+          role->diamond = old_diamond;
+          role->badge = old_badge;
+          role->pvp_point = old_pvp_point;
+          role->daily_reward_title_mask = old_title_mask;
+          role->daily_reward_dirty = old_dirty;
+          status = kDailyDrawFailed;
+        } else {
+          status = kDailyDrawOk;
+          PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+          if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+              granted.medal != 0) {
+            PushCurrency(session, /*pre_push=*/true);
+          }
+          PushGersNew(session, *role, granted.new_ger_indices,
+                      /*pre_push=*/true);
+          if (!granted.new_ger_indices.empty()) {
+            PushGerBookAcquired(role->id, book_before.rows,
+                                book_before.dept_levels, *role);
+          }
+          std::printf("[world] daily draw role=%lld type=title value=%u badge=%u\n",
+                      static_cast<long long>(role->id),
+                      static_cast<unsigned>(value), granted.badge);
+        }
+      }
+    } else if (type == kDailyRewardTypeDaily) {
+      if (role->daily_reward_claimed_day == today) {
+        status = kDailyDrawAlready;
+        value = role->daily_reward_generic_id;
+      } else {
+        uint8_t next_id = role->daily_reward_generic_id;
+        if (next_id == 0) {
+          next_id = 1;
+        } else if (next_id == 30 || next_id >= kDailyRewardLastId) {
+          next_id = kDailyRewardLoopStart;
+        } else {
+          next_id = static_cast<uint8_t>(next_id + 1);
+        }
+        value = next_id;
+        const std::vector<RewardEntry>* entries =
+            catalog_->FindDailyReward(next_id);
+        if (entries == nullptr || entries->empty()) {
+          status = kDailyDrawNoConfig;
+        } else {
+          const std::vector<ItemStack> old_items = role->items;
+          const std::vector<Ger> old_gers = role->gers;
+          const int64_t old_gold = role->gold;
+          const int64_t old_diamond = role->diamond;
+          const uint64_t old_badge = role->badge;
+          const uint32_t old_pvp_point = role->pvp_point;
+          const uint32_t old_day = role->daily_reward_claimed_day;
+          const uint8_t old_generic = role->daily_reward_generic_id;
+          const bool old_dirty = role->daily_reward_dirty;
+          role->daily_reward_claimed_day = today;
+          role->daily_reward_generic_id = next_id;
+          role->daily_reward_dirty = true;
+          const GerBookOwnedState book_before =
+              CaptureGerBookOwnedState(*role, *catalog_);
+          const GrantedRewards granted =
+              GrantDailyRewards(role, *catalog_, *entries);
+          if (repository_ != nullptr && !repository_->SaveRole(*role)) {
+            role->items = old_items;
+            role->gers = old_gers;
+            role->gold = old_gold;
+            role->diamond = old_diamond;
+            role->badge = old_badge;
+            role->pvp_point = old_pvp_point;
+            role->daily_reward_claimed_day = old_day;
+            role->daily_reward_generic_id = old_generic;
+            role->daily_reward_dirty = old_dirty;
+            status = kDailyDrawFailed;
+          } else {
+            status = kDailyDrawOk;
+            PushItems(session, granted.items, granted.new_items,
+                      /*pre_push=*/true);
+            if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+                granted.medal != 0) {
+              PushCurrency(session, /*pre_push=*/true);
+            }
+            PushGersNew(session, *role, granted.new_ger_indices,
+                        /*pre_push=*/true);
+            if (!granted.new_ger_indices.empty()) {
+              PushGerBookAcquired(role->id, book_before.rows,
+                                  book_before.dept_levels, *role);
+            }
+            std::printf("[world] daily draw role=%lld type=daily value=%u "
+                        "coin=%u diamond=%u badge=%u items=%zu gers=%zu\n",
+                        static_cast<long long>(role->id),
+                        static_cast<unsigned>(value), granted.coin,
+                        granted.gold, granted.badge, granted.items.size(),
+                        granted.new_ger_indices.size());
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kDailyDrawOk) {
+    out->WriteU8(type);
+    out->WriteU8(value);
+    out->WriteU8(1);  // isGet
+  } else {
+    std::printf("[world] daily draw role=%lld type=%u status=%u\n",
+                role == nullptr ? -1LL : static_cast<long long>(role->id),
+                static_cast<unsigned>(type), static_cast<unsigned>(status));
+  }
 }
 
 void World::OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out) {

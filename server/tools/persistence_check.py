@@ -414,6 +414,14 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             EXCLUE_EQUIP_NO_ITEM, EXCLUE_EQUIP_NO_COST,
                             EXCLUE_EQUIP_MAX_LEVEL,
                             EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM,
+                            CMD_DAILY_GET_LIST, SC_DAILY_GET_LIST,
+                            CMD_DAILY_DRAW, SC_DAILY_DRAW,
+                            DAILY_TYPE_TITLE, DAILY_TYPE_DAILY,
+                            DAILY_DRAW_OK, DAILY_DRAW_INVALID,
+                            DAILY_DRAW_ALREADY,
+                            DAILY_TITLE_BADGE, DAILY_DAY1_COUNT,
+                            DAILY_DAY1_BADGE,
+                            read_daily_reward_list, daily_draw,
                             exclue_equip_flag, exclue_equip_levelup,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
@@ -466,7 +474,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 68
+SCHEMA_VERSION = 69
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -14306,6 +14314,231 @@ def main() -> int:
             f"exp={ex109_final_exps.get(EXCLUE_EQUIP_STAR4_ITEM)} "
             f"version={ex109_final_version}")
         ex109_final.close()
+
+        print("phase 110: M41 日常奖励面板 cs_daily_get_list/cs_daily_draw "
+              "(0x2AF9/0x2AFD)")
+        da110_acct = account + "da110"
+        da110 = login(args.port, da110_acct)
+        da110_uid = role_snapshot(da110)["uid"]
+        da110_snap0 = role_snapshot(da110)
+        da110_list0, da110_list0_tail = read_daily_reward_list(da110)
+        da110_bad0 = daily_draw(da110, 0)
+        da110_bad3 = daily_draw(da110, 3)
+        da110_title = daily_draw(da110, DAILY_TYPE_TITLE)
+        da110_snap1 = role_snapshot(da110)
+        da110_list1, da110_list1_tail = read_daily_reward_list(da110)
+        da110_title2 = daily_draw(da110, DAILY_TYPE_TITLE)
+        da110_snap2 = role_snapshot(da110)
+        failures += not step(
+            "cs_daily_get_list lists title/day1, daily_draw refuses invalid "
+            "types 2, pays reward_title row 0 (100 badge) once and refuses 3",
+            da110_list0 == [(DAILY_TYPE_TITLE, 0, 0),
+                            (DAILY_TYPE_DAILY, 1, 0)]
+            and da110_list0_tail
+            and da110_bad0 == (DAILY_DRAW_INVALID, None, True)
+            and da110_bad3 == (DAILY_DRAW_INVALID, None, True)
+            and da110_title == (DAILY_DRAW_OK, (DAILY_TYPE_TITLE, 0, 1), True)
+            and da110_snap1["badge"] == da110_snap0["badge"] + DAILY_TITLE_BADGE
+            and da110_list1 == [(DAILY_TYPE_TITLE, 0, 1),
+                                (DAILY_TYPE_DAILY, 1, 0)]
+            and da110_list1_tail
+            and da110_title2 == (DAILY_DRAW_ALREADY, None, True)
+            and da110_snap2["badge"] == da110_snap1["badge"],
+            f"list0={da110_list0}/{da110_list0_tail} invalid="
+            f"({da110_bad0},{da110_bad3}) title={da110_title} "
+            f"badge={da110_snap0['badge']}->{da110_snap1['badge']}->"
+            f"{da110_snap2['badge']} list1={da110_list1}/{da110_list1_tail} "
+            f"again={da110_title2}")
+
+        da110_bag0 = dict(bag_items(da110))
+        da110_day1 = daily_draw(da110, DAILY_TYPE_DAILY)
+        da110_bag1 = dict(bag_items(da110))
+        da110_snap3 = role_snapshot(da110)
+        da110_list2, da110_list2_tail = read_daily_reward_list(da110)
+        da110_day1_again = daily_draw(da110, DAILY_TYPE_DAILY)
+        da110_bag2 = dict(bag_items(da110))
+        con = sqlite3.connect(args.db)
+        da110_role1 = con.execute(
+            "SELECT daily_reward_claimed_day,daily_reward_generic_id,"
+            "daily_reward_title_mask FROM role WHERE id=?",
+            (da110_uid,)).fetchone()
+        con.close()
+        failures += not step(
+            "cs_daily_draw type 2 pays day 1 (20001/20002 x3 + 1000 badge), "
+            "stores day/generic/title mask and refuses a same-day second draw",
+            da110_day1 == (DAILY_DRAW_OK, (DAILY_TYPE_DAILY, 1, 1), True)
+            and da110_bag1.get(20001, 0)
+            == da110_bag0.get(20001, 0) + DAILY_DAY1_COUNT
+            and da110_bag1.get(20002, 0)
+            == da110_bag0.get(20002, 0) + DAILY_DAY1_COUNT
+            and da110_snap3["badge"] == da110_snap2["badge"] + DAILY_DAY1_BADGE
+            and da110_list2 == [(DAILY_TYPE_TITLE, 0, 1),
+                                (DAILY_TYPE_DAILY, 1, 1)]
+            and da110_list2_tail
+            and da110_day1_again == (DAILY_DRAW_ALREADY, None, True)
+            and da110_bag2.get(20001, 0) == da110_bag1.get(20001, 0)
+            and da110_bag2.get(20002, 0) == da110_bag1.get(20002, 0)
+            and da110_role1 is not None and da110_role1[0] != 0
+            and da110_role1[1] == 1 and da110_role1[2] == 1,
+            f"day1={da110_day1} bag0="
+            f"{(da110_bag0.get(20001), da110_bag0.get(20002))} bag1="
+            f"{(da110_bag1.get(20001), da110_bag1.get(20002))} bag2="
+            f"{(da110_bag2.get(20001), da110_bag2.get(20002))} "
+            f"badge={da110_snap2['badge']}->{da110_snap3['badge']} "
+            f"list2={da110_list2}/{da110_list2_tail} again={da110_day1_again} "
+            f"role={da110_role1}")
+        da110.close()
+        server.kill()
+        server.start()
+        da110_reload = login(args.port, da110_acct)
+        da110_reload_list, da110_reload_tail = read_daily_reward_list(da110_reload)
+        da110_reload_title = daily_draw(da110_reload, DAILY_TYPE_TITLE)
+        da110_reload_day = daily_draw(da110_reload, DAILY_TYPE_DAILY)
+        da110_reload_snap = role_snapshot(da110_reload)
+        da110_reload_bag = dict(bag_items(da110_reload))
+        con = sqlite3.connect(args.db)
+        da110_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "claimed title/day reward survive SIGKILL on schema v69 and both "
+            "types answer 3 again",
+            da110_reload_list == [(DAILY_TYPE_TITLE, 0, 1),
+                                  (DAILY_TYPE_DAILY, 1, 1)]
+            and da110_reload_tail
+            and da110_reload_title == (DAILY_DRAW_ALREADY, None, True)
+            and da110_reload_day == (DAILY_DRAW_ALREADY, None, True)
+            and da110_reload_snap["badge"] == da110_snap3["badge"]
+            and da110_reload_bag.get(20001, 0) == da110_bag2.get(20001, 0)
+            and da110_reload_bag.get(20002, 0) == da110_bag2.get(20002, 0)
+            and da110_version == SCHEMA_VERSION,
+            f"list={da110_reload_list}/{da110_reload_tail} "
+            f"title={da110_reload_title} day={da110_reload_day} "
+            f"badge={da110_reload_snap['badge']}/{da110_snap3['badge']} "
+            f"bag={(da110_reload_bag.get(20001), da110_reload_bag.get(20002))}"
+            f" version={da110_version}")
+        da110_reload.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET daily_reward_claimed_day=1,"
+                    "daily_reward_generic_id=1 WHERE id=?", (da110_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        da110_day2 = login(args.port, da110_acct)
+        da110_day2_list0, da110_day2_tail0 = read_daily_reward_list(da110_day2)
+        da110_day2_snap0 = role_snapshot(da110_day2)
+        da110_day2_gers0 = login_summary(da110_day2, da110_acct)["gers"]
+        da110_day2_bag0 = dict(bag_items(da110_day2))
+        da110_day2.pushes.clear()
+        da110_day2_draw = daily_draw(da110_day2, DAILY_TYPE_DAILY)
+        da110_day2_frames = [f.cmd for f in da110_day2.pushes]
+        da110_day2_snap1 = role_snapshot(da110_day2)
+        da110_day2_gers1 = login_summary(da110_day2, da110_acct)["gers"]
+        da110_day2_bag1 = dict(bag_items(da110_day2))
+        da110_day2_list1, da110_day2_tail1 = read_daily_reward_list(da110_day2)
+        da110_day2_again = daily_draw(da110_day2, DAILY_TYPE_DAILY)
+        con = sqlite3.connect(args.db)
+        da110_day2_role = con.execute(
+            "SELECT daily_reward_claimed_day,daily_reward_generic_id,"
+            "daily_reward_title_mask FROM role WHERE id=?",
+            (da110_uid,)).fetchone()
+        da110_day2_gers = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id=? AND type_id=5130",
+            (da110_uid,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "a stale stored day rolls to day 2 (value 2), type 2 pays spirit "
+            "5130 + 20012 x2 + 300 diamonds, pre-pushes 0x28ea and persists",
+            da110_day2_list0 == [(DAILY_TYPE_TITLE, 0, 1),
+                                 (DAILY_TYPE_DAILY, 2, 0)]
+            and da110_day2_tail0
+            and da110_day2_draw == (DAILY_DRAW_OK, (DAILY_TYPE_DAILY, 2, 1), True)
+            and 0x28EA in da110_day2_frames
+            and da110_day2_gers1 == da110_day2_gers0 + 1
+            and da110_day2_snap1["gold"] == da110_day2_snap0["gold"] + 300
+            and da110_day2_bag1.get(20012, 0)
+            == da110_day2_bag0.get(20012, 0) + 2
+            and da110_day2_list1 == [(DAILY_TYPE_TITLE, 0, 1),
+                                     (DAILY_TYPE_DAILY, 2, 1)]
+            and da110_day2_tail1
+            and da110_day2_again == (DAILY_DRAW_ALREADY, None, True)
+            and da110_day2_role is not None and da110_day2_role[0] != 1
+            and da110_day2_role[1] == 2 and da110_day2_role[2] == 1
+            and da110_day2_gers == 1,
+            f"list0={da110_day2_list0}/{da110_day2_tail0} "
+            f"draw={da110_day2_draw} frames="
+            f"{[hex(c) for c in da110_day2_frames]} "
+            f"gers={da110_day2_gers0}->{da110_day2_gers1} "
+            f"gold={da110_day2_snap0['gold']}->{da110_day2_snap1['gold']} "
+            f"bag={(da110_day2_bag0.get(20012), da110_day2_bag1.get(20012))} "
+            f"list1={da110_day2_list1}/{da110_day2_tail1} "
+            f"again={da110_day2_again} role={da110_day2_role} "
+            f"db_gers={da110_day2_gers}")
+        da110_day2.close()
+        server.kill()
+        server.start()
+        da110_day2_reload = login(args.port, da110_acct)
+        da110_day2_reload_list, da110_day2_reload_tail = read_daily_reward_list(
+            da110_day2_reload)
+        da110_day2_reload_again = daily_draw(
+            da110_day2_reload, DAILY_TYPE_DAILY)
+        da110_day2_reload_snap = role_snapshot(da110_day2_reload)
+        da110_day2_reload_gers = login_summary(
+            da110_day2_reload, da110_acct)["gers"]
+        failures += not step(
+            "day 2 claim, spirit 5130, 20012 x2 and 300 diamonds survive "
+            "SIGKILL and the next draw answers 3",
+            da110_day2_reload_list == [(DAILY_TYPE_TITLE, 0, 1),
+                                       (DAILY_TYPE_DAILY, 2, 1)]
+            and da110_day2_reload_tail
+            and da110_day2_reload_again == (DAILY_DRAW_ALREADY, None, True)
+            and da110_day2_reload_gers == da110_day2_gers1
+            and da110_day2_reload_snap["gold"] == da110_day2_snap1["gold"],
+            f"list={da110_day2_reload_list}/{da110_day2_reload_tail} "
+            f"again={da110_day2_reload_again} "
+            f"gers={da110_day2_reload_gers}/{da110_day2_gers1} "
+            f"gold={da110_day2_reload_snap['gold']}/"
+            f"{da110_day2_snap1['gold']}")
+        da110_day2_reload.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET daily_reward_claimed_day=1,"
+                    "daily_reward_generic_id=30 WHERE id=?", (da110_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        da110_wrap30 = login(args.port, da110_acct)
+        da110_wrap30_list, da110_wrap30_tail = read_daily_reward_list(da110_wrap30)
+        failures += not step(
+            "daily reward sequence leaves day 30 for the repeating loop at 31",
+            da110_wrap30_list == [(DAILY_TYPE_TITLE, 0, 1),
+                                  (DAILY_TYPE_DAILY, 31, 0)]
+            and da110_wrap30_tail,
+            f"list={da110_wrap30_list}/{da110_wrap30_tail}")
+        da110_wrap30.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET daily_reward_claimed_day=1,"
+                    "daily_reward_generic_id=90 WHERE id=?", (da110_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        da110_wrap90 = login(args.port, da110_acct)
+        da110_wrap90_list, da110_wrap90_tail = read_daily_reward_list(da110_wrap90)
+        con = sqlite3.connect(args.db)
+        da110_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "daily reward sequence wraps day 90 back to 31 and stays on schema "
+            "v69",
+            da110_wrap90_list == [(DAILY_TYPE_TITLE, 0, 1),
+                                  (DAILY_TYPE_DAILY, 31, 0)]
+            and da110_wrap90_tail
+            and da110_final_version == SCHEMA_VERSION,
+            f"list={da110_wrap90_list}/{da110_wrap90_tail} "
+            f"version={da110_final_version}")
+        da110_wrap90.close()
 
     finally:
         server.stop()

@@ -1330,6 +1330,29 @@ inline constexpr uint8_t kPlaneEquipComposeNotEnough = 4;
 //       thresholds come from xml/ger_exclusive/equip_exp (star 4..7, max level
 //       100). Success pre-pushes 0x2984 + 0x296D so the client's ItemData has the
 //       new level/exp before 0x2986 plays the animation.
+// M41 日常奖励面板 (TK_LayerDailyReward / PM_ChampionshipFunctionDialog):
+//   cs_daily_get_list 0x2AF9 {} -> 0x2AFA {u16 n, n x {u8 type, u8 value, u8 isGet}}
+//       (ItemManager::sc_daily_get_list). The two rows are type 1 = title reward
+//       (`reward_title` row for the role title, 0 here, `value` = row id) and
+//       type 2 = daily login reward (`reward_daily` row id, 1..30 then the
+//       repeating 5-day loop 31..90). isGet flips to 1 once claimed.
+//   cs_daily_draw 0x2AFD {u8 type} -> 0x2AFE: success reads {u8 status=1,
+//       u8 type, u8 value, u8 isGet=1}; any other status is one byte and the
+//       client logs "Daily reward failed. errcode:%d".
+inline constexpr uint16_t kCmdDailyGetList = 0x2AF9;
+inline constexpr uint16_t kScDailyGetList = 0x2AFA;
+inline constexpr uint16_t kCmdDailyDraw = 0x2AFD;
+inline constexpr uint16_t kScDailyDraw = 0x2AFE;
+inline constexpr uint8_t kDailyDrawOk = 1;
+inline constexpr uint8_t kDailyDrawInvalid = 2;
+inline constexpr uint8_t kDailyDrawAlready = 3;
+inline constexpr uint8_t kDailyDrawNoConfig = 4;
+inline constexpr uint8_t kDailyDrawFailed = 5;
+inline constexpr uint8_t kDailyRewardTypeTitle = 1;
+inline constexpr uint8_t kDailyRewardTypeDaily = 2;
+inline constexpr uint8_t kDailyRewardTitleId = 0;
+inline constexpr uint8_t kDailyRewardLastId = 90;
+inline constexpr uint8_t kDailyRewardLoopStart = 31;
 inline constexpr uint16_t kCmdExclueEquipFlag = 0x27A0;
 inline constexpr uint16_t kScExclueEquipFlag = 0x27A1;
 inline constexpr uint16_t kCmdExclueEquipLevelUp = 0x2985;
@@ -3664,6 +3687,8 @@ class World {
   void PushKarosPlaneState(SessionState* session, Role& role, uint32_t now);
   void OnPlaneEquipInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDailyGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDailyDraw(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnExclueEquipLevelUp(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out);

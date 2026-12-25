@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 68;
+constexpr int kSchemaVersion = 69;
 
 namespace {
 
@@ -1471,6 +1471,42 @@ bool Repository::Migrate() {
     version = 68;
     if (!SetUserVersion(version)) return false;
   }
+  // v68 -> v69: 日常奖励面板 (M41 切片 24, `cs_daily_get_list` 0x2AF9 /
+  // `cs_daily_draw` 0x2AFD). The 90-day login reward sequence keeps the last
+  // paid reward id and its local day key, and the ten title rewards are a bitmask.
+  if (version < 69) {
+    // Column presence must be checked: the v36 migration fixture clones a live
+    // v69 database and only rewinds user_version, so a blind ALTER would fail
+    // with "duplicate column name".
+    const std::pair<const char*, const char*> kRoleColumns[] = {
+        {"daily_reward_claimed_day",
+         "ALTER TABLE role ADD COLUMN daily_reward_claimed_day "
+         "INTEGER NOT NULL DEFAULT 0"},
+        {"daily_reward_generic_id",
+         "ALTER TABLE role ADD COLUMN daily_reward_generic_id "
+         "INTEGER NOT NULL DEFAULT 0"},
+        {"daily_reward_title_mask",
+         "ALTER TABLE role ADD COLUMN daily_reward_title_mask "
+         "INTEGER NOT NULL DEFAULT 0"},
+    };
+    for (const auto& [name, sql] : kRoleColumns) {
+      bool present = false;
+      {
+        Statement stmt(db_, "PRAGMA table_info(role)");
+        while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+          const unsigned char* col = sqlite3_column_text(stmt.stmt, 1);
+          if (col != nullptr &&
+              std::string_view(reinterpret_cast<const char*>(col)) == name) {
+            present = true;
+            break;
+          }
+        }
+      }
+      if (!present && !Exec(sql)) return false;
+    }
+    version = 69;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1532,7 +1568,8 @@ std::optional<Role> Repository::LoadRoleByAccount(int64_t account_id) {
       "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
       "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank,coin_buy_times,"
       "ticket,union_coin,resolve_coin,honor,fly_stone,practiceland_point,"
-      "worship_task_id,worship_seq,worship_task_fought,worship_fight_reward "
+      "worship_task_id,worship_seq,worship_task_fought,worship_fight_reward,"
+      "daily_reward_claimed_day,daily_reward_generic_id,daily_reward_title_mask "
       "FROM role WHERE account_id=?1 ORDER BY id LIMIT 1",
       account_id);
 }
@@ -1543,7 +1580,8 @@ std::optional<Role> Repository::LoadRoleById(int64_t role_id) {
       "energy_updated_at,energy_buy_times,guide_state,pvp_rank,pvp_best_rank,"
       "pvp_day,pvp_used,badge,pvp_point,nanm_buff_percent,role_rank,coin_buy_times,"
       "ticket,union_coin,resolve_coin,honor,fly_stone,practiceland_point,"
-      "worship_task_id,worship_seq,worship_task_fought,worship_fight_reward "
+      "worship_task_id,worship_seq,worship_task_fought,worship_fight_reward,"
+      "daily_reward_claimed_day,daily_reward_generic_id,daily_reward_title_mask "
       "FROM role WHERE id=?1 LIMIT 1",
       role_id);
 }
@@ -1587,6 +1625,12 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   role.worship_task_fought =
       static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 29));
   role.worship_fight_reward = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 30));
+  role.daily_reward_claimed_day =
+      static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 31));
+  role.daily_reward_generic_id =
+      static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 32));
+  role.daily_reward_title_mask =
+      static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 33));
 
   LoadGers(&role);
   LoadItems(&role);
@@ -2707,8 +2751,9 @@ bool Repository::SaveRole(Role& role) {
                  "badge=?14,pvp_point=?15,nanm_buff_percent=?16,role_rank=?17,"
                  "coin_buy_times=?18,ticket=?19,union_coin=?20,resolve_coin=?21,"
                  "honor=?22,fly_stone=?23,practiceland_point=?24,worship_task_id=?25,"
-                 "worship_seq=?26,worship_task_fought=?27,worship_fight_reward=?28 "
-                 "WHERE id=?29");
+                 "worship_seq=?26,worship_task_fought=?27,worship_fight_reward=?28,"
+                 "daily_reward_claimed_day=?29,daily_reward_generic_id=?30,"
+                 "daily_reward_title_mask=?31 WHERE id=?32");
   stmt.BindInt(1, role.level);
   stmt.BindInt64(2, role.exp);
   stmt.BindInt64(3, role.gold);
@@ -2737,7 +2782,10 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt64(26, role.worship_seq);
   stmt.BindInt(27, role.worship_task_fought);
   stmt.BindInt64(28, role.worship_fight_reward);
-  stmt.BindInt64(29, role.id);
+  stmt.BindInt64(29, role.daily_reward_claimed_day);
+  stmt.BindInt(30, role.daily_reward_generic_id);
+  stmt.BindInt(31, role.daily_reward_title_mask);
+  stmt.BindInt64(32, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
   const bool formation_ok = SaveFormation(role);
@@ -2822,6 +2870,7 @@ bool Repository::SaveRole(Role& role) {
   role.daily_sign_months_dirty = false;
   role.dsign_lottery_dirty = false;
   role.legacy_sign_dirty = false;
+  role.daily_reward_dirty = false;
   role.task_claims_dirty = false;
   role.daily_counters_dirty = false;
   role.common_flags_dirty = false;

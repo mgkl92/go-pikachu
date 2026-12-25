@@ -164,6 +164,8 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 专属装备 (PM_ExcluEquipManager): flag 0x27a0 -> 0x27a1 and level-up
     // 0x2985 -> 0x2986 both keep request+1; listed explicitly so the client's
     // request/response pairs cannot drift.
+    case 0x2AF9: return 0x2AFA;  // cs_daily_get_list -> sc_daily_get_list
+    case 0x2AFD: return 0x2AFE;  // cs_daily_draw -> sc_daily_draw
     case 0x27A0: return 0x27A1;  // cs_exclue_equip_flag -> sc_exclue_equip_flag
     case 0x2985: return 0x2986;  // cs_exclue_equip_levelup -> sc_exclue_equip_levelup
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,

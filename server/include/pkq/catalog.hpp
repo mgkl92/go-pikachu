@@ -1221,6 +1221,20 @@ class Catalog {
   // Goods assigned to a shop in goods-id order. Real table shops keep their
   // xml/shop/shop order; the two synthesized pools (6666/50000) sort by id.
   [[nodiscard]] std::vector<const ShopGoodsProto*> ShopGoodsOfShop(uint32_t shop_id) const;
+  // xml/item/reward_daily (`<reward id>` with `<values type value number>`):
+  // the 90 day rows paid by cs_daily_draw (0x2AFD).
+  [[nodiscard]] const std::vector<RewardEntry>* FindDailyReward(uint32_t id) const {
+    const auto it = daily_rewards_.find(id);
+    return it == daily_rewards_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] size_t daily_reward_rows() const { return daily_rewards_.size(); }
+  // xml/item/reward_title (`<reward Id>`): the 10 title boxes paid once each
+  // behind cs_daily_draw type 2.
+  [[nodiscard]] const std::vector<RewardEntry>* FindTitleReward(uint32_t id) const {
+    const auto it = title_rewards_.find(id);
+    return it == title_rewards_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] size_t title_reward_rows() const { return title_rewards_.size(); }
   [[nodiscard]] const DailySignProto* FindDailySign(uint8_t day) const {
     const auto it = daily_signs_.find(day);
     return it == daily_signs_.end() ? nullptr : &it->second;
@@ -2110,6 +2124,8 @@ class Catalog {
   uint32_t compose_use_item_id_ = 0;
   uint32_t compose_use_item_num_ = 0;
   std::array<uint16_t, 4> compose_ger_need_levels_{};
+  std::unordered_map<uint32_t, std::vector<RewardEntry>> daily_rewards_;
+  std::unordered_map<uint32_t, std::vector<RewardEntry>> title_rewards_;
   std::unordered_map<uint8_t, DailySignProto> daily_signs_;
   std::vector<RewardEntry> daily_sign_seven_;
   std::unordered_map<uint8_t, DailySignMonthProto> daily_sign_months_;

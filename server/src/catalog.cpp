@@ -1656,6 +1656,49 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       items_by_type_[item.type].push_back(item.id);
       items_[item.id] = std::move(item);
     }
+    // M41 日常奖励面板: xml/item/reward_daily (`reward id`) and
+    // xml/item/reward_title (`reward Id`) share `<values type value number>`
+    // rows. Type 1 is an item/currency, type 2 a spirit template.
+    auto parse_reward_map = [&decoded_dir](
+                                const std::string& path, const char* id_attr,
+                                bool allow_zero_id,
+                                std::unordered_map<uint32_t, std::vector<RewardEntry>>* out) {
+      const std::string text = ReadFile(decoded_dir + "/" + path);
+      size_t pos = 0;
+      while ((pos = text.find("<reward", pos)) != std::string::npos) {
+        const size_t tag_end = text.find('>', pos);
+        if (tag_end == std::string::npos) break;
+        const size_t after = pos + 7;  // strlen("<reward")
+        const char delim = text[after];
+        if (delim != ' ' && delim != '\t' && delim != '\r' && delim != '\n' && delim != '>') {
+          pos = after;
+          continue;
+        }
+        const std::vector<XmlRow> heads =
+            ParseXmlRows(std::string_view(text).substr(pos, tag_end - pos + 1), "reward");
+        pos = tag_end + 1;
+        if (heads.empty()) continue;
+        const uint32_t id = ToU32(heads.front().Get(id_attr));
+        const size_t close = text.find("</reward>", pos);
+        const size_t block_end = close == std::string::npos ? text.size() : close;
+        if (id != 0 || allow_zero_id) {
+          auto& entries = (*out)[id];
+          for (const XmlRow& row :
+               ParseXmlRows(std::string_view(text).substr(pos, block_end - pos), "values")) {
+            RewardEntry entry;
+            entry.type = static_cast<uint8_t>(ToU32(row.Get("type")));
+            entry.value = ToU32(row.Get("value"));
+            entry.count = ToU32(row.Get("number"));
+            if (entry.value == 0 || entry.count == 0) continue;
+            entries.push_back(entry);
+          }
+        }
+        if (close == std::string::npos) break;
+        pos = close + 9;  // strlen("</reward>")
+      }
+    };
+    parse_reward_map("xml/item/reward_daily", "id", false, &daily_rewards_);
+    parse_reward_map("xml/item/reward_title", "Id", true, &title_rewards_);
     // xml/saleitem is a one-column TSV after three header rows (`saleitem` /
     // `物品id` / `INT`). Only numeric data rows name sellable items.
     // M41 技能宝石合成: xml/item/skillstone chains 3101 -> 3102 -> 3201 ...
@@ -3356,6 +3399,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               gers_.size(), stages_.size(), dungeon_count, special_count, box_count,
               boss_count, energy_buy_prices_.size());
   std::printf("[catalog] %zu shops, %zu goods\n", shops_.size(), shop_goods_.size());
+  std::printf("[catalog] %zu daily-reward rows, %zu title-reward rows\n",
+              daily_rewards_.size(), title_rewards_.size());
   std::printf("[catalog] %zu daily-sign days\n", daily_signs_.size());
   std::printf("[catalog] daily-sign 7-day box: %zu rewards, %zu month rows\n",
               daily_sign_seven_.size(), daily_sign_months_.size());
