@@ -564,6 +564,27 @@ struct ForgeRecipeProto {
   uint8_t kind = 0;
 };
 
+// One `<rank ranks star coin>` row of xml/item/stone_level_consume. The coin
+// is cumulative through `ranks` (1..10), split into `<stone>` (kind 1) and
+// `<stoneessence>` (kind 2).
+struct StoneEnhanceCostProto {
+  uint8_t star = 0;
+  uint8_t ranks = 0;
+  uint64_t coin = 0;
+};
+
+// One `<level value star exp [type] [ispink] [isgod]>` row of
+// xml/item/stone_exp or stone_essence_exp. Order is preserved because the
+// client's getLevelByStarAndExp overwrites the level on every matching row.
+struct StoneExpProto {
+  uint8_t level = 0;
+  uint8_t star = 0;
+  uint8_t second_kind = 0;
+  uint8_t is_pink = 0;
+  uint8_t is_god = 0;
+  uint32_t exp = 0;
+};
+
 // `xml/decompose_book` row (特性书分解): item_id -> one reward row. The
 // client's PM_LayerHomelandCompose::sendResolve sends kind 5 to
 // cs_item_decompose for these items, and the reward is what this table names.
@@ -1310,6 +1331,45 @@ class Catalog {
     const auto it = forge_recipes_.find(item_id);
     return it == forge_recipes_.end() ? nullptr : &it->second;
   }
+  // M41 rune refine (`cs_item_stone_uprank` 0x29A8 / 0x29A9). Item types
+  // accepted by the client are 41..44 (old runes), 57..60 (essences),
+  // 81..84 (second-kind runes) and 85..88 (second-kind essences).
+  [[nodiscard]] static bool IsRuneItemType(uint16_t type) {
+    return (type >= 41 && type <= 44) || (type >= 57 && type <= 60) ||
+           (type >= 81 && type <= 88);
+  }
+  [[nodiscard]] static bool IsEssenceStoneType(uint16_t type) {
+    return (type >= 57 && type <= 60) || (type >= 85 && type <= 88);
+  }
+  [[nodiscard]] static bool IsSecondKindStoneType(uint16_t type) {
+    return type >= 81 && type <= 88;
+  }
+  [[nodiscard]] const StoneEnhanceCostProto* FindStoneEnhanceCost(
+      uint8_t star, uint8_t ranks, bool essence) const {
+    const auto& rows = essence ? stone_essence_costs_ : stone_costs_;
+    for (const StoneEnhanceCostProto& row : rows) {
+      if (row.star == star && row.ranks == ranks) return &row;
+    }
+    return nullptr;
+  }
+  // Replicates TK_StoneData::getLevelByStarAndExp /
+  // getSpecialLevelByStarAndExp: scan in XML order and keep the level of the
+  // last row whose star, ispink and type match and whose exp <= current exp.
+  [[nodiscard]] uint8_t StoneLevelForExp(uint32_t item_id, uint16_t type,
+                                         uint8_t star, uint32_t exp) const {
+    const bool essence = IsEssenceStoneType(type);
+    const uint8_t pink = IsPinkEquip(item_id) ? 1 : 0;
+    const uint8_t second_kind = IsSecondKindStoneType(type) ? 1 : 0;
+    const auto& rows = essence ? stone_essence_exp_ : stone_exp_;
+    uint8_t level = 0;
+    for (const StoneExpProto& row : rows) {
+      if (row.star == star && row.is_pink == pink &&
+          row.second_kind == second_kind && row.exp <= exp) {
+        level = row.level;
+      }
+    }
+    return level;
+  }
   [[nodiscard]] const LegendaryTransformProto* FindLegendaryTransform(
       uint32_t item_id) const {
     const auto it = legendary_transforms_.find(item_id);
@@ -1768,6 +1828,10 @@ class Catalog {
   std::array<std::array<uint32_t, 11>, 8> trainer_rank_costs_{};
   std::array<std::array<uint32_t, 11>, 8> accelerate_rank_costs_{};
   std::unordered_map<uint32_t, ForgeRecipeProto> forge_recipes_;
+  std::vector<StoneEnhanceCostProto> stone_costs_;
+  std::vector<StoneEnhanceCostProto> stone_essence_costs_;
+  std::vector<StoneExpProto> stone_exp_;
+  std::vector<StoneExpProto> stone_essence_exp_;
   std::unordered_map<uint32_t, LegendaryTransformProto>
       legendary_transforms_;
   std::unordered_map<uint32_t, std::vector<PerfectEnhanceStepProto>>

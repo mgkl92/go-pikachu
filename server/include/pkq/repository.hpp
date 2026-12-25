@@ -215,6 +215,7 @@ class Repository {
   // 传奇锻造等级 (schema v66): rewrites item_legend when item_legends_dirty
   // is set; unrefined/invalid items have no row.
   bool SaveItemLegends(const Role& role);
+  bool SaveItemExps(const Role& role);
   // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
   // formation_dirty is set; ValidateSave prunes stale spirits first.
   bool SaveFormation(Role& role);
@@ -280,6 +281,7 @@ class Repository {
   bool LoadItemUpStars(Role* role);
   bool LoadItemRanks(Role* role);
   bool LoadItemLegends(Role* role);
+  bool LoadItemExps(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);

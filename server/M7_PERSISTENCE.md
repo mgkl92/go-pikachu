@@ -68,15 +68,18 @@
 | `item_up_star` (v64) | `role_id`, `item_id`, `up_star` (1..35)；PK `(role_id,item_id)` | M41 切片 6 `cs_item_up_star 0x5B0F` 成功后 `Role::SetItemUpStar` + `item_up_stars_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemUpStars` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x64`（无存储行时 SubStar=2 仍输出 999）；`ConsumeItem` 归零同步删行；v63→v64 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 92 / v63→v64 fixture |
 | `item_rank` (v65) | `role_id`, `item_id`, `item_rank` (1..100；普通升品写 1..10、完美精炼 11..15、超凡/粉装 0..100)；PK `(role_id,item_id)` | M41 切片 7 `cs_item_up_rank 0x2981` 成功后 `Role::SetItemRank` + `item_ranks_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemRanks` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x2c`（无存储行时 SubStar=2 仍输出 100）；`ConsumeItem`/膜拜装备消耗归零同步删行；v64→v65 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 93 / v64→v65 fixture |
 | `item_legend` (v66) | `role_id`, `item_id`, `legend_level` (1..5)；PK `(role_id,item_id)` | M41 切片 10 `cs_legend_uprank 0x29B0` 成功后 `Role::SetItemLegendLevel` + `item_legends_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemLegends` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x62`；`ConsumeItem`/膜拜装备消耗归零与传奇锻造重键同步维护；v65→v66 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 96 / v65→v66 fixture |
+| `item_exp` (v67) | `role_id`, `item_id`, `item_exp` (u32，默认 0 隐含不存行)；PK `(role_id,item_id)` | M41 切片 12 `cs_item_stone_uprank 0x29A8` 成功后 `Role::SetItemExp` + `item_exps_dirty`（经验相加并在 `item_level` 写重算 level）并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemExps` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x5c`；`ConsumeItem` 归零与神赐锻造重键同步维护；v66→v67 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 98 / v66→v67 fixture |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 97，**357 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 98，**361 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
-v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend` 迁移，M41
-单次/一键/精灵一键/装备附魔/粉色升星/装备升品/传奇锻造/完美精炼/传奇锻造进阶与
-SIGKILL；phase 96 断言 costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；
-phase 97 断言 transformpink/blackgold/pink_trainer 三表神赐锻造、rank 1..100
-重键、材料扣除与 SIGKILL，末行 `ALL CHECKS PASSED`）。
+v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
+v66→v67 `item_exp` 迁移，M41 单次/一键/精灵一键/装备附魔/粉色升星/装备升品/
+传奇锻造/完美精炼/传奇锻造进阶/神赐锻造/符文精炼升品与 SIGKILL；phase 96 断言
+costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；phase 97 断言
+transformpink/blackgold/pink_trainer 三表神赐锻造、rank 1..100 重键、材料扣除
+与 SIGKILL；phase 98 断言 v66→v67 `item_exp` 迁移、rune rank+rank+1 公式、
+exp 50+100=150 → level2、金币/材料扣除与 SIGKILL，末行 `ALL CHECKS PASSED`）。
 **任何 M7 改动都必须先让它和新断言一起绿。**
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出

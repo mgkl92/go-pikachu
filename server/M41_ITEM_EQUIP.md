@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶与神赐锻造（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造与符文精炼升品（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -21,11 +21,14 @@
 > `cs_legend_uprank 0x29B0 → 0x29B1` 改为真实 handler。
 > 切片 11 无 schema 改动（仅把 `item_rank` 持久化上限从 15 放宽到 100 以容纳
 > 超凡/粉装 rank），`cs_item_god_forge 0x29B8 → 0x29B9` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **468 PASS**、`persistence_check` **357 PASS**
+> 切片 12 新增 schema v67（`item_exp` 表 + v66→v67 迁移），
+> `cs_item_stone_uprank 0x29A8 → 0x29A9` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **471 PASS**、`persistence_check` **361 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
-> phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条）、
-> `stub_report --no-log` **313 implemented / 943 stubs**；
+> phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
+> phase 98 切片 12 四条）、
+> `stub_report --no-log` **314 implemented / 942 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -500,7 +503,7 @@
   - `persistence_check.py` phase 95（3 条）：SQL 预置 rank 10/10/1/15 行，验证
     2/8/7/3/4/5/6 拒绝且不移行；补 20044 后 10770+10720 成功升到 rank 11（扣 5m
     金币、500 进阶石、1 材料）；SIGKILL 后 rank 11/空金币/行保留且下一空阶段回 6，
-    schema 当时为 v65（当前 v66）。
+    schema 当时为 v65（当前 v67）。
 
 ## 15. 切片 10：传奇锻造进阶（`cs_legend_uprank 0x29B0` → `0x29B1`）
 
@@ -592,14 +595,72 @@
   - `persistence_check.py` phase 97（3 条）：SQL 预置 rank 15/15/100/10 与
     10769 legend 5，验证 2/2/4/5/5/5 拒绝不消耗；补三种材料后三表各锻造一次
     （10801/13001/16813）并核对背包、rank、legend、装备行与 DB 行；SIGKILL
-    后全部保留且旧 uid 再请求回 2，schema 仍为 v66。
+    后全部保留且旧 uid 再请求回 2（本切片无 schema 改动；当时 v66，当前 v67）。
 
-## 17. 遗留 / 待办
+## 17. 切片 12：符文精炼升品（`cs_item_stone_uprank 0x29A8` → `0x29A9`）
+
+- **反编译依据**：
+  - `ItemManager::cs_item_stone_uprank @0x1c95c20` 写 `u8 0 + u16 0x29A8 +
+    u64 主符文UID + u64 主符文gerID + u64 材料符文UID`；调用方
+    `PM_NodeEquipmentTrainStoneEnhance::onCommit @0x19f0d64` 传
+    `(itemUID = this[0x1c8], itemGerID = mainItem.getItemGerID(), costItemUID =
+    this[0x1d0])`。
+  - `ItemManager::sc_item_stone_uprank @0x1caeda4` 先读 `u8 status`，`1` 成功时
+    读 38 字节 `ItemData::ReadFromItemSteam` 记录，再读 `u64 mainUID +
+    u64 costUID`（按 mainUID 找 ItemData，把记录里的 `+0x2a` level、`+0x2c`
+    rank、`+0x5c` exp 写回，再 `removeItemByUID(costUID)`）；状态 2..8 对应
+    `0x23eee10..0x23eef18` 文案：2 没有找到主符文、3 被精炼的不是符文、
+    4 主符文已达到最大品阶、5 没有找到材料符文、6 材料符文与主符文不是同种符文、
+    7 需要的金币不足、8 精炼的等级没有对应的消耗配置。
+  - 客户端 `PM_NodeEquipmentTrainStoneEnhance::getCostItem @0x19f5a80`：
+    新 rank = `min(RankMax, 主rank + 材料rank + 1)`；金币 = `stone_level_consume`
+    中 `(star, 新rank)` 累计值减去主rank与材料rank的累计值，类别按
+    `ItemManager::isSecondKindStone`/essence 区分 `<stone>`（1）与
+    `<stoneessence>`（2）；材料要求同 `ItemData.getItemType()` 且模板 Star 相同
+    （同 Type+Star 的不同变体 id 可互喂）。成功后经验相加，用
+    `TK_StoneData::getLevelByStarAndExp / getSpecialLevelByStarAndExp` 按
+    `stone_exp` / `stone_essence_exp` 查表（逐行覆盖，按 star、isPink、
+    secondKind/type 匹配，`exp <= 当前经验`）得到新 level。
+  - `TK_StoneData` 配表：`xml/item/stone_level_consume`（`<stone>` star2..7 与
+    `<stoneessence>` star5..7，各 10 个 ranks，coin 为 1..10 累计值）、
+    `xml/item/stone_exp` 与 `stone_essence_exp`（`<level value star exp
+    [type] [ispink] [isgod]>`）。符文类型为 41..44、57..60、81..88；精华类型
+    57..60、85..88。
+- **服务端实现**：
+  - `Catalog` 新增 `StoneEnhanceCostProto` / `StoneExpProto` 与相关解析：
+    `IsRuneItemType`、`IsEssenceStoneType`、`IsSecondKindStoneType`、
+    `FindStoneEnhanceCost(star, ranks, essence)` 及按 XML 顺序扫描的
+    `StoneLevelForExp(item_id, type, star, exp)`。
+  - schema v67 新增 `item_exp(role_id,item_id,item_exp)` PK
+    `(role_id,item_id)`（幂等 `CREATE TABLE IF NOT EXISTS`，v66→v67）；
+    `Role` 新增 `item_exps` / `ItemExp` / `SetItemExp`，`ConsumeItem` 与神赐锻造重键同步维护；`SaveItemExps` / `LoadItemExps` 随 `SaveRole` 事务
+    DELETE+INSERT 并清理非法/无物品行；`WriteItemRecord` 与
+    `WriteEquipRecord` 的 `ItemData+0x5c` 输出真实 exp。
+  - `OnItemStoneUpRank` 校验顺序：主符文不存在 → 2；非符文类型 → 3；
+    主 rank >= `RankMax`（默认 10）→ 4；材料不存在 → 5；
+    `cost_id == main_id` 或 Type/Star 不同 → 6；新 rank 无消耗配置 → 8；
+    金币不足（含累计值相减为负时的无符号 wrap）→ 7。成功后按公式更新主符文
+    rank、exp 与 level（level 由 `StoneLevelForExp` 重算），扣金币、扣掉 1 个材料
+    （`ConsumeItem` 同步清状态），`SaveRole` 失败全量回滚；应答
+    `{u8 1, 38字节 ItemData, u64 mainUID, u64 costUID}` 并 `PushCurrency` +
+    `PushBagRefresh`。
+- **测试**：
+  - `vertical_slice.py`（新增 3 条）：未知主符文 2、非符文 3、缺材料 5、
+    异 Type/异 Star 材料 6 且不消耗；卖 33107 备足金币后 5018(rank0)+5019(rank0)
+    → rank1 扣 16,000,000；再用 rank1 的 5018 喂 5017(rank0) → rank2，扣
+    `41,600,000 - 16,000,000 = 25,600,000`，验证材料 rank 计入公式。
+  - `persistence_check.py` phase 98（4 条）：删除 `item_exp` 并回拨 v66，
+    启动迁移到 v67 且建表；SQL 预置 5018 rank1/exp50、5019 rank2/exp100、
+    5017 rank10 与金币 1000，验证 2/3/4/5/6/6/7 拒绝且行不变；补金币后
+    5018+5019 → rank4、exp150、level2，扣 73,600,000，DB 行与消耗清理正确；
+    SIGKILL 后 rank/exp/level/金币保留、旧 5019 回 5、rank10 5017 回 4。
+
+## 18. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
-- `cs_item_stone_uprank 0x29A8`、`cs_item_stone_legend 0x29B2`、
-  `cs_stone_eat 0x2992` 与 `cs_item_up_rank_pink 0x29B6` 等装备后端命令仍待按证据逐条实现；
+- `cs_item_stone_legend 0x29B2`、`cs_stone_eat 0x2992` 与
+  `cs_item_up_rank_pink 0x29B6` 等装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 943 条协议桩只登记、不批量实施。
+- B8 剩余 942 条协议桩只登记、不批量实施。

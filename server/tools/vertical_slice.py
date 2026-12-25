@@ -880,6 +880,12 @@ SC_LEGEND_UPRANK = 0x29B1
 #   reply {u8 status, status==1: u64 itemUID, u16 newItemID}
 CMD_ITEM_GOD_FORGE = 0x29B8
 SC_ITEM_GOD_FORGE = 0x29B9
+# M41 符文精炼升品 (0x29a8 -> 0x29a9):
+#   request {u64 mainUID, u64 mainGerID, u64 costUID}
+#   reply {u8 status, status==1: 38-byte ItemData record, u64 mainUID,
+#          u64 costUID}
+CMD_ITEM_STONE_UPRANK = 0x29A8
+SC_ITEM_STONE_UPRANK = 0x29A9
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3871,6 +3877,21 @@ def item_pft_up_rank(client: "Client", item_uid: int,
     return out
 
 
+def bag_item_exps(client: "Client") -> dict[int, int]:
+    """item id -> ItemData+0x5c exp from the full bag record."""
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    exps: dict[int, int] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        r.u16(); r.u8(); r.u32(); r.u32()
+        exps[item_id] = r.u32()
+        r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+    return exps
+
+
 def bag_legends(client: "Client") -> dict[int, int]:
     """item id -> ItemData+0x62 legend level from the full bag record."""
     r = Reader(client.call(CMD_ITEM_BAG).payload)
@@ -3912,6 +3933,35 @@ def item_god_forge(client: "Client", item_uid: int,
     if out["status"] == 1:
         out["uid"] = r.u64()
         out["item_id"] = r.u16()
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def item_stone_uprank(client: "Client", main_uid: int, cost_uid: int,
+                      main_ger: int = 0) -> dict:
+    """cs_item_stone_uprank (0x29A8) -> 0x29A9 status + updated ItemData."""
+    reply = client.call(CMD_ITEM_STONE_UPRANK,
+                        struct.pack(">QQQ", main_uid, main_ger, cost_uid))
+    assert reply.cmd == SC_ITEM_STONE_UPRANK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["item_id"] = r.u16()
+        out["level"] = r.u16()
+        out["rank"] = r.u8()
+        out["count"] = r.u32()
+        r.u32()
+        out["exp"] = r.u32()
+        out["enchant"] = (r.u8(), r.u8())
+        out["legend"] = r.u8()
+        out["up_star"] = r.u16()
+        for _ in range(r.u16()):
+            r.u8(); r.u8(); r.u32()
+        for _ in range(r.u16()):
+            r.u16(); r.u64()
+        r.u16(); r.u16(); r.u64()
+        out["uid"] = r.u64()
+        out["cost_uid"] = r.u64()
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -9808,6 +9858,96 @@ def run(port: int, account: str) -> bool:
         and not any(row["item_id"] == 10769 for row in gf_equips1),
         f"ok={gf_ok} bag=({gf_bag1.get(10769, 0)},{gf_bag1.get(10801)},"
         f"{gf_bag1.get(32100, 0)}) equips={gf_equips1}")
+
+    # M41 rune refine (0x29A8 -> 0x29A9): star-6 Type-41 runes 5017/5018/5019
+    # share Type+Star so 5018/5019 act as distinct UIDs. First 5018 (rank 0)
+    # consumes 5019 (rank 0) -> rank 1 for 16,000,000 coin; then 5017 (rank 0)
+    # consumes 5018 (rank 1) -> rank min(10, 0+1+1)=2, cost
+    # 41,600,000 - 16,000,000 = 25,600,000. 5020 differs in Type, 5035 in Star.
+    for sr_item, sr_title in (
+            (5018, "M41 rune main"), (5019, "M41 rune first mat"),
+            (5017, "M41 rune second main"), (5020, "M41 rune other type"),
+            (5035, "M41 rune other star"), (10719, "M41 rune non-rune")):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, sr_title,
+                                     sr_item, 1))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 rune coin", 33107, 200000))
+    sr_sell = client.call(0x296F,
+                          struct.pack(">H", 1) + struct.pack(">Q", 33107))
+    assert sr_sell.cmd == 0x2970, hex(sr_sell.cmd)
+    drain_pushes(client)
+    sr_snap0 = role_snapshot(client)
+    sr_bag0 = dict(bag_items(client))
+    sr_levels0 = bag_levels(client)
+    sr_ranks0 = bag_ranks(client)
+    sr_exps0 = bag_item_exps(client)
+    sr_missing = item_stone_uprank(client, 999999, 5019)
+    sr_not_rune = item_stone_uprank(client, 10719, 5019)
+    sr_no_cost = item_stone_uprank(client, 5018, 999999)
+    sr_bad_type = item_stone_uprank(client, 5018, 5020)
+    sr_bad_star = item_stone_uprank(client, 5018, 5035)
+    failures += not step(
+        "M41 cs_item_stone_uprank refuses 2/3/5/6 and consumes nothing",
+        sr_missing == {"status": 2, "ok": True}
+        and sr_not_rune == {"status": 3, "ok": True}
+        and sr_no_cost == {"status": 5, "ok": True}
+        and sr_bad_type == {"status": 6, "ok": True}
+        and sr_bad_star == {"status": 6, "ok": True}
+        and dict(bag_items(client)) == sr_bag0
+        and bag_levels(client) == sr_levels0
+        and bag_ranks(client) == sr_ranks0
+        and bag_item_exps(client) == sr_exps0
+        and role_snapshot(client)["coin"] == sr_snap0["coin"],
+        f"refuse=({sr_missing},{sr_not_rune},{sr_no_cost},"
+        f"{sr_bad_type},{sr_bad_star}) coin={sr_snap0['coin']}")
+
+    sr1 = item_stone_uprank(client, 5018, 5019)
+    sr1_coin = role_snapshot(client)["coin"]
+    sr1_bag = dict(bag_items(client))
+    sr1_levels = bag_levels(client)
+    sr1_ranks = bag_ranks(client)
+    sr1_exps = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_item_stone_uprank raises 5018 to rank 1 for 16,000,000 coin "
+        "and consumes 5019",
+        sr1["status"] == 1 and sr1["item_id"] == 5018
+        and sr1["level"] == 1 and sr1["rank"] == 1 and sr1["count"] == 1
+        and sr1["exp"] == 0 and sr1["uid"] == 5018
+        and sr1["cost_uid"] == 5019 and sr1["ok"]
+        and sr1_coin == sr_snap0["coin"] - 16000000
+        and sr1_bag.get(5019, 0) == 0
+        and sr1_bag.get(5018) == 1
+        and sr1_levels.get(5018) == 1
+        and sr1_ranks.get(5018) == 1
+        and sr1_exps.get(5018, 0) == 0,
+        f"res={sr1} coin={sr_snap0['coin']}->{sr1_coin} "
+        f"bag=({sr1_bag.get(5018)},{sr1_bag.get(5019, 0)}) "
+        f"levels={sr1_levels.get(5018)} ranks={sr1_ranks.get(5018)} "
+        f"exps={sr1_exps.get(5018, 0)}")
+
+    sr2 = item_stone_uprank(client, 5017, 5018)
+    sr2_coin = role_snapshot(client)["coin"]
+    sr2_bag = dict(bag_items(client))
+    sr2_levels = bag_levels(client)
+    sr2_ranks = bag_ranks(client)
+    sr2_exps = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_item_stone_uprank adds material rank: 5017 + rank-1 5018 "
+        "becomes rank 2 for 25,600,000 coin",
+        sr2["status"] == 1 and sr2["item_id"] == 5017
+        and sr2["level"] == 1 and sr2["rank"] == 2 and sr2["count"] == 1
+        and sr2["exp"] == 0 and sr2["uid"] == 5017
+        and sr2["cost_uid"] == 5018 and sr2["ok"]
+        and sr2_coin == sr1_coin - 25600000
+        and sr2_bag.get(5018, 0) == 0
+        and sr2_bag.get(5017) == 1
+        and sr2_levels.get(5017) == 1
+        and sr2_ranks.get(5017) == 2
+        and sr2_exps.get(5017, 0) == 0,
+        f"res={sr2} coin={sr1_coin}->{sr2_coin} "
+        f"bag=({sr2_bag.get(5017)},{sr2_bag.get(5018, 0)}) "
+        f"levels={sr2_levels.get(5017)} ranks={sr2_ranks.get(5017)} "
+        f"exps={sr2_exps.get(5017, 0)}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

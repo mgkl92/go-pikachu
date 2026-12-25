@@ -2019,6 +2019,54 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       load_tsv_forge("blackgold_forge", 2);
       load_tsv_forge("pink_trainer_pink", 3);
     }
+    // M41 rune refine (cs_item_stone_uprank 0x29A8): cumulative coin table
+    // split into <stone> (old/second-kind runes) and <stoneessence> (essences),
+    // plus the two exp-level tables with their XML order preserved.
+    {
+      const std::string consume_text =
+          ReadFile(decoded_dir + "/xml/item/stone_level_consume");
+      const auto load_consume_section = [&](const char* open,
+                                            const char* close,
+                                            std::vector<StoneEnhanceCostProto>* out) {
+        size_t start = consume_text.find(open);
+        if (start == std::string::npos) return;
+        start += std::string(open).size();
+        size_t end = consume_text.find(close, start);
+        if (end == std::string::npos) end = consume_text.size();
+        for (const XmlRow& row :
+             ParseXmlRows(std::string_view(consume_text).substr(
+                              start, end - start),
+                          "rank")) {
+          StoneEnhanceCostProto cost;
+          cost.star = static_cast<uint8_t>(ToU32(row.Get("star")));
+          cost.ranks = static_cast<uint8_t>(ToU32(row.Get("ranks")));
+          cost.coin = ToU32(row.Get("coin"));
+          if (cost.star == 0 || cost.ranks == 0) continue;
+          out->push_back(cost);
+        }
+      };
+      load_consume_section("<stone>", "</stone>", &stone_costs_);
+      load_consume_section("<stoneessence>", "</stoneessence>",
+                           &stone_essence_costs_);
+
+      const auto load_exp_table = [&](const char* file,
+                                      std::vector<StoneExpProto>* out) {
+        const std::string text = ReadFile(decoded_dir + file);
+        for (const XmlRow& row : ParseXmlRows(text, "level")) {
+          StoneExpProto proto;
+          proto.level = static_cast<uint8_t>(ToU32(row.Get("value")));
+          proto.star = static_cast<uint8_t>(ToU32(row.Get("star")));
+          proto.second_kind = static_cast<uint8_t>(ToU32(row.Get("type")));
+          proto.is_pink = static_cast<uint8_t>(ToU32(row.Get("ispink")));
+          proto.is_god = static_cast<uint8_t>(ToU32(row.Get("isgod")));
+          proto.exp = ToU32(row.Get("exp"));
+          if (proto.level == 0 || proto.star == 0) continue;
+          out->push_back(proto);
+        }
+      };
+      load_exp_table("/xml/item/stone_exp", &stone_exp_);
+      load_exp_table("/xml/item/stone_essence_exp", &stone_essence_exp_);
+    }
     const std::string speed_text =
         ReadFile(decoded_dir + "/xml/item/bg_speed_equip");
     {

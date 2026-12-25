@@ -98,6 +98,7 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x2981: return 0x2982;
     // 装备完美精炼 keeps the normal +1 pair (0x29a6 -> 0x29a7).
     case 0x29A6: return 0x29A7;
+    case 0x29A8: return 0x29A9;  // cs_item_stone_uprank -> sc_item_stone_uprank
     // 传奇装备锻造 keeps the normal +1 pair (0x29ae -> 0x29af).
     case 0x29AE: return 0x29AF;
     case 0x29B0: return 0x29B1;

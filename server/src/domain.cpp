@@ -110,6 +110,7 @@ bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
     if (item_up_stars.erase(item_id) != 0) item_up_stars_dirty = true;
     if (item_ranks.erase(item_id) != 0) item_ranks_dirty = true;
     if (item_legends.erase(item_id) != 0) item_legends_dirty = true;
+    if (item_exps.erase(item_id) != 0) item_exps_dirty = true;
   }
   return true;
 }

@@ -2677,6 +2677,29 @@ inline constexpr uint8_t kLegendUpRankNoMaterial = 6;
 // sc_item_god_forge status strings at 0x23ee980..0x23ee9d8:
 // 2 失败,不是神装, 3 失败,精炼等级不足, 4 失败,传奇锻造等级不足,
 // 5 失败,材料不足.
+// 符文精炼升品 (M41, ItemManager cs_item_stone_uprank @0x1c95c20 ->
+// sc_item_stone_uprank @0x1caeda4):
+//   request  0x29A8 {u64 mainUID, u64 mainGerID, u64 costUID}
+//   reply    0x29A9 {u8 status; status==1: 38-byte ItemData record,
+//                    u64 mainUID, u64 costUID}
+// A new rank is min(RankMax, mainRank + costRank + 1). The coin cost is the
+// cumulative stone_level_consume row for the new rank minus the current main
+// and material cumulative rows (client getCostItem). The response record
+// carries the updated ItemData+0x2a level, +0x2c rank and +0x5c exp; the
+// client copies those three fields onto the item and removes costUID.
+// sc_item_stone_uprank status strings at 0x23eee10..0x23eef18:
+// 2 没有找到主符文, 3 被精炼的不是符文, 4 主符文已达到最大品阶, 5 没有找到材料符文,
+// 6 材料符文与主符文不是同种符文, 7 需要的金币不足, 8 精炼的等级没有对应的消耗配置.
+inline constexpr uint16_t kCmdItemStoneUpRank = 0x29A8;
+inline constexpr uint16_t kScItemStoneUpRank = 0x29A9;
+inline constexpr uint8_t kItemStoneUpRankOk = 1;
+inline constexpr uint8_t kItemStoneUpRankNoMain = 2;
+inline constexpr uint8_t kItemStoneUpRankNotRune = 3;
+inline constexpr uint8_t kItemStoneUpRankMaxRank = 4;
+inline constexpr uint8_t kItemStoneUpRankNoCost = 5;
+inline constexpr uint8_t kItemStoneUpRankCostKind = 6;
+inline constexpr uint8_t kItemStoneUpRankNoGold = 7;
+inline constexpr uint8_t kItemStoneUpRankNoConfig = 8;
 inline constexpr uint16_t kCmdItemGodForge = 0x29B8;
 inline constexpr uint16_t kScItemGodForge = 0x29B9;
 inline constexpr uint8_t kItemGodForgeOk = 1;
@@ -3528,6 +3551,7 @@ class World {
   void OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemPftUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemLegendUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemStoneUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemGodForge(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMakeLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
@@ -3635,7 +3659,8 @@ class World {
   // 15-field item record matching ItemData::ReadFromItemSteam(buf, b=1).
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
                        uint8_t rank, uint8_t enchant_type, uint8_t enchant_level,
-                       uint16_t up_star, uint8_t legend_level, SerBuffer* out);
+                       uint16_t up_star, uint8_t legend_level, uint32_t exp,
+                       SerBuffer* out);
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const Role& role, SerBuffer* out);

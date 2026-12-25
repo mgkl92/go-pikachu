@@ -250,7 +250,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             bag_ranks, item_up_rank, item_make_legend,
                             item_pft_up_rank,
                             item_legend_uprank, bag_legends,
-                            item_god_forge,
+                            item_god_forge, bag_item_exps,
+                            item_stone_uprank,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -450,7 +451,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 66
+SCHEMA_VERSION = 67
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -12316,6 +12317,195 @@ def main() -> int:
             f"{gf97_reload_bag.get(16813)}) ranks={gf97_reload_ranks} "
             f"legends={gf97_reload_legends} equips={gf97_reload_equips} "
             f"again={gf97_again} version={gf97_reload_version}")
+
+        print("phase 98: M41 符文精炼升品 cs_item_stone_uprank (0x29A8) / item_exp (schema v67)")
+        sr98_acct = account + "sr98"
+        sr98_probe = login(args.port, sr98_acct)
+        sr98_uid = role_snapshot(sr98_probe)["uid"]
+        for sr98_item, sr98_count, sr98_title in (
+                (5018, 1, "sr98 main"), (5019, 1, "sr98 mat"),
+                (5017, 1, "sr98 max main"),
+                (5020, 1, "sr98 other type"),
+                (5035, 1, "sr98 other star"),
+                (10719, 1, "sr98 non rune")):
+            mail_draw(sr98_probe, mail_grant(sr98_probe, MAIL_BOX, MAIL_TID,
+                                             sr98_title, sr98_item,
+                                             sr98_count))
+        sr98_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_exp")
+        con.execute("PRAGMA user_version=66")
+        con.commit()
+        con.close()
+        server.start()
+        sr98 = login(args.port, sr98_acct)
+        con = sqlite3.connect(args.db)
+        sr98_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        sr98_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='item_exp'").fetchall()]
+        con.close()
+        failures += not step(
+            "a v66 database migrates to schema v67 and adds item_exp",
+            sr98_version == SCHEMA_VERSION and sr98_tables == ["item_exp"],
+            f"version={sr98_version} tables={sr98_tables}")
+
+        sr98.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=? WHERE id=?", (1000, sr98_uid))
+        for sr98_seed_id, sr98_seed_rank in (
+                (5018, 1), (5019, 2), (5017, 10)):
+            con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                        "VALUES(?,?,?)", (sr98_uid, sr98_seed_id,
+                                          sr98_seed_rank))
+        for sr98_seed_id, sr98_seed_exp in ((5018, 50), (5019, 100)):
+            con.execute("INSERT INTO item_exp(role_id,item_id,item_exp) "
+                        "VALUES(?,?,?)", (sr98_uid, sr98_seed_id,
+                                          sr98_seed_exp))
+        con.commit()
+        con.close()
+        server.start()
+        sr98 = login(args.port, sr98_acct)
+        sr98_missing = item_stone_uprank(sr98, 999999, 5019)
+        sr98_not_rune = item_stone_uprank(sr98, 10719, 5019)
+        sr98_max = item_stone_uprank(sr98, 5017, 5019)
+        sr98_no_cost = item_stone_uprank(sr98, 5018, 999999)
+        sr98_bad_type = item_stone_uprank(sr98, 5018, 5020)
+        sr98_bad_star = item_stone_uprank(sr98, 5018, 5035)
+        sr98_short = item_stone_uprank(sr98, 5018, 5019)
+        sr98_snap0 = role_snapshot(sr98)
+        sr98_bag0 = dict(bag_items(sr98))
+        sr98_levels0 = bag_levels(sr98)
+        sr98_ranks0 = bag_ranks(sr98)
+        sr98_exps0 = bag_item_exps(sr98)
+        failures += not step(
+            "cs_item_stone_uprank refuses 2/3/4/5/6/6/7 without consuming "
+            "anything or losing seeded rank/exp rows",
+            sr98_missing == {"status": 2, "ok": True}
+            and sr98_not_rune == {"status": 3, "ok": True}
+            and sr98_max == {"status": 4, "ok": True}
+            and sr98_no_cost == {"status": 5, "ok": True}
+            and sr98_bad_type == {"status": 6, "ok": True}
+            and sr98_bad_star == {"status": 6, "ok": True}
+            and sr98_short == {"status": 7, "ok": True}
+            and sr98_snap0["coin"] == 1000
+            and sr98_bag0.get(5018) == 1
+            and sr98_bag0.get(5019) == 1
+            and sr98_bag0.get(5017) == 1
+            and sr98_ranks0.get(5018) == 1
+            and sr98_ranks0.get(5019) == 2
+            and sr98_ranks0.get(5017) == 10
+            and sr98_levels0.get(5018) == 1
+            and sr98_exps0.get(5018) == 50
+            and sr98_exps0.get(5019) == 100,
+            f"refuse=({sr98_missing},{sr98_not_rune},{sr98_max},"
+            f"{sr98_no_cost},{sr98_bad_type},{sr98_bad_star},{sr98_short}) "
+            f"coin={sr98_snap0['coin']} bag=({sr98_bag0.get(5018)},"
+            f"{sr98_bag0.get(5019)},{sr98_bag0.get(5017)}) "
+            f"ranks={sr98_ranks0} levels={sr98_levels0} exps={sr98_exps0}")
+
+        sr98.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=? WHERE id=?",
+                    (1000000000, sr98_uid))
+        con.commit()
+        con.close()
+        server.start()
+        sr98 = login(args.port, sr98_acct)
+        sr98_ok = item_stone_uprank(sr98, 5018, 5019)
+        sr98_snap1 = role_snapshot(sr98)
+        sr98_bag1 = dict(bag_items(sr98))
+        sr98_levels1 = bag_levels(sr98)
+        sr98_ranks1 = bag_ranks(sr98)
+        sr98_exps1 = bag_item_exps(sr98)
+        con = sqlite3.connect(args.db)
+        sr98_rank_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (sr98_uid,)).fetchall()
+        sr98_level_rows = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (sr98_uid,)).fetchall()
+        sr98_exp_rows = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (sr98_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_stone_uprank fuses rank-1 5018 + rank-2 5019 into rank 4 "
+            "with exp 50+100=150 -> level 2 for 73,600,000 coin",
+            sr98_ok["status"] == 1 and sr98_ok["item_id"] == 5018
+            and sr98_ok["level"] == 2 and sr98_ok["rank"] == 4
+            and sr98_ok["count"] == 1 and sr98_ok["exp"] == 150
+            and sr98_ok["uid"] == 5018 and sr98_ok["cost_uid"] == 5019
+            and sr98_ok["ok"]
+            and sr98_snap1["coin"] == 926400000
+            and sr98_bag1.get(5019, 0) == 0
+            and sr98_bag1.get(5018) == 1
+            and sr98_bag1.get(5017) == 1
+            and sr98_levels1.get(5018) == 2
+            and sr98_ranks1.get(5018) == 4
+            and sr98_exps1.get(5018) == 150
+            and sr98_exp_rows == [(5018, 150)]
+            and (5018, 4) in sr98_rank_rows
+            and not any(row[0] == 5019 for row in sr98_rank_rows)
+            and (5018, 2) in sr98_level_rows
+            and not any(row[0] == 5019 for row in sr98_level_rows),
+            f"res={sr98_ok} coin={sr98_snap1['coin']} "
+            f"bag=({sr98_bag1.get(5018)},{sr98_bag1.get(5019, 0)},"
+            f"{sr98_bag1.get(5017)}) levels={sr98_levels1} "
+            f"ranks={sr98_ranks1} exps={sr98_exps1} "
+            f"rows={sr98_rank_rows}/{sr98_level_rows}/{sr98_exp_rows}")
+
+        sr98.close()
+        server.kill()
+        server.start()
+        sr98_reload = login(args.port, sr98_acct)
+        sr98_reload_bag = dict(bag_items(sr98_reload))
+        sr98_reload_levels = bag_levels(sr98_reload)
+        sr98_reload_ranks = bag_ranks(sr98_reload)
+        sr98_reload_exps = bag_item_exps(sr98_reload)
+        sr98_reload_snap = role_snapshot(sr98_reload)
+        sr98_reload_next = item_stone_uprank(sr98_reload, 5018, 5019)
+        sr98_reload_max = item_stone_uprank(sr98_reload, 5017, 5019)
+        sr98_reload.close()
+        con = sqlite3.connect(args.db)
+        sr98_reload_rank_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (sr98_uid,)).fetchall()
+        sr98_reload_level_rows = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (sr98_uid,)).fetchall()
+        sr98_reload_exp_rows = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (sr98_uid,)).fetchall()
+        sr98_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "rank 4 / exp 150 / level 2 on 5018 and the 926400000 coin survive "
+            "SIGKILL while consumed 5019 answers 5 and rank-10 5017 answers 4",
+            sr98_reload_bag.get(5019, 0) == 0
+            and sr98_reload_bag.get(5018) == 1
+            and sr98_reload_levels.get(5018) == 2
+            and sr98_reload_ranks.get(5018) == 4
+            and sr98_reload_exps.get(5018) == 150
+            and sr98_reload_snap["coin"] == 926400000
+            and sr98_reload_next == {"status": 5, "ok": True}
+            and sr98_reload_max == {"status": 4, "ok": True}
+            and sr98_reload_exp_rows == [(5018, 150)]
+            and (5018, 4) in sr98_reload_rank_rows
+            and (5018, 2) in sr98_reload_level_rows
+            and sr98_reload_version == SCHEMA_VERSION,
+            f"bag=({sr98_reload_bag.get(5018)},"
+            f"{sr98_reload_bag.get(5019, 0)}) "
+            f"levels={sr98_reload_levels} ranks={sr98_reload_ranks} "
+            f"exps={sr98_reload_exps} coin={sr98_reload_snap['coin']} "
+            f"next={sr98_reload_next} max={sr98_reload_max} "
+            f"rows={sr98_reload_rank_rows}/{sr98_reload_level_rows}/"
+            f"{sr98_reload_exp_rows} version={sr98_reload_version}")
 
     finally:
         server.stop()
