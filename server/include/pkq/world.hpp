@@ -2642,6 +2642,27 @@ inline constexpr uint8_t kItemMakeLegendBadConsume = 3;
 inline constexpr uint8_t kItemMakeLegendBadMain = 4;
 inline constexpr uint8_t kItemMakeLegendAlready = 5;
 inline constexpr uint8_t kItemMakeLegendNoMaterial = 6;
+// 符文传奇锻造 (M41, ItemManager cs_item_stone_legend @0x1c95240 ->
+// sc_item_stone_legend @0x1cae228):
+//   request  0x29B2 {u64 itemUID, u64 itemGerID}
+//   reply    0x29B3 {u8 status; status==1: u64 newUID, u64 oldUID,
+//                    u8 pos, u64 gerID}
+// PM_NodeEquipmentTrainLayerLegendMain::selectLegendCost @0x19d59f8 lists a
+// source only when its template Star == 7 and rank > 9; costtype 3 (normal
+// runes 41..44) maps to god Type 73..76 and costtype 4 (essences 57..60) maps
+// to god Type 77..80. xml/legendary typeID 3/4 consumes 32066/32067 x200.
+// sc_item_stone_legend copies the old item's equip gerID/pos and world-rank
+// team equip state onto the new item, then removes the old UID.
+inline constexpr uint16_t kCmdItemStoneLegend = 0x29B2;
+inline constexpr uint16_t kScItemStoneLegend = 0x29B3;
+inline constexpr uint8_t kItemStoneLegendOk = 1;
+inline constexpr uint8_t kItemStoneLegendNoItem = 2;
+inline constexpr uint8_t kItemStoneLegendBadConsume = 3;
+inline constexpr uint8_t kItemStoneLegendBadMain = 4;
+inline constexpr uint8_t kItemStoneLegendAlready = 5;
+inline constexpr uint8_t kItemStoneLegendNoMaterial = 6;
+inline constexpr uint16_t kItemStoneLegendNormalCostType = 3;
+inline constexpr uint16_t kItemStoneLegendEssenceCostType = 4;
 inline constexpr uint32_t kLegendaryBadgeItemId = 20006;
 inline constexpr uint32_t kLegendaryCoinItemId = 20007;
 inline constexpr uint32_t kLegendaryDiamondItemId = 20008;
@@ -3554,6 +3575,7 @@ class World {
   void OnItemStoneUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemGodForge(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMakeLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemStoneLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
   void OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out);

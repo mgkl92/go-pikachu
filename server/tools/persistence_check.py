@@ -251,7 +251,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_pft_up_rank,
                             item_legend_uprank, bag_legends,
                             item_god_forge, bag_item_exps,
-                            item_stone_uprank,
+                            item_stone_uprank, item_stone_legend,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -12506,6 +12506,181 @@ def main() -> int:
             f"next={sr98_reload_next} max={sr98_reload_max} "
             f"rows={sr98_reload_rank_rows}/{sr98_reload_level_rows}/"
             f"{sr98_reload_exp_rows} version={sr98_reload_version}")
+
+        print("phase 99: M41 符文传奇锻造 cs_item_stone_legend (0x29B2) / 5037->5063 & 5057->5061")
+        sl99_acct = account + "sl99"
+        sl99_probe = login(args.port, sl99_acct)
+        sl99_uid = role_snapshot(sl99_probe)["uid"]
+        for sl99_item, sl99_count, sl99_title in (
+                (5037, 1, "sl99 rune"),
+                (5057, 1, "sl99 essence"),
+                (5038, 1, "sl99 low rune"),
+                (5064, 1, "sl99 god rune"),
+                (10101, 1, "sl99 non rune")):
+            mail_draw(sl99_probe, mail_grant(sl99_probe, MAIL_BOX, MAIL_TID,
+                                             sl99_title, sl99_item,
+                                             sl99_count))
+        sl99_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        for sl99_item, sl99_rank in ((5037, 10), (5057, 10)):
+            con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                        "VALUES(?,?,?)", (sl99_uid, sl99_item, sl99_rank))
+        for sl99_item, sl99_level, sl99_exp in (
+                (5037, 5, 1920), (5057, 6, 3840)):
+            con.execute("INSERT INTO item_level(role_id,item_id,level) "
+                        "VALUES(?,?,?)", (sl99_uid, sl99_item, sl99_level))
+            con.execute("INSERT INTO item_exp(role_id,item_id,item_exp) "
+                        "VALUES(?,?,?)", (sl99_uid, sl99_item, sl99_exp))
+        con.execute("INSERT INTO item_equip(role_id,item_id,ger_id,pos) "
+                    "VALUES(?,?,1000,1)", (sl99_uid, 5037))
+        con.commit()
+        con.close()
+        server.start()
+        sl99 = login(args.port, sl99_acct)
+        sl99_missing = item_stone_legend(sl99, 999999)
+        sl99_bad = item_stone_legend(sl99, 10101)
+        sl99_low = item_stone_legend(sl99, 5038)
+        sl99_already = item_stone_legend(sl99, 5064)
+        sl99_short = item_stone_legend(sl99, 5037, 1000)
+        sl99_bag0 = dict(bag_items(sl99))
+        sl99_ranks0 = bag_ranks(sl99)
+        sl99_levels0 = bag_levels(sl99)
+        sl99_exps0 = bag_item_exps(sl99)
+        sl99_equips0 = item_equips(sl99)
+        failures += not step(
+            "cs_item_stone_legend refuses 2/4/4/5/6 without consuming "
+            "or losing seeded rank/level/exp/equip rows",
+            sl99_missing == {"status": 2, "ok": True}
+            and sl99_bad == {"status": 4, "ok": True}
+            and sl99_low == {"status": 4, "ok": True}
+            and sl99_already == {"status": 5, "ok": True}
+            and sl99_short == {"status": 6, "ok": True}
+            and sl99_bag0.get(5037) == 1
+            and sl99_bag0.get(5057) == 1
+            and sl99_bag0.get(5038) == 1
+            and sl99_bag0.get(5064) == 1
+            and sl99_bag0.get(10101) == 1
+            and sl99_bag0.get(32066, 0) == 0
+            and sl99_bag0.get(32067, 0) == 0
+            and sl99_ranks0.get(5037) == 10
+            and sl99_ranks0.get(5057) == 10
+            and sl99_levels0.get(5037) == 5
+            and sl99_levels0.get(5057) == 6
+            and sl99_exps0.get(5037) == 1920
+            and sl99_exps0.get(5057) == 3840
+            and any(row["item_id"] == 5037 and row["ger_id"] == 1000
+                    and row["pos"] == 1 for row in sl99_equips0),
+            f"refuse=({sl99_missing},{sl99_bad},{sl99_low},{sl99_already},"
+            f"{sl99_short}) "
+            f"bag={ {k: sl99_bag0.get(k, 0) for k in (5037, 5057, 5038, 5064, 10101, 32066, 32067)} } "
+            f"ranks={sl99_ranks0} levels={sl99_levels0} "
+            f"exps={sl99_exps0} equips={sl99_equips0}")
+
+        mail_draw(sl99, mail_grant(sl99, MAIL_BOX, MAIL_TID,
+                                   "sl99 normal mat", 32066, 200))
+        mail_draw(sl99, mail_grant(sl99, MAIL_BOX, MAIL_TID,
+                                   "sl99 essence mat", 32067, 200))
+        sl99_normal = item_stone_legend(sl99, 5037, 1000)
+        sl99_ess = item_stone_legend(sl99, 5057)
+        sl99_bag1 = dict(bag_items(sl99))
+        sl99_ranks1 = bag_ranks(sl99)
+        sl99_levels1 = bag_levels(sl99)
+        sl99_exps1 = bag_item_exps(sl99)
+        sl99_equips1 = item_equips(sl99)
+        con = sqlite3.connect(args.db)
+        sl99_rank_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (sl99_uid,)).fetchall()
+        sl99_level_rows = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (sl99_uid,)).fetchall()
+        sl99_exp_rows = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (sl99_uid,)).fetchall()
+        sl99_equip_rows = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id", (sl99_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_stone_legend transforms 5037->5063 and 5057->5061 "
+            "consuming 32066/32067 x200 and rekeying rank/level/exp/equip",
+            sl99_normal == {"status": 1, "new_uid": 5063,
+                            "old_uid": 5037, "pos": 1, "ger_id": 1000,
+                            "ok": True}
+            and sl99_ess == {"status": 1, "new_uid": 5061,
+                             "old_uid": 5057, "pos": 0, "ger_id": 0,
+                             "ok": True}
+            and sl99_bag1.get(5037, 0) == 0
+            and sl99_bag1.get(5057, 0) == 0
+            and sl99_bag1.get(5063) == 1
+            and sl99_bag1.get(5061) == 1
+            and sl99_bag1.get(32066, 0) == 0
+            and sl99_bag1.get(32067, 0) == 0
+            and sl99_bag1.get(5064) == 1
+            and sl99_ranks1.get(5063) == 10
+            and sl99_ranks1.get(5061) == 10
+            and sl99_ranks1.get(5037, 0) == 0
+            and sl99_ranks1.get(5057, 0) == 0
+            and sl99_levels1.get(5063) == 5
+            and sl99_levels1.get(5061) == 6
+            and sl99_exps1.get(5063) == 1920
+            and sl99_exps1.get(5061) == 3840
+            and any(row["item_id"] == 5063 and row["ger_id"] == 1000
+                    and row["pos"] == 1 for row in sl99_equips1)
+            and not any(row["item_id"] == 5037 for row in sl99_equips1)
+            and sl99_rank_rows == [(5061, 10), (5063, 10)]
+            and sl99_level_rows == [(5061, 6), (5063, 5)]
+            and sl99_exp_rows == [(5061, 3840), (5063, 1920)]
+            and any(row == (5063, 1000, 1) for row in sl99_equip_rows)
+            and not any(row[0] == 5037 for row in sl99_equip_rows),
+            f"res=({sl99_normal},{sl99_ess}) "
+            f"bag={ {k: sl99_bag1.get(k, 0) for k in (5037, 5057, 5061, 5063, 5064, 32066, 32067)} } "
+            f"ranks={sl99_ranks1} levels={sl99_levels1} exps={sl99_exps1} "
+            f"equips={sl99_equips1} rows={sl99_rank_rows}/"
+            f"{sl99_level_rows}/{sl99_exp_rows}/{sl99_equip_rows}")
+
+        sl99.close()
+        server.kill()
+        server.start()
+        sl99_reload = login(args.port, sl99_acct)
+        sl99_reload_bag = dict(bag_items(sl99_reload))
+        sl99_reload_ranks = bag_ranks(sl99_reload)
+        sl99_reload_levels = bag_levels(sl99_reload)
+        sl99_reload_exps = bag_item_exps(sl99_reload)
+        sl99_reload_equips = item_equips(sl99_reload)
+        sl99_again = item_stone_legend(sl99_reload, 5063)
+        sl99_ess_again = item_stone_legend(sl99_reload, 5061)
+        sl99_reload.close()
+        con = sqlite3.connect(args.db)
+        sl99_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "god 5063/5061, rekeyed rank/level/exp, equip row and consumed "
+            "materials survive SIGKILL; both answer 5 already legendary",
+            sl99_reload_bag.get(5037, 0) == 0
+            and sl99_reload_bag.get(5057, 0) == 0
+            and sl99_reload_bag.get(5063) == 1
+            and sl99_reload_bag.get(5061) == 1
+            and sl99_reload_bag.get(32066, 0) == 0
+            and sl99_reload_bag.get(32067, 0) == 0
+            and sl99_reload_ranks.get(5063) == 10
+            and sl99_reload_ranks.get(5061) == 10
+            and sl99_reload_levels.get(5063) == 5
+            and sl99_reload_levels.get(5061) == 6
+            and sl99_reload_exps.get(5063) == 1920
+            and sl99_reload_exps.get(5061) == 3840
+            and any(row["item_id"] == 5063 and row["ger_id"] == 1000
+                    and row["pos"] == 1 for row in sl99_reload_equips)
+            and sl99_again == {"status": 5, "ok": True}
+            and sl99_ess_again == {"status": 5, "ok": True}
+            and sl99_reload_version == SCHEMA_VERSION,
+            f"bag={ {k: sl99_reload_bag.get(k, 0) for k in (5061, 5063, 32066, 32067)} } "
+            f"ranks={sl99_reload_ranks} levels={sl99_reload_levels} "
+            f"exps={sl99_reload_exps} equips={sl99_reload_equips} "
+            f"again=({sl99_again},{sl99_ess_again}) "
+            f"version={sl99_reload_version}")
 
     finally:
         server.stop()

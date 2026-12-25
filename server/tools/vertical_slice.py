@@ -886,6 +886,11 @@ SC_ITEM_GOD_FORGE = 0x29B9
 #          u64 costUID}
 CMD_ITEM_STONE_UPRANK = 0x29A8
 SC_ITEM_STONE_UPRANK = 0x29A9
+# M41 符文传奇锻造 (0x29b2 -> 0x29b3):
+#   request {u64 itemUID, u64 itemGerID}
+#   reply {u8 status, status==1: u64 newUID, u64 oldUID, u8 pos, u64 gerID}
+CMD_ITEM_STONE_LEGEND = 0x29B2
+SC_ITEM_STONE_LEGEND = 0x29B3
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3962,6 +3967,23 @@ def item_stone_uprank(client: "Client", main_uid: int, cost_uid: int,
         r.u16(); r.u16(); r.u64()
         out["uid"] = r.u64()
         out["cost_uid"] = r.u64()
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def item_stone_legend(client: "Client", item_uid: int,
+                      item_ger: int = 0) -> dict:
+    """cs_item_stone_legend (0x29B2) -> 0x29B3 status/new+old UIDs."""
+    reply = client.call(CMD_ITEM_STONE_LEGEND,
+                        struct.pack(">QQ", item_uid, item_ger))
+    assert reply.cmd == SC_ITEM_STONE_LEGEND, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["new_uid"] = r.u64()
+        out["old_uid"] = r.u64()
+        out["pos"] = r.u8()
+        out["ger_id"] = r.u64()
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -9948,6 +9970,107 @@ def run(port: int, account: str) -> bool:
         f"bag=({sr2_bag.get(5017)},{sr2_bag.get(5018, 0)}) "
         f"levels={sr2_levels.get(5017)} ranks={sr2_ranks.get(5017)} "
         f"exps={sr2_exps.get(5017, 0)}")
+
+    # M41 rune legendary forge (0x29B2 -> 0x29B3): PM_NodeEquipmentTrainLayerLegendMain
+    # selectLegendCost requires template Star == 7 and rank > 9. Source 5037
+    # (7-star Type-41 rune) advances by four same-id item_up_rank calls to rank
+    # 10, then transforms to god Type-73 5063 for 32066 x200; 5057 (7-star
+    # Type-59 essence) advances to rank 10 and maps to god Type-79 5061 for
+    # 32067 x200. God types 73..80 answer 5 (already legendary).
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 stone legend gold", 20007, 300000000))
+    for sl_item, sl_count, sl_title in (
+            (5037, 5, "M41 stone legend rune"),
+            (5038, 1, "M41 stone legend low"),
+            (5064, 1, "M41 stone legend already"),
+            (5057, 5, "M41 stone legend essence")):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, sl_title,
+                                     sl_item, sl_count))
+    sl_rank_calls = [item_up_rank(client, 5037, 5037) for _ in range(4)]
+    sl_ess_rank_calls = [item_up_rank(client, 5057, 5057)
+                         for _ in range(4)]
+    sl_equip = item_up_equip(client, owner_ger_id, 1, 5037)
+    sl_missing = item_stone_legend(client, 999999)
+    sl_bad = item_stone_legend(client, 10101)
+    sl_low = item_stone_legend(client, 5038)
+    sl_already = item_stone_legend(client, 5064)
+    sl_short = item_stone_legend(client, 5037, owner_ger_id)
+    sl_bag0 = dict(bag_items(client))
+    sl_ranks0 = bag_ranks(client)
+    sl_equips0 = item_equips(client)
+    failures += not step(
+        "M41 cs_item_stone_legend refuses 2/4/5/6 and keeps 5037 rank 10 "
+        "equipped before forging",
+        [call.get("rank") for call in sl_rank_calls] == [1, 3, 7, 10]
+        and [call.get("rank") for call in sl_ess_rank_calls] == [1, 3, 7, 10]
+        and sl_equip == (1, owner_ger_id, 1, 5037, True)
+        and sl_missing == {"status": 2, "ok": True}
+        and sl_bad == {"status": 4, "ok": True}
+        and sl_low == {"status": 4, "ok": True}
+        and sl_already == {"status": 5, "ok": True}
+        and sl_short == {"status": 6, "ok": True}
+        and sl_bag0.get(5037) == 1
+        and sl_bag0.get(5038) == 1
+        and sl_bag0.get(5057) == 1
+        and sl_bag0.get(5064) == 1
+        and sl_bag0.get(32066, 0) == 0
+        and sl_bag0.get(32067, 0) == 0
+        and sl_ranks0.get(5037) == 10
+        and sl_ranks0.get(5057) == 10
+        and any(row["item_id"] == 5037 and row["ger_id"] == owner_ger_id
+                and row["pos"] == 1 for row in sl_equips0),
+        f"ranks={[c.get('rank') for c in sl_rank_calls]}/"
+        f"{[c.get('rank') for c in sl_ess_rank_calls]} equip={sl_equip} "
+        f"refuse=({sl_missing},{sl_bad},{sl_low},{sl_already},{sl_short}) "
+        f"bag={ {k: sl_bag0.get(k, 0) for k in (5037, 5038, 5057, 5064, 32066, 32067)} } "
+        f"ranks_map={sl_ranks0} equips={sl_equips0}")
+
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 stone legend normal mat", 32066, 200))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 stone legend essence mat", 32067, 200))
+    sl_ok = item_stone_legend(client, 5037, owner_ger_id)
+    sl_bag1 = dict(bag_items(client))
+    sl_ranks1 = bag_ranks(client)
+    sl_equips1 = item_equips(client)
+    failures += not step(
+        "M41 cs_item_stone_legend transforms 5037->5063 for 32066x200 and "
+        "moves the equip and rank state",
+        sl_ok == {"status": 1, "new_uid": 5063, "old_uid": 5037,
+                  "pos": 1, "ger_id": owner_ger_id, "ok": True}
+        and sl_bag1.get(5037, 0) == 0
+        and sl_bag1.get(5063) == 1
+        and sl_bag1.get(32066, 0) == 0
+        and sl_bag1.get(32067) == 200
+        and sl_bag1.get(5038) == 1
+        and sl_bag1.get(5057) == 1
+        and sl_ranks1.get(5063) == 10
+        and sl_ranks1.get(5037, 0) == 0
+        and any(row["item_id"] == 5063 and row["ger_id"] == owner_ger_id
+                and row["pos"] == 1 for row in sl_equips1)
+        and not any(row["item_id"] == 5037 for row in sl_equips1),
+        f"res={sl_ok} bag={ {k: sl_bag1.get(k, 0) for k in (5037, 5063, 32066, 32067)} } "
+        f"ranks={sl_ranks1} equips={sl_equips1}")
+
+    sl_again = item_stone_legend(client, 5063)
+    sl_ess_ok = item_stone_legend(client, 5057)
+    sl_bag2 = dict(bag_items(client))
+    sl_ranks2 = bag_ranks(client)
+    failures += not step(
+        "M41 cs_item_stone_legend maps essence 5057->5061 for 32067x200 and "
+        "rejects already-legendary 5063",
+        sl_again == {"status": 5, "ok": True}
+        and sl_ess_ok == {"status": 1, "new_uid": 5061, "old_uid": 5057,
+                          "pos": 0, "ger_id": 0, "ok": True}
+        and sl_bag2.get(5057, 0) == 0
+        and sl_bag2.get(5061) == 1
+        and sl_bag2.get(32067, 0) == 0
+        and sl_ranks2.get(5061) == 10
+        and sl_ranks2.get(5057, 0) == 0
+        and sl_bag2.get(5063) == 1,
+        f"again={sl_again} ess={sl_ess_ok} "
+        f"bag={ {k: sl_bag2.get(k, 0) for k in (5057, 5061, 5063, 32067)} } "
+        f"ranks={sl_ranks2}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

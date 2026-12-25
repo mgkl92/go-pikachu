@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造与符文精炼升品（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品与符文传奇锻造（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -23,12 +23,13 @@
 > 超凡/粉装 rank），`cs_item_god_forge 0x29B8 → 0x29B9` 改为真实 handler。
 > 切片 12 新增 schema v67（`item_exp` 表 + v66→v67 迁移），
 > `cs_item_stone_uprank 0x29A8 → 0x29A9` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **471 PASS**、`persistence_check` **361 PASS**
+> 切片 13 无 schema 改动，`cs_item_stone_legend 0x29B2 → 0x29B3` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **474 PASS**、`persistence_check` **364 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条）、
-> `stub_report --no-log` **314 implemented / 942 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条）、
+> `stub_report --no-log` **315 implemented / 941 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -655,12 +656,64 @@
     5018+5019 → rank4、exp150、level2，扣 73,600,000，DB 行与消耗清理正确；
     SIGKILL 后 rank/exp/level/金币保留、旧 5019 回 5、rank10 5017 回 4。
 
-## 18. 遗留 / 待办
+## 18. 切片 13：符文传奇锻造（`cs_item_stone_legend 0x29B2` → `0x29B3`）
+
+- **反编译依据**：
+  - `ItemManager::cs_item_stone_legend @0x1c95240` 写 `u8 0 + u16 0x29B2 +
+    u64 选中物品UID + u64 itemGerID`；调用方
+    `PM_NodeEquipmentTrainLayerLegendMain::onStartLegendClick @0x19c1844`。
+  - `ItemManager::sc_item_stone_legend @0x1cae228` 先读 `u8 status`，`1` 成功时
+    再读 `u64 newUID + u64 oldUID + u8 pos + u64 gerID`（按服务端应答回填
+    `TK_Message::showMessage`、`getItemDataByUID`、`removeItemByUID`、
+    `setItemGerID`/`setItemPos`、阵型 `equipDownByItemUID`/`equipUpByItemUID`
+    与 `setItemWorlRankTeamGerID`）。
+  - 客户端 `PM_NodeEquipmentTrainLayerLegendMain::selectLegendCost @0x19d59f8`：
+    `+0x2e8` 为 1/2/5 走 `xml/description/legendary_item` 白名单 transformpink
+    （如 10719→10769）；`usw` 为 3 为普通符文路径、4 为精华符文路径，候选需
+    模板 `Star == 7` 且 `ItemData+0x2c rank > 9`；`ItemManager::isSecondKindStone
+    @0x1ca2db4` 对 Type 81..88 返回 1；`ItemData` 类型字节 `+0x1a` 区分
+    0x4b/0x4c 等神装类型。
+  - `xml/legendary` 注释 `type = 1 阿波罗，2 创世，3 普通符文，4 精华符文，
+    5 肉装传奇锻造`：typeID 3 消耗 `32066`×200（符文晶石）、typeID 4 消耗
+    `32067`×200（精华符文晶石），其余 1/2/5 各 4×200 材料。
+    `xml/item/item`：32066 `符文晶石` Type 19、32067 `精华符文晶石` Type 19；
+    6 星符文 5017..5028（Type 41..44），7 星符文 5035..5046；7 星精华
+    5055..5058（Type 57..60）与 5047..5054；神符文 5063..5066（Type 73..76）、
+    神精华 5059..5062（Type 77..80），均 `Star=7`、`RankMax=10`。
+    `xml/description/legendary_item` 只有 costtype 1/2/5 的目标映射，3/4
+    目标由客户端类型映射与配表 item 完整列表推导：41..44 → 73..76（5063..5066），
+    57..60 → 77..80（5059..5062, 7 星）。
+- **服务端实现**：
+  - `Catalog::IsRuneItemType` 纳入神符文 73..80；新增 `IsGodStoneType`
+    与 `FindLegendaryStoneTarget(item_id)`（41..44 → type+32 的 Star=7 行，
+    57..60 → type+20 的 Star=7 行）。
+  - `OnItemStoneLegend` 校验顺序：选中物品不存在 → 2；已为神符文/神精华
+    （Type 73..80）→ 5；非符文/精华（Type 不在 41..44、57..60）→ 4；模板
+    Star != 7 或 rank < 10 → 4；目标或 `xml/legendary` 消耗组缺失/为空 → 3；
+    材料不足（含金币/钻石/徽章类 ID 处理）→ 6；成功扣 `32066`/`32067`×200，
+    将旧背包堆叠 item_id 改为目标 id（目标已存在则合并 count 并清理旧状态行），
+    同时重键 `item_equips`/`item_levels`/`item_enchants`/`item_up_stars`/
+    `item_ranks`/`item_legends`/`item_exps`，保留原 `gerID`/`pos`；
+    `SaveRole` 失败全量快照回滚。应答 `{u8 1, u64 newUID, u64 oldUID, u8 pos,
+    u64 gerID}`，新目标不在背包时预推 `0x2975` 38 字节 ItemData，并
+    `PushBagRefresh`。无 schema 改动，状态持久化复用现有各表。
+- **测试**：
+  - `vertical_slice.py`（新增 3 条）：备 5037/5057 各 5 份与 5038/5064/10101，
+    各用 4 次 `item_up_rank` 同 id 升到 rank 10 并把 5037 装备到槽位 1；
+    未知 999999→2、非符文 10101→4、低 5038→4、已有神符文 5064→5、无材料
+    5037→6 且不消耗；补 32066/32067×200 后 5037→5063（扣 32066，pos1/ger
+    迁移）、5057→5061（扣 32067，pos0/ger0），5063 再请求→5。
+  - `persistence_check.py` phase 99（3 条）：SQL 预置 5037/5057 rank10、
+    level5/6、exp1920/3840 与 5037 装备行；拒绝 2/4/4/5/6 不消耗不丢行；
+    补材料后 5037→5063、5057→5061，核对背包、rank/level/exp/equip DB 行；
+    SIGKILL 后全部保留，两个神符文再请求均回 5，schema 仍 v67。
+
+## 19. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
-- `cs_item_stone_legend 0x29B2`、`cs_stone_eat 0x2992` 与
-  `cs_item_up_rank_pink 0x29B6` 等装备后端命令仍待按证据逐条实现；
+- `cs_stone_eat 0x2992` 与 `cs_item_up_rank_pink 0x29B6` 等装备后端命令
+  仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 942 条协议桩只登记、不批量实施。
+- B8 剩余 941 条协议桩只登记、不批量实施。

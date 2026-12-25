@@ -1331,15 +1331,21 @@ class Catalog {
     const auto it = forge_recipes_.find(item_id);
     return it == forge_recipes_.end() ? nullptr : &it->second;
   }
-  // M41 rune refine (`cs_item_stone_uprank` 0x29A8 / 0x29A9). Item types
-  // accepted by the client are 41..44 (old runes), 57..60 (essences),
-  // 81..84 (second-kind runes) and 85..88 (second-kind essences).
+  // M41 rune refine (`cs_item_stone_uprank` 0x29A8 / 0x29A9) and legendary
+  // rune forge (`cs_item_stone_legend` 0x29B2 / 0x29B3). Item types accepted
+  // by the client are 41..44 (old runes), 57..60 (old essences), 73..76 (god
+  // runes), 77..80 (god essences), 81..84 (second-kind runes) and 85..88
+  // (second-kind essences).
   [[nodiscard]] static bool IsRuneItemType(uint16_t type) {
     return (type >= 41 && type <= 44) || (type >= 57 && type <= 60) ||
-           (type >= 81 && type <= 88);
+           (type >= 73 && type <= 80) || (type >= 81 && type <= 88);
+  }
+  [[nodiscard]] static bool IsGodStoneType(uint16_t type) {
+    return type >= 73 && type <= 80;
   }
   [[nodiscard]] static bool IsEssenceStoneType(uint16_t type) {
-    return (type >= 57 && type <= 60) || (type >= 85 && type <= 88);
+    return (type >= 57 && type <= 60) || (type >= 77 && type <= 80) ||
+           (type >= 85 && type <= 88);
   }
   [[nodiscard]] static bool IsSecondKindStoneType(uint16_t type) {
     return type >= 81 && type <= 88;
@@ -1379,6 +1385,29 @@ class Catalog {
   FindLegendaryConsumes(uint16_t cost_type) const {
     const auto it = legendary_consumes_.find(cost_type);
     return it == legendary_consumes_.end() ? nullptr : &it->second;
+  }
+  // M41 rune legendary forge (`cs_item_stone_legend` 0x29B2): maps base rune
+  // Types 41..44 -> god Types 73..76 (items 5063..5066) and essences 57..60 ->
+  // god Types 77..80 (items 5059..5062); the god item is that Type's Star-7
+  // row. Returns 0 for any other source Type.
+  [[nodiscard]] uint32_t FindLegendaryStoneTarget(uint32_t item_id) const {
+    const ItemProto* source = FindItem(item_id);
+    if (source == nullptr) return 0;
+    uint16_t target_type = 0;
+    if (source->type >= 41 && source->type <= 44) {
+      target_type = static_cast<uint16_t>(source->type + 32);
+    } else if (source->type >= 57 && source->type <= 60) {
+      target_type = static_cast<uint16_t>(source->type + 20);
+    } else {
+      return 0;
+    }
+    const auto it = items_by_type_.find(target_type);
+    if (it == items_by_type_.end()) return 0;
+    for (uint32_t id : it->second) {
+      const ItemProto* target = FindItem(id);
+      if (target != nullptr && target->star == 7) return id;
+    }
+    return 0;
   }
   [[nodiscard]] const PinkUpStarCostProto* FindPinkUpStarCost(
       uint32_t item_id, uint16_t target_level) const {
