@@ -1,0 +1,194 @@
+# M54 最小闭环冻结清单（A 口径）
+
+> 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
+> 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
+> 基线（当前）：schema **v68**，`vertical_slice` **490 PASS**，`persistence_check` **383 PASS**，
+> `stub_report --no-log` **319 implemented / 937 stubs**。
+>
+> 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
+> 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
+
+## 0. 冻结规则
+
+1. 本文列出的 A 口径项全绿后，冻结新增协议实现；之后只做 bugfix、回归和整理。
+2. 每条 A 项必须有：真实 handler（不能落到 generated stub）、状态码/线序证据、
+   `vertical_slice.py` 断言、`persistence_check.py` 阶段断言与 SIGKILL 保留（有状态变更时）。
+3. 明确不可达、已由客户端阻塞或属于纯活动/跨服/排行的项，记录证据后移入“延期”；
+   不为凑 `stub_report` 数字批量写空 handler。
+4. 工作量单位：一个“切片” = 取证 + 实现 + 单测/持久化 + 文档 + 独立提交；
+   1 个切片约 0.5–1.5 人日（复杂模式 2–3 人日）。
+
+## 1. A1：装备/物品收尾（33 条剩余桩）
+
+范围：`ItemManager`、`PM_ZEquipManager`、`PM_ExcluEquipManager`、
+`PM_FormationEquipManager`、`PM_AlphaGerManager`。
+
+先做分类：
+- **A1-core**：仍被当前主流程/养成面板调用的装备协议；逐条实现。
+- **A1-dead/待证**：`0x2987 cs_item_compound`（callers=0 且旧 Types 4..17/25..32
+  在 v9.7.1 配表不存在）、`0x298d cs_item_use_info`（仅客户端启动静态表；
+  若确认无服务端覆盖需求则冻结），先取证后处理，不直接写空实现。
+- **A1-optional**：`PM_ExcluEquipManager`、`PM_FormationEquipManager`、
+  `Plane` 装备等按入口证据排序；其中 Alpha 15 条单独一组。
+
+| cmd | 命令 | owner | callers |
+|---|---|---|---:|
+| `0x27a0` | `cs_exclue_equip_flag` | `PM_ExcluEquipManager` | 1 |
+| `0x2985` | `cs_exclue_equip_levelup` | `PM_ExcluEquipManager` | 1 |
+| `0x2987` | `cs_item_compound` | `ItemManager` | 0 |
+| `0x298d` | `cs_item_use_info` | `ItemManager` | 1 |
+| `0x2990` | `cs_item_auto_up_equip` | `ItemManager` | 2 |
+| `0x29a2` | `cs_item_x_get` | `ItemManager` | 2 |
+| `0x29c0` | `cs_zequip_advance` | `PM_ZEquipManager` | 1 |
+| `0x29c2` | `cs_zequip_refine_attr` | `PM_ZEquipManager` | 1 |
+| `0x29c4` | `cs_zequip_refine` | `PM_ZEquipManager` | 2 |
+| `0x29c5` | `cs_zequip_confirm_attr` | `PM_ZEquipManager` | 2 |
+| `0x2af9` | `cs_daily_get_list` | `ItemManager` | 1 |
+| `0x2afd` | `cs_daily_draw` | `ItemManager` | 2 |
+| `0x46b7` | `cs_formationequip_refine_attr` | `PM_FormationEquipManager` | 2 |
+| `0x46b9` | `cs_formationequip_refine` | `PM_FormationEquipManager` | 2 |
+| `0x46ba` | `cs_formationequip_confirm_attr` | `PM_FormationEquipManager` | 2 |
+| `0x48a9` | `cs_alphaGer_bagList` | `PM_AlphaGerManager` | 1 |
+| `0x48ad` | `cs_alphaGer_attr` | `PM_AlphaGerManager` | 2 |
+| `0x48b1` | `cs_alphaGer_up_fight` | `PM_AlphaGerManager` | 2 |
+| `0x48b3` | `cs_alphaGer_down_fight` | `PM_AlphaGerManager` | 2 |
+| `0x48b5` | `cs_alphaGer_level_up` | `PM_AlphaGerManager` | 0 |
+| `0x48c7` | `cs_alphaGer_up_enormous_exp` | `PM_AlphaGerManager` | 1 |
+| `0x490d` | `cs_alphaEquip_bagList` | `PM_AlphaGerManager` | 1 |
+| `0x4913` | `cs_alphaEquip_inlay_diamond` | `PM_AlphaGerManager` | 1 |
+| `0x4915` | `cs_alphaEquip_up_equip` | `PM_AlphaGerManager` | 5 |
+| `0x4917` | `cs_alphaEquip_diamond_reinforce_cost` | `PM_AlphaGerManager` | 1 |
+| `0x491b` | `cs_alphaEquip_reinforce_diamond` | `PM_AlphaGerManager` | 1 |
+| `0x491e` | `cs_alphaEquip_alphaRank` | `PM_AlphaGerManager` | 1 |
+| `0x4920` | `cs_alphaEquip_alphaRankUp` | `PM_AlphaGerManager` | 1 |
+| `0x4922` | `cs_alphaEquip_down_equip_pos` | `PM_AlphaGerManager` | 3 |
+| `0x4925` | `cs_alphaEquip_spirit` | `PM_AlphaGerManager` | 1 |
+| `0x5462` | `cs_diamond_combine` | `ItemManager` | 1 |
+| `0x5471` | `cs_diamond_batch_combine` | `ItemManager` | 2 |
+| `0x5b09` | `cs_plane_item_equip` | `ItemManager` | 1 |
+
+估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
+若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。
+
+## 2. A2：精灵与角色养成收尾（37 条剩余桩）
+
+范围：`TK_GerManager`、`PM_RaiseManager`、`PM_BroodManager`、
+`PM_BalanceTrainerManager`、`PM_NewTeamManager`；`role_misc`
+（标题/皮肤等，按主流程入口取舍）。
+
+优先组：
+1. **精灵阶位链**：`0x28f8 cs_ger_second_up_rank`、`0x28fa cs_ger_batch_uprank`、
+   `0x28fc cs_ger_second_transmigration`、`0x35e9 cs_pinkger_up_rank`、
+   `0x35fd cs_pinkger_branch_up_rank`、`0x47e7 cs_ger2_exchange`。
+2. **水晶/魂装**：`0x5335/0x5337/0x533a cs_crystal_*`、`0x60ed soulEquip_extra_z_attr`。
+3. **培养 `petRaise` 15 条**：`0x571d..0x5747`，需要先确认 `xml/pet/*` 配表、
+   状态与排名/冒险奖励是否属于核心闭环；这是 A2 最大单块。
+4. **训练师培育/平衡训练师**：`PM_BroodManager`、`PM_BalanceTrainerManager`。
+5. **外观/队伍 Tag**：`PM_NewTeamManager` 的 `ger_set_icon/tag`、`role_misc` 的
+   称号/皮肤按是否进入主流程决定 A 或延期。
+
+| cmd | 命令 | owner | callers |
+|---|---|---|---:|
+| `0x28c0` | `cs_ger_set_icon` | `PM_NewTeamManager` | 2 |
+| `0x28c2` | `cs_ger_buy_tag` | `PM_NewTeamManager` | 1 |
+| `0x28c4` | `cs_ger_set_tag` | `PM_NewTeamManager` | 4 |
+| `0x28c6` | `cs_ger_change_tag` | `PM_NewTeamManager` | 2 |
+| `0x28cf` | `cs_ger_saved_tag` | `PM_NewTeamManager` | 4 |
+| `0x28f6` | `cs_ger_set_body` | `TK_GerManager` | 0 |
+| `0x28f8` | `cs_ger_second_up_rank` | `TK_GerManager` | 1 |
+| `0x28fa` | `cs_ger_batch_uprank` | `TK_GerManager` | 1 |
+| `0x28fc` | `cs_ger_second_transmigration` | `TK_GerManager` | 1 |
+| `0x35e9` | `cs_pinkger_up_rank` | `TK_GerManager` | 1 |
+| `0x35fd` | `cs_pinkger_branch_up_rank` | `TK_GerManager` | 1 |
+| `0x41a1` | `cs_trainerRear_brief` | `PM_BroodManager` | 1 |
+| `0x41a6` | `cs_trainerRear_insert` | `PM_BroodManager` | 2 |
+| `0x41a8` | `cs_trainerRear_mature` | `PM_BroodManager` | 2 |
+| `0x41aa` | `cs_trainerRear_accelerate` | `PM_BroodManager` | 2 |
+| `0x47e7` | `cs_ger2_exchange` | `TK_GerManager` | 1 |
+| `0x5335` | `cs_crystal_uplevel` | `TK_GerManager` | 2 |
+| `0x5337` | `cs_crystal_uprank` | `TK_GerManager` | 2 |
+| `0x533a` | `cs_crystal_info` | `TK_GerManager` | 5 |
+| `0x54d8` | `cs_balancetrainer_info` | `PM_BalanceTrainerManager` | 1 |
+| `0x54da` | `cs_balancetrainer_levelup` | `PM_BalanceTrainerManager` | 2 |
+| `0x571d` | `cs_petRaise_info` | `PM_RaiseManager` | 9 |
+| `0x5723` | `cs_petRaise_get_pet` | `PM_RaiseManager` | 2 |
+| `0x5725` | `cs_petRaise_free` | `PM_RaiseManager` | 2 |
+| `0x5727` | `cs_petRaise_feed` | `PM_RaiseManager` | 1 |
+| `0x5729` | `cs_petRaise_upgrade_info` | `PM_RaiseManager` | 2 |
+| `0x572b` | `cs_petRaise_upgrade` | `PM_RaiseManager` | 1 |
+| `0x572d` | `cs_petRaise_all_pet` | `PM_RaiseManager` | 3 |
+| `0x572f` | `cs_petRaise_pet_master` | `PM_RaiseManager` | 1 |
+| `0x5733` | `cs_petRaise_my_pet` | `PM_RaiseManager` | 1 |
+| `0x5737` | `cs_petRaise_rank` | `PM_RaiseManager` | 2 |
+| `0x573a` | `cs_petRaise_adventure` | `PM_RaiseManager` | 1 |
+| `0x573c` | `cs_petRaise_adventure_award` | `PM_RaiseManager` | 1 |
+| `0x5743` | `cs_petRaise_end_reward` | `PM_RaiseManager` | 1 |
+| `0x5745` | `cs_petRaise_unlock_scene` | `PM_RaiseManager` | 1 |
+| `0x5747` | `cs_petRaise_replace` | `PM_RaiseManager` | 2 |
+| `0x60ed` | `cs_soulEquip_extra_z_attr` | `TK_GerManager` | 3 |
+
+估算：核心 30 条左右，**12–16 个切片 / 8–12 人日**；
+若 `petRaise` 与 Alpha 装备都按完整活动系统验收，额外 **1–2 周**。
+
+## 3. A3：战斗补全
+
+### A3a：技能/战斗引擎残留（M46）
+
+必须清掉的已知缺口：
+- `0x4D61` 真实触发源、mirror/shadow 服务端约束、组合战斗实际 buff；
+- 升级/分解成本与 `skill5` 未覆盖语义；
+- 5% 无视无敌、诅咒未接管主动技能；
+- 低优先幻影奖章面板 `0x4DBD`（可延期，但需在冻结清单标注）。
+
+估算：**3–5 个切片 / 4–7 人日**。
+
+### A3b：核心战斗模式
+
+战斗相关剩余桩按 owner/名称关键词粗筛约 **424 条**（含排行/奖励/展示/活动子命令，
+分组按 owner 去重）；A 口径只把**主流程可进入且会产生战斗结算**的模式纳入，
+其余活动小游戏/纯排行展示/跨服移入延期。按 owner 分组盘点如下：
+
+| 组 | owner / 模式 | 剩余桩 | 备注 |
+|---|---|---:|---|
+| 主线/副本/迷宫 | PM_CampaignManager, PM_DimensionSpaceManager, PM_EndlessTowerManager, PM_ExtremeFightManager, PM_GuideFightManager, PM_LayerDungeonUnit, PM_MMOCampaignManager, PM_MapHallsManager, PM_MatchManager, PM_SpecialTrainingManager, PM_TwinsManager, Proto_campDefense, Proto_maze | 97 | 需按入口/结算证据拆分核心与延期 |
+| PVP/竞技/排行赛 | PM_3v3MatchInterface, PM_3v3ReportUnit, PM_AlubsManager, PM_DoubleBattleManager, PM_LastAlienWarDataManager, PM_LayerKingRaceInterface, PM_LeagueContestManager, PM_PVP8RanksManager, PM_PerfectRaceInterface, PM_ShadowPvpManager, PM_StoneWarData, PM_WorldKingInterface, PM_WorldPVP8RanksManager, PM_WorldRankMatchManager, TK_GroupData | 171 | 需按入口/结算证据拆分核心与延期 |
+| 公会战/联盟玩法 | TK_UnionChapterData, TK_UnionWarDataManager | 17 | 需按入口/结算证据拆分核心与延期 |
+| 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
+| 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
+
+- **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
+  largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
+  按“能进入 → 能打 → 能结算 → 能回放/持久化”收口；
+- **延期**：跨服征服/卡拉狄加、活动小游戏、纯排行展示、已登记不可达项
+  （M36/M40/110 等）。
+
+估算：A3b-core 约 **35–55 个切片 / 28–45 人日**；若把活动小游戏/排行展示
+也全部纳入，再增加 **30–50 个切片 / 25–40 人日**，不符合“最小闭环”建议。
+
+## 4. A4：经济闭环与端到端验收
+
+- 背包/邮件/商店/抽卡/任务/分解/合成/出售/奖励回流的既有断言回归；
+- 新号闭环：登录 → 获取精灵/装备 → 养成 → 编队 → 战斗 → 结算/掉落 → 再养成；
+- SIGKILL/重启/旧库迁移；
+- arm64 原客户端回归，服务端日志确认无 A 口径 stub 命中。
+
+估算：**3–5 个切片 / 5–8 人日**。
+
+## 5. 合计与退出线
+
+| 工作包 | 切片估算 | 人日估算 |
+|---|---:|---:|
+| A0 冻结清单 | 1 | 0.5–1 |
+| A1 装备/物品 | 7–10 | 5–8 |
+| A2 精灵/角色养成 | 12–16 | 8–12 |
+| A3a 战斗引擎残留 | 3–5 | 4–7 |
+| A3b 核心战斗模式 | 35–55 | 28–45 |
+| A4 经济/E2E/arm64 | 3–5 | 5–8 |
+| **合计（A 口径）** | **61–92 个切片** | **约 50–80 人日（8–13 周）** |
+
+整理期另计：服务端拆分 `world.cpp`（约 2.35 万行）/统一约定 +
+客户端逆向资料整理，约 **16–28 人日（3–6 周）**。
+
+**退出 A 口径的硬条件**：上表 A1/A2/A3a/A3b-core/A4 全部有协议+持久化+入口证据；
+`stub_report` 剩余只能落在本文明确的“延期/不可达/死协议”清单内；
+所有 A 项通过后，才进入代码整理期。
