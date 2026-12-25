@@ -1718,6 +1718,88 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       const uint32_t item_id = ToU32(id);
       if (item_id != 0) pink_equips_.insert(item_id);
     }
+    // M41 pink-equipment refine (cs_item_up_rank_pink 0x29B6):
+    // PM_NodePinkEquipmentTrainEnhance::initConfig picks one of the six
+    // `<ranklevel levelid needexp>` tables from the target Type/SubStar, and
+    // ItemManager::initPinkEquip loads the matching material exp maps:
+    // super_equip_rank_cost, super_stone_rank_cost,
+    // super_trainer_equip_rank_cost and blackgold_equip_rank_cost (keyed by
+    // target equipment id plus material id).
+    {
+      auto load_rank_levels = [&](const char* path, PinkRankKind kind) {
+        const std::string text = ReadFile(decoded_dir + path);
+        std::vector<PinkRankLevelProto>& rows =
+            pink_rank_levels_[static_cast<size_t>(kind)];
+        for (const XmlRow& row : ParseXmlRows(text, "ranklevel")) {
+          PinkRankLevelProto proto;
+          proto.level = static_cast<uint8_t>(ToU32(row.Get("levelid")));
+          proto.need_exp = ToU32(row.Get("needexp"));
+          rows.push_back(proto);
+        }
+        std::sort(rows.begin(), rows.end(),
+                  [](const PinkRankLevelProto& a,
+                     const PinkRankLevelProto& b) {
+                    return a.level < b.level;
+                  });
+      };
+      load_rank_levels("/xml/item/super_equip_rank_level",
+                       PinkRankKind::kSuperEquip);
+      load_rank_levels("/xml/item/super_speed_equip_rank_level",
+                       PinkRankKind::kSpeed);
+      load_rank_levels("/xml/item/blackgold_equip_rank_level",
+                       PinkRankKind::kBlackgold);
+      load_rank_levels("/xml/item/super_stone_equip_rank_level",
+                       PinkRankKind::kStoneEquip);
+      load_rank_levels("/xml/item/super_stone_essence_rank_level",
+                       PinkRankKind::kStoneEssence);
+      load_rank_levels("/xml/item/super_trainer_equip_rank_level",
+                       PinkRankKind::kTrainer);
+      auto load_material_costs = [&](const char* path, const char* row_tag,
+                                     std::unordered_map<uint32_t, uint32_t>* out) {
+        const std::string text = ReadFile(decoded_dir + path);
+        for (const XmlRow& row : ParseXmlRows(text, row_tag)) {
+          const uint32_t material_id = ToU32(row.Get("itemid"));
+          const uint32_t exp = ToU32(row.Get("exp"));
+          if (material_id == 0 || exp == 0) continue;
+          (*out)[material_id] = exp;
+        }
+      };
+      load_material_costs("/xml/item/super_equip_rank_cost", "material",
+                          &pink_equip_rank_costs_);
+      load_material_costs("/xml/item/super_stone_rank_cost", "material",
+                          &pink_stone_rank_costs_);
+      load_material_costs("/xml/item/super_trainer_equip_rank_cost",
+                          "trainer", &pink_trainer_rank_costs_);
+      const std::string blackgold_text =
+          ReadFile(decoded_dir + "/xml/item/blackgold_equip_rank_cost");
+      size_t blackgold_pos = 0;
+      while ((blackgold_pos = blackgold_text.find("<material ", blackgold_pos)) !=
+             std::string::npos) {
+        const size_t open_end = blackgold_text.find('>', blackgold_pos);
+        if (open_end == std::string::npos) break;
+        const std::string head =
+            blackgold_text.substr(blackgold_pos, open_end - blackgold_pos + 1);
+        const std::vector<XmlRow> heads = ParseXmlRows(head, "material");
+        const size_t close =
+            blackgold_text.find("</material>", open_end + 1);
+        if (heads.empty() || close == std::string::npos) {
+          blackgold_pos = open_end + 1;
+          continue;
+        }
+        const uint32_t material_id = ToU32(heads.front().Get("itemid"));
+        const uint32_t exp = ToU32(heads.front().Get("exp"));
+        const std::string block =
+            blackgold_text.substr(open_end + 1, close - open_end - 1);
+        if (material_id != 0 && exp != 0) {
+          for (const XmlRow& equip_row : ParseXmlRows(block, "equip")) {
+            const uint32_t target_id = ToU32(equip_row.Get("itemid"));
+            if (target_id == 0) continue;
+            pink_blackgold_rank_costs_[target_id][material_id] = exp;
+          }
+        }
+        blackgold_pos = close + 11;
+      }
+    }
     // xml/pink_equip_starup_idmap + xml/pink_equip_starup: pink-equipment
     // up-star (cs_item_up_star 0x5B0F). `getUpStarConfigID` reads the
     // `tableid` column of the idmap for the item id and looks up
@@ -2084,10 +2166,17 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
         const std::string id_text = line.substr(0, first_tab);
         const std::string rate_text =
             line.substr(first_tab + 1, second_tab - first_tab - 1);
+        const size_t third_tab = line.find('\t', second_tab + 1);
+        const std::string rank_rate_text =
+            line.substr(second_tab + 1,
+                        third_tab == std::string::npos
+                            ? std::string::npos
+                            : third_tab - second_tab - 1);
         const uint32_t item_id = ToU32(&id_text);
         if (item_id == 0) continue;
         bg_speed_equip_level_rates_[item_id] =
             static_cast<uint16_t>(ToU32(&rate_text));
+        bg_speed_equip_rank_rates_[item_id] = ToU32(&rank_rate_text);
       }
     }
   }

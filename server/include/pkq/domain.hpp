@@ -379,6 +379,10 @@ struct Role {
   // ItemData+0x5c defaults to 0. ConsumeItem clears the entry with the item.
   std::map<uint32_t, uint32_t> item_exps;
   bool item_exps_dirty = false;
+  // item_id -> pink-equipment refine exp (M41, table `item_rank_over_tim`,
+  // schema v68). Fresh pink equipment has no row; ItemData+0x4c defaults to 0.
+  std::map<uint32_t, uint32_t> item_rank_over_tims;
+  bool item_rank_over_tims_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -928,6 +932,26 @@ struct Role {
     if (it != item_exps.end() && it->second == exp) return;
     item_exps[item_id] = exp;
     item_exps_dirty = true;
+  }
+
+  // Pink-equipment refine exp (M41, table `item_rank_over_tim`, schema v68).
+  // Missing rows mean exp 0.
+  [[nodiscard]] uint32_t ItemRankOverTim(uint32_t item_id) const {
+    const auto it = item_rank_over_tims.find(item_id);
+    return it == item_rank_over_tims.end() ? 0 : it->second;
+  }
+
+  void SetItemRankOverTim(uint32_t item_id, uint32_t exp) {
+    if (exp == 0) {
+      if (item_rank_over_tims.erase(item_id) != 0) {
+        item_rank_over_tims_dirty = true;
+      }
+      return;
+    }
+    const auto it = item_rank_over_tims.find(item_id);
+    if (it != item_rank_over_tims.end() && it->second == exp) return;
+    item_rank_over_tims[item_id] = exp;
+    item_rank_over_tims_dirty = true;
   }
   // Current role level cap for this role's 转生 rank (see catalog.hpp:
   // 300 at rank 0, 600 after the first 转生).

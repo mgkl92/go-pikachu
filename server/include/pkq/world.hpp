@@ -2663,6 +2663,27 @@ inline constexpr uint8_t kItemStoneLegendAlready = 5;
 inline constexpr uint8_t kItemStoneLegendNoMaterial = 6;
 inline constexpr uint16_t kItemStoneLegendNormalCostType = 3;
 inline constexpr uint16_t kItemStoneLegendEssenceCostType = 4;
+// 粉色装备升品 (M41, ItemManager cs_item_up_rank_pink @0x19c955c ->
+// sc_item_up_rank_pink @0x19d1088):
+//   request  0x29B6 {u64 itemUID, u64 itemGerID, u16 materialItemID,
+//                    u32 materialCount}
+//   reply    0x29B7 {u8 status; status==1: u64 itemUID, u8 newRank,
+//                    u32 rankOverTim}
+// PM_NodePinkEquipmentTrainEnhance::confirm reads the u16/u32 from members
+// +0x66e/+0x670 (selected material and count). initConfig selects one of six
+// level tables (super_equip, speed, stone equip/essence, trainer, blackgold)
+// and ItemManager supplies the matching material exp map; RankOverTim is the
+// cumulative threshold from that table. sc_item_up_rank_pink applies
+// ItemData+0x2c setItemRank and +0x4c setItemRankOverTim on success, and
+// shows text 23001443 + status on refusal (2..6 below).
+inline constexpr uint16_t kCmdItemUpRankPink = 0x29B6;
+inline constexpr uint16_t kScItemUpRankPink = 0x29B7;
+inline constexpr uint8_t kItemUpRankPinkOk = 1;
+inline constexpr uint8_t kItemUpRankPinkNoItem = 2;
+inline constexpr uint8_t kItemUpRankPinkMaxRank = 3;
+inline constexpr uint8_t kItemUpRankPinkNoMaterial = 4;
+inline constexpr uint8_t kItemUpRankPinkBadMaterial = 5;
+inline constexpr uint8_t kItemUpRankPinkNoConfig = 6;
 inline constexpr uint32_t kLegendaryBadgeItemId = 20006;
 inline constexpr uint32_t kLegendaryCoinItemId = 20007;
 inline constexpr uint32_t kLegendaryDiamondItemId = 20008;
@@ -3570,6 +3591,7 @@ class World {
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpStar(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemUpRankPink(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemPftUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemLegendUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemStoneUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3682,7 +3704,7 @@ class World {
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
                        uint8_t rank, uint8_t enchant_type, uint8_t enchant_level,
                        uint16_t up_star, uint8_t legend_level, uint32_t exp,
-                       SerBuffer* out);
+                       uint32_t rank_over_tim, SerBuffer* out);
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const Role& role, SerBuffer* out);

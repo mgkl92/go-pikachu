@@ -103,6 +103,7 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x29AE: return 0x29AF;
     case 0x29B0: return 0x29B1;
     case 0x29B2: return 0x29B3;  // cs_item_stone_legend -> sc_item_stone_legend
+    case 0x29B6: return 0x29B7;  // cs_item_up_rank_pink -> sc_item_up_rank_pink
     case 0x29B8: return 0x29B9;  // cs_item_god_forge -> sc_item_god_forge
     // 喇叭最近列表: 0x38a8 is answered by 0x38ad (sc_trumpet_recent_list), not +1.
     case 0x38A8: return 0x38AD;

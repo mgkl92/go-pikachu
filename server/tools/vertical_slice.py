@@ -891,6 +891,11 @@ SC_ITEM_STONE_UPRANK = 0x29A9
 #   reply {u8 status, status==1: u64 newUID, u64 oldUID, u8 pos, u64 gerID}
 CMD_ITEM_STONE_LEGEND = 0x29B2
 SC_ITEM_STONE_LEGEND = 0x29B3
+# M41 粉色装备升品 (0x29b6 -> 0x29b7):
+#   request {u64 itemUID, u64 itemGerID, u16 materialItemID, u32 materialCount}
+#   reply {u8 status, status==1: u64 itemUID, u8 newRank, u32 rankOverTim}
+CMD_ITEM_UP_RANK_PINK = 0x29B6
+SC_ITEM_UP_RANK_PINK = 0x29B7
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3897,6 +3902,38 @@ def bag_item_exps(client: "Client") -> dict[int, int]:
     return exps
 
 
+def bag_rank_over_tims(client: "Client") -> dict[int, int]:
+    """item id -> ItemData+0x4c rankOverTim from the full bag record."""
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    exps: dict[int, int] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        r.u16(); r.u8(); r.u32()
+        exps[item_id] = r.u32()
+        r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+    return exps
+
+
+def item_equip_rank_over_tims(client: "Client") -> dict[int, int]:
+    """item id -> ItemData+0x4c rankOverTim from sc_item_equip."""
+    reply = client.call(0x296C)
+    assert reply.cmd == 0x296D, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out: dict[int, int] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        r.u16(); r.u8(); r.u64(); r.u8()
+        out[item_id] = r.u32()
+        r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+        r.u16(); r.u16(); r.u16(); r.u64()
+    assert r.pos == len(r.data), "sc_item_equip trailing bytes"
+    return out
+
+
 def bag_legends(client: "Client") -> dict[int, int]:
     """item id -> ItemData+0x62 legend level from the full bag record."""
     r = Reader(client.call(CMD_ITEM_BAG).payload)
@@ -3910,6 +3947,23 @@ def bag_legends(client: "Client") -> dict[int, int]:
         legends[item_id] = r.u8()
         r.u16(); r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
     return legends
+
+
+def item_up_rank_pink(client: "Client", item_uid: int, material_id: int,
+                      count: int, item_ger: int = 0) -> dict:
+    """cs_item_up_rank_pink (0x29B6) -> 0x29B7 status/rank/rankOverTim."""
+    reply = client.call(CMD_ITEM_UP_RANK_PINK,
+                        struct.pack(">QQHI", item_uid, item_ger, material_id,
+                                    count))
+    assert reply.cmd == SC_ITEM_UP_RANK_PINK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["uid"] = r.u64()
+        out["rank"] = r.u8()
+        out["rank_over_tim"] = r.u32()
+    out["ok"] = r.pos == len(r.data)
+    return out
 
 
 def item_legend_uprank(client: "Client", item_uid: int,
@@ -10071,6 +10125,112 @@ def run(port: int, account: str) -> bool:
         f"again={sl_again} ess={sl_ess_ok} "
         f"bag={ {k: sl_bag2.get(k, 0) for k in (5057, 5061, 5063, 32067)} } "
         f"ranks={sl_ranks2}")
+
+    # M41 粉色装备升品 (0x29B6 -> 0x29B7): 10838 uses
+    # super_equip_rank_level (rank1=15000, rank2=33000, max100=20010000) and
+    # super_equip_rank_cost materials (20101=100, 20102=500, 20104=10000,
+    # 21217=20010000). 13002 is blackgold (SubStar=2) with
+    # blackgold_equip_rank_level (rank1=100, rank2=200) and 32159=100.
+    urp_mail = (
+        (10838, 1, "M41 pink rank super"),
+        (13002, 1, "M41 pink rank blackgold"),
+        (20101, 1, "M41 pink rank exp 100"),
+        (20102, 30, "M41 pink rank exp 500"),
+        (20104, 2, "M41 pink rank exp 10000"),
+        (21217, 1, "M41 pink rank max exp"),
+        (32159, 2, "M41 pink rank blackgold mat"),
+        (21176, 1, "M41 pink rank stone mat"),
+    )
+    for urp_item, urp_count, urp_title in urp_mail:
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, urp_title,
+                                     urp_item, urp_count))
+    urp_missing = item_up_rank_pink(client, 999999, 20101, 1)
+    urp_nonpink = item_up_rank_pink(client, 10101, 20101, 1)
+    urp_wrong = item_up_rank_pink(client, 10838, 21176, 1)
+    urp_short = item_up_rank_pink(client, 10838, 20102, 31)
+    urp_zero = item_up_rank_pink(client, 10838, 20102, 0)
+    urp_bag0 = dict(bag_items(client))
+    urp_tiny = item_up_rank_pink(client, 10838, 20101, 1)
+    urp_bag1 = dict(bag_items(client))
+    urp_ranks1 = bag_ranks(client)
+    urp_rots1 = bag_rank_over_tims(client)
+    failures += not step(
+        "M41 cs_item_up_rank_pink refuses 2/2/5/4/4 and accumulates 100 exp "
+        "without increasing rank",
+        urp_missing == {"status": 2, "ok": True}
+        and urp_nonpink == {"status": 2, "ok": True}
+        and urp_wrong == {"status": 5, "ok": True}
+        and urp_short == {"status": 4, "ok": True}
+        and urp_zero == {"status": 4, "ok": True}
+        and urp_bag0.get(10838) == 1
+        and urp_bag0.get(13002) == 1
+        and urp_bag0.get(20101) == 1
+        and urp_bag0.get(20102) == 30
+        and urp_bag0.get(20104) == 2
+        and urp_bag0.get(21217) == 1
+        and urp_bag0.get(32159) == 2
+        and urp_bag0.get(21176) == 1
+        and urp_tiny == {"status": 1, "uid": 10838, "rank": 0,
+                         "rank_over_tim": 100, "ok": True}
+        and urp_bag1.get(10838) == 1
+        and urp_bag1.get(20101, 0) == 0
+        and urp_bag1.get(20102) == 30
+        and urp_bag1.get(21176) == 1
+        and urp_ranks1.get(10838) == 0
+        and urp_rots1.get(10838) == 100,
+        f"refuse=({urp_missing},{urp_nonpink},{urp_wrong},{urp_short},"
+        f"{urp_zero}) tiny={urp_tiny} "
+        f"bag={ {k: urp_bag1.get(k, 0) for k in (10838, 13002, 20101, 20102, 20104, 21217, 32159, 21176)} } "
+        f"rank={urp_ranks1.get(10838)} rot={urp_rots1.get(10838)}")
+
+    urp_one = item_up_rank_pink(client, 10838, 20102, 30)
+    urp_two = item_up_rank_pink(client, 10838, 20104, 2)
+    urp_bg = item_up_rank_pink(client, 13002, 32159, 2)
+    urp_bag2 = dict(bag_items(client))
+    urp_ranks2 = bag_ranks(client)
+    urp_rots2 = bag_rank_over_tims(client)
+    failures += not step(
+        "M41 cs_item_up_rank_pink raises 10838 rank 0->1->2 with "
+        "rankOverTim 15100/35100 and blackgold 13002 rank 0->2 with exp 200",
+        urp_one == {"status": 1, "uid": 10838, "rank": 1,
+                    "rank_over_tim": 15100, "ok": True}
+        and urp_two == {"status": 1, "uid": 10838, "rank": 2,
+                        "rank_over_tim": 35100, "ok": True}
+        and urp_bg == {"status": 1, "uid": 13002, "rank": 2,
+                       "rank_over_tim": 200, "ok": True}
+        and urp_bag2.get(20102, 0) == 0
+        and urp_bag2.get(20104, 0) == 0
+        and urp_bag2.get(32159, 0) == 0
+        and urp_ranks2.get(10838) == 2
+        and urp_ranks2.get(13002) == 2
+        and urp_rots2.get(10838) == 35100
+        and urp_rots2.get(13002) == 200,
+        f"one={urp_one} two={urp_two} bg={urp_bg} "
+        f"bag={ {k: urp_bag2.get(k, 0) for k in (20102, 20104, 32159)} } "
+        f"ranks={urp_ranks2} rots={urp_rots2}")
+
+    urp_max = item_up_rank_pink(client, 10838, 21217, 1)
+    urp_max_refuse = item_up_rank_pink(client, 10838, 21176, 1)
+    urp_bag3 = dict(bag_items(client))
+    urp_ranks3 = bag_ranks(client)
+    urp_rots3 = bag_rank_over_tims(client)
+    failures += not step(
+        "M41 cs_item_up_rank_pink clamps 10838 at rank 100 / 20010000 and "
+        "rejects further refine with 3 without consuming material",
+        urp_max == {"status": 1, "uid": 10838, "rank": 100,
+                    "rank_over_tim": 20010000, "ok": True}
+        and urp_max_refuse == {"status": 3, "ok": True}
+        and urp_bag3.get(10838) == 1
+        and urp_bag3.get(13002) == 1
+        and urp_bag3.get(21217, 0) == 0
+        and urp_bag3.get(21176) == 1
+        and urp_ranks3.get(10838) == 100
+        and urp_ranks3.get(13002) == 2
+        and urp_rots3.get(10838) == 20010000
+        and urp_rots3.get(13002) == 200,
+        f"max={urp_max} refuse={urp_max_refuse} "
+        f"bag={ {k: urp_bag3.get(k, 0) for k in (10838, 13002, 21217, 21176)} } "
+        f"ranks={urp_ranks3} rots={urp_rots3}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

@@ -252,6 +252,8 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_legend_uprank, bag_legends,
                             item_god_forge, bag_item_exps,
                             item_stone_uprank, item_stone_legend,
+                            bag_rank_over_tims, item_up_rank_pink,
+                            item_equip_rank_over_tims,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -451,7 +453,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 67
+SCHEMA_VERSION = 68
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -12681,6 +12683,214 @@ def main() -> int:
             f"exps={sl99_reload_exps} equips={sl99_reload_equips} "
             f"again=({sl99_again},{sl99_ess_again}) "
             f"version={sl99_reload_version}")
+
+        print("phase 100: M41 粉色装备升品 cs_item_up_rank_pink (0x29B6) / item_rank_over_tim (schema v68)")
+        urp100_acct = account + "urp100"
+        urp100_probe = login(args.port, urp100_acct)
+        urp100_uid = role_snapshot(urp100_probe)["uid"]
+        for urp100_item, urp100_count, urp100_title in (
+                (10837, 1, "urp100 super"),
+                (13002, 1, "urp100 blackgold"),
+                (20101, 1, "urp100 exp 100"),
+                (20102, 30, "urp100 exp 500"),
+                (20104, 2, "urp100 exp 10000"),
+                (21217, 1, "urp100 max exp"),
+                (32159, 2, "urp100 blackgold mat"),
+                (21176, 1, "urp100 stone mat"),
+                (10101, 1, "urp100 non pink")):
+            mail_draw(urp100_probe, mail_grant(urp100_probe, MAIL_BOX,
+                                               MAIL_TID, urp100_title,
+                                               urp100_item, urp100_count))
+        urp100_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_rank_over_tim")
+        con.execute("PRAGMA user_version=67")
+        con.commit()
+        con.close()
+        server.start()
+        urp100_migrate = login(args.port, urp100_acct)
+        con = sqlite3.connect(args.db)
+        urp100_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        urp100_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='item_rank_over_tim'").fetchall()]
+        con.close()
+        failures += not step(
+            "a v67 database migrates to schema v68 and adds item_rank_over_tim",
+            urp100_version == SCHEMA_VERSION
+            and urp100_tables == ["item_rank_over_tim"],
+            f"version={urp100_version} tables={urp100_tables}")
+
+        urp100_migrate.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,1)", (urp100_uid, 10837))
+        con.execute("INSERT INTO item_rank_over_tim(role_id,item_id,"
+                    "rank_over_tim) VALUES(?,?,15000)",
+                    (urp100_uid, 10837))
+        con.execute("INSERT INTO item_equip(role_id,item_id,ger_id,pos) "
+                    "VALUES(?,?,1000,1)", (urp100_uid, 10837))
+        con.commit()
+        con.close()
+        server.start()
+        urp100 = login(args.port, urp100_acct)
+        urp100_missing = item_up_rank_pink(urp100, 999999, 20101, 1)
+        urp100_nonpink = item_up_rank_pink(urp100, 10101, 20101, 1)
+        urp100_wrong = item_up_rank_pink(urp100, 10837, 21176, 1)
+        urp100_short = item_up_rank_pink(urp100, 10837, 20102, 31)
+        urp100_zero = item_up_rank_pink(urp100, 10837, 20102, 0)
+        urp100_bag0 = dict(bag_items(urp100))
+        urp100_ranks0 = bag_ranks(urp100)
+        urp100_rots0 = bag_rank_over_tims(urp100)
+        urp100_equips_rots0 = item_equip_rank_over_tims(urp100)
+        con = sqlite3.connect(args.db)
+        urp100_rank_rows0 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (urp100_uid,)).fetchall()
+        urp100_rot_rows0 = con.execute(
+            "SELECT item_id,rank_over_tim FROM item_rank_over_tim "
+            "WHERE role_id=? ORDER BY item_id", (urp100_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_up_rank_pink refuses 2/2/5/4/4 without consuming or "
+            "losing the seeded rank/rankOverTim/equip row",
+            urp100_missing == {"status": 2, "ok": True}
+            and urp100_nonpink == {"status": 2, "ok": True}
+            and urp100_wrong == {"status": 5, "ok": True}
+            and urp100_short == {"status": 4, "ok": True}
+            and urp100_zero == {"status": 4, "ok": True}
+            and urp100_bag0.get(10837) == 1
+            and urp100_bag0.get(13002) == 1
+            and urp100_bag0.get(10101) == 1
+            and urp100_bag0.get(20101) == 1
+            and urp100_bag0.get(20102) == 30
+            and urp100_bag0.get(20104) == 2
+            and urp100_bag0.get(21217) == 1
+            and urp100_bag0.get(32159) == 2
+            and urp100_bag0.get(21176) == 1
+            and urp100_ranks0.get(10837) == 1
+            and urp100_rots0.get(10837) == 15000
+            and urp100_equips_rots0.get(10837) == 15000
+            and urp100_rank_rows0 == [(10837, 1)]
+            and urp100_rot_rows0 == [(10837, 15000)],
+            f"refuse=({urp100_missing},{urp100_nonpink},{urp100_wrong},"
+            f"{urp100_short},{urp100_zero}) "
+            f"bag={ {k: urp100_bag0.get(k, 0) for k in (10837, 13002, 10101, 20101, 20102, 20104, 21217, 32159, 21176)} } "
+            f"ranks={urp100_ranks0} rots={urp100_rots0} "
+            f"equip_rots={urp100_equips_rots0} "
+            f"rows={urp100_rank_rows0}/{urp100_rot_rows0}")
+
+        urp100_two = item_up_rank_pink(urp100, 10837, 20104, 2)
+        urp100_bag1 = dict(bag_items(urp100))
+        urp100_ranks1 = bag_ranks(urp100)
+        urp100_rots1 = bag_rank_over_tims(urp100)
+        urp100_equips_rots1 = item_equip_rank_over_tims(urp100)
+        con = sqlite3.connect(args.db)
+        urp100_rank_rows1 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (urp100_uid,)).fetchall()
+        urp100_rot_rows1 = con.execute(
+            "SELECT item_id,rank_over_tim FROM item_rank_over_tim "
+            "WHERE role_id=? ORDER BY item_id", (urp100_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_up_rank_pink adds 20104x2 to seeded exp 15000, raises "
+            "10837 rank 1->2 / exp 35000 and emits it in bag/equip/DB",
+            urp100_two == {"status": 1, "uid": 10837, "rank": 2,
+                           "rank_over_tim": 35000, "ok": True}
+            and urp100_bag1.get(10837) == 1
+            and urp100_bag1.get(20104, 0) == 0
+            and urp100_bag1.get(20102) == 30
+            and urp100_ranks1.get(10837) == 2
+            and urp100_rots1.get(10837) == 35000
+            and urp100_equips_rots1.get(10837) == 35000
+            and urp100_rank_rows1 == [(10837, 2)]
+            and urp100_rot_rows1 == [(10837, 35000)],
+            f"res={urp100_two} "
+            f"bag={ {k: urp100_bag1.get(k, 0) for k in (10837, 20102, 20104)} } "
+            f"ranks={urp100_ranks1} rots={urp100_rots1} "
+            f"equip_rots={urp100_equips_rots1} "
+            f"rows={urp100_rank_rows1}/{urp100_rot_rows1}")
+
+        urp100_bg = item_up_rank_pink(urp100, 13002, 32159, 2)
+        urp100_max = item_up_rank_pink(urp100, 10837, 21217, 1)
+        urp100_max_refuse = item_up_rank_pink(urp100, 10837, 20102, 1)
+        urp100_bag2 = dict(bag_items(urp100))
+        urp100_ranks2 = bag_ranks(urp100)
+        urp100_rots2 = bag_rank_over_tims(urp100)
+        con = sqlite3.connect(args.db)
+        urp100_rank_rows2 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (urp100_uid,)).fetchall()
+        urp100_rot_rows2 = con.execute(
+            "SELECT item_id,rank_over_tim FROM item_rank_over_tim "
+            "WHERE role_id=? ORDER BY item_id", (urp100_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_up_rank_pink raises blackgold 13002 0->2 / exp 200, "
+            "clamps 10837 at rank 100 / 20010000 and rejects with 3",
+            urp100_bg == {"status": 1, "uid": 13002, "rank": 2,
+                          "rank_over_tim": 200, "ok": True}
+            and urp100_max == {"status": 1, "uid": 10837, "rank": 100,
+                               "rank_over_tim": 20010000, "ok": True}
+            and urp100_max_refuse == {"status": 3, "ok": True}
+            and urp100_bag2.get(10837) == 1
+            and urp100_bag2.get(13002) == 1
+            and urp100_bag2.get(32159, 0) == 0
+            and urp100_bag2.get(21217, 0) == 0
+            and urp100_bag2.get(20102) == 30
+            and urp100_ranks2.get(10837) == 100
+            and urp100_ranks2.get(13002) == 2
+            and urp100_rots2.get(10837) == 20010000
+            and urp100_rots2.get(13002) == 200
+            and (10837, 100) in urp100_rank_rows2
+            and (13002, 2) in urp100_rank_rows2
+            and (10837, 20010000) in urp100_rot_rows2
+            and (13002, 200) in urp100_rot_rows2,
+            f"bg={urp100_bg} max={urp100_max} refuse={urp100_max_refuse} "
+            f"bag={ {k: urp100_bag2.get(k, 0) for k in (10837, 13002, 32159, 21217, 20102)} } "
+            f"ranks={urp100_ranks2} rots={urp100_rots2} "
+            f"rows={urp100_rank_rows2}/{urp100_rot_rows2}")
+
+        urp100.close()
+        server.kill()
+        server.start()
+        urp100_reload = login(args.port, urp100_acct)
+        urp100_reload_bag = dict(bag_items(urp100_reload))
+        urp100_reload_ranks = bag_ranks(urp100_reload)
+        urp100_reload_rots = bag_rank_over_tims(urp100_reload)
+        urp100_reload_equips_rots = item_equip_rank_over_tims(urp100_reload)
+        urp100_reload_refuse = item_up_rank_pink(urp100_reload, 10837,
+                                                 20102, 1)
+        urp100_reload.close()
+        con = sqlite3.connect(args.db)
+        urp100_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "pink rank 10837/13002, rankOverTim 20010000/200, equip record "
+            "and remaining 20102x30 survive SIGKILL; rank-100 still answers 3",
+            urp100_reload_bag.get(10837) == 1
+            and urp100_reload_bag.get(13002) == 1
+            and urp100_reload_bag.get(20102) == 30
+            and urp100_reload_bag.get(20104, 0) == 0
+            and urp100_reload_bag.get(21217, 0) == 0
+            and urp100_reload_bag.get(32159, 0) == 0
+            and urp100_reload_ranks.get(10837) == 100
+            and urp100_reload_ranks.get(13002) == 2
+            and urp100_reload_rots.get(10837) == 20010000
+            and urp100_reload_rots.get(13002) == 200
+            and urp100_reload_equips_rots.get(10837) == 20010000
+            and urp100_reload_refuse == {"status": 3, "ok": True}
+            and urp100_reload_version == SCHEMA_VERSION,
+            f"bag={ {k: urp100_reload_bag.get(k, 0) for k in (10837, 13002, 20102, 20104, 21217, 32159)} } "
+            f"ranks={urp100_reload_ranks} rots={urp100_reload_rots} "
+            f"equip_rots={urp100_reload_equips_rots} "
+            f"refuse={urp100_reload_refuse} "
+            f"version={urp100_reload_version}")
 
     finally:
         server.stop()

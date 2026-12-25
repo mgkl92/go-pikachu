@@ -216,6 +216,7 @@ class Repository {
   // is set; unrefined/invalid items have no row.
   bool SaveItemLegends(const Role& role);
   bool SaveItemExps(const Role& role);
+  bool SaveItemRankOverTims(const Role& role);
   // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
   // formation_dirty is set; ValidateSave prunes stale spirits first.
   bool SaveFormation(Role& role);
@@ -282,6 +283,7 @@ class Repository {
   bool LoadItemRanks(Role* role);
   bool LoadItemLegends(Role* role);
   bool LoadItemExps(Role* role);
+  bool LoadItemRankOverTims(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);

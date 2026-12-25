@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品与符文传奇锻造（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造与粉色装备升品（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -24,12 +24,14 @@
 > 切片 12 新增 schema v67（`item_exp` 表 + v66→v67 迁移），
 > `cs_item_stone_uprank 0x29A8 → 0x29A9` 改为真实 handler。
 > 切片 13 无 schema 改动，`cs_item_stone_legend 0x29B2 → 0x29B3` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **474 PASS**、`persistence_check` **364 PASS**
+> 切片 14 新增 schema v68（`item_rank_over_tim` 表 + v67→v68 迁移），
+> `cs_item_up_rank_pink 0x29B6 → 0x29B7` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **477 PASS**、`persistence_check` **369 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条）、
-> `stub_report --no-log` **315 implemented / 941 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条）、
+> `stub_report --no-log` **316 implemented / 940 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -400,7 +402,7 @@
     `{u8 1, u64 itemUID, u64 costUID, u16 itemLevel, u8 newRank}` 并
     `PushCurrency`/`PushEquips`。
   - `WriteItemRecord` 新增 rank 参数，`WriteItemRecord`/`WriteEquipRecord` 输出
-    `ItemData+0x2c` 的真实 rank（无存储行时 SubStar==2 仍输出 100）。
+    `ItemData+0x2c` 的真实 rank（切片 14 修正：无存储行时不再为 SubStar==2 输出 100，黑金装备由 `cs_item_up_rank_pink` 从 0 精炼至 30）。
   - schema v65 新增 `item_rank(role_id,item_id,item_rank)` PK `(role_id,item_id)`；
     `LoadItemRanks`/`SaveItemRanks` 与 `SaveRole` 同事务，`ConsumeItem` 与
     膜拜装备消耗同步清理。
@@ -708,12 +710,73 @@
     补材料后 5037→5063、5057→5061，核对背包、rank/level/exp/equip DB 行；
     SIGKILL 后全部保留，两个神符文再请求均回 5，schema 仍 v67。
 
-## 19. 遗留 / 待办
+## 19. 切片 14：粉色装备升品（`cs_item_up_rank_pink 0x29B6` → `0x29B7`）
+
+- **反编译依据**：
+  - `PM_NodePinkEquipmentTrainEnhance::confirm @0x19c9688` 读取成员
+    `+0x1c8` 的 itemUID、ItemData `+0x38` gerID、`+0x66e` 材料 itemID 与
+    `+0x670` 数量；`ItemManager::cs_item_up_rank_pink @0x19c955c` 写
+    `u8 0 + u16 0x29B6 + u64 itemUID + u64 itemGerID + u16 materialID +
+    u32 materialCount`。
+  - `ItemManager::sc_item_up_rank_pink @0x19d1088` 先读 `u8 status`，`1` 成功时
+    读 `u64 itemUID + u8 newRank + u32 rankOverTim`，调用 ItemData
+    `setItemRank`（`+0x2c`）与 `setItemRankOverTim`（`+0x4c`），随后刷新/回退
+    面板；非 1 状态显示文案 key `23001443 + status`（本服状态 2 主道具缺失/非
+    粉装、3 满品阶、4 材料不足、5 材料不匹配、6 配置缺失）。
+  - `PM_NodePinkEquipmentTrainEnhance::init @0x19cfca8` 在模板
+    `SubStar==2` 时置 `this[0x66c]=1`；`initConfig @0x19cf6d8` 按模板
+    Type/SubStar 选择 6 张 `xml/item/*_rank_level` 累计阈值表：
+    61/62/108..111 → `super_speed_equip_rank_level`；73..76 →
+    `super_stone_equip_rank_level`；77..80 → `super_stone_essence_rank_level`；
+    47..55/112..114 → `super_trainer_equip_rank_level`；SubStar==2 →
+    `blackgold_equip_rank_level`（0..30，满级 6100）；其余 →
+    `super_equip_rank_level`（0..100，满级 20010000）。`bg_speed_equip` 的
+    `rankrate` 列按 itemID 缩放 needexp（当前 36 行全为 100，即不变）。
+    `onResetWnd @0x19d13e4` 用 `(rankOverTim - threshold[rank]) /
+    (threshold[rank+1] - threshold[rank])` 画进度，并对 SubStar==2 用
+    `MAX_UNIQUE_RANK=30`；rank==100 进入满级分支。因此服务端把 SubStar==2
+    无存储行的 rank 默认值从 100 修正为 0。
+  - `ItemManager::initPinkEquip @0x1ca498c` 加载材料经验表：
+    `super_equip_rank_cost`（20101=100,20102=500,20103=3000,20104=10000,
+    21217=20010000）、`super_stone_rank_cost`（21176..21179）、
+    `super_trainer_equip_rank_cost`（21200..21203）与
+    `blackgold_equip_rank_cost`（按目标装备 id 再按材料 id，如 13001..13006
+    用 32159=100）。
+- **服务端实现**：
+  - `Catalog` 解析 6 张等级表（`PinkRankLevelProto`，按 level 排序）、4 张材料
+    经验表及 `bg_speed_equip.rankrate`；新增 `PinkRankKindFor`、
+    `FindPinkRankLevels`、`PinkRankNeedExp`、`PinkMaterialExp`；
+    `WriteItemRecord` 新增 rank_over_tim 参数，`WriteItemRecord` /
+    `WriteEquipRecord` 的 `ItemData+0x4c` 输出真实 rankOverTim。
+  - schema v68 新增 `item_rank_over_tim(role_id,item_id,rank_over_tim)` PK
+    `(role_id,item_id)`（v67→v68 幂等 `CREATE TABLE IF NOT EXISTS`）；
+    `Role` 新增 `item_rank_over_tims` / `ItemRankOverTim` /
+    `SetItemRankOverTim`，`ConsumeItem`、膜拜装备消耗、神赐锻造/传奇锻造/
+    符文传奇锻造重键与快照回滚同步维护；`SaveItemRankOverTims` /
+    `LoadItemRankOverTims` 随 `SaveRole` 事务 DELETE+INSERT 并清理非法/无物品行。
+  - `OnItemUpRankPink` 校验顺序：主道具缺失/非粉装 → 2；无等级表 → 6；
+    rank >= 表最高级 → 3；材料经验为 0（类型不匹配）→ 5；材料缺失/数量不足/
+    数量 0 → 4。成功后扣除材料，`total = 原 rankOverTim + count * exp`，按满级
+    阈值封顶，逐行比较累计阈值得到新 rank（支持跨级与未升级仅积累经验），写入
+    `item_rank` 与 `item_rank_over_tim`；`SaveRole` 失败全量快照回滚。应答
+    `{u8 1, u64 itemUID, u8 newRank, u32 rankOverTim}` 并 `PushBagRefresh`。
+- **测试**：
+  - `vertical_slice.py`（新增 3 条）：10838（super_equip）与 13002（blackgold）
+    备料，未知/非粉装回 2、错表材料 21176 回 5、缺 31 份与 0 份回 4；20101×1
+    只加 exp100 不变 rank；20102×30→rank1/exp15100、20104×2→rank2/exp35100；
+    13002+32159×2→rank2/exp200；21217×1 封顶 rank100/exp20010000，满级再请求
+    （即使错材料）回 3 且不扣材料。
+  - `persistence_check.py` phase 100（5 条）：删除 `item_rank_over_tim` 回拨
+    v67，迁移到 v68 并建表；SQL 预置 10837 rank1/exp15000 与装备行，拒绝
+    2/2/5/4/4 且行不变；20104×2 → rank2/exp35000 并核对背包、装备记录与 DB；
+    13002→rank2/exp200、10837 封顶 rank100/exp20010000、满级再请求回 3；
+    SIGKILL 后 rank/rankOverTim/装备记录/剩余材料与 v68 全部保留。
+
+## 20. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
-- `cs_stone_eat 0x2992` 与 `cs_item_up_rank_pink 0x29B6` 等装备后端命令
-  仍待按证据逐条实现；
+- `cs_stone_eat 0x2992` 等装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 941 条协议桩只登记、不批量实施。
+- B8 剩余 940 条协议桩只登记、不批量实施。

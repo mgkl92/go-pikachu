@@ -495,6 +495,16 @@ struct PinkUpStarCostProto {
   uint32_t cost_num = 0;
 };
 
+// One row of the six pink-equipment refine level tables loaded by
+// PM_NodePinkEquipmentTrainEnhance::initConfig @0x19cf6d8:
+// super_equip, super_speed_equip, super_stone_equip, super_stone_essence,
+// super_trainer_equip and blackgold_equip. `need_exp` is the cumulative
+// threshold (RankOverTim) for reaching `level`.
+struct PinkRankLevelProto {
+  uint8_t level = 0;
+  uint32_t need_exp = 0;
+};
+
 // One row of `xml/description/legendary_item` (36 rows in v9.7.1). The
 // forward rows map a rank-10 pink item (`item` 10719..10730 / 10750..10755)
 // to its legendary form (`legitem` 10769..10786) and name the `xml/legendary`
@@ -1265,6 +1275,72 @@ class Catalog {
   [[nodiscard]] bool IsPinkEquip(uint32_t item_id) const {
     return pink_equips_.find(item_id) != pink_equips_.end();
   }
+  // M41 pink-equipment refine (`cs_item_up_rank_pink` 0x29B6 / 0x29B7).
+  // initConfig selects one of six level tables from ItemTemplete Type/SubStar;
+  // init/addExpByType select the matching material exp map and scale each
+  // level's needexp by bg_speed_equip.rankrate (100 = identity).
+  enum class PinkRankKind : uint8_t {
+    kSuperEquip = 0,
+    kSpeed = 1,
+    kBlackgold = 2,
+    kStoneEquip = 3,
+    kStoneEssence = 4,
+    kTrainer = 5,
+  };
+  [[nodiscard]] static PinkRankKind PinkRankKindFor(uint16_t type,
+                                                     uint8_t sub_star) {
+    if (type == 61 || type == 62 || (type >= 108 && type <= 111)) {
+      return PinkRankKind::kSpeed;
+    }
+    if (type >= 73 && type <= 76) return PinkRankKind::kStoneEquip;
+    if (type >= 77 && type <= 80) return PinkRankKind::kStoneEssence;
+    if ((type >= 47 && type <= 55) || (type >= 112 && type <= 114)) {
+      return PinkRankKind::kTrainer;
+    }
+    if (sub_star == 2) return PinkRankKind::kBlackgold;
+    return PinkRankKind::kSuperEquip;
+  }
+  [[nodiscard]] const std::vector<PinkRankLevelProto>* FindPinkRankLevels(
+      const ItemProto& proto) const {
+    const size_t index = static_cast<size_t>(
+        PinkRankKindFor(proto.type, proto.sub_star));
+    if (index >= pink_rank_levels_.size() || pink_rank_levels_[index].empty()) {
+      return nullptr;
+    }
+    return &pink_rank_levels_[index];
+  }
+  [[nodiscard]] uint32_t PinkRankNeedExp(uint32_t item_id,
+                                         uint32_t base_exp) const {
+    const auto it = bg_speed_equip_rank_rates_.find(item_id);
+    if (it == bg_speed_equip_rank_rates_.end() || it->second == 0) {
+      return base_exp;
+    }
+    const float scaled =
+        static_cast<float>(it->second * base_exp) / 100.0f;
+    return scaled <= 0.0f ? 0 : static_cast<uint32_t>(scaled);
+  }
+  [[nodiscard]] uint32_t PinkMaterialExp(uint32_t item_id,
+                                         const ItemProto& proto,
+                                         uint32_t material_id) const {
+    if (material_id == 0) return 0;
+    if (IsRuneItemType(proto.type)) {
+      const auto it = pink_stone_rank_costs_.find(material_id);
+      return it == pink_stone_rank_costs_.end() ? 0 : it->second;
+    }
+    if ((proto.type >= 47 && proto.type <= 55) ||
+        (proto.type >= 112 && proto.type <= 114)) {
+      const auto it = pink_trainer_rank_costs_.find(material_id);
+      return it == pink_trainer_rank_costs_.end() ? 0 : it->second;
+    }
+    if (proto.sub_star == 2) {
+      const auto target_it = pink_blackgold_rank_costs_.find(item_id);
+      if (target_it == pink_blackgold_rank_costs_.end()) return 0;
+      const auto mat_it = target_it->second.find(material_id);
+      return mat_it == target_it->second.end() ? 0 : mat_it->second;
+    }
+    const auto it = pink_equip_rank_costs_.find(material_id);
+    return it == pink_equip_rank_costs_.end() ? 0 : it->second;
+  }
   [[nodiscard]] uint16_t ItemLevelRate(uint32_t item_id) const {
     const auto it = bg_speed_equip_level_rates_.find(item_id);
     return it == bg_speed_equip_level_rates_.end() ? 100 : it->second;
@@ -1848,7 +1924,14 @@ class Catalog {
   std::unordered_map<uint16_t, uint16_t> item_type_enhance_ratios_;
   std::unordered_map<uint8_t, uint16_t> enhance_star_ratios_;
   std::unordered_map<uint32_t, uint16_t> bg_speed_equip_level_rates_;
+  std::unordered_map<uint32_t, uint32_t> bg_speed_equip_rank_rates_;
   std::unordered_set<uint32_t> pink_equips_;
+  std::array<std::vector<PinkRankLevelProto>, 6> pink_rank_levels_;
+  std::unordered_map<uint32_t, uint32_t> pink_equip_rank_costs_;
+  std::unordered_map<uint32_t, uint32_t> pink_stone_rank_costs_;
+  std::unordered_map<uint32_t, uint32_t> pink_trainer_rank_costs_;
+  std::unordered_map<uint32_t, std::unordered_map<uint32_t, uint32_t>>
+      pink_blackgold_rank_costs_;
   std::unordered_map<uint8_t, EnchantConsumeProto> enchant_consumes_;
   std::unordered_map<uint32_t, uint16_t> pink_equip_starup_table_;
   std::unordered_map<uint32_t, PinkUpStarCostProto> pink_equip_starup_costs_;
