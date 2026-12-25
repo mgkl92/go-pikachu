@@ -40,7 +40,7 @@
 | `dragon_island` (v32) | targ_id, max_hp, now_hp（**全场共享**，没有 role_id） | 打一次岛就 upsert 那一行（`SaveDragonIsland`）；没有行 = 满血 | 阶段 40 |
 | `karos` (v34, **v40**, **v41**) | role_id, day, battles_used, bought, sign, attack, damage, mine, mine_until, **plane_level**（镜像 `xml/item/megaaircraft` 模板 id，默认 1）, **special_display_type**（选中的展示飞机模板 id，默认 0） | 0x39d1 报名 / 0x39e8 打矿 / 0x39d5 买次数 / 0x39ff 取消 / 0x39d3 升级飞机（扣 `updateneed` 后推进 `plane_level`）/ 0x3a06 选展示飞机 / 0x3a31 解锁 `karos_plane` + `KarosToday` 跨天重置，都走 `SaveRole` | 阶段 43 / 51 / 51b |
 | `karos_plane` (v41) | role_id, plane_id, valid_time（`-1` 永久 / unix 秒到期） | 0x3a31 解锁限时/永久飞机；`PushKarosPlaneState` 清理过期行并推 `0x3a33` | 阶段 51b |
-| `plane_equip` (v42) | role_id, plane_id, slot (1..4), item_id (Type-105 道具 id)；PK (role_id, plane_id, slot) | 0x5b05 装备/移动（同槽幂等、先清同道具其他槽）、0x5b07 卸下、0x5b0b 信息帧（清理失效行）修改后 `SaveRole`；仅模板 6..55（有 `plane_equip_sign` 行）可装 | 阶段 51c |
+| `plane_equip` (v42) | role_id, plane_id, slot (1..4), item_id (Type-105 道具 id)；PK (role_id, plane_id, slot) | 0x5b05 装备/移动（同槽幂等、先清同道具其他槽）、0x5b07 卸下、0x5b0b 信息帧（清理失效行）修改后 `SaveRole`；0x5b09 只读加载返回槽位 pos；仅模板 6..55（有 `plane_equip_sign` 行）可装 | 阶段 51c / 108 |
 | `plane_skill_cd` (v43) | role_id, skill_id, use_time（unix 秒冷却截止）；PK (role_id, skill_id) | 0x3a08 成功写 `KarosState::plane_skill_cd[skill_id]` + `SaveRole`；`KarosSkillRows` 清理过期行并置 `karos_dirty`，`PushKarosSelf`/`OnKarosSelf` 落库；按 skill id 键，重连/解锁顺序变化不串冷却 | 阶段 51d |
 | `maintask_claim` (v44) | role_id, task_id；PK (role_id, task_id) | 成长主线任务 0x4013 成功写 `Role::maintask_claims` + `maintask_claims_dirty`，`GrantRewards` 后 `SaveRole`；`LoadMaintaskClaims`/`SaveMaintaskClaims` 只存已领 id（当前行 = `xml/maintasks` 第一个未领行） | 阶段 53 |
 | `dsign_lottery` (v45) | role_id, chips, pool_lv, pool_draws, draw_day, pool_left | 新签到切片 4：0x4212 抽奖池 / 0x4214 老虎机 / 0x4216 筹码兑换成功后置 `Role::dsign_lottery_dirty` 并走 `SaveRole` 同事务 upsert；`LoadRoleByAccount` 读回；`dsign_pool_lv` 默认 1、每抽 3 次升级 | 阶段 55 |
@@ -72,7 +72,7 @@
 | `item_rank_over_tim` (v68) | `role_id`, `item_id`, `rank_over_tim` (u32 累计经验，默认 0 隐含不存行)；PK `(role_id,item_id)` | M41 切片 14 `cs_item_up_rank_pink 0x29B6` 成功后 `Role::SetItemRankOverTim` + `item_rank_over_tims_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemRankOverTims` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x4c`；`ConsumeItem`、膜拜装备消耗及神赐/传奇/符文传奇锻造重键同步维护；v67→v68 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 100 / v67→v68 fixture |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 107，**395 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 108，**397 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
 v66→v67 `item_exp`、v67→v68 `item_rank_over_tim` 迁移，M41 单次/一键/精灵一键/
@@ -95,7 +95,8 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 （phase 104 3 条：未知 ger/mode5 回 1、100 级精灵 1/2/4 与训练师 1/2 各成功一次且重复回 3、10857/5014/5013/17502/17501/15507/6010 落库、SIGKILL 后 `item_equip` 行与 v68 保留）；phase 105 断言无 schema 改动的装备兑换 `cs_item_x_get 0x29A2`
 （phase 105 2 条：拒绝 2/3/4/5/6，两次键石 7010→7020/7040 各扣 500 钻石，mode 6/7/9 各四件 7 星换 10719/10725/10750，mode 8 四件 Type47..55+100 点券换 15813 且缺材料回 4，钻石 1000→0、点券 150→50，DB `item` 消耗/发放行与 `item_rank` 10715=5 保留，SIGKILL 后背包/货币/点券/rank5 拒绝与 v68 保留）；phase 106 断言无 schema 改动的技能宝石合成 `cs_diamond_combine 0x5462`
 （phase 106 3 条：拒绝未知/末端宝石 2、count0 4、材料不足 3、金币不足 5 且不改背包金币，3×3101+10000 金币→3102 并落 `item` 行与 `role.gold` 15000，SIGKILL 后 3102/15000 金币保留、缺 3101 回 3 与 v68 保留）；phase 107 断言无 schema 改动的技能宝石批量合成 `cs_diamond_batch_combine 0x5471`
-（phase 107 4 条：拒绝空/重复 4、未知/末级 2、零金币 5 不变，SQL 置金币 15000 后部分成功回 8 落库 3×3102 与 5000 金币，再置金币 55000 用 [3102] 合成 3201 扣 50000 落库，SIGKILL 后 3201/5000 金币保留、单枚 3201 回 3 与 v68 保留），末行
+（phase 107 4 条：拒绝空/重复 4、未知/末级 2、零金币 5 不变，SQL 置金币 15000 后部分成功回 8 落库 3×3102 与 5000 金币，再置金币 55000 用 [3102] 合成 3201 扣 50000 落库，SIGKILL 后 3201/5000 金币保留、单枚 3201 回 3 与 v68 保留）；phase 108 断言无 schema 改动的飞机装备加载 `cs_plane_item_equip 0x5B09`
+（phase 108 2 条：空账号回 0 行，装备 23201@(6,2) 与 23202@(7,4) 后 0x5B0A 回两条 EquipRecord 且 DB `plane_equip` 行匹配，SIGKILL 后保留、额外失效行 (8,1,999999) 被过滤且不写库、v68 保持），末行
 `ALL CHECKS PASSED`）。
 **任何 M7 改动都必须先让它和新断言一起绿。**
 
@@ -103,7 +104,9 @@ Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Ty
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
 item_id<<16 | i`，上限 500 行），`ResolvePlaneItemUid` 在装备/合成时还原 itemID；
 `PushItems`/`PushItemCounts` 遇 Type-105 降级为 `0x2984` 全量刷新，合成成功
-`pre_push` 一次全量刷新、不再发 `0x2976`。
+`pre_push` 一次全量刷新、不再发 `0x2976`。加载时 `0x5B09 cs_plane_item_equip` 以
+`0x5B0A`（与 `sc_item_equip` 同布局）返回 `plane_equip` 中有效行的 EquipRecord，
+`pos=slot`、`ger_id=0`，供客户端恢复 `ItemData+0x48`；planeID 由 `0x5B0C` 设置。
 
 ## 差距（按优先级）
 

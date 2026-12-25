@@ -1037,6 +1037,8 @@ CMD_PLANE_EQUIP = 0x5B05
 SC_PLANE_EQUIP = 0x5B06
 CMD_PLANE_DOWN_EQUIP = 0x5B07
 SC_PLANE_DOWN_EQUIP = 0x5B08
+CMD_PLANE_ITEM_EQUIP = 0x5B09
+SC_PLANE_ITEM_EQUIP = 0x5B0A
 CMD_PLANE_EQUIP_INFO = 0x5B0B
 SC_PLANE_EQUIP_INFO = 0x5B0C
 CMD_PLANE_EQUIP_COMPOSE = 0x5B0D
@@ -1448,6 +1450,26 @@ def read_plane_equip_info(r: "Reader") -> dict:
             slots.append((r.u8(), r.u8(), r.u64()))
         out[plane_id] = slots
     return out
+
+
+def read_equip_record(r: "Reader") -> dict:
+    """One ItemData::ReadFromEquipSteam(b=0) record (49 bytes + attributes)."""
+    rec = {
+        "uid": r.u64(), "item_id": r.u16(), "level": r.u16(), "rank": r.u8(),
+        "ger_id": r.u64(), "pos": r.u8(), "rank_over_tim": r.u32(),
+        "exp": r.u32(), "enchant_type": r.u8(), "enchant_level": r.u8(),
+        "legend_level": r.u8(), "up_star": r.u16(),
+    }
+    rec["attrs"] = [(r.u8(), r.u8(), r.u32()) for _ in range(r.u16())]
+    rec["mini_nature"] = r.u16()
+    rec["mini_level"] = r.u16()
+    rec["mini_exp"] = r.u64()
+    return rec
+
+
+def read_plane_item_equip(r: "Reader") -> list[dict]:
+    """0x5b0a sc_plane_item_equip: same payload as 0x296d sc_item_equip."""
+    return [read_equip_record(r) for _ in range(r.u16())]
 
 
 def read_karos_plane_state(r: "Reader") -> dict:
@@ -16528,6 +16550,61 @@ def run(port: int, account: str) -> bool:
         f"bag1={dbg_bag1.get(3101)} coin={dbg_snap0['coin']}->"
         f"{dbg_snap1['coin']}")
     dbg.close()
+
+    # 28x. M41 飞机装备加载 (cs_plane_item_equip 0x5b09 -> 0x5b0a).
+    # TK_SceneLoading::initDataOnFrame sends 0x5b09 right after cs_item_equip;
+    # ItemManager::onServerMsgRecv parses 0x5b0a with sc_item_equip, so the
+    # reply is u16 count + EquipRecord rows. The server reports only current
+    # plane_equip rows (plane template + bag item must still exist), using the
+    # plane slot as ItemData+0x48 pos and owner ger 0.
+    pe = login_extra(account + "pe")
+    pe_empty_reader = Reader(pe.call(CMD_PLANE_ITEM_EQUIP).payload)
+    pe_empty = read_plane_item_equip(pe_empty_reader)
+    pe_empty_tail = pe_empty_reader.pos == len(pe_empty_reader.data)
+    mail_draw(pe, mail_grant(pe, MAIL_BOX, MAIL_TID, "pe plane A", PLANE_ITEM_A, 1))
+    mail_draw(pe, mail_grant(pe, MAIL_BOX, MAIL_TID, "pe plane B", PLANE_ITEM_B, 1))
+    pe_eq_a = Reader(pe.call(
+        CMD_PLANE_EQUIP, struct.pack(">HHQH", 6, 2, PLANE_ITEM_A, 0)).payload).u8()
+    pe_eq_b = Reader(pe.call(
+        CMD_PLANE_EQUIP, struct.pack(">HHQH", 7, 4, PLANE_ITEM_B, 0)).payload).u8()
+    pe_reader = Reader(pe.call(CMD_PLANE_ITEM_EQUIP).payload)
+    pe_rows = read_plane_item_equip(pe_reader)
+    pe_tail = pe_reader.pos == len(pe_reader.data)
+    pe_after_first_down = Reader(pe.call(
+        CMD_PLANE_DOWN_EQUIP, struct.pack(">HH", 6, 2)).payload).u8()
+    pe_one_reader = Reader(pe.call(CMD_PLANE_ITEM_EQUIP).payload)
+    pe_one = read_plane_item_equip(pe_one_reader)
+    pe_one_tail = pe_one_reader.pos == len(pe_one_reader.data)
+    pe_after_second_down = Reader(pe.call(
+        CMD_PLANE_DOWN_EQUIP, struct.pack(">HH", 7, 4)).payload).u8()
+    pe_zero_reader = Reader(pe.call(CMD_PLANE_ITEM_EQUIP).payload)
+    pe_zero = read_plane_item_equip(pe_zero_reader)
+    pe_zero_tail = pe_zero_reader.pos == len(pe_zero_reader.data)
+    pe.close()
+    failures += not step(
+        "M41 cs_plane_item_equip 0x5b09 returns plane-equipped EquipRecord rows "
+        "with slot pos and tracks equip/down state",
+        pe_empty == [] and pe_empty_tail
+        and pe_eq_a == PLANE_EQUIP_OK and pe_eq_b == PLANE_EQUIP_OK
+        and len(pe_rows) == 2 and pe_tail
+        and [(row["uid"], row["item_id"], row["ger_id"], row["pos"])
+             for row in pe_rows]
+        == [(PLANE_ITEM_A, PLANE_ITEM_A, 0, 2),
+            (PLANE_ITEM_B, PLANE_ITEM_B, 0, 4)]
+        and all(row["level"] == 1 and row["rank"] == 0
+                and row["attrs"] == [] and row["mini_nature"] == 0
+                and row["mini_level"] == 0 and row["mini_exp"] == 0
+                for row in pe_rows)
+        and pe_after_first_down == PLANE_EQUIP_OK
+        and len(pe_one) == 1 and pe_one_tail
+        and (pe_one[0]["uid"], pe_one[0]["item_id"], pe_one[0]["pos"])
+        == (PLANE_ITEM_B, PLANE_ITEM_B, 4)
+        and pe_after_second_down == PLANE_EQUIP_OK
+        and pe_zero == [] and pe_zero_tail,
+        f"empty={pe_empty}/{pe_empty_tail} eq=({pe_eq_a},{pe_eq_b}) "
+        f"rows={[(r['uid'], r['item_id'], r['ger_id'], r['pos']) for r in pe_rows]}"
+        f"/{pe_tail} one={[(r['uid'], r['item_id'], r['pos']) for r in pe_one]}"
+        f"/{pe_one_tail} zero={pe_zero}/{pe_zero_tail}")
 
     viewer.close()
     client.close()

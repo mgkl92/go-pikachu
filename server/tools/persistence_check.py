@@ -402,9 +402,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             KAROS_RENTAL_7D, read_karos_plane_state,
                             CMD_PLANE_EQUIP, CMD_PLANE_EQUIP_INFO, CMD_PLANE_DOWN_EQUIP,
                             CMD_PLANE_EQUIP_COMPOSE, SC_PLANE_EQUIP_INFO,
+                            CMD_PLANE_ITEM_EQUIP, SC_PLANE_ITEM_EQUIP,
                             PLANE_EQUIP_OK, PLANE_EQUIP_COMPOSE_INVALID,
-                            PLANE_ITEM_A, PLANE_TARGET_A, PLANE_COMBINE_COST,
-                            read_plane_equip_info,
+                            PLANE_ITEM_A, PLANE_ITEM_B, PLANE_TARGET_A,
+                            PLANE_COMBINE_COST,
+                            read_plane_equip_info, read_plane_item_equip,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
@@ -14036,6 +14038,82 @@ def main() -> int:
             f"bag={db107_reload_bag} snap={db107_reload_snap} "
             f"again={db107_reload_again} version={db107_reload_version}")
         db107_reload.close()
+
+        print("phase 108: M41 飞机装备加载 cs_plane_item_equip (0x5b09)")
+        pe108_acct = account + "pe108"
+        pe108_probe = login(args.port, pe108_acct)
+        pe108_uid = role_snapshot(pe108_probe)["uid"]
+        mail_draw(pe108_probe, mail_grant(
+            pe108_probe, MAIL_BOX, MAIL_TID, "pe108 plane A", PLANE_ITEM_A, 1))
+        mail_draw(pe108_probe, mail_grant(
+            pe108_probe, MAIL_BOX, MAIL_TID, "pe108 plane B", PLANE_ITEM_B, 1))
+        pe108_probe.close()
+        pe108 = login(args.port, pe108_acct)
+        pe108_r0 = Reader(pe108.call(CMD_PLANE_ITEM_EQUIP).payload)
+        pe108_rows0 = read_plane_item_equip(pe108_r0)
+        pe108_tail0 = pe108_r0.pos == len(pe108_r0.data)
+        pe108_eq_a = Reader(pe108.call(
+            CMD_PLANE_EQUIP,
+            struct.pack(">HHQH", 6, 2, PLANE_ITEM_A, 0)).payload).u8()
+        pe108_eq_b = Reader(pe108.call(
+            CMD_PLANE_EQUIP,
+            struct.pack(">HHQH", 7, 4, PLANE_ITEM_B, 0)).payload).u8()
+        pe108_r1 = Reader(pe108.call(CMD_PLANE_ITEM_EQUIP).payload)
+        pe108_rows1 = read_plane_item_equip(pe108_r1)
+        pe108_tail1 = pe108_r1.pos == len(pe108_r1.data)
+        con = sqlite3.connect(args.db)
+        pe108_db = con.execute(
+            "SELECT plane_id,slot,item_id FROM plane_equip WHERE role_id=? "
+            "ORDER BY plane_id,slot", (pe108_uid,)).fetchall()
+        con.close()
+        pe108.close()
+        failures += not step(
+            "cs_plane_item_equip answers 0x5b0a EquipRecord rows for two "
+            "plane-equipped items and persists both plane_equip rows",
+            pe108_rows0 == [] and pe108_tail0
+            and pe108_eq_a == PLANE_EQUIP_OK and pe108_eq_b == PLANE_EQUIP_OK
+            and pe108_tail1 and len(pe108_rows1) == 2
+            and [(row["uid"], row["item_id"], row["ger_id"], row["pos"])
+                 for row in pe108_rows1]
+            == [(PLANE_ITEM_A, PLANE_ITEM_A, 0, 2),
+                (PLANE_ITEM_B, PLANE_ITEM_B, 0, 4)]
+            and pe108_db == [(6, 2, PLANE_ITEM_A), (7, 4, PLANE_ITEM_B)],
+            f"rows0={pe108_rows0}/{pe108_tail0} eq=({pe108_eq_a},{pe108_eq_b}) "
+            f"rows1={[(r['uid'], r['item_id'], r['ger_id'], r['pos']) for r in pe108_rows1]}"
+            f"/{pe108_tail1} db={pe108_db}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "INSERT OR REPLACE INTO plane_equip(role_id,plane_id,slot,item_id) "
+            "VALUES(?,?,?,?)", (pe108_uid, 8, 1, 999999))
+        con.commit()
+        con.close()
+        server.start()
+        pe108 = login(args.port, pe108_acct)
+        pe108_r2 = Reader(pe108.call(CMD_PLANE_ITEM_EQUIP).payload)
+        pe108_rows2 = read_plane_item_equip(pe108_r2)
+        pe108_tail2 = pe108_r2.pos == len(pe108_r2.data)
+        con = sqlite3.connect(args.db)
+        pe108_db2 = con.execute(
+            "SELECT plane_id,slot,item_id FROM plane_equip WHERE role_id=? "
+            "ORDER BY plane_id,slot", (pe108_uid,)).fetchall()
+        pe108_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        pe108.close()
+        failures += not step(
+            "plane item equip rows survive SIGKILL on schema v68 and a stale "
+            "missing-item row is filtered without being written",
+            pe108_tail2 and len(pe108_rows2) == 2
+            and [(row["uid"], row["item_id"], row["pos"]) for row in pe108_rows2]
+            == [(PLANE_ITEM_A, PLANE_ITEM_A, 2),
+                (PLANE_ITEM_B, PLANE_ITEM_B, 4)]
+            and pe108_db2 == [(6, 2, PLANE_ITEM_A), (7, 4, PLANE_ITEM_B),
+                              (8, 1, 999999)]
+            and pe108_version == SCHEMA_VERSION,
+            f"rows2={[(r['uid'], r['item_id'], r['pos']) for r in pe108_rows2]}"
+            f"/{pe108_tail2} db={pe108_db2} version={pe108_version}")
 
     finally:
         server.stop()

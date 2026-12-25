@@ -576,6 +576,8 @@ int SelfTest() {
          "cs_carlos_season_info reply is 0x3A05");
   expect(pkq::ResponseCommandFor(0x5B05) == 0x5B06, "cs_plane_equip reply is 0x5B06");
   expect(pkq::ResponseCommandFor(0x5B07) == 0x5B08, "cs_plane_down_equip reply is 0x5B08");
+  expect(pkq::ResponseCommandFor(0x5B09) == 0x5B0A,
+         "cs_plane_item_equip reply is 0x5B0A");
   expect(pkq::ResponseCommandFor(0x5B0B) == 0x5B0C, "cs_plane_equip_info reply is 0x5B0C");
   expect(pkq::ResponseCommandFor(0x5B0D) == 0x5B0E,
          "cs_plane_equip_compose_batch reply is 0x5B0E");

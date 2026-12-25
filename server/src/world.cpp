@@ -2384,6 +2384,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdKarosPlaneSelect: OnKarosPlaneSelect(session, in, out); break;
     case kCmdKarosPlaneChange: OnKarosPlaneChange(session, in, out); break;
     case kCmdPlaneEquipInfo: OnPlaneEquipInfo(session, in, out); break;
+    case kCmdPlaneItemEquip: OnPlaneItemEquip(session, in, out); break;
     case kCmdPlaneEquip: OnPlaneEquip(session, in, out); break;
     case kCmdPlaneDownEquip: OnPlaneDownEquip(session, in, out); break;
     case kCmdPlaneEquipComposeBatch: OnPlaneEquipComposeBatch(session, in, out); break;
@@ -22063,6 +22064,47 @@ void World::OnPlaneEquipInfo(SessionState* session, SerBuffer* in, SerBuffer* ou
   WritePlaneEquipInfo(*role, out);
   std::printf("[world] plane equip info role=%lld rows=%zu\n",
               static_cast<long long>(role->id), role->karos.plane_equip.size());
+}
+
+void World::OnPlaneItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  // ItemManager::onServerMsgRecv routes 0x5b0a through ItemManager::sc_item_equip
+  // (the same parser as 0x296d): u16 count + count x ItemData::ReadFromEquipSteam.
+  // TK_SceneLoading::initDataOnFrame sends 0x5b09 right after cs_item_equip so
+  // the client restores ItemData+0x48 (pos) for plane-equipped copies; the
+  // plane id itself arrives later via 0x5b0c. Skip rows whose plane template or
+  // bag item vanished, mirroring WriteEquipList, and leave the owner ger zero
+  // because these items are not equipped on a spirit/trainer.
+  struct PlaneItemEquipRow {
+    uint32_t item_id = 0;
+    uint8_t slot = 0;
+  };
+  std::vector<PlaneItemEquipRow> rows;
+  if (catalog_ != nullptr) {
+    for (const auto& [key, item_id] : role->karos.plane_equip) {
+      const uint16_t plane_id = key.first;
+      const uint8_t slot = key.second;
+      if (slot < 1 || slot > kPlaneEquipSlots) continue;
+      if (catalog_->FindMegaAircraft(plane_id) == nullptr ||
+          catalog_->FindPlaneEquipSign(plane_id) == nullptr) {
+        continue;
+      }
+      if (!PlaneEquipItemAvailable(*role, *catalog_, item_id)) continue;
+      rows.push_back(PlaneItemEquipRow{item_id, slot});
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(rows.size()));
+  for (const PlaneItemEquipRow& row : rows) {
+    WriteEquipRecord(*role, static_cast<uint64_t>(row.item_id),
+                     static_cast<uint16_t>(row.item_id), 0, row.slot, out);
+  }
+  std::printf("[world] plane item equip role=%lld rows=%zu\n",
+              static_cast<long long>(role->id), rows.size());
 }
 
 void World::OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -940,6 +940,12 @@ t+14.1s ('600', '3000')
   `sc_plane_equip_compose_batch 0x5b0e {u8 status}`：0 成功 / 2 金币不足 / 3 非法 /
   4 数量不足。mode 0 将选中道具 5 份合成为 `itemID+100`；mode 1 按选中项 `Star/SubStar`
   分组所有未装备且 `count>=5` 的 Type-105 栈，每组 `count/5` 组。
+- `cs_plane_item_equip 0x5b09`：空请求 → `sc_plane_item_equip 0x5b0a`，与 `sc_item_equip`
+  同布局（`u16 count + count×EquipRecord`）。`TK_SceneLoading::initDataOnFrame` 在
+  `cs_item_equip` 后调用以避免漏掉飞机装备槽位；`ItemManager::onServerMsgRecv` 的
+  `0x5b0a` 直接走 `sc_item_equip`，故服务端从 `plane_equip` 过滤有效行，输出
+  `uid/itemID=item_id`、`pos=slot`、`ger_id=0`（planeID 由 `0x5b0c` 写入）。实现在
+  M41 切片 22（`M41_ITEM_EQUIP.md` §27），无 schema 改动。
 - 客户端入口：`PM_NodePlaneEquipSlot::onButtonClick1` 打开
   `PM_LayerPlaneEquipList`；`PM_LayerUnionPlaneSign::refreshPlaneEquip` 按
   `currentPlaneID`（`special_display_type` 或 `plane_level`）读 4 槽；`0x5b0c` 在加载时

@@ -158,6 +158,7 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 飞机装配 (PM_PlaneEquipManager): every request answers with +1.
     case 0x5B05: return 0x5B06;  // cs_plane_equip -> sc_plane_equip
     case 0x5B07: return 0x5B08;  // cs_plane_down_equip -> sc_plane_down_equip
+    case 0x5B09: return 0x5B0A;  // cs_plane_item_equip -> sc_plane_item_equip (sc_item_equip layout)
     case 0x5B0B: return 0x5B0C;  // cs_plane_equip_info -> sc_plane_equip_info
     case 0x5B0D: return 0x5B0E;  // cs_plane_equip_compose_batch -> sc_plane_equip_compose_batch
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,

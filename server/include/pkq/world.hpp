@@ -1282,6 +1282,11 @@ inline constexpr uint32_t kKarosPlaneRental7Days = 7U * 24U * 60U * 60U;
 //       u64 itemUID}. Non-zero status shows text 21200161/21200162.
 //   cs_plane_down_equip 0x5b07 {u16 planeID, u16 slot} -> 0x5b08
 //       {u8 status, on 0: u16 planeID, u16 slot, u64 itemUID}.
+//   cs_plane_item_equip 0x5b09 {} -> 0x5b0a (sc_item_equip layout):
+//       TK_SceneLoading::initDataOnFrame requests the plane-equipped ItemData
+//       rows right after cs_item_equip; ItemManager::onServerMsgRecv routes
+//       both 0x296d and 0x5b0a through sc_item_equip, so the reply is
+//       {u16 count, count x EquipRecord} with the slot in ItemData+0x48.
 //   cs_plane_equip_compose_batch 0x5b0d {u8 mode, u64 itemUID} -> 0x5b0e
 //       {u8 status}: 0 = done (PM_LayerPlaneEquipList redraws), 2 = missing
 //       gold (23000424), 3 = invalid item (21200164), 4 = not enough copies
@@ -1293,6 +1298,8 @@ inline constexpr uint16_t kCmdPlaneEquip = 0x5B05;
 inline constexpr uint16_t kScPlaneEquip = 0x5B06;
 inline constexpr uint16_t kCmdPlaneDownEquip = 0x5B07;
 inline constexpr uint16_t kScPlaneDownEquip = 0x5B08;
+inline constexpr uint16_t kCmdPlaneItemEquip = 0x5B09;
+inline constexpr uint16_t kScPlaneItemEquip = 0x5B0A;
 inline constexpr uint16_t kCmdPlaneEquipInfo = 0x5B0B;
 inline constexpr uint16_t kScPlaneEquipInfo = 0x5B0C;
 inline constexpr uint16_t kCmdPlaneEquipComposeBatch = 0x5B0D;
@@ -3632,6 +3639,7 @@ class World {
   void OnKarosPlaneChange(SessionState* session, SerBuffer* in, SerBuffer* out);
   void PushKarosPlaneState(SessionState* session, Role& role, uint32_t now);
   void OnPlaneEquipInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPlaneItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneEquipComposeBatch(SessionState* session, SerBuffer* in, SerBuffer* out);

@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成与技能宝石批量合成（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成与飞机装备加载（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -33,12 +33,13 @@
 > 切片 19 无 schema 改动，`cs_item_x_get 0x29A2 → 0x29A3` 改为真实 handler。
 > 切片 20 无 schema 改动，`cs_diamond_combine 0x5462 → 0x5463` 改为真实 handler。
 > 切片 21 无 schema 改动，`cs_diamond_batch_combine 0x5471 → 0x5472` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **504 PASS**、`persistence_check` **395 PASS**
+> 切片 22 无 schema 改动，`cs_plane_item_equip 0x5B09 → 0x5B0A` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **505 PASS**、`persistence_check` **397 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条）、
-> `stub_report --no-log` **323 implemented / 933 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条）、
+> `stub_report --no-log` **324 implemented / 932 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1076,7 +1077,40 @@
     后部分成功回 8、落库 3×3102 与 5000 金币；置金币 55000 后 [3102] 合成 3201
     扣 50000 并落库；SIGKILL 后 3201/5000 金币保留、单枚 3201 回 3、schema v68 保留。
 
-## 27. 遗留 / 待办
+## 27. 切片 22：飞机装备加载（`cs_plane_item_equip 0x5B09` → `0x5B0A`）
+
+- **反编译依据**：
+  - `TK_SceneLoading::initDataOnFrame` 阶段 2 在 `cs_item_bag`、`cs_item_equip`
+    之后立即调用 `ItemManager::cs_plane_item_equip()`；
+    `ItemManager::cs_plane_item_equip @0x1c9423c` 只写 `u8 0 + u16 0x5B09`（无参数）。
+  - `ItemManager::onServerMsgRecv` 把 `0x296D`（`sc_item_equip`）与 `0x5B0A` 都分发到
+    `ItemManager::sc_item_equip @0x1da9a44`，因此 `0x5B0A` 线序与 `0x296D` 一致：
+    `u16 count + count × ItemData::ReadFromEquipSteam(b=0)`。客户端随后对既有背包
+    `ItemData` 调用 `setItemGerID`、`setItemPos`；飞机装配面板 `PM_LayerPlaneEquipList::setSelectUnit`
+    比较 `getItemPos()`（槽位）和 `getItemPlaneID()`（由后续 `0x5B0C` 设置）来判断已装备项。
+    故加载时 `0x5B09` 负责恢复飞机装备的槽位 `ItemData+0x48`，`0x5B0C` 才写入 planeID。
+  - `PM_PlaneEquipManager::sc_plane_equip_info` 只遍历 `role.karos.plane_equip` 中的
+    `{plane_id, slot} -> item_id` 并 `setItemPlaneID`；`ItemData::getUsed()` 在 pos /
+    gerID / planeID 任一非 0 时为已使用。该加载请求不应改变持久化状态。
+- **服务端实现**：
+  - `world.hpp` 新增 `kCmdPlaneItemEquip = 0x5B09`、`kScPlaneItemEquip = 0x5B0A` 与
+    `OnPlaneItemEquip`；`frame.hpp` 显式映射 `0x5B09 -> 0x5B0A`；`--self-test` 加映射断言。
+  - `OnPlaneItemEquip` 读取 `role.karos.plane_equip`，按 map 顺序（plane_id, slot）过滤：
+    slot 1..4、`FindMegaAircraft(plane_id)` 与 `FindPlaneEquipSign(plane_id)` 存在、
+    `PlaneEquipItemAvailable`（Type-105 且在背包）；输出 `u16 count` 后每个有效行复用
+    `WriteEquipRecord`（uid=item_id、itemID、level、rank、enchant/legend/upStar/exp 等），
+    `ger_id=0`、`pos=slot`。无角色时回 `u16 0`。只读不写库，失效行直接跳过（不修改 DB）。
+- **测试**：
+  - `vertical_slice.py`（新增 1 条，位于脚本末尾）：新账号 0x5B09 回空 0 行；装备
+    23201→plane 6 slot 2、23202→plane 7 slot 4 后回 2 条 EquipRecord（uid/itemID/pos/ger=0，
+    level=1/rank=0/attrs 空/mini 字段 0，payload 完整消费）；先后 down 后分别回 1 条
+    (23202,4) 与 0 条。
+  - `persistence_check.py` phase 108（2 条）：装备两件后 0x5B09 回 2 条并核对 DB
+    `plane_equip` 行 `(6,2,23201),(7,4,23202)`；SIGKILL 重启后回包仍为两条同记录，
+    SQL 额外插入的失效行 `(8,1,999999)` 被过滤且未被删除，schema v68 保持。
+- 参见 `M24_GUILD_PLANE.md` §15（飞机装配/改装协议族）。
+
+## 28. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；

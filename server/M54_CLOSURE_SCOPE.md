@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v68**，`vertical_slice` **504 PASS**，`persistence_check` **395 PASS**，
-> `stub_report --no-log` **323 implemented / 933 stubs**。
+> 基线（当前）：schema **v68**，`vertical_slice` **505 PASS**，`persistence_check` **397 PASS**，
+> `stub_report --no-log` **324 implemented / 932 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -18,7 +18,7 @@
 4. 工作量单位：一个“切片” = 取证 + 实现 + 单测/持久化 + 文档 + 独立提交；
    1 个切片约 0.5–1.5 人日（复杂模式 2–3 人日）。
 
-## 1. A1：装备/物品收尾（29 条剩余桩）
+## 1. A1：装备/物品收尾（28 条剩余桩）
 
 范围：`ItemManager`、`PM_ZEquipManager`、`PM_ExcluEquipManager`、
 `PM_FormationEquipManager`、`PM_AlphaGerManager`。
@@ -28,8 +28,8 @@
 - **A1-dead/待证**：`0x2987 cs_item_compound`（callers=0 且旧 Types 4..17/25..32
   在 v9.7.1 配表不存在）、`0x298d cs_item_use_info`（仅客户端启动静态表；
   若确认无服务端覆盖需求则冻结），先取证后处理，不直接写空实现。
-- **A1-optional**：`PM_ExcluEquipManager`、`PM_FormationEquipManager`、
-  `Plane` 装备等按入口证据排序；其中 Alpha 15 条单独一组。
+- **A1-optional**：`PM_ExcluEquipManager`、`PM_FormationEquipManager`
+  等按入口证据排序；其中 Alpha 15 条单独一组（Plane 装备加载已由切片 22 完成）。
 
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
@@ -61,11 +61,10 @@
 | `0x4920` | `cs_alphaEquip_alphaRankUp` | `PM_AlphaGerManager` | 1 |
 | `0x4922` | `cs_alphaEquip_down_equip_pos` | `PM_AlphaGerManager` | 3 |
 | `0x4925` | `cs_alphaEquip_spirit` | `PM_AlphaGerManager` | 1 |
-| `0x5b09` | `cs_plane_item_equip` | `ItemManager` | 1 |
 
 已完成：`0x2990 cs_item_auto_up_equip`（切片 18，`0x2990 → 0x2991`，无 schema 改动；
 见 `M41_ITEM_EQUIP.md` §23）；`0x29a2 cs_item_x_get`（切片 19，`0x29a2 → 0x29a3`，
-无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）。
+无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）；`0x5b09 cs_plane_item_equip`（切片 22，`0x5b09 → 0x5b0a`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §27）。
 
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。
