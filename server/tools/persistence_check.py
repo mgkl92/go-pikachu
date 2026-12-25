@@ -252,7 +252,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_legend_uprank, bag_legends,
                             item_god_forge, bag_item_exps,
                             item_stone_uprank, item_stone_legend,
-                            item_stone_eat, item_eat,
+                            item_stone_eat, item_eat, item_down_rank,
                             bag_rank_over_tims, item_up_rank_pink,
                             item_equip_rank_over_tims,
                             login_summary, read_gold,
@@ -13355,6 +13355,137 @@ def main() -> int:
             f"rows={ie102_reload_rank_rows}/{ie102_reload_exp_rows} "
             f"full={ie102_reload_full} equips={ie102_reload_equips} "
             f"version={ie102_reload_version}")
+
+        print("phase 103: M41 装备退化 cs_item_down_rank (0x29A4)")
+        dr103_acct = account + "dr103"
+        dr103_probe = login(args.port, dr103_acct)
+        dr103_uid = role_snapshot(dr103_probe)["uid"]
+        for dr103_item, dr103_title in (
+                (10201, "dr103 rank2 target"),
+                (10207, "dr103 rank0 item"),
+                (5034, "dr103 non-equip"),
+                (5005, "dr103 rune")):
+            mail_draw(dr103_probe, mail_grant(dr103_probe, MAIL_BOX,
+                                              MAIL_TID, dr103_title,
+                                              dr103_item, 1))
+        dr103_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,2)", (dr103_uid, 10201))
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,5)", (dr103_uid, 5005))
+        con.commit()
+        con.close()
+        server.start()
+        dr103 = login(args.port, dr103_acct)
+        dr103_missing = item_down_rank(dr103, 999999)
+        dr103_bad = item_down_rank(dr103, 5034)
+        dr103_rune = item_down_rank(dr103, 5005)
+        dr103_zero = item_down_rank(dr103, 10207)
+        dr103_bag0 = dict(bag_items(dr103))
+        dr103_ranks0 = bag_ranks(dr103)
+        con = sqlite3.connect(args.db)
+        dr103_rank_rows0 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (dr103_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_down_rank refuses missing 3, non-equip/rune 5 and rank0 "
+            "2 without changing bag or seeded rank rows",
+            dr103_missing == {"status": 3, "ok": True}
+            and dr103_bad == {"status": 5, "ok": True}
+            and dr103_rune == {"status": 5, "ok": True}
+            and dr103_zero == {"status": 2, "ok": True}
+            and all(dr103_bag0.get(k) == 1 for k in (10201, 10207, 5034, 5005))
+            and dr103_bag0.get(12, 0) == 0
+            and dr103_ranks0.get(10201) == 2
+            and dr103_ranks0.get(5005) == 5
+            and dr103_rank_rows0 == [(5005, 5), (10201, 2)],
+            f"refuse=({dr103_missing},{dr103_bad},{dr103_rune},{dr103_zero}) "
+            f"bag={ {k: dr103_bag0.get(k, 0) for k in (10201,10207,5034,5005,12)} } "
+            f"ranks={dr103_ranks0} rows={dr103_rank_rows0}")
+
+        dr103_down1 = item_down_rank(dr103, 10201)
+        dr103_bag1 = dict(bag_items(dr103))
+        dr103_ranks1 = bag_ranks(dr103)
+        con = sqlite3.connect(args.db)
+        dr103_rank_rows1 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (dr103_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_down_rank lowers 10201 rank 2 -> 1, grants box 12 and "
+            "persists the updated item_rank row",
+            dr103_down1 == {"status": 1, "rewards": [(12, 1)], "uid": 10201,
+                            "rank": 1, "ok": True}
+            and dr103_bag1.get(10201) == 1
+            and dr103_bag1.get(12) == 1
+            and dr103_ranks1.get(10201) == 1
+            and dr103_ranks1.get(5005) == 5
+            and dr103_rank_rows1 == [(5005, 5), (10201, 1)],
+            f"down={dr103_down1} "
+            f"bag={ {k: dr103_bag1.get(k, 0) for k in (10201,12)} } "
+            f"ranks={dr103_ranks1} rows={dr103_rank_rows1}")
+
+        dr103_down2 = item_down_rank(dr103, 10201)
+        dr103_zero2 = item_down_rank(dr103, 10201)
+        dr103_bag2 = dict(bag_items(dr103))
+        dr103_ranks2 = bag_ranks(dr103)
+        con = sqlite3.connect(args.db)
+        dr103_rank_rows2 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (dr103_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_down_rank removes the 10201 row at rank 0, stacks box "
+            "12 to 2 and refuses a third attempt with 2",
+            dr103_down2 == {"status": 1, "rewards": [(12, 1)], "uid": 10201,
+                            "rank": 0, "ok": True}
+            and dr103_zero2 == {"status": 2, "ok": True}
+            and dr103_bag2.get(10201) == 1
+            and dr103_bag2.get(12) == 2
+            and dr103_ranks2.get(10201, 0) == 0
+            and dr103_ranks2.get(5005) == 5
+            and dr103_rank_rows2 == [(5005, 5)],
+            f"down2={dr103_down2} zero2={dr103_zero2} "
+            f"bag={ {k: dr103_bag2.get(k, 0) for k in (10201,12)} } "
+            f"ranks={dr103_ranks2} rows={dr103_rank_rows2}")
+
+        dr103.close()
+        server.kill()
+        server.start()
+        dr103_reload = login(args.port, dr103_acct)
+        dr103_reload_bag = dict(bag_items(dr103_reload))
+        dr103_reload_ranks = bag_ranks(dr103_reload)
+        dr103_reload_rune = item_down_rank(dr103_reload, 5005)
+        dr103_reload_zero = item_down_rank(dr103_reload, 10201)
+        dr103_reload.close()
+        con = sqlite3.connect(args.db)
+        dr103_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        dr103_reload_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (dr103_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "down_rank box 12x2, cleared 10201 rank, untouched 5005 rank 5 "
+            "and schema v68 survive SIGKILL; rune still answers 5",
+            dr103_reload_bag.get(10201) == 1
+            and dr103_reload_bag.get(10207) == 1
+            and dr103_reload_bag.get(5034) == 1
+            and dr103_reload_bag.get(5005) == 1
+            and dr103_reload_bag.get(12) == 2
+            and dr103_reload_ranks.get(10201, 0) == 0
+            and dr103_reload_ranks.get(5005) == 5
+            and dr103_reload_rows == [(5005, 5)]
+            and dr103_reload_rune == {"status": 5, "ok": True}
+            and dr103_reload_zero == {"status": 2, "ok": True}
+            and dr103_reload_version == SCHEMA_VERSION,
+            f"bag={ {k: dr103_reload_bag.get(k, 0) for k in (10201,10207,5034,5005,12)} } "
+            f"ranks={dr103_reload_ranks} rows={dr103_reload_rows} "
+            f"rune={dr103_reload_rune} zero={dr103_reload_zero} "
+            f"version={dr103_reload_version}")
 
     finally:
         server.stop()

@@ -2813,6 +2813,24 @@ inline constexpr uint8_t kItemPftUpRankMaxLevel = 5;
 inline constexpr uint8_t kItemPftUpRankNoConsume = 6;
 inline constexpr uint8_t kItemPftUpRankNotReady = 7;
 inline constexpr uint8_t kItemPftUpRankCannot = 8;
+// 装备退化 / 还原 (`cs_item_down_rank` 0x29A4 -> `0x29A5`,
+// PM_LayerItemRestore::cs_item_down_rank / PM_NodeEquipmentTrainRestore::
+// cs_item_down_rank). Request {u64 itemUID, u64 itemGerID}; reply first reads
+// u8 status and only when status==1 reads:
+//   u16 count, count x PM_RewardView::readRewardTemplateValue (kind 6 =
+//   packed item id<<16|count), u64 itemUID, u8 newRank.
+// One rank is removed and the client shows a star+10 equipment box reward
+// (11..17 = 1..7星装备箱). The client status strings at
+// 0x23a9038/0x23a9050/0x23762e0/0x23a9068 are: 2 装备品阶为0, 3 没有这个装备,
+// 4 消耗品不足, 5 道具类型不符合.
+inline constexpr uint16_t kCmdItemDownRank = 0x29A4;
+inline constexpr uint16_t kScItemDownRank = 0x29A5;
+inline constexpr uint8_t kItemDownRankOk = 1;
+inline constexpr uint8_t kItemDownRankRankZero = 2;
+inline constexpr uint8_t kItemDownRankNoItem = 3;
+inline constexpr uint8_t kItemDownRankNoConsume = 4;
+inline constexpr uint8_t kItemDownRankBadType = 5;
+inline constexpr uint32_t kItemDownRankBoxBaseId = 10;
 inline constexpr uint32_t kPerfectEnhanceRankStoneItemId = 20044;
 inline constexpr uint8_t kPerfectEnhanceStartRank = 10;
 inline constexpr uint8_t kMaxPerfectEnhanceRank = 15;
@@ -3644,6 +3662,7 @@ class World {
   void OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpRankPink(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemPftUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemDownRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemLegendUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemStoneUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEat(SessionState* session, SerBuffer* in, SerBuffer* out);

@@ -903,6 +903,12 @@ SC_STONE_EAT = 0x2993
 #   reply {u8 status, status==1: u64 itemUID, u8 newRank, u16 newExp}
 CMD_ITEM_EAT = 0x2989
 SC_ITEM_EAT = 0x298A
+# M41 装备退化 / 还原 (0x29a4 -> 0x29a5):
+#   request {u64 itemUID, u64 itemGerID}
+#   reply {u8 status, status==1: u16 rewardCount, rewardRows,
+#          u64 itemUID, u8 newRank}
+CMD_ITEM_DOWN_RANK = 0x29A4
+SC_ITEM_DOWN_RANK = 0x29A5
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -4018,6 +4024,31 @@ def item_eat(client: "Client", item_uid: int,
         out["uid"] = r.u64()
         out["rank"] = r.u8()
         out["exp"] = r.u16()
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def item_down_rank(client: "Client", item_uid: int,
+                   item_ger: int = 0) -> dict:
+    """cs_item_down_rank (0x29a4) -> 0x29a5 status/rewards/newRank."""
+    reply = client.call(CMD_ITEM_DOWN_RANK,
+                        struct.pack(">QQ", item_uid, item_ger))
+    assert reply.cmd == SC_ITEM_DOWN_RANK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        count = r.u16()
+        rewards = []
+        for _ in range(count):
+            kind = r.u8()
+            value = r.u32()
+            if kind == 6:
+                rewards.append((value >> 16, value & 0xFFFF))
+            else:
+                rewards.append((kind, value))
+        out["rewards"] = rewards
+        out["uid"] = r.u64()
+        out["rank"] = r.u8()
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -10551,6 +10582,76 @@ def run(port: int, account: str) -> bool:
         and ie_exps4.get(10502) == 40,
         f"eat={ie_eat4} rank={ie_ranks4.get(10502)} "
         f"exp={ie_exps4.get(10502)}")
+
+    # 28t'. M41 equipment down rank / restore (cs_item_down_rank 0x29A4 ->
+    # sc_item_down_rank 0x29A5). Removes one item_rank and grants the
+    # star+10 equipment box (star2 -> item 12). 10201+10207x2 are fresh rank
+    # material for this account; 5034 is a non-rankable item.
+    for dr_item, dr_count, dr_title in (
+            (20007, 1000000, "M41 downrank gold"),
+            (10201, 1, "M41 downrank target star2"),
+            (10207, 2, "M41 downrank material star2"),
+            (10103, 1, "M41 downrank rank0 star1")):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, dr_title,
+                                     dr_item, dr_count))
+    dr_up1 = item_up_rank(client, 10201, 10207)
+    dr_up2 = item_up_rank(client, 10201, 10207)
+    dr_missing = item_down_rank(client, 999995)
+    dr_bad_type = item_down_rank(client, 5034)
+    dr_zero = item_down_rank(client, 10103)
+    dr_bag0 = dict(bag_items(client))
+    dr_ranks0 = bag_ranks(client)
+    failures += not step(
+        "M41 cs_item_down_rank refuses missing 3, non-equip 5 and rank0 2 "
+        "after raising 10201 to rank 2",
+        [dr_up1.get("rank"), dr_up2.get("rank")] == [1, 2]
+        and dr_missing == {"status": 3, "ok": True}
+        and dr_bad_type == {"status": 5, "ok": True}
+        and dr_zero == {"status": 2, "ok": True}
+        and dr_bag0.get(10201) == 1
+        and dr_bag0.get(10207, 0) == 0
+        and dr_bag0.get(5034) == 1
+        and dr_bag0.get(10103) == 1
+        and dr_bag0.get(12, 0) == 0
+        and dr_bag0.get(11, 0) == 0
+        and dr_ranks0.get(10201) == 2
+        and dr_ranks0.get(10103, 0) == 0
+        and dr_ranks0.get(10207, 0) == 0,
+        f"up=({dr_up1},{dr_up2}) refuse=({dr_missing},{dr_bad_type},"
+        f"{dr_zero}) bag={ {k: dr_bag0.get(k, 0) for k in (10201,10207,5034,10103,12,11)} } "
+        f"ranks={ {k: dr_ranks0.get(k, 0) for k in (10201,10207)} }")
+
+    dr_down1 = item_down_rank(client, 10201)
+    dr_bag1 = dict(bag_items(client))
+    dr_ranks1 = bag_ranks(client)
+    failures += not step(
+        "M41 cs_item_down_rank lowers 10201 rank 2 -> 1 and grants a "
+        "2-star equipment box (item 12)",
+        dr_down1 == {"status": 1, "rewards": [(12, 1)], "uid": 10201,
+                     "rank": 1, "ok": True}
+        and dr_bag1.get(10201) == 1
+        and dr_bag1.get(12) == 1
+        and dr_ranks1.get(10201) == 1,
+        f"down={dr_down1} "
+        f"bag={ {k: dr_bag1.get(k, 0) for k in (10201,12)} } "
+        f"rank={dr_ranks1.get(10201)}")
+
+    dr_down2 = item_down_rank(client, 10201)
+    dr_zero2 = item_down_rank(client, 10201)
+    dr_bag2 = dict(bag_items(client))
+    dr_ranks2 = bag_ranks(client)
+    failures += not step(
+        "M41 cs_item_down_rank lowers 10201 rank 1 -> 0, erases rank state, "
+        "stacks a second box 12 and then refuses with 2",
+        dr_down2 == {"status": 1, "rewards": [(12, 1)], "uid": 10201,
+                     "rank": 0, "ok": True}
+        and dr_zero2 == {"status": 2, "ok": True}
+        and dr_bag2.get(10201) == 1
+        and dr_bag2.get(12) == 2
+        and dr_ranks2.get(10201, 0) == 0,
+        f"down2={dr_down2} zero2={dr_zero2} "
+        f"bag={ {k: dr_bag2.get(k, 0) for k in (10201,12)} } "
+        f"rank={dr_ranks2.get(10201, 0)}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

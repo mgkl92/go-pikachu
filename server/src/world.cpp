@@ -2424,6 +2424,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemMakeLegend: OnItemMakeLegend(session, in, out); break;
     case kCmdItemStoneLegend: OnItemStoneLegend(session, in, out); break;
     case kCmdItemPftUpRank: OnItemPftUpRank(session, in, out); break;
+    case kCmdItemDownRank: OnItemDownRank(session, in, out); break;
     case kCmdLegendUpRank: OnItemLegendUpRank(session, in, out); break;
     case kCmdItemStoneUpRank: OnItemStoneUpRank(session, in, out); break;
     case kCmdItemEat: OnItemEat(session, in, out); break;
@@ -7642,6 +7643,68 @@ void World::OnItemPftUpRank(SessionState* session, SerBuffer* in,
               cost_rankstone, static_cast<unsigned>(status));
 }
 
+
+void World::OnItemDownRank(SessionState* session, SerBuffer* in,
+                          SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint64_t item_ger_uid = 0;
+  uint8_t status = kItemDownRankNoItem;
+  uint32_t item_id = 0;
+  uint32_t box_id = 0;
+  uint8_t new_rank = 0;
+  if (role != nullptr && in->ReadU64(&item_uid) && in->ReadU64(&item_ger_uid)) {
+    if (item_uid != 0 && item_uid <= UINT32_MAX) {
+      item_id = static_cast<uint32_t>(item_uid);
+    }
+    const ItemProto* proto =
+        item_id != 0 && catalog_ != nullptr ? catalog_->FindItem(item_id)
+                                            : nullptr;
+    if (item_id == 0 || proto == nullptr ||
+        role->FindItem(item_id) == nullptr) {
+      status = kItemDownRankNoItem;
+    } else if (Catalog::IsRuneItemType(proto->type) ||
+               proto->rank_max == 0) {
+      status = kItemDownRankBadType;
+    } else if (role->ItemRank(item_id) == 0) {
+      status = kItemDownRankRankZero;
+    } else if (proto->star >= 1 && proto->star <= 7 &&
+               catalog_->FindItem(kItemDownRankBoxBaseId + proto->star) !=
+                   nullptr) {
+      const uint8_t old_rank = role->ItemRank(item_id);
+      new_rank = static_cast<uint8_t>(old_rank - 1);
+      box_id = kItemDownRankBoxBaseId + proto->star;
+      const std::vector<ItemStack> old_items = role->items;
+      const std::map<uint32_t, uint8_t> old_ranks = role->item_ranks;
+      const bool old_dirty = role->item_ranks_dirty;
+      role->SetItemRank(item_id, new_rank);
+      if (role->AddItem(box_id, 1) && repository_->SaveRole(*role)) {
+        status = kItemDownRankOk;
+      } else {
+        role->items = old_items;
+        role->item_ranks = old_ranks;
+        role->item_ranks_dirty = old_dirty;
+        status = kItemDownRankNoConsume;
+      }
+    } else {
+      status = kItemDownRankBadType;
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemDownRankOk) {
+    out->WriteU16(1);
+    WriteRewardValue(out, RewardEntry{6, box_id, 1});
+    out->WriteU64(item_uid);
+    out->WriteU8(new_rank);
+    PushBagRefresh(session, /*pre_push=*/false);
+  }
+  std::printf("[world] item down_rank role=%lld item=%u ger=%llu rank=%u "
+              "box=%u status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              item_id, static_cast<unsigned long long>(item_ger_uid),
+              static_cast<unsigned>(new_rank), box_id,
+              static_cast<unsigned>(status));
+}
 
 void World::OnItemStoneUpRank(SessionState* session, SerBuffer* in,
                              SerBuffer* out) {

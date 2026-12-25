@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬与宝物精炼（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼与装备退化（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -28,12 +28,13 @@
 > `cs_item_up_rank_pink 0x29B6 → 0x29B7` 改为真实 handler。
 > 切片 15 无 schema 改动，`cs_stone_eat 0x2992 → 0x2993` 改为真实 handler。
 > 切片 16 无 schema 改动，`cs_item_eat 0x2989 → 0x298A` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **487 PASS**、`persistence_check` **379 PASS**
+> 切片 17 无 schema 改动，`cs_item_down_rank 0x29A4 → 0x29A5` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **490 PASS**、`persistence_check` **383 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条）、
-> `stub_report --no-log` **318 implemented / 938 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条）、
+> `stub_report --no-log` **319 implemented / 937 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -869,11 +870,50 @@
     →exp80/rank1 并清掉 10312 的 `item_exp` 行；SIGKILL 后 rank/exp 行、
     装备行 10305、满阶 10303（仍回 4）与 v68 保留。
 
-## 22. 遗留 / 待办
+## 22. 切片 17：装备退化（`cs_item_down_rank 0x29A4` → `0x29A5`）
+
+- **反编译依据**：
+  - `PM_LayerItemRestore::cs_item_down_rank @0x1739618`（`PM_NodeEquipmentTrainRestore::cs_item_down_rank @0x1ac5ca8`
+    相同）写 `u8 0 + u16 0x29A4 + u64 itemUID + u64 itemGerID`，其中
+    `itemGerID` 取 `ItemData::getItemGerID`；请求对象期望回包 `0x29A5`。
+  - `PM_LayerItemRestore::sc_item_down_rank @0x163934c` 先读 `u8 status`：
+    `1` 成功时按顺序读 `u16 count`、`count ×
+    PM_RewardView::readRewardTemplateValue`、`u64 itemUID`、`u8 newRank`，
+    随后对 `itemUID` 调用 `setItemRank(newRank)` 并播放还原动画；状态 2..5
+    对应的客户端文案地址为 `0x23a9038` 装备品阶为0、`0x23a9050` 没有这个装备、
+    `0x23762e0` 消耗品不足、`0x23a9068` 道具类型不符合。
+  - UI 侧 `PM_NodeEquipmentTrainRestore::onResetWnd` /
+    `PM_LayerItemRestore::onResetWnd` 展示 `rank` 与 `rank-1` 的属性对比，
+    并创建 `PM_NodeRewardItem::create(star + 10, 0)`：返还的是星级对应的装备箱
+    （`11..17` = 1..7 星装备箱）；`onCommitClicked` 仅在物品已有附魔或 rank>10
+    且传奇配置 `costtype>0` 时弹二次确认，不要求额外材料或金币。
+- **服务端实现**：
+  - 新增 `OnItemDownRank`：读 `{u64 itemUID, u64 itemGerID}`；校验顺序：
+    物品缺失/非 `uint32` UID → 3（没有这个装备）；模板缺失、`IsRuneItemType`
+    或 `rank_max == 0` → 5（道具类型不符合）；`ItemRank == 0` → 2（装备品阶
+    为 0）；模板星级无对应 `10+star` 装备箱 → 5；否则把 `item_rank` 减 1
+    （到 0 时删除行），`AddItem(10 + star, 1)` 并 `SaveRole` 成功才提交，
+    失败用 `items` / `item_ranks` / dirty 快照回滚并回 4（消耗品不足/入库失败）。
+  - 成功应答 `{u8 1, u16 1, {u8 6, u32 (boxID<<16|1)}, u64 itemUID,
+    u8 newRank}` 并 `PushBagRefresh`，让客户端同步返还的装备箱数量；无 schema
+    改动，复用 v65 `item_rank` 与既有 `WriteItemRecord`/`WriteEquipRecord`
+    输出 `ItemData+0x2c`。
+- **测试**：
+  - `vertical_slice.py`（新增 3 条）：新账号物品 10201 吃掉 10207×2 升到
+    rank2 后，缺装备 3、非装备 5034 回 5、rank0 的 10103 回 2 且背包/rank 不变；
+    10201 rank2→1 返还 2 星箱 12；rank1→0 删除 rank 状态并叠到箱 12×2，
+    再次请求回 2。
+  - `persistence_check.py` phase 103（4 条）：SQL 预置 10201 rank2、5005 rank5
+    后拒绝缺装备 3、非装备 5034 与符文 5005 回 5、rank0 10207 回 2 且 DB 行
+    不变；10201 rank2→1 落库 `item_rank=1` 且返还箱 12；rank1→0 删除 10201
+    行并叠到箱 12×2，第三次回 2；SIGKILL 后箱 12×2、5005 rank5、10201 无行
+    与 v68 保留，符文仍回 5、10201 仍回 2。
+
+## 23. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 938 条协议桩只登记、不批量实施。
+- B8 剩余 937 条协议桩只登记、不批量实施。
