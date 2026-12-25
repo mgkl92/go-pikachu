@@ -252,7 +252,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_legend_uprank, bag_legends,
                             item_god_forge, bag_item_exps,
                             item_stone_uprank, item_stone_legend,
-                            item_stone_eat,
+                            item_stone_eat, item_eat,
                             bag_rank_over_tims, item_up_rank_pink,
                             item_equip_rank_over_tims,
                             login_summary, read_gold,
@@ -13128,6 +13128,233 @@ def main() -> int:
             f"full={se101_reload_full} "
             f"equips={se101_reload_equips} rows={se101_reload_level_rows}/"
             f"{se101_reload_exp_rows} version={se101_reload_version}")
+
+        print("phase 102: M41 宝物精炼 cs_item_eat (0x2989)")
+        ie102_acct = account + "ie102"
+        ie102_probe = login(args.port, ie102_acct)
+        ie102_uid = role_snapshot(ie102_probe)["uid"]
+        for ie102_item, ie102_title in (
+                (10102, "ie102 normal target"),
+                (10302, "ie102 seeded rank mat"),
+                (10303, "ie102 full target"),
+                (10305, "ie102 equipped mat"),
+                (10306, "ie102 star5 mat a"),
+                (10308, "ie102 normal mat a"),
+                (10309, "ie102 normal mat b"),
+                (10310, "ie102 star5 mat b"),
+                (10311, "ie102 star5 mat c"),
+                (10312, "ie102 seeded exp mat"),
+                (10502, "ie102 star5 target"),
+                (10503, "ie102 star5 reject mat"),
+                (5034, "ie102 nonrankable mat"),
+                (5005, "ie102 rune mat")):
+            mail_draw(ie102_probe, mail_grant(ie102_probe, MAIL_BOX,
+                                              MAIL_TID, ie102_title,
+                                              ie102_item, 1))
+        ie102_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,1)", (ie102_uid, 10302))
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,9)", (ie102_uid, 10303))
+        con.execute("INSERT INTO item_exp(role_id,item_id,item_exp) "
+                    "VALUES(?,?,50)", (ie102_uid, 10312))
+        con.commit()
+        con.close()
+        server.start()
+        ie102 = login(args.port, ie102_acct)
+        ie102_ger, _, _, _ = ger_row(ie102)
+        ie102_equip = item_up_equip(ie102, ie102_ger, 62, 10305)
+        ie102_missing_target = item_eat(ie102, 999999, [10308])
+        ie102_missing_mat = item_eat(ie102, 10102, [999998])
+        ie102_zero = item_eat(ie102, 10102, [])
+        ie102_self = item_eat(ie102, 10102, [10102])
+        ie102_dup = item_eat(ie102, 10102, [10308, 10308])
+        ie102_equipped_mat = item_eat(ie102, 10102, [10305])
+        ie102_rank_mat = item_eat(ie102, 10102, [10302])
+        ie102_full = item_eat(ie102, 10303, [10308])
+        ie102_star5_mat = item_eat(ie102, 10102, [10503])
+        ie102_nonrank = item_eat(ie102, 10102, [5034])
+        ie102_rune = item_eat(ie102, 10102, [5005])
+        ie102_bag0 = dict(bag_items(ie102))
+        ie102_ranks0 = bag_ranks(ie102)
+        ie102_exps0 = bag_item_exps(ie102)
+        con = sqlite3.connect(args.db)
+        ie102_rank_rows0 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        ie102_exp_rows0 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_eat refuses 5/5/3/3/3/2/3/4/3/3/3 without consuming or "
+            "changing target rank/exp or seeded DB rows",
+            ie102_equip == (1, ie102_ger, 62, 10305, True)
+            and ie102_missing_target == {"status": 5, "ok": True}
+            and ie102_missing_mat == {"status": 5, "ok": True}
+            and ie102_zero == {"status": 3, "ok": True}
+            and ie102_self == {"status": 3, "ok": True}
+            and ie102_dup == {"status": 3, "ok": True}
+            and ie102_equipped_mat == {"status": 2, "ok": True}
+            and ie102_rank_mat == {"status": 3, "ok": True}
+            and ie102_full == {"status": 4, "ok": True}
+            and ie102_star5_mat == {"status": 3, "ok": True}
+            and ie102_nonrank == {"status": 3, "ok": True}
+            and ie102_rune == {"status": 3, "ok": True}
+            and all(ie102_bag0.get(k) == 1 for k in (
+                10102, 10302, 10303, 10305, 10306, 10308, 10309,
+                10310, 10311, 10312, 10502, 10503, 5034, 5005))
+            and ie102_ranks0.get(10102, 0) == 0
+            and ie102_exps0.get(10102, 0) == 0
+            and ie102_rank_rows0 == [(10302, 1), (10303, 9)]
+            and ie102_exp_rows0 == [(10312, 50)],
+            f"equip={ie102_equip} refuse=({ie102_missing_target},"
+            f"{ie102_missing_mat},{ie102_zero},{ie102_self},{ie102_dup},"
+            f"{ie102_equipped_mat},{ie102_rank_mat},{ie102_full},"
+            f"{ie102_star5_mat},{ie102_nonrank},{ie102_rune}) "
+            f"bag={ {k: ie102_bag0.get(k, 0) for k in (10102,10302,10303,10305,10308,10309,10502,5034,5005)} } "
+            f"rank={ie102_ranks0.get(10102)} exp={ie102_exps0.get(10102)} "
+            f"rows={ie102_rank_rows0}/{ie102_exp_rows0}")
+
+        ie102_eat1 = item_eat(ie102, 10102, [10308, 10309])
+        ie102_bag1 = dict(bag_items(ie102))
+        ie102_ranks1 = bag_ranks(ie102)
+        ie102_exps1 = bag_item_exps(ie102)
+        con = sqlite3.connect(args.db)
+        ie102_rank_rows1 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        ie102_exp_rows1 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_eat eats 10308+10309 into 10102 for exp 20 -> rank 1 "
+            "and persists item_rank/item_exp rows",
+            ie102_eat1 == {"status": 1, "uid": 10102, "rank": 1,
+                           "exp": 20, "ok": True}
+            and ie102_bag1.get(10102) == 1
+            and ie102_bag1.get(10308, 0) == 0
+            and ie102_bag1.get(10309, 0) == 0
+            and ie102_ranks1.get(10102) == 1
+            and ie102_exps1.get(10102) == 20
+            and ie102_rank_rows1 == [(10102, 1), (10302, 1),
+                                     (10303, 9)]
+            and ie102_exp_rows1 == [(10102, 20), (10312, 50)],
+            f"eat={ie102_eat1} "
+            f"bag={ {k: ie102_bag1.get(k, 0) for k in (10102,10308,10309)} } "
+            f"rank={ie102_ranks1.get(10102)} exp={ie102_exps1.get(10102)} "
+            f"rows={ie102_rank_rows1}/{ie102_exp_rows1}")
+
+        ie102_eat2 = item_eat(ie102, 10502, [10306, 10310])
+        ie102_ranks2 = bag_ranks(ie102)
+        ie102_exps2 = bag_item_exps(ie102)
+        con = sqlite3.connect(args.db)
+        ie102_rank_rows2 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        ie102_exp_rows2 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_eat uses the star-5 exp5 table: 10502 reaches exp 20 "
+            "but stays rank 0 and only writes the item_exp row",
+            ie102_eat2 == {"status": 1, "uid": 10502, "rank": 0,
+                           "exp": 20, "ok": True}
+            and dict(bag_items(ie102)).get(10306, 0) == 0
+            and dict(bag_items(ie102)).get(10310, 0) == 0
+            and ie102_ranks2.get(10502, 0) == 0
+            and ie102_exps2.get(10502) == 20
+            and ie102_rank_rows2 == [(10102, 1), (10302, 1),
+                                     (10303, 9)]
+            and ie102_exp_rows2 == [(10102, 20), (10312, 50),
+                                    (10502, 20)],
+            f"eat={ie102_eat2} rank={ie102_ranks2.get(10502)} "
+            f"exp={ie102_exps2.get(10502)} "
+            f"rows={ie102_rank_rows2}/{ie102_exp_rows2}")
+
+        ie102_eat3 = item_eat(ie102, 10502, [10312])
+        ie102_bag3 = dict(bag_items(ie102))
+        ie102_ranks3 = bag_ranks(ie102)
+        ie102_exps3 = bag_item_exps(ie102)
+        con = sqlite3.connect(args.db)
+        ie102_rank_rows3 = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        ie102_exp_rows3 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_eat carries seeded material exp 50 as 60 gain: 10502 "
+            "moves to exp 80 / rank 1 and deletes the 10312 item_exp row",
+            ie102_eat3 == {"status": 1, "uid": 10502, "rank": 1,
+                           "exp": 80, "ok": True}
+            and ie102_bag3.get(10312, 0) == 0
+            and ie102_ranks3.get(10502) == 1
+            and ie102_exps3.get(10502) == 80
+            and ie102_rank_rows3 == [(10102, 1), (10302, 1),
+                                     (10303, 9), (10502, 1)]
+            and ie102_exp_rows3 == [(10102, 20), (10502, 80)],
+            f"eat={ie102_eat3} bag10312={ie102_bag3.get(10312, 0)} "
+            f"rank={ie102_ranks3.get(10502)} exp={ie102_exps3.get(10502)} "
+            f"rows={ie102_rank_rows3}/{ie102_exp_rows3}")
+
+        ie102.close()
+        server.kill()
+        server.start()
+        ie102_reload = login(args.port, ie102_acct)
+        ie102_reload_bag = dict(bag_items(ie102_reload))
+        ie102_reload_ranks = bag_ranks(ie102_reload)
+        ie102_reload_exps = bag_item_exps(ie102_reload)
+        ie102_reload_full = item_eat(ie102_reload, 10303, [10308])
+        ie102_reload_equips = item_equips(ie102_reload)
+        ie102_reload.close()
+        con = sqlite3.connect(args.db)
+        ie102_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ie102_reload_rank_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        ie102_reload_exp_rows = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (ie102_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "item eat 10102/10502 rank+exp rows, equipped 10305, seeded full "
+            "10303 and schema v68 survive SIGKILL; full still answers 4",
+            ie102_reload_bag.get(10102) == 1
+            and ie102_reload_bag.get(10502) == 1
+            and ie102_reload_bag.get(10302) == 1
+            and ie102_reload_bag.get(10303) == 1
+            and ie102_reload_bag.get(10305) == 1
+            and ie102_reload_bag.get(5034) == 1
+            and ie102_reload_bag.get(5005) == 1
+            and ie102_reload_bag.get(10311) == 1
+            and ie102_reload_bag.get(10503) == 1
+            and all(ie102_reload_bag.get(k, 0) == 0 for k in (
+                10306, 10308, 10309, 10310, 10312))
+            and ie102_reload_ranks.get(10102) == 1
+            and ie102_reload_ranks.get(10502) == 1
+            and ie102_reload_ranks.get(10302) == 1
+            and ie102_reload_ranks.get(10303) == 9
+            and ie102_reload_exps.get(10102) == 20
+            and ie102_reload_exps.get(10502) == 80
+            and ie102_reload_rank_rows == [(10102, 1), (10302, 1),
+                                           (10303, 9), (10502, 1)]
+            and ie102_reload_exp_rows == [(10102, 20), (10502, 80)]
+            and any(row["item_id"] == 10305 and row["ger_id"] == ie102_ger
+                    and row["pos"] == 62 for row in ie102_reload_equips)
+            and ie102_reload_full == {"status": 4, "ok": True}
+            and ie102_reload_version == SCHEMA_VERSION,
+            f"bag={ {k: ie102_reload_bag.get(k, 0) for k in (10102,10502,10302,10303,10305,5034,5005,10306,10308,10309,10310,10311,10312,10503)} } "
+            f"ranks={ie102_reload_ranks} exps={ie102_reload_exps} "
+            f"rows={ie102_reload_rank_rows}/{ie102_reload_exp_rows} "
+            f"full={ie102_reload_full} equips={ie102_reload_equips} "
+            f"version={ie102_reload_version}")
 
     finally:
         server.stop()

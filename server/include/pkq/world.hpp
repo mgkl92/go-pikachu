@@ -2747,6 +2747,30 @@ inline constexpr uint8_t kLegendUpRankNoMaterial = 6;
 // 2 被吞噬符文中有已上阵符文, 3 被吞噬符文数量不正确,
 // 4 被吞噬符文在背包里找不到, 5 该符文不存在, 6 该符文经验已满,
 // 7 未知原因, 8 经验卡牌不能吞噬其他卡牌.
+// 宝物精炼 / 吞噬 (M41, ItemManager cs_item_eat @0x1c95890 ->
+// sc_item_eat @0x1caeb78):
+//   request  0x2989 {u64 itemUID, u64 itemGerID, u16 count,
+//                    count x u64 materialUID}
+//   reply    0x298A {u8 status; status==1: u64 itemUID, u8 newRank,
+//                    u16 newExp}
+// TK_LayerTreasureEnhance sends the target treasure UID, its gerID and up to
+// four selected material UIDs; sc_item_eat patches ItemData+0x2c rank and
+// +0x5c exp then removes the material UIDs locally. Each material contributes
+// its current exp + 10; the target rank is derived from xml/item/treasure_exp
+// cumulative thresholds (rank 0..9, star 5 uses the exp5 column) and exp is
+// capped at the rank-9 threshold. sc_item_eat strings at
+// 0x23eedb0..0x23eee00:
+// 2/3 被精炼宝物中有已装备宝物, 4 该宝物已满阶, 5 数据不存在.
+inline constexpr uint16_t kCmdItemEat = 0x2989;
+inline constexpr uint16_t kScItemEat = 0x298A;
+inline constexpr uint8_t kItemEatOk = 1;
+inline constexpr uint8_t kItemEatMaterialEquipped = 2;
+inline constexpr uint8_t kItemEatBadMaterial = 3;
+inline constexpr uint8_t kItemEatTargetFull = 4;
+inline constexpr uint8_t kItemEatNoData = 5;
+inline constexpr uint8_t kItemEatMaxRank = 9;
+inline constexpr uint16_t kItemEatMaxMaterials = 4;
+inline constexpr uint32_t kItemEatMaterialBonusExp = 10;
 inline constexpr uint16_t kCmdStoneEat = 0x2992;
 inline constexpr uint16_t kScStoneEat = 0x2993;
 inline constexpr uint8_t kStoneEatOk = 1;
@@ -3622,6 +3646,7 @@ class World {
   void OnItemPftUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemLegendUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemStoneUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemEat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnStoneEat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemGodForge(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMakeLegend(SessionState* session, SerBuffer* in, SerBuffer* out);

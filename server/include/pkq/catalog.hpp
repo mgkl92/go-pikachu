@@ -1502,6 +1502,35 @@ class Catalog {
     }
     return max_exp;
   }
+  // M41 treasure refine (`cs_item_eat` 0x2989): xml/item/treasure_exp rows
+  // 0..8 hold the cumulative exp needed to pass each rank (normal and 5-star
+  // columns). The client caps rank at 9; `getExpByRank` only switches to the
+  // 5-star column when the template star is exactly 5.
+  [[nodiscard]] uint16_t TreasureExpForRank(uint8_t star,
+                                            uint8_t rank) const {
+    if (rank >= treasure_exp_.size()) return 0;
+    return star == 5 ? treasure_exp5_[rank] : treasure_exp_[rank];
+  }
+  [[nodiscard]] uint8_t TreasureRankForExp(uint8_t star,
+                                           uint32_t exp) const {
+    const auto& table = star == 5 ? treasure_exp5_ : treasure_exp_;
+    uint8_t rank = 0;
+    for (uint16_t threshold : table) {
+      if (threshold == 0 || exp < threshold) break;
+      ++rank;
+    }
+    return rank > 9 ? 9 : rank;
+  }
+  [[nodiscard]] uint16_t TreasureMaxExp(uint8_t star) const {
+    return star == 5 ? treasure_exp5_[8] : treasure_exp_[8];
+  }
+  // Rankable non-rune items are the treasure-refine targets/materials. The
+  // decoded v9.7.1 xml/item/item has no legacy Types 4..17 / 25..32, so the
+  // handler accepts any RankMax>0 non-rune item; materials additionally need
+  // Star<5 and rank 0 (mirrors TK_LayerListTreasureEnhance / onAutoComplete).
+  [[nodiscard]] static bool IsTreasureRankItem(const ItemProto& proto) {
+    return proto.rank_max > 0 && !IsRuneItemType(proto.type);
+  }
   [[nodiscard]] const LegendaryTransformProto* FindLegendaryTransform(
       uint32_t item_id) const {
     const auto it = legendary_transforms_.find(item_id);
@@ -1994,6 +2023,8 @@ class Catalog {
   std::vector<StoneEnhanceCostProto> stone_essence_costs_;
   std::vector<StoneExpProto> stone_exp_;
   std::vector<StoneExpProto> stone_essence_exp_;
+  std::array<uint16_t, 9> treasure_exp_{};
+  std::array<uint16_t, 9> treasure_exp5_{};
   std::unordered_map<uint32_t, LegendaryTransformProto>
       legendary_transforms_;
   std::unordered_map<uint32_t, std::vector<PerfectEnhanceStepProto>>

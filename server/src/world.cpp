@@ -2426,6 +2426,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemPftUpRank: OnItemPftUpRank(session, in, out); break;
     case kCmdLegendUpRank: OnItemLegendUpRank(session, in, out); break;
     case kCmdItemStoneUpRank: OnItemStoneUpRank(session, in, out); break;
+    case kCmdItemEat: OnItemEat(session, in, out); break;
     case kCmdStoneEat: OnStoneEat(session, in, out); break;
     case kCmdItemGodForge: OnItemGodForge(session, in, out); break;
     case kCmdItemAutoMaxReinforceForGer:
@@ -7825,6 +7826,177 @@ void World::OnItemStoneUpRank(SessionState* session, SerBuffer* in,
               static_cast<unsigned>(new_level), new_exp,
               static_cast<unsigned long long>(cost_coin),
               static_cast<unsigned>(status));
+}
+
+void World::OnItemEat(SessionState* session, SerBuffer* in,
+                      SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t target_uid = 0;
+  uint64_t target_ger_uid = 0;
+  uint16_t material_count = 0;
+  uint8_t status = kItemEatNoData;
+  uint32_t target_id = 0;
+  uint8_t new_rank = 0;
+  uint16_t new_exp = 0;
+  std::vector<uint32_t> material_ids;
+  std::vector<uint32_t> material_counts;
+  if (role != nullptr && in->ReadU64(&target_uid) &&
+      in->ReadU64(&target_ger_uid) && in->ReadU16(&material_count)) {
+    if (target_uid != 0 && target_uid <= UINT32_MAX) {
+      target_id = static_cast<uint32_t>(target_uid);
+    }
+    ItemStack* target = target_id == 0 ? nullptr : role->FindItem(target_id);
+    const ItemProto* target_proto =
+        catalog_ == nullptr || target_id == 0
+            ? nullptr
+            : catalog_->FindItem(target_id);
+    if (target == nullptr || target->count == 0 || target_proto == nullptr ||
+        !Catalog::IsTreasureRankItem(*target_proto)) {
+      status = kItemEatNoData;
+    } else if (role->ItemRank(target_id) >= kItemEatMaxRank) {
+      status = kItemEatTargetFull;
+    } else if (material_count == 0 ||
+               material_count > kItemEatMaxMaterials) {
+      status = kItemEatBadMaterial;
+    } else {
+      bool read_ok = true;
+      for (uint16_t i = 0; i < material_count; ++i) {
+        uint64_t uid = 0;
+        if (!in->ReadU64(&uid) || uid == 0 || uid > UINT32_MAX) {
+          read_ok = false;
+          break;
+        }
+        material_ids.push_back(static_cast<uint32_t>(uid));
+      }
+      if (!read_ok) {
+        status = kItemEatBadMaterial;
+      } else {
+        status = kItemEatOk;
+        for (size_t i = 0; i < material_ids.size() && status == kItemEatOk;
+             ++i) {
+          const uint32_t mid = material_ids[i];
+          if (mid == target_id ||
+              std::find(material_ids.begin(),
+                        material_ids.begin() + static_cast<std::ptrdiff_t>(i),
+                        mid) !=
+                  material_ids.begin() + static_cast<std::ptrdiff_t>(i)) {
+            status = kItemEatBadMaterial;
+            break;
+          }
+          const ItemStack* mat_stack = role->FindItem(mid);
+          const ItemProto* mat_proto =
+              catalog_ == nullptr ? nullptr : catalog_->FindItem(mid);
+          if (mat_stack == nullptr || mat_stack->count == 0 ||
+              mat_proto == nullptr) {
+            status = kItemEatNoData;
+            break;
+          }
+          if (role->equips.find(mid) != role->equips.end()) {
+            status = kItemEatMaterialEquipped;
+            break;
+          }
+          if (!Catalog::IsTreasureRankItem(*mat_proto) ||
+              mat_proto->star >= 5 || role->ItemRank(mid) != 0) {
+            status = kItemEatBadMaterial;
+            break;
+          }
+          material_counts.push_back(mat_stack->count);
+        }
+        if (status == kItemEatOk) {
+          uint64_t total_exp = role->ItemExp(target_id);
+          for (uint32_t mid : material_ids) {
+            total_exp += static_cast<uint64_t>(role->ItemExp(mid)) +
+                         kItemEatMaterialBonusExp;
+          }
+          const uint32_t max_exp =
+              catalog_->TreasureMaxExp(target_proto->star);
+          const uint64_t capped =
+              max_exp != 0 ? std::min<uint64_t>(total_exp, max_exp)
+                           : std::min<uint64_t>(total_exp, UINT16_MAX);
+          new_exp = static_cast<uint16_t>(capped);
+          new_rank = catalog_->TreasureRankForExp(target_proto->star,
+                                                  new_exp);
+
+          const std::vector<ItemStack> old_items = role->items;
+          const std::map<uint32_t, EquipRecord> old_equips = role->equips;
+          const std::map<uint32_t, uint16_t> old_levels =
+              role->item_levels;
+          const std::map<uint32_t, ItemEnchantState> old_enchants =
+              role->item_enchants;
+          const std::map<uint32_t, uint16_t> old_up_stars =
+              role->item_up_stars;
+          const std::map<uint32_t, uint8_t> old_ranks = role->item_ranks;
+          const std::map<uint32_t, uint8_t> old_legends =
+              role->item_legends;
+          const std::map<uint32_t, uint32_t> old_exps = role->item_exps;
+          const std::map<uint32_t, uint32_t> old_rank_over_tims =
+              role->item_rank_over_tims;
+          const bool old_equips_dirty = role->equips_dirty;
+          const bool old_levels_dirty = role->item_levels_dirty;
+          const bool old_enchants_dirty = role->item_enchants_dirty;
+          const bool old_up_stars_dirty = role->item_up_stars_dirty;
+          const bool old_ranks_dirty = role->item_ranks_dirty;
+          const bool old_legends_dirty = role->item_legends_dirty;
+          const bool old_exps_dirty = role->item_exps_dirty;
+          const bool old_rank_over_tims_dirty =
+              role->item_rank_over_tims_dirty;
+          auto restore = [&]() {
+            role->items = old_items;
+            role->equips = old_equips;
+            role->item_levels = old_levels;
+            role->item_enchants = old_enchants;
+            role->item_up_stars = old_up_stars;
+            role->item_ranks = old_ranks;
+            role->item_legends = old_legends;
+            role->item_exps = old_exps;
+            role->item_rank_over_tims = old_rank_over_tims;
+            role->equips_dirty = old_equips_dirty;
+            role->item_levels_dirty = old_levels_dirty;
+            role->item_enchants_dirty = old_enchants_dirty;
+            role->item_up_stars_dirty = old_up_stars_dirty;
+            role->item_ranks_dirty = old_ranks_dirty;
+            role->item_legends_dirty = old_legends_dirty;
+            role->item_exps_dirty = old_exps_dirty;
+            role->item_rank_over_tims_dirty = old_rank_over_tims_dirty;
+          };
+
+          bool consumed = true;
+          for (size_t i = 0; i < material_ids.size(); ++i) {
+            if (!role->ConsumeItem(material_ids[i], material_counts[i])) {
+              consumed = false;
+              break;
+            }
+          }
+          if (consumed) {
+            role->SetItemRank(target_id, new_rank);
+            role->SetItemExp(target_id, new_exp);
+            if (repository_ != nullptr && repository_->SaveRole(*role)) {
+              status = kItemEatOk;
+            } else {
+              restore();
+              status = kItemEatNoData;
+            }
+          } else {
+            restore();
+            status = kItemEatNoData;
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemEatOk && role != nullptr) {
+    out->WriteU64(static_cast<uint64_t>(target_id));
+    out->WriteU8(new_rank);
+    out->WriteU16(new_exp);
+    std::printf("[world] item_eat role=%lld item=%u ger=%llu count=%u "
+                "rank=%u exp=%u status=%u\n",
+                static_cast<long long>(role->id), target_id,
+                static_cast<unsigned long long>(target_ger_uid),
+                static_cast<unsigned>(material_count),
+                static_cast<unsigned>(new_rank), new_exp,
+                static_cast<unsigned>(status));
+  }
 }
 
 void World::OnStoneEat(SessionState* session, SerBuffer* in,

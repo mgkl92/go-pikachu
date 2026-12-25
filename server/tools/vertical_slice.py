@@ -898,6 +898,11 @@ CMD_ITEM_UP_RANK_PINK = 0x29B6
 SC_ITEM_UP_RANK_PINK = 0x29B7
 CMD_STONE_EAT = 0x2992
 SC_STONE_EAT = 0x2993
+# M41 宝物精炼 / 吞噬 (0x2989 -> 0x298a):
+#   request {u64 itemUID, u64 itemGerID, u16 count, count x u64 materialUID}
+#   reply {u8 status, status==1: u64 itemUID, u8 newRank, u16 newExp}
+CMD_ITEM_EAT = 0x2989
+SC_ITEM_EAT = 0x298A
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3995,6 +4000,24 @@ def item_stone_eat(client: "Client", item_uid: int,
         r.u16(); r.u16(); r.u64()
         out["new_exp"] = r.u64()
         out["new_level"] = r.u8()
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def item_eat(client: "Client", item_uid: int,
+             material_uids: list[int], item_ger: int = 0) -> dict:
+    """cs_item_eat (0x2989) -> 0x298a status/newRank/newExp."""
+    payload = struct.pack(">QQH", item_uid, item_ger, len(material_uids))
+    for uid in material_uids:
+        payload += struct.pack(">Q", uid)
+    reply = client.call(CMD_ITEM_EAT, payload)
+    assert reply.cmd == SC_ITEM_EAT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["uid"] = r.u64()
+        out["rank"] = r.u8()
+        out["exp"] = r.u16()
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -10405,6 +10428,129 @@ def run(port: int, account: str) -> bool:
         and ste_exps4.get(5048) == 600,
         f"ess={ste_ess} bag5049={dict(bag_items(client)).get(5049, 0)} "
         f"level={ste_levels4.get(5048)} exp={ste_exps4.get(5048)}")
+
+    # 28t. M41 treasure refine (cs_item_eat 0x2989 -> sc_item_eat 0x298A).
+    # v9.7.1 item table has no legacy treasure Types 4..17/25..32, so the
+    # handler accepts any rankable non-rune item; materials must be Star<5,
+    # rank 0 and unequipped.
+    ie_mail = (
+        (10102, 1, "M41 item eat target star1"),
+        (10202, 1, "M41 item eat mat star2a"),
+        (10205, 1, "M41 item eat mat star2b"),
+        (10206, 1, "M41 item eat star5 mat a"),
+        (10208, 1, "M41 item eat star5 mat b"),
+        (10209, 1, "M41 item eat equipped mat"),
+        (10502, 1, "M41 item eat star5 target"),
+        (10503, 1, "M41 item eat star5 material"),
+        (5034, 1, "M41 item eat nonrankable mat"),
+        (5005, 1, "M41 item eat rune mat"),
+        (10211, 1, "M41 item eat star5 mat c"),
+        (10212, 1, "M41 item eat star5 mat d"),
+    )
+    for ie_item, ie_count, ie_title in ie_mail:
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, ie_title,
+                                     ie_item, ie_count))
+    ie_equip = item_up_equip(client, owner_ger_id, 61, 10209)
+    ie_missing_target = item_eat(client, 999997, [10202])
+    ie_missing_mat = item_eat(client, 10102, [999996])
+    ie_zero = item_eat(client, 10102, [])
+    ie_self = item_eat(client, 10102, [10102])
+    ie_dup = item_eat(client, 10102, [10202, 10202])
+    ie_equipped_mat = item_eat(client, 10102, [10209])
+    ie_nonrankable = item_eat(client, 10102, [5034])
+    ie_rune_mat = item_eat(client, 10102, [5005])
+    ie_star5_mat = item_eat(client, 10102, [10503])
+    ie_bag0 = dict(bag_items(client))
+    ie_ranks0 = bag_ranks(client)
+    ie_exps0 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_item_eat refuses 5/5/3/3/3/2/3/3/3 without consuming or "
+        "changing target rank/exp",
+        ie_equip == (1, owner_ger_id, 61, 10209, True)
+        and ie_missing_target == {"status": 5, "ok": True}
+        and ie_missing_mat == {"status": 5, "ok": True}
+        and ie_zero == {"status": 3, "ok": True}
+        and ie_self == {"status": 3, "ok": True}
+        and ie_dup == {"status": 3, "ok": True}
+        and ie_equipped_mat == {"status": 2, "ok": True}
+        and ie_nonrankable == {"status": 3, "ok": True}
+        and ie_rune_mat == {"status": 3, "ok": True}
+        and ie_star5_mat == {"status": 3, "ok": True}
+        and ie_bag0.get(10102) == 1
+        and ie_bag0.get(10202) == 1
+        and ie_bag0.get(10205) == 1
+        and ie_bag0.get(10206) == 1
+        and ie_bag0.get(10208) == 1
+        and ie_bag0.get(10209) == 1
+        and ie_bag0.get(10502) == 1
+        and ie_bag0.get(10503) == 1
+        and ie_bag0.get(5034) == 1
+        and ie_bag0.get(5005) == 1
+        and ie_ranks0.get(10102, 0) == 0
+        and ie_exps0.get(10102, 0) == 0,
+        f"equip={ie_equip} refuse=({ie_missing_target},{ie_missing_mat},"
+        f"{ie_zero},{ie_self},{ie_dup},{ie_equipped_mat},{ie_nonrankable},"
+        f"{ie_rune_mat},{ie_star5_mat}) "
+        f"bag={ {k: ie_bag0.get(k, 0) for k in (10102,10202,10205,10206,10208,10209,10502,10503,5034,5005)} } "
+        f"rank={ie_ranks0.get(10102)} exp={ie_exps0.get(10102)}")
+
+    ie_eat1 = item_eat(client, 10102, [10202, 10205])
+    ie_bag1 = dict(bag_items(client))
+    ie_ranks1 = bag_ranks(client)
+    ie_exps1 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_item_eat adds 10 exp per material: 10102 eats 10202+10205 "
+        "for exp 20 -> rank 1 and removes both materials",
+        ie_eat1 == {"status": 1, "uid": 10102, "rank": 1, "exp": 20,
+                    "ok": True}
+        and ie_bag1.get(10102) == 1
+        and ie_bag1.get(10202, 0) == 0
+        and ie_bag1.get(10205, 0) == 0
+        and ie_ranks1.get(10102) == 1
+        and ie_exps1.get(10102) == 20,
+        f"eat={ie_eat1} "
+        f"bag={ {k: ie_bag1.get(k, 0) for k in (10102,10202,10205)} } "
+        f"rank={ie_ranks1.get(10102)} exp={ie_exps1.get(10102)}")
+
+    ie_eat2 = item_eat(client, 10502, [10206, 10208])
+    ie_ranks2 = bag_ranks(client)
+    ie_exps2 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_item_eat uses the treasure_exp exp5 column for star 5: "
+        "10502 reaches exp 20 but stays rank 0 (threshold 40)",
+        ie_eat2 == {"status": 1, "uid": 10502, "rank": 0, "exp": 20,
+                    "ok": True}
+        and dict(bag_items(client)).get(10206, 0) == 0
+        and dict(bag_items(client)).get(10208, 0) == 0
+        and ie_ranks2.get(10502, 0) == 0
+        and ie_exps2.get(10502) == 20,
+        f"eat={ie_eat2} rank={ie_ranks2.get(10502)} "
+        f"exp={ie_exps2.get(10502)}")
+
+    ie_eat3 = item_eat(client, 10502, [10211])
+    ie_exps3 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_item_eat accumulates star-5 exp to 30 while rank stays 0",
+        ie_eat3 == {"status": 1, "uid": 10502, "rank": 0, "exp": 30,
+                    "ok": True}
+        and dict(bag_items(client)).get(10211, 0) == 0
+        and bag_ranks(client).get(10502, 0) == 0
+        and ie_exps3.get(10502) == 30,
+        f"eat={ie_eat3} rank={bag_ranks(client).get(10502)} "
+        f"exp={ie_exps3.get(10502)}")
+
+    ie_eat4 = item_eat(client, 10502, [10212])
+    ie_ranks4 = bag_ranks(client)
+    ie_exps4 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_item_eat crosses the star-5 threshold at exp 40 -> rank 1",
+        ie_eat4 == {"status": 1, "uid": 10502, "rank": 1, "exp": 40,
+                    "ok": True}
+        and dict(bag_items(client)).get(10212, 0) == 0
+        and ie_ranks4.get(10502) == 1
+        and ie_exps4.get(10502) == 40,
+        f"eat={ie_eat4} rank={ie_ranks4.get(10502)} "
+        f"exp={ie_exps4.get(10502)}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

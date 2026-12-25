@@ -2149,6 +2149,21 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       load_exp_table("/xml/item/stone_exp", &stone_exp_);
       load_exp_table("/xml/item/stone_essence_exp", &stone_essence_exp_);
     }
+    // M41 treasure refine (cs_item_eat 0x2989): cumulative rank thresholds
+    // from xml/item/treasure_exp (`exp` for normal stars, `exp5` for star 5).
+    {
+      const std::string treasure_text =
+          ReadFile(decoded_dir + "/xml/item/treasure_exp");
+      for (const XmlRow& row : ParseXmlRows(treasure_text, "level")) {
+        const uint8_t level =
+            static_cast<uint8_t>(ToU32(row.Get("value")));
+        if (level >= treasure_exp_.size()) continue;
+        treasure_exp_[level] =
+            static_cast<uint16_t>(ToU32(row.Get("exp")));
+        treasure_exp5_[level] =
+            static_cast<uint16_t>(ToU32(row.Get("exp5")));
+      }
+    }
     const std::string speed_text =
         ReadFile(decoded_dir + "/xml/item/bg_speed_equip");
     {
