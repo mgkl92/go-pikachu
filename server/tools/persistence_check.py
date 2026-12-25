@@ -253,7 +253,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_god_forge, bag_item_exps,
                             item_stone_uprank, item_stone_legend,
                             item_stone_eat, item_eat, item_down_rank,
-                            item_auto_up_equip, item_x_get,
+                            item_auto_up_equip, item_x_get, diamond_combine,
                             bag_rank_over_tims, item_up_rank_pink,
                             item_equip_rank_over_tims,
                             login_summary, read_gold,
@@ -13813,6 +13813,102 @@ def main() -> int:
             f"bag={ {k: xg105_reload_bag.get(k, 0) for k in (7020,7040,10719,10725,10750,15813,15814,5005,10715)} } "
             f"snap={xg105_reload_snap} ranked={xg105_reload_ranked} "
             f"m8={xg105_reload_m8} version={xg105_reload_version}")
+
+        print("phase 106: M41 技能宝石合成 cs_diamond_combine (0x5462)")
+        dc106_acct = account + "dc106"
+        dc106_probe = login(args.port, dc106_acct)
+        dc106_uid = role_snapshot(dc106_probe)["uid"]
+        mail_draw(dc106_probe, mail_grant(
+            dc106_probe, MAIL_BOX, MAIL_TID, "dc106 gem a", 3101, 2))
+        dc106_probe.close()
+        dc106 = login(args.port, dc106_acct)
+        dc106_bag0 = dict(bag_items(dc106))
+        dc106_snap0 = role_snapshot(dc106)
+        dc106_unknown = diamond_combine(dc106, 9999, 1)
+        dc106_final = diamond_combine(dc106, 3701, 1)
+        dc106_zero = diamond_combine(dc106, 3101, 0)
+        dc106_short = diamond_combine(dc106, 3101, 1)
+        dc106_bag1 = dict(bag_items(dc106))
+        dc106_snap1 = role_snapshot(dc106)
+        mail_draw(dc106, mail_grant(
+            dc106, MAIL_BOX, MAIL_TID, "dc106 gem b", 3101, 1))
+        dc106_gold = diamond_combine(dc106, 3101, 1)
+        dc106_bag2 = dict(bag_items(dc106))
+        dc106_snap2 = role_snapshot(dc106)
+        failures += not step(
+            "cs_diamond_combine refuses unknown/final 2, count 0 as 4, short "
+            "material as 3 and 金币 < 10000 as 5 without mutating",
+            dc106_unknown == (2, True) and dc106_final == (2, True)
+            and dc106_zero == (4, True) and dc106_short == (3, True)
+            and dc106_gold == (5, True)
+            and dc106_bag1.get(3101, 0) == dc106_bag0.get(3101, 0) == 2
+            and dc106_bag1.get(3102, 0) == dc106_bag0.get(3102, 0)
+            and dc106_bag2.get(3101, 0) == dc106_bag1.get(3101, 0) + 1 == 3
+            and dc106_bag2.get(3102, 0) == dc106_bag1.get(3102, 0)
+            and dc106_snap1["coin"] == dc106_snap0["coin"]
+            and dc106_snap2["coin"] == dc106_snap1["coin"],
+            f"status=({dc106_unknown},{dc106_final},{dc106_zero},"
+            f"{dc106_short},{dc106_gold}) "
+            f"bag0={dc106_bag0.get(3101, 0)} bag1={dc106_bag1.get(3101, 0)} "
+            f"bag2={dc106_bag2.get(3101, 0)} "
+            f"coin={dc106_snap0['coin']}->{dc106_snap1['coin']}->"
+            f"{dc106_snap2['coin']}")
+        dc106.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=25000 WHERE id=?", (dc106_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        dc106 = login(args.port, dc106_acct)
+        dc106_ok = diamond_combine(dc106, 3101, 1)
+        dc106_bag3 = dict(bag_items(dc106))
+        dc106_snap3 = role_snapshot(dc106)
+        con = sqlite3.connect(args.db)
+        dc106_rows = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "ORDER BY item_id", (dc106_uid,)).fetchall()
+        dc106_db_gold = con.execute(
+            "SELECT gold FROM role WHERE id=?", (dc106_uid,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_diamond_combine consumes 3x3101 + 10000 金币 for one 3102 and "
+            "persists both item and 金币 rows",
+            dc106_ok == (1, True)
+            and dc106_snap3["coin"] == 15000
+            and dc106_bag3.get(3101, 0) == 0
+            and dc106_bag3.get(3102, 0) == 1
+            and 3101 not in dict(dc106_rows)
+            and dict(dc106_rows).get(3102) == 1
+            and dc106_db_gold == 15000,
+            f"status={dc106_ok} snap={dc106_snap3} "
+            f"bag={ {k: dc106_bag3.get(k, 0) for k in (3101,3102)} } "
+            f"rows={dc106_rows} db_gold={dc106_db_gold}")
+        dc106.close()
+        server.kill()
+        server.start()
+        dc106_reload = login(args.port, dc106_acct)
+        dc106_reload_bag = dict(bag_items(dc106_reload))
+        dc106_reload_snap = role_snapshot(dc106_reload)
+        dc106_reload_gold = diamond_combine(dc106_reload, 3101, 1)
+        dc106_reload_bag_after = dict(bag_items(dc106_reload))
+        con = sqlite3.connect(args.db)
+        dc106_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "combined 3102 and 15000 金币 survive SIGKILL on schema v68 and "
+            "reject a new combine without 3101",
+            dc106_reload_bag.get(3101, 0) == 0
+            and dc106_reload_bag.get(3102, 0) == 1
+            and dc106_reload_snap["coin"] == 15000
+            and dc106_reload_gold == (3, True)
+            and dc106_reload_bag_after == dc106_reload_bag
+            and dc106_reload_version == SCHEMA_VERSION,
+            f"bag={dc106_reload_bag} snap={dc106_reload_snap} "
+            f"again={dc106_reload_gold} "
+            f"version={dc106_reload_version}")
+        dc106_reload.close()
 
     finally:
         server.stop()

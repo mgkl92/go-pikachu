@@ -2418,6 +2418,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemUpEquip: OnItemUpEquip(session, in, out); break;
     case kCmdItemAutoUpEquip: OnItemAutoUpEquip(session, in, out); break;
     case kCmdItemXGet: OnItemXGet(session, in, out); break;
+    case kCmdDiamondCombine: OnDiamondCombine(session, in, out); break;
     case kCmdItemReinforce: OnItemReinforce(session, in, out); break;
     case kCmdItemMaxReinforce: OnItemMaxReinforce(session, in, out); break;
     case kCmdItemEnchant: OnItemEnchant(session, in, out); break;
@@ -6917,6 +6918,110 @@ void World::OnItemXGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
               role == nullptr ? -1LL : static_cast<long long>(role->id),
               target_id, static_cast<unsigned>(mode),
               static_cast<unsigned>(count), static_cast<unsigned>(status));
+}
+
+void World::OnDiamondCombine(SessionState* session, SerBuffer* in,
+                            SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint16_t material_id16 = 0;
+  uint16_t count = 0;
+  uint8_t status = kDiamondCombineNoTarget;
+  uint32_t material_id = 0;
+  uint32_t target_id = 0;
+  uint64_t gold_cost = 0;
+  if (role != nullptr && in->ReadU16(&material_id16) && in->ReadU16(&count)) {
+    material_id = material_id16;
+    const SkillStoneProto* source =
+        catalog_ == nullptr ? nullptr
+                            : catalog_->FindSkillStone(material_id);
+    const SkillStoneProto* target =
+        source == nullptr || source->next_id == 0
+            ? nullptr
+            : catalog_->FindSkillStone(source->next_id);
+    if (source == nullptr || source->next_id == 0 || target == nullptr) {
+      status = kDiamondCombineNoTarget;
+    } else if (count == 0) {
+      status = kDiamondCombineInvalid;
+    } else {
+      target_id = target->id;
+      const uint64_t need_material =
+          static_cast<uint64_t>(kDiamondCombineMaterialCost) * count;
+      gold_cost = static_cast<uint64_t>(target->coin) * count;
+      const ItemStack* stack = role->FindItem(material_id);
+      if (stack == nullptr ||
+          static_cast<uint64_t>(stack->count) < need_material) {
+        status = kDiamondCombineNoMaterial;
+      } else if (role->gold < 0 ||
+                 static_cast<uint64_t>(role->gold) < gold_cost) {
+        status = kDiamondCombineNoGold;
+      } else {
+        const std::vector<ItemStack> old_items = role->items;
+        const std::map<uint32_t, EquipRecord> old_equips = role->equips;
+        const std::map<uint32_t, uint16_t> old_levels = role->item_levels;
+        const std::map<uint32_t, ItemEnchantState> old_enchants =
+            role->item_enchants;
+        const std::map<uint32_t, uint16_t> old_up_stars =
+            role->item_up_stars;
+        const std::map<uint32_t, uint8_t> old_ranks = role->item_ranks;
+        const std::map<uint32_t, uint8_t> old_legends = role->item_legends;
+        const std::map<uint32_t, uint32_t> old_exps = role->item_exps;
+        const std::map<uint32_t, uint32_t> old_rank_over_tims =
+            role->item_rank_over_tims;
+        const bool old_equips_dirty = role->equips_dirty;
+        const bool old_levels_dirty = role->item_levels_dirty;
+        const bool old_enchants_dirty = role->item_enchants_dirty;
+        const bool old_up_stars_dirty = role->item_up_stars_dirty;
+        const bool old_ranks_dirty = role->item_ranks_dirty;
+        const bool old_legends_dirty = role->item_legends_dirty;
+        const bool old_exps_dirty = role->item_exps_dirty;
+        const bool old_rank_over_tims_dirty =
+            role->item_rank_over_tims_dirty;
+        const int64_t old_gold = role->gold;
+        auto restore = [&]() {
+          role->items = old_items;
+          role->equips = old_equips;
+          role->item_levels = old_levels;
+          role->item_enchants = old_enchants;
+          role->item_up_stars = old_up_stars;
+          role->item_ranks = old_ranks;
+          role->item_legends = old_legends;
+          role->item_exps = old_exps;
+          role->item_rank_over_tims = old_rank_over_tims;
+          role->equips_dirty = old_equips_dirty;
+          role->item_levels_dirty = old_levels_dirty;
+          role->item_enchants_dirty = old_enchants_dirty;
+          role->item_up_stars_dirty = old_up_stars_dirty;
+          role->item_ranks_dirty = old_ranks_dirty;
+          role->item_legends_dirty = old_legends_dirty;
+          role->item_exps_dirty = old_exps_dirty;
+          role->item_rank_over_tims_dirty = old_rank_over_tims_dirty;
+          role->gold = old_gold;
+        };
+        role->gold -= static_cast<int64_t>(gold_cost);
+        bool changed = role->ConsumeItem(
+            material_id, static_cast<uint32_t>(need_material));
+        if (changed) changed = role->AddItem(target_id, count);
+        if (changed && repository_ != nullptr &&
+            repository_->SaveRole(*role)) {
+          status = kDiamondCombineOk;
+        } else {
+          restore();
+          status = kDiamondCombineInvalid;
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kDiamondCombineOk) {
+    PushCurrency(session, /*pre_push=*/false);
+    PushBagRefresh(session, /*pre_push=*/false);
+  }
+  std::printf("[world] diamond combine role=%lld material=%u target=%u "
+              "count=%u gold=%llu status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              material_id, target_id, static_cast<unsigned>(count),
+              static_cast<unsigned long long>(gold_cost),
+              static_cast<unsigned>(status));
 }
 
 void World::OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {

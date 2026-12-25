@@ -853,6 +853,10 @@ SC_ITEM_AUTO_UP_EQUIP = 0x2991
 #   reply {u8 status}
 CMD_ITEM_X_GET = 0x29A2
 SC_ITEM_X_GET = 0x29A3
+# M41 技能宝石合成 (0x5462 -> 0x5463):
+#   request {u16 materialTypeID, u16 count} -> reply {u8 status}
+CMD_DIAMOND_COMBINE = 0x5462
+SC_DIAMOND_COMBINE = 0x5463
 # M41 装备强化 (ItemManager, adjacent request+1):
 #   0x297c cs_item_reinforce {u64 itemUID, u64 gerID}
 #          -> 0x297d {u8 status, status==1: u64 itemUID, u16 level}
@@ -3795,6 +3799,16 @@ def item_x_get(client: "Client", target_id: int,
     body += b"".join(struct.pack(">Q", cost) for cost in costs)
     reply = client.call(CMD_ITEM_X_GET, body)
     assert reply.cmd == SC_ITEM_X_GET, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
+
+
+def diamond_combine(client: "Client", material_id: int,
+                    count: int = 1) -> tuple[int, bool]:
+    """cs_diamond_combine (0x5462) -> 0x5463 {u8 status}."""
+    reply = client.call(CMD_DIAMOND_COMBINE,
+                        struct.pack(">HH", material_id, count))
+    assert reply.cmd == SC_DIAMOND_COMBINE, hex(reply.cmd)
     r = Reader(reply.payload)
     return r.u8(), r.pos == len(r.data)
 
@@ -16292,6 +16306,98 @@ def run(port: int, account: str) -> bool:
         f"status={xgi_short} bag0={xgi_bag0.get(7010)} "
         f"bag1={xgi_bag1.get(7010)}")
     xgi.close()
+
+    # 28u''. M41 技能宝石合成 (cs_diamond_combine 0x5462 -> 0x5463).
+    # xml/item/skillstone chains 3101 -> 3102 (coin 10000): three 3101 gems
+    # combine into one 3102 and charge the target row's coin. Refusals 2/3/4/5
+    # must leave bag and 金币 untouched; success pushes 0x277D + 0x2984.
+    dc = login_extra(account + "dc")
+    mail_draw(dc, mail_grant(dc, MAIL_BOX, MAIL_TID, "dc gem 3101 a", 3101, 2))
+    dc_bag0 = dict(bag_items(dc))
+    dc_snap0 = role_snapshot(dc)
+    dc_unknown = diamond_combine(dc, 9999, 1)
+    dc_final = diamond_combine(dc, 3701, 1)
+    dc_zero = diamond_combine(dc, 3101, 0)
+    dc_short = diamond_combine(dc, 3101, 1)
+    dc_bag1 = dict(bag_items(dc))
+    dc_snap1 = role_snapshot(dc)
+    failures += not step(
+        "M41 cs_diamond_combine refuses unknown/final gem 2, count 0 as 4 and "
+        "short material as 3 without mutating bag or 金币",
+        dc_unknown == (2, True) and dc_final == (2, True)
+        and dc_zero == (4, True) and dc_short == (3, True)
+        and dc_bag1.get(3101, 0) == dc_bag0.get(3101, 0) == 2
+        and dc_bag1.get(3102, 0) == dc_bag0.get(3102, 0)
+        and dc_bag1.get(3701, 0) == dc_bag0.get(3701, 0)
+        and dc_snap1["coin"] == dc_snap0["coin"],
+        f"status=({dc_unknown},{dc_final},{dc_zero},{dc_short}) "
+        f"bag0={ {k: dc_bag0.get(k, 0) for k in (3101,3102,3701)} } "
+        f"bag1={ {k: dc_bag1.get(k, 0) for k in (3101,3102,3701)} } "
+        f"coin={dc_snap0['coin']}->{dc_snap1['coin']}")
+
+    mail_draw(dc, mail_grant(dc, MAIL_BOX, MAIL_TID, "dc gem 3101 b", 3101, 1))
+    mail_draw(dc, mail_grant(dc, MAIL_BOX, MAIL_TID, "dc gold", 20007, 25000))
+    dc_bag2 = dict(bag_items(dc))
+    dc_snap2 = role_snapshot(dc)
+    dc_ok = diamond_combine(dc, 3101, 1)
+    dc.call(CMD_VERSION)
+    dc_frames = list(dc.pushes)
+    dc.pushes.clear()
+    dc_bag3 = dict(bag_items(dc))
+    dc_snap3 = role_snapshot(dc)
+    dc_frame_cmds = {f.cmd for f in dc_frames}
+    failures += not step(
+        "M41 cs_diamond_combine consumes 3x3101 + 10000 金币 for one 3102 and "
+        "pushes currency and bag refresh",
+        dc_ok == (1, True)
+        and dc_snap2["coin"] == dc_snap0["coin"] + 25000
+        and dc_bag3.get(3101, 0) == dc_bag2.get(3101, 0) - 3 == 0
+        and dc_bag3.get(3102, 0) == dc_bag2.get(3102, 0) + 1
+        and dc_snap3["coin"] == dc_snap2["coin"] - 10000
+        and 0x277D in dc_frame_cmds and 0x2984 in dc_frame_cmds,
+        f"status={dc_ok} coin={dc_snap0['coin']}->{dc_snap2['coin']}->"
+        f"{dc_snap3['coin']} "
+        f"bag2={ {k: dc_bag2.get(k, 0) for k in (3101,3102)} } "
+        f"bag3={ {k: dc_bag3.get(k, 0) for k in (3101,3102)} } "
+        f"frames={[hex(c) for c in sorted(dc_frame_cmds)]}")
+
+    dc_coinshort = login_extra(account + "dci")
+    mail_draw(dc_coinshort, mail_grant(
+        dc_coinshort, MAIL_BOX, MAIL_TID, "dci gem", 3101, 3))
+    dci_bag0 = dict(bag_items(dc_coinshort))
+    dci_snap0 = role_snapshot(dc_coinshort)
+    dci_res = diamond_combine(dc_coinshort, 3101, 1)
+    dci_bag1 = dict(bag_items(dc_coinshort))
+    dci_snap1 = role_snapshot(dc_coinshort)
+    failures += not step(
+        "M41 cs_diamond_combine answers 5 when 金币 < 10000 and keeps gems",
+        dci_res == (5, True)
+        and dci_bag1.get(3101, 0) == dci_bag0.get(3101, 0) == 3
+        and dci_bag1.get(3102, 0) == dci_bag0.get(3102, 0)
+        and dci_snap1["coin"] == dci_snap0["coin"],
+        f"status={dci_res} bag0={dci_bag0.get(3101)} "
+        f"bag1={dci_bag1.get(3101)} coin={dci_snap0['coin']}->"
+        f"{dci_snap1['coin']}")
+    dc_coinshort.close()
+
+    mail_draw(dc, mail_grant(dc, MAIL_BOX, MAIL_TID, "dc gem 3101 c", 3101, 6))
+    mail_draw(dc, mail_grant(dc, MAIL_BOX, MAIL_TID, "dc gold 2", 20007, 25000))
+    dc_bag4 = dict(bag_items(dc))
+    dc_snap4 = role_snapshot(dc)
+    dc_multi = diamond_combine(dc, 3101, 2)
+    dc_bag5 = dict(bag_items(dc))
+    dc_snap5 = role_snapshot(dc)
+    failures += not step(
+        "M41 cs_diamond_combine count=2 consumes 6x3101 + 20000 金币 for 2x3102",
+        dc_multi == (1, True)
+        and dc_bag5.get(3101, 0) == dc_bag4.get(3101, 0) - 6 == 0
+        and dc_bag5.get(3102, 0) == dc_bag4.get(3102, 0) + 2 == 3
+        and dc_snap5["coin"] == dc_snap4["coin"] - 20000,
+        f"status={dc_multi} "
+        f"bag4={ {k: dc_bag4.get(k, 0) for k in (3101,3102)} } "
+        f"bag5={ {k: dc_bag5.get(k, 0) for k in (3101,3102)} } "
+        f"coin={dc_snap4['coin']}->{dc_snap5['coin']}")
+    dc.close()
 
     viewer.close()
     client.close()

@@ -1658,6 +1658,20 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
     // xml/saleitem is a one-column TSV after three header rows (`saleitem` /
     // `物品id` / `INT`). Only numeric data rows name sellable items.
+    // M41 技能宝石合成: xml/item/skillstone chains 3101 -> 3102 -> 3201 ...
+    // through NextID/PreID; three copies of a row's gem combine into NextID and
+    // pay the target row's coin.
+    const std::string skillstone_text =
+        ReadFile(decoded_dir + "/xml/item/skillstone");
+    for (const XmlRow& row : ParseXmlRows(skillstone_text, "skillstone")) {
+      SkillStoneProto stone;
+      stone.id = ToU32(row.Get("id"));
+      stone.next_id = ToU32(row.Get("NextID"));
+      stone.pre_id = ToU32(row.Get("PreID"));
+      stone.coin = ToU32(row.Get("coin"));
+      if (stone.id == 0) continue;
+      skill_stones_[stone.id] = stone;
+    }
     const TsvTable sale_items =
         ParseTsv(ReadFile(decoded_dir + "/xml/saleitem"));
     for (const std::vector<std::string>& row : sale_items.rows) {

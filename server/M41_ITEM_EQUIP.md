@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装与装备兑换（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换与技能宝石合成（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -31,12 +31,13 @@
 > 切片 17 无 schema 改动，`cs_item_down_rank 0x29A4 → 0x29A5` 改为真实 handler。
 > 切片 18 无 schema 改动，`cs_item_auto_up_equip 0x2990 → 0x2991` 改为真实 handler。
 > 切片 19 无 schema 改动，`cs_item_x_get 0x29A2 → 0x29A3` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **496 PASS**、`persistence_check` **388 PASS**
+> 切片 20 无 schema 改动，`cs_diamond_combine 0x5462 → 0x5463` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **500 PASS**、`persistence_check` **391 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条）、
-> `stub_report --no-log` **321 implemented / 935 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条）、
+> `stub_report --no-log` **322 implemented / 934 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -998,11 +999,45 @@
     DB `item` 清空消耗品 / 新目标行、`item_rank` 10715=5 保留；SIGKILL 后背包、钻石 0、
     点券 50、rank5 拒绝与 schema v68 保留。
 
-## 25. 遗留 / 待办
+## 25. 切片 20：技能宝石合成（`cs_diamond_combine 0x5462` → `0x5463`）
+
+- **反编译依据**：
+  - `PM_NodeDiamondComposeUnit::onComposeClick @0x198dc58` 沿父链找
+    `PM_LayerDiamondCompose`，调用 `ItemManager::cs_diamond_combine(materialTypeID, 1)`；
+    节点字段 `+0x1c8` 是目标 `NextComposeID`、`+0x1ca` 是合成的材料 `TypeID`、
+    `+0x1cc` 是数量。
+  - `ItemManager::cs_diamond_combine @0x1c955f8` 写 `u8 0 + u16 0x5462 +
+    u16 materialTypeID + u16 count`；`sc_diamond_combine @0x1c956e0` 只读
+    `u8 status`，`PM_LayerDiamondCompose::onServerMsgRecv @0x14548c8` 按其弹提示：
+    1 技能宝石合成成功、2 失败没有对应的目标技能宝石、3 失败合成需要的技能宝石
+    不足、4 失败异常、5 失败消耗金币不足（字符串 `0x2392690/0x23926b0/0x23926e0/
+    0x2392710/0x2392720`）。
+  - `xml/item/skillstone`（254 行）给出 `id/NextID/PreID/coin/gerID/skilllock`，
+    253 条有链关系；`PM_SkillDiamondTemplete::getNextComposeID/getCoin/getTypeID`
+    由节点刷新读取，目标行 `coin` 即单次合成金币费用（如 3101→3102 花 10000），
+    每 3 个相同材料合成 1 个 `NextID` 目标。`xml/item/item` 上技能宝石的
+    `ComposeItemID/ComposeNeedNum` 全是 0，不能从那两列取。
+- **服务端实现**：
+  - `Catalog` 新增 `SkillStoneProto{id,next_id,pre_id,coin}` 解析
+    `xml/item/skillstone`，提供 `FindSkillStone(id)`。
+  - 新增 `OnDiamondCombine`：读 `{u16 materialTypeID, u16 count}`，应答单字节
+    `u8 status`。查源行与 `NextID` 目标行，缺失或 `NextID==0` 回 2；`count==0`
+    回 4；材料不足 `3*count` 回 3；金币不足 `目标coin*count` 回 5；成功后扣
+    `3*count` 材料、`目标coin*count` 金币并加 `count` 目标，写回 `SaveRole`，
+    失败全量快照回滚回 4。成功推 `PushCurrency` + `PushBagRefresh`；无 schema 改动。
+- **测试**：
+  - `vertical_slice.py`（新增 4 条，位于脚本末尾）：未知/末端宝石回 2、count=0
+    回 4、材料不足回 3 且背包金币不变；3×3101+10000 金币→3102 并出现 0x277D/
+    0x2984 推送；金币不足回 5 不动宝石；count=2 扣 6×3101+20000 金币得 2×3102。
+  - `persistence_check.py` phase 106（3 条）：拒绝 2/4/3/5 不变；3×3101+10000
+    金币→3102 且 `item` 行删除 3101/新增 3102、`role.gold` 15000；SIGKILL 后
+    3102 与 15000 金币保留、再次合成缺 3101 回 3、schema v68 保留。
+
+## 26. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 935 条协议桩只登记、不批量实施。
+- B8 剩余 934 条协议桩只登记、不批量实施。

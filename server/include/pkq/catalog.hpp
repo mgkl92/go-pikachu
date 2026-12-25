@@ -549,6 +549,17 @@ struct PerfectLegendStepProto {
   std::array<uint32_t, 5> mag{};
 };
 
+// One row of `xml/item/skillstone` (技能宝石合成链). `NextID` is the target gem
+// and `coin` on the target row is the 金币 cost per combine charged by
+// ItemManager cs_diamond_combine 0x5462; three copies of `id` make one copy of
+// `next_id`.
+struct SkillStoneProto {
+  uint32_t id = 0;
+  uint32_t next_id = 0;
+  uint32_t pre_id = 0;
+  uint32_t coin = 0;
+};
+
 struct ItemProto {
   uint32_t id = 0;
   uint16_t type = 0;
@@ -1264,6 +1275,11 @@ class Catalog {
   [[nodiscard]] const ItemProto* FindItem(uint32_t id) const {
     const auto it = items_.find(id);
     return it == items_.end() ? nullptr : &it->second;
+  }
+  // M41 diamond combine (`cs_diamond_combine` 0x5462).
+  [[nodiscard]] const SkillStoneProto* FindSkillStone(uint32_t id) const {
+    const auto it = skill_stones_.find(id);
+    return it == skill_stones_.end() ? nullptr : &it->second;
   }
   // M41 equipment reinforcement (`cs_item_reinforce` 0x297C / 0x297D).
   // `currency` uses TK_RoleData::getCurrency's values: 2 = 金币 (Role::gold),
@@ -1997,6 +2013,7 @@ class Catalog {
   std::unordered_map<uint32_t, ShopBoxProto> shop_boxes_;
   std::unordered_map<uint32_t, ItemProto> items_;
   std::unordered_map<uint16_t, std::vector<uint32_t>> items_by_type_;
+  std::unordered_map<uint32_t, SkillStoneProto> skill_stones_;
   // M41 reinforce tables, indexed by the client's level/star/type keys.
   std::unordered_map<uint16_t, uint32_t> enhance_level_costs_;
   std::unordered_map<uint16_t, uint32_t> enhance_level_costs_pink_;

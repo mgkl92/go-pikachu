@@ -2600,6 +2600,20 @@ inline constexpr uint8_t kItemXGetCostRanked = 6;
 inline constexpr uint16_t kItemXGetSuitCostCount = 4;
 inline constexpr int64_t kItemXGetKeyStoneDiamondCost = 500;
 inline constexpr uint32_t kItemXGetTrainerTicketCost = 100;
+// 技能宝石合成 (ItemManager cs_diamond_combine 0x5462 -> sc_diamond_combine
+// 0x5463). Request {u16 materialTypeID, u16 count}; PM_NodeDiamondComposeUnit::
+// onComposeClick sends count=1. Three copies of materialTypeID combine into the
+// row's NextID and pay the target row's coin from xml/item/skillstone. Reply is
+// one status byte: 1 合成成功, 2 没有对应的目标技能宝石, 3 技能宝石不足,
+// 4 异常, 5 消耗金币不足.
+inline constexpr uint16_t kCmdDiamondCombine = 0x5462;
+inline constexpr uint16_t kScDiamondCombine = 0x5463;
+inline constexpr uint8_t kDiamondCombineOk = 1;
+inline constexpr uint8_t kDiamondCombineNoTarget = 2;
+inline constexpr uint8_t kDiamondCombineNoMaterial = 3;
+inline constexpr uint8_t kDiamondCombineInvalid = 4;
+inline constexpr uint8_t kDiamondCombineNoGold = 5;
+inline constexpr uint32_t kDiamondCombineMaterialCost = 3;
 // M41 equipment reinforcement (ItemManager cs_item_reinforce 0x297C ->
 // sc_item_reinforce 0x297D). Request {u64 itemUID, u64 gerID}; reply status 1
 // carries {u64 itemUID, u16 newLevel}. Status codes mirror
@@ -3708,6 +3722,7 @@ class World {
   void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemXGet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDiamondCombine(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);
