@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级与日常奖励面板（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板与阵型装备洗炼（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -42,12 +42,15 @@
 > 切片 25 新增 schema v70（`item_z_attr` / `item_z_refine` 两表 + v69→v70 幂等 CREATE TABLE 迁移），
 > `cs_zequip_advance 0x29C0 → 0x29C1`、`cs_zequip_refine_attr 0x29C2` 与 `cs_zequip_refine 0x29C4 → 0x29C3`、
 > `cs_zequip_confirm_attr 0x29C5 → 0x29C6` 改为真实 handler（Z 纯晶 Type 95 拆行 + ItemData 属性行）。
-> 当前断言基线：`vertical_slice` **518 PASS**、`persistence_check` **416 PASS**
+> 切片 26 新增 schema v71（`item_formation_attr` / `item_formation_refine` 两表 + v70→v71 幂等 CREATE TABLE 迁移），
+> `cs_formationequip_refine_attr 0x46B7` 与 `cs_formationequip_refine 0x46B9 → 0x46B8`、
+> `cs_formationequip_confirm_attr 0x46BA → 0x46BB` 改为真实 handler（阵型宝石 Type 106 属性行 + 洗炼候选）。
+> 当前断言基线：`vertical_slice` **524 PASS**、`persistence_check` **422 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条）、
-> `stub_report --no-log` **332 implemented / 924 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条）、
+> `stub_report --no-log` **335 implemented / 921 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1270,11 +1273,62 @@
     拆份行与属性记录不再打乱后续行。
 - 参见 `M7_PERSISTENCE.md`（v70 `item_z_attr`/`item_z_refine`）。
 
-## 31. 遗留 / 待办
+## 31. 切片 26：阵型装备洗炼（`cs_formationequip_refine_attr 0x46B7` / `cs_formationequip_refine 0x46B9` → `0x46B8`、`cs_formationequip_confirm_attr 0x46BA` → `0x46BB`）
 
-- 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
+- **反编译依据**：
+  - `PM_FormationEquipManager::cs_formationequip_refine_attr` 只写
+    `{u64 itemUID}`；`cs_formationequip_refine` 写 `{u64 itemUID, u8 slot,
+    u8 count(1|10)}`，两者都等 `0x46b8`。`sc_formationequip_refine_attr` 读
+    `{u8 status}`，成功时继续 `{u64 itemUID, u16 n, n×TK_ZItemAttribute{u8 idx,
+    u8 serverAttr, u32 value}, u8 oldSlot}`；候选行的 `idx` 是 1..10 选择序号，
+    `oldSlot` 是目标属性槽 1..N。
+  - `PM_LayerFormationEquipRefine::onResetWnd` 用 `getAttrPoolID/getAttrMin/
+    getAttrMax` 按 (SType, Star, 槽位) 渲染属性；`onControlButton1/2` 校验
+    `formationequip_refine_costid/formationequip_refine_costnum` 后发
+    `cs_formationequip_refine(..., 1|10)`；`onServerMsgRecv` 匹配 `0x46bb` 并创建
+    `PM_LayerFormationEquipRefineAttr`。该面板 `onConfirm` 发
+    `cs_formationequip_confirm_attr {u64 itemUID, u8 choice}`，choice 0 取消，
+    choice 1..N 确认候选到 `oldSlot`。
+  - `xml/formation/formation_slot` 28 行给出 (SType 1..4, Star 1..7) 的槽位池
+    （槽位数 = Star）；`xml/formation/formation_poor` 16 个池给出
+    `(attr, min_val, max_val)` 候选；`commonconfig` 给出
+    `formationequip_refine_costid=20325`、`formationequip_refine_costnum=5`
+    （十连 50）。`xml/item/item` Type 106 = 阵型宝石（如 14101/14201，
+    SType 1..4、Star 决定槽数）。
+- **服务端实现**：
+  - `Catalog` 新增 `FormationEquipSlotProto` / `FormationEquipPoolAttrProto` /
+    `FormationEquipAttrPoolProto`，解析上述两表与 `commonconfig` 成本，日志输出
+    `%zu formation-equip slots, %zu attr pools, refine cost item=20325 x5`。
+  - schema v71：`item_formation_attr(role_id,item_id,slot,attr_type,attr_value)`
+    保已确认槽位覆盖，`item_formation_refine(role_id,item_id,slot,choices)`
+    保待确认候选（`idx:type:value;...`）；`SaveRole` 事务内整表重写，
+    `LoadRoleBy*` 读回并清理无主/非法行，失败快照回滚。
+  - Type-106 阵型宝石在 `WriteItemRecord`/`WriteEquipRecord` 的 attributeCount
+    处输出 Star 条 `(slot, serverAttr, value)`；无 DB 覆盖时按 itemID/SType/Star/
+    slot 从池范围确定性取值，确认后以覆盖值替换对应槽。
+  - `OnFormationEquipRefineAttr` 无 pending 回 `{1,u64,0,0}`，pending 时回放候选
+    与旧槽；`OnFormationEquipRefine` 校验 Type-106、slot 在 1..Star、count 1/10、
+    无 pending，扣 `20325 × costnum × count`，按槽位池生成 1/10 条候选存
+    `item_formation_refine` 并 pre-push 0x2976；状态 1 成功/2 非法物品/3 槽位或
+    状态非法/4 材料不足/5 保存失败。`OnFormationEquipConfirmAttr` choice 0 清
+    pending，choice 1..N 写 `item_formation_attr` 覆盖 `oldSlot` 并清 pending，
+    成功 pre-push 0x2984；状态 1 成功/2 非法选择/3 保存失败。
+- **测试**：
+  - `vertical_slice.py`（新增 6 条，位于脚本末尾）：Type-106 14201 两条默认属性
+    与空 pending；非法物品/槽/次数/确认不扣 20325；单次精炼扣 5 颗、候选回放、
+    pending 冲突与确认写槽 2；十连扣 50 颗生成 10 条候选；确认第 10 条写槽 2、
+    缺料回 4；choice 0 取消保留当前属性。
+  - `persistence_check.py` phase 112（6 条）：初始双属性与拒绝码；单次精炼/确认落库；
+    十连候选存 `item_formation_refine`；SIGKILL 后 0x46b7 回放候选、确认 choice10
+    写 `item_formation_attr` 并清 pending、schema v71；第二次 SIGKILL 槽 2 保留且
+    缺料回 4；回拨 v70 fixture 删除两表后启动自动迁移回 v71 并重建两表。
+- 参见 `M7_PERSISTENCE.md`（v71 `item_formation_attr`/`item_formation_refine`）。
+
+## 32. 遗留 / 待办
+
+- 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 924 条协议桩只登记、不批量实施。
+- B8 剩余 921 条协议桩只登记、不批量实施。

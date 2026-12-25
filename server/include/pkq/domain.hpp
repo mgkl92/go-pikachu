@@ -135,6 +135,25 @@ struct ZEquipPendingRefine {
   std::vector<ZEquipAttr> choices;
 };
 
+// Formation equipment attribute (M41 slice 26, PM_FormationEquipManager
+// 0x46B7/0x46B9/0x46BA). `slot` is 1..7 on an owned gem (Star decides the
+// count), while a refine candidate row reuses the byte as its 1..10 selection
+// index (TK_ZItemAttribute::Read).
+inline constexpr uint8_t kFormationEquipAttrSlots = 7;
+
+struct FormationEquipAttr {
+  uint8_t slot = 0;
+  uint8_t type = 0;
+  uint32_t value = 0;
+};
+
+// Pending refine result for one formation gem (table `item_formation_refine`,
+// schema v71). `slot` is the old 1..7 attribute slot, `choices` are candidates.
+struct FormationEquipPendingRefine {
+  uint8_t slot = 0;
+  std::vector<FormationEquipAttr> choices;
+};
+
 // One `xml/task` claim of one role (schema v22, table `task`). `status` is the
 // client's PM_TaskServerData status byte as measured on device (M16_TASK.md
 // §2.4): 2 = 进行中, 3 = 可提交（可领取）, 4 = 已完成（已领取）. Only claimed rows are
@@ -413,6 +432,16 @@ struct Role {
   // the candidate overlay.
   std::map<uint32_t, ZEquipPendingRefine> item_z_refines;
   bool item_z_refines_dirty = false;
+  // item_id -> formation gem attribute overrides (M41 slice 26, table
+  // `item_formation_attr`, schema v71). Missing slots use the deterministic
+  // default rolled from xml/formation/formation_slot + formation_poor.
+  std::map<uint32_t, std::array<FormationEquipAttr, kFormationEquipAttrSlots>>
+      item_formation_attrs;
+  bool item_formation_attrs_dirty = false;
+  // item_id -> pending formation refine candidates (table
+  // `item_formation_refine`). Restored by 0x46B7 after a relog.
+  std::map<uint32_t, FormationEquipPendingRefine> item_formation_refines;
+  bool item_formation_refines_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -1031,6 +1060,57 @@ struct Role {
 
   void ClearZPendingRefine(uint32_t item_id) {
     if (item_z_refines.erase(item_id) != 0) item_z_refines_dirty = true;
+  }
+  // Formation equipment attribute override for one slot, or a zero attr when
+  // the slot uses the deterministic config-derived default.
+  [[nodiscard]] FormationEquipAttr ItemFormationAttrOverride(
+      uint32_t item_id, uint8_t slot) const {
+    const auto it = item_formation_attrs.find(item_id);
+    if (it == item_formation_attrs.end() || slot < 1 ||
+        slot > kFormationEquipAttrSlots) {
+      return FormationEquipAttr{};
+    }
+    const FormationEquipAttr& attr =
+        it->second[static_cast<size_t>(slot - 1)];
+    return attr.type == 0 ? FormationEquipAttr{} : attr;
+  }
+
+  void SetItemFormationAttr(uint32_t item_id, uint8_t slot, uint8_t type,
+                            uint32_t value) {
+    if (slot < 1 || slot > kFormationEquipAttrSlots || type == 0) return;
+    auto& slots = item_formation_attrs[item_id];
+    FormationEquipAttr& attr = slots[static_cast<size_t>(slot - 1)];
+    if (attr.slot == slot && attr.type == type && attr.value == value) return;
+    attr = FormationEquipAttr{slot, type, value};
+    item_formation_attrs_dirty = true;
+  }
+
+  void ClearItemFormationState(uint32_t item_id) {
+    if (item_formation_attrs.erase(item_id) != 0) {
+      item_formation_attrs_dirty = true;
+    }
+    if (item_formation_refines.erase(item_id) != 0) {
+      item_formation_refines_dirty = true;
+    }
+  }
+
+  [[nodiscard]] const FormationEquipPendingRefine* FormationPendingRefine(
+      uint32_t item_id) const {
+    const auto it = item_formation_refines.find(item_id);
+    return it == item_formation_refines.end() ? nullptr : &it->second;
+  }
+
+  void SetFormationPendingRefine(uint32_t item_id, uint8_t slot,
+                                 std::vector<FormationEquipAttr> choices) {
+    item_formation_refines[item_id] =
+        FormationEquipPendingRefine{slot, std::move(choices)};
+    item_formation_refines_dirty = true;
+  }
+
+  void ClearFormationPendingRefine(uint32_t item_id) {
+    if (item_formation_refines.erase(item_id) != 0) {
+      item_formation_refines_dirty = true;
+    }
   }
 
   // Current role level cap for this role's 转生 rank (see catalog.hpp:

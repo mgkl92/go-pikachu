@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 70;
+constexpr int kSchemaVersion = 71;
 
 namespace {
 
@@ -1533,6 +1533,30 @@ bool Repository::Migrate() {
     version = 70;
     if (!SetUserVersion(version)) return false;
   }
+  // v70 -> v71: formation gem attributes and pending refine rolls (M41
+  // slice 26, PM_FormationEquipManager 0x46B7/0x46B9/0x46BA). Tables mirror
+  // item_z_attr/item_z_refine but allow up to 7 attribute slots.
+  if (version < 71) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS item_formation_attr("
+              "role_id INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "slot INTEGER NOT NULL,"
+              "attr_type INTEGER NOT NULL,"
+              "attr_value INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, item_id, slot))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS item_formation_refine("
+              "role_id INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "slot INTEGER NOT NULL,"
+              "choices TEXT NOT NULL,"
+              "PRIMARY KEY(role_id, item_id))")) {
+      return false;
+    }
+    version = 71;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1669,6 +1693,8 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadItemRankOverTims(&role);
   LoadItemZAttrs(&role);
   LoadItemZRefines(&role);
+  LoadItemFormationAttrs(&role);
+  LoadItemFormationRefines(&role);
   LoadMedals(&role);
   LoadMedalStates(&role);
   LoadMedalTasks(&role);
@@ -2364,6 +2390,170 @@ bool Repository::LoadItemZRefines(Role* role) {
   return true;
 }
 
+namespace {
+
+std::string EncodeFormationRefineChoices(
+    const std::vector<FormationEquipAttr>& choices) {
+  std::string out;
+  for (const FormationEquipAttr& attr : choices) {
+    if (!out.empty()) out.push_back(';');
+    out += std::to_string(static_cast<unsigned>(attr.slot));
+    out.push_back(':');
+    out += std::to_string(static_cast<unsigned>(attr.type));
+    out.push_back(':');
+    out += std::to_string(static_cast<unsigned>(attr.value));
+  }
+  return out;
+}
+
+bool DecodeFormationRefineChoices(const std::string& text,
+                                  std::vector<FormationEquipAttr>* out) {
+  out->clear();
+  if (text.empty() || text.size() > 4096) return false;
+  size_t start = 0;
+  while (start <= text.size()) {
+    const size_t end = text.find(';', start);
+    const std::string token = text.substr(
+        start, end == std::string::npos ? std::string::npos : end - start);
+    if (token.empty()) return false;
+    unsigned slot = 0;
+    unsigned type = 0;
+    unsigned long long value = 0;
+    if (std::sscanf(token.c_str(), "%u:%u:%llu", &slot, &type, &value) != 3) {
+      return false;
+    }
+    if (slot == 0 || slot > 20 || type == 0 || type > 0xFF ||
+        value == 0 || value > 0xFFFFFFFFULL) {
+      return false;
+    }
+    out->push_back(FormationEquipAttr{static_cast<uint8_t>(slot),
+                                      static_cast<uint8_t>(type),
+                                      static_cast<uint32_t>(value)});
+    if (out->size() > 20) return false;
+    if (end == std::string::npos) break;
+    start = end + 1;
+  }
+  return !out->empty();
+}
+
+}  // namespace
+
+bool Repository::SaveItemFormationAttrs(const Role& role) {
+  if (!role.item_formation_attrs_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM item_formation_attr WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [item_id, attrs] : role.item_formation_attrs) {
+    if (role.FindItem(item_id) == nullptr) continue;
+    for (const FormationEquipAttr& attr : attrs) {
+      if (attr.type == 0 || attr.value == 0) continue;
+      if (attr.slot < 1 || attr.slot > kFormationEquipAttrSlots) continue;
+      Statement insert(db_,
+                       "INSERT INTO item_formation_attr(role_id,item_id,slot,"
+                       "attr_type,attr_value) VALUES(?1,?2,?3,?4,?5)");
+      insert.BindInt64(1, role.id);
+      insert.BindInt64(2, item_id);
+      insert.BindInt(3, attr.slot);
+      insert.BindInt(4, attr.type);
+      insert.BindInt64(5, static_cast<int64_t>(attr.value));
+      if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadItemFormationAttrs(Role* role) {
+  Statement stmt(db_,
+                 "SELECT item_id,slot,attr_type,attr_value "
+                 "FROM item_formation_attr WHERE role_id=?1 "
+                 "ORDER BY item_id,slot");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t raw_item = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t raw_slot = sqlite3_column_int64(stmt.stmt, 1);
+    const int64_t raw_type = sqlite3_column_int64(stmt.stmt, 2);
+    const int64_t raw_value = sqlite3_column_int64(stmt.stmt, 3);
+    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || raw_slot < 1 ||
+        raw_slot > kFormationEquipAttrSlots || raw_type < 1 ||
+        raw_type > 0xFF || raw_value <= 0 || raw_value > 0xFFFFFFFFLL) {
+      pruned = true;
+      continue;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(raw_item);
+    if (role->FindItem(item_id) == nullptr) {
+      pruned = true;
+      continue;
+    }
+    role->item_formation_attrs[item_id]
+                              [static_cast<size_t>(raw_slot - 1)] =
+        FormationEquipAttr{static_cast<uint8_t>(raw_slot),
+                           static_cast<uint8_t>(raw_type),
+                           static_cast<uint32_t>(raw_value)};
+  }
+  if (pruned) role->item_formation_attrs_dirty = true;
+  return true;
+}
+
+bool Repository::SaveItemFormationRefines(const Role& role) {
+  if (!role.item_formation_refines_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM item_formation_refine WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [item_id, pending] : role.item_formation_refines) {
+    if (role.FindItem(item_id) == nullptr) continue;
+    if (pending.slot < 1 || pending.slot > kFormationEquipAttrSlots ||
+        pending.choices.empty()) {
+      continue;
+    }
+    Statement insert(
+        db_,
+        "INSERT INTO item_formation_refine(role_id,item_id,slot,choices) "
+        "VALUES(?1,?2,?3,?4)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt64(2, item_id);
+    insert.BindInt(3, pending.slot);
+    insert.BindText(4, EncodeFormationRefineChoices(pending.choices));
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
+bool Repository::LoadItemFormationRefines(Role* role) {
+  Statement stmt(db_,
+                 "SELECT item_id,slot,choices FROM item_formation_refine "
+                 "WHERE role_id=?1 ORDER BY item_id");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t raw_item = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t raw_slot = sqlite3_column_int64(stmt.stmt, 1);
+    const unsigned char* choices_text = sqlite3_column_text(stmt.stmt, 2);
+    std::vector<FormationEquipAttr> choices;
+    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || raw_slot < 1 ||
+        raw_slot > kFormationEquipAttrSlots || choices_text == nullptr ||
+        !DecodeFormationRefineChoices(
+            reinterpret_cast<const char*>(choices_text), &choices)) {
+      pruned = true;
+      continue;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(raw_item);
+    if (role->FindItem(item_id) == nullptr) {
+      pruned = true;
+      continue;
+    }
+    role->item_formation_refines[item_id] =
+        FormationEquipPendingRefine{static_cast<uint8_t>(raw_slot),
+                                    std::move(choices)};
+  }
+  if (pruned) role->item_formation_refines_dirty = true;
+  return true;
+}
+
 bool Repository::SaveItemRankOverTims(const Role& role) {
   if (!role.item_rank_over_tims_dirty) return true;
   {
@@ -2995,6 +3185,8 @@ bool Repository::SaveRole(Role& role) {
   const bool item_rank_over_tims_ok = SaveItemRankOverTims(role);
   const bool item_z_attrs_ok = SaveItemZAttrs(role);
   const bool item_z_refines_ok = SaveItemZRefines(role);
+  const bool item_formation_attrs_ok = SaveItemFormationAttrs(role);
+  const bool item_formation_refines_ok = SaveItemFormationRefines(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
@@ -3025,7 +3217,8 @@ bool Repository::SaveRole(Role& role) {
       !trainer_prof_ok || !equips_ok || !item_levels_ok || !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
-      !item_z_refines_ok || !clears_ok ||
+      !item_z_refines_ok || !item_formation_attrs_ok ||
+      !item_formation_refines_ok || !clears_ok ||
       !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
@@ -3049,6 +3242,8 @@ bool Repository::SaveRole(Role& role) {
   role.item_rank_over_tims_dirty = false;
   role.item_z_attrs_dirty = false;
   role.item_z_refines_dirty = false;
+  role.item_formation_attrs_dirty = false;
+  role.item_formation_refines_dirty = false;
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;

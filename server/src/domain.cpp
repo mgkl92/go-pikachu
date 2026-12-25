@@ -114,6 +114,12 @@ bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
     if (item_rank_over_tims.erase(item_id) != 0) {
       item_rank_over_tims_dirty = true;
     }
+    if (item_formation_attrs.erase(item_id) != 0) {
+      item_formation_attrs_dirty = true;
+    }
+    if (item_formation_refines.erase(item_id) != 0) {
+      item_formation_refines_dirty = true;
+    }
   }
   return true;
 }

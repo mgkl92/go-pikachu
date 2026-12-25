@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v70**，`vertical_slice` **518 PASS**，`persistence_check` **416 PASS**，
-> `stub_report --no-log` **332 implemented / 924 stubs**。
+> 基线（当前）：schema **v71**，`vertical_slice` **524 PASS**，`persistence_check` **422 PASS**，
+> `stub_report --no-log` **335 implemented / 921 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -18,7 +18,7 @@
 4. 工作量单位：一个“切片” = 取证 + 实现 + 单测/持久化 + 文档 + 独立提交；
    1 个切片约 0.5–1.5 人日（复杂模式 2–3 人日）。
 
-## 1. A1：装备/物品收尾（20 条剩余桩）
+## 1. A1：装备/物品收尾（17 条剩余桩）
 
 范围：`ItemManager`、`PM_ZEquipManager`、`PM_ExcluEquipManager`、
 `PM_FormationEquipManager`、`PM_AlphaGerManager`。
@@ -29,15 +29,13 @@
   在 v9.7.1 配表不存在）、`0x298d cs_item_use_info`（仅客户端启动静态表；
   若确认无服务端覆盖需求则冻结），先取证后处理，不直接写空实现。
 - **A1-optional**：`PM_ExcluEquipManager`、`PM_FormationEquipManager`
-  等按入口证据排序；其中 Alpha 15 条单独一组（Plane 装备加载已由切片 22 完成）。
+  等按入口证据排序；其中 FormationEquip 3 条已由切片 26 完成，Alpha 15 条单独一组
+  （Plane 装备加载已由切片 22 完成）。
 
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
 | `0x2987` | `cs_item_compound` | `ItemManager` | 0 |
 | `0x298d` | `cs_item_use_info` | `ItemManager` | 1 |
-| `0x46b7` | `cs_formationequip_refine_attr` | `PM_FormationEquipManager` | 2 |
-| `0x46b9` | `cs_formationequip_refine` | `PM_FormationEquipManager` | 2 |
-| `0x46ba` | `cs_formationequip_confirm_attr` | `PM_FormationEquipManager` | 2 |
 | `0x48a9` | `cs_alphaGer_bagList` | `PM_AlphaGerManager` | 1 |
 | `0x48ad` | `cs_alphaGer_attr` | `PM_AlphaGerManager` | 2 |
 | `0x48b1` | `cs_alphaGer_up_fight` | `PM_AlphaGerManager` | 2 |
@@ -56,7 +54,7 @@
 
 已完成：`0x2990 cs_item_auto_up_equip`（切片 18，`0x2990 → 0x2991`，无 schema 改动；
 见 `M41_ITEM_EQUIP.md` §23）；`0x29a2 cs_item_x_get`（切片 19，`0x29a2 → 0x29a3`，
-无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）；`0x5b09 cs_plane_item_equip`（切片 22，`0x5b09 → 0x5b0a`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §27）；`0x27a0 cs_exclue_equip_flag` 与 `0x2985 cs_exclue_equip_levelup`（切片 23，`0x27a0 → 0x27a1`、`0x2985 → 0x2986`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §28）；`0x2af9 cs_daily_get_list` 与 `0x2afd cs_daily_draw`（切片 24，`0x2af9 → 0x2afa`、`0x2afd → 0x2afe`，schema v69 新增 `role.daily_reward_claimed_day/daily_reward_generic_id/daily_reward_title_mask`；见 `M41_ITEM_EQUIP.md` §29）；`0x29c0 cs_zequip_advance`、`0x29c2 cs_zequip_refine_attr`、`0x29c4 cs_zequip_refine`、`0x29c5 cs_zequip_confirm_attr`（切片 25，`0x29c0 → 0x29c1`、`0x29c2/0x29c4 → 0x29c3`、`0x29c5 → 0x29c6`，schema v70 新增 `item_z_attr`/`item_z_refine` 两表；见 `M41_ITEM_EQUIP.md` §30）。
+无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）；`0x5b09 cs_plane_item_equip`（切片 22，`0x5b09 → 0x5b0a`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §27）；`0x27a0 cs_exclue_equip_flag` 与 `0x2985 cs_exclue_equip_levelup`（切片 23，`0x27a0 → 0x27a1`、`0x2985 → 0x2986`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §28）；`0x2af9 cs_daily_get_list` 与 `0x2afd cs_daily_draw`（切片 24，`0x2af9 → 0x2afa`、`0x2afd → 0x2afe`，schema v69 新增 `role.daily_reward_claimed_day/daily_reward_generic_id/daily_reward_title_mask`；见 `M41_ITEM_EQUIP.md` §29）；`0x29c0 cs_zequip_advance`、`0x29c2 cs_zequip_refine_attr`、`0x29c4 cs_zequip_refine`、`0x29c5 cs_zequip_confirm_attr`（切片 25，`0x29c0 → 0x29c1`、`0x29c2/0x29c4 → 0x29c3`、`0x29c5 → 0x29c6`，schema v70 新增 `item_z_attr`/`item_z_refine` 两表；见 `M41_ITEM_EQUIP.md` §30）；`0x46b7 cs_formationequip_refine_attr`、`0x46b9 cs_formationequip_refine`、`0x46ba cs_formationequip_confirm_attr`（切片 26，`0x46b7/0x46b9 → 0x46b8`、`0x46ba → 0x46bb`，schema v71 新增 `item_formation_attr`/`item_formation_refine` 两表；见 `M41_ITEM_EQUIP.md` §31）。
 
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。

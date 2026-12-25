@@ -1392,6 +1392,28 @@ inline constexpr uint8_t kZEquipConfirmOk = 0;
 inline constexpr uint8_t kZEquipConfirmInvalid = 1;
 inline constexpr uint8_t kZEquipConfirmFailed = 2;
 inline constexpr uint8_t kZEquipCrystalItemType = 95;
+// M41 formation equipment (PM_FormationEquipManager 0x46B7/0x46B9/0x46BA):
+//   cs_formationequip_refine_attr 0x46B7 {u64 itemUID} and cs_formationequip_refine
+//       0x46B9 {u64 itemUID, u8 slot, u8 count(1|10)} both answer 0x46B8:
+//       status 1 carries {u64 itemUID, u16 n, n x TK_ZItemAttribute{u8 idx,
+//       u8 server attr, u32 value}, u8 oldSlot}; failure statuses 2 invalid
+//       item, 3 invalid slot/pending, 4 material short, 5 system failure.
+//   cs_formationequip_confirm_attr 0x46BA {u64 itemUID, u8 choice} -> 0x46BB
+//       {u8 status}: 1 success, 2 invalid/no pending/bad choice, 3 save failed.
+inline constexpr uint16_t kCmdFormationEquipRefineAttr = 0x46B7;
+inline constexpr uint16_t kCmdFormationEquipRefine = 0x46B9;
+inline constexpr uint16_t kScFormationEquipRefineAttr = 0x46B8;
+inline constexpr uint16_t kCmdFormationEquipConfirmAttr = 0x46BA;
+inline constexpr uint16_t kScFormationEquipConfirmAttr = 0x46BB;
+inline constexpr uint16_t kFormationEquipItemType = 106;
+inline constexpr uint8_t kFormationEquipRefineOk = 1;
+inline constexpr uint8_t kFormationEquipRefineInvalid = 2;
+inline constexpr uint8_t kFormationEquipRefineBadSlot = 3;
+inline constexpr uint8_t kFormationEquipRefineNoMaterial = 4;
+inline constexpr uint8_t kFormationEquipRefineFailed = 5;
+inline constexpr uint8_t kFormationEquipConfirmOk = 1;
+inline constexpr uint8_t kFormationEquipConfirmInvalid = 2;
+inline constexpr uint8_t kFormationEquipConfirmFailed = 3;
 inline constexpr uint16_t kCmdExclueEquipFlag = 0x27A0;
 inline constexpr uint16_t kScExclueEquipFlag = 0x27A1;
 inline constexpr uint16_t kCmdExclueEquipLevelUp = 0x2985;
@@ -3732,6 +3754,12 @@ class World {
   void OnZEquipRefineAttr(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnZEquipRefine(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnZEquipConfirmAttr(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnFormationEquipRefineAttr(SessionState* session, SerBuffer* in,
+                                  SerBuffer* out);
+  void OnFormationEquipRefine(SessionState* session, SerBuffer* in,
+                              SerBuffer* out);
+  void OnFormationEquipConfirmAttr(SessionState* session, SerBuffer* in,
+                                   SerBuffer* out);
   void OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnExclueEquipLevelUp(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3968,6 +3996,11 @@ class World {
   // Effective four Z-crystal attributes (slots 1..4): persisted overrides
   // win over the deterministic default derived from item id / star / slot.
   std::array<ZEquipAttr, kZEquipAttrSlots> EffectiveZEquipAttrs(
+      const Role* role, uint32_t item_id) const;
+  // Effective formation-gem attributes (slot 1..Star), using persisted
+  // overrides first and otherwise deterministic rolls from the configured
+  // xml/formation/formation_slot + formation_poor pools.
+  std::vector<FormationEquipAttr> EffectiveFormationEquipAttrs(
       const Role* role, uint32_t item_id) const;
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).

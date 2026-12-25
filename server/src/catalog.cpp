@@ -3397,6 +3397,89 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       }
     }
 
+    const TsvTable formation_slot =
+        ParseTsv(ReadFile(decoded_dir + "/xml/formation/formation_slot"));
+    {
+      auto cell = [](const std::vector<std::string>& row, int col) -> uint32_t {
+        if (col < 0 || row.size() <= static_cast<size_t>(col)) return 0;
+        const std::string& raw = row[static_cast<size_t>(col)];
+        if (raw.empty() ||
+            !std::all_of(raw.begin(), raw.end(),
+                         [](unsigned char c) { return std::isdigit(c) != 0; })) {
+          return 0;
+        }
+        return static_cast<uint32_t>(std::strtoul(raw.c_str(), nullptr, 10));
+      };
+      const int stype_col = formation_slot.ColumnIndex("stype");
+      const int star_col = formation_slot.ColumnIndex("star");
+      if (stype_col >= 0 && star_col >= 0) {
+        for (const std::vector<std::string>& row : formation_slot.rows) {
+          if (row.size() <= static_cast<size_t>(stype_col) ||
+              row.size() <= static_cast<size_t>(star_col)) {
+            continue;
+          }
+          const uint32_t stype = cell(row, stype_col);
+          const uint32_t star = cell(row, star_col);
+          if (stype == 0 || star == 0 || star > 7) continue;
+          FormationEquipSlotProto proto;
+          proto.stype = static_cast<uint8_t>(stype);
+          proto.star = static_cast<uint8_t>(star);
+          for (uint32_t slot = 1; slot <= 7; ++slot) {
+            const std::string col_name = "slot" + std::to_string(slot);
+            const uint32_t pool = cell(row, formation_slot.ColumnIndex(col_name));
+            if (pool != 0) proto.pools.push_back(pool);
+          }
+          if (proto.pools.empty()) continue;
+          const uint32_t key = (stype << 16) | star;
+          formation_equip_slot_index_[key] = formation_equip_slots_.size();
+          formation_equip_slots_.push_back(std::move(proto));
+        }
+      }
+    }
+
+    const TsvTable formation_poor =
+        ParseTsv(ReadFile(decoded_dir + "/xml/formation/formation_poor"));
+    {
+      const int id_col = formation_poor.ColumnIndex("id");
+      if (id_col >= 0) {
+        for (const std::vector<std::string>& row : formation_poor.rows) {
+          if (row.size() <= static_cast<size_t>(id_col)) continue;
+          const std::string& raw_id = row[static_cast<size_t>(id_col)];
+          if (raw_id.empty() ||
+              !std::all_of(raw_id.begin(), raw_id.end(),
+                           [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            continue;
+          }
+          auto cell = [&row](int col) -> uint32_t {
+            if (col < 0 || row.size() <= static_cast<size_t>(col)) return 0;
+            const std::string& raw = row[static_cast<size_t>(col)];
+            if (raw.empty() ||
+                !std::all_of(raw.begin(), raw.end(),
+                             [](unsigned char c) { return std::isdigit(c) != 0; })) {
+              return 0;
+            }
+            return static_cast<uint32_t>(std::strtoul(raw.c_str(), nullptr, 10));
+          };
+          FormationEquipAttrPoolProto proto;
+          proto.id = static_cast<uint32_t>(std::strtoul(raw_id.c_str(), nullptr, 10));
+          for (uint32_t i = 1; i <= 9; ++i) {
+            const std::string suffix = std::to_string(i);
+            const uint32_t type =
+                cell(formation_poor.ColumnIndex("attr" + suffix));
+            const uint32_t min_value =
+                cell(formation_poor.ColumnIndex("min_val" + suffix));
+            const uint32_t max_value =
+                cell(formation_poor.ColumnIndex("max_val" + suffix));
+            if (type == 0 || type > 0xFF || max_value < min_value) continue;
+            proto.attrs.push_back(FormationEquipPoolAttrProto{
+                static_cast<uint8_t>(type), min_value, max_value});
+          }
+          if (proto.id == 0 || proto.attrs.empty()) continue;
+          formation_equip_pools_[proto.id] = std::move(proto);
+        }
+      }
+    }
+
     const TsvTable alpha =
         ParseTsv(ReadFile(decoded_dir + "/xml/alpha_ger_equip/alphager_compose"));
     for (const std::vector<std::string>& row : alpha.rows) {
@@ -3443,6 +3526,16 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     z_equip_refine_cost_num_ = config_u32("zequip_refine_costnum");
     if (z_equip_refine_cost_item_ == 0) z_equip_refine_cost_item_ = 20134;
     if (z_equip_refine_cost_num_ == 0) z_equip_refine_cost_num_ = 5;
+    formation_equip_refine_cost_item_ =
+        config_u32("formationequip_refine_costid");
+    formation_equip_refine_cost_num_ =
+        config_u32("formationequip_refine_costnum");
+    if (formation_equip_refine_cost_item_ == 0) {
+      formation_equip_refine_cost_item_ = 20325;
+    }
+    if (formation_equip_refine_cost_num_ == 0) {
+      formation_equip_refine_cost_num_ = 5;
+    }
   }
 
   for (const StageProto& stage : stages_) {
@@ -3460,6 +3553,11 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu z-equip upgrade rows, refine cost item=%u x%u\n",
               z_equip_upgrades_.size(), z_equip_refine_cost_item_,
               z_equip_refine_cost_num_);
+  std::printf("[catalog] %zu formation-equip slots, %zu attr pools, "
+              "refine cost item=%u x%u\n",
+              formation_equip_slots_.size(), formation_equip_pools_.size(),
+              formation_equip_refine_cost_item_,
+              formation_equip_refine_cost_num_);
   std::printf("[catalog] %zu daily-sign days\n", daily_signs_.size());
   std::printf("[catalog] daily-sign 7-day box: %zu rewards, %zu month rows\n",
               daily_sign_seven_.size(), daily_sign_months_.size());

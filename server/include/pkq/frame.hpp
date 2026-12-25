@@ -172,6 +172,11 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x29C2: return 0x29C3;  // cs_zequip_refine_attr -> sc_zequip_refine_attr
     case 0x29C4: return 0x29C3;  // cs_zequip_refine -> sc_zequip_refine_attr
     case 0x29C5: return 0x29C6;  // cs_zequip_confirm_attr -> sc_zequip_confirm_attr
+    // Formation equipment (PM_FormationEquipManager): refine_attr/refine share
+    // 0x46b8, confirm answers 0x46bb.
+    case 0x46B7: return 0x46B8;  // cs_formationequip_refine_attr -> 0x46b8
+    case 0x46B9: return 0x46B8;  // cs_formationequip_refine -> 0x46b8
+    case 0x46BA: return 0x46BB;  // cs_formationequip_confirm_attr -> 0x46bb
     case 0x27A0: return 0x27A1;  // cs_exclue_equip_flag -> sc_exclue_equip_flag
     case 0x2985: return 0x2986;  // cs_exclue_equip_levelup -> sc_exclue_equip_levelup
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,

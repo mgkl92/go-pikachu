@@ -1128,6 +1128,29 @@ Z_EQUIP_REFINE_ITEM = 20134
 Z_EQUIP_REFINE_COST = 5
 Z_EQUIP_ADVANCE_COPIES = 5
 Z_EQUIP_ADVANCE_GOLD = 10_000_000
+# Formation equipment (PM_FormationEquipManager): 0x46b7 refine_attr and 0x46b9
+# refine share 0x46b8; 0x46ba confirm -> 0x46bb. Success/error statuses are
+# shifted by one relative to Z-equip (1 success, 2 invalid item, 3 bad slot/
+# pending, 4 material short, 5 failed; confirm 1/2/3).
+CMD_FORMATION_EQUIP_REFINE_ATTR = 0x46B7
+CMD_FORMATION_EQUIP_REFINE = 0x46B9
+SC_FORMATION_EQUIP_REFINE_ATTR = 0x46B8
+CMD_FORMATION_EQUIP_CONFIRM_ATTR = 0x46BA
+SC_FORMATION_EQUIP_CONFIRM_ATTR = 0x46BB
+FORMATION_EQUIP_OK = 1
+FORMATION_EQUIP_INVALID = 2
+FORMATION_EQUIP_BAD_SLOT = 3
+FORMATION_EQUIP_NO_MATERIAL = 4
+FORMATION_EQUIP_FAILED = 5
+FORMATION_EQUIP_CONFIRM_OK = 1
+FORMATION_EQUIP_CONFIRM_INVALID = 2
+FORMATION_EQUIP_CONFIRM_FAILED = 3
+FORMATION_EQUIP_ITEM_A = 14201  # 草灵石LV.2, SType 1, Star 2 -> 2 slots
+FORMATION_EQUIP_REFINE_ITEM = 20325
+FORMATION_EQUIP_REFINE_COST = 5
+FORMATION_EQUIP_ATTR_SLOTS = 2
+FORMATION_EQUIP_SLOT1_TYPES = frozenset({1, 7, 15, 3, 5, 21})
+FORMATION_EQUIP_SLOT2_TYPES = frozenset({2, 8, 16, 4, 6, 22})
 #   cs_carlos_sign 0x39d1 (empty) -> 0x39d2 (u8 status, u32 challengesLeft)
 #   cs_carlos_attack 0x39e8 (u32 roleID, u32 serverID, u8 targetID) -> 0x39e9
 #   cs_carlos_unrequest 0x39ff (empty) -> 0x3a00 (u8 status)
@@ -1659,6 +1682,49 @@ def zequip_advance(
     return r.u8(), r.pos == len(r.data)
 
 
+def parse_formation_equip_refine_reply(
+        client: "Client", cmd: int, payload: bytes
+) -> tuple[int, tuple[int, list[tuple[int, int, int]], int] | None, bool]:
+    reply = client.call(cmd, payload)
+    assert reply.cmd == SC_FORMATION_EQUIP_REFINE_ATTR, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    data = None
+    if status == FORMATION_EQUIP_OK:
+        uid = r.u64()
+        rows = [(r.u8(), r.u8(), r.u32()) for _ in range(r.u16())]
+        slot = r.u8()
+        data = (uid, rows, slot)
+    return status, data, r.pos == len(r.data)
+
+
+def formationequip_refine_attr(
+        client: "Client", item_uid: int
+) -> tuple[int, tuple[int, list[tuple[int, int, int]], int] | None, bool]:
+    """cs_formationequip_refine_attr (0x46b7) -> 0x46b8."""
+    return parse_formation_equip_refine_reply(
+        client, CMD_FORMATION_EQUIP_REFINE_ATTR, struct.pack(">Q", item_uid))
+
+
+def formationequip_refine(
+        client: "Client", item_uid: int, slot: int, count: int
+) -> tuple[int, tuple[int, list[tuple[int, int, int]], int] | None, bool]:
+    """cs_formationequip_refine (0x46b9) -> 0x46b8."""
+    return parse_formation_equip_refine_reply(
+        client, CMD_FORMATION_EQUIP_REFINE,
+        struct.pack(">QBB", item_uid, slot, count))
+
+
+def formationequip_confirm_attr(
+        client: "Client", item_uid: int, choice: int) -> tuple[int, bool]:
+    """cs_formationequip_confirm_attr (0x46ba) -> 0x46bb {u8 status}."""
+    reply = client.call(CMD_FORMATION_EQUIP_CONFIRM_ATTR,
+                        struct.pack(">QB", item_uid, choice))
+    assert reply.cmd == SC_FORMATION_EQUIP_CONFIRM_ATTR, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
+
+
 def read_karos_plane_state(r: "Reader") -> dict:
     """0x3a33 sc_carlos_plane_state: u16 n + n x {u8 planeID, u32 validTime},
     then u8 specialDisplayType. u32 0xFFFFFFFF is the -1 permanent sentinel the
@@ -2047,6 +2113,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_ITEM_AUTO_MAX_REINFORCE_FOR_GER: 0x29AD,
                      # Z 纯晶精炼 0x29c4 shares 0x29c3 with refine_attr.
                      CMD_Z_EQUIP_REFINE: SC_Z_EQUIP_REFINE_ATTR,
+                     # 阵型装备洗炼 0x46b9 shares 0x46b8 with refine_attr.
+                     CMD_FORMATION_EQUIP_REFINE: SC_FORMATION_EQUIP_REFINE_ATTR,
                      # 喇叭最近列表 0x38a8 answers 0x38ad (sc_trumpet_recent_list).
                      CMD_TRUMPET_RECENT: 0x38AD,
                      # 概率公示: 0x5b69 -> 0x5b6b (+2), 0x5b6c -> 0x5b6f (+3).
@@ -17181,6 +17249,160 @@ def run(port: int, account: str) -> bool:
         f"coin={ze_snap_gold['coin']}->{ze_snap_after['coin']} "
         f"attrs={ze_attrs_aim}/{ze_attrs_cancel} query={ze_query_aim}")
     ze.close()
+
+    # 30. M41 阵型装备洗炼 (PM_FormationEquipManager 0x46b7/0x46b9/0x46ba).
+    fe = login_extra(account + "fe")
+    mail_draw(fe, mail_grant(fe, MAIL_BOX, MAIL_TID, "fe gem",
+                             FORMATION_EQUIP_ITEM_A, 1))
+    mail_draw(fe, mail_grant(fe, MAIL_BOX, MAIL_TID, "fe refine stones",
+                             FORMATION_EQUIP_REFINE_ITEM, 60))
+    fe_attrs0 = bag_z_attrs(fe).get(FORMATION_EQUIP_ITEM_A, [])
+    fe_query0 = formationequip_refine_attr(fe, FORMATION_EQUIP_ITEM_A)
+    fe_bad_target = formationequip_refine_attr(fe, 9999)
+    fe_bad_slot0 = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 0, 1)
+    fe_bad_slot3 = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 3, 1)
+    fe_bad_count = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 1, 3)
+    fe_bad_confirm = formationequip_confirm_attr(
+        fe, FORMATION_EQUIP_ITEM_A, 1)
+    fe_bag_bad = dict(bag_items(fe))
+    failures += not step(
+        "M41 cs_formationequip_refine_attr/refine validate item, slot, count "
+        "and pending state without spending 20325",
+        len(fe_attrs0) == FORMATION_EQUIP_ATTR_SLOTS
+        and [row[0] for row in fe_attrs0] == [1, 2]
+        and fe_attrs0[0][1] in FORMATION_EQUIP_SLOT1_TYPES
+        and fe_attrs0[1][1] in FORMATION_EQUIP_SLOT2_TYPES
+        and all(row[2] > 0 for row in fe_attrs0)
+        and fe_query0 == (FORMATION_EQUIP_OK,
+                          (FORMATION_EQUIP_ITEM_A, [], 0), True)
+        and fe_bad_target == (FORMATION_EQUIP_INVALID, None, True)
+        and fe_bad_slot0 == (FORMATION_EQUIP_BAD_SLOT, None, True)
+        and fe_bad_slot3 == (FORMATION_EQUIP_BAD_SLOT, None, True)
+        and fe_bad_count == (FORMATION_EQUIP_BAD_SLOT, None, True)
+        and fe_bad_confirm == (FORMATION_EQUIP_CONFIRM_INVALID, True)
+        and fe_bag_bad.get(FORMATION_EQUIP_ITEM_A) == 1
+        and fe_bag_bad.get(FORMATION_EQUIP_REFINE_ITEM) == 60,
+        f"attrs0={fe_attrs0} query0={fe_query0} bad=({fe_bad_target},"
+        f"{fe_bad_slot0},{fe_bad_slot3},{fe_bad_count},{fe_bad_confirm}) "
+        f"bag={ {k: fe_bag_bad.get(k) for k in (FORMATION_EQUIP_ITEM_A, FORMATION_EQUIP_REFINE_ITEM)} }")
+
+    fe.pushes.clear()
+    fe_ref1 = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 2, 1)
+    fe_ref1_frames = [f.cmd for f in fe.pushes]
+    fe_bag1 = dict(bag_items(fe))
+    fe_attrs_before = bag_z_attrs(fe).get(FORMATION_EQUIP_ITEM_A, [])
+    fe_pending1 = formationequip_refine_attr(fe, FORMATION_EQUIP_ITEM_A)
+    fe_confirm_bad = formationequip_confirm_attr(
+        fe, FORMATION_EQUIP_ITEM_A, 2)
+    fe_conflict = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 1, 1)
+    fe_bag_conflict = dict(bag_items(fe))
+    failures += not step(
+        "M41 cs_formationequip_refine count 1 rolls one candidate for slot 2, "
+        "costs 5 x 20325 and 0x46b7 replays it",
+        fe_ref1[0] == FORMATION_EQUIP_OK and fe_ref1[2]
+        and fe_ref1[1] is not None
+        and fe_ref1[1][0] == FORMATION_EQUIP_ITEM_A
+        and len(fe_ref1[1][1]) == 1 and fe_ref1[1][2] == 2
+        and fe_ref1[1][1][0][0] == 1
+        and fe_ref1[1][1][0][1] in FORMATION_EQUIP_SLOT2_TYPES
+        and fe_ref1[1][1][0][2] > 0
+        and 0x2976 in fe_ref1_frames
+        and fe_bag1.get(FORMATION_EQUIP_REFINE_ITEM) == 55
+        and fe_attrs_before == fe_attrs0
+        and fe_pending1 == fe_ref1
+        and fe_confirm_bad == (FORMATION_EQUIP_CONFIRM_INVALID, True)
+        and fe_conflict == (FORMATION_EQUIP_BAD_SLOT, None, True)
+        and fe_bag_conflict.get(FORMATION_EQUIP_REFINE_ITEM) == 55,
+        f"ref1={fe_ref1} frames={[hex(c) for c in fe_ref1_frames]} "
+        f"stones={fe_bag1.get(FORMATION_EQUIP_REFINE_ITEM)} "
+        f"pending={fe_pending1} confirm_bad={fe_confirm_bad} "
+        f"conflict={fe_conflict}")
+
+    fe.pushes.clear()
+    fe_confirm1 = formationequip_confirm_attr(fe, FORMATION_EQUIP_ITEM_A, 1)
+    fe_confirm1_frames = [f.cmd for f in fe.pushes]
+    fe_attrs1 = bag_z_attrs(fe).get(FORMATION_EQUIP_ITEM_A, [])
+    fe_query1 = formationequip_refine_attr(fe, FORMATION_EQUIP_ITEM_A)
+    fe_ref1_candidate = fe_ref1[1][1][0] if fe_ref1[1] is not None else None
+    failures += not step(
+        "M41 cs_formationequip_confirm_attr choice 1 writes candidate 1 into "
+        "slot 2, pre-pushes 0x2984 and clears pending",
+        fe_confirm1 == (FORMATION_EQUIP_CONFIRM_OK, True)
+        and 0x2984 in fe_confirm1_frames
+        and len(fe_attrs1) == FORMATION_EQUIP_ATTR_SLOTS
+        and fe_ref1_candidate is not None
+        and fe_attrs1[0] == fe_attrs0[0]
+        and fe_attrs1[1] == (2, fe_ref1_candidate[1], fe_ref1_candidate[2])
+        and fe_query1 == (FORMATION_EQUIP_OK,
+                          (FORMATION_EQUIP_ITEM_A, [], 0), True),
+        f"confirm1={fe_confirm1} frames={[hex(c) for c in fe_confirm1_frames]} "
+        f"attrs1={fe_attrs1} attrs0={fe_attrs0} query1={fe_query1}")
+
+    fe.pushes.clear()
+    fe_ref10 = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 2, 10)
+    fe_ref10_frames = [f.cmd for f in fe.pushes]
+    fe_bag10 = dict(bag_items(fe))
+    fe_pending10 = formationequip_refine_attr(fe, FORMATION_EQUIP_ITEM_A)
+    fe_conflict10 = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 1, 1)
+    fe_bag_conflict10 = dict(bag_items(fe))
+    failures += not step(
+        "M41 cs_formationequip_refine count 10 rolls ten candidates, costs "
+        "50 x 20325 and refuses a second roll until confirmed",
+        fe_ref10[0] == FORMATION_EQUIP_OK and fe_ref10[2]
+        and fe_ref10[1] is not None and len(fe_ref10[1][1]) == 10
+        and [row[0] for row in fe_ref10[1][1]] == list(range(1, 11))
+        and all(row[1] in FORMATION_EQUIP_SLOT2_TYPES and row[2] > 0
+                for row in fe_ref10[1][1])
+        and fe_ref10[1][2] == 2
+        and 0x2976 in fe_ref10_frames
+        and fe_bag10.get(FORMATION_EQUIP_REFINE_ITEM) == 5
+        and fe_pending10 == fe_ref10
+        and fe_conflict10 == (FORMATION_EQUIP_BAD_SLOT, None, True)
+        and fe_bag_conflict10.get(FORMATION_EQUIP_REFINE_ITEM) == 5,
+        f"ref10={fe_ref10} frames={[hex(c) for c in fe_ref10_frames]} "
+        f"stones={fe_bag10.get(FORMATION_EQUIP_REFINE_ITEM)} "
+        f"pending={fe_pending10} conflict={fe_conflict10}")
+
+    fe.pushes.clear()
+    fe_confirm10 = formationequip_confirm_attr(fe, FORMATION_EQUIP_ITEM_A, 10)
+    fe_confirm10_frames = [f.cmd for f in fe.pushes]
+    fe_attrs10 = bag_z_attrs(fe).get(FORMATION_EQUIP_ITEM_A, [])
+    fe_ref10_candidate = (fe_ref10[1][1][9]
+                          if fe_ref10[1] is not None else None)
+    fe_query10 = formationequip_refine_attr(fe, FORMATION_EQUIP_ITEM_A)
+    fe_short = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 2, 10)
+    failures += not step(
+        "M41 cs_formationequip_confirm_attr choice 10 writes candidate 10 to "
+        "slot 2 and a short 20325 stack answers refine status 4",
+        fe_confirm10 == (FORMATION_EQUIP_CONFIRM_OK, True)
+        and 0x2984 in fe_confirm10_frames
+        and fe_ref10_candidate is not None
+        and fe_attrs10[0] == fe_attrs1[0]
+        and fe_attrs10[1] == (2, fe_ref10_candidate[1],
+                              fe_ref10_candidate[2])
+        and fe_query10 == (FORMATION_EQUIP_OK,
+                           (FORMATION_EQUIP_ITEM_A, [], 0), True)
+        and fe_short == (FORMATION_EQUIP_NO_MATERIAL, None, True),
+        f"confirm10={fe_confirm10} attrs10={fe_attrs10} "
+        f"candidate={fe_ref10_candidate} query10={fe_query10} "
+        f"short={fe_short}")
+
+    fe_cancel_ref = formationequip_refine(fe, FORMATION_EQUIP_ITEM_A, 2, 1)
+    fe_cancel = formationequip_confirm_attr(fe, FORMATION_EQUIP_ITEM_A, 0)
+    fe_attrs_cancel = bag_z_attrs(fe).get(FORMATION_EQUIP_ITEM_A, [])
+    fe_query_cancel = formationequip_refine_attr(
+        fe, FORMATION_EQUIP_ITEM_A)
+    failures += not step(
+        "M41 cs_formationequip_confirm_attr choice 0 discards a pending roll "
+        "and keeps the current attributes",
+        fe_cancel_ref[0] == FORMATION_EQUIP_OK
+        and fe_cancel == (FORMATION_EQUIP_CONFIRM_OK, True)
+        and fe_attrs_cancel == fe_attrs10
+        and fe_query_cancel == (FORMATION_EQUIP_OK,
+                                (FORMATION_EQUIP_ITEM_A, [], 0), True),
+        f"res={fe_cancel_ref} cancel={fe_cancel} "
+        f"attrs={fe_attrs_cancel}/{fe_attrs10} query={fe_query_cancel}")
+    fe.close()
 
     viewer.close()
     client.close()

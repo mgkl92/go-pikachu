@@ -221,6 +221,10 @@ class Repository {
   // pending refine candidates (`item_z_refine`), rewarmed inside SaveRole.
   bool SaveItemZAttrs(const Role& role);
   bool SaveItemZRefines(const Role& role);
+  // Formation equipment (schema v71): per-slot attribute overrides
+  // (`item_formation_attr`) and pending refine candidates.
+  bool SaveItemFormationAttrs(const Role& role);
+  bool SaveItemFormationRefines(const Role& role);
   // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
   // formation_dirty is set; ValidateSave prunes stale spirits first.
   bool SaveFormation(Role& role);
@@ -290,6 +294,8 @@ class Repository {
   bool LoadItemRankOverTims(Role* role);
   bool LoadItemZAttrs(Role* role);
   bool LoadItemZRefines(Role* role);
+  bool LoadItemFormationAttrs(Role* role);
+  bool LoadItemFormationRefines(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);

@@ -694,6 +694,30 @@ struct ZEquipUpgradeProto {
   uint32_t need_num3 = 0;
 };
 
+// `xml/formation/formation_slot` row: maps an item's SType (`stype`) and Star
+// to the attr pool id of each attribute slot (slot1..slot7, count == star).
+struct FormationEquipSlotProto {
+  uint8_t stype = 0;
+  uint8_t star = 0;
+  std::vector<uint32_t> pools;
+};
+
+// One (attr type, min, max) entry of an `xml/formation/formation_poor` pool.
+// Values are stored in the client's display units (percent attrs in basis
+// points, matching the Z-crystal convention).
+struct FormationEquipPoolAttrProto {
+  uint8_t type = 0;
+  uint32_t min_value = 0;
+  uint32_t max_value = 0;
+};
+
+// `xml/formation/formation_poor` row: one attr pool referenced by
+// FormationEquipSlotProto::pools.
+struct FormationEquipAttrPoolProto {
+  uint32_t id = 0;
+  std::vector<FormationEquipPoolAttrProto> attrs;
+};
+
 // `xml/alpha_ger_equip/alphager_compose` row (PM_LayerAlphaGerCompose): two
 // spirits plus their materials compose into `target` (a supergeneral spirit).
 struct AlphaGerComposeProto {
@@ -1359,6 +1383,30 @@ class Catalog {
   }
   [[nodiscard]] const std::vector<ZEquipUpgradeProto>& z_equip_upgrades() const {
     return z_equip_upgrades_;
+  }
+  // Formation equipment (PM_FormationEquipManager 0x46B7/0x46B9/0x46BA):
+  // xml/formation/formation_slot + formation_poor and commonconfig refine cost.
+  [[nodiscard]] const FormationEquipSlotProto* FindFormationEquipSlot(
+      uint8_t stype, uint8_t star) const {
+    const uint32_t key = (static_cast<uint32_t>(stype) << 16) |
+                         static_cast<uint32_t>(star);
+    const auto it = formation_equip_slot_index_.find(key);
+    if (it == formation_equip_slot_index_.end() ||
+        it->second >= formation_equip_slots_.size()) {
+      return nullptr;
+    }
+    return &formation_equip_slots_[it->second];
+  }
+  [[nodiscard]] const FormationEquipAttrPoolProto* FindFormationEquipAttrPool(
+      uint32_t id) const {
+    const auto it = formation_equip_pools_.find(id);
+    return it == formation_equip_pools_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] uint32_t FormationEquipRefineCostItem() const {
+    return formation_equip_refine_cost_item_;
+  }
+  [[nodiscard]] uint32_t FormationEquipRefineCostNum() const {
+    return formation_equip_refine_cost_num_;
   }
   // M41 equipment reinforcement (`cs_item_reinforce` 0x297C / 0x297D).
   // `currency` uses TK_RoleData::getCurrency's values: 2 = 金币 (Role::gold),
@@ -2100,6 +2148,12 @@ class Catalog {
   uint32_t exclusive_equip_add_exp_ = 10;
   uint32_t z_equip_refine_cost_item_ = 20134;
   uint32_t z_equip_refine_cost_num_ = 5;
+  uint32_t formation_equip_refine_cost_item_ = 20325;
+  uint32_t formation_equip_refine_cost_num_ = 5;
+  std::vector<FormationEquipSlotProto> formation_equip_slots_;
+  std::unordered_map<uint32_t, size_t> formation_equip_slot_index_;
+  std::unordered_map<uint32_t, FormationEquipAttrPoolProto>
+      formation_equip_pools_;
   // M41 reinforce tables, indexed by the client's level/star/type keys.
   std::unordered_map<uint16_t, uint32_t> enhance_level_costs_;
   std::unordered_map<uint16_t, uint32_t> enhance_level_costs_pink_;

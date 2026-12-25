@@ -2412,6 +2412,15 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdZEquipRefineAttr: OnZEquipRefineAttr(session, in, out); break;
     case kCmdZEquipRefine: OnZEquipRefine(session, in, out); break;
     case kCmdZEquipConfirmAttr: OnZEquipConfirmAttr(session, in, out); break;
+    case kCmdFormationEquipRefineAttr:
+      OnFormationEquipRefineAttr(session, in, out);
+      break;
+    case kCmdFormationEquipRefine:
+      OnFormationEquipRefine(session, in, out);
+      break;
+    case kCmdFormationEquipConfirmAttr:
+      OnFormationEquipConfirmAttr(session, in, out);
+      break;
     case kCmdDailyDraw: OnDailyDraw(session, in, out); break;
     case kCmdExclueEquipFlag: OnExclueEquipFlag(session, in, out); break;
     case kCmdExclueEquipLevelUp: OnExclueEquipLevelUp(session, in, out); break;
@@ -2827,6 +2836,85 @@ ZEquipAttr RollZEquipCandidate(uint32_t item_id, uint32_t star,
   return attr;
 }
 
+// Formation gem (`xml/item` Type 106): Star 1..7 determines how many attribute
+// slots the gem owns. `formation_slot` maps (SType, Star, slot) to a pool id
+// and `formation_poor` gives each pool's (type, min, max) candidates. The live
+// server has no persisted per-item default rows, so a fresh gem's attributes
+// are deterministic functions of item id / Star / slot, bounded by the pool.
+size_t FormationEquipAttrCount(const Catalog* catalog, const ItemProto* proto) {
+  if (proto == nullptr || proto->type != kFormationEquipItemType) return 0;
+  if (catalog != nullptr) {
+    const FormationEquipSlotProto* slot_proto =
+        catalog->FindFormationEquipSlot(proto->sub_type, proto->star);
+    if (slot_proto != nullptr && !slot_proto->pools.empty()) {
+      return std::min<size_t>(slot_proto->pools.size(),
+                              kFormationEquipAttrSlots);
+    }
+  }
+  return std::min<size_t>(proto->star, kFormationEquipAttrSlots);
+}
+
+FormationEquipAttr DefaultFormationEquipAttr(const Catalog* catalog,
+                                             const ItemProto* proto,
+                                             uint8_t slot, uint32_t salt) {
+  uint8_t type = 0;
+  uint32_t min_value = 1;
+  uint32_t max_value = 1;
+  const uint32_t hash =
+      Mix32(static_cast<uint32_t>(proto->id) * 2654435761u +
+            static_cast<uint32_t>(proto->star) * 3266489917u +
+            static_cast<uint32_t>(proto->sub_type) * 2246822519u +
+            static_cast<uint32_t>(slot) * 668265263u + salt);
+  if (catalog != nullptr) {
+    const FormationEquipSlotProto* slot_proto =
+        catalog->FindFormationEquipSlot(proto->sub_type, proto->star);
+    if (slot_proto != nullptr && slot >= 1 &&
+        static_cast<size_t>(slot) <= slot_proto->pools.size()) {
+      const FormationEquipAttrPoolProto* pool =
+          catalog->FindFormationEquipAttrPool(
+              slot_proto->pools[static_cast<size_t>(slot - 1)]);
+      if (pool != nullptr && !pool->attrs.empty()) {
+        const FormationEquipPoolAttrProto& entry =
+            pool->attrs[hash % static_cast<uint32_t>(pool->attrs.size())];
+        type = entry.type;
+        min_value = std::min(entry.min_value, entry.max_value);
+        max_value = std::max(entry.min_value, entry.max_value);
+      }
+    }
+  }
+  if (type == 0) {
+    static constexpr std::array<uint8_t, 6> kFallbackTypes = {1, 7, 15, 3,
+                                                              5, 21};
+    type = kFallbackTypes[hash % kFallbackTypes.size()];
+    min_value = 1;
+    max_value = 100;
+  }
+  const uint32_t span = max_value >= min_value ? max_value - min_value : 0;
+  uint32_t value = min_value + ((hash >> 8) % (span + 1u));
+  if (value == 0) value = 1;
+  return FormationEquipAttr{slot, type, value};
+}
+
+FormationEquipAttr RollFormationEquipCandidate(
+    const Catalog* catalog, const ItemProto* proto, uint8_t old_slot,
+    const FormationEquipAttr& current, uint8_t choice_index) {
+  const uint32_t base =
+      static_cast<uint32_t>(old_slot) * 1000003u +
+      static_cast<uint32_t>(choice_index) * 7919u +
+      static_cast<uint32_t>(current.type) * 257u + current.value;
+  for (uint32_t attempt = 0; attempt < 8; ++attempt) {
+    FormationEquipAttr attr = DefaultFormationEquipAttr(
+        catalog, proto, old_slot, base + attempt * 104729u);
+    attr.slot = choice_index;
+    if (attr.type != current.type || attr.value != current.value) return attr;
+  }
+  FormationEquipAttr attr =
+      DefaultFormationEquipAttr(catalog, proto, old_slot, base + 17u);
+  attr.slot = choice_index;
+  if (attr.value == current.value) attr.value += 1u;
+  return attr;
+}
+
 }  // namespace
 
 std::array<ZEquipAttr, kZEquipAttrSlots> World::EffectiveZEquipAttrs(
@@ -2857,6 +2945,31 @@ std::array<ZEquipAttr, kZEquipAttrSlots> World::EffectiveZEquipAttrs(
     if (attr.type != 0 && used_count < used.size()) {
       used[used_count++] = attr.type;
     }
+  }
+  return attrs;
+}
+
+std::vector<FormationEquipAttr> World::EffectiveFormationEquipAttrs(
+    const Role* role, uint32_t item_id) const {
+  std::vector<FormationEquipAttr> attrs;
+  const ItemProto* proto =
+      catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+  if (proto == nullptr || proto->type != kFormationEquipItemType) {
+    return attrs;
+  }
+  const size_t count = FormationEquipAttrCount(catalog_, proto);
+  attrs.reserve(count);
+  for (uint8_t slot = 1; slot <= count; ++slot) {
+    FormationEquipAttr attr{};
+    if (role != nullptr) {
+      attr = role->ItemFormationAttrOverride(item_id, slot);
+    }
+    if (attr.type == 0 || attr.value == 0) {
+      attr = DefaultFormationEquipAttr(catalog_, proto, slot,
+                                       static_cast<uint32_t>(slot) * 31u);
+    }
+    attr.slot = slot;
+    attrs.push_back(attr);
   }
   return attrs;
 }
@@ -2896,10 +3009,20 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level
       catalog_ == nullptr ? nullptr : catalog_->FindItem(stack.item_id);
   const bool z_crystal = item_proto != nullptr &&
                          item_proto->type == kZEquipCrystalItemType;
+  const bool formation_equip =
+      item_proto != nullptr && item_proto->type == kFormationEquipItemType;
   if (z_crystal) {
     const auto attrs = EffectiveZEquipAttrs(role, stack.item_id);
     out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 11 attribute count
     for (const ZEquipAttr& attr : attrs) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+  } else if (formation_equip) {
+    const auto attrs = EffectiveFormationEquipAttrs(role, stack.item_id);
+    out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 11 attribute count
+    for (const FormationEquipAttr& attr : attrs) {
       out->WriteU8(attr.slot);
       out->WriteU8(attr.type);
       out->WriteU32(attr.value);
@@ -3320,10 +3443,20 @@ void World::WriteEquipRecord(const Role& role, uint64_t item_uid,
   // 11 0x64 setItemUpStar (unstored exclusive Tier-2 items read as 999)
   const bool z_crystal = item_proto != nullptr &&
                          item_proto->type == kZEquipCrystalItemType;
+  const bool formation_equip =
+      item_proto != nullptr && item_proto->type == kFormationEquipItemType;
   if (z_crystal) {
     const auto attrs = EffectiveZEquipAttrs(&role, item_id);
     out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 12 attribute count
     for (const ZEquipAttr& attr : attrs) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+  } else if (formation_equip) {
+    const auto attrs = EffectiveFormationEquipAttrs(&role, item_id);
+    out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 12 attribute count
+    for (const FormationEquipAttr& attr : attrs) {
       out->WriteU8(attr.slot);
       out->WriteU8(attr.type);
       out->WriteU32(attr.value);
@@ -22757,6 +22890,196 @@ void World::OnZEquipConfirmAttr(SessionState* session, SerBuffer* in,
   }
   out->WriteU8(status);
   std::printf("[world] zequip confirm role=%lld item=%u choice=%u status=%u\n",
+              static_cast<long long>(role->id), item_id,
+              static_cast<unsigned>(choice), static_cast<unsigned>(status));
+}
+
+void World::OnFormationEquipRefineAttr(SessionState* session, SerBuffer* in,
+                                       SerBuffer* out) {
+  uint64_t item_uid = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&item_uid) || role == nullptr || catalog_ == nullptr) {
+    out->WriteU8(kFormationEquipRefineFailed);
+    return;
+  }
+  const uint32_t item_id = ResolvePlaneItemUid(item_uid);
+  const ItemProto* proto =
+      item_id == 0 ? nullptr : catalog_->FindItem(item_id);
+  if (proto == nullptr || proto->type != kFormationEquipItemType ||
+      role->FindItem(item_id) == nullptr) {
+    out->WriteU8(kFormationEquipRefineInvalid);
+    return;
+  }
+  const FormationEquipPendingRefine* pending =
+      role->FormationPendingRefine(item_id);
+  out->WriteU8(kFormationEquipRefineOk);
+  out->WriteU64(item_uid != 0 ? item_uid : static_cast<uint64_t>(item_id));
+  if (pending == nullptr) {
+    out->WriteU16(0);
+    out->WriteU8(0);
+  } else {
+    out->WriteU16(static_cast<uint16_t>(pending->choices.size()));
+    for (const FormationEquipAttr& attr : pending->choices) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+    out->WriteU8(pending->slot);
+  }
+  std::printf("[world] formationequip refine_attr role=%lld item=%u choices=%zu\n",
+              static_cast<long long>(role->id), item_id,
+              pending == nullptr ? 0u : pending->choices.size());
+}
+
+void World::OnFormationEquipRefine(SessionState* session, SerBuffer* in,
+                                   SerBuffer* out) {
+  uint64_t item_uid = 0;
+  uint8_t slot = 0;
+  uint8_t count = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&item_uid) || !in->ReadU8(&slot) || !in->ReadU8(&count) ||
+      role == nullptr || catalog_ == nullptr || repository_ == nullptr) {
+    out->WriteU8(kFormationEquipRefineFailed);
+    return;
+  }
+  const uint32_t item_id = ResolvePlaneItemUid(item_uid);
+  const ItemProto* proto =
+      item_id == 0 ? nullptr : catalog_->FindItem(item_id);
+  uint8_t status = kFormationEquipRefineInvalid;
+  std::vector<FormationEquipAttr> choices;
+  if (proto == nullptr || proto->type != kFormationEquipItemType ||
+      role->FindItem(item_id) == nullptr) {
+    status = kFormationEquipRefineInvalid;
+  } else {
+    const size_t attr_count = FormationEquipAttrCount(catalog_, proto);
+    if (slot < 1 || static_cast<size_t>(slot) > attr_count ||
+        (count != 1 && count != 10)) {
+      status = kFormationEquipRefineBadSlot;
+    } else if (role->FormationPendingRefine(item_id) != nullptr) {
+      status = kFormationEquipRefineBadSlot;
+    } else {
+      const uint32_t cost_item = catalog_->FormationEquipRefineCostItem();
+      const uint32_t cost_num = catalog_->FormationEquipRefineCostNum();
+      const uint64_t total_cost =
+          static_cast<uint64_t>(cost_num) * static_cast<uint64_t>(count);
+      const ItemStack* cost_stack =
+          cost_item == 0 ? nullptr : role->FindItem(cost_item);
+      if (cost_item == 0 || cost_num == 0 || cost_stack == nullptr ||
+          cost_stack->count < total_cost) {
+        status = kFormationEquipRefineNoMaterial;
+      } else {
+        const std::vector<ItemStack> old_items = role->items;
+        const auto old_refines = role->item_formation_refines;
+        const bool old_refines_dirty =
+            role->item_formation_refines_dirty;
+        bool consumed = role->ConsumeItem(
+            cost_item, static_cast<uint32_t>(total_cost));
+        const std::vector<FormationEquipAttr> attrs =
+            EffectiveFormationEquipAttrs(role, item_id);
+        if (attrs.size() < static_cast<size_t>(slot)) {
+          consumed = false;
+        } else {
+          const FormationEquipAttr current =
+              attrs[static_cast<size_t>(slot - 1)];
+          choices.reserve(count);
+          for (uint8_t i = 1; i <= count; ++i) {
+            choices.push_back(RollFormationEquipCandidate(
+                catalog_, proto, slot, current, i));
+          }
+        }
+        bool ok = consumed && !choices.empty();
+        if (ok) {
+          role->SetFormationPendingRefine(item_id, slot, choices);
+          ok = repository_->SaveRole(*role);
+        }
+        if (!ok) {
+          role->items = old_items;
+          role->item_formation_refines = old_refines;
+          role->item_formation_refines_dirty = old_refines_dirty;
+          status = kFormationEquipRefineFailed;
+          choices.clear();
+        } else {
+          status = kFormationEquipRefineOk;
+          PushItemCounts(session, {cost_item}, /*pre_push=*/true);
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kFormationEquipRefineOk) {
+    out->WriteU64(item_uid != 0 ? item_uid : static_cast<uint64_t>(item_id));
+    out->WriteU16(static_cast<uint16_t>(choices.size()));
+    for (const FormationEquipAttr& attr : choices) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+    out->WriteU8(slot);
+  }
+  std::printf("[world] formationequip refine role=%lld item=%u slot=%u "
+              "count=%u status=%u choices=%zu\n",
+              static_cast<long long>(role->id), item_id,
+              static_cast<unsigned>(slot), static_cast<unsigned>(count),
+              static_cast<unsigned>(status), choices.size());
+}
+
+void World::OnFormationEquipConfirmAttr(SessionState* session, SerBuffer* in,
+                                        SerBuffer* out) {
+  uint64_t item_uid = 0;
+  uint8_t choice = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&item_uid) || !in->ReadU8(&choice) || role == nullptr ||
+      catalog_ == nullptr || repository_ == nullptr) {
+    out->WriteU8(kFormationEquipConfirmInvalid);
+    return;
+  }
+  const uint32_t item_id = ResolvePlaneItemUid(item_uid);
+  const ItemProto* proto =
+      item_id == 0 ? nullptr : catalog_->FindItem(item_id);
+  uint8_t status = kFormationEquipConfirmInvalid;
+  if (proto != nullptr && proto->type == kFormationEquipItemType &&
+      role->FindItem(item_id) != nullptr) {
+    if (choice == 0) {
+      const auto old_refines = role->item_formation_refines;
+      const bool old_refines_dirty = role->item_formation_refines_dirty;
+      role->ClearFormationPendingRefine(item_id);
+      if (repository_->SaveRole(*role)) {
+        status = kFormationEquipConfirmOk;
+      } else {
+        role->item_formation_refines = old_refines;
+        role->item_formation_refines_dirty = old_refines_dirty;
+        status = kFormationEquipConfirmFailed;
+      }
+    } else {
+      const FormationEquipPendingRefine* pending =
+          role->FormationPendingRefine(item_id);
+      if (pending != nullptr && choice >= 1 &&
+          static_cast<size_t>(choice) <= pending->choices.size()) {
+        const FormationEquipAttr chosen = pending->choices[choice - 1];
+        const uint8_t old_slot = pending->slot;
+        const auto old_attrs = role->item_formation_attrs;
+        const bool old_attrs_dirty = role->item_formation_attrs_dirty;
+        const auto old_refines = role->item_formation_refines;
+        const bool old_refines_dirty = role->item_formation_refines_dirty;
+        role->SetItemFormationAttr(item_id, old_slot, chosen.type,
+                                   chosen.value);
+        role->ClearFormationPendingRefine(item_id);
+        if (repository_->SaveRole(*role)) {
+          status = kFormationEquipConfirmOk;
+          PushBagRefresh(session, /*pre_push=*/true);
+        } else {
+          role->item_formation_attrs = old_attrs;
+          role->item_formation_attrs_dirty = old_attrs_dirty;
+          role->item_formation_refines = old_refines;
+          role->item_formation_refines_dirty = old_refines_dirty;
+          status = kFormationEquipConfirmFailed;
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  std::printf("[world] formationequip confirm role=%lld item=%u choice=%u "
+              "status=%u\n",
               static_cast<long long>(role->id), item_id,
               static_cast<unsigned>(choice), static_cast<unsigned>(status));
 }

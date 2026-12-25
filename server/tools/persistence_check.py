@@ -436,6 +436,20 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             Z_EQUIP_ADVANCE_OK, Z_EQUIP_ADVANCE_INVALID,
                             Z_EQUIP_ADVANCE_NO_MATERIAL,
                             Z_EQUIP_ADVANCE_NO_GOLD,
+                            formationequip_refine_attr,
+                            formationequip_refine,
+                            formationequip_confirm_attr,
+                            FORMATION_EQUIP_OK,
+                            FORMATION_EQUIP_INVALID,
+                            FORMATION_EQUIP_BAD_SLOT,
+                            FORMATION_EQUIP_NO_MATERIAL,
+                            FORMATION_EQUIP_CONFIRM_OK,
+                            FORMATION_EQUIP_CONFIRM_INVALID,
+                            FORMATION_EQUIP_ITEM_A,
+                            FORMATION_EQUIP_REFINE_ITEM,
+                            FORMATION_EQUIP_ATTR_SLOTS,
+                            FORMATION_EQUIP_SLOT1_TYPES,
+                            FORMATION_EQUIP_SLOT2_TYPES,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
@@ -487,7 +501,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 70
+SCHEMA_VERSION = 71
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -14784,6 +14798,203 @@ def main() -> int:
             f"coin={ze111_final_snap['coin']}/{ze111_coin_after} "
             f"bad={ze111_final_bad} version={ze111_final_version}")
         ze111_final.close()
+
+        print("phase 112: M41 阵型装备洗炼 cs_formationequip_refine_attr/"
+              "cs_formationequip_refine/cs_formationequip_confirm_attr "
+              "(0x46B7/0x46B9/0x46BA, schema v71)")
+        fe112_acct = account + "fe112"
+        fe112 = login(args.port, fe112_acct)
+        fe112_uid = role_snapshot(fe112)["uid"]
+        mail_draw(fe112, mail_grant(fe112, MAIL_BOX, MAIL_TID,
+                                   "fe112 gem", FORMATION_EQUIP_ITEM_A, 1))
+        mail_draw(fe112, mail_grant(fe112, MAIL_BOX, MAIL_TID,
+                                   "fe112 stones", FORMATION_EQUIP_REFINE_ITEM,
+                                   60))
+        fe112_attrs0 = bag_z_attrs(fe112).get(FORMATION_EQUIP_ITEM_A, [])
+        fe112_query0 = formationequip_refine_attr(
+            fe112, FORMATION_EQUIP_ITEM_A)
+        fe112_bad_target = formationequip_refine_attr(fe112, 9999)
+        fe112_bad_slot = formationequip_refine(
+            fe112, FORMATION_EQUIP_ITEM_A, 0, 1)
+        fe112_bad_count = formationequip_refine(
+            fe112, FORMATION_EQUIP_ITEM_A, 1, 3)
+        fe112_bad_confirm = formationequip_confirm_attr(
+            fe112, FORMATION_EQUIP_ITEM_A, 1)
+        fe112_bag0 = dict(bag_items(fe112))
+        failures += not step(
+            "formation gem 14201 has two deterministic pool attrs and "
+            "0x46b7/0x46b9/0x46ba reject bad item/slot/count/pending without "
+            "spending 20325",
+            len(fe112_attrs0) == FORMATION_EQUIP_ATTR_SLOTS
+            and [row[0] for row in fe112_attrs0] == [1, 2]
+            and fe112_attrs0[0][1] in FORMATION_EQUIP_SLOT1_TYPES
+            and fe112_attrs0[1][1] in FORMATION_EQUIP_SLOT2_TYPES
+            and all(row[2] > 0 for row in fe112_attrs0)
+            and fe112_query0 == (FORMATION_EQUIP_OK,
+                                 (FORMATION_EQUIP_ITEM_A, [], 0), True)
+            and fe112_bad_target == (FORMATION_EQUIP_INVALID, None, True)
+            and fe112_bad_slot == (FORMATION_EQUIP_BAD_SLOT, None, True)
+            and fe112_bad_count == (FORMATION_EQUIP_BAD_SLOT, None, True)
+            and fe112_bad_confirm == (FORMATION_EQUIP_CONFIRM_INVALID, True)
+            and fe112_bag0.get(FORMATION_EQUIP_ITEM_A) == 1
+            and fe112_bag0.get(FORMATION_EQUIP_REFINE_ITEM) == 60,
+            f"attrs0={fe112_attrs0} query0={fe112_query0} bad=("
+            f"{fe112_bad_target},{fe112_bad_slot},{fe112_bad_count},"
+            f"{fe112_bad_confirm}) bag="
+            f"{(fe112_bag0.get(FORMATION_EQUIP_ITEM_A), fe112_bag0.get(FORMATION_EQUIP_REFINE_ITEM))}")
+
+        fe112_ref1 = formationequip_refine(
+            fe112, FORMATION_EQUIP_ITEM_A, 2, 1)
+        fe112_bag1 = dict(bag_items(fe112))
+        fe112_pending1 = formationequip_refine_attr(
+            fe112, FORMATION_EQUIP_ITEM_A)
+        fe112_conflict1 = formationequip_refine(
+            fe112, FORMATION_EQUIP_ITEM_A, 1, 1)
+        fe112_confirm1 = formationequip_confirm_attr(
+            fe112, FORMATION_EQUIP_ITEM_A, 1)
+        fe112_attrs1 = bag_z_attrs(fe112).get(FORMATION_EQUIP_ITEM_A, [])
+        fe112_q1 = formationequip_refine_attr(fe112, FORMATION_EQUIP_ITEM_A)
+        fe112_cand1 = (fe112_ref1[1][1][0]
+                       if fe112_ref1[1] is not None else None)
+        failures += not step(
+            "cs_formationequip_refine count 1 costs 5 x 20325, conflicts with "
+            "a pending roll and confirm choice 1 writes slot 2",
+            fe112_ref1[0] == FORMATION_EQUIP_OK and fe112_ref1[2]
+            and fe112_ref1[1] is not None
+            and fe112_ref1[1][0] == FORMATION_EQUIP_ITEM_A
+            and len(fe112_ref1[1][1]) == 1 and fe112_ref1[1][2] == 2
+            and fe112_ref1[1][1][0][0] == 1
+            and fe112_ref1[1][1][0][1] in FORMATION_EQUIP_SLOT2_TYPES
+            and fe112_ref1[1][1][0][2] > 0
+            and fe112_bag1.get(FORMATION_EQUIP_REFINE_ITEM) == 55
+            and fe112_pending1 == fe112_ref1
+            and fe112_conflict1 == (FORMATION_EQUIP_BAD_SLOT, None, True)
+            and fe112_confirm1 == (FORMATION_EQUIP_CONFIRM_OK, True)
+            and fe112_cand1 is not None
+            and len(fe112_attrs1) == FORMATION_EQUIP_ATTR_SLOTS
+            and fe112_attrs1[0] == fe112_attrs0[0]
+            and fe112_attrs1[1] == (2, fe112_cand1[1], fe112_cand1[2])
+            and fe112_q1 == (FORMATION_EQUIP_OK,
+                             (FORMATION_EQUIP_ITEM_A, [], 0), True),
+            f"ref1={fe112_ref1} stones="
+            f"{fe112_bag1.get(FORMATION_EQUIP_REFINE_ITEM)} "
+            f"pending1={fe112_pending1} conflict={fe112_conflict1} "
+            f"confirm1={fe112_confirm1} attrs1={fe112_attrs1} query1={fe112_q1}")
+
+        fe112_ref10 = formationequip_refine(
+            fe112, FORMATION_EQUIP_ITEM_A, 2, 10)
+        fe112_bag2 = dict(bag_items(fe112))
+        fe112_cand10 = (fe112_ref10[1][1][9]
+                        if fe112_ref10[1] is not None else None)
+        failures += not step(
+            "cs_formationequip_refine count 10 rolls ten candidates for "
+            "50 x 20325",
+            fe112_ref10[0] == FORMATION_EQUIP_OK and fe112_ref10[2]
+            and fe112_ref10[1] is not None
+            and fe112_ref10[1][0] == FORMATION_EQUIP_ITEM_A
+            and len(fe112_ref10[1][1]) == 10
+            and [row[0] for row in fe112_ref10[1][1]] == list(range(1, 11))
+            and all(row[1] in FORMATION_EQUIP_SLOT2_TYPES and row[2] > 0
+                    for row in fe112_ref10[1][1])
+            and fe112_ref10[1][2] == 2
+            and fe112_bag2.get(FORMATION_EQUIP_REFINE_ITEM) == 5,
+            f"ref10={fe112_ref10} "
+            f"stones={fe112_bag2.get(FORMATION_EQUIP_REFINE_ITEM)}")
+        fe112.close()
+        server.kill()
+        server.start()
+        fe112_reload = login(args.port, fe112_acct)
+        fe112_pending_reload = formationequip_refine_attr(
+            fe112_reload, FORMATION_EQUIP_ITEM_A)
+        fe112_confirm10 = formationequip_confirm_attr(
+            fe112_reload, FORMATION_EQUIP_ITEM_A, 10)
+        fe112_attrs_reload = bag_z_attrs(fe112_reload).get(
+            FORMATION_EQUIP_ITEM_A, [])
+        fe112_q_reload = formationequip_refine_attr(
+            fe112_reload, FORMATION_EQUIP_ITEM_A)
+        con = sqlite3.connect(args.db)
+        fe112_attr_rows = con.execute(
+            "SELECT item_id,slot,attr_type,attr_value "
+            "FROM item_formation_attr WHERE role_id=? "
+            "ORDER BY item_id,slot", (fe112_uid,)).fetchall()
+        fe112_refine_rows = con.execute(
+            "SELECT COUNT(*) FROM item_formation_refine WHERE role_id=?",
+            (fe112_uid,)).fetchone()[0]
+        fe112_version1 = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "pending 10-candidate formation roll survives SIGKILL through "
+            "item_formation_refine, confirm choice 10 stores one "
+            "item_formation_attr row and clears pending on v71",
+            fe112_pending_reload == fe112_ref10
+            and fe112_confirm10 == (FORMATION_EQUIP_CONFIRM_OK, True)
+            and fe112_cand10 is not None and fe112_cand10[0] == 10
+            and len(fe112_attrs_reload) == FORMATION_EQUIP_ATTR_SLOTS
+            and fe112_attrs_reload[1] == (2, fe112_cand10[1],
+                                          fe112_cand10[2])
+            and fe112_q_reload == (FORMATION_EQUIP_OK,
+                                   (FORMATION_EQUIP_ITEM_A, [], 0), True)
+            and fe112_attr_rows == [(FORMATION_EQUIP_ITEM_A, 2,
+                                     fe112_cand10[1], fe112_cand10[2])]
+            and fe112_refine_rows == 0
+            and fe112_version1 == SCHEMA_VERSION,
+            f"pending={fe112_pending_reload} confirm10={fe112_confirm10} "
+            f"attrs={fe112_attrs_reload} query={fe112_q_reload} "
+            f"rows={fe112_attr_rows} refine_rows={fe112_refine_rows} "
+            f"version={fe112_version1}")
+        fe112_reload.close()
+        server.kill()
+        server.start()
+        fe112_final = login(args.port, fe112_acct)
+        fe112_attrs_survive = bag_z_attrs(fe112_final).get(
+            FORMATION_EQUIP_ITEM_A, [])
+        fe112_q_survive = formationequip_refine_attr(
+            fe112_final, FORMATION_EQUIP_ITEM_A)
+        fe112_short = formationequip_refine(
+            fe112_final, FORMATION_EQUIP_ITEM_A, 2, 10)
+        con = sqlite3.connect(args.db)
+        fe112_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "refined slot 2 survives a second SIGKILL on schema v71 and a "
+            "short 20325 stack answers refine status 4",
+            len(fe112_attrs_survive) == FORMATION_EQUIP_ATTR_SLOTS
+            and fe112_cand10 is not None
+            and fe112_attrs_survive[1] == (2, fe112_cand10[1],
+                                           fe112_cand10[2])
+            and fe112_q_survive == (FORMATION_EQUIP_OK,
+                                    (FORMATION_EQUIP_ITEM_A, [], 0), True)
+            and fe112_short == (FORMATION_EQUIP_NO_MATERIAL, None, True)
+            and fe112_final_version == SCHEMA_VERSION,
+            f"attrs={fe112_attrs_survive} query={fe112_q_survive} "
+            f"short={fe112_short} version={fe112_final_version}")
+        fe112_final.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_formation_attr")
+        con.execute("DROP TABLE item_formation_refine")
+        con.execute("PRAGMA user_version=70")
+        con.commit()
+        con.close()
+        server.start()
+        fe112_migrate = login(args.port, fe112_acct)
+        con = sqlite3.connect(args.db)
+        fe112_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        fe112_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name IN ('item_formation_attr','item_formation_refine') "
+            "ORDER BY name").fetchall()]
+        con.close()
+        failures += not step(
+            "a v70 database migrates to schema v71 and creates "
+            "item_formation_attr plus item_formation_refine",
+            fe112_mig_version == SCHEMA_VERSION
+            and fe112_mig_tables == ["item_formation_attr",
+                                     "item_formation_refine"],
+            f"version={fe112_mig_version} tables={fe112_mig_tables}")
+        fe112_migrate.close()
 
     finally:
         server.stop()
