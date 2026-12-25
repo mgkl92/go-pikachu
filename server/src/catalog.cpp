@@ -1648,6 +1648,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       item.type = static_cast<uint16_t>(ToU32(row.Get("Type")));
       item.star = static_cast<uint8_t>(ToU32(row.Get("Star")));
       item.sub_star = static_cast<uint8_t>(ToU32(row.Get("SubStar")));
+      item.sub_type = static_cast<uint8_t>(ToU32(row.Get("SType")));
       item.rank_max = static_cast<uint8_t>(ToU32(row.Get("RankMax")));
       item.cost = ToU32(row.Get("Cost"));
       if (const std::string* name = row.Get("Name")) item.name = *name;

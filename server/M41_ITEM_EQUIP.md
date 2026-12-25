@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼与装备退化（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化与一键换装（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -29,12 +29,13 @@
 > 切片 15 无 schema 改动，`cs_stone_eat 0x2992 → 0x2993` 改为真实 handler。
 > 切片 16 无 schema 改动，`cs_item_eat 0x2989 → 0x298A` 改为真实 handler。
 > 切片 17 无 schema 改动，`cs_item_down_rank 0x29A4 → 0x29A5` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **490 PASS**、`persistence_check` **383 PASS**
+> 切片 18 无 schema 改动，`cs_item_auto_up_equip 0x2990 → 0x2991` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **493 PASS**、`persistence_check` **386 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条）、
-> `stub_report --no-log` **319 implemented / 937 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条）、
+> `stub_report --no-log` **320 implemented / 936 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -909,11 +910,56 @@
     行并叠到箱 12×2，第三次回 2；SIGKILL 后箱 12×2、5005 rank5、10201 无行
     与 v68 保留，符文仍回 5、10201 仍回 2。
 
-## 23. 遗留 / 待办
+## 23. 切片 18：一键换装（`cs_item_auto_up_equip 0x2990` → `0x2991`）
+
+- **反编译依据**：
+  - `ItemManager::cs_item_auto_up_equip @0x1d96630` 写
+    `u8 0 + u16 0x2990 + u64 gerUID + u8 mode`，期望回包 `0x2991`；客户端
+    `ItemManager::sc_item_auto_up_equip @0x1c96718` 是 8 字节空实现，两个调用页
+    `PM_LayerFormationGerEquip::onServerMsgRecv @0x152445b0` 与
+    `PM_LayerFormationTrainerEquip::onServerMsgRecv @0x154d460` 在 `cmd==0x2991`
+    时只读一个 `u8 status`：0 刷新 `refreshEquipInfo/refreshGemInfo/refreshAttrInfo`，
+    非 0 弹错误文本。
+  - 调用点：`PM_LayerFormationGerEquip::onChangeAllEquip @0x151ebac` 把 mode==6
+    改写为 1 后发当前 gerUID + mode；`PM_LayerFormationTrainerEquip::onChangeAllEquip
+    @0x15479b0` 在 mode==3 时本地拦死不发送，否则固定发 gerID=1000 + mode。
+  - 槽位表：`DAT_0249b080`（精灵普通 12 槽 1,2,3,4,5,6,18,19,35..38）、
+    `DAT_0249b040`（符文 11..13/15..17/23..28/34）、`DAT_0249b0b0`
+    （Z 20..22）、`DAT_0249cbc0`（训练师 111..114、121..126）、
+    `DAT_0249cba0`（训练师 131..133、140..142）；`xml/description/equiptype`
+    给出各槽位解锁等级，`PM_LayerGeneralItemList::filterItemList` 与
+    `ItemManager::updateSubArray` 给出 Type 分桶，`setRuneBigTypeByItemType`
+    与训练师宝石/Z 纯晶的移除逻辑给出同组占位家族。
+- **服务端实现**：
+  - 新增 `OnItemAutoUpEquip`：读 `{u64 gerUID, u8 mode}`，应答单字节
+    `u8 status`（0 成功、1 参数/保存失败、2 该页无可用候选、3 没有更高星/阶可换）。
+    仅接受精灵 mode 1/2/4 与训练师 gerID=1000 的 mode 1/2；其余返回 1。
+  - 槽位表：精灵普通 {1:Type1, 2:Type34, 3:Type2, 4:Type33, 5:Type36, 6:Type35,
+    18:Type61, 19:Type62, 35..38:Type108..111}；符文 11..13 由
+    Type41..44/73..76 按颜色占位（12 色族同组），15..17 同理
+    Type57..60/77..80、23..25 Type81..84、26..28 Type85..88、34 Type89；
+    Z 20..22 Type95 按 `SType` 颜色占位；训练师 111..114 Type115..118、
+    121..126 Type50..55、131..133 Type47..49 按类型占位、140..142 Type112..114
+    按类型占位。解锁等级按 `equiptype`（符文 60/80/100 等，训练师 100/60/80/...）。
+  - 候选按 `(Star, SubStar, rank, level, itemUID)` 取最大，只考虑未装备物品与
+    空槽/更高分槽位；同组占位家族互斥（替换本槽允许沿用同族）。成功后一次性
+    修改 `role.equips`、置 `equips_dirty` 并 `SaveRole`，失败回滚旧 `equips`/dirty
+    并回 1；成功 `PushBagRefresh` 同步 0x296D。`Catalog` 新增解析
+    `xml/item/item` 的 `SType` 到 `ItemProto::sub_type`；无 schema 改动。
+- **测试**：
+  - `vertical_slice.py`（新增 3 条）：未知 ger/mode5 回 1，1 级未解锁符文/Z/
+    训练师宝石页回 2；精灵普通 mode1 装 4 星护盾核心 10857 到槽 35 后再请求回 3；
+    训练师 mode1 把最高星 Type50 装到槽 121 后再请求回 3。
+  - `persistence_check.py` phase 104（3 条）：100 级新号验证未知 ger/mode5 回 1，
+    精灵 1/2/4 与训练师 1/2 各成功一次并重复回 3；10857→槽35、5014/5013→槽11/12、
+    17502/17501→槽20/21、15507→槽121、6010→槽131 落库且低星候选留在背包；
+    SIGKILL 后槽位、DB `item_equip` 行、重复请求回 3 与 schema v68 保留。
+
+## 24. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 937 条协议桩只登记、不批量实施。
+- B8 剩余 936 条协议桩只登记、不批量实施。

@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v68**，`vertical_slice` **490 PASS**，`persistence_check` **383 PASS**，
-> `stub_report --no-log` **319 implemented / 937 stubs**。
+> 基线（当前）：schema **v68**，`vertical_slice` **493 PASS**，`persistence_check` **386 PASS**，
+> `stub_report --no-log` **320 implemented / 936 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -18,7 +18,7 @@
 4. 工作量单位：一个“切片” = 取证 + 实现 + 单测/持久化 + 文档 + 独立提交；
    1 个切片约 0.5–1.5 人日（复杂模式 2–3 人日）。
 
-## 1. A1：装备/物品收尾（33 条剩余桩）
+## 1. A1：装备/物品收尾（32 条剩余桩）
 
 范围：`ItemManager`、`PM_ZEquipManager`、`PM_ExcluEquipManager`、
 `PM_FormationEquipManager`、`PM_AlphaGerManager`。
@@ -37,7 +37,6 @@
 | `0x2985` | `cs_exclue_equip_levelup` | `PM_ExcluEquipManager` | 1 |
 | `0x2987` | `cs_item_compound` | `ItemManager` | 0 |
 | `0x298d` | `cs_item_use_info` | `ItemManager` | 1 |
-| `0x2990` | `cs_item_auto_up_equip` | `ItemManager` | 2 |
 | `0x29a2` | `cs_item_x_get` | `ItemManager` | 2 |
 | `0x29c0` | `cs_zequip_advance` | `PM_ZEquipManager` | 1 |
 | `0x29c2` | `cs_zequip_refine_attr` | `PM_ZEquipManager` | 1 |
@@ -66,6 +65,9 @@
 | `0x5462` | `cs_diamond_combine` | `ItemManager` | 1 |
 | `0x5471` | `cs_diamond_batch_combine` | `ItemManager` | 2 |
 | `0x5b09` | `cs_plane_item_equip` | `ItemManager` | 1 |
+
+已完成：`0x2990 cs_item_auto_up_equip`（切片 18，`0x2990 → 0x2991`，无 schema 改动；
+见 `M41_ITEM_EQUIP.md` §23）。
 
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。

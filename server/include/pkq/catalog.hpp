@@ -554,6 +554,10 @@ struct ItemProto {
   uint16_t type = 0;
   uint8_t star = 0;
   uint8_t sub_star = 0;
+  // `SType` in xml/item/item. Trainer gems (Type 47..49), Z crystals (Type 95)
+  // and Z keystones use it as the per-colour family that may only occupy one
+  // equipment slot at a time.
+  uint8_t sub_type = 0;
   // `RankMax` in xml/item/item (15/10/100 depending on the family). The god
   // forge 0x29B8 rank gate is the source item's RankMax.
   uint8_t rank_max = 0;

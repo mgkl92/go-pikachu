@@ -2549,6 +2549,28 @@ inline constexpr uint8_t kItemEquipNoGer = 3;
 inline constexpr uint8_t kItemEquipBadPos = 4;
 inline constexpr uint8_t kItemEquipFail = 5;
 inline constexpr uint8_t kMaxSpiritEquipPos = 65;
+// 一键换装 (ItemManager cs_item_auto_up_equip 0x2990 -> sc_item_auto_up_equip
+// 0x2991). Request {u64 gerUID, u8 mode}; the reply is a single u8 status that
+// PM_LayerFormationGerEquip/PM_LayerFormationTrainerEquip::onServerMsgRecv
+// reads directly (0 = refresh equip/gem/attr, 1 = 60000001, 2/3 = per-page
+// 60000010..60000025 messages). `mode` is the UI subpage:
+//   1 normal gear (DAT_0249b080 / trainer DAT_0249cbc0)
+//   2 spirit runes (DAT_0249b040) / trainer gems (DAT_0249cba0)
+//   3 god equip (separate layer) / trainer Z keystones (client blocked)
+//   4 Z crystals (slots 20..22) / unused trainer page
+//   5 exclusive gear (separate layer), 6 alpha (client rewrites to 1),
+//   7 mini equip (separate layer).
+// Only modes 1, 2 and 4 on a spirit and 1/2 on the trainer (gerID 1000) map to
+// a slot page; other modes answer status 1. The slot tables and item-type
+// buckets come from PM_LayerGeneralItemList::filterItemList and
+// ItemManager::updateSubArray; unlock levels come from
+// xml/description/equiptype.
+inline constexpr uint16_t kCmdItemAutoUpEquip = 0x2990;
+inline constexpr uint16_t kScItemAutoUpEquip = 0x2991;
+inline constexpr uint8_t kItemAutoUpEquipOk = 0;
+inline constexpr uint8_t kItemAutoUpEquipInvalid = 1;
+inline constexpr uint8_t kItemAutoUpEquipNoCandidate = 2;
+inline constexpr uint8_t kItemAutoUpEquipNoUpgrade = 3;
 // M41 equipment reinforcement (ItemManager cs_item_reinforce 0x297C ->
 // sc_item_reinforce 0x297D). Request {u64 itemUID, u64 gerID}; reply status 1
 // carries {u64 itemUID, u16 newLevel}. Status codes mirror
@@ -3655,6 +3677,7 @@ class World {
   void OnItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemAutoUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);

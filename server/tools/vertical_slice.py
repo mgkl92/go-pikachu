@@ -844,6 +844,10 @@ CMD_ITEM_DOWN_EQUIP = 0x2971
 SC_ITEM_DOWN_EQUIP = 0x2972
 CMD_ITEM_UP_EQUIP = 0x2973
 SC_ITEM_UP_EQUIP = 0x2974
+# M41 一键换装 (0x2990 -> 0x2991):
+#   request {u64 gerID, u8 mode} -> reply {u8 status}
+CMD_ITEM_AUTO_UP_EQUIP = 0x2990
+SC_ITEM_AUTO_UP_EQUIP = 0x2991
 # M41 装备强化 (ItemManager, adjacent request+1):
 #   0x297c cs_item_reinforce {u64 itemUID, u64 gerID}
 #          -> 0x297d {u8 status, status==1: u64 itemUID, u16 level}
@@ -3767,6 +3771,16 @@ def item_up_equip(client: "Client", ger_uid: int, pos: int, item_uid: int,
     if status == 1:
         ger, pos_out, item = r.u64(), r.u8(), r.u64()
     return status, ger, pos_out, item, r.pos == len(r.data)
+
+
+def item_auto_up_equip(client: "Client", ger_uid: int,
+                       mode: int) -> tuple[int, bool]:
+    """cs_item_auto_up_equip (0x2990) -> 0x2991 {u8 status}."""
+    reply = client.call(CMD_ITEM_AUTO_UP_EQUIP,
+                        struct.pack(">QB", ger_uid, mode))
+    assert reply.cmd == SC_ITEM_AUTO_UP_EQUIP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
 
 
 def item_down_equip(client: "Client", ger_uid: int,
@@ -10652,6 +10666,67 @@ def run(port: int, account: str) -> bool:
         f"down2={dr_down2} zero2={dr_zero2} "
         f"bag={ {k: dr_bag2.get(k, 0) for k in (10201,12)} } "
         f"rank={dr_ranks2.get(10201, 0)}")
+
+    # 28t''. M41 一键换装 (cs_item_auto_up_equip 0x2990 -> 0x2991). The reply is
+    # one status byte; mode picks the UI subpage's slot table. 10849/10853/10857
+    # are three Type 108 shield cores (slots 35..38) with star 2/3/4, while the
+    # trainer items 15307/15407/15507 are Type 50 (slot 121; the shared account
+    # may already hold a higher Type 50 item, so the assertion only requires the
+    # best Type-50 row in slot 121). The rune 5501
+    # (Type 89 slot 34) and Z crystal 17401 (Type 95 slots 20..22) are locked at
+    # role level 1; trainer gem 6004 (Type 47 slots 131..133) is locked until 60.
+    for ae_item, ae_title in (
+            (10849, "M41 auto equip shield star2"),
+            (10853, "M41 auto equip shield star3"),
+            (10857, "M41 auto equip shield star4"),
+            (5501, "M41 auto equip rune locked"),
+            (17401, "M41 auto equip Z locked"),
+            (15307, "M41 auto equip trainer star2"),
+            (15407, "M41 auto equip trainer star3"),
+            (15507, "M41 auto equip trainer star4"),
+            (6004, "M41 auto equip trainer gem locked")):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, ae_title,
+                                     ae_item, 1))
+    ae_invalid = item_auto_up_equip(client, 999999, 1)
+    ae_mode5 = item_auto_up_equip(client, owner_ger_id, 5)
+    ae_locked_rune = item_auto_up_equip(client, owner_ger_id, 2)
+    ae_locked_z = item_auto_up_equip(client, owner_ger_id, 4)
+    ae_locked_tgem = item_auto_up_equip(client, 1000, 2)
+    failures += not step(
+        "M41 cs_item_auto_up_equip refuses unknown ger/page 1, no unlocked "
+        "slot 2 for rune/Z/trainer-gem pages",
+        ae_invalid == (1, True) and ae_mode5 == (1, True)
+        and ae_locked_rune == (2, True) and ae_locked_z == (2, True)
+        and ae_locked_tgem == (2, True),
+        f"invalid={ae_invalid} mode5={ae_mode5} rune={ae_locked_rune} "
+        f"z={ae_locked_z} tgem={ae_locked_tgem}")
+
+    ae_mode1 = item_auto_up_equip(client, owner_ger_id, 1)
+    ae_equips1 = item_equips(client)
+    ae_mode1_again = item_auto_up_equip(client, owner_ger_id, 1)
+    failures += not step(
+        "M41 cs_item_auto_up_equip mode 1 equips the best star-4 shield core "
+        "10857 at slot 35 and then answers 3",
+        ae_mode1 == (0, True) and ae_mode1_again == (3, True)
+        and any(row["item_id"] == 10857 and row["ger_id"] == owner_ger_id
+                and row["pos"] == 35 for row in ae_equips1)
+        and not any(row["item_id"] in (10849, 10853) for row in ae_equips1),
+        f"mode1={ae_mode1} again={ae_mode1_again} "
+        f"rows={[row for row in ae_equips1 if row['item_id'] in (10849,10853,10857)]}")
+
+    ae_trainer1 = item_auto_up_equip(client, 1000, 1)
+    ae_equips2 = item_equips(client)
+    ae_trainer1_again = item_auto_up_equip(client, 1000, 1)
+    ae_trainer_rows2 = [row for row in ae_equips2
+                        if row["ger_id"] == 1000 and row["pos"] == 121]
+    failures += not step(
+        "M41 cs_item_auto_up_equip trainer mode 1 equips the best Type-50 "
+        "item at slot 121 and then answers 3",
+        ae_trainer1 == (0, True) and ae_trainer1_again == (3, True)
+        and len(ae_trainer_rows2) == 1
+        and ae_trainer_rows2[0]["item_id"] not in (15307, 15407, 6004),
+        f"trainer={ae_trainer1} again={ae_trainer1_again} "
+        f"slot121={ae_trainer_rows2}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

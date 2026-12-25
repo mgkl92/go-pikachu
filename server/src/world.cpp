@@ -9,6 +9,7 @@
 #include <ctime>
 #include <random>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 
 #include "pkq/battle.hpp"
@@ -2415,6 +2416,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemEquip: OnItemEquip(session, in, out); break;
     case kCmdItemDownEquip: OnItemDownEquip(session, in, out); break;
     case kCmdItemUpEquip: OnItemUpEquip(session, in, out); break;
+    case kCmdItemAutoUpEquip: OnItemAutoUpEquip(session, in, out); break;
     case kCmdItemReinforce: OnItemReinforce(session, in, out); break;
     case kCmdItemMaxReinforce: OnItemMaxReinforce(session, in, out); break;
     case kCmdItemEnchant: OnItemEnchant(session, in, out); break;
@@ -6353,6 +6355,293 @@ bool IsValidEquipPos(uint64_t ger_uid, uint8_t pos) {
 }
 
 }  // namespace
+
+namespace {
+
+struct AutoEquipSlotSpec {
+  uint8_t pos = 0;
+  uint16_t unlock_level = 0;
+  std::vector<uint16_t> types;
+  uint8_t group = 0;  // 0 = fixed slot; >0 = shared family group
+};
+
+bool BuildAutoEquipSlots(uint64_t target_ger, uint8_t mode,
+                         std::vector<AutoEquipSlotSpec>* out) {
+  if (target_ger == kTrainerEquipGerId) {
+    if (mode == 1) {
+      // trainer DAT_0249cbc0: 121..126 (Type 50..55 in the same order as the
+      // client's item buckets) plus the 100-level soul slots 111..114
+      // (Type 115..118).
+      *out = {
+          {111, 100, {115}, 0}, {112, 100, {116}, 0},
+          {113, 100, {117}, 0}, {114, 100, {118}, 0},
+          {121, 0, {50}, 0},    {122, 0, {51}, 0},
+          {123, 0, {52}, 0},    {124, 0, {53}, 0},
+          {125, 0, {55}, 0},    {126, 0, {54}, 0},
+      };
+      return true;
+    }
+    if (mode == 2) {
+      // trainer DAT_0249cba0: old gems (Type 47..49) share slots 131..133 and
+      // soul diamonds (Type 112..114) share slots 140..142; the client removes
+      // already-equipped item types from the candidate list, so each family
+      // can occupy at most one slot.
+      const std::vector<uint16_t> old_gems = {47, 48, 49};
+      const std::vector<uint16_t> soul_gems = {112, 113, 114};
+      *out = {
+          {131, 60, old_gems, 6},  {132, 80, old_gems, 6},
+          {133, 100, old_gems, 6}, {140, 120, soul_gems, 7},
+          {141, 140, soul_gems, 7}, {142, 160, soul_gems, 7},
+      };
+      return true;
+    }
+    return false;
+  }
+  if (mode == 1) {
+    // spirit DAT_0249b080. The position is the equiptype id and the item-type
+    // buckets come from PM_LayerGeneralItemList::filterItemList.
+    *out = {
+        {1, 0, {1}, 0},     {2, 0, {34}, 0},   {3, 0, {2}, 0},
+        {4, 0, {33}, 0},    {5, 0, {36}, 0},   {6, 0, {35}, 0},
+        {18, 0, {61}, 0},   {19, 0, {62}, 0},  {35, 0, {108}, 0},
+        {36, 0, {109}, 0},  {37, 0, {110}, 0}, {38, 0, {111}, 0},
+    };
+    return true;
+  }
+  if (mode == 2) {
+    // spirit DAT_0249b040. Rune/essence slots select from the old + god pair of
+    // the same colour (setRuneBigTypeByItemType); slots 23..28 are the
+    // second-kind runes/essences and slot 34 is the Type 89 special rune.
+    const std::vector<uint16_t> runes = {41, 42, 43, 44, 73, 74, 75, 76};
+    const std::vector<uint16_t> essences = {57, 58, 59, 60, 77, 78, 79, 80};
+    const std::vector<uint16_t> runes2 = {81, 82, 83, 84};
+    const std::vector<uint16_t> essences2 = {85, 86, 87, 88};
+    *out = {
+        {11, 60, runes, 1},     {12, 80, runes, 1},
+        {13, 100, runes, 1},    {15, 90, essences, 2},
+        {16, 100, essences, 2}, {17, 125, essences, 2},
+        {23, 120, runes2, 3},   {24, 135, runes2, 3},
+        {25, 150, runes2, 3},   {26, 140, essences2, 4},
+        {27, 155, essences2, 4}, {28, 170, essences2, 4},
+        {34, 60, {89}, 0},
+    };
+    return true;
+  }
+  if (mode == 4) {
+    // Z pure crystals: slots 20..22 take Type 95 items and share the SType
+    // colour family (51/52/53) so the same colour cannot fill two slots.
+    *out = {
+        {20, 80, {95}, 5}, {21, 90, {95}, 5}, {22, 100, {95}, 5},
+    };
+    return true;
+  }
+  return false;
+}
+
+uint16_t AutoEquipFamily(uint8_t group, const ItemProto& proto) {
+  switch (group) {
+    case 1:
+      if (proto.type >= 41 && proto.type <= 44) return proto.type - 40;
+      if (proto.type >= 73 && proto.type <= 76) return proto.type - 72;
+      return 0;
+    case 2:
+      if (proto.type >= 57 && proto.type <= 60) return proto.type - 56;
+      if (proto.type >= 77 && proto.type <= 80) return proto.type - 76;
+      return 0;
+    case 3:
+      if (proto.type >= 81 && proto.type <= 84) return proto.type - 80;
+      return 0;
+    case 4:
+      if (proto.type >= 85 && proto.type <= 88) return proto.type - 84;
+      return 0;
+    case 5:
+      return proto.sub_type != 0 ? proto.sub_type : proto.type;
+    case 6:
+      if (proto.type >= 47 && proto.type <= 49) return proto.type - 46;
+      return 0;
+    case 7:
+      if (proto.type >= 112 && proto.type <= 114) return proto.type - 111;
+      return 0;
+    default:
+      return 0;
+  }
+}
+
+struct AutoEquipBagItem {
+  uint32_t item_id = 0;
+  const ItemProto* proto = nullptr;
+  uint8_t rank = 0;
+  uint16_t level = 0;
+};
+
+using AutoEquipKey =
+    std::tuple<uint8_t, uint8_t, uint8_t, uint16_t, uint32_t>;
+
+AutoEquipKey AutoEquipKeyOf(const AutoEquipBagItem& item) {
+  return {item.proto->star, item.proto->sub_star, item.rank, item.level,
+          item.item_id};
+}
+
+bool AutoEquipSlotAccepts(const AutoEquipSlotSpec& slot, uint16_t type) {
+  return std::find(slot.types.begin(), slot.types.end(), type) !=
+         slot.types.end();
+}
+
+}  // namespace
+
+void World::OnItemAutoUpEquip(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  uint8_t mode = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->ReadU8(&mode)) {
+    out->WriteU8(kItemAutoUpEquipInvalid);
+    std::printf("[world] item auto_up_equip role=%lld malformed\n",
+                role == nullptr ? 0LL : static_cast<long long>(role->id));
+    return;
+  }
+  const bool trainer = ger_uid == kTrainerEquipGerId;
+  bool valid_ger = trainer;
+  if (!valid_ger && ger_uid != 0 && ger_uid <= INT64_MAX) {
+    valid_ger = role->FindGer(static_cast<int64_t>(ger_uid)) != nullptr;
+  }
+  std::vector<AutoEquipSlotSpec> slots;
+  if (!valid_ger || catalog_ == nullptr ||
+      !BuildAutoEquipSlots(ger_uid, mode, &slots)) {
+    out->WriteU8(kItemAutoUpEquipInvalid);
+    std::printf("[world] item auto_up_equip role=%lld ger=%llu mode=%u "
+                "invalid\n",
+                static_cast<long long>(role->id),
+                static_cast<unsigned long long>(ger_uid),
+                static_cast<unsigned>(mode));
+    return;
+  }
+
+  std::map<uint8_t, uint32_t> current;
+  for (const auto& [item_id, record] : role->equips) {
+    if (record.ger_id == ger_uid) current[record.pos] = item_id;
+  }
+  std::vector<AutoEquipBagItem> bag;
+  bag.reserve(role->items.size());
+  for (const ItemStack& stack : role->items) {
+    if (stack.count == 0) continue;
+    if (role->equips.find(stack.item_id) != role->equips.end()) continue;
+    const ItemProto* proto = catalog_->FindItem(stack.item_id);
+    if (proto == nullptr) continue;
+    bag.push_back(AutoEquipBagItem{stack.item_id, proto,
+                                   role->ItemRank(stack.item_id),
+                                   role->ItemLevel(stack.item_id)});
+  }
+
+  // `occupied[group][pos]` is the family currently filling a shared slot page.
+  // A family can only sit in one slot; replacing a slot is allowed to keep the
+  // same family (only other positions block candidates).
+  std::map<uint8_t, std::map<uint8_t, uint16_t>> occupied;
+  for (const AutoEquipSlotSpec& slot : slots) {
+    if (slot.group == 0) continue;
+    const auto it = current.find(slot.pos);
+    if (it == current.end()) continue;
+    const ItemProto* proto = catalog_->FindItem(it->second);
+    if (proto == nullptr) continue;
+    occupied[slot.group][slot.pos] = AutoEquipFamily(slot.group, *proto);
+  }
+
+  bool has_candidate = false;
+  struct PlannedEquip {
+    uint8_t pos = 0;
+    uint32_t item_id = 0;
+  };
+  std::vector<PlannedEquip> planned;
+  std::unordered_set<uint32_t> assigned;
+  for (const AutoEquipSlotSpec& slot : slots) {
+    if (role->level < slot.unlock_level) continue;
+    for (const AutoEquipBagItem& item : bag) {
+      if (AutoEquipSlotAccepts(slot, item.proto->type)) {
+        has_candidate = true;
+        break;
+      }
+    }
+    const AutoEquipBagItem* best = nullptr;
+    for (const AutoEquipBagItem& item : bag) {
+      if (!AutoEquipSlotAccepts(slot, item.proto->type)) continue;
+      if (assigned.count(item.item_id) != 0) continue;
+      if (slot.group != 0) {
+        const uint16_t family = AutoEquipFamily(slot.group, *item.proto);
+        bool blocked = false;
+        const auto group_it = occupied.find(slot.group);
+        if (group_it != occupied.end()) {
+          for (const auto& [pos, used_family] : group_it->second) {
+            if (pos != slot.pos && used_family == family) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+        if (blocked) continue;
+      }
+      if (best == nullptr ||
+          AutoEquipKeyOf(item) > AutoEquipKeyOf(*best)) {
+        best = &item;
+      }
+    }
+    if (best == nullptr) continue;
+    bool better = true;
+    const auto old_it = current.find(slot.pos);
+    if (old_it != current.end()) {
+      const ItemProto* old_proto = catalog_->FindItem(old_it->second);
+      if (old_proto != nullptr) {
+        AutoEquipBagItem old_item{old_it->second, old_proto,
+                                  role->ItemRank(old_it->second),
+                                  role->ItemLevel(old_it->second)};
+        better = AutoEquipKeyOf(*best) > AutoEquipKeyOf(old_item);
+      }
+    }
+    if (!better) continue;
+    planned.push_back(PlannedEquip{slot.pos, best->item_id});
+    assigned.insert(best->item_id);
+    if (slot.group != 0) {
+      occupied[slot.group][slot.pos] =
+          AutoEquipFamily(slot.group, *best->proto);
+    }
+  }
+
+  uint8_t status = kItemAutoUpEquipOk;
+  if (planned.empty()) {
+    status = has_candidate ? kItemAutoUpEquipNoUpgrade
+                           : kItemAutoUpEquipNoCandidate;
+  } else {
+    const auto old_equips = role->equips;
+    const bool old_dirty = role->equips_dirty;
+    for (const PlannedEquip& change : planned) {
+      for (auto it = role->equips.begin(); it != role->equips.end();) {
+        if ((it->second.ger_id == ger_uid &&
+             it->second.pos == change.pos) ||
+            it->second.item_id == change.item_id) {
+          it = role->equips.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      role->equips[change.item_id] =
+          EquipRecord{change.item_id, ger_uid, change.pos};
+    }
+    role->equips_dirty = true;
+    if (!repository_->SaveRole(*role)) {
+      role->equips = old_equips;
+      role->equips_dirty = old_dirty;
+      status = kItemAutoUpEquipInvalid;
+      planned.clear();
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemAutoUpEquipOk) PushBagRefresh(session, false);
+  std::printf("[world] item auto_up_equip role=%lld ger=%llu mode=%u "
+              "changes=%zu status=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(mode), planned.size(),
+              static_cast<unsigned>(status));
+}
 
 void World::OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {
   Role* role = RoleOf(session);

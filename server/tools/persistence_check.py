@@ -253,6 +253,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_god_forge, bag_item_exps,
                             item_stone_uprank, item_stone_legend,
                             item_stone_eat, item_eat, item_down_rank,
+                            item_auto_up_equip,
                             bag_rank_over_tims, item_up_rank_pink,
                             item_equip_rank_over_tims,
                             login_summary, read_gold,
@@ -13486,6 +13487,162 @@ def main() -> int:
             f"ranks={dr103_reload_ranks} rows={dr103_reload_rows} "
             f"rune={dr103_reload_rune} zero={dr103_reload_zero} "
             f"version={dr103_reload_version}")
+
+        print("phase 104: M41 一键换装 cs_item_auto_up_equip (0x2990)")
+        ae104_acct = account + "ae104"
+        ae104_probe = login(args.port, ae104_acct)
+        ae104_uid = role_snapshot(ae104_probe)["uid"]
+        ae104_ger, _, _, _ = ger_row(ae104_probe)
+        for ae104_item, ae104_title in (
+                (10849, "ae104 shield star2"),
+                (10853, "ae104 shield star3"),
+                (10857, "ae104 shield star4"),
+                (5009, "ae104 rune star4"),
+                (5013, "ae104 rune star5 red"),
+                (5010, "ae104 rune2 star4"),
+                (5014, "ae104 rune2 star5 blue"),
+                (17401, "ae104 Z star4 red"),
+                (17501, "ae104 Z star5 red"),
+                (17402, "ae104 Z star4 blue"),
+                (17502, "ae104 Z star5 blue"),
+                (15307, "ae104 trainer star2"),
+                (15407, "ae104 trainer star3"),
+                (15507, "ae104 trainer star4"),
+                (6004, "ae104 trainer gem star1"),
+                (6010, "ae104 trainer gem star2")):
+            mail_draw(ae104_probe, mail_grant(
+                ae104_probe, MAIL_BOX, MAIL_TID, ae104_title,
+                ae104_item, 1))
+        ae104_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET level=100 WHERE id=?", (ae104_uid,))
+        con.commit()
+        con.close()
+        server.start()
+        ae104 = login(args.port, ae104_acct)
+        ae104_invalid = item_auto_up_equip(ae104, 999999, 1)
+        ae104_mode5 = item_auto_up_equip(ae104, ae104_ger, 5)
+        ae104_mode1 = item_auto_up_equip(ae104, ae104_ger, 1)
+        ae104_mode1_again = item_auto_up_equip(ae104, ae104_ger, 1)
+        ae104_equips1 = item_equips(ae104)
+        ae104_mode2 = item_auto_up_equip(ae104, ae104_ger, 2)
+        ae104_mode2_again = item_auto_up_equip(ae104, ae104_ger, 2)
+        ae104_equips2 = item_equips(ae104)
+        ae104_mode4 = item_auto_up_equip(ae104, ae104_ger, 4)
+        ae104_mode4_again = item_auto_up_equip(ae104, ae104_ger, 4)
+        ae104_equips3 = item_equips(ae104)
+        ae104_trainer1 = item_auto_up_equip(ae104, 1000, 1)
+        ae104_trainer1_again = item_auto_up_equip(ae104, 1000, 1)
+        ae104_equips4 = item_equips(ae104)
+        ae104_trainer2 = item_auto_up_equip(ae104, 1000, 2)
+        ae104_trainer2_again = item_auto_up_equip(ae104, 1000, 2)
+        ae104_equips5 = item_equips(ae104)
+        ae104_bag = dict(bag_items(ae104))
+        con = sqlite3.connect(args.db)
+        ae104_rows1 = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id", (ae104_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_item_auto_up_equip validates ger/page and fails 2/3 on "
+            "level-100 slot pages",
+            ae104_invalid == (1, True) and ae104_mode5 == (1, True)
+            and ae104_mode1 == (0, True)
+            and ae104_mode1_again == (3, True)
+            and ae104_mode2 == (0, True)
+            and ae104_mode2_again == (3, True)
+            and ae104_mode4 == (0, True)
+            and ae104_mode4_again == (3, True)
+            and ae104_trainer1 == (0, True)
+            and ae104_trainer1_again == (3, True)
+            and ae104_trainer2 == (0, True)
+            and ae104_trainer2_again == (3, True),
+            f"invalid={ae104_invalid} mode5={ae104_mode5} "
+            f"m1=({ae104_mode1},{ae104_mode1_again}) "
+            f"m2=({ae104_mode2},{ae104_mode2_again}) "
+            f"m4=({ae104_mode4},{ae104_mode4_again}) "
+            f"t1=({ae104_trainer1},{ae104_trainer1_again}) "
+            f"t2=({ae104_trainer2},{ae104_trainer2_again})")
+
+        def ae104_at(rows: list[dict], item_id: int) -> tuple[int, int] | None:
+            for row in rows:
+                if row["item_id"] == item_id:
+                    return row["ger_id"], row["pos"]
+            return None
+
+        failures += not step(
+            "cs_item_auto_up_equip picks 10857 slot35, 5014/5013 slots "
+            "11/12, 17502/17501 slots 20/21, 15507 slot121 and 6010 slot131",
+            ae104_at(ae104_equips1, 10857) == (ae104_ger, 35)
+            and all(ae104_at(ae104_equips1, item) is None
+                    for item in (10849, 10853))
+            and ae104_at(ae104_equips2, 5014) == (ae104_ger, 11)
+            and ae104_at(ae104_equips2, 5013) == (ae104_ger, 12)
+            and all(ae104_at(ae104_equips2, item) is None
+                    for item in (5009, 5010))
+            and ae104_at(ae104_equips3, 17502) == (ae104_ger, 20)
+            and ae104_at(ae104_equips3, 17501) == (ae104_ger, 21)
+            and all(ae104_at(ae104_equips3, item) is None
+                    for item in (17401, 17402))
+            and ae104_at(ae104_equips4, 15507) == (1000, 121)
+            and all(ae104_at(ae104_equips4, item) is None
+                    for item in (15307, 15407))
+            and ae104_at(ae104_equips5, 6010) == (1000, 131)
+            and ae104_at(ae104_equips5, 6004) is None
+            and (5014, ae104_ger, 11) in ae104_rows1
+            and (5013, ae104_ger, 12) in ae104_rows1
+            and (10857, ae104_ger, 35) in ae104_rows1
+            and (17502, ae104_ger, 20) in ae104_rows1
+            and (17501, ae104_ger, 21) in ae104_rows1
+            and (15507, 1000, 121) in ae104_rows1
+            and (6010, 1000, 131) in ae104_rows1
+            and all(ae104_bag.get(item) == 1 for item in (
+                10849, 10853, 10857, 5009, 5013, 5010, 5014, 17401,
+                17501, 17402, 17502, 15307, 15407, 15507, 6004, 6010)),
+            f"e1={ae104_equips1} e2={ae104_equips2} e3={ae104_equips3} "
+            f"e4={ae104_equips4} e5={ae104_equips5} rows={ae104_rows1}")
+
+        ae104.close()
+        server.kill()
+        server.start()
+        ae104_reload = login(args.port, ae104_acct)
+        ae104_reload_equips = item_equips(ae104_reload)
+        ae104_reload_mode1 = item_auto_up_equip(ae104_reload, ae104_ger, 1)
+        ae104_reload_mode2 = item_auto_up_equip(ae104_reload, ae104_ger, 2)
+        ae104_reload_trainer = item_auto_up_equip(ae104_reload, 1000, 1)
+        ae104_reload.close()
+        con = sqlite3.connect(args.db)
+        ae104_reload_rows = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id", (ae104_uid,)).fetchall()
+        ae104_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "auto-equipped slots survive SIGKILL, keep answering 3 and "
+            "remain schema v68",
+            ae104_at(ae104_reload_equips, 10857) == (ae104_ger, 35)
+            and ae104_at(ae104_reload_equips, 5014) == (ae104_ger, 11)
+            and ae104_at(ae104_reload_equips, 5013) == (ae104_ger, 12)
+            and ae104_at(ae104_reload_equips, 17502) == (ae104_ger, 20)
+            and ae104_at(ae104_reload_equips, 17501) == (ae104_ger, 21)
+            and ae104_at(ae104_reload_equips, 15507) == (1000, 121)
+            and ae104_at(ae104_reload_equips, 6010) == (1000, 131)
+            and ae104_reload_mode1 == (3, True)
+            and ae104_reload_mode2 == (3, True)
+            and ae104_reload_trainer == (3, True)
+            and (5014, ae104_ger, 11) in ae104_reload_rows
+            and (5013, ae104_ger, 12) in ae104_reload_rows
+            and (10857, ae104_ger, 35) in ae104_reload_rows
+            and (17502, ae104_ger, 20) in ae104_reload_rows
+            and (17501, ae104_ger, 21) in ae104_reload_rows
+            and (15507, 1000, 121) in ae104_reload_rows
+            and (6010, 1000, 131) in ae104_reload_rows
+            and ae104_reload_version == SCHEMA_VERSION,
+            f"equips={ae104_reload_equips} rows={ae104_reload_rows} "
+            f"again=({ae104_reload_mode1},{ae104_reload_mode2},"
+            f"{ae104_reload_trainer}) version={ae104_reload_version}")
 
     finally:
         server.stop()

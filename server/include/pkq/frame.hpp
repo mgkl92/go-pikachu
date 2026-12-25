@@ -92,6 +92,8 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 装备附魔 keeps the normal +1 pair (0x299f -> 0x29a0); listed so the
     // explicit wire table cannot drift from ItemManager::cs_item_enchant.
     case 0x299F: return 0x29A0;
+    // 一键换装 keeps the normal +1 pair (0x2990 -> 0x2991).
+    case 0x2990: return 0x2991;
     // 符石吞噬 keeps the normal +1 pair (0x2992 -> 0x2993).
     case 0x2992: return 0x2993;
     // 宝物精炼 (cs_item_eat 0x2989 -> sc_item_eat 0x298A).
