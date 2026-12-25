@@ -1092,6 +1092,42 @@ DAILY_TITLE_BADGE = 100
 DAILY_DAY1_ITEMS = (20001, 20002)
 DAILY_DAY1_COUNT = 3
 DAILY_DAY1_BADGE = 1000
+# Z 纯晶 (PM_ZEquipManager / PM_ZEquipRefine): 0x29c0 advance -> 0x29c1,
+# 0x29c2 refine_attr and 0x29c4 refine share 0x29c3 {u8 status[, u64 itemUID,
+# u16 n, n x (u8 idx, u8 serverAttr, u32 value), u8 oldSlot]}; 0x29c5 confirm
+# -> 0x29c6 {u8 status}. 17401 赤金纯晶(普通) upgrades to 17501(稀有) with 5
+# extra copies + 10,000,000 金币; refine costs 20134 x5 per roll (x10 = 50).
+CMD_Z_EQUIP_ADVANCE = 0x29C0
+SC_Z_EQUIP_ADVANCE = 0x29C1
+CMD_Z_EQUIP_REFINE_ATTR = 0x29C2
+CMD_Z_EQUIP_REFINE = 0x29C4
+SC_Z_EQUIP_REFINE_ATTR = 0x29C3
+CMD_Z_EQUIP_CONFIRM_ATTR = 0x29C5
+SC_Z_EQUIP_CONFIRM_ATTR = 0x29C6
+Z_EQUIP_ADVANCE_OK = 0
+Z_EQUIP_ADVANCE_INVALID = 1
+Z_EQUIP_ADVANCE_NO_MATERIAL = 2
+Z_EQUIP_ADVANCE_NO_GOLD = 3
+Z_EQUIP_ADVANCE_PENDING = 4
+Z_EQUIP_ADVANCE_FAILED = 5
+Z_EQUIP_ADVANCE_MALFORMED = 6
+Z_EQUIP_REFINE_OK = 0
+Z_EQUIP_REFINE_INVALID = 1
+Z_EQUIP_REFINE_BAD_SLOT = 2
+Z_EQUIP_REFINE_NO_MATERIAL = 3
+Z_EQUIP_REFINE_FAILED = 4
+Z_EQUIP_CONFIRM_OK = 0
+Z_EQUIP_CONFIRM_INVALID = 1
+Z_EQUIP_CONFIRM_FAILED = 2
+Z_EQUIP_ATTR_SLOTS = 4
+Z_EQUIP_ATTR_TYPES = frozenset(
+    {37, 38, 39, 40, 41, 42, 57, 58, 43, 44, 45, 46, 47, 48, 59, 60})
+Z_EQUIP_BASE_ITEM = 17401
+Z_EQUIP_AIM_ITEM = 17501
+Z_EQUIP_REFINE_ITEM = 20134
+Z_EQUIP_REFINE_COST = 5
+Z_EQUIP_ADVANCE_COPIES = 5
+Z_EQUIP_ADVANCE_GOLD = 10_000_000
 #   cs_carlos_sign 0x39d1 (empty) -> 0x39d2 (u8 status, u32 challengesLeft)
 #   cs_carlos_attack 0x39e8 (u32 roleID, u32 serverID, u8 targetID) -> 0x39e9
 #   cs_carlos_unrequest 0x39ff (empty) -> 0x3a00 (u8 status)
@@ -1549,6 +1585,80 @@ def daily_draw(
     return status, data, r.pos == len(r.data)
 
 
+def bag_z_attrs(client: "Client") -> dict[int, list[tuple[int, int, int]]]:
+    """item id -> (slot, serverAttrType, value) rows from the full bag."""
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    out: dict[int, list[tuple[int, int, int]]] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        r.u16(); r.u8(); r.u32(); r.u32(); r.u32()
+        r.u8(); r.u8(); r.u8(); r.u16()
+        attrs = [(r.u8(), r.u8(), r.u32()) for _ in range(r.u16())]
+        skills = [(r.u16(), r.u64()) for _ in range(r.u16())]
+        assert not skills, f"unexpected item skills {skills}"
+        r.u16(); r.u16(); r.u64()
+        out[item_id] = attrs
+    assert r.pos == len(r.data), "sc_item_bag trailing bytes"
+    return out
+
+
+def parse_z_equip_refine_reply(
+        client: "Client", cmd: int, payload: bytes
+) -> tuple[int, tuple[int, list[tuple[int, int, int]], int] | None, bool]:
+    reply = client.call(cmd, payload)
+    assert reply.cmd == SC_Z_EQUIP_REFINE_ATTR, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    data = None
+    if status == Z_EQUIP_REFINE_OK:
+        uid = r.u64()
+        rows = [(r.u8(), r.u8(), r.u32()) for _ in range(r.u16())]
+        slot = r.u8()
+        data = (uid, rows, slot)
+    return status, data, r.pos == len(r.data)
+
+
+def zequip_refine_attr(
+        client: "Client", item_uid: int
+) -> tuple[int, tuple[int, list[tuple[int, int, int]], int] | None, bool]:
+    """cs_zequip_refine_attr (0x29c2) -> 0x29c3."""
+    return parse_z_equip_refine_reply(
+        client, CMD_Z_EQUIP_REFINE_ATTR, struct.pack(">Q", item_uid))
+
+
+def zequip_refine(
+        client: "Client", item_uid: int, slot: int, count: int
+) -> tuple[int, tuple[int, list[tuple[int, int, int]], int] | None, bool]:
+    """cs_zequip_refine (0x29c4) -> 0x29c3."""
+    return parse_z_equip_refine_reply(
+        client, CMD_Z_EQUIP_REFINE, struct.pack(">QBB", item_uid, slot, count))
+
+
+def zequip_confirm_attr(
+        client: "Client", item_uid: int, choice: int) -> tuple[int, bool]:
+    """cs_zequip_confirm_attr (0x29c5) -> 0x29c6 {u8 status}."""
+    reply = client.call(CMD_Z_EQUIP_CONFIRM_ATTR,
+                        struct.pack(">QB", item_uid, choice))
+    assert reply.cmd == SC_Z_EQUIP_CONFIRM_ATTR, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
+
+
+def zequip_advance(
+        client: "Client", item_uid: int, cost_uids: list[int],
+        ger_id: int = 0) -> tuple[int, bool]:
+    """cs_zequip_advance (0x29c0) -> 0x29c1 {u8 status}."""
+    body = struct.pack(">QH", item_uid, len(cost_uids))
+    body += b"".join(struct.pack(">Q", uid) for uid in cost_uids)
+    body += struct.pack(">Q", ger_id)
+    reply = client.call(CMD_Z_EQUIP_ADVANCE, body)
+    assert reply.cmd == SC_Z_EQUIP_ADVANCE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
+
+
 def read_karos_plane_state(r: "Reader") -> dict:
     """0x3a33 sc_carlos_plane_state: u16 n + n x {u8 planeID, u32 validTime},
     then u8 specialDisplayType. u32 0xFFFFFFFF is the -1 permanent sentinel the
@@ -1935,6 +2045,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                      0x279A: 0x279C,
                      # 精灵一键强化 0x29ab answers 0x29ad (+2).
                      CMD_ITEM_AUTO_MAX_REINFORCE_FOR_GER: 0x29AD,
+                     # Z 纯晶精炼 0x29c4 shares 0x29c3 with refine_attr.
+                     CMD_Z_EQUIP_REFINE: SC_Z_EQUIP_REFINE_ATTR,
                      # 喇叭最近列表 0x38a8 answers 0x38ad (sc_trumpet_recent_list).
                      CMD_TRUMPET_RECENT: 0x38AD,
                      # 概率公示: 0x5b69 -> 0x5b6b (+2), 0x5b6c -> 0x5b6f (+3).
@@ -2343,6 +2455,26 @@ def read_gold(client: "Client") -> int:
     return role_snapshot(client)["coin"]
 
 
+def skip_item_attrs(r: "Reader") -> None:
+    """Skip the u16 attribute count + (u8 slot, u8 type, u32 value) rows."""
+    for _ in range(r.u16()):
+        r.u8(); r.u8(); r.u32()
+
+
+def skip_item_tail(r: "Reader") -> None:
+    """Skip the item record tail after upStar: attrs, skills, 0x6a/0x6c/u64."""
+    skip_item_attrs(r)
+    for _ in range(r.u16()):
+        r.u16(); r.u64()
+    r.u16(); r.u16(); r.u64()
+
+
+def skip_equip_attrs(r: "Reader") -> None:
+    """Skip equipment attrs then the two u16 and u64 trailer."""
+    skip_item_attrs(r)
+    r.u16(); r.u16(); r.u64()
+
+
 def parse_bag_payload(payload: bytes) -> list[tuple[int, int]]:
     """Raw (uid, item id, count) rows of a sc_item_bag/sc_item_new payload."""
     r = Reader(payload)
@@ -2352,7 +2484,7 @@ def parse_bag_payload(payload: bytes) -> list[tuple[int, int]]:
         uid = r.u64()
         item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
         r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
         rows.append((uid, item_id, count))
     return rows
 
@@ -2373,7 +2505,7 @@ def bag_levels(client: "Client") -> dict[int, int]:
         levels[item_id] = r.u16()
         r.u8(); r.u32()
         r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
     return levels
 
 
@@ -2390,7 +2522,7 @@ def bag_enchants(client: "Client") -> dict[int, tuple[int, int]]:
         enchant_type, enchant_level = r.u8(), r.u8()
         r.u8(); r.u16()
         enchants[item_id] = (enchant_type, enchant_level)
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
     return enchants
 
 
@@ -2406,7 +2538,7 @@ def bag_up_stars(client: "Client") -> dict[int, int]:
         r.u32(); r.u32()
         r.u8(); r.u8(); r.u8()
         up_stars[item_id] = r.u16()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
     return up_stars
 
 
@@ -2422,7 +2554,7 @@ def bag_ranks(client: "Client") -> dict[int, int]:
         ranks[item_id] = r.u8()
         r.u32(); r.u32(); r.u32()
         r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
     return ranks
 
 
@@ -3863,8 +3995,7 @@ def item_equips(client: "Client") -> list[dict]:
         r.u32(); r.u32(); r.u8(); r.u8()
         row["legend_level"] = r.u8()
         r.u16()
-        r.u16()  # attribute count (always 0 here)
-        r.u16(); r.u16(); r.u64()
+        skip_equip_attrs(r)
         rows.append(row)
     assert r.pos == len(r.data), "sc_item_equip trailing bytes"
     return rows
@@ -4069,7 +4200,7 @@ def bag_item_exps(client: "Client") -> dict[int, int]:
         r.u16(); r.u8(); r.u32(); r.u32()
         exps[item_id] = r.u32()
         r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
     return exps
 
 
@@ -4084,7 +4215,7 @@ def bag_rank_over_tims(client: "Client") -> dict[int, int]:
         r.u16(); r.u8(); r.u32()
         exps[item_id] = r.u32()
         r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
     return exps
 
 
@@ -4100,7 +4231,7 @@ def item_equip_rank_over_tims(client: "Client") -> dict[int, int]:
         r.u16(); r.u8(); r.u64(); r.u8()
         out[item_id] = r.u32()
         r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u64()
+        skip_equip_attrs(r)
     assert r.pos == len(r.data), "sc_item_equip trailing bytes"
     return out
 
@@ -4116,7 +4247,8 @@ def bag_legends(client: "Client") -> dict[int, int]:
         r.u16(); r.u8(); r.u32(); r.u32(); r.u32()
         r.u8(); r.u8()
         legends[item_id] = r.u8()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        r.u16()
+        skip_item_tail(r)
     return legends
 
 
@@ -5569,7 +5701,7 @@ def run(port: int, account: str) -> bool:
         uid = r.u64()
         item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
         r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
         items.append((item_id, count))
     potions = next((c for i, c in items if i == EXP_POTION), 0)
     gems = next((c for i, c in items if i == FORMATION_GEM), 0)
@@ -16842,6 +16974,213 @@ def run(port: int, account: str) -> bool:
         f"badge={da_snap2['badge']}->{da_snap3['badge']}->{da_snap4['badge']} "
         f"list3={da_list3}/{da_list3_tail} again={da_day1_again}")
     da.close()
+
+    # 28aa. M41 Z 纯晶 (PM_ZEquipManager / PM_LayerGerZEquipGrow /
+    # PM_LayerGerZEquipRefine): 0x29c2/0x29c4 -> 0x29c3 candidate roll (1/10),
+    # 0x29c5 -> 0x29c6 confirm/cancel and 0x29c0 -> 0x29c1 crystal star advance
+    # (17401 x6 -> 17501 x1 + 10,000,000 金币).
+    ze = login_extra(account + "ze")
+    mail_draw(ze, mail_grant(ze, MAIL_BOX, MAIL_TID, "ze crystals",
+                             Z_EQUIP_BASE_ITEM, 6))
+    mail_draw(ze, mail_grant(ze, MAIL_BOX, MAIL_TID, "ze refine stones",
+                             Z_EQUIP_REFINE_ITEM, 60))
+    ze_attrs0 = bag_z_attrs(ze).get(Z_EQUIP_BASE_ITEM, [])
+    ze_query0 = zequip_refine_attr(ze, Z_EQUIP_BASE_ITEM)
+    ze_bad_target = zequip_refine_attr(ze, 9999)
+    ze_bad_slot0 = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 0, 1)
+    ze_bad_slot5 = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 5, 1)
+    ze_bad_count = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 1, 3)
+    ze_bad_confirm = zequip_confirm_attr(ze, Z_EQUIP_BASE_ITEM, 1)
+    ze_bag_bad = dict(bag_items(ze))
+    failures += not step(
+        "M41 cs_zequip_refine_attr/refine validate item, slot, count and "
+        "pending state without spending 20134",
+        len(ze_attrs0) == Z_EQUIP_ATTR_SLOTS
+        and [row[0] for row in ze_attrs0] == [1, 2, 3, 4]
+        and all(row[1] in Z_EQUIP_ATTR_TYPES and row[2] > 0
+                for row in ze_attrs0)
+        and ze_query0 == (Z_EQUIP_REFINE_OK, (Z_EQUIP_BASE_ITEM, [], 0), True)
+        and ze_bad_target == (Z_EQUIP_REFINE_INVALID, None, True)
+        and ze_bad_slot0 == (Z_EQUIP_REFINE_BAD_SLOT, None, True)
+        and ze_bad_slot5 == (Z_EQUIP_REFINE_BAD_SLOT, None, True)
+        and ze_bad_count == (Z_EQUIP_REFINE_BAD_SLOT, None, True)
+        and ze_bad_confirm == (Z_EQUIP_CONFIRM_INVALID, True)
+        and ze_bag_bad.get(Z_EQUIP_BASE_ITEM) == 6
+        and ze_bag_bad.get(Z_EQUIP_REFINE_ITEM) == 60,
+        f"attrs0={ze_attrs0} query0={ze_query0} bad=({ze_bad_target},"
+        f"{ze_bad_slot0},{ze_bad_slot5},{ze_bad_count},{ze_bad_confirm}) "
+        f"bag={ {k: ze_bag_bad.get(k) for k in (Z_EQUIP_BASE_ITEM, Z_EQUIP_REFINE_ITEM)} }")
+
+    ze.pushes.clear()
+    ze_ref1 = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 1, 1)
+    ze_ref1_frames = [f.cmd for f in ze.pushes]
+    ze_bag1 = dict(bag_items(ze))
+    ze_attrs_before = bag_z_attrs(ze).get(Z_EQUIP_BASE_ITEM, [])
+    ze_pending1 = zequip_refine_attr(ze, Z_EQUIP_BASE_ITEM)
+    ze_confirm_bad = zequip_confirm_attr(ze, Z_EQUIP_BASE_ITEM, 2)
+    ze_conflict = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 2, 1)
+    ze_bag_conflict = dict(bag_items(ze))
+    failures += not step(
+        "M41 cs_zequip_refine count 1 rolls one candidate, costs 5 x 20134 "
+        "and 0x29c2 replays it for the overlay",
+        ze_ref1[0] == Z_EQUIP_REFINE_OK and ze_ref1[2]
+        and ze_ref1[1] is not None
+        and ze_ref1[1][0] == Z_EQUIP_BASE_ITEM
+        and len(ze_ref1[1][1]) == 1 and ze_ref1[1][2] == 1
+        and ze_ref1[1][1][0][0] == 1
+        and ze_ref1[1][1][0][1] in Z_EQUIP_ATTR_TYPES
+        and ze_ref1[1][1][0][2] > 0
+        and 0x2976 in ze_ref1_frames
+        and ze_bag1.get(Z_EQUIP_REFINE_ITEM) == 55
+        and ze_attrs_before == ze_attrs0
+        and ze_pending1 == ze_ref1
+        and ze_confirm_bad == (Z_EQUIP_CONFIRM_INVALID, True)
+        and ze_conflict == (Z_EQUIP_REFINE_BAD_SLOT, None, True)
+        and ze_bag_conflict.get(Z_EQUIP_REFINE_ITEM) == 55,
+        f"ref1={ze_ref1} frames={[hex(c) for c in ze_ref1_frames]} "
+        f"stones={ze_bag1.get(Z_EQUIP_REFINE_ITEM)} "
+        f"pending={ze_pending1} confirm_bad={ze_confirm_bad} "
+        f"conflict={ze_conflict}")
+
+    ze.pushes.clear()
+    ze_confirm1 = zequip_confirm_attr(ze, Z_EQUIP_BASE_ITEM, 1)
+    ze_confirm1_frames = [f.cmd for f in ze.pushes]
+    ze_attrs1 = bag_z_attrs(ze).get(Z_EQUIP_BASE_ITEM, [])
+    ze_query1 = zequip_refine_attr(ze, Z_EQUIP_BASE_ITEM)
+    ze_ref1_candidate = ze_ref1[1][1][0] if ze_ref1[1] is not None else None
+    failures += not step(
+        "M41 cs_zequip_confirm_attr choice 1 applies the rolled candidate to "
+        "slot 1, pre-pushes 0x2984 and clears the pending roll",
+        ze_confirm1 == (Z_EQUIP_CONFIRM_OK, True)
+        and 0x2984 in ze_confirm1_frames
+        and len(ze_attrs1) == Z_EQUIP_ATTR_SLOTS
+        and ze_ref1_candidate is not None
+        and ze_attrs1[0] == ze_ref1_candidate
+        and ze_attrs1[1:] == ze_attrs0[1:]
+        and ze_query1 == (Z_EQUIP_REFINE_OK, (Z_EQUIP_BASE_ITEM, [], 0), True),
+        f"confirm1={ze_confirm1} frames={[hex(c) for c in ze_confirm1_frames]} "
+        f"attrs1={ze_attrs1} attrs0={ze_attrs0} query1={ze_query1}")
+
+    ze.pushes.clear()
+    ze_ref10 = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 1, 10)
+    ze_ref10_frames = [f.cmd for f in ze.pushes]
+    ze_bag10 = dict(bag_items(ze))
+    ze_pending10 = zequip_refine_attr(ze, Z_EQUIP_BASE_ITEM)
+    ze_conflict10 = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 2, 1)
+    ze_bag_conflict10 = dict(bag_items(ze))
+    failures += not step(
+        "M41 cs_zequip_refine count 10 rolls ten candidates, costs 50 x 20134 "
+        "and refuses a second roll until confirmed",
+        ze_ref10[0] == Z_EQUIP_REFINE_OK and ze_ref10[2]
+        and ze_ref10[1] is not None and len(ze_ref10[1][1]) == 10
+        and [row[0] for row in ze_ref10[1][1]] == list(range(1, 11))
+        and all(row[1] in Z_EQUIP_ATTR_TYPES and row[2] > 0
+                for row in ze_ref10[1][1])
+        and ze_ref10[1][2] == 1
+        and 0x2976 in ze_ref10_frames
+        and ze_bag10.get(Z_EQUIP_REFINE_ITEM) == 5
+        and ze_pending10 == ze_ref10
+        and ze_conflict10 == (Z_EQUIP_REFINE_BAD_SLOT, None, True)
+        and ze_bag_conflict10.get(Z_EQUIP_REFINE_ITEM) == 5,
+        f"ref10={ze_ref10} frames={[hex(c) for c in ze_ref10_frames]} "
+        f"stones={ze_bag10.get(Z_EQUIP_REFINE_ITEM)} pending={ze_pending10} "
+        f"conflict={ze_conflict10}")
+
+    ze.pushes.clear()
+    ze_confirm10 = zequip_confirm_attr(ze, Z_EQUIP_BASE_ITEM, 10)
+    ze_confirm10_frames = [f.cmd for f in ze.pushes]
+    ze_attrs10 = bag_z_attrs(ze).get(Z_EQUIP_BASE_ITEM, [])
+    ze_ref10_candidate = ze_ref10[1][1][9] if ze_ref10[1] is not None else None
+    ze_query10 = zequip_refine_attr(ze, Z_EQUIP_BASE_ITEM)
+    ze_short = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 2, 10)
+    failures += not step(
+        "M41 cs_zequip_confirm_attr choice 10 applies candidate 10 and a "
+        "short 20134 stack answers refine status 3",
+        ze_confirm10 == (Z_EQUIP_CONFIRM_OK, True)
+        and 0x2984 in ze_confirm10_frames
+        and ze_ref10_candidate is not None
+        and len(ze_attrs10) == Z_EQUIP_ATTR_SLOTS
+        and ze_ref10_candidate[0] == 10
+        and ze_attrs10[0] == (1, ze_ref10_candidate[1],
+                              ze_ref10_candidate[2])
+        and ze_attrs10[1:] == ze_attrs1[1:]
+        and ze_query10 == (Z_EQUIP_REFINE_OK, (Z_EQUIP_BASE_ITEM, [], 0), True)
+        and ze_short == (Z_EQUIP_REFINE_NO_MATERIAL, None, True),
+        f"confirm10={ze_confirm10} attrs10={ze_attrs10} "
+        f"candidate={ze_ref10_candidate} query10={ze_query10} "
+        f"short={ze_short}")
+
+    ze_cancel_ref = zequip_refine(ze, Z_EQUIP_BASE_ITEM, 2, 1)
+    ze_cancel = zequip_confirm_attr(ze, Z_EQUIP_BASE_ITEM, 0)
+    ze_attrs_cancel = bag_z_attrs(ze).get(Z_EQUIP_BASE_ITEM, [])
+    ze_query_cancel = zequip_refine_attr(ze, Z_EQUIP_BASE_ITEM)
+    failures += not step(
+        "M41 cs_zequip_confirm_attr choice 0 discards a pending roll and "
+        "keeps the current attributes",
+        ze_cancel_ref[0] == Z_EQUIP_REFINE_OK
+        and ze_cancel == (Z_EQUIP_CONFIRM_OK, True)
+        and ze_attrs_cancel == ze_attrs10
+        and ze_query_cancel == (Z_EQUIP_REFINE_OK, (Z_EQUIP_BASE_ITEM, [], 0),
+                                True),
+        f"res={ze_cancel_ref} cancel={ze_cancel} "
+        f"attrs={ze_attrs_cancel}/{ze_attrs10} query={ze_query_cancel}")
+
+    ze_snap0 = role_snapshot(ze)
+    ze_adv_bad = zequip_advance(ze, 9999, [9999] * 5)
+    ze_adv_wrong = zequip_advance(
+        ze, Z_EQUIP_BASE_ITEM,
+        [Z_EQUIP_BASE_ITEM] * 4 + [Z_EQUIP_REFINE_ITEM])
+    ze_adv_short = zequip_advance(ze, Z_EQUIP_BASE_ITEM, [Z_EQUIP_BASE_ITEM] * 4)
+    ze_adv_no_gold = zequip_advance(
+        ze, Z_EQUIP_BASE_ITEM, [Z_EQUIP_BASE_ITEM] * 5)
+    ze_bag_adv_bad = dict(bag_items(ze))
+    failures += not step(
+        "M41 cs_zequip_advance refuses unknown target 1, wrong/short cost 2 "
+        "and missing 10,000,000 coin 3 without consuming crystals",
+        ze_adv_bad == (Z_EQUIP_ADVANCE_INVALID, True)
+        and ze_adv_wrong == (Z_EQUIP_ADVANCE_NO_MATERIAL, True)
+        and ze_adv_short == (Z_EQUIP_ADVANCE_NO_MATERIAL, True)
+        and ze_adv_no_gold == (Z_EQUIP_ADVANCE_NO_GOLD, True)
+        and ze_bag_adv_bad.get(Z_EQUIP_BASE_ITEM) == 6
+        and ze_bag_adv_bad.get(Z_EQUIP_AIM_ITEM, 0) == 0
+        and ze_bag_adv_bad.get(Z_EQUIP_REFINE_ITEM, 0) == 0
+        and ze_snap0["coin"] < Z_EQUIP_ADVANCE_GOLD,
+        f"adv=({ze_adv_bad},{ze_adv_wrong},{ze_adv_short},{ze_adv_no_gold}) "
+        f"bag={ {k: ze_bag_adv_bad.get(k, 0) for k in (Z_EQUIP_BASE_ITEM, Z_EQUIP_AIM_ITEM, Z_EQUIP_REFINE_ITEM)} } "
+        f"coin={ze_snap0['coin']}")
+
+    mail_draw(ze, mail_grant(ze, MAIL_BOX, MAIL_TID, "ze gold",
+                             20007, Z_EQUIP_ADVANCE_GOLD))
+    ze_snap_gold = role_snapshot(ze)
+    ze.pushes.clear()
+    ze_adv_ok = zequip_advance(ze, Z_EQUIP_BASE_ITEM,
+                               [Z_EQUIP_BASE_ITEM] * 5)
+    ze_adv_frames = [f.cmd for f in ze.pushes]
+    ze_bag_after = dict(bag_items(ze))
+    ze_snap_after = role_snapshot(ze)
+    ze_attrs_aim = bag_z_attrs(ze).get(Z_EQUIP_AIM_ITEM, [])
+    ze_query_aim = zequip_refine_attr(ze, Z_EQUIP_AIM_ITEM)
+    failures += not step(
+        "M41 cs_zequip_advance consumes 1 target + 5 copies of 17401 and "
+        "10,000,000 coin, grants 17501 with 4 attrs and pre-pushes 0x2984",
+        ze_adv_ok == (Z_EQUIP_ADVANCE_OK, True)
+        and 0x2984 in ze_adv_frames
+        and ze_bag_after.get(Z_EQUIP_BASE_ITEM, 0) == 0
+        and ze_bag_after.get(Z_EQUIP_AIM_ITEM) == 1
+        and ze_snap_after["coin"]
+        == ze_snap_gold["coin"] - Z_EQUIP_ADVANCE_GOLD
+        and len(ze_attrs_aim) == Z_EQUIP_ATTR_SLOTS
+        and [row[0] for row in ze_attrs_aim] == [1, 2, 3, 4]
+        and ze_attrs_aim[0] == ze_attrs_cancel[0]
+        and all(row[1] in Z_EQUIP_ATTR_TYPES and row[2] > 0
+                for row in ze_attrs_aim)
+        and ze_query_aim == (Z_EQUIP_REFINE_OK, (Z_EQUIP_AIM_ITEM, [], 0),
+                             True),
+        f"adv={ze_adv_ok} frames={[hex(c) for c in ze_adv_frames]} "
+        f"bag={(ze_bag_after.get(Z_EQUIP_BASE_ITEM, 0), ze_bag_after.get(Z_EQUIP_AIM_ITEM))} "
+        f"coin={ze_snap_gold['coin']}->{ze_snap_after['coin']} "
+        f"attrs={ze_attrs_aim}/{ze_attrs_cancel} query={ze_query_aim}")
+    ze.close()
 
     viewer.close()
     client.close()

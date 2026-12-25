@@ -585,6 +585,14 @@ int SelfTest() {
          "cs_daily_get_list reply is 0x2AFA");
   expect(pkq::ResponseCommandFor(0x2AFD) == 0x2AFE,
          "cs_daily_draw reply is 0x2AFE");
+  expect(pkq::ResponseCommandFor(0x29C0) == 0x29C1,
+         "cs_zequip_advance reply is 0x29C1");
+  expect(pkq::ResponseCommandFor(0x29C2) == 0x29C3,
+         "cs_zequip_refine_attr reply is 0x29C3");
+  expect(pkq::ResponseCommandFor(0x29C4) == 0x29C3,
+         "cs_zequip_refine reply is 0x29C3");
+  expect(pkq::ResponseCommandFor(0x29C5) == 0x29C6,
+         "cs_zequip_confirm_attr reply is 0x29C6");
   expect(pkq::ResponseCommandFor(0x27A0) == 0x27A1,
          "cs_exclue_equip_flag reply is 0x27A1");
   expect(pkq::ResponseCommandFor(0x2985) == 0x2986,

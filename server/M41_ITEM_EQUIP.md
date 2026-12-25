@@ -1,6 +1,6 @@
 # M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级与日常奖励面板（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -39,12 +39,15 @@
 > 切片 24 新增 schema v69（`role.daily_reward_claimed_day` / `daily_reward_generic_id` /
 > `daily_reward_title_mask` + v68→v69 条件 ADD COLUMN 迁移），
 > `cs_daily_get_list 0x2AF9 → 0x2AFA` 与 `cs_daily_draw 0x2AFD → 0x2AFE` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **510 PASS**、`persistence_check` **409 PASS**
+> 切片 25 新增 schema v70（`item_z_attr` / `item_z_refine` 两表 + v69→v70 幂等 CREATE TABLE 迁移），
+> `cs_zequip_advance 0x29C0 → 0x29C1`、`cs_zequip_refine_attr 0x29C2` 与 `cs_zequip_refine 0x29C4 → 0x29C3`、
+> `cs_zequip_confirm_attr 0x29C5 → 0x29C6` 改为真实 handler（Z 纯晶 Type 95 拆行 + ItemData 属性行）。
+> 当前断言基线：`vertical_slice` **518 PASS**、`persistence_check` **416 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条）、
-> `stub_report --no-log` **328 implemented / 928 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条）、
+> `stub_report --no-log` **332 implemented / 924 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1203,11 +1206,75 @@
     钻石保留；`generic_id=30` → 次行 31 与 `generic_id=90` → 31 回绕；schema v69。
 - 参见 `M15_LEGACY_SIGN.md`（旧签到是另一套 `0x50DD..0x50E1` 命令，勿混淆）。
 
-## 30. 遗留 / 待办
+## 30. 切片 25：Z 纯晶升阶/精炼（`cs_zequip_advance 0x29C0` → `0x29C1`、`cs_zequip_refine_attr 0x29C2` / `cs_zequip_refine 0x29C4` → `0x29C3`、`cs_zequip_confirm_attr 0x29C5` → `0x29C6`）
+
+- **反编译依据**：
+  - `PM_ZEquipManager::cs_zequip_advance @0x1d434fc` 写 `{u64 itemUID, u16 count,
+    count×u64 costUID, u64 gerID}`，应答 `sc_zequip_advance @0x1d4361c` 读
+    `{u8 status}`：0 成功；1..6 分别显示 `21200139/21200140/21200141/21200142/
+    21200143/23000424`。`PM_LayerZEquipUpgrade::onConfirm` 固定传 5 个 costUID
+    （`xml/zequip_ger_upgrade` 的 `need_id1=同款纯晶 × need_num1=5`）与
+    `getItemGerID`，`onResetWnd` 读 `aim_id/need_idN/need_numN`，金币行
+    `need_id2=20007`。
+  - `cs_zequip_refine_attr @0x1d42f50` 只带 `{u64 itemUID}`；`cs_zequip_refine
+    @0x1d42e58` 带 `{u64 itemUID, u8 slot, u8 count}`，两者都等 `0x29c3`。
+    `sc_zequip_refine_attr @0x1d4301c` 读 `{u8 status}`，0 时继续
+    `{u64 itemUID, u16 n, n×TK_ZItemAttribute{u8 slotIndex,u8 serverAttr,u32 value},
+    u8 oldSlot}`；失败 1..4 显示 `21200136/21200137/21200138/50000038`。候选行的
+    `slotIndex` 是 1..10 的选择序号，`oldSlot` 是目标属性槽 1..4
+    （`PM_LayerGerZEquipRefineAttr` 的 `onButtonClick2` 取候选 byte 存 `+0x304`）。
+  - `PM_LayerGerZEquipRefine::onResetWnd` 用 `ItemData+0x78` 的 4 条属性渲染
+    `PM_NodeZEquipAttr`，`onControlButton1/2` 发 `cs_zequip_refine(uid, slot, 1|10)`；
+    `PM_LayerGerZEquipGrow::gotoPage(2)` 打开精炼页时调 `cs_zequip_refine_attr`
+    恢复未确认的候选。`commonconfig` 给出 `zequip_refine_costid=20134`、
+    `zequip_refine_costnum=5`（十连 50）。
+  - `cs_zequip_confirm_attr @0x1d432d4` 写 `{u64 itemUID, u8 choice}`，应答
+    `0x29c6 {u8 status}`：0 成功；1/2 分别显示 `21200134/21200135`；choice 0
+    是取消（`onControlButton2` 传 0）。
+- **服务端实现**：
+  - `Catalog` 新增 `xml/zequip_ger_upgrade`（9 行）解析与 `FindZEquipUpgrade`，
+    `commonconfig` 读取 `zequip_refine_costid/costnum`，日志输出
+    `9 z-equip upgrade rows, refine cost item=20134 x5`。
+  - schema v70：`item_z_attr(role_id,item_id,slot,attr_type,attr_value)` 保存已确认的
+    槽位覆盖；`item_z_refine(role_id,item_id,slot,choices)` 保存待确认候选（文本
+    `idx:type:value;...`）；`SaveRole` 事务内整表重写，`LoadRoleBy*` 读回并清理无主行。
+  - Type-95 纯晶沿用 Type-94/105 的 `WriteItemBag` 拆份行（每份 1-count 行，
+    `PlaneCopyUid` 合成 uid），并在 `WriteItemRecord`/`WriteEquipRecord` 的
+    attributeCount 处写入 4 条 `(slot, serverAttr, value)`（槽 1..4 各有确定性的
+    默认属性；XML 配表没有随机范围，默认值按 itemID/star/slot 推导，精炼确认后以
+    DB 覆盖值替换对应槽）。
+  - `OnZEquipAdvance` 校验 Type-95 目标、`need_num1` 个同款 costUID、
+    `1 + need_num1` 份持有量（17401 共 6 份）与 `need_num2` 金币（20007→role.gold），
+    状态 0/1 非法/2 材料不符或不足/3 金币不足/4 存在未确认精炼/5 保存失败/6 参数错；
+    成功后消耗并发放 `aim_num` 个 `aim_id`，把装备行与已精炼槽位覆盖迁移到新 itemID，
+    快照回滚失败，成功 pre-push 0x2984（+0x296D）与 0x277D/0x277F/0x27C3。
+  - `OnZEquipRefineAttr` 无待确认时回 `{0,u64 item, u16 0, u8 0}`，有待确认时回放
+    `choices` 与旧槽；`OnZEquipRefine` 校验 slot 1..4、count 1/10、无 pending、
+    材料 `20134 × costnum × count`，生成 1/10 条候选（首字节为 1..N 选择序号），
+    存 `item_z_refine` 并 pre-push 0x2976，状态 0/1 非法物品/2 槽位或状态非法/3
+    材料不足/4 保存失败；`OnZEquipConfirmAttr` choice 0 清 pending 回 0，
+    choice 1..N 把对应候选写入 `oldSlot`、清 pending 并 pre-push 0x2984，状态 0/1
+    非法选择或待确认/2 保存失败。
+- **测试**：
+  - `vertical_slice.py`（新增 8 条，位于脚本末尾）：默认四槽属性与 0x29C2 空 pending；
+    非法物品/槽/次数/确认不扣材料；单次精炼扣 5 颗、候选 1 回放、二次精炼被 pending
+    挡住；确认写入槽 1 并 pre-push 0x2984；十连扣 50 颗、十候选 1..10；确认第 10 条
+    写槽 1、缺料回 3；choice 0 取消不改属性；升阶拒绝 1/2/2/3；补给 10,000,000 金币
+    后 17401×6→17501×1、金币扣净、保留精炼槽 1 覆盖并 pre-push 0x2984。
+  - `persistence_check.py` phase 111（7 条）：初始四槽与拒绝码；单次精炼/确认落库；
+    十连候选经 SIGKILL 仍由 0x29C2 回放并确认写入 `item_z_attr`；再次 SIGKILL 槽 1
+    保留且缺金币升阶回 3；补金币后 17401×6+10,000,000→17501、覆盖迁移到新 itemID
+    且 `item_z_attr` 重键；最终 SIGKILL 后 17501 与属性保留、重放升阶回 1、schema v70。
+  - 同步修正测试解析器：`vertical_slice.py`/`persistence_check.py` 的背包与
+    `sc_item_equip` 读取均跳过真实 `attributeCount` 行（不再假设恒为 0），Type-95
+    拆份行与属性记录不再打乱后续行。
+- 参见 `M7_PERSISTENCE.md`（v70 `item_z_attr`/`item_z_refine`）。
+
+## 31. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 928 条协议桩只登记、不批量实施。
+- B8 剩余 924 条协议桩只登记、不批量实施。

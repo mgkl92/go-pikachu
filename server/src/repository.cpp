@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 69;
+constexpr int kSchemaVersion = 70;
 
 namespace {
 
@@ -1507,6 +1507,32 @@ bool Repository::Migrate() {
     version = 69;
     if (!SetUserVersion(version)) return false;
   }
+  // v69 -> v70: Z 纯晶属性与精炼候选 (M41 切片 25, PM_ZEquipManager
+  // 0x29C0/0x29C2/0x29C4/0x29C5). `item_z_attr` stores only refined slot
+  // overrides (missing slots use the deterministic four-slot default);
+  // `item_z_refine` stores the pending 1/10-candidate roll exactly as the
+  // client's TK_ZItemAttribute stream.
+  if (version < 70) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS item_z_attr("
+              "role_id INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "slot INTEGER NOT NULL,"
+              "attr_type INTEGER NOT NULL,"
+              "attr_value INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, item_id, slot))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS item_z_refine("
+              "role_id INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "slot INTEGER NOT NULL,"
+              "choices TEXT NOT NULL,"
+              "PRIMARY KEY(role_id, item_id))")) {
+      return false;
+    }
+    version = 70;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1641,6 +1667,8 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadItemLegends(&role);
   LoadItemExps(&role);
   LoadItemRankOverTims(&role);
+  LoadItemZAttrs(&role);
+  LoadItemZRefines(&role);
   LoadMedals(&role);
   LoadMedalStates(&role);
   LoadMedalTasks(&role);
@@ -2173,6 +2201,166 @@ bool Repository::LoadItemExps(Role* role) {
     role->item_exps[item_id] = static_cast<uint32_t>(raw_exp);
   }
   if (pruned) role->item_exps_dirty = true;
+  return true;
+}
+
+namespace {
+
+std::string EncodeZRefineChoices(const std::vector<ZEquipAttr>& choices) {
+  std::string out;
+  for (const ZEquipAttr& attr : choices) {
+    if (!out.empty()) out.push_back(';');
+    out += std::to_string(static_cast<unsigned>(attr.slot));
+    out.push_back(':');
+    out += std::to_string(static_cast<unsigned>(attr.type));
+    out.push_back(':');
+    out += std::to_string(static_cast<unsigned>(attr.value));
+  }
+  return out;
+}
+
+bool DecodeZRefineChoices(const std::string& text,
+                          std::vector<ZEquipAttr>* out) {
+  out->clear();
+  if (text.empty() || text.size() > 4096) return false;
+  size_t start = 0;
+  while (start <= text.size()) {
+    const size_t end = text.find(';', start);
+    const std::string token = text.substr(
+        start, end == std::string::npos ? std::string::npos : end - start);
+    if (token.empty()) return false;
+    unsigned slot = 0;
+    unsigned type = 0;
+    unsigned long long value = 0;
+    if (std::sscanf(token.c_str(), "%u:%u:%llu", &slot, &type, &value) != 3) {
+      return false;
+    }
+    if (slot == 0 || slot > 20 || type == 0 || type > 0xFF ||
+        value == 0 || value > 0xFFFFFFFFULL) {
+      return false;
+    }
+    out->push_back(ZEquipAttr{static_cast<uint8_t>(slot),
+                              static_cast<uint8_t>(type),
+                              static_cast<uint32_t>(value)});
+    if (out->size() > 20) return false;
+    if (end == std::string::npos) break;
+    start = end + 1;
+  }
+  return !out->empty();
+}
+
+}  // namespace
+
+bool Repository::SaveItemZAttrs(const Role& role) {
+  if (!role.item_z_attrs_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM item_z_attr WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [item_id, attrs] : role.item_z_attrs) {
+    if (role.FindItem(item_id) == nullptr) continue;
+    for (const ZEquipAttr& attr : attrs) {
+      if (attr.type == 0 || attr.value == 0) continue;
+      if (attr.slot < 1 || attr.slot > 4) continue;
+      Statement insert(db_,
+                       "INSERT INTO item_z_attr(role_id,item_id,slot,"
+                       "attr_type,attr_value) VALUES(?1,?2,?3,?4,?5)");
+      insert.BindInt64(1, role.id);
+      insert.BindInt64(2, item_id);
+      insert.BindInt(3, attr.slot);
+      insert.BindInt(4, attr.type);
+      insert.BindInt64(5, static_cast<int64_t>(attr.value));
+      if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadItemZAttrs(Role* role) {
+  Statement stmt(db_,
+                 "SELECT item_id,slot,attr_type,attr_value FROM item_z_attr "
+                 "WHERE role_id=?1 ORDER BY item_id,slot");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t raw_item = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t raw_slot = sqlite3_column_int64(stmt.stmt, 1);
+    const int64_t raw_type = sqlite3_column_int64(stmt.stmt, 2);
+    const int64_t raw_value = sqlite3_column_int64(stmt.stmt, 3);
+    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || raw_slot < 1 ||
+        raw_slot > 4 || raw_type < 1 || raw_type > 0xFF || raw_value <= 0 ||
+        raw_value > 0xFFFFFFFFLL) {
+      pruned = true;
+      continue;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(raw_item);
+    if (role->FindItem(item_id) == nullptr) {
+      pruned = true;
+      continue;
+    }
+    role->item_z_attrs[item_id][static_cast<size_t>(raw_slot - 1)] =
+        ZEquipAttr{static_cast<uint8_t>(raw_slot),
+                   static_cast<uint8_t>(raw_type),
+                   static_cast<uint32_t>(raw_value)};
+  }
+  if (pruned) role->item_z_attrs_dirty = true;
+  return true;
+}
+
+bool Repository::SaveItemZRefines(const Role& role) {
+  if (!role.item_z_refines_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM item_z_refine WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [item_id, pending] : role.item_z_refines) {
+    if (role.FindItem(item_id) == nullptr) continue;
+    if (pending.slot < 1 || pending.slot > 4 || pending.choices.empty()) {
+      continue;
+    }
+    Statement insert(db_,
+                     "INSERT INTO item_z_refine(role_id,item_id,slot,choices) "
+                     "VALUES(?1,?2,?3,?4)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt64(2, item_id);
+    insert.BindInt(3, pending.slot);
+    insert.BindText(4, EncodeZRefineChoices(pending.choices));
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
+bool Repository::LoadItemZRefines(Role* role) {
+  Statement stmt(db_,
+                 "SELECT item_id,slot,choices FROM item_z_refine "
+                 "WHERE role_id=?1 ORDER BY item_id");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t raw_item = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t raw_slot = sqlite3_column_int64(stmt.stmt, 1);
+    const unsigned char* choices_text =
+        sqlite3_column_text(stmt.stmt, 2);
+    std::vector<ZEquipAttr> choices;
+    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || raw_slot < 1 ||
+        raw_slot > 4 || choices_text == nullptr ||
+        !DecodeZRefineChoices(
+            reinterpret_cast<const char*>(choices_text), &choices)) {
+      pruned = true;
+      continue;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(raw_item);
+    if (role->FindItem(item_id) == nullptr) {
+      pruned = true;
+      continue;
+    }
+    role->item_z_refines[item_id] =
+        ZEquipPendingRefine{static_cast<uint8_t>(raw_slot),
+                            std::move(choices)};
+  }
+  if (pruned) role->item_z_refines_dirty = true;
   return true;
 }
 
@@ -2805,6 +2993,8 @@ bool Repository::SaveRole(Role& role) {
   const bool item_legends_ok = SaveItemLegends(role);
   const bool item_exps_ok = SaveItemExps(role);
   const bool item_rank_over_tims_ok = SaveItemRankOverTims(role);
+  const bool item_z_attrs_ok = SaveItemZAttrs(role);
+  const bool item_z_refines_ok = SaveItemZRefines(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
@@ -2834,7 +3024,8 @@ bool Repository::SaveRole(Role& role) {
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !equips_ok || !item_levels_ok || !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
-      !item_exps_ok || !item_rank_over_tims_ok || !clears_ok ||
+      !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
+      !item_z_refines_ok || !clears_ok ||
       !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
@@ -2856,6 +3047,8 @@ bool Repository::SaveRole(Role& role) {
   role.item_legends_dirty = false;
   role.item_exps_dirty = false;
   role.item_rank_over_tims_dirty = false;
+  role.item_z_attrs_dirty = false;
+  role.item_z_refines_dirty = false;
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;

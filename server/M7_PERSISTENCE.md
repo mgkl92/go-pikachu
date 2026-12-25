@@ -70,13 +70,15 @@
 | `item_legend` (v66) | `role_id`, `item_id`, `legend_level` (1..5)；PK `(role_id,item_id)` | M41 切片 10 `cs_legend_uprank 0x29B0` 成功后 `Role::SetItemLegendLevel` + `item_legends_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemLegends` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x62`；`ConsumeItem`/膜拜装备消耗归零与传奇锻造重键同步维护；v65→v66 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 96 / v65→v66 fixture |
 | `item_exp` (v67) | `role_id`, `item_id`, `item_exp` (u32，默认 0 隐含不存行)；PK `(role_id,item_id)` | M41 切片 12 `cs_item_stone_uprank 0x29A8` 成功后 `Role::SetItemExp` + `item_exps_dirty`（经验相加并在 `item_level` 写重算 level）并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemExps` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x5c`；`ConsumeItem` 归零与神赐锻造重键同步维护；M41 切片 16 `cs_item_eat 0x2989` 成功后写入按 `treasure_exp` 阈值封顶的 exp；M41 切片 15 `cs_stone_eat 0x2992` 成功后写入累加并封顶的 exp（目标等级由 `item_level` 同步保存）；v66→v67 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 98 / v66→v67 fixture |
 | `item_rank_over_tim` (v68) | `role_id`, `item_id`, `rank_over_tim` (u32 累计经验，默认 0 隐含不存行)；PK `(role_id,item_id)` | M41 切片 14 `cs_item_up_rank_pink 0x29B6` 成功后 `Role::SetItemRankOverTim` + `item_rank_over_tims_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemRankOverTims` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x4c`；`ConsumeItem`、膜拜装备消耗及神赐/传奇/符文传奇锻造重键同步维护；v67→v68 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 100 / v67→v68 fixture |
+| `item_z_attr` (v70) | `role_id`, `item_id`, `slot` (1..4), `attr_type`, `attr_value`；PK `(role_id,item_id,slot)` | M41 切片 25 `cs_zequip_confirm_attr 0x29C5` 成功后 `Role::SetItemZAttr` + `item_z_attrs_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemZAttrs` 清理非法/无主行并标脏；`WriteItemRecord`/`WriteEquipRecord` 对 Type-95 输出 4 槽（无覆盖槽走确定性默认）；升阶时旧 itemID 覆盖迁移到 `aim_id`；v69→v70 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 111 / v69→v70 fixture |
+| `item_z_refine` (v70) | `role_id`, `item_id`, `slot` (1..4), `choices` TEXT（`idx:type:value;...`）；PK `(role_id,item_id)` | M41 切片 25 `cs_zequip_refine 0x29C4` 成功后 `Role::SetZPendingRefine` + `item_z_refines_dirty` 并 `SaveRole`；`cs_zequip_confirm_attr` choice 0 清除、choice 1..N 写 `item_z_attr` 并清除；`cs_zequip_refine_attr 0x29C2` 重放待确认候选；`LoadItemZRefines` 解析校验并清理无主行；v69→v70 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 111 / v69→v70 fixture |
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 110，**409 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 111，**416 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
-v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*` 迁移，M41 单次/一键/精灵一键/
+v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine` 迁移，M41 单次/一键/精灵一键/
 装备附魔/粉色升星/装备升品/传奇锻造/完美精炼/传奇锻造进阶/神赐锻造/符文精炼升品/
 符文传奇锻造/粉色装备升品与 SIGKILL；phase 96 断言
 costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；phase 97 断言
@@ -99,7 +101,8 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 （phase 107 4 条：拒绝空/重复 4、未知/末级 2、零金币 5 不变，SQL 置金币 15000 后部分成功回 8 落库 3×3102 与 5000 金币，再置金币 55000 用 [3102] 合成 3201 扣 50000 落库，SIGKILL 后 3201/5000 金币保留、单枚 3201 回 3 与 v68 保留）；phase 108 断言无 schema 改动的飞机装备加载 `cs_plane_item_equip 0x5B09`
 （phase 108 2 条：空账号回 0 行，装备 23201@(6,2) 与 23202@(7,4) 后 0x5B0A 回两条 EquipRecord 且 DB `plane_equip` 行匹配，SIGKILL 后保留、额外失效行 (8,1,999999) 被过滤且不写库、v68 保持）；phase 109 断言无 schema 改动的专属装备升级 `cs_exclue_equip_flag 0x27A0` / `cs_exclue_equip_levelup 0x2985`
 （phase 109 5 条：拒绝 count0/错误 cost 1、未知目标 2、石头不足 3 且不写 `item_level`/`item_exp`；star4 两次成功 level2/exp10→level3/exp30、0x2984 预推、落库 `item`/`item_level`/`item_exp`；SIGKILL 后 level/exp/石头数/flag1 保留且缺料回 3；SQL 置 level100/exp113259 后回 4 不扣石头；再次 SIGKILL 后 level100/exp113259/flag1 保留、仍回 4、v68 保持）；phase 110 断言 v68→v69 日常奖励面板 `cs_daily_get_list 0x2AF9` / `cs_daily_draw 0x2AFD`
-（phase 110 7 条：非法 type 0/3 回 2、title 领取 reward_title[0] badge100 且重复回 3；type2 day1 20001/20002×3+1000 badge 落库 `role` 三列 `(day,1,1)`；SIGKILL 后 title/day 已领保留且都回 3、schema v69；SQL 回拨 day 与 generic=1 后滚动到 day2，领取发精灵 5130+20012×2+300 钻石、推 0x28EA、DB `ger.type_id=5130`、重复回 3；SIGKILL 后 day2/精灵/钻石保留；generic=30→31 与 generic=90→31 回绕；schema v69），末行
+（phase 110 7 条：非法 type 0/3 回 2、title 领取 reward_title[0] badge100 且重复回 3；type2 day1 20001/20002×3+1000 badge 落库 `role` 三列 `(day,1,1)`；SIGKILL 后 title/day 已领保留且都回 3、schema v69；SQL 回拨 day 与 generic=1 后滚动到 day2，领取发精灵 5130+20012×2+300 钻石、推 0x28EA、DB `ger.type_id=5130`、重复回 3；SIGKILL 后 day2/精灵/钻石保留；generic=30→31 与 generic=90→31 回绕；schema v69）；phase 111 断言 v69→v70 Z 纯晶 `cs_zequip_refine_attr/refine/confirm_attr/advance`
+（phase 111 7 条：初始四槽属性与非法 item/slot/count/pending 拒绝不扣 20134；单次精炼扣 5 颗、候选回放与确认写 `item_z_attr` 槽 1；十连候选落 `item_z_refine`；SIGKILL 后 0x29C2 回放十候选、确认 choice10 写槽 1 并清 pending、schema v70；第二次 SIGKILL 槽 1 保留且缺金币升阶回 3；补 10,000,000 金币后 17401×6→17501×1、精炼槽 1 覆盖迁移到 `item_z_attr` 新 itemID；最终 SIGKILL 后 17501/属性/金币保留、重放升阶回 1、schema v70），末行
 `ALL CHECKS PASSED`）。
 **任何 M7 改动都必须先让它和新断言一起绿。**
 

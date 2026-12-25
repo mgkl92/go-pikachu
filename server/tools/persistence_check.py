@@ -423,6 +423,19 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             DAILY_DAY1_BADGE,
                             read_daily_reward_list, daily_draw,
                             exclue_equip_flag, exclue_equip_levelup,
+                            skip_item_tail,
+                            bag_z_attrs, zequip_refine_attr, zequip_refine,
+                            zequip_confirm_attr, zequip_advance,
+                            Z_EQUIP_BASE_ITEM, Z_EQUIP_AIM_ITEM,
+                            Z_EQUIP_REFINE_ITEM, Z_EQUIP_ADVANCE_GOLD,
+                            Z_EQUIP_ATTR_TYPES, Z_EQUIP_ATTR_SLOTS,
+                            Z_EQUIP_REFINE_OK, Z_EQUIP_REFINE_INVALID,
+                            Z_EQUIP_REFINE_BAD_SLOT,
+                            Z_EQUIP_REFINE_NO_MATERIAL,
+                            Z_EQUIP_CONFIRM_OK, Z_EQUIP_CONFIRM_INVALID,
+                            Z_EQUIP_ADVANCE_OK, Z_EQUIP_ADVANCE_INVALID,
+                            Z_EQUIP_ADVANCE_NO_MATERIAL,
+                            Z_EQUIP_ADVANCE_NO_GOLD,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
@@ -474,7 +487,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 69
+SCHEMA_VERSION = 70
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -641,7 +654,7 @@ def bag_items(client: Client) -> list[tuple[int, int]]:
         r.u64()
         item_id = r.u16(); r.u16(); r.u8(); count = r.u32()
         r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
-        r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+        skip_item_tail(r)
         if item_id not in totals:
             order.append(item_id)
             totals[item_id] = 0
@@ -14539,6 +14552,238 @@ def main() -> int:
             f"list={da110_wrap90_list}/{da110_wrap90_tail} "
             f"version={da110_final_version}")
         da110_wrap90.close()
+
+        print("phase 111: M41 Z 纯晶 cs_zequip_refine_attr/refine/"
+              "confirm_attr/advance (0x29C0/0x29C2/0x29C4/0x29C5)")
+        ze111_acct = account + "ze111"
+        ze111 = login(args.port, ze111_acct)
+        ze111_uid = role_snapshot(ze111)["uid"]
+        mail_draw(ze111, mail_grant(ze111, MAIL_BOX, MAIL_TID,
+                                   "ze111 crystals", Z_EQUIP_BASE_ITEM, 6))
+        mail_draw(ze111, mail_grant(ze111, MAIL_BOX, MAIL_TID,
+                                   "ze111 stones", Z_EQUIP_REFINE_ITEM, 60))
+        ze111_attrs0 = bag_z_attrs(ze111).get(Z_EQUIP_BASE_ITEM, [])
+        ze111_q0 = zequip_refine_attr(ze111, Z_EQUIP_BASE_ITEM)
+        ze111_bad_target = zequip_refine_attr(ze111, 9999)
+        ze111_bad_slot = zequip_refine(ze111, Z_EQUIP_BASE_ITEM, 0, 1)
+        ze111_bad_count = zequip_refine(ze111, Z_EQUIP_BASE_ITEM, 1, 3)
+        ze111_bad_confirm = zequip_confirm_attr(ze111, Z_EQUIP_BASE_ITEM, 1)
+        ze111_bag0 = dict(bag_items(ze111))
+        failures += not step(
+            "Z crystal 17401 has four deterministic attrs, 0x29c2/0x29c4 "
+            "reject bad item/slot/count and 0x29c5 rejects a missing pending "
+            "roll without spending 20134",
+            len(ze111_attrs0) == Z_EQUIP_ATTR_SLOTS
+            and [row[0] for row in ze111_attrs0] == [1, 2, 3, 4]
+            and all(row[1] in Z_EQUIP_ATTR_TYPES and row[2] > 0
+                    for row in ze111_attrs0)
+            and ze111_q0 == (Z_EQUIP_REFINE_OK,
+                             (Z_EQUIP_BASE_ITEM, [], 0), True)
+            and ze111_bad_target == (Z_EQUIP_REFINE_INVALID, None, True)
+            and ze111_bad_slot == (Z_EQUIP_REFINE_BAD_SLOT, None, True)
+            and ze111_bad_count == (Z_EQUIP_REFINE_BAD_SLOT, None, True)
+            and ze111_bad_confirm == (Z_EQUIP_CONFIRM_INVALID, True)
+            and ze111_bag0.get(Z_EQUIP_BASE_ITEM) == 6
+            and ze111_bag0.get(Z_EQUIP_REFINE_ITEM) == 60,
+            f"attrs0={ze111_attrs0} query0={ze111_q0} bad=("
+            f"{ze111_bad_target},{ze111_bad_slot},{ze111_bad_count},"
+            f"{ze111_bad_confirm}) bag="
+            f"{(ze111_bag0.get(Z_EQUIP_BASE_ITEM), ze111_bag0.get(Z_EQUIP_REFINE_ITEM))}")
+
+        ze111.pushes.clear()
+        ze111_ref1 = zequip_refine(ze111, Z_EQUIP_BASE_ITEM, 1, 1)
+        ze111_ref1_frames = [f.cmd for f in ze111.pushes]
+        ze111_bag1 = dict(bag_items(ze111))
+        ze111_pending1 = zequip_refine_attr(ze111, Z_EQUIP_BASE_ITEM)
+        ze111_confirm1 = zequip_confirm_attr(ze111, Z_EQUIP_BASE_ITEM, 1)
+        ze111_attrs1 = bag_z_attrs(ze111).get(Z_EQUIP_BASE_ITEM, [])
+        ze111_q1 = zequip_refine_attr(ze111, Z_EQUIP_BASE_ITEM)
+        ze111_cand1 = ze111_ref1[1][1][0] if ze111_ref1[1] is not None else None
+        failures += not step(
+            "cs_zequip_refine count 1 costs 5 x 20134, 0x29c2 replays the "
+            "candidate and confirm choice 1 writes slot 1 (pre-push 0x2984)",
+            ze111_ref1[0] == Z_EQUIP_REFINE_OK and ze111_ref1[2]
+            and ze111_ref1[1] is not None
+            and ze111_ref1[1][0] == Z_EQUIP_BASE_ITEM
+            and len(ze111_ref1[1][1]) == 1 and ze111_ref1[1][2] == 1
+            and ze111_ref1[1][1][0][0] == 1
+            and ze111_ref1[1][1][0][1] in Z_EQUIP_ATTR_TYPES
+            and ze111_ref1[1][1][0][2] > 0
+            and 0x2976 in ze111_ref1_frames
+            and ze111_bag1.get(Z_EQUIP_REFINE_ITEM) == 55
+            and ze111_pending1 == ze111_ref1
+            and ze111_confirm1 == (Z_EQUIP_CONFIRM_OK, True)
+            and ze111_cand1 is not None and len(ze111_attrs1) == 4
+            and ze111_attrs1[0] == (1, ze111_cand1[1], ze111_cand1[2])
+            and ze111_attrs1[1:] == ze111_attrs0[1:]
+            and ze111_q1 == (Z_EQUIP_REFINE_OK,
+                             (Z_EQUIP_BASE_ITEM, [], 0), True),
+            f"ref1={ze111_ref1} frames={[hex(c) for c in ze111_ref1_frames]} "
+            f"stones={ze111_bag1.get(Z_EQUIP_REFINE_ITEM)} "
+            f"pending={ze111_pending1} confirm1={ze111_confirm1} "
+            f"attrs1={ze111_attrs1} query1={ze111_q1}")
+
+        ze111_ref10 = zequip_refine(ze111, Z_EQUIP_BASE_ITEM, 1, 10)
+        ze111_bag2 = dict(bag_items(ze111))
+        ze111_cand10 = (ze111_ref10[1][1][9]
+                        if ze111_ref10[1] is not None else None)
+        failures += not step(
+            "cs_zequip_refine count 10 rolls ten candidates for 50 x 20134",
+            ze111_ref10[0] == Z_EQUIP_REFINE_OK and ze111_ref10[2]
+            and ze111_ref10[1] is not None
+            and ze111_ref10[1][0] == Z_EQUIP_BASE_ITEM
+            and len(ze111_ref10[1][1]) == 10
+            and [row[0] for row in ze111_ref10[1][1]] == list(range(1, 11))
+            and ze111_ref10[1][2] == 1
+            and ze111_bag2.get(Z_EQUIP_REFINE_ITEM) == 5,
+            f"ref10={ze111_ref10} "
+            f"stones={ze111_bag2.get(Z_EQUIP_REFINE_ITEM)}")
+        ze111.close()
+        server.kill()
+        server.start()
+        ze111_reload = login(args.port, ze111_acct)
+        ze111_pending_reload = zequip_refine_attr(
+            ze111_reload, Z_EQUIP_BASE_ITEM)
+        ze111_confirm10 = zequip_confirm_attr(
+            ze111_reload, Z_EQUIP_BASE_ITEM, 10)
+        ze111_attrs_reload = bag_z_attrs(ze111_reload).get(
+            Z_EQUIP_BASE_ITEM, [])
+        ze111_q_reload = zequip_refine_attr(ze111_reload, Z_EQUIP_BASE_ITEM)
+        con = sqlite3.connect(args.db)
+        ze111_attr_rows = con.execute(
+            "SELECT item_id,slot,attr_type,attr_value FROM item_z_attr "
+            "WHERE role_id=? ORDER BY item_id,slot", (ze111_uid,)).fetchall()
+        ze111_refine_rows = con.execute(
+            "SELECT COUNT(*) FROM item_z_refine WHERE role_id=?",
+            (ze111_uid,)).fetchone()[0]
+        ze111_version1 = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "pending 10-candidate roll survives SIGKILL through item_z_refine, "
+            "confirm choice 10 stores one item_z_attr row and clears pending",
+            ze111_pending_reload == ze111_ref10
+            and ze111_confirm10 == (Z_EQUIP_CONFIRM_OK, True)
+            and ze111_cand10 is not None
+            and ze111_cand10[0] == 10
+            and len(ze111_attrs_reload) == 4
+            and ze111_attrs_reload[0] == (1, ze111_cand10[1],
+                                           ze111_cand10[2])
+            and ze111_q_reload == (Z_EQUIP_REFINE_OK,
+                                   (Z_EQUIP_BASE_ITEM, [], 0), True)
+            and ze111_attr_rows
+            == [(Z_EQUIP_BASE_ITEM, 1, ze111_cand10[1],
+                 ze111_cand10[2])]
+            and ze111_refine_rows == 0
+            and ze111_version1 == SCHEMA_VERSION,
+            f"pending={ze111_pending_reload} confirm10={ze111_confirm10} "
+            f"attrs={ze111_attrs_reload} query={ze111_q_reload} "
+            f"attr_rows={ze111_attr_rows} refine_rows={ze111_refine_rows} "
+            f"version={ze111_version1}")
+        ze111_reload.close()
+        server.kill()
+        server.start()
+        ze111_attr = login(args.port, ze111_acct)
+        ze111_attrs_survive = bag_z_attrs(ze111_attr).get(
+            Z_EQUIP_BASE_ITEM, [])
+        ze111_q_survive = zequip_refine_attr(ze111_attr, Z_EQUIP_BASE_ITEM)
+        ze111_adv_no_gold = zequip_advance(
+            ze111_attr, Z_EQUIP_BASE_ITEM,
+            [Z_EQUIP_BASE_ITEM] * 5)
+        ze111_bag_nogold = dict(bag_items(ze111_attr))
+        failures += not step(
+            "refined slot 1 survives a second SIGKILL and advance refuses "
+            "missing 10,000,000 coin with status 3",
+            len(ze111_attrs_survive) == 4
+            and ze111_cand10 is not None
+            and ze111_attrs_survive[0] == (1, ze111_cand10[1],
+                                            ze111_cand10[2])
+            and ze111_q_survive == (Z_EQUIP_REFINE_OK,
+                                    (Z_EQUIP_BASE_ITEM, [], 0), True)
+            and ze111_adv_no_gold == (Z_EQUIP_ADVANCE_NO_GOLD, True)
+            and ze111_bag_nogold.get(Z_EQUIP_BASE_ITEM) == 6
+            and ze111_bag_nogold.get(Z_EQUIP_AIM_ITEM, 0) == 0,
+            f"attrs={ze111_attrs_survive} query={ze111_q_survive} "
+            f"adv_no_gold={ze111_adv_no_gold} bag="
+            f"{(ze111_bag_nogold.get(Z_EQUIP_BASE_ITEM), ze111_bag_nogold.get(Z_EQUIP_AIM_ITEM, 0))}")
+
+        mail_draw(ze111_attr, mail_grant(
+            ze111_attr, MAIL_BOX, MAIL_TID, "ze111 gold", 20007,
+            Z_EQUIP_ADVANCE_GOLD))
+        ze111_coin_pre = role_snapshot(ze111_attr)["coin"]
+        ze111_attr.pushes.clear()
+        ze111_adv_ok = zequip_advance(
+            ze111_attr, Z_EQUIP_BASE_ITEM, [Z_EQUIP_BASE_ITEM] * 5)
+        ze111_adv_frames = [f.cmd for f in ze111_attr.pushes]
+        ze111_bag_after = dict(bag_items(ze111_attr))
+        ze111_attrs_aim = bag_z_attrs(ze111_attr).get(
+            Z_EQUIP_AIM_ITEM, [])
+        ze111_coin_after = role_snapshot(ze111_attr)["coin"]
+        con = sqlite3.connect(args.db)
+        ze111_attr_rows2 = con.execute(
+            "SELECT item_id,slot,attr_type,attr_value FROM item_z_attr "
+            "WHERE role_id=? ORDER BY item_id,slot", (ze111_uid,)).fetchall()
+        ze111_refine_rows2 = con.execute(
+            "SELECT COUNT(*) FROM item_z_refine WHERE role_id=?",
+            (ze111_uid,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_zequip_advance consumes 1 target + 5 copies and 10,000,000 "
+            "coin for one 17501, carries the refined slot 1 override and "
+            "updates item_z_attr",
+            ze111_adv_ok == (Z_EQUIP_ADVANCE_OK, True)
+            and 0x2984 in ze111_adv_frames
+            and ze111_bag_after.get(Z_EQUIP_BASE_ITEM, 0) == 0
+            and ze111_bag_after.get(Z_EQUIP_AIM_ITEM) == 1
+            and ze111_coin_after == ze111_coin_pre - Z_EQUIP_ADVANCE_GOLD
+            and ze111_cand10 is not None
+            and len(ze111_attrs_aim) == 4
+            and ze111_attrs_aim[0] == (1, ze111_cand10[1],
+                                        ze111_cand10[2])
+            and all(row[1] in Z_EQUIP_ATTR_TYPES and row[2] > 0
+                    for row in ze111_attrs_aim)
+            and ze111_attr_rows2
+            == [(Z_EQUIP_AIM_ITEM, 1, ze111_cand10[1],
+                 ze111_cand10[2])]
+            and ze111_refine_rows2 == 0,
+            f"adv={ze111_adv_ok} frames="
+            f"{[hex(c) for c in ze111_adv_frames]} bag="
+            f"{(ze111_bag_after.get(Z_EQUIP_BASE_ITEM, 0), ze111_bag_after.get(Z_EQUIP_AIM_ITEM, 0))} "
+            f"coin={ze111_coin_pre}->{ze111_coin_after} "
+            f"attrs={ze111_attrs_aim} rows={ze111_attr_rows2} "
+            f"refine_rows={ze111_refine_rows2}")
+        ze111_attr.close()
+        server.kill()
+        server.start()
+        ze111_final = login(args.port, ze111_acct)
+        ze111_final_bag = dict(bag_items(ze111_final))
+        ze111_final_attrs = bag_z_attrs(ze111_final).get(
+            Z_EQUIP_AIM_ITEM, [])
+        ze111_final_query = zequip_refine_attr(ze111_final, Z_EQUIP_AIM_ITEM)
+        ze111_final_snap = role_snapshot(ze111_final)
+        ze111_final_bad = zequip_advance(
+            ze111_final, Z_EQUIP_BASE_ITEM, [Z_EQUIP_BASE_ITEM] * 5)
+        con = sqlite3.connect(args.db)
+        ze111_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "advanced 17501 and its refined attr survive SIGKILL on schema "
+            "v70 while replaying advance on the consumed 17401 answers 1",
+            ze111_final_bag.get(Z_EQUIP_BASE_ITEM, 0) == 0
+            and ze111_final_bag.get(Z_EQUIP_AIM_ITEM) == 1
+            and ze111_cand10 is not None
+            and ze111_final_attrs[0] == (1, ze111_cand10[1],
+                                          ze111_cand10[2])
+            and ze111_final_query == (Z_EQUIP_REFINE_OK,
+                                      (Z_EQUIP_AIM_ITEM, [], 0), True)
+            and ze111_final_snap["coin"] == ze111_coin_after
+            and ze111_final_bad == (Z_EQUIP_ADVANCE_INVALID, True)
+            and ze111_final_version == SCHEMA_VERSION,
+            f"bag={(ze111_final_bag.get(Z_EQUIP_BASE_ITEM, 0), ze111_final_bag.get(Z_EQUIP_AIM_ITEM, 0))} "
+            f"attrs={ze111_final_attrs} query={ze111_final_query} "
+            f"coin={ze111_final_snap['coin']}/{ze111_coin_after} "
+            f"bad={ze111_final_bad} version={ze111_final_version}")
+        ze111_final.close()
 
     finally:
         server.stop()

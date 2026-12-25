@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace pkq {
@@ -114,6 +115,24 @@ inline constexpr uint8_t kMaxItemLegendLevel = 5;
 struct ItemEnchantState {
   uint8_t type = 0;
   uint8_t level = 0;
+};
+
+// Z 纯晶 attribute (M41 slice 25, PM_ZEquipManager 0x29C2/0x29C4/0x29C5).
+// `slot` is 1..4 on an owned crystal, while a refine candidate row reuses the
+// byte as its 1..10 candidate selection index (TK_ZItemAttribute::Read).
+// `type` is the server attribute id (xml/itematrribute) and `value` is the
+// displayed value (percent attrs store basis points).
+struct ZEquipAttr {
+  uint8_t slot = 0;
+  uint8_t type = 0;
+  uint32_t value = 0;
+};
+
+// Pending refine result for one crystal (table `item_z_refine`, schema v70).
+// `slot` is the old 1..4 attribute slot, `choices` are the rolled candidates.
+struct ZEquipPendingRefine {
+  uint8_t slot = 0;
+  std::vector<ZEquipAttr> choices;
 };
 
 // One `xml/task` claim of one role (schema v22, table `task`). `status` is the
@@ -383,6 +402,17 @@ struct Role {
   // schema v68). Fresh pink equipment has no row; ItemData+0x4c defaults to 0.
   std::map<uint32_t, uint32_t> item_rank_over_tims;
   bool item_rank_over_tims_dirty = false;
+  // item_id -> Z 纯晶 attribute overrides (M41 slice 25, table `item_z_attr`,
+  // schema v70). Slots not present use the deterministic server default so a
+  // freshly obtained crystal already has four usable attributes; refining one
+  // slot stores an override.
+  std::map<uint32_t, std::array<ZEquipAttr, 4>> item_z_attrs;
+  bool item_z_attrs_dirty = false;
+  // item_id -> pending refine candidates (M41 slice 25, table
+  // `item_z_refine`). Pending results survive a relog so 0x29C2 can restore
+  // the candidate overlay.
+  std::map<uint32_t, ZEquipPendingRefine> item_z_refines;
+  bool item_z_refines_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -962,6 +992,47 @@ struct Role {
     item_rank_over_tims[item_id] = exp;
     item_rank_over_tims_dirty = true;
   }
+  // Z 纯晶 attribute override for one slot, or a zero attr when the slot uses
+  // the deterministic default.
+  [[nodiscard]] ZEquipAttr ItemZAttrOverride(uint32_t item_id,
+                                             uint8_t slot) const {
+    const auto it = item_z_attrs.find(item_id);
+    if (it == item_z_attrs.end() || slot < 1 || slot > 4) return ZEquipAttr{};
+    const ZEquipAttr& attr = it->second[static_cast<size_t>(slot - 1)];
+    return attr.type == 0 ? ZEquipAttr{} : attr;
+  }
+
+  void SetItemZAttr(uint32_t item_id, uint8_t slot, uint8_t type,
+                    uint32_t value) {
+    if (slot < 1 || slot > 4 || type == 0) return;
+    auto& slots = item_z_attrs[item_id];
+    ZEquipAttr& attr = slots[static_cast<size_t>(slot - 1)];
+    if (attr.slot == slot && attr.type == type && attr.value == value) return;
+    attr = ZEquipAttr{slot, type, value};
+    item_z_attrs_dirty = true;
+  }
+
+  void ClearItemZState(uint32_t item_id) {
+    if (item_z_attrs.erase(item_id) != 0) item_z_attrs_dirty = true;
+    if (item_z_refines.erase(item_id) != 0) item_z_refines_dirty = true;
+  }
+
+  [[nodiscard]] const ZEquipPendingRefine* ZPendingRefine(
+      uint32_t item_id) const {
+    const auto it = item_z_refines.find(item_id);
+    return it == item_z_refines.end() ? nullptr : &it->second;
+  }
+
+  void SetZPendingRefine(uint32_t item_id, uint8_t slot,
+                         std::vector<ZEquipAttr> choices) {
+    item_z_refines[item_id] = ZEquipPendingRefine{slot, std::move(choices)};
+    item_z_refines_dirty = true;
+  }
+
+  void ClearZPendingRefine(uint32_t item_id) {
+    if (item_z_refines.erase(item_id) != 0) item_z_refines_dirty = true;
+  }
+
   // Current role level cap for this role's 转生 rank (see catalog.hpp:
   // 300 at rank 0, 600 after the first 转生).
   [[nodiscard]] uint32_t LevelCap() const;

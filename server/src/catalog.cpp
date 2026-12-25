@@ -3323,6 +3323,58 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       mirror_ranges_.push_back(proto);
     }
 
+    const TsvTable zupgrade =
+        ParseTsv(ReadFile(decoded_dir + "/xml/zequip_ger_upgrade"));
+    {
+      const int main_col = zupgrade.ColumnIndex("main_id");
+      const int aim_col = zupgrade.ColumnIndex("aim_id");
+      const int aim_num_col = zupgrade.ColumnIndex("aim_num");
+      const int need1_col = zupgrade.ColumnIndex("need_id1");
+      const int need1_num_col = zupgrade.ColumnIndex("need_num1");
+      const int need2_col = zupgrade.ColumnIndex("need_id2");
+      const int need2_num_col = zupgrade.ColumnIndex("need_num2");
+      const int need3_col = zupgrade.ColumnIndex("need_id3");
+      const int need3_num_col = zupgrade.ColumnIndex("need_num3");
+      if (main_col >= 0 && aim_col >= 0) {
+        for (const std::vector<std::string>& row : zupgrade.rows) {
+          if (row.size() <= static_cast<size_t>(main_col) ||
+              row.size() <= static_cast<size_t>(aim_col)) {
+            continue;
+          }
+          const std::string& raw_main = row[static_cast<size_t>(main_col)];
+          if (raw_main.empty() ||
+              !std::all_of(raw_main.begin(), raw_main.end(),
+                           [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            continue;
+          }
+          auto cell = [&row](int col) -> uint32_t {
+            if (col < 0 || row.size() <= static_cast<size_t>(col)) return 0;
+            const std::string& raw = row[static_cast<size_t>(col)];
+            if (raw.empty() ||
+                !std::all_of(raw.begin(), raw.end(),
+                             [](unsigned char c) { return std::isdigit(c) != 0; })) {
+              return 0;
+            }
+            return static_cast<uint32_t>(std::strtoul(raw.c_str(), nullptr, 10));
+          };
+          ZEquipUpgradeProto proto;
+          proto.main_id = static_cast<uint32_t>(std::strtoul(raw_main.c_str(), nullptr, 10));
+          proto.aim_id = cell(aim_col);
+          proto.aim_num = cell(aim_num_col);
+          proto.need_id1 = cell(need1_col);
+          proto.need_num1 = cell(need1_num_col);
+          proto.need_id2 = cell(need2_col);
+          proto.need_num2 = cell(need2_num_col);
+          proto.need_id3 = cell(need3_col);
+          proto.need_num3 = cell(need3_num_col);
+          if (proto.main_id == 0 || proto.aim_id == 0) continue;
+          if (proto.aim_num == 0) proto.aim_num = 1;
+          z_equip_upgrade_index_[proto.main_id] = z_equip_upgrades_.size();
+          z_equip_upgrades_.push_back(proto);
+        }
+      }
+    }
+
     const TsvTable zcompose =
         ParseTsv(ReadFile(decoded_dir + "/xml/zequip_trainer_compose"));
     for (const std::vector<std::string>& row : zcompose.rows) {
@@ -3387,6 +3439,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     exclusive_equip_add_exp_ = config_u32("excluisve_item_exp");
     if (exclusive_equip_cost_item_ == 0) exclusive_equip_cost_item_ = 34100;
     if (exclusive_equip_add_exp_ == 0) exclusive_equip_add_exp_ = 10;
+    z_equip_refine_cost_item_ = config_u32("zequip_refine_costid");
+    z_equip_refine_cost_num_ = config_u32("zequip_refine_costnum");
+    if (z_equip_refine_cost_item_ == 0) z_equip_refine_cost_item_ = 20134;
+    if (z_equip_refine_cost_num_ == 0) z_equip_refine_cost_num_ = 5;
   }
 
   for (const StageProto& stage : stages_) {
@@ -3401,6 +3457,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu shops, %zu goods\n", shops_.size(), shop_goods_.size());
   std::printf("[catalog] %zu daily-reward rows, %zu title-reward rows\n",
               daily_rewards_.size(), title_rewards_.size());
+  std::printf("[catalog] %zu z-equip upgrade rows, refine cost item=%u x%u\n",
+              z_equip_upgrades_.size(), z_equip_refine_cost_item_,
+              z_equip_refine_cost_num_);
   std::printf("[catalog] %zu daily-sign days\n", daily_signs_.size());
   std::printf("[catalog] daily-sign 7-day box: %zu rewards, %zu month rows\n",
               daily_sign_seven_.size(), daily_sign_months_.size());

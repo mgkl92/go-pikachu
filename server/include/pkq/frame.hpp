@@ -166,6 +166,12 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // request/response pairs cannot drift.
     case 0x2AF9: return 0x2AFA;  // cs_daily_get_list -> sc_daily_get_list
     case 0x2AFD: return 0x2AFE;  // cs_daily_draw -> sc_daily_draw
+    // Z 纯晶 (PM_ZEquipManager): advance/refine_attr/confirm keep +1, while
+    // cs_zequip_refine 0x29c4 shares 0x29c3 with cs_zequip_refine_attr.
+    case 0x29C0: return 0x29C1;  // cs_zequip_advance -> sc_zequip_advance
+    case 0x29C2: return 0x29C3;  // cs_zequip_refine_attr -> sc_zequip_refine_attr
+    case 0x29C4: return 0x29C3;  // cs_zequip_refine -> sc_zequip_refine_attr
+    case 0x29C5: return 0x29C6;  // cs_zequip_confirm_attr -> sc_zequip_confirm_attr
     case 0x27A0: return 0x27A1;  // cs_exclue_equip_flag -> sc_exclue_equip_flag
     case 0x2985: return 0x2986;  // cs_exclue_equip_levelup -> sc_exclue_equip_levelup
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,

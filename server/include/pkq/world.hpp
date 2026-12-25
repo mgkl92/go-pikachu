@@ -1353,6 +1353,45 @@ inline constexpr uint8_t kDailyRewardTypeDaily = 2;
 inline constexpr uint8_t kDailyRewardTitleId = 0;
 inline constexpr uint8_t kDailyRewardLastId = 90;
 inline constexpr uint8_t kDailyRewardLoopStart = 31;
+// M41 Z 纯晶 (PM_ZEquipManager / PM_LayerGerZEquipGrow /
+// PM_LayerGerZEquipRefine / PM_LayerZEquipUpgrade):
+//   cs_zequip_advance 0x29C0 {u64 itemUID, u16 count, count x u64 costUIDs,
+//       u64 gerID} -> 0x29C1 {u8 status}: 0 success, 1 invalid target/no
+//       config, 2 material mismatch/short, 3 coin short, 4 refine pending,
+//       5 save failed, 6 malformed.
+//   cs_zequip_refine_attr 0x29C2 {u64 itemUID} -> 0x29C3: status 0 carries
+//       {u64 itemUID, u16 count, count x TK_ZItemAttribute{u8 idx, u8 server
+//       attr, u32 value}, u8 oldSlot}; failures 1 invalid item, 2 invalid slot,
+//       3 material short, 4 save/system failed. The same 0x29C3 frame answers
+//       cs_zequip_refine 0x29C4 {u64 itemUID, u8 slot, u8 count(1|10)} and is
+//       replayed by 0x29C2 after a relog while a pending roll exists.
+//   cs_zequip_confirm_attr 0x29C5 {u64 itemUID, u8 choice} -> 0x29C6 {u8
+//       status}: choice 0 cancels the pending roll, 1..N commits the matching
+//       candidate. 0 success, 1 invalid/no pending/bad choice, 2 save failed.
+inline constexpr uint16_t kCmdZEquipAdvance = 0x29C0;
+inline constexpr uint16_t kScZEquipAdvance = 0x29C1;
+inline constexpr uint16_t kCmdZEquipRefineAttr = 0x29C2;
+inline constexpr uint16_t kScZEquipRefineAttr = 0x29C3;
+inline constexpr uint16_t kCmdZEquipRefine = 0x29C4;
+inline constexpr uint16_t kCmdZEquipConfirmAttr = 0x29C5;
+inline constexpr uint16_t kScZEquipConfirmAttr = 0x29C6;
+inline constexpr uint8_t kZEquipAttrSlots = 4;
+inline constexpr uint8_t kZEquipAdvanceOk = 0;
+inline constexpr uint8_t kZEquipAdvanceInvalid = 1;
+inline constexpr uint8_t kZEquipAdvanceNoMaterial = 2;
+inline constexpr uint8_t kZEquipAdvanceNoGold = 3;
+inline constexpr uint8_t kZEquipAdvancePending = 4;
+inline constexpr uint8_t kZEquipAdvanceFailed = 5;
+inline constexpr uint8_t kZEquipAdvanceMalformed = 6;
+inline constexpr uint8_t kZEquipRefineOk = 0;
+inline constexpr uint8_t kZEquipRefineInvalid = 1;
+inline constexpr uint8_t kZEquipRefineBadSlot = 2;
+inline constexpr uint8_t kZEquipRefineNoMaterial = 3;
+inline constexpr uint8_t kZEquipRefineFailed = 4;
+inline constexpr uint8_t kZEquipConfirmOk = 0;
+inline constexpr uint8_t kZEquipConfirmInvalid = 1;
+inline constexpr uint8_t kZEquipConfirmFailed = 2;
+inline constexpr uint8_t kZEquipCrystalItemType = 95;
 inline constexpr uint16_t kCmdExclueEquipFlag = 0x27A0;
 inline constexpr uint16_t kScExclueEquipFlag = 0x27A1;
 inline constexpr uint16_t kCmdExclueEquipLevelUp = 0x2985;
@@ -3689,6 +3728,10 @@ class World {
   void OnPlaneItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDailyGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnDailyDraw(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnZEquipAdvance(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnZEquipRefineAttr(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnZEquipRefine(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnZEquipConfirmAttr(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnExclueEquipLevelUp(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3920,7 +3963,12 @@ class World {
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
                        uint8_t rank, uint8_t enchant_type, uint8_t enchant_level,
                        uint16_t up_star, uint8_t legend_level, uint32_t exp,
-                       uint32_t rank_over_tim, SerBuffer* out);
+                       uint32_t rank_over_tim, SerBuffer* out,
+                       const Role* role = nullptr);
+  // Effective four Z-crystal attributes (slots 1..4): persisted overrides
+  // win over the deterministic default derived from item id / star / slot.
+  std::array<ZEquipAttr, kZEquipAttrSlots> EffectiveZEquipAttrs(
+      const Role* role, uint32_t item_id) const;
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const Role& role, SerBuffer* out);

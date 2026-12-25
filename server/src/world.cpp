@@ -2408,6 +2408,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdPlaneEquipInfo: OnPlaneEquipInfo(session, in, out); break;
     case kCmdPlaneItemEquip: OnPlaneItemEquip(session, in, out); break;
     case kCmdDailyGetList: OnDailyGetList(session, in, out); break;
+    case kCmdZEquipAdvance: OnZEquipAdvance(session, in, out); break;
+    case kCmdZEquipRefineAttr: OnZEquipRefineAttr(session, in, out); break;
+    case kCmdZEquipRefine: OnZEquipRefine(session, in, out); break;
+    case kCmdZEquipConfirmAttr: OnZEquipConfirmAttr(session, in, out); break;
     case kCmdDailyDraw: OnDailyDraw(session, in, out); break;
     case kCmdExclueEquipFlag: OnExclueEquipFlag(session, in, out); break;
     case kCmdExclueEquipLevelUp: OnExclueEquipLevelUp(session, in, out); break;
@@ -2773,13 +2777,96 @@ uint32_t ResolvePlaneItemUid(uint64_t uid) {
 uint8_t EffectiveItemRank(const Role& role, const ItemProto* proto,
                           uint32_t item_id);
 
+// Z 纯晶 (PM_ZEquipManager): the server attribute families the client renders
+// from xml/itematrribute and transforms via xml/attribute_trans. Per-slot
+// display values follow the item's star (flat 20..80, percent 1.00%..5.00% in
+// basis points).
+constexpr std::array<uint8_t, 16> kZEquipAttrTypes = {
+    37, 38, 39, 40, 41, 42, 57, 58, 43, 44, 45, 46, 47, 48, 59, 60};
+
+bool IsPercentZEquipAttr(uint8_t type) {
+  return (type >= 43 && type <= 48) || type == 59 || type == 60;
+}
+
+uint32_t Mix32(uint32_t x) {
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+ZEquipAttr DefaultZEquipAttr(uint32_t item_id, uint32_t star, uint8_t slot,
+                             uint32_t salt) {
+  const uint32_t hash = Mix32(item_id * 2654435761u + star * 3266489917u +
+                              static_cast<uint32_t>(slot) * 2246822519u + salt);
+  const uint8_t type =
+      kZEquipAttrTypes[hash % static_cast<uint32_t>(kZEquipAttrTypes.size())];
+  const uint32_t value = IsPercentZEquipAttr(type)
+                             ? 100u + ((hash >> 8) % 401u)
+                             : 20u + ((hash >> 8) % 61u);
+  return ZEquipAttr{slot, type, value};
+}
+
+ZEquipAttr RollZEquipCandidate(uint32_t item_id, uint32_t star,
+                               uint8_t old_slot, const ZEquipAttr& current,
+                               uint8_t choice_index) {
+  const uint32_t base =
+      static_cast<uint32_t>(old_slot) * 1000003u +
+      static_cast<uint32_t>(choice_index) * 7919u +
+      static_cast<uint32_t>(current.type) * 257u + current.value;
+  for (uint32_t attempt = 0; attempt < 4; ++attempt) {
+    const ZEquipAttr attr = DefaultZEquipAttr(
+        item_id, star, choice_index, base + attempt * 104729u);
+    if (attr.type != current.type || attr.value != current.value) return attr;
+  }
+  ZEquipAttr attr =
+      DefaultZEquipAttr(item_id, star, choice_index, base + 17u);
+  attr.value = attr.value == current.value ? attr.value + 1u : attr.value;
+  return attr;
+}
+
 }  // namespace
+
+std::array<ZEquipAttr, kZEquipAttrSlots> World::EffectiveZEquipAttrs(
+    const Role* role, uint32_t item_id) const {
+  std::array<ZEquipAttr, kZEquipAttrSlots> attrs{};
+  const ItemProto* proto = catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+  const uint32_t star = proto == nullptr ? 0u : static_cast<uint32_t>(proto->star);
+  std::array<uint8_t, kZEquipAttrSlots> used{};
+  size_t used_count = 0;
+  for (uint8_t slot = 1; slot <= kZEquipAttrSlots; ++slot) {
+    ZEquipAttr attr{};
+    if (role != nullptr) attr = role->ItemZAttrOverride(item_id, slot);
+    if (attr.type == 0) {
+      for (uint32_t attempt = 0; attempt < 32; ++attempt) {
+        attr = DefaultZEquipAttr(item_id, star, slot,
+                                 static_cast<uint32_t>(slot) * 31u + attempt * 17u);
+        bool duplicate = false;
+        for (size_t i = 0; i < used_count; ++i) {
+          if (used[i] == attr.type) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) break;
+      }
+    }
+    attrs[static_cast<size_t>(slot - 1)] = attr;
+    if (attr.type != 0 && used_count < used.size()) {
+      used[used_count++] = attr.type;
+    }
+  }
+  return attrs;
+}
 
 void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
                            uint8_t rank, uint8_t enchant_type,
                            uint8_t enchant_level, uint16_t up_star,
                            uint8_t legend_level, uint32_t exp,
-                           uint32_t rank_over_tim, SerBuffer* out) {
+                           uint32_t rank_over_tim, SerBuffer* out,
+                           const Role* role) {
   // ItemData::ReadFromItemSteam(buf, b=1) @0x1c91aa8 - sc_item_new reads the u64
   // uid itself, so the record starts at itemID and takes exactly 38 bytes:
   //   u16 itemID, u16 level, u8 rank, u32 number, u32, u32, u8, u8, u8,
@@ -2805,7 +2892,21 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level
   out->WriteU8(legend_level);                           //  9 0x62 setLegendLevel
   out->WriteU16(up_star != 0 ? up_star : (exclusive_tier2 ? 999 : 0));
   // 10 0x64 setItemUpStar (unstored exclusive Tier-2 items read as 999)
-  out->WriteU16(0);                                     // 11 attribute count
+  const ItemProto* item_proto =
+      catalog_ == nullptr ? nullptr : catalog_->FindItem(stack.item_id);
+  const bool z_crystal = item_proto != nullptr &&
+                         item_proto->type == kZEquipCrystalItemType;
+  if (z_crystal) {
+    const auto attrs = EffectiveZEquipAttrs(role, stack.item_id);
+    out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 11 attribute count
+    for (const ZEquipAttr& attr : attrs) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+  } else {
+    out->WriteU16(0);                                   // 11 attribute count
+  }
   out->WriteU16(0);                                     // 12 skill count
   out->WriteU16(0);                                     // 13 0x6a
   out->WriteU16(0);                                     // 14 0x6c
@@ -2820,7 +2921,9 @@ bool World::IsPlaneSplitItem(uint32_t item_id) const {
 bool World::IsBagCopySplitItem(uint32_t item_id) const {
   if (IsPlaneSplitItem(item_id)) return true;
   const ItemProto* proto = catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
-  return proto != nullptr && (proto->type == 94 || proto->type == 106);
+  return proto != nullptr &&
+         (proto->type == 94 || proto->type == kZEquipCrystalItemType ||
+          proto->type == 106);
 }
 
 void World::WriteItemBag(const Role& role, SerBuffer* out) {
@@ -2871,7 +2974,7 @@ void World::WriteItemBag(const Role& role, SerBuffer* out) {
                     rank, enchant.type, enchant.level, up_star,
                     role.ItemLegendLevel(row.stack.item_id),
                     role.ItemExp(row.stack.item_id),
-                    role.ItemRankOverTim(row.stack.item_id), out);
+                    role.ItemRankOverTim(row.stack.item_id), out, &role);
   }
 }
 
@@ -2963,7 +3066,7 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
                       enchant.level, up_star,
                       role->ItemLegendLevel(item_id),
                       role->ItemExp(item_id),
-                      role->ItemRankOverTim(item_id), &frame);
+                      role->ItemRankOverTim(item_id), &frame, role);
     }
     QueueStatePush(session->id, kScItemNew, frame.raw(), pre_push);
   }
@@ -3215,7 +3318,19 @@ void World::WriteEquipRecord(const Role& role, uint64_t item_uid,
                     ? stored_up_star
                     : (exclusive_tier2 ? 999 : 0));
   // 11 0x64 setItemUpStar (unstored exclusive Tier-2 items read as 999)
-  out->WriteU16(0);         // 12 attribute count
+  const bool z_crystal = item_proto != nullptr &&
+                         item_proto->type == kZEquipCrystalItemType;
+  if (z_crystal) {
+    const auto attrs = EffectiveZEquipAttrs(&role, item_id);
+    out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 12 attribute count
+    for (const ZEquipAttr& attr : attrs) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+  } else {
+    out->WriteU16(0);         // 12 attribute count
+  }
   out->WriteU16(0);         // 13 0x6a
   out->WriteU16(0);         // 14 0x6c
   out->WriteU64(0);         // 15 0x70
@@ -8822,7 +8937,7 @@ void World::OnItemStoneUpRank(SessionState* session, SerBuffer* in,
                       enchant.level, up_star,
                       role->ItemLegendLevel(target_id),
                       role->ItemExp(target_id),
-                      role->ItemRankOverTim(target_id), out);
+                      role->ItemRankOverTim(target_id), out, role);
       out->WriteU64(static_cast<uint64_t>(target_id));
       out->WriteU64(static_cast<uint64_t>(cost_id));
       PushCurrency(session);
@@ -9201,7 +9316,7 @@ void World::OnStoneEat(SessionState* session, SerBuffer* in,
                       enchant.type, enchant.level, up_star,
                       role->ItemLegendLevel(target_id),
                       role->ItemExp(target_id),
-                      role->ItemRankOverTim(target_id), out);
+                      role->ItemRankOverTim(target_id), out, role);
       out->WriteU64(static_cast<uint64_t>(new_exp));
       out->WriteU8(static_cast<uint8_t>(new_level));
       PushBagRefresh(session, /*pre_push=*/false);
@@ -10096,7 +10211,7 @@ void World::OnItemStoneLegend(SessionState* session, SerBuffer* in,
                       enchant.level, up_star,
                       role->ItemLegendLevel(new_item_id),
                       role->ItemExp(new_item_id),
-                      role->ItemRankOverTim(new_item_id), &frame);
+                      role->ItemRankOverTim(new_item_id), &frame, role);
       QueueStatePush(session->id, kScItemNew, frame.raw(),
                      /*pre_push=*/true);
     }
@@ -22319,6 +22434,331 @@ void World::OnDailyDraw(SessionState* session, SerBuffer* in, SerBuffer* out) {
                 role == nullptr ? -1LL : static_cast<long long>(role->id),
                 static_cast<unsigned>(type), static_cast<unsigned>(status));
   }
+}
+
+void World::OnZEquipAdvance(SessionState* session, SerBuffer* in,
+                            SerBuffer* out) {
+  uint64_t target_uid = 0;
+  uint16_t count = 0;
+  uint64_t ger_id = 0;
+  std::vector<uint64_t> cost_uids;
+  bool parsed = in->ReadU64(&target_uid) && in->ReadU16(&count) &&
+                count >= 1 && count <= 32;
+  if (parsed) {
+    cost_uids.reserve(count);
+    for (uint16_t i = 0; i < count; ++i) {
+      uint64_t uid = 0;
+      if (!in->ReadU64(&uid)) {
+        parsed = false;
+        break;
+      }
+      cost_uids.push_back(uid);
+    }
+  }
+  if (parsed) parsed = in->ReadU64(&ger_id);
+  Role* role = RoleOf(session);
+  if (!parsed || role == nullptr || catalog_ == nullptr ||
+      repository_ == nullptr) {
+    out->WriteU8(kZEquipAdvanceMalformed);
+    return;
+  }
+  const uint32_t target_id = ResolvePlaneItemUid(target_uid);
+  const ItemProto* target_proto =
+      target_id == 0 ? nullptr : catalog_->FindItem(target_id);
+  const ZEquipUpgradeProto* upgrade =
+      target_id == 0 ? nullptr : catalog_->FindZEquipUpgrade(target_id);
+  uint8_t status = kZEquipAdvanceInvalid;
+  uint64_t gold_cost = 0;
+  bool ready = false;
+  const bool same_material =
+      upgrade != nullptr && upgrade->need_id1 == target_id;
+  if (target_proto == nullptr ||
+      target_proto->type != kZEquipCrystalItemType ||
+      role->FindItem(target_id) == nullptr || upgrade == nullptr ||
+      upgrade->aim_id == 0 || upgrade->need_id1 == 0 ||
+      upgrade->need_num1 == 0) {
+    status = kZEquipAdvanceInvalid;
+  } else if (upgrade->need_id3 != 0 || upgrade->need_num3 != 0 ||
+             (upgrade->need_id2 != 0 && upgrade->need_id2 != 20007)) {
+    status = kZEquipAdvanceNoMaterial;
+  } else {
+    bool costs_ok = count == upgrade->need_num1;
+    for (uint64_t uid : cost_uids) {
+      if (ResolvePlaneItemUid(uid) != upgrade->need_id1) {
+        costs_ok = false;
+        break;
+      }
+    }
+    const auto equip_it = role->equips.find(target_id);
+    const EquipRecord* equip =
+        equip_it == role->equips.end() ? nullptr : &equip_it->second;
+    if (!costs_ok) {
+      status = kZEquipAdvanceNoMaterial;
+    } else if (equip != nullptr && ger_id != 0 && equip->ger_id != ger_id) {
+      status = kZEquipAdvanceInvalid;
+    } else if (role->ZPendingRefine(target_id) != nullptr) {
+      status = kZEquipAdvancePending;
+    } else {
+      const ItemStack* target_stack = role->FindItem(target_id);
+      const ItemStack* cost_stack = role->FindItem(upgrade->need_id1);
+      const uint64_t total_target =
+          same_material ? 1u + static_cast<uint64_t>(upgrade->need_num1) : 1u;
+      const bool enough =
+          target_stack != nullptr && target_stack->count >= total_target &&
+          (same_material ||
+           (cost_stack != nullptr &&
+            cost_stack->count >= upgrade->need_num1));
+      if (!enough) {
+        status = kZEquipAdvanceNoMaterial;
+      } else if (upgrade->need_id2 == 20007 && upgrade->need_num2 != 0 &&
+                 (role->gold < 0 ||
+                  static_cast<uint64_t>(role->gold) < upgrade->need_num2)) {
+        status = kZEquipAdvanceNoGold;
+      } else {
+        if (upgrade->need_id2 == 20007) gold_cost = upgrade->need_num2;
+        ready = true;
+      }
+    }
+  }
+  if (ready) {
+    const bool had_aim = role->FindItem(upgrade->aim_id) != nullptr;
+    const std::vector<ItemStack> old_items = role->items;
+    const std::map<uint32_t, EquipRecord> old_equips = role->equips;
+    const bool old_equips_dirty = role->equips_dirty;
+    const auto old_z_attrs = role->item_z_attrs;
+    const bool old_z_attrs_dirty = role->item_z_attrs_dirty;
+    const auto old_z_refines = role->item_z_refines;
+    const bool old_z_refines_dirty = role->item_z_refines_dirty;
+    const int64_t old_gold = role->gold;
+    bool consumed = false;
+    if (same_material) {
+      consumed = role->ConsumeItem(
+          target_id, static_cast<uint32_t>(1 + upgrade->need_num1));
+    } else {
+      consumed = role->ConsumeItem(target_id, 1) &&
+                 role->ConsumeItem(upgrade->need_id1, upgrade->need_num1);
+    }
+    bool ok = consumed && role->AddItem(upgrade->aim_id, upgrade->aim_num);
+    if (ok && target_id != upgrade->aim_id) {
+      const auto eit = role->equips.find(target_id);
+      if (eit != role->equips.end()) {
+        if (role->equips.find(upgrade->aim_id) == role->equips.end()) {
+          role->equips[upgrade->aim_id] =
+              EquipRecord{upgrade->aim_id, eit->second.ger_id,
+                          eit->second.pos};
+          role->equips_dirty = true;
+        }
+        role->equips.erase(eit);
+      }
+      const auto ait = role->item_z_attrs.find(target_id);
+      if (ait != role->item_z_attrs.end()) {
+        if (!had_aim) role->item_z_attrs[upgrade->aim_id] = ait->second;
+        role->item_z_attrs.erase(ait);
+        role->item_z_attrs_dirty = true;
+      }
+      role->ClearZPendingRefine(target_id);
+    }
+    if (ok && gold_cost != 0) {
+      role->gold -= static_cast<int64_t>(gold_cost);
+    }
+    if (!ok || !repository_->SaveRole(*role)) {
+      role->items = old_items;
+      role->equips = old_equips;
+      role->equips_dirty = old_equips_dirty;
+      role->item_z_attrs = old_z_attrs;
+      role->item_z_attrs_dirty = old_z_attrs_dirty;
+      role->item_z_refines = old_z_refines;
+      role->item_z_refines_dirty = old_z_refines_dirty;
+      role->gold = old_gold;
+      status = kZEquipAdvanceFailed;
+    } else {
+      status = kZEquipAdvanceOk;
+      PushBagRefresh(session, /*pre_push=*/true);
+      if (gold_cost != 0) PushCurrency(session, /*pre_push=*/true);
+    }
+  }
+  out->WriteU8(status);
+  std::printf("[world] zequip advance role=%lld target=%u status=%u gold=%llu\n",
+              static_cast<long long>(role->id), target_id,
+              static_cast<unsigned>(status),
+              static_cast<unsigned long long>(gold_cost));
+}
+
+void World::OnZEquipRefineAttr(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  uint64_t item_uid = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&item_uid) || role == nullptr || catalog_ == nullptr) {
+    out->WriteU8(kZEquipRefineFailed);
+    return;
+  }
+  const uint32_t item_id = ResolvePlaneItemUid(item_uid);
+  const ItemProto* proto =
+      item_id == 0 ? nullptr : catalog_->FindItem(item_id);
+  if (proto == nullptr || proto->type != kZEquipCrystalItemType ||
+      role->FindItem(item_id) == nullptr) {
+    out->WriteU8(kZEquipRefineInvalid);
+    return;
+  }
+  const ZEquipPendingRefine* pending = role->ZPendingRefine(item_id);
+  out->WriteU8(kZEquipRefineOk);
+  out->WriteU64(item_uid != 0 ? item_uid : static_cast<uint64_t>(item_id));
+  if (pending == nullptr) {
+    out->WriteU16(0);
+    out->WriteU8(0);
+  } else {
+    out->WriteU16(static_cast<uint16_t>(pending->choices.size()));
+    for (const ZEquipAttr& attr : pending->choices) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+    out->WriteU8(pending->slot);
+  }
+  std::printf("[world] zequip refine_attr role=%lld item=%u choices=%zu\n",
+              static_cast<long long>(role->id), item_id,
+              pending == nullptr ? 0u : pending->choices.size());
+}
+
+void World::OnZEquipRefine(SessionState* session, SerBuffer* in,
+                           SerBuffer* out) {
+  uint64_t item_uid = 0;
+  uint8_t slot = 0;
+  uint8_t count = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&item_uid) || !in->ReadU8(&slot) || !in->ReadU8(&count) ||
+      role == nullptr || catalog_ == nullptr || repository_ == nullptr) {
+    out->WriteU8(kZEquipRefineFailed);
+    return;
+  }
+  const uint32_t item_id = ResolvePlaneItemUid(item_uid);
+  const ItemProto* proto =
+      item_id == 0 ? nullptr : catalog_->FindItem(item_id);
+  uint8_t status = kZEquipRefineInvalid;
+  std::vector<ZEquipAttr> choices;
+  if (proto == nullptr || proto->type != kZEquipCrystalItemType ||
+      role->FindItem(item_id) == nullptr) {
+    status = kZEquipRefineInvalid;
+  } else if (slot < 1 || slot > kZEquipAttrSlots ||
+             (count != 1 && count != 10)) {
+    status = kZEquipRefineBadSlot;
+  } else if (role->ZPendingRefine(item_id) != nullptr) {
+    status = kZEquipRefineBadSlot;
+  } else {
+    const uint32_t cost_item = catalog_->ZEquipRefineCostItem();
+    const uint32_t cost_num = catalog_->ZEquipRefineCostNum();
+    const uint64_t total_cost =
+        static_cast<uint64_t>(cost_num) * static_cast<uint64_t>(count);
+    const ItemStack* cost_stack =
+        cost_item == 0 ? nullptr : role->FindItem(cost_item);
+    if (cost_item == 0 || cost_num == 0 || cost_stack == nullptr ||
+        cost_stack->count < total_cost) {
+      status = kZEquipRefineNoMaterial;
+    } else {
+      const std::vector<ItemStack> old_items = role->items;
+      const auto old_refines = role->item_z_refines;
+      const bool old_refines_dirty = role->item_z_refines_dirty;
+      const bool consumed = role->ConsumeItem(cost_item,
+                                              static_cast<uint32_t>(total_cost));
+      const std::array<ZEquipAttr, kZEquipAttrSlots> attrs =
+          EffectiveZEquipAttrs(role, item_id);
+      const ZEquipAttr current = attrs[static_cast<size_t>(slot - 1)];
+      const uint32_t star = static_cast<uint32_t>(proto->star);
+      choices.reserve(count);
+      for (uint8_t i = 1; i <= count; ++i) {
+        choices.push_back(RollZEquipCandidate(item_id, star, slot, current, i));
+      }
+      bool ok = consumed && !choices.empty();
+      if (ok) {
+        role->SetZPendingRefine(item_id, slot, choices);
+        ok = repository_->SaveRole(*role);
+      }
+      if (!ok) {
+        role->items = old_items;
+        role->item_z_refines = old_refines;
+        role->item_z_refines_dirty = old_refines_dirty;
+        status = kZEquipRefineFailed;
+        choices.clear();
+      } else {
+        status = kZEquipRefineOk;
+        PushItemCounts(session, {cost_item}, /*pre_push=*/true);
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kZEquipRefineOk) {
+    out->WriteU64(item_uid != 0 ? item_uid : static_cast<uint64_t>(item_id));
+    out->WriteU16(static_cast<uint16_t>(choices.size()));
+    for (const ZEquipAttr& attr : choices) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+    out->WriteU8(slot);
+  }
+  std::printf("[world] zequip refine role=%lld item=%u slot=%u count=%u "
+              "status=%u choices=%zu\n",
+              static_cast<long long>(role->id), item_id,
+              static_cast<unsigned>(slot), static_cast<unsigned>(count),
+              static_cast<unsigned>(status), choices.size());
+}
+
+void World::OnZEquipConfirmAttr(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  uint64_t item_uid = 0;
+  uint8_t choice = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&item_uid) || !in->ReadU8(&choice) || role == nullptr ||
+      catalog_ == nullptr || repository_ == nullptr) {
+    out->WriteU8(kZEquipConfirmInvalid);
+    return;
+  }
+  const uint32_t item_id = ResolvePlaneItemUid(item_uid);
+  const ItemProto* proto =
+      item_id == 0 ? nullptr : catalog_->FindItem(item_id);
+  uint8_t status = kZEquipConfirmInvalid;
+  if (proto != nullptr && proto->type == kZEquipCrystalItemType &&
+      role->FindItem(item_id) != nullptr) {
+    if (choice == 0) {
+      const auto old_refines = role->item_z_refines;
+      const bool old_refines_dirty = role->item_z_refines_dirty;
+      role->ClearZPendingRefine(item_id);
+      if (repository_->SaveRole(*role)) {
+        status = kZEquipConfirmOk;
+      } else {
+        role->item_z_refines = old_refines;
+        role->item_z_refines_dirty = old_refines_dirty;
+        status = kZEquipConfirmFailed;
+      }
+    } else {
+      const ZEquipPendingRefine* pending = role->ZPendingRefine(item_id);
+      if (pending != nullptr && choice >= 1 &&
+          static_cast<size_t>(choice) <= pending->choices.size()) {
+        const ZEquipAttr chosen = pending->choices[choice - 1];
+        const uint8_t old_slot = pending->slot;
+        const auto old_attrs = role->item_z_attrs;
+        const bool old_attrs_dirty = role->item_z_attrs_dirty;
+        const auto old_refines = role->item_z_refines;
+        const bool old_refines_dirty = role->item_z_refines_dirty;
+        role->SetItemZAttr(item_id, old_slot, chosen.type, chosen.value);
+        role->ClearZPendingRefine(item_id);
+        if (repository_->SaveRole(*role)) {
+          status = kZEquipConfirmOk;
+          PushBagRefresh(session, /*pre_push=*/true);
+        } else {
+          role->item_z_attrs = old_attrs;
+          role->item_z_attrs_dirty = old_attrs_dirty;
+          role->item_z_refines = old_refines;
+          role->item_z_refines_dirty = old_refines_dirty;
+          status = kZEquipConfirmFailed;
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  std::printf("[world] zequip confirm role=%lld item=%u choice=%u status=%u\n",
+              static_cast<long long>(role->id), item_id,
+              static_cast<unsigned>(choice), static_cast<unsigned>(status));
 }
 
 void World::OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out) {

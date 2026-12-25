@@ -679,6 +679,21 @@ struct TrainerZEquipComposeProto {
   uint32_t coin_num = 0;
 };
 
+// `xml/zequip_ger_upgrade` row (PM_LayerZEquipUpgrade): a Z crystal `main_id`
+// advances to `aim_id` by consuming `aim_num` results and `need_idN x
+// need_numN` materials (need_id1 is the same crystal, need_id2 is 20007 金币).
+struct ZEquipUpgradeProto {
+  uint32_t main_id = 0;
+  uint32_t aim_id = 0;
+  uint32_t aim_num = 0;
+  uint32_t need_id1 = 0;
+  uint32_t need_num1 = 0;
+  uint32_t need_id2 = 0;
+  uint32_t need_num2 = 0;
+  uint32_t need_id3 = 0;
+  uint32_t need_num3 = 0;
+};
+
 // `xml/alpha_ger_equip/alphager_compose` row (PM_LayerAlphaGerCompose): two
 // spirits plus their materials compose into `target` (a supergeneral spirit).
 struct AlphaGerComposeProto {
@@ -1325,6 +1340,25 @@ class Catalog {
   }
   [[nodiscard]] uint32_t ExclusiveEquipAddExp() const {
     return exclusive_equip_add_exp_;
+  }
+  // Z 纯晶 (PM_ZEquipManager): refine cost commonconfig keys and the
+  // xml/zequip_ger_upgrade table.
+  [[nodiscard]] uint32_t ZEquipRefineCostItem() const {
+    return z_equip_refine_cost_item_;
+  }
+  [[nodiscard]] uint32_t ZEquipRefineCostNum() const {
+    return z_equip_refine_cost_num_;
+  }
+  [[nodiscard]] const ZEquipUpgradeProto* FindZEquipUpgrade(uint32_t main_id) const {
+    const auto it = z_equip_upgrade_index_.find(main_id);
+    if (it == z_equip_upgrade_index_.end() ||
+        it->second >= z_equip_upgrades_.size()) {
+      return nullptr;
+    }
+    return &z_equip_upgrades_[it->second];
+  }
+  [[nodiscard]] const std::vector<ZEquipUpgradeProto>& z_equip_upgrades() const {
+    return z_equip_upgrades_;
   }
   // M41 equipment reinforcement (`cs_item_reinforce` 0x297C / 0x297D).
   // `currency` uses TK_RoleData::getCurrency's values: 2 = 金币 (Role::gold),
@@ -2064,6 +2098,8 @@ class Catalog {
   std::array<uint16_t, 8> exclusive_equip_max_levels_{};
   uint32_t exclusive_equip_cost_item_ = 34100;
   uint32_t exclusive_equip_add_exp_ = 10;
+  uint32_t z_equip_refine_cost_item_ = 20134;
+  uint32_t z_equip_refine_cost_num_ = 5;
   // M41 reinforce tables, indexed by the client's level/star/type keys.
   std::unordered_map<uint16_t, uint32_t> enhance_level_costs_;
   std::unordered_map<uint16_t, uint32_t> enhance_level_costs_pink_;
@@ -2120,6 +2156,8 @@ class Catalog {
   std::vector<AlphaGerComposeProto> alpha_ger_composes_;
   std::unordered_map<uint16_t, TrainerZEquipComposeProto> trainer_z_compose_index_;
   std::unordered_map<uint16_t, TrainerZEquipComposeProto> trainer_z_compose_by_need_;
+  std::vector<ZEquipUpgradeProto> z_equip_upgrades_;
+  std::unordered_map<uint32_t, size_t> z_equip_upgrade_index_;
   uint16_t compose_target_type_id_ = 0;
   uint32_t compose_use_item_id_ = 0;
   uint32_t compose_use_item_num_ = 0;
