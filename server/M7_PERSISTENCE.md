@@ -72,7 +72,7 @@
 | `item_rank_over_tim` (v68) | `role_id`, `item_id`, `rank_over_tim` (u32 累计经验，默认 0 隐含不存行)；PK `(role_id,item_id)` | M41 切片 14 `cs_item_up_rank_pink 0x29B6` 成功后 `Role::SetItemRankOverTim` + `item_rank_over_tims_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemRankOverTims` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x4c`；`ConsumeItem`、膜拜装备消耗及神赐/传奇/符文传奇锻造重键同步维护；v67→v68 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 100 / v67→v68 fixture |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 108，**397 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 109，**402 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
 v66→v67 `item_exp`、v67→v68 `item_rank_over_tim` 迁移，M41 单次/一键/精灵一键/
@@ -96,7 +96,8 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 （phase 105 2 条：拒绝 2/3/4/5/6，两次键石 7010→7020/7040 各扣 500 钻石，mode 6/7/9 各四件 7 星换 10719/10725/10750，mode 8 四件 Type47..55+100 点券换 15813 且缺材料回 4，钻石 1000→0、点券 150→50，DB `item` 消耗/发放行与 `item_rank` 10715=5 保留，SIGKILL 后背包/货币/点券/rank5 拒绝与 v68 保留）；phase 106 断言无 schema 改动的技能宝石合成 `cs_diamond_combine 0x5462`
 （phase 106 3 条：拒绝未知/末端宝石 2、count0 4、材料不足 3、金币不足 5 且不改背包金币，3×3101+10000 金币→3102 并落 `item` 行与 `role.gold` 15000，SIGKILL 后 3102/15000 金币保留、缺 3101 回 3 与 v68 保留）；phase 107 断言无 schema 改动的技能宝石批量合成 `cs_diamond_batch_combine 0x5471`
 （phase 107 4 条：拒绝空/重复 4、未知/末级 2、零金币 5 不变，SQL 置金币 15000 后部分成功回 8 落库 3×3102 与 5000 金币，再置金币 55000 用 [3102] 合成 3201 扣 50000 落库，SIGKILL 后 3201/5000 金币保留、单枚 3201 回 3 与 v68 保留）；phase 108 断言无 schema 改动的飞机装备加载 `cs_plane_item_equip 0x5B09`
-（phase 108 2 条：空账号回 0 行，装备 23201@(6,2) 与 23202@(7,4) 后 0x5B0A 回两条 EquipRecord 且 DB `plane_equip` 行匹配，SIGKILL 后保留、额外失效行 (8,1,999999) 被过滤且不写库、v68 保持），末行
+（phase 108 2 条：空账号回 0 行，装备 23201@(6,2) 与 23202@(7,4) 后 0x5B0A 回两条 EquipRecord 且 DB `plane_equip` 行匹配，SIGKILL 后保留、额外失效行 (8,1,999999) 被过滤且不写库、v68 保持）；phase 109 断言无 schema 改动的专属装备升级 `cs_exclue_equip_flag 0x27A0` / `cs_exclue_equip_levelup 0x2985`
+（phase 109 5 条：拒绝 count0/错误 cost 1、未知目标 2、石头不足 3 且不写 `item_level`/`item_exp`；star4 两次成功 level2/exp10→level3/exp30、0x2984 预推、落库 `item`/`item_level`/`item_exp`；SIGKILL 后 level/exp/石头数/flag1 保留且缺料回 3；SQL 置 level100/exp113259 后回 4 不扣石头；再次 SIGKILL 后 level100/exp113259/flag1 保留、仍回 4、v68 保持），末行
 `ALL CHECKS PASSED`）。
 **任何 M7 改动都必须先让它和新断言一起绿。**
 

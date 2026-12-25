@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成与飞机装备加载（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载与专属装备升级（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -34,12 +34,14 @@
 > 切片 20 无 schema 改动，`cs_diamond_combine 0x5462 → 0x5463` 改为真实 handler。
 > 切片 21 无 schema 改动，`cs_diamond_batch_combine 0x5471 → 0x5472` 改为真实 handler。
 > 切片 22 无 schema 改动，`cs_plane_item_equip 0x5B09 → 0x5B0A` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **505 PASS**、`persistence_check` **397 PASS**
+> 切片 23 无 schema 改动，`cs_exclue_equip_flag 0x27A0 → 0x27A1` 与
+> `cs_exclue_equip_levelup 0x2985 → 0x2986` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **508 PASS**、`persistence_check` **402 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条）、
-> `stub_report --no-log` **324 implemented / 932 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条）、
+> `stub_report --no-log` **326 implemented / 930 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1110,11 +1112,51 @@
     SQL 额外插入的失效行 `(8,1,999999)` 被过滤且未被删除，schema v68 保持。
 - 参见 `M24_GUILD_PLANE.md` §15（飞机装配/改装协议族）。
 
-## 28. 遗留 / 待办
+## 28. 切片 23：专属装备标记与升级（`cs_exclue_equip_flag 0x27A0` → `0x27A1`、`cs_exclue_equip_levelup 0x2985` → `0x2986`）
+
+- **反编译依据**：
+  - `PM_LayerExclueEquipLevelup::onEnter` 调用 `cs_exclue_equip_flag`（`0x27A0`，空请求），
+    `sc_exclue_equip_flag @0x01382ec8` 读 `u8 flag` 写入 manager `+0x18`；
+    `PM_LayerExclueEquipMain::onServerMsgRecv` 在本地为 0 时读取它决定是否弹首次升级提示。
+  - `PM_LayerExclueEquipLevelup::sendMsg / ccTouchEnded / tick` 调
+    `cs_exclue_equip_levelup(u64 itemUID, u32 costID, u16 count)`，其中 costID 来自
+    `getExcluEquipCostID()`（`excluisve_item_id=34100`），count 是本次消耗的 34100
+    能量源石个数（客户端按持有量与下一级所需量夹取）；`sc_exclue_equip_levelup`
+    只读 `u8 status`（非 0 弹 `"21200025"`）。
+  - `xml/ger_exclusive/equip_exp` 400 行给出 star4..7、level 1..100 的
+    `max_exp/acc_exp`；`xml/commonconfig` 另有 `excluisve_item_exp=10`。专属装备为
+    Type 101..104（各 68 件，Star 4..7、RankMax=100），经验源石 34100 为 Type 19。
+- **服务端实现**：
+  - `Catalog` 新增 `ExclusiveEquipLevelProto{star,level,max_exp,acc_exp}` 与
+    `xml/ger_exclusive/equip_exp` 解析，提供 `FindExclusiveEquipLevel`、
+    `ExclusiveEquipMaxLevel`、`ExclusiveEquipCostItem`、`ExclusiveEquipAddExp`
+    （commonconfig 缺键时回退 34100/10）。
+  - `world.hpp` 新增 `kCmdExclueEquipFlag = 0x27A0`、`kScExclueEquipFlag = 0x27A1`、
+    `kCmdExclueEquipLevelUp = 0x2985`、`kScExclueEquipLevelUp = 0x2986` 与状态常量；
+    `frame.hpp` 显式映射两条；`--self-test` 加映射断言。
+  - `OnExclueEquipFlag`：无参；若角色拥有任一已升级（`item_level>1` 或
+    `item_exp>0`）的 Type 101..104 专属装备回 `{u8 1}`，否则 `{u8 0}`；只读不写库。
+  - `OnExclueEquipLevelUp`：读 `{u64 itemUID,u32 costID,u16 count}`，回 `{u8 status}`
+    （0 成功、1 参数/配置非法、2 非专属装备、3 34100 不足、4 满级、5 保存失败）。
+    按 `excluisve_item_exp×count` 累加经验，沿 `equip_exp` 阈值升级并在 100 级封顶到
+    末行 `acc_exp+max_exp`；扣 `count` 个 34100，写 `item_level`/`item_exp`，保存前
+    快照背包/装备/各 item state 与 dirty，`SaveRole` 失败回滚。成功 pre-push
+    `PushBagRefresh(session, true)`（`0x2984`+`0x296D`），使客户端 `ItemData` 先更新再
+    收到 `0x2986`；无 schema 改动。
+- **测试**：
+  - `vertical_slice.py`（新增 3 条，位于脚本末尾）：拒绝 1/1/2/3 且 flag 0/背包不变；
+    star4 一颗→level2/exp10、再一颗→level3/exp20、扣 2 颗 34100、0x2984 预推、flag 1；
+    star7 一颗停在 level1/exp10（109 acc_exp 曲线）并翻 flag。
+  - `persistence_check.py` phase 109（5 条）：拒绝 1/2/3 不写 `item_level`/`item_exp`；
+    star4 两次成功 level2/exp10→level3/exp30、落库并推 0x2984；SIGKILL 后 level/exp/
+    石头数/flag1 保留且缺料回 3；SQL 置 level100/exp113259 后回 4 不扣石头；再次
+    SIGKILL 后 level100/exp113259/flag1 保留、仍回 4、schema v68 不变。
+
+## 29. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 933 条协议桩只登记、不批量实施。
+- B8 剩余 930 条协议桩只登记、不批量实施。

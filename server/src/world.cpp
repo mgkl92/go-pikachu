@@ -2385,6 +2385,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdKarosPlaneChange: OnKarosPlaneChange(session, in, out); break;
     case kCmdPlaneEquipInfo: OnPlaneEquipInfo(session, in, out); break;
     case kCmdPlaneItemEquip: OnPlaneItemEquip(session, in, out); break;
+    case kCmdExclueEquipFlag: OnExclueEquipFlag(session, in, out); break;
+    case kCmdExclueEquipLevelUp: OnExclueEquipLevelUp(session, in, out); break;
     case kCmdPlaneEquip: OnPlaneEquip(session, in, out); break;
     case kCmdPlaneDownEquip: OnPlaneDownEquip(session, in, out); break;
     case kCmdPlaneEquipComposeBatch: OnPlaneEquipComposeBatch(session, in, out); break;
@@ -22105,6 +22107,177 @@ void World::OnPlaneItemEquip(SessionState* session, SerBuffer* in, SerBuffer* ou
   }
   std::printf("[world] plane item equip role=%lld rows=%zu\n",
               static_cast<long long>(role->id), rows.size());
+}
+
+void World::OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_exclue_equip_flag 0x27a0 has no body
+  Role* role = RoleOf(session);
+  uint8_t flag = 0;
+  if (role != nullptr && catalog_ != nullptr) {
+    // PM_LayerExclueEquipMain::onServerMsgRecv reads this flag once (when its
+    // cached copy is still 0) to decide whether the level-up panel opens on the
+    // first-time hint. The server has no separate column for it, and every
+    // successful level-up writes ItemData level/exp; expose whether any owned
+    // exclusive equipment (Type 101..104) has progressed past level 1 / exp 0.
+    for (const ItemStack& stack : role->items) {
+      const ItemProto* proto = catalog_->FindItem(stack.item_id);
+      if (proto == nullptr || proto->type < kExclusiveEquipTypeMin ||
+          proto->type > kExclusiveEquipTypeMax) {
+        continue;
+      }
+      if (role->ItemLevel(stack.item_id) > 1 ||
+          role->ItemExp(stack.item_id) > 0) {
+        flag = 1;
+        break;
+      }
+    }
+  }
+  out->WriteU8(flag);
+  std::printf("[world] exclue equip flag role=%lld flag=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              static_cast<unsigned>(flag));
+}
+
+void World::OnExclueEquipLevelUp(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint32_t cost_id = 0;
+  uint16_t count = 0;
+  uint8_t status = kExclueEquipLevelUpInvalid;
+  if (role == nullptr || catalog_ == nullptr ||
+      !in->ReadU64(&item_uid) || !in->ReadU32(&cost_id) ||
+      !in->ReadU16(&count)) {
+    out->WriteU8(status);
+    return;
+  }
+  const uint32_t cost_item = catalog_->ExclusiveEquipCostItem();
+  const uint32_t add_exp = catalog_->ExclusiveEquipAddExp();
+  const ItemProto* item_proto =
+      item_uid == 0 || item_uid > UINT32_MAX
+          ? nullptr
+          : catalog_->FindItem(static_cast<uint32_t>(item_uid));
+  const uint32_t item_id = static_cast<uint32_t>(item_uid);
+  const ItemStack* item_stack =
+      item_proto == nullptr ? nullptr : role->FindItem(item_id);
+  if (item_stack == nullptr || item_proto->type < kExclusiveEquipTypeMin ||
+      item_proto->type > kExclusiveEquipTypeMax) {
+    status = kExclueEquipLevelUpNoItem;
+  } else if (count == 0 || cost_item == 0 || cost_id != cost_item ||
+             add_exp == 0) {
+    status = kExclueEquipLevelUpInvalid;
+  } else if (catalog_->ExclusiveEquipMaxLevel(item_proto->star) == 0 ||
+             catalog_->FindExclusiveEquipLevel(
+                 item_proto->star, role->ItemLevel(item_id)) == nullptr) {
+    status = kExclueEquipLevelUpNoItem;
+  } else {
+    const uint16_t max_level = catalog_->ExclusiveEquipMaxLevel(item_proto->star);
+    const uint16_t level = role->ItemLevel(item_id);
+    const uint32_t old_exp = role->ItemExp(item_id);
+    if (level >= max_level) {
+      status = kExclueEquipLevelUpMaxLevel;
+    } else {
+      const ItemStack* material = role->FindItem(cost_item);
+      if (material == nullptr || material->count < count) {
+        status = kExclueEquipLevelUpNoCost;
+      } else {
+        uint64_t total_exp = static_cast<uint64_t>(role->ItemExp(item_id));
+        total_exp += static_cast<uint64_t>(add_exp) * count;
+        uint16_t new_level = level;
+        while (new_level < max_level) {
+          const ExclusiveEquipLevelProto* next =
+              catalog_->FindExclusiveEquipLevel(
+                  item_proto->star, static_cast<uint16_t>(new_level + 1));
+          if (next == nullptr || total_exp < next->acc_exp) break;
+          ++new_level;
+        }
+        const ExclusiveEquipLevelProto* last =
+            catalog_->FindExclusiveEquipLevel(item_proto->star, max_level);
+        if (last != nullptr) {
+          const uint64_t cap =
+              static_cast<uint64_t>(last->acc_exp) + last->max_exp;
+          if (total_exp > cap) total_exp = cap;
+        }
+        if (total_exp > UINT32_MAX) total_exp = UINT32_MAX;
+        const uint32_t new_exp = static_cast<uint32_t>(total_exp);
+        // The upgrade consumes 能量源石 and rewrites owning item state; take the
+        // same full snapshot other item handlers use so a failed save cannot
+        // leave the bag half-mutated.
+        const std::vector<ItemStack> old_items = role->items;
+        const std::map<uint32_t, EquipRecord> old_equips = role->equips;
+        const std::map<uint32_t, uint16_t> old_levels = role->item_levels;
+        const std::map<uint32_t, ItemEnchantState> old_enchants =
+            role->item_enchants;
+        const std::map<uint32_t, uint16_t> old_up_stars =
+            role->item_up_stars;
+        const std::map<uint32_t, uint8_t> old_ranks = role->item_ranks;
+        const std::map<uint32_t, uint8_t> old_legends = role->item_legends;
+        const std::map<uint32_t, uint32_t> old_exps = role->item_exps;
+        const std::map<uint32_t, uint32_t> old_rank_over_tims =
+            role->item_rank_over_tims;
+        const bool old_equips_dirty = role->equips_dirty;
+        const bool old_levels_dirty = role->item_levels_dirty;
+        const bool old_enchants_dirty = role->item_enchants_dirty;
+        const bool old_up_stars_dirty = role->item_up_stars_dirty;
+        const bool old_ranks_dirty = role->item_ranks_dirty;
+        const bool old_legends_dirty = role->item_legends_dirty;
+        const bool old_exps_dirty = role->item_exps_dirty;
+        const bool old_rank_over_tims_dirty =
+            role->item_rank_over_tims_dirty;
+        auto restore = [&]() {
+          role->items = old_items;
+          role->equips = old_equips;
+          role->item_levels = old_levels;
+          role->item_enchants = old_enchants;
+          role->item_up_stars = old_up_stars;
+          role->item_ranks = old_ranks;
+          role->item_legends = old_legends;
+          role->item_exps = old_exps;
+          role->item_rank_over_tims = old_rank_over_tims;
+          role->equips_dirty = old_equips_dirty;
+          role->item_levels_dirty = old_levels_dirty;
+          role->item_enchants_dirty = old_enchants_dirty;
+          role->item_up_stars_dirty = old_up_stars_dirty;
+          role->item_ranks_dirty = old_ranks_dirty;
+          role->item_legends_dirty = old_legends_dirty;
+          role->item_exps_dirty = old_exps_dirty;
+          role->item_rank_over_tims_dirty = old_rank_over_tims_dirty;
+        };
+        bool changed = role->ConsumeItem(cost_item, count);
+        if (changed) {
+          role->SetItemLevel(item_id, new_level);
+          role->SetItemExp(item_id, new_exp);
+        }
+        if (changed && repository_ != nullptr &&
+            repository_->SaveRole(*role)) {
+          status = kExclueEquipLevelUpOk;
+          std::printf("[world] exclue equip levelup role=%lld item=%u "
+                      "cost=%u count=%u level=%u->%u exp=%u->%u\n",
+                      static_cast<long long>(role->id), item_id, cost_id,
+                      static_cast<unsigned>(count),
+                      static_cast<unsigned>(level),
+                      static_cast<unsigned>(new_level),
+                      static_cast<unsigned>(old_exp),
+                      static_cast<unsigned>(new_exp));
+        } else {
+          restore();
+          status = kExclueEquipLevelUpFailed;
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kExclueEquipLevelUpOk) {
+    // 0x2986 reads the owning ItemData via PM_DataHelper::getItemDataByPos and
+    // runs the level-up animation, so refresh the bag + equipped rows before the
+    // reply (0x2984/0x296D pre-push).
+    PushBagRefresh(session, /*pre_push=*/true);
+  }
+  if (status != kExclueEquipLevelUpOk) {
+    std::printf("[world] exclue equip levelup role=%lld item=%u status=%u\n",
+                role == nullptr ? -1LL : static_cast<long long>(role->id),
+                item_id, static_cast<unsigned>(status));
+  }
 }
 
 void World::OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {

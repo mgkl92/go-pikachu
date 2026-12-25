@@ -560,6 +560,17 @@ struct SkillStoneProto {
   uint32_t coin = 0;
 };
 
+// One row of xml/ger_exclusive/equip_exp (专属装备升级经验表): star 4..7 and
+// level 1..100, where acc_exp is the cumulative exp needed to enter `level` and
+// max_exp is the span to `level + 1`. PM_ExcluEquipManager::getAccExp /
+// getMaxExp / getMaxLevel read the same three columns.
+struct ExclusiveEquipLevelProto {
+  uint8_t star = 0;
+  uint16_t level = 0;
+  uint32_t max_exp = 0;
+  uint32_t acc_exp = 0;
+};
+
 struct ItemProto {
   uint32_t id = 0;
   uint16_t type = 0;
@@ -1280,6 +1291,26 @@ class Catalog {
   [[nodiscard]] const SkillStoneProto* FindSkillStone(uint32_t id) const {
     const auto it = skill_stones_.find(id);
     return it == skill_stones_.end() ? nullptr : &it->second;
+  }
+  // M41 exclusive-equipment level-up (`cs_exclue_equip_levelup` 0x2985).
+  // `xml/ger_exclusive/equip_exp`: star 4..7, level 1..100.
+  [[nodiscard]] const ExclusiveEquipLevelProto* FindExclusiveEquipLevel(
+      uint8_t star, uint16_t level) const {
+    if (star >= exclusive_equip_levels_.size()) return nullptr;
+    const auto& levels = exclusive_equip_levels_[star];
+    const auto it = levels.find(level);
+    return it == levels.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] uint16_t ExclusiveEquipMaxLevel(uint8_t star) const {
+    return star < exclusive_equip_max_levels_.size()
+               ? exclusive_equip_max_levels_[star]
+               : 0;
+  }
+  [[nodiscard]] uint32_t ExclusiveEquipCostItem() const {
+    return exclusive_equip_cost_item_;
+  }
+  [[nodiscard]] uint32_t ExclusiveEquipAddExp() const {
+    return exclusive_equip_add_exp_;
   }
   // M41 equipment reinforcement (`cs_item_reinforce` 0x297C / 0x297D).
   // `currency` uses TK_RoleData::getCurrency's values: 2 = 金币 (Role::gold),
@@ -2014,6 +2045,11 @@ class Catalog {
   std::unordered_map<uint32_t, ItemProto> items_;
   std::unordered_map<uint16_t, std::vector<uint32_t>> items_by_type_;
   std::unordered_map<uint32_t, SkillStoneProto> skill_stones_;
+  std::array<std::unordered_map<uint16_t, ExclusiveEquipLevelProto>, 8>
+      exclusive_equip_levels_;
+  std::array<uint16_t, 8> exclusive_equip_max_levels_{};
+  uint32_t exclusive_equip_cost_item_ = 34100;
+  uint32_t exclusive_equip_add_exp_ = 10;
   // M41 reinforce tables, indexed by the client's level/star/type keys.
   std::unordered_map<uint16_t, uint32_t> enhance_level_costs_;
   std::unordered_map<uint16_t, uint32_t> enhance_level_costs_pink_;

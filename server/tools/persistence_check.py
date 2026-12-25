@@ -407,6 +407,14 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             PLANE_ITEM_A, PLANE_ITEM_B, PLANE_TARGET_A,
                             PLANE_COMBINE_COST,
                             read_plane_equip_info, read_plane_item_equip,
+                            CMD_EXCLUE_EQUIP_FLAG, SC_EXCLUE_EQUIP_FLAG,
+                            CMD_EXCLUE_EQUIP_LEVELUP,
+                            SC_EXCLUE_EQUIP_LEVELUP,
+                            EXCLUE_EQUIP_OK, EXCLUE_EQUIP_INVALID,
+                            EXCLUE_EQUIP_NO_ITEM, EXCLUE_EQUIP_NO_COST,
+                            EXCLUE_EQUIP_MAX_LEVEL,
+                            EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM,
+                            exclue_equip_flag, exclue_equip_levelup,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
@@ -14114,6 +14122,190 @@ def main() -> int:
             and pe108_version == SCHEMA_VERSION,
             f"rows2={[(r['uid'], r['item_id'], r['pos']) for r in pe108_rows2]}"
             f"/{pe108_tail2} db={pe108_db2} version={pe108_version}")
+
+        print("phase 109: M41 专属装备升级 cs_exclue_equip_levelup (0x2985)")
+        ex109_acct = account + "ex109"
+        ex109_probe = login(args.port, ex109_acct)
+        ex109_uid = role_snapshot(ex109_probe)["uid"]
+        mail_draw(ex109_probe, mail_grant(
+            ex109_probe, MAIL_BOX, MAIL_TID, "ex109 star4",
+            EXCLUE_EQUIP_STAR4_ITEM, 1))
+        mail_draw(ex109_probe, mail_grant(
+            ex109_probe, MAIL_BOX, MAIL_TID, "ex109 stone",
+            EXCLUE_EQUIP_COST_ITEM, 5))
+        ex109_probe.close()
+        ex109 = login(args.port, ex109_acct)
+        ex109_flag0 = exclue_equip_flag(ex109)
+        ex109_bag0 = dict(bag_items(ex109))
+        ex109_bad_count = exclue_equip_levelup(
+            ex109, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 0)
+        ex109_bad_cost = exclue_equip_levelup(
+            ex109, EXCLUE_EQUIP_STAR4_ITEM, 20007, 1)
+        ex109_bad_target = exclue_equip_levelup(
+            ex109, 9999, EXCLUE_EQUIP_COST_ITEM, 1)
+        ex109_short = exclue_equip_levelup(
+            ex109, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 6)
+        ex109_flag_ref = exclue_equip_flag(ex109)
+        ex109_bag1 = dict(bag_items(ex109))
+        con = sqlite3.connect(args.db)
+        ex109_lv_rows0 = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (ex109_uid,)).fetchall()
+        ex109_exp_rows0 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (ex109_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_exclue_equip_levelup refuses count 0/wrong cost 1, unknown "
+            "target 2 and short stone 3 without mutating or persisting rows",
+            ex109_flag0 == (0, True) and ex109_flag_ref == (0, True)
+            and ex109_bad_count == (EXCLUE_EQUIP_INVALID, True)
+            and ex109_bad_cost == (EXCLUE_EQUIP_INVALID, True)
+            and ex109_bad_target == (EXCLUE_EQUIP_NO_ITEM, True)
+            and ex109_short == (EXCLUE_EQUIP_NO_COST, True)
+            and ex109_bag1.get(EXCLUE_EQUIP_STAR4_ITEM)
+            == ex109_bag0.get(EXCLUE_EQUIP_STAR4_ITEM) == 1
+            and ex109_bag1.get(EXCLUE_EQUIP_COST_ITEM)
+            == ex109_bag0.get(EXCLUE_EQUIP_COST_ITEM) == 5
+            and ex109_lv_rows0 == [] and ex109_exp_rows0 == [],
+            f"flag=({ex109_flag0},{ex109_flag_ref}) status=("
+            f"{ex109_bad_count},{ex109_bad_cost},{ex109_bad_target},"
+            f"{ex109_short}) bag1="
+            f"{ {k: ex109_bag1.get(k, 0) for k in (EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM)} } "
+            f"lv={ex109_lv_rows0} exp={ex109_exp_rows0}")
+
+        ex109.pushes.clear()
+        ex109_lv1 = exclue_equip_levelup(
+            ex109, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 1)
+        ex109_frames1 = list(ex109.pushes)
+        ex109_flag1 = exclue_equip_flag(ex109)
+        ex109_levels1 = bag_levels(ex109)
+        ex109_exps1 = bag_item_exps(ex109)
+        ex109_lv2 = exclue_equip_levelup(
+            ex109, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 2)
+        ex109_bag2 = dict(bag_items(ex109))
+        ex109_levels2 = bag_levels(ex109)
+        ex109_exps2 = bag_item_exps(ex109)
+        con = sqlite3.connect(args.db)
+        ex109_item_rows = dict(con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "ORDER BY item_id", (ex109_uid,)).fetchall())
+        ex109_lv_rows = dict(con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (ex109_uid,)).fetchall())
+        ex109_exp_rows = dict(con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (ex109_uid,)).fetchall())
+        con.close()
+        failures += not step(
+            "cs_exclue_equip_levelup consumes stones for star4 level2/exp10 then "
+            "level3/exp30, pre-pushes 0x2984, flips flag and persists rows",
+            ex109_lv1 == (EXCLUE_EQUIP_OK, True)
+            and ex109_lv2 == (EXCLUE_EQUIP_OK, True)
+            and 0x2984 in {f.cmd for f in ex109_frames1}
+            and ex109_flag1 == (1, True)
+            and ex109_levels1.get(EXCLUE_EQUIP_STAR4_ITEM) == 2
+            and ex109_exps1.get(EXCLUE_EQUIP_STAR4_ITEM) == 10
+            and ex109_levels2.get(EXCLUE_EQUIP_STAR4_ITEM) == 3
+            and ex109_exps2.get(EXCLUE_EQUIP_STAR4_ITEM) == 30
+            and ex109_bag2.get(EXCLUE_EQUIP_STAR4_ITEM) == 1
+            and ex109_bag2.get(EXCLUE_EQUIP_COST_ITEM) == 2
+            and ex109_item_rows.get(EXCLUE_EQUIP_STAR4_ITEM) == 1
+            and ex109_item_rows.get(EXCLUE_EQUIP_COST_ITEM) == 2
+            and ex109_lv_rows.get(EXCLUE_EQUIP_STAR4_ITEM) == 3
+            and ex109_exp_rows.get(EXCLUE_EQUIP_STAR4_ITEM) == 30,
+            f"status=({ex109_lv1},{ex109_lv2}) frames="
+            f"{[hex(f.cmd) for f in ex109_frames1]} flag={ex109_flag1} "
+            f"lv1={ex109_levels1.get(EXCLUE_EQUIP_STAR4_ITEM)}/"
+            f"exp{ex109_exps1.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+            f"lv2={ex109_levels2.get(EXCLUE_EQUIP_STAR4_ITEM)}/"
+            f"exp{ex109_exps2.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+            f"bag={ {k: ex109_bag2.get(k, 0) for k in (EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM)} } "
+            f"rows={ex109_item_rows} lv={ex109_lv_rows} exp={ex109_exp_rows}")
+        ex109.close()
+        server.kill()
+        server.start()
+        ex109_reload = login(args.port, ex109_acct)
+        ex109_reload_flag = exclue_equip_flag(ex109_reload)
+        ex109_reload_levels = bag_levels(ex109_reload)
+        ex109_reload_exps = bag_item_exps(ex109_reload)
+        ex109_reload_bag = dict(bag_items(ex109_reload))
+        ex109_reload_short = exclue_equip_levelup(
+            ex109_reload, EXCLUE_EQUIP_STAR4_ITEM,
+            EXCLUE_EQUIP_COST_ITEM, 3)
+        con = sqlite3.connect(args.db)
+        ex109_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "star4 level3/exp30, 2 stones and flag 1 survive SIGKILL on schema "
+            "v68 and a 3-stone request answers 3",
+            ex109_reload_flag == (1, True)
+            and ex109_reload_levels.get(EXCLUE_EQUIP_STAR4_ITEM) == 3
+            and ex109_reload_exps.get(EXCLUE_EQUIP_STAR4_ITEM) == 30
+            and ex109_reload_bag.get(EXCLUE_EQUIP_COST_ITEM) == 2
+            and ex109_reload_short == (EXCLUE_EQUIP_NO_COST, True)
+            and ex109_reload_version == SCHEMA_VERSION,
+            f"flag={ex109_reload_flag} "
+            f"level={ex109_reload_levels.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+            f"exp={ex109_reload_exps.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+            f"stones={ex109_reload_bag.get(EXCLUE_EQUIP_COST_ITEM)} "
+            f"short={ex109_reload_short} version={ex109_reload_version}")
+        ex109_reload.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE item_level SET level=100 WHERE role_id=? AND item_id=?",
+                    (ex109_uid, EXCLUE_EQUIP_STAR4_ITEM))
+        con.execute("UPDATE item_exp SET item_exp=113259 WHERE role_id=? AND item_id=?",
+                    (ex109_uid, EXCLUE_EQUIP_STAR4_ITEM))
+        con.execute("UPDATE item SET count=10 WHERE role_id=? AND item_id=?",
+                    (ex109_uid, EXCLUE_EQUIP_COST_ITEM))
+        con.commit()
+        con.close()
+        server.start()
+        ex109_max = login(args.port, ex109_acct)
+        ex109_max_lv = exclue_equip_levelup(
+            ex109_max, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 1)
+        ex109_max_bag = dict(bag_items(ex109_max))
+        ex109_max_levels = bag_levels(ex109_max)
+        ex109_max_exps = bag_item_exps(ex109_max)
+        failures += not step(
+            "cs_exclue_equip_levelup answers 4 at star4 level 100 and keeps "
+            "cap exp 113259 plus 10 stones",
+            ex109_max_lv == (EXCLUE_EQUIP_MAX_LEVEL, True)
+            and ex109_max_levels.get(EXCLUE_EQUIP_STAR4_ITEM) == 100
+            and ex109_max_exps.get(EXCLUE_EQUIP_STAR4_ITEM) == 113259
+            and ex109_max_bag.get(EXCLUE_EQUIP_COST_ITEM) == 10,
+            f"status={ex109_max_lv} "
+            f"level={ex109_max_levels.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+            f"exp={ex109_max_exps.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+            f"stones={ex109_max_bag.get(EXCLUE_EQUIP_COST_ITEM)}")
+        ex109_max.close()
+        server.kill()
+        server.start()
+        ex109_final = login(args.port, ex109_acct)
+        ex109_final_flag = exclue_equip_flag(ex109_final)
+        ex109_final_lv = exclue_equip_levelup(
+            ex109_final, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 1)
+        ex109_final_levels = bag_levels(ex109_final)
+        ex109_final_exps = bag_item_exps(ex109_final)
+        con = sqlite3.connect(args.db)
+        ex109_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "star4 level100/exp113259 and flag 1 survive a second SIGKILL and "
+            "still refuse with status 4 on schema v68",
+            ex109_final_flag == (1, True)
+            and ex109_final_lv == (EXCLUE_EQUIP_MAX_LEVEL, True)
+            and ex109_final_levels.get(EXCLUE_EQUIP_STAR4_ITEM) == 100
+            and ex109_final_exps.get(EXCLUE_EQUIP_STAR4_ITEM) == 113259
+            and ex109_final_version == SCHEMA_VERSION,
+            f"flag={ex109_final_flag} status={ex109_final_lv} "
+            f"level={ex109_final_levels.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+            f"exp={ex109_final_exps.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+            f"version={ex109_final_version}")
+        ex109_final.close()
 
     finally:
         server.stop()

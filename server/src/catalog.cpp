@@ -1672,6 +1672,33 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       if (stone.id == 0) continue;
       skill_stones_[stone.id] = stone;
     }
+    // M41 专属装备升级经验: xml/ger_exclusive/equip_exp rows
+    // `id star_id level max_exp acc_exp` for star 4..7, level 1..100.
+    const TsvTable exclusive_exp = ParseTsv(
+        ReadFile(decoded_dir + "/xml/ger_exclusive/equip_exp"));
+    for (const std::vector<std::string>& row : exclusive_exp.rows) {
+      if (row.size() < 3) continue;
+      const uint32_t star =
+          static_cast<uint32_t>(std::strtoul(row[1].c_str(), nullptr, 10));
+      const uint32_t level =
+          static_cast<uint32_t>(std::strtoul(row[2].c_str(), nullptr, 10));
+      if (star < 4 || star > 7 || level == 0 || level > 0xFFFF) continue;
+      ExclusiveEquipLevelProto proto;
+      proto.star = static_cast<uint8_t>(star);
+      proto.level = static_cast<uint16_t>(level);
+      proto.max_exp =
+          row.size() > 3
+              ? static_cast<uint32_t>(std::strtoul(row[3].c_str(), nullptr, 10))
+              : 0;
+      proto.acc_exp =
+          row.size() > 4
+              ? static_cast<uint32_t>(std::strtoul(row[4].c_str(), nullptr, 10))
+              : 0;
+      exclusive_equip_levels_[proto.star][proto.level] = proto;
+      if (proto.level > exclusive_equip_max_levels_[proto.star]) {
+        exclusive_equip_max_levels_[proto.star] = proto.level;
+      }
+    }
     const TsvTable sale_items =
         ParseTsv(ReadFile(decoded_dir + "/xml/saleitem"));
     for (const std::vector<std::string>& row : sale_items.rows) {
@@ -3311,6 +3338,12 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
         0, static_cast<uint16_t>(config_u32("compose_ger_need_level1")),
         static_cast<uint16_t>(config_u32("compose_ger_need_level2")),
         static_cast<uint16_t>(config_u32("compose_ger_need_level3"))};
+    // PM_ExcluEquipManager reads these two keys in its constructor; the client
+    // table spells them `excluisve_item_id` / `excluisve_item_exp`.
+    exclusive_equip_cost_item_ = config_u32("excluisve_item_id");
+    exclusive_equip_add_exp_ = config_u32("excluisve_item_exp");
+    if (exclusive_equip_cost_item_ == 0) exclusive_equip_cost_item_ = 34100;
+    if (exclusive_equip_add_exp_ == 0) exclusive_equip_add_exp_ = 10;
   }
 
   for (const StageProto& stage : stages_) {
@@ -3368,6 +3401,11 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu 飞机 nature rows, %zu 飞机 sign rows, %zu 飞机 combine rows\n",
               airport_natures_.size(), plane_equip_signs_.size(),
               plane_equip_combines_.size());
+  size_t exclusive_levels = 0;
+  for (const auto& levels : exclusive_equip_levels_) exclusive_levels += levels.size();
+  std::printf("[catalog] %zu exclusive equip levels (cost=%u add_exp=%u)\n",
+              exclusive_levels, exclusive_equip_cost_item_,
+              exclusive_equip_add_exp_);
   if (const BuyChanceProto* chance = FindBuyChance(1); chance != nullptr) {
     std::printf("[catalog] buy-chance 1: costType=%u prices=%zu (first %u)\n",
                 chance->cost_type, chance->prices.size(), chance->prices.front());

@@ -1057,6 +1057,22 @@ PLANE_TARGET_A = 23301
 PLANE_TARGET_B = 23302
 PLANE_TARGET_C = 23303
 PLANE_COMBINE_COST = 500000
+# 专属装备 (PM_ExcluEquipManager): 0x27a0 flag -> 0x27a1 {u8 flag}; 0x2985
+# level-up {u64 itemUID,u32 costID,u16 count} -> 0x2986 {u8 status}. Star 4/7
+# sample ids: 34101 / 34401, energy stone 34100, add exp 10 per stone.
+CMD_EXCLUE_EQUIP_FLAG = 0x27A0
+SC_EXCLUE_EQUIP_FLAG = 0x27A1
+CMD_EXCLUE_EQUIP_LEVELUP = 0x2985
+SC_EXCLUE_EQUIP_LEVELUP = 0x2986
+EXCLUE_EQUIP_OK = 0
+EXCLUE_EQUIP_INVALID = 1
+EXCLUE_EQUIP_NO_ITEM = 2
+EXCLUE_EQUIP_NO_COST = 3
+EXCLUE_EQUIP_MAX_LEVEL = 4
+EXCLUE_EQUIP_FAILED = 5
+EXCLUE_EQUIP_STAR4_ITEM = 34101
+EXCLUE_EQUIP_STAR7_ITEM = 34401
+EXCLUE_EQUIP_COST_ITEM = 34100
 #   cs_carlos_sign 0x39d1 (empty) -> 0x39d2 (u8 status, u32 challengesLeft)
 #   cs_carlos_attack 0x39e8 (u32 roleID, u32 serverID, u8 targetID) -> 0x39e9
 #   cs_carlos_unrequest 0x39ff (empty) -> 0x3a00 (u8 status)
@@ -1470,6 +1486,24 @@ def read_equip_record(r: "Reader") -> dict:
 def read_plane_item_equip(r: "Reader") -> list[dict]:
     """0x5b0a sc_plane_item_equip: same payload as 0x296d sc_item_equip."""
     return [read_equip_record(r) for _ in range(r.u16())]
+
+
+def exclue_equip_flag(client: "Client") -> tuple[int, bool]:
+    """cs_exclue_equip_flag (0x27a0) -> 0x27a1 {u8 flag}."""
+    reply = client.call(CMD_EXCLUE_EQUIP_FLAG)
+    assert reply.cmd == SC_EXCLUE_EQUIP_FLAG, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
+
+
+def exclue_equip_levelup(client: "Client", item_uid: int, cost_id: int,
+                         count: int) -> tuple[int, bool]:
+    """cs_exclue_equip_levelup (0x2985) -> 0x2986 {u8 status}."""
+    reply = client.call(CMD_EXCLUE_EQUIP_LEVELUP,
+                        struct.pack(">QIH", item_uid, cost_id, count))
+    assert reply.cmd == SC_EXCLUE_EQUIP_LEVELUP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
 
 
 def read_karos_plane_state(r: "Reader") -> dict:
@@ -16605,6 +16639,105 @@ def run(port: int, account: str) -> bool:
         f"rows={[(r['uid'], r['item_id'], r['ger_id'], r['pos']) for r in pe_rows]}"
         f"/{pe_tail} one={[(r['uid'], r['item_id'], r['pos']) for r in pe_one]}"
         f"/{pe_one_tail} zero={pe_zero}/{pe_zero_tail}")
+
+    # 28y. M41 专属装备 (PM_ExcluEquipManager):
+    # 0x27a0 {empty} -> 0x27a1 {u8 flag}; 0x2985
+    # {u64 itemUID,u32 costID,u16 count} -> 0x2986 {u8 status}. Each 34100
+    # 能量源石 adds excluisve_item_exp (10), thresholds come from
+    # xml/ger_exclusive/equip_exp. Success pre-pushes 0x2984 before 0x2986.
+    ex = login_extra(account + "ex")
+    ex_flag0 = exclue_equip_flag(ex)
+    mail_draw(ex, mail_grant(ex, MAIL_BOX, MAIL_TID, "ex star4 item",
+                             EXCLUE_EQUIP_STAR4_ITEM, 1))
+    mail_draw(ex, mail_grant(ex, MAIL_BOX, MAIL_TID, "ex stone",
+                             EXCLUE_EQUIP_COST_ITEM, 1))
+    ex_bag0 = dict(bag_items(ex))
+    ex_invalid_count = exclue_equip_levelup(
+        ex, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 0)
+    ex_bad_cost = exclue_equip_levelup(
+        ex, EXCLUE_EQUIP_STAR4_ITEM, 20007, 1)
+    ex_bad_target = exclue_equip_levelup(ex, 9999, EXCLUE_EQUIP_COST_ITEM, 1)
+    ex_short = exclue_equip_levelup(
+        ex, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 2)
+    ex_bag1 = dict(bag_items(ex))
+    ex_flag1 = exclue_equip_flag(ex)
+    failures += not step(
+        "M41 cs_exclue_equip_levelup refuses count 0/wrong cost 1, unknown "
+        "target 2, short stone 3 and leaves flag 0 and bag untouched",
+        ex_flag0 == (0, True) and ex_flag1 == (0, True)
+        and ex_invalid_count == (EXCLUE_EQUIP_INVALID, True)
+        and ex_bad_cost == (EXCLUE_EQUIP_INVALID, True)
+        and ex_bad_target == (EXCLUE_EQUIP_NO_ITEM, True)
+        and ex_short == (EXCLUE_EQUIP_NO_COST, True)
+        and ex_bag1.get(EXCLUE_EQUIP_STAR4_ITEM)
+        == ex_bag0.get(EXCLUE_EQUIP_STAR4_ITEM) == 1
+        and ex_bag1.get(EXCLUE_EQUIP_COST_ITEM)
+        == ex_bag0.get(EXCLUE_EQUIP_COST_ITEM) == 1,
+        f"flag=({ex_flag0},{ex_flag1}) status=({ex_invalid_count},"
+        f"{ex_bad_cost},{ex_bad_target},{ex_short}) "
+        f"bag0={ {k: ex_bag0.get(k, 0) for k in (EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM)} } "
+        f"bag1={ {k: ex_bag1.get(k, 0) for k in (EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM)} }")
+
+    mail_draw(ex, mail_grant(ex, MAIL_BOX, MAIL_TID, "ex stones more",
+                             EXCLUE_EQUIP_COST_ITEM, 3))
+    ex.pushes.clear()
+    ex_lv1 = exclue_equip_levelup(
+        ex, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 1)
+    ex_frames = list(ex.pushes)
+    ex.pushes.clear()
+    ex_levels1 = bag_levels(ex)
+    ex_exps1 = bag_item_exps(ex)
+    ex_bag2 = dict(bag_items(ex))
+    ex_flag2 = exclue_equip_flag(ex)
+    ex_lv2 = exclue_equip_levelup(
+        ex, EXCLUE_EQUIP_STAR4_ITEM, EXCLUE_EQUIP_COST_ITEM, 1)
+    ex_levels2 = bag_levels(ex)
+    ex_exps2 = bag_item_exps(ex)
+    ex_bag3 = dict(bag_items(ex))
+    failures += not step(
+        "M41 cs_exclue_equip_levelup star4 stone1 -> level2/exp10, stone1 -> "
+        "level3/exp20, consumes 34100, pre-pushes 0x2984 and flips flag to 1",
+        ex_lv1 == (EXCLUE_EQUIP_OK, True)
+        and ex_lv2 == (EXCLUE_EQUIP_OK, True)
+        and 0x2984 in {f.cmd for f in ex_frames}
+        and ex_flag2 == (1, True)
+        and ex_levels1.get(EXCLUE_EQUIP_STAR4_ITEM) == 2
+        and ex_exps1.get(EXCLUE_EQUIP_STAR4_ITEM) == 10
+        and ex_bag2.get(EXCLUE_EQUIP_COST_ITEM) == 3
+        and ex_levels2.get(EXCLUE_EQUIP_STAR4_ITEM) == 3
+        and ex_exps2.get(EXCLUE_EQUIP_STAR4_ITEM) == 20
+        and ex_bag3.get(EXCLUE_EQUIP_COST_ITEM) == 2,
+        f"status=({ex_lv1},{ex_lv2}) frames={[hex(f.cmd) for f in ex_frames]} "
+        f"flag={ex_flag2} lv1={ex_levels1.get(EXCLUE_EQUIP_STAR4_ITEM)}/"
+        f"exp{ex_exps1.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+        f"lv2={ex_levels2.get(EXCLUE_EQUIP_STAR4_ITEM)}/"
+        f"exp{ex_exps2.get(EXCLUE_EQUIP_STAR4_ITEM)} "
+        f"stones={ex_bag2.get(EXCLUE_EQUIP_COST_ITEM)}/"
+        f"{ex_bag3.get(EXCLUE_EQUIP_COST_ITEM)}")
+    ex.close()
+
+    ex7 = login_extra(account + "ex7")
+    ex7_flag0 = exclue_equip_flag(ex7)
+    mail_draw(ex7, mail_grant(ex7, MAIL_BOX, MAIL_TID, "ex7 star7 item",
+                              EXCLUE_EQUIP_STAR7_ITEM, 1))
+    mail_draw(ex7, mail_grant(ex7, MAIL_BOX, MAIL_TID, "ex7 stone",
+                              EXCLUE_EQUIP_COST_ITEM, 1))
+    ex7_lv = exclue_equip_levelup(
+        ex7, EXCLUE_EQUIP_STAR7_ITEM, EXCLUE_EQUIP_COST_ITEM, 1)
+    ex7_levels = bag_levels(ex7)
+    ex7_exps = bag_item_exps(ex7)
+    ex7_flag1 = exclue_equip_flag(ex7)
+    failures += not step(
+        "M41 cs_exclue_equip_levelup star7 uses the 109 acc-exp curve (one "
+        "stone stays level 1 with exp 10) and flips the flag",
+        ex7_flag0 == (0, True) and ex7_lv == (EXCLUE_EQUIP_OK, True)
+        and ex7_levels.get(EXCLUE_EQUIP_STAR7_ITEM) == 1
+        and ex7_exps.get(EXCLUE_EQUIP_STAR7_ITEM) == 10
+        and ex7_flag1 == (1, True),
+        f"flag=({ex7_flag0},{ex7_flag1}) status={ex7_lv} "
+        f"level={ex7_levels.get(EXCLUE_EQUIP_STAR7_ITEM)} "
+        f"exp={ex7_exps.get(EXCLUE_EQUIP_STAR7_ITEM)}")
+    ex7.close()
 
     viewer.close()
     client.close()

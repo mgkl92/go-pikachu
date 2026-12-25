@@ -1318,6 +1318,30 @@ inline constexpr uint8_t kPlaneEquipRejected = 1;
 inline constexpr uint8_t kPlaneEquipComposeNoGold = 2;
 inline constexpr uint8_t kPlaneEquipComposeInvalid = 3;
 inline constexpr uint8_t kPlaneEquipComposeNotEnough = 4;
+// M41 exclusive-equipment level-up (PM_ExcluEquipManager):
+//   cs_exclue_equip_flag 0x27A0 {} -> 0x27A1 {u8 flag}: 0 = the client has not
+//       upgraded an exclusive equipment yet (show the first-time hint), 1 = it
+//       has. The byte lives in PM_ExcluEquipManager+0x18 and gates the level-up
+//       panel's opening prompt.
+//   cs_exclue_equip_levelup 0x2985 {u64 itemUID, u32 costID, u16 count} -> 0x2986
+//       {u8 status}: count is the number of 34100 能量源石 consumed; each adds
+//       excluisve_item_exp (10) exp. costID is the fixed excluisve_item_id
+//       (34100) from PM_ExcluEquipManager::getExcluEquipCostID. Levels and
+//       thresholds come from xml/ger_exclusive/equip_exp (star 4..7, max level
+//       100). Success pre-pushes 0x2984 + 0x296D so the client's ItemData has the
+//       new level/exp before 0x2986 plays the animation.
+inline constexpr uint16_t kCmdExclueEquipFlag = 0x27A0;
+inline constexpr uint16_t kScExclueEquipFlag = 0x27A1;
+inline constexpr uint16_t kCmdExclueEquipLevelUp = 0x2985;
+inline constexpr uint16_t kScExclueEquipLevelUp = 0x2986;
+inline constexpr uint16_t kExclusiveEquipTypeMin = 101;
+inline constexpr uint16_t kExclusiveEquipTypeMax = 104;
+inline constexpr uint8_t kExclueEquipLevelUpOk = 0;
+inline constexpr uint8_t kExclueEquipLevelUpInvalid = 1;
+inline constexpr uint8_t kExclueEquipLevelUpNoItem = 2;
+inline constexpr uint8_t kExclueEquipLevelUpNoCost = 3;
+inline constexpr uint8_t kExclueEquipLevelUpMaxLevel = 4;
+inline constexpr uint8_t kExclueEquipLevelUpFailed = 5;
 inline constexpr uint16_t kCmdKarosAttack = 0x39E8;
 inline constexpr uint16_t kScKarosAttack = 0x39E9;
 inline constexpr uint16_t kCmdKarosUnrequest = 0x39FF;
@@ -3640,6 +3664,8 @@ class World {
   void PushKarosPlaneState(SessionState* session, Role& role, uint32_t now);
   void OnPlaneEquipInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneItemEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnExclueEquipLevelUp(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnPlaneEquipComposeBatch(SessionState* session, SerBuffer* in, SerBuffer* out);

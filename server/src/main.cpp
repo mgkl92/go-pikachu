@@ -581,6 +581,10 @@ int SelfTest() {
   expect(pkq::ResponseCommandFor(0x5B0B) == 0x5B0C, "cs_plane_equip_info reply is 0x5B0C");
   expect(pkq::ResponseCommandFor(0x5B0D) == 0x5B0E,
          "cs_plane_equip_compose_batch reply is 0x5B0E");
+  expect(pkq::ResponseCommandFor(0x27A0) == 0x27A1,
+         "cs_exclue_equip_flag reply is 0x27A1");
+  expect(pkq::ResponseCommandFor(0x2985) == 0x2986,
+         "cs_exclue_equip_levelup reply is 0x2986");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
