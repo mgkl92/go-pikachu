@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造与完美精炼（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼与传奇锻造进阶（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -17,10 +17,13 @@
 > `cs_item_up_rank 0x2981 → 0x2982` 改为真实 handler。
 > 切片 8 无 schema 改动，`cs_item_make_legend 0x29AE → 0x29AF` 改为真实 handler。
 > 切片 9 无 schema 改动，`cs_item_pft_uprank 0x29A6 → 0x29A7` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **464 PASS**、`persistence_check` **351 PASS**
+> 切片 10 新增 schema v66（`item_legend` 表 + v65→v66 迁移），
+> `cs_legend_uprank 0x29B0 → 0x29B1` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **466 PASS**、`persistence_check` **354 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
-> phase 95 切片 9 三条）、`stub_report --no-log` **311 implemented / 945 stubs**；
+> phase 95 切片 9 三条、phase 96 切片 10 三条）、
+> `stub_report --no-log` **312 implemented / 944 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -35,7 +38,7 @@
 - 不做装备属性/战力计算，不校验物品类型是否允许放进某个槽位（客户端侧限制，
   服务端只做位置合法域与归属校验）；
 - 切片 1 不实现强化/精炼/附魔/锻造/镶嵌/洗练等后续 ItemManager 命令（强化、附魔、
-  升星、升品、传奇锻造与完美精炼已在切片 2–9 落地）；
+  升星、升品、传奇锻造、完美精炼与传奇锻造进阶已在切片 2–10 落地）；
 - 物品消耗逻辑不改造（`Role::ConsumeItem` 归零时同步删除 `item_equip` / `item_level` /
   `item_enchant` / `item_up_star` 对应状态）；
 - 不批量实施 B8 剩余 1001 条协议桩。
@@ -495,9 +498,57 @@
   - `persistence_check.py` phase 95（3 条）：SQL 预置 rank 10/10/1/15 行，验证
     2/8/7/3/4/5/6 拒绝且不移行；补 20044 后 10770+10720 成功升到 rank 11（扣 5m
     金币、500 进阶石、1 材料）；SIGKILL 后 rank 11/空金币/行保留且下一空阶段回 6，
-    schema 仍为 v65。
+    schema 当时为 v65（当前 v66）。
 
-## 15. 遗留 / 待办
+## 15. 切片 10：传奇锻造进阶（`cs_legend_uprank 0x29B0` → `0x29B1`）
+
+- **反编译依据**：
+  - `ItemManager::cs_legend_uprank @0x1c95148` 写 `u16 0x29B0 + u64 itemUID +
+    u64 itemGerID`；`sc_legend_uprank @0x1ca3df4` 先读 `u8 status`，`1` 成功时读
+    `u64 itemUID + u8 newLegendLevel`，把 `ItemData+0x62` 设为 newLegendLevel。
+  - 客户端 `PM_NodeEquipmentTrainPerfectEnhanceMain::onServerMsgRecv` 对 `0x29B1`
+    的 0..6 状态跳表文案（0x23d1990 跳表）：0 功能未开放、1 成功、2 对应装备不存在、
+    3 对应装备不能进行传奇锻造、4 对应装备传奇锻造已达到最大、5 对应装备完美精炼
+    等级不满足要求、6 传奇锻造材料不足；成功后播 `chuanqi_ger` 并按新
+    `legendLevel` 重绘技能槽。
+  - `PM_PerfectEnhanceManager::initPerfectEnhanceXml @0x1b7a818` 读取
+    `xml/item/rank_item_perfect` 的 `<stage legendary="101..105" needrank="11..15">`：
+    `PM_EquipRankPerfectEnhanceAddData::setlegendaryRank` 值 101..105 作为阶段键，
+    `needrank` 由属性读入但客户端未直接使用（服务端用于校验完美精炼 rank）。
+    消耗字段 `phyitem1..5` 或 `magitem1..5` 是五槽数量（200,200,200,200,1000）。
+  - 材料物品 id 映射来自 `PM_NodeEquipMentTrainButton::isEquipCanPerfectLegend
+    @0x15bc5e4` 与 `PM_NodeEquipmentTrainPerfectEnhanceMain::onResetWnd2` 的
+    `costtype` 分支：1 → 32027,32028,32029,32030,32035；2 → 32031,32032,32033,
+    32034,32035；5 → 32096,32097,32098,32099,32035。传奇成品在
+    `xml/description/legendary_item` 的逆向行 `costtype=-1, legitem=前体`，前体行
+    带正向 `costtype`。
+- **服务端实现**：
+  - `Catalog` 新增 `PerfectLegendStepProto{legendary_rank, need_rank, phy[5],
+    mag[5]}`，解析 `rank_item_perfect` 的传奇 stage 并提供
+    `FindPerfectLegendStep` / `PerfectLegendStepCount`。
+  - schema v66 新增 `item_legend(role_id,item_id,legend_level)` PK
+    `(role_id,item_id)`（幂等 `CREATE TABLE IF NOT EXISTS`，v65→v66）；`Role`
+    新增 `item_legends` / `ItemLegendLevel` / `SetItemLegendLevel`，
+    `ConsumeItem`、膜拜装备消耗与传奇锻造重键同步维护，`SaveItemLegends` /
+    `LoadItemLegends` 在 `SaveRole` 事务中整表 DELETE+INSERT 并清理非法/无物品行；
+    `WriteItemRecord` 与 `WriteEquipRecord` 输出 `ItemData+0x62` 真实 legendLevel。
+  - `OnItemLegendUpRank` 校验顺序：主道具不存在 → 2；无传奇阶段（例如前体）→ 3；
+    legendLevel >= 5 → 4；按 `101+legendLevel` 找阶段；主装备的逆向传奇行解析出
+    前体正向 costtype；`currentRank < need_rank` → 5；材料不足 → 6；成功扣 5 槽材料
+    （costtype 1/2/5 对应映射）、`SetItemLegendLevel(level+1)`、`SaveRole`（失败
+    全量回滚）并回 `{u8 1, u64 itemUID, u8 newLegendLevel}` + `PushBagRefresh`。
+- **测试**：
+  - `vertical_slice.py`（新增 2 条）：2/3/5/6 拒绝且不消耗；补 costtype1 材料后
+    10769 连续 5 次 legend 0→5（每级消耗 200/200/200/200/1000，共 1000/1000/
+    1000/1000/5000），装备记录 legend_level=5，满级再请求回 4。
+  - `persistence_check.py` phase 96（3 条）：v65 库迁移到 v66、`item_legend` 列校验；
+    2/3/5/4/6 拒绝不扣料；costtype 1/2/5 三种主装备各升 1 级并验证对应材料组扣空；
+    SIGKILL 后等级/rank/装备 legend 字段/扣料与表行保留，下一阶段 needs rank 12
+    回 5。
+
+## 16. 遗留 / 待办
+
+- 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
 - `cs_item_stone_uprank 0x29A8`、`cs_item_stone_legend 0x29B2`、
@@ -505,4 +556,4 @@
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 945 条协议桩只登记、不批量实施。
+- B8 剩余 944 条协议桩只登记、不批量实施。

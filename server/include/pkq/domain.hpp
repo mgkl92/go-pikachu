@@ -102,6 +102,9 @@ inline constexpr uint16_t kMaxItemUpStarLevel = 35;
 // ItemData+0x2c at 10 (PM_NodeEquipMentTrainButton::isRoleEquipCanEnhance checks
 // getItemRank() < 10). Perfect-enhance ranks above 10 are a separate command.
 inline constexpr uint8_t kMaxItemUpRankLevel = 10;
+// M41 legendary refine (`cs_legend_uprank` 0x29B0): six legendary stages
+// legendary=101..105 raise ItemData+0x62 legendLevel 0..5 with needrank 11..15.
+inline constexpr uint8_t kMaxItemLegendLevel = 5;
 
 struct ItemEnchantState {
   uint8_t type = 0;
@@ -363,6 +366,10 @@ struct Role {
   // Tier-2 items, derived from ItemProto::sub_star == 2).
   std::map<uint32_t, uint8_t> item_ranks;
   bool item_ranks_dirty = false;
+  // item_id -> legendary refine level (M41, table `item_legend`). Unrefined
+  // legendary items have no row; ItemData+0x62 defaults to 0.
+  std::map<uint32_t, uint8_t> item_legends;
+  bool item_legends_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -878,6 +885,23 @@ struct Role {
     if (it != item_ranks.end() && it->second == rank) return;
     item_ranks[item_id] = rank;
     item_ranks_dirty = true;
+  }
+
+  // Legendary refine level (M41, table `item_legend`). Missing rows mean 0.
+  [[nodiscard]] uint8_t ItemLegendLevel(uint32_t item_id) const {
+    const auto it = item_legends.find(item_id);
+    return it == item_legends.end() ? 0 : it->second;
+  }
+
+  void SetItemLegendLevel(uint32_t item_id, uint8_t level) {
+    if (level == 0) {
+      if (item_legends.erase(item_id) != 0) item_legends_dirty = true;
+      return;
+    }
+    const auto it = item_legends.find(item_id);
+    if (it != item_legends.end() && it->second == level) return;
+    item_legends[item_id] = level;
+    item_legends_dirty = true;
   }
   // Current role level cap for this role's 转生 rank (see catalog.hpp:
   // 300 at rank 0, 600 after the first 转生).

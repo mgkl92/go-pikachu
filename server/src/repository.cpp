@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 65;
+constexpr int kSchemaVersion = 66;
 
 namespace {
 
@@ -1431,6 +1431,20 @@ bool Repository::Migrate() {
     version = 65;
     if (!SetUserVersion(version)) return false;
   }
+  // v65 -> v66: 传奇锻造等级 (M41 切片 10, `cs_legend_uprank`). One row per
+  // role/item stores ItemData+0x62 legendLevel (1..5); unrefined legendary
+  // items have no row.
+  if (version < 66) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS item_legend("
+              "role_id INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "legend_level INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, item_id))")) {
+      return false;
+    }
+    version = 66;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1554,6 +1568,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadItemEnchants(&role);
   LoadItemUpStars(&role);
   LoadItemRanks(&role);
+  LoadItemLegends(&role);
   LoadMedals(&role);
   LoadMedalStates(&role);
   LoadMedalTasks(&role);
@@ -1993,6 +2008,52 @@ bool Repository::LoadItemRanks(Role* role) {
     role->item_ranks[item_id] = static_cast<uint8_t>(rank);
   }
   if (pruned) role->item_ranks_dirty = true;
+  return true;
+}
+
+bool Repository::SaveItemLegends(const Role& role) {
+  if (!role.item_legends_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM item_legend WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [item_id, level] : role.item_legends) {
+    if (level == 0 || level > kMaxItemLegendLevel) continue;
+    if (role.FindItem(item_id) == nullptr) continue;
+    Statement insert(db_,
+                     "INSERT INTO item_legend(role_id,item_id,legend_level) "
+                     "VALUES(?1,?2,?3)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt64(2, item_id);
+    insert.BindInt(3, static_cast<int>(level));
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
+bool Repository::LoadItemLegends(Role* role) {
+  Statement stmt(db_,
+                 "SELECT item_id,legend_level FROM item_legend WHERE role_id=?1 "
+                 "ORDER BY item_id");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t raw_item = sqlite3_column_int64(stmt.stmt, 0);
+    const int level = sqlite3_column_int(stmt.stmt, 1);
+    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || level <= 0 ||
+        level > kMaxItemLegendLevel) {
+      pruned = true;
+      continue;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(raw_item);
+    if (role->FindItem(item_id) == nullptr) {
+      pruned = true;
+      continue;
+    }
+    role->item_legends[item_id] = static_cast<uint8_t>(level);
+  }
+  if (pruned) role->item_legends_dirty = true;
   return true;
 }
 
@@ -2571,6 +2632,7 @@ bool Repository::SaveRole(Role& role) {
   const bool item_enchants_ok = SaveItemEnchants(role);
   const bool item_up_stars_ok = SaveItemUpStars(role);
   const bool item_ranks_ok = SaveItemRanks(role);
+  const bool item_legends_ok = SaveItemLegends(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
@@ -2599,7 +2661,7 @@ bool Repository::SaveRole(Role& role) {
   if (!row_ok || !gers_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !equips_ok || !item_levels_ok || !item_enchants_ok ||
-      !item_up_stars_ok || !item_ranks_ok || !clears_ok ||
+      !item_up_stars_ok || !item_ranks_ok || !item_legends_ok || !clears_ok ||
       !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
@@ -2618,6 +2680,7 @@ bool Repository::SaveRole(Role& role) {
   role.item_enchants_dirty = false;
   role.item_up_stars_dirty = false;
   role.item_ranks_dirty = false;
+  role.item_legends_dirty = false;
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;

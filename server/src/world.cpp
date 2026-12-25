@@ -1102,6 +1102,9 @@ bool ConsumeWorCollectEquips(Role& role, const Catalog& catalog, uint8_t star,
       if (role.item_ranks.erase(stack.item_id) != 0) {
         role.item_ranks_dirty = true;
       }
+      if (role.item_legends.erase(stack.item_id) != 0) {
+        role.item_legends_dirty = true;
+      }
       role.items.erase(role.items.begin() + static_cast<std::ptrdiff_t>(i));
     } else {
       ++i;
@@ -2416,6 +2419,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemUpRank: OnItemUpRank(session, in, out); break;
     case kCmdItemMakeLegend: OnItemMakeLegend(session, in, out); break;
     case kCmdItemPftUpRank: OnItemPftUpRank(session, in, out); break;
+    case kCmdLegendUpRank: OnItemLegendUpRank(session, in, out); break;
     case kCmdItemAutoMaxReinforceForGer:
       OnItemAutoMaxReinforceForGer(session, in, out);
       break;
@@ -2730,7 +2734,7 @@ uint8_t EffectiveItemRank(const Role& role, const ItemProto* proto,
 void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
                            uint8_t rank, uint8_t enchant_type,
                            uint8_t enchant_level, uint16_t up_star,
-                           SerBuffer* out) {
+                           uint8_t legend_level, SerBuffer* out) {
   // ItemData::ReadFromItemSteam(buf, b=1) @0x1c91aa8 - sc_item_new reads the u64
   // uid itself, so the record starts at itemID and takes exactly 38 bytes:
   //   u16 itemID, u16 level, u8 rank, u32 number, u32, u32, u8, u8, u8,
@@ -2753,7 +2757,7 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level
   out->WriteU32(0);                                     //  6 0x5c
   out->WriteU8(enchant_type);                           //  7 0x60 setEnchantType
   out->WriteU8(enchant_level);                          //  8 0x61 setEnchantLevel
-  out->WriteU8(0);                                      //  9 0x62 setLegendLevel
+  out->WriteU8(legend_level);                           //  9 0x62 setLegendLevel
   out->WriteU16(up_star != 0 ? up_star : (exclusive_tier2 ? 999 : 0));
   // 10 0x64 setItemUpStar (unstored exclusive Tier-2 items read as 999)
   out->WriteU16(0);                                     // 11 attribute count
@@ -2819,7 +2823,8 @@ void World::WriteItemBag(const Role& role, SerBuffer* out) {
             : (proto != nullptr && proto->sub_star == 2 ? 999 : 0);
     const uint8_t rank = EffectiveItemRank(role, proto, row.stack.item_id);
     WriteItemRecord(row.uid, row.stack, role.ItemLevel(row.stack.item_id),
-                    rank, enchant.type, enchant.level, up_star, out);
+                    rank, enchant.type, enchant.level, up_star,
+                    role.ItemLegendLevel(row.stack.item_id), out);
   }
 }
 
@@ -2908,7 +2913,8 @@ void World::PushItems(SessionState* session, const std::vector<const RewardEntry
       const uint8_t rank = EffectiveItemRank(*role, proto, item_id);
       WriteItemRecord(static_cast<uint64_t>(item_id), *stack,
                       role->ItemLevel(item_id), rank, enchant.type,
-                      enchant.level, up_star, &frame);
+                      enchant.level, up_star,
+                      role->ItemLegendLevel(item_id), &frame);
     }
     QueueStatePush(session->id, kScItemNew, frame.raw(), pre_push);
   }
@@ -3154,7 +3160,7 @@ void World::WriteEquipRecord(const Role& role, uint64_t item_uid,
   const ItemEnchantState enchant = role.ItemEnchant(item_id);
   out->WriteU8(enchant.type);   //  8 0x60 setEnchantType
   out->WriteU8(enchant.level);  //  9 0x61 setEnchantLevel
-  out->WriteU8(0);              // 10 0x62 setLegendLevel
+  out->WriteU8(role.ItemLegendLevel(item_id));  // 10 0x62 setLegendLevel
   const uint16_t stored_up_star = role.ItemUpStar(item_id);
   out->WriteU16(stored_up_star != 0
                     ? stored_up_star
@@ -7478,6 +7484,164 @@ void World::OnItemPftUpRank(SessionState* session, SerBuffer* in,
               cost_rankstone, static_cast<unsigned>(status));
 }
 
+
+void World::OnItemLegendUpRank(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t item_uid = 0;
+  uint64_t item_ger_uid = 0;
+  uint8_t status = kLegendUpRankCannot;
+  uint32_t item_id = 0;
+  uint8_t new_level = 0;
+  const PerfectLegendStepProto* step = nullptr;
+  std::array<uint32_t, 5> material_ids{};
+  std::array<uint32_t, 5> material_counts{};
+  int16_t cost_type = 0;
+  if (role != nullptr && in->ReadU64(&item_uid) && in->ReadU64(&item_ger_uid)) {
+    status = kLegendUpRankNoItem;
+    if (item_uid != 0 && item_uid <= UINT32_MAX) {
+      item_id = static_cast<uint32_t>(item_uid);
+      ItemStack* target = role->FindItem(item_id);
+      const ItemProto* proto =
+          catalog_ == nullptr ? nullptr : catalog_->FindItem(item_id);
+      if (target == nullptr || target->count == 0 || proto == nullptr) {
+        status = kLegendUpRankNoItem;
+      } else if (catalog_ == nullptr ||
+                 catalog_->PerfectLegendStepCount(item_id) == 0) {
+        status = kLegendUpRankCannot;
+      } else {
+        const uint8_t current_level = role->ItemLegendLevel(item_id);
+        if (current_level >= kMaxItemLegendLevel) {
+          status = kLegendUpRankMaxLevel;
+        } else {
+          const uint32_t legendary_rank =
+              101u + static_cast<uint32_t>(current_level);
+          step = catalog_->FindPerfectLegendStep(item_id, legendary_rank);
+          if (step == nullptr) {
+            status = kLegendUpRankMaxLevel;
+          } else {
+            const uint8_t current_rank =
+                EffectiveItemRank(*role, proto, item_id);
+            const LegendaryTransformProto* transform =
+                catalog_->FindLegendaryTransform(item_id);
+            if (transform == nullptr) {
+              status = kLegendUpRankCannot;
+            } else if (transform->cost_type >= 0) {
+              cost_type = transform->cost_type;
+            } else {
+              const LegendaryTransformProto* precursor =
+                  catalog_->FindLegendaryTransform(transform->leg_item_id);
+              cost_type = precursor == nullptr ? -1 : precursor->cost_type;
+            }
+            if (status != kLegendUpRankCannot) {
+              if (current_rank < step->need_rank) {
+                status = kLegendUpRankNeedPerfect;
+              } else if (cost_type == 1) {
+                material_ids = {32027, 32028, 32029, 32030, 32035};
+                material_counts = step->phy;
+              } else if (cost_type == 2) {
+                material_ids = {32031, 32032, 32033, 32034, 32035};
+                material_counts = step->mag;
+              } else if (cost_type == 5) {
+                material_ids = {32096, 32097, 32098, 32099, 32035};
+                material_counts = step->mag;
+              } else {
+                status = kLegendUpRankCannot;
+              }
+            }
+            if (status != kLegendUpRankCannot &&
+                status != kLegendUpRankNeedPerfect) {
+              bool have_all = true;
+              for (size_t i = 0; i < material_ids.size(); ++i) {
+                if (material_counts[i] == 0) {
+                  have_all = false;
+                  break;
+                }
+                ItemStack* stack = role->FindItem(material_ids[i]);
+                if (stack == nullptr ||
+                    stack->count < material_counts[i]) {
+                  have_all = false;
+                  break;
+                }
+              }
+              if (!have_all) {
+                status = kLegendUpRankNoMaterial;
+              } else {
+                const std::vector<ItemStack> old_items = role->items;
+                const std::map<uint32_t, EquipRecord> old_equips =
+                    role->equips;
+                const std::map<uint32_t, uint16_t> old_levels =
+                    role->item_levels;
+                const std::map<uint32_t, ItemEnchantState> old_enchants =
+                    role->item_enchants;
+                const std::map<uint32_t, uint16_t> old_up_stars =
+                    role->item_up_stars;
+                const std::map<uint32_t, uint8_t> old_ranks =
+                    role->item_ranks;
+                const std::map<uint32_t, uint8_t> old_legends =
+                    role->item_legends;
+                const bool old_equips_dirty = role->equips_dirty;
+                const bool old_levels_dirty = role->item_levels_dirty;
+                const bool old_enchants_dirty = role->item_enchants_dirty;
+                const bool old_up_stars_dirty = role->item_up_stars_dirty;
+                const bool old_ranks_dirty = role->item_ranks_dirty;
+                const bool old_legends_dirty = role->item_legends_dirty;
+                auto restore = [&]() {
+                  role->items = old_items;
+                  role->equips = old_equips;
+                  role->item_levels = old_levels;
+                  role->item_enchants = old_enchants;
+                  role->item_up_stars = old_up_stars;
+                  role->item_ranks = old_ranks;
+                  role->item_legends = old_legends;
+                  role->equips_dirty = old_equips_dirty;
+                  role->item_levels_dirty = old_levels_dirty;
+                  role->item_enchants_dirty = old_enchants_dirty;
+                  role->item_up_stars_dirty = old_up_stars_dirty;
+                  role->item_ranks_dirty = old_ranks_dirty;
+                  role->item_legends_dirty = old_legends_dirty;
+                };
+                bool consumed = true;
+                for (size_t i = 0; i < material_ids.size(); ++i) {
+                  if (!role->ConsumeItem(material_ids[i],
+                                         material_counts[i])) {
+                    consumed = false;
+                    break;
+                  }
+                }
+                new_level = static_cast<uint8_t>(current_level + 1);
+                if (!consumed) {
+                  restore();
+                  status = kLegendUpRankNoMaterial;
+                } else {
+                  role->SetItemLegendLevel(item_id, new_level);
+                  if (repository_->SaveRole(*role)) {
+                    status = kLegendUpRankOk;
+                  } else {
+                    restore();
+                    status = kLegendUpRankCannot;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kLegendUpRankOk) {
+    out->WriteU64(item_uid);
+    out->WriteU8(new_level);
+    PushBagRefresh(session, /*pre_push=*/false);
+  }
+  std::printf("[world] item legend_uprank role=%lld item=%u level=%u "
+              "cost_type=%d status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              item_id, static_cast<unsigned>(new_level), cost_type,
+              static_cast<unsigned>(status));
+}
+
 void World::OnItemMakeLegend(SessionState* session, SerBuffer* in,
                               SerBuffer* out) {
   Role* role = RoleOf(session);
@@ -7652,6 +7816,9 @@ void World::OnItemMakeLegend(SessionState* session, SerBuffer* in,
                     if (role->item_ranks.erase(old_item_id) != 0) {
                       role->item_ranks_dirty = true;
                     }
+                    if (role->item_legends.erase(old_item_id) != 0) {
+                      role->item_legends_dirty = true;
+                    }
                   } else {
                     old_stack->item_id = new_item_id;
                     const auto equip_it = role->equips.find(old_item_id);
@@ -7674,6 +7841,7 @@ void World::OnItemMakeLegend(SessionState* session, SerBuffer* in,
                     rekey(role->item_enchants, role->item_enchants_dirty);
                     rekey(role->item_up_stars, role->item_up_stars_dirty);
                     rekey(role->item_ranks, role->item_ranks_dirty);
+                    rekey(role->item_legends, role->item_legends_dirty);
                   }
                 }
 

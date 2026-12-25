@@ -2658,6 +2658,15 @@ inline constexpr uint32_t kLegendaryDiamondItemId = 20008;
 // Statuses mirror sc_item_pft_uprank's strings 0x23eeac0..:
 // 2 没找到主道具, 3 没找打材料道具, 4 材料道具已经升品, 5 完美精炼已满级,
 // 6 完美精炼材料不足, 7 不满足升品条件, 8 该道具已无法继续升品.
+inline constexpr uint16_t kCmdLegendUpRank = 0x29B0;
+inline constexpr uint16_t kScLegendUpRank = 0x29B1;
+inline constexpr uint8_t kLegendUpRankNotOpen = 0;
+inline constexpr uint8_t kLegendUpRankOk = 1;
+inline constexpr uint8_t kLegendUpRankNoItem = 2;
+inline constexpr uint8_t kLegendUpRankCannot = 3;
+inline constexpr uint8_t kLegendUpRankMaxLevel = 4;
+inline constexpr uint8_t kLegendUpRankNeedPerfect = 5;
+inline constexpr uint8_t kLegendUpRankNoMaterial = 6;
 inline constexpr uint16_t kCmdItemPftUpRank = 0x29A6;
 inline constexpr uint16_t kScItemPftUpRank = 0x29A7;
 inline constexpr uint8_t kItemPftUpRankOk = 1;
@@ -3498,6 +3507,7 @@ class World {
   void OnItemUpStar(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemPftUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemLegendUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMakeLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoMaxReinforceForGer(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
@@ -3604,7 +3614,7 @@ class World {
   // 15-field item record matching ItemData::ReadFromItemSteam(buf, b=1).
   void WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level,
                        uint8_t rank, uint8_t enchant_type, uint8_t enchant_level,
-                       uint16_t up_star, SerBuffer* out);
+                       uint16_t up_star, uint8_t legend_level, SerBuffer* out);
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const Role& role, SerBuffer* out);

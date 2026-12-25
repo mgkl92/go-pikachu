@@ -249,6 +249,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             bag_up_stars, item_up_star,
                             bag_ranks, item_up_rank, item_make_legend,
                             item_pft_up_rank,
+                            item_legend_uprank, bag_legends,
                             login_summary, read_gold,
                             ger_adds, item_pushes,
                             role_snapshot, shop_buy, currency_pushes,
@@ -448,7 +449,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 65
+SCHEMA_VERSION = 66
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -11964,7 +11965,7 @@ def main() -> int:
         con.close()
         failures += not step(
             "rank 11 10770, consumed items and empty coin survive SIGKILL with "
-            "schema v65; the next empty stage answers 6",
+            "current schema; the next empty stage answers 6",
             up95_reload_bag.get(10770) == 1
             and up95_reload_bag.get(10720, 0) == 0
             and up95_reload_bag.get(20044, 0) == 0
@@ -11982,6 +11983,182 @@ def main() -> int:
             f"ranks={up95_reload_ranks} coin={up95_reload_snap['coin']} "
             f"next={up95_next} rows={up95_reload_rows} "
             f"version={up95_reload_version}")
+
+        print("phase 96: M41 传奇锻造进阶 cs_legend_uprank (0x29B0) / item_legend (schema v66)")
+        leg96_acct = account + "leg96"
+        leg96_probe = login(args.port, leg96_acct)
+        leg96_uid = role_snapshot(leg96_probe)["uid"]
+        for leg96_item, leg96_count, leg96_title in (
+                (10769, 1, "leg96 cost1 main"),
+                (10770, 1, "leg96 low rank"),
+                (10775, 1, "leg96 cost2 main"),
+                (10781, 1, "leg96 cost5 main"),
+                (10780, 1, "leg96 max legend"),
+                (10719, 1, "leg96 precursor")):
+            mail_draw(leg96_probe, mail_grant(leg96_probe, MAIL_BOX, MAIL_TID,
+                                              leg96_title, leg96_item,
+                                              leg96_count))
+        leg96_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_legend")
+        con.execute("PRAGMA user_version=65")
+        for leg96_seed_id, leg96_seed_rank in (
+                (10769, 11), (10770, 10), (10775, 11), (10781, 11),
+                (10780, 15)):
+            con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                        "VALUES(?,?,?)",
+                        (leg96_uid, leg96_seed_id, leg96_seed_rank))
+        con.execute("INSERT INTO item_equip(role_id,item_id,ger_id,pos) "
+                    "VALUES(?,?,?,?)", (leg96_uid, 10769, 1000, 1))
+        con.commit()
+        con.close()
+        server.start()
+        leg96 = login(args.port, leg96_acct)
+        con = sqlite3.connect(args.db)
+        leg96_version = con.execute("PRAGMA user_version").fetchone()[0]
+        leg96_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='item_legend'").fetchall()]
+        leg96_cols = [row[1] for row in con.execute(
+            "PRAGMA table_info(item_legend)").fetchall()]
+        con.execute("INSERT INTO item_legend(role_id,item_id,legend_level) "
+                    "VALUES(?,?,?)", (leg96_uid, 10780, 5))
+        con.commit()
+        con.close()
+        server.kill()
+        server.start()
+        leg96 = login(args.port, leg96_acct)
+        leg96_missing = item_legend_uprank(leg96, 999999)
+        leg96_cannot = item_legend_uprank(leg96, 10719)
+        leg96_need = item_legend_uprank(leg96, 10770)
+        leg96_max = item_legend_uprank(leg96, 10780)
+        leg96_short = item_legend_uprank(leg96, 10769)
+        leg96_bag0 = dict(bag_items(leg96))
+        leg96_legends0 = bag_legends(leg96)
+        con = sqlite3.connect(args.db)
+        leg96_rows0 = con.execute(
+            "SELECT item_id,legend_level FROM item_legend WHERE role_id=? "
+            "ORDER BY item_id", (leg96_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "a v65 database migrates to v66; cs_legend_uprank refuses "
+            "2/3/5/4/6 and consumes nothing",
+            leg96_version == SCHEMA_VERSION
+            and leg96_tables == ["item_legend"]
+            and leg96_cols == ["role_id", "item_id", "legend_level"]
+            and leg96_missing == {"status": 2, "ok": True}
+            and leg96_cannot == {"status": 3, "ok": True}
+            and leg96_need == {"status": 5, "ok": True}
+            and leg96_max == {"status": 4, "ok": True}
+            and leg96_short == {"status": 6, "ok": True}
+            and leg96_bag0.get(10769) == 1
+            and leg96_bag0.get(10770) == 1
+            and leg96_bag0.get(10775) == 1
+            and leg96_bag0.get(10781) == 1
+            and leg96_bag0.get(10719) == 1
+            and leg96_bag0.get(32027, 0) == 0
+            and leg96_legends0.get(10780) == 5
+            and leg96_legends0.get(10769, 0) == 0
+            and leg96_rows0 == [(10780, 5)],
+            f"version={leg96_version} tables={leg96_tables} "
+            f"cols={leg96_cols} refuse=({leg96_missing},{leg96_cannot},"
+            f"{leg96_need},{leg96_max},{leg96_short}) "
+            f"bag=({leg96_bag0.get(10769)},{leg96_bag0.get(10770)},"
+            f"{leg96_bag0.get(10775)},{leg96_bag0.get(10781)},"
+            f"{leg96_bag0.get(10719)},{leg96_bag0.get(32027, 0)}) "
+            f"legends={leg96_legends0} rows={leg96_rows0}")
+
+        for leg96_item, leg96_count, leg96_title in (
+                (32027, 200, "leg96 p1"), (32028, 200, "leg96 p2"),
+                (32029, 200, "leg96 p3"), (32030, 200, "leg96 p4"),
+                (32035, 1000, "leg96 tail1")):
+            mail_draw(leg96, mail_grant(leg96, MAIL_BOX, MAIL_TID, leg96_title,
+                                        leg96_item, leg96_count))
+        leg96_cost1 = item_legend_uprank(leg96, 10769)
+        leg96_bag1 = dict(bag_items(leg96))
+        for leg96_item, leg96_count, leg96_title in (
+                (32031, 200, "leg96 m1"), (32032, 200, "leg96 m2"),
+                (32033, 200, "leg96 m3"), (32034, 200, "leg96 m4"),
+                (32035, 2000, "leg96 tail2"),
+                (32096, 200, "leg96 t1"), (32097, 200, "leg96 t2"),
+                (32098, 200, "leg96 t3"), (32099, 200, "leg96 t4")):
+            mail_draw(leg96, mail_grant(leg96, MAIL_BOX, MAIL_TID, leg96_title,
+                                        leg96_item, leg96_count))
+        leg96_cost2 = item_legend_uprank(leg96, 10775)
+        leg96_cost5 = item_legend_uprank(leg96, 10781)
+        leg96_bag2 = dict(bag_items(leg96))
+        leg96_legends2 = bag_legends(leg96)
+        con = sqlite3.connect(args.db)
+        leg96_rows2 = con.execute(
+            "SELECT item_id,legend_level FROM item_legend WHERE role_id=? "
+            "ORDER BY item_id", (leg96_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_legend_uprank consumes the costtype 1/2/5 material sets and "
+            "raises 10769/10775/10781 to legend level 1",
+            leg96_cost1 == {"status": 1, "uid": 10769, "level": 1, "ok": True}
+            and leg96_cost2 == {"status": 1, "uid": 10775, "level": 1, "ok": True}
+            and leg96_cost5 == {"status": 1, "uid": 10781, "level": 1, "ok": True}
+            and all(leg96_bag1.get(mid, 0) == 0
+                    for mid in (32027, 32028, 32029, 32030, 32035))
+            and all(leg96_bag2.get(mid, 0) == 0
+                    for mid in (32031, 32032, 32033, 32034, 32035,
+                                32096, 32097, 32098, 32099))
+            and leg96_legends2.get(10769) == 1
+            and leg96_legends2.get(10775) == 1
+            and leg96_legends2.get(10781) == 1
+            and leg96_legends2.get(10780) == 5
+            and leg96_rows2 == [(10769, 1), (10775, 1), (10780, 5),
+                                (10781, 1)],
+            f"cost=({leg96_cost1},{leg96_cost2},{leg96_cost5}) bag1="
+            f"{[leg96_bag1.get(mid, 0) for mid in (32027, 32028, 32029, 32030, 32035)]} "
+            f"bag2={[leg96_bag2.get(mid, 0) for mid in (32031, 32032, 32033, 32034, 32035, 32096, 32097, 32098, 32099)]} "
+            f"legends={leg96_legends2} rows={leg96_rows2}")
+
+        leg96.close()
+        server.kill()
+        server.start()
+        leg96_reload = login(args.port, leg96_acct)
+        leg96_reload_bag = dict(bag_items(leg96_reload))
+        leg96_reload_legends = bag_legends(leg96_reload)
+        leg96_reload_ranks = bag_ranks(leg96_reload)
+        leg96_reload_equips = item_equips(leg96_reload)
+        leg96_next = item_legend_uprank(leg96_reload, 10769)
+        leg96_reload.close()
+        con = sqlite3.connect(args.db)
+        leg96_reload_rows = con.execute(
+            "SELECT item_id,legend_level FROM item_legend WHERE role_id=? "
+            "ORDER BY item_id", (leg96_uid,)).fetchall()
+        leg96_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "legend levels, ranks, equip legend field and consumed materials "
+            "survive SIGKILL; the next stage needs rank 12 and answers 5",
+            leg96_reload_bag.get(10769) == 1
+            and leg96_reload_bag.get(10775) == 1
+            and leg96_reload_bag.get(10781) == 1
+            and leg96_reload_bag.get(32035, 0) == 0
+            and leg96_reload_legends.get(10769) == 1
+            and leg96_reload_legends.get(10775) == 1
+            and leg96_reload_legends.get(10781) == 1
+            and leg96_reload_legends.get(10780) == 5
+            and leg96_reload_ranks.get(10769) == 11
+            and leg96_reload_ranks.get(10780) == 15
+            and any(row["item_id"] == 10769 and row["ger_id"] == 1000
+                    and row["pos"] == 1 and row["legend_level"] == 1
+                    for row in leg96_reload_equips)
+            and leg96_next == {"status": 5, "ok": True}
+            and leg96_reload_rows == [(10769, 1), (10775, 1), (10780, 5),
+                                      (10781, 1)]
+            and leg96_reload_version == SCHEMA_VERSION,
+            f"bag=({leg96_reload_bag.get(10769)},"
+            f"{leg96_reload_bag.get(10775)},{leg96_reload_bag.get(10781)},"
+            f"{leg96_reload_bag.get(32035, 0)}) legends={leg96_reload_legends} "
+            f"ranks={leg96_reload_ranks} equips={leg96_reload_equips} "
+            f"next={leg96_next} rows={leg96_reload_rows} "
+            f"version={leg96_reload_version}")
 
     finally:
         server.stop()

@@ -1897,15 +1897,27 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               block.substr(stage_open + 1, stage_close - stage_open - 1);
           stage_pos = stage_close + 8;
           const uint32_t stage_rank = AttrU32(stage_tag, "rank");
-          if (stage_rank == 0 || stage_rank >= 100 || stage_rank > 5) {
-            continue;
-          }
+          const uint32_t legendary_rank = AttrU32(stage_tag, "legendary");
           const size_t consume_pos = stage_body.find("<consume");
           if (consume_pos == std::string::npos) continue;
           const size_t consume_end = stage_body.find('>', consume_pos);
           if (consume_end == std::string::npos) continue;
           const std::string consume_tag =
               stage_body.substr(consume_pos, consume_end - consume_pos + 1);
+          if (legendary_rank >= 100) {
+            PerfectLegendStepProto step;
+            step.legendary_rank = static_cast<uint8_t>(legendary_rank);
+            step.need_rank = static_cast<uint8_t>(AttrU32(stage_tag, "needrank"));
+            for (size_t i = 0; i < step.phy.size(); ++i) {
+              const std::string name = "phyitem" + std::to_string(i + 1);
+              step.phy[i] = AttrU32(consume_tag, name);
+              const std::string mname = "magitem" + std::to_string(i + 1);
+              step.mag[i] = AttrU32(consume_tag, mname);
+            }
+            perfect_legend_steps_[item_id].push_back(step);
+            continue;
+          }
+          if (stage_rank == 0 || stage_rank > 5) continue;
           if (consume_tag.find("coin") == std::string::npos ||
               consume_tag.find("rankstone") == std::string::npos) {
             continue;
@@ -1925,6 +1937,12 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
                   [](const PerfectEnhanceStepProto& a,
                      const PerfectEnhanceStepProto& b) {
                     return a.rank < b.rank;
+                  });
+        auto& legend_steps = perfect_legend_steps_[item_id];
+        std::sort(legend_steps.begin(), legend_steps.end(),
+                  [](const PerfectLegendStepProto& a,
+                     const PerfectLegendStepProto& b) {
+                    return a.legendary_rank < b.legendary_rank;
                   });
       }
     }

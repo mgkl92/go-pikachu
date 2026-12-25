@@ -870,6 +870,11 @@ SC_ITEM_MAKE_LEGEND = 0x29AF
 #          count x u16 materialID}
 CMD_ITEM_PFT_UPRANK = 0x29A6
 SC_ITEM_PFT_UPRANK = 0x29A7
+# M41 传奇锻造进阶 (0x29b0 -> 0x29b1):
+#   request {u64 itemUID, u64 itemGerID}
+#   reply {u8 status, status==1: u64 itemUID, u8 newLegendLevel}
+CMD_LEGEND_UPRANK = 0x29B0
+SC_LEGEND_UPRANK = 0x29B1
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3705,7 +3710,9 @@ def item_equips(client: "Client") -> list[dict]:
         r.u8()   # rank
         row["ger_id"] = r.u64()
         row["pos"] = r.u8()
-        r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+        r.u32(); r.u32(); r.u8(); r.u8()
+        row["legend_level"] = r.u8()
+        r.u16()
         r.u16()  # attribute count (always 0 here)
         r.u16(); r.u16(); r.u64()
         rows.append(row)
@@ -3855,6 +3862,36 @@ def item_pft_up_rank(client: "Client", item_uid: int,
         out["uid"] = r.u64()
         count = r.u16()
         out["materials"] = [r.u16() for _ in range(count)]
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def bag_legends(client: "Client") -> dict[int, int]:
+    """item id -> ItemData+0x62 legend level from the full bag record."""
+    r = Reader(client.call(CMD_ITEM_BAG).payload)
+    r.u16(); r.u16()
+    legends: dict[int, int] = {}
+    for _ in range(r.u16()):
+        r.u64()
+        item_id = r.u16()
+        r.u16(); r.u8(); r.u32(); r.u32(); r.u32()
+        r.u8(); r.u8()
+        legends[item_id] = r.u8()
+        r.u16(); r.u16(); r.u16(); r.u16(); r.u16(); r.u64()
+    return legends
+
+
+def item_legend_uprank(client: "Client", item_uid: int,
+                       item_ger: int = 0) -> dict:
+    """cs_legend_uprank (0x29B0) -> 0x29B1 status/flat fields."""
+    reply = client.call(CMD_LEGEND_UPRANK,
+                        struct.pack(">QQ", item_uid, item_ger))
+    assert reply.cmd == SC_LEGEND_UPRANK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["uid"] = r.u64()
+        out["level"] = r.u8()
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -9642,6 +9679,68 @@ def run(port: int, account: str) -> bool:
         f"{pft_chain_snap1['coin']} bag=({pft_bag1.get(10719, 0)},"
         f"{pft_bag1.get(20044, 0)}) rank={pft_ranks1.get(10769)} "
         f"equips={pft_equips1} max={pft_max}")
+
+    # M41 legendary refine (0x29B0 -> 0x29B1): 10769 is now rank 15 and equipped.
+    # Stages legendary=101..105 needrank=11..15, costtype 1 maps phyitem1..5 to
+    # 32027..32030 and 32035 (200,200,200,200,1000 each stage). Check 2/3/5/6
+    # refusals first, then chain levels 1..5 and status 4 at max.
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 legend precursor", 10719, 1))
+    mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                 "M41 legend low rank", 10775, 1))
+    leg2_missing = item_legend_uprank(client, 999999)
+    leg2_cannot = item_legend_uprank(client, 10719)
+    leg2_need = item_legend_uprank(client, 10775)
+    leg2_bag0 = dict(bag_items(client))
+    leg2_legends0 = bag_legends(client)
+    leg2_short = item_legend_uprank(client, 10769)
+    failures += not step(
+        "M41 cs_legend_uprank refuses 2/3/5/6 and consumes nothing",
+        leg2_missing == {"status": 2, "ok": True}
+        and leg2_cannot == {"status": 3, "ok": True}
+        and leg2_need == {"status": 5, "ok": True}
+        and leg2_short == {"status": 6, "ok": True}
+        and leg2_bag0.get(10769) == 1
+        and leg2_bag0.get(10719) == 1
+        and leg2_bag0.get(10775) == 1
+        and leg2_bag0.get(32027, 0) == 0
+        and leg2_legends0.get(10769, 0) == 0,
+        f"refuse=({leg2_missing},{leg2_cannot},{leg2_need},{leg2_short}) "
+        f"bag=({leg2_bag0.get(10769)},{leg2_bag0.get(10719)},"
+        f"{leg2_bag0.get(10775)},{leg2_bag0.get(32027, 0)}) "
+        f"legends={leg2_legends0}")
+
+    for leg2_mid, leg2_count, leg2_title in (
+            (32027, 1000, "M41 legend phy1"),
+            (32028, 1000, "M41 legend phy2"),
+            (32029, 1000, "M41 legend phy3"),
+            (32030, 1000, "M41 legend phy4"),
+            (32035, 5000, "M41 legend tail")):
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID,
+                                     leg2_title, leg2_mid, leg2_count))
+    leg2_calls = [item_legend_uprank(client, 10769, owner_ger_id)
+                  for _ in range(5)]
+    leg2_bag1 = dict(bag_items(client))
+    leg2_legends1 = bag_legends(client)
+    leg2_equips1 = item_equips(client)
+    leg2_max = item_legend_uprank(client, 10769)
+    failures += not step(
+        "M41 cs_legend_uprank chains legend 0->5 with 5x(200/200/200/200/1000) "
+        "and refuses 4 at max",
+        all(call == {"status": 1, "uid": 10769, "level": lvl, "ok": True}
+            for lvl, call in enumerate(leg2_calls, 1))
+        and all(leg2_bag1.get(mid, 0) == 0
+                for mid in (32027, 32028, 32029, 32030, 32035))
+        and leg2_legends1.get(10769) == 5
+        and any(row["item_id"] == 10769 and row["ger_id"] == owner_ger_id
+                and row["pos"] == 1 and row["legend_level"] == 5
+                for row in leg2_equips1)
+        and leg2_max == {"status": 4, "ok": True}
+        and leg2_bag0.get(10719) == 1,
+        f"calls={leg2_calls} bag="
+        f"{[leg2_bag1.get(mid, 0) for mid in (32027, 32028, 32029, 32030, 32035)]} "
+        f"legends={leg2_legends1.get(10769)} equips={leg2_equips1} "
+        f"max={leg2_max}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

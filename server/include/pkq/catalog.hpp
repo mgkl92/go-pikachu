@@ -528,6 +528,17 @@ struct PerfectEnhanceStepProto {
   uint32_t material_count = 0;
 };
 
+// One legendary stage (legendary=101..105, needrank=11..15) of
+// xml/item/rank_item_perfect used by cs_legend_uprank (0x29B0 -> 0x29B1).
+// phyitem1..5 / magitem1..5 are five slot counts mapped to the cost-type's
+// material ids (see OnItemLegendUpRank).
+struct PerfectLegendStepProto {
+  uint8_t legendary_rank = 0;
+  uint8_t need_rank = 0;
+  std::array<uint32_t, 5> phy{};
+  std::array<uint32_t, 5> mag{};
+};
+
 struct ItemProto {
   uint32_t id = 0;
   uint16_t type = 0;
@@ -1266,6 +1277,19 @@ class Catalog {
     const auto it = perfect_enhance_steps_.find(item_id);
     return it == perfect_enhance_steps_.end() ? 0 : it->second.size();
   }
+  [[nodiscard]] const PerfectLegendStepProto* FindPerfectLegendStep(
+      uint32_t item_id, uint32_t legendary_rank) const {
+    const auto it = perfect_legend_steps_.find(item_id);
+    if (it == perfect_legend_steps_.end()) return nullptr;
+    for (const PerfectLegendStepProto& step : it->second) {
+      if (step.legendary_rank == legendary_rank) return &step;
+    }
+    return nullptr;
+  }
+  [[nodiscard]] size_t PerfectLegendStepCount(uint32_t item_id) const {
+    const auto it = perfect_legend_steps_.find(item_id);
+    return it == perfect_legend_steps_.end() ? 0 : it->second.size();
+  }
   [[nodiscard]] const LegendaryTransformProto* FindLegendaryTransform(
       uint32_t item_id) const {
     const auto it = legendary_transforms_.find(item_id);
@@ -1727,6 +1751,8 @@ class Catalog {
       legendary_transforms_;
   std::unordered_map<uint32_t, std::vector<PerfectEnhanceStepProto>>
       perfect_enhance_steps_;
+  std::unordered_map<uint32_t, std::vector<PerfectLegendStepProto>>
+      perfect_legend_steps_;
   std::unordered_map<uint16_t, std::vector<LegendaryConsumeProto>>
       legendary_consumes_;
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
