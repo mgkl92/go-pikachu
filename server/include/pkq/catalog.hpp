@@ -1452,6 +1452,56 @@ class Catalog {
     }
     return level;
   }
+  // TK_StoneData::getStoneOriginalExpByStar / getStoneSpecialOriginalExpByStar
+  // (called by PM_NodeEquipmentTrainStoneUpdate::caculateAddExp for each eaten
+  // material). `type` is the material template Type and `star` its template
+  // Star. Returns 0 when the table has no row for that star.
+  [[nodiscard]] static uint32_t StoneMaterialBaseExp(uint16_t type,
+                                                     uint8_t star) {
+    const bool special_material =
+        (type >= 57 && type <= 60) || (type >= 85 && type <= 88);
+    if (special_material) {
+      if (star < 5 || star > 7) return 0;
+      if (type >= 85 && type <= 88) {
+        static constexpr uint32_t kTable[3] = {1800, 3600, 6000};
+        return kTable[star - 5];
+      }
+      static constexpr uint32_t kTable[3] = {600, 1200, 2000};
+      return kTable[star - 5];
+    }
+    if (type == 40) {
+      if (star < 2 || star > 7) return 0;
+      static constexpr uint32_t kTable[6] = {18, 72, 300, 600, 1200, 1800};
+      return kTable[star - 2];
+    }
+    if (type >= 81 && type <= 84) {
+      if (star < 5 || star > 7) return 0;
+      static constexpr uint32_t kTable[3] = {900, 1800, 3000};
+      return kTable[star - 5];
+    }
+    if (star < 2 || star > 7) return 0;
+    static constexpr uint32_t kTable[6] = {9, 36, 150, 300, 600, 1000};
+    return kTable[star - 2];
+  }
+  // Highest exp threshold (level 10) in the target's stone_exp /
+  // stone_essence_exp table. Mirrors the matching criteria of
+  // TK_StoneData::getLevelByStarAndExp: star, isPink (super_equip set) and
+  // isSecondKind (Types 81..88).
+  [[nodiscard]] uint32_t StoneMaxExp(uint32_t item_id, uint16_t type,
+                                     uint8_t star) const {
+    const bool essence = IsEssenceStoneType(type);
+    const uint8_t pink = IsPinkEquip(item_id) ? 1 : 0;
+    const uint8_t second_kind = IsSecondKindStoneType(type) ? 1 : 0;
+    const auto& rows = essence ? stone_essence_exp_ : stone_exp_;
+    uint32_t max_exp = 0;
+    for (const StoneExpProto& row : rows) {
+      if (row.star == star && row.is_pink == pink &&
+          row.second_kind == second_kind && row.exp > max_exp) {
+        max_exp = row.exp;
+      }
+    }
+    return max_exp;
+  }
   [[nodiscard]] const LegendaryTransformProto* FindLegendaryTransform(
       uint32_t item_id) const {
     const auto it = legendary_transforms_.find(item_id);

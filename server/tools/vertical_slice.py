@@ -896,6 +896,8 @@ SC_ITEM_STONE_LEGEND = 0x29B3
 #   reply {u8 status, status==1: u64 itemUID, u8 newRank, u32 rankOverTim}
 CMD_ITEM_UP_RANK_PINK = 0x29B6
 SC_ITEM_UP_RANK_PINK = 0x29B7
+CMD_STONE_EAT = 0x2992
+SC_STONE_EAT = 0x2993
 SC_ITEM_REINFORCE = 0x297D
 # M41 一键强化 (adjacent request+1):
 #   0x297e cs_item_max_reinforce {u64 itemUID, u64 gerID}
@@ -3962,6 +3964,37 @@ def item_up_rank_pink(client: "Client", item_uid: int, material_id: int,
         out["uid"] = r.u64()
         out["rank"] = r.u8()
         out["rank_over_tim"] = r.u32()
+    out["ok"] = r.pos == len(r.data)
+    return out
+
+
+def item_stone_eat(client: "Client", item_uid: int,
+                   material_uids: list[int], item_ger: int = 0) -> dict:
+    """cs_stone_eat (0x2992) -> 0x2993 status + updated ItemData."""
+    payload = struct.pack(">QQH", item_uid, item_ger, len(material_uids))
+    for uid in material_uids:
+        payload += struct.pack(">Q", uid)
+    reply = client.call(CMD_STONE_EAT, payload)
+    assert reply.cmd == SC_STONE_EAT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8()}
+    if out["status"] == 1:
+        out["uid"] = r.u64()
+        out["item_id"] = r.u16()
+        out["level"] = r.u16()
+        out["rank"] = r.u8()
+        out["count"] = r.u32()
+        r.u32()  # rankOverTim
+        out["exp"] = r.u32()
+        r.u8(); r.u8(); r.u8()
+        r.u16()
+        for _ in range(r.u16()):
+            r.u8(); r.u8(); r.u32()
+        for _ in range(r.u16()):
+            r.u16(); r.u64()
+        r.u16(); r.u16(); r.u64()
+        out["new_exp"] = r.u64()
+        out["new_level"] = r.u8()
     out["ok"] = r.pos == len(r.data)
     return out
 
@@ -10231,6 +10264,147 @@ def run(port: int, account: str) -> bool:
         f"max={urp_max} refuse={urp_max_refuse} "
         f"bag={ {k: urp_bag3.get(k, 0) for k in (10838, 13002, 21217, 21176)} } "
         f"ranks={urp_ranks3} rots={urp_rots3}")
+
+    # M41 符石吞噬 (0x2992 -> 0x2993): target 5001 (Type41 star2) starts at
+    # exp 0; materials 5002 (base 9), 5030 (Type40 star3 base 72), 5031
+    # (Type40 star4 base 300), 5032 (Type40 star5 base 600) and 5033
+    # (Type40 star6 base 1200). 5004 is ranked to 1 first to test the
+    # base * (rank + 1) multiplier. 5048 is a Type60 star5 essence target and
+    # 5049 a Type59 star5 special material (base 600).
+    ste_mail = (
+        (5001, 1, "M41 stone eat target"),
+        (5002, 1, "M41 stone eat mat normal"),
+        (5003, 1, "M41 stone eat mat rank"),
+        (5004, 2, "M41 stone eat mat rank copies"),
+        (5030, 1, "M41 stone eat card star3"),
+        (5031, 1, "M41 stone eat card star4"),
+        (5032, 1, "M41 stone eat card star5"),
+        (5033, 1, "M41 stone eat card star6"),
+        (5029, 1, "M41 stone eat exp card target"),
+        (5016, 1, "M41 stone eat equipped mat"),
+        (5048, 1, "M41 stone eat essence target"),
+        (5049, 1, "M41 stone eat essence mat"),
+    )
+    for ste_item, ste_count, ste_title in ste_mail:
+        mail_draw(client, mail_grant(client, MAIL_BOX, MAIL_TID, ste_title,
+                                     ste_item, ste_count))
+    ste_equip = item_up_equip(client, owner_ger_id, 60, 5016)
+    ste_missing_target = item_stone_eat(client, 999999, [5002])
+    ste_expcard_target = item_stone_eat(client, 5029, [5002])
+    ste_nonrune_target = item_stone_eat(client, 10101, [5002])
+    ste_zero = item_stone_eat(client, 5001, [])
+    ste_missing_mat = item_stone_eat(client, 5001, [5998])
+    ste_self = item_stone_eat(client, 5001, [5001])
+    ste_equipped_mat = item_stone_eat(client, 5001, [5016])
+    ste_bag0 = dict(bag_items(client))
+    ste_levels0 = bag_levels(client)
+    ste_exps0 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_stone_eat refuses 5/8/5/3/4/3/2 without consuming materials "
+        "or changing target exp/level",
+        ste_equip == (1, owner_ger_id, 60, 5016, True)
+        and ste_missing_target == {"status": 5, "ok": True}
+        and ste_expcard_target == {"status": 8, "ok": True}
+        and ste_nonrune_target == {"status": 5, "ok": True}
+        and ste_zero == {"status": 3, "ok": True}
+        and ste_missing_mat == {"status": 4, "ok": True}
+        and ste_self == {"status": 3, "ok": True}
+        and ste_equipped_mat == {"status": 2, "ok": True}
+        and ste_bag0.get(5001) == 1
+        and ste_bag0.get(5002) == 1
+        and ste_bag0.get(5003) == 1
+        and ste_bag0.get(5004) == 2
+        and ste_bag0.get(5030) == 1
+        and ste_bag0.get(5031) == 1
+        and ste_bag0.get(5032) == 1
+        and ste_bag0.get(5033) == 1
+        and ste_bag0.get(5048) == 1
+        and ste_bag0.get(5049) == 1
+        and ste_levels0.get(5001) == 1
+        and ste_exps0.get(5001, 0) == 0,
+        f"equip={ste_equip} refuse=({ste_missing_target},{ste_expcard_target},"
+        f"{ste_nonrune_target},{ste_zero},{ste_missing_mat},{ste_self},"
+        f"{ste_equipped_mat}) bag={ste_bag0} level={ste_levels0.get(5001)} "
+        f"exp={ste_exps0.get(5001)}")
+
+    ste_eat1 = item_stone_eat(client, 5001, [5002, 5030])
+    ste_bag1 = dict(bag_items(client))
+    ste_levels1 = bag_levels(client)
+    ste_exps1 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_stone_eat eats 5002 and 5030 into 5001 for 9+72=81 exp and "
+        "level 4, removing both materials",
+        ste_eat1 == {"status": 1, "uid": 5001, "item_id": 5001,
+                     "level": 4, "rank": 0, "count": 1, "exp": 81,
+                     "new_exp": 81, "new_level": 4, "ok": True}
+        and ste_bag1.get(5001) == 1
+        and ste_bag1.get(5002, 0) == 0
+        and ste_bag1.get(5030, 0) == 0
+        and ste_bag1.get(5031) == 1
+        and ste_levels1.get(5001) == 4
+        and ste_exps1.get(5001) == 81,
+        f"eat={ste_eat1} bag={ {k: ste_bag1.get(k, 0) for k in (5001, 5002, 5030, 5031)} } "
+        f"level={ste_levels1.get(5001)} exp={ste_exps1.get(5001)}")
+
+    ste_rank_call = item_up_rank(client, 5004, 5004)
+    ste_eat2 = item_stone_eat(client, 5001, [5004])
+    ste_levels2 = bag_levels(client)
+    ste_exps2 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_stone_eat applies material rank multiplier: rank-1 5004 "
+        "adds 9*(1+1)=18 exp, moving 5001 to exp 99 / level 4",
+        ste_rank_call.get("status") == 1
+        and ste_rank_call.get("rank") == 1
+        and ste_eat2 == {"status": 1, "uid": 5001, "item_id": 5001,
+                         "level": 4, "rank": 0, "count": 1, "exp": 99,
+                         "new_exp": 99, "new_level": 4, "ok": True}
+        and dict(bag_items(client)).get(5004, 0) == 0
+        and ste_levels2.get(5001) == 4
+        and ste_exps2.get(5001) == 99,
+        f"rank_call={ste_rank_call} eat={ste_eat2} "
+        f"bag5004={dict(bag_items(client)).get(5004, 0)} "
+        f"level={ste_levels2.get(5001)} exp={ste_exps2.get(5001)}")
+
+    ste_eat3 = item_stone_eat(client, 5001, [5031])
+    ste_eat4 = item_stone_eat(client, 5001, [5032])
+    ste_eat5 = item_stone_eat(client, 5001, [5033])
+    ste_bag3 = dict(bag_items(client))
+    ste_levels3 = bag_levels(client)
+    ste_exps3 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_stone_eat reaches level 10 / exp 990 via 5031+5032 and clamps, "
+        "then rejects further eating with 6 without consuming 5033",
+        ste_eat3 == {"status": 1, "uid": 5001, "item_id": 5001,
+                     "level": 7, "rank": 0, "count": 1, "exp": 399,
+                     "new_exp": 399, "new_level": 7, "ok": True}
+        and ste_eat4 == {"status": 1, "uid": 5001, "item_id": 5001,
+                         "level": 10, "rank": 0, "count": 1, "exp": 990,
+                         "new_exp": 990, "new_level": 10, "ok": True}
+        and ste_eat5 == {"status": 6, "ok": True}
+        and ste_bag3.get(5001) == 1
+        and ste_bag3.get(5031, 0) == 0
+        and ste_bag3.get(5032, 0) == 0
+        and ste_bag3.get(5033) == 1
+        and ste_levels3.get(5001) == 10
+        and ste_exps3.get(5001) == 990,
+        f"eat3={ste_eat3} eat4={ste_eat4} eat5={ste_eat5} "
+        f"bag={ {k: ste_bag3.get(k, 0) for k in (5001, 5031, 5032, 5033)} } "
+        f"level={ste_levels3.get(5001)} exp={ste_exps3.get(5001)}")
+
+    ste_ess = item_stone_eat(client, 5048, [5049])
+    ste_levels4 = bag_levels(client)
+    ste_exps4 = bag_item_exps(client)
+    failures += not step(
+        "M41 cs_stone_eat uses stone_essence_exp for Type60 target 5048 and "
+        "special base 600 for Type59 material 5049 -> level 3 / exp 600",
+        ste_ess == {"status": 1, "uid": 5048, "item_id": 5048,
+                    "level": 3, "rank": 0, "count": 1, "exp": 600,
+                    "new_exp": 600, "new_level": 3, "ok": True}
+        and dict(bag_items(client)).get(5049, 0) == 0
+        and ste_levels4.get(5048) == 3
+        and ste_exps4.get(5048) == 600,
+        f"ess={ste_ess} bag5049={dict(bag_items(client)).get(5049, 0)} "
+        f"level={ste_levels4.get(5048)} exp={ste_exps4.get(5048)}")
 
     # 28u. A member (not the owner) leaves: the guild survives with one row, and
     # the owner's disband wipes it. sc_family_leacve answers status 0 plus the

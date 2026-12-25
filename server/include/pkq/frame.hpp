@@ -92,6 +92,8 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 装备附魔 keeps the normal +1 pair (0x299f -> 0x29a0); listed so the
     // explicit wire table cannot drift from ItemManager::cs_item_enchant.
     case 0x299F: return 0x29A0;
+    // 符石吞噬 keeps the normal +1 pair (0x2992 -> 0x2993).
+    case 0x2992: return 0x2993;
     // 粉色装备升星 keeps the normal +1 pair (0x5b0f -> 0x5b10).
     case 0x5B0F: return 0x5B10;
     // 装备升品 keeps the normal +1 pair (0x2981 -> 0x2982).

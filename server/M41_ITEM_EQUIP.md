@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造与粉色装备升品（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品与符石吞噬（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -26,12 +26,13 @@
 > 切片 13 无 schema 改动，`cs_item_stone_legend 0x29B2 → 0x29B3` 改为真实 handler。
 > 切片 14 新增 schema v68（`item_rank_over_tim` 表 + v67→v68 迁移），
 > `cs_item_up_rank_pink 0x29B6 → 0x29B7` 改为真实 handler。
-> 当前断言基线：`vertical_slice` **477 PASS**、`persistence_check` **369 PASS**
+> 切片 15 无 schema 改动，`cs_stone_eat 0x2992 → 0x2993` 改为真实 handler。
+> 当前断言基线：`vertical_slice` **482 PASS**、`persistence_check` **374 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条）、
-> `stub_report --no-log` **316 implemented / 940 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条）、
+> `stub_report --no-log` **317 implemented / 939 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -772,11 +773,57 @@
     13002→rank2/exp200、10837 封顶 rank100/exp20010000、满级再请求回 3；
     SIGKILL 后 rank/rankOverTim/装备记录/剩余材料与 v68 全部保留。
 
-## 20. 遗留 / 待办
+## 20. 切片 15：符石吞噬（`cs_stone_eat 0x2992` → `0x2993`）
+
+- **反编译依据**：
+  - `PM_NodeEquipmentTrainStoneUpdate::onLevelUp @0x19f0948` 在目标等级未满 10
+    时收集 8 个材料槽并把 UID 数组传给 `ItemManager::cs_stone_eat
+    @0x1c941d0`；`cs_stone_eat` 写 `u8 0 + u16 0x2992 + u64 itemUID +
+    u64 targetGerID + u16 count + count x u64 materialUID`。
+  - `ItemManager::sc_stone_eat @0x1caf01c` 成功时读 `u8 1 + u64 itemUID +
+    38 字节 ItemData + u64 newExp + u8 newLevel`（后两个字段读入局部变量后未使用），
+    替换目标 ItemData 并按客户端列表逐个移除材料；随后
+    `PM_NodeEquipmentTrainStoneUpdate::onServerMsgRecv` 重置节点并刷新。非 1 状态
+    文案位于 `0x23eef50..0x23ef028`：2 被吞噬符文中有已上阵符文、3 被吞噬符文数量
+    不正确、4 被吞噬符文在背包里找不到、5 该符文不存在、6 该符文经验已满、
+    7 未知原因、8 经验卡牌不能吞噬其他卡牌。
+  - `caculateAddExp @0x19af1bec` 对每个材料累加 `material.exp +
+    baseExp(star, type) * (rank + 1)`：普通材料按 `getStoneOriginalExpByStar`
+    （Type40 经验卡牌 2..7 星为 18/72/300/600/1200/1800；Type81..84 的 5..7 星为
+    900/1800/3000；其余 2..7 星为 9/36/150/300/600/1000）；Type57..60 与
+    Type85..88 走 `getStoneSpecialOriginalExpByStar`（5..7 星分别为
+    600/1200/2000 与 1800/3600/6000）。目标等级表按目标 Type 选择
+    `stone_exp`（符文 41..44、73..76、81..84 及经验卡牌 40）或
+    `stone_essence_exp`（精华 57..60、77..80、85..88），匹配 star、isPink
+    （`super_equip` 集合）与 isSecondKind（Type81..88），最高 10 级。
+- **服务端实现**：
+  - `Catalog` 新增 `StoneMaterialBaseExp` 与 `StoneMaxExp`，复用现有
+    `StoneLevelForExp` / `stone_exp` / `stone_essence_exp` 表；无需解析新表。
+  - `OnStoneEat` 校验顺序：目标缺失或非符文类型 → 5；目标 Type40 经验卡牌 →
+    8；材料数量 0 或 >8 → 3；材料 UID 解析失败、重复、等于目标或非符文/非
+    Type40 → 3；材料不在背包 → 4；材料已上阵（`role.equips`）→ 2；目标
+    exp 达到该星级上限或等级已 10 → 6。成功后按公式累加总经验并封顶到该星级
+    10 级阈值，按表重算 level，扣除材料，写入 `item_level`/`item_exp`；
+    `SaveRole` 失败全量快照回滚并回 7。成功应答 `{u8 1, u64 itemUID,
+    38 字节 ItemData, u64 newExp, u8 newLevel}` 并 `PushBagRefresh`。
+  - 无 schema 改动（复用 v62 `item_level` 与 v67 `item_exp`）；材料耗尽由
+    `ConsumeItem` 同步清理所有 item 状态表。
+- **测试**：
+  - `vertical_slice.py`（新增 5 条）：拒绝 5/8/5/3/4/3/2 且不消耗；5002+5030
+    进 5001 得 exp81/level4；rank1 的 5004 按 9*(1+1)=18 累加到 exp99/level4；
+    5031/5032 推至 exp399 level7 → exp990 level10 封顶，再吃 5033 回 6 不消耗；
+    Type60 精华目标 5048 吃 Type59 材料 5049 走 essence 表得 exp600/level3。
+  - `persistence_check.py` phase 101（5 条）：装备材料 5003 后拒绝
+    5/8/3/4/3/2 且 DB `item_level`/`item_exp` 无行；5002→exp9/level2 落库；
+    SQL 预置 5004 rank1 后 5004→exp27/level3 落库；5031/5032/5033 封顶
+    level10/exp990，满级再吃回 6，5048+5049→exp600/level3；SIGKILL 后
+    5001/5048 的 `item_level`/`item_exp`、剩余 5016、装备行 5003 与 v68 全保留。
+
+## 21. 遗留 / 待办
 
 - 精炼/锻造/镶嵌/洗练等其它装备后端逻辑仍为 STUB；
-- `cs_stone_eat 0x2992` 等装备后端命令仍待按证据逐条实现；
+- 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 940 条协议桩只登记、不批量实施。
+- B8 剩余 939 条协议桩只登记、不批量实施。

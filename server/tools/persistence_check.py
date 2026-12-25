@@ -252,6 +252,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_legend_uprank, bag_legends,
                             item_god_forge, bag_item_exps,
                             item_stone_uprank, item_stone_legend,
+                            item_stone_eat,
                             bag_rank_over_tims, item_up_rank_pink,
                             item_equip_rank_over_tims,
                             login_summary, read_gold,
@@ -12891,6 +12892,242 @@ def main() -> int:
             f"equip_rots={urp100_reload_equips_rots} "
             f"refuse={urp100_reload_refuse} "
             f"version={urp100_reload_version}")
+
+        print("phase 101: M41 符石吞噬 cs_stone_eat (0x2992)")
+        se101_acct = account + "se101"
+        se101 = login(args.port, se101_acct)
+        se101_uid = role_snapshot(se101)["uid"]
+        for se101_item, se101_count, se101_title in (
+                (5001, 1, "se101 target"),
+                (5002, 1, "se101 normal mat"),
+                (5003, 1, "se101 equipped mat"),
+                (5004, 1, "se101 rank mat"),
+                (5030, 1, "se101 card star3"),
+                (5031, 1, "se101 card star4"),
+                (5032, 1, "se101 card star5"),
+                (5033, 1, "se101 card star6"),
+                (5016, 1, "se101 full mat"),
+                (5029, 1, "se101 exp card target"),
+                (5048, 1, "se101 essence target"),
+                (5049, 1, "se101 essence mat")):
+            mail_draw(se101, mail_grant(se101, MAIL_BOX, MAIL_TID,
+                                        se101_title, se101_item,
+                                        se101_count))
+        se101.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,1)", (se101_uid, 5004))
+        con.commit()
+        con.close()
+        server.start()
+        se101 = login(args.port, se101_acct)
+        se101_ger, _, _, _ = ger_row(se101)
+        se101_equip = item_up_equip(se101, se101_ger, 60, 5003)
+        se101_missing = item_stone_eat(se101, 999999, [5002])
+        se101_expcard = item_stone_eat(se101, 5029, [5002])
+        se101_zero = item_stone_eat(se101, 5001, [])
+        se101_missing_mat = item_stone_eat(se101, 5001, [5998])
+        se101_self = item_stone_eat(se101, 5001, [5001])
+        se101_equipped_mat = item_stone_eat(se101, 5001, [5003])
+        se101_bag0 = dict(bag_items(se101))
+        se101_levels0 = bag_levels(se101)
+        se101_exps0 = bag_item_exps(se101)
+        con = sqlite3.connect(args.db)
+        se101_level_rows0 = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        se101_exp_rows0 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_stone_eat refuses 5/8/3/4/3/2 without consuming or changing "
+            "target exp/level or DB rows",
+            se101_equip == (1, se101_ger, 60, 5003, True)
+            and se101_missing == {"status": 5, "ok": True}
+            and se101_expcard == {"status": 8, "ok": True}
+            and se101_zero == {"status": 3, "ok": True}
+            and se101_missing_mat == {"status": 4, "ok": True}
+            and se101_self == {"status": 3, "ok": True}
+            and se101_equipped_mat == {"status": 2, "ok": True}
+            and se101_bag0.get(5001) == 1
+            and se101_bag0.get(5002) == 1
+            and se101_bag0.get(5003) == 1
+            and se101_bag0.get(5004) == 1
+            and se101_bag0.get(5030) == 1
+            and se101_bag0.get(5031) == 1
+            and se101_bag0.get(5032) == 1
+            and se101_bag0.get(5033) == 1
+            and se101_bag0.get(5016) == 1
+            and se101_levels0.get(5001) == 1
+            and se101_exps0.get(5001, 0) == 0
+            and se101_level_rows0 == []
+            and se101_exp_rows0 == [],
+            f"equip={se101_equip} refuse=({se101_missing},{se101_expcard},"
+            f"{se101_zero},{se101_missing_mat},{se101_self},"
+            f"{se101_equipped_mat}) "
+            f"bag={ {k: se101_bag0.get(k, 0) for k in (5001,5002,5003,5004,5030,5031,5032,5033,5016)} } "
+            f"level={se101_levels0.get(5001)} exp={se101_exps0.get(5001)} "
+            f"db={se101_level_rows0}/{se101_exp_rows0}")
+
+        se101_eat1 = item_stone_eat(se101, 5001, [5002])
+        se101_bag1 = dict(bag_items(se101))
+        se101_levels1 = bag_levels(se101)
+        se101_exps1 = bag_item_exps(se101)
+        con = sqlite3.connect(args.db)
+        se101_level_rows1 = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        se101_exp_rows1 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_stone_eat eats normal 5002 into 5001 for 9 exp -> level 2 "
+            "and persists item_level/item_exp rows",
+            se101_eat1 == {"status": 1, "uid": 5001, "item_id": 5001,
+                           "level": 2, "rank": 0, "count": 1, "exp": 9,
+                           "new_exp": 9, "new_level": 2, "ok": True}
+            and se101_bag1.get(5001) == 1
+            and se101_bag1.get(5002, 0) == 0
+            and se101_bag1.get(5003) == 1
+            and se101_levels1.get(5001) == 2
+            and se101_exps1.get(5001) == 9
+            and se101_level_rows1 == [(5001, 2)]
+            and se101_exp_rows1 == [(5001, 9)],
+            f"eat={se101_eat1} "
+            f"bag={ {k: se101_bag1.get(k, 0) for k in (5001,5002,5003)} } "
+            f"level={se101_levels1.get(5001)} exp={se101_exps1.get(5001)} "
+            f"rows={se101_level_rows1}/{se101_exp_rows1}")
+
+        se101_eat2 = item_stone_eat(se101, 5001, [5004])
+        se101_levels2 = bag_levels(se101)
+        se101_exps2 = bag_item_exps(se101)
+        con = sqlite3.connect(args.db)
+        se101_level_rows2 = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        se101_exp_rows2 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_stone_eat uses seeded material rank 1: 5004 adds "
+            "9*(1+1)=18 exp -> 5001 exp 27 / level 3",
+            se101_eat2 == {"status": 1, "uid": 5001, "item_id": 5001,
+                           "level": 3, "rank": 0, "count": 1, "exp": 27,
+                           "new_exp": 27, "new_level": 3, "ok": True}
+            and dict(bag_items(se101)).get(5004, 0) == 0
+            and se101_levels2.get(5001) == 3
+            and se101_exps2.get(5001) == 27
+            and se101_level_rows2 == [(5001, 3)]
+            and se101_exp_rows2 == [(5001, 27)],
+            f"eat={se101_eat2} "
+            f"bag5004={dict(bag_items(se101)).get(5004, 0)} "
+            f"level={se101_levels2.get(5001)} exp={se101_exps2.get(5001)} "
+            f"rows={se101_level_rows2}/{se101_exp_rows2}")
+
+        se101_eat3 = item_stone_eat(se101, 5001, [5031])
+        se101_eat4 = item_stone_eat(se101, 5001, [5032])
+        se101_eat5 = item_stone_eat(se101, 5001, [5033])
+        se101_full = item_stone_eat(se101, 5001, [5016])
+        se101_ess = item_stone_eat(se101, 5048, [5049])
+        se101_bag3 = dict(bag_items(se101))
+        se101_levels3 = bag_levels(se101)
+        se101_exps3 = bag_item_exps(se101)
+        con = sqlite3.connect(args.db)
+        se101_level_rows3 = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        se101_exp_rows3 = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_stone_eat scales Type40 cards, clamps 5001 at level 10 / "
+            "exp 990, rejects full with 6 and resolves essence 5048->level 3",
+            se101_eat3 == {"status": 1, "uid": 5001, "item_id": 5001,
+                           "level": 6, "rank": 0, "count": 1, "exp": 327,
+                           "new_exp": 327, "new_level": 6, "ok": True}
+            and se101_eat4 == {"status": 1, "uid": 5001, "item_id": 5001,
+                               "level": 9, "rank": 0, "count": 1, "exp": 927,
+                               "new_exp": 927, "new_level": 9, "ok": True}
+            and se101_eat5 == {"status": 1, "uid": 5001, "item_id": 5001,
+                               "level": 10, "rank": 0, "count": 1, "exp": 990,
+                               "new_exp": 990, "new_level": 10, "ok": True}
+            and se101_full == {"status": 6, "ok": True}
+            and se101_ess == {"status": 1, "uid": 5048, "item_id": 5048,
+                              "level": 3, "rank": 0, "count": 1, "exp": 600,
+                              "new_exp": 600, "new_level": 3, "ok": True}
+            and se101_bag3.get(5001) == 1
+            and se101_bag3.get(5031, 0) == 0
+            and se101_bag3.get(5032, 0) == 0
+            and se101_bag3.get(5033, 0) == 0
+            and se101_bag3.get(5016) == 1
+            and se101_bag3.get(5048) == 1
+            and se101_bag3.get(5049, 0) == 0
+            and se101_levels3.get(5001) == 10
+            and se101_exps3.get(5001) == 990
+            and se101_levels3.get(5048) == 3
+            and se101_exps3.get(5048) == 600
+            and (5001, 10) in se101_level_rows3
+            and (5048, 3) in se101_level_rows3
+            and (5001, 990) in se101_exp_rows3
+            and (5048, 600) in se101_exp_rows3,
+            f"eat=({se101_eat3},{se101_eat4},{se101_eat5}) full={se101_full} "
+            f"ess={se101_ess} "
+            f"bag={ {k: se101_bag3.get(k, 0) for k in (5001,5031,5032,5033,5016,5048,5049)} } "
+            f"levels={se101_levels3} exps={se101_exps3} "
+            f"rows={se101_level_rows3}/{se101_exp_rows3}")
+
+        se101.close()
+        server.kill()
+        server.start()
+        se101_reload = login(args.port, se101_acct)
+        se101_reload_bag = dict(bag_items(se101_reload))
+        se101_reload_levels = bag_levels(se101_reload)
+        se101_reload_exps = bag_item_exps(se101_reload)
+        se101_reload_full = item_stone_eat(se101_reload, 5001, [5016])
+        se101_reload_equips = item_equips(se101_reload)
+        se101_reload.close()
+        con = sqlite3.connect(args.db)
+        se101_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        se101_reload_level_rows = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        se101_reload_exp_rows = con.execute(
+            "SELECT item_id,item_exp FROM item_exp WHERE role_id=? "
+            "ORDER BY item_id", (se101_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "stone eat 5001/5048 level+exp rows, remaining 5016, equipped "
+            "material 5003 and schema v68 survive SIGKILL; full still answers 6",
+            se101_reload_bag.get(5001) == 1
+            and se101_reload_bag.get(5016) == 1
+            and se101_reload_bag.get(5048) == 1
+            and se101_reload_bag.get(5002, 0) == 0
+            and se101_reload_bag.get(5004, 0) == 0
+            and se101_reload_bag.get(5031, 0) == 0
+            and se101_reload_bag.get(5049, 0) == 0
+            and se101_reload_levels.get(5001) == 10
+            and se101_reload_levels.get(5048) == 3
+            and se101_reload_exps.get(5001) == 990
+            and se101_reload_exps.get(5048) == 600
+            and (5001, 10) in se101_reload_level_rows
+            and (5048, 3) in se101_reload_level_rows
+            and (5001, 990) in se101_reload_exp_rows
+            and (5048, 600) in se101_reload_exp_rows
+            and any(row["item_id"] == 5003 and row["ger_id"] == se101_ger
+                    and row["pos"] == 60 for row in se101_reload_equips)
+            and se101_reload_full == {"status": 6, "ok": True}
+            and se101_reload_version == SCHEMA_VERSION,
+            f"bag={ {k: se101_reload_bag.get(k, 0) for k in (5001,5016,5048,5002,5004,5031,5049)} } "
+            f"levels={se101_reload_levels} exps={se101_reload_exps} "
+            f"full={se101_reload_full} "
+            f"equips={se101_reload_equips} rows={se101_reload_level_rows}/"
+            f"{se101_reload_exp_rows} version={se101_reload_version}")
 
     finally:
         server.stop()

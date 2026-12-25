@@ -2732,6 +2732,33 @@ inline constexpr uint8_t kLegendUpRankNoMaterial = 6;
 // sc_item_stone_uprank status strings at 0x23eee10..0x23eef18:
 // 2 没有找到主符文, 3 被精炼的不是符文, 4 主符文已达到最大品阶, 5 没有找到材料符文,
 // 6 材料符文与主符文不是同种符文, 7 需要的金币不足, 8 精炼的等级没有对应的消耗配置.
+// 符石吞噬 / 符石升级 (M41, ItemManager cs_stone_eat @0x1ca41d0 ->
+// sc_stone_eat @0x1caf01c):
+//   request  0x2992 {u64 itemUID, u64 itemGerID, u16 count,
+//                    count x u64 materialUID}
+//   reply    0x2993 {u8 status; status==1: u64 itemUID, 38-byte ItemData
+//                    record, u64 newExp, u8 newLevel}
+// PM_NodeEquipmentTrainStoneUpdate::onLevelUp collects selected bag runes and
+// calls cs_stone_eat; sc_stone_eat replaces the target ItemData, removes the
+// eaten UIDs and ignores the trailing u64/u8. caculateAddExp adds
+// material.exp + baseExp(star,type) * (rank + 1) for each material, then
+// lookups the target's level from stone_exp / stone_essence_exp.
+// sc_stone_eat status strings at 0x23eef50..0x23ef028:
+// 2 被吞噬符文中有已上阵符文, 3 被吞噬符文数量不正确,
+// 4 被吞噬符文在背包里找不到, 5 该符文不存在, 6 该符文经验已满,
+// 7 未知原因, 8 经验卡牌不能吞噬其他卡牌.
+inline constexpr uint16_t kCmdStoneEat = 0x2992;
+inline constexpr uint16_t kScStoneEat = 0x2993;
+inline constexpr uint8_t kStoneEatOk = 1;
+inline constexpr uint8_t kStoneEatMaterialEquipped = 2;
+inline constexpr uint8_t kStoneEatBadCount = 3;
+inline constexpr uint8_t kStoneEatNoMaterial = 4;
+inline constexpr uint8_t kStoneEatNoTarget = 5;
+inline constexpr uint8_t kStoneEatTargetFull = 6;
+inline constexpr uint8_t kStoneEatUnknown = 7;
+inline constexpr uint8_t kStoneEatExpCardTarget = 8;
+inline constexpr uint8_t kStoneEatExpCardType = 40;
+inline constexpr uint16_t kStoneEatMaxMaterials = 8;
 inline constexpr uint16_t kCmdItemStoneUpRank = 0x29A8;
 inline constexpr uint16_t kScItemStoneUpRank = 0x29A9;
 inline constexpr uint8_t kItemStoneUpRankOk = 1;
@@ -3595,6 +3622,7 @@ class World {
   void OnItemPftUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemLegendUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemStoneUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnStoneEat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemGodForge(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMakeLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemStoneLegend(SessionState* session, SerBuffer* in, SerBuffer* out);
