@@ -72,7 +72,7 @@
 | `item_rank_over_tim` (v68) | `role_id`, `item_id`, `rank_over_tim` (u32 累计经验，默认 0 隐含不存行)；PK `(role_id,item_id)` | M41 切片 14 `cs_item_up_rank_pink 0x29B6` 成功后 `Role::SetItemRankOverTim` + `item_rank_over_tims_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemRankOverTims` 清理非法/无物品行并标脏；`WriteItemRecord`/`WriteEquipRecord` 输出 `ItemData+0x4c`；`ConsumeItem`、膜拜装备消耗及神赐/传奇/符文传奇锻造重键同步维护；v67→v68 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 100 / v67→v68 fixture |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 104，**386 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 105，**388 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
 v66→v67 `item_exp`、v67→v68 `item_rank_over_tim` 迁移，M41 单次/一键/精灵一键/
@@ -92,7 +92,8 @@ level3、`item_level`/`item_exp` 与 SIGKILL；phase 102 断言无 schema 改动
 `cs_item_eat 0x2989` 拒绝 5/5/3/3/3/2/3/4/3/3/3，10102 吃 10308+10309→
 exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 exp50 的
 10312→exp80/rank1 并清掉材料 `item_exp` 行、装备行 10305 与 SIGKILL；phase 103 断言无 schema 改动的装备退化 `cs_item_down_rank 0x29A4` 拒绝 3/5/5/2，10201 rank2→1→0 落库/删除 `item_rank` 行并叠到 2 星装备箱 12×2，5005 rank5 保留与 SIGKILL；phase 104 断言无 schema 改动的一键换装 `cs_item_auto_up_equip 0x2990`
-（phase 104 3 条：未知 ger/mode5 回 1、100 级精灵 1/2/4 与训练师 1/2 各成功一次且重复回 3、10857/5014/5013/17502/17501/15507/6010 落库、SIGKILL 后 `item_equip` 行与 v68 保留），末行
+（phase 104 3 条：未知 ger/mode5 回 1、100 级精灵 1/2/4 与训练师 1/2 各成功一次且重复回 3、10857/5014/5013/17502/17501/15507/6010 落库、SIGKILL 后 `item_equip` 行与 v68 保留）；phase 105 断言无 schema 改动的装备兑换 `cs_item_x_get 0x29A2`
+（phase 105 2 条：拒绝 2/3/4/5/6，两次键石 7010→7020/7040 各扣 500 钻石，mode 6/7/9 各四件 7 星换 10719/10725/10750，mode 8 四件 Type47..55+100 点券换 15813 且缺材料回 4，钻石 1000→0、点券 150→50，DB `item` 消耗/发放行与 `item_rank` 10715=5 保留，SIGKILL 后背包/货币/点券/rank5 拒绝与 v68 保留），末行
 `ALL CHECKS PASSED`）。
 **任何 M7 改动都必须先让它和新断言一起绿。**
 

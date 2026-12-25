@@ -98,6 +98,8 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x2992: return 0x2993;
     // 宝物精炼 (cs_item_eat 0x2989 -> sc_item_eat 0x298A).
     case 0x2989: return 0x298A;
+    // 装备兑换 (cs_item_x_get 0x29A2 -> sc_item_x_get 0x29A3).
+    case 0x29A2: return 0x29A3;
     // 装备退化 (cs_item_down_rank 0x29A4 -> sc_item_down_rank 0x29A5).
     case 0x29A4: return 0x29A5;
     // 粉色装备升星 keeps the normal +1 pair (0x5b0f -> 0x5b10).

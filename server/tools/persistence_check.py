@@ -253,7 +253,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             item_god_forge, bag_item_exps,
                             item_stone_uprank, item_stone_legend,
                             item_stone_eat, item_eat, item_down_rank,
-                            item_auto_up_equip,
+                            item_auto_up_equip, item_x_get,
                             bag_rank_over_tims, item_up_rank_pink,
                             item_equip_rank_over_tims,
                             login_summary, read_gold,
@@ -13643,6 +13643,176 @@ def main() -> int:
             f"equips={ae104_reload_equips} rows={ae104_reload_rows} "
             f"again=({ae104_reload_mode1},{ae104_reload_mode2},"
             f"{ae104_reload_trainer}) version={ae104_reload_version}")
+
+        print("phase 105: M41 装备兑换 cs_item_x_get (0x29A2)")
+        xg105_acct = account + "xg105"
+        xg105_probe = login(args.port, xg105_acct)
+        xg105_uid = role_snapshot(xg105_probe)["uid"]
+        xg105_setup = (
+            (7010, 2, "xg105 key stone 7010"),
+            (10701, 1, "xg105 apollo cost 1"),
+            (10703, 1, "xg105 apollo cost 2"),
+            (10704, 1, "xg105 apollo cost 3"),
+            (10705, 1, "xg105 apollo cost 4"),
+            (10702, 1, "xg105 genesis cost 1"),
+            (10707, 1, "xg105 genesis cost 2"),
+            (10708, 1, "xg105 genesis cost 3"),
+            (10710, 1, "xg105 genesis cost 4"),
+            (10711, 1, "xg105 kryss cost 1"),
+            (10712, 1, "xg105 kryss cost 2"),
+            (10713, 1, "xg105 kryss cost 3"),
+            (10714, 1, "xg105 kryss cost 4"),
+            (10715, 1, "xg105 ranked cost 1"),
+            (10716, 1, "xg105 ranked cost 2"),
+            (10717, 1, "xg105 ranked cost 3"),
+            (10718, 1, "xg105 ranked cost 4"),
+            (15801, 1, "xg105 trainer cost 1"),
+            (15802, 1, "xg105 trainer cost 2"),
+            (15803, 1, "xg105 trainer cost 3"),
+            (15804, 1, "xg105 trainer cost 4"),
+            (15805, 1, "xg105 trainer extra 1"),
+            (15806, 1, "xg105 trainer extra 2"),
+            (15807, 1, "xg105 trainer extra 3"),
+            (5005, 1, "xg105 rune wrong type"))
+        for xg105_item, xg105_count, xg105_title in xg105_setup:
+            mail_draw(xg105_probe, mail_grant(
+                xg105_probe, MAIL_BOX, MAIL_TID, xg105_title,
+                xg105_item, xg105_count))
+        xg105_probe.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET diamond=1000, ticket=150 WHERE id=?",
+                    (xg105_uid,))
+        con.execute("INSERT INTO item_rank(role_id,item_id,item_rank) "
+                    "VALUES(?,?,5)", (xg105_uid, 10715))
+        con.commit()
+        con.close()
+        server.start()
+        xg105 = login(args.port, xg105_acct)
+        xg105_bad_target = item_x_get(xg105, 9999, [])
+        xg105_missing = item_x_get(
+            xg105, 10719, [999998, 10701, 10703, 10704])
+        xg105_short = item_x_get(xg105, 10719, [10701, 10703])
+        xg105_type = item_x_get(
+            xg105, 10719, [10701, 10703, 10704, 5005])
+        xg105_ranked = item_x_get(
+            xg105, 10719, [10715, 10716, 10717, 10718])
+        xg105_bag0 = dict(bag_items(xg105))
+        xg105_snap0 = role_snapshot(xg105)
+        xg105_m5a = item_x_get(xg105, 7020, [(7010 << 32) | 1])
+        xg105_m5b = item_x_get(xg105, 7040, [(7010 << 32) | 1])
+        xg105_m6 = item_x_get(
+            xg105, 10719, [10701, 10703, 10704, 10705])
+        xg105_m7 = item_x_get(
+            xg105, 10725, [10702, 10707, 10708, 10710])
+        xg105_m9 = item_x_get(
+            xg105, 10750, [10711, 10712, 10713, 10714])
+        xg105_m8 = item_x_get(
+            xg105, 15813, [15801, 15802, 15803, 15804])
+        xg105_bag1 = dict(bag_items(xg105))
+        xg105_snap1 = role_snapshot(xg105)
+        xg105_m8_short = item_x_get(
+            xg105, 15814, [15813, 15805, 15806, 15807])
+        xg105_bag2 = dict(bag_items(xg105))
+        con = sqlite3.connect(args.db)
+        xg105_rows = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "ORDER BY item_id", (xg105_uid,)).fetchall()
+        xg105_rank_rows = con.execute(
+            "SELECT item_id,item_rank FROM item_rank WHERE role_id=? "
+            "ORDER BY item_id", (xg105_uid,)).fetchall()
+        con.close()
+        xg105_cost_ids = (7010, 10701, 10703, 10704, 10705, 10702, 10707,
+                          10708, 10710, 10711, 10712, 10713, 10714,
+                          15801, 15802, 15803, 15804)
+        xg105_rows_map = dict(xg105_rows)
+        failures += not step(
+            "cs_item_x_get refuses 2/3/4/5/6 on rank-5 cost and clears two "
+            "key stones, four suit sets and one trainer set with ticket",
+            xg105_bad_target == (2, True)
+            and xg105_missing == (3, True)
+            and xg105_short == (4, True)
+            and xg105_type == (5, True)
+            and xg105_ranked == (6, True)
+            and all(xg105_bag0.get(k) == v
+                    for k, v in ((10701, 1), (10703, 1), (10704, 1),
+                                 (10705, 1), (5005, 1), (10715, 1),
+                                 (7010, 2)))
+            and xg105_snap0["gold"] == 1000
+            and xg105_snap0["ticket"] == 150
+            and xg105_m5a == (1, True) and xg105_m5b == (1, True)
+            and xg105_m6 == (1, True) and xg105_m7 == (1, True)
+            and xg105_m9 == (1, True) and xg105_m8 == (1, True)
+            and xg105_snap1["gold"] == 0
+            and xg105_snap1["ticket"] == 50
+            and xg105_m8_short == (4, True)
+            and xg105_bag2.get(15813) == 1
+            and xg105_bag2.get(15805) == 1
+            and all(xg105_bag1.get(k, 0) == 0
+                    for k in xg105_cost_ids)
+            and xg105_bag1.get(7020) == 1
+            and xg105_bag1.get(7040) == 1
+            and xg105_bag1.get(10719) == 1
+            and xg105_bag1.get(10725) == 1
+            and xg105_bag1.get(10750) == 1
+            and xg105_bag1.get(15813) == 1
+            and xg105_bag1.get(15814, 0) == 0
+            and xg105_bag1.get(5005) == 1
+            and xg105_bag1.get(10715) == 1
+            and xg105_rows_map.get(7020) == 1
+            and xg105_rows_map.get(10719) == 1
+            and xg105_rows_map.get(10725) == 1
+            and xg105_rows_map.get(10750) == 1
+            and xg105_rows_map.get(15813) == 1
+            and xg105_rows_map.get(5005) == 1
+            and all(xg105_rows_map.get(k, 0) == 0
+                    for k in xg105_cost_ids)
+            and xg105_rank_rows == [(10715, 5)],
+            f"refuse=({xg105_bad_target},{xg105_missing},{xg105_short},"
+            f"{xg105_type},{xg105_ranked}) snap0={xg105_snap0} "
+            f"snap1={xg105_snap1} m8short={xg105_m8_short} "
+            f"bag1={ {k: xg105_bag1.get(k, 0) for k in xg105_cost_ids} } "
+            f"targets={ {k: xg105_bag1.get(k, 0) for k in (7020,7040,10719,10725,10750,15813,15814)} } "
+            f"rows={xg105_rows} rank_rows={xg105_rank_rows}")
+
+        xg105.close()
+        server.kill()
+        server.start()
+        xg105_reload = login(args.port, xg105_acct)
+        xg105_reload_bag = dict(bag_items(xg105_reload))
+        xg105_reload_snap = role_snapshot(xg105_reload)
+        xg105_reload_ranked = item_x_get(
+            xg105_reload, 10719, [10715, 10716, 10717, 10718])
+        xg105_reload_m8 = item_x_get(
+            xg105_reload, 15814, [15813, 15805, 15806, 15807])
+        xg105_reload.close()
+        con = sqlite3.connect(args.db)
+        xg105_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "x_get targets, currencies, consumed costs and rank-5 refusal "
+            "survive SIGKILL on schema v68",
+            all(xg105_reload_bag.get(k, 0) == 0
+                for k in xg105_cost_ids)
+            and xg105_reload_bag.get(7020) == 1
+            and xg105_reload_bag.get(7040) == 1
+            and xg105_reload_bag.get(10719) == 1
+            and xg105_reload_bag.get(10725) == 1
+            and xg105_reload_bag.get(10750) == 1
+            and xg105_reload_bag.get(15813) == 1
+            and xg105_reload_bag.get(15814, 0) == 0
+            and xg105_reload_bag.get(5005) == 1
+            and xg105_reload_bag.get(10715) == 1
+            and xg105_reload_bag.get(15805) == 1
+            and xg105_reload_snap["gold"] == 0
+            and xg105_reload_snap["ticket"] == 50
+            and xg105_reload_ranked == (6, True)
+            and xg105_reload_m8 == (4, True)
+            and xg105_reload_version == SCHEMA_VERSION,
+            f"bag={ {k: xg105_reload_bag.get(k, 0) for k in (7020,7040,10719,10725,10750,15813,15814,5005,10715)} } "
+            f"snap={xg105_reload_snap} ranked={xg105_reload_ranked} "
+            f"m8={xg105_reload_m8} version={xg105_reload_version}")
 
     finally:
         server.stop()

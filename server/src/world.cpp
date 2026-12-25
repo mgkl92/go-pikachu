@@ -2417,6 +2417,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdItemDownEquip: OnItemDownEquip(session, in, out); break;
     case kCmdItemUpEquip: OnItemUpEquip(session, in, out); break;
     case kCmdItemAutoUpEquip: OnItemAutoUpEquip(session, in, out); break;
+    case kCmdItemXGet: OnItemXGet(session, in, out); break;
     case kCmdItemReinforce: OnItemReinforce(session, in, out); break;
     case kCmdItemMaxReinforce: OnItemMaxReinforce(session, in, out); break;
     case kCmdItemEnchant: OnItemEnchant(session, in, out); break;
@@ -6641,6 +6642,281 @@ void World::OnItemAutoUpEquip(SessionState* session, SerBuffer* in,
               static_cast<unsigned long long>(ger_uid),
               static_cast<unsigned>(mode), planned.size(),
               static_cast<unsigned>(status));
+}
+
+namespace {
+
+bool IsItemXGetKeyStone(uint32_t item_id) {
+  return item_id >= 7010 && item_id <= 7080 &&
+         ((item_id - 7010) % 10) == 0;
+}
+
+// Returns 0 when target_id is not one of the eight exchange pages; otherwise
+// the PM_LayerExchangeEquipMain tab index (5, 6, 7, 8 or 9).
+uint8_t ItemXGetModeForTarget(uint32_t target_id) {
+  if (IsItemXGetKeyStone(target_id)) return 5;
+  if (target_id >= 10719 && target_id <= 10724) return 6;
+  if (target_id >= 10725 && target_id <= 10730) return 7;
+  if ((target_id >= 15813 && target_id <= 15818) ||
+      (target_id >= 6061 && target_id <= 6063)) {
+    return 8;
+  }
+  if (target_id >= 10750 && target_id <= 10755) return 9;
+  return 0;
+}
+
+// PM_LayerExchangeEquipMain::selectExchangeCost filters candidates with the
+// same star as the selected target, rank 0, not pink, not used and not the
+// target itself. Modes 6/7/9 accept Types 1/2/3/33..36 and skip the reverse
+// rows of xml/description/legendary_item (costtype < 0); mode 8 accepts the
+// trainer gear Types 47..55. Mode 5 only accepts the other key stones.
+bool ItemXGetCostAllowed(uint8_t mode, uint32_t target_id,
+                         uint32_t item_id, const ItemProto& proto,
+                         const ItemProto& target_proto,
+                         const Catalog& catalog) {
+  if (item_id == target_id) return false;
+  if (mode == 5) return IsItemXGetKeyStone(item_id);
+  if (proto.star != target_proto.star) return false;
+  if (catalog.IsPinkEquip(item_id)) return false;
+  if (mode == 8) return proto.type >= 47 && proto.type <= 55;
+  if (proto.type != 1 && proto.type != 2 && proto.type != 3 &&
+      !(proto.type >= 33 && proto.type <= 36)) {
+    return false;
+  }
+  const LegendaryTransformProto* transform =
+      catalog.FindLegendaryTransform(item_id);
+  return transform == nullptr || transform->cost_type >= 0;
+}
+
+}  // namespace
+
+void World::OnItemXGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint16_t target_id16 = 0;
+  uint16_t count = 0;
+  uint8_t status = kItemXGetNoTarget;
+  uint8_t mode = 0;
+  uint32_t target_id = 0;
+  std::vector<uint64_t> packed_costs;
+  if (role != nullptr && in->ReadU16(&target_id16) &&
+      in->ReadU16(&count)) {
+    target_id = target_id16;
+    mode = ItemXGetModeForTarget(target_id);
+    const uint16_t expected = mode == 5 ? 1 : kItemXGetSuitCostCount;
+    if (mode == 0) {
+      status = kItemXGetNoTarget;
+    } else if (count != expected) {
+      status = kItemXGetNotEnough;
+    } else {
+      bool read_ok = true;
+      packed_costs.reserve(count);
+      for (uint16_t i = 0; i < count; ++i) {
+        uint64_t value = 0;
+        if (!in->ReadU64(&value)) {
+          read_ok = false;
+          break;
+        }
+        packed_costs.push_back(value);
+      }
+      const ItemProto* target_proto =
+          catalog_ == nullptr ? nullptr : catalog_->FindItem(target_id);
+      if (!read_ok) {
+        status = kItemXGetNoCost;
+      } else if (target_proto == nullptr) {
+        status = kItemXGetNoTarget;
+      } else if (mode == 5) {
+        // Mode 5 packs the selected cost item's template id in the high dword;
+        // the client passes ((itemID << 32) + 1) because it sends no UID array
+        // and the server deducts one unit plus 500 diamonds.
+        const uint32_t cost_id =
+            static_cast<uint32_t>(packed_costs[0] >> 32);
+        const ItemProto* cost_proto =
+            catalog_->FindItem(cost_id);
+        const ItemStack* stack =
+            cost_id == 0 ? nullptr : role->FindItem(cost_id);
+        if (cost_id == 0 || stack == nullptr || stack->count == 0) {
+          status = kItemXGetNoCost;
+        } else if (cost_proto == nullptr ||
+                   !ItemXGetCostAllowed(mode, target_id, cost_id, *cost_proto,
+                                        *target_proto, *catalog_)) {
+          status = kItemXGetBadCostType;
+        } else if (role->ItemRank(cost_id) != 0) {
+          status = kItemXGetCostRanked;
+        } else if (role->diamond < kItemXGetKeyStoneDiamondCost) {
+          status = kItemXGetNotEnough;
+        } else {
+          const std::vector<ItemStack> old_items = role->items;
+          const std::map<uint32_t, EquipRecord> old_equips = role->equips;
+          const std::map<uint32_t, uint16_t> old_levels = role->item_levels;
+          const std::map<uint32_t, ItemEnchantState> old_enchants =
+              role->item_enchants;
+          const std::map<uint32_t, uint16_t> old_up_stars =
+              role->item_up_stars;
+          const std::map<uint32_t, uint8_t> old_ranks = role->item_ranks;
+          const std::map<uint32_t, uint8_t> old_legends = role->item_legends;
+          const std::map<uint32_t, uint32_t> old_exps = role->item_exps;
+          const std::map<uint32_t, uint32_t> old_rank_over_tims =
+              role->item_rank_over_tims;
+          const bool old_equips_dirty = role->equips_dirty;
+          const bool old_levels_dirty = role->item_levels_dirty;
+          const bool old_enchants_dirty = role->item_enchants_dirty;
+          const bool old_up_stars_dirty = role->item_up_stars_dirty;
+          const bool old_ranks_dirty = role->item_ranks_dirty;
+          const bool old_legends_dirty = role->item_legends_dirty;
+          const bool old_exps_dirty = role->item_exps_dirty;
+          const bool old_rank_over_tims_dirty =
+              role->item_rank_over_tims_dirty;
+          const int64_t old_diamond = role->diamond;
+          auto restore = [&]() {
+            role->items = old_items;
+            role->equips = old_equips;
+            role->item_levels = old_levels;
+            role->item_enchants = old_enchants;
+            role->item_up_stars = old_up_stars;
+            role->item_ranks = old_ranks;
+            role->item_legends = old_legends;
+            role->item_exps = old_exps;
+            role->item_rank_over_tims = old_rank_over_tims;
+            role->equips_dirty = old_equips_dirty;
+            role->item_levels_dirty = old_levels_dirty;
+            role->item_enchants_dirty = old_enchants_dirty;
+            role->item_up_stars_dirty = old_up_stars_dirty;
+            role->item_ranks_dirty = old_ranks_dirty;
+            role->item_legends_dirty = old_legends_dirty;
+            role->item_exps_dirty = old_exps_dirty;
+            role->item_rank_over_tims_dirty = old_rank_over_tims_dirty;
+            role->diamond = old_diamond;
+          };
+          bool changed = role->ConsumeItem(cost_id, 1);
+          if (changed) {
+            role->diamond -= kItemXGetKeyStoneDiamondCost;
+            changed = role->AddItem(target_id, 1);
+          }
+          if (changed && repository_ != nullptr &&
+              repository_->SaveRole(*role)) {
+            status = kItemXGetOk;
+          } else {
+            restore();
+            status = kItemXGetNotEnough;
+          }
+        }
+      } else {
+        std::vector<uint32_t> cost_ids;
+        std::vector<uint32_t> cost_counts;
+        cost_ids.reserve(packed_costs.size());
+        cost_counts.reserve(packed_costs.size());
+        std::unordered_set<uint32_t> seen;
+        status = kItemXGetOk;
+        for (uint64_t value : packed_costs) {
+          if (value == 0 || value > UINT32_MAX) {
+            status = kItemXGetNoCost;
+            break;
+          }
+          const uint32_t item_id = static_cast<uint32_t>(value);
+          if (!seen.insert(item_id).second ||
+              role->equips.find(item_id) != role->equips.end()) {
+            status = kItemXGetBadCostType;
+            break;
+          }
+          const ItemStack* stack = role->FindItem(item_id);
+          const ItemProto* cost_proto = catalog_->FindItem(item_id);
+          if (stack == nullptr || stack->count == 0 ||
+              cost_proto == nullptr) {
+            status = kItemXGetNoCost;
+            break;
+          }
+          if (!ItemXGetCostAllowed(mode, target_id, item_id, *cost_proto,
+                                   *target_proto, *catalog_)) {
+            status = kItemXGetBadCostType;
+            break;
+          }
+          if (role->ItemRank(item_id) != 0) {
+            status = kItemXGetCostRanked;
+            break;
+          }
+          cost_ids.push_back(item_id);
+          cost_counts.push_back(stack->count);
+        }
+        if (status == kItemXGetOk && mode == 8 &&
+            role->ticket < kItemXGetTrainerTicketCost) {
+          status = kItemXGetNotEnough;
+        }
+        if (status == kItemXGetOk) {
+          const std::vector<ItemStack> old_items = role->items;
+          const std::map<uint32_t, EquipRecord> old_equips = role->equips;
+          const std::map<uint32_t, uint16_t> old_levels = role->item_levels;
+          const std::map<uint32_t, ItemEnchantState> old_enchants =
+              role->item_enchants;
+          const std::map<uint32_t, uint16_t> old_up_stars =
+              role->item_up_stars;
+          const std::map<uint32_t, uint8_t> old_ranks = role->item_ranks;
+          const std::map<uint32_t, uint8_t> old_legends = role->item_legends;
+          const std::map<uint32_t, uint32_t> old_exps = role->item_exps;
+          const std::map<uint32_t, uint32_t> old_rank_over_tims =
+              role->item_rank_over_tims;
+          const bool old_equips_dirty = role->equips_dirty;
+          const bool old_levels_dirty = role->item_levels_dirty;
+          const bool old_enchants_dirty = role->item_enchants_dirty;
+          const bool old_up_stars_dirty = role->item_up_stars_dirty;
+          const bool old_ranks_dirty = role->item_ranks_dirty;
+          const bool old_legends_dirty = role->item_legends_dirty;
+          const bool old_exps_dirty = role->item_exps_dirty;
+          const bool old_rank_over_tims_dirty =
+              role->item_rank_over_tims_dirty;
+          const uint32_t old_ticket = role->ticket;
+          auto restore = [&]() {
+            role->items = old_items;
+            role->equips = old_equips;
+            role->item_levels = old_levels;
+            role->item_enchants = old_enchants;
+            role->item_up_stars = old_up_stars;
+            role->item_ranks = old_ranks;
+            role->item_legends = old_legends;
+            role->item_exps = old_exps;
+            role->item_rank_over_tims = old_rank_over_tims;
+            role->equips_dirty = old_equips_dirty;
+            role->item_levels_dirty = old_levels_dirty;
+            role->item_enchants_dirty = old_enchants_dirty;
+            role->item_up_stars_dirty = old_up_stars_dirty;
+            role->item_ranks_dirty = old_ranks_dirty;
+            role->item_legends_dirty = old_legends_dirty;
+            role->item_exps_dirty = old_exps_dirty;
+            role->item_rank_over_tims_dirty = old_rank_over_tims_dirty;
+            role->ticket = old_ticket;
+          };
+          bool changed = true;
+          for (size_t i = 0; i < cost_ids.size(); ++i) {
+            if (!role->ConsumeItem(cost_ids[i], cost_counts[i])) {
+              changed = false;
+              break;
+            }
+          }
+          if (changed) {
+            if (mode == 8) role->ticket -= kItemXGetTrainerTicketCost;
+            changed = role->AddItem(target_id, 1);
+          }
+          if (changed && repository_ != nullptr &&
+              repository_->SaveRole(*role)) {
+            status = kItemXGetOk;
+          } else {
+            restore();
+            status = kItemXGetNotEnough;
+          }
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  if (status == kItemXGetOk) {
+    if (mode == 5) PushCurrency(session, /*pre_push=*/false);
+    if (mode == 8) PushTicket(session, /*pre_push=*/false);
+    PushBagRefresh(session, /*pre_push=*/false);
+  }
+  std::printf("[world] item x_get role=%lld target=%u mode=%u count=%u "
+              "status=%u\n",
+              role == nullptr ? -1LL : static_cast<long long>(role->id),
+              target_id, static_cast<unsigned>(mode),
+              static_cast<unsigned>(count), static_cast<unsigned>(status));
 }
 
 void World::OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out) {

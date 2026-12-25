@@ -2571,6 +2571,35 @@ inline constexpr uint8_t kItemAutoUpEquipOk = 0;
 inline constexpr uint8_t kItemAutoUpEquipInvalid = 1;
 inline constexpr uint8_t kItemAutoUpEquipNoCandidate = 2;
 inline constexpr uint8_t kItemAutoUpEquipNoUpgrade = 3;
+// 装备兑换 (ItemManager cs_item_x_get 0x29A2 -> sc_item_x_get 0x29A3).
+// Request {u16 targetID, u16 count, count x u64 cost}; the grand exchange panel
+// PM_LayerExchangeEquipMain sends:
+//   mode 5 (key stone)  : count=1, cost = (costItemID << 32) | 1; costs one
+//                         other key stone 7010..7080 + 500 diamonds.
+//   mode 6/7/9 (Apollo/Genesis/Kryss suit): count=4, cost = four item UIDs of
+//                         rank-0 non-pink same-star spirit gear (Types
+//                         1/2/3/33..36, not legendary forge results); any four
+//                         can be exchanged for one target part 10719..10724 /
+//                         10725..10730 / 10750..10755.
+//   mode 8 (trainer)    : count=4, cost = four item UIDs of rank-0 non-pink
+//                         same-star trainer gear (Types 47..55); adds 100
+//                         tickets and yields 15813..15818 or 6061..6063.
+// The reply is one status byte; sc_item_x_get status strings at
+// 0x23eed48/0x23eed68/0x23762e0/0x23eed80/0x23eed98:
+//   1 success (client removes the sent UIDs locally), 2 target unavailable,
+//   3 cost item missing, 4 not enough cost items/currency, 5 cost type wrong,
+//   6 cost item already has rank > 0.
+inline constexpr uint16_t kCmdItemXGet = 0x29A2;
+inline constexpr uint16_t kScItemXGet = 0x29A3;
+inline constexpr uint8_t kItemXGetOk = 1;
+inline constexpr uint8_t kItemXGetNoTarget = 2;
+inline constexpr uint8_t kItemXGetNoCost = 3;
+inline constexpr uint8_t kItemXGetNotEnough = 4;
+inline constexpr uint8_t kItemXGetBadCostType = 5;
+inline constexpr uint8_t kItemXGetCostRanked = 6;
+inline constexpr uint16_t kItemXGetSuitCostCount = 4;
+inline constexpr int64_t kItemXGetKeyStoneDiamondCost = 500;
+inline constexpr uint32_t kItemXGetTrainerTicketCost = 100;
 // M41 equipment reinforcement (ItemManager cs_item_reinforce 0x297C ->
 // sc_item_reinforce 0x297D). Request {u64 itemUID, u64 gerID}; reply status 1
 // carries {u64 itemUID, u16 newLevel}. Status codes mirror
@@ -3678,6 +3707,7 @@ class World {
   void OnItemDownEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemAutoUpEquip(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnItemXGet(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemMaxReinforce(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnItemEnchant(SessionState* session, SerBuffer* in, SerBuffer* out);

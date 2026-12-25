@@ -848,6 +848,11 @@ SC_ITEM_UP_EQUIP = 0x2974
 #   request {u64 gerID, u8 mode} -> reply {u8 status}
 CMD_ITEM_AUTO_UP_EQUIP = 0x2990
 SC_ITEM_AUTO_UP_EQUIP = 0x2991
+# M41 装备兑换 (0x29A2 -> 0x29A3):
+#   request {u16 targetID, u16 count, count x u64 cost}
+#   reply {u8 status}
+CMD_ITEM_X_GET = 0x29A2
+SC_ITEM_X_GET = 0x29A3
 # M41 装备强化 (ItemManager, adjacent request+1):
 #   0x297c cs_item_reinforce {u64 itemUID, u64 gerID}
 #          -> 0x297d {u8 status, status==1: u64 itemUID, u16 level}
@@ -3779,6 +3784,17 @@ def item_auto_up_equip(client: "Client", ger_uid: int,
     reply = client.call(CMD_ITEM_AUTO_UP_EQUIP,
                         struct.pack(">QB", ger_uid, mode))
     assert reply.cmd == SC_ITEM_AUTO_UP_EQUIP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return r.u8(), r.pos == len(r.data)
+
+
+def item_x_get(client: "Client", target_id: int,
+               costs: list[int]) -> tuple[int, bool]:
+    """cs_item_x_get (0x29A2) -> 0x29A3 {u8 status}."""
+    body = struct.pack(">HH", target_id, len(costs))
+    body += b"".join(struct.pack(">Q", cost) for cost in costs)
+    reply = client.call(CMD_ITEM_X_GET, body)
+    assert reply.cmd == SC_ITEM_X_GET, hex(reply.cmd)
     r = Reader(reply.payload)
     return r.u8(), r.pos == len(r.data)
 
@@ -16174,6 +16190,108 @@ def run(port: int, account: str) -> bool:
         f"bad={(hb_buy_bad_status, hb_buy_bad_new, hb_buy_bad_frames, hb_self_bad)} "
         f"diamond={hb_snap_buy_bad['gold']}->{hb_snap_buy_after['gold']}")
     homeboss.close()
+
+    # 28t''. M41 装备兑换 (cs_item_x_get 0x29A2 -> 0x29A3). PM_LayerExchangeEquipMain
+    # has five tabs: key stones (target 7010..7080, packed cost (id<<32)|1,
+    # 500 diamonds), Apollo/Genesis/Kryss suit exchange (4 rank-0 same-star
+    # non-pink spirit gear, target 10719..10724 / 10725..10730 / 10750..10755)
+    # and trainer exchange (4 Type 47..55 items + 100 tickets, target
+    # 15813..15818 or 6061..6063). Fresh accounts keep the shared bag untouched.
+    xg = login_extra(account + "xg")
+    xg_setup = (
+        (7010, 1, "xg key stone 7010"),
+        (10701, 1, "xg apollo cost 1"),
+        (10703, 1, "xg apollo cost 2"),
+        (10704, 1, "xg apollo cost 3"),
+        (10705, 1, "xg apollo cost 4"),
+        (10702, 1, "xg genesis cost 1"),
+        (10707, 1, "xg genesis cost 2"),
+        (10708, 1, "xg genesis cost 3"),
+        (10710, 1, "xg genesis cost 4"),
+        (10711, 1, "xg kryss cost 1"),
+        (10712, 1, "xg kryss cost 2"),
+        (10713, 1, "xg kryss cost 3"),
+        (10714, 1, "xg kryss cost 4"),
+        (15801, 1, "xg trainer cost 1"),
+        (15802, 1, "xg trainer cost 2"),
+        (15803, 1, "xg trainer cost 3"),
+        (15804, 1, "xg trainer cost 4"),
+        (5005, 1, "xg rune wrong type"),
+        (20008, 1000, "xg diamonds"))
+    for xg_item, xg_count, xg_title in xg_setup:
+        mail_draw(xg, mail_grant(xg, MAIL_BOX, MAIL_TID, xg_title,
+                                 xg_item, xg_count))
+    xg_bag0 = dict(bag_items(xg))
+    xg_snap0 = role_snapshot(xg)
+    xg_bad_target = item_x_get(xg, 9999, [])
+    xg_missing = item_x_get(xg, 10719, [999998, 10701, 10703, 10704])
+    xg_short = item_x_get(xg, 10719, [10701, 10703])
+    xg_type = item_x_get(xg, 10719, [10701, 10703, 10704, 5005])
+    xg_m5_type = item_x_get(xg, 7020, [(5005 << 32) | 1])
+    xg_m8_ticket = item_x_get(xg, 15813, [15801, 15802, 15803, 15804])
+    xg_m8_type = item_x_get(xg, 15813, [10701, 15801, 15802, 15803])
+    xg_bag_ref = dict(bag_items(xg))
+    xg_snap_ref = role_snapshot(xg)
+    xg_tracked = (7010, 10701, 10703, 10704, 10705, 10702, 10707, 10708,
+                  10710, 10711, 10712, 10713, 10714, 15801, 15802, 15803,
+                  15804, 5005, 7020, 10719, 10725, 10750, 15813)
+    failures += not step(
+        "M41 cs_item_x_get refuses target 2, missing cost 3, wrong count/"
+        "short tickets 4 and bad cost type 5 without mutating the bag",
+        xg_bad_target == (2, True) and xg_missing == (3, True)
+        and xg_short == (4, True) and xg_type == (5, True)
+        and xg_m5_type == (5, True) and xg_m8_ticket == (4, True)
+        and xg_m8_type == (5, True)
+        and all(xg_bag_ref.get(k, 0) == xg_bag0.get(k, 0)
+                for k in xg_tracked)
+        and xg_snap_ref["gold"] == xg_snap0["gold"],
+        f"refusal=({xg_bad_target},{xg_missing},{xg_short},{xg_type},"
+        f"{xg_m5_type},{xg_m8_ticket},{xg_m8_type}) "
+        f"bag={ {k: xg_bag_ref.get(k, 0) for k in xg_tracked} } "
+        f"diamond={xg_snap0['gold']}->{xg_snap_ref['gold']}")
+
+    xg_m5 = item_x_get(xg, 7020, [(7010 << 32) | 1])
+    xg_m5_bag = dict(bag_items(xg))
+    xg_m5_snap = role_snapshot(xg)
+    xg_m6 = item_x_get(xg, 10719, [10701, 10703, 10704, 10705])
+    xg_m7 = item_x_get(xg, 10725, [10702, 10707, 10708, 10710])
+    xg_m9 = item_x_get(xg, 10750, [10711, 10712, 10713, 10714])
+    xg_bag1 = dict(bag_items(xg))
+    failures += not step(
+        "M41 cs_item_x_get key stone 7020 costs 7010+500 diamonds; suit "
+        "modes 6/7/9 consume four star-7 items for 10719/10725/10750",
+        xg_m5 == (1, True) and xg_m6 == (1, True)
+        and xg_m7 == (1, True) and xg_m9 == (1, True)
+        and xg_m5_bag.get(7010, 0) == xg_bag0.get(7010, 0) - 1
+        and xg_m5_bag.get(7020, 0) == xg_bag0.get(7020, 0) + 1
+        and xg_m5_snap["gold"] == xg_snap0["gold"] - 500
+        and xg_bag1.get(10719, 0) == xg_bag0.get(10719, 0) + 1
+        and xg_bag1.get(10725, 0) == xg_bag0.get(10725, 0) + 1
+        and xg_bag1.get(10750, 0) == xg_bag0.get(10750, 0) + 1
+        and all(xg_bag1.get(k, 0) == 0 for k in (
+            10701, 10703, 10704, 10705, 10702, 10707, 10708, 10710,
+            10711, 10712, 10713, 10714)),
+        f"status=({xg_m5},{xg_m6},{xg_m7},{xg_m9}) "
+        f"m5bag={ {k: xg_m5_bag.get(k, 0) for k in (7010,7020)} } "
+        f"diamond={xg_snap0['gold']}->{xg_m5_snap['gold']} "
+        f"targets={ {k: xg_bag1.get(k, 0) for k in (10719,10725,10750)} } "
+        f"costs={ {k: xg_bag1.get(k, 0) for k in (10701,10702,10711)} }")
+    xg.close()
+
+    xgi = login_extra(account + "xgi")
+    mail_draw(xgi, mail_grant(xgi, MAIL_BOX, MAIL_TID, "xgi key stone",
+                              7010, 1))
+    xgi_bag0 = dict(bag_items(xgi))
+    xgi_short = item_x_get(xgi, 7020, [(7010 << 32) | 1])
+    xgi_bag1 = dict(bag_items(xgi))
+    failures += not step(
+        "M41 cs_item_x_get key stone exchange answers 4 when diamonds < 500",
+        xgi_short == (4, True)
+        and xgi_bag1.get(7010) == xgi_bag0.get(7010)
+        and xgi_bag1.get(7020, 0) == xgi_bag0.get(7020, 0),
+        f"status={xgi_short} bag0={xgi_bag0.get(7010)} "
+        f"bag1={xgi_bag1.get(7010)}")
+    xgi.close()
 
     viewer.close()
     client.close()
