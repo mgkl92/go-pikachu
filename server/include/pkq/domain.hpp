@@ -468,6 +468,10 @@ struct Role {
   // Empty slots are 0; the map keeps a row only while at least one slot is set.
   std::map<uint32_t, AlphaEquipDiamondState> item_alpha_diamonds;
   bool item_alpha_diamonds_dirty = false;
+  // item_id (Type 125..130 Alpha equipment) -> alpha rank (M41 slice 36, table
+  // `item_alpha_rank`, schema v74). Rank 0 is implicit and has no row.
+  std::map<uint32_t, uint16_t> item_alpha_ranks;
+  bool item_alpha_ranks_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -942,6 +946,24 @@ struct Role {
     if (it != item_levels.end() && it->second == level) return;
     item_levels[item_id] = level;
     item_levels_dirty = true;
+  }
+  // Alpha equipment rank (M41 slice 36, table `item_alpha_rank`, schema v74).
+  // Missing rows mean rank 0.
+  [[nodiscard]] uint16_t ItemAlphaRank(uint32_t item_id) const {
+    const auto it = item_alpha_ranks.find(item_id);
+    return it == item_alpha_ranks.end() ? 0 : it->second;
+  }
+  void SetItemAlphaRank(uint32_t item_id, uint16_t rank) {
+    if (rank == 0) {
+      if (item_alpha_ranks.erase(item_id) != 0) {
+        item_alpha_ranks_dirty = true;
+      }
+      return;
+    }
+    const auto it = item_alpha_ranks.find(item_id);
+    if (it != item_alpha_ranks.end() && it->second == rank) return;
+    item_alpha_ranks[item_id] = rank;
+    item_alpha_ranks_dirty = true;
   }
   // Equipment enchant state (M41, table `item_enchant`). Missing rows mean
   // type 0 / level 0 (not enchanted).

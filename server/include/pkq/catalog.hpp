@@ -1398,6 +1398,39 @@ class Catalog {
     }
     return 0;
   }
+  // `xml/alpha_ger_equip/alphaequip_rankrate` (`level` -> per-10000 success)
+  // and `scroll_rate` (`id` -> per-10000 boost per selected scroll). The
+  // client looks the rate up by current alpha rank + 1, so 0 means max rank.
+  [[nodiscard]] size_t alpha_rank_rate_count() const {
+    return alpha_rank_rates_.size();
+  }
+  [[nodiscard]] size_t alpha_scroll_rate_count() const {
+    return alpha_scroll_rates_.size();
+  }
+  [[nodiscard]] uint16_t alpha_rank_max_level() const {
+    uint16_t max_level = 0;
+    for (const auto& [level, rate] : alpha_rank_rates_) {
+      (void)rate;
+      if (level > max_level) max_level = level;
+    }
+    return max_level;
+  }
+  [[nodiscard]] uint32_t AlphaRankRateForLevel(uint16_t current_rank) const {
+    if (current_rank >= 0xFFFF) return 0;
+    const auto it = alpha_rank_rates_.find(
+        static_cast<uint16_t>(current_rank + 1));
+    return it == alpha_rank_rates_.end() ? 0 : it->second;
+  }
+  [[nodiscard]] uint32_t AlphaScrollRateForItem(uint32_t item_id) const {
+    const auto it = alpha_scroll_rates_.find(item_id);
+    return it == alpha_scroll_rates_.end() ? 0 : it->second;
+  }
+  // The server does not receive the rank-up base material table; use a
+  // deterministic 10 * (current_rank + 1) 32185 cost, 0 at max rank.
+  [[nodiscard]] uint16_t AlphaRankUpCost(uint16_t current_rank) const {
+    if (current_rank >= alpha_rank_max_level()) return 0;
+    return static_cast<uint16_t>(10u * (static_cast<uint32_t>(current_rank) + 1u));
+  }
   // M41 diamond combine (`cs_diamond_combine` 0x5462).
   [[nodiscard]] const SkillStoneProto* FindSkillStone(uint32_t id) const {
     const auto it = skill_stones_.find(id);
@@ -2226,6 +2259,8 @@ class Catalog {
   // 130->136).
   std::unordered_map<uint16_t, uint16_t> alpha_diamond_choose_;
   std::vector<AlphaDiamondQualityProto> alpha_diamond_qualities_;
+  std::unordered_map<uint16_t, uint32_t> alpha_rank_rates_;
+  std::unordered_map<uint32_t, uint32_t> alpha_scroll_rates_;
   std::unordered_map<uint32_t, SkillStoneProto> skill_stones_;
   std::array<std::unordered_map<uint16_t, ExclusiveEquipLevelProto>, 8>
       exclusive_equip_levels_;

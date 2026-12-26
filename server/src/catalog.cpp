@@ -1748,6 +1748,49 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
                   });
       }
     }
+    // M41 Alpha equipment rank-up rates (slice 36):
+    // xml/alpha_ger_equip/alphaequip_rankrate (`level`,`success`, per 10000)
+    // and scroll_rate (`id`,`success`, per 10000 per selected scroll).
+    {
+      const std::string text =
+          ReadFile(decoded_dir + "/xml/alpha_ger_equip/alphaequip_rankrate");
+      const TsvTable table = ParseTsv(text);
+      const int level_col = table.ColumnIndex("level");
+      const int success_col = table.ColumnIndex("success");
+      if (level_col >= 0 && success_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(level_col) ||
+              row.size() <= static_cast<size_t>(success_col)) {
+            continue;
+          }
+          const uint32_t level = ToU32(&row[static_cast<size_t>(level_col)]);
+          const uint32_t success =
+              ToU32(&row[static_cast<size_t>(success_col)]);
+          if (level == 0 || level > 0xFFFF || success == 0) continue;
+          alpha_rank_rates_[static_cast<uint16_t>(level)] = success;
+        }
+      }
+    }
+    {
+      const std::string text =
+          ReadFile(decoded_dir + "/xml/alpha_ger_equip/scroll_rate");
+      const TsvTable table = ParseTsv(text);
+      const int id_col = table.ColumnIndex("id");
+      const int success_col = table.ColumnIndex("success");
+      if (id_col >= 0 && success_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(success_col)) {
+            continue;
+          }
+          const uint32_t id = ToU32(&row[static_cast<size_t>(id_col)]);
+          const uint32_t success =
+              ToU32(&row[static_cast<size_t>(success_col)]);
+          if (id == 0 || success == 0) continue;
+          alpha_scroll_rates_[id] = success;
+        }
+      }
+    }
     // M41 日常奖励面板: xml/item/reward_daily (`reward id`) and
     // xml/item/reward_title (`reward Id`) share `<values type value number>`
     // rows. Type 1 is an item/currency, type 2 a spirit template.

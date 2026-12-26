@@ -228,6 +228,9 @@ class Repository {
   // Alpha equipment diamond sockets (schema v73): one row per inlaid slot in
   // `item_alpha_diamond`, rewritten inside SaveRole.
   bool SaveItemAlphaDiamonds(const Role& role);
+  // Alpha equipment ranks (schema v74): one row per ranked Type 125..130 item
+  // in `item_alpha_rank`, rewritten inside SaveRole.
+  bool SaveItemAlphaRanks(const Role& role);
   // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
   // formation_dirty is set; ValidateSave prunes stale spirits first.
   bool SaveFormation(Role& role);
@@ -300,6 +303,7 @@ class Repository {
   bool LoadItemFormationAttrs(Role* role);
   bool LoadItemFormationRefines(Role* role);
   bool LoadItemAlphaDiamonds(Role* role);
+  bool LoadItemAlphaRanks(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);

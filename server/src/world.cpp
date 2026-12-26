@@ -30,6 +30,25 @@ std::string MakeToken(uint64_t seed) {
   return token;
 }
 
+// Alpha equipment rank accent attributes (M41 slice 36). The server has no
+// rank-attribute roll table, so every template <Attribute> contributes
+// floor(value * rank / 10); rank 0 and rounded-to-zero rows are omitted.
+std::vector<ItemProto::AttributeProto> AlphaEquipRankAttrs(
+    const ItemProto* proto, uint16_t rank) {
+  std::vector<ItemProto::AttributeProto> attrs;
+  if (proto == nullptr || rank == 0) return attrs;
+  attrs.reserve(proto->attributes.size());
+  for (const ItemProto::AttributeProto& attr : proto->attributes) {
+    const uint64_t scaled =
+        static_cast<uint64_t>(attr.value) * static_cast<uint64_t>(rank) / 10ULL;
+    if (scaled == 0) continue;
+    attrs.push_back(ItemProto::AttributeProto{
+        attr.type, static_cast<uint32_t>(
+                       std::min<uint64_t>(scaled, 0xFFFFFFFFULL))});
+  }
+  return attrs;
+}
+
 // A dungeon is enterable when its own chain says so: `activeneedpass` points at
 // the previous dungeon, and the first dungeon of a chapter needs the last
 // dungeon of the previous chapter (30011 needs 30002), so this one rule chains
@@ -2250,6 +2269,12 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAlphaEquipReinforceDiamond:
       OnAlphaEquipReinforceDiamond(session, in, out);
       break;
+    case kCmdAlphaEquipAlphaRank:
+      OnAlphaEquipAlphaRank(session, in, out);
+      break;
+    case kCmdAlphaEquipAlphaRankUp:
+      OnAlphaEquipAlphaRankUp(session, in, out);
+      break;
     case kCmdAlphaEquipUpEquip:
       OnAlphaEquipUpEquip(session, in, out);
       break;
@@ -3261,8 +3286,20 @@ void World::WriteAlphaEquipData(const Role& role, const ItemStack& stack,
     out->WriteU8(slot);  // TK_ItemDiamond::Read: slotIndex + diamondUID
     out->WriteU64(diamond_id);
   }
-  out->WriteU16(0);  // 0x66 alphaRank
-  out->WriteU16(0);  // 0x90 alpha-rank attribute count
+  const uint16_t alpha_rank =
+      proto != nullptr && proto->type >= kAlphaEquipGearTypeMin &&
+              proto->type <= kAlphaEquipGearTypeMax
+          ? role.ItemAlphaRank(stack.item_id)
+          : 0;
+  const std::vector<ItemProto::AttributeProto> alpha_rank_attrs =
+      AlphaEquipRankAttrs(proto, alpha_rank);
+  out->WriteU16(alpha_rank);  // 0x66 alphaRank
+  out->WriteU16(
+      static_cast<uint16_t>(alpha_rank_attrs.size()));  // 0x90 rank attrs
+  for (const ItemProto::AttributeProto& attr : alpha_rank_attrs) {
+    out->WriteU16(attr.type);
+    out->WriteU64(attr.value);
+  }
   out->WriteU16(0);  // 0x68 alphaSoulID
   out->WriteU16(0);  // 0xa0 alpha-soul attribute count
   out->WriteU16(0);  // 0x6a miniNature
@@ -23481,6 +23518,207 @@ void World::OnAlphaEquipReinforceDiamond(SessionState* session, SerBuffer* in,
               static_cast<unsigned long long>(diamond_uid),
               static_cast<unsigned>(new_level),
               static_cast<unsigned>(status));
+}
+
+void World::OnAlphaEquipAlphaRank(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  uint64_t item_uid = 0;
+  const bool parsed = in->ReadU64(&item_uid);
+  Role* role = RoleOf(session);
+  const ItemProto* proto = nullptr;
+  uint16_t rank = 0;
+  uint16_t next_rank = 0;
+  uint16_t material_count = 0;
+  if (parsed && role != nullptr && catalog_ != nullptr && item_uid > 0 &&
+      item_uid <= 0xFFFFFFFFULL) {
+    const uint32_t item_id = static_cast<uint32_t>(item_uid);
+    proto = catalog_->FindItem(item_id);
+    if (proto != nullptr && proto->type >= kAlphaEquipGearTypeMin &&
+        proto->type <= kAlphaEquipGearTypeMax &&
+        role->FindItem(item_id) != nullptr) {
+      rank = role->ItemAlphaRank(item_id);
+      if (rank < catalog_->alpha_rank_max_level()) {
+        next_rank = static_cast<uint16_t>(rank + 1);
+        material_count = catalog_->AlphaRankUpCost(rank);
+      }
+    }
+  }
+  const std::vector<ItemProto::AttributeProto> next_attrs =
+      AlphaEquipRankAttrs(proto, next_rank);
+  out->WriteU64(item_uid);
+  out->WriteU16(static_cast<uint16_t>(next_attrs.size()));
+  for (const ItemProto::AttributeProto& attr : next_attrs) {
+    out->WriteU16(attr.type);
+    out->WriteU64(attr.value);
+  }
+  out->WriteU32(kAlphaEquipAlphaRankMaterial);
+  out->WriteU16(material_count);
+  std::printf("[world] alphaEquip alphaRank role=%lld item=%llu rank=%u "
+              "next=%u nextAttrs=%zu material=%u count=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(item_uid),
+              static_cast<unsigned>(rank),
+              static_cast<unsigned>(next_rank), next_attrs.size(),
+              kAlphaEquipAlphaRankMaterial,
+              static_cast<unsigned>(material_count));
+}
+
+void World::OnAlphaEquipAlphaRankUp(SessionState* session, SerBuffer* in,
+                                    SerBuffer* out) {
+  uint64_t item_uid = 0;
+  uint16_t selected_count = 0;
+  bool parsed = in->ReadU64(&item_uid) && in->ReadU16(&selected_count);
+  struct RankUpSelection {
+    uint32_t item_id = 0;
+    uint16_t count = 0;
+  };
+  std::vector<RankUpSelection> selections;
+  if (parsed && selected_count <= kAlphaEquipAlphaRankMaxSelected) {
+    selections.reserve(selected_count);
+    for (uint16_t i = 0; i < selected_count; ++i) {
+      RankUpSelection row;
+      if (!in->ReadU32(&row.item_id) || !in->ReadU16(&row.count)) {
+        parsed = false;
+        break;
+      }
+      selections.push_back(row);
+    }
+  } else if (selected_count > kAlphaEquipAlphaRankMaxSelected) {
+    parsed = false;
+  }
+
+  Role* role = RoleOf(session);
+  uint8_t status = kAlphaEquipAlphaRankUpInvalid;
+  uint16_t new_rank = 0;
+  std::vector<ItemProto::AttributeProto> new_attrs;
+  std::vector<uint32_t> consumed_ids;
+  if (parsed && role != nullptr && catalog_ != nullptr &&
+      repository_ != nullptr && item_uid > 0 &&
+      item_uid <= 0xFFFFFFFFULL) {
+    const uint32_t item_id = static_cast<uint32_t>(item_uid);
+    const ItemProto* proto = catalog_->FindItem(item_id);
+    const uint16_t rank =
+        proto == nullptr ? 0 : role->ItemAlphaRank(item_id);
+    const uint16_t max_rank =
+        catalog_ == nullptr ? 0 : catalog_->alpha_rank_max_level();
+    const uint32_t base_rate =
+        catalog_ == nullptr ? 0 : catalog_->AlphaRankRateForLevel(rank);
+    const uint16_t base_cost =
+        catalog_ == nullptr ? 0 : catalog_->AlphaRankUpCost(rank);
+    bool selection_valid = true;
+    uint32_t selected_total = 0;
+    uint64_t final_rate = base_rate;
+    std::map<uint32_t, uint32_t> scroll_needs;
+    for (const RankUpSelection& row : selections) {
+      const uint32_t rate =
+          catalog_ == nullptr ? 0 : catalog_->AlphaScrollRateForItem(row.item_id);
+      if (row.item_id == 0 || row.count == 0 || rate == 0) {
+        selection_valid = false;
+        break;
+      }
+      selected_total += row.count;
+      if (selected_total > kAlphaEquipAlphaRankMaxSelected) {
+        selection_valid = false;
+        break;
+      }
+      final_rate += static_cast<uint64_t>(rate) * row.count;
+      scroll_needs[row.item_id] += row.count;
+    }
+    if (selection_valid && !selections.empty() && final_rate > 9999) {
+      selection_valid = false;
+    }
+    if (proto == nullptr ||
+        proto->type < kAlphaEquipGearTypeMin ||
+        proto->type > kAlphaEquipGearTypeMax ||
+        role->FindItem(item_id) == nullptr) {
+      status = kAlphaEquipAlphaRankUpInvalid;
+    } else if (max_rank == 0 || rank >= max_rank || base_rate == 0 ||
+               base_cost == 0 || !selection_valid) {
+      status = kAlphaEquipAlphaRankUpInvalid;
+    } else {
+      const ItemStack* base_stack =
+          role->FindItem(kAlphaEquipAlphaRankMaterial);
+      bool affordable = base_stack != nullptr && base_stack->count >= base_cost;
+      if (affordable) {
+        for (const auto& [scroll_id, need] : scroll_needs) {
+          const ItemStack* scroll = role->FindItem(scroll_id);
+          if (scroll == nullptr || scroll->count < need) {
+            affordable = false;
+            break;
+          }
+        }
+      }
+      if (!affordable) {
+        status = kAlphaEquipAlphaRankUpNoMaterial;
+      } else {
+        const uint32_t base_before = base_stack->count;
+        const std::vector<ItemStack> old_items = role->items;
+        const std::map<uint32_t, uint16_t> old_ranks =
+            role->item_alpha_ranks;
+        const bool old_dirty = role->item_alpha_ranks_dirty;
+        bool consumed = role->ConsumeItem(kAlphaEquipAlphaRankMaterial,
+                                          base_cost);
+        consumed_ids.push_back(kAlphaEquipAlphaRankMaterial);
+        for (const auto& [scroll_id, need] : scroll_needs) {
+          if (!role->ConsumeItem(scroll_id, need)) consumed = false;
+          consumed_ids.push_back(scroll_id);
+        }
+        const uint64_t serial =
+            (static_cast<uint64_t>(rank) << 32) ^
+            (static_cast<uint64_t>(item_id) << 16) ^
+            static_cast<uint64_t>(base_before);
+        const uint32_t roll =
+            static_cast<uint32_t>(CombineNextSeed(role, serial) % 10000ULL);
+        const bool upgraded = consumed && roll < final_rate;
+        if (!consumed) {
+          role->items = old_items;
+          role->item_alpha_ranks = old_ranks;
+          role->item_alpha_ranks_dirty = old_dirty;
+          consumed_ids.clear();
+          status = kAlphaEquipAlphaRankUpSaveFailed;
+        } else {
+          if (upgraded) {
+            role->SetItemAlphaRank(
+                item_id, static_cast<uint16_t>(rank + 1));
+          }
+          if (repository_->SaveRole(*role)) {
+            if (upgraded) {
+              status = kAlphaEquipAlphaRankUpOk;
+              new_rank = static_cast<uint16_t>(rank + 1);
+              new_attrs = AlphaEquipRankAttrs(proto, new_rank);
+            } else {
+              status = kAlphaEquipAlphaRankUpFailed;
+            }
+            PushItemCounts(session, consumed_ids, /*pre_push=*/true);
+          } else {
+            role->items = old_items;
+            role->item_alpha_ranks = old_ranks;
+            role->item_alpha_ranks_dirty = old_dirty;
+            consumed_ids.clear();
+            status = kAlphaEquipAlphaRankUpSaveFailed;
+          }
+        }
+      }
+    }
+  }
+  // sc_alphaEquip_alphaRankUp reads uid first on every status; the rank and
+  // attribute rows exist only for status 1.
+  out->WriteU8(status);
+  out->WriteU64(item_uid);
+  if (status == kAlphaEquipAlphaRankUpOk) {
+    out->WriteU16(new_rank);
+    out->WriteU16(static_cast<uint16_t>(new_attrs.size()));
+    for (const ItemProto::AttributeProto& attr : new_attrs) {
+      out->WriteU16(attr.type);
+      out->WriteU64(attr.value);
+    }
+  }
+  std::printf("[world] alphaEquip alphaRankUp role=%lld item=%llu rank=%u "
+              "status=%u selected=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(item_uid),
+              static_cast<unsigned>(new_rank),
+              static_cast<unsigned>(status), selections.size());
 }
 
 void World::OnAlphaEquipUpEquip(SessionState* session, SerBuffer* in,

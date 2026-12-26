@@ -459,6 +459,15 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             alpha_equip_up_equip,
                             alpha_equip_diamond_reinforce_cost,
                             alpha_equip_reinforce_diamond,
+                            alpha_equip_alpha_rank,
+                            alpha_equip_alpha_rank_up,
+                            alpha_equip_rank_roll,
+                            ALPHA_EQUIP_ALPHA_RANK_UP_OK,
+                            ALPHA_EQUIP_ALPHA_RANK_UP_FAILED,
+                            ALPHA_EQUIP_ALPHA_RANK_UP_INVALID,
+                            ALPHA_EQUIP_ALPHA_RANK_UP_NO_MATERIAL,
+                            ALPHA_EQUIP_ALPHA_RANK_MATERIAL,
+                            ALPHA_EQUIP_ALPHA_RANK_SCROLL,
                             ALPHA_EQUIP_REINFORCE_OK,
                             ALPHA_EQUIP_REINFORCE_INVALID,
                             ALPHA_EQUIP_REINFORCE_LEVEL_CAP,
@@ -540,7 +549,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 73
+SCHEMA_VERSION = 74
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -16165,6 +16174,346 @@ def main() -> int:
             f"db_levels={ae119_final_levels} "
             f"version={ae119_final_version}")
         ae119_final.close()
+
+        print("phase 120: M41 Alpha 神装 alphaRank (0x491e/0x491f, "
+              "0x4920/0x4921, schema v74)")
+        ae120_acct = account + "ae120"
+        ae120 = login(args.port, ae120_acct)
+        ae120_role = role_snapshot(ae120)["uid"]
+        ae120_rows0, ae120_rows0_done = alpha_equip_bag_list(ae120)
+        ae120_draws = [
+            mail_draw(ae120, mail_grant(
+                ae120, MAIL_BOX, MAIL_TID, "ae120 sword",
+                ALPHA_EQUIP_SWORD, 1)),
+            mail_draw(ae120, mail_grant(
+                ae120, MAIL_BOX, MAIL_TID, "ae120 shield",
+                ALPHA_EQUIP_SHIELD, 1)),
+            mail_draw(ae120, mail_grant(
+                ae120, MAIL_BOX, MAIL_TID, "ae120 chip",
+                ALPHA_EQUIP_CHIP, 1)),
+            mail_draw(ae120, mail_grant(
+                ae120, MAIL_BOX, MAIL_TID, "ae120 scroll",
+                ALPHA_EQUIP_ALPHA_RANK_SCROLL, 2)),
+        ]
+        drain_pushes(ae120)
+        ae120_query0 = alpha_equip_alpha_rank(ae120, ALPHA_EQUIP_SWORD)
+        ae120_no_material = alpha_equip_alpha_rank_up(
+            ae120, ALPHA_EQUIP_SWORD, [])
+        ae120_overflow = alpha_equip_alpha_rank_up(
+            ae120, ALPHA_EQUIP_SWORD,
+            [(ALPHA_EQUIP_ALPHA_RANK_SCROLL, 1)])
+        drain_pushes(ae120)
+        ae120_draws.append(mail_draw(ae120, mail_grant(
+            ae120, MAIL_BOX, MAIL_TID, "ae120 mat1000",
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 1000)))
+        drain_pushes(ae120)
+        ae120_r1 = alpha_equip_alpha_rank_up(ae120, ALPHA_EQUIP_SWORD, [])
+        ae120_r1_upd = item_counts(ae120)
+        ae120_r1_del = item_deletes(ae120)
+        drain_pushes(ae120)
+        ae120_r2 = alpha_equip_alpha_rank_up(ae120, ALPHA_EQUIP_SWORD, [])
+        ae120_r2_upd = item_counts(ae120)
+        ae120_r2_del = item_deletes(ae120)
+        drain_pushes(ae120)
+        ae120_query2 = alpha_equip_alpha_rank(ae120, ALPHA_EQUIP_SWORD)
+        ae120_rows1, ae120_rows1_done = alpha_equip_bag_list(ae120)
+        ae120_by1 = {row["item_id"]: row for row in ae120_rows1}
+        con = sqlite3.connect(args.db)
+        ae120_ranks_db1 = con.execute(
+            "SELECT item_id,alpha_rank FROM item_alpha_rank WHERE role_id=? "
+            "ORDER BY item_id", (ae120_role,)).fetchall()
+        ae120_items_db1 = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?) ORDER BY item_id",
+            (ae120_role, ALPHA_EQUIP_ALPHA_RANK_MATERIAL,
+             ALPHA_EQUIP_ALPHA_RANK_SCROLL,
+             ALPHA_EQUIP_SWORD)).fetchall()
+        ae120_tables1 = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='item_alpha_rank'")]
+        ae120_version1 = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_alphaEquip_alphaRank 0x491e/0x491f and rank-up 0x4920/0x4921 "
+            "reject missing material and rate overflow, raise sword 0->2 with "
+            "10/20 of 32185, persist item_alpha_rank=2 and schema v74",
+            ae120_rows0 == [] and ae120_rows0_done
+            and ae120_draws[0:4] == [1, 1, 1, 1]
+            and ae120_query0 == (
+                ALPHA_EQUIP_SWORD, [(101, 75), (103, 2)],
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 10, True)
+            and ae120_no_material == (
+                ALPHA_EQUIP_ALPHA_RANK_UP_NO_MATERIAL, ALPHA_EQUIP_SWORD,
+                None, [], True)
+            and ae120_overflow == (
+                ALPHA_EQUIP_ALPHA_RANK_UP_INVALID, ALPHA_EQUIP_SWORD,
+                None, [], True)
+            and ae120_r1 == (
+                ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SWORD, 1,
+                [(101, 75), (103, 2)], True)
+            and ae120_r1_upd == {
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL: (0x2976, 990)}
+            and ae120_r1_del == []
+            and ae120_r2 == (
+                ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SWORD, 2,
+                [(101, 150), (103, 5)], True)
+            and ae120_r2_upd == {
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL: (0x2976, 970)}
+            and ae120_r2_del == []
+            and ae120_query2 == (
+                ALPHA_EQUIP_SWORD, [(101, 225), (103, 7)],
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 30, True)
+            and ae120_rows1_done
+            and ae120_by1.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank") == 2
+            and ae120_by1.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank_attrs") == [(101, 150), (103, 5)]
+            and ae120_ranks_db1 == [(ALPHA_EQUIP_SWORD, 2)]
+            and ae120_items_db1 == [
+                (ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 970),
+                (ALPHA_EQUIP_SWORD, 1),
+                (ALPHA_EQUIP_ALPHA_RANK_SCROLL, 2)]
+            and ae120_tables1 == ["item_alpha_rank"]
+            and ae120_version1 == SCHEMA_VERSION,
+            f"rows0={ae120_rows0}/{ae120_rows0_done} "
+            f"draws={ae120_draws} query0={ae120_query0} "
+            f"reject=({ae120_no_material},{ae120_overflow}) "
+            f"r1={ae120_r1}/{ae120_r1_upd}/{ae120_r1_del} "
+            f"r2={ae120_r2}/{ae120_r2_upd}/{ae120_r2_del} "
+            f"query2={ae120_query2} rows={ae120_rows1}/"
+            f"{ae120_rows1_done} db_ranks={ae120_ranks_db1} "
+            f"db_items={ae120_items_db1} tables={ae120_tables1} "
+            f"version={ae120_version1}")
+        ae120.close()
+        server.kill()
+        server.start()
+        ae120_reload = login(args.port, ae120_acct)
+        ae120_reload_rows, ae120_reload_done = alpha_equip_bag_list(
+            ae120_reload)
+        ae120_reload_by = {row["item_id"]: row
+                           for row in ae120_reload_rows}
+        ae120_dfail = next(
+            d for d in range(1, 10000)
+            if alpha_equip_rank_roll(ae120_role, ALPHA_EQUIP_SWORD,
+                                     2, 970 + d) >= 9900)
+        ae120_draws2 = [
+            mail_draw(ae120_reload, mail_grant(
+                ae120_reload, MAIL_BOX, MAIL_TID, "ae120 dfail",
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL, ae120_dfail)),
+        ]
+        drain_pushes(ae120_reload)
+        ae120_before_fail = 970 + ae120_dfail
+        ae120_fail = alpha_equip_alpha_rank_up(
+            ae120_reload, ALPHA_EQUIP_SWORD, [])
+        ae120_fail_upd = item_counts(ae120_reload)
+        ae120_fail_del = item_deletes(ae120_reload)
+        drain_pushes(ae120_reload)
+        ae120_after_fail = ae120_before_fail - 30
+        ae120_query_fail = alpha_equip_alpha_rank(
+            ae120_reload, ALPHA_EQUIP_SWORD)
+        ae120_dok = next(
+            d for d in range(0, 10000)
+            if alpha_equip_rank_roll(ae120_role, ALPHA_EQUIP_SWORD,
+                                     2, ae120_after_fail + d) < 9900)
+        if ae120_dok:
+            ae120_draws2.append(mail_draw(ae120_reload, mail_grant(
+                ae120_reload, MAIL_BOX, MAIL_TID, "ae120 dok",
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL, ae120_dok)))
+            drain_pushes(ae120_reload)
+        ae120_before_r3 = ae120_after_fail + ae120_dok
+        ae120_r3 = alpha_equip_alpha_rank_up(
+            ae120_reload, ALPHA_EQUIP_SWORD, [])
+        ae120_r3_upd = item_counts(ae120_reload)
+        ae120_r3_del = item_deletes(ae120_reload)
+        drain_pushes(ae120_reload)
+        ae120_after_r3 = ae120_before_r3 - 30
+        ae120_dscroll = next(
+            d for d in range(0, 10000)
+            if alpha_equip_rank_roll(ae120_role, ALPHA_EQUIP_SWORD,
+                                     3, ae120_after_r3 + d) < 9900)
+        if ae120_dscroll:
+            ae120_draws2.append(mail_draw(ae120_reload, mail_grant(
+                ae120_reload, MAIL_BOX, MAIL_TID, "ae120 dscroll",
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL, ae120_dscroll)))
+            drain_pushes(ae120_reload)
+        ae120_before_r4 = ae120_after_r3 + ae120_dscroll
+        ae120_r4 = alpha_equip_alpha_rank_up(
+            ae120_reload, ALPHA_EQUIP_SWORD,
+            [(ALPHA_EQUIP_ALPHA_RANK_SCROLL, 1)])
+        ae120_r4_upd = item_counts(ae120_reload)
+        ae120_r4_del = item_deletes(ae120_reload)
+        drain_pushes(ae120_reload)
+        ae120_after_r4 = ae120_before_r4 - 40
+        ae120_rows2, ae120_rows2_done = alpha_equip_bag_list(ae120_reload)
+        ae120_by2 = {row["item_id"]: row for row in ae120_rows2}
+        con = sqlite3.connect(args.db)
+        ae120_ranks_db2 = con.execute(
+            "SELECT item_id,alpha_rank FROM item_alpha_rank WHERE role_id=? "
+            "ORDER BY item_id", (ae120_role,)).fetchall()
+        ae120_items_db2 = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?) ORDER BY item_id",
+            (ae120_role, ALPHA_EQUIP_ALPHA_RANK_MATERIAL,
+             ALPHA_EQUIP_ALPHA_RANK_SCROLL,
+             ALPHA_EQUIP_SWORD)).fetchall()
+        con.close()
+        failures += not step(
+            "after SIGKILL sword stays rank 2, a failed 99% roll answers 2 "
+            "and still consumes 30 of 32185 (rank stays 2), the next roll "
+            "raises it to 3, selecting scroll 41050 raises it to 4 (rate "
+            "9900), consumes one scroll and persists rank 4 plus counts",
+            ae120_reload_done
+            and ae120_reload_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank") == 2
+            and ae120_reload_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank_attrs") == [(101, 150), (103, 5)]
+            and ae120_draws2[0] == 1
+            and ae120_fail == (
+                ALPHA_EQUIP_ALPHA_RANK_UP_FAILED, ALPHA_EQUIP_SWORD,
+                None, [], True)
+            and ae120_fail_upd == {
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL:
+                    (0x2976, ae120_after_fail)}
+            and ae120_fail_del == []
+            and ae120_query_fail == (
+                ALPHA_EQUIP_SWORD, [(101, 225), (103, 7)],
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 30, True)
+            and ae120_r3 == (
+                ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SWORD, 3,
+                [(101, 225), (103, 7)], True)
+            and ae120_r3_upd == {
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL:
+                    (0x2976, ae120_after_r3)}
+            and ae120_r3_del == []
+            and ae120_r4 == (
+                ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SWORD, 4,
+                [(101, 300), (103, 10)], True)
+            and ae120_r4_upd == {
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL:
+                    (0x2976, ae120_after_r4),
+                ALPHA_EQUIP_ALPHA_RANK_SCROLL: (0x2976, 1)}
+            and ae120_r4_del == []
+            and ae120_rows2_done
+            and ae120_by2.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank") == 4
+            and ae120_by2.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank_attrs") == [(101, 300), (103, 10)]
+            and ae120_ranks_db2 == [(ALPHA_EQUIP_SWORD, 4)]
+            and ae120_items_db2 == [
+                (ALPHA_EQUIP_ALPHA_RANK_MATERIAL, ae120_after_r4),
+                (ALPHA_EQUIP_SWORD, 1),
+                (ALPHA_EQUIP_ALPHA_RANK_SCROLL, 1)],
+            f"reload={ae120_reload_rows}/{ae120_reload_done} "
+            f"dfail={ae120_dfail} fail={ae120_fail}/{ae120_fail_upd}/"
+            f"{ae120_fail_del} query_fail={ae120_query_fail} "
+            f"dok={ae120_dok} r3={ae120_r3}/{ae120_r3_upd}/"
+            f"{ae120_r3_del} dscroll={ae120_dscroll} r4={ae120_r4}/"
+            f"{ae120_r4_upd}/{ae120_r4_del} rows={ae120_rows2}/"
+            f"{ae120_rows2_done} db_ranks={ae120_ranks_db2} "
+            f"db_items={ae120_items_db2}")
+        ae120_reload.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_alpha_rank")
+        con.execute("PRAGMA user_version=73")
+        con.commit()
+        con.close()
+        server.start()
+        ae120_mig = login(args.port, ae120_acct)
+        ae120_mig_rows, ae120_mig_rows_done = alpha_equip_bag_list(ae120_mig)
+        ae120_mig_by = {row["item_id"]: row for row in ae120_mig_rows}
+        ae120_mig_query = alpha_equip_alpha_rank(ae120_mig, ALPHA_EQUIP_SWORD)
+        con = sqlite3.connect(args.db)
+        ae120_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='item_alpha_rank'")]
+        ae120_mig_count = con.execute(
+            "SELECT COUNT(*) FROM item_alpha_rank").fetchone()[0]
+        ae120_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ae120_mig_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?,?) ORDER BY item_id",
+            (ae120_role, ALPHA_EQUIP_ALPHA_RANK_MATERIAL,
+             ALPHA_EQUIP_ALPHA_RANK_SCROLL, ALPHA_EQUIP_SWORD,
+             ALPHA_EQUIP_SHIELD)).fetchall()
+        con.close()
+        failures += not step(
+            "a v73 database without item_alpha_rank migrates to schema v74 "
+            "with an empty rank table, keeps all item rows and answers rank "
+            "query from rank 0",
+            ae120_mig_version == SCHEMA_VERSION
+            and ae120_mig_tables == ["item_alpha_rank"]
+            and ae120_mig_count == 0
+            and ae120_mig_items == [
+                (ALPHA_EQUIP_ALPHA_RANK_MATERIAL, ae120_after_r4),
+                (ALPHA_EQUIP_SWORD, 1),
+                (ALPHA_EQUIP_SHIELD, 1),
+                (ALPHA_EQUIP_ALPHA_RANK_SCROLL, 1)]
+            and ae120_mig_rows_done
+            and ae120_mig_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank") == 0
+            and ae120_mig_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank_attrs") == []
+            and ae120_mig_query == (
+                ALPHA_EQUIP_SWORD, [(101, 75), (103, 2)],
+                ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 10, True),
+            f"version={ae120_mig_version} tables={ae120_mig_tables} "
+            f"count={ae120_mig_count} items={ae120_mig_items} "
+            f"rows={ae120_mig_rows}/{ae120_mig_rows_done} "
+            f"query={ae120_mig_query}")
+        ae120_mig.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "INSERT INTO item_alpha_rank(role_id,item_id,alpha_rank) "
+            "VALUES(?,?,20)", (ae120_role, ALPHA_EQUIP_SWORD))
+        con.commit()
+        con.close()
+        server.start()
+        ae120_cap = login(args.port, ae120_acct)
+        ae120_cap_query = alpha_equip_alpha_rank(ae120_cap, ALPHA_EQUIP_SWORD)
+        ae120_cap_rows, ae120_cap_rows_done = alpha_equip_bag_list(ae120_cap)
+        ae120_cap_by = {row["item_id"]: row for row in ae120_cap_rows}
+        drain_pushes(ae120_cap)
+        ae120_cap_up = alpha_equip_alpha_rank_up(
+            ae120_cap, ALPHA_EQUIP_SWORD, [])
+        ae120_cap_upd = item_counts(ae120_cap)
+        ae120_cap_del = item_deletes(ae120_cap)
+        drain_pushes(ae120_cap)
+        con = sqlite3.connect(args.db)
+        ae120_cap_db = con.execute(
+            "SELECT item_id,alpha_rank FROM item_alpha_rank WHERE role_id=?",
+            (ae120_role,)).fetchall()
+        ae120_cap_material = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=?",
+            (ae120_role, ALPHA_EQUIP_ALPHA_RANK_MATERIAL)).fetchall()
+        con.close()
+        failures += not step(
+            "a persisted rank-20 sword reports no next attrs and zero cost "
+            "in 0x491f, shows rank 20 with doubled template attrs in 0x4910, "
+            "and rank-up 0x4920 answers invalid without consuming material",
+            ae120_cap_query == (
+                ALPHA_EQUIP_SWORD, [], ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 0,
+                True)
+            and ae120_cap_rows_done
+            and ae120_cap_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank") == 20
+            and ae120_cap_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_rank_attrs") == [(101, 1500), (103, 50)]
+            and ae120_cap_up == (
+                ALPHA_EQUIP_ALPHA_RANK_UP_INVALID, ALPHA_EQUIP_SWORD,
+                None, [], True)
+            and ae120_cap_upd == {} and ae120_cap_del == []
+            and ae120_cap_db == [(ALPHA_EQUIP_SWORD, 20)]
+            and ae120_cap_material == [(ae120_after_r4,)]
+            and ae120_draws2[0] == 1,
+            f"query={ae120_cap_query} rows={ae120_cap_rows}/"
+            f"{ae120_cap_rows_done} up={ae120_cap_up}/{ae120_cap_upd}/"
+            f"{ae120_cap_del} db={ae120_cap_db} "
+            f"material={ae120_cap_material}")
+        ae120_cap.close()
 
     finally:
         server.stop()

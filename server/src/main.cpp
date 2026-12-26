@@ -623,6 +623,10 @@ int SelfTest() {
          "cs_alphaEquip_diamond_reinforce_cost 0x4917 answers 0x491A");
   expect(pkq::ResponseCommandFor(0x491B) == 0x491C,
          "cs_alphaEquip_reinforce_diamond 0x491b answers 0x491c");
+  expect(pkq::ResponseCommandFor(0x491E) == 0x491F,
+         "cs_alphaEquip_alphaRank 0x491e answers 0x491f");
+  expect(pkq::ResponseCommandFor(0x4920) == 0x4921,
+         "cs_alphaEquip_alphaRankUp 0x4920 answers 0x4921");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
@@ -1989,6 +1993,7 @@ int SelfTest() {
           ("pkq_trainer_selftest_" + std::to_string(::getpid()));
       std::filesystem::remove_all(fixture);
       std::filesystem::create_directories(fixture / "xml/item");
+      std::filesystem::create_directories(fixture / "xml/alpha_ger_equip");
       std::filesystem::create_directories(fixture / "xml/description");
       std::filesystem::create_directories(fixture / "xml/ger_intelligence");
       std::filesystem::create_directories(fixture / "xml/shop");
@@ -2031,6 +2036,21 @@ int SelfTest() {
                             "3\t罕见\t4\n"
                             "4\t传奇\t5\n"
                             "5\t神话\t7\n";
+        std::ofstream rankrate(
+            fixture / "xml/alpha_ger_equip/alphaequip_rankrate");
+        rankrate << "level\tsuccess\n"
+                    "装备等级\t成功率\n"
+                    "INT\tINT\n"
+                    "1\t10000\n"
+                    "2\t10000\n"
+                    "3\t9900\n";
+        std::ofstream scroll_rate(
+            fixture / "xml/alpha_ger_equip/scroll_rate");
+        scroll_rate << "id\tsuccess\n"
+                       "道具id\t成功率\n"
+                       "INT\tINT\n"
+                       "41050\t100\n"
+                       "41059\t2000\n";
         std::ofstream goods(fixture / "xml/shop/goods");
         for (uint32_t i = 0; i < 8; ++i) {
           goods << "<GoodsItem GoodsID = \"" << (12001 + i)
@@ -2137,6 +2157,20 @@ int SelfTest() {
                  catalog.AlphaDiamondReinforceCost(7, 9) == 450 &&
                  catalog.AlphaDiamondReinforceCost(2, 0) == 0 &&
                  catalog.AlphaDiamondReinforceCost(6, 1) == 0 &&
+                 catalog.alpha_rank_rate_count() == 3 &&
+                 catalog.alpha_scroll_rate_count() == 2 &&
+                 catalog.alpha_rank_max_level() == 3 &&
+                 catalog.AlphaRankRateForLevel(0) == 10000 &&
+                 catalog.AlphaRankRateForLevel(1) == 10000 &&
+                 catalog.AlphaRankRateForLevel(2) == 9900 &&
+                 catalog.AlphaRankRateForLevel(3) == 0 &&
+                 catalog.AlphaScrollRateForItem(41050) == 100 &&
+                 catalog.AlphaScrollRateForItem(41059) == 2000 &&
+                 catalog.AlphaScrollRateForItem(99999) == 0 &&
+                 catalog.AlphaRankUpCost(0) == 10 &&
+                 catalog.AlphaRankUpCost(1) == 20 &&
+                 catalog.AlphaRankUpCost(2) == 30 &&
+                 catalog.AlphaRankUpCost(3) == 0 &&
                  catalog.GerSalePrice(2) == 500 &&
                  catalog.GerSalePrice(9) == 500 &&
                  catalog.GerSalePrice(1) == 0 &&

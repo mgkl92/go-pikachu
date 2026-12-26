@@ -76,13 +76,14 @@
 | `item_formation_attr` (v71) | `role_id`, `item_id`, `slot` (1..7), `attr_type`, `attr_value`；PK `(role_id,item_id,slot)` | M41 切片 26 `cs_formationequip_confirm_attr 0x46BA` 成功后 `Role::SetItemFormationAttr` + `item_formation_attrs_dirty` 并 `SaveRole` 同事务 DELETE+INSERT；`LoadItemFormationAttrs` 清理非法/无主行并标脏；`WriteItemRecord`/`WriteEquipRecord` 对 Type-106 输出 Star 条属性（无覆盖槽走 `formation_poor` 池范围确定性默认）；v70→v71 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 112 / v70→v71 fixture |
 | `item_formation_refine` (v71) | `role_id`, `item_id`, `slot` (1..7), `choices` TEXT（`idx:type:value;...`）；PK `(role_id,item_id)` | M41 切片 26 `cs_formationequip_refine 0x46B9` 成功后 `Role::SetFormationPendingRefine` + `item_formation_refines_dirty` 并 `SaveRole`；`cs_formationequip_confirm_attr` choice 0 清除、choice 1..N 写 `item_formation_attr` 并清除；`cs_formationequip_refine_attr 0x46B7` 重放待确认候选；`LoadItemFormationRefines` 解析校验并清理无主行；v70→v71 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 112 / v70→v71 fixture |
 | `item_alpha_diamond` (v73) | `role_id`, `equip_item_id`, `slot` (`0x2d..0x2f`), `diamond_item_id`；PK `(role_id,equip_item_id,slot)` + `UNIQUE(role_id,diamond_item_id)` | M41 切片 32 `cs_alphaEquip_inlay_diamond 0x4913` 成功后 `Role::SetAlphaEquipDiamond` + `item_alpha_diamonds_dirty` 并 `SaveRole` 同事务 DELETE+INSERT 全表；`LoadItemAlphaDiamonds` 清理越界槽位、无主/自引用/重复芯片行并标脏；`Role::ConsumeItem` 归零同步清理；`WriteAlphaEquipData`/`0x4910` 输出真实芯片行并让已镶芯片继承装备 gerID/pos；v72→v73 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 116 / v72→v73 fixture |
+| `item_alpha_rank` (v74) | `role_id`, `item_id`, `alpha_rank`；PK `(role_id,item_id)` | M41 切片 36 `cs_alphaEquip_alphaRankUp 0x4920` 成功后 `Role::SetItemAlphaRank` + `item_alpha_ranks_dirty` 并 `SaveRole` 同事务 DELETE+INSERT 全表（rank 0 删行）；`LoadItemAlphaRanks` 清理非法/无主行并标脏；`Role::ConsumeItem` 归零同步删行；`WriteAlphaEquipData`/`0x4910` 输出真实 rank 与派生属性；v73→v74 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 120 / v73→v74 fixture |
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 118，**441 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 120，**448 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
-v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond` 迁移，M41 单次/一键/精灵一键/
+v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank` 迁移，M41 单次/一键/精灵一键/
 装备附魔/粉色升星/装备升品/传奇锻造/完美精炼/传奇锻造进阶/神赐锻造/符文精炼升品/
 符文传奇锻造/粉色装备升品与 SIGKILL；phase 96 断言
 costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；phase 97 断言
@@ -130,6 +131,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > `0x491B` Alpha 神装芯片强化无 schema 迁移，复用 `item_level`/`item` 与
 > `item_alpha_diamond`，新增 phase 119 三条（1→5 落库与材料帧、SIGKILL 后 5→10
 > 及二档芯片 20 消耗、二次 SIGKILL 保留满级与 50 材料），断言共 444 条。
+> M41 切片 36 的 `0x491E/0x4920` Alpha 神装精炼阶位将 schema 升至 v74，
+> 新增幂等 `item_alpha_rank` 表，新增 phase 120 四条（缺料/溢出拒绝、升 0→2 落库、
+> SIGKILL 后 roll 失败扣料保 rank 与卷轴提升升 4、v73→v74 迁移重建空表、
+> 持久化 rank20 满阶查询与拒绝），断言共 448 条。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

@@ -353,6 +353,17 @@ ALPHA_EQUIP_REINFORCE_INVALID = 1
 ALPHA_EQUIP_REINFORCE_LEVEL_CAP = 2
 ALPHA_EQUIP_REINFORCE_NO_MATERIAL = 3
 ALPHA_EQUIP_REINFORCE_FAILED = 4
+CMD_ALPHA_EQUIP_ALPHA_RANK = 0x491E
+SC_ALPHA_EQUIP_ALPHA_RANK = 0x491F
+CMD_ALPHA_EQUIP_ALPHA_RANK_UP = 0x4920
+SC_ALPHA_EQUIP_ALPHA_RANK_UP = 0x4921
+ALPHA_EQUIP_ALPHA_RANK_UP_OK = 1
+ALPHA_EQUIP_ALPHA_RANK_UP_FAILED = 2
+ALPHA_EQUIP_ALPHA_RANK_UP_INVALID = 3
+ALPHA_EQUIP_ALPHA_RANK_UP_NO_MATERIAL = 4
+ALPHA_EQUIP_ALPHA_RANK_UP_SAVE_FAILED = 5
+ALPHA_EQUIP_ALPHA_RANK_MATERIAL = 32185
+ALPHA_EQUIP_ALPHA_RANK_SCROLL = 41050
 ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL = 21225
 ALPHA_EQUIP_DIAMOND_QUALITY_STARS = (2, 3, 4, 5, 7)
 ALPHA_EQUIP_SWORD = 40001       # Type 125, attrs 101=750 + 103=25
@@ -2162,6 +2173,10 @@ triggered it, which is why call() can just buffer whatever is not its own
                          SC_ALPHA_EQUIP_DIAMOND_REINFORCE_COST,
                      CMD_ALPHA_EQUIP_REINFORCE_DIAMOND:
                          SC_ALPHA_EQUIP_REINFORCE_DIAMOND,
+                     CMD_ALPHA_EQUIP_ALPHA_RANK:
+                         SC_ALPHA_EQUIP_ALPHA_RANK,
+                     CMD_ALPHA_EQUIP_ALPHA_RANK_UP:
+                         SC_ALPHA_EQUIP_ALPHA_RANK_UP,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3599,6 +3614,56 @@ def alpha_equip_reinforce_diamond(
         new_attrs = [(r.u16(), r.u64()) for _ in range(r.u16())]
     return (status, out_uid, level, old_attrs, new_attrs,
             r.pos == len(r.data))
+
+
+def alpha_equip_rank_roll(role_uid: int, item_id: int, rank: int,
+                          material_before: int) -> int:
+    """Mirror of World::OnAlphaEquipAlphaRankUp's deterministic per-10000 roll."""
+    mask = (1 << 64) - 1
+    serial = ((rank << 32) ^ (item_id << 16) ^ material_before) & mask
+    x = (((role_uid << 32) & mask) ^
+         ((serial * 0x9E3779B97F4A7C15) & mask)) & mask
+    x ^= x >> 30
+    x = (x * 0xBF58476D1CE4E5B9) & mask
+    x ^= x >> 27
+    x = (x * 0x94D049BB133111EB) & mask
+    x ^= x >> 31
+    return x % 10000
+
+
+def alpha_equip_alpha_rank(
+        client: "Client", item_uid: int
+) -> tuple[int, list[tuple[int, int]], int, int, bool]:
+    """cs_alphaEquip_alphaRank 0x491e -> 0x491f."""
+    reply = client.call(CMD_ALPHA_EQUIP_ALPHA_RANK,
+                        struct.pack(">Q", item_uid))
+    assert reply.cmd == SC_ALPHA_EQUIP_ALPHA_RANK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out_uid = r.u64()
+    attrs = [(r.u16(), r.u64()) for _ in range(r.u16())]
+    material_id = r.u32()
+    material_count = r.u16()
+    return out_uid, attrs, material_id, material_count, r.pos == len(r.data)
+
+
+def alpha_equip_alpha_rank_up(
+        client: "Client", item_uid: int,
+        selections: list[tuple[int, int]] = []
+) -> tuple[int, int, int | None, list[tuple[int, int]], bool]:
+    """cs_alphaEquip_alphaRankUp 0x4920 -> 0x4921."""
+    payload = struct.pack(">QH", item_uid, len(selections))
+    for item_id, count in selections:
+        payload += struct.pack(">IH", item_id, count)
+    reply = client.call(CMD_ALPHA_EQUIP_ALPHA_RANK_UP, payload)
+    assert reply.cmd == SC_ALPHA_EQUIP_ALPHA_RANK_UP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status, out_uid = r.u8(), r.u64()
+    rank = None
+    attrs: list[tuple[int, int]] = []
+    if status == ALPHA_EQUIP_ALPHA_RANK_UP_OK:
+        rank = r.u16()
+        attrs = [(r.u16(), r.u64()) for _ in range(r.u16())]
+    return status, out_uid, rank, attrs, r.pos == len(r.data)
 
 
 def alpha_equip_up_equip(client: "Client", ger_uid: int, pos: int,
@@ -18405,6 +18470,214 @@ def run(port: int, account: str) -> bool:
         f"{ae35_star3_del} final={ae35_rows_final}/"
         f"{ae35_rows_final_done}")
     ae35.close()
+
+    # 36. M41 切片 36: Alpha 神装精炼阶位 (cs_alphaEquip_alphaRank
+    # 0x491e -> 0x491f and cs_alphaEquip_alphaRankUp 0x4920 -> 0x4921).
+    # Rank attrs are deterministic floor(template * rank / 10); material 32185
+    # costs 10 * (next rank) and scrolls 41050..41059 add per-10000 rate.
+    ae36 = login_extra(account + "ae36")
+    ae36_uid = role_snapshot(ae36)["uid"]
+    ae36_rows0, ae36_rows0_done = alpha_equip_bag_list(ae36)
+    ae36_draws = [
+        mail_draw(ae36, mail_grant(ae36, MAIL_BOX, MAIL_TID, "ae36 sword",
+                                   ALPHA_EQUIP_SWORD, 1)),
+        mail_draw(ae36, mail_grant(ae36, MAIL_BOX, MAIL_TID, "ae36 shield",
+                                   ALPHA_EQUIP_SHIELD, 1)),
+        mail_draw(ae36, mail_grant(ae36, MAIL_BOX, MAIL_TID, "ae36 chip",
+                                   ALPHA_EQUIP_CHIP, 1)),
+        mail_draw(ae36, mail_grant(ae36, MAIL_BOX, MAIL_TID, "ae36 scroll",
+                                   ALPHA_EQUIP_ALPHA_RANK_SCROLL, 2)),
+    ]
+    drain_pushes(ae36)
+    ae36_query0 = alpha_equip_alpha_rank(ae36, ALPHA_EQUIP_SWORD)
+    ae36_query_bad = alpha_equip_alpha_rank(ae36, 9999)
+    ae36_query_chip = alpha_equip_alpha_rank(ae36, ALPHA_EQUIP_CHIP)
+    drain_pushes(ae36)
+    ae36_no_material = alpha_equip_alpha_rank_up(
+        ae36, ALPHA_EQUIP_SWORD, [])
+    ae36_bad_uid = alpha_equip_alpha_rank_up(ae36, 9999, [])
+    ae36_bad_chip = alpha_equip_alpha_rank_up(ae36, ALPHA_EQUIP_CHIP, [])
+    drain_pushes(ae36)
+    ae36_draws.append(mail_draw(
+        ae36, mail_grant(ae36, MAIL_BOX, MAIL_TID, "ae36 mat1000",
+                         ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 1000)))
+    drain_pushes(ae36)
+    ae36_invalid_selects = []
+    for selections in (
+            [(12345, 1)], [(ALPHA_EQUIP_ALPHA_RANK_SCROLL, 0)],
+            [(ALPHA_EQUIP_ALPHA_RANK_SCROLL, 5)],
+            [(ALPHA_EQUIP_ALPHA_RANK_SCROLL, 1)],
+            [(ALPHA_EQUIP_ALPHA_RANK_SCROLL, 1)] * 5):
+        ae36_invalid_selects.append(alpha_equip_alpha_rank_up(
+            ae36, ALPHA_EQUIP_SWORD, selections))
+        drain_pushes(ae36)
+    ae36_r1 = alpha_equip_alpha_rank_up(ae36, ALPHA_EQUIP_SWORD, [])
+    ae36_r1_upd = item_counts(ae36)
+    ae36_r1_del = item_deletes(ae36)
+    drain_pushes(ae36)
+    ae36_r2 = alpha_equip_alpha_rank_up(ae36, ALPHA_EQUIP_SWORD, [])
+    ae36_r2_upd = item_counts(ae36)
+    ae36_r2_del = item_deletes(ae36)
+    drain_pushes(ae36)
+    ae36_dfail = next(d for d in range(1, 10000)
+                      if alpha_equip_rank_roll(ae36_uid, ALPHA_EQUIP_SWORD,
+                                               2, 970 + d) >= 9900)
+    ae36_draws.append(mail_draw(
+        ae36, mail_grant(ae36, MAIL_BOX, MAIL_TID, "ae36 dfail",
+                         ALPHA_EQUIP_ALPHA_RANK_MATERIAL, ae36_dfail)))
+    drain_pushes(ae36)
+    ae36_before_fail = 970 + ae36_dfail
+    ae36_rfail = alpha_equip_alpha_rank_up(ae36, ALPHA_EQUIP_SWORD, [])
+    ae36_rfail_upd = item_counts(ae36)
+    ae36_rfail_del = item_deletes(ae36)
+    drain_pushes(ae36)
+    ae36_after_fail = ae36_before_fail - 30
+    ae36_dok = next(d for d in range(0, 10000)
+                    if alpha_equip_rank_roll(ae36_uid, ALPHA_EQUIP_SWORD,
+                                             2, ae36_after_fail + d) < 9900)
+    if ae36_dok:
+        ae36_draws.append(mail_draw(
+            ae36, mail_grant(ae36, MAIL_BOX, MAIL_TID, "ae36 dok",
+                             ALPHA_EQUIP_ALPHA_RANK_MATERIAL, ae36_dok)))
+        drain_pushes(ae36)
+    ae36_before_r3 = ae36_after_fail + ae36_dok
+    ae36_r3 = alpha_equip_alpha_rank_up(ae36, ALPHA_EQUIP_SWORD, [])
+    ae36_r3_upd = item_counts(ae36)
+    ae36_r3_del = item_deletes(ae36)
+    drain_pushes(ae36)
+    ae36_after_r3 = ae36_before_r3 - 30
+    ae36_dscroll = next(d for d in range(0, 10000)
+                        if alpha_equip_rank_roll(ae36_uid, ALPHA_EQUIP_SWORD,
+                                                 3, ae36_after_r3 + d) < 9900)
+    if ae36_dscroll:
+        ae36_draws.append(mail_draw(
+            ae36, mail_grant(ae36, MAIL_BOX, MAIL_TID, "ae36 dscroll",
+                             ALPHA_EQUIP_ALPHA_RANK_MATERIAL, ae36_dscroll)))
+        drain_pushes(ae36)
+    ae36_before_r4 = ae36_after_r3 + ae36_dscroll
+    ae36_r4 = alpha_equip_alpha_rank_up(
+        ae36, ALPHA_EQUIP_SWORD, [(ALPHA_EQUIP_ALPHA_RANK_SCROLL, 1)])
+    ae36_r4_upd = item_counts(ae36)
+    ae36_r4_del = item_deletes(ae36)
+    drain_pushes(ae36)
+    ae36_scroll_short = alpha_equip_alpha_rank_up(
+        ae36, ALPHA_EQUIP_SWORD, [(ALPHA_EQUIP_ALPHA_RANK_SCROLL, 4)])
+    ae36_scroll_short_upd = item_counts(ae36)
+    ae36_scroll_short_del = item_deletes(ae36)
+    drain_pushes(ae36)
+    ae36_shield = alpha_equip_alpha_rank_up(ae36, ALPHA_EQUIP_SHIELD, [])
+    ae36_shield_upd = item_counts(ae36)
+    ae36_shield_del = item_deletes(ae36)
+    drain_pushes(ae36)
+    ae36_query_final = alpha_equip_alpha_rank(ae36, ALPHA_EQUIP_SWORD)
+    ae36_rows_final, ae36_rows_final_done = alpha_equip_bag_list(ae36)
+    ae36_by_final = {row["item_id"]: row for row in ae36_rows_final}
+    ae36_mat_final = (ae36_before_r4 - 40 - 10)
+    failures += not step(
+        "M41 cs_alphaEquip_alphaRank 0x491e/0x491f and "
+        "cs_alphaEquip_alphaRankUp 0x4920/0x4921 expose next-rank attrs, "
+        "material 32185 and 10*(rank+1) cost, reject bad selections, roll "
+        "per-10000 rate (failure consumes and keeps rank), raise sword to "
+        "rank 4 consuming scroll 41050, reject short scroll count and raise "
+        "shield to rank 1",
+        ae36_rows0 == [] and ae36_rows0_done
+        and ae36_draws[0:4] == [1, 1, 1, 1]
+        and ae36_query0 == (
+            ALPHA_EQUIP_SWORD,
+            [(101, 75), (103, 2)],
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 10, True)
+        and ae36_query_bad == (
+            9999, [], ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 0, True)
+        and ae36_query_chip == (
+            ALPHA_EQUIP_CHIP, [], ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 0, True)
+        and ae36_no_material == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_NO_MATERIAL, ALPHA_EQUIP_SWORD,
+            None, [], True)
+        and ae36_bad_uid == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_INVALID, 9999, None, [], True)
+        and ae36_bad_chip == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_INVALID, ALPHA_EQUIP_CHIP,
+            None, [], True)
+        and ae36_invalid_selects == [
+            (ALPHA_EQUIP_ALPHA_RANK_UP_INVALID, ALPHA_EQUIP_SWORD,
+             None, [], True)] * 5
+        and ae36_r1 == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SWORD, 1,
+            [(101, 75), (103, 2)], True)
+        and ae36_r1_upd == {
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL: (0x2976, 990)}
+        and ae36_r1_del == []
+        and ae36_r2 == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SWORD, 2,
+            [(101, 150), (103, 5)], True)
+        and ae36_r2_upd == {
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL: (0x2976, 970)}
+        and ae36_r2_del == []
+        and ae36_rfail == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_FAILED, ALPHA_EQUIP_SWORD,
+            None, [], True)
+        and ae36_rfail_upd == {
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL:
+                (0x2976, ae36_after_fail)}
+        and ae36_rfail_del == []
+        and ae36_r3 == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SWORD, 3,
+            [(101, 225), (103, 7)], True)
+        and ae36_r3_upd == {
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL:
+                (0x2976, ae36_after_r3)}
+        and ae36_r3_del == []
+        and ae36_r4 == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SWORD, 4,
+            [(101, 300), (103, 10)], True)
+        and ae36_r4_upd == {
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL:
+                (0x2976, ae36_before_r4 - 40),
+            ALPHA_EQUIP_ALPHA_RANK_SCROLL: (0x2976, 1)}
+        and ae36_r4_del == []
+        and ae36_scroll_short == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_NO_MATERIAL, ALPHA_EQUIP_SWORD,
+            None, [], True)
+        and ae36_scroll_short_upd == {}
+        and ae36_scroll_short_del == []
+        and ae36_shield == (
+            ALPHA_EQUIP_ALPHA_RANK_UP_OK, ALPHA_EQUIP_SHIELD, 1,
+            [(102, 750), (104, 3)], True)
+        and ae36_shield_upd == {
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL:
+                (0x2976, ae36_before_r4 - 40 - 10)}
+        and ae36_shield_del == []
+        and ae36_query_final == (
+            ALPHA_EQUIP_SWORD, [(101, 375), (103, 12)],
+            ALPHA_EQUIP_ALPHA_RANK_MATERIAL, 50, True)
+        and ae36_mat_final == ae36_before_r4 - 50
+        and ae36_rows_final_done
+        and ae36_by_final.get(ALPHA_EQUIP_SWORD, {}).get("alpha_rank") == 4
+        and ae36_by_final.get(ALPHA_EQUIP_SWORD, {}).get(
+            "alpha_rank_attrs") == [(101, 300), (103, 10)]
+        and ae36_by_final.get(ALPHA_EQUIP_SHIELD, {}).get(
+            "alpha_rank") == 1
+        and ae36_by_final.get(ALPHA_EQUIP_SHIELD, {}).get(
+            "alpha_rank_attrs") == [(102, 750), (104, 3)]
+        and ae36_by_final.get(ALPHA_EQUIP_CHIP, {}).get(
+            "alpha_rank") == 0
+        and ae36_by_final.get(ALPHA_EQUIP_CHIP, {}).get(
+            "alpha_rank_attrs") == [],
+        f"rows0={ae36_rows0}/{ae36_rows0_done} draws={ae36_draws} "
+        f"query0={ae36_query0} bad=({ae36_query_bad},{ae36_query_chip}) "
+        f"rejects=({ae36_no_material},{ae36_bad_uid},{ae36_bad_chip}) "
+        f"invalid={ae36_invalid_selects} r1={ae36_r1}/{ae36_r1_upd}/"
+        f"{ae36_r1_del} r2={ae36_r2}/{ae36_r2_upd}/{ae36_r2_del} "
+        f"dfail={ae36_dfail} rfail={ae36_rfail}/{ae36_rfail_upd}/"
+        f"{ae36_rfail_del} dok={ae36_dok} r3={ae36_r3}/{ae36_r3_upd}/"
+        f"{ae36_r3_del} dscroll={ae36_dscroll} "
+        f"r4={ae36_r4}/{ae36_r4_upd}/{ae36_r4_del} "
+        f"scroll_short={ae36_scroll_short}/{ae36_scroll_short_upd}/"
+        f"{ae36_scroll_short_del} shield={ae36_shield}/"
+        f"{ae36_shield_upd}/{ae36_shield_del} "
+        f"query_final={ae36_query_final} final={ae36_rows_final}/"
+        f"{ae36_rows_final_done}")
+    ae36.close()
 
     viewer.close()
     client.close()

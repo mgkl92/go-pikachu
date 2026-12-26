@@ -1793,7 +1793,72 @@
 - `src/main.cpp` self-test 增加 `ResponseCommandFor(0x491B)==0x491C`。
 - `stub_report --no-log`：**345 implemented / 911 stubs**（较切片 34 减少 1 条）。
 
-## 41. 遗留 / 待办
+## 41. 切片 36：Alpha 神装精炼阶位（`cs_alphaEquip_alphaRank 0x491E → 0x491F`、`cs_alphaEquip_alphaRankUp 0x4920 → 0x4921`）
+
+### 反编译 / 协议取证
+
+- `PM_AlphaGerManager::cs_alphaEquip_alphaRank @0x11ae400` 写
+  `{u8 0, u16 0x491e, u64 itemUID}`，回调 `this+0x20 = 0x491f`；唯一 caller
+  `PM_LayerAlphaEquipDetail::onResetWnd` 无条件发 `cs_alphaEquip_alphaRank`。
+- `PM_AlphaGerManager::sc_alphaEquip_alphaRank @0x12afc84`（416 bytes）读
+  `{u64 itemUID, u16 attrCount, attrCount×{u16 type, u64 value}, u32 materialID,
+  u16 materialCount}`，填入 `ItemData+0x98`（与 `+0x90` 别名的阶位属性数组）与
+  `item+0x18/+0x1c` 材料展示；`ItemData::ReadFromAlphaEquipSteam` 顺序为
+  `+0x66` alphaRank、`+0x90` 属性、`+0x68` alphaSoulID、`+0xa0` 魂属性。
+- `PM_AlphaGerManager::cs_alphaEquip_alphaRankUp @0x11ae4cc` 写
+  `{u8 0, u16 0x4920, u64 itemUID, u16 selectedCount,
+  selectedCount×{u32 itemID, u16 count}}`；`PM_LayerAlphaEquipAlphaRank::onButtonClick1`
+  经 `canAlphaRankUpItemClick` / `addAlphaRankUpItem` / `deleteAlphaRankUpItem` 维护
+  至多 4 个选材。`sc_alphaEquip_alphaRankUp @0x11afe24` 先读
+  `{u8 status, u64 itemUID}`，仅 status==0 再读 `{u16 newRank,
+  u16 attrCount, attrCount×{u16 type, u64 value}}`。
+- 配表：`xml/alpha_ger_equip/alphaequip_rankrate` 20 行（`level 1..20` 成功率
+  10000/10000/9900/…/100，`getAlphaRankRateByLevel @0x11b4638` 按
+  `current_rank+1` 查行，无行即满阶）；`xml/alpha_ger_equip/scroll_rate`
+  10 行（`41050..41059 → 100..2000`，`getAlphaRankRateByItemID @0x11b46b0`）；
+  材料固定 `32185` 百炼石，`alphaRankUp` 成本 `10*(rank+1)`（到满阶为 0）。
+  阶位属性无独立 roll 表，按模板 `<Attribute>` 做确定性
+  `floor(value * rank / 10)`（rank 0 为空），`WriteAlphaEquipData` 据此输出
+  `alpha_rank`（仅 Type 125..130）与 `alpha_rank_attrs`，`alphaSoulID` 仍 0。
+
+### 实现
+
+- 新增 `Catalog::AlphaRankRateForLevel` / `AlphaScrollRateForItem` /
+  `AlphaRankUpCost` / `alpha_rank_max_level`，解析上述两张配表（跳过 level/id 0
+  与 success 0）。
+- schema **v74** 新增幂等 `item_alpha_rank(role_id, item_id, alpha_rank)`，
+  PK `(role_id,item_id)`；`Role::ItemAlphaRank/SetItemAlphaRank` 配合
+  `item_alpha_ranks_dirty`，`SaveItemAlphaRanks`/`LoadItemAlphaRanks` 并入
+  `SaveRole`/载入流程，`ConsumeItem` 归零同步删行。
+- `World::OnAlphaEquipAlphaRank`：校验 uid/物品/Type 125..130/归属，应答
+  `{u64 itemUID, u16 nextAttrCount+attrs, u32 materialID, u16 cost}`；满阶时
+  下一阶属性/成本为 0。
+- `World::OnAlphaEquipAlphaRankUp`：校验选材（最多 4 卷轴、数量合法、卷轴类型
+  与累计成功率 `<=9999`），材料不足回 4；快照 `items`/`item_alpha_ranks` 后扣
+  `32185` 成本与选材卷轴，按 `CombineNextSeed(role, serial) % 10000` 与
+  `serial=(rank<<32)^(item_id<<16)^base_before` 判定升级；成功写
+  `SetItemAlphaRank(rank+1)` 并 `SaveRole`，失败回滚。状态：1 成功 /
+  2 roll 失败（已扣料）/ 3 非法请求或选材 / 4 缺材料 / 5 保存失败；成功
+  `PushItemCounts(pre_push=true)` 后追加 `{u16 newRank, u16 attrCount+attrs}`。
+- `frame.hpp` 登记 `0x491E→0x491F`、`0x4920→0x4921`，`world.cpp` dispatch 接入；
+  `WriteAlphaEquipData` 输出真实阶位与派生属性。
+
+### 验证
+
+- `src/main.cpp` self-test 增加 `ResponseCommandFor(0x491E)==0x491F` /
+  `(0x4920)==0x4921`，fixture 加 `alphaequip_rankrate` / `scroll_rate` 并断言
+  成功率/卷轴倍率/成本阶梯/满阶上限。
+- `vertical_slice.py` 新增 1 条（共 **537 PASS**）：查询/非法查询/缺料 4/
+  非法选材 5 例/rank 0→1→2/roll 失败扣 30 料保 rank/升 3/带卷轴 41050 成功率
+  9900+100 升 4 扣 40+1 卷/4 卷不足回 4/盾升 1/最终 `0x4910` 校验
+  `alpha_rank` 与 `alpha_rank_attrs`。
+- `persistence_check.py` 新增 phase 120（4 条，共 **448 PASS**）：缺料/溢出拒绝、
+  升 0→2 落 `item_alpha_rank` 与 `item` 行、SIGKILL 保留、roll 失败消耗 30 保
+  rank 后升 3、选卷轴提升到 9900 升 4 并耗 1 卷、v73 删表回拨迁移重建空表且
+  保留物品、持久化 rank20 的满阶查询/0x4910 双倍模板属性与 rankUp 拒绝。
+- schema **v74**、`stub_report --no-log`：**347 implemented / 909 stubs**。
+
+## 42. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；

@@ -278,6 +278,36 @@ inline constexpr uint8_t kAlphaEquipReinforceInvalid = 1;
 inline constexpr uint8_t kAlphaEquipReinforceLevelCap = 2;
 inline constexpr uint8_t kAlphaEquipReinforceNoMaterial = 3;
 inline constexpr uint8_t kAlphaEquipReinforceFailed = 4;
+// cs_alphaEquip_alphaRank 0x491e {u64 itemUID} -> 0x491f.
+// PM_AlphaGerManager::sc_alphaEquip_alphaRank @0x12afc84 reads {u64 itemUID,
+// u16 nextAttrCount, nextAttrCount x {u16 type, u64 value}, u32 materialItemID,
+// u16 materialCount}. It clears ItemData+0x98 (the "next attr" panel) and fills
+// it with the next rank's attributes, then stores the base rank-up material id
+// and required count in PM_AlphaGerManager+0xa0. The next attrs are derived
+// deterministically as floor(template attr value * nextRank / 10); the rank-up
+// material is 32185 with cost 10 * (currentRank + 1), and both are zero at max
+// rank (alphaequip_rankrate rows 1..20).
+inline constexpr uint16_t kCmdAlphaEquipAlphaRank = 0x491E;
+inline constexpr uint16_t kScAlphaEquipAlphaRank = 0x491F;
+inline constexpr uint32_t kAlphaEquipAlphaRankMaterial = 32185;
+// cs_alphaEquip_alphaRankUp 0x4920 {u64 itemUID, u16 selectCount,
+// selectCount x {u32 itemID, u16 count}} -> 0x4921.
+// PM_AlphaGerManager::sc_alphaEquip_alphaRankUp @0x12afe24 reads {u8 status,
+// u64 itemUID} first and, only on status 1, {u16 newRank, u16 attrCount,
+// attrCount x {u16 type, u64 value}}. Status: 1 success, 2 probability roll
+// failed (materials still consumed), 3 invalid request/selection, 4 missing
+// 32185 or selected scrolls, 5 save failure (rolled back). Selection is capped
+// at 4 scrolls and, when any scroll is selected, total rate <= 9999 (per
+// 10000); alphaequip_rankrate and scroll_rate supply the rates. Success raises
+// ItemAlphaRank and reports the new rank's derived attrs.
+inline constexpr uint16_t kCmdAlphaEquipAlphaRankUp = 0x4920;
+inline constexpr uint16_t kScAlphaEquipAlphaRankUp = 0x4921;
+inline constexpr uint8_t kAlphaEquipAlphaRankUpOk = 1;
+inline constexpr uint8_t kAlphaEquipAlphaRankUpFailed = 2;
+inline constexpr uint8_t kAlphaEquipAlphaRankUpInvalid = 3;
+inline constexpr uint8_t kAlphaEquipAlphaRankUpNoMaterial = 4;
+inline constexpr uint8_t kAlphaEquipAlphaRankUpSaveFailed = 5;
+inline constexpr uint16_t kAlphaEquipAlphaRankMaxSelected = 4;
 //   cs_alphaGer_up_enormous_exp 0x48C7 {u64 gerUID, u16 materialTID, u16 count}
 //       -> 0x48C8 {u64 gerUID, u8 status}; on success the server pre-pushes
 //       0x48B0 {u8 1, u64 gerUID + copyAlphaData body} plus item count frames.
@@ -3620,6 +3650,10 @@ class World {
                                         SerBuffer* out);
   void OnAlphaEquipReinforceDiamond(SessionState* session, SerBuffer* in,
                                     SerBuffer* out);
+  void OnAlphaEquipAlphaRank(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
+  void OnAlphaEquipAlphaRankUp(SessionState* session, SerBuffer* in,
+                               SerBuffer* out);
   void OnAlphaEquipUpEquip(SessionState* session, SerBuffer* in,
                            SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
