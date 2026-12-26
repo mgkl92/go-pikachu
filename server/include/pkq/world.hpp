@@ -169,6 +169,34 @@ inline constexpr uint16_t kCmdGerStandup = 0x28A7;   // -> 0x28A8
 inline constexpr uint16_t kCmdGerMovePos = 0x28A9;   // -> 0x28AA
 inline constexpr uint16_t kCmdGerUnload = 0x28ED;    // -> 0x28EE
 inline constexpr uint16_t kCmdGerDetail = 0x28B0;
+// PM_AlphaGerManager formation/attribute protocol for 8-star super spirits:
+//   cs_alphaGer_bagList 0x48A9 {} -> 0x48AB {u16 n, n x (u64 uid +
+//       GerData::copyAlphaData record)}
+//   cs_alphaGer_attr 0x48AD {u64 gerUID, u8 mode} -> 0x48AE {u64 gerUID,
+//       u8 mode, u16 n, n x {u16 serverAttr, u64 value}}
+//   cs_alphaGer_up_fight 0x48B1 {u64 gerUID, u8 pos, u8 mode} -> 0x48B2
+//       {u8 status, u64 gerUID, u8 pos, u8 mode}
+//   cs_alphaGer_down_fight 0x48B3 {u64 gerUID, u8 mode} -> 0x48B4
+//       {u8 status, u64 gerUID, u8 mode}
+inline constexpr uint16_t kCmdAlphaGerBagList = 0x48A9;
+inline constexpr uint16_t kScAlphaGerBagList = 0x48AB;
+inline constexpr uint16_t kCmdAlphaGerAttr = 0x48AD;
+inline constexpr uint16_t kScAlphaGerAttr = 0x48AE;
+inline constexpr uint16_t kCmdAlphaGerUpFight = 0x48B1;
+inline constexpr uint16_t kScAlphaGerUpFight = 0x48B2;
+inline constexpr uint16_t kCmdAlphaGerDownFight = 0x48B3;
+inline constexpr uint16_t kScAlphaGerDownFight = 0x48B4;
+inline constexpr uint8_t kAlphaGerFightModeTeam = 1;
+inline constexpr uint8_t kAlphaGerUpFightOk = 0;
+inline constexpr uint8_t kAlphaGerUpFightInvalid = 1;
+inline constexpr uint8_t kAlphaGerUpFightBadSlot = 2;
+inline constexpr uint8_t kAlphaGerUpFightFailed = 3;
+inline constexpr uint8_t kAlphaGerDownFightOk = 0;
+inline constexpr uint8_t kAlphaGerDownFightInvalid = 1;
+inline constexpr uint8_t kAlphaGerDownFightNotFielded = 2;
+inline constexpr uint8_t kAlphaGerDownFightFailed = 3;
+inline constexpr uint16_t kAlphaGerAttrAttack = 101;
+inline constexpr uint16_t kAlphaGerAttrHp = 102;
 // cs_ger_sell (0x28AE) sends {u16 count, count x u64 gerUID}; 0x28AF answers
 // {u8 status, [u16 n, n x {u8 kind=2, u16 typeID, u32 count}]}.
 inline constexpr uint16_t kCmdGerSell = 0x28AE;   // -> 0x28AF
@@ -3482,6 +3510,10 @@ class World {
   // slots that pointed at removed spirits before redrawing the formation.
   void PushGerPosList(SessionState* session);
   void OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAlphaGerBagList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAlphaGerAttr(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAlphaGerUpFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAlphaGerDownFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3980,6 +4012,12 @@ class World {
   void WriteRoleSnapshot(const Role& role, SerBuffer* out);
   // 31-field spirit record matching GerData::copyData.
   void WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out);
+  // 8-star alpha-spirit record for TK_GerManager::sc_alphaGer_bagList
+  // (u64 uid + GerData::copyAlphaData with param_2=true).
+  void WriteGerAlphaSnapshot(const Role& role, const Ger& ger, SerBuffer* out);
+  // Alpha online-attribute rows shared by copyAlphaData and cs_alphaGer_attr:
+  // u16 count followed by (u16 serverAttr, u64 value) pairs.
+  void WriteGerAlphaAttrs(const Role& role, const Ger& ger, SerBuffer* out);
   // 查看他人信息 (M35): resolve a live or persisted target role, then write the
   // two compare payloads shared by the view-other commands.
   Role* ResolveViewRole(SessionState* session, uint32_t role_id,

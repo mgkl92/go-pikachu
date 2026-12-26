@@ -450,6 +450,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             FORMATION_EQUIP_ATTR_SLOTS,
                             FORMATION_EQUIP_SLOT1_TYPES,
                             FORMATION_EQUIP_SLOT2_TYPES,
+                            ger_pos_entries,
+                            alpha_ger_bag_list, alpha_ger_attr,
+                            alpha_ger_up_fight, alpha_ger_down_fight,
+                            ALPHA_GER_TYPE, ALPHA_GER_ATTR_ATTACK,
+                            ALPHA_GER_ATTR_HP,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
@@ -14995,6 +15000,173 @@ def main() -> int:
                                      "item_formation_refine"],
             f"version={fe112_mig_version} tables={fe112_mig_tables}")
         fe112_migrate.close()
+
+        print("phase 113: M41 Alpha 精灵 bagList/attr/up_fight/down_fight "
+              "(0x48A9/0x48AD/0x48B1/0x48B3, schema v71)")
+        ag113_acct = account + "ag113"
+        ag113 = login(args.port, ag113_acct)
+        ag113_uid = role_snapshot(ag113)["uid"]
+        ag113_records0 = ger_records(ag113)
+        ag113_starter = ag113_records0[0]["ger_id"] if ag113_records0 else 0
+        ag113_bag0, ag113_bag0_done = alpha_ger_bag_list(ag113)
+        ag113_draw = mail_draw(ag113, mail_grant(
+            ag113, MAIL_BOX, MAIL_TID, "ag113 alpha ger", 0, 0,
+            ALPHA_GER_TYPE, 1))
+        ag113_records = ger_records(ag113)
+        ag113_alpha = next(
+            (g for g in ag113_records if g["type_id"] == ALPHA_GER_TYPE), None)
+        ag113_ger_uid = ag113_alpha["ger_id"] if ag113_alpha else 0
+        ag113_bag, ag113_bag_done = alpha_ger_bag_list(ag113)
+        ag113_attr = alpha_ger_attr(ag113, ag113_ger_uid, 1)
+        ag113_rows0, ag113_rows0_done = ger_pos_entries(ag113)
+        ag113_bad_up = alpha_ger_up_fight(ag113, 9999, 2, 1)
+        ag113_non_alpha = alpha_ger_up_fight(
+            ag113, ag113_starter, 2, 1)
+        ag113_locked = alpha_ger_up_fight(ag113, ag113_ger_uid, 3, 1)
+        ag113_mode2 = alpha_ger_up_fight(ag113, ag113_ger_uid, 2, 2)
+        ag113_down_idle = alpha_ger_down_fight(
+            ag113, ag113_ger_uid, 1)
+        ag113_attr_rows = (
+            [(ALPHA_GER_ATTR_ATTACK, ag113_alpha["attack"]),
+             (ALPHA_GER_ATTR_HP, ag113_alpha["hp"])]
+            if ag113_alpha else [])
+        con = sqlite3.connect(args.db)
+        ag113_db0 = con.execute(
+            "SELECT pos,ger_id FROM role_formation WHERE role_id=? "
+            "AND ger_id<>0 ORDER BY pos", (ag113_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "alpha 38010 bagList emits copyAlphaData rows and 101/102 attrs "
+            "while normal starter is filtered, and bad up/down requests are "
+            "refused without changing formation",
+            ag113_draw == 1 and ag113_bag0 == [] and ag113_bag0_done
+            and ag113_alpha is not None and ag113_alpha["star"] == 8
+            and ag113_ger_uid != 0 and ag113_bag_done
+            and len(ag113_bag) == 1
+            and ag113_bag[0]["ger_id"] == ag113_ger_uid
+            and ag113_bag[0]["type_id"] == ALPHA_GER_TYPE
+            and ag113_bag[0]["quality"] == 8
+            and ag113_bag[0]["online_attrs"] == ag113_attr_rows
+            and ag113_bag[0]["fight_power"]
+            == ag113_alpha["attack"] * 2 + ag113_alpha["hp"]
+            and ag113_attr == (ag113_ger_uid, 1, ag113_attr_rows, True)
+            and ag113_bad_up == (1, 9999, 2, 1, True)
+            and ag113_non_alpha == (1, ag113_starter, 2, 1, True)
+            and ag113_locked == (2, ag113_ger_uid, 3, 1, True)
+            and ag113_mode2 == (1, ag113_ger_uid, 2, 2, True)
+            and ag113_down_idle == (2, ag113_ger_uid, 1, True)
+            and ag113_rows0_done
+            and [(r["uid"], r["pos"]) for r in ag113_rows0]
+            == [(ag113_starter, 1)]
+            and ag113_db0 == [(1, ag113_starter)],
+            f"draw={ag113_draw} bag0={ag113_bag0} alpha={ag113_alpha} "
+            f"bag={ag113_bag} attr={ag113_attr}/{ag113_attr_rows} "
+            f"reject=({ag113_bad_up},{ag113_non_alpha},{ag113_locked},"
+            f"{ag113_mode2},{ag113_down_idle}) rows0={ag113_rows0} "
+            f"db0={ag113_db0}")
+
+        ag113_up2 = alpha_ger_up_fight(ag113, ag113_ger_uid, 2, 1)
+        ag113_rows1, ag113_rows1_done = ger_pos_entries(ag113)
+        con = sqlite3.connect(args.db)
+        ag113_db1 = con.execute(
+            "SELECT pos,ger_id FROM role_formation WHERE role_id=? "
+            "AND ger_id<>0 ORDER BY pos", (ag113_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_alphaGer_up_fight 0x48B1 fields 38010 at slot 2 and persists "
+            "both slot 1 starter and slot 2 alpha in role_formation",
+            ag113_up2 == (0, ag113_ger_uid, 2, 1, True)
+            and ag113_rows1_done
+            and {r["uid"]: r["pos"] for r in ag113_rows1}
+            == {ag113_starter: 1, ag113_ger_uid: 2}
+            and ag113_db1 == [(1, ag113_starter), (2, ag113_ger_uid)],
+            f"up2={ag113_up2} rows1={ag113_rows1} db1={ag113_db1}")
+        ag113.close()
+        server.kill()
+        server.start()
+        ag113_reload = login(args.port, ag113_acct)
+        ag113_bag_reload, ag113_bag_reload_done = alpha_ger_bag_list(
+            ag113_reload)
+        ag113_attr_reload = alpha_ger_attr(
+            ag113_reload, ag113_ger_uid, 1)
+        ag113_rows_reload, ag113_rows_reload_done = ger_pos_entries(
+            ag113_reload)
+        ag113_move1 = alpha_ger_up_fight(
+            ag113_reload, ag113_ger_uid, 1, 1)
+        ag113_rows2, ag113_rows2_done = ger_pos_entries(ag113_reload)
+        con = sqlite3.connect(args.db)
+        ag113_db2 = con.execute(
+            "SELECT pos,ger_id FROM role_formation WHERE role_id=? "
+            "AND ger_id<>0 ORDER BY pos", (ag113_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "after SIGKILL the same 38010 uid/attrs/ slot 2 survive, and "
+            "alpha up_fight at slot 1 replaces the starter and moves the row",
+            ag113_bag_reload_done and len(ag113_bag_reload) == 1
+            and ag113_bag_reload[0]["ger_id"] == ag113_ger_uid
+            and ag113_bag_reload[0]["online_attrs"] == ag113_attr_rows
+            and ag113_attr_reload
+            == (ag113_ger_uid, 1, ag113_attr_rows, True)
+            and ag113_rows_reload_done
+            and [(r["uid"], r["pos"]) for r in ag113_rows_reload]
+            == [(ag113_starter, 1), (ag113_ger_uid, 2)]
+            and ag113_move1 == (0, ag113_ger_uid, 1, 1, True)
+            and ag113_rows2_done
+            and [(r["uid"], r["pos"]) for r in ag113_rows2]
+            == [(ag113_ger_uid, 1)]
+            and ag113_db2 == [(1, ag113_ger_uid)],
+            f"bag={ag113_bag_reload} attr={ag113_attr_reload} "
+            f"rows={ag113_rows_reload} move1={ag113_move1} rows2={ag113_rows2} "
+            f"db2={ag113_db2}")
+        ag113_reload.close()
+        server.kill()
+        server.start()
+        ag113_down_login = login(args.port, ag113_acct)
+        ag113_down = alpha_ger_down_fight(
+            ag113_down_login, ag113_ger_uid, 1)
+        ag113_rows3, ag113_rows3_done = ger_pos_entries(ag113_down_login)
+        ag113_down_again = alpha_ger_down_fight(
+            ag113_down_login, ag113_ger_uid, 1)
+        con = sqlite3.connect(args.db)
+        ag113_db3 = con.execute(
+            "SELECT pos,ger_id FROM role_formation WHERE role_id=? "
+            "AND ger_id<>0 ORDER BY pos", (ag113_uid,)).fetchall()
+        con.close()
+        failures += not step(
+            "after another SIGKILL cs_alphaGer_down_fight 0x48B3 clears slot "
+            "1, deletes the formation row and refuses a second unload with 2",
+            ag113_down == (0, ag113_ger_uid, 1, True)
+            and ag113_rows3_done and ag113_rows3 == []
+            and ag113_down_again == (2, ag113_ger_uid, 1, True)
+            and ag113_db3 == [],
+            f"down={ag113_down} rows3={ag113_rows3} again={ag113_down_again} "
+            f"db3={ag113_db3}")
+        ag113_down_login.close()
+        server.kill()
+        server.start()
+        ag113_final = login(args.port, ag113_acct)
+        ag113_final_bag, ag113_final_bag_done = alpha_ger_bag_list(ag113_final)
+        ag113_final_attr = alpha_ger_attr(
+            ag113_final, ag113_ger_uid, 1)
+        ag113_final_down = alpha_ger_down_fight(
+            ag113_final, ag113_ger_uid, 1)
+        con = sqlite3.connect(args.db)
+        ag113_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "final SIGKILL keeps 38010 bagList/attr intact, unload remains "
+            "refused with 2 and schema stays v71",
+            ag113_final_bag_done and len(ag113_final_bag) == 1
+            and ag113_final_bag[0]["ger_id"] == ag113_ger_uid
+            and ag113_final_bag[0]["online_attrs"] == ag113_attr_rows
+            and ag113_final_attr
+            == (ag113_ger_uid, 1, ag113_attr_rows, True)
+            and ag113_final_down == (2, ag113_ger_uid, 1, True)
+            and ag113_final_version == SCHEMA_VERSION,
+            f"bag={ag113_final_bag} attr={ag113_final_attr} "
+            f"down={ag113_final_down} version={ag113_final_version}")
+        ag113_final.close()
 
     finally:
         server.stop()

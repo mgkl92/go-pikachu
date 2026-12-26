@@ -77,7 +77,7 @@
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 112，**422 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 113，**427 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
 v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine` 迁移，M41 单次/一键/精灵一键/
@@ -105,13 +105,14 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 （phase 109 5 条：拒绝 count0/错误 cost 1、未知目标 2、石头不足 3 且不写 `item_level`/`item_exp`；star4 两次成功 level2/exp10→level3/exp30、0x2984 预推、落库 `item`/`item_level`/`item_exp`；SIGKILL 后 level/exp/石头数/flag1 保留且缺料回 3；SQL 置 level100/exp113259 后回 4 不扣石头；再次 SIGKILL 后 level100/exp113259/flag1 保留、仍回 4、v68 保持）；phase 110 断言 v68→v69 日常奖励面板 `cs_daily_get_list 0x2AF9` / `cs_daily_draw 0x2AFD`
 （phase 110 7 条：非法 type 0/3 回 2、title 领取 reward_title[0] badge100 且重复回 3；type2 day1 20001/20002×3+1000 badge 落库 `role` 三列 `(day,1,1)`；SIGKILL 后 title/day 已领保留且都回 3、schema v69；SQL 回拨 day 与 generic=1 后滚动到 day2，领取发精灵 5130+20012×2+300 钻石、推 0x28EA、DB `ger.type_id=5130`、重复回 3；SIGKILL 后 day2/精灵/钻石保留；generic=30→31 与 generic=90→31 回绕；schema v69）；phase 111 断言 v69→v70 Z 纯晶 `cs_zequip_refine_attr/refine/confirm_attr/advance`
 （phase 111 7 条：初始四槽属性与非法 item/slot/count/pending 拒绝不扣 20134；单次精炼扣 5 颗、候选回放与确认写 `item_z_attr` 槽 1；十连候选落 `item_z_refine`；SIGKILL 后 0x29C2 回放十候选、确认 choice10 写槽 1 并清 pending、schema v70；第二次 SIGKILL 槽 1 保留且缺金币升阶回 3；补 10,000,000 金币后 17401×6→17501×1、精炼槽 1 覆盖迁移到 `item_z_attr` 新 itemID；最终 SIGKILL 后 17501/属性/金币保留、重放升阶回 1、schema v70）；phase 112 断言 v70→v71 阵型装备洗炼 `cs_formationequip_refine_attr/refine/confirm_attr`
-（phase 112 6 条：Type-106 14201 两条确定性属性与非法 item/slot/count/pending 拒绝不扣 20325；单次精炼扣 5 颗、pending 冲突与确认写 `item_formation_attr` 槽 2；十连候选落 `item_formation_refine`；SIGKILL 后 0x46B7 回放十候选、确认 choice10 写槽 2 并清 pending、schema v71；第二次 SIGKILL 槽 2 保留且缺料回 4；回拨 v70 fixture 删两表后启动迁移到 v71 并重建 `item_formation_attr`/`item_formation_refine`），末行
+（phase 113 5 条：无 schema 改动的 Alpha 精灵 `cs_alphaGer_bagList 0x48A9` / `cs_alphaGer_attr 0x48AD` / `cs_alphaGer_up_fight 0x48B1` / `cs_alphaGer_down_fight 0x48B3`，38010 bagList 只出 8 星与 101/102、拒绝路径不动 `role_formation`、上阵槽 2 落库、SIGKILL 保留与换槽 1 顶替、再 SIGKILL 下阵删行且二次下阵回 2、最终 SIGKILL 保留 38010 且 schema v71；此前 phase 112 6 条：Type-106 14201 两条确定性属性与非法 item/slot/count/pending 拒绝不扣 20325；单次精炼扣 5 颗、pending 冲突与确认写 `item_formation_attr` 槽 2；十连候选落 `item_formation_refine`；SIGKILL 后 0x46B7 回放十候选、确认 choice10 写槽 2 并清 pending、schema v71；第二次 SIGKILL 槽 2 保留且缺料回 4；回拨 v70 fixture 删两表后启动迁移到 v71 并重建 `item_formation_attr`/`item_formation_refine`），末行
 `ALL CHECKS PASSED`）。
 **任何 M7 改动都必须先让它和新断言一起绿。**
 
 > M41 切片 27 仅完成 `0x2987 cs_item_compound` / `0x298D cs_item_use_info`
-> 反编译/配表/入口取证并冻结：无 schema 迁移、无状态写入、无新增持久化 phase；
-> schema v71 与上述 422 条断言保持。
+> 反编译/配表/入口取证并冻结：无 schema 迁移、无状态写入、无新增持久化 phase。
+> M41 切片 28 的 Alpha 精灵四协议同样无 schema 迁移（复用 `role_formation`），
+> 新增 phase 113 五条，schema 仍 v71、断言共 427 条。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

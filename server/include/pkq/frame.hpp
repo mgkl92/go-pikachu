@@ -179,6 +179,13 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x46BA: return 0x46BB;  // cs_formationequip_confirm_attr -> 0x46bb
     case 0x27A0: return 0x27A1;  // cs_exclue_equip_flag -> sc_exclue_equip_flag
     case 0x2985: return 0x2986;  // cs_exclue_equip_levelup -> sc_exclue_equip_levelup
+    // Alpha-spirit formation (PM_AlphaGerManager): bagList 0x48a9 waits for
+    // 0x48ab (+2); attr/up_fight/down_fight keep request+1. Listed explicitly
+    // because the bagList pair is non-consecutive.
+    case 0x48A9: return 0x48AB;  // cs_alphaGer_bagList -> sc_alphaGer_bagList
+    case 0x48AD: return 0x48AE;  // cs_alphaGer_attr -> sc_alphaGer_attr
+    case 0x48B1: return 0x48B2;  // cs_alphaGer_up_fight -> sc_alphaGer_up_fight
+    case 0x48B3: return 0x48B4;  // cs_alphaGer_down_fight -> sc_alphaGer_down_fight
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,
     // listed explicitly so the manager's signed-char dispatch stays in lockstep.
     case 0x4212: return 0x4213;  // cs_dSign_draw -> sc_dSign_draw

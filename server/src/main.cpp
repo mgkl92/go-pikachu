@@ -603,6 +603,14 @@ int SelfTest() {
          "cs_exclue_equip_flag reply is 0x27A1");
   expect(pkq::ResponseCommandFor(0x2985) == 0x2986,
          "cs_exclue_equip_levelup reply is 0x2986");
+  expect(pkq::ResponseCommandFor(0x48A9) == 0x48AB,
+         "cs_alphaGer_bagList reply is 0x48AB");
+  expect(pkq::ResponseCommandFor(0x48AD) == 0x48AE,
+         "cs_alphaGer_attr reply is 0x48AE");
+  expect(pkq::ResponseCommandFor(0x48B1) == 0x48B2,
+         "cs_alphaGer_up_fight reply is 0x48B2");
+  expect(pkq::ResponseCommandFor(0x48B3) == 0x48B4,
+         "cs_alphaGer_down_fight reply is 0x48B4");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,

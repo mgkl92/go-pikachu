@@ -47,12 +47,16 @@
 > `cs_formationequip_confirm_attr 0x46BA → 0x46BB` 改为真实 handler（阵型宝石 Type 106 属性行 + 洗炼候选）。
 > 切片 27 无 schema/代码改动，完成 `cs_item_compound 0x2987` / `cs_item_use_info 0x298D`
 > 反编译/配表/入口取证并冻结（不写空 handler）；见 §32。
-> 当前断言基线：`vertical_slice` **524 PASS**、`persistence_check` **422 PASS**
+> 切片 28 无 schema 改动，新增 Alpha 精灵 `cs_alphaGer_bagList 0x48A9 → 0x48AB`、
+> `cs_alphaGer_attr 0x48AD → 0x48AE`、`cs_alphaGer_up_fight 0x48B1 → 0x48B2`、
+> `cs_alphaGer_down_fight 0x48B3 → 0x48B4` 四条真实 handler（复用 `role_formation`）；
+> 见 §33。
+> 当前断言基线：`vertical_slice` **528 PASS**、`persistence_check` **427 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条）、
-> `stub_report --no-log` **335 implemented / 921 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条）、
+> `stub_report --no-log` **339 implemented / 917 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1359,7 +1363,53 @@
     `persistence_check` 仍 **422 PASS**、`stub_report --no-log` 仍 **335 implemented /
     921 stubs**；参见 `M7_PERSISTENCE.md`。
 
-## 33. 遗留 / 待办
+## 33. 切片 28：Alpha 精灵（`cs_alphaGer_bagList 0x48A9` / `cs_alphaGer_attr 0x48AD` / `cs_alphaGer_up_fight 0x48B1` / `cs_alphaGer_down_fight 0x48B3`）
+
+- **命令号与入口**：
+  - `PM_AlphaGerManager` 四条请求与应答：`0x48a9 → 0x48ab`（+2，非默认 +1）、
+    `0x48ad → 0x48ae`、`0x48b1 → 0x48b2`、`0x48b3 → 0x48b4`；均已在
+    `include/pkq/frame.hpp` 的 `ResponseCommandFor` 显式登记。
+  - `TK_SceneLoading::initDataOnFrame` 启动期调用 `cs_alphaGer_bagList`；
+    `TK_TeamData::cs_ger_standup` 先调用 `cs_alphaGer_up_fight`，返回 0 才回落
+    `0x28a7 cs_ger_standup`。`sc_alphaGer_bagList`/`sc_alphaGer_attr` 本体为薄壳，
+    真实解析分别在 `TK_GerManager::sc_alphaGer_bagList` 与 `TK_TeamData`/
+    `PM_DataHelper` 的 alpha 属性路径（`serverAlphaAttrToClientAttr` 下标码制
+    0x65/0x66 对应 101/102）。
+- **线序与实现**：
+  - `0x48A9 → 0x48AB`：无参；应答 `{u16 count, count × copyAlphaData 行}`。
+    只输出 `star == 8` 的 Alpha 精灵（`xml/supergeneral` 38010 等），避免客户端
+    `copyAlphaData` 把普通精灵的 awake/intelligence 状态清空。行布局：
+    `u64 gerUID, u16 typeID, u16 quality(=star), u16 level, u64 fightPower 高位 0,
+    u64 fightPower, u64 exp, u32 skinID=0, u16 attrCount, (u16 attrId, u64 value)×N,
+    u16 breakLevel=0, u16 extraCount=0, u64 enormousExp=0, u32 enormousLevel=0,
+    u8 enormousSkin=0`；属性寄存器当前输出 101 攻击 / 102 生命（值与
+    `MakePlayerActor` 一致的 `attack`/`hp`；`fightPower = attack*2 + hp` 为近似值，
+    客户端会自行重算）。
+  - `0x48AD → 0x48AE`：请求 `{u64 gerUID, u8 mode}`，应答回显 `{u64 gerUID,
+    u8 mode, u16 attrCount, ...}`；仅当目标为本人拥有的 8 星 Alpha 精灵且
+    `mode` 为 1 或 2 时返回 101/102 两行，否则 `attrCount=0`。
+  - `0x48B1 → 0x48B2`：请求 `{u64 gerUID, u8 pos, u8 mode}`（队伍上阵 `mode=1`），
+    应答 `{u8 status, u64 gerUID, u8 pos, u8 mode}`。校验 8 星精灵、`mode==1`、
+    `pos` 在 `1..kFormationSlots` 且不超过 `FormationSlotLimit()`；成功复用
+    `Role::formation` 的 `SetFormationSlot` 并 `SaveRole`，失败全量回滚。
+    状态 `0` 成功 / `1` 非法精灵或 mode / `2` 槽位非法 / `3` 保存失败。
+  - `0x48B3 → 0x48B4`：请求 `{u64 gerUID, u8 mode}`，应答 `{u8 status, u64 gerUID,
+    u8 mode}`；按 `FormationGerAt(slot)==ger->id` 找到槽位后清空并
+    `SaveRole`（失败回滚）；状态 `0` 成功 / `1` 非法精灵或 mode / `2` 未上阵 /
+    `3` 保存失败。
+  - 不新增 schema（仍 v71）：阵型位直接持久化在既有 `role_formation`；enormous
+    经验/等级/皮肤因服务端暂无该状态统一输出 0。
+- **测试与验证**：
+  - `vertical_slice.py` 新增 4 条（共 528 PASS）：正常精灵过滤与 38010 行字段、
+    101/102 属性与未知 uid 空行、拒绝路径不改变阵型、上阵/换位顶替/下阵清空及
+    `0x28AC` 位置列表联动。
+  - `persistence_check.py` 新增 phase 113（共 427 PASS，5 条）：拒绝路径不落库、
+    上阵槽 2 写 `role_formation`、SIGKILL 保 uid/属性/槽 2 与换槽 1 顶替、
+    再 SIGKILL 下阵删行且二次下阵回 2、最终 SIGKILL 保留 38010 且 schema 仍 v71。
+  - `stub_report --no-log`：**339 implemented / 917 stubs**（较切片 27 减少 4 条）；
+    build / `--self-test` / ctest 全绿。
+
+## 34. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；

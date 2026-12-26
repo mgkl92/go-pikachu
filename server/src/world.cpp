@@ -2231,6 +2231,10 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerMovePos: OnGerMovePos(session, in, out); break;
     case kCmdGerUnload: OnGerUnload(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
+    case kCmdAlphaGerBagList: OnAlphaGerBagList(session, in, out); break;
+    case kCmdAlphaGerAttr: OnAlphaGerAttr(session, in, out); break;
+    case kCmdAlphaGerUpFight: OnAlphaGerUpFight(session, in, out); break;
+    case kCmdAlphaGerDownFight: OnAlphaGerDownFight(session, in, out); break;
     case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
     case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
     case kCmdFormationEffect: OnFormationEffect(session, in, out); break;
@@ -2685,6 +2689,34 @@ void World::WriteRoleSnapshot(const Role& role, SerBuffer* out) {
 
 
 
+namespace {
+
+bool IsAlphaGerForCatalog(const Catalog* catalog, const Ger* ger) {
+  if (catalog == nullptr || ger == nullptr) return false;
+  const GerProto* proto = catalog->FindAnyGer(ger->type_id);
+  return proto != nullptr && proto->star == 8;
+}
+
+struct AlphaGerStatValues {
+  uint32_t attack = 0;
+  uint32_t hp = 0;
+};
+
+AlphaGerStatValues ComputeAlphaGerStats(const Catalog* catalog,
+                                        const Role& role, const Ger& ger) {
+  AlphaGerStatValues stats;
+  if (catalog == nullptr) return stats;
+  const GerProto* proto = catalog->FindAnyGer(ger.type_id);
+  if (proto == nullptr) return stats;
+  const BattleActor actor = MakePlayerActor(*catalog, role, *proto, ger.level,
+                                            ger.intelligence_lv);
+  stats.attack = actor.attack;
+  stats.hp = actor.max_hp;
+  return stats;
+}
+
+}  // namespace
+
 void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   const GerProto* proto = catalog_->FindAnyGer(ger.type_id);
   uint32_t attack = 0;
@@ -2763,6 +2795,48 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
   out->WriteU8(ger.intelligence_lv == 0 ? 1 : ger.intelligence_lv);
   out->WriteU64(ger.intelligence_exp);
   out->WriteU16(0);                                   // 16 destiny rows (none)
+}
+
+void World::WriteGerAlphaAttrs(const Role& role, const Ger& ger,
+                               SerBuffer* out) {
+  const AlphaGerStatValues stats =
+      ComputeAlphaGerStats(catalog_, role, ger);
+  out->WriteU16(2);
+  out->WriteU16(kAlphaGerAttrAttack);
+  out->WriteU64(stats.attack);
+  out->WriteU16(kAlphaGerAttrHp);
+  out->WriteU64(stats.hp);
+}
+
+void World::WriteGerAlphaSnapshot(const Role& role, const Ger& ger,
+                                  SerBuffer* out) {
+  const AlphaGerStatValues stats =
+      ComputeAlphaGerStats(catalog_, role, ger);
+  const uint64_t fight_power =
+      static_cast<uint64_t>(stats.attack) * 2 + stats.hp;
+  // Success path of GerData::copyAlphaData @0x1fa6e58 with param_2=true
+  // (the list reader has already supplied the u64 uid):
+  //   u16 typeID, u16 quality, u16 level, u128 fightPower, u64 exp,
+  //   u32 skinID, u16 onlineAttrs + n x {u16 serverAttr, u64 value},
+  //   u16 breakLevel, u16 extraAttrs + n x {u16 serverAttr, u64 value},
+  //   u64 enormousExp, u32 enormousLevel, u8 enormousSkin.
+  // Attack/HP are recomputed from the online 0x65/0x66 rows by
+  // PM_DataHelper::caculateAlphaGerAttackAndHp. The server has no enormous/skin
+  // state yet, so those fields stay zero and the records stay parseable.
+  out->WriteU64(static_cast<uint64_t>(ger.id));
+  out->WriteU16(static_cast<uint16_t>(ger.type_id));
+  out->WriteU16(ger.star);
+  out->WriteU16(ger.level);
+  out->WriteU64(0);  // u128 fightPower high limb
+  out->WriteU64(fight_power);
+  out->WriteU64(ger.exp);
+  out->WriteU32(0);  // skinID
+  WriteGerAlphaAttrs(role, ger, out);
+  out->WriteU16(0);  // breakLevel
+  out->WriteU16(0);  // extra attribute rows
+  out->WriteU64(0);  // enormousExp
+  out->WriteU32(0);  // enormousLevel
+  out->WriteU8(0);   // enormousSkin
 }
 
 namespace {
@@ -23082,6 +23156,147 @@ void World::OnFormationEquipConfirmAttr(SessionState* session, SerBuffer* in,
               "status=%u\n",
               static_cast<long long>(role->id), item_id,
               static_cast<unsigned>(choice), static_cast<unsigned>(status));
+}
+
+void World::OnAlphaGerBagList(SessionState* session, SerBuffer* in,
+                             SerBuffer* out) {
+  (void)in;  // cs_alphaGer_bagList 0x48A9 has no body
+  Role* role = RoleOf(session);
+  std::vector<const Ger*> alpha_gers;
+  if (role != nullptr) {
+    for (const Ger& ger : role->gers) {
+      if (IsAlphaGerForCatalog(catalog_, &ger)) alpha_gers.push_back(&ger);
+    }
+  }
+  // Only 8-star super spirits belong to this list: the client applies
+  // copyAlphaData to every row, which clears awake/intelligence/break state and
+  // marks artifact level 1. Sending normal spirits here would wipe their data.
+  out->WriteU16(static_cast<uint16_t>(alpha_gers.size()));
+  for (const Ger* ger : alpha_gers) {
+    WriteGerAlphaSnapshot(*role, *ger, out);
+  }
+  std::printf("[world] alphager bag_list role=%lld rows=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              alpha_gers.size());
+}
+
+void World::OnAlphaGerAttr(SessionState* session, SerBuffer* in,
+                           SerBuffer* out) {
+  uint64_t ger_uid = 0;
+  uint8_t mode = 0;
+  const bool parsed = in->ReadU64(&ger_uid) && in->ReadU8(&mode);
+  Role* role = RoleOf(session);
+  const Ger* ger = nullptr;
+  if (parsed && role != nullptr && catalog_ != nullptr) {
+    const Ger* owned = role->FindGer(static_cast<int64_t>(ger_uid));
+    if (owned != nullptr && IsAlphaGerForCatalog(catalog_, owned)) {
+      ger = owned;
+    }
+  }
+  out->WriteU64(ger_uid);
+  out->WriteU8(mode);
+  if (ger != nullptr && (mode == 1 || mode == 2)) {
+    WriteGerAlphaAttrs(*role, *ger, out);
+  } else {
+    out->WriteU16(0);
+  }
+  std::printf("[world] alphager attr role=%lld uid=%llu mode=%u rows=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(mode), ger == nullptr ? 0u : 2u);
+}
+
+void World::OnAlphaGerUpFight(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  uint64_t ger_uid = 0;
+  uint8_t pos = 0;
+  uint8_t mode = 0;
+  const bool parsed =
+      in->ReadU64(&ger_uid) && in->ReadU8(&pos) && in->ReadU8(&mode);
+  Role* role = RoleOf(session);
+  uint8_t status = kAlphaGerUpFightInvalid;
+  if (parsed && role != nullptr && catalog_ != nullptr &&
+      repository_ != nullptr) {
+    Ger* ger = role->FindGer(static_cast<int64_t>(ger_uid));
+    if (ger == nullptr || !IsAlphaGerForCatalog(catalog_, ger) ||
+        mode != kAlphaGerFightModeTeam) {
+      status = kAlphaGerUpFightInvalid;
+    } else if (pos < 1 || pos > Role::kFormationSlots ||
+               pos > role->FormationSlotLimit()) {
+      status = kAlphaGerUpFightBadSlot;
+    } else {
+      const std::array<int64_t, Role::kFormationSlots> old_formation =
+          role->formation;
+      const bool old_formation_dirty = role->formation_dirty;
+      role->SetFormationSlot(pos, ger->id);
+      if (repository_->SaveRole(*role)) {
+        status = kAlphaGerUpFightOk;
+      } else {
+        role->formation = old_formation;
+        role->formation_dirty = old_formation_dirty;
+        status = kAlphaGerUpFightFailed;
+      }
+    }
+  }
+  out->WriteU8(status);
+  out->WriteU64(ger_uid);
+  out->WriteU8(pos);
+  out->WriteU8(mode);
+  std::printf("[world] alphager up_fight role=%lld uid=%llu pos=%u mode=%u "
+              "status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(pos), static_cast<unsigned>(mode),
+              static_cast<unsigned>(status));
+}
+
+void World::OnAlphaGerDownFight(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  uint64_t ger_uid = 0;
+  uint8_t mode = 0;
+  const bool parsed = in->ReadU64(&ger_uid) && in->ReadU8(&mode);
+  Role* role = RoleOf(session);
+  uint8_t status = kAlphaGerDownFightInvalid;
+  if (parsed && role != nullptr && catalog_ != nullptr &&
+      repository_ != nullptr) {
+    Ger* ger = role->FindGer(static_cast<int64_t>(ger_uid));
+    if (ger == nullptr || !IsAlphaGerForCatalog(catalog_, ger) ||
+        mode != kAlphaGerFightModeTeam) {
+      status = kAlphaGerDownFightInvalid;
+    } else {
+      uint8_t pos = 0;
+      for (uint8_t slot = 1; slot <= Role::kFormationSlots; ++slot) {
+        if (role->FormationGerAt(slot) == ger->id) {
+          pos = slot;
+          break;
+        }
+      }
+      if (pos == 0) {
+        status = kAlphaGerDownFightNotFielded;
+      } else {
+        const std::array<int64_t, Role::kFormationSlots> old_formation =
+            role->formation;
+        const bool old_formation_dirty = role->formation_dirty;
+        role->formation[pos - 1] = 0;
+        role->formation_dirty = true;
+        if (repository_->SaveRole(*role)) {
+          status = kAlphaGerDownFightOk;
+        } else {
+          role->formation = old_formation;
+          role->formation_dirty = old_formation_dirty;
+          status = kAlphaGerDownFightFailed;
+        }
+      }
+    }
+  }
+  out->WriteU8(status);
+  out->WriteU64(ger_uid);
+  out->WriteU8(mode);
+  std::printf("[world] alphager down_fight role=%lld uid=%llu mode=%u "
+              "status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(mode), static_cast<unsigned>(status));
 }
 
 void World::OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out) {

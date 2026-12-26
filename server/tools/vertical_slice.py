@@ -327,6 +327,17 @@ CMD_LOGIN = 0x2711
 CMD_ROLE_INFO = 0x2775
 CMD_GER_INFO = 0x28A1
 CMD_GER_DETAIL = 0x28B0
+CMD_ALPHA_GER_BAG_LIST = 0x48A9
+SC_ALPHA_GER_BAG_LIST = 0x48AB
+CMD_ALPHA_GER_ATTR = 0x48AD
+SC_ALPHA_GER_ATTR = 0x48AE
+CMD_ALPHA_GER_UP_FIGHT = 0x48B1
+SC_ALPHA_GER_UP_FIGHT = 0x48B2
+CMD_ALPHA_GER_DOWN_FIGHT = 0x48B3
+SC_ALPHA_GER_DOWN_FIGHT = 0x48B4
+ALPHA_GER_TYPE = 38010          # 8-star super spirit in xml/supergeneral
+ALPHA_GER_ATTR_ATTACK = 101     # copyAlphaData online attr 0x65
+ALPHA_GER_ATTR_HP = 102         # copyAlphaData online attr 0x66
 # cs_ger_intelligence_up_preview (0x2902) is {u64 gerUID}; 0x2903 must echo it.
 CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 # 批 0 成长确认：升级 0x28B6 -> 0x28B7、升星 0x28B8 -> 0x28B9.
@@ -2093,6 +2104,8 @@ triggered it, which is why call() can just buffer whatever is not its own
         # cs_carlos_self 0x39e4 and is pushed by a move), so the buffering below
         # must not swallow our own answer.
         reply_cmd = {0x28A1: 0x28BB,
+                     # Alpha-spirit bag list 0x48a9 answers 0x48ab (+2).
+                     CMD_ALPHA_GER_BAG_LIST: SC_ALPHA_GER_BAG_LIST,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3389,6 +3402,75 @@ def ger_adds(client: "Client") -> list[dict]:
             out.append(read_ger_record(r))
         assert r.pos == len(r.data), f"ger_adds left {len(r.data) - r.pos} bytes"
     return out
+
+
+def all_ger_records(client: "Client") -> list[dict]:
+    """All cs_ger_info rows using the top-level copyData reader."""
+    r = Reader(client.call(CMD_GER_INFO).payload)
+    r.u16(); r.u16()
+    rows = [read_ger_record(r) for _ in range(r.u16())]
+    assert r.pos == len(r.data), f"ger_info left {len(r.data) - r.pos} bytes"
+    return rows
+
+
+def alpha_ger_bag_list(client: "Client") -> tuple[list[dict], bool]:
+    """cs_alphaGer_bagList 0x48A9 -> 0x48AB (GerData::copyAlphaData rows)."""
+    reply = client.call(CMD_ALPHA_GER_BAG_LIST)
+    assert reply.cmd == SC_ALPHA_GER_BAG_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    rows = []
+    for _ in range(r.u16()):
+        row = {
+            "ger_id": r.u64(),
+            "type_id": r.u16(),
+            "quality": r.u16(),
+            "level": r.u16(),
+            "fight_power": r.u128(),
+            "exp": r.u64(),
+            "skin_id": r.u32(),
+            "online_attrs": [(r.u16(), r.u64()) for _ in range(r.u16())],
+            "break_level": r.u16(),
+            "extra_attrs": [(r.u16(), r.u64()) for _ in range(r.u16())],
+            "enormous_exp": r.u64(),
+            "enormous_level": r.u32(),
+            "enormous_skin": r.u8(),
+        }
+        rows.append(row)
+    return rows, r.pos == len(r.data)
+
+
+def alpha_ger_attr(client: "Client", ger_uid: int, mode: int = 1
+                   ) -> tuple[int, int, list[tuple[int, int]], bool]:
+    """cs_alphaGer_attr 0x48AD -> 0x48AE: uid, mode, server attr rows."""
+    reply = client.call(CMD_ALPHA_GER_ATTR, struct.pack(">QB", ger_uid, mode))
+    assert reply.cmd == SC_ALPHA_GER_ATTR, hex(reply.cmd)
+    r = Reader(reply.payload)
+    uid, out_mode = r.u64(), r.u8()
+    attrs = [(r.u16(), r.u64()) for _ in range(r.u16())]
+    return uid, out_mode, attrs, r.pos == len(r.data)
+
+
+def alpha_ger_up_fight(client: "Client", ger_uid: int, pos: int,
+                       mode: int = 1
+                       ) -> tuple[int, int, int, int, bool]:
+    """cs_alphaGer_up_fight 0x48B1 -> 0x48B2: status, uid, pos, mode."""
+    reply = client.call(CMD_ALPHA_GER_UP_FIGHT,
+                        struct.pack(">QBB", ger_uid, pos, mode))
+    assert reply.cmd == SC_ALPHA_GER_UP_FIGHT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status, uid, out_pos, out_mode = r.u8(), r.u64(), r.u8(), r.u8()
+    return status, uid, out_pos, out_mode, r.pos == len(r.data)
+
+
+def alpha_ger_down_fight(client: "Client", ger_uid: int, mode: int = 1
+                         ) -> tuple[int, int, int, bool]:
+    """cs_alphaGer_down_fight 0x48B3 -> 0x48B4: status, uid, mode."""
+    reply = client.call(CMD_ALPHA_GER_DOWN_FIGHT,
+                        struct.pack(">QB", ger_uid, mode))
+    assert reply.cmd == SC_ALPHA_GER_DOWN_FIGHT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status, uid, out_mode = r.u8(), r.u64(), r.u8()
+    return status, uid, out_mode, r.pos == len(r.data)
 
 
 def pvppoint_push(client: "Client") -> int | None:
@@ -17403,6 +17485,108 @@ def run(port: int, account: str) -> bool:
         f"res={fe_cancel_ref} cancel={fe_cancel} "
         f"attrs={fe_attrs_cancel}/{fe_attrs10} query={fe_query_cancel}")
     fe.close()
+
+    # 31. M41 切片 28: Alpha 精灵编队/属性 (PM_AlphaGerManager
+    # 0x48a9 bagList -> 0x48ab, 0x48ad attr -> 0x48ae, 0x48b1 up_fight -> 0x48b2,
+    # 0x48b3 down_fight -> 0x48b4).
+    ag = login_extra(account + "ag")
+    ag_records0 = all_ger_records(ag)
+    ag_starter_uid = ag_records0[0]["ger_id"]
+    ag_bag0, ag_bag0_done = alpha_ger_bag_list(ag)
+    ag_draw = mail_draw(ag, mail_grant(ag, MAIL_BOX, MAIL_TID, "alpha ger",
+                                       0, 0, ALPHA_GER_TYPE, 1))
+    ag_records = all_ger_records(ag)
+    ag_alpha = next(g for g in ag_records if g["type_id"] == ALPHA_GER_TYPE)
+    ag_uid = ag_alpha["ger_id"]
+    ag_bag, ag_bag_done = alpha_ger_bag_list(ag)
+    ag_row = ag_bag[0] if ag_bag else {}
+    ag_bag_ok = (
+        ag_draw == 1 and ag_bag0 == [] and ag_bag0_done
+        and ag_alpha["star"] == 8 and ag_alpha["level"] == 1
+        and ag_alpha["exp"] == 0
+        and ag_bag_done and len(ag_bag) == 1
+        and ag_row.get("ger_id") == ag_uid
+        and ag_row.get("type_id") == ALPHA_GER_TYPE
+        and ag_row.get("quality") == 8 and ag_row.get("level") == 1
+        and ag_row.get("exp") == 0 and ag_row.get("skin_id") == 0
+        and ag_row.get("break_level") == 0
+        and ag_row.get("extra_attrs") == []
+        and ag_row.get("enormous_exp") == 0
+        and ag_row.get("enormous_level") == 0
+        and ag_row.get("enormous_skin") == 0
+        and ag_row.get("online_attrs")
+        == [(ALPHA_GER_ATTR_ATTACK, ag_alpha["attack"]),
+            (ALPHA_GER_ATTR_HP, ag_alpha["hp"])]
+        and ag_row.get("fight_power")
+        == ag_alpha["attack"] * 2 + ag_alpha["hp"])
+    failures += not step(
+        "M41 cs_alphaGer_bagList 0x48a9->0x48ab filters the normal starter, "
+        "lists 38010 and emits copyAlphaData fields plus 101/102 attrs",
+        ag_bag_ok,
+        f"draw={ag_draw} bag0={ag_bag0} alpha={ag_alpha} row={ag_row}")
+
+    ag_attr = alpha_ger_attr(ag, ag_uid, 1)
+    ag_attr2 = alpha_ger_attr(ag, ag_uid, 2)
+    ag_attr_bad = alpha_ger_attr(ag, 9999, 1)
+    ag_attr_rows = [(ALPHA_GER_ATTR_ATTACK, ag_alpha["attack"]),
+                    (ALPHA_GER_ATTR_HP, ag_alpha["hp"])]
+    failures += not step(
+        "M41 cs_alphaGer_attr 0x48ad->0x48ae returns 101/102 for mode 1 and 2 "
+        "and an empty row list for an unknown uid",
+        ag_attr == (ag_uid, 1, ag_attr_rows, True)
+        and ag_attr2 == (ag_uid, 2, ag_attr_rows, True)
+        and ag_attr_bad == (9999, 1, [], True),
+        f"attr={ag_attr} attr2={ag_attr2} bad={ag_attr_bad}")
+
+    ag_rows0, ag_rows0_done = ger_pos_entries(ag)
+    ag_bad_uid = alpha_ger_up_fight(ag, 9999, 2, 1)
+    ag_up_non_alpha = alpha_ger_up_fight(ag, ag_starter_uid, 2, 1)
+    ag_up_locked = alpha_ger_up_fight(ag, ag_uid, 3, 1)
+    ag_up_mode2 = alpha_ger_up_fight(ag, ag_uid, 2, 2)
+    ag_down_non_alpha = alpha_ger_down_fight(ag, ag_starter_uid, 1)
+    ag_down_idle = alpha_ger_down_fight(ag, ag_uid, 1)
+    ag_rows_bad, ag_rows_bad_done = ger_pos_entries(ag)
+    failures += not step(
+        "M41 alphaGer up/down_fight reject unknown/non-alpha/mode2/locked "
+        "slot/not-fielded with full echo and keep the formation",
+        ag_rows0_done and len(ag_rows0) == 1
+        and ag_rows0[0]["uid"] == ag_starter_uid
+        and ag_rows0[0]["pos"] == 1
+        and ag_bad_uid == (1, 9999, 2, 1, True)
+        and ag_up_non_alpha == (1, ag_starter_uid, 2, 1, True)
+        and ag_up_locked == (2, ag_uid, 3, 1, True)
+        and ag_up_mode2 == (1, ag_uid, 2, 2, True)
+        and ag_down_non_alpha == (1, ag_starter_uid, 1, True)
+        and ag_down_idle == (2, ag_uid, 1, True)
+        and ag_rows_bad_done
+        and [(r["uid"], r["pos"]) for r in ag_rows_bad]
+        == [(ag_starter_uid, 1)],
+        f"rows0={ag_rows0} bad_uid={ag_bad_uid} non_alpha={ag_up_non_alpha} "
+        f"locked={ag_up_locked} mode2={ag_up_mode2} "
+        f"down_non_alpha={ag_down_non_alpha} down_idle={ag_down_idle} "
+        f"rows_bad={ag_rows_bad}")
+
+    ag_up2 = alpha_ger_up_fight(ag, ag_uid, 2, 1)
+    ag_rows1, ag_rows1_done = ger_pos_entries(ag)
+    ag_move1 = alpha_ger_up_fight(ag, ag_uid, 1, 1)
+    ag_rows2, ag_rows2_done = ger_pos_entries(ag)
+    ag_down = alpha_ger_down_fight(ag, ag_uid, 1)
+    ag_rows3, ag_rows3_done = ger_pos_entries(ag)
+    ag_down_again = alpha_ger_down_fight(ag, ag_uid, 1)
+    failures += not step(
+        "M41 alphaGer up_fight fields 38010 at slot 2, moving it to slot 1 "
+        "replaces the starter, and down_fight clears the slot",
+        ag_up2 == (0, ag_uid, 2, 1, True) and ag_rows1_done
+        and {r["uid"]: r["pos"] for r in ag_rows1}
+        == {ag_starter_uid: 1, ag_uid: 2}
+        and ag_move1 == (0, ag_uid, 1, 1, True) and ag_rows2_done
+        and [(r["uid"], r["pos"]) for r in ag_rows2] == [(ag_uid, 1)]
+        and ag_down == (0, ag_uid, 1, True) and ag_rows3_done
+        and ag_rows3 == []
+        and ag_down_again == (2, ag_uid, 1, True),
+        f"up2={ag_up2} rows1={ag_rows1} move1={ag_move1} rows2={ag_rows2} "
+        f"down={ag_down} rows3={ag_rows3} again={ag_down_again}")
+    ag.close()
 
     viewer.close()
     client.close()
