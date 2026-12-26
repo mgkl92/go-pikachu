@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 #include <algorithm>
+#include <unordered_set>
 #include <vector>
 
 namespace pkq {
@@ -71,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 72;
+constexpr int kSchemaVersion = 73;
 
 namespace {
 
@@ -1589,6 +1590,22 @@ bool Repository::Migrate() {
     version = 72;
     if (!SetUserVersion(version)) return false;
   }
+  // v72 -> v73: Alpha equipment diamond sockets (M41 slice 32,
+  // cs_alphaEquip_inlay_diamond 0x4913). One row per inlaid socket; wire slots
+  // 0x2d..0x2f, one diamond item id per slot and globally unique per role.
+  if (version < 73) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS item_alpha_diamond("
+              "role_id INTEGER NOT NULL,"
+              "equip_item_id INTEGER NOT NULL,"
+              "slot INTEGER NOT NULL,"
+              "diamond_item_id INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, equip_item_id, slot),"
+              "UNIQUE(role_id, diamond_item_id))")) {
+      return false;
+    }
+    version = 73;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1727,6 +1744,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadItemZRefines(&role);
   LoadItemFormationAttrs(&role);
   LoadItemFormationRefines(&role);
+  LoadItemAlphaDiamonds(&role);
   LoadMedals(&role);
   LoadMedalStates(&role);
   LoadMedalTasks(&role);
@@ -2596,6 +2614,77 @@ bool Repository::LoadItemFormationRefines(Role* role) {
   return true;
 }
 
+bool Repository::SaveItemAlphaDiamonds(const Role& role) {
+  if (!role.item_alpha_diamonds_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM item_alpha_diamond WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  std::unordered_set<uint32_t> seen_diamonds;
+  for (const auto& [equip_id, state] : role.item_alpha_diamonds) {
+    if (role.FindItem(equip_id) == nullptr) continue;
+    for (size_t i = 0; i < state.diamond_ids.size(); ++i) {
+      const uint32_t diamond_id = state.diamond_ids[i];
+      if (diamond_id == 0 || diamond_id == equip_id) continue;
+      if (role.FindItem(diamond_id) == nullptr) continue;
+      if (!seen_diamonds.insert(diamond_id).second) continue;
+      const uint8_t slot =
+          static_cast<uint8_t>(kAlphaEquipDiamondSlotMin + i);
+      Statement insert(
+          db_,
+          "INSERT INTO item_alpha_diamond(role_id,equip_item_id,slot,"
+          "diamond_item_id) VALUES(?1,?2,?3,?4)");
+      insert.BindInt64(1, role.id);
+      insert.BindInt64(2, equip_id);
+      insert.BindInt64(3, slot);
+      insert.BindInt64(4, diamond_id);
+      if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+    }
+  }
+  return true;
+}
+
+bool Repository::LoadItemAlphaDiamonds(Role* role) {
+  Statement stmt(
+      db_,
+      "SELECT equip_item_id,slot,diamond_item_id FROM item_alpha_diamond "
+      "WHERE role_id=?1 ORDER BY equip_item_id,slot");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  std::unordered_set<uint32_t> seen_diamonds;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t raw_equip = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t raw_slot = sqlite3_column_int64(stmt.stmt, 1);
+    const int64_t raw_diamond = sqlite3_column_int64(stmt.stmt, 2);
+    if (raw_equip <= 0 || raw_equip > 0xFFFFFFFFLL ||
+        raw_slot < kAlphaEquipDiamondSlotMin ||
+        raw_slot > kAlphaEquipDiamondSlotMax || raw_diamond <= 0 ||
+        raw_diamond > 0xFFFFFFFFLL || raw_diamond == raw_equip) {
+      pruned = true;
+      continue;
+    }
+    const uint32_t equip_id = static_cast<uint32_t>(raw_equip);
+    const uint32_t diamond_id = static_cast<uint32_t>(raw_diamond);
+    if (role->FindItem(equip_id) == nullptr ||
+        role->FindItem(diamond_id) == nullptr ||
+        !seen_diamonds.insert(diamond_id).second) {
+      pruned = true;
+      continue;
+    }
+    const uint8_t slot = static_cast<uint8_t>(raw_slot);
+    if (role->AlphaEquipDiamondAt(equip_id, slot) != 0 ||
+        role->AlphaEquipDiamondOwner(diamond_id).first != 0) {
+      pruned = true;
+      continue;
+    }
+    role->item_alpha_diamonds[equip_id].diamond_ids[static_cast<size_t>(
+        slot - kAlphaEquipDiamondSlotMin)] = diamond_id;
+  }
+  if (pruned) role->item_alpha_diamonds_dirty = true;
+  return true;
+}
+
 bool Repository::SaveItemRankOverTims(const Role& role) {
   if (!role.item_rank_over_tims_dirty) return true;
   {
@@ -3237,6 +3326,7 @@ bool Repository::SaveRole(Role& role) {
   const bool item_z_refines_ok = SaveItemZRefines(role);
   const bool item_formation_attrs_ok = SaveItemFormationAttrs(role);
   const bool item_formation_refines_ok = SaveItemFormationRefines(role);
+  const bool item_alpha_diamonds_ok = SaveItemAlphaDiamonds(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
@@ -3268,7 +3358,7 @@ bool Repository::SaveRole(Role& role) {
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
       !item_z_refines_ok || !item_formation_attrs_ok ||
-      !item_formation_refines_ok || !clears_ok ||
+      !item_formation_refines_ok || !item_alpha_diamonds_ok || !clears_ok ||
       !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
@@ -3294,6 +3384,7 @@ bool Repository::SaveRole(Role& role) {
   role.item_z_refines_dirty = false;
   role.item_formation_attrs_dirty = false;
   role.item_formation_refines_dirty = false;
+  role.item_alpha_diamonds_dirty = false;
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;

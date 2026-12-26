@@ -93,6 +93,21 @@ struct EquipRecord {
   uint8_t pos = 0;
 };
 inline constexpr uint64_t kTrainerEquipGerId = 1000;
+// Alpha equipment diamond sockets (M41 slice 32, schema v73 table
+// `item_alpha_diamond`). The client stores three TK_ItemDiamond entries on the
+// equipment ItemData (`+0x88`) with wire slots 0x2d..0x2f; the value is the
+// mounted diamond item id (the MVP bag uses item ids as uids). One diamond can
+// be inlaid on at most one equipment slot.
+inline constexpr uint8_t kAlphaEquipDiamondSlotMin = 0x2D;
+inline constexpr uint8_t kAlphaEquipDiamondSlotMax = 0x2F;
+inline constexpr size_t kAlphaEquipDiamondSlots = 3;
+inline bool IsAlphaEquipDiamondSlot(uint8_t slot) {
+  return slot >= kAlphaEquipDiamondSlotMin &&
+         slot <= kAlphaEquipDiamondSlotMax;
+}
+struct AlphaEquipDiamondState {
+  std::array<uint32_t, kAlphaEquipDiamondSlots> diamond_ids{};
+};
 // M41 equipment reinforcement (`cs_item_reinforce` 0x297C): the client refuses
 // to reinforce an item at or above the role level, and the shipped ladder
 // (`xml/description/enhance_level_cost`) ends at level 600.
@@ -448,6 +463,11 @@ struct Role {
   // `item_formation_refine`). Restored by 0x46B7 after a relog.
   std::map<uint32_t, FormationEquipPendingRefine> item_formation_refines;
   bool item_formation_refines_dirty = false;
+  // item_id (Type 125..130 equipment) -> inlaid diamond ids per wire slot
+  // 0x2d..0x2f (M41 slice 32, table `item_alpha_diamond`, schema v73).
+  // Empty slots are 0; the map keeps a row only while at least one slot is set.
+  std::map<uint32_t, AlphaEquipDiamondState> item_alpha_diamonds;
+  bool item_alpha_diamonds_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -1098,6 +1118,73 @@ struct Role {
     if (item_formation_refines.erase(item_id) != 0) {
       item_formation_refines_dirty = true;
     }
+  }
+  // Alpha equipment diamond sockets (M41 slice 32). Slots use the client's wire
+  // ids 0x2d..0x2f; diamond ids are item ids (the MVP uid).
+  [[nodiscard]] uint32_t AlphaEquipDiamondAt(uint32_t equip_item_id,
+                                             uint8_t slot) const {
+    if (!IsAlphaEquipDiamondSlot(slot)) return 0;
+    const auto it = item_alpha_diamonds.find(equip_item_id);
+    if (it == item_alpha_diamonds.end()) return 0;
+    return it->second.diamond_ids[static_cast<size_t>(
+        slot - kAlphaEquipDiamondSlotMin)];
+  }
+
+  // Returns (equip_item_id, wire_slot) for a mounted diamond, or (0, 0).
+  [[nodiscard]] std::pair<uint32_t, uint8_t> AlphaEquipDiamondOwner(
+      uint32_t diamond_item_id) const {
+    if (diamond_item_id == 0) return {0, 0};
+    for (const auto& [equip_id, state] : item_alpha_diamonds) {
+      for (size_t i = 0; i < state.diamond_ids.size(); ++i) {
+        if (state.diamond_ids[i] == diamond_item_id) {
+          return {equip_id, static_cast<uint8_t>(kAlphaEquipDiamondSlotMin + i)};
+        }
+      }
+    }
+    return {0, 0};
+  }
+
+  void SetAlphaEquipDiamond(uint32_t equip_item_id, uint8_t slot,
+                            uint32_t diamond_item_id) {
+    if (!IsAlphaEquipDiamondSlot(slot) || equip_item_id == 0 ||
+        diamond_item_id == 0) {
+      return;
+    }
+    if (AlphaEquipDiamondAt(equip_item_id, slot) == diamond_item_id) {
+      const auto [owner, owner_slot] =
+          AlphaEquipDiamondOwner(diamond_item_id);
+      if (owner == equip_item_id && owner_slot == slot) return;
+    }
+    bool changed = false;
+    for (auto it = item_alpha_diamonds.begin();
+         it != item_alpha_diamonds.end();) {
+      for (uint32_t& id : it->second.diamond_ids) {
+        if (id == diamond_item_id) {
+          id = 0;
+          changed = true;
+        }
+      }
+      bool any = false;
+      for (uint32_t id : it->second.diamond_ids) {
+        if (id != 0) {
+          any = true;
+          break;
+        }
+      }
+      if (!any) {
+        it = item_alpha_diamonds.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    auto& state = item_alpha_diamonds[equip_item_id];
+    uint32_t& entry = state.diamond_ids[static_cast<size_t>(
+        slot - kAlphaEquipDiamondSlotMin)];
+    if (entry != diamond_item_id) {
+      entry = diamond_item_id;
+      changed = true;
+    }
+    if (changed) item_alpha_diamonds_dirty = true;
   }
 
   [[nodiscard]] const FormationEquipPendingRefine* FormationPendingRefine(

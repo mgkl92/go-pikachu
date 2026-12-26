@@ -455,9 +455,14 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             alpha_ger_up_fight, alpha_ger_down_fight,
                             alpha_ger_up_enormous_exp,
                             alpha_equip_bag_list,
+                            alpha_equip_inlay_diamond,
                             ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
-                            ALPHA_EQUIP_CHIP, ALPHA_EQUIP_SWORD_ATTRS,
+                            ALPHA_EQUIP_CHIP, ALPHA_EQUIP_SWORD_CHIP,
+                            ALPHA_EQUIP_SHIELD_CHIP,
+                            ALPHA_EQUIP_SWORD_ATTRS,
                             ALPHA_EQUIP_SHIELD_ATTRS,
+                            ALPHA_EQUIP_INLAY_OK,
+                            ALPHA_EQUIP_INLAY_BAD_DIAMOND,
                             ALPHA_GER_TYPE, ALPHA_GER_ATTR_ATTACK,
                             ALPHA_GER_ATTR_HP, SC_ALPHA_GER_UPDATE,
                             ALPHA_GER_ENORMOUS_MATERIAL_500,
@@ -516,7 +521,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 72
+SCHEMA_VERSION = 73
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -15500,6 +15505,158 @@ def main() -> int:
             and ae115_reload_version == SCHEMA_VERSION,
             f"rows={ae115_reload_rows} version={ae115_reload_version}")
         ae115_reload.close()
+
+        print("phase 116: M41 Alpha 神装 inlay diamond (0x4913/0x4914, schema v73)")
+        ai116_acct = account + "ae116"
+        ai116 = login(args.port, ai116_acct)
+        ai116_role = role_snapshot(ai116)["uid"]
+        ai116_rows0, ai116_rows0_done = alpha_equip_bag_list(ai116)
+        ai116_draws = [
+            mail_draw(ai116, mail_grant(
+                ai116, MAIL_BOX, MAIL_TID, "ai116 sword",
+                ALPHA_EQUIP_SWORD, 1)),
+            mail_draw(ai116, mail_grant(
+                ai116, MAIL_BOX, MAIL_TID, "ai116 shield",
+                ALPHA_EQUIP_SHIELD, 1)),
+            mail_draw(ai116, mail_grant(
+                ai116, MAIL_BOX, MAIL_TID, "ai116 chip a",
+                ALPHA_EQUIP_CHIP, 1)),
+            mail_draw(ai116, mail_grant(
+                ai116, MAIL_BOX, MAIL_TID, "ai116 chip c",
+                ALPHA_EQUIP_SHIELD_CHIP, 1)),
+        ]
+        ai116_bad = alpha_equip_inlay_diamond(
+            ai116, ALPHA_EQUIP_SHIELD, 0x2D, ALPHA_EQUIP_CHIP)
+        ai116_bad_rows, ai116_bad_rows_done = alpha_equip_bag_list(ai116)
+        ai116_inlay_a = alpha_equip_inlay_diamond(
+            ai116, ALPHA_EQUIP_SWORD, 0x2D, ALPHA_EQUIP_CHIP)
+        ai116_move = alpha_equip_inlay_diamond(
+            ai116, ALPHA_EQUIP_SWORD, 0x2E, ALPHA_EQUIP_CHIP)
+        ai116_inlay_c = alpha_equip_inlay_diamond(
+            ai116, ALPHA_EQUIP_SHIELD, 0x2F, ALPHA_EQUIP_SHIELD_CHIP)
+        ai116_rows, ai116_rows_done = alpha_equip_bag_list(ai116)
+        ai116_by_id = {row["item_id"]: row for row in ai116_rows}
+        con = sqlite3.connect(args.db)
+        ai116_db = con.execute(
+            "SELECT equip_item_id,slot,diamond_item_id FROM item_alpha_diamond "
+            "WHERE role_id=? ORDER BY equip_item_id,slot",
+            (ai116_role,)).fetchall()
+        ai116_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='item_alpha_diamond'")]
+        ai116_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_alphaEquip_inlay_diamond 0x4913 stores sword/shield chips in "
+            "item_alpha_diamond, refuses mismatched chip types without "
+            "changing state, and reports diamonds in 0x4910",
+            ai116_rows0 == [] and ai116_rows0_done
+            and ai116_draws == [1, 1, 1, 1]
+            and ai116_bad == (ALPHA_EQUIP_INLAY_BAD_DIAMOND,
+                              ALPHA_EQUIP_SHIELD, 0x2D,
+                              ALPHA_EQUIP_CHIP, 0, 0, True)
+            and ai116_bad_rows_done
+            and all(row.get("diamonds") == [] for row in ai116_bad_rows)
+            and ai116_inlay_a == (ALPHA_EQUIP_INLAY_OK,
+                                  ALPHA_EQUIP_SWORD, 0x2D,
+                                  ALPHA_EQUIP_CHIP, 0, 0, True)
+            and ai116_move == (ALPHA_EQUIP_INLAY_OK,
+                               ALPHA_EQUIP_SWORD, 0x2E,
+                               ALPHA_EQUIP_CHIP, 0,
+                               ALPHA_EQUIP_SWORD, True)
+            and ai116_inlay_c == (ALPHA_EQUIP_INLAY_OK,
+                                  ALPHA_EQUIP_SHIELD, 0x2F,
+                                  ALPHA_EQUIP_SHIELD_CHIP, 0, 0, True)
+            and ai116_rows_done
+            and ai116_by_id.get(ALPHA_EQUIP_SWORD, {}).get("diamonds")
+            == [(0x2E, ALPHA_EQUIP_CHIP)]
+            and ai116_by_id.get(ALPHA_EQUIP_SHIELD, {}).get("diamonds")
+            == [(0x2F, ALPHA_EQUIP_SHIELD_CHIP)]
+            and ai116_by_id.get(ALPHA_EQUIP_CHIP, {}).get("diamonds") == []
+            and ai116_by_id.get(
+                ALPHA_EQUIP_SHIELD_CHIP, {}).get("diamonds") == []
+            and ai116_db == [(ALPHA_EQUIP_SWORD, 0x2E, ALPHA_EQUIP_CHIP),
+                             (ALPHA_EQUIP_SHIELD, 0x2F,
+                              ALPHA_EQUIP_SHIELD_CHIP)]
+            and ai116_tables == ["item_alpha_diamond"]
+            and ai116_version == SCHEMA_VERSION,
+            f"rows0={ai116_rows0}/{ai116_rows0_done} draws={ai116_draws} "
+            f"bad={ai116_bad} inlay=({ai116_inlay_a},{ai116_move},"
+            f"{ai116_inlay_c}) rows={ai116_rows} db={ai116_db} "
+            f"tables={ai116_tables} version={ai116_version}")
+        ai116.close()
+        server.kill()
+        server.start()
+        ai116_reload = login(args.port, ai116_acct)
+        ai116_reload_rows, ai116_reload_done = alpha_equip_bag_list(
+            ai116_reload)
+        ai116_reload_by_id = {row["item_id"]: row
+                              for row in ai116_reload_rows}
+        con = sqlite3.connect(args.db)
+        ai116_reload_db = con.execute(
+            "SELECT equip_item_id,slot,diamond_item_id FROM item_alpha_diamond "
+            "WHERE role_id=? ORDER BY equip_item_id,slot",
+            (ai116_role,)).fetchall()
+        ai116_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "after SIGKILL 0x4910 still reports both inlaid chips and the "
+            "item_alpha_diamond rows survive with schema v73",
+            ai116_reload_done
+            and ai116_reload_by_id.get(ALPHA_EQUIP_SWORD, {}).get("diamonds")
+            == [(0x2E, ALPHA_EQUIP_CHIP)]
+            and ai116_reload_by_id.get(
+                ALPHA_EQUIP_SHIELD, {}).get("diamonds")
+            == [(0x2F, ALPHA_EQUIP_SHIELD_CHIP)]
+            and ai116_reload_db == ai116_db
+            and ai116_reload_version == SCHEMA_VERSION,
+            f"rows={ai116_reload_rows} db={ai116_reload_db} "
+            f"version={ai116_reload_version}")
+        ai116_reload.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_alpha_diamond")
+        con.execute("PRAGMA user_version=72")
+        con.commit()
+        con.close()
+        server.start()
+        ai116_mig = login(args.port, ai116_acct)
+        ai116_mig_rows, ai116_mig_rows_done = alpha_equip_bag_list(ai116_mig)
+        ai116_mig_by_id = {row["item_id"]: row
+                           for row in ai116_mig_rows}
+        con = sqlite3.connect(args.db)
+        ai116_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='item_alpha_diamond'")]
+        ai116_mig_count = con.execute(
+            "SELECT COUNT(*) FROM item_alpha_diamond").fetchone()[0]
+        ai116_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ai116_mig_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?,?) ORDER BY item_id",
+            (ai116_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+             ALPHA_EQUIP_CHIP, ALPHA_EQUIP_SHIELD_CHIP)).fetchall()
+        con.close()
+        failures += not step(
+            "a v72 database without item_alpha_diamond migrates to schema v73 "
+            "with an empty diamond table while keeping item rows",
+            ai116_mig_version == SCHEMA_VERSION
+            and ai116_mig_tables == ["item_alpha_diamond"]
+            and ai116_mig_count == 0
+            and ai116_mig_items == [(ALPHA_EQUIP_SWORD, 1),
+                                    (ALPHA_EQUIP_SHIELD, 1),
+                                    (ALPHA_EQUIP_CHIP, 1),
+                                    (ALPHA_EQUIP_SHIELD_CHIP, 1)]
+            and ai116_mig_rows_done
+            and len(ai116_mig_rows) == 4
+            and all(row.get("diamonds") == []
+                    for row in ai116_mig_by_id.values()),
+            f"version={ai116_mig_version} tables={ai116_mig_tables} "
+            f"count={ai116_mig_count} items={ai116_mig_items} "
+            f"rows={ai116_mig_rows}")
+        ai116_mig.close()
 
     finally:
         server.stop()

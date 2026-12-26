@@ -198,12 +198,28 @@ inline constexpr uint8_t kAlphaGerDownFightFailed = 3;
 inline constexpr uint16_t kAlphaGerAttrAttack = 101;
 inline constexpr uint16_t kAlphaGerAttrHp = 102;
 // Alpha equipment family (神装): xml/item Type 125..130 are the six equipment
-// slots and 131..136 are their modification chips. cs_alphaEquip_bagList 0x490d
-// answers 0x4910 with {u16 n, n x (u64 uid + ReadFromAlphaEquipSteam body)}.
+// slots and 131..136 are their modification chips (diamonds). cs_alphaEquip_bagList
+// 0x490d answers 0x4910 with {u16 n, n x (u64 uid + ReadFromAlphaEquipSteam body)}.
 inline constexpr uint16_t kCmdAlphaEquipBagList = 0x490D;
 inline constexpr uint16_t kScAlphaEquipBagList = 0x4910;
 inline constexpr uint16_t kAlphaEquipItemTypeMin = 125;
 inline constexpr uint16_t kAlphaEquipItemTypeMax = 136;
+inline constexpr uint16_t kAlphaEquipGearTypeMin = 125;
+inline constexpr uint16_t kAlphaEquipGearTypeMax = 130;
+inline constexpr uint16_t kAlphaEquipDiamondTypeMin = 131;
+inline constexpr uint16_t kAlphaEquipDiamondTypeMax = 136;
+// cs_alphaEquip_inlay_diamond 0x4913 {u64 equipUID, u8 slot, u64 diamondUID}
+//   -> 0x4914 {u8 status, u64 equipUID, u8 slot, u64 diamondUID,
+//              u64 oldDiamondUID, u64 oldEquipUID}
+// status 0 = inlaid, 1 = bad equipment/slot, 2 = bad diamond/type mismatch,
+// 3 = save failure (rolled back). Slot is one of 0x2d..0x2f; xml/diamond_choose
+// decides which 131..136 chip type each 125..130 gear type accepts.
+inline constexpr uint16_t kCmdAlphaEquipInlayDiamond = 0x4913;
+inline constexpr uint16_t kScAlphaEquipInlayDiamond = 0x4914;
+inline constexpr uint8_t kAlphaEquipInlayOk = 0;
+inline constexpr uint8_t kAlphaEquipInlayInvalid = 1;
+inline constexpr uint8_t kAlphaEquipInlayBadDiamond = 2;
+inline constexpr uint8_t kAlphaEquipInlayFailed = 3;
 //   cs_alphaGer_up_enormous_exp 0x48C7 {u64 gerUID, u16 materialTID, u16 count}
 //       -> 0x48C8 {u64 gerUID, u8 status}; on success the server pre-pushes
 //       0x48B0 {u8 1, u64 gerUID + copyAlphaData body} plus item count frames.
@@ -3540,6 +3556,8 @@ class World {
                                SerBuffer* out);
   void OnAlphaEquipBagList(SessionState* session, SerBuffer* in,
                            SerBuffer* out);
+  void OnAlphaEquipInlayDiamond(SessionState* session, SerBuffer* in,
+                                SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* out);

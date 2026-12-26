@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼、Alpha 巨化经验与 Alpha 神装背包列表（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7` / `0x490D`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼、Alpha 巨化经验、Alpha 神装背包列表与 Alpha 神装镶嵌芯片（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7` / `0x490D` / `0x4913`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验 + 切片 31 Alpha 神装背包列表均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验 + 切片 31 Alpha 神装背包列表 + 切片 32 Alpha 神装镶嵌芯片均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -59,12 +59,16 @@
 > 切片 31 无 schema 改动，解析 `xml/item/item` 的 `<Attribute>` 行到
 > `ItemProto::attributes`，新增 `cs_alphaEquip_bagList 0x490D → 0x4910` 真实 handler；
 > 见 §36。
-> 当前断言基线：`vertical_slice` **532 PASS**、`persistence_check` **433 PASS**
+> 切片 32 新增 schema v73（`item_alpha_diamond` 表 + v72→v73 幂等 CREATE TABLE 迁移），
+> 解析 `xml/diamond_choose` 的装备→芯片类型映射，新增
+> `cs_alphaEquip_inlay_diamond 0x4913 → 0x4914` 真实 handler，`0x4910` 背包行输出
+> 已镶嵌芯片并让镶嵌芯片继承装备 gerID/pos；见 §37。
+> 当前断言基线：`vertical_slice` **533 PASS**、`persistence_check` **436 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条、phase 115 切片 31 两条）、
-> `stub_report --no-log` **341 implemented / 915 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条、phase 115 切片 31 两条、phase 116 切片 32 三条）、
+> `stub_report --no-log` **342 implemented / 914 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1553,11 +1557,84 @@
     build / `--self-test` / ctest 1/1 / `skill_coverage --no-aux --self-check` 全绿。
 - 参见 `M7_PERSISTENCE.md`（phase 115，无 schema 变更）。
 
-## 37. 遗留 / 待办
+## 37. 切片 32：Alpha 神装镶嵌芯片（`cs_alphaEquip_inlay_diamond 0x4913 → 0x4914`）
+
+### 反编译 / 配表取证
+
+- `PM_AlphaGerManager::cs_alphaEquip_inlay_diamond @0x12adf28`（248 bytes，callers=1
+  `PM_NodeAlphaEquipItemUnit::onButtonClick1 @0x1a3e984`）写请求体
+  `{u64 equipUID, u8 slot, u64 diamondUID}`（`WriteUINT8(0), WriteUINT16(0x4913),
+  WriteUINT64, WriteUINT8, WriteUINT64`），并把应答命令设为 `0x4914`。
+  调用点按 `ItemData+0x2f8` 槽位分支：`0x27..0x2c` 为神装本体的六个装备槽，
+  `0x2d..0x2f` 为神装上的三个芯片槽，`PM_LayerGeneralItemList::getDiamondEquipUID`
+  与 `getItemPos` 分别给出目标装备与芯片 UID。
+- `PM_AlphaGerManager::sc_alphaEquip_inlay_diamond @0x12aec9c`（1400 bytes）挂在
+  `PM_AlphaGerManager::onServerMsgRecv` 的 `0x4914` 分支，固定读六个字段：
+  `u8 status`（`this+0x20`）、`u64 equipUID`（`+0x18`）、`u8 slot`（`+0x21`）、
+  `u64 diamondUID`（`+0x28`）、`u64 oldDiamondUID`（`+0x30`）、
+  `u64 oldEquipUID`（栈上 `local_18`）。仅 `status == 0` 时执行客户端状态同步：
+  从 `oldEquipUID` 的芯片列表（`ItemData+0x88`）删掉 `diamondUID`；在目标装备的同
+  列表中按 `slot` 找到旧芯片并清其 `ItemData` 的 `gerID` / `worlRankTeamGerID`，
+  再把该槽 `diamondUID` 换成新芯片；最后把目标装备的 `gerID` / `worlRankTeamGerID`
+  复制到新芯片的 `ItemData`。`status == 1/2` 用 `TK_Message::showMessage` 提示，
+  其它非零值不同步。
+- `TK_ItemDiamond::Read @0x1d91894` 为 `u8 slotIndex` + `u64 diamondUID`；客户端
+  `ItemData::ReadFromAlphaEquipSteam`（切片 31 已对齐）按
+  `u16 count + count × (u8 slot, u64 diamondUID)` 读取芯片列表。
+- `xml/diamond_choose`（TSV `equip / diamond1`）给出六条唯一映射：
+  `125→131, 128→132, 126→133, 127→134, 129→135, 130→136`；
+  `xml/item/item` 中 Type 125..130 是神装、131..136 是改造芯片。
+  `xml/item/diamond_quality` 的 id/star 只影响强化成本，不影响本切片槽位合法性。
+
+### 实现
+
+- `Role` 新增 `item_alpha_diamonds`：`equip_item_id -> array<u32, 3>`
+  （槽位 `0x2d..0x2f`，`0` 表示空），`AlphaEquipDiamondAt / AlphaEquipDiamondOwner /
+  SetAlphaEquipDiamond` 维护“一个芯片全局只在一个槽”并清空空行；
+  `Role::ConsumeItem` 在整栈耗尽时同步删除对应装备行与引用该芯片的槽位
+  （与既有装备状态清理一致）。
+- `Catalog` 解析 `xml/diamond_choose` 到 `alpha_diamond_choose_`，提供
+  `AlphaDiamondTypeForEquip(type)` / `alpha_diamond_choose_count()`。
+- schema v73 新增幂等表 `item_alpha_diamond(role_id, equip_item_id, slot,
+  diamond_item_id)`，主键 `(role_id, equip_item_id, slot)` + 唯一约束
+  `(role_id, diamond_item_id)`；`SaveItemAlphaDiamonds` 在 `SaveRole` 同一事务内
+  DELETE + INSERT 全表，`LoadItemAlphaDiamonds` 清理越界槽位、无主/自引用/重复芯片
+  行并标脏；v72→v73 用 `CREATE TABLE IF NOT EXISTS`。
+- `World::OnAlphaEquipInlayDiamond`：请求校验顺序为装备存在且 Type 125..130 →
+  槽位 `0x2d..0x2f` → 芯片存在且 Type 131..136 → 芯片类型匹配
+  `AlphaDiamondTypeForEquip(装备Type)`；状态 `0` 成功、`1` 非法装备/槽位、`2` 非法芯片/
+  类型不匹配、`3` 保存失败（内存快照回滚）。应答固定输出
+  `{u8 status, u64 equipUID, u8 slot, u64 diamondUID, u64 oldDiamondUID,
+  u64 oldEquipUID}`；`oldDiamondUID` 是目标槽原芯片，`oldEquipUID` 是请求芯片原先
+  所在的装备（未镶嵌时为 0）。
+- `WriteAlphaEquipData`（`0x4910` 背包列表）改为输出神装三个槽位中的真实芯片
+  `(slot, diamondUID)` 行；已镶嵌芯片自身的 ItemData 行在装备处于 `role.equips`
+  时继承该装备的 `gerID/pos`，未装备或未镶嵌为 0/0。
+- `frame.hpp` `ResponseCommandFor` 显式登记 `0x4913 → 0x4914`。
+
+### 验证
+
+- `vertical_slice.py` 新增 1 条（共 **533 PASS**）：账号 `s32ae32` 领取
+  40001/40003 与 41001/41007/41003；验证非神装装备、越界槽 `0x30`、缺失装备回 1，
+  缺失芯片、剑/盾芯片类型互换回 2 且不改状态；成功镶嵌 41001→40001 槽 `0x2d`、
+  同槽替换 41007（回显 oldDiamond=41001）、移槽 `0x2e`（回显 oldEquip=40001）、
+  40003 槽 `0x2f` 镶 41003；最后用 `cs_item_up_equip 0x2973` 把 40001 装到精灵
+  槽位 `0x27`，断言 `0x4910` 中剑与已镶芯片都带该 gerID/pos，另一枚未镶嵌芯片保持 0。
+- `persistence_check.py` phase 116（3 条，共 **436 PASS**）：真实落库
+  `item_alpha_diamond` 两行、拒绝路径不写库；SIGKILL 后 `0x4910` 两枚芯片仍在且
+  DB 行与 schema v73 保持；随后删除该表并回拨 `PRAGMA user_version=72` 启动，
+  断言自动迁移重建空表、`item` 行仍保留、`0x4910` 回 4 件无芯片。
+- `src/main.cpp` self-test 增加 `ResponseCommandFor(0x4913)==0x4914` 断言与
+  `xml/diamond_choose` 六行 fixture，并断言六个映射与未知 Type 返回 0。
+- `stub_report --no-log`：**342 implemented / 914 stubs**（较切片 31 减少 1 条）。
+
+- 参见 `M7_PERSISTENCE.md`（v73 `item_alpha_diamond`、phase 116）。
+
+## 38. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 915 条协议桩只登记、不批量实施。
+- B8 剩余 914 条协议桩只登记、不批量实施。

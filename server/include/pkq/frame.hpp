@@ -191,6 +191,10 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // (+3, the IM->ItemManager full parser). Listed explicitly so the pair and
     // ItemManager::onServerMsgRecv's 0x4910 route cannot drift.
     case 0x490D: return 0x4910;  // cs_alphaEquip_bagList -> 0x4910
+    // Alpha equipment diamond inlay (PM_AlphaGerManager): keeps the normal +1
+    // pair (0x4913 -> 0x4914), listed explicitly so the socket protocol cannot
+    // drift.
+    case 0x4913: return 0x4914;  // cs_alphaEquip_inlay_diamond -> 0x4914
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,
     // listed explicitly so the manager's signed-char dispatch stays in lockstep.
     case 0x4212: return 0x4213;  // cs_dSign_draw -> sc_dSign_draw

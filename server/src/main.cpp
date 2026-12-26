@@ -615,6 +615,8 @@ int SelfTest() {
          "cs_alphaGer_up_enormous_exp reply is 0x48C8");
   expect(pkq::ResponseCommandFor(0x490D) == 0x4910,
          "cs_alphaEquip_bagList reply is 0x4910");
+  expect(pkq::ResponseCommandFor(0x4913) == 0x4914,
+         "cs_alphaEquip_inlay_diamond reply is 0x4914");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
@@ -1999,7 +2001,21 @@ int SelfTest() {
                  "</Item>"
                  "<Item Id=\"33108\" Type=\"19\" Star=\"5\" Cost=\"250\" "
                  "Name=\"奖杯\"/>"
+                 "<Item Id=\"40001\" Type=\"125\" Star=\"8\" "
+                 "Cost=\"100\" Name=\"光辉大剑\"/>"
+                 "<Item Id=\"41001\" Type=\"131\" Star=\"2\" "
+                 "Cost=\"100\" Name=\"A型改造芯片(普通)\"/>"
                  "</Items>\n";
+        std::ofstream diamond_choose(fixture / "xml/diamond_choose");
+        diamond_choose << "equip\tdiamond1\n"
+                          "装备类型\t对应类型\n"
+                          "INT\tINT\n"
+                          "125\t131\n"
+                          "128\t132\n"
+                          "126\t133\n"
+                          "127\t134\n"
+                          "129\t135\n"
+                          "130\t136\n";
         std::ofstream goods(fixture / "xml/shop/goods");
         for (uint32_t i = 0; i < 8; ++i) {
           goods << "<GoodsItem GoodsID = \"" << (12001 + i)
@@ -2088,6 +2104,14 @@ int SelfTest() {
                  catalog.FindItem(33107)->attributes[1].type == 103 &&
                  catalog.FindItem(33107)->attributes[1].value == 25 &&
                  catalog.FindItem(33108)->attributes.empty() &&
+                 catalog.alpha_diamond_choose_count() == 6 &&
+                 catalog.AlphaDiamondTypeForEquip(125) == 131 &&
+                 catalog.AlphaDiamondTypeForEquip(128) == 132 &&
+                 catalog.AlphaDiamondTypeForEquip(126) == 133 &&
+                 catalog.AlphaDiamondTypeForEquip(127) == 134 &&
+                 catalog.AlphaDiamondTypeForEquip(129) == 135 &&
+                 catalog.AlphaDiamondTypeForEquip(130) == 136 &&
+                 catalog.AlphaDiamondTypeForEquip(19) == 0 &&
                  catalog.GerSalePrice(2) == 500 &&
                  catalog.GerSalePrice(9) == 500 &&
                  catalog.GerSalePrice(1) == 0 &&

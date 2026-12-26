@@ -120,6 +120,30 @@ bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
     if (item_formation_refines.erase(item_id) != 0) {
       item_formation_refines_dirty = true;
     }
+    bool alpha_diamonds_changed =
+        item_alpha_diamonds.erase(item_id) != 0;
+    for (auto it = item_alpha_diamonds.begin();
+         it != item_alpha_diamonds.end();) {
+      for (uint32_t& id : it->second.diamond_ids) {
+        if (id == item_id) {
+          id = 0;
+          alpha_diamonds_changed = true;
+        }
+      }
+      bool any = false;
+      for (uint32_t id : it->second.diamond_ids) {
+        if (id != 0) {
+          any = true;
+          break;
+        }
+      }
+      if (!any) {
+        it = item_alpha_diamonds.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (alpha_diamonds_changed) item_alpha_diamonds_dirty = true;
   }
   return true;
 }

@@ -1364,6 +1364,15 @@ class Catalog {
     const auto it = items_.find(id);
     return it == items_.end() ? nullptr : &it->second;
   }
+  // `xml/diamond_choose` (equip -> diamond1): Type 125..130 Alpha equipment
+  // accepts only the mapped 131..136 modification chip type. 0 = unknown.
+  [[nodiscard]] uint16_t AlphaDiamondTypeForEquip(uint16_t equip_type) const {
+    const auto it = alpha_diamond_choose_.find(equip_type);
+    return it == alpha_diamond_choose_.end() ? 0 : it->second;
+  }
+  [[nodiscard]] size_t alpha_diamond_choose_count() const {
+    return alpha_diamond_choose_.size();
+  }
   // M41 diamond combine (`cs_diamond_combine` 0x5462).
   [[nodiscard]] const SkillStoneProto* FindSkillStone(uint32_t id) const {
     const auto it = skill_stones_.find(id);
@@ -2187,6 +2196,10 @@ class Catalog {
   std::unordered_map<uint32_t, ShopBoxProto> shop_boxes_;
   std::unordered_map<uint32_t, ItemProto> items_;
   std::unordered_map<uint16_t, std::vector<uint32_t>> items_by_type_;
+  // `xml/diamond_choose` (`equip`, `diamond1`): Alpha equipment type -> the
+  // chip type it accepts (125->131, 128->132, 126->133, 127->134, 129->135,
+  // 130->136).
+  std::unordered_map<uint16_t, uint16_t> alpha_diamond_choose_;
   std::unordered_map<uint32_t, SkillStoneProto> skill_stones_;
   std::array<std::unordered_map<uint16_t, ExclusiveEquipLevelProto>, 8>
       exclusive_equip_levels_;

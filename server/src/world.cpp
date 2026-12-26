@@ -2241,6 +2241,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAlphaEquipBagList:
       OnAlphaEquipBagList(session, in, out);
       break;
+    case kCmdAlphaEquipInlayDiamond:
+      OnAlphaEquipInlayDiamond(session, in, out);
+      break;
     case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
     case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
     case kCmdFormationEffect: OnFormationEffect(session, in, out); break;
@@ -3193,8 +3196,9 @@ void World::WriteAlphaEquipData(const Role& role, const ItemStack& stack,
       catalog_ == nullptr ? nullptr : catalog_->FindItem(stack.item_id);
   // ItemData::ReadFromAlphaEquipSteam @0x1da9418 with param_2=true (the caller
   // supplied the u64 uid). Base attributes go through the identity
-  // serverAlphaAttrToClientAttr code table (101..116). Diamonds, alpha rank,
-  // alpha soul and mini tails are not persisted yet and stay empty.
+  // serverAlphaAttrToClientAttr code table (101..116). Diamond socket rows come
+  // from item_alpha_diamond; alpha rank, alpha soul and mini tails are not
+  // persisted yet and stay empty.
   out->WriteU16(static_cast<uint16_t>(stack.item_id));
   out->WriteU16(role.ItemLevel(stack.item_id));
   out->WriteU64(role.ItemExp(stack.item_id));
@@ -3205,6 +3209,20 @@ void World::WriteAlphaEquipData(const Role& role, const ItemStack& stack,
       it != role.equips.end()) {
     ger_id = it->second.ger_id;
     pos = it->second.pos;
+  } else if (proto != nullptr &&
+             proto->type >= kAlphaEquipDiamondTypeMin &&
+             proto->type <= kAlphaEquipDiamondTypeMax) {
+    // Mounted diamonds inherit the owning equipment's ItemData gerID/pos
+    // (ItemData::setItemGerID/setItemPos propagate it the other way on the
+    // client when an equipment row is loaded).
+    const auto owner = role.AlphaEquipDiamondOwner(stack.item_id);
+    if (owner.first != 0) {
+      if (const auto it = role.equips.find(owner.first);
+          it != role.equips.end()) {
+        ger_id = it->second.ger_id;
+        pos = it->second.pos;
+      }
+    }
   }
   out->WriteU64(ger_id);
   out->WriteU8(pos);
@@ -3219,7 +3237,21 @@ void World::WriteAlphaEquipData(const Role& role, const ItemStack& stack,
       out->WriteU64(attr.value);
     }
   }
-  out->WriteU16(0);  // diamond count (TK_ItemDiamond rows: u8 + u64 each)
+  std::vector<std::pair<uint8_t, uint64_t>> diamonds;
+  if (proto != nullptr && proto->type >= kAlphaEquipGearTypeMin &&
+      proto->type <= kAlphaEquipGearTypeMax) {
+    for (uint8_t slot = kAlphaEquipDiamondSlotMin;
+         slot <= kAlphaEquipDiamondSlotMax; ++slot) {
+      const uint32_t diamond_id = role.AlphaEquipDiamondAt(stack.item_id, slot);
+      if (diamond_id == 0 || role.FindItem(diamond_id) == nullptr) continue;
+      diamonds.emplace_back(slot, static_cast<uint64_t>(diamond_id));
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(diamonds.size()));
+  for (const auto& [slot, diamond_id] : diamonds) {
+    out->WriteU8(slot);  // TK_ItemDiamond::Read: slotIndex + diamondUID
+    out->WriteU64(diamond_id);
+  }
   out->WriteU16(0);  // 0x66 alphaRank
   out->WriteU16(0);  // 0x90 alpha-rank attribute count
   out->WriteU16(0);  // 0x68 alphaSoulID
@@ -23258,6 +23290,79 @@ void World::OnAlphaEquipBagList(SessionState* session, SerBuffer* in,
   std::printf("[world] alphaEquip bag_list role=%lld rows=%zu\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               alpha_items.size());
+}
+
+void World::OnAlphaEquipInlayDiamond(SessionState* session, SerBuffer* in,
+                                      SerBuffer* out) {
+  uint64_t equip_uid = 0;
+  uint8_t slot = 0;
+  uint64_t diamond_uid = 0;
+  const bool parsed = in->ReadU64(&equip_uid) && in->ReadU8(&slot) &&
+                      in->ReadU64(&diamond_uid);
+  Role* role = RoleOf(session);
+  uint8_t status = kAlphaEquipInlayInvalid;
+  uint64_t old_diamond_uid = 0;
+  uint64_t old_equip_uid = 0;
+  if (parsed && role != nullptr && catalog_ != nullptr &&
+      repository_ != nullptr) {
+    const bool ids_valid = equip_uid > 0 && equip_uid <= 0xFFFFFFFFULL &&
+                           diamond_uid > 0 &&
+                           diamond_uid <= 0xFFFFFFFFULL;
+    const uint32_t equip_id =
+        ids_valid ? static_cast<uint32_t>(equip_uid) : 0;
+    const uint32_t diamond_id =
+        ids_valid ? static_cast<uint32_t>(diamond_uid) : 0;
+    const ItemProto* equip_proto =
+        equip_id == 0 ? nullptr : catalog_->FindItem(equip_id);
+    const ItemProto* diamond_proto =
+        diamond_id == 0 ? nullptr : catalog_->FindItem(diamond_id);
+    if (!IsAlphaEquipDiamondSlot(slot) || equip_proto == nullptr ||
+        equip_proto->type < kAlphaEquipGearTypeMin ||
+        equip_proto->type > kAlphaEquipGearTypeMax ||
+        role->FindItem(equip_id) == nullptr) {
+      status = kAlphaEquipInlayInvalid;
+    } else if (diamond_proto == nullptr ||
+               diamond_proto->type < kAlphaEquipDiamondTypeMin ||
+               diamond_proto->type > kAlphaEquipDiamondTypeMax ||
+               role->FindItem(diamond_id) == nullptr ||
+               catalog_->AlphaDiamondTypeForEquip(equip_proto->type) !=
+                   diamond_proto->type) {
+      status = kAlphaEquipInlayBadDiamond;
+    } else {
+      old_diamond_uid =
+          static_cast<uint64_t>(role->AlphaEquipDiamondAt(equip_id, slot));
+      old_equip_uid = static_cast<uint64_t>(
+          role->AlphaEquipDiamondOwner(diamond_id).first);
+      const auto old_diamonds = role->item_alpha_diamonds;
+      const bool old_dirty = role->item_alpha_diamonds_dirty;
+      role->SetAlphaEquipDiamond(equip_id, slot, diamond_id);
+      if (repository_->SaveRole(*role)) {
+        status = kAlphaEquipInlayOk;
+      } else {
+        role->item_alpha_diamonds = old_diamonds;
+        role->item_alpha_diamonds_dirty = old_dirty;
+        status = kAlphaEquipInlayFailed;
+      }
+    }
+  }
+  // PM_AlphaGerManager::sc_alphaEquip_inlay_diamond @0x12aec9c reads the full
+  // fixed record even on a non-zero status.
+  out->WriteU8(status);
+  out->WriteU64(equip_uid);
+  out->WriteU8(slot);
+  out->WriteU64(diamond_uid);
+  out->WriteU64(old_diamond_uid);
+  out->WriteU64(old_equip_uid);
+  std::printf("[world] alphaEquip inlay_diamond role=%lld equip=%llu "
+              "slot=%u diamond=%llu old_diamond=%llu old_equip=%llu "
+              "status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(equip_uid),
+              static_cast<unsigned>(slot),
+              static_cast<unsigned long long>(diamond_uid),
+              static_cast<unsigned long long>(old_diamond_uid),
+              static_cast<unsigned long long>(old_equip_uid),
+              static_cast<unsigned>(status));
 }
 
 void World::OnAlphaGerAttr(SessionState* session, SerBuffer* in,

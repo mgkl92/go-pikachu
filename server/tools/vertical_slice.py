@@ -340,9 +340,17 @@ CMD_ALPHA_GER_UP_ENORMOUS_EXP = 0x48C7
 SC_ALPHA_GER_UP_ENORMOUS_EXP = 0x48C8
 CMD_ALPHA_EQUIP_BAG_LIST = 0x490D
 SC_ALPHA_EQUIP_BAG_LIST = 0x4910
+CMD_ALPHA_EQUIP_INLAY_DIAMOND = 0x4913
+SC_ALPHA_EQUIP_INLAY_DIAMOND = 0x4914
 ALPHA_EQUIP_SWORD = 40001       # Type 125, attrs 101=750 + 103=25
 ALPHA_EQUIP_SHIELD = 40003      # Type 126, attrs 102=7500 + 104=35
 ALPHA_EQUIP_CHIP = 41001        # Type 131 A 型改造芯片, no attrs
+ALPHA_EQUIP_SWORD_CHIP = 41007  # Type 131 A 型改造芯片(稀有)
+ALPHA_EQUIP_SHIELD_CHIP = 41003  # Type 133 C 型改造芯片, shield socket
+ALPHA_EQUIP_INLAY_OK = 0
+ALPHA_EQUIP_INLAY_INVALID = 1
+ALPHA_EQUIP_INLAY_BAD_DIAMOND = 2
+ALPHA_EQUIP_INLAY_FAILED = 3
 ALPHA_EQUIP_SWORD_ATTRS = [(101, 750), (103, 25)]
 ALPHA_EQUIP_SHIELD_ATTRS = [(102, 7500), (104, 35)]
 ALPHA_GER_TYPE = 38010          # 8-star super spirit in xml/supergeneral
@@ -2124,6 +2132,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_ALPHA_GER_UP_ENORMOUS_EXP:
                          SC_ALPHA_GER_UP_ENORMOUS_EXP,
                      CMD_ALPHA_EQUIP_BAG_LIST: SC_ALPHA_EQUIP_BAG_LIST,
+                     CMD_ALPHA_EQUIP_INLAY_DIAMOND:
+                         SC_ALPHA_EQUIP_INLAY_DIAMOND,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3505,6 +3515,20 @@ def alpha_equip_bag_list(client: "Client") -> tuple[list[dict], bool]:
         }
         rows.append(row)
     return rows, r.pos == len(r.data)
+
+
+def alpha_equip_inlay_diamond(client: "Client", equip_uid: int, slot: int,
+                              diamond_uid: int
+                              ) -> tuple[int, int, int, int, int, int, bool]:
+    """cs_alphaEquip_inlay_diamond 0x4913 -> 0x4914 fixed six-field reply."""
+    reply = client.call(CMD_ALPHA_EQUIP_INLAY_DIAMOND,
+                        struct.pack(">QBQ", equip_uid, slot, diamond_uid))
+    assert reply.cmd == SC_ALPHA_EQUIP_INLAY_DIAMOND, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status, out_equip, out_slot = r.u8(), r.u64(), r.u8()
+    out_diamond, old_diamond, old_equip = r.u64(), r.u64(), r.u64()
+    return (status, out_equip, out_slot, out_diamond, old_diamond, old_equip,
+            r.pos == len(r.data))
 
 
 def alpha_ger_up_fight(client: "Client", ger_uid: int, pos: int,
@@ -17849,6 +17873,141 @@ def run(port: int, account: str) -> bool:
         f"({ae_draw_sword},{ae_draw_shield},{ae_draw_chip}) "
         f"rows={ae_rows}/{ae_rows_done} zero_tail={ae_zero_tail}")
     ae.close()
+
+    # 33. M41 切片 32: Alpha 神装镶嵌改造芯片 (cs_alphaEquip_inlay_diamond
+    # 0x4913 -> 0x4914). Slot is one of 0x2d..0x2f and xml/diamond_choose maps
+    # Type 125..130 to exactly one Type 131..136 chip family.
+    ae32 = login_extra(account + "ae32")
+    ae32_rows0, ae32_rows0_done = alpha_equip_bag_list(ae32)
+    ae32_draws = [
+        mail_draw(ae32, mail_grant(
+            ae32, MAIL_BOX, MAIL_TID, "ae32 sword",
+            ALPHA_EQUIP_SWORD, 1)),
+        mail_draw(ae32, mail_grant(
+            ae32, MAIL_BOX, MAIL_TID, "ae32 shield",
+            ALPHA_EQUIP_SHIELD, 1)),
+        mail_draw(ae32, mail_grant(
+            ae32, MAIL_BOX, MAIL_TID, "ae32 chip a",
+            ALPHA_EQUIP_CHIP, 1)),
+        mail_draw(ae32, mail_grant(
+            ae32, MAIL_BOX, MAIL_TID, "ae32 chip b",
+            ALPHA_EQUIP_SWORD_CHIP, 1)),
+        mail_draw(ae32, mail_grant(
+            ae32, MAIL_BOX, MAIL_TID, "ae32 chip c",
+            ALPHA_EQUIP_SHIELD_CHIP, 1)),
+    ]
+    ae32_bad_equip = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_CHIP, 0x2D, ALPHA_EQUIP_SWORD)
+    ae32_bad_slot = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_SWORD, 0x30, ALPHA_EQUIP_CHIP)
+    ae32_bad_missing_equip = alpha_equip_inlay_diamond(
+        ae32, 9999, 0x2D, ALPHA_EQUIP_CHIP)
+    ae32_bad_missing_diamond = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_SHIELD, 0x2D, 9999)
+    ae32_bad_type_sword = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_SWORD, 0x2D, ALPHA_EQUIP_SHIELD_CHIP)
+    ae32_bad_type_shield = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_SHIELD, 0x2D, ALPHA_EQUIP_CHIP)
+    ae32_rows_after_refusals, ae32_rows_after_refusals_done = (
+        alpha_equip_bag_list(ae32))
+    ae32_inlay_a = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_SWORD, 0x2D, ALPHA_EQUIP_CHIP)
+    ae32_rows_a, ae32_rows_a_done = alpha_equip_bag_list(ae32)
+    ae32_replace = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_SWORD, 0x2D, ALPHA_EQUIP_SWORD_CHIP)
+    ae32_rows_replace, ae32_rows_replace_done = alpha_equip_bag_list(ae32)
+    ae32_move = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_SWORD, 0x2E, ALPHA_EQUIP_SWORD_CHIP)
+    ae32_rows_move, ae32_rows_move_done = alpha_equip_bag_list(ae32)
+    ae32_shield_inlay = alpha_equip_inlay_diamond(
+        ae32, ALPHA_EQUIP_SHIELD, 0x2F, ALPHA_EQUIP_SHIELD_CHIP)
+    ae32_rows_final, ae32_rows_final_done = alpha_equip_bag_list(ae32)
+    ae32_by_final = {row["item_id"]: row for row in ae32_rows_final}
+    ae32_owner_info = Reader(ae32.call(CMD_GER_INFO).payload)
+    ae32_owner_info.u16(); ae32_owner_info.u16(); ae32_owner_info.u16()
+    ae32_owner_ger = read_ger_record(ae32_owner_info)["ger_id"]
+    ae32_equip_status, _, _, _, ae32_equip_ok = item_up_equip(
+        ae32, ae32_owner_ger, 0x27, ALPHA_EQUIP_SWORD)
+    ae32_rows_equipped, ae32_rows_equipped_done = alpha_equip_bag_list(ae32)
+    ae32_by_equipped = {row["item_id"]: row for row in ae32_rows_equipped}
+    failures += not step(
+        "M41 cs_alphaEquip_inlay_diamond 0x4913 validates gear/slot/chip "
+        "type, stores one chip per socket, replaces and moves chips with the "
+        "old owner echoed, and diamonds inherit the equipped gear ger/pos",
+        ae32_rows0 == [] and ae32_rows0_done and ae32_draws == [1, 1, 1, 1, 1]
+        and ae32_bad_equip == (ALPHA_EQUIP_INLAY_INVALID, ALPHA_EQUIP_CHIP,
+                               0x2D, ALPHA_EQUIP_SWORD, 0, 0, True)
+        and ae32_bad_slot == (ALPHA_EQUIP_INLAY_INVALID, ALPHA_EQUIP_SWORD,
+                              0x30, ALPHA_EQUIP_CHIP, 0, 0, True)
+        and ae32_bad_missing_equip == (
+            ALPHA_EQUIP_INLAY_INVALID, 9999, 0x2D, ALPHA_EQUIP_CHIP,
+            0, 0, True)
+        and ae32_bad_missing_diamond == (
+            ALPHA_EQUIP_INLAY_BAD_DIAMOND, ALPHA_EQUIP_SHIELD, 0x2D,
+            9999, 0, 0, True)
+        and ae32_bad_type_sword == (
+            ALPHA_EQUIP_INLAY_BAD_DIAMOND, ALPHA_EQUIP_SWORD, 0x2D,
+            ALPHA_EQUIP_SHIELD_CHIP, 0, 0, True)
+        and ae32_bad_type_shield == (
+            ALPHA_EQUIP_INLAY_BAD_DIAMOND, ALPHA_EQUIP_SHIELD, 0x2D,
+            ALPHA_EQUIP_CHIP, 0, 0, True)
+        and ae32_rows_after_refusals_done
+        and all(row.get("diamonds") == []
+                for row in ae32_rows_after_refusals)
+        and ae32_inlay_a == (ALPHA_EQUIP_INLAY_OK, ALPHA_EQUIP_SWORD,
+                             0x2D, ALPHA_EQUIP_CHIP, 0, 0, True)
+        and ae32_rows_a_done
+        and {r["item_id"]: r["diamonds"]
+             for r in ae32_rows_a}.get(ALPHA_EQUIP_SWORD)
+        == [(0x2D, ALPHA_EQUIP_CHIP)]
+        and ae32_replace == (ALPHA_EQUIP_INLAY_OK, ALPHA_EQUIP_SWORD,
+                             0x2D, ALPHA_EQUIP_SWORD_CHIP,
+                             ALPHA_EQUIP_CHIP, 0, True)
+        and ae32_rows_replace_done
+        and {r["item_id"]: r["diamonds"]
+             for r in ae32_rows_replace}.get(ALPHA_EQUIP_SWORD)
+        == [(0x2D, ALPHA_EQUIP_SWORD_CHIP)]
+        and ae32_move == (ALPHA_EQUIP_INLAY_OK, ALPHA_EQUIP_SWORD,
+                          0x2E, ALPHA_EQUIP_SWORD_CHIP,
+                          0, ALPHA_EQUIP_SWORD, True)
+        and ae32_rows_move_done
+        and {r["item_id"]: r["diamonds"]
+             for r in ae32_rows_move}.get(ALPHA_EQUIP_SWORD)
+        == [(0x2E, ALPHA_EQUIP_SWORD_CHIP)]
+        and ae32_shield_inlay == (
+            ALPHA_EQUIP_INLAY_OK, ALPHA_EQUIP_SHIELD, 0x2F,
+            ALPHA_EQUIP_SHIELD_CHIP, 0, 0, True)
+        and ae32_rows_final_done
+        and ae32_by_final.get(ALPHA_EQUIP_SWORD, {}).get("diamonds")
+        == [(0x2E, ALPHA_EQUIP_SWORD_CHIP)]
+        and ae32_by_final.get(ALPHA_EQUIP_SHIELD, {}).get("diamonds")
+        == [(0x2F, ALPHA_EQUIP_SHIELD_CHIP)]
+        and ae32_by_final.get(ALPHA_EQUIP_CHIP, {}).get("diamonds") == []
+        and ae32_by_final.get(ALPHA_EQUIP_CHIP, {}).get("ger_id") == 0
+        and ae32_equip_ok and ae32_equip_status == 1
+        and ae32_rows_equipped_done
+        and ae32_by_equipped.get(ALPHA_EQUIP_SWORD, {}).get("ger_id")
+        == ae32_owner_ger
+        and ae32_by_equipped.get(ALPHA_EQUIP_SWORD, {}).get("pos") == 0x27
+        and ae32_by_equipped.get(ALPHA_EQUIP_SWORD_CHIP, {}).get("ger_id")
+        == ae32_owner_ger
+        and ae32_by_equipped.get(ALPHA_EQUIP_SWORD_CHIP, {}).get("pos")
+        == 0x27
+        and ae32_by_equipped.get(ALPHA_EQUIP_SHIELD_CHIP, {}).get("ger_id")
+        == 0,
+        f"draws={ae32_draws} rows0={ae32_rows0}/{ae32_rows0_done} "
+        f"bad=({ae32_bad_equip},{ae32_bad_slot},"
+        f"{ae32_bad_missing_equip},{ae32_bad_missing_diamond},"
+        f"{ae32_bad_type_sword},{ae32_bad_type_shield}) "
+        f"refused={ae32_rows_after_refusals}/{ae32_rows_after_refusals_done} "
+        f"inlays=({ae32_inlay_a},{ae32_replace},{ae32_move},"
+        f"{ae32_shield_inlay}) rows_a={ae32_rows_a}/{ae32_rows_a_done} "
+        f"rows_replace={ae32_rows_replace}/{ae32_rows_replace_done} "
+        f"rows_move={ae32_rows_move}/{ae32_rows_move_done} "
+        f"rows_final={ae32_rows_final}/{ae32_rows_final_done} "
+        f"equip=({ae32_equip_status},{ae32_equip_ok}) "
+        f"rows_equipped={ae32_rows_equipped}/{ae32_rows_equipped_done}")
+    ae32.close()
 
     viewer.close()
     client.close()

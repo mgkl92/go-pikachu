@@ -1695,6 +1695,31 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       items_by_type_[item.type].push_back(item.id);
       items_[item.id] = std::move(item);
     }
+    // M41 Alpha equipment diamond sockets (slice 32): xml/diamond_choose maps
+    // the six Type 125..130 equipments to their accepted 131..136 chip types.
+    {
+      const std::string text = ReadFile(decoded_dir + "/xml/diamond_choose");
+      const TsvTable table = ParseTsv(text);
+      const int equip_col = table.ColumnIndex("equip");
+      const int diamond_col = table.ColumnIndex("diamond1");
+      if (equip_col >= 0 && diamond_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(equip_col) ||
+              row.size() <= static_cast<size_t>(diamond_col)) {
+            continue;
+          }
+          const uint32_t equip = ToU32(&row[static_cast<size_t>(equip_col)]);
+          const uint32_t diamond =
+              ToU32(&row[static_cast<size_t>(diamond_col)]);
+          if (equip == 0 || equip > 0xFFFF || diamond == 0 ||
+              diamond > 0xFFFF) {
+            continue;
+          }
+          alpha_diamond_choose_[static_cast<uint16_t>(equip)] =
+              static_cast<uint16_t>(diamond);
+        }
+      }
+    }
     // M41 日常奖励面板: xml/item/reward_daily (`reward id`) and
     // xml/item/reward_title (`reward Id`) share `<values type value number>`
     // rows. Type 1 is an item/currency, type 2 a spirit template.
