@@ -1858,7 +1858,50 @@
   保留物品、持久化 rank20 的满阶查询/0x4910 双倍模板属性与 rankUp 拒绝。
 - schema **v74**、`stub_report --no-log`：**347 implemented / 909 stubs**。
 
-## 42. 遗留 / 待办
+## 42. 切片 37：Alpha 神装卸下（`cs_alphaEquip_down_equip_pos 0x4922 → 0x4923`）
+
+### 反编译 / 协议取证
+
+- `PM_AlphaGerManager::cs_alphaEquip_down_equip_pos @0x12ae678` 构造
+  `{u8 0, u16 0x4922, u64 gerUID, u8 pos, u8 mode}`，应答 `this+0x20 = 0x4923`；
+  发包前校验 `TK_GerManager::getGerDataByUID` 存在、
+  `getGerTempleteByID(getGerTypeID).getGerStar()==8`。三个 caller
+  （`PM_NodeAncientMythDetail::onDownEquip`、`ItemManager::cs_item_down_equip`、
+  `PM_AlphaGerManager::cs_alphaEquip_down_equip`）均传 `mode=1`；`cs_item_down_equip`
+  在返回 0 时回退到 `0x2971 cs_item_down_equip`。
+- `PM_AlphaGerManager::sc_alphaEquip_down_equip @0x12b0088`（564 bytes）先读
+  `{u8 status}`，**仅 status==0** 再读 `{u64 gerID, u64 itemUID, u8 pos,
+  u8 mode}`；随后校验 `getItemGerID()==gerID`、`getItemPos()==pos` 且 gerID!=0，
+  在 `TK_TeamData` 8 槽中按 GerID 找到槽位并 `equipDownByItemUID`，清空
+  `ItemData::gerID/pos` 并 `sendTheDataToArray`。`mode 2` 在客户端走独立的
+  `PM_WorldRankMatchManager` largefight 状态，未建模。
+
+### 实现
+
+- 新增 `World::OnAlphaEquipDownEquip`：解析 `{u64 gerUID,u8 pos,u8 mode}`，
+  校验本人 Ger、模板存在且 8 星、`mode==1`；在 `role.equips` 查找匹配
+  `(gerID,pos)` 且在背包存在的装备记录，快照 `equips/equips_dirty` 后删除并
+  `SaveRole`，失败回滚。状态：0 成功 / 1 非法请求或精灵非本人/非 8 星 /
+  2 该槽位无装备 / 3 mode 非 1 或保存失败。
+- 应答与客户端条件读取一致：失败只写 `{u8 status}`；成功写
+  `{u8 status, u64 gerUID, u64 itemUID, u8 pos, u8 mode}`。
+- `frame.hpp` 显式登记 `0x4922→0x4923`，`world.cpp` dispatch 接入；不新增
+  schema，复用既有 `role.equips`/`item_equip`。
+
+### 验证
+
+- `src/main.cpp` self-test 增加 `ResponseCommandFor(0x4922)==0x4923`。
+- `vertical_slice.py` 新增 1 条（共 **538 PASS**）：账号 `ae37` 验证未知精灵、
+  非 8 星初始精灵、mode 0、空槽拒绝不改 `item_equip`；上装剑/盾/图腾/迷你后逐项
+  卸下并回显 ger/item/pos/mode，重复卸下回 2，mode 2 回 3 不改状态，
+  `0x4910` 显示对应物品 `ger_id=0/pos=0`。
+- `persistence_check.py` 新增 phase 121（5 条，共 **453 PASS**）：拒绝路径不写库，
+  四件神装落 `item_equip`，卸剑后 DB 只删剑行且 SIGKILL 保留，mode 2 不改状态，
+  再卸盾/图腾/迷你后 `item_equip` 仅余基线行、五件物品仍在 `item` 表、
+  schema 保持 v74。
+- `stub_report --no-log`：**348 implemented / 908 stubs**。
+
+## 43. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；

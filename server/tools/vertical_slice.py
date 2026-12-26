@@ -357,6 +357,12 @@ CMD_ALPHA_EQUIP_ALPHA_RANK = 0x491E
 SC_ALPHA_EQUIP_ALPHA_RANK = 0x491F
 CMD_ALPHA_EQUIP_ALPHA_RANK_UP = 0x4920
 SC_ALPHA_EQUIP_ALPHA_RANK_UP = 0x4921
+CMD_ALPHA_EQUIP_DOWN_EQUIP = 0x4922
+SC_ALPHA_EQUIP_DOWN_EQUIP = 0x4923
+ALPHA_EQUIP_DOWN_OK = 0
+ALPHA_EQUIP_DOWN_INVALID = 1
+ALPHA_EQUIP_DOWN_NO_ITEM = 2
+ALPHA_EQUIP_DOWN_FAILED = 3
 ALPHA_EQUIP_ALPHA_RANK_UP_OK = 1
 ALPHA_EQUIP_ALPHA_RANK_UP_FAILED = 2
 ALPHA_EQUIP_ALPHA_RANK_UP_INVALID = 3
@@ -2177,6 +2183,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                          SC_ALPHA_EQUIP_ALPHA_RANK,
                      CMD_ALPHA_EQUIP_ALPHA_RANK_UP:
                          SC_ALPHA_EQUIP_ALPHA_RANK_UP,
+                     CMD_ALPHA_EQUIP_DOWN_EQUIP:
+                         SC_ALPHA_EQUIP_DOWN_EQUIP,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3677,6 +3685,28 @@ def alpha_equip_up_equip(client: "Client", ger_uid: int, pos: int,
     status, out_ger, out_pos = r.u8(), r.u64(), r.u8()
     out_item, out_mode = r.u64(), r.u8()
     return (status, out_ger, out_pos, out_item, out_mode,
+            r.pos == len(r.data))
+
+
+def alpha_equip_down_equip(client: "Client", ger_uid: int, pos: int,
+                           mode: int = 1
+                           ) -> tuple[int, int | None, int | None,
+                                      int | None, int | None, bool]:
+    """cs_alphaEquip_down_equip_pos 0x4922 -> 0x4923.
+
+    sc_alphaEquip_down_equip reads only status unless it is 0, then the echoed
+    {gerUID, itemUID, pos, mode}. Failed replies therefore carry one byte.
+    """
+    reply = client.call(CMD_ALPHA_EQUIP_DOWN_EQUIP,
+                        struct.pack(">QBB", ger_uid, pos, mode))
+    assert reply.cmd == SC_ALPHA_EQUIP_DOWN_EQUIP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    if status != ALPHA_EQUIP_DOWN_OK:
+        return status, None, None, None, None, r.pos == len(r.data)
+    out_ger, out_item = r.u64(), r.u64()
+    out_pos, out_mode = r.u8(), r.u8()
+    return (status, out_ger, out_item, out_pos, out_mode,
             r.pos == len(r.data))
 
 
@@ -18678,6 +18708,171 @@ def run(port: int, account: str) -> bool:
         f"query_final={ae36_query_final} final={ae36_rows_final}/"
         f"{ae36_rows_final_done}")
     ae36.close()
+
+    # 37. M41 切片 37: Alpha 神装卸下 (cs_alphaEquip_down_equip_pos
+    # 0x4922 -> 0x4923). Request {u64 gerUID, u8 pos, u8 mode}; only status 0
+    # echoes {gerUID, itemUID, pos, mode}. The client routes any 8-star
+    # spirit's equipment here, so the handler clears the matching item_equip
+    # record. mode 2 belongs to the unmodeled world-rank team and is refused.
+    ae37 = login_extra(account + "ae37")
+    ae37_records0 = all_ger_records(ae37)
+    ae37_starter_uid = ae37_records0[0]["ger_id"] if ae37_records0 else 0
+    ae37_starter_star = (ae37_records0[0]["star"]
+                         if ae37_records0 else 0)
+    ae37_rows0, ae37_rows0_done = alpha_equip_bag_list(ae37)
+    ae37_equips0 = item_equips(ae37)
+    ae37_base_map = {row["uid"]: (row["ger_id"], row["pos"])
+                     for row in ae37_equips0}
+    ae37_draw_ger = mail_draw(ae37, mail_grant(
+        ae37, MAIL_BOX, MAIL_TID, "ae37 alpha ger", 0, 0,
+        ALPHA_GER_TYPE, 1))
+    ae37_records = all_ger_records(ae37)
+    ae37_alpha = next((g for g in ae37_records
+                       if g["type_id"] == ALPHA_GER_TYPE), None)
+    ae37_uid = ae37_alpha["ger_id"] if ae37_alpha else 0
+    ae37_draws = [
+        mail_draw(ae37, mail_grant(
+            ae37, MAIL_BOX, MAIL_TID, "ae37 sword",
+            ALPHA_EQUIP_SWORD, 1)),
+        mail_draw(ae37, mail_grant(
+            ae37, MAIL_BOX, MAIL_TID, "ae37 shield",
+            ALPHA_EQUIP_SHIELD, 1)),
+        mail_draw(ae37, mail_grant(
+            ae37, MAIL_BOX, MAIL_TID, "ae37 totem",
+            ALPHA_EQUIP_TOTEM, 1)),
+        mail_draw(ae37, mail_grant(
+            ae37, MAIL_BOX, MAIL_TID, "ae37 mini",
+            ALPHA_EQUIP_MINI, 1)),
+        mail_draw(ae37, mail_grant(
+            ae37, MAIL_BOX, MAIL_TID, "ae37 chip",
+            ALPHA_EQUIP_CHIP, 1)),
+    ]
+    drain_pushes(ae37)
+    ae37_bad_ger = alpha_equip_down_equip(ae37, 9999, 0x27, 1)
+    ae37_bad_star = alpha_equip_down_equip(
+        ae37, ae37_starter_uid, 0x27, 1)
+    ae37_bad_mode = alpha_equip_down_equip(ae37, ae37_uid, 0x27, 0)
+    ae37_no_item = alpha_equip_down_equip(ae37, ae37_uid, 0x27, 1)
+    ae37_equips_refused = item_equips(ae37)
+    ae37_up_sword = alpha_equip_up_equip(
+        ae37, ae37_uid, 0x27, ALPHA_EQUIP_SWORD, 1)
+    ae37_up_shield = alpha_equip_up_equip(
+        ae37, ae37_uid, 0x28, ALPHA_EQUIP_SHIELD, 1)
+    ae37_up_totem = alpha_equip_up_equip(
+        ae37, ae37_uid, 0x30, ALPHA_EQUIP_TOTEM, 1)
+    ae37_up_totem_move = alpha_equip_up_equip(
+        ae37, ae37_uid, 0x31, ALPHA_EQUIP_TOTEM, 1)
+    ae37_up_mini = alpha_equip_up_equip(
+        ae37, ae37_uid, 0x41, ALPHA_EQUIP_MINI, 1)
+    ae37_equips_eq = item_equips(ae37)
+    ae37_eq_map = {row["uid"]: (row["ger_id"], row["pos"])
+                   for row in ae37_equips_eq}
+    ae37_rows_eq, ae37_rows_eq_done = alpha_equip_bag_list(ae37)
+    ae37_by_eq = {row["item_id"]: row for row in ae37_rows_eq}
+    ae37_no_slot = alpha_equip_down_equip(ae37, ae37_uid, 0x29, 1)
+    ae37_down_sword = alpha_equip_down_equip(ae37, ae37_uid, 0x27, 1)
+    ae37_equips_after_sword = item_equips(ae37)
+    ae37_after_sword_map = {
+        row["uid"]: (row["ger_id"], row["pos"])
+        for row in ae37_equips_after_sword}
+    ae37_again_sword = alpha_equip_down_equip(ae37, ae37_uid, 0x27, 1)
+    ae37_mode2 = alpha_equip_down_equip(ae37, ae37_uid, 0x28, 2)
+    ae37_equips_mode2 = item_equips(ae37)
+    ae37_down_shield = alpha_equip_down_equip(ae37, ae37_uid, 0x28, 1)
+    ae37_down_totem = alpha_equip_down_equip(ae37, ae37_uid, 0x31, 1)
+    ae37_down_mini = alpha_equip_down_equip(ae37, ae37_uid, 0x41, 1)
+    ae37_equips_final = item_equips(ae37)
+    ae37_final_map = {row["uid"]: (row["ger_id"], row["pos"])
+                      for row in ae37_equips_final}
+    ae37_rows_final, ae37_rows_final_done = alpha_equip_bag_list(ae37)
+    ae37_by_final = {row["item_id"]: row for row in ae37_rows_final}
+    failures += not step(
+        "M41 cs_alphaEquip_down_equip_pos 0x4922/0x4923 rejects unknown or "
+        "non-8-star spirits, mode 0/2 and missing slots without touching "
+        "item_equip, clears sword/shield/totem/mini from the 8-star spirit "
+        "one by one with the echoed itemUID and leaves 0x4910 showing ger_id "
+        "0/pos 0",
+        ae37_rows0 == [] and ae37_rows0_done
+        and ae37_draw_ger == 1 and ae37_alpha is not None
+        and ae37_alpha["star"] == 8 and ae37_uid != 0
+        and ae37_starter_star < 8 and ae37_draws == [1, 1, 1, 1, 1]
+        and ae37_bad_ger == (ALPHA_EQUIP_DOWN_INVALID, None, None,
+                             None, None, True)
+        and ae37_bad_star == (ALPHA_EQUIP_DOWN_INVALID, None, None,
+                              None, None, True)
+        and ae37_bad_mode == (ALPHA_EQUIP_DOWN_FAILED, None, None,
+                              None, None, True)
+        and ae37_no_item == (ALPHA_EQUIP_DOWN_NO_ITEM, None, None,
+                             None, None, True)
+        and {row["uid"]: (row["ger_id"], row["pos"])
+             for row in ae37_equips_refused} == ae37_base_map
+        and ae37_up_sword == (ALPHA_EQUIP_UP_OK, ae37_uid, 0x27,
+                              ALPHA_EQUIP_SWORD, 1, True)
+        and ae37_up_shield == (ALPHA_EQUIP_UP_OK, ae37_uid, 0x28,
+                               ALPHA_EQUIP_SHIELD, 1, True)
+        and ae37_up_totem == (ALPHA_EQUIP_UP_OK, ae37_uid, 0x30,
+                              ALPHA_EQUIP_TOTEM, 1, True)
+        and ae37_up_totem_move == (ALPHA_EQUIP_UP_OK, ae37_uid, 0x31,
+                                   ALPHA_EQUIP_TOTEM, 1, True)
+        and ae37_up_mini == (ALPHA_EQUIP_UP_OK, ae37_uid, 0x41,
+                             ALPHA_EQUIP_MINI, 1, True)
+        and ae37_eq_map.get(ALPHA_EQUIP_SWORD) == (ae37_uid, 0x27)
+        and ae37_eq_map.get(ALPHA_EQUIP_SHIELD) == (ae37_uid, 0x28)
+        and ae37_eq_map.get(ALPHA_EQUIP_TOTEM) == (ae37_uid, 0x31)
+        and ae37_eq_map.get(ALPHA_EQUIP_MINI) == (ae37_uid, 0x41)
+        and ae37_rows_eq_done
+        and ae37_by_eq.get(ALPHA_EQUIP_SWORD, {}).get("ger_id") == ae37_uid
+        and ae37_by_eq.get(ALPHA_EQUIP_SWORD, {}).get("pos") == 0x27
+        and ae37_by_eq.get(ALPHA_EQUIP_CHIP, {}).get("ger_id") == 0
+        and ae37_no_slot == (ALPHA_EQUIP_DOWN_NO_ITEM, None, None,
+                             None, None, True)
+        and ae37_down_sword == (ALPHA_EQUIP_DOWN_OK, ae37_uid,
+                                ALPHA_EQUIP_SWORD, 0x27, 1, True)
+        and ALPHA_EQUIP_SWORD not in ae37_after_sword_map
+        and ae37_after_sword_map.get(ALPHA_EQUIP_SHIELD)
+        == (ae37_uid, 0x28)
+        and ae37_after_sword_map.get(ALPHA_EQUIP_TOTEM)
+        == (ae37_uid, 0x31)
+        and ae37_after_sword_map.get(ALPHA_EQUIP_MINI)
+        == (ae37_uid, 0x41)
+        and all(ae37_after_sword_map.get(uid) == slot
+                for uid, slot in ae37_base_map.items())
+        and ae37_again_sword == (ALPHA_EQUIP_DOWN_NO_ITEM, None, None,
+                                 None, None, True)
+        and ae37_mode2 == (ALPHA_EQUIP_DOWN_FAILED, None, None,
+                           None, None, True)
+        and {row["uid"]: (row["ger_id"], row["pos"])
+             for row in ae37_equips_mode2} == ae37_after_sword_map
+        and ae37_down_shield == (ALPHA_EQUIP_DOWN_OK, ae37_uid,
+                                 ALPHA_EQUIP_SHIELD, 0x28, 1, True)
+        and ae37_down_totem == (ALPHA_EQUIP_DOWN_OK, ae37_uid,
+                                ALPHA_EQUIP_TOTEM, 0x31, 1, True)
+        and ae37_down_mini == (ALPHA_EQUIP_DOWN_OK, ae37_uid,
+                               ALPHA_EQUIP_MINI, 0x41, 1, True)
+        and ae37_final_map == ae37_base_map
+        and ae37_rows_final_done
+        and all(ae37_by_final.get(item_id, {}).get("ger_id") == 0
+                for item_id in (ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+                                ALPHA_EQUIP_CHIP))
+        and all(ae37_by_final.get(item_id, {}).get("pos") == 0
+                for item_id in (ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+                                ALPHA_EQUIP_CHIP))
+        and ae37_by_final.get(ALPHA_EQUIP_SWORD, {}).get("attrs")
+        == ALPHA_EQUIP_SWORD_ATTRS,
+        f"ger=({ae37_draw_ger},{ae37_alpha},{ae37_starter_star}) "
+        f"draws={ae37_draws} bad=({ae37_bad_ger},{ae37_bad_star},"
+        f"{ae37_bad_mode},{ae37_no_item}) "
+        f"refused={ae37_equips_refused} up=({ae37_up_sword},"
+        f"{ae37_up_shield},{ae37_up_totem},{ae37_up_totem_move},"
+        f"{ae37_up_mini}) eq_map={ae37_eq_map} "
+        f"rows_eq={ae37_rows_eq}/{ae37_rows_eq_done} "
+        f"no_slot={ae37_no_slot} down={ae37_down_sword} "
+        f"after_sword={ae37_after_sword_map} "
+        f"again={ae37_again_sword} mode2={ae37_mode2} "
+        f"downs=({ae37_down_shield},{ae37_down_totem},{ae37_down_mini}) "
+        f"final={ae37_equips_final} rows_final={ae37_rows_final}/"
+        f"{ae37_rows_final_done}")
+    ae37.close()
 
     viewer.close()
     client.close()

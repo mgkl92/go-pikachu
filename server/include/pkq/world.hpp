@@ -290,6 +290,17 @@ inline constexpr uint8_t kAlphaEquipReinforceFailed = 4;
 inline constexpr uint16_t kCmdAlphaEquipAlphaRank = 0x491E;
 inline constexpr uint16_t kScAlphaEquipAlphaRank = 0x491F;
 inline constexpr uint32_t kAlphaEquipAlphaRankMaterial = 32185;
+// 0x4922 cs_alphaEquip_down_equip_pos {u64 gerUID, u8 pos, u8 mode} -> 0x4923
+// sc_alphaEquip_down_equip: status byte only on failure, and on status 0 the
+// echoed {u64 gerUID, u64 itemUID, u8 pos, u8 mode}. mode 1 is the normal
+// equipped-gear team slot; mode 2 belongs to the separate world-rank largefight
+// team and is refused without touching role.equips.
+inline constexpr uint16_t kCmdAlphaEquipDownEquip = 0x4922;
+inline constexpr uint16_t kScAlphaEquipDownEquip = 0x4923;
+inline constexpr uint8_t kAlphaEquipDownOk = 0;
+inline constexpr uint8_t kAlphaEquipDownInvalid = 1;
+inline constexpr uint8_t kAlphaEquipDownNoItem = 2;
+inline constexpr uint8_t kAlphaEquipDownFailed = 3;
 // cs_alphaEquip_alphaRankUp 0x4920 {u64 itemUID, u16 selectCount,
 // selectCount x {u32 itemID, u16 count}} -> 0x4921.
 // PM_AlphaGerManager::sc_alphaEquip_alphaRankUp @0x12afe24 reads {u8 status,
@@ -3656,6 +3667,8 @@ class World {
                                SerBuffer* out);
   void OnAlphaEquipUpEquip(SessionState* session, SerBuffer* in,
                            SerBuffer* out);
+  void OnAlphaEquipDownEquip(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* out);
