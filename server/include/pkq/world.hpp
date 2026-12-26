@@ -301,6 +301,20 @@ inline constexpr uint8_t kAlphaEquipDownOk = 0;
 inline constexpr uint8_t kAlphaEquipDownInvalid = 1;
 inline constexpr uint8_t kAlphaEquipDownNoItem = 2;
 inline constexpr uint8_t kAlphaEquipDownFailed = 3;
+// cs_alphaEquip_spirit 0x4925 {u64 equipUID, u16 materialItemID} -> 0x4926.
+// PM_AlphaGerManager::sc_alphaEquip_spirit @0x12b02bc reads only {u8 status}
+// unless status==1, then {u64 equipUID, u16 alphaSoulID, u16 attrCount,
+// attrCount x {u16 type, u64 value}}. One material (Type 140, ids 42001..42012;
+// quality 1..3 x families 自然/强攻/守护/灵魂) is consumed to roll one soul
+// from alphaequip_soul_information (uniformly across the family's candidates).
+// Status values: 1 success, 2 invalid equipment/material/config, 3 missing
+// material stack, 4 save failure (rolled back).
+inline constexpr uint16_t kCmdAlphaEquipSpirit = 0x4925;
+inline constexpr uint16_t kScAlphaEquipSpirit = 0x4926;
+inline constexpr uint8_t kAlphaEquipSpiritOk = 1;
+inline constexpr uint8_t kAlphaEquipSpiritInvalid = 2;
+inline constexpr uint8_t kAlphaEquipSpiritNoMaterial = 3;
+inline constexpr uint8_t kAlphaEquipSpiritSaveFailed = 4;
 // cs_alphaEquip_alphaRankUp 0x4920 {u64 itemUID, u16 selectCount,
 // selectCount x {u32 itemID, u16 count}} -> 0x4921.
 // PM_AlphaGerManager::sc_alphaEquip_alphaRankUp @0x12afe24 reads {u8 status,
@@ -3669,6 +3683,8 @@ class World {
                            SerBuffer* out);
   void OnAlphaEquipDownEquip(SessionState* session, SerBuffer* in,
                              SerBuffer* out);
+  void OnAlphaEquipSpirit(SessionState* session, SerBuffer* in,
+                          SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* out);

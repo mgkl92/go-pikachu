@@ -211,6 +211,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // Alpha equipment down_equip_pos (PM_AlphaGerManager): 0x4922 -> 0x4923
     // keeps the normal +1 pair; spelled out so the route cannot drift.
     case 0x4922: return 0x4923;  // cs_alphaEquip_down_equip_pos -> 0x4923
+    // Alpha equipment spirit (PM_AlphaGerManager): 0x4925 -> 0x4926 keeps the
+    // normal +1 pair; spelled out so the route cannot drift.
+    case 0x4925: return 0x4926;  // cs_alphaEquip_spirit -> 0x4926
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,
     // listed explicitly so the manager's signed-char dispatch stays in lockstep.
     case 0x4212: return 0x4213;  // cs_dSign_draw -> sc_dSign_draw

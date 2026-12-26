@@ -359,6 +359,14 @@ CMD_ALPHA_EQUIP_ALPHA_RANK_UP = 0x4920
 SC_ALPHA_EQUIP_ALPHA_RANK_UP = 0x4921
 CMD_ALPHA_EQUIP_DOWN_EQUIP = 0x4922
 SC_ALPHA_EQUIP_DOWN_EQUIP = 0x4923
+CMD_ALPHA_EQUIP_SPIRIT = 0x4925
+SC_ALPHA_EQUIP_SPIRIT = 0x4926
+ALPHA_EQUIP_SPIRIT_OK = 1
+ALPHA_EQUIP_SPIRIT_INVALID = 2
+ALPHA_EQUIP_SPIRIT_NO_MATERIAL = 3
+ALPHA_EQUIP_SPIRIT_SAVE_FAILED = 4
+ALPHA_SOUL_MATERIAL_MIN = 42001
+ALPHA_SOUL_MATERIAL_MAX = 42012
 ALPHA_EQUIP_DOWN_OK = 0
 ALPHA_EQUIP_DOWN_INVALID = 1
 ALPHA_EQUIP_DOWN_NO_ITEM = 2
@@ -2185,6 +2193,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                          SC_ALPHA_EQUIP_ALPHA_RANK_UP,
                      CMD_ALPHA_EQUIP_DOWN_EQUIP:
                          SC_ALPHA_EQUIP_DOWN_EQUIP,
+                     CMD_ALPHA_EQUIP_SPIRIT:
+                         SC_ALPHA_EQUIP_SPIRIT,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3637,6 +3647,66 @@ def alpha_equip_rank_roll(role_uid: int, item_id: int, rank: int,
     x = (x * 0x94D049BB133111EB) & mask
     x ^= x >> 31
     return x % 10000
+
+
+def alpha_equip_spirit_roll(role_uid: int, item_id: int, old_soul: int,
+                            material_before: int) -> int:
+    """Mirror of World::OnAlphaEquipSpirit's deterministic per-10000 roll."""
+    return alpha_equip_rank_roll(role_uid, item_id, old_soul,
+                                 material_before)
+
+
+def alpha_soul_candidates(material_id: int) -> list[int]:
+    """The 42001..42012 material -> quality/family -> soul id candidates."""
+    if not (ALPHA_SOUL_MATERIAL_MIN <= material_id <=
+            ALPHA_SOUL_MATERIAL_MAX):
+        return []
+    offset = material_id - ALPHA_SOUL_MATERIAL_MIN
+    quality = offset // 4 + 1
+    group = offset % 4
+    base = (quality - 1) * 10
+    if group == 0:
+        return [base + 1, base + 2, base + 3]
+    if group == 1:
+        return [base + 4, base + 5, base + 6]
+    if group == 2:
+        return [base + 7, base + 8]
+    return [base + 9, base + 10]
+
+
+def alpha_soul_expected_attrs(soul_id: int) -> list[tuple[int, int]]:
+    """Derived attr row from alphaequip_soul_information type/quality."""
+    quality = (soul_id - 1) // 10 + 1
+    soul_type = (soul_id - 1) % 10 + 1
+    if soul_type <= 3:
+        return [(113, quality * 300 + 300)]
+    if soul_type <= 6:
+        return [(107, quality * 300 + 300)]
+    if soul_type <= 8:
+        return [(108, quality * 300 + 300)]
+    if soul_type == 9:
+        return [(115, quality * 3 + 3)]
+    return [(116, quality * 3 + 3)]
+
+
+def alpha_equip_spirit(
+        client: "Client", item_uid: int, material_id: int
+) -> tuple[int, int | None, int | None, list[tuple[int, int]], bool]:
+    """cs_alphaEquip_spirit 0x4925 -> 0x4926.
+
+    PM_AlphaGerManager::sc_alphaEquip_spirit @0x12b02bc reads only status
+    unless it is 1, then echoes {itemUID, alphaSoulID, attr rows}.
+    """
+    reply = client.call(CMD_ALPHA_EQUIP_SPIRIT,
+                        struct.pack(">QH", item_uid, material_id))
+    assert reply.cmd == SC_ALPHA_EQUIP_SPIRIT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    if status != ALPHA_EQUIP_SPIRIT_OK:
+        return status, None, None, [], r.pos == len(r.data)
+    out_uid, soul_id = r.u64(), r.u16()
+    attrs = [(r.u16(), r.u64()) for _ in range(r.u16())]
+    return status, out_uid, soul_id, attrs, r.pos == len(r.data)
 
 
 def alpha_equip_alpha_rank(
@@ -18873,6 +18943,189 @@ def run(port: int, account: str) -> bool:
         f"final={ae37_equips_final} rows_final={ae37_rows_final}/"
         f"{ae37_rows_final_done}")
     ae37.close()
+
+    # 38. M41 切片 38: Alpha 神装洗灵 (cs_alphaEquip_spirit 0x4925 -> 0x4926).
+    # Request {u64 equipUID, u16 materialItemID}; sc reads only status unless
+    # status 1, then {u64 equipUID, u16 soulID, u16 attrCount, attrs}. One
+    # Type 140 material 42001..42012 is consumed and picks a soul from
+    # alphaequip_soul_information by its quality/family through the shared
+    # CombineNextSeed roll.
+    ae38 = login_extra(account + "ae38")
+    ae38_role = role_snapshot(ae38)["uid"]
+    ae38_rows0, ae38_rows0_done = alpha_equip_bag_list(ae38)
+    ae38_draws = [
+        mail_draw(ae38, mail_grant(
+            ae38, MAIL_BOX, MAIL_TID, "ae38 sword",
+            ALPHA_EQUIP_SWORD, 1)),
+        mail_draw(ae38, mail_grant(
+            ae38, MAIL_BOX, MAIL_TID, "ae38 shield",
+            ALPHA_EQUIP_SHIELD, 1)),
+        mail_draw(ae38, mail_grant(
+            ae38, MAIL_BOX, MAIL_TID, "ae38 chip",
+            ALPHA_EQUIP_CHIP, 1)),
+    ]
+    drain_pushes(ae38)
+    ae38_bad_item = alpha_equip_spirit(ae38, 9999, 42001)
+    ae38_bad_equip = alpha_equip_spirit(ae38, 42001, 42001)
+    ae38_bad_chip = alpha_equip_spirit(ae38, ALPHA_EQUIP_CHIP, 42001)
+    ae38_bad_material_id = alpha_equip_spirit(
+        ae38, ALPHA_EQUIP_SWORD, ALPHA_SOUL_MATERIAL_MAX + 1)
+    ae38_bad_material_type = alpha_equip_spirit(
+        ae38, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD)
+    ae38_no_material = alpha_equip_spirit(
+        ae38, ALPHA_EQUIP_SWORD, 42001)
+    ae38_rows_refused, ae38_rows_refused_done = alpha_equip_bag_list(ae38)
+    ae38_by_refused = {row["item_id"]: row for row in ae38_rows_refused}
+    ae38_materials = [(42001, 4), (42002, 2), (42003, 1),
+                      (42004, 1), (42005, 1), (42012, 1)]
+    ae38_mat_draws = [
+        mail_draw(ae38, mail_grant(
+            ae38, MAIL_BOX, MAIL_TID, f"ae38 mat {mid}", mid, count))
+        for mid, count in ae38_materials]
+    drain_pushes(ae38)
+
+    ae38_c1 = alpha_soul_candidates(42001)
+    ae38_r1 = alpha_equip_spirit(ae38, ALPHA_EQUIP_SWORD, 42001)
+    ae38_r1_upd = item_counts(ae38)
+    ae38_r1_del = item_deletes(ae38)
+    drain_pushes(ae38)
+    ae38_s1 = ae38_c1[alpha_equip_spirit_roll(
+        ae38_role, ALPHA_EQUIP_SWORD, 0, 4) % len(ae38_c1)]
+
+    ae38_c2 = alpha_soul_candidates(42002)
+    ae38_r2 = alpha_equip_spirit(ae38, ALPHA_EQUIP_SHIELD, 42002)
+    ae38_r2_upd = item_counts(ae38)
+    ae38_r2_del = item_deletes(ae38)
+    drain_pushes(ae38)
+    ae38_s2 = ae38_c2[alpha_equip_spirit_roll(
+        ae38_role, ALPHA_EQUIP_SHIELD, 0, 2) % len(ae38_c2)]
+
+    ae38_c3 = alpha_soul_candidates(42003)
+    ae38_r3 = alpha_equip_spirit(ae38, ALPHA_EQUIP_SWORD, 42003)
+    ae38_r3_upd = item_counts(ae38)
+    ae38_r3_del = item_deletes(ae38)
+    drain_pushes(ae38)
+    ae38_s3 = ae38_c3[alpha_equip_spirit_roll(
+        ae38_role, ALPHA_EQUIP_SWORD, ae38_s1, 1) % len(ae38_c3)]
+
+    ae38_c4 = alpha_soul_candidates(42004)
+    ae38_r4 = alpha_equip_spirit(ae38, ALPHA_EQUIP_SHIELD, 42004)
+    ae38_r4_upd = item_counts(ae38)
+    ae38_r4_del = item_deletes(ae38)
+    drain_pushes(ae38)
+    ae38_s4 = ae38_c4[alpha_equip_spirit_roll(
+        ae38_role, ALPHA_EQUIP_SHIELD, ae38_s2, 1) % len(ae38_c4)]
+
+    ae38_c5 = alpha_soul_candidates(42005)
+    ae38_r5 = alpha_equip_spirit(ae38, ALPHA_EQUIP_SWORD, 42005)
+    ae38_r5_upd = item_counts(ae38)
+    ae38_r5_del = item_deletes(ae38)
+    drain_pushes(ae38)
+    ae38_s5 = ae38_c5[alpha_equip_spirit_roll(
+        ae38_role, ALPHA_EQUIP_SWORD, ae38_s3, 1) % len(ae38_c5)]
+
+    ae38_c6 = alpha_soul_candidates(42012)
+    ae38_r6 = alpha_equip_spirit(ae38, ALPHA_EQUIP_SHIELD, 42012)
+    ae38_r6_upd = item_counts(ae38)
+    ae38_r6_del = item_deletes(ae38)
+    drain_pushes(ae38)
+    ae38_s6 = ae38_c6[alpha_equip_spirit_roll(
+        ae38_role, ALPHA_EQUIP_SHIELD, ae38_s4, 1) % len(ae38_c6)]
+
+    ae38_rows_final, ae38_rows_final_done = alpha_equip_bag_list(ae38)
+    ae38_by_final = {row["item_id"]: row for row in ae38_rows_final}
+    ae38_bag_final = dict(bag_items(ae38))
+    failures += not step(
+        "M41 cs_alphaEquip_spirit 0x4925/0x4926 rejects bad equipment/"
+        "material and missing stacks without state change, consumes "
+        "42001..42012 once per roll, picks quality/family souls with derived "
+        "107/108/113/115/116 attr rows, and 0x4910 echoes soul plus attrs",
+        ae38_rows0 == [] and ae38_rows0_done
+        and ae38_draws == [1, 1, 1]
+        and ae38_bad_item == (
+            ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+        and ae38_bad_equip == (
+            ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+        and ae38_bad_chip == (
+            ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+        and ae38_bad_material_id == (
+            ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+        and ae38_bad_material_type == (
+            ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+        and ae38_no_material == (
+            ALPHA_EQUIP_SPIRIT_NO_MATERIAL, None, None, [], True)
+        and ae38_rows_refused_done
+        and len(ae38_rows_refused) == 3
+        and all(row["alpha_soul_id"] == 0
+                and row["soul_attrs"] == []
+                for row in ae38_rows_refused)
+        and ae38_by_refused.get(ALPHA_EQUIP_SWORD, {}).get("attrs")
+        == ALPHA_EQUIP_SWORD_ATTRS
+        and ae38_by_refused.get(ALPHA_EQUIP_SHIELD, {}).get("attrs")
+        == ALPHA_EQUIP_SHIELD_ATTRS
+        and ae38_mat_draws == [1] * len(ae38_materials)
+        and ae38_r1 == (
+            ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SWORD, ae38_s1,
+            alpha_soul_expected_attrs(ae38_s1), True)
+        and ae38_r1_upd == {42001: (0x2976, 3)}
+        and ae38_r1_del == []
+        and ae38_r2 == (
+            ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SHIELD, ae38_s2,
+            alpha_soul_expected_attrs(ae38_s2), True)
+        and ae38_r2_upd == {42002: (0x2976, 1)}
+        and ae38_r2_del == []
+        and ae38_r3 == (
+            ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SWORD, ae38_s3,
+            alpha_soul_expected_attrs(ae38_s3), True)
+        and ae38_r3_upd == {} and ae38_r3_del == [42003]
+        and ae38_r4 == (
+            ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SHIELD, ae38_s4,
+            alpha_soul_expected_attrs(ae38_s4), True)
+        and ae38_r4_upd == {} and ae38_r4_del == [42004]
+        and ae38_r5 == (
+            ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SWORD, ae38_s5,
+            alpha_soul_expected_attrs(ae38_s5), True)
+        and ae38_r5_upd == {} and ae38_r5_del == [42005]
+        and ae38_r6 == (
+            ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SHIELD, ae38_s6,
+            alpha_soul_expected_attrs(ae38_s6), True)
+        and ae38_r6_upd == {} and ae38_r6_del == [42012]
+        and ae38_rows_final_done
+        and ae38_by_final.get(ALPHA_EQUIP_SWORD, {}).get(
+            "alpha_soul_id") == ae38_s5
+        and ae38_by_final.get(ALPHA_EQUIP_SWORD, {}).get(
+            "soul_attrs") == alpha_soul_expected_attrs(ae38_s5)
+        and ae38_by_final.get(ALPHA_EQUIP_SHIELD, {}).get(
+            "alpha_soul_id") == ae38_s6
+        and ae38_by_final.get(ALPHA_EQUIP_SHIELD, {}).get(
+            "soul_attrs") == alpha_soul_expected_attrs(ae38_s6)
+        and ae38_by_final.get(ALPHA_EQUIP_CHIP, {}).get(
+            "alpha_soul_id") == 0
+        and ae38_by_final.get(ALPHA_EQUIP_CHIP, {}).get(
+            "soul_attrs") == []
+        and ae38_by_final.get(ALPHA_EQUIP_SWORD, {}).get("attrs")
+        == ALPHA_EQUIP_SWORD_ATTRS
+        and ae38_by_final.get(ALPHA_EQUIP_SHIELD, {}).get("attrs")
+        == ALPHA_EQUIP_SHIELD_ATTRS
+        and ae38_bag_final.get(42001, 0) == 3
+        and ae38_bag_final.get(42002, 0) == 1
+        and all(ae38_bag_final.get(mid, 0) == 0
+                for mid in (42003, 42004, 42005, 42012)),
+        f"rows0={ae38_rows0}/{ae38_rows0_done} draws={ae38_draws} "
+        f"reject=({ae38_bad_item},{ae38_bad_equip},{ae38_bad_chip},"
+        f"{ae38_bad_material_id},{ae38_bad_material_type},"
+        f"{ae38_no_material}) refused={ae38_rows_refused}/"
+        f"{ae38_rows_refused_done} mat_draws={ae38_mat_draws} "
+        f"souls=({ae38_s1},{ae38_s2},{ae38_s3},{ae38_s4},{ae38_s5},"
+        f"{ae38_s6}) r1={ae38_r1}/{ae38_r1_upd}/{ae38_r1_del} "
+        f"r2={ae38_r2}/{ae38_r2_upd}/{ae38_r2_del} "
+        f"r3={ae38_r3}/{ae38_r3_upd}/{ae38_r3_del} "
+        f"r4={ae38_r4}/{ae38_r4_upd}/{ae38_r4_del} "
+        f"r5={ae38_r5}/{ae38_r5_upd}/{ae38_r5_del} "
+        f"r6={ae38_r6}/{ae38_r6_upd}/{ae38_r6_del} "
+        f"final={ae38_rows_final}/{ae38_rows_final_done} "
+        f"bag={ {mid: ae38_bag_final.get(mid, 0) for mid, _ in ae38_materials} }")
+    ae38.close()
 
     viewer.close()
     client.close()

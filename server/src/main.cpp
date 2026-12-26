@@ -629,6 +629,8 @@ int SelfTest() {
          "cs_alphaEquip_alphaRankUp 0x4920 answers 0x4921");
   expect(pkq::ResponseCommandFor(0x4922) == 0x4923,
          "cs_alphaEquip_down_equip_pos 0x4922 answers 0x4923");
+  expect(pkq::ResponseCommandFor(0x4925) == 0x4926,
+         "cs_alphaEquip_spirit 0x4925 answers 0x4926");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
@@ -2053,6 +2055,18 @@ int SelfTest() {
                        "INT\tINT\n"
                        "41050\t100\n"
                        "41059\t2000\n";
+        std::ofstream soul_info(
+            fixture /
+            "xml/alpha_ger_equip/alphaequip_soul_information");
+        soul_info << "id\ttype\tquality\n"
+                     "编号\t类型\t品质\n"
+                     "INT\tINT\tINT\n";
+        for (uint32_t quality = 1; quality <= 3; ++quality) {
+          for (uint32_t type = 1; type <= 10; ++type) {
+            soul_info << ((quality - 1) * 10 + type) << "\t" << type
+                      << "\t" << quality << "\n";
+          }
+        }
         std::ofstream goods(fixture / "xml/shop/goods");
         for (uint32_t i = 0; i < 8; ++i) {
           goods << "<GoodsItem GoodsID = \"" << (12001 + i)
@@ -2173,6 +2187,42 @@ int SelfTest() {
                  catalog.AlphaRankUpCost(1) == 20 &&
                  catalog.AlphaRankUpCost(2) == 30 &&
                  catalog.AlphaRankUpCost(3) == 0 &&
+                 catalog.alpha_soul_count() == 30 &&
+                 catalog.FindAlphaSoul(1) != nullptr &&
+                 catalog.FindAlphaSoul(1)->attr_type == 113 &&
+                 catalog.FindAlphaSoul(1)->attr_value == 600 &&
+                 catalog.FindAlphaSoul(7)->attr_type == 108 &&
+                 catalog.FindAlphaSoul(9)->attr_type == 115 &&
+                 catalog.FindAlphaSoul(9)->attr_value == 6 &&
+                 catalog.FindAlphaSoul(10)->attr_type == 116 &&
+                 catalog.FindAlphaSoul(10)->attr_value == 6 &&
+                 catalog.FindAlphaSoul(11)->attr_type == 113 &&
+                 catalog.FindAlphaSoul(11)->attr_value == 900 &&
+                 catalog.FindAlphaSoul(21)->attr_value == 1200 &&
+                 catalog.FindAlphaSoul(29)->attr_type == 115 &&
+                 catalog.FindAlphaSoul(29)->attr_value == 12 &&
+                 catalog.FindAlphaSoul(30)->attr_type == 116 &&
+                 catalog.FindAlphaSoul(30)->attr_value == 12 &&
+                 catalog.FindAlphaSoul(31) == nullptr &&
+                 catalog.AlphaSoulCandidatesForMaterial(42001).size() == 3 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42001)[0] == 1 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42001)[2] == 3 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42002)[0] == 4 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42003).size() == 2 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42003)[0] == 7 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42004)[1] == 10 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42005)[0] == 11 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42012)[0] == 29 &&
+                 catalog.AlphaSoulCandidatesForMaterial(42000).empty() &&
+                 catalog.AlphaSoulCandidatesForMaterial(42013).empty() &&
+                 catalog.AlphaSoulForMaterial(42001, 1) == 2 &&
+                 catalog.AlphaSoulForMaterial(42004, 3) == 10 &&
+                 catalog.AlphaSoulForMaterial(42012, 1) == 30 &&
+                 catalog.AlphaSoulForMaterial(42013, 0) == 0 &&
+                 catalog.AlphaSoulAttrs(10).size() == 1 &&
+                 catalog.AlphaSoulAttrs(10)[0].type == 116 &&
+                 catalog.AlphaSoulAttrs(10)[0].value == 6 &&
+                 catalog.AlphaSoulAttrs(0).empty() &&
                  catalog.GerSalePrice(2) == 500 &&
                  catalog.GerSalePrice(9) == 500 &&
                  catalog.GerSalePrice(1) == 0 &&

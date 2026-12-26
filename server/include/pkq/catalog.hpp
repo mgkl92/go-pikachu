@@ -762,6 +762,24 @@ struct AlphaDiamondQualityProto {
   uint8_t star = 0;
 };
 
+// `xml/alpha_ger_equip/alphaequip_soul_information` row. `type` selects the
+// soul's family (1..3 暴击, 4..6 攻击, 7..8 生命, 9 命中, 10 闪避) and `quality`
+// is 1..3. The table only prints the attribute in des1 ("神.暴击+6%"), so the
+// client/server numeric attr row is derived deterministically: percent attrs
+// 107/108/113 store basis points 600/900/1200 and non-decimal 115/116 store
+// 6/9/12. Material 42001..42012 picks a quality (groups of four, star 5..7)
+// and family (自然/强攻/守护/灵魂) uniformly through the roll seed.
+struct AlphaSoulProto {
+  uint16_t id = 0;
+  uint8_t type = 0;
+  uint8_t quality = 0;
+  uint16_t attr_type = 0;
+  uint32_t attr_value = 0;
+};
+inline constexpr uint32_t kAlphaSoulMaterialMin = 42001;
+inline constexpr uint32_t kAlphaSoulMaterialMax = 42012;
+inline constexpr uint32_t kAlphaSoulMaterialPerQuality = 4;
+
 // The six task lists `sc_task_get_info` (0x4E88) carries, in wire order. The
 // values are `xml/task`'s own `type` column, which is the same enum
 // PM_TaskSystemInterface::getTaskCountByType @0x1bfa954 and
@@ -1431,6 +1449,27 @@ class Catalog {
     if (current_rank >= alpha_rank_max_level()) return 0;
     return static_cast<uint16_t>(10u * (static_cast<uint32_t>(current_rank) + 1u));
   }
+  // `xml/alpha_ger_equip/alphaequip_soul_information` (30 rows, quality
+  // 1..3 x type 1..10). The numeric attribute is parsed out of des1 as the
+  // deterministic 600/900/1200% or 6/9/12 ladder above.
+  [[nodiscard]] size_t alpha_soul_count() const {
+    return alpha_souls_.size();
+  }
+  [[nodiscard]] const std::vector<AlphaSoulProto>& alpha_souls() const {
+    return alpha_souls_;
+  }
+  [[nodiscard]] const AlphaSoulProto* FindAlphaSoul(uint16_t id) const {
+    const auto it = alpha_soul_index_.find(id);
+    return it == alpha_soul_index_.end() ? nullptr : &alpha_souls_[it->second];
+  }
+  // 42001..42012: offset / 4 selects quality 1..3, offset % 4 selects family
+  // 0 自然 (types 1..3), 1 强攻 (4..6), 2 守护 (7..8), 3 灵魂 (9..10).
+  [[nodiscard]] std::vector<uint16_t> AlphaSoulCandidatesForMaterial(
+      uint32_t material_item_id) const;
+  [[nodiscard]] uint16_t AlphaSoulForMaterial(uint32_t material_item_id,
+                                               uint32_t roll) const;
+  [[nodiscard]] std::vector<ItemProto::AttributeProto> AlphaSoulAttrs(
+      uint16_t soul_id) const;
   // M41 diamond combine (`cs_diamond_combine` 0x5462).
   [[nodiscard]] const SkillStoneProto* FindSkillStone(uint32_t id) const {
     const auto it = skill_stones_.find(id);
@@ -2261,6 +2300,8 @@ class Catalog {
   std::vector<AlphaDiamondQualityProto> alpha_diamond_qualities_;
   std::unordered_map<uint16_t, uint32_t> alpha_rank_rates_;
   std::unordered_map<uint32_t, uint32_t> alpha_scroll_rates_;
+  std::vector<AlphaSoulProto> alpha_souls_;
+  std::unordered_map<uint16_t, size_t> alpha_soul_index_;
   std::unordered_map<uint32_t, SkillStoneProto> skill_stones_;
   std::array<std::unordered_map<uint16_t, ExclusiveEquipLevelProto>, 8>
       exclusive_equip_levels_;

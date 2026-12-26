@@ -1901,7 +1901,80 @@
   schema 保持 v74。
 - `stub_report --no-log`：**348 implemented / 908 stubs**。
 
-## 43. 遗留 / 待办
+## 43. 切片 38：Alpha 神装洗灵（`cs_alphaEquip_spirit 0x4925 → 0x4926`）
+
+### 反编译 / 协议取证
+
+- `PM_AlphaGerManager::cs_alphaEquip_spirit @0x12ae8f8`（232 bytes）构造
+  `{u8 0, u16 0x4925, u64 gerUID, u16 itemID}`，应答回调号为 `0x4926`；唯一
+  caller `PM_LayerMainAlphaEquipSoul::onSendProto @0x17c22e4`，从 `this+0x300`
+  取消耗材料 UID、`this+0x2f0` 取 gerUID，并以材料 `ItemData::getItemID()` 作为
+  `itemID`。
+- `PM_AlphaGerManager::sc_alphaEquip_spirit @0x12b02bc`（472 bytes）先读
+  `{u8 status}`，**仅 status==1** 再读 `{u64 itemUID, u16 alphaSoulID, u16 attrCount,
+  attrCount×{u16 type, u64 value}}`；随后用 `ItemManager::getItemDataByUID` 找到
+  神装并调用 `ItemData::setAlphaSoulID`（写入 `ItemData+0xd`/`+0x68` 精魄域）、
+  `CCArray::addObject` 重建 `+0xa0` 属性表。
+- `alphaequip_soul_information` 实测 30 数据行（1..30），仅以 `des1` 文本描述
+  精魄，无数值列；属性类型按 `type` 分组确定性推导：`type` 1..3 → 113 神暴击率，
+  4..6 → 107 神攻击%，7..8 → 108 神生命%，值均为 `quality*300+300`
+  （品质 1/2/3 对应 600/900/1200）；`type` 9 → 115 神控制命中，10 → 116 神控制
+  闪避，值为 `quality*3+3`（6/9/12，非小数属性）。`PM_DataHelper::
+  serverAlphaAttrToClientAttr @0x1352238` 是 101..117 → 0..16 的恒等映射表；
+  `ItemManager::isAttrValueDecimal` 将 107..114 视为小数值属性。
+- 精魄材料 42001..42012：`offset = material_id-42001`，`quality = offset/4+1`
+  （3 档品质 × 4 个家族），`group = offset%4` 依次映射候选组 1..3（自然）、
+  4..6（强攻）、7..8（守护）、9..10（灵魂）；`AlphaSoulForMaterial(material, roll)
+  = candidates[roll % size]`。洗灵 roll 沿用切片 36 的确定性种子：
+  `serial = (old_soul<<32) ^ (item_id<<16) ^ material_before`，
+  `roll = CombineNextSeed(role, serial) % 10000`。
+
+### 实现
+
+- `catalog.hpp/cpp` 新增 `AlphaSoulProto{id,type,quality,attr_type,attr_value}`、
+  `kAlphaSoulMaterialMin=42001`/`kAlphaSoulMaterialMax=42012`/
+  `kAlphaSoulMaterialPerQuality=4`，解析
+  `xml/alpha_ger_equip/alphaequip_soul_information`（校验 `type` 1..10、`quality`
+  1..3）并建立 `alpha_soul_index_`，提供 `alpha_soul_count()`、`alpha_souls()`、
+  `FindAlphaSoul(id)`、`AlphaSoulCandidatesForMaterial(material_id)`、
+  `AlphaSoulForMaterial(material_id, roll)`、`AlphaSoulAttrs(soul_id)`。
+- `domain.hpp/cpp` 新增 `Role::item_alpha_souls`（`map<item_id, soul_id>`）与
+  `item_alpha_souls_dirty`、`ItemAlphaSoul`/`SetItemAlphaSoul`（soul 0 删行标脏），
+  `ConsumeItem` 删除物品时同步清理。
+- `repository.hpp/cpp` schema 升至 **v75**，v74→v75 幂等新增
+  `item_alpha_soul(role_id INTEGER NOT NULL, item_id INTEGER NOT NULL,
+  alpha_soul_id INTEGER NOT NULL, PRIMARY KEY(role_id,item_id))`；
+  `SaveItemAlphaSouls`/`LoadItemAlphaSouls` 全表 DELETE+INSERT 并清理非法/无主
+  行，接入 `SaveRole`/`LoadRole` 聚合。
+- `world.hpp/cpp` 新增 `kCmdAlphaEquipSpirit=0x4925`、
+  `kScAlphaEquipSpirit=0x4926` 与状态 1 成功 / 2 非法请求 / 3 无材料栈 /
+  4 保存失败；`OnAlphaEquipSpirit` 校验本人神装（Type 125..130）、材料 id
+  42001..42012、材料存在且 Type 140、候选非空，按上述规则 roll 精魄并消耗 1 个
+  材料，修改前快照 `items/item_alpha_souls/dirty`，`SaveRole` 失败全量回滚；
+  成功 `PushItemCounts(session, {material_id}, pre_push=true)` 并回
+  `{u8 1, u64 itemUID, u16 alphaSoulID, u16 attrCount, attrCount×{u16 type,
+  u64 value}}`，失败仅回 `{u8 status}`。`WriteAlphaEquipData` 输出真实
+  `0x68 alphaSoulID` 与 `0xa0` 属性行，并将精魄限制在 Type 125..130。
+- `frame.hpp` 显式登记 `0x4925→0x4926`，`world.cpp` dispatch 接入；不触碰
+  generated stub。
+
+### 验证
+
+- `src/main.cpp` self-test 增加 `ResponseCommandFor(0x4925)==0x4926`，并覆盖
+  30 条 fixture 的精魄解析、各类型属性推导、候选映射与 `AlphaSoulAttrs`。
+- `vertical_slice.py` 新增 1 条（共 **539 PASS**）：账号 `ae38` 验证未知物品、
+  材料当装备、芯片、材料 id 越界、材料类型非 140、缺栈六条拒绝路径且背包不变；
+  使用 42001×4、42002×6、42003/42004/42005/42012 各 1 连续洗灵，校验回包属性、
+  `0x2976/0x297b` 推送及最终 `0x4910` 剑/盾精魄与属性、芯片无精魄。
+- `persistence_check.py` 新增 phase 122（6 条，共 **459 PASS**）：拒绝路径不写
+  `item_alpha_soul` 且材料保留；42001/42002 消耗并写入
+  `item_alpha_soul`、`0x4910` 回显、schema v75；SIGKILL 后保留；reload 后
+  用 42004 覆盖剑精魄并消费材料；再次 SIGKILL 保留；删除 `item_alpha_soul`
+  并回拨 `user_version=74` 后启动自动迁移到 v75、表为空、`item` 行不变且
+  `0x4910` 无精魄。
+- `stub_report --no-log`：**349 implemented / 907 stubs**。
+
+## 44. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；

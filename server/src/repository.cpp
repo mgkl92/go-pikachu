@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 74;
+constexpr int kSchemaVersion = 75;
 
 namespace {
 
@@ -1620,6 +1620,20 @@ bool Repository::Migrate() {
     version = 74;
     if (!SetUserVersion(version)) return false;
   }
+  // v74 -> v75: Alpha equipment souls (M41 slice 38,
+  // cs_alphaEquip_spirit 0x4925). One row per souled Type 125..130 item; soul
+  // 0 is implicit and has no row.
+  if (version < 75) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS item_alpha_soul("
+              "role_id INTEGER NOT NULL,"
+              "item_id INTEGER NOT NULL,"
+              "alpha_soul_id INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, item_id))")) {
+      return false;
+    }
+    version = 75;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1760,6 +1774,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadItemFormationRefines(&role);
   LoadItemAlphaDiamonds(&role);
   LoadItemAlphaRanks(&role);
+  LoadItemAlphaSouls(&role);
   LoadMedals(&role);
   LoadMedalStates(&role);
   LoadMedalTasks(&role);
@@ -2747,6 +2762,53 @@ bool Repository::LoadItemAlphaRanks(Role* role) {
   return true;
 }
 
+bool Repository::SaveItemAlphaSouls(const Role& role) {
+  if (!role.item_alpha_souls_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM item_alpha_soul WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [item_id, soul_id] : role.item_alpha_souls) {
+    if (soul_id == 0) continue;
+    if (role.FindItem(item_id) == nullptr) continue;
+    Statement insert(
+        db_,
+        "INSERT INTO item_alpha_soul(role_id,item_id,alpha_soul_id) "
+        "VALUES(?1,?2,?3)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt64(2, item_id);
+    insert.BindInt(3, static_cast<int>(soul_id));
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
+bool Repository::LoadItemAlphaSouls(Role* role) {
+  Statement stmt(db_,
+                 "SELECT item_id,alpha_soul_id FROM item_alpha_soul "
+                 "WHERE role_id=?1 ORDER BY item_id");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t raw_item = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t raw_soul = sqlite3_column_int64(stmt.stmt, 1);
+    if (raw_item <= 0 || raw_item > 0xFFFFFFFFLL || raw_soul <= 0 ||
+        raw_soul > 0xFFFFLL) {
+      pruned = true;
+      continue;
+    }
+    const uint32_t item_id = static_cast<uint32_t>(raw_item);
+    if (role->FindItem(item_id) == nullptr) {
+      pruned = true;
+      continue;
+    }
+    role->item_alpha_souls[item_id] = static_cast<uint16_t>(raw_soul);
+  }
+  if (pruned) role->item_alpha_souls_dirty = true;
+  return true;
+}
+
 bool Repository::SaveItemRankOverTims(const Role& role) {
   if (!role.item_rank_over_tims_dirty) return true;
   {
@@ -3390,6 +3452,7 @@ bool Repository::SaveRole(Role& role) {
   const bool item_formation_refines_ok = SaveItemFormationRefines(role);
   const bool item_alpha_diamonds_ok = SaveItemAlphaDiamonds(role);
   const bool item_alpha_ranks_ok = SaveItemAlphaRanks(role);
+  const bool item_alpha_souls_ok = SaveItemAlphaSouls(role);
   const bool clears_ok = SaveDungeonClears(role);
   const bool rewards_ok = SaveChapterRewards(role);
   const bool attempts_ok = SaveDungeonAttempts(role);
@@ -3422,7 +3485,7 @@ bool Repository::SaveRole(Role& role) {
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
       !item_z_refines_ok || !item_formation_attrs_ok ||
       !item_formation_refines_ok || !item_alpha_diamonds_ok ||
-      !item_alpha_ranks_ok || !clears_ok ||
+      !item_alpha_ranks_ok || !item_alpha_souls_ok || !clears_ok ||
       !rewards_ok || !attempts_ok ||
       !shop_ok || !shop_state_ok || !mails_ok || !dojang_ok || !dojang_daily_ok || !daily_sign_ok ||
       !dsign_progress_ok || !legacy_sign_ok || !task_ok || !daily_counters_ok || !pokedex_ok ||
@@ -3450,6 +3513,7 @@ bool Repository::SaveRole(Role& role) {
   role.item_formation_refines_dirty = false;
   role.item_alpha_diamonds_dirty = false;
   role.item_alpha_ranks_dirty = false;
+  role.item_alpha_souls_dirty = false;
   role.chapter_rewards_dirty = false;
   role.dungeon_attempts_dirty = false;
   role.shop_purchases_dirty = false;

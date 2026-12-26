@@ -463,6 +463,14 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             alpha_equip_alpha_rank,
                             alpha_equip_alpha_rank_up,
                             alpha_equip_rank_roll,
+                            alpha_equip_spirit,
+                            alpha_equip_spirit_roll,
+                            alpha_soul_candidates,
+                            alpha_soul_expected_attrs,
+                            ALPHA_EQUIP_SPIRIT_OK,
+                            ALPHA_EQUIP_SPIRIT_INVALID,
+                            ALPHA_EQUIP_SPIRIT_NO_MATERIAL,
+                            ALPHA_SOUL_MATERIAL_MAX,
                             ALPHA_EQUIP_ALPHA_RANK_UP_OK,
                             ALPHA_EQUIP_ALPHA_RANK_UP_FAILED,
                             ALPHA_EQUIP_ALPHA_RANK_UP_INVALID,
@@ -554,7 +562,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 74
+SCHEMA_VERSION = 75
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -16826,6 +16834,311 @@ def main() -> int:
             f"db={ae121_final_db} items={ae121_final_items} "
             f"version={ae121_final_version}")
         ae121_reload.close()
+
+        print("phase 122: M41 Alpha 神装洗灵 (0x4925/0x4926, schema v75)")
+        ae122_acct = account + "ae122"
+        ae122 = login(args.port, ae122_acct)
+        ae122_role = role_snapshot(ae122)["uid"]
+        ae122_rows0, ae122_rows0_done = alpha_equip_bag_list(ae122)
+        ae122_draws = [
+            mail_draw(ae122, mail_grant(
+                ae122, MAIL_BOX, MAIL_TID, "ae122 sword",
+                ALPHA_EQUIP_SWORD, 1)),
+            mail_draw(ae122, mail_grant(
+                ae122, MAIL_BOX, MAIL_TID, "ae122 shield",
+                ALPHA_EQUIP_SHIELD, 1)),
+            mail_draw(ae122, mail_grant(
+                ae122, MAIL_BOX, MAIL_TID, "ae122 chip",
+                ALPHA_EQUIP_CHIP, 1)),
+        ]
+        drain_pushes(ae122)
+        ae122_bad_item = alpha_equip_spirit(ae122, 9999, 42001)
+        ae122_bad_equip = alpha_equip_spirit(ae122, 42001, 42001)
+        ae122_bad_chip = alpha_equip_spirit(
+            ae122, ALPHA_EQUIP_CHIP, 42001)
+        ae122_bad_material = alpha_equip_spirit(
+            ae122, ALPHA_EQUIP_SWORD, ALPHA_SOUL_MATERIAL_MAX + 1)
+        ae122_bad_material_type = alpha_equip_spirit(
+            ae122, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD)
+        ae122_no_material = alpha_equip_spirit(
+            ae122, ALPHA_EQUIP_SWORD, 42001)
+        ae122_refused_rows, ae122_refused_done = alpha_equip_bag_list(
+            ae122)
+        ae122_refused_by = {row["item_id"]: row
+                            for row in ae122_refused_rows}
+        con = sqlite3.connect(args.db)
+        ae122_refused_db = con.execute(
+            "SELECT item_id,alpha_soul_id FROM item_alpha_soul "
+            "WHERE role_id=? ORDER BY item_id", (ae122_role,)).fetchall()
+        ae122_refused_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (42001,42002,42004,42005) ORDER BY item_id",
+            (ae122_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_alphaEquip_spirit 0x4925/0x4926 rejects bad equipment/"
+            "material and missing stacks without writing item_alpha_soul "
+            "or changing the bag",
+            ae122_rows0 == [] and ae122_rows0_done
+            and ae122_draws == [1, 1, 1]
+            and ae122_bad_item == (
+                ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+            and ae122_bad_equip == (
+                ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+            and ae122_bad_chip == (
+                ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+            and ae122_bad_material == (
+                ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+            and ae122_bad_material_type == (
+                ALPHA_EQUIP_SPIRIT_INVALID, None, None, [], True)
+            and ae122_no_material == (
+                ALPHA_EQUIP_SPIRIT_NO_MATERIAL, None, None, [], True)
+            and ae122_refused_done
+            and len(ae122_refused_rows) == 3
+            and all(row["alpha_soul_id"] == 0
+                    and row["soul_attrs"] == []
+                    for row in ae122_refused_rows)
+            and ae122_refused_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "attrs") == ALPHA_EQUIP_SWORD_ATTRS
+            and ae122_refused_by.get(ALPHA_EQUIP_SHIELD, {}).get(
+                "attrs") == ALPHA_EQUIP_SHIELD_ATTRS
+            and ae122_refused_db == []
+            and ae122_refused_items == [],
+            f"rows0={ae122_rows0}/{ae122_rows0_done} draws={ae122_draws} "
+            f"reject=({ae122_bad_item},{ae122_bad_equip},{ae122_bad_chip},"
+            f"{ae122_bad_material},{ae122_bad_material_type},"
+            f"{ae122_no_material}) refused={ae122_refused_rows}/"
+            f"{ae122_refused_done} db={ae122_refused_db} "
+            f"items={ae122_refused_items}")
+
+        ae122_mat_draws = [
+            mail_draw(ae122, mail_grant(
+                ae122, MAIL_BOX, MAIL_TID, "ae122 mat 42001", 42001, 1)),
+            mail_draw(ae122, mail_grant(
+                ae122, MAIL_BOX, MAIL_TID, "ae122 mat 42002", 42002, 1)),
+            mail_draw(ae122, mail_grant(
+                ae122, MAIL_BOX, MAIL_TID, "ae122 mat 42004", 42004, 1)),
+            mail_draw(ae122, mail_grant(
+                ae122, MAIL_BOX, MAIL_TID, "ae122 mat 42005", 42005, 1)),
+        ]
+        drain_pushes(ae122)
+        ae122_c1 = alpha_soul_candidates(42001)
+        ae122_r1 = alpha_equip_spirit(
+            ae122, ALPHA_EQUIP_SWORD, 42001)
+        ae122_r1_upd = item_counts(ae122)
+        ae122_r1_del = item_deletes(ae122)
+        drain_pushes(ae122)
+        ae122_s1 = ae122_c1[alpha_equip_spirit_roll(
+            ae122_role, ALPHA_EQUIP_SWORD, 0, 1) % len(ae122_c1)]
+        ae122_c2 = alpha_soul_candidates(42002)
+        ae122_r2 = alpha_equip_spirit(
+            ae122, ALPHA_EQUIP_SHIELD, 42002)
+        ae122_r2_upd = item_counts(ae122)
+        ae122_r2_del = item_deletes(ae122)
+        drain_pushes(ae122)
+        ae122_s2 = ae122_c2[alpha_equip_spirit_roll(
+            ae122_role, ALPHA_EQUIP_SHIELD, 0, 1) % len(ae122_c2)]
+        ae122_rows1, ae122_rows1_done = alpha_equip_bag_list(ae122)
+        ae122_by1 = {row["item_id"]: row for row in ae122_rows1}
+        con = sqlite3.connect(args.db)
+        ae122_db1 = con.execute(
+            "SELECT item_id,alpha_soul_id FROM item_alpha_soul "
+            "WHERE role_id=? ORDER BY item_id", (ae122_role,)).fetchall()
+        ae122_tables1 = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='item_alpha_soul'")]
+        ae122_items1 = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?,?,?,?,?) ORDER BY item_id",
+            (ae122_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+             ALPHA_EQUIP_CHIP, 42001, 42002, 42004, 42005)).fetchall()
+        ae122_version1 = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "0x4925 consumes one 42001/42002, rolls derived soul attrs, "
+            "persists item_alpha_soul rows for sword/shield, shows them in "
+            "0x4910 and stamps schema v75",
+            ae122_mat_draws == [1, 1, 1, 1]
+            and ae122_r1 == (
+                ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SWORD, ae122_s1,
+                alpha_soul_expected_attrs(ae122_s1), True)
+            and ae122_r1_upd == {} and ae122_r1_del == [42001]
+            and ae122_r2 == (
+                ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SHIELD, ae122_s2,
+                alpha_soul_expected_attrs(ae122_s2), True)
+            and ae122_r2_upd == {} and ae122_r2_del == [42002]
+            and ae122_rows1_done
+            and ae122_by1.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_soul_id") == ae122_s1
+            and ae122_by1.get(ALPHA_EQUIP_SWORD, {}).get(
+                "soul_attrs") == alpha_soul_expected_attrs(ae122_s1)
+            and ae122_by1.get(ALPHA_EQUIP_SHIELD, {}).get(
+                "alpha_soul_id") == ae122_s2
+            and ae122_by1.get(ALPHA_EQUIP_SHIELD, {}).get(
+                "soul_attrs") == alpha_soul_expected_attrs(ae122_s2)
+            and ae122_by1.get(ALPHA_EQUIP_CHIP, {}).get(
+                "alpha_soul_id") == 0
+            and ae122_by1.get(ALPHA_EQUIP_CHIP, {}).get(
+                "soul_attrs") == []
+            and ae122_db1 == [
+                (ALPHA_EQUIP_SWORD, ae122_s1),
+                (ALPHA_EQUIP_SHIELD, ae122_s2)]
+            and ae122_tables1 == ["item_alpha_soul"]
+            and ae122_items1 == [
+                (ALPHA_EQUIP_SWORD, 1), (ALPHA_EQUIP_SHIELD, 1),
+                (ALPHA_EQUIP_CHIP, 1), (42004, 1), (42005, 1)]
+            and ae122_version1 == SCHEMA_VERSION,
+            f"mat_draws={ae122_mat_draws} r1={ae122_r1}/"
+            f"{ae122_r1_upd}/{ae122_r1_del} r2={ae122_r2}/"
+            f"{ae122_r2_upd}/{ae122_r2_del} rows={ae122_rows1}/"
+            f"{ae122_rows1_done} db={ae122_db1} "
+            f"tables={ae122_tables1} items={ae122_items1} "
+            f"version={ae122_version1}")
+        ae122.close()
+        server.kill()
+        server.start()
+        ae122_reload = login(args.port, ae122_acct)
+        ae122_reload_rows, ae122_reload_done = alpha_equip_bag_list(
+            ae122_reload)
+        ae122_reload_by = {row["item_id"]: row
+                           for row in ae122_reload_rows}
+        con = sqlite3.connect(args.db)
+        ae122_reload_db = con.execute(
+            "SELECT item_id,alpha_soul_id FROM item_alpha_soul "
+            "WHERE role_id=? ORDER BY item_id", (ae122_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "after SIGKILL sword/shield keep their rolled soul ids and "
+            "derived attr rows while chip stays unsouled",
+            ae122_reload_done
+            and ae122_reload_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_soul_id") == ae122_s1
+            and ae122_reload_by.get(ALPHA_EQUIP_SWORD, {}).get(
+                "soul_attrs") == alpha_soul_expected_attrs(ae122_s1)
+            and ae122_reload_by.get(ALPHA_EQUIP_SHIELD, {}).get(
+                "alpha_soul_id") == ae122_s2
+            and ae122_reload_by.get(ALPHA_EQUIP_CHIP, {}).get(
+                "alpha_soul_id") == 0
+            and ae122_reload_db == ae122_db1,
+            f"rows={ae122_reload_rows}/{ae122_reload_done} "
+            f"db={ae122_reload_db}")
+        ae122_c3 = alpha_soul_candidates(42004)
+        ae122_r3 = alpha_equip_spirit(
+            ae122_reload, ALPHA_EQUIP_SWORD, 42004)
+        ae122_r3_upd = item_counts(ae122_reload)
+        ae122_r3_del = item_deletes(ae122_reload)
+        drain_pushes(ae122_reload)
+        ae122_s3 = ae122_c3[alpha_equip_spirit_roll(
+            ae122_role, ALPHA_EQUIP_SWORD, ae122_s1, 1) % len(ae122_c3)]
+        ae122_rows2, ae122_rows2_done = alpha_equip_bag_list(
+            ae122_reload)
+        ae122_by2 = {row["item_id"]: row for row in ae122_rows2}
+        con = sqlite3.connect(args.db)
+        ae122_db2 = con.execute(
+            "SELECT item_id,alpha_soul_id FROM item_alpha_soul "
+            "WHERE role_id=? ORDER BY item_id", (ae122_role,)).fetchall()
+        ae122_items2 = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?,?,?) ORDER BY item_id",
+            (ae122_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+             ALPHA_EQUIP_CHIP, 42004, 42005)).fetchall()
+        ae122_version2 = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "0x4925 on the reloaded sword replaces its soul with a 42004 "
+            "soul, consumes the stack and persists the replacement row",
+            ae122_r3 == (
+                ALPHA_EQUIP_SPIRIT_OK, ALPHA_EQUIP_SWORD, ae122_s3,
+                alpha_soul_expected_attrs(ae122_s3), True)
+            and ae122_r3_upd == {} and ae122_r3_del == [42004]
+            and ae122_rows2_done
+            and ae122_by2.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_soul_id") == ae122_s3
+            and ae122_by2.get(ALPHA_EQUIP_SWORD, {}).get(
+                "soul_attrs") == alpha_soul_expected_attrs(ae122_s3)
+            and ae122_by2.get(ALPHA_EQUIP_SHIELD, {}).get(
+                "alpha_soul_id") == ae122_s2
+            and ae122_db2 == [
+                (ALPHA_EQUIP_SWORD, ae122_s3),
+                (ALPHA_EQUIP_SHIELD, ae122_s2)]
+            and ae122_items2 == [
+                (ALPHA_EQUIP_SWORD, 1), (ALPHA_EQUIP_SHIELD, 1),
+                (ALPHA_EQUIP_CHIP, 1), (42005, 1)]
+            and ae122_version2 == SCHEMA_VERSION,
+            f"r3={ae122_r3}/{ae122_r3_upd}/{ae122_r3_del} "
+            f"rows={ae122_rows2}/{ae122_rows2_done} "
+            f"db={ae122_db2} items={ae122_items2} "
+            f"version={ae122_version2}")
+        ae122_reload.close()
+        server.kill()
+        server.start()
+        ae122_reload2 = login(args.port, ae122_acct)
+        ae122_rows3, ae122_rows3_done = alpha_equip_bag_list(ae122_reload2)
+        ae122_by3 = {row["item_id"]: row for row in ae122_rows3}
+        con = sqlite3.connect(args.db)
+        ae122_db3 = con.execute(
+            "SELECT item_id,alpha_soul_id FROM item_alpha_soul "
+            "WHERE role_id=? ORDER BY item_id", (ae122_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "after SIGKILL the replacement soul survives on sword while "
+            "shield keeps its own row",
+            ae122_rows3_done
+            and ae122_by3.get(ALPHA_EQUIP_SWORD, {}).get(
+                "alpha_soul_id") == ae122_s3
+            and ae122_by3.get(ALPHA_EQUIP_SHIELD, {}).get(
+                "alpha_soul_id") == ae122_s2
+            and ae122_db3 == ae122_db2,
+            f"rows={ae122_rows3}/{ae122_rows3_done} db={ae122_db3}")
+        ae122_reload2.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_alpha_soul")
+        con.execute("PRAGMA user_version=74")
+        con.commit()
+        con.close()
+        server.start()
+        ae122_mig = login(args.port, ae122_acct)
+        ae122_mig_rows, ae122_mig_done = alpha_equip_bag_list(ae122_mig)
+        ae122_mig_by = {row["item_id"]: row for row in ae122_mig_rows}
+        con = sqlite3.connect(args.db)
+        ae122_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='item_alpha_soul'")]
+        ae122_mig_count = con.execute(
+            "SELECT COUNT(*) FROM item_alpha_soul").fetchone()[0]
+        ae122_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ae122_mig_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?,?) ORDER BY item_id",
+            (ae122_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+             ALPHA_EQUIP_CHIP, 42005)).fetchall()
+        con.close()
+        failures += not step(
+            "a v74 database without item_alpha_soul migrates to schema v75 "
+            "with an empty soul table, keeps all item rows and shows no "
+            "soul in 0x4910",
+            ae122_mig_version == SCHEMA_VERSION
+            and ae122_mig_tables == ["item_alpha_soul"]
+            and ae122_mig_count == 0
+            and ae122_mig_items == [
+                (ALPHA_EQUIP_SWORD, 1), (ALPHA_EQUIP_SHIELD, 1),
+                (ALPHA_EQUIP_CHIP, 1), (42005, 1)]
+            and ae122_mig_done
+            and all(row.get("alpha_soul_id") == 0
+                    and row.get("soul_attrs") == []
+                    for row in ae122_mig_rows)
+            and ae122_mig_by.get(ALPHA_EQUIP_SWORD, {}).get("attrs")
+            == ALPHA_EQUIP_SWORD_ATTRS
+            and ae122_mig_by.get(ALPHA_EQUIP_SHIELD, {}).get("attrs")
+            == ALPHA_EQUIP_SHIELD_ATTRS,
+            f"version={ae122_mig_version} tables={ae122_mig_tables} "
+            f"count={ae122_mig_count} items={ae122_mig_items} "
+            f"rows={ae122_mig_rows}/{ae122_mig_done}")
+        ae122_mig.close()
 
     finally:
         server.stop()

@@ -472,6 +472,10 @@ struct Role {
   // `item_alpha_rank`, schema v74). Rank 0 is implicit and has no row.
   std::map<uint32_t, uint16_t> item_alpha_ranks;
   bool item_alpha_ranks_dirty = false;
+  // item_id (Type 125..130 Alpha equipment) -> alpha soul id (M41 slice 38,
+  // table `item_alpha_soul`, schema v75). Soul 0 is implicit and has no row.
+  std::map<uint32_t, uint16_t> item_alpha_souls;
+  bool item_alpha_souls_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -964,6 +968,24 @@ struct Role {
     if (it != item_alpha_ranks.end() && it->second == rank) return;
     item_alpha_ranks[item_id] = rank;
     item_alpha_ranks_dirty = true;
+  }
+  // Alpha equipment soul (M41 slice 38, table `item_alpha_soul`, schema v75).
+  // Missing rows mean no soul (0).
+  [[nodiscard]] uint16_t ItemAlphaSoul(uint32_t item_id) const {
+    const auto it = item_alpha_souls.find(item_id);
+    return it == item_alpha_souls.end() ? 0 : it->second;
+  }
+  void SetItemAlphaSoul(uint32_t item_id, uint16_t soul_id) {
+    if (soul_id == 0) {
+      if (item_alpha_souls.erase(item_id) != 0) {
+        item_alpha_souls_dirty = true;
+      }
+      return;
+    }
+    const auto it = item_alpha_souls.find(item_id);
+    if (it != item_alpha_souls.end() && it->second == soul_id) return;
+    item_alpha_souls[item_id] = soul_id;
+    item_alpha_souls_dirty = true;
   }
   // Equipment enchant state (M41, table `item_enchant`). Missing rows mean
   // type 0 / level 0 (not enchanted).

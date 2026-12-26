@@ -2281,6 +2281,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAlphaEquipDownEquip:
       OnAlphaEquipDownEquip(session, in, out);
       break;
+    case kCmdAlphaEquipSpirit:
+      OnAlphaEquipSpirit(session, in, out);
+      break;
     case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
     case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
     case kCmdFormationEffect: OnFormationEffect(session, in, out); break;
@@ -3233,9 +3236,9 @@ void World::WriteAlphaEquipData(const Role& role, const ItemStack& stack,
       catalog_ == nullptr ? nullptr : catalog_->FindItem(stack.item_id);
   // ItemData::ReadFromAlphaEquipSteam @0x1da9418 with param_2=true (the caller
   // supplied the u64 uid). Base attributes go through the identity
-  // serverAlphaAttrToClientAttr code table (101..116). Diamond socket rows come
-  // from item_alpha_diamond; alpha rank, alpha soul and mini tails are not
-  // persisted yet and stay empty.
+  // serverAlphaAttrToClientAttr code table (101..117). Diamond socket rows come
+  // from item_alpha_diamond, alpha rank from item_alpha_rank and alpha soul
+  // from item_alpha_soul; the mini tails are not persisted yet and stay empty.
   out->WriteU16(static_cast<uint16_t>(stack.item_id));
   out->WriteU16(role.ItemLevel(stack.item_id));
   out->WriteU64(role.ItemExp(stack.item_id));
@@ -3303,8 +3306,21 @@ void World::WriteAlphaEquipData(const Role& role, const ItemStack& stack,
     out->WriteU16(attr.type);
     out->WriteU64(attr.value);
   }
-  out->WriteU16(0);  // 0x68 alphaSoulID
-  out->WriteU16(0);  // 0xa0 alpha-soul attribute count
+  const uint16_t alpha_soul =
+      proto != nullptr && proto->type >= kAlphaEquipGearTypeMin &&
+              proto->type <= kAlphaEquipGearTypeMax
+          ? role.ItemAlphaSoul(stack.item_id)
+          : 0;
+  const std::vector<ItemProto::AttributeProto> alpha_soul_attrs =
+      catalog_ == nullptr ? std::vector<ItemProto::AttributeProto>{}
+                          : catalog_->AlphaSoulAttrs(alpha_soul);
+  out->WriteU16(alpha_soul);  // 0x68 alphaSoulID
+  out->WriteU16(
+      static_cast<uint16_t>(alpha_soul_attrs.size()));  // 0xa0 soul attrs
+  for (const ItemProto::AttributeProto& attr : alpha_soul_attrs) {
+    out->WriteU16(attr.type);
+    out->WriteU64(attr.value);
+  }
   out->WriteU16(0);  // 0x6a miniNature
   out->WriteU16(0);  // 0x6c miniLevel
   out->WriteU64(0);  // 0x70 miniExp
@@ -23889,6 +23905,93 @@ void World::OnAlphaEquipDownEquip(SessionState* session, SerBuffer* in,
               static_cast<unsigned long long>(ger_uid),
               static_cast<unsigned>(pos), static_cast<unsigned>(mode),
               item_id, static_cast<unsigned>(status));
+}
+
+void World::OnAlphaEquipSpirit(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  uint64_t item_uid = 0;
+  uint16_t material_id = 0;
+  const bool parsed = in->ReadU64(&item_uid) && in->ReadU16(&material_id);
+  Role* role = RoleOf(session);
+  uint8_t status = kAlphaEquipSpiritInvalid;
+  uint16_t new_soul = 0;
+  std::vector<ItemProto::AttributeProto> new_attrs;
+  if (parsed && role != nullptr && catalog_ != nullptr &&
+      repository_ != nullptr && item_uid > 0 &&
+      item_uid <= 0xFFFFFFFFULL) {
+    const uint32_t item_id = static_cast<uint32_t>(item_uid);
+    const ItemProto* item_proto = catalog_->FindItem(item_id);
+    const ItemProto* material_proto =
+        material_id == 0 ? nullptr : catalog_->FindItem(material_id);
+    const bool item_ok =
+        item_proto != nullptr &&
+        item_proto->type >= kAlphaEquipGearTypeMin &&
+        item_proto->type <= kAlphaEquipGearTypeMax &&
+        role->FindItem(item_id) != nullptr;
+    const bool material_ok =
+        material_id >= kAlphaSoulMaterialMin &&
+        material_id <= kAlphaSoulMaterialMax &&
+        material_proto != nullptr && material_proto->type == 140 &&
+        catalog_->AlphaSoulForMaterial(material_id, 0) != 0;
+    if (!item_ok || !material_ok) {
+      status = kAlphaEquipSpiritInvalid;
+    } else {
+      const ItemStack* material = role->FindItem(material_id);
+      if (material == nullptr || material->count == 0) {
+        status = kAlphaEquipSpiritNoMaterial;
+      } else {
+        const uint32_t material_before = material->count;
+        const uint16_t old_soul = role->ItemAlphaSoul(item_id);
+        const uint64_t serial =
+            (static_cast<uint64_t>(old_soul) << 32) ^
+            (static_cast<uint64_t>(item_id) << 16) ^
+            static_cast<uint64_t>(material_before);
+        const uint32_t roll = static_cast<uint32_t>(
+            CombineNextSeed(role, serial) % 10000ULL);
+        new_soul = catalog_->AlphaSoulForMaterial(material_id, roll);
+        if (new_soul == 0) {
+          status = kAlphaEquipSpiritInvalid;
+        } else {
+          const std::vector<ItemStack> old_items = role->items;
+          const std::map<uint32_t, uint16_t> old_souls =
+              role->item_alpha_souls;
+          const bool old_dirty = role->item_alpha_souls_dirty;
+          const bool consumed = role->ConsumeItem(material_id, 1);
+          role->SetItemAlphaSoul(item_id, new_soul);
+          if (consumed && repository_->SaveRole(*role)) {
+            status = kAlphaEquipSpiritOk;
+            new_attrs = catalog_->AlphaSoulAttrs(new_soul);
+            PushItemCounts(session, {material_id}, /*pre_push=*/true);
+          } else {
+            role->items = old_items;
+            role->item_alpha_souls = old_souls;
+            role->item_alpha_souls_dirty = old_dirty;
+            status = kAlphaEquipSpiritSaveFailed;
+          }
+        }
+      }
+    }
+  }
+  // PM_AlphaGerManager::sc_alphaEquip_spirit @0x12b02bc reads only the status
+  // byte unless it is 1, then echoes the equipment uid, the rolled soul and
+  // its single attribute row.
+  out->WriteU8(status);
+  if (status == kAlphaEquipSpiritOk) {
+    out->WriteU64(item_uid);
+    out->WriteU16(new_soul);
+    out->WriteU16(static_cast<uint16_t>(new_attrs.size()));
+    for (const ItemProto::AttributeProto& attr : new_attrs) {
+      out->WriteU16(attr.type);
+      out->WriteU64(attr.value);
+    }
+  }
+  std::printf("[world] alphaEquip spirit role=%lld item=%llu material=%u "
+              "soul=%u attrs=%zu status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(item_uid),
+              static_cast<unsigned>(material_id),
+              static_cast<unsigned>(new_soul), new_attrs.size(),
+              static_cast<unsigned>(status));
 }
 
 void World::OnAlphaGerAttr(SessionState* session, SerBuffer* in,

@@ -1791,6 +1791,68 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
         }
       }
     }
+    // M41 Alpha equipment soul/洗灵 (slice 38):
+    // xml/alpha_ger_equip/alphaequip_soul_information (`id`,`type`,`quality`).
+    // The table prints the attribute in des1 ("神.暴击+6%"); derive the server
+    // attr row from the family/quality ladder documented in catalog.hpp.
+    {
+      const std::string text = ReadFile(
+          decoded_dir + "/xml/alpha_ger_equip/alphaequip_soul_information");
+      const TsvTable table = ParseTsv(text);
+      const int id_col = table.ColumnIndex("id");
+      const int type_col = table.ColumnIndex("type");
+      const int quality_col = table.ColumnIndex("quality");
+      if (id_col >= 0 && type_col >= 0 && quality_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(type_col) ||
+              row.size() <= static_cast<size_t>(quality_col)) {
+            continue;
+          }
+          const uint32_t id = ToU32(&row[static_cast<size_t>(id_col)]);
+          const uint32_t type = ToU32(&row[static_cast<size_t>(type_col)]);
+          const uint32_t quality =
+              ToU32(&row[static_cast<size_t>(quality_col)]);
+          if (id == 0 || id > 0xFFFF || type < 1 || type > 10 ||
+              quality < 1 || quality > 3) {
+            continue;
+          }
+          AlphaSoulProto soul;
+          soul.id = static_cast<uint16_t>(id);
+          soul.type = static_cast<uint8_t>(type);
+          soul.quality = static_cast<uint8_t>(quality);
+          if (type <= 3) {
+            soul.attr_type = 113;  // 神暴击率
+            soul.attr_value =
+                static_cast<uint32_t>(quality * 300u + 300u);
+          } else if (type <= 6) {
+            soul.attr_type = 107;  // 神攻击%
+            soul.attr_value =
+                static_cast<uint32_t>(quality * 300u + 300u);
+          } else if (type <= 8) {
+            soul.attr_type = 108;  // 神生命%
+            soul.attr_value =
+                static_cast<uint32_t>(quality * 300u + 300u);
+          } else if (type == 9) {
+            soul.attr_type = 115;  // 神控制命中
+            soul.attr_value =
+                static_cast<uint32_t>(quality * 3u + 3u);
+          } else {
+            soul.attr_type = 116;  // 神控制闪避
+            soul.attr_value =
+                static_cast<uint32_t>(quality * 3u + 3u);
+          }
+          alpha_souls_.push_back(soul);
+        }
+        std::sort(alpha_souls_.begin(), alpha_souls_.end(),
+                  [](const AlphaSoulProto& lhs, const AlphaSoulProto& rhs) {
+                    return lhs.id < rhs.id;
+                  });
+        for (size_t i = 0; i < alpha_souls_.size(); ++i) {
+          alpha_soul_index_[alpha_souls_[i].id] = i;
+        }
+      }
+    }
     // M41 日常奖励面板: xml/item/reward_daily (`reward id`) and
     // xml/item/reward_title (`reward Id`) share `<values type value number>`
     // rows. Type 1 is an item/currency, type 2 a spirit template.
@@ -4105,6 +4167,52 @@ uint8_t Catalog::GerIntelligenceLevelForExp(uint64_t exp) const {
     level = row.level;
   }
   return level;
+}
+
+std::vector<uint16_t> Catalog::AlphaSoulCandidatesForMaterial(
+    uint32_t material_item_id) const {
+  std::vector<uint16_t> candidates;
+  if (material_item_id < kAlphaSoulMaterialMin ||
+      material_item_id > kAlphaSoulMaterialMax) {
+    return candidates;
+  }
+  const uint32_t offset = material_item_id - kAlphaSoulMaterialMin;
+  const uint8_t quality = static_cast<uint8_t>(
+      offset / kAlphaSoulMaterialPerQuality + 1u);
+  const uint32_t group = offset % kAlphaSoulMaterialPerQuality;
+  for (const AlphaSoulProto& soul : alpha_souls_) {
+    if (soul.quality != quality) continue;
+    bool match = false;
+    if (group == 0) {
+      match = soul.type >= 1 && soul.type <= 3;
+    } else if (group == 1) {
+      match = soul.type >= 4 && soul.type <= 6;
+    } else if (group == 2) {
+      match = soul.type >= 7 && soul.type <= 8;
+    } else {
+      match = soul.type >= 9 && soul.type <= 10;
+    }
+    if (match) candidates.push_back(soul.id);
+  }
+  return candidates;
+}
+
+uint16_t Catalog::AlphaSoulForMaterial(uint32_t material_item_id,
+                                       uint32_t roll) const {
+  const std::vector<uint16_t> candidates =
+      AlphaSoulCandidatesForMaterial(material_item_id);
+  if (candidates.empty()) return 0;
+  return candidates[static_cast<size_t>(roll) % candidates.size()];
+}
+
+std::vector<ItemProto::AttributeProto> Catalog::AlphaSoulAttrs(
+    uint16_t soul_id) const {
+  std::vector<ItemProto::AttributeProto> attrs;
+  if (const AlphaSoulProto* soul = FindAlphaSoul(soul_id)) {
+    attrs.push_back(ItemProto::AttributeProto{soul->attr_type,
+                                              soul->attr_value});
+  }
+  return attrs;
 }
 
 }  // namespace pkq
