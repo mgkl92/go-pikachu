@@ -251,6 +251,17 @@ inline constexpr uint8_t kAlphaEquipMiniSlotMin = 0x36;
 inline constexpr uint8_t kAlphaEquipMiniSlotMax = 0x41;
 inline constexpr uint16_t kAlphaEquipTotemType = 139;
 inline constexpr uint16_t kAlphaEquipMiniType = 142;
+// cs_alphaEquip_diamond_reinforce_cost 0x4917 (no request body) -> 0x491a
+// {u32 materialItemID, u16 qualityCount, qualityCount x
+//  {u8 star, u16 levelCount, levelCount x {u8 level, u32 cost}}}.
+// sc_alphaEquip_diamond_reinforce_cost @0x12af854 stores the first u32 into
+// PM_AlphaGerManager+0x44 (getItemTypeID) and the groups into +0x48;
+// getAlphaEquipLevelCostNum selects a group by ItemData::getTemplateStar and a
+// level row by ItemData::getItemLevel. Level 10 is the cap, so rows cover 1..9.
+inline constexpr uint16_t kCmdAlphaEquipDiamondReinforceCost = 0x4917;
+inline constexpr uint16_t kScAlphaEquipDiamondReinforceCost = 0x491A;
+inline constexpr uint32_t kAlphaEquipDiamondReinforceMaterial = 21225;
+inline constexpr uint8_t kAlphaEquipDiamondReinforceMaxLevel = 10;
 //   cs_alphaGer_up_enormous_exp 0x48C7 {u64 gerUID, u16 materialTID, u16 count}
 //       -> 0x48C8 {u64 gerUID, u8 status}; on success the server pre-pushes
 //       0x48B0 {u8 1, u64 gerUID + copyAlphaData body} plus item count frames.
@@ -3589,6 +3600,8 @@ class World {
                            SerBuffer* out);
   void OnAlphaEquipInlayDiamond(SessionState* session, SerBuffer* in,
                                 SerBuffer* out);
+  void OnAlphaEquipDiamondReinforceCost(SessionState* session, SerBuffer* in,
+                                        SerBuffer* out);
   void OnAlphaEquipUpEquip(SessionState* session, SerBuffer* in,
                            SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);

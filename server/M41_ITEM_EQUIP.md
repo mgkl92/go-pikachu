@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼、Alpha 巨化经验、Alpha 神装背包列表、Alpha 神装镶嵌芯片与 Alpha 神装上装（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7` / `0x490D` / `0x4913` / `0x4915`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼、Alpha 巨化经验、Alpha 神装背包列表、Alpha 神装镶嵌芯片、Alpha 神装上装与 Alpha 神装芯片强化消耗（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7` / `0x490D` / `0x4913` / `0x4915` / `0x4917`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验 + 切片 31 Alpha 神装背包列表 + 切片 32 Alpha 神装镶嵌芯片 + 切片 33 Alpha 神装上装均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验 + 切片 31 Alpha 神装背包列表 + 切片 32 Alpha 神装镶嵌芯片 + 切片 33 Alpha 神装上装 + 切片 34 Alpha 神装芯片强化消耗均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -67,12 +67,15 @@
 > 复用 `item_equip` 并为神装 125..130（槽 `0x27..0x2c`）、AncientMyth 139
 > （槽 `0x30..0x32`）与 EX 迷你 142（槽 `0x36..0x41`）提供 8 星模板校验、
 > 换槽/替换、mode 2 明确拒绝与保存失败回滚；见 §38。
-> 当前断言基线：`vertical_slice` **534 PASS**、`persistence_check` **439 PASS**
+> 切片 34 无 schema 改动，解析 `xml/item/diamond_quality` 并新增
+> `cs_alphaEquip_diamond_reinforce_cost 0x4917 → 0x491a` 只读 handler，返回材料 21225、
+> 五档星级组与 1..9 级确定性消耗；见 §39。
+> 当前断言基线：`vertical_slice` **535 PASS**、`persistence_check` **441 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条、phase 115 切片 31 两条、phase 116 切片 32 三条、phase 117 切片 33 三条）、
-> `stub_report --no-log` **343 implemented / 913 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条、phase 115 切片 31 两条、phase 116 切片 32 三条、phase 117 切片 33 三条、phase 118 切片 34 两条）、
+> `stub_report --no-log` **344 implemented / 912 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1696,7 +1699,52 @@
 
 - 参见 `M7_PERSISTENCE.md`（无 schema 变更、phase 117）。
 
-## 39. 遗留 / 待办
+## 39. 切片 34：Alpha 神装芯片强化消耗（`cs_alphaEquip_diamond_reinforce_cost 0x4917 → 0x491a`）
+
+### 反编译 / 配表取证
+
+- `PM_AlphaGerManager::cs_alphaEquip_diamond_reinforce_cost @0x12ae278`（188 bytes，
+  callers=1 `TK_SceneLoading::initDataOnFrame`，登录加载期主动拉取）写空参请求
+  `{u8 0, u16 0x4917}`，并把应答命令设为 `0x491a`。
+- `PM_AlphaGerManager::sc_alphaEquip_diamond_reinforce_cost @0x12af854`（392 bytes）
+  解析固定结构 `{u32 materialItemID, u16 qualityCount, qualityCount × {u8 star,
+  u16 levelCount, levelCount × {u8 level, u32 cost}}}`：首字段写入 `this+0x44`
+  （`getItemTypeID`），质量分组数组存 `this+0x48`，每组 `star` 在 `+0x18`、
+  等级数组在 `+0x20`，每条等级成本 `level` 在 `+0x18`、`cost` 在 `+0x1c`。
+- `PM_AlphaGerManager::getAlphaEquipLevelCostNum @0x12b07d8` 用目标芯片
+  `ItemData::getTemplateStar` 在 cost 数组中选组、用 `getItemLevel` 选等级并返回
+  `+0x1c`；`PM_LayerAlphaEquipDiamondRefine::onResetWnd/onButtonClick1` 用它对比
+  拥有的 `getItemTypeID()` 数量，前者写 `"%d/%d"` 并于 `onButtonClick1` 发
+  `cs_alphaEquip_reinforce_diamond 0x491b`（材料不足仅提示）。
+- `xml/item/diamond_quality`（TSV `id/title/star`）= `1 普通 2、2 稀有 3、
+  3 罕见 4、4 传奇 5、5 神话 7`；真实强化 cost 阶梯由服务端下发且不在
+  `decoded_xb` 中，`xml/item/diamond_choose` 只决定装备与芯片类型映射。
+
+### 实现
+
+- `Catalog` 解析 `xml/item/diamond_quality` 到 `AlphaDiamondQualityProto{id, star}`
+  列表（按 `id` 排序），提供 `alpha_diamond_qualities()`、
+  `alpha_diamond_quality_count()` 与 `AlphaDiamondReinforceCost(star, level)`；
+  因真实服务端 cost 表不可得，使用确定性成本 `quality_id * 10 * level`。
+- 新增 `World::OnAlphaEquipDiamondReinforceCost`：无参只读，输出
+  `{u32 21225, u16 5, 5 × {u8 star, u16 9, 9 × {u8 level 1..9, u32 cost}}}`；
+  不写库、无 schema 改动。`frame.hpp` `ResponseCommandFor` 显式登记
+  `0x4917 → 0x491a`，`world.cpp` dispatch 接入 `kCmdAlphaEquipDiamondReinforceCost`。
+
+### 验证
+
+- `vertical_slice.py` 新增 1 条（共 **535 PASS**）：账号 `s34ae34` 连续两次请求
+  返回相同 `(21225, 五档星组, 各 1..9 级成本)` 且 `0x4910` 背包保持空。
+- `persistence_check.py` phase 118（2 条，共 **441 PASS**）：首次返回相同 cost
+  阶梯且不创建 21225 物品行、schema v73；SIGKILL 后再次返回相同阶梯、无物品行且
+  schema v73。
+- `src/main.cpp` self-test 增加 `ResponseCommandFor(0x4917)==0x491A`、fixture
+  `xml/item/diamond_quality` 五条解析与成本 helper 断言。
+- `stub_report --no-log`：**344 implemented / 912 stubs**（较切片 33 减少 1 条）。
+
+- 参见 `M7_PERSISTENCE.md`（无 schema 变更、phase 118）。
+
+## 40. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；

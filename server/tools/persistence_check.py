@@ -457,6 +457,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             alpha_equip_bag_list,
                             alpha_equip_inlay_diamond,
                             alpha_equip_up_equip,
+                            alpha_equip_diamond_reinforce_cost,
+                            ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL,
+                            ALPHA_EQUIP_DIAMOND_QUALITY_STARS,
                             ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
                             ALPHA_EQUIP_SWORD_2, ALPHA_EQUIP_CHIP,
                             ALPHA_EQUIP_SWORD_CHIP,
@@ -15874,6 +15877,68 @@ def main() -> int:
             f"equips={ae117_reload_equips} rows={ae117_reload_rows} "
             f"db={ae117_reload_db} version={ae117_reload_version}")
         ae117_reload.close()
+
+        print("phase 118: M41 Alpha 神装 diamond reinforce cost "
+              "(0x4917/0x491a, schema v73)")
+        ae118_acct = account + "ae118"
+        ae118 = login(args.port, ae118_acct)
+        ae118_role = role_snapshot(ae118)["uid"]
+        ae118_expected_groups = [
+            (star, [(level, quality * 10 * level)
+                    for level in range(1, 10)])
+            for quality, star in enumerate(
+                ALPHA_EQUIP_DIAMOND_QUALITY_STARS, start=1)
+        ]
+        ae118_cost1 = alpha_equip_diamond_reinforce_cost(ae118)
+        ae118_rows0, ae118_rows0_done = alpha_equip_bag_list(ae118)
+        con = sqlite3.connect(args.db)
+        ae118_material_db = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id=?",
+            (ae118_role,
+             ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL)).fetchall()
+        ae118_version1 = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_alphaEquip_diamond_reinforce_cost 0x4917 answers 0x491a with "
+            "material 21225, five diamond_quality star groups and levels 1..9 "
+            "quality_id*10*level costs without creating items or changing "
+            "schema v73",
+            ae118_cost1 == (ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL,
+                            ae118_expected_groups, True)
+            and ae118_rows0 == [] and ae118_rows0_done
+            and ae118_material_db == []
+            and ae118_version1 == SCHEMA_VERSION,
+            f"cost={ae118_cost1} rows={ae118_rows0}/{ae118_rows0_done} "
+            f"db={ae118_material_db} version={ae118_version1}")
+        ae118.close()
+        server.kill()
+        server.start()
+        ae118_reload = login(args.port, ae118_acct)
+        ae118_reload_cost = alpha_equip_diamond_reinforce_cost(ae118_reload)
+        ae118_reload_rows, ae118_reload_done = alpha_equip_bag_list(
+            ae118_reload)
+        con = sqlite3.connect(args.db)
+        ae118_reload_material_db = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id=?",
+            (ae118_role,
+             ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL)).fetchall()
+        ae118_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "after SIGKILL 0x4917 still answers 0x491a with the same cost "
+            "ladder, no material item row exists and schema stays v73",
+            ae118_reload_cost == ae118_cost1
+            and ae118_reload_rows == [] and ae118_reload_done
+            and ae118_reload_material_db == []
+            and ae118_reload_version == SCHEMA_VERSION,
+            f"cost={ae118_reload_cost} rows={ae118_reload_rows}/"
+            f"{ae118_reload_done} db={ae118_reload_material_db} "
+            f"version={ae118_reload_version}")
+        ae118_reload.close()
 
     finally:
         server.stop()

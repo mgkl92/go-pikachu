@@ -197,6 +197,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x4913: return 0x4914;  // cs_alphaEquip_inlay_diamond -> 0x4914
     // Alpha equipment up_equip (PM_AlphaGerManager): 0x4915 -> 0x4916.
     case 0x4915: return 0x4916;  // cs_alphaEquip_up_equip -> 0x4916
+    // Alpha equipment diamond reinforce cost (PM_AlphaGerManager): the reply
+    // command this+0x20 is 0x491a, not 0x4918.
+    case 0x4917: return 0x491A;  // cs_alphaEquip_diamond_reinforce_cost -> 0x491a
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,
     // listed explicitly so the manager's signed-char dispatch stays in lockstep.
     case 0x4212: return 0x4213;  // cs_dSign_draw -> sc_dSign_draw

@@ -344,6 +344,10 @@ CMD_ALPHA_EQUIP_INLAY_DIAMOND = 0x4913
 SC_ALPHA_EQUIP_INLAY_DIAMOND = 0x4914
 CMD_ALPHA_EQUIP_UP_EQUIP = 0x4915
 SC_ALPHA_EQUIP_UP_EQUIP = 0x4916
+CMD_ALPHA_EQUIP_DIAMOND_REINFORCE_COST = 0x4917
+SC_ALPHA_EQUIP_DIAMOND_REINFORCE_COST = 0x491A
+ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL = 21225
+ALPHA_EQUIP_DIAMOND_QUALITY_STARS = (2, 3, 4, 5, 7)
 ALPHA_EQUIP_SWORD = 40001       # Type 125, attrs 101=750 + 103=25
 ALPHA_EQUIP_SHIELD = 40003      # Type 126, attrs 102=7500 + 104=35
 ALPHA_EQUIP_SWORD_2 = 40007     # Type 125 宇宙圣剑, second weapon for slot replace
@@ -2147,6 +2151,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                          SC_ALPHA_EQUIP_INLAY_DIAMOND,
                      CMD_ALPHA_EQUIP_UP_EQUIP:
                          SC_ALPHA_EQUIP_UP_EQUIP,
+                     CMD_ALPHA_EQUIP_DIAMOND_REINFORCE_COST:
+                         SC_ALPHA_EQUIP_DIAMOND_REINFORCE_COST,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3542,6 +3548,22 @@ def alpha_equip_inlay_diamond(client: "Client", equip_uid: int, slot: int,
     out_diamond, old_diamond, old_equip = r.u64(), r.u64(), r.u64()
     return (status, out_equip, out_slot, out_diamond, old_diamond, old_equip,
             r.pos == len(r.data))
+
+
+def alpha_equip_diamond_reinforce_cost(
+        client: "Client"
+) -> tuple[int, list[tuple[int, list[tuple[int, int]]]], bool]:
+    """cs_alphaEquip_diamond_reinforce_cost 0x4917 -> 0x491a."""
+    reply = client.call(CMD_ALPHA_EQUIP_DIAMOND_REINFORCE_COST)
+    assert reply.cmd == SC_ALPHA_EQUIP_DIAMOND_REINFORCE_COST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    material = r.u32()
+    groups = []
+    for _ in range(r.u16()):
+        star = r.u8()
+        levels = [(r.u8(), r.u32()) for _ in range(r.u16())]
+        groups.append((star, levels))
+    return material, groups, r.pos == len(r.data)
 
 
 def alpha_equip_up_equip(client: "Client", ger_uid: int, pos: int,
@@ -18193,6 +18215,34 @@ def run(port: int, account: str) -> bool:
         f"test_final={ae33_final_test_map} "
         f"rows={ae33_rows_final}/{ae33_rows_final_done}")
     ae33.close()
+
+    # 35. M41 切片 34: Alpha 神装芯片强化消耗 (cs_alphaEquip_diamond_reinforce_cost
+    # 0x4917 -> 0x491a, no request body). The server pushes the material item id
+    # (21225 集成芯片), then xml/item/diamond_quality star groups 2/3/4/5/7 with
+    # levels 1..9 and deterministic quality_id * 10 * level costs.
+    ae34 = login_extra(account + "ae34")
+    ae34_rows0, ae34_rows0_done = alpha_equip_bag_list(ae34)
+    ae34_cost1 = alpha_equip_diamond_reinforce_cost(ae34)
+    ae34_cost2 = alpha_equip_diamond_reinforce_cost(ae34)
+    ae34_rows1, ae34_rows1_done = alpha_equip_bag_list(ae34)
+    ae34_expected_groups = [
+        (star, [(level, quality * 10 * level)
+                for level in range(1, 10)])
+        for quality, star in enumerate(
+            ALPHA_EQUIP_DIAMOND_QUALITY_STARS, start=1)
+    ]
+    failures += not step(
+        "M41 cs_alphaEquip_diamond_reinforce_cost 0x4917 answers 0x491a with "
+        "material 21225, all five diamond_quality star groups and levels 1..9 "
+        "costs, is repeatable and leaves the alpha bag unchanged",
+        ae34_rows0 == [] and ae34_rows0_done
+        and ae34_cost1 == (ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL,
+                           ae34_expected_groups, True)
+        and ae34_cost2 == ae34_cost1
+        and ae34_rows1 == [] and ae34_rows1_done,
+        f"rows0={ae34_rows0}/{ae34_rows0_done} cost1={ae34_cost1} "
+        f"cost2={ae34_cost2} rows1={ae34_rows1}/{ae34_rows1_done}")
+    ae34.close()
 
     viewer.close()
     client.close()

@@ -2244,6 +2244,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAlphaEquipInlayDiamond:
       OnAlphaEquipInlayDiamond(session, in, out);
       break;
+    case kCmdAlphaEquipDiamondReinforceCost:
+      OnAlphaEquipDiamondReinforceCost(session, in, out);
+      break;
     case kCmdAlphaEquipUpEquip:
       OnAlphaEquipUpEquip(session, in, out);
       break;
@@ -23293,6 +23296,35 @@ void World::OnAlphaEquipBagList(SessionState* session, SerBuffer* in,
   std::printf("[world] alphaEquip bag_list role=%lld rows=%zu\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               alpha_items.size());
+}
+
+void World::OnAlphaEquipDiamondReinforceCost(SessionState* session,
+                                              SerBuffer* in, SerBuffer* out) {
+  (void)in;  // cs_alphaEquip_diamond_reinforce_cost 0x4917 has no body
+  Role* role = RoleOf(session);
+  const std::vector<AlphaDiamondQualityProto>* qualities =
+      catalog_ == nullptr ? nullptr : &catalog_->alpha_diamond_qualities();
+  out->WriteU32(kAlphaEquipDiamondReinforceMaterial);
+  out->WriteU16(
+      static_cast<uint16_t>(qualities == nullptr ? 0 : qualities->size()));
+  if (qualities != nullptr) {
+    const uint8_t level_count =
+        static_cast<uint8_t>(kAlphaEquipDiamondReinforceMaxLevel - 1);
+    for (const AlphaDiamondQualityProto& quality : *qualities) {
+      out->WriteU8(quality.star);
+      out->WriteU16(level_count);
+      for (uint8_t level = 1;
+           level < kAlphaEquipDiamondReinforceMaxLevel; ++level) {
+        out->WriteU8(level);
+        out->WriteU32(catalog_->AlphaDiamondReinforceCost(quality.star, level));
+      }
+    }
+  }
+  std::printf("[world] alphaEquip diamond_reinforce_cost role=%lld "
+              "material=%u qualities=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              kAlphaEquipDiamondReinforceMaterial,
+              qualities == nullptr ? 0u : qualities->size());
 }
 
 void World::OnAlphaEquipInlayDiamond(SessionState* session, SerBuffer* in,

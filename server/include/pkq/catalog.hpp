@@ -755,6 +755,13 @@ struct EnormousMaterialProto {
   uint64_t exp = 0;
 };
 
+// `xml/item/diamond_quality` row: quality ordinal (`id`) and the chip template
+// star (`star`) that selects this reinforce-cost tier.
+struct AlphaDiamondQualityProto {
+  uint32_t id = 0;
+  uint8_t star = 0;
+};
+
 // The six task lists `sc_task_get_info` (0x4E88) carries, in wire order. The
 // values are `xml/task`'s own `type` column, which is the same enum
 // PM_TaskSystemInterface::getTaskCountByType @0x1bfa954 and
@@ -1372,6 +1379,24 @@ class Catalog {
   }
   [[nodiscard]] size_t alpha_diamond_choose_count() const {
     return alpha_diamond_choose_.size();
+  }
+  // `xml/item/diamond_quality`: chip quality id -> template star. The actual
+  // reinforce cost ladder is server-pushed and absent from decoded_xb, so use
+  // a deterministic quality_id * 10 * level ladder for levels 1..9.
+  [[nodiscard]] const std::vector<AlphaDiamondQualityProto>&
+  alpha_diamond_qualities() const {
+    return alpha_diamond_qualities_;
+  }
+  [[nodiscard]] size_t alpha_diamond_quality_count() const {
+    return alpha_diamond_qualities_.size();
+  }
+  [[nodiscard]] uint32_t AlphaDiamondReinforceCost(uint8_t star,
+                                                    uint8_t level) const {
+    if (level == 0) return 0;
+    for (const AlphaDiamondQualityProto& quality : alpha_diamond_qualities_) {
+      if (quality.star == star) return quality.id * 10u * level;
+    }
+    return 0;
   }
   // M41 diamond combine (`cs_diamond_combine` 0x5462).
   [[nodiscard]] const SkillStoneProto* FindSkillStone(uint32_t id) const {
@@ -2200,6 +2225,7 @@ class Catalog {
   // chip type it accepts (125->131, 128->132, 126->133, 127->134, 129->135,
   // 130->136).
   std::unordered_map<uint16_t, uint16_t> alpha_diamond_choose_;
+  std::vector<AlphaDiamondQualityProto> alpha_diamond_qualities_;
   std::unordered_map<uint32_t, SkillStoneProto> skill_stones_;
   std::array<std::unordered_map<uint16_t, ExclusiveEquipLevelProto>, 8>
       exclusive_equip_levels_;

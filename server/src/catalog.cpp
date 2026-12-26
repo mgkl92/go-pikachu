@@ -1720,6 +1720,34 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
         }
       }
     }
+    // M41 Alpha equipment diamond reinforce cost (slice 34):
+    // xml/item/diamond_quality maps quality ordinal (`id`) to chip star.
+    {
+      const std::string text =
+          ReadFile(decoded_dir + "/xml/item/diamond_quality");
+      const TsvTable table = ParseTsv(text);
+      const int id_col = table.ColumnIndex("id");
+      const int star_col = table.ColumnIndex("star");
+      if (id_col >= 0 && star_col >= 0) {
+        for (const auto& row : table.rows) {
+          if (row.size() <= static_cast<size_t>(id_col) ||
+              row.size() <= static_cast<size_t>(star_col)) {
+            continue;
+          }
+          const uint32_t id = ToU32(&row[static_cast<size_t>(id_col)]);
+          const uint32_t star = ToU32(&row[static_cast<size_t>(star_col)]);
+          if (id == 0 || star == 0 || star > 255) continue;
+          alpha_diamond_qualities_.push_back(
+              AlphaDiamondQualityProto{id, static_cast<uint8_t>(star)});
+        }
+        std::sort(alpha_diamond_qualities_.begin(),
+                  alpha_diamond_qualities_.end(),
+                  [](const AlphaDiamondQualityProto& lhs,
+                     const AlphaDiamondQualityProto& rhs) {
+                    return lhs.id < rhs.id;
+                  });
+      }
+    }
     // M41 日常奖励面板: xml/item/reward_daily (`reward id`) and
     // xml/item/reward_title (`reward Id`) share `<values type value number>`
     // rows. Type 1 is an item/currency, type 2 a spirit template.

@@ -619,6 +619,8 @@ int SelfTest() {
          "cs_alphaEquip_inlay_diamond reply is 0x4914");
   expect(pkq::ResponseCommandFor(0x4915) == 0x4916,
          "cs_alphaEquip_up_equip 0x4915 answers 0x4916");
+  expect(pkq::ResponseCommandFor(0x4917) == 0x491A,
+         "cs_alphaEquip_diamond_reinforce_cost 0x4917 answers 0x491A");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
@@ -2018,6 +2020,15 @@ int SelfTest() {
                           "127\t134\n"
                           "129\t135\n"
                           "130\t136\n";
+        std::ofstream diamond_quality(fixture / "xml/item/diamond_quality");
+        diamond_quality << "id\ttitle\tstar\n"
+                            "品质序号\t品质名称\t对应星级\n"
+                            "INT\tSTRING\tINT\n"
+                            "1\t普通\t2\n"
+                            "2\t稀有\t3\n"
+                            "3\t罕见\t4\n"
+                            "4\t传奇\t5\n"
+                            "5\t神话\t7\n";
         std::ofstream goods(fixture / "xml/shop/goods");
         for (uint32_t i = 0; i < 8; ++i) {
           goods << "<GoodsItem GoodsID = \"" << (12001 + i)
@@ -2114,6 +2125,16 @@ int SelfTest() {
                  catalog.AlphaDiamondTypeForEquip(129) == 135 &&
                  catalog.AlphaDiamondTypeForEquip(130) == 136 &&
                  catalog.AlphaDiamondTypeForEquip(19) == 0 &&
+                 catalog.alpha_diamond_quality_count() == 5 &&
+                 catalog.alpha_diamond_qualities().size() == 5 &&
+                 catalog.alpha_diamond_qualities()[0].id == 1 &&
+                 catalog.alpha_diamond_qualities()[0].star == 2 &&
+                 catalog.alpha_diamond_qualities()[4].id == 5 &&
+                 catalog.alpha_diamond_qualities()[4].star == 7 &&
+                 catalog.AlphaDiamondReinforceCost(2, 1) == 10 &&
+                 catalog.AlphaDiamondReinforceCost(7, 9) == 450 &&
+                 catalog.AlphaDiamondReinforceCost(2, 0) == 0 &&
+                 catalog.AlphaDiamondReinforceCost(6, 1) == 0 &&
                  catalog.GerSalePrice(2) == 500 &&
                  catalog.GerSalePrice(9) == 500 &&
                  catalog.GerSalePrice(1) == 0 &&
