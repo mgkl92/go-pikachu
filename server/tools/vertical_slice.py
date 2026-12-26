@@ -342,15 +342,26 @@ CMD_ALPHA_EQUIP_BAG_LIST = 0x490D
 SC_ALPHA_EQUIP_BAG_LIST = 0x4910
 CMD_ALPHA_EQUIP_INLAY_DIAMOND = 0x4913
 SC_ALPHA_EQUIP_INLAY_DIAMOND = 0x4914
+CMD_ALPHA_EQUIP_UP_EQUIP = 0x4915
+SC_ALPHA_EQUIP_UP_EQUIP = 0x4916
 ALPHA_EQUIP_SWORD = 40001       # Type 125, attrs 101=750 + 103=25
 ALPHA_EQUIP_SHIELD = 40003      # Type 126, attrs 102=7500 + 104=35
+ALPHA_EQUIP_SWORD_2 = 40007     # Type 125 宇宙圣剑, second weapon for slot replace
 ALPHA_EQUIP_CHIP = 41001        # Type 131 A 型改造芯片, no attrs
 ALPHA_EQUIP_SWORD_CHIP = 41007  # Type 131 A 型改造芯片(稀有)
 ALPHA_EQUIP_SHIELD_CHIP = 41003  # Type 133 C 型改造芯片, shield socket
+ALPHA_EQUIP_TOTEM = 23517       # Type 139 未知图腾.R, AncientMyth slot 0x30..0x32
+ALPHA_EQUIP_MINI = 17101        # Type 142 EX喷火龙, mini slot 0x36..0x41
 ALPHA_EQUIP_INLAY_OK = 0
 ALPHA_EQUIP_INLAY_INVALID = 1
 ALPHA_EQUIP_INLAY_BAD_DIAMOND = 2
 ALPHA_EQUIP_INLAY_FAILED = 3
+ALPHA_EQUIP_UP_OK = 0
+ALPHA_EQUIP_UP_INVALID = 1
+ALPHA_EQUIP_UP_NO_ITEM = 2
+ALPHA_EQUIP_UP_BAD_TYPE = 3
+ALPHA_EQUIP_UP_BAD_SLOT = 4
+ALPHA_EQUIP_UP_FAILED = 5
 ALPHA_EQUIP_SWORD_ATTRS = [(101, 750), (103, 25)]
 ALPHA_EQUIP_SHIELD_ATTRS = [(102, 7500), (104, 35)]
 ALPHA_GER_TYPE = 38010          # 8-star super spirit in xml/supergeneral
@@ -2134,6 +2145,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_ALPHA_EQUIP_BAG_LIST: SC_ALPHA_EQUIP_BAG_LIST,
                      CMD_ALPHA_EQUIP_INLAY_DIAMOND:
                          SC_ALPHA_EQUIP_INLAY_DIAMOND,
+                     CMD_ALPHA_EQUIP_UP_EQUIP:
+                         SC_ALPHA_EQUIP_UP_EQUIP,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3528,6 +3541,20 @@ def alpha_equip_inlay_diamond(client: "Client", equip_uid: int, slot: int,
     status, out_equip, out_slot = r.u8(), r.u64(), r.u8()
     out_diamond, old_diamond, old_equip = r.u64(), r.u64(), r.u64()
     return (status, out_equip, out_slot, out_diamond, old_diamond, old_equip,
+            r.pos == len(r.data))
+
+
+def alpha_equip_up_equip(client: "Client", ger_uid: int, pos: int,
+                         item_uid: int, mode: int = 1
+                         ) -> tuple[int, int, int, int, int, bool]:
+    """cs_alphaEquip_up_equip 0x4915 -> 0x4916 fixed five-field reply."""
+    reply = client.call(CMD_ALPHA_EQUIP_UP_EQUIP,
+                        struct.pack(">QBQB", ger_uid, pos, item_uid, mode))
+    assert reply.cmd == SC_ALPHA_EQUIP_UP_EQUIP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status, out_ger, out_pos = r.u8(), r.u64(), r.u8()
+    out_item, out_mode = r.u64(), r.u8()
+    return (status, out_ger, out_pos, out_item, out_mode,
             r.pos == len(r.data))
 
 
@@ -18008,6 +18035,164 @@ def run(port: int, account: str) -> bool:
         f"equip=({ae32_equip_status},{ae32_equip_ok}) "
         f"rows_equipped={ae32_rows_equipped}/{ae32_rows_equipped_done}")
     ae32.close()
+
+    # 34. M41 切片 33: Alpha 神装上装 (cs_alphaEquip_up_equip 0x4915 -> 0x4916).
+    # The client accepts Type 125..130 (gear slots 0x27..0x2c), Type 139
+    # AncientMyth (0x30..0x32) and Type 142 EX mini-equip (0x36..0x41) on an
+    # 8-star template spirit; mode 2 (largefight) is not modeled yet.
+    ae33 = login_extra(account + "ae33")
+    ae33_records0 = all_ger_records(ae33)
+    ae33_starter_uid = ae33_records0[0]["ger_id"] if ae33_records0 else 0
+    ae33_starter_star = (ae33_records0[0]["star"]
+                         if ae33_records0 else 0)
+    ae33_rows0, ae33_rows0_done = alpha_equip_bag_list(ae33)
+    ae33_draw_ger = mail_draw(ae33, mail_grant(
+        ae33, MAIL_BOX, MAIL_TID, "ae33 alpha ger", 0, 0,
+        ALPHA_GER_TYPE, 1))
+    ae33_records = all_ger_records(ae33)
+    ae33_alpha = next((g for g in ae33_records
+                       if g["type_id"] == ALPHA_GER_TYPE), None)
+    ae33_uid = ae33_alpha["ger_id"] if ae33_alpha else 0
+    ae33_draws = [
+        mail_draw(ae33, mail_grant(
+            ae33, MAIL_BOX, MAIL_TID, "ae33 sword",
+            ALPHA_EQUIP_SWORD, 1)),
+        mail_draw(ae33, mail_grant(
+            ae33, MAIL_BOX, MAIL_TID, "ae33 shield",
+            ALPHA_EQUIP_SHIELD, 1)),
+        mail_draw(ae33, mail_grant(
+            ae33, MAIL_BOX, MAIL_TID, "ae33 sword2",
+            ALPHA_EQUIP_SWORD_2, 1)),
+        mail_draw(ae33, mail_grant(
+            ae33, MAIL_BOX, MAIL_TID, "ae33 totem",
+            ALPHA_EQUIP_TOTEM, 1)),
+        mail_draw(ae33, mail_grant(
+            ae33, MAIL_BOX, MAIL_TID, "ae33 mini",
+            ALPHA_EQUIP_MINI, 1)),
+        mail_draw(ae33, mail_grant(
+            ae33, MAIL_BOX, MAIL_TID, "ae33 chip",
+            ALPHA_EQUIP_CHIP, 1)),
+    ]
+    ae33_equips0 = item_equips(ae33)
+    ae33_base_map = {row["uid"]: (row["ger_id"], row["pos"])
+                     for row in ae33_equips0}
+    ae33_bad_ger = alpha_equip_up_equip(
+        ae33, 9999, 0x27, ALPHA_EQUIP_SWORD, 1)
+    ae33_bad_mode0 = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x27, ALPHA_EQUIP_SWORD, 0)
+    ae33_bad_item = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x27, 9999, 1)
+    ae33_bad_type = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x27, ALPHA_EQUIP_CHIP, 1)
+    ae33_bad_slot_gear = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x28, ALPHA_EQUIP_SWORD, 1)
+    ae33_bad_slot_totem = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x33, ALPHA_EQUIP_TOTEM, 1)
+    ae33_bad_slot_mini = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x42, ALPHA_EQUIP_MINI, 1)
+    ae33_bad_star = alpha_equip_up_equip(
+        ae33, ae33_starter_uid, 0x27, ALPHA_EQUIP_SWORD, 1)
+    ae33_mode2 = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x27, ALPHA_EQUIP_SWORD, 2)
+    ae33_equips_refused = item_equips(ae33)
+    ae33_rows_refused, ae33_rows_refused_done = alpha_equip_bag_list(ae33)
+    ae33_sword = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x27, ALPHA_EQUIP_SWORD, 1)
+    ae33_shield = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x28, ALPHA_EQUIP_SHIELD, 1)
+    ae33_totem = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x30, ALPHA_EQUIP_TOTEM, 1)
+    ae33_totem_move = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x31, ALPHA_EQUIP_TOTEM, 1)
+    ae33_mini = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x41, ALPHA_EQUIP_MINI, 1)
+    ae33_replace = alpha_equip_up_equip(
+        ae33, ae33_uid, 0x27, ALPHA_EQUIP_SWORD_2, 1)
+    ae33_equips_final = item_equips(ae33)
+    ae33_rows_final, ae33_rows_final_done = alpha_equip_bag_list(ae33)
+    ae33_by_final = {row["item_id"]: row for row in ae33_rows_final}
+    ae33_final_map = {row["uid"]: (row["ger_id"], row["pos"])
+                      for row in ae33_equips_final}
+    ae33_test_ids = {ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+                     ALPHA_EQUIP_SWORD_2, ALPHA_EQUIP_TOTEM,
+                     ALPHA_EQUIP_MINI}
+    ae33_final_test_map = {
+        uid: slot for uid, slot in ae33_final_map.items()
+        if uid in ae33_test_ids}
+    failures += not step(
+        "M41 cs_alphaEquip_up_equip 0x4915 validates spirit/item/type/slot "
+        "and mode, equips gear 0x27..0x2c, AncientMyth totems 0x30..0x32 and "
+        "EX mini equips 0x36..0x41 on the 8-star spirit, moves and replaces "
+        "slots, and answers 0x4916 with all five fields",
+        ae33_draw_ger == 1 and ae33_alpha is not None
+        and ae33_alpha["star"] == 8 and ae33_uid != 0
+        and ae33_starter_star < 8 and ae33_draws == [1, 1, 1, 1, 1, 1]
+        and ae33_rows0 == [] and ae33_rows0_done
+        and ae33_bad_ger == (ALPHA_EQUIP_UP_INVALID, 9999, 0x27,
+                             ALPHA_EQUIP_SWORD, 1, True)
+        and ae33_bad_mode0 == (ALPHA_EQUIP_UP_INVALID, ae33_uid, 0x27,
+                               ALPHA_EQUIP_SWORD, 0, True)
+        and ae33_bad_item == (ALPHA_EQUIP_UP_NO_ITEM, ae33_uid, 0x27,
+                              9999, 1, True)
+        and ae33_bad_type == (ALPHA_EQUIP_UP_BAD_TYPE, ae33_uid, 0x27,
+                              ALPHA_EQUIP_CHIP, 1, True)
+        and ae33_bad_slot_gear == (ALPHA_EQUIP_UP_BAD_SLOT, ae33_uid, 0x28,
+                                   ALPHA_EQUIP_SWORD, 1, True)
+        and ae33_bad_slot_totem == (
+            ALPHA_EQUIP_UP_BAD_SLOT, ae33_uid, 0x33,
+            ALPHA_EQUIP_TOTEM, 1, True)
+        and ae33_bad_slot_mini == (
+            ALPHA_EQUIP_UP_BAD_SLOT, ae33_uid, 0x42,
+            ALPHA_EQUIP_MINI, 1, True)
+        and ae33_bad_star == (
+            ALPHA_EQUIP_UP_BAD_SLOT, ae33_starter_uid, 0x27,
+            ALPHA_EQUIP_SWORD, 1, True)
+        and ae33_mode2 == (ALPHA_EQUIP_UP_FAILED, ae33_uid, 0x27,
+                           ALPHA_EQUIP_SWORD, 2, True)
+        and ae33_equips_refused == ae33_equips0
+        and ae33_rows_refused_done
+        and all(row.get("ger_id") == 0 and row.get("pos") == 0
+                for row in ae33_rows_refused)
+        and ae33_sword == (ALPHA_EQUIP_UP_OK, ae33_uid, 0x27,
+                           ALPHA_EQUIP_SWORD, 1, True)
+        and ae33_shield == (ALPHA_EQUIP_UP_OK, ae33_uid, 0x28,
+                            ALPHA_EQUIP_SHIELD, 1, True)
+        and ae33_totem == (ALPHA_EQUIP_UP_OK, ae33_uid, 0x30,
+                           ALPHA_EQUIP_TOTEM, 1, True)
+        and ae33_totem_move == (ALPHA_EQUIP_UP_OK, ae33_uid, 0x31,
+                                ALPHA_EQUIP_TOTEM, 1, True)
+        and ae33_mini == (ALPHA_EQUIP_UP_OK, ae33_uid, 0x41,
+                          ALPHA_EQUIP_MINI, 1, True)
+        and ae33_replace == (ALPHA_EQUIP_UP_OK, ae33_uid, 0x27,
+                             ALPHA_EQUIP_SWORD_2, 1, True)
+        and all(ae33_final_map.get(uid) == slot
+                for uid, slot in ae33_base_map.items())
+        and ae33_final_test_map == {
+            ALPHA_EQUIP_SHIELD: (ae33_uid, 0x28),
+            ALPHA_EQUIP_SWORD_2: (ae33_uid, 0x27),
+            ALPHA_EQUIP_TOTEM: (ae33_uid, 0x31),
+            ALPHA_EQUIP_MINI: (ae33_uid, 0x41)}
+        and ae33_rows_final_done
+        and ae33_by_final.get(ALPHA_EQUIP_SWORD, {}).get("ger_id") == 0
+        and ae33_by_final.get(ALPHA_EQUIP_SWORD, {}).get("pos") == 0
+        and ae33_by_final.get(ALPHA_EQUIP_SWORD_2, {}).get("ger_id")
+        == ae33_uid
+        and ae33_by_final.get(ALPHA_EQUIP_SWORD_2, {}).get("pos") == 0x27
+        and ae33_by_final.get(ALPHA_EQUIP_SHIELD, {}).get("ger_id")
+        == ae33_uid
+        and ae33_by_final.get(ALPHA_EQUIP_SHIELD, {}).get("pos") == 0x28
+        and ae33_by_final.get(ALPHA_EQUIP_CHIP, {}).get("ger_id") == 0,
+        f"ger=({ae33_draw_ger},{ae33_alpha},{ae33_starter_star}) "
+        f"draws={ae33_draws} bad=({ae33_bad_ger},{ae33_bad_mode0},"
+        f"{ae33_bad_item},{ae33_bad_type},{ae33_bad_slot_gear},"
+        f"{ae33_bad_slot_totem},{ae33_bad_slot_mini},{ae33_bad_star},"
+        f"{ae33_mode2}) refused_equips={ae33_equips_refused} "
+        f"refused_rows={ae33_rows_refused} base={ae33_base_map} "
+        f"ok=({ae33_sword},{ae33_shield},{ae33_totem},{ae33_totem_move},"
+        f"{ae33_mini},{ae33_replace}) final={ae33_final_map} "
+        f"test_final={ae33_final_test_map} "
+        f"rows={ae33_rows_final}/{ae33_rows_final_done}")
+    ae33.close()
 
     viewer.close()
     client.close()

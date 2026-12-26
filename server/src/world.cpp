@@ -2244,6 +2244,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAlphaEquipInlayDiamond:
       OnAlphaEquipInlayDiamond(session, in, out);
       break;
+    case kCmdAlphaEquipUpEquip:
+      OnAlphaEquipUpEquip(session, in, out);
+      break;
     case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
     case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
     case kCmdFormationEffect: OnFormationEffect(session, in, out); break;
@@ -23362,6 +23365,107 @@ void World::OnAlphaEquipInlayDiamond(SessionState* session, SerBuffer* in,
               static_cast<unsigned long long>(diamond_uid),
               static_cast<unsigned long long>(old_diamond_uid),
               static_cast<unsigned long long>(old_equip_uid),
+              static_cast<unsigned>(status));
+}
+
+void World::OnAlphaEquipUpEquip(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  uint64_t ger_uid = 0;
+  uint8_t pos = 0;
+  uint64_t item_uid = 0;
+  uint8_t mode = 0;
+  const bool parsed = in->ReadU64(&ger_uid) && in->ReadU8(&pos) &&
+                      in->ReadU64(&item_uid) && in->ReadU8(&mode);
+  Role* role = RoleOf(session);
+  uint8_t status = kAlphaEquipUpInvalid;
+  if (parsed && role != nullptr && catalog_ != nullptr &&
+      repository_ != nullptr && (mode == 1 || mode == 2)) {
+    const bool item_id_valid =
+        item_uid > 0 && item_uid <= 0xFFFFFFFFULL;
+    const uint32_t item_id =
+        item_id_valid ? static_cast<uint32_t>(item_uid) : 0;
+    const Ger* ger =
+        (ger_uid != 0 && ger_uid < (1ULL << 63))
+            ? role->FindGer(static_cast<int64_t>(ger_uid))
+            : nullptr;
+    const ItemProto* proto =
+        item_id == 0 ? nullptr : catalog_->FindItem(item_id);
+    if (ger == nullptr) {
+      status = kAlphaEquipUpInvalid;
+    } else if (proto == nullptr ||
+               role->FindItem(item_id) == nullptr) {
+      status = kAlphaEquipUpNoItem;
+    } else {
+      const uint16_t item_type = proto->type;
+      const bool is_gear = item_type >= kAlphaEquipGearTypeMin &&
+                           item_type <= kAlphaEquipGearTypeMax;
+      const bool is_totem = item_type == kAlphaEquipTotemType;
+      const bool is_mini = item_type == kAlphaEquipMiniType;
+      const GerProto* ger_proto = catalog_->FindAnyGer(ger->type_id);
+      if (!is_gear && !is_totem && !is_mini) {
+        status = kAlphaEquipUpBadType;
+      } else if (mode == 2) {
+        // World-rank largefight keeps a separate ItemData team slot; that
+        // state is not modeled yet, so refuse the mode without touching
+        // role.equips.
+        status = kAlphaEquipUpFailed;
+      } else if (ger_proto == nullptr || ger_proto->star != 8) {
+        status = kAlphaEquipUpBadSlot;
+      } else {
+        bool slot_ok = false;
+        if (is_gear) {
+          const uint8_t expected = static_cast<uint8_t>(
+              kAlphaEquipSlotMin +
+              (item_type - kAlphaEquipGearTypeMin));
+          slot_ok = pos == expected;
+        } else if (is_totem) {
+          slot_ok = pos >= kAlphaEquipAncientSlotMin &&
+                    pos <= kAlphaEquipAncientSlotMax;
+        } else {
+          slot_ok = pos >= kAlphaEquipMiniSlotMin &&
+                    pos <= kAlphaEquipMiniSlotMax;
+        }
+        if (!slot_ok) {
+          status = kAlphaEquipUpBadSlot;
+        } else {
+          const auto old_equips = role->equips;
+          const bool old_dirty = role->equips_dirty;
+          for (auto it = role->equips.begin(); it != role->equips.end();) {
+            if (it->second.ger_id == ger_uid &&
+                it->second.pos == pos) {
+              it = role->equips.erase(it);
+            } else {
+              ++it;
+            }
+          }
+          role->equips.erase(item_id);
+          role->equips[item_id] = EquipRecord{item_id, ger_uid, pos};
+          role->equips_dirty = true;
+          if (repository_->SaveRole(*role)) {
+            status = kAlphaEquipUpOk;
+          } else {
+            role->equips = old_equips;
+            role->equips_dirty = old_dirty;
+            status = kAlphaEquipUpFailed;
+          }
+        }
+      }
+    }
+  }
+  // PM_AlphaGerManager::sc_alphaEquip_up_equip @0x12af214 reads all five
+  // fields even on a non-zero status.
+  out->WriteU8(status);
+  out->WriteU64(ger_uid);
+  out->WriteU8(pos);
+  out->WriteU64(item_uid);
+  out->WriteU8(mode);
+  std::printf("[world] alphaEquip up_equip role=%lld ger=%llu pos=%u "
+              "item=%llu mode=%u status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(pos),
+              static_cast<unsigned long long>(item_uid),
+              static_cast<unsigned>(mode),
               static_cast<unsigned>(status));
 }
 

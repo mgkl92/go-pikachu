@@ -617,6 +617,8 @@ int SelfTest() {
          "cs_alphaEquip_bagList reply is 0x4910");
   expect(pkq::ResponseCommandFor(0x4913) == 0x4914,
          "cs_alphaEquip_inlay_diamond reply is 0x4914");
+  expect(pkq::ResponseCommandFor(0x4915) == 0x4916,
+         "cs_alphaEquip_up_equip 0x4915 answers 0x4916");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,

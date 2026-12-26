@@ -220,6 +220,37 @@ inline constexpr uint8_t kAlphaEquipInlayOk = 0;
 inline constexpr uint8_t kAlphaEquipInlayInvalid = 1;
 inline constexpr uint8_t kAlphaEquipInlayBadDiamond = 2;
 inline constexpr uint8_t kAlphaEquipInlayFailed = 3;
+// cs_alphaEquip_up_equip 0x4915 {u64 gerUID, u8 pos, u64 itemUID, u8 mode}
+//   -> 0x4916 {u8 status, u64 gerUID, u8 pos, u64 itemUID, u8 mode}.
+// PM_AlphaGerManager::cs_alphaEquip_up_equip accepts exactly three item
+// families on 8-star (template star 8) spirits:
+//   Type 125..130 -> fixed slots 0x27..0x2c (gear type 125 maps to 0x27);
+//   Type 139     -> AncientMyth slots 0x30..0x32;
+//   Type 142     -> EX mini-equip slots 0x36..0x41.
+// mode 1 is the normal formation equip (role.equips / item_equip); mode 2 is
+// the world-rank largefight team equip, which has no server state yet and is
+// refused with kAlphaEquipUpFailed. Every reply echoes all five fixed fields.
+// Status values mirror sc_alphaEquip_up_equip @0x12af214: 0 success, 1 invalid
+// request/spirit, 2 item missing, 3 unsupported item type, 4 spirit/slot does
+// not accept this item, 5 operation failed (save rollback or mode 2), 6 slot
+// locked (reserved for the AncientMyth unlock protocol).
+inline constexpr uint16_t kCmdAlphaEquipUpEquip = 0x4915;
+inline constexpr uint16_t kScAlphaEquipUpEquip = 0x4916;
+inline constexpr uint8_t kAlphaEquipUpOk = 0;
+inline constexpr uint8_t kAlphaEquipUpInvalid = 1;
+inline constexpr uint8_t kAlphaEquipUpNoItem = 2;
+inline constexpr uint8_t kAlphaEquipUpBadType = 3;
+inline constexpr uint8_t kAlphaEquipUpBadSlot = 4;
+inline constexpr uint8_t kAlphaEquipUpFailed = 5;
+inline constexpr uint8_t kAlphaEquipUpSlotLocked = 6;
+inline constexpr uint8_t kAlphaEquipSlotMin = 0x27;
+inline constexpr uint8_t kAlphaEquipSlotMax = 0x2C;
+inline constexpr uint8_t kAlphaEquipAncientSlotMin = 0x30;
+inline constexpr uint8_t kAlphaEquipAncientSlotMax = 0x32;
+inline constexpr uint8_t kAlphaEquipMiniSlotMin = 0x36;
+inline constexpr uint8_t kAlphaEquipMiniSlotMax = 0x41;
+inline constexpr uint16_t kAlphaEquipTotemType = 139;
+inline constexpr uint16_t kAlphaEquipMiniType = 142;
 //   cs_alphaGer_up_enormous_exp 0x48C7 {u64 gerUID, u16 materialTID, u16 count}
 //       -> 0x48C8 {u64 gerUID, u8 status}; on success the server pre-pushes
 //       0x48B0 {u8 1, u64 gerUID + copyAlphaData body} plus item count frames.
@@ -3558,6 +3589,8 @@ class World {
                            SerBuffer* out);
   void OnAlphaEquipInlayDiamond(SessionState* session, SerBuffer* in,
                                 SerBuffer* out);
+  void OnAlphaEquipUpEquip(SessionState* session, SerBuffer* in,
+                           SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* out);

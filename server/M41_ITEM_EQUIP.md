@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼、Alpha 巨化经验、Alpha 神装背包列表与 Alpha 神装镶嵌芯片（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7` / `0x490D` / `0x4913`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼、Alpha 巨化经验、Alpha 神装背包列表、Alpha 神装镶嵌芯片与 Alpha 神装上装（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7` / `0x490D` / `0x4913` / `0x4915`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验 + 切片 31 Alpha 神装背包列表 + 切片 32 Alpha 神装镶嵌芯片均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验 + 切片 31 Alpha 神装背包列表 + 切片 32 Alpha 神装镶嵌芯片 + 切片 33 Alpha 神装上装均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -63,12 +63,16 @@
 > 解析 `xml/diamond_choose` 的装备→芯片类型映射，新增
 > `cs_alphaEquip_inlay_diamond 0x4913 → 0x4914` 真实 handler，`0x4910` 背包行输出
 > 已镶嵌芯片并让镶嵌芯片继承装备 gerID/pos；见 §37。
-> 当前断言基线：`vertical_slice` **533 PASS**、`persistence_check` **436 PASS**
+> 切片 33 无 schema 改动，新增 `cs_alphaEquip_up_equip 0x4915 → 0x4916` 真实 handler，
+> 复用 `item_equip` 并为神装 125..130（槽 `0x27..0x2c`）、AncientMyth 139
+> （槽 `0x30..0x32`）与 EX 迷你 142（槽 `0x36..0x41`）提供 8 星模板校验、
+> 换槽/替换、mode 2 明确拒绝与保存失败回滚；见 §38。
+> 当前断言基线：`vertical_slice` **534 PASS**、`persistence_check` **439 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条、phase 115 切片 31 两条、phase 116 切片 32 三条）、
-> `stub_report --no-log` **342 implemented / 914 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条、phase 115 切片 31 两条、phase 116 切片 32 三条、phase 117 切片 33 三条）、
+> `stub_report --no-log` **343 implemented / 913 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1630,11 +1634,73 @@
 
 - 参见 `M7_PERSISTENCE.md`（v73 `item_alpha_diamond`、phase 116）。
 
-## 38. 遗留 / 待办
+## 38. 切片 33：Alpha 神装上装（`cs_alphaEquip_up_equip 0x4915 → 0x4916`）
+
+### 反编译 / 配表取证
+
+- `PM_AlphaGerManager::cs_alphaEquip_up_equip @0x12ae020`（600 bytes，callers=5：
+  `ItemManager::cs_item_up_equip`、`PM_NodeAncientMythDetail::onEquip/onRelpace`、
+  `PM_WorldRankMatchManager::cs_largefight_item_up_eqiup`、
+  `PM_NodeAlphaEquipItemUnit::onButtonClick1`）写固定请求
+  `{u64 gerUID, u8 pos, u64 itemUID, u8 mode}`（`WriteUINT8(0), WriteUINT16(0x4915),
+  WriteUINT64, WriteUINT8, WriteUINT64, WriteUINT8`），应答命令设为 `0x4916`。
+  客户端只放行三种物品：`Type 125..130`（神装本体）、`Type 139`（AncientMyth
+  未知图腾 R..）与 `Type 142`（EX 迷你装备）；`131..136` 芯片及其它类型直接
+  `return 0` 不发送。`ItemManager::cs_item_up_equip` 包装时 mode 固定为 `1`。
+- 槽位范围来自客户端常量与面板循环：`Type 125..130` 映射神装本体六槽
+  `0x27..0x2c`（`pos = type - 125 + 0x27`）；`Type 139` 走
+  `PM_LayerAncientMythMain::setCurrentGerPos/refreshAttrList` 的 `0x30..0x32`；
+  `Type 142` 走 `PM_LayerMainMiniEquip::onResetWnd` 的 `0x36..0x41` 十二槽
+  （等于 `kMaxSpiritEquipPos = 0x41`）。`PM_MiniEquipManeger::getMiniEquipByType` /
+  `getCanUseForRankEquip` 与 `cs_alphaEquip_down_equip_pos` 都用
+  `GerTemplete::getGerStar == 8` 作为入口门槛：Type 142 只属于 8 星模板精灵，
+  非 8 星的 Type 141 走普通 `0x2973`。
+- `PM_AlphaGerManager::sc_alphaEquip_up_equip @0x12af214`（1600 bytes）固定读五个
+  字段 `{u8 status, u64 gerUID, u8 pos, u64 itemUID, u8 mode}`，非零状态也全部读。
+  `status == 0` 时按 mode 清理同 `(ger,pos)` 旧物品、设置目标物品的 `gerID/pos`
+  （mode 1）或 `worlRankTeamGerID/worlRankTeamPos`（mode 2）并把精灵重新挂到编队；
+  `status == 1/2/3/5` 用 `TK_Message::showMessage` 通用提示，`4` 对应文本
+  `21200218`「该精灵或位置不允许穿戴该装备」，`6` 对应 `21200243`「槽位未开启」。
+  服务端当前没有 AncientMyth 槽位解锁状态，也未建模 largefight 队伍装备，故
+  `0x30..0x32` 按客户端默认首槽已开语义接受全部三槽，mode 2 明确返回 5 拒绝。
+
+### 实现
+
+- 无 schema 改动，复用既有 `role.equips` / `item_equip`（v52）。`World::
+  OnAlphaEquipUpEquip` 校验顺序：请求可解析且 `mode` 为 1 或 2 → 精灵属于本角色
+  → 物品存在且属于本角色 → 物品类型属于 125..130 / 139 / 142 → mode 2 回 5 →
+  精灵模板 `FindAnyGer(type_id)->star == 8` → 槽位与类型匹配（125..130 精确映射
+  `0x27..0x2c`，139 为 `0x30..0x32`，142 为 `0x36..0x41`）。
+- 状态码：`0` 成功、`1` 非法请求/精灵、`2` 物品缺失、`3` 类型不支持、`4` 精灵或
+  槽位不接受该物品、`5` mode 2 或保存失败回滚、`6` 槽位未开启（保留）。成功前
+  快照 `role.equips` 与 `equips_dirty`，删除同 `(ger_uid,pos)` 原占用并删除该物品
+  旧记录后写入新 `EquipRecord`，`SaveRole` 失败全量回滚。
+- 应答固定回显 `{u8 status, u64 gerUID, u8 pos, u64 itemUID, u8 mode}`；
+  `frame.hpp` `ResponseCommandFor` 显式登记 `0x4915 → 0x4916`，`world.cpp` dispatch
+  接入 `kCmdAlphaEquipUpEquip`，`src/main.cpp` self-test 增加该映射断言。
+
+### 验证
+
+- `vertical_slice.py` 新增 1 条（共 **534 PASS**）：账号 `s33ae33` 领取 38010
+  Alpha 精灵及 40001/40003/40007（Type 125/126/125）、23517（Type 139）、17101
+  （Type 142）、41001（Type 131）；验证未知精灵 1、mode 0 1、缺失物品 2、芯片
+  3、神装错槽/图腾错槽/迷你错槽/非 8 星模板精灵均 4、mode 2 5 且不改
+  `item_equip`；成功装上 40001 槽 `0x27`、40003 槽 `0x28`、23517 槽 `0x30`
+  再移到 `0x31`、17101 槽 `0x41`，40007 替换槽 `0x27` 并清掉 40001，`0x296D`
+  `item_equips` 与 `0x4910` 均反映最终归属。
+- `persistence_check.py` phase 117（3 条，共 **439 PASS**）：拒绝路径不写库、
+  `item_equip` 测试物品行数为 0；成功落库 `item_equip` 四行（17101@0x41、
+  23517@0x31、40003@0x28、40007@0x27）且老 40001 行删除、`0x4910` 回显；SIGKILL
+  后 `0x296D`/`0x4910` 与 DB 四行保留、schema 保持 v73。
+- `stub_report --no-log`：**343 implemented / 913 stubs**（较切片 32 减少 1 条）。
+
+- 参见 `M7_PERSISTENCE.md`（无 schema 变更、phase 117）。
+
+## 39. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 914 条协议桩只登记、不批量实施。
+- B8 剩余 913 条协议桩只登记、不批量实施。

@@ -456,13 +456,22 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             alpha_ger_up_enormous_exp,
                             alpha_equip_bag_list,
                             alpha_equip_inlay_diamond,
+                            alpha_equip_up_equip,
                             ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
-                            ALPHA_EQUIP_CHIP, ALPHA_EQUIP_SWORD_CHIP,
+                            ALPHA_EQUIP_SWORD_2, ALPHA_EQUIP_CHIP,
+                            ALPHA_EQUIP_SWORD_CHIP,
                             ALPHA_EQUIP_SHIELD_CHIP,
+                            ALPHA_EQUIP_TOTEM, ALPHA_EQUIP_MINI,
                             ALPHA_EQUIP_SWORD_ATTRS,
                             ALPHA_EQUIP_SHIELD_ATTRS,
                             ALPHA_EQUIP_INLAY_OK,
                             ALPHA_EQUIP_INLAY_BAD_DIAMOND,
+                            ALPHA_EQUIP_UP_OK,
+                            ALPHA_EQUIP_UP_INVALID,
+                            ALPHA_EQUIP_UP_NO_ITEM,
+                            ALPHA_EQUIP_UP_BAD_TYPE,
+                            ALPHA_EQUIP_UP_BAD_SLOT,
+                            ALPHA_EQUIP_UP_FAILED,
                             ALPHA_GER_TYPE, ALPHA_GER_ATTR_ATTACK,
                             ALPHA_GER_ATTR_HP, SC_ALPHA_GER_UPDATE,
                             ALPHA_GER_ENORMOUS_MATERIAL_500,
@@ -15657,6 +15666,214 @@ def main() -> int:
             f"count={ai116_mig_count} items={ai116_mig_items} "
             f"rows={ai116_mig_rows}")
         ai116_mig.close()
+
+        print("phase 117: M41 Alpha 神装 up_equip (0x4915/0x4916, schema v73)")
+        ae117_acct = account + "ae117"
+        ae117 = login(args.port, ae117_acct)
+        ae117_role = role_snapshot(ae117)["uid"]
+        ae117_records0 = ger_records(ae117)
+        ae117_starter = (ae117_records0[0]["ger_id"]
+                         if ae117_records0 else 0)
+        ae117_starter_star = (ae117_records0[0]["star"]
+                              if ae117_records0 else 0)
+        ae117_equips0 = item_equips(ae117)
+        ae117_base_map = {row["uid"]: (row["ger_id"], row["pos"])
+                          for row in ae117_equips0}
+        ae117_draw_ger = mail_draw(ae117, mail_grant(
+            ae117, MAIL_BOX, MAIL_TID, "ae117 alpha ger", 0, 0,
+            ALPHA_GER_TYPE, 1))
+        ae117_records = ger_records(ae117)
+        ae117_alpha = next(
+            (g for g in ae117_records if g["type_id"] == ALPHA_GER_TYPE),
+            None)
+        ae117_ger = ae117_alpha["ger_id"] if ae117_alpha else 0
+        ae117_draws = [
+            mail_draw(ae117, mail_grant(
+                ae117, MAIL_BOX, MAIL_TID, "ae117 sword",
+                ALPHA_EQUIP_SWORD, 1)),
+            mail_draw(ae117, mail_grant(
+                ae117, MAIL_BOX, MAIL_TID, "ae117 shield",
+                ALPHA_EQUIP_SHIELD, 1)),
+            mail_draw(ae117, mail_grant(
+                ae117, MAIL_BOX, MAIL_TID, "ae117 sword2",
+                ALPHA_EQUIP_SWORD_2, 1)),
+            mail_draw(ae117, mail_grant(
+                ae117, MAIL_BOX, MAIL_TID, "ae117 totem",
+                ALPHA_EQUIP_TOTEM, 1)),
+            mail_draw(ae117, mail_grant(
+                ae117, MAIL_BOX, MAIL_TID, "ae117 mini",
+                ALPHA_EQUIP_MINI, 1)),
+            mail_draw(ae117, mail_grant(
+                ae117, MAIL_BOX, MAIL_TID, "ae117 chip",
+                ALPHA_EQUIP_CHIP, 1)),
+        ]
+        ae117_bad_ger = alpha_equip_up_equip(
+            ae117, 9999, 0x27, ALPHA_EQUIP_SWORD, 1)
+        ae117_bad_item = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x27, 9999, 1)
+        ae117_bad_type = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x27, ALPHA_EQUIP_CHIP, 1)
+        ae117_bad_slot = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x28, ALPHA_EQUIP_SWORD, 1)
+        ae117_bad_star = alpha_equip_up_equip(
+            ae117, ae117_starter, 0x27, ALPHA_EQUIP_SWORD, 1)
+        ae117_mode2 = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x27, ALPHA_EQUIP_SWORD, 2)
+        ae117_refused_equips = item_equips(ae117)
+        ae117_refused_rows, ae117_refused_done = alpha_equip_bag_list(ae117)
+        con = sqlite3.connect(args.db)
+        ae117_refused_db = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "AND item_id IN (?,?,?,?,?,?) ORDER BY item_id",
+            (ae117_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+             ALPHA_EQUIP_SWORD_2, ALPHA_EQUIP_TOTEM, ALPHA_EQUIP_MINI,
+             ALPHA_EQUIP_CHIP)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_alphaEquip_up_equip 0x4915 refuses unknown spirit/item, "
+            "unsupported Type 131, wrong slot, non-8-star spirit and mode 2 "
+            "without changing item_equip or the alpha bag",
+            ae117_draw_ger == 1 and ae117_alpha is not None
+            and ae117_alpha["star"] == 8 and ae117_ger != 0
+            and ae117_starter_star < 8 and ae117_draws == [1, 1, 1, 1, 1, 1]
+            and ae117_bad_ger == (ALPHA_EQUIP_UP_INVALID, 9999, 0x27,
+                                  ALPHA_EQUIP_SWORD, 1, True)
+            and ae117_bad_item == (ALPHA_EQUIP_UP_NO_ITEM, ae117_ger, 0x27,
+                                   9999, 1, True)
+            and ae117_bad_type == (ALPHA_EQUIP_UP_BAD_TYPE, ae117_ger, 0x27,
+                                   ALPHA_EQUIP_CHIP, 1, True)
+            and ae117_bad_slot == (ALPHA_EQUIP_UP_BAD_SLOT, ae117_ger, 0x28,
+                                   ALPHA_EQUIP_SWORD, 1, True)
+            and ae117_bad_star == (ALPHA_EQUIP_UP_BAD_SLOT, ae117_starter,
+                                   0x27, ALPHA_EQUIP_SWORD, 1, True)
+            and ae117_mode2 == (ALPHA_EQUIP_UP_FAILED, ae117_ger, 0x27,
+                                ALPHA_EQUIP_SWORD, 2, True)
+            and ae117_refused_equips == ae117_equips0
+            and ae117_refused_done
+            and all(row.get("ger_id") == 0 and row.get("pos") == 0
+                    for row in ae117_refused_rows)
+            and ae117_refused_db == [],
+            f"draw=({ae117_draw_ger},{ae117_alpha},{ae117_starter_star}) "
+            f"draws={ae117_draws} bad=({ae117_bad_ger},{ae117_bad_item},"
+            f"{ae117_bad_type},{ae117_bad_slot},{ae117_bad_star},"
+            f"{ae117_mode2}) refused_equips={ae117_refused_equips} "
+            f"refused_rows={ae117_refused_rows} db={ae117_refused_db}")
+        ae117_sword = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x27, ALPHA_EQUIP_SWORD, 1)
+        ae117_shield = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x28, ALPHA_EQUIP_SHIELD, 1)
+        ae117_totem = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x30, ALPHA_EQUIP_TOTEM, 1)
+        ae117_totem_move = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x31, ALPHA_EQUIP_TOTEM, 1)
+        ae117_mini = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x41, ALPHA_EQUIP_MINI, 1)
+        ae117_replace = alpha_equip_up_equip(
+            ae117, ae117_ger, 0x27, ALPHA_EQUIP_SWORD_2, 1)
+        ae117_equips = item_equips(ae117)
+        ae117_equip_map = {row["uid"]: (row["ger_id"], row["pos"])
+                           for row in ae117_equips}
+        ae117_test_ids = {ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+                          ALPHA_EQUIP_SWORD_2, ALPHA_EQUIP_TOTEM,
+                          ALPHA_EQUIP_MINI}
+        ae117_test_map = {
+            uid: slot for uid, slot in ae117_equip_map.items()
+            if uid in ae117_test_ids}
+        ae117_rows, ae117_rows_done = alpha_equip_bag_list(ae117)
+        ae117_by_id = {row["item_id"]: row for row in ae117_rows}
+        con = sqlite3.connect(args.db)
+        ae117_db = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "AND item_id IN (?,?,?,?,?,?) ORDER BY item_id",
+            (ae117_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+             ALPHA_EQUIP_SWORD_2, ALPHA_EQUIP_TOTEM, ALPHA_EQUIP_MINI,
+             ALPHA_EQUIP_CHIP)).fetchall()
+        ae117_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae117_expected_db = [
+            (ALPHA_EQUIP_MINI, ae117_ger, 0x41),
+            (ALPHA_EQUIP_TOTEM, ae117_ger, 0x31),
+            (ALPHA_EQUIP_SHIELD, ae117_ger, 0x28),
+            (ALPHA_EQUIP_SWORD_2, ae117_ger, 0x27),
+        ]
+        failures += not step(
+            "cs_alphaEquip_up_equip 0x4915 stores gear 0x27/0x28, moved "
+            "AncientMyth totem 0x31 and EX mini 0x41 on item_equip, replaces "
+            "the old sword in slot 0x27 and reports gear in 0x4910",
+            ae117_sword == (ALPHA_EQUIP_UP_OK, ae117_ger, 0x27,
+                            ALPHA_EQUIP_SWORD, 1, True)
+            and ae117_shield == (ALPHA_EQUIP_UP_OK, ae117_ger, 0x28,
+                                 ALPHA_EQUIP_SHIELD, 1, True)
+            and ae117_totem == (ALPHA_EQUIP_UP_OK, ae117_ger, 0x30,
+                                ALPHA_EQUIP_TOTEM, 1, True)
+            and ae117_totem_move == (ALPHA_EQUIP_UP_OK, ae117_ger, 0x31,
+                                     ALPHA_EQUIP_TOTEM, 1, True)
+            and ae117_mini == (ALPHA_EQUIP_UP_OK, ae117_ger, 0x41,
+                               ALPHA_EQUIP_MINI, 1, True)
+            and ae117_replace == (ALPHA_EQUIP_UP_OK, ae117_ger, 0x27,
+                                  ALPHA_EQUIP_SWORD_2, 1, True)
+            and all(ae117_equip_map.get(uid) == slot
+                    for uid, slot in ae117_base_map.items())
+            and ae117_test_map == {
+                ALPHA_EQUIP_MINI: (ae117_ger, 0x41),
+                ALPHA_EQUIP_TOTEM: (ae117_ger, 0x31),
+                ALPHA_EQUIP_SHIELD: (ae117_ger, 0x28),
+                ALPHA_EQUIP_SWORD_2: (ae117_ger, 0x27)}
+            and ae117_rows_done
+            and ae117_by_id.get(ALPHA_EQUIP_SWORD, {}).get("ger_id") == 0
+            and ae117_by_id.get(ALPHA_EQUIP_SWORD_2, {}).get("ger_id")
+            == ae117_ger
+            and ae117_by_id.get(ALPHA_EQUIP_SWORD_2, {}).get("pos") == 0x27
+            and ae117_by_id.get(ALPHA_EQUIP_SHIELD, {}).get("pos") == 0x28
+            and ae117_by_id.get(ALPHA_EQUIP_CHIP, {}).get("ger_id") == 0
+            and ae117_db == ae117_expected_db
+            and ae117_version == SCHEMA_VERSION,
+            f"ok=({ae117_sword},{ae117_shield},{ae117_totem},"
+            f"{ae117_totem_move},{ae117_mini},{ae117_replace}) "
+            f"equips={ae117_equips} test_map={ae117_test_map} "
+            f"rows={ae117_rows} db={ae117_db} version={ae117_version}")
+        ae117.close()
+        server.kill()
+        server.start()
+        ae117_reload = login(args.port, ae117_acct)
+        ae117_reload_equips = item_equips(ae117_reload)
+        ae117_reload_map = {
+            row["uid"]: (row["ger_id"], row["pos"])
+            for row in ae117_reload_equips}
+        ae117_reload_test_map = {
+            uid: slot for uid, slot in ae117_reload_map.items()
+            if uid in ae117_test_ids}
+        ae117_reload_rows, ae117_reload_done = alpha_equip_bag_list(
+            ae117_reload)
+        ae117_reload_by_id = {row["item_id"]: row
+                              for row in ae117_reload_rows}
+        con = sqlite3.connect(args.db)
+        ae117_reload_db = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "AND item_id IN (?,?,?,?,?,?) ORDER BY item_id",
+            (ae117_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+             ALPHA_EQUIP_SWORD_2, ALPHA_EQUIP_TOTEM, ALPHA_EQUIP_MINI,
+             ALPHA_EQUIP_CHIP)).fetchall()
+        ae117_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "after SIGKILL 0x296d and 0x4910 still report the four Alpha "
+            "gear/totem/mini equips and item_equip rows survive with schema "
+            "v73",
+            ae117_reload_done
+            and all(ae117_reload_map.get(uid) == slot
+                    for uid, slot in ae117_base_map.items())
+            and ae117_reload_test_map == ae117_test_map
+            and ae117_reload_by_id.get(ALPHA_EQUIP_SWORD_2, {}).get("ger_id")
+            == ae117_ger
+            and ae117_reload_by_id.get(ALPHA_EQUIP_SHIELD, {}).get("pos")
+            == 0x28
+            and ae117_reload_db == ae117_expected_db
+            and ae117_reload_version == SCHEMA_VERSION,
+            f"equips={ae117_reload_equips} rows={ae117_reload_rows} "
+            f"db={ae117_reload_db} version={ae117_reload_version}")
+        ae117_reload.close()
 
     finally:
         server.stop()
