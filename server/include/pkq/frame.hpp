@@ -200,6 +200,10 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // Alpha equipment diamond reinforce cost (PM_AlphaGerManager): the reply
     // command this+0x20 is 0x491a, not 0x4918.
     case 0x4917: return 0x491A;  // cs_alphaEquip_diamond_reinforce_cost -> 0x491a
+    // Alpha equipment diamond reinforce (PM_AlphaGerManager): keeps the normal
+    // +1 pair (0x491b -> 0x491c), listed explicitly so the socket protocol
+    // cannot drift.
+    case 0x491B: return 0x491C;  // cs_alphaEquip_reinforce_diamond -> 0x491c
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,
     // listed explicitly so the manager's signed-char dispatch stays in lockstep.
     case 0x4212: return 0x4213;  // cs_dSign_draw -> sc_dSign_draw

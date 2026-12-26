@@ -2247,6 +2247,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAlphaEquipDiamondReinforceCost:
       OnAlphaEquipDiamondReinforceCost(session, in, out);
       break;
+    case kCmdAlphaEquipReinforceDiamond:
+      OnAlphaEquipReinforceDiamond(session, in, out);
+      break;
     case kCmdAlphaEquipUpEquip:
       OnAlphaEquipUpEquip(session, in, out);
       break;
@@ -23397,6 +23400,86 @@ void World::OnAlphaEquipInlayDiamond(SessionState* session, SerBuffer* in,
               static_cast<unsigned long long>(diamond_uid),
               static_cast<unsigned long long>(old_diamond_uid),
               static_cast<unsigned long long>(old_equip_uid),
+              static_cast<unsigned>(status));
+}
+
+void World::OnAlphaEquipReinforceDiamond(SessionState* session, SerBuffer* in,
+                                         SerBuffer* out) {
+  uint64_t diamond_uid = 0;
+  const bool parsed = in->ReadU64(&diamond_uid);
+  Role* role = RoleOf(session);
+  uint8_t status = kAlphaEquipReinforceInvalid;
+  uint16_t new_level = 0;
+  const ItemProto* proto = nullptr;
+  if (parsed && role != nullptr && catalog_ != nullptr &&
+      repository_ != nullptr && diamond_uid > 0 &&
+      diamond_uid <= 0xFFFFFFFFULL) {
+    const uint32_t diamond_id = static_cast<uint32_t>(diamond_uid);
+    proto = catalog_->FindItem(diamond_id);
+    if (proto == nullptr ||
+        proto->type < kAlphaEquipDiamondTypeMin ||
+        proto->type > kAlphaEquipDiamondTypeMax ||
+        role->FindItem(diamond_id) == nullptr) {
+      status = kAlphaEquipReinforceInvalid;
+    } else {
+      const uint16_t level = role->ItemLevel(diamond_id);
+      if (level >= kAlphaEquipDiamondReinforceMaxLevel) {
+        status = kAlphaEquipReinforceLevelCap;
+      } else {
+        const uint32_t cost = catalog_->AlphaDiamondReinforceCost(
+            proto->star, static_cast<uint8_t>(level));
+        const ItemStack* material =
+            role->FindItem(kAlphaEquipDiamondReinforceMaterial);
+        if (cost == 0) {
+          status = kAlphaEquipReinforceInvalid;
+        } else if (material == nullptr || material->count < cost) {
+          status = kAlphaEquipReinforceNoMaterial;
+        } else {
+          const std::vector<ItemStack> old_items = role->items;
+          const std::map<uint32_t, uint16_t> old_levels = role->item_levels;
+          const bool old_dirty = role->item_levels_dirty;
+          role->ConsumeItem(kAlphaEquipDiamondReinforceMaterial, cost);
+          role->SetItemLevel(diamond_id,
+                             static_cast<uint16_t>(level + 1));
+          if (repository_->SaveRole(*role)) {
+            status = kAlphaEquipReinforceOk;
+            new_level = static_cast<uint16_t>(level + 1);
+            PushItemCounts(session, {kAlphaEquipDiamondReinforceMaterial},
+                           /*pre_push=*/true);
+          } else {
+            role->items = old_items;
+            role->item_levels = old_levels;
+            role->item_levels_dirty = old_dirty;
+            status = kAlphaEquipReinforceFailed;
+          }
+        }
+      }
+    }
+  }
+  // PM_AlphaGerManager::sc_alphaEquip_reinforce_diamond @0x12af9dc reads only
+  // the status and uid on failure; level and both attribute lists follow only
+  // when status is 0. The server has no separate chip attribute roll table, so
+  // both lists mirror the template's <Attribute> rows (empty for 131..136).
+  out->WriteU8(status);
+  out->WriteU64(diamond_uid);
+  if (status == kAlphaEquipReinforceOk) {
+    out->WriteU16(new_level);
+    for (int pass = 0; pass < 2; ++pass) {
+      const size_t count = proto == nullptr ? 0u : proto->attributes.size();
+      out->WriteU16(static_cast<uint16_t>(count));
+      if (proto != nullptr) {
+        for (const ItemProto::AttributeProto& attr : proto->attributes) {
+          out->WriteU16(attr.type);
+          out->WriteU64(attr.value);
+        }
+      }
+    }
+  }
+  std::printf("[world] alphaEquip reinforce_diamond role=%lld diamond=%llu "
+              "level=%u status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(diamond_uid),
+              static_cast<unsigned>(new_level),
               static_cast<unsigned>(status));
 }
 

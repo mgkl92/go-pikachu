@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v73**，`vertical_slice` **535 PASS**，`persistence_check` **441 PASS**，
-> `stub_report --no-log` **344 implemented / 912 stubs**。
+> 基线（当前）：schema **v73**，`vertical_slice` **536 PASS**，`persistence_check` **444 PASS**，
+> `stub_report --no-log` **345 implemented / 911 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -18,7 +18,7 @@
 4. 工作量单位：一个“切片” = 取证 + 实现 + 单测/持久化 + 文档 + 独立提交；
    1 个切片约 0.5–1.5 人日（复杂模式 2–3 人日）。
 
-## 1. A1：装备/物品收尾（5 条剩余桩）
+## 1. A1：装备/物品收尾（4 条剩余桩）
 
 范围：`ItemManager`、`PM_ZEquipManager`、`PM_ExcluEquipManager`、
 `PM_FormationEquipManager`、`PM_AlphaGerManager`。
@@ -34,12 +34,11 @@
   （切片 28 已完成精灵侧 bagList/attr/up_fight/down_fight 4 条，切片 29 冻结
   level_up 1 条，切片 30 已完成精灵巨化经验 enormous_exp 1 条，切片 31 已完成
   AlphaEquip bagList 1 条，切片 32 已完成 AlphaEquip inlay_diamond 1 条，切片 33 已完成
-  AlphaEquip up_equip 1 条，切片 34 已完成 AlphaEquip diamond_reinforce_cost 1 条，余 5 条；
+  AlphaEquip up_equip 1 条，切片 34 已完成 AlphaEquip diamond_reinforce_cost 1 条，切片 35 已完成 AlphaEquip reinforce_diamond 1 条，余 4 条；
   Plane 装备加载已由切片 22 完成）。
 
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
-| `0x491b` | `cs_alphaEquip_reinforce_diamond` | `PM_AlphaGerManager` | 1 |
 | `0x491e` | `cs_alphaEquip_alphaRank` | `PM_AlphaGerManager` | 1 |
 | `0x4920` | `cs_alphaEquip_alphaRankUp` | `PM_AlphaGerManager` | 1 |
 | `0x4922` | `cs_alphaEquip_down_equip_pos` | `PM_AlphaGerManager` | 3 |
@@ -47,7 +46,7 @@
 
 已完成：`0x2990 cs_item_auto_up_equip`（切片 18，`0x2990 → 0x2991`，无 schema 改动；
 见 `M41_ITEM_EQUIP.md` §23）；`0x29a2 cs_item_x_get`（切片 19，`0x29a2 → 0x29a3`，
-无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）；`0x5b09 cs_plane_item_equip`（切片 22，`0x5b09 → 0x5b0a`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §27）；`0x27a0 cs_exclue_equip_flag` 与 `0x2985 cs_exclue_equip_levelup`（切片 23，`0x27a0 → 0x27a1`、`0x2985 → 0x2986`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §28）；`0x2af9 cs_daily_get_list` 与 `0x2afd cs_daily_draw`（切片 24，`0x2af9 → 0x2afa`、`0x2afd → 0x2afe`，schema v69 新增 `role.daily_reward_claimed_day/daily_reward_generic_id/daily_reward_title_mask`；见 `M41_ITEM_EQUIP.md` §29）；`0x29c0 cs_zequip_advance`、`0x29c2 cs_zequip_refine_attr`、`0x29c4 cs_zequip_refine`、`0x29c5 cs_zequip_confirm_attr`（切片 25，`0x29c0 → 0x29c1`、`0x29c2/0x29c4 → 0x29c3`、`0x29c5 → 0x29c6`，schema v70 新增 `item_z_attr`/`item_z_refine` 两表；见 `M41_ITEM_EQUIP.md` §30）；`0x46b7 cs_formationequip_refine_attr`、`0x46b9 cs_formationequip_refine`、`0x46ba cs_formationequip_confirm_attr`（切片 26，`0x46b7/0x46b9 → 0x46b8`、`0x46ba → 0x46bb`，schema v71 新增 `item_formation_attr`/`item_formation_refine` 两表；见 `M41_ITEM_EQUIP.md` §31）；切片 27 完成 `0x2987 cs_item_compound` / `0x298d cs_item_use_info` 取证冻结并移入 §6（无 handler/schema 改动；见 `M41_ITEM_EQUIP.md` §32）；`0x48a9 cs_alphaGer_bagList`、`0x48ad cs_alphaGer_attr`、`0x48b1 cs_alphaGer_up_fight`、`0x48b3 cs_alphaGer_down_fight`（切片 28，`0x48a9 → 0x48ab`、`0x48ad → 0x48ae`、`0x48b1 → 0x48b2`、`0x48b3 → 0x48b4`，无 schema 改动，复用 `role_formation`；见 `M41_ITEM_EQUIP.md` §33）；切片 29 完成 `0x48b5 cs_alphaGer_level_up` 取证冻结并移入 §6（callers=0、无请求入口、应答无状态效果，无 handler/schema 改动；见 `M41_ITEM_EQUIP.md` §34）；`0x48c7 cs_alphaGer_up_enormous_exp`（切片 30，`0x48c7 → 0x48c8`，schema v72 在 `ger` 表新增 `enormous_exp/enormous_level/enormous_skin` 三列并做 v71→v72 条件 ADD COLUMN 迁移，成功 pre-push `0x48b0` 与道具数量帧；见 `M41_ITEM_EQUIP.md` §35）；`0x490d cs_alphaEquip_bagList`（切片 31，`0x490d → 0x4910` +3 例外，无 schema 改动，`ItemProto` 解析 `<Attribute>` 并在神装行输出属性、装备归属与空尾部；见 `M41_ITEM_EQUIP.md` §36）；`0x4913 cs_alphaEquip_inlay_diamond`（切片 32，`0x4913 → 0x4914`，schema v73 新增 `item_alpha_diamond` 表并解析 `xml/diamond_choose`，校验神装/槽位 `0x2d..0x2f`/芯片类型后续镶嵌、替换与移槽，`0x4910` 输出真实芯片并让已镶芯片继承装备 gerID/pos；见 `M41_ITEM_EQUIP.md` §37）；`0x4915 cs_alphaEquip_up_equip`（切片 33，`0x4915 → 0x4916`，无 schema 改动，复用 `item_equip`，校验 8 星模板与 Type 125..130 槽 `0x27..0x2c`/139 槽 `0x30..0x32`/142 槽 `0x36..0x41`，支持换槽/替换并拒绝未建模的 mode 2 与保存失败回滚；见 `M41_ITEM_EQUIP.md` §38）；`0x4917 cs_alphaEquip_diamond_reinforce_cost`（切片 34，`0x4917 → 0x491a`，无 schema 改动，解析 `xml/item/diamond_quality` 并以 `quality_id*10*level` 输出材料 21225、五档星级 2/3/4/5/7 与 1..9 级确定性消耗，只读不写库；见 `M41_ITEM_EQUIP.md` §39）。
+无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）；`0x5b09 cs_plane_item_equip`（切片 22，`0x5b09 → 0x5b0a`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §27）；`0x27a0 cs_exclue_equip_flag` 与 `0x2985 cs_exclue_equip_levelup`（切片 23，`0x27a0 → 0x27a1`、`0x2985 → 0x2986`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §28）；`0x2af9 cs_daily_get_list` 与 `0x2afd cs_daily_draw`（切片 24，`0x2af9 → 0x2afa`、`0x2afd → 0x2afe`，schema v69 新增 `role.daily_reward_claimed_day/daily_reward_generic_id/daily_reward_title_mask`；见 `M41_ITEM_EQUIP.md` §29）；`0x29c0 cs_zequip_advance`、`0x29c2 cs_zequip_refine_attr`、`0x29c4 cs_zequip_refine`、`0x29c5 cs_zequip_confirm_attr`（切片 25，`0x29c0 → 0x29c1`、`0x29c2/0x29c4 → 0x29c3`、`0x29c5 → 0x29c6`，schema v70 新增 `item_z_attr`/`item_z_refine` 两表；见 `M41_ITEM_EQUIP.md` §30）；`0x46b7 cs_formationequip_refine_attr`、`0x46b9 cs_formationequip_refine`、`0x46ba cs_formationequip_confirm_attr`（切片 26，`0x46b7/0x46b9 → 0x46b8`、`0x46ba → 0x46bb`，schema v71 新增 `item_formation_attr`/`item_formation_refine` 两表；见 `M41_ITEM_EQUIP.md` §31）；切片 27 完成 `0x2987 cs_item_compound` / `0x298d cs_item_use_info` 取证冻结并移入 §6（无 handler/schema 改动；见 `M41_ITEM_EQUIP.md` §32）；`0x48a9 cs_alphaGer_bagList`、`0x48ad cs_alphaGer_attr`、`0x48b1 cs_alphaGer_up_fight`、`0x48b3 cs_alphaGer_down_fight`（切片 28，`0x48a9 → 0x48ab`、`0x48ad → 0x48ae`、`0x48b1 → 0x48b2`、`0x48b3 → 0x48b4`，无 schema 改动，复用 `role_formation`；见 `M41_ITEM_EQUIP.md` §33）；切片 29 完成 `0x48b5 cs_alphaGer_level_up` 取证冻结并移入 §6（callers=0、无请求入口、应答无状态效果，无 handler/schema 改动；见 `M41_ITEM_EQUIP.md` §34）；`0x48c7 cs_alphaGer_up_enormous_exp`（切片 30，`0x48c7 → 0x48c8`，schema v72 在 `ger` 表新增 `enormous_exp/enormous_level/enormous_skin` 三列并做 v71→v72 条件 ADD COLUMN 迁移，成功 pre-push `0x48b0` 与道具数量帧；见 `M41_ITEM_EQUIP.md` §35）；`0x490d cs_alphaEquip_bagList`（切片 31，`0x490d → 0x4910` +3 例外，无 schema 改动，`ItemProto` 解析 `<Attribute>` 并在神装行输出属性、装备归属与空尾部；见 `M41_ITEM_EQUIP.md` §36）；`0x4913 cs_alphaEquip_inlay_diamond`（切片 32，`0x4913 → 0x4914`，schema v73 新增 `item_alpha_diamond` 表并解析 `xml/diamond_choose`，校验神装/槽位 `0x2d..0x2f`/芯片类型后续镶嵌、替换与移槽，`0x4910` 输出真实芯片并让已镶芯片继承装备 gerID/pos；见 `M41_ITEM_EQUIP.md` §37）；`0x4915 cs_alphaEquip_up_equip`（切片 33，`0x4915 → 0x4916`，无 schema 改动，复用 `item_equip`，校验 8 星模板与 Type 125..130 槽 `0x27..0x2c`/139 槽 `0x30..0x32`/142 槽 `0x36..0x41`，支持换槽/替换并拒绝未建模的 mode 2 与保存失败回滚；见 `M41_ITEM_EQUIP.md` §38）；`0x4917 cs_alphaEquip_diamond_reinforce_cost`（切片 34，`0x4917 → 0x491a`，无 schema 改动，解析 `xml/item/diamond_quality` 并以 `quality_id*10*level` 输出材料 21225、五档星级 2/3/4/5/7 与 1..9 级确定性消耗，只读不写库；见 `M41_ITEM_EQUIP.md` §39）；`0x491b cs_alphaEquip_reinforce_diamond`（切片 35，`0x491b → 0x491c`，无 schema 改动，失败仅回 `{u8 status,u64 diamondUID}`、成功附 `{u16 level,两段属性列表}`，校验 Type 131..136 与 10 级封顶，按 `quality_id*10*level` 扣 21225、`PushItemCounts` 预推并快照回滚；见 `M41_ITEM_EQUIP.md` §40）。
 
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。

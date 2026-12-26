@@ -346,6 +346,13 @@ CMD_ALPHA_EQUIP_UP_EQUIP = 0x4915
 SC_ALPHA_EQUIP_UP_EQUIP = 0x4916
 CMD_ALPHA_EQUIP_DIAMOND_REINFORCE_COST = 0x4917
 SC_ALPHA_EQUIP_DIAMOND_REINFORCE_COST = 0x491A
+CMD_ALPHA_EQUIP_REINFORCE_DIAMOND = 0x491B
+SC_ALPHA_EQUIP_REINFORCE_DIAMOND = 0x491C
+ALPHA_EQUIP_REINFORCE_OK = 0
+ALPHA_EQUIP_REINFORCE_INVALID = 1
+ALPHA_EQUIP_REINFORCE_LEVEL_CAP = 2
+ALPHA_EQUIP_REINFORCE_NO_MATERIAL = 3
+ALPHA_EQUIP_REINFORCE_FAILED = 4
 ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL = 21225
 ALPHA_EQUIP_DIAMOND_QUALITY_STARS = (2, 3, 4, 5, 7)
 ALPHA_EQUIP_SWORD = 40001       # Type 125, attrs 101=750 + 103=25
@@ -2153,6 +2160,8 @@ triggered it, which is why call() can just buffer whatever is not its own
                          SC_ALPHA_EQUIP_UP_EQUIP,
                      CMD_ALPHA_EQUIP_DIAMOND_REINFORCE_COST:
                          SC_ALPHA_EQUIP_DIAMOND_REINFORCE_COST,
+                     CMD_ALPHA_EQUIP_REINFORCE_DIAMOND:
+                         SC_ALPHA_EQUIP_REINFORCE_DIAMOND,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3564,6 +3573,32 @@ def alpha_equip_diamond_reinforce_cost(
         levels = [(r.u8(), r.u32()) for _ in range(r.u16())]
         groups.append((star, levels))
     return material, groups, r.pos == len(r.data)
+
+
+def alpha_equip_reinforce_diamond(
+        client: "Client", diamond_uid: int
+) -> tuple[int, int, int | None, list[tuple[int, int]],
+           list[tuple[int, int]], bool]:
+    """cs_alphaEquip_reinforce_diamond 0x491b -> 0x491c.
+
+    PM_AlphaGerManager::sc_alphaEquip_reinforce_diamond @0x12af9dc reads only
+    {u8 status, u64 diamondUID} on failure; level and the two attribute lists
+    follow only when status is 0.
+    """
+    reply = client.call(CMD_ALPHA_EQUIP_REINFORCE_DIAMOND,
+                        struct.pack(">Q", diamond_uid))
+    assert reply.cmd == SC_ALPHA_EQUIP_REINFORCE_DIAMOND, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status, out_uid = r.u8(), r.u64()
+    level = None
+    old_attrs: list[tuple[int, int]] = []
+    new_attrs: list[tuple[int, int]] = []
+    if status == ALPHA_EQUIP_REINFORCE_OK:
+        level = r.u16()
+        old_attrs = [(r.u16(), r.u64()) for _ in range(r.u16())]
+        new_attrs = [(r.u16(), r.u64()) for _ in range(r.u16())]
+    return (status, out_uid, level, old_attrs, new_attrs,
+            r.pos == len(r.data))
 
 
 def alpha_equip_up_equip(client: "Client", ger_uid: int, pos: int,
@@ -18243,6 +18278,133 @@ def run(port: int, account: str) -> bool:
         f"rows0={ae34_rows0}/{ae34_rows0_done} cost1={ae34_cost1} "
         f"cost2={ae34_cost2} rows1={ae34_rows1}/{ae34_rows1_done}")
     ae34.close()
+
+    # 35. M41 切片 35: Alpha 神装芯片强化 (cs_alphaEquip_reinforce_diamond
+    # 0x491b -> 0x491c). Failure replies carry only {u8 status, u64 diamondUID};
+    # success also carries {u16 level, old attr rows, new attr rows}, consumes
+    # 21225 by quality_id * 10 * level and pre-pushes the material count/delete.
+    ae35 = login_extra(account + "ae35")
+    ae35_rows0, ae35_rows0_done = alpha_equip_bag_list(ae35)
+    ae35_draws = [
+        mail_draw(ae35, mail_grant(ae35, MAIL_BOX, MAIL_TID, "ae35 chip",
+                                   ALPHA_EQUIP_CHIP, 1)),
+        mail_draw(ae35, mail_grant(ae35, MAIL_BOX, MAIL_TID, "ae35 sword",
+                                   ALPHA_EQUIP_SWORD, 1)),
+    ]
+    drain_pushes(ae35)
+    ae35_bad_uid = alpha_equip_reinforce_diamond(ae35, 9999)
+    ae35_bad_uid_upd, ae35_bad_uid_del = (
+        item_counts(ae35), item_deletes(ae35))
+    drain_pushes(ae35)
+    ae35_bad_sword = alpha_equip_reinforce_diamond(
+        ae35, ALPHA_EQUIP_SWORD)
+    drain_pushes(ae35)
+    ae35_no_material = alpha_equip_reinforce_diamond(
+        ae35, ALPHA_EQUIP_CHIP)
+    ae35_no_material_upd, ae35_no_material_del = (
+        item_counts(ae35), item_deletes(ae35))
+    ae35_draws.append(mail_draw(
+        ae35, mail_grant(ae35, MAIL_BOX, MAIL_TID, "ae35 mat30",
+                         ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL, 30)))
+    drain_pushes(ae35)
+    ae35_step1 = alpha_equip_reinforce_diamond(ae35, ALPHA_EQUIP_CHIP)
+    ae35_step1_upd, ae35_step1_del = item_counts(ae35), item_deletes(ae35)
+    drain_pushes(ae35)
+    ae35_step2 = alpha_equip_reinforce_diamond(ae35, ALPHA_EQUIP_CHIP)
+    ae35_step2_upd, ae35_step2_del = item_counts(ae35), item_deletes(ae35)
+    drain_pushes(ae35)
+    ae35_step3 = alpha_equip_reinforce_diamond(ae35, ALPHA_EQUIP_CHIP)
+    ae35_step3_upd, ae35_step3_del = item_counts(ae35), item_deletes(ae35)
+    ae35_draws.append(mail_draw(
+        ae35, mail_grant(ae35, MAIL_BOX, MAIL_TID, "ae35 mat420",
+                         ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL, 420)))
+    ae35_tail, ae35_tail_upd, ae35_tail_del = [], [], []
+    for _ in range(7):
+        drain_pushes(ae35)
+        ae35_tail.append(alpha_equip_reinforce_diamond(
+            ae35, ALPHA_EQUIP_CHIP))
+        ae35_tail_upd.append(item_counts(ae35))
+        ae35_tail_del.append(item_deletes(ae35))
+    drain_pushes(ae35)
+    ae35_cap = alpha_equip_reinforce_diamond(ae35, ALPHA_EQUIP_CHIP)
+    ae35_cap_upd, ae35_cap_del = item_counts(ae35), item_deletes(ae35)
+    ae35_draws.append(mail_draw(
+        ae35, mail_grant(ae35, MAIL_BOX, MAIL_TID, "ae35 star3 chip",
+                         ALPHA_EQUIP_SWORD_CHIP, 1)))
+    ae35_draws.append(mail_draw(
+        ae35, mail_grant(ae35, MAIL_BOX, MAIL_TID, "ae35 mat20",
+                         ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL, 20)))
+    drain_pushes(ae35)
+    ae35_star3 = alpha_equip_reinforce_diamond(
+        ae35, ALPHA_EQUIP_SWORD_CHIP)
+    ae35_star3_upd, ae35_star3_del = item_counts(ae35), item_deletes(ae35)
+    ae35_rows_final, ae35_rows_final_done = alpha_equip_bag_list(ae35)
+    ae35_by_final = {row["item_id"]: row for row in ae35_rows_final}
+    ae35_tail_remaining = [390, 350, 300, 240, 170, 90]
+    failures += not step(
+        "M41 cs_alphaEquip_reinforce_diamond 0x491b validates uid/type and "
+        "material, advances ItemLevel 1->10 with quality_id*10*level 21225 "
+        "cost (quality 1 and 2), stops at level 10 and pre-pushes material "
+        "0x2976/0x297b frames",
+        ae35_rows0 == [] and ae35_rows0_done
+        and ae35_draws == [1, 1, 1, 1, 1, 1]
+        and ae35_bad_uid == (ALPHA_EQUIP_REINFORCE_INVALID, 9999, None,
+                             [], [], True)
+        and ae35_bad_uid_upd == {} and ae35_bad_uid_del == []
+        and ae35_bad_sword == (ALPHA_EQUIP_REINFORCE_INVALID,
+                               ALPHA_EQUIP_SWORD, None, [], [], True)
+        and ae35_no_material == (ALPHA_EQUIP_REINFORCE_NO_MATERIAL,
+                                 ALPHA_EQUIP_CHIP, None, [], [], True)
+        and ae35_no_material_upd == {} and ae35_no_material_del == []
+        and ae35_step1 == (ALPHA_EQUIP_REINFORCE_OK, ALPHA_EQUIP_CHIP, 2,
+                           [], [], True)
+        and ae35_step1_upd == {
+            ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL: (0x2976, 20)}
+        and ae35_step1_del == []
+        and ae35_step2 == (ALPHA_EQUIP_REINFORCE_OK, ALPHA_EQUIP_CHIP, 3,
+                           [], [], True)
+        and ae35_step2_upd == {}
+        and ae35_step2_del == [ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL]
+        and ae35_step3 == (ALPHA_EQUIP_REINFORCE_NO_MATERIAL,
+                           ALPHA_EQUIP_CHIP, None, [], [], True)
+        and ae35_step3_upd == {} and ae35_step3_del == []
+        and [r[:3] for r in ae35_tail] == [
+            (ALPHA_EQUIP_REINFORCE_OK, ALPHA_EQUIP_CHIP, level)
+            for level in range(4, 11)]
+        and all(r[3] == [] and r[4] == [] and r[5]
+                for r in ae35_tail)
+        and ae35_tail_upd == [
+            {ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL: (0x2976, remaining)}
+            for remaining in ae35_tail_remaining] + [{}]
+        and ae35_tail_del == [[]] * 6 + [
+            [ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL]]
+        and ae35_cap == (ALPHA_EQUIP_REINFORCE_LEVEL_CAP,
+                         ALPHA_EQUIP_CHIP, None, [], [], True)
+        and ae35_cap_upd == {} and ae35_cap_del == []
+        and ae35_star3 == (ALPHA_EQUIP_REINFORCE_OK,
+                           ALPHA_EQUIP_SWORD_CHIP, 2, [], [], True)
+        and ae35_star3_upd == {}
+        and ae35_star3_del == [ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL]
+        and ae35_rows_final_done
+        and set(ae35_by_final) == {
+            ALPHA_EQUIP_CHIP, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SWORD_CHIP}
+        and ae35_by_final.get(ALPHA_EQUIP_CHIP, {}).get("level") == 10
+        and ae35_by_final.get(ALPHA_EQUIP_SWORD, {}).get("level") == 1
+        and ae35_by_final.get(ALPHA_EQUIP_SWORD_CHIP, {}).get(
+            "level") == 2
+        and ae35_by_final.get(ALPHA_EQUIP_SWORD, {}).get("attrs")
+        == ALPHA_EQUIP_SWORD_ATTRS,
+        f"rows0={ae35_rows0}/{ae35_rows0_done} draws={ae35_draws} "
+        f"bad=({ae35_bad_uid},{ae35_bad_sword},{ae35_no_material}) "
+        f"steps=({ae35_step1},{ae35_step2},{ae35_step3}) "
+        f"step_upd=({ae35_step1_upd},{ae35_step2_upd},"
+        f"{ae35_step3_upd}) step_del=({ae35_step1_del},{ae35_step2_del},"
+        f"{ae35_step3_del}) tail={ae35_tail} tail_upd={ae35_tail_upd} "
+        f"tail_del={ae35_tail_del} cap={ae35_cap}/{ae35_cap_upd}/"
+        f"{ae35_cap_del} star3={ae35_star3}/{ae35_star3_upd}/"
+        f"{ae35_star3_del} final={ae35_rows_final}/"
+        f"{ae35_rows_final_done}")
+    ae35.close()
 
     viewer.close()
     client.close()

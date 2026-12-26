@@ -126,7 +126,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > Alpha 神装上装无 schema 迁移（复用既有 `item_equip`），新增 phase 117 三条
 > （拒绝路径不写库、四行装备落库与替换清旧、SIGKILL 保留），断言共 439 条。切片
 > 34 的 `0x4917` Alpha 神装芯片强化消耗同样无 schema 迁移、只读不写库，新增 phase
-> 118 两条（cost 阶梯与 SIGKILL 稳定、无材料行），断言共 441 条。
+> 118 两条（cost 阶梯与 SIGKILL 稳定、无材料行），断言共 441 条。切片 35 的
+> `0x491B` Alpha 神装芯片强化无 schema 迁移，复用 `item_level`/`item` 与
+> `item_alpha_diamond`，新增 phase 119 三条（1→5 落库与材料帧、SIGKILL 后 5→10
+> 及二档芯片 20 消耗、二次 SIGKILL 保留满级与 50 材料），断言共 444 条。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

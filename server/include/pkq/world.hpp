@@ -262,6 +262,22 @@ inline constexpr uint16_t kCmdAlphaEquipDiamondReinforceCost = 0x4917;
 inline constexpr uint16_t kScAlphaEquipDiamondReinforceCost = 0x491A;
 inline constexpr uint32_t kAlphaEquipDiamondReinforceMaterial = 21225;
 inline constexpr uint8_t kAlphaEquipDiamondReinforceMaxLevel = 10;
+// cs_alphaEquip_reinforce_diamond 0x491b {u64 diamondUID} -> 0x491c.
+// PM_AlphaGerManager::sc_alphaEquip_reinforce_diamond @0x12af9dc reads only
+// {u8 status, u64 diamondUID} on a non-zero status. On status 0 it then reads
+// {u16 newLevel, u16 oldAttrCount, oldAttrCount x {u16 type, u64 value},
+//  u16 newAttrCount, newAttrCount x {u16 type, u64 value}}. Status values:
+//   0 reinforced, 1 invalid/missing/non-diamond chip or unknown quality,
+//   2 already at level 10, 3 missing/short material 21225, 4 save failure.
+// One success consumes AlphaDiamondReinforceCost(star, level) material and
+// raises ItemLevel by one; material count is pre-pushed via 0x2976/0x297b.
+inline constexpr uint16_t kCmdAlphaEquipReinforceDiamond = 0x491B;
+inline constexpr uint16_t kScAlphaEquipReinforceDiamond = 0x491C;
+inline constexpr uint8_t kAlphaEquipReinforceOk = 0;
+inline constexpr uint8_t kAlphaEquipReinforceInvalid = 1;
+inline constexpr uint8_t kAlphaEquipReinforceLevelCap = 2;
+inline constexpr uint8_t kAlphaEquipReinforceNoMaterial = 3;
+inline constexpr uint8_t kAlphaEquipReinforceFailed = 4;
 //   cs_alphaGer_up_enormous_exp 0x48C7 {u64 gerUID, u16 materialTID, u16 count}
 //       -> 0x48C8 {u64 gerUID, u8 status}; on success the server pre-pushes
 //       0x48B0 {u8 1, u64 gerUID + copyAlphaData body} plus item count frames.
@@ -3602,6 +3618,8 @@ class World {
                                 SerBuffer* out);
   void OnAlphaEquipDiamondReinforceCost(SessionState* session, SerBuffer* in,
                                         SerBuffer* out);
+  void OnAlphaEquipReinforceDiamond(SessionState* session, SerBuffer* in,
+                                    SerBuffer* out);
   void OnAlphaEquipUpEquip(SessionState* session, SerBuffer* in,
                            SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);

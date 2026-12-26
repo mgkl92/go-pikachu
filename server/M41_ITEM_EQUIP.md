@@ -1744,7 +1744,56 @@
 
 - 参见 `M7_PERSISTENCE.md`（无 schema 变更、phase 118）。
 
-## 40. 遗留 / 待办
+## 40. 切片 35：Alpha 神装芯片强化（`cs_alphaEquip_reinforce_diamond 0x491B → 0x491C`）
+
+### 反编译 / 协议取证
+
+- `PM_AlphaGerManager::cs_alphaEquip_reinforce_diamond @0x12ae334`（204 bytes）
+  写 `{u8 0, u16 0x491b, u64 diamondItemUID}`，回调 `this+0x20 = 0x491c`；唯一
+  caller `PM_LayerAlphaEquipDiamondRefine::onButtonClick1`：先用
+  `getItemEntityCount(getItemTypeID())` 对比 `getAlphaEquipLevelCostNum(芯片 UID)`，
+  材料不足只 `showMessage` 不发包。
+- `PM_AlphaGerManager::sc_alphaEquip_reinforce_diamond @0x12af9dc`（680 bytes）
+  先读 `{u8 status, u64 diamondUID}`；**仅 status==0** 再读
+  `{u16 newLevel, u16 oldAttrCount, oldAttrCount×{u16 type, u64 value},
+  u16 newAttrCount, newAttrCount×{u16 type, u64 value}}`。失败只消费 9 字节；
+  成功把旧 `ItemData+0x80` 迁到 `oldAttrList`、清空后调 `ItemData::setItemLevel`
+  并重建属性列表（`serverAlphaAttrToClientAttr` 映射）。`PM_LayerAlphaEquipDiamondRefine::onServerMsgRecv`
+  在 `0x491c` 且首字节 0 时刷新窗口；`PM_LayerAlphaEquipDetail::onServerMsgRecv`
+  对 `0x4916/0x491c` 首字节 0 刷新；`PM_AlphaGerManager/RegisterProto` 注册 `0x491c`。
+- 成本沿用切片 34 的确定性阶梯：芯片模板 `star` 选 `quality_id`、`ItemLevel`
+  选 cost 行（`quality_id*10*level`，1 级起、10 级封顶），材料固定 `21225`。
+
+### 实现
+
+- 新增 `World::OnAlphaEquipReinforceDiamond`：请求 `{u64 diamondUID}`，校验 uid/
+  物品存在/Type 131..136/等级 `<10`，计算 `AlphaDiamondReinforceCost(proto->star,
+  ItemLevel)`。
+- 成功路径快照 `role.items`/`item_levels`/`item_levels_dirty`，扣 21225、
+  `SetItemLevel(level+1)`、`SaveRole`；保存成功 pre-push `PushItemCounts(session,
+  {21225}, true)`（栈空发 `0x297B`），失败全量回滚。状态：0 成功 / 1 非法或
+  非芯片/未知品质 / 2 已满 10 级 / 3 材料不足 / 4 保存失败。
+- 应答：失败仅 `{u8 status, u64 diamondUID}`；成功追加 `{u16 newLevel,
+  u16 oldAttrCount+旧属性, u16 newAttrCount+新属性}`。两段属性列表当前都输出
+  模板 `<Attribute>`（Type 131..136 芯片为空），服务端尚无独立芯片属性 roll 表。
+- `frame.hpp::ResponseCommandFor` 显式登记 `0x491B → 0x491C`，`world.cpp`
+  dispatch 接入 `kCmdAlphaEquipReinforceDiamond`；零 schema 改动，复用既有
+  `item_level`、`item` 与 `item_alpha_diamond`。
+
+### 验证
+
+- `vertical_slice.py` 新增 1 条（共 **536 PASS**）：账号 `s35ae35` 验证未知 uid/
+  非芯片回 1、无材料回 3（9 字节失败体），30 材料完成 level 1→3 并观察
+  `0x2976`/`0x297b`，420 材料继续 4→10 与散尽、10 级再强化回 2 不扣料，
+  二档芯片 41007 扣 20 升到 2，`0x4910` 等级与属性保持正确。
+- `persistence_check.py` phase 119（3 条，共 **444 PASS**）：缺料拒绝后 100 材料
+  1→5 落 `item_level`/`item` 行，SIGKILL 后 420 材料 5→10（余 70）、41007 扣 20
+  （余 50）与 10 级封顶回 2 不扣料，再次 SIGKILL 保留 `item_level`/`item`/
+  schema v73。
+- `src/main.cpp` self-test 增加 `ResponseCommandFor(0x491B)==0x491C`。
+- `stub_report --no-log`：**345 implemented / 911 stubs**（较切片 34 减少 1 条）。
+
+## 41. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；

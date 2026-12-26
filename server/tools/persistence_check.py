@@ -458,6 +458,13 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             alpha_equip_inlay_diamond,
                             alpha_equip_up_equip,
                             alpha_equip_diamond_reinforce_cost,
+                            alpha_equip_reinforce_diamond,
+                            ALPHA_EQUIP_REINFORCE_OK,
+                            ALPHA_EQUIP_REINFORCE_INVALID,
+                            ALPHA_EQUIP_REINFORCE_LEVEL_CAP,
+                            ALPHA_EQUIP_REINFORCE_NO_MATERIAL,
+                            ALPHA_EQUIP_REINFORCE_FAILED,
+                            item_counts, item_deletes, drain_pushes,
                             ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL,
                             ALPHA_EQUIP_DIAMOND_QUALITY_STARS,
                             ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
@@ -15939,6 +15946,225 @@ def main() -> int:
             f"{ae118_reload_done} db={ae118_reload_material_db} "
             f"version={ae118_reload_version}")
         ae118_reload.close()
+
+        print("phase 119: M41 Alpha 神装 diamond reinforce "
+              "(0x491b/0x491c, schema v73)")
+        ae119_acct = account + "ae119"
+        ae119 = login(args.port, ae119_acct)
+        ae119_role = role_snapshot(ae119)["uid"]
+        ae119_rows0, ae119_rows0_done = alpha_equip_bag_list(ae119)
+        ae119_draws = [
+            mail_draw(ae119, mail_grant(
+                ae119, MAIL_BOX, MAIL_TID, "ae119 chip",
+                ALPHA_EQUIP_CHIP, 1)),
+            mail_draw(ae119, mail_grant(
+                ae119, MAIL_BOX, MAIL_TID, "ae119 sword",
+                ALPHA_EQUIP_SWORD, 1)),
+        ]
+        drain_pushes(ae119)
+        ae119_no_material = alpha_equip_reinforce_diamond(
+            ae119, ALPHA_EQUIP_CHIP)
+        drain_pushes(ae119)
+        ae119_draws.append(mail_draw(ae119, mail_grant(
+            ae119, MAIL_BOX, MAIL_TID, "ae119 mat100",
+            ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL, 100)))
+        ae119_levels1 = []
+        ae119_frames1 = []
+        for _ in range(4):
+            drain_pushes(ae119)
+            ae119_levels1.append(alpha_equip_reinforce_diamond(
+                ae119, ALPHA_EQUIP_CHIP))
+            ae119_frames1.append((item_counts(ae119), item_deletes(ae119)))
+        drain_pushes(ae119)
+        ae119_short = alpha_equip_reinforce_diamond(
+            ae119, ALPHA_EQUIP_CHIP)
+        drain_pushes(ae119)
+        ae119_rows1, ae119_rows1_done = alpha_equip_bag_list(ae119)
+        ae119_by1 = {row["item_id"]: row for row in ae119_rows1}
+        con = sqlite3.connect(args.db)
+        ae119_items1 = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?) ORDER BY item_id",
+            (ae119_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_CHIP,
+             ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL)).fetchall()
+        ae119_levels_db1 = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (ae119_role,)).fetchall()
+        ae119_version1 = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_alphaEquip_reinforce_diamond 0x491b refuses a missing "
+            "material (3), reinforces 41001 1->5 charging 10/20/30/40 of "
+            "21225 (0x2976 updates then 0x297b removal), then refuses the "
+            "empty stack and saves item_level 5 plus both item rows",
+            ae119_rows0 == [] and ae119_rows0_done
+            and ae119_draws == [1, 1, 1]
+            and ae119_no_material == (
+                ALPHA_EQUIP_REINFORCE_NO_MATERIAL, ALPHA_EQUIP_CHIP,
+                None, [], [], True)
+            and [r[0] for r in ae119_levels1] == [0, 0, 0, 0]
+            and [r[2] for r in ae119_levels1] == [2, 3, 4, 5]
+            and all(r[3] == [] and r[4] == [] and r[5]
+                    for r in ae119_levels1)
+            and ae119_frames1 == [
+                ({ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL:
+                  (0x2976, remaining)}, [])
+                for remaining in (90, 70, 40)] + [({}, [21225])]
+            and ae119_short == (
+                ALPHA_EQUIP_REINFORCE_NO_MATERIAL, ALPHA_EQUIP_CHIP,
+                None, [], [], True)
+            and ae119_rows1_done
+            and ae119_by1.get(ALPHA_EQUIP_CHIP, {}).get("level") == 5
+            and ae119_by1.get(ALPHA_EQUIP_SWORD, {}).get("level") == 1
+            and ae119_items1 == [
+                (ALPHA_EQUIP_SWORD, 1), (ALPHA_EQUIP_CHIP, 1)]
+            and ae119_levels_db1 == [(ALPHA_EQUIP_CHIP, 5)]
+            and ae119_version1 == SCHEMA_VERSION,
+            f"rows0={ae119_rows0}/{ae119_rows0_done} "
+            f"draws={ae119_draws} no_material={ae119_no_material} "
+            f"levels={ae119_levels1} frames={ae119_frames1} "
+            f"short={ae119_short} rows={ae119_rows1}/{ae119_rows1_done} "
+            f"items={ae119_items1} db_levels={ae119_levels_db1} "
+            f"version={ae119_version1}")
+        ae119.close()
+        server.kill()
+        server.start()
+        ae119_reload = login(args.port, ae119_acct)
+        ae119_reload_rows, ae119_reload_done = alpha_equip_bag_list(
+            ae119_reload)
+        ae119_reload_by = {row["item_id"]: row
+                           for row in ae119_reload_rows}
+        ae119_draws2 = [
+            mail_draw(ae119_reload, mail_grant(
+                ae119_reload, MAIL_BOX, MAIL_TID, "ae119 mat420",
+                ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL, 420)),
+            mail_draw(ae119_reload, mail_grant(
+                ae119_reload, MAIL_BOX, MAIL_TID, "ae119 star3 chip",
+                ALPHA_EQUIP_SWORD_CHIP, 1)),
+        ]
+        ae119_levels2 = []
+        ae119_frames2 = []
+        for _ in range(5):
+            drain_pushes(ae119_reload)
+            ae119_levels2.append(alpha_equip_reinforce_diamond(
+                ae119_reload, ALPHA_EQUIP_CHIP))
+            ae119_frames2.append((item_counts(ae119_reload),
+                                  item_deletes(ae119_reload)))
+        drain_pushes(ae119_reload)
+        ae119_star3 = alpha_equip_reinforce_diamond(
+            ae119_reload, ALPHA_EQUIP_SWORD_CHIP)
+        ae119_star3_upd = item_counts(ae119_reload)
+        ae119_star3_del = item_deletes(ae119_reload)
+        drain_pushes(ae119_reload)
+        ae119_cap = alpha_equip_reinforce_diamond(
+            ae119_reload, ALPHA_EQUIP_CHIP)
+        ae119_cap_upd = item_counts(ae119_reload)
+        ae119_cap_del = item_deletes(ae119_reload)
+        ae119_bag2 = dict(bag_items(ae119_reload))
+        ae119_rows2, ae119_rows2_done = alpha_equip_bag_list(ae119_reload)
+        ae119_by2 = {row["item_id"]: row for row in ae119_rows2}
+        con = sqlite3.connect(args.db)
+        ae119_items2 = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?,?) ORDER BY item_id",
+            (ae119_role, ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL,
+             ALPHA_EQUIP_SWORD, ALPHA_EQUIP_CHIP,
+             ALPHA_EQUIP_SWORD_CHIP)).fetchall()
+        ae119_levels_db2 = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (ae119_role,)).fetchall()
+        ae119_version2 = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "after SIGKILL 0x4910 still shows 41001 at level 5, the next "
+            "five reinforcements charge 50/60/70/80/90 (420->70), star-3 "
+            "41007 charges 20 (70->50), the level-10 cap answers 2 with no "
+            "consumption, and item/item_level/schema v73 persist",
+            ae119_reload_done
+            and ae119_reload_by.get(ALPHA_EQUIP_CHIP, {}).get("level") == 5
+            and ae119_reload_by.get(ALPHA_EQUIP_SWORD, {}).get("level") == 1
+            and ae119_draws2 == [1, 1]
+            and [r[0] for r in ae119_levels2] == [0, 0, 0, 0, 0]
+            and [r[2] for r in ae119_levels2] == [6, 7, 8, 9, 10]
+            and ae119_frames2 == [
+                ({ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL:
+                  (0x2976, remaining)}, [])
+                for remaining in (370, 310, 240, 160, 70)]
+            and ae119_star3 == (
+                ALPHA_EQUIP_REINFORCE_OK, ALPHA_EQUIP_SWORD_CHIP,
+                2, [], [], True)
+            and ae119_star3_upd == {
+                ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL: (0x2976, 50)}
+            and ae119_star3_del == []
+            and ae119_cap == (
+                ALPHA_EQUIP_REINFORCE_LEVEL_CAP, ALPHA_EQUIP_CHIP,
+                None, [], [], True)
+            and ae119_cap_upd == {} and ae119_cap_del == []
+            and ae119_bag2.get(ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL) == 50
+            and ae119_rows2_done
+            and ae119_by2.get(ALPHA_EQUIP_CHIP, {}).get("level") == 10
+            and ae119_by2.get(ALPHA_EQUIP_SWORD_CHIP, {}).get(
+                "level") == 2
+            and ae119_by2.get(ALPHA_EQUIP_SWORD, {}).get("level") == 1
+            and ae119_items2 == [
+                (ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL, 50),
+                (ALPHA_EQUIP_SWORD, 1), (ALPHA_EQUIP_CHIP, 1),
+                (ALPHA_EQUIP_SWORD_CHIP, 1)]
+            and ae119_levels_db2 == [
+                (ALPHA_EQUIP_CHIP, 10),
+                (ALPHA_EQUIP_SWORD_CHIP, 2)]
+            and ae119_version2 == SCHEMA_VERSION,
+            f"reload={ae119_reload_rows}/{ae119_reload_done} "
+            f"draws2={ae119_draws2} levels={ae119_levels2} "
+            f"frames={ae119_frames2} star3={ae119_star3}/"
+            f"{ae119_star3_upd}/{ae119_star3_del} cap={ae119_cap}/"
+            f"{ae119_cap_upd}/{ae119_cap_del} bag={ae119_bag2} "
+            f"rows={ae119_rows2}/{ae119_rows2_done} items={ae119_items2} "
+            f"db_levels={ae119_levels_db2} version={ae119_version2}")
+        ae119_reload.close()
+        server.kill()
+        server.start()
+        ae119_final = login(args.port, ae119_acct)
+        ae119_final_rows, ae119_final_done = alpha_equip_bag_list(
+            ae119_final)
+        ae119_final_by = {row["item_id"]: row
+                          for row in ae119_final_rows}
+        ae119_final_bag = dict(bag_items(ae119_final))
+        ae119_final_cap = alpha_equip_reinforce_diamond(
+            ae119_final, ALPHA_EQUIP_CHIP)
+        drain_pushes(ae119_final)
+        con = sqlite3.connect(args.db)
+        ae119_final_levels = con.execute(
+            "SELECT item_id,level FROM item_level WHERE role_id=? "
+            "ORDER BY item_id", (ae119_role,)).fetchall()
+        ae119_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "after a second SIGKILL 0x4910/DB still report 41001 level 10, "
+            "41007 level 2, sword level 1 and 50 material, and a repeat "
+            "reinforce stays at the level cap with schema v73",
+            ae119_final_done
+            and ae119_final_by.get(ALPHA_EQUIP_CHIP, {}).get("level") == 10
+            and ae119_final_by.get(ALPHA_EQUIP_SWORD_CHIP, {}).get(
+                "level") == 2
+            and ae119_final_by.get(ALPHA_EQUIP_SWORD, {}).get("level") == 1
+            and ae119_final_bag.get(
+                ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL) == 50
+            and ae119_final_cap == (
+                ALPHA_EQUIP_REINFORCE_LEVEL_CAP, ALPHA_EQUIP_CHIP,
+                None, [], [], True)
+            and ae119_final_levels == [
+                (ALPHA_EQUIP_CHIP, 10),
+                (ALPHA_EQUIP_SWORD_CHIP, 2)]
+            and ae119_final_version == SCHEMA_VERSION,
+            f"rows={ae119_final_rows}/{ae119_final_done} "
+            f"bag={ae119_final_bag} cap={ae119_final_cap} "
+            f"db_levels={ae119_final_levels} "
+            f"version={ae119_final_version}")
+        ae119_final.close()
 
     finally:
         server.stop()
