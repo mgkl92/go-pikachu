@@ -187,6 +187,10 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x48B1: return 0x48B2;  // cs_alphaGer_up_fight -> sc_alphaGer_up_fight
     case 0x48B3: return 0x48B4;  // cs_alphaGer_down_fight -> sc_alphaGer_down_fight
     case 0x48C7: return 0x48C8;  // cs_alphaGer_up_enormous_exp -> 0x48c8
+    // Alpha equipment (PM_AlphaGerManager): bagList 0x490d waits for 0x4910
+    // (+3, the IM->ItemManager full parser). Listed explicitly so the pair and
+    // ItemManager::onServerMsgRecv's 0x4910 route cannot drift.
+    case 0x490D: return 0x4910;  // cs_alphaEquip_bagList -> 0x4910
     // 新签到 lottery pool / slot machine / chip exchange: all answer with +1,
     // listed explicitly so the manager's signed-char dispatch stays in lockstep.
     case 0x4212: return 0x4213;  // cs_dSign_draw -> sc_dSign_draw

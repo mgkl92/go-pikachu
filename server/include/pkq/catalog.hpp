@@ -586,6 +586,14 @@ struct ItemProto {
   // `Cost` in xml/item/item: the 金币 paid per unit by ItemManager sell.
   uint32_t cost = 0;
   std::string name;
+  // One `<Attribute Type="N" Value="V"/>` child row (e.g. Alpha equipment
+  // 40001 has 101=750 and 103=25). Order is preserved; both the server and the
+  // client use the same attribute codes.
+  struct AttributeProto {
+    uint16_t type = 0;
+    uint32_t value = 0;
+  };
+  std::vector<AttributeProto> attributes;
 };
 
 // One row of the three god-forge tables used by cs_item_god_forge 0x29B8:

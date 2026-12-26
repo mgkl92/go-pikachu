@@ -338,6 +338,13 @@ SC_ALPHA_GER_DOWN_FIGHT = 0x48B4
 SC_ALPHA_GER_UPDATE = 0x48B0    # TK_GerManager::sc_alphaGer_update push
 CMD_ALPHA_GER_UP_ENORMOUS_EXP = 0x48C7
 SC_ALPHA_GER_UP_ENORMOUS_EXP = 0x48C8
+CMD_ALPHA_EQUIP_BAG_LIST = 0x490D
+SC_ALPHA_EQUIP_BAG_LIST = 0x4910
+ALPHA_EQUIP_SWORD = 40001       # Type 125, attrs 101=750 + 103=25
+ALPHA_EQUIP_SHIELD = 40003      # Type 126, attrs 102=7500 + 104=35
+ALPHA_EQUIP_CHIP = 41001        # Type 131 A 型改造芯片, no attrs
+ALPHA_EQUIP_SWORD_ATTRS = [(101, 750), (103, 25)]
+ALPHA_EQUIP_SHIELD_ATTRS = [(102, 7500), (104, 35)]
 ALPHA_GER_TYPE = 38010          # 8-star super spirit in xml/supergeneral
 ALPHA_GER_ATTR_ATTACK = 101     # copyAlphaData online attr 0x65
 ALPHA_GER_ATTR_HP = 102         # copyAlphaData online attr 0x66
@@ -2116,6 +2123,7 @@ triggered it, which is why call() can just buffer whatever is not its own
                      CMD_ALPHA_GER_BAG_LIST: SC_ALPHA_GER_BAG_LIST,
                      CMD_ALPHA_GER_UP_ENORMOUS_EXP:
                          SC_ALPHA_GER_UP_ENORMOUS_EXP,
+                     CMD_ALPHA_EQUIP_BAG_LIST: SC_ALPHA_EQUIP_BAG_LIST,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -3465,6 +3473,38 @@ def alpha_ger_attr(client: "Client", ger_uid: int, mode: int = 1
     uid, out_mode = r.u64(), r.u8()
     attrs = [(r.u16(), r.u64()) for _ in range(r.u16())]
     return uid, out_mode, attrs, r.pos == len(r.data)
+
+
+def alpha_equip_bag_list(client: "Client") -> tuple[list[dict], bool]:
+    """cs_alphaEquip_bagList 0x490D -> 0x4910 (ReadFromAlphaEquipSteam rows)."""
+    reply = client.call(CMD_ALPHA_EQUIP_BAG_LIST)
+    assert reply.cmd == SC_ALPHA_EQUIP_BAG_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    rows = []
+    for _ in range(r.u16()):
+        row = {
+            "item_uid": r.u64(),
+            "item_id": r.u16(),
+            "level": r.u16(),
+            "exp": r.u64(),
+            "rank": r.u8(),
+            "ger_id": r.u64(),
+            "pos": r.u8(),
+            "world_ger_id": r.u64(),
+            "world_pos": r.u8(),
+            "attrs": [(r.u16(), r.u64()) for _ in range(r.u16())],
+            "diamonds": [(r.u8(), r.u64()) for _ in range(r.u16())],
+            "alpha_rank": r.u16(),
+            "alpha_rank_attrs": [(r.u16(), r.u64())
+                                 for _ in range(r.u16())],
+            "alpha_soul_id": r.u16(),
+            "soul_attrs": [(r.u16(), r.u64()) for _ in range(r.u16())],
+            "mini_nature": r.u16(),
+            "mini_level": r.u16(),
+            "mini_exp": r.u64(),
+        }
+        rows.append(row)
+    return rows, r.pos == len(r.data)
 
 
 def alpha_ger_up_fight(client: "Client", ger_uid: int, pos: int,
@@ -17762,6 +17802,53 @@ def run(port: int, account: str) -> bool:
         f"frames3={[hex(c) for c in ax_s3_frames]} bag3={ax_bag3} "
         f"row3={ax_row3} max={ax_max}")
     ax.close()
+
+    # 32. M41 切片 31: Alpha 神装背包列表 (PM_AlphaGerManager
+    # cs_alphaEquip_bagList 0x490d -> 0x4910, ItemManager full parser).
+    ae = login_extra(account + "ae")
+    ae_rows0, ae_rows0_done = alpha_equip_bag_list(ae)
+    ae_draw_sword = mail_draw(ae, mail_grant(
+        ae, MAIL_BOX, MAIL_TID, "alpha sword", ALPHA_EQUIP_SWORD, 1))
+    ae_draw_shield = mail_draw(ae, mail_grant(
+        ae, MAIL_BOX, MAIL_TID, "alpha shield", ALPHA_EQUIP_SHIELD, 1))
+    ae_draw_chip = mail_draw(ae, mail_grant(
+        ae, MAIL_BOX, MAIL_TID, "alpha chip", ALPHA_EQUIP_CHIP, 1))
+    ae_rows, ae_rows_done = alpha_equip_bag_list(ae)
+    ae_by_id = {row["item_id"]: row for row in ae_rows}
+    ae_sword = ae_by_id.get(ALPHA_EQUIP_SWORD, {})
+    ae_shield = ae_by_id.get(ALPHA_EQUIP_SHIELD, {})
+    ae_chip = ae_by_id.get(ALPHA_EQUIP_CHIP, {})
+    ae_zero_tail = all(
+        row.get("ger_id") == 0 and row.get("pos") == 0
+        and row.get("world_ger_id") == 0 and row.get("world_pos") == 0
+        and row.get("diamonds") == [] and row.get("alpha_rank") == 0
+        and row.get("alpha_rank_attrs") == []
+        and row.get("alpha_soul_id") == 0 and row.get("soul_attrs") == []
+        and row.get("mini_nature") == 0 and row.get("mini_level") == 0
+        and row.get("mini_exp") == 0
+        for row in (ae_sword, ae_shield, ae_chip))
+    failures += not step(
+        "M41 cs_alphaEquip_bagList 0x490d answers 0x4910 with only Type "
+        "125..136 items, sword/shield item-template attributes and empty "
+        "diamond/alpha-rank/soul tails",
+        ae_rows0 == [] and ae_rows0_done
+        and ae_draw_sword == 1 and ae_draw_shield == 1 and ae_draw_chip == 1
+        and ae_rows_done and len(ae_rows) == 3
+        and set(ae_by_id) == {ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+                              ALPHA_EQUIP_CHIP}
+        and ae_sword.get("item_uid") == ALPHA_EQUIP_SWORD
+        and ae_sword.get("level") == 1 and ae_sword.get("exp") == 0
+        and ae_sword.get("rank") == 0
+        and ae_sword.get("attrs") == ALPHA_EQUIP_SWORD_ATTRS
+        and ae_shield.get("item_uid") == ALPHA_EQUIP_SHIELD
+        and ae_shield.get("attrs") == ALPHA_EQUIP_SHIELD_ATTRS
+        and ae_chip.get("item_uid") == ALPHA_EQUIP_CHIP
+        and ae_chip.get("attrs") == []
+        and ae_zero_tail,
+        f"rows0={ae_rows0}/{ae_rows0_done} draws="
+        f"({ae_draw_sword},{ae_draw_shield},{ae_draw_chip}) "
+        f"rows={ae_rows}/{ae_rows_done} zero_tail={ae_zero_tail}")
+    ae.close()
 
     viewer.close()
     client.close()

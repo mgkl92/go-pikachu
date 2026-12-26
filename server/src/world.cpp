@@ -2238,6 +2238,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAlphaGerUpEnormousExp:
       OnAlphaGerUpEnormousExp(session, in, out);
       break;
+    case kCmdAlphaEquipBagList:
+      OnAlphaEquipBagList(session, in, out);
+      break;
     case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
     case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
     case kCmdFormationEffect: OnFormationEffect(session, in, out); break;
@@ -3182,6 +3185,48 @@ void World::WriteItemBag(const Role& role, SerBuffer* out) {
                     role.ItemExp(row.stack.item_id),
                     role.ItemRankOverTim(row.stack.item_id), out, &role);
   }
+}
+
+void World::WriteAlphaEquipData(const Role& role, const ItemStack& stack,
+                                SerBuffer* out) {
+  const ItemProto* proto =
+      catalog_ == nullptr ? nullptr : catalog_->FindItem(stack.item_id);
+  // ItemData::ReadFromAlphaEquipSteam @0x1da9418 with param_2=true (the caller
+  // supplied the u64 uid). Base attributes go through the identity
+  // serverAlphaAttrToClientAttr code table (101..116). Diamonds, alpha rank,
+  // alpha soul and mini tails are not persisted yet and stay empty.
+  out->WriteU16(static_cast<uint16_t>(stack.item_id));
+  out->WriteU16(role.ItemLevel(stack.item_id));
+  out->WriteU64(role.ItemExp(stack.item_id));
+  out->WriteU8(EffectiveItemRank(role, proto, stack.item_id));
+  uint64_t ger_id = 0;
+  uint8_t pos = 0;
+  if (const auto it = role.equips.find(stack.item_id);
+      it != role.equips.end()) {
+    ger_id = it->second.ger_id;
+    pos = it->second.pos;
+  }
+  out->WriteU64(ger_id);
+  out->WriteU8(pos);
+  out->WriteU64(0);  // world-rank team ger id (largefight only)
+  out->WriteU8(0);   // world-rank team pos
+  const size_t attr_count =
+      proto == nullptr ? 0u : proto->attributes.size();
+  out->WriteU16(static_cast<uint16_t>(attr_count));
+  if (proto != nullptr) {
+    for (const ItemProto::AttributeProto& attr : proto->attributes) {
+      out->WriteU16(attr.type);
+      out->WriteU64(attr.value);
+    }
+  }
+  out->WriteU16(0);  // diamond count (TK_ItemDiamond rows: u8 + u64 each)
+  out->WriteU16(0);  // 0x66 alphaRank
+  out->WriteU16(0);  // 0x90 alpha-rank attribute count
+  out->WriteU16(0);  // 0x68 alphaSoulID
+  out->WriteU16(0);  // 0xa0 alpha-soul attribute count
+  out->WriteU16(0);  // 0x6a miniNature
+  out->WriteU16(0);  // 0x6c miniLevel
+  out->WriteU64(0);  // 0x70 miniExp
 }
 
 void World::WriteEquipList(const Role& role, SerBuffer* out) {
@@ -23187,6 +23232,32 @@ void World::OnAlphaGerBagList(SessionState* session, SerBuffer* in,
   std::printf("[world] alphager bag_list role=%lld rows=%zu\n",
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               alpha_gers.size());
+}
+
+void World::OnAlphaEquipBagList(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  (void)in;  // cs_alphaEquip_bagList 0x490d has no body
+  Role* role = RoleOf(session);
+  std::vector<const ItemStack*> alpha_items;
+  if (role != nullptr && catalog_ != nullptr) {
+    for (const ItemStack& stack : role->items) {
+      if (stack.count == 0) continue;
+      const ItemProto* proto = catalog_->FindItem(stack.item_id);
+      if (proto == nullptr || proto->type < kAlphaEquipItemTypeMin ||
+          proto->type > kAlphaEquipItemTypeMax) {
+        continue;
+      }
+      alpha_items.push_back(&stack);
+    }
+  }
+  out->WriteU16(static_cast<uint16_t>(alpha_items.size()));
+  for (const ItemStack* stack : alpha_items) {
+    out->WriteU64(static_cast<uint64_t>(stack->item_id));
+    WriteAlphaEquipData(*role, *stack, out);
+  }
+  std::printf("[world] alphaEquip bag_list role=%lld rows=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              alpha_items.size());
 }
 
 void World::OnAlphaGerAttr(SessionState* session, SerBuffer* in,

@@ -613,6 +613,8 @@ int SelfTest() {
          "cs_alphaGer_down_fight reply is 0x48B4");
   expect(pkq::ResponseCommandFor(0x48C7) == 0x48C8,
          "cs_alphaGer_up_enormous_exp reply is 0x48C8");
+  expect(pkq::ResponseCommandFor(0x490D) == 0x4910,
+         "cs_alphaEquip_bagList reply is 0x4910");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
@@ -1991,7 +1993,10 @@ int SelfTest() {
         std::ofstream items(fixture / "xml/item/item");
         items << "<Items>"
                  "<Item Id=\"33107\" Type=\"19\" Star=\"5\" Cost=\"100\" "
-                 "Name=\"赛球\"/>"
+                 "Name=\"赛球\">"
+                 "<Attribute Type=\"101\" Value=\"750\"/>"
+                 "<Attribute Type=\"103\" Value=\"25\"/>"
+                 "</Item>"
                  "<Item Id=\"33108\" Type=\"19\" Star=\"5\" Cost=\"250\" "
                  "Name=\"奖杯\"/>"
                  "</Items>\n";
@@ -2077,6 +2082,12 @@ int SelfTest() {
                  catalog.FindItem(33107)->cost == 100 &&
                  catalog.FindItem(33108) != nullptr &&
                  catalog.FindItem(33108)->cost == 250 &&
+                 catalog.FindItem(33107)->attributes.size() == 2 &&
+                 catalog.FindItem(33107)->attributes[0].type == 101 &&
+                 catalog.FindItem(33107)->attributes[0].value == 750 &&
+                 catalog.FindItem(33107)->attributes[1].type == 103 &&
+                 catalog.FindItem(33107)->attributes[1].value == 25 &&
+                 catalog.FindItem(33108)->attributes.empty() &&
                  catalog.GerSalePrice(2) == 500 &&
                  catalog.GerSalePrice(9) == 500 &&
                  catalog.GerSalePrice(1) == 0 &&

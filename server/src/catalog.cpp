@@ -1629,8 +1629,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   }
 
   // 扭蛋/宝箱商店 prices (`xml/shop/box`) and the item metadata its reward
-  // pools need (`xml/item/item`). `box` is a flat table; item rows have nested
-  // `<Attribute>` blocks, but ParseXmlRows only reads the `<Item ...>` open tag.
+  // pools need (`xml/item/item`). `box` is a flat table; item rows carry nested
+  // `<Attribute>` children, so parse each `<Item ...>` block explicitly.
   {
     const std::string box_text = ReadFile(decoded_dir + "/xml/shop/box");
     for (const XmlRow& row : ParseXmlRows(box_text, "box")) {
@@ -1642,7 +1642,28 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       shop_boxes_[box.id] = box;
     }
     const std::string item_text = ReadFile(decoded_dir + "/xml/item/item");
-    for (const XmlRow& row : ParseXmlRows(item_text, "Item")) {
+    size_t item_pos = 0;
+    while ((item_pos = item_text.find("<Item", item_pos)) != std::string::npos) {
+      const size_t after = item_pos + 5;  // strlen("<Item")
+      if (after >= item_text.size() ||
+          (item_text[after] != ' ' && item_text[after] != '\t' &&
+           item_text[after] != '\r' && item_text[after] != '\n' &&
+           item_text[after] != '>')) {
+        item_pos = after;
+        continue;
+      }
+      const size_t open_close = item_text.find('>', item_pos);
+      if (open_close == std::string::npos) break;
+      const bool self_closing = open_close > item_pos &&
+                                item_text[open_close - 1] == '/';
+      const std::string head =
+          item_text.substr(item_pos, open_close - item_pos + 1);
+      const std::vector<XmlRow> head_rows = ParseXmlRows(head, "Item");
+      if (head_rows.empty()) {
+        item_pos = open_close + 1;
+        continue;
+      }
+      const XmlRow& row = head_rows.front();
       ItemProto item;
       item.id = ToU32(row.Get("Id"));
       item.type = static_cast<uint16_t>(ToU32(row.Get("Type")));
@@ -1652,6 +1673,24 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       item.rank_max = static_cast<uint8_t>(ToU32(row.Get("RankMax")));
       item.cost = ToU32(row.Get("Cost"));
       if (const std::string* name = row.Get("Name")) item.name = *name;
+      size_t block_end = open_close + 1;
+      if (!self_closing) {
+        const size_t close = item_text.find("</Item>", open_close + 1);
+        block_end = close == std::string::npos ? item_text.size() : close;
+        const std::string_view body(item_text.data() + open_close + 1,
+                                    block_end - (open_close + 1));
+        for (const XmlRow& attr : ParseXmlRows(body, "Attribute")) {
+          const uint32_t type = ToU32(attr.Get("Type"));
+          if (type == 0 || type > 0xFFFFu) continue;
+          ItemProto::AttributeProto attribute;
+          attribute.type = static_cast<uint16_t>(type);
+          attribute.value = ToU32(attr.Get("Value"));
+          item.attributes.push_back(attribute);
+        }
+        item_pos = close == std::string::npos ? item_text.size() : close + 7;
+      } else {
+        item_pos = open_close + 1;
+      }
       if (item.id == 0) continue;
       items_by_type_[item.type].push_back(item.id);
       items_[item.id] = std::move(item);

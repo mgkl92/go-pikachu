@@ -454,6 +454,10 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             alpha_ger_bag_list, alpha_ger_attr,
                             alpha_ger_up_fight, alpha_ger_down_fight,
                             alpha_ger_up_enormous_exp,
+                            alpha_equip_bag_list,
+                            ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+                            ALPHA_EQUIP_CHIP, ALPHA_EQUIP_SWORD_ATTRS,
+                            ALPHA_EQUIP_SHIELD_ATTRS,
                             ALPHA_GER_TYPE, ALPHA_GER_ATTR_ATTACK,
                             ALPHA_GER_ATTR_HP, SC_ALPHA_GER_UPDATE,
                             ALPHA_GER_ENORMOUS_MATERIAL_500,
@@ -15407,6 +15411,95 @@ def main() -> int:
             f"version={ax114_mig_version} cols={ax114_mig_cols} "
             f"bag={ax114_mig_bag}")
         ax114_mig.close()
+
+        print("phase 115: M41 Alpha 神装 bagList (0x490D/0x4910, schema v72)")
+        ae115_acct = account + "ae115"
+        ae115_uid_role = 0
+        ae115 = login(args.port, ae115_acct)
+        ae115_uid_role = role_snapshot(ae115)["uid"]
+        ae115_rows0, ae115_rows0_done = alpha_equip_bag_list(ae115)
+        ae115_draws = [
+            mail_draw(ae115, mail_grant(
+                ae115, MAIL_BOX, MAIL_TID, "ae115 sword",
+                ALPHA_EQUIP_SWORD, 1)),
+            mail_draw(ae115, mail_grant(
+                ae115, MAIL_BOX, MAIL_TID, "ae115 shield",
+                ALPHA_EQUIP_SHIELD, 1)),
+            mail_draw(ae115, mail_grant(
+                ae115, MAIL_BOX, MAIL_TID, "ae115 chip",
+                ALPHA_EQUIP_CHIP, 1)),
+        ]
+        ae115_rows, ae115_rows_done = alpha_equip_bag_list(ae115)
+        ae115_by_id = {row["item_id"]: row for row in ae115_rows}
+        ae115_sword = ae115_by_id.get(ALPHA_EQUIP_SWORD, {})
+        ae115_shield = ae115_by_id.get(ALPHA_EQUIP_SHIELD, {})
+        ae115_chip = ae115_by_id.get(ALPHA_EQUIP_CHIP, {})
+        con = sqlite3.connect(args.db)
+        ae115_db = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (?,?,?) ORDER BY item_id",
+            (ae115_uid_role, ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+             ALPHA_EQUIP_CHIP)).fetchall()
+        con.close()
+        failures += not step(
+            "cs_alphaEquip_bagList 0x490D answers 0x4910 with the three "
+            "Type 125/126/131 items, their item-template attributes, empty "
+            "tail state and persisted item rows",
+            ae115_rows0 == [] and ae115_rows0_done
+            and ae115_draws == [1, 1, 1]
+            and ae115_rows_done and len(ae115_rows) == 3
+            and set(ae115_by_id) == {ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
+                                     ALPHA_EQUIP_CHIP}
+            and ae115_sword.get("item_uid") == ALPHA_EQUIP_SWORD
+            and ae115_sword.get("level") == 1
+            and ae115_sword.get("exp") == 0
+            and ae115_sword.get("rank") == 0
+            and ae115_sword.get("attrs") == ALPHA_EQUIP_SWORD_ATTRS
+            and ae115_shield.get("attrs") == ALPHA_EQUIP_SHIELD_ATTRS
+            and ae115_chip.get("attrs") == []
+            and all(row.get("ger_id") == 0 and row.get("pos") == 0
+                    and row.get("diamonds") == []
+                    and row.get("alpha_rank") == 0
+                    and row.get("alpha_rank_attrs") == []
+                    and row.get("alpha_soul_id") == 0
+                    and row.get("soul_attrs") == []
+                    and row.get("mini_nature") == 0
+                    and row.get("mini_level") == 0
+                    and row.get("mini_exp") == 0
+                    for row in (ae115_sword, ae115_shield, ae115_chip))
+            and ae115_db == [(ALPHA_EQUIP_SWORD, 1),
+                             (ALPHA_EQUIP_SHIELD, 1),
+                             (ALPHA_EQUIP_CHIP, 1)],
+            f"rows0={ae115_rows0}/{ae115_rows0_done} "
+            f"draws={ae115_draws} rows={ae115_rows}/{ae115_rows_done} "
+            f"db={ae115_db}")
+        ae115.close()
+        server.kill()
+        server.start()
+        ae115_reload = login(args.port, ae115_acct)
+        ae115_reload_rows, ae115_reload_done = alpha_equip_bag_list(
+            ae115_reload)
+        ae115_reload_by_id = {row["item_id"]: row
+                              for row in ae115_reload_rows}
+        con = sqlite3.connect(args.db)
+        ae115_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "after SIGKILL 0x4910 still returns all three Alpha equipment "
+            "rows with the same attributes and schema stays v72",
+            ae115_reload_done and len(ae115_reload_rows) == 3
+            and ae115_reload_by_id.get(
+                ALPHA_EQUIP_SWORD, {}).get("attrs")
+            == ALPHA_EQUIP_SWORD_ATTRS
+            and ae115_reload_by_id.get(
+                ALPHA_EQUIP_SHIELD, {}).get("attrs")
+            == ALPHA_EQUIP_SHIELD_ATTRS
+            and ae115_reload_by_id.get(
+                ALPHA_EQUIP_CHIP, {}).get("attrs") == []
+            and ae115_reload_version == SCHEMA_VERSION,
+            f"rows={ae115_reload_rows} version={ae115_reload_version}")
+        ae115_reload.close()
 
     finally:
         server.stop()

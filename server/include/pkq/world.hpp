@@ -197,6 +197,13 @@ inline constexpr uint8_t kAlphaGerDownFightNotFielded = 2;
 inline constexpr uint8_t kAlphaGerDownFightFailed = 3;
 inline constexpr uint16_t kAlphaGerAttrAttack = 101;
 inline constexpr uint16_t kAlphaGerAttrHp = 102;
+// Alpha equipment family (神装): xml/item Type 125..130 are the six equipment
+// slots and 131..136 are their modification chips. cs_alphaEquip_bagList 0x490d
+// answers 0x4910 with {u16 n, n x (u64 uid + ReadFromAlphaEquipSteam body)}.
+inline constexpr uint16_t kCmdAlphaEquipBagList = 0x490D;
+inline constexpr uint16_t kScAlphaEquipBagList = 0x4910;
+inline constexpr uint16_t kAlphaEquipItemTypeMin = 125;
+inline constexpr uint16_t kAlphaEquipItemTypeMax = 136;
 //   cs_alphaGer_up_enormous_exp 0x48C7 {u64 gerUID, u16 materialTID, u16 count}
 //       -> 0x48C8 {u64 gerUID, u8 status}; on success the server pre-pushes
 //       0x48B0 {u8 1, u64 gerUID + copyAlphaData body} plus item count frames.
@@ -3531,6 +3538,8 @@ class World {
   void OnAlphaGerDownFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnAlphaGerUpEnormousExp(SessionState* session, SerBuffer* in,
                                SerBuffer* out);
+  void OnAlphaEquipBagList(SessionState* session, SerBuffer* in,
+                           SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -4062,6 +4071,11 @@ class World {
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const Role& role, SerBuffer* out);
+  // Alpha equipment record body (ItemData::ReadFromAlphaEquipSteam with
+  // param_2=true, after the u64 uid): itemID/level/exp/rank, equip fields,
+  // base attributes, diamonds, alpha rank, alpha soul and mini tails.
+  void WriteAlphaEquipData(const Role& role, const ItemStack& stack,
+                           SerBuffer* out);
   // True for xml/item Type 105 (飞机装配/技能道具). Every copy is announced as
   // its own 1-count row with a deterministic uid (see PlaneCopyUid) so the
   // client's PM_LayerPlaneEquipList counts idle copies by array length instead

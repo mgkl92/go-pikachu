@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼与 Alpha 巨化经验（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼、Alpha 巨化经验与 Alpha 神装背包列表（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7` / `0x490D`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验 + 切片 31 Alpha 神装背包列表均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -56,12 +56,15 @@
 > 切片 30 新增 schema v72（`ger.enormous_exp/enormous_level/enormous_skin` 三列 +
 > v71→v72 条件 ADD COLUMN 迁移），`cs_alphaGer_up_enormous_exp 0x48C7 → 0x48C8`
 > 改为真实 handler，并在成功时 pre-push `0x48B0` Alpha 更新与道具数量帧；见 §35。
-> 当前断言基线：`vertical_slice` **531 PASS**、`persistence_check` **431 PASS**
+> 切片 31 无 schema 改动，解析 `xml/item/item` 的 `<Attribute>` 行到
+> `ItemProto::attributes`，新增 `cs_alphaEquip_bagList 0x490D → 0x4910` 真实 handler；
+> 见 §36。
+> 当前断言基线：`vertical_slice` **532 PASS**、`persistence_check` **433 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条）、
-> `stub_report --no-log` **340 implemented / 916 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条、phase 115 切片 31 两条）、
+> `stub_report --no-log` **341 implemented / 915 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1506,11 +1509,55 @@
     build / `--self-test` / ctest 全绿。
 - 参见 `M7_PERSISTENCE.md`（v72 `ger` 三列与迁移）。
 
-## 36. 遗留 / 待办
+## 36. 切片 31：Alpha 神装背包列表（`cs_alphaEquip_bagList 0x490D → 0x4910`）
+
+- **反编译依据**：
+  - `PM_AlphaGerManager::cs_alphaEquip_bagList @0x12ade6c`（callers=1，唯一调用点
+    `TK_SceneLoading::initDataOnFrame`）无参写 `0x490d`；应答
+    `0x4910` 在 `PM_AlphaGerManager::onServerMsgRecv` 路由到薄壳
+    `sc_alphaEquip_bagList @0x12aead8`（只读 `u16`），同时
+    `ItemManager::onServerMsgRecv @0x1db01c0` 也把 `0x4910` 路由到
+    `ItemManager::sc_alphaEquip_bagList @0x1dab460` 做完整解析。
+  - `ItemManager::sc_alphaEquip_bagList` 读 `{u16 n, n × (u64 uid +
+    ItemData::ReadFromAlphaEquipSteam(buf, true))}`；行内 `ReadFromAlphaEquipSteam
+    @0x1da9418` 依次读 `u16 itemID, u16 level, u64 exp, u8 rank, u64 gerID, u8 pos,
+    u64 worldRankTeamGerID, u8 worldRankTeamPos, u16 attrCount + (u16 serverAttr,
+    u64 value)×N, u16 diamondCount + TK_ItemDiamond::Read(u8,u64)×N,
+    u16 alphaRank, u16 alphaRankAttrCount + (u16,u64)×N,
+    u16 alphaSoulID, u16 soulAttrCount + (u16,u64)×N,
+    u16 miniNature, u16 miniLevel, u64 miniExp`。
+  - `xml/item/item` 的 Type 125..130 六件神装带 `<Attribute>` 子行（如 40001
+    Type 125 `101=750,103=25`；40003 Type 126 `102=7500,104=35`），Type 131..136
+    改造芯片无属性；`ItemManager::updateSubArray` 把 `0x7d..0x88`（125..136）统一
+    归入 Alpha 神装分桶。
+- **实现**：
+  - `Catalog` 的 `ItemProto` 新增 `AttributeProto{type,value}` 列表；`xml/item/item`
+    解析从只读 `<Item ...>` 开标签改为按块扫描，读取嵌套 `<Attribute>`（自闭合
+    `<Item/>` 仍兼容），`--self-test` fixture 校验 33107 两条属性与 33108 空属性。
+  - `WriteAlphaEquipData` 输出 `ReadFromAlphaEquipSteam` 的 uid 后整段字段：基础属性取
+    物品模板 `<Attribute>`（服务端/客户端属性码一致，101..116 为恒等映射），
+    等级/经验/品阶来自既有 `item_level`/`item_exp`/`item_rank` 状态，装备归属
+    来自 `role.equips`；尚未持久化的钻石、Alpha 阶位/魂、迷你形态尾部输出空列表/0。
+  - `OnAlphaEquipBagList` 只筛选 `Type 125..136` 且背包中存在的物品，输出
+    `{u16 count, count × (u64 itemID + body)}`；只读、不写库，无 schema 迁移（仍 v72）。
+  - `frame.hpp` `ResponseCommandFor` 显式登记 `0x490D → 0x4910`（+3 例外），
+    `src/main.cpp` self-test 断言该映射与 item 属性解析。
+- **测试与验证**：
+  - `vertical_slice.py` 新增 1 条（共 532 PASS）：空账号回 0 行；领取 40001/40003/41001
+    后只返回这 3 行（不含新手普通物品），40001 属性 `[(101,750),(103,25)]`、40003
+    属性 `[(102,7500),(104,35)]`、41001 无属性，等级 1/exp0/rank0、未装备、
+    钻石/Alpha 阶位/魂/迷你尾部全 0 且帧恰好耗尽。
+  - `persistence_check.py` phase 115（2 条，共 433 PASS）：验证背包 3 件神装返回行与
+    `item` 持久化行；SIGKILL 后 `0x4910` 仍返回同样 3 行与属性且 schema 保持 v72。
+  - `stub_report --no-log`：**341 implemented / 915 stubs**（较切片 30 减少 1 条）；
+    build / `--self-test` / ctest 1/1 / `skill_coverage --no-aux --self-check` 全绿。
+- 参见 `M7_PERSISTENCE.md`（phase 115，无 schema 变更）。
+
+## 37. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 916 条协议桩只登记、不批量实施。
+- B8 剩余 915 条协议桩只登记、不批量实施。
