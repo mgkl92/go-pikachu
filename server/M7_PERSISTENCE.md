@@ -109,6 +109,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 `ALL CHECKS PASSED`）。
 **任何 M7 改动都必须先让它和新断言一起绿。**
 
+> M41 切片 27 仅完成 `0x2987 cs_item_compound` / `0x298D cs_item_use_info`
+> 反编译/配表/入口取证并冻结：无 schema 迁移、无状态写入、无新增持久化 phase；
+> schema v71 与上述 422 条断言保持。
+
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
 item_id<<16 | i`，上限 500 行），`ResolvePlaneItemUid` 在装备/合成时还原 itemID；

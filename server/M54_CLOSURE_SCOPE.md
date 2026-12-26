@@ -18,24 +18,21 @@
 4. 工作量单位：一个“切片” = 取证 + 实现 + 单测/持久化 + 文档 + 独立提交；
    1 个切片约 0.5–1.5 人日（复杂模式 2–3 人日）。
 
-## 1. A1：装备/物品收尾（17 条剩余桩）
+## 1. A1：装备/物品收尾（15 条剩余桩）
 
 范围：`ItemManager`、`PM_ZEquipManager`、`PM_ExcluEquipManager`、
 `PM_FormationEquipManager`、`PM_AlphaGerManager`。
 
 先做分类：
 - **A1-core**：仍被当前主流程/养成面板调用的装备协议；逐条实现。
-- **A1-dead/待证**：`0x2987 cs_item_compound`（callers=0 且旧 Types 4..17/25..32
-  在 v9.7.1 配表不存在）、`0x298d cs_item_use_info`（仅客户端启动静态表；
-  若确认无服务端覆盖需求则冻结），先取证后处理，不直接写空实现。
+- **A1-dead/待证**：切片 27 已对 `0x2987 cs_item_compound`、`0x298d cs_item_use_info`
+  完成反编译/配表/入口取证并冻结，移入 §6 延期清单；不写空 handler。
 - **A1-optional**：`PM_ExcluEquipManager`、`PM_FormationEquipManager`
   等按入口证据排序；其中 FormationEquip 3 条已由切片 26 完成，Alpha 15 条单独一组
   （Plane 装备加载已由切片 22 完成）。
 
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
-| `0x2987` | `cs_item_compound` | `ItemManager` | 0 |
-| `0x298d` | `cs_item_use_info` | `ItemManager` | 1 |
 | `0x48a9` | `cs_alphaGer_bagList` | `PM_AlphaGerManager` | 1 |
 | `0x48ad` | `cs_alphaGer_attr` | `PM_AlphaGerManager` | 2 |
 | `0x48b1` | `cs_alphaGer_up_fight` | `PM_AlphaGerManager` | 2 |
@@ -54,7 +51,7 @@
 
 已完成：`0x2990 cs_item_auto_up_equip`（切片 18，`0x2990 → 0x2991`，无 schema 改动；
 见 `M41_ITEM_EQUIP.md` §23）；`0x29a2 cs_item_x_get`（切片 19，`0x29a2 → 0x29a3`，
-无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）；`0x5b09 cs_plane_item_equip`（切片 22，`0x5b09 → 0x5b0a`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §27）；`0x27a0 cs_exclue_equip_flag` 与 `0x2985 cs_exclue_equip_levelup`（切片 23，`0x27a0 → 0x27a1`、`0x2985 → 0x2986`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §28）；`0x2af9 cs_daily_get_list` 与 `0x2afd cs_daily_draw`（切片 24，`0x2af9 → 0x2afa`、`0x2afd → 0x2afe`，schema v69 新增 `role.daily_reward_claimed_day/daily_reward_generic_id/daily_reward_title_mask`；见 `M41_ITEM_EQUIP.md` §29）；`0x29c0 cs_zequip_advance`、`0x29c2 cs_zequip_refine_attr`、`0x29c4 cs_zequip_refine`、`0x29c5 cs_zequip_confirm_attr`（切片 25，`0x29c0 → 0x29c1`、`0x29c2/0x29c4 → 0x29c3`、`0x29c5 → 0x29c6`，schema v70 新增 `item_z_attr`/`item_z_refine` 两表；见 `M41_ITEM_EQUIP.md` §30）；`0x46b7 cs_formationequip_refine_attr`、`0x46b9 cs_formationequip_refine`、`0x46ba cs_formationequip_confirm_attr`（切片 26，`0x46b7/0x46b9 → 0x46b8`、`0x46ba → 0x46bb`，schema v71 新增 `item_formation_attr`/`item_formation_refine` 两表；见 `M41_ITEM_EQUIP.md` §31）。
+无 schema 改动；见 `M41_ITEM_EQUIP.md` §24）；`0x5462 cs_diamond_combine`（切片 20，`0x5462 → 0x5463`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §25）；`0x5471 cs_diamond_batch_combine`（切片 21，`0x5471 → 0x5472`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §26）；`0x5b09 cs_plane_item_equip`（切片 22，`0x5b09 → 0x5b0a`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §27）；`0x27a0 cs_exclue_equip_flag` 与 `0x2985 cs_exclue_equip_levelup`（切片 23，`0x27a0 → 0x27a1`、`0x2985 → 0x2986`，无 schema 改动；见 `M41_ITEM_EQUIP.md` §28）；`0x2af9 cs_daily_get_list` 与 `0x2afd cs_daily_draw`（切片 24，`0x2af9 → 0x2afa`、`0x2afd → 0x2afe`，schema v69 新增 `role.daily_reward_claimed_day/daily_reward_generic_id/daily_reward_title_mask`；见 `M41_ITEM_EQUIP.md` §29）；`0x29c0 cs_zequip_advance`、`0x29c2 cs_zequip_refine_attr`、`0x29c4 cs_zequip_refine`、`0x29c5 cs_zequip_confirm_attr`（切片 25，`0x29c0 → 0x29c1`、`0x29c2/0x29c4 → 0x29c3`、`0x29c5 → 0x29c6`，schema v70 新增 `item_z_attr`/`item_z_refine` 两表；见 `M41_ITEM_EQUIP.md` §30）；`0x46b7 cs_formationequip_refine_attr`、`0x46b9 cs_formationequip_refine`、`0x46ba cs_formationequip_confirm_attr`（切片 26，`0x46b7/0x46b9 → 0x46b8`、`0x46ba → 0x46bb`，schema v71 新增 `item_formation_attr`/`item_formation_refine` 两表；见 `M41_ITEM_EQUIP.md` §31）；切片 27 完成 `0x2987 cs_item_compound` / `0x298d cs_item_use_info` 取证冻结并移入 §6（无 handler/schema 改动；见 `M41_ITEM_EQUIP.md` §32）。
 
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。
@@ -181,3 +178,21 @@
 **退出 A 口径的硬条件**：上表 A1/A2/A3a/A3b-core/A4 全部有协议+持久化+入口证据；
 `stub_report` 剩余只能落在本文明确的“延期/不可达/死协议”清单内；
 所有 A 项通过后，才进入代码整理期。
+
+## 6. 延期 / 不可达 / 死协议清单（A 口径不实现）
+
+- `0x2987 cs_item_compound`（`ItemManager`，切片 27 冻结）：
+  - `ItemManager::cs_item_compound @0x1c942fc` 写 `{u8 0, u16 0x2987, u16 typeID}`，
+    静态 callers=0；`onServerMsgRecv` 只注册应答 `sc_item_compound 0x2988`。
+  - v9.7.1 `xml/item/item` 共 5,943 行，`ComposeItemID` 与 `ComposeNeedNum` 全部为 0；
+    `sc_item_compound` 依赖的旧 Types 4..17/20..23/25..32 在配表中 0 行，客户端无入口
+    可发出该请求，也没有可成立的合成扣除/返还分支。
+- `0x298d cs_item_use_info`（`ItemManager`，切片 27 冻结）：
+  - `ItemManager::cs_item_use_info @0x1c93e98` 无参写 `0x298d`，唯一调用点为
+    `TK_SceneLoading::initDataOnFrame`；应答 `sc_item_use_info 0x298e` 仅按
+    `{u16 count, count × (u16 itemTID, u8 lastTime)}` 覆盖客户端内存里的
+    `PM_UseItemRule::lastTime`。
+  - 客户端 `ItemManager` 构造时已由 `initUseItemLastTimes @0x1d991fc` 读取静态
+    `xml/item/Item_UseTimes.xml`（15 行：id 20009..30012、type 1..7）；服务端没有
+    per-role 使用次数/冷却字段，`cs_item_use 0x2979` 也不依赖或更新该值，确认无
+    服务端覆盖需求；不写空 handler，保留 generated stub 仅返回 count=0。

@@ -313,6 +313,15 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   验证见 `M41_ITEM_EQUIP.md` §17、`vertical_slice.py`（当前 490 PASS，新增 3 条）、
   `persistence_check.py` phase 98（当前 383 PASS，4 条）、`stub_report` 当前
   319/937。
+- M41 切片 27 已完成 ItemManager 残留取证并冻结 `cs_item_compound 0x2987` /
+  `cs_item_use_info 0x298D`（无代码/handler/schema 改动）：`0x2987` 静态 callers=0，
+  `onServerMsgRecv` 只注册应答 `0x2988`，v9.7.1 `xml/item/item` 5,943 行
+  `ComposeItemID`/`ComposeNeedNum` 全为 0 且分支 Type 4..17/20..23/25..32 均无行；
+  `0x298D` 唯一调用点为 `TK_SceneLoading::initDataOnFrame`，客户端构造时已读取
+  `xml/item/Item_UseTimes.xml` 15 行静态表，服务端无 lastTime 状态/覆盖需求。
+  两项移入 `M54_CLOSURE_SCOPE.md` §6 延期清单，不写空 handler；
+  `vertical_slice` 524 / `persistence_check` 422 / `stub_report` 335/921 不变。
+  验证见 `M41_ITEM_EQUIP.md` §32。
 - M41 切片 26 已完成阵型装备洗炼 `cs_formationequip_refine_attr 0x46B7` /
   `cs_formationequip_refine 0x46B9 → sc_formationequip_refine_attr 0x46B8`、
   `cs_formationequip_confirm_attr 0x46BA → sc_formationequip_confirm_attr
@@ -556,6 +565,10 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   0x4DBD seed。
 
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
+
+- A1 `cs_item_compound 0x2987`（callers=0、配表 Compose* 全 0 且旧 Types 缺失）与
+  `cs_item_use_info 0x298D`（启动静态表已客户端自读、无服务端覆盖状态）：按 M41
+  切片 27 取证冻结并登记于 `M54_CLOSURE_SCOPE.md` §6，不写空 handler。
 
 - `cs_home_up_stage 0x5145`：唯一调用点 `PM_LayerHomeLandBook::onLevelUpClick`，面板只由
   `PM_LayerHomeMainStruct::onWorkBookClick` 打开，struct 只在

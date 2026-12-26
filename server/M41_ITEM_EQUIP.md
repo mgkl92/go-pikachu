@@ -45,6 +45,8 @@
 > 切片 26 新增 schema v71（`item_formation_attr` / `item_formation_refine` 两表 + v70→v71 幂等 CREATE TABLE 迁移），
 > `cs_formationequip_refine_attr 0x46B7` 与 `cs_formationequip_refine 0x46B9 → 0x46B8`、
 > `cs_formationequip_confirm_attr 0x46BA → 0x46BB` 改为真实 handler（阵型宝石 Type 106 属性行 + 洗炼候选）。
+> 切片 27 无 schema/代码改动，完成 `cs_item_compound 0x2987` / `cs_item_use_info 0x298D`
+> 反编译/配表/入口取证并冻结（不写空 handler）；见 §32。
 > 当前断言基线：`vertical_slice` **524 PASS**、`persistence_check` **422 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
@@ -1324,7 +1326,40 @@
     缺料回 4；回拨 v70 fixture 删除两表后启动自动迁移回 v71 并重建两表。
 - 参见 `M7_PERSISTENCE.md`（v71 `item_formation_attr`/`item_formation_refine`）。
 
-## 32. 遗留 / 待办
+## 32. 切片 27：ItemManager 残留取证与冻结（`cs_item_compound 0x2987` / `cs_item_use_info 0x298D`）
+
+- **反编译依据**：
+  - `ItemManager::cs_item_compound @0x1c942fc`（size 208）写
+    `{u8 0, u16 0x2987, u16 itemID}`，期望应答 `0x2988`；静态调用图
+    `callers=0`，客户端 `ItemManager::onServerMsgRecv` 只把 `0x2988` 路由给
+    `sc_item_compound`，没有任何请求构造点。
+  - `ItemManager::sc_item_compound @0x1cafb24`（size 1128）按 `u8 status==1`
+    后读 `u16 itemID`，用 `ItemTemplete::getComposeNum` 与背包数量比较；
+    相等删堆、不足转入旧 Type 20..23 分支（返还 0x5295..0x529a 装备箱），
+    大于则按 `count - composeNum` 回写。
+  - `ItemManager::cs_item_use_info @0x1c93e98`（size 192）无参写 `0x298d`，
+    唯一调用点 `TK_SceneLoading::initDataOnFrame`；期望应答 `0x298e`。
+    `sc_item_use_info @0x1c93f58`（size 356）读
+    `{u16 count, count × {u16 itemTID, u8 lastTime}}`，按 `itemTID` 找
+    `PM_UseItemRule` 并调用 `setLastTime`，不读写服务端角色状态。
+- **配表与入口取证**：
+  - v9.7.1 `xml/item/item` 共 5,943 行，`ComposeItemID` 与 `ComposeNeedNum`
+    全部为 `0`（各 5,943/5,943）；`sc_item_compound` 依赖的旧 Types
+    4..17、20..23、25..32 在配表中均为 0 行，无法进入有效合成路径。
+  - 客户端 `ItemManager` 构造时的 `initUseItemLastTimes @0x1d991fc` 已读取
+    `xml/item/Item_UseTimes.xml`；该静态表共 15 行（id 20009..30012，type 1..7）。
+    启动后 `cs_item_use_info` 只用于服务端覆盖客户端内存 lastTime；服务端没有
+    per-role 使用次数/冷却字段，`cs_item_use 0x2979` 也不依赖或更新该值，
+    因此无服务端覆盖需求。
+- **冻结结论**：
+  - `0x2987` 属于无调用点且配表不成立的死协议；`0x298D` 属于客户端启动静态表
+    自足、无服务端状态可覆盖的协议。两项均不写空 handler，保持既有 generated
+    stub 并登记到 `M54_CLOSURE_SCOPE.md` §6 延期/不可达/死协议清单。
+  - 无代码改动、无 schema 迁移、无状态写入，`vertical_slice` 仍 **524 PASS**、
+    `persistence_check` 仍 **422 PASS**、`stub_report --no-log` 仍 **335 implemented /
+    921 stubs**；参见 `M7_PERSISTENCE.md`。
+
+## 33. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
